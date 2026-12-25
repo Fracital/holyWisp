@@ -181,7 +181,7 @@ function bustStudioIconUrl(src: string): string {
       src.startsWith('/studio-icons/qab_') ||
       src.startsWith('/studio-icons/file_'))
   ) {
-    return `${src}?v=4`;
+    return `${src}?v=5`;
   }
   return src;
 }
@@ -321,68 +321,68 @@ const RIBBON_ICON_OVERRIDES: Record<string, { icon16?: string; icon32?: string }
     icon32: '/studio-icons/ribbon_snap_rotate_16.png',
   },
   toggleDragGridAction: {
-    icon16: '/studio-icons/ribbon_snap_move_16.png?v=4',
-    icon32: '/studio-icons/ribbon_snap_move_16.png?v=4',
+    icon16: '/studio-icons/ribbon_snap_move_16.png?v=5',
+    icon32: '/studio-icons/ribbon_snap_move_16.png?v=5',
   },
   togglePivotSnapAction: {
-    icon16: '/studio-icons/ribbon_pivot_snap_16.png?v=4',
-    icon32: '/studio-icons/ribbon_pivot_snap_16.png?v=4',
+    icon16: '/studio-icons/ribbon_pivot_snap_16.png?v=5',
+    icon32: '/studio-icons/ribbon_pivot_snap_16.png?v=5',
   },
   remoteDebugDockWidgetAction: {
-    icon16: '/studio-icons/ribbon_remote_debugger_16.png?v=4',
-    icon32: '/studio-icons/ribbon_remote_debugger_16.png?v=4',
+    icon16: '/studio-icons/ribbon_remote_debugger_16.png?v=5',
+    icon32: '/studio-icons/ribbon_remote_debugger_16.png?v=5',
   },
   gridSizeToTwoAction: {
-    icon16: '/studio-icons/ribbon_grid_2_16.png?v=4',
-    icon32: '/studio-icons/ribbon_grid_2_16.png?v=4',
+    icon16: '/studio-icons/ribbon_grid_2_16.png?v=5',
+    icon32: '/studio-icons/ribbon_grid_2_16.png?v=5',
   },
   gridSizeToFourAction: {
-    icon16: '/studio-icons/ribbon_grid_4_16.png?v=4',
-    icon32: '/studio-icons/ribbon_grid_4_16.png?v=4',
+    icon16: '/studio-icons/ribbon_grid_4_16.png?v=5',
+    icon32: '/studio-icons/ribbon_grid_4_16.png?v=5',
   },
   gridSizeToSixteenAction: {
-    icon16: '/studio-icons/ribbon_grid_16_16.png?v=4',
-    icon32: '/studio-icons/ribbon_grid_16_16.png?v=4',
+    icon16: '/studio-icons/ribbon_grid_16_16.png?v=5',
+    icon32: '/studio-icons/ribbon_grid_16_16.png?v=5',
   },
   testStatsAction: {
-    icon16: '/studio-icons/ribbon_stats_16.png?v=4',
-    icon32: '/studio-icons/ribbon_stats_16.png?v=4',
+    icon16: '/studio-icons/ribbon_stats_16.png?v=5',
+    icon32: '/studio-icons/ribbon_stats_16.png?v=5',
   },
   testRenderStatsAction: {
-    icon16: '/studio-icons/ribbon_stats_render_16.png?v=4',
-    icon32: '/studio-icons/ribbon_stats_render_16.png?v=4',
+    icon16: '/studio-icons/ribbon_stats_render_16.png?v=5',
+    icon32: '/studio-icons/ribbon_stats_render_16.png?v=5',
   },
   testPhysicsStatsAction: {
-    icon16: '/studio-icons/ribbon_stats_physics_16.png?v=4',
-    icon32: '/studio-icons/ribbon_stats_physics_16.png?v=4',
+    icon16: '/studio-icons/ribbon_stats_physics_16.png?v=5',
+    icon32: '/studio-icons/ribbon_stats_physics_16.png?v=5',
   },
   testNetworkStatsAction: {
-    icon16: '/studio-icons/ribbon_stats_network_16.png?v=4',
-    icon32: '/studio-icons/ribbon_stats_network_16.png?v=4',
+    icon16: '/studio-icons/ribbon_stats_network_16.png?v=5',
+    icon32: '/studio-icons/ribbon_stats_network_16.png?v=5',
   },
   testSummaryStatsAction: {
-    icon16: '/studio-icons/ribbon_stats_summary_16.png?v=4',
-    icon32: '/studio-icons/ribbon_stats_summary_16.png?v=4',
+    icon16: '/studio-icons/ribbon_stats_summary_16.png?v=5',
+    icon32: '/studio-icons/ribbon_stats_summary_16.png?v=5',
   },
   serverMode: {
-    icon16: '/studio-icons/ribbon_server_16.png?v=4',
-    icon32: '/studio-icons/ribbon_server_16.png?v=4',
+    icon16: '/studio-icons/ribbon_server_16.png?v=5',
+    icon32: '/studio-icons/ribbon_server_16.png?v=5',
   },
   playersMode: {
-    icon16: '/studio-icons/ribbon_player_16.png?v=4',
-    icon32: '/studio-icons/ribbon_player_32.png?v=4',
+    icon16: '/studio-icons/ribbon_player_16.png?v=5',
+    icon32: '/studio-icons/ribbon_player_32.png?v=5',
   },
   playerEmulatorToggleAction: {
-    icon16: '/studio-icons/ribbon_player_16.png?v=4',
-    icon32: '/studio-icons/ribbon_player_32.png?v=4',
+    icon16: '/studio-icons/ribbon_player_16.png?v=5',
+    icon32: '/studio-icons/ribbon_player_32.png?v=5',
   },
   r15migratorAction: {
-    icon16: '/studio-icons/ribbon_character_32.png?v=4',
-    icon32: '/studio-icons/ribbon_character_32.png?v=4',
+    icon16: '/studio-icons/ribbon_character_32.png?v=5',
+    icon32: '/studio-icons/ribbon_character_32.png?v=5',
   },
   robloxClassicAction: {
-    icon16: '/studio-icons/ribbon_avatarsettings_32.png?v=4',
-    icon32: '/studio-icons/ribbon_avatarsettings_32.png?v=4',
+    icon16: '/studio-icons/ribbon_avatarsettings_32.png?v=5',
+    icon32: '/studio-icons/ribbon_avatarsettings_32.png?v=5',
   },
 };
 
@@ -577,6 +577,48 @@ export function bootStudioWasmUi(): void {
   let snapMoveEnabled = false;
   let snapMoveStep = 1;
 
+  // Local modal fallback for Studio modals/popovers not yet in WASM's k_valid_modals
+  let localActiveModal = '';
+
+  // Ribbon action state & toggles
+  let lockModeActive = false;
+  const lockedPartIds = new Set<number>();
+  let pivotEditActive = false;
+  let pivotSnapActive = false;
+  let audioMuted = false;
+  let showGridActive = false;
+  let gridMaterialActive = false;
+  let gridSizeStuds = 4;
+  let wireframeActive = false;
+  let boundingBoxesActive = false;
+  let showWeldsActive = false;
+  let selectionStyle: 'outline' | 'box' | 'both' = 'both';
+  let lastFrameMs = 16.6;
+  let smoothedFps = 60;
+
+  interface CsgPartSnapshot {
+    id: number;
+    name: string;
+    className: string;
+    x: number;
+    y: number;
+    z: number;
+    sx: number;
+    sy: number;
+    sz: number;
+    r: number;
+    g: number;
+    b: number;
+    transparency: number;
+    anchored: boolean;
+    canCollide: boolean;
+  }
+  interface CsgHistoryEntry {
+    kind: 'negate' | 'union' | 'intersect';
+    originals: CsgPartSnapshot[];
+  }
+  const csgHistory = new Map<number, CsgHistoryEntry>();
+
   // Authentic Roblox Studio 0.578 Output dock state
   type OutputLevel = 'print' | 'info' | 'warning' | 'error';
   type OutputContext = 'Edit' | 'Client' | 'Server';
@@ -588,7 +630,8 @@ export function bootStudioWasmUi(): void {
   }
   let outputEntries: OutputEntry[] = [];
   let outputFilterText = '';
-  let outputLevelFilter: 'all' | OutputLevel = 'all';
+  const outputEnabledLevels = new Set<OutputLevel>(['print', 'info', 'warning', 'error']);
+  const outputEnabledContexts = new Set<OutputContext>(['Edit', 'Client', 'Server']);
   let outputShowTimestamp = true;
   let outputShowContext = false;
   let outputClearOnPlay = false;
@@ -654,7 +697,8 @@ export function bootStudioWasmUi(): void {
   function renderOutputDock(): void {
     const q = outputFilterText.trim().toLowerCase();
     const filtered = outputEntries.filter((entry) => {
-      if (outputLevelFilter !== 'all' && entry.level !== outputLevelFilter) return false;
+      if (!outputEnabledLevels.has(entry.level)) return false;
+      if (!outputEnabledContexts.has(entry.context)) return false;
       if (q && !entry.text.toLowerCase().includes(q) && !entry.context.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -1460,19 +1504,36 @@ export function bootStudioWasmUi(): void {
                 <button type="button" class="st-dock-close" data-close-dock="output" title="Close Output">×</button>
               </div>
               <div class="st-output-toolbar" id="st-output-toolbar">
-                <input type="search" class="st-output-filter" id="st-output-filter" placeholder="Filter..." autocomplete="off" aria-label="Filter Output" />
-                <div class="st-output-levels" role="group" aria-label="Message levels">
-                  <button type="button" class="st-output-lvl is-active" data-out-level="all">All</button>
-                  <button type="button" class="st-output-lvl" data-out-level="print">Print</button>
-                  <button type="button" class="st-output-lvl" data-out-level="info">Info</button>
-                  <button type="button" class="st-output-lvl" data-out-level="warning">Warning</button>
-                  <button type="button" class="st-output-lvl" data-out-level="error">Error</button>
+                <input type="search" class="st-output-filter" id="st-output-filter" placeholder="Filter" autocomplete="off" aria-label="Filter Output" />
+                <div class="st-output-dd-wrap">
+                  <button type="button" class="st-output-dd-btn" id="st-output-msg-btn" aria-haspopup="menu" aria-expanded="false" title="Filter message types">
+                    <span id="st-output-msg-label">All Messages</span>
+                    <img class="st-output-dd-caret" src="/studio-icons/dropdown_arrow_light.png" width="8" height="8" alt="" draggable="false" />
+                  </button>
+                  <div class="st-output-dd-menu" id="st-output-msg-menu" role="menu" hidden>
+                    <label class="st-output-opt-item"><input type="checkbox" data-out-lvl="print" checked />Output</label>
+                    <label class="st-output-opt-item"><input type="checkbox" data-out-lvl="info" checked />Information</label>
+                    <label class="st-output-opt-item"><input type="checkbox" data-out-lvl="warning" checked />Warning</label>
+                    <label class="st-output-opt-item"><input type="checkbox" data-out-lvl="error" checked />Error</label>
+                  </div>
+                </div>
+                <div class="st-output-dd-wrap">
+                  <button type="button" class="st-output-dd-btn" id="st-output-ctx-btn" aria-haspopup="menu" aria-expanded="false" title="Filter message contexts">
+                    <span id="st-output-ctx-label">All Contexts</span>
+                    <img class="st-output-dd-caret" src="/studio-icons/dropdown_arrow_light.png" width="8" height="8" alt="" draggable="false" />
+                  </button>
+                  <div class="st-output-dd-menu" id="st-output-ctx-menu" role="menu" hidden>
+                    <label class="st-output-opt-item"><input type="checkbox" data-out-ctx="Edit" checked />Edit</label>
+                    <label class="st-output-opt-item"><input type="checkbox" data-out-ctx="Client" checked />Client</label>
+                    <label class="st-output-opt-item"><input type="checkbox" data-out-ctx="Server" checked />Server</label>
+                  </div>
                 </div>
                 <div class="st-output-actions">
-                  <button type="button" class="st-output-clear" id="st-output-clear" title="Clear Output">Clear Output</button>
                   <div class="st-output-opts-wrap">
                     <button type="button" class="st-output-opts-btn" id="st-output-opts-btn" title="Output Options" aria-haspopup="menu" aria-expanded="false">...</button>
                     <div class="st-output-opts-menu" id="st-output-opts-menu" role="menu" hidden>
+                      <button type="button" class="st-output-menu-action" id="st-output-clear">Clear Output</button>
+                      <div class="st-output-menu-sep"></div>
                       <label class="st-output-opt-item"><input type="checkbox" id="st-output-opt-ts" checked />Show Timestamp</label>
                       <label class="st-output-opt-item"><input type="checkbox" id="st-output-opt-ctx" />Show Context</label>
                       <label class="st-output-opt-item"><input type="checkbox" id="st-output-opt-clear-play" />Clear Output on Play</label>
@@ -1676,12 +1737,102 @@ export function bootStudioWasmUi(): void {
   const canvas = document.getElementById('studio-canvas') as HTMLCanvasElement;
   const explorerFilterInput = document.getElementById('st-explorer-filter') as HTMLInputElement;
   const accountCaretImg = document.getElementById('st-account-caret') as HTMLImageElement;
+  const selectedIds = new Set<number>();
+  let preserveMultiSelection = false;
+  let inMultiBroadcast = false;
+
+  const applySelectionClick = (id: number, mods?: { ctrlKey?: boolean; shiftKey?: boolean }) => {
+    selectedLivePartId = null;
+    const isMod = Boolean(mods?.ctrlKey || mods?.shiftKey);
+    if (isMod && id > 0) {
+      if (selectedIds.size === 0 && state && state.selectedId > 0) {
+        selectedIds.add(state.selectedId);
+      }
+      if (selectedIds.has(id)) {
+        selectedIds.delete(id);
+      } else {
+        selectedIds.add(id);
+      }
+      const nextPrimary = selectedIds.has(id)
+        ? id
+        : (Array.from(selectedIds).pop() ?? 0);
+      preserveMultiSelection = true;
+      dispatchEvent(10, nextPrimary);
+      preserveMultiSelection = false;
+      if (state) {
+        renderExplorer(state);
+        renderProperties(state);
+        renderRibbon(state);
+      }
+      return;
+    }
+    selectedIds.clear();
+    if (id > 0) selectedIds.add(id);
+    dispatchEvent(10, id);
+  };
+
+  const applyMarqueeSelection = (partIds: number[], additive: boolean) => {
+    selectedLivePartId = null;
+    if (additive) {
+      if (selectedIds.size === 0 && state && state.selectedId > 0) {
+        selectedIds.add(state.selectedId);
+      }
+      for (const pid of partIds) selectedIds.add(pid);
+    } else {
+      selectedIds.clear();
+      for (const pid of partIds) selectedIds.add(pid);
+    }
+    const nextPrimary = partIds.length > 0
+      ? partIds[partIds.length - 1]
+      : (Array.from(selectedIds).pop() ?? 0);
+    preserveMultiSelection = true;
+    dispatchEvent(10, nextPrimary);
+    preserveMultiSelection = false;
+    if (state) {
+      renderExplorer(state);
+      renderProperties(state);
+      renderRibbon(state);
+    }
+  };
+
   const glViewport: StudioWebGLViewportHandle = createStudioWebGLViewport(canvas, {
-    onSelect: (id: number) => {
-      selectedLivePartId = null;
-      dispatchEvent(10, id);
+    onSelect: (id: number, mods?: { ctrlKey?: boolean; shiftKey?: boolean }) => {
+      applySelectionClick(id, mods);
+    },
+    onMarqueeSelect: (partIds: number[], additive: boolean) => {
+      applyMarqueeSelection(partIds, additive);
     },
     onMovePart: (id: number, x: number, y: number, z: number) => {
+      if (selectedIds.size > 1 && selectedIds.has(id) && state?.parts) {
+        const cur = state.parts.find((p) => p.id === id);
+        if (cur) {
+          const dx = x - cur.x;
+          const dy = y - cur.y;
+          const dz = z - cur.z;
+          inMultiBroadcast = true;
+          try {
+            dispatchEvent(19, id, `pos=${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
+            if (playMode) {
+              sendBridgeMessage('drag', { partId: id, pos: [x, y, z], patch: { x, y, z } });
+            }
+            for (const otherId of selectedIds) {
+              if (otherId === id) continue;
+              const op = state.parts.find((p) => p.id === otherId);
+              if (!op) continue;
+              const ox = op.x + dx;
+              const oy = op.y + dy;
+              const oz = op.z + dz;
+              dispatchEvent(19, otherId, `pos=${ox.toFixed(2)}, ${oy.toFixed(2)}, ${oz.toFixed(2)}`);
+              if (playMode) {
+                sendBridgeMessage('drag', { partId: otherId, pos: [ox, oy, oz], patch: { x: ox, y: oy, z: oz } });
+              }
+            }
+          } finally {
+            inMultiBroadcast = false;
+          }
+          return;
+        }
+      }
       dispatchEvent(19, id, `pos=${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
       if (playMode) {
         sendBridgeMessage('drag', { partId: id, pos: [x, y, z], patch: { x, y, z } });
@@ -1707,6 +1858,12 @@ export function bootStudioWasmUi(): void {
   const outputList = document.getElementById('st-output-list') as HTMLElement;
   const outputFilterInput = document.getElementById('st-output-filter') as HTMLInputElement;
   const outputToolbar = document.getElementById('st-output-toolbar') as HTMLElement;
+  const outputMsgBtn = document.getElementById('st-output-msg-btn') as HTMLButtonElement;
+  const outputMsgLabel = document.getElementById('st-output-msg-label') as HTMLElement;
+  const outputMsgMenu = document.getElementById('st-output-msg-menu') as HTMLElement;
+  const outputCtxBtn = document.getElementById('st-output-ctx-btn') as HTMLButtonElement;
+  const outputCtxLabel = document.getElementById('st-output-ctx-label') as HTMLElement;
+  const outputCtxMenuDrop = document.getElementById('st-output-ctx-menu') as HTMLElement;
   const outputClearBtn = document.getElementById('st-output-clear') as HTMLButtonElement;
   const outputOptsBtn = document.getElementById('st-output-opts-btn') as HTMLButtonElement;
   const outputOptsMenu = document.getElementById('st-output-opts-menu') as HTMLElement;
@@ -1720,10 +1877,508 @@ export function bootStudioWasmUi(): void {
 
   const dispatchEvent: StudioUiEventFn = (kind: number, id = 0, arg?: string) => {
     if (!exp) return;
+    if (kind === 10 && !preserveMultiSelection) {
+      selectedIds.clear();
+      if (id > 0) selectedIds.add(id);
+    }
+    if (kind === 14 && (!arg || arg === '')) {
+      localActiveModal = '';
+    } else if (kind === 15 && (!arg || arg === '')) {
+      localActiveModal = '';
+    }
     const argPtr = arg !== undefined ? writeScratchString(arg) : 0;
-    exp.rbx_studio_wasm_ui_event(kind, id, argPtr);
+    const rc = exp.rbx_studio_wasm_ui_event(kind, id, argPtr);
+    if (
+      kind === 19 &&
+      !inMultiBroadcast &&
+      arg &&
+      selectedIds.size > 1 &&
+      selectedIds.has(id) &&
+      (arg.startsWith('color=') ||
+        arg.startsWith('material=') ||
+        arg.startsWith('anchored=') ||
+        arg.startsWith('canCollide=') ||
+        arg.startsWith('transparency='))
+    ) {
+      inMultiBroadcast = true;
+      try {
+        for (const otherId of selectedIds) {
+          if (otherId === id) continue;
+          const otherPtr = writeScratchString(arg);
+          exp.rbx_studio_wasm_ui_event(19, otherId, otherPtr);
+        }
+      } finally {
+        inMultiBroadcast = false;
+      }
+    }
+    if (kind === 14 && arg && arg.length > 0 && !rc) {
+      localActiveModal = arg;
+    } else if (kind === 14 && arg && arg.length > 0 && rc) {
+      localActiveModal = '';
+    }
+    lastRenderKey = '';
     renderUi();
   };
+
+  function openLocalModal(name: string, anchorEl?: Element | null): void {
+    if (anchorEl) setModalAnchor(name, anchorEl);
+    else clearModalAnchor();
+    localActiveModal = name;
+    dispatchEvent(14, 0, name);
+  }
+
+  function applyViewportRenderOptions(): void {
+    const vp = glViewport as unknown as {
+      setRenderOptions?: (opts: {
+        wireframe?: boolean;
+        showGrid?: boolean;
+        gridSize?: number;
+        boundingBoxes?: boolean;
+        selectionStyle?: 'outline' | 'box' | 'both';
+        showWelds?: boolean;
+      }) => void;
+    };
+    vp.setRenderOptions?.({
+      wireframe: wireframeActive,
+      showGrid: showGridActive,
+      gridSize: gridSizeStuds,
+      boundingBoxes: boundingBoxesActive,
+      selectionStyle,
+      showWelds: showWeldsActive,
+    });
+  }
+
+  function logStatsSnapshot(mode: 'stats' | 'render' | 'physics' | 'network' | 'summary'): void {
+    const cam = glViewport.getCameraState();
+    const parts = state?.parts || [];
+    const instances = state?.explorer || [];
+    const anchoredCount = parts.filter((p) => p.anchored).length;
+    if (mode === 'render') {
+      logOutput(
+        `[Render] ${smoothedFps.toFixed(1)} FPS (${lastFrameMs.toFixed(1)} ms), Parts=${parts.length}, Grid=${showGridActive ? `${gridSizeStuds}s` : 'Off'}, Wire=${wireframeActive ? 'On' : 'Off'}, BB=${boundingBoxesActive ? 'On' : 'Off'}`,
+      );
+    } else if (mode === 'physics') {
+      logOutput(
+        `[Physics] Anchored=${anchoredCount}, Dynamic=${parts.length - anchoredCount}, Parts=${parts.length}`,
+      );
+    } else if (mode === 'network') {
+      logOutput(
+        `[Network] Mode=${playMode ? `Play (${liveRoomId || 'connecting'})` : 'Edit'}`,
+      );
+    } else if (mode === 'summary') {
+      logOutput(
+        `[Summary] ${smoothedFps.toFixed(1)} FPS, Parts=${parts.length}, Instances=${instances.length}, Anchored=${anchoredCount}, Cam=(${cam.x.toFixed(1)}, ${cam.y.toFixed(1)}, ${cam.z.toFixed(1)})`,
+      );
+    } else {
+      logOutput(
+        `[Stats] ${smoothedFps.toFixed(1)} FPS (${lastFrameMs.toFixed(1)} ms), Parts=${parts.length}, Instances=${instances.length}, Cam=(${cam.x.toFixed(1)}, ${cam.y.toFixed(1)}, ${cam.z.toFixed(1)})`,
+      );
+    }
+  }
+
+  function snapshotPart(p: StudioPart): CsgPartSnapshot {
+    return {
+      id: p.id,
+      name: p.name,
+      className: p.className,
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      sx: p.sx,
+      sy: p.sy,
+      sz: p.sz,
+      r: p.r,
+      g: p.g,
+      b: p.b,
+      transparency: typeof p.transparency === 'number' ? p.transparency : 0,
+      anchored: Boolean(p.anchored),
+      canCollide: p.canCollide !== false,
+    };
+  }
+
+  function isCsgCandidate(p: StudioPart): boolean {
+    if (p.name === 'Baseplate' || p.name === 'Terrain' || p.className === 'Terrain') return false;
+    return p.sx < 128 || p.sz < 128;
+  }
+
+  function partsOverlapAabb(a: StudioPart, b: StudioPart): boolean {
+    const axMin = a.x - a.sx * 0.5, axMax = a.x + a.sx * 0.5;
+    const ayMin = a.y - a.sy * 0.5, ayMax = a.y + a.sy * 0.5;
+    const azMin = a.z - a.sz * 0.5, azMax = a.z + a.sz * 0.5;
+    const bxMin = b.x - b.sx * 0.5, bxMax = b.x + b.sx * 0.5;
+    const byMin = b.y - b.sy * 0.5, byMax = b.y + b.sy * 0.5;
+    const bzMin = b.z - b.sz * 0.5, bzMax = b.z + b.sz * 0.5;
+    return axMin < bxMax && axMax > bxMin && ayMin < byMax && ayMax > byMin && azMin < bzMax && azMax > bzMin;
+  }
+
+  function findSiblingPartForCsg(sel: StudioPart, requireOverlap: boolean): StudioPart | null {
+    const candidates = (state?.parts || []).filter((p) => p.id !== sel.id && isCsgCandidate(p));
+    if (!candidates.length) return null;
+    const overlapping = candidates.filter((p) => partsOverlapAabb(sel, p));
+    if (overlapping.length > 0) return overlapping[0];
+    if (requireOverlap) return null;
+    let best: StudioPart | null = null;
+    let bestDist = Infinity;
+    for (const c of candidates) {
+      const d = Math.hypot(c.x - sel.x, c.y - sel.y, c.z - sel.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  function handleCsgNegate(): void {
+    const sel = (state?.parts || []).find((p) => p.id === state?.selectedId);
+    if (!sel) {
+      logOutput('Negate: select a part first.');
+      return;
+    }
+    if (!csgHistory.has(sel.id)) {
+      csgHistory.set(sel.id, { kind: 'negate', originals: [snapshotPart(sel)] });
+    }
+    dispatchEvent(19, sel.id, 'color=255,68,68');
+    dispatchEvent(19, sel.id, 'transparency=0.45');
+    logOutput(`Negated ${sel.name} (#${sel.id}) — translucent red preview`);
+  }
+
+  function handleCsgUnion(): void {
+    const multiParts =
+      selectedIds.size > 1 && state?.parts
+        ? state.parts.filter((p) => selectedIds.has(p.id) && isCsgCandidate(p))
+        : [];
+    const sel =
+      multiParts[0] || (state?.parts || []).find((p) => p.id === state?.selectedId);
+    if (!sel) {
+      logOutput('Union: select a part first.');
+      return;
+    }
+    const others =
+      multiParts.length > 1
+        ? multiParts.slice(1)
+        : (() => {
+            const o = findSiblingPartForCsg(sel, false);
+            return o ? [o] : [];
+          })();
+    if (others.length === 0) {
+      logOutput('Union: need at least two non-Baseplate parts to union.');
+      return;
+    }
+    const allParts = [sel, ...others];
+    const originals = allParts.map(snapshotPart);
+    let minX = Infinity, maxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    let minZ = Infinity, maxZ = -Infinity;
+    for (const p of allParts) {
+      minX = Math.min(minX, p.x - p.sx * 0.5);
+      maxX = Math.max(maxX, p.x + p.sx * 0.5);
+      minY = Math.min(minY, p.y - p.sy * 0.5);
+      maxY = Math.max(maxY, p.y + p.sy * 0.5);
+      minZ = Math.min(minZ, p.z - p.sz * 0.5);
+      maxZ = Math.max(maxZ, p.z + p.sz * 0.5);
+    }
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    const sx = Math.max(0.05, maxX - minX);
+    const sy = Math.max(0.05, maxY - minY);
+    const sz = Math.max(0.05, maxZ - minZ);
+    csgHistory.set(sel.id, { kind: 'union', originals });
+    // Remove secondary parts
+    for (const o of others) {
+      dispatchEvent(10, o.id);
+      dispatchEvent(9, 26, '');
+    }
+    // Update primary into combined UnionOperation
+    dispatchEvent(10, sel.id);
+    dispatchEvent(16, sel.id, 'UnionOperation');
+    dispatchEvent(19, sel.id, `pos=${cx.toFixed(2)},${cy.toFixed(2)},${cz.toFixed(2)}`);
+    dispatchEvent(19, sel.id, `size=${sx.toFixed(2)},${sy.toFixed(2)},${sz.toFixed(2)}`);
+    dispatchEvent(19, sel.id, 'color=163,162,165');
+    dispatchEvent(19, sel.id, 'transparency=0');
+    logOutput(`Union: combined ${originals.map((o) => o.name).join(' + ')} into UnionOperation (${sx.toFixed(2)}x${sy.toFixed(2)}x${sz.toFixed(2)})`);
+  }
+
+  function handleCsgIntersect(): void {
+    const multiParts =
+      selectedIds.size > 1 && state?.parts
+        ? state.parts.filter((p) => selectedIds.has(p.id) && isCsgCandidate(p))
+        : [];
+    const sel =
+      multiParts[0] || (state?.parts || []).find((p) => p.id === state?.selectedId);
+    if (!sel) {
+      logOutput('Intersect: select a part first.');
+      return;
+    }
+    const other =
+      multiParts.length > 1 ? multiParts[1] : findSiblingPartForCsg(sel, true);
+    if (!other) {
+      logOutput(`Intersect: no overlapping sibling part found for ${sel.name}.`);
+      return;
+    }
+    const minX = Math.max(sel.x - sel.sx * 0.5, other.x - other.sx * 0.5);
+    const maxX = Math.min(sel.x + sel.sx * 0.5, other.x + other.sx * 0.5);
+    const minY = Math.max(sel.y - sel.sy * 0.5, other.y - other.sy * 0.5);
+    const maxY = Math.min(sel.y + sel.sy * 0.5, other.y + other.sy * 0.5);
+    const minZ = Math.max(sel.z - sel.sz * 0.5, other.z - other.sz * 0.5);
+    const maxZ = Math.min(sel.z + sel.sz * 0.5, other.z + other.sz * 0.5);
+    const sx = maxX - minX;
+    const sy = maxY - minY;
+    const sz = maxZ - minZ;
+    if (sx <= 0.01 || sy <= 0.01 || sz <= 0.01) {
+      logOutput(`Intersect: ${sel.name} and ${other.name} do not overlap.`);
+      return;
+    }
+    const origA = snapshotPart(sel);
+    const origB = snapshotPart(other);
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    csgHistory.set(sel.id, { kind: 'intersect', originals: [origA, origB] });
+    dispatchEvent(10, other.id);
+    dispatchEvent(9, 26, '');
+    dispatchEvent(10, sel.id);
+    dispatchEvent(16, sel.id, 'UnionOperation');
+    dispatchEvent(19, sel.id, `pos=${cx.toFixed(2)},${cy.toFixed(2)},${cz.toFixed(2)}`);
+    dispatchEvent(19, sel.id, `size=${sx.toFixed(2)},${sy.toFixed(2)},${sz.toFixed(2)}`);
+    dispatchEvent(19, sel.id, 'transparency=0');
+    logOutput(`Intersect: ${origA.name} ∩ ${origB.name} -> (${sx.toFixed(2)}x${sy.toFixed(2)}x${sz.toFixed(2)})`);
+  }
+
+  function handleCsgSeparate(): void {
+    const sel = (state?.parts || []).find((p) => p.id === state?.selectedId);
+    if (!sel) {
+      logOutput('Separate: select a Union or Negated part first.');
+      return;
+    }
+    const entry = csgHistory.get(sel.id);
+    if (!entry) {
+      logOutput(`Separate: no CSG history for ${sel.name}.`);
+      return;
+    }
+    const first = entry.originals[0];
+    dispatchEvent(16, sel.id, first.name);
+    dispatchEvent(19, sel.id, `pos=${first.x.toFixed(2)},${first.y.toFixed(2)},${first.z.toFixed(2)}`);
+    dispatchEvent(19, sel.id, `size=${first.sx.toFixed(2)},${first.sy.toFixed(2)},${first.sz.toFixed(2)}`);
+    dispatchEvent(19, sel.id, `color=${first.r},${first.g},${first.b}`);
+    dispatchEvent(19, sel.id, `transparency=${first.transparency}`);
+    dispatchEvent(19, sel.id, `anchored=${first.anchored ? '1' : '0'}`);
+    dispatchEvent(19, sel.id, `canCollide=${first.canCollide ? '1' : '0'}`);
+    for (let i = 1; i < entry.originals.length; i++) {
+      const orig = entry.originals[i];
+      dispatchEvent(24, 0, orig.className || 'Part');
+      const newId = state?.selectedId || 0;
+      if (newId >= 100 && newId !== sel.id) {
+        dispatchEvent(16, newId, orig.name);
+        dispatchEvent(19, newId, `pos=${orig.x.toFixed(2)},${orig.y.toFixed(2)},${orig.z.toFixed(2)}`);
+        dispatchEvent(19, newId, `size=${orig.sx.toFixed(2)},${orig.sy.toFixed(2)},${orig.sz.toFixed(2)}`);
+        dispatchEvent(19, newId, `color=${orig.r},${orig.g},${orig.b}`);
+        dispatchEvent(19, newId, `transparency=${orig.transparency}`);
+        dispatchEvent(19, newId, `anchored=${orig.anchored ? '1' : '0'}`);
+        dispatchEvent(19, newId, `canCollide=${orig.canCollide ? '1' : '0'}`);
+      }
+    }
+    csgHistory.delete(sel.id);
+    logOutput(`Separate: restored ${entry.originals.length} part(s) from ${entry.kind}`);
+  }
+
+  function pickAndInsertModelFile(): void {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.rbxm,.rbxmx';
+    inp.style.display = 'none';
+    document.body.appendChild(inp);
+    inp.addEventListener('change', () => {
+      const file = inp.files?.[0];
+      inp.remove();
+      if (!file || !exp || !mem) return;
+      void file.arrayBuffer().then((ab) => {
+        if (!exp || !mem || !ab.byteLength) return;
+        const bytes = new Uint8Array(ab);
+        exp.rbx_wasm_reset_arena();
+        scratchPtr = 0;
+        const ptr = exp.rbx_wasm_alloc(bytes.length);
+        if (!ptr) {
+          logOutput(`Model import failed: arena allocation failed for ${file.name}`);
+          return;
+        }
+        const prevMaxPartId = (state?.parts || []).reduce((m, p) => Math.max(m, p.id), 0);
+        new Uint8Array(mem.buffer).set(bytes, ptr);
+        const rootId = exp.rbx_studio_wasm_insert_rbxm(ptr, bytes.length, 8, 2.0, 0);
+        if (!rootId) {
+          const err = readCString(exp.rbx_studio_wasm_get_last_error());
+          logOutput(`Failed to insert model ${file.name}: ${err || 'parse error'}`);
+          return;
+        }
+        lastRenderKey = '';
+        renderUi();
+        extractSkyboxAndMeshes(bytes, prevMaxPartId, rootId);
+        if (state && state.screen === 1 && !playMode && activeDocTab === 'place') {
+          glViewport.render(state);
+        }
+        logOutput(`Inserted model ${file.name} (${bytes.length} B)`);
+      });
+    });
+    inp.addEventListener('cancel', () => inp.remove());
+    inp.click();
+  }
+
+  function pickAndRunScriptFile(): void {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.lua,.luau,.txt';
+    inp.style.display = 'none';
+    document.body.appendChild(inp);
+    inp.addEventListener('change', () => {
+      const file = inp.files?.[0];
+      inp.remove();
+      if (!file) return;
+      void file.text().then((src) => {
+        const evalLua = (window as unknown as { __kiemfpEvalLua?: (s: string) => unknown }).__kiemfpEvalLua;
+        logOutput(`Running script ${file.name} (${src.length} chars)`);
+        if (typeof evalLua === 'function') {
+          const res = evalLua(src);
+          if (res && typeof res === 'object') {
+            const r = res as { text?: unknown; ok?: boolean };
+            logOutput(String(r.text ?? (r.ok ? '(ok)' : 'Lua error')));
+          } else {
+            logOutput(String(res ?? '(nil)'));
+          }
+        } else {
+          dispatchEvent(11, 0, src.slice(0, 1024));
+        }
+      });
+    });
+    inp.addEventListener('cancel', () => inp.remove());
+    inp.click();
+  }
+
+  function insertAvatarRig(kind: 'r6_block' | 'r6_mesh' | 'r15_block'): void {
+    const baseX = 8;
+    const baseZ = 0;
+    const vp = glViewport as unknown as {
+      setPartMesh?: (partId: number, spec: { meshUrl: string; scale?: [number, number, number] }) => void;
+    };
+    const spawnLimb = (
+      name: string,
+      ox: number,
+      oy: number,
+      oz: number,
+      sx: number,
+      sy: number,
+      sz: number,
+      r: number,
+      g: number,
+      b: number,
+      meshFile?: string,
+    ) => {
+      const beforeIds = new Set((state?.parts || []).map((p) => p.id));
+      dispatchEvent(24, 0, 'Part');
+      state = syncState() || state;
+      const created = (state?.parts || []).find((p) => !beforeIds.has(p.id));
+      const pid = created?.id || (state?.selectedId && state.selectedId >= 100 ? state.selectedId : 0);
+      if (pid < 100) return;
+      dispatchEvent(16, pid, name);
+      dispatchEvent(19, pid, `pos=${(baseX + ox).toFixed(2)},${oy.toFixed(2)},${(baseZ + oz).toFixed(2)}`);
+      dispatchEvent(19, pid, `size=${sx.toFixed(2)},${sy.toFixed(2)},${sz.toFixed(2)}`);
+      dispatchEvent(19, pid, `color=${r},${g},${b}`);
+      dispatchEvent(19, pid, 'anchored=1');
+      if (meshFile && typeof vp.setPartMesh === 'function') {
+        vp.setPartMesh(pid, { meshUrl: `/studio-content/meshes/${meshFile}` });
+      }
+    };
+
+    if (kind === 'r15_block') {
+      spawnLimb('Head', 0, 4.75, 0, 1.2, 1.2, 1.2, 245, 205, 48);
+      spawnLimb('UpperTorso', 0, 3.4, 0, 2.0, 1.5, 1.0, 13, 105, 172);
+      spawnLimb('LowerTorso', 0, 2.3, 0, 2.0, 0.5, 1.0, 13, 105, 172);
+      spawnLimb('LeftUpperArm', -1.5, 3.6, 0, 1.0, 1.0, 1.0, 245, 205, 48);
+      spawnLimb('LeftLowerArm', -1.5, 2.6, 0, 1.0, 1.0, 1.0, 245, 205, 48);
+      spawnLimb('RightUpperArm', 1.5, 3.6, 0, 1.0, 1.0, 1.0, 245, 205, 48);
+      spawnLimb('RightLowerArm', 1.5, 2.6, 0, 1.0, 1.0, 1.0, 245, 205, 48);
+      spawnLimb('LeftUpperLeg', -0.5, 1.5, 0, 1.0, 1.0, 1.0, 164, 189, 71);
+      spawnLimb('LeftLowerLeg', -0.5, 0.5, 0, 1.0, 1.0, 1.0, 164, 189, 71);
+      spawnLimb('RightUpperLeg', 0.5, 1.5, 0, 1.0, 1.0, 1.0, 164, 189, 71);
+      spawnLimb('RightLowerLeg', 0.5, 0.5, 0, 1.0, 1.0, 1.0, 164, 189, 71);
+      logOutput('Inserted R15 Block Rig (11 parts)');
+    } else {
+      const useMesh = kind === 'r6_mesh';
+      spawnLimb('Head', 0, 4.5, 0, 2.0, 1.0, 1.0, 245, 205, 48, useMesh ? 'head.mesh' : undefined);
+      spawnLimb('Torso', 0, 3.0, 0, 2.0, 2.0, 1.0, 13, 105, 172, useMesh ? 'torso.mesh' : undefined);
+      spawnLimb('Left Arm', -1.5, 3.0, 0, 1.0, 2.0, 1.0, 245, 205, 48, useMesh ? 'leftarm.mesh' : undefined);
+      spawnLimb('Right Arm', 1.5, 3.0, 0, 1.0, 2.0, 1.0, 245, 205, 48, useMesh ? 'rightarm.mesh' : undefined);
+      spawnLimb('Left Leg', -0.5, 1.0, 0, 1.0, 2.0, 1.0, 164, 189, 71, useMesh ? 'leftleg.mesh' : undefined);
+      spawnLimb('Right Leg', 0.5, 1.0, 0, 1.0, 2.0, 1.0, 164, 189, 71, useMesh ? 'rightleg.mesh' : undefined);
+      logOutput(`Inserted ${useMesh ? 'R6 Mesh Rig' : 'R6 Block Rig'} (6 parts)`);
+    }
+    if (state && state.screen === 1 && !playMode && activeDocTab === 'place') {
+      glViewport.render(state);
+    }
+  }
+
+  function alignSelectedPart(axis: 'X' | 'Y' | 'Z', mode: 'Min' | 'Center' | 'Max'): void {
+    const sel = (state?.parts || []).find((p) => p.id === state?.selectedId);
+    if (!sel) {
+      logOutput('Align Tool: select a part first.');
+      return;
+    }
+    let { x, y, z } = sel;
+    if (axis === 'X') {
+      x = mode === 'Min' ? -sel.sx * 0.5 : mode === 'Max' ? sel.sx * 0.5 : 0;
+    } else if (axis === 'Y') {
+      y = mode === 'Min' ? sel.sy * 0.5 : mode === 'Max' ? 10 - sel.sy * 0.5 : 5;
+    } else {
+      z = mode === 'Min' ? -sel.sz * 0.5 : mode === 'Max' ? sel.sz * 0.5 : 0;
+    }
+    dispatchEvent(19, sel.id, `pos=${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}`);
+    logOutput(`Aligned ${sel.name} on ${axis} (${mode}) -> (${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)})`);
+  }
+
+  function captureViewportScreenshot(): void {
+    const vp = glViewport as unknown as { captureScreenshot?: () => string | null };
+    const dataUrl = vp.captureScreenshot?.();
+    if (!dataUrl) {
+      logOutput('Screen Shot: viewport capture returned empty image.');
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = 'RobloxStudio-Screenshot.png';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    const b64Len = dataUrl.includes(',') ? dataUrl.split(',')[1].length : dataUrl.length;
+    const approxBytes = Math.round((b64Len * 3) / 4);
+    logOutput(`Saved RobloxStudio-Screenshot.png (~${approxBytes} bytes)`);
+  }
+
+  window.addEventListener('rbx-studio-action', (ev: Event) => {
+    const detail = (ev as CustomEvent<Record<string, unknown>>).detail;
+    if (!detail || typeof detail !== 'object') return;
+    const type = String(detail.type || '');
+    if (type === 'insert_service') {
+      const cls = String(detail.className || '');
+      if (cls) logOutput(`Inserted service ${cls}`);
+    } else if (type === 'rig') {
+      const rawKind = String(detail.kind || 'r6_block').toLowerCase();
+      if (rawKind.includes('r15')) {
+        insertAvatarRig('r15_block');
+      } else if (rawKind.includes('mesh')) {
+        insertAvatarRig('r6_mesh');
+      } else {
+        insertAvatarRig('r6_block');
+      }
+    } else if (type === 'align') {
+      const axis = String(detail.axis || 'Y').toUpperCase();
+      const mode = String(detail.mode || 'Min');
+      if ((axis === 'X' || axis === 'Y' || axis === 'Z') && (mode === 'Min' || mode === 'Center' || mode === 'Max')) {
+        alignSelectedPart(axis, mode);
+      }
+    } else if (type === 'collision_groups') {
+      logOutput('Updated Collision Groups matrix');
+    }
+  });
 
   function setStatus(_msg: string): void {
     // Authentic Roblox Studio 0.578 has no bottom debug status bar.
@@ -2414,6 +3069,12 @@ export function bootStudioWasmUi(): void {
       return;
     }
 
+    if (dropX === 0 && dropZ === 0) {
+      dropX = 8;
+      dropY = 2.0;
+      dropZ = 0;
+    }
+
     exp.rbx_wasm_reset_arena();
     scratchPtr = 0;
     const ptr = exp.rbx_wasm_alloc(bytes.length);
@@ -2504,7 +3165,11 @@ export function bootStudioWasmUi(): void {
     | 'placePartAction'
     | 'groupSelectionAction'
     | 'lockToolAction'
-    | 'playGameActionGroup';
+    | 'playGameActionGroup'
+    | 'actionParticleEffects'
+    | 'createConstraintAction'
+    | 'toggleUIMenuAction'
+    | 'selectionRenderModeGroup';
 
   interface RibbonSplitMenuItem {
     name: string;
@@ -2514,6 +3179,7 @@ export function bootStudioWasmUi(): void {
     icon16: string;
     playMode?: StudioPlayMode;
     insertClass?: string;
+    selectionStyle?: 'outline' | 'box' | 'both';
     livePart?: { name: string; shape: number; sx: number; sy: number; sz: number };
   }
 
@@ -2630,6 +3296,85 @@ export function bootStudioWasmUi(): void {
         playMode: 'run',
       },
     ],
+    actionParticleEffects: [
+      'ParticleEmitter',
+      'Fire',
+      'Smoke',
+      'Sparkles',
+      'PointLight',
+      'SpotLight',
+      'SurfaceLight',
+      'Beam',
+      'Trail',
+      'Explosion',
+    ].map((cls) => ({
+      name: `insert_${cls}`,
+      label: cls,
+      value: cls,
+      tooltip: `Insert ${cls} into selected part or Workspace`,
+      icon16: ICON_MAP.ribbon.actionParticleEffects?.icon16 || '/studio-icons/ribbon_part_block_16.png',
+      insertClass: cls,
+    })),
+    createConstraintAction: [
+      'WeldConstraint',
+      'HingeConstraint',
+      'RopeConstraint',
+      'RodConstraint',
+      'SpringConstraint',
+      'PrismaticConstraint',
+      'BallSocketConstraint',
+      'AlignPosition',
+      'AlignOrientation',
+      'Attachment',
+    ].map((cls) => ({
+      name: `insert_${cls}`,
+      label: cls,
+      value: cls,
+      tooltip: `Insert ${cls} into selected part`,
+      icon16: ICON_MAP.ribbon.createConstraintAction?.icon16 || '/studio-icons/ribbon_part_block_16.png',
+      insertClass: cls,
+    })),
+    toggleUIMenuAction: [
+      'ScreenGui',
+      'Frame',
+      'TextLabel',
+      'TextButton',
+      'ImageLabel',
+      'ImageButton',
+      'ScrollingFrame',
+      'UIListLayout',
+      'UICorner',
+    ].map((cls) => ({
+      name: `insert_${cls}`,
+      label: cls,
+      value: cls,
+      tooltip: `Insert ${cls} into StarterGui or selected container`,
+      icon16: ICON_MAP.ribbon.toggleUIMenuAction?.icon16 || '/studio-icons/ribbon_part_block_16.png',
+      insertClass: cls,
+    })),
+    selectionRenderModeGroup: [
+      {
+        name: 'selectionStyleOutline',
+        label: 'Outlines',
+        tooltip: 'Show selection outlines only',
+        icon16: ICON_MAP.ribbon.selectionRenderModeGroup?.icon16 || '/studio-icons/ribbon_part_block_16.png',
+        selectionStyle: 'outline',
+      },
+      {
+        name: 'selectionStyleBox',
+        label: 'Bounding Boxes',
+        tooltip: 'Show selection bounding box only',
+        icon16: ICON_MAP.ribbon.selectionRenderModeGroup?.icon16 || '/studio-icons/ribbon_part_block_16.png',
+        selectionStyle: 'box',
+      },
+      {
+        name: 'selectionStyleBoth',
+        label: 'Both',
+        tooltip: 'Show selection outlines and bounding box',
+        icon16: ICON_MAP.ribbon.selectionRenderModeGroup?.icon16 || '/studio-icons/ribbon_part_block_16.png',
+        selectionStyle: 'both',
+      },
+    ],
   };
 
   function resolveRibbonSplitMenuKey(id: string, action?: string): RibbonSplitMenuKey | null {
@@ -2638,6 +3383,10 @@ export function bootStudioWasmUi(): void {
       'groupSelectionAction',
       'lockToolAction',
       'playGameActionGroup',
+      'actionParticleEffects',
+      'createConstraintAction',
+      'toggleUIMenuAction',
+      'selectionRenderModeGroup',
     ];
     for (const k of keys) {
       if (id === k || action === k) return k;
@@ -2694,7 +3443,6 @@ export function bootStudioWasmUi(): void {
     if (wasOpen) return;
 
     const r = anchorEl.getBoundingClientRect();
-    const isDark = state?.theme === 'dark';
     const menu = document.createElement('div');
     menu.className = 'st-play-dropdown-menu';
     menu.setAttribute('role', 'menu');
@@ -2704,22 +3452,23 @@ export function bootStudioWasmUi(): void {
     menu.style.left = `${Math.max(4, Math.min(window.innerWidth - 180, Math.round(r.left)))}px`;
     menu.style.top = `${Math.round(r.bottom + 2)}px`;
     menu.style.minWidth = '156px';
-    menu.style.padding = '3px';
     menu.style.zIndex = '1200';
-    menu.style.background = isDark ? '#2d2d2d' : '#f7f7f7';
-    menu.style.color = isDark ? '#f0f0f0' : '#1e1e1e';
-    menu.style.border = `1px solid ${isDark ? '#4a4a4a' : '#b9b9b9'}`;
-    menu.style.boxShadow = '0 4px 12px rgba(0,0,0,0.22)';
     menu.style.display = 'flex';
     menu.style.flexDirection = 'column';
     menu.style.gap = '1px';
+    menu.style.maxHeight = '320px';
+    menu.style.overflowY = 'auto';
 
     const items = RIBBON_SPLIT_MENUS[menuKey];
     const anchorVerb = Number(anchorEl.dataset.splitVerb || 0);
     for (const def of items) {
-      const isSelected = Boolean(def.playMode && selectedPlayMode === def.playMode);
+      const isSelected = Boolean(
+        (def.playMode && selectedPlayMode === def.playMode) ||
+          (def.selectionStyle && selectionStyle === def.selectionStyle),
+      );
       const item = document.createElement('button');
       item.type = 'button';
+      item.className = `st-play-dropdown-item${isSelected ? ' is-selected' : ''}`;
       item.setAttribute('role', 'menuitem');
       item.dataset.splitItemAction = def.name;
       if (def.playMode) {
@@ -2727,28 +3476,23 @@ export function bootStudioWasmUi(): void {
         item.dataset.playAction = def.name;
       }
       item.title = def.tooltip;
-      item.style.display = 'flex';
-      item.style.alignItems = 'center';
-      item.style.gap = '8px';
-      item.style.padding = '5px 10px';
-      item.style.border = 'none';
-      item.style.background = isSelected ? (isDark ? '#3f4f66' : '#dcebfa') : 'transparent';
-      item.style.color = 'inherit';
-      item.style.fontSize = '12px';
-      item.style.textAlign = 'left';
-      item.style.cursor = 'pointer';
-      item.innerHTML = `${imgIcon(def.icon16, 16)}<span>${escapeHtml(def.label)}</span>`;
-      item.addEventListener('pointerenter', () => {
-        item.style.background = isDark ? '#445772' : '#cbe4fc';
-      });
-      item.addEventListener('pointerleave', () => {
-        item.style.background = isSelected ? (isDark ? '#3f4f66' : '#dcebfa') : 'transparent';
-      });
+      const itemIcon =
+        def.insertClass && menuKey !== 'placePartAction' && menuKey !== 'groupSelectionAction'
+          ? classSpriteHtml(def.insertClass, '', 'st-exp-icon')
+          : imgIcon(def.icon16, 16);
+      item.innerHTML = `${itemIcon}<span>${escapeHtml(def.label)}</span>`;
       item.addEventListener('click', (ev) => {
         ev.stopPropagation();
         closeRibbonSplitMenu();
         if (def.playMode) {
           launchPlayMode(def.playMode);
+          return;
+        }
+        if (def.selectionStyle) {
+          selectionStyle = def.selectionStyle;
+          applyViewportRenderOptions();
+          logOutput(`Selection Style = ${def.label}`);
+          if (state) renderRibbon(state);
           return;
         }
         if (playMode && def.livePart) {
@@ -2763,12 +3507,19 @@ export function bootStudioWasmUi(): void {
           return;
         }
         const matchedVerb = findRibbonVerb(def.name, def.label);
-        if (matchedVerb !== undefined) {
+        if (matchedVerb !== undefined && !def.insertClass) {
           dispatchEvent(9, matchedVerb);
           return;
         }
         if (def.insertClass) {
-          dispatchEvent(24, 0, def.insertClass);
+          const targetId =
+            menuKey === 'actionParticleEffects' || menuKey === 'createConstraintAction'
+              ? state && state.selectedId >= 100
+                ? state.selectedId
+                : 0
+              : 0;
+          dispatchEvent(24, targetId, def.insertClass);
+          logOutput(`Inserted ${def.insertClass}`);
           return;
         }
         if (anchorVerb > 0) {
@@ -2955,6 +3706,23 @@ export function bootStudioWasmUi(): void {
     const gIdx = (b.action && gizmoMap[b.action]) ?? gizmoMap[b.label];
     const isGizmoActive = gIdx !== undefined && st.gizmoTool === gIdx;
     const isToolboxActive = (b.action === 'luaToolboxAction' || b.id === 'luaToolboxAction' || b.label === 'Toolbox') && toolboxOpen;
+    const actKey = b.action || b.id || '';
+    const selPartObj = (st.parts || []).find((p) => p.id === st.selectedId);
+    const isExtraActive =
+      ((actKey === 'anchorAction' || b.label === 'Anchor') && Boolean(selPartObj?.anchored)) ||
+      ((actKey === 'lockAction' || actKey === 'lockToolAction' || b.label === 'Lock') &&
+        (lockModeActive || (st.selectedId >= 100 && lockedPartIds.has(st.selectedId)))) ||
+      (actKey === 'editPivotAction' && pivotEditActive) ||
+      (actKey === 'togglePivotSnapAction' && pivotSnapActive) ||
+      (actKey === 'audioToggleAction' && audioMuted) ||
+      ((actKey === 'toggle3DGridAction' || actKey === 'toggleShowGridAction') && showGridActive) ||
+      (actKey === 'toggleGridMaterialAction' && gridMaterialActive) ||
+      (actKey === 'gridSizeToTwoAction' && gridSizeStuds === 2) ||
+      (actKey === 'gridSizeToFourAction' && gridSizeStuds === 4) ||
+      (actKey === 'gridSizeToSixteenAction' && gridSizeStuds === 16) ||
+      (actKey === 'toggleWireframeRenderingAction' && wireframeActive) ||
+      (actKey === 'DEPRECATED_toggleBoundingBoxVisibilityAction' && boundingBoxesActive) ||
+      (actKey === 'showWeldsAction' && showWeldsActive);
     const running = isSimulationRunning(st);
     const isStart = isSimStartBtn(b.id, b.label);
     const isPause = isSimPauseBtn(b.id, b.label);
@@ -2982,7 +3750,7 @@ export function bootStudioWasmUi(): void {
     }
     const iconSrc = ribbonIconUrl(b, sz);
     const cls = small ? 'st-rib-btn-small' : 'st-rib-btn st-rib-large-btn';
-    const btnHtml = `<button type="button" class="${cls}${b.active || isGizmoActive || isToolboxActive ? ' is-active' : ''}" data-rib-verb="${b.verb}" data-rib-label="${escapeHtml(b.label)}" data-rib-action="${escapeHtml(b.action || '')}" data-rib-id="${escapeHtml(b.id)}"${isDisabled ? ' disabled aria-disabled="true"' : ''}${titleAttr}>${imgIcon(iconSrc, sz)}<span>${escapeHtml(b.label)}</span></button>`;
+    const btnHtml = `<button type="button" class="${cls}${b.active || isGizmoActive || isToolboxActive || isExtraActive ? ' is-active' : ''}" data-rib-verb="${b.verb}" data-rib-label="${escapeHtml(b.label)}" data-rib-action="${escapeHtml(b.action || '')}" data-rib-id="${escapeHtml(b.id)}"${isDisabled ? ' disabled aria-disabled="true"' : ''}${titleAttr}>${imgIcon(iconSrc, sz)}<span>${escapeHtml(b.label)}</span></button>`;
     if (splitKey) {
       const disabledAttr = isDisabled ? ' disabled aria-disabled="true"' : '';
       const splitCls = small ? 'st-rib-split is-small' : 'st-rib-split';
@@ -3079,7 +3847,8 @@ export function bootStudioWasmUi(): void {
     });
 
     ribbonBody.querySelectorAll('.st-rib-btn, .st-rib-btn-small').forEach((el) => {
-      el.addEventListener('click', () => {
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
         const htmlEl = el as HTMLButtonElement;
         if (htmlEl.disabled || htmlEl.hasAttribute('disabled')) return;
         const lbl = htmlEl.dataset.ribLabel || '';
@@ -3119,14 +3888,221 @@ export function bootStudioWasmUi(): void {
         else if (action === 'toggleBasicObjectsDockAction' || lbl === 'Insert Object') {
           setModalAnchor('insert_object', htmlEl);
           dispatchEvent(14, 0, 'insert_object');
-        }
-        else if (action === 'managePluginsAction' || lbl === 'Manage Plugins') {
+        } else if (action === 'managePluginsAction' || action === 'openPluginsFolderAction' || lbl === 'Manage Plugins' || lbl === 'Plugins Folder') {
           clearModalAnchor();
-          dispatchEvent(14, 0, 'manage_plugins');
+          openLocalModal('manage_plugins', htmlEl);
         }
         else if (action === 'luaGameSettingsAction' || lbl === 'Game Settings') {
           clearModalAnchor();
           dispatchEvent(14, 0, 'game_settings');
+        }
+        else if (action === 'insertBasicObject' || id === 'insertBasicObject' || lbl === 'Spawn') {
+          dispatchEvent(24, 0, 'SpawnLocation');
+          logOutput('Inserted SpawnLocation');
+        }
+        else if (action === 'insertModelAction' || id === 'insertModelAction') {
+          pickAndInsertModelFile();
+        }
+        else if (action === 'insertServiceAction' || id === 'insertServiceAction' || lbl === 'Service') {
+          openLocalModal('insert_service', htmlEl);
+        }
+        else if (action === 'actionParticleEffects' || id === 'actionParticleEffects' || lbl === 'Effects') {
+          openRibbonSplitMenu('actionParticleEffects', htmlEl);
+        }
+        else if (action === 'createConstraintAction' || id === 'createConstraintAction' || lbl === 'Create') {
+          openRibbonSplitMenu('createConstraintAction', htmlEl);
+        }
+        else if (
+          action === 'toggleUIMenuAction' ||
+          id === 'toggleUIMenuAction' ||
+          action === 'RobloxUIEditor' ||
+          id === 'RobloxUIEditor' ||
+          lbl === 'UI' ||
+          lbl === 'UI Editor'
+        ) {
+          openRibbonSplitMenu('toggleUIMenuAction', htmlEl);
+        }
+        else if (
+          !playMode &&
+          (action === 'anchorAction' || id === 'anchorAction' || lbl === 'Anchor')
+        ) {
+          const sel = (state?.parts || []).find((p) => p.id === state?.selectedId);
+          if (sel) {
+            const next = !sel.anchored;
+            dispatchEvent(19, sel.id, `anchored=${next ? '1' : '0'}`);
+            if (selectedIds.size > 1) {
+              logOutput(`Anchored = ${next} on ${selectedIds.size} selected parts`);
+            } else {
+              logOutput(`${sel.name}.Anchored = ${next}`);
+            }
+            if (state) renderRibbon(state);
+          } else {
+            logOutput('Anchor: select a part first.');
+          }
+        }
+        else if (action === 'lockAction' || id === 'lockAction' || action === 'lockToolAction' || id === 'lockToolAction' || lbl === 'Lock') {
+          const selId = state?.selectedId || 0;
+          if (selId >= 100) {
+            if (lockedPartIds.has(selId)) {
+              lockedPartIds.delete(selId);
+              logOutput(`Unlocked instance #${selId}`);
+            } else {
+              lockedPartIds.add(selId);
+              logOutput(`Locked instance #${selId}`);
+            }
+          } else {
+            lockModeActive = !lockModeActive;
+            logOutput(`Lock mode ${lockModeActive ? 'enabled' : 'disabled'}`);
+          }
+          if (state) renderRibbon(state);
+        }
+        else if (action === 'negateSelectionAction' || id === 'negateSelectionAction' || lbl === 'Negate') {
+          handleCsgNegate();
+        }
+        else if (action === 'unionSelectionAction' || id === 'unionSelectionAction' || lbl === 'Union') {
+          handleCsgUnion();
+        }
+        else if (action === 'intersectSelectionAction' || id === 'intersectSelectionAction' || lbl === 'Intersect') {
+          handleCsgIntersect();
+        }
+        else if (action === 'separateSelectionAction' || id === 'separateSelectionAction' || lbl === 'Separate') {
+          handleCsgSeparate();
+        }
+        else if (action === 'editPivotAction' || id === 'editPivotAction' || lbl === 'Edit Pivot') {
+          pivotEditActive = !pivotEditActive;
+          logOutput(`Edit Pivot ${pivotEditActive ? 'enabled' : 'disabled'}`);
+          if (state) renderRibbon(state);
+        }
+        else if (action === 'togglePivotSnapAction' || id === 'togglePivotSnapAction' || lbl === 'Snap') {
+          pivotSnapActive = !pivotSnapActive;
+          logOutput(`Pivot Snap ${pivotSnapActive ? 'enabled' : 'disabled'}`);
+          if (state) renderRibbon(state);
+        }
+        else if (action === 'clearPivotAction' || id === 'clearPivotAction' || lbl === 'Reset') {
+          pivotEditActive = false;
+          logOutput('Reset pivot offset to part center');
+          if (state) renderRibbon(state);
+        }
+        else if (action === 'alignToolAction' || id === 'alignToolAction' || lbl === 'Align Tool') {
+          openLocalModal('align_tool', htmlEl);
+        }
+        else if (action === 'collisionGroupsEditorAction' || id === 'collisionGroupsEditorAction' || lbl === 'Collision Groups') {
+          openLocalModal('collision_groups', htmlEl);
+        }
+        else if (action === 'executeScriptAction' || id === 'executeScriptAction' || lbl === 'Run Script') {
+          pickAndRunScriptFile();
+        }
+        else if (action === 'rigBuilderAction' || id === 'rigBuilderAction' || lbl === 'Build Rig') {
+          openLocalModal('rig_builder', htmlEl);
+        }
+        else if (action === 'createAccessoryAction' || id === 'createAccessoryAction' || lbl === 'Accessory') {
+          dispatchEvent(24, 0, 'Accessory');
+          const accId = state?.selectedId || 0;
+          dispatchEvent(24, accId >= 100 ? accId : 0, 'Part');
+          const handleId = state?.selectedId || 0;
+          if (handleId >= 100 && handleId !== accId) {
+            dispatchEvent(16, handleId, 'Handle');
+            dispatchEvent(19, handleId, 'pos=8.00,2.00,0.00');
+            dispatchEvent(19, handleId, 'size=1.00,1.00,1.00');
+          }
+          logOutput('Inserted Accessory with Handle Part');
+        }
+        else if (action === 'audioToggleAction' || id === 'audioToggleAction' || lbl === 'Mute') {
+          audioMuted = !audioMuted;
+          document.querySelectorAll<HTMLMediaElement>('audio, video').forEach((el) => {
+            el.muted = audioMuted;
+          });
+          sendBridgeMessage('set_prop', { patch: { muted: audioMuted } });
+          logOutput(`Audio ${audioMuted ? 'muted' : 'unmuted'}`);
+          if (state) renderRibbon(state);
+        }
+        else if (action === 'cleanupServersAndPlayersAction' || id === 'cleanupServersAndPlayersAction' || lbl === 'Cleanup') {
+          stopPlayViewport();
+          dispatchEvent(9, 25);
+          logOutput('Cleaned up active test session');
+        }
+        else if (action === 'toggle3DGridAction' || action === 'toggleShowGridAction' || lbl === 'Show Grid') {
+          showGridActive = !showGridActive;
+          applyViewportRenderOptions();
+          logOutput(`Show Grid ${showGridActive ? 'enabled' : 'disabled'}`);
+          if (state) renderRibbon(state);
+        }
+        else if (action === 'toggleGridMaterialAction' || lbl === 'Grid Material') {
+          gridMaterialActive = !gridMaterialActive;
+          showGridActive = gridMaterialActive || showGridActive;
+          applyViewportRenderOptions();
+          logOutput(`Grid Material ${gridMaterialActive ? 'enabled' : 'disabled'}`);
+          if (state) renderRibbon(state);
+        }
+        else if (action === 'gridSizeToTwoAction' || lbl === '2 Studs') {
+          gridSizeStuds = 2;
+          showGridActive = true;
+          applyViewportRenderOptions();
+          logOutput('Grid size set to 2 studs');
+          if (state) renderRibbon(state);
+        }
+        else if (action === 'gridSizeToFourAction' || lbl === '4 Studs') {
+          gridSizeStuds = 4;
+          showGridActive = true;
+          applyViewportRenderOptions();
+          logOutput('Grid size set to 4 studs');
+          if (state) renderRibbon(state);
+        }
+        else if (action === 'gridSizeToSixteenAction' || lbl === '16 Studs') {
+          gridSizeStuds = 16;
+          showGridActive = true;
+          applyViewportRenderOptions();
+          logOutput('Grid size set to 16 studs');
+          if (state) renderRibbon(state);
+        }
+        else if (action === 'toggleWireframeRenderingAction' || lbl === 'Wireframe Rendering') {
+          wireframeActive = !wireframeActive;
+          applyViewportRenderOptions();
+          logOutput(`Wireframe Rendering ${wireframeActive ? 'enabled' : 'disabled'}`);
+          if (state) renderRibbon(state);
+        }
+        else if (action === 'DEPRECATED_toggleBoundingBoxVisibilityAction' || lbl === 'Bounding Boxes') {
+          boundingBoxesActive = !boundingBoxesActive;
+          applyViewportRenderOptions();
+          logOutput(`Bounding Boxes ${boundingBoxesActive ? 'enabled' : 'disabled'}`);
+          if (state) renderRibbon(state);
+        }
+        else if (action === 'selectionRenderModeGroup' || lbl === 'Selection Style') {
+          openRibbonSplitMenu('selectionRenderModeGroup', htmlEl);
+        }
+        else if (action === 'showWeldsAction' || lbl === 'Show Welds') {
+          showWeldsActive = !showWeldsActive;
+          applyViewportRenderOptions();
+          logOutput(`Show Welds ${showWeldsActive ? 'enabled' : 'disabled'}`);
+          if (state) renderRibbon(state);
+        }
+        else if (action === 'actionFullScreen' || action === 'toggleFullScreen' || lbl === 'Full Screen') {
+          if (document.fullscreenElement) {
+            void document.exitFullscreen().catch(() => {});
+          } else {
+            void document.documentElement.requestFullscreen().catch(() => {});
+          }
+        }
+        else if (action === 'screenShotAction' || action === 'takeScreenShotAction' || lbl === 'Screen Shot') {
+          captureViewportScreenshot();
+        }
+        else if (action === 'testStatsAction') {
+          logStatsSnapshot('stats');
+        }
+        else if (action === 'testRenderStatsAction') {
+          logStatsSnapshot('render');
+        }
+        else if (action === 'testPhysicsStatsAction') {
+          logStatsSnapshot('physics');
+        }
+        else if (action === 'testNetworkStatsAction') {
+          logStatsSnapshot('network');
+        }
+        else if (action === 'testSummaryStatsAction') {
+          logStatsSnapshot('summary');
+        }
+        else if (action === 'testClearStatsAction') {
+          logOutput('Stats output cleared');
         }
         else if (
           playMode &&
@@ -3235,6 +4211,37 @@ export function bootStudioWasmUi(): void {
               picker.click();
             }
           }
+        } else if (
+          !playMode &&
+          (action === 'duplicateSelectionAction' ||
+            id === 'duplicateSelectionAction' ||
+            lbl === 'Duplicate') &&
+          selectedIds.size > 1
+        ) {
+          const ids = Array.from(selectedIds);
+          const dupIds: number[] = [];
+          for (const sid of ids) {
+            const before = new Set((state?.parts || []).map((p) => p.id));
+            dispatchEvent(10, sid);
+            dispatchEvent(9, verb);
+            const after = state?.parts || [];
+            const created = after.find((p) => !before.has(p.id));
+            if (created) dupIds.push(created.id);
+          }
+          if (dupIds.length > 0) {
+            applyMarqueeSelection(dupIds, false);
+          }
+          logOutput(`Duplicated ${ids.length} selected instances`);
+        } else if (
+          !playMode &&
+          (action === 'groupSelectionAction' ||
+            id === 'groupSelectionAction' ||
+            lbl === 'Group') &&
+          selectedIds.size > 1
+        ) {
+          const ids = Array.from(selectedIds);
+          logOutput(`Group: grouping ${ids.length} selected instances`);
+          dispatchEvent(9, verb);
         } else if (action === 'actionColorSelector' || lbl === 'Color') {
           setModalAnchor('color_picker', htmlEl);
           dispatchEvent(14, state && state.selectedId >= 100 ? state.selectedId : 0, 'color_picker');
@@ -3290,6 +4297,9 @@ export function bootStudioWasmUi(): void {
     if (qabCaretImg) {
       qabCaretImg.src = `/studio-icons/dropdown_arrow_${themeKey}.png`;
     }
+    outputToolbar.querySelectorAll<HTMLImageElement>('img.st-output-dd-caret').forEach((img) => {
+      img.src = `/studio-icons/dropdown_arrow_${themeKey}.png`;
+    });
     const q = explorerFilter.trim().toLowerCase();
     const byId = new Map<number, StudioExplorerNode>();
     for (const n of st.explorer || []) byId.set(n.id, n);
@@ -3333,7 +4343,9 @@ export function bootStudioWasmUi(): void {
         const extras = liveExtrasFor(n);
         const hasKids = kids.length > 0 || extras.length > 0;
         const open = q ? true : expandedNodes.has(n.id);
-        const isSel = selectedLivePartId === null && st.selectedId === n.id;
+        const isSel =
+          selectedLivePartId === null &&
+          (selectedIds.size > 0 ? selectedIds.has(n.id) : st.selectedId === n.id);
         const twistyHtml = hasKids
           ? `<img class="st-exp-twisty-img" src="/studio-icons/explorer_${open ? 'expanded' : 'collapsed'}_${themeKey}.png" alt="" />`
           : '';
@@ -3511,7 +4523,7 @@ export function bootStudioWasmUi(): void {
       output: st.output,
       partsLen: st.parts?.length || 0,
       gamesLen: st.games?.length || 0,
-      activeModal: st.activeModal || '',
+      activeModal: st.activeModal || localActiveModal || '',
       ctx: st.contextMenu,
       canUndo: st.canUndo,
       canRedo: st.canRedo,
@@ -3607,6 +4619,10 @@ export function bootStudioWasmUi(): void {
     tabsEl.style.visibility = onStart ? 'hidden' : 'visible';
     collabBtn.style.visibility = onStart ? 'hidden' : 'visible';
 
+    const selArr = Array.from(selectedIds).sort((a, b) => a - b);
+    if (selArr.length === 0 && st.selectedId > 0) {
+      selectedIds.add(st.selectedId);
+    }
     if (onStart) {
       if (playMode) stopPlayViewport();
       if (document.activeElement !== startSearch) startSearch.value = st.search || '';
@@ -3646,11 +4662,15 @@ export function bootStudioWasmUi(): void {
     renderFileMenu(st);
     renderAccountMenu(st);
 
-    const activeModalName = st.activeModal || '';
+    const activeModalName = st.activeModal || localActiveModal || '';
     if (!activeModalName || (modalAnchorRect && modalAnchorRect.modalName !== activeModalName)) {
       modalAnchorRect = null;
     }
-    renderStudioModal(modalLayer, st, dispatchEvent, {
+    const modalState: StudioUiState =
+      activeModalName && st.activeModal !== activeModalName
+        ? { ...st, activeModal: activeModalName }
+        : st;
+    renderStudioModal(modalLayer, modalState, dispatchEvent, {
       wasmBytes: wasmByteLength,
       onOpenFile: () => void nativeInput?.openFile(),
       onSaveFile: () => void nativeInput?.saveFile(false),
@@ -3680,14 +4700,18 @@ export function bootStudioWasmUi(): void {
 
   /* ---- 60 FPS Hardware WebGL2 3D Viewport ---- */
   function drawViewport(now: number): void {
-    const dt = Math.min(0.1, Math.max(0.001, (now - lastTs) / 1000));
+    const rawMs = Math.max(1, now - lastTs);
+    const dt = Math.min(0.1, Math.max(0.001, rawMs / 1000));
     lastTs = now;
+    lastFrameMs = rawMs;
+    const instFps = Math.min(240, 1000 / rawMs);
+    smoothedFps = smoothedFps * 0.9 + instFps * 0.1;
     if (exp) {
       exp.rbx_studio_wasm_step(dt);
     }
     if (state && state.screen === 1 && !playMode && activeDocTab === 'place') {
       const st = syncState() || state;
-      glViewport.render(st);
+      glViewport.render(st, selectedIds);
     }
     window.requestAnimationFrame(drawViewport);
   }
@@ -3763,8 +4787,7 @@ export function bootStudioWasmUi(): void {
     const isDbl = id === lastExpClickId && now - lastExpClickTs < 400;
     lastExpClickId = isDbl ? 0 : id;
     lastExpClickTs = now;
-    selectedLivePartId = null;
-    dispatchEvent(10, id);
+    applySelectionClick(id, { ctrlKey: ev.ctrlKey, shiftKey: ev.shiftKey });
     if (isDbl) {
       activateExplorerNode(id);
     }
@@ -3795,9 +4818,20 @@ export function bootStudioWasmUi(): void {
       ev.preventDefault();
       const inp = propsBody.querySelector('[data-prop-name]') as HTMLInputElement | null;
       if (inp) { inp.focus(); inp.select(); }
-    } else if (ev.key === 'Delete' && state.selectedId > 0) {
+    } else if (ev.key === 'Delete' && (state.selectedId > 0 || selectedIds.size > 0)) {
       ev.preventDefault();
-      dispatchEvent(9, 26, '');
+      if (selectedIds.size > 1) {
+        const toDelete = Array.from(selectedIds);
+        selectedIds.clear();
+        for (const did of toDelete) {
+          dispatchEvent(10, did);
+          dispatchEvent(9, 26, '');
+        }
+        logOutput(`Deleted ${toDelete.length} selected instances`);
+      } else {
+        selectedIds.clear();
+        dispatchEvent(9, 26, '');
+      }
     } else if (ev.key === 'Enter' && state.selectedId > 0) {
       ev.preventDefault();
       activateExplorerNode(state.selectedId);
@@ -4025,6 +5059,39 @@ export function bootStudioWasmUi(): void {
   function closeOutputOptsMenu(): void {
     outputOptsMenu.hidden = true;
     outputOptsBtn.setAttribute('aria-expanded', 'false');
+    outputMsgMenu.hidden = true;
+    outputMsgBtn.setAttribute('aria-expanded', 'false');
+    outputCtxMenuDrop.hidden = true;
+    outputCtxBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function updateOutputFilterLabels(): void {
+    const levelLabels: Record<OutputLevel, string> = {
+      print: 'Output',
+      info: 'Information',
+      warning: 'Warning',
+      error: 'Error',
+    };
+    if (outputEnabledLevels.size === 4) {
+      outputMsgLabel.textContent = 'All Messages';
+    } else if (outputEnabledLevels.size === 0) {
+      outputMsgLabel.textContent = 'None';
+    } else if (outputEnabledLevels.size === 1) {
+      const only = Array.from(outputEnabledLevels)[0];
+      outputMsgLabel.textContent = levelLabels[only];
+    } else {
+      outputMsgLabel.textContent = `${outputEnabledLevels.size} selected`;
+    }
+
+    if (outputEnabledContexts.size === 3) {
+      outputCtxLabel.textContent = 'All Contexts';
+    } else if (outputEnabledContexts.size === 0) {
+      outputCtxLabel.textContent = 'None';
+    } else if (outputEnabledContexts.size === 1) {
+      outputCtxLabel.textContent = Array.from(outputEnabledContexts)[0];
+    } else {
+      outputCtxLabel.textContent = `${outputEnabledContexts.size} selected`;
+    }
   }
 
   outputFilterInput.addEventListener('input', () => {
@@ -4032,24 +5099,59 @@ export function bootStudioWasmUi(): void {
     renderOutputDock();
   });
 
-  outputToolbar.querySelectorAll<HTMLButtonElement>('[data-out-level]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const lvl = (btn.dataset.outLevel || 'all') as 'all' | OutputLevel;
-      outputLevelFilter = lvl;
-      outputToolbar.querySelectorAll('[data-out-level]').forEach((b) => {
-        b.classList.toggle('is-active', b === btn);
-      });
+  outputMsgBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const nextOpen = outputMsgMenu.hidden;
+    closeOutputOptsMenu();
+    outputMsgMenu.hidden = !nextOpen;
+    outputMsgBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+  });
+
+  outputMsgMenu.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+  });
+
+  outputMsgMenu.querySelectorAll<HTMLInputElement>('input[data-out-lvl]').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      const lvl = cb.dataset.outLvl as OutputLevel;
+      if (cb.checked) outputEnabledLevels.add(lvl);
+      else outputEnabledLevels.delete(lvl);
+      updateOutputFilterLabels();
+      renderOutputDock();
+    });
+  });
+
+  outputCtxBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const nextOpen = outputCtxMenuDrop.hidden;
+    closeOutputOptsMenu();
+    outputCtxMenuDrop.hidden = !nextOpen;
+    outputCtxBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+  });
+
+  outputCtxMenuDrop.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+  });
+
+  outputCtxMenuDrop.querySelectorAll<HTMLInputElement>('input[data-out-ctx]').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      const ctx = cb.dataset.outCtx as OutputContext;
+      if (cb.checked) outputEnabledContexts.add(ctx);
+      else outputEnabledContexts.delete(ctx);
+      updateOutputFilterLabels();
       renderOutputDock();
     });
   });
 
   outputClearBtn.addEventListener('click', () => {
+    closeOutputOptsMenu();
     clearOutputEntries();
   });
 
   outputOptsBtn.addEventListener('click', (ev) => {
     ev.stopPropagation();
     const nextOpen = outputOptsMenu.hidden;
+    closeOutputOptsMenu();
     outputOptsMenu.hidden = !nextOpen;
     outputOptsBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
   });

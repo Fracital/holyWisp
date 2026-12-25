@@ -154,6 +154,8 @@ static const deploy_target_spec DEPLOY_TARGETS[] = {
      "rsync", "https://beta.krunk.io/", 1},
     {"vibestudio-runtime", "web", "/home/dev/src/vibeos", "/var/www/roblox/dist/vibestudio-runtime", NULL, NULL,
      "dist/vibestudio-runtime", "rsync", "https://roblox.in.net/studiowin", 0},
+    {"cantseegravity", "web", "/home/dev/src/cantseegravity", "/var/www/cantseegravity", NULL, NULL, "dist/web",
+     "rsync", "https://cantseegravity.int.eli.gift/", 0},
 };
 
 static const deploy_target_spec *find_deploy_target(const char *target) {

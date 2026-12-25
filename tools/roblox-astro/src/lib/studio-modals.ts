@@ -84,8 +84,25 @@ export interface StudioPartItem {
   canCollide?: boolean;
 }
 
+export type StudioModalId =
+  | 'studio_settings'
+  | 'game_settings'
+  | 'publish_to_roblox'
+  | 'open_from_roblox'
+  | 'beta_features'
+  | 'customize_shortcuts'
+  | 'manage_plugins'
+  | 'about_studio'
+  | 'insert_object'
+  | 'color_picker'
+  | 'material_picker'
+  | 'insert_service'
+  | 'rig_builder'
+  | 'collision_groups'
+  | 'align_tool';
+
 export interface StudioModalState {
-  activeModal?: string;
+  activeModal?: StudioModalId | (string & {});
   contextMenu?: StudioContextMenuState;
   selectedId?: number;
   placeTitle?: string;
@@ -439,6 +456,8 @@ const viewState = {
   publishCreator: '',
   publishGenre: 'All',
   publishPublic: true,
+  alignAxis: 'X' as 'X' | 'Y' | 'Z',
+  alignMode: 'Center' as 'Min' | 'Center' | 'Max',
   escapeInstalled: false,
   lastDispatch: null as StudioUiEventFn | null,
 };
@@ -1566,6 +1585,423 @@ function renderMaterialPicker(
   return backdrop;
 }
 
+const INSERT_SERVICES: ReadonlyArray<{ name: string; spriteIdx: number }> = [
+  { name: 'Lighting', spriteIdx: 13 },
+  { name: 'ReplicatedStorage', spriteIdx: 70 },
+  { name: 'ServerScriptService', spriteIdx: 71 },
+  { name: 'ServerStorage', spriteIdx: 69 },
+  { name: 'StarterGui', spriteIdx: 46 },
+  { name: 'StarterPack', spriteIdx: 20 },
+  { name: 'StarterPlayer', spriteIdx: 79 },
+  { name: 'SoundService', spriteIdx: 31 },
+  { name: 'Teams', spriteIdx: 23 },
+  { name: 'TextChatService', spriteIdx: 143 },
+  { name: 'TweenService', spriteIdx: 0 },
+  { name: 'CollectionService', spriteIdx: 0 },
+];
+
+function renderInsertService(
+  dispatchEvent: StudioUiEventFn,
+  opts?: StudioModalOpts,
+): HTMLElement {
+  const { backdrop, popover } = buildPopoverShell(
+    'Insert Service',
+    'st-insert-popover st-service-popover',
+    dispatchEvent,
+    240,
+    380,
+    opts,
+    { left: 320, top: 118 },
+  );
+
+  const header = el('div', 'st-insert-popover-header', 'Insert Service');
+  header.style.fontSize = '12px';
+  header.style.fontWeight = '600';
+  header.style.color = 'var(--st-fg)';
+  header.style.padding = '6px 8px';
+  header.style.borderBottom = '1px solid var(--st-menu-divider)';
+
+  const list = el('div', 'st-insert-popover-list');
+  list.setAttribute('role', 'listbox');
+
+  for (const svc of INSERT_SERVICES) {
+    const btn = el('button', 'st-insert-popover-item');
+    btn.type = 'button';
+    btn.setAttribute('role', 'option');
+
+    const label = el('span', undefined, svc.name);
+    label.style.whiteSpace = 'nowrap';
+    label.style.overflow = 'hidden';
+    label.style.textOverflow = 'ellipsis';
+    btn.append(createClassSprite(svc.spriteIdx), label);
+
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      dispatchEvent(24, 0, svc.name);
+      window.dispatchEvent(
+        new CustomEvent('rbx-studio-action', {
+          detail: { type: 'insert_service', className: svc.name },
+        }),
+      );
+      closeModal(dispatchEvent);
+    });
+    list.append(btn);
+  }
+
+  popover.append(header, list);
+  return backdrop;
+}
+
+const RIG_OPTIONS: ReadonlyArray<{ kind: string; desc: string; joints: string }> = [
+  { kind: 'R6 Block Rig', desc: 'Classic 6-part blocky avatar', joints: 'Motor6D x6' },
+  { kind: 'R6 Mesh Rig', desc: 'Classic 6-part rounded mesh avatar', joints: 'Motor6D x6' },
+  { kind: 'R15 Block Rig', desc: 'Articulated 15-part blocky avatar', joints: 'Motor6D x15' },
+];
+
+function renderRigBuilder(
+  dispatchEvent: StudioUiEventFn,
+): HTMLElement {
+  const { backdrop, body, footer } = buildDialogShell('Rig Builder', dispatchEvent, 460, 260);
+  const content = el('div', 'st-modal-content');
+  content.style.display = 'flex';
+  content.style.flexDirection = 'column';
+  content.style.gap = '10px';
+  content.style.padding = '12px 14px';
+
+  content.append(styleSectionHeading(el('div', 'st-modal-section', 'Select Avatar Rig')));
+
+  const grid = el('div', 'st-rig-grid');
+  grid.style.display = 'grid';
+  grid.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))';
+  grid.style.gap = '10px';
+
+  for (const rig of RIG_OPTIONS) {
+    const card = el('button', 'st-rig-card');
+    card.type = 'button';
+    card.style.display = 'flex';
+    card.style.flexDirection = 'column';
+    card.style.alignItems = 'center';
+    card.style.justifyContent = 'center';
+    card.style.gap = '6px';
+    card.style.padding = '12px 8px';
+    card.style.border = '1px solid var(--st-input-border, #c8c8c8)';
+    card.style.borderRadius = '4px';
+    card.style.background = 'var(--st-bg, #ffffff)';
+    card.style.color = 'var(--st-fg, #1a1a1a)';
+    card.style.cursor = 'pointer';
+    card.style.textAlign = 'center';
+
+    const title = el('div', 'st-rig-card-title', rig.kind);
+    title.style.fontSize = '12px';
+    title.style.fontWeight = '600';
+
+    const desc = el('div', 'st-rig-card-desc', rig.desc);
+    desc.style.fontSize = '11px';
+    desc.style.color = 'var(--st-muted, #666666)';
+
+    const badge = el('div', 'st-rig-card-meta', rig.joints);
+    badge.style.fontSize = '10px';
+    badge.style.color = 'var(--st-muted, #666666)';
+
+    card.append(title, desc, badge);
+    card.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      window.dispatchEvent(
+        new CustomEvent('rbx-studio-action', {
+          detail: { type: 'rig', kind: rig.kind },
+        }),
+      );
+      closeModal(dispatchEvent);
+    });
+    grid.append(card);
+  }
+
+  content.append(grid);
+  body.append(content);
+  footer.append(makeButton('Cancel', false, () => closeModal(dispatchEvent)));
+  return backdrop;
+}
+
+const COLLISION_GROUPS_KEY = 'rbx-studio-collision-groups';
+
+interface CollisionGroupsData {
+  groups: string[];
+  matrix: Record<string, boolean>;
+}
+
+function collisionPairKey(a: string, b: string): string {
+  return a <= b ? `${a}\0${b}` : `${b}\0${a}`;
+}
+
+function loadCollisionGroups(): CollisionGroupsData {
+  try {
+    const raw = window.localStorage.getItem(COLLISION_GROUPS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<CollisionGroupsData>;
+      const groups = Array.isArray(parsed.groups)
+        ? parsed.groups.filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
+        : [];
+      if (!groups.includes('Default')) groups.unshift('Default');
+      const matrix: Record<string, boolean> = {};
+      if (parsed.matrix && typeof parsed.matrix === 'object') {
+        for (const [k, v] of Object.entries(parsed.matrix)) {
+          matrix[k] = Boolean(v);
+        }
+      }
+      return { groups, matrix };
+    }
+  } catch {
+    // Ignore storage errors or invalid JSON and fall back to default.
+  }
+  return { groups: ['Default'], matrix: {} };
+}
+
+function saveCollisionGroups(data: CollisionGroupsData): void {
+  try {
+    window.localStorage.setItem(COLLISION_GROUPS_KEY, JSON.stringify(data));
+  } catch {
+    // Ignore storage quota or access errors.
+  }
+}
+
+function renderCollisionGroups(
+  dispatchEvent: StudioUiEventFn,
+  rerender: () => void,
+): HTMLElement {
+  const { backdrop, body, footer } = buildDialogShell('Collision Groups', dispatchEvent, 580, 420);
+  const content = el('div', 'st-modal-content');
+  content.style.display = 'flex';
+  content.style.flexDirection = 'column';
+  content.style.gap = '10px';
+  content.style.padding = '12px 14px';
+  content.style.overflow = 'auto';
+
+  const data = loadCollisionGroups();
+
+  const addBar = el('div', 'st-cg-add-bar');
+  addBar.style.display = 'flex';
+  addBar.style.alignItems = 'center';
+  addBar.style.gap = '8px';
+
+  const nameInput = el('input', 'st-modal-input st-cg-input');
+  nameInput.type = 'text';
+  nameInput.placeholder = 'New group name...';
+  nameInput.setAttribute('aria-label', 'New collision group name');
+  nameInput.style.flex = '1';
+
+  const doAddGroup = () => {
+    const trimmed = nameInput.value.trim();
+    if (!trimmed || data.groups.includes(trimmed)) return;
+    data.groups.push(trimmed);
+    saveCollisionGroups(data);
+    nameInput.value = '';
+    rerender();
+  };
+
+  const addBtn = makeButton('Add Group', true, doAddGroup);
+  nameInput.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      doAddGroup();
+    }
+  });
+
+  addBar.append(nameInput, addBtn);
+
+  const tableWrap = el('div', 'st-cg-table-wrap');
+  tableWrap.style.overflow = 'auto';
+  tableWrap.style.border = '1px solid var(--st-ribbon-border, #d0d0d0)';
+  tableWrap.style.borderRadius = '3px';
+
+  const table = el('table', 'st-cg-table');
+  table.style.width = '100%';
+  table.style.borderCollapse = 'collapse';
+  table.style.fontSize = '12px';
+
+  const thead = el('thead');
+  const headRow = el('tr');
+  const cornerTh = el('th', undefined, 'Group');
+  cornerTh.style.textAlign = 'left';
+  cornerTh.style.padding = '6px 8px';
+  cornerTh.style.borderBottom = '1px solid var(--st-ribbon-border, #d0d0d0)';
+  headRow.append(cornerTh);
+
+  for (const colGroup of data.groups) {
+    const th = el('th', undefined, colGroup);
+    th.style.padding = '6px 8px';
+    th.style.textAlign = 'center';
+    th.style.borderBottom = '1px solid var(--st-ribbon-border, #d0d0d0)';
+    th.style.whiteSpace = 'nowrap';
+    headRow.append(th);
+  }
+  const actTh = el('th', undefined, '');
+  actTh.style.borderBottom = '1px solid var(--st-ribbon-border, #d0d0d0)';
+  headRow.append(actTh);
+  thead.append(headRow);
+  table.append(thead);
+
+  const tbody = el('tbody');
+  for (const rowGroup of data.groups) {
+    const tr = el('tr');
+    const rowTh = el('th', undefined, rowGroup);
+    rowTh.style.textAlign = 'left';
+    rowTh.style.padding = '6px 8px';
+    rowTh.style.fontWeight = '500';
+    rowTh.style.borderBottom = '1px solid var(--st-menu-divider, #e4e4e4)';
+    rowTh.style.whiteSpace = 'nowrap';
+    tr.append(rowTh);
+
+    for (const colGroup of data.groups) {
+      const td = el('td');
+      td.style.padding = '6px 8px';
+      td.style.textAlign = 'center';
+      td.style.borderBottom = '1px solid var(--st-menu-divider, #e4e4e4)';
+
+      const key = collisionPairKey(rowGroup, colGroup);
+      const cb = el('input', 'st-cg-cb');
+      cb.type = 'checkbox';
+      cb.checked = data.matrix[key] !== false;
+      cb.title = `${rowGroup} ↔ ${colGroup}`;
+      cb.setAttribute('aria-label', `Collide ${rowGroup} with ${colGroup}`);
+      cb.addEventListener('change', () => {
+        data.matrix[key] = cb.checked;
+        saveCollisionGroups(data);
+        rerender();
+      });
+      td.append(cb);
+      tr.append(td);
+    }
+
+    const delTd = el('td');
+    delTd.style.padding = '4px 6px';
+    delTd.style.textAlign = 'right';
+    delTd.style.borderBottom = '1px solid var(--st-menu-divider, #e4e4e4)';
+    if (rowGroup !== 'Default') {
+      const delBtn = el('button', 'st-modal-btn', 'Remove');
+      delBtn.type = 'button';
+      delBtn.style.padding = '2px 6px';
+      delBtn.style.fontSize = '11px';
+      delBtn.addEventListener('click', () => {
+        data.groups = data.groups.filter((g) => g !== rowGroup);
+        saveCollisionGroups(data);
+        rerender();
+      });
+      delTd.append(delBtn);
+    }
+    tr.append(delTd);
+    tbody.append(tr);
+  }
+  table.append(tbody);
+  tableWrap.append(table);
+
+  content.append(addBar, tableWrap);
+  body.append(content);
+  footer.append(makeButton('Close', true, () => closeModal(dispatchEvent)));
+  return backdrop;
+}
+
+const ALIGN_AXES: ReadonlyArray<'X' | 'Y' | 'Z'> = ['X', 'Y', 'Z'];
+const ALIGN_MODES: ReadonlyArray<'Min' | 'Center' | 'Max'> = ['Min', 'Center', 'Max'];
+
+function renderAlignTool(
+  dispatchEvent: StudioUiEventFn,
+  rerender: () => void,
+  opts?: StudioModalOpts,
+): HTMLElement {
+  const { backdrop, popover } = buildPopoverShell(
+    'Align Tool',
+    'st-align-popover',
+    dispatchEvent,
+    240,
+    240,
+    opts,
+    { left: 420, top: 118 },
+  );
+
+  popover.style.padding = '10px';
+  popover.style.display = 'flex';
+  popover.style.flexDirection = 'column';
+  popover.style.gap = '10px';
+  popover.style.background = 'var(--st-bg, #ffffff)';
+  popover.style.border = '1px solid var(--st-ribbon-border, #c8c8c8)';
+  popover.style.borderRadius = '4px';
+  popover.style.boxShadow = '0 4px 14px rgba(0, 0, 0, 0.16)';
+
+  const heading = el('div', undefined, 'Align Tool');
+  heading.style.fontSize = '12px';
+  heading.style.fontWeight = '600';
+  heading.style.color = 'var(--st-fg, #1a1a1a)';
+
+  const grid = el('div', 'st-align-grid');
+  grid.style.display = 'grid';
+  grid.style.gridTemplateColumns = '44px repeat(3, minmax(0, 1fr))';
+  grid.style.gap = '6px';
+  grid.style.alignItems = 'center';
+
+  const axisLabel = el('span', undefined, 'Axis');
+  axisLabel.style.fontSize = '11px';
+  axisLabel.style.color = 'var(--st-muted, #666666)';
+  grid.append(axisLabel);
+
+  for (const axis of ALIGN_AXES) {
+    const active = viewState.alignAxis === axis;
+    const btn = el('button', active ? 'st-modal-btn st-modal-btn-primary' : 'st-modal-btn', axis);
+    btn.type = 'button';
+    btn.style.padding = '4px 0';
+    btn.style.fontSize = '11px';
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      viewState.alignAxis = axis;
+      rerender();
+    });
+    grid.append(btn);
+  }
+
+  const modeLabel = el('span', undefined, 'Mode');
+  modeLabel.style.fontSize = '11px';
+  modeLabel.style.color = 'var(--st-muted, #666666)';
+  grid.append(modeLabel);
+
+  for (const mode of ALIGN_MODES) {
+    const active = viewState.alignMode === mode;
+    const btn = el('button', active ? 'st-modal-btn st-modal-btn-primary' : 'st-modal-btn', mode);
+    btn.type = 'button';
+    btn.style.padding = '4px 0';
+    btn.style.fontSize = '11px';
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      viewState.alignMode = mode;
+      rerender();
+    });
+    grid.append(btn);
+  }
+
+  const actions = el('div');
+  actions.style.display = 'flex';
+  actions.style.justifyContent = 'flex-end';
+  actions.style.gap = '6px';
+
+  const applyBtn = makeButton('Apply', true, () => {
+    window.dispatchEvent(
+      new CustomEvent('rbx-studio-action', {
+        detail: {
+          type: 'align',
+          axis: viewState.alignAxis,
+          mode: viewState.alignMode,
+        },
+      }),
+    );
+    closeModal(dispatchEvent);
+  });
+  const cancelBtn = makeButton('Cancel', false, () => closeModal(dispatchEvent));
+  actions.append(cancelBtn, applyBtn);
+
+  popover.append(heading, grid, actions);
+  return backdrop;
+}
+
 export function renderStudioModal(
   container: HTMLElement,
   state: StudioModalState,
@@ -1629,6 +2065,18 @@ export function renderStudioModal(
       break;
     case 'material_picker':
       node = renderMaterialPicker(state, dispatchEvent, opts);
+      break;
+    case 'insert_service':
+      node = renderInsertService(dispatchEvent, opts);
+      break;
+    case 'rig_builder':
+      node = renderRigBuilder(dispatchEvent);
+      break;
+    case 'collision_groups':
+      node = renderCollisionGroups(dispatchEvent, rerender);
+      break;
+    case 'align_tool':
+      node = renderAlignTool(dispatchEvent, rerender, opts);
       break;
     default:
       container.innerHTML = '';

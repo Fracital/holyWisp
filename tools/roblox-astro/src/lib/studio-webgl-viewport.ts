@@ -6,6 +6,7 @@
 
 export interface GlStudioPart {
   id: number;
+  parentId?: number;
   name: string;
   className: string;
   x: number;
@@ -31,9 +32,10 @@ export interface GlStudioState {
 }
 
 export interface GlViewportCallbacks {
-  onSelect: (id: number) => void;
+  onSelect: (id: number, mods?: { ctrlKey?: boolean; shiftKey?: boolean }) => void;
   onMovePart: (id: number, x: number, y: number, z: number) => void;
   onScalePart: (id: number, sx: number, sy: number, sz: number, x: number, y: number, z: number) => void;
+  onMarqueeSelect?: (partIds: number[], additive: boolean) => void;
 }
 
 export interface GlCameraState {
@@ -59,8 +61,18 @@ export interface StudioSkyboxFacesSpec {
   up?: string;
 }
 
+export interface ViewportRenderOptions {
+  wireframe?: boolean;
+  showGrid?: boolean;
+  gridSize?: number;
+  boundingBoxes?: boolean;
+  selectionStyle?: 'outline' | 'box' | 'both';
+  showWelds?: boolean;
+}
+
 export interface StudioWebGLViewportHandle {
-  render: (st: GlStudioState) => void;
+  render: (st: GlStudioState, selectedIds?: Set<number>) => void;
+  pickPartsInScreenRect: (x1: number, y1: number, x2: number, y2: number) => number[];
   orbit: (dyaw: number, dpitch: number) => void;
   move: (fwd: number, right: number, up: number) => void;
   zoom: (delta: number) => void;
@@ -71,6 +83,9 @@ export interface StudioWebGLViewportHandle {
   getStats: () => { backend: 'webgl2' | 'unavailable'; drawCalls: number; partCount: number };
   setPartMesh: (partId: number, spec: StudioPartMeshSpec | null) => void;
   setSkyboxFaces: (faces: StudioSkyboxFacesSpec) => void;
+  setRenderOptions: (partial: Partial<ViewportRenderOptions>) => void;
+  getRenderOptions: () => ViewportRenderOptions;
+  captureScreenshot: () => string | null;
   destroy: () => void;
 }
 
@@ -788,10 +803,19 @@ export function createStudioWebGLViewport(
     antialias: true,
     alpha: false,
     depth: true,
+    preserveDrawingBuffer: true,
     powerPreference: 'high-performance',
   });
 
   const cam: GlCameraState = { ...DEFAULT_CAM };
+  const renderOpts: Required<ViewportRenderOptions> = {
+    wireframe: false,
+    showGrid: false,
+    gridSize: 4,
+    boundingBoxes: false,
+    selectionStyle: 'outline',
+    showWelds: false,
+  };
 
   const getBasis = () => {
     const cp = Math.cos(cam.pitch);
@@ -808,6 +832,7 @@ export function createStudioWebGLViewport(
   if (!gl) {
     return {
       render: () => {},
+      pickPartsInScreenRect: () => [],
       orbit: () => {},
       move: () => {},
       zoom: () => {},
@@ -818,6 +843,11 @@ export function createStudioWebGLViewport(
       getStats: () => ({ backend: 'unavailable', drawCalls: 0, partCount: 0 }),
       setPartMesh: () => {},
       setSkyboxFaces: () => {},
+      setRenderOptions: (partial: Partial<ViewportRenderOptions>) => {
+        Object.assign(renderOpts, partial);
+      },
+      getRenderOptions: () => ({ ...renderOpts }),
+      captureScreenshot: () => null,
       destroy: () => {},
     };
   }
@@ -834,6 +864,43 @@ export function createStudioWebGLViewport(
   const coneMesh = uploadMesh(gl, buildConeData(), 8);
   const torusMesh = uploadMesh(gl, buildTorusData(), 8);
   const wireBoxMesh = uploadMesh(gl, buildWireBoxData(), 3, gl.LINES);
+
+  // Dynamic ground grid buffer (rebuilt when gridSize changes)
+  const gridVao = gl.createVertexArray()!;
+  const gridVbo = gl.createBuffer()!;
+  gl.bindVertexArray(gridVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gridVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  gl.bindVertexArray(null);
+  let gridCachedStep = -1;
+  let gridVertexCount = 0;
+
+  const ensureGrid = (rawStep: number) => {
+    const step = Number.isFinite(rawStep) && rawStep >= 0.5 ? rawStep : 4;
+    if (step === gridCachedStep) return;
+    gridCachedStep = step;
+    const extent = 128;
+    const y = 0.05;
+    const verts: number[] = [];
+    for (let i = -extent; i <= extent + 1e-4; i += step) {
+      verts.push(i, y, -extent, i, y, extent);
+      verts.push(-extent, y, i, extent, y, i);
+    }
+    const data = new Float32Array(verts);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gridVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gridVertexCount = data.length / 3;
+  };
+
+  // Dynamic weld link buffer (rebuilt when showWelds is enabled)
+  const weldVao = gl.createVertexArray()!;
+  const weldVbo = gl.createBuffer()!;
+  gl.bindVertexArray(weldVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, weldVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  gl.bindVertexArray(null);
 
   const uSky = {
     invVP: gl.getUniformLocation(skyProg, 'uInvVP'),
@@ -1232,6 +1299,73 @@ export function createStudioWebGLViewport(
     return best ? { idx: best.idx, tAxis: best.tAxis, angle: 0, part: sp, tool } : null;
   };
 
+  let lastSelectedIds = new Set<number>();
+  let marqueeDrag: { startX: number; startY: number; curX: number; curY: number; active: boolean } | null = null;
+  let marqueeEl: HTMLDivElement | null = null;
+
+  const ensureMarqueeEl = (): HTMLDivElement | null => {
+    const parent = canvas.parentElement;
+    if (!parent) return null;
+    if (!marqueeEl) {
+      marqueeEl = document.createElement('div');
+      marqueeEl.className = 'st-marquee-box';
+      parent.appendChild(marqueeEl);
+    }
+    return marqueeEl;
+  };
+
+  const removeMarqueeEl = () => {
+    if (marqueeEl) {
+      marqueeEl.remove();
+      marqueeEl = null;
+    }
+  };
+
+  const updateMarqueeEl = (x1: number, y1: number, x2: number, y2: number) => {
+    const parent = canvas.parentElement;
+    if (!parent) return;
+    const el = ensureMarqueeEl();
+    if (!el) return;
+    const pr = parent.getBoundingClientRect();
+    const left = Math.min(x1, x2) - pr.left;
+    const top = Math.min(y1, y2) - pr.top;
+    const width = Math.abs(x2 - x1);
+    const height = Math.abs(y2 - y1);
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
+    el.style.width = `${Math.round(width)}px`;
+    el.style.height = `${Math.round(height)}px`;
+  };
+
+  const pickPartsInScreenRect = (x1: number, y1: number, x2: number, y2: number): number[] => {
+    if (!lastState || !lastState.parts) return [];
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return [];
+    const minX = Math.min(x1, x2);
+    const maxX = Math.max(x1, x2);
+    const minY = Math.min(y1, y2);
+    const maxY = Math.max(y1, y2);
+    const hits: number[] = [];
+    const m = lastVP;
+    for (const p of lastState.parts) {
+      if (!RENDERABLE_CLASSES.has(p.className) || isBaseplatePart(p)) continue;
+      if (p.className === 'Terrain' || p.name === 'Terrain') continue;
+      if ((p.transparency || 0) >= 0.99) continue;
+      const cx = m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12];
+      const cy = m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13];
+      const cw = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15];
+      if (cw <= 1e-4) continue;
+      const ndcX = cx / cw;
+      const ndcY = cy / cw;
+      const sx = rect.left + (ndcX * 0.5 + 0.5) * rect.width;
+      const sy = rect.top + (0.5 - ndcY * 0.5) * rect.height;
+      if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) {
+        hits.push(p.id);
+      }
+    }
+    return hits;
+  };
+
   const onPointerDown = (ev: PointerEvent) => {
     if (ev.button !== 0) return;
     const hit = hitTestGizmo(ev.clientX, ev.clientY);
@@ -1306,10 +1440,32 @@ export function createStudioWebGLViewport(
         dragged: false,
       };
       try { canvas.setPointerCapture(ev.pointerId); } catch {}
+    } else {
+      marqueeDrag = {
+        startX: ev.clientX,
+        startY: ev.clientY,
+        curX: ev.clientX,
+        curY: ev.clientY,
+        active: false,
+      };
+      try { canvas.setPointerCapture(ev.pointerId); } catch {}
     }
   };
 
   const onPointerMove = (ev: PointerEvent) => {
+    if (marqueeDrag) {
+      marqueeDrag.curX = ev.clientX;
+      marqueeDrag.curY = ev.clientY;
+      const dist = Math.hypot(marqueeDrag.curX - marqueeDrag.startX, marqueeDrag.curY - marqueeDrag.startY);
+      if (!marqueeDrag.active && dist > 4) {
+        marqueeDrag.active = true;
+      }
+      if (marqueeDrag.active) {
+        ev.preventDefault();
+        updateMarqueeEl(marqueeDrag.startX, marqueeDrag.startY, marqueeDrag.curX, marqueeDrag.curY);
+      }
+      return;
+    }
     if (activeDrag) {
       if (activeDrag.mode === 'freeform') {
         const moveDist = Math.hypot(ev.clientX - activeDrag.startClientX, ev.clientY - activeDrag.startClientY);
@@ -1371,6 +1527,18 @@ export function createStudioWebGLViewport(
   };
 
   const onPointerUp = (ev: PointerEvent) => {
+    if (marqueeDrag) {
+      const md = marqueeDrag;
+      marqueeDrag = null;
+      removeMarqueeEl();
+      try { canvas.releasePointerCapture(ev.pointerId); } catch {}
+      if (md.active) {
+        suppressNextClick = true;
+        const partIds = pickPartsInScreenRect(md.startX, md.startY, md.curX, md.curY);
+        callbacks.onMarqueeSelect?.(partIds, Boolean(ev.ctrlKey || ev.shiftKey));
+      }
+      return;
+    }
     if (!activeDrag) return;
     const wasDragged = activeDrag.dragged;
     activeDrag = null;
@@ -1398,7 +1566,7 @@ export function createStudioWebGLViewport(
       }
     }
     // Clicking empty sky or Baseplate deselects cleanly (id = 0)
-    callbacks.onSelect(bestId);
+    callbacks.onSelect(bestId, { ctrlKey: ev.ctrlKey, shiftKey: ev.shiftKey });
   };
 
   canvas.addEventListener('pointerdown', onPointerDown);
@@ -1418,8 +1586,15 @@ export function createStudioWebGLViewport(
     return { w, h };
   };
 
-  const render = (st: GlStudioState) => {
+  const render = (st: GlStudioState, selectedIds?: Set<number>) => {
     lastState = st;
+    if (selectedIds) {
+      lastSelectedIds = new Set(selectedIds);
+    } else if (st.selectedId > 0) {
+      lastSelectedIds = new Set([st.selectedId]);
+    } else {
+      lastSelectedIds = new Set();
+    }
     if (st.screen !== 1) return;
     const { w, h } = syncSize();
     gl.viewport(0, 0, w, h);
@@ -1535,18 +1710,153 @@ export function createStudioWebGLViewport(
     }
     gl.depthMask(true);
 
-    // 3. SelectionBox + 3D DraggerFramework gizmo overlay pass
-    if (selectedPart) {
-      const sp = selectedPart;
+    // 2b. Ground grid overlay (showGrid)
+    if (renderOpts.showGrid) {
+      ensureGrid(renderOpts.gridSize);
+      if (gridVertexCount > 0) {
+        gl.useProgram(lineProg);
+        gl.uniformMatrix4fv(uLine.vp, false, lastVP);
+        gl.uniformMatrix4fv(uLine.model, false, mat4Identity());
+        gl.uniform4f(uLine.color, st.theme === 'dark' ? 0.85 : 0.25, st.theme === 'dark' ? 0.88 : 0.28, st.theme === 'dark' ? 0.92 : 0.32, st.theme === 'dark' ? 0.18 : 0.22);
+        gl.depthMask(false);
+        gl.bindVertexArray(gridVao);
+        gl.drawArrays(gl.LINES, 0, gridVertexCount);
+        gl.depthMask(true);
+        draws++;
+      }
+    }
+
+    // 2c. Wireframe edge overlay (wireframe)
+    if (renderOpts.wireframe) {
       gl.useProgram(lineProg);
       gl.uniformMatrix4fv(uLine.vp, false, lastVP);
-      const spRot = partRotations.get(sp.id) || [0, 0, 0];
-      const selM = mat4FromTRSEuler(sp.x, sp.y, sp.z, spRot[0], spRot[1], spRot[2], sp.sx + 0.06, sp.sy + 0.06, sp.sz + 0.06);
-      gl.uniformMatrix4fv(uLine.model, false, selM);
-      gl.uniform4f(uLine.color, 0.0, 0.635, 1.0, 1.0);
+      gl.uniform4f(uLine.color, 0.86, 0.94, 1.0, 0.92);
       gl.bindVertexArray(wireBoxMesh.vao);
-      gl.drawArrays(wireBoxMesh.mode, 0, wireBoxMesh.count);
-      draws++;
+      for (const p of renderList) {
+        const rot = partRotations.get(p.id) || [0, 0, 0];
+        const wm = mat4FromTRSEuler(p.x, p.y, p.z, rot[0], rot[1], rot[2], p.sx + 0.02, p.sy + 0.02, p.sz + 0.02);
+        gl.uniformMatrix4fv(uLine.model, false, wm);
+        gl.drawArrays(wireBoxMesh.mode, 0, wireBoxMesh.count);
+        draws++;
+      }
+    }
+
+    // 2d. Bounding box AABB overlay (boundingBoxes)
+    if (renderOpts.boundingBoxes) {
+      gl.useProgram(lineProg);
+      gl.uniformMatrix4fv(uLine.vp, false, lastVP);
+      gl.uniform4f(uLine.color, 0.0, 0.898, 1.0, 0.95);
+      gl.bindVertexArray(wireBoxMesh.vao);
+      for (const p of renderList) {
+        if (isBaseplatePart(p)) continue;
+        const rot = partRotations.get(p.id) || [0, 0, 0];
+        let ax = p.sx;
+        let ay = p.sy;
+        let az = p.sz;
+        if (rot[0] !== 0 || rot[1] !== 0 || rot[2] !== 0) {
+          const rm = mat4FromTRSEuler(0, 0, 0, rot[0], rot[1], rot[2], p.sx, p.sy, p.sz);
+          ax = Math.abs(rm[0]) + Math.abs(rm[4]) + Math.abs(rm[8]);
+          ay = Math.abs(rm[1]) + Math.abs(rm[5]) + Math.abs(rm[9]);
+          az = Math.abs(rm[2]) + Math.abs(rm[6]) + Math.abs(rm[10]);
+        }
+        const bm = mat4FromTRS(p.x, p.y, p.z, ax + 0.04, ay + 0.04, az + 0.04);
+        gl.uniformMatrix4fv(uLine.model, false, bm);
+        gl.drawArrays(wireBoxMesh.mode, 0, wireBoxMesh.count);
+        draws++;
+      }
+    }
+
+    // 2e. Weld / sibling-container link lines (showWelds)
+    if (renderOpts.showWelds) {
+      const workspaceIds = new Set<number>();
+      for (const p of parts) {
+        if (p.className === 'Workspace' || p.className === 'DataModel') {
+          workspaceIds.add(p.id);
+        }
+      }
+      const groups = new Map<number, GlStudioPart[]>();
+      for (const p of renderList) {
+        if (isBaseplatePart(p)) continue;
+        const pid = p.parentId;
+        if (!pid || pid <= 0 || workspaceIds.has(pid)) continue;
+        let grp = groups.get(pid);
+        if (!grp) {
+          grp = [];
+          groups.set(pid, grp);
+        }
+        grp.push(p);
+      }
+      const weldVerts: number[] = [];
+      for (const grp of groups.values()) {
+        if (grp.length < 2) continue;
+        const root = grp[0];
+        for (let i = 1; i < grp.length; i++) {
+          const sib = grp[i];
+          weldVerts.push(root.x, root.y, root.z, sib.x, sib.y, sib.z);
+        }
+      }
+      if (weldVerts.length > 0) {
+        const wData = new Float32Array(weldVerts);
+        gl.bindBuffer(gl.ARRAY_BUFFER, weldVbo);
+        gl.bufferData(gl.ARRAY_BUFFER, wData, gl.DYNAMIC_DRAW);
+        gl.disable(gl.DEPTH_TEST);
+        gl.useProgram(lineProg);
+        gl.uniformMatrix4fv(uLine.vp, false, lastVP);
+        gl.uniformMatrix4fv(uLine.model, false, mat4Identity());
+        gl.uniform4f(uLine.color, 0.133, 0.773, 0.369, 0.95);
+        gl.bindVertexArray(weldVao);
+        gl.drawArrays(gl.LINES, 0, wData.length / 3);
+        gl.enable(gl.DEPTH_TEST);
+        draws++;
+      }
+    }
+
+    // 3. SelectionBox + 3D DraggerFramework gizmo overlay pass
+    const selPartsForOutline: GlStudioPart[] = [];
+    for (const p of renderList) {
+      if (isBaseplatePart(p)) continue;
+      if (p.id === st.selectedId || lastSelectedIds.has(p.id)) {
+        selPartsForOutline.push(p);
+      }
+    }
+    const selStyle = renderOpts.selectionStyle || 'outline';
+    if (selPartsForOutline.length > 0) {
+      if (selStyle === 'box' || selStyle === 'both') {
+        gl.useProgram(partProg);
+        gl.uniformMatrix4fv(uPart.vp, false, lastVP);
+        gl.uniform1i(uPart.topStuds, 0);
+        gl.uniform1i(uPart.topDecal, 0);
+        gl.uniform1i(uPart.useTex, 0);
+        gl.uniform1i(uPart.unlit, 1);
+        gl.uniform3f(uPart.color, 0.0, 0.635, 1.0);
+        gl.uniform1f(uPart.alpha, 0.22);
+        gl.depthMask(false);
+        gl.bindVertexArray(boxMesh.vao);
+        for (const sp of selPartsForOutline) {
+          const spRot = partRotations.get(sp.id) || [0, 0, 0];
+          const boxM = mat4FromTRSEuler(sp.x, sp.y, sp.z, spRot[0], spRot[1], spRot[2], sp.sx + 0.08, sp.sy + 0.08, sp.sz + 0.08);
+          gl.uniformMatrix4fv(uPart.model, false, boxM);
+          gl.drawArrays(boxMesh.mode, 0, boxMesh.count);
+          draws++;
+        }
+        gl.depthMask(true);
+      }
+      if (selStyle === 'outline' || selStyle === 'both') {
+        gl.useProgram(lineProg);
+        gl.uniformMatrix4fv(uLine.vp, false, lastVP);
+        gl.uniform4f(uLine.color, 0.0, 0.635, 1.0, 1.0);
+        gl.bindVertexArray(wireBoxMesh.vao);
+        for (const sp of selPartsForOutline) {
+          const spRot = partRotations.get(sp.id) || [0, 0, 0];
+          const selM = mat4FromTRSEuler(sp.x, sp.y, sp.z, spRot[0], spRot[1], spRot[2], sp.sx + 0.06, sp.sy + 0.06, sp.sz + 0.06);
+          gl.uniformMatrix4fv(uLine.model, false, selM);
+          gl.drawArrays(wireBoxMesh.mode, 0, wireBoxMesh.count);
+          draws++;
+        }
+      }
+    }
+    if (selectedPart) {
+      const sp = selectedPart;
 
       const tool = st.gizmoTool || 0;
       if (tool >= 1 && tool <= 3) {
@@ -1628,11 +1938,12 @@ export function createStudioWebGLViewport(
     lastDrawCalls = draws;
   };
   repaint = () => {
-    if (lastState) render(lastState);
+    if (lastState) render(lastState, lastSelectedIds);
   };
 
   return {
     render,
+    pickPartsInScreenRect,
     orbit: (dyaw: number, dpitch: number) => {
       // studio-native-input passes dyaw = -dx * 0.008; subtracting turns view right when dragging right
       cam.yaw -= dyaw;
@@ -1679,12 +1990,30 @@ export function createStudioWebGLViewport(
     getStats: () => ({ backend: 'webgl2', drawCalls: lastDrawCalls, partCount: lastState?.parts?.length ?? 0 }),
     setPartMesh,
     setSkyboxFaces,
+    setRenderOptions: (partial: Partial<ViewportRenderOptions>) => {
+      Object.assign(renderOpts, partial);
+      repaint?.();
+    },
+    getRenderOptions: () => ({ ...renderOpts }),
+    captureScreenshot: () => {
+      if (lastState) render(lastState);
+      try {
+        return canvas.toDataURL('image/png');
+      } catch {
+        return null;
+      }
+    },
     destroy: () => {
       destroyed = true;
+      removeMarqueeEl();
       canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       canvas.removeEventListener('click', onClick);
+      gl.deleteBuffer(gridVbo);
+      gl.deleteVertexArray(gridVao);
+      gl.deleteBuffer(weldVbo);
+      gl.deleteVertexArray(weldVao);
     },
   };
 }

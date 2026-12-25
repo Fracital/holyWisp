@@ -1311,6 +1311,11 @@ static int acme_ensure_account_locked(hw_acme_client *c) {
 	if ((resp.status == 200 || resp.status == 201) && resp.location[0]) {
 		snprintf(c->account_url, sizeof(c->account_url), "%s", resp.location);
 		ok = 1;
+	} else {
+		const char *ebody = resp.body.data ? (const char *)hw_buf_head(&resp.body) : "";
+		size_t elen = resp.body.data ? hw_buf_avail(&resp.body) : 0;
+		if (elen > 200) elen = 200;
+		HW_WARN(ACME_TAG, "newAccount failed: HTTP %d: %.*s", resp.status, (int)elen, ebody);
 	}
 	acme_http_resp_free(&resp);
 	return ok ? 0 : -1;
@@ -1602,6 +1607,10 @@ static int acme_issue_order_locked(hw_acme_client *c, const char *domain, int64_
 	if (rc != 0) return -1;
 
 	if (ord_resp.status < 200 || ord_resp.status >= 300 || !ord_resp.body.data || !ord_resp.location[0]) {
+		const char *ebody = ord_resp.body.data ? (const char *)hw_buf_head(&ord_resp.body) : "";
+		size_t elen = ord_resp.body.data ? hw_buf_avail(&ord_resp.body) : 0;
+		if (elen > 200) elen = 200;
+		HW_WARN(ACME_TAG, "newOrder failed for %s: HTTP %d: %.*s", domain, ord_resp.status, (int)elen, ebody);
 		acme_http_resp_free(&ord_resp);
 		return -1;
 	}
