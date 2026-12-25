@@ -8,6 +8,11 @@ for versions before 0.5.4 they are the only history.
 Add to "Unreleased" as you change something a user would notice. Cutting a release renames that
 heading to the version and the date.
 
+## v0.5.15 (2026-12-25)
+
+- Bumped `CMakeLists.txt` `PROJECT_VERSION` to `0.5.15` so release binaries match the release tag
+  and pass `install.sh`'s version-vs-release guard.
+
 ## v0.5.14 (2026-12-25)
 
 - Fixed `http_serve_site` (`src/server/conn.c`) so mounted in-process C11 app modules (`site->apps`)
