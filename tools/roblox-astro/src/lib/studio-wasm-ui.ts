@@ -10,6 +10,10 @@ import {
   installStudioNativeInput,
   type StudioNativeInputHandle,
 } from './studio-native-input';
+import {
+  createStudioWebGLViewport,
+  type StudioWebGLViewportHandle,
+} from './studio-webgl-viewport';
 
 interface IconMapShape {
   classImages: {
@@ -341,6 +345,16 @@ function templatePlaceId(t: StudioTemplate): number {
   return TEMPLATE_PLACE_IDS[key] || 0;
 }
 
+function startPagePlaceholderIcon(theme?: string): string {
+  const isDark =
+    theme === 'dark' ||
+    (theme === undefined &&
+      document.documentElement.dataset.studioTheme === 'dark');
+  return isDark
+    ? '/studio-icons/startpage_placeholder_dark.png'
+    : '/studio-icons/startpage_placeholder_light.png';
+}
+
 function placeThumbHtml(placeId: number, fallbackIcon: string): string {
   const cached = placeId > 0 ? placeThumbCache.get(placeId) : undefined;
   if (cached) {
@@ -349,9 +363,8 @@ function placeThumbHtml(placeId: number, fallbackIcon: string): string {
   return `<div class="st-card-thumb" data-place-thumb="${placeId}">${imgIcon(fallbackIcon, 64)}</div>`;
 }
 
-function templateThumbHtml(t: StudioTemplate): string {
-  const fallbackIcon = ICON_MAP.sharedUI.places || ICON_MAP.logo['32'];
-  return placeThumbHtml(templatePlaceId(t), fallbackIcon);
+function templateThumbHtml(t: StudioTemplate, theme?: string): string {
+  return placeThumbHtml(templatePlaceId(t), startPagePlaceholderIcon(theme));
 }
 
 type ToolboxTab = 'marketplace' | 'inventory' | 'recent' | 'creations';
@@ -452,10 +465,12 @@ export function bootStudioWasmUi(): void {
   let cmdHistory: string[] = [];
   let cmdHistIdx = -1;
   let expandedNodes = new Set<number>([1]);
+  let explorerFilter = '';
+  let lastExpClickId = 0;
+  let lastExpClickTs = 0;
   let leftDockWidth = 256;
   let rightDockWidth = 223;
   let explorerPct = 50;
-  let lastPickedBounds: { id: number; minX: number; minY: number; maxX: number; maxY: number; depth: number }[] = [];
 
   // Toolbox state
   let toolboxOpen = false;
@@ -627,14 +642,7 @@ export function bootStudioWasmUi(): void {
   }
 
   function updateTelemetryPill(): void {
-    const el = document.getElementById('st-telemetry-pill');
-    if (!el) return;
-    const dprText = liveTelemetryDpr !== null ? `${formatTelemetryDpr(liveTelemetryDpr)}x` : '—';
-    const dimText = liveTelemetryW > 0 && liveTelemetryH > 0 ? `${liveTelemetryW}x${liveTelemetryH}` : '—';
-    const drsText = liveTelemetryDrsOff ? 'off' : 'on';
-    const stageText = liveTelemetryStage || 'idle';
-    el.textContent = `DPR ${dprText} | ${dimText} | DRS ${drsText} | ${stageText}`;
-    el.style.opacity = playMode ? '0.92' : '0.6';
+    // Removed non-Studio telemetry pill from Command Bar for native 0.578 parity.
   }
 
   function resetTelemetryPill(): void {
@@ -1157,7 +1165,7 @@ export function bootStudioWasmUi(): void {
         <div class="st-topbar-spacer"></div>
         <button type="button" class="st-collab-btn" id="st-collab-btn" disabled aria-disabled="true" title="Not wired to engine yet">Collaborate</button>
         <button type="button" class="st-account-btn" id="st-account-btn" aria-haspopup="true" aria-expanded="false">
-          <span id="st-account-label">Roblox</span><span class="st-caret">▾</span>
+          <span id="st-account-label">Roblox</span><img class="st-caret-img" id="st-account-caret" src="/studio-icons/dropdown_arrow_light.png" alt="" width="10" height="10" />
         </button>
       </header>
 
@@ -1181,11 +1189,11 @@ export function bootStudioWasmUi(): void {
       <section id="studio-editor" hidden>
         <div class="st-ribbon-body" id="st-ribbon-body"></div>
         <div class="st-docstrip" id="st-docstrip">
-          <div class="st-doctab">
+          <div class="st-doctab is-active" data-doctab="place">
             <span class="st-doctab-title" id="st-doctab-title">Baseplate.rbxl</span>
             <button type="button" class="st-doctab-close" id="st-doctab-close" title="Close Place (Ctrl+W)">×</button>
           </div>
-          <div class="st-docstrip-spacer"></div>
+          <div class="st-docstrip-spacer" id="st-docstrip-spacer"></div>
         </div>
         <div class="st-workspace" id="st-workspace">
           <aside class="st-left-col" id="st-left-col" hidden>
@@ -1221,6 +1229,10 @@ export function bootStudioWasmUi(): void {
           <div class="st-center-col">
             <div class="st-viewport-wrap" id="st-viewport-wrap">
               <canvas id="studio-canvas" tabindex="0"></canvas>
+              <div class="st-script-editor" id="st-script-editor" hidden>
+                <div class="st-script-gutter" id="st-script-gutter" aria-hidden="true">1</div>
+                <textarea class="st-script-textarea" id="st-script-textarea" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Script Editor"></textarea>
+              </div>
             </div>
             <div class="st-split-h" id="st-split-output" hidden></div>
             <section class="st-dock-panel st-dock-output" id="st-dock-output" hidden>
@@ -1259,7 +1271,10 @@ export function bootStudioWasmUi(): void {
                 <span>Explorer</span>
                 <button type="button" class="st-dock-close" data-close-dock="explorer" title="Close Explorer">×</button>
               </div>
-              <div class="st-dock-body" id="st-explorer-tree"></div>
+              <div class="st-exp-filter-wrap">
+                <input type="search" class="st-exp-filter" id="st-explorer-filter" placeholder="Filter workspace" autocomplete="off" aria-label="Filter Explorer" />
+              </div>
+              <div class="st-dock-body" id="st-explorer-tree" tabindex="0"></div>
             </section>
             <div class="st-split-h" id="st-split-props"></div>
             <section class="st-dock-panel st-dock-properties" id="st-dock-properties">
@@ -1274,7 +1289,6 @@ export function bootStudioWasmUi(): void {
         <div class="st-cmdbar" id="st-cmdbar">
           <span class="st-cmdbar-prompt">&gt;</span>
           <input type="text" class="st-cmdbar-input" id="st-cmdbar-input" placeholder="Run a command" autocomplete="off" />
-          <span class="st-telemetry-pill" id="st-telemetry-pill" style="flex:0 0 auto;font-family:var(--st-mono);font-size:10px;line-height:16px;padding:0 6px;border-radius:3px;border:1px solid var(--st-dock-title-border);color:var(--st-muted);opacity:0.6;white-space:nowrap;user-select:none;" title="Viewport display telemetry">DPR — | — | DRS off | idle</span>
         </div>
       </section>
 
@@ -1301,8 +1315,141 @@ export function bootStudioWasmUi(): void {
   const startGrid = document.getElementById('st-start-grid') as HTMLElement;
   const editorSection = document.getElementById('studio-editor') as HTMLElement;
   const ribbonBody = document.getElementById('st-ribbon-body') as HTMLElement;
+  const docStripEl = document.getElementById('st-docstrip') as HTMLElement;
+  const docStripSpacer = document.getElementById('st-docstrip-spacer') as HTMLElement;
   const docTabTitle = document.getElementById('st-doctab-title') as HTMLElement;
   const docTabClose = document.getElementById('st-doctab-close') as HTMLButtonElement;
+  const scriptEditorEl = document.getElementById('st-script-editor') as HTMLElement;
+  const scriptGutterEl = document.getElementById('st-script-gutter') as HTMLElement;
+  const scriptTextareaEl = document.getElementById('st-script-textarea') as HTMLTextAreaElement;
+
+  interface OpenScriptTab {
+    id: number;
+    name: string;
+    className: string;
+    source: string;
+  }
+  const SCRIPT_CLASSES = new Set(['Script', 'LocalScript', 'ModuleScript']);
+  const scriptSourceStore = new Map<number, string>();
+  const openScriptTabs: OpenScriptTab[] = [];
+  let activeDocTab: 'place' | number = 'place';
+
+  function defaultScriptSource(className: string): string {
+    if (className === 'ModuleScript') {
+      return 'local module = {}\n\nreturn module\n';
+    }
+    return 'print("Hello world!")\n';
+  }
+
+  function syncScriptGutter(): void {
+    const lines = Math.max(1, scriptTextareaEl.value.split('\n').length);
+    const nums: string[] = [];
+    for (let i = 1; i <= lines; i++) nums.push(String(i));
+    scriptGutterEl.textContent = nums.join('\n');
+    scriptGutterEl.scrollTop = scriptTextareaEl.scrollTop;
+  }
+
+  function renderDocTabs(): void {
+    const placeTab = docStripEl.querySelector('[data-doctab="place"]') as HTMLElement | null;
+    if (placeTab) {
+      placeTab.classList.toggle('is-active', activeDocTab === 'place');
+    }
+    docStripEl.querySelectorAll('[data-script-tab-id]').forEach((el) => el.remove());
+    for (const tab of openScriptTabs) {
+      const btn = document.createElement('div');
+      btn.className = `st-doctab${activeDocTab === tab.id ? ' is-active' : ''}`;
+      btn.dataset.scriptTabId = String(tab.id);
+      const iconKey = tab.className === 'LocalScript' ? 'localscript' : tab.className === 'ModuleScript' ? 'modulescript' : 'script';
+      btn.innerHTML = `${classSpriteHtml(tab.className, iconKey, 'st-doctab-icon')}<span class="st-doctab-title">${escapeHtml(tab.name)}</span><button type="button" class="st-doctab-close" data-close-script-tab="${tab.id}" title="Close Script">×</button>`;
+      docStripEl.insertBefore(btn, docStripSpacer);
+    }
+    const showingScript = activeDocTab !== 'place';
+    const activeTab = showingScript ? openScriptTabs.find((t) => t.id === activeDocTab) : undefined;
+    if (showingScript && activeTab) {
+      canvas.hidden = true;
+      scriptEditorEl.hidden = false;
+      if (document.activeElement !== scriptTextareaEl || scriptTextareaEl.dataset.scriptId !== String(activeTab.id)) {
+        scriptTextareaEl.dataset.scriptId = String(activeTab.id);
+        scriptTextareaEl.value = activeTab.source;
+        syncScriptGutter();
+      }
+    } else {
+      activeDocTab = 'place';
+      if (placeTab) placeTab.classList.add('is-active');
+      scriptEditorEl.hidden = true;
+      canvas.hidden = false;
+    }
+  }
+
+  function openScriptTab(node: { id: number; name: string; className: string }): void {
+    let tab = openScriptTabs.find((t) => t.id === node.id);
+    if (!tab) {
+      const existingSource = scriptSourceStore.get(node.id) ?? defaultScriptSource(node.className);
+      scriptSourceStore.set(node.id, existingSource);
+      tab = { id: node.id, name: node.name, className: node.className, source: existingSource };
+      openScriptTabs.push(tab);
+    } else {
+      tab.name = node.name;
+    }
+    activeDocTab = tab.id;
+    renderDocTabs();
+    scriptTextareaEl.focus();
+  }
+
+  function closeScriptTab(id: number): void {
+    const idx = openScriptTabs.findIndex((t) => t.id === id);
+    if (idx === -1) return;
+    openScriptTabs.splice(idx, 1);
+    if (activeDocTab === id) {
+      const fallback = openScriptTabs[Math.min(idx, openScriptTabs.length - 1)];
+      activeDocTab = fallback ? fallback.id : 'place';
+    }
+    renderDocTabs();
+  }
+
+  docStripEl.addEventListener('click', (ev) => {
+    const target = ev.target as HTMLElement;
+    const closeBtn = target.closest('[data-close-script-tab]') as HTMLElement | null;
+    if (closeBtn) {
+      ev.stopPropagation();
+      closeScriptTab(Number(closeBtn.dataset.closeScriptTab || 0));
+      return;
+    }
+    if (target.closest('[data-doctab="place"]') && !target.closest('#st-doctab-close')) {
+      activeDocTab = 'place';
+      renderDocTabs();
+      return;
+    }
+    const scriptTabEl = target.closest('[data-script-tab-id]') as HTMLElement | null;
+    if (scriptTabEl) {
+      activeDocTab = Number(scriptTabEl.dataset.scriptTabId || 0);
+      renderDocTabs();
+    }
+  });
+
+  scriptTextareaEl.addEventListener('input', () => {
+    const id = Number(scriptTextareaEl.dataset.scriptId || 0);
+    const tab = openScriptTabs.find((t) => t.id === id);
+    if (tab) {
+      tab.source = scriptTextareaEl.value;
+      scriptSourceStore.set(id, scriptTextareaEl.value);
+    }
+    syncScriptGutter();
+  });
+  scriptTextareaEl.addEventListener('scroll', () => {
+    scriptGutterEl.scrollTop = scriptTextareaEl.scrollTop;
+  });
+  scriptTextareaEl.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Tab') {
+      ev.preventDefault();
+      const start = scriptTextareaEl.selectionStart;
+      const end = scriptTextareaEl.selectionEnd;
+      const val = scriptTextareaEl.value;
+      scriptTextareaEl.value = val.slice(0, start) + '\t' + val.slice(end);
+      scriptTextareaEl.selectionStart = scriptTextareaEl.selectionEnd = start + 1;
+      scriptTextareaEl.dispatchEvent(new Event('input'));
+    }
+  });
   const leftCol = document.getElementById('st-left-col') as HTMLElement;
   const splitLeft = document.getElementById('st-split-left') as HTMLElement;
   const tbTabsEl = document.getElementById('st-tb-tabs') as HTMLElement;
@@ -1313,7 +1460,21 @@ export function bootStudioWasmUi(): void {
   const tbListEl = document.getElementById('st-tb-list') as HTMLElement;
   const viewportWrap = document.getElementById('st-viewport-wrap') as HTMLElement;
   const canvas = document.getElementById('studio-canvas') as HTMLCanvasElement;
-  const ctx = canvas.getContext('2d');
+  const explorerFilterInput = document.getElementById('st-explorer-filter') as HTMLInputElement;
+  const accountCaretImg = document.getElementById('st-account-caret') as HTMLImageElement;
+  const glViewport: StudioWebGLViewportHandle = createStudioWebGLViewport(canvas, {
+    onSelect: (id: number) => {
+      selectedLivePartId = null;
+      dispatchEvent(10, id);
+    },
+    onMovePart: (id: number, x: number, y: number, z: number) => {
+      dispatchEvent(19, id, `pos=${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
+    },
+    onScalePart: (id: number, sx: number, sy: number, sz: number, x: number, y: number, z: number) => {
+      dispatchEvent(19, id, `size=${sx.toFixed(2)}, ${sy.toFixed(2)}, ${sz.toFixed(2)}`);
+      dispatchEvent(19, id, `pos=${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
+    },
+  });
   const rightCol = document.getElementById('st-right-col') as HTMLElement;
   const splitRight = document.getElementById('st-split-right') as HTMLElement;
   const splitProps = document.getElementById('st-split-props') as HTMLElement;
@@ -1379,6 +1540,7 @@ export function bootStudioWasmUi(): void {
       activePlaceId = pid;
     }
     const arg = title ? `${pid}|${title}` : pid;
+    glViewport.resetCamera();
     dispatchEvent(6, gameIdx, arg);
     if (pid && pid !== '0' && /^\d+$/.test(pid)) {
       fetchAndLoadPlaceAsset(pid, title);
@@ -1387,6 +1549,7 @@ export function bootStudioWasmUi(): void {
 
   function loadPlaceBytes(bytes: Uint8Array, name: string): void {
     if (!exp || !mem) return;
+    glViewport.resetCamera();
     exp.rbx_wasm_reset_arena();
     scratchPtr = 0; // arena was reset; force reallocation on next string write
     const ptr = exp.rbx_wasm_alloc(bytes.length);
@@ -1555,7 +1718,7 @@ export function bootStudioWasmUi(): void {
   }
 
   function bindPlaceThumbFallbacks(): void {
-    const fallbackIcon = ICON_MAP.sharedUI.places || ICON_MAP.logo['32'];
+    const fallbackIcon = startPagePlaceholderIcon(state?.theme);
     startGrid.querySelectorAll('img.st-card-thumb-real').forEach((imgEl) => {
       imgEl.addEventListener(
         'error',
@@ -1589,7 +1752,7 @@ export function bootStudioWasmUi(): void {
     }
     if (!unique.length) return;
 
-    const fallbackIcon = ICON_MAP.sharedUI.places || ICON_MAP.logo['32'];
+    const fallbackIcon = startPagePlaceholderIcon(state?.theme);
     for (let i = 0; i < unique.length; i += 50) {
       const batch = unique.slice(i, i + 50);
       for (const pid of batch) placeThumbInflight.add(pid);
@@ -1687,7 +1850,7 @@ export function bootStudioWasmUi(): void {
             .map(
               (t) =>
                 `<button type="button" class="st-card" data-open-template="${t.id}">
-                  ${templateThumbHtml(t)}
+                  ${templateThumbHtml(t, st.theme)}
                   <div class="st-card-body">
                     <div class="st-card-name">${escapeHtml(t.name)}</div>
                   </div>
@@ -1716,7 +1879,7 @@ export function bootStudioWasmUi(): void {
       const games = (st.games || []).filter(
         (g) => !q || g.name.toLowerCase().includes(q),
       );
-      const fallbackIcon = ICON_MAP.sharedUI.places || ICON_MAP.logo['32'];
+      const fallbackIcon = startPagePlaceholderIcon(st.theme);
       startGrid.innerHTML = games.length
         ? games
             .map(
@@ -1919,26 +2082,7 @@ export function bootStudioWasmUi(): void {
   }
 
   function raycastGroundPlane(clientX: number, clientY: number): Vec3 {
-    const cam = state?.camera;
-    if (!cam) return { x: 0, y: 0, z: 0 };
-    const rect = viewportWrap.getBoundingClientRect();
-    const w = Math.max(1, rect.width);
-    const h = Math.max(1, rect.height);
-    const nx = clientX - rect.left - w * 0.5;
-    const ny = h * 0.5 - (clientY - rect.top);
-    const basis = makeCameraBasis(cam);
-    const focal = (h * 0.5) / Math.max(0.12, Math.tan((cam.fovY || 1.2217) * 0.5));
-    const dir = norm3({
-      x: basis.forward.x * focal + basis.right.x * nx + basis.up.x * ny,
-      y: basis.forward.y * focal + basis.right.y * nx + basis.up.y * ny,
-      z: basis.forward.z * focal + basis.right.z * nx + basis.up.z * ny,
-    });
-    if (Math.abs(dir.y) < 1e-4) return { x: 0, y: 0, z: 0 };
-    const t = -basis.pos.y / dir.y;
-    if (t <= 0 || t > 1000) return { x: 0, y: 0, z: 0 };
-    const hitX = Math.max(-128, Math.min(128, basis.pos.x + dir.x * t));
-    const hitZ = Math.max(-128, Math.min(128, basis.pos.z + dir.z * t));
-    return { x: hitX, y: 0, z: hitZ };
+    return glViewport.raycastGround(clientX, clientY);
   }
 
   async function insertToolboxItem(item: ToolboxItem, dropX: number, dropY: number, dropZ: number): Promise<void> {
@@ -2153,11 +2297,12 @@ export function bootStudioWasmUi(): void {
     }
     playMode = true;
     viewportWrap.classList.toggle('is-playing', true);
+    docStripEl.querySelector('[data-doctab="place"]')?.classList.add('is-playing');
     liveTelemetryStage = 'booting';
     updateTelemetryPill();
     const pid = Number(activePlaceId) > 0 ? activePlaceId : '1818';
     const placeName = state?.placeTitle || 'Baseplate';
-    const src = `/play-frame?placeId=${encodeURIComponent(pid)}&placeName=${encodeURIComponent(placeName)}&roomId=studio-${encodeURIComponent(pid)}&embed=studio`;
+    const src = `/play-frame?placeId=${encodeURIComponent(pid)}&placeName=${encodeURIComponent(placeName)}&roomId=studio-${encodeURIComponent(pid)}&embed=studio&studioMode=play`;
     if (playIframe) {
       playIframe.remove();
       playIframe = null;
@@ -2189,6 +2334,7 @@ export function bootStudioWasmUi(): void {
   function stopPlayViewport(): void {
     playMode = false;
     viewportWrap.classList.toggle('is-playing', false);
+    docStripEl.querySelector('[data-doctab="place"]')?.classList.remove('is-playing');
     clearLiveRoomState();
     resetTelemetryPill();
     if (playIframe) {
@@ -2487,9 +2633,30 @@ export function bootStudioWasmUi(): void {
 
     const hideSyncedEditCopies = playMode && Boolean(syncedRoomId) && syncedRoomId === liveRoomId;
 
+    const themeKey = st.theme === 'dark' ? 'dark' : 'light';
+    if (accountCaretImg) {
+      accountCaretImg.src = `/studio-icons/dropdown_arrow_${themeKey}.png`;
+    }
+    const q = explorerFilter.trim().toLowerCase();
+    const byId = new Map<number, StudioExplorerNode>();
+    for (const n of st.explorer || []) byId.set(n.id, n);
+    const keepIds = new Set<number>();
+    if (q) {
+      for (const n of st.explorer || []) {
+        if (n.name.toLowerCase().includes(q) || n.className.toLowerCase().includes(q)) {
+          let cur: StudioExplorerNode | undefined = n;
+          while (cur) {
+            keepIds.add(cur.id);
+            cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+          }
+        }
+      }
+    }
+
     const walk = (parentId: number, depth: number) => {
       const children = byParent.get(parentId) || [];
       for (const n of children) {
+        if (q && !keepIds.has(n.id)) continue;
         if (
           hideSyncedEditCopies &&
           EDIT_SYNC_PART_CLASSES.has(n.className) &&
@@ -2500,13 +2667,17 @@ export function bootStudioWasmUi(): void {
         const kids = byParent.get(n.id) || [];
         const extras = liveExtrasFor(n);
         const hasKids = kids.length > 0 || extras.length > 0;
-        const open = expandedNodes.has(n.id);
+        const open = q ? true : expandedNodes.has(n.id);
         const isSel = selectedLivePartId === null && st.selectedId === n.id;
+        const twistyHtml = hasKids
+          ? `<img class="st-exp-twisty-img" src="/studio-icons/explorer_${open ? 'expanded' : 'collapsed'}_${themeKey}.png" alt="" />`
+          : '';
         rows.push(
           `<div class="st-exp-row${isSel ? ' is-selected' : ''}" data-exp-id="${n.id}" style="padding-left:${depth * 14 + 4}px">
-            <span class="st-exp-twisty" data-twisty-id="${n.id}">${hasKids ? (open ? '▾' : '▸') : ''}</span>
+            <span class="st-exp-twisty" data-twisty-id="${n.id}">${twistyHtml}</span>
             ${classSpriteHtml(n.className, n.icon, 'st-exp-icon')}
             <span class="st-exp-name">${escapeHtml(n.name)}</span>
+            <button type="button" class="st-exp-add-btn" data-exp-add="${n.id}" title="Insert Object..." aria-label="Insert Object"><img src="/studio-icons/explorer_plus_${themeKey}.png" alt="" /></button>
           </div>`,
         );
         if (hasKids && open) {
@@ -2527,41 +2698,6 @@ export function bootStudioWasmUi(): void {
     };
     walk(0, 0);
     explorerTree.innerHTML = rows.join('');
-
-    explorerTree.querySelectorAll('[data-twisty-id]').forEach((el) => {
-      el.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const id = Number((el as HTMLElement).dataset.twistyId || 0);
-        if (expandedNodes.has(id)) expandedNodes.delete(id);
-        else expandedNodes.add(id);
-        if (state) renderExplorer(state);
-      });
-    });
-    explorerTree.querySelectorAll('[data-live-part-id]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const lid = Number((el as HTMLElement).dataset.livePartId || 0);
-        if (lid > 0) {
-          selectedLivePartId = lid;
-          if (state) {
-            renderExplorer(state);
-            renderProperties(state);
-          }
-        }
-      });
-    });
-    explorerTree.querySelectorAll('[data-exp-id]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const id = Number((el as HTMLElement).dataset.expId || 0);
-        selectedLivePartId = null;
-        dispatchEvent(10, id);
-      });
-      el.addEventListener('dblclick', () => {
-        const id = Number((el as HTMLElement).dataset.expId || 0);
-        selectedLivePartId = null;
-        dispatchEvent(10, id);
-        focusSelectedPart();
-      });
-    });
   }
 
   function renderProperties(st: StudioUiState): void {
@@ -2769,6 +2905,7 @@ export function bootStudioWasmUi(): void {
       const dirtyMark = st.dirty ? ' *' : '';
       docTabTitle.textContent = `${st.placeTitle || 'Baseplate'}.rbxl${dirtyMark}`;
       document.title = `${st.placeTitle || 'Baseplate'}${dirtyMark} - Roblox Studio`;
+      renderDocTabs();
       renderRibbon(st);
 
       // Docks
@@ -2815,676 +2952,140 @@ export function bootStudioWasmUi(): void {
           inp.select();
         }
       },
+      onOpenScript: (node) => openScriptTab(node),
     });
   }
 
   function focusSelectedPart(): void {
-    if (!exp || !state) return;
-    const sel = (state.parts || []).find((p) => p.id === state!.selectedId);
-    if (!sel) return;
-    const dx = sel.x - state.camera.x;
-    const dz = sel.z - state.camera.z;
-    exp.rbx_studio_wasm_camera_move(0, 0, sel.y + sel.sy * 0.5 - state.camera.y * 0.25);
-    if (Math.hypot(dx, dz) > 80) exp.rbx_studio_wasm_camera_zoom(-20);
-    renderUi();
+    if (!state) return;
+    const sel = (state.parts || []).find((p) => p.id === state!.selectedId) || null;
+    glViewport.focusPart(sel);
   }
 
-  /* ---- 60 FPS Shaded 3D Canvas Viewport ---- */
-  function syncCanvasSize(): { w: number; h: number; dpr: number } {
-    const rect = viewportWrap.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    const w = Math.max(1, Math.round(rect.width));
-    const h = Math.max(1, Math.round(rect.height));
-    const pw = Math.round(w * dpr);
-    const ph = Math.round(h * dpr);
-    if (canvas.width !== pw || canvas.height !== ph) {
-      canvas.width = pw;
-      canvas.height = ph;
-    }
-    return { w, h, dpr };
-  }
-
+  /* ---- 60 FPS Hardware WebGL2 3D Viewport ---- */
   function drawViewport(now: number): void {
     const dt = Math.min(0.1, Math.max(0.001, (now - lastTs) / 1000));
     lastTs = now;
     if (exp) {
       exp.rbx_studio_wasm_step(dt);
     }
-
-    if (state && state.screen === 1 && ctx && !playMode) {
-      const sz = syncCanvasSize();
-      if (exp) exp.rbx_studio_wasm_render_frame(sz.w, sz.h);
+    if (state && state.screen === 1 && !playMode && activeDocTab === 'place') {
       const st = syncState() || state;
-      const cam = st.camera;
-      const basis = makeCameraBasis(cam);
-      const focal = (sz.h * 0.5) / Math.max(0.12, Math.tan((cam.fovY || 1.2217) * 0.5));
-
-      const NEAR_Z = 0.4;
-      const toCam = (p: Vec3): Vec3 => {
-        const rel = { x: p.x - basis.pos.x, y: p.y - basis.pos.y, z: p.z - basis.pos.z };
-        return {
-          x: dot3(rel, basis.right),
-          y: dot3(rel, basis.up),
-          z: dot3(rel, basis.forward),
-        };
-      };
-
-      const projectCam = (c: Vec3): ScreenPt => {
-        const inv = focal / c.z;
-        return { x: sz.w * 0.5 + c.x * inv, y: sz.h * 0.5 - c.y * inv, depth: c.z };
-      };
-
-      const project = (p: Vec3): ScreenPt | null => {
-        const c = toCam(p);
-        if (c.z < NEAR_Z) return null;
-        return projectCam(c);
-      };
-
-      const clipSegNear = (a: Vec3, b: Vec3): [Vec3, Vec3] | null => {
-        const da = a.z - NEAR_Z;
-        const db = b.z - NEAR_Z;
-        if (da < 0 && db < 0) return null;
-        if (da >= 0 && db >= 0) return [a, b];
-        const t = da / (da - db);
-        const mid: Vec3 = {
-          x: a.x + (b.x - a.x) * t,
-          y: a.y + (b.y - a.y) * t,
-          z: NEAR_Z,
-        };
-        return da < 0 ? [mid, b] : [a, mid];
-      };
-
-      const clipPolyNear = (poly: Vec3[]): Vec3[] => {
-        const out: Vec3[] = [];
-        const len = poly.length;
-        for (let i = 0; i < len; i++) {
-          const cur = poly[i];
-          const prev = poly[(i + len - 1) % len];
-          const curIn = cur.z >= NEAR_Z;
-          const prevIn = prev.z >= NEAR_Z;
-          if (curIn !== prevIn) {
-            const t = (NEAR_Z - prev.z) / (cur.z - prev.z);
-            out.push({
-              x: prev.x + (cur.x - prev.x) * t,
-              y: prev.y + (cur.y - prev.y) * t,
-              z: NEAR_Z,
-            });
-          }
-          if (curIn) out.push(cur);
-        }
-        return out;
-      };
-
-      ctx.save();
-      ctx.scale(sz.dpr, sz.dpr);
-
-      // Camera-pitch-accurate horizon Y (sky ALWAYS above horizonY, ground/lower sky below)
-      const hLen = Math.hypot(basis.forward.x, basis.forward.z);
-      let horizonY: number;
-      if (hLen > 1e-4) {
-        const hFwd: Vec3 = { x: basis.forward.x / hLen, y: 0, z: basis.forward.z / hLen };
-        const hz = dot3(hFwd, basis.forward);
-        const hy = dot3(hFwd, basis.up);
-        if (hz > 1e-4) {
-          horizonY = sz.h * 0.5 - (hy / hz) * focal;
-        } else {
-          horizonY = basis.forward.y > 0 ? sz.h * 2 : -sz.h;
-        }
-      } else {
-        horizonY = basis.forward.y > 0 ? sz.h * 2 : -sz.h;
-      }
-      const hyClamp = Math.max(0, Math.min(sz.h, horizonY));
-
-      if (hyClamp > 0) {
-        const skyTop = Math.min(0, horizonY - sz.h * 0.75);
-        const skyGrad = ctx.createLinearGradient(0, skyTop, 0, Math.max(skyTop + 1, horizonY));
-        if (st.theme === 'dark') {
-          skyGrad.addColorStop(0, '#131d30');
-          skyGrad.addColorStop(0.65, '#253957');
-          skyGrad.addColorStop(1, '#3e597c');
-        } else {
-          skyGrad.addColorStop(0, '#4a85d4');
-          skyGrad.addColorStop(0.62, '#8cbdf2');
-          skyGrad.addColorStop(1, '#cfe4fa');
-        }
-        ctx.fillStyle = skyGrad;
-        ctx.fillRect(0, 0, sz.w, hyClamp);
-      }
-
-      if (hyClamp < sz.h) {
-        const groundBot = Math.max(sz.h, horizonY + sz.h * 0.65);
-        const groundGrad = ctx.createLinearGradient(0, Math.min(groundBot - 1, horizonY), 0, groundBot);
-        if (st.theme === 'dark') {
-          groundGrad.addColorStop(0, '#303f52');
-          groundGrad.addColorStop(0.25, '#222c38');
-          groundGrad.addColorStop(1, '#19212b');
-        } else {
-          groundGrad.addColorStop(0, '#d2e2f2');
-          groundGrad.addColorStop(0.28, '#bccad8');
-          groundGrad.addColorStop(1, '#9fb0c2');
-        }
-        ctx.fillStyle = groundGrad;
-        ctx.fillRect(0, hyClamp, sz.w, sz.h - hyClamp);
-      }
-
-      // Soft horizon band line
-      if (horizonY > -2 && horizonY < sz.h + 2) {
-        ctx.fillStyle = st.theme === 'dark' ? 'rgba(130,170,220,0.14)' : 'rgba(255,255,255,0.35)';
-        ctx.fillRect(0, horizonY - 1, sz.w, 2);
-      }
-
-      const isBaseplatePart = (p: StudioPart): boolean =>
-        p.name === 'Baseplate' || (p.sx >= 128 && p.sz >= 128 && p.y <= 1);
-
-      // Sort parts: Baseplate/huge ground slabs first so smaller parts always draw on top
-      const parts = (st.parts || []).slice().sort((a, b) => {
-        const ab = isBaseplatePart(a) ? 1 : 0;
-        const bb = isBaseplatePart(b) ? 1 : 0;
-        if (ab !== bb) return bb - ab;
-        const da = Math.hypot(a.x - cam.x, a.y - cam.y, a.z - cam.z);
-        const db = Math.hypot(b.x - cam.x, b.y - cam.y, b.z - cam.z);
-        return db - da;
-      });
-
-      const drawGridOnPlane = (
-        gridY: number,
-        minX: number,
-        maxX: number,
-        minZ: number,
-        maxZ: number,
-        step: number,
-      ) => {
-        ctx.strokeStyle = st.theme === 'dark' ? 'rgba(200,220,255,0.07)' : 'rgba(0,0,0,0.09)';
-        ctx.lineWidth = 0.75;
-        ctx.beginPath();
-        const startX = Math.floor(Math.max(minX, cam.x - 160) / step) * step;
-        const endX = Math.ceil(Math.min(maxX, cam.x + 160) / step) * step;
-        const startZ = Math.floor(Math.max(minZ, cam.z - 160) / step) * step;
-        const endZ = Math.ceil(Math.min(maxZ, cam.z + 160) / step) * step;
-        for (let x = startX; x <= endX; x += step) {
-          const seg = clipSegNear(toCam({ x, y: gridY, z: startZ }), toCam({ x, y: gridY, z: endZ }));
-          if (seg) {
-            const pa = projectCam(seg[0]);
-            const pb = projectCam(seg[1]);
-            ctx.moveTo(pa.x, pa.y);
-            ctx.lineTo(pb.x, pb.y);
-          }
-        }
-        for (let z = startZ; z <= endZ; z += step) {
-          const seg = clipSegNear(toCam({ x: startX, y: gridY, z }), toCam({ x: endX, y: gridY, z }));
-          if (seg) {
-            const pa = projectCam(seg[0]);
-            const pb = projectCam(seg[1]);
-            ctx.moveTo(pa.x, pa.y);
-            ctx.lineTo(pb.x, pb.y);
-          }
-        }
-        ctx.stroke();
-      };
-
-      const drawPartStuds = (p: StudioPart, isBase: boolean, light: number) => {
-        const hy = p.sy * 0.5;
-        const topY = p.y + hy;
-        if (cam.y <= topY + 0.05) return;
-        const hx = p.sx * 0.5;
-        const hz = p.sz * 0.5;
-        const segs = 8;
-        const rad = 0.27;
-        const elev = 0.08;
-        const drawSingleStud = (sx: number, szPos: number, fillStyle: string, strokeStyle: string, alpha: number) => {
-          const centerCam = toCam({ x: sx, y: topY + elev, z: szPos });
-          if (centerCam.z <= 0.35 || centerCam.z > 65) return;
-          ctx.globalAlpha = alpha;
-          ctx.beginPath();
-          let started = false;
-          for (let i = 0; i < segs; i++) {
-            const ang = (i / segs) * Math.PI * 2;
-            const c = toCam({
-              x: sx + Math.cos(ang) * rad,
-              y: topY + elev,
-              z: szPos + Math.sin(ang) * rad,
-            });
-            if (c.z <= 0.2) return;
-            const sp = projectCam(c);
-            if (!started) {
-              ctx.moveTo(sp.x, sp.y);
-              started = true;
-            } else {
-              ctx.lineTo(sp.x, sp.y);
-            }
-          }
-          ctx.closePath();
-          ctx.fillStyle = fillStyle;
-          ctx.fill();
-          ctx.strokeStyle = strokeStyle;
-          ctx.lineWidth = 0.8;
-          ctx.stroke();
-        };
-
-        const studFill = shadeRgb(p.r, p.g, p.b, Math.min(1.25, light * 1.12));
-        const studRim = 'rgba(0,0,0,0.22)';
-        const prevAlpha = ctx.globalAlpha;
-
-        if (!isBase) {
-          const dist = Math.hypot(p.x - cam.x, topY - cam.y, p.z - cam.z);
-          if (dist >= 65) return;
-          const nx = Math.max(1, Math.round(p.sx));
-          const nz = Math.max(1, Math.round(p.sz));
-          if (nx * nz > 256) return;
-          const stepX = p.sx / nx;
-          const stepZ = p.sz / nz;
-          for (let ix = 0; ix < nx; ix++) {
-            const wx = p.x - hx + (ix + 0.5) * stepX;
-            for (let iz = 0; iz < nz; iz++) {
-              const wz = p.z - hz + (iz + 0.5) * stepZ;
-              drawSingleStud(wx, wz, studFill, studRim, prevAlpha);
-            }
-          }
-        } else {
-          const focusX = Math.max(p.x - hx + 12, Math.min(p.x + hx - 12, cam.x + basis.forward.x * 16));
-          const focusZ = Math.max(p.z - hz + 12, Math.min(p.z + hz - 12, cam.z + basis.forward.z * 16));
-          const baseX = Math.floor(focusX);
-          const baseZ = Math.floor(focusZ);
-          for (let dx = -12; dx <= 12; dx++) {
-            const wx = baseX + dx + 0.5;
-            if (wx < p.x - hx + 0.5 || wx > p.x + hx - 0.5) continue;
-            for (let dz = -12; dz <= 12; dz++) {
-              const wz = baseZ + dz + 0.5;
-              if (wz < p.z - hz + 0.5 || wz > p.z + hz - 0.5) continue;
-              const d = Math.hypot(wx - cam.x, topY - cam.y, wz - cam.z);
-              if (d > 28) continue;
-              const fade = Math.max(0.08, Math.min(1, 1 - (d - 10) / 18));
-              drawSingleStud(wx, wz, studFill, studRim, prevAlpha * fade * 0.72);
-            }
-          }
-        }
-        ctx.globalAlpha = prevAlpha;
-      };
-
-      let drewBaseplateGrid = false;
-      const sun = norm3({ x: 0.45, y: 0.8, z: 0.4 });
-      const picked: typeof lastPickedBounds = [];
-      let selectedPart: StudioPart | null = null;
-
-      const RENDERABLE_CLASSES = new Set([
-        'Part', 'WedgePart', 'CornerWedgePart', 'TrussPart', 'MeshPart',
-        'SpawnLocation', 'Seat', 'VehicleSeat', 'UnionOperation', 'NegateOperation',
-        'Sphere', 'Ball', 'Cylinder',
-      ]);
-      for (const p of parts) {
-        if (!RENDERABLE_CLASSES.has(p.className)) continue;
-        const alpha = 1 - Math.max(0, Math.min(1, p.transparency || 0));
-        if (alpha <= 0.01) continue;
-        const hx = p.sx * 0.5;
-        const hy = p.sy * 0.5;
-        const hz = p.sz * 0.5;
-        const isSel = p.id === st.selectedId;
-        const isBase = isBaseplatePart(p);
-        ctx.globalAlpha = alpha;
-
-        if (p.className === 'Sphere' || p.className === 'Ball') {
-          const c = project({ x: p.x, y: p.y, z: p.z });
-          if (!c) continue;
-          const rad = Math.max(4, (Math.max(hx, hy, hz) * focal) / c.depth);
-          const grad = ctx.createRadialGradient(c.x - rad * 0.3, c.y - rad * 0.3, rad * 0.1, c.x, c.y, rad);
-          grad.addColorStop(0, shadeRgb(p.r, p.g, p.b, 1.3));
-          grad.addColorStop(0.7, shadeRgb(p.r, p.g, p.b, 0.95));
-          grad.addColorStop(1, shadeRgb(p.r, p.g, p.b, 0.52));
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.arc(c.x, c.y, rad, 0, Math.PI * 2);
-          ctx.fill();
-          if (isSel) {
-            ctx.strokeStyle = '#008bea';
-            ctx.lineWidth = 2;
-            ctx.stroke();
-            selectedPart = p;
-          }
-          picked.push({ id: p.id, minX: c.x - rad, minY: c.y - rad, maxX: c.x + rad, maxY: c.y + rad, depth: c.depth });
-          continue;
-        }
-
-        // Box / Wedge / Cylinder / SpawnLocation vertices in world & camera space
-        const verts: Vec3[] = [
-          { x: p.x - hx, y: p.y - hy, z: p.z - hz }, // 0
-          { x: p.x + hx, y: p.y - hy, z: p.z - hz }, // 1
-          { x: p.x + hx, y: p.y + hy, z: p.z - hz }, // 2
-          { x: p.x - hx, y: p.y + hy, z: p.z - hz }, // 3
-          { x: p.x - hx, y: p.y - hy, z: p.z + hz }, // 4
-          { x: p.x + hx, y: p.y - hy, z: p.z + hz }, // 5
-          { x: p.x + hx, y: p.y + hy, z: p.z + hz }, // 6
-          { x: p.x - hx, y: p.y + hy, z: p.z + hz }, // 7
-        ];
-        const camVerts = verts.map(toCam);
-
-        const isWedge = p.className === 'WedgePart';
-        const faces: { idx: number[]; n: Vec3 }[] = isWedge
-          ? [
-              { idx: [4, 5, 6, 7], n: { x: 0, y: 0, z: 1 } },
-              { idx: [0, 1, 5, 4], n: { x: 0, y: -1, z: 0 } },
-              { idx: [0, 4, 7], n: { x: -1, y: 0, z: 0 } },
-              { idx: [1, 2, 6, 5], n: { x: 1, y: 0, z: 0 } },
-              { idx: [0, 1, 6, 7], n: norm3({ x: 0, y: 1, z: -1 }) },
-            ]
-          : [
-              { idx: [0, 1, 2, 3], n: { x: 0, y: 0, z: -1 } },
-              { idx: [4, 5, 6, 7], n: { x: 0, y: 0, z: 1 } },
-              { idx: [0, 4, 7, 3], n: { x: -1, y: 0, z: 0 } },
-              { idx: [1, 5, 6, 2], n: { x: 1, y: 0, z: 0 } },
-              { idx: [3, 2, 6, 7], n: { x: 0, y: 1, z: 0 } },
-              { idx: [0, 1, 5, 4], n: { x: 0, y: -1, z: 0 } },
-            ];
-
-        // Painter-sort faces by average camera-space depth, clipping each face against near plane
-        const sortedFaces = faces
-          .map((f) => {
-            const clipped = clipPolyNear(f.idx.map((i) => camVerts[i]));
-            if (clipped.length < 3) return null;
-            const d = clipped.reduce((acc, c) => acc + c.z, 0) / clipped.length;
-            return { ...f, clipped, d };
-          })
-          .filter((f): f is { idx: number[]; n: Vec3; clipped: Vec3[]; d: number } => f !== null)
-          .sort((a, b) => b.d - a.d);
-
-        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-        for (const f of sortedFaces) {
-          const light = isBase
-            ? 0.62 + Math.max(0, dot3(f.n, sun)) * 0.42
-            : 0.52 + Math.max(0, dot3(f.n, sun)) * 0.56;
-          ctx.fillStyle = shadeRgb(p.r, p.g, p.b, light);
-          ctx.beginPath();
-          const pts = f.clipped.map(projectCam);
-          ctx.moveTo(pts[0].x, pts[0].y);
-          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-          ctx.closePath();
-          ctx.fill();
-          ctx.strokeStyle = isSel ? '#008bea' : isBase ? 'rgba(0,0,0,0.08)' : 'rgba(0,0,0,0.18)';
-          ctx.lineWidth = isSel ? 1.6 : 0.7;
-          ctx.stroke();
-          for (const s of pts) {
-            if (s.x < minX) minX = s.x;
-            if (s.y < minY) minY = s.y;
-            if (s.x > maxX) maxX = s.x;
-            if (s.y > maxY) maxY = s.y;
-          }
-        }
-
-        // Render subtle stud grid and classic brick studs on top faces
-        if (isBase && !drewBaseplateGrid) {
-          drewBaseplateGrid = true;
-          drawGridOnPlane(p.y + hy + 0.02, p.x - hx, p.x + hx, p.z - hz, p.z + hz, 8);
-        }
-        const topLight = isBase
-          ? 0.62 + Math.max(0, dot3({ x: 0, y: 1, z: 0 }, sun)) * 0.42
-          : 0.52 + Math.max(0, dot3({ x: 0, y: 1, z: 0 }, sun)) * 0.56;
-        if (p.className === 'Part' || p.className === 'SpawnLocation' || p.className === 'Seat' || p.className === 'VehicleSeat') {
-          drawPartStuds(p, isBase, topLight);
-        }
-
-        // SpawnLocation subtle top emblem
-        if (p.className === 'SpawnLocation') {
-          const sc = project({ x: p.x, y: p.y + hy + 0.05, z: p.z });
-          if (sc) {
-            ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.arc(sc.x, sc.y, Math.max(4, 18 / (sc.depth * 0.08 + 0.6)), 0, Math.PI * 2);
-            ctx.stroke();
-          }
-        }
-
-        // Bounding box for picking (skip giant Baseplate if smaller parts overlap)
-        if (!isBase && minX < maxX && minY < maxY) {
-          picked.push({ id: p.id, minX, minY, maxX, maxY, depth: (minX + maxX) * 0 });
-        }
-        if (isSel) {
-          selectedPart = p;
-        }
-      }
-      if (!drewBaseplateGrid) {
-        drawGridOnPlane(0.02, -128, 128, -128, 128, 8);
-      }
-      ctx.globalAlpha = 1;
-
-      lastPickedBounds = picked;
-
-      // Real 3D Transform Gizmo + Selection Box
-      if (selectedPart) {
-        const sp = selectedPart;
-        const shx = sp.sx * 0.5;
-        const shy = sp.sy * 0.5;
-        const shz = sp.sz * 0.5;
-        const boxVerts: Vec3[] = [
-          { x: sp.x - shx, y: sp.y - shy, z: sp.z - shz },
-          { x: sp.x + shx, y: sp.y - shy, z: sp.z - shz },
-          { x: sp.x + shx, y: sp.y + shy, z: sp.z - shz },
-          { x: sp.x - shx, y: sp.y + shy, z: sp.z - shz },
-          { x: sp.x - shx, y: sp.y - shy, z: sp.z + shz },
-          { x: sp.x + shx, y: sp.y - shy, z: sp.z + shz },
-          { x: sp.x + shx, y: sp.y + shy, z: sp.z + shz },
-          { x: sp.x - shx, y: sp.y + shy, z: sp.z + shz },
-        ];
-        const boxCam = boxVerts.map(toCam);
-        const boxEdges: [number, number][] = [
-          [0, 1], [1, 2], [2, 3], [3, 0],
-          [4, 5], [5, 6], [6, 7], [7, 4],
-          [0, 4], [1, 5], [2, 6], [3, 7],
-        ];
-        ctx.strokeStyle = '#00a2ff';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        for (const [ia, ib] of boxEdges) {
-          const seg = clipSegNear(boxCam[ia], boxCam[ib]);
-          if (!seg) continue;
-          const pa = projectCam(seg[0]);
-          const pb = projectCam(seg[1]);
-          ctx.moveTo(pa.x, pa.y);
-          ctx.lineTo(pb.x, pb.y);
-        }
-        ctx.stroke();
-
-        if (st.gizmoTool && st.gizmoTool > 0) {
-          const centerWorld: Vec3 = { x: sp.x, y: sp.y, z: sp.z };
-          const dist = Math.max(2, Math.hypot(sp.x - cam.x, sp.y - cam.y, sp.z - cam.z));
-          const arm = Math.max(2.6, dist * 0.16);
-          const hexToRgb = (hex: string): [number, number, number] => [
-            parseInt(hex.slice(1, 3), 16),
-            parseInt(hex.slice(3, 5), 16),
-            parseInt(hex.slice(5, 7), 16),
-          ];
-
-          const axes3d: { dir: Vec3; up: Vec3; right: Vec3; ext: number; color: string }[] = [
-            { dir: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 }, right: { x: 0, y: 0, z: 1 }, ext: shx, color: '#e03c31' },
-            { dir: { x: -1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 }, right: { x: 0, y: 0, z: -1 }, ext: shx, color: '#e03c31' },
-            { dir: { x: 0, y: 1, z: 0 }, up: { x: 0, y: 0, z: 1 }, right: { x: 1, y: 0, z: 0 }, ext: shy, color: '#3cb34a' },
-            { dir: { x: 0, y: -1, z: 0 }, up: { x: 0, y: 0, z: -1 }, right: { x: 1, y: 0, z: 0 }, ext: shy, color: '#3cb34a' },
-            { dir: { x: 0, y: 0, z: 1 }, up: { x: 0, y: 1, z: 0 }, right: { x: -1, y: 0, z: 0 }, ext: shz, color: '#2b7de9' },
-            { dir: { x: 0, y: 0, z: -1 }, up: { x: 0, y: 1, z: 0 }, right: { x: 1, y: 0, z: 0 }, ext: shz, color: '#2b7de9' },
-          ];
-
-          if (st.gizmoTool === 1) {
-            // Move tool: 6 world-space 3D shafts with shaded 8-sided 3D cones
-            const sortedAxes = axes3d
-              .map((a) => {
-                const baseStart: Vec3 = {
-                  x: centerWorld.x + a.dir.x * a.ext,
-                  y: centerWorld.y + a.dir.y * a.ext,
-                  z: centerWorld.z + a.dir.z * a.ext,
-                };
-                const baseEnd: Vec3 = {
-                  x: baseStart.x + a.dir.x * arm,
-                  y: baseStart.y + a.dir.y * arm,
-                  z: baseStart.z + a.dir.z * arm,
-                };
-                const tip: Vec3 = {
-                  x: baseEnd.x + a.dir.x * (arm * 0.42),
-                  y: baseEnd.y + a.dir.y * (arm * 0.42),
-                  z: baseEnd.z + a.dir.z * (arm * 0.42),
-                };
-                return { a, baseStart, baseEnd, tip, depth: toCam(tip).z };
-              })
-              .sort((x, y) => y.depth - x.depth);
-
-            for (const { a, baseStart, baseEnd, tip } of sortedAxes) {
-              const seg = clipSegNear(toCam(baseStart), toCam(baseEnd));
-              if (seg) {
-                const p0 = projectCam(seg[0]);
-                const p1 = projectCam(seg[1]);
-                ctx.strokeStyle = a.color;
-                ctx.lineWidth = 3;
-                ctx.beginPath();
-                ctx.moveTo(p0.x, p0.y);
-                ctx.lineTo(p1.x, p1.y);
-                ctx.stroke();
-              }
-              const tipCam = toCam(tip);
-              if (tipCam.z <= 0.25) continue;
-              const tipPt = projectCam(tipCam);
-              const coneRad = arm * 0.16;
-              const sides = 8;
-              const [cr, cg, cb] = hexToRgb(a.color);
-              const tris: { p1: ScreenPt; p2: ScreenPt; d: number; shade: number }[] = [];
-              for (let i = 0; i < sides; i++) {
-                const t0 = (i / sides) * Math.PI * 2;
-                const t1 = ((i + 1) / sides) * Math.PI * 2;
-                const tm = (t0 + t1) * 0.5;
-                const v0: Vec3 = {
-                  x: baseEnd.x + (a.right.x * Math.cos(t0) + a.up.x * Math.sin(t0)) * coneRad,
-                  y: baseEnd.y + (a.right.y * Math.cos(t0) + a.up.y * Math.sin(t0)) * coneRad,
-                  z: baseEnd.z + (a.right.z * Math.cos(t0) + a.up.z * Math.sin(t0)) * coneRad,
-                };
-                const v1: Vec3 = {
-                  x: baseEnd.x + (a.right.x * Math.cos(t1) + a.up.x * Math.sin(t1)) * coneRad,
-                  y: baseEnd.y + (a.right.y * Math.cos(t1) + a.up.y * Math.sin(t1)) * coneRad,
-                  z: baseEnd.z + (a.right.z * Math.cos(t1) + a.up.z * Math.sin(t1)) * coneRad,
-                };
-                const c0 = toCam(v0);
-                const c1 = toCam(v1);
-                if (c0.z <= 0.2 || c1.z <= 0.2) continue;
-                const fn = norm3({
-                  x: a.dir.x * 0.45 + a.right.x * Math.cos(tm) + a.up.x * Math.sin(tm),
-                  y: a.dir.y * 0.45 + a.right.y * Math.cos(tm) + a.up.y * Math.sin(tm),
-                  z: a.dir.z * 0.45 + a.right.z * Math.cos(tm) + a.up.z * Math.sin(tm),
-                });
-                const lit = 0.62 + Math.max(0, dot3(fn, sun)) * 0.5;
-                tris.push({
-                  p1: projectCam(c0),
-                  p2: projectCam(c1),
-                  d: (tipCam.z + c0.z + c1.z) / 3,
-                  shade: lit,
-                });
-              }
-              tris.sort((x, y) => y.d - x.d);
-              for (const tr of tris) {
-                ctx.fillStyle = shadeRgb(cr, cg, cb, tr.shade);
-                ctx.strokeStyle = 'rgba(0,0,0,0.22)';
-                ctx.lineWidth = 0.6;
-                ctx.beginPath();
-                ctx.moveTo(tipPt.x, tipPt.y);
-                ctx.lineTo(tr.p1.x, tr.p1.y);
-                ctx.lineTo(tr.p2.x, tr.p2.y);
-                ctx.closePath();
-                ctx.fill();
-                ctx.stroke();
-              }
-            }
-          } else if (st.gizmoTool === 2) {
-            // Scale tool: 6 face-centered 3D shaded spheres with stems
-            const sortedHandles = axes3d
-              .map((a) => {
-                const start: Vec3 = {
-                  x: centerWorld.x + a.dir.x * a.ext,
-                  y: centerWorld.y + a.dir.y * a.ext,
-                  z: centerWorld.z + a.dir.z * a.ext,
-                };
-                const ball: Vec3 = {
-                  x: start.x + a.dir.x * 1.4,
-                  y: start.y + a.dir.y * 1.4,
-                  z: start.z + a.dir.z * 1.4,
-                };
-                return { a, start, ball, depth: toCam(ball).z };
-              })
-              .sort((x, y) => y.depth - x.depth);
-
-            for (const { a, start, ball } of sortedHandles) {
-              const seg = clipSegNear(toCam(start), toCam(ball));
-              if (seg) {
-                const p0 = projectCam(seg[0]);
-                const p1 = projectCam(seg[1]);
-                ctx.strokeStyle = a.color;
-                ctx.lineWidth = 2;
-                ctx.beginPath();
-                ctx.moveTo(p0.x, p0.y);
-                ctx.lineTo(p1.x, p1.y);
-                ctx.stroke();
-              }
-              const bc = toCam(ball);
-              if (bc.z <= 0.25) continue;
-              const bp = projectCam(bc);
-              const rad = Math.max(5, Math.min(12, (0.45 * focal) / bc.z));
-              const [cr, cg, cb] = hexToRgb(a.color);
-              const grad = ctx.createRadialGradient(bp.x - rad * 0.32, bp.y - rad * 0.32, rad * 0.1, bp.x, bp.y, rad);
-              grad.addColorStop(0, shadeRgb(cr, cg, cb, 1.35));
-              grad.addColorStop(0.65, shadeRgb(cr, cg, cb, 0.98));
-              grad.addColorStop(1, shadeRgb(cr, cg, cb, 0.55));
-              ctx.fillStyle = grad;
-              ctx.beginPath();
-              ctx.arc(bp.x, bp.y, rad, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.strokeStyle = 'rgba(0,0,0,0.32)';
-              ctx.lineWidth = 0.9;
-              ctx.stroke();
-            }
-          } else if (st.gizmoTool === 3) {
-            // Rotate tool: 3 true 3D circles (YZ red, XZ green, XY blue)
-            const ringRad = Math.max(shx, shy, shz) + arm * 0.55;
-            const centerDepth = toCam(centerWorld).z;
-            const rings: { u: Vec3; v: Vec3; color: string }[] = [
-              { u: { x: 0, y: 1, z: 0 }, v: { x: 0, y: 0, z: 1 }, color: '#e03c31' },
-              { u: { x: 1, y: 0, z: 0 }, v: { x: 0, y: 0, z: 1 }, color: '#3cb34a' },
-              { u: { x: 1, y: 0, z: 0 }, v: { x: 0, y: 1, z: 0 }, color: '#2b7de9' },
-            ];
-            const segCount = 48;
-            for (const r of rings) {
-              for (let i = 0; i < segCount; i++) {
-                const t0 = (i / segCount) * Math.PI * 2;
-                const t1 = ((i + 1) / segCount) * Math.PI * 2;
-                const w0: Vec3 = {
-                  x: centerWorld.x + (r.u.x * Math.cos(t0) + r.v.x * Math.sin(t0)) * ringRad,
-                  y: centerWorld.y + (r.u.y * Math.cos(t0) + r.v.y * Math.sin(t0)) * ringRad,
-                  z: centerWorld.z + (r.u.z * Math.cos(t0) + r.v.z * Math.sin(t0)) * ringRad,
-                };
-                const w1: Vec3 = {
-                  x: centerWorld.x + (r.u.x * Math.cos(t1) + r.v.x * Math.sin(t1)) * ringRad,
-                  y: centerWorld.y + (r.u.y * Math.cos(t1) + r.v.y * Math.sin(t1)) * ringRad,
-                  z: centerWorld.z + (r.u.z * Math.cos(t1) + r.v.z * Math.sin(t1)) * ringRad,
-                };
-                const c0 = toCam(w0);
-                const c1 = toCam(w1);
-                const seg = clipSegNear(c0, c1);
-                if (!seg) continue;
-                const p0 = projectCam(seg[0]);
-                const p1 = projectCam(seg[1]);
-                const isFront = (seg[0].z + seg[1].z) * 0.5 <= centerDepth + 0.05;
-                ctx.globalAlpha = isFront ? 0.95 : 0.35;
-                ctx.strokeStyle = r.color;
-                ctx.lineWidth = isFront ? 2.6 : 1.6;
-                ctx.beginPath();
-                ctx.moveTo(p0.x, p0.y);
-                ctx.lineTo(p1.x, p1.y);
-                ctx.stroke();
-              }
-            }
-            ctx.globalAlpha = 1;
-          }
-        }
-      }
-
-      ctx.restore();
+      glViewport.render(st);
     }
-
     window.requestAnimationFrame(drawViewport);
   }
+
+  /* ---- Persistent 1:1 Explorer event delegation & keyboard navigation ---- */
+  const activateExplorerNode = (id: number) => {
+    if (!state) return;
+    const node = (state.explorer || []).find((n) => n.id === id);
+    if (!node) return;
+    if (SCRIPT_CLASSES.has(node.className)) {
+      openScriptTab(node);
+      return;
+    }
+    const hasKids = (state.explorer || []).some((c) => c.parentId === id);
+    if (hasKids) {
+      if (expandedNodes.has(id)) expandedNodes.delete(id);
+      else expandedNodes.add(id);
+      renderExplorer(state);
+      return;
+    }
+    activeDocTab = 'place';
+    renderDocTabs();
+    const part = (state.parts || []).find((p) => p.id === id) || null;
+    if (part) glViewport.focusPart(part);
+  };
+
+  explorerFilterInput?.addEventListener('input', () => {
+    explorerFilter = explorerFilterInput.value;
+    if (state) renderExplorer(state);
+  });
+
+  explorerTree.addEventListener('click', (ev) => {
+    const target = ev.target as HTMLElement;
+    const addBtn = target.closest('[data-exp-add]') as HTMLElement | null;
+    if (addBtn) {
+      ev.stopPropagation();
+      const id = Number(addBtn.dataset.expAdd || 0);
+      selectedLivePartId = null;
+      dispatchEvent(10, id);
+      dispatchEvent(14, 0, 'insert_object');
+      return;
+    }
+    const twisty = target.closest('[data-twisty-id]') as HTMLElement | null;
+    if (twisty) {
+      ev.stopPropagation();
+      const id = Number(twisty.dataset.twistyId || 0);
+      if (expandedNodes.has(id)) expandedNodes.delete(id);
+      else expandedNodes.add(id);
+      if (state) renderExplorer(state);
+      return;
+    }
+    const liveRow = target.closest('[data-live-part-id]') as HTMLElement | null;
+    if (liveRow) {
+      const lid = Number(liveRow.dataset.livePartId || 0);
+      if (lid > 0) {
+        selectedLivePartId = lid;
+        if (state) {
+          renderExplorer(state);
+          renderProperties(state);
+        }
+      }
+      return;
+    }
+    const row = target.closest('[data-exp-id]') as HTMLElement | null;
+    if (!row) {
+      selectedLivePartId = null;
+      dispatchEvent(10, 0);
+      return;
+    }
+    const id = Number(row.dataset.expId || 0);
+    const now = performance.now();
+    const isDbl = id === lastExpClickId && now - lastExpClickTs < 400;
+    lastExpClickId = isDbl ? 0 : id;
+    lastExpClickTs = now;
+    selectedLivePartId = null;
+    dispatchEvent(10, id);
+    if (isDbl) {
+      activateExplorerNode(id);
+    }
+  });
+
+  explorerTree.addEventListener('keydown', (ev) => {
+    if (!state || state.screen !== 1) return;
+    const rows = Array.from(explorerTree.querySelectorAll('[data-exp-id]')) as HTMLElement[];
+    if (!rows.length) return;
+    const curIdx = rows.findIndex((r) => Number(r.dataset.expId) === state!.selectedId);
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      const next = rows[Math.min(rows.length - 1, curIdx + 1)];
+      if (next) dispatchEvent(10, Number(next.dataset.expId));
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      const prev = rows[Math.max(0, curIdx - 1)];
+      if (prev) dispatchEvent(10, Number(prev.dataset.expId));
+    } else if (ev.key === 'ArrowRight' && state.selectedId > 0) {
+      ev.preventDefault();
+      expandedNodes.add(state.selectedId);
+      renderExplorer(state);
+    } else if (ev.key === 'ArrowLeft' && state.selectedId > 0) {
+      ev.preventDefault();
+      expandedNodes.delete(state.selectedId);
+      renderExplorer(state);
+    } else if (ev.key === 'F2' && state.selectedId > 0) {
+      ev.preventDefault();
+      const inp = propsBody.querySelector('[data-prop-name]') as HTMLInputElement | null;
+      if (inp) { inp.focus(); inp.select(); }
+    } else if (ev.key === 'Delete' && state.selectedId > 0) {
+      ev.preventDefault();
+      dispatchEvent(9, 26, '');
+    } else if (ev.key === 'Enter' && state.selectedId > 0) {
+      ev.preventDefault();
+      activateExplorerNode(state.selectedId);
+    }
+  });
 
   /* ---- Wire static controls ---- */
   fileBtn.addEventListener('click', () => dispatchEvent(1));
@@ -3618,20 +3219,7 @@ export function bootStudioWasmUi(): void {
     }
   });
 
-  // Left-click picking in viewport
-  canvas.addEventListener('click', (ev) => {
-    if (!state || state.screen !== 1) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = ev.clientX - rect.left;
-    const y = ev.clientY - rect.top;
-    for (let i = lastPickedBounds.length - 1; i >= 0; i--) {
-      const b = lastPickedBounds[i];
-      if (x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY) {
-        dispatchEvent(10, b.id);
-        return;
-      }
-    }
-  });
+  // Picking and deselection are handled natively by WebGL2 raycasting in studio-webgl-viewport.ts
 
   // Draggable vertical splitter (Left Toolbox dock / Viewport)
   splitLeft.addEventListener('pointerdown', (ev) => {
@@ -3896,9 +3484,9 @@ export function bootStudioWasmUi(): void {
       canvasEl: canvas,
       explorerEl: explorerTree,
       dispatchEvent,
-      cameraOrbit: (dyaw, dpitch) => exp?.rbx_studio_wasm_camera_orbit(dyaw, dpitch),
-      cameraMove: (fwd, right, up) => exp?.rbx_studio_wasm_camera_move(fwd, right, up),
-      cameraZoom: (delta) => exp?.rbx_studio_wasm_camera_zoom(delta),
+      cameraOrbit: (dyaw, dpitch) => glViewport.orbit(dyaw, dpitch),
+      cameraMove: (fwd, right, up) => glViewport.move(fwd, right, up),
+      cameraZoom: (delta) => glViewport.zoom(delta),
       openRbxlBytes: (bytes, name) => loadPlaceBytes(bytes, name),
       getPlaceName: () => state?.placeTitle || 'Baseplate',
       getSelectedId: () => state?.selectedId || 0,
@@ -3917,10 +3505,10 @@ export function bootStudioWasmUi(): void {
 
     renderUi();
 
-    // Hide loader cleanly
+    // Hide loader instantly with zero fade transition (matches native Roblox Studio)
     if (loaderEl) {
       loaderEl.classList.add('is-hidden');
-      window.setTimeout(() => loaderEl.setAttribute('hidden', ''), 220);
+      loaderEl.setAttribute('hidden', '');
     }
 
     // Expose handle for debugging / E2E checks
@@ -3930,6 +3518,7 @@ export function bootStudioWasmUi(): void {
       bootMs,
       dispatchEvent,
       loadPlaceBytes,
+      glViewport,
       getState: () => state,
     };
 

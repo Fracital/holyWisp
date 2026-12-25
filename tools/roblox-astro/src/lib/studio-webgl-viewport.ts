@@ -1,0 +1,1188 @@
+// Hardware-accelerated WebGL2 3D viewport engine for Roblox Studio 0.578 (/studio).
+// Uses authentic Roblox textures decoded from RobloxStudio.app:
+// - /studio-textures/studs.png (from studs.dds, 2x2 stud tile -> worldPos.xz * 0.5 = 1-stud spacing)
+// - /studio-textures/sky512_{rt,lf,up,dn,ft,bk}.jpg (from PlatformContent/pc/textures/sky/sky512_*.tex)
+// - Exact DraggerFramework constants from SelectDragger.rbxm (Colors/Move/Scale/RotateHandleView.luau)
+
+export interface GlStudioPart {
+  id: number;
+  name: string;
+  className: string;
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  r: number;
+  g: number;
+  b: number;
+  transparency?: number;
+  anchored?: boolean;
+  canCollide?: boolean;
+}
+
+export interface GlStudioState {
+  screen: number;
+  theme?: string;
+  selectedId: number;
+  gizmoTool?: number;
+  parts?: GlStudioPart[];
+}
+
+export interface GlViewportCallbacks {
+  onSelect: (id: number) => void;
+  onMovePart: (id: number, x: number, y: number, z: number) => void;
+  onScalePart: (id: number, sx: number, sy: number, sz: number, x: number, y: number, z: number) => void;
+}
+
+export interface GlCameraState {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+}
+
+export interface StudioWebGLViewportHandle {
+  render: (st: GlStudioState) => void;
+  orbit: (dyaw: number, dpitch: number) => void;
+  move: (fwd: number, right: number, up: number) => void;
+  zoom: (delta: number) => void;
+  focusPart: (p: GlStudioPart | null) => void;
+  resetCamera: () => void;
+  raycastGround: (clientX: number, clientY: number) => { x: number; y: number; z: number };
+  getCameraState: () => GlCameraState;
+  getStats: () => { backend: 'webgl2' | 'unavailable'; drawCalls: number; partCount: number };
+  destroy: () => void;
+}
+
+interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+interface MeshBuf {
+  vao: WebGLVertexArrayObject;
+  count: number;
+  mode: number;
+}
+
+const DEFAULT_CAM: GlCameraState = { x: 0, y: 14, z: 24, yaw: 0, pitch: -0.46 };
+
+const RENDERABLE_CLASSES = new Set([
+  'Part', 'WedgePart', 'CornerWedgePart', 'TrussPart', 'MeshPart',
+  'SpawnLocation', 'Seat', 'VehicleSeat', 'UnionOperation', 'NegateOperation',
+  'Sphere', 'Ball', 'Cylinder',
+]);
+
+const AXIS_DEFS: Array<{ dir: Vec3; color: [number, number, number]; dim: [number, number, number]; axis: 0 | 1 | 2 }> = [
+  { dir: { x: 1, y: 0, z: 0 }, color: [1, 0, 0], dim: [0.85, 0.1, 0.1], axis: 0 },
+  { dir: { x: -1, y: 0, z: 0 }, color: [1, 0, 0], dim: [0.85, 0.1, 0.1], axis: 0 },
+  { dir: { x: 0, y: 1, z: 0 }, color: [0, 1, 0], dim: [0.1, 0.85, 0.1], axis: 1 },
+  { dir: { x: 0, y: -1, z: 0 }, color: [0, 1, 0], dim: [0.1, 0.85, 0.1], axis: 1 },
+  { dir: { x: 0, y: 0, z: 1 }, color: [0.15, 0.15, 1], dim: [0.15, 0.15, 0.8], axis: 2 },
+  { dir: { x: 0, y: 0, z: -1 }, color: [0.15, 0.15, 1], dim: [0.15, 0.15, 0.8], axis: 2 },
+];
+
+function isBaseplatePart(p: GlStudioPart): boolean {
+  return p.name === 'Baseplate' || (p.sx >= 128 && p.sz >= 128 && p.y <= 1);
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function snap(v: number, step = 0.25): number {
+  return Math.round(v / step) * step;
+}
+
+function sub3(a: Vec3, b: Vec3): Vec3 {
+  return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z };
+}
+
+function add3(a: Vec3, b: Vec3): Vec3 {
+  return { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z };
+}
+
+function scale3(a: Vec3, s: number): Vec3 {
+  return { x: a.x * s, y: a.y * s, z: a.z * s };
+}
+
+function dot3(a: Vec3, b: Vec3): number {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+function cross3(a: Vec3, b: Vec3): Vec3 {
+  return {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  };
+}
+
+function norm3(a: Vec3): Vec3 {
+  const len = Math.hypot(a.x, a.y, a.z);
+  return len > 1e-6 ? { x: a.x / len, y: a.y / len, z: a.z / len } : { x: 0, y: 1, z: 0 };
+}
+
+function mat4Identity(): Float32Array {
+  const m = new Float32Array(16);
+  m[0] = 1; m[5] = 1; m[10] = 1; m[15] = 1;
+  return m;
+}
+
+function mat4Multiply(a: Float32Array, b: Float32Array): Float32Array {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      o[c * 4 + r] =
+        a[0 * 4 + r] * b[c * 4 + 0] +
+        a[1 * 4 + r] * b[c * 4 + 1] +
+        a[2 * 4 + r] * b[c * 4 + 2] +
+        a[3 * 4 + r] * b[c * 4 + 3];
+    }
+  }
+  return o;
+}
+
+function mat4Perspective(fovY: number, aspect: number, near: number, far: number): Float32Array {
+  const f = 1 / Math.tan(fovY * 0.5);
+  const nf = 1 / (near - far);
+  const m = new Float32Array(16);
+  m[0] = f / Math.max(0.01, aspect);
+  m[5] = f;
+  m[10] = (far + near) * nf;
+  m[11] = -1;
+  m[14] = 2 * far * near * nf;
+  return m;
+}
+
+function mat4LookAt(eye: Vec3, target: Vec3, upHint: Vec3): Float32Array {
+  const z = norm3(sub3(eye, target));
+  const x = norm3(cross3(upHint, z));
+  const y = cross3(z, x);
+  const m = new Float32Array(16);
+  m[0] = x.x; m[4] = x.y; m[8] = x.z; m[12] = -dot3(x, eye);
+  m[1] = y.x; m[5] = y.y; m[9] = y.z; m[13] = -dot3(y, eye);
+  m[2] = z.x; m[6] = z.y; m[10] = z.z; m[14] = -dot3(z, eye);
+  m[3] = 0;   m[7] = 0;   m[11] = 0;   m[15] = 1;
+  return m;
+}
+
+function mat4FromTRS(tx: number, ty: number, tz: number, sx: number, sy: number, sz: number): Float32Array {
+  const m = mat4Identity();
+  m[0] = sx; m[5] = sy; m[10] = sz;
+  m[12] = tx; m[13] = ty; m[14] = tz;
+  return m;
+}
+
+function mat4FromBasis(origin: Vec3, right: Vec3, up: Vec3, dir: Vec3, sRad: number, sLen: number): Float32Array {
+  const m = mat4Identity();
+  m[0] = right.x * sRad; m[1] = right.y * sRad; m[2] = right.z * sRad;
+  m[4] = dir.x * sLen;   m[5] = dir.y * sLen;   m[6] = dir.z * sLen;
+  m[8] = up.x * sRad;    m[9] = up.y * sRad;    m[10] = up.z * sRad;
+  m[12] = origin.x;      m[13] = origin.y;      m[14] = origin.z;
+  return m;
+}
+
+function mat4Invert(m: Float32Array): Float32Array | null {
+  const inv = new Float32Array(16);
+  inv[0] = m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
+  inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
+  inv[8] = m[4]*m[9]*m[15] - m[4]*m[11]*m[13] - m[8]*m[5]*m[15] + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
+  inv[12] = -m[4]*m[9]*m[14] + m[4]*m[10]*m[13] + m[8]*m[5]*m[14] - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
+  inv[1] = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15] - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
+  inv[5] = m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15] + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
+  inv[9] = -m[0]*m[9]*m[15] + m[0]*m[11]*m[13] + m[8]*m[1]*m[15] - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
+  inv[13] = m[0]*m[9]*m[14] - m[0]*m[10]*m[13] - m[8]*m[1]*m[14] + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
+  inv[2] = m[1]*m[6]*m[15] - m[1]*m[7]*m[14] - m[5]*m[2]*m[15] + m[5]*m[3]*m[14] + m[13]*m[2]*m[7] - m[13]*m[3]*m[6];
+  inv[6] = -m[0]*m[6]*m[15] + m[0]*m[7]*m[14] + m[4]*m[2]*m[15] - m[4]*m[3]*m[14] - m[12]*m[2]*m[7] + m[12]*m[3]*m[6];
+  inv[10] = m[0]*m[5]*m[15] - m[0]*m[7]*m[13] - m[4]*m[1]*m[15] + m[4]*m[3]*m[13] + m[12]*m[1]*m[7] - m[12]*m[3]*m[5];
+  inv[14] = -m[0]*m[5]*m[14] + m[0]*m[6]*m[13] + m[4]*m[1]*m[14] - m[4]*m[2]*m[13] - m[12]*m[1]*m[6] + m[12]*m[2]*m[5];
+  inv[3] = -m[1]*m[6]*m[11] + m[1]*m[7]*m[10] + m[5]*m[2]*m[11] - m[5]*m[3]*m[10] - m[9]*m[2]*m[7] + m[9]*m[3]*m[6];
+  inv[7] = m[0]*m[6]*m[11] - m[0]*m[7]*m[10] - m[4]*m[2]*m[11] + m[4]*m[3]*m[10] + m[8]*m[2]*m[7] - m[8]*m[3]*m[6];
+  inv[11] = -m[0]*m[5]*m[11] + m[0]*m[7]*m[9] + m[4]*m[1]*m[11] - m[4]*m[3]*m[9] - m[8]*m[1]*m[7] + m[8]*m[3]*m[5];
+  inv[15] = m[0]*m[5]*m[10] - m[0]*m[6]*m[9] - m[4]*m[1]*m[10] + m[4]*m[2]*m[9] + m[8]*m[1]*m[6] - m[8]*m[2]*m[5];
+  const det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+  if (Math.abs(det) < 1e-8) return null;
+  const s = 1 / det;
+  for (let i = 0; i < 16; i++) inv[i] *= s;
+  return inv;
+}
+
+function unproject(invVP: Float32Array, nx: number, ny: number, nz: number): Vec3 {
+  const x = invVP[0]*nx + invVP[4]*ny + invVP[8]*nz + invVP[12];
+  const y = invVP[1]*nx + invVP[5]*ny + invVP[9]*nz + invVP[13];
+  const z = invVP[2]*nx + invVP[6]*ny + invVP[10]*nz + invVP[14];
+  const w = invVP[3]*nx + invVP[7]*ny + invVP[11]*nz + invVP[15];
+  const iw = Math.abs(w) > 1e-8 ? 1 / w : 1;
+  return { x: x * iw, y: y * iw, z: z * iw };
+}
+
+function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
+  const sh = gl.createShader(type);
+  if (!sh) throw new Error('createShader failed');
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+    const info = gl.getShaderInfoLog(sh) || 'unknown';
+    gl.deleteShader(sh);
+    throw new Error(`shader compile error: ${info}`);
+  }
+  return sh;
+}
+
+function createProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string): WebGLProgram {
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vsSrc);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSrc);
+  const prog = gl.createProgram();
+  if (!prog) throw new Error('createProgram failed');
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const info = gl.getProgramInfoLog(prog) || 'unknown';
+    gl.deleteProgram(prog);
+    throw new Error(`program link error: ${info}`);
+  }
+  return prog;
+}
+
+function uploadMesh(
+  gl: WebGL2RenderingContext,
+  data: Float32Array,
+  strideFloats: number,
+  mode = gl.TRIANGLES,
+): MeshBuf {
+  const vao = gl.createVertexArray()!;
+  gl.bindVertexArray(vao);
+  const vbo = gl.createBuffer()!;
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+  const stride = strideFloats * 4;
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
+  if (strideFloats >= 6) {
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, 12);
+  }
+  if (strideFloats >= 8) {
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, stride, 24);
+  }
+  gl.bindVertexArray(null);
+  return { vao, count: data.length / strideFloats, mode };
+}
+
+function buildBoxData(): Float32Array {
+  const out: number[] = [];
+  const push = (p: [number, number, number], n: [number, number, number], u: number, v: number) => {
+    out.push(p[0], p[1], p[2], n[0], n[1], n[2], u, v);
+  };
+  const quad = (
+    a: [number, number, number], b: [number, number, number],
+    c: [number, number, number], d: [number, number, number],
+    n: [number, number, number],
+  ) => {
+    push(a, n, 0, 0); push(b, n, 1, 0); push(c, n, 1, 1);
+    push(a, n, 0, 0); push(c, n, 1, 1); push(d, n, 0, 1);
+  };
+  // +Y (top)
+  quad([-0.5, 0.5, -0.5], [-0.5, 0.5, 0.5], [0.5, 0.5, 0.5], [0.5, 0.5, -0.5], [0, 1, 0]);
+  // -Y (bottom)
+  quad([-0.5, -0.5, 0.5], [-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, -0.5, 0.5], [0, -1, 0]);
+  // +Z (front)
+  quad([-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5], [0, 0, 1]);
+  // -Z (back)
+  quad([0.5, -0.5, -0.5], [-0.5, -0.5, -0.5], [-0.5, 0.5, -0.5], [0.5, 0.5, -0.5], [0, 0, -1]);
+  // +X (right)
+  quad([0.5, -0.5, 0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [0.5, 0.5, 0.5], [1, 0, 0]);
+  // -X (left)
+  quad([-0.5, -0.5, -0.5], [-0.5, -0.5, 0.5], [-0.5, 0.5, 0.5], [-0.5, 0.5, -0.5], [-1, 0, 0]);
+  return new Float32Array(out);
+}
+
+function buildWedgeData(): Float32Array {
+  const out: number[] = [];
+  const push = (p: [number, number, number], n: [number, number, number], u: number, v: number) => {
+    out.push(p[0], p[1], p[2], n[0], n[1], n[2], u, v);
+  };
+  const sn = Math.SQRT1_2;
+  // Back (+Z)
+  push([-0.5, -0.5, 0.5], [0, 0, 1], 0, 0); push([0.5, -0.5, 0.5], [0, 0, 1], 1, 0); push([0.5, 0.5, 0.5], [0, 0, 1], 1, 1);
+  push([-0.5, -0.5, 0.5], [0, 0, 1], 0, 0); push([0.5, 0.5, 0.5], [0, 0, 1], 1, 1); push([-0.5, 0.5, 0.5], [0, 0, 1], 0, 1);
+  // Bottom (-Y)
+  push([-0.5, -0.5, -0.5], [0, -1, 0], 0, 0); push([0.5, -0.5, -0.5], [0, -1, 0], 1, 0); push([0.5, -0.5, 0.5], [0, -1, 0], 1, 1);
+  push([-0.5, -0.5, -0.5], [0, -1, 0], 0, 0); push([0.5, -0.5, 0.5], [0, -1, 0], 1, 1); push([-0.5, -0.5, 0.5], [0, -1, 0], 0, 1);
+  // Slope
+  push([-0.5, -0.5, -0.5], [0, sn, -sn], 0, 0); push([-0.5, 0.5, 0.5], [0, sn, -sn], 0, 1); push([0.5, 0.5, 0.5], [0, sn, -sn], 1, 1);
+  push([-0.5, -0.5, -0.5], [0, sn, -sn], 0, 0); push([0.5, 0.5, 0.5], [0, sn, -sn], 1, 1); push([0.5, -0.5, -0.5], [0, sn, -sn], 1, 0);
+  // Left (-X)
+  push([-0.5, -0.5, -0.5], [-1, 0, 0], 0, 0); push([-0.5, -0.5, 0.5], [-1, 0, 0], 1, 0); push([-0.5, 0.5, 0.5], [-1, 0, 0], 1, 1);
+  // Right (+X)
+  push([0.5, -0.5, 0.5], [1, 0, 0], 0, 0); push([0.5, -0.5, -0.5], [1, 0, 0], 1, 0); push([0.5, 0.5, 0.5], [1, 0, 0], 0, 1);
+  return new Float32Array(out);
+}
+
+function buildSphereData(stacks = 14, slices = 22): Float32Array {
+  const out: number[] = [];
+  const push = (lat: number, lon: number) => {
+    const theta = (lat / stacks) * Math.PI;
+    const phi = (lon / slices) * Math.PI * 2;
+    const x = Math.sin(theta) * Math.cos(phi);
+    const y = Math.cos(theta);
+    const z = Math.sin(theta) * Math.sin(phi);
+    out.push(x * 0.5, y * 0.5, z * 0.5, x, y, z, lon / slices, lat / stacks);
+  };
+  for (let i = 0; i < stacks; i++) {
+    for (let j = 0; j < slices; j++) {
+      push(i, j); push(i, j + 1); push(i + 1, j + 1);
+      push(i, j); push(i + 1, j + 1); push(i + 1, j);
+    }
+  }
+  return new Float32Array(out);
+}
+
+function buildCylinderData(slices = 20): Float32Array {
+  const out: number[] = [];
+  const p = (x: number, y: number, z: number, nx: number, ny: number, nz: number, u: number, v: number) => {
+    out.push(x, y, z, nx, ny, nz, u, v);
+  };
+  for (let i = 0; i < slices; i++) {
+    const a0 = (i / slices) * Math.PI * 2;
+    const a1 = ((i + 1) / slices) * Math.PI * 2;
+    const x0 = Math.cos(a0), z0 = Math.sin(a0);
+    const x1 = Math.cos(a1), z1 = Math.sin(a1);
+    p(x0, 0, z0, x0, 0, z0, 0, 0);
+    p(x1, 0, z1, x1, 0, z1, 1, 0);
+    p(x1, 1, z1, x1, 0, z1, 1, 1);
+    p(x0, 0, z0, x0, 0, z0, 0, 0);
+    p(x1, 1, z1, x1, 0, z1, 1, 1);
+    p(x0, 1, z0, x0, 0, z0, 0, 1);
+    // Caps
+    p(0, 1, 0, 0, 1, 0, 0.5, 0.5); p(x0, 1, z0, 0, 1, 0, 0, 0); p(x1, 1, z1, 0, 1, 0, 1, 0);
+    p(0, 0, 0, 0, -1, 0, 0.5, 0.5); p(x1, 0, z1, 0, -1, 0, 1, 0); p(x0, 0, z0, 0, -1, 0, 0, 0);
+  }
+  return new Float32Array(out);
+}
+
+function buildConeData(slices = 20): Float32Array {
+  const out: number[] = [];
+  const p = (x: number, y: number, z: number, nx: number, ny: number, nz: number) => {
+    out.push(x, y, z, nx, ny, nz, 0, 0);
+  };
+  const ny = 0.45;
+  for (let i = 0; i < slices; i++) {
+    const a0 = (i / slices) * Math.PI * 2;
+    const a1 = ((i + 1) / slices) * Math.PI * 2;
+    const x0 = Math.cos(a0), z0 = Math.sin(a0);
+    const x1 = Math.cos(a1), z1 = Math.sin(a1);
+    const xm = (x0 + x1) * 0.5, zm = (z0 + z1) * 0.5;
+    const nLen = Math.hypot(xm, ny, zm) || 1;
+    p(0, 1, 0, xm / nLen, ny / nLen, zm / nLen);
+    p(x1, 0, z1, x1 / nLen, ny / nLen, z1 / nLen);
+    p(x0, 0, z0, x0 / nLen, ny / nLen, z0 / nLen);
+    p(0, 0, 0, 0, -1, 0);
+    p(x0, 0, z0, 0, -1, 0);
+    p(x1, 0, z1, 0, -1, 0);
+  }
+  return new Float32Array(out);
+}
+
+function buildTorusData(majorSegs = 64, minorSegs = 10, minorRatio = 0.025): Float32Array {
+  const out: number[] = [];
+  const p = (u: number, v: number) => {
+    const cu = Math.cos(u), su = Math.sin(u);
+    const cv = Math.cos(v), sv = Math.sin(v);
+    const rad = 1 + minorRatio * cv;
+    out.push(rad * cu, minorRatio * sv, rad * su, cv * cu, sv, cv * su, 0, 0);
+  };
+  for (let i = 0; i < majorSegs; i++) {
+    const u0 = (i / majorSegs) * Math.PI * 2;
+    const u1 = ((i + 1) / majorSegs) * Math.PI * 2;
+    for (let j = 0; j < minorSegs; j++) {
+      const v0 = (j / minorSegs) * Math.PI * 2;
+      const v1 = ((j + 1) / minorSegs) * Math.PI * 2;
+      p(u0, v0); p(u1, v0); p(u1, v1);
+      p(u0, v0); p(u1, v1); p(u0, v1);
+    }
+  }
+  return new Float32Array(out);
+}
+
+function buildWireBoxData(): Float32Array {
+  const v: [number, number, number][] = [
+    [-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5],
+    [-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5],
+  ];
+  const edges = [
+    [0, 1], [1, 2], [2, 3], [3, 0],
+    [4, 5], [5, 6], [6, 7], [7, 4],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+  const out: number[] = [];
+  for (const [a, b] of edges) {
+    out.push(v[a][0], v[a][1], v[a][2], v[b][0], v[b][1], v[b][2]);
+  }
+  return new Float32Array(out);
+}
+
+function createSpawnDecalCanvas(): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, 512, 512);
+  ctx.translate(256, 256);
+  // Subtle rounded border matching Roblox SpawnLocation decal
+  ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(-228, -228, 456, 456);
+  // Iconic 8-point sunburst star
+  ctx.beginPath();
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2 - Math.PI * 0.5;
+    const r = i % 2 === 0 ? 196 : 112;
+    const x = Math.cos(a) * r;
+    const y = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#202226';
+  ctx.fill();
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = '#e6e8eb';
+  ctx.stroke();
+  // Inner ring + core
+  ctx.beginPath();
+  ctx.arc(0, 0, 74, 0, Math.PI * 2);
+  ctx.fillStyle = '#f2f3f5';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, 0, 48, 0, Math.PI * 2);
+  ctx.fillStyle = '#202226';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, 0, 22, 0, Math.PI * 2);
+  ctx.fillStyle = '#f2f3f5';
+  ctx.fill();
+  return c;
+}
+
+const SKY_VS = `#version 300 es
+precision highp float;
+out vec2 vUv;
+void main() {
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  vUv = p * 2.0 - 1.0;
+  gl_Position = vec4(vUv, 0.9999, 1.0);
+}`;
+
+const SKY_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform mat4 uInvVP;
+uniform vec3 uCamPos;
+uniform samplerCube uSky;
+uniform int uHasSky;
+uniform int uDark;
+void main() {
+  vec4 farW = uInvVP * vec4(vUv, 1.0, 1.0);
+  vec3 dir = normalize(farW.xyz / farW.w - uCamPos);
+  if (uHasSky == 1) {
+    vec3 col = texture(uSky, dir).rgb;
+    if (uDark == 1) col *= 0.48;
+    fragColor = vec4(col, 1.0);
+  } else {
+    float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 top = uDark == 1 ? vec3(0.08, 0.13, 0.22) : vec3(0.42, 0.65, 0.91);
+    vec3 bot = uDark == 1 ? vec3(0.18, 0.26, 0.38) : vec3(0.86, 0.92, 0.97);
+    fragColor = vec4(mix(bot, top, smoothstep(0.42, 0.95, h)), 1.0);
+  }
+}`;
+
+const PART_VS = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNorm;
+layout(location = 2) in vec2 aUv;
+uniform mat4 uVP;
+uniform mat4 uModel;
+out vec3 vWorldPos;
+out vec3 vNorm;
+out vec2 vUv;
+void main() {
+  vec4 wp = uModel * vec4(aPos, 1.0);
+  vWorldPos = wp.xyz;
+  vNorm = normalize(mat3(uModel) * aNorm);
+  vUv = aUv;
+  gl_Position = uVP * wp;
+}`;
+
+const PART_FS = `#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+in vec3 vNorm;
+in vec2 vUv;
+out vec4 fragColor;
+uniform vec3 uColor;
+uniform float uAlpha;
+uniform vec3 uCamPos;
+uniform int uTopStuds;
+uniform int uTopDecal;
+uniform int uUnlit;
+uniform sampler2D uStudTex;
+uniform sampler2D uDecalTex;
+void main() {
+  vec3 col = uColor;
+  vec3 n = normalize(vNorm);
+  if (n.y > 0.7 && uTopStuds == 1) {
+    // studs.png is a 2x2 stud tile (128x128 from studs.dds) -> 0.5 UV per stud
+    vec2 suv = vWorldPos.xz * 0.5;
+    float s = texture(uStudTex, suv).r;
+    float modFactor = mix(0.68, 1.32, s);
+    float dist = length(vWorldPos - uCamPos);
+    float fade = 1.0 - smoothstep(140.0, 260.0, dist);
+    col *= mix(1.0, modFactor, fade);
+  }
+  if (n.y > 0.7 && uTopDecal == 1) {
+    vec4 d = texture(uDecalTex, vUv);
+    col = mix(col, d.rgb, d.a);
+  }
+  if (uUnlit == 1) {
+    fragColor = vec4(col, uAlpha);
+    return;
+  }
+  vec3 sun = normalize(vec3(0.45, 0.80, 0.40));
+  float diff = max(dot(n, sun), 0.0);
+  float hemi = n.y * 0.5 + 0.5;
+  vec3 ambient = mix(vec3(0.42, 0.44, 0.48), vec3(0.64, 0.68, 0.74), hemi);
+  vec3 viewDir = normalize(uCamPos - vWorldPos);
+  vec3 halfDir = normalize(sun + viewDir);
+  float spec = pow(max(dot(n, halfDir), 0.0), 32.0) * 0.14;
+  vec3 lit = col * (ambient + diff * 0.58) + vec3(spec);
+  fragColor = vec4(lit, uAlpha);
+}`;
+
+const LINE_VS = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+uniform mat4 uVP;
+uniform mat4 uModel;
+void main() {
+  gl_Position = uVP * uModel * vec4(aPos, 1.0);
+}`;
+
+const LINE_FS = `#version 300 es
+precision highp float;
+out vec4 fragColor;
+uniform vec4 uColor;
+void main() {
+  fragColor = uColor;
+}`;
+
+export function createStudioWebGLViewport(
+  canvas: HTMLCanvasElement,
+  callbacks: GlViewportCallbacks,
+): StudioWebGLViewportHandle {
+  const gl = canvas.getContext('webgl2', {
+    antialias: true,
+    alpha: false,
+    depth: true,
+    powerPreference: 'high-performance',
+  });
+
+  const cam: GlCameraState = { ...DEFAULT_CAM };
+
+  const getBasis = () => {
+    const cp = Math.cos(cam.pitch);
+    const sp = Math.sin(cam.pitch);
+    const sy = Math.sin(cam.yaw);
+    const cy = Math.cos(cam.yaw);
+    // Natural FPS/Studio free-look: yaw=0 looks along -Z, +yaw turns right
+    const forward: Vec3 = norm3({ x: sy * cp, y: sp, z: -cy * cp });
+    const right: Vec3 = norm3(cross3(forward, { x: 0, y: 1, z: 0 }));
+    const up: Vec3 = cross3(right, forward);
+    return { forward, right, up };
+  };
+
+  if (!gl) {
+    return {
+      render: () => {},
+      orbit: () => {},
+      move: () => {},
+      zoom: () => {},
+      focusPart: () => {},
+      resetCamera: () => {},
+      raycastGround: () => ({ x: 0, y: 0.5, z: 0 }),
+      getCameraState: () => ({ ...cam }),
+      getStats: () => ({ backend: 'unavailable', drawCalls: 0, partCount: 0 }),
+      destroy: () => {},
+    };
+  }
+
+  const skyProg = createProgram(gl, SKY_VS, SKY_FS);
+  const partProg = createProgram(gl, PART_VS, PART_FS);
+  const lineProg = createProgram(gl, LINE_VS, LINE_FS);
+
+  const skyVao = gl.createVertexArray()!;
+  const boxMesh = uploadMesh(gl, buildBoxData(), 8);
+  const wedgeMesh = uploadMesh(gl, buildWedgeData(), 8);
+  const sphereMesh = uploadMesh(gl, buildSphereData(), 8);
+  const cylMesh = uploadMesh(gl, buildCylinderData(), 8);
+  const coneMesh = uploadMesh(gl, buildConeData(), 8);
+  const torusMesh = uploadMesh(gl, buildTorusData(), 8);
+  const wireBoxMesh = uploadMesh(gl, buildWireBoxData(), 3, gl.LINES);
+
+  const uSky = {
+    invVP: gl.getUniformLocation(skyProg, 'uInvVP'),
+    camPos: gl.getUniformLocation(skyProg, 'uCamPos'),
+    sky: gl.getUniformLocation(skyProg, 'uSky'),
+    hasSky: gl.getUniformLocation(skyProg, 'uHasSky'),
+    dark: gl.getUniformLocation(skyProg, 'uDark'),
+  };
+  const uPart = {
+    vp: gl.getUniformLocation(partProg, 'uVP'),
+    model: gl.getUniformLocation(partProg, 'uModel'),
+    color: gl.getUniformLocation(partProg, 'uColor'),
+    alpha: gl.getUniformLocation(partProg, 'uAlpha'),
+    camPos: gl.getUniformLocation(partProg, 'uCamPos'),
+    topStuds: gl.getUniformLocation(partProg, 'uTopStuds'),
+    topDecal: gl.getUniformLocation(partProg, 'uTopDecal'),
+    unlit: gl.getUniformLocation(partProg, 'uUnlit'),
+    studTex: gl.getUniformLocation(partProg, 'uStudTex'),
+    decalTex: gl.getUniformLocation(partProg, 'uDecalTex'),
+  };
+  const uLine = {
+    vp: gl.getUniformLocation(lineProg, 'uVP'),
+    model: gl.getUniformLocation(lineProg, 'uModel'),
+    color: gl.getUniformLocation(lineProg, 'uColor'),
+  };
+
+  // Load real Roblox studs.png with hardware mipmaps + anisotropic filtering
+  const studTex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, studTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 128, 255]));
+  const anisoExt = gl.getExtension('EXT_texture_filter_anisotropic');
+  const maxAniso = anisoExt ? (gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number) : 0;
+
+  const studImg = new Image();
+  studImg.src = '/studio-textures/studs.png';
+  studImg.onload = () => {
+    gl.bindTexture(gl.TEXTURE_2D, studTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, studImg);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    if (anisoExt && maxAniso > 0) {
+      gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+    }
+  };
+
+  // SpawnLocation decal texture (authentic 8-point sunburst star, zero studs)
+  const decalTex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, decalTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, createSpawnDecalCanvas());
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+  // Load real Roblox sky512 cubemap
+  const skyTex = gl.createTexture()!;
+  let hasSky = false;
+  gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
+  const skyFaces: Array<{ target: number; file: string }> = [
+    { target: gl.TEXTURE_CUBE_MAP_POSITIVE_X, file: '/studio-textures/sky512_rt.jpg' },
+    { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_X, file: '/studio-textures/sky512_lf.jpg' },
+    { target: gl.TEXTURE_CUBE_MAP_POSITIVE_Y, file: '/studio-textures/sky512_up.jpg' },
+    { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_Y, file: '/studio-textures/sky512_dn.jpg' },
+    { target: gl.TEXTURE_CUBE_MAP_POSITIVE_Z, file: '/studio-textures/sky512_bk.jpg' },
+    { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_Z, file: '/studio-textures/sky512_ft.jpg' },
+  ];
+  let loadedSkyFaces = 0;
+  for (const f of skyFaces) {
+    gl.texImage2D(f.target, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([140, 185, 230, 255]));
+    const img = new Image();
+    img.src = f.file;
+    img.onload = () => {
+      gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
+      gl.texImage2D(f.target, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      loadedSkyFaces++;
+      if (loadedSkyFaces === 6) {
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+        hasSky = true;
+      }
+    };
+  }
+
+  let lastState: GlStudioState | null = null;
+  let lastVP = mat4Identity();
+  let lastInvVP = mat4Identity();
+  let lastDrawCalls = 0;
+  let hoveredGizmoIdx = -1;
+  let suppressNextClick = false;
+
+  interface ActiveDrag {
+    tool: number;
+    partId: number;
+    axisIdx: number;
+    axis: 0 | 1 | 2;
+    dir: Vec3;
+    origin: Vec3;
+    startT: number;
+    startPos: Vec3;
+    startSize: Vec3;
+  }
+  let activeDrag: ActiveDrag | null = null;
+
+  const screenToRay = (clientX: number, clientY: number): { origin: Vec3; dir: Vec3 } => {
+    const rect = canvas.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const ny = 1 - ((clientY - rect.top) / Math.max(1, rect.height)) * 2;
+    const pNear = unproject(lastInvVP, nx, ny, -1);
+    const pFar = unproject(lastInvVP, nx, ny, 1);
+    return { origin: pNear, dir: norm3(sub3(pFar, pNear)) };
+  };
+
+  const rayAABB = (ro: Vec3, rd: Vec3, p: GlStudioPart, pad = 0): number | null => {
+    const hx = p.sx * 0.5 + pad, hy = p.sy * 0.5 + pad, hz = p.sz * 0.5 + pad;
+    const min = [p.x - hx, p.y - hy, p.z - hz];
+    const max = [p.x + hx, p.y + hy, p.z + hz];
+    const ori = [ro.x, ro.y, ro.z];
+    const dir = [rd.x, rd.y, rd.z];
+    let tmin = -Infinity, tmax = Infinity;
+    for (let i = 0; i < 3; i++) {
+      if (Math.abs(dir[i]) < 1e-6) {
+        if (ori[i] < min[i] || ori[i] > max[i]) return null;
+      } else {
+        let t1 = (min[i] - ori[i]) / dir[i];
+        let t2 = (max[i] - ori[i]) / dir[i];
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tmin = Math.max(tmin, t1);
+        tmax = Math.min(tmax, t2);
+        if (tmin > tmax) return null;
+      }
+    }
+    return tmax >= 0 ? (tmin >= 0 ? tmin : tmax) : null;
+  };
+
+  const raySphere = (ro: Vec3, rd: Vec3, center: Vec3, rad: number): number | null => {
+    const oc = sub3(ro, center);
+    const b = dot3(oc, rd);
+    const c = dot3(oc, oc) - rad * rad;
+    const disc = b * b - c;
+    if (disc < 0) return null;
+    const t = -b - Math.sqrt(disc);
+    return t >= 0 ? t : null;
+  };
+
+  const closestAxisT = (ro: Vec3, rd: Vec3, axisOrigin: Vec3, axisDir: Vec3): { tAxis: number; dist: number } => {
+    const w0 = sub3(axisOrigin, ro);
+    const a = dot3(axisDir, axisDir);
+    const b = dot3(axisDir, rd);
+    const c = dot3(rd, rd);
+    const d = dot3(axisDir, w0);
+    const e = dot3(rd, w0);
+    const denom = a * c - b * b;
+    let tAxis = 0, tRay = 0;
+    if (Math.abs(denom) > 1e-6) {
+      tAxis = (b * e - c * d) / denom;
+      tRay = (a * e - b * d) / denom;
+    }
+    if (tRay < 0) tRay = 0;
+    const pA = add3(axisOrigin, scale3(axisDir, tAxis));
+    const pR = add3(ro, scale3(rd, tRay));
+    return { tAxis, dist: Math.hypot(pA.x - pR.x, pA.y - pR.y, pA.z - pR.z) };
+  };
+
+  const getGizmoScale = (sp: GlStudioPart): number => {
+    const dist = Math.max(2, Math.hypot(sp.x - cam.x, sp.y - cam.y, sp.z - cam.z));
+    return Math.max(0.55, dist * 0.042);
+  };
+
+  const hitTestGizmo = (clientX: number, clientY: number): { idx: number; tAxis: number; part: GlStudioPart; tool: number } | null => {
+    if (!lastState || lastState.screen !== 1) return null;
+    const tool = lastState.gizmoTool || 0;
+    if (tool !== 1 && tool !== 2) return null;
+    const sp = (lastState.parts || []).find((p) => p.id === lastState!.selectedId && !isBaseplatePart(p));
+    if (!sp) return null;
+    const { origin, dir } = screenToRay(clientX, clientY);
+    const hScale = getGizmoScale(sp);
+    const center: Vec3 = { x: sp.x, y: sp.y, z: sp.z };
+    const half = [sp.sx * 0.5, sp.sy * 0.5, sp.sz * 0.5];
+
+    let best: { idx: number; tAxis: number; score: number } | null = null;
+    for (let i = 0; i < AXIS_DEFS.length; i++) {
+      const a = AXIS_DEFS[i];
+      const ext = half[a.axis];
+      if (tool === 1) {
+        const startOff = ext + 0.6 * hScale;
+        const endOff = startOff + 5.0 * hScale;
+        const hit = closestAxisT(origin, dir, center, a.dir);
+        const tol = 0.52 * hScale;
+        if (hit.tAxis >= startOff - 0.25 * hScale && hit.tAxis <= endOff + 0.35 * hScale && hit.dist <= tol) {
+          if (!best || hit.dist < best.score) best = { idx: i, tAxis: hit.tAxis, score: hit.dist };
+        }
+      } else {
+        const ballOff = ext + 1.5 * hScale;
+        const ballCenter = add3(center, scale3(a.dir, ballOff));
+        const hitT = raySphere(origin, dir, ballCenter, 0.72 * hScale);
+        if (hitT !== null) {
+          const hit = closestAxisT(origin, dir, center, a.dir);
+          if (!best || hitT < best.score) best = { idx: i, tAxis: hit.tAxis, score: hitT };
+        }
+      }
+    }
+    return best ? { idx: best.idx, tAxis: best.tAxis, part: sp, tool } : null;
+  };
+
+  const onPointerDown = (ev: PointerEvent) => {
+    if (ev.button !== 0) return;
+    const hit = hitTestGizmo(ev.clientX, ev.clientY);
+    if (!hit) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const a = AXIS_DEFS[hit.idx];
+    activeDrag = {
+      tool: hit.tool,
+      partId: hit.part.id,
+      axisIdx: hit.idx,
+      axis: a.axis,
+      dir: a.dir,
+      origin: { x: hit.part.x, y: hit.part.y, z: hit.part.z },
+      startT: hit.tAxis,
+      startPos: { x: hit.part.x, y: hit.part.y, z: hit.part.z },
+      startSize: { x: hit.part.sx, y: hit.part.sy, z: hit.part.sz },
+    };
+    hoveredGizmoIdx = hit.idx;
+    canvas.style.cursor = 'grabbing';
+    try { canvas.setPointerCapture(ev.pointerId); } catch {}
+  };
+
+  const onPointerMove = (ev: PointerEvent) => {
+    if (activeDrag) {
+      ev.preventDefault();
+      const { origin, dir } = screenToRay(ev.clientX, ev.clientY);
+      const hit = closestAxisT(origin, dir, activeDrag.origin, activeDrag.dir);
+      const delta = snap(hit.tAxis - activeDrag.startT, 0.25);
+      if (activeDrag.tool === 1) {
+        const nx = activeDrag.startPos.x + activeDrag.dir.x * delta;
+        const ny = activeDrag.startPos.y + activeDrag.dir.y * delta;
+        const nz = activeDrag.startPos.z + activeDrag.dir.z * delta;
+        callbacks.onMovePart(activeDrag.partId, nx, ny, nz);
+      } else if (activeDrag.tool === 2) {
+        const sArr = [activeDrag.startSize.x, activeDrag.startSize.y, activeDrag.startSize.z];
+        const pArr = [activeDrag.startPos.x, activeDrag.startPos.y, activeDrag.startPos.z];
+        const newDim = Math.max(0.25, sArr[activeDrag.axis] + delta);
+        const actual = newDim - sArr[activeDrag.axis];
+        sArr[activeDrag.axis] = newDim;
+        const dirVal = activeDrag.axis === 0 ? activeDrag.dir.x : activeDrag.axis === 1 ? activeDrag.dir.y : activeDrag.dir.z;
+        pArr[activeDrag.axis] += dirVal * actual * 0.5;
+        callbacks.onScalePart(activeDrag.partId, sArr[0], sArr[1], sArr[2], pArr[0], pArr[1], pArr[2]);
+      }
+      return;
+    }
+    const hit = hitTestGizmo(ev.clientX, ev.clientY);
+    hoveredGizmoIdx = hit ? hit.idx : -1;
+    canvas.style.cursor = hoveredGizmoIdx >= 0 ? 'pointer' : 'default';
+  };
+
+  const onPointerUp = (ev: PointerEvent) => {
+    if (!activeDrag) return;
+    activeDrag = null;
+    suppressNextClick = true;
+    canvas.style.cursor = hoveredGizmoIdx >= 0 ? 'pointer' : 'default';
+    try { canvas.releasePointerCapture(ev.pointerId); } catch {}
+  };
+
+  const onClick = (ev: MouseEvent) => {
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      return;
+    }
+    if (!lastState || lastState.screen !== 1) return;
+    const { origin, dir } = screenToRay(ev.clientX, ev.clientY);
+    let bestId = 0;
+    let bestT = Infinity;
+    for (const p of lastState.parts || []) {
+      if (!RENDERABLE_CLASSES.has(p.className) || isBaseplatePart(p)) continue;
+      if ((p.transparency || 0) >= 0.99) continue;
+      const t = rayAABB(origin, dir, p);
+      if (t !== null && t < bestT) {
+        bestT = t;
+        bestId = p.id;
+      }
+    }
+    // Clicking empty sky or Baseplate deselects cleanly (id = 0)
+    callbacks.onSelect(bestId);
+  };
+
+  canvas.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', onPointerUp);
+  canvas.addEventListener('click', onClick);
+
+  const syncSize = () => {
+    const rect = canvas.parentElement?.getBoundingClientRect() || canvas.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(1, Math.round(rect.width * dpr));
+    const h = Math.max(1, Math.round(rect.height * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    return { w, h };
+  };
+
+  const render = (st: GlStudioState) => {
+    lastState = st;
+    if (st.screen !== 1) return;
+    const { w, h } = syncSize();
+    gl.viewport(0, 0, w, h);
+
+    const basis = getBasis();
+    const eye: Vec3 = { x: cam.x, y: cam.y, z: cam.z };
+    const target = add3(eye, basis.forward);
+    const view = mat4LookAt(eye, target, basis.up);
+    const proj = mat4Perspective(1.2217, w / Math.max(1, h), 0.25, 1000);
+    lastVP = mat4Multiply(proj, view);
+    lastInvVP = mat4Invert(lastVP) || mat4Identity();
+
+    let draws = 0;
+    gl.clearColor(0.5, 0.7, 0.92, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    // 1. Skybox pass (real Roblox sky512 cubemap)
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.useProgram(skyProg);
+    gl.uniformMatrix4fv(uSky.invVP, false, lastInvVP);
+    gl.uniform3f(uSky.camPos, eye.x, eye.y, eye.z);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
+    gl.uniform1i(uSky.sky, 0);
+    gl.uniform1i(uSky.hasSky, hasSky ? 1 : 0);
+    gl.uniform1i(uSky.dark, st.theme === 'dark' ? 1 : 0);
+    gl.bindVertexArray(skyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    draws++;
+
+    // 2. Parts pass
+    gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+    gl.useProgram(partProg);
+    gl.uniformMatrix4fv(uPart.vp, false, lastVP);
+    gl.uniform3f(uPart.camPos, eye.x, eye.y, eye.z);
+    gl.uniform1i(uPart.unlit, 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, studTex);
+    gl.uniform1i(uPart.studTex, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, decalTex);
+    gl.uniform1i(uPart.decalTex, 1);
+
+    const parts = st.parts || [];
+    let selectedPart: GlStudioPart | null = null;
+    const renderList = parts.filter((p) => RENDERABLE_CLASSES.has(p.className) && (p.transparency || 0) < 0.99);
+    // Opaque first, then transparent back-to-front
+    renderList.sort((a, b) => {
+      const ta = (a.transparency || 0) > 0.01 ? 1 : 0;
+      const tb = (b.transparency || 0) > 0.01 ? 1 : 0;
+      if (ta !== tb) return ta - tb;
+      if (ta === 1) {
+        return (
+          Math.hypot(b.x - eye.x, b.y - eye.y, b.z - eye.z) -
+          Math.hypot(a.x - eye.x, a.y - eye.y, a.z - eye.z)
+        );
+      }
+      return 0;
+    });
+
+    for (const p of renderList) {
+      if (p.id === st.selectedId && !isBaseplatePart(p)) selectedPart = p;
+      const isSpawn = p.className === 'SpawnLocation';
+      const wantStuds = !isSpawn && (p.className === 'Part' || p.className === 'Seat' || p.className === 'VehicleSeat');
+      const alpha = clamp(1 - (p.transparency || 0), 0, 1);
+      gl.depthMask(alpha > 0.98);
+      const model = mat4FromTRS(p.x, p.y, p.z, p.sx, p.sy, p.sz);
+      gl.uniformMatrix4fv(uPart.model, false, model);
+      gl.uniform3f(uPart.color, p.r / 255, p.g / 255, p.b / 255);
+      gl.uniform1f(uPart.alpha, alpha);
+      gl.uniform1i(uPart.topStuds, wantStuds ? 1 : 0);
+      gl.uniform1i(uPart.topDecal, isSpawn ? 1 : 0);
+      let mesh = boxMesh;
+      if (p.className === 'WedgePart') mesh = wedgeMesh;
+      else if (p.className === 'Sphere' || p.className === 'Ball') mesh = sphereMesh;
+      gl.bindVertexArray(mesh.vao);
+      gl.drawArrays(mesh.mode, 0, mesh.count);
+      draws++;
+    }
+    gl.depthMask(true);
+
+    // 3. SelectionBox + 3D DraggerFramework gizmo overlay pass
+    if (selectedPart) {
+      const sp = selectedPart;
+      gl.useProgram(lineProg);
+      gl.uniformMatrix4fv(uLine.vp, false, lastVP);
+      const selM = mat4FromTRS(sp.x, sp.y, sp.z, sp.sx + 0.06, sp.sy + 0.06, sp.sz + 0.06);
+      gl.uniformMatrix4fv(uLine.model, false, selM);
+      gl.uniform4f(uLine.color, 0.0, 0.635, 1.0, 1.0);
+      gl.bindVertexArray(wireBoxMesh.vao);
+      gl.drawArrays(wireBoxMesh.mode, 0, wireBoxMesh.count);
+      draws++;
+
+      const tool = st.gizmoTool || 0;
+      if (tool >= 1 && tool <= 3) {
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.useProgram(partProg);
+        gl.uniformMatrix4fv(uPart.vp, false, lastVP);
+        gl.uniform1i(uPart.topStuds, 0);
+        gl.uniform1i(uPart.topDecal, 0);
+        gl.uniform1i(uPart.unlit, 1);
+
+        const hScale = getGizmoScale(sp);
+        const half = [sp.sx * 0.5, sp.sy * 0.5, sp.sz * 0.5];
+        const center: Vec3 = { x: sp.x, y: sp.y, z: sp.z };
+
+        if (tool === 1) {
+          // MoveHandleView.luau exact proportions
+          const offset = 0.6 * hScale;
+          const shaftLen = 4.0 * hScale;
+          const shaftRad = 0.1 * hScale;
+          const coneH = 1.0 * hScale;
+          const coneRad = 0.3 * hScale;
+          for (let i = 0; i < AXIS_DEFS.length; i++) {
+            const a = AXIS_DEFS[i];
+            const active = i === hoveredGizmoIdx || (activeDrag?.tool === 1 && activeDrag.axisIdx === i);
+            const boost = active ? 1.28 : 1.0;
+            const col = active ? a.color : a.dim;
+            const up = a.axis === 1 ? { x: 0, y: 0, z: 1 } : { x: 0, y: 1, z: 0 };
+            const right = norm3(cross3(a.dir, up));
+            const fixedUp = cross3(right, a.dir);
+
+            const shaftStart = add3(center, scale3(a.dir, half[a.axis] + offset));
+            gl.uniformMatrix4fv(uPart.model, false, mat4FromBasis(shaftStart, right, fixedUp, a.dir, shaftRad * boost, shaftLen));
+            gl.uniform3f(uPart.color, col[0], col[1], col[2]);
+            gl.uniform1f(uPart.alpha, active ? 1.0 : 0.94);
+            gl.bindVertexArray(cylMesh.vao);
+            gl.drawArrays(cylMesh.mode, 0, cylMesh.count);
+            draws++;
+
+            const coneStart = add3(shaftStart, scale3(a.dir, shaftLen));
+            gl.uniformMatrix4fv(uPart.model, false, mat4FromBasis(coneStart, right, fixedUp, a.dir, coneRad * boost, coneH));
+            gl.bindVertexArray(coneMesh.vao);
+            gl.drawArrays(coneMesh.mode, 0, coneMesh.count);
+            draws++;
+          }
+        } else if (tool === 2) {
+          // ScaleHandleView.luau floating spheres (NO stems)
+          for (let i = 0; i < AXIS_DEFS.length; i++) {
+            const a = AXIS_DEFS[i];
+            const active = i === hoveredGizmoIdx || (activeDrag?.tool === 2 && activeDrag.axisIdx === i);
+            const boost = active ? 1.22 : 1.0;
+            const col = active ? a.color : a.dim;
+            const ballPos = add3(center, scale3(a.dir, half[a.axis] + 1.5 * hScale));
+            const dia = 1.0 * hScale * boost;
+            gl.uniformMatrix4fv(uPart.model, false, mat4FromTRS(ballPos.x, ballPos.y, ballPos.z, dia, dia, dia));
+            gl.uniform3f(uPart.color, col[0], col[1], col[2]);
+            gl.uniform1f(uPart.alpha, active ? 1.0 : 0.88);
+            gl.bindVertexArray(sphereMesh.vao);
+            gl.drawArrays(sphereMesh.mode, 0, sphereMesh.count);
+            draws++;
+          }
+        } else if (tool === 3) {
+          // RotateHandleView.luau 3 true 3D torus rings
+          const ringRad = Math.max(half[0], half[1], half[2]) + 2.2 * hScale;
+          const ringDefs: Array<{ r: Vec3; u: Vec3; n: Vec3; color: [number, number, number] }> = [
+            { r: { x: 0, y: 1, z: 0 }, u: { x: 0, y: 0, z: 1 }, n: { x: 1, y: 0, z: 0 }, color: [1, 0, 0] },
+            { r: { x: 1, y: 0, z: 0 }, u: { x: 0, y: 0, z: 1 }, n: { x: 0, y: 1, z: 0 }, color: [0, 1, 0] },
+            { r: { x: 1, y: 0, z: 0 }, u: { x: 0, y: 1, z: 0 }, n: { x: 0, y: 0, z: 1 }, color: [0.15, 0.15, 1] },
+          ];
+          gl.uniform1f(uPart.alpha, 0.85);
+          gl.bindVertexArray(torusMesh.vao);
+          for (const rd of ringDefs) {
+            gl.uniformMatrix4fv(uPart.model, false, mat4FromBasis(center, rd.r, rd.u, rd.n, ringRad, ringRad));
+            gl.uniform3f(uPart.color, rd.color[0], rd.color[1], rd.color[2]);
+            gl.drawArrays(torusMesh.mode, 0, torusMesh.count);
+            draws++;
+          }
+        }
+      }
+    }
+
+    lastDrawCalls = draws;
+  };
+
+  return {
+    render,
+    orbit: (dyaw: number, dpitch: number) => {
+      // Right-drag right turns view right (+yaw); dragging down looks down (-pitch)
+      cam.yaw += dyaw;
+      cam.pitch = clamp(cam.pitch - dpitch, -1.52, 1.52);
+    },
+    move: (fwd: number, right: number, up: number) => {
+      const b = getBasis();
+      cam.x += b.forward.x * fwd + b.right.x * right;
+      cam.y += b.forward.y * fwd + b.right.y * right + up;
+      cam.z += b.forward.z * fwd + b.right.z * right;
+    },
+    zoom: (delta: number) => {
+      const b = getBasis();
+      const step = -delta * 0.8;
+      cam.x += b.forward.x * step;
+      cam.y += b.forward.y * step;
+      cam.z += b.forward.z * step;
+    },
+    focusPart: (p: GlStudioPart | null) => {
+      if (!p) {
+        Object.assign(cam, DEFAULT_CAM);
+        return;
+      }
+      const dist = Math.max(10, Math.hypot(p.sx, p.sy, p.sz) * 1.45);
+      const b = getBasis();
+      cam.x = p.x - b.forward.x * dist;
+      cam.y = p.y - b.forward.y * dist;
+      cam.z = p.z - b.forward.z * dist;
+    },
+    resetCamera: () => {
+      Object.assign(cam, DEFAULT_CAM);
+    },
+    raycastGround: (clientX: number, clientY: number) => {
+      const { origin, dir } = screenToRay(clientX, clientY);
+      if (Math.abs(dir.y) > 1e-4) {
+        const t = -origin.y / dir.y;
+        if (t > 0 && t < 500) {
+          return { x: origin.x + dir.x * t, y: 0.5, z: origin.z + dir.z * t };
+        }
+      }
+      return { x: 0, y: 0.5, z: 0 };
+    },
+    getCameraState: () => ({ ...cam }),
+    getStats: () => ({ backend: 'webgl2', drawCalls: lastDrawCalls, partCount: lastState?.parts?.length ?? 0 }),
+    destroy: () => {
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('click', onClick);
+    },
+  };
+}

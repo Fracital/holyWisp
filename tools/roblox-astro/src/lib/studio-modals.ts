@@ -16,6 +16,7 @@ export interface StudioContextMenuOpts {
   onPaste?: () => void;
   onRename?: (id: number) => void;
   onFocusCamera?: () => void;
+  onOpenScript?: (node: { id: number; name: string; className: string }) => void;
 }
 
 export interface StudioContextMenuState {
@@ -1343,9 +1344,22 @@ export function renderContextMenu(
 
   const targetId = cm.targetId || state.selectedId || 0;
   const isExplorer = cm.target === 'explorer';
+  const targetNode = (state.explorer || []).find((n) => n.id === targetId);
+  const isScriptNode =
+    isExplorer &&
+    Boolean(targetNode) &&
+    (targetNode!.className === 'Script' ||
+      targetNode!.className === 'LocalScript' ||
+      targetNode!.className === 'ModuleScript');
 
   const items: CtxMenuItemDef[] = isExplorer
     ? [
+        ...(isScriptNode && targetNode
+          ? [
+              { label: 'Open', action: () => opts?.onOpenScript?.(targetNode) },
+              { sep: true },
+            ]
+          : []),
         { label: 'Insert Object', shortcut: 'Ctrl+I', icon: '/studio-icons/ribbon_part_block_16.png', hasSubmenu: true },
         { sep: true },
         { label: 'Copy', shortcut: 'Ctrl+C', icon: '/studio-icons/ribbon_copy_16.png', action: () => (opts?.onCopy ? opts.onCopy() : dispatchEvent(9, 1, '')) },
