@@ -80,87 +80,20 @@ export async function bootStudioIntegrator(): Promise<StudioIntegratorHandle> {
   let menus: StudioIntegratorHandle['menus'] = null;
   let unsub: (() => void) | null = null;
 
-  // Mount window.__studioApi from recovered /data/api_summary.json (single object model)
-  // and add thin id-based shims matching luau_vm.c Option (a) EM_JS signatures.
+  // Mount window.__studioApi from recovered /data/api_summary.json + /data/explorer-tree.json
+  // in parallel so all 983 classes, 682 enums, and 16,089 RBXM instances live in one model.
   const ensureStudioApi = async (): Promise<void> => {
     try {
-      const resp = await fetch('/data/api_summary.json');
-      if (!resp.ok) {
-        runtime.log('warning', `api_summary.json HTTP ${resp.status}`, 'Integrator');
+      const [summaryResp, treeResp] = await Promise.all([
+        fetch('/data/api_summary.json'),
+        fetch('/data/explorer-tree.json'),
+      ]);
+      if (!summaryResp.ok) {
+        runtime.log('warning', `api_summary.json HTTP ${summaryResp.status}`, 'Integrator');
         return;
       }
-      const summary = await resp.json();
-      const api = mountStudioApi(summaryToApiOptions(summary)) as unknown as Record<string, any>;
-      // Thin pass-through shims for numeric-id calls from luau_vm.c EM_JS hooks.
-      if (typeof api.createInstance !== 'function') {
-        api.createInstance = (className: string, parentId?: number) => {
-          const parent = parentId ? api.getInstance(parentId) : undefined;
-          return api.newInstance(className, parent);
-        };
-      }
-      const origSetProp = api.setProperty.bind(api);
-      api.setProperty = (instOrId: unknown, key: string, value: unknown) => {
-        const inst = typeof instOrId === 'number' ? api.getInstance(instOrId) : instOrId;
-        if (!inst) return false;
-        return origSetProp(inst, key, value);
-      };
-      const origGetProp = api.getProperty.bind(api);
-      api.getProperty = (instOrId: unknown, key: string) => {
-        const inst = typeof instOrId === 'number' ? api.getInstance(instOrId) : instOrId;
-        if (!inst) return undefined;
-        return origGetProp(inst, key);
-      };
-      if (typeof api.methodCall !== 'function') {
-        api.methodCall = (id: number, method: string, args?: unknown) => {
-          const inst = api.getInstance(id);
-          if (!inst) return null;
-          if (method === 'GetFullName' && typeof inst.GetFullName === 'function') {
-            return inst.GetFullName();
-          }
-          if (method === 'IsA' && Array.isArray(args)) {
-            return api.isA(inst, String(args[0] || ''));
-          }
-          if (method === 'Destroy') {
-            api.destroy(inst);
-            return true;
-          }
-          if (method === 'GetChildren' && typeof inst.GetChildren === 'function') {
-            return inst.GetChildren().map((c: { id: number; name: string; className: string }) => ({
-              id: c.id,
-              name: c.name,
-              className: c.className,
-            }));
-          }
-          if (method === 'FindFirstChild' && Array.isArray(args) && typeof inst.FindFirstChild === 'function') {
-            const found = inst.FindFirstChild(String(args[0] || ''), Boolean(args[1]));
-            return found ? { id: found.id, name: found.name, className: found.className } : null;
-          }
-          return null;
-        };
-      }
-      const stats = api.getStats?.();
-      runtime.state.studioApiClasses = stats?.classes ?? 0;
-      runtime.log(
-        'info',
-        `Mounted window.__studioApi: ${stats?.classes ?? 0} classes, ${stats?.services ?? 0} services`,
-        'StudioApi'
-      );
-      window.dispatchEvent(new CustomEvent('studio-api-ready'));
-      panels?.selectPath(String(runtime.state.selectedPath || 'game.Workspace.Baseplate'));
-    } catch (err) {
-      runtime.log('warning', `studio-api mount failed: ${String(err)}`, 'Integrator');
-    }
-  };
-
-  // Load real 16,089-node RBXM Explorer tree from /data/explorer-tree.json
-  const loadExplorerTree = async (): Promise<void> => {
-    try {
-      const resp = await fetch('/data/explorer-tree.json');
-      if (!resp.ok) {
-        runtime.log('warning', `explorer-tree.json HTTP ${resp.status}`, 'Integrator');
-        return;
-      }
-      const data = (await resp.json()) as {
+      const summary = await summaryResp.json();
+      let explorerTree: {
         node_count?: number;
         package_count?: number;
         nodes?: Array<{
@@ -171,18 +104,37 @@ export async function bootStudioIntegrator(): Promise<StudioIntegratorHandle> {
           path: string;
           container?: string;
         }>;
-      };
-      if (Array.isArray(data.nodes) && data.nodes.length > 0) {
-        const count = runtime.setRecoveredTree(data.nodes);
+      } | null = null;
+      if (treeResp.ok) {
+        explorerTree = await treeResp.json();
+      } else {
+        runtime.log('warning', `explorer-tree.json HTTP ${treeResp.status}`, 'Integrator');
+      }
+      const apiOpts = summaryToApiOptions(summary) as Record<string, unknown>;
+      if (explorerTree) {
+        apiOpts.explorerTree = explorerTree;
+      }
+      const api = mountStudioApi(apiOpts as Parameters<typeof mountStudioApi>[0]);
+      const stats = api.getStats?.();
+      runtime.state.studioApiClasses = stats?.classes ?? 0;
+      runtime.log(
+        'info',
+        `Mounted window.__studioApi: ${stats?.classes ?? 0} classes, ${stats?.services ?? 0} services, ${stats?.instances ?? 0} instances`,
+        'StudioApi'
+      );
+      window.dispatchEvent(new CustomEvent('studio-api-ready'));
+      if (explorerTree && Array.isArray(explorerTree.nodes) && explorerTree.nodes.length > 0) {
+        const count = runtime.setRecoveredTree(explorerTree.nodes);
         panels?.setTree(runtime.getTree());
         panels?.log(
           'info',
-          `Loaded recovered Explorer tree: ${count} nodes across ${data.package_count ?? 10} packages`,
+          `Loaded recovered Explorer tree: ${count} nodes across ${explorerTree.package_count ?? 10} packages`,
           'ExplorerTree'
         );
       }
+      panels?.selectPath(String(runtime.state.selectedPath || 'PropertiesPlugin'));
     } catch (err) {
-      runtime.log('warning', `explorer-tree load failed: ${String(err)}`, 'Integrator');
+      runtime.log('warning', `studio-api mount failed: ${String(err)}`, 'Integrator');
     }
   };
 
@@ -325,7 +277,6 @@ export async function bootStudioIntegrator(): Promise<StudioIntegratorHandle> {
 
     // Load real 983-class object model + 16,089-node Explorer tree asynchronously
     void ensureStudioApi();
-    void loadExplorerTree();
 
     // Wait briefly for Luau VM bridge boot and refresh runtime state
     const pollVm = (attempt: number) => {

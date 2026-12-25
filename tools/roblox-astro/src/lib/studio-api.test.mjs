@@ -222,3 +222,68 @@ test('service registry returns real objects for standard services in api_summary
   }
   assert.ok(resolved >= 30);
 });
+
+test('VM delegation hooks: createInstance, methodCall, wire-format coercion, events shape', () => {
+  const api = createStudioApi(apiOpts);
+  const ws = api.getService('Workspace');
+
+  // createInstance with numeric parentId
+  const part = api.createInstance('Part', ws.id);
+  assert.equal(part.Parent, ws);
+  assert.equal(typeof part.events, 'object');
+  assert.equal(typeof part.events.Changed.Connect, 'function');
+
+  // Wire-format JSON objects
+  assert.equal(
+    api.setProperty(part, 'Position', { __rbxType: 'Vector3', x: 7, y: 8, z: 9 }),
+    true
+  );
+  assert.deepEqual(api.getProperty(part, 'Position'), new Vector3(7, 8, 9));
+  assert.equal(
+    api.setProperty(part, 'Color', { __rbxType: 'Color3', r: 1, g: 0.5, b: 0 }),
+    true
+  );
+  assert.equal(api.getProperty(part, 'Color').ToHex(), 'ff8000');
+  assert.equal(
+    api.setProperty(part, 'CFrame', {
+      __rbxType: 'CFrame',
+      components: [1, 2, 3, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+    }),
+    true
+  );
+  assert.deepEqual(api.getProperty(part, 'CFrame').Position, new Vector3(1, 2, 3));
+  // Malformed wire object rejected without throwing
+  assert.equal(api.setProperty(part, 'Position', { __rbxType: 'Vector3', x: 'bad' }), false);
+
+  // methodCall dispatch
+  api.setProperty(part, 'Name', 'HookPart');
+  assert.equal(api.methodCall(ws.id, 'FindFirstChild', ['HookPart']), part);
+  assert.equal(api.methodCall(part.id, 'IsA', ['BasePart']), true);
+  assert.equal(api.methodCall(part.id, 'GetFullName'), 'Workspace.HookPart');
+  assert.ok(api.methodCall(ws.id, 'GetChildren').includes(part));
+  assert.ok(api.methodCall(ws.id, 'GetDescendants').includes(part));
+
+  const propSig = api.methodCall(part.id, 'GetPropertyChangedSignal', ['Name']);
+  let fired = 0;
+  const off = api.connect(propSig, () => fired++);
+  api.setProperty(part, 'Name', 'HookPart2');
+  assert.equal(fired, 1);
+  off();
+
+  api.methodCall(part.id, 'Destroy');
+  assert.equal(api.getInstance(part.id), null);
+});
+
+test('loadExplorerTree loads all 16,089 recovered RBXM nodes with 0 skipped', () => {
+  const treePath = '/home/dev/src/roblox-studio-recon/rebuild/explorer-tree.json';
+  const tree = JSON.parse(fs.readFileSync(treePath, 'utf8'));
+  const api = createStudioApi({ ...apiOpts, explorerTree: tree });
+  const stats = api.getStats();
+  assert.equal(tree.nodes.length, 16089);
+  assert.equal(stats.instances, 1 + 11 + 16089);
+  assert.equal(stats.services, 11);
+  assert.ok(api.getInstanceByPath('PropertiesPlugin'));
+  assert.ok(api.getInstanceByPath('game.ServerCoreScripts'));
+  assert.ok(api.getInstanceByPath('Toolbox'));
+  assert.ok(api.getInstanceByPath('TerrainEditor'));
+});

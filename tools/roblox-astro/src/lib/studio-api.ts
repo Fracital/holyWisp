@@ -52,10 +52,28 @@ export interface EnumEntry {
   items: EnumItemDef[];
 }
 
+export interface ExplorerTreeNode {
+  id: number;
+  parentId: number | null;
+  name: string;
+  className: string;
+  path?: string;
+  container?: string;
+}
+
+export interface ExplorerTreeInput {
+  source?: string;
+  package_count?: number;
+  node_count?: number;
+  packages?: Record<string, unknown>;
+  nodes: ExplorerTreeNode[];
+}
+
 export interface StudioApiOptions {
   classes: unknown[];
   properties: unknown[];
   enums: unknown[];
+  explorerTree?: ExplorerTreeInput;
 }
 
 export interface ApiSummaryInput {
@@ -67,7 +85,9 @@ export interface ApiSummaryInput {
 export interface StudioApi {
   getInstance(id: number): StudioInstance | null;
   getInstanceByPath(path: string): StudioInstance | null;
+  createInstance(className: string, parent?: unknown): StudioInstance;
   newInstance(className: string, parent?: unknown): StudioInstance;
+  methodCall(instance: unknown, method: string, args?: unknown[]): unknown;
   destroy(instance: unknown): void;
   getProperty(instance: unknown, name: string): unknown;
   setProperty(instance: unknown, name: string, value: unknown): boolean;
@@ -75,6 +95,7 @@ export interface StudioApi {
   getService(name: string): StudioInstance;
   getEnumItem(enumName: string, item: string): EnumItemValue | null;
   getStats(): { instances: number; services: number; classes: number };
+  loadExplorerTree(tree: ExplorerTreeInput): { loaded: number; skipped: number; rootIds: number[] };
   // Extended runtime surface for Studio UI / Viewport / Integrator
   readonly game: StudioInstance;
   readonly dataModel: StudioInstance;
@@ -1365,7 +1386,8 @@ function coerceValue(
   def: PropertyDef,
   value: unknown,
   enumMap: Map<string, Map<string, EnumItemValue>>,
-  isInstanceOf: (inst: unknown, className: string) => boolean
+  isInstanceOf: (inst: unknown, className: string) => boolean,
+  getInstanceById?: (id: number) => StudioInstance | null
 ): { ok: true; value: unknown } | { ok: false; error: string } {
   const t = def.type;
 
@@ -1395,9 +1417,11 @@ function coerceValue(
 
   if (def.type_category === 'Class') {
     if (value === null || value === undefined) return { ok: true, value: null };
-    const obj = asObj(value);
+    const resolved =
+      isFiniteNum(value) && getInstanceById ? getInstanceById(Math.trunc(value)) : value;
+    const obj = asObj(resolved);
     if (obj && obj.__rbxType === 'Instance') {
-      if (isInstanceOf(value, t)) return { ok: true, value };
+      if (isInstanceOf(resolved, t)) return { ok: true, value: resolved };
       return {
         ok: false,
         error: `Expected Instance of class '${t}', got '${String(obj.ClassName)}'`,
@@ -1491,6 +1515,38 @@ function coerceValue(
             value[9],
             value[10],
             value[11]
+          ),
+        };
+      }
+      const o = asObj(value);
+      if (o && Array.isArray(o.components) && o.components.length === 12 && o.components.every(isFiniteNum)) {
+        const c = o.components as number[];
+        return {
+          ok: true,
+          value: new CFrame(c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11]),
+        };
+      }
+      if (
+        o &&
+        isFiniteNum(o.x ?? o.X) &&
+        isFiniteNum(o.y ?? o.Y) &&
+        isFiniteNum(o.z ?? o.Z)
+      ) {
+        return {
+          ok: true,
+          value: new CFrame(
+            Number(o.x ?? o.X),
+            Number(o.y ?? o.Y),
+            Number(o.z ?? o.Z),
+            isFiniteNum(o.r00) ? o.r00 : 1,
+            isFiniteNum(o.r01) ? o.r01 : 0,
+            isFiniteNum(o.r02) ? o.r02 : 0,
+            isFiniteNum(o.r10) ? o.r10 : 0,
+            isFiniteNum(o.r11) ? o.r11 : 1,
+            isFiniteNum(o.r12) ? o.r12 : 0,
+            isFiniteNum(o.r20) ? o.r20 : 0,
+            isFiniteNum(o.r21) ? o.r21 : 0,
+            isFiniteNum(o.r22) ? o.r22 : 1
           ),
         };
       }
@@ -1918,19 +1974,59 @@ export function createStudioApi(opts: StudioApiOptions): StudioApi {
     return inst;
   }
 
-  function newInstance(className: string, parent?: unknown): StudioInstance {
+  function resolveInstanceArg(target: unknown): StudioInstance | null {
+    if (typeof target === 'number' && Number.isFinite(target)) {
+      return instances.get(Math.trunc(target)) ?? null;
+    }
+    const o = asObj(target);
+    if (o && o.__rbxType === 'Instance') return target as StudioInstance;
+    return null;
+  }
+
+  function createInstance(className: string, parent?: unknown): StudioInstance {
     if (!classMap.has(className)) {
       lastError = `Unknown class '${className}'`;
       throw new Error(lastError);
     }
     const inst = createRawInstance(className, className);
     if (parent !== undefined && parent !== null) {
-      const pObj = asObj(parent);
-      if (pObj && pObj.__rbxType === 'Instance') {
-        reparent(inst, parent as StudioInstance);
+      const resolvedParent = resolveInstanceArg(parent);
+      if (resolvedParent) {
+        reparent(inst, resolvedParent);
       }
     }
     return inst;
+  }
+
+  const newInstance = createInstance;
+
+  function methodCall(instance: unknown, method: string, args: unknown[] = []): unknown {
+    const inst = resolveInstanceArg(instance);
+    if (!inst) {
+      lastError = `methodCall target is not a valid Instance`;
+      return undefined;
+    }
+    const a = Array.isArray(args) ? args : [];
+    switch (method) {
+      case 'FindFirstChild':
+        return inst.FindFirstChild(String(a[0] ?? ''), Boolean(a[1]));
+      case 'GetChildren':
+        return inst.GetChildren();
+      case 'GetDescendants':
+        return inst.GetDescendants();
+      case 'GetFullName':
+        return inst.GetFullName();
+      case 'IsA':
+        return inst.IsA(String(a[0] ?? ''));
+      case 'Destroy':
+        inst.Destroy();
+        return undefined;
+      case 'GetPropertyChangedSignal':
+        return inst.GetPropertyChangedSignal(String(a[0] ?? ''));
+      default:
+        lastError = `Unknown method '${method}' on class '${inst.ClassName}'`;
+        return undefined;
+    }
   }
 
   function destroy(instance: unknown): void {
@@ -2035,7 +2131,7 @@ export function createStudioApi(opts: StudioApiOptions): StudioApi {
       return false;
     }
 
-    const coerced = coerceValue(def, value, enumMap, isA);
+    const coerced = coerceValue(def, value, enumMap, isA, getInstance);
     if (!coerced.ok) {
       lastError = coerced.error;
       return false;
@@ -2083,6 +2179,47 @@ export function createStudioApi(opts: StudioApiOptions): StudioApi {
     };
   }
 
+  function loadExplorerTree(tree: ExplorerTreeInput): {
+    loaded: number;
+    skipped: number;
+    rootIds: number[];
+  } {
+    const nodes = Array.isArray(tree?.nodes) ? tree.nodes : [];
+    const byTreeId = new Map<number, StudioInstance>();
+    const rootIds: number[] = [];
+    let loaded = 0;
+    let skipped = 0;
+
+    // Pass 1: instantiate every node whose class exists in the recovered registry
+    for (const node of nodes) {
+      if (!node || !classMap.has(node.className)) {
+        skipped++;
+        continue;
+      }
+      const inst = createRawInstance(node.className, node.name || node.className);
+      byTreeId.set(node.id, inst);
+      loaded++;
+    }
+
+    // Pass 2: link parent/child hierarchy without recursive AncestryChanged churn
+    for (const node of nodes) {
+      const inst = byTreeId.get(node.id);
+      if (!inst) continue;
+      const parent =
+        node.parentId === null || node.parentId === undefined
+          ? dataModel
+          : (byTreeId.get(node.parentId) ?? dataModel);
+      inst.Parent = parent;
+      inst.props.Parent = parent;
+      parent.children.push(inst);
+      if (parent === dataModel) {
+        rootIds.push(inst.id);
+      }
+    }
+
+    return { loaded, skipped, rootIds };
+  }
+
   // Create DataModel root and core Explorer tree services if present in registry
   const dataModelClass = classMap.has('DataModel') ? 'DataModel' : 'Instance';
   const dataModel = createRawInstance(dataModelClass, 'Game');
@@ -2091,11 +2228,16 @@ export function createStudioApi(opts: StudioApiOptions): StudioApi {
       getService(svcName);
     }
   }
+  if (opts.explorerTree) {
+    loadExplorerTree(opts.explorerTree);
+  }
 
   return {
     getInstance,
     getInstanceByPath,
+    createInstance,
     newInstance,
+    methodCall,
     destroy,
     getProperty,
     setProperty,
@@ -2103,6 +2245,7 @@ export function createStudioApi(opts: StudioApiOptions): StudioApi {
     getService,
     getEnumItem,
     getStats,
+    loadExplorerTree,
     game: dataModel,
     dataModel,
     Enums,
