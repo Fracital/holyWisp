@@ -268,8 +268,14 @@ static void test_10k_lobbies_memory_and_tick_rate(void) {
 typedef struct heavy_test_ctx {
 	uint64_t heavy_lobby_id;
 	uint64_t heavy_spin_us;
+	uint64_t normal_step_us;
+	uint64_t now_us;
 	uint64_t heavy_physics_runs;
 } heavy_test_ctx;
+
+static uint64_t heavy_now_us(void *ud) {
+	return ((heavy_test_ctx *)ud)->now_us;
+}
 
 static void *heavy_script_init(const hw_lobby_template *tmpl, uint64_t lobby_id, void *ud) {
 	(void)tmpl;
@@ -287,12 +293,12 @@ static int heavy_script_step(void *state, const hw_lobby_template *tmpl, uint64_
 	(void)dt_us;
 	(void)budget_us;
 	if (id == ctx->heavy_lobby_id) {
-		uint64_t end = hw_now_us() + ctx->heavy_spin_us;
-		while (hw_now_us() < end) {
-			// Deliberate CPU hog simulating a runaway archived script.
-		}
+		// Advance deterministic clock past per-lobby cap to simulate a runaway archived script
+		// without wall-clock scheduler jitter flaking normal neighbors on loaded hosts.
+		ctx->now_us += ctx->heavy_spin_us;
 		return 1; // signal budget overrun
 	}
+	ctx->now_us += ctx->normal_step_us;
 	return 0;
 }
 
@@ -315,7 +321,13 @@ static void test_heavy_lobby_cannot_starve_neighbors(void) {
 	const uint32_t n_lobbies = 200u;
 	const uint32_t n_ticks = 40u;
 
-	heavy_test_ctx hctx = {.heavy_lobby_id = 1u, .heavy_spin_us = 2500u, .heavy_physics_runs = 0};
+	heavy_test_ctx hctx = {
+	    .heavy_lobby_id = 1u,
+	    .heavy_spin_us = 2500u,
+	    .normal_step_us = 20u,
+	    .now_us = 1000000u,
+	    .heavy_physics_runs = 0,
+	};
 	hw_lobby_script_ops sops = {.init = heavy_script_init, .step = heavy_script_step, .ud = &hctx};
 	hw_lobby_physics_ops pops = {.init = heavy_physics_init, .step = heavy_physics_step, .ud = &hctx};
 
@@ -323,8 +335,10 @@ static void test_heavy_lobby_cannot_starve_neighbors(void) {
 	hw_lobby_orch_config_default(&cfg);
 	cfg.tick_hz = 30u;
 	cfg.tick_budget_us = 16000u;
-	cfg.per_lobby_budget_us = 1000u; // 1 ms per-lobby cap; heavy spins 2.5 ms -> skip_ticks = 2
+	cfg.per_lobby_budget_us = 1000u; // 1 ms per-lobby cap; heavy takes 2.5 ms -> skip_ticks = 2
 	cfg.max_lobbies = n_lobbies;
+	cfg.now_us_fn = heavy_now_us;
+	cfg.now_us_ud = &hctx;
 
 	hw_lobby_orch orch;
 	CHECK_EQ(hw_lobby_orch_init(&orch, &cfg, NULL, &sops, &pops, NULL), 0);

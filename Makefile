@@ -48,7 +48,7 @@ else
 FOREIGN := src/common/loop_kqueue.c src/common/sys_darwin.c $(WINDOWS_ONLY)
 endif
 
-.PHONY: build release test test-release test-windows run run-release format check-format tidy bench npm npm-test \
+.PHONY: build release test test-release test-windows run run-release format check-format check-no-openssl check-portable tidy bench npm npm-test \
 	deb rpm packages clean help
 
 # ---------------------------------------------------------------------------------- build
@@ -103,6 +103,29 @@ format: ## rewrite every source file in the repo style
 
 check-format: ## fail when clang-format would change anything
 	$(CLANG_FORMAT) --dry-run -Werror $(SOURCES)
+
+check-no-openssl: ## build Linux release without OpenSSL (matches Debian .deb container)
+	@set -euo pipefail; \
+	tmp=$$(mktemp -d /tmp/holywisp-noossl.XXXXXX); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	$(CMAKE) -S . -B "$$tmp" -G "$(GENERATOR)" -DCMAKE_BUILD_TYPE=Release \
+		-DHW_BUILD_TESTS=OFF -DHW_LTO=OFF -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON \
+		-DCMAKE_C_COMPILER=$(CC) $(CMAKE_FLAGS); \
+	$(CMAKE) --build "$$tmp" -j $(JOBS)
+
+check-portable: check-no-openssl ## build no-OpenSSL Linux + macOS and Windows via zig
+	@test -n "$(ZIG)" || { echo "check-portable: zig not found (https://ziglang.org, or pip install ziglang); set ZIG"; exit 1; }
+	@set -euo pipefail; \
+	tmp=$$(mktemp -d /tmp/holywisp-portable.XXXXXX); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	for target in aarch64-macos x86_64-macos x86_64-windows-gnu aarch64-windows-gnu; do \
+		echo "== check-portable: $$target"; \
+		$(CMAKE) -S . -B "$$tmp/$$target" -G "$(GENERATOR)" -DCMAKE_BUILD_TYPE=Release \
+			-DHW_BUILD_TESTS=OFF -DHW_LTO=OFF \
+			-DCMAKE_TOOLCHAIN_FILE=cmake/zig-toolchain.cmake \
+			-DHW_ZIG="$(ZIG)" -DHW_ZIG_TARGET="$$target"; \
+		$(CMAKE) --build "$$tmp/$$target" -j $(JOBS); \
+	done
 
 # Depends on the full build, not just the cache: conn.c includes a generated header (the embedded
 # web client), so the build must have run for clang-tidy to resolve the include.
