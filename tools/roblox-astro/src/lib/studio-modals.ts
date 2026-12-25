@@ -28,6 +28,7 @@ export interface StudioContextMenuOpts {
   onPaste?: () => void;
   onRename?: (id: number) => void;
   onFocusCamera?: () => void;
+  onSelectAll?: () => void;
   onOpenScript?: (node: { id: number; name: string; className: string }) => void;
 }
 
@@ -450,6 +451,7 @@ const viewState = {
   gameCat: GAME_SETTINGS_CATS[0] as string,
   search: '',
   selectedGameId: 0,
+  selectedRecent: '',
   insertIndex: 0,
   publishName: '',
   publishDesc: '',
@@ -487,7 +489,7 @@ function ensureEscapeListener(dispatchEvent: StudioUiEventFn): void {
   viewState.escapeInstalled = true;
   document.addEventListener('keydown', (ev: KeyboardEvent) => {
     if (ev.key !== 'Escape' || !viewState.lastDispatch) return;
-    const modalRoot = document.querySelector('.st-modal-backdrop') as HTMLElement | null;
+    const modalRoot = document.querySelector('.st-modal-backdrop, .st-popover-backdrop') as HTMLElement | null;
     const ctxRoot = document.querySelector('.st-ctx-menu') as HTMLElement | null;
     if (ctxRoot && !ctxRoot.hidden) {
       ev.preventDefault();
@@ -1085,6 +1087,7 @@ function renderOpenFromRoblox(
       if (g.desc) item.title = g.desc;
       item.addEventListener('click', () => {
         viewState.selectedGameId = g.placeId;
+        viewState.selectedRecent = '';
         rerender();
       });
       item.addEventListener('dblclick', () => {
@@ -1099,6 +1102,12 @@ function renderOpenFromRoblox(
     for (const r of recent) {
       const item = el('button', 'st-modal-list-item', `Recent: ${r}`);
       item.type = 'button';
+      if (viewState.selectedRecent === r) item.classList.add('is-selected');
+      item.addEventListener('click', () => {
+        viewState.selectedRecent = r;
+        viewState.selectedGameId = 0;
+        rerender();
+      });
       item.addEventListener('dblclick', () => {
         dispatchEvent(6, 0, r);
         closeModal(dispatchEvent);
@@ -1118,6 +1127,8 @@ function renderOpenFromRoblox(
     makeButton('Open', true, () => {
       if (viewState.selectedGameId > 0) {
         dispatchEvent(6, viewState.selectedGameId, '');
+      } else if (viewState.selectedRecent) {
+        dispatchEvent(6, 0, viewState.selectedRecent);
       }
       closeModal(dispatchEvent);
     }),
@@ -1284,15 +1295,17 @@ function renderAboutStudio(
 }
 
 function renderInsertObject(
+  state: StudioModalState,
   dispatchEvent: StudioUiEventFn,
   opts?: StudioModalOpts,
 ): HTMLElement {
+  const targetId = state.selectedId || 0;
   const popoverW = 260;
   const popoverMaxH = 420;
 
   let defaultLeft = Math.max(6, window.innerWidth - popoverW - 296);
   let defaultTop = 136;
-  const rightDock = document.querySelector('.st-dock-right') as HTMLElement | null;
+  const rightDock = document.querySelector('.st-right-col') as HTMLElement | null;
   if (rightDock) {
     const r = rightDock.getBoundingClientRect();
     if (r.width > 0) {
@@ -1366,7 +1379,7 @@ function renderInsertObject(
     btn.addEventListener('mouseenter', () => applyHighlight(idx, false));
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      dispatchEvent(24, 0, cls.name);
+      dispatchEvent(24, targetId, cls.name);
       closeModal(dispatchEvent);
     });
     return btn;
@@ -1452,7 +1465,7 @@ function renderInsertObject(
       ev.stopPropagation();
       const chosen = rowClasses[viewState.insertIndex];
       if (chosen) {
-        dispatchEvent(24, 0, chosen.name);
+        dispatchEvent(24, targetId, chosen.name);
         closeModal(dispatchEvent);
       }
     } else if (ev.key === 'Escape') {
@@ -1484,7 +1497,9 @@ function renderColorPicker(
   const targetId = state.selectedId || 0;
   const activePart = (state.parts || []).find((p) => p.id === targetId);
   const curRgb = activePart && activePart.r !== undefined && activePart.g !== undefined && activePart.b !== undefined
-    ? [Math.round(activePart.r * 255), Math.round(activePart.g * 255), Math.round(activePart.b * 255)]
+    ? activePart.r <= 1 && activePart.g <= 1 && activePart.b <= 1
+      ? [Math.round(activePart.r * 255), Math.round(activePart.g * 255), Math.round(activePart.b * 255)]
+      : [Math.round(activePart.r), Math.round(activePart.g), Math.round(activePart.b)]
     : null;
 
   let activeColorName = 'BrickColor';
@@ -1686,7 +1701,7 @@ function renderRigBuilder(
     card.style.padding = '12px 8px';
     card.style.border = '1px solid var(--st-input-border, #c8c8c8)';
     card.style.borderRadius = '4px';
-    card.style.background = 'var(--st-bg, #ffffff)';
+    card.style.background = 'var(--st-modal-card-bg, #ffffff)';
     card.style.color = 'var(--st-fg, #1a1a1a)';
     card.style.cursor = 'pointer';
     card.style.textAlign = 'center';
@@ -1922,7 +1937,7 @@ function renderAlignTool(
   popover.style.display = 'flex';
   popover.style.flexDirection = 'column';
   popover.style.gap = '10px';
-  popover.style.background = 'var(--st-bg, #ffffff)';
+  popover.style.background = 'var(--st-acrylic-bg, #ffffff)';
   popover.style.border = '1px solid var(--st-ribbon-border, #c8c8c8)';
   popover.style.borderRadius = '4px';
   popover.style.boxShadow = '0 4px 14px rgba(0, 0, 0, 0.16)';
@@ -2058,7 +2073,7 @@ export function renderStudioModal(
       node = renderAboutStudio(state, dispatchEvent, opts);
       break;
     case 'insert_object':
-      node = renderInsertObject(dispatchEvent, opts);
+      node = renderInsertObject(state, dispatchEvent, opts);
       break;
     case 'color_picker':
       node = renderColorPicker(state, dispatchEvent, opts);
@@ -2146,6 +2161,8 @@ const SUBMENU_INSERT_ORDER = [
   'Atmosphere',
 ];
 
+let activeCtxOutsideCleanup: (() => void) | null = null;
+
 export function renderContextMenu(
   container: HTMLElement,
   state: StudioModalState,
@@ -2153,6 +2170,11 @@ export function renderContextMenu(
   opts?: StudioContextMenuOpts,
 ): void {
   ensureEscapeListener(dispatchEvent);
+
+  if (activeCtxOutsideCleanup) {
+    activeCtxOutsideCleanup();
+    activeCtxOutsideCleanup = null;
+  }
 
   const cm = state.contextMenu;
   if (!cm || !cm.open) {
@@ -2207,7 +2229,7 @@ export function renderContextMenu(
         { label: 'Paste', shortcut: 'Ctrl+V', icon: '/studio-icons/ribbon_paste_16.png', action: () => (opts?.onPaste ? opts.onPaste() : dispatchEvent(9, 1, '')) },
         { sep: true },
         { label: 'Focus Camera', shortcut: 'F', action: () => opts?.onFocusCamera?.() },
-        { label: 'Select All', icon: '/studio-icons/ribbon_selectall_16.png', action: () => dispatchEvent(10, 1, '') },
+        { label: 'Select All', icon: '/studio-icons/ribbon_selectall_16.png', action: () => (opts?.onSelectAll ? opts.onSelectAll() : dispatchEvent(10, 1, '')) },
         { sep: true },
         { label: 'Delete Selected', shortcut: 'Del', action: () => dispatchEvent(9, 26, '') },
       ];
@@ -2353,12 +2375,25 @@ export function renderContextMenu(
     if (!menu.contains(t) && (!activeSubmenu || !activeSubmenu.contains(t))) {
       closeSubmenu();
       closeContextMenu(dispatchEvent);
-      document.removeEventListener('mousedown', onOutside, true);
+      if (activeCtxOutsideCleanup) {
+        activeCtxOutsideCleanup();
+        activeCtxOutsideCleanup = null;
+      }
     }
   };
+  const cleanupOutside = () => {
+    document.removeEventListener('mousedown', onOutside, true);
+  };
+  activeCtxOutsideCleanup = cleanupOutside;
   document.addEventListener('mousedown', onOutside, true);
 
   container.innerHTML = '';
   container.append(menu);
   container.hidden = false;
+
+  const menuRect = menu.getBoundingClientRect();
+  const clampedX = Math.max(4, Math.min(cm.x || 0, Math.max(4, window.innerWidth - menuRect.width - 4)));
+  const clampedY = Math.max(4, Math.min(cm.y || 0, Math.max(4, window.innerHeight - menuRect.height - 4)));
+  menu.style.left = `${Math.round(clampedX)}px`;
+  menu.style.top = `${Math.round(clampedY)}px`;
 }

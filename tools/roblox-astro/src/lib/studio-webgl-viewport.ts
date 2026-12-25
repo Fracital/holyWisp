@@ -35,6 +35,8 @@ export interface GlViewportCallbacks {
   onSelect: (id: number, mods?: { ctrlKey?: boolean; shiftKey?: boolean }) => void;
   onMovePart: (id: number, x: number, y: number, z: number) => void;
   onScalePart: (id: number, sx: number, sy: number, sz: number, x: number, y: number, z: number) => void;
+  onRotatePart?: (id: number, rx: number, ry: number, rz: number) => void;
+  onToggleLock?: (id: number) => void;
   onMarqueeSelect?: (partIds: number[], additive: boolean) => void;
 }
 
@@ -68,6 +70,23 @@ export interface ViewportRenderOptions {
   boundingBoxes?: boolean;
   selectionStyle?: 'outline' | 'box' | 'both';
   showWelds?: boolean;
+  snapMoveEnabled?: boolean;
+  snapMoveStep?: number;
+  snapRotateEnabled?: boolean;
+  snapRotateStep?: number;
+  collisionsEnabled?: boolean;
+  lockedPartIds?: Set<number>;
+  lockModeActive?: boolean;
+}
+
+export interface SurfaceHit {
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  hitId: number;
 }
 
 export interface StudioWebGLViewportHandle {
@@ -79,6 +98,7 @@ export interface StudioWebGLViewportHandle {
   focusPart: (p: GlStudioPart | null) => void;
   resetCamera: () => void;
   raycastGround: (clientX: number, clientY: number) => { x: number; y: number; z: number };
+  raycastSurface: (clientX: number, clientY: number, excludeIds?: Set<number>) => SurfaceHit;
   getCameraState: () => GlCameraState;
   getStats: () => { backend: 'webgl2' | 'unavailable'; drawCalls: number; partCount: number };
   setPartMesh: (partId: number, spec: StudioPartMeshSpec | null) => void;
@@ -210,29 +230,53 @@ function mat4FromTRS(tx: number, ty: number, tz: number, sx: number, sy: number,
   return m;
 }
 
+function eulerBasis(rx: number, ry: number, rz: number) {
+  const cx = Math.cos(rx), sinx = Math.sin(rx);
+  const cy = Math.cos(ry), siny = Math.sin(ry);
+  const cz = Math.cos(rz), sinz = Math.sin(rz);
+  // R = Rz * Ry * Rx
+  return {
+    r00: cy * cz,
+    r01: cz * siny * sinx - sinz * cx,
+    r02: cz * siny * cx + sinz * sinx,
+    r10: cy * sinz,
+    r11: sinz * siny * sinx + cz * cx,
+    r12: sinz * siny * cx - cz * sinx,
+    r20: -siny,
+    r21: cy * sinx,
+    r22: cy * cx,
+  };
+}
+
+function rotateVecByEuler(v: Vec3, rx: number, ry: number, rz: number): Vec3 {
+  const r = eulerBasis(rx, ry, rz);
+  return {
+    x: r.r00 * v.x + r.r01 * v.y + r.r02 * v.z,
+    y: r.r10 * v.x + r.r11 * v.y + r.r12 * v.z,
+    z: r.r20 * v.x + r.r21 * v.y + r.r22 * v.z,
+  };
+}
+
+function invRotateVecByEuler(v: Vec3, rx: number, ry: number, rz: number): Vec3 {
+  const r = eulerBasis(rx, ry, rz);
+  return {
+    x: r.r00 * v.x + r.r10 * v.y + r.r20 * v.z,
+    y: r.r01 * v.x + r.r11 * v.y + r.r21 * v.z,
+    z: r.r02 * v.x + r.r12 * v.y + r.r22 * v.z,
+  };
+}
+
 function mat4FromTRSEuler(
   tx: number, ty: number, tz: number,
   rx: number, ry: number, rz: number,
   sx: number, sy: number, sz: number,
 ): Float32Array {
-  const cx = Math.cos(rx), sinx = Math.sin(rx);
-  const cy = Math.cos(ry), siny = Math.sin(ry);
-  const cz = Math.cos(rz), sinz = Math.sin(rz);
-  // R = Rz * Ry * Rx
-  const r00 = cy * cz;
-  const r01 = cz * siny * sinx - sinz * cx;
-  const r02 = cz * siny * cx + sinz * sinx;
-  const r10 = cy * sinz;
-  const r11 = sinz * siny * sinx + cz * cx;
-  const r12 = sinz * siny * cx - cz * sinx;
-  const r20 = -siny;
-  const r21 = cy * sinx;
-  const r22 = cy * cx;
+  const r = eulerBasis(rx, ry, rz);
   const m = new Float32Array(16);
-  m[0] = r00 * sx; m[1] = r10 * sx; m[2] = r20 * sx; m[3] = 0;
-  m[4] = r01 * sy; m[5] = r11 * sy; m[6] = r21 * sy; m[7] = 0;
-  m[8] = r02 * sz; m[9] = r12 * sz; m[10] = r22 * sz; m[11] = 0;
-  m[12] = tx;      m[13] = ty;      m[14] = tz;      m[15] = 1;
+  m[0] = r.r00 * sx; m[1] = r.r10 * sx; m[2] = r.r20 * sx; m[3] = 0;
+  m[4] = r.r01 * sy; m[5] = r.r11 * sy; m[6] = r.r21 * sy; m[7] = 0;
+  m[8] = r.r02 * sz; m[9] = r.r12 * sz; m[10] = r.r22 * sz; m[11] = 0;
+  m[12] = tx;        m[13] = ty;        m[14] = tz;        m[15] = 1;
   return m;
 }
 
@@ -815,6 +859,13 @@ export function createStudioWebGLViewport(
     boundingBoxes: false,
     selectionStyle: 'outline',
     showWelds: false,
+    snapMoveEnabled: false,
+    snapMoveStep: 1,
+    snapRotateEnabled: false,
+    snapRotateStep: 45,
+    collisionsEnabled: false,
+    lockedPartIds: new Set<number>(),
+    lockModeActive: false,
   };
 
   const getBasis = () => {
@@ -839,14 +890,21 @@ export function createStudioWebGLViewport(
       focusPart: () => {},
       resetCamera: () => {},
       raycastGround: () => ({ x: 0, y: 0.5, z: 0 }),
+      raycastSurface: () => ({ x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0, hitId: 0 }),
       getCameraState: () => ({ ...cam }),
       getStats: () => ({ backend: 'unavailable', drawCalls: 0, partCount: 0 }),
       setPartMesh: () => {},
       setSkyboxFaces: () => {},
       setRenderOptions: (partial: Partial<ViewportRenderOptions>) => {
         Object.assign(renderOpts, partial);
+        if (partial.lockedPartIds !== undefined) {
+          renderOpts.lockedPartIds = new Set(partial.lockedPartIds);
+        }
       },
-      getRenderOptions: () => ({ ...renderOpts }),
+      getRenderOptions: () => ({
+        ...renderOpts,
+        lockedPartIds: new Set(renderOpts.lockedPartIds),
+      }),
       captureScreenshot: () => null,
       destroy: () => {},
     };
@@ -1178,10 +1236,24 @@ export function createStudioWebGLViewport(
 
   const rayAABB = (ro: Vec3, rd: Vec3, p: GlStudioPart, pad = 0): number | null => {
     const hx = p.sx * 0.5 + pad, hy = p.sy * 0.5 + pad, hz = p.sz * 0.5 + pad;
-    const min = [p.x - hx, p.y - hy, p.z - hz];
-    const max = [p.x + hx, p.y + hy, p.z + hz];
-    const ori = [ro.x, ro.y, ro.z];
-    const dir = [rd.x, rd.y, rd.z];
+    const rot = partRotations.get(p.id);
+    let min: number[];
+    let max: number[];
+    let ori: number[];
+    let dir: number[];
+    if (rot && (rot[0] !== 0 || rot[1] !== 0 || rot[2] !== 0)) {
+      const localO = invRotateVecByEuler({ x: ro.x - p.x, y: ro.y - p.y, z: ro.z - p.z }, rot[0], rot[1], rot[2]);
+      const localD = invRotateVecByEuler(rd, rot[0], rot[1], rot[2]);
+      min = [-hx, -hy, -hz];
+      max = [hx, hy, hz];
+      ori = [localO.x, localO.y, localO.z];
+      dir = [localD.x, localD.y, localD.z];
+    } else {
+      min = [p.x - hx, p.y - hy, p.z - hz];
+      max = [p.x + hx, p.y + hy, p.z + hz];
+      ori = [ro.x, ro.y, ro.z];
+      dir = [rd.x, rd.y, rd.z];
+    }
     let tmin = -Infinity, tmax = Infinity;
     for (let i = 0; i < 3; i++) {
       if (Math.abs(dir[i]) < 1e-6) {
@@ -1196,6 +1268,96 @@ export function createStudioWebGLViewport(
       }
     }
     return tmax >= 0 ? (tmin >= 0 ? tmin : tmax) : null;
+  };
+
+  const rayAABBNormal = (ro: Vec3, rd: Vec3, p: GlStudioPart): { t: number; nx: number; ny: number; nz: number } | null => {
+    const hx = p.sx * 0.5, hy = p.sy * 0.5, hz = p.sz * 0.5;
+    const rot = partRotations.get(p.id);
+    const hasRot = Boolean(rot && (rot[0] !== 0 || rot[1] !== 0 || rot[2] !== 0));
+    let min: number[];
+    let max: number[];
+    let ori: number[];
+    let dir: number[];
+    if (hasRot && rot) {
+      const localO = invRotateVecByEuler({ x: ro.x - p.x, y: ro.y - p.y, z: ro.z - p.z }, rot[0], rot[1], rot[2]);
+      const localD = invRotateVecByEuler(rd, rot[0], rot[1], rot[2]);
+      min = [-hx, -hy, -hz];
+      max = [hx, hy, hz];
+      ori = [localO.x, localO.y, localO.z];
+      dir = [localD.x, localD.y, localD.z];
+    } else {
+      min = [p.x - hx, p.y - hy, p.z - hz];
+      max = [p.x + hx, p.y + hy, p.z + hz];
+      ori = [ro.x, ro.y, ro.z];
+      dir = [rd.x, rd.y, rd.z];
+    }
+    let tmin = -Infinity;
+    let tmax = Infinity;
+    let hitAxis = 1;
+    let hitSign = 1;
+    for (let i = 0; i < 3; i++) {
+      if (Math.abs(dir[i]) < 1e-6) {
+        if (ori[i] < min[i] || ori[i] > max[i]) return null;
+      } else {
+        let t1 = (min[i] - ori[i]) / dir[i];
+        let t2 = (max[i] - ori[i]) / dir[i];
+        let sign = -1;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+          sign = 1;
+        }
+        if (t1 > tmin) {
+          tmin = t1;
+          hitAxis = i;
+          hitSign = sign;
+        }
+        tmax = Math.min(tmax, t2);
+        if (tmin > tmax) return null;
+      }
+    }
+    const t = tmax >= 0 ? (tmin >= 0 ? tmin : tmax) : -1;
+    if (t < 0) return null;
+    const localN: Vec3 = {
+      x: hitAxis === 0 ? hitSign : 0,
+      y: hitAxis === 1 ? hitSign : 0,
+      z: hitAxis === 2 ? hitSign : 0,
+    };
+    const worldN = hasRot && rot ? rotateVecByEuler(localN, rot[0], rot[1], rot[2]) : localN;
+    return { t, nx: worldN.x, ny: worldN.y, nz: worldN.z };
+  };
+
+  const raycastSurfaceImpl = (clientX: number, clientY: number, excludeIds?: Set<number>): SurfaceHit => {
+    const { origin, dir } = screenToRay(clientX, clientY);
+    let bestT = Infinity;
+    let best: SurfaceHit | null = null;
+    for (const p of lastState?.parts || []) {
+      if (!RENDERABLE_CLASSES.has(p.className)) continue;
+      if ((p.transparency || 0) >= 0.99) continue;
+      if (excludeIds && excludeIds.has(p.id)) continue;
+      const res = rayAABBNormal(origin, dir, p);
+      if (res && res.t < bestT && res.t < 500) {
+        bestT = res.t;
+        best = {
+          x: origin.x + dir.x * res.t,
+          y: origin.y + dir.y * res.t,
+          z: origin.z + dir.z * res.t,
+          nx: res.nx,
+          ny: res.ny,
+          nz: res.nz,
+          hitId: p.id,
+        };
+      }
+    }
+    if (best) return best;
+    if (Math.abs(dir.y) > 1e-4) {
+      const t = -origin.y / dir.y;
+      if (t > 0 && t < 500) {
+        return { x: origin.x + dir.x * t, y: 0, z: origin.z + dir.z * t, nx: 0, ny: 1, nz: 0, hitId: 0 };
+      }
+    }
+    return { x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0, hitId: 0 };
   };
 
   const raySphere = (ro: Vec3, rd: Vec3, center: Vec3, rad: number): number | null => {
@@ -1250,10 +1412,11 @@ export function createStudioWebGLViewport(
 
   const hitTestGizmo = (clientX: number, clientY: number): { idx: number; tAxis: number; angle: number; part: GlStudioPart; tool: number } | null => {
     if (!lastState || lastState.screen !== 1) return null;
+    if (renderOpts.lockModeActive) return null;
     const tool = lastState.gizmoTool || 0;
     if (tool !== 1 && tool !== 2 && tool !== 3) return null;
     const sp = (lastState.parts || []).find((p) => p.id === lastState!.selectedId && !isBaseplatePart(p));
-    if (!sp) return null;
+    if (!sp || renderOpts.lockedPartIds.has(sp.id)) return null;
     const { origin, dir } = screenToRay(clientX, clientY);
     const hScale = getGizmoScale(sp);
     const center: Vec3 = { x: sp.x, y: sp.y, z: sp.z };
@@ -1337,6 +1500,102 @@ export function createStudioWebGLViewport(
     el.style.height = `${Math.round(height)}px`;
   };
 
+  const getPartHalfExtentsWorld = (p: GlStudioPart, sx: number, sy: number, sz: number): [number, number, number] => {
+    const rot = partRotations.get(p.id);
+    if (rot && (rot[0] !== 0 || rot[1] !== 0 || rot[2] !== 0)) {
+      const rm = mat4FromTRSEuler(0, 0, 0, rot[0], rot[1], rot[2], sx, sy, sz);
+      return [
+        (Math.abs(rm[0]) + Math.abs(rm[4]) + Math.abs(rm[8])) * 0.5,
+        (Math.abs(rm[1]) + Math.abs(rm[5]) + Math.abs(rm[9])) * 0.5,
+        (Math.abs(rm[2]) + Math.abs(rm[6]) + Math.abs(rm[10])) * 0.5,
+      ];
+    }
+    return [sx * 0.5, sy * 0.5, sz * 0.5];
+  };
+
+  const wouldCollide = (
+    partId: number,
+    nx: number, ny: number, nz: number,
+    nsx: number, nsy: number, nsz: number,
+  ): boolean => {
+    if (!renderOpts.collisionsEnabled || !lastState?.parts) return false;
+    const moving = lastState.parts.find((p) => p.id === partId);
+    if (!moving || moving.canCollide === false) return false;
+    const [mhx, mhy, mhz] = getPartHalfExtentsWorld(moving, nsx, nsy, nsz);
+    const eps = 1e-3;
+    const mMinX = nx - mhx, mMaxX = nx + mhx;
+    const mMinY = ny - mhy, mMaxY = ny + mhy;
+    const mMinZ = nz - mhz, mMaxZ = nz + mhz;
+    for (const other of lastState.parts) {
+      if (other.id === partId || lastSelectedIds.has(other.id)) continue;
+      if (!RENDERABLE_CLASSES.has(other.className)) continue;
+      if (other.canCollide === false) continue;
+      if ((other.transparency || 0) >= 0.99) continue;
+      const [ohx, ohy, ohz] = getPartHalfExtentsWorld(other, other.sx, other.sy, other.sz);
+      const oMinX = other.x - ohx, oMaxX = other.x + ohx;
+      const oMinY = other.y - ohy, oMaxY = other.y + ohy;
+      const oMinZ = other.z - ohz, oMaxZ = other.z + ohz;
+      // Resting flush on top of the Baseplate (or another surface) is allowed.
+      if (isBaseplatePart(other) && mMinY >= oMaxY - eps) continue;
+      if (
+        mMaxX - eps > oMinX && mMinX + eps < oMaxX &&
+        mMaxY - eps > oMinY && mMinY + eps < oMaxY &&
+        mMaxZ - eps > oMinZ && mMinZ + eps < oMaxZ
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const getFocusDistance = (): number => {
+    if (lastState?.parts && lastState.selectedId > 0) {
+      const sp = lastState.parts.find((p) => p.id === lastState!.selectedId && !isBaseplatePart(p));
+      if (sp) return clamp(Math.hypot(sp.x - cam.x, sp.y - cam.y, sp.z - cam.z), 4, 200);
+    }
+    const b = getBasis();
+    if (Math.abs(b.forward.y) > 1e-4) {
+      const t = -cam.y / b.forward.y;
+      if (t > 0) return clamp(t, 4, 200);
+    }
+    return 24;
+  };
+
+  const pickPartAtScreen = (clientX: number, clientY: number, includeLocked = false): GlStudioPart | null => {
+    if (!lastState || lastState.screen !== 1) return null;
+    const { origin, dir } = screenToRay(clientX, clientY);
+    let bestPart: GlStudioPart | null = null;
+    let bestT = Infinity;
+    for (const p of lastState.parts || []) {
+      if (!RENDERABLE_CLASSES.has(p.className) || isBaseplatePart(p)) continue;
+      if ((p.transparency || 0) >= 0.99) continue;
+      if (!includeLocked && renderOpts.lockedPartIds.has(p.id)) continue;
+      const t = rayAABB(origin, dir, p);
+      if (t !== null && t < bestT) {
+        bestT = t;
+        bestPart = p;
+      }
+    }
+    return bestPart;
+  };
+
+  const resolveHoverCursor = (clientX?: number, clientY?: number): string => {
+    if (activeDrag) return 'grabbing';
+    if (hoveredGizmoIdx >= 0) {
+      return lastState?.gizmoTool === 1 ? 'move' : 'pointer';
+    }
+    if (marqueeDrag?.active) return 'crosshair';
+    if (clientX !== undefined && clientY !== undefined) {
+      const hoveredAny = pickPartAtScreen(clientX, clientY, true);
+      if (hoveredAny) {
+        if (renderOpts.lockModeActive) return 'pointer';
+        if (renderOpts.lockedPartIds.has(hoveredAny.id)) return 'not-allowed';
+        return 'grab';
+      }
+    }
+    return 'default';
+  };
+
   const pickPartsInScreenRect = (x1: number, y1: number, x2: number, y2: number): number[] => {
     if (!lastState || !lastState.parts) return [];
     const rect = canvas.getBoundingClientRect();
@@ -1351,15 +1610,34 @@ export function createStudioWebGLViewport(
       if (!RENDERABLE_CLASSES.has(p.className) || isBaseplatePart(p)) continue;
       if (p.className === 'Terrain' || p.name === 'Terrain') continue;
       if ((p.transparency || 0) >= 0.99) continue;
-      const cx = m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12];
-      const cy = m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13];
-      const cw = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15];
-      if (cw <= 1e-4) continue;
-      const ndcX = cx / cw;
-      const ndcY = cy / cw;
-      const sx = rect.left + (ndcX * 0.5 + 0.5) * rect.width;
-      const sy = rect.top + (0.5 - ndcY * 0.5) * rect.height;
-      if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) {
+      if (renderOpts.lockedPartIds.has(p.id)) continue;
+      const hx = p.sx * 0.5, hy = p.sy * 0.5, hz = p.sz * 0.5;
+      const rot = partRotations.get(p.id) || [0, 0, 0];
+      const hasRot = rot[0] !== 0 || rot[1] !== 0 || rot[2] !== 0;
+      let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
+      let anyInFront = false;
+      for (let ix = -1; ix <= 1; ix += 2) {
+        for (let iy = -1; iy <= 1; iy += 2) {
+          for (let iz = -1; iz <= 1; iz += 2) {
+            const local: Vec3 = { x: ix * hx, y: iy * hy, z: iz * hz };
+            const off = hasRot ? rotateVecByEuler(local, rot[0], rot[1], rot[2]) : local;
+            const wx = p.x + off.x, wy = p.y + off.y, wz = p.z + off.z;
+            const cx = m[0] * wx + m[4] * wy + m[8] * wz + m[12];
+            const cy = m[1] * wx + m[5] * wy + m[9] * wz + m[13];
+            const cw = m[3] * wx + m[7] * wy + m[11] * wz + m[15];
+            if (cw <= 1e-4) continue;
+            anyInFront = true;
+            const sx = rect.left + ((cx / cw) * 0.5 + 0.5) * rect.width;
+            const sy = rect.top + (0.5 - (cy / cw) * 0.5) * rect.height;
+            if (sx < pMinX) pMinX = sx;
+            if (sx > pMaxX) pMaxX = sx;
+            if (sy < pMinY) pMinY = sy;
+            if (sy > pMaxY) pMaxY = sy;
+          }
+        }
+      }
+      if (!anyInFront) continue;
+      if (pMaxX >= minX && pMinX <= maxX && pMaxY >= minY && pMinY <= maxY) {
         hits.push(p.id);
       }
     }
@@ -1368,6 +1646,7 @@ export function createStudioWebGLViewport(
 
   const onPointerDown = (ev: PointerEvent) => {
     if (ev.button !== 0) return;
+    if (renderOpts.lockModeActive) return;
     const hit = hitTestGizmo(ev.clientX, ev.clientY);
     if (hit) {
       ev.preventDefault();
@@ -1409,6 +1688,7 @@ export function createStudioWebGLViewport(
     for (const p of lastState.parts || []) {
       if (!RENDERABLE_CLASSES.has(p.className) || isBaseplatePart(p)) continue;
       if ((p.transparency || 0) >= 0.99) continue;
+      if (renderOpts.lockedPartIds.has(p.id)) continue;
       const t = rayAABB(origin, dir, p);
       if (t !== null && t < bestT) {
         bestT = t;
@@ -1462,6 +1742,7 @@ export function createStudioWebGLViewport(
       }
       if (marqueeDrag.active) {
         ev.preventDefault();
+        canvas.style.cursor = 'crosshair';
         updateMarqueeEl(marqueeDrag.startX, marqueeDrag.startY, marqueeDrag.curX, marqueeDrag.curY);
       }
       return;
@@ -1473,19 +1754,24 @@ export function createStudioWebGLViewport(
         if (!activeDrag.dragged) {
           activeDrag.dragged = true;
           canvas.style.cursor = 'grabbing';
-          if (lastState?.selectedId !== activeDrag.partId) {
+          if (!lastSelectedIds.has(activeDrag.partId)) {
             callbacks.onSelect(activeDrag.partId);
           }
         }
         ev.preventDefault();
-        const { origin, dir } = screenToRay(ev.clientX, ev.clientY);
-        if (Math.abs(dir.y) > 1e-4) {
-          const t = (activeDrag.planeY - origin.y) / dir.y;
-          if (t > 0 && t < 500) {
-            const nx = snap(origin.x + dir.x * t + activeDrag.hitOffsetX, 0.25);
-            const nz = snap(origin.z + dir.z * t + activeDrag.hitOffsetZ, 0.25);
-            callbacks.onMovePart(activeDrag.partId, nx, activeDrag.startPos.y, nz);
-          }
+        const moveSnap = (v: number) =>
+          renderOpts.snapMoveEnabled && renderOpts.snapMoveStep > 0 ? snap(v, renderOpts.snapMoveStep) : v;
+        const excl = new Set<number>([activeDrag.partId]);
+        const hit = raycastSurfaceImpl(ev.clientX, ev.clientY, excl);
+        const dragPart = (lastState?.parts || []).find((p) => p.id === activeDrag!.partId);
+        const hsx = dragPart ? dragPart.sx * 0.5 : activeDrag.startSize.x * 0.5;
+        const hsy = dragPart ? dragPart.sy * 0.5 : activeDrag.startSize.y * 0.5;
+        const hsz = dragPart ? dragPart.sz * 0.5 : activeDrag.startSize.z * 0.5;
+        const nx = moveSnap(hit.x + hit.nx * hsx);
+        const ny = hit.ny !== 0 ? hit.y + hit.ny * hsy : moveSnap(hit.y);
+        const nz = moveSnap(hit.z + hit.nz * hsz);
+        if (!wouldCollide(activeDrag.partId, nx, ny, nz, hsx * 2, hsy * 2, hsz * 2)) {
+          callbacks.onMovePart(activeDrag.partId, nx, ny, nz);
         }
         return;
       }
@@ -1494,21 +1780,27 @@ export function createStudioWebGLViewport(
       if (activeDrag.mode === 'rotate') {
         const res = rayRingAngle(origin, dir, activeDrag.origin, RING_DEFS[activeDrag.axisIdx]);
         if (res) {
-          const step = Math.PI / 12; // 15 deg snap
-          const dAng = Math.round((res.angle - activeDrag.startAngle) / step) * step;
+          const degStep = renderOpts.snapRotateEnabled && renderOpts.snapRotateStep > 0 ? renderOpts.snapRotateStep : 0;
+          const dRaw = res.angle - activeDrag.startAngle;
+          const dAng = degStep > 0 ? Math.round(dRaw / ((degStep * Math.PI) / 180)) * ((degStep * Math.PI) / 180) : dRaw;
           const next: [number, number, number] = [...activeDrag.startRot];
           next[activeDrag.axis] += dAng;
           partRotations.set(activeDrag.partId, next);
+          callbacks.onRotatePart?.(activeDrag.partId, next[0], next[1], next[2]);
         }
         return;
       }
       const hit = closestAxisT(origin, dir, activeDrag.origin, activeDrag.dir);
-      const delta = snap(hit.tAxis - activeDrag.startT, 0.25);
+      const rawDelta = hit.tAxis - activeDrag.startT;
+      const delta =
+        renderOpts.snapMoveEnabled && renderOpts.snapMoveStep > 0 ? snap(rawDelta, renderOpts.snapMoveStep) : rawDelta;
       if (activeDrag.mode === 'move') {
         const nx = activeDrag.startPos.x + activeDrag.dir.x * delta;
         const ny = activeDrag.startPos.y + activeDrag.dir.y * delta;
         const nz = activeDrag.startPos.z + activeDrag.dir.z * delta;
-        callbacks.onMovePart(activeDrag.partId, nx, ny, nz);
+        if (!wouldCollide(activeDrag.partId, nx, ny, nz, activeDrag.startSize.x, activeDrag.startSize.y, activeDrag.startSize.z)) {
+          callbacks.onMovePart(activeDrag.partId, nx, ny, nz);
+        }
       } else if (activeDrag.mode === 'scale') {
         const sArr = [activeDrag.startSize.x, activeDrag.startSize.y, activeDrag.startSize.z];
         const pArr = [activeDrag.startPos.x, activeDrag.startPos.y, activeDrag.startPos.z];
@@ -1517,13 +1809,15 @@ export function createStudioWebGLViewport(
         sArr[activeDrag.axis] = newDim;
         const dirVal = activeDrag.axis === 0 ? activeDrag.dir.x : activeDrag.axis === 1 ? activeDrag.dir.y : activeDrag.dir.z;
         pArr[activeDrag.axis] += dirVal * actual * 0.5;
-        callbacks.onScalePart(activeDrag.partId, sArr[0], sArr[1], sArr[2], pArr[0], pArr[1], pArr[2]);
+        if (!wouldCollide(activeDrag.partId, pArr[0], pArr[1], pArr[2], sArr[0], sArr[1], sArr[2])) {
+          callbacks.onScalePart(activeDrag.partId, sArr[0], sArr[1], sArr[2], pArr[0], pArr[1], pArr[2]);
+        }
       }
       return;
     }
     const hit = hitTestGizmo(ev.clientX, ev.clientY);
     hoveredGizmoIdx = hit ? hit.idx : -1;
-    canvas.style.cursor = hoveredGizmoIdx >= 0 ? 'pointer' : 'default';
+    canvas.style.cursor = resolveHoverCursor(ev.clientX, ev.clientY);
   };
 
   const onPointerUp = (ev: PointerEvent) => {
@@ -1531,6 +1825,7 @@ export function createStudioWebGLViewport(
       const md = marqueeDrag;
       marqueeDrag = null;
       removeMarqueeEl();
+      canvas.style.cursor = resolveHoverCursor(ev.clientX, ev.clientY);
       try { canvas.releasePointerCapture(ev.pointerId); } catch {}
       if (md.active) {
         suppressNextClick = true;
@@ -1543,7 +1838,7 @@ export function createStudioWebGLViewport(
     const wasDragged = activeDrag.dragged;
     activeDrag = null;
     if (wasDragged) suppressNextClick = true;
-    canvas.style.cursor = hoveredGizmoIdx >= 0 ? 'pointer' : 'default';
+    canvas.style.cursor = resolveHoverCursor(ev.clientX, ev.clientY);
     try { canvas.releasePointerCapture(ev.pointerId); } catch {}
   };
 
@@ -1553,25 +1848,32 @@ export function createStudioWebGLViewport(
       return;
     }
     if (!lastState || lastState.screen !== 1) return;
-    const { origin, dir } = screenToRay(ev.clientX, ev.clientY);
-    let bestId = 0;
-    let bestT = Infinity;
-    for (const p of lastState.parts || []) {
-      if (!RENDERABLE_CLASSES.has(p.className) || isBaseplatePart(p)) continue;
-      if ((p.transparency || 0) >= 0.99) continue;
-      const t = rayAABB(origin, dir, p);
-      if (t !== null && t < bestT) {
-        bestT = t;
-        bestId = p.id;
-      }
+    if (renderOpts.lockModeActive) {
+      const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, true);
+      if (hitPart) callbacks.onToggleLock?.(hitPart.id);
+      return;
     }
+    const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, false);
     // Clicking empty sky or Baseplate deselects cleanly (id = 0)
-    callbacks.onSelect(bestId, { ctrlKey: ev.ctrlKey, shiftKey: ev.shiftKey });
+    callbacks.onSelect(hitPart ? hitPart.id : 0, { ctrlKey: ev.ctrlKey, shiftKey: ev.shiftKey });
+  };
+
+  const abortActiveDrags = () => {
+    if (marqueeDrag) {
+      marqueeDrag = null;
+      removeMarqueeEl();
+    }
+    if (activeDrag) {
+      activeDrag = null;
+      canvas.style.cursor = 'default';
+    }
   };
 
   canvas.addEventListener('pointerdown', onPointerDown);
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', abortActiveDrags);
+  window.addEventListener('blur', abortActiveDrags);
   canvas.addEventListener('click', onClick);
 
   const syncSize = () => {
@@ -1951,13 +2253,14 @@ export function createStudioWebGLViewport(
     },
     move: (fwd: number, right: number, up: number) => {
       const b = getBasis();
-      cam.x += b.forward.x * fwd + b.right.x * right;
-      cam.y += b.forward.y * fwd + b.right.y * right + up;
-      cam.z += b.forward.z * fwd + b.right.z * right;
+      const panScale = clamp(getFocusDistance() / 24, 0.25, 4);
+      cam.x += b.forward.x * fwd + (b.right.x * right + b.up.x * up) * panScale;
+      cam.y += b.forward.y * fwd + (b.right.y * right + b.up.y * up) * panScale;
+      cam.z += b.forward.z * fwd + (b.right.z * right + b.up.z * up) * panScale;
     },
     zoom: (delta: number) => {
       const b = getBasis();
-      const step = -delta * 0.8;
+      const step = -delta * clamp(getFocusDistance() * 0.035, 0.2, 6);
       cam.x += b.forward.x * step;
       cam.y += b.forward.y * step;
       cam.z += b.forward.z * step;
@@ -1977,24 +2280,25 @@ export function createStudioWebGLViewport(
       Object.assign(cam, DEFAULT_CAM);
     },
     raycastGround: (clientX: number, clientY: number) => {
-      const { origin, dir } = screenToRay(clientX, clientY);
-      if (Math.abs(dir.y) > 1e-4) {
-        const t = -origin.y / dir.y;
-        if (t > 0 && t < 500) {
-          return { x: origin.x + dir.x * t, y: 0.5, z: origin.z + dir.z * t };
-        }
-      }
-      return { x: 0, y: 0.5, z: 0 };
+      const h = raycastSurfaceImpl(clientX, clientY);
+      return { x: h.x, y: h.y, z: h.z };
     },
+    raycastSurface: raycastSurfaceImpl,
     getCameraState: () => ({ ...cam }),
     getStats: () => ({ backend: 'webgl2', drawCalls: lastDrawCalls, partCount: lastState?.parts?.length ?? 0 }),
     setPartMesh,
     setSkyboxFaces,
     setRenderOptions: (partial: Partial<ViewportRenderOptions>) => {
       Object.assign(renderOpts, partial);
+      if (partial.lockedPartIds !== undefined) {
+        renderOpts.lockedPartIds = new Set(partial.lockedPartIds);
+      }
       repaint?.();
     },
-    getRenderOptions: () => ({ ...renderOpts }),
+    getRenderOptions: () => ({
+      ...renderOpts,
+      lockedPartIds: new Set(renderOpts.lockedPartIds),
+    }),
     captureScreenshot: () => {
       if (lastState) render(lastState);
       try {
@@ -2009,6 +2313,8 @@ export function createStudioWebGLViewport(
       canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', abortActiveDrags);
+      window.removeEventListener('blur', abortActiveDrags);
       canvas.removeEventListener('click', onClick);
       gl.deleteBuffer(gridVbo);
       gl.deleteVertexArray(gridVao);

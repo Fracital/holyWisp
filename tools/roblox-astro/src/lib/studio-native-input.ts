@@ -20,6 +20,7 @@ export interface StudioNativeInputOpts {
   hasActivePopup?: () => boolean;
   isRunning?: () => boolean;
   isPlayIframeActive?: () => boolean;
+  onStartPlay?: () => void;
   onStopPlay?: () => void;
   onFocusCamera?: () => void;
   onNotify?: (msg: string) => void;
@@ -44,7 +45,22 @@ const PLACE_FILE_RE = /\.(rbxl|rbxlx|rbxm)$/i;
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const itype = (target as HTMLInputElement).type?.toLowerCase() || 'text';
+    if (
+      itype === 'checkbox' ||
+      itype === 'radio' ||
+      itype === 'button' ||
+      itype === 'submit' ||
+      itype === 'reset' ||
+      itype === 'range' ||
+      itype === 'color'
+    ) {
+      return false;
+    }
+    return true;
+  }
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   return target.isContentEditable;
 }
 
@@ -86,6 +102,11 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
   const notify = (msg: string) => opts.onNotify?.(msg);
   const isPlayActive = (): boolean =>
     Boolean(opts.isPlayIframeActive?.() || document.getElementById('st-play-iframe'));
+  const isViewportVisible = (): boolean => {
+    if (isPlayActive()) return false;
+    const rect = canvasEl.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
 
   async function readAndLoadFile(file: File): Promise<void> {
     const buf = await file.arrayBuffer();
@@ -402,7 +423,8 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
     (ev) => {
       if (isPlayActive()) return;
       ev.preventDefault();
-      cameraZoom(ev.deltaY * 0.05);
+      const modeScale = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 120 : 1;
+      cameraZoom(ev.deltaY * modeScale * 0.05);
     },
     { passive: false, signal: sig },
   );
@@ -419,7 +441,7 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
     const dt = Math.min(0.05, Math.max(0, (ts - lastFlyTs) / 1000));
     lastFlyTs = ts;
 
-    if ((rightDown || canvasFocused) && heldKeys.size > 0) {
+    if (isViewportVisible() && heldKeys.size > 0) {
       // Roblox Studio precision fly: Shift slows camera movement to 0.25x.
       const speed = 28 * (shiftHeld ? 0.25 : 1) * dt;
       let fwd = 0;
@@ -542,7 +564,13 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
 
       if (ev.key === 'F5') {
         ev.preventDefault();
-        dispatchEvent(9, opts.isRunning?.() ? 25 : 24, '');
+        if (opts.isRunning?.()) {
+          if (opts.onStopPlay) opts.onStopPlay();
+          else dispatchEvent(9, 25, '');
+        } else {
+          if (opts.onStartPlay) opts.onStartPlay();
+          else dispatchEvent(9, 24, '');
+        }
         return;
       }
 
@@ -566,7 +594,7 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
       }
 
       if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'q' || k === 'e') {
-        if (rightDown || canvasFocused) {
+        if (!inInput && isViewportVisible()) {
           heldKeys.add(k);
           ensureFlyLoop();
         }

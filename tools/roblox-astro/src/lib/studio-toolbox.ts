@@ -40,6 +40,8 @@ export interface StudioToolboxOptions {
   onInsert: (item: ToolboxItem, dropX?: number, dropY?: number, dropZ?: number) => void | Promise<void>;
   /** Optional callback when an asset starts being dragged (in addition to setting application/x-roblox-toolbox). */
   onDragStart?: (item: ToolboxItem, ev: DragEvent) => void;
+  /** Optional smooth pointer-based drag handler (replaces native HTML5 ghost drag on cards). */
+  onPointerDrag?: (item: ToolboxItem, ev: PointerEvent, el: HTMLElement) => void;
   /** Optional callback when active tab, category, or search query changes. */
   onChange?: (state: StudioToolboxState) => void;
   /** Initial active tab (default: 'marketplace'). */
@@ -1389,7 +1391,49 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       const item = items[idx];
       if (!item) return;
 
+      let suppressClickAfterDrag = false;
+      if (opts.onPointerDrag && !isAudioView) {
+        el.addEventListener('dragstart', (ev) => {
+          ev.preventDefault();
+        });
+        el.addEventListener('pointerdown', (ev) => {
+          const pe = ev as PointerEvent;
+          if (pe.button !== 0) return;
+          const startX = pe.clientX;
+          const startY = pe.clientY;
+          let started = false;
+          const onMove = (me: PointerEvent) => {
+            if (!started && Math.hypot(me.clientX - startX, me.clientY - startY) > 5) {
+              started = true;
+              suppressClickAfterDrag = true;
+              hideHoverPreview();
+              window.removeEventListener('pointermove', onMove, true);
+              window.removeEventListener('pointerup', onUp, true);
+              window.removeEventListener('pointercancel', onUp, true);
+              opts.onPointerDrag?.({ ...item, category: item.category || activeCategory }, me, el);
+            }
+          };
+          const onUp = () => {
+            window.removeEventListener('pointermove', onMove, true);
+            window.removeEventListener('pointerup', onUp, true);
+            window.removeEventListener('pointercancel', onUp, true);
+            if (started) {
+              window.setTimeout(() => {
+                suppressClickAfterDrag = false;
+              }, 80);
+            }
+          };
+          window.addEventListener('pointermove', onMove, true);
+          window.addEventListener('pointerup', onUp, true);
+          window.addEventListener('pointercancel', onUp, true);
+        });
+      }
+
       el.addEventListener('dragstart', (ev) => {
+        if (opts.onPointerDrag && !isAudioView) {
+          ev.preventDefault();
+          return;
+        }
         hideHoverPreview();
         const de = ev as DragEvent;
         if (!de.dataTransfer) return;
@@ -1431,6 +1475,11 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       }
 
       el.addEventListener('click', (ev) => {
+        if (suppressClickAfterDrag) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          return;
+        }
         const target = ev.target as HTMLElement | null;
         if (target?.closest('[data-tb-audio-play]')) return;
         triggerInsert(item);
