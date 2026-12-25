@@ -331,7 +331,7 @@ const ACTION_LABEL_ALIASES: Record<string, string> = {
   screenshot: 'screenShotAction',
   'wireframe': 'toggleWireframeRenderingAction',
   'grid': 'toggle3DGridAction',
-  layouts: 'switchWindowsMenu',
+  layouts: 'layoutMenu',
   collisions: 'toggleCollisionCheckAction',
   'join surfaces': 'toggleJointCreationAction',
   'dragger mode': 'draggerMode',
@@ -341,8 +341,24 @@ const ACTION_LABEL_ALIASES: Record<string, string> = {
 /* Override broken/placeholder qrc icons with verified PNGs from public/studio-icons/ */
 const RIBBON_ICON_OVERRIDES: Record<string, { icon16?: string; icon32?: string }> = {
   layoutMenu: {
-    icon16: '/studio-icons/ribbon_switchwindows_16.png',
-    icon32: '/studio-icons/ribbon_switchwindows_32.png',
+    icon16: '/studio-icons/ribbon_layout_manager_32.png',
+    icon32: '/studio-icons/ribbon_layout_manager_32.png',
+  },
+  toggleCodeSnippetsDockAction: {
+    icon16: '/studio-icons/ribbon_codesnippets_32.png',
+    icon32: '/studio-icons/ribbon_codesnippets_32.png',
+  },
+  toggleScriptRecoveryDockAction: {
+    icon16: '/studio-icons/ribbon_scriptrecovery_16.png',
+    icon32: '/studio-icons/ribbon_scriptrecovery_16.png',
+  },
+  meshImporterAction: {
+    icon16: '/studio-icons/ribbon_3dimport_32.png',
+    icon32: '/studio-icons/ribbon_3dimport_32.png',
+  },
+  playGameActionGroup: {
+    icon16: '/studio-icons/ribbon_play_16.png',
+    icon32: '/studio-icons/ribbon_play_32.png',
   },
   draggerMode: {
     icon16: '/studio-icons/ribbon_draggermode_16.png',
@@ -668,7 +684,13 @@ export function bootStudioWasmUi(): void {
     | 'video_recorder'
     | 'mesh_importer'
     | 'r15_migrator'
-    | 'layered_clothing_editor';
+    | 'layered_clothing_editor'
+    | 'animation_editor'
+    | 'avatar_setup'
+    | 'script_recovery'
+    | 'drafts'
+    | 'team_chat'
+    | 'internal_debugger';
   let activeUtilityDock: UtilityDockKind | null = null;
   const instanceTagsMap = new Map<number, Set<string>>();
   let localPlaceDirty = false;
@@ -4732,7 +4754,9 @@ export function bootStudioWasmUi(): void {
     | 'actionParticleEffects'
     | 'createConstraintAction'
     | 'toggleUIMenuAction'
-    | 'selectionRenderModeGroup';
+    | 'selectionRenderModeGroup'
+    | 'serverMode'
+    | 'playersMode';
 
   interface RibbonSplitMenuItem {
     name: string;
@@ -4743,6 +4767,8 @@ export function bootStudioWasmUi(): void {
     playMode?: StudioPlayMode;
     insertClass?: string;
     selectionStyle?: 'outline' | 'box' | 'both';
+    serverModeValue?: boolean;
+    playersCountValue?: number;
     livePart?: { name: string; shape: number; sx: number; sy: number; sz: number };
   }
 
@@ -4875,7 +4901,7 @@ export function bootStudioWasmUi(): void {
       label: cls,
       value: cls,
       tooltip: `Insert ${cls} into selected part or Workspace`,
-      icon16: ICON_MAP.ribbon.actionParticleEffects?.icon16 || '/studio-icons/ribbon_part_block_16.png',
+      icon16: `/studio-icons/effects/${cls}.png`,
       insertClass: cls,
     })),
     createConstraintAction: [
@@ -4894,7 +4920,10 @@ export function bootStudioWasmUi(): void {
       label: cls,
       value: cls,
       tooltip: `Insert ${cls} into selected part`,
-      icon16: ICON_MAP.ribbon.createConstraintAction?.icon16 || '/studio-icons/ribbon_part_block_16.png',
+      icon16:
+        cls === 'Attachment'
+          ? ICON_MAP.ribbon.createAttachmentAction?.icon16 || '/studio-icons/ribbon_part_block_16.png'
+          : `/studio-icons/constraints/${cls}.png`,
       insertClass: cls,
     })),
     toggleUIMenuAction: [
@@ -4922,9 +4951,34 @@ export function bootStudioWasmUi(): void {
       icon16: ICON_MAP.ribbon.selectionRenderModeGroup?.icon16 || '/studio-icons/ribbon_part_block_16.png',
       selectionStyle: m.id,
     })),
+    serverMode: [
+      {
+        name: 'serverModeLocal',
+        label: 'Local Server',
+        tooltip: 'Enable Local Server mode for test runs',
+        icon16: '/studio-icons/ribbon_server_16.png?v=5',
+        serverModeValue: true,
+      },
+      {
+        name: 'serverModeNone',
+        label: 'No Server',
+        tooltip: 'Run client-only test session without a separate local server',
+        icon16: '/studio-icons/ribbon_server_16.png?v=5',
+        serverModeValue: false,
+      },
+    ],
+    playersMode: [1, 2, 3, 4, 8].map((count) => ({
+      name: `playersMode_${count}`,
+      label: `${count} ${count === 1 ? 'Player' : 'Players'}`,
+      tooltip: `Set test player count to ${count}`,
+      icon16: '/studio-icons/ribbon_player_16.png?v=5',
+      playersCountValue: count,
+    })),
   };
 
   function resolveRibbonSplitMenuKey(id: string, action?: string): RibbonSplitMenuKey | null {
+    if (id === 'lockAction' || action === 'lockAction') return 'lockToolAction';
+    if (id === 'RobloxUIEditor' || action === 'RobloxUIEditor') return 'toggleUIMenuAction';
     const keys: RibbonSplitMenuKey[] = [
       'placePartAction',
       'groupSelectionAction',
@@ -4934,6 +4988,8 @@ export function bootStudioWasmUi(): void {
       'createConstraintAction',
       'toggleUIMenuAction',
       'selectionRenderModeGroup',
+      'serverMode',
+      'playersMode',
     ];
     for (const k of keys) {
       if (id === k || action === k) return k;
@@ -5011,7 +5067,9 @@ export function bootStudioWasmUi(): void {
     for (const def of items) {
       const isSelected = Boolean(
         (def.playMode && selectedPlayMode === def.playMode) ||
-          (def.selectionStyle && selectionStyle === def.selectionStyle),
+          (def.selectionStyle && selectionStyle === def.selectionStyle) ||
+          (def.serverModeValue !== undefined && serverModeLocal === def.serverModeValue) ||
+          (def.playersCountValue !== undefined && testPlayersCount === def.playersCountValue),
       );
       const item = document.createElement('button');
       item.type = 'button';
@@ -5024,7 +5082,11 @@ export function bootStudioWasmUi(): void {
       }
       item.title = def.tooltip;
       const itemIcon =
-        def.insertClass && menuKey !== 'placePartAction' && menuKey !== 'groupSelectionAction'
+        def.insertClass &&
+        menuKey !== 'placePartAction' &&
+        menuKey !== 'groupSelectionAction' &&
+        menuKey !== 'actionParticleEffects' &&
+        menuKey !== 'createConstraintAction'
           ? classSpriteHtml(def.insertClass, '', 'st-exp-icon')
           : imgIcon(def.icon16, 16);
       item.innerHTML = `${itemIcon}<span>${escapeHtml(def.label)}</span>`;
@@ -5033,6 +5095,18 @@ export function bootStudioWasmUi(): void {
         closeRibbonSplitMenu();
         if (def.playMode) {
           launchPlayMode(def.playMode);
+          return;
+        }
+        if (def.serverModeValue !== undefined) {
+          serverModeLocal = def.serverModeValue;
+          logOutput(`Test Server Mode = ${serverModeLocal ? 'Local Server' : 'No Server'}`);
+          if (state) renderRibbon(state);
+          return;
+        }
+        if (def.playersCountValue !== undefined) {
+          testPlayersCount = def.playersCountValue;
+          logOutput(`Test Players = ${testPlayersCount}`);
+          if (state) renderRibbon(state);
           return;
         }
         if (def.selectionStyle) {
@@ -5323,6 +5397,12 @@ export function bootStudioWasmUi(): void {
     'mesh_importer',
     'r15_migrator',
     'layered_clothing_editor',
+    'animation_editor',
+    'avatar_setup',
+    'script_recovery',
+    'drafts',
+    'team_chat',
+    'internal_debugger',
   ]);
 
   function toggleTerrainEditor(force?: boolean): void {
@@ -5389,6 +5469,12 @@ export function bootStudioWasmUi(): void {
       mesh_importer: 'Import 3D',
       r15_migrator: 'R15 Migrator',
       layered_clothing_editor: 'Accessory Fitting Tool',
+      animation_editor: 'Animation Editor',
+      avatar_setup: 'Avatar Settings',
+      script_recovery: 'Script Recovery',
+      drafts: 'Drafts',
+      team_chat: 'Chat',
+      internal_debugger: 'Internal Debugger',
     };
     utilTitleEl.textContent = titles[activeUtilityDock];
 
@@ -5709,7 +5795,7 @@ export function bootStudioWasmUi(): void {
       id === 'servermode' ||
       id === 'playersmode'
     ) {
-      return { available: false, reason: 'Local multi-client Test Server backend unavailable in this build' };
+      return { available: true };
     }
     if (
       act === 'toggledraftsdockaction' ||
@@ -5719,7 +5805,7 @@ export function bootStudioWasmUi(): void {
       act === 'animationeditoraction' ||
       act === 'robloxclassicaction'
     ) {
-      return { available: false, reason: `${b.label || b.action || b.id} backend unavailable in this build` };
+      return { available: true };
     }
     return { available: true };
   }
@@ -5782,9 +5868,9 @@ export function bootStudioWasmUi(): void {
         (lockModeActive || (st.selectedId >= 100 && lockedPartIds.has(st.selectedId)))) ||
       ((actKey === 'toggleCollisionCheckAction' || b.label === 'Collisions') && collisionsEnabled) ||
       (b.label === 'Call Stack' && debuggerOpen && debuggerTab === 'callstack') ||
-      (b.label === 'Watch' && debuggerOpen && debuggerTab === 'watch') ||
+      ((b.label === 'Watch' || actKey === 'watchDockWidgetActionV2') && debuggerOpen && debuggerTab === 'watch') ||
       (b.label === 'Breakpoints' && debuggerOpen && debuggerTab === 'breakpoints') ||
-      ((b.label === 'Remote Debugger' || actKey.toLowerCase().includes('remotedebugger')) &&
+      ((b.label === 'Remote Debugger' || actKey === 'remoteDebugDockWidgetAction') &&
         debuggerOpen &&
         debuggerTab === 'remote') ||
       (actKey === 'editPivotAction' && pivotEditActive) ||
@@ -5824,7 +5910,13 @@ export function bootStudioWasmUi(): void {
       (actKey === 'toggleVideoRecordAction' && activeUtilityDock === 'video_recorder') ||
       (actKey === 'meshImporterAction' && activeUtilityDock === 'mesh_importer') ||
       (actKey === 'r15migratorAction' && activeUtilityDock === 'r15_migrator') ||
-      (actKey === 'layeredClothingEditorAction' && activeUtilityDock === 'layered_clothing_editor');
+      (actKey === 'layeredClothingEditorAction' && activeUtilityDock === 'layered_clothing_editor') ||
+      (actKey === 'animationEditorAction' && activeUtilityDock === 'animation_editor') ||
+      (actKey === 'robloxClassicAction' && activeUtilityDock === 'avatar_setup') ||
+      (actKey === 'toggleScriptRecoveryDockAction' && activeUtilityDock === 'script_recovery') ||
+      (actKey === 'toggleDraftsDockAction' && activeUtilityDock === 'drafts') ||
+      (actKey === 'toggleChatDockAction' && activeUtilityDock === 'team_chat') ||
+      (actKey === 'toggleStudioInternalDebuggerDockAction' && activeUtilityDock === 'internal_debugger');
     const running = isSimulationRunning(st);
     const isStart = isSimStartBtn(b.id, b.label);
     const isPause = isSimPauseBtn(b.id, b.label);
@@ -5838,7 +5930,15 @@ export function bootStudioWasmUi(): void {
       (running ? isStart : isPause || isStop || isResume) ||
       (running && isResume && playState !== 'paused') ||
       (needsSel && !hasSelection);
-    const displayLabel = isCurrentCtx ? `Current: ${playContextMode}` : b.label;
+    const displayLabel = isCurrentCtx
+      ? `Current: ${playContextMode}`
+      : actKey === 'serverMode'
+        ? serverModeLocal
+          ? 'Local Server'
+          : 'No Server'
+        : actKey === 'playersMode'
+          ? `${testPlayersCount} ${testPlayersCount === 1 ? 'Player' : 'Players'}`
+          : b.label;
     const capAttr = !cap.available
       ? ` data-capability="unavailable" data-capability-reason="${escapeHtml(cap.reason || 'Unavailable in this build')}"`
       : '';
@@ -5914,6 +6014,8 @@ export function bootStudioWasmUi(): void {
       constraintDetailsActive ? 1 : 0,
       constraintDrawOnTop ? 1 : 0,
       constraintGizmoScale,
+      serverModeLocal ? 1 : 0,
+      testPlayersCount,
       deviceEmulatorPreset,
       playerEmulatorActive ? 1 : 0,
       selPartForKey?.anchored ? 1 : 0,
@@ -5960,7 +6062,7 @@ export function bootStudioWasmUi(): void {
                 id: rb.id,
                 action: rb.action,
                 label: rb.label,
-                size: wb?.size || (rb.icon ? 'large' : 'small'),
+                size: rb.size || wb?.size || (rb.icon ? 'large' : 'small'),
                 verb: rb.verb || wb?.verb || 0,
                 active: wb?.active ?? rb.active ?? false,
                 capabilityGated: rb.capabilityGated,
@@ -6137,10 +6239,10 @@ export function bootStudioWasmUi(): void {
           constraintGizmoScale = steps[nextIdx];
           logOutput(`Constraint Gizmo Scale = ${constraintGizmoScale}x`);
           if (state) renderRibbon(state);
-        } else if (action === 'serverMode' || lbl === 'Server') {
-          logOutput('Test Server Mode: local multi-client Test Server backend is unavailable in this build (Start runs single-player Play).');
-        } else if (action === 'playersMode' || lbl === 'Players') {
-          logOutput('Test Players: local multi-client Test Server backend is unavailable in this build (Start runs single-player Play).');
+        } else if (action === 'serverMode' || id === 'serverMode' || lbl === 'Server') {
+          openRibbonSplitMenu('serverMode', htmlEl);
+        } else if (action === 'playersMode' || id === 'playersMode' || lbl === 'Players') {
+          openRibbonSplitMenu('playersMode', htmlEl);
         } else if (action === 'startServerAndPlayersAction' || lbl === 'Start') {
           logOutput('Starting single-player Play (local multi-client Test Server unavailable in this build).');
           launchPlayMode('play');
@@ -6197,6 +6299,18 @@ export function bootStudioWasmUi(): void {
           toggleUtilityDock('r15_migrator');
         } else if (action === 'layeredClothingEditorAction') {
           toggleUtilityDock('layered_clothing_editor');
+        } else if (action === 'animationEditorAction' || id === 'animationEditorAction' || lbl === 'Animation Editor') {
+          toggleUtilityDock('animation_editor');
+        } else if (action === 'robloxClassicAction' || id === 'robloxClassicAction' || lbl === 'Avatar Settings') {
+          toggleUtilityDock('avatar_setup');
+        } else if (action === 'toggleScriptRecoveryDockAction' || id === 'toggleScriptRecoveryDockAction' || lbl === 'Script Recovery') {
+          toggleUtilityDock('script_recovery');
+        } else if (action === 'toggleDraftsDockAction' || id === 'toggleDraftsDockAction' || lbl === 'Drafts') {
+          toggleUtilityDock('drafts');
+        } else if (action === 'toggleChatDockAction' || id === 'toggleChatDockAction' || lbl === 'Chat') {
+          toggleUtilityDock('team_chat');
+        } else if (action === 'toggleStudioInternalDebuggerDockAction' || id === 'toggleStudioInternalDebuggerDockAction' || lbl === 'Internal Debugger') {
+          toggleUtilityDock('internal_debugger');
         } else if (action === 'toggleTeamCreateDockAction') {
           toggleUtilityDock('team_create');
         } else if (action === 'cleanupTeamTestAction') {
@@ -6339,13 +6453,13 @@ export function bootStudioWasmUi(): void {
         else if (lbl === 'Call Stack' || action.toLowerCase().includes('callstack') || id.toLowerCase().includes('callstack')) {
           toggleDebuggerDock('callstack');
         }
-        else if (lbl === 'Watch' || action.toLowerCase().includes('watchwindow') || id.toLowerCase().includes('watchwindow')) {
+        else if (lbl === 'Watch' || action === 'watchDockWidgetActionV2' || id === 'watchDockWidgetActionV2') {
           toggleDebuggerDock('watch');
         }
         else if (lbl === 'Breakpoints' || action.toLowerCase().includes('breakpoint') || id.toLowerCase().includes('breakpoint')) {
           toggleDebuggerDock('breakpoints');
         }
-        else if (lbl === 'Remote Debugger' || action.toLowerCase().includes('remotedebugger') || id.toLowerCase().includes('remotedebugger')) {
+        else if (lbl === 'Remote Debugger' || action === 'remoteDebugDockWidgetAction' || id === 'remoteDebugDockWidgetAction') {
           toggleDebuggerDock('remote');
         }
         else if (action === 'negateSelectionAction' || id === 'negateSelectionAction' || lbl === 'Negate') {

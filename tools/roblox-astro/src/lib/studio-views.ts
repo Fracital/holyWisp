@@ -527,8 +527,8 @@ const TERRAIN_CREATE_TOOLS: Array<{ id: string; label: string; icon: string }> =
 ];
 
 const TERRAIN_REGION_TOOLS: Array<{ id: string; label: string; icon: string }> = [
-  { id: 'Select', label: 'Select', icon: '/studio-icons/ribbon_select_32.png' },
-  { id: 'Move', label: 'Move', icon: '/studio-icons/ribbon_snap_move_16.png' },
+  { id: 'Select', label: 'Select', icon: '/studio-icons/terrain/Select.png' },
+  { id: 'Move', label: 'Move', icon: '/studio-icons/terrain/Transform.png' },
   { id: 'Resize', label: 'Resize', icon: '/studio-icons/terrain/Terrain_Resize.png' },
   { id: 'Rotate', label: 'Rotate', icon: '/studio-icons/ribbon_rotate_32.png' },
   { id: 'Fill', label: 'Fill', icon: '/studio-icons/terrain/Terrain_Fill.png' },
@@ -601,19 +601,19 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
       ${TERRAIN_CREATE_TOOLS.map(
         (t) =>
           `<button type="button" class="st-te-tool-btn${terrainState.createTool === t.id ? ' is-active' : ''}" data-tr-create-tool="${t.id}" title="${t.label}" aria-pressed="${terrainState.createTool === t.id ? 'true' : 'false'}">
-            <img src="${t.icon}" alt="" width="24" height="24" draggable="false" />
+            <img src="${t.icon}" alt="" width="32" height="32" draggable="false" />
             <span>${t.label}</span>
           </button>`,
       ).join('')}
     </div>
-    <details class="st-te-collapse" open>
-      <summary class="st-te-collapse-hd">Map Settings</summary>
-      <div class="st-te-collapse-body">
-        <label class="st-te-row">
+    <details class="st-te-section" open>
+      <summary class="st-te-section-hd">Map Settings</summary>
+      <div class="st-te-section-body">
+        <label class="st-te-field">
           <span>Seed</span>
           <input type="number" class="st-exp-filter" id="st-tr-seed" value="${terrainState.seed}" />
         </label>
-        <div class="st-te-row">
+        <div class="st-te-field">
           <span>Size</span>
           <div class="st-te-vec3">
             <input type="number" class="st-exp-filter" id="st-tr-sx" value="${terrainState.sizeX}" min="16" max="512" aria-label="Size X" />
@@ -623,14 +623,15 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         </div>
       </div>
     </details>
-    <details class="st-te-collapse" open>
-      <summary class="st-te-collapse-hd">Biomes</summary>
-      <div class="st-te-collapse-body">
+    <details class="st-te-section" open>
+      <summary class="st-te-section-hd">Biomes</summary>
+      <div class="st-te-section-body">
         <div class="st-te-biomes">
           ${TERRAIN_BIOMES.map(
             (b) =>
               `<label class="st-te-biome-item">
                 <input type="checkbox" data-tr-biome="${b}"${terrainState.biomes.has(b) ? ' checked' : ''} />
+                ${b === 'Water' ? '<img class="st-te-biome-icon" src="/studio-icons/terrain/Water.png" alt="" width="16" height="16" draggable="false" />' : ''}
                 <span>${b}</span>
               </label>`,
           ).join('')}
@@ -638,8 +639,8 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
       </div>
     </details>
     <div class="st-te-actions">
-      <button type="button" class="st-modal-btn" id="st-tr-generate" style="flex:1">Generate</button>
-      <button type="button" class="st-modal-btn" id="st-tr-clear">Clear</button>
+      <button type="button" class="st-te-btn-primary" id="st-tr-generate" style="flex:1">Generate</button>
+      <button type="button" class="st-te-btn-secondary" id="st-tr-clear">Clear</button>
     </div>
   `;
 
@@ -648,15 +649,15 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
       ${TERRAIN_REGION_TOOLS.map(
         (t) =>
           `<button type="button" class="st-te-tool-btn${terrainState.regionTool === t.id ? ' is-active' : ''}" data-tr-region-tool="${t.id}" title="${t.label}" aria-pressed="${terrainState.regionTool === t.id ? 'true' : 'false'}">
-            <img src="${t.icon}" alt="" width="24" height="24" draggable="false" />
+            <img src="${t.icon}" alt="" width="32" height="32" draggable="false" />
             <span>${t.label}</span>
           </button>`,
       ).join('')}
     </div>
-    <details class="st-te-collapse" open>
-      <summary class="st-te-collapse-hd">Selection Settings</summary>
-      <div class="st-te-collapse-body">
-        <div class="st-te-row">
+    <details class="st-te-section" open>
+      <summary class="st-te-section-hd">Selection Settings</summary>
+      <div class="st-te-section-body">
+        <div class="st-te-field">
           <span>Position</span>
           <div class="st-te-vec3">
             <input type="number" class="st-exp-filter" id="st-tr-px" value="${terrainState.posX}" aria-label="Position X" />
@@ -664,7 +665,7 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
             <input type="number" class="st-exp-filter" id="st-tr-pz" value="${terrainState.posZ}" aria-label="Position Z" />
           </div>
         </div>
-        <div class="st-te-row">
+        <div class="st-te-field">
           <span>Size</span>
           <div class="st-te-vec3">
             <input type="number" class="st-exp-filter" id="st-tr-rsx" value="${terrainState.sizeX}" min="16" max="512" aria-label="Region Size X" />
@@ -674,10 +675,10 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         </div>
       </div>
     </details>
-    <details class="st-te-collapse" open>
-      <summary class="st-te-collapse-hd">Fill</summary>
-      <div class="st-te-collapse-body">
-        <label class="st-te-row">
+    <details class="st-te-section" open>
+      <summary class="st-te-section-hd">Fill</summary>
+      <div class="st-te-section-body">
+        <label class="st-te-field">
           <span>Material</span>
           <select class="st-exp-filter" id="st-tr-region-mat">
             ${TERRAIN_SWATCHES.map(
@@ -686,9 +687,9 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
             ).join('')}
           </select>
         </label>
-        <div class="st-te-actions">
-          <button type="button" class="st-modal-btn" id="st-tr-region-fill" style="flex:1">Fill</button>
-          <button type="button" class="st-modal-btn" id="st-tr-region-clear" style="flex:1">Clear</button>
+        <div class="st-te-actions" style="padding:4px 0 0">
+          <button type="button" class="st-te-btn-primary" id="st-tr-region-fill" style="flex:1">Fill</button>
+          <button type="button" class="st-te-btn-secondary" id="st-tr-region-clear" style="flex:1">Clear</button>
         </div>
       </div>
     </details>
@@ -699,15 +700,15 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
       ${TERRAIN_EDIT_TOOLS.map(
         (t) =>
           `<button type="button" class="st-te-tool-btn${terrainState.tool === t.id ? ' is-active' : ''}" data-tr-tool="${t.id}" title="${t.label}" aria-pressed="${terrainState.tool === t.id ? 'true' : 'false'}">
-            <img src="${t.icon}" alt="" width="24" height="24" draggable="false" />
+            <img src="${t.icon}" alt="" width="32" height="32" draggable="false" />
             <span>${t.label}</span>
           </button>`,
       ).join('')}
     </div>
-    <details class="st-te-collapse" open>
-      <summary class="st-te-collapse-hd">Brush Settings</summary>
-      <div class="st-te-collapse-body">
-        <div class="st-te-row">
+    <details class="st-te-section" open>
+      <summary class="st-te-section-hd">Brush Settings</summary>
+      <div class="st-te-section-body">
+        <div class="st-te-field">
           <span>Shape</span>
           <div class="st-te-brush-shapes">
             ${TERRAIN_BRUSH_SHAPES.map(
@@ -718,14 +719,14 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
             ).join('')}
           </div>
         </div>
-        <label class="st-te-row">
+        <label class="st-te-field">
           <span>Base Size</span>
           <div class="st-te-slider-wrap">
             <input type="range" id="st-tr-radius" min="2" max="32" step="1" value="${terrainState.radius}" />
             <span id="st-tr-radius-val">${terrainState.radius}</span>
           </div>
         </label>
-        <label class="st-te-row">
+        <label class="st-te-field">
           <span>Strength</span>
           <div class="st-te-slider-wrap">
             <input type="range" id="st-tr-strength" min="0.1" max="1.0" step="0.05" value="${terrainState.strength}" />
@@ -734,9 +735,9 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         </label>
       </div>
     </details>
-    <details class="st-te-collapse" open>
-      <summary class="st-te-collapse-hd">Material Settings (${escapeHtml(terrainState.material)})</summary>
-      <div class="st-te-collapse-body">
+    <details class="st-te-section" open>
+      <summary class="st-te-section-hd">Material Settings (${escapeHtml(terrainState.material)})</summary>
+      <div class="st-te-section-body">
         <div class="st-te-swatches">
           ${TERRAIN_SWATCHES.map(
             (sw) =>
@@ -745,9 +746,11 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         </div>
       </div>
     </details>
-    <button type="button" class="st-modal-btn" id="st-tr-brush-toggle" style="width:100%">
-      ${terrainState.brushActive ? 'Deactivate Brush' : 'Activate Brush'}
-    </button>
+    <div class="st-te-actions">
+      <button type="button" class="st-te-btn-primary" id="st-tr-brush-toggle" style="width:100%">
+        ${terrainState.brushActive ? 'Deactivate Brush' : 'Activate Brush'}
+      </button>
+    </div>
   `;
 
   container.innerHTML = `

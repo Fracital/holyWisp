@@ -97,6 +97,8 @@ export interface StudioRibbonItem {
   realStudioLabel: string;
   tab: string;
   group: string;
+  extraTabs?: Array<{ tab: string; group: string }>;
+  size?: 'large' | 'small';
   icon?: string;
   shortcut?: string;
   enabled?: boolean;
@@ -304,6 +306,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Select',
     tab: 'HOME',
     group: 'Tools',
+    extraTabs: [
+      { tab: 'MODEL', group: 'Tools' },
+      { tab: 'AVATAR', group: 'Tools' },
+    ],
     icon: 'advArrowToolAction',
     shortcut: 'Ctrl+1',
     enabled: true,
@@ -318,6 +324,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Move',
     tab: 'HOME',
     group: 'Tools',
+    extraTabs: [
+      { tab: 'MODEL', group: 'Tools' },
+      { tab: 'AVATAR', group: 'Tools' },
+    ],
     icon: 'advTranslateAction',
     shortcut: 'Ctrl+2',
     enabled: true,
@@ -332,6 +342,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Scale',
     tab: 'HOME',
     group: 'Tools',
+    extraTabs: [
+      { tab: 'MODEL', group: 'Tools' },
+      { tab: 'AVATAR', group: 'Tools' },
+    ],
     icon: 'resizeAction',
     shortcut: 'Ctrl+3',
     enabled: true,
@@ -346,6 +360,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Rotate',
     tab: 'HOME',
     group: 'Tools',
+    extraTabs: [
+      { tab: 'MODEL', group: 'Tools' },
+      { tab: 'AVATAR', group: 'Tools' },
+    ],
     icon: 'advRotateAction',
     shortcut: 'Ctrl+4',
     enabled: true,
@@ -360,6 +378,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Geometric / Physical',
     tab: 'HOME',
     group: 'Tools',
+    extraTabs: [
+      { tab: 'MODEL', group: 'Tools' },
+      { tab: 'AVATAR', group: 'Tools' },
+    ],
     icon: 'draggerMode',
     enabled: true,
     status: 'WORKING',
@@ -373,6 +395,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Collisions',
     tab: 'HOME',
     group: 'Tools',
+    extraTabs: [
+      { tab: 'MODEL', group: 'Tools' },
+      { tab: 'AVATAR', group: 'Tools' },
+    ],
     icon: 'toggleCollisionCheckAction',
     enabled: true,
     status: 'WORKING',
@@ -386,6 +412,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Join Surfaces',
     tab: 'HOME',
     group: 'Tools',
+    extraTabs: [
+      { tab: 'MODEL', group: 'Tools' },
+      { tab: 'AVATAR', group: 'Tools' },
+    ],
     icon: 'toggleJointCreationAction',
     enabled: true,
     status: 'WORKING',
@@ -411,6 +441,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Toolbox',
     tab: 'HOME',
     group: 'Insert',
+    extraTabs: [{ tab: 'VIEW', group: 'Show' }],
     icon: 'luaToolboxAction',
     enabled: true,
     status: 'WORKING',
@@ -428,6 +459,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Part',
     tab: 'HOME',
     group: 'Insert',
+    extraTabs: [{ tab: 'MODEL', group: 'Parts' }],
     icon: 'placePartAction',
     enabled: true,
     status: 'WORKING',
@@ -454,6 +486,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Import 3D',
     tab: 'HOME',
     group: 'File',
+    extraTabs: [{ tab: 'AVATAR', group: 'File' }],
     icon: 'meshImporterAction',
     enabled: true,
     status: 'WORKING',
@@ -466,6 +499,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Material Manager',
     tab: 'HOME',
     group: 'Edit',
+    extraTabs: [{ tab: 'MODEL', group: 'Parts' }],
     icon: 'materialManagerAction',
     enabled: true,
     status: 'WORKING',
@@ -491,6 +525,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Color',
     tab: 'HOME',
     group: 'Edit',
+    extraTabs: [{ tab: 'MODEL', group: 'Parts' }],
     icon: 'actionColorSelector',
     enabled: true,
     status: 'WORKING',
@@ -504,6 +539,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Group',
     tab: 'HOME',
     group: 'Edit',
+    extraTabs: [{ tab: 'MODEL', group: 'Parts' }],
     icon: 'groupSelectionAction',
     shortcut: 'Ctrl+G',
     enabled: true,
@@ -518,6 +554,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Lock',
     tab: 'HOME',
     group: 'Edit',
+    extraTabs: [{ tab: 'MODEL', group: 'Parts' }],
     icon: 'lockAction',
     shortcut: 'Alt+L',
     enabled: true,
@@ -531,6 +568,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Anchor',
     tab: 'HOME',
     group: 'Edit',
+    extraTabs: [{ tab: 'MODEL', group: 'Parts' }],
     icon: 'anchorAction',
     shortcut: 'Alt+A',
     enabled: true,
@@ -549,6 +587,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Play',
     tab: 'HOME',
     group: 'Test',
+    extraTabs: [{ tab: 'TEST', group: 'Simulation' }],
     icon: 'simulationPlayAction',
     shortcut: 'F5',
     enabled: true,
@@ -568,6 +607,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Current: Client / Server',
     tab: 'HOME',
     group: 'Test',
+    extraTabs: [{ tab: 'TEST', group: 'Simulation' }],
     icon: 'simulationToggleAccuratePlaySoloAction',
     enabled: true,
     status: 'WORKING',
@@ -588,6 +628,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Resume',
     tab: 'HOME',
     group: 'Test',
+    extraTabs: [{ tab: 'TEST', group: 'Simulation' }],
     icon: 'simulationResumeActionV2',
     shortcut: 'F5',
     enabled: true,
@@ -602,6 +643,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Stop',
     tab: 'HOME',
     group: 'Test',
+    extraTabs: [{ tab: 'TEST', group: 'Simulation' }],
     icon: 'simulationResetAction',
     shortcut: 'Shift+F5',
     enabled: true,
@@ -650,7 +692,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
   },
   {
     id: 'cleanupTeamTestAction',
-    label: 'Exit',
+    label: 'Exit Game',
     realStudioLabel: 'Exit Game',
     tab: 'HOME',
     group: 'Team Test',
@@ -688,6 +730,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Rotate (Snap to Grid)',
     tab: 'MODEL',
     group: 'Snap to Grid',
+    extraTabs: [{ tab: 'AVATAR', group: 'Snap to Grid' }],
     icon: 'toggleRotateGridAction',
     enabled: true,
     status: 'WORKING',
@@ -701,6 +744,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Move (Snap to Grid)',
     tab: 'MODEL',
     group: 'Snap to Grid',
+    extraTabs: [{ tab: 'AVATAR', group: 'Snap to Grid' }],
     icon: 'toggleDragGridAction',
     enabled: true,
     status: 'WORKING',
@@ -714,6 +758,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Rotate Increment (Snap to Grid)',
     tab: 'MODEL',
     group: 'Snap to Grid',
+    extraTabs: [{ tab: 'AVATAR', group: 'Snap to Grid' }],
     icon: 'setRotateIncrementAction',
     enabled: true,
     status: 'WORKING',
@@ -726,6 +771,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Move Increment (Snap to Grid)',
     tab: 'MODEL',
     group: 'Snap to Grid',
+    extraTabs: [{ tab: 'AVATAR', group: 'Snap to Grid' }],
     icon: 'setDragGridIncrementAction',
     enabled: true,
     status: 'WORKING',
@@ -750,6 +796,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Snap',
     tab: 'MODEL',
     group: 'Pivot',
+    size: 'small',
     icon: 'togglePivotSnapAction',
     enabled: true,
     status: 'WORKING',
@@ -762,6 +809,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Reset',
     tab: 'MODEL',
     group: 'Pivot',
+    size: 'small',
     icon: 'clearPivotAction',
     enabled: true,
     status: 'WORKING',
@@ -864,6 +912,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Show Welds',
     tab: 'MODEL',
     group: 'Constraints',
+    size: 'small',
     icon: 'showWeldsAction',
     enabled: true,
     status: 'WORKING',
@@ -872,10 +921,11 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
   },
   {
     id: 'showConstraintDetailsAction',
-    label: 'Details',
+    label: 'Constraint Details',
     realStudioLabel: 'Constraint Details',
     tab: 'MODEL',
     group: 'Constraints',
+    size: 'small',
     icon: 'showConstraintDetailsAction',
     shortcut: 'Alt+D',
     enabled: true,
@@ -889,6 +939,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Draw On Top',
     tab: 'MODEL',
     group: 'Constraints',
+    size: 'small',
     icon: 'constraintDrawOnTopAction',
     enabled: true,
     status: 'WORKING',
@@ -901,6 +952,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Scale (Constraint Gizmo)',
     tab: 'MODEL',
     group: 'Constraints',
+    size: 'small',
     icon: 'constraintGizmoScaleAction',
     enabled: true,
     status: 'WORKING',
@@ -1027,7 +1079,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
   },
   {
     id: 'rigBuilderAction',
-    label: 'Build Rig',
+    label: 'Rig Builder',
     realStudioLabel: 'Rig Builder',
     tab: 'AVATAR',
     group: 'Rig',
@@ -1333,7 +1385,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
   },
   {
     id: 'toggleFindReplaceWidgetAction',
-    label: 'Find All / Replace',
+    label: 'Find All / Replace All',
     realStudioLabel: 'Find All / Replace All',
     tab: 'VIEW',
     group: 'Show',
@@ -1540,7 +1592,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
   },
   {
     id: 'toggleVideoRecordAction',
-    label: 'Video',
+    label: 'Record Video',
     realStudioLabel: 'Record Video',
     tab: 'VIEW',
     group: 'Actions',
@@ -2112,21 +2164,25 @@ export function buildRibbonGroupsByTab(): Record<string, StudioRibbonGroupEntry[
   const byTab: Record<string, StudioRibbonGroupEntry[]> = {};
   const groupMaps: Record<string, Map<string, StudioRibbonGroupEntry>> = {};
 
-  for (const item of STUDIO_RIBBON_ITEMS) {
-    let groups = byTab[item.tab];
-    let gMap = groupMaps[item.tab];
+  const placeItem = (item: StudioRibbonItem, tab: string, group: string): void => {
+    let groups = byTab[tab];
+    let gMap = groupMaps[tab];
     if (!groups) {
       groups = [];
       gMap = new Map<string, StudioRibbonGroupEntry>();
-      byTab[item.tab] = groups;
-      groupMaps[item.tab] = gMap;
+      byTab[tab] = groups;
+      groupMaps[tab] = gMap;
     }
 
-    let grp = gMap.get(item.group);
+    let grp = gMap.get(group);
     if (!grp) {
-      grp = { name: item.group, label: item.group, buttons: [] };
-      gMap.set(item.group, grp);
+      grp = { name: group, label: group, buttons: [] };
+      gMap.set(group, grp);
       groups.push(grp);
+    }
+
+    if (grp.buttons.some((existing) => existing.id === item.id)) {
+      return;
     }
 
     const capabilityGated = item.status === 'CAPABILITY-GATED';
@@ -2141,6 +2197,7 @@ export function buildRibbonGroupsByTab(): Record<string, StudioRibbonGroupEntry[
       status: item.status,
       capabilityGated,
     };
+    if (item.size !== undefined) btn.size = item.size;
     if (item.shortcut !== undefined) btn.shortcut = item.shortcut;
     if (item.icon !== undefined) btn.icon = item.icon;
     if (item.viewId !== undefined) btn.viewId = item.viewId;
@@ -2149,6 +2206,15 @@ export function buildRibbonGroupsByTab(): Record<string, StudioRibbonGroupEntry[
     if (item.aliasOf !== undefined) btn.aliasOf = item.aliasOf;
 
     grp.buttons.push(btn);
+  };
+
+  for (const item of STUDIO_RIBBON_ITEMS) {
+    placeItem(item, item.tab, item.group);
+    if (item.extraTabs) {
+      for (const extra of item.extraTabs) {
+        placeItem(item, extra.tab, extra.group);
+      }
+    }
   }
 
   return byTab;
