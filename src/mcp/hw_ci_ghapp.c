@@ -112,9 +112,11 @@ int hw_ci_ghapp_curl_ready(void) {
 
 // ---- Token cache (mutex-protected) -------------------------------------------------------------
 
+#define GHAPP_MAX_TOKEN 1024
+
 typedef struct ghapp_token_entry {
 	uint64_t installation_id;
-	char token[256];
+	char token[GHAPP_MAX_TOKEN];
 	long long expires_at;
 } ghapp_token_entry;
 
@@ -663,7 +665,7 @@ static int ghapp_http_json(const char *method, const char *url, const char *bear
 	hdrs = g_curl.slist_append(hdrs, GHAPP_ACCEPT_HDR);
 	hdrs = g_curl.slist_append(hdrs, GHAPP_VERSION_HDR);
 	hdrs = g_curl.slist_append(hdrs, "Content-Type: application/json");
-	char auth_hdr[1200];
+	char auth_hdr[2304];
 	if (bearer && bearer[0]) {
 		snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s", bearer);
 		hdrs = g_curl.slist_append(hdrs, auth_hdr);
@@ -944,10 +946,18 @@ int hw_ci_ghapp_get_install_token(const hw_ci_ghapp_cfg *cfg, uint64_t installat
 	long http_code = 0;
 	int rc = ghapp_http_json("POST", url, jwt, "{}", resp, sizeof(resp), &http_code);
 	memset(jwt, 0, sizeof(jwt));
-	if (rc != 0 || http_code < 200 || http_code >= 300) return -1;
+	if (rc != 0 || http_code < 200 || http_code >= 300) {
+		fprintf(stderr, "[holywisp-ci] ghapp access_tokens failed: install=%llu http=%ld rc=%d\n",
+		        (unsigned long long)installation_id, http_code, rc);
+		return -1;
+	}
 
-	char tok[256] = "";
-	if (!json_get_str(resp, "token", tok, sizeof(tok)) || !tok[0]) return -1;
+	char tok[GHAPP_MAX_TOKEN] = "";
+	if (!json_get_str(resp, "token", tok, sizeof(tok)) || !tok[0]) {
+		fprintf(stderr, "[holywisp-ci] ghapp access_tokens response missing token: install=%llu\n",
+		        (unsigned long long)installation_id);
+		return -1;
+	}
 
 	// GitHub installation tokens live 1 hour.
 	long long exp_at = now_sec + 3600;
@@ -1043,7 +1053,7 @@ int hw_ci_ghapp_format_check_run_json(const hw_ci_ghapp_cfg *cfg, const hw_ci_gh
 int hw_ci_ghapp_check_run_create(const hw_ci_ghapp_cfg *cfg, uint64_t installation_id, const char *repo_full_name,
                                  const hw_ci_ghapp_check_run_req *req, uint64_t *out_check_run_id) {
 	if (!cfg || !cfg->configured || !repo_full_name || !repo_full_name[0] || !req) return -1;
-	char token[256];
+	char token[GHAPP_MAX_TOKEN];
 	if (hw_ci_ghapp_get_install_token(cfg, installation_id, (long long)time(NULL), token, sizeof(token)) != 0) {
 		return -1;
 	}
@@ -1060,12 +1070,16 @@ int hw_ci_ghapp_check_run_create(const hw_ci_ghapp_cfg *cfg, uint64_t installati
 		char url[512];
 		snprintf(url, sizeof(url), "%s/repos/%s/check-runs", GHAPP_API_BASE, repo_full_name);
 		long code = 0;
-		if (ghapp_http_json("POST", url, token, body, resp, 32768, &code) == 0 && code >= 200 && code < 300) {
+		int hrc = ghapp_http_json("POST", url, token, body, resp, 32768, &code);
+		if (hrc == 0 && code >= 200 && code < 300) {
 			if (!out_check_run_id) {
 				rc = 0;
 			} else if (json_get_u64(resp, "id", out_check_run_id) && *out_check_run_id > 0) {
 				rc = 0;
 			}
+		} else {
+			fprintf(stderr, "[holywisp-ci] ghapp check_run_create failed: repo=%s http=%ld rc=%d\n", repo_full_name,
+			        code, hrc);
 		}
 	}
 	memset(token, 0, sizeof(token));
@@ -1077,7 +1091,7 @@ int hw_ci_ghapp_check_run_create(const hw_ci_ghapp_cfg *cfg, uint64_t installati
 int hw_ci_ghapp_check_run_update(const hw_ci_ghapp_cfg *cfg, uint64_t installation_id, const char *repo_full_name,
                                  uint64_t check_run_id, const hw_ci_ghapp_check_run_req *req) {
 	if (!cfg || !cfg->configured || !repo_full_name || !repo_full_name[0] || check_run_id == 0 || !req) return -1;
-	char token[256];
+	char token[GHAPP_MAX_TOKEN];
 	if (hw_ci_ghapp_get_install_token(cfg, installation_id, (long long)time(NULL), token, sizeof(token)) != 0) {
 		return -1;
 	}
@@ -1095,8 +1109,12 @@ int hw_ci_ghapp_check_run_update(const hw_ci_ghapp_cfg *cfg, uint64_t installati
 		snprintf(url, sizeof(url), "%s/repos/%s/check-runs/%llu", GHAPP_API_BASE, repo_full_name,
 		         (unsigned long long)check_run_id);
 		long code = 0;
-		if (ghapp_http_json("PATCH", url, token, body, resp, 16384, &code) == 0 && code >= 200 && code < 300) {
+		int hrc = ghapp_http_json("PATCH", url, token, body, resp, 16384, &code);
+		if (hrc == 0 && code >= 200 && code < 300) {
 			rc = 0;
+		} else {
+			fprintf(stderr, "[holywisp-ci] ghapp check_run_update failed: repo=%s id=%llu http=%ld rc=%d\n",
+			        repo_full_name, (unsigned long long)check_run_id, code, hrc);
 		}
 	}
 	memset(token, 0, sizeof(token));
@@ -1111,7 +1129,7 @@ int hw_ci_ghapp_deploy_status(const hw_ci_ghapp_cfg *cfg, uint64_t installation_
 	if (!environment_url || !environment_url[0]) return -1;
 	if (!cfg || !cfg->configured || !repo_full_name || !head_sha || !state) return -1;
 
-	char token[256];
+	char token[GHAPP_MAX_TOKEN];
 	if (hw_ci_ghapp_get_install_token(cfg, installation_id, (long long)time(NULL), token, sizeof(token)) != 0) {
 		return -1;
 	}

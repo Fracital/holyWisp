@@ -1632,7 +1632,7 @@ static int report_gh_status(const ci_run *r, const char *state, const char *desc
 	if (!r || !r->sha[0] || strlen(r->sha) != 40) return 0;
 	const char *dis = getenv("HW_CI_DISABLE_GH_STATUS");
 	if (dis && strcmp(dis, "1") == 0) return 0;
-	char tok[256] = "";
+	char tok[1024] = "";
 	FILE *tp = popen("gh auth token 2>/dev/null", "r");
 	if (!tp) return -1;
 	if (fgets(tok, sizeof(tok), tp)) {
@@ -1643,7 +1643,7 @@ static int report_gh_status(const ci_run *r, const char *state, const char *desc
 	if (!tok[0]) return 0;
 	char e_desc[256];
 	json_escape(desc ? desc : state, e_desc, sizeof(e_desc));
-	char url[512], auth_hdr[320], payload[768];
+	char url[512], auth_hdr[1200], payload[768];
 	snprintf(url, sizeof(url), "https://api.github.com/repos/%s/statuses/%s", r->repo, r->sha);
 	snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s", tok);
 	snprintf(payload, sizeof(payload),
@@ -1991,7 +1991,7 @@ int hw_ci_release_github(const char *repo_full, const char *tag, const char *tar
 			return -1;
 		}
 	}
-	char tok[256] = "";
+	char tok[1024] = "";
 	if (ci_resolve_gh_token(gh_token, tok, sizeof(tok)) != 0) {
 		if (err_buf && err_cap) snprintf(err_buf, err_cap, "no GitHub token (set HW_CI_GH_TOKEN or gh auth login)");
 		return -1;
@@ -3363,10 +3363,8 @@ static void execute_ci_run(ci_run *r) {
 				int gh_cr_rc = ghapp_report_check_run(r, &rcfg, "completed",
 				                                      was_cancelled ? "cancelled" : (failed ? "failure" : "success"));
 				if (gh_cr_rc != 0 && !was_cancelled && !failed) {
-					failed = 1;
-					snprintf(r->state, sizeof(r->state), "failure");
-					snprintf(r->error, sizeof(r->error), "failed to update GitHub check run");
-					persist_run_files(r, "[holywisp-ci] ERROR: marking run failure after check-run write failure\n");
+					persist_run_files(
+					    r, "[holywisp-ci] WARN: GitHub check-run write failed; keeping build state=success\n");
 				}
 				(void)report_gh_status(r, was_cancelled ? "error" : (failed ? "failure" : "success"), desc);
 				broadcast_run_finished_file(r->id);
@@ -3923,11 +3921,7 @@ static void execute_ci_run(ci_run *r) {
 	int gh_cr_rc = ghapp_report_check_run(r, &rcfg, "completed",
 	                                      was_cancelled ? "cancelled" : (failed ? "failure" : "success"));
 	if (gh_cr_rc != 0 && !was_cancelled && !failed) {
-		failed = 1;
-		snprintf(r->state, sizeof(r->state), "failure");
-		snprintf(r->error, sizeof(r->error), "failed to update GitHub check run");
-		persist_run_files(r, "[holywisp-ci] ERROR: marking run failure after check-run write failure\n");
-		broadcast_run_finished_file(r->id);
+		persist_run_files(r, "[holywisp-ci] WARN: GitHub check-run write failed; keeping build state=success\n");
 	}
 	(void)report_gh_status(r, was_cancelled ? "error" : (failed ? "failure" : "success"), desc);
 	if (hb_started) {
