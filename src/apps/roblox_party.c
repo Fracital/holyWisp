@@ -601,6 +601,13 @@ static rp_member *rp_add_member_locked(rp_party *p, int64_t user_id, const char 
 	return NULL;
 }
 
+static int rp_has_invite_locked(const rp_party *p, int64_t user_id) {
+	for (size_t i = 0; i < HW_ROBLOX_PARTY_MAX_INVITES; i++) {
+		if (p->invites[i].active && p->invites[i].user_id == user_id) return 1;
+	}
+	return 0;
+}
+
 static void rp_clear_invite_locked(rp_party *p, int64_t user_id) {
 	for (size_t i = 0; i < HW_ROBLOX_PARTY_MAX_INVITES; i++) {
 		if (p->invites[i].active && p->invites[i].user_id == user_id) {
@@ -673,6 +680,12 @@ static void rp_leave_other_party_locked(int64_t user_id, const char *keep_id, in
 }
 
 // ---- JSON encoding for party & squad envelopes ------------------------------------------------
+
+static int rp_append_lit(hw_buf *b, const char *lit, size_t len) {
+	return hw_buf_append(b, lit, len);
+}
+
+#define RP_APPEND_LIT(b, lit) rp_append_lit((b), (lit), sizeof(lit) - 1)
 
 static int rp_append_party_json_locked(hw_buf *b, const rp_party *p) {
 	if (!p || !p->active) return hw_buf_append(b, "null", 4);
@@ -885,36 +898,44 @@ static int rp_handle_me(const hw_app_http_req *req, hw_app_http_resp *resp, int 
 	return send_rc;
 }
 
-static int rp_handle_get(const char *party_id, hw_app_http_resp *resp, int is_head) {
+static int rp_handle_get(const char *party_id, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
 	if (!rp_is_safe_token(party_id, HW_ROBLOX_PARTY_ID_LEN - 1)) {
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_party_id\"}", is_head);
+	}
+	rp_caller caller;
+	if (!rp_resolve_caller(req, &caller)) {
+		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
 	hw_buf party_json;
 	hw_buf_init(&party_json);
-	int found = 0;
-	int rc = 0;
+	int status = 200;
+	const char *err_code = NULL;
 
 	pthread_mutex_lock(&g_rp_mu);
 	rp_party *p = rp_find_party_by_id_locked(party_id);
-	if (p) {
-		found = 1;
-		rc = rp_append_party_json_locked(&party_json, p);
+	if (!p) {
+		status = 404;
+		err_code = "party_not_found";
+	} else if (!rp_find_member_locked(p, caller.user_id) && !rp_has_invite_locked(p, caller.user_id)) {
+		status = 403;
+		err_code = "forbidden";
+	} else if (rp_append_party_json_locked(&party_json, p) != 0) {
+		status = 500;
+		err_code = "encode_failed";
 	}
 	pthread_mutex_unlock(&g_rp_mu);
 
-	if (!found) {
+	if (status != 200) {
 		hw_buf_free(&party_json);
-		return rp_send_static_json(resp, 404, "{\"ok\":false,\"error\":\"party_not_found\"}", is_head);
-	}
-	if (rc != 0) {
-		hw_buf_free(&party_json);
-		return rp_send_static_json(resp, 500, "{\"ok\":false,\"error\":\"encode_failed\"}", is_head);
+		char errbuf[128];
+		snprintf(errbuf, sizeof(errbuf), "{\"ok\":false,\"error\":\"%s\"}", err_code ? err_code : "error");
+		return rp_send_static_json(resp, status, errbuf, is_head);
 	}
 
 	hw_buf out;
 	hw_buf_init(&out);
-	int ok = (hw_buf_append(&out, "{\"ok\":true,\"party\":", 19) == 0 &&
+	int ok = (RP_APPEND_LIT(&out, "{\"ok\":true,\"party\":") == 0 &&
 	          hw_buf_append(&out, party_json.data, party_json.len) == 0 && rp_buf_push(&out, '}') == 0);
 	hw_buf_free(&party_json);
 	int send_rc = ok ? rp_send_json(resp, 200, (const char *)out.data, out.len, is_head) : -1;
@@ -1044,17 +1065,29 @@ static int rp_do_join(const char *party_id, const hw_app_http_req *req, hw_app_h
 		status = 404;
 		err_code = "party_not_found";
 	} else {
-		rp_leave_other_party_locked(caller.user_id, p->id, now);
-		if (!rp_add_member_locked(p, caller.user_id, caller.display_name, now)) {
+		int already_member = (rp_find_member_locked(p, caller.user_id) != NULL);
+		int invited = rp_has_invite_locked(p, caller.user_id);
+		if (!already_member && !invited) {
+			status = 403;
+			err_code = "invite_required";
+		} else if (!already_member && rp_count_members_locked(p) >= HW_ROBLOX_PARTY_MAX_MEMBERS) {
 			status = 409;
 			err_code = "party_full";
 		} else {
-			rp_clear_invite_locked(p, caller.user_id);
-			rp_copy_str(resolved_id, sizeof(resolved_id), p->id);
-			if (rp_append_party_json_locked(&party_json, p) != 0 ||
-			    (squad_envelope && rp_append_squad_json_locked(&squad_json, p) != 0)) {
-				status = 500;
-				err_code = "encode_failed";
+			if (!already_member) {
+				rp_leave_other_party_locked(caller.user_id, p->id, now);
+			}
+			if (!rp_add_member_locked(p, caller.user_id, caller.display_name, now)) {
+				status = 409;
+				err_code = "party_full";
+			} else {
+				rp_clear_invite_locked(p, caller.user_id);
+				rp_copy_str(resolved_id, sizeof(resolved_id), p->id);
+				if (rp_append_party_json_locked(&party_json, p) != 0 ||
+				    (squad_envelope && rp_append_squad_json_locked(&squad_json, p) != 0)) {
+					status = 500;
+					err_code = "encode_failed";
+				}
 			}
 		}
 	}
@@ -1293,17 +1326,14 @@ static int rp_handle_voice_start(const char *party_id, const hw_app_http_req *re
 
 	hw_buf out;
 	hw_buf_init(&out);
-	int ok = (hw_buf_append(&out, "{\"ok\":true,\"partyId\":", 21) == 0 && rp_buf_json_str(&out, party_id) == 0 &&
-	          hw_buf_append(&out, ",\"voiceRoomId\":", 15) == 0 && rp_buf_json_str(&out, voice_room) == 0 &&
-	          hw_buf_append(&out, ",\"sfu\":{\"roomId\":", 18) == 0 && rp_buf_json_str(&out, voice_room) == 0 &&
-	          hw_buf_append(&out,
-	                        ",\"iceUrl\":\"/v1/voice/ice\",\"joinUrl\":\"/v1/voice/join\","
-	                        "\"publishUrl\":\"/v1/voice/publish\",\"subscribeUrl\":\"/v1/voice/subscribe\","
-	                        "\"answerUrl\":\"/v1/voice/answer\",\"closeUrl\":\"/v1/voice/close\","
-	                        "\"peersUrl\":\"/v1/voice/peers?roomId=",
-	                        235) == 0 &&
-	          hw_buf_append(&out, voice_room, strlen(voice_room)) == 0 &&
-	          hw_buf_append(&out, "\"},\"party\":", 11) == 0 &&
+	int ok = (RP_APPEND_LIT(&out, "{\"ok\":true,\"partyId\":") == 0 && rp_buf_json_str(&out, party_id) == 0 &&
+	          RP_APPEND_LIT(&out, ",\"voiceRoomId\":") == 0 && rp_buf_json_str(&out, voice_room) == 0 &&
+	          RP_APPEND_LIT(&out, ",\"sfu\":{\"roomId\":") == 0 && rp_buf_json_str(&out, voice_room) == 0 &&
+	          RP_APPEND_LIT(&out, ",\"iceUrl\":\"/v1/voice/ice\",\"joinUrl\":\"/v1/voice/join\","
+	                              "\"publishUrl\":\"/v1/voice/publish\",\"subscribeUrl\":\"/v1/voice/subscribe\","
+	                              "\"answerUrl\":\"/v1/voice/answer\",\"closeUrl\":\"/v1/voice/close\","
+	                              "\"peersUrl\":\"/v1/voice/peers?roomId=") == 0 &&
+	          hw_buf_append(&out, voice_room, strlen(voice_room)) == 0 && RP_APPEND_LIT(&out, "\"},\"party\":") == 0 &&
 	          hw_buf_append(&out, party_json.data, party_json.len) == 0 && rp_buf_push(&out, '}') == 0);
 	hw_buf_free(&party_json);
 	int send_rc = ok ? rp_send_json(resp, 200, (const char *)out.data, out.len, is_head) : -1;
@@ -1416,39 +1446,50 @@ static int rp_handle_squad_create_or_get(const hw_app_http_req *req, hw_app_http
 	int rc = 0;
 	int created = 0;
 
+	int forbidden = 0;
 	pthread_mutex_lock(&g_rp_mu);
 	rp_party *p = channel_id[0] ? rp_find_party_by_id_or_channel_locked(channel_id) : NULL;
-	if (!p) {
-		p = rp_find_party_for_user_locked(caller.user_id);
-	}
-	if (!p) {
-		p = rp_alloc_party_locked();
+	if (p && !rp_find_member_locked(p, caller.user_id) && !rp_has_invite_locked(p, caller.user_id)) {
+		forbidden = 1;
+	} else {
 		if (!p) {
-			pthread_mutex_unlock(&g_rp_mu);
-			hw_buf_free(&squad_json);
-			hw_buf_free(&party_json);
-			return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"party_capacity_reached\"}", is_head);
+			p = rp_find_party_for_user_locked(caller.user_id);
 		}
-		created = 1;
-		rp_gen_party_id_locked(p->id, sizeof(p->id));
-		rp_copy_str(p->channel_id, sizeof(p->channel_id), channel_id[0] ? channel_id : p->id);
-		rp_copy_str(p->name, sizeof(p->name), name[0] ? name : "Squad");
-		p->leader_user_id = caller.user_id;
-		rp_format_voice_room_id(p->id, p->voice_room_id, sizeof(p->voice_room_id));
-		p->created_at = now;
-		p->updated_at = now;
-		(void)rp_add_member_locked(p, caller.user_id, caller.display_name, now);
-		for (size_t i = 0; i < member_count; i++) {
-			if (member_ids[i] > 0 && member_ids[i] != caller.user_id) {
-				(void)rp_add_invite_locked(p, member_ids[i], caller.user_id, now);
+		if (!p) {
+			p = rp_alloc_party_locked();
+			if (!p) {
+				pthread_mutex_unlock(&g_rp_mu);
+				hw_buf_free(&squad_json);
+				hw_buf_free(&party_json);
+				return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"party_capacity_reached\"}", is_head);
+			}
+			created = 1;
+			rp_gen_party_id_locked(p->id, sizeof(p->id));
+			rp_copy_str(p->channel_id, sizeof(p->channel_id), channel_id[0] ? channel_id : p->id);
+			rp_copy_str(p->name, sizeof(p->name), name[0] ? name : "Squad");
+			p->leader_user_id = caller.user_id;
+			rp_format_voice_room_id(p->id, p->voice_room_id, sizeof(p->voice_room_id));
+			p->created_at = now;
+			p->updated_at = now;
+			(void)rp_add_member_locked(p, caller.user_id, caller.display_name, now);
+			for (size_t i = 0; i < member_count; i++) {
+				if (member_ids[i] > 0 && member_ids[i] != caller.user_id) {
+					(void)rp_add_invite_locked(p, member_ids[i], caller.user_id, now);
+				}
 			}
 		}
+		rp_copy_str(resolved_id, sizeof(resolved_id), p->id);
+		rp_copy_str(resolved_ch, sizeof(resolved_ch), p->channel_id[0] ? p->channel_id : p->id);
+		rc |= rp_append_squad_json_locked(&squad_json, p);
+		rc |= rp_append_party_json_locked(&party_json, p);
 	}
-	rp_copy_str(resolved_id, sizeof(resolved_id), p->id);
-	rp_copy_str(resolved_ch, sizeof(resolved_ch), p->channel_id[0] ? p->channel_id : p->id);
-	rc |= rp_append_squad_json_locked(&squad_json, p);
-	rc |= rp_append_party_json_locked(&party_json, p);
 	pthread_mutex_unlock(&g_rp_mu);
+
+	if (forbidden) {
+		hw_buf_free(&squad_json);
+		hw_buf_free(&party_json);
+		return rp_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"forbidden\"}", is_head);
+	}
 
 	if (rc != 0) {
 		hw_buf_free(&squad_json);
@@ -1474,6 +1515,10 @@ static int rp_handle_squad_create_or_get(const hw_app_http_req *req, hw_app_http
 }
 
 static int rp_handle_squad_from_channel(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	rp_caller caller;
+	if (!rp_resolve_caller(req, &caller)) {
+		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
+	}
 	char channel_id[HW_ROBLOX_PARTY_ID_LEN];
 	memset(channel_id, 0, sizeof(channel_id));
 	if (req->body && req->body_len > 0) {
@@ -1498,13 +1543,24 @@ static int rp_handle_squad_from_channel(const hw_app_http_req *req, hw_app_http_
 	char resolved_id[HW_ROBLOX_PARTY_ID_LEN];
 	resolved_id[0] = '\0';
 	int rc = 0;
+	int forbidden = 0;
 
 	pthread_mutex_lock(&g_rp_mu);
 	rp_party *p = rp_find_party_by_id_or_channel_locked(channel_id);
-	if (p) rp_copy_str(resolved_id, sizeof(resolved_id), p->id);
-	rc |= rp_append_squad_json_locked(&squad_json, p);
-	rc |= rp_append_party_json_locked(&party_json, p);
+	if (p && !rp_find_member_locked(p, caller.user_id) && !rp_has_invite_locked(p, caller.user_id)) {
+		forbidden = 1;
+	} else {
+		if (p) rp_copy_str(resolved_id, sizeof(resolved_id), p->id);
+		rc |= rp_append_squad_json_locked(&squad_json, p);
+		rc |= rp_append_party_json_locked(&party_json, p);
+	}
 	pthread_mutex_unlock(&g_rp_mu);
+
+	if (forbidden) {
+		hw_buf_free(&squad_json);
+		hw_buf_free(&party_json);
+		return rp_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"forbidden\"}", is_head);
+	}
 
 	if (rc != 0) {
 		hw_buf_free(&squad_json);
@@ -1649,7 +1705,7 @@ int hw_roblox_party_handle_http(const char *path, const hw_app_http_req *req, hw
 			if (!is_get) {
 				return rp_send_static_json(resp, 405, "{\"ok\":false,\"error\":\"method_not_allowed\"}", is_head);
 			}
-			return rp_handle_get(party_id, resp, is_head);
+			return rp_handle_get(party_id, req, resp, is_head);
 		}
 		if (strcmp(action, "invite") == 0) {
 			if (!is_post) {
@@ -1752,6 +1808,27 @@ int hw_roblox_party_get_user_party(int64_t user_id, hw_roblox_party_info *out) {
 	}
 	pthread_mutex_unlock(&g_rp_mu);
 	return found;
+}
+
+int hw_roblox_party_user_can_access_voice_room(const char *voice_room_id, int64_t user_id) {
+	if (!voice_room_id || strncmp(voice_room_id, "party:", 6) != 0) {
+		return 1;
+	}
+	if (user_id <= 0) {
+		return 0;
+	}
+	const char *party_id = voice_room_id + 6;
+	if (!party_id[0]) {
+		return 0;
+	}
+	int allowed = 0;
+	pthread_mutex_lock(&g_rp_mu);
+	rp_party *p = rp_find_party_by_id_or_channel_locked(party_id);
+	if (p && (rp_find_member_locked(p, user_id) != NULL || rp_has_invite_locked(p, user_id))) {
+		allowed = 1;
+	}
+	pthread_mutex_unlock(&g_rp_mu);
+	return allowed;
 }
 
 void hw_roblox_party_set_session_fn(hw_roblox_party_session_fn fn, void *ud) {

@@ -9,6 +9,8 @@
 
 #include "holywisp/sys.h"
 
+#include "roblox_party.h"
+
 #include <ctype.h>
 #include <inttypes.h>
 #include <math.h>
@@ -870,6 +872,9 @@ static int rv_handle_join(const hw_app_http_req *req, hw_app_http_resp *resp, in
 	rv_json_get_str(body, body_len, "sessionId", session_id, sizeof(session_id));
 	(void)rv_json_get_i64(body, body_len, "userId", &user_id);
 	(void)rv_json_get_bool(body, body_len, "muted", &muted);
+	if (!hw_roblox_party_user_can_access_voice_room(room_id, user_id)) {
+		return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"party_voice_forbidden\"}", is_head);
+	}
 
 	rv_creds creds;
 	rv_get_creds(&creds);
@@ -952,6 +957,13 @@ static int rv_handle_publish(const hw_app_http_req *req, hw_app_http_resp *resp,
 	rv_extract_room_id(body, body_len, req->query, room_id, sizeof(room_id));
 	rv_json_get_str(body, body_len, "peerId", peer_id, sizeof(peer_id));
 	rv_json_get_str(body, body_len, "sessionId", session_id, sizeof(session_id));
+	{
+		int64_t pub_uid = 0;
+		(void)rv_json_get_i64(body, body_len, "userId", &pub_uid);
+		if (!hw_roblox_party_user_can_access_voice_room(room_id, pub_uid)) {
+			return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"party_voice_forbidden\"}", is_head);
+		}
+	}
 	if (!rv_json_get_str(body, body_len, "mid", mid, sizeof(mid)) || !mid[0]) {
 		snprintf(mid, sizeof(mid), "0");
 	}
@@ -1173,6 +1185,13 @@ static int rv_handle_close(const hw_app_http_req *req, hw_app_http_resp *resp, i
 	rv_extract_room_id(body, body_len, req->query, room_id, sizeof(room_id));
 	rv_json_get_str(body, body_len, "peerId", peer_id, sizeof(peer_id));
 	rv_json_get_str(body, body_len, "sessionId", session_id, sizeof(session_id));
+	{
+		int64_t pub_uid = 0;
+		(void)rv_json_get_i64(body, body_len, "userId", &pub_uid);
+		if (!hw_roblox_party_user_can_access_voice_room(room_id, pub_uid)) {
+			return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"party_voice_forbidden\"}", is_head);
+		}
+	}
 
 	const char *mids_arr = NULL;
 	size_t mids_len = 0;
@@ -1305,6 +1324,18 @@ static int rv_handle_position(const hw_app_http_req *req, hw_app_http_resp *resp
 static int rv_handle_peers(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
 	char room_id[HW_ROBLOX_VOICE_ID_LEN];
 	rv_extract_room_id(NULL, 0, req->query, room_id, sizeof(room_id));
+	if (strncmp(room_id, "party:", 6) == 0) {
+		char uid_buf[32];
+		int64_t q_uid = 0;
+		if (rv_query_get(req->query, "userId", uid_buf, sizeof(uid_buf))) {
+			char *endp = NULL;
+			long long v = strtoll(uid_buf, &endp, 10);
+			if (endp && *endp == '\0' && v > 0) q_uid = (int64_t)v;
+		}
+		if (!hw_roblox_party_user_can_access_voice_room(room_id, q_uid)) {
+			return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"party_voice_forbidden\"}", is_head);
+		}
+	}
 
 	rv_creds creds;
 	rv_get_creds(&creds);

@@ -698,6 +698,88 @@ static const char *rw_find_archive_seed_file(int64_t id) {
 	return NULL;
 }
 
+static const char K_BUILTIN_BASEPLATE_RBXLX[] =
+    "<roblox xmlns:xmime=\"http://www.w3.org/2005/05/xmlmime\" "
+    "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "
+    "xsi:noNamespaceSchemaLocation=\"http://www.roblox.com/roblox.xsd\" version=\"4\">\n"
+    "  <External>null</External>\n"
+    "  <External>nil</External>\n"
+    "  <Item class=\"Workspace\" referent=\"RBX0\">\n"
+    "    <Properties>\n"
+    "      <string name=\"Name\">Workspace</string>\n"
+    "    </Properties>\n"
+    "    <Item class=\"Part\" referent=\"RBX1\">\n"
+    "      <Properties>\n"
+    "        <string name=\"Name\">Baseplate</string>\n"
+    "        <bool name=\"Anchored\">true</bool>\n"
+    "        <CoordinateFrame name=\"CFrame\">"
+    "<X>0</X><Y>-8</Y><Z>0</Z>"
+    "<R00>1</R00><R01>0</R01><R02>0</R02>"
+    "<R10>0</R10><R11>1</R11><R12>0</R12>"
+    "<R20>0</R20><R21>0</R21><R22>1</R22>"
+    "</CoordinateFrame>\n"
+    "        <Vector3 name=\"size\"><X>2048</X><Y>16</Y><Z>2048</Z></Vector3>\n"
+    "        <Color3uint8 name=\"Color3uint8\">4284770156</Color3uint8>\n"
+    "      </Properties>\n"
+    "    </Item>\n"
+    "    <Item class=\"SpawnLocation\" referent=\"RBX2\">\n"
+    "      <Properties>\n"
+    "        <string name=\"Name\">SpawnLocation</string>\n"
+    "        <bool name=\"Anchored\">true</bool>\n"
+    "        <CoordinateFrame name=\"CFrame\">"
+    "<X>0</X><Y>0.5</Y><Z>0</Z>"
+    "<R00>1</R00><R01>0</R01><R02>0</R02>"
+    "<R10>0</R10><R11>1</R11><R12>0</R12>"
+    "<R20>0</R20><R21>0</R21><R22>1</R22>"
+    "</CoordinateFrame>\n"
+    "        <Vector3 name=\"size\"><X>12</X><Y>1</Y><Z>12</Z></Vector3>\n"
+    "        <Color3uint8 name=\"Color3uint8\">4291349198</Color3uint8>\n"
+    "      </Properties>\n"
+    "    </Item>\n"
+    "  </Item>\n"
+    "</roblox>\n";
+
+static const char K_BUILTIN_CLASSIC_BASEPLATE_RBXLX[] =
+    "<roblox xmlns:xmime=\"http://www.w3.org/2005/05/xmlmime\" "
+    "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "
+    "xsi:noNamespaceSchemaLocation=\"http://www.roblox.com/roblox.xsd\" version=\"4\">\n"
+    "  <External>null</External>\n"
+    "  <External>nil</External>\n"
+    "  <Item class=\"Workspace\" referent=\"RBX0\">\n"
+    "    <Properties>\n"
+    "      <string name=\"Name\">Workspace</string>\n"
+    "    </Properties>\n"
+    "    <Item class=\"Part\" referent=\"RBX1\">\n"
+    "      <Properties>\n"
+    "        <string name=\"Name\">Baseplate</string>\n"
+    "        <bool name=\"Anchored\">true</bool>\n"
+    "        <CoordinateFrame name=\"CFrame\">"
+    "<X>0</X><Y>-10</Y><Z>0</Z>"
+    "<R00>1</R00><R01>0</R01><R02>0</R02>"
+    "<R10>0</R10><R11>1</R11><R12>0</R12>"
+    "<R20>0</R20><R21>0</R21><R22>1</R22>"
+    "</CoordinateFrame>\n"
+    "        <Vector3 name=\"size\"><X>512</X><Y>20</Y><Z>512</Z></Vector3>\n"
+    "        <Color3uint8 name=\"Color3uint8\">4288914085</Color3uint8>\n"
+    "      </Properties>\n"
+    "    </Item>\n"
+    "    <Item class=\"SpawnLocation\" referent=\"RBX2\">\n"
+    "      <Properties>\n"
+    "        <string name=\"Name\">SpawnLocation</string>\n"
+    "        <bool name=\"Anchored\">true</bool>\n"
+    "        <CoordinateFrame name=\"CFrame\">"
+    "<X>0</X><Y>0.5</Y><Z>0</Z>"
+    "<R00>1</R00><R01>0</R01><R02>0</R02>"
+    "<R10>0</R10><R11>1</R11><R12>0</R12>"
+    "<R20>0</R20><R21>0</R21><R22>1</R22>"
+    "</CoordinateFrame>\n"
+    "        <Vector3 name=\"size\"><X>12</X><Y>1</Y><Z>12</Z></Vector3>\n"
+    "        <Color3uint8 name=\"Color3uint8\">4291349198</Color3uint8>\n"
+    "      </Properties>\n"
+    "    </Item>\n"
+    "  </Item>\n"
+    "</roblox>\n";
+
 static int serve_local_template_place(int64_t asset_id, const hw_app_http_req *req, hw_app_http_resp *resp,
                                       const char *rule_name) {
 	const rw_template_entry *entry = rw_find_official_template(asset_id);
@@ -711,7 +793,21 @@ static int serve_local_template_place(int64_t asset_id, const hw_app_http_req *r
 			snprintf(rel, sizeof(rel), "%lld.rbxl", (long long)asset_id);
 			rc = serve_contained_file(RW_LOCAL_PLACES_DIR, rel, req, resp, 0, 0);
 		}
-		if (rc != 1 && entry->fallback) {
+		if (rc != 1 && (asset_id == 95206881LL || asset_id == 379736082LL)) {
+			if (hw_app_http_resp_set_body(resp, K_BUILTIN_BASEPLATE_RBXLX, sizeof(K_BUILTIN_BASEPLATE_RBXLX) - 1) ==
+			    0) {
+				resp->status = 200;
+				cache_hdr = "X-Roblox-Cache: builtin-baseplate";
+				rc = 1;
+			}
+		} else if (rc != 1 && asset_id == 6560363541LL) {
+			if (hw_app_http_resp_set_body(resp, K_BUILTIN_CLASSIC_BASEPLATE_RBXLX,
+			                              sizeof(K_BUILTIN_CLASSIC_BASEPLATE_RBXLX) - 1) == 0) {
+				resp->status = 200;
+				cache_hdr = "X-Roblox-Cache: builtin-baseplate";
+				rc = 1;
+			}
+		} else if (rc != 1 && entry->fallback) {
 			rc = serve_contained_file(RW_LOCAL_PLACES_DIR, entry->fallback, req, resp, 0, 0);
 		}
 	} else {

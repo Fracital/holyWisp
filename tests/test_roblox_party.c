@@ -97,6 +97,19 @@ static void test_party_lifecycle_and_launch(void) {
 	free(txt);
 	hw_app_http_resp_free(&resp);
 
+	// GET /roblox/party/<id> requires auth and membership/invite.
+	char get_path[128];
+	snprintf(get_path, sizeof(get_path), "/roblox/party/%s", party_id);
+	CHECK_EQ(dispatch_party("GET", get_path, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 401);
+	hw_app_http_resp_free(&resp);
+	CHECK_EQ(dispatch_party("GET", get_path, "userId=9999", NULL, &resp), 1);
+	CHECK_EQ(resp.status, 403);
+	hw_app_http_resp_free(&resp);
+	CHECK_EQ(dispatch_party("GET", get_path, "userId=1001", NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
 	// Invite user 1002.
 	char path[128];
 	snprintf(path, sizeof(path), "/roblox/party/%s/invite", party_id);
@@ -165,7 +178,7 @@ static void test_party_lifecycle_and_launch(void) {
 	hw_app_http_resp_free(&resp);
 
 	snprintf(path, sizeof(path), "/roblox/party/%s", party_id);
-	CHECK_EQ(dispatch_party("GET", path, NULL, NULL, &resp), 1);
+	CHECK_EQ(dispatch_party("GET", path, "userId=1002", NULL, &resp), 1);
 	CHECK_EQ(resp.status, 404);
 	hw_app_http_resp_free(&resp);
 }
@@ -191,12 +204,26 @@ static void test_party_voice_room_isolation(void) {
 	CHECK_EQ(dispatch_party("POST", path, NULL, "{\"userId\":2001}", &resp), 1);
 	CHECK_EQ(resp.status, 200);
 	txt = resp_dup_text(&resp);
+	CHECK(txt != NULL && hw_test_json_valid(txt), "invalid voice/start json: %s", txt ? txt : "(null)");
 	char voice_room[80] = {0};
 	CHECK(extract_json_str(txt, "voiceRoomId", voice_room, sizeof(voice_room)), "missing voiceRoomId");
 	char expected_room[80];
 	snprintf(expected_room, sizeof(expected_room), "party:%s", party_id);
 	CHECK_STR(voice_room, expected_room);
 	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	// Non-member cannot join or list the party voice room.
+	char bad_join[256];
+	snprintf(bad_join, sizeof(bad_join), "{\"roomId\":\"%s\",\"peerId\":\"peer-9999\",\"userId\":9999}", voice_room);
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/join", NULL, bad_join, &resp), 1);
+	CHECK_EQ(resp.status, 403);
+	hw_app_http_resp_free(&resp);
+
+	char bad_peers_q[128];
+	snprintf(bad_peers_q, sizeof(bad_peers_q), "roomId=%s&userId=9999", voice_room);
+	CHECK_EQ(dispatch_voice("GET", "/v1/voice/peers", bad_peers_q, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 403);
 	hw_app_http_resp_free(&resp);
 
 	// Verify roblox_voice preserves the colon in `party:<id>` instead of falling back to "default".
@@ -247,12 +274,33 @@ static void test_squads_compat_routes(void) {
 	free(txt);
 	hw_app_http_resp_free(&resp);
 
-	// Get squad from channel.
+	// Unauthorized access to squad by channelId must return 403.
 	CHECK_EQ(dispatch_party("GET", "/squads/v1/get-squad-from-channel", "channelId=ch-42", NULL, &resp), 1);
+	CHECK_EQ(resp.status, 401);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_party("GET", "/squads/v1/get-squad-from-channel", "channelId=ch-42&userId=9999", NULL, &resp), 1);
+	CHECK_EQ(resp.status, 403);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_party("POST", "/squads/v1/create-or-get-parent-channel", NULL,
+	                        "{\"userId\":9999,\"parentChannelId\":\"ch-42\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 403);
+	hw_app_http_resp_free(&resp);
+
+	// Get squad from channel as member 3001.
+	CHECK_EQ(dispatch_party("GET", "/squads/v1/get-squad-from-channel", "channelId=ch-42&userId=3001", NULL, &resp), 1);
 	CHECK_EQ(resp.status, 200);
 	txt = resp_dup_text(&resp);
 	CHECK(txt != NULL && strstr(txt, "\"parentChannelId\":\"ch-42\"") != NULL, "expected parentChannelId ch-42");
 	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	// Uninvited user cannot join.
+	CHECK_EQ(dispatch_party("POST", "/squads/v1/join-squad", NULL, "{\"userId\":9999,\"channelId\":\"ch-42\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 403);
 	hw_app_http_resp_free(&resp);
 
 	// Invite and join by channelId.

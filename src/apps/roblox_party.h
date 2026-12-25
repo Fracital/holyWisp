@@ -52,6 +52,10 @@ int hw_roblox_party_handle_http(const char *path, const hw_app_http_req *req, hw
 /* Lookup the active party for `user_id`. Returns 1 if found and `out` populated, 0 otherwise. */
 int hw_roblox_party_get_user_party(int64_t user_id, hw_roblox_party_info *out);
 
+/* Return 1 if `voice_room_id` is not a `party:` room, or if `user_id` is a member/invitee
+ * of that party. Return 0 otherwise (deny access to unauthorized callers). */
+int hw_roblox_party_user_can_access_voice_room(const char *voice_room_id, int64_t user_id);
+
 /* Register or clear (pass NULL) the caller identity resolver callback. */
 void hw_roblox_party_set_session_fn(hw_roblox_party_session_fn fn, void *ud);
 
