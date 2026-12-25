@@ -2950,6 +2950,66 @@ static inline int site_has_static_sec_headers(const hw_site *site) {
 	       site->cors_origin[0] || site->header_count > 0;
 }
 
+// Returns 1 if the site explicitly declares an Alt-Svc header (e.g. `add_header Alt-Svc "clear" always;`),
+// so conn.c does not emit a duplicate automatic `Alt-Svc: h3=...` header alongside it.
+static inline int site_has_alt_svc_header(const hw_site *site) {
+	if (!site) return 0;
+	for (int i = 0; i < site->header_count; i++) {
+		if (strcasecmp(site->headers[i].name, "Alt-Svc") == 0) return 1;
+	}
+	return 0;
+}
+
+// Global switch for automatic `Alt-Svc: h3` advertisement on static HTTPS responses:
+// `HOLYWISP_ALT_SVC_H3=0|off|false|no|clear` disables it globally; unset or `1|on|true|yes`
+// allows it only when the H3 listener for this vhost is confirmed live with a valid cert.
+static int conn_alt_svc_h3_global_enabled(void) {
+	static _Atomic int cached = -1;
+	int v = atomic_load_explicit(&cached, memory_order_relaxed);
+	if (v >= 0) return v;
+	const char *env = getenv("HOLYWISP_ALT_SVC_H3");
+	int on = 1;
+	if (env && env[0]) {
+		if (strcmp(env, "0") == 0 || strcasecmp(env, "off") == 0 || strcasecmp(env, "false") == 0 ||
+		    strcasecmp(env, "no") == 0 || strcasecmp(env, "clear") == 0) {
+			on = 0;
+		}
+	}
+	atomic_store_explicit(&cached, on, memory_order_relaxed);
+	return on;
+}
+
+// Safe gate for automatic `Alt-Svc: h3=":<port>"; ma=86400` advertisement:
+// - Disabled globally when HOLYWISP_ALT_SVC_H3 is off.
+// - Suppressed whenever the vhost sets an explicit `add_header Alt-Svc ...;` (e.g. `clear`).
+// - Requires HTTPS (`c->tls != NULL`), a live worker WebTransport/H3 listener (`c->w->wt != NULL`
+//   and `srv->wt_port > 0`), and a confirmed valid cert for this vhost on the H3 listener:
+//   in edge multi-vhost mode (`srv->wt_sni_cache != NULL`), checks the in-memory SNI cache with
+//   no Redis/ACME I/O; otherwise requires an explicit operator `webtransport-cert` (never an
+//   ephemeral self-signed WebTransport cert).
+static int conn_should_advertise_alt_svc_h3(const hw_conn *c, const hw_http_request *req, const hw_site *site) {
+	if (!c || !c->w || !c->w->server || !req) return 0;
+	const hw_server *srv = c->w->server;
+	if (srv->wt_port == 0 || !c->w->wt || !c->tls) return 0;
+	if (!conn_alt_svc_h3_global_enabled()) return 0;
+	if (site_has_alt_svc_header(site)) return 0;
+	if (srv->wt_sni_cache) {
+		if (!req->host[0] || req->host[0] == '[') return 0;
+		const char *colon = strchr(req->host, ':');
+		size_t hlen = colon ? (size_t)(colon - req->host) : strlen(req->host);
+		if (hlen == 0 || hlen >= 256) return 0;
+		char sni[256];
+		memcpy(sni, req->host, hlen);
+		sni[hlen] = '\0';
+		const hw_der *chain = NULL;
+		size_t chain_len = 0;
+		const uint8_t *key = NULL;
+		return wt_select_cert(srv->wt_sni_cache, NULL, NULL, NULL, sni, &chain, &chain_len, &key, NULL) == 1 &&
+		       chain_len > 0;
+	}
+	return srv->cfg.webtransport_cert[0] != '\0';
+}
+
 static int worker_open_file_find(hw_worker *w, const char *key, size_t klen, uint64_t now_ms) {
 	for (int i = 0; i < HW_OPEN_FILE_CACHE_SLOTS; i++) {
 		hw_open_file_slot *sf = &w->open_files[i];
@@ -3210,14 +3270,10 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		             27);
 		return;
 	}
-	if (route && route->action == HW_ACTION_PROXY) {
-		conn_start_rproxy(c, req, route, sec_hdrs);
-		return;
-	}
-
 	// Dispatch in-process C11 app modules (`use wispbaby;`, `use powermouse;`, `use estrogen_gate;`)
-	// before static file lookup so mounted endpoints (/live, /you, /where, /speedtest/*, etc.)
-	// run in the same address space with zero proxy hop.
+	// before reverse-proxy and static file lookup so mounted endpoints (/live, /you, /where,
+	// /speedtest/*, and pre-auth gates on proxy_pass routes) run in the same address space with
+	// zero proxy hop. An app that returns 0 falls through to conn_start_rproxy or static handling.
 	if (site->apps && hw_app_registry_count(site->apps) > 0) {
 		char path_buf[512];
 		const char *qmark = strchr(req->path, '?');
@@ -3461,6 +3517,12 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			return;
 		}
 		hw_app_http_resp_free(&aresp);
+	}
+
+	// Forward reverse-proxy routes after app modules have had a chance to claim or reject them.
+	if (route && route->action == HW_ACTION_PROXY) {
+		conn_start_rproxy(c, req, route, sec_hdrs);
+		return;
 	}
 
 	// Real-time CI webhook endpoint (`POST /_hw/webhook`) for 1-line GitHub repo sites.
@@ -3880,7 +3942,7 @@ serve_static_target:
 			HW_W_LIT(&hw, "\r\n");
 		}
 		HW_W_LIT(&hw, "Vary: Accept-Encoding\r\n");
-		if (c->w->server->wt_port > 0) {
+		if (conn_should_advertise_alt_svc_h3(c, req, site)) {
 			HW_W_LIT(&hw, "Alt-Svc: h3=\":");
 			hw_w_u64(&hw, c->w->server->wt_port);
 			HW_W_LIT(&hw, "\"; ma=86400\r\n");
