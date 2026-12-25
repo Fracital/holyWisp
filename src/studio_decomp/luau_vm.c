@@ -87,7 +87,7 @@ static inline int host_set_property(uint32_t id, const char *key, const char *va
 	(void)value_json;
 	return 0;
 }
-static inline char *host_get_property(uint32_t id, const char *key) {
+static inline __attribute__((unused)) char *host_get_property(uint32_t id, const char *key) {
 	(void)id;
 	(void)key;
 	return NULL;
@@ -98,7 +98,7 @@ static inline char *host_method_call(uint32_t id, const char *method, const char
 	(void)args_json;
 	return NULL;
 }
-static inline uint32_t host_connect(uint32_t id, const char *event_name, uint32_t cb_id) {
+static inline __attribute__((unused)) uint32_t host_connect(uint32_t id, const char *event_name, uint32_t cb_id) {
 	(void)id;
 	(void)event_name;
 	(void)cb_id;
