@@ -198,12 +198,723 @@ interface MenuEntry {
   command?: string;
   args?: unknown;
   shortcut?: string;
+  icon?: string | null;
+  disabled?: boolean;
+  checked?: boolean;
   badge?: string;
   swatchRgb?: readonly [number, number, number];
   insertClass?: string;
   submenu?: MenuEntry[];
   searchableClasses?: boolean;
   onSelect?: () => void;
+}
+
+// ============================================================================
+// Canonical Roblox Studio 0.578 Context Menu Definitions & Renderer
+// Grounded in ScriptTextEditor.cpp, RobloxTextOutputWidget.cpp,
+// Studio.App.DocTabManager, QLineEdit::createStandardContextMenu, and
+// docs/studio-0578-ida-ui-spec.json. Uses ONLY real /studio-icons/*.png assets.
+// ============================================================================
+
+export type StudioQtContextMenuItem =
+  | {
+      kind: 'separator';
+    }
+  | {
+      kind: 'item';
+      id: string;
+      label: string;
+      shortcut?: string;
+      icon?: string | null;
+      disabled?: boolean;
+      checked?: boolean;
+      submenu?: StudioQtContextMenuItem[];
+      onSelect?: () => void;
+    };
+
+export interface ScriptEditorContextState {
+  hasSelection?: boolean;
+  isEmpty?: boolean;
+  readOnly?: boolean;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  hasSymbolAtCursor?: boolean;
+  hasBreakpointAtLine?: boolean;
+}
+
+export interface ScriptEditorContextCallbacks {
+  onUndo?: () => void;
+  onRedo?: () => void;
+  onCut?: () => void;
+  onCopy?: () => void;
+  onPaste?: () => void;
+  onDelete?: () => void;
+  onSelectAll?: () => void;
+  onGoToDeclaration?: () => void;
+  onFind?: () => void;
+  onReplace?: () => void;
+  onToggleBreakpoint?: () => void;
+  onToggleComment?: () => void;
+  onFormatSelection?: () => void;
+  onFormatDocument?: () => void;
+  onExpandAllFolds?: () => void;
+  onCollapseAllFolds?: () => void;
+}
+
+export function buildScriptEditorContextMenu(
+  ctx: ScriptEditorContextState = {},
+  cb: ScriptEditorContextCallbacks = {},
+): StudioQtContextMenuItem[] {
+  const hasSel = Boolean(ctx.hasSelection);
+  const isEmpty = Boolean(ctx.isEmpty);
+  const ro = Boolean(ctx.readOnly);
+  const canUndo = ctx.canUndo !== false;
+  const canRedo = ctx.canRedo !== false;
+  const hasSym = ctx.hasSymbolAtCursor !== false;
+
+  return [
+    {
+      kind: 'item',
+      id: 'script.undo',
+      label: 'Undo',
+      shortcut: 'Ctrl+Z',
+      icon: '/studio-icons/qab_undo.png',
+      disabled: ro || !canUndo,
+      onSelect: cb.onUndo,
+    },
+    {
+      kind: 'item',
+      id: 'script.redo',
+      label: 'Redo',
+      shortcut: 'Ctrl+Y',
+      icon: '/studio-icons/qab_redo.png',
+      disabled: ro || !canRedo,
+      onSelect: cb.onRedo,
+    },
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      id: 'script.cut',
+      label: 'Cut',
+      shortcut: 'Ctrl+X',
+      icon: '/studio-icons/ribbon_cut_16.png',
+      disabled: ro || !hasSel,
+      onSelect: cb.onCut,
+    },
+    {
+      kind: 'item',
+      id: 'script.copy',
+      label: 'Copy',
+      shortcut: 'Ctrl+C',
+      icon: '/studio-icons/ribbon_copy_16.png',
+      disabled: !hasSel,
+      onSelect: cb.onCopy,
+    },
+    {
+      kind: 'item',
+      id: 'script.paste',
+      label: 'Paste',
+      shortcut: 'Ctrl+V',
+      icon: '/studio-icons/ribbon_paste_16.png',
+      disabled: ro,
+      onSelect: cb.onPaste,
+    },
+    {
+      kind: 'item',
+      id: 'script.delete',
+      label: 'Delete',
+      shortcut: 'Del',
+      icon: '/studio-icons/ctx_delete.png',
+      disabled: ro || !hasSel,
+      onSelect: cb.onDelete,
+    },
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      id: 'script.selectAll',
+      label: 'Select All',
+      shortcut: 'Ctrl+A',
+      icon: '/studio-icons/ribbon_selectall_16.png',
+      disabled: isEmpty,
+      onSelect: cb.onSelectAll,
+    },
+    {
+      kind: 'item',
+      id: 'script.goToDeclaration',
+      label: 'Go To Declaration',
+      shortcut: 'F12',
+      icon: '/studio-icons/ctx_gotoline.png',
+      disabled: !hasSym || isEmpty,
+      onSelect: cb.onGoToDeclaration,
+    },
+    {
+      kind: 'item',
+      id: 'script.find',
+      label: 'Find...',
+      shortcut: 'Ctrl+F',
+      icon: '/studio-icons/ctx_find.png',
+      onSelect: cb.onFind,
+    },
+    {
+      kind: 'item',
+      id: 'script.replace',
+      label: 'Replace...',
+      shortcut: 'Ctrl+H',
+      icon: '/studio-icons/ctx_replace.png',
+      disabled: ro,
+      onSelect: cb.onReplace,
+    },
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      id: 'script.toggleBreakpoint',
+      label: 'Toggle Breakpoint',
+      shortcut: 'F9',
+      icon: '/studio-icons/ctx_breakpoint.png',
+      checked: Boolean(ctx.hasBreakpointAtLine),
+      onSelect: cb.onToggleBreakpoint,
+    },
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      id: 'script.toggleComment',
+      label: 'Toggle Comment',
+      shortcut: 'Ctrl+/',
+      icon: null,
+      disabled: ro || isEmpty,
+      onSelect: cb.onToggleComment,
+    },
+    {
+      kind: 'item',
+      id: 'script.formatSelection',
+      label: 'Format Selection',
+      icon: '/studio-icons/ctx_formatselection.png',
+      disabled: ro || !hasSel,
+      onSelect: cb.onFormatSelection,
+    },
+    {
+      kind: 'item',
+      id: 'script.formatDocument',
+      label: 'Format Document',
+      shortcut: 'Alt+Shift+F',
+      icon: '/studio-icons/ctx_formatdocument.png',
+      disabled: ro || isEmpty,
+      onSelect: cb.onFormatDocument,
+    },
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      id: 'script.expandAllFolds',
+      label: 'Expand All Folds',
+      shortcut: 'Ctrl+E',
+      icon: '/studio-icons/ctx_expandall.png',
+      disabled: isEmpty,
+      onSelect: cb.onExpandAllFolds,
+    },
+    {
+      kind: 'item',
+      id: 'script.collapseAllFolds',
+      label: 'Collapse All Folds',
+      shortcut: 'Ctrl+Shift+E',
+      icon: '/studio-icons/ctx_collapseall.png',
+      disabled: isEmpty,
+      onSelect: cb.onCollapseAllFolds,
+    },
+  ];
+}
+
+export interface PropertiesContextState {
+  hasProperty?: boolean;
+  readOnly?: boolean;
+  hasClipboardValue?: boolean;
+  isDefaultValue?: boolean;
+}
+
+export interface PropertiesContextCallbacks {
+  onCopyValue?: () => void;
+  onPasteValue?: () => void;
+  onResetToDefault?: () => void;
+  onCollapseAllCategories?: () => void;
+  onExpandAllCategories?: () => void;
+}
+
+export function buildPropertiesContextMenu(
+  ctx: PropertiesContextState = {},
+  cb: PropertiesContextCallbacks = {},
+): StudioQtContextMenuItem[] {
+  const hasProp = Boolean(ctx.hasProperty);
+  const ro = Boolean(ctx.readOnly);
+  const hasClip = ctx.hasClipboardValue !== false;
+  const isDefault = Boolean(ctx.isDefaultValue);
+
+  return [
+    {
+      kind: 'item',
+      id: 'props.copyValue',
+      label: 'Copy Value',
+      shortcut: 'Ctrl+C',
+      icon: '/studio-icons/ribbon_copy_16.png',
+      disabled: !hasProp,
+      onSelect: cb.onCopyValue,
+    },
+    {
+      kind: 'item',
+      id: 'props.pasteValue',
+      label: 'Paste Value',
+      shortcut: 'Ctrl+V',
+      icon: '/studio-icons/ribbon_paste_16.png',
+      disabled: !hasProp || ro || !hasClip,
+      onSelect: cb.onPasteValue,
+    },
+    {
+      kind: 'item',
+      id: 'props.resetToDefault',
+      label: 'Reset to Default',
+      icon: '/studio-icons/terrain/Reset.png',
+      disabled: !hasProp || ro || isDefault,
+      onSelect: cb.onResetToDefault,
+    },
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      id: 'props.collapseAllCategories',
+      label: 'Collapse All Categories',
+      icon: '/studio-icons/ctx_collapseall.png',
+      onSelect: cb.onCollapseAllCategories,
+    },
+    {
+      kind: 'item',
+      id: 'props.expandAllCategories',
+      label: 'Expand All Categories',
+      icon: '/studio-icons/ctx_expandall.png',
+      onSelect: cb.onExpandAllCategories,
+    },
+  ];
+}
+
+export interface OutputContextState {
+  hasSelection?: boolean;
+  isEmpty?: boolean;
+  showTimestamp?: boolean;
+  showContext?: boolean;
+  wordWrap?: boolean;
+}
+
+export interface OutputContextCallbacks {
+  onCopy?: () => void;
+  onSelectAll?: () => void;
+  onClearOutput?: () => void;
+  onToggleShowTimestamp?: () => void;
+  onToggleShowContext?: () => void;
+  onToggleWordWrap?: () => void;
+}
+
+export function buildOutputContextMenu(
+  ctx: OutputContextState = {},
+  cb: OutputContextCallbacks = {},
+): StudioQtContextMenuItem[] {
+  const isEmpty = Boolean(ctx.isEmpty);
+  const hasSel = ctx.hasSelection !== undefined ? Boolean(ctx.hasSelection) : !isEmpty;
+
+  return [
+    {
+      kind: 'item',
+      id: 'output.copy',
+      label: 'Copy',
+      shortcut: 'Ctrl+C',
+      icon: '/studio-icons/ribbon_copy_16.png',
+      disabled: !hasSel,
+      onSelect: cb.onCopy,
+    },
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      id: 'output.selectAll',
+      label: 'Select All',
+      shortcut: 'Ctrl+A',
+      icon: '/studio-icons/ribbon_selectall_16.png',
+      disabled: isEmpty,
+      onSelect: cb.onSelectAll,
+    },
+    {
+      kind: 'item',
+      id: 'output.clearOutput',
+      label: 'Clear Output',
+      icon: '/studio-icons/ctx_clear.png',
+      disabled: isEmpty,
+      onSelect: cb.onClearOutput,
+    },
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      id: 'output.showTimestamp',
+      label: 'Show Timestamp',
+      checked: Boolean(ctx.showTimestamp),
+      icon: ctx.showTimestamp ? '/studio-icons/ribbon_checkbox_checked_16.png' : null,
+      onSelect: cb.onToggleShowTimestamp,
+    },
+    {
+      kind: 'item',
+      id: 'output.showContext',
+      label: 'Show Context',
+      checked: Boolean(ctx.showContext),
+      icon: ctx.showContext ? '/studio-icons/ribbon_checkbox_checked_16.png' : null,
+      onSelect: cb.onToggleShowContext,
+    },
+    {
+      kind: 'item',
+      id: 'output.wordWrap',
+      label: 'Word Wrap',
+      checked: Boolean(ctx.wordWrap),
+      icon: ctx.wordWrap ? '/studio-icons/ribbon_checkbox_checked_16.png' : null,
+      onSelect: cb.onToggleWordWrap,
+    },
+  ];
+}
+
+export interface DocTabContextState {
+  canClose?: boolean;
+  canCloseOthers?: boolean;
+  canCloseAll?: boolean;
+  canCloseRight?: boolean;
+  path?: string | null;
+}
+
+export interface DocTabContextCallbacks {
+  onClose?: () => void;
+  onCloseOtherTabs?: () => void;
+  onCloseAllTabs?: () => void;
+  onCloseTabsToRight?: () => void;
+  onCopyPath?: () => void;
+}
+
+export function buildDocTabContextMenu(
+  ctx: DocTabContextState = {},
+  cb: DocTabContextCallbacks = {},
+): StudioQtContextMenuItem[] {
+  const canClose = ctx.canClose !== false;
+  const canCloseOthers = ctx.canCloseOthers !== false;
+  const canCloseAll = ctx.canCloseAll !== false;
+  const canCloseRight = ctx.canCloseRight !== false;
+  const hasPath = Boolean(ctx.path && ctx.path.trim().length > 0);
+
+  return [
+    {
+      kind: 'item',
+      id: 'doctab.close',
+      label: 'Close',
+      shortcut: 'Ctrl+F4',
+      icon: '/studio-icons/ctx_close.png',
+      disabled: !canClose,
+      onSelect: cb.onClose,
+    },
+    {
+      kind: 'item',
+      id: 'doctab.closeOthers',
+      label: 'Close Other Tabs',
+      icon: null,
+      disabled: !canCloseOthers,
+      onSelect: cb.onCloseOtherTabs,
+    },
+    {
+      kind: 'item',
+      id: 'doctab.closeAll',
+      label: 'Close All Tabs',
+      icon: null,
+      disabled: !canCloseAll,
+      onSelect: cb.onCloseAllTabs,
+    },
+    {
+      kind: 'item',
+      id: 'doctab.closeRight',
+      label: 'Close Tabs to the Right',
+      icon: null,
+      disabled: !canCloseRight,
+      onSelect: cb.onCloseTabsToRight,
+    },
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      id: 'doctab.copyPath',
+      label: 'Copy Path',
+      icon: '/studio-icons/ribbon_copy_16.png',
+      disabled: !hasPath,
+      onSelect: cb.onCopyPath,
+    },
+  ];
+}
+
+export interface CommandBarContextState {
+  hasSelection?: boolean;
+  isEmpty?: boolean;
+}
+
+export interface CommandBarContextCallbacks {
+  onCut?: () => void;
+  onCopy?: () => void;
+  onPaste?: () => void;
+  onSelectAll?: () => void;
+  onClear?: () => void;
+}
+
+export function buildCommandBarContextMenu(
+  ctx: CommandBarContextState = {},
+  cb: CommandBarContextCallbacks = {},
+): StudioQtContextMenuItem[] {
+  const hasSel = Boolean(ctx.hasSelection);
+  const isEmpty = Boolean(ctx.isEmpty);
+
+  return [
+    {
+      kind: 'item',
+      id: 'cmdbar.cut',
+      label: 'Cut',
+      shortcut: 'Ctrl+X',
+      icon: '/studio-icons/ribbon_cut_16.png',
+      disabled: !hasSel,
+      onSelect: cb.onCut,
+    },
+    {
+      kind: 'item',
+      id: 'cmdbar.copy',
+      label: 'Copy',
+      shortcut: 'Ctrl+C',
+      icon: '/studio-icons/ribbon_copy_16.png',
+      disabled: !hasSel,
+      onSelect: cb.onCopy,
+    },
+    {
+      kind: 'item',
+      id: 'cmdbar.paste',
+      label: 'Paste',
+      shortcut: 'Ctrl+V',
+      icon: '/studio-icons/ribbon_paste_16.png',
+      onSelect: cb.onPaste,
+    },
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      id: 'cmdbar.selectAll',
+      label: 'Select All',
+      shortcut: 'Ctrl+A',
+      icon: '/studio-icons/ribbon_selectall_16.png',
+      disabled: isEmpty,
+      onSelect: cb.onSelectAll,
+    },
+    {
+      kind: 'item',
+      id: 'cmdbar.clear',
+      label: 'Clear',
+      icon: '/studio-icons/ctx_clear.png',
+      disabled: isEmpty,
+      onSelect: cb.onClear,
+    },
+  ];
+}
+
+let activeStandaloneCtxCleanup: (() => void) | null = null;
+
+export function closeStudioContextMenu(): void {
+  if (activeStandaloneCtxCleanup) {
+    const fn = activeStandaloneCtxCleanup;
+    activeStandaloneCtxCleanup = null;
+    fn();
+  }
+}
+
+/**
+ * Renders a Studio 0.578 Qtitan `.st-ctx-menu` at `(x, y)` with a 22px left
+ * icon gutter, real 16x16 `/studio-icons/*.png` icons, indented separators,
+ * right-aligned shortcuts, submenu chevrons, disabled states, and automatic
+ * viewport clamping + Escape/outside-click/scroll/resize dismissal.
+ */
+export function openStudioContextMenu(
+  x: number,
+  y: number,
+  items: readonly StudioQtContextMenuItem[],
+  opts?: { container?: HTMLElement; onClose?: () => void; menuId?: string },
+): () => void {
+  closeStudioContextMenu();
+  if (typeof document === 'undefined') return () => {};
+
+  const host = opts?.container || document.body;
+  const openPanels: HTMLElement[] = [];
+
+  const closeFrom = (level: number) => {
+    while (openPanels.length > level) {
+      const p = openPanels.pop();
+      p?.remove();
+    }
+  };
+
+  const clampPanel = (panel: HTMLElement, px: number, py: number, anchor?: DOMRect) => {
+    const pad = 6;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    panel.style.left = '0px';
+    panel.style.top = '0px';
+    const rect = panel.getBoundingClientRect();
+    let left = px;
+    let top = py;
+    if (anchor) {
+      if (anchor.right + rect.width + pad <= vw) {
+        left = anchor.right - 2;
+      } else if (anchor.left - rect.width - pad >= 0) {
+        left = anchor.left - rect.width + 2;
+      } else {
+        left = Math.max(pad, vw - rect.width - pad);
+      }
+      top = anchor.top + rect.height + pad <= vh ? anchor.top : Math.max(pad, vh - rect.height - pad);
+    } else {
+      if (left + rect.width + pad > vw) left = Math.max(pad, px - rect.width);
+      if (top + rect.height + pad > vh) top = Math.max(pad, vh - rect.height - pad);
+      left = Math.max(pad, Math.min(left, vw - rect.width - pad));
+      top = Math.max(pad, Math.min(top, vh - rect.height - pad));
+    }
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.top = `${Math.round(top)}px`;
+  };
+
+  const renderLevel = (
+    list: readonly StudioQtContextMenuItem[],
+    level: number,
+    px: number,
+    py: number,
+    anchor?: DOMRect,
+  ) => {
+    closeFrom(level);
+    const panel = document.createElement('div');
+    panel.className = level === 0 ? 'st-ctx-menu' : 'st-ctx-submenu';
+    panel.setAttribute('role', 'menu');
+    if (level === 0 && opts?.menuId) {
+      panel.dataset.ctxMenuId = opts.menuId;
+    }
+    panel.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+
+    for (const entry of list) {
+      if (entry.kind === 'separator') {
+        const sep = document.createElement('div');
+        sep.className = 'st-ctx-sep';
+        sep.setAttribute('role', 'separator');
+        panel.appendChild(sep);
+        continue;
+      }
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'st-ctx-item';
+      btn.setAttribute('role', entry.checked !== undefined ? 'menuitemcheckbox' : 'menuitem');
+      if (entry.checked !== undefined) {
+        btn.setAttribute('aria-checked', entry.checked ? 'true' : 'false');
+      }
+      btn.dataset.ctxId = entry.id;
+      if (entry.disabled) {
+        btn.disabled = true;
+        btn.classList.add('is-disabled');
+      }
+
+      const ico = document.createElement('span');
+      ico.className = 'st-ctx-icon';
+      ico.setAttribute('aria-hidden', 'true');
+      const iconUrl = entry.icon || (entry.checked ? '/studio-icons/ribbon_checkbox_checked_16.png' : null);
+      if (iconUrl) {
+        const img = document.createElement('img');
+        img.src = iconUrl;
+        img.width = 16;
+        img.height = 16;
+        img.alt = '';
+        img.draggable = false;
+        ico.appendChild(img);
+      }
+      btn.appendChild(ico);
+
+      const lbl = document.createElement('span');
+      lbl.className = 'st-ctx-label';
+      lbl.textContent = entry.label;
+      btn.appendChild(lbl);
+
+      if (entry.shortcut) {
+        const sc = document.createElement('span');
+        sc.className = 'st-ctx-shortcut';
+        sc.textContent = entry.shortcut;
+        btn.appendChild(sc);
+      }
+
+      if (entry.submenu && entry.submenu.length > 0) {
+        const arrow = document.createElement('span');
+        arrow.className = 'st-ctx-arrow';
+        arrow.setAttribute('aria-hidden', 'true');
+        btn.appendChild(arrow);
+        const openSub = () => {
+          if (entry.disabled) return;
+          panel.querySelectorAll('.st-ctx-item.is-active').forEach((el) => el.classList.remove('is-active'));
+          btn.classList.add('is-active');
+          const r = btn.getBoundingClientRect();
+          renderLevel(entry.submenu!, level + 1, r.right, r.top, r);
+        };
+        btn.addEventListener('mouseenter', openSub);
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          openSub();
+        });
+      } else if (!entry.disabled) {
+        btn.addEventListener('mouseenter', () => {
+          panel.querySelectorAll('.st-ctx-item.is-active').forEach((el) => el.classList.remove('is-active'));
+          closeFrom(level + 1);
+        });
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          cleanup();
+          entry.onSelect?.();
+        });
+      }
+
+      panel.appendChild(btn);
+    }
+
+    host.appendChild(panel);
+    openPanels.push(panel);
+    clampPanel(panel, px, py, anchor);
+  };
+
+  const onMouseDown = (ev: MouseEvent) => {
+    const t = ev.target as Node | null;
+    if (t && openPanels.some((p) => p.contains(t))) return;
+    cleanup();
+  };
+  const onKeyDown = (ev: KeyboardEvent) => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      cleanup();
+    }
+  };
+  const onResizeOrScroll = () => cleanup();
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    closeFrom(0);
+    document.removeEventListener('mousedown', onMouseDown, true);
+    document.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener('resize', onResizeOrScroll);
+    window.removeEventListener('blur', onResizeOrScroll);
+    if (activeStandaloneCtxCleanup === cleanup) {
+      activeStandaloneCtxCleanup = null;
+    }
+    opts?.onClose?.();
+  };
+
+  activeStandaloneCtxCleanup = cleanup;
+  renderLevel(items, 0, x, y);
+  document.addEventListener('mousedown', onMouseDown, true);
+  document.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('resize', onResizeOrScroll);
+  window.addEventListener('blur', onResizeOrScroll);
+  return cleanup;
 }
 
 function buildInsertObjectSubmenu(parentId?: number): MenuEntry[] {
@@ -439,33 +1150,81 @@ function buildPropertiesViewportMenu(selection: StudioMenuSelectionItem[]): Menu
 
 function buildScriptEditorMenu(openCommandBar: () => void): MenuEntry[] {
   return [
-    { kind: 'item', label: 'Go to Definition', command: 'goToDefinitionAction', shortcut: 'F12' },
-    { kind: 'item', label: 'Find', command: 'findAction', shortcut: 'Ctrl+F' },
-    { kind: 'item', label: 'Find in All', command: 'findReplaceAction', shortcut: 'Ctrl+Shift+F' },
+    { kind: 'item', label: 'Undo', command: 'undoAction', shortcut: 'Ctrl+Z', icon: '/studio-icons/qab_undo.png' },
+    { kind: 'item', label: 'Redo', command: 'redoAction', shortcut: 'Ctrl+Y', icon: '/studio-icons/qab_redo.png' },
+    { kind: 'sep' },
+    { kind: 'item', label: 'Cut', command: 'cutAction', shortcut: 'Ctrl+X', icon: '/studio-icons/ribbon_cut_16.png' },
+    { kind: 'item', label: 'Copy', command: 'copyAction', shortcut: 'Ctrl+C', icon: '/studio-icons/ribbon_copy_16.png' },
+    { kind: 'item', label: 'Paste', command: 'pasteAction', shortcut: 'Ctrl+V', icon: '/studio-icons/ribbon_paste_16.png' },
+    { kind: 'item', label: 'Delete', command: 'deleteSelectedAction', shortcut: 'Del', icon: '/studio-icons/ctx_delete.png' },
+    { kind: 'sep' },
+    { kind: 'item', label: 'Select All', command: 'selectAllAction', shortcut: 'Ctrl+A', icon: '/studio-icons/ribbon_selectall_16.png' },
+    { kind: 'item', label: 'Go To Declaration', command: 'goToDefinitionAction', shortcut: 'F12', icon: '/studio-icons/ctx_gotoline.png' },
+    { kind: 'item', label: 'Find...', command: 'findAction', shortcut: 'Ctrl+F', icon: '/studio-icons/ctx_find.png' },
+    { kind: 'item', label: 'Replace...', command: 'findReplaceAction', shortcut: 'Ctrl+H', icon: '/studio-icons/ctx_replace.png' },
+    { kind: 'sep' },
+    { kind: 'item', label: 'Toggle Breakpoint', command: 'toggleBreakpointAction', shortcut: 'F9', icon: '/studio-icons/ctx_breakpoint.png' },
     { kind: 'sep' },
     { kind: 'item', label: 'Toggle Comment', command: 'commentSelectionAction', shortcut: 'Ctrl+/' },
-    { kind: 'item', label: 'Insert Comment', command: 'insertCommentAction' },
+    { kind: 'item', label: 'Format Selection', command: 'formatSelectionAction', icon: '/studio-icons/ctx_formatselection.png' },
+    { kind: 'item', label: 'Format Document', command: 'formatDocumentAction', shortcut: 'Alt+Shift+F', icon: '/studio-icons/ctx_formatdocument.png' },
     { kind: 'sep' },
-    { kind: 'item', label: 'Cut', command: 'cutAction', shortcut: 'Ctrl+X' },
-    { kind: 'item', label: 'Copy', command: 'copyAction', shortcut: 'Ctrl+C' },
-    { kind: 'item', label: 'Paste', command: 'pasteAction', shortcut: 'Ctrl+V' },
-    { kind: 'item', label: 'Select All', command: 'selectAllAction', shortcut: 'Ctrl+A' },
+    { kind: 'item', label: 'Expand All Folds', command: 'expandAllFoldsAction', shortcut: 'Ctrl+E', icon: '/studio-icons/ctx_expandall.png' },
+    { kind: 'item', label: 'Collapse All Folds', command: 'collapseAllFoldsAction', shortcut: 'Ctrl+Shift+E', icon: '/studio-icons/ctx_collapseall.png' },
     { kind: 'sep' },
-    { kind: 'item', label: 'Format Document', command: 'formatDocumentAction', shortcut: 'Alt+Shift+F' },
     {
       kind: 'item',
-      label: 'View',
-      submenu: [
-        { kind: 'item', label: 'Word Wrap', command: 'toggleWordWrapAction' },
-        { kind: 'item', label: 'Whitespace', command: 'toggleWhitespaceAction' },
-        { kind: 'item', label: 'Script Analysis', command: 'toggleScriptAnalysisDockAction' },
-        { kind: 'item', label: 'Output', command: 'toggleOutputWindowDockAction' },
-        { kind: 'item', label: 'Command Bar', command: 'viewCommandBarAction', onSelect: openCommandBar },
-      ],
+      label: 'Command Bar',
+      command: 'viewCommandBarAction',
+      icon: '/studio-icons/ribbon_commandbar_16.png',
+      onSelect: openCommandBar,
     },
-    { kind: 'item', label: 'Check for Errors', command: 'toggleScriptAnalysisDockAction', args: { mode: 'checkErrors' } },
+  ];
+}
+
+function buildPropertiesPanelMenu(): MenuEntry[] {
+  return [
+    { kind: 'item', label: 'Copy Value', command: 'copyPropertyValueAction', shortcut: 'Ctrl+C', icon: '/studio-icons/ribbon_copy_16.png' },
+    { kind: 'item', label: 'Paste Value', command: 'pastePropertyValueAction', shortcut: 'Ctrl+V', icon: '/studio-icons/ribbon_paste_16.png' },
+    { kind: 'item', label: 'Reset to Default', command: 'resetPropertyValueAction', icon: '/studio-icons/terrain/Reset.png' },
     { kind: 'sep' },
-    { kind: 'item', label: 'Publish to Roblox', command: 'publishToRobloxAction', shortcut: 'Alt+P' },
+    { kind: 'item', label: 'Collapse All Categories', command: 'collapseAllPropertyCategoriesAction', icon: '/studio-icons/ctx_collapseall.png' },
+    { kind: 'item', label: 'Expand All Categories', command: 'expandAllPropertyCategoriesAction', icon: '/studio-icons/ctx_expandall.png' },
+  ];
+}
+
+function buildOutputPanelMenu(): MenuEntry[] {
+  return [
+    { kind: 'item', label: 'Copy', command: 'outputCopyAction', shortcut: 'Ctrl+C', icon: '/studio-icons/ribbon_copy_16.png' },
+    { kind: 'sep' },
+    { kind: 'item', label: 'Select All', command: 'outputSelectAllAction', shortcut: 'Ctrl+A', icon: '/studio-icons/ribbon_selectall_16.png' },
+    { kind: 'item', label: 'Clear Output', command: 'clearOutputAction', icon: '/studio-icons/ctx_clear.png' },
+    { kind: 'sep' },
+    { kind: 'item', label: 'Show Timestamp', command: 'outputToggleTimestampAction' },
+    { kind: 'item', label: 'Show Context', command: 'outputToggleContextAction' },
+    { kind: 'item', label: 'Word Wrap', command: 'outputToggleWordWrapAction' },
+  ];
+}
+
+function buildDocTabPanelMenu(): MenuEntry[] {
+  return [
+    { kind: 'item', label: 'Close', command: 'closeTabAction', shortcut: 'Ctrl+F4', icon: '/studio-icons/ctx_close.png' },
+    { kind: 'item', label: 'Close Other Tabs', command: 'closeOtherTabsAction' },
+    { kind: 'item', label: 'Close All Tabs', command: 'closeAllTabsAction' },
+    { kind: 'item', label: 'Close Tabs to the Right', command: 'closeTabsToRightAction' },
+    { kind: 'sep' },
+    { kind: 'item', label: 'Copy Path', command: 'copyTabPathAction', icon: '/studio-icons/ribbon_copy_16.png' },
+  ];
+}
+
+function buildCommandBarPanelMenu(): MenuEntry[] {
+  return [
+    { kind: 'item', label: 'Cut', command: 'cutAction', shortcut: 'Ctrl+X', icon: '/studio-icons/ribbon_cut_16.png' },
+    { kind: 'item', label: 'Copy', command: 'copyAction', shortcut: 'Ctrl+C', icon: '/studio-icons/ribbon_copy_16.png' },
+    { kind: 'item', label: 'Paste', command: 'pasteAction', shortcut: 'Ctrl+V', icon: '/studio-icons/ribbon_paste_16.png' },
+    { kind: 'sep' },
+    { kind: 'item', label: 'Select All', command: 'selectAllAction', shortcut: 'Ctrl+A', icon: '/studio-icons/ribbon_selectall_16.png' },
+    { kind: 'item', label: 'Clear', command: 'clearCommandBarAction', icon: '/studio-icons/ctx_clear.png' },
   ];
 }
 
@@ -1818,6 +2577,53 @@ export function mountStudioMenus(api: StudioMenusApi): StudioMenusHandle {
   cmdInput.id = 'stm-cmdbar-input';
   cmdInput.placeholder = 'Run Studio Lua (e.g. local p = Instance.new("Part", workspace); print(p.Name))';
   cmdInput.autocomplete = 'off';
+  cmdInput.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const selStart = cmdInput.selectionStart ?? 0;
+    const selEnd = cmdInput.selectionEnd ?? 0;
+    const hasSelection = selEnd > selStart;
+    const isEmpty = cmdInput.value.length === 0;
+    const items = buildCommandBarContextMenu(
+      { hasSelection, isEmpty },
+      {
+        onCut: () => {
+          if (!hasSelection) return;
+          const selected = cmdInput.value.slice(selStart, selEnd);
+          void navigator.clipboard?.writeText?.(selected).catch(() => {});
+          cmdInput.value = cmdInput.value.slice(0, selStart) + cmdInput.value.slice(selEnd);
+          cmdInput.setSelectionRange(selStart, selStart);
+          cmdInput.focus();
+        },
+        onCopy: () => {
+          if (!hasSelection) return;
+          const selected = cmdInput.value.slice(selStart, selEnd);
+          void navigator.clipboard?.writeText?.(selected).catch(() => {});
+          cmdInput.focus();
+        },
+        onPaste: () => {
+          void navigator.clipboard?.readText?.().then((clip) => {
+            if (typeof clip !== 'string') return;
+            const s = cmdInput.selectionStart ?? cmdInput.value.length;
+            const e = cmdInput.selectionEnd ?? cmdInput.value.length;
+            cmdInput.value = cmdInput.value.slice(0, s) + clip + cmdInput.value.slice(e);
+            const next = s + clip.length;
+            cmdInput.setSelectionRange(next, next);
+            cmdInput.focus();
+          }).catch(() => {});
+        },
+        onSelectAll: () => {
+          cmdInput.focus();
+          cmdInput.select();
+        },
+        onClear: () => {
+          cmdInput.value = '';
+          cmdInput.focus();
+        },
+      },
+    );
+    openStudioContextMenu(ev.clientX, ev.clientY, items, { menuId: 'command-bar' });
+  });
   const cmdRunBtn = document.createElement('button');
   cmdRunBtn.type = 'button';
   cmdRunBtn.className = 'stm-btn is-primary';
@@ -1965,6 +2771,10 @@ export function mountStudioMenus(api: StudioMenusApi): StudioMenusHandle {
     panel.className = 'stm-menu';
     panel.setAttribute('role', 'menu');
     panel.dataset.menuLevel = String(level);
+    panel.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
     if (opts?.searchableClasses) {
       panel.dataset.insertObjectMenu = '1';
       panel.dataset.insertClassCount = String(RECOVERED_CLASS_COUNT);
@@ -2000,19 +2810,39 @@ export function mountStudioMenus(api: StudioMenusApi): StudioMenusHandle {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'stm-menu-item';
-        btn.setAttribute('role', 'menuitem');
+        btn.setAttribute('role', entry.checked !== undefined ? 'menuitemcheckbox' : 'menuitem');
+        if (entry.checked !== undefined) {
+          btn.setAttribute('aria-checked', entry.checked ? 'true' : 'false');
+        }
+        if (entry.disabled) {
+          btn.disabled = true;
+          btn.classList.add('is-disabled');
+        }
         if (entry.id) btn.dataset.menuId = entry.id;
         if (entry.command) btn.dataset.command = entry.command;
         if (entry.insertClass) btn.dataset.insertClass = entry.insertClass;
 
-        const left = document.createElement('span');
-        left.className = 'stm-menu-item-left';
+        const ico = document.createElement('span');
+        ico.className = 'stm-menu-icon';
+        ico.setAttribute('aria-hidden', 'true');
+        const iconUrl = entry.icon || (entry.checked ? '/studio-icons/ribbon_checkbox_checked_16.png' : null);
         if (entry.swatchRgb) {
           const sw = document.createElement('span');
           sw.className = 'stm-menu-swatch';
           sw.style.backgroundColor = `rgb(${entry.swatchRgb[0]}, ${entry.swatchRgb[1]}, ${entry.swatchRgb[2]})`;
-          left.append(sw);
+          ico.append(sw);
+        } else if (iconUrl) {
+          const img = document.createElement('img');
+          img.src = iconUrl;
+          img.width = 16;
+          img.height = 16;
+          img.alt = '';
+          img.draggable = false;
+          ico.append(img);
         }
+
+        const left = document.createElement('span');
+        left.className = 'stm-menu-item-left';
         const lbl = document.createElement('span');
         lbl.className = 'stm-menu-item-label';
         lbl.textContent = entry.label || '';
@@ -2028,17 +2858,18 @@ export function mountStudioMenus(api: StudioMenusApi): StudioMenusHandle {
         }
         if (entry.shortcut) {
           const sc = document.createElement('span');
+          sc.className = 'stm-menu-shortcut';
           sc.textContent = entry.shortcut;
           right.append(sc);
         }
         if (entry.submenu) {
           const arrow = document.createElement('span');
           arrow.className = 'stm-menu-arrow';
-          arrow.textContent = '>';
+          arrow.setAttribute('aria-hidden', 'true');
           right.append(arrow);
         }
 
-        btn.append(left, right);
+        btn.append(ico, left, right);
 
         if (entry.submenu) {
           const openSub = () => {
@@ -2125,12 +2956,24 @@ export function mountStudioMenus(api: StudioMenusApi): StudioMenusHandle {
     let entries: MenuEntry[];
     let title: string;
 
-    if (norm === 'properties' || norm === 'viewport') {
+    if (norm === 'properties') {
+      entries = buildPropertiesPanelMenu();
+      title = 'Properties';
+    } else if (norm === 'viewport') {
       entries = buildPropertiesViewportMenu(selection);
-      title = norm === 'properties' ? 'Properties' : 'Viewport';
+      title = 'Viewport';
     } else if (norm === 'script' || norm === 'editor' || norm === 'script-editor') {
       entries = buildScriptEditorMenu(openCommandBar);
       title = 'Script Editor';
+    } else if (norm === 'output') {
+      entries = buildOutputPanelMenu();
+      title = 'Output';
+    } else if (norm === 'doctab' || norm === 'doc-tab') {
+      entries = buildDocTabPanelMenu();
+      title = 'Document Tab';
+    } else if (norm === 'commandbar' || norm === 'command-bar') {
+      entries = buildCommandBarPanelMenu();
+      title = 'Command Bar';
     } else {
       entries = buildExplorerMenu(selection, openCommandBar);
       title = selection.length > 0 ? `Explorer: ${selection[0].name}` : 'Explorer';

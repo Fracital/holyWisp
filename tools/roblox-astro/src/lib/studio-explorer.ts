@@ -14,6 +14,11 @@
 export const EXPLORER_TREE_SELECTOR = '#st-explorer-tree';
 export const EXPLORER_ROW_CLASS = 'st-exp-row';
 export const EXPLORER_SELECTED_CLASS = 'is-selected';
+export const EXPLORER_DROP_TARGET_CLASS = 'is-drop-target';
+export const EXPLORER_DRAGGING_CLASS = 'is-dragging';
+export const EXPLORER_ROW_HEIGHT_PX = 22;
+export const EXPLORER_INDENT_PX = 14;
+export const EXPLORER_BASE_PAD_PX = 6;
 export const PROPERTIES_BODY_SELECTOR = '#st-properties-body';
 
 export interface ExplorerNodeData {
@@ -176,7 +181,7 @@ function createRowElement(
     spec.kind === 'exp'
       ? `${EXPLORER_ROW_CLASS}${spec.selected ? ` ${EXPLORER_SELECTED_CLASS}` : ''}`
       : `${EXPLORER_ROW_CLASS} st-exp-row-live${spec.selected ? ` ${EXPLORER_SELECTED_CLASS}` : ''}`;
-  row.style.paddingLeft = `${spec.depth * 14 + 8}px`;
+  row.style.paddingLeft = `${spec.depth * EXPLORER_INDENT_PX + EXPLORER_BASE_PAD_PX}px`;
 
   if (spec.kind === 'exp') {
     row.dataset.expId = String(spec.id);
@@ -201,6 +206,7 @@ function createRowElement(
     img.className = 'st-exp-twisty-img';
     img.src = `/studio-icons/explorer_${spec.open ? 'expanded' : 'collapsed'}_${spec.themeKey}.png`;
     img.alt = '';
+    img.draggable = false;
     twisty.appendChild(img);
   }
   row.appendChild(twisty);
@@ -237,6 +243,7 @@ function createRowElement(
     const plusImg = document.createElement('img');
     plusImg.src = `/studio-icons/explorer_plus_${spec.themeKey}.png`;
     plusImg.alt = '';
+    plusImg.draggable = false;
     addBtn.appendChild(plusImg);
     row.appendChild(addBtn);
   }
@@ -251,7 +258,7 @@ function patchRowElement(
   renderClassIconHtml?: (className: string, icon: string, cls: string) => string,
 ): void {
   if (prev.depth !== next.depth) {
-    el.style.paddingLeft = `${next.depth * 14 + 8}px`;
+    el.style.paddingLeft = `${next.depth * EXPLORER_INDENT_PX + EXPLORER_BASE_PAD_PX}px`;
   }
   if (prev.draggable !== next.draggable) {
     el.draggable = next.draggable;
@@ -260,16 +267,31 @@ function patchRowElement(
     el.classList.toggle(EXPLORER_SELECTED_CLASS, next.selected);
   }
 
-  // Patch twisty if children/open/theme changed
-  if (prev.hasKids !== next.hasKids || prev.open !== next.open || prev.themeKey !== next.themeKey) {
+  // Patch twisty if children/open/theme/liveNodeKey changed
+  if (
+    prev.hasKids !== next.hasKids ||
+    prev.open !== next.open ||
+    prev.themeKey !== next.themeKey ||
+    prev.liveNodeKey !== next.liveNodeKey
+  ) {
     const twisty = el.querySelector('.st-exp-twisty') as HTMLElement | null;
     if (twisty) {
+      if (next.kind === 'exp') {
+        twisty.dataset.twistyId = String(next.id);
+      } else if (next.kind === 'live-node') {
+        if (next.hasKids && next.liveNodeKey) {
+          twisty.dataset.liveTwisty = next.liveNodeKey;
+        } else {
+          delete twisty.dataset.liveTwisty;
+        }
+      }
       if (next.hasKids) {
         let img = twisty.querySelector('img.st-exp-twisty-img') as HTMLImageElement | null;
         if (!img) {
           img = document.createElement('img');
           img.className = 'st-exp-twisty-img';
           img.alt = '';
+          img.draggable = false;
           twisty.appendChild(img);
         }
         const wantSrc = `/studio-icons/explorer_${next.open ? 'expanded' : 'collapsed'}_${next.themeKey}.png`;
@@ -478,8 +500,8 @@ export function createStudioExplorerController(host: StudioExplorerHost): Studio
                 ? `live-node:${escapeAttr(liveKey)}`
                 : '';
         if (!key) return;
-        const padLeft = parseInt(el.style.paddingLeft || '8', 10);
-        const depth = Math.max(0, Math.round((padLeft - 8) / 14));
+        const padLeft = parseInt(el.style.paddingLeft || String(EXPLORER_BASE_PAD_PX), 10);
+        const depth = Math.max(0, Math.round((padLeft - EXPLORER_BASE_PAD_PX) / EXPLORER_INDENT_PX));
         const nameText = el.querySelector('.st-exp-name')?.textContent || '';
         const twistyImg = el.querySelector('.st-exp-twisty-img') as HTMLImageElement | null;
         const hasKids = Boolean(twistyImg);
@@ -869,7 +891,8 @@ export function createStudioExplorerController(host: StudioExplorerHost): Studio
         const { byParent } = buildIndex();
         const expanded = host.getExpandedNodes();
         const kids = byParent.get(activeId) || [];
-        const extras = host.getLiveExtrasFor?.(host.getNodes().find((n) => n.id === activeId)!) || [];
+        const activeNode = host.getNodes().find((n) => n.id === activeId);
+        const extras = activeNode ? host.getLiveExtrasFor?.(activeNode) || [] : [];
         if (kids.length > 0 || extras.length > 0) {
           if (!expanded.has(activeId)) {
             expanded.add(activeId);
@@ -920,7 +943,8 @@ export function createStudioExplorerController(host: StudioExplorerHost): Studio
       }
 
       if (ev.key === 'Delete' || ev.key === 'Backspace') {
-        const hasSel = activeId > 0 || host.getSelectedIds().size > 0 || host.getLiveSelection?.().livePartId !== null;
+        const hasLivePart = (host.getLiveSelection?.()?.livePartId ?? null) !== null;
+        const hasSel = activeId > 0 || host.getSelectedIds().size > 0 || hasLivePart;
         if (hasSel) {
           ev.preventDefault();
           ev.stopPropagation();

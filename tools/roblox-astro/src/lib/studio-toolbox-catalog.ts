@@ -1365,7 +1365,7 @@ export function createToolboxTooltipController(opts: ToolboxTooltipOptions = {})
 
     const creatorEl = document.createElement('div');
     creatorEl.className = 'st-tb-hover-preview-meta';
-    creatorEl.textContent = `By ${entry.creatorName}${entry.creatorVerified ? ' (Verified)' : ''} · #${entry.assetId}`;
+    creatorEl.textContent = `By ${entry.creatorName}${entry.creatorVerified ? ' (Verified)' : ''} | #${entry.assetId}`;
     el.appendChild(creatorEl);
 
     const costEl = document.createElement('div');
@@ -1457,7 +1457,7 @@ export function createToolboxTooltipController(opts: ToolboxTooltipOptions = {})
 
 export function createToolboxCardElement(
   entry: ToolboxCatalogEntry,
-  opts: { thumbSrc: string; isFallback?: boolean; unavailable?: boolean },
+  opts: { thumbSrc: string; fallbackSrc?: string; isFallback?: boolean; unavailable?: boolean },
 ): HTMLDivElement {
   const card = document.createElement('div');
   card.className = opts.unavailable ? 'st-tb-card is-unavailable' : 'st-tb-card';
@@ -1471,10 +1471,29 @@ export function createToolboxCardElement(
   const thumbWrap = document.createElement('div');
   thumbWrap.className = 'st-tb-thumb-wrap';
   const img = document.createElement('img');
-  img.src = opts.thumbSrc;
+  const fallbackSrc =
+    opts.fallbackSrc ||
+    (entry.category === 'audio'
+      ? '/studio-icons/shared_audio.png'
+      : entry.category === 'plugins'
+        ? '/studio-icons/ribbon_manageplugins_32.png'
+        : entry.category === 'decals'
+          ? '/studio-icons/ribbon_imagelabel_32.png'
+          : entry.category === 'meshes'
+            ? '/studio-icons/ribbon_part_32.png'
+            : '/studio-icons/ribbon_toolbox_32.png');
+  img.src = opts.thumbSrc || fallbackSrc;
   img.alt = '';
   img.draggable = false;
-  if (opts.isFallback) img.classList.add('is-fallback');
+  if (opts.isFallback || !opts.thumbSrc) {
+    img.classList.add('is-fallback');
+  } else {
+    img.addEventListener('error', () => {
+      if (img.src.endsWith(fallbackSrc)) return;
+      img.src = fallbackSrc;
+      img.classList.add('is-fallback');
+    });
+  }
   thumbWrap.appendChild(img);
 
   const metaWrap = document.createElement('div');

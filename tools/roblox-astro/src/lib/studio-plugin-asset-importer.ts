@@ -381,21 +381,21 @@ function injectStyles(): void {
   style.id = STYLE_ELEMENT_ID;
   style.textContent = `
 .st-ai-root {
-  --st-ai-bg: var(--st-surface, #f3f3f3);
-  --st-ai-panel: var(--st-panel-bg, #ffffff);
-  --st-ai-panel-alt: var(--st-tabstrip-bg, #f7f7f7);
-  --st-ai-border: var(--st-border, #d4d4d4);
+  --st-ai-bg: var(--st-modal-bg, #f8f8f8);
+  --st-ai-panel: var(--st-dock-bg, #ffffff);
+  --st-ai-panel-alt: var(--st-dock-row-alt, #f7f7f7);
+  --st-ai-border: var(--st-group-sep, #e3e3e3);
   --st-ai-fg: var(--st-fg, #1f1f1f);
-  --st-ai-fg-muted: var(--st-fg-muted, #606060);
-  --st-ai-hover: var(--st-hover, rgba(0, 0, 0, 0.05));
+  --st-ai-fg-muted: var(--st-muted, #61656b);
+  --st-ai-hover: var(--st-dock-row-hover, #e8f1fc);
   --st-ai-selected: var(--st-selection-fill, #d6e6fa);
   --st-ai-selected-fg: var(--st-selection-text, #183b6b);
-  --st-ai-accent: #0074e0;
-  --st-ai-accent-hover: #005fb8;
+  --st-ai-accent: var(--st-accent, #2f6fbf);
+  --st-ai-accent-hover: var(--st-accent-hover, #245ca3);
   --st-ai-accent-fg: #ffffff;
-  --st-ai-input-bg: #ffffff;
-  --st-ai-input-border: #c2c2c2;
-  --st-ai-section-bg: #eaeaea;
+  --st-ai-input-bg: var(--st-input-bg, #ffffff);
+  --st-ai-input-border: var(--st-input-border, #cfd0d4);
+  --st-ai-section-bg: var(--st-dock-title-bg, #e3e3e3);
   --st-ai-viewport-bg: #d9e1ea;
   --st-ai-grid: rgba(50, 70, 95, 0.22);
   --st-ai-warn: #d48806;
@@ -416,21 +416,25 @@ function injectStyles(): void {
   overflow: hidden;
 }
 
-html[data-studio-theme="dark"] .st-ai-root {
-  --st-ai-bg: var(--st-surface, #252526);
-  --st-ai-panel: var(--st-panel-bg, #2e2e2e);
-  --st-ai-panel-alt: var(--st-tabstrip-bg, #282828);
-  --st-ai-border: var(--st-border, #3e3e42);
-  --st-ai-fg: var(--st-fg, #e6e6e6);
-  --st-ai-fg-muted: var(--st-fg-muted, #a0a0a0);
-  --st-ai-hover: var(--st-hover, rgba(255, 255, 255, 0.06));
-  --st-ai-selected: var(--st-selection-fill, #0b5a9e);
-  --st-ai-selected-fg: var(--st-selection-text, #ffffff);
-  --st-ai-input-bg: #222222;
-  --st-ai-input-border: #4a4a4e;
-  --st-ai-section-bg: #353538;
+html[data-studio-theme="dark"] .st-ai-root,
+[data-theme="dark"] .st-ai-root {
+  --st-ai-bg: var(--st-modal-bg, #323235);
+  --st-ai-panel: var(--st-dock-bg, #303033);
+  --st-ai-panel-alt: var(--st-dock-row-alt, #2c2c2f);
+  --st-ai-border: var(--st-group-sep, #3e3e42);
+  --st-ai-fg: var(--st-fg, #d2d2d6);
+  --st-ai-fg-muted: var(--st-muted, #a0a0a6);
+  --st-ai-hover: var(--st-dock-row-hover, #3a3a3e);
+  --st-ai-selected: var(--st-selection-fill, #3a4a63);
+  --st-ai-selected-fg: var(--st-selection-text, #eaf2ff);
+  --st-ai-input-bg: var(--st-input-bg, #29292c);
+  --st-ai-input-border: var(--st-input-border, #48484d);
+  --st-ai-section-bg: var(--st-dock-title-bg, #38383b);
   --st-ai-viewport-bg: #1e2229;
   --st-ai-grid: rgba(180, 200, 225, 0.14);
+  --st-ai-warn: #f0a83c;
+  --st-ai-err: #f26b6b;
+  --st-ai-ok: #3fb950;
 }
 
 .st-ai-root *, .st-ai-root *::before, .st-ai-root *::after {
@@ -441,19 +445,21 @@ html[data-studio-theme="dark"] .st-ai-root {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  background: var(--st-ai-panel);
+  height: 36px;
+  padding: 0 10px;
+  background: var(--st-ai-panel-alt);
   border-bottom: 1px solid var(--st-ai-border);
   flex-shrink: 0;
 }
 
 .st-ai-title {
   font-weight: 600;
-  font-size: 13px;
+  font-size: 12px;
   display: flex;
   align-items: center;
   gap: 6px;
   margin-right: 4px;
+  color: var(--st-dock-title-fg, var(--st-ai-fg));
 }
 
 .st-ai-title img {
@@ -498,6 +504,11 @@ html[data-studio-theme="dark"] .st-ai-root {
 
 .st-ai-icon-btn:hover {
   background: var(--st-ai-hover);
+}
+
+.st-ai-icon-btn:focus-visible {
+  outline: 1px solid var(--st-ai-accent);
+  outline-offset: 1px;
 }
 
 .st-ai-icon-btn img {
@@ -563,6 +574,11 @@ html[data-studio-theme="dark"] .st-ai-root {
   background: var(--st-ai-hover);
 }
 
+.st-ai-mini-btn:focus-visible {
+  outline: 1px solid var(--st-ai-accent);
+  outline-offset: 1px;
+}
+
 .st-ai-mini-btn.is-active {
   background: var(--st-ai-selected);
   color: var(--st-ai-selected-fg);
@@ -601,9 +617,13 @@ html[data-studio-theme="dark"] .st-ai-root {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 9px;
-  color: var(--st-ai-fg-muted);
   flex-shrink: 0;
+}
+
+.st-ai-twisty img {
+  width: 12px;
+  height: 12px;
+  display: block;
 }
 
 .st-ai-tree-cb {
@@ -759,7 +779,13 @@ html[data-studio-theme="dark"] .st-ai-root {
   filter: brightness(0.97);
 }
 
-html[data-studio-theme="dark"] .st-ai-section-hdr:hover {
+.st-ai-section-hdr:focus-visible {
+  outline: 1px solid var(--st-ai-accent);
+  outline-offset: -1px;
+}
+
+html[data-studio-theme="dark"] .st-ai-section-hdr:hover,
+[data-theme="dark"] .st-ai-section-hdr:hover {
   filter: brightness(1.08);
 }
 
@@ -773,7 +799,7 @@ html[data-studio-theme="dark"] .st-ai-section-hdr:hover {
 
 .st-ai-prop-row {
   display: grid;
-  grid-template-columns: minmax(150px, 44%) 1fr;
+  grid-template-columns: minmax(150px, 44%) minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   padding: 3px 12px;
@@ -807,9 +833,15 @@ html[data-studio-theme="dark"] .st-ai-section-hdr:hover {
   background: var(--st-ai-input-bg);
   color: var(--st-ai-fg);
   border: 1px solid var(--st-ai-input-border);
-  border-radius: 3px;
+  border-radius: 2px;
   font-size: 12px;
   font-family: inherit;
+  outline: none;
+}
+
+.st-ai-input:focus,
+.st-ai-select:focus {
+  border-color: var(--st-input-focus, var(--st-ai-accent));
 }
 
 .st-ai-readonly {
@@ -846,8 +878,9 @@ html[data-studio-theme="dark"] .st-ai-section-hdr:hover {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 10px;
-  background: var(--st-ai-panel);
+  height: 40px;
+  padding: 0 10px;
+  background: var(--st-ai-panel-alt);
   border-top: 1px solid var(--st-ai-border);
   flex-shrink: 0;
 }
@@ -878,9 +911,9 @@ html[data-studio-theme="dark"] .st-ai-section-hdr:hover {
 .st-ai-btn {
   height: 26px;
   padding: 0 14px;
-  border-radius: 3px;
+  border-radius: 2px;
   border: 1px solid var(--st-ai-input-border);
-  background: var(--st-ai-panel-alt);
+  background: var(--st-ai-panel);
   color: var(--st-ai-fg);
   font-size: 12px;
   font-weight: 500;
@@ -889,6 +922,11 @@ html[data-studio-theme="dark"] .st-ai-section-hdr:hover {
 
 .st-ai-btn:hover {
   background: var(--st-ai-hover);
+}
+
+.st-ai-btn:focus-visible {
+  outline: 1px solid var(--st-ai-accent);
+  outline-offset: 1px;
 }
 
 .st-ai-btn-primary {
@@ -912,7 +950,10 @@ html[data-studio-theme="dark"] .st-ai-section-hdr:hover {
 
 function isDarkTheme(): boolean {
   if (typeof document === 'undefined') return false;
-  return document.documentElement.getAttribute('data-studio-theme') === 'dark';
+  return (
+    document.documentElement.getAttribute('data-studio-theme') === 'dark' ||
+    document.documentElement.getAttribute('data-theme') === 'dark'
+  );
 }
 
 function formatBounds(m: ImportedMeshData | null, scale: number): string {
@@ -1392,7 +1433,21 @@ export function renderAssetImporterDialog(
   container.innerHTML = '';
   const root = document.createElement('div');
   root.className = 'st-ai-root';
-  root.addEventListener('contextmenu', (ev) => ev.preventDefault());
+  root.addEventListener('contextmenu', (ev) => {
+    const t = ev.target as HTMLElement | null;
+    if (
+      t &&
+      (t.isContentEditable ||
+        t.tagName === 'TEXTAREA' ||
+        (t.tagName === 'INPUT' &&
+          /^(text|search|number|url|email|password|tel)$/i.test(
+            (t as HTMLInputElement).type || 'text',
+          )))
+    ) {
+      return;
+    }
+    ev.preventDefault();
+  });
   container.appendChild(root);
 
   // Hidden real file input for .obj / .glb / .stl selection.
@@ -1636,7 +1691,15 @@ export function renderAssetImporterDialog(
       const twisty = document.createElement('span');
       twisty.className = 'st-ai-twisty';
       if (node.children.length > 0) {
-        twisty.textContent = node.expanded ? 'v' : '>';
+        const ti = document.createElement('img');
+        const dark = isDarkTheme();
+        ti.src = node.expanded
+          ? (dark ? '/studio-icons/explorer_expanded_dark.png' : '/studio-icons/explorer_expanded_light.png')
+          : (dark ? '/studio-icons/explorer_collapsed_dark.png' : '/studio-icons/explorer_collapsed_light.png');
+        ti.alt = '';
+        ti.width = 12;
+        ti.height = 12;
+        twisty.appendChild(ti);
         twisty.addEventListener('click', (ev) => {
           ev.stopPropagation();
           node.expanded = !node.expanded;
@@ -1782,9 +1845,17 @@ export function renderAssetImporterDialog(
     const hdr = document.createElement('button');
     hdr.type = 'button';
     hdr.className = 'st-ai-section-hdr';
-    const arrow = document.createElement('span');
-    arrow.style.fontSize = '9px';
-    arrow.textContent = collapsedSections.has(id) ? '>' : 'v';
+    const arrow = document.createElement('img');
+    arrow.width = 12;
+    arrow.height = 12;
+    arrow.alt = '';
+    const updateArrow = () => {
+      const dark = isDarkTheme();
+      arrow.src = collapsedSections.has(id)
+        ? (dark ? '/studio-icons/explorer_collapsed_dark.png' : '/studio-icons/explorer_collapsed_light.png')
+        : (dark ? '/studio-icons/explorer_expanded_dark.png' : '/studio-icons/explorer_expanded_light.png');
+    };
+    updateArrow();
     hdr.appendChild(arrow);
     hdr.appendChild(document.createTextNode(label));
     hdr.addEventListener('click', () => {
@@ -1794,7 +1865,7 @@ export function renderAssetImporterDialog(
         collapsedSections.add(id);
       }
       sec.classList.toggle('is-collapsed');
-      arrow.textContent = collapsedSections.has(id) ? '>' : 'v';
+      updateArrow();
     });
     const secBody = document.createElement('div');
     secBody.className = 'st-ai-section-body';

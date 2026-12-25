@@ -65,6 +65,9 @@ export interface PersistedWindowLayout {
   autoHide?: Record<PanelId, AutoHideEdge>;
   floatRects?: Record<PanelId, FloatRect>;
   panelHeights?: Record<PanelId, number>;
+  ribbonMinimized?: boolean;
+  qabBelowRibbon?: boolean;
+  qabHiddenButtons?: string[];
 }
 
 export interface StudioWindowManagerOptions {
@@ -99,6 +102,10 @@ export interface StudioWindowManager {
   togglePanelAutoHide(panelId: PanelId): void;
   /** Close a panel (hides it and invokes onPanelClose if provided). */
   closePanel(panelId: PanelId): void;
+  /** Minimize or expand the ribbon body (Studio Ctrl+F1). */
+  setRibbonMinimized(minimized: boolean): void;
+  /** Move Quick Access Toolbar below or above the ribbon. */
+  setQabBelowRibbon(below: boolean): void;
   /** Reset all panels, sizes, and tab groups to Studio 0.578 defaults and clear storage. */
   resetLayout(): void;
   /** Detach all listeners, observers, and overlays. */
@@ -282,6 +289,9 @@ function createDefaultLayout(): PersistedWindowLayout {
     autoHide: {},
     floatRects: {},
     panelHeights: {},
+    ribbonMinimized: false,
+    qabBelowRibbon: false,
+    qabHiddenButtons: [],
   };
 }
 
@@ -846,72 +856,49 @@ body[data-theme="dark"] .st-wm-compass-btn,
   border-radius: 1px;
 }
 
-/* Titlebar Right-Click Context Menu */
-.st-wm-ctx-menu {
-  position: fixed;
-  z-index: 4200;
-  min-width: 176px;
-  padding: 4px 0;
-  background: var(--st-dock-bg, #ffffff);
-  color: var(--st-fg, #1f1f1f);
-  border: 1px solid var(--st-dock-title-border, #b6b6b6);
-  border-radius: 4px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
-  font-size: 12px;
+/* Ribbon Minimize & Quick Access Toolbar Below-Ribbon Layout (QtitanRibbon parity) */
+#studio-app.st-wm-ribbon-minimized #st-ribbon-body,
+body.st-wm-ribbon-minimized #st-ribbon-body {
+  display: none !important;
+}
+
+.st-wm-qab-below-bar {
+  flex: 0 0 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  gap: 2px;
+  background: var(--st-ribbon-bg, #ffffff);
+  border-bottom: 1px solid var(--st-ribbon-border, #d4d4d4);
+  box-sizing: border-box;
   user-select: none;
 }
 
-.st-wm-ctx-item {
-  position: relative;
-  display: flex;
+.st-wm-qab-below-bar[hidden] {
+  display: none !important;
+}
+
+.st-wm-qab-below-bar > .st-qab {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  padding: 5px 12px;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
   border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
 }
 
-.st-wm-ctx-item:hover:not(:disabled),
-.st-wm-ctx-item:focus-visible:not(:disabled) {
-  background: #0078d4;
-  color: #ffffff;
-  outline: none;
+.st-wm-qab-hidden-btn {
+  display: none !important;
 }
 
-.st-wm-ctx-item:disabled {
+.st-ctx-menu .st-ctx-item:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
-.st-wm-ctx-sep {
-  height: 1px;
-  margin: 4px 0;
-  background: var(--st-dock-title-border, #d8d8d8);
-}
-
-.st-wm-ctx-sub {
-  position: absolute;
-  left: 100%;
-  top: -4px;
-  min-width: 150px;
-  padding: 4px 0;
-  background: var(--st-dock-bg, #ffffff);
-  color: var(--st-fg, #1f1f1f);
-  border: 1px solid var(--st-dock-title-border, #b6b6b6);
-  border-radius: 4px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
-  display: none;
-}
-
-.st-wm-ctx-item.has-sub:hover > .st-wm-ctx-sub,
-.st-wm-ctx-item.has-sub.is-open > .st-wm-ctx-sub {
-  display: block;
+.st-ctx-menu .st-ctx-item:disabled:hover {
+  background: transparent;
 }
 `;
   document.head.appendChild(style);
@@ -966,6 +953,28 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
   const splitRight = document.getElementById('st-split-right') as HTMLElement | null;
   const splitProps = document.getElementById('st-split-props') as HTMLElement | null;
   const docStripEl = document.getElementById('st-docstrip') as HTMLElement | null;
+  const studioAppEl = document.getElementById('studio-app') as HTMLElement | null;
+  const studioEditorEl = document.getElementById('studio-editor') as HTMLElement | null;
+  const topbarEl = document.getElementById('st-topbar') as HTMLElement | null;
+  const qabEl = document.getElementById('st-qab') as HTMLElement | null;
+  const tabsEl = document.getElementById('st-tabs') as HTMLElement | null;
+  const ribbonBodyEl = document.getElementById('st-ribbon-body') as HTMLElement | null;
+
+  // Optional below-ribbon host bar for Quick Access Toolbar (QtitanRibbon parity)
+  let qabBelowBarEl = document.getElementById('st-wm-qab-below-bar') as HTMLElement | null;
+  if (studioEditorEl && !qabBelowBarEl) {
+    qabBelowBarEl = document.createElement('div');
+    qabBelowBarEl.className = 'st-wm-qab-below-bar';
+    qabBelowBarEl.id = 'st-wm-qab-below-bar';
+    qabBelowBarEl.hidden = true;
+    if (workspaceEl && workspaceEl.parentElement === studioEditorEl) {
+      studioEditorEl.insertBefore(qabBelowBarEl, workspaceEl);
+    } else if (ribbonBodyEl && ribbonBodyEl.parentElement === studioEditorEl) {
+      ribbonBodyEl.insertAdjacentElement('afterend', qabBelowBarEl);
+    } else {
+      studioEditorEl.appendChild(qabBelowBarEl);
+    }
+  }
 
   // Create dedicated bottom dock container inside .st-center-col and center dock inside #st-viewport-wrap
   let bottomDockEl = centerCol?.querySelector('.st-wm-bottom-dock') as HTMLElement | null;
@@ -1171,6 +1180,11 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
           p.groupId = null;
         }
       }
+      merged.ribbonMinimized = Boolean(parsed.ribbonMinimized);
+      merged.qabBelowRibbon = Boolean(parsed.qabBelowRibbon);
+      merged.qabHiddenButtons = Array.isArray(parsed.qabHiddenButtons)
+        ? parsed.qabHiddenButtons.filter((v): v is string => typeof v === 'string')
+        : [];
       return merged;
     } catch {
       return def;
@@ -1340,107 +1354,419 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     }
   }
 
-  function openTitlebarContextMenu(ev: MouseEvent, panelId: PanelId): void {
-    ev.preventDefault();
-    ev.stopPropagation();
+  interface StudioCtxItemOpts {
+    disabled?: boolean;
+    icon?: string;
+    checked?: boolean;
+    shortcut?: string;
+    keepOpen?: boolean;
+  }
+
+  function createStudioCtxMenu(kind: string, meta?: string): HTMLDivElement {
     closeCtxMenu();
-
-    const st = ensurePanelState(panelId);
     const menu = document.createElement('div');
-    menu.className = 'st-wm-ctx-menu';
+    menu.className = 'st-ctx-menu';
     menu.setAttribute('role', 'menu');
-    menu.dataset.wmCtxPanel = panelId;
+    menu.dataset.wmCtxKind = kind;
+    if (meta) menu.dataset.wmCtxPanel = meta;
+    menu.style.zIndex = String(Math.max(4200, topFloatZ + 20));
+    menu.addEventListener('contextmenu', (ce) => {
+      ce.preventDefault();
+      ce.stopPropagation();
+    });
+    return menu;
+  }
 
-    const addItem = (
-      label: string,
-      onClick: () => void,
-      disabled = false,
-    ): HTMLButtonElement => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'st-wm-ctx-item';
-      btn.setAttribute('role', 'menuitem');
-      btn.textContent = label;
-      btn.disabled = disabled;
+  function addStudioCtxItem(
+    menu: HTMLDivElement,
+    label: string,
+    onClick: () => void,
+    itemOpts?: StudioCtxItemOpts,
+  ): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'st-ctx-item';
+    btn.setAttribute('role', 'menuitem');
+    if (itemOpts?.disabled) {
+      btn.disabled = true;
+    }
+
+    const ico = document.createElement('span');
+    ico.className = 'st-ctx-icon';
+    ico.setAttribute('aria-hidden', 'true');
+    const iconSrc = itemOpts?.icon
+      ? itemOpts.icon
+      : itemOpts?.checked
+        ? '/studio-icons/ribbon_checkbox_checked_16.png'
+        : '';
+    if (iconSrc) {
+      const im = document.createElement('img');
+      im.src = iconSrc;
+      im.width = 16;
+      im.height = 16;
+      im.alt = '';
+      im.draggable = false;
+      ico.appendChild(im);
+    }
+    btn.appendChild(ico);
+
+    const lbl = document.createElement('span');
+    lbl.className = 'st-ctx-label';
+    lbl.textContent = label;
+    btn.appendChild(lbl);
+
+    if (itemOpts?.shortcut) {
+      const sc = document.createElement('span');
+      sc.className = 'st-ctx-shortcut';
+      sc.textContent = itemOpts.shortcut;
+      btn.appendChild(sc);
+    }
+
+    if (!itemOpts?.disabled) {
       btn.addEventListener('click', (ce) => {
         ce.stopPropagation();
-        closeCtxMenu();
-        if (!disabled) onClick();
-      });
-      menu.appendChild(btn);
-      return btn;
-    };
-
-    const addSep = () => {
-      const sep = document.createElement('div');
-      sep.className = 'st-wm-ctx-sep';
-      menu.appendChild(sep);
-    };
-
-    if (st.zone === 'float') {
-      addItem('Re-dock', () => dockPanel(panelId, st.lastDockedZone || getSpec(panelId).defaultZone));
-    } else {
-      addItem('Float', () => togglePanelFloat(panelId));
-    }
-
-    addSep();
-    addItem('Dock Left', () => dockPanel(panelId, 'left'), st.zone === 'left' && !st.autoHide);
-    addItem('Dock Right', () => dockPanel(panelId, 'right'), st.zone === 'right' && !st.autoHide);
-    addItem('Dock Bottom', () => dockPanel(panelId, 'bottom'), st.zone === 'bottom' && !st.autoHide);
-    addItem(st.autoHide ? 'Pin (Disable Auto-Hide)' : 'Auto-Hide', () => togglePanelAutoHide(panelId));
-
-    // Submenu: Tabify with...
-    const otherIds = Array.from(panelEls.keys()).filter((id) => id !== panelId);
-    if (otherIds.length > 0) {
-      const tabItem = document.createElement('div');
-      tabItem.className = 'st-wm-ctx-item has-sub';
-      tabItem.setAttribute('role', 'menuitem');
-      tabItem.tabIndex = 0;
-      const lbl = document.createElement('span');
-      lbl.textContent = 'Tabify with...';
-      const arrow = document.createElement('span');
-      arrow.textContent = '▸';
-      tabItem.appendChild(lbl);
-      tabItem.appendChild(arrow);
-
-      const sub = document.createElement('div');
-      sub.className = 'st-wm-ctx-sub';
-      for (const oid of otherIds) {
-        const sBtn = document.createElement('button');
-        sBtn.type = 'button';
-        sBtn.className = 'st-wm-ctx-item';
-        sBtn.setAttribute('role', 'menuitem');
-        sBtn.textContent = getPanelTitle(oid);
-        sBtn.addEventListener('click', (ce) => {
-          ce.stopPropagation();
+        if (!itemOpts?.keepOpen) {
           closeCtxMenu();
-          tabPanelInto(panelId, oid);
-        });
-        sub.appendChild(sBtn);
-      }
-      tabItem.appendChild(sub);
-      tabItem.addEventListener('click', (ce) => {
-        ce.stopPropagation();
-        tabItem.classList.toggle('is-open');
+        }
+        onClick();
       });
-      menu.appendChild(tabItem);
     }
+    menu.appendChild(btn);
+    return btn;
+  }
 
-    addSep();
-    addItem('Close', () => closePanel(panelId));
-    addItem('Reset Layout', () => resetLayout());
+  function addStudioCtxSep(menu: HTMLDivElement): void {
+    const sep = document.createElement('div');
+    sep.className = 'st-ctx-sep';
+    sep.setAttribute('role', 'separator');
+    menu.appendChild(sep);
+  }
 
-    // Ensure right-clicking inside the custom menu never leaks browser contextmenu
-    menu.addEventListener('contextmenu', (ce) => ce.preventDefault());
-
+  function mountStudioCtxMenu(menu: HTMLDivElement, clientX: number, clientY: number): void {
     document.body.appendChild(menu);
-    const mw = menu.offsetWidth || 180;
+    const mw = menu.offsetWidth || 216;
     const mh = menu.offsetHeight || 240;
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 720;
-    menu.style.left = `${Math.max(4, Math.min(ev.clientX, vw - mw - 4))}px`;
-    menu.style.top = `${Math.max(4, Math.min(ev.clientY, vh - mh - 4))}px`;
+    menu.style.left = `${Math.max(4, Math.min(clientX, vw - mw - 4))}px`;
+    menu.style.top = `${Math.max(4, Math.min(clientY, vh - mh - 4))}px`;
     ctxMenuEl = menu;
+  }
+
+  type QuickDockKey =
+    | 'explorer'
+    | 'properties'
+    | 'toolbox'
+    | 'output'
+    | 'asset_manager'
+    | 'terrain'
+    | 'material_manager'
+    | 'command_bar';
+
+  function isQuickDockVisible(key: QuickDockKey): boolean {
+    if (key === 'command_bar') {
+      const cb = document.getElementById('st-cmdbar');
+      return Boolean(cb && !cb.hidden);
+    }
+    if (key === 'asset_manager') {
+      const util = panelEls.get('utility');
+      if (!util || !isPanelVisible('utility')) return false;
+      const title = getPanelTitle('utility').toLowerCase();
+      return title.includes('asset manager') || Boolean(util.querySelector('.st-am-root'));
+    }
+    if (key === 'material_manager') {
+      const util = panelEls.get('utility');
+      if (!util || !isPanelVisible('utility')) return false;
+      const title = getPanelTitle('utility').toLowerCase();
+      return title.includes('material manager') || Boolean(util.querySelector('.st-mm-root'));
+    }
+    return isPanelVisible(key);
+  }
+
+  function clickRibbonActionButton(actionIds: string[], labelMatch: string): boolean {
+    if (!ribbonBodyEl) return false;
+    for (const id of actionIds) {
+      const btn = ribbonBodyEl.querySelector<HTMLElement>(`[data-rib-action="${id}"], [data-rib-id="${id}"]`);
+      if (btn) {
+        btn.click();
+        return true;
+      }
+    }
+    const allBtns = Array.from(ribbonBodyEl.querySelectorAll<HTMLElement>('button'));
+    const lower = labelMatch.toLowerCase();
+    for (const btn of allBtns) {
+      if ((btn.textContent || '').trim().toLowerCase() === lower) {
+        btn.click();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function toggleQuickDock(key: QuickDockKey): void {
+    const wasmBridge = (window as unknown as {
+      __STUDIO_WASM__?: { dispatchEvent?: (kind: number, id: number, text?: string) => void };
+    }).__STUDIO_WASM__;
+
+    if (key === 'explorer') {
+      if (wasmBridge?.dispatchEvent) {
+        wasmBridge.dispatchEvent(9, 20);
+        return;
+      }
+    } else if (key === 'properties') {
+      if (wasmBridge?.dispatchEvent) {
+        wasmBridge.dispatchEvent(9, 21);
+        return;
+      }
+    } else if (key === 'output') {
+      if (wasmBridge?.dispatchEvent) {
+        wasmBridge.dispatchEvent(9, 22);
+        return;
+      }
+    } else if (key === 'command_bar') {
+      if (wasmBridge?.dispatchEvent) {
+        wasmBridge.dispatchEvent(9, 23);
+        return;
+      }
+      const cb = document.getElementById('st-cmdbar');
+      if (cb) cb.hidden = !cb.hidden;
+      return;
+    } else if (key === 'toolbox') {
+      if (isPanelVisible('toolbox')) {
+        closePanel('toolbox');
+        return;
+      }
+      if (clickRibbonActionButton(['luaToolboxAction'], 'Toolbox')) return;
+    } else if (key === 'terrain') {
+      if (isPanelVisible('terrain')) {
+        closePanel('terrain');
+        return;
+      }
+      if (clickRibbonActionButton(['toggleTerrainToolsDockAction', 'toggleTerrainToolsDockAliasAction'], 'Terrain Editor')) {
+        return;
+      }
+    } else if (key === 'asset_manager') {
+      if (isQuickDockVisible('asset_manager')) {
+        closePanel('utility');
+        return;
+      }
+      if (clickRibbonActionButton(['toggleAssetManagerDockAction', 'packageManagerAction'], 'Asset Manager')) {
+        return;
+      }
+    } else if (key === 'material_manager') {
+      if (isQuickDockVisible('material_manager')) {
+        closePanel('utility');
+        return;
+      }
+      if (clickRibbonActionButton(['materialManagerAction', 'materialGeneratorAction'], 'Material Manager')) {
+        return;
+      }
+    }
+
+    // Direct DOM fallback if panel is registered in panelEls
+    const panelId: PanelId = key === 'asset_manager' || key === 'material_manager' ? 'utility' : key;
+    const el = panelEls.get(panelId);
+    if (el) {
+      const nextHidden = isPanelVisible(panelId);
+      panelUserHidden.set(panelId, nextHidden);
+      internalMutation = true;
+      try {
+        el.hidden = nextHidden;
+      } finally {
+        internalMutation = false;
+      }
+      applyLayoutToDom();
+      notifyViewportResize();
+    }
+  }
+
+  function openTitlebarContextMenu(ev: MouseEvent, panelId: PanelId): void {
+    ev.preventDefault();
+    ev.stopPropagation();
+
+    const st = ensurePanelState(panelId);
+    const menu = createStudioCtxMenu('dock-titlebar', panelId);
+
+    const isFloating = st.zone === 'float' && !st.autoHide;
+    const isDocked = st.zone !== 'float' && !st.autoHide;
+
+    // Canonical Roblox Studio 0.578 QtitanDocking dock titlebar menu
+    addStudioCtxItem(menu, 'Float', () => togglePanelFloat(panelId), { disabled: isFloating });
+    addStudioCtxItem(
+      menu,
+      'Dock',
+      () => dockPanel(panelId, st.lastDockedZone || getSpec(panelId).defaultZone),
+      { disabled: isDocked },
+    );
+    addStudioCtxItem(menu, 'Auto Hide', () => togglePanelAutoHide(panelId), {
+      checked: Boolean(st.autoHide),
+    });
+    addStudioCtxItem(menu, 'Hide', () => closePanel(panelId), {
+      icon: '/studio-icons/ctx_close.png',
+    });
+
+    addStudioCtxSep(menu);
+
+    const quickDocks: Array<{ key: QuickDockKey; label: string }> = [
+      { key: 'explorer', label: 'Explorer' },
+      { key: 'properties', label: 'Properties' },
+      { key: 'toolbox', label: 'Toolbox' },
+      { key: 'output', label: 'Output' },
+      { key: 'asset_manager', label: 'Asset Manager' },
+      { key: 'terrain', label: 'Terrain Editor' },
+      { key: 'material_manager', label: 'Material Manager' },
+      { key: 'command_bar', label: 'Command Bar' },
+    ];
+
+    for (const qd of quickDocks) {
+      addStudioCtxItem(menu, qd.label, () => toggleQuickDock(qd.key), {
+        checked: isQuickDockVisible(qd.key),
+      });
+    }
+
+    mountStudioCtxMenu(menu, ev.clientX, ev.clientY);
+  }
+
+  const QAB_CUSTOMIZE_ITEMS: Array<{ id: string; label: string; selector: string }> = [
+    { id: 'new', label: 'New', selector: '[data-qab="new"]' },
+    { id: 'undo', label: 'Undo', selector: '[data-qab="undo"]' },
+    { id: 'redo', label: 'Redo', selector: '[data-qab="redo"]' },
+    { id: 'play', label: 'Play', selector: '.st-qab-play-split' },
+    { id: 'stop', label: 'Stop', selector: '[data-qab="stop"]' },
+  ];
+
+  function applyRibbonAndQabState(): void {
+    const minimized = Boolean(layout.ribbonMinimized);
+    if (studioAppEl) {
+      studioAppEl.classList.toggle('st-wm-ribbon-minimized', minimized);
+    } else if (document.body) {
+      document.body.classList.toggle('st-wm-ribbon-minimized', minimized);
+    }
+    if (ribbonBodyEl) {
+      ribbonBodyEl.setAttribute('aria-hidden', minimized ? 'true' : 'false');
+    }
+
+    const below = Boolean(layout.qabBelowRibbon);
+    if (qabEl && topbarEl && qabBelowBarEl) {
+      if (below) {
+        if (qabEl.parentElement !== qabBelowBarEl) {
+          qabBelowBarEl.appendChild(qabEl);
+        }
+        qabBelowBarEl.hidden = qabEl.hidden;
+      } else {
+        if (qabEl.parentElement !== topbarEl) {
+          if (tabsEl && tabsEl.parentElement === topbarEl) {
+            topbarEl.insertBefore(qabEl, tabsEl);
+          } else {
+            topbarEl.appendChild(qabEl);
+          }
+        }
+        qabBelowBarEl.hidden = true;
+      }
+    }
+
+    if (qabEl) {
+      const hiddenSet = new Set(layout.qabHiddenButtons ?? []);
+      for (const item of QAB_CUSTOMIZE_ITEMS) {
+        const node = qabEl.querySelector<HTMLElement>(item.selector);
+        if (node) {
+          node.classList.toggle('st-wm-qab-hidden-btn', hiddenSet.has(item.id));
+        }
+      }
+    }
+  }
+
+  function setRibbonMinimized(minimized: boolean): void {
+    layout.ribbonMinimized = Boolean(minimized);
+    applyRibbonAndQabState();
+    applyLayoutToDom();
+    notifyViewportResize();
+    saveLayoutImmediate();
+  }
+
+  function setQabBelowRibbon(below: boolean): void {
+    layout.qabBelowRibbon = Boolean(below);
+    applyRibbonAndQabState();
+    applyLayoutToDom();
+    notifyViewportResize();
+    saveLayoutImmediate();
+  }
+
+  function toggleQabButtonVisibility(btnId: string): void {
+    const hidden = new Set(layout.qabHiddenButtons ?? []);
+    if (hidden.has(btnId)) hidden.delete(btnId);
+    else hidden.add(btnId);
+    layout.qabHiddenButtons = Array.from(hidden);
+    applyRibbonAndQabState();
+    saveLayoutImmediate();
+  }
+
+  function openCustomizeQabMenu(clientX: number, clientY: number): void {
+    const menu = createStudioCtxMenu('qab-customize');
+    const hidden = new Set(layout.qabHiddenButtons ?? []);
+
+    for (const item of QAB_CUSTOMIZE_ITEMS) {
+      addStudioCtxItem(
+        menu,
+        item.label,
+        () => {
+          toggleQabButtonVisibility(item.id);
+          openCustomizeQabMenu(clientX, clientY);
+        },
+        {
+          checked: !hidden.has(item.id),
+          keepOpen: true,
+        },
+      );
+    }
+
+    addStudioCtxSep(menu);
+    addStudioCtxItem(menu, 'Reset Quick Access Toolbar', () => {
+      layout.qabHiddenButtons = [];
+      layout.qabBelowRibbon = false;
+      applyRibbonAndQabState();
+      applyLayoutToDom();
+      notifyViewportResize();
+      saveLayoutImmediate();
+    });
+
+    mountStudioCtxMenu(menu, clientX, clientY);
+  }
+
+  function openRibbonContextMenu(ev: MouseEvent): void {
+    ev.preventDefault();
+    ev.stopPropagation();
+
+    const menu = createStudioCtxMenu('ribbon-qab');
+    const minimized = Boolean(layout.ribbonMinimized);
+    const below = Boolean(layout.qabBelowRibbon);
+
+    // Canonical Roblox Studio 0.578 QtitanRibbon + RobloxQuickAccessConfig menu
+    addStudioCtxItem(menu, 'Minimize the Ribbon', () => setRibbonMinimized(!minimized), {
+      checked: minimized,
+      shortcut: 'Ctrl+F1',
+    });
+    addStudioCtxItem(
+      menu,
+      below
+        ? 'Show Quick Access Toolbar Above the Ribbon'
+        : 'Show Quick Access Toolbar Below the Ribbon',
+      () => setQabBelowRibbon(!below),
+    );
+    addStudioCtxSep(menu);
+    addStudioCtxItem(
+      menu,
+      'Customize Quick Access Toolbar...',
+      () => {
+        window.dispatchEvent(new CustomEvent('studio:customize-qab'));
+        openCustomizeQabMenu(ev.clientX, ev.clientY);
+      },
+      {
+        icon: '/studio-icons/ctx_settings.png',
+      },
+    );
+
+    mountStudioCtxMenu(menu, ev.clientX, ev.clientY);
   }
 
   function notifyViewportResize(): void {
@@ -1458,6 +1784,10 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
         h.dataset.edge = edge;
         h.dataset.wmPanel = panelId;
         h.addEventListener('pointerdown', (ev) => onPanelEdgeResizeStart(ev, panelId, edge));
+        h.addEventListener('contextmenu', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+        });
         el.appendChild(h);
       }
 
@@ -1567,6 +1897,16 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       const bar = document.createElement('div');
       bar.className = 'st-wm-tabbar';
       bar.setAttribute('role', 'tablist');
+      bar.addEventListener('contextmenu', (ev) => {
+        const tabBtn = (ev.target as HTMLElement | null)?.closest<HTMLElement>('.st-wm-tab');
+        const pid = tabBtn?.dataset.wmTabPanel;
+        if (pid) {
+          openTitlebarContextMenu(ev, pid);
+        } else {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      });
       el.appendChild(body);
       el.appendChild(bar);
       tabGroupEls.set(groupId, el);
@@ -1632,6 +1972,10 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
   ): HTMLElement {
     const sp = document.createElement('div');
     sp.className = orientation === 'h' ? 'st-wm-dyn-split-h' : 'st-wm-dyn-split-v';
+    sp.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
     sp.addEventListener('pointerdown', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1866,6 +2210,19 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
 
     const renderStrip = (edge: AutoHideEdge, stripEl: HTMLElement | null) => {
       if (!stripEl) return;
+      if (!stripEl.dataset.wmCtxBound) {
+        stripEl.dataset.wmCtxBound = '1';
+        stripEl.addEventListener('contextmenu', (ev) => {
+          const tabBtn = (ev.target as HTMLElement | null)?.closest<HTMLElement>('.st-wm-autohide-tab');
+          const pid = tabBtn?.dataset.wmAutohidePanel;
+          if (pid) {
+            openTitlebarContextMenu(ev, pid);
+          } else {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }
+        });
+      }
       const ids = buckets[edge];
       stripEl.innerHTML = '';
       stripEl.hidden = ids.length === 0;
@@ -1962,6 +2319,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
 
       cleanupOrphanedTabGroups();
       clampLayoutToViewport();
+      applyRibbonAndQabState();
 
       const hasLeft = mountDockedZone('left', leftCol, 'h');
       const hasRight = mountDockedZone('right', rightCol, 'h');
@@ -2049,13 +2407,38 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
     };
+    const onCtx = (ev: MouseEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    };
     el.addEventListener('pointerdown', handler, true);
-    splitterCleanups.push(() => el.removeEventListener('pointerdown', handler, true));
+    el.addEventListener('contextmenu', onCtx);
+    splitterCleanups.push(() => {
+      el.removeEventListener('pointerdown', handler, true);
+      el.removeEventListener('contextmenu', onCtx);
+    });
   }
 
   bindColumnSplitter(splitLeft, 'left');
   bindColumnSplitter(splitRight, 'right');
   bindColumnSplitter(splitOutput, 'bottom');
+
+  // Guard static splitters and bind Ribbon / Quick Access Bar context menu
+  const chromeCtxCleanups: Array<() => void> = [];
+  const bindNoLeakCtx = (el: HTMLElement | null, handler?: (ev: MouseEvent) => void) => {
+    if (!el) return;
+    const listener = handler ?? ((ev: MouseEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+    el.addEventListener('contextmenu', listener);
+    chromeCtxCleanups.push(() => el.removeEventListener('contextmenu', listener));
+  };
+
+  bindNoLeakCtx(splitProps);
+  bindNoLeakCtx(topbarEl, openRibbonContextMenu);
+  bindNoLeakCtx(ribbonBodyEl, openRibbonContextMenu);
+  bindNoLeakCtx(qabBelowBarEl, openRibbonContextMenu);
 
   // ---- Per-Panel Edge Resize (Docked & Floating) ----
   function onPanelEdgeResizeStart(ev: PointerEvent, panelId: PanelId, edge: ResizeEdge): void {
@@ -3170,9 +3553,14 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
   const observer = new MutationObserver((records) => {
     if (internalMutation || destroyed) return;
     let changed = false;
+    let qabChanged = false;
     for (const rec of records) {
       if (rec.type === 'attributes' && rec.attributeName === 'hidden') {
         const el = rec.target as HTMLElement;
+        if (el === qabEl) {
+          qabChanged = true;
+          continue;
+        }
         const pid = el.dataset.wmPanelId;
         if (pid) {
           const prev = panelUserHidden.get(pid);
@@ -3183,6 +3571,9 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
         }
       }
     }
+    if (qabChanged) {
+      applyRibbonAndQabState();
+    }
     if (changed) {
       applyLayoutToDom();
       notifyViewportResize();
@@ -3192,6 +3583,9 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
   discoverPanels();
   for (const el of panelEls.values()) {
     observer.observe(el, { attributes: true, attributeFilter: ['hidden'] });
+  }
+  if (qabEl) {
+    observer.observe(qabEl, { attributes: true, attributeFilter: ['hidden'] });
   }
 
   // ---- Window Resize, Dismiss & Unload Handlers ----
@@ -3208,7 +3602,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       const popupEl = panelEls.get(activeAutoHidePanelId);
       const insidePopup = popupEl?.contains(target) ?? false;
       const insideStrip = Boolean(target?.closest('.st-wm-autohide-strip'));
-      const insideCtx = Boolean(target?.closest('.st-wm-ctx-menu'));
+      const insideCtx = Boolean(target?.closest('.st-ctx-menu'));
       if (!insidePopup && !insideStrip && !insideCtx) {
         activeAutoHidePanelId = null;
         applyLayoutToDom();
@@ -3216,6 +3610,11 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     }
   };
   const onGlobalKeyDown = (ke: KeyboardEvent) => {
+    if (ke.ctrlKey && !ke.altKey && !ke.metaKey && ke.key === 'F1') {
+      ke.preventDefault();
+      setRibbonMinimized(!layout.ribbonMinimized);
+      return;
+    }
     if (ke.key === 'Escape') {
       if (ctxMenuEl) {
         closeCtxMenu();
@@ -3258,6 +3657,8 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     setPanelAutoHide,
     togglePanelAutoHide,
     closePanel,
+    setRibbonMinimized,
+    setQabBelowRibbon,
     resetLayout,
     destroy() {
       if (destroyed) return;
@@ -3274,6 +3675,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       window.removeEventListener('keydown', onGlobalKeyDown);
       window.removeEventListener('beforeunload', onBeforeUnload);
       for (const fn of splitterCleanups) fn();
+      for (const fn of chromeCtxCleanups) fn();
       for (const fn of docStripCleanups) fn();
     },
   };

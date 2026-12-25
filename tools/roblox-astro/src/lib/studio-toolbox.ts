@@ -137,6 +137,7 @@ const SCOPED_CSS = `
   min-height: 0;
   width: 100%;
   height: 100%;
+  container-type: inline-size;
   background: var(--st-dock-bg, #ffffff);
   color: var(--st-fg, #1f1f1f);
   font-family: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
@@ -144,28 +145,51 @@ const SCOPED_CSS = `
   overflow: hidden;
 }
 
+html[data-studio-theme="dark"] .st-tb-root {
+  color-scheme: dark;
+}
+
 .st-tb-root .st-tb-tabbar {
   flex: 0 0 36px;
   height: 36px;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   background: var(--st-tabstrip-bg, #f3f3f3);
   border-bottom: 1px solid var(--st-dock-title-border, #b6b6b6);
 }
 
 .st-tb-root .st-tb-tabbtn {
   position: relative;
+  min-width: 0;
   border: 0;
   border-top: 2px solid transparent;
+  border-right: 1px solid transparent;
   background: transparent;
   color: var(--st-muted, #61656b);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0;
+  gap: 5px;
+  padding: 0 4px;
   margin: 0;
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
   cursor: pointer;
   transition: background 0.1s ease, color 0.1s ease;
+}
+
+.st-tb-root .st-tb-tablabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 340px) {
+  .st-tb-root .st-tb-tablabel {
+    display: none;
+  }
 }
 
 .st-tb-root .st-tb-tabbtn:hover {
@@ -177,6 +201,12 @@ const SCOPED_CSS = `
   background: var(--st-dock-bg, #ffffff);
   color: var(--st-input-focus, #008bea);
   border-top-color: var(--st-input-focus, #008bea);
+  font-weight: 600;
+}
+
+html[data-studio-theme="dark"] .st-tb-root .st-tb-tabbtn.is-active {
+  color: #e6e6e6;
+  border-top-color: #00a2ff;
 }
 
 .st-tb-root .st-tb-tabbtn:focus-visible,
@@ -202,29 +232,35 @@ const SCOPED_CSS = `
 }
 
 .st-tb-root .st-tb-header {
-  flex: 0 0 43px;
-  height: 43px;
-  padding: 0 7px;
+  flex: 0 0 38px;
+  height: 38px;
+  padding: 0 6px;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   background: var(--st-dock-bg, #ffffff);
   border-bottom: 1px solid var(--st-ribbon-border, #e3e3e3);
 }
 
 .st-tb-root .st-tb-cat {
   flex: 0 0 auto;
-  width: 80px;
-  max-width: 125px;
-  height: 25px;
+  min-width: 78px;
+  max-width: 116px;
+  height: 24px;
   padding: 0 6px;
   border: 1px solid var(--st-input-border, #c6c6c6);
-  border-radius: 2px;
+  border-radius: 3px;
   background: var(--st-input-bg, #ffffff);
   color: var(--st-fg, #1f1f1f);
+  color-scheme: light;
   font-size: 11.5px;
   outline: none;
   cursor: pointer;
+}
+
+html[data-studio-theme="dark"] .st-tb-root .st-tb-cat,
+html[data-studio-theme="dark"] .st-tb-root .st-tb-sort {
+  color-scheme: dark;
 }
 
 .st-tb-root .st-tb-cat option {
@@ -240,11 +276,11 @@ const SCOPED_CSS = `
   position: relative;
   flex: 1 1 auto;
   min-width: 0;
-  height: 25px;
+  height: 24px;
   display: flex;
   align-items: center;
   border: 1px solid var(--st-input-border, #c6c6c6);
-  border-radius: 2px;
+  border-radius: 3px;
   background: var(--st-input-bg, #ffffff);
 }
 
@@ -315,32 +351,60 @@ const SCOPED_CSS = `
 }
 
 .st-tb-root .st-tb-subheader {
-  flex: 0 0 auto;
+  flex: 0 0 26px;
+  height: 26px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 4px 8px;
+  padding: 0 8px;
   font-size: 10.5px;
   color: var(--st-muted, #61656b);
   border-bottom: 1px solid var(--st-ribbon-border, #e3e3e3);
   background: var(--st-dock-bg, #ffffff);
 }
 
-.st-tb-root .st-tb-subheader-right {
+.st-tb-root .st-tb-subheader-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.st-tb-root .st-tb-subheader-left [data-tb-status] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.st-tb-root .st-tb-count {
+  font-size: 10px;
+  color: var(--st-muted, #61656b);
+  opacity: 0.85;
   flex-shrink: 0;
 }
 
+.st-tb-root .st-tb-subheader-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.st-tb-root .st-tb-sort-label {
+  font-size: 10px;
+  color: var(--st-muted, #61656b);
+}
+
 .st-tb-root .st-tb-sort {
-  height: 20px;
+  height: 19px;
   padding: 0 4px;
   border: 1px solid var(--st-input-border, #c6c6c6);
   border-radius: 2px;
   background: var(--st-input-bg, #ffffff);
   color: var(--st-fg, #1f1f1f);
+  color-scheme: light;
   font-size: 10.5px;
   outline: none;
   cursor: pointer;
@@ -355,7 +419,8 @@ const SCOPED_CSS = `
   border-color: var(--st-input-focus, #008bea);
 }
 
-.st-tb-root .st-tb-sort[hidden] {
+.st-tb-root .st-tb-sort[hidden],
+.st-tb-root .st-tb-sort-label[hidden] {
   display: none;
 }
 
@@ -364,7 +429,7 @@ const SCOPED_CSS = `
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 10px;
+  padding: 8px;
   container-type: inline-size;
   scrollbar-width: thin;
   scrollbar-color: rgba(128, 128, 128, 0.38) transparent;
@@ -390,9 +455,9 @@ const SCOPED_CSS = `
 
 .st-tb-root .st-tb-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
   column-gap: 8px;
-  row-gap: 16px;
+  row-gap: 12px;
 }
 
 .st-tb-root .st-tb-card {
@@ -402,7 +467,7 @@ const SCOPED_CSS = `
   gap: 3px;
   padding: 4px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 4px;
   background: transparent;
   color: var(--st-fg, #1f1f1f);
   text-align: left;
@@ -430,9 +495,9 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-card:focus-visible {
   position: relative;
   width: 100%;
   aspect-ratio: 1 / 1;
-  border-radius: 5px;
+  border-radius: 4px;
   background: var(--st-dock-row-alt, #f2f2f2);
-  border: 0;
+  border: 1px solid var(--st-ribbon-border, #e3e3e3);
   overflow: hidden;
   display: flex;
   align-items: center;
@@ -451,6 +516,13 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-card:focus-visible {
   height: 32px;
   object-fit: contain;
   opacity: 0.72;
+}
+
+html[data-studio-theme="dark"] .st-tb-root .st-tb-thumb-wrap img.is-fallback,
+html[data-studio-theme="dark"] .st-tb-drag-ghost-img.is-fallback,
+html[data-studio-theme="dark"] .st-tb-hover-preview-img.is-fallback {
+  opacity: 0.9;
+  filter: brightness(1.08);
 }
 
 .st-tb-root .st-tb-title {
@@ -483,9 +555,9 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-card:focus-visible {
 }
 
 .st-tb-root .st-tb-verified {
-  flex: 0 0 11px;
-  width: 11px;
-  height: 11px;
+  flex: 0 0 12px;
+  width: 12px;
+  height: 12px;
   display: inline-block;
   background-color: #0066ff;
   -webkit-mask-repeat: no-repeat;
@@ -514,29 +586,40 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-verified {
 
 .st-tb-root .st-tb-vote-bar {
   width: 100%;
-  height: 5px;
-  border-radius: 2.5px;
-  background: #d86868;
+  height: 4px;
+  border-radius: 2px;
+  background: #e27676;
   overflow: hidden;
 }
 
 html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
-  background: rgba(216, 104, 104, 0.72);
+  background: rgba(226, 118, 118, 0.7);
 }
 
 .st-tb-root .st-tb-vote-fill {
   height: 100%;
   background: #02b757;
-  border-radius: 2.5px 0 0 2.5px;
+  border-radius: 2px 0 0 2px;
 }
 
 .st-tb-root .st-tb-vote-meta {
   display: flex;
   align-items: center;
-  gap: 3px;
+  justify-content: space-between;
+  gap: 4px;
   font-size: 9.5px;
   color: var(--st-muted, #61656b);
   line-height: 1.1;
+}
+
+.st-tb-root .st-tb-vote-pct {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.st-tb-root .st-tb-vote-total {
+  opacity: 0.85;
 }
 
 .st-tb-root .st-tb-thumb-glyph {
@@ -655,15 +738,15 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
   top: -9999px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  max-width: 220px;
-  padding: 6px 10px 6px 6px;
-  border-radius: 6px;
+  gap: 7px;
+  max-width: 204px;
+  padding: 4px 8px 4px 4px;
+  border-radius: 4px;
   border: 1px solid var(--st-input-focus, #008bea);
   background: var(--st-dock-bg, #ffffff);
   color: var(--st-fg, #1f1f1f);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+  font-family: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
   pointer-events: none;
   z-index: 2147483647;
 }
@@ -671,14 +754,14 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
 html[data-studio-theme="dark"] .st-tb-drag-ghost {
   background: var(--st-dock-row-hover, #2d3238);
   color: var(--st-fg, #e6e6e6);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
 }
 
 .st-tb-drag-ghost-img {
-  flex: 0 0 36px;
-  width: 36px;
-  height: 36px;
-  border-radius: 4px;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  border-radius: 3px;
   object-fit: cover;
   background: var(--st-dock-row-alt, #f2f2f2);
 }
@@ -791,6 +874,28 @@ html[data-studio-theme="dark"] .st-tb-hover-preview {
   -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-word;
+}
+
+html[data-studio-theme="dark"] .st-tb-hover-preview .st-tb-hover-preview-desc {
+  color: var(--st-fg, #e6e6e6);
+}
+
+.st-tb-tooltip-cost {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--st-fg, #1f1f1f);
+}
+
+html[data-studio-theme="dark"] .st-tb-tooltip-cost {
+  color: var(--st-fg, #e6e6e6);
+}
+
+.st-tb-tooltip-cost.is-unavailable {
+  color: #c62828;
+}
+
+html[data-studio-theme="dark"] .st-tb-tooltip-cost.is-unavailable {
+  color: #ff7b7b;
 }
 
 .st-tb-hover-preview-votes {
@@ -1162,6 +1267,76 @@ function writeStoredItems(key: string, items: ToolboxItem[]): void {
   }
 }
 
+function formatCompactCount(n: number): string {
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(n);
+}
+
+function sortItems(list: ToolboxItem[], sort: ToolboxSort): ToolboxItem[] {
+  if (sort === 'relevance' || list.length <= 1) return list;
+  const copy = list.slice();
+  if (sort === 'popular') {
+    copy.sort((a, b) => {
+      const ta = Math.max(0, Number(a.voteUp || 0)) + Math.max(0, Number(a.voteDown || 0));
+      const tb = Math.max(0, Number(b.voteUp || 0)) + Math.max(0, Number(b.voteDown || 0));
+      return tb - ta;
+    });
+  } else if (sort === 'newest') {
+    copy.sort((a, b) => Number(b.assetId || 0) - Number(a.assetId || 0));
+  } else if (sort === 'votes') {
+    copy.sort((a, b) => {
+      const ua = Math.max(0, Number(a.voteUp || 0));
+      const da = Math.max(0, Number(a.voteDown || 0));
+      const ub = Math.max(0, Number(b.voteUp || 0));
+      const db = Math.max(0, Number(b.voteDown || 0));
+      const pa = ua + da > 0 ? ua / (ua + da) : 0;
+      const pb = ub + db > 0 ? ub / (ub + db) : 0;
+      if (pb !== pa) return pb - pa;
+      return ub - ua;
+    });
+  }
+  return copy;
+}
+
+function copyTextToClipboard(text: string): void {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(text).catch(() => {
+      fallbackCopyText(text);
+    });
+    return;
+  }
+  fallbackCopyText(text);
+}
+
+function fallbackCopyText(text: string): void {
+  if (typeof document === 'undefined') return;
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    ta.style.top = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  } catch {
+    // ignore clipboard failures in restricted environments
+  }
+}
+
+interface ToolboxCtxEntry {
+  id: string;
+  label: string;
+  icon: string | null;
+  shortcut?: string;
+  separator?: boolean;
+  disabled?: boolean;
+  action?: () => void;
+}
+
 function filterItems(items: ToolboxItem[], query: string): ToolboxItem[] {
   const q = query.trim().toLowerCase();
   if (!q) return items;
@@ -1260,6 +1435,103 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
   let hoverTimer: number | null = null;
   let hoverPreviewEl: HTMLElement | null = null;
   let activeGhostEl: HTMLElement | null = null;
+  let activeCtxMenuEl: HTMLElement | null = null;
+
+  function closeToolboxContextMenu(): void {
+    if (!activeCtxMenuEl) return;
+    window.removeEventListener('pointerdown', onCtxOutside, true);
+    window.removeEventListener('keydown', onCtxKeyDown, true);
+    window.removeEventListener('resize', closeToolboxContextMenu);
+    activeCtxMenuEl.remove();
+    activeCtxMenuEl = null;
+  }
+
+  function onCtxOutside(pe: PointerEvent): void {
+    if (activeCtxMenuEl && !activeCtxMenuEl.contains(pe.target as Node)) {
+      closeToolboxContextMenu();
+    }
+  }
+
+  function onCtxKeyDown(ke: KeyboardEvent): void {
+    if (ke.key === 'Escape') {
+      ke.preventDefault();
+      closeToolboxContextMenu();
+    }
+  }
+
+  function openToolboxContextMenu(clientX: number, clientY: number, entries: ToolboxCtxEntry[], ariaLabel: string): void {
+    closeToolboxContextMenu();
+    hideHoverPreview();
+    const menu = document.createElement('div');
+    menu.className = 'st-ctx-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', ariaLabel);
+    menu.dataset.tbCtx = '1';
+
+    for (const entry of entries) {
+      if (entry.separator) {
+        const sep = document.createElement('div');
+        sep.className = 'st-ctx-sep';
+        sep.setAttribute('role', 'separator');
+        menu.appendChild(sep);
+        continue;
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'st-ctx-item';
+      btn.setAttribute('role', 'menuitem');
+      if (entry.disabled) {
+        btn.disabled = true;
+        btn.setAttribute('aria-disabled', 'true');
+      }
+      const ico = document.createElement('span');
+      ico.className = 'st-ctx-icon';
+      if (entry.icon) {
+        const img = document.createElement('img');
+        img.src = entry.icon;
+        img.alt = '';
+        img.width = 16;
+        img.height = 16;
+        img.draggable = false;
+        ico.appendChild(img);
+      }
+      const label = document.createElement('span');
+      label.className = 'st-ctx-label';
+      label.textContent = entry.label;
+      btn.appendChild(ico);
+      btn.appendChild(label);
+      if (entry.shortcut) {
+        const sc = document.createElement('span');
+        sc.className = 'st-ctx-shortcut';
+        sc.textContent = entry.shortcut;
+        btn.appendChild(sc);
+      }
+      btn.addEventListener('click', (ce) => {
+        ce.stopPropagation();
+        if (entry.disabled) return;
+        closeToolboxContextMenu();
+        entry.action?.();
+      });
+      menu.appendChild(btn);
+    }
+
+    menu.addEventListener('contextmenu', (ce) => {
+      ce.preventDefault();
+      ce.stopPropagation();
+    });
+
+    document.body.appendChild(menu);
+    activeCtxMenuEl = menu;
+    const rect = menu.getBoundingClientRect();
+    const maxX = Math.max(4, window.innerWidth - rect.width - 4);
+    const maxY = Math.max(4, window.innerHeight - rect.height - 4);
+    menu.style.left = `${Math.min(Math.max(4, clientX), maxX)}px`;
+    menu.style.top = `${Math.min(Math.max(4, clientY), maxY)}px`;
+
+    window.addEventListener('pointerdown', onCtxOutside, true);
+    window.addEventListener('keydown', onCtxKeyDown, true);
+    window.addEventListener('resize', closeToolboxContextMenu);
+  }
 
   function hideHoverPreview(): void {
     if (hoverTimer !== null) {
@@ -1328,7 +1600,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     const metaEl = document.createElement('div');
     metaEl.className = 'st-tb-hover-preview-meta';
     const creatorLabel = item.creatorName || 'Roblox';
-    metaEl.textContent = `${creatorLabel} · ${catLabel} · #${item.assetId}`;
+    metaEl.textContent = `${creatorLabel} | ${catLabel} | #${item.assetId}`;
     el.appendChild(metaEl);
 
     if (desc) {
@@ -1399,7 +1671,8 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     nameEl.textContent = item.name || 'Untitled';
     const subEl = document.createElement('div');
     subEl.className = 'st-tb-drag-ghost-sub';
-    subEl.textContent = item.creatorName || 'Roblox';
+    const catLabel = CATEGORY_LABELS[item.category || activeCategory] || 'Asset';
+    subEl.textContent = `${item.creatorName || 'Roblox'} | ${catLabel}`;
     meta.appendChild(nameEl);
     meta.appendChild(subEl);
     ghost.appendChild(thumb);
@@ -1491,7 +1764,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     <div class="st-tb-tabbar" role="tablist" aria-label="Toolbox Tabs">
       ${TAB_DEFS.map(
         (t) =>
-          `<button type="button" class="st-tb-tabbtn${t.id === activeTab ? ' is-active' : ''}" role="tab" aria-selected="${t.id === activeTab ? 'true' : 'false'}" data-tb-tab="${t.id}" title="${escapeHtml(t.label)}" aria-label="${escapeHtml(t.label)}"><span class="st-tb-icon" style="${maskStyle(STUDIO_ICONS[t.iconKey])}"></span></button>`,
+          `<button type="button" class="st-tb-tabbtn${t.id === activeTab ? ' is-active' : ''}" role="tab" aria-selected="${t.id === activeTab ? 'true' : 'false'}" data-tb-tab="${t.id}" title="${escapeHtml(t.label)}" aria-label="${escapeHtml(t.label)}"><span class="st-tb-icon" style="${maskStyle(STUDIO_ICONS[t.iconKey])}"></span><span class="st-tb-tablabel">${escapeHtml(t.label)}</span></button>`,
       ).join('')}
     </div>
     <div class="st-tb-header">
@@ -1511,9 +1784,12 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       </div>
     </div>
     <div class="st-tb-subheader">
-      <span data-tb-status>Marketplace</span>
+      <div class="st-tb-subheader-left">
+        <span data-tb-status>Marketplace</span>
+        <span class="st-tb-count" data-tb-count></span>
+      </div>
       <div class="st-tb-subheader-right">
-        <span data-tb-count></span>
+        <span class="st-tb-sort-label" data-tb-sort-label>Sort:</span>
         <select class="st-tb-sort" aria-label="Sort Toolbox items">
           ${SORT_ORDER.map(
             (s) => `<option value="${s}"${s === activeSort ? ' selected' : ''}>${escapeHtml(SORT_LABELS[s])}</option>`,
@@ -1533,6 +1809,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
   const clearBtnEl = root.querySelector<HTMLButtonElement>('.st-tb-clear-btn')!;
   const statusEl = root.querySelector<HTMLElement>('[data-tb-status]')!;
   const countEl = root.querySelector<HTMLElement>('[data-tb-count]')!;
+  const sortLabelEl = root.querySelector<HTMLElement>('[data-tb-sort-label]')!;
   const sortSelectEl = root.querySelector<HTMLSelectElement>('.st-tb-sort')!;
   const scrollEl = root.querySelector<HTMLElement>('[data-tb-scroll]')!;
 
@@ -1573,6 +1850,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     catSelectEl.value = activeCategory;
     sortSelectEl.value = activeSort;
     sortSelectEl.hidden = activeTab === 'recent';
+    sortLabelEl.hidden = activeTab === 'recent';
     if (document.activeElement !== searchInputEl) {
       searchInputEl.value = searchQuery;
     }
@@ -1589,8 +1867,8 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       <div class="st-tb-vote-wrap" title="${pct}% positive (${up.toLocaleString()} up, ${down.toLocaleString()} down)">
         <div class="st-tb-vote-bar"><div class="st-tb-vote-fill" style="width:${pct}%"></div></div>
         <div class="st-tb-vote-meta">
-          <span class="st-tb-thumb-glyph" style="${maskStyle(STUDIO_ICONS.thumbUp)}"></span>
-          <span>${pct}%</span>
+          <span class="st-tb-vote-pct"><span class="st-tb-thumb-glyph" style="${maskStyle(STUDIO_ICONS.thumbUp)}"></span><span>${pct}%</span></span>
+          <span class="st-tb-vote-total">${formatCompactCount(total)}</span>
         </div>
       </div>
     `;
@@ -1664,7 +1942,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
           const thumbUrl = rawThumbUrl && !failedThumbUrls.has(rawThumbUrl) ? rawThumbUrl : '';
           const itemFallback = fallbackIconForCategory(it.category || activeCategory);
           const thumbHtml = thumbUrl
-            ? `<img src="${escapeHtml(thumbUrl)}" alt="" loading="${idx < 12 ? 'eager' : 'lazy'}" decoding="async" draggable="false" data-tb-thumb-url="${escapeHtml(thumbUrl)}" data-tb-fallback="${escapeHtml(itemFallback)}" />`
+            ? `<img src="${escapeHtml(thumbUrl)}" alt="" loading="eager" decoding="async" draggable="false" data-tb-thumb-url="${escapeHtml(thumbUrl)}" data-tb-fallback="${escapeHtml(itemFallback)}" />`
             : `<img src="${escapeHtml(itemFallback || fallbackSrc)}" alt="" draggable="false" class="is-fallback" />`;
           return `
             <div class="st-tb-card" role="button" tabindex="0" draggable="${opts.onPointerDrag && !isAudioView ? 'false' : 'true'}" data-tb-idx="${idx}" title="${escapeHtml(it.name)} by ${escapeHtml(creator)} - Click or drag into viewport to insert">
@@ -1681,14 +1959,18 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
         .join('')}</div>`;
 
       scrollEl.querySelectorAll<HTMLImageElement>('img[data-tb-fallback]').forEach((imgEl) => {
-        imgEl.addEventListener('error', () => {
+        const applyFallback = () => {
           const origUrl = imgEl.dataset.tbThumbUrl;
           if (origUrl) failedThumbUrls.add(origUrl);
           const fb = imgEl.dataset.tbFallback || fallbackSrc;
           if (imgEl.src.endsWith(fb)) return;
           imgEl.src = fb;
           imgEl.classList.add('is-fallback');
-        });
+        };
+        imgEl.addEventListener('error', applyFallback);
+        if (imgEl.complete && imgEl.naturalWidth === 0) {
+          applyFallback();
+        }
       });
     }
 
@@ -1899,7 +2181,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       localRows = merged;
     }
 
-    const filteredLocal = filterItems(localRows, kw);
+    const filteredLocal = sortItems(filterItems(localRows, kw), sort);
     items = filteredLocal;
     source = 'local';
     loading = false;
@@ -1966,6 +2248,85 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
 
   const onScroll = (): void => {
     hideHoverPreview();
+    closeToolboxContextMenu();
+  };
+
+  const onContextMenu = (ev: MouseEvent): void => {
+    const target = ev.target as HTMLElement | null;
+    // Let text inputs keep standard editing behavior only if explicitly needed,
+    // otherwise prevent native browser menu from ever leaking inside Toolbox.
+    ev.preventDefault();
+    ev.stopPropagation();
+
+    const cardEl = target?.closest<HTMLElement>('[data-tb-idx]');
+    if (cardEl) {
+      const idx = Number(cardEl.dataset.tbIdx || -1);
+      const item = idx >= 0 ? items[idx] : undefined;
+      if (item) {
+        openToolboxContextMenu(
+          ev.clientX,
+          ev.clientY,
+          [
+            {
+              id: 'insert',
+              label: 'Insert',
+              icon: '/studio-icons/ribbon_insertobject_16.png',
+              action: () => triggerInsert(item),
+            },
+            {
+              id: 'details',
+              label: 'View Asset Details',
+              icon: '/studio-icons/shared_alert_info@2x.png',
+              action: () => showHoverPreview(item, cardEl),
+            },
+            { id: 'sep-1', label: '', icon: null, separator: true },
+            {
+              id: 'copy-id',
+              label: 'Copy Asset ID',
+              icon: '/studio-icons/ribbon_copy_16.png',
+              action: () => copyTextToClipboard(String(item.assetId)),
+            },
+            {
+              id: 'copy-uri',
+              label: 'Copy Asset URI',
+              icon: '/studio-icons/ribbon_copy_16.png',
+              action: () => copyTextToClipboard(`rbxassetid://${item.assetId}`),
+            },
+          ],
+          `${item.name} actions`,
+        );
+        return;
+      }
+    }
+
+    openToolboxContextMenu(
+      ev.clientX,
+      ev.clientY,
+      [
+        {
+          id: 'refresh',
+          label: 'Refresh',
+          icon: '/studio-icons/ctx_refresh.png',
+          shortcut: 'F5',
+          action: () => void loadTabItems(),
+        },
+        { id: 'sep-1', label: '', icon: null, separator: true },
+        {
+          id: 'clear-search',
+          label: 'Clear Search',
+          icon: '/studio-icons/ctx_clear.png',
+          disabled: searchQuery.length === 0,
+          action: () => onClearClick(),
+        },
+        {
+          id: 'focus-search',
+          label: 'Focus Search',
+          icon: '/studio-icons/ctx_find.png',
+          action: () => searchInputEl.focus(),
+        },
+      ],
+      'Toolbox actions',
+    );
   };
 
   const onSearchInput = (): void => {
@@ -1996,6 +2357,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     void loadTabItems();
   };
 
+  root.addEventListener('contextmenu', onContextMenu);
   tabBarEl.addEventListener('click', onTabClick);
   catSelectEl.addEventListener('change', onCatChange);
   sortSelectEl.addEventListener('change', onSortChange);
@@ -2047,6 +2409,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       destroyed = true;
       stopAudioPreview();
       hideHoverPreview();
+      closeToolboxContextMenu();
       if (hoverPreviewEl) {
         hoverPreviewEl.remove();
         hoverPreviewEl = null;
@@ -2057,6 +2420,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       }
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       if (liveAbort) liveAbort.abort();
+      root.removeEventListener('contextmenu', onContextMenu);
       tabBarEl.removeEventListener('click', onTabClick);
       catSelectEl.removeEventListener('change', onCatChange);
       sortSelectEl.removeEventListener('change', onSortChange);

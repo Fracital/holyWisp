@@ -139,6 +139,8 @@ export interface GameSettingsCallbacks {
   onApplyWorldPreset?: (preset: WorldPresetConfig) => void;
   onSave?: (state: GameSettingsState) => void;
   onCancel?: () => void;
+  onClose?: () => void;
+  iconSrc?: string;
   onAddPlace?: () => void;
   onShutdownServers?: () => void;
   onRestartServers?: () => void;
@@ -176,6 +178,8 @@ export interface PublishPlaceAsCallbacks {
   onOverwrite?: (state: PublishPlaceAsState, targetId: string) => void;
   onSaveToFile?: (state: PublishPlaceAsState) => void;
   onCancel?: () => void;
+  onClose?: () => void;
+  iconSrc?: string;
 }
 
 export interface StudioDialogHandle {
@@ -324,15 +328,47 @@ const SCOPED_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 16px;
-  background: var(--st-modal-card-bg, #ffffff);
-  border-bottom: 1px solid var(--st-group-sep, #e3e3e3);
+  flex: 0 0 30px;
+  height: 30px;
+  padding: 0 4px 0 10px;
+  background: var(--st-dock-title-bg, #e3e3e3);
+  border-bottom: 1px solid var(--st-dock-title-border, #cbcbce);
 }
 .st-gs-title {
   margin: 0;
-  font-size: 15px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--st-fg, #1f1f1f);
+  color: var(--st-dock-title-fg, #1e1e1e);
+}
+.st-gs-title img {
+  width: 16px;
+  height: 16px;
+  display: block;
+  flex-shrink: 0;
+}
+.st-gs-close {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--st-dock-title-fg, #1e1e1e);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.st-gs-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+.st-gs-close:focus-visible {
+  outline: 1px solid var(--st-accent, #2f6fbf);
+  outline-offset: -1px;
 }
 .st-gs-body {
   display: flex;
@@ -341,11 +377,11 @@ const SCOPED_CSS = `
   overflow: hidden;
 }
 .st-gs-nav {
-  width: 176px;
-  flex: 0 0 176px;
-  background: var(--st-tabstrip-bg, #f3f3f3);
+  width: 172px;
+  flex: 0 0 172px;
+  background: var(--st-dock-row-alt, #f7f7f7);
   border-right: 1px solid var(--st-group-sep, #e3e3e3);
-  padding: 8px 0;
+  padding: 6px 0;
   overflow-y: auto;
 }
 .st-gs-nav-btn {
@@ -353,17 +389,21 @@ const SCOPED_CSS = `
   align-items: center;
   width: 100%;
   border: 0;
-  border-left: 3px solid transparent;
+  border-left: 2px solid transparent;
   background: transparent;
   color: var(--st-fg, #1f1f1f);
-  padding: 9px 14px 9px 13px;
+  padding: 7px 12px 7px 12px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 12px;
   text-align: left;
   cursor: pointer;
 }
 .st-gs-nav-btn:hover {
   background: var(--st-dock-row-hover, #e8f1fc);
+}
+.st-gs-nav-btn:focus-visible {
+  outline: 1px solid var(--st-accent, #2f6fbf);
+  outline-offset: -1px;
 }
 .st-gs-nav-btn.is-active {
   background: var(--st-selection-fill, #d6e6fa);
@@ -373,51 +413,56 @@ const SCOPED_CSS = `
 }
 .st-gs-content {
   flex: 1 1 auto;
-  padding: 18px 22px;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px 20px;
   overflow-y: auto;
   background: var(--st-dock-bg, #ffffff);
 }
 .st-gs-page-title {
-  margin: 0 0 14px 0;
-  font-size: 18px;
+  margin: 0 0 12px 0;
+  font-size: 15px;
   font-weight: 600;
   color: var(--st-fg, #1f1f1f);
-  padding-bottom: 8px;
+  padding-bottom: 6px;
   border-bottom: 1px solid var(--st-group-sep, #e3e3e3);
 }
 .st-gs-section {
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 .st-gs-section-title {
-  margin: 0 0 8px 0;
-  font-size: 13px;
+  margin: 0 0 6px 0;
+  font-size: 12px;
   font-weight: 600;
   color: var(--st-fg, #1f1f1f);
 }
 .st-gs-row {
   display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 10px 14px;
   align-items: start;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+}
+.st-gs-row > div {
+  min-width: 0;
 }
 .st-gs-label {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--st-fg, #1f1f1f);
-  padding-top: 5px;
+  padding-top: 4px;
 }
 .st-gs-desc {
-  margin: 4px 0 0 0;
-  font-size: 12px;
+  margin: 3px 0 0 0;
+  font-size: 11px;
   line-height: 1.4;
   color: var(--st-muted, #61656b);
 }
 .st-gs-warning {
-  margin: 0 0 14px 0;
-  padding: 8px 10px;
+  margin: 0 0 12px 0;
+  padding: 7px 10px;
   border: 1px solid rgba(217, 130, 43, 0.45);
-  border-radius: 3px;
+  border-radius: 2px;
   background: rgba(217, 130, 43, 0.12);
   color: var(--st-fg, #1f1f1f);
   font-size: 12px;
@@ -425,10 +470,10 @@ const SCOPED_CSS = `
 }
 .st-gs-error {
   margin: 0 0 12px 0;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border: 1px solid rgba(209, 52, 56, 0.55);
-  border-radius: 3px;
-  background: rgba(209, 52, 56, 0.1);
+  border-radius: 2px;
+  background: rgba(209, 52, 56, 0.12);
   color: var(--st-fg, #1f1f1f);
   font-size: 12px;
 }
@@ -437,13 +482,13 @@ const SCOPED_CSS = `
 .st-gs-select {
   width: 100%;
   max-width: 420px;
-  padding: 6px 8px;
+  padding: 4px 7px;
   border: 1px solid var(--st-input-border, #cfd0d4);
-  border-radius: 3px;
+  border-radius: 2px;
   background: var(--st-input-bg, #ffffff);
   color: var(--st-fg, #1f1f1f);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 12px;
 }
 .st-gs-textarea {
   min-height: 76px;
@@ -468,6 +513,7 @@ const SCOPED_CSS = `
 }
 .st-gs-toggle-info {
   flex: 1 1 auto;
+  min-width: 0;
 }
 .st-gs-toggle-label {
   font-size: 13px;
@@ -487,6 +533,13 @@ const SCOPED_CSS = `
   cursor: pointer;
   padding: 0;
   transition: background 0.14s ease, border-color 0.14s ease;
+}
+.st-gs-switch:hover {
+  border-color: var(--st-accent, #2f6fbf);
+}
+.st-gs-switch:focus-visible {
+  outline: 2px solid var(--st-accent, #2f6fbf);
+  outline-offset: 2px;
 }
 .st-gs-switch.is-on {
   background: var(--st-accent, #2f6fbf);
@@ -512,17 +565,22 @@ const SCOPED_CSS = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 6px 14px;
+  height: 26px;
+  padding: 0 14px;
   border: 1px solid var(--st-input-border, #cfd0d4);
-  border-radius: 3px;
+  border-radius: 2px;
   background: var(--st-modal-card-bg, #ffffff);
   color: var(--st-fg, #1f1f1f);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 12px;
   cursor: pointer;
 }
 .st-gs-btn:hover:not(:disabled) {
   background: var(--st-btn-hover, #e5f1fb);
+}
+.st-gs-btn:focus-visible {
+  outline: 1px solid var(--st-accent, #2f6fbf);
+  outline-offset: 1px;
 }
 .st-gs-btn:disabled {
   opacity: 0.55;
@@ -615,6 +673,14 @@ const SCOPED_CSS = `
   cursor: pointer;
   text-align: left;
 }
+.st-gs-target-item:hover:not(.is-selected) {
+  background: var(--st-dock-row-hover, #e8f1fc);
+  border-color: var(--st-accent, #2f6fbf);
+}
+.st-gs-target-item:focus-visible {
+  outline: 1px solid var(--st-accent, #2f6fbf);
+  outline-offset: 1px;
+}
 .st-gs-target-item.is-selected {
   border-color: var(--st-accent, #2f6fbf);
   background: var(--st-selection-fill, #d6e6fa);
@@ -624,9 +690,11 @@ const SCOPED_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 16px;
-  background: var(--st-modal-card-bg, #ffffff);
+  gap: 8px;
+  flex: 0 0 40px;
+  height: 40px;
+  padding: 0 12px;
+  background: var(--st-dock-row-alt, #f7f7f7);
   border-top: 1px solid var(--st-group-sep, #e3e3e3);
 }
 .st-gs-footer-actions {
@@ -669,6 +737,68 @@ function el<K extends keyof HTMLElementTagNameMap>(
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+function isEditableTextTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target.tagName === 'TEXTAREA') return true;
+  if (target.tagName === 'INPUT') {
+    const type = ((target as HTMLInputElement).type || 'text').toLowerCase();
+    return (
+      type === 'text' ||
+      type === 'search' ||
+      type === 'number' ||
+      type === 'url' ||
+      type === 'email' ||
+      type === 'password' ||
+      type === 'tel'
+    );
+  }
+  return false;
+}
+
+function createDialogHeader(
+  title: string,
+  iconSrc: string | undefined,
+  onClose: (() => void) | undefined,
+): HTMLDivElement {
+  const header = el('div', 'st-gs-header');
+  const titleEl = el('h1', 'st-gs-title');
+  if (iconSrc) {
+    const img = document.createElement('img');
+    img.src = iconSrc;
+    img.alt = '';
+    img.width = 16;
+    img.height = 16;
+    titleEl.appendChild(img);
+  }
+  titleEl.appendChild(document.createTextNode(title));
+  header.appendChild(titleEl);
+
+  if (onClose) {
+    const closeBtn = el('button', 'st-gs-close');
+    closeBtn.type = 'button';
+    closeBtn.title = 'Close (Esc)';
+    closeBtn.setAttribute('aria-label', 'Close');
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 10 10');
+    svg.setAttribute('width', '10');
+    svg.setAttribute('height', '10');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M1 1 L9 9 M9 1 L1 9');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.3');
+    path.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(path);
+    closeBtn.appendChild(svg);
+    closeBtn.addEventListener('click', onClose);
+    header.appendChild(closeBtn);
+  }
+
+  return header;
 }
 
 function createSwitch(checked: boolean, ariaLabel: string, onToggle: (next: boolean) => void): HTMLButtonElement {
@@ -866,7 +996,7 @@ export function renderGameSettingsDialog(
         content.appendChild(createFormRow('Description', descInput));
 
         const creatorLabel = el('div', 'st-gs-meta', draft.basicInfo.creator);
-        creatorLabel.style.paddingTop = '7px';
+        creatorLabel.style.paddingTop = '4px';
         content.appendChild(createFormRow('Game Owner', creatorLabel));
 
         const genreSelect = createGenreSelect(draft.basicInfo.genre, STUDIO_GENRES, (g) => {
@@ -1428,9 +1558,16 @@ export function renderGameSettingsDialog(
     const root = el('div', 'st-gs-dialog');
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', draft.title ?? 'Game Settings');
+    root.addEventListener('contextmenu', (ev) => {
+      if (isEditableTextTarget(ev.target)) return;
+      ev.preventDefault();
+    });
 
-    const header = el('div', 'st-gs-header');
-    header.appendChild(el('h1', 'st-gs-title', draft.title ?? 'Game Settings'));
+    const header = createDialogHeader(
+      draft.title ?? 'Game Settings',
+      callbacks.iconSrc ?? '/studio-icons/file_gamesettings.png',
+      callbacks.onClose ?? callbacks.onCancel,
+    );
     root.appendChild(header);
 
     const body = el('div', 'st-gs-body');
@@ -1523,9 +1660,16 @@ export function renderPublishPlaceAsDialog(
     const root = el('div', 'st-gs-dialog');
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', 'Publish Place As');
+    root.addEventListener('contextmenu', (ev) => {
+      if (isEditableTextTarget(ev.target)) return;
+      ev.preventDefault();
+    });
 
-    const header = el('div', 'st-gs-header');
-    header.appendChild(el('h1', 'st-gs-title', 'Publish Place As'));
+    const header = createDialogHeader(
+      'Publish Place As',
+      callbacks.iconSrc ?? '/studio-icons/file_publishas.png',
+      callbacks.onClose ?? callbacks.onCancel,
+    );
     root.appendChild(header);
 
     const content = el('div', 'st-gs-content');

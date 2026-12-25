@@ -204,14 +204,216 @@ function resolveBaseMaterial(lower: string): { kind: string; baseMaterial: strin
   return { kind: 'fbm', baseMaterial: 'SmoothPlastic' };
 }
 
-interface ProceduralTile {
+export const REAL_MATERIAL_TEXTURE_URLS: readonly string[] = [
+  '/studio-textures/materials/brick.png',
+  '/studio-textures/materials/cobblestone.png',
+  '/studio-textures/materials/concrete.png',
+  '/studio-textures/materials/corrodedmetal.png',
+  '/studio-textures/materials/diamondplate.png',
+  '/studio-textures/materials/fabric.png',
+  '/studio-textures/materials/foil.png',
+  '/studio-textures/materials/granite.png',
+  '/studio-textures/materials/grass.png',
+  '/studio-textures/materials/ice.png',
+  '/studio-textures/materials/marble.png',
+  '/studio-textures/materials/metal.png',
+  '/studio-textures/materials/pebble.png',
+  '/studio-textures/materials/sand.png',
+  '/studio-textures/materials/slate.png',
+  '/studio-textures/materials/wood.png',
+  '/studio-textures/materials/woodplanks.png',
+];
+
+// Maps each Roblox built-in material to its authentic /studio-textures/materials/*.png texture.
+// Smooth untextured solids (Plastic, SmoothPlastic, Neon, Glass, ForceField) use '' (flat PBR).
+export const MATERIAL_TEXTURE_MAP: Record<string, string> = {
+  Plastic: '',
+  SmoothPlastic: '',
+  Neon: '',
+  Wood: '/studio-textures/materials/wood.png',
+  WoodPlanks: '/studio-textures/materials/woodplanks.png',
+  Marble: '/studio-textures/materials/marble.png',
+  Slate: '/studio-textures/materials/slate.png',
+  Concrete: '/studio-textures/materials/concrete.png',
+  Granite: '/studio-textures/materials/granite.png',
+  Brick: '/studio-textures/materials/brick.png',
+  Pebble: '/studio-textures/materials/pebble.png',
+  Cobblestone: '/studio-textures/materials/cobblestone.png',
+  CorrodedMetal: '/studio-textures/materials/corrodedmetal.png',
+  DiamondPlate: '/studio-textures/materials/diamondplate.png',
+  Foil: '/studio-textures/materials/foil.png',
+  Metal: '/studio-textures/materials/metal.png',
+  Grass: '/studio-textures/materials/grass.png',
+  LeafyGrass: '/studio-textures/materials/grass.png',
+  Sand: '/studio-textures/materials/sand.png',
+  Fabric: '/studio-textures/materials/fabric.png',
+  Snow: '/studio-textures/materials/sand.png',
+  Mud: '/studio-textures/materials/concrete.png',
+  Ground: '/studio-textures/materials/concrete.png',
+  Asphalt: '/studio-textures/materials/concrete.png',
+  Salt: '/studio-textures/materials/sand.png',
+  Ice: '/studio-textures/materials/ice.png',
+  Glacier: '/studio-textures/materials/ice.png',
+  Glass: '',
+  ForceField: '',
+  CrackedLava: '/studio-textures/materials/slate.png',
+  Basalt: '/studio-textures/materials/slate.png',
+  Limestone: '/studio-textures/materials/concrete.png',
+  Pavement: '/studio-textures/materials/concrete.png',
+  Sandstone: '/studio-textures/materials/sand.png',
+  Rock: '/studio-textures/materials/granite.png',
+  Cardboard: '/studio-textures/materials/wood.png',
+};
+
+// Materials whose PNG is an exact 1:1 Studio texture (used untinted unless overrideColor is set).
+const DIRECT_TEXTURE_MATERIALS = new Set<string>([
+  'Wood',
+  'WoodPlanks',
+  'Marble',
+  'Slate',
+  'Concrete',
+  'Granite',
+  'Brick',
+  'Pebble',
+  'Cobblestone',
+  'CorrodedMetal',
+  'DiamondPlate',
+  'Foil',
+  'Metal',
+  'Grass',
+  'Sand',
+  'Fabric',
+  'Ice',
+]);
+
+export function getMaterialTextureUrl(name: string): string {
+  if (!name) return '';
+  if (Object.prototype.hasOwnProperty.call(MATERIAL_TEXTURE_MAP, name)) {
+    return MATERIAL_TEXTURE_MAP[name];
+  }
+  const lower = name.toLowerCase();
+  const match = ROBLOX_MATERIALS.find((m) => m.name.toLowerCase() === lower);
+  return match ? (MATERIAL_TEXTURE_MAP[match.name] || '') : '';
+}
+
+interface RealTextureTile {
   size: number;
   rgba: Uint8ClampedArray;
   height: Float32Array;
+  avgR: number;
+  avgG: number;
+  avgB: number;
 }
 
-const TILE_CACHE = new Map<string, ProceduralTile>();
+const REAL_TEXTURE_CACHE = new Map<string, RealTextureTile>();
+const PENDING_TEXTURE_LOADS = new Map<string, Promise<RealTextureTile | null>>();
 const SPHERE_URL_CACHE = new Map<string, string>();
+const TEXTURE_LISTENERS = new Set<(url: string) => void>();
+
+export function onMaterialTextureLoaded(listener: (url: string) => void): () => void {
+  TEXTURE_LISTENERS.add(listener);
+  return () => {
+    TEXTURE_LISTENERS.delete(listener);
+  };
+}
+
+function buildTileFromImage(img: HTMLImageElement): RealTextureTile | null {
+  const size = 128;
+  const off = document.createElement('canvas');
+  off.width = size;
+  off.height = size;
+  const ctx = off.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(img, 0, 0, size, size);
+  let imageData: ImageData;
+  try {
+    imageData = ctx.getImageData(0, 0, size, size);
+  } catch {
+    return null;
+  }
+  const rgba = imageData.data;
+  const count = size * size;
+  const height = new Float32Array(count);
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  for (let i = 0; i < count; i++) {
+    const p = i * 4;
+    const r = rgba[p];
+    const g = rgba[p + 1];
+    const b = rgba[p + 2];
+    sumR += r;
+    sumG += g;
+    sumB += b;
+    height[i] = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  }
+  return {
+    size,
+    rgba,
+    height,
+    avgR: Math.max(0.08, sumR / (count * 255)),
+    avgG: Math.max(0.08, sumG / (count * 255)),
+    avgB: Math.max(0.08, sumB / (count * 255)),
+  };
+}
+
+function loadRealTextureTile(url: string): Promise<RealTextureTile | null> {
+  if (!url || typeof document === 'undefined' || typeof Image === 'undefined') {
+    return Promise.resolve(null);
+  }
+  const cached = REAL_TEXTURE_CACHE.get(url);
+  if (cached) return Promise.resolve(cached);
+  const pending = PENDING_TEXTURE_LOADS.get(url);
+  if (pending) return pending;
+
+  const p = new Promise<RealTextureTile | null>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.decoding = 'async';
+    img.onload = () => {
+      const tile = buildTileFromImage(img);
+      PENDING_TEXTURE_LOADS.delete(url);
+      if (tile) {
+        REAL_TEXTURE_CACHE.set(url, tile);
+        SPHERE_URL_CACHE.clear();
+        for (const fn of TEXTURE_LISTENERS) {
+          try {
+            fn(url);
+          } catch {
+            // ignore listener errors
+          }
+        }
+      }
+      resolve(tile);
+    };
+    img.onerror = () => {
+      PENDING_TEXTURE_LOADS.delete(url);
+      resolve(null);
+    };
+    img.src = url;
+  });
+  PENDING_TEXTURE_LOADS.set(url, p);
+  return p;
+}
+
+export async function preloadMaterialTextures(): Promise<void> {
+  await Promise.all(REAL_MATERIAL_TEXTURE_URLS.map((u) => loadRealTextureTile(u)));
+}
+
+function buildUniformTile(color: [number, number, number]): RealTextureTile {
+  const size = 1;
+  const r = clampByte(color[0] * 255);
+  const g = clampByte(color[1] * 255);
+  const b = clampByte(color[2] * 255);
+  return {
+    size,
+    rgba: new Uint8ClampedArray([r, g, b, 255]),
+    height: new Float32Array([0.5]),
+    avgR: Math.max(0.08, color[0]),
+    avgG: Math.max(0.08, color[1]),
+    avgB: Math.max(0.08, color[2]),
+  };
+}
 
 function sampleMaterialPixel(
   name: string,
@@ -668,43 +870,55 @@ function sampleMaterialPixel(
   return [clampByte(r), clampByte(g), clampByte(b), clamp01(h)];
 }
 
-function getOrBuildTile(entry: RobloxMaterialEntry, overrideColor?: [number, number, number]): ProceduralTile {
-  const color = overrideColor || entry.color;
-  const key = `${entry.name}:${color[0].toFixed(2)},${color[1].toFixed(2)},${color[2].toFixed(2)}`;
-  const cached = TILE_CACHE.get(key);
-  if (cached) return cached;
-
-  const size = 64;
-  const rgba = new Uint8ClampedArray(size * size * 4);
-  const height = new Float32Array(size * size);
-  const seed = hashString(entry.name);
-
-  for (let y = 0; y < size; y++) {
-    const v = y / size;
-    for (let x = 0; x < size; x++) {
-      const u = x / size;
-      const [r, g, b, h] = sampleMaterialPixel(entry.name, u, v, seed, color);
-      const idx = y * size + x;
-      const p = idx * 4;
-      rgba[p] = r;
-      rgba[p + 1] = g;
-      rgba[p + 2] = b;
-      rgba[p + 3] = 255;
-      height[idx] = h;
-    }
+function resolvePreviewTile(
+  entry: RobloxMaterialEntry,
+  overrideColor?: [number, number, number],
+  onReady?: () => void,
+): { tile: RealTextureTile; tint: [number, number, number]; hasRealTexture: boolean } {
+  const texUrl = getMaterialTextureUrl(entry.name);
+  if (!texUrl) {
+    return {
+      tile: buildUniformTile(overrideColor || entry.color),
+      tint: [1, 1, 1],
+      hasRealTexture: false,
+    };
   }
-
-  const tile = { size, rgba, height };
-  TILE_CACHE.set(key, tile);
-  return tile;
+  const realTile = REAL_TEXTURE_CACHE.get(texUrl);
+  if (!realTile) {
+    void loadRealTextureTile(texUrl).then((loaded) => {
+      if (loaded && onReady) onReady();
+    });
+    return {
+      tile: buildUniformTile(overrideColor || entry.color),
+      tint: [1, 1, 1],
+      hasRealTexture: false,
+    };
+  }
+  const shouldTint = Boolean(overrideColor) || !DIRECT_TEXTURE_MATERIALS.has(entry.name);
+  if (!shouldTint) {
+    return { tile: realTile, tint: [1, 1, 1], hasRealTexture: true };
+  }
+  const target = overrideColor || entry.color;
+  return {
+    tile: realTile,
+    tint: [
+      Math.min(2.2, Math.max(0.12, target[0] / realTile.avgR)),
+      Math.min(2.2, Math.max(0.12, target[1] / realTile.avgG)),
+      Math.min(2.2, Math.max(0.12, target[2] / realTile.avgB)),
+    ],
+    hasRealTexture: true,
+  };
 }
 
 function sampleTileBilinear(
-  tile: ProceduralTile,
+  tile: RealTextureTile,
   u: number,
   v: number,
 ): [number, number, number, number, number, number] {
   const s = tile.size;
+  if (s <= 1) {
+    return [tile.rgba[0] / 255, tile.rgba[1] / 255, tile.rgba[2] / 255, tile.height[0], 0, 0];
+  }
   const uu = (((u % 1) + 1) % 1) * s;
   const vv = (((v % 1) + 1) % 1) * s;
   const x0 = Math.floor(uu) % s;
@@ -744,7 +958,8 @@ function normalize3(x: number, y: number, z: number): [number, number, number] {
 
 function shadeSurface(
   entry: RobloxMaterialEntry,
-  tile: ProceduralTile,
+  tile: RealTextureTile,
+  tint: [number, number, number],
   u: number,
   v: number,
   nx: number,
@@ -753,7 +968,10 @@ function shadeSurface(
   bumpStrength: number,
   scale: number,
 ): [number, number, number, number] {
-  const [ar, ag, ab, h, dHx, dHy] = sampleTileBilinear(tile, u * scale, v * scale);
+  const [rawR, rawG, rawB, h, dHx, dHy] = sampleTileBilinear(tile, u * scale, v * scale);
+  const ar = clamp01(rawR * tint[0]);
+  const ag = clamp01(rawG * tint[1]);
+  const ab = clamp01(rawB * tint[2]);
 
   // Perturb normal slightly from procedural height map
   let pnx = nx - dHx * bumpStrength;
@@ -826,8 +1044,18 @@ export function renderMaterialPreviewToCanvas(
   const yaw = opts.yaw ?? 0.35;
   const pitch = opts.pitch ?? 0.22;
   const tileScale = opts.tileScale ?? 1.65;
-  const tile = getOrBuildTile(entry, opts.overrideColor);
-  const bumpStrength = entry.roughness < 0.2 ? 0.35 : entry.name === 'DiamondPlate' ? 2.6 : 1.5;
+  const { tile, tint, hasRealTexture } = resolvePreviewTile(entry, opts.overrideColor, () => {
+    if (canvas.isConnected !== false) {
+      renderMaterialPreviewToCanvas(canvas, entry, opts);
+    }
+  });
+  const bumpStrength = !hasRealTexture
+    ? 0
+    : entry.roughness < 0.2
+      ? 0.35
+      : entry.name === 'DiamondPlate'
+        ? 2.4
+        : 1.35;
 
   const img = ctx.createImageData(size, size);
   const data = img.data;
@@ -872,7 +1100,7 @@ export function renderMaterialPreviewToCanvas(
         const [rx, ry, rz] = rotateVec(nx, ny, nz);
         const u = Math.atan2(rx, rz) / (Math.PI * 2) + 0.5;
         const v = Math.acos(Math.max(-1, Math.min(1, ry))) / Math.PI;
-        const [r, g, b, a] = shadeSurface(entry, tile, u, v, nx, ny, nz, bumpStrength, tileScale);
+        const [r, g, b, a] = shadeSurface(entry, tile, tint, u, v, nx, ny, nz, bumpStrength, tileScale);
         // Antialias outer rim
         const edgeDist = radius - Math.sqrt(rr);
         const aa = clamp01(edgeDist * size * 0.5);
@@ -913,7 +1141,7 @@ export function renderMaterialPreviewToCanvas(
           u = Math.atan2(nx, nz) / (Math.PI * 2) + 0.5 + yaw / (Math.PI * 2);
           v = (sy + halfH) / (halfH * 2) + pitch * 0.2;
         }
-        const [r, g, b, a] = shadeSurface(entry, tile, u, v, nx, ny, nz, bumpStrength, tileScale * 0.9);
+        const [r, g, b, a] = shadeSurface(entry, tile, tint, u, v, nx, ny, nz, bumpStrength, tileScale * 0.9);
         data[outIdx] = r;
         data[outIdx + 1] = g;
         data[outIdx + 2] = b;
@@ -954,7 +1182,7 @@ export function renderMaterialPreviewToCanvas(
           u = x / 0.72 + yaw * 0.22;
           v = (y + 0.1) / 0.92 + pitch * 0.22;
         }
-        const [r, g, b, a] = shadeSurface(entry, tile, u, v, nx, ny, nz, bumpStrength, tileScale * 0.85);
+        const [r, g, b, a] = shadeSurface(entry, tile, tint, u, v, nx, ny, nz, bumpStrength, tileScale * 0.85);
         data[outIdx] = r;
         data[outIdx + 1] = g;
         data[outIdx + 2] = b;
@@ -970,14 +1198,22 @@ export function renderMaterialPreviewDataUrl(
   entry: RobloxMaterialEntry,
   opts: MaterialPreviewOptions = {},
 ): string {
-  if (typeof document === 'undefined') return '';
+  if (typeof document === 'undefined') return getMaterialTextureUrl(entry.name);
   const size = Math.max(40, Math.min(256, Math.round(opts.size || 96)));
   const shape = opts.shape || 'sphere';
   const yaw = opts.yaw ?? 0.35;
   const pitch = opts.pitch ?? 0.22;
   const tileScale = opts.tileScale ?? 1.65;
   const col = opts.overrideColor || entry.color;
-  const cacheKey = `${entry.name}|${size}|${shape}|${yaw.toFixed(2)}|${pitch.toFixed(2)}|${tileScale.toFixed(2)}|${col[0].toFixed(2)},${col[1].toFixed(2)},${col[2].toFixed(2)}`;
+  const texUrl = getMaterialTextureUrl(entry.name);
+  const realLoaded = texUrl ? REAL_TEXTURE_CACHE.has(texUrl) : true;
+  if (texUrl && !realLoaded) {
+    void loadRealTextureTile(texUrl);
+    if (shape === 'sphere' && !opts.overrideColor) {
+      return texUrl;
+    }
+  }
+  const cacheKey = `${entry.name}|${texUrl}|${realLoaded ? 1 : 0}|${size}|${shape}|${yaw.toFixed(2)}|${pitch.toFixed(2)}|${tileScale.toFixed(2)}|${col[0].toFixed(2)},${col[1].toFixed(2)},${col[2].toFixed(2)}`;
   const cached = SPHERE_URL_CACHE.get(cacheKey);
   if (cached) return cached;
 
@@ -986,7 +1222,7 @@ export function renderMaterialPreviewDataUrl(
   canvas.height = size;
   renderMaterialPreviewToCanvas(canvas, entry, opts);
   const url = canvas.toDataURL('image/png');
-  if (SPHERE_URL_CACHE.size < 256) {
+  if (realLoaded && SPHERE_URL_CACHE.size < 256) {
     SPHERE_URL_CACHE.set(cacheKey, url);
   }
   return url;
@@ -1050,4 +1286,193 @@ export function generateProceduralMaterialTexture(
     ],
     baseMaterial: resolved.baseMaterial,
   };
+}
+
+export interface MaterialContextMenuItem {
+  id: string;
+  label: string;
+  icon: string | null;
+  shortcut?: string;
+  separator?: boolean;
+  disabled?: boolean;
+  action?: () => void;
+}
+
+export interface MaterialContextMenuCallbacks {
+  onApply: () => void;
+  onToggleOverride: () => void;
+  onCreateVariant: () => void;
+  onShowInExplorer?: () => void;
+  onCopyName: () => void;
+  onRename?: () => void;
+  onDelete?: () => void;
+}
+
+export interface MaterialContextMenuOptions {
+  name: string;
+  isVariant: boolean;
+  isOverridden: boolean;
+  dark?: boolean;
+  callbacks: MaterialContextMenuCallbacks;
+}
+
+export function buildMaterialContextMenuItems(
+  opts: MaterialContextMenuOptions,
+): MaterialContextMenuItem[] {
+  const dark = Boolean(opts.dark);
+  const fillIcon = dark ? '/studio-icons/material/Fill.png' : '/studio-icons/material/Fill-lighttheme.png';
+  return [
+    {
+      id: 'apply',
+      label: 'Apply to Selected Parts',
+      icon: '/studio-icons/material/Apply_to_Selection.png',
+      action: opts.callbacks.onApply,
+    },
+    {
+      id: 'override',
+      label: opts.isOverridden ? 'Clear Override' : 'Set as Override',
+      icon: fillIcon,
+      action: opts.callbacks.onToggleOverride,
+    },
+    { id: 'sep-1', label: '', icon: null, separator: true },
+    {
+      id: 'create-variant',
+      label: 'Create Material Variant',
+      icon: '/studio-icons/material/Create_New_Variant.png',
+      action: opts.callbacks.onCreateVariant,
+    },
+    ...(opts.callbacks.onShowInExplorer
+      ? [
+          {
+            id: 'show-in-explorer',
+            label: 'Show in Explorer',
+            icon: '/studio-icons/material/Show_in_Explorer.png',
+            action: opts.callbacks.onShowInExplorer,
+          },
+        ]
+      : []),
+    {
+      id: 'copy-name',
+      label: 'Copy Material Name',
+      icon: '/studio-icons/ribbon_copy_16.png',
+      action: opts.callbacks.onCopyName,
+    },
+    { id: 'sep-2', label: '', icon: null, separator: true },
+    {
+      id: 'rename',
+      label: 'Rename',
+      icon: '/studio-icons/material/Edit.png',
+      shortcut: 'F2',
+      disabled: !opts.isVariant || !opts.callbacks.onRename,
+      action: opts.callbacks.onRename,
+    },
+    {
+      id: 'delete',
+      label: 'Delete',
+      icon: '/studio-icons/ctx_delete.png',
+      shortcut: 'Del',
+      disabled: !opts.isVariant || !opts.callbacks.onDelete,
+      action: opts.callbacks.onDelete,
+    },
+  ];
+}
+
+export function openMaterialContextMenu(
+  ev: MouseEvent,
+  opts: MaterialContextMenuOptions,
+): () => void {
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (typeof document === 'undefined') return () => {};
+
+  const existing = document.querySelector<HTMLElement>('.st-ctx-menu[data-mm-ctx="1"]');
+  if (existing) existing.remove();
+
+  const items = buildMaterialContextMenuItems(opts);
+  const menu = document.createElement('div');
+  menu.className = 'st-ctx-menu';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', `${opts.name} actions`);
+  menu.dataset.mmCtx = '1';
+
+  const close = () => {
+    window.removeEventListener('pointerdown', onOutside, true);
+    window.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener('resize', close);
+    menu.remove();
+  };
+
+  const onOutside = (pe: PointerEvent) => {
+    if (!menu.contains(pe.target as Node)) close();
+  };
+  const onKeyDown = (ke: KeyboardEvent) => {
+    if (ke.key === 'Escape') {
+      ke.preventDefault();
+      close();
+    }
+  };
+
+  for (const item of items) {
+    if (item.separator) {
+      const sep = document.createElement('div');
+      sep.className = 'st-ctx-sep';
+      sep.setAttribute('role', 'separator');
+      menu.appendChild(sep);
+      continue;
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'st-ctx-item';
+    btn.setAttribute('role', 'menuitem');
+    if (item.disabled) {
+      btn.disabled = true;
+      btn.setAttribute('aria-disabled', 'true');
+    }
+    const ico = document.createElement('span');
+    ico.className = 'st-ctx-icon';
+    if (item.icon) {
+      const img = document.createElement('img');
+      img.src = item.icon;
+      img.alt = '';
+      img.width = 16;
+      img.height = 16;
+      img.draggable = false;
+      ico.appendChild(img);
+    }
+    const label = document.createElement('span');
+    label.className = 'st-ctx-label';
+    label.textContent = item.label;
+    btn.appendChild(ico);
+    btn.appendChild(label);
+    if (item.shortcut) {
+      const sc = document.createElement('span');
+      sc.className = 'st-ctx-shortcut';
+      sc.textContent = item.shortcut;
+      btn.appendChild(sc);
+    }
+    btn.addEventListener('click', (ce) => {
+      ce.stopPropagation();
+      if (item.disabled) return;
+      close();
+      item.action?.();
+    });
+    menu.appendChild(btn);
+  }
+
+  menu.addEventListener('contextmenu', (ce) => {
+    ce.preventDefault();
+    ce.stopPropagation();
+  });
+
+  document.body.appendChild(menu);
+  const rect = menu.getBoundingClientRect();
+  const maxX = Math.max(4, window.innerWidth - rect.width - 4);
+  const maxY = Math.max(4, window.innerHeight - rect.height - 4);
+  menu.style.left = `${Math.min(Math.max(4, ev.clientX), maxX)}px`;
+  menu.style.top = `${Math.min(Math.max(4, ev.clientY), maxY)}px`;
+
+  window.addEventListener('pointerdown', onOutside, true);
+  window.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('resize', close);
+  return close;
 }

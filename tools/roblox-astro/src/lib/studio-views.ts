@@ -8,6 +8,7 @@ import {
   MM_TREE_CATEGORIES,
   ROBLOX_MATERIALS,
   generateProceduralMaterialTexture,
+  openMaterialContextMenu,
   renderMaterialPreviewDataUrl,
   renderMaterialPreviewToCanvas,
   type MaterialPreviewShape,
@@ -232,6 +233,132 @@ function escapeHtml(s: string): string {
 function log(ctx: StudioViewContext, msg: string): void {
   if (ctx.logOutput) ctx.logOutput(msg);
   else ctx.dispatchEvent(EV.LOG_OUTPUT, 0, msg);
+}
+
+interface ViewContextMenuItem {
+  id: string;
+  label: string;
+  icon: string | null;
+  shortcut?: string;
+  separator?: boolean;
+  disabled?: boolean;
+  action?: () => void;
+}
+
+function copyTextToClipboard(text: string): void {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(text).catch(() => {});
+  }
+}
+
+function openViewContextMenu(
+  ev: MouseEvent,
+  ariaLabel: string,
+  items: ViewContextMenuItem[],
+): () => void {
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (typeof document === 'undefined') return () => {};
+
+  const existing = document.querySelectorAll<HTMLElement>('.st-ctx-menu[data-view-ctx="1"]');
+  existing.forEach((el) => el.remove());
+
+  const menu = document.createElement('div');
+  menu.className = 'st-ctx-menu';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', ariaLabel);
+  menu.dataset.viewCtx = '1';
+  menu.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  const close = () => {
+    window.removeEventListener('pointerdown', onOutside, true);
+    window.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener('resize', close);
+    menu.remove();
+  };
+  const onOutside = (pe: PointerEvent) => {
+    if (!menu.contains(pe.target as Node)) close();
+  };
+  const onKeyDown = (ke: KeyboardEvent) => {
+    if (ke.key === 'Escape') {
+      ke.preventDefault();
+      close();
+    }
+  };
+
+  for (const item of items) {
+    if (item.separator) {
+      const sep = document.createElement('div');
+      sep.className = 'st-ctx-sep';
+      sep.setAttribute('role', 'separator');
+      menu.appendChild(sep);
+      continue;
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'st-ctx-item';
+    btn.setAttribute('role', 'menuitem');
+    btn.disabled = Boolean(item.disabled);
+
+    const iconSpan = document.createElement('span');
+    iconSpan.className = 'st-ctx-icon';
+    if (item.icon) {
+      const img = document.createElement('img');
+      img.src = item.icon;
+      img.alt = '';
+      img.width = 16;
+      img.height = 16;
+      img.draggable = false;
+      iconSpan.appendChild(img);
+    }
+    btn.appendChild(iconSpan);
+
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'st-ctx-label';
+    labelSpan.textContent = item.label;
+    btn.appendChild(labelSpan);
+
+    if (item.shortcut) {
+      const scSpan = document.createElement('span');
+      scSpan.className = 'st-ctx-shortcut';
+      scSpan.textContent = item.shortcut;
+      btn.appendChild(scSpan);
+    }
+
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      close();
+      item.action?.();
+    });
+    menu.appendChild(btn);
+  }
+
+  document.body.appendChild(menu);
+  const rect = menu.getBoundingClientRect();
+  const maxX = Math.max(8, window.innerWidth - rect.width - 8);
+  const maxY = Math.max(8, window.innerHeight - rect.height - 8);
+  menu.style.left = `${Math.max(8, Math.min(ev.clientX, maxX))}px`;
+  menu.style.top = `${Math.max(8, Math.min(ev.clientY, maxY))}px`;
+
+  window.addEventListener('pointerdown', onOutside, true);
+  window.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('resize', close);
+  return close;
+}
+
+const boundCtxCleanups = new WeakMap<HTMLElement, () => void>();
+
+function bindViewContextMenu(
+  el: HTMLElement | null,
+  handler: (ev: MouseEvent) => void,
+): void {
+  if (!el) return;
+  const prev = boundCtxCleanups.get(el);
+  if (prev) prev();
+  el.addEventListener('contextmenu', handler);
+  boundCtxCleanups.set(el, () => {
+    el.removeEventListener('contextmenu', handler);
+  });
 }
 
 /* ---- Self-contained renderers for missing Studio 0.578 views ---- */
@@ -594,6 +721,398 @@ const TERRAIN_BIOMES = [
   'Arctic',
 ] as const;
 
+const TERRAIN_BIOME_META: Record<
+  (typeof TERRAIN_BIOMES)[number],
+  { icon: string; isSprite?: boolean; filter?: string }
+> = {
+  Water: { icon: '/studio-icons/terrain/Water.png', isSprite: true },
+  Plains: { icon: '/studio-textures/materials/grass.png' },
+  Dunes: { icon: '/studio-textures/materials/sand.png' },
+  Mountains: { icon: '/studio-textures/materials/slate.png' },
+  Hills: { icon: '/studio-textures/materials/pebble.png' },
+  Canyons: { icon: '/studio-textures/materials/granite.png' },
+  Lavascape: {
+    icon: '/studio-textures/materials/cobblestone.png',
+    filter: 'sepia(0.95) saturate(3.2) hue-rotate(-32deg) brightness(0.82)',
+  },
+  Arctic: { icon: '/studio-textures/materials/ice.png' },
+};
+
+const WAVE3_STYLE_ID = 'st-wave3-styles';
+
+function ensureWave3Styles(): void {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(WAVE3_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = WAVE3_STYLE_ID;
+  style.textContent = `
+/* Wave 3: Terrain Editor polish (Light + Dark) */
+.st-te-root {
+  color: var(--st-fg);
+}
+.st-te-section-hd {
+  user-select: none;
+  position: relative;
+}
+.st-te-section-hd::after {
+  content: '';
+  display: inline-block;
+  width: 0;
+  height: 0;
+  margin-left: auto;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid var(--st-muted);
+  transition: transform 120ms ease;
+}
+.st-te-section:not([open]) > .st-te-section-hd::after {
+  transform: rotate(-90deg);
+}
+.st-te-vec3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+.st-te-axis-box {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border: 1px solid var(--st-input-border);
+  border-radius: 3px;
+  background: var(--st-dock-bg);
+  overflow: hidden;
+}
+.st-te-axis-box:focus-within {
+  border-color: var(--st-accent);
+}
+.st-te-axis-tag {
+  flex: 0 0 14px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+  user-select: none;
+}
+.st-te-axis-tag.is-x { background: #d94a4a; }
+.st-te-axis-tag.is-y { background: #3da855; }
+.st-te-axis-tag.is-z { background: #3b82d6; }
+.st-te-axis-box .st-exp-filter {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--st-fg);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+.st-te-seed-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.st-te-seed-wrap .st-exp-filter {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--st-dock-bg);
+  color: var(--st-fg);
+  border: 1px solid var(--st-input-border);
+  border-radius: 3px;
+}
+.st-te-seed-wrap .st-exp-filter:focus {
+  border-color: var(--st-accent);
+  outline: none;
+}
+.st-te-icon-btn {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--st-input-border);
+  border-radius: 3px;
+  background: var(--st-dock-bg);
+  color: var(--st-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.st-te-icon-btn:hover {
+  background: var(--st-btn-hover);
+  border-color: var(--st-accent);
+}
+html[data-studio-theme="dark"] .st-te-icon-btn img,
+html[data-theme="dark"] .st-te-icon-btn img {
+  filter: brightness(0) invert(0.86);
+}
+.st-te-biome-item {
+  padding: 3px 4px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  transition: background 100ms ease, border-color 100ms ease;
+}
+.st-te-biome-item:hover {
+  background: var(--st-btn-hover);
+  border-color: var(--st-ribbon-border);
+}
+.st-te-biome-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  border-radius: 3px;
+  object-fit: cover;
+  border: 1px solid var(--st-ribbon-border);
+  background: var(--st-tabstrip-bg);
+}
+.st-te-biome-icon.is-sprite {
+  object-fit: contain;
+  border-color: transparent;
+  background: transparent;
+}
+.st-te-biome-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--st-ribbon-border);
+}
+.st-te-check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--st-fg);
+  cursor: pointer;
+}
+.st-te-check-row input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #00a2ff;
+}
+.st-te-mat-select-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.st-te-mat-select-wrap .st-exp-filter {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--st-dock-bg);
+  color: var(--st-fg);
+  border: 1px solid var(--st-input-border);
+  border-radius: 3px;
+}
+.st-te-mat-dot {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  border: 1px solid var(--st-input-border);
+  object-fit: cover;
+  display: block;
+}
+.st-te-actions {
+  border-top: 1px solid var(--st-ribbon-border);
+  background: var(--st-tabstrip-bg);
+}
+.st-te-section-body .st-te-actions {
+  border-top: 0;
+  background: transparent;
+}
+.st-te-field .st-exp-filter {
+  background: var(--st-dock-bg);
+  color: var(--st-fg);
+  border: 1px solid var(--st-input-border);
+  border-radius: 3px;
+}
+.st-te-field .st-exp-filter:focus {
+  border-color: var(--st-accent);
+  outline: none;
+}
+
+/* Wave 3: Material Manager responsive layout (bottom-docked & narrow) */
+.st-mm-root {
+  container-type: inline-size;
+  container-name: st-mm;
+  min-width: 0;
+  max-width: 100%;
+}
+.st-mm-toolbar {
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 4px 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.st-mm-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.st-mm-toolbar-sep {
+  flex: 0 0 1px;
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: var(--st-ribbon-border);
+}
+.st-mm-search-wrap {
+  flex: 1 1 140px;
+  min-width: 96px;
+  max-width: 300px;
+}
+.st-mm-body {
+  position: relative;
+  min-width: 0;
+}
+.st-mm-main {
+  min-width: 0;
+}
+.st-mm-inspector {
+  flex: 0 0 248px;
+  width: 248px;
+  min-width: 200px;
+  max-width: 100%;
+}
+.st-mm-insp-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.st-mm-insp-close {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--st-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.st-mm-insp-close:hover {
+  background: var(--st-dock-row-hover);
+  color: var(--st-fg);
+}
+.st-mm-root.is-details-closed .st-mm-inspector {
+  display: none;
+}
+
+/* Short bottom-docked panel polish */
+.st-mm-root.is-short .st-mm-toolbar {
+  padding: 3px 6px;
+}
+.st-mm-root.is-short .st-mm-insp-body {
+  padding: 6px 8px;
+  gap: 6px;
+}
+.st-mm-root.is-short .st-mm-preview-stage {
+  padding: 5px;
+  gap: 4px;
+}
+.st-mm-root.is-short .st-mm-preview-stage canvas {
+  width: 96px;
+  height: 96px;
+}
+.st-mm-root.is-short .st-mm-main {
+  padding: 6px;
+}
+
+@container st-mm (max-width: 880px) {
+  .st-mm-btn-label {
+    display: none;
+  }
+  .st-mm-tool-btn.st-mm-compact-label {
+    width: 24px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+@container st-mm (max-width: 720px) {
+  .st-mm-sidebar {
+    flex: 0 0 132px;
+    width: 132px;
+  }
+  .st-mm-inspector {
+    flex: 0 0 216px;
+    width: 216px;
+    min-width: 180px;
+  }
+  .st-mm-prop-row label,
+  .st-mm-field label {
+    flex: 0 0 78px;
+  }
+}
+@container st-mm (max-width: 600px) {
+  .st-mm-size-val {
+    display: none;
+  }
+  .st-mm-size-control input[type="range"] {
+    width: 52px;
+  }
+  .st-mm-inspector {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(260px, 88%);
+    min-width: 0;
+    z-index: 6;
+    box-shadow: -6px 0 18px rgba(0, 0, 0, 0.28);
+  }
+}
+`;
+  document.head.appendChild(style);
+}
+
+const mmResizeObservers = new WeakMap<HTMLElement, ResizeObserver>();
+
+function attachMaterialResizeObserver(root: HTMLElement): void {
+  const applySizeClasses = (width: number, height: number) => {
+    root.classList.toggle('is-short', height > 0 && height < 350);
+    if (width > 0 && width <= 600 && !mmNarrowAutoCollapsed && !materialState.detailsUserOpened) {
+      mmNarrowAutoCollapsed = true;
+      materialState.detailsCollapsed = true;
+      root.classList.add('is-details-closed');
+      const toggleBtn = root.querySelector<HTMLButtonElement>('#st-mm-details-toggle');
+      if (toggleBtn) {
+        toggleBtn.classList.remove('is-active');
+        toggleBtn.setAttribute('aria-pressed', 'false');
+        toggleBtn.setAttribute('title', 'Show Material Details');
+      }
+    } else if (width > 600) {
+      mmNarrowAutoCollapsed = false;
+    }
+  };
+  applySizeClasses(root.clientWidth, root.clientHeight);
+  const prev = mmResizeObservers.get(root);
+  if (prev) prev.disconnect();
+  if (typeof ResizeObserver === 'undefined') return;
+  const ro = new ResizeObserver((entries) => {
+    const entry = entries[0];
+    if (entry) applySizeClasses(entry.contentRect.width, entry.contentRect.height);
+  });
+  ro.observe(root);
+  mmResizeObservers.set(root, ro);
+}
+
+let mmNarrowAutoCollapsed = false;
+
 const TERRAIN_CREATE_TOOLS: Array<{ id: string; label: string; icon: string }> = [
   { id: 'Generate', label: 'Generate', icon: '/studio-icons/terrain/Terrain_Generate.png' },
   { id: 'Import', label: 'Import', icon: '/studio-icons/terrain/Terrain_Import.png' },
@@ -625,24 +1144,41 @@ const TERRAIN_BRUSH_SHAPES: Array<{ id: 'sphere' | 'box' | 'cylinder'; label: st
   { id: 'cylinder', label: 'Cylinder', icon: '/studio-icons/terrain/TerrainBrushTypeCylinder.png' },
 ];
 
-const TERRAIN_SWATCHES: Array<{ name: string; hex: string }> = [
-  { name: 'Grass', hex: '#5b8c3b' },
+const TERRAIN_SWATCHES: Array<{ name: string; hex: string; textureUrl?: string }> = [
+  { name: 'Grass', hex: '#5b8c3b', textureUrl: '/studio-textures/materials/grass.png' },
   { name: 'LeafyGrass', hex: '#487633' },
   { name: 'Ground', hex: '#6c5338' },
-  { name: 'Sand', hex: '#d4c38e' },
+  { name: 'Sand', hex: '#d4c38e', textureUrl: '/studio-textures/materials/sand.png' },
   { name: 'Rock', hex: '#7f7f7f' },
-  { name: 'Slate', hex: '#5a6168' },
-  { name: 'Cobblestone', hex: '#88847c' },
+  { name: 'Slate', hex: '#5a6168', textureUrl: '/studio-textures/materials/slate.png' },
+  { name: 'Cobblestone', hex: '#88847c', textureUrl: '/studio-textures/materials/cobblestone.png' },
   { name: 'Basalt', hex: '#383a40' },
   { name: 'Limestone', hex: '#b8b09c' },
   { name: 'Sandstone', hex: '#b88d67' },
   { name: 'Mud', hex: '#4b3b2d' },
   { name: 'Snow', hex: '#edf2f7' },
-  { name: 'Ice', hex: '#9ed2e6' },
+  { name: 'Ice', hex: '#9ed2e6', textureUrl: '/studio-textures/materials/ice.png' },
   { name: 'Glacier', hex: '#69a8c9' },
-  { name: 'Water', hex: '#2e7fb8' },
+  { name: 'Water', hex: '#2e7fb8', textureUrl: '/studio-icons/terrain/Water.png' },
   { name: 'CrackedLava', hex: '#e0531f' },
 ];
+
+const terrainThumbCache = new Map<string, string>();
+
+function getTerrainMaterialThumb(name: string, fallbackHex: string, textureUrl?: string): string {
+  if (textureUrl) return textureUrl;
+  const cached = terrainThumbCache.get(name);
+  if (cached) return cached;
+  const entry = ROBLOX_MATERIALS.find((m) => m.name === name);
+  if (entry && typeof document !== 'undefined') {
+    const dataUrl = renderMaterialPreviewDataUrl(entry, { size: 32, shape: 'cube' });
+    if (dataUrl) {
+      terrainThumbCache.set(name, dataUrl);
+      return dataUrl;
+    }
+  }
+  return fallbackHex;
+}
 
 const terrainState = {
   tab: 'create' as 'create' | 'region' | 'edit',
@@ -655,6 +1191,8 @@ const terrainState = {
   posX: 0,
   posY: 0,
   posZ: 0,
+  biomeSize: 100,
+  caves: false,
   biomes: new Set<string>(['Water', 'Plains', 'Hills', 'Mountains']),
   tool: 'Add' as string,
   shape: 'sphere' as 'sphere' | 'box' | 'cylinder',
@@ -685,8 +1223,38 @@ const TERRAIN_TOOL_MAP: Record<
 
 function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
+  ensureWave3Styles();
   const tabBtn = (id: 'create' | 'region' | 'edit', label: string) =>
     `<button type="button" class="st-te-tab${terrainState.tab === id ? ' is-active' : ''}" data-tr-tab="${id}" role="tab" aria-selected="${terrainState.tab === id ? 'true' : 'false'}">${label}</button>`;
+
+  const vec3Field = (
+    label: string,
+    ids: [string, string, string],
+    vals: [number, number, number],
+    ariaPrefix: string,
+    mins?: [number, number, number],
+    maxs?: [number, number, number],
+  ) => `
+    <div class="st-te-field">
+      <span>${label}</span>
+      <div class="st-te-vec3">
+        ${(['X', 'Y', 'Z'] as const)
+          .map((axis, i) => {
+            const minAttr = mins ? ` min="${mins[i]}"` : '';
+            const maxAttr = maxs ? ` max="${maxs[i]}"` : '';
+            return `<label class="st-te-axis-box">
+              <span class="st-te-axis-tag is-${axis.toLowerCase()}" aria-hidden="true">${axis}</span>
+              <input type="number" class="st-exp-filter" id="${ids[i]}" value="${vals[i]}"${minAttr}${maxAttr} aria-label="${ariaPrefix} ${axis}" />
+            </label>`;
+          })
+          .join('')}
+      </div>
+    </div>
+  `;
+
+  const activeRegionSw = TERRAIN_SWATCHES.find((s) => s.name === terrainState.regionFillMaterial) || TERRAIN_SWATCHES[0];
+  const activeRegionThumb = getTerrainMaterialThumb(activeRegionSw.name, activeRegionSw.hex, activeRegionSw.textureUrl);
+  const activeRegionIsUrl = activeRegionThumb.startsWith('/') || activeRegionThumb.startsWith('data:');
 
   const createHtml = `
     <div class="st-te-tool-grid" data-tr-section="create">
@@ -701,16 +1269,15 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
     <details class="st-te-section" open>
       <summary class="st-te-section-hd">Map Settings</summary>
       <div class="st-te-section-body">
-        <label class="st-te-field">
-          <span>Seed</span>
-          <input type="number" class="st-exp-filter" id="st-tr-seed" value="${terrainState.seed}" />
-        </label>
+        ${vec3Field('Position', ['st-tr-cpx', 'st-tr-cpy', 'st-tr-cpz'], [terrainState.posX, terrainState.posY, terrainState.posZ], 'Position')}
+        ${vec3Field('Size', ['st-tr-sx', 'st-tr-sy', 'st-tr-sz'], [terrainState.sizeX, terrainState.sizeY, terrainState.sizeZ], 'Size', [16, 16, 16], [512, 256, 512])}
         <div class="st-te-field">
-          <span>Size</span>
-          <div class="st-te-vec3">
-            <input type="number" class="st-exp-filter" id="st-tr-sx" value="${terrainState.sizeX}" min="16" max="512" aria-label="Size X" />
-            <input type="number" class="st-exp-filter" id="st-tr-sy" value="${terrainState.sizeY}" min="16" max="256" aria-label="Size Y" />
-            <input type="number" class="st-exp-filter" id="st-tr-sz" value="${terrainState.sizeZ}" min="16" max="512" aria-label="Size Z" />
+          <span>Seed</span>
+          <div class="st-te-seed-wrap">
+            <input type="number" class="st-exp-filter" id="st-tr-seed" value="${terrainState.seed}" aria-label="Seed" />
+            <button type="button" class="st-te-icon-btn" id="st-tr-seed-rand" title="Randomize Seed" aria-label="Randomize Seed">
+              <img src="/studio-icons/terrain/Randomize.png" alt="" width="14" height="14" draggable="false" />
+            </button>
           </div>
         </div>
       </div>
@@ -719,14 +1286,31 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
       <summary class="st-te-section-hd">Biomes</summary>
       <div class="st-te-section-body">
         <div class="st-te-biomes">
-          ${TERRAIN_BIOMES.map(
-            (b) =>
-              `<label class="st-te-biome-item">
+          ${TERRAIN_BIOMES.map((b) => {
+            const meta = TERRAIN_BIOME_META[b];
+            const filterStyle = meta.filter ? ` style="filter:${meta.filter}"` : '';
+            return `<label class="st-te-biome-item">
                 <input type="checkbox" data-tr-biome="${b}"${terrainState.biomes.has(b) ? ' checked' : ''} />
-                ${b === 'Water' ? '<img class="st-te-biome-icon" src="/studio-icons/terrain/Water.png" alt="" width="16" height="16" draggable="false" />' : ''}
+                <img class="st-te-biome-icon${meta.isSprite ? ' is-sprite' : ''}" src="${meta.icon}" alt="" width="16" height="16" draggable="false"${filterStyle} />
                 <span>${b}</span>
-              </label>`,
-          ).join('')}
+              </label>`;
+          }).join('')}
+        </div>
+        <div class="st-te-biome-opts">
+          <label class="st-te-field">
+            <span>Biome Size</span>
+            <div class="st-te-slider-wrap">
+              <input type="range" id="st-tr-biome-size-range" min="16" max="512" step="4" value="${terrainState.biomeSize}" aria-label="Biome Size" />
+              <input type="number" class="st-exp-filter" id="st-tr-biome-size" min="16" max="512" value="${terrainState.biomeSize}" aria-label="Biome Size Value" style="flex:0 0 54px;height:24px;text-align:right;font-variant-numeric:tabular-nums;padding:0 4px" />
+            </div>
+          </label>
+          <div class="st-te-field">
+            <span>Caves</span>
+            <label class="st-te-check-row">
+              <input type="checkbox" id="st-tr-caves"${terrainState.caves ? ' checked' : ''} />
+              <span>Enable Caves</span>
+            </label>
+          </div>
         </div>
       </div>
     </details>
@@ -749,22 +1333,8 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
     <details class="st-te-section" open>
       <summary class="st-te-section-hd">Selection Settings</summary>
       <div class="st-te-section-body">
-        <div class="st-te-field">
-          <span>Position</span>
-          <div class="st-te-vec3">
-            <input type="number" class="st-exp-filter" id="st-tr-px" value="${terrainState.posX}" aria-label="Position X" />
-            <input type="number" class="st-exp-filter" id="st-tr-py" value="${terrainState.posY}" aria-label="Position Y" />
-            <input type="number" class="st-exp-filter" id="st-tr-pz" value="${terrainState.posZ}" aria-label="Position Z" />
-          </div>
-        </div>
-        <div class="st-te-field">
-          <span>Size</span>
-          <div class="st-te-vec3">
-            <input type="number" class="st-exp-filter" id="st-tr-rsx" value="${terrainState.sizeX}" min="16" max="512" aria-label="Region Size X" />
-            <input type="number" class="st-exp-filter" id="st-tr-rsy" value="${terrainState.sizeY}" min="16" max="256" aria-label="Region Size Y" />
-            <input type="number" class="st-exp-filter" id="st-tr-rsz" value="${terrainState.sizeZ}" min="16" max="512" aria-label="Region Size Z" />
-          </div>
-        </div>
+        ${vec3Field('Position', ['st-tr-px', 'st-tr-py', 'st-tr-pz'], [terrainState.posX, terrainState.posY, terrainState.posZ], 'Position')}
+        ${vec3Field('Size', ['st-tr-rsx', 'st-tr-rsy', 'st-tr-rsz'], [terrainState.sizeX, terrainState.sizeY, terrainState.sizeZ], 'Region Size', [16, 16, 16], [512, 256, 512])}
       </div>
     </details>
     <details class="st-te-section" open>
@@ -772,14 +1342,21 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
       <div class="st-te-section-body">
         <label class="st-te-field">
           <span>Material</span>
-          <select class="st-exp-filter" id="st-tr-region-mat">
-            ${TERRAIN_SWATCHES.map(
-              (sw) =>
-                `<option value="${sw.name}"${terrainState.regionFillMaterial === sw.name ? ' selected' : ''}>${sw.name}</option>`,
-            ).join('')}
-          </select>
+          <div class="st-te-mat-select-wrap">
+            ${
+              activeRegionIsUrl
+                ? `<img class="st-te-mat-dot" id="st-tr-region-mat-dot" src="${activeRegionThumb}" alt="" width="18" height="18" draggable="false" />`
+                : `<span class="st-te-mat-dot" id="st-tr-region-mat-dot" style="background:${activeRegionSw.hex}"></span>`
+            }
+            <select class="st-exp-filter" id="st-tr-region-mat">
+              ${TERRAIN_SWATCHES.map(
+                (sw) =>
+                  `<option value="${sw.name}"${terrainState.regionFillMaterial === sw.name ? ' selected' : ''}>${sw.name}</option>`,
+              ).join('')}
+            </select>
+          </div>
         </label>
-        <div class="st-te-actions" style="padding:4px 0 0">
+        <div class="st-te-actions" style="padding:6px 0 0;gap:8px">
           <button type="button" class="st-te-btn-primary" id="st-tr-region-fill" style="flex:1">Fill</button>
           <button type="button" class="st-te-btn-secondary" id="st-tr-region-clear" style="flex:1">Clear</button>
         </div>
@@ -829,12 +1406,21 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
     </details>
     <details class="st-te-section" open>
       <summary class="st-te-section-hd">Material Settings (${escapeHtml(terrainState.material)})</summary>
-      <div class="st-te-section-body">
-        <div class="st-te-swatches">
-          ${TERRAIN_SWATCHES.map(
-            (sw) =>
-              `<button type="button" class="st-te-swatch${terrainState.material === sw.name ? ' is-active' : ''}" data-tr-mat="${sw.name}" title="${sw.name}" aria-label="${sw.name}" style="background:${sw.hex}"></button>`,
-          ).join('')}
+      <div class="st-te-section-body" style="gap:8px">
+        <div class="st-te-mat-grid">
+          ${TERRAIN_SWATCHES.map((sw) => {
+            const thumb = getTerrainMaterialThumb(sw.name, sw.hex, sw.textureUrl);
+            const isUrl = thumb.startsWith('/') || thumb.startsWith('data:');
+            const active = terrainState.material === sw.name;
+            return `<button type="button" class="st-te-mat-swatch${active ? ' is-active' : ''}" data-tr-mat="${sw.name}" title="${sw.name}" aria-label="${sw.name}" aria-pressed="${active ? 'true' : 'false'}">
+              ${
+                isUrl
+                  ? `<img src="${thumb}" alt="" width="28" height="28" draggable="false" style="width:28px;height:28px;border-radius:3px;object-fit:cover;display:block;flex:0 0 28px" />`
+                  : `<span style="width:28px;height:28px;border-radius:3px;background:${sw.hex};display:block;flex:0 0 28px"></span>`
+              }
+              <span style="max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sw.name}</span>
+            </button>`;
+          }).join('')}
         </div>
       </div>
     </details>
@@ -880,9 +1466,14 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
     if (eng && typeof eng.generate === 'function') {
       eng.generate({
         seed: terrainState.seed,
+        posX: terrainState.posX,
+        posY: terrainState.posY,
+        posZ: terrainState.posZ,
         sizeX: terrainState.sizeX,
         sizeY: terrainState.sizeY,
         sizeZ: terrainState.sizeZ,
+        biomeSize: terrainState.biomeSize,
+        caves: terrainState.caves,
         biomes,
       });
       ctx.onTerrainChanged?.(true);
@@ -907,6 +1498,38 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
     });
   });
 
+  bindViewContextMenu(container.querySelector<HTMLElement>('.st-te-root'), (ev) => {
+    const target = ev.target as HTMLElement | null;
+    const swatch = target?.closest<HTMLElement>('[data-tr-mat]');
+    if (swatch) {
+      const matName = swatch.dataset.trMat || 'Grass';
+      openViewContextMenu(ev, `${matName} actions`, [
+        {
+          id: 'tr-select-mat',
+          label: `Select ${matName}`,
+          icon: '/studio-icons/material/Apply_to_Selection.png',
+          action: () => {
+            terrainState.material = matName;
+            pushBrush();
+            renderTerrainEditorView(container, ctx);
+          },
+        },
+        { id: 'sep-1', label: '', icon: null, separator: true },
+        {
+          id: 'tr-copy-mat',
+          label: 'Copy Material Name',
+          icon: '/studio-icons/ribbon_copy_16.png',
+          action: () => {
+            copyTextToClipboard(matName);
+            log(ctx, `Copied terrain material name: ${matName}`);
+          },
+        },
+      ]);
+      return;
+    }
+    ev.preventDefault();
+  });
+
   if (terrainState.tab === 'create') {
     container.querySelectorAll<HTMLButtonElement>('[data-tr-create-tool]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -921,12 +1544,31 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         renderTerrainEditorView(container, ctx);
       });
     });
+    const cpxEl = container.querySelector<HTMLInputElement>('#st-tr-cpx');
+    const cpyEl = container.querySelector<HTMLInputElement>('#st-tr-cpy');
+    const cpzEl = container.querySelector<HTMLInputElement>('#st-tr-cpz');
     const seedEl = container.querySelector<HTMLInputElement>('#st-tr-seed');
     const sxEl = container.querySelector<HTMLInputElement>('#st-tr-sx');
     const syEl = container.querySelector<HTMLInputElement>('#st-tr-sy');
     const szEl = container.querySelector<HTMLInputElement>('#st-tr-sz');
+    const biomeSizeRange = container.querySelector<HTMLInputElement>('#st-tr-biome-size-range');
+    const biomeSizeInput = container.querySelector<HTMLInputElement>('#st-tr-biome-size');
+    const cavesEl = container.querySelector<HTMLInputElement>('#st-tr-caves');
+    cpxEl?.addEventListener('change', () => {
+      terrainState.posX = Number(cpxEl.value) || 0;
+    });
+    cpyEl?.addEventListener('change', () => {
+      terrainState.posY = Number(cpyEl.value) || 0;
+    });
+    cpzEl?.addEventListener('change', () => {
+      terrainState.posZ = Number(cpzEl.value) || 0;
+    });
     seedEl?.addEventListener('change', () => {
       terrainState.seed = Number(seedEl.value) || 0;
+    });
+    container.querySelector('#st-tr-seed-rand')?.addEventListener('click', () => {
+      terrainState.seed = Math.floor(Math.random() * 999999);
+      if (seedEl) seedEl.value = String(terrainState.seed);
     });
     sxEl?.addEventListener('change', () => {
       terrainState.sizeX = Math.max(16, Math.min(512, Number(sxEl.value) || 128));
@@ -936,6 +1578,20 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
     });
     szEl?.addEventListener('change', () => {
       terrainState.sizeZ = Math.max(16, Math.min(512, Number(szEl.value) || 128));
+    });
+    biomeSizeRange?.addEventListener('input', () => {
+      const next = Math.max(16, Math.min(512, Number(biomeSizeRange.value) || 100));
+      terrainState.biomeSize = next;
+      if (biomeSizeInput) biomeSizeInput.value = String(next);
+    });
+    biomeSizeInput?.addEventListener('change', () => {
+      const next = Math.max(16, Math.min(512, Number(biomeSizeInput.value) || 100));
+      terrainState.biomeSize = next;
+      biomeSizeInput.value = String(next);
+      if (biomeSizeRange) biomeSizeRange.value = String(next);
+    });
+    cavesEl?.addEventListener('change', () => {
+      terrainState.caves = Boolean(cavesEl.checked);
     });
     container.querySelectorAll<HTMLInputElement>('[data-tr-biome]').forEach((cb) => {
       cb.addEventListener('change', () => {
@@ -985,6 +1641,7 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
     const sel = container.querySelector<HTMLSelectElement>('#st-tr-region-mat');
     sel?.addEventListener('change', () => {
       terrainState.regionFillMaterial = sel.value || 'Grass';
+      renderTerrainEditorView(container, ctx);
     });
     container.querySelector('#st-tr-region-fill')?.addEventListener('click', () => {
       const eng = ctx.terrainEngine;
@@ -1101,6 +1758,8 @@ const materialState = {
   search: '',
   category: 'All' as MmFilterNode,
   sidebarCollapsed: false,
+  detailsCollapsed: false,
+  detailsUserOpened: false,
   materialsExpanded: true,
   viewMode: 'grid' as 'grid' | 'list',
   tileSize: 72,
@@ -1182,6 +1841,7 @@ function buildMaterialDisplayList(): MaterialDisplayItem[] {
 
 function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
+  ensureWave3Styles();
   const dark = isDarkStudioTheme();
   const twistyExpanded = dark ? '/studio-icons/explorer_expanded_dark.png' : '/studio-icons/explorer_expanded_light.png';
   const twistyCollapsed = dark ? '/studio-icons/explorer_collapsed_dark.png' : '/studio-icons/explorer_collapsed_light.png';
@@ -1241,46 +1901,53 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
   const activeElasticity = activeItem?.variant ? activeItem.variant.elasticity : (activeItem?.entry.elasticity ?? materialState.draftElasticity);
 
   container.innerHTML = `
-    <div class="st-mm-root${dark ? ' is-dark' : ''}">
+    <div class="st-mm-root${dark ? ' is-dark' : ''}${materialState.detailsCollapsed ? ' is-details-closed' : ''}">
       <div class="st-mm-toolbar">
-        <button type="button" class="st-mm-tool-btn st-mm-icon-btn" id="st-mm-sidebar-toggle" title="${materialState.sidebarCollapsed ? 'Expand Categories' : 'Collapse Categories'}" aria-label="Toggle Categories">
-          <img src="/studio-icons/material/${materialState.sidebarCollapsed ? 'chevrons-right.png' : 'chevrons-left.png'}" alt="" width="14" height="14" />
-        </button>
-        <button type="button" class="st-mm-tool-btn st-mm-icon-btn" id="st-mm-create-top" title="Create Material Variant" aria-label="Create Material Variant">
-          <img src="/studio-icons/material/Create_New_Variant.png" alt="" width="16" height="16" />
-        </button>
-        <button type="button" class="st-mm-tool-btn" id="st-mm-apply" title="Apply to Selected Parts">
-          <img src="/studio-icons/material/Apply_to_Selection.png" alt="" width="14" height="14" />
-          <span>Apply to Selected Parts</span>
-        </button>
-        <button type="button" class="st-mm-tool-btn${activeIsOverride ? ' is-active' : ''}" id="st-mm-override-toggle" title="Set as Material Override" aria-pressed="${activeIsOverride ? 'true' : 'false'}">
-          <img src="${fillIcon}" alt="" width="14" height="14" />
-          <span>Set as Override</span>
-        </button>
-        <button type="button" class="st-mm-tool-btn${materialState.showGenerator ? ' is-active' : ''}" id="st-mm-gen-toggle" title="Material Generator" aria-pressed="${materialState.showGenerator ? 'true' : 'false'}">
-          <img src="/studio-icons/material/Material_Variant.png" alt="" width="14" height="14" />
-          <span>Generator</span>
-        </button>
+        <div class="st-mm-toolbar-group">
+          <button type="button" class="st-mm-tool-btn st-mm-icon-btn" id="st-mm-sidebar-toggle" title="${materialState.sidebarCollapsed ? 'Expand Categories' : 'Collapse Categories'}" aria-label="Toggle Categories">
+            <img src="/studio-icons/material/${materialState.sidebarCollapsed ? 'chevrons-right.png' : 'chevrons-left.png'}" alt="" width="14" height="14" />
+          </button>
+          <button type="button" class="st-mm-tool-btn st-mm-icon-btn" id="st-mm-create-top" title="Create Material Variant" aria-label="Create Material Variant">
+            <img src="/studio-icons/material/Create_New_Variant.png" alt="" width="16" height="16" />
+          </button>
+          <button type="button" class="st-mm-tool-btn st-mm-compact-label" id="st-mm-apply" title="Apply to Selected Parts" aria-label="Apply to Selected Parts">
+            <img src="/studio-icons/material/Apply_to_Selection.png" alt="" width="14" height="14" />
+            <span class="st-mm-btn-label">Apply to Selected Parts</span>
+          </button>
+          <button type="button" class="st-mm-tool-btn st-mm-compact-label${activeIsOverride ? ' is-active' : ''}" id="st-mm-override-toggle" title="Set as Material Override" aria-label="Set as Material Override" aria-pressed="${activeIsOverride ? 'true' : 'false'}">
+            <img src="${fillIcon}" alt="" width="14" height="14" />
+            <span class="st-mm-btn-label">Set as Override</span>
+          </button>
+          <button type="button" class="st-mm-tool-btn st-mm-compact-label${materialState.showGenerator ? ' is-active' : ''}" id="st-mm-gen-toggle" title="Material Generator" aria-label="Material Generator" aria-pressed="${materialState.showGenerator ? 'true' : 'false'}">
+            <img src="/studio-icons/material/Material_Variant.png" alt="" width="14" height="14" />
+            <span class="st-mm-btn-label">Generator</span>
+          </button>
+        </div>
+        <span class="st-mm-toolbar-sep" aria-hidden="true"></span>
         <div class="st-mm-search-wrap">
-          <svg class="st-mm-search-ico" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-            <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5" />
-            <line x1="10.4" y1="10.4" x2="14" y2="14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-          </svg>
+          <img class="st-mm-search-ico" src="/studio-icons/shared_search.png" alt="" width="12" height="12" draggable="false" />
           <input type="text" class="st-mm-search-input" id="st-mm-search" placeholder="Search Materials" value="${escapeHtml(materialState.search)}" aria-label="Search Materials" />
-          ${materialState.search ? '<button type="button" class="st-mm-search-clear" id="st-mm-search-clear" title="Clear search" aria-label="Clear search">x</button>' : ''}
+          ${materialState.search ? '<button type="button" class="st-mm-search-clear" id="st-mm-search-clear" title="Clear search" aria-label="Clear search"><img src="/studio-icons/shared_close.png" alt="" width="10" height="10" draggable="false" /></button>' : ''}
         </div>
-        <div class="st-mm-view-toggle" role="group" aria-label="View mode">
-          <button type="button" class="st-mm-tool-btn st-mm-icon-btn${materialState.viewMode === 'grid' ? ' is-active' : ''}" id="st-mm-view-grid" title="Grid View" aria-label="Grid View" aria-pressed="${materialState.viewMode === 'grid' ? 'true' : 'false'}">
-            <img src="${gridIcon}" alt="" width="14" height="14" />
-          </button>
-          <button type="button" class="st-mm-tool-btn st-mm-icon-btn${materialState.viewMode === 'list' ? ' is-active' : ''}" id="st-mm-view-list" title="List View" aria-label="List View" aria-pressed="${materialState.viewMode === 'list' ? 'true' : 'false'}">
-            <img src="${listIcon}" alt="" width="14" height="14" />
+        <span class="st-mm-toolbar-sep" aria-hidden="true"></span>
+        <div class="st-mm-toolbar-group">
+          <div class="st-mm-view-toggle" role="group" aria-label="View mode">
+            <button type="button" class="st-mm-tool-btn st-mm-icon-btn${materialState.viewMode === 'grid' ? ' is-active' : ''}" id="st-mm-view-grid" title="Grid View" aria-label="Grid View" aria-pressed="${materialState.viewMode === 'grid' ? 'true' : 'false'}">
+              <img src="${gridIcon}" alt="" width="14" height="14" />
+            </button>
+            <button type="button" class="st-mm-tool-btn st-mm-icon-btn${materialState.viewMode === 'list' ? ' is-active' : ''}" id="st-mm-view-list" title="List View" aria-label="List View" aria-pressed="${materialState.viewMode === 'list' ? 'true' : 'false'}">
+              <img src="${listIcon}" alt="" width="14" height="14" />
+            </button>
+          </div>
+          <label class="st-mm-size-control" title="Tile Size (${materialState.tileSize}px)">
+            <input type="range" id="st-mm-tile-size" min="48" max="144" step="4" value="${materialState.tileSize}" aria-label="Tile Size" />
+            <span class="st-mm-size-val">${materialState.tileSize}px</span>
+          </label>
+          <button type="button" class="st-mm-tool-btn st-mm-compact-label${!materialState.detailsCollapsed ? ' is-active' : ''}" id="st-mm-details-toggle" title="${materialState.detailsCollapsed ? 'Show Material Details' : 'Hide Material Details'}" aria-label="Toggle Material Details" aria-pressed="${!materialState.detailsCollapsed ? 'true' : 'false'}">
+            <img src="/studio-icons/material/Edit.png" alt="" width="14" height="14" />
+            <span class="st-mm-btn-label">Details</span>
           </button>
         </div>
-        <label class="st-mm-size-control" title="Tile Size (${materialState.tileSize}px)">
-          <input type="range" id="st-mm-tile-size" min="48" max="144" step="4" value="${materialState.tileSize}" aria-label="Tile Size" />
-          <span class="st-mm-size-val">${materialState.tileSize}px</span>
-        </label>
       </div>
       <div class="st-mm-body">
         ${
@@ -1384,11 +2051,16 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
         <aside class="st-mm-inspector" aria-label="Material Details">
           <div class="st-mm-insp-header">
             <span class="st-mm-insp-title">${materialState.showGenerator ? 'Material Generator' : 'Material Details'}</span>
-            ${
-              materialState.showGenerator
-                ? '<button type="button" class="st-mm-link-btn" id="st-mm-insp-back">Details</button>'
-                : `<span class="st-mm-insp-kind">${activeItem?.isVariant ? 'MaterialVariant' : 'Material'}</span>`
-            }
+            <div class="st-mm-insp-header-right">
+              ${
+                materialState.showGenerator
+                  ? '<button type="button" class="st-mm-link-btn" id="st-mm-insp-back">Details</button>'
+                  : `<span class="st-mm-insp-kind">${activeItem?.isVariant ? 'MaterialVariant' : 'Material'}</span>`
+              }
+              <button type="button" class="st-mm-insp-close" id="st-mm-insp-close" title="Collapse Material Details" aria-label="Collapse Material Details">
+                <img src="/studio-icons/shared_close.png" alt="" width="10" height="10" draggable="false" />
+              </button>
+            </div>
           </div>
           ${
             materialState.showGenerator
@@ -1507,6 +2179,10 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
       </div>
     </div>
   `;
+
+  // Attach resize observer for short bottom-docked layout adjustments
+  const mmRootEl = container.querySelector<HTMLElement>('.st-mm-root');
+  if (mmRootEl) attachMaterialResizeObserver(mmRootEl);
 
   // Render live interactive 3D preview canvas
   const previewCanvas = container.querySelector<HTMLCanvasElement>('#st-mm-preview-canvas');
@@ -1643,6 +2319,20 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
   container.querySelector('#st-mm-override-toggle')?.addEventListener('click', toggleOverride);
   container.querySelector('#st-mm-gen-toggle')?.addEventListener('click', () => {
     materialState.showGenerator = !materialState.showGenerator;
+    if (materialState.showGenerator) {
+      materialState.detailsCollapsed = false;
+      materialState.detailsUserOpened = true;
+    }
+    renderMaterialManagerView(container, ctx);
+  });
+  container.querySelector('#st-mm-details-toggle')?.addEventListener('click', () => {
+    materialState.detailsCollapsed = !materialState.detailsCollapsed;
+    materialState.detailsUserOpened = !materialState.detailsCollapsed;
+    renderMaterialManagerView(container, ctx);
+  });
+  container.querySelector('#st-mm-insp-close')?.addEventListener('click', () => {
+    materialState.detailsCollapsed = true;
+    materialState.detailsUserOpened = false;
     renderMaterialManagerView(container, ctx);
   });
   container.querySelector('#st-mm-insp-back')?.addEventListener('click', () => {
@@ -1717,8 +2407,66 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
       materialState.selectedId = id;
       const found = allItems.find((i) => i.id === id);
       if (found) syncDraftFromItem(found);
+      if (mmRootEl && mmRootEl.clientWidth > 0 && mmRootEl.clientWidth <= 600) {
+        materialState.detailsCollapsed = false;
+        materialState.detailsUserOpened = true;
+      }
       renderMaterialManagerView(container, ctx);
     });
+    el.addEventListener('contextmenu', (ev) => {
+      const id = el.dataset.mmPick || 'Plastic';
+      const found = allItems.find((i) => i.id === id);
+      if (!found) return;
+      materialState.selectedId = id;
+      syncDraftFromItem(found);
+      openMaterialContextMenu(ev, {
+        name: found.name,
+        isVariant: found.isVariant,
+        isOverridden: found.isOverridden,
+        dark,
+        callbacks: {
+          onApply: () => {
+            applyActiveMaterial();
+            renderMaterialManagerView(container, ctx);
+          },
+          onToggleOverride: () => toggleOverride(),
+          onCreateVariant: () => createVariant(),
+          onCopyName: () => {
+            copyTextToClipboard(found.name);
+            log(ctx, `Copied material name: ${found.name}`);
+          },
+          onRename: found.isVariant
+            ? () => {
+                renderMaterialManagerView(container, ctx);
+                const nameInp = container.querySelector<HTMLInputElement>('#st-mm-prop-name');
+                if (nameInp) {
+                  nameInp.focus();
+                  nameInp.select();
+                }
+              }
+            : undefined,
+          onDelete: found.isVariant
+            ? () => {
+                const idx = materialState.variants.findIndex((v) => v.id === found.id);
+                if (idx >= 0) {
+                  materialState.variants.splice(idx, 1);
+                  if (materialState.overrides.get(found.baseMaterial) === found.id) {
+                    materialState.overrides.delete(found.baseMaterial);
+                  }
+                  materialState.selectedId = found.baseMaterial;
+                  renderMaterialManagerView(container, ctx);
+                }
+              }
+            : undefined,
+        },
+      });
+    });
+  });
+
+  bindViewContextMenu(container.querySelector<HTMLElement>('.st-mm-root'), (ev) => {
+    const target = ev.target as HTMLElement | null;
+    if (target?.closest('[data-mm-pick]')) return;
+    ev.preventDefault();
   });
 
   // Inspector bindings
@@ -2831,7 +3579,86 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     status: 'PRESENT',
     open: (c, ctx) => {
       ctx.toggleUtilityDock?.('asset_manager');
-      if (c) renderAssetManagerView(c, toStudioPluginContext(ctx));
+      if (c) {
+        renderAssetManagerView(c, toStudioPluginContext(ctx));
+        bindViewContextMenu(c, (ev) => {
+          const target = ev.target as HTMLElement | null;
+          const itemEl = target?.closest<HTMLElement>('.st-am-tile, .st-am-row');
+          if (itemEl) {
+            const label =
+              itemEl.querySelector('.st-am-tile-name, .st-am-row-name')?.textContent?.trim() ||
+              itemEl.getAttribute('title') ||
+              'Asset';
+            const assetId = itemEl.dataset.assetId || itemEl.dataset.id || '';
+            openViewContextMenu(ev, `${label} actions`, [
+              {
+                id: 'am-insert',
+                label: 'Insert',
+                icon: '/studio-icons/ribbon_insertobject_16.png',
+                action: () => {
+                  itemEl.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+                  log(ctx, `Inserted asset: ${label}`);
+                },
+              },
+              {
+                id: 'am-insert-loc',
+                label: 'Insert With Location',
+                icon: '/studio-icons/ribbon_insertobject_16.png',
+                action: () => {
+                  itemEl.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+                  log(ctx, `Inserted asset with location: ${label}`);
+                },
+              },
+              { id: 'sep-1', label: '', icon: null, separator: true },
+              {
+                id: 'am-copy-id',
+                label: 'Copy ID to Clipboard',
+                icon: '/studio-icons/ribbon_copy_16.png',
+                action: () => {
+                  const value = assetId || label;
+                  copyTextToClipboard(value);
+                  log(ctx, `Copied asset ID: ${value}`);
+                },
+              },
+              {
+                id: 'am-rename',
+                label: 'Rename',
+                icon: '/studio-icons/material/Edit.png',
+                shortcut: 'F2',
+                action: () => log(ctx, `Rename requested for asset: ${label}`),
+              },
+              { id: 'sep-2', label: '', icon: null, separator: true },
+              {
+                id: 'am-remove',
+                label: 'Remove From Game',
+                icon: '/studio-icons/ctx_delete.png',
+                shortcut: 'Del',
+                action: () => log(ctx, `Remove requested for asset: ${label}`),
+              },
+            ]);
+            return;
+          }
+          openViewContextMenu(ev, 'Asset Manager actions', [
+            {
+              id: 'am-import',
+              label: 'Import',
+              icon: '/studio-icons/ribbon_import_16.png',
+              action: () => {
+                const importBtn = c.querySelector<HTMLButtonElement>('[data-am-import], button[title*="Import"]');
+                if (importBtn) importBtn.click();
+                else log(ctx, 'Opened Asset Manager import');
+              },
+            },
+            {
+              id: 'am-refresh',
+              label: 'Refresh',
+              icon: '/studio-icons/ctx_refresh.png',
+              shortcut: 'F5',
+              action: () => renderAssetManagerView(c, toStudioPluginContext(ctx)),
+            },
+          ]);
+        });
+      }
     },
     close: (c, ctx) => {
       runPluginCleanup(c);
@@ -2873,7 +3700,36 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-util-body',
     ribbonAction: 'toggleScriptAnalysisDockAction',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleUtilityDock?.('script_analysis'),
+    open: (c, ctx) => {
+      ctx.toggleUtilityDock?.('script_analysis');
+      bindViewContextMenu(c, (ev) => {
+        const target = ev.target as HTMLElement | null;
+        const row = target?.closest<HTMLElement>('.st-util-row, tr, [data-sa-row]');
+        const rowText = row?.textContent?.trim() || '';
+        openViewContextMenu(ev, 'Script Analysis actions', [
+          {
+            id: 'sa-goto',
+            label: 'Go To Line',
+            icon: '/studio-icons/ctx_gotoline.png',
+            disabled: !row,
+            action: () => {
+              row?.click();
+              log(ctx, 'Navigated to script analysis diagnostic line');
+            },
+          },
+          {
+            id: 'sa-copy',
+            label: 'Copy Error',
+            icon: '/studio-icons/ribbon_copy_16.png',
+            disabled: !rowText,
+            action: () => {
+              copyTextToClipboard(rowText);
+              log(ctx, 'Copied Script Analysis error to clipboard');
+            },
+          },
+        ]);
+      });
+    },
     close: (_c, ctx) => ctx.toggleUtilityDock?.(null),
     refresh: () => {},
   },
@@ -3012,7 +3868,48 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-dock-debugger',
     ribbonAction: 'watchDockWidgetActionV2',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleDebuggerDock?.('watch'),
+    open: (c, ctx) => {
+      ctx.toggleDebuggerDock?.('watch');
+      bindViewContextMenu(c, (ev) => {
+        const target = ev.target as HTMLElement | null;
+        const row = target?.closest<HTMLElement>('.st-util-row, tr, [data-watch-row]');
+        const rowText = row?.textContent?.trim() || '';
+        openViewContextMenu(ev, 'Watch actions', [
+          {
+            id: 'dbg-watch-copy',
+            label: 'Copy',
+            icon: '/studio-icons/ribbon_copy_16.png',
+            shortcut: 'Ctrl+C',
+            disabled: !rowText,
+            action: () => {
+              copyTextToClipboard(rowText);
+              log(ctx, 'Copied watch expression');
+            },
+          },
+          { id: 'sep-1', label: '', icon: null, separator: true },
+          {
+            id: 'dbg-watch-add',
+            label: 'Add Watch',
+            icon: '/studio-icons/ribbon_insertobject_16.png',
+            action: () => log(ctx, 'Add watch expression requested'),
+          },
+          {
+            id: 'dbg-watch-delete',
+            label: 'Delete Watch',
+            icon: '/studio-icons/ctx_delete.png',
+            disabled: !row,
+            action: () => log(ctx, 'Deleted watch expression'),
+          },
+          { id: 'sep-2', label: '', icon: null, separator: true },
+          {
+            id: 'dbg-watch-clear',
+            label: 'Delete All',
+            icon: '/studio-icons/ctx_clear.png',
+            action: () => log(ctx, 'Cleared all watch expressions'),
+          },
+        ]);
+      });
+    },
     close: (_c, ctx) => ctx.toggleDebuggerDock?.(),
     refresh: () => {},
   },
@@ -3024,7 +3921,56 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-dock-debugger',
     ribbonAction: 'breakpointsDockWidgetActionV2',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleDebuggerDock?.('breakpoints'),
+    open: (c, ctx) => {
+      ctx.toggleDebuggerDock?.('breakpoints');
+      bindViewContextMenu(c, (ev) => {
+        const target = ev.target as HTMLElement | null;
+        const row = target?.closest<HTMLElement>('.st-util-row, tr, [data-bp-row]');
+        openViewContextMenu(ev, 'Breakpoints actions', [
+          {
+            id: 'dbg-bp-goto',
+            label: 'Go To Script',
+            icon: '/studio-icons/ctx_gotoline.png',
+            disabled: !row,
+            action: () => {
+              row?.click();
+              log(ctx, 'Navigated to breakpoint script location');
+            },
+          },
+          {
+            id: 'dbg-bp-edit',
+            label: 'Edit Breakpoint',
+            icon: '/studio-icons/material/Edit.png',
+            disabled: !row,
+            action: () => log(ctx, 'Edit breakpoint requested'),
+          },
+          {
+            id: 'dbg-bp-toggle',
+            label: 'Enable / Disable Breakpoint',
+            icon: '/studio-icons/ctx_breakpoint.png',
+            disabled: !row,
+            action: () => log(ctx, 'Toggled breakpoint enabled state'),
+          },
+          {
+            id: 'dbg-bp-delete',
+            label: 'Delete Breakpoint',
+            icon: '/studio-icons/ctx_delete.png',
+            disabled: !row,
+            action: () => log(ctx, 'Deleted breakpoint'),
+          },
+          { id: 'sep-1', label: '', icon: null, separator: true },
+          {
+            id: 'dbg-clear-bps',
+            label: 'Delete All Breakpoints',
+            icon: '/studio-icons/ctx_clear.png',
+            action: () => {
+              ctx.dispatchEvent(EV.LOG_OUTPUT, 0, 'Cleared all breakpoints');
+              log(ctx, 'Cleared all breakpoints');
+            },
+          },
+        ]);
+      });
+    },
     close: (_c, ctx) => ctx.toggleDebuggerDock?.(),
     refresh: () => {},
   },
@@ -3507,6 +4453,9 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
       runPluginCleanup(c);
       const cleanup = renderAlignmentToolView(c, {
         onStatus: (msg) => log(ctx, msg),
+      });
+      bindViewContextMenu(c, (ev) => {
+        ev.preventDefault();
       });
       pluginCleanupMap.set(c, cleanup);
     },

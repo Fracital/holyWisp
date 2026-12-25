@@ -36,6 +36,19 @@ export interface DiagnosticJumpResult {
   endOffset: number;
 }
 
+export interface DeclarationResult {
+  symbol: string;
+  line: number;
+  col: number;
+  startOffset: number;
+  endOffset: number;
+}
+
+export interface FoldRange {
+  startLine: number;
+  endLine: number;
+}
+
 function clampOffset(value: number, max: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(max, Math.trunc(value)));
@@ -495,4 +508,169 @@ export function computeDiagnosticJumpOffset(
     startOffset,
     endOffset: startOffset,
   };
+}
+
+/**
+ * Formats only the lines spanned by [selStart, selEnd] using full-document
+ * block indentation context so nested selections receive accurate indentation.
+ */
+export function formatLuauSelection(
+  source: string,
+  selStart: number,
+  selEnd: number,
+): CommentToggleResult {
+  const len = source.length;
+  const rawA = clampOffset(selStart, len);
+  const rawB = clampOffset(selEnd, len);
+  const a = Math.min(rawA, rawB);
+  const b = Math.max(rawA, rawB);
+
+  const normalized = source.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const formattedLines = formatLuauDocument(normalized).split('\n');
+
+  const startOffset = a === 0 ? 0 : normalized.lastIndexOf('\n', a - 1) + 1;
+  const endProbe = b > a && normalized[b - 1] === '\n' ? b - 1 : b;
+  const nextNl = normalized.indexOf('\n', endProbe);
+  const endOffset = nextNl === -1 ? normalized.length : nextNl;
+
+  let startLineIdx = 0;
+  for (let i = 0; i < startOffset; i++) {
+    if (normalized[i] === '\n') startLineIdx++;
+  }
+  let endLineIdx = startLineIdx;
+  for (let i = startOffset; i < endOffset; i++) {
+    if (normalized[i] === '\n') endLineIdx++;
+  }
+
+  const outLines = lines.slice();
+  for (let i = startLineIdx; i <= endLineIdx && i < formattedLines.length; i++) {
+    outLines[i] = formattedLines[i];
+  }
+
+  const replacedBlock = outLines.slice(startLineIdx, endLineIdx + 1).join('\n');
+  const text = outLines.join('\n');
+  return {
+    text,
+    selStart: startOffset,
+    selEnd: startOffset + replacedBlock.length,
+  };
+}
+
+/**
+ * Extracts the Luau identifier under `cursorOffset` and locates its declaration
+ * (`local function`, `function`, `local <name>`, `type <name>`, or `<name> = function`).
+ */
+export function findLuauDeclaration(
+  source: string,
+  cursorOffset: number,
+): DeclarationResult | null {
+  const len = source.length;
+  if (len === 0) return null;
+  const pos = clampOffset(cursorOffset, len);
+
+  let start = pos;
+  if (start === len || !isIdentPart(source[start])) {
+    if (start > 0 && isIdentPart(source[start - 1])) {
+      start--;
+    } else {
+      return null;
+    }
+  }
+  while (start > 0 && isIdentPart(source[start - 1])) start--;
+  let end = start;
+  while (end < len && isIdentPart(source[end])) end++;
+  const symbol = source.slice(start, end);
+  if (!symbol || !isIdentStart(symbol[0])) return null;
+
+  const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const patterns = [
+    new RegExp(`\\blocal\\s+function\\s+(${escaped})\\b`),
+    new RegExp(`\\bfunction\\s+(?:[A-Za-z_][A-Za-z0-9_]*[.:])*(${escaped})\\s*\\(`),
+    new RegExp(`\\b(?:export\\s+)?type\\s+(${escaped})\\b`),
+    new RegExp(`\\blocal\\s+(${escaped})\\b`),
+    new RegExp(`\\b(${escaped})\\s*=\\s*function\\b`),
+  ];
+
+  const lines = source.split('\n');
+  const state: ScanState = { longCommentEq: null, longStringEq: null };
+  let lineStartOffset = 0;
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const rawLine = lines[lineIdx];
+    const { startedInLong } = scanLineTokens(rawLine, state);
+    if (!startedInLong) {
+      const commentIdx = rawLine.indexOf('--');
+      const codePart = commentIdx === -1 ? rawLine : rawLine.slice(0, commentIdx);
+      for (const re of patterns) {
+        const m = re.exec(codePart);
+        if (m) {
+          const symIdx = m.index + m[0].lastIndexOf(symbol);
+          const declStart = lineStartOffset + symIdx;
+          return {
+            symbol,
+            line: lineIdx + 1,
+            col: symIdx + 1,
+            startOffset: declStart,
+            endOffset: declStart + symbol.length,
+          };
+        }
+      }
+    }
+    lineStartOffset += rawLine.length + 1;
+  }
+
+  return null;
+}
+
+/**
+ * Computes 1-based collapsible Luau block fold ranges (`function..end`,
+ * `if..end`, `for..end`, `while..end`, `repeat..until`, multi-line `{..}`).
+ */
+export function findLuauFoldRanges(source: string): FoldRange[] {
+  const lines = source.split(/\r?\n/);
+  const state: ScanState = { longCommentEq: null, longStringEq: null };
+  const openStack: Array<{ kind: 'block' | '{'; startLine: number }> = [];
+  const ranges: FoldRange[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineNum = i + 1;
+    const { tokens, startedInLong } = scanLineTokens(lines[i], state);
+    if (startedInLong) continue;
+
+    for (const tok of tokens) {
+      if (tok.kind === 'delim') {
+        if (tok.value === '{') {
+          openStack.push({ kind: '{', startLine: lineNum });
+        } else if (tok.value === '}') {
+          for (let j = openStack.length - 1; j >= 0; j--) {
+            if (openStack[j].kind === '{') {
+              const entry = openStack.splice(j, 1)[0];
+              if (lineNum > entry.startLine) {
+                ranges.push({ startLine: entry.startLine, endLine: lineNum });
+              }
+              break;
+            }
+          }
+        }
+      } else if (!tok.afterDot) {
+        if (WORD_OPENERS.has(tok.value)) {
+          openStack.push({ kind: 'block', startLine: lineNum });
+        } else if (WORD_CLOSERS.has(tok.value)) {
+          for (let j = openStack.length - 1; j >= 0; j--) {
+            if (openStack[j].kind === 'block') {
+              const entry = openStack.splice(j, 1)[0];
+              if (lineNum > entry.startLine) {
+                ranges.push({ startLine: entry.startLine, endLine: lineNum });
+              }
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  ranges.sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
+  return ranges;
 }

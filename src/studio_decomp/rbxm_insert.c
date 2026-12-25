@@ -537,7 +537,8 @@ static int orient_id_to_mat3(uint8_t oid, float m[9]) {
 static uint32_t is_priority_class(const char *cls) {
 	if (!cls) return 0u;
 	return (is_part_class(cls) || strcmp(cls, "Model") == 0 || strcmp(cls, "Folder") == 0 || strcmp(cls, "Tool") == 0 ||
-	        strcmp(cls, "Accessory") == 0 || strcmp(cls, "BasePart") == 0)
+	        strcmp(cls, "Accessory") == 0 || strcmp(cls, "Hat") == 0 || strcmp(cls, "Accoutrement") == 0 ||
+	        strcmp(cls, "BasePart") == 0)
 	           ? 1u
 	           : 0u;
 }
@@ -1581,10 +1582,12 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 		if (progress == 0u) break;
 	}
 
-	/* Insert any remaining nodes whose parent links had cycles/missing refs using smart service parenting. */
+	/* Insert any remaining true top-level roots using smart service parenting.
+	 * Never dump child nodes (parent_ref >= 0) whose parent was skipped/truncated under Workspace. */
 	for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
 		InsNode *nd = &g_ins.nodes[i];
 		if (nd->inserted_id != 0u) continue;
+		if (nd->parent_ref >= 0) continue;
 		uint32_t pid = root_service_parent_for_class(nd->class_name);
 		float px = is_part_class(nd->class_name) ? (nd->x + off_x) : drop_x;
 		float py = is_part_class(nd->class_name) ? (nd->y + off_y) : drop_y;
@@ -1797,20 +1800,23 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 		}
 	}
 
-	/* Insert any remaining orphan priority nodes first, then remaining nodes under Workspace. */
+	/* Insert any remaining true top-level roots using smart service parenting.
+	 * Never dump child nodes (parent_ref >= 0) whose parent was skipped/truncated under Workspace. */
 	if (!g_ins.truncated) {
 		for (uint32_t tier = 0u; tier < 2u; ++tier) {
 			for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
 				InsNode *nd = &g_ins.nodes[i];
 				if (nd->inserted_id != 0u) continue;
+				if (nd->parent_ref >= 0) continue;
 				if (tier == 0u && !is_priority_class(nd->class_name)) continue;
 				if (strcmp(nd->class_name, "Camera") == 0 || strcmp(nd->class_name, "Terrain") == 0 ||
 				    is_skipped_joint_class(nd->class_name)) {
 					continue;
 				}
-				uint32_t id = rbx_ui_driver_add_node(ID_WORKSPACE, nd->name, nd->class_name, nd->x, nd->y, nd->z,
-				                                     nd->sx, nd->sy, nd->sz, nd->r, nd->g, nd->b, nd->transparency,
-				                                     nd->anchored, nd->can_collide);
+				uint32_t pid = root_service_parent_for_class(nd->class_name);
+				uint32_t id = rbx_ui_driver_add_node(pid, nd->name, nd->class_name, nd->x, nd->y, nd->z, nd->sx, nd->sy,
+				                                     nd->sz, nd->r, nd->g, nd->b, nd->transparency, nd->anchored,
+				                                     nd->can_collide);
 				if (!id) {
 					g_ins.truncated = 1u;
 					break;

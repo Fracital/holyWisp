@@ -258,6 +258,7 @@ interface MaterialDef {
   name: string;
   swatch: string;
   pattern: string;
+  textureUrl?: string;
 }
 
 const MATERIALS: readonly MaterialDef[] = [
@@ -265,20 +266,20 @@ const MATERIALS: readonly MaterialDef[] = [
   { name: 'SmoothPlastic', swatch: '#cfd5dd', pattern: 'linear-gradient(145deg, #e4e8ee 0%, #b5bcc6 100%)' },
   { name: 'Neon', swatch: '#59e5ff', pattern: 'radial-gradient(circle at 35% 35%, #b8f6ff 0%, #19c3e6 70%, #0d8fb0 100%)' },
   { name: 'Glass', swatch: '#bfe4f5', pattern: 'linear-gradient(135deg, rgba(255,255,255,0.85) 0%, rgba(155,212,238,0.55) 55%, rgba(110,175,210,0.75) 100%)' },
-  { name: 'Metal', swatch: '#8f98a3', pattern: 'linear-gradient(120deg, #b8c0ca 0%, #6d7580 50%, #a5aeb9 100%)' },
-  { name: 'DiamondPlate', swatch: '#7c858f', pattern: 'repeating-linear-gradient(45deg, #8b949f 0 4px, #68707a 4px 8px)' },
-  { name: 'Wood', swatch: '#9c6e44', pattern: 'repeating-linear-gradient(90deg, #a7784c 0 6px, #8b5f38 6px 10px)' },
-  { name: 'WoodPlanks', swatch: '#8a5d36', pattern: 'repeating-linear-gradient(0deg, #9b6c42 0 7px, #6e4727 7px 9px)' },
-  { name: 'Brick', swatch: '#a95843', pattern: 'repeating-linear-gradient(0deg, #b35e48 0 8px, #d2cac4 8px 9px)' },
-  { name: 'Cobblestone', swatch: '#86847f', pattern: 'repeating-linear-gradient(45deg, #999792 0 6px, #6e6c67 6px 11px)' },
-  { name: 'Concrete', swatch: '#9ea0a2', pattern: 'linear-gradient(135deg, #a8aaac 0%, #8f9194 100%)' },
-  { name: 'Granite', swatch: '#7f7872', pattern: 'repeating-linear-gradient(135deg, #8d867f 0 3px, #6d6661 3px 6px)' },
-  { name: 'Marble', swatch: '#e5e3de', pattern: 'linear-gradient(120deg, #f2f1ed 0%, #d4d1ca 45%, #f5f4f0 70%, #cbc7be 100%)' },
-  { name: 'Slate', swatch: '#5f656e', pattern: 'repeating-linear-gradient(0deg, #69707a 0 5px, #525760 5px 8px)' },
-  { name: 'Fabric', swatch: '#9a7e9e', pattern: 'repeating-linear-gradient(45deg, #a88cac 0 2px, #8b6f8f 2px 4px)' },
-  { name: 'Sand', swatch: '#d9c28e', pattern: 'linear-gradient(135deg, #e5cf9d 0%, #cbb17a 100%)' },
-  { name: 'Grass', swatch: '#5b9445', pattern: 'repeating-linear-gradient(120deg, #68a350 0 4px, #4b8038 4px 8px)' },
-  { name: 'Ice', swatch: '#a9def5', pattern: 'linear-gradient(135deg, #dcf4ff 0%, #8bcce8 100%)' },
+  { name: 'Metal', swatch: '#8f98a3', pattern: '#8f98a3', textureUrl: '/studio-textures/materials/metal.png' },
+  { name: 'DiamondPlate', swatch: '#7c858f', pattern: '#7c858f', textureUrl: '/studio-textures/materials/diamondplate.png' },
+  { name: 'Wood', swatch: '#9c6e44', pattern: '#9c6e44', textureUrl: '/studio-textures/materials/wood.png' },
+  { name: 'WoodPlanks', swatch: '#8a5d36', pattern: '#8a5d36', textureUrl: '/studio-textures/materials/woodplanks.png' },
+  { name: 'Brick', swatch: '#a95843', pattern: '#a95843', textureUrl: '/studio-textures/materials/brick.png' },
+  { name: 'Cobblestone', swatch: '#86847f', pattern: '#86847f', textureUrl: '/studio-textures/materials/cobblestone.png' },
+  { name: 'Concrete', swatch: '#9ea0a2', pattern: '#9ea0a2', textureUrl: '/studio-textures/materials/concrete.png' },
+  { name: 'Granite', swatch: '#7f7872', pattern: '#7f7872', textureUrl: '/studio-textures/materials/granite.png' },
+  { name: 'Marble', swatch: '#e5e3de', pattern: '#e5e3de', textureUrl: '/studio-textures/materials/marble.png' },
+  { name: 'Slate', swatch: '#5f656e', pattern: '#5f656e', textureUrl: '/studio-textures/materials/slate.png' },
+  { name: 'Fabric', swatch: '#9a7e9e', pattern: '#9a7e9e', textureUrl: '/studio-textures/materials/fabric.png' },
+  { name: 'Sand', swatch: '#d9c28e', pattern: '#d9c28e', textureUrl: '/studio-textures/materials/sand.png' },
+  { name: 'Grass', swatch: '#5b9445', pattern: '#5b9445', textureUrl: '/studio-textures/materials/grass.png' },
+  { name: 'Ice', swatch: '#a9def5', pattern: '#a9def5', textureUrl: '/studio-textures/materials/ice.png' },
 ];
 
 const CLASS_IMAGES_URL = '/studio-icons/ClassImages.PNG';
@@ -684,11 +685,46 @@ function styleSectionHeading(node: HTMLElement): HTMLElement {
   return node;
 }
 
+function isEditableTextTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target.tagName === 'TEXTAREA') return true;
+  if (target.tagName === 'INPUT') {
+    const type = ((target as HTMLInputElement).type || 'text').toLowerCase();
+    return (
+      type === 'text' ||
+      type === 'search' ||
+      type === 'number' ||
+      type === 'url' ||
+      type === 'email' ||
+      type === 'password' ||
+      type === 'tel'
+    );
+  }
+  return false;
+}
+
+function attachDialogContextMenuGuard(root: HTMLElement): void {
+  root.addEventListener('contextmenu', (ev) => {
+    if (isEditableTextTarget(ev.target)) return;
+    ev.preventDefault();
+  });
+}
+
+function isDarkStudioTheme(): boolean {
+  if (typeof document === 'undefined') return false;
+  return (
+    document.documentElement.getAttribute('data-studio-theme') === 'dark' ||
+    document.documentElement.getAttribute('data-theme') === 'dark'
+  );
+}
+
 function buildDialogShell(
   title: string,
   dispatchEvent: StudioUiEventFn,
   widthPx: number,
   heightPx?: number,
+  iconSrc?: string,
 ): {
   backdrop: HTMLDivElement;
   dialog: HTMLDivElement;
@@ -696,6 +732,7 @@ function buildDialogShell(
   footer: HTMLDivElement;
 } {
   const backdrop = el('div', 'st-modal-backdrop');
+  attachDialogContextMenuGuard(backdrop);
   backdrop.addEventListener('mousedown', (ev) => {
     if (ev.target === backdrop) closeModal(dispatchEvent);
   });
@@ -706,13 +743,35 @@ function buildDialogShell(
   dialog.setAttribute('aria-label', title);
   dialog.style.width = `${widthPx}px`;
   dialog.style.maxWidth = 'calc(100vw - 24px)';
+  dialog.style.borderRadius = '2px';
   if (heightPx) {
     dialog.style.height = `${heightPx}px`;
     dialog.style.maxHeight = 'calc(100vh - 24px)';
   }
 
   const header = el('div', 'st-modal-header');
-  const titleEl = el('div', 'st-modal-title', title);
+  header.style.flex = '0 0 30px';
+  header.style.height = '30px';
+  header.style.padding = '0 4px 0 10px';
+
+  const titleEl = el('div', 'st-modal-title');
+  titleEl.style.display = 'inline-flex';
+  titleEl.style.alignItems = 'center';
+  titleEl.style.gap = '6px';
+  titleEl.style.fontSize = '12px';
+  titleEl.style.fontWeight = '600';
+  if (iconSrc) {
+    const ico = document.createElement('img');
+    ico.src = iconSrc;
+    ico.alt = '';
+    ico.width = 16;
+    ico.height = 16;
+    ico.style.display = 'block';
+    ico.style.flexShrink = '0';
+    titleEl.append(ico);
+  }
+  titleEl.append(document.createTextNode(title));
+
   const closeBtn = el('button', 'st-modal-close');
   closeBtn.type = 'button';
   closeBtn.title = 'Close (Esc)';
@@ -723,6 +782,9 @@ function buildDialogShell(
 
   const body = el('div', 'st-modal-body');
   const footer = el('div', 'st-modal-footer');
+  footer.style.flex = '0 0 40px';
+  footer.style.height = '40px';
+  footer.style.padding = '0 12px';
   dialog.append(header, body, footer);
   backdrop.append(dialog);
   return { backdrop, dialog, body, footer };
@@ -759,6 +821,7 @@ function buildPopoverShell(
 } {
   // Transparent click-outside backdrop with zero screen dim.
   const backdrop = el('div', 'st-popover-backdrop');
+  attachDialogContextMenuGuard(backdrop);
   backdrop.addEventListener('mousedown', (ev) => {
     if (ev.target === backdrop) closeModal(dispatchEvent);
   });
@@ -825,10 +888,19 @@ function renderStudioSettings(
   dispatchEvent: StudioUiEventFn,
   rerender: () => void,
 ): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('Studio Settings', dispatchEvent, 680, 480);
+  const { backdrop, body, footer } = buildDialogShell(
+    'Studio Settings',
+    dispatchEvent,
+    680,
+    480,
+    '/studio-icons/file_studiosettings.png',
+  );
   const sidebar = el('div', 'st-modal-sidebar');
   sidebar.setAttribute('role', 'tablist');
+  sidebar.style.flex = '0 0 172px';
+  sidebar.style.width = '172px';
   const content = el('div', 'st-modal-content');
+  content.style.padding = '12px 16px';
   const items = normalizeStudioSettings(state);
 
   for (const cat of STUDIO_SETTINGS_CATS) {
@@ -837,6 +909,8 @@ function renderStudioSettings(
     nav.setAttribute('role', 'tab');
     const isActive = viewState.studioCat === cat;
     if (isActive) nav.classList.add('is-active');
+    nav.style.borderLeft = isActive ? '2px solid var(--st-accent, #2f6fbf)' : '2px solid transparent';
+    nav.style.padding = '7px 12px';
     nav.setAttribute('aria-selected', isActive ? 'true' : 'false');
     nav.addEventListener('click', () => {
       viewState.studioCat = cat;
@@ -845,64 +919,133 @@ function renderStudioSettings(
     sidebar.append(nav);
   }
 
-  content.append(styleSectionHeading(el('div', 'st-modal-section', viewState.studioCat)));
+  const search = el('input', 'st-modal-search');
+  search.type = 'search';
+  search.placeholder = 'Search settings...';
+  search.setAttribute('aria-label', 'Search settings');
+  search.value = viewState.search;
+  search.style.marginBottom = '10px';
+  content.append(search);
 
-  const shown = items.filter((it) => it.category === viewState.studioCat);
-  if (shown.length === 0) {
-    const empty = el('div', 'st-modal-row');
-    empty.append(el('span', undefined, 'No settings in this category.'));
-    content.append(empty);
-  }
+  const headingEl = styleSectionHeading(el('div', 'st-modal-section', viewState.studioCat));
+  const listWrap = el('div');
 
-  for (const item of shown) {
-    const row = el('div', 'st-modal-row');
-    const lbl = el('label', undefined, item.label || item.key || 'Setting');
-    const key = item.key || `setting_${item.idx}`;
+  const renderRows = (query: string) => {
+    const q = query.trim().toLowerCase();
+    headingEl.textContent = q ? `Search Results (${viewState.studioCat} / All)` : viewState.studioCat;
+    listWrap.innerHTML = '';
 
-    if (item.inputType === 'select' && item.options && item.options.length > 0) {
-      const sel = el('select', 'st-modal-select');
-      sel.style.width = '200px';
-      for (const opt of item.options) {
-        const o = el('option', undefined, opt);
-        o.value = opt;
-        if (String(item.value) === opt) o.selected = true;
-        sel.append(o);
-      }
-      sel.addEventListener('change', () => {
-        dispatchEvent(22, item.idx, `${key}=${sel.value}`);
-      });
-      row.append(lbl, sel);
-    } else if (item.inputType === 'number') {
-      const inp = el('input', 'st-modal-input');
-      inp.type = 'number';
-      inp.step = 'any';
-      inp.style.width = '120px';
-      inp.value = item.value !== undefined && item.value !== null ? String(item.value) : '0';
-      inp.addEventListener('change', () => {
-        dispatchEvent(22, item.idx, `${key}=${inp.value}`);
-      });
-      row.append(lbl, inp);
-    } else if (item.inputType === 'string') {
-      const inp = el('input', 'st-modal-input');
-      inp.type = 'text';
-      inp.style.width = '200px';
-      inp.value = item.value !== undefined && item.value !== null ? String(item.value) : '';
-      inp.addEventListener('change', () => {
-        dispatchEvent(22, item.idx, `${key}=${inp.value}`);
-      });
-      row.append(lbl, inp);
-    } else {
-      const chk = el('input');
-      chk.type = 'checkbox';
-      chk.checked = asBool(item.value);
-      chk.addEventListener('change', () => {
-        dispatchEvent(22, item.idx, `${key}=${chk.checked ? '1' : '0'}`);
-      });
-      row.append(lbl, chk);
+    const shown = q
+      ? items.filter(
+          (it) =>
+            (it.label || '').toLowerCase().includes(q) ||
+            (it.key || '').toLowerCase().includes(q) ||
+            (it.category || '').toLowerCase().includes(q),
+        )
+      : items.filter((it) => it.category === viewState.studioCat);
+
+    if (shown.length === 0) {
+      const empty = el('div', 'st-modal-row');
+      empty.style.color = 'var(--st-muted)';
+      empty.append(el('span', undefined, q ? 'No matching settings.' : 'No settings in this category.'));
+      listWrap.append(empty);
+      return;
     }
-    content.append(row);
-  }
 
+    for (const item of shown) {
+      const row = el('div', 'st-modal-row');
+      row.style.display = 'grid';
+      row.style.gridTemplateColumns = 'minmax(0, 1fr) 210px';
+      row.style.alignItems = 'center';
+      row.style.gap = '12px';
+      row.style.padding = '6px 4px';
+
+      const lblWrap = el('div');
+      lblWrap.style.minWidth = '0';
+      const ctrlId = `st-setting-${item.idx}`;
+      const lbl = el('label', undefined, item.label || item.key || 'Setting');
+      lbl.htmlFor = ctrlId;
+      lbl.style.fontWeight = '400';
+      lbl.style.display = 'block';
+      lblWrap.append(lbl);
+      if (item.desc) {
+        const desc = el('div', undefined, item.desc);
+        desc.style.fontSize = '11px';
+        desc.style.color = 'var(--st-muted)';
+        desc.style.marginTop = '2px';
+        lblWrap.append(desc);
+      }
+
+      const key = item.key || `setting_${item.idx}`;
+      const ctrlWrap = el('div');
+      ctrlWrap.style.display = 'flex';
+      ctrlWrap.style.alignItems = 'center';
+      ctrlWrap.style.justifyContent = 'flex-end';
+
+      if (item.inputType === 'select' && item.options && item.options.length > 0) {
+        const sel = el('select', 'st-modal-select');
+        sel.id = ctrlId;
+        sel.style.width = '100%';
+        sel.style.height = '24px';
+        for (const opt of item.options) {
+          const o = el('option', undefined, opt);
+          o.value = opt;
+          if (String(item.value) === opt) o.selected = true;
+          sel.append(o);
+        }
+        sel.addEventListener('change', () => {
+          dispatchEvent(22, item.idx, `${key}=${sel.value}`);
+        });
+        ctrlWrap.append(sel);
+      } else if (item.inputType === 'number') {
+        const inp = el('input', 'st-modal-input');
+        inp.id = ctrlId;
+        inp.type = 'number';
+        inp.step = 'any';
+        inp.style.width = '110px';
+        inp.style.height = '24px';
+        inp.value = item.value !== undefined && item.value !== null ? String(item.value) : '0';
+        inp.addEventListener('change', () => {
+          dispatchEvent(22, item.idx, `${key}=${inp.value}`);
+        });
+        ctrlWrap.append(inp);
+      } else if (item.inputType === 'string') {
+        const inp = el('input', 'st-modal-input');
+        inp.id = ctrlId;
+        inp.type = 'text';
+        inp.style.width = '100%';
+        inp.style.height = '24px';
+        inp.value = item.value !== undefined && item.value !== null ? String(item.value) : '';
+        inp.addEventListener('change', () => {
+          dispatchEvent(22, item.idx, `${key}=${inp.value}`);
+        });
+        ctrlWrap.append(inp);
+      } else {
+        const chk = el('input');
+        chk.id = ctrlId;
+        chk.type = 'checkbox';
+        chk.style.width = '15px';
+        chk.style.height = '15px';
+        chk.style.margin = '0';
+        chk.style.cursor = 'pointer';
+        chk.checked = asBool(item.value);
+        chk.addEventListener('change', () => {
+          dispatchEvent(22, item.idx, `${key}=${chk.checked ? '1' : '0'}`);
+        });
+        ctrlWrap.append(chk);
+      }
+      row.append(lblWrap, ctrlWrap);
+      listWrap.append(row);
+    }
+  };
+
+  search.addEventListener('input', () => {
+    viewState.search = search.value;
+    renderRows(viewState.search);
+  });
+
+  renderRows(viewState.search);
+  content.append(headingEl, listWrap);
   body.append(sidebar, content);
   footer.append(makeButton('Close', true, () => closeModal(dispatchEvent)));
   return backdrop;
@@ -940,6 +1083,7 @@ function renderGameSettings(
   _rerender: () => void,
 ): HTMLElement {
   const backdrop = el('div', 'st-modal-backdrop');
+  attachDialogContextMenuGuard(backdrop);
   backdrop.addEventListener('mousedown', (ev) => {
     if (ev.target === backdrop) closeModal(dispatchEvent);
   });
@@ -953,6 +1097,7 @@ function renderGameSettings(
   dialog.style.height = '600px';
   dialog.style.maxHeight = 'calc(100vh - 24px)';
   dialog.style.padding = '0';
+  dialog.style.borderRadius = '2px';
   dialog.style.overflow = 'hidden';
 
   const presetRaw = getGameSetting(state, 'worldPreset', 'classic').trim().toLowerCase();
@@ -1030,6 +1175,8 @@ function renderGameSettings(
   };
 
   viewState.activePluginDialog = renderGameSettingsDialog(dialog, gsState, {
+    iconSrc: '/studio-icons/file_gamesettings.png',
+    onClose: () => closeModal(dispatchEvent),
     onSelectCategory: (cat) => {
       viewState.gameCategoryId = cat;
     },
@@ -1075,6 +1222,7 @@ function renderPublishModal(
   opts?: StudioModalOpts,
 ): HTMLElement {
   const backdrop = el('div', 'st-modal-backdrop');
+  attachDialogContextMenuGuard(backdrop);
   backdrop.addEventListener('mousedown', (ev) => {
     if (ev.target === backdrop) closeModal(dispatchEvent);
   });
@@ -1088,6 +1236,7 @@ function renderPublishModal(
   dialog.style.height = '560px';
   dialog.style.maxHeight = 'calc(100vh - 24px)';
   dialog.style.padding = '0';
+  dialog.style.borderRadius = '2px';
   dialog.style.overflow = 'hidden';
 
   if (!viewState.publishName) viewState.publishName = state.placeTitle || 'Untitled Place';
@@ -1117,6 +1266,8 @@ function renderPublishModal(
   };
 
   viewState.activePluginDialog = renderPublishPlaceAsDialog(dialog, pubState, {
+    iconSrc: '/studio-icons/file_publishas.png',
+    onClose: () => closeModal(dispatchEvent),
     onModeChange: (mode) => {
       viewState.publishMode = mode;
     },
@@ -1161,7 +1312,13 @@ function renderOpenFromRoblox(
   dispatchEvent: StudioUiEventFn,
   _rerender: () => void,
 ): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('Open from Roblox', dispatchEvent, 638, 410);
+  const { backdrop, body, footer } = buildDialogShell(
+    'Open from Roblox',
+    dispatchEvent,
+    638,
+    410,
+    '/studio-icons/file_openroblox.png',
+  );
   const content = el('div', 'st-modal-content');
 
   const search = el('input', 'st-modal-search');
@@ -1244,7 +1401,13 @@ function renderCustomizeShortcuts(
   dispatchEvent: StudioUiEventFn,
   _rerender: () => void,
 ): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('Customize Shortcuts', dispatchEvent, 600, 480);
+  const { backdrop, body, footer } = buildDialogShell(
+    'Customize Shortcuts',
+    dispatchEvent,
+    600,
+    480,
+    '/studio-icons/file_shortcuts.png',
+  );
   const content = el('div', 'st-modal-content');
 
   const search = el('input', 'st-modal-search');
@@ -1285,29 +1448,81 @@ function renderManagePlugins(
   state: StudioModalState,
   dispatchEvent: StudioUiEventFn,
 ): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('Manage Plugins', dispatchEvent, 560, 400);
+  const { backdrop, body, footer } = buildDialogShell(
+    'Manage Plugins',
+    dispatchEvent,
+    560,
+    400,
+    '/studio-icons/file_plugins.png',
+  );
   const content = el('div', 'st-modal-content');
   const plugins = state.plugins || [];
 
+  content.append(styleSectionHeading(el('div', 'st-modal-section', 'Installed Plugins')));
+
   if (plugins.length === 0) {
-    content.append(styleSectionHeading(el('div', 'st-modal-section', 'Installed Plugins')));
-    const empty = el('div', 'st-modal-list-item', 'No plugins installed.');
+    const empty = el('div', undefined, 'No plugins installed.');
+    empty.style.padding = '12px 4px';
+    empty.style.fontSize = '12px';
+    empty.style.color = 'var(--st-muted)';
     content.append(empty);
   } else {
     const list = el('div', 'st-modal-list');
     plugins.forEach((p, idx) => {
       const row = el('div', 'st-modal-row');
+      row.style.padding = '7px 6px';
+      const left = el('div');
+      left.style.display = 'flex';
+      left.style.alignItems = 'center';
+      left.style.gap = '8px';
+      left.style.flex = '1 1 auto';
+      left.style.minWidth = '0';
+
+      const ico = document.createElement('img');
+      ico.src = '/studio-icons/file_plugins.png';
+      ico.alt = '';
+      ico.width = 16;
+      ico.height = 16;
+      ico.style.flexShrink = '0';
+
+      const textWrap = el('div');
+      textWrap.style.minWidth = '0';
       const labelText = p.version ? `${p.name} (v${p.version})` : p.name;
       const lbl = el('label', undefined, labelText);
+      lbl.style.display = 'block';
+      lbl.style.fontWeight = '600';
+      lbl.style.fontSize = '12px';
+      lbl.style.overflow = 'hidden';
+      lbl.style.textOverflow = 'ellipsis';
+      lbl.style.whiteSpace = 'nowrap';
       if (p.desc) lbl.title = p.desc;
+      textWrap.append(lbl);
+      if (p.author || p.desc) {
+        const sub = el('div', undefined, p.desc || `By ${p.author}`);
+        sub.style.fontSize = '11px';
+        sub.style.color = 'var(--st-muted)';
+        sub.style.overflow = 'hidden';
+        sub.style.textOverflow = 'ellipsis';
+        sub.style.whiteSpace = 'nowrap';
+        textWrap.append(sub);
+      }
+
+      left.append(ico, textWrap);
+
       const chk = el('input');
       chk.type = 'checkbox';
+      chk.style.width = '15px';
+      chk.style.height = '15px';
+      chk.style.margin = '0';
+      chk.style.flexShrink = '0';
+      chk.style.cursor = 'pointer';
       chk.checked = p.enabled !== false;
+      chk.title = p.enabled !== false ? 'Enabled' : 'Disabled';
       const pid = String(p.id ?? p.name);
       chk.addEventListener('change', () => {
         dispatchEvent(22, 200 + idx, `${pid}=${chk.checked ? '1' : '0'}`);
       });
-      row.append(lbl, chk);
+      row.append(left, chk);
       list.append(row);
     });
     content.append(list);
@@ -1323,7 +1538,13 @@ function renderAboutStudio(
   dispatchEvent: StudioUiEventFn,
   _opts?: StudioModalOpts,
 ): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('About Roblox Studio', dispatchEvent, 420, 276);
+  const { backdrop, body, footer } = buildDialogShell(
+    'About Roblox Studio',
+    dispatchEvent,
+    420,
+    276,
+    '/studio-icons/file_about.png',
+  );
   const content = el('div', 'st-modal-content');
   content.style.display = 'flex';
   content.style.flexDirection = 'column';
@@ -1402,13 +1623,30 @@ function renderInsertObject(
   );
 
   const searchWrap = el('div', 'st-insert-popover-header');
+  searchWrap.style.position = 'relative';
+
+  const searchIcon = document.createElement('img');
+  searchIcon.src = '/studio-icons/shared_search.png';
+  searchIcon.alt = '';
+  searchIcon.width = 13;
+  searchIcon.height = 13;
+  searchIcon.style.position = 'absolute';
+  searchIcon.style.left = '12px';
+  searchIcon.style.top = '50%';
+  searchIcon.style.transform = 'translateY(-50%)';
+  searchIcon.style.pointerEvents = 'none';
+  searchIcon.style.opacity = '0.7';
+  if (isDarkStudioTheme()) {
+    searchIcon.style.filter = 'brightness(0) invert(0.85)';
+  }
 
   const search = el('input', 'st-insert-search st-insert-popover-search');
   search.type = 'search';
   search.placeholder = 'Search Object';
   search.setAttribute('aria-label', 'Search Object');
+  search.style.paddingLeft = '24px';
   search.value = viewState.search;
-  searchWrap.append(search);
+  searchWrap.append(searchIcon, search);
 
   const list = el('div', 'st-insert-popover-list');
   list.setAttribute('role', 'listbox');
@@ -1650,12 +1888,18 @@ function renderMaterialPicker(
     const preview = el('span');
     preview.setAttribute('aria-hidden', 'true');
     preview.style.display = 'inline-block';
-    preview.style.width = '18px';
-    preview.style.height = '18px';
-    preview.style.flex = '0 0 18px';
+    preview.style.width = '20px';
+    preview.style.height = '20px';
+    preview.style.flex = '0 0 20px';
     preview.style.borderRadius = '2px';
     preview.style.border = '1px solid var(--st-input-border)';
-    preview.style.background = mat.pattern;
+    if (mat.textureUrl) {
+      preview.style.backgroundImage = `url('${mat.textureUrl}')`;
+      preview.style.backgroundSize = 'cover';
+      preview.style.backgroundPosition = 'center';
+    } else {
+      preview.style.background = mat.pattern;
+    }
 
     const label = el('span', undefined, mat.name);
     label.style.whiteSpace = 'nowrap';
@@ -1752,7 +1996,13 @@ const RIG_OPTIONS: ReadonlyArray<{ kind: string; desc: string; joints: string }>
 function renderRigBuilder(
   dispatchEvent: StudioUiEventFn,
 ): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('Rig Builder', dispatchEvent, 460, 260);
+  const { backdrop, body, footer } = buildDialogShell(
+    'Rig Builder',
+    dispatchEvent,
+    460,
+    270,
+    '/studio-icons/ribbon_buildrig_32.png',
+  );
   const content = el('div', 'st-modal-content');
   content.style.display = 'flex';
   content.style.flexDirection = 'column';
@@ -1776,11 +2026,18 @@ function renderRigBuilder(
     card.style.gap = '6px';
     card.style.padding = '12px 8px';
     card.style.border = '1px solid var(--st-input-border, #c8c8c8)';
-    card.style.borderRadius = '4px';
+    card.style.borderRadius = '2px';
     card.style.background = 'var(--st-modal-card-bg, #ffffff)';
     card.style.color = 'var(--st-fg, #1a1a1a)';
     card.style.cursor = 'pointer';
     card.style.textAlign = 'center';
+
+    const rigIcon = document.createElement('img');
+    rigIcon.src = '/studio-icons/ribbon_character_32.png';
+    rigIcon.alt = '';
+    rigIcon.width = 28;
+    rigIcon.height = 28;
+    rigIcon.style.display = 'block';
 
     const title = el('div', 'st-rig-card-title', rig.kind);
     title.style.fontSize = '12px';
@@ -1794,7 +2051,23 @@ function renderRigBuilder(
     badge.style.fontSize = '10px';
     badge.style.color = 'var(--st-muted, #666666)';
 
-    card.append(title, desc, badge);
+    card.append(rigIcon, title, desc, badge);
+    card.addEventListener('mouseenter', () => {
+      card.style.background = 'var(--st-dock-row-hover, #e8f1fc)';
+      card.style.borderColor = 'var(--st-accent, #2f6fbf)';
+    });
+    card.addEventListener('mouseleave', () => {
+      card.style.background = 'var(--st-modal-card-bg, #ffffff)';
+      card.style.borderColor = 'var(--st-input-border, #c8c8c8)';
+    });
+    card.addEventListener('focus', () => {
+      card.style.borderColor = 'var(--st-accent, #2f6fbf)';
+      card.style.outline = '1px solid var(--st-accent, #2f6fbf)';
+    });
+    card.addEventListener('blur', () => {
+      card.style.borderColor = 'var(--st-input-border, #c8c8c8)';
+      card.style.outline = 'none';
+    });
     card.addEventListener('click', (ev) => {
       ev.stopPropagation();
       window.dispatchEvent(
@@ -1859,7 +2132,13 @@ function renderCollisionGroups(
   dispatchEvent: StudioUiEventFn,
   rerender: () => void,
 ): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('Collision Groups', dispatchEvent, 580, 420);
+  const { backdrop, body, footer } = buildDialogShell(
+    'Collision Groups',
+    dispatchEvent,
+    580,
+    420,
+    '/studio-icons/ribbon_collisiongroups_16.png',
+  );
   const content = el('div', 'st-modal-content');
   content.style.display = 'flex';
   content.style.flexDirection = 'column';
@@ -1910,6 +2189,8 @@ function renderCollisionGroups(
   table.style.fontSize = '12px';
 
   const thead = el('thead');
+  thead.style.background = 'var(--st-dock-title-bg, #e3e3e3)';
+  thead.style.color = 'var(--st-fg, #1f1f1f)';
   const headRow = el('tr');
   const cornerTh = el('th', undefined, 'Group');
   cornerTh.style.textAlign = 'left';
@@ -1952,7 +2233,7 @@ function renderCollisionGroups(
       const cb = el('input', 'st-cg-cb');
       cb.type = 'checkbox';
       cb.checked = data.matrix[key] !== false;
-      cb.title = `${rowGroup} ↔ ${colGroup}`;
+      cb.title = `${rowGroup} <-> ${colGroup}`;
       cb.setAttribute('aria-label', `Collide ${rowGroup} with ${colGroup}`);
       cb.addEventListener('change', () => {
         data.matrix[key] = cb.checked;
@@ -2016,7 +2297,7 @@ function renderAlignTool(
   popover.style.background = 'var(--st-acrylic-bg, #ffffff)';
   popover.style.border = '1px solid var(--st-ribbon-border, #c8c8c8)';
   popover.style.borderRadius = '4px';
-  popover.style.boxShadow = '0 4px 14px rgba(0, 0, 0, 0.16)';
+  popover.style.boxShadow = 'var(--st-menu-shadow, 0 4px 14px rgba(0, 0, 0, 0.16))';
 
   const heading = el('div', undefined, 'Align Tool');
   heading.style.fontSize = '12px';
@@ -2539,6 +2820,7 @@ export function renderContextMenu(
 
   const menu = el('div', 'st-ctx-menu');
   menu.setAttribute('role', 'menu');
+  attachDialogContextMenuGuard(menu);
   const maxX = Math.max(8, window.innerWidth - 220);
   const maxY = Math.max(8, window.innerHeight - 280);
   menu.style.left = `${Math.min(Math.max(4, cm.x || 0), maxX)}px`;
@@ -2557,6 +2839,7 @@ export function renderContextMenu(
     const sub = el('div', 'st-ctx-submenu');
     sub.setAttribute('role', 'menu');
     sub.setAttribute('aria-label', 'Insert Object');
+    attachDialogContextMenuGuard(sub);
 
     const filterWrap = el('div', 'st-ctx-submenu-filter');
     const filterInput = el('input', 'st-ctx-submenu-input');

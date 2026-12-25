@@ -324,16 +324,8 @@ const MATERIAL_IDS: Record<string, number> = {
   brick: 5,
   cobblestone: 6,
   metal: 7,
-  diamondplate: 7,
-  corrodedmetal: 7,
   foil: 8,
   slate: 9,
-  granite: 9,
-  rock: 9,
-  limestone: 9,
-  basalt: 9,
-  sandstone: 9,
-  crackedlava: 9,
   marble: 10,
   grass: 11,
   leafygrass: 11,
@@ -350,6 +342,15 @@ const MATERIAL_IDS: Record<string, number> = {
   fabric: 16,
   carpet: 16,
   cardboard: 16,
+  corrodedmetal: 17,
+  diamondplate: 18,
+  granite: 19,
+  rock: 19,
+  limestone: 19,
+  basalt: 19,
+  sandstone: 19,
+  crackedlava: 19,
+  pebble: 20,
 };
 
 function resolveMaterialId(p: GlStudioPart): number {
@@ -1151,6 +1152,7 @@ uniform sampler2D uStudTex;
 uniform sampler2D uDecalTex;
 uniform sampler2D uMeshTex;
 uniform sampler2D uShadowMap;
+uniform highp sampler2DArray uMaterialArray;
 uniform vec3 uAmbientSky;
 uniform vec3 uAmbientGround;
 uniform float uBrightness;
@@ -1158,45 +1160,34 @@ uniform float uSpecularScale;
 uniform int uLightingSoft;
 ${buildAtmosphereUniformSnippet()}
 
-float hwPartHash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
+// Exact layer mapping into uMaterialArray (17 real Roblox PlatformContent textures).
+int hwMaterialTexLayer(int matId) {
+  if (matId == 2) return 2;   // concrete
+  if (matId == 3) return 15;  // wood
+  if (matId == 4) return 16;  // woodplanks
+  if (matId == 5) return 0;   // brick
+  if (matId == 6) return 1;   // cobblestone
+  if (matId == 7) return 11;  // metal
+  if (matId == 8) return 6;   // foil
+  if (matId == 9) return 14;  // slate
+  if (matId == 10) return 10; // marble
+  if (matId == 11) return 8;  // grass
+  if (matId == 12) return 13; // sand
+  if (matId == 15) return 9;  // ice
+  if (matId == 16) return 5;  // fabric
+  if (matId == 17) return 3;  // corrodedmetal
+  if (matId == 18) return 4;  // diamondplate
+  if (matId == 19) return 7;  // granite
+  if (matId == 20) return 12; // pebble
+  return -1;
 }
 
-float hwPartNoise2(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  float a = hwPartHash21(i);
-  float b = hwPartHash21(i + vec2(1.0, 0.0));
-  float c = hwPartHash21(i + vec2(0.0, 1.0));
-  float d = hwPartHash21(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-
-float hwPartFbm2(vec2 p) {
-  float v = 0.0;
-  float a = 0.5;
-  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-  for (int i = 0; i < 3; i++) {
-    v += a * hwPartNoise2(p);
-    p = rot * p * 2.03 + vec2(17.1, 31.7);
-    a *= 0.5;
-  }
-  return v;
-}
-
-float hwPartTriFbm(vec3 wp, vec3 w, float scale) {
-  return hwPartFbm2(wp.zy * scale) * w.x +
-         hwPartFbm2(wp.xz * scale) * w.y +
-         hwPartFbm2(wp.xy * scale) * w.z;
-}
-
-vec2 hwPartTriUv(vec3 wp, vec3 w) {
-  if (w.y >= w.x && w.y >= w.z) return wp.xz;
-  if (w.x >= w.z) return wp.zy;
-  return wp.xy;
+vec3 hwSampleTriplanarMat(vec3 wp, vec3 blend, int layer, float scale) {
+  float fl = float(layer);
+  vec3 tx = texture(uMaterialArray, vec3(wp.zy * scale, fl)).rgb;
+  vec3 ty = texture(uMaterialArray, vec3(wp.xz * scale, fl)).rgb;
+  vec3 tz = texture(uMaterialArray, vec3(wp.xy * scale, fl)).rgb;
+  return tx * blend.x + ty * blend.y + tz * blend.z;
 }
 
 float hwSamplePartShadow(vec4 lightPos, vec3 n, vec3 sunDir) {
@@ -1260,7 +1251,7 @@ void main() {
     return;
   }
 
-  // Per-material procedural PBR parameters.
+  // Per-material PBR parameters driven by real Roblox diffuse textures.
   float roughness = 0.55;
   float metallic = 0.0;
   float specBoost = 1.0;
@@ -1269,7 +1260,16 @@ void main() {
 
   vec3 blend = pow(abs(n), vec3(4.0));
   blend /= max(blend.x + blend.y + blend.z, 1e-4);
-  vec2 tuv = hwPartTriUv(vWorldPos, blend);
+
+  int texLayer = hwMaterialTexLayer(uMaterialId);
+  if (texLayer >= 0) {
+    // Authentic Roblox stud tiling scale: 0.125 = 8 studs per texture tile.
+    vec3 texRgb = hwSampleTriplanarMat(vWorldPos, blend, texLayer, 0.125);
+    float luma = dot(texRgb, vec3(0.299, 0.587, 0.114));
+    vec3 neutralTex = mix(vec3(luma), texRgb, 0.45);
+    vec3 texMod = clamp(vec3(1.0) + (neutralTex - vec3(0.5)) * 1.4, 0.25, 1.75);
+    col *= mix(vec3(1.0), texMod, detailFade);
+  }
 
   if (uMaterialId == 1) {
     // SmoothPlastic
@@ -1277,97 +1277,47 @@ void main() {
     specBoost = 1.2;
   } else if (uMaterialId == 2) {
     // Concrete / Asphalt / Pavement
-    float agg = hwPartTriFbm(vWorldPos, blend, 1.6);
-    float micro = hwPartTriFbm(vWorldPos, blend, 6.0);
-    col *= mix(1.0, mix(0.88, 1.10, agg * 0.65 + micro * 0.35), detailFade);
     roughness = 0.88;
     specBoost = 0.35;
   } else if (uMaterialId == 3 || uMaterialId == 4) {
     // Wood / WoodPlanks
-    float grainWave = sin((tuv.y * 8.5 + hwPartFbm2(tuv * vec2(0.8, 3.2)) * 4.5));
-    float grain = grainWave * 0.5 + 0.5;
-    float wMod = mix(0.84, 1.14, grain);
-    if (uMaterialId == 4) {
-      float plank = abs(fract(tuv.y * 0.85) - 0.5);
-      float seam = smoothstep(0.45, 0.495, plank);
-      float rowId = floor(tuv.y * 0.85);
-      float endJoint = smoothstep(0.47, 0.498, abs(fract((tuv.x + rowId * 1.7) * 0.18) - 0.5));
-      wMod *= 1.0 - max(seam, endJoint * 0.7) * 0.42;
-      wMod *= mix(0.92, 1.08, hwPartHash21(vec2(rowId, floor((tuv.x + rowId * 1.7) * 0.18))));
-    }
-    col *= mix(1.0, wMod, detailFade);
     roughness = 0.72;
     specBoost = 0.55;
   } else if (uMaterialId == 5) {
     // Brick
-    float row = floor(tuv.y * 1.5);
-    float stagger = mod(row, 2.0) * 0.5;
-    vec2 bUv = vec2(tuv.x * 0.75 + stagger, tuv.y * 1.5);
-    vec2 bCell = floor(bUv);
-    vec2 bFrac = fract(bUv);
-    float mortar = step(0.06, bFrac.x) * step(bFrac.x, 0.94) * step(0.09, bFrac.y) * step(bFrac.y, 0.91);
-    float tint = mix(0.86, 1.14, hwPartHash21(bCell));
-    float grit = mix(0.93, 1.07, hwPartNoise2(tuv * 5.0));
-    vec3 brickCol = col * tint * grit;
-    vec3 mortarCol = mix(vec3(0.62, 0.60, 0.57), col * 0.55, 0.35);
-    col = mix(col, mix(mortarCol, brickCol, mortar), detailFade);
     roughness = 0.84;
     specBoost = 0.4;
   } else if (uMaterialId == 6) {
     // Cobblestone
-    float row = floor(tuv.y * 1.1);
-    vec2 cUv = vec2(tuv.x * 1.1 + mod(row, 2.0) * 0.45, tuv.y * 1.1);
-    vec2 cCell = floor(cUv);
-    vec2 cFrac = fract(cUv) - 0.5;
-    float stone = 1.0 - smoothstep(0.32, 0.46, length(cFrac * vec2(1.0, 1.15)));
-    float sVar = mix(0.80, 1.16, hwPartHash21(cCell));
-    vec3 cCol = mix(col * 0.52, col * sVar, stone);
-    col = mix(col, cCol, detailFade);
     roughness = 0.86;
     specBoost = 0.42;
   } else if (uMaterialId == 7) {
-    // Metal / DiamondPlate / CorrodedMetal
-    float brush = hwPartFbm2(vec2(tuv.x * 1.8, tuv.y * 16.0));
-    col *= mix(1.0, mix(0.90, 1.12, brush), detailFade);
+    // Metal
     roughness = 0.32;
     metallic = 0.72;
     specBoost = 1.65;
     fresnelStrength = 0.38;
   } else if (uMaterialId == 8) {
     // Foil
-    float crinkle = hwPartTriFbm(vWorldPos, blend, 3.2);
-    col *= mix(1.0, mix(0.82, 1.20, crinkle), detailFade);
     roughness = 0.22;
     metallic = 0.85;
     specBoost = 2.0;
     fresnelStrength = 0.5;
   } else if (uMaterialId == 9) {
-    // Slate / Granite / Rock / Limestone / Basalt
-    float rock1 = hwPartTriFbm(vWorldPos, blend, 0.65);
-    float rock2 = hwPartTriFbm(vWorldPos, blend, 2.6);
-    float rMod = mix(0.76, 1.20, rock1 * 0.62 + rock2 * 0.38);
-    col *= mix(1.0, rMod, detailFade);
+    // Slate
     roughness = 0.82;
     specBoost = 0.5;
   } else if (uMaterialId == 10) {
     // Marble
-    float vein = sin(tuv.x * 2.2 + tuv.y * 1.6 + hwPartFbm2(tuv * 1.4) * 5.2);
-    float mBand = smoothstep(-0.35, 0.75, vein);
-    col = mix(col, col * mix(0.82, 1.12, mBand), detailFade);
     roughness = 0.24;
     specBoost = 1.35;
     fresnelStrength = 0.22;
   } else if (uMaterialId == 11) {
     // Grass / LeafyGrass
-    float blades = hwPartTriFbm(vWorldPos, blend, 3.6);
-    float grassPatch = hwPartTriFbm(vWorldPos, blend, 0.45);
-    col *= mix(1.0, mix(0.80, 1.20, blades * 0.6 + grassPatch * 0.4), detailFade);
     roughness = 0.9;
     specBoost = 0.22;
   } else if (uMaterialId == 12) {
-    // Sand / Snow / Mud / Ground
-    float grain = hwPartTriFbm(vWorldPos, blend, 4.5);
-    col *= mix(1.0, mix(0.90, 1.10, grain), detailFade);
+    // Sand / Salt / Snow / Mud / Ground
     roughness = 0.92;
     specBoost = 0.25;
   } else if (uMaterialId == 13) {
@@ -1383,19 +1333,33 @@ void main() {
     fresnelStrength = 0.62;
   } else if (uMaterialId == 15) {
     // Ice / Glacier
-    float frost = hwPartTriFbm(vWorldPos, blend, 2.2);
-    col = mix(col, mix(col, vec3(0.84, 0.94, 1.0), 0.22 * frost), detailFade);
     roughness = 0.16;
     specBoost = 1.75;
     fresnelStrength = 0.48;
   } else if (uMaterialId == 16) {
     // Fabric / Carpet / Cardboard
-    float wx = abs(sin(tuv.x * 26.0));
-    float wy = abs(sin(tuv.y * 26.0));
-    float weave = mix(0.90, 1.08, (wx + wy) * 0.5);
-    col *= mix(1.0, weave, detailFade);
     roughness = 0.94;
     specBoost = 0.15;
+  } else if (uMaterialId == 17) {
+    // CorrodedMetal
+    roughness = 0.68;
+    metallic = 0.48;
+    specBoost = 0.85;
+    fresnelStrength = 0.22;
+  } else if (uMaterialId == 18) {
+    // DiamondPlate
+    roughness = 0.36;
+    metallic = 0.75;
+    specBoost = 1.6;
+    fresnelStrength = 0.36;
+  } else if (uMaterialId == 19) {
+    // Granite / Rock / Limestone / Basalt / Sandstone / CrackedLava
+    roughness = 0.80;
+    specBoost = 0.52;
+  } else if (uMaterialId == 20) {
+    // Pebble
+    roughness = 0.88;
+    specBoost = 0.35;
   }
 
   vec3 sun = normalize(uSunDir);
@@ -1596,42 +1560,15 @@ uniform vec3 uAmbientGround;
 uniform float uBrightness;
 uniform int uHasShadows;
 uniform sampler2D uShadowMap;
+uniform highp sampler2DArray uMaterialArray;
 ${buildAtmosphereUniformSnippet()}
 
-float hwHash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
-
-float hwNoise2(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  float a = hwHash21(i);
-  float b = hwHash21(i + vec2(1.0, 0.0));
-  float c = hwHash21(i + vec2(0.0, 1.0));
-  float d = hwHash21(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-
-float hwFbm2(vec2 p) {
-  float v = 0.0;
-  float a = 0.5;
-  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-  for (int i = 0; i < 3; i++) {
-    v += a * hwNoise2(p);
-    p = rot * p * 2.03 + vec2(17.1, 31.7);
-    a *= 0.5;
-  }
-  return v;
-}
-
-float hwTriplanarFbm(vec3 wp, vec3 w, float scale) {
-  float nx = hwFbm2(wp.zy * scale);
-  float ny = hwFbm2(wp.xz * scale);
-  float nz = hwFbm2(wp.xy * scale);
-  return nx * w.x + ny * w.y + nz * w.z;
+vec3 hwSampleTerrainTriplanar(vec3 wp, vec3 blend, int layer, float scale) {
+  float fl = float(layer);
+  vec3 tx = texture(uMaterialArray, vec3(wp.zy * scale, fl)).rgb;
+  vec3 ty = texture(uMaterialArray, vec3(wp.xz * scale, fl)).rgb;
+  vec3 tz = texture(uMaterialArray, vec3(wp.xy * scale, fl)).rgb;
+  return tx * blend.x + ty * blend.y + tz * blend.z;
 }
 
 float hwSampleTerrainShadow(vec4 lightPos, vec3 n, vec3 sunDir) {
@@ -1680,24 +1617,46 @@ void main() {
   vec3 viewDir = normalize(uCamPos - vWorldPos);
   float dist = length(uCamPos - vWorldPos);
 
-  // Triplanar world-space fBM micro-detail so steep cliffs and flat ground both stay crisp.
+  // Triplanar sampling from real Roblox material texture array (zero procedural noise).
   vec3 blend = pow(abs(n), vec3(4.0));
   blend /= max(blend.x + blend.y + blend.z, 1e-4);
-  float detailCoarse = hwTriplanarFbm(vWorldPos, blend, 0.08);
-  float detailFine = hwTriplanarFbm(vWorldPos, blend, 0.38);
-  float grain = mix(detailCoarse, detailFine, 0.48);
+  float tScale = 0.08;
 
-  vec3 albedo = vColor * mix(0.84, 1.16, grain);
-
-  // Slope-based cliff strata on steep faces.
+  // Pick dominant real material layer from vertex color tint:
+  // grass=8, sand=13, slate=14, granite=7, cobblestone=1, ice=9, brick=0, woodplanks=16, pebble=12, concrete=2
   float slope = smoothstep(0.18, 0.55, 1.0 - n.y);
-  float strataWave = sin(vWorldPos.y * 1.15 + detailCoarse * 4.2);
-  float strataBand = strataWave * 0.5 + 0.5;
-  vec3 cliffTint = mix(vec3(0.36, 0.34, 0.32), vec3(0.56, 0.52, 0.47), strataBand * 0.65 + detailFine * 0.35);
-  albedo = mix(albedo, mix(albedo * 0.78, cliffTint, 0.45), slope);
+  int flatLayer = 8; // grass
+  float maxC = max(vColor.r, max(vColor.g, vColor.b));
+  float minC = min(vColor.r, min(vColor.g, vColor.b));
+  float sat = maxC - minC;
+  if (vColor.b > vColor.r + 0.08 && vColor.b > vColor.g + 0.04) {
+    flatLayer = 9; // ice
+  } else if (vColor.r > vColor.g * 1.05 && vColor.g > vColor.b * 1.12 && vColor.r > 0.55) {
+    flatLayer = 13; // sand
+  } else if (vColor.g > vColor.r + 0.04 && vColor.g > vColor.b + 0.04) {
+    flatLayer = 8; // grass
+  } else if (sat < 0.09 && maxC > 0.55) {
+    flatLayer = 2; // concrete
+  } else if (sat < 0.09) {
+    flatLayer = 12; // pebble
+  } else if (vColor.r > vColor.g + 0.14 && vColor.r > vColor.b + 0.14) {
+    flatLayer = 0; // brick
+  } else if (vColor.r > vColor.g && vColor.g > vColor.b && sat >= 0.09) {
+    flatLayer = 16; // woodplanks
+  } else {
+    flatLayer = 1; // cobblestone
+  }
 
-  // Subtle bump-like lighting modulation from micro-grain.
-  float microShade = mix(0.92, 1.08, detailFine);
+  vec3 flatTex = hwSampleTerrainTriplanar(vWorldPos, blend, flatLayer, tScale);
+  vec3 slateTex = hwSampleTerrainTriplanar(vWorldPos, blend, 14, tScale);
+  vec3 graniteTex = hwSampleTerrainTriplanar(vWorldPos, blend, 7, tScale * 0.75);
+  vec3 cliffTex = mix(slateTex, graniteTex, 0.45);
+  vec3 matTex = mix(flatTex, cliffTex, slope);
+
+  float texLuma = dot(matTex, vec3(0.299, 0.587, 0.114));
+  vec3 neutralTex = mix(vec3(texLuma), matTex, 0.55);
+  vec3 flatAlbedo = vColor * clamp(vec3(1.0) + (neutralTex - vec3(0.5)) * 1.35, 0.30, 1.65);
+  vec3 albedo = mix(flatAlbedo, mix(vColor * 0.80, cliffTex, 0.55), slope * 0.85);
   float specStr = 0.04;
 
   // Wet shoreline darkening within 1.8 studs of sea level.
@@ -1714,7 +1673,7 @@ void main() {
   vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi);
   vec3 hVec = normalize(sun + viewDir);
   float spec = pow(max(dot(n, hVec), 0.0), 42.0) * specStr;
-  vec3 lit = albedo * (ambient + uSunColor * diff * shadow * clamp(uBrightness * 0.62, 0.0, 2.2)) * microShade + uSunColor * spec * shadow;
+  vec3 lit = albedo * (ambient + uSunColor * diff * shadow * clamp(uBrightness * 0.62, 0.0, 2.2)) + uSunColor * spec * shadow;
 
   // Underwater turquoise absorption and animated caustics below sea level.
   if (uHasSea == 1 && vWorldPos.y < uSeaLevel) {
@@ -2312,6 +2271,7 @@ export function createStudioWebGLViewport(
     decalTex: gl.getUniformLocation(partProg, 'uDecalTex'),
     meshTex: gl.getUniformLocation(partProg, 'uMeshTex'),
     shadowMap: gl.getUniformLocation(partProg, 'uShadowMap'),
+    materialArray: gl.getUniformLocation(partProg, 'uMaterialArray'),
     sunDir: gl.getUniformLocation(partProg, 'uSunDir'),
     sunColor: gl.getUniformLocation(partProg, 'uSunColor'),
     ambientSky: gl.getUniformLocation(partProg, 'uAmbientSky'),
@@ -2364,6 +2324,7 @@ export function createStudioWebGLViewport(
     time: gl.getUniformLocation(terrainProg, 'uTime'),
     hasShadows: gl.getUniformLocation(terrainProg, 'uHasShadows'),
     shadowMap: gl.getUniformLocation(terrainProg, 'uShadowMap'),
+    materialArray: gl.getUniformLocation(terrainProg, 'uMaterialArray'),
     sunDir: gl.getUniformLocation(terrainProg, 'uSunDir'),
     sunColor: gl.getUniformLocation(terrainProg, 'uSunColor'),
     ambientSky: gl.getUniformLocation(terrainProg, 'uAmbientSky'),
@@ -2465,6 +2426,11 @@ export function createStudioWebGLViewport(
   let lastCanvasFilter = 'none';
   let dirty = true;
   let orbitDragging = false;
+  let rightMouseDown = false;
+  let rightMouseStartX = 0;
+  let rightMouseStartY = 0;
+  let rightMouseDragged = false;
+  let suppressNextContextMenu = false;
   let skyInflight = 0;
   let pivotInflight = 0;
   let hoveredPivot = false;
@@ -2616,6 +2582,126 @@ export function createStudioWebGLViewport(
     markDirty();
     repaint?.();
   };
+
+  // Load 17 real Roblox PlatformContent diffuse textures into a single WebGL2 TEXTURE_2D_ARRAY.
+  const MATERIAL_ARRAY_NAMES = [
+    'brick',         // 0
+    'cobblestone',   // 1
+    'concrete',      // 2
+    'corrodedmetal', // 3
+    'diamondplate',  // 4
+    'fabric',        // 5
+    'foil',          // 6
+    'granite',       // 7
+    'grass',         // 8
+    'ice',           // 9
+    'marble',        // 10
+    'metal',         // 11
+    'pebble',        // 12
+    'sand',          // 13
+    'slate',         // 14
+    'wood',          // 15
+    'woodplanks',    // 16
+  ] as const;
+  const MAT_TEX_SIZE = 256;
+  const MAT_TEX_LAYERS = MATERIAL_ARRAY_NAMES.length;
+  const matArrayTex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, matArrayTex);
+  gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 9, gl.RGBA8, MAT_TEX_SIZE, MAT_TEX_SIZE, MAT_TEX_LAYERS);
+  const neutralMatSlice = new Uint8Array(MAT_TEX_SIZE * MAT_TEX_SIZE * 4);
+  for (let i = 0; i < neutralMatSlice.length; i += 4) {
+    neutralMatSlice[i] = 128;
+    neutralMatSlice[i + 1] = 128;
+    neutralMatSlice[i + 2] = 128;
+    neutralMatSlice[i + 3] = 255;
+  }
+  for (let layer = 0; layer < MAT_TEX_LAYERS; layer++) {
+    gl.texSubImage3D(
+      gl.TEXTURE_2D_ARRAY,
+      0,
+      0,
+      0,
+      layer,
+      MAT_TEX_SIZE,
+      MAT_TEX_SIZE,
+      1,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      neutralMatSlice,
+    );
+  }
+  gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  if (anisoExt && maxAniso > 0) {
+    gl.texParameterf(gl.TEXTURE_2D_ARRAY, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+  }
+
+  let matArrayInflight = MAT_TEX_LAYERS;
+  const uploadMaterialLayer = async (layer: number, matName: string) => {
+    try {
+      const res = await fetch(`/studio-textures/materials/${matName}.png`);
+      if (!res.ok) return;
+      const blob = await res.blob();
+      if (destroyed) return;
+      let bitmap: ImageBitmap | HTMLCanvasElement;
+      if (typeof createImageBitmap === 'function') {
+        bitmap = await createImageBitmap(blob, {
+          resizeWidth: MAT_TEX_SIZE,
+          resizeHeight: MAT_TEX_SIZE,
+        });
+      } else {
+        const objUrl = URL.createObjectURL(blob);
+        try {
+          const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error(`failed to decode ${matName}.png`));
+            el.src = objUrl;
+          });
+          const off = document.createElement('canvas');
+          off.width = MAT_TEX_SIZE;
+          off.height = MAT_TEX_SIZE;
+          const ctx = off.getContext('2d')!;
+          ctx.drawImage(img, 0, 0, MAT_TEX_SIZE, MAT_TEX_SIZE);
+          bitmap = off;
+        } finally {
+          URL.revokeObjectURL(objUrl);
+        }
+      }
+      if (destroyed) {
+        if ('close' in bitmap && typeof bitmap.close === 'function') bitmap.close();
+        return;
+      }
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, matArrayTex);
+      gl.texSubImage3D(
+        gl.TEXTURE_2D_ARRAY,
+        0,
+        0,
+        0,
+        layer,
+        MAT_TEX_SIZE,
+        MAT_TEX_SIZE,
+        1,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        bitmap,
+      );
+      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+      if ('close' in bitmap && typeof bitmap.close === 'function') bitmap.close();
+      markDirty();
+      repaint?.();
+    } catch {
+      // Leave neutral grey slice in place if a texture fails to fetch.
+    } finally {
+      matArrayInflight = Math.max(0, matArrayInflight - 1);
+    }
+  };
+  for (let layer = 0; layer < MAT_TEX_LAYERS; layer++) {
+    void uploadMaterialLayer(layer, MATERIAL_ARRAY_NAMES[layer]);
+  }
 
   // Authentic Roblox SpawnLocation decal extracted from RobloxStudio.app (zero studs)
   const decalTex = gl.createTexture()!;
@@ -4082,6 +4168,13 @@ export function createStudioWebGLViewport(
   const onPointerDown = (ev: PointerEvent) => {
     if (ev.button === 1 || ev.button === 2) {
       orbitDragging = true;
+      if (ev.button === 2) {
+        rightMouseDown = true;
+        rightMouseStartX = ev.clientX;
+        rightMouseStartY = ev.clientY;
+        rightMouseDragged = false;
+        suppressNextContextMenu = false;
+      }
       markDirty();
       return;
     }
@@ -4280,6 +4373,9 @@ export function createStudioWebGLViewport(
       return;
     }
     if (orbitDragging) {
+      if (rightMouseDown && !rightMouseDragged && Math.hypot(ev.clientX - rightMouseStartX, ev.clientY - rightMouseStartY) >= 4) {
+        rightMouseDragged = true;
+      }
       markDirty();
     }
     if (terrainBrush?.active && terrainEngine && !orbitDragging && lastState?.screen === 1) {
@@ -4643,6 +4739,11 @@ export function createStudioWebGLViewport(
     }
     if (orbitDragging && (ev.button === 1 || ev.button === 2)) {
       orbitDragging = false;
+      if (ev.button === 2) {
+        if (rightMouseDragged) suppressNextContextMenu = true;
+        rightMouseDown = false;
+        rightMouseDragged = false;
+      }
       markDirty();
     }
     if (terrainBrushPainting && ev.button === 0) {
@@ -4716,9 +4817,12 @@ export function createStudioWebGLViewport(
   };
 
   const onContextMenu = (ev: MouseEvent) => {
+    ev.preventDefault();
+    const wasDragged = suppressNextContextMenu || rightMouseDragged;
+    suppressNextContextMenu = false;
+    if (wasDragged) return;
     if (!callbacks.onContextMenu) return;
     if (!lastState || lastState.screen !== 1) return;
-    ev.preventDefault();
     const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, true);
     callbacks.onContextMenu({
       x: ev.clientX,
@@ -4730,6 +4834,9 @@ export function createStudioWebGLViewport(
 
   const abortActiveDrags = () => {
     orbitDragging = false;
+    rightMouseDown = false;
+    rightMouseDragged = false;
+    suppressNextContextMenu = false;
     viewSelectorDrag = null;
     terrainBrushPainting = false;
     terrainFlattenTargetY = undefined;
@@ -5090,6 +5197,9 @@ export function createStudioWebGLViewport(
       gl.bindTexture(gl.TEXTURE_2D, shadowTex);
       gl.uniform1i(uPart.shadowMap, 3);
     }
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, matArrayTex);
+    gl.uniform1i(uPart.materialArray, 4);
     gl.uniform1i(uPart.useTex, 0);
 
     for (const p of renderList) {
@@ -5282,6 +5392,9 @@ export function createStudioWebGLViewport(
             gl.bindTexture(gl.TEXTURE_2D, shadowTex);
             gl.uniform1i(uTerrain.shadowMap, 3);
           }
+          gl.activeTexture(gl.TEXTURE4);
+          gl.bindTexture(gl.TEXTURE_2D_ARRAY, matArrayTex);
+          gl.uniform1i(uTerrain.materialArray, 4);
           gl.uniform3f(uTerrain.sunDir, lu.uSunDir[0], lu.uSunDir[1], lu.uSunDir[2]);
           gl.uniform3f(uTerrain.sunColor, lu.uSunColor[0], lu.uSunColor[1], lu.uSunColor[2]);
           gl.uniform3f(uTerrain.ambientSky, lu.uAmbientSky[0], lu.uAmbientSky[1], lu.uAmbientSky[2]);
@@ -6132,6 +6245,7 @@ export function createStudioWebGLViewport(
     texInflight.size > 0 ||
     skyInflight > 0 ||
     pivotInflight > 0 ||
+    matArrayInflight > 0 ||
     Boolean(terrainEngine && terrainEngine.seaLevel !== null);
 
   return {
@@ -6285,6 +6399,7 @@ export function createStudioWebGLViewport(
       gl.deleteProgram(terrainProg);
       if (shadowFbo) gl.deleteFramebuffer(shadowFbo);
       if (shadowTex) gl.deleteTexture(shadowTex);
+      gl.deleteTexture(matArrayTex);
       gl.deleteProgram(shadowProg);
       gl.deleteBuffer(waterVbo);
       gl.deleteVertexArray(waterVao);

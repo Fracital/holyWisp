@@ -26,6 +26,8 @@ export interface StudioContextMenuItem {
   id: string | null;
   /** Keyboard shortcut from the spec, or `null` when unbound. */
   shortcut: string | null;
+  /** Real 16x16 icon URL under `/studio-icons/` (`null` for separators or uniconed items). */
+  icon: string | null;
   /** True when this entry represents a visual divider (`kind: "separator"`). */
   separator: boolean;
   /** Logical section grouping within the context menu. */
@@ -89,6 +91,7 @@ function menuItem(
   shortcut: string | null,
   group: string,
   opts?: {
+    icon?: string | null;
     enabled?: boolean;
     enabledWhen?: StudioSelectionCondition;
     requiresSelection?: boolean;
@@ -104,6 +107,7 @@ function menuItem(
     actionId,
     id: actionId,
     shortcut,
+    icon: opts?.icon ?? null,
     separator: false,
     group,
     enabled: opts?.enabled ?? true,
@@ -122,6 +126,7 @@ function menuSeparator(): StudioContextMenuItem {
     actionId: null,
     id: null,
     shortcut: null,
+    icon: null,
     separator: true,
     group: 'separator',
     enabled: false,
@@ -133,30 +138,30 @@ function menuSeparator(): StudioContextMenuItem {
  * docs/studio-0578-ida-ui-spec.json `contextMenus.explorerRightClick`).
  */
 export const EXPLORER_RIGHT_CLICK_MENU: readonly StudioContextMenuItem[] = [
-  menuItem('Cut', 'cutAction', 'Ctrl+X', 'edit', { enabledWhen: 'hasSelection' }),
-  menuItem('Copy', 'copyAction', 'Ctrl+C', 'edit', { enabledWhen: 'hasSelection' }),
-  menuItem('Paste Into', 'pasteIntoAction', 'Ctrl+Shift+V', 'edit'),
-  menuItem('Duplicate', 'duplicateSelectionAction', 'Ctrl+D', 'edit', { enabledWhen: 'hasSelection' }),
-  menuItem('Delete', 'deleteSelectedInstanceAction', 'Delete', 'edit', { enabledWhen: 'hasSelection' }),
-  menuItem('Rename', 'renameObjectAction', 'F2', 'edit', { enabledWhen: 'singleSelection' }),
+  menuItem('Cut', 'cutAction', 'Ctrl+X', 'edit', { icon: '/studio-icons/ribbon_cut_16.png', enabledWhen: 'hasSelection' }),
+  menuItem('Copy', 'copyAction', 'Ctrl+C', 'edit', { icon: '/studio-icons/ribbon_copy_16.png', enabledWhen: 'hasSelection' }),
+  menuItem('Paste Into', 'pasteIntoAction', 'Ctrl+Shift+V', 'edit', { icon: '/studio-icons/ribbon_paste_16.png' }),
+  menuItem('Duplicate', 'duplicateSelectionAction', 'Ctrl+D', 'edit', { icon: '/studio-icons/ribbon_duplicate_16.png', enabledWhen: 'hasSelection' }),
+  menuItem('Delete', 'deleteSelectedInstanceAction', 'Delete', 'edit', { icon: '/studio-icons/ctx_delete.png', enabledWhen: 'hasSelection' }),
+  menuItem('Rename', 'renameObjectAction', 'F2', 'edit', { icon: '/studio-icons/material/Edit.png', enabledWhen: 'singleSelection' }),
   menuSeparator(),
-  menuItem('Group', 'groupSelectionAction', 'Ctrl+G', 'hierarchy', { enabledWhen: 'hasSelection' }),
-  menuItem('Group as a Folder', 'groupSelectionAsFolderAction', 'Ctrl+Alt+G', 'hierarchy', { enabledWhen: 'hasSelection' }),
-  menuItem('Ungroup', 'ungroupSelectionAction', 'Ctrl+U', 'hierarchy', { enabledWhen: 'hasGroupSelection' }),
-  menuItem('Select Children', 'selectChildrenAction', null, 'hierarchy', { enabledWhen: 'hasSelection' }),
-  menuItem('Select All', 'selectAllAction', 'Ctrl+A', 'hierarchy'),
+  menuItem('Group', 'groupSelectionAction', 'Ctrl+G', 'hierarchy', { icon: '/studio-icons/ribbon_group_16.png', enabledWhen: 'hasSelection' }),
+  menuItem('Group as a Folder', 'groupSelectionAsFolderAction', 'Ctrl+Alt+G', 'hierarchy', { icon: '/studio-icons/ribbon_folder_16.png', enabledWhen: 'hasSelection' }),
+  menuItem('Ungroup', 'ungroupSelectionAction', 'Ctrl+U', 'hierarchy', { icon: '/studio-icons/ribbon_ungroup_16.png', enabledWhen: 'hasGroupSelection' }),
+  menuItem('Select Children', 'selectChildrenAction', null, 'hierarchy', { icon: '/studio-icons/ribbon_selectchildren_16.png', enabledWhen: 'hasSelection' }),
+  menuItem('Select All', 'selectAllAction', 'Ctrl+A', 'hierarchy', { icon: '/studio-icons/ribbon_selectall_16.png' }),
   menuSeparator(),
-  menuItem('Zoom To', 'zoomToAction', 'F', 'insert', { enabledWhen: 'hasSelection' }),
-  menuItem('Insert Object...', 'insertObjectAction', null, 'insert'),
-  menuItem('Insert Part', 'PartLargeAction', null, 'insert'),
-  menuItem('Insert from File...', 'insertFromFileAction', null, 'insert'),
-  menuItem('Save to File...', 'exportSelectionAction', null, 'insert', { enabledWhen: 'hasSelection' }),
-  menuItem('Save to Roblox...', 'saveToRobloxAction', null, 'insert'),
+  menuItem('Zoom To', 'zoomToAction', 'F', 'insert', { icon: '/studio-icons/ctx_zoomto.png', enabledWhen: 'hasSelection' }),
+  menuItem('Insert Object...', 'insertObjectAction', null, 'insert', { icon: '/studio-icons/ribbon_insertobject_16.png' }),
+  menuItem('Insert Part', 'PartLargeAction', null, 'insert', { icon: '/studio-icons/ribbon_part_block_16.png' }),
+  menuItem('Insert from File...', 'insertFromFileAction', null, 'insert', { icon: '/studio-icons/ribbon_import_model_16.png' }),
+  menuItem('Save to File...', 'exportSelectionAction', null, 'insert', { icon: '/studio-icons/ctx_savelocal.png', enabledWhen: 'hasSelection' }),
+  menuItem('Save to Roblox...', 'saveToRobloxAction', null, 'insert', { icon: '/studio-icons/ctx_savecloud.png' }),
   menuSeparator(),
-  menuItem('Collapse All', 'collapseAllAction', null, 'tree'),
-  menuItem('Expand All', 'expandAllAction', null, 'tree'),
+  menuItem('Collapse All', 'collapseAllAction', null, 'tree', { icon: '/studio-icons/ctx_collapseall.png' }),
+  menuItem('Expand All', 'expandAllAction', null, 'tree', { icon: '/studio-icons/ctx_expandall.png' }),
   menuSeparator(),
-  menuItem('Properties', 'togglePropertiesDockAction', null, 'inspect'),
+  menuItem('Properties', 'togglePropertiesDockAction', null, 'inspect', { icon: '/studio-icons/ribbon_properties_16.png' }),
 ];
 
 /**
@@ -164,32 +169,92 @@ export const EXPLORER_RIGHT_CLICK_MENU: readonly StudioContextMenuItem[] = [
  * docs/studio-0578-ida-ui-spec.json `contextMenus.viewportRightClick`).
  */
 export const VIEWPORT_RIGHT_CLICK_MENU: readonly StudioContextMenuItem[] = [
-  menuItem('Cut', 'cutAction', 'Ctrl+X', 'edit', { enabledWhen: 'hasSelection' }),
-  menuItem('Copy', 'copyAction', 'Ctrl+C', 'edit', { enabledWhen: 'hasSelection' }),
-  menuItem('Paste Here', 'pasteAction', 'Ctrl+V', 'edit'),
-  menuItem('Duplicate', 'duplicateSelectionAction', 'Ctrl+D', 'edit', { enabledWhen: 'hasSelection' }),
-  menuItem('Delete', 'deleteSelectedInstanceAction', 'Delete', 'edit', { enabledWhen: 'hasSelection' }),
+  menuItem('Cut', 'cutAction', 'Ctrl+X', 'edit', { icon: '/studio-icons/ribbon_cut_16.png', enabledWhen: 'hasSelection' }),
+  menuItem('Copy', 'copyAction', 'Ctrl+C', 'edit', { icon: '/studio-icons/ribbon_copy_16.png', enabledWhen: 'hasSelection' }),
+  menuItem('Paste Here', 'pasteAction', 'Ctrl+V', 'edit', { icon: '/studio-icons/ribbon_paste_16.png' }),
+  menuItem('Duplicate', 'duplicateSelectionAction', 'Ctrl+D', 'edit', { icon: '/studio-icons/ribbon_duplicate_16.png', enabledWhen: 'hasSelection' }),
+  menuItem('Delete', 'deleteSelectedInstanceAction', 'Delete', 'edit', { icon: '/studio-icons/ctx_delete.png', enabledWhen: 'hasSelection' }),
   menuSeparator(),
-  menuItem('Group', 'groupSelectionAction', 'Ctrl+G', 'hierarchy', { enabledWhen: 'hasSelection' }),
-  menuItem('Ungroup', 'ungroupSelectionAction', 'Ctrl+U', 'hierarchy', { enabledWhen: 'hasGroupSelection' }),
-  menuItem('Lock / Unlock', 'lockAction', null, 'hierarchy', { enabledWhen: 'hasPartSelection' }),
-  menuItem('Anchor / Unanchor', 'anchorAction', null, 'hierarchy', { enabledWhen: 'hasPartSelection' }),
+  menuItem('Group', 'groupSelectionAction', 'Ctrl+G', 'hierarchy', { icon: '/studio-icons/ribbon_group_16.png', enabledWhen: 'hasSelection' }),
+  menuItem('Ungroup', 'ungroupSelectionAction', 'Ctrl+U', 'hierarchy', { icon: '/studio-icons/ribbon_ungroup_16.png', enabledWhen: 'hasGroupSelection' }),
+  menuItem('Lock / Unlock', 'lockAction', null, 'hierarchy', { icon: '/studio-icons/ribbon_lock_16.png', enabledWhen: 'hasPartSelection' }),
+  menuItem('Anchor / Unanchor', 'anchorAction', null, 'hierarchy', { icon: '/studio-icons/ribbon_anchor_16.png', enabledWhen: 'hasPartSelection' }),
   menuSeparator(),
-  menuItem('Select Children', 'selectChildrenAction', null, 'selection', { enabledWhen: 'hasSelection' }),
-  menuItem('Zoom To', 'zoomToAction', 'F', 'selection', { enabledWhen: 'hasSelection' }),
+  menuItem('Select Children', 'selectChildrenAction', null, 'selection', { icon: '/studio-icons/ribbon_selectchildren_16.png', enabledWhen: 'hasSelection' }),
+  menuItem('Zoom To', 'zoomToAction', 'F', 'selection', { icon: '/studio-icons/ctx_zoomto.png', enabledWhen: 'hasSelection' }),
   menuSeparator(),
-  menuItem('Insert Part', 'PartLargeAction', null, 'insert'),
-  menuItem('Insert Object...', 'insertObjectAction', null, 'insert'),
-  menuItem('Play Here', 'playHereAction', null, 'insert'),
-  menuItem('Save to File...', 'exportSelectionAction', null, 'insert', { enabledWhen: 'hasSelection' }),
+  menuItem('Insert Part', 'PartLargeAction', null, 'insert', { icon: '/studio-icons/ribbon_part_block_16.png' }),
+  menuItem('Insert Object...', 'insertObjectAction', null, 'insert', { icon: '/studio-icons/ribbon_insertobject_16.png' }),
+  menuItem('Play Here', 'playHereAction', null, 'insert', { icon: '/studio-icons/ribbon_playhere_16.png' }),
+  menuItem('Save to File...', 'exportSelectionAction', null, 'insert', { icon: '/studio-icons/ctx_savelocal.png', enabledWhen: 'hasSelection' }),
   menuSeparator(),
-  menuItem('Show Orientation Indicator', 'toggleViewSelectorAction', null, 'view'),
+  menuItem('Show Orientation Indicator', 'toggleViewSelectorAction', null, 'view', { icon: '/studio-icons/ribbon_viewselector_16.png' }),
 ];
 
 export const STUDIO_CONTEXT_MENUS = {
   explorerRightClick: EXPLORER_RIGHT_CLICK_MENU,
   viewportRightClick: VIEWPORT_RIGHT_CLICK_MENU,
 } as const;
+
+export interface StudioContextMenuSelectionState {
+  selectedCount: number;
+  selectedPartCount?: number;
+  hasGroupSelection?: boolean;
+  hasUnionSelection?: boolean;
+  hasClipboard?: boolean;
+}
+
+/**
+ * Evaluates whether a Studio 0.578 context menu item should be enabled for
+ * the given selection/clipboard state. Separators are always disabled.
+ */
+export function isContextMenuItemEnabled(
+  item: StudioContextMenuItem,
+  selection: StudioContextMenuSelectionState
+): boolean {
+  if (item.separator || !item.actionId) return false;
+  if (!item.enabled) return false;
+  if (
+    (item.actionId === 'pasteAction' || item.actionId === 'pasteIntoAction') &&
+    selection.hasClipboard === false
+  ) {
+    return false;
+  }
+
+  const count = Math.max(0, selection.selectedCount || 0);
+  const partCount = Math.max(0, selection.selectedPartCount ?? count);
+  switch (item.enabledWhen) {
+    case 'hasSelection':
+      return count > 0;
+    case 'singleSelection':
+      return count === 1;
+    case 'hasPartSelection':
+      return partCount > 0;
+    case 'multiPartSelection':
+      return partCount >= 2;
+    case 'hasGroupSelection':
+      return Boolean(selection.hasGroupSelection);
+    case 'hasUnionSelection':
+      return Boolean(selection.hasUnionSelection);
+    case 'always':
+    case undefined:
+      return true;
+  }
+}
+
+/**
+ * Returns a copy of a menu definition with `enabled` resolved against the
+ * current selection/clipboard state without mutating the registry constants.
+ */
+export function resolveContextMenuItems(
+  menu: readonly StudioContextMenuItem[],
+  selection: StudioContextMenuSelectionState
+): StudioContextMenuItem[] {
+  return menu.map((item) => ({
+    ...item,
+    enabled: isContextMenuItemEnabled(item, selection),
+  }));
+}
 
 function normalizeSpecEntry(
   menu: StudioContextMenuKey,
