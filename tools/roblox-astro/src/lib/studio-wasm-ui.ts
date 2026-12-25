@@ -481,6 +481,103 @@ export function bootStudioWasmUi(): void {
     return [];
   })();
 
+  // Authentic Roblox Studio 0.578 Output dock state
+  type OutputLevel = 'print' | 'info' | 'warning' | 'error';
+  type OutputContext = 'Edit' | 'Client' | 'Server';
+  interface OutputEntry {
+    ts: string;
+    level: OutputLevel;
+    context: OutputContext;
+    text: string;
+  }
+  let outputEntries: OutputEntry[] = [];
+  let outputFilterText = '';
+  let outputLevelFilter: 'all' | OutputLevel = 'all';
+  let outputShowTimestamp = true;
+  let outputShowContext = false;
+  let outputClearOnPlay = false;
+  let lastSeenWasmOutput: string[] = [];
+
+  function formatOutputTimestamp(d = new Date()): string {
+    const p2 = (v: number) => String(v).padStart(2, '0');
+    const p3 = (v: number) => String(v).padStart(3, '0');
+    return `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}.${p3(d.getMilliseconds())}`;
+  }
+
+  function stripOutputPrefixes(raw: string): string {
+    return raw.replace(/^\s*\[(?:Asset|Live)\]\s*/gi, '').trim();
+  }
+
+  function classifyOutputLevel(text: string): OutputLevel {
+    const low = text.toLowerCase();
+    if (
+      /\b(error|failed|failure|invalid|exception|cannot|returned http [45]\d\d|returned empty)\b/.test(low) ||
+      low.startsWith('lua error')
+    ) {
+      return 'error';
+    }
+    if (/\b(warn|warning|truncated|deprecated|timeout)\b/.test(low)) {
+      return 'warning';
+    }
+    if (/\b(loaded|synced|inserted|spawned|deleted|rotated|copied|initialized|connected|ready)\b/.test(low)) {
+      return 'info';
+    }
+    return 'print';
+  }
+
+  function currentOutputContext(): OutputContext {
+    return playMode ? 'Client' : 'Edit';
+  }
+
+  function syncWasmOutputLines(lines: string[]): void {
+    if (lines.length < lastSeenWasmOutput.length) {
+      lastSeenWasmOutput = lines.slice();
+      return;
+    }
+    let startIdx = 0;
+    if (lastSeenWasmOutput.length > 0) {
+      const samePrefix = lastSeenWasmOutput.every((v, i) => lines[i] === v);
+      startIdx = samePrefix ? lastSeenWasmOutput.length : 0;
+    }
+    for (let i = startIdx; i < lines.length; i++) {
+      const cleaned = stripOutputPrefixes(String(lines[i] ?? ''));
+      if (!cleaned) continue;
+      outputEntries.push({
+        ts: formatOutputTimestamp(),
+        level: classifyOutputLevel(cleaned),
+        context: currentOutputContext(),
+        text: cleaned,
+      });
+    }
+    if (outputEntries.length > 1000) {
+      outputEntries = outputEntries.slice(outputEntries.length - 1000);
+    }
+    lastSeenWasmOutput = lines.slice();
+  }
+
+  function renderOutputDock(): void {
+    const q = outputFilterText.trim().toLowerCase();
+    const filtered = outputEntries.filter((entry) => {
+      if (outputLevelFilter !== 'all' && entry.level !== outputLevelFilter) return false;
+      if (q && !entry.text.toLowerCase().includes(q) && !entry.context.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    outputList.innerHTML = filtered
+      .map((entry) => {
+        const tsHtml = outputShowTimestamp ? `<span class="st-output-ts">${escapeHtml(entry.ts)}</span>` : '';
+        const ctxHtml = outputShowContext ? `<span class="st-output-ctx">${escapeHtml(entry.context)}</span>` : '';
+        return `<div class="st-output-line is-${entry.level}" data-out-level="${entry.level}">${tsHtml}${ctxHtml}<span class="st-output-msg">${escapeHtml(entry.text)}</span></div>`;
+      })
+      .join('');
+    outputList.scrollTop = outputList.scrollHeight;
+  }
+
+  function clearOutputEntries(): void {
+    outputEntries = [];
+    lastSeenWasmOutput = (state?.output || []).slice();
+    renderOutputDock();
+  }
+
   // Real WebClient.wasm Play / Engine Viewport iframe state
   let playMode = false;
   let activePlaceId = (() => {
@@ -589,14 +686,14 @@ export function bootStudioWasmUi(): void {
         } else {
           const body = await resp.text().catch(() => '');
           const detail = body.trim().slice(0, 100);
-          logOutput(`[Live] Edit->Play sync failed for ${p.name}: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
+          logOutput(`Edit->Play sync failed for ${p.name}: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        logOutput(`[Live] Edit->Play sync error for ${p.name}: ${msg}`);
+        logOutput(`Edit->Play sync error for ${p.name}: ${msg}`);
       }
     }
-    logOutput(`[Live] Synced ${okCount}/${userParts.length} Edit-mode part(s) into room ${roomId}`);
+    logOutput(`Synced ${okCount}/${userParts.length} Edit-mode part(s) into room ${roomId}`);
     await pollLiveRoom();
     if (state) {
       renderExplorer(state);
@@ -793,7 +890,7 @@ export function bootStudioWasmUi(): void {
     nearPlayer?: boolean;
   }): Promise<void> {
     if (!liveRoomId) {
-      logOutput('[Live] Cannot spawn Part: waiting for active room ID.');
+      logOutput('Cannot spawn Part: waiting for active room ID.');
       return;
     }
     const roomId = liveRoomId;
@@ -822,7 +919,7 @@ export function bootStudioWasmUi(): void {
       if (!resp.ok) {
         const body = await resp.text().catch(() => '');
         const detail = body.trim().slice(0, 100);
-        logOutput(`[Live] Spawn Part failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
+        logOutput(`Spawn Part failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
         return;
       }
       const resJson = await resp.json().catch(() => null);
@@ -830,7 +927,7 @@ export function bootStudioWasmUi(): void {
       if (newId > 0 && Number.isFinite(newId)) {
         selectedLivePartId = newId;
       }
-      logOutput(`[Live] Spawned ${String(payload.name)} in room ${roomId}${newId > 0 ? ` (#${newId})` : ''}`);
+      logOutput(`Spawned ${String(payload.name)} in room ${roomId}${newId > 0 ? ` (#${newId})` : ''}`);
       await pollLiveRoom();
       if (state) {
         renderExplorer(state);
@@ -838,7 +935,7 @@ export function bootStudioWasmUi(): void {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      logOutput(`[Live] Spawn Part error: ${msg}`);
+      logOutput(`Spawn Part error: ${msg}`);
     }
   }
 
@@ -858,7 +955,7 @@ export function bootStudioWasmUi(): void {
       if (!resp.ok) {
         const body = await resp.text().catch(() => '');
         const detail = body.trim().slice(0, 100);
-        logOutput(`[Live] Update Part #${partId} failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
+        logOutput(`Update Part #${partId} failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
         return;
       }
       const idx = liveDynParts.findIndex((p) => p.id === partId);
@@ -888,7 +985,7 @@ export function bootStudioWasmUi(): void {
       void pollLiveRoom();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      logOutput(`[Live] Update Part #${partId} error: ${msg}`);
+      logOutput(`Update Part #${partId} error: ${msg}`);
     }
   }
 
@@ -907,12 +1004,12 @@ export function bootStudioWasmUi(): void {
       if (!resp.ok) {
         const body = await resp.text().catch(() => '');
         const detail = body.trim().slice(0, 100);
-        logOutput(`[Live] Delete Part #${partId} failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
+        logOutput(`Delete Part #${partId} failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
         return;
       }
       liveDynParts = liveDynParts.filter((p) => p.id !== partId);
       if (selectedLivePartId === partId) selectedLivePartId = null;
-      logOutput(`[Live] Deleted Part #${partId} from room ${roomId}`);
+      logOutput(`Deleted Part #${partId} from room ${roomId}`);
       if (state) {
         renderExplorer(state);
         renderProperties(state);
@@ -920,7 +1017,7 @@ export function bootStudioWasmUi(): void {
       void pollLiveRoom();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      logOutput(`[Live] Delete Part #${partId} error: ${msg}`);
+      logOutput(`Delete Part #${partId} error: ${msg}`);
     }
   }
 
@@ -1087,6 +1184,27 @@ export function bootStudioWasmUi(): void {
                 <span>Output</span>
                 <button type="button" class="st-dock-close" data-close-dock="output" title="Close Output">×</button>
               </div>
+              <div class="st-output-toolbar" id="st-output-toolbar">
+                <input type="search" class="st-output-filter" id="st-output-filter" placeholder="Filter..." autocomplete="off" aria-label="Filter Output" />
+                <div class="st-output-levels" role="group" aria-label="Message levels">
+                  <button type="button" class="st-output-lvl is-active" data-out-level="all">All</button>
+                  <button type="button" class="st-output-lvl" data-out-level="print">Print</button>
+                  <button type="button" class="st-output-lvl" data-out-level="info">Info</button>
+                  <button type="button" class="st-output-lvl" data-out-level="warning">Warning</button>
+                  <button type="button" class="st-output-lvl" data-out-level="error">Error</button>
+                </div>
+                <div class="st-output-actions">
+                  <button type="button" class="st-output-clear" id="st-output-clear" title="Clear Output">Clear Output</button>
+                  <div class="st-output-opts-wrap">
+                    <button type="button" class="st-output-opts-btn" id="st-output-opts-btn" title="Output Options" aria-haspopup="menu" aria-expanded="false">...</button>
+                    <div class="st-output-opts-menu" id="st-output-opts-menu" role="menu" hidden>
+                      <label class="st-output-opt-item"><input type="checkbox" id="st-output-opt-ts" checked />Show Timestamp</label>
+                      <label class="st-output-opt-item"><input type="checkbox" id="st-output-opt-ctx" />Show Context</label>
+                      <label class="st-output-opt-item"><input type="checkbox" id="st-output-opt-clear-play" />Clear Output on Play</label>
+                    </div>
+                  </div>
+                </div>
+              </div>
               <div class="st-dock-body st-output-list" id="st-output-list"></div>
             </section>
           </div>
@@ -1161,6 +1279,14 @@ export function bootStudioWasmUi(): void {
   const explorerTree = document.getElementById('st-explorer-tree') as HTMLElement;
   const propsBody = document.getElementById('st-properties-body') as HTMLElement;
   const outputList = document.getElementById('st-output-list') as HTMLElement;
+  const outputFilterInput = document.getElementById('st-output-filter') as HTMLInputElement;
+  const outputToolbar = document.getElementById('st-output-toolbar') as HTMLElement;
+  const outputClearBtn = document.getElementById('st-output-clear') as HTMLButtonElement;
+  const outputOptsBtn = document.getElementById('st-output-opts-btn') as HTMLButtonElement;
+  const outputOptsMenu = document.getElementById('st-output-opts-menu') as HTMLElement;
+  const outputOptTs = document.getElementById('st-output-opt-ts') as HTMLInputElement;
+  const outputOptCtx = document.getElementById('st-output-opt-ctx') as HTMLInputElement;
+  const outputOptClearPlay = document.getElementById('st-output-opt-clear-play') as HTMLInputElement;
   const cmdBar = document.getElementById('st-cmdbar') as HTMLElement;
   const cmdInput = document.getElementById('st-cmdbar-input') as HTMLInputElement;
   const modalLayer = document.getElementById('st-modal-layer') as HTMLElement;
@@ -1183,7 +1309,7 @@ export function bootStudioWasmUi(): void {
     fetch(`/v1/asset/?id=${encodeURIComponent(pid)}`, { credentials: 'same-origin' })
       .then((r) => {
         if (!r.ok) {
-          dispatchEvent(27, 0, `[Asset] /v1/asset/?id=${pid} returned HTTP ${r.status}`);
+          dispatchEvent(27, 0, `/v1/asset/?id=${pid} returned HTTP ${r.status}`);
           return null;
         }
         return r.arrayBuffer();
@@ -1191,14 +1317,14 @@ export function bootStudioWasmUi(): void {
       .then((ab) => {
         if (!ab) return;
         if (ab.byteLength === 0) {
-          dispatchEvent(27, 0, `[Asset] /v1/asset/?id=${pid} returned empty body`);
+          dispatchEvent(27, 0, `/v1/asset/?id=${pid} returned empty body`);
           return;
         }
         loadPlaceBytes(new Uint8Array(ab), title || `place-${pid}.rbxl`);
       })
       .catch((err) => {
         const msg = err && err.message ? err.message : String(err);
-        dispatchEvent(27, 0, `[Asset] /v1/asset/?id=${pid} fetch error: ${msg}`);
+        dispatchEvent(27, 0, `/v1/asset/?id=${pid} fetch error: ${msg}`);
       });
   }
 
@@ -1227,8 +1353,8 @@ export function bootStudioWasmUi(): void {
     const ok = exp.rbx_studio_wasm_open_rbxl(ptr, bytes.length);
     const err = readCString(exp.rbx_studio_wasm_get_last_error());
     const msg = ok
-      ? `[Asset] Loaded ${name} (${bytes.length} B, instances=${exp.rbx_studio_wasm_get_instance_count()})`
-      : `[Asset] Failed to load ${name} (${bytes.length} B): ${err || 'unsupported format'}`;
+      ? `Loaded ${name} (${bytes.length} B, instances=${exp.rbx_studio_wasm_get_instance_count()})`
+      : `Failed to load ${name} (${bytes.length} B): ${err || 'unsupported format'}`;
     setStatus(msg);
     dispatchEvent(27, 0, msg.slice(0, 155));
     // Ensure we are on Place Editor screen if a place loaded.
@@ -1977,6 +2103,9 @@ export function bootStudioWasmUi(): void {
     }
     ensureLiveChannel();
     clearLiveRoomState();
+    if (outputClearOnPlay) {
+      clearOutputEntries();
+    }
     playMode = true;
     const pid = Number(activePlaceId) > 0 ? activePlaceId : '1818';
     const placeName = state?.placeTitle || 'Baseplate';
@@ -2159,7 +2288,7 @@ export function bootStudioWasmUi(): void {
             if (live) {
               const nextYaw = (live.yaw ?? 0) + Math.PI / 4;
               void updateLivePart(live.id, { yaw: nextYaw });
-              logOutput(`[Live] Rotated ${live.name} (#${live.id}) yaw=${fmtNum(nextYaw)} rad`);
+              logOutput(`Rotated ${live.name} (#${live.id}) yaw=${fmtNum(nextYaw)} rad`);
             }
           }
         }
@@ -2210,7 +2339,7 @@ export function bootStudioWasmUi(): void {
           const live = selectedLivePartId !== null ? liveDynParts.find((p) => p.id === selectedLivePartId) : null;
           if (live) {
             copiedLivePart = { ...live };
-            logOutput(`[Live] Copied ${live.name} (#${live.id})`);
+            logOutput(`Copied ${live.name} (#${live.id})`);
           } else {
             dispatchEvent(9, verb);
           }
@@ -2306,9 +2435,18 @@ export function bootStudioWasmUi(): void {
       return [];
     };
 
+    const hideSyncedEditCopies = playMode && Boolean(syncedRoomId) && syncedRoomId === liveRoomId;
+
     const walk = (parentId: number, depth: number) => {
       const children = byParent.get(parentId) || [];
       for (const n of children) {
+        if (
+          hideSyncedEditCopies &&
+          EDIT_SYNC_PART_CLASSES.has(n.className) &&
+          !EDIT_SYNC_EXCLUDED_NAMES.has(n.name)
+        ) {
+          continue;
+        }
         const kids = byParent.get(n.id) || [];
         const extras = liveExtrasFor(n);
         const hasKids = kids.length > 0 || extras.length > 0;
@@ -2603,10 +2741,8 @@ export function bootStudioWasmUi(): void {
       renderExplorer(st);
       renderProperties(st);
 
-      outputList.innerHTML = (st.output || [])
-        .map((line) => `<div class="st-output-line">${escapeHtml(line)}</div>`)
-        .join('');
-      outputList.scrollTop = outputList.scrollHeight;
+      syncWasmOutputLines(st.output || []);
+      renderOutputDock();
     }
 
     renderFileMenu(st);
@@ -3239,6 +3375,124 @@ export function bootStudioWasmUi(): void {
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+  });
+
+  // Output dock toolbar & right-click context menu
+  let outputCtxMenu: HTMLElement | null = null;
+  function closeOutputCtxMenu(): void {
+    if (outputCtxMenu) {
+      outputCtxMenu.remove();
+      outputCtxMenu = null;
+    }
+  }
+  function closeOutputOptsMenu(): void {
+    outputOptsMenu.hidden = true;
+    outputOptsBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  outputFilterInput.addEventListener('input', () => {
+    outputFilterText = outputFilterInput.value;
+    renderOutputDock();
+  });
+
+  outputToolbar.querySelectorAll<HTMLButtonElement>('[data-out-level]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const lvl = (btn.dataset.outLevel || 'all') as 'all' | OutputLevel;
+      outputLevelFilter = lvl;
+      outputToolbar.querySelectorAll('[data-out-level]').forEach((b) => {
+        b.classList.toggle('is-active', b === btn);
+      });
+      renderOutputDock();
+    });
+  });
+
+  outputClearBtn.addEventListener('click', () => {
+    clearOutputEntries();
+  });
+
+  outputOptsBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const nextOpen = outputOptsMenu.hidden;
+    outputOptsMenu.hidden = !nextOpen;
+    outputOptsBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+  });
+
+  outputOptsMenu.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+  });
+
+  outputOptTs.addEventListener('change', () => {
+    outputShowTimestamp = outputOptTs.checked;
+    renderOutputDock();
+  });
+
+  outputOptCtx.addEventListener('change', () => {
+    outputShowContext = outputOptCtx.checked;
+    renderOutputDock();
+  });
+
+  outputOptClearPlay.addEventListener('change', () => {
+    outputClearOnPlay = outputOptClearPlay.checked;
+  });
+
+  outputList.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeOutputCtxMenu();
+    closeOutputOptsMenu();
+    const menu = document.createElement('div');
+    menu.className = 'st-output-ctx-menu';
+    menu.style.left = `${Math.min(window.innerWidth - 152, ev.clientX)}px`;
+    menu.style.top = `${Math.min(window.innerHeight - 96, ev.clientY)}px`;
+    const targetLine = (ev.target as HTMLElement | null)?.closest('.st-output-line') as HTMLElement | null;
+    const lineText = targetLine ? (targetLine.textContent || '').trim() : '';
+
+    const addItem = (label: string, onClick: () => void) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'st-output-ctx-item';
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        closeOutputCtxMenu();
+        onClick();
+      });
+      menu.appendChild(b);
+    };
+
+    addItem('Copy', () => {
+      const sel = window.getSelection();
+      const selected = sel ? sel.toString() : '';
+      const text = selected || lineText || outputList.innerText || '';
+      if (text && navigator.clipboard && navigator.clipboard.writeText) {
+        void navigator.clipboard.writeText(text).catch(() => {});
+      }
+    });
+    addItem('Select All', () => {
+      const range = document.createRange();
+      range.selectNodeContents(outputList);
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    });
+    addItem('Clear Output', () => {
+      clearOutputEntries();
+    });
+
+    document.body.appendChild(menu);
+    outputCtxMenu = menu;
+  });
+
+  document.addEventListener('click', () => {
+    closeOutputOptsMenu();
+    closeOutputCtxMenu();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      closeOutputOptsMenu();
+      closeOutputCtxMenu();
+    }
   });
 
   async function fetchAccountAndGames(): Promise<void> {

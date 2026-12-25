@@ -475,6 +475,35 @@ static void sync_camera_stats(void) {
 extern void rbx_ui_driver_init(void);
 extern uint32_t rbx_ui_driver_undo(void);
 extern uint32_t rbx_ui_driver_redo(void);
+extern bool rbx_rbxm_parse_xml_stats(const uint8_t *data, uint32_t len, uint32_t *out_instances, uint32_t *out_parts,
+                                     uint32_t *out_classes, uint32_t *out_parents, hw_serializer_error_t *err);
+
+static bool cb_load_xml(void *ctx, hw_serializer_stream_t *stream, void *out_instances, uint32_t flags,
+                        hw_serializer_error_t *err) {
+	(void)ctx;
+	(void)out_instances;
+	(void)flags;
+	RbxMemStream *ms = stream ? (RbxMemStream *)stream->ctx : NULL;
+	if (!ms || !ms->data || ms->len == 0u) {
+		if (err) {
+			err->has_error = true;
+			snprintf(err->message, sizeof(err->message), "Empty XML stream");
+		}
+		return false;
+	}
+	uint32_t instances = 0u;
+	uint32_t parts = 0u;
+	uint32_t classes = 0u;
+	uint32_t parents = 0u;
+	if (!rbx_rbxm_parse_xml_stats(ms->data, ms->len, &instances, &parts, &classes, &parents, err)) {
+		return false;
+	}
+	g_stats.instance_count = instances;
+	g_stats.part_count = parts;
+	g_stats.class_count = classes;
+	g_stats.parent_count = parents;
+	return true;
+}
 
 /* ---- Exported Studio WASM API ---- */
 uint32_t rbx_studio_wasm_init(void) {
@@ -573,7 +602,7 @@ uint32_t rbx_studio_wasm_open_rbxl(const uint8_t *data, uint32_t len) {
 	    .on_prop = cb_on_prop,
 	    .on_prnt = cb_on_prnt,
 	    .on_sign = NULL,
-	    .load_xml = NULL,
+	    .load_xml = cb_load_xml,
 	};
 	hw_serializer_error_t err;
 	memset(&err, 0, sizeof(err));

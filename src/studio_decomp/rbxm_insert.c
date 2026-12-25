@@ -1049,3 +1049,49 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 	rbx_ui_driver_log(msg);
 	return root_id;
 }
+
+bool rbx_rbxm_parse_xml_stats(const uint8_t *data, uint32_t len, uint32_t *out_instances, uint32_t *out_parts,
+                              uint32_t *out_classes, uint32_t *out_parents, hw_serializer_error_t *err) {
+	if (!data || len == 0u) {
+		if (err) {
+			err->has_error = true;
+			snprintf(err->message, sizeof(err->message), "Empty XML buffer");
+		}
+		return false;
+	}
+	memset(&g_ins, 0, sizeof(g_ins));
+	if (!parse_rbxmx(&g_ins, data, len)) {
+		if (err) {
+			err->has_error = true;
+			snprintf(err->message, sizeof(err->message), "No instances found in XML");
+		}
+		return false;
+	}
+	uint32_t parts = 0u;
+	uint32_t parents = 0u;
+	uint32_t unique_classes = 0u;
+	for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
+		const InsNode *nd = &g_ins.nodes[i];
+		if (is_part_class(nd->class_name)) {
+			parts++;
+		}
+		if (nd->parent_ref >= 0) {
+			parents++;
+		}
+		uint8_t seen = 0u;
+		for (uint32_t j = 0u; j < i; ++j) {
+			if (strcmp(g_ins.nodes[j].class_name, nd->class_name) == 0) {
+				seen = 1u;
+				break;
+			}
+		}
+		if (!seen) {
+			unique_classes++;
+		}
+	}
+	if (out_instances) *out_instances = g_ins.node_count;
+	if (out_parts) *out_parts = parts;
+	if (out_classes) *out_classes = unique_classes;
+	if (out_parents) *out_parents = parents;
+	return true;
+}
