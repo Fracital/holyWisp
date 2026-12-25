@@ -2644,7 +2644,13 @@ void rbx_ui_driver_set_part_props(uint32_t id, float rx, float ry, float rz, con
 
 void rbx_ui_driver_select(uint32_t id) {
 	ensure_init();
-	g_ui.selected_id = id ? id : ID_WORKSPACE;
+	g_ui.selected_id = id;
+	if (id > 0u) {
+		g_ui.selected_id_count = 1u;
+		g_ui.selected_ids[0] = id;
+	} else {
+		g_ui.selected_id_count = 0u;
+	}
 }
 
 void rbx_ui_driver_log(const char *msg) {

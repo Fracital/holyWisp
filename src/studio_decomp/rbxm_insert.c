@@ -1823,6 +1823,6 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 	}
 
 	ins_build_skybox_json(&g_ins.sky);
-	rbx_ui_driver_select(ID_WORKSPACE);
+	rbx_ui_driver_select(0u);
 	return inserted;
 }

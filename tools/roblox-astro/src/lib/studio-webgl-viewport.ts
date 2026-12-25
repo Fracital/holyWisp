@@ -45,6 +45,9 @@ export interface GlStudioPart {
   sx: number;
   sy: number;
   sz: number;
+  rx?: number;
+  ry?: number;
+  rz?: number;
   r: number;
   g: number;
   b: number;
@@ -472,16 +475,16 @@ function eulerBasis(rx: number, ry: number, rz: number) {
   const cx = Math.cos(rx), sinx = Math.sin(rx);
   const cy = Math.cos(ry), siny = Math.sin(ry);
   const cz = Math.cos(rz), sinz = Math.sin(rz);
-  // R = Rz * Ry * Rx
+  // Roblox CFrame:ToEulerAnglesYXZ() convention: R = Ry(ry) * Rx(rx) * Rz(rz)
   return {
-    r00: cy * cz,
-    r01: cz * siny * sinx - sinz * cx,
-    r02: cz * siny * cx + sinz * sinx,
-    r10: cy * sinz,
-    r11: sinz * siny * sinx + cz * cx,
-    r12: sinz * siny * cx - cz * sinx,
-    r20: -siny,
-    r21: cy * sinx,
+    r00: cy * cz + siny * sinx * sinz,
+    r01: -cy * sinz + siny * sinx * cz,
+    r02: siny * cx,
+    r10: cx * sinz,
+    r11: cx * cz,
+    r12: -sinx,
+    r20: -siny * cz + cy * sinx * sinz,
+    r21: siny * sinz + cy * sinx * cz,
     r22: cy * cx,
   };
 }
@@ -507,7 +510,7 @@ function composeLocalAxisRotation(
   const b = eulerBasis(baseEuler[0], baseEuler[1], baseEuler[2]);
   const c = Math.cos(deltaAngle);
   const s = Math.sin(deltaAngle);
-  // Multiply R_base * R_local(axis, deltaAngle) where R = Rz * Ry * Rx.
+  // Multiply R_base * R_local(axis, deltaAngle) and decompose using Roblox YXZ convention.
   let a00 = 1, a01 = 0, a02 = 0;
   let a10 = 0, a11 = 1, a12 = 0;
   let a20 = 0, a21 = 0, a22 = 1;
@@ -519,22 +522,22 @@ function composeLocalAxisRotation(
     a00 = c; a01 = -s; a10 = s; a11 = c;
   }
   const r00 = b.r00 * a00 + b.r01 * a10 + b.r02 * a20;
+  const r02 = b.r00 * a02 + b.r01 * a12 + b.r02 * a22;
   const r10 = b.r10 * a00 + b.r11 * a10 + b.r12 * a20;
-  const r20 = b.r20 * a00 + b.r21 * a10 + b.r22 * a20;
-  const r21 = b.r20 * a01 + b.r21 * a11 + b.r22 * a21;
-  const r22 = b.r20 * a02 + b.r21 * a12 + b.r22 * a22;
-  const r01 = b.r00 * a01 + b.r01 * a11 + b.r02 * a21;
   const r11 = b.r10 * a01 + b.r11 * a11 + b.r12 * a21;
-  const sy = clamp(-r20, -1, 1);
-  const ry = Math.asin(sy);
-  let rx = 0;
+  const r12 = b.r10 * a02 + b.r11 * a12 + b.r12 * a22;
+  const r20 = b.r20 * a00 + b.r21 * a10 + b.r22 * a20;
+  const r22 = b.r20 * a02 + b.r21 * a12 + b.r22 * a22;
+  const sinx = clamp(-r12, -1, 1);
+  const rx = Math.asin(sinx);
+  let ry = 0;
   let rz = 0;
-  if (Math.abs(sy) < 0.99999) {
-    rx = Math.atan2(r21, r22);
-    rz = Math.atan2(r10, r00);
+  if (Math.abs(sinx) < 0.99999) {
+    ry = Math.atan2(r02, r22);
+    rz = Math.atan2(r10, r11);
   } else {
-    rx = 0;
-    rz = Math.atan2(-r01, r11);
+    ry = Math.atan2(-r20, r00);
+    rz = 0;
   }
   return [rx, ry, rz];
 }
@@ -1198,8 +1201,8 @@ vec2 hwPartTriUv(vec3 wp, vec3 w) {
 
 float hwSamplePartShadow(vec4 lightPos, vec3 n, vec3 sunDir) {
   if (uHasShadows == 0) return 1.0;
-  vec3 proj = lightPos.xyz / max(lightPos.w, 1e-5);
-  vec2 uv = proj.xy * 0.5 + 0.5;
+  vec3 proj = (lightPos.xyz / max(lightPos.w, 1e-5)) * 0.5 + 0.5;
+  vec2 uv = proj.xy;
   if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || proj.z <= 0.0 || proj.z >= 1.0) {
     return 1.0;
   }
@@ -1633,8 +1636,8 @@ float hwTriplanarFbm(vec3 wp, vec3 w, float scale) {
 
 float hwSampleTerrainShadow(vec4 lightPos, vec3 n, vec3 sunDir) {
   if (uHasShadows == 0) return 1.0;
-  vec3 proj = lightPos.xyz / max(lightPos.w, 1e-5);
-  vec2 uv = proj.xy * 0.5 + 0.5;
+  vec3 proj = (lightPos.xyz / max(lightPos.w, 1e-5)) * 0.5 + 0.5;
+  vec2 uv = proj.xy;
   if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || proj.z <= 0.0 || proj.z >= 1.0) {
     return 1.0;
   }
@@ -3026,6 +3029,7 @@ export function createStudioWebGLViewport(
     }
     customPartBuffers.clear();
     partMeshes.clear();
+    partRotations.clear();
     markDirty();
     repaint?.();
   };
@@ -4864,6 +4868,18 @@ export function createStudioWebGLViewport(
     }
 
     const parts = st.parts || [];
+    // Sync authoritative part rotations (degrees) into partRotations (radians) before shadow and main passes.
+    for (const p of parts) {
+      if (activeDrag?.mode === 'rotate' && activeDrag.groupIdSet.has(p.id)) continue;
+      const rx = ((p.rx ?? 0) * Math.PI) / 180;
+      const ry = ((p.ry ?? 0) * Math.PI) / 180;
+      const rz = ((p.rz ?? 0) * Math.PI) / 180;
+      if (Math.abs(rx) > 1e-6 || Math.abs(ry) > 1e-6 || Math.abs(rz) > 1e-6) {
+        partRotations.set(p.id, [rx, ry, rz]);
+      } else {
+        partRotations.delete(p.id);
+      }
+    }
     let selectedPart: GlStudioPart | null = null;
     const renderList = parts.filter(
       (p) => RENDERABLE_CLASSES.has(p.className) && (p.transparency || 0) < 0.99 && isDescendantOfWorkspace(st, p.id),
