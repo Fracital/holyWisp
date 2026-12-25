@@ -1,0 +1,125 @@
+# Cross-platform build matrix for the pure C11 Luau v7 bytecode lifter.
+# Targets:
+#   lift          - Build native linux-x64 binary via gcc (build/lift/luau_lift).
+#   lift-clang    - Build native linux-x64 binary via clang.
+#   lift-mingw    - Cross-compile windows-x64 binary via x86_64-w64-mingw32-gcc.
+#   lift-macos    - Cross-compile macOS objects via zig cc (aarch64-macos, x86_64-macos).
+#   lift-wasm-zig - Compile freestanding wasm32 module via zig cc + zig wasm-ld.
+#   lift-emcc     - Compile Emscripten module (luau_lift.wasm + luau_lift.js).
+#   build-all     - Run the entire matrix and print a pass/fail table.
+#   test-lift     - Run differential parity test against Python oracle + golden corpus.
+
+LIFT_LIB_SRCS := luau_bc.c luau_lift.c luau_print.c luau_lift_abi.c luau_vm.c
+LIFT_CLI_SRC  := luau_lift_main.c
+LIFT_DIR      := build/lift
+LIFT_CFLAGS   := -std=c11 -O2 -Wall -Wextra -Werror
+LIFT_LDFLAGS  := -lm -ldl
+
+CLANG_CC      ?= $(shell command -v clang 2>/dev/null || echo /home/dev/emsdk/upstream/bin/clang)
+EMCC          ?= $(shell command -v emcc 2>/dev/null || echo /home/dev/emsdk/upstream/emscripten/emcc)
+MINGW64_CC    ?= x86_64-w64-mingw32-gcc
+
+LIFT_BIN      := $(LIFT_DIR)/luau_lift
+LIFT_CLANG_BIN := $(LIFT_DIR)/luau_lift_clang
+LIFT_MINGW_BIN := $(LIFT_DIR)/luau_lift.exe
+LIFT_MAC_ARM  := $(LIFT_DIR)/macos-arm64/libluau_lift.a
+LIFT_MAC_X64  := $(LIFT_DIR)/macos-x64/libluau_lift.a
+LIFT_WASM_ZIG := $(LIFT_DIR)/luau_lift_zig.wasm
+LIFT_EMCC_JS  := $(LIFT_DIR)/luau_lift.js
+LIFT_EMCC_WASM := $(LIFT_DIR)/luau_lift.wasm
+
+.PHONY: lift lift-clang lift-mingw lift-macos lift-wasm-zig lift-emcc build-all test-lift
+
+lift: $(LIFT_BIN)
+
+$(LIFT_BIN): $(LIFT_LIB_SRCS) $(LIFT_CLI_SRC) luau_bc.h luau_lift.h luau_print.h luau_lift_abi.h
+	@mkdir -p $(LIFT_DIR)
+	gcc $(LIFT_CFLAGS) $(LIFT_LIB_SRCS) $(LIFT_CLI_SRC) -o $@ $(LIFT_LDFLAGS)
+
+lift-clang: $(LIFT_CLANG_BIN)
+
+$(LIFT_CLANG_BIN): $(LIFT_LIB_SRCS) $(LIFT_CLI_SRC) luau_bc.h luau_lift.h luau_print.h luau_lift_abi.h
+	@mkdir -p $(LIFT_DIR)
+	$(CLANG_CC) $(LIFT_CFLAGS) $(LIFT_LIB_SRCS) $(LIFT_CLI_SRC) -o $@ $(LIFT_LDFLAGS)
+
+lift-mingw: $(LIFT_MINGW_BIN)
+
+$(LIFT_MINGW_BIN): $(LIFT_LIB_SRCS) $(LIFT_CLI_SRC) luau_bc.h luau_lift.h luau_print.h luau_lift_abi.h
+	@mkdir -p $(LIFT_DIR)
+	$(MINGW64_CC) $(LIFT_CFLAGS) $(LIFT_LIB_SRCS) $(LIFT_CLI_SRC) -o $@ -lm
+
+lift-macos: $(LIFT_MAC_ARM) $(LIFT_MAC_X64)
+
+$(LIFT_MAC_ARM): $(LIFT_LIB_SRCS) luau_bc.h luau_lift.h luau_print.h luau_lift_abi.h
+	@mkdir -p $(LIFT_DIR)/macos-arm64
+	for f in $(LIFT_LIB_SRCS); do \
+		zig cc -target aarch64-macos $(LIFT_CFLAGS) -c $$f -o $(LIFT_DIR)/macos-arm64/$$f.o || exit 1; \
+	done
+	zig ar rcs $@ $(patsubst %.c,$(LIFT_DIR)/macos-arm64/%.c.o,$(LIFT_LIB_SRCS))
+
+$(LIFT_MAC_X64): $(LIFT_LIB_SRCS) luau_bc.h luau_lift.h luau_print.h luau_lift_abi.h
+	@mkdir -p $(LIFT_DIR)/macos-x64
+	for f in $(LIFT_LIB_SRCS); do \
+		zig cc -target x86_64-macos $(LIFT_CFLAGS) -c $$f -o $(LIFT_DIR)/macos-x64/$$f.o || exit 1; \
+	done
+	zig ar rcs $@ $(patsubst %.c,$(LIFT_DIR)/macos-x64/%.c.o,$(LIFT_LIB_SRCS))
+
+lift-wasm-zig: $(LIFT_WASM_ZIG)
+
+$(LIFT_WASM_ZIG): $(LIFT_LIB_SRCS) luau_bc.h luau_lift.h luau_print.h luau_lift_abi.h
+	@mkdir -p $(LIFT_DIR)/wasm-zig
+	for f in $(LIFT_LIB_SRCS); do \
+		zig cc -target wasm32-wasi $(LIFT_CFLAGS) -c $$f -o $(LIFT_DIR)/wasm-zig/$$f.o || exit 1; \
+	done
+	zig wasm-ld --no-entry --export=luau_lift_alloc --export=luau_lift_free \
+		--export=luau_lift_bytes --export=luau_lift_string \
+		--export=luau_lift_stats_json --export=luau_lift_version \
+		--allow-undefined -z stack-size=1048576 \
+		$(patsubst %.c,$(LIFT_DIR)/wasm-zig/%.c.o,$(LIFT_LIB_SRCS)) -o $@
+
+lift-emcc: $(LIFT_EMCC_JS)
+
+$(LIFT_EMCC_JS): $(LIFT_LIB_SRCS) luau_bc.h luau_lift.h luau_print.h luau_lift_abi.h luau_vm.h
+	@mkdir -p $(LIFT_DIR)
+	$(EMCC) $(LIFT_CFLAGS) $(LIFT_LIB_SRCS) \
+		-s MODULARIZE=1 \
+		-s EXPORT_NAME=createLuauLift \
+		-s EXPORT_ES6=1 \
+		-s ALLOW_MEMORY_GROWTH=1 \
+		-s STACK_SIZE=1048576 \
+		-s INITIAL_MEMORY=16777216 \
+		-s "EXPORTED_FUNCTIONS=['_luau_lift_alloc','_luau_lift_free','_luau_lift_bytes','_luau_lift_string','_luau_lift_stats_json','_luau_lift_version','_luau_vm_new','_luau_vm_free','_luau_vm_load','_luau_vm_call','_luau_vm_string','_luau_vm_eval_source','_luau_vm_drain_dom_ops','_luau_vm_error','_luau_vm_free_str','_luau_vm_version','_luau_vm_dom_op_count','_malloc','_free']" \
+		-s "EXPORTED_RUNTIME_METHODS=['UTF8ToString','stringToUTF8','HEAPU8']" \
+		-s ENVIRONMENT=web,worker,node \
+		-o $@
+
+build-all:
+	@mkdir -p $(LIFT_DIR)
+	@ok=0; fail=0; \
+	echo "TARGET               STATUS  ARTIFACT/ERROR"; \
+	echo "-------------------- ------- ----------------------------------------"; \
+	for t in \
+		"linux-x64-gcc:lift:$(LIFT_BIN)" \
+		"linux-x64-clang:lift-clang:$(LIFT_CLANG_BIN)" \
+		"windows-x64-mingw:lift-mingw:$(LIFT_MINGW_BIN)" \
+		"macos-arm64-zig:lift-macos:$(LIFT_MAC_ARM)" \
+		"macos-x64-zig:lift-macos:$(LIFT_MAC_X64)" \
+		"wasm32-wasi-zig:lift-wasm-zig:$(LIFT_WASM_ZIG)" \
+		"emscripten-wasm:lift-emcc:$(LIFT_EMCC_WASM)"; do \
+		name=$${t%%:*}; rest=$${t#*:}; mkt=$${rest%%:*}; art=$${rest#*:}; \
+		if $(MAKE) -s -f Makefile.lift $$mkt > $(LIFT_DIR)/log_$$name.txt 2>&1; then \
+			sz=$$(stat -c%s "$$art" 2>/dev/null || echo 0); \
+			printf "%-20s %-7s %s (%s bytes)\n" "$$name" "PASS" "$$art" "$$sz"; \
+			ok=$$((ok+1)); \
+		else \
+			err=$$(tail -n 1 $(LIFT_DIR)/log_$$name.txt | cut -c1-70); \
+			printf "%-20s %-7s %s\n" "$$name" "FAIL" "$$err"; \
+			fail=$$((fail+1)); \
+		fi; \
+	done; \
+	echo "-------------------- ------- ----------------------------------------"; \
+	echo "TOTAL: $$ok passed, $$fail failed"; \
+	test $$fail -eq 0
+
+test-lift: lift
+	python3 test_lift_diff.py --cli ./$(LIFT_BIN) --golden-dir testdata

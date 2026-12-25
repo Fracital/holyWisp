@@ -1,0 +1,20 @@
+-- Luau bytecode v7/t3 | opcode_mode=standard | protos=2 | bytes=342/342 | coverage=100.0% (20/20, partial=0, uncovered=0) | lift=full
+
+local v0 = game
+local v2 = "CorePackages"
+local v0 = v0:GetService(v2)
+local v1 = require
+local v2 = v0.Packages
+local v2 = v2.Rodux
+local v1 = v1(v2)
+local v1 = v1.makeActionCreator
+local v2 = v1
+local v3 = script
+local v3 = v3.Name
+local v4 = function(arg0, arg1)
+	local v2 = {reportType = nil, targetPlayer = nil}
+	v2.reportType = arg0
+	v2.targetPlayer = arg1
+	return v2
+end
+return v2(v3, v4)

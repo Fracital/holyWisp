@@ -1,0 +1,356 @@
+-- Luau bytecode v7/t3 | opcode_mode=standard | protos=13 | bytes=4492/4492 | coverage=100.0% (388/395, partial=7, uncovered=0) | lift=partial
+-- Lift partial reasons: CALL multi-return (7)
+
+local v0 = game
+local v2 = "CoreGui"
+local v0 = v0:GetService(v2)
+local v1 = game
+local v3 = "CorePackages"
+local v1 = v1:GetService(v3)
+local v2 = game
+local v4 = "LocalizationService"
+local v2 = v2:GetService(v4)
+local v3 = require
+local v4 = v1.Packages
+local v4 = v4.Roact
+local v3 = v3(v4)
+local v4 = require
+local v5 = v1.Packages
+local v5 = v5.Rodux
+local v4 = v4(v5)
+local v5 = require
+local v6 = v1.Packages
+local v6 = v6.RoactRodux
+local v5 = v5(v6)
+local v6 = require
+local v7 = v1.Packages
+local v7 = v7.t
+local v6 = v6(v7)
+local v7 = require
+local v8 = v1.Packages
+local v8 = v8.UIBlox
+local v7 = v7(v8)
+local v8 = require
+local v9 = script
+local v9 = v9.Dependencies
+local v8 = v8(v9)
+local v9 = v8.Localization
+local v10 = require
+local v11 = v8.LocalizationProvider
+local v10 = v10(v11)
+local v11 = require
+local v12 = v8.playerInterface
+local v11 = v11(v12)
+local v12 = require
+local v13 = script
+local v13 = v13.Resources
+local v13 = v13.Constants
+local v12 = v12(v13)
+local v13 = require
+local v14 = script
+local v14 = v14.GlobalConfig
+local v13 = v13(v14)
+local v14 = require
+local v15 = script
+local v15 = v15.Reducers
+local v14 = v14(v15)
+local v15 = require
+local v16 = script
+local v16 = v16.Components
+local v16 = v16.TrustAndSafetyApp
+local v15 = v15(v16)
+local v16 = require
+local v17 = script
+local v17 = v17.TrustAndSafetyAppPolicy
+local v16 = v16(v17)
+local v17 = require
+local v18 = script
+local v18 = v18.Actions
+local v18 = v18.OpenReportDialog
+local v17 = v17(v18)
+local v18 = require
+local v19 = script
+local v19 = v19.Actions
+local v19 = v19.OpenReportMenu
+local v18 = v18(v19)
+local v19 = require
+local v20 = script
+local v20 = v20.Actions
+local v20 = v20.BeginReportFlow
+local v19 = v19(v20)
+local v20 = require
+local v21 = script
+local v21 = v21.Actions
+local v21 = v21.SetVoiceReportingFlow
+local v20 = v20(v21)
+local v21 = require
+local v22 = script
+local v22 = v22.Thunks
+local v22 = v22.IdentifyAvatars
+local v21 = v21(v22)
+local v22 = require
+local v23 = script
+local v23 = v23.Utility
+local v23 = v23.SessionUtility
+local v22 = v22(v23)
+local v23 = require
+local v24 = script
+local v24 = v24.Utility
+local v24 = v24.ScreenshotHookManager
+local v23 = v23(v24)
+local v24 = require
+local v25 = script
+local v25 = v25.Thunks
+local v25 = v25.FetchPlaceInfo
+local v24 = v24(v25)
+local v25 = require
+local v26 = script
+local v26 = v26.Flags
+local v26 = v26.GetFFlagReportAnythingScreenshot
+local v25 = v25(v26)
+local v26 = {}
+local v27 = function(arg0)
+	local v1 = arg0._initialized
+	if v1 then
+		arg0:initialize()
+		local v1 = true
+		arg0._initialized = v1
+	end
+	return arg0
+end
+v26.getInstance = v27
+local v27 = function(arg0)
+	local v1 = upval_0
+	local v1 = v1.propValidation
+	if not v1 then
+		local v1 = upval_1
+		local v1 = v1.setGlobalConfig
+		local v2 = {propValidation = true}
+		v1(v2)
+	end
+	local v1 = upval_0
+	local v1 = v1.elementTracing
+	if not v1 then
+		local v1 = upval_1
+		local v1 = v1.setGlobalConfig
+		local v2 = {elementTracing = true}
+		v1(v2)
+	end
+	local v1 = arg0:createStore()
+	arg0.store = v1
+	local v1 = arg0.store
+	local v3 = upval_2
+	local v4 = game
+	local v4 = v4.GameId
+	local v3 = v3(v4) -- LIFT PARTIAL: CALL multi-return
+	v1:dispatch(...)
+	local v1 = arg0:createLocalization()
+	arg0.localization = v1
+	local v1 = upval_1
+	local v1 = v1.createElement
+	local v2 = upval_3
+	local v2 = v2.StoreProvider
+	local v3 = {store = nil}
+	local v4 = arg0.store
+	v3.store = v4
+	local v4 = {PolicyProvider = nil}
+	local v5 = upval_1
+	local v5 = v5.createElement
+	local v6 = upval_4
+	local v6 = v6.Provider
+	local v7 = {policy = nil}
+	local v8 = {}
+	local v9 = upval_4
+	local v9 = v9.Mapper
+	v8[1] = v9
+	v7.policy = v8
+	local v8 = {LocalizationProvider = nil}
+	local v9 = upval_1
+	local v9 = v9.createElement
+	local v10 = upval_5
+	local v11 = {localization = nil}
+	local v12 = arg0.localization
+	v11.localization = v12
+	local v12 = {TrustAndSafety = nil}
+	local v13 = upval_1
+	local v13 = v13.createElement
+	local v14 = upval_6
+	local v13 = v13(v14)
+	v12.TrustAndSafety = v13
+	local v9 = v9(v10, v11, v12)
+	v8.LocalizationProvider = v9
+	local v5 = v5(v6, v7, v8)
+	v4.PolicyProvider = v5
+	local v1 = v1(v2, v3, v4)
+	arg0.root = v1
+	local v1 = upval_1
+	local v1 = v1.mount
+	local v2 = arg0.root
+	local v3 = upval_7
+	local v4 = "TrustAndSafety"
+	local v1 = v1(v2, v3, v4)
+	arg0.element = v1
+	return
+end
+v26.initialize = v27
+local v27 = function(arg0)
+	local v1 = upval_0
+	local v2 = {}
+	local v3 = upval_1
+	local v3 = v3.thunkMiddleware
+	v2[1] = v3
+	local v3 = upval_2
+	local v3 = v3.logStore
+	if not v3 then
+		local v5 = upval_1
+		local v5 = v5.loggerMiddleware
+		local v4 = v2
+		local v3 = table.insert
+		v3(v4, v5)
+	end
+	local v3 = upval_1
+	local v3 = v3.Store
+	local v3 = v3.new
+	local v4 = v1
+	local v5 = nil
+	local v6 = v2
+	return v3(v4, v5, v6)
+end
+v26.createStore = v27
+local v27 = function(arg0)
+	local v1 = upval_0
+	local v1 = v1.RobloxLocaleId
+	local v2 = upval_1
+	local v2 = v2.new
+	local v3 = v1
+	local v2 = v2(v3)
+	local v3 = upval_0
+	local v5 = "RobloxLocaleId"
+	local v3 = v3:GetPropertyChangedSignal(v5)
+	local v5 = function()
+		local v0 = upval_0
+		local v0 = v0.RobloxLocaleId
+		local v1 = upval_1
+		local v3 = v0
+		v1:SetLocale(v3)
+		return
+	end
+	v3:Connect(v5)
+	return v2
+end
+v26.createLocalization = v27
+local v27 = function(arg0, arg1, arg2)
+	local v3 = arg0.store
+	local v5 = upval_0
+	local v6 = true
+	local v5 = v5(v6) -- LIFT PARTIAL: CALL multi-return
+	v3:dispatch(...)
+	local v3 = upval_1
+	local v3 = v3()
+	if not v3 then
+		local v3 = arg0.store
+		local v5 = upval_2
+		local v5 = v5() -- LIFT PARTIAL: CALL multi-return
+		v3:dispatch(...)
+	end
+	local v3 = arg0.store
+	local v5 = upval_3
+	local v6 = arg1
+	local v7 = arg2
+	local v5 = v5(v6, v7) -- LIFT PARTIAL: CALL multi-return
+	v3:dispatch(...)
+	return
+end
+v26.openReportDialog = v27
+local v27 = function(arg0)
+	local v1 = arg0.store
+	local v3 = upval_0
+	local v4 = true
+	local v3 = v3(v4) -- LIFT PARTIAL: CALL multi-return
+	v1:dispatch(...)
+	local v1 = upval_1
+	local v1 = v1()
+	if not v1 then
+		local v1 = arg0.store
+		local v3 = upval_2
+		local v3 = v3() -- LIFT PARTIAL: CALL multi-return
+		v1:dispatch(...)
+	end
+	local v1 = arg0.store
+	local v3 = upval_3
+	local v3 = v3() -- LIFT PARTIAL: CALL multi-return
+	v1:dispatch(...)
+	return
+end
+v26.openReportMenu = v27
+local v27 = {openReportDialogForPlayer = nil, openReportDialogForPlace = nil, openReportMenu = nil, setPreReportScreenshotHook = nil, setPostReportScreenshotHook = nil}
+local v28 = function(arg0, arg1)
+	local v3 = upval_0
+	local v4 = arg0
+	local v3 = v3(v4)
+	if not v3 then
+		local v3 = upval_1
+		local v3 = v3.instanceIsA
+		local v4 = "Player"
+		local v3 = v3(v4)
+		local v4 = arg0
+		local v3 = v3(v4)
+	end
+	local v2 = assert
+	v2(v3)
+	local v2 = upval_2
+	local v2 = v2.startAbuseReportSession
+	local v3 = arg1
+	v2(v3)
+	local v2 = upval_3
+	local v2 = v2:getInstance()
+	local v4 = upval_4
+	local v4 = v4.ReportType
+	local v4 = v4.Player
+	local v5 = arg0
+	v2:openReportDialog(v4, v5)
+	return
+end
+v27.openReportDialogForPlayer = v28
+local v28 = function(arg0)
+	local v1 = upval_0
+	local v1 = v1.startAbuseReportSession
+	local v2 = arg0
+	v1(v2)
+	local v1 = upval_1
+	local v1 = v1:getInstance()
+	local v3 = upval_2
+	local v3 = v3.ReportType
+	local v3 = v3.Place
+	v1:openReportDialog(v3)
+	return
+end
+v27.openReportDialogForPlace = v28
+local v28 = function(arg0)
+	local v1 = upval_0
+	local v1 = v1.startAbuseReportSession
+	local v2 = arg0
+	v1(v2)
+	local v1 = upval_1
+	local v1 = v1:getInstance()
+	v1:openReportMenu()
+	return
+end
+v27.openReportMenu = v28
+local v28 = function(arg0)
+	local v1 = upval_0
+	local v1 = v1.setPreScreenshotHook
+	local v2 = arg0
+	v1(v2)
+	return
+end
+v27.setPreReportScreenshotHook = v28
+local v28 = function(arg0)
+	local v1 = upval_0
+	local v1 = v1.setPostScreenshotHook
+	local v2 = arg0
+	v1(v2)
+	return
+end
+v27.setPostReportScreenshotHook = v28
+return v27

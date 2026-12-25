@@ -1,0 +1,40 @@
+-- Luau bytecode v7/t3 | opcode_mode=standard | protos=2 | bytes=593/593 | coverage=100.0% (46/46, partial=0, uncovered=0) | lift=full
+
+local v0 = game
+local v2 = "CorePackages"
+local v0 = v0:GetService(v2)
+local v1 = game
+local v3 = "CoreGui"
+local v1 = v1:GetService(v3)
+local v2 = require
+local v3 = v0.Packages
+local v3 = v3.Roact
+local v2 = v2(v3)
+local v3 = require
+local v4 = script
+local v4 = v4.WatermarkComponent
+local v3 = v3(v4)
+local v4 = {}
+v4.__index = v4
+local v5 = function()
+	local v1 = {}
+	local v2 = upval_0
+	local v0 = setmetatable
+	local v0 = v0(v1, v2)
+	local v1 = upval_1
+	local v1 = v1.createElement
+	local v2 = upval_2
+	local v1 = v1(v2)
+	v0.root = v1
+	local v1 = upval_1
+	local v1 = v1.mount
+	local v2 = v0.root
+	local v3 = upval_3
+	local v4 = "Watermark"
+	local v1 = v1(v2, v3, v4)
+	v0.element = v1
+	return v0
+end
+v4.new = v5
+local v5 = v4.new
+return v5()

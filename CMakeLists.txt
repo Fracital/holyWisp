@@ -774,6 +774,18 @@ if(HW_BUILD_TESTS)
   target_link_libraries(test_mem_efficiency PRIVATE holywisp-server holywisp-client)
   target_include_directories(test_mem_efficiency PRIVATE src tests)
   add_test(NAME test_mem_efficiency COMMAND test_mem_efficiency)
+  if(UNIX AND NOT APPLE)
+    add_executable(test_luau_lift
+      tests/test_luau_lift.c
+      src/studio_decomp/luau_bc.c
+      src/studio_decomp/luau_lift.c
+      src/studio_decomp/luau_print.c
+      src/studio_decomp/luau_lift_abi.c
+      src/studio_decomp/luau_vm.c)
+    target_include_directories(test_luau_lift PRIVATE tests src/studio_decomp)
+    target_link_libraries(test_luau_lift PRIVATE m dl)
+    add_test(NAME test_luau_lift COMMAND test_luau_lift)
+  endif()
 endif()
 
 install(TARGETS holywisp-bin RUNTIME DESTINATION bin)

@@ -96,3 +96,5 @@ verify: $(VERIFY_BIN) $(MINGW_OBJS)
 
 clean:
 	rm -rf $(BUILD_DIR) $(WASM_OUT)
+
+-include Makefile.lift

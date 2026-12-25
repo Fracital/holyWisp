@@ -1,0 +1,380 @@
+-- Luau bytecode v7/t3 | opcode_mode=standard | protos=10 | bytes=4226/4226 | coverage=100.0% (391/397, partial=6, uncovered=0) | lift=partial
+-- Lift partial reasons: unstructured JUMPIFNOTEQ (1), CALL multi-return (4), unstructured JUMPIF (1)
+
+local v0 = game
+local v2 = "CorePackages"
+local v0 = v0:GetService(v2)
+local v1 = game
+local v3 = "CoreGui"
+local v1 = v1:GetService(v3)
+local v2 = game
+local v4 = "RunService"
+local v2 = v2:GetService(v4)
+local v3 = require
+local v4 = v0.Packages
+local v4 = v4.Roact
+local v3 = v3(v4)
+local v4 = require
+local v5 = v0.Packages
+local v5 = v5.RoactRodux
+local v4 = v4(v5)
+local v5 = require
+local v6 = v0.Packages
+local v6 = v6.UIBlox
+local v5 = v5(v6)
+local v6 = v5.App
+local v6 = v6.ImageSet
+local v6 = v6.Images
+local v7 = v3.PureComponent
+local v9 = "WatermarkComponent"
+local v7 = v7:extend(v9)
+local v8 = game
+local v10 = "PolicyService"
+local v8 = v8:GetService(v10)
+local v9 = function(arg0)
+	local v1 = function()
+		local v0 = upval_0
+		local v2 = {watermarkVisible = nil}
+		local v4 = upval_1
+		local v4 = v4:IsStudio()
+		local v3 = not v4
+		if not v3 then
+			local v3 = false
+			local v4 = upval_2
+			local v4 = v4.IsLuobuServer
+			local v5 = Enum.TriStateBoolean.True
+			if v4 == v5 then -- LIFT PARTIAL: unstructured jump to pc=26
+			end
+			local v4 = upval_2
+			local v4 = v4.LuobuWhitelisted
+			local v5 = Enum.TriStateBoolean.False
+			if v4 == v5 then
+				local v3 = false
+			end
+		end
+		v2.watermarkVisible = v3
+		v0:setState(v2)
+		return
+	end
+	local v2 = upval_1
+	local v4 = "IsLuobuServer"
+	local v2 = v2:GetPropertyChangedSignal(v4)
+	local v4 = function()
+		local v0 = upval_0
+		v0()
+		return
+	end
+	v2:connect(v4)
+	local v2 = upval_1
+	local v4 = "LuobuWhitelisted"
+	local v2 = v2:GetPropertyChangedSignal(v4)
+	local v4 = function()
+		local v0 = upval_0
+		v0()
+		return
+	end
+	v2:connect(v4)
+	local v4 = {absoluteSize = nil --[[ bad k[4294967295] ]], watermarkVisible = false}
+	local v5 = Vector2.new
+	local v6 = 0
+	local v7 = 0
+	local v5 = v5(v6, v7)
+	v4.absoluteSize = v5
+	arg0:setState(v4)
+	local v2 = function(arg0)
+		local v1 = upval_0
+		local v3 = {absoluteSize = nil}
+		local v4 = arg0.AbsoluteSize
+		v3.absoluteSize = v4
+		v1:setState(v3)
+		return
+	end
+	arg0.onAbsoluteSizeChange = v2
+	local v2 = v1
+	v2()
+	return
+end
+v7.init = v9
+local v9 = function(arg0)
+	local v1 = function()
+		local v2 = upval_0
+		local v2 = v2.state
+		local v2 = v2.absoluteSize
+		local v2 = v2.X
+		local v1 = v2 * 0.96814764037811
+		local v3 = upval_0
+		local v3 = v3.state
+		local v3 = v3.absoluteSize
+		local v3 = v3.Y
+		local v2 = v3 * 0.25038000405444
+		local v0 = v1 + v2
+		return v0
+	end
+	local v2 = function()
+		local v2 = upval_0
+		local v2 = v2.state
+		local v2 = v2.absoluteSize
+		local v2 = v2.Y
+		local v1 = v2 * 0.96814764037811
+		local v3 = upval_0
+		local v3 = v3.state
+		local v3 = v3.absoluteSize
+		local v3 = v3.X
+		local v2 = v3 * 0.25038000405444
+		local v0 = v1 + v2
+		return v0
+	end
+	local v3 = function()
+		local v4 = upval_0
+		local v4 = v4.state
+		local v4 = v4.absoluteSize
+		local v4 = v4.X
+		local v3 = v4 * 0.96814764037811
+		local v5 = upval_0
+		local v5 = v5.state
+		local v5 = v5.absoluteSize
+		local v5 = v5.Y
+		local v4 = v5 * 0.25038000405444
+		local v2 = v3 + v4
+		local v1 = v2 / 450
+		local v0 = math.ceil
+		local v0 = v0(v1)
+		local v5 = upval_0
+		local v5 = v5.state
+		local v5 = v5.absoluteSize
+		local v5 = v5.Y
+		local v4 = v5 * 0.96814764037811
+		local v6 = upval_0
+		local v6 = v6.state
+		local v6 = v6.absoluteSize
+		local v6 = v6.X
+		local v5 = v6 * 0.25038000405444
+		local v3 = v4 + v5
+		local v2 = v3 / 450
+		local v1 = math.ceil
+		local v1 = v1(v2)
+		local v2 = {}
+		local v5 = 0
+		local v3 = v1 - 1
+		local v4 = 1
+		for v5 = v5, v3, v4 do
+			local v8 = 0
+			local v6 = v0 - 1
+			local v7 = 1
+			for v8 = v8, v6, v7 do
+				local v10 = v2
+				local v11 = upval_1
+				local v11 = v11.createElement
+				local v12 = "TextLabel"
+				local v13 = {BackgroundTransparency = 1, TextTransparency = 0.75, Text = "\xe4\xbb\x85\xe7\x94\xa8\xe4\xba\x8e\xe6\xb5\x8b\xe8\xaf\x95\xef\xbc\x8c\n\xe9\x9d\x9e\xe6\xad\xa3\xe5\xbc\x8f\xe5\x8f\x91\xe8\xa1\xa8\xe3\x80\x82", TextSize = 30, TextColor3 = nil --[[ bad k[4294967295] ]], Size = nil --[[ bad k[4294967295] ]], Position = nil --[[ bad k[4294967295] ]]}
+				local v14 = Color3.new
+				local v15 = 1
+				local v16 = 1
+				local v17 = 1
+				local v14 = v14(v15, v16, v17)
+				v13.TextColor3 = v14
+				local v14 = UDim2.new
+				local v15 = 0
+				local v16 = 225
+				local v17 = 0
+				local v18 = 225
+				local v14 = v14(v15, v16, v17, v18)
+				v13.Size = v14
+				local v14 = UDim2.new
+				local v15 = 0
+				local v16 = v8 * 450
+				local v17 = 0
+				local v18 = v5 * 450
+				local v14 = v14(v15, v16, v17, v18)
+				v13.Position = v14
+				local v11 = v11(v12, v13) -- LIFT PARTIAL: CALL multi-return
+				local v9 = table.insert
+				v9(...)
+				local v10 = v2
+				local v11 = upval_1
+				local v11 = v11.createElement
+				local v12 = "TextLabel"
+				local v13 = {BackgroundTransparency = 1, TextTransparency = 0.91, Text = "\xe4\xbb\x85\xe7\x94\xa8\xe4\xba\x8e\xe6\xb5\x8b\xe8\xaf\x95\xef\xbc\x8c\n\xe9\x9d\x9e\xe6\xad\xa3\xe5\xbc\x8f\xe5\x8f\x91\xe8\xa1\xa8\xe3\x80\x82", TextSize = 30, TextColor3 = nil --[[ bad k[4294967295] ]], Size = nil --[[ bad k[4294967295] ]], Position = nil --[[ bad k[4294967295] ]]}
+				local v14 = Color3.new
+				local v15 = 0
+				local v16 = 0
+				local v17 = 0
+				local v14 = v14(v15, v16, v17)
+				v13.TextColor3 = v14
+				local v14 = UDim2.new
+				local v15 = 0
+				local v16 = 225
+				local v17 = 0
+				local v18 = 225
+				local v14 = v14(v15, v16, v17, v18)
+				v13.Size = v14
+				local v14 = UDim2.new
+				local v15 = 0
+				local v17 = v8 * 450
+				local v16 = v17 + 1
+				local v17 = 0
+				local v19 = v5 * 450
+				local v18 = v19 + 1
+				local v14 = v14(v15, v16, v17, v18)
+				v13.Position = v14
+				local v11 = v11(v12, v13) -- LIFT PARTIAL: CALL multi-return
+				local v9 = table.insert
+				v9(...)
+				local v10 = v2
+				local v11 = upval_1
+				local v11 = v11.createElement
+				local v12 = "TextLabel"
+				local v13 = {BackgroundTransparency = 1, TextTransparency = 0.75, Text = "\xe4\xbb\x85\xe7\x94\xa8\xe4\xba\x8e\xe6\xb5\x8b\xe8\xaf\x95\xef\xbc\x8c\n\xe9\x9d\x9e\xe6\xad\xa3\xe5\xbc\x8f\xe5\x8f\x91\xe8\xa1\xa8\xe3\x80\x82", TextSize = 30, TextColor3 = nil --[[ bad k[4294967295] ]], Size = nil --[[ bad k[4294967295] ]], Position = nil --[[ bad k[4294967295] ]]}
+				local v14 = Color3.new
+				local v15 = 1
+				local v16 = 1
+				local v17 = 1
+				local v14 = v14(v15, v16, v17)
+				v13.TextColor3 = v14
+				local v14 = UDim2.new
+				local v15 = 0
+				local v16 = 225
+				local v17 = 0
+				local v18 = 225
+				local v14 = v14(v15, v16, v17, v18)
+				v13.Size = v14
+				local v14 = UDim2.new
+				local v15 = 0
+				local v17 = v8 * 450
+				local v16 = v17 + 225
+				local v17 = 0
+				local v19 = v5 * 450
+				local v18 = v19 + 225
+				local v14 = v14(v15, v16, v17, v18)
+				v13.Position = v14
+				local v11 = v11(v12, v13) -- LIFT PARTIAL: CALL multi-return
+				local v9 = table.insert
+				v9(...)
+				local v10 = v2
+				local v11 = upval_1
+				local v11 = v11.createElement
+				local v12 = "TextLabel"
+				local v13 = {BackgroundTransparency = 1, TextTransparency = 0.91, Text = "\xe4\xbb\x85\xe7\x94\xa8\xe4\xba\x8e\xe6\xb5\x8b\xe8\xaf\x95\xef\xbc\x8c\n\xe9\x9d\x9e\xe6\xad\xa3\xe5\xbc\x8f\xe5\x8f\x91\xe8\xa1\xa8\xe3\x80\x82", TextSize = 30, TextColor3 = nil --[[ bad k[4294967295] ]], Size = nil --[[ bad k[4294967295] ]], Position = nil --[[ bad k[4294967295] ]]}
+				local v14 = Color3.new
+				local v15 = 0
+				local v16 = 0
+				local v17 = 0
+				local v14 = v14(v15, v16, v17)
+				v13.TextColor3 = v14
+				local v14 = UDim2.new
+				local v15 = 0
+				local v16 = 225
+				local v17 = 0
+				local v18 = 225
+				local v14 = v14(v15, v16, v17, v18)
+				v13.Size = v14
+				local v14 = UDim2.new
+				local v15 = 0
+				local v17 = v8 * 450
+				local v16 = v17 + 226
+				local v17 = 0
+				local v19 = v5 * 450
+				local v18 = v19 + 226
+				local v14 = v14(v15, v16, v17, v18)
+				v13.Position = v14
+				local v11 = v11(v12, v13) -- LIFT PARTIAL: CALL multi-return
+				local v9 = table.insert
+				v9(...)
+			end
+		end
+		return v2
+	end
+	local v5 = arg0.state
+	local v5 = v5.watermarkVisible
+	if not v5 then
+		local v4 = upval_0
+		local v4 = v4.createElement
+		local v5 = "ScreenGui"
+		local v6 = {}
+		local v7 = true
+		v6.IgnoreGuiInset = v7
+		local v7 = Enum.ZIndexBehavior.Sibling
+		v6.ZIndexBehavior = v7
+		local v7 = false
+		v6.AutoLocalize = v7
+		local v7 = 10
+		v6.DisplayOrder = v7
+		local v7 = upval_0
+		local v7 = v7.Change
+		local v7 = v7.AbsoluteSize
+		local v8 = arg0.onAbsoluteSizeChange
+		v6[v7] = v8
+		local v7 = {FullScreenFrame = nil}
+		local v8 = upval_0
+		local v8 = v8.createElement
+		local v9 = "Frame"
+		local v10 = {BackgroundTransparency = 1, Size = nil --[[ bad k[4294967295] ]], Position = nil --[[ bad k[4294967295] ]], Rotation = 14.5}
+		local v11 = UDim2.new
+		local v12 = 0
+		local v15 = arg0.state
+		local v15 = v15.absoluteSize
+		local v15 = v15.X
+		local v14 = v15 * 0.96814764037811
+		local v16 = arg0.state
+		local v16 = v16.absoluteSize
+		local v16 = v16.Y
+		local v15 = v16 * 0.25038000405444
+		local v13 = v14 + v15
+		local v14 = 0
+		local v17 = arg0.state
+		local v17 = v17.absoluteSize
+		local v17 = v17.Y
+		local v16 = v17 * 0.96814764037811
+		local v18 = arg0.state
+		local v18 = v18.absoluteSize
+		local v18 = v18.X
+		local v17 = v18 * 0.25038000405444
+		local v15 = v16 + v17
+		local v11 = v11(v12, v13, v14, v15)
+		v10.Size = v11
+		local v11 = UDim2.new
+		local v12 = 0
+		local v15 = arg0.state
+		local v15 = v15.absoluteSize
+		local v15 = v15.X
+		local v18 = arg0.state
+		local v18 = v18.absoluteSize
+		local v18 = v18.X
+		local v17 = v18 * 0.96814764037811
+		local v19 = arg0.state
+		local v19 = v19.absoluteSize
+		local v19 = v19.Y
+		local v18 = v19 * 0.25038000405444
+		local v16 = v17 + v18
+		local v14 = v15 - v16
+		local v13 = v14 * 0.5
+		local v14 = 0
+		local v17 = arg0.state
+		local v17 = v17.absoluteSize
+		local v17 = v17.Y
+		local v20 = arg0.state
+		local v20 = v20.absoluteSize
+		local v20 = v20.Y
+		local v19 = v20 * 0.96814764037811
+		local v21 = arg0.state
+		local v21 = v21.absoluteSize
+		local v21 = v21.X
+		local v20 = v21 * 0.25038000405444
+		local v18 = v19 + v20
+		local v16 = v17 - v18
+		local v15 = v16 * 0.5
+		local v11 = v11(v12, v13, v14, v15)
+		v10.Position = v11
+		local v11 = v3
+		local v11 = v11()
+		local v8 = v8(v9, v10, v11)
+		v7.FullScreenFrame = v8
+		local v4 = v4(v5, v6, v7)
+		if not v4 then -- LIFT PARTIAL: unstructured jump to pc=143
+		end
+	end
+	local v4 = nil
+	return v4
+end
+v7.render = v9
+return v7
