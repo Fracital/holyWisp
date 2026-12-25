@@ -4889,7 +4889,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (hw_roblox_voice_handle_http(path_buf, req, resp, is_head)) {
 		return 1;
 	}
-	if (strcmp(path_buf, "/v1/settings/user-settings") == 0 || strncmp(path_buf, "/v1/settings/universe/", 22) == 0 ||
+	if (strcmp(path_buf, "/v1/settings/user-settings") == 0 ||
 	    strncmp(path_buf, "/voice/v1/settings/universe/", 28) == 0 ||
 	    strncmp(path_buf, "/v1/settings/place/", 19) == 0 || strncmp(path_buf, "/voice/v1/settings/place/", 25) == 0) {
 		static const char VOICE_SETTINGS_JSON[] =
