@@ -133,6 +133,7 @@ export interface ViewportRenderOptions {
   boundingBoxes?: boolean;
   selectionStyle?: 'outline' | 'box' | 'both';
   showWelds?: boolean;
+  showViewSelector?: boolean;
   snapMoveEnabled?: boolean;
   snapMoveStep?: number;
   snapRotateEnabled?: boolean;
@@ -1425,6 +1426,7 @@ export function createStudioWebGLViewport(
     boundingBoxes: false,
     selectionStyle: 'outline',
     showWelds: false,
+    showViewSelector: true,
     snapMoveEnabled: true,
     snapMoveStep: 1,
     snapRotateEnabled: true,
@@ -2227,7 +2229,17 @@ export function createStudioWebGLViewport(
   let lastDrawCalls = 0;
   let hoveredGizmoIdx = -1;
   let hoveredViewFace: ViewSelectorFace | null = null;
-  let viewSelectorDownFace: ViewSelectorFace | null = null;
+  let viewSelectorDrag: {
+    pointerId: number;
+    downTarget: { face: ViewSelectorFace; dir: Vec3; label: string };
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    dragged: boolean;
+    focusCenter: Vec3;
+    focusDist: number;
+  } | null = null;
   let suppressNextClick = false;
   let luauAdornments: StudioLuauAdornment[] = [];
 
@@ -2868,7 +2880,11 @@ export function createStudioWebGLViewport(
     return { left, top, right: left + size, bottom: top + size, size };
   };
 
-  const hitTestViewSelector = (clientX: number, clientY: number): ViewSelectorFace | null => {
+  const hitTestViewSelectorTarget = (
+    clientX: number,
+    clientY: number,
+  ): { face: ViewSelectorFace; dir: Vec3; label: string } | null => {
+    if (renderOpts.showViewSelector === false) return null;
     if (!lastState || lastState.screen !== 1 || !lastViewSelInvVP) return null;
     const vr = getViewSelectorCssRect();
     if (clientX < vr.left || clientX > vr.right || clientY < vr.top || clientY > vr.bottom) {
@@ -2906,9 +2922,44 @@ export function createStudioWebGLViewport(
       }
     }
     if (tmax < 0 || hitAxis < 0) return null;
-    if (hitAxis === 0) return hitSign > 0 ? 'right' : 'left';
-    if (hitAxis === 1) return hitSign > 0 ? 'top' : 'bottom';
-    return hitSign > 0 ? 'front' : 'back';
+    const tHit = tmin >= 0 ? tmin : tmax;
+    const hitPt = [
+      ori[0] + dir[0] * tHit,
+      ori[1] + dir[1] * tHit,
+      ori[2] + dir[2] * tHit,
+    ];
+    const EDGE_THRESH = 0.28;
+    const dirParts = [0, 0, 0];
+    dirParts[hitAxis] = hitSign;
+    for (let i = 0; i < 3; i++) {
+      if (i === hitAxis) continue;
+      if (Math.abs(hitPt[i]) > EDGE_THRESH) {
+        dirParts[i] = hitPt[i] > 0 ? 1 : -1;
+      }
+    }
+    const face: ViewSelectorFace =
+      hitAxis === 0
+        ? hitSign > 0 ? 'right' : 'left'
+        : hitAxis === 1
+          ? hitSign > 0 ? 'top' : 'bottom'
+          : hitSign > 0 ? 'front' : 'back';
+    const labelParts: string[] = [];
+    if (dirParts[1] > 0) labelParts.push('top');
+    else if (dirParts[1] < 0) labelParts.push('bottom');
+    if (dirParts[2] > 0) labelParts.push('front');
+    else if (dirParts[2] < 0) labelParts.push('back');
+    if (dirParts[0] > 0) labelParts.push('right');
+    else if (dirParts[0] < 0) labelParts.push('left');
+    return {
+      face,
+      dir: norm3({ x: dirParts[0], y: dirParts[1], z: dirParts[2] }),
+      label: labelParts.join('-') || face,
+    };
+  };
+
+  const hitTestViewSelector = (clientX: number, clientY: number): ViewSelectorFace | null => {
+    const t = hitTestViewSelectorTarget(clientX, clientY);
+    return t ? t.face : null;
   };
 
   const getFocusCenter = (): Vec3 => {
@@ -2935,21 +2986,16 @@ export function createStudioWebGLViewport(
     return add3({ x: cam.x, y: cam.y, z: cam.z }, scale3(b.forward, dist));
   };
 
-  const snapCameraToFace = (face: ViewSelectorFace) => {
-    const targets: Record<ViewSelectorFace, { yaw: number; pitch: number }> = {
-      front: { yaw: 0, pitch: 0 },
-      back: { yaw: Math.PI, pitch: 0 },
-      right: { yaw: -Math.PI * 0.5, pitch: 0 },
-      left: { yaw: Math.PI * 0.5, pitch: 0 },
-      top: { yaw: 0, pitch: -ORBIT_PITCH_LIMIT },
-      bottom: { yaw: 0, pitch: ORBIT_PITCH_LIMIT },
-    };
-    const t = targets[face];
-    if (!t) return;
+  const snapCameraToDir = (rawDir: Vec3) => {
+    const n = norm3(rawDir);
+    const fwd = { x: -n.x, y: -n.y, z: -n.z };
+    const toPitch = clamp(Math.asin(clamp(fwd.y, -1, 1)), -ORBIT_PITCH_LIMIT, ORBIT_PITCH_LIMIT);
+    const horiz = Math.hypot(fwd.x, fwd.z);
+    const targetYaw = horiz > 1e-4 ? Math.atan2(fwd.x, -fwd.z) : cam.yaw;
     const focusCenter = getFocusCenter();
     const focusDist = getFocusDistance();
     // Shortest angular delta for yaw interpolation
-    let dy = (t.yaw - cam.yaw) % (Math.PI * 2);
+    let dy = (targetYaw - cam.yaw) % (Math.PI * 2);
     if (dy > Math.PI) dy -= Math.PI * 2;
     if (dy < -Math.PI) dy += Math.PI * 2;
     camAnim = {
@@ -2958,12 +3004,26 @@ export function createStudioWebGLViewport(
       fromYaw: cam.yaw,
       fromPitch: cam.pitch,
       toYaw: cam.yaw + dy,
-      toPitch: t.pitch,
+      toPitch,
       focusCenter,
       focusDist,
     };
     markDirty();
     repaint?.();
+  };
+
+  const snapCameraToFace = (face: ViewSelectorFace) => {
+    const dirs: Record<ViewSelectorFace, Vec3> = {
+      front: { x: 0, y: 0, z: 1 },
+      back: { x: 0, y: 0, z: -1 },
+      right: { x: 1, y: 0, z: 0 },
+      left: { x: -1, y: 0, z: 0 },
+      top: { x: 0, y: 1, z: 0 },
+      bottom: { x: 0, y: -1, z: 0 },
+    };
+    const d = dirs[face];
+    if (!d) return;
+    snapCameraToDir(d);
   };
 
   const resolveHoverCursor = (clientX?: number, clientY?: number): string => {
@@ -3030,18 +3090,30 @@ export function createStudioWebGLViewport(
       return;
     }
     if (ev.button !== 0) return;
-    const vsFace = hitTestViewSelector(ev.clientX, ev.clientY);
-    if (vsFace) {
+    const vsTarget = hitTestViewSelectorTarget(ev.clientX, ev.clientY);
+    if (vsTarget) {
       ev.preventDefault();
       ev.stopPropagation();
-      viewSelectorDownFace = vsFace;
-      hoveredViewFace = vsFace;
+      camAnim = null;
+      viewSelectorDrag = {
+        pointerId: ev.pointerId,
+        downTarget: vsTarget,
+        startX: ev.clientX,
+        startY: ev.clientY,
+        lastX: ev.clientX,
+        lastY: ev.clientY,
+        dragged: false,
+        focusCenter: getFocusCenter(),
+        focusDist: getFocusDistance(),
+      };
+      hoveredViewFace = vsTarget.face;
       canvas.style.cursor = 'pointer';
+      try { canvas.setPointerCapture(ev.pointerId); } catch {}
       markDirty();
       repaint?.();
       return;
     }
-    viewSelectorDownFace = null;
+    viewSelectorDrag = null;
     if (terrainBrush?.active && terrainEngine && lastState?.screen === 1) {
       const { origin, dir } = screenToRay(ev.clientX, ev.clientY);
       const hit = terrainEngine.raycast(origin, dir);
@@ -3188,6 +3260,29 @@ export function createStudioWebGLViewport(
   };
 
   const onPointerMove = (ev: PointerEvent) => {
+    if (viewSelectorDrag && ev.pointerId === viewSelectorDrag.pointerId) {
+      const totalDist = Math.hypot(ev.clientX - viewSelectorDrag.startX, ev.clientY - viewSelectorDrag.startY);
+      if (!viewSelectorDrag.dragged && totalDist >= 4) {
+        viewSelectorDrag.dragged = true;
+      }
+      if (viewSelectorDrag.dragged) {
+        ev.preventDefault();
+        const dx = ev.clientX - viewSelectorDrag.lastX;
+        const dy = ev.clientY - viewSelectorDrag.lastY;
+        viewSelectorDrag.lastX = ev.clientX;
+        viewSelectorDrag.lastY = ev.clientY;
+        cam.yaw -= dx * 0.008;
+        cam.pitch = clamp(cam.pitch - dy * 0.006, -ORBIT_PITCH_LIMIT, ORBIT_PITCH_LIMIT);
+        const b = getBasis();
+        cam.x = viewSelectorDrag.focusCenter.x - b.forward.x * viewSelectorDrag.focusDist;
+        cam.y = viewSelectorDrag.focusCenter.y - b.forward.y * viewSelectorDrag.focusDist;
+        cam.z = viewSelectorDrag.focusCenter.z - b.forward.z * viewSelectorDrag.focusDist;
+        canvas.style.cursor = 'grabbing';
+        markDirty();
+        repaint?.();
+      }
+      return;
+    }
     if (orbitDragging) {
       markDirty();
     }
@@ -3537,6 +3632,19 @@ export function createStudioWebGLViewport(
   };
 
   const onPointerUp = (ev: PointerEvent) => {
+    if (viewSelectorDrag && ev.pointerId === viewSelectorDrag.pointerId) {
+      const drag = viewSelectorDrag;
+      viewSelectorDrag = null;
+      suppressNextClick = true;
+      try { canvas.releasePointerCapture(ev.pointerId); } catch {}
+      if (!drag.dragged) {
+        snapCameraToDir(drag.downTarget.dir);
+      }
+      canvas.style.cursor = resolveHoverCursor(ev.clientX, ev.clientY);
+      markDirty();
+      repaint?.();
+      return;
+    }
     if (orbitDragging && (ev.button === 1 || ev.button === 2)) {
       orbitDragging = false;
       markDirty();
@@ -3583,13 +3691,11 @@ export function createStudioWebGLViewport(
       return;
     }
     if (!lastState || lastState.screen !== 1) return;
-    const downFace = viewSelectorDownFace;
-    viewSelectorDownFace = null;
-    const vsFace = downFace || hitTestViewSelector(ev.clientX, ev.clientY);
-    if (vsFace) {
+    const vsTarget = hitTestViewSelectorTarget(ev.clientX, ev.clientY);
+    if (vsTarget) {
       ev.preventDefault();
       ev.stopPropagation();
-      snapCameraToFace(vsFace);
+      snapCameraToDir(vsTarget.dir);
       return;
     }
     if (renderOpts.lockModeActive) {
@@ -3628,6 +3734,7 @@ export function createStudioWebGLViewport(
 
   const abortActiveDrags = () => {
     orbitDragging = false;
+    viewSelectorDrag = null;
     terrainBrushPainting = false;
     terrainFlattenTargetY = undefined;
     heldNavKeys.clear();
@@ -3644,6 +3751,17 @@ export function createStudioWebGLViewport(
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
+    if (canvas.hidden || canvas.style.display === 'none') {
+      if (heldNavKeys.size > 0) heldNavKeys.clear();
+      return;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    if (active) {
+      const tag = active.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'IFRAME') {
+        return;
+      }
+    }
     const k = ev.key.toLowerCase();
     if (NAV_KEYS.has(k)) {
       heldNavKeys.add(k);
@@ -4590,7 +4708,9 @@ export function createStudioWebGLViewport(
     }
 
     // 5. Authentic 3D WebGL2 ViewSelector orientation cube (top-right corner)
-    {
+    if (renderOpts.showViewSelector === false) {
+      lastViewSelInvVP = null;
+    } else {
       const rect = canvas.getBoundingClientRect();
       const scaleX = rect.width > 0 ? w / rect.width : dprScale;
       const scaleY = rect.height > 0 ? h / rect.height : dprScale;
@@ -4694,6 +4814,7 @@ export function createStudioWebGLViewport(
   const isAnimating = (): boolean =>
     dirty ||
     camAnim !== null ||
+    viewSelectorDrag !== null ||
     heldNavKeys.size > 0 ||
     orbitDragging ||
     activeDrag !== null ||

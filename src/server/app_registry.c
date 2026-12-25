@@ -4,6 +4,7 @@
 #include "holywisp/app.h"
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
+#include "holywisp/sys.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -211,6 +212,7 @@ int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const 
 		if (err && err_cap) snprintf(err, err_cap, "dlopen %s: %s", path, dlerror());
 		return -1;
 	}
+	hw_sys_crash_refresh_modules();
 	void *sym = dlsym(dl, "hw_app_module_v1");
 	if (!sym) {
 		if (err && err_cap) snprintf(err, err_cap, "%s: missing hw_app_module_v1 symbol", path);

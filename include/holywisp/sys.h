@@ -324,6 +324,8 @@ void hw_sys_thread_end(void *stack);
 // Call it once, before the threads it should cover exist. 0, or -1 with errno (ENOTSUP where
 // there is no such report: macOS, Windows).
 int hw_sys_crash_init(const char *version);
+// Refresh the cached module table used by crash reports (call after dlopen).
+void hw_sys_crash_refresh_modules(void);
 // Make the thread `th` of this process take SIGABRT, so that the report is its own: a watchdog's
 // answer to a thread that has stopped. 0, or -1 with errno (ENOTSUP where a thread cannot be
 // signalled: Windows), and the caller then ends the process itself.

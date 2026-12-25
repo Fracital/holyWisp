@@ -1198,8 +1198,11 @@ static _Thread_local uintptr_t g_t_stack_lo; // the lowest address of the thread
 static atomic_int g_crash_on;
 static atomic_int g_crashing;
 static char g_crash_version[48];
-static crash_module g_mods[CRASH_MODULES];
-static int g_nmods;
+static char g_crash_exe[160];
+static crash_module g_mods[2][CRASH_MODULES];
+static int g_nmods[2];
+static atomic_int g_mods_active;
+static pthread_mutex_t g_mods_mu = PTHREAD_MUTEX_INITIALIZER;
 
 // glibc's, in libc itself, which loads the unwinder on its first call. musl has none: a static
 // musl binary reports no frames, and says so.
@@ -1348,9 +1351,9 @@ static const char *crash_sig_name(int sig) {
 	}
 }
 
-static const crash_module *crash_module_of(uintptr_t pc) {
-	for (int i = 0; i < g_nmods; i++) {
-		if (pc >= g_mods[i].lo && pc < g_mods[i].hi) return &g_mods[i];
+static const crash_module *crash_module_of(const crash_module *mods, int nmods, uintptr_t pc) {
+	for (int i = 0; i < nmods; i++) {
+		if (pc >= mods[i].lo && pc < mods[i].hi) return &mods[i];
 	}
 	return NULL;
 }
@@ -1409,9 +1412,12 @@ static void crash_handler(int sig, siginfo_t *si, void *uc) {
 		cl_str(&l, "no backtrace in this build (its libc has no unwinder to ask)");
 		cl_end(&l);
 	}
+	int slot = atomic_load_explicit(&g_mods_active, memory_order_acquire);
+	const crash_module *mods = g_mods[slot];
+	int nmods = g_nmods[slot];
 	for (int i = 0; i < n; i++) {
 		uintptr_t pc = (uintptr_t)pcs[i];
-		const crash_module *m = crash_module_of(pc);
+		const crash_module *m = crash_module_of(mods, nmods, pc);
 		cl_begin(&l);
 		cl_ch(&l, '#');
 		cl_dec(&l, (uint64_t)i);
@@ -1425,16 +1431,16 @@ static void crash_handler(int sig, siginfo_t *si, void *uc) {
 		}
 		cl_end(&l);
 	}
-	if (n > 0 && g_nmods > 0) {
+	if (n > 0 && nmods > 0) {
 		// The first module is the executable: what to paste to name its frames.
 		cl_begin(&l);
 		cl_str(&l, "frames by name: addr2line -Cfipe ");
-		cl_str(&l, g_mods[0].path);
+		cl_str(&l, mods[0].path);
 		for (int i = 0; i < n; i++) {
 			uintptr_t pc = (uintptr_t)pcs[i];
-			if (crash_module_of(pc) != &g_mods[0]) continue;
+			if (crash_module_of(mods, nmods, pc) != &mods[0]) continue;
 			cl_ch(&l, ' ');
-			cl_hex(&l, pc - g_mods[0].bias - (i > 0)); // a return address is one past its call
+			cl_hex(&l, pc - mods[0].bias - (i > 0)); // a return address is one past its call
 		}
 		cl_end(&l);
 	}
@@ -1450,10 +1456,16 @@ static void crash_handler(int sig, siginfo_t *si, void *uc) {
 	errno = saved;
 }
 
+typedef struct {
+	crash_module *mods;
+	int nmods;
+	const char *exe;
+} crash_mod_ctx;
+
 static int crash_module_cb(struct dl_phdr_info *info, size_t size, void *ud) {
 	(void)size;
-	const char *exe = ud;
-	if (g_nmods >= CRASH_MODULES) return 1;
+	crash_mod_ctx *ctx = ud;
+	if (ctx->nmods >= CRASH_MODULES) return 1;
 	uintptr_t lo = UINTPTR_MAX, hi = 0;
 	for (int i = 0; i < info->dlpi_phnum; i++) {
 		const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
@@ -1463,14 +1475,28 @@ static int crash_module_cb(struct dl_phdr_info *info, size_t size, void *ud) {
 		if (a + ph->p_memsz > hi) hi = a + (uintptr_t)ph->p_memsz;
 	}
 	if (hi == 0) return 0;
-	crash_module *m = &g_mods[g_nmods++];
+	crash_module *m = &ctx->mods[ctx->nmods++];
 	m->lo = lo;
 	m->hi = hi;
 	m->bias = (uintptr_t)info->dlpi_addr;
 	// The executable is the first and has no name of its own here.
-	const char *name = info->dlpi_name && info->dlpi_name[0] ? info->dlpi_name : g_nmods == 1 ? exe : "?";
+	const char *name = info->dlpi_name && info->dlpi_name[0] ? info->dlpi_name : ctx->nmods == 1 ? ctx->exe : "?";
 	snprintf(m->path, sizeof(m->path), "%s", name);
 	return 0;
+}
+
+void hw_sys_crash_refresh_modules(void) {
+	pthread_mutex_lock(&g_mods_mu);
+	int next = 1 - atomic_load_explicit(&g_mods_active, memory_order_relaxed);
+	crash_mod_ctx ctx = {
+	    .mods = g_mods[next],
+	    .nmods = 0,
+	    .exe = g_crash_exe[0] ? g_crash_exe : "holywisp",
+	};
+	dl_iterate_phdr(crash_module_cb, &ctx);
+	g_nmods[next] = ctx.nmods;
+	atomic_store_explicit(&g_mods_active, next, memory_order_release);
+	pthread_mutex_unlock(&g_mods_mu);
 }
 
 int hw_sys_crash_init(const char *version) {
@@ -1479,11 +1505,9 @@ int hw_sys_crash_init(const char *version) {
 		void *warm[4];
 		backtrace(warm, 4); // loads the unwinder now, not inside a handler
 	}
-	char exe[160];
-	ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-	exe[n > 0 ? n : 0] = '\0';
-	g_nmods = 0;
-	dl_iterate_phdr(crash_module_cb, exe[0] ? exe : (char *)"holywisp");
+	ssize_t n = readlink("/proc/self/exe", g_crash_exe, sizeof(g_crash_exe) - 1);
+	g_crash_exe[n > 0 ? n : 0] = '\0';
+	hw_sys_crash_refresh_modules();
 	struct sigaction sa;
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_sigaction = crash_handler;

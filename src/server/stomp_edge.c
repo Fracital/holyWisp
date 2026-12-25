@@ -5,6 +5,7 @@
 
 #include "holywisp/log.h"
 #include "holywisp/net.h"
+#include "holywisp/sys.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -360,6 +361,7 @@ int hw_stomp_edge_load(hw_stomp_edge_mgr *mgr, const char *so_path, const char *
 		if (err && err_cap) snprintf(err, err_cap, "dlopen '%s' failed: %s", so_path, dlerror());
 		return -1;
 	}
+	hw_sys_crash_refresh_modules();
 
 	hw_stomp_edge_entry_fn entry = NULL;
 	*(void **)&entry = dlsym(dl, "hw_stomp_edge_v1_entry");

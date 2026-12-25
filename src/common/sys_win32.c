@@ -438,6 +438,9 @@ int hw_sys_crash_init(const char *version) {
 	return -1;
 }
 
+void hw_sys_crash_refresh_modules(void) {
+}
+
 int hw_sys_crash_thread(pthread_t th) {
 	(void)th;
 	errno = ENOTSUP;

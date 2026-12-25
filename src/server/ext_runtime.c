@@ -3,6 +3,7 @@
  * storage.{local,sync,session,managed}, virtual alarms, and pluggable JS engine bridge.
  */
 #include "holywisp/sha256.h"
+#include "holywisp/sys.h"
 
 #include "ext_internal.h"
 
@@ -889,6 +890,7 @@ int hw_ext_registry_try_attach_v8(hw_ext_registry *reg, const char *so_path) {
 		if (!path || !*path) path = "/usr/lib/holywisp/apps/libhw_v8.so";
 		void *dl = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
 		if (!dl) return -1;
+		hw_sys_crash_refresh_modules();
 		sym = dlsym(dl, "hw_ext_js_backend_v1");
 		if (!sym) return -1;
 	}

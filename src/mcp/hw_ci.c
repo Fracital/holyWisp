@@ -52,7 +52,7 @@ static const hw_ci_repo g_pinned_repos[] = {
     {"Fracital/infra", "infra", "/home/dev/src/infra", "main", "format,prose", 0},
     {"Fracital/wisp.baby", "wispbaby", "/home/dev/src/wisp.baby", "main", "test", 0},
     {"Fracital/PoppyTroppy", "poppytroppy", "/home/dev/src/poppytroppy", "main", "build,test", 0},
-    {"e9x/cantseegravity", "cantseegravity", "/home/dev/src/cantseegravity", "main", "lint,build,test,cross:all", 0},
+    {"Fracital/CantSeeGravity", "cantseegravity", "/home/dev/src/cantseegravity", "main", "lint,build,test,cross:all", 0},
 };
 static const size_t g_pinned_repo_count = sizeof(g_pinned_repos) / sizeof(g_pinned_repos[0]);
 

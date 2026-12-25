@@ -398,7 +398,9 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
 
   const notify = (msg: string) => opts.onNotify?.(msg);
   const isPlayActive = (): boolean =>
-    Boolean(opts.isPlayIframeActive?.() || document.getElementById('st-play-iframe'));
+    opts.isPlayIframeActive
+      ? Boolean(opts.isPlayIframeActive())
+      : Boolean(document.getElementById('st-play-iframe'));
   const isViewportVisible = (): boolean => {
     if (isPlayActive()) return false;
     const rect = canvasEl.getBoundingClientRect();

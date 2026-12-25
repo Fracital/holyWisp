@@ -398,16 +398,17 @@ import '../styles/upstream/loading-overlay.css';
             },
             extra || {},
           );
-          if (studioLiveChan) {
-            try {
-              studioLiveChan.postMessage(payload);
-            } catch {
-              // ignore
-            }
-          }
           if (isStudioEmbed && window.parent && window.parent !== window) {
             try {
               window.parent.postMessage(payload, window.location.origin);
+            } catch {
+              // ignore
+            }
+            return;
+          }
+          if (studioLiveChan) {
+            try {
+              studioLiveChan.postMessage(payload);
             } catch {
               // ignore
             }
@@ -1450,8 +1451,17 @@ import '../styles/upstream/loading-overlay.css';
             } catch {}
           };
 
+          const seenStudioSeqs = new Set();
           const handleStudioEnvelope = (msg) => {
             if (!msg || typeof msg !== 'object') return;
+            if (typeof msg.seq === 'number' && Number.isFinite(msg.seq)) {
+              if (seenStudioSeqs.has(msg.seq)) return;
+              if (seenStudioSeqs.size >= 256) {
+                const oldest = seenStudioSeqs.values().next().value;
+                seenStudioSeqs.delete(oldest);
+              }
+              seenStudioSeqs.add(msg.seq);
+            }
             const type = typeof msg.type === 'string' ? msg.type : '';
             if (type === 'tool_equip' || type === 'tool_activate' || type === 'cmd') {
               if (wtCmdChan) {
@@ -1606,15 +1616,67 @@ import '../styles/upstream/loading-overlay.css';
               if (wtCmdChan) {
                 try { wtCmdChan.postMessage(msg); } catch {}
               }
-              postToStudio('ack', {
-                action: type,
-                ok: false,
-                error: 'no_consumer',
-                partId: msg.partId,
-              });
-              if (type === 'set_prop') {
-                void emitRoomSnapshot();
+              const patch = msg.patch && typeof msg.patch === 'object' ? { ...msg.patch } : {};
+              if (type === 'drag') {
+                for (const key of ['x', 'y', 'z', 'sx', 'sy', 'sz', 'yaw']) {
+                  if (msg[key] !== undefined && patch[key] === undefined) {
+                    patch[key] = msg[key];
+                  }
+                }
               }
+              if (patch.muted !== undefined) {
+                const muted = Boolean(patch.muted);
+                try {
+                  document.querySelectorAll('audio').forEach((el) => {
+                    el.muted = muted;
+                  });
+                } catch {}
+                try {
+                  if (window.__robloxVoice) {
+                    if (typeof window.__robloxVoice.setMuted === 'function') {
+                      window.__robloxVoice.setMuted(muted);
+                    } else {
+                      window.__robloxVoice.muted = muted;
+                    }
+                  }
+                } catch {}
+                postToStudio('ack', { action: type, ok: true });
+                return;
+              }
+              if (patch.paused !== undefined) {
+                window.__rbxStudioPaused = Boolean(patch.paused);
+                postToStudio('ack', { action: type, ok: true });
+                return;
+              }
+              if (Number(msg.partId) > 0 && roomIdStr) {
+                void origFetch(
+                  `/rcc/rooms/${encodeURIComponent(roomIdStr)}/parts/${encodeURIComponent(String(msg.partId))}`,
+                  {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify(patch),
+                  },
+                )
+                  .then(async (resp) => {
+                    postToStudio('ack', {
+                      action: type,
+                      ok: resp.ok,
+                      partId: msg.partId,
+                    });
+                    await emitRoomSnapshot();
+                  })
+                  .catch((err) => {
+                    postToStudio('ack', {
+                      action: type,
+                      ok: false,
+                      error: err instanceof Error ? err.message : String(err),
+                      partId: msg.partId,
+                    });
+                  });
+                return;
+              }
+              postToStudio('ack', { action: type, ok: true, partId: msg.partId });
               return;
             }
             if (type === 'camera_cframe') {

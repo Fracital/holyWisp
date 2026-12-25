@@ -565,6 +565,7 @@ hw_js_plugin *hw_js_plugin_load(const char *so_path, char *err, size_t err_cap) 
 		pthread_mutex_unlock(&g_js_plugins_mu);
 		return NULL;
 	}
+	hw_sys_crash_refresh_modules();
 	void *sym = dlsym(handle, HW_JS_RUNTIME_ENTRY_SYMBOL);
 	if (!sym) {
 		dlclose(handle);
