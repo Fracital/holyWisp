@@ -3049,6 +3049,10 @@ static int compile_tables(nx_parse_ctx *ctx) {
 						mod = hw_app_powermouse_v1();
 					} else if (strcmp(u->name, "estrogen_gate") == 0) {
 						mod = hw_app_estrogen_gate_v1();
+					} else if (strcmp(u->name, "estrogen_email") == 0) {
+						mod = hw_app_estrogen_email_v1();
+					} else if (strcmp(u->name, "almond_proxy") == 0) {
+						mod = hw_app_almond_proxy_v1();
 					} else if (strcmp(u->name, "captcha_app") == 0 || strcmp(u->name, "captcha") == 0) {
 						mod = hw_app_captcha_v1();
 					} else if (strcmp(u->name, "stomp") == 0) {

@@ -203,6 +203,7 @@ add_library(holywisp STATIC
   src/common/ed25519_verify.c
   src/common/filter.c
   src/common/limits.c
+  src/common/localhost_dns.c
   src/common/log.c
   src/common/loop.c
   src/common/map.c
@@ -320,11 +321,13 @@ add_custom_command(
   VERBATIM)
 
 add_library(holywisp-server STATIC
+  src/apps/almond_proxy.c
   src/apps/captcha_app.c
   src/apps/captcha_challenge.c
   src/apps/captcha_conveyor.c
   src/apps/captcha_gen.c
   src/apps/ci.c
+  src/apps/estrogen_email.c
   src/apps/estrogen_gate.c
   src/apps/holyunblocker.c
   src/apps/npm_registry.c
@@ -639,6 +642,13 @@ if(HW_BUILD_TESTS)
     hw_test(test_cold_copy)
     hw_test(test_sandbox)
     hw_test(test_stomp_edge)
+    find_library(HW_Z_LIB z)
+    find_library(HW_BROTLIENC_LIB brotlienc)
+    find_library(HW_ZSTD_LIB zstd)
+    if(HW_Z_LIB AND HW_BROTLIENC_LIB AND HW_ZSTD_LIB)
+      hw_test(test_stomp_c11_routes)
+      target_link_libraries(test_stomp_c11_routes PRIVATE ${HW_Z_LIB} ${HW_BROTLIENC_LIB} ${HW_ZSTD_LIB})
+    endif()
     hw_test(test_vault)
     hw_test(test_worktree_watch)
     hw_test(test_bundler)
@@ -649,6 +659,8 @@ if(HW_BUILD_TESTS)
     hw_test(test_vendor_assets)
   endif()
   hw_test(test_app_framework)
+  hw_test(test_estrogen_email)
+  hw_test(test_almond_proxy)
   hw_test(test_ws_app_abi)
   hw_test(test_captcha_app)
   hw_test(test_captcha_challenge)
@@ -746,6 +758,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_limits)
   hw_test(test_filter)
   hw_test(test_dns)
+  hw_test(test_localhost_dns)
   hw_test(test_reputation)
   hw_test(test_crypt_runtime)
   hw_test(test_e2e)

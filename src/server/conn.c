@@ -137,6 +137,156 @@ typedef struct app_ws_post_msg {
 	uint8_t payload[]; // data[len] for send, or NUL-terminated close_reason for close
 } app_ws_post_msg;
 
+#define APP_SSE_DEFAULT_KEEPALIVE_MS 15000u
+
+typedef struct hw_app_sse_state {
+	hw_app_sse_stream stream;
+	hw_conn *conn;
+	hw_loop *loop;
+	hw_timer *keepalive_timer;
+	hw_app_sse_close_cb on_close;
+	_Atomic int refs;
+	_Atomic int closed;
+	struct hw_app_sse_state *prev;
+	struct hw_app_sse_state *next;
+} hw_app_sse_state;
+
+typedef struct app_sse_post_msg {
+	hw_app_sse_state *sse;
+	size_t len;
+	uint8_t do_close;
+	uint8_t payload[];
+} app_sse_post_msg;
+
+static pthread_mutex_t g_sse_mu = PTHREAD_MUTEX_INITIALIZER;
+static hw_app_sse_state *g_sse_head = NULL;
+static _Atomic size_t g_sse_active_count = 0;
+
+static void app_sse_ref(hw_app_sse_state *s) {
+	if (s) atomic_fetch_add_explicit(&s->refs, 1, memory_order_relaxed);
+}
+
+static void app_sse_unref(hw_app_sse_state *s) {
+	if (!s) return;
+	if (atomic_fetch_sub_explicit(&s->refs, 1, memory_order_acq_rel) == 1) {
+		free(s);
+	}
+}
+
+static int conn_sse_is_active(const hw_conn *c) {
+	if (atomic_load_explicit(&g_sse_active_count, memory_order_relaxed) == 0) return 0;
+	int found = 0;
+	pthread_mutex_lock(&g_sse_mu);
+	for (hw_app_sse_state *s = g_sse_head; s; s = s->next) {
+		if (s->conn == c && !atomic_load_explicit(&s->closed, memory_order_acquire)) {
+			found = 1;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_sse_mu);
+	return found;
+}
+
+static void conn_sse_close_for_conn(hw_conn *c) {
+	if (atomic_load_explicit(&g_sse_active_count, memory_order_relaxed) == 0) return;
+	hw_app_sse_state *found = NULL;
+	pthread_mutex_lock(&g_sse_mu);
+	for (hw_app_sse_state *s = g_sse_head; s; s = s->next) {
+		if (s->conn == c) {
+			if (s->prev)
+				s->prev->next = s->next;
+			else
+				g_sse_head = s->next;
+			if (s->next) s->next->prev = s->prev;
+			s->prev = s->next = NULL;
+			s->conn = NULL;
+			atomic_fetch_sub_explicit(&g_sse_active_count, 1, memory_order_relaxed);
+			found = s;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_sse_mu);
+	if (!found) return;
+	atomic_store_explicit(&found->closed, 1, memory_order_release);
+	if (found->keepalive_timer) {
+		hw_loop_cancel_timer(found->loop, found->keepalive_timer);
+		found->keepalive_timer = NULL;
+	}
+	if (found->on_close) {
+		found->on_close(found->stream.app_ud, &found->stream);
+		found->on_close = NULL;
+	}
+	found->stream.transport_ud = NULL;
+	app_sse_unref(found);
+}
+
+static void app_sse_post_cb(hw_loop *loop, void *ud) {
+	(void)loop;
+	app_sse_post_msg *m = (app_sse_post_msg *)ud;
+	hw_app_sse_state *s = m->sse;
+	if (!atomic_load_explicit(&s->closed, memory_order_acquire) && s->conn && !s->conn->closing) {
+		hw_conn *c = s->conn;
+		if (m->do_close) {
+			conn_close(c);
+		} else if (m->len > 0) {
+			if (hw_buf_append(&c->wbuf, m->payload, m->len) == 0) {
+				conn_flush(c);
+			} else {
+				conn_close(c);
+			}
+		}
+	}
+	free(m);
+	app_sse_unref(s);
+}
+
+static int conn_app_sse_send(hw_app_sse_stream *stream, const void *data, size_t len) {
+	if (!stream || (len > 0 && !data)) return -1;
+	hw_app_sse_state *s = (hw_app_sse_state *)stream;
+	if (atomic_load_explicit(&s->closed, memory_order_acquire)) return -1;
+	app_sse_post_msg *m = malloc(sizeof(*m) + len);
+	if (!m) return -1;
+	m->sse = s;
+	m->len = len;
+	m->do_close = 0;
+	if (len > 0) memcpy(m->payload, data, len);
+	app_sse_ref(s);
+	if (hw_loop_post(s->loop, app_sse_post_cb, m) != 0) {
+		free(m);
+		app_sse_unref(s);
+		return -1;
+	}
+	return 0;
+}
+
+static void conn_app_sse_close(hw_app_sse_stream *stream) {
+	if (!stream) return;
+	hw_app_sse_state *s = (hw_app_sse_state *)stream;
+	if (atomic_load_explicit(&s->closed, memory_order_acquire)) return;
+	app_sse_post_msg *m = malloc(sizeof(*m));
+	if (!m) return;
+	m->sse = s;
+	m->len = 0;
+	m->do_close = 1;
+	app_sse_ref(s);
+	if (hw_loop_post(s->loop, app_sse_post_cb, m) != 0) {
+		free(m);
+		app_sse_unref(s);
+	}
+}
+
+static void app_sse_keepalive_cb(hw_loop *loop, void *ud) {
+	(void)loop;
+	hw_app_sse_state *s = (hw_app_sse_state *)ud;
+	if (atomic_load_explicit(&s->closed, memory_order_acquire) || !s->conn || s->conn->closing) return;
+	static const char ka[] = ": keepalive\n\n";
+	if (hw_buf_append(&s->conn->wbuf, ka, sizeof(ka) - 1) == 0) {
+		conn_flush(s->conn);
+	} else {
+		conn_close(s->conn);
+	}
+}
+
 #define CONN_POOL_MAX  64
 #define SPIPE_POOL_MAX 64
 
@@ -508,6 +658,7 @@ void conn_close(hw_conn *c) {
 		aws->conn.transport_ud = NULL;
 		app_ws_unref(aws);
 	}
+	conn_sse_close_for_conn(c);
 	if (c->wisp_sites_ref) {
 		hw_site_table_unref_async(c->wisp_sites_ref);
 		c->wisp_sites_ref = NULL;
@@ -621,7 +772,8 @@ static void conn_apply_events(hw_conn *c) {
 	int edge = hw_loop_has_edge();
 	unsigned ev = edge ? (HW_EV_WRITE | HW_EV_EDGE) : (c->write_armed ? HW_EV_WRITE : 0);
 	int reading = !conn_reads_stopped(c);
-	if (reading || (edge && c->state == CONN_HTTP_REPLY) || (c->tls && hw_tls_tcp_write_want_read(c->tls))) {
+	if (reading || (edge && c->state == CONN_HTTP_REPLY) || conn_sse_is_active(c) ||
+	    (c->tls && hw_tls_tcp_write_want_read(c->tls))) {
 		ev |= HW_EV_READ;
 	}
 	if (!edge && c->tls && (hw_tls_tcp_want_write(c->tls) || hw_tls_tcp_read_want_write(c->tls))) ev |= HW_EV_WRITE;
@@ -1466,6 +1618,7 @@ void conn_flush(hw_conn *c) {
 		conn_backpressure(c);
 	}
 	if (c->state == CONN_HTTP_REPLY && c->file_fd < 0) {
+		if (conn_sse_is_active(c)) return;
 		if (c->http_keepalive) {
 			conn_http_reset(c, 0);
 		} else {
@@ -3231,6 +3384,75 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 				HW_WSTAT_ADD(c->w->st.http_replies, 1);
 				conn_flush(c);
 				if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
+				return;
+			}
+			if (aresp.sse_open && !is_head) {
+				int has_nosniff = hdr_block_has(extra, "X-Content-Type-Options:");
+				int has_cc = hdr_block_has(extra, "Cache-Control:");
+				c->http_keepalive = 0;
+				char head[6144];
+				hdr_writer hw;
+				hw_w_init(&hw, head, sizeof(head));
+				HW_W_LIT(&hw, "HTTP/1.1 ");
+				hw_w_u64(&hw, aresp.status > 0 ? (uint64_t)aresp.status : 200u);
+				HW_W_LIT(&hw, " ");
+				hw_w_str(&hw, http_status_reason(aresp.status > 0 ? aresp.status : 200));
+				HW_W_LIT(&hw, "\r\nContent-Type: ");
+				hw_w_str(&hw, ct);
+				HW_W_LIT(&hw, "\r\n");
+				if (!has_cc) HW_W_LIT(&hw, "Cache-Control: no-cache, no-store, no-transform\r\n");
+				if (!has_nosniff) HW_W_LIT(&hw, "X-Content-Type-Options: nosniff\r\n");
+				hw_w_str(&hw, extra);
+				HW_W_LIT(&hw, "Connection: close\r\n\r\n");
+				if (hw.err || hw.len == 0 || hw_buf_append(&c->wbuf, head, hw.len) != 0) {
+					hw_app_http_resp_free(&aresp);
+					conn_close(c);
+					return;
+				}
+				if (aresp.body && aresp.body_len > 0 && hw_buf_append(&c->wbuf, aresp.body, aresp.body_len) != 0) {
+					hw_app_http_resp_free(&aresp);
+					conn_close(c);
+					return;
+				}
+				hw_app_sse_state *sse = calloc(1, sizeof(*sse));
+				if (!sse) {
+					hw_app_http_resp_free(&aresp);
+					conn_close(c);
+					return;
+				}
+				sse->stream.send = conn_app_sse_send;
+				sse->stream.close = conn_app_sse_close;
+				sse->stream.transport_ud = c;
+				sse->stream.app_ud = aresp.sse_ud;
+				sse->conn = c;
+				sse->loop = c->w->loop;
+				sse->on_close = aresp.sse_close;
+				atomic_init(&sse->refs, 1);
+				atomic_init(&sse->closed, 0);
+				uint64_t ka_ms = aresp.sse_keepalive_ms > 0 ? (uint64_t)aresp.sse_keepalive_ms
+				                                            : (uint64_t)APP_SSE_DEFAULT_KEEPALIVE_MS;
+				hw_app_sse_open_fn open_fn = aresp.sse_open;
+				void *open_ud = aresp.sse_ud;
+				hw_app_http_resp_free(&aresp);
+
+				pthread_mutex_lock(&g_sse_mu);
+				sse->next = g_sse_head;
+				if (g_sse_head) g_sse_head->prev = sse;
+				g_sse_head = sse;
+				atomic_fetch_add_explicit(&g_sse_active_count, 1, memory_order_relaxed);
+				pthread_mutex_unlock(&g_sse_mu);
+
+				c->state = CONN_HTTP_REPLY;
+				HW_WSTAT_ADD(c->w->st.http_replies, 1);
+				conn_flush(c);
+				if (c->closing) return;
+				if (open_fn(open_ud, &sse->stream) != 0) {
+					conn_close(c);
+					return;
+				}
+				if (c->closing) return;
+				sse->keepalive_timer = hw_loop_add_timer(c->w->loop, ka_ms, ka_ms, app_sse_keepalive_cb, sse);
+				conn_apply_events(c);
 				return;
 			}
 			http_reply_x(c, aresp.status, http_status_reason(aresp.status), ct, extra,
@@ -5241,6 +5463,18 @@ static void conn_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 			// level-triggered condition but closing, and there is no one left to relay for.
 			HW_DEBUG("conn", "%s: hung up while paused", c->peer);
 			conn_close(c);
+		} else if (conn_sse_is_active(c)) {
+			if (events & HW_EV_RDHUP) {
+				HW_DEBUG("conn", "%s: SSE client half-closed", c->peer);
+				conn_close(c);
+			} else if ((events & HW_EV_READ) && !c->tls && c->fd >= 0) {
+				uint8_t b = 0;
+				ssize_t pn = hw_sys_recv(c->fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+				if (pn == 0 || (pn < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+					HW_DEBUG("conn", "%s: SSE client disconnected", c->peer);
+					conn_close(c);
+				}
+			}
 		}
 	}
 }

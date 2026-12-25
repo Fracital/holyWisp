@@ -100,6 +100,28 @@ typedef struct hw_app_http_req {
 
 #define HW_APP_INLINE_BODY 512
 
+// ---- Server-Sent Events (SSE) persistent streaming (appended to preserve v1 ABI) --------------
+
+typedef struct hw_app_sse_stream hw_app_sse_stream;
+
+// Thread-safe SSE write/close callbacks provided by the host server once the stream starts.
+typedef int (*hw_app_sse_send_fn)(hw_app_sse_stream *stream, const void *data, size_t len);
+typedef void (*hw_app_sse_close_fn)(hw_app_sse_stream *stream);
+
+struct hw_app_sse_stream {
+	hw_app_sse_send_fn send;
+	hw_app_sse_close_fn close;
+	void *transport_ud;
+	void *app_ud;
+};
+
+// App callbacks invoked when the server attaches a live SSE stream and when it disconnects.
+// `sse_open` runs on the worker loop right after HTTP 200 text/event-stream headers (and any
+// initial resp->body) are queued/flushed. Return 0 to keep the stream open, -1 to close it.
+// `sse_close` runs once when the client disconnects, the connection closes, or shutdown runs.
+typedef int (*hw_app_sse_open_fn)(void *app_ud, hw_app_sse_stream *stream);
+typedef void (*hw_app_sse_close_cb)(void *app_ud, hw_app_sse_stream *stream);
+
 typedef struct hw_app_http_resp {
 	int status;
 	char content_type[128];
@@ -119,6 +141,14 @@ typedef struct hw_app_http_resp {
 	// Appended at the end of the struct to preserve v1 ABI field offsets.
 	uint64_t head_content_length;
 	uint8_t has_head_len;
+	// Optional persistent SSE streaming hook (sse_open != NULL keeps the HTTP connection open,
+	// flushes status + text/event-stream headers + optional initial body immediately, emits
+	// periodic `: keepalive\n\n` frames, and invokes sse_open / sse_close).
+	// Appended at the end of the struct to preserve v1 ABI field offsets.
+	hw_app_sse_open_fn sse_open;
+	hw_app_sse_close_cb sse_close;
+	void *sse_ud;
+	uint32_t sse_keepalive_ms; // 0 = server default (15000 ms)
 } hw_app_http_resp;
 
 enum hw_app_ws_opcode {
@@ -251,6 +281,8 @@ int hw_app_http_resp_set_json(hw_app_http_resp *resp, int status, const char *js
 const hw_app_module *hw_app_ci_v1(void);
 const hw_app_module *hw_app_powermouse_v1(void);
 const hw_app_module *hw_app_estrogen_gate_v1(void);
+const hw_app_module *hw_app_estrogen_email_v1(void);
+const hw_app_module *hw_app_almond_proxy_v1(void);
 const hw_app_module *hw_app_captcha_v1(void);
 const hw_app_module *hw_app_wispbaby_v1(void);
 const hw_app_module *hw_app_stomp_v1(void);
