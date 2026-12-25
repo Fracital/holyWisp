@@ -3730,7 +3730,9 @@ export function bootStudioWasmUi(): void {
       ? `Loaded ${name} (${bytes.length} B, instances=${exp.rbx_studio_wasm_get_instance_count()})`
       : `Failed to load ${name} (${bytes.length} B): ${err || 'unsupported format'}`;
     setStatus(msg);
-    dispatchEvent(27, 0, msg.slice(0, 155));
+    if (!ok) {
+      dispatchEvent(27, 0, msg.slice(0, 155));
+    }
     // Ensure we are on Place Editor screen if a place loaded.
     if (ok && state && state.screen === 0) {
       dispatchEvent(5, 0);

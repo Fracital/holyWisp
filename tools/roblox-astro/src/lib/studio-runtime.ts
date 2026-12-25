@@ -176,7 +176,10 @@ export function formatOutputTimestamp(d: Date = new Date()): string {
 }
 
 export function normalizeOutputMessage(raw: string): string {
-  return String(raw ?? '')
+  const s = String(raw ?? '');
+  const div = s.match(/^\s*-\s+(Edit|Client|Server)\s*$/);
+  if (div) return `  -  ${div[1]}`;
+  return s
     .replace(/^\s*\[(?:Asset|Live)\]\s*/gi, '')
     .replace(/^\s*-\s+/, '')
     .trim();
