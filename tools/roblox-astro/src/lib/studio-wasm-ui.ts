@@ -26,6 +26,7 @@ import {
 } from './studio-webgl-viewport';
 import { StudioTerrainEngine } from './studio-terrain-engine';
 import { loadTerrainFromRbxl } from './studio-terrain-rbxl';
+import { extractRbxlPartMeshes } from './studio-rbxl-meshes';
 import {
   createStudioViewRegistry,
   resetTerrainBrushUiState,
@@ -278,10 +279,18 @@ function imgIcon(src: string | undefined, size: number, cls = ''): string {
   return `<img src="${bustStudioIconUrl(src)}" width="${size}" height="${size}" alt="" draggable="false"${cls ? ` class="${cls}"` : ''} />`;
 }
 
+const CLASS_IMAGE_INDICES_LOWER: Record<string, number> = Object.fromEntries(
+  Object.entries(ICON_MAP.classImages.indices).map(([k, v]) => [k.toLowerCase(), v]),
+);
+
 function classSpriteIndex(className: string, fallbackIcon = ''): number {
   const idx = ICON_MAP.classImages.indices;
   if (className && Object.prototype.hasOwnProperty.call(idx, className)) {
     return idx[className];
+  }
+  const classLower = (className || '').trim().toLowerCase();
+  if (classLower && Object.prototype.hasOwnProperty.call(CLASS_IMAGE_INDICES_LOWER, classLower)) {
+    return CLASS_IMAGE_INDICES_LOWER[classLower];
   }
   const key = (fallbackIcon || '').toLowerCase();
   const alias: Record<string, string> = {
@@ -289,17 +298,80 @@ function classSpriteIndex(className: string, fallbackIcon = ''): number {
     camera: 'Camera',
     terrain: 'Terrain',
     players: 'Players',
+    player: 'Player',
+    playergui: 'PlayerGui',
+    playerscripts: 'PlayerScripts',
+    startergear: 'StarterGear',
+    backpack: 'Backpack',
     lighting: 'Lighting',
+    sky: 'Sky',
+    atmosphere: 'Atmosphere',
+    clouds: 'Clouds',
     script: 'Script',
     localscript: 'LocalScript',
     modulescript: 'ModuleScript',
     sound: 'Sound',
+    soundservice: 'SoundService',
     gui: 'StarterGui',
+    startergui: 'StarterGui',
+    starterpack: 'StarterPack',
+    starterplayer: 'StarterPlayer',
+    starterplayerscripts: 'StarterPlayerScripts',
+    startercharacterscripts: 'StarterCharacterScripts',
+    replicatedstorage: 'ReplicatedStorage',
+    replicatedfirst: 'ReplicatedFirst',
+    serverscriptservice: 'ServerScriptService',
+    serverstorage: 'ServerStorage',
+    teams: 'Teams',
+    textchatservice: 'TextChatService',
+    screengui: 'ScreenGui',
+    frame: 'Frame',
+    textlabel: 'TextLabel',
+    textbutton: 'TextButton',
+    imagelabel: 'ImageLabel',
+    imagebutton: 'ImageButton',
     spawn: 'SpawnLocation',
+    spawnlocation: 'SpawnLocation',
     material: 'MaterialService',
+    materialservice: 'MaterialService',
     chat: 'Chat',
     part: 'Part',
     basepart: 'Part',
+    wedgepart: 'WedgePart',
+    cornerwedgepart: 'CornerWedgePart',
+    trusspart: 'TrussPart',
+    meshpart: 'MeshPart',
+    unionoperation: 'UnionOperation',
+    seat: 'Seat',
+    vehicleseat: 'VehicleSeat',
+    decal: 'Decal',
+    texture: 'Texture',
+    surfaceappearance: 'SurfaceAppearance',
+    humanoid: 'Humanoid',
+    tool: 'Tool',
+    animation: 'Animation',
+    animationcontroller: 'AnimationController',
+    pointlight: 'PointLight',
+    spotlight: 'SpotLight',
+    surfacelight: 'SurfaceLight',
+    particleemitter: 'ParticleEmitter',
+    fire: 'Fire',
+    smoke: 'Smoke',
+    sparkles: 'Sparkles',
+    beam: 'Beam',
+    trail: 'Trail',
+    explosion: 'Explosion',
+    attachment: 'Attachment',
+    constraint: 'Constraint',
+    weldconstraint: 'WeldConstraint',
+    weld: 'Weld',
+    remoteevent: 'RemoteEvent',
+    remotefunction: 'RemoteFunction',
+    bindableevent: 'BindableEvent',
+    bindablefunction: 'BindableFunction',
+    highlight: 'Highlight',
+    configuration: 'Configuration',
+    value: 'ValueBase',
     folder: 'Folder',
     model: 'Model',
   };
@@ -534,6 +606,7 @@ const TEMPLATE_PLACE_IDS: Record<string, number> = {
   platformer: 18636963376,
   'laser tag': 17823019220,
   '[studio beta] boneheads': 84442400172515,
+  boneheads: 84442400172515,
   'ugc homestore': 110446511895848,
   'fps system': 17823017290,
   racing: 16078915506,
@@ -552,7 +625,8 @@ const placeThumbFailed = new Set<number>();
 
 function templatePlaceId(t: StudioTemplate): number {
   const key = (t.name || '').trim().toLowerCase();
-  return TEMPLATE_PLACE_IDS[key] || 0;
+  const stripped = key.replace(/^\[studio beta\]\s*/i, '');
+  return TEMPLATE_PLACE_IDS[key] || TEMPLATE_PLACE_IDS[stripped] || 0;
 }
 
 function startPagePlaceholderIcon(theme?: string): string {
@@ -4374,6 +4448,7 @@ export function bootStudioWasmUi(): void {
     skyboxFacesById.clear();
     glViewport.setSkyboxFaces(DEFAULT_SKYBOX_FACES);
     glViewport.setLightingOverrides?.(null);
+    glViewport.clearPartMeshes?.();
     terrainEngine.clear();
     defaultCsgRegistry.clear();
     csgHistory.clear();
@@ -4448,7 +4523,7 @@ export function bootStudioWasmUi(): void {
     if (validParts.length === 0) return null;
 
     const spawn = validParts.find((p) => p.className === 'SpawnLocation');
-    if (spawn) {
+    if (spawn && validParts.length <= 50) {
       return {
         ...spawn,
         sx: Math.min(Math.max(spawn.sx, 8), 28),
@@ -4465,8 +4540,9 @@ export function bootStudioWasmUi(): void {
     const sortedY = pool.map((p) => p.y).sort((a, b) => a - b);
     const sortedZ = pool.map((p) => p.z).sort((a, b) => a - b);
     const mid = Math.floor(pool.length / 2);
+    const yIdx = Math.min(pool.length - 1, Math.floor(pool.length * (pool.length > 50 ? 0.72 : 0.5)));
     const cx = sortedX[mid];
-    const cy = sortedY[mid];
+    const cy = sortedY[yIdx];
     const cz = sortedZ[mid];
 
     // Measure spread from median using 75th-percentile offsets, clamped to sane view distance.
@@ -4784,7 +4860,7 @@ export function bootStudioWasmUi(): void {
                 box.innerHTML = '';
                 box.appendChild(img);
               });
-            } else {
+            } else if (row?.state !== 'Pending') {
               placeThumbFailed.add(tid);
             }
           }
@@ -5477,7 +5553,7 @@ export function bootStudioWasmUi(): void {
   function extractSkyboxAndMeshes(bytes: Uint8Array, prevMaxPartId: number, rootId: number): void {
     const vp = glViewport as unknown as {
       setSkyboxFaces?: (faces: Record<string, string> | null) => void;
-      setPartMesh?: (partId: number, spec: { meshUrl: string; textureUrl?: string; scale?: [number, number, number] }) => void;
+      setPartMesh?: (partId: number, spec: { meshUrl: string; textureUrl?: string; scale?: [number, number, number]; fitToPartSize?: boolean }) => void;
     };
     const applySkyboxFaces = (nextFaces: Record<string, string>) => {
       if (Object.keys(nextFaces).length === 0) return;
@@ -5596,13 +5672,29 @@ export function bootStudioWasmUi(): void {
           }
         }
       }
-    } else if (!appliedWasmSky) {
-      // Binary .rbxm Skybox extraction
-      for (const [prop, key] of skyMap) {
-        const url = extractBinaryPropAssetUrl(bytes, prop);
-        if (url) faces[key] = url;
+    } else {
+      // Binary .rbxl/.rbxm Skybox extraction
+      if (!appliedWasmSky) {
+        for (const [prop, key] of skyMap) {
+          const url = extractBinaryPropAssetUrl(bytes, prop);
+          if (url) faces[key] = url;
+        }
+        applySkyboxFaces(faces);
       }
-      applySkyboxFaces(faces);
+      // Binary .rbxl/.rbxm MeshPart/SpecialMesh/SurfaceAppearance extraction
+      if (typeof vp.setPartMesh === 'function' && state?.parts && state.parts.length > 0) {
+        const newParts = prevMaxPartId > 0 ? state.parts.filter((p) => p.id > prevMaxPartId) : state.parts;
+        const targetParts = newParts.length > 0 ? newParts : state.parts;
+        const extracted = extractRbxlPartMeshes(bytes, targetParts);
+        for (const m of extracted) {
+          vp.setPartMesh(m.partId, {
+            meshUrl: m.meshUrl,
+            ...(m.textureUrl ? { textureUrl: m.textureUrl } : {}),
+            ...(m.scale ? { scale: m.scale } : {}),
+            ...(m.fitToPartSize !== undefined ? { fitToPartSize: m.fitToPartSize } : {}),
+          });
+        }
+      }
     }
   }
 

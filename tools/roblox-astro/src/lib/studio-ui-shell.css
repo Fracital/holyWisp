@@ -221,7 +221,7 @@ html[data-studio-theme="dark"] {
 
   --st-start-sidebar-bg: #0074bd;
   --st-start-sidebar-active: #07588c;
-  --st-start-sidebar-hover: #07588c;
+  --st-start-sidebar-hover: #0868a6;
   --st-start-sidebar-fg: #ffffff;
   --st-start-bg: #262629;
   --st-start-header-bg: #303033;
@@ -1037,7 +1037,7 @@ html[data-studio-theme="dark"] .st-fm-exit img {
 }
 
 .st-card-thumb {
-  width: 150px;
+  width: 100%;
   height: 144px;
   flex: 0 0 144px;
   display: flex;

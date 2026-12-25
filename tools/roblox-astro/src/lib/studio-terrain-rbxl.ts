@@ -260,9 +260,16 @@ const CHUNK_DIM = 32;
 const CHUNK_VOLUME = CHUNK_DIM * CHUNK_DIM * CHUNK_DIM; // 32768
 const CHUNK_LAYER = CHUNK_DIM * CHUNK_DIM; // 1024
 
+interface SmoothGridChunkDesc {
+  dataOff: number;
+  baseVx: number;
+  baseVy: number;
+  baseVz: number;
+}
+
 /**
  * Decodes Roblox Terrain.SmoothGrid v5 bytes and writes surface heights and materials
- * into a StudioTerrainEngine (97x97 vertices spanning [-192, 192] studs at 4-stud step).
+ * into a StudioTerrainEngine using an adaptive 97x97 masked grid centered on solid voxels.
  */
 export function loadTerrainFromRbxl(
   bytes: Uint8Array,
@@ -275,17 +282,11 @@ export function loadTerrainFromRbxl(
   }
 
   const samples = terrainEngine.samplesPerSide; // 97
-  const halfSize = terrainEngine.halfSize; // 192
-  const cellSize = terrainEngine.cellSize; // 4
-  const maxVoxelIdx = Math.round(halfSize / cellSize); // 48
-  const minVoxelIdx = -maxVoxelIdx; // -48
+  const gridCells = terrainEngine.gridSize; // 96
   const maxChunks = options?.maxChunks ?? 2048;
 
-  const totalSamples = samples * samples;
-  const heights = new Float32Array(totalSamples);
-  const materials = new Uint8Array(totalSamples);
-  const filled = new Uint8Array(totalSamples);
-
+  // Pass 1: scan chunks to find exact voxel bounds and record solid chunk descriptors.
+  const solidChunks: SmoothGridChunkDesc[] = [];
   let off = 2;
   let cx = 0;
   let cy = 0;
@@ -293,15 +294,20 @@ export function loadTerrainFromRbxl(
   let regions = 0;
   let voxels = 0;
 
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
+  let minSolidVx = Infinity;
+  let maxSolidVx = -Infinity;
+  let minSolidVz = Infinity;
+  let maxSolidVz = -Infinity;
+
+  let minAllVx = Infinity;
+  let maxAllVx = -Infinity;
+  let minAllVy = Infinity;
+  let maxAllVy = -Infinity;
+  let minAllVz = Infinity;
+  let maxAllVz = -Infinity;
 
   let waterCount = 0;
-  let maxWaterY = -Infinity;
+  const waterHistogram = new Map<number, number>();
 
   while (off + 12 <= sg.length && regions < maxChunks) {
     // 12-byte SOA byte-interleaved signed int32 BE chunk coordinate deltas.
@@ -316,11 +322,7 @@ export function loadTerrainFromRbxl(
     const baseVx = cx * CHUNK_DIM;
     const baseVy = cy * CHUNK_DIM;
     const baseVz = cz * CHUNK_DIM;
-    const chunkInGrid =
-      baseVx + CHUNK_DIM - 1 >= minVoxelIdx &&
-      baseVx <= maxVoxelIdx &&
-      baseVz + CHUNK_DIM - 1 >= minVoxelIdx &&
-      baseVz <= maxVoxelIdx;
+    const dataOff = off;
 
     let idx = 0;
     let chunkHasSolid = false;
@@ -350,9 +352,107 @@ export function loadTerrainFromRbxl(
       if (mat !== 0 && occ > 0) {
         chunkHasSolid = true;
         voxels += run;
-        if (chunkInGrid) {
+        const endIdx = Math.min(CHUNK_VOLUME, idx + run);
+        const occFrac = occ / 255;
+        let cur = idx;
+        while (cur < endIdx) {
+          const ly = cur >>> 10;
+          const rem = cur & (CHUNK_LAYER - 1);
+          const lz = rem >>> 5;
+          const lx = rem & (CHUNK_DIM - 1);
+          const step = Math.min(CHUNK_DIM - lx, endIdx - cur);
+          const vx0 = baseVx + lx;
+          const vx1 = vx0 + step - 1;
+          const vy = baseVy + ly;
+          const vz = baseVz + lz;
+
+          if (vx0 < minAllVx) minAllVx = vx0;
+          if (vx1 > maxAllVx) maxAllVx = vx1;
+          if (vy < minAllVy) minAllVy = vy;
+          if (vy > maxAllVy) maxAllVy = vy;
+          if (vz < minAllVz) minAllVz = vz;
+          if (vz > maxAllVz) maxAllVz = vz;
+
+          if (mat === 1) {
+            const topY = (vy + occFrac - 0.5) * VOXEL_SIZE;
+            const bucket = Math.round(topY);
+            waterHistogram.set(bucket, (waterHistogram.get(bucket) ?? 0) + step);
+            waterCount += step;
+          } else {
+            if (vx0 < minSolidVx) minSolidVx = vx0;
+            if (vx1 > maxSolidVx) maxSolidVx = vx1;
+            if (vz < minSolidVz) minSolidVz = vz;
+            if (vz > maxSolidVz) maxSolidVz = vz;
+          }
+          cur += step;
+        }
+      }
+      idx += run;
+    }
+
+    if (idx !== CHUNK_VOLUME) break;
+    if (chunkHasSolid) {
+      solidChunks.push({ dataOff, baseVx, baseVy, baseVz });
+    }
+    regions++;
+  }
+
+  if (regions === 0 || voxels === 0) {
+    return { regions, voxels, seaLevel: null };
+  }
+
+  const useSolidBounds = Number.isFinite(minSolidVx);
+  const fitMinVx = useSolidBounds ? minSolidVx : minAllVx;
+  const fitMaxVx = useSolidBounds ? maxSolidVx : maxAllVx;
+  const fitMinVz = useSolidBounds ? minSolidVz : minAllVz;
+  const fitMaxVz = useSolidBounds ? maxSolidVz : maxAllVz;
+
+  const spanX = (fitMaxVx - fitMinVx) * VOXEL_SIZE;
+  const spanZ = (fitMaxVz - fitMinVz) * VOXEL_SIZE;
+  const maxSpan = Math.max(spanX, spanZ);
+  const cellSize = Math.min(32, Math.max(4, Math.ceil(maxSpan / gridCells / 4) * 4));
+  const worldSpan = gridCells * cellSize;
+  const centerX = ((fitMinVx + fitMaxVx) * 0.5) * VOXEL_SIZE;
+  const centerZ = ((fitMinVz + fitMaxVz) * 0.5) * VOXEL_SIZE;
+  const originX = Math.round((centerX - worldSpan * 0.5) / cellSize) * cellSize;
+  const originZ = Math.round((centerZ - worldSpan * 0.5) / cellSize) * cellSize;
+
+  const totalSamples = samples * samples;
+  const heights = new Float32Array(totalSamples);
+  const materials = new Uint8Array(totalSamples);
+  const filled = new Uint8Array(totalSamples);
+
+  // Pass 2: project all solid non-water voxels into the adaptive masked 97x97 grid.
+  if (useSolidBounds) {
+    for (let c = 0; c < solidChunks.length; c++) {
+      const ch = solidChunks[c];
+      let pOff = ch.dataOff;
+      let idx = 0;
+      while (idx < CHUNK_VOLUME && pOff < sg.length) {
+        const b = sg[pOff++];
+        const mat = b & 0x3f;
+        let occ = 255;
+        if (b & 0x40) {
+          if (pOff >= sg.length) break;
+          occ = sg[pOff++];
+        }
+        let run = 1;
+        if (b & 0x80) {
+          if (pOff >= sg.length) break;
+          const r = sg[pOff++];
+          if ((b & 0x40) !== 0 && r === 0) {
+            if (pOff >= sg.length) break;
+            pOff++;
+            run = 1;
+          } else {
+            run = r + 1;
+          }
+        }
+
+        if (mat > 1 && occ > 0) {
           const endIdx = Math.min(CHUNK_VOLUME, idx + run);
           const occFrac = occ / 255;
+          const engMat = SMOOTH_MAT_TO_ENGINE[mat];
           let cur = idx;
           while (cur < endIdx) {
             const ly = cur >>> 10;
@@ -360,22 +460,17 @@ export function loadTerrainFromRbxl(
             const lz = rem >>> 5;
             const lx = rem & (CHUNK_DIM - 1);
             const step = Math.min(CHUNK_DIM - lx, endIdx - cur);
-            const vz = baseVz + lz;
-            if (vz >= minVoxelIdx && vz <= maxVoxelIdx) {
-              const vy = baseVy + ly;
+            const wz = (ch.baseVz + lz) * VOXEL_SIZE;
+            const gz = Math.round((wz - originZ) / cellSize);
+            if (gz >= 0 && gz < samples) {
+              const vy = ch.baseVy + ly;
               const topY = (vy + occFrac - 0.5) * VOXEL_SIZE;
-              if (mat === 1) {
-                if (topY > maxWaterY) maxWaterY = topY;
-                waterCount += step;
-              } else {
-                const gz = vz + maxVoxelIdx;
-                const rowBase = gz * samples;
-                const engMat = SMOOTH_MAT_TO_ENGINE[mat];
-                const startVx = baseVx + lx;
-                const kStart = Math.max(0, minVoxelIdx - startVx);
-                const kEnd = Math.min(step, maxVoxelIdx - startVx + 1);
-                for (let k = kStart; k < kEnd; k++) {
-                  const gx = startVx + k + maxVoxelIdx;
+              const rowBase = gz * samples;
+              const startVx = ch.baseVx + lx;
+              for (let k = 0; k < step; k++) {
+                const wx = (startVx + k) * VOXEL_SIZE;
+                const gx = Math.round((wx - originX) / cellSize);
+                if (gx >= 0 && gx < samples) {
                   const sIdx = rowBase + gx;
                   if (!filled[sIdx] || topY > heights[sIdx]) {
                     heights[sIdx] = topY;
@@ -388,42 +483,43 @@ export function loadTerrainFromRbxl(
             cur += step;
           }
         }
+        idx += run;
       }
-      idx += run;
     }
-
-    if (idx !== CHUNK_VOLUME) break;
-    if (chunkHasSolid) {
-      const wx0 = baseVx * VOXEL_SIZE;
-      const wx1 = (baseVx + CHUNK_DIM) * VOXEL_SIZE;
-      const wy0 = baseVy * VOXEL_SIZE;
-      const wy1 = (baseVy + CHUNK_DIM) * VOXEL_SIZE;
-      const wz0 = baseVz * VOXEL_SIZE;
-      const wz1 = (baseVz + CHUNK_DIM) * VOXEL_SIZE;
-      if (wx0 < minX) minX = wx0;
-      if (wx1 > maxX) maxX = wx1;
-      if (wy0 < minY) minY = wy0;
-      if (wy1 > maxY) maxY = wy1;
-      if (wz0 < minZ) minZ = wz0;
-      if (wz1 > maxZ) maxZ = wz1;
-    }
-    regions++;
   }
 
-  if (regions === 0 || voxels === 0) {
-    return { regions, voxels, seaLevel: null };
+  let seaLevel: number | null = null;
+  if (waterCount > 0 && waterHistogram.size > 0) {
+    let bestY = 0;
+    let bestCount = -1;
+    for (const [yBucket, cnt] of waterHistogram) {
+      if (cnt > bestCount || (cnt === bestCount && yBucket < bestY)) {
+        bestCount = cnt;
+        bestY = yBucket;
+      }
+    }
+    seaLevel = bestY;
   }
-
-  const seaLevel = waterCount > 0 && Number.isFinite(maxWaterY) ? maxWaterY : null;
   terrainEngine.restore({
     heights,
     materials,
     seaLevel,
     hasTerrain: true,
+    mask: filled,
+    originX,
+    originZ,
+    cellSize,
   });
 
-  const bounds: TerrainRbxlBounds | undefined = Number.isFinite(minX)
-    ? { minX, maxX, minY, maxY, minZ, maxZ }
+  const bounds: TerrainRbxlBounds | undefined = Number.isFinite(minAllVx)
+    ? {
+        minX: minAllVx * VOXEL_SIZE,
+        maxX: (maxAllVx + 1) * VOXEL_SIZE,
+        minY: minAllVy * VOXEL_SIZE,
+        maxY: (maxAllVy + 1) * VOXEL_SIZE,
+        minZ: minAllVz * VOXEL_SIZE,
+        maxZ: (maxAllVz + 1) * VOXEL_SIZE,
+      }
     : undefined;
   return { regions, voxels, bounds, seaLevel };
 }

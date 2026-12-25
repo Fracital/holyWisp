@@ -57,6 +57,10 @@ export interface TerrainSnapshot {
   materials: Uint8Array;
   seaLevel: number | null;
   hasTerrain: boolean;
+  mask?: Uint8Array;
+  originX?: number;
+  originZ?: number;
+  cellSize?: number;
 }
 
 export interface TerrainExportBlock {
@@ -174,9 +178,11 @@ const MAT_CRACKED_LAVA = 15;
 
 export class StudioTerrainEngine {
   readonly gridSize = 96;
-  readonly cellSize = 4;
-  readonly worldSize = 384;
-  readonly halfSize = 192;
+  cellSize = 4;
+  worldSize = 384;
+  halfSize = 192;
+  originX = -192;
+  originZ = -192;
   readonly samplesPerSide = 97;
 
   hasTerrain = false;
@@ -185,12 +191,14 @@ export class StudioTerrainEngine {
 
   private heights: Float32Array;
   private materials: Uint8Array;
+  private mask: Uint8Array;
   private scratchHeights: Float32Array;
 
   constructor() {
     const total = this.samplesPerSide * this.samplesPerSide;
     this.heights = new Float32Array(total);
     this.materials = new Uint8Array(total);
+    this.mask = new Uint8Array(total);
     this.scratchHeights = new Float32Array(total);
   }
 
@@ -206,15 +214,15 @@ export class StudioTerrainEngine {
 
   private worldToGrid(wx: number, wz: number): { gx: number; gz: number } {
     return {
-      gx: (wx + this.halfSize) / this.cellSize,
-      gz: (wz + this.halfSize) / this.cellSize,
+      gx: (wx - this.originX) / this.cellSize,
+      gz: (wz - this.originZ) / this.cellSize,
     };
   }
 
   private gridToWorld(gx: number, gz: number): { wx: number; wz: number } {
     return {
-      wx: gx * this.cellSize - this.halfSize,
-      wz: gz * this.cellSize - this.halfSize,
+      wx: this.originX + gx * this.cellSize,
+      wz: this.originZ + gz * this.cellSize,
     };
   }
 
@@ -236,6 +244,12 @@ export class StudioTerrainEngine {
   }
 
   generate(opts: TerrainGenerateOpts): void {
+    this.cellSize = 4;
+    this.worldSize = this.gridSize * this.cellSize;
+    this.halfSize = this.worldSize * 0.5;
+    this.originX = -this.halfSize;
+    this.originZ = -this.halfSize;
+
     const seed = Number.isFinite(opts.seed) ? Math.floor(opts.seed) : 1337;
     const hasSizeX = Number.isFinite(opts.sizeX) && (opts.sizeX as number) > 0;
     const hasSizeZ = Number.isFinite(opts.sizeZ) && (opts.sizeZ as number) > 0;
@@ -341,6 +355,7 @@ export class StudioTerrainEngine {
         if (Math.abs(wx) > activeHalf || Math.abs(wz) > activeHalf) {
           this.heights[i] = 0;
           this.materials[i] = MAT_GRASS;
+          this.mask[i] = 0;
           continue;
         }
         let h = 0;
@@ -394,6 +409,7 @@ export class StudioTerrainEngine {
 
         this.heights[i] = h;
         this.materials[i] = mat;
+        this.mask[i] = 1;
       }
     }
 
@@ -472,6 +488,7 @@ export class StudioTerrainEngine {
           case 'add':
             this.heights[i] = curH + heightStep * falloff;
             this.materials[i] = matIdx;
+            this.mask[i] = 1;
             changed = true;
             break;
           case 'subtract':
@@ -482,6 +499,7 @@ export class StudioTerrainEngine {
             const peak = Math.pow(falloff, 1.35);
             this.heights[i] = curH + heightStep * 0.72 * peak;
             if (falloff > 0.35) this.materials[i] = matIdx;
+            this.mask[i] = 1;
             changed = true;
             break;
           }
@@ -516,6 +534,7 @@ export class StudioTerrainEngine {
             const blend = clamp(strength * falloff * 0.65, 0, 1);
             this.heights[i] = lerp(curH, flattenTarget, blend);
             if (falloff > 0.4) this.materials[i] = matIdx;
+            this.mask[i] = 1;
             changed = true;
             break;
           }
@@ -552,6 +571,7 @@ export class StudioTerrainEngine {
         const i = this.idx(gx, gz);
         this.heights[i] = h;
         this.materials[i] = matIdx;
+        this.mask[i] = 1;
       }
     }
     this.hasTerrain = true;
@@ -573,7 +593,9 @@ export class StudioTerrainEngine {
 
     for (let gz = iz0; gz <= iz1; gz++) {
       for (let gx = ix0; gx <= ix1; gx++) {
-        this.heights[this.idx(gx, gz)] = 0;
+        const i = this.idx(gx, gz);
+        this.heights[i] = 0;
+        this.mask[i] = 0;
       }
     }
     this.version++;
@@ -585,12 +607,30 @@ export class StudioTerrainEngine {
       materials: new Uint8Array(this.materials),
       seaLevel: this.seaLevel,
       hasTerrain: this.hasTerrain,
+      mask: new Uint8Array(this.mask),
+      originX: this.originX,
+      originZ: this.originZ,
+      cellSize: this.cellSize,
     };
   }
 
   restore(snap: TerrainSnapshot): void {
     this.heights.set(snap.heights);
     this.materials.set(snap.materials);
+    if (snap.mask && snap.mask.length === this.mask.length) {
+      this.mask.set(snap.mask);
+    } else {
+      this.mask.fill(snap.hasTerrain ? 1 : 0);
+    }
+    if (Number.isFinite(snap.cellSize) && (snap.cellSize as number) > 0) {
+      this.cellSize = snap.cellSize as number;
+    } else {
+      this.cellSize = 4;
+    }
+    this.worldSize = this.gridSize * this.cellSize;
+    this.halfSize = this.worldSize * 0.5;
+    this.originX = Number.isFinite(snap.originX) ? (snap.originX as number) : -this.halfSize;
+    this.originZ = Number.isFinite(snap.originZ) ? (snap.originZ as number) : -this.halfSize;
     this.seaLevel = snap.seaLevel;
     this.hasTerrain = snap.hasTerrain;
     this.version++;
@@ -617,11 +657,14 @@ export class StudioTerrainEngine {
             let count = 0;
             for (let gz = gz0; gz <= gz1; gz++) {
               for (let gx = gx0; gx <= gx1; gx++) {
-                sumH += this.heights[this.idx(gx, gz)];
+                const i = this.idx(gx, gz);
+                if (!this.mask[i]) continue;
+                sumH += this.heights[i];
                 count++;
               }
             }
-            const avgH = count > 0 ? sumH / count : 0;
+            if (count === 0) continue;
+            const avgH = sumH / count;
             // Skip flat zero and spawn clearing cells so exported parts never bury the Baseplate.
             if (avgH <= 0.25) continue;
             const cx = Math.min(this.gridSize, Math.floor((gx0 + gx1) * 0.5));
@@ -631,9 +674,9 @@ export class StudioTerrainEngine {
             const sz = cellCountZ * this.cellSize;
             const sy = Math.max(1, avgH);
             blocks.push({
-              x: gx0 * this.cellSize - this.halfSize + sx * 0.5,
+              x: this.originX + gx0 * this.cellSize + sx * 0.5,
               y: sy * 0.5,
-              z: gz0 * this.cellSize - this.halfSize + sz * 0.5,
+              z: this.originZ + gz0 * this.cellSize + sz * 0.5,
               sx,
               sy,
               sz,
@@ -659,9 +702,9 @@ export class StudioTerrainEngine {
 
     if (this.seaLevel !== null && blocks.length < safeMax) {
       blocks.push({
-        x: 0,
+        x: this.originX + this.worldSize * 0.5,
         y: this.seaLevel - 0.5,
-        z: 0,
+        z: this.originZ + this.worldSize * 0.5,
         sx: this.worldSize,
         sy: 1,
         sz: this.worldSize,
@@ -679,6 +722,12 @@ export class StudioTerrainEngine {
   clear(): void {
     this.heights.fill(0);
     this.materials.fill(MAT_GRASS);
+    this.mask.fill(0);
+    this.cellSize = 4;
+    this.worldSize = this.gridSize * this.cellSize;
+    this.halfSize = this.worldSize * 0.5;
+    this.originX = -this.halfSize;
+    this.originZ = -this.halfSize;
     this.hasTerrain = false;
     this.seaLevel = null;
     this.version++;
@@ -687,10 +736,10 @@ export class StudioTerrainEngine {
   buildMeshData(): TerrainMeshData {
     const nCells = this.gridSize;
     const s = this.samplesPerSide;
-    const vertexCount = nCells * nCells * 6;
-    const positions = new Float32Array(vertexCount * 3);
-    const normals = new Float32Array(vertexCount * 3);
-    const colors = new Float32Array(vertexCount * 3);
+    const maxVertexCount = nCells * nCells * 6;
+    const positions = new Float32Array(maxVertexCount * 3);
+    const normals = new Float32Array(maxVertexCount * 3);
+    const colors = new Float32Array(maxVertexCount * 3);
 
     // Precompute smooth central-difference normals for every grid vertex.
     const vNorm = new Float32Array(s * s * 3);
@@ -701,15 +750,21 @@ export class StudioTerrainEngine {
       for (let gx = 0; gx < s; gx++) {
         const xPrev = Math.max(0, gx - 1);
         const xNext = Math.min(nCells, gx + 1);
-        const hL = this.heights[this.idx(xPrev, gz)];
-        const hR = this.heights[this.idx(xNext, gz)];
-        const hD = this.heights[this.idx(gx, zPrev)];
-        const hU = this.heights[this.idx(gx, zNext)];
+        const cIdx = this.idx(gx, gz);
+        const hC = this.heights[cIdx];
+        const iL = this.idx(xPrev, gz);
+        const iR = this.idx(xNext, gz);
+        const iD = this.idx(gx, zPrev);
+        const iU = this.idx(gx, zNext);
+        const hL = this.mask[iL] ? this.heights[iL] : hC;
+        const hR = this.mask[iR] ? this.heights[iR] : hC;
+        const hD = this.mask[iD] ? this.heights[iD] : hC;
+        const hU = this.mask[iU] ? this.heights[iU] : hC;
         const nx = (hL - hR) / Math.max(this.cellSize, (xNext - xPrev) * this.cellSize || twoStep);
         const nz = (hD - hU) / Math.max(this.cellSize, (zNext - zPrev) * this.cellSize || twoStep);
         const ny = 1.0;
         const invLen = 1 / Math.hypot(nx, ny, nz);
-        const o = this.idx(gx, gz) * 3;
+        const o = cIdx * 3;
         vNorm[o] = nx * invLen;
         vNorm[o + 1] = ny * invLen;
         vNorm[o + 2] = nz * invLen;
@@ -719,9 +774,9 @@ export class StudioTerrainEngine {
     let vi = 0;
     const emit = (gx: number, gz: number) => {
       const idx = this.idx(gx, gz);
-      const wx = gx * this.cellSize - this.halfSize;
+      const wx = this.originX + gx * this.cellSize;
       const wy = this.heights[idx];
-      const wz = gz * this.cellSize - this.halfSize;
+      const wz = this.originZ + gz * this.cellSize;
       positions[vi] = wx;
       positions[vi + 1] = wy;
       positions[vi + 2] = wz;
@@ -740,6 +795,15 @@ export class StudioTerrainEngine {
 
     for (let gz = 0; gz < nCells; gz++) {
       for (let gx = 0; gx < nCells; gx++) {
+        // Skip empty/air quads so no flat y=0 grass slab renders in air regions.
+        if (
+          !this.mask[this.idx(gx, gz)] ||
+          !this.mask[this.idx(gx, gz + 1)] ||
+          !this.mask[this.idx(gx + 1, gz + 1)] ||
+          !this.mask[this.idx(gx + 1, gz)]
+        ) {
+          continue;
+        }
         // Counter-clockwise winding facing +Y.
         emit(gx, gz);
         emit(gx, gz + 1);
@@ -751,7 +815,13 @@ export class StudioTerrainEngine {
       }
     }
 
-    return { positions, normals, colors, vertexCount };
+    const vertexCount = vi / 3;
+    return {
+      positions: vi < positions.length ? positions.subarray(0, vi) : positions,
+      normals: vi < normals.length ? normals.subarray(0, vi) : normals,
+      colors: vi < colors.length ? colors.subarray(0, vi) : colors,
+      vertexCount,
+    };
   }
 
   raycast(
@@ -784,7 +854,12 @@ export class StudioTerrainEngine {
       const px = origin.x + dx * t;
       const py = origin.y + dy * t;
       const pz = origin.z + dz * t;
-      if (Math.abs(px) > this.halfSize + 8 || Math.abs(pz) > this.halfSize + 8) {
+      if (
+        px < this.originX - 8 ||
+        px > this.originX + this.worldSize + 8 ||
+        pz < this.originZ - 8 ||
+        pz > this.originZ + this.worldSize + 8
+      ) {
         prevT = t;
         prevDiff = py;
         continue;

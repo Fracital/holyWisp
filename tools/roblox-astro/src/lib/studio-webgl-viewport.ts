@@ -111,6 +111,7 @@ export interface StudioPartMeshSpec {
   meshUrl: string;
   textureUrl?: string;
   scale?: [number, number, number];
+  fitToPartSize?: boolean;
 }
 
 export interface StudioSkyboxFacesSpec {
@@ -202,6 +203,7 @@ export interface StudioWebGLViewportHandle {
   getCameraState: () => GlCameraState;
   getStats: () => { backend: 'webgl2' | 'unavailable'; drawCalls: number; partCount: number };
   setPartMesh: (partId: number, spec: StudioPartMeshSpec | null) => void;
+  clearPartMeshes?: () => void;
   setCustomPartGeometry: (partId: number, vertices: Float32Array, normals: Float32Array) => void;
   setTerrainEngine: (engine: StudioTerrainEngine | null) => void;
   setTerrainBrush: (brush: TerrainBrushState | null) => void;
@@ -1568,6 +1570,7 @@ export function createStudioWebGLViewport(
       getCameraState: () => ({ ...cam }),
       getStats: () => ({ backend: 'unavailable', drawCalls: 0, partCount: 0 }),
       setPartMesh: () => {},
+      clearPartMeshes: () => {},
       setCustomPartGeometry: () => {},
       setTerrainEngine: () => {},
       setTerrainBrush: () => {},
@@ -2105,19 +2108,79 @@ export function createStudioWebGLViewport(
   let repaint: (() => void) | null = null;
   let destroyed = false;
 
+  interface MeshBounds {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    minZ: number;
+    maxZ: number;
+  }
+  interface CachedMesh {
+    buf: MeshBuf;
+    bounds: MeshBounds;
+  }
   interface PartMeshEntry {
     meshUrl: string;
     textureUrl?: string;
     scale: [number, number, number];
+    fitToPartSize: boolean;
     mesh: MeshBuf | null;
+    bounds: MeshBounds | null;
     tex: WebGLTexture | null;
   }
   const partMeshes = new Map<number, PartMeshEntry>();
   const customPartBuffers = new Map<number, { vao: WebGLVertexArrayObject; vbo: WebGLBuffer }>();
-  const meshCache = new Map<string, MeshBuf>();
+  const meshCache = new Map<string, CachedMesh>();
   const meshInflight = new Set<string>();
   const texCache = new Map<string, WebGLTexture>();
   const texInflight = new Set<string>();
+
+  const MAX_ASSET_FETCH_CONCURRENCY = 8;
+  let activeAssetFetches = 0;
+  const assetFetchQueue: Array<() => void> = [];
+  const runLimitedAssetFetch = (task: () => Promise<void>) => {
+    const start = () => {
+      if (destroyed) return;
+      activeAssetFetches++;
+      task().finally(() => {
+        activeAssetFetches--;
+        while (activeAssetFetches < MAX_ASSET_FETCH_CONCURRENCY && assetFetchQueue.length > 0) {
+          const next = assetFetchQueue.shift()!;
+          if (!destroyed) next();
+        }
+      });
+    };
+    if (activeAssetFetches < MAX_ASSET_FETCH_CONCURRENCY) {
+      start();
+    } else {
+      assetFetchQueue.push(start);
+    }
+  };
+
+  const computeMeshBounds = (verts: Float32Array, strideFloats = 8): MeshBounds => {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < verts.length; i += strideFloats) {
+      const x = verts[i];
+      const y = verts[i + 1];
+      const z = verts[i + 2];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    if (!Number.isFinite(minX)) {
+      return { minX: -0.5, maxX: 0.5, minY: -0.5, maxY: 0.5, minZ: -0.5, maxZ: 0.5 };
+    }
+    return { minX, maxX, minY, maxY, minZ, maxZ };
+  };
 
   // Load real Roblox studs.png with hardware mipmaps + anisotropic filtering
   const studTex = gl.createTexture()!;
@@ -2548,6 +2611,17 @@ export function createStudioWebGLViewport(
     return localN.z >= 0 ? 'Back' : 'Front';
   };
 
+  const clearPartMeshes = () => {
+    for (const buf of customPartBuffers.values()) {
+      gl.deleteBuffer(buf.vbo);
+      gl.deleteVertexArray(buf.vao);
+    }
+    customPartBuffers.clear();
+    partMeshes.clear();
+    markDirty();
+    repaint?.();
+  };
+
   const setPartMesh = (partId: number, spec: StudioPartMeshSpec | null) => {
     markDirty();
     if (!spec) {
@@ -2556,77 +2630,88 @@ export function createStudioWebGLViewport(
       return;
     }
     const scale: [number, number, number] = spec.scale ? [...spec.scale] : [1, 1, 1];
+    const cachedMesh = meshCache.get(spec.meshUrl) || null;
     const entry: PartMeshEntry = {
       meshUrl: spec.meshUrl,
       textureUrl: spec.textureUrl,
       scale,
-      mesh: meshCache.get(spec.meshUrl) || null,
+      fitToPartSize: Boolean(spec.fitToPartSize),
+      mesh: cachedMesh ? cachedMesh.buf : null,
+      bounds: cachedMesh ? cachedMesh.bounds : null,
       tex: spec.textureUrl ? texCache.get(spec.textureUrl) || null : null,
     };
     partMeshes.set(partId, entry);
     if (entry.mesh) repaint?.();
 
     if (!entry.mesh && !meshInflight.has(spec.meshUrl)) {
-      meshInflight.add(spec.meshUrl);
-      fetch(spec.meshUrl)
-        .then((res) => {
+      const meshUrl = spec.meshUrl;
+      meshInflight.add(meshUrl);
+      runLimitedAssetFetch(async () => {
+        try {
+          const res = await fetch(meshUrl);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.arrayBuffer();
-        })
-        .then((buf) => {
+          const buf = await res.arrayBuffer();
           if (destroyed) return;
           const verts = parseRobloxMesh(buf);
           if (!verts || verts.length === 0) {
-            console.warn(`[StudioWebGLViewport] unsupported or invalid .mesh: ${spec.meshUrl}`);
+            console.warn(`[StudioWebGLViewport] unsupported or invalid .mesh: ${meshUrl}`);
             return;
           }
           const uploaded = uploadMesh(gl, verts, 8);
-          meshCache.set(spec.meshUrl, uploaded);
+          const bounds = computeMeshBounds(verts, 8);
+          meshCache.set(meshUrl, { buf: uploaded, bounds });
           for (const pm of partMeshes.values()) {
-            if (pm.meshUrl === spec.meshUrl) pm.mesh = uploaded;
+            if (pm.meshUrl === meshUrl) {
+              pm.mesh = uploaded;
+              pm.bounds = bounds;
+            }
           }
           markDirty();
           repaint?.();
-        })
-        .catch((err) => {
-          console.warn(`[StudioWebGLViewport] failed to load mesh ${spec.meshUrl}:`, err);
-        })
-        .finally(() => {
-          meshInflight.delete(spec.meshUrl);
-        });
+        } catch (err) {
+          console.warn(`[StudioWebGLViewport] failed to load mesh ${meshUrl}:`, err);
+        } finally {
+          meshInflight.delete(meshUrl);
+        }
+      });
     }
 
     if (spec.textureUrl && !entry.tex && !texInflight.has(spec.textureUrl)) {
       const texUrl = spec.textureUrl;
       texInflight.add(texUrl);
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        texInflight.delete(texUrl);
-        if (destroyed) return;
-        const tex = gl.createTexture()!;
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-        gl.generateMipmap(gl.TEXTURE_2D);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        if (anisoExt && maxAniso > 0) {
-          gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+      runLimitedAssetFetch(async () => {
+        try {
+          const buf = await fetchImageBuffer(texUrl);
+          if (destroyed) return;
+          const decoded = await decodeImageFromBuffer(buf);
+          try {
+            if (destroyed) return;
+            const tex = gl.createTexture()!;
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, decoded.source);
+            gl.generateMipmap(gl.TEXTURE_2D);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            if (anisoExt && maxAniso > 0) {
+              gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+            }
+            texCache.set(texUrl, tex);
+            for (const pm of partMeshes.values()) {
+              if (pm.textureUrl === texUrl) pm.tex = tex;
+            }
+            markDirty();
+            repaint?.();
+          } finally {
+            decoded.cleanup();
+          }
+        } catch (err) {
+          console.warn(`[StudioWebGLViewport] failed to load mesh texture ${texUrl}:`, err);
+        } finally {
+          texInflight.delete(texUrl);
         }
-        texCache.set(texUrl, tex);
-        for (const pm of partMeshes.values()) {
-          if (pm.textureUrl === texUrl) pm.tex = tex;
-        }
-        markDirty();
-        repaint?.();
-      };
-      img.onerror = () => {
-        texInflight.delete(texUrl);
-        console.warn(`[StudioWebGLViewport] failed to load mesh texture: ${texUrl}`);
-      };
-      img.src = texUrl;
+      });
     }
   };
 
@@ -2679,7 +2764,9 @@ export function createStudioWebGLViewport(
     partMeshes.set(partId, {
       meshUrl: `__custom_${partId}`,
       scale: [1, 1, 1],
+      fitToPartSize: false,
       mesh: { vao: buf.vao, count: vertCount, mode: gl.TRIANGLES },
+      bounds: null,
       tex: null,
     });
     markDirty();
@@ -4474,8 +4561,29 @@ export function createStudioWebGLViewport(
       gl.depthMask(alpha > 0.98);
       const rot = partRotations.get(p.id) || [0, 0, 0];
       if (custom?.mesh) {
-        const sc = custom.scale;
-        const model = mat4FromTRSEuler(p.x, p.y, p.z, rot[0], rot[1], rot[2], sc[0], sc[1], sc[2]);
+        let sx = custom.scale[0];
+        let sy = custom.scale[1];
+        let sz = custom.scale[2];
+        let tx = p.x;
+        let ty = p.y;
+        let tz = p.z;
+        if (custom.fitToPartSize && custom.bounds) {
+          const b = custom.bounds;
+          const dx = Math.max(1e-4, b.maxX - b.minX);
+          const dy = Math.max(1e-4, b.maxY - b.minY);
+          const dz = Math.max(1e-4, b.maxZ - b.minZ);
+          sx = p.sx / dx;
+          sy = p.sy / dy;
+          sz = p.sz / dz;
+          const cx = (b.minX + b.maxX) * 0.5;
+          const cy = (b.minY + b.maxY) * 0.5;
+          const cz = (b.minZ + b.maxZ) * 0.5;
+          const centerOff = rotateVecByEuler({ x: cx * sx, y: cy * sy, z: cz * sz }, rot[0], rot[1], rot[2]);
+          tx -= centerOff.x;
+          ty -= centerOff.y;
+          tz -= centerOff.z;
+        }
+        const model = mat4FromTRSEuler(tx, ty, tz, rot[0], rot[1], rot[2], sx, sy, sz);
         gl.uniformMatrix4fv(uPart.model, false, model);
         gl.uniform3f(uPart.color, p.r / 255, p.g / 255, p.b / 255);
         gl.uniform1f(uPart.alpha, alpha);
@@ -5533,6 +5641,7 @@ export function createStudioWebGLViewport(
     getCameraState: () => ({ ...cam }),
     getStats: () => ({ backend: 'webgl2', drawCalls: lastDrawCalls, partCount: lastState?.parts?.length ?? 0 }),
     setPartMesh,
+    clearPartMeshes,
     setCustomPartGeometry,
     setTerrainEngine,
     setTerrainBrush,
@@ -5570,6 +5679,7 @@ export function createStudioWebGLViewport(
     },
     destroy: () => {
       destroyed = true;
+      assetFetchQueue.length = 0;
       if (lastCanvasFilter !== 'none') {
         lastCanvasFilter = 'none';
         canvas.style.filter = '';

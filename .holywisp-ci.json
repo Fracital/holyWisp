@@ -14,9 +14,9 @@
   "sandbox": true,
   "commands": {
     "format": "make check-format",
-    "build": "cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DHW_LTO_JOBS=${HOLYWISP_BUILD_JOBS:-8} && cmake --build build-ci -j ${HOLYWISP_BUILD_JOBS:-8} && make check-no-openssl JOBS=${HOLYWISP_BUILD_JOBS:-8}",
-    "test": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgSign GIT_CONFIG_VALUE_0=false ctest --test-dir build-ci --output-on-failure -j ${CTEST_PARALLEL_LEVEL:-8}",
-    "portable": "make check-portable JOBS=${HOLYWISP_BUILD_JOBS:-8}",
+    "build": "JOBS=${HOLYWISP_BUILD_JOBS:-$(nproc)}; CCACHE=$(command -v ccache || true); cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DHW_LTO=OFF -DHW_LTO_JOBS=${JOBS} ${CCACHE:+-DCMAKE_C_COMPILER_LAUNCHER=$CCACHE -DCMAKE_CXX_COMPILER_LAUNCHER=$CCACHE} && cmake --build build-ci -j ${JOBS} && cmake -S . -B build-ci-no-ssl -G Ninja -DCMAKE_BUILD_TYPE=Release -DHW_BUILD_TESTS=OFF -DHW_LTO=OFF -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON ${CCACHE:+-DCMAKE_C_COMPILER_LAUNCHER=$CCACHE -DCMAKE_CXX_COMPILER_LAUNCHER=$CCACHE} && cmake --build build-ci-no-ssl -j ${JOBS}",
+    "test": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgSign GIT_CONFIG_VALUE_0=false ctest --test-dir build-ci --output-on-failure -j ${CTEST_PARALLEL_LEVEL:-16}",
+    "portable": "make check-portable JOBS=${HOLYWISP_BUILD_JOBS:-$(nproc)}",
     "release": "bash deploy/package.sh all"
   }
 }
