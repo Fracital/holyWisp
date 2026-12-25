@@ -520,16 +520,36 @@ const TERRAIN_BIOMES = [
   'Arctic',
 ] as const;
 
-const TERRAIN_EDIT_TOOLS = [
-  'Add',
-  'Subtract',
-  'Grow',
-  'Erode',
-  'Smooth',
-  'Flatten',
-  'Paint',
-  'Sea Level',
-] as const;
+const TERRAIN_CREATE_TOOLS: Array<{ id: string; label: string; icon: string }> = [
+  { id: 'Generate', label: 'Generate', icon: '/studio-icons/terrain/Terrain_Generate.png' },
+  { id: 'Import', label: 'Import', icon: '/studio-icons/terrain/Terrain_Import.png' },
+  { id: 'Clear', label: 'Clear', icon: '/studio-icons/terrain/Terrain_Clear.png' },
+];
+
+const TERRAIN_REGION_TOOLS: Array<{ id: string; label: string; icon: string }> = [
+  { id: 'Select', label: 'Select', icon: '/studio-icons/ribbon_select_32.png' },
+  { id: 'Move', label: 'Move', icon: '/studio-icons/ribbon_snap_move_16.png' },
+  { id: 'Resize', label: 'Resize', icon: '/studio-icons/terrain/Terrain_Resize.png' },
+  { id: 'Rotate', label: 'Rotate', icon: '/studio-icons/ribbon_rotate_32.png' },
+  { id: 'Fill', label: 'Fill', icon: '/studio-icons/terrain/Terrain_Fill.png' },
+];
+
+const TERRAIN_EDIT_TOOLS: Array<{ id: string; label: string; icon: string }> = [
+  { id: 'Add', label: 'Add', icon: '/studio-icons/terrain/Terrain_Add.png' },
+  { id: 'Subtract', label: 'Subtract', icon: '/studio-icons/terrain/Terrain_Subtract.png' },
+  { id: 'Grow', label: 'Grow', icon: '/studio-icons/terrain/Terrain_Grow.png' },
+  { id: 'Erode', label: 'Erode', icon: '/studio-icons/terrain/Terrain_Erode.png' },
+  { id: 'Smooth', label: 'Smooth', icon: '/studio-icons/terrain/Terrain_Smooth.png' },
+  { id: 'Flatten', label: 'Flatten', icon: '/studio-icons/terrain/Terrain_Flatten.png' },
+  { id: 'Paint', label: 'Paint', icon: '/studio-icons/terrain/Terrain_Paint.png' },
+  { id: 'Sea Level', label: 'Sea Level', icon: '/studio-icons/terrain/Terrain_SeaLevel.png' },
+];
+
+const TERRAIN_BRUSH_SHAPES: Array<{ id: 'sphere' | 'box' | 'cylinder'; label: string; icon: string }> = [
+  { id: 'sphere', label: 'Sphere', icon: '/studio-icons/terrain/TerrainBrushTypeSphere.png' },
+  { id: 'box', label: 'Cube', icon: '/studio-icons/terrain/TerrainBrushTypeCube.png' },
+  { id: 'cylinder', label: 'Cylinder', icon: '/studio-icons/terrain/TerrainBrushTypeCylinder.png' },
+];
 
 const TERRAIN_SWATCHES: Array<{ name: string; hex: string }> = [
   { name: 'Grass', hex: '#5b8c3b' },
@@ -552,10 +572,15 @@ const TERRAIN_SWATCHES: Array<{ name: string; hex: string }> = [
 
 const terrainState = {
   tab: 'create' as 'create' | 'region' | 'edit',
+  createTool: 'Generate' as string,
+  regionTool: 'Select' as string,
   seed: 1337,
   sizeX: 128,
   sizeY: 64,
   sizeZ: 128,
+  posX: 0,
+  posY: 0,
+  posZ: 0,
   biomes: new Set<string>(['Water', 'Plains', 'Hills', 'Mountains']),
   tool: 'Add' as string,
   shape: 'sphere' as 'sphere' | 'box' | 'cylinder',
@@ -569,95 +594,173 @@ const terrainState = {
 function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
   const tabBtn = (id: 'create' | 'region' | 'edit', label: string) =>
-    `<button type="button" class="st-modal-btn" data-tr-tab="${id}" style="font-weight:${terrainState.tab === id ? '700' : '400'};opacity:${terrainState.tab === id ? '1' : '0.78'}">${label}</button>`;
+    `<button type="button" class="st-te-tab${terrainState.tab === id ? ' is-active' : ''}" data-tr-tab="${id}" role="tab" aria-selected="${terrainState.tab === id ? 'true' : 'false'}">${label}</button>`;
 
   const createHtml = `
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">
-      <label style="display:flex;flex-direction:column;gap:2px;font-size:11px">Seed
-        <input type="number" class="st-exp-filter" id="st-tr-seed" value="${terrainState.seed}" />
-      </label>
-      <label style="display:flex;flex-direction:column;gap:2px;font-size:11px">Size (X/Y/Z)
-        <div style="display:flex;gap:3px">
-          <input type="number" class="st-exp-filter" id="st-tr-sx" value="${terrainState.sizeX}" min="16" max="512" style="width:100%" />
-          <input type="number" class="st-exp-filter" id="st-tr-sy" value="${terrainState.sizeY}" min="16" max="256" style="width:100%" />
-          <input type="number" class="st-exp-filter" id="st-tr-sz" value="${terrainState.sizeZ}" min="16" max="512" style="width:100%" />
-        </div>
-      </label>
-    </div>
-    <div style="font-size:11px;margin-bottom:4px;color:var(--st-muted)">Biomes</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:3px 8px;margin-bottom:8px;font-size:11px">
-      ${TERRAIN_BIOMES.map(
-        (b) =>
-          `<label style="display:flex;align-items:center;gap:4px;cursor:pointer">
-            <input type="checkbox" data-tr-biome="${b}"${terrainState.biomes.has(b) ? ' checked' : ''} />
-            <span>${b}</span>
-          </label>`,
+    <div class="st-te-tool-grid" data-tr-section="create">
+      ${TERRAIN_CREATE_TOOLS.map(
+        (t) =>
+          `<button type="button" class="st-te-tool-btn${terrainState.createTool === t.id ? ' is-active' : ''}" data-tr-create-tool="${t.id}" title="${t.label}" aria-pressed="${terrainState.createTool === t.id ? 'true' : 'false'}">
+            <img src="${t.icon}" alt="" width="24" height="24" draggable="false" />
+            <span>${t.label}</span>
+          </button>`,
       ).join('')}
     </div>
-    <div style="display:flex;gap:6px">
+    <details class="st-te-collapse" open>
+      <summary class="st-te-collapse-hd">Map Settings</summary>
+      <div class="st-te-collapse-body">
+        <label class="st-te-row">
+          <span>Seed</span>
+          <input type="number" class="st-exp-filter" id="st-tr-seed" value="${terrainState.seed}" />
+        </label>
+        <div class="st-te-row">
+          <span>Size</span>
+          <div class="st-te-vec3">
+            <input type="number" class="st-exp-filter" id="st-tr-sx" value="${terrainState.sizeX}" min="16" max="512" aria-label="Size X" />
+            <input type="number" class="st-exp-filter" id="st-tr-sy" value="${terrainState.sizeY}" min="16" max="256" aria-label="Size Y" />
+            <input type="number" class="st-exp-filter" id="st-tr-sz" value="${terrainState.sizeZ}" min="16" max="512" aria-label="Size Z" />
+          </div>
+        </div>
+      </div>
+    </details>
+    <details class="st-te-collapse" open>
+      <summary class="st-te-collapse-hd">Biomes</summary>
+      <div class="st-te-collapse-body">
+        <div class="st-te-biomes">
+          ${TERRAIN_BIOMES.map(
+            (b) =>
+              `<label class="st-te-biome-item">
+                <input type="checkbox" data-tr-biome="${b}"${terrainState.biomes.has(b) ? ' checked' : ''} />
+                <span>${b}</span>
+              </label>`,
+          ).join('')}
+        </div>
+      </div>
+    </details>
+    <div class="st-te-actions">
       <button type="button" class="st-modal-btn" id="st-tr-generate" style="flex:1">Generate</button>
       <button type="button" class="st-modal-btn" id="st-tr-clear">Clear</button>
     </div>
   `;
 
   const regionHtml = `
-    <div style="font-size:11px;margin-bottom:4px;color:var(--st-muted)">Fill Material</div>
-    <select class="st-exp-filter" id="st-tr-region-mat" style="width:100%;margin-bottom:8px">
-      ${TERRAIN_SWATCHES.map(
-        (sw) =>
-          `<option value="${sw.name}"${terrainState.regionFillMaterial === sw.name ? ' selected' : ''}>${sw.name}</option>`,
+    <div class="st-te-tool-grid" data-tr-section="region">
+      ${TERRAIN_REGION_TOOLS.map(
+        (t) =>
+          `<button type="button" class="st-te-tool-btn${terrainState.regionTool === t.id ? ' is-active' : ''}" data-tr-region-tool="${t.id}" title="${t.label}" aria-pressed="${terrainState.regionTool === t.id ? 'true' : 'false'}">
+            <img src="${t.icon}" alt="" width="24" height="24" draggable="false" />
+            <span>${t.label}</span>
+          </button>`,
       ).join('')}
-    </select>
-    <div style="display:flex;gap:6px">
-      <button type="button" class="st-modal-btn" id="st-tr-region-fill" style="flex:1">Fill</button>
-      <button type="button" class="st-modal-btn" id="st-tr-region-clear" style="flex:1">Clear</button>
     </div>
+    <details class="st-te-collapse" open>
+      <summary class="st-te-collapse-hd">Selection Settings</summary>
+      <div class="st-te-collapse-body">
+        <div class="st-te-row">
+          <span>Position</span>
+          <div class="st-te-vec3">
+            <input type="number" class="st-exp-filter" id="st-tr-px" value="${terrainState.posX}" aria-label="Position X" />
+            <input type="number" class="st-exp-filter" id="st-tr-py" value="${terrainState.posY}" aria-label="Position Y" />
+            <input type="number" class="st-exp-filter" id="st-tr-pz" value="${terrainState.posZ}" aria-label="Position Z" />
+          </div>
+        </div>
+        <div class="st-te-row">
+          <span>Size</span>
+          <div class="st-te-vec3">
+            <input type="number" class="st-exp-filter" id="st-tr-rsx" value="${terrainState.sizeX}" min="16" max="512" aria-label="Region Size X" />
+            <input type="number" class="st-exp-filter" id="st-tr-rsy" value="${terrainState.sizeY}" min="16" max="256" aria-label="Region Size Y" />
+            <input type="number" class="st-exp-filter" id="st-tr-rsz" value="${terrainState.sizeZ}" min="16" max="512" aria-label="Region Size Z" />
+          </div>
+        </div>
+      </div>
+    </details>
+    <details class="st-te-collapse" open>
+      <summary class="st-te-collapse-hd">Fill</summary>
+      <div class="st-te-collapse-body">
+        <label class="st-te-row">
+          <span>Material</span>
+          <select class="st-exp-filter" id="st-tr-region-mat">
+            ${TERRAIN_SWATCHES.map(
+              (sw) =>
+                `<option value="${sw.name}"${terrainState.regionFillMaterial === sw.name ? ' selected' : ''}>${sw.name}</option>`,
+            ).join('')}
+          </select>
+        </label>
+        <div class="st-te-actions">
+          <button type="button" class="st-modal-btn" id="st-tr-region-fill" style="flex:1">Fill</button>
+          <button type="button" class="st-modal-btn" id="st-tr-region-clear" style="flex:1">Clear</button>
+        </div>
+      </div>
+    </details>
   `;
 
   const editHtml = `
-    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:3px;margin-bottom:6px">
+    <div class="st-te-tool-grid" data-tr-section="edit">
       ${TERRAIN_EDIT_TOOLS.map(
-        (tool) =>
-          `<button type="button" class="st-modal-btn" data-tr-tool="${tool}" style="padding:3px 4px;font-size:11px;font-weight:${terrainState.tool === tool ? '700' : '400'}">${tool}</button>`,
+        (t) =>
+          `<button type="button" class="st-te-tool-btn${terrainState.tool === t.id ? ' is-active' : ''}" data-tr-tool="${t.id}" title="${t.label}" aria-pressed="${terrainState.tool === t.id ? 'true' : 'false'}">
+            <img src="${t.icon}" alt="" width="24" height="24" draggable="false" />
+            <span>${t.label}</span>
+          </button>`,
       ).join('')}
     </div>
-    <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;font-size:11px">
-      <span>Shape</span>
-      <select class="st-exp-filter" id="st-tr-shape" style="flex:1">
-        <option value="sphere"${terrainState.shape === 'sphere' ? ' selected' : ''}>sphere</option>
-        <option value="box"${terrainState.shape === 'box' ? ' selected' : ''}>box</option>
-        <option value="cylinder"${terrainState.shape === 'cylinder' ? ' selected' : ''}>cylinder</option>
-      </select>
-    </div>
-    <label style="display:flex;align-items:center;gap:6px;margin-bottom:4px;font-size:11px">
-      <span style="min-width:52px">Radius</span>
-      <input type="range" id="st-tr-radius" min="2" max="32" step="1" value="${terrainState.radius}" style="flex:1" />
-      <span id="st-tr-radius-val" style="min-width:24px;text-align:right">${terrainState.radius}</span>
-    </label>
-    <label style="display:flex;align-items:center;gap:6px;margin-bottom:6px;font-size:11px">
-      <span style="min-width:52px">Strength</span>
-      <input type="range" id="st-tr-strength" min="0.1" max="1.0" step="0.05" value="${terrainState.strength}" style="flex:1" />
-      <span id="st-tr-strength-val" style="min-width:28px;text-align:right">${terrainState.strength.toFixed(2)}</span>
-    </label>
-    <div style="font-size:11px;margin-bottom:3px;color:var(--st-muted)">Material: <strong>${escapeHtml(terrainState.material)}</strong></div>
-    <div style="display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin-bottom:8px">
-      ${TERRAIN_SWATCHES.map(
-        (sw) =>
-          `<button type="button" data-tr-mat="${sw.name}" title="${sw.name}" style="height:20px;border:1px solid ${terrainState.material === sw.name ? '#fff' : 'rgba(255,255,255,0.2)'};background:${sw.hex};border-radius:3px;cursor:pointer;padding:0"></button>`,
-      ).join('')}
-    </div>
+    <details class="st-te-collapse" open>
+      <summary class="st-te-collapse-hd">Brush Settings</summary>
+      <div class="st-te-collapse-body">
+        <div class="st-te-row">
+          <span>Shape</span>
+          <div class="st-te-brush-shapes">
+            ${TERRAIN_BRUSH_SHAPES.map(
+              (sh) =>
+                `<button type="button" class="st-te-shape-btn${terrainState.shape === sh.id ? ' is-active' : ''}" data-tr-shape="${sh.id}" title="${sh.label}" aria-label="${sh.label}" aria-pressed="${terrainState.shape === sh.id ? 'true' : 'false'}">
+                  <img src="${sh.icon}" alt="" width="20" height="20" draggable="false" />
+                </button>`,
+            ).join('')}
+          </div>
+        </div>
+        <label class="st-te-row">
+          <span>Base Size</span>
+          <div class="st-te-slider-wrap">
+            <input type="range" id="st-tr-radius" min="2" max="32" step="1" value="${terrainState.radius}" />
+            <span id="st-tr-radius-val">${terrainState.radius}</span>
+          </div>
+        </label>
+        <label class="st-te-row">
+          <span>Strength</span>
+          <div class="st-te-slider-wrap">
+            <input type="range" id="st-tr-strength" min="0.1" max="1.0" step="0.05" value="${terrainState.strength}" />
+            <span id="st-tr-strength-val">${terrainState.strength.toFixed(2)}</span>
+          </div>
+        </label>
+      </div>
+    </details>
+    <details class="st-te-collapse" open>
+      <summary class="st-te-collapse-hd">Material Settings (${escapeHtml(terrainState.material)})</summary>
+      <div class="st-te-collapse-body">
+        <div class="st-te-swatches">
+          ${TERRAIN_SWATCHES.map(
+            (sw) =>
+              `<button type="button" class="st-te-swatch${terrainState.material === sw.name ? ' is-active' : ''}" data-tr-mat="${sw.name}" title="${sw.name}" aria-label="${sw.name}" style="background:${sw.hex}"></button>`,
+          ).join('')}
+        </div>
+      </div>
+    </details>
     <button type="button" class="st-modal-btn" id="st-tr-brush-toggle" style="width:100%">
       ${terrainState.brushActive ? 'Deactivate Brush' : 'Activate Brush'}
     </button>
   `;
 
   container.innerHTML = `
-    <div style="display:flex;gap:4px;margin-bottom:8px">
-      ${tabBtn('create', 'Create')}
-      ${tabBtn('region', 'Region')}
-      ${tabBtn('edit', 'Edit')}
+    <div class="st-te-root">
+      <div class="st-te-tabs" role="tablist">
+        ${tabBtn('create', 'Create')}
+        ${tabBtn('region', 'Region')}
+        ${tabBtn('edit', 'Edit')}
+      </div>
+      <div class="st-te-panel">
+        ${terrainState.tab === 'create' ? createHtml : terrainState.tab === 'region' ? regionHtml : editHtml}
+      </div>
     </div>
-    ${terrainState.tab === 'create' ? createHtml : terrainState.tab === 'region' ? regionHtml : editHtml}
   `;
 
   const pushBrush = () => {
@@ -675,6 +778,30 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
     });
   };
 
+  const runGenerate = () => {
+    const biomes = Array.from(terrainState.biomes);
+    const eng = ctx.terrainEngine;
+    if (eng && typeof eng.generate === 'function') {
+      eng.generate({
+        seed: terrainState.seed,
+        sizeX: terrainState.sizeX,
+        sizeY: terrainState.sizeY,
+        sizeZ: terrainState.sizeZ,
+        biomes,
+      });
+    }
+    log(
+      ctx,
+      `Terrain: generated seed=${terrainState.seed} (${terrainState.sizeX}x${terrainState.sizeY}x${terrainState.sizeZ}) biomes=[${biomes.join(', ')}]`,
+    );
+  };
+
+  const runClear = () => {
+    const eng = ctx.terrainEngine;
+    if (eng && typeof eng.clear === 'function') eng.clear();
+    log(ctx, 'Terrain: cleared voxel region');
+  };
+
   container.querySelectorAll<HTMLButtonElement>('[data-tr-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const next = btn.dataset.trTab as 'create' | 'region' | 'edit';
@@ -686,6 +813,20 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
   });
 
   if (terrainState.tab === 'create') {
+    container.querySelectorAll<HTMLButtonElement>('[data-tr-create-tool]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.trCreateTool || 'Generate';
+        terrainState.createTool = id;
+        if (id === 'Clear') {
+          runClear();
+        } else if (id === 'Import') {
+          const eng = ctx.terrainEngine;
+          if (eng && typeof eng.importHeightmap === 'function') eng.importHeightmap();
+          log(ctx, 'Terrain: import heightmap requested');
+        }
+        renderTerrainEditorView(container, ctx);
+      });
+    });
     const seedEl = container.querySelector<HTMLInputElement>('#st-tr-seed');
     const sxEl = container.querySelector<HTMLInputElement>('#st-tr-sx');
     const syEl = container.querySelector<HTMLInputElement>('#st-tr-sy');
@@ -709,29 +850,34 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         else terrainState.biomes.delete(b);
       });
     });
-    container.querySelector('#st-tr-generate')?.addEventListener('click', () => {
-      const biomes = Array.from(terrainState.biomes);
-      const eng = ctx.terrainEngine;
-      if (eng && typeof eng.generate === 'function') {
-        eng.generate({
-          seed: terrainState.seed,
-          sizeX: terrainState.sizeX,
-          sizeY: terrainState.sizeY,
-          sizeZ: terrainState.sizeZ,
-          biomes,
-        });
-      }
-      log(
-        ctx,
-        `Terrain: generated seed=${terrainState.seed} (${terrainState.sizeX}x${terrainState.sizeY}x${terrainState.sizeZ}) biomes=[${biomes.join(', ')}]`,
-      );
-    });
-    container.querySelector('#st-tr-clear')?.addEventListener('click', () => {
-      const eng = ctx.terrainEngine;
-      if (eng && typeof eng.clear === 'function') eng.clear();
-      log(ctx, 'Terrain: cleared voxel region');
-    });
+    container.querySelector('#st-tr-generate')?.addEventListener('click', runGenerate);
+    container.querySelector('#st-tr-clear')?.addEventListener('click', runClear);
   } else if (terrainState.tab === 'region') {
+    container.querySelectorAll<HTMLButtonElement>('[data-tr-region-tool]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        terrainState.regionTool = btn.dataset.trRegionTool || 'Select';
+        const eng = ctx.terrainEngine;
+        if (terrainState.regionTool === 'Fill') {
+          if (eng && typeof eng.fillRegion === 'function') {
+            eng.fillRegion(terrainState.regionFillMaterial);
+          } else if (eng && typeof eng.fill === 'function') {
+            eng.fill(terrainState.regionFillMaterial);
+          }
+          log(ctx, `Terrain Region: filled with ${terrainState.regionFillMaterial}`);
+        }
+        renderTerrainEditorView(container, ctx);
+      });
+    });
+    const bindNum = (selector: string, apply: (v: number) => void) => {
+      const el = container.querySelector<HTMLInputElement>(selector);
+      el?.addEventListener('change', () => apply(Number(el.value) || 0));
+    };
+    bindNum('#st-tr-px', (v) => { terrainState.posX = v; });
+    bindNum('#st-tr-py', (v) => { terrainState.posY = v; });
+    bindNum('#st-tr-pz', (v) => { terrainState.posZ = v; });
+    bindNum('#st-tr-rsx', (v) => { terrainState.sizeX = Math.max(16, Math.min(512, v || 128)); });
+    bindNum('#st-tr-rsy', (v) => { terrainState.sizeY = Math.max(16, Math.min(256, v || 64)); });
+    bindNum('#st-tr-rsz', (v) => { terrainState.sizeZ = Math.max(16, Math.min(512, v || 128)); });
     const sel = container.querySelector<HTMLSelectElement>('#st-tr-region-mat');
     sel?.addEventListener('change', () => {
       terrainState.regionFillMaterial = sel.value || 'Grass';
@@ -759,10 +905,15 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         renderTerrainEditorView(container, ctx);
       });
     });
-    const shapeEl = container.querySelector<HTMLSelectElement>('#st-tr-shape');
-    shapeEl?.addEventListener('change', () => {
-      terrainState.shape = (shapeEl.value as 'sphere' | 'box' | 'cylinder') || 'sphere';
-      pushBrush();
+    container.querySelectorAll<HTMLButtonElement>('[data-tr-shape]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.trShape as 'sphere' | 'box' | 'cylinder';
+        if (next) {
+          terrainState.shape = next;
+          pushBrush();
+          renderTerrainEditorView(container, ctx);
+        }
+      });
     });
     const radiusEl = container.querySelector<HTMLInputElement>('#st-tr-radius');
     const radiusVal = container.querySelector<HTMLElement>('#st-tr-radius-val');
@@ -799,10 +950,17 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
   }
 }
 
+const MM_CATEGORIES = ['All', 'Plastic', 'Metal', 'Wood', 'Stone', 'Organic', 'Special'] as const;
+
+type MmCategory = (typeof MM_CATEGORIES)[number];
+
 interface MaterialSwatchEntry {
   name: string;
+  filterCategory: MmCategory;
   color: [number, number, number];
   hex: string;
+  roughness: number;
+  metalness: number;
 }
 
 function rgbToHex(rgb: [number, number, number]): string {
@@ -811,17 +969,49 @@ function rgbToHex(rgb: [number, number, number]): string {
   return `#${h(rgb[0])}${h(rgb[1])}${h(rgb[2])}`;
 }
 
+function mapMaterialCategory(rawCategory: string): MmCategory {
+  if (rawCategory === 'Plastics' || rawCategory === 'Plastic') return 'Plastic';
+  if (rawCategory === 'Metal') return 'Metal';
+  if (rawCategory === 'Wood') return 'Wood';
+  if (rawCategory === 'Stone') return 'Stone';
+  if (rawCategory === 'Organic') return 'Organic';
+  return 'Special';
+}
+
 function normalizeMaterialCatalog(): MaterialSwatchEntry[] {
   return ROBLOX_MATERIALS.slice(0, 36).map((item) => ({
     name: item.name,
+    filterCategory: mapMaterialCategory(item.category),
     color: item.color,
     hex: rgbToHex(item.color),
+    roughness: item.roughness,
+    metalness: item.metalness,
   }));
+}
+
+function buildSphereGradient(entry: MaterialSwatchEntry): string {
+  const c = (n: number) => Math.max(0, Math.min(255, Math.round(n > 1 ? n : n * 255)));
+  const r = c(entry.color[0]);
+  const g = c(entry.color[1]);
+  const b = c(entry.color[2]);
+  const hiBoost = entry.metalness > 0.5 ? 115 : entry.roughness < 0.3 ? 95 : 55;
+  const hiR = Math.min(255, r + hiBoost);
+  const hiG = Math.min(255, g + hiBoost);
+  const hiB = Math.min(255, b + hiBoost);
+  const midR = Math.max(0, Math.round(r * 0.78));
+  const midG = Math.max(0, Math.round(g * 0.78));
+  const midB = Math.max(0, Math.round(b * 0.78));
+  const shR = Math.max(0, Math.round(r * 0.32));
+  const shG = Math.max(0, Math.round(g * 0.32));
+  const shB = Math.max(0, Math.round(b * 0.32));
+  return `radial-gradient(circle at 32% 28%, rgb(${hiR},${hiG},${hiB}) 0%, rgb(${r},${g},${b}) 42%, rgb(${midR},${midG},${midB}) 72%, rgb(${shR},${shG},${shB}) 100%)`;
 }
 
 const materialState = {
   search: '',
+  category: 'All' as MmCategory,
   selected: 'Plastic',
+  showGenerator: false,
   prompt: 'mossy cobblestone',
   seed: 42,
   previewDataUrl: '',
@@ -833,44 +1023,66 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
   if (!container) return;
   const catalog = normalizeMaterialCatalog();
   const q = materialState.search.trim().toLowerCase();
-  const filtered = q ? catalog.filter((m) => m.name.toLowerCase().includes(q)) : catalog;
+  const filtered = catalog.filter((m) => {
+    if (materialState.category !== 'All' && m.filterCategory !== materialState.category) {
+      return false;
+    }
+    return q ? m.name.toLowerCase().includes(q) : true;
+  });
   const activeEntry = catalog.find((m) => m.name === materialState.selected) || catalog[0];
 
   container.innerHTML = `
-    <div style="display:flex;gap:4px;margin-bottom:6px">
-      <input type="text" class="st-exp-filter" id="st-mm-search" placeholder="Search materials..." value="${escapeHtml(materialState.search)}" style="flex:1" />
-      <button type="button" class="st-modal-btn" id="st-mm-apply">Apply to Selection</button>
-    </div>
-    <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-bottom:8px;max-height:150px;overflow:auto">
-      ${filtered
-        .map(
-          (m) =>
-            `<button type="button" data-mm-pick="${escapeHtml(m.name)}" title="${escapeHtml(m.name)}" style="display:flex;flex-direction:column;align-items:center;gap:2px;padding:3px;border:1px solid ${m.name === materialState.selected ? '#fff' : 'rgba(255,255,255,0.16)'};background:rgba(255,255,255,0.04);border-radius:3px;cursor:pointer;color:inherit">
-              <span style="display:block;width:100%;height:18px;background:${escapeHtml(m.hex)};border-radius:2px"></span>
-              <span style="font-size:9px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(m.name)}</span>
-            </button>`,
-        )
-        .join('')}
-    </div>
-    <div style="border-top:1px solid rgba(255,255,255,0.12);padding-top:6px">
-      <div style="font-size:11px;font-weight:600;margin-bottom:4px">Procedural Material Generator</div>
-      <div style="display:flex;gap:4px;margin-bottom:4px">
-        <input type="text" class="st-exp-filter" id="st-mm-prompt" placeholder="Material prompt..." value="${escapeHtml(materialState.prompt)}" style="flex:1" />
-        <input type="number" class="st-exp-filter" id="st-mm-seed" value="${materialState.seed}" style="width:68px" />
+    <div class="st-mm-root">
+      <div class="st-mm-toolbar">
+        <input type="text" class="st-exp-filter" id="st-mm-search" placeholder="Search materials..." value="${escapeHtml(materialState.search)}" style="flex:1" />
+        <button type="button" class="st-modal-btn" id="st-mm-apply">Apply to Selection</button>
+        <button type="button" class="st-modal-btn${materialState.showGenerator ? ' is-active' : ''}" id="st-mm-gen-toggle" aria-pressed="${materialState.showGenerator ? 'true' : 'false'}">Material Generator</button>
       </div>
-      <div style="display:flex;gap:4px;margin-bottom:6px;flex-wrap:wrap">
-        <button type="button" class="st-modal-btn" id="st-mm-gen">Generate Texture</button>
-        <button type="button" class="st-modal-btn" id="st-mm-gen-apply">Generate &amp; Apply</button>
-        <button type="button" class="st-modal-btn" id="st-mm-variant">Create MaterialVariant</button>
+      <div class="st-mm-body">
+        <div class="st-mm-sidebar" role="tablist" aria-label="Material categories">
+          ${MM_CATEGORIES.map(
+            (cat) =>
+              `<button type="button" class="st-mm-cat${materialState.category === cat ? ' is-active' : ''}" data-mm-cat="${cat}" role="tab" aria-selected="${materialState.category === cat ? 'true' : 'false'}">${cat}</button>`,
+          ).join('')}
+        </div>
+        <div class="st-mm-main">
+          <div class="st-mm-grid">
+            ${filtered
+              .map(
+                (m) =>
+                  `<button type="button" class="st-mm-tile${m.name === materialState.selected ? ' is-active' : ''}" data-mm-pick="${escapeHtml(m.name)}" title="${escapeHtml(m.name)}" aria-pressed="${m.name === materialState.selected ? 'true' : 'false'}">
+                    <span class="st-mm-sphere" style="background:${buildSphereGradient(m)}"></span>
+                    <span class="st-mm-label">${escapeHtml(m.name)}</span>
+                  </button>`,
+              )
+              .join('')}
+          </div>
+          ${
+            materialState.showGenerator
+              ? `<div class="st-mm-generator">
+                  <div class="st-mm-gen-title">Material Generator</div>
+                  <div style="display:flex;gap:4px;margin-bottom:4px">
+                    <input type="text" class="st-exp-filter" id="st-mm-prompt" placeholder="Material prompt..." value="${escapeHtml(materialState.prompt)}" style="flex:1" />
+                    <input type="number" class="st-exp-filter" id="st-mm-seed" value="${materialState.seed}" style="width:68px" />
+                  </div>
+                  <div style="display:flex;gap:4px;margin-bottom:6px;flex-wrap:wrap">
+                    <button type="button" class="st-modal-btn" id="st-mm-gen">Generate Texture</button>
+                    <button type="button" class="st-modal-btn" id="st-mm-gen-apply">Generate &amp; Apply</button>
+                    <button type="button" class="st-modal-btn" id="st-mm-variant">Create MaterialVariant</button>
+                  </div>
+                  ${
+                    materialState.previewDataUrl
+                      ? `<div style="display:flex;align-items:center;gap:8px">
+                          <img src="${materialState.previewDataUrl}" alt="Generated material preview" style="width:48px;height:48px;border-radius:50%;border:1px solid rgba(255,255,255,0.2);object-fit:cover" />
+                          <div style="font-size:11px;color:var(--st-muted)">Base: ${escapeHtml(materialState.selected)}<br/>Prompt: ${escapeHtml(materialState.prompt)} (seed ${materialState.seed})</div>
+                        </div>`
+                      : '<div style="font-size:11px;color:var(--st-muted)">Enter a prompt and seed, then generate a procedural texture.</div>'
+                  }
+                </div>`
+              : ''
+          }
+        </div>
       </div>
-      ${
-        materialState.previewDataUrl
-          ? `<div style="display:flex;align-items:center;gap:8px">
-              <img src="${materialState.previewDataUrl}" alt="Generated material preview" style="width:56px;height:56px;border-radius:4px;border:1px solid rgba(255,255,255,0.2);object-fit:cover" />
-              <div style="font-size:11px;color:var(--st-muted)">Base: ${escapeHtml(materialState.selected)}<br/>Prompt: ${escapeHtml(materialState.prompt)} (seed ${materialState.seed})</div>
-            </div>`
-          : '<div style="font-size:11px;color:var(--st-muted)">Enter a prompt and seed, then generate a procedural texture.</div>'
-      }
     </div>
   `;
 
@@ -883,6 +1095,21 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
       next.focus();
       next.setSelectionRange(next.value.length, next.value.length);
     }
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-mm-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.mmCat as MmCategory;
+      if (next) {
+        materialState.category = next;
+        renderMaterialManagerView(container, ctx);
+      }
+    });
+  });
+
+  container.querySelector('#st-mm-gen-toggle')?.addEventListener('click', () => {
+    materialState.showGenerator = !materialState.showGenerator;
+    renderMaterialManagerView(container, ctx);
   });
 
   container.querySelectorAll<HTMLButtonElement>('[data-mm-pick]').forEach((btn) => {

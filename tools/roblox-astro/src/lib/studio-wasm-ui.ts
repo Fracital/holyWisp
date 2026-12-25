@@ -581,8 +581,9 @@ export function bootStudioWasmUi(): void {
   let rightDockWidth = 256;
   let explorerPct = 50;
 
-  // Toolbox state (open by default on Place Editor like native Roblox Studio)
+  // Toolbox and Terrain Editor left dock state (Toolbox open by default on Place Editor)
   let toolboxOpen = true;
+  let terrainEditorOpen = false;
   let toolboxCtrl: StudioToolboxController | null = null;
   let modalAnchorRect: { modalName: string; rect: StudioAnchorRect } | null = null;
 
@@ -1640,6 +1641,13 @@ export function bootStudioWasmUi(): void {
               </div>
               <div class="st-tb-mount" id="st-tb-mount" style="flex:1 1 auto;min-height:0;display:flex;flex-direction:column;"></div>
             </section>
+            <section class="st-dock-panel st-dock-terrain" id="st-dock-terrain" hidden>
+              <div class="st-dock-titlebar">
+                <span>Terrain Editor</span>
+                <button type="button" class="st-dock-close" data-close-dock="terrain" title="Close Terrain Editor">&times;</button>
+              </div>
+              <div id="st-view-terrain-editor" class="st-view-host" style="flex:1 1 auto;min-height:0;overflow:auto;"></div>
+            </section>
           </aside>
           <div class="st-split-v" id="st-split-left" hidden></div>
           <div class="st-center-col">
@@ -2659,6 +2667,8 @@ export function bootStudioWasmUi(): void {
     }
   });
   const leftCol = document.getElementById('st-left-col') as HTMLElement;
+  const dockToolbox = document.getElementById('st-dock-toolbox') as HTMLElement;
+  const dockTerrain = document.getElementById('st-dock-terrain') as HTMLElement;
   const splitLeft = document.getElementById('st-split-left') as HTMLElement;
   const tbMountEl = document.getElementById('st-tb-mount') as HTMLElement;
   const viewportWrap = document.getElementById('st-viewport-wrap') as HTMLElement;
@@ -4141,7 +4151,7 @@ export function bootStudioWasmUi(): void {
       return cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom;
     };
     const isInsideToolbox = (cx: number, cy: number) => {
-      if (!toolboxOpen || leftCol.hidden) return false;
+      if (!toolboxOpen || terrainEditorOpen || leftCol.hidden) return false;
       const r = leftCol.getBoundingClientRect();
       return cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom;
     };
@@ -4379,12 +4389,26 @@ export function bootStudioWasmUi(): void {
   }
 
   function renderToolbox(): void {
-    leftCol.hidden = !toolboxOpen;
-    splitLeft.hidden = !toolboxOpen;
-    if (!toolboxOpen) return;
+    const showLeft = toolboxOpen || terrainEditorOpen;
+    leftCol.hidden = !showLeft;
+    splitLeft.hidden = !showLeft;
+    if (!showLeft) {
+      dockToolbox.hidden = true;
+      dockTerrain.hidden = true;
+      return;
+    }
     leftCol.style.flexBasis = `${leftDockWidth}px`;
     leftCol.style.width = `${leftDockWidth}px`;
-    ensureToolboxMounted();
+    if (terrainEditorOpen) {
+      dockToolbox.hidden = true;
+      dockTerrain.hidden = false;
+      return;
+    }
+    dockTerrain.hidden = true;
+    dockToolbox.hidden = !toolboxOpen;
+    if (toolboxOpen) {
+      ensureToolboxMounted();
+    }
   }
 
   function logOutput(msg: string): void {
@@ -5301,7 +5325,31 @@ export function bootStudioWasmUi(): void {
     'layered_clothing_editor',
   ]);
 
+  function toggleTerrainEditor(force?: boolean): void {
+    const next = force !== undefined ? force : !terrainEditorOpen;
+    if (next === terrainEditorOpen && (next ? !dockTerrain.hidden : dockTerrain.hidden)) {
+      return;
+    }
+    terrainEditorOpen = next;
+    if (activeUtilityDock === 'terrain_editor') {
+      activeUtilityDock = null;
+      dockUtility.hidden = true;
+    }
+    renderToolbox();
+    if (terrainEditorOpen) {
+      studioViewRegistryRef?.open('terrain_editor');
+    } else {
+      studioViewRegistryRef?.close('terrain_editor');
+      glViewport.setTerrainBrush(null);
+    }
+    if (state) renderRibbon(state);
+  }
+
   function toggleUtilityDock(kind: UtilityDockKind | null): void {
+    if (kind === 'terrain_editor') {
+      toggleTerrainEditor();
+      return;
+    }
     const prev = activeUtilityDock;
     if (prev && STUDIO_VIEW_DOCK_IDS.has(prev)) {
       studioViewRegistryRef?.close(prev);
@@ -5770,7 +5818,7 @@ export function bootStudioWasmUi(): void {
       (actKey === 'toggleTagEditorDockAction' && activeUtilityDock === 'tag_editor') ||
       (actKey === 'toggleCodeSnippetsDockAction' && activeUtilityDock === 'code_snippets') ||
       (actKey === 'toggleGlobalWindControlDockAction' && activeUtilityDock === 'global_wind') ||
-      ((actKey === 'toggleTerrainToolsDockAction' || actKey === 'toggleTerrainToolsDockAliasAction') && activeUtilityDock === 'terrain_editor') ||
+      ((actKey === 'toggleTerrainToolsDockAction' || actKey === 'toggleTerrainToolsDockAliasAction') && terrainEditorOpen) ||
       ((actKey === 'materialManagerAction' || actKey === 'materialGeneratorAction') && activeUtilityDock === 'material_manager') ||
       (actKey === 'toggleTeamCreateDockAction' && activeUtilityDock === 'team_create') ||
       (actKey === 'toggleVideoRecordAction' && activeUtilityDock === 'video_recorder') ||
@@ -5842,6 +5890,7 @@ export function bootStudioWasmUi(): void {
       playContextMode,
       selectedPlayMode,
       toolboxOpen ? 1 : 0,
+      terrainEditorOpen ? 1 : 0,
       st.theme,
       st.docks?.explorer ? 1 : 0,
       st.docks?.properties ? 1 : 0,
@@ -6168,6 +6217,9 @@ export function bootStudioWasmUi(): void {
           rightDockWidth = 256;
           explorerPct = 50;
           toolboxOpen = true;
+          terrainEditorOpen = false;
+          studioViewRegistryRef?.close('terrain_editor');
+          glViewport.setTerrainBrush(null);
           activeUtilityDock = null;
           dockUtility.hidden = true;
           if (state) {
@@ -9398,6 +9450,7 @@ export function bootStudioWasmUi(): void {
     el.addEventListener('click', () => {
       const dock = (el as HTMLElement).dataset.closeDock;
       if (dock === 'toolbox') toggleToolbox(false);
+      else if (dock === 'terrain') toggleTerrainEditor(false);
       else if (dock === 'utility') toggleUtilityDock(null);
       else if (dock === 'explorer') dispatchEvent(9, 20);
       else if (dock === 'properties') dispatchEvent(9, 21);
