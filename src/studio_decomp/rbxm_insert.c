@@ -1581,8 +1581,8 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 		float px = is_part_class(nd->class_name) ? (nd->x + off_x) : drop_x;
 		float py = is_part_class(nd->class_name) ? (nd->y + off_y) : drop_y;
 		float pz = is_part_class(nd->class_name) ? (nd->z + off_z) : drop_z;
-		uint32_t id = rbx_ui_driver_add_node(pid, nd->name, nd->class_name, px, py, pz, nd->sx, nd->sy, nd->sz,
-		                                     nd->r, nd->g, nd->b, nd->transparency, nd->anchored, nd->can_collide);
+		uint32_t id = rbx_ui_driver_add_node(pid, nd->name, nd->class_name, px, py, pz, nd->sx, nd->sy, nd->sz, nd->r,
+		                                     nd->g, nd->b, nd->transparency, nd->anchored, nd->can_collide);
 		if (!id) {
 			g_ins.truncated = 1u;
 			break;
