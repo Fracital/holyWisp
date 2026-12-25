@@ -19,7 +19,7 @@ export interface TerrainMaterialDef {
   color: [number, number, number];
 }
 
-// 16 authentic Roblox terrain materials plus Water (normalized RGB [0..1]).
+// 17 authentic Roblox terrain materials plus Water (normalized RGB [0..1]).
 export const TERRAIN_MATERIALS: TerrainMaterialDef[] = [
   { id: 0, name: 'Grass', color: [106 / 255, 127 / 255, 63 / 255] },
   { id: 1, name: 'LeafyGrass', color: [115 / 255, 132 / 255, 74 / 255] },
@@ -38,14 +38,39 @@ export const TERRAIN_MATERIALS: TerrainMaterialDef[] = [
   { id: 14, name: 'Ice', color: [129 / 255, 194 / 255, 224 / 255] },
   { id: 15, name: 'CrackedLava', color: [232 / 255, 156 / 255, 74 / 255] },
   { id: 16, name: 'Water', color: [12 / 255, 84 / 255, 92 / 255] },
+  { id: 17, name: 'Cobblestone', color: [136 / 255, 132 / 255, 124 / 255] },
 ];
 
 export interface TerrainGenerateOpts {
   seed: number;
   size?: number;
+  sizeX?: number;
+  sizeY?: number;
+  sizeZ?: number;
   biomes: string[];
   amplitude?: number;
   seaLevel?: number;
+}
+
+export interface TerrainSnapshot {
+  heights: Float32Array;
+  materials: Uint8Array;
+  seaLevel: number | null;
+  hasTerrain: boolean;
+}
+
+export interface TerrainExportBlock {
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  r: number;
+  g: number;
+  b: number;
+  canCollide: boolean;
+  transparency: number;
 }
 
 export interface TerrainApplyBrushOpts {
@@ -212,10 +237,28 @@ export class StudioTerrainEngine {
 
   generate(opts: TerrainGenerateOpts): void {
     const seed = Number.isFinite(opts.seed) ? Math.floor(opts.seed) : 1337;
-    const amplitude = Number.isFinite(opts.amplitude) && (opts.amplitude as number) > 0 ? (opts.amplitude as number) : 28;
+    const hasSizeX = Number.isFinite(opts.sizeX) && (opts.sizeX as number) > 0;
+    const hasSizeZ = Number.isFinite(opts.sizeZ) && (opts.sizeZ as number) > 0;
+    const derivedSize =
+      hasSizeX && hasSizeZ
+        ? Math.max(opts.sizeX as number, opts.sizeZ as number)
+        : hasSizeX
+          ? (opts.sizeX as number)
+          : hasSizeZ
+            ? (opts.sizeZ as number)
+            : opts.size;
+    const amplitude =
+      Number.isFinite(opts.amplitude) && (opts.amplitude as number) > 0
+        ? (opts.amplitude as number)
+        : Number.isFinite(opts.sizeY) && (opts.sizeY as number) > 0
+          ? Math.max(8, (opts.sizeY as number) * 0.45)
+          : 28;
     const rawBiomes = Array.isArray(opts.biomes) && opts.biomes.length > 0 ? opts.biomes : ['Plains', 'Hills'];
     const biomeSet = new Set(rawBiomes.map((b) => b.trim().toLowerCase()));
-    const sizeLimit = Number.isFinite(opts.size) && (opts.size as number) > 0 ? clamp(opts.size as number, 32, this.worldSize) : this.worldSize;
+    const sizeLimit =
+      Number.isFinite(derivedSize) && (derivedSize as number) > 0
+        ? clamp(derivedSize as number, 32, this.worldSize)
+        : this.worldSize;
     const activeHalf = sizeLimit * 0.5;
 
     const hasWater = biomeSet.has('water');
@@ -513,6 +556,124 @@ export class StudioTerrainEngine {
     }
     this.hasTerrain = true;
     this.version++;
+  }
+
+  clearRegion(minX: number, minZ: number, maxX: number, maxZ: number): void {
+    const loX = Math.min(minX, maxX);
+    const hiX = Math.max(minX, maxX);
+    const loZ = Math.min(minZ, maxZ);
+    const hiZ = Math.max(minZ, maxZ);
+    const minG = this.worldToGrid(loX, loZ);
+    const maxG = this.worldToGrid(hiX, hiZ);
+    const ix0 = Math.max(0, Math.floor(minG.gx));
+    const ix1 = Math.min(this.gridSize, Math.ceil(maxG.gx));
+    const iz0 = Math.max(0, Math.floor(minG.gz));
+    const iz1 = Math.min(this.gridSize, Math.ceil(maxG.gz));
+    if (ix0 > ix1 || iz0 > iz1) return;
+
+    for (let gz = iz0; gz <= iz1; gz++) {
+      for (let gx = ix0; gx <= ix1; gx++) {
+        this.heights[this.idx(gx, gz)] = 0;
+      }
+    }
+    this.version++;
+  }
+
+  snapshot(): TerrainSnapshot {
+    return {
+      heights: new Float32Array(this.heights),
+      materials: new Uint8Array(this.materials),
+      seaLevel: this.seaLevel,
+      hasTerrain: this.hasTerrain,
+    };
+  }
+
+  restore(snap: TerrainSnapshot): void {
+    this.heights.set(snap.heights);
+    this.materials.set(snap.materials);
+    this.seaLevel = snap.seaLevel;
+    this.hasTerrain = snap.hasTerrain;
+    this.version++;
+  }
+
+  exportTerrainBlocks(maxBlocks = 384): TerrainExportBlock[] {
+    if (!this.hasTerrain) return [];
+    const safeMax = Math.max(1, Math.floor(maxBlocks));
+    const terrainCap = this.seaLevel !== null ? Math.max(0, safeMax - 1) : safeMax;
+    const blocks: TerrainExportBlock[] = [];
+
+    if (terrainCap > 0) {
+      let stride = Math.max(1, Math.ceil(this.gridSize / Math.sqrt(terrainCap)));
+      while (stride <= this.gridSize) {
+        blocks.length = 0;
+        let overflow = false;
+        for (let gz0 = 0; gz0 < this.gridSize && !overflow; gz0 += stride) {
+          const gz1 = Math.min(this.gridSize, gz0 + stride);
+          const cellCountZ = gz1 - gz0;
+          for (let gx0 = 0; gx0 < this.gridSize; gx0 += stride) {
+            const gx1 = Math.min(this.gridSize, gx0 + stride);
+            const cellCountX = gx1 - gx0;
+            let sumH = 0;
+            let count = 0;
+            for (let gz = gz0; gz <= gz1; gz++) {
+              for (let gx = gx0; gx <= gx1; gx++) {
+                sumH += this.heights[this.idx(gx, gz)];
+                count++;
+              }
+            }
+            const avgH = count > 0 ? sumH / count : 0;
+            // Skip flat zero and spawn clearing cells so exported parts never bury the Baseplate.
+            if (avgH <= 0.25) continue;
+            const cx = Math.min(this.gridSize, Math.floor((gx0 + gx1) * 0.5));
+            const cz = Math.min(this.gridSize, Math.floor((gz0 + gz1) * 0.5));
+            const mat = TERRAIN_MATERIALS[this.materials[this.idx(cx, cz)]] || TERRAIN_MATERIALS[0];
+            const sx = cellCountX * this.cellSize;
+            const sz = cellCountZ * this.cellSize;
+            const sy = Math.max(1, avgH);
+            blocks.push({
+              x: gx0 * this.cellSize - this.halfSize + sx * 0.5,
+              y: sy * 0.5,
+              z: gz0 * this.cellSize - this.halfSize + sz * 0.5,
+              sx,
+              sy,
+              sz,
+              r: Math.round(mat.color[0] * 255),
+              g: Math.round(mat.color[1] * 255),
+              b: Math.round(mat.color[2] * 255),
+              canCollide: true,
+              transparency: 0,
+            });
+            if (blocks.length > terrainCap) {
+              overflow = true;
+              break;
+            }
+          }
+        }
+        if (!overflow) break;
+        stride += 1;
+      }
+      if (blocks.length > terrainCap) {
+        blocks.length = terrainCap;
+      }
+    }
+
+    if (this.seaLevel !== null && blocks.length < safeMax) {
+      blocks.push({
+        x: 0,
+        y: this.seaLevel - 0.5,
+        z: 0,
+        sx: this.worldSize,
+        sy: 1,
+        sz: this.worldSize,
+        r: 12,
+        g: 84,
+        b: 92,
+        canCollide: false,
+        transparency: 0.45,
+      });
+    }
+
+    return blocks;
   }
 
   clear(): void {

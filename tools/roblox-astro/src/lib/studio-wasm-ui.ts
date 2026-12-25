@@ -27,6 +27,7 @@ import {
 import { StudioTerrainEngine } from './studio-terrain-engine';
 import {
   createStudioViewRegistry,
+  resetTerrainBrushUiState,
   type StudioViewRegistry,
   type StudioViewContext,
 } from './studio-views';
@@ -801,6 +802,10 @@ export function bootStudioWasmUi(): void {
     for (let i = startIdx; i < lines.length; i++) {
       const cleaned = normalizeOutputMessage(String(lines[i] ?? ''));
       if (!cleaned) continue;
+      if (/^\s*-\s+(Edit|Client|Server)\s*$/.test(cleaned)) {
+        const last = outputEntries[outputEntries.length - 1];
+        if (last && last.text.trim() === cleaned.trim()) continue;
+      }
       outputEntries.push({
         ts: formatOutputTimestamp(),
         level: classifyOutputLevel(cleaned),
@@ -905,6 +910,8 @@ export function bootStudioWasmUi(): void {
   let playIframe: HTMLIFrameElement | null = null;
   let liveRoomId = '';
   let syncedRoomId = '';
+  let initModeSentForRoom = '';
+  let terrainSyncTimer: number | null = null;
   let livePollSeq = 0;
   interface LiveDynPart {
     id: number;
@@ -923,6 +930,8 @@ export function bootStudioWasmUi(): void {
     canCollide: boolean;
     shape: number;
     yaw?: number;
+    material?: string;
+    transparency?: number;
   }
   interface LivePlayer {
     label: string;
@@ -1049,6 +1058,48 @@ export function bootStudioWasmUi(): void {
       renderExplorer(state);
       renderProperties(state);
     }
+  }
+
+  async function syncTerrainToLiveRoom(rid: string): Promise<void> {
+    if (!playMode || !rid) return;
+    const blocks = terrainEngine.exportTerrainBlocks(384);
+    try {
+      const resp = await fetch(`/rcc/rooms/${encodeURIComponent(rid)}/terrain`, {
+        method: blocks.length > 0 ? 'PUT' : 'DELETE',
+        credentials: 'include',
+        ...(blocks.length > 0
+          ? {
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ blocks }),
+            }
+          : { headers: { Accept: 'application/json' } }),
+      });
+      if (!resp.ok) {
+        const body = await resp.text().catch(() => '');
+        const detail = body.trim().slice(0, 100);
+        logOutput(`Terrain sync failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logOutput(`Terrain sync error: ${msg}`);
+    }
+  }
+
+  function scheduleTerrainSync(rid: string, immediate = false): void {
+    if (terrainSyncTimer !== null) {
+      window.clearTimeout(terrainSyncTimer);
+      terrainSyncTimer = null;
+    }
+    if (immediate) {
+      void syncTerrainToLiveRoom(rid);
+      return;
+    }
+    terrainSyncTimer = window.setTimeout(() => {
+      terrainSyncTimer = null;
+      if (playMode && liveRoomId === rid) {
+        void syncTerrainToLiveRoom(rid);
+      }
+    }, 200);
   }
 
   function serializeEditParts(): Array<Record<string, unknown>> {
@@ -1184,9 +1235,13 @@ export function bootStudioWasmUi(): void {
         const isNew = rid !== liveRoomId;
         liveRoomId = rid;
         if (playMode) {
-          sendInitModeEnvelope(activePlayMode);
+          if (type === 'play_frame_ready' && initModeSentForRoom !== rid) {
+            initModeSentForRoom = rid;
+            sendInitModeEnvelope(activePlayMode);
+          }
           if (syncedRoomId !== rid) {
             void syncEditPartsToLiveRoom(rid);
+            void syncTerrainToLiveRoom(rid);
           } else if (isNew) {
             void pollLiveRoom();
           }
@@ -1244,9 +1299,14 @@ export function bootStudioWasmUi(): void {
       window.clearInterval(livePollTimer);
       livePollTimer = null;
     }
+    if (terrainSyncTimer !== null) {
+      window.clearTimeout(terrainSyncTimer);
+      terrainSyncTimer = null;
+    }
     livePollSeq++;
     liveRoomId = '';
     syncedRoomId = '';
+    initModeSentForRoom = '';
     livePlayers = [];
     liveDynParts = [];
     selectedLivePartId = null;
@@ -1336,6 +1396,11 @@ export function bootStudioWasmUi(): void {
           canCollide: obj.canCollide === undefined ? true : Boolean(obj.canCollide),
           shape: Number(obj.shape ?? 1),
           yaw: prevYaw,
+          material: typeof obj.material === 'string' && obj.material ? obj.material : undefined,
+          transparency:
+            typeof obj.transparency === 'number' && Number.isFinite(obj.transparency)
+              ? Math.max(0, Math.min(1, obj.transparency))
+              : undefined,
         });
       }
     }
@@ -1406,6 +1471,8 @@ export function bootStudioWasmUi(): void {
     anchored?: boolean;
     shape?: number;
     nearPlayer?: boolean;
+    material?: string;
+    transparency?: number;
   }): Promise<void> {
     if (!liveRoomId) {
       logOutput('Cannot spawn Part: waiting for active room ID.');
@@ -1427,6 +1494,8 @@ export function bootStudioWasmUi(): void {
     if (opts?.x !== undefined) payload.x = opts.x;
     if (opts?.y !== undefined) payload.y = opts.y;
     if (opts?.z !== undefined) payload.z = opts.z;
+    if (opts?.material !== undefined) payload.material = opts.material;
+    if (opts?.transparency !== undefined) payload.transparency = opts.transparency;
     try {
       const resp = await fetch(`/rcc/rooms/${encodeURIComponent(roomId)}/spawn`, {
         method: 'POST',
@@ -1497,6 +1566,8 @@ export function bootStudioWasmUi(): void {
           anchored: typeof patch.anchored === 'boolean' ? patch.anchored : cur.anchored,
           canCollide: typeof patch.canCollide === 'boolean' ? patch.canCollide : cur.canCollide,
           yaw: typeof patch.yaw === 'number' ? patch.yaw : cur.yaw,
+          material: typeof patch.material === 'string' ? patch.material : cur.material,
+          transparency: typeof patch.transparency === 'number' ? Math.max(0, Math.min(1, patch.transparency)) : cur.transparency,
         };
       }
       if (state) {
@@ -1579,8 +1650,11 @@ export function bootStudioWasmUi(): void {
   }
 
   function deleteSelectedItems(): void {
-    if (playMode && selectedLivePartId !== null) {
-      void deleteLivePart(selectedLivePartId);
+    if (playMode) {
+      if (selectedLiveNodeKey !== null) return;
+      if (selectedLivePartId !== null) {
+        void deleteLivePart(selectedLivePartId);
+      }
       return;
     }
     const ids = (
@@ -1644,6 +1718,8 @@ export function bootStudioWasmUi(): void {
       anchored: src.anchored,
       shape: src.shape,
       nearPlayer: false,
+      ...(src.material ? { material: src.material } : {}),
+      ...(src.transparency !== undefined ? { transparency: src.transparency } : {}),
     });
   }
 
@@ -2798,7 +2874,29 @@ export function bootStudioWasmUi(): void {
   let inMultiBroadcast = false;
 
   const applySelectionClick = (id: number, mods?: { ctrlKey?: boolean; shiftKey?: boolean; metaKey?: boolean }) => {
-    selectedLivePartId = null;
+    if (playMode) {
+      if (liveDynParts.some((p) => p.id === id)) {
+        selectedLivePartId = id;
+        selectedLiveNodeKey = null;
+        selectedIds.clear();
+        selectedIds.add(id);
+        viewportDirty = true;
+        glViewport.markDirty();
+        if (state) {
+          renderExplorer(state);
+          renderProperties(state);
+          renderRibbon(state);
+          if (playContextMode === 'Server') {
+            glViewport.render(buildRenderStateForViewport(state), selectedIds);
+          }
+        }
+        return;
+      }
+      selectedLivePartId = null;
+      selectedLiveNodeKey = null;
+    } else {
+      selectedLivePartId = null;
+    }
     const isMod = Boolean(mods?.ctrlKey || mods?.shiftKey || mods?.metaKey);
     if (isMod && id > 0) {
       if (selectedIds.size === 0 && state && state.selectedId > 0) {
@@ -2856,6 +2954,7 @@ export function bootStudioWasmUi(): void {
     },
     onMovePart: (id: number, x: number, y: number, z: number) => {
       if (playMode) {
+        if (!liveDynParts.some((p) => p.id === id)) return;
         scheduleLivePartUpdate(id, { x, y, z });
         viewportDirty = true;
         return;
@@ -2864,6 +2963,7 @@ export function bootStudioWasmUi(): void {
     },
     onScalePart: (id: number, sx: number, sy: number, sz: number, x: number, y: number, z: number) => {
       if (playMode) {
+        if (!liveDynParts.some((p) => p.id === id)) return;
         scheduleLivePartUpdate(id, { sx, sy, sz, x, y, z });
         viewportDirty = true;
         return;
@@ -2873,6 +2973,7 @@ export function bootStudioWasmUi(): void {
     },
     onRotatePart: (id: number, rx: number, ry: number, rz: number) => {
       if (playMode) {
+        if (!liveDynParts.some((p) => p.id === id)) return;
         scheduleLivePartUpdate(id, { yaw: ry });
         viewportDirty = true;
         return;
@@ -2883,6 +2984,7 @@ export function bootStudioWasmUi(): void {
       if (ops.length === 0) return;
       if (playMode) {
         for (const op of ops) {
+          if (!liveDynParts.some((p) => p.id === op.id)) continue;
           const patch: Record<string, number> = {};
           if (op.x !== undefined && op.y !== undefined && op.z !== undefined) {
             patch.x = op.x;
@@ -2995,12 +3097,28 @@ export function bootStudioWasmUi(): void {
     toggleUtilityDock: (kind: string | null) => toggleUtilityDock(kind as UtilityDockKind | null),
     logOutput,
     terrainEngine,
+    isPlayMode: () => playMode,
+    onTerrainChanged: (immediate?: boolean) => {
+      viewportDirty = true;
+      glViewport.markDirty();
+      if (playMode && liveRoomId) {
+        scheduleTerrainSync(liveRoomId, Boolean(immediate));
+      }
+    },
     setTerrainBrush: (brush: TerrainBrushState | null) => {
       glViewport.setTerrainBrush(brush);
       viewportDirty = true;
       glViewport.markDirty();
     },
     applyMaterial: (materialName: string, color?: [number, number, number]) => {
+      if (playMode) {
+        if (selectedLivePartId === null) return;
+        void updateLivePart(selectedLivePartId, {
+          material: materialName,
+          ...(color ? { r: color[0], g: color[1], b: color[2] } : {}),
+        });
+        return;
+      }
       const ids = getSelectedPartIdsForView();
       if (ids.length === 0) {
         return;
@@ -3021,6 +3139,16 @@ export function bootStudioWasmUi(): void {
       avgColor: [number, number, number],
       baseMaterial: string,
     ) => {
+      if (playMode) {
+        if (selectedLivePartId === null) return;
+        void updateLivePart(selectedLivePartId, {
+          material: baseMaterial,
+          r: avgColor[0],
+          g: avgColor[1],
+          b: avgColor[2],
+        });
+        return;
+      }
       const ids = getSelectedPartIdsForView();
       if (ids.length === 0) {
         return;
@@ -3240,7 +3368,7 @@ export function bootStudioWasmUi(): void {
     if (isRenameOnly && explorerCtrl && arg) {
       explorerCtrl.updateRowName(id || (state?.selectedId ?? 0), arg);
     }
-    skipExplorerInRenderUi = isPropNonStruct || isSelectOnly || (isRenameOnly && Boolean(explorerCtrl));
+    skipExplorerInRenderUi = (isPropNonStruct || isSelectOnly || isRenameOnly) && Boolean(explorerCtrl && !playMode);
     lastRenderKey = '';
     try {
       renderUi();
@@ -3826,6 +3954,20 @@ export function bootStudioWasmUi(): void {
     setStatus(msg);
     if (!ok) {
       dispatchEvent(27, 0, msg.slice(0, 155));
+    } else {
+      const loadedState = syncState();
+      extractSkyboxAndMeshes(bytes, 0, 1);
+      const loadedParts = loadedState?.parts || [];
+      const focusTarget =
+        loadedParts.find((p) => p.className === 'SpawnLocation') ||
+        loadedParts.find((p) => p.name.toLowerCase() !== 'baseplate') ||
+        loadedParts[0] ||
+        null;
+      if (focusTarget) {
+        glViewport.focusPart(focusTarget);
+      }
+      viewportDirty = true;
+      glViewport.markDirty();
     }
     // Ensure we are on Place Editor screen if a place loaded.
     if (ok && state && state.screen === 0) {
@@ -3850,7 +3992,6 @@ export function bootStudioWasmUi(): void {
       { label: 'Publish to Roblox', icon: imgIcon(ICON_MAP.fileMenu.publish, 16), cmd: 'publish', sep: true },
       { label: 'Game Settings', icon: imgIcon(ICON_MAP.fileMenu.gameSettings, 16), cmd: 'game_settings' },
       { label: 'Studio Settings', icon: imgIcon(ICON_MAP.fileMenu.studioSettings, 16), cmd: 'studio_settings' },
-      { label: 'Beta Features', icon: imgIcon(ICON_MAP.fileMenu.betaFeatures, 16), cmd: 'beta_features' },
       { label: 'Customize Shortcuts', icon: imgIcon(ICON_MAP.fileMenu.shortcuts, 16), cmd: 'customize_shortcuts' },
       { label: 'Manage Plugins', icon: imgIcon(ICON_MAP.fileMenu.plugins, 16), cmd: 'manage_plugins', sep: true },
       { label: 'About Roblox Studio', icon: imgIcon(ICON_MAP.fileMenu.about, 16), cmd: 'about_studio' },
@@ -4425,6 +4566,13 @@ export function bootStudioWasmUi(): void {
         return;
       }
       if (playMode) {
+        if (playContextMode === 'Server') {
+          const hit = vp.raycastSurface
+            ? vp.raycastSurface(ev.clientX, ev.clientY)
+            : { ...raycastGroundPlane(ev.clientX, ev.clientY), nx: 0, ny: 1, nz: 0, hitId: 0 };
+          void insertToolboxItem(item, hit.x, hit.y, hit.z);
+          return;
+        }
         const rect = viewportWrap.getBoundingClientRect();
         const u = rect.width > 0 ? Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)) : 0.5;
         const v = rect.height > 0 ? Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height)) : 0.5;
@@ -4655,11 +4803,104 @@ export function bootStudioWasmUi(): void {
   }
 
   async function insertToolboxItem(item: ToolboxItem, dropX: number, dropY: number, dropZ: number): Promise<boolean> {
-    if (!exp || !mem) return false;
     const cat = item.category || toolboxCtrl?.getState().category || 'models';
     const assetId = Number(item.assetId || 0);
     const assetTypeId = Number(item.assetTypeId || 0);
     const cleanName = String(item.name || '').trim().slice(0, 44);
+
+    // Plugins install into Plugin Manager instead of dumping their RBXM (e.g. SyncAPI) into Workspace.
+    if (cat === 'plugins' || assetTypeId === 38 || /\(plugin\)/i.test(cleanName)) {
+      try {
+        const key = 'rbx_studio_installed_plugins';
+        const raw = localStorage.getItem(key);
+        const list = raw ? (JSON.parse(raw) as Array<{ assetId: number; name: string; creatorName: string; enabled: boolean }>) : [];
+        if (!list.some((p) => p.assetId === assetId && assetId > 0) && !list.some((p) => p.name === cleanName && assetId <= 0)) {
+          list.push({
+            assetId,
+            name: cleanName || 'Plugin',
+            creatorName: String(item.creatorName || 'Roblox'),
+            enabled: true,
+          });
+          localStorage.setItem(key, JSON.stringify(list));
+        }
+      } catch {
+        // ignore storage quota errors
+      }
+      toolboxCtrl?.recordRecent({ ...item, category: 'plugins' });
+      openUtilityDock('plugin_manager');
+      return true;
+    }
+
+    if (playMode) {
+      if (!liveRoomId) {
+        logOutput('Cannot insert Toolbox item: waiting for active room ID.');
+        return false;
+      }
+      const isClick = dropX === 0 && dropY === 0 && dropZ === 0;
+      const baseX = dropX;
+      const baseY = dropY + 1;
+      const baseZ = dropZ;
+      if (assetId > 0 && exp && mem && assetTypeId !== 3 && cat !== 'audio' && assetTypeId !== 13 && cat !== 'decals') {
+        const fetchRes = await fetchToolboxAsset(assetId, { name: cleanName, category: cat });
+        if (fetchRes.ok && fetchRes.bytes && fetchRes.bytes.byteLength > 0) {
+          const bytes = fetchRes.bytes;
+          const prevPartIds = new Set((state?.parts || []).map((p) => p.id));
+          exp.rbx_wasm_reset_arena();
+          scratchPtr = 0;
+          const ptr = exp.rbx_wasm_alloc(bytes.length);
+          if (ptr) {
+            new Uint8Array(mem.buffer).set(bytes, ptr);
+            const rootId = exp.rbx_studio_wasm_insert_rbxm(ptr, bytes.length, baseX, baseY, baseZ);
+            if (rootId) {
+              const afterState = syncState();
+              const parsedParts = (afterState?.parts || []).filter((p) => !prevPartIds.has(p.id)).slice(0, 24);
+              const extracted = parsedParts.map((p) => ({
+                name: p.name || cleanName || 'Part',
+                x: p.x,
+                y: p.y,
+                z: p.z,
+                sx: p.sx,
+                sy: p.sy,
+                sz: p.sz,
+                r: p.r,
+                g: p.g,
+                b: p.b,
+                anchored: Boolean(p.anchored),
+                shape: partShapeCode(p.className),
+                material: p.material,
+                transparency: p.transparency,
+              }));
+              dispatchEvent(10, rootId);
+              dispatchEvent(9, 26, '');
+              if (extracted.length > 0) {
+                for (const ep of extracted) {
+                  await spawnLivePart({
+                    ...ep,
+                    nearPlayer: isClick,
+                  });
+                }
+                toolboxCtrl?.recordRecent({ ...item, category: cat });
+                return true;
+              }
+            }
+          }
+        }
+      }
+      await spawnLivePart({
+        name: cleanName || 'ToolboxPart',
+        ...(isClick ? {} : { x: baseX, y: baseY, z: baseZ }),
+        sx: 4,
+        sy: 2,
+        sz: 4,
+        anchored: true,
+        shape: 1,
+        nearPlayer: isClick,
+      });
+      toolboxCtrl?.recordRecent({ ...item, category: cat });
+      return true;
+    }
+
+    if (!exp || !mem) return false;
 
     if (assetTypeId === 3 || cat === 'audio') {
       dispatchEvent(24, 0, 'Sound');
@@ -4681,23 +4922,6 @@ export function bootStudioWasmUi(): void {
         if (assetId > 0) dispatchEvent(19, selId, `texture=rbxassetid://${assetId}`);
         notifyExplorerInserted(selId);
       }
-      toolboxCtrl?.recordRecent({ ...item, category: cat });
-      return true;
-    }
-
-    if (playMode && liveRoomId) {
-      await spawnLivePart({
-        name: cleanName || 'ToolboxPart',
-        x: dropX,
-        y: dropY + 1,
-        z: dropZ,
-        sx: 4,
-        sy: 2,
-        sz: 4,
-        anchored: true,
-        shape: 1,
-        nearPlayer: false,
-      });
       toolboxCtrl?.recordRecent({ ...item, category: cat });
       return true;
     }
@@ -5204,6 +5428,15 @@ export function bootStudioWasmUi(): void {
                 : 0
               : 0;
           dispatchEvent(24, targetId, def.insertClass);
+          expandedIds.add(1);
+          if (targetId >= 100) expandedIds.add(targetId);
+          const nextState = syncState();
+          if (nextState) {
+            const newId = nextState.selectedId || targetId;
+            if (newId >= 100) notifyExplorerInserted(newId);
+            renderExplorer(nextState);
+            renderProperties(nextState, true);
+          }
           return;
         }
         if (anchorVerb > 0) {
@@ -5224,6 +5457,7 @@ export function bootStudioWasmUi(): void {
     scriptSources: Map<number, string>;
     scriptSavedSources: Map<number, string>;
     activeDocTab: 'place' | number;
+    terrainSnapshot?: ReturnType<StudioTerrainEngine['snapshot']>;
   }
   let prePlaySnapshot: PrePlaySnapshot | null = null;
 
@@ -5334,6 +5568,7 @@ export function bootStudioWasmUi(): void {
       scriptSources: new Map(scriptSourceStore),
       scriptSavedSources: new Map(scriptSavedSourceStore),
       activeDocTab,
+      terrainSnapshot: terrainEngine.snapshot(),
     };
     ensureLiveChannel();
     clearLiveRoomState();
@@ -5354,7 +5589,11 @@ export function bootStudioWasmUi(): void {
     updateTelemetryPill();
     const pid = Number(activePlaceId) > 0 ? activePlaceId : '1818';
     const placeName = state?.placeTitle || 'Baseplate';
-    const src = `/play-frame?placeId=${encodeURIComponent(pid)}&placeName=${encodeURIComponent(placeName)}&roomId=studio-${encodeURIComponent(pid)}&embed=studio&studioMode=${encodeURIComponent(mode)}`;
+    let src = `/play-frame?placeId=${encodeURIComponent(pid)}&placeName=${encodeURIComponent(placeName)}&roomId=studio-${encodeURIComponent(pid)}&embed=studio&studioMode=${encodeURIComponent(mode)}`;
+    if (mode === 'playHere') {
+      const cam = glViewport.getCameraState();
+      src += `&spawnX=${encodeURIComponent(cam.x.toFixed(2))}&spawnY=${encodeURIComponent(cam.y.toFixed(2))}&spawnZ=${encodeURIComponent(cam.z.toFixed(2))}&spawnYaw=${encodeURIComponent(cam.yaw.toFixed(4))}`;
+    }
     if (playIframe) {
       playIframe.remove();
       playIframe = null;
@@ -5370,11 +5609,8 @@ export function bootStudioWasmUi(): void {
     );
     iframe.allowFullscreen = true;
     iframe.addEventListener('load', () => {
-      if (playMode && playIframe === iframe) {
-        sendInitModeEnvelope(activePlayMode);
-        if (playContextMode === 'Client') {
-          iframe.focus();
-        }
+      if (playMode && playIframe === iframe && playContextMode === 'Client') {
+        iframe.focus();
       }
     });
     if (playContextMode === 'Server') {
@@ -5426,18 +5662,18 @@ export function bootStudioWasmUi(): void {
       liveDragFlushTimer = null;
     }
     pendingLiveDragPatches.clear();
+    if (playIframe) {
+      playIframe.remove();
+      playIframe = null;
+    }
     clearLiveRoomState();
     if (rid) {
-      void fetch(`/rcc/rooms/${encodeURIComponent(rid)}`, {
+      void fetch(`/rcc/rooms/${encodeURIComponent(rid)}?force=1`, {
         method: 'DELETE',
         credentials: 'include',
       }).catch(() => {});
     }
     resetTelemetryPill();
-    if (playIframe) {
-      playIframe.remove();
-      playIframe = null;
-    }
     canvas.hidden = false;
     canvas.style.display = '';
     viewportDirty = true;
@@ -5455,6 +5691,10 @@ export function bootStudioWasmUi(): void {
         if (!scriptSavedSourceStore.has(k)) scriptSavedSourceStore.set(k, v);
       }
       activeDocTab = prePlaySnapshot.activeDocTab;
+      if (prePlaySnapshot.terrainSnapshot !== undefined) {
+        terrainEngine.restore(prePlaySnapshot.terrainSnapshot);
+        glViewport.markDirty();
+      }
       prePlaySnapshot = null;
     }
     renderDocTabs();
@@ -5499,6 +5739,7 @@ export function bootStudioWasmUi(): void {
       studioViewRegistryRef?.open('terrain_editor');
     } else {
       studioViewRegistryRef?.close('terrain_editor');
+      resetTerrainBrushUiState();
       glViewport.setTerrainBrush(null);
     }
     if (state) renderRibbon(state);
@@ -5936,7 +6177,10 @@ export function bootStudioWasmUi(): void {
     const isGizmoActive = gIdx !== undefined && st.gizmoTool === gIdx;
     const isToolboxActive = (b.action === 'luaToolboxAction' || b.id === 'luaToolboxAction' || b.label === 'Toolbox') && toolboxOpen;
     const actKey = b.action || b.id || '';
-    const selPartObj = (st.parts || []).find((p) => p.id === st.selectedId);
+    const selPartObj =
+      playMode && selectedLivePartId !== null
+        ? liveDynParts.find((p) => p.id === selectedLivePartId)
+        : (st.parts || []).find((p) => p.id === st.selectedId);
     const isExtraActive =
       ((actKey === 'anchorAction' || b.label === 'Anchor') && Boolean(selPartObj?.anchored)) ||
       ((actKey === 'lockAction' || actKey === 'lockToolAction' || b.label === 'Lock') &&
@@ -6400,6 +6644,7 @@ export function bootStudioWasmUi(): void {
           toolboxOpen = true;
           terrainEditorOpen = false;
           studioViewRegistryRef?.close('terrain_editor');
+          resetTerrainBrushUiState();
           glViewport.setTerrainBrush(null);
           activeUtilityDock = null;
           dockUtility.hidden = true;
@@ -6423,13 +6668,6 @@ export function bootStudioWasmUi(): void {
         else if (action === 'resizeAction' || lbl === 'Scale') dispatchEvent(25, 2);
         else if (action === 'advRotateAction' || lbl === 'Rotate') {
           dispatchEvent(25, 3);
-          if (playMode && selectedLivePartId !== null) {
-            const live = liveDynParts.find((p) => p.id === selectedLivePartId);
-            if (live) {
-              const nextYaw = (live.yaw ?? 0) + Math.PI / 4;
-              void updateLivePart(live.id, { yaw: nextYaw });
-            }
-          }
         }
         else if (action === 'toggleBasicObjectsDockAction' || lbl === 'Insert Object') {
           setModalAnchor('insert_object', htmlEl);
@@ -6443,7 +6681,11 @@ export function bootStudioWasmUi(): void {
           dispatchEvent(14, 0, 'game_settings');
         }
         else if (action === 'insertBasicObject' || id === 'insertBasicObject' || lbl === 'Spawn') {
-          dispatchEvent(24, 0, 'SpawnLocation');
+          if (playMode) {
+            void spawnLivePart({ name: 'SpawnLocation', nearPlayer: true, sx: 12, sy: 1, sz: 12, anchored: true, shape: 1 });
+          } else {
+            dispatchEvent(24, 0, 'SpawnLocation');
+          }
         }
         else if (action === 'insertModelAction' || id === 'insertModelAction') {
           pickAndInsertModelFile();
@@ -6467,10 +6709,14 @@ export function bootStudioWasmUi(): void {
         ) {
           openRibbonSplitMenu('toggleUIMenuAction', htmlEl);
         }
-        else if (
-          !playMode &&
-          (action === 'anchorAction' || id === 'anchorAction' || lbl === 'Anchor')
-        ) {
+        else if (action === 'anchorAction' || id === 'anchorAction' || lbl === 'Anchor') {
+          if (playMode) {
+            if (selectedLivePartId !== null) {
+              const live = liveDynParts.find((p) => p.id === selectedLivePartId);
+              if (live) void updateLivePart(live.id, { anchored: !live.anchored });
+            }
+            return;
+          }
           const sel = (state?.parts || []).find((p) => p.id === state?.selectedId);
           if (sel) {
             const next = !sel.anchored;
@@ -6479,6 +6725,9 @@ export function bootStudioWasmUi(): void {
           }
         }
         else if (action === 'lockAction' || id === 'lockAction' || action === 'lockToolAction' || id === 'lockToolAction' || lbl === 'Lock') {
+          if (playMode) {
+            return;
+          }
           const selId = state?.selectedId || 0;
           if (selId >= 100) {
             if (lockedPartIds.has(selId)) {
@@ -6696,9 +6945,8 @@ export function bootStudioWasmUi(): void {
               copiedLivePart = { ...live };
             }
             void deleteLivePart(selectedLivePartId);
-          } else {
-            deleteSelectedItems();
           }
+          return;
         } else if (
           playMode &&
           (action === 'copyAction' || id === 'copyAction' || lbl === 'Copy')
@@ -6706,9 +6954,8 @@ export function bootStudioWasmUi(): void {
           const live = selectedLivePartId !== null ? liveDynParts.find((p) => p.id === selectedLivePartId) : null;
           if (live) {
             copiedLivePart = { ...live };
-          } else {
-            dispatchEvent(9, verb);
           }
+          return;
         } else if (
           playMode &&
           (action === 'duplicateSelectionAction' ||
@@ -6718,9 +6965,8 @@ export function bootStudioWasmUi(): void {
           const live = selectedLivePartId !== null ? liveDynParts.find((p) => p.id === selectedLivePartId) : null;
           if (live) {
             void duplicateLivePart(live);
-          } else {
-            dispatchEvent(9, verb);
           }
+          return;
         } else if (
           playMode &&
           (action === 'pasteAction' || id === 'pasteAction' || lbl === 'Paste')
@@ -6730,44 +6976,32 @@ export function bootStudioWasmUi(): void {
             (selectedLivePartId !== null ? liveDynParts.find((p) => p.id === selectedLivePartId) : null);
           if (src) {
             void duplicateLivePart(src);
-          } else {
-            dispatchEvent(9, verb);
           }
+          return;
         } else if (
           playMode &&
-          (action === 'anchorAction' || id === 'anchorAction' || lbl === 'Anchor') &&
-          selectedLivePartId !== null
+          (action === 'groupSelectionAction' ||
+            id === 'groupSelectionAction' ||
+            lbl === 'Group')
         ) {
-          const live = liveDynParts.find((p) => p.id === selectedLivePartId);
-          if (live) {
-            void updateLivePart(live.id, { anchored: !live.anchored });
-          }
+          return;
         } else if (
           playMode &&
-          (action === 'actionColorSelector' || lbl === 'Color') &&
-          selectedLivePartId !== null
+          (action === 'actionColorSelector' ||
+            action === 'colorAction' ||
+            id === 'colorAction' ||
+            lbl === 'Color')
         ) {
-          const live = liveDynParts.find((p) => p.id === selectedLivePartId);
-          if (live) {
-            const existing = document.getElementById('st-live-prop-color') as HTMLInputElement | null;
-            if (existing) {
-              existing.click();
-            } else {
-              const picker = document.createElement('input');
-              picker.type = 'color';
-              picker.value = rgbToHex(live.r, live.g, live.b);
-              picker.style.position = 'fixed';
-              picker.style.left = '-9999px';
-              document.body.appendChild(picker);
-              picker.addEventListener('change', () => {
-                const rgb = hexToRgb(picker.value);
-                if (rgb) void updateLivePart(live.id, rgb);
-                picker.remove();
+          if (selectedLivePartId !== null) {
+            const live = liveDynParts.find((p) => p.id === selectedLivePartId);
+            if (live) {
+              const hex = rgbToHex(live.r, live.g, live.b);
+              openSpectrumColorPicker(htmlEl, hex, (r, g, b) => {
+                void updateLivePart(live.id, { r, g, b });
               });
-              picker.addEventListener('blur', () => picker.remove());
-              picker.click();
             }
           }
+          return;
         } else if (
           !playMode &&
           (action === 'duplicateSelectionAction' ||
@@ -6997,7 +7231,22 @@ export function bootStudioWasmUi(): void {
           const renderLiveExtras = (items: LiveExtraItem[], curDepth: number) => {
             for (const ex of items) {
               const exHasKids = Boolean(ex.children && ex.children.length > 0);
-              const exOpen = Boolean(ex.liveNodeKey && expandedLiveNodes.has(ex.liveNodeKey));
+              const exMatchesSelf =
+                !q ||
+                ex.label.toLowerCase().includes(q) ||
+                ex.className.toLowerCase().includes(q);
+              const childMatches = (list?: LiveExtraItem[]): boolean => {
+                if (!list) return false;
+                return list.some(
+                  (c) =>
+                    c.label.toLowerCase().includes(q) ||
+                    c.className.toLowerCase().includes(q) ||
+                    childMatches(c.children),
+                );
+              };
+              const exMatchesKids = q ? childMatches(ex.children) : false;
+              if (q && !exMatchesSelf && !exMatchesKids) continue;
+              const exOpen = Boolean(ex.liveNodeKey && (q ? exMatchesKids : expandedLiveNodes.has(ex.liveNodeKey)));
               const isLiveSel =
                 (ex.livePartId !== undefined && selectedLivePartId === ex.livePartId) ||
                 (ex.liveNodeKey !== undefined && selectedLiveNodeKey === ex.liveNodeKey);
@@ -7649,6 +7898,19 @@ export function bootStudioWasmUi(): void {
       !selPartForCache && (selNodeForCache?.className === 'Model' || selNodeForCache?.className === 'Tool')
         ? getDescendantParts(st, st.selectedId)
         : [];
+    const liveSelPartForCache =
+      playMode && selectedLivePartId !== null
+        ? liveDynParts.find((p) => p.id === selectedLivePartId) ?? null
+        : null;
+    const liveSelPlayerForCache =
+      playMode && selectedLiveNodeKey !== null
+        ? (() => {
+            const pKey = selectedLiveNodeKey.split(':')[1] || '';
+            return livePlayers.find(
+              (p, idx) => String(p.accountId || p.sessionId || p.slot || `${p.label}-${idx}`) === pKey,
+            ) ?? null;
+          })()
+        : null;
     const propsKey = JSON.stringify({
       selKeyNow,
       filter: propFilterText,
@@ -7669,7 +7931,32 @@ export function bootStudioWasmUi(): void {
         : null,
       cparts: containerPartsForCache.map((p) => [p.id, p.name, p.x, p.y, p.z, p.sx, p.sy, p.sz]),
       props: st.properties,
+      playMode,
       liveLen: playMode ? liveDynParts.length + livePlayers.length : 0,
+      livePart: liveSelPartForCache
+        ? [
+            liveSelPartForCache.id,
+            liveSelPartForCache.name,
+            liveSelPartForCache.className,
+            liveSelPartForCache.x, liveSelPartForCache.y, liveSelPartForCache.z,
+            liveSelPartForCache.sx, liveSelPartForCache.sy, liveSelPartForCache.sz,
+            liveSelPartForCache.r, liveSelPartForCache.g, liveSelPartForCache.b,
+            liveSelPartForCache.anchored,
+            liveSelPartForCache.canCollide,
+            liveSelPartForCache.material || 'Plastic',
+            liveSelPartForCache.transparency ?? 0,
+          ]
+        : null,
+      livePlayer: liveSelPlayerForCache
+        ? [
+            selectedLiveNodeKey,
+            liveSelPlayerForCache.label,
+            liveSelPlayerForCache.x,
+            liveSelPlayerForCache.y,
+            liveSelPlayerForCache.z,
+            liveSelPlayerForCache.equippedTool,
+          ]
+        : null,
     });
     if (!force && !selChanged && propsKey === lastPropsKey && propsBody.children.length > 0) return;
     lastPropsSelKey = selKeyNow;
@@ -7740,15 +8027,28 @@ export function bootStudioWasmUi(): void {
     if (playMode && selectedLivePartId !== null) {
       const live = liveDynParts.find((p) => p.id === selectedLivePartId);
       if (live) {
+        const propsTitleEl = dockProperties.querySelector('.st-dock-titlebar > span');
+        if (propsTitleEl) {
+          propsTitleEl.textContent = `Properties - ${live.className || 'Part'} "${live.name}"`;
+        }
         const hex = rgbToHex(live.r, live.g, live.b);
         const posStr = `${fmtNum(live.x)}, ${fmtNum(live.y)}, ${fmtNum(live.z)}`;
         const sizeStr = `${fmtNum(live.sx)}, ${fmtNum(live.sy)}, ${fmtNum(live.sz)}`;
+        const curMat = live.material || 'Plastic';
+        const curTrans = Math.max(0, Math.min(1, Number(live.transparency ?? 0) || 0));
+        const matOpts = STUDIO_MATERIALS.map(
+          (m) => `<option value="${escapeHtml(m)}"${m === curMat ? ' selected' : ''}>${escapeHtml(m)}</option>`,
+        ).join('');
         propsBody.innerHTML = `
           <div class="st-prop-cat">Data</div>
           <div class="st-prop-row"><div class="st-prop-key">Name</div><div class="st-prop-val"><input class="st-prop-input" data-live-prop-name="1" value="${escapeHtml(live.name)}" /></div></div>
+          <div class="st-prop-row"><div class="st-prop-key">ClassName</div><div class="st-prop-val"><span class="st-prop-readonly" data-prop-readonly="true" aria-readonly="true">${escapeHtml(live.className || 'Part')}</span></div></div>
+          <div class="st-prop-row"><div class="st-prop-key">Parent</div><div class="st-prop-val"><span class="st-prop-readonly" data-prop-readonly="true" aria-readonly="true">Workspace</span></div></div>
           <div class="st-prop-row"><div class="st-prop-key">Position</div><div class="st-prop-val"><input class="st-prop-input" data-live-prop-vec="pos" value="${escapeHtml(posStr)}" /></div></div>
           <div class="st-prop-row"><div class="st-prop-key">Size</div><div class="st-prop-val"><input class="st-prop-input" data-live-prop-vec="size" value="${escapeHtml(sizeStr)}" /></div></div>
           <div class="st-prop-row"><div class="st-prop-key">Color</div><div class="st-prop-val"><div class="st-prop-color-row"><button type="button" class="st-prop-swatch-btn" id="st-live-prop-swatch"><span style="background:${hex}"></span></button><input class="st-prop-input st-prop-hex-input" id="st-live-prop-hex" value="${hex}" /></div></div></div>
+          <div class="st-prop-row"><div class="st-prop-key">Material</div><div class="st-prop-val"><select class="st-prop-select" id="st-live-prop-material">${matOpts}</select></div></div>
+          <div class="st-prop-row"><div class="st-prop-key">Transparency</div><div class="st-prop-val"><input type="number" min="0" max="1" step="0.05" class="st-prop-input" id="st-live-prop-transparency" value="${curTrans.toFixed(2)}" /></div></div>
           <div class="st-prop-row"><div class="st-prop-key">Anchored</div><div class="st-prop-val"><input type="checkbox" id="st-live-prop-anchored"${live.anchored ? ' checked' : ''} /></div></div>
           <div class="st-prop-row"><div class="st-prop-key">CanCollide</div><div class="st-prop-val"><input type="checkbox" id="st-live-prop-collide"${live.canCollide ? ' checked' : ''} /></div></div>
         `;
@@ -7786,6 +8086,14 @@ export function bootStudioWasmUi(): void {
           openSpectrumColorPicker(ev.currentTarget as HTMLElement, hex, (r, g, b) => {
             void updateLivePart(lid, { r, g, b });
           });
+        });
+        document.getElementById('st-live-prop-material')?.addEventListener('change', (ev) => {
+          const mat = (ev.target as HTMLSelectElement).value;
+          if (mat) void updateLivePart(lid, { material: mat });
+        });
+        document.getElementById('st-live-prop-transparency')?.addEventListener('change', (ev) => {
+          const t = Number((ev.target as HTMLInputElement).value);
+          if (Number.isFinite(t)) void updateLivePart(lid, { transparency: Math.max(0, Math.min(1, t)) });
         });
         document.getElementById('st-live-prop-anchored')?.addEventListener('change', (ev) => {
           void updateLivePart(lid, { anchored: (ev.target as HTMLInputElement).checked });
@@ -7901,8 +8209,9 @@ export function bootStudioWasmUi(): void {
       const isMixed = Boolean(mixedMap[f.key]);
       const ph = isMixed ? ' placeholder="(mixed)"' : '';
 
-      if (f.readOnly || f.kind === 'readonly') {
-        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><span class="st-prop-readonly" data-prop-readonly="true" aria-readonly="true" title="Read-only">${escapeHtml(String(val))}</span></div></div>`;
+      if (playMode || f.readOnly || f.kind === 'readonly') {
+        const displayVal = f.kind === 'boolean' ? (val ? 'true' : 'false') : String(val);
+        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><span class="st-prop-readonly" data-prop-readonly="true" aria-readonly="true" title="Read-only${playMode ? ' during Play' : ''}">${escapeHtml(displayVal)}</span></div></div>`;
       }
 
       if (f.kind === 'color3') {
@@ -9348,9 +9657,15 @@ export function bootStudioWasmUi(): void {
       if (key) {
         selectedLiveNodeKey = key;
         selectedLivePartId = null;
+        selectedIds.clear();
+        if (playContextMode === 'Server') {
+          viewportDirty = true;
+          glViewport.markDirty();
+        }
         if (state) {
           renderExplorer(state);
           renderProperties(state);
+          renderRibbon(state);
         }
       }
       return;
@@ -9361,9 +9676,19 @@ export function bootStudioWasmUi(): void {
       if (lid > 0) {
         selectedLivePartId = lid;
         selectedLiveNodeKey = null;
+        selectedIds.clear();
+        selectedIds.add(lid);
+        if (playContextMode === 'Server') {
+          viewportDirty = true;
+          glViewport.markDirty();
+        }
         if (state) {
           renderExplorer(state);
           renderProperties(state);
+          renderRibbon(state);
+          if (playContextMode === 'Server') {
+            glViewport.render(buildRenderStateForViewport(state), selectedIds);
+          }
         }
       }
       return;
@@ -9388,6 +9713,12 @@ export function bootStudioWasmUi(): void {
   });
 
   explorerTree.addEventListener('contextmenu', (ev) => {
+    const liveNodeRow = (ev.target as HTMLElement | null)?.closest('[data-live-node]') as HTMLElement | null;
+    if (liveNodeRow) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
     const liveRow = (ev.target as HTMLElement | null)?.closest('[data-live-part-id]') as HTMLElement | null;
     if (!liveRow) {
       const expRow = (ev.target as HTMLElement | null)?.closest('[data-exp-id]') as HTMLElement | null;
@@ -9408,16 +9739,19 @@ export function bootStudioWasmUi(): void {
     if (!live) return;
     selectedLivePartId = lid;
     selectedLiveNodeKey = null;
+    selectedIds.clear();
+    selectedIds.add(lid);
     if (state) {
       renderExplorer(state);
       renderProperties(state);
+      renderRibbon(state);
     }
     closeOutputCtxMenu();
     closeOutputOptsMenu();
     const menu = document.createElement('div');
     menu.className = 'st-output-ctx-menu';
     menu.style.left = `${Math.min(window.innerWidth - 160, ev.clientX)}px`;
-    menu.style.top = `${Math.min(window.innerHeight - 80, ev.clientY)}px`;
+    menu.style.top = `${Math.min(window.innerHeight - 104, ev.clientY)}px`;
     const addItem = (label: string, onClick: () => void) => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -9429,6 +9763,38 @@ export function bootStudioWasmUi(): void {
       });
       menu.appendChild(b);
     };
+    addItem('Rename', () => {
+      const targetRow = explorerTree.querySelector(`.st-exp-row[data-live-part-id="${lid}"]`) as HTMLElement | null;
+      const nameSpan = targetRow?.querySelector('.st-exp-name') as HTMLElement | null;
+      if (!nameSpan) {
+        const inp = propsBody.querySelector('[data-live-prop-name]') as HTMLInputElement | null;
+        if (inp) { inp.focus(); inp.select(); }
+        return;
+      }
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.className = 'st-exp-rename-input';
+      inp.value = live.name;
+      nameSpan.replaceWith(inp);
+      inp.focus();
+      inp.select();
+      let done = false;
+      const commit = (save: boolean) => {
+        if (done) return;
+        done = true;
+        const nextName = inp.value.trim();
+        if (save && nextName && nextName !== live.name) {
+          void updateLivePart(lid, { name: nextName });
+        } else if (state) {
+          renderExplorer(state);
+        }
+      };
+      inp.addEventListener('keydown', (ke) => {
+        if (ke.key === 'Enter') { ke.preventDefault(); commit(true); }
+        else if (ke.key === 'Escape') { ke.preventDefault(); commit(false); }
+      });
+      inp.addEventListener('blur', () => commit(true));
+    });
     addItem('Duplicate', () => {
       void duplicateLivePart(live);
     });
@@ -9506,6 +9872,13 @@ export function bootStudioWasmUi(): void {
     try {
       const item = JSON.parse(raw) as ToolboxItem;
       if (playMode) {
+        if (playContextMode === 'Server') {
+          const hit = glViewport.raycastSurface
+            ? glViewport.raycastSurface(ev.clientX, ev.clientY)
+            : { ...raycastGroundPlane(ev.clientX, ev.clientY), nx: 0, ny: 1, nz: 0, hitId: 0 };
+          void insertToolboxItem(item, hit.x, hit.y, hit.z);
+          return;
+        }
         const rect = viewportWrap.getBoundingClientRect();
         const u = rect.width > 0 ? Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)) : 0.5;
         const v = rect.height > 0 ? Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height)) : 0.5;
@@ -9821,6 +10194,81 @@ export function bootStudioWasmUi(): void {
         logOutput(`Lua error: ${String(res.error)}`);
       }
       const mutations = Array.isArray(res?.mutations) ? res.mutations : [];
+      if (playMode) {
+        const vmIdToLive = new Map<number, number>();
+        const patchFromLuauProp = (prop: string, val: unknown): Record<string, unknown> => {
+          const key = prop.trim().toLowerCase();
+          if (key === 'name') return { name: String(val ?? '') };
+          if (key === 'position') {
+            const v = parseLuauVec3(val);
+            return v ? { x: v[0], y: v[1], z: v[2] } : {};
+          }
+          if (key === 'size') {
+            const v = parseLuauVec3(val);
+            return v ? { sx: Math.max(0.05, v[0]), sy: Math.max(0.05, v[1]), sz: Math.max(0.05, v[2]) } : {};
+          }
+          if (key === 'rotation' || key === 'orientation') {
+            const v = parseLuauVec3(val);
+            return v ? { yaw: (v[1] * Math.PI) / 180 } : {};
+          }
+          if (key === 'color' || key === 'color3') {
+            const c = parseLuauColor(val);
+            return c ? { r: c[0], g: c[1], b: c[2] } : {};
+          }
+          if (key === 'anchored') return { anchored: Boolean(val) };
+          if (key === 'cancollide') return { canCollide: Boolean(val) };
+          if (key === 'material') return { material: String(val ?? 'Plastic') };
+          if (key === 'transparency') {
+            const t = Number(val);
+            return Number.isFinite(t) ? { transparency: Math.max(0, Math.min(1, t)) } : {};
+          }
+          return {};
+        };
+        const resolveLiveId = (rawId: unknown, rawName: unknown): number | null => {
+          const idNum = Number(rawId);
+          if (Number.isFinite(idNum) && vmIdToLive.has(idNum)) return vmIdToLive.get(idNum)!;
+          if (Number.isFinite(idNum) && liveDynParts.some((p) => p.id === idNum)) return idNum;
+          const nameStr = typeof rawName === 'string' ? rawName.trim() : '';
+          if (nameStr) {
+            const hit = liveDynParts.find((p) => p.name === nameStr);
+            if (hit) return hit.id;
+          }
+          return null;
+        };
+        for (const m of mutations) {
+          if (!m || typeof m !== 'object') continue;
+          const op = String(m.op || '').toLowerCase();
+          if (op === 'create') {
+            const cls = String(m.className || 'Part');
+            const spawnOpts: Record<string, unknown> = {
+              name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : cls,
+              shape: partShapeCode(cls),
+              nearPlayer: true,
+            };
+            if (typeof m.prop === 'string' && m.value !== undefined) {
+              Object.assign(spawnOpts, patchFromLuauProp(m.prop, m.value));
+            }
+            for (const [k, v] of Object.entries(m)) {
+              if (k === 'op' || k === 'id' || k === 'className' || k === 'parentId' || k === 'Parent' || k === 'prop' || k === 'value') continue;
+              Object.assign(spawnOpts, patchFromLuauProp(k, v));
+            }
+            if (spawnOpts.x !== undefined && spawnOpts.y !== undefined && spawnOpts.z !== undefined) {
+              spawnOpts.nearPlayer = false;
+            }
+            void spawnLivePart(spawnOpts as Parameters<typeof spawnLivePart>[0]);
+          } else if (op === 'set') {
+            const lid = resolveLiveId(m.id, m.name);
+            if (lid !== null && typeof m.prop === 'string') {
+              const patch = patchFromLuauProp(m.prop, m.value);
+              if (Object.keys(patch).length > 0) void updateLivePart(lid, patch);
+            }
+          } else if (op === 'delete') {
+            const lid = resolveLiveId(m.id, m.name);
+            if (lid !== null) void deleteLivePart(lid);
+          }
+        }
+        return;
+      }
       const vmIdToWasmId = new Map<number, number>();
       let touchedScene = false;
       for (const m of mutations) {
@@ -10364,6 +10812,47 @@ export function bootStudioWasmUi(): void {
       glViewport.markDirty();
       viewportDirty = true;
       return;
+    }
+    if (
+      mod &&
+      !ev.altKey &&
+      !isEditable &&
+      state &&
+      state.screen === 1 &&
+      playMode
+    ) {
+      if (keyLower === 'c' && !ev.shiftKey && selectedLivePartId !== null) {
+        const live = liveDynParts.find((p) => p.id === selectedLivePartId);
+        if (live) {
+          ev.preventDefault();
+          copiedLivePart = { ...live };
+          return;
+        }
+      } else if (keyLower === 'x' && !ev.shiftKey && selectedLivePartId !== null) {
+        const live = liveDynParts.find((p) => p.id === selectedLivePartId);
+        if (live) {
+          ev.preventDefault();
+          copiedLivePart = { ...live };
+          void deleteLivePart(live.id);
+          return;
+        }
+      } else if (keyLower === 'v' && !ev.shiftKey) {
+        const src =
+          copiedLivePart ||
+          (selectedLivePartId !== null ? liveDynParts.find((p) => p.id === selectedLivePartId) : null);
+        if (src) {
+          ev.preventDefault();
+          void duplicateLivePart(src);
+          return;
+        }
+      } else if (keyLower === 'd' && selectedLivePartId !== null) {
+        const live = liveDynParts.find((p) => p.id === selectedLivePartId);
+        if (live) {
+          ev.preventDefault();
+          void duplicateLivePart(live);
+          return;
+        }
+      }
     }
     if (
       mod &&

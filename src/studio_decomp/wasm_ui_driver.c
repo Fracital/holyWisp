@@ -44,7 +44,7 @@ extern int snprintf(char *buf, size_t cap, const char *fmt, ...);
 /* ---- Limits ---- */
 #define UI_JSON_CAP              524288u
 #define UI_MAX_GAMES             32u
-#define UI_MAX_PARTS             512u
+#define UI_MAX_PARTS             1024u
 #define UI_MAX_OUTPUT            16u
 #define UI_OUTPUT_LEN            160u
 #define UI_USER_LEN              64u
@@ -2723,4 +2723,34 @@ void rbx_ui_driver_set_dirty(void) {
 uint32_t rbx_ui_driver_part_capacity_left(void) {
 	ensure_init();
 	return (g_ui.part_count < UI_MAX_PARTS) ? (UI_MAX_PARTS - g_ui.part_count) : 0u;
+}
+
+void rbx_ui_driver_clear_scene(void) {
+	ensure_init();
+	g_ui.part_count = 0u;
+	g_ui.next_part_id = ID_PART_BASE;
+	g_ui.selected_id = ID_WORKSPACE;
+	g_ui.selected_id_count = 0u;
+	g_ui.dirty = 0u;
+	ui_undo_clear();
+	ui_sync_counts();
+}
+
+uint32_t rbx_ui_driver_service_id(const char *class_name) {
+	if (!class_name || class_name[0] == '\0') return 0u;
+	if (strcmp(class_name, "Workspace") == 0) return ID_WORKSPACE;
+	if (strcmp(class_name, "Players") == 0) return ID_PLAYERS;
+	if (strcmp(class_name, "Lighting") == 0) return ID_LIGHTING;
+	if (strcmp(class_name, "MaterialService") == 0) return ID_MATERIAL_SVC;
+	if (strcmp(class_name, "ReplicatedFirst") == 0) return ID_REPLICATED_1ST;
+	if (strcmp(class_name, "ReplicatedStorage") == 0) return ID_REPLICATED_STR;
+	if (strcmp(class_name, "ServerScriptService") == 0) return ID_SERVER_SCRIPT;
+	if (strcmp(class_name, "ServerStorage") == 0) return ID_SERVER_STORAGE;
+	if (strcmp(class_name, "StarterGui") == 0) return ID_STARTER_GUI;
+	if (strcmp(class_name, "StarterPack") == 0) return ID_STARTER_PACK;
+	if (strcmp(class_name, "StarterPlayer") == 0) return ID_STARTER_PLAYER;
+	if (strcmp(class_name, "Teams") == 0) return ID_TEAMS;
+	if (strcmp(class_name, "SoundService") == 0) return ID_SOUND_SERVICE;
+	if (strcmp(class_name, "TextChatService") == 0) return ID_TEXT_CHAT_SVC;
+	return 0u;
 }

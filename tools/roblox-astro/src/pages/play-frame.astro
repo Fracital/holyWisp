@@ -354,7 +354,7 @@ import '../styles/upstream/loading-overlay.css';
 
         const qs = new URLSearchParams(window.location.search);
         const isStudioEmbed = qs.get('embed') === 'studio';
-        const rawStudioMode = (qs.get('studioMode') || 'play').trim();
+        const rawStudioMode = (qs.get('studioMode') || qs.get('mode') || 'play').trim();
         let studioMode =
           rawStudioMode === 'playHere' || rawStudioMode === 'run' ? rawStudioMode : 'play';
         if (isStudioEmbed) {
@@ -1346,18 +1346,44 @@ import '../styles/upstream/loading-overlay.css';
             if (!targetPlace) {
               return false;
             }
+            const parseFiniteQuery = (key) => {
+              const raw = qs.get(key);
+              if (raw === null || raw.trim() === '') return null;
+              const val = Number(raw);
+              return Number.isFinite(val) ? val : null;
+            };
+            const createBody = {
+              place: targetPlace,
+              title: expTitle !== 'Joining experience' ? expTitle : targetPlace,
+            };
+            const spawnX = parseFiniteQuery('spawnX');
+            const spawnY = parseFiniteQuery('spawnY');
+            const spawnZ = parseFiniteQuery('spawnZ');
+            const spawnYaw = parseFiniteQuery('spawnYaw');
+            if (spawnX !== null && spawnY !== null && spawnZ !== null) {
+              createBody.spawnPos = [spawnX, spawnY, spawnZ];
+            }
+            if (spawnYaw !== null) {
+              createBody.spawnYaw = spawnYaw;
+            }
             const createRes = await origFetch('/rcc/rooms', {
               method: 'POST',
               credentials: 'include',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({
-                place: targetPlace,
-                title: expTitle !== 'Joining experience' ? expTitle : targetPlace,
-              }),
+              body: JSON.stringify(createBody),
             });
             if (!createRes.ok) return false;
             const room = await createRes.json();
             if (!room?.id) return false;
+            if (studioMode === 'run') {
+              roomIdStr = String(room.id);
+              defaultWsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws?ticket=${encodeURIComponent(ticketStr)}`;
+              defaultWtUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}&ticket=${encodeURIComponent(ticketStr)}`;
+              wsRelayUrl = qs.get('wsRelayUrl') || defaultWsUrl;
+              wtRelayUrl = qs.get('wtRelayUrl') || defaultWtUrl;
+              broadcastRoom();
+              return true;
+            }
             const joinRes = await origFetch(`/rcc/rooms/${encodeURIComponent(String(room.id))}/join`, {
               method: 'POST',
               credentials: 'include',
@@ -1428,8 +1454,13 @@ import '../styles/upstream/loading-overlay.css';
 
           // Do NOT open a competing WebSocket(wtRelayUrl) here!
           // WebClient.wasm's stub.js?wt=... is the sole consumer of the single-use wt-relay join ticket.
-          const rewriteReady = loadScript('/roblox-web/rewrite.js', false).catch(() => {});
-          installWasmKeybindGuard();
+          const rewriteReady =
+            studioMode === 'run'
+              ? Promise.resolve()
+              : loadScript('/roblox-web/rewrite.js', false).catch(() => {});
+          if (studioMode !== 'run') {
+            installWasmKeybindGuard();
+          }
 
           const wtCmdChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-wt-cmd') : null;
           let lastBridgeSnapshotSeq = 0;
@@ -1452,6 +1483,7 @@ import '../styles/upstream/loading-overlay.css';
           };
 
           const seenStudioSeqs = new Set();
+          let lastLoggedInitKey = '';
           const handleStudioEnvelope = (msg) => {
             if (!msg || typeof msg !== 'object') return;
             if (typeof msg.seq === 'number' && Number.isFinite(msg.seq)) {
@@ -1495,7 +1527,11 @@ import '../styles/upstream/loading-overlay.css';
               }
               const modeLabel =
                 nextMode === 'playHere' ? 'Play Here' : nextMode === 'run' ? 'Run' : 'Play';
-              postToStudio('log', { message: `Play frame initialized in ${modeLabel} mode` });
+              const initKey = `${roomIdStr}:${nextMode}`;
+              if (initKey !== lastLoggedInitKey) {
+                lastLoggedInitKey = initKey;
+                postToStudio('log', { message: `Play frame initialized in ${modeLabel} mode` });
+              }
               postToStudio('ack', { action: 'init_mode', ok: true, mode: nextMode });
               void emitRoomSnapshot();
               return;
@@ -1534,16 +1570,115 @@ import '../styles/upstream/loading-overlay.css';
               const rawV = Number(msg.v);
               const u = Number.isFinite(rawU) ? Math.max(0, Math.min(1, rawU)) : 0.5;
               const v = Number.isFinite(rawV) ? Math.max(0, Math.min(1, rawV)) : 0.5;
+              const cam = window.__rbxStudioCameraCFrame;
+              const baseX = cam && Number.isFinite(Number(cam.x)) ? Number(cam.x) : 0;
+              const baseY = cam && Number.isFinite(Number(cam.y)) ? Number(cam.y) : 8;
+              const baseZ = cam && Number.isFinite(Number(cam.z)) ? Number(cam.z) : 0;
+              if (!roomIdStr) {
+                postToStudio('ack', {
+                  action: 'insert_rbxm',
+                  ok: false,
+                  error: 'no_room',
+                });
+                return;
+              }
+              if (Array.isArray(msg.parts) && msg.parts.length > 0) {
+                const parseOptNum = (val) => {
+                  if (val === undefined || val === null || val === '') return null;
+                  const n = Number(val);
+                  return Number.isFinite(n) ? n : null;
+                };
+                const dropX = parseOptNum(msg.dropX);
+                const dropY = parseOptNum(msg.dropY);
+                const dropZ = parseOptNum(msg.dropZ);
+                const hasDropOffset = dropX !== null || dropY !== null || dropZ !== null;
+                const offX = hasDropOffset ? (dropX ?? 0) : 0;
+                const offY = hasDropOffset ? (dropY ?? 0) : 0;
+                const offZ = hasDropOffset ? (dropZ ?? 0) : 0;
+                const uOffset = Number.isFinite(rawU) ? (u - 0.5) * 40 : 0;
+                const vOffset = Number.isFinite(rawV) ? (v - 0.5) * 40 : 0;
+                const modelName = String(
+                  msg.name || (msg.assetId ? `Asset_${msg.assetId}` : 'InsertedModel'),
+                ).slice(0, 63);
+                void (async () => {
+                  const partIds = [];
+                  let spawnedCount = 0;
+                  let lastErr = '';
+                  for (const rawPart of msg.parts) {
+                    const p = rawPart && typeof rawPart === 'object' ? rawPart : {};
+                    const px = parseOptNum(p.x);
+                    const py = parseOptNum(p.y);
+                    const pz = parseOptNum(p.z);
+                    const hasPartPos = px !== null && py !== null && pz !== null;
+                    const payload = {
+                      name: String(p.name || modelName).slice(0, 63),
+                      x: hasPartPos ? px + offX : baseX + offX + uOffset,
+                      y: hasPartPos ? py + offY : Math.max(2, baseY + offY),
+                      z: hasPartPos ? pz + offZ : baseZ + offZ + vOffset,
+                      sx: parseOptNum(p.sx) ?? 4,
+                      sy: parseOptNum(p.sy) ?? 4,
+                      sz: parseOptNum(p.sz) ?? 4,
+                      r: parseOptNum(p.r) ?? 163,
+                      g: parseOptNum(p.g) ?? 162,
+                      b: parseOptNum(p.b) ?? 165,
+                      anchored: p.anchored !== undefined ? Boolean(p.anchored) : true,
+                      shape: parseOptNum(p.shape) ?? 1,
+                    };
+                    const yaw = parseOptNum(p.yaw);
+                    if (yaw !== null) payload.yaw = yaw;
+                    if (p.canCollide !== undefined) payload.canCollide = Boolean(p.canCollide);
+                    const transparency = parseOptNum(p.transparency);
+                    if (transparency !== null) payload.transparency = transparency;
+                    if (p.material !== undefined && p.material !== null) payload.material = p.material;
+                    try {
+                      const resp = await origFetch(`/rcc/rooms/${encodeURIComponent(roomIdStr)}/spawn`, {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                        body: JSON.stringify(payload),
+                      });
+                      if (resp.ok) {
+                        spawnedCount += 1;
+                        const data = await resp.json().catch(() => null);
+                        const newId = Number(data?.id ?? data?.partId ?? 0);
+                        if (newId > 0 && Number.isFinite(newId)) partIds.push(newId);
+                      } else {
+                        const errBody = await resp.text().catch(() => '');
+                        lastErr = errBody.trim().slice(0, 120) || `HTTP ${resp.status}`;
+                      }
+                    } catch (err) {
+                      lastErr = err instanceof Error ? err.message : String(err);
+                    }
+                  }
+                  if (spawnedCount > 0) {
+                    await emitRoomSnapshot();
+                    postToStudio('ack', {
+                      action: 'insert_rbxm',
+                      ok: true,
+                      partId: partIds.length > 0 ? partIds[0] : undefined,
+                      partIds,
+                      count: spawnedCount,
+                      total: msg.parts.length,
+                      name: modelName,
+                      u,
+                      v,
+                    });
+                  } else {
+                    postToStudio('ack', {
+                      action: 'insert_rbxm',
+                      ok: false,
+                      error: lastErr || 'spawn_failed',
+                    });
+                  }
+                })();
+                return;
+              }
               const meta =
                 msg.part && typeof msg.part === 'object'
                   ? msg.part
                   : msg.item && typeof msg.item === 'object'
                     ? msg.item
                     : {};
-              const cam = window.__rbxStudioCameraCFrame;
-              const baseX = cam && Number.isFinite(Number(cam.x)) ? Number(cam.x) : 0;
-              const baseY = cam && Number.isFinite(Number(cam.y)) ? Number(cam.y) : 8;
-              const baseZ = cam && Number.isFinite(Number(cam.z)) ? Number(cam.z) : 0;
               const hasExplicitPos =
                 Number.isFinite(Number(meta.x)) &&
                 Number.isFinite(Number(meta.y)) &&
@@ -1566,14 +1701,6 @@ import '../styles/upstream/loading-overlay.css';
                 shape: Number.isFinite(Number(meta.shape)) ? Number(meta.shape) : 1,
                 nearPlayer: !hasExplicitPos && !cam,
               };
-              if (!roomIdStr) {
-                postToStudio('ack', {
-                  action: 'insert_rbxm',
-                  ok: false,
-                  error: 'no_room',
-                });
-                return;
-              }
               void origFetch(`/rcc/rooms/${encodeURIComponent(roomIdStr)}/spawn`, {
                 method: 'POST',
                 credentials: 'include',
@@ -1855,6 +1982,14 @@ import '../styles/upstream/loading-overlay.css';
             try { studioLiveChan?.close(); } catch {}
             try { wtCmdChan?.close(); } catch {}
           });
+
+          if (studioMode === 'run') {
+            if (playLoadingOverlay) playLoadingOverlay.hidden = true;
+            const wasmOverlay = document.getElementById('loading-overlay');
+            if (wasmOverlay) wasmOverlay.hidden = true;
+            postStudioStage('ready', { runMode: true });
+            return;
+          }
 
           postStudioStage('loading_engine');
           syncCanvasBackingStore();

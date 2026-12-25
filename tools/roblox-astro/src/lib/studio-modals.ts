@@ -2018,6 +2018,7 @@ function renderAlignTool(
   axisLabel.style.color = 'var(--st-muted, #666666)';
   grid.append(axisLabel);
 
+  const axisButtons = new Map<typeof ALIGN_AXES[number], HTMLButtonElement>();
   for (const axis of ALIGN_AXES) {
     const active = viewState.alignAxis === axis;
     const btn = el('button', active ? 'st-modal-btn st-modal-btn-primary' : 'st-modal-btn', axis);
@@ -2028,8 +2029,13 @@ function renderAlignTool(
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       viewState.alignAxis = axis;
-      rerender();
+      for (const [k, b] of axisButtons) {
+        const isAct = k === axis;
+        b.className = isAct ? 'st-modal-btn st-modal-btn-primary' : 'st-modal-btn';
+        b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+      }
     });
+    axisButtons.set(axis, btn);
     grid.append(btn);
   }
 
@@ -2038,6 +2044,7 @@ function renderAlignTool(
   modeLabel.style.color = 'var(--st-muted, #666666)';
   grid.append(modeLabel);
 
+  const modeButtons = new Map<typeof ALIGN_MODES[number], HTMLButtonElement>();
   for (const mode of ALIGN_MODES) {
     const active = viewState.alignMode === mode;
     const btn = el('button', active ? 'st-modal-btn st-modal-btn-primary' : 'st-modal-btn', mode);
@@ -2048,8 +2055,13 @@ function renderAlignTool(
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       viewState.alignMode = mode;
-      rerender();
+      for (const [k, b] of modeButtons) {
+        const isAct = k === mode;
+        b.className = isAct ? 'st-modal-btn st-modal-btn-primary' : 'st-modal-btn';
+        b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+      }
     });
+    modeButtons.set(mode, btn);
     grid.append(btn);
   }
 

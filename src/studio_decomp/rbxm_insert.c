@@ -24,6 +24,8 @@ extern void rbx_ui_driver_select(uint32_t id);
 extern void rbx_ui_driver_log(const char *msg);
 extern void rbx_ui_driver_set_dirty(void);
 extern uint32_t rbx_ui_driver_part_capacity_left(void);
+extern void rbx_ui_driver_clear_scene(void);
+extern uint32_t rbx_ui_driver_service_id(const char *class_name);
 
 /* Freestanding libc provided by wasm_host_api.c */
 extern void *memcpy(void *dst, const void *src, size_t n);
@@ -37,12 +39,14 @@ extern int snprintf(char *buf, size_t cap, const char *fmt, ...);
 extern size_t rbx_zstd_decompress(void *ctx, const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_len);
 
 /* ---- Limits ---- */
-#define INS_MAX_NODES   512u
+#define INS_MAX_NODES   2048u
 #define INS_MAX_CLASSES 128u
 #define INS_NAME_LEN    48u
 #define INS_CLASS_LEN   24u
 #define INS_XML_DEPTH   64u
 #define ID_WORKSPACE    1u
+#define ID_CAMERA       2u
+#define ID_TERRAIN      3u
 
 typedef struct InsNode {
 	int32_t ref;
@@ -916,7 +920,7 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 	}
 
 	if (rbx_ui_driver_part_capacity_left() == 0u) {
-		rbx_wasm_host_set_last_error("Scene instance limit reached (512)");
+		rbx_wasm_host_set_last_error("Scene instance limit reached (1024)");
 		return 0u;
 	}
 
@@ -1072,4 +1076,151 @@ bool rbx_rbxm_parse_xml_stats(const uint8_t *data, uint32_t len, uint32_t *out_i
 	if (out_classes) *out_classes = unique_classes;
 	if (out_parents) *out_parents = parents;
 	return true;
+}
+
+uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
+	if (!rbx_wasm_host_is_initialized()) {
+		(void)rbx_studio_wasm_init();
+	}
+	if (!data || len < 8u) {
+		return 0u;
+	}
+
+	memset(&g_ins, 0, sizeof(g_ins));
+
+	if (memcmp(data, HW_RBXM_MAGIC, HW_RBXM_MAGIC_LEN) == 0) {
+		InsMemStream ms = {data, len, 0u};
+		hw_serializer_stream_t stream = {
+		    .ctx = &ms,
+		    .read = ins_ms_read,
+		    .seek_set = ins_ms_seek_set,
+		    .clear_error = ins_ms_clear,
+		};
+		hw_binary_callbacks_t cb = {
+		    .ctx = &g_ins,
+		    .decompress_zstd = rbx_zstd_decompress,
+		    .decompress_lz4 = rbx_lz4_decompress,
+		    .on_meta = NULL,
+		    .on_inst = ins_on_inst,
+		    .on_prop = ins_on_prop,
+		    .on_prnt = ins_on_prnt,
+		    .on_sign = NULL,
+		    .on_sstr = NULL,
+		    .load_xml = NULL,
+		};
+		hw_serializer_error_t err;
+		memset(&err, 0, sizeof(err));
+		if (!hw_serializer_binary_deserialize(&stream, &cb, &err)) {
+			return 0u;
+		}
+	} else if (data[0] == '<') {
+		if (!parse_rbxmx(&g_ins, data, len)) {
+			return 0u;
+		}
+	} else {
+		return 0u;
+	}
+
+	if (g_ins.node_count == 0u) {
+		return 0u;
+	}
+
+	rbx_ui_driver_clear_scene();
+
+	/* First pass: map top-level DataModel services onto existing IDs without duplicating them. */
+	for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
+		InsNode *nd = &g_ins.nodes[i];
+		if (nd->parent_ref < 0) {
+			uint32_t svc_id = rbx_ui_driver_service_id(nd->class_name);
+			if (svc_id != 0u) {
+				nd->inserted_id = svc_id;
+			}
+		}
+	}
+
+	/* Topological pass: insert children under resolved parents at exact world coordinates. */
+	uint32_t inserted = 0u;
+	uint32_t first_spawn_id = 0u;
+	uint32_t first_part_id = 0u;
+
+	for (uint32_t pass = 0u; pass < g_ins.node_count; ++pass) {
+		uint32_t progress = 0u;
+		uint8_t full = 0u;
+		for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
+			InsNode *nd = &g_ins.nodes[i];
+			if (nd->inserted_id != 0u) continue;
+
+			uint32_t pid = ID_WORKSPACE;
+			if (nd->parent_ref >= 0) {
+				InsNode *par = find_node_by_ref(&g_ins, nd->parent_ref);
+				if (par) {
+					if (par->inserted_id == 0u) continue; /* wait for parent */
+					pid = par->inserted_id;
+				}
+			}
+
+			/* Skip duplicate Camera/Terrain shells under Workspace. */
+			if (pid == ID_WORKSPACE) {
+				if (strcmp(nd->class_name, "Camera") == 0) {
+					nd->inserted_id = ID_CAMERA;
+					progress++;
+					continue;
+				}
+				if (strcmp(nd->class_name, "Terrain") == 0) {
+					nd->inserted_id = ID_TERRAIN;
+					progress++;
+					continue;
+				}
+			}
+
+			uint32_t id = rbx_ui_driver_add_node(pid, nd->name, nd->class_name, nd->x, nd->y, nd->z, nd->sx, nd->sy,
+			                                     nd->sz, nd->r, nd->g, nd->b, nd->transparency, nd->anchored,
+			                                     nd->can_collide);
+			if (!id) {
+				g_ins.truncated = 1u;
+				full = 1u;
+				break;
+			}
+			nd->inserted_id = id;
+			inserted++;
+			progress++;
+			if (first_spawn_id == 0u && strcmp(nd->class_name, "SpawnLocation") == 0) {
+				first_spawn_id = id;
+			}
+			if (first_part_id == 0u && is_part_class(nd->class_name)) {
+				first_part_id = id;
+			}
+		}
+		if (full || progress == 0u) break;
+	}
+
+	/* Insert any remaining orphan nodes whose parent links had cycles/missing refs under Workspace. */
+	if (!g_ins.truncated) {
+		for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
+			InsNode *nd = &g_ins.nodes[i];
+			if (nd->inserted_id != 0u) continue;
+			if (strcmp(nd->class_name, "Camera") == 0 || strcmp(nd->class_name, "Terrain") == 0) {
+				continue;
+			}
+			uint32_t id = rbx_ui_driver_add_node(ID_WORKSPACE, nd->name, nd->class_name, nd->x, nd->y, nd->z, nd->sx,
+			                                     nd->sy, nd->sz, nd->r, nd->g, nd->b, nd->transparency, nd->anchored,
+			                                     nd->can_collide);
+			if (!id) {
+				g_ins.truncated = 1u;
+				break;
+			}
+			nd->inserted_id = id;
+			inserted++;
+			if (first_spawn_id == 0u && strcmp(nd->class_name, "SpawnLocation") == 0) {
+				first_spawn_id = id;
+			}
+			if (first_part_id == 0u && is_part_class(nd->class_name)) {
+				first_part_id = id;
+			}
+		}
+	}
+
+	uint32_t sel_id = first_spawn_id ? first_spawn_id : (first_part_id ? first_part_id : ID_WORKSPACE);
+	rbx_ui_driver_select(sel_id);
+	return inserted;
 }

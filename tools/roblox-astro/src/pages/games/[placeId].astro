@@ -55,7 +55,7 @@ const detailTabs = [
                   id="game-menu-edit-studio"
                   role="menuitem"
                   class="rbx-context-menu-item"
-                  href={`/studio?placeId=${encodeURIComponent(String(placeId))}`}
+                  href={`/studio/place/${encodeURIComponent(String(placeId))}`}
                 >
                   Edit in Studio
                 </a>
@@ -1389,8 +1389,8 @@ const detailTabs = [
       const pid = encodeURIComponent(String(numericPlaceId || placeId));
       const resolvedTitle = (title || currentEntry?.title || '').trim();
       btn.href = resolvedTitle
-        ? `/studio?placeId=${pid}&title=${encodeURIComponent(resolvedTitle)}`
-        : `/studio?placeId=${pid}`;
+        ? `/studio/place/${pid}?title=${encodeURIComponent(resolvedTitle)}`
+        : `/studio/place/${pid}`;
     }
 
     const contextMenuBtn = document.getElementById('game-context-menu-btn') as HTMLButtonElement | null;

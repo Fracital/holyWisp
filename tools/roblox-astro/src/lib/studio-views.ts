@@ -95,6 +95,8 @@ export interface StudioViewContext {
   logOutput?: (msg: string) => void;
   terrainEngine?: any;
   setTerrainBrush?: (brush: any | null) => void;
+  onTerrainChanged?: (immediate?: boolean) => void;
+  isPlayMode?: () => boolean;
   applyMaterial?: (materialName: string, color?: [number, number, number]) => void;
   applyCustomMaterialTexture?: (
     name: string,
@@ -586,6 +588,24 @@ const terrainState = {
   regionFillMaterial: 'Grass',
 };
 
+export function resetTerrainBrushUiState(): void {
+  terrainState.brushActive = false;
+}
+
+const TERRAIN_TOOL_MAP: Record<
+  string,
+  'add' | 'subtract' | 'grow' | 'erode' | 'smooth' | 'flatten' | 'paint' | 'seaLevel'
+> = {
+  Add: 'add',
+  Subtract: 'subtract',
+  Grow: 'grow',
+  Erode: 'erode',
+  Smooth: 'smooth',
+  Flatten: 'flatten',
+  Paint: 'paint',
+  'Sea Level': 'seaLevel',
+};
+
 function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
   const tabBtn = (id: 'create' | 'region' | 'edit', label: string) =>
@@ -768,7 +788,8 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
       return;
     }
     ctx.setTerrainBrush({
-      tool: terrainState.tool,
+      active: terrainState.brushActive,
+      tool: TERRAIN_TOOL_MAP[terrainState.tool] || 'add',
       shape: terrainState.shape,
       radius: terrainState.radius,
       strength: terrainState.strength,
@@ -787,12 +808,16 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         sizeZ: terrainState.sizeZ,
         biomes,
       });
+      ctx.onTerrainChanged?.(true);
     }
   };
 
   const runClear = () => {
     const eng = ctx.terrainEngine;
-    if (eng && typeof eng.clear === 'function') eng.clear();
+    if (eng && typeof eng.clear === 'function') {
+      eng.clear();
+      ctx.onTerrainChanged?.(true);
+    }
   };
 
   container.querySelectorAll<HTMLButtonElement>('[data-tr-tab]').forEach((btn) => {
@@ -851,9 +876,20 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         const eng = ctx.terrainEngine;
         if (terrainState.regionTool === 'Fill') {
           if (eng && typeof eng.fillRegion === 'function') {
-            eng.fillRegion(terrainState.regionFillMaterial);
+            const halfX = terrainState.sizeX * 0.5;
+            const halfZ = terrainState.sizeZ * 0.5;
+            eng.fillRegion(
+              terrainState.posX - halfX,
+              terrainState.posZ - halfZ,
+              terrainState.posX + halfX,
+              terrainState.posZ + halfZ,
+              terrainState.posY + terrainState.sizeY * 0.5,
+              terrainState.regionFillMaterial,
+            );
+            ctx.onTerrainChanged?.(true);
           } else if (eng && typeof eng.fill === 'function') {
             eng.fill(terrainState.regionFillMaterial);
+            ctx.onTerrainChanged?.(true);
           }
         }
         renderTerrainEditorView(container, ctx);
@@ -876,15 +912,38 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
     container.querySelector('#st-tr-region-fill')?.addEventListener('click', () => {
       const eng = ctx.terrainEngine;
       if (eng && typeof eng.fillRegion === 'function') {
-        eng.fillRegion(terrainState.regionFillMaterial);
+        const halfX = terrainState.sizeX * 0.5;
+        const halfZ = terrainState.sizeZ * 0.5;
+        eng.fillRegion(
+          terrainState.posX - halfX,
+          terrainState.posZ - halfZ,
+          terrainState.posX + halfX,
+          terrainState.posZ + halfZ,
+          terrainState.posY + terrainState.sizeY * 0.5,
+          terrainState.regionFillMaterial,
+        );
+        ctx.onTerrainChanged?.(true);
       } else if (eng && typeof eng.fill === 'function') {
         eng.fill(terrainState.regionFillMaterial);
+        ctx.onTerrainChanged?.(true);
       }
     });
     container.querySelector('#st-tr-region-clear')?.addEventListener('click', () => {
       const eng = ctx.terrainEngine;
-      if (eng && typeof eng.clearRegion === 'function') eng.clearRegion();
-      else if (eng && typeof eng.clear === 'function') eng.clear();
+      if (eng && typeof eng.clearRegion === 'function') {
+        const halfX = terrainState.sizeX * 0.5;
+        const halfZ = terrainState.sizeZ * 0.5;
+        eng.clearRegion(
+          terrainState.posX - halfX,
+          terrainState.posZ - halfZ,
+          terrainState.posX + halfX,
+          terrainState.posZ + halfZ,
+        );
+        ctx.onTerrainChanged?.(true);
+      } else if (eng && typeof eng.clear === 'function') {
+        eng.clear();
+        ctx.onTerrainChanged?.(true);
+      }
     });
   } else {
     container.querySelectorAll<HTMLButtonElement>('[data-tr-tool]').forEach((btn) => {
@@ -1143,6 +1202,10 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
   });
 
   container.querySelector('#st-mm-variant')?.addEventListener('click', () => {
+    if (ctx.isPlayMode?.()) {
+      log(ctx, 'Material Manager: cannot create MaterialVariant during Play mode.');
+      return;
+    }
     materialState.variantCount += 1;
     const variantName = `${materialState.prompt.replace(/\s+/g, '_')}_v${materialState.variantCount}`;
     ctx.dispatchEvent(EV.INSERT_OBJECT, 0, 'MaterialVariant');

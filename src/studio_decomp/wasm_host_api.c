@@ -494,6 +494,7 @@ extern uint32_t rbx_ui_driver_undo(void);
 extern uint32_t rbx_ui_driver_redo(void);
 extern bool rbx_rbxm_parse_xml_stats(const uint8_t *data, uint32_t len, uint32_t *out_instances, uint32_t *out_parts,
                                      uint32_t *out_classes, uint32_t *out_parents, hw_serializer_error_t *err);
+extern uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len);
 
 static bool cb_load_xml(void *ctx, hw_serializer_stream_t *stream, void *out_instances, uint32_t flags,
                         hw_serializer_error_t *err) {
@@ -638,6 +639,7 @@ uint32_t rbx_studio_wasm_open_rbxl(const uint8_t *data, uint32_t len) {
 		snprintf(g_last_error, sizeof(g_last_error), "%s", err.has_error ? err.message : "Failed to load RBXL");
 		return 0u;
 	}
+	(void)rbx_rbxm_load_place(data, len);
 	return 1u;
 }
 

@@ -2957,7 +2957,8 @@ typedef struct rcc_resume_slot {
 #define HW_RCC_TOOL_EQUIP_DGRAM_KIND 0x5cu
 #define RCC_KEEPALIVE_INTERVAL_US    10000000ULL // 10s (< 15s) to prevent ~35s idle Error 277
 #define RCC_INACTIVITY_REAP_US       60000000ULL // 60s (6x keepalive) to reap abandoned half-open clients
-#define RCC_DYN_PARTS_MAX            128u
+#define RCC_DYN_PARTS_MAX            512u
+#define RCC_TERRAIN_PARTS_MAX        512u
 
 typedef struct rcc_dyn_part {
 	int used;
@@ -2969,6 +2970,8 @@ typedef struct rcc_dyn_part {
 	float size[3];
 	float vel[3];
 	float yaw;
+	float transparency;
+	char material[32];
 	uint8_t rgb[3];
 	uint8_t shape;       // 0=Ball, 1=Block, 2=Cylinder
 	uint8_t anchored;    // 0/1
@@ -3006,6 +3009,10 @@ struct rcc_room {
 	rcc_resume_slot resume_slots[RCC_RESUME_SLOTS_MAX];
 	uint32_t next_dyn_id;
 	rcc_dyn_part dyn_parts[RCC_DYN_PARTS_MAX];
+	rcc_dyn_part *terrain_parts; // lazily allocated RCC_TERRAIN_PARTS_MAX slots
+	uint8_t has_custom_spawn;
+	float custom_spawn_pos[3];
+	float custom_spawn_yaw;
 };
 
 struct rcc_rooms_state {
@@ -4015,6 +4022,8 @@ static void room_clear_locked(rcc_rooms_state *st, rcc_room *r, int allow_recycl
 		slab_destroy(&r->slab);
 	}
 	place_cache_release_locked(st, r->place_tpl, def ? &def->free_tpls : NULL);
+	free(r->terrain_parts);
+	r->terrain_parts = NULL;
 	memset(r, 0, sizeof(*r));
 	room_slot_free_locked(st, r);
 }
@@ -4204,6 +4213,20 @@ static size_t room_collect_other_sessions_locked(rcc_room *room, const rcc_sessi
 
 static void session_grant_forcefield(rcc_session *s);
 
+static void room_spawn_base(const rcc_room *r, float out[3]) {
+	if (r && r->has_custom_spawn) {
+		memcpy(out, r->custom_spawn_pos, 12);
+		return;
+	}
+	if (r && r->place_tpl) {
+		memcpy(out, r->place_tpl->spawn_pos, 12);
+		return;
+	}
+	out[0] = 0.0f;
+	out[1] = 5.0f;
+	out[2] = 0.0f;
+}
+
 static void rcc_slot_spawn_pos(const float base[3], uint32_t slot, float out[3]) {
 	out[0] = base[0];
 	out[1] = base[1];
@@ -4228,12 +4251,14 @@ static void session_send_respawn(rcc_session *s) {
 	float my_yaw = 0.0f;
 	pthread_mutex_lock(&s->st->mu);
 	my_slot = s->player_slot;
-	rcc_slot_spawn_pos(s->room->place_tpl->spawn_pos, my_slot, spawn_pos);
+	float base_sp[3];
+	room_spawn_base(s->room, base_sp);
+	rcc_slot_spawn_pos(base_sp, my_slot, spawn_pos);
 	s->health = 100.0f;
 	memcpy(s->last_pos, spawn_pos, sizeof(s->last_pos));
 	s->has_pos = 1;
 	s->walk_phase = 0.0f;
-	my_yaw = s->last_yaw;
+	my_yaw = s->room->has_custom_spawn ? s->room->custom_spawn_yaw : s->last_yaw;
 	if (s->peers_synced) {
 		n_others = room_collect_other_sessions_locked(s->room, s, others, RCC_PEER_MAX_BCAST);
 	}
@@ -4321,10 +4346,10 @@ static int put_dir_cframe_rot(hw_buf *out, const float dir[3], float fallback_ya
 	return put_u8(out, 0u) | put_quat(out, rot);
 }
 
-static int build_dyn_part_spawn_named(const rcc_rooms_state *st, uint32_t id, uint8_t shape, const float pos[3],
-                                      const float dir[3], float yaw, const float sz[3], const uint8_t rgb[3],
-                                      uint8_t anchored, const char *mesh_uri, const char *tex_uri, const char *name,
-                                      hw_buf *out) {
+static int append_dyn_part_bf(const rcc_rooms_state *st, uint32_t id, uint8_t shape, const float pos[3],
+                              const float dir[3], float yaw, const float sz[3], const uint8_t rgb[3], uint8_t anchored,
+                              uint8_t can_collide, float transparency, const char *mesh_uri, const char *tex_uri,
+                              const char *name, hw_buf *out) {
 	if (!st || !st->schema_loaded || !out) return 0;
 	const char *part_name = (name && name[0]) ? name : "ToolPart";
 	size_t part_name_len = strlen(part_name);
@@ -4335,7 +4360,7 @@ static int build_dyn_part_spawn_named(const rcc_rooms_state *st, uint32_t id, ui
 	if (cid_part < 0 || !svc_ws) return 0;
 	const hw_rcc_schema_class *sc_pt = &sc_all->classes[cid_part];
 	uint8_t cls_le[2] = {(uint8_t)cid_part, (uint8_t)(cid_part >> 8)};
-	int rc = put_u8(out, 0xba) | put_u8(out, 0xbf) | put_ref(out, id) | put_bytes(out, cls_le, 2) | put_u8(out, 0xff);
+	int rc = put_u8(out, 0xbf) | put_ref(out, id) | put_bytes(out, cls_le, 2) | put_u8(out, 0xff);
 	for (size_t pi = 0; pi < sc_pt->prop_count && pi < 0xff && rc == 0; pi++) {
 		const char *pn = sc_pt->props[pi].name;
 		if (strcmp(pn, "shape") == 0 && sc_pt->props[pi].type == 7) {
@@ -4346,7 +4371,9 @@ static int build_dyn_part_spawn_named(const rcc_rooms_state *st, uint32_t id, ui
 			rc |= put_u8(out, (uint8_t)pi) | put_f32(out, pos[0]) | put_f32(out, pos[1]) | put_f32(out, pos[2]) |
 			      (dir ? put_dir_cframe_rot(out, dir, yaw) : put_yaw_cframe_rot(out, yaw));
 		} else if (strcmp(pn, "CanCollide") == 0 && sc_pt->props[pi].type == 9) {
-			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, anchored ? 1u : 0u);
+			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, can_collide ? 1u : 0u);
+		} else if (strcmp(pn, "Transparency") == 0 && sc_pt->props[pi].type == 11 && transparency > 0.001f) {
+			rc |= put_u8(out, (uint8_t)pi) | put_f32(out, transparency);
 		} else if (strcmp(pn, "Color3uint8") == 0 && sc_pt->props[pi].type == 20) {
 			rc |= put_u8(out, (uint8_t)pi) | put_bytes(out, rgb, 3);
 		} else if (strcmp(pn, "size") == 0 && sc_pt->props[pi].type == 22) {
@@ -4379,14 +4406,60 @@ static int build_dyn_part_spawn_named(const rcc_rooms_state *st, uint32_t id, ui
 		}
 		rc |= put_u8(out, 0xff) | put_ref(out, id);
 	}
+	return rc ? -1 : 1;
+}
+
+static int build_dyn_part_spawn_named(const rcc_rooms_state *st, uint32_t id, uint8_t shape, const float pos[3],
+                                      const float dir[3], float yaw, const float sz[3], const uint8_t rgb[3],
+                                      uint8_t anchored, uint8_t can_collide, float transparency, const char *mesh_uri,
+                                      const char *tex_uri, const char *name, hw_buf *out) {
+	if (!st || !st->schema_loaded || !out) return 0;
+	int rc = put_u8(out, 0xba);
+	int r = append_dyn_part_bf(st, id, shape, pos, dir, yaw, sz, rgb, anchored, can_collide, transparency, mesh_uri,
+	                           tex_uri, name, out);
+	if (r <= 0) return r;
 	rc |= put_u8(out, 0x00);
 	return rc ? -1 : 1;
+}
+
+static void send_or_bcast_dyn_parts_chunked(rcc_rooms_state *st, rcc_room *room, rcc_session *only_sess,
+                                            const rcc_dyn_part *parts, size_t count) {
+	if (!st || !parts || count == 0) return;
+	const size_t chunk = 16u;
+	for (size_t off = 0; off < count; off += chunk) {
+		size_t end = off + chunk;
+		if (end > count) end = count;
+		hw_buf pkt = {0};
+		int rc = put_u8(&pkt, 0xba);
+		int wrote = 0;
+		for (size_t i = off; i < end && rc == 0; i++) {
+			const rcc_dyn_part *dp = &parts[i];
+			const char *pname = dp->name[0] ? dp->name : "ToolPart";
+			int r = append_dyn_part_bf(st, dp->id, dp->shape, dp->pos, NULL, dp->yaw, dp->size, dp->rgb, dp->anchored,
+			                           dp->can_collide, dp->transparency, NULL, NULL, pname, &pkt);
+			if (r < 0) {
+				rc = -1;
+				break;
+			}
+			if (r > 0) wrote++;
+		}
+		rc |= put_u8(&pkt, 0x00);
+		if (rc == 0 && wrote > 0) {
+			if (only_sess) {
+				session_send_bulk(only_sess, &pkt);
+			} else if (room) {
+				room_bcast_bulk(st, room, &pkt);
+			}
+		}
+		hw_buf_free(&pkt);
+	}
 }
 
 static int build_dyn_part_spawn(const rcc_rooms_state *st, uint32_t id, uint8_t shape, const float pos[3],
                                 const float dir[3], float yaw, const float sz[3], const uint8_t rgb[3],
                                 uint8_t anchored, const char *mesh_uri, const char *tex_uri, hw_buf *out) {
-	return build_dyn_part_spawn_named(st, id, shape, pos, dir, yaw, sz, rgb, anchored, mesh_uri, tex_uri, NULL, out);
+	return build_dyn_part_spawn_named(st, id, shape, pos, dir, yaw, sz, rgb, anchored, anchored, 0.0f, mesh_uri,
+	                                  tex_uri, NULL, out);
 }
 
 static int build_dyn_part_move(const rcc_rooms_state *st, uint32_t id, const float pos[3], const float dir[3],
@@ -4399,16 +4472,24 @@ static int build_dyn_part_move(const rcc_rooms_state *st, uint32_t id, const flo
 	return rc ? -1 : 1;
 }
 
-static int build_dyn_part_destroy(uint32_t id, hw_buf *out) {
-	if (!out) return 0;
+static int build_dyn_parts_batch_destroy(const uint32_t *ids, size_t count, hw_buf *out) {
+	if (!out || !ids || count == 0) return 0;
 	// 0xb4 is ItemTypeBatchDelete: 0xb4 <u32 LE count> <ref_0>...
-	int rc = put_u8(out, 0xba) | put_u8(out, 0xb4) | put_u32le(out, 1u) | put_ref(out, id) | put_u8(out, 0x00);
+	int rc = put_u8(out, 0xba) | put_u8(out, 0xb4) | put_u32le(out, (uint32_t)count);
+	for (size_t i = 0; i < count && rc == 0; i++) {
+		rc |= put_ref(out, ids[i]);
+	}
+	rc |= put_u8(out, 0x00);
 	return rc ? -1 : 1;
+}
+
+static int build_dyn_part_destroy(uint32_t id, hw_buf *out) {
+	return build_dyn_parts_batch_destroy(&id, 1u, out);
 }
 
 static int put_part_prop_dd(hw_buf *out, const hw_rcc_schema *sc_all, int cid_part, uint32_t id, const char *prop_name,
                             uint8_t want_type, int *wrote, const float pos[3], float yaw, const float sz[3],
-                            const uint8_t rgb[3], uint8_t bval, const char *sval) {
+                            const uint8_t rgb[3], uint8_t bval, float fval, const char *sval) {
 	int pi = hw_rcc_schema_prop_index(sc_all, cid_part, prop_name);
 	if (pi < 0 || sc_all->classes[cid_part].props[pi].type != want_type) return 0;
 	uint16_t pid = sc_all->classes[cid_part].props[pi].id;
@@ -4422,6 +4503,8 @@ static int put_part_prop_dd(hw_buf *out, const hw_rcc_schema *sc_all, int cid_pa
 		rc |= put_bytes(out, rgb, 3);
 	} else if (want_type == 9u) {
 		rc |= put_u8(out, bval ? 1u : 0u);
+	} else if (want_type == 11u) {
+		rc |= put_f32(out, fval);
 	} else if (want_type == 49u) {
 		size_t slen = sval ? strlen(sval) : 0u;
 		if (slen > 63u) slen = 63u;
@@ -4433,8 +4516,8 @@ static int put_part_prop_dd(hw_buf *out, const hw_rcc_schema *sc_all, int cid_pa
 
 static int build_dyn_part_props_update(const rcc_rooms_state *st, uint32_t id, int upd_cf, const float pos[3],
                                        float yaw, int upd_sz, const float sz[3], int upd_rgb, const uint8_t rgb[3],
-                                       int upd_anch, uint8_t anchored, int upd_col, uint8_t can_collide, int upd_name,
-                                       const char *name, hw_buf *out) {
+                                       int upd_anch, uint8_t anchored, int upd_col, uint8_t can_collide, int upd_trans,
+                                       float transparency, int upd_name, const char *name, hw_buf *out) {
 	if (!st || !st->schema_loaded || !out) return 0;
 	const hw_rcc_schema *sc_all = &st->schema;
 	int cid_part = hw_rcc_schema_class_id(sc_all, "Part");
@@ -4442,19 +4525,23 @@ static int build_dyn_part_props_update(const rcc_rooms_state *st, uint32_t id, i
 	int wrote = 0;
 	int rc = put_u8(out, 0xba);
 	if (upd_cf && rc == 0)
-		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "CFrame", 27u, &wrote, pos, yaw, NULL, NULL, 0u, NULL);
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "CFrame", 27u, &wrote, pos, yaw, NULL, NULL, 0u, 0.0f, NULL);
 	if (upd_sz && rc == 0)
-		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "size", 22u, &wrote, NULL, 0.0f, sz, NULL, 0u, NULL);
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "size", 22u, &wrote, NULL, 0.0f, sz, NULL, 0u, 0.0f, NULL);
 	if (upd_rgb && rc == 0)
-		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Color3uint8", 20u, &wrote, NULL, 0.0f, NULL, rgb, 0u, NULL);
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Color3uint8", 20u, &wrote, NULL, 0.0f, NULL, rgb, 0u, 0.0f,
+		                       NULL);
 	if (upd_anch && rc == 0)
 		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Anchored", 9u, &wrote, NULL, 0.0f, NULL, NULL, anchored,
-		                       NULL);
+		                       0.0f, NULL);
 	if (upd_col && rc == 0)
 		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "CanCollide", 9u, &wrote, NULL, 0.0f, NULL, NULL, can_collide,
-		                       NULL);
+		                       0.0f, NULL);
+	if (upd_trans && rc == 0)
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Transparency", 11u, &wrote, NULL, 0.0f, NULL, NULL, 0u,
+		                       transparency, NULL);
 	if (upd_name && rc == 0)
-		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Name", 49u, &wrote, NULL, 0.0f, NULL, NULL, 0u, name);
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Name", 49u, &wrote, NULL, 0.0f, NULL, NULL, 0u, 0.0f, name);
 	rc |= put_u8(out, 0x00);
 	if (rc) return -1;
 	return wrote > 0 ? 1 : 0;
@@ -4989,6 +5076,8 @@ static uint32_t room_alloc_dyn_locked(rcc_room *room, uint8_t kind, uint32_t own
 			room->dyn_parts[i].size[2] = 0.0f;
 			memcpy(room->dyn_parts[i].vel, vel, 12);
 			room->dyn_parts[i].yaw = yaw;
+			room->dyn_parts[i].transparency = 0.0f;
+			snprintf(room->dyn_parts[i].material, sizeof(room->dyn_parts[i].material), "Plastic");
 			room->dyn_parts[i].rgb[0] = 163u;
 			room->dyn_parts[i].rgb[1] = 162u;
 			room->dyn_parts[i].rgb[2] = 165u;
@@ -5042,8 +5131,8 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 	float yaw = s->last_yaw;
 	if (s->has_pos) {
 		memcpy(pos, s->last_pos, sizeof(pos));
-	} else if (s->room->place_tpl) {
-		memcpy(pos, s->room->place_tpl->spawn_pos, sizeof(pos));
+	} else if (s->room && (s->room->has_custom_spawn || s->room->place_tpl)) {
+		room_spawn_base(s->room, pos);
 	}
 	float eff_yaw = yaw - aim_yaw_off;
 	float cp = cosf(aim_pitch);
@@ -5745,8 +5834,8 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 			uint64_t now_m = now_us(CLOCK_MONOTONIC);
 			pthread_mutex_lock(&s->st->mu);
 			fall_h = place_fall_height(s->room);
-			if (s->room && s->room->place_tpl) {
-				memcpy(spawn_pos, s->room->place_tpl->spawn_pos, sizeof(spawn_pos));
+			if (s->room && (s->room->has_custom_spawn || s->room->place_tpl)) {
+				room_spawn_base(s->room, spawn_pos);
 			}
 			if (s->has_pos) {
 				float dx = x - s->last_pos[0];
@@ -7708,10 +7797,14 @@ static size_t room_collect_other_peers_locked(rcc_rooms_state *st, rcc_room *roo
 		if (peer->has_pos) {
 			memcpy(out[n].pos, peer->last_pos, sizeof(out[n].pos));
 			out[n].yaw = peer->last_yaw;
-		} else if (room->place_tpl) {
-			rcc_slot_spawn_pos(room->place_tpl->spawn_pos, peer->player_slot, out[n].pos);
-			out[n].pos[1] = room->place_tpl->spawn_surface_y + 3.0f;
-			out[n].yaw = 0.0f;
+		} else if (room->has_custom_spawn || room->place_tpl) {
+			float base_sp[3];
+			room_spawn_base(room, base_sp);
+			rcc_slot_spawn_pos(base_sp, peer->player_slot, out[n].pos);
+			if (!room->has_custom_spawn && room->place_tpl) {
+				out[n].pos[1] = room->place_tpl->spawn_surface_y + 3.0f;
+			}
+			out[n].yaw = room->has_custom_spawn ? room->custom_spawn_yaw : 0.0f;
 		} else {
 			out[n].pos[0] = 0.0f;
 			out[n].pos[1] = 5.0f;
@@ -8022,12 +8115,44 @@ static void session_send_replay(rcc_session *s) {
 		}
 		if (inject && i == last_batch) session_send_world(s, &s->st->template_svc);
 	}
-	if (s->room && s->room->place_tpl && s->st->template_has_hrp && s->st->template_has_cframe_prop) {
+	if (s->room) {
+		// Late-joiner replication: replay synced Edit parts (RCC_TOOL_PART) and generated Terrain blocks.
+		size_t max_replay = RCC_DYN_PARTS_MAX + RCC_TERRAIN_PARTS_MAX;
+		rcc_dyn_part *replay_snap = calloc(max_replay, sizeof(*replay_snap));
+		size_t n_replay = 0;
+		if (replay_snap) {
+			pthread_mutex_lock(&s->st->mu);
+			for (size_t di = 0; di < RCC_DYN_PARTS_MAX && n_replay < max_replay; di++) {
+				if (s->room->dyn_parts[di].used && s->room->dyn_parts[di].kind == RCC_TOOL_PART) {
+					replay_snap[n_replay++] = s->room->dyn_parts[di];
+				}
+			}
+			if (s->room->terrain_parts) {
+				for (size_t ti = 0; ti < RCC_TERRAIN_PARTS_MAX && n_replay < max_replay; ti++) {
+					if (s->room->terrain_parts[ti].used) {
+						replay_snap[n_replay++] = s->room->terrain_parts[ti];
+					}
+				}
+			}
+			pthread_mutex_unlock(&s->st->mu);
+			if (n_replay > 0) {
+				send_or_bcast_dyn_parts_chunked(s->st, NULL, s, replay_snap, n_replay);
+				HW_INFO("rcc", "#%u room=%s replayed %zu dyn/terrain parts to late joiner", s->id, s->room->id,
+				        n_replay);
+			}
+			free(replay_snap);
+		}
+	}
+	if (s->room && (s->room->has_custom_spawn || s->room->place_tpl) && s->st->template_has_hrp &&
+	    s->st->template_has_cframe_prop) {
 		float sp[3];
 		if (s->has_pos) {
 			memcpy(sp, s->last_pos, sizeof(sp));
 		} else {
-			rcc_slot_spawn_pos(s->room->place_tpl->spawn_pos, s->player_slot, sp);
+			float base_sp[3];
+			room_spawn_base(s->room, base_sp);
+			rcc_slot_spawn_pos(base_sp, s->player_slot, sp);
+			if (s->room->has_custom_spawn) s->last_yaw = s->room->custom_spawn_yaw;
 		}
 		s->join_us = now_us(CLOCK_MONOTONIC);
 		s->settle_spawn_sent = 0;
@@ -8100,10 +8225,14 @@ static void session_send_replay(rcc_session *s) {
 		n_others = room_collect_other_peers_locked(s->st, s->room, s, others, RCC_PEER_MAX_BCAST);
 		if (s->has_pos) {
 			memcpy(my_pos, s->last_pos, sizeof(my_pos));
-		} else if (s->room && s->room->place_tpl) {
-			rcc_slot_spawn_pos(s->room->place_tpl->spawn_pos, s->player_slot, my_pos);
-			// Use standing torso Y (spawn_surface_y + 3.0f) so Left/Right Leg (dy=-2, sy=2) rest flush on surf_y.
-			my_pos[1] = s->room->place_tpl->spawn_surface_y + 3.0f;
+		} else if (s->room && (s->room->has_custom_spawn || s->room->place_tpl)) {
+			float base_sp[3];
+			room_spawn_base(s->room, base_sp);
+			rcc_slot_spawn_pos(base_sp, s->player_slot, my_pos);
+			if (!s->room->has_custom_spawn && s->room->place_tpl) {
+				// Use standing torso Y (spawn_surface_y + 3.0f) so Left/Right Leg (dy=-2, sy=2) rest flush on surf_y.
+				my_pos[1] = s->room->place_tpl->spawn_surface_y + 3.0f;
+			}
 		}
 		pthread_mutex_unlock(&s->st->mu);
 		if (n_others > 0) {
@@ -8421,8 +8550,8 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 		if (s->room) {
 			snprintf(room_id, sizeof(room_id), "%s", s->room->id);
 			fall_h = place_fall_height(s->room);
-			if (s->room->place_tpl) {
-				memcpy(spawn_pos, s->room->place_tpl->spawn_pos, sizeof(spawn_pos));
+			if (s->room->has_custom_spawn || s->room->place_tpl) {
+				room_spawn_base(s->room, spawn_pos);
 				if (rcc_is_finite_f32(y) && y < fall_h) {
 					x = spawn_pos[0];
 					y = spawn_pos[1];
@@ -8586,8 +8715,8 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 						if (s->has_pos) {
 							memcpy(ref_pos, s->last_pos, sizeof(ref_pos));
 							max_d = (y < ref_pos[1]) ? 128.0f : 32.0f;
-						} else if (s->room && s->room->place_tpl) {
-							memcpy(ref_pos, s->room->place_tpl->spawn_pos, sizeof(ref_pos));
+						} else if (s->room && (s->room->has_custom_spawn || s->room->place_tpl)) {
+							room_spawn_base(s->room, ref_pos);
 						}
 						pthread_mutex_unlock(&s->st->mu);
 						float ddx = x - ref_pos[0];
@@ -8624,8 +8753,8 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 				uint32_t my_slot = s->player_slot;
 				pthread_mutex_lock(&s->st->mu);
 				fall_h = place_fall_height(s->room);
-				if (s->room && s->room->place_tpl) {
-					memcpy(spawn_pos, s->room->place_tpl->spawn_pos, sizeof(spawn_pos));
+				if (s->room && (s->room->has_custom_spawn || s->room->place_tpl)) {
+					room_spawn_base(s->room, spawn_pos);
 				}
 				if (s->has_pos) {
 					float ddx = x - s->last_pos[0];
@@ -8886,14 +9015,16 @@ size_t hw_rcc_rooms_tick(void *state) {
 				}
 			}
 		}
-		if (room->place_tpl && st->template_has_hrp && st->template_has_cframe_prop) {
+		if ((room->has_custom_spawn || room->place_tpl) && st->template_has_hrp && st->template_has_cframe_prop) {
 			for (uint32_t si = 0; si < room->max_players && nsettles < 16u; si++) {
 				rcc_session *ss = slab_at(&room->slab, si);
 				if (!ss || !ss->ws || ss->settle_spawn_sent || ss->has_pos || ss->join_us == 0) continue;
 				if (now >= ss->join_us && now - ss->join_us >= 1200000u) {
 					ss->settle_spawn_sent = 1;
 					settles[nsettles].sess = ss;
-					rcc_slot_spawn_pos(room->place_tpl->spawn_pos, ss->player_slot, settles[nsettles].pos);
+					float base_sp[3];
+					room_spawn_base(room, base_sp);
+					rcc_slot_spawn_pos(base_sp, ss->player_slot, settles[nsettles].pos);
 					nsettles++;
 				}
 			}
@@ -10365,6 +10496,73 @@ static int handle_create_room(rcc_rooms_state *st, const hw_app_http_req *req, h
 		hw_buf_free(&eb);
 		return 1;
 	}
+	// Optional Play Here custom spawn position & yaw.
+	{
+		float sp_pos[3] = {0.0f, 5.0f, 0.0f};
+		int has_sp = 0;
+		const char *body = (const char *)req->body;
+		size_t blen = req->body_len;
+		jcur c = {body, body + blen};
+		if (j_expect(&c, '{') == 0) {
+			j_ws(&c);
+			while (c.p < c.end && *c.p != '}') {
+				char key[64];
+				if (j_parse_str(&c, key, sizeof(key)) != 0 || j_expect(&c, ':') != 0) break;
+				if (strcmp(key, "spawnPos") == 0) {
+					if (j_expect(&c, '[') == 0) {
+						int ok = 1;
+						for (int k = 0; k < 3; k++) {
+							j_ws(&c);
+							char nb[40];
+							size_t n = 0;
+							while (c.p + n < c.end && n + 1 < sizeof(nb) && strchr("+-0123456789.eE", c.p[n]) != NULL) {
+								nb[n] = c.p[n];
+								n++;
+							}
+							if (n == 0) {
+								ok = 0;
+								break;
+							}
+							nb[n] = '\0';
+							char *endp = NULL;
+							double v = strtod(nb, &endp);
+							if (endp != nb + n || !isfinite(v)) {
+								ok = 0;
+								break;
+							}
+							c.p += n;
+							sp_pos[k] = (float)v;
+							if (k < 2 && j_expect(&c, ',') != 0) {
+								ok = 0;
+								break;
+							}
+						}
+						if (ok && j_expect(&c, ']') == 0) has_sp = 1;
+					}
+					break;
+				}
+				if (j_skip_value(&c, 0) != 0) break;
+				j_ws(&c);
+				if (c.p < c.end && *c.p == ',') {
+					c.p++;
+					continue;
+				}
+				break;
+			}
+		}
+		double sp_yaw = 0.0;
+		int has_yaw = j_object_get_f64(body, blen, "spawnYaw", &sp_yaw) == 0 && isfinite(sp_yaw);
+		if (has_sp) {
+			pthread_mutex_lock(&st->mu);
+			rcc_room *nr = find_room_locked(st, cres.room_id);
+			if (nr) {
+				nr->has_custom_spawn = 1u;
+				memcpy(nr->custom_spawn_pos, sp_pos, sizeof(nr->custom_spawn_pos));
+				nr->custom_spawn_yaw = has_yaw ? (float)sp_yaw : 0.0f;
+			}
+			pthread_mutex_unlock(&st->mu);
+		}
+	}
 	presence_enqueue(st, cres.psnap);
 
 	add_hdr(resp, cres.place_cache_hit ? "X-RCC-Place-Cache: hit" : "X-RCC-Place-Cache: miss");
@@ -10468,15 +10666,18 @@ static int room_append_detail_json(const rcc_rooms_state *st, hw_buf *b, const r
 		if (!first && hw_buf_append_u8(b, ',') != 0) return -1;
 		snprintf(tmp, sizeof(tmp), "{\"id\":%u,\"name\":", dp->id);
 		if (json_append(b, tmp) != 0 || json_append_escaped(b, pname) != 0) return -1;
+		const char *pmat = dp->material[0] ? dp->material : "Plastic";
 		snprintf(tmp, sizeof(tmp),
-		         ",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"sx\":%.3f,\"sy\":%.3f,\"sz\":%.3f,"
-		         "\"rgb\":[%u,%u,%u],\"anchored\":%s,\"shape\":%u,\"canCollide\":%s}",
+		         ",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"sx\":%.3f,\"sy\":%.3f,\"sz\":%.3f,\"yaw\":%.3f,"
+		         "\"transparency\":%.3f,\"rgb\":[%u,%u,%u],\"anchored\":%s,\"shape\":%u,\"canCollide\":%s,"
+		         "\"material\":",
 		         (double)safe_json_f32(dp->pos[0]), (double)safe_json_f32(dp->pos[1]),
 		         (double)safe_json_f32(dp->pos[2]), (double)safe_json_f32(dp->size[0]),
-		         (double)safe_json_f32(dp->size[1]), (double)safe_json_f32(dp->size[2]), (unsigned)dp->rgb[0],
-		         (unsigned)dp->rgb[1], (unsigned)dp->rgb[2], dp->anchored ? "true" : "false", (unsigned)dp->shape,
+		         (double)safe_json_f32(dp->size[1]), (double)safe_json_f32(dp->size[2]), (double)safe_json_f32(dp->yaw),
+		         (double)safe_json_f32(dp->transparency), (unsigned)dp->rgb[0], (unsigned)dp->rgb[1],
+		         (unsigned)dp->rgb[2], dp->anchored ? "true" : "false", (unsigned)dp->shape,
 		         dp->can_collide ? "true" : "false");
-		if (json_append(b, tmp) != 0) return -1;
+		if (json_append(b, tmp) != 0 || json_append_escaped(b, pmat) != 0 || hw_buf_append_u8(b, '}') != 0) return -1;
 		first = 0;
 	}
 	snprintf(tmp, sizeof(tmp), "],\"join\":\"/rcc/rooms/%s/join\",\"ws\":\"/rcc/rooms/%s/ws\"}", r->id, r->id);
@@ -10542,29 +10743,39 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 	}
 	sanitize_part_name(raw_name, part_name);
 
-	double dx = 0.0, dy = 8.0, dz = 0.0;
+	double dx = 0.0, dy = 8.0, dz = 0.0, dyaw = 0.0, dtrans = 0.0;
 	double dsx = 4.0, dsy = 1.0, dsz = 2.0;
 	int64_t ir = 163, ig = 162, ib = 165;
 	int64_t ishape = 1;
 	int b_anchored = 1;
+	int b_can_collide = 1;
 	int b_near_player = 0;
+	char material[32] = "Plastic";
 	if (body && body_len > 0) {
 		(void)j_object_get_f64(body, body_len, "x", &dx);
 		(void)j_object_get_f64(body, body_len, "y", &dy);
 		(void)j_object_get_f64(body, body_len, "z", &dz);
+		(void)j_object_get_f64(body, body_len, "yaw", &dyaw);
 		(void)j_object_get_f64(body, body_len, "sx", &dsx);
 		(void)j_object_get_f64(body, body_len, "sy", &dsy);
 		(void)j_object_get_f64(body, body_len, "sz", &dsz);
+		(void)j_object_get_f64(body, body_len, "transparency", &dtrans);
 		(void)j_object_get_i64(body, body_len, "r", &ir);
 		(void)j_object_get_i64(body, body_len, "g", &ig);
 		(void)j_object_get_i64(body, body_len, "b", &ib);
 		(void)j_object_get_i64(body, body_len, "shape", &ishape);
 		(void)j_object_get_bool(body, body_len, "anchored", &b_anchored);
+		(void)j_object_get_bool(body, body_len, "canCollide", &b_can_collide);
 		(void)j_object_get_bool(body, body_len, "nearPlayer", &b_near_player);
+		(void)j_object_get_str(body, body_len, "material", material, sizeof(material));
 	}
+	if (!material[0]) snprintf(material, sizeof(material), "Plastic");
 
 	uint8_t shape = (ishape < 0) ? 0u : (ishape > 2) ? 2u : (uint8_t)ishape;
 	uint8_t anchored = b_anchored ? 1u : 0u;
+	uint8_t can_collide = b_can_collide ? 1u : 0u;
+	float yaw = isfinite(dyaw) ? (float)dyaw : 0.0f;
+	float transparency = clamp_f32(dtrans, 0.0f, 1.0f, 0.0f);
 	float pos[3] = {
 	    clamp_f32(dx, -2048.0f, 2048.0f, 0.0f),
 	    clamp_f32(dy, -512.0f, 2048.0f, 8.0f),
@@ -10604,7 +10815,7 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 			}
 		}
 	}
-	uint32_t id = room_alloc_dyn_locked(r, RCC_TOOL_PART, 0u, pos, zero, 0.0f, 0u);
+	uint32_t id = room_alloc_dyn_locked(r, RCC_TOOL_PART, 0u, pos, zero, yaw, 0u);
 	if (!id) {
 		pthread_mutex_unlock(&st->mu);
 		hw_app_http_resp_set_json(resp, 507, "{\"error\":\"dyn_parts full\"}\n");
@@ -10615,17 +10826,20 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 			snprintf(r->dyn_parts[i].name, sizeof(r->dyn_parts[i].name), "%s", part_name);
 			memcpy(r->dyn_parts[i].size, sz, sizeof(sz));
 			memcpy(r->dyn_parts[i].rgb, rgb, sizeof(rgb));
+			r->dyn_parts[i].yaw = yaw;
+			r->dyn_parts[i].transparency = transparency;
+			snprintf(r->dyn_parts[i].material, sizeof(r->dyn_parts[i].material), "%s", material);
 			r->dyn_parts[i].shape = shape;
 			r->dyn_parts[i].anchored = anchored;
-			r->dyn_parts[i].can_collide = anchored;
+			r->dyn_parts[i].can_collide = can_collide;
 			break;
 		}
 	}
 	pthread_mutex_unlock(&st->mu);
 
 	hw_buf pkt = {0};
-	if (build_dyn_part_spawn_named(st, id, shape, pos, NULL, 0.0f, sz, rgb, anchored, NULL, NULL, part_name, &pkt) >
-	    0) {
+	if (build_dyn_part_spawn_named(st, id, shape, pos, NULL, yaw, sz, rgb, anchored, can_collide, transparency, NULL,
+	                               NULL, part_name, &pkt) > 0) {
 		room_bcast_bulk(st, r, &pkt);
 	}
 	hw_buf_free(&pkt);
@@ -10684,12 +10898,17 @@ static int handle_update_part(rcc_rooms_state *st, const hw_app_http_req *req, c
 	int b_anch = 1, b_col = 1;
 	int has_anch = body && body_len > 0 && j_object_get_bool(body, body_len, "anchored", &b_anch) == 0;
 	int has_col = body && body_len > 0 && j_object_get_bool(body, body_len, "canCollide", &b_col) == 0;
+	double dtrans = 0.0;
+	int has_trans = body && body_len > 0 && j_object_get_f64(body, body_len, "transparency", &dtrans) == 0;
+	char raw_mat[32] = "";
+	int has_mat = body && body_len > 0 && j_object_get_str(body, body_len, "material", raw_mat, sizeof(raw_mat)) == 0;
 
 	int upd_cf = has_x || has_y || has_z || has_yaw;
 	int upd_sz = has_sx || has_sy || has_sz;
 	int upd_rgb = has_r || has_g || has_b;
 	int upd_anch = has_anch;
 	int upd_col = has_col;
+	int upd_trans = has_trans;
 	int upd_name = has_name;
 
 	float pos[3] = {0.0f, 0.0f, 0.0f};
@@ -10698,6 +10917,7 @@ static int handle_update_part(rcc_rooms_state *st, const hw_app_http_req *req, c
 	uint8_t rgb[3] = {163u, 162u, 165u};
 	uint8_t anchored = 1u;
 	uint8_t can_collide = 1u;
+	float transparency = 0.0f;
 	char part_name[64] = "";
 
 	pthread_mutex_lock(&st->mu);
@@ -10734,6 +10954,8 @@ static int handle_update_part(rcc_rooms_state *st, const hw_app_http_req *req, c
 	if (has_b) dp->rgb[2] = clamp_u8_i64(ib);
 	if (has_anch) dp->anchored = b_anch ? 1u : 0u;
 	if (has_col) dp->can_collide = b_col ? 1u : 0u;
+	if (has_trans) dp->transparency = clamp_f32(dtrans, 0.0f, 1.0f, dp->transparency);
+	if (has_mat && raw_mat[0]) snprintf(dp->material, sizeof(dp->material), "%s", raw_mat);
 
 	memcpy(pos, dp->pos, sizeof(pos));
 	yaw = dp->yaw;
@@ -10741,12 +10963,13 @@ static int handle_update_part(rcc_rooms_state *st, const hw_app_http_req *req, c
 	memcpy(rgb, dp->rgb, sizeof(rgb));
 	anchored = dp->anchored;
 	can_collide = dp->can_collide;
+	transparency = dp->transparency;
 	snprintf(part_name, sizeof(part_name), "%s", dp->name);
 	pthread_mutex_unlock(&st->mu);
 
 	hw_buf pkt = {0};
 	if (build_dyn_part_props_update(st, part_id, upd_cf, pos, yaw, upd_sz, sz, upd_rgb, rgb, upd_anch, anchored,
-	                                upd_col, can_collide, upd_name, part_name, &pkt) > 0) {
+	                                upd_col, can_collide, upd_trans, transparency, upd_name, part_name, &pkt) > 0) {
 		room_bcast_bulk(st, r, &pkt);
 	}
 	hw_buf_free(&pkt);
@@ -10793,6 +11016,213 @@ static int handle_delete_part(rcc_rooms_state *st, const hw_app_http_req *req, c
 	char out[64];
 	snprintf(out, sizeof(out), "{\"ok\":true,\"deleted\":%u}\n", part_id);
 	hw_app_http_resp_set_json(resp, 200, out);
+	return 1;
+}
+
+static int parse_terrain_blocks(const char *body, size_t body_len, rcc_dyn_part *out_parts, size_t max_parts,
+                                size_t *out_count) {
+	if (out_count) *out_count = 0;
+	if (!body || body_len == 0 || !out_parts || max_parts == 0) return -1;
+	jcur c = {body, body + body_len};
+	if (j_expect(&c, '{') != 0) return -1;
+	j_ws(&c);
+	if (c.p < c.end && *c.p == '}') return 0;
+	size_t count = 0;
+	for (;;) {
+		char key[64];
+		if (j_parse_str(&c, key, sizeof(key)) != 0 || j_expect(&c, ':') != 0) return -1;
+		if (strcmp(key, "blocks") == 0) {
+			if (j_expect(&c, '[') != 0) return -1;
+			j_ws(&c);
+			if (c.p < c.end && *c.p == ']') {
+				if (out_count) *out_count = 0;
+				return 0;
+			}
+			for (;;) {
+				j_ws(&c);
+				const char *obj_start = c.p;
+				if (j_skip_object(&c, 0) != 0) return -1;
+				size_t obj_len = (size_t)(c.p - obj_start);
+				if (count < max_parts) {
+					double dx = 0.0, dy = 0.0, dz = 0.0;
+					double dsx = 4.0, dsy = 4.0, dsz = 4.0;
+					double dtrans = 0.0;
+					int64_t ir = 91, ig = 148, ib = 84;
+					int b_col = 1;
+					char mat[32] = "Grass";
+					(void)j_object_get_f64(obj_start, obj_len, "x", &dx);
+					(void)j_object_get_f64(obj_start, obj_len, "y", &dy);
+					(void)j_object_get_f64(obj_start, obj_len, "z", &dz);
+					(void)j_object_get_f64(obj_start, obj_len, "sx", &dsx);
+					(void)j_object_get_f64(obj_start, obj_len, "sy", &dsy);
+					(void)j_object_get_f64(obj_start, obj_len, "sz", &dsz);
+					(void)j_object_get_f64(obj_start, obj_len, "transparency", &dtrans);
+					(void)j_object_get_i64(obj_start, obj_len, "r", &ir);
+					(void)j_object_get_i64(obj_start, obj_len, "g", &ig);
+					(void)j_object_get_i64(obj_start, obj_len, "b", &ib);
+					(void)j_object_get_bool(obj_start, obj_len, "canCollide", &b_col);
+					(void)j_object_get_str(obj_start, obj_len, "material", mat, sizeof(mat));
+					rcc_dyn_part *dp = &out_parts[count];
+					memset(dp, 0, sizeof(*dp));
+					dp->used = 1;
+					dp->id = 0x70000000u + (uint32_t)count;
+					dp->kind = RCC_TOOL_PART;
+					snprintf(dp->name, sizeof(dp->name), "TerrainBlock");
+					dp->pos[0] = clamp_f32(dx, -2048.0f, 2048.0f, 0.0f);
+					dp->pos[1] = clamp_f32(dy, -512.0f, 2048.0f, 0.0f);
+					dp->pos[2] = clamp_f32(dz, -2048.0f, 2048.0f, 0.0f);
+					dp->size[0] = clamp_f32(dsx, 0.1f, 256.0f, 4.0f);
+					dp->size[1] = clamp_f32(dsy, 0.1f, 256.0f, 4.0f);
+					dp->size[2] = clamp_f32(dsz, 0.1f, 256.0f, 4.0f);
+					dp->transparency = clamp_f32(dtrans, 0.0f, 1.0f, 0.0f);
+					snprintf(dp->material, sizeof(dp->material), "%s", mat[0] ? mat : "Grass");
+					dp->rgb[0] = clamp_u8_i64(ir);
+					dp->rgb[1] = clamp_u8_i64(ig);
+					dp->rgb[2] = clamp_u8_i64(ib);
+					dp->shape = 1u;
+					dp->anchored = 1u;
+					dp->can_collide = b_col ? 1u : 0u;
+					dp->exp_us = UINT64_MAX;
+					count++;
+				}
+				j_ws(&c);
+				if (c.p < c.end && *c.p == ',') {
+					c.p++;
+					continue;
+				}
+				if (j_expect(&c, ']') != 0) return -1;
+				break;
+			}
+			if (out_count) *out_count = count;
+			return 0;
+		}
+		if (j_skip_value(&c, 0) != 0) return -1;
+		j_ws(&c);
+		if (c.p < c.end && *c.p == ',') {
+			c.p++;
+			continue;
+		}
+		return -1;
+	}
+}
+
+static int handle_put_terrain(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                              hw_app_http_resp *resp) {
+	const char *origin = req_hdr(req, "Origin");
+	if (origin && !hw_rcc_same_origin(origin, req->host)) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"origin not allowed\"}\n");
+		return 1;
+	}
+	if (!req->body || req->body_len == 0 || req->body_len > HW_RCC_MAX_HTTP_BODY) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid request body\"}\n");
+		return 1;
+	}
+	rcc_dyn_part *parsed = calloc(RCC_TERRAIN_PARTS_MAX, sizeof(*parsed));
+	if (!parsed) {
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"oom\"}\n");
+		return 1;
+	}
+	size_t count = 0;
+	if (parse_terrain_blocks((const char *)req->body, req->body_len, parsed, RCC_TERRAIN_PARTS_MAX, &count) != 0) {
+		free(parsed);
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid terrain blocks\"}\n");
+		return 1;
+	}
+
+	uint32_t *old_ids = calloc(RCC_TERRAIN_PARTS_MAX, sizeof(*old_ids));
+	size_t old_count = 0;
+
+	pthread_mutex_lock(&st->mu);
+	rcc_room *r = find_room_locked(st, room_id);
+	if (!r) {
+		pthread_mutex_unlock(&st->mu);
+		free(old_ids);
+		free(parsed);
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
+		return 1;
+	}
+	if (!r->terrain_parts) {
+		r->terrain_parts = calloc(RCC_TERRAIN_PARTS_MAX, sizeof(rcc_dyn_part));
+		if (!r->terrain_parts) {
+			pthread_mutex_unlock(&st->mu);
+			free(old_ids);
+			free(parsed);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"oom\"}\n");
+			return 1;
+		}
+	} else {
+		for (size_t i = 0; i < RCC_TERRAIN_PARTS_MAX; i++) {
+			if (r->terrain_parts[i].used && old_ids) {
+				old_ids[old_count++] = r->terrain_parts[i].id;
+			}
+		}
+	}
+	memset(r->terrain_parts, 0, RCC_TERRAIN_PARTS_MAX * sizeof(rcc_dyn_part));
+	if (count > 0) {
+		memcpy(r->terrain_parts, parsed, count * sizeof(rcc_dyn_part));
+	}
+	int has_sessions = r->active_players > 0;
+	pthread_mutex_unlock(&st->mu);
+
+	if (has_sessions && old_ids && old_count > 0) {
+		hw_buf del_pkt = {0};
+		if (build_dyn_parts_batch_destroy(old_ids, old_count, &del_pkt) > 0) {
+			room_bcast_bulk(st, r, &del_pkt);
+		}
+		hw_buf_free(&del_pkt);
+	}
+	free(old_ids);
+
+	if (has_sessions && count > 0) {
+		send_or_bcast_dyn_parts_chunked(st, r, NULL, parsed, count);
+	}
+	free(parsed);
+
+	char out[64];
+	snprintf(out, sizeof(out), "{\"ok\":true,\"count\":%zu}\n", count);
+	hw_app_http_resp_set_json(resp, 200, out);
+	return 1;
+}
+
+static int handle_delete_terrain(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                                 hw_app_http_resp *resp) {
+	const char *origin = req_hdr(req, "Origin");
+	if (origin && !hw_rcc_same_origin(origin, req->host)) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"origin not allowed\"}\n");
+		return 1;
+	}
+	uint32_t *old_ids = calloc(RCC_TERRAIN_PARTS_MAX, sizeof(*old_ids));
+	size_t old_count = 0;
+
+	pthread_mutex_lock(&st->mu);
+	rcc_room *r = find_room_locked(st, room_id);
+	if (!r) {
+		pthread_mutex_unlock(&st->mu);
+		free(old_ids);
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
+		return 1;
+	}
+	if (r->terrain_parts) {
+		for (size_t i = 0; i < RCC_TERRAIN_PARTS_MAX; i++) {
+			if (r->terrain_parts[i].used && old_ids) {
+				old_ids[old_count++] = r->terrain_parts[i].id;
+			}
+		}
+		memset(r->terrain_parts, 0, RCC_TERRAIN_PARTS_MAX * sizeof(rcc_dyn_part));
+	}
+	int has_sessions = r->active_players > 0;
+	pthread_mutex_unlock(&st->mu);
+
+	if (has_sessions && old_ids && old_count > 0) {
+		hw_buf del_pkt = {0};
+		if (build_dyn_parts_batch_destroy(old_ids, old_count, &del_pkt) > 0) {
+			room_bcast_bulk(st, r, &del_pkt);
+		}
+		hw_buf_free(&del_pkt);
+	}
+	free(old_ids);
+
+	hw_app_http_resp_set_json(resp, 200, "{\"ok\":true}\n");
 	return 1;
 }
 
@@ -10938,6 +11368,13 @@ static int handle_delete_room(rcc_rooms_state *st, const hw_app_http_req *req, c
 	char serr[64] = "";
 	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
 
+	char qforce[16] = "";
+	int force = req->query && query_get_param(req->query, "force", qforce, sizeof(qforce)) == 0 &&
+	            strcmp(qforce, "1") == 0;
+
+	hw_app_ws_conn *close_ws[RCC_PEER_MAX_BCAST];
+	size_t n_close_ws = 0;
+
 	pthread_mutex_lock(&st->mu);
 	rcc_room *r = find_room_locked(st, room_id);
 	if (!r) {
@@ -10951,9 +11388,27 @@ static int handle_delete_room(rcc_rooms_state *st, const hw_app_http_req *req, c
 		return 1;
 	}
 	if (r->active_players > 0) {
-		pthread_mutex_unlock(&st->mu);
-		hw_app_http_resp_set_json(resp, 409, "{\"error\":\"room has active session\"}\n");
-		return 1;
+		if (!force) {
+			pthread_mutex_unlock(&st->mu);
+			hw_app_http_resp_set_json(resp, 409, "{\"error\":\"room has active session\"}\n");
+			return 1;
+		}
+		for (uint32_t si = 0; si < r->max_players; si++) {
+			rcc_session *ss = slab_at(&r->slab, si);
+			if (!ss || !ss->ws) continue;
+			if (n_close_ws < RCC_PEER_MAX_BCAST) {
+				close_ws[n_close_ws++] = ss->ws;
+			}
+			ss->ws->app_ud = NULL;
+			ss->ws = NULL;
+			ss->peers_synced = 0;
+			int was_ready = ss->ready;
+			(void)hw_rcc_aoi_player_remove(&r->aoi, ss->player_slot);
+			if (slab_release(r, ss) == 0) {
+				if (r->active_players > 0) r->active_players--;
+				if (was_ready && r->ready_players > 0) r->ready_players--;
+			}
+		}
 	}
 	char id_copy[33];
 	char place_copy[128];
@@ -10964,6 +11419,11 @@ static int handle_delete_room(rcc_rooms_state *st, const hw_app_http_req *req, c
 	room_clear_locked(st, r, 1, &def);
 	rcc_presence_snap psnap = presence_collect_locked(st, place_copy);
 	pthread_mutex_unlock(&st->mu);
+	for (size_t i = 0; i < n_close_ws; i++) {
+		if (close_ws[i] && close_ws[i]->close) {
+			(close_ws[i]->close)(close_ws[i], 1000, "room deleted");
+		}
+	}
 	room_deferred_flush(&def);
 	presence_enqueue(st, psnap);
 
@@ -12569,6 +13029,12 @@ static int rcc_rooms_on_http(void *state, const hw_app_http_req *req, hw_app_htt
 	}
 	if (strcmp(sub, "spawn") == 0) {
 		if (strcmp(req->method, "POST") == 0) return handle_spawn_part(st, req, room_id, resp);
+		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+		return 1;
+	}
+	if (strcmp(sub, "terrain") == 0) {
+		if (strcmp(req->method, "PUT") == 0) return handle_put_terrain(st, req, room_id, resp);
+		if (strcmp(req->method, "DELETE") == 0) return handle_delete_terrain(st, req, room_id, resp);
 		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 		return 1;
 	}

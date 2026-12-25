@@ -15,6 +15,7 @@
 #include "holywisp/sys.h"
 
 #include "../server/stomp_edge.h"
+#include "roblox_archive_seed.h"
 #include "roblox_asset_auth.h"
 
 #include <ctype.h>
@@ -687,32 +688,56 @@ static const rw_template_entry *rw_find_official_template(int64_t id) {
 	return NULL;
 }
 
+static const char *rw_find_archive_seed_file(int64_t id) {
+	for (size_t i = 0; i < HW_ARCHIVE_SEED_REAL_COUNT; i++) {
+		if (HW_ARCHIVE_SEED_REAL[i].place_id == id) return HW_ARCHIVE_SEED_REAL[i].place_file;
+	}
+	for (size_t i = 0; i < HW_ARCHIVE_SEED_SYNTH_COUNT; i++) {
+		if (HW_ARCHIVE_SEED_SYNTH[i].place_id == id) return HW_ARCHIVE_SEED_SYNTH[i].place_file;
+	}
+	return NULL;
+}
+
 static int serve_local_template_place(int64_t asset_id, const hw_app_http_req *req, hw_app_http_resp *resp,
                                       const char *rule_name) {
 	const rw_template_entry *entry = rw_find_official_template(asset_id);
-	if (!entry) return 0;
+	int rc = 0;
+	const char *cache_hdr = "X-Roblox-Cache: local-template";
 
-	int rc = serve_contained_file(RW_LOCAL_PLACES_DIR, entry->local_file, req, resp, 0, 0);
-	if (rc != 1) {
+	if (entry) {
+		rc = serve_contained_file(RW_LOCAL_PLACES_DIR, entry->local_file, req, resp, 0, 0);
+		if (rc != 1) {
+			char rel[64];
+			snprintf(rel, sizeof(rel), "%lld.rbxl", (long long)asset_id);
+			rc = serve_contained_file(RW_LOCAL_PLACES_DIR, rel, req, resp, 0, 0);
+		}
+		if (rc != 1 && entry->fallback) {
+			rc = serve_contained_file(RW_LOCAL_PLACES_DIR, entry->fallback, req, resp, 0, 0);
+		}
+	} else {
+		cache_hdr = "X-Roblox-Cache: local-place";
 		char rel[64];
 		snprintf(rel, sizeof(rel), "%lld.rbxl", (long long)asset_id);
 		rc = serve_contained_file(RW_LOCAL_PLACES_DIR, rel, req, resp, 0, 0);
-	}
-	if (rc != 1 && entry->fallback) {
-		rc = serve_contained_file(RW_LOCAL_PLACES_DIR, entry->fallback, req, resp, 0, 0);
+		if (rc != 1) {
+			const char *seed_file = rw_find_archive_seed_file(asset_id);
+			if (seed_file && *seed_file) {
+				rc = serve_contained_file(RW_LOCAL_PLACES_DIR, seed_file, req, resp, 0, 0);
+			}
+		}
 	}
 
-	char hdr_rule[128];
-	snprintf(hdr_rule, sizeof(hdr_rule), "X-Roblox-Upstream-Rule: %s", rule_name);
 	if (rc != 1) {
 		// Fall through to the authenticated assetdelivery.roblox.com proxy when not staged locally.
 		return 0;
 	}
 
+	char hdr_rule[128];
+	snprintf(hdr_rule, sizeof(hdr_rule), "X-Roblox-Upstream-Rule: %s", rule_name);
 	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
 	add_hdr(resp, "Cache-Control: no-store");
 	add_hdr(resp, hdr_rule);
-	add_hdr(resp, "X-Roblox-Cache: local-template");
+	add_hdr(resp, cache_hdr);
 	return 1;
 }
 
