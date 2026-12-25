@@ -4719,23 +4719,108 @@ static int handle_client_version_windows(hw_app_http_resp *resp, int is_head) {
 }
 
 static int handle_client_settings_pc(hw_app_http_resp *resp, int is_head) {
-	static const char JSON[] = "{\"applicationSettings\":{"
-	                           "\"AllowVideoPreRoll\":\"False\","
-	                           "\"FFlagDebugGraphicsPreferVulkan\":\"False\","
-	                           "\"FFlagWebClientWasmEnabled\":\"True\","
-	                           "\"FFlagEnableVoiceDefaultChannel\":\"True\","
-	                           "\"FFlagEnableVoiceDefaultServerScript\":\"True\","
-	                           "\"FFlagEnableSeamlessVoiceFeature\":\"True\","
-	                           "\"FFlagEnableSeamlessVoiceUX2\":\"True\","
-	                           "\"FFlagEnableInExpVoiceUpsell8\":\"False\","
-	                           "\"FFlagEnableInExpPhoneVoiceUpsellEntrypoints2\":\"False\","
-	                           "\"DFFlagVoiceChat4\":\"True\","
-	                           "\"DFFlagVoiceChatEnablePlatformMuting2\":\"True\","
-	                           "\"DFFlagAvatarChatServiceEnableVoiceEnabledV1\":\"True\","
-	                           "\"DFFlagAvatarChatServiceUserPermissionsAudioEligible\":\"True\","
-	                           "\"DFFlagAvatarChatServiceUserPermissionsAudioOptIn\":\"True\","
-	                           "\"FFlagReplaceJoinVoiceIconToMuted\":\"False\"}}";
-	return resp_send_static_json(resp, 200, JSON, is_head);
+	static const char PART1[] = "{\"applicationSettings\":{"
+	                            "\"AllowVideoPreRoll\":\"False\","
+	                            "\"FFlagDebugGraphicsPreferVulkan\":\"False\","
+	                            "\"FFlagWebClientWasmEnabled\":\"True\","
+	                            "\"FFlagEnableVoiceDefaultChannel\":\"True\","
+	                            "\"FFlagEnableVoiceDefaultServerScript\":\"True\","
+	                            "\"FFlagEnableSeamlessVoiceFeature\":\"True\","
+	                            "\"FFlagEnableSeamlessVoiceUX2\":\"True\","
+	                            "\"FFlagEnableInExpVoiceUpsell8\":\"False\","
+	                            "\"FFlagEnableInExpPhoneVoiceUpsellEntrypoints2\":\"False\","
+	                            "\"DFFlagVoiceChat4\":\"True\","
+	                            "\"DFFlagVoiceChatEnablePlatformMuting2\":\"True\","
+	                            "\"DFFlagAvatarChatServiceEnableVoiceEnabledV1\":\"True\","
+	                            "\"DFFlagAvatarChatServiceUserPermissionsAudioEligible\":\"True\","
+	                            "\"DFFlagAvatarChatServiceUserPermissionsAudioOptIn\":\"True\","
+	                            "\"FFlagReplaceJoinVoiceIconToMuted\":\"False\","
+	                            "\"FFlagIsSquadEnabledAMP4\":\"False\","
+	                            "\"FFlagIsSquadLobbySessionEnabled\":\"False\","
+	                            "\"FFlagEnableSquadLobbyBanners\":\"False\","
+	                            "\"FFlagEnableSquadTopBannerWideMode\":\"False\","
+	                            "\"FFlagLuaAppEnablePlaySquadButton3\":\"False\","
+	                            "\"FFlagLuaAppUnifiedPlayButtonSquadMenuDirection\":\"False\","
+	                            "\"FFlagAppChatInExpConnectIconEnableSquadIndicator2\":\"False\","
+	                            "\"FFlagAppChatAddConnectUnibarForActiveSquad\":\"False\","
+	                            "\"FFlagAppChatDisableSquadButtonIfOSANotAcknowledged\":\"False\","
+	                            "\"FFlagAppChatEnableSquadPromptFocusFixes\":\"False\","
+	                            "\"FFlagAppChatNewSquadJoinButtonLookIconless\":\"False\","
+	                            "\"FFlagAppChatSquadButtonColorUpdate\":\"False\","
+	                            "\"FFlagAppChatSquadButtonHideGamepadIconOnTvRemote\":\"False\","
+	                            "\"FFlagAppChatSquadJoinButtonOSA1\":\"False\","
+	                            "\"FFlagAppChatSquadJoinButtonU13OSA1\":\"False\","
+	                            "\"FFlagIsSquadCoordinationExperienceJoinExperimentExposureEnabled\":\"False\","
+	                            "\"FFlagEnableScheduledSquads6\":\"False\","
+	                            "\"FFlagEnableScheduledSquads3\":\"False\","
+	                            "\"FFlagEnableV2SquadJoinButton\":\"False\","
+	                            "\"FFlagEnableV2SquadJoinButton2\":\"False\","
+	                            "\"FFlagEnableDialogAfterSquadJoin1\":\"False\","
+	                            "\"FFlagEnableRecordSquadExperienceInviteChanges\":\"False\","
+	                            "\"FFlagEnableSquadDeeplinkWithChatId\":\"False\","
+	                            "\"FFlagEnableSquadJoinButtonSelectable\":\"False\","
+	                            "\"FFlagEnableSquadJoinButtonShortcut\":\"False\","
+	                            "\"FFlagEnableSquadCoplayAnalytic\":\"False\","
+	                            "\"FFlagEnableSquadCoplayDependencyArray\":\"False\","
+	                            "\"FFlagEnableSquadPromptAnalytics\":\"False\","
+	                            "\"FFlagEnableSquadPageChatBadgeFix\":\"False\",";
+	static const char PART2[] = "\"FFlagEnableSquadRegroupExperimentationSmallScreenFix\":\"False\","
+	                            "\"FFlagEnableSquadRegroupServerCapacityCheck\":\"False\","
+	                            "\"FFlagEnableSquadUserCardHoverFix\":\"False\","
+	                            "\"FFlagSquadAppChatRTNFixWithSquadMainFlag\":\"False\","
+	                            "\"FFlagSquadDisableJoinButtonSameInstance\":\"False\","
+	                            "\"FFlagSquadExperienceInviteRetryAfter2\":\"False\","
+	                            "\"FFlagSquadStartedCardBgFixEnabled\":\"False\","
+	                            "\"FFlagSquadThirdPartySettingsChangesEnabled2\":\"False\","
+	                            "\"FFlagSquadsPresenceStoreMigration\":\"False\","
+	                            "\"FFlagSquadsUseProfileFrameThumbnail\":\"False\","
+	                            "\"FFlagRenderSquadLobbyOnlyWhenVisible\":\"False\","
+	                            "\"FFlagLeaveSquadIfChatDisabled\":\"False\","
+	                            "\"FFlagEmptySquadIdReinviteCheckEnabled\":\"False\","
+	                            "\"FFlagDisallowSquadLobbyBannersInlineButtons\":\"False\","
+	                            "\"FFlagDismissSquadNudgeToast\":\"False\","
+	                            "\"FFlagAddSnoozeSupportForSquadNudgeToasts\":\"False\","
+	                            "\"FFlagEnablePartyCoordinationUiChanges3\":\"False\","
+	                            "\"FFlagPartyCoordinationUIExposureEnabled\":\"False\","
+	                            "\"FFlagPartyFormationCreateUserExposureEnabled\":\"False\","
+	                            "\"FFlagEnablePartyQuickStartButton3\":\"False\","
+	                            "\"FFlagEnablePartyQuickStartChanges2\":\"False\","
+	                            "\"FFlagEnablePartyQuickStartExperimentation2\":\"False\","
+	                            "\"FFlagEnablePartyInviteChangesExperimentation5\":\"False\","
+	                            "\"FFlagEnableNewPartyInviteChanges10\":\"False\","
+	                            "\"FFlagEnablePartyNudgeAfterJoin2\":\"False\","
+	                            "\"FFlagEnablePartyNudgeNotification3\":\"False\","
+	                            "\"FFlagEnablePartyPageCarouselExperimentation\":\"False\","
+	                            "\"FFlagEnablePartyPageCarouselExperimentation4\":\"False\","
+	                            "\"FFlagPartySocialCarouselChangesEnabled\":\"False\","
+	                            "\"FFlagEnableArgoPartyExperimentation7\":\"False\","
+	                            "\"FFlagForceEnableArgoPartyChanges7\":\"False\","
+	                            "\"FFlagEnablePlayerPartyId3\":\"False\","
+	                            "\"FFlagEnableGameJoinParamsPartyId3\":\"False\","
+	                            "\"DFFlagEnablePartyDevAPI4\":\"False\","
+	                            "\"FFlagVoiceEnabledForPartyIfUserEligible\":\"False\","
+	                            "\"FFlagVoiceEnabledForPartyIfUserEligibleClient\":\"False\","
+	                            "\"FFlagEnablePartyVoiceOnlyForEligibleUsers\":\"False\","
+	                            "\"FFlagEnablePartyVoiceOnlyForUnfilteredThreads\":\"False\","
+	                            "\"FFlagEnablePartyVoiceVolume2\":\"False\","
+	                            "\"FFlagEnablePartyVoiceVolumeOnlyWhenInEligibleParty\":\"False\","
+	                            "\"FFlagJoinCrossExpVoiceWithPartyId\":\"False\","
+	                            "\"FFlagIntroduceTopBannerPartyStates3\":\"False\","
+	                            "\"FFlagEnableDisconnectPartyVoiceIfNeeded\":\"False\","
+	                            "\"FFlagPCGDKPartyVoiceEnabled\":\"False\","
+	                            "\"FFlagLuaAppEnablePartySurfaceForFetchSearchLandingPage\":\"False\","
+	                            "\"FFlagEnableFriendsLandingChallengeInterceptor\":\"False\","
+	                            "\"FFlagGateEducationalPopupVisibilityViaGUAC\":\"False\"}}";
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (hw_buf_append(&b, PART1, sizeof(PART1) - 1) != 0 || hw_buf_append(&b, PART2, sizeof(PART2) - 1) != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
 }
 
 static int handle_client_settings_studio(hw_app_http_resp *resp, int is_head) {
@@ -5016,21 +5101,49 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (strcmp(path_buf, "/v1/gametemplates") == 0) {
 		if (is_options) return resp_send_options(resp);
-		return resp_send_static_json(
-		    resp, 200,
-		    "{\"data\":["
-		    "{\"gameTemplateType\":\"Generic\",\"hasTutorials\":false,\"universe\":{"
-		    "\"id\":1818,\"name\":\"Baseplate\",\"description\":\"A flat baseplate template\","
-		    "\"isArchived\":false,\"rootPlaceId\":1818,\"isActive\":true,\"privacyType\":\"Public\","
-		    "\"creatorType\":\"User\",\"creatorTargetId\":1,\"creatorName\":\"Roblox\","
-		    "\"created\":\"2006-05-01T00:00:00.000Z\",\"updated\":\"2026-12-23T00:00:00.000Z\"}},"
-		    "{\"gameTemplateType\":\"Generic\",\"hasTutorials\":false,\"universe\":{"
-		    "\"id\":189707,\"name\":\"Classic Baseplate\",\"description\":\"Classic Roblox baseplate template\","
-		    "\"isArchived\":false,\"rootPlaceId\":189707,\"isActive\":true,\"privacyType\":\"Public\","
-		    "\"creatorType\":\"User\",\"creatorTargetId\":1,\"creatorName\":\"Roblox\","
-		    "\"created\":\"2006-05-01T00:00:00.000Z\",\"updated\":\"2026-12-23T00:00:00.000Z\"}}"
-		    "]}",
-		    is_head);
+		static const struct {
+			const char *type;
+			int64_t id;
+			const char *name;
+			const char *desc;
+		} K_TEMPLATES[] = {
+		    {"Generic", 95206881LL, "Baseplate", "A flat baseplate template"},
+		    {"Generic", 6560363541LL, "Classic Baseplate", "Classic Roblox baseplate template"},
+		    {"Generic", 95206192LL, "Flat Terrain", "Flat terrain template"},
+		    {"Theme", 520390648LL, "Village", "Medieval village theme template"},
+		    {"Theme", 203810088LL, "Castle", "Castle theme template"},
+		    {"Theme", 366130569LL, "Suburban", "Suburban neighborhood theme template"},
+		    {"Theme", 264719325LL, "Pirate Island", "Pirate island theme template"},
+		    {"Theme", 13165709401LL, "Modern City", "Modern city theme template"},
+		    {"Gameplay", 203812057LL, "Classic Obby", "Classic obstacle course template"},
+		    {"Gameplay", 16078915506LL, "Racing", "Racing gameplay template"},
+		    {"Gameplay", 17823017290LL, "FPS System", "FPS system gameplay template"},
+		    {"Gameplay", 17823019220LL, "Laser Tag", "Laser tag gameplay template"},
+		    {"Gameplay", 18636963376LL, "Platformer", "Platformer gameplay template"},
+		};
+		hw_buf tb;
+		hw_buf_init(&tb);
+		int rc = buf_puts(&tb, "{\"data\":[");
+		for (size_t i = 0; rc == 0 && i < sizeof(K_TEMPLATES) / sizeof(K_TEMPLATES[0]); i++) {
+			if (i > 0 && hw_buf_append_u8(&tb, ',') != 0) {
+				rc = -1;
+				break;
+			}
+			rc = buf_printf(
+			    &tb,
+			    "{\"gameTemplateType\":\"%s\",\"hasTutorials\":false,\"universe\":{"
+			    "\"id\":%" PRId64 ",\"name\":\"%s\",\"description\":\"%s\","
+			    "\"isArchived\":false,\"rootPlaceId\":%" PRId64 ",\"isActive\":true,\"privacyType\":\"Public\","
+			    "\"creatorType\":\"User\",\"creatorTargetId\":1,\"creatorName\":\"Roblox\","
+			    "\"created\":\"2006-05-01T00:00:00.000Z\",\"updated\":\"2026-12-23T00:00:00.000Z\"}}",
+			    K_TEMPLATES[i].type, K_TEMPLATES[i].id, K_TEMPLATES[i].name, K_TEMPLATES[i].desc, K_TEMPLATES[i].id);
+		}
+		if (rc == 0 && buf_puts(&tb, "]}") == 0)
+			rc = resp_send_json(resp, 200, &tb, is_head);
+		else
+			rc = -1;
+		hw_buf_free(&tb);
+		return rc;
 	}
 	if (strcmp(path_buf, "/universes/v1/universes/create") == 0) {
 		if (is_options) return resp_send_options(resp);

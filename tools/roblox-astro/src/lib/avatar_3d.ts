@@ -23,6 +23,7 @@ import {
   loadClothingTemplate,
   loadRobloxFaceTexture,
   loadStarterAccessory,
+  parseRobloxMesh,
 } from './roblox_mesh';
 import type { ParsedRobloxMesh, RobloxBodyMeshKey } from './roblox_mesh';
 
@@ -778,35 +779,40 @@ void main() {
   vec3 N = normalize(vNormal);
   vec3 V = normalize(uEyePos - vWorldPos);
 
-  // Studio 3-point hemisphere ambient (bright neutral Roblox thumbnail lighting)
+  // Studio 3-point hemisphere ambient (bright neutral Roblox 3D Thumbnailer lighting)
   float hemi = N.y * 0.5 + 0.5;
-  vec3 skyCol = vec3(0.96, 0.97, 0.99);
-  vec3 gndCol = vec3(0.76, 0.78, 0.82);
-  vec3 ambient = mix(gndCol, skyCol, hemi) * 0.52;
+  vec3 skyCol = vec3(0.98, 0.99, 1.0);
+  vec3 gndCol = vec3(0.72, 0.75, 0.80);
+  vec3 ambient = mix(gndCol, skyCol, hemi) * 0.50;
 
   // Crisp neutral key light (front-top-right)
-  vec3 Lkey = normalize(vec3(0.48, 0.78, 0.70));
+  vec3 Lkey = normalize(vec3(0.45, 0.80, 0.68));
   float ndlKey = max(dot(N, Lkey), 0.0);
-  float wrapKey = max((dot(N, Lkey) + 0.35) / 1.35, 0.0);
-  vec3 keyDiff = vec3(1.0, 0.99, 0.97) * (wrapKey * 0.56);
+  float wrapKey = max((dot(N, Lkey) + 0.38) / 1.38, 0.0);
+  vec3 keyDiff = vec3(1.0, 0.99, 0.97) * (wrapKey * 0.58);
 
-  // Subtle clean specular highlight
+  // Soft PBR-like plastic sheen (Blinn-Phong + grazing Fresnel env reflection hint)
   vec3 Hkey = normalize(Lkey + V);
-  float specMask = uUseTex > 0.5 ? 0.45 : 0.75;
+  float ndv = max(dot(N, V), 0.0);
+  float fresnel = pow(1.0 - ndv, 3.2);
+  float specMask = uUseTex > 0.5 ? 0.52 : 0.82;
   float specKey = pow(max(dot(N, Hkey), 0.0), uShininess) * uSpec * ndlKey * specMask;
+  vec3 envHint = mix(gndCol, skyCol, reflect(-V, N).y * 0.5 + 0.5) * (fresnel * 0.08 * uSpec);
 
   // Soft cool rim light (back-left)
-  vec3 Lrim = normalize(vec3(-0.74, 0.48, -0.60));
+  vec3 Lrim = normalize(vec3(-0.72, 0.50, -0.58));
   float ndlRim = max(dot(N, Lrim), 0.0);
-  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-  vec3 rimCol = vec3(0.82, 0.88, 0.98);
-  vec3 rimLight = rimCol * (ndlRim * 0.16 + fresnel * 0.14);
+  vec3 rimCol = vec3(0.84, 0.90, 1.0);
+  vec3 rimLight = rimCol * (ndlRim * 0.18 + fresnel * 0.14);
 
   // Gentle lower fill so undersides stay clean and never muddy
-  vec3 Lfill = normalize(vec3(-0.32, -0.35, 0.88));
-  float ndlFill = max(dot(N, Lfill), 0.0) * 0.16;
+  vec3 Lfill = normalize(vec3(-0.34, -0.32, 0.88));
+  float ndlFill = max(dot(N, Lfill), 0.0) * 0.17;
 
-  vec3 lit = baseColor * (ambient + keyDiff + vec3(ndlFill)) + rimLight * (0.42 + 0.58 * baseColor) + vec3(specKey);
+  vec3 lit = baseColor * (ambient + keyDiff + vec3(ndlFill))
+           + rimLight * (0.40 + 0.60 * baseColor)
+           + envHint
+           + vec3(specKey);
   gl_FragColor = vec4(clamp(lit, 0.0, 1.0), uAlpha);
 }
 `;
@@ -856,11 +862,14 @@ export interface StageController {
   hasCustomTex(key: string): boolean;
   ensureAccessoryLoaded(assetId: string): void;
   ensureClothingLoaded(assetId: string): void;
+  ensureBodyPartMeshLoaded(slot: RobloxBodyMeshKey, assetId: string): void;
+  clearAccessories(): void;
+  syncCachedAssets(): void;
   dispose(): void;
 }
 
 const DEFAULT_STUDIO_BG =
-  'radial-gradient(circle at 50% 35%, #f4f6fa 0%, #e1e6ef 62%, #cfd6e3 100%)';
+  'radial-gradient(circle at 50% 34%, #f7f9fc 0%, #e4e9f2 60%, #cfd7e4 100%)';
 
 export function createInteractiveStage(stageOpts: StageOptions): StageController {
   const { container, camera } = stageOpts;
@@ -1032,16 +1041,34 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     if (uploaded) primitives[primKind] = uploaded;
   };
 
+  const applyTextureFilters = (ctx: WebGLRenderingContext): void => {
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MIN_FILTER, ctx.LINEAR);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.LINEAR);
+    const anisoExt =
+      ctx.getExtension('EXT_texture_filter_anisotropic') ||
+      ctx.getExtension('WEBKIT_EXT_texture_filter_anisotropic') ||
+      ctx.getExtension('MOZ_EXT_texture_filter_anisotropic');
+    if (anisoExt) {
+      const maxAniso = ctx.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number;
+      if (maxAniso > 1) {
+        ctx.texParameterf(
+          ctx.TEXTURE_2D,
+          anisoExt.TEXTURE_MAX_ANISOTROPY_EXT,
+          Math.min(4, maxAniso),
+        );
+      }
+    }
+  };
+
   const uploadFaceImage = (ctx: WebGLRenderingContext, img: HTMLImageElement): void => {
     if (faceTexReady) return;
     const tex = ctx.createTexture();
     if (!tex) return;
     ctx.bindTexture(ctx.TEXTURE_2D, tex);
     ctx.pixelStorei(ctx.UNPACK_FLIP_Y_WEBGL, 0);
-    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE);
-    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE);
-    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MIN_FILTER, ctx.LINEAR);
-    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.LINEAR);
+    applyTextureFilters(ctx);
     ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, ctx.RGBA, ctx.UNSIGNED_BYTE, img);
     faceTex = tex;
     faceTexReady = true;
@@ -1683,10 +1710,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     if (!tex) return;
     ctx.bindTexture(ctx.TEXTURE_2D, tex);
     ctx.pixelStorei(ctx.UNPACK_FLIP_Y_WEBGL, 0);
-    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE);
-    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE);
-    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MIN_FILTER, ctx.LINEAR);
-    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.LINEAR);
+    applyTextureFilters(ctx);
     ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, ctx.RGBA, ctx.UNSIGNED_BYTE, src);
     customTextures.set(key, tex);
   };
@@ -1777,6 +1801,64 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     hasCustomTex: (key: string) => customTextures.has(key),
     ensureAccessoryLoaded,
     ensureClothingLoaded,
+    ensureBodyPartMeshLoaded(slot: RobloxBodyMeshKey, assetId: string): void {
+      if (!webglAvailable || !gl || !assetId) return;
+      const primKey = `pkg:${slot}:${assetId}`;
+      if (customPrimitives.has(primKey)) return;
+      const cached = getCachedBodyPartMesh(assetId);
+      if (cached) {
+        const up = uploadPrimitive(gl, cached);
+        if (up) customPrimitives.set(primKey, up);
+        return;
+      }
+      if (pendingAssets.has(primKey)) return;
+      pendingAssets.add(primKey);
+      void loadBodyPartMesh(assetId).then((loaded) => {
+        pendingAssets.delete(primKey);
+        if (disposed || !gl || !loaded) return;
+        if (!customPrimitives.has(primKey)) {
+          const up = uploadPrimitive(gl, loaded);
+          if (up) customPrimitives.set(primKey, up);
+        }
+        if (mode === '3d') draw3DFrame(animTimeSec);
+        else updateCanonical2DSnapshot();
+      });
+    },
+    clearAccessories(): void {
+      if (!gl) return;
+      const accPrimKeys: string[] = [];
+      customPrimitives.forEach((p, k) => {
+        if (k.startsWith('acc:')) {
+          gl!.deleteBuffer(p.vbo);
+          gl!.deleteBuffer(p.ibo);
+          accPrimKeys.push(k);
+        }
+      });
+      for (const k of accPrimKeys) customPrimitives.delete(k);
+
+      const accTexKeys: string[] = [];
+      customTextures.forEach((t, k) => {
+        if (k.startsWith('acc:')) {
+          gl!.deleteTexture(t);
+          accTexKeys.push(k);
+        }
+      });
+      for (const k of accTexKeys) customTextures.delete(k);
+    },
+    syncCachedAssets(): void {
+      if (!gl || !primitives) return;
+      const cachedMeshes = getCachedRobloxMeshes();
+      (Object.keys(RBX_PRIM_BY_KEY) as RobloxBodyMeshKey[]).forEach((k) => {
+        const m = cachedMeshes[k];
+        if (m && !primitives![RBX_PRIM_BY_KEY[k]]) {
+          uploadRobloxMesh(gl!, k, m);
+        }
+      });
+      const cachedFace = getCachedFaceImage();
+      if (cachedFace && !faceTexReady) {
+        uploadFaceImage(gl, cachedFace);
+      }
+    },
     dispose(): void {
       if (disposed) return;
       disposed = true;
@@ -2070,12 +2152,134 @@ interface RealWearingIds {
   accessoryIds: string[];
   shirtId: string | null;
   pantsId: string | null;
+  bodyParts: Partial<Record<RobloxBodyMeshKey, string>>;
+}
+
+interface BodyPackageSpec {
+  torso?: string;
+  leftArm?: string;
+  rightArm?: string;
+  leftLeg?: string;
+  rightLeg?: string;
+  head?: string;
+}
+
+const BODY_PACKAGE_SPECS: Record<string, BodyPackageSpec> = {
+  woman: {
+    torso: '86499666',
+    rightArm: '86499698',
+    leftArm: '86499716',
+    rightLeg: '86499753',
+    leftLeg: '86499793',
+  },
+  'roblox-girl': {
+    torso: '48474356',
+    rightArm: '48474375',
+    leftArm: '48474392',
+    rightLeg: '48474410',
+    leftLeg: '48474434',
+  },
+  man: {
+    torso: '86500008',
+    rightArm: '86500036',
+    leftArm: '86500054',
+    rightLeg: '86500064',
+    leftLeg: '86500078',
+  },
+  boy: {
+    torso: '376530220',
+    rightArm: '376531012',
+    leftArm: '376531300',
+    rightLeg: '376531703',
+    leftLeg: '376532000',
+  },
+  'robloxian-2-0': {
+    torso: '27112025',
+    rightArm: '27112039',
+    leftArm: '27112052',
+    rightLeg: '27112056',
+    leftLeg: '27112068',
+  },
+};
+
+const BODY_PART_ID_TO_SLOT: Record<string, RobloxBodyMeshKey> = {};
+for (const spec of Object.values(BODY_PACKAGE_SPECS)) {
+  if (spec.torso) BODY_PART_ID_TO_SLOT[spec.torso] = 'torso';
+  if (spec.leftArm) BODY_PART_ID_TO_SLOT[spec.leftArm] = 'leftArm';
+  if (spec.rightArm) BODY_PART_ID_TO_SLOT[spec.rightArm] = 'rightArm';
+  if (spec.leftLeg) BODY_PART_ID_TO_SLOT[spec.leftLeg] = 'leftLeg';
+  if (spec.rightLeg) BODY_PART_ID_TO_SLOT[spec.rightLeg] = 'rightLeg';
+  if (spec.head) BODY_PART_ID_TO_SLOT[spec.head] = 'head';
+}
+
+const bodyPartMeshCache = new Map<string, ParsedRobloxMesh | null>();
+const bodyPartMeshPromises = new Map<string, Promise<ParsedRobloxMesh | null>>();
+
+function getCachedBodyPartMesh(assetId: string): ParsedRobloxMesh | null {
+  return bodyPartMeshCache.get(assetId) ?? null;
+}
+
+function extractMeshIdFromBytes(bytes: Uint8Array): string | null {
+  // Handle XML or RBXM containers referencing rbxassetid://<id> or ?id=<id>
+  try {
+    const sample = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(bytes.length, 8192)));
+    const m1 = /rbxassetid:\/\/(\d{5,})/i.exec(sample);
+    if (m1) return m1[1];
+    const m2 = /asset\/\?id=(\d{5,})/i.exec(sample);
+    if (m2) return m2[1];
+  } catch {
+    // ignore decode failure
+  }
+  return null;
+}
+
+function loadBodyPartMesh(assetId: string, depth = 0): Promise<ParsedRobloxMesh | null> {
+  if (bodyPartMeshCache.has(assetId)) return Promise.resolve(bodyPartMeshCache.get(assetId) ?? null);
+  const inflight = bodyPartMeshPromises.get(assetId);
+  if (inflight) return inflight;
+  if (depth > 2 || typeof fetch !== 'function') return Promise.resolve(null);
+
+  const p = fetch(`/v1/asset/?id=${encodeURIComponent(assetId)}`, { credentials: 'same-origin' })
+    .then((r) => (r.ok ? r.arrayBuffer() : null))
+    .then(async (buf) => {
+      if (!buf || buf.byteLength < 16) return null;
+      const direct = parseRobloxMesh(buf, true);
+      if (direct) {
+        bodyPartMeshCache.set(assetId, direct);
+        return direct;
+      }
+      const nestedId = extractMeshIdFromBytes(new Uint8Array(buf));
+      if (nestedId && nestedId !== assetId) {
+        const nested = await loadBodyPartMesh(nestedId, depth + 1);
+        bodyPartMeshCache.set(assetId, nested);
+        return nested;
+      }
+      bodyPartMeshCache.set(assetId, null);
+      return null;
+    })
+    .catch(() => {
+      bodyPartMeshCache.set(assetId, null);
+      return null;
+    });
+
+  bodyPartMeshPromises.set(assetId, p);
+  return p;
+}
+
+function applyPackageSpec(bodyParts: Partial<Record<RobloxBodyMeshKey, string>>, spec: BodyPackageSpec): void {
+  if (spec.torso && !bodyParts.torso) bodyParts.torso = spec.torso;
+  if (spec.leftArm && !bodyParts.leftArm) bodyParts.leftArm = spec.leftArm;
+  if (spec.rightArm && !bodyParts.rightArm) bodyParts.rightArm = spec.rightArm;
+  if (spec.leftLeg && !bodyParts.leftLeg) bodyParts.leftLeg = spec.leftLeg;
+  if (spec.rightLeg && !bodyParts.rightLeg) bodyParts.rightLeg = spec.rightLeg;
+  if (spec.head && !bodyParts.head) bodyParts.head = spec.head;
 }
 
 function resolveWearingAssetIds(av: ResolvedAvatar): RealWearingIds {
   const accessoryIds: string[] = [];
   let shirtId: string | null = null;
   let pantsId: string | null = null;
+  const bodyParts: Partial<Record<RobloxBodyMeshKey, string>> = {};
 
   for (const item of av.wearing) {
     const raw = `${item.key} ${item.label}`;
@@ -2099,8 +2303,23 @@ function resolveWearingAssetIds(av: ResolvedAvatar): RealWearingIds {
       else if (/dark\s*green\s*jeans/i.test(raw)) pantsId = '144076760';
       else if (/\bjeans\b|girl.*pants/i.test(raw)) pantsId = '144076512';
     }
+
+    if (id && BODY_PART_ID_TO_SLOT[id]) {
+      const slot = BODY_PART_ID_TO_SLOT[id];
+      if (!bodyParts[slot]) bodyParts[slot] = id;
+    } else if (/\broblox\s*girl\b/i.test(raw)) {
+      applyPackageSpec(bodyParts, BODY_PACKAGE_SPECS['roblox-girl']);
+    } else if (/\bwoman\b/i.test(raw)) {
+      applyPackageSpec(bodyParts, BODY_PACKAGE_SPECS.woman);
+    } else if (/\brobloxian\s*2\.?0\b/i.test(raw)) {
+      applyPackageSpec(bodyParts, BODY_PACKAGE_SPECS['robloxian-2-0']);
+    } else if (/\bboy\b/i.test(raw)) {
+      applyPackageSpec(bodyParts, BODY_PACKAGE_SPECS.boy);
+    } else if (/\bman\b/i.test(raw)) {
+      applyPackageSpec(bodyParts, BODY_PACKAGE_SPECS.man);
+    }
   }
-  return { accessoryIds, shirtId, pantsId };
+  return { accessoryIds, shirtId, pantsId, bodyParts };
 }
 
 function buildAvatarDrawCalls(
@@ -2122,11 +2341,15 @@ function buildAvatarDrawCalls(
   const torsoTurn = 0;
 
   // Resolve real Roblox asset IDs (never invent fake procedural hats or hash-colored clothing)
-  const { accessoryIds, shirtId, pantsId } = resolveWearingAssetIds(av);
+  const { accessoryIds, shirtId, pantsId, bodyParts } = resolveWearingAssetIds(av);
   if (stage) {
     for (const aid of accessoryIds) stage.ensureAccessoryLoaded(aid);
     if (shirtId) stage.ensureClothingLoaded(shirtId);
     if (pantsId) stage.ensureClothingLoaded(pantsId);
+    (Object.keys(bodyParts) as RobloxBodyMeshKey[]).forEach((slot) => {
+      const bid = bodyParts[slot];
+      if (bid) stage.ensureBodyPartMeshLoaded(slot, bid);
+    });
   }
 
   const shirtUpperTorsoTex =
@@ -2158,23 +2381,36 @@ function buildAvatarDrawCalls(
       ? `pants:${pantsId}:foot`
       : undefined;
 
-  // Soft floor contact shadow + ambient bounce shadow disc at y = 0
+  // Soft studio floor contact shadow + ambient bounce shadow disc at y = 0
   calls.push({
     primitive: 'disc',
     pos: [0, 0.002, 0],
-    scale: [1.55 * w, 1, 1.25 * d],
-    color: [0.09, 0.11, 0.16],
-    alpha: 0.18,
+    scale: [1.62 * w, 1, 1.30 * d],
+    color: [0.08, 0.10, 0.15],
+    alpha: 0.17,
     mode: 1,
   });
   calls.push({
     primitive: 'disc',
     pos: [0, 0.004, 0],
-    scale: [0.95 * w, 1, 0.72 * d],
-    color: [0.05, 0.07, 0.12],
-    alpha: 0.24,
+    scale: [0.96 * w, 1, 0.72 * d],
+    color: [0.05, 0.06, 0.11],
+    alpha: 0.28,
     mode: 1,
   });
+
+  const pkgKey = (slot: RobloxBodyMeshKey): string | undefined => {
+    const bid = bodyParts[slot];
+    if (!bid || !stage) return undefined;
+    const key = `pkg:${slot}:${bid}`;
+    return stage.hasCustomPrim(key) ? key : undefined;
+  };
+  const torsoCustomPrim = pkgKey('torso');
+  const armLCustomPrim = pkgKey('leftArm');
+  const armRCustomPrim = pkgKey('rightArm');
+  const legLCustomPrim = pkgKey('leftLeg');
+  const legRCustomPrim = pkgKey('rightLeg');
+  const headCustomPrim = pkgKey('head');
 
   const legPrimL: PrimitiveKind = meshFlags.leftLeg ? 'rbxLeftLeg' : isR15 ? 'bevelBox' : 'box';
   const legPrimR: PrimitiveKind = meshFlags.rightLeg ? 'rbxRightLeg' : isR15 ? 'bevelBox' : 'box';
@@ -2183,7 +2419,7 @@ function buildAvatarDrawCalls(
   const armPrimR: PrimitiveKind = meshFlags.rightArm ? 'rbxRightArm' : isR15 ? 'bevelBox' : 'box';
   const headPrim: PrimitiveKind = meshFlags.head ? 'rbxHead' : 'head';
   const useFaceDecal = meshFlags.head && meshFlags.face;
-  const headYawOffset = meshFlags.head ? Math.PI : 0;
+  const headYawOffset = meshFlags.head || headCustomPrim ? Math.PI : 0;
 
   // Real skin colors only (real Shirt/Pants template PNGs composite via texKey)
   const legColL = av.leftLegColor;
@@ -2207,7 +2443,8 @@ function buildAvatarDrawCalls(
     mat4Compose(lowerTorsoMat, [0, rootY, 0], [0, torsoTurn * 0.4, 0], [1, 1, 1]);
 
     calls.push({
-      primitive: shirtLowerTorsoTex ? 'bevelBox' : torsoPrim,
+      primitive: torsoPrim,
+      customPrim: torsoCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(lowerTorsoMat, sv3(R15_SIZES.lowerTorso, w, h, d)),
@@ -2234,26 +2471,29 @@ function buildAvatarDrawCalls(
       sv3(R15_MOTOR6D.leftAnkle.c1, w, h, d),
     );
     calls.push({
-      primitive: pantsUpperLimbTex ? 'bevelBox' : legPrimL,
+      primitive: legPrimL,
+      customPrim: legLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
-      matrix: mat4WithScale(lUpperLegMat, sv3(R15_SIZES.upperLeg, w * 0.996, h, d * 0.996)),
+      matrix: mat4WithScale(lUpperLegMat, sv3(R15_SIZES.upperLeg, w * 0.94, h, d * 0.96)),
       color: legColL,
       texKey: pantsUpperLimbTex,
     });
     calls.push({
-      primitive: pantsLowerLimbTex ? 'bevelBox' : legPrimL,
+      primitive: legPrimL,
+      customPrim: legLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
-      matrix: mat4WithScale(lLowerLegMat, sv3(R15_SIZES.lowerLeg, w, h, d)),
+      matrix: mat4WithScale(lLowerLegMat, sv3(R15_SIZES.lowerLeg, w * 0.94, h, d * 0.96)),
       color: legColL,
       texKey: pantsLowerLimbTex,
     });
     calls.push({
-      primitive: pantsFootTex ? 'bevelBox' : legPrimL,
+      primitive: legPrimL,
+      customPrim: legLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
-      matrix: mat4WithScale(lFootMat, sv3(R15_SIZES.foot, w, h, d)),
+      matrix: mat4WithScale(lFootMat, sv3(R15_SIZES.foot, w * 0.94, h, d * 0.96)),
       color: legColL,
       texKey: pantsFootTex,
     });
@@ -2277,26 +2517,29 @@ function buildAvatarDrawCalls(
       sv3(R15_MOTOR6D.rightAnkle.c1, w, h, d),
     );
     calls.push({
-      primitive: pantsUpperLimbTex ? 'bevelBox' : legPrimR,
+      primitive: legPrimR,
+      customPrim: legRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
-      matrix: mat4WithScale(rUpperLegMat, sv3(R15_SIZES.upperLeg, w * 0.996, h, d * 0.996)),
+      matrix: mat4WithScale(rUpperLegMat, sv3(R15_SIZES.upperLeg, w * 0.94, h, d * 0.96)),
       color: legColR,
       texKey: pantsUpperLimbTex,
     });
     calls.push({
-      primitive: pantsLowerLimbTex ? 'bevelBox' : legPrimR,
+      primitive: legPrimR,
+      customPrim: legRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
-      matrix: mat4WithScale(rLowerLegMat, sv3(R15_SIZES.lowerLeg, w, h, d)),
+      matrix: mat4WithScale(rLowerLegMat, sv3(R15_SIZES.lowerLeg, w * 0.94, h, d * 0.96)),
       color: legColR,
       texKey: pantsLowerLimbTex,
     });
     calls.push({
-      primitive: pantsFootTex ? 'bevelBox' : legPrimR,
+      primitive: legPrimR,
+      customPrim: legRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
-      matrix: mat4WithScale(rFootMat, sv3(R15_SIZES.foot, w, h, d)),
+      matrix: mat4WithScale(rFootMat, sv3(R15_SIZES.foot, w * 0.94, h, d * 0.96)),
       color: legColR,
       texKey: pantsFootTex,
     });
@@ -2310,7 +2553,8 @@ function buildAvatarDrawCalls(
       [0, breath * 0.008, 0],
     );
     calls.push({
-      primitive: shirtUpperTorsoTex ? 'bevelBox' : torsoPrim,
+      primitive: torsoPrim,
+      customPrim: torsoCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(upperTorsoMat, sv3(R15_SIZES.upperTorso, w, h, d)),
@@ -2321,17 +2565,17 @@ function buildAvatarDrawCalls(
     torsoH = R15_SIZES.upperTorso[1] * h;
     torsoD = R15_SIZES.upperTorso[2] * d;
 
-    // Left Arm (straight neutral hang flush against torso)
+    // Left Arm (natural relaxed idle hang)
     const lUpperArmMat = mat4Motor6D(
       upperTorsoMat,
       sv3(R15_MOTOR6D.leftShoulder.c0, w, h, d),
-      [breath * 0.015, 0, 0],
+      [breath * 0.018, 0, 0.032],
       sv3(R15_MOTOR6D.leftShoulder.c1, w, h, d),
     );
     const lLowerArmMat = mat4Motor6D(
       lUpperArmMat,
       sv3(R15_MOTOR6D.leftElbow.c0, w, h, d),
-      [-0.06 - breath * 0.01, 0, 0],
+      [-0.08 - breath * 0.012, 0, 0],
       sv3(R15_MOTOR6D.leftElbow.c1, w, h, d),
     );
     const lHandMat = mat4Motor6D(
@@ -2341,7 +2585,8 @@ function buildAvatarDrawCalls(
       sv3(R15_MOTOR6D.leftWrist.c1, w, h, d),
     );
     calls.push({
-      primitive: shirtUpperLimbTex ? 'bevelBox' : armPrimL,
+      primitive: armPrimL,
+      customPrim: armLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(lUpperArmMat, sv3(R15_SIZES.upperArm, w, h, d)),
@@ -2349,7 +2594,8 @@ function buildAvatarDrawCalls(
       texKey: shirtUpperLimbTex,
     });
     calls.push({
-      primitive: shirtLowerLimbTex ? 'bevelBox' : armPrimL,
+      primitive: armPrimL,
+      customPrim: armLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(lLowerArmMat, sv3(R15_SIZES.lowerArm, w, h, d)),
@@ -2357,24 +2603,25 @@ function buildAvatarDrawCalls(
       texKey: shirtLowerLimbTex,
     });
     calls.push({
-      primitive: 'bevelBox',
+      primitive: armPrimL,
+      customPrim: armLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(lHandMat, sv3(R15_SIZES.hand, w, h, d)),
       color: av.leftArmColor,
     });
 
-    // Right Arm (straight neutral hang flush against torso)
+    // Right Arm (natural relaxed idle hang)
     const rUpperArmMat = mat4Motor6D(
       upperTorsoMat,
       sv3(R15_MOTOR6D.rightShoulder.c0, w, h, d),
-      [-breath * 0.015, 0, 0],
+      [-breath * 0.018, 0, -0.032],
       sv3(R15_MOTOR6D.rightShoulder.c1, w, h, d),
     );
     const rLowerArmMat = mat4Motor6D(
       rUpperArmMat,
       sv3(R15_MOTOR6D.rightElbow.c0, w, h, d),
-      [-0.06 - breath * 0.01, 0, 0],
+      [-0.08 - breath * 0.012, 0, 0],
       sv3(R15_MOTOR6D.rightElbow.c1, w, h, d),
     );
     const rHandMat = mat4Motor6D(
@@ -2384,7 +2631,8 @@ function buildAvatarDrawCalls(
       sv3(R15_MOTOR6D.rightWrist.c1, w, h, d),
     );
     calls.push({
-      primitive: shirtUpperLimbTex ? 'bevelBox' : armPrimR,
+      primitive: armPrimR,
+      customPrim: armRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(rUpperArmMat, sv3(R15_SIZES.upperArm, w, h, d)),
@@ -2392,7 +2640,8 @@ function buildAvatarDrawCalls(
       texKey: shirtUpperLimbTex,
     });
     calls.push({
-      primitive: shirtLowerLimbTex ? 'bevelBox' : armPrimR,
+      primitive: armPrimR,
+      customPrim: armRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(rLowerArmMat, sv3(R15_SIZES.lowerArm, w, h, d)),
@@ -2400,7 +2649,8 @@ function buildAvatarDrawCalls(
       texKey: shirtLowerLimbTex,
     });
     calls.push({
-      primitive: 'bevelBox',
+      primitive: armPrimR,
+      customPrim: armRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(rHandMat, sv3(R15_SIZES.hand, w, h, d)),
@@ -2418,30 +2668,33 @@ function buildAvatarDrawCalls(
     );
     calls.push({
       primitive: headPrim,
+      customPrim: headCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4Child(headMat, [0, 0, 0], [0, headYawOffset, 0], [headW, headH, headW]),
       color: av.headColor,
-      spec: 0.42,
-      shininess: 48,
+      spec: 0.44,
+      shininess: 52,
       useTex: useFaceDecal,
     });
   } else {
-    // Classic R6 rig (flush joints, zero gaps)
+    // Classic R6 rig (flush joints, crisp leg separation)
     const legH = 2.0 * h;
-    const legW = 0.98 * w;
-    const legD = 0.98 * d;
-    const legX = legW * 0.5 + 0.01 * w;
+    const legW = 0.94 * w;
+    const legD = 0.96 * d;
+    const legX = legW * 0.5 + 0.03 * w;
 
     calls.push({
-      primitive: pantsUpperLimbTex ? 'bevelBox' : legPrimL,
+      primitive: legPrimL,
+      customPrim: legLCustomPrim,
       pos: [-legX, legH * 0.5, 0],
       scale: [legW, legH, legD],
       color: legColL,
       texKey: pantsUpperLimbTex,
     });
     calls.push({
-      primitive: pantsUpperLimbTex ? 'bevelBox' : legPrimR,
+      primitive: legPrimR,
+      customPrim: legRCustomPrim,
       pos: [legX, legH * 0.5, 0],
       scale: [legW, legH, legD],
       color: legColR,
@@ -2455,7 +2708,8 @@ function buildAvatarDrawCalls(
     upperTorsoMat = new Float32Array(16);
     mat4Compose(upperTorsoMat, [0, torsoCenterY, 0], [0, torsoTurn * 0.5, 0], [1, 1, 1]);
     calls.push({
-      primitive: shirtUpperTorsoTex ? 'bevelBox' : torsoPrim,
+      primitive: torsoPrim,
+      customPrim: torsoCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(upperTorsoMat, [torsoW, torsoH, torsoD]),
@@ -2468,11 +2722,12 @@ function buildAvatarDrawCalls(
     const armD = 0.98 * d;
     const armX = torsoW * 0.5 + armW * 0.5 - 0.02 * w;
 
-    const lArmMat = mat4Motor6D(upperTorsoMat, [-armX, torsoH * 0.5, 0], [breath * 0.02, 0, 0], [0, armH * 0.5, 0]);
-    const rArmMat = mat4Motor6D(upperTorsoMat, [armX, torsoH * 0.5, 0], [-breath * 0.02, 0, 0], [0, armH * 0.5, 0]);
+    const lArmMat = mat4Motor6D(upperTorsoMat, [-armX, torsoH * 0.5, 0], [breath * 0.02, 0, 0.025], [0, armH * 0.5, 0]);
+    const rArmMat = mat4Motor6D(upperTorsoMat, [armX, torsoH * 0.5, 0], [-breath * 0.02, 0, -0.025], [0, armH * 0.5, 0]);
 
     calls.push({
-      primitive: shirtUpperLimbTex ? 'bevelBox' : armPrimL,
+      primitive: armPrimL,
+      customPrim: armLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(lArmMat, [armW, armH, armD]),
@@ -2480,7 +2735,8 @@ function buildAvatarDrawCalls(
       texKey: shirtUpperLimbTex,
     });
     calls.push({
-      primitive: shirtUpperLimbTex ? 'bevelBox' : armPrimR,
+      primitive: armPrimR,
+      customPrim: armRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(rArmMat, [armW, armH, armD]),
@@ -2493,12 +2749,13 @@ function buildAvatarDrawCalls(
     headMat = mat4Motor6D(upperTorsoMat, [0, torsoH * 0.5, 0], [0, headGlance, 0], [0, -headH * 0.47, 0]);
     calls.push({
       primitive: headPrim,
+      customPrim: headCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4Child(headMat, [0, 0, 0], [0, headYawOffset, 0], [headW, headH, headW]),
       color: av.headColor,
-      spec: 0.42,
-      shininess: 48,
+      spec: 0.44,
+      shininess: 52,
       useTex: useFaceDecal,
     });
   }
@@ -2595,13 +2852,13 @@ export function mountAvatar3D(
   const stage = createInteractiveStage({
     container,
     camera: {
-      defaultYaw: currentOpts.defaultYaw ?? 0,
-      defaultPitch: 0.1,
-      defaultDist: 10.6,
-      targetY: 2.55,
-      minDist: 5.2,
+      defaultYaw: currentOpts.defaultYaw ?? 0.16,
+      defaultPitch: 0.09,
+      defaultDist: 10.4,
+      targetY: 2.58,
+      minDist: 5.0,
       maxDist: 17.5,
-      fovDeg: 34,
+      fovDeg: 35,
     },
     initialMode: currentOpts.initialMode,
     autoRotate: currentOpts.autoRotate === true,
@@ -2626,7 +2883,7 @@ export function mountAvatar3D(
   });
   stageRef = stage;
 
-  return {
+  const handle: Avatar3DHandle = {
     update(next: Partial<Avatar3DOptions>): void {
       currentOpts = { ...currentOpts, ...next };
       resolved = resolveAvatar(currentOpts);
@@ -2650,21 +2907,27 @@ export function mountAvatar3D(
         size,
         yaw: 0,
         pitch: 0.06,
-        dist: 4.15 * resolved.headScale,
-        targetY: headY - 0.22,
+        dist: 4.1 * resolved.headScale,
+        targetY: headY - 0.2,
         timeSec: 0,
-        bgTop: isDark ? '#3a3f4a' : '#f4f6fa',
-        bgBottom: isDark ? '#20232a' : '#d2d9e6',
+        bgTop: isDark ? '#383d47' : '#f7f9fc',
+        bgBottom: isDark ? '#1d2027' : '#cfd7e4',
       });
     },
-    dispose: () => stage.dispose(),
+    dispose: () => {
+      headshotStageByHandle.delete(handle);
+      stage.dispose();
+    },
   };
+  headshotStageByHandle.set(handle, stage);
+  return handle;
 }
 
 /* ============================================================================
  * Offscreen Headshot Renderer (reuses a single hidden WebGL context)
  * ========================================================================== */
 
+const headshotStageByHandle = new WeakMap<Avatar3DHandle, StageController>();
 let headshotHost: HTMLDivElement | null = null;
 let headshotHandle: Avatar3DHandle | null = null;
 let headshotQueue: Promise<unknown> = Promise.resolve();
@@ -2705,7 +2968,7 @@ export async function renderAvatarHeadshotDataUrl(
       ]);
 
     const tmpResolved = resolveAvatar(avatar);
-    const { accessoryIds, shirtId, pantsId } = resolveWearingAssetIds(tmpResolved);
+    const { accessoryIds, shirtId, pantsId, bodyParts } = resolveWearingAssetIds(tmpResolved);
     const assetLoads: Array<Promise<unknown>> = [
       loadAllRobloxBodyMeshes(),
       loadRobloxFaceTexture(),
@@ -2713,6 +2976,10 @@ export async function renderAvatarHeadshotDataUrl(
     for (const aid of accessoryIds) assetLoads.push(loadStarterAccessory(aid));
     if (shirtId) assetLoads.push(loadClothingTemplate(shirtId));
     if (pantsId) assetLoads.push(loadClothingTemplate(pantsId));
+    (Object.keys(bodyParts) as RobloxBodyMeshKey[]).forEach((slot) => {
+      const bid = bodyParts[slot];
+      if (bid) assetLoads.push(loadBodyPartMesh(bid));
+    });
 
     await withTimeout(Promise.all(assetLoads), 5000);
 
@@ -2721,6 +2988,12 @@ export async function renderAvatarHeadshotDataUrl(
     if (headshotHost) {
       headshotHost.style.width = `${size}px`;
       headshotHost.style.height = `${size}px`;
+    }
+    // Always clear previous avatar's accessory meshes/textures before rendering a new avatar.
+    const stage = headshotStageByHandle.get(handle);
+    if (stage) {
+      stage.clearAccessories();
+      stage.syncCachedAssets();
     }
     handle.update({
       rigType: avatar.rigType || 'R15',

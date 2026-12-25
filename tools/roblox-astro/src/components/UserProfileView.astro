@@ -47,7 +47,7 @@ const headingText = defaultUserId === 'me' ? 'Profile' : `User #${defaultUserId}
           <div style="display:flex;align-items:center;justify-content:space-between">
             <h2 style="margin:0;font-size:16px">Avatar Showcase</h2>
           </div>
-          <div id="prof-avatar-3d" style="width:100%;height:300px;border-radius:8px;overflow:hidden;border:1px solid var(--rbx-border);background:radial-gradient(circle at 50% 35%, #f4f6fa 0%, #e1e6ef 62%, #cfd6e3 100%)"></div>
+          <div id="prof-avatar-3d" style="width:100%;height:300px;border-radius:8px;overflow:hidden;border:1px solid var(--rbx-border);background:radial-gradient(circle at 50% 34%, #f7f9fc 0%, #e4e9f2 60%, #cfd7e4 100%)"></div>
         </div>
         <div style="display:flex;flex-direction:column;gap:18px">
           <div class="rbx-panel">
@@ -135,7 +135,6 @@ const headingText = defaultUserId === 'me' ? 'Profile' : `User #${defaultUserId}
     let isOwnProfile = false;
     let profileAvatar3D: Avatar3DHandle | null = null;
     let profileDisplayName = rawUserId === 'me' ? 'Profile' : `User #${rawUserId}`;
-    let needsLiveHeadshot = true;
 
     function getSessionId(sess: SessionLike): number {
       if (!sess || sess.isGuest) return 0;
@@ -220,7 +219,6 @@ const headingText = defaultUserId === 'me' ? 'Profile' : `User #${defaultUserId}
         if (bio) bio.textContent = prof.bio || prof.description || 'No bio set yet.';
         const rawThumb = (prof.thumbnail || '').trim();
         const isDefaultThumb = !rawThumb || rawThumb === '/thumbs/guest-classic.png';
-        needsLiveHeadshot = isDefaultThumb;
         if (av && !isDefaultThumb) {
           const corsAttr = rawThumb.startsWith('http') ? ' crossorigin="anonymous"' : '';
           av.innerHTML = `<img src="${escapeHtml(rawThumb)}" alt="${escapeHtml(profileDisplayName)}"${corsAttr} style="width:100%;height:100%;object-fit:cover" />`;
@@ -271,7 +269,7 @@ const headingText = defaultUserId === 'me' ? 'Profile' : `User #${defaultUserId}
           }
         }
 
-        if (needsLiveHeadshot && avEl) {
+        if (avEl) {
           void renderAvatarHeadshotDataUrl(avatarOpts, 180).then((dataUrl) => {
             if (!dataUrl || !avEl) return;
             avEl.innerHTML = `<img src="${escapeHtml(dataUrl)}" alt="${escapeHtml(profileDisplayName)}" style="width:100%;height:100%;object-fit:cover" />`;

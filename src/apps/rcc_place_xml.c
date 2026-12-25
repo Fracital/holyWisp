@@ -1150,8 +1150,9 @@ static int parse_property(xml_parser *p, size_t inst_idx, const char *tag, const
 			if (strcmp(ctag, "url") == 0 || strcmp(ctag, "uri") == 0) {
 				if (read_elem_text(&p->src, &p->text, &p->scratch) != 0) return -1;
 				hw_buf_clear(&p->bin);
-				if (hw_buf_avail(&p->text) > 0 &&
-				    hw_buf_append(&p->bin, hw_buf_head(&p->text), hw_buf_avail(&p->text)) != 0) {
+				size_t ulen = 0;
+				const char *u = trim_text(&p->text, &ulen);
+				if (u && ulen > 0 && hw_buf_append(&p->bin, u, ulen) != 0) {
 					return -1;
 				}
 			} else {

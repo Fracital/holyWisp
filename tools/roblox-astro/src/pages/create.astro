@@ -855,7 +855,7 @@ import OfficialIcon from '../components/OfficialIcon.astro';
         if (titleEl) titleEl.textContent = `Playing as ${state.guest?.username || 'Guest'} — Claim your account to publish`;
         if (descEl) descEl.textContent = 'Claim your Guest account to create experiences, upload avatar or dev items, and earn Robux.';
         if (btnEl) btnEl.textContent = 'Claim Account';
-        if (subEl) subEl.textContent = `${state.guest?.username || 'Guest'} · Preview Mode`;
+        if (subEl) subEl.textContent = `${state.guest?.username || 'Guest'}`;
       } else {
         if (titleEl) titleEl.textContent = 'Sign in or create an account to publish';
         if (descEl) descEl.textContent = 'Sign in to manage your experiences, upload assets, and track Robux earnings.';

@@ -5013,6 +5013,20 @@ static int handle_avatar_update(ra_state *st, const hw_app_http_req *req, hw_app
 		hw_app_pg_result sres = {0};
 		(void)pg_exec(st->pg, "UPDATE roblox_sessions SET avatar_url = $1 WHERE account_id = $2::bigint", 2, sp, &sres);
 		pg_result_free(&sres);
+	} else {
+		// Clear stale headshot URL when avatar outfit/body/rig/scales change without a fresh snapshot.
+		const char *ap[2] = {now_s, aid_s};
+		hw_app_pg_result ares = {0};
+		(void)pg_exec(st->pg,
+		              "UPDATE roblox_accounts SET avatar_url = '', updated_at = $1::bigint "
+		              "WHERE account_id = $2::bigint",
+		              2, ap, &ares);
+		pg_result_free(&ares);
+
+		const char *sp[1] = {aid_s};
+		hw_app_pg_result sres = {0};
+		(void)pg_exec(st->pg, "UPDATE roblox_sessions SET avatar_url = '' WHERE account_id = $1::bigint", 1, sp, &sres);
+		pg_result_free(&sres);
 	}
 	free(thumb_data_url);
 	ra_audit(st, "avatar_update", "ok", sess.account_id, sess.session_id, req_client_ip(req), "avatar_saved");

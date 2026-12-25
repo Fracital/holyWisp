@@ -630,22 +630,6 @@
       "primaryButton": "Open",
       "secondaryButton": "Cancel"
     },
-    "Beta Features": {
-      "className": "BetaFeaturesDialog",
-      "title": "Beta Features",
-      "actionId": "betaFeaturesAction",
-      "width": 600,
-      "height": 460,
-      "tabs": [
-        "Features"
-      ],
-      "fields": [
-        "Scrollable checklist of opt-in beta features with description and documentation link",
-        "Restart notice banner"
-      ],
-      "primaryButton": "Save",
-      "secondaryButton": "Cancel"
-    },
     "Customize Shortcuts": {
       "className": "RobloxInputConfigDialog",
       "title": "Customize Shortcuts",

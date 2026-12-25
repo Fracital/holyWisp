@@ -1,3 +1,14 @@
+import {
+  analyzeLuau,
+  getHoverDoc,
+  getLspCompletions,
+  getSignatureHelp,
+} from './studio-lsp.ts';
+import type { LuauDiagnostic } from './studio-lsp.ts';
+
+export { analyzeLuau, getHoverDoc, getLspCompletions, getSignatureHelp };
+export type { LuauDiagnostic };
+
 export interface LuauToken {
   text: string;
   cls: string;
@@ -468,22 +479,180 @@ export function luauTokens(code: string): LuauToken[] {
   return tokens;
 }
 
+function diagnosticClassForSeverity(severity: LuauDiagnostic['severity']): string {
+  if (severity === 'error') return 'st-luau-diag-error';
+  if (severity === 'warning') return 'st-luau-diag-warn';
+  return 'st-luau-diag-info';
+}
+
+function escapeDiagHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function findOverlappingDiagnostic(
+  start: number,
+  end: number,
+  diagnostics: readonly LuauDiagnostic[],
+): LuauDiagnostic | null {
+  let best: LuauDiagnostic | null = null;
+  for (let i = 0; i < diagnostics.length; i++) {
+    const d = diagnostics[i];
+    if (d.end <= start || d.start >= end) continue;
+    if (!best) {
+      best = d;
+    } else if (d.severity === 'error' && best.severity !== 'error') {
+      best = d;
+    } else if (d.severity === 'warning' && best.severity === 'info') {
+      best = d;
+    }
+  }
+  return best;
+}
+
+/**
+ * Builds an HTML-escaped squiggle overlay aligned character-for-character with `code`.
+ * Overlapping diagnostics are prioritized error > warning > info.
+ */
+export function luauDiagnosticOverlayHtml(
+  code: string,
+  diagnostics: readonly LuauDiagnostic[],
+): string {
+  if (diagnostics.length === 0 || code.length === 0) {
+    return escapeDiagHtml(code);
+  }
+
+  const len = code.length;
+  const severityArr = new Uint8Array(len); // 0 none, 1 info, 2 warn, 3 error
+  const msgArr: (string | null)[] = new Array(len).fill(null);
+
+  for (let i = 0; i < diagnostics.length; i++) {
+    const d = diagnostics[i];
+    const rank = d.severity === 'error' ? 3 : d.severity === 'warning' ? 2 : 1;
+    const s = Math.max(0, Math.min(len, d.start));
+    const e = Math.max(s + 1, Math.min(len, d.end));
+    for (let p = s; p < e; p++) {
+      if (rank > severityArr[p]) {
+        severityArr[p] = rank;
+        msgArr[p] = d.message;
+      }
+    }
+  }
+
+  let html = '';
+  let i = 0;
+  while (i < len) {
+    const rank = severityArr[i];
+    const msg = msgArr[i];
+    let j = i + 1;
+    while (j < len && severityArr[j] === rank && msgArr[j] === msg) j++;
+    const chunk = escapeDiagHtml(code.slice(i, j));
+    if (rank === 0) {
+      html += chunk;
+    } else {
+      const cls = rank === 3 ? 'st-luau-diag-error' : rank === 2 ? 'st-luau-diag-warn' : 'st-luau-diag-info';
+      const titleAttr = msg ? ` title="${escapeDiagHtml(msg)}"` : '';
+      html += `<span class="${cls}"${titleAttr}>${chunk}</span>`;
+    }
+    i = j;
+  }
+  return html;
+}
+
+/**
+ * Renders a diagnostic squiggle overlay into `container` using only text nodes
+ * and `<span>` elements (no innerHTML).
+ */
+export function applyLuauDiagnostics(
+  container: HTMLElement,
+  code: string,
+  diagnostics: readonly LuauDiagnostic[],
+): void {
+  const doc = container.ownerDocument ?? document;
+  const frag = doc.createDocumentFragment();
+  if (diagnostics.length === 0 || code.length === 0) {
+    if (code.length > 0) frag.appendChild(doc.createTextNode(code));
+    container.textContent = '';
+    container.appendChild(frag);
+    return;
+  }
+
+  const len = code.length;
+  const severityArr = new Uint8Array(len);
+  const msgArr: (string | null)[] = new Array(len).fill(null);
+
+  for (let i = 0; i < diagnostics.length; i++) {
+    const d = diagnostics[i];
+    const rank = d.severity === 'error' ? 3 : d.severity === 'warning' ? 2 : 1;
+    const s = Math.max(0, Math.min(len, d.start));
+    const e = Math.max(s + 1, Math.min(len, d.end));
+    for (let p = s; p < e; p++) {
+      if (rank > severityArr[p]) {
+        severityArr[p] = rank;
+        msgArr[p] = d.message;
+      }
+    }
+  }
+
+  let i = 0;
+  while (i < len) {
+    const rank = severityArr[i];
+    const msg = msgArr[i];
+    let j = i + 1;
+    while (j < len && severityArr[j] === rank && msgArr[j] === msg) j++;
+    const slice = code.slice(i, j);
+    if (rank === 0) {
+      frag.appendChild(doc.createTextNode(slice));
+    } else {
+      const span = doc.createElement('span');
+      span.className = rank === 3 ? 'st-luau-diag-error' : rank === 2 ? 'st-luau-diag-warn' : 'st-luau-diag-info';
+      if (msg) span.title = msg;
+      span.textContent = slice;
+      frag.appendChild(span);
+    }
+    i = j;
+  }
+
+  container.textContent = '';
+  container.appendChild(frag);
+}
+
 /**
  * Renders syntax-highlighted Luau tokens into `container` using only text nodes
  * and `<span>` elements (no innerHTML), preserving exact source text.
+ * When `diagnostics` is supplied, overlapping tokens receive squiggle classes.
  */
-export function applyLuauHighlight(container: HTMLElement, code: string): void {
+export function applyLuauHighlight(
+  container: HTMLElement,
+  code: string,
+  diagnostics?: readonly LuauDiagnostic[],
+): void {
   const doc = container.ownerDocument ?? document;
   const frag = doc.createDocumentFragment();
   const tokens = luauTokens(code);
+  const hasDiags = diagnostics !== undefined && diagnostics.length > 0;
+  let offset = 0;
 
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
-    if (tok.cls === '') {
+    const start = offset;
+    const end = offset + tok.text.length;
+    offset = end;
+    const diag = hasDiags ? findOverlappingDiagnostic(start, end, diagnostics) : null;
+
+    if (tok.cls === '' && !diag) {
       frag.appendChild(doc.createTextNode(tok.text));
     } else {
       const span = doc.createElement('span');
-      span.className = 'tok ' + tok.cls;
+      let cls = tok.cls === '' ? '' : 'tok ' + tok.cls;
+      if (diag) {
+        cls = cls ? cls + ' ' + diagnosticClassForSeverity(diag.severity) : diagnosticClassForSeverity(diag.severity);
+        span.title = diag.message;
+      }
+      span.className = cls;
       span.textContent = tok.text;
       frag.appendChild(span);
     }

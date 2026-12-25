@@ -154,8 +154,8 @@ static const deploy_target_spec DEPLOY_TARGETS[] = {
      "rsync", "https://beta.krunk.io/", 1},
     {"vibestudio-runtime", "web", "/home/dev/src/vibeos", "/var/www/roblox/dist/vibestudio-runtime", NULL, NULL,
      "dist/vibestudio-runtime", "rsync", "https://roblox.in.net/studiowin", 0},
-    {"cantseegravity", "web", "/home/dev/src/cantseegravity", "/var/www/cantseegravity", NULL, NULL, "dist/web",
-     "rsync", "https://cantseegravity.int.eli.gift/", 0},
+    {"cantseegravity", "web", "/home/dev/src/cantseegravity", "/var/www/cantseegravity", "cantseegravity-ssr.service",
+     NULL, "dist/web", "rsync", "https://cantseegravity.int.eli.gift/", 0},
 };
 
 static const deploy_target_spec *find_deploy_target(const char *target) {
@@ -622,6 +622,73 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 		}
 		hw_buf_free(&ro);
 		hw_buf_free(&re);
+		if (strcmp(spec->name, "cantseegravity") == 0) {
+			/* Deploy Astro SSR server alongside static web and restart cantseegravity-ssr.service. */
+			char ssr_local[1024], ssr_remote[1024];
+			snprintf(ssr_local, sizeof(ssr_local), "%s/dist/server/", src_root);
+			snprintf(ssr_remote, sizeof(ssr_remote), "%s:/srv/cantseegravity/server/", hw_ops_edge_host());
+			if (access(ssr_local, R_OK | X_OK) != 0) {
+				iso_now(finished, sizeof(finished));
+				char emsg[1100];
+				snprintf(emsg, sizeof(emsg), "SSR artifact directory not found: %s", ssr_local);
+				append_job_log(log_path, emsg);
+				save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "sync-ssr", 80, emsg, started,
+				              finished, now_ms() - t0, log_path, emsg);
+				write_deploy_err(out, "sync-ssr", emsg, err, err_cap);
+				free(target);
+				free(mode);
+				free(domain);
+				free(worktree);
+				return 1;
+			}
+			hw_buf sso, sse;
+			hw_buf_init(&sso);
+			hw_buf_init(&sse);
+			int s_rc = -1;
+			long long s_dur = 0;
+			hw_ops_ssh_run_default(hw_ops_edge_host(), "mkdir -p /srv/cantseegravity/server", NULL, 15000, &sso, &sse,
+			                       &s_rc, &s_dur, NULL);
+			if (s_rc == 0) {
+				const char *ssr_argv[] = {"rsync",   "-az",      "--delete", "--stats", "-e", "ssh -o BatchMode=yes",
+				                          ssr_local, ssr_remote, NULL};
+				hw_buf_clear(&sso);
+				hw_buf_clear(&sse);
+				hw_ops_local_run(ssr_argv, NULL, NULL, 120000, &sso, &sse, &s_rc, &s_dur);
+				if (hw_buf_avail(&sso)) append_job_log(log_path, buf_cstr(&sso));
+			}
+			if (s_rc == 0) {
+				hw_buf_clear(&sso);
+				hw_buf_clear(&sse);
+				hw_ops_ssh_run_default(hw_ops_edge_host(),
+				                       "set -euo pipefail; "
+				                       "install -m 0644 /srv/cantseegravity/server/cantseegravity-ssr.service "
+				                       "/etc/systemd/system/cantseegravity-ssr.service; "
+				                       "systemctl daemon-reload; "
+				                       "systemctl enable cantseegravity-ssr.service >/dev/null 2>&1 || true; "
+				                       "systemctl restart cantseegravity-ssr.service; "
+				                       "systemctl is-active --quiet cantseegravity-ssr.service; "
+				                       "sleep 1; "
+				                       "curl -sf --max-time 5 http://127.0.0.1:23104/health >/dev/null",
+				                       NULL, 60000, &sso, &sse, &s_rc, &s_dur, NULL);
+			}
+			if (s_rc != 0) {
+				iso_now(finished, sizeof(finished));
+				const char *emsg = hw_buf_avail(&sse) ? buf_cstr(&sse) : "cantseegravity SSR deploy failed";
+				append_job_log(log_path, emsg);
+				save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "sync-ssr", 85, emsg, started,
+				              finished, now_ms() - t0, log_path, emsg);
+				write_deploy_err(out, "sync-ssr", emsg, err, err_cap);
+				hw_buf_free(&sso);
+				hw_buf_free(&sse);
+				free(target);
+				free(mode);
+				free(domain);
+				free(worktree);
+				return 1;
+			}
+			hw_buf_free(&sso);
+			hw_buf_free(&sse);
+		}
 	}
 
 	iso_now(finished, sizeof(finished));

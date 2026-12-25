@@ -1343,10 +1343,12 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 			}
 		}
 
-		if (cookie_room[0] != '\0') {
-			snprintf(job_id, sizeof(job_id), "%s", cookie_room);
-		} else if (job_id[0] == '\0') {
-			snprintf(job_id, sizeof(job_id), "local-room-%llu", place_id);
+		if (job_id[0] == '\0') {
+			if (cookie_room[0] != '\0') {
+				snprintf(job_id, sizeof(job_id), "%s", cookie_room);
+			} else {
+				snprintf(job_id, sizeof(job_id), "local-room-%llu", place_id);
+			}
 		}
 
 		const char *join_ticket = cookie_ticket[0] != '\0' ? cookie_ticket : "local-ticket";

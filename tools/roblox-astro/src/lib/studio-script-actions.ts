@@ -2,6 +2,21 @@
  * Used by script menu actions (Comment Selection, Format Document, Go to Line).
  */
 
+import {
+  analyzeLuau,
+  findAndReplaceAll,
+} from './studio-lsp.ts';
+import type {
+  AnalyzeLuauOptions,
+  FindReplaceOptions,
+  FindReplaceResult,
+  LuauDiagnostic,
+} from './studio-lsp.ts';
+
+export { analyzeLuau, findAndReplaceAll };
+export const analyzeScript = analyzeLuau;
+export type { AnalyzeLuauOptions, FindReplaceOptions, FindReplaceResult, LuauDiagnostic };
+
 export interface CommentToggleResult {
   text: string;
   selStart: number;
@@ -10,6 +25,13 @@ export interface CommentToggleResult {
 
 export interface GoToLineResult {
   line: number;
+  startOffset: number;
+  endOffset: number;
+}
+
+export interface DiagnosticJumpResult {
+  line: number;
+  col: number;
   startOffset: number;
   endOffset: number;
 }
@@ -442,5 +464,35 @@ export function computeGoToLineOffset(source: string, lineNumber: number): GoToL
     line: currentLine,
     startOffset: lineStart,
     endOffset: endNl === -1 ? source.length : endNl,
+  };
+}
+
+/**
+ * Computes clamped character offsets for jumping to a diagnostic in the editor.
+ * Prefers `diag.start`/`diag.end` when in range, falling back to the diagnostic line.
+ */
+export function computeDiagnosticJumpOffset(
+  source: string,
+  diag: Pick<LuauDiagnostic, 'line' | 'col' | 'start' | 'end'>,
+): DiagnosticJumpResult {
+  const len = source.length;
+  if (Number.isFinite(diag.start) && Number.isFinite(diag.end) && diag.start >= 0 && diag.start <= len) {
+    const startOffset = Math.trunc(diag.start);
+    const endOffset = Math.max(startOffset, Math.min(len, Math.trunc(diag.end)));
+    return {
+      line: Math.max(1, Math.trunc(diag.line || 1)),
+      col: Math.max(1, Math.trunc(diag.col || 1)),
+      startOffset,
+      endOffset,
+    };
+  }
+  const lineJump = computeGoToLineOffset(source, diag.line);
+  const colOffset = Math.max(0, Math.trunc((diag.col || 1) - 1));
+  const startOffset = Math.min(lineJump.endOffset, lineJump.startOffset + colOffset);
+  return {
+    line: lineJump.line,
+    col: colOffset + 1,
+    startOffset,
+    endOffset: startOffset,
   };
 }

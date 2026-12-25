@@ -149,28 +149,6 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
       class="rbx-shell-main"
       style={hideSidebar ? 'margin-left:0' : undefined}
     >
-      <div
-        id="rbx-experimental-banner"
-        class="rbx-experimental-banner"
-        role="status"
-        aria-live="polite"
-        hidden
-      >
-        <div class="rbx-experimental-banner-copy">
-          <span class="rbx-experimental-pill">Experimental preview</span>
-          <span class="rbx-experimental-text">
-            You are testing an early preview player. Some experiences may behave differently.
-          </span>
-          <span id="rbx-experimental-version" class="rbx-experimental-version" hidden></span>
-        </div>
-        <button
-          id="rbx-experimental-disable"
-          type="button"
-          class="rbx-experimental-action"
-        >
-          Switch to standard
-        </button>
-      </div>
       <div class="rbx-container">
         <slot />
         <RobloxAdSlot slotType={1} placement="leaderboard" />
@@ -270,70 +248,6 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
         width: 18px;
         height: 18px;
         flex: 0 0 18px;
-      }
-    </style>
-    <style>
-      .rbx-experimental-banner {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        flex-wrap: wrap;
-        padding: 8px 16px;
-        background: var(--rbx-surface);
-        border-bottom: 1px solid var(--rbx-border);
-        color: var(--rbx-text-primary);
-        font-size: 13px;
-        line-height: 1.4;
-      }
-
-      .rbx-experimental-banner[hidden] {
-        display: none;
-      }
-
-      .rbx-experimental-banner-copy {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        flex-wrap: wrap;
-      }
-
-      .rbx-experimental-pill {
-        display: inline-flex;
-        align-items: center;
-        padding: 2px 8px;
-        border-radius: 999px;
-        background: var(--rbx-warning);
-        color: #191b1d;
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.02em;
-        text-transform: uppercase;
-      }
-
-      .rbx-experimental-text {
-        color: var(--rbx-text-secondary);
-      }
-
-      .rbx-experimental-version {
-        font-family: var(--rbx-font-mono);
-        font-size: 12px;
-        color: var(--rbx-text-muted);
-      }
-
-      .rbx-experimental-action {
-        padding: 4px 10px;
-        border: 1px solid var(--rbx-border-strong);
-        border-radius: var(--rbx-radius-sm);
-        background: var(--rbx-surface-raised);
-        color: var(--rbx-text-primary);
-        font-size: 12px;
-        font-weight: 600;
-        cursor: pointer;
-      }
-
-      .rbx-experimental-action:hover {
-        background: var(--rbx-pill-hover);
       }
     </style>
   </body>

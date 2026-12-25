@@ -39,11 +39,12 @@ extern int snprintf(char *buf, size_t cap, const char *fmt, ...);
 extern size_t rbx_zstd_decompress(void *ctx, const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_len);
 
 /* ---- Limits ---- */
-#define INS_MAX_NODES   2048u
+#define INS_MAX_NODES   16384u
 #define INS_MAX_CLASSES 128u
 #define INS_NAME_LEN    48u
 #define INS_CLASS_LEN   24u
 #define INS_XML_DEPTH   64u
+#define INS_SKIP_ID     0xFFFFFFFFu
 #define ID_WORKSPACE    1u
 #define ID_CAMERA       2u
 #define ID_TERRAIN      3u
@@ -182,9 +183,15 @@ static uint32_t is_part_class(const char *cls) {
 	return (strcmp(cls, "Part") == 0 || strcmp(cls, "WedgePart") == 0 || strcmp(cls, "CornerWedgePart") == 0 ||
 	        strcmp(cls, "TrussPart") == 0 || strcmp(cls, "MeshPart") == 0 || strcmp(cls, "SpawnLocation") == 0 ||
 	        strcmp(cls, "Seat") == 0 || strcmp(cls, "VehicleSeat") == 0 || strcmp(cls, "UnionOperation") == 0 ||
-	        strcmp(cls, "NegateOperation") == 0)
+	        strcmp(cls, "NegateOperation") == 0 || strcmp(cls, "FlagStand") == 0 ||
+	        strcmp(cls, "SkateboardPlatform") == 0)
 	           ? 1u
 	           : 0u;
+}
+
+static uint32_t is_skipped_joint_class(const char *cls) {
+	if (!cls) return 0u;
+	return (strcmp(cls, "Snap") == 0 || strcmp(cls, "Weld") == 0) ? 1u : 0u;
 }
 
 static void init_node_defaults(InsNode *n, int32_t ref, const char *cls, size_t cls_len) {
@@ -920,7 +927,7 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 	}
 
 	if (rbx_ui_driver_part_capacity_left() == 0u) {
-		rbx_wasm_host_set_last_error("Scene instance limit reached (1024)");
+		rbx_wasm_host_set_last_error("Scene instance limit reached (4096)");
 		return 0u;
 	}
 
@@ -1127,21 +1134,17 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 
 	rbx_ui_driver_clear_scene();
 
-	/* First pass: map top-level DataModel services onto existing IDs without duplicating them. */
+	/* First pass: map top-level DataModel services onto existing IDs and skip internal services. */
 	for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
 		InsNode *nd = &g_ins.nodes[i];
 		if (nd->parent_ref < 0) {
 			uint32_t svc_id = rbx_ui_driver_service_id(nd->class_name);
-			if (svc_id != 0u) {
-				nd->inserted_id = svc_id;
-			}
+			nd->inserted_id = (svc_id != 0u) ? svc_id : INS_SKIP_ID;
 		}
 	}
 
 	/* Topological pass: insert children under resolved parents at exact world coordinates. */
 	uint32_t inserted = 0u;
-	uint32_t first_spawn_id = 0u;
-	uint32_t first_part_id = 0u;
 
 	for (uint32_t pass = 0u; pass < g_ins.node_count; ++pass) {
 		uint32_t progress = 0u;
@@ -1155,6 +1158,11 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 				InsNode *par = find_node_by_ref(&g_ins, nd->parent_ref);
 				if (par) {
 					if (par->inserted_id == 0u) continue; /* wait for parent */
+					if (par->inserted_id == INS_SKIP_ID) {
+						nd->inserted_id = INS_SKIP_ID;
+						progress++;
+						continue;
+					}
 					pid = par->inserted_id;
 				}
 			}
@@ -1173,6 +1181,13 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 				}
 			}
 
+			/* Skip leaf joint connectors (Snap/Weld) so large classic places keep every part and spawn. */
+			if (is_skipped_joint_class(nd->class_name)) {
+				nd->inserted_id = INS_SKIP_ID;
+				progress++;
+				continue;
+			}
+
 			uint32_t id = rbx_ui_driver_add_node(pid, nd->name, nd->class_name, nd->x, nd->y, nd->z, nd->sx, nd->sy,
 			                                     nd->sz, nd->r, nd->g, nd->b, nd->transparency, nd->anchored,
 			                                     nd->can_collide);
@@ -1184,12 +1199,6 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 			nd->inserted_id = id;
 			inserted++;
 			progress++;
-			if (first_spawn_id == 0u && strcmp(nd->class_name, "SpawnLocation") == 0) {
-				first_spawn_id = id;
-			}
-			if (first_part_id == 0u && is_part_class(nd->class_name)) {
-				first_part_id = id;
-			}
 		}
 		if (full || progress == 0u) break;
 	}
@@ -1199,7 +1208,8 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 		for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
 			InsNode *nd = &g_ins.nodes[i];
 			if (nd->inserted_id != 0u) continue;
-			if (strcmp(nd->class_name, "Camera") == 0 || strcmp(nd->class_name, "Terrain") == 0) {
+			if (strcmp(nd->class_name, "Camera") == 0 || strcmp(nd->class_name, "Terrain") == 0 ||
+			    is_skipped_joint_class(nd->class_name)) {
 				continue;
 			}
 			uint32_t id = rbx_ui_driver_add_node(ID_WORKSPACE, nd->name, nd->class_name, nd->x, nd->y, nd->z, nd->sx,
@@ -1211,16 +1221,9 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 			}
 			nd->inserted_id = id;
 			inserted++;
-			if (first_spawn_id == 0u && strcmp(nd->class_name, "SpawnLocation") == 0) {
-				first_spawn_id = id;
-			}
-			if (first_part_id == 0u && is_part_class(nd->class_name)) {
-				first_part_id = id;
-			}
 		}
 	}
 
-	uint32_t sel_id = first_spawn_id ? first_spawn_id : (first_part_id ? first_part_id : ID_WORKSPACE);
-	rbx_ui_driver_select(sel_id);
+	rbx_ui_driver_select(ID_WORKSPACE);
 	return inserted;
 }

@@ -2,6 +2,24 @@
 // Bridges the four Studio UI modules (panels, ribbon, viewport, menus) to the live
 // C11/WASM Studio engine (window.__STUDIO_WASM__) and the Luau VM bridge (window.__luauVm).
 
+import {
+  defaultCsgRegistry,
+  intersectParts,
+  negatePart,
+  separateOperation,
+  unionParts,
+  type CsgPartInput,
+  type CsgRegistry,
+} from './studio-csg';
+import { AudioApiGraph } from './studio-audio-api';
+import { EditableAssetRegistry } from './studio-editable-assets';
+import {
+  AnnotationsStore,
+  TagEditorStore,
+  VisualizationModeManager,
+} from './studio-viz-modes';
+import { AlignToolEngine, ConstraintToolController } from './studio-dragger-qol';
+
 export interface StudioVec3 {
   x: number;
   y: number;
@@ -191,6 +209,14 @@ export function formatOutputLine(message: string, ts: string = formatOutputTimes
 
 export class StudioRuntime {
   public readonly state: Record<string, unknown>;
+  public readonly csgRegistry: CsgRegistry = defaultCsgRegistry;
+  public readonly audioGraph = new AudioApiGraph();
+  public readonly editableAssets = new EditableAssetRegistry();
+  public readonly vizModes = new VisualizationModeManager();
+  public readonly tagEditor = new TagEditorStore();
+  public readonly annotations = new AnnotationsStore();
+  public readonly constraintTool = new ConstraintToolController();
+  public readonly alignTool = AlignToolEngine;
   private readonly commands = new Map<string, StudioCommandHandler>();
   private readonly listeners = new Set<() => void>();
   private readonly scripts = new Map<string, StudioScriptEntry>();
@@ -762,6 +788,131 @@ export class StudioRuntime {
     return { ok: true, id, message: fallbackMsg || 'queued' };
   }
 
+  public getCsgRegistry(): CsgRegistry {
+    return this.csgRegistry;
+  }
+
+  public getAudioGraph(): AudioApiGraph {
+    return this.audioGraph;
+  }
+
+  public getEditableAssets(): EditableAssetRegistry {
+    return this.editableAssets;
+  }
+
+  public getVizModes(): VisualizationModeManager {
+    return this.vizModes;
+  }
+
+  public getTagEditor(): TagEditorStore {
+    return this.tagEditor;
+  }
+
+  public getAnnotations(): AnnotationsStore {
+    return this.annotations;
+  }
+
+  public getConstraintTool(): ConstraintToolController {
+    return this.constraintTool;
+  }
+
+  public getAlignTool(): typeof AlignToolEngine {
+    return this.alignTool;
+  }
+
+  private toCsgPartInput(inst: StudioSceneInstance): CsgPartInput {
+    return {
+      id: inst.id,
+      parentId: inst.parentId,
+      name: inst.name,
+      className: inst.className || 'Part',
+      x: inst.cf.x,
+      y: inst.cf.y,
+      z: inst.cf.z,
+      sx: inst.size.x,
+      sy: inst.size.y,
+      sz: inst.size.z,
+      r: inst.color?.r ?? 163,
+      g: inst.color?.g ?? 162,
+      b: inst.color?.b ?? 165,
+      transparency: inst.transparency ?? 0,
+      anchored: Boolean(inst.anchored),
+      canCollide: inst.canCollide !== false,
+    };
+  }
+
+  private runCsgCommand(
+    id: string,
+    verb: number,
+    op: 'union' | 'negate' | 'intersect' | 'separate',
+    args: unknown,
+    fallbackMsg: string
+  ): StudioCommandResult {
+    const base = this.dispatchVerb(id, verb, fallbackMsg);
+    try {
+      if (op === 'separate') {
+        const opId =
+          typeof args === 'number'
+            ? args
+            : args && typeof args === 'object' && 'opId' in args
+              ? Number((args as { opId: unknown }).opId)
+              : NaN;
+        if (Number.isFinite(opId)) {
+          const restored = separateOperation(opId, this.csgRegistry);
+          if (restored) {
+            return {
+              ...base,
+              message: `${fallbackMsg} (restored ${restored.length} part(s))`,
+              value: { opId, restored },
+            };
+          }
+        }
+        return base;
+      }
+
+      const provided =
+        Array.isArray(args) && args.length > 0
+          ? (args as CsgPartInput[])
+          : args && typeof args === 'object' && 'parts' in args && Array.isArray((args as { parts: unknown }).parts)
+            ? ((args as { parts: CsgPartInput[] }).parts)
+            : null;
+      const selIds = new Set(this.getSelection().map((s) => s.id));
+      const sceneParts = this.getScene()
+        .instances.filter((i) => selIds.has(i.id))
+        .map((i) => this.toCsgPartInput(i));
+      const parts = provided ?? sceneParts;
+      if (parts.length === 0) return base;
+
+      if (op === 'negate') {
+        const res = negatePart(parts[0], { registry: this.csgRegistry });
+        return {
+          ...base,
+          message: `${fallbackMsg} (#${res.record.opId})`,
+          value: { opId: res.record.opId, resultId: res.record.resultId, triangleCount: res.mesh.triangleCount },
+        };
+      }
+      if (op === 'union') {
+        const res = unionParts(parts, false, { registry: this.csgRegistry });
+        return {
+          ...base,
+          message: `${fallbackMsg} (#${res.record.opId}, ${res.mesh.triangleCount} tris)`,
+          value: { opId: res.record.opId, resultId: res.record.resultId, triangleCount: res.mesh.triangleCount, volume: res.mesh.volume },
+        };
+      }
+      if (parts.length >= 2) {
+        const res = intersectParts(parts, false, { registry: this.csgRegistry });
+        return {
+          ...base,
+          message: `${fallbackMsg} (#${res.record.opId}, ${res.mesh.triangleCount} tris)`,
+          value: { opId: res.record.opId, resultId: res.record.resultId, triangleCount: res.mesh.triangleCount, volume: res.mesh.volume },
+        };
+      }
+    } catch {
+      // Preserve dispatchVerb result when CSG inputs are incomplete or invalid.
+    }
+    return base;
+  }
+
   private dispatchModal(id: string, modalName: string): StudioCommandResult {
     const wasm = getWasm();
     wasm?.dispatchEvent?.(14, 0, modalName);
@@ -987,13 +1138,17 @@ export class StudioRuntime {
     reg(['InsertScript', 'Script'], () => this.insertInstance('Script'));
     reg(['InsertLocalScript', 'LocalScript'], () => this.insertInstance('LocalScript'));
     reg(['InsertModuleScript', 'ModuleScript'], () => this.insertInstance('ModuleScript'));
-    reg(['ModelUnion', 'unionSelectionAction'], () => this.dispatchVerb('ModelUnion', 14, 'Union'));
-    reg(['ModelNegate', 'negateSelectionAction'], () => this.dispatchVerb('ModelNegate', 15, 'Negate'));
-    reg(['ModelSeparate', 'separateSelectionAction'], () =>
-      this.dispatchVerb('ModelSeparate', 16, 'Separate')
+    reg(['ModelUnion', 'unionSelectionAction'], (args) =>
+      this.runCsgCommand('ModelUnion', 14, 'union', args, 'Union')
     );
-    reg(['ModelIntersect', 'intersectSelectionAction'], () =>
-      this.dispatchVerb('ModelIntersect', 17, 'Intersect')
+    reg(['ModelNegate', 'negateSelectionAction'], (args) =>
+      this.runCsgCommand('ModelNegate', 15, 'negate', args, 'Negate')
+    );
+    reg(['ModelSeparate', 'separateSelectionAction'], (args) =>
+      this.runCsgCommand('ModelSeparate', 16, 'separate', args, 'Separate')
+    );
+    reg(['ModelIntersect', 'intersectSelectionAction'], (args) =>
+      this.runCsgCommand('ModelIntersect', 17, 'intersect', args, 'Intersect')
     );
 
     // Simulation / Test
@@ -1140,7 +1295,7 @@ export class StudioRuntime {
       this.dispatchModal('StudioSettings', 'studio_settings')
     );
     reg(['SettingsBetaFeatures'], () =>
-      this.dispatchModal('SettingsBetaFeatures', 'beta_features')
+      this.dispatchModal('SettingsBetaFeatures', 'studio_settings')
     );
     reg(['SettingsTheme', 'ToggleTheme'], () => {
       const next = this.state.theme === 'dark' ? 'light' : 'dark';
@@ -1269,7 +1424,7 @@ export class StudioRuntime {
     reg(['PluginsRunScript'], (args) => this.runCommand('ScriptRun', args));
     reg(['SettingsThemeToggle'], () => this.runCommand('SettingsTheme'));
     reg(['SettingsOpenBetaFeatures'], () =>
-      this.dispatchModal('SettingsOpenBetaFeatures', 'beta_features')
+      this.dispatchModal('SettingsOpenBetaFeatures', 'studio_settings')
     );
     reg(
       [
@@ -1286,9 +1441,15 @@ export class StudioRuntime {
       ],
       () => this.dispatchModal('SettingsOpenStudio', 'studio_settings')
     );
-    reg(['SolidModelUnion'], () => this.dispatchVerb('SolidModelUnion', 14, 'Union'));
-    reg(['SolidModelNegate'], () => this.dispatchVerb('SolidModelNegate', 15, 'Negate'));
-    reg(['SolidModelSeparate'], () => this.dispatchVerb('SolidModelSeparate', 16, 'Separate'));
+    reg(['SolidModelUnion'], (args) =>
+      this.runCsgCommand('SolidModelUnion', 14, 'union', args, 'Union')
+    );
+    reg(['SolidModelNegate'], (args) =>
+      this.runCsgCommand('SolidModelNegate', 15, 'negate', args, 'Negate')
+    );
+    reg(['SolidModelSeparate'], (args) =>
+      this.runCsgCommand('SolidModelSeparate', 16, 'separate', args, 'Separate')
+    );
     reg(['TestCleanup'], () => {
       this.clearLogs();
       return { ok: true, id: 'TestCleanup', message: 'Cleared test output' };

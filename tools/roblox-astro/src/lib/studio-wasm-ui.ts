@@ -56,6 +56,18 @@ import {
   type StudioContextualTabDef,
   type StudioContextualTabId,
 } from './studio-contextual-tabs';
+import {
+  defaultCsgRegistry,
+  unionParts,
+  negatePart,
+  intersectParts,
+  separateOperation,
+} from './studio-csg';
+import {
+  ConstraintToolController,
+  AlignToolEngine,
+} from './studio-dragger-qol';
+import { VisualizationModeManager } from './studio-viz-modes';
 
 interface IconMapShape {
   classImages: {
@@ -732,6 +744,18 @@ export function bootStudioWasmUi(): void {
     originals: CsgPartSnapshot[];
   }
   const csgHistory = new Map<number, CsgHistoryEntry>();
+  const csgOpIdsByPart = new Map<number, number>();
+  const constraintTool = new ConstraintToolController();
+  const vizModes = new VisualizationModeManager();
+  let placeLoadSeq = 0;
+  const DEFAULT_SKYBOX_FACES = {
+    rt: '/studio-textures/sky512_rt.jpg?v=2',
+    lf: '/studio-textures/sky512_lf.jpg?v=2',
+    up: '/studio-textures/sky512_up.jpg?v=2',
+    dn: '/studio-textures/sky512_dn.jpg?v=2',
+    bk: '/studio-textures/sky512_bk.jpg?v=2',
+    ft: '/studio-textures/sky512_ft.jpg?v=2',
+  };
 
   // Authentic Roblox Studio 0.578 Output dock state
   type OutputLevel = 'print' | 'info' | 'warning' | 'error';
@@ -3534,6 +3558,12 @@ export function bootStudioWasmUi(): void {
     if (!csgHistory.has(sel.id)) {
       csgHistory.set(sel.id, { kind: 'negate', originals: [snapshotPart(sel)] });
     }
+    try {
+      const res = negatePart(sel, { resultId: sel.id, registry: defaultCsgRegistry });
+      csgOpIdsByPart.set(sel.id, res.record.opId);
+    } catch {
+      // Keep native property fallback when geometry cannot be built.
+    }
     dispatchEvent(19, sel.id, 'color=255,68,68');
     dispatchEvent(19, sel.id, 'transparency=0.45');
   }
@@ -3578,6 +3608,12 @@ export function bootStudioWasmUi(): void {
     const sy = Math.max(0.05, maxY - minY);
     const sz = Math.max(0.05, maxZ - minZ);
     csgHistory.set(sel.id, { kind: 'union', originals });
+    try {
+      const res = unionParts(allParts, false, { resultId: sel.id, registry: defaultCsgRegistry });
+      csgOpIdsByPart.set(sel.id, res.record.opId);
+    } catch {
+      // Keep AABB fallback when CSG operation hits limits or degenerate input.
+    }
     // Remove secondary parts
     for (const o of others) {
       dispatchEvent(10, o.id);
@@ -3625,6 +3661,12 @@ export function bootStudioWasmUi(): void {
     const cy = (minY + maxY) * 0.5;
     const cz = (minZ + maxZ) * 0.5;
     csgHistory.set(sel.id, { kind: 'intersect', originals: [origA, origB] });
+    try {
+      const res = intersectParts([sel, other], false, { resultId: sel.id, registry: defaultCsgRegistry });
+      csgOpIdsByPart.set(sel.id, res.record.opId);
+    } catch {
+      // Keep AABB fallback when CSG operation hits limits or degenerate input.
+    }
     dispatchEvent(10, other.id);
     dispatchEvent(9, 26, '');
     dispatchEvent(10, sel.id);
@@ -3665,6 +3707,11 @@ export function bootStudioWasmUi(): void {
         dispatchEvent(19, newId, `canCollide=${orig.canCollide ? '1' : '0'}`);
         notifyExplorerInserted(newId);
       }
+    }
+    const opId = csgOpIdsByPart.get(sel.id);
+    if (opId !== undefined) {
+      separateOperation(opId, defaultCsgRegistry);
+      csgOpIdsByPart.delete(sel.id);
     }
     csgHistory.delete(sel.id);
   }
@@ -3814,6 +3861,24 @@ export function bootStudioWasmUi(): void {
     if (!targetParts.length) {
       return;
     }
+    if (targetParts.length > 1) {
+      const aligned = AlignToolEngine.computeAlignmentDeltas(targetParts, axis, mode, {
+        reference: 'Selection',
+      });
+      inMultiBroadcast = true;
+      try {
+        for (const d of aligned.deltas) {
+          dispatchEvent(
+            19,
+            d.id,
+            `pos=${d.newPosition.x.toFixed(2)},${d.newPosition.y.toFixed(2)},${d.newPosition.z.toFixed(2)}`,
+          );
+        }
+      } finally {
+        inMultiBroadcast = false;
+      }
+      return;
+    }
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
     for (const p of targetParts) {
@@ -3897,11 +3962,26 @@ export function bootStudioWasmUi(): void {
     // Authentic Roblox Studio 0.578 has no bottom debug status bar.
   }
 
-  function fetchAndLoadPlaceAsset(placeIdStr: string, title?: string): void {
+  function resetClientWorldState(): void {
+    glViewport.resetCamera();
+    glViewport.setSkyboxFaces(DEFAULT_SKYBOX_FACES);
+    glViewport.setLightingOverrides?.(null);
+    terrainEngine.clear();
+    defaultCsgRegistry.clear();
+    csgHistory.clear();
+    csgOpIdsByPart.clear();
+    constraintTool.cancel();
+    viewportDirty = true;
+    glViewport.markDirty();
+  }
+
+  function fetchAndLoadPlaceAsset(placeIdStr: string, title?: string, expectedSeq?: number): void {
     const pid = placeIdStr.trim();
     if (!pid || pid === '0') return;
+    const seq = expectedSeq !== undefined ? expectedSeq : ++placeLoadSeq;
     fetch(`/v1/asset/?id=${encodeURIComponent(pid)}`, { credentials: 'same-origin' })
       .then((r) => {
+        if (seq !== placeLoadSeq) return null;
         if (!r.ok) {
           dispatchEvent(27, 0, `/v1/asset/?id=${pid} returned HTTP ${r.status}`);
           return null;
@@ -3909,35 +3989,42 @@ export function bootStudioWasmUi(): void {
         return r.arrayBuffer();
       })
       .then((ab) => {
-        if (!ab) return;
+        if (!ab || seq !== placeLoadSeq) return;
         if (ab.byteLength === 0) {
           dispatchEvent(27, 0, `/v1/asset/?id=${pid} returned empty body`);
           return;
         }
-        loadPlaceBytes(new Uint8Array(ab), title || `place-${pid}.rbxl`);
+        loadPlaceBytes(new Uint8Array(ab), title || `place-${pid}.rbxl`, seq);
       })
       .catch((err) => {
+        if (seq !== placeLoadSeq) return;
         const msg = err && err.message ? err.message : String(err);
         dispatchEvent(27, 0, `/v1/asset/?id=${pid} fetch error: ${msg}`);
       });
   }
 
   function openPlaceInEditor(placeIdStr: string, title?: string, gameIdx = 0): void {
+    const seq = ++placeLoadSeq;
     const pid = placeIdStr.trim();
     if (pid && pid !== '0' && /^\d+$/.test(pid)) {
       activePlaceId = pid;
     }
     const arg = title ? `${pid}|${title}` : pid;
-    glViewport.resetCamera();
+    resetClientWorldState();
     dispatchEvent(6, gameIdx, arg);
     if (pid && pid !== '0' && /^\d+$/.test(pid)) {
-      fetchAndLoadPlaceAsset(pid, title);
+      fetchAndLoadPlaceAsset(pid, title, seq);
     }
   }
 
-  function loadPlaceBytes(bytes: Uint8Array, name: string): void {
+  function loadPlaceBytes(bytes: Uint8Array, name: string, expectedSeq?: number): void {
     if (!exp || !mem) return;
-    glViewport.resetCamera();
+    if (expectedSeq !== undefined) {
+      if (expectedSeq !== placeLoadSeq) return;
+    } else {
+      placeLoadSeq++;
+    }
+    resetClientWorldState();
     exp.rbx_wasm_reset_arena();
     scratchPtr = 0; // arena was reset; force reallocation on next string write
     const ptr = exp.rbx_wasm_alloc(bytes.length);
@@ -4066,7 +4153,7 @@ export function bootStudioWasmUi(): void {
             dispatchEvent(14, 0, 'studio_settings');
             break;
           case 'beta_features':
-            dispatchEvent(14, 0, 'beta_features');
+            dispatchEvent(14, 0, 'studio_settings');
             break;
           case 'customize_shortcuts':
             dispatchEvent(14, 0, 'customize_shortcuts');
@@ -4268,13 +4355,15 @@ export function bootStudioWasmUi(): void {
 
       startGrid.querySelectorAll('[data-open-template]').forEach((el) => {
         el.addEventListener('click', () => {
+          const seq = ++placeLoadSeq;
           const id = Number((el as HTMLElement).dataset.openTemplate || 0);
           const tmpl = (st.templates || []).find((t) => t.id === id);
           const pid = tmpl ? templatePlaceId(tmpl) : 0;
           if (pid > 0) activePlaceId = String(pid);
+          resetClientWorldState();
           dispatchEvent(5, id);
           if (pid > 0) {
-            fetchAndLoadPlaceAsset(String(pid), tmpl?.name);
+            fetchAndLoadPlaceAsset(String(pid), tmpl?.name, seq);
           }
         });
       });
@@ -6546,6 +6635,7 @@ export function bootStudioWasmUi(): void {
           dispatchEvent(25, 1);
         } else if (action === 'showConstraintDetailsAction' || lbl === 'Details') {
           constraintDetailsActive = !constraintDetailsActive;
+          vizModes.setModeEnabled('ContactPoints', constraintDetailsActive);
           if (state) renderRibbon(state);
         } else if (action === 'constraintDrawOnTopAction' || lbl === 'Draw On Top') {
           constraintDrawOnTop = !constraintDrawOnTop;

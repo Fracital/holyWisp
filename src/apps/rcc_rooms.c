@@ -2060,6 +2060,33 @@ static int write_value(hw_buf *b, const enc_ctx *cx, int idx, uint8_t net, const
 		}
 		rc = put_f32(&v, rd_prop_f32(p, 0));
 		break;
+	case 12: {
+		double d = 0.0;
+		if (p->type == HW_RCC_PT_DOUBLE && p->raw_len >= 8) {
+			memcpy(&d, p->raw, 8);
+		} else if (p->type == HW_RCC_PT_FLOAT) {
+			d = (double)rd_prop_f32(p, 0);
+		} else {
+			ok = 0;
+			break;
+		}
+		uint64_t u = 0;
+		memcpy(&u, &d, 8);
+		uint8_t le[8] = {(uint8_t)u,         (uint8_t)(u >> 8),  (uint8_t)(u >> 16), (uint8_t)(u >> 24),
+		                 (uint8_t)(u >> 32), (uint8_t)(u >> 40), (uint8_t)(u >> 48), (uint8_t)(u >> 56)};
+		rc = put_bytes(&v, le, 8);
+		break;
+	}
+	case 18: {
+		if (p->type != HW_RCC_PT_BRICKCOLOR && p->type != HW_RCC_PT_INT32) {
+			ok = 0;
+			break;
+		}
+		uint16_t bc = (uint16_t)rd_prop_i32(p);
+		uint8_t bc_le[2] = {(uint8_t)bc, (uint8_t)(bc >> 8)};
+		rc = put_bytes(&v, bc_le, 2);
+		break;
+	}
 	case 19:
 		if (p->type != HW_RCC_PT_COLOR3) {
 			ok = 0;
@@ -2130,6 +2157,20 @@ static int write_value(hw_buf *b, const enc_ctx *cx, int idx, uint8_t net, const
 		}
 		break;
 	}
+	case 44: {
+		int64_t x = 0;
+		if (p->type == HW_RCC_PT_INT64 && p->raw_len >= 8) {
+			memcpy(&x, p->raw, 8);
+		} else if (p->type == HW_RCC_PT_INT32) {
+			x = (int64_t)rd_prop_i32(p);
+		} else {
+			ok = 0;
+			break;
+		}
+		uint64_t zz = ((uint64_t)x << 1) ^ (uint64_t)(x >> 63);
+		rc = put_varint(&v, zz);
+		break;
+	}
 	case 47: {
 		// ProtectedString in join/replication prop stream is 16 raw BLAKE2b-128 bytes with no length prefix,
 		// referencing an entry in the preceding 0xba 0x16 0x01 dictionary packet.
@@ -2150,6 +2191,20 @@ static int write_value(hw_buf *b, const enc_ctx *cx, int idx, uint8_t net, const
 		rc = put_bytes(&v, key16, 16);
 		break;
 	}
+	case 61: {
+		// Content in join batches (0xba 0x16 0x04) and 0xbf new-instance items: 0x00 for None,
+		// else 0x01 followed by varstr URI (verified against local-rcc joindata_decode.js).
+		if (p->type != HW_RCC_PT_CONTENT && p->type != HW_RCC_PT_STRING) {
+			ok = 0;
+			break;
+		}
+		if (!p->raw || p->raw_len == 0) {
+			rc = put_u8(&v, 0u);
+		} else {
+			rc = put_u8(&v, 1u) | put_str(&v, p->raw, p->raw_len);
+		}
+		break;
+	}
 	default:
 		ok = 0;
 		break;
@@ -2163,6 +2218,38 @@ static const char *net_prop_name(const char *cls, const char *name) {
 	if (strcmp(name, "BrickColor") == 0 || strcmp(name, "Color") == 0) return "Color3uint8";
 	if (strcmp(name, "Size") == 0 && strcmp(cls, "Workspace") != 0) return "size";
 	if (strcmp(name, "Shape") == 0 && strcmp(cls, "Part") == 0) return "shape";
+	// Map legacy .rbxl/.rbxlx ContentId property names to 0.745 schema *Content names.
+	if (strcmp(name, "Texture") == 0 &&
+	    (strcmp(cls, "Decal") == 0 || strcmp(cls, "Texture") == 0 || strcmp(cls, "ParticleEmitter") == 0 ||
+	     strcmp(cls, "Beam") == 0 || strcmp(cls, "Trail") == 0)) {
+		return "TextureContent";
+	}
+	if (strcmp(name, "TexturePack") == 0 && (strcmp(cls, "Decal") == 0 || strcmp(cls, "Texture") == 0)) {
+		return "TexturePackContent";
+	}
+	if (strcmp(cls, "ImageLabel") == 0 || strcmp(cls, "ImageButton") == 0) {
+		if (strcmp(name, "Image") == 0) return "ImageContent";
+		if (strcmp(name, "HoverImage") == 0) return "HoverImageContent";
+		if (strcmp(name, "PressedImage") == 0) return "PressedImageContent";
+	}
+	if (strcmp(cls, "MeshPart") == 0 || strcmp(cls, "SpecialMesh") == 0) {
+		if (strcmp(name, "MeshId") == 0) return "MeshContent";
+		if (strcmp(name, "TextureID") == 0 || strcmp(name, "TextureId") == 0) return "TextureContent";
+	}
+	if (strcmp(cls, "Shirt") == 0 && strcmp(name, "ShirtTemplate") == 0) return "ShirtTemplateContent";
+	if (strcmp(cls, "Pants") == 0 && strcmp(name, "PantsTemplate") == 0) return "PantsTemplateContent";
+	if (strcmp(cls, "ShirtGraphic") == 0 && strcmp(name, "Graphic") == 0) return "TextureContent";
+	if (strcmp(cls, "Sound") == 0 && strcmp(name, "SoundId") == 0) return "AudioContent";
+	if (strcmp(cls, "Sky") == 0) {
+		if (strcmp(name, "MoonTextureId") == 0) return "MoonTextureContent";
+		if (strcmp(name, "SunTextureId") == 0) return "SunTextureContent";
+		if (strcmp(name, "SkyboxBk") == 0) return "SkyboxBackContent";
+		if (strcmp(name, "SkyboxDn") == 0) return "SkyboxDownContent";
+		if (strcmp(name, "SkyboxFt") == 0) return "SkyboxFrontContent";
+		if (strcmp(name, "SkyboxLf") == 0) return "SkyboxLeftContent";
+		if (strcmp(name, "SkyboxRt") == 0) return "SkyboxRightContent";
+		if (strcmp(name, "SkyboxUp") == 0) return "SkyboxUpContent";
+	}
 	return name;
 }
 
@@ -4663,59 +4750,91 @@ static int build_peer_tool_spawn_packet(const rcc_rooms_state *st, uint32_t slot
 		break;
 	case RCC_TOOL_ROCKET:
 		tname = "RocketLauncher";
-		mesh_uri = "http://www.roblox.com/asset/?id=94690081";
-		tex_uri = "http://www.roblox.com/asset/?id=94690054";
-		grip_pos[2] = 0.0f;
-		handle_rgb[0] = 107;
-		handle_rgb[1] = 50;
-		handle_rgb[2] = 124;
+		mesh_uri = "http://www.roblox.com/asset/?id=168894022";
+		tex_uri = "http://www.roblox.com/asset/?id=168893936";
+		mesh_scale[0] = 0.75f;
+		mesh_scale[1] = 0.75f;
+		mesh_scale[2] = 0.75f;
+		grip_pos[0] = 0.05f;
+		grip_pos[1] = -0.55f;
+		grip_pos[2] = -0.70f;
+		has_grip_rot = 0;
+		handle_rgb[0] = 99;
+		handle_rgb[1] = 95;
+		handle_rgb[2] = 98;
 		handle_sz[0] = 1.0f;
 		handle_sz[1] = 1.0f;
 		handle_sz[2] = 4.0f;
 		break;
 	case RCC_TOOL_SLINGSHOT:
 		tname = "Slingshot";
-		mesh_uri = "http://www.roblox.com/asset/?id=94689376";
-		tex_uri = "http://www.roblox.com/asset/?id=94689401";
+		mesh_uri = "http://www.roblox.com/asset/?id=12221626";
+		tex_uri = "";
+		mesh_scale[0] = 0.5f;
+		mesh_scale[1] = 0.5f;
+		mesh_scale[2] = 0.5f;
+		grip_pos[0] = 0.0f;
+		grip_pos[1] = -0.7f;
 		grip_pos[2] = 0.0f;
+		has_grip_rot = 0;
 		handle_rgb[0] = 105;
 		handle_rgb[1] = 64;
 		handle_rgb[2] = 40;
-		handle_sz[0] = 1.0f;
-		handle_sz[1] = 1.6f;
-		handle_sz[2] = 0.8f;
+		handle_sz[0] = 2.0f;
+		handle_sz[1] = 2.4f;
+		handle_sz[2] = 1.0f;
 		break;
 	case RCC_TOOL_PAINTBALL:
 		tname = "PaintballGun";
-		mesh_uri = "http://www.roblox.com/asset/?id=94689763";
-		tex_uri = "http://www.roblox.com/asset/?id=94689747";
-		grip_pos[2] = 0.0f;
+		mesh_uri = "http://www.roblox.com/asset/?id=998137795";
+		tex_uri = "";
+		mesh_scale[0] = 0.75f;
+		mesh_scale[1] = 0.75f;
+		mesh_scale[2] = 0.75f;
+		grip_pos[0] = -0.4f;
+		grip_pos[1] = -0.5f;
+		grip_pos[2] = -0.07f;
+		has_grip_rot = 0;
 		handle_rgb[0] = 27;
 		handle_rgb[1] = 42;
 		handle_rgb[2] = 53;
-		handle_sz[0] = 0.6f;
-		handle_sz[1] = 1.2f;
-		handle_sz[2] = 2.6f;
+		handle_sz[0] = 3.0f;
+		handle_sz[1] = 2.0f;
+		handle_sz[2] = 1.0f;
 		break;
 	case RCC_TOOL_TROWEL:
 		tname = "Trowel";
-		mesh_uri = "http://www.roblox.com/asset/?id=94690198";
-		tex_uri = "http://www.roblox.com/asset/?id=94690184";
+		mesh_uri = "http://www.roblox.com/asset/?id=12221793";
+		tex_uri = "http://www.roblox.com/asset/?id=12229499";
+		mesh_scale[0] = 1.0f;
+		mesh_scale[1] = 1.0f;
+		mesh_scale[2] = 1.0f;
+		grip_pos[0] = 0.0f;
+		grip_pos[1] = -1.3f;
 		grip_pos[2] = 0.0f;
+		has_grip_rot = 0;
 		handle_sz[0] = 1.0f;
-		handle_sz[1] = 0.8f;
-		handle_sz[2] = 3.0f;
+		handle_sz[1] = 4.4f;
+		handle_sz[2] = 1.0f;
 		break;
 	case RCC_TOOL_TIMEBOMB:
 		tname = "Timebomb";
+		mesh_uri = "http://www.roblox.com/asset/?id=11563093";
+		tex_uri = "http://www.roblox.com/asset/?id=11563076";
+		mesh_scale[0] = 0.8f;
+		mesh_scale[1] = 0.8f;
+		mesh_scale[2] = 0.8f;
 		handle_shape = 0u;
+		grip_pos[0] = 0.0f;
+		grip_pos[1] = 0.0f;
 		grip_pos[2] = 0.0f;
+		has_grip_rot = 0;
 		handle_rgb[0] = 27;
 		handle_rgb[1] = 42;
 		handle_rgb[2] = 53;
-		handle_sz[0] = 2.0f;
-		handle_sz[1] = 2.0f;
-		handle_sz[2] = 2.0f;
+		handle_sz[0] = 1.6f;
+		handle_sz[1] = 1.6f;
+		handle_sz[2] = 1.6f;
 		break;
 	case RCC_TOOL_SUPERBALL:
 		tname = "Superball";
@@ -5201,7 +5320,18 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 		if (wall_dist < 4.0f) wall_dist = 4.0f;
 		if (wall_dist > 14.0f) wall_dist = 14.0f;
 		static const float sz[3] = {4.0f, 2.0f, 1.0f};
-		static const uint8_t rgb[3] = {163, 162, 165};
+		static const uint8_t brick_palette[10][3] = {
+		    {196, 40, 28},  // Bright red
+		    {13, 105, 172}, // Bright blue
+		    {245, 205, 48}, // Bright yellow
+		    {75, 151, 75},  // Bright green
+		    {218, 133, 65}, // Bright orange
+		    {107, 50, 124}, // Bright violet
+		    {4, 175, 236},  // Cyan
+		    {0, 255, 0},    // Lime green
+		    {255, 255, 0},  // New Yeller
+		    {255, 0, 191},  // Hot pink
+		};
 		float zero[3] = {0.0f, 0.0f, 0.0f};
 		for (int row = 0; row < 3; row++) {
 			float row_off = (row == 1) ? 1.5f : 0.0f;
@@ -5213,6 +5343,7 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 				uint32_t id = room_alloc_dyn_locked(s->room, kind, s->id, bp, zero, eff_yaw, 25000000u);
 				pthread_mutex_unlock(&s->st->mu);
 				if (id) {
+					const uint8_t *rgb = brick_palette[(id + (uint32_t)(row * 3 + bi + 1) * 3u) % 10u];
 					hw_buf pkt = {0};
 					if (build_dyn_part_spawn(s->st, id, 1u, bp, NULL, eff_yaw, sz, rgb, 1u, NULL, NULL, &pkt) > 0)
 						room_bcast_bulk(s->st, s->room, &pkt);
@@ -5618,11 +5749,13 @@ static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind
 				for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &pt_pkt);
 			}
 			hw_buf_free(&pt_pkt);
-			hw_buf gp_pkt = {0};
-			if (build_tool_grip_update(s->st, peer_tool_id, 0, &gp_pkt) > 0) {
-				for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &gp_pkt);
+			if (kind == RCC_TOOL_SWORD) {
+				hw_buf gp_pkt = {0};
+				if (build_tool_grip_update(s->st, peer_tool_id, 0, &gp_pkt) > 0) {
+					for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &gp_pkt);
+				}
+				hw_buf_free(&gp_pkt);
 			}
-			hw_buf_free(&gp_pkt);
 			hw_buf cf_pkt = {0};
 			if (build_peer_cframe_packet(s->st, my_slot, my_pos, my_yaw, my_walk, &my_arms, &cf_pkt) > 0) {
 				for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &cf_pkt);
@@ -6310,7 +6443,7 @@ static int build_peer_spawn_packet(const rcc_rooms_state *st, uint32_t slot, int
 		const uint8_t *part_rgb = K_PEER_PARTS[i].rgb;
 		if (is_guest_peer) {
 			part_rgb = (strcmp(K_PEER_PARTS[i].name, "Head") == 0) ? guest_head : guest_body;
-		} else if (has_appearance && body_colors) {
+		} else {
 			uint8_t bc_slot = 0u;
 			if (strcmp(K_PEER_PARTS[i].name, "Head") == 0)
 				bc_slot = 0u;
@@ -6325,7 +6458,9 @@ static int build_peer_spawn_packet(const rcc_rooms_state *st, uint32_t slot, int
 				bc_slot = 4u;
 			else if (strcmp(K_PEER_PARTS[i].name, "Right Leg") == 0)
 				bc_slot = 5u;
-			brickcolor_rgb((int32_t)body_colors[bc_slot], bc_rgb);
+			static const uint16_t K_DEFAULT_BC[6] = {24u, 23u, 24u, 24u, 119u, 119u};
+			uint16_t bc_val = (has_appearance && body_colors) ? body_colors[bc_slot] : K_DEFAULT_BC[bc_slot];
+			brickcolor_rgb((int32_t)bc_val, bc_rgb);
 			part_rgb = bc_rgb;
 		}
 		rc |= put_u8(out, 0xbf) | put_ref(out, base + K_PEER_PARTS[i].off) | put_bytes(out, cls_le, 2);
@@ -6592,25 +6727,32 @@ static int build_peer_spawn_packet(const rcc_rooms_state *st, uint32_t slot, int
 		rc |= put_u8(out, 0xbf) | put_ref(out, base + 15u) | put_bytes(out, cls_le, 2) | put_u8(out, 0xff);
 		for (size_t pi = 0; pi < sc_bc->prop_count && pi < 0xff && rc == 0; pi++) {
 			const char *pn = sc_bc->props[pi].name;
-			if (sc_bc->props[pi].type == 18) {
+			if (sc_bc->props[pi].type == 18 || sc_bc->props[pi].type == 19) {
 				uint16_t bc = 0;
-				if (strcmp(pn, "HeadColor") == 0) {
-					bc = is_guest_peer ? 1u : ((has_appearance && body_colors) ? body_colors[0] : 194u);
-				} else if (strcmp(pn, "TorsoColor") == 0) {
+				if (strcmp(pn, "HeadColor") == 0 || strcmp(pn, "HeadColor3") == 0) {
+					bc = is_guest_peer ? 1u : ((has_appearance && body_colors) ? body_colors[0] : 24u);
+				} else if (strcmp(pn, "TorsoColor") == 0 || strcmp(pn, "TorsoColor3") == 0) {
 					bc = is_guest_peer ? 26u : ((has_appearance && body_colors) ? body_colors[1] : 23u);
-				} else if (strcmp(pn, "LeftArmColor") == 0) {
-					bc = is_guest_peer ? 26u : ((has_appearance && body_colors) ? body_colors[2] : 194u);
-				} else if (strcmp(pn, "RightArmColor") == 0) {
-					bc = is_guest_peer ? 26u : ((has_appearance && body_colors) ? body_colors[3] : 194u);
-				} else if (strcmp(pn, "LeftLegColor") == 0) {
-					bc = is_guest_peer ? 26u : ((has_appearance && body_colors) ? body_colors[4] : 199u);
-				} else if (strcmp(pn, "RightLegColor") == 0) {
-					bc = is_guest_peer ? 26u : ((has_appearance && body_colors) ? body_colors[5] : 199u);
+				} else if (strcmp(pn, "LeftArmColor") == 0 || strcmp(pn, "LeftArmColor3") == 0) {
+					bc = is_guest_peer ? 26u : ((has_appearance && body_colors) ? body_colors[2] : 24u);
+				} else if (strcmp(pn, "RightArmColor") == 0 || strcmp(pn, "RightArmColor3") == 0) {
+					bc = is_guest_peer ? 26u : ((has_appearance && body_colors) ? body_colors[3] : 24u);
+				} else if (strcmp(pn, "LeftLegColor") == 0 || strcmp(pn, "LeftLegColor3") == 0) {
+					bc = is_guest_peer ? 26u : ((has_appearance && body_colors) ? body_colors[4] : 119u);
+				} else if (strcmp(pn, "RightLegColor") == 0 || strcmp(pn, "RightLegColor3") == 0) {
+					bc = is_guest_peer ? 26u : ((has_appearance && body_colors) ? body_colors[5] : 119u);
 				} else {
 					continue;
 				}
-				uint8_t bc_le[2] = {(uint8_t)bc, (uint8_t)(bc >> 8)};
-				rc |= put_u8(out, (uint8_t)pi) | put_bytes(out, bc_le, 2);
+				if (sc_bc->props[pi].type == 18) {
+					uint8_t bc_le[2] = {(uint8_t)bc, (uint8_t)(bc >> 8)};
+					rc |= put_u8(out, (uint8_t)pi) | put_bytes(out, bc_le, 2);
+				} else {
+					uint8_t rgb[3];
+					brickcolor_rgb((int32_t)bc, rgb);
+					rc |= put_u8(out, (uint8_t)pi) | put_f32(out, (float)rgb[0] / 255.0f) |
+					      put_f32(out, (float)rgb[1] / 255.0f) | put_f32(out, (float)rgb[2] / 255.0f);
+				}
 			} else if (strcmp(pn, "Name") == 0 && sc_bc->props[pi].type == 49) {
 				rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 11u) | put_bytes(out, "Body Colors", 11u);
 			}
@@ -7020,30 +7162,21 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			tname = "Trowel";
 			tlen = 6;
 			icon_uri = "rbxasset://Textures/Wall.png";
-			mesh_uri = "http://www.roblox.com/asset/?id=16884681";
-			tex_uri = "http://www.roblox.com/asset/?id=16884673";
-			mesh_scale[0] = 0.65f;
-			mesh_scale[1] = 0.65f;
-			mesh_scale[2] = 0.65f;
+			mesh_uri = "http://www.roblox.com/asset/?id=12221793";
+			tex_uri = "http://www.roblox.com/asset/?id=12229499";
+			mesh_scale[0] = 1.0f;
+			mesh_scale[1] = 1.0f;
+			mesh_scale[2] = 1.0f;
 			handle_rgb[0] = 163;
 			handle_rgb[1] = 162;
 			handle_rgb[2] = 165;
 			handle_sz[0] = 1.0f;
-			handle_sz[1] = 2.2f;
+			handle_sz[1] = 4.4f;
 			handle_sz[2] = 1.0f;
 			grip_pos[0] = 0.0f;
-			grip_pos[1] = -0.5f;
+			grip_pos[1] = -1.3f;
 			grip_pos[2] = 0.0f;
-			grip_rot[0] = 0.0f;
-			grip_rot[1] = 0.0f;
-			grip_rot[2] = 1.0f;
-			grip_rot[3] = 1.0f;
-			grip_rot[4] = 0.0f;
-			grip_rot[5] = 0.0f;
-			grip_rot[6] = 0.0f;
-			grip_rot[7] = 1.0f;
-			grip_rot[8] = 0.0f;
-			has_grip_rot = 1;
+			has_grip_rot = 0;
 			tool_kind = RCC_TOOL_TROWEL;
 		} else if ((raw_len == 14 && memcmp(raw_name, "LinkedTimebomb", 14) == 0) ||
 		           (raw_len == 8 && memcmp(raw_name, "Timebomb", 8) == 0) ||
@@ -7241,14 +7374,14 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			n++;
 		}
 		if (!(kind_mask & (1u << RCC_TOOL_TROWEL)) && n < 16) {
-			static const float gp[3] = {0.0f, -0.5f, 0.0f};
-			static const float tr_sc[3] = {0.65f, 0.65f, 0.65f};
+			static const float gp[3] = {0.0f, -1.3f, 0.0f};
+			static const float tr_sc[3] = {1.0f, 1.0f, 1.0f};
 			static const uint8_t rgb[3] = {163, 162, 165};
-			static const float sz[3] = {1.0f, 2.2f, 1.0f};
+			static const float sz[3] = {1.0f, 4.4f, 1.0f};
 			rc |= emit_single_tool(st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Trowel", 6,
 			                       RCC_TOOL_TROWEL, "rbxasset://Textures/Wall.png",
-			                       "http://www.roblox.com/asset/?id=16884681",
-			                       "http://www.roblox.com/asset/?id=16884673", tr_sc, gp, sw_rot, 1, 1u, rgb, sz, &pkt);
+			                       "http://www.roblox.com/asset/?id=12221793",
+			                       "http://www.roblox.com/asset/?id=12229499", tr_sc, gp, id_rot, 0, 1u, rgb, sz, &pkt);
 			n++;
 		}
 	}
@@ -8271,11 +8404,13 @@ static void session_send_replay(rcc_session *s) {
 							session_send_bulk(s, &pt);
 						}
 						hw_buf_free(&pt);
-						hw_buf gp = {0};
-						if (build_tool_grip_update(s->st, peer_base_id(others[i].slot) + 20u, 0, &gp) > 0) {
-							session_send_bulk(s, &gp);
+						if (others[i].equipped_tool_kind == RCC_TOOL_SWORD) {
+							hw_buf gp = {0};
+							if (build_tool_grip_update(s->st, peer_base_id(others[i].slot) + 20u, 0, &gp) > 0) {
+								session_send_bulk(s, &gp);
+							}
+							hw_buf_free(&gp);
 						}
-						hw_buf_free(&gp);
 						hw_buf ps = {0};
 						if (build_peer_arms_pose(s->st, others[i].slot, &others[i].arms, &ps) > 0) {
 							session_send_bulk(s, &ps);
@@ -8299,11 +8434,13 @@ static void session_send_replay(rcc_session *s) {
 							session_send_bulk(others[i].sess, &mpt);
 						}
 						hw_buf_free(&mpt);
-						hw_buf mgp = {0};
-						if (build_tool_grip_update(s->st, peer_base_id(s->player_slot) + 20u, 0, &mgp) > 0) {
-							session_send_bulk(others[i].sess, &mgp);
+						if (s->equipped_tool_kind == RCC_TOOL_SWORD) {
+							hw_buf mgp = {0};
+							if (build_tool_grip_update(s->st, peer_base_id(s->player_slot) + 20u, 0, &mgp) > 0) {
+								session_send_bulk(others[i].sess, &mgp);
+							}
+							hw_buf_free(&mgp);
 						}
-						hw_buf_free(&mgp);
 						hw_buf mps = {0};
 						if (build_peer_arms_pose(s->st, s->player_slot, &s->arms, &mps) > 0) {
 							session_send_bulk(others[i].sess, &mps);

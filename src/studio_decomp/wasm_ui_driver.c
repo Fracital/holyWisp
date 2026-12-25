@@ -42,9 +42,9 @@ extern int strcmp(const char *a, const char *b);
 extern int snprintf(char *buf, size_t cap, const char *fmt, ...);
 
 /* ---- Limits ---- */
-#define UI_JSON_CAP              524288u
+#define UI_JSON_CAP              2097152u
 #define UI_MAX_GAMES             32u
-#define UI_MAX_PARTS             1024u
+#define UI_MAX_PARTS             4096u
 #define UI_MAX_OUTPUT            16u
 #define UI_OUTPUT_LEN            160u
 #define UI_USER_LEN              64u
@@ -252,7 +252,7 @@ static const RbxUiTemplate k_templates[UI_TEMPLATE_COUNT] = {
     {2u, "Flat Terrain", "Generic", "Smooth grassy voxel terrain plane", "#4f9d58"},
     {3u, "Platformer", "Gameplay", "3D platformer template with coins and checkpoints", "#4a65d4"},
     {4u, "Laser Tag", "Gameplay", "First-person team laser tag arena", "#d65a4e"},
-    {5u, "[Studio Beta] Boneheads", "Gameplay", "Studio Beta action template", "#8957d6"},
+    {5u, "Boneheads", "Gameplay", "Action template", "#8957d6"},
     {6u, "UGC Homestore", "Theme", "Showcase storefront template for UGC items", "#7a4cc2"},
     {7u, "FPS System", "Gameplay", "First-person shooter system template", "#b84b44"},
     {8u, "Racing", "Gameplay", "Asphalt track with checkered start line", "#d65a4e"},
@@ -592,9 +592,8 @@ static const uint8_t k_part_palette[8][3] = {
 
 /* ---- Valid modal names ---- */
 static const char *const k_valid_modals[] = {
-    "studio_settings", "game_settings",       "publish_to_roblox", "open_from_roblox",
-    "beta_features",   "customize_shortcuts", "manage_plugins",    "about_studio",
-    "insert_object",   "color_picker",        "material_picker",
+    "studio_settings", "game_settings", "publish_to_roblox", "open_from_roblox", "customize_shortcuts",
+    "manage_plugins",  "about_studio",  "insert_object",     "color_picker",     "material_picker",
 };
 #define VALID_MODAL_COUNT (uint32_t)(sizeof(k_valid_modals) / sizeof(k_valid_modals[0]))
 
@@ -615,14 +614,14 @@ static const RbxStudioSettingDef k_studio_settings[UI_STUDIO_SETTINGS_COUNT] = {
 
 /* ---- Default Beta Features ---- */
 static const RbxBetaFeatureDef k_beta_features[UI_BETA_FEATURES_COUNT] = {
-    {"futureLighting", "Future Is Bright Lighting", 0u},
+    {"futureLighting", "Future Is Bright Lighting", 1u},
     {"newDraggers", "New Lua Draggers", 1u},
     {"materials2022", "Materials 2022", 1u},
-    {"uiStyling", "UI Styling & Flex Layout", 0u},
+    {"uiStyling", "UI Styling & Flex Layout", 1u},
     {"newTextChat", "New TextChatService", 1u},
-    {"volumetricAudio", "Volumetric Audio", 0u},
-    {"characterController", "Physics Character Controller", 0u},
-    {"upgradeTools", "Upgraded Animation Tools", 0u},
+    {"volumetricAudio", "Volumetric Audio", 1u},
+    {"characterController", "Physics Character Controller", 1u},
+    {"upgradeTools", "Upgraded Animation Tools", 1u},
 };
 
 /* ---- Built-in Plugins ---- */
@@ -998,7 +997,7 @@ static uint32_t ui_add_part(const char *name, const char *class_name, float x, f
 	uint32_t pid = ui_add_node_full(ID_WORKSPACE, name, class_name, x, y, z, sx, sy, sz, r, g, b, 0.0f, anchored,
 	                                can_collide, "");
 	if (!pid) {
-		ui_log("Part limit reached (512).");
+		ui_log("Part limit reached (4096).");
 	}
 	return pid;
 }
@@ -1019,18 +1018,18 @@ static const char *ui_icon_for_class(const char *cls) {
 	return "part";
 }
 
-static void ui_clear_parts(void) {
-	g_ui.part_count = 0u;
-	g_ui.next_part_id = ID_PART_BASE;
-	g_ui.selected_id = ID_WORKSPACE;
-	ui_undo_clear();
-	g_ui.dirty = 0u;
-	ui_sync_counts();
-}
+void rbx_ui_driver_clear_scene(void);
 
 static void ui_build_template_scene(uint32_t tmpl_id) {
-	ui_clear_parts();
-	/* Baseplate */
+	rbx_ui_driver_clear_scene();
+	if (tmpl_id >= 2u) {
+		/* Real Roblox templates load their RBXL via fetchAndLoadPlaceAsset;
+		 * keep the scene cleanly cleared instead of seeding placeholder parts. */
+		ui_sync_counts();
+		return;
+	}
+
+	/* Stock Baseplate (0) and Classic Baseplate (1) */
 	uint8_t br = 100u, bg = 103u, bb = 108u;
 	float bsx = 2048.0f, bsy = 16.0f, bsz = 2048.0f;
 	if (tmpl_id == 1u) {
@@ -1040,87 +1039,11 @@ static void ui_build_template_scene(uint32_t tmpl_id) {
 		bsx = 512.0f;
 		bsy = 20.0f;
 		bsz = 512.0f;
-	} /* Classic Baseplate */
-	else if (tmpl_id == 2u || tmpl_id == 10u || tmpl_id == 12u) {
-		br = 75u;
-		bg = 132u;
-		bb = 68u;
-	} /* Grass: Flat Terrain, Village, Suburban */
-	else if (tmpl_id == 13u) {
-		br = 44u;
-		bg = 134u;
-		bb = 168u;
-	} /* Water: Pirate Island */
-	else if (tmpl_id == 8u || tmpl_id == 15u) {
-		br = 72u;
-		bg = 74u;
-		bb = 78u;
-	} /* Asphalt: Racing, Modern City */
-	else if (tmpl_id == 6u) {
-		br = 54u;
-		bg = 58u;
-		bb = 66u;
-	} /* Homestore floor */
+	}
 
 	(void)ui_add_part("Baseplate", "Part", 0.0f, -bsy * 0.5f, 0.0f, bsx, bsy, bsz, br, bg, bb, 1u, 1u);
 	uint32_t spawn_id = ui_add_part("SpawnLocation", "SpawnLocation", 0.0f, 0.5f, 0.0f, 12.0f, 1.0f, 12.0f, 200u, 202u,
 	                                206u, 1u, 1u);
-
-	switch (tmpl_id) {
-	case 3u: /* Platformer */
-		(void)ui_add_part("Platform1", "Part", 0.0f, 2.0f, -14.0f, 10.0f, 1.5f, 10.0f, 74u, 101u, 212u, 1u, 1u);
-		(void)ui_add_part("Platform2", "Part", 0.0f, 4.5f, -28.0f, 10.0f, 1.5f, 10.0f, 75u, 175u, 85u, 1u, 1u);
-		break;
-	case 4u: /* Laser Tag */
-	case 7u: /* FPS System */
-		(void)ui_add_part("CoverWest", "Part", -14.0f, 3.0f, -14.0f, 10.0f, 6.0f, 2.0f, 140u, 142u, 148u, 1u, 1u);
-		(void)ui_add_part("CoverEast", "Part", 14.0f, 3.0f, -14.0f, 10.0f, 6.0f, 2.0f, 140u, 142u, 148u, 1u, 1u);
-		break;
-	case 6u: /* UGC Homestore */
-		(void)ui_add_part("DisplayDeck", "Part", 0.0f, 1.5f, -18.0f, 32.0f, 3.0f, 18.0f, 64u, 68u, 78u, 1u, 1u);
-		(void)ui_add_part("Backdrop", "Part", 0.0f, 10.0f, -28.0f, 32.0f, 16.0f, 2.0f, 118u, 68u, 196u, 1u, 1u);
-		break;
-	case 8u: /* Racing */
-		(void)ui_add_part("StartArch", "Part", 0.0f, 8.0f, -16.0f, 28.0f, 2.0f, 2.0f, 218u, 64u, 56u, 1u, 1u);
-		(void)ui_add_part("LeftPillar", "Part", -13.0f, 4.0f, -16.0f, 2.0f, 8.0f, 2.0f, 232u, 232u, 236u, 1u, 1u);
-		(void)ui_add_part("RightPillar", "Part", 13.0f, 4.0f, -16.0f, 2.0f, 8.0f, 2.0f, 232u, 232u, 236u, 1u, 1u);
-		break;
-	case 9u: /* Classic Obby */
-		(void)ui_add_part("Stage1", "Part", 0.0f, 2.0f, -14.0f, 8.0f, 1.5f, 8.0f, 232u, 136u, 44u, 1u, 1u);
-		(void)ui_add_part("Stage2", "Part", 0.0f, 4.0f, -26.0f, 8.0f, 1.5f, 8.0f, 240u, 200u, 48u, 1u, 1u);
-		(void)ui_add_part("Stage3", "Part", 0.0f, 6.0f, -38.0f, 8.0f, 1.5f, 8.0f, 75u, 175u, 85u, 1u, 1u);
-		(void)ui_add_part("FinishPad", "Part", 0.0f, 8.0f, -52.0f, 12.0f, 1.5f, 12.0f, 48u, 138u, 218u, 1u, 1u);
-		break;
-	case 10u: /* Village */
-		(void)ui_add_part("CottageWall", "Part", -18.0f, 5.0f, -14.0f, 14.0f, 10.0f, 12.0f, 212u, 198u, 174u, 1u, 1u);
-		(void)ui_add_part("CottageRoof", "WedgePart", -18.0f, 12.0f, -14.0f, 16.0f, 5.0f, 14.0f, 152u, 72u, 52u, 1u,
-		                  1u);
-		(void)ui_add_part("TownWell", "Part", 14.0f, 2.5f, -10.0f, 6.0f, 5.0f, 6.0f, 130u, 132u, 138u, 1u, 1u);
-		break;
-	case 11u: /* Castle */
-		(void)ui_add_part("KeepTower", "Part", 0.0f, 14.0f, -24.0f, 18.0f, 28.0f, 18.0f, 138u, 140u, 146u, 1u, 1u);
-		(void)ui_add_part("WestWall", "Part", -22.0f, 8.0f, -24.0f, 26.0f, 16.0f, 4.0f, 128u, 130u, 136u, 1u, 1u);
-		(void)ui_add_part("EastWall", "Part", 22.0f, 8.0f, -24.0f, 26.0f, 16.0f, 4.0f, 128u, 130u, 136u, 1u, 1u);
-		break;
-	case 12u: /* Suburban */
-		(void)ui_add_part("HouseA", "Part", -20.0f, 6.0f, -18.0f, 16.0f, 12.0f, 14.0f, 224u, 212u, 188u, 1u, 1u);
-		(void)ui_add_part("HouseB", "Part", 20.0f, 6.0f, -18.0f, 16.0f, 12.0f, 14.0f, 178u, 198u, 214u, 1u, 1u);
-		(void)ui_add_part("Road", "Part", 0.0f, 0.1f, 18.0f, 120.0f, 0.2f, 16.0f, 64u, 66u, 72u, 1u, 1u);
-		break;
-	case 13u: /* Pirate Island */
-		(void)ui_add_part("SandIsland", "Part", 0.0f, 0.8f, -14.0f, 46.0f, 2.4f, 42.0f, 224u, 200u, 142u, 1u, 1u);
-		(void)ui_add_part("Dock", "Part", 0.0f, 0.6f, 14.0f, 8.0f, 1.0f, 24.0f, 134u, 96u, 62u, 1u, 1u);
-		(void)ui_add_part("TreasureChest", "Part", 10.0f, 2.8f, -18.0f, 4.0f, 2.4f, 3.0f, 184u, 128u, 44u, 1u, 1u);
-		break;
-	case 15u: /* Modern City */
-		(void)ui_add_part("TowerA", "Part", -24.0f, 22.0f, -24.0f, 16.0f, 44.0f, 16.0f, 96u, 124u, 152u, 1u, 1u);
-		(void)ui_add_part("TowerB", "Part", 24.0f, 18.0f, -22.0f, 16.0f, 36.0f, 16.0f, 118u, 136u, 158u, 1u, 1u);
-		(void)ui_add_part("Plaza", "Part", 0.0f, 0.2f, -10.0f, 28.0f, 0.4f, 28.0f, 188u, 190u, 194u, 1u, 1u);
-		break;
-	default:
-		break;
-	}
-
 	g_ui.selected_id = spawn_id ? spawn_id : ID_WORKSPACE;
 	ui_sync_counts();
 }
@@ -1248,7 +1171,6 @@ static const char *sys_label_for_action(const char *action) {
 	if (strcmp(action, "flagEditorAction") == 0) return "Fast Flag Editor";
 	if (strcmp(action, "gameSettingsAction") == 0) return "Game Settings";
 	if (strcmp(action, "settingsAction") == 0) return "Studio Settings";
-	if (strcmp(action, "betaFeaturesAction") == 0) return "Beta Features";
 	return action;
 }
 
@@ -1672,7 +1594,7 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 
 	case 10u: { /* select explorer/3D part by id, or optional CSV id list in arg */
 		if (arg && arg[0] != '\0') {
-			uint32_t parsed[UI_MAX_PARTS];
+			static uint32_t parsed[UI_MAX_PARTS];
 			uint32_t count = 0u;
 			const char *p = arg;
 			int ok = 1;

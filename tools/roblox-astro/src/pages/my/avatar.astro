@@ -118,7 +118,7 @@ import '../../styles/avatar-editor.css';
       AvatarRules,
       AvatarScaleKey,
     } from '../../lib/avatar_renderer';
-    import { mountAvatar3D } from '../../lib/avatar_3d';
+    import { avatarStateTo3DOptions, mountAvatar3D, renderAvatarHeadshotDataUrl } from '../../lib/avatar_3d';
     import type { Avatar3DHandle, Avatar3DOptions } from '../../lib/avatar_3d';
 
     /* ---- Category & Sub-tab Taxonomy (1:1 Roblox) ---- */
@@ -1617,20 +1617,42 @@ import '../../styles/avatar-editor.css';
           body: JSON.stringify(payload),
         });
         config = sanitizeAvatarConfig(saved, rules);
-        if (thumbnailDataUrl) {
-          try {
-            for (const st of [localStorage, sessionStorage]) {
-              Object.keys(st).forEach((k) => {
-                if (k.startsWith('rbx-avatar-headshot:')) st.removeItem(k);
-              });
-            }
-          } catch {
-            // ignore storage errors
+        let freshThumb: string | null = thumbnailDataUrl;
+        try {
+          const fresh = await renderAvatarHeadshotDataUrl(avatarStateTo3DOptions(saved), 180);
+          if (fresh && fresh.startsWith('data:image/png;base64,')) {
+            freshThumb = fresh;
           }
+        } catch {
+          // keep renderer snapshot
+        }
+        try {
+          for (const st of [localStorage, sessionStorage]) {
+            const stale: string[] = [];
+            for (let i = 0; i < st.length; i++) {
+              const k = st.key(i);
+              if (k && k.startsWith('rbx-avatar-headshot:')) stale.push(k);
+            }
+            for (const k of stale) st.removeItem(k);
+          }
+        } catch {
+          // ignore storage errors
+        }
+        if (freshThumb) {
           const navAv = document.getElementById('rbx-nav-avatar');
           if (navAv) {
             const img = navAv.querySelector('img');
-            if (img) img.src = thumbnailDataUrl;
+            if (img) img.src = freshThumb;
+          }
+          if (freshThumb.startsWith('data:image/png;base64,') && freshThumb.length <= 128 * 1024) {
+            void fetch('/roblox/avatar/headshot', {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ thumbnailDataUrl: freshThumb }),
+            }).catch(() => {
+              // ignore network errors during post-save headshot upload
+            });
           }
         }
         markDirty(false);

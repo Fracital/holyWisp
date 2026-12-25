@@ -1,12 +1,8 @@
 /**
- * Experimental preview build flag and banner controller.
+ * Runtime feature flag controller.
  *
- * The default player on roblox.in.net is ALWAYS the known-good standard
- * player. Opting into the experimental preview requires either:
- *   - an explicit build-time flag (PUBLIC_ROBLOX_EXPERIMENTAL=1) on an
- *     experimental preview artifact, or
- *   - an explicit user opt-in via URL query (?experimental=1) or saved
- *     preference in localStorage.
+ * Modern player and Studio capabilities are enabled by default. Pass
+ * `?experimental=0` (or store `0` in localStorage) to explicitly disable them.
  */
 
 export interface ExperimentalBuildConfig {
@@ -25,18 +21,6 @@ declare global {
 
 const STORAGE_KEY = 'rbx-experimental-player';
 const QUERY_PARAM = 'experimental';
-
-function parseTruthyFlag(value: string | boolean | undefined): boolean {
-  if (typeof value === 'boolean') return value;
-  if (typeof value !== 'string') return false;
-  const normalized = value.trim().toLowerCase();
-  return normalized === '1' || normalized === 'true' || normalized === 'on';
-}
-
-function getBuildFlag(): boolean {
-  const env = import.meta.env as Record<string, string | boolean | undefined>;
-  return parseTruthyFlag(env.PUBLIC_ROBLOX_EXPERIMENTAL);
-}
 
 function getBuildVersion(): string {
   const env = import.meta.env as Record<string, string | boolean | undefined>;
@@ -57,11 +41,7 @@ function readStoredOptIn(): boolean | null {
 
 function writeStoredOptIn(enabled: boolean): void {
   try {
-    if (enabled) {
-      window.localStorage.setItem(STORAGE_KEY, '1');
-    } else {
-      window.localStorage.removeItem(STORAGE_KEY);
-    }
+    window.localStorage.setItem(STORAGE_KEY, enabled ? '1' : '0');
   } catch {
     // Ignore storage write failures.
   }
@@ -89,33 +69,33 @@ export function resolveExperimentalConfig(): ExperimentalBuildConfig {
     return {
       enabled: queryChoice,
       version,
-      channel: queryChoice ? 'experimental' : 'standard',
+      channel: 'standard',
       source: 'query',
     };
   }
 
   const storedChoice = readStoredOptIn();
-  if (storedChoice === true) {
+  if (storedChoice !== null) {
     return {
-      enabled: true,
+      enabled: storedChoice,
       version,
-      channel: 'experimental',
+      channel: 'standard',
       source: 'storage',
     };
   }
 
-  if (getBuildFlag() || window.__ROBLOX_EXPERIMENTAL__ === true) {
+  if (window.__ROBLOX_EXPERIMENTAL__ === false) {
     return {
-      enabled: true,
+      enabled: false,
       version,
-      channel: 'experimental',
+      channel: 'standard',
       source: 'build',
     };
   }
 
   return {
-    enabled: false,
-    version: '',
+    enabled: true,
+    version,
     channel: 'standard',
     source: 'default',
   };
@@ -133,7 +113,7 @@ export function setExperimentalOptIn(enabled: boolean): void {
   const config: ExperimentalBuildConfig = {
     enabled,
     version: enabled ? getBuildVersion() : '',
-    channel: enabled ? 'experimental' : 'standard',
+    channel: 'standard',
     source: 'storage',
   };
   window.__ROBLOX_EXPERIMENTAL__ = config.enabled;
@@ -146,42 +126,5 @@ export function initExperimentalBanner(): ExperimentalBuildConfig {
   window.__ROBLOX_EXPERIMENTAL__ = config.enabled;
   window.__ROBLOX_EXPERIMENTAL_CONFIG__ = config;
   document.documentElement.dataset.experimental = config.enabled ? '1' : '0';
-
-  const banner = document.getElementById('rbx-experimental-banner');
-  if (!banner) return config;
-
-  if (!config.enabled) {
-    banner.hidden = true;
-    return config;
-  }
-
-  const versionEl = document.getElementById('rbx-experimental-version');
-  if (versionEl) {
-    if (config.version) {
-      versionEl.textContent = config.version;
-      versionEl.hidden = false;
-    } else {
-      versionEl.textContent = '';
-      versionEl.hidden = true;
-    }
-  }
-
-  banner.hidden = false;
-
-  const disableBtn = document.getElementById('rbx-experimental-disable');
-  if (disableBtn) {
-    disableBtn.addEventListener('click', () => {
-      setExperimentalOptIn(false);
-      banner.hidden = true;
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.delete(QUERY_PARAM);
-        window.location.assign(url.toString());
-      } catch {
-        window.location.reload();
-      }
-    });
-  }
-
   return config;
 }

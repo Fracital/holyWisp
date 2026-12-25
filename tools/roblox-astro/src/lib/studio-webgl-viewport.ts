@@ -26,6 +26,13 @@ import {
   type DragSelectModifiers,
   type DragSelectState,
 } from './studio-drag-select';
+import {
+  buildAtmosphereUniformSnippet,
+  buildCloudsUniformSnippet,
+  resolveStudioLightingFx,
+  type ResolvedLightingFxState,
+  type StudioLightingOverrides,
+} from './studio-lighting-fx';
 
 export interface GlStudioPart {
   id: number;
@@ -60,6 +67,7 @@ export interface GlStudioState {
   gizmoTool?: number;
   parts?: GlStudioPart[];
   explorer?: GlStudioExplorerItem[];
+  lightingOverrides?: StudioLightingOverrides;
 }
 
 export interface GlViewportCallbacks {
@@ -184,6 +192,8 @@ export interface StudioWebGLViewportHandle {
   setTerrainBrush: (brush: TerrainBrushState | null) => void;
   setSkyboxFaces: (faces: StudioSkyboxFacesSpec) => void;
   setLuauAdornments: (list: StudioLuauAdornment[]) => void;
+  setLightingOverrides?: (overrides: StudioLightingOverrides | null) => void;
+  getLightingState?: () => ResolvedLightingFxState;
   hitTestViewSelector?: (clientX: number, clientY: number) => ViewSelectorFace | null;
   snapCameraToFace?: (face: ViewSelectorFace) => void;
   setRenderOptions: (partial: Partial<ViewportRenderOptions>) => void;
@@ -947,19 +957,49 @@ uniform vec3 uCamPos;
 uniform samplerCube uSky;
 uniform int uHasSky;
 uniform int uDark;
+uniform float uDayFactor;
+uniform float uExposure;
+uniform float uSunRaysIntensity;
+uniform float uSunRaysSpread;
+${buildAtmosphereUniformSnippet()}
+${buildCloudsUniformSnippet()}
 void main() {
   vec4 farW = uInvVP * vec4(vUv, 1.0, 1.0);
   vec3 dir = normalize(farW.xyz / farW.w - uCamPos);
+  vec3 col;
   if (uHasSky == 1) {
-    vec3 col = texture(uSky, dir).rgb;
+    col = texture(uSky, dir).rgb;
     if (uDark == 1) col *= 0.48;
-    fragColor = vec4(col, 1.0);
   } else {
     float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 top = uDark == 1 ? vec3(0.08, 0.13, 0.22) : vec3(0.42, 0.65, 0.91);
-    vec3 bot = uDark == 1 ? vec3(0.18, 0.26, 0.38) : vec3(0.86, 0.92, 0.97);
-    fragColor = vec4(mix(bot, top, smoothstep(0.42, 0.95, h)), 1.0);
+    vec3 top = uDark == 1 ? vec3(0.08, 0.13, 0.22) : mix(vec3(0.09, 0.14, 0.26), vec3(0.36, 0.62, 0.92), uDayFactor);
+    vec3 bot = uDark == 1 ? vec3(0.18, 0.26, 0.38) : mix(vec3(0.24, 0.28, 0.38), vec3(0.84, 0.91, 0.97), uDayFactor);
+    col = mix(bot, top, smoothstep(0.42, 0.95, h));
   }
+  vec3 sDir = normalize(uSunDir);
+  float mu = max(dot(dir, sDir), 0.0);
+  if (uAtmoEnabled == 1 && uAtmoDensity > 0.0005) {
+    float horizonMask = pow(1.0 - clamp(abs(dir.y), 0.0, 1.0), 3.0 + clamp(uAtmoHaze, 0.0, 4.0) * 0.35);
+    float mie = pow(mu, 6.0) * (0.12 + uAtmoGlare * 0.28);
+    vec3 atmoTint = mix(uAtmoDecay, uAtmoColor, clamp(0.5 + dir.y * 0.5 + uAtmoOffset * 0.3, 0.0, 1.0));
+    float blendAmt = clamp(uAtmoDensity * (uHasSky == 1 ? 0.38 : 0.72), 0.0, 0.78) * horizonMask;
+    col = mix(col, atmoTint, blendAmt);
+    col += uSunColor * mie * (uHasSky == 1 ? 0.45 : 0.85) * uDayFactor;
+  }
+  // Procedural drifting cloud layer blended softly over sky.
+  vec4 clouds = hwEvalClouds(dir, sDir, uSunColor, uDayFactor);
+  if (clouds.a > 0.001) {
+    float cloudWeight = uHasSky == 1 ? 0.42 : 0.88;
+    col = mix(col, clouds.rgb, clamp(clouds.a * cloudWeight, 0.0, 0.92));
+  }
+  // Sun disc and optional SunRaysEffect halo.
+  if (uDayFactor > 0.05) {
+    float raySpread = mix(32.0, 8.0, clamp(uSunRaysSpread, 0.0, 1.0));
+    float halo = pow(mu, raySpread) * uSunRaysIntensity * 0.65;
+    float disc = smoothstep(0.9985, 0.9996, mu) * 0.9;
+    col += uSunColor * (halo + disc) * uDayFactor;
+  }
+  fragColor = vec4(clamp(col * mix(0.85, 1.15, clamp(uExposure * 0.5 + 0.5, 0.0, 1.0)), 0.0, 1.0), 1.0);
 }`;
 
 const PART_VS = `#version 300 es
@@ -996,6 +1036,12 @@ uniform int uUnlit;
 uniform sampler2D uStudTex;
 uniform sampler2D uDecalTex;
 uniform sampler2D uMeshTex;
+uniform vec3 uAmbientSky;
+uniform vec3 uAmbientGround;
+uniform float uBrightness;
+uniform float uSpecularScale;
+uniform int uLightingSoft;
+${buildAtmosphereUniformSnippet()}
 void main() {
   vec3 col = uColor;
   if (uUseTex == 1) {
@@ -1021,14 +1067,21 @@ void main() {
     fragColor = vec4(col, uAlpha);
     return;
   }
-  vec3 sun = normalize(vec3(0.45, 0.80, 0.40));
-  float diff = max(dot(n, sun), 0.0);
+  vec3 sun = normalize(uSunDir);
+  float ndl = dot(n, sun);
+  float diff = uLightingSoft == 1 ? max(ndl * 0.5 + 0.5, 0.0) * 0.85 : max(ndl, 0.0);
   float hemi = n.y * 0.5 + 0.5;
-  vec3 ambient = mix(vec3(0.42, 0.44, 0.48), vec3(0.64, 0.68, 0.74), hemi);
-  vec3 viewDir = normalize(uCamPos - vWorldPos);
+  vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi);
+  vec3 toCam = uCamPos - vWorldPos;
+  float dist = length(toCam);
+  vec3 viewDir = toCam / max(dist, 1e-4);
   vec3 halfDir = normalize(sun + viewDir);
-  float spec = pow(max(dot(n, halfDir), 0.0), 32.0) * 0.14;
-  vec3 lit = col * (ambient + diff * 0.58) + vec3(spec);
+  float specPower = uLightingSoft == 1 ? 18.0 : 32.0;
+  float specGain = 0.08 + uSpecularScale * 0.22;
+  float spec = pow(max(dot(n, halfDir), 0.0), specPower) * specGain;
+  float lightScale = clamp(uBrightness * 0.58, 0.0, 2.2);
+  vec3 lit = col * (ambient + uSunColor * diff * lightScale) + uSunColor * spec;
+  lit = hwApplyAtmosphereFog(lit, dist, -viewDir);
   fragColor = vec4(lit, uAlpha);
 }`;
 
@@ -1158,6 +1211,10 @@ uniform vec3 uCamPos;
 uniform float uSeaLevel;
 uniform int uHasSea;
 uniform float uTime;
+uniform vec3 uAmbientSky;
+uniform vec3 uAmbientGround;
+uniform float uBrightness;
+${buildAtmosphereUniformSnippet()}
 
 float hwHash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -1206,7 +1263,7 @@ float hwCaustic(vec2 p, float t) {
 
 void main() {
   vec3 n = normalize(vNorm);
-  vec3 sun = normalize(vec3(0.45, 0.80, 0.40));
+  vec3 sun = normalize(uSunDir);
   vec3 viewDir = normalize(uCamPos - vWorldPos);
   float dist = length(uCamPos - vWorldPos);
 
@@ -1240,10 +1297,10 @@ void main() {
 
   float diff = max(dot(n, sun), 0.0);
   float hemi = n.y * 0.5 + 0.5;
-  vec3 ambient = mix(vec3(0.40, 0.42, 0.46), vec3(0.62, 0.66, 0.72), hemi);
+  vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi);
   vec3 hVec = normalize(sun + viewDir);
   float spec = pow(max(dot(n, hVec), 0.0), 42.0) * specStr;
-  vec3 lit = albedo * (ambient + diff * 0.62) * microShade + vec3(spec);
+  vec3 lit = albedo * (ambient + uSunColor * diff * clamp(uBrightness * 0.62, 0.0, 2.2)) * microShade + uSunColor * spec;
 
   // Underwater turquoise absorption and animated caustics below sea level.
   if (uHasSea == 1 && vWorldPos.y < uSeaLevel) {
@@ -1257,9 +1314,7 @@ void main() {
   }
 
   // Atmospheric horizon fog blending distant terrain gently into the sky horizon.
-  float fog = smoothstep(180.0, 620.0, dist);
-  vec3 horizonCol = vec3(0.76, 0.85, 0.94);
-  lit = mix(lit, horizonCol, fog * 0.68);
+  lit = hwApplyAtmosphereFog(lit, dist, -viewDir);
 
   fragColor = vec4(lit, 1.0);
 }`;
@@ -1296,6 +1351,7 @@ uniform int uHasSky;
 uniform samplerCube uSky;
 uniform int uHasTerrainHeight;
 uniform sampler2D uTerrainHeightTex;
+${buildAtmosphereUniformSnippet()}
 
 float hwWaveSample(vec2 p, vec2 dir, float freq, float speed, float t) {
   return sin(dot(p, dir) * freq + t * speed);
@@ -1322,7 +1378,7 @@ void main() {
   vec3 N = normalize(vec3(-grad.x, 1.0, -grad.y));
 
   vec3 V = normalize(uCamPos - vWorldPos);
-  vec3 sun = normalize(vec3(0.45, 0.80, 0.40));
+  vec3 sun = normalize(uSunDir);
   float dist = length(uCamPos - vWorldPos);
 
   // Sample terrain height encoded in RGBA8: (h + 64) / 192.
@@ -1370,16 +1426,14 @@ void main() {
   float ndh = max(dot(N, H), 0.0);
   float specBroad = pow(ndh, 48.0) * 0.38;
   float specSharp = pow(ndh, 240.0) * 1.15;
-  col += vec3(1.0, 0.97, 0.88) * (specBroad + specSharp);
+  col += uSunColor * (specBroad + specSharp);
 
   // White shoreline foam crests.
   vec3 foamCol = vec3(0.92, 0.96, 0.99);
   col = mix(col, foamCol, foam * 0.82);
 
   // Atmospheric horizon fog matching TERRAIN_FS.
-  float fog = smoothstep(180.0, 620.0, dist);
-  vec3 horizonCol = vec3(0.76, 0.85, 0.94);
-  col = mix(col, horizonCol, fog * 0.68);
+  col = hwApplyAtmosphereFog(col, dist, -V);
 
   float alpha = clamp(mix(0.42, 0.88, fresnel) + foam * 0.14, 0.42, 0.88) * shoreAlpha;
   fragColor = vec4(col, alpha);
@@ -1471,6 +1525,8 @@ export function createStudioWebGLViewport(
       setTerrainBrush: () => {},
       setSkyboxFaces: () => {},
       setLuauAdornments: () => {},
+      setLightingOverrides: () => {},
+      getLightingState: () => resolveStudioLightingFx(),
       hitTestViewSelector: () => null,
       snapCameraToFace: () => {},
       setRenderOptions: (partial: Partial<ViewportRenderOptions>) => {
@@ -1726,6 +1782,25 @@ export function createStudioWebGLViewport(
     sky: gl.getUniformLocation(skyProg, 'uSky'),
     hasSky: gl.getUniformLocation(skyProg, 'uHasSky'),
     dark: gl.getUniformLocation(skyProg, 'uDark'),
+    dayFactor: gl.getUniformLocation(skyProg, 'uDayFactor'),
+    exposure: gl.getUniformLocation(skyProg, 'uExposure'),
+    sunRaysIntensity: gl.getUniformLocation(skyProg, 'uSunRaysIntensity'),
+    sunRaysSpread: gl.getUniformLocation(skyProg, 'uSunRaysSpread'),
+    sunDir: gl.getUniformLocation(skyProg, 'uSunDir'),
+    sunColor: gl.getUniformLocation(skyProg, 'uSunColor'),
+    atmoEnabled: gl.getUniformLocation(skyProg, 'uAtmoEnabled'),
+    atmoDensity: gl.getUniformLocation(skyProg, 'uAtmoDensity'),
+    atmoOffset: gl.getUniformLocation(skyProg, 'uAtmoOffset'),
+    atmoColor: gl.getUniformLocation(skyProg, 'uAtmoColor'),
+    atmoDecay: gl.getUniformLocation(skyProg, 'uAtmoDecay'),
+    atmoGlare: gl.getUniformLocation(skyProg, 'uAtmoGlare'),
+    atmoHaze: gl.getUniformLocation(skyProg, 'uAtmoHaze'),
+    atmoStartDist: gl.getUniformLocation(skyProg, 'uAtmoStartDist'),
+    cloudsEnabled: gl.getUniformLocation(skyProg, 'uCloudsEnabled'),
+    cloudsCover: gl.getUniformLocation(skyProg, 'uCloudsCover'),
+    cloudsDensity: gl.getUniformLocation(skyProg, 'uCloudsDensity'),
+    cloudsColor: gl.getUniformLocation(skyProg, 'uCloudsColor'),
+    time: gl.getUniformLocation(skyProg, 'uTime'),
   };
   const uPart = {
     vp: gl.getUniformLocation(partProg, 'uVP'),
@@ -1740,6 +1815,21 @@ export function createStudioWebGLViewport(
     studTex: gl.getUniformLocation(partProg, 'uStudTex'),
     decalTex: gl.getUniformLocation(partProg, 'uDecalTex'),
     meshTex: gl.getUniformLocation(partProg, 'uMeshTex'),
+    sunDir: gl.getUniformLocation(partProg, 'uSunDir'),
+    sunColor: gl.getUniformLocation(partProg, 'uSunColor'),
+    ambientSky: gl.getUniformLocation(partProg, 'uAmbientSky'),
+    ambientGround: gl.getUniformLocation(partProg, 'uAmbientGround'),
+    brightness: gl.getUniformLocation(partProg, 'uBrightness'),
+    specularScale: gl.getUniformLocation(partProg, 'uSpecularScale'),
+    lightingSoft: gl.getUniformLocation(partProg, 'uLightingSoft'),
+    atmoEnabled: gl.getUniformLocation(partProg, 'uAtmoEnabled'),
+    atmoDensity: gl.getUniformLocation(partProg, 'uAtmoDensity'),
+    atmoOffset: gl.getUniformLocation(partProg, 'uAtmoOffset'),
+    atmoColor: gl.getUniformLocation(partProg, 'uAtmoColor'),
+    atmoDecay: gl.getUniformLocation(partProg, 'uAtmoDecay'),
+    atmoGlare: gl.getUniformLocation(partProg, 'uAtmoGlare'),
+    atmoHaze: gl.getUniformLocation(partProg, 'uAtmoHaze'),
+    atmoStartDist: gl.getUniformLocation(partProg, 'uAtmoStartDist'),
   };
   const uLine = {
     vp: gl.getUniformLocation(lineProg, 'uVP'),
@@ -1766,6 +1856,19 @@ export function createStudioWebGLViewport(
     seaLevel: gl.getUniformLocation(terrainProg, 'uSeaLevel'),
     hasSea: gl.getUniformLocation(terrainProg, 'uHasSea'),
     time: gl.getUniformLocation(terrainProg, 'uTime'),
+    sunDir: gl.getUniformLocation(terrainProg, 'uSunDir'),
+    sunColor: gl.getUniformLocation(terrainProg, 'uSunColor'),
+    ambientSky: gl.getUniformLocation(terrainProg, 'uAmbientSky'),
+    ambientGround: gl.getUniformLocation(terrainProg, 'uAmbientGround'),
+    brightness: gl.getUniformLocation(terrainProg, 'uBrightness'),
+    atmoEnabled: gl.getUniformLocation(terrainProg, 'uAtmoEnabled'),
+    atmoDensity: gl.getUniformLocation(terrainProg, 'uAtmoDensity'),
+    atmoOffset: gl.getUniformLocation(terrainProg, 'uAtmoOffset'),
+    atmoColor: gl.getUniformLocation(terrainProg, 'uAtmoColor'),
+    atmoDecay: gl.getUniformLocation(terrainProg, 'uAtmoDecay'),
+    atmoGlare: gl.getUniformLocation(terrainProg, 'uAtmoGlare'),
+    atmoHaze: gl.getUniformLocation(terrainProg, 'uAtmoHaze'),
+    atmoStartDist: gl.getUniformLocation(terrainProg, 'uAtmoStartDist'),
   };
   const uWater = {
     vp: gl.getUniformLocation(waterProg, 'uVP'),
@@ -1777,6 +1880,16 @@ export function createStudioWebGLViewport(
     sky: gl.getUniformLocation(waterProg, 'uSky'),
     hasTerrainHeight: gl.getUniformLocation(waterProg, 'uHasTerrainHeight'),
     terrainHeightTex: gl.getUniformLocation(waterProg, 'uTerrainHeightTex'),
+    sunDir: gl.getUniformLocation(waterProg, 'uSunDir'),
+    sunColor: gl.getUniformLocation(waterProg, 'uSunColor'),
+    atmoEnabled: gl.getUniformLocation(waterProg, 'uAtmoEnabled'),
+    atmoDensity: gl.getUniformLocation(waterProg, 'uAtmoDensity'),
+    atmoOffset: gl.getUniformLocation(waterProg, 'uAtmoOffset'),
+    atmoColor: gl.getUniformLocation(waterProg, 'uAtmoColor'),
+    atmoDecay: gl.getUniformLocation(waterProg, 'uAtmoDecay'),
+    atmoGlare: gl.getUniformLocation(waterProg, 'uAtmoGlare'),
+    atmoHaze: gl.getUniformLocation(waterProg, 'uAtmoHaze'),
+    atmoStartDist: gl.getUniformLocation(waterProg, 'uAtmoStartDist'),
   };
 
   // Subdivided water plane VAO/VBO (48x48 cells spanning [-0.5, 0.5] in X and Z).
@@ -1839,6 +1952,9 @@ export function createStudioWebGLViewport(
   let terrainFlattenTargetY: number | undefined = undefined;
 
   let lastState: GlStudioState | null = null;
+  let manualLightingOverrides: StudioLightingOverrides | null = null;
+  let lastLightingFx: ResolvedLightingFxState = resolveStudioLightingFx();
+  let lastCanvasFilter = 'none';
   let dirty = true;
   let orbitDragging = false;
   let skyInflight = 0;
@@ -3854,10 +3970,32 @@ export function createStudioWebGLViewport(
     lastInvVP = mat4Invert(lastVP) || mat4Identity();
 
     let draws = 0;
-    gl.clearColor(0.5, 0.7, 0.92, 1);
+    const frameTimeSec = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+    const lightingFx = resolveStudioLightingFx(
+      st.explorer as readonly Record<string, unknown>[] | undefined,
+      {
+        ...(manualLightingOverrides || {}),
+        ...(st.lightingOverrides || {}),
+        darkTheme: st.theme === 'dark',
+      },
+    );
+    lastLightingFx = lightingFx;
+    const lu = lightingFx.uniforms;
+    const nextFilter = lightingFx.postFxFilter;
+    if (lastCanvasFilter !== nextFilter) {
+      lastCanvasFilter = nextFilter;
+      canvas.style.filter = nextFilter === 'none' ? '' : nextFilter;
+    }
+
+    gl.clearColor(
+      lightingFx.atmosphere.color[0] * 0.65,
+      lightingFx.atmosphere.color[1] * 0.82,
+      lightingFx.atmosphere.color[2] * 0.98,
+      1,
+    );
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    // 1. Skybox pass (real Roblox sky512 cubemap)
+    // 1. Skybox pass (real Roblox sky512 cubemap + atmosphere + procedural clouds)
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.useProgram(skyProg);
@@ -3868,6 +4006,25 @@ export function createStudioWebGLViewport(
     gl.uniform1i(uSky.sky, 0);
     gl.uniform1i(uSky.hasSky, hasSky ? 1 : 0);
     gl.uniform1i(uSky.dark, st.theme === 'dark' ? 1 : 0);
+    gl.uniform1f(uSky.dayFactor, lu.uDayFactor);
+    gl.uniform1f(uSky.exposure, lu.uExposure);
+    gl.uniform1f(uSky.sunRaysIntensity, lu.uSunRaysIntensity);
+    gl.uniform1f(uSky.sunRaysSpread, lu.uSunRaysSpread);
+    gl.uniform3f(uSky.sunDir, lu.uSunDir[0], lu.uSunDir[1], lu.uSunDir[2]);
+    gl.uniform3f(uSky.sunColor, lu.uSunColor[0], lu.uSunColor[1], lu.uSunColor[2]);
+    gl.uniform1i(uSky.atmoEnabled, lu.uAtmoEnabled);
+    gl.uniform1f(uSky.atmoDensity, lu.uAtmoDensity);
+    gl.uniform1f(uSky.atmoOffset, lu.uAtmoOffset);
+    gl.uniform3f(uSky.atmoColor, lu.uAtmoColor[0], lu.uAtmoColor[1], lu.uAtmoColor[2]);
+    gl.uniform3f(uSky.atmoDecay, lu.uAtmoDecay[0], lu.uAtmoDecay[1], lu.uAtmoDecay[2]);
+    gl.uniform1f(uSky.atmoGlare, lu.uAtmoGlare);
+    gl.uniform1f(uSky.atmoHaze, lu.uAtmoHaze);
+    gl.uniform1f(uSky.atmoStartDist, lu.uAtmoStartDist);
+    gl.uniform1i(uSky.cloudsEnabled, lu.uCloudsEnabled);
+    gl.uniform1f(uSky.cloudsCover, lu.uCloudsCover);
+    gl.uniform1f(uSky.cloudsDensity, lu.uCloudsDensity);
+    gl.uniform3f(uSky.cloudsColor, lu.uCloudsColor[0], lu.uCloudsColor[1], lu.uCloudsColor[2]);
+    gl.uniform1f(uSky.time, frameTimeSec);
     gl.bindVertexArray(skyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     draws++;
@@ -3884,6 +4041,21 @@ export function createStudioWebGLViewport(
     gl.uniformMatrix4fv(uPart.vp, false, lastVP);
     gl.uniform3f(uPart.camPos, eye.x, eye.y, eye.z);
     gl.uniform1i(uPart.unlit, 0);
+    gl.uniform3f(uPart.sunDir, lu.uSunDir[0], lu.uSunDir[1], lu.uSunDir[2]);
+    gl.uniform3f(uPart.sunColor, lu.uSunColor[0], lu.uSunColor[1], lu.uSunColor[2]);
+    gl.uniform3f(uPart.ambientSky, lu.uAmbientSky[0], lu.uAmbientSky[1], lu.uAmbientSky[2]);
+    gl.uniform3f(uPart.ambientGround, lu.uAmbientGround[0], lu.uAmbientGround[1], lu.uAmbientGround[2]);
+    gl.uniform1f(uPart.brightness, lu.uBrightness);
+    gl.uniform1f(uPart.specularScale, lu.uSpecularScale);
+    gl.uniform1i(uPart.lightingSoft, lu.uLightingSoft);
+    gl.uniform1i(uPart.atmoEnabled, lu.uAtmoEnabled);
+    gl.uniform1f(uPart.atmoDensity, lu.uAtmoDensity);
+    gl.uniform1f(uPart.atmoOffset, lu.uAtmoOffset);
+    gl.uniform3f(uPart.atmoColor, lu.uAtmoColor[0], lu.uAtmoColor[1], lu.uAtmoColor[2]);
+    gl.uniform3f(uPart.atmoDecay, lu.uAtmoDecay[0], lu.uAtmoDecay[1], lu.uAtmoDecay[2]);
+    gl.uniform1f(uPart.atmoGlare, lu.uAtmoGlare);
+    gl.uniform1f(uPart.atmoHaze, lu.uAtmoHaze);
+    gl.uniform1f(uPart.atmoStartDist, lu.uAtmoStartDist);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, studTex);
     gl.uniform1i(uPart.studTex, 0);
@@ -4004,6 +4176,19 @@ export function createStudioWebGLViewport(
           gl.uniform1f(uTerrain.seaLevel, terrainEngine.seaLevel ?? 0);
           gl.uniform1i(uTerrain.hasSea, terrainEngine.seaLevel !== null ? 1 : 0);
           gl.uniform1f(uTerrain.time, nowSec);
+          gl.uniform3f(uTerrain.sunDir, lu.uSunDir[0], lu.uSunDir[1], lu.uSunDir[2]);
+          gl.uniform3f(uTerrain.sunColor, lu.uSunColor[0], lu.uSunColor[1], lu.uSunColor[2]);
+          gl.uniform3f(uTerrain.ambientSky, lu.uAmbientSky[0], lu.uAmbientSky[1], lu.uAmbientSky[2]);
+          gl.uniform3f(uTerrain.ambientGround, lu.uAmbientGround[0], lu.uAmbientGround[1], lu.uAmbientGround[2]);
+          gl.uniform1f(uTerrain.brightness, lu.uBrightness);
+          gl.uniform1i(uTerrain.atmoEnabled, lu.uAtmoEnabled);
+          gl.uniform1f(uTerrain.atmoDensity, lu.uAtmoDensity);
+          gl.uniform1f(uTerrain.atmoOffset, lu.uAtmoOffset);
+          gl.uniform3f(uTerrain.atmoColor, lu.uAtmoColor[0], lu.uAtmoColor[1], lu.uAtmoColor[2]);
+          gl.uniform3f(uTerrain.atmoDecay, lu.uAtmoDecay[0], lu.uAtmoDecay[1], lu.uAtmoDecay[2]);
+          gl.uniform1f(uTerrain.atmoGlare, lu.uAtmoGlare);
+          gl.uniform1f(uTerrain.atmoHaze, lu.uAtmoHaze);
+          gl.uniform1f(uTerrain.atmoStartDist, lu.uAtmoStartDist);
           gl.disable(gl.CULL_FACE);
           gl.bindVertexArray(terrainVao);
           gl.drawArrays(gl.TRIANGLES, 0, terrainVertexCount);
@@ -4034,6 +4219,16 @@ export function createStudioWebGLViewport(
         gl.bindTexture(gl.TEXTURE_2D, terrainHeightTex);
         gl.uniform1i(uWater.terrainHeightTex, 1);
         gl.uniform1i(uWater.hasTerrainHeight, hasTerrainHeightTex ? 1 : 0);
+        gl.uniform3f(uWater.sunDir, lu.uSunDir[0], lu.uSunDir[1], lu.uSunDir[2]);
+        gl.uniform3f(uWater.sunColor, lu.uSunColor[0], lu.uSunColor[1], lu.uSunColor[2]);
+        gl.uniform1i(uWater.atmoEnabled, lu.uAtmoEnabled);
+        gl.uniform1f(uWater.atmoDensity, lu.uAtmoDensity);
+        gl.uniform1f(uWater.atmoOffset, lu.uAtmoOffset);
+        gl.uniform3f(uWater.atmoColor, lu.uAtmoColor[0], lu.uAtmoColor[1], lu.uAtmoColor[2]);
+        gl.uniform3f(uWater.atmoDecay, lu.uAtmoDecay[0], lu.uAtmoDecay[1], lu.uAtmoDecay[2]);
+        gl.uniform1f(uWater.atmoGlare, lu.uAtmoGlare);
+        gl.uniform1f(uWater.atmoHaze, lu.uAtmoHaze);
+        gl.uniform1f(uWater.atmoStartDist, lu.uAtmoStartDist);
         gl.depthMask(false);
         gl.disable(gl.CULL_FACE);
         gl.bindVertexArray(waterVao);
@@ -4892,6 +5087,12 @@ export function createStudioWebGLViewport(
     setTerrainBrush,
     setSkyboxFaces,
     setLuauAdornments,
+    setLightingOverrides: (overrides: StudioLightingOverrides | null) => {
+      manualLightingOverrides = overrides;
+      markDirty();
+      repaint?.();
+    },
+    getLightingState: () => lastLightingFx,
     hitTestViewSelector,
     snapCameraToFace,
     setRenderOptions: (partial: Partial<ViewportRenderOptions>) => {
@@ -4916,6 +5117,10 @@ export function createStudioWebGLViewport(
     },
     destroy: () => {
       destroyed = true;
+      if (lastCanvasFilter !== 'none') {
+        lastCanvasFilter = 'none';
+        canvas.style.filter = '';
+      }
       themeObserver?.disconnect();
       themeObserver = null;
       dragSelect = endDragSelect(dragSelect);

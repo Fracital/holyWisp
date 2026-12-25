@@ -321,13 +321,81 @@ import '../styles/upstream/loading-overlay.css';
           FFlagBuildExperienceSinglePlaytestCard: 'False',
           FFlagBuildExperiencePlaytestCardPublishCta: 'False',
           FFlagConnectionRelaunchBuildPlaytest: 'False',
+          FFlagIsSquadEnabledAMP4: 'False',
           FFlagEnableSquadLobbyBanners: 'False',
           FFlagIsSquadLobbySessionEnabled: 'False',
           FFlagLuaAppEnablePlaySquadButton3: 'False',
+          FFlagLuaAppUnifiedPlayButtonSquadMenuDirection: 'False',
           FFlagAppChatInExpConnectIconEnableSquadIndicator2: 'False',
           FFlagAppChatAddConnectUnibarForActiveSquad: 'False',
+          FFlagAppChatDisableSquadButtonIfOSANotAcknowledged: 'False',
+          FFlagAppChatEnableSquadPromptFocusFixes: 'False',
+          FFlagAppChatNewSquadJoinButtonLookIconless: 'False',
+          FFlagAppChatSquadButtonColorUpdate: 'False',
+          FFlagAppChatSquadButtonHideGamepadIconOnTvRemote: 'False',
+          FFlagAppChatSquadJoinButtonOSA1: 'False',
+          FFlagAppChatSquadJoinButtonU13OSA1: 'False',
           FFlagIsSquadCoordinationExperienceJoinExperimentExposureEnabled: 'False',
           FFlagEnableSquadTopBannerWideMode: 'False',
+          FFlagEnableScheduledSquads6: 'False',
+          FFlagEnableScheduledSquads3: 'False',
+          FFlagEnableV2SquadJoinButton: 'False',
+          FFlagEnableV2SquadJoinButton2: 'False',
+          FFlagEnableDialogAfterSquadJoin1: 'False',
+          FFlagEnableRecordSquadExperienceInviteChanges: 'False',
+          FFlagEnableSquadDeeplinkWithChatId: 'False',
+          FFlagEnableSquadJoinButtonSelectable: 'False',
+          FFlagEnableSquadJoinButtonShortcut: 'False',
+          FFlagEnableSquadCoplayAnalytic: 'False',
+          FFlagEnableSquadCoplayDependencyArray: 'False',
+          FFlagEnableSquadPromptAnalytics: 'False',
+          FFlagEnableSquadPageChatBadgeFix: 'False',
+          FFlagEnableSquadRegroupExperimentationSmallScreenFix: 'False',
+          FFlagEnableSquadRegroupServerCapacityCheck: 'False',
+          FFlagEnableSquadUserCardHoverFix: 'False',
+          FFlagSquadAppChatRTNFixWithSquadMainFlag: 'False',
+          FFlagSquadDisableJoinButtonSameInstance: 'False',
+          FFlagSquadExperienceInviteRetryAfter2: 'False',
+          FFlagSquadStartedCardBgFixEnabled: 'False',
+          FFlagSquadThirdPartySettingsChangesEnabled2: 'False',
+          FFlagSquadsPresenceStoreMigration: 'False',
+          FFlagSquadsUseProfileFrameThumbnail: 'False',
+          FFlagRenderSquadLobbyOnlyWhenVisible: 'False',
+          FFlagLeaveSquadIfChatDisabled: 'False',
+          FFlagEmptySquadIdReinviteCheckEnabled: 'False',
+          FFlagDisallowSquadLobbyBannersInlineButtons: 'False',
+          FFlagDismissSquadNudgeToast: 'False',
+          FFlagAddSnoozeSupportForSquadNudgeToasts: 'False',
+          FFlagEnablePartyCoordinationUiChanges3: 'False',
+          FFlagPartyCoordinationUIExposureEnabled: 'False',
+          FFlagPartyFormationCreateUserExposureEnabled: 'False',
+          FFlagEnablePartyQuickStartButton3: 'False',
+          FFlagEnablePartyQuickStartChanges2: 'False',
+          FFlagEnablePartyQuickStartExperimentation2: 'False',
+          FFlagEnablePartyInviteChangesExperimentation5: 'False',
+          FFlagEnableNewPartyInviteChanges10: 'False',
+          FFlagEnablePartyNudgeAfterJoin2: 'False',
+          FFlagEnablePartyNudgeNotification3: 'False',
+          FFlagEnablePartyPageCarouselExperimentation: 'False',
+          FFlagEnablePartyPageCarouselExperimentation4: 'False',
+          FFlagPartySocialCarouselChangesEnabled: 'False',
+          FFlagEnableArgoPartyExperimentation7: 'False',
+          FFlagForceEnableArgoPartyChanges7: 'False',
+          FFlagEnablePlayerPartyId3: 'False',
+          FFlagEnableGameJoinParamsPartyId3: 'False',
+          DFFlagEnablePartyDevAPI4: 'False',
+          FFlagVoiceEnabledForPartyIfUserEligible: 'False',
+          FFlagVoiceEnabledForPartyIfUserEligibleClient: 'False',
+          FFlagEnablePartyVoiceOnlyForEligibleUsers: 'False',
+          FFlagEnablePartyVoiceOnlyForUnfilteredThreads: 'False',
+          FFlagEnablePartyVoiceVolume2: 'False',
+          FFlagEnablePartyVoiceVolumeOnlyWhenInEligibleParty: 'False',
+          FFlagJoinCrossExpVoiceWithPartyId: 'False',
+          FFlagIntroduceTopBannerPartyStates3: 'False',
+          FFlagEnableDisconnectPartyVoiceIfNeeded: 'False',
+          FFlagPCGDKPartyVoiceEnabled: 'False',
+          FFlagLuaAppEnablePartySurfaceForFetchSearchLandingPage: 'False',
+          FFlagEnableFriendsLandingChallengeInterceptor: 'False',
           FFlagGateEducationalPopupVisibilityViaGUAC: 'False',
           FFlagEnableVoiceDefaultChannel: 'True',
           FFlagEnableVoiceDefaultServerScript: 'True',
@@ -383,12 +451,14 @@ import '../styles/upstream/loading-overlay.css';
           (!qs.get('ticket') ||
             ticketStr === 'local-ticket' ||
             /^(studio-|local-room-)/.test(roomIdStr));
+        const tabInstanceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
         const studioLiveChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-studio-live') : null;
         let studioBridgeSeq = 0;
         function postToStudio(type, extra) {
           const payload = Object.assign(
             {
               bus: 'rbx-studio-live',
+              instanceId: tabInstanceId,
               seq: ++studioBridgeSeq,
               type,
               placeId: String(numericPlaceId),
@@ -672,8 +742,8 @@ import '../styles/upstream/loading-overlay.css';
           const msg = String(ev.message || ev.detail || ev.code || '');
           if (
             ev.kind === 'failure' ||
-            /\b(277|274|260)\b/.test(msg) ||
-            /Failed to start network client|relay connection closed/i.test(msg)
+            /\b(277|274|261|260)\b/.test(msg) ||
+            /Failed to start network client|relay connection closed|Error while streaming data/i.test(msg)
           ) {
             void triggerAutoRejoin('Server restarting, reconnecting...');
           }
@@ -684,7 +754,7 @@ import '../styles/upstream/loading-overlay.css';
           origConsoleError(...args);
           if (exited || autoRejoinInFlight) return;
           const joined = args.map((a) => String(a ?? '')).join(' ');
-          if (/Failed to start network client|Error Code:\s*(277|274|260)|relay connection closed/i.test(joined)) {
+          if (/Failed to start network client|Error Code:\s*(277|274|261|260)|relay connection closed|Error while streaming data/i.test(joined)) {
             void triggerAutoRejoin('Server restarting, reconnecting...');
           }
         };
@@ -1119,17 +1189,35 @@ import '../styles/upstream/loading-overlay.css';
           return out;
         };
 
+        const SQUAD_PARTY_FLAG_RE = /^D?FFlag.*(?:squad|party)/i;
+        const SQUAD_PARTY_EXCLUDE_RE = /(?:thirdparty|firstparty|counterparty)/i;
+
+        const disableSquadPartyFlags = (settings) => {
+          if (!settings || typeof settings !== 'object') return;
+          for (const key of Object.keys(settings)) {
+            if (
+              SQUAD_PARTY_FLAG_RE.test(key) &&
+              !SQUAD_PARTY_EXCLUDE_RE.test(key) &&
+              String(settings[key]).toLowerCase() === 'true'
+            ) {
+              settings[key] = 'False';
+            }
+          }
+        };
+
         const patchClientSettingsResponse = async (res) => {
           const studioOverrides = readStudioFflagOverrides();
           try {
             const data = await res.json();
             if (data && typeof data === 'object') {
-              data.applicationSettings = Object.assign(
+              const merged = Object.assign(
                 {},
                 data.applicationSettings || {},
                 PLAYTEST_FLAG_OVERRIDES,
-                studioOverrides,
               );
+              disableSquadPartyFlags(merged);
+              Object.assign(merged, studioOverrides);
+              data.applicationSettings = merged;
               return new Response(JSON.stringify(data), {
                 status: 200,
                 headers: { 'Content-Type': 'application/json; charset=utf-8' },
@@ -1174,10 +1262,15 @@ import '../styles/upstream/loading-overlay.css';
             } catch {
               // fall through
             }
-            return new Response(JSON.stringify({ applicationSettings: { ...PLAYTEST_FLAG_OVERRIDES } }), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json; charset=utf-8' },
-            });
+            return new Response(
+              JSON.stringify({
+                applicationSettings: Object.assign({}, PLAYTEST_FLAG_OVERRIDES, readStudioFflagOverrides()),
+              }),
+              {
+                status: 200,
+                headers: { 'Content-Type': 'application/json; charset=utf-8' },
+              },
+            );
           }
 
           if (info.matchedHost) {
@@ -1193,10 +1286,15 @@ import '../styles/upstream/loading-overlay.css';
               } catch {
                 // fall through
               }
-              return new Response(JSON.stringify({ applicationSettings: { ...PLAYTEST_FLAG_OVERRIDES } }), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json; charset=utf-8' },
-              });
+              return new Response(
+                JSON.stringify({
+                  applicationSettings: Object.assign({}, PLAYTEST_FLAG_OVERRIDES, readStudioFflagOverrides()),
+                }),
+                {
+                  status: 200,
+                  headers: { 'Content-Type': 'application/json; charset=utf-8' },
+                },
+              );
             }
             if (
               info.pathname.includes('/universal-app-configuration/') ||
@@ -1484,15 +1582,21 @@ import '../styles/upstream/loading-overlay.css';
 
           const seenStudioSeqs = new Set();
           let lastLoggedInitKey = '';
-          const handleStudioEnvelope = (msg) => {
+          const handleStudioEnvelope = (msg, fromBroadcast) => {
             if (!msg || typeof msg !== 'object') return;
+            if (fromBroadcast) {
+              if (msg.instanceId && msg.instanceId === tabInstanceId) return;
+              if (msg.roomId && String(msg.roomId) !== roomIdStr) return;
+              if (msg.placeId && String(msg.placeId) !== String(numericPlaceId)) return;
+            }
             if (typeof msg.seq === 'number' && Number.isFinite(msg.seq)) {
-              if (seenStudioSeqs.has(msg.seq)) return;
+              const seqKey = `${String(msg.instanceId || msg.roomId || '')}:${msg.seq}`;
+              if (seenStudioSeqs.has(seqKey)) return;
               if (seenStudioSeqs.size >= 256) {
                 const oldest = seenStudioSeqs.values().next().value;
                 seenStudioSeqs.delete(oldest);
               }
-              seenStudioSeqs.add(msg.seq);
+              seenStudioSeqs.add(seqKey);
             }
             const type = typeof msg.type === 'string' ? msg.type : '';
             if (type === 'tool_equip' || type === 'tool_activate' || type === 'cmd') {
@@ -1817,7 +1921,7 @@ import '../styles/upstream/loading-overlay.css';
 
           const onStudioWindowMessage = (ev) => {
             if (ev.origin !== window.location.origin) return;
-            handleStudioEnvelope(ev.data);
+            handleStudioEnvelope(ev.data, false);
           };
           window.addEventListener('message', onStudioWindowMessage);
 
@@ -1827,7 +1931,7 @@ import '../styles/upstream/loading-overlay.css';
           void emitRoomSnapshot();
           if (studioLiveChan) {
             studioLiveChan.addEventListener('message', (ev) => {
-              handleStudioEnvelope(ev && ev.data);
+              handleStudioEnvelope(ev && ev.data, true);
             });
           }
 

@@ -135,14 +135,52 @@ function setSessionAvatarImgSrc(src: string, label: string): void {
   if (userAvatar) userAvatar.innerHTML = html;
 }
 
+function computeAvatarHeadshotHash(av: unknown): string {
+  const obj = (av && typeof av === 'object' ? av : {}) as Record<string, unknown>;
+  const updatedAt = String(obj.updatedAt ?? '');
+  const rigType = String(obj.playerAvatarType ?? obj.rigType ?? 'R15');
+  const rawWearing = Array.isArray(obj.wearing)
+    ? obj.wearing
+    : Array.isArray(obj.assets)
+      ? obj.assets
+      : [];
+  const wearingIds = rawWearing
+    .map((w) => {
+      if (typeof w === 'string' || typeof w === 'number') return String(w);
+      if (w && typeof w === 'object') {
+        const rec = w as Record<string, unknown>;
+        return String(rec.itemKey ?? rec.id ?? rec.name ?? rec.title ?? '');
+      }
+      return '';
+    })
+    .filter(Boolean)
+    .sort()
+    .join(',');
+  const bc =
+    obj.bodyColors && typeof obj.bodyColors === 'object'
+      ? obj.bodyColors as Record<string, unknown>
+      : {};
+  const bodyColorsStr = Object.keys(bc)
+    .sort()
+    .map((k) => `${k}:${String(bc[k] ?? '')}`)
+    .join(',');
+  const raw = `${updatedAt}|${rigType}|${wearingIds}|${bodyColorsStr}`;
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
 async function hydrateLiveSessionAvatar(sess: AccountSession, label: string): Promise<void> {
   const acctKey = String(sess.accountId ?? sess.userId ?? sess.username ?? '');
   if (!acctKey) return;
   try {
     const av = await AvatarApi.getMe();
-    const updatedAt = String((av as unknown as { updatedAt?: string | number }).updatedAt ?? '');
+    const hashKey = computeAvatarHeadshotHash(av);
     const prefix = `rbx-avatar-headshot:${acctKey}:`;
-    const cacheKey = `${prefix}${updatedAt}`;
+    const cacheKey = `${prefix}${hashKey}`;
     if (liveAvatarHydratingKey === cacheKey) return;
     liveAvatarHydratingKey = cacheKey;
 

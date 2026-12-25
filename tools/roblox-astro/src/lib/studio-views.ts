@@ -5,11 +5,61 @@
  */
 
 import {
+  MM_TREE_CATEGORIES,
   ROBLOX_MATERIALS,
   generateProceduralMaterialTexture,
+  renderMaterialPreviewDataUrl,
+  renderMaterialPreviewToCanvas,
+  type MaterialPreviewShape,
+  type MaterialVariantRecord,
+  type RobloxMaterialEntry,
 } from './studio-material-manager';
 import { StudioVideoRecorder } from './studio-video-recorder';
 import { openMeshFilePicker } from './studio-mesh-importer';
+import {
+  analyzeScene,
+  AnnotationsStore,
+  TagEditorStore,
+  VisualizationModeManager,
+} from './studio-viz-modes';
+import {
+  AudioApiGraph,
+  sampleCompressorCurve,
+  sampleDistanceAttenuationCurve,
+  sampleEqResponse,
+} from './studio-audio-api';
+import {
+  createStyleSheet,
+  resolveGuiComputedStyle,
+  toCssDeclarations,
+} from './studio-styling';
+
+const fallbackVizModes = new VisualizationModeManager();
+const fallbackTagEditor = new TagEditorStore();
+const fallbackAnnotations = new AnnotationsStore();
+const fallbackAudioGraph = new AudioApiGraph();
+
+function getRuntimeStores(): {
+  vizModes: VisualizationModeManager;
+  tagEditor: TagEditorStore;
+  annotations: AnnotationsStore;
+  audioGraph: AudioApiGraph;
+} {
+  const rt = (window as unknown as {
+    __STUDIO_RUNTIME__?: {
+      vizModes?: VisualizationModeManager;
+      tagEditor?: TagEditorStore;
+      annotations?: AnnotationsStore;
+      audioGraph?: AudioApiGraph;
+    };
+  }).__STUDIO_RUNTIME__;
+  return {
+    vizModes: rt?.vizModes ?? fallbackVizModes,
+    tagEditor: rt?.tagEditor ?? fallbackTagEditor,
+    annotations: rt?.annotations ?? fallbackAnnotations,
+    audioGraph: rt?.audioGraph ?? fallbackAudioGraph,
+  };
+}
 
 const EV = {
   OPEN_TEMPLATE: 5,
@@ -992,17 +1042,17 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
   }
 }
 
-const MM_CATEGORIES = ['All', 'Plastic', 'Metal', 'Wood', 'Stone', 'Organic', 'Special'] as const;
+type MmFilterNode = 'All' | 'Materials' | 'Overrides' | 'Custom Variants' | (typeof MM_TREE_CATEGORIES)[number];
 
-type MmCategory = (typeof MM_CATEGORIES)[number];
-
-interface MaterialSwatchEntry {
+interface MaterialDisplayItem {
+  id: string;
   name: string;
-  filterCategory: MmCategory;
-  color: [number, number, number];
-  hex: string;
-  roughness: number;
-  metalness: number;
+  baseMaterial: string;
+  category: string;
+  entry: RobloxMaterialEntry;
+  isVariant: boolean;
+  variant?: MaterialVariantRecord;
+  isOverridden: boolean;
 }
 
 function rgbToHex(rgb: [number, number, number]): string {
@@ -1011,122 +1061,567 @@ function rgbToHex(rgb: [number, number, number]): string {
   return `#${h(rgb[0])}${h(rgb[1])}${h(rgb[2])}`;
 }
 
-function mapMaterialCategory(rawCategory: string): MmCategory {
-  if (rawCategory === 'Plastics' || rawCategory === 'Plastic') return 'Plastic';
-  if (rawCategory === 'Metal') return 'Metal';
-  if (rawCategory === 'Wood') return 'Wood';
-  if (rawCategory === 'Stone') return 'Stone';
-  if (rawCategory === 'Organic') return 'Organic';
-  return 'Special';
+function findBaseMaterial(name: string): RobloxMaterialEntry {
+  return ROBLOX_MATERIALS.find((m) => m.name === name) || ROBLOX_MATERIALS[0];
 }
 
-function normalizeMaterialCatalog(): MaterialSwatchEntry[] {
-  return ROBLOX_MATERIALS.slice(0, 36).map((item) => ({
-    name: item.name,
-    filterCategory: mapMaterialCategory(item.category),
-    color: item.color,
-    hex: rgbToHex(item.color),
-    roughness: item.roughness,
-    metalness: item.metalness,
-  }));
-}
-
-function buildSphereGradient(entry: MaterialSwatchEntry): string {
-  const c = (n: number) => Math.max(0, Math.min(255, Math.round(n > 1 ? n : n * 255)));
-  const r = c(entry.color[0]);
-  const g = c(entry.color[1]);
-  const b = c(entry.color[2]);
-  const hiBoost = entry.metalness > 0.5 ? 115 : entry.roughness < 0.3 ? 95 : 55;
-  const hiR = Math.min(255, r + hiBoost);
-  const hiG = Math.min(255, g + hiBoost);
-  const hiB = Math.min(255, b + hiBoost);
-  const midR = Math.max(0, Math.round(r * 0.78));
-  const midG = Math.max(0, Math.round(g * 0.78));
-  const midB = Math.max(0, Math.round(b * 0.78));
-  const shR = Math.max(0, Math.round(r * 0.32));
-  const shG = Math.max(0, Math.round(g * 0.32));
-  const shB = Math.max(0, Math.round(b * 0.32));
-  return `radial-gradient(circle at 32% 28%, rgb(${hiR},${hiG},${hiB}) 0%, rgb(${r},${g},${b}) 42%, rgb(${midR},${midG},${midB}) 72%, rgb(${shR},${shG},${shB}) 100%)`;
+function isDarkStudioTheme(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.documentElement.getAttribute('data-studio-theme') === 'dark';
 }
 
 const materialState = {
   search: '',
-  category: 'All' as MmCategory,
-  selected: 'Plastic',
+  category: 'All' as MmFilterNode,
+  sidebarCollapsed: false,
+  materialsExpanded: true,
+  viewMode: 'grid' as 'grid' | 'list',
+  tileSize: 72,
+  selectedId: 'Plastic',
+  previewShape: 'sphere' as MaterialPreviewShape,
+  previewYaw: 0.35,
+  previewPitch: 0.22,
   showGenerator: false,
   prompt: 'mossy cobblestone',
   seed: 42,
   previewDataUrl: '',
   previewAvgColor: [0.5, 0.5, 0.5] as [number, number, number],
   variantCount: 0,
+  variants: [] as MaterialVariantRecord[],
+  overrides: new Map<string, string>(),
+  draftPattern: 'Regular' as 'Regular' | 'Organic',
+  draftStudsPerTile: 10,
+  draftColorMap: '',
+  draftMetalnessMap: '',
+  draftNormalMap: '',
+  draftRoughnessMap: '',
+  draftDensity: 0.7,
+  draftFriction: 0.3,
+  draftElasticity: 0.5,
+  draftName: 'Plastic',
 };
+
+function syncDraftFromItem(item: MaterialDisplayItem): void {
+  if (item.variant) {
+    materialState.draftName = item.variant.name;
+    materialState.draftPattern = item.variant.materialPattern;
+    materialState.draftStudsPerTile = item.variant.studsPerTile;
+    materialState.draftColorMap = item.variant.colorMap;
+    materialState.draftMetalnessMap = item.variant.metalnessMap;
+    materialState.draftNormalMap = item.variant.normalMap;
+    materialState.draftRoughnessMap = item.variant.roughnessMap;
+    materialState.draftDensity = item.variant.density;
+    materialState.draftFriction = item.variant.friction;
+    materialState.draftElasticity = item.variant.elasticity;
+  } else {
+    materialState.draftName = item.name;
+    materialState.draftPattern = 'Regular';
+    materialState.draftStudsPerTile = 10;
+    materialState.draftColorMap = '';
+    materialState.draftMetalnessMap = '';
+    materialState.draftNormalMap = '';
+    materialState.draftRoughnessMap = '';
+    materialState.draftDensity = item.entry.density ?? 0.7;
+    materialState.draftFriction = item.entry.friction ?? 0.3;
+    materialState.draftElasticity = item.entry.elasticity ?? 0.5;
+  }
+}
+
+function buildMaterialDisplayList(): MaterialDisplayItem[] {
+  const builtins: MaterialDisplayItem[] = ROBLOX_MATERIALS.map((entry) => ({
+    id: entry.name,
+    name: entry.name,
+    baseMaterial: entry.name,
+    category: entry.category,
+    entry,
+    isVariant: false,
+    isOverridden: materialState.overrides.has(entry.name),
+  }));
+  const variants: MaterialDisplayItem[] = materialState.variants.map((v) => {
+    const base = findBaseMaterial(v.baseMaterial);
+    return {
+      id: v.id,
+      name: v.name,
+      baseMaterial: v.baseMaterial,
+      category: base.category,
+      entry: v.customColor ? { ...base, color: v.customColor } : base,
+      isVariant: true,
+      variant: v,
+      isOverridden: materialState.overrides.get(v.baseMaterial) === v.id || v.isOverride,
+    };
+  });
+  return [...variants, ...builtins];
+}
 
 function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
-  const catalog = normalizeMaterialCatalog();
+  const dark = isDarkStudioTheme();
+  const twistyExpanded = dark ? '/studio-icons/explorer_expanded_dark.png' : '/studio-icons/explorer_expanded_light.png';
+  const twistyCollapsed = dark ? '/studio-icons/explorer_collapsed_dark.png' : '/studio-icons/explorer_collapsed_light.png';
+  const gridIcon = dark ? '/studio-icons/material/Grid_DT.png' : '/studio-icons/material/Grid_LT.png';
+  const listIcon = dark ? '/studio-icons/material/List_DT.png' : '/studio-icons/material/List_LT.png';
+  const fillIcon = dark ? '/studio-icons/material/Fill.png' : '/studio-icons/material/Fill-lighttheme.png';
+  const texNoneIcon = dark ? '/studio-icons/material/Texture_None.png' : '/studio-icons/material/Texture_None_Light.png';
+
+  const allItems = buildMaterialDisplayList();
   const q = materialState.search.trim().toLowerCase();
-  const filtered = catalog.filter((m) => {
-    if (materialState.category !== 'All' && m.filterCategory !== materialState.category) {
+  const filtered = allItems.filter((item) => {
+    const cat = materialState.category;
+    if (cat === 'Overrides' && !item.isOverridden) return false;
+    if (cat === 'Custom Variants' && !item.isVariant) return false;
+    if (cat === 'Materials' && item.isVariant) return false;
+    if (
+      cat !== 'All' &&
+      cat !== 'Materials' &&
+      cat !== 'Overrides' &&
+      cat !== 'Custom Variants' &&
+      item.category !== cat
+    ) {
       return false;
     }
-    return q ? m.name.toLowerCase().includes(q) : true;
+    if (!q) return true;
+    return item.name.toLowerCase().includes(q) || item.baseMaterial.toLowerCase().includes(q);
   });
-  const activeEntry = catalog.find((m) => m.name === materialState.selected) || catalog[0];
+
+  const activeItem = allItems.find((i) => i.id === materialState.selectedId) || allItems[0];
+  const activeIsOverride = activeItem
+    ? activeItem.isVariant
+      ? materialState.overrides.get(activeItem.baseMaterial) === activeItem.id || Boolean(activeItem.variant?.isOverride)
+      : materialState.overrides.has(activeItem.baseMaterial)
+    : false;
+
+  const spherePx = Math.max(40, Math.min(120, materialState.tileSize - 16));
+  const mapSlots: Array<{ key: 'colorMap' | 'metalnessMap' | 'normalMap' | 'roughnessMap'; label: string; value: string }> = [
+    { key: 'colorMap', label: 'ColorMap', value: activeItem?.variant ? activeItem.variant.colorMap : materialState.draftColorMap },
+    { key: 'metalnessMap', label: 'MetalnessMap', value: activeItem?.variant ? activeItem.variant.metalnessMap : materialState.draftMetalnessMap },
+    { key: 'normalMap', label: 'NormalMap', value: activeItem?.variant ? activeItem.variant.normalMap : materialState.draftNormalMap },
+    { key: 'roughnessMap', label: 'RoughnessMap', value: activeItem?.variant ? activeItem.variant.roughnessMap : materialState.draftRoughnessMap },
+  ];
+
+  const categoryCounts = new Map<string, number>();
+  for (const item of allItems) {
+    categoryCounts.set(item.category, (categoryCounts.get(item.category) ?? 0) + 1);
+  }
+  const overrideCount = allItems.filter((i) => i.isOverridden).length;
+  const variantCount = materialState.variants.length;
+
+  const activeName = activeItem?.variant ? activeItem.variant.name : materialState.draftName || activeItem?.name || '';
+  const activeBase = activeItem?.baseMaterial || 'Plastic';
+  const activePattern = activeItem?.variant ? activeItem.variant.materialPattern : materialState.draftPattern;
+  const activeStuds = activeItem?.variant ? activeItem.variant.studsPerTile : materialState.draftStudsPerTile;
+  const activeDensity = activeItem?.variant ? activeItem.variant.density : (activeItem?.entry.density ?? materialState.draftDensity);
+  const activeFriction = activeItem?.variant ? activeItem.variant.friction : (activeItem?.entry.friction ?? materialState.draftFriction);
+  const activeElasticity = activeItem?.variant ? activeItem.variant.elasticity : (activeItem?.entry.elasticity ?? materialState.draftElasticity);
 
   container.innerHTML = `
-    <div class="st-mm-root">
+    <div class="st-mm-root${dark ? ' is-dark' : ''}">
       <div class="st-mm-toolbar">
-        <input type="text" class="st-exp-filter" id="st-mm-search" placeholder="Search materials..." value="${escapeHtml(materialState.search)}" style="flex:1" />
-        <button type="button" class="st-modal-btn" id="st-mm-apply">Apply to Selection</button>
-        <button type="button" class="st-modal-btn${materialState.showGenerator ? ' is-active' : ''}" id="st-mm-gen-toggle" aria-pressed="${materialState.showGenerator ? 'true' : 'false'}">Material Generator</button>
+        <button type="button" class="st-mm-tool-btn st-mm-icon-btn" id="st-mm-sidebar-toggle" title="${materialState.sidebarCollapsed ? 'Expand Categories' : 'Collapse Categories'}" aria-label="Toggle Categories">
+          <img src="/studio-icons/material/${materialState.sidebarCollapsed ? 'chevrons-right.png' : 'chevrons-left.png'}" alt="" width="14" height="14" />
+        </button>
+        <button type="button" class="st-mm-tool-btn st-mm-icon-btn" id="st-mm-create-top" title="Create Material Variant" aria-label="Create Material Variant">
+          <img src="/studio-icons/material/Create_New_Variant.png" alt="" width="16" height="16" />
+        </button>
+        <button type="button" class="st-mm-tool-btn" id="st-mm-apply" title="Apply to Selected Parts">
+          <img src="/studio-icons/material/Apply_to_Selection.png" alt="" width="14" height="14" />
+          <span>Apply to Selected Parts</span>
+        </button>
+        <button type="button" class="st-mm-tool-btn${activeIsOverride ? ' is-active' : ''}" id="st-mm-override-toggle" title="Set as Material Override" aria-pressed="${activeIsOverride ? 'true' : 'false'}">
+          <img src="${fillIcon}" alt="" width="14" height="14" />
+          <span>Set as Override</span>
+        </button>
+        <button type="button" class="st-mm-tool-btn${materialState.showGenerator ? ' is-active' : ''}" id="st-mm-gen-toggle" title="Material Generator" aria-pressed="${materialState.showGenerator ? 'true' : 'false'}">
+          <img src="/studio-icons/material/Material_Variant.png" alt="" width="14" height="14" />
+          <span>Generator</span>
+        </button>
+        <div class="st-mm-search-wrap">
+          <svg class="st-mm-search-ico" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+            <line x1="10.4" y1="10.4" x2="14" y2="14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <input type="text" class="st-mm-search-input" id="st-mm-search" placeholder="Search Materials" value="${escapeHtml(materialState.search)}" aria-label="Search Materials" />
+          ${materialState.search ? '<button type="button" class="st-mm-search-clear" id="st-mm-search-clear" title="Clear search" aria-label="Clear search">x</button>' : ''}
+        </div>
+        <div class="st-mm-view-toggle" role="group" aria-label="View mode">
+          <button type="button" class="st-mm-tool-btn st-mm-icon-btn${materialState.viewMode === 'grid' ? ' is-active' : ''}" id="st-mm-view-grid" title="Grid View" aria-label="Grid View" aria-pressed="${materialState.viewMode === 'grid' ? 'true' : 'false'}">
+            <img src="${gridIcon}" alt="" width="14" height="14" />
+          </button>
+          <button type="button" class="st-mm-tool-btn st-mm-icon-btn${materialState.viewMode === 'list' ? ' is-active' : ''}" id="st-mm-view-list" title="List View" aria-label="List View" aria-pressed="${materialState.viewMode === 'list' ? 'true' : 'false'}">
+            <img src="${listIcon}" alt="" width="14" height="14" />
+          </button>
+        </div>
+        <label class="st-mm-size-control" title="Tile Size (${materialState.tileSize}px)">
+          <input type="range" id="st-mm-tile-size" min="48" max="144" step="4" value="${materialState.tileSize}" aria-label="Tile Size" />
+          <span class="st-mm-size-val">${materialState.tileSize}px</span>
+        </label>
       </div>
       <div class="st-mm-body">
-        <div class="st-mm-sidebar" role="tablist" aria-label="Material categories">
-          ${MM_CATEGORIES.map(
-            (cat) =>
-              `<button type="button" class="st-mm-cat${materialState.category === cat ? ' is-active' : ''}" data-mm-cat="${cat}" role="tab" aria-selected="${materialState.category === cat ? 'true' : 'false'}">${cat}</button>`,
-          ).join('')}
-        </div>
+        ${
+          materialState.sidebarCollapsed
+            ? ''
+            : `<nav class="st-mm-sidebar" aria-label="Material categories">
+                <button type="button" class="st-mm-tree-row${materialState.category === 'All' ? ' is-active' : ''}" data-mm-cat="All">
+                  <span class="st-mm-twisty-spacer"></span>
+                  <img src="/studio-icons/material/All.png" alt="" width="14" height="14" class="st-mm-tree-ico" />
+                  <span class="st-mm-tree-label">All</span>
+                  <span class="st-mm-tree-count">${allItems.length}</span>
+                </button>
+                <div class="st-mm-tree-group">
+                  <div class="st-mm-tree-row${materialState.category === 'Materials' ? ' is-active' : ''}">
+                    <button type="button" class="st-mm-twisty-btn" id="st-mm-mat-expand" aria-label="Toggle Materials categories">
+                      <img src="${materialState.materialsExpanded ? twistyExpanded : twistyCollapsed}" alt="" width="10" height="10" />
+                    </button>
+                    <button type="button" class="st-mm-tree-row-inner" data-mm-cat="Materials">
+                      <img src="/studio-icons/material/Material_Manager.png" alt="" width="14" height="14" class="st-mm-tree-ico" />
+                      <span class="st-mm-tree-label">Materials</span>
+                      <span class="st-mm-tree-count">${ROBLOX_MATERIALS.length}</span>
+                    </button>
+                  </div>
+                  ${
+                    materialState.materialsExpanded
+                      ? `<div class="st-mm-tree-children">
+                          ${MM_TREE_CATEGORIES.map(
+                            (cat) => `
+                              <button type="button" class="st-mm-tree-row is-child${materialState.category === cat ? ' is-active' : ''}" data-mm-cat="${cat}">
+                                <span class="st-mm-tree-label">${cat}</span>
+                                <span class="st-mm-tree-count">${categoryCounts.get(cat) ?? 0}</span>
+                              </button>
+                            `,
+                          ).join('')}
+                        </div>`
+                      : ''
+                  }
+                </div>
+                <button type="button" class="st-mm-tree-row${materialState.category === 'Overrides' ? ' is-active' : ''}" data-mm-cat="Overrides">
+                  <span class="st-mm-twisty-spacer"></span>
+                  <img src="${fillIcon}" alt="" width="14" height="14" class="st-mm-tree-ico" />
+                  <span class="st-mm-tree-label">Overrides</span>
+                  <span class="st-mm-tree-count">${overrideCount}</span>
+                </button>
+                <button type="button" class="st-mm-tree-row${materialState.category === 'Custom Variants' ? ' is-active' : ''}" data-mm-cat="Custom Variants">
+                  <span class="st-mm-twisty-spacer"></span>
+                  <img src="/studio-icons/material/Material_Variant.png" alt="" width="14" height="14" class="st-mm-tree-ico" />
+                  <span class="st-mm-tree-label">Custom Variants</span>
+                  <span class="st-mm-tree-count">${variantCount}</span>
+                </button>
+              </nav>`
+        }
         <div class="st-mm-main">
-          <div class="st-mm-grid">
-            ${filtered
-              .map(
-                (m) =>
-                  `<button type="button" class="st-mm-tile${m.name === materialState.selected ? ' is-active' : ''}" data-mm-pick="${escapeHtml(m.name)}" title="${escapeHtml(m.name)}" aria-pressed="${m.name === materialState.selected ? 'true' : 'false'}">
-                    <span class="st-mm-sphere" style="background:${buildSphereGradient(m)}"></span>
-                    <span class="st-mm-label">${escapeHtml(m.name)}</span>
-                  </button>`,
-              )
-              .join('')}
+          ${
+            filtered.length === 0
+              ? '<div class="st-mm-empty">No matching materials.</div>'
+              : materialState.viewMode === 'grid'
+                ? `<div class="st-mm-grid" style="grid-template-columns:repeat(auto-fill,minmax(${materialState.tileSize}px,1fr))">
+                    ${filtered
+                      .map((item) => {
+                        const imgUrl = renderMaterialPreviewDataUrl(item.entry, { size: Math.max(48, Math.min(128, spherePx)) });
+                        const isSel = item.id === activeItem?.id;
+                        return `<button type="button" class="st-mm-tile${isSel ? ' is-active' : ''}" data-mm-pick="${escapeHtml(item.id)}" title="${escapeHtml(item.name)} (${escapeHtml(item.baseMaterial)})" aria-pressed="${isSel ? 'true' : 'false'}">
+                          <span class="st-mm-sphere-wrap" style="width:${spherePx}px;height:${spherePx}px">
+                            <img class="st-mm-sphere-img" src="${imgUrl}" alt="${escapeHtml(item.name)}" width="${spherePx}" height="${spherePx}" draggable="false" />
+                            ${item.isOverridden ? '<img class="st-mm-badge" src="/studio-icons/material/Material_Variant.png" alt="Override" title="Active Override" width="14" height="14" />' : ''}
+                          </span>
+                          <span class="st-mm-label">${escapeHtml(item.name)}</span>
+                        </button>`;
+                      })
+                      .join('')}
+                  </div>`
+                : `<table class="st-mm-list">
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>BaseMaterial</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${filtered
+                        .map((item) => {
+                          const isSel = item.id === activeItem?.id;
+                          const thumb = renderMaterialPreviewDataUrl(item.entry, { size: 40 });
+                          const status = item.isOverridden ? 'Override' : item.isVariant ? 'Variant' : 'Built-in';
+                          return `<tr class="st-mm-list-row${isSel ? ' is-active' : ''}" data-mm-pick="${escapeHtml(item.id)}">
+                            <td class="st-mm-list-name">
+                              <img src="${thumb}" alt="" width="20" height="20" class="st-mm-list-thumb" />
+                              <span>${escapeHtml(item.name)}</span>
+                            </td>
+                            <td>${escapeHtml(item.baseMaterial)}</td>
+                            <td><span class="st-mm-status-pill${item.isOverridden ? ' is-override' : item.isVariant ? ' is-variant' : ''}">${status}</span></td>
+                          </tr>`;
+                        })
+                        .join('')}
+                    </tbody>
+                  </table>`
+          }
+        </div>
+        <aside class="st-mm-inspector" aria-label="Material Details">
+          <div class="st-mm-insp-header">
+            <span class="st-mm-insp-title">${materialState.showGenerator ? 'Material Generator' : 'Material Details'}</span>
+            ${
+              materialState.showGenerator
+                ? '<button type="button" class="st-mm-link-btn" id="st-mm-insp-back">Details</button>'
+                : `<span class="st-mm-insp-kind">${activeItem?.isVariant ? 'MaterialVariant' : 'Material'}</span>`
+            }
           </div>
           ${
             materialState.showGenerator
-              ? `<div class="st-mm-generator">
-                  <div class="st-mm-gen-title">Material Generator</div>
-                  <div style="display:flex;gap:4px;margin-bottom:4px">
-                    <input type="text" class="st-exp-filter" id="st-mm-prompt" placeholder="Material prompt..." value="${escapeHtml(materialState.prompt)}" style="flex:1" />
-                    <input type="number" class="st-exp-filter" id="st-mm-seed" value="${materialState.seed}" style="width:68px" />
+              ? `<div class="st-mm-insp-body">
+                  <div class="st-mm-field">
+                    <label for="st-mm-prompt">Prompt</label>
+                    <input type="text" class="st-mm-input" id="st-mm-prompt" placeholder="Describe material..." value="${escapeHtml(materialState.prompt)}" />
                   </div>
-                  <div style="display:flex;gap:4px;margin-bottom:6px;flex-wrap:wrap">
-                    <button type="button" class="st-modal-btn" id="st-mm-gen">Generate Texture</button>
-                    <button type="button" class="st-modal-btn" id="st-mm-gen-apply">Generate &amp; Apply</button>
-                    <button type="button" class="st-modal-btn" id="st-mm-variant">Create MaterialVariant</button>
+                  <div class="st-mm-field">
+                    <label for="st-mm-seed">Seed</label>
+                    <input type="number" class="st-mm-input" id="st-mm-seed" value="${materialState.seed}" />
+                  </div>
+                  <div class="st-mm-gen-actions">
+                    <button type="button" class="st-mm-btn is-primary" id="st-mm-gen">Generate</button>
+                    <button type="button" class="st-mm-btn" id="st-mm-gen-apply">Generate &amp; Apply</button>
                   </div>
                   ${
                     materialState.previewDataUrl
-                      ? `<div style="display:flex;align-items:center;gap:8px">
-                          <img src="${materialState.previewDataUrl}" alt="Generated material preview" style="width:48px;height:48px;border-radius:50%;border:1px solid rgba(255,255,255,0.2);object-fit:cover" />
-                          <div style="font-size:11px;color:var(--st-muted)">Base: ${escapeHtml(materialState.selected)}<br/>Prompt: ${escapeHtml(materialState.prompt)} (seed ${materialState.seed})</div>
+                      ? `<div class="st-mm-gen-preview">
+                          <img src="${materialState.previewDataUrl}" alt="Generated material texture" width="128" height="128" />
+                          <div class="st-mm-gen-meta">Base: ${escapeHtml(activeBase)} | Seed: ${materialState.seed}</div>
                         </div>`
-                      : '<div style="font-size:11px;color:var(--st-muted)">Enter a prompt and seed, then generate a procedural texture.</div>'
+                      : '<div class="st-mm-gen-empty">Enter a prompt and seed, then generate a seamless procedural texture.</div>'
                   }
+                  <button type="button" class="st-mm-btn" id="st-mm-variant">Create MaterialVariant</button>
                 </div>`
-              : ''
+              : `<div class="st-mm-insp-body">
+                  <div class="st-mm-preview-stage" title="Drag to rotate preview">
+                    <canvas id="st-mm-preview-canvas" width="160" height="160"></canvas>
+                    <div class="st-mm-shape-bar" role="group" aria-label="Preview shape">
+                      <button type="button" class="st-mm-shape-btn${materialState.previewShape === 'sphere' ? ' is-active' : ''}" data-mm-shape="sphere">Sphere</button>
+                      <button type="button" class="st-mm-shape-btn${materialState.previewShape === 'cube' ? ' is-active' : ''}" data-mm-shape="cube">Cube</button>
+                      <button type="button" class="st-mm-shape-btn${materialState.previewShape === 'cylinder' ? ' is-active' : ''}" data-mm-shape="cylinder">Cylinder</button>
+                    </div>
+                  </div>
+                  <div class="st-mm-section">
+                    <div class="st-mm-section-title">General</div>
+                    <div class="st-mm-prop-row">
+                      <label for="st-mm-prop-name">Name</label>
+                      <input type="text" class="st-mm-input" id="st-mm-prop-name" value="${escapeHtml(activeName)}" />
+                    </div>
+                    <div class="st-mm-prop-row">
+                      <label for="st-mm-prop-base">BaseMaterial</label>
+                      <select class="st-mm-select" id="st-mm-prop-base">
+                        ${ROBLOX_MATERIALS.map(
+                          (m) => `<option value="${escapeHtml(m.name)}"${m.name === activeBase ? ' selected' : ''}>${escapeHtml(m.name)}</option>`,
+                        ).join('')}
+                      </select>
+                    </div>
+                    <div class="st-mm-prop-row">
+                      <label for="st-mm-prop-pattern">MaterialPattern</label>
+                      <select class="st-mm-select" id="st-mm-prop-pattern">
+                        <option value="Regular"${activePattern === 'Regular' ? ' selected' : ''}>Regular</option>
+                        <option value="Organic"${activePattern === 'Organic' ? ' selected' : ''}>Organic</option>
+                      </select>
+                    </div>
+                    <div class="st-mm-prop-row">
+                      <label for="st-mm-prop-studs">StudsPerTile</label>
+                      <input type="number" class="st-mm-input" id="st-mm-prop-studs" min="0.5" max="100" step="0.5" value="${activeStuds}" />
+                    </div>
+                  </div>
+                  <div class="st-mm-section">
+                    <div class="st-mm-section-title">Texture Maps</div>
+                    ${mapSlots
+                      .map(
+                        (slot) => `<div class="st-mm-map-row">
+                          <img class="st-mm-map-thumb" src="${slot.value ? escapeHtml(slot.value) : texNoneIcon}" alt="${slot.label}" width="26" height="26" />
+                          <div class="st-mm-map-info">
+                            <span class="st-mm-map-label">${slot.label}</span>
+                            <div class="st-mm-map-controls">
+                              <input type="text" class="st-mm-input st-mm-map-input" data-mm-map="${slot.key}" value="${escapeHtml(slot.value)}" placeholder="rbxassetid://..." />
+                              <label class="st-mm-mini-btn" title="Browse ${slot.label}">...<input type="file" accept="image/*" data-mm-map-file="${slot.key}" hidden /></label>
+                              ${slot.value ? `<button type="button" class="st-mm-mini-btn" data-mm-map-clear="${slot.key}" title="Clear ${slot.label}">x</button>` : ''}
+                            </div>
+                          </div>
+                        </div>`,
+                      )
+                      .join('')}
+                  </div>
+                  <div class="st-mm-section">
+                    <div class="st-mm-section-title">PhysicalProperties</div>
+                    <div class="st-mm-prop-row">
+                      <label for="st-mm-phys-density">Density</label>
+                      <input type="number" class="st-mm-input" id="st-mm-phys-density" min="0.01" max="100" step="0.05" value="${activeDensity}" />
+                    </div>
+                    <div class="st-mm-prop-row">
+                      <label for="st-mm-phys-friction">Friction</label>
+                      <input type="number" class="st-mm-input" id="st-mm-phys-friction" min="0" max="2" step="0.05" value="${activeFriction}" />
+                    </div>
+                    <div class="st-mm-prop-row">
+                      <label for="st-mm-phys-elasticity">Elasticity</label>
+                      <input type="number" class="st-mm-input" id="st-mm-phys-elasticity" min="0" max="1" step="0.05" value="${activeElasticity}" />
+                    </div>
+                  </div>
+                  <div class="st-mm-section">
+                    <label class="st-mm-check-row">
+                      <input type="checkbox" id="st-mm-prop-override"${activeIsOverride ? ' checked' : ''} />
+                      <span>Set as Override</span>
+                    </label>
+                  </div>
+                  <div class="st-mm-insp-actions">
+                    <button type="button" class="st-mm-btn is-primary" id="st-mm-insp-apply">Apply to Selected Parts</button>
+                    <button type="button" class="st-mm-btn" id="st-mm-insp-create">${activeItem?.isVariant ? 'Duplicate Variant' : 'Create MaterialVariant'}</button>
+                    ${
+                      activeItem?.isVariant
+                        ? `<button type="button" class="st-mm-btn is-danger" id="st-mm-insp-delete">
+                            <img src="/studio-icons/material/Delete.png" alt="" width="12" height="12" />
+                            <span>Delete</span>
+                          </button>`
+                        : ''
+                    }
+                  </div>
+                </div>`
           }
-        </div>
+        </aside>
       </div>
     </div>
   `;
+
+  // Render live interactive 3D preview canvas
+  const previewCanvas = container.querySelector<HTMLCanvasElement>('#st-mm-preview-canvas');
+  const redrawPreview = () => {
+    if (!previewCanvas || !activeItem) return;
+    renderMaterialPreviewToCanvas(previewCanvas, activeItem.entry, {
+      size: 160,
+      shape: materialState.previewShape,
+      yaw: materialState.previewYaw,
+      pitch: materialState.previewPitch,
+      tileScale: Math.max(0.6, Math.min(4, 16 / Math.max(2, activeStuds))),
+    });
+  };
+  redrawPreview();
+
+  if (previewCanvas) {
+    let dragging = false;
+    let lastX = 0;
+    let lastY = 0;
+    previewCanvas.addEventListener('pointerdown', (ev) => {
+      dragging = true;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      previewCanvas.setPointerCapture(ev.pointerId);
+    });
+    previewCanvas.addEventListener('pointermove', (ev) => {
+      if (!dragging) return;
+      const dx = ev.clientX - lastX;
+      const dy = ev.clientY - lastY;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      materialState.previewYaw += dx * 0.02;
+      materialState.previewPitch = Math.max(-1.2, Math.min(1.2, materialState.previewPitch + dy * 0.02));
+      redrawPreview();
+    });
+    const endDrag = () => { dragging = false; };
+    previewCanvas.addEventListener('pointerup', endDrag);
+    previewCanvas.addEventListener('pointercancel', endDrag);
+  }
+
+  const createVariant = (customName?: string, customDataUrl?: string, customColor?: [number, number, number]) => {
+    if (ctx.isPlayMode?.()) {
+      log(ctx, 'Material Manager: cannot create MaterialVariant during Play mode.');
+      return;
+    }
+    materialState.variantCount += 1;
+    const baseMat = activeItem?.baseMaterial || 'Plastic';
+    const vName = (customName || `${baseMat}_Variant_${materialState.variantCount}`).trim();
+    const variant: MaterialVariantRecord = {
+      id: `variant_${materialState.variantCount}_${Date.now()}`,
+      name: vName,
+      baseMaterial: baseMat,
+      materialPattern: materialState.draftPattern,
+      studsPerTile: materialState.draftStudsPerTile,
+      colorMap: customDataUrl || materialState.draftColorMap,
+      metalnessMap: materialState.draftMetalnessMap,
+      normalMap: materialState.draftNormalMap,
+      roughnessMap: materialState.draftRoughnessMap,
+      density: materialState.draftDensity,
+      friction: materialState.draftFriction,
+      elasticity: materialState.draftElasticity,
+      isOverride: false,
+      customColor,
+    };
+    materialState.variants.unshift(variant);
+    materialState.selectedId = variant.id;
+    syncDraftFromItem({
+      id: variant.id,
+      name: variant.name,
+      baseMaterial: variant.baseMaterial,
+      category: findBaseMaterial(variant.baseMaterial).category,
+      entry: findBaseMaterial(variant.baseMaterial),
+      isVariant: true,
+      variant,
+      isOverridden: false,
+    });
+    ctx.dispatchEvent(EV.INSERT_OBJECT, 0, 'MaterialVariant');
+    if (variant.colorMap && ctx.applyCustomMaterialTexture) {
+      ctx.applyCustomMaterialTexture(
+        variant.name,
+        variant.colorMap,
+        variant.customColor || findBaseMaterial(variant.baseMaterial).color,
+        variant.baseMaterial,
+      );
+    }
+    renderMaterialManagerView(container, ctx);
+  };
+
+  const applyActiveMaterial = () => {
+    const selId = ctx.getState()?.selectedId ?? 0;
+    const matName = activeItem?.baseMaterial || 'Plastic';
+    const color = activeItem?.entry.color;
+    if (activeItem?.isVariant && activeItem.variant?.colorMap && ctx.applyCustomMaterialTexture) {
+      ctx.applyCustomMaterialTexture(activeItem.variant.name, activeItem.variant.colorMap, activeItem.entry.color, matName);
+    } else if (ctx.applyMaterial) {
+      ctx.applyMaterial(matName, color);
+    } else if (selId > 0) {
+      ctx.dispatchEvent(EV.SET_PART_MATERIAL, selId, matName);
+      if (color) ctx.dispatchEvent(EV.SET_PART_COLOR, selId, rgbToHex(color));
+    }
+  };
+
+  const toggleOverride = () => {
+    if (!activeItem) return;
+    if (activeItem.isVariant && activeItem.variant) {
+      const currently = materialState.overrides.get(activeItem.baseMaterial) === activeItem.id;
+      if (currently) {
+        materialState.overrides.delete(activeItem.baseMaterial);
+        activeItem.variant.isOverride = false;
+      } else {
+        for (const v of materialState.variants) {
+          if (v.baseMaterial === activeItem.baseMaterial) v.isOverride = false;
+        }
+        activeItem.variant.isOverride = true;
+        materialState.overrides.set(activeItem.baseMaterial, activeItem.id);
+      }
+    } else {
+      if (materialState.overrides.has(activeItem.baseMaterial)) {
+        materialState.overrides.delete(activeItem.baseMaterial);
+      } else {
+        materialState.overrides.set(activeItem.baseMaterial, activeItem.id);
+      }
+    }
+    renderMaterialManagerView(container, ctx);
+  };
+
+  // Toolbar bindings
+  container.querySelector('#st-mm-sidebar-toggle')?.addEventListener('click', () => {
+    materialState.sidebarCollapsed = !materialState.sidebarCollapsed;
+    renderMaterialManagerView(container, ctx);
+  });
+  container.querySelector('#st-mm-create-top')?.addEventListener('click', () => createVariant());
+  container.querySelector('#st-mm-apply')?.addEventListener('click', applyActiveMaterial);
+  container.querySelector('#st-mm-override-toggle')?.addEventListener('click', toggleOverride);
+  container.querySelector('#st-mm-gen-toggle')?.addEventListener('click', () => {
+    materialState.showGenerator = !materialState.showGenerator;
+    renderMaterialManagerView(container, ctx);
+  });
+  container.querySelector('#st-mm-insp-back')?.addEventListener('click', () => {
+    materialState.showGenerator = false;
+    renderMaterialManagerView(container, ctx);
+  });
 
   const searchEl = container.querySelector<HTMLInputElement>('#st-mm-search');
   searchEl?.addEventListener('input', () => {
@@ -1138,10 +1633,49 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
       next.setSelectionRange(next.value.length, next.value.length);
     }
   });
+  container.querySelector('#st-mm-search-clear')?.addEventListener('click', () => {
+    materialState.search = '';
+    renderMaterialManagerView(container, ctx);
+  });
 
-  container.querySelectorAll<HTMLButtonElement>('[data-mm-cat]').forEach((btn) => {
+  container.querySelector('#st-mm-view-grid')?.addEventListener('click', () => {
+    materialState.viewMode = 'grid';
+    renderMaterialManagerView(container, ctx);
+  });
+  container.querySelector('#st-mm-view-list')?.addEventListener('click', () => {
+    materialState.viewMode = 'list';
+    renderMaterialManagerView(container, ctx);
+  });
+
+  const tileSlider = container.querySelector<HTMLInputElement>('#st-mm-tile-size');
+  tileSlider?.addEventListener('input', () => {
+    materialState.tileSize = Number(tileSlider.value) || 72;
+    const valEl = container.querySelector('.st-mm-size-val');
+    if (valEl) valEl.textContent = `${materialState.tileSize}px`;
+    const grid = container.querySelector<HTMLElement>('.st-mm-grid');
+    if (grid) {
+      grid.style.gridTemplateColumns = `repeat(auto-fill,minmax(${materialState.tileSize}px,1fr))`;
+    }
+    const px = Math.max(40, Math.min(120, materialState.tileSize - 16));
+    container.querySelectorAll<HTMLElement>('.st-mm-sphere-wrap').forEach((wrap) => {
+      wrap.style.width = `${px}px`;
+      wrap.style.height = `${px}px`;
+    });
+    container.querySelectorAll<HTMLImageElement>('.st-mm-sphere-img').forEach((img) => {
+      img.width = px;
+      img.height = px;
+    });
+  });
+
+  // Category tree bindings
+  container.querySelector('#st-mm-mat-expand')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    materialState.materialsExpanded = !materialState.materialsExpanded;
+    renderMaterialManagerView(container, ctx);
+  });
+  container.querySelectorAll<HTMLElement>('[data-mm-cat]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const next = btn.dataset.mmCat as MmCategory;
+      const next = btn.dataset.mmCat as MmFilterNode;
       if (next) {
         materialState.category = next;
         renderMaterialManagerView(container, ctx);
@@ -1149,74 +1683,147 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
     });
   });
 
-  container.querySelector('#st-mm-gen-toggle')?.addEventListener('click', () => {
-    materialState.showGenerator = !materialState.showGenerator;
-    renderMaterialManagerView(container, ctx);
-  });
-
-  container.querySelectorAll<HTMLButtonElement>('[data-mm-pick]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      materialState.selected = btn.dataset.mmPick || 'Plastic';
+  // Item pick bindings (grid tiles and list rows)
+  container.querySelectorAll<HTMLElement>('[data-mm-pick]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const id = el.dataset.mmPick || 'Plastic';
+      materialState.selectedId = id;
+      const found = allItems.find((i) => i.id === id);
+      if (found) syncDraftFromItem(found);
       renderMaterialManagerView(container, ctx);
     });
   });
 
-  container.querySelector('#st-mm-apply')?.addEventListener('click', () => {
-    const selId = ctx.getState()?.selectedId ?? 0;
-    const matName = activeEntry?.name || materialState.selected;
-    const color = activeEntry?.color;
-    if (ctx.applyMaterial) {
-      ctx.applyMaterial(matName, color);
-    } else if (selId > 0) {
-      ctx.dispatchEvent(EV.SET_PART_MATERIAL, selId, matName);
-      if (color) ctx.dispatchEvent(EV.SET_PART_COLOR, selId, rgbToHex(color));
+  // Inspector bindings
+  container.querySelectorAll<HTMLButtonElement>('[data-mm-shape]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      materialState.previewShape = (btn.dataset.mmShape as MaterialPreviewShape) || 'sphere';
+      renderMaterialManagerView(container, ctx);
+    });
+  });
+  container.querySelector<HTMLInputElement>('#st-mm-prop-name')?.addEventListener('change', (ev) => {
+    const val = (ev.target as HTMLInputElement).value.trim();
+    materialState.draftName = val;
+    if (activeItem?.variant && val) {
+      activeItem.variant.name = val;
+      renderMaterialManagerView(container, ctx);
     }
   });
+  container.querySelector<HTMLSelectElement>('#st-mm-prop-base')?.addEventListener('change', (ev) => {
+    const val = (ev.target as HTMLSelectElement).value;
+    if (activeItem?.variant) {
+      activeItem.variant.baseMaterial = val;
+    } else {
+      materialState.selectedId = val;
+    }
+    renderMaterialManagerView(container, ctx);
+  });
+  container.querySelector<HTMLSelectElement>('#st-mm-prop-pattern')?.addEventListener('change', (ev) => {
+    const val = ((ev.target as HTMLSelectElement).value as 'Regular' | 'Organic') || 'Regular';
+    materialState.draftPattern = val;
+    if (activeItem?.variant) activeItem.variant.materialPattern = val;
+  });
+  container.querySelector<HTMLInputElement>('#st-mm-prop-studs')?.addEventListener('change', (ev) => {
+    const val = Math.max(0.5, Number((ev.target as HTMLInputElement).value) || 10);
+    materialState.draftStudsPerTile = val;
+    if (activeItem?.variant) activeItem.variant.studsPerTile = val;
+    redrawPreview();
+  });
+  container.querySelector<HTMLInputElement>('#st-mm-phys-density')?.addEventListener('change', (ev) => {
+    const val = Math.max(0.01, Number((ev.target as HTMLInputElement).value) || 0.7);
+    materialState.draftDensity = val;
+    if (activeItem?.variant) activeItem.variant.density = val;
+  });
+  container.querySelector<HTMLInputElement>('#st-mm-phys-friction')?.addEventListener('change', (ev) => {
+    const val = Math.max(0, Math.min(2, Number((ev.target as HTMLInputElement).value) || 0.3));
+    materialState.draftFriction = val;
+    if (activeItem?.variant) activeItem.variant.friction = val;
+  });
+  container.querySelector<HTMLInputElement>('#st-mm-phys-elasticity')?.addEventListener('change', (ev) => {
+    const val = Math.max(0, Math.min(1, Number((ev.target as HTMLInputElement).value) || 0.5));
+    materialState.draftElasticity = val;
+    if (activeItem?.variant) activeItem.variant.elasticity = val;
+  });
 
+  const setMapSlot = (key: 'colorMap' | 'metalnessMap' | 'normalMap' | 'roughnessMap', value: string) => {
+    if (key === 'colorMap') materialState.draftColorMap = value;
+    if (key === 'metalnessMap') materialState.draftMetalnessMap = value;
+    if (key === 'normalMap') materialState.draftNormalMap = value;
+    if (key === 'roughnessMap') materialState.draftRoughnessMap = value;
+    if (activeItem?.variant) activeItem.variant[key] = value;
+  };
+  container.querySelectorAll<HTMLInputElement>('[data-mm-map]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      const key = inp.dataset.mmMap as 'colorMap' | 'metalnessMap' | 'normalMap' | 'roughnessMap';
+      setMapSlot(key, inp.value.trim());
+      renderMaterialManagerView(container, ctx);
+    });
+  });
+  container.querySelectorAll<HTMLInputElement>('[data-mm-map-file]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      const key = inp.dataset.mmMapFile as 'colorMap' | 'metalnessMap' | 'normalMap' | 'roughnessMap';
+      const file = inp.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setMapSlot(key, reader.result);
+          renderMaterialManagerView(container, ctx);
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-mm-map-clear]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.mmMapClear as 'colorMap' | 'metalnessMap' | 'normalMap' | 'roughnessMap';
+      setMapSlot(key, '');
+      renderMaterialManagerView(container, ctx);
+    });
+  });
+
+  container.querySelector('#st-mm-prop-override')?.addEventListener('change', toggleOverride);
+  container.querySelector('#st-mm-insp-apply')?.addEventListener('click', applyActiveMaterial);
+  container.querySelector('#st-mm-insp-create')?.addEventListener('click', () => createVariant());
+  container.querySelector('#st-mm-insp-delete')?.addEventListener('click', () => {
+    if (!activeItem?.isVariant) return;
+    materialState.variants = materialState.variants.filter((v) => v.id !== activeItem.id);
+    if (materialState.overrides.get(activeItem.baseMaterial) === activeItem.id) {
+      materialState.overrides.delete(activeItem.baseMaterial);
+    }
+    materialState.selectedId = activeItem.baseMaterial;
+    renderMaterialManagerView(container, ctx);
+  });
+
+  // Generator bindings
   const promptEl = container.querySelector<HTMLInputElement>('#st-mm-prompt');
   const seedEl = container.querySelector<HTMLInputElement>('#st-mm-seed');
-  const runGenerate = (): { dataUrl: string; avgColor: [number, number, number]; baseMaterial: string } => {
+  const runGenerate = () => {
     materialState.prompt = (promptEl?.value || materialState.prompt || 'stone').trim();
     materialState.seed = Number(seedEl?.value ?? materialState.seed) || 0;
     const res = generateProceduralMaterialTexture(materialState.prompt, materialState.seed);
     materialState.previewDataUrl = res.dataUrl;
     materialState.previewAvgColor = res.avgColor;
-    if (res.baseMaterial) materialState.selected = res.baseMaterial;
+    if (res.baseMaterial) materialState.selectedId = res.baseMaterial;
     return res;
   };
-
   container.querySelector('#st-mm-gen')?.addEventListener('click', () => {
     runGenerate();
     renderMaterialManagerView(container, ctx);
   });
-
   container.querySelector('#st-mm-gen-apply')?.addEventListener('click', () => {
-    const { dataUrl, avgColor } = runGenerate();
+    const { dataUrl, avgColor, baseMaterial } = runGenerate();
     const variantName = `${materialState.prompt.replace(/\s+/g, '_')}_${materialState.seed}`;
     if (ctx.applyCustomMaterialTexture) {
-      ctx.applyCustomMaterialTexture(variantName, dataUrl, avgColor, materialState.selected);
+      ctx.applyCustomMaterialTexture(variantName, dataUrl, avgColor, baseMaterial);
     } else if (ctx.applyMaterial) {
-      ctx.applyMaterial(materialState.selected, avgColor);
+      ctx.applyMaterial(baseMaterial, avgColor);
     }
     renderMaterialManagerView(container, ctx);
   });
-
   container.querySelector('#st-mm-variant')?.addEventListener('click', () => {
-    if (ctx.isPlayMode?.()) {
-      log(ctx, 'Material Manager: cannot create MaterialVariant during Play mode.');
-      return;
-    }
-    materialState.variantCount += 1;
-    const variantName = `${materialState.prompt.replace(/\s+/g, '_')}_v${materialState.variantCount}`;
-    ctx.dispatchEvent(EV.INSERT_OBJECT, 0, 'MaterialVariant');
-    if (materialState.previewDataUrl && ctx.applyCustomMaterialTexture) {
-      ctx.applyCustomMaterialTexture(
-        variantName,
-        materialState.previewDataUrl,
-        materialState.previewAvgColor,
-        materialState.selected,
-      );
-    }
+    const variantName = `${materialState.prompt.replace(/\s+/g, '_')}_v${materialState.variantCount + 1}`;
+    createVariant(variantName, materialState.previewDataUrl || undefined, materialState.previewAvgColor);
   });
 }
 
@@ -1514,6 +2121,123 @@ function renderTeamCreateView(container: HTMLElement | null, ctx: StudioViewCont
   });
 }
 
+function renderDiagnosticsView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('diagnostics');
+    return;
+  }
+  const snap = ctx.getState();
+  const parts = Array.isArray(snap?.parts) ? snap.parts : [];
+  const explorer = Array.isArray(snap?.explorer) ? snap.explorer : [];
+  const report = analyzeScene(parts, explorer);
+  const { vizModes, annotations, audioGraph } = getRuntimeStores();
+  const activeModes = vizModes.getActiveModes();
+  const eqSamples = sampleEqResponse({ LowGain: 0, MidGain: 0, HighGain: 0 }, [100, 1000, 10000]);
+  const distSamples = sampleDistanceAttenuationCurve(
+    [
+      { distance: 0, gain: 1 },
+      { distance: 100, gain: 0 },
+    ],
+    [0, 25, 50, 75, 100],
+    { mode: 'InverseTapered', minDistance: 10, maxDistance: 100 },
+  );
+  const compSamples = sampleCompressorCurve({ Threshold: -12, Ratio: 4 }, [-24, -12, 0]);
+  const demoSheet = createStyleSheet({ id: 'studio-diag', name: 'StudioDiagnostics', rules: [] });
+  const cssSample = toCssDeclarations(
+    resolveGuiComputedStyle({ name: 'Diagnostics', className: 'Frame', properties: { BackgroundColor3: { r: 0.12, g: 0.14, b: 0.18 } } }, [demoSheet]).properties,
+  );
+  const memMb = (report.memoryEstimateBytes / (1024 * 1024)).toFixed(2);
+  container.innerHTML = `<div class="st-util-pad">
+    <div style="font-weight:600;margin-bottom:6px">Scene Analysis &amp; Diagnostics</div>
+    <div class="st-util-row"><span>Parts / Anchored / Unanchored</span><code>${report.totalParts} / ${report.anchoredCount} / ${report.unanchoredCount}</code></div>
+    <div class="st-util-row"><span>Estimated Triangles</span><code>${report.estimatedTriangles}</code></div>
+    <div class="st-util-row"><span>Draw-Call Buckets</span><code>${report.drawCallBuckets.length}</code></div>
+    <div class="st-util-row"><span>Estimated Memory</span><code>${memMb} MB</code></div>
+    <div class="st-util-row"><span>Active Viz Modes</span><code>${activeModes.length}</code></div>
+    <div class="st-util-row"><span>Annotations</span><code>${annotations.list({ includeResolved: true }).length}</code></div>
+    <div class="st-util-row"><span>Audio Nodes / Curves</span><code>${audioGraph.getNodes().length} | EQ ${eqSamples.length} | Dist ${distSamples.length} | Comp ${compSamples.length}</code></div>
+    <div class="st-util-row"><span>Styling Engine</span><code>${escapeHtml(cssSample || 'ready')}</code></div>
+    ${
+      report.warnings.length
+        ? `<div style="margin-top:6px;display:flex;flex-direction:column;gap:4px">${report.warnings
+            .map((w) => `<div class="st-util-row" style="font-size:11px"><span>${escapeHtml(w.message)}</span></div>`)
+            .join('')}</div>`
+        : '<div style="margin-top:6px;color:var(--st-muted);font-size:11px">No scene warnings detected.</div>'
+    }
+    <div style="margin-top:8px;display:flex;gap:4px;flex-wrap:wrap">
+      ${['Wireframe', 'CollisionGeometry', 'PartHeatmap', 'AnchoredParts', 'ShadowCasters']
+        .map((modeId) => {
+          const on = activeModes.some((m) => m.id === modeId);
+          return `<button type="button" class="st-modal-btn" data-viz-toggle="${modeId}" style="font-size:11px;${on ? 'border-color:var(--st-accent);' : ''}">${modeId}${on ? ' (On)' : ''}</button>`;
+        })
+        .join('')}
+    </div>
+  </div>`;
+  container.querySelectorAll<HTMLButtonElement>('[data-viz-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const modeId = btn.dataset.vizToggle as Parameters<VisualizationModeManager['toggleMode']>[0];
+      if (!modeId) return;
+      const next = vizModes.toggleMode(modeId);
+      log(ctx, `VisualizationMode ${modeId}: ${next ? 'enabled' : 'disabled'}`);
+      renderDiagnosticsView(container, ctx);
+    });
+  });
+}
+
+function renderTagEditorView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('tag_editor');
+    return;
+  }
+  const snap = ctx.getState();
+  const selId = snap?.selectedId ? String(snap.selectedId) : '';
+  const { tagEditor } = getRuntimeStores();
+  const selectedTags = selId ? tagEditor.getTags(selId) : [];
+  const allTags = tagEditor.getAllTags();
+  container.innerHTML = `<div class="st-util-pad">
+    <div style="font-weight:600;margin-bottom:6px">Tag Editor</div>
+    <div style="font-size:11px;color:var(--st-muted);margin-bottom:6px">Selection: <code>${escapeHtml(selId || 'None')}</code></div>
+    <div style="display:flex;gap:6px;margin-bottom:8px">
+      <input type="text" class="st-exp-filter" id="st-tag-input" placeholder="Add tag..." style="flex:1" ${selId ? '' : 'disabled'} />
+      <button type="button" class="st-modal-btn" id="st-tag-add" ${selId ? '' : 'disabled'}>Add</button>
+    </div>
+    ${
+      selectedTags.length
+        ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px">${selectedTags
+            .map(
+              (tag) =>
+                `<button type="button" class="st-modal-btn" data-tag-remove="${escapeHtml(tag)}" style="font-size:11px">${escapeHtml(tag)} x</button>`,
+            )
+            .join('')}</div>`
+        : '<div style="font-size:11px;color:var(--st-muted);margin-bottom:8px">No tags on selected instance.</div>'
+    }
+    <div style="font-size:11px;color:var(--st-muted)">All tags (${allTags.length}): ${escapeHtml(allTags.join(', ') || 'none')}</div>
+  </div>`;
+  const input = container.querySelector<HTMLInputElement>('#st-tag-input');
+  const addBtn = container.querySelector<HTMLButtonElement>('#st-tag-add');
+  const addTag = () => {
+    const tag = input?.value.trim() || '';
+    if (!selId || !tag) return;
+    if (tagEditor.addTag(selId, tag)) {
+      log(ctx, `Added tag "${tag}" to #${selId}`);
+      renderTagEditorView(container, ctx);
+    }
+  };
+  addBtn?.addEventListener('click', addTag);
+  input?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') addTag();
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-tag-remove]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tag = btn.dataset.tagRemove || '';
+      if (!selId || !tag) return;
+      tagEditor.removeTag(selId, tag);
+      log(ctx, `Removed tag "${tag}" from #${selId}`);
+      renderTagEditorView(container, ctx);
+    });
+  });
+}
+
 /* ---- Complete Roblox Studio 0.578 View Registry ---- */
 
 export const STUDIO_VIEWS: StudioViewDescriptor[] = [
@@ -1730,9 +2454,15 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-util-body',
     ribbonAction: 'toggleDiagnosticsDockAction',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleUtilityDock?.('diagnostics'),
-    close: (_c, ctx) => ctx.toggleUtilityDock?.(null),
-    refresh: () => {},
+    open: (c, ctx) => {
+      ctx.toggleUtilityDock?.('diagnostics');
+      renderDiagnosticsView(c, ctx);
+    },
+    close: (c, ctx) => {
+      if (c) c.innerHTML = '';
+      ctx.toggleUtilityDock?.(null);
+    },
+    refresh: (c, ctx) => renderDiagnosticsView(c, ctx),
   },
   {
     id: 'task_scheduler',
@@ -1766,9 +2496,15 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-util-body',
     ribbonAction: 'toggleTagEditorDockAction',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleUtilityDock?.('tag_editor'),
-    close: (_c, ctx) => ctx.toggleUtilityDock?.(null),
-    refresh: () => {},
+    open: (c, ctx) => {
+      ctx.toggleUtilityDock?.('tag_editor');
+      renderTagEditorView(c, ctx);
+    },
+    close: (c, ctx) => {
+      if (c) c.innerHTML = '';
+      ctx.toggleUtilityDock?.(null);
+    },
+    refresh: (c, ctx) => renderTagEditorView(c, ctx),
   },
   {
     id: 'code_snippets',

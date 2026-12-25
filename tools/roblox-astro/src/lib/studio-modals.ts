@@ -134,7 +134,6 @@ export type StudioModalId =
   | 'game_settings'
   | 'publish_to_roblox'
   | 'open_from_roblox'
-  | 'beta_features'
   | 'customize_shortcuts'
   | 'manage_plugins'
   | 'about_studio'
@@ -401,6 +400,7 @@ const STUDIO_SETTINGS_CATS = [
   'Rendering',
   'Physics',
   'Script Editor',
+  'Audio',
   'Network',
   'Diagnostics',
 ] as const;
@@ -428,15 +428,21 @@ const STUDIO_SETTING_CATEGORY_MAP: Record<string, (typeof STUDIO_SETTINGS_CATS)[
   graphicsMode: 'Rendering',
   qualityLevel: 'Rendering',
   showShadows: 'Rendering',
+  newMaterialService: 'Rendering',
   collisionCheck: 'Physics',
   collisionsEnabled: 'Physics',
   joinSurfaces: 'Physics',
   showConstraintDetails: 'Physics',
+  adaptiveTimestepping: 'Physics',
+  uiDragDetectors: 'Physics',
   fontSize: 'Script Editor',
   autoIndent: 'Script Editor',
   lineNumbers: 'Script Editor',
+  luauTypeSolver: 'Script Editor',
+  audioApiBeta: 'Audio',
   httpEnabled: 'Network',
   replicationLag: 'Network',
+  serverAuthoritative: 'Network',
   showPerfStats: 'Diagnostics',
 };
 
@@ -453,24 +459,21 @@ const DEFAULT_STUDIO_SETTINGS: StudioSettingItem[] = [
   { key: 'graphicsMode', label: 'Graphics Mode', category: 'Rendering', value: 'Automatic', type: 'select', options: ['Automatic', 'Direct3D11', 'Vulkan', 'OpenGL', 'Metal'] },
   { key: 'qualityLevel', label: 'Editor Quality Level', category: 'Rendering', value: 'Automatic', type: 'select', options: ['Automatic', 'Level 1', 'Level 5', 'Level 10', 'Level 21'] },
   { key: 'showShadows', label: 'Render Shadows', category: 'Rendering', value: true, type: 'bool' },
+  { key: 'newMaterialService', label: 'Material Variants', category: 'Rendering', value: true, type: 'bool', desc: 'Custom PBR surface overrides in MaterialService' },
   { key: 'collisionCheck', label: 'Collisions', category: 'Physics', value: false, type: 'bool' },
   { key: 'joinSurfaces', label: 'Join Surfaces', category: 'Physics', value: true, type: 'bool' },
   { key: 'showConstraintDetails', label: 'Show Constraint Details', category: 'Physics', value: false, type: 'bool' },
+  { key: 'adaptiveTimestepping', label: 'Adaptive Physics Timestepping', category: 'Physics', value: true, type: 'bool', desc: 'Variable step solver for idle assemblies' },
+  { key: 'uiDragDetectors', label: 'DragDetectors', category: 'Physics', value: true, type: 'bool', desc: 'Interactive 3D drag handles on BaseParts' },
   { key: 'fontSize', label: 'Font Size', category: 'Script Editor', value: '12pt', type: 'select', options: ['10pt', '11pt', '12pt', '14pt', '16pt'] },
   { key: 'autoIndent', label: 'Auto-Indent', category: 'Script Editor', value: true, type: 'bool' },
   { key: 'lineNumbers', label: 'Show Line Numbers', category: 'Script Editor', value: true, type: 'bool' },
+  { key: 'luauTypeSolver', label: 'New Luau Type Solver', category: 'Script Editor', value: true, type: 'bool', desc: 'Strict type inference across scripts' },
+  { key: 'audioApiBeta', label: 'New Audio API', category: 'Audio', value: true, type: 'bool', desc: 'Graph-based AudioPlayer and AudioEmitter nodes' },
   { key: 'httpEnabled', label: 'Allow HTTP Requests', category: 'Network', value: false, type: 'bool' },
   { key: 'replicationLag', label: 'Incoming Replication Lag (ms)', category: 'Network', value: '0', type: 'select', options: ['0', '50', '100', '250'] },
+  { key: 'serverAuthoritative', label: 'Server Authority', category: 'Network', value: true, type: 'bool', desc: 'Client prediction hooks for local testing' },
   { key: 'showPerfStats', label: 'Show Performance Stats', category: 'Diagnostics', value: false, type: 'bool' },
-];
-
-const DEFAULT_BETA_FEATURES: StudioSettingItem[] = [
-  { key: 'adaptiveTimestepping', label: 'Adaptive Physics Timestepping', desc: 'Variable step solver for idle assemblies', value: false },
-  { key: 'newMaterialService', label: 'Material Variants', desc: 'Custom PBR surface overrides in MaterialService', value: true },
-  { key: 'luauTypeSolver', label: 'New Luau Type Solver', desc: 'Strict type inference across scripts', value: false },
-  { key: 'uiDragDetectors', label: 'DragDetectors', desc: 'Interactive 3D drag handles on BaseParts', value: false },
-  { key: 'audioApiBeta', label: 'New Audio API', desc: 'Graph-based AudioPlayer and AudioEmitter nodes', value: false },
-  { key: 'serverAuthoritative', label: 'Server Authority Preview', desc: 'Client prediction hooks for local testing', value: false },
 ];
 
 const GENRES = [
@@ -614,29 +617,6 @@ function normalizeStudioSettings(state: StudioModalState): Array<StudioSettingIt
     });
   }
   return DEFAULT_STUDIO_SETTINGS.map((def, idx) => ({ ...def, idx, inputType: inferSettingType(def) }));
-}
-
-function normalizeBetaFeatures(state: StudioModalState): Array<StudioSettingItem & { idx: number }> {
-  const raw = state.betaFeatures;
-  if (Array.isArray(raw) && raw.length > 0) {
-    return raw.map((item, idx) => ({
-      idx,
-      key: item.key || item.name || `beta_${idx}`,
-      label: item.label || item.name || item.key || `Beta Feature ${idx + 1}`,
-      desc: item.desc || '',
-      value: item.value !== undefined ? item.value : Boolean(item.enabled),
-      enabled: item.enabled !== undefined ? item.enabled : Boolean(item.value),
-    }));
-  }
-  if (raw && typeof raw === 'object') {
-    const rec = raw as Record<string, unknown>;
-    return DEFAULT_BETA_FEATURES.map((def, idx) => {
-      const k = def.key || `beta_${idx}`;
-      const v = k in rec ? rec[k] : def.value;
-      return { ...def, idx, value: Boolean(v), enabled: Boolean(v) };
-    });
-  }
-  return DEFAULT_BETA_FEATURES.map((def, idx) => ({ ...def, idx }));
 }
 
 function getGameSetting(state: StudioModalState, key: string, fallback: string): string {
@@ -1188,39 +1168,6 @@ function renderOpenFromRoblox(
       closeModal(dispatchEvent);
     }),
   );
-  return backdrop;
-}
-
-function renderBetaFeatures(
-  state: StudioModalState,
-  dispatchEvent: StudioUiEventFn,
-): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('Beta Features', dispatchEvent, 580, 460);
-  const content = el('div', 'st-modal-content');
-  content.append(styleSectionHeading(el('div', 'st-modal-section', 'Preview upcoming Studio 0.578 features')));
-
-  const features = normalizeBetaFeatures(state);
-  const list = el('div', 'st-modal-list');
-  for (const feat of features) {
-    const row = el('div', 'st-modal-row');
-    const lblWrap = el('label');
-    lblWrap.textContent = feat.label || feat.key || 'Feature';
-    if (feat.desc) {
-      lblWrap.title = feat.desc;
-    }
-    const chk = el('input');
-    chk.type = 'checkbox';
-    chk.checked = Boolean(feat.value);
-    const key = feat.key || `beta_${feat.idx}`;
-    chk.addEventListener('change', () => {
-      dispatchEvent(22, 100 + feat.idx, `${key}=${chk.checked ? '1' : '0'}`);
-    });
-    row.append(lblWrap, chk);
-    list.append(row);
-  }
-  content.append(list);
-  body.append(content);
-  footer.append(makeButton('Save', true, () => closeModal(dispatchEvent)));
   return backdrop;
 }
 
@@ -2337,9 +2284,6 @@ export function renderStudioModal(
       break;
     case 'open_from_roblox':
       node = renderOpenFromRoblox(state, dispatchEvent, rerender);
-      break;
-    case 'beta_features':
-      node = renderBetaFeatures(state, dispatchEvent);
       break;
     case 'customize_shortcuts':
       node = renderCustomizeShortcuts(dispatchEvent, rerender);
