@@ -493,6 +493,7 @@ export function bootStudioWasmUi(): void {
   })();
   let playIframe: HTMLIFrameElement | null = null;
   let liveRoomId = '';
+  let syncedRoomId = '';
   let livePollTimer: number | null = null;
   let livePollSeq = 0;
   interface LiveDynPart {
@@ -511,12 +512,97 @@ export function bootStudioWasmUi(): void {
     anchored: boolean;
     canCollide: boolean;
     shape: number;
+    yaw?: number;
   }
   let livePlayers: Array<{ label: string; sessionId?: number; accountId?: number; slot?: number }> = [];
   let liveDynParts: LiveDynPart[] = [];
   let selectedLivePartId: number | null = null;
   let copiedLivePart: LiveDynPart | null = null;
   let liveChan: BroadcastChannel | null = null;
+
+  const EDIT_SYNC_EXCLUDED_NAMES = new Set([
+    'Baseplate',
+    'SpawnLocation',
+    'Camera',
+    'Terrain',
+  ]);
+  const EDIT_SYNC_PART_CLASSES = new Set([
+    'Part',
+    'WedgePart',
+    'CornerWedgePart',
+    'TrussPart',
+    'MeshPart',
+    'Seat',
+    'VehicleSeat',
+    'UnionOperation',
+    'NegateOperation',
+    'Sphere',
+    'Ball',
+    'Cylinder',
+  ]);
+
+  function partShapeCode(className: string): number {
+    if (className === 'Sphere' || className === 'Ball') return 0;
+    if (className === 'Cylinder') return 2;
+    return 1;
+  }
+
+  function isUserEditPart(p: StudioPart): boolean {
+    if (!EDIT_SYNC_PART_CLASSES.has(p.className)) return false;
+    if (EDIT_SYNC_EXCLUDED_NAMES.has(p.name)) return false;
+    return true;
+  }
+
+  async function syncEditPartsToLiveRoom(roomId: string): Promise<void> {
+    if (!playMode || !roomId || syncedRoomId === roomId) return;
+    syncedRoomId = roomId;
+    const userParts = (state?.parts || []).filter(isUserEditPart);
+    if (userParts.length === 0) {
+      await pollLiveRoom();
+      return;
+    }
+    let okCount = 0;
+    for (const p of userParts) {
+      const payload = {
+        name: p.name,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        sx: p.sx,
+        sy: p.sy,
+        sz: p.sz,
+        r: p.r,
+        g: p.g,
+        b: p.b,
+        anchored: Boolean(p.anchored),
+        shape: partShapeCode(p.className),
+      };
+      try {
+        const resp = await fetch(`/rcc/rooms/${encodeURIComponent(roomId)}/spawn`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (resp.ok) {
+          okCount++;
+        } else {
+          const body = await resp.text().catch(() => '');
+          const detail = body.trim().slice(0, 100);
+          logOutput(`[Live] Edit->Play sync failed for ${p.name}: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        logOutput(`[Live] Edit->Play sync error for ${p.name}: ${msg}`);
+      }
+    }
+    logOutput(`[Live] Synced ${okCount}/${userParts.length} Edit-mode part(s) into room ${roomId}`);
+    await pollLiveRoom();
+    if (state) {
+      renderExplorer(state);
+      renderProperties(state);
+    }
+  }
 
   function ensureLiveChannel(): void {
     if (liveChan || typeof BroadcastChannel === 'undefined') return;
@@ -526,10 +612,15 @@ export function bootStudioWasmUi(): void {
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'play_frame_room' || msg.type === 'play_frame_ready') {
         const rid = String(msg.roomId || '').trim();
-        if (rid && rid !== liveRoomId) {
+        if (rid) {
+          const isNew = rid !== liveRoomId;
           liveRoomId = rid;
           if (playMode) {
-            void pollLiveRoom();
+            if (syncedRoomId !== rid) {
+              void syncEditPartsToLiveRoom(rid);
+            } else if (isNew) {
+              void pollLiveRoom();
+            }
           }
         }
       }
@@ -543,6 +634,7 @@ export function bootStudioWasmUi(): void {
     }
     livePollSeq++;
     liveRoomId = '';
+    syncedRoomId = '';
     livePlayers = [];
     liveDynParts = [];
     selectedLivePartId = null;
@@ -594,6 +686,10 @@ export function bootStudioWasmUi(): void {
         const r = rgbArr && rgbArr.length >= 3 ? Number(rgbArr[0]) : Number(obj.r ?? 163);
         const g = rgbArr && rgbArr.length >= 3 ? Number(rgbArr[1]) : Number(obj.g ?? 162);
         const b = rgbArr && rgbArr.length >= 3 ? Number(rgbArr[2]) : Number(obj.b ?? 165);
+        const prevYaw =
+          typeof obj.yaw === 'number' && Number.isFinite(obj.yaw)
+            ? obj.yaw
+            : (liveDynParts.find((lp) => lp.id === id)?.yaw ?? 0);
         out.push({
           id,
           name,
@@ -610,6 +706,7 @@ export function bootStudioWasmUi(): void {
           anchored: Boolean(obj.anchored),
           canCollide: obj.canCollide === undefined ? true : Boolean(obj.canCollide),
           shape: Number(obj.shape ?? 1),
+          yaw: prevYaw,
         });
       }
     }
@@ -781,6 +878,7 @@ export function bootStudioWasmUi(): void {
           b: typeof patch.b === 'number' ? patch.b : cur.b,
           anchored: typeof patch.anchored === 'boolean' ? patch.anchored : cur.anchored,
           canCollide: typeof patch.canCollide === 'boolean' ? patch.canCollide : cur.canCollide,
+          yaw: typeof patch.yaw === 'number' ? patch.yaw : cur.yaw,
         };
       }
       if (state) {
@@ -1091,9 +1189,12 @@ export function bootStudioWasmUi(): void {
         return r.arrayBuffer();
       })
       .then((ab) => {
-        if (ab && ab.byteLength > 0) {
-          loadPlaceBytes(new Uint8Array(ab), title || `place-${pid}.rbxl`);
+        if (!ab) return;
+        if (ab.byteLength === 0) {
+          dispatchEvent(27, 0, `[Asset] /v1/asset/?id=${pid} returned empty body`);
+          return;
         }
+        loadPlaceBytes(new Uint8Array(ab), title || `place-${pid}.rbxl`);
       })
       .catch((err) => {
         const msg = err && err.message ? err.message : String(err);
@@ -1125,11 +1226,11 @@ export function bootStudioWasmUi(): void {
     new Uint8Array(mem.buffer).set(bytes, ptr);
     const ok = exp.rbx_studio_wasm_open_rbxl(ptr, bytes.length);
     const err = readCString(exp.rbx_studio_wasm_get_last_error());
-    setStatus(
-      ok
-        ? `Loaded ${name} (${bytes.length} B, instances=${exp.rbx_studio_wasm_get_instance_count()})`
-        : `Parsed ${name} (${bytes.length} B): ${err || 'unsupported format'}`,
-    );
+    const msg = ok
+      ? `[Asset] Loaded ${name} (${bytes.length} B, instances=${exp.rbx_studio_wasm_get_instance_count()})`
+      : `[Asset] Failed to load ${name} (${bytes.length} B): ${err || 'unsupported format'}`;
+    setStatus(msg);
+    dispatchEvent(27, 0, msg.slice(0, 155));
     // Ensure we are on Place Editor screen if a place loaded.
     if (ok && state && state.screen === 0) {
       dispatchEvent(5, 0);
@@ -2051,7 +2152,17 @@ export function bootStudioWasmUi(): void {
         } else if (action === 'advArrowToolAction' || lbl === 'Select') dispatchEvent(25, 0);
         else if (action === 'advTranslateAction' || lbl === 'Move') dispatchEvent(25, 1);
         else if (action === 'resizeAction' || lbl === 'Scale') dispatchEvent(25, 2);
-        else if (action === 'advRotateAction' || lbl === 'Rotate') dispatchEvent(25, 3);
+        else if (action === 'advRotateAction' || lbl === 'Rotate') {
+          dispatchEvent(25, 3);
+          if (playMode && selectedLivePartId !== null) {
+            const live = liveDynParts.find((p) => p.id === selectedLivePartId);
+            if (live) {
+              const nextYaw = (live.yaw ?? 0) + Math.PI / 4;
+              void updateLivePart(live.id, { yaw: nextYaw });
+              logOutput(`[Live] Rotated ${live.name} (#${live.id}) yaw=${fmtNum(nextYaw)} rad`);
+            }
+          }
+        }
         else if (action === 'toggleBasicObjectsDockAction' || lbl === 'Insert Object') dispatchEvent(14, 0, 'insert_object');
         else if (action === 'managePluginsAction' || lbl === 'Manage Plugins') dispatchEvent(14, 0, 'manage_plugins');
         else if (action === 'luaGameSettingsAction' || lbl === 'Game Settings') dispatchEvent(14, 0, 'game_settings');
@@ -2063,7 +2174,17 @@ export function bootStudioWasmUi(): void {
             id === 'PartLargeAction' ||
             lbl === 'Part')
         ) {
-          void spawnLivePart({ nearPlayer: true });
+          void spawnLivePart({ nearPlayer: true, shape: 1 });
+        } else if (
+          playMode &&
+          (action === 'SphereLargeAction' || id === 'SphereLargeAction' || lbl === 'Sphere' || lbl === 'Ball')
+        ) {
+          void spawnLivePart({ name: 'Sphere', nearPlayer: true, shape: 0, sx: 2, sy: 2, sz: 2 });
+        } else if (
+          playMode &&
+          (action === 'CylinderLargeAction' || id === 'CylinderLargeAction' || lbl === 'Cylinder')
+        ) {
+          void spawnLivePart({ name: 'Cylinder', nearPlayer: true, shape: 2, sx: 2, sy: 4, sz: 2 });
         } else if (
           playMode &&
           (action === 'deleteSelectedAction' ||

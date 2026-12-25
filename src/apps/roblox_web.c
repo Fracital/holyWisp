@@ -613,6 +613,45 @@ static int serve_contained_file(const char *root_dir, const char *rel_path, cons
 	return 1;
 }
 
+#define RW_LOCAL_PLACES_DIR "/var/www/roblox/places"
+
+static int rw_is_official_template_id(int64_t id) {
+	static const int64_t k_ids[] = {
+	    95206881LL,        6560363541LL,  95206192LL,    18636963376LL, 17823019220LL, 84442400172515LL,
+	    110446511895848LL, 17823017290LL, 16078915506LL, 203812057LL,   520390648LL,   203810088LL,
+	    366130569LL,       264719325LL,   379736082LL,   13165709401LL,
+	};
+	for (size_t i = 0; i < sizeof(k_ids) / sizeof(k_ids[0]); i++) {
+		if (k_ids[i] == id) return 1;
+	}
+	return 0;
+}
+
+static int serve_local_template_place(int64_t asset_id, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                      const char *rule_name) {
+	if (!rw_is_official_template_id(asset_id)) return 0;
+
+	char rel[64];
+	snprintf(rel, sizeof(rel), "%lld.rbxlx", (long long)asset_id);
+	int rc = serve_contained_file(RW_LOCAL_PLACES_DIR, rel, req, resp, 0, 0);
+	if (rc != 1) {
+		snprintf(rel, sizeof(rel), "%lld.rbxl", (long long)asset_id);
+		rc = serve_contained_file(RW_LOCAL_PLACES_DIR, rel, req, resp, 0, 0);
+	}
+	if (rc != 1 && (asset_id == 95206881LL || asset_id == 6560363541LL || asset_id == 379736082LL)) {
+		rc = serve_contained_file(RW_LOCAL_PLACES_DIR, "baseplate.rbxlx", req, resp, 0, 0);
+	}
+	if (rc != 1) return 0;
+
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+	add_hdr(resp, "Cache-Control: no-store");
+	char hdr_rule[128];
+	snprintf(hdr_rule, sizeof(hdr_rule), "X-Roblox-Upstream-Rule: %s", rule_name);
+	add_hdr(resp, hdr_rule);
+	add_hdr(resp, "X-Roblox-Cache: local-template");
+	return 1;
+}
+
 // ---- Config parsing ---------------------------------------------------------------------------
 
 static void apply_kv(roblox_web_state *st, const char *k, const char *v) {
@@ -1361,6 +1400,15 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		    resp, 404,
 		    "{\"ok\":false,\"error\":\"legacy asset requires upstream authentication and is not in local store\"}\n");
 		return 1;
+	}
+	// Serve official Studio templates from local /var/www/roblox/places/ before hitting upstream
+	// (upstream returns HTTP 401/403 unauthenticated for these template IDs).
+	if ((strcmp(rule->name, "assetdelivery") == 0 || strcmp(rule->name, "contentdelivery") == 0) &&
+	    (mb == HW_ROBLOX_WEB_METHOD_GET || mb == HW_ROBLOX_WEB_METHOD_HEAD) && req->query) {
+		int64_t tpl_id = rw_query_get_i64(req->query, "id");
+		if (tpl_id > 0 && serve_local_template_place(tpl_id, req, resp, rule->name)) {
+			return 1;
+		}
 	}
 
 	if (!rw_curl_ready()) {
