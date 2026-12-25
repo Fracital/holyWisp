@@ -8,8 +8,13 @@ for versions before 0.5.4 they are the only history.
 Add to "Unreleased" as you change something a user would notice. Cutting a release renames that
 heading to the version and the date.
 
-## v0.5.13 (2026-12-25)
+## v0.5.14 (2026-12-25)
 
+- Fixed `http_serve_site` (`src/server/conn.c`) so mounted in-process C11 app modules (`site->apps`)
+  run before `HW_ACTION_PROXY` reverse-proxy dispatch, letting pre-auth gates claim and reject
+  requests while declining apps (`handled == 0`) fall through cleanly to `conn_start_rproxy`.
+- Fixed `hw_cli_cmd_completion_install` (`src/mcp/hw_cli_tui.c`) Win32 unused-variable build error
+  and `release.yml` archive member assertion `SIGPIPE` under `pipefail`.
 - Fixed `install.sh` and `install.ps1` archive extraction: both now inspect the archive listing
   first (rejecting directories, absolute paths, and `..` traversal) and resolve canonical
   `holywisp-<platform>/holywisp` before falling back to flat archives, fixing installs against
