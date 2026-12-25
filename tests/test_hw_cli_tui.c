@@ -15,12 +15,12 @@
 
 #include <sys/stat.h>
 
-#define CHECK(cond)                                                                                                    \
-	do {                                                                                                           \
-		if (!(cond)) {                                                                                         \
-			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                                \
-			exit(1);                                                                                       \
-		}                                                                                                      \
+#define CHECK(cond)                                                         \
+	do {                                                                    \
+		if (!(cond)) {                                                      \
+			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+			exit(1);                                                        \
+		}                                                                   \
 	} while (0)
 
 static void read_tmpfile_all(FILE *fp, char *buf, size_t cap) {
@@ -41,13 +41,34 @@ static void test_help_parity(void) {
 
 	CHECK(strstr(out, "\x1b[") == NULL);
 	const char *expected[] = {
-	    "holywisp list",          "holywisp stats",    "holywisp graph",         "holywisp links",
-	    "holywisp filter",        "holywisp audit",    "holywisp anomalies",     "holywisp libs",
-	    "holywisp test",          "holywisp auth",     "holywisp whoami",        "holywisp site",
-	    "holywisp domain",        "holywisp deploy-static", "holywisp rbac",     "holywisp backup",
-	    "holywisp cold",          "holywisp pm",       "holywisp npm",           "holywisp cf",
-	    "holywisp ci",            "holywisp env",      "holywisp doctor|setup",  "holywisp update",
-	    "holywisp version",       "holywisp completion", "holywisp mcp",         "holywisp help",
+	    "holywisp list",
+	    "holywisp stats",
+	    "holywisp graph",
+	    "holywisp links",
+	    "holywisp filter",
+	    "holywisp audit",
+	    "holywisp anomalies",
+	    "holywisp libs",
+	    "holywisp test",
+	    "holywisp auth",
+	    "holywisp whoami",
+	    "holywisp site",
+	    "holywisp domain",
+	    "holywisp deploy-static",
+	    "holywisp rbac",
+	    "holywisp backup",
+	    "holywisp cold",
+	    "holywisp pm",
+	    "holywisp npm",
+	    "holywisp cf",
+	    "holywisp ci",
+	    "holywisp env",
+	    "holywisp doctor|setup",
+	    "holywisp update",
+	    "holywisp version",
+	    "holywisp completion",
+	    "holywisp mcp",
+	    "holywisp help",
 	    "NO_COLOR=1 / FORCE_COLOR=1",
 	};
 	for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
@@ -105,8 +126,8 @@ static void test_deploy_static_validation(void) {
 	/* Unsafe site name. */
 	fp = tmpfile();
 	CHECK(fp != NULL);
-	char *argv_bad[] = {(char *)"holywisp", (char *)"deploy-static", (char *)"../bad", (char *)"/tmp",
-	                    (char *)"--json", NULL};
+	char *argv_bad[] = {(char *)"holywisp", (char *)"deploy-static", (char *)"../bad",
+	                    (char *)"/tmp",     (char *)"--json",        NULL};
 	CHECK(hw_cli_cmd_deploy_static(5, argv_bad, fp) == 1);
 	read_tmpfile_all(fp, out, sizeof(out));
 	fclose(fp);
@@ -118,8 +139,8 @@ static void test_deploy_static_validation(void) {
 	CHECK(dir != NULL);
 	fp = tmpfile();
 	CHECK(fp != NULL);
-	char *argv_no_idx[] = {(char *)"holywisp", (char *)"deploy-static", (char *)"demo-site", dir, (char *)"--json",
-	                       NULL};
+	char *argv_no_idx[] = {
+	    (char *)"holywisp", (char *)"deploy-static", (char *)"demo-site", dir, (char *)"--json", NULL};
 	CHECK(hw_cli_cmd_deploy_static(5, argv_no_idx, fp) == 1);
 	read_tmpfile_all(fp, out, sizeof(out));
 	fclose(fp);
@@ -134,8 +155,8 @@ static void test_completion_install(void) {
 
 	FILE *fp = tmpfile();
 	CHECK(fp != NULL);
-	char *argv[] = {(char *)"holywisp", (char *)"completion", (char *)"install", (char *)"--dir", dir,
-	                (char *)"--json", NULL};
+	char *argv[] = {
+	    (char *)"holywisp", (char *)"completion", (char *)"install", (char *)"--dir", dir, (char *)"--json", NULL};
 	CHECK(hw_cli_cmd_completion_install(6, argv, fp) == 0);
 	char out[1024];
 	read_tmpfile_all(fp, out, sizeof(out));

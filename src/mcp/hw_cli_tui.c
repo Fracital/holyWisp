@@ -245,7 +245,8 @@ int hw_cli_cmd_help(int argc, char **argv, FILE *out) {
 	print_help_line(fp, &t, "holywisp graph",
 	                "[all|traffic|domains|system] [--window 10m|24h|7d] [--url URL] [--watch [SEC]] [--width N] "
 	                "[--height N] [--color|--no-color] [--json]");
-	print_help_line(fp, &t, "holywisp links", "[FILTER] [--private|--public] [--width N] [--color|--no-color] [--json]");
+	print_help_line(fp, &t, "holywisp links",
+	                "[FILTER] [--private|--public] [--width N] [--color|--no-color] [--json]");
 	print_help_line(fp, &t, "holywisp filter",
 	                "<check|bulkcheck|vendors|extensions> [ARGS] [--vendor V] [--nocache] [--expanded] "
 	                "[--format json|discord] [--width N] [--color|--no-color] [--json]");
@@ -264,8 +265,7 @@ int hw_cli_cmd_help(int argc, char **argv, FILE *out) {
 	                "[--host H] [-i KEY] [--json]");
 	print_help_line(fp, &t, "holywisp domain",
 	                "<list|add|remove|switch|verify|transfer> [ARGS] [--host H] [-i KEY] [--json]");
-	print_help_line(fp, &t, "holywisp deploy-static",
-	                "<site> <dir> [--host H] [-i KEY] [--json] [--color|--no-color]");
+	print_help_line(fp, &t, "holywisp deploy-static", "<site> <dir> [--host H] [-i KEY] [--json] [--color|--no-color]");
 	print_help_line(fp, &t, "holywisp rbac",
 	                "<list|grant|revoke|add-key|remove-key> [ARGS] [--host H] [-i KEY] [--json]");
 	print_help_line(fp, &t, "holywisp backup",
@@ -405,11 +405,7 @@ static int run_ssh_capture(const char *host, const char *identity_file, const ch
 
 static size_t discover_candidate_keys(char keys[6][PATH_MAX]) {
 	static const char *const names[] = {
-	    "id_ed25519",
-	    "id_ecdsa",
-	    "id_rsa",
-	    "holywisp_ed25519",
-	    "edge_ed25519",
+	    "id_ed25519", "id_ecdsa", "id_rsa", "holywisp_ed25519", "edge_ed25519",
 	};
 	const char *home = getenv("HOME");
 	if (!home || !home[0]) return 0;
@@ -596,8 +592,9 @@ int hw_cli_cmd_deploy_static(int argc, char **argv, FILE *out) {
 
 	if (n_pos < 2) {
 		if (json_mode) {
-			fputs("{\"ok\":false,\"error\":\"Usage: holywisp deploy-static <site> <dir> [--host H] [-i KEY] [--json]\"}\n",
-			      fp);
+			fputs(
+			    "{\"ok\":false,\"error\":\"Usage: holywisp deploy-static <site> <dir> [--host H] [-i KEY] [--json]\"}\n",
+			    fp);
 		} else {
 			fputs("Usage: holywisp deploy-static <site> <dir> [--host H] [-i KEY] [--json]\n", fp);
 		}
@@ -699,7 +696,8 @@ int hw_cli_cmd_deploy_static(int argc, char **argv, FILE *out) {
 		close(ssh_out_p[1]);
 		close(ssh_err_p[0]);
 		close(ssh_err_p[1]);
-		char *tar_argv[] = {(char *)"tar", (char *)"-czf", (char *)"-", (char *)"-C", (char *)pos[1], (char *)".", NULL};
+		char *tar_argv[] = {(char *)"tar",  (char *)"-czf", (char *)"-", (char *)"-C",
+		                    (char *)pos[1], (char *)".",    NULL};
 		execvp("tar", tar_argv);
 		_exit(127);
 	}

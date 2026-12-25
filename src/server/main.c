@@ -254,9 +254,8 @@ static int handle_subcommand(int argc, char **argv) {
 			return subcommand_not_native(argc, argv, argv[1]);
 		}
 		static const char *const cli_cmds[] = {
-		    "list", "stats", "graph", "links",  "urls",   "filter",  "cf",      "anomalies",
-		    "libs", "test",  "ci",    "whoami", "site",   "domain",  "rbac",    "version",
-		    "completion",
+		    "list", "stats", "graph",  "links", "urls",   "filter", "cf",      "anomalies",  "libs",
+		    "test", "ci",    "whoami", "site",  "domain", "rbac",   "version", "completion",
 		};
 		for (size_t i = 0; i < sizeof(cli_cmds) / sizeof(cli_cmds[0]); i++) {
 			if (strcmp(argv[1], cli_cmds[i]) == 0) {

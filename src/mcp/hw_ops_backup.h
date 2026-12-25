@@ -18,9 +18,9 @@
 #define HW_BACKUP_DEFAULT_PORT           8765
 #define HW_BACKUP_DEFAULT_BIND           "127.0.0.1"
 
-#define HW_BACKUP_REMOTE_RESTIC_ENV                                                                \
-	"HOME=/root XDG_CACHE_HOME=/var/cache/restic RESTIC_REPOSITORY=rclone:gdrive:divide-backups "  \
-	"RESTIC_PASSWORD_FILE=/root/.config/divide-backup/restic-password "                            \
+#define HW_BACKUP_REMOTE_RESTIC_ENV                                                               \
+	"HOME=/root XDG_CACHE_HOME=/var/cache/restic RESTIC_REPOSITORY=rclone:gdrive:divide-backups " \
+	"RESTIC_PASSWORD_FILE=/root/.config/divide-backup/restic-password "                           \
 	"RCLONE_CONFIG=/root/.config/rclone/rclone.conf RCLONE_DRIVE_CHUNK_SIZE=64M"
 
 typedef struct {
@@ -55,8 +55,8 @@ typedef struct {
 } hw_backup_conn;
 
 /* Optional probe callback for deterministic unit testing of SSH resolution. */
-typedef int (*hw_backup_probe_fn)(const char *host, const char *identity_file, const char *remote_cmd,
-                                  char *stdout_buf, size_t stdout_cap, void *ud);
+typedef int (*hw_backup_probe_fn)(const char *host, const char *identity_file, const char *remote_cmd, char *stdout_buf,
+                                  size_t stdout_cap, void *ud);
 
 typedef struct {
 	const char *host;
@@ -74,16 +74,13 @@ typedef struct {
 typedef struct {
 	int (*get_status_json)(void *ud, char **out_json, char *err, size_t err_cap);
 	int (*list_snapshots_json)(void *ud, int force, char **out_json, char *err, size_t err_cap);
-	int (*list_dir_json)(void *ud, const char *snap, const char *path, int force, char **out_json,
-	                     char *err, size_t err_cap);
-	int (*find_files_json)(void *ud, const char *snap, const char *query, char **out_json,
-	                       char *err, size_t err_cap);
-	int (*preview_file_json)(void *ud, const char *snap, const char *path, size_t max_bytes,
-	                         char **out_json, char *err, size_t err_cap);
-	int (*stream_file)(void *ud, const char *snap, const char *path, int out_fd, char *err,
-	                   size_t err_cap);
-	int (*check_repo_json)(void *ud, const char *subset, char **out_json, char *err,
-	                       size_t err_cap);
+	int (*list_dir_json)(void *ud, const char *snap, const char *path, int force, char **out_json, char *err,
+	                     size_t err_cap);
+	int (*find_files_json)(void *ud, const char *snap, const char *query, char **out_json, char *err, size_t err_cap);
+	int (*preview_file_json)(void *ud, const char *snap, const char *path, size_t max_bytes, char **out_json, char *err,
+	                         size_t err_cap);
+	int (*stream_file)(void *ud, const char *snap, const char *path, int out_fd, char *err, size_t err_cap);
+	int (*check_repo_json)(void *ud, const char *subset, char **out_json, char *err, size_t err_cap);
 	void *ud;
 } hw_backup_backend;
 
@@ -104,15 +101,12 @@ int hw_backup_validate_read_data_subset(const char *subset, char *out, size_t ca
 void hw_backup_format_bytes(uint64_t bytes, char *out, size_t cap);
 
 /* Restic NDJSON/JSON parsers. Caller frees returned arrays with free(). */
-int hw_backup_parse_ls_output(const char *ndjson, const char *target_dir,
-                              const char *const *snapshot_paths, size_t snapshot_path_count,
-                              hw_backup_entry **out_entries, size_t *out_count);
-int hw_backup_parse_find_output(const char *json, hw_backup_find_match **out_matches,
-                                size_t *out_count);
+int hw_backup_parse_ls_output(const char *ndjson, const char *target_dir, const char *const *snapshot_paths,
+                              size_t snapshot_path_count, hw_backup_entry **out_entries, size_t *out_count);
+int hw_backup_parse_find_output(const char *json, hw_backup_find_match **out_matches, size_t *out_count);
 
 /* SSH / local connection resolution with fallback to wisp.baby jump host. */
-int hw_backup_resolve_connection(const hw_backup_conn_opts *opts, hw_backup_conn *out, char *err,
-                                 size_t err_cap);
+int hw_backup_resolve_connection(const hw_backup_conn_opts *opts, hw_backup_conn *out, char *err, size_t err_cap);
 
 /* Text renderers matching backup.mjs output format. */
 int hw_backup_render_status_text(const char *status_json, char *out, size_t cap);

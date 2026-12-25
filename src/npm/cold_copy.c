@@ -2023,13 +2023,27 @@ static void fprint_json_esc(FILE *out, const char *s) {
 	if (s) {
 		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
 			switch (*p) {
-			case '"': fputs("\\\"", out); break;
-			case '\\': fputs("\\\\", out); break;
-			case '\b': fputs("\\b", out); break;
-			case '\f': fputs("\\f", out); break;
-			case '\n': fputs("\\n", out); break;
-			case '\r': fputs("\\r", out); break;
-			case '\t': fputs("\\t", out); break;
+			case '"':
+				fputs("\\\"", out);
+				break;
+			case '\\':
+				fputs("\\\\", out);
+				break;
+			case '\b':
+				fputs("\\b", out);
+				break;
+			case '\f':
+				fputs("\\f", out);
+				break;
+			case '\n':
+				fputs("\\n", out);
+				break;
+			case '\r':
+				fputs("\\r", out);
+				break;
+			case '\t':
+				fputs("\\t", out);
+				break;
 			default:
 				if (*p < 0x20)
 					fprintf(out, "\\u%04x", (unsigned)*p);
@@ -2191,8 +2205,8 @@ int hw_cold_main(int argc, char **argv) {
 				fprint_json_esc(stdout, hw_cold_state_str(vol.state));
 				fprintf(stdout, ",\"ok_count\":0,\"corrupt_count\":0,\"missing_count\":0}\n");
 			} else {
-				fprintf(stderr, "%sholywisp cold verify:%s volume is %s; mount it before verifying.\n",
-				        c_red(color), c_reset(color), hw_cold_state_str(vol.state));
+				fprintf(stderr, "%sholywisp cold verify:%s volume is %s; mount it before verifying.\n", c_red(color),
+				        c_reset(color), hw_cold_state_str(vol.state));
 				if (vol.state == HW_COLD_STATE_LOCKED) print_udisks_unlock_hint(&vol, color, stderr);
 			}
 			rc = 1;
@@ -2204,12 +2218,11 @@ int hw_cold_main(int argc, char **argv) {
 				vrc = hw_cold_verify_entries(&lg, &vol, 0, devnull ? devnull : stderr, &ok, &fail, &miss);
 				if (devnull) fclose(devnull);
 				(void)save_both_ledgers(&cfg, &vol, &lg);
-				fprintf(stdout,
-				        "{\"ok\":%s,\"ok_count\":%zu,\"corrupt_count\":%zu,\"missing_count\":%zu}\n",
+				fprintf(stdout, "{\"ok\":%s,\"ok_count\":%zu,\"corrupt_count\":%zu,\"missing_count\":%zu}\n",
 				        vrc == 0 ? "true" : "false", ok, fail, miss);
 			} else {
-				printf("\n%sholywisp cold verify%s  (%zu entries on %s)\n", c_bold(color), c_reset(color),
-				       lg.count, vol.mount_point);
+				printf("\n%sholywisp cold verify%s  (%zu entries on %s)\n", c_bold(color), c_reset(color), lg.count,
+				       vol.mount_point);
 				vrc = hw_cold_verify_entries(&lg, &vol, color, stdout, &ok, &fail, &miss);
 				(void)save_both_ledgers(&cfg, &vol, &lg);
 				printf("  Summary: %s%zu ok%s, %s%zu corrupt%s, %s%zu missing%s\n\n", c_green(color), ok,
@@ -2253,15 +2266,16 @@ int hw_cold_main(int argc, char **argv) {
 					lg.last_pull_at = (int64_t)time(NULL);
 					rc = save_both_ledgers(&cfg, &vol, &lg) == 0 ? 0 : 1;
 					if (as_json) {
-						fprintf(stdout, "{\"ok\":%s,\"marked\":%zu,\"bytes\":%llu,\"path\":",
-						        rc == 0 ? "true" : "false", cnt, (unsigned long long)bytes);
+						fprintf(stdout,
+						        "{\"ok\":%s,\"marked\":%zu,\"bytes\":%llu,\"path\":", rc == 0 ? "true" : "false", cnt,
+						        (unsigned long long)bytes);
 						fprint_json_esc(stdout, target_path);
 						fputs("}\n", stdout);
 					} else {
 						char sz[32];
 						fmt_bytes(bytes, sz, sizeof(sz));
-						printf("  %sCOLD%s  marked %zu files (%s) from %s\n", c_cyan(color), c_reset(color),
-						       cnt, sz, target_path);
+						printf("  %sCOLD%s  marked %zu files (%s) from %s\n", c_cyan(color), c_reset(color), cnt, sz,
+						       target_path);
 					}
 				}
 			} else {
@@ -2273,8 +2287,9 @@ int hw_cold_main(int argc, char **argv) {
 					lg.last_pull_at = (int64_t)time(NULL);
 					rc = save_both_ledgers(&cfg, &vol, &lg) == 0 ? 0 : 1;
 					if (as_json) {
-						fprintf(stdout, "{\"ok\":%s,\"marked\":1,\"bytes\":%llu,\"sha256\":",
-						        rc == 0 ? "true" : "false", (unsigned long long)e.size_bytes);
+						fprintf(stdout,
+						        "{\"ok\":%s,\"marked\":1,\"bytes\":%llu,\"sha256\":", rc == 0 ? "true" : "false",
+						        (unsigned long long)e.size_bytes);
 						fprint_json_esc(stdout, e.sha256);
 						fputs(",\"rel_path\":", stdout);
 						fprint_json_esc(stdout, e.rel_path);

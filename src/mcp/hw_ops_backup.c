@@ -16,14 +16,12 @@
 
 #include "holywisp/buf.h"
 
-#include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <netdb.h>
-#include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -32,12 +30,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
-#include <time.h>
-#include <unistd.h>
 
 #define HW_BACKUP_MAX_BUF       (32 * 1024 * 1024)
 #define HW_BACKUP_PREVIEW_BYTES (512 * 1024)
@@ -124,13 +125,27 @@ static void buf_append_json_str(hw_buf *b, const char *s) {
 	if (s) {
 		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
 			switch (*p) {
-			case '"': buf_append_str(b, "\\\""); break;
-			case '\\': buf_append_str(b, "\\\\"); break;
-			case '\b': buf_append_str(b, "\\b"); break;
-			case '\f': buf_append_str(b, "\\f"); break;
-			case '\n': buf_append_str(b, "\\n"); break;
-			case '\r': buf_append_str(b, "\\r"); break;
-			case '\t': buf_append_str(b, "\\t"); break;
+			case '"':
+				buf_append_str(b, "\\\"");
+				break;
+			case '\\':
+				buf_append_str(b, "\\\\");
+				break;
+			case '\b':
+				buf_append_str(b, "\\b");
+				break;
+			case '\f':
+				buf_append_str(b, "\\f");
+				break;
+			case '\n':
+				buf_append_str(b, "\\n");
+				break;
+			case '\r':
+				buf_append_str(b, "\\r");
+				break;
+			case '\t':
+				buf_append_str(b, "\\t");
+				break;
 			default:
 				if (*p < 0x20) {
 					buf_append_fmt(b, "\\u%04x", (unsigned)*p);
@@ -149,13 +164,27 @@ static void buf_append_json_bytes(hw_buf *b, const char *s, size_t len) {
 	for (size_t i = 0; i < len; i++) {
 		unsigned char c = (unsigned char)s[i];
 		switch (c) {
-		case '"': buf_append_str(b, "\\\""); break;
-		case '\\': buf_append_str(b, "\\\\"); break;
-		case '\b': buf_append_str(b, "\\b"); break;
-		case '\f': buf_append_str(b, "\\f"); break;
-		case '\n': buf_append_str(b, "\\n"); break;
-		case '\r': buf_append_str(b, "\\r"); break;
-		case '\t': buf_append_str(b, "\\t"); break;
+		case '"':
+			buf_append_str(b, "\\\"");
+			break;
+		case '\\':
+			buf_append_str(b, "\\\\");
+			break;
+		case '\b':
+			buf_append_str(b, "\\b");
+			break;
+		case '\f':
+			buf_append_str(b, "\\f");
+			break;
+		case '\n':
+			buf_append_str(b, "\\n");
+			break;
+		case '\r':
+			buf_append_str(b, "\\r");
+			break;
+		case '\t':
+			buf_append_str(b, "\\t");
+			break;
 		default:
 			if (c < 0x20) {
 				buf_append_fmt(b, "\\u%04x", (unsigned)c);
@@ -205,14 +234,30 @@ static const char *j_parse_str_raw(const char *p, char *out, size_t cap) {
 			if (!*p) return NULL;
 			char esc = *p++;
 			switch (esc) {
-			case '"': ch = '"'; break;
-			case '\\': ch = '\\'; break;
-			case '/': ch = '/'; break;
-			case 'b': ch = '\b'; break;
-			case 'f': ch = '\f'; break;
-			case 'n': ch = '\n'; break;
-			case 'r': ch = '\r'; break;
-			case 't': ch = '\t'; break;
+			case '"':
+				ch = '"';
+				break;
+			case '\\':
+				ch = '\\';
+				break;
+			case '/':
+				ch = '/';
+				break;
+			case 'b':
+				ch = '\b';
+				break;
+			case 'f':
+				ch = '\f';
+				break;
+			case 'n':
+				ch = '\n';
+				break;
+			case 'r':
+				ch = '\r';
+				break;
+			case 't':
+				ch = '\t';
+				break;
 			case 'u': {
 				unsigned int code = 0;
 				for (int i = 0; i < 4 && *p; i++) {
@@ -228,7 +273,9 @@ static const char *j_parse_str_raw(const char *p, char *out, size_t cap) {
 				ch = (code < 0x80) ? (unsigned char)code : '?';
 				break;
 			}
-			default: ch = (unsigned char)esc; break;
+			default:
+				ch = (unsigned char)esc;
+				break;
 			}
 		}
 		if (out && pos + 1 < cap) out[pos++] = (char)ch;
@@ -518,12 +565,10 @@ static int entry_cmp(const void *a, const void *b) {
 	int adir = (strcmp(ea->type, "dir") == 0) ? 0 : 1;
 	int bdir = (strcmp(eb->type, "dir") == 0) ? 0 : 1;
 	if (adir != bdir) return adir - bdir;
-	return strcasecmp(ea->name, eb->name) != 0 ? strcasecmp(ea->name, eb->name)
-	                                           : strcmp(ea->name, eb->name);
+	return strcasecmp(ea->name, eb->name) != 0 ? strcasecmp(ea->name, eb->name) : strcmp(ea->name, eb->name);
 }
 
-static int add_unique_entry(hw_backup_entry **arr, size_t *cnt, size_t *cap,
-                            const hw_backup_entry *e) {
+static int add_unique_entry(hw_backup_entry **arr, size_t *cnt, size_t *cap, const hw_backup_entry *e) {
 	if (!e->name[0] || strcmp(e->name, ".") == 0 || strcmp(e->name, "..") == 0) return 0;
 	for (size_t i = 0; i < *cnt; i++) {
 		if (strcmp((*arr)[i].name, e->name) == 0) return 0;
@@ -539,9 +584,8 @@ static int add_unique_entry(hw_backup_entry **arr, size_t *cnt, size_t *cap,
 	return 0;
 }
 
-int hw_backup_parse_ls_output(const char *ndjson, const char *target_dir,
-                              const char *const *snapshot_paths, size_t snapshot_path_count,
-                              hw_backup_entry **out_entries, size_t *out_count) {
+int hw_backup_parse_ls_output(const char *ndjson, const char *target_dir, const char *const *snapshot_paths,
+                              size_t snapshot_path_count, hw_backup_entry **out_entries, size_t *out_count) {
 	if (!out_entries || !out_count) return -1;
 	*out_entries = NULL;
 	*out_count = 0;
@@ -614,13 +658,10 @@ int hw_backup_parse_ls_output(const char *ndjson, const char *target_dir,
 					j_obj_get_str(obj, "struct_type", struct_type, sizeof(struct_type));
 					if (strcmp(msg_type, "snapshot") != 0 && strcmp(struct_type, "snapshot") != 0) {
 						char raw_path[1024] = {0};
-						if (j_obj_get_str(obj, "path", raw_path, sizeof(raw_path)) == 0 &&
-						    raw_path[0]) {
+						if (j_obj_get_str(obj, "path", raw_path, sizeof(raw_path)) == 0 && raw_path[0]) {
 							char item_path[1024];
-							if (hw_backup_normalize_path(raw_path, item_path, sizeof(item_path)) ==
-							        0 &&
-							    strcmp(item_path, norm_dir) != 0 &&
-							    strncmp(item_path, prefix, prefix_len) == 0) {
+							if (hw_backup_normalize_path(raw_path, item_path, sizeof(item_path)) == 0 &&
+							    strcmp(item_path, norm_dir) != 0 && strncmp(item_path, prefix, prefix_len) == 0) {
 								const char *rel = item_path + prefix_len;
 								while (*rel == '/') rel++;
 								if (*rel) {
@@ -630,16 +671,13 @@ int hw_backup_parse_ls_output(const char *ndjson, const char *target_dir,
 									if (!slash) {
 										copy_str(e.name, sizeof(e.name), rel);
 										copy_str(e.path, sizeof(e.path), item_path);
-										if (j_obj_get_str(obj, "type", e.type, sizeof(e.type)) !=
-										        0 ||
-										    !e.type[0]) {
+										if (j_obj_get_str(obj, "type", e.type, sizeof(e.type)) != 0 || !e.type[0]) {
 											copy_str(e.type, sizeof(e.type), "file");
 										}
 										j_obj_get_u64(obj, "size", &e.size);
 										j_obj_get_str(obj, "mtime", e.mtime, sizeof(e.mtime));
 										j_obj_get_str_or_num(obj, "mode", e.mode, sizeof(e.mode));
-										j_obj_get_str(obj, "linktarget", e.linktarget,
-										              sizeof(e.linktarget));
+										j_obj_get_str(obj, "linktarget", e.linktarget, sizeof(e.linktarget));
 									} else {
 										size_t slen = (size_t)(slash - rel);
 										if (slen >= sizeof(e.name)) slen = sizeof(e.name) - 1;
@@ -680,8 +718,7 @@ int hw_backup_parse_ls_output(const char *ndjson, const char *target_dir,
 	return 0;
 }
 
-static int parse_find_batch(const char *batch_obj, hw_backup_find_match **arr, size_t *cnt,
-                            size_t *cap) {
+static int parse_find_batch(const char *batch_obj, hw_backup_find_match **arr, size_t *cnt, size_t *cap) {
 	const char *m = j_obj_find(batch_obj, "matches");
 	if (!m || *m != '[') return 0;
 	const char *p = j_skip_ws(m + 1);
@@ -714,8 +751,7 @@ static int parse_find_batch(const char *batch_obj, hw_backup_find_match **arr, s
 	return 0;
 }
 
-int hw_backup_parse_find_output(const char *json, hw_backup_find_match **out_matches,
-                                size_t *out_count) {
+int hw_backup_parse_find_output(const char *json, hw_backup_find_match **out_matches, size_t *out_count) {
 	if (!out_matches || !out_count) return -1;
 	*out_matches = NULL;
 	*out_count = 0;
@@ -755,8 +791,7 @@ int hw_backup_parse_find_output(const char *json, hw_backup_find_match **out_mat
 
 /* ---------- Process runner (SSH / restic) ---------- */
 
-static int run_cmd_capture(const char *const argv[], hw_buf *stdout_out, hw_buf *stderr_out,
-                           size_t max_bytes) {
+static int run_cmd_capture(const char *const argv[], hw_buf *stdout_out, hw_buf *stderr_out, size_t max_bytes) {
 	int out_p[2] = {-1, -1};
 	int err_p[2] = {-1, -1};
 	if (pipe(out_p) != 0 || pipe(err_p) != 0) {
@@ -831,8 +866,8 @@ static int run_cmd_capture(const char *const argv[], hw_buf *stdout_out, hw_buf 
 	return 1;
 }
 
-static int run_cmd_stream_to_fd(const char *const argv[], int out_fd, uint64_t *bytes_out,
-                                char *err_buf, size_t err_cap) {
+static int run_cmd_stream_to_fd(const char *const argv[], int out_fd, uint64_t *bytes_out, char *err_buf,
+                                size_t err_cap) {
 	int out_p[2] = {-1, -1};
 	int err_p[2] = {-1, -1};
 	if (pipe(out_p) != 0 || pipe(err_p) != 0) {
@@ -922,8 +957,8 @@ static int run_cmd_stream_to_fd(const char *const argv[], int out_fd, uint64_t *
 	return 1;
 }
 
-static int default_ssh_probe(const char *host, const char *identity_file, const char *remote_cmd,
-                             char *stdout_buf, size_t stdout_cap, void *ud) {
+static int default_ssh_probe(const char *host, const char *identity_file, const char *remote_cmd, char *stdout_buf,
+                             size_t stdout_cap, void *ud) {
 	(void)ud;
 	const char *argv[16];
 	int idx = 0;
@@ -975,8 +1010,7 @@ static void discover_ssh_keys(const char *home_dir, char **keys, size_t *cnt, si
 	}
 }
 
-int hw_backup_resolve_connection(const hw_backup_conn_opts *opts, hw_backup_conn *out, char *err,
-                                 size_t err_cap) {
+int hw_backup_resolve_connection(const hw_backup_conn_opts *opts, hw_backup_conn *out, char *err, size_t err_cap) {
 	if (!out) return -1;
 	memset(out, 0, sizeof(*out));
 	if (opts && opts->local) {
@@ -985,9 +1019,7 @@ int hw_backup_resolve_connection(const hw_backup_conn_opts *opts, hw_backup_conn
 		return 0;
 	}
 
-	const char *explicit_host = (opts && opts->host && opts->host[0])
-	                                ? opts->host
-	                                : getenv("HOLYWISP_BACKUP_HOST");
+	const char *explicit_host = (opts && opts->host && opts->host[0]) ? opts->host : getenv("HOLYWISP_BACKUP_HOST");
 	struct {
 		const char *host;
 		int via_jump;
@@ -1038,8 +1070,7 @@ int hw_backup_resolve_connection(const hw_backup_conn_opts *opts, hw_backup_conn
 			char qhost[300], qcmd[300];
 			hw_backup_shell_quote(HW_BACKUP_DEFAULT_HOST, qhost, sizeof(qhost));
 			hw_backup_shell_quote(probe_base, qcmd, sizeof(qcmd));
-			snprintf(remote_probe, sizeof(remote_probe),
-			         "ssh -o BatchMode=yes -o ConnectTimeout=5 %s %s", qhost, qcmd);
+			snprintf(remote_probe, sizeof(remote_probe), "ssh -o BatchMode=yes -o ConnectTimeout=5 %s %s", qhost, qcmd);
 		} else {
 			copy_str(remote_probe, sizeof(remote_probe), probe_base);
 		}
@@ -1060,8 +1091,7 @@ int hw_backup_resolve_connection(const hw_backup_conn_opts *opts, hw_backup_conn
 	}
 
 	for (size_t j = 0; j < key_cnt; j++) free(keys[j]);
-	set_err(err, err_cap,
-	        "Could not connect to divide backups via direct SSH or %s: no matching SSH key",
+	set_err(err, err_cap, "Could not connect to divide backups via direct SSH or %s: no matching SSH key",
 	        HW_BACKUP_DEFAULT_WISP_JUMP_HOST);
 	return -1;
 }
@@ -1090,8 +1120,7 @@ static int client_ensure_conn(hw_backup_client *c, char *err, size_t err_cap) {
 	return 0;
 }
 
-static void build_wrapped_remote_cmd(const hw_backup_conn *conn, const char *remote_cmd,
-                                     hw_buf *out) {
+static void build_wrapped_remote_cmd(const hw_backup_conn *conn, const char *remote_cmd, hw_buf *out) {
 	if (conn->via_wisp_baby) {
 		char qhost[300];
 		hw_backup_shell_quote(HW_BACKUP_DEFAULT_HOST, qhost, sizeof(qhost));
@@ -1112,8 +1141,8 @@ static void build_wrapped_remote_cmd(const hw_backup_conn *conn, const char *rem
 	}
 }
 
-static int client_run_remote_shell(hw_backup_client *c, const char *remote_cmd, hw_buf *stdout_out,
-                                   hw_buf *stderr_out, char *err, size_t err_cap) {
+static int client_run_remote_shell(hw_backup_client *c, const char *remote_cmd, hw_buf *stdout_out, hw_buf *stderr_out,
+                                   char *err, size_t err_cap) {
 	if (client_ensure_conn(c, err, err_cap) != 0) return -1;
 	hw_buf wrapped = {0};
 	build_wrapped_remote_cmd(&c->conn, remote_cmd, &wrapped);
@@ -1145,8 +1174,8 @@ static int client_run_remote_shell(hw_backup_client *c, const char *remote_cmd, 
 	return rc;
 }
 
-static int client_run_restic(hw_backup_client *c, int argc, const char *const *args,
-                             hw_buf *stdout_out, hw_buf *stderr_out, char *err, size_t err_cap) {
+static int client_run_restic(hw_backup_client *c, int argc, const char *const *args, hw_buf *stdout_out,
+                             hw_buf *stderr_out, char *err, size_t err_cap) {
 	if (client_ensure_conn(c, err, err_cap) != 0) return -1;
 	if (c->conn.is_local) {
 		const char *argv[32];
@@ -1175,8 +1204,8 @@ static int client_run_restic(hw_backup_client *c, int argc, const char *const *a
 	return rc;
 }
 
-static int client_stream_dump(hw_backup_client *c, const char *snapshot, const char *path,
-                              int out_fd, uint64_t *bytes_out, char *err, size_t err_cap) {
+static int client_stream_dump(hw_backup_client *c, const char *snapshot, const char *path, int out_fd,
+                              uint64_t *bytes_out, char *err, size_t err_cap) {
 	char snap[128], norm[1024];
 	if (hw_backup_validate_snapshot_id(snapshot, snap, sizeof(snap)) != 0) {
 		set_err(err, err_cap, "Invalid snapshot id: %s", snapshot ? snapshot : "");
@@ -1300,12 +1329,11 @@ static int client_get_status(void *ud, char **out_json, char *err, size_t err_ca
 		return *out_json ? 0 : -1;
 	}
 
-	const char *script =
-	    "echo '@@STATUS@@'; cat /var/backups/divide-backup-status.json 2>/dev/null || echo '{}';"
-	    "echo; echo '@@TIMER@@'; systemctl show divide-backup.timer "
-	    "--property=ActiveState,NextElapseUSecRealtime --no-pager 2>/dev/null || true;"
-	    "echo '@@RSIZE@@'; RCLONE_CONFIG=/root/.config/rclone/rclone.conf "
-	    "rclone size gdrive:divide-backups --json 2>/dev/null || echo '{}'";
+	const char *script = "echo '@@STATUS@@'; cat /var/backups/divide-backup-status.json 2>/dev/null || echo '{}';"
+	                     "echo; echo '@@TIMER@@'; systemctl show divide-backup.timer "
+	                     "--property=ActiveState,NextElapseUSecRealtime --no-pager 2>/dev/null || true;"
+	                     "echo '@@RSIZE@@'; RCLONE_CONFIG=/root/.config/rclone/rclone.conf "
+	                     "rclone size gdrive:divide-backups --json 2>/dev/null || echo '{}'";
 	hw_buf ob = {0}, eb = {0};
 	int rc = client_run_remote_shell(c, script, &ob, &eb, err, err_cap);
 	if (rc != 0) {
@@ -1323,8 +1351,7 @@ static int client_get_status(void *ud, char **out_json, char *err, size_t err_ca
 	const char *t_mark = strstr(raw, "@@TIMER@@");
 	const char *r_mark = strstr(raw, "@@RSIZE@@");
 	const char *status_body = s_mark ? s_mark + strlen("@@STATUS@@") : raw;
-	size_t status_len = t_mark && t_mark > status_body ? (size_t)(t_mark - status_body)
-	                                                   : strlen(status_body);
+	size_t status_len = t_mark && t_mark > status_body ? (size_t)(t_mark - status_body) : strlen(status_body);
 	while (status_len > 0 && isspace((unsigned char)status_body[status_len - 1])) status_len--;
 	while (status_len > 0 && isspace((unsigned char)*status_body)) {
 		status_body++;
@@ -1396,8 +1423,7 @@ static int client_get_status(void *ud, char **out_json, char *err, size_t err_ca
 		buf_append_str(&jb, "null");
 	buf_append_str(&jb, "},\"remoteSize\":");
 	if (has_rsize) {
-		buf_append_fmt(&jb, "{\"count\":%llu,\"bytes\":%llu}", (unsigned long long)rcount,
-		               (unsigned long long)rbytes);
+		buf_append_fmt(&jb, "{\"count\":%llu,\"bytes\":%llu}", (unsigned long long)rcount, (unsigned long long)rbytes);
 	} else {
 		buf_append_str(&jb, "null");
 	}
@@ -1408,8 +1434,7 @@ static int client_get_status(void *ud, char **out_json, char *err, size_t err_ca
 	}
 	buf_append_str(&jb, ",\"resolvedConnection\":{\"host\":");
 	buf_append_json_str(&jb, c->conn.host);
-	buf_append_fmt(&jb, ",\"viaWispBaby\":%s,\"identityFile\":",
-	               c->conn.via_wisp_baby ? "true" : "false");
+	buf_append_fmt(&jb, ",\"viaWispBaby\":%s,\"identityFile\":", c->conn.via_wisp_baby ? "true" : "false");
 	if (id_base)
 		buf_append_json_str(&jb, id_base);
 	else
@@ -1423,9 +1448,8 @@ static int client_get_status(void *ud, char **out_json, char *err, size_t err_ca
 }
 
 static int client_list_dir_entries(hw_backup_client *c, const char *snapshot, const char *dir_path,
-                                   hw_backup_entry **out_entries, size_t *out_count,
-                                   char *out_short_id, size_t short_cap, char *err,
-                                   size_t err_cap) {
+                                   hw_backup_entry **out_entries, size_t *out_count, char *out_short_id,
+                                   size_t short_cap, char *err, size_t err_cap) {
 	char snap[128], norm[1024];
 	if (hw_backup_validate_snapshot_id(snapshot, snap, sizeof(snap)) != 0) {
 		set_err(err, err_cap, "Invalid snapshot id: %s", snapshot ? snapshot : "");
@@ -1457,8 +1481,7 @@ static int client_list_dir_entries(hw_backup_client *c, const char *snapshot, co
 						sshort[sl] = '\0';
 					}
 					int match = (strcmp(snap, "latest") == 0) || (strcmp(sid, snap) == 0) ||
-					            (strcmp(sshort, snap) == 0) ||
-					            (strncmp(sid, snap, strlen(snap)) == 0);
+					            (strcmp(sshort, snap) == 0) || (strncmp(sid, snap, strlen(snap)) == 0);
 					if (match) {
 						if (sshort[0]) copy_str(out_short_id, short_cap, sshort);
 						const char *pa = j_obj_find(p, "paths");
@@ -1487,8 +1510,7 @@ static int client_list_dir_entries(hw_backup_client *c, const char *snapshot, co
 
 	int rc = 0;
 	if (strcmp(norm, "/") == 0) {
-		rc = hw_backup_parse_ls_output("", "/", (const char *const *)snap_paths, sp_cnt,
-		                               out_entries, out_count);
+		rc = hw_backup_parse_ls_output("", "/", (const char *const *)snap_paths, sp_cnt, out_entries, out_count);
 	} else {
 		const char *rargs[] = {"ls", snap, "--json", norm};
 		hw_buf ob = {0}, eb = {0};
@@ -1502,8 +1524,8 @@ static int client_list_dir_entries(hw_backup_client *c, const char *snapshot, co
 			char *raw = dup_buf_str(&ob);
 			hw_buf_free(&ob);
 			hw_buf_free(&eb);
-			rc = hw_backup_parse_ls_output(raw ? raw : "", norm, (const char *const *)snap_paths,
-			                               sp_cnt, out_entries, out_count);
+			rc = hw_backup_parse_ls_output(raw ? raw : "", norm, (const char *const *)snap_paths, sp_cnt, out_entries,
+			                               out_count);
 			free(raw);
 		}
 	}
@@ -1512,8 +1534,8 @@ static int client_list_dir_entries(hw_backup_client *c, const char *snapshot, co
 	return rc;
 }
 
-static int client_list_dir_json(void *ud, const char *snap, const char *path, int force,
-                                char **out_json, char *err, size_t err_cap) {
+static int client_list_dir_json(void *ud, const char *snap, const char *path, int force, char **out_json, char *err,
+                                size_t err_cap) {
 	(void)force;
 	hw_backup_client *c = (hw_backup_client *)ud;
 	hw_backup_entry *entries = NULL;
@@ -1524,8 +1546,7 @@ static int client_list_dir_json(void *ud, const char *snap, const char *path, in
 		set_err(err, err_cap, "Invalid backup path: %s", path ? path : "");
 		return -1;
 	}
-	if (client_list_dir_entries(c, snap, norm, &entries, &cnt, short_id, sizeof(short_id), err,
-	                            err_cap) != 0) {
+	if (client_list_dir_entries(c, snap, norm, &entries, &cnt, short_id, sizeof(short_id), err, err_cap) != 0) {
 		return -1;
 	}
 	hw_buf jb = {0};
@@ -1558,8 +1579,8 @@ static int client_list_dir_json(void *ud, const char *snap, const char *path, in
 	return *out_json ? 0 : -1;
 }
 
-static int client_find_files_json(void *ud, const char *snap_in, const char *query_in,
-                                  char **out_json, char *err, size_t err_cap) {
+static int client_find_files_json(void *ud, const char *snap_in, const char *query_in, char **out_json, char *err,
+                                  size_t err_cap) {
 	hw_backup_client *c = (hw_backup_client *)ud;
 	char snap[128], pat[300];
 	if (hw_backup_validate_snapshot_id(snap_in, snap, sizeof(snap)) != 0) {
@@ -1615,8 +1636,8 @@ static int client_find_files_json(void *ud, const char *snap_in, const char *que
 	return *out_json ? 0 : -1;
 }
 
-static int client_preview_file_json(void *ud, const char *snap_in, const char *path_in,
-                                    size_t max_bytes, char **out_json, char *err, size_t err_cap) {
+static int client_preview_file_json(void *ud, const char *snap_in, const char *path_in, size_t max_bytes,
+                                    char **out_json, char *err, size_t err_cap) {
 	hw_backup_client *c = (hw_backup_client *)ud;
 	char snap[128], norm[1024];
 	if (hw_backup_validate_snapshot_id(snap_in, snap, sizeof(snap)) != 0) {
@@ -1673,14 +1694,12 @@ static int client_preview_file_json(void *ud, const char *snap_in, const char *p
 	return *out_json ? 0 : -1;
 }
 
-static int client_stream_file_cb(void *ud, const char *snap, const char *path, int out_fd,
-                                 char *err, size_t err_cap) {
+static int client_stream_file_cb(void *ud, const char *snap, const char *path, int out_fd, char *err, size_t err_cap) {
 	hw_backup_client *c = (hw_backup_client *)ud;
 	return client_stream_dump(c, snap, path, out_fd, NULL, err, err_cap);
 }
 
-static int client_check_repo_json(void *ud, const char *subset_in, char **out_json, char *err,
-                                  size_t err_cap) {
+static int client_check_repo_json(void *ud, const char *subset_in, char **out_json, char *err, size_t err_cap) {
 	hw_backup_client *c = (hw_backup_client *)ud;
 	char subset[64] = {0};
 	if (subset_in && subset_in[0]) {
@@ -1764,9 +1783,9 @@ int hw_backup_render_status_text(const char *status_json, char *out, size_t cap)
 	               "  Duration   : %s\n"
 	               "  Processed  : %s\n"
 	               "  Added      : %s\n",
-	               host[0] ? host : "divide", repo[0] ? repo : "gdrive:divide-backups",
-	               status[0] ? status : "unknown", short_snap, (unsigned long long)snap_count,
-	               finished[0] ? finished : "unknown", dur_s, proc_s, added_s);
+	               host[0] ? host : "divide", repo[0] ? repo : "gdrive:divide-backups", status[0] ? status : "unknown",
+	               short_snap, (unsigned long long)snap_count, finished[0] ? finished : "unknown", dur_s, proc_s,
+	               added_s);
 
 	const char *rsize = j_obj_find(p, "remoteSize");
 	if (rsize && *rsize == '{') {
@@ -1776,8 +1795,7 @@ int hw_backup_render_status_text(const char *status_json, char *out, size_t cap)
 			char rs[32];
 			hw_backup_format_bytes(rbytes, rs, sizeof(rs));
 			if (has_cnt)
-				buf_append_fmt(&b, "  Drive Size : %s (%llu objects)\n", rs,
-				               (unsigned long long)rcnt);
+				buf_append_fmt(&b, "  Drive Size : %s (%llu objects)\n", rs, (unsigned long long)rcnt);
 			else
 				buf_append_fmt(&b, "  Drive Size : %s (? objects)\n", rs);
 		}
@@ -1791,11 +1809,10 @@ int hw_backup_render_status_text(const char *status_json, char *out, size_t cap)
 		const char *via_p = j_obj_find(rc, "viaWispBaby");
 		int via = (via_p && strncmp(via_p, "true", 4) == 0);
 		if (via) {
-			buf_append_fmt(&b, "  Connection : %s -> %s (key: %s)\n", rhost,
-			               HW_BACKUP_DEFAULT_HOST, rkey[0] ? rkey : "default/agent");
-		} else {
-			buf_append_fmt(&b, "  Connection : %s (key: %s)\n", rhost,
+			buf_append_fmt(&b, "  Connection : %s -> %s (key: %s)\n", rhost, HW_BACKUP_DEFAULT_HOST,
 			               rkey[0] ? rkey : "default/agent");
+		} else {
+			buf_append_fmt(&b, "  Connection : %s (key: %s)\n", rhost, rkey[0] ? rkey : "default/agent");
 		}
 	}
 
@@ -1839,9 +1856,8 @@ int hw_backup_render_status_text(const char *status_json, char *out, size_t cap)
 					j_obj_get_u64(it, "durationSec", &cdur);
 					char ssz[32];
 					hw_backup_format_bytes(staged, ssz, sizeof(ssz));
-					buf_append_fmt(&b, "    CT %-3llu %-10s %-7s %10s  %llus\n",
-					               (unsigned long long)vmid, cname, cst, ssz,
-					               (unsigned long long)cdur);
+					buf_append_fmt(&b, "    CT %-3llu %-10s %-7s %10s  %llus\n", (unsigned long long)vmid, cname, cst,
+					               ssz, (unsigned long long)cdur);
 				}
 				it = j_skip_value(it);
 				if (!it) break;
@@ -2106,8 +2122,8 @@ static void write_all(int fd, const void *data, size_t len) {
 	}
 }
 
-static void send_http_response(int fd, int status, const char *reason, const char *ctype,
-                               const void *body, size_t body_len, const char *extra_hdr) {
+static void send_http_response(int fd, int status, const char *reason, const char *ctype, const void *body,
+                               size_t body_len, const char *extra_hdr) {
 	char hdr[1024];
 	int hlen = snprintf(hdr, sizeof(hdr),
 	                    "HTTP/1.1 %d %s\r\n"
@@ -2191,10 +2207,8 @@ static void handle_http_client(hw_backup_server *srv, int cfd) {
 
 	if (strcmp(method, "GET") == 0 && strcmp(path, "/api/status") == 0) {
 		char *json = NULL;
-		if (be->get_status_json && be->get_status_json(be->ud, &json, err, sizeof(err)) == 0 &&
-		    json) {
-			send_http_response(cfd, 200, "OK", "application/json; charset=utf-8", json,
-			                   strlen(json), NULL);
+		if (be->get_status_json && be->get_status_json(be->ud, &json, err, sizeof(err)) == 0 && json) {
+			send_http_response(cfd, 200, "OK", "application/json; charset=utf-8", json, strlen(json), NULL);
 			free(json);
 		} else {
 			send_http_json_err(cfd, 400, "Bad Request", err[0] ? err : "status failed");
@@ -2208,14 +2222,12 @@ static void handle_http_client(hw_backup_server *srv, int cfd) {
 		query_get_param(query, "force", force_s, sizeof(force_s));
 		int force = (strcmp(force_s, "1") == 0);
 		char *json = NULL;
-		if (be->list_snapshots_json &&
-		    be->list_snapshots_json(be->ud, force, &json, err, sizeof(err)) == 0 && json) {
+		if (be->list_snapshots_json && be->list_snapshots_json(be->ud, force, &json, err, sizeof(err)) == 0 && json) {
 			hw_buf jb = {0};
 			buf_append_str(&jb, "{\"snapshots\":");
 			buf_append_str(&jb, json);
 			buf_append_str(&jb, "}");
-			send_http_response(cfd, 200, "OK", "application/json; charset=utf-8", jb.data, jb.len,
-			                   NULL);
+			send_http_response(cfd, 200, "OK", "application/json; charset=utf-8", jb.data, jb.len, NULL);
 			hw_buf_free(&jb);
 			free(json);
 		} else {
@@ -2243,11 +2255,8 @@ static void handle_http_client(hw_backup_server *srv, int cfd) {
 		}
 		char *json = NULL;
 		if (be->list_dir_json &&
-		    be->list_dir_json(be->ud, snap, norm, strcmp(force_s, "1") == 0, &json, err,
-		                      sizeof(err)) == 0 &&
-		    json) {
-			send_http_response(cfd, 200, "OK", "application/json; charset=utf-8", json,
-			                   strlen(json), NULL);
+		    be->list_dir_json(be->ud, snap, norm, strcmp(force_s, "1") == 0, &json, err, sizeof(err)) == 0 && json) {
+			send_http_response(cfd, 200, "OK", "application/json; charset=utf-8", json, strlen(json), NULL);
 			free(json);
 		} else {
 			send_http_json_err(cfd, 400, "Bad Request", err[0] ? err : "ls failed");
@@ -2272,10 +2281,8 @@ static void handle_http_client(hw_backup_server *srv, int cfd) {
 			return;
 		}
 		char *json = NULL;
-		if (be->find_files_json &&
-		    be->find_files_json(be->ud, snap, pat, &json, err, sizeof(err)) == 0 && json) {
-			send_http_response(cfd, 200, "OK", "application/json; charset=utf-8", json,
-			                   strlen(json), NULL);
+		if (be->find_files_json && be->find_files_json(be->ud, snap, pat, &json, err, sizeof(err)) == 0 && json) {
+			send_http_response(cfd, 200, "OK", "application/json; charset=utf-8", json, strlen(json), NULL);
 			free(json);
 		} else {
 			send_http_json_err(cfd, 400, "Bad Request", err[0] ? err : "find failed");
@@ -2297,11 +2304,8 @@ static void handle_http_client(hw_backup_server *srv, int cfd) {
 		}
 		char *json = NULL;
 		if (be->preview_file_json &&
-		    be->preview_file_json(be->ud, snap, norm, HW_BACKUP_PREVIEW_BYTES, &json, err,
-		                          sizeof(err)) == 0 &&
-		    json) {
-			send_http_response(cfd, 200, "OK", "application/json; charset=utf-8", json,
-			                   strlen(json), NULL);
+		    be->preview_file_json(be->ud, snap, norm, HW_BACKUP_PREVIEW_BYTES, &json, err, sizeof(err)) == 0 && json) {
+			send_http_response(cfd, 200, "OK", "application/json; charset=utf-8", json, strlen(json), NULL);
 			free(json);
 		} else {
 			send_http_json_err(cfd, 400, "Bad Request", err[0] ? err : "preview failed");
@@ -2343,10 +2347,8 @@ static void handle_http_client(hw_backup_server *srv, int cfd) {
 		char subset[64] = {0};
 		query_get_param(query, "subset", subset, sizeof(subset));
 		char *json = NULL;
-		if (be->check_repo_json &&
-		    be->check_repo_json(be->ud, subset, &json, err, sizeof(err)) == 0 && json) {
-			send_http_response(cfd, 200, "OK", "application/json; charset=utf-8", json,
-			                   strlen(json), NULL);
+		if (be->check_repo_json && be->check_repo_json(be->ud, subset, &json, err, sizeof(err)) == 0 && json) {
+			send_http_response(cfd, 200, "OK", "application/json; charset=utf-8", json, strlen(json), NULL);
 			free(json);
 		} else {
 			send_http_json_err(cfd, 400, "Bad Request", err[0] ? err : "check failed");
@@ -2467,28 +2469,27 @@ static int ensure_parent_dir(const char *file_path) {
 }
 
 static void print_backup_usage(FILE *out) {
-	fprintf(out,
-	        "Usage: holywisp backup [explore|status|snapshots|ls|find|cat|pull|check] [ARGS] "
-	        "[options]\n\n"
-	        "Subcommands:\n"
-	        "  explore, ui                 Start local HTTP backup explorer UI (default)\n"
-	        "  status                      Show divide backup status, timer, and Drive size\n"
-	        "  snapshots                   List restic snapshots\n"
-	        "  ls [snapshot] [path]        List entries inside a snapshot path\n"
-	        "  find <pattern>              Search files in snapshot (--snapshot S)\n"
-	        "  cat [snapshot] <path>       Stream decrypted file contents to stdout\n"
-	        "  pull <snap> <path> <dest>   Download decrypted file from snapshot to dest\n"
-	        "  check                       Run restic check (--read-data-subset S)\n\n"
-	        "Options:\n"
-	        "  --host H                    SSH host override (default: " HW_BACKUP_DEFAULT_HOST ")\n"
-	        "  -i KEY                      SSH identity file override\n"
-	        "  --port N                    Explorer HTTP port (default: 8765)\n"
-	        "  --bind ADDR                 Explorer bind address (default: 127.0.0.1)\n"
-	        "  --local                     Use local restic environment instead of SSH\n"
-	        "  --snapshot S                Snapshot id for find (default: latest)\n"
-	        "  --read-data-subset S        Subset for check (e.g. 5%% or 1/20)\n"
-	        "  --json                      Emit JSON output\n"
-	        "  -h, --help                  Show this help\n");
+	fprintf(out, "Usage: holywisp backup [explore|status|snapshots|ls|find|cat|pull|check] [ARGS] "
+	             "[options]\n\n"
+	             "Subcommands:\n"
+	             "  explore, ui                 Start local HTTP backup explorer UI (default)\n"
+	             "  status                      Show divide backup status, timer, and Drive size\n"
+	             "  snapshots                   List restic snapshots\n"
+	             "  ls [snapshot] [path]        List entries inside a snapshot path\n"
+	             "  find <pattern>              Search files in snapshot (--snapshot S)\n"
+	             "  cat [snapshot] <path>       Stream decrypted file contents to stdout\n"
+	             "  pull <snap> <path> <dest>   Download decrypted file from snapshot to dest\n"
+	             "  check                       Run restic check (--read-data-subset S)\n\n"
+	             "Options:\n"
+	             "  --host H                    SSH host override (default: " HW_BACKUP_DEFAULT_HOST ")\n"
+	             "  -i KEY                      SSH identity file override\n"
+	             "  --port N                    Explorer HTTP port (default: 8765)\n"
+	             "  --bind ADDR                 Explorer bind address (default: 127.0.0.1)\n"
+	             "  --local                     Use local restic environment instead of SSH\n"
+	             "  --snapshot S                Snapshot id for find (default: latest)\n"
+	             "  --read-data-subset S        Subset for check (e.g. 5%% or 1/20)\n"
+	             "  --json                      Emit JSON output\n"
+	             "  -h, --help                  Show this help\n");
 }
 
 int hw_backup_main(int argc, char **argv) {
@@ -2561,16 +2562,14 @@ int hw_backup_main(int argc, char **argv) {
 	if (strcmp(op, "explore") == 0 || strcmp(op, "ui") == 0) {
 		hw_backup_server *srv = NULL;
 		int actual_port = 0;
-		if (hw_backup_server_start(bind_addr, port, &backend, &srv, &actual_port, err,
-		                           sizeof(err)) != 0) {
+		if (hw_backup_server_start(bind_addr, port, &backend, &srv, &actual_port, err, sizeof(err)) != 0) {
 			fprintf(stderr, "holywisp backup: %s\n", err[0] ? err : "failed to start server");
 			free(client.snapshots_cache);
 			return 1;
 		}
 		const char *disp = (strcmp(bind_addr, "0.0.0.0") == 0) ? "127.0.0.1" : bind_addr;
 		printf("holyWisp Backup Explorer running at http://%s:%d\n", disp, actual_port);
-		printf("  Backend : %s\n",
-		       local ? "local restic" : (host ? host : "auto SSH (divide / wisp.baby)"));
+		printf("  Backend : %s\n", local ? "local restic" : (host ? host : "auto SSH (divide / wisp.baby)"));
 		if (strcmp(bind_addr, "127.0.0.1") == 0 || strcmp(bind_addr, "localhost") == 0) {
 			printf("  Tunnel  : ssh -L %d:127.0.0.1:%d wisp.baby\n", actual_port, actual_port);
 		}
@@ -2628,8 +2627,7 @@ int hw_backup_main(int argc, char **argv) {
 			hw_backup_entry *entries = NULL;
 			size_t cnt = 0;
 			char sid[128] = {0};
-			if (client_list_dir_entries(&client, snap, dir, &entries, &cnt, sid, sizeof(sid), err,
-			                            sizeof(err)) != 0) {
+			if (client_list_dir_entries(&client, snap, dir, &entries, &cnt, sid, sizeof(sid), err, sizeof(err)) != 0) {
 				fprintf(stderr, "holywisp backup: %s\n", err[0] ? err : "ls failed");
 				rc = 1;
 			} else {
@@ -2651,8 +2649,7 @@ int hw_backup_main(int argc, char **argv) {
 			rc = 1;
 		} else {
 			char *json = NULL;
-			if (client_find_files_json(&client, snapshot_opt, pos[0], &json, err, sizeof(err)) !=
-			    0) {
+			if (client_find_files_json(&client, snapshot_opt, pos[0], &json, err, sizeof(err)) != 0) {
 				fprintf(stderr, "holywisp backup: %s\n", err[0] ? err : "find failed");
 				rc = 1;
 			} else if (as_json) {
@@ -2686,15 +2683,13 @@ int hw_backup_main(int argc, char **argv) {
 		if (!fpath) {
 			fprintf(stderr, "holywisp backup: Usage: holywisp backup cat [snapshot] <path>\n");
 			rc = 1;
-		} else if (client_stream_dump(&client, snap, fpath, STDOUT_FILENO, NULL, err,
-		                              sizeof(err)) != 0) {
+		} else if (client_stream_dump(&client, snap, fpath, STDOUT_FILENO, NULL, err, sizeof(err)) != 0) {
 			fprintf(stderr, "holywisp backup: %s\n", err[0] ? err : "cat failed");
 			rc = 1;
 		}
 	} else if (strcmp(op, "pull") == 0) {
 		if (pos_cnt < 3) {
-			fprintf(stderr,
-			        "holywisp backup: Usage: holywisp backup pull <snapshot> <path> <dest>\n");
+			fprintf(stderr, "holywisp backup: Usage: holywisp backup pull <snapshot> <path> <dest>\n");
 			rc = 1;
 		} else {
 			char resolved[PATH_MAX];
@@ -2714,19 +2709,16 @@ int hw_backup_main(int argc, char **argv) {
 				}
 			}
 			if (ensure_parent_dir(resolved) != 0) {
-				fprintf(stderr, "holywisp backup: cannot create parent dir for %s: %s\n", resolved,
-				        strerror(errno));
+				fprintf(stderr, "holywisp backup: cannot create parent dir for %s: %s\n", resolved, strerror(errno));
 				rc = 1;
 			} else {
 				int fd = open(resolved, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 				if (fd < 0) {
-					fprintf(stderr, "holywisp backup: cannot open %s: %s\n", resolved,
-					        strerror(errno));
+					fprintf(stderr, "holywisp backup: cannot open %s: %s\n", resolved, strerror(errno));
 					rc = 1;
 				} else {
 					uint64_t bytes = 0;
-					int drc = client_stream_dump(&client, pos[0], pos[1], fd, &bytes, err,
-					                             sizeof(err));
+					int drc = client_stream_dump(&client, pos[0], pos[1], fd, &bytes, err, sizeof(err));
 					close(fd);
 					if (drc != 0) {
 						fprintf(stderr, "holywisp backup: %s\n", err[0] ? err : "pull failed");
