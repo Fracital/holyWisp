@@ -552,8 +552,11 @@ void main() {
     col *= mix(1.0, modFactor, fade);
   }
   if (n.y > 0.7 && uTopDecal == 1) {
-    vec4 d = texture(uDecalTex, vUv);
-    col = mix(col, d.rgb, d.a);
+    vec2 duv = (vUv - 0.5) * 1.35 + 0.5;
+    if (duv.x >= 0.0 && duv.x <= 1.0 && duv.y >= 0.0 && duv.y <= 1.0) {
+      vec4 d = texture(uDecalTex, duv);
+      col = mix(col, d.rgb, d.a);
+    }
   }
   if (uUnlit == 1) {
     fragColor = vec4(col, uAlpha);
@@ -687,27 +690,33 @@ export function createStudioWebGLViewport(
     }
   };
 
-  // SpawnLocation decal texture (authentic 8-point sunburst star, zero studs)
+  // Authentic Roblox SpawnLocation decal extracted from RobloxStudio.app (zero studs)
   const decalTex = gl.createTexture()!;
   gl.bindTexture(gl.TEXTURE_2D, decalTex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, createSpawnDecalCanvas());
-  gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+  const decalImg = new Image();
+  decalImg.src = '/studio-textures/spawn_decal.png';
+  decalImg.onload = () => {
+    gl.bindTexture(gl.TEXTURE_2D, decalTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, decalImg);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  };
 
-  // Load real Roblox sky512 cubemap
+  // Load real Roblox sky512 cubemap (?v=2 busts edge/browser cache for rotated up/dn faces)
   const skyTex = gl.createTexture()!;
   let hasSky = false;
   gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
   const skyFaces: Array<{ target: number; file: string }> = [
-    { target: gl.TEXTURE_CUBE_MAP_POSITIVE_X, file: '/studio-textures/sky512_rt.jpg' },
-    { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_X, file: '/studio-textures/sky512_lf.jpg' },
-    { target: gl.TEXTURE_CUBE_MAP_POSITIVE_Y, file: '/studio-textures/sky512_up.jpg' },
-    { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_Y, file: '/studio-textures/sky512_dn.jpg' },
-    { target: gl.TEXTURE_CUBE_MAP_POSITIVE_Z, file: '/studio-textures/sky512_bk.jpg' },
-    { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_Z, file: '/studio-textures/sky512_ft.jpg' },
+    { target: gl.TEXTURE_CUBE_MAP_POSITIVE_X, file: '/studio-textures/sky512_rt.jpg?v=2' },
+    { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_X, file: '/studio-textures/sky512_lf.jpg?v=2' },
+    { target: gl.TEXTURE_CUBE_MAP_POSITIVE_Y, file: '/studio-textures/sky512_up.jpg?v=2' },
+    { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_Y, file: '/studio-textures/sky512_dn.jpg?v=2' },
+    { target: gl.TEXTURE_CUBE_MAP_POSITIVE_Z, file: '/studio-textures/sky512_bk.jpg?v=2' },
+    { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_Z, file: '/studio-textures/sky512_ft.jpg?v=2' },
   ];
   let loadedSkyFaces = 0;
   for (const f of skyFaces) {
@@ -737,6 +746,7 @@ export function createStudioWebGLViewport(
   let suppressNextClick = false;
 
   interface ActiveDrag {
+    mode: 'move' | 'scale' | 'freeform';
     tool: number;
     partId: number;
     axisIdx: number;
@@ -746,6 +756,12 @@ export function createStudioWebGLViewport(
     startT: number;
     startPos: Vec3;
     startSize: Vec3;
+    startClientX: number;
+    startClientY: number;
+    planeY: number;
+    hitOffsetX: number;
+    hitOffsetZ: number;
+    dragged: boolean;
   }
   let activeDrag: ActiveDrag | null = null;
 
@@ -853,38 +869,108 @@ export function createStudioWebGLViewport(
   const onPointerDown = (ev: PointerEvent) => {
     if (ev.button !== 0) return;
     const hit = hitTestGizmo(ev.clientX, ev.clientY);
-    if (!hit) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    const a = AXIS_DEFS[hit.idx];
-    activeDrag = {
-      tool: hit.tool,
-      partId: hit.part.id,
-      axisIdx: hit.idx,
-      axis: a.axis,
-      dir: a.dir,
-      origin: { x: hit.part.x, y: hit.part.y, z: hit.part.z },
-      startT: hit.tAxis,
-      startPos: { x: hit.part.x, y: hit.part.y, z: hit.part.z },
-      startSize: { x: hit.part.sx, y: hit.part.sy, z: hit.part.sz },
-    };
-    hoveredGizmoIdx = hit.idx;
-    canvas.style.cursor = 'grabbing';
-    try { canvas.setPointerCapture(ev.pointerId); } catch {}
+    if (hit) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const a = AXIS_DEFS[hit.idx];
+      activeDrag = {
+        mode: hit.tool === 2 ? 'scale' : 'move',
+        tool: hit.tool,
+        partId: hit.part.id,
+        axisIdx: hit.idx,
+        axis: a.axis,
+        dir: a.dir,
+        origin: { x: hit.part.x, y: hit.part.y, z: hit.part.z },
+        startT: hit.tAxis,
+        startPos: { x: hit.part.x, y: hit.part.y, z: hit.part.z },
+        startSize: { x: hit.part.sx, y: hit.part.sy, z: hit.part.sz },
+        startClientX: ev.clientX,
+        startClientY: ev.clientY,
+        planeY: hit.part.y,
+        hitOffsetX: 0,
+        hitOffsetZ: 0,
+        dragged: true,
+      };
+      hoveredGizmoIdx = hit.idx;
+      canvas.style.cursor = 'grabbing';
+      try { canvas.setPointerCapture(ev.pointerId); } catch {}
+      return;
+    }
+
+    // Freeform drag: grab any non-Baseplate part directly and drag across its horizontal plane
+    if (!lastState || lastState.screen !== 1) return;
+    const { origin, dir } = screenToRay(ev.clientX, ev.clientY);
+    let bestPart: GlStudioPart | null = null;
+    let bestT = Infinity;
+    for (const p of lastState.parts || []) {
+      if (!RENDERABLE_CLASSES.has(p.className) || isBaseplatePart(p)) continue;
+      if ((p.transparency || 0) >= 0.99) continue;
+      const t = rayAABB(origin, dir, p);
+      if (t !== null && t < bestT) {
+        bestT = t;
+        bestPart = p;
+      }
+    }
+    if (bestPart) {
+      const planeT = Math.abs(dir.y) > 1e-4 ? (bestPart.y - origin.y) / dir.y : bestT;
+      const hitX = origin.x + dir.x * planeT;
+      const hitZ = origin.z + dir.z * planeT;
+      activeDrag = {
+        mode: 'freeform',
+        tool: 0,
+        partId: bestPart.id,
+        axisIdx: -1,
+        axis: 0,
+        dir: { x: 1, y: 0, z: 0 },
+        origin: { x: bestPart.x, y: bestPart.y, z: bestPart.z },
+        startT: 0,
+        startPos: { x: bestPart.x, y: bestPart.y, z: bestPart.z },
+        startSize: { x: bestPart.sx, y: bestPart.sy, z: bestPart.sz },
+        startClientX: ev.clientX,
+        startClientY: ev.clientY,
+        planeY: bestPart.y,
+        hitOffsetX: bestPart.x - hitX,
+        hitOffsetZ: bestPart.z - hitZ,
+        dragged: false,
+      };
+      try { canvas.setPointerCapture(ev.pointerId); } catch {}
+    }
   };
 
   const onPointerMove = (ev: PointerEvent) => {
     if (activeDrag) {
+      if (activeDrag.mode === 'freeform') {
+        const moveDist = Math.hypot(ev.clientX - activeDrag.startClientX, ev.clientY - activeDrag.startClientY);
+        if (!activeDrag.dragged && moveDist <= 4) return;
+        if (!activeDrag.dragged) {
+          activeDrag.dragged = true;
+          canvas.style.cursor = 'grabbing';
+          if (lastState?.selectedId !== activeDrag.partId) {
+            callbacks.onSelect(activeDrag.partId);
+          }
+        }
+        ev.preventDefault();
+        const { origin, dir } = screenToRay(ev.clientX, ev.clientY);
+        if (Math.abs(dir.y) > 1e-4) {
+          const t = (activeDrag.planeY - origin.y) / dir.y;
+          if (t > 0 && t < 500) {
+            const nx = snap(origin.x + dir.x * t + activeDrag.hitOffsetX, 0.25);
+            const nz = snap(origin.z + dir.z * t + activeDrag.hitOffsetZ, 0.25);
+            callbacks.onMovePart(activeDrag.partId, nx, activeDrag.startPos.y, nz);
+          }
+        }
+        return;
+      }
       ev.preventDefault();
       const { origin, dir } = screenToRay(ev.clientX, ev.clientY);
       const hit = closestAxisT(origin, dir, activeDrag.origin, activeDrag.dir);
       const delta = snap(hit.tAxis - activeDrag.startT, 0.25);
-      if (activeDrag.tool === 1) {
+      if (activeDrag.mode === 'move') {
         const nx = activeDrag.startPos.x + activeDrag.dir.x * delta;
         const ny = activeDrag.startPos.y + activeDrag.dir.y * delta;
         const nz = activeDrag.startPos.z + activeDrag.dir.z * delta;
         callbacks.onMovePart(activeDrag.partId, nx, ny, nz);
-      } else if (activeDrag.tool === 2) {
+      } else if (activeDrag.mode === 'scale') {
         const sArr = [activeDrag.startSize.x, activeDrag.startSize.y, activeDrag.startSize.z];
         const pArr = [activeDrag.startPos.x, activeDrag.startPos.y, activeDrag.startPos.z];
         const newDim = Math.max(0.25, sArr[activeDrag.axis] + delta);
@@ -903,8 +989,9 @@ export function createStudioWebGLViewport(
 
   const onPointerUp = (ev: PointerEvent) => {
     if (!activeDrag) return;
+    const wasDragged = activeDrag.dragged;
     activeDrag = null;
-    suppressNextClick = true;
+    if (wasDragged) suppressNextClick = true;
     canvas.style.cursor = hoveredGizmoIdx >= 0 ? 'pointer' : 'default';
     try { canvas.releasePointerCapture(ev.pointerId); } catch {}
   };
@@ -1135,8 +1222,8 @@ export function createStudioWebGLViewport(
   return {
     render,
     orbit: (dyaw: number, dpitch: number) => {
-      // Right-drag right turns view right (+yaw); dragging down looks down (-pitch)
-      cam.yaw += dyaw;
+      // studio-native-input passes dyaw = -dx * 0.008; subtracting turns view right when dragging right
+      cam.yaw -= dyaw;
       cam.pitch = clamp(cam.pitch - dpitch, -1.52, 1.52);
     },
     move: (fwd: number, right: number, up: number) => {

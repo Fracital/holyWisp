@@ -1672,6 +1672,17 @@ textarea {
   height: 12px;
   object-fit: contain;
   display: block;
+  filter: brightness(0.28);
+}
+
+[data-studio-theme="dark"] .st-exp-twisty-img,
+[data-studio-theme="dark"] .st-exp-add-btn img {
+  filter: brightness(0.88);
+}
+
+.st-exp-row.is-selected .st-exp-twisty-img,
+.st-exp-row.is-selected .st-exp-add-btn img {
+  filter: brightness(10);
 }
 
 .st-exp-add-btn {
@@ -1693,6 +1704,7 @@ textarea {
   width: 11px;
   height: 11px;
   object-fit: contain;
+  filter: brightness(0.28);
 }
 
 .st-exp-row:hover .st-exp-add-btn,
@@ -2423,19 +2435,19 @@ html[data-studio-theme="dark"] .st-output-ctx-item:hover {
   background: #0077c8;
 }
 
-/* Context Menu (Roblox Studio 0.578 Qt QMenu parity) */
+/* Context Menu (Windows 11 Fluent-clean Roblox Studio parity) */
 .st-ctx-menu,
 .st-ctx-submenu {
   position: fixed;
   z-index: 2500;
-  min-width: 204px;
+  min-width: 210px;
   background: var(--st-menu-bg);
   color: var(--st-menu-fg);
   border: 1px solid var(--st-menu-divider);
-  border-radius: 2px;
-  box-shadow: var(--st-menu-shadow);
-  padding: 2px 0;
-  font-family: 'Segoe UI', 'Source Sans Pro', Arial, sans-serif;
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.1);
+  padding: 4px;
+  font-family: 'Segoe UI Variable', 'Segoe UI', 'Source Sans Pro', Arial, sans-serif;
   font-size: 12px;
 }
 
@@ -2478,16 +2490,17 @@ html[data-studio-theme="dark"] .st-output-ctx-item:hover {
 
 .st-ctx-item {
   width: 100%;
-  height: 22px;
+  height: 26px;
   border: 0;
+  border-radius: 4px;
   background: transparent;
   color: var(--st-menu-fg);
-  padding: 0 8px 0 6px;
+  padding: 0 8px;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: 12px;
-  line-height: 22px;
+  line-height: 26px;
   cursor: pointer;
   text-align: left;
   box-sizing: border-box;
