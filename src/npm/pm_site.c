@@ -45,7 +45,7 @@ int hw_hnpm_pm_deploy_cli(int argc, char **argv);
 #define PM_MAX_FILES_PKG  64
 #define PM_MAX_FILE_BYTES (128u * 1024u)
 
-#define PM_HOLYWISP_ICON_SRC "/home/dev/src/holyWisp/tools/pm-site/brand/holywisp-icloud.png"
+#define PM_HOLYWISP_ICON_SRC "/home/dev/src/holyWisp/tools/pm-site/brand/holywisp.png"
 #define PM_SYSCE_ICON_SRC    "/home/dev/src/holyWisp/src/npm/assets/systemya-blue.svg"
 #define PM_VIBEOS_ICON_SRC   "/home/dev/src/holyWisp/src/npm/assets/vibeos-computer.png"
 #define PM_MW_ICON_SRC       "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png"
@@ -1675,7 +1675,7 @@ const char *hw_pm_site_default_favicon_src(void) {
 
 const char *hw_pm_site_resolve_icon_src(const char *pkg_name) {
 	if (!pkg_name || !pkg_name[0]) return NULL;
-	/* holywisp uses its own square iOS 6 iCloud icon. */
+	/* holywisp uses the rounded holyWisp logo. */
 	if (strcmp(pkg_name, "holywisp") == 0) return PM_HOLYWISP_ICON_SRC;
 	/* estrogen has its own mark (a syringe); it must not take the shared SystemYA icon. */
 	if (strcmp(pkg_name, "@sysce/estrogen") == 0) return PM_ESTROGEN_ICON_SRC;

@@ -4865,7 +4865,7 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 			    "<p>Credentials saved to <code>~/.config/holywisp-ci/ghapp.env</code> and <code>ghapp.pem</code> (mode 0600).</p>"
 			    "<ol style=\"line-height:1.8\">"
 			    "<li><a style=\"color:#58a6ff\" href=\"https://github.com/apps/%s/installations/new\">Install %s on Fracital</a></li>"
-			    "<li><a style=\"color:#58a6ff\" href=\"https://github.com/organizations/Fracital/settings/apps/%s\">Upload the iOS 6 iCloud logo</a></li>"
+			    "<li><a style=\"color:#58a6ff\" href=\"https://github.com/organizations/Fracital/settings/apps/%s\">Upload the holyWisp logo</a></li>"
 			    "</ol>"
 			    "<p><a style=\"color:#58a6ff\" href=\"/\">Back to holywisp-ci</a></p>"
 			    "</body></html>\n",
