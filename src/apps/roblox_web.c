@@ -705,13 +705,8 @@ static int serve_local_template_place(int64_t asset_id, const hw_app_http_req *r
 	char hdr_rule[128];
 	snprintf(hdr_rule, sizeof(hdr_rule), "X-Roblox-Upstream-Rule: %s", rule_name);
 	if (rc != 1) {
-		add_security_headers(resp, 0);
-		add_hdr(resp, "Cache-Control: no-store");
-		add_hdr(resp, hdr_rule);
-		add_hdr(resp, "X-Roblox-Cache: local-template-unavailable");
-		hw_app_http_resp_set_json(
-		    resp, 404, "{\"ok\":false,\"error\":\"official template place is not staged in local store\"}\n");
-		return 1;
+		// Fall through to the authenticated assetdelivery.roblox.com proxy when not staged locally.
+		return 0;
 	}
 
 	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");

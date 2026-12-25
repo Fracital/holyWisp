@@ -263,8 +263,8 @@ static void test_apis_microservices_and_errors(const hw_app_registry *reg) {
 	                (const char *const[]){"\"errors\":[", "\"code\":0", "\"subcode\":0"}, 3);
 	assert_contract(reg, "GET", "/v1/assets/1028606/resellers", NULL, NULL, 401,
 	                (const char *const[]){"\"errors\":[", "\"subcode\":0"}, 2);
-	assert_contract(reg, "GET", "/v1/settings/universe/1818", NULL, NULL, 401,
-	                (const char *const[]){"\"errors\":[", "\"subcode\":0"}, 2);
+	assert_contract(reg, "GET", "/v1/settings/universe/1818", NULL, NULL, 200,
+	                (const char *const[]){"\"isVoiceEnabled\":true", "\"isUniverseEnabledForVoice\":true"}, 2);
 	assert_contract(reg, "GET", "/v1/account/pin", NULL, NULL, 401,
 	                (const char *const[]){"\"errors\":[", "\"subcode\":0"}, 2);
 	assert_contract(reg, "GET", "/v2/passwords/current-status", NULL, NULL, 401,

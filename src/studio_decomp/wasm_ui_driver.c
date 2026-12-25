@@ -635,8 +635,8 @@ static const RbxPluginDef k_plugins[UI_PLUGIN_COUNT] = {
 
 /* ---- Allowed insert object classes ---- */
 static const char *const k_insert_classes[] = {
-    "Part",        "WedgePart", "Sphere", "Cylinder",   "SpawnLocation", "Script",
-    "LocalScript", "Folder",    "Model",  "PointLight", "Sound",         "Decal",
+    "Part",        "WedgePart", "CornerWedgePart", "TrussPart", "Sphere", "Cylinder",   "SpawnLocation", "Seat",
+    "VehicleSeat", "Script",    "LocalScript",     "Folder",    "Model",  "PointLight", "Sound",         "Decal",
 };
 #define INSERT_CLASS_COUNT (uint32_t)(sizeof(k_insert_classes) / sizeof(k_insert_classes[0]))
 
@@ -1036,11 +1036,14 @@ static void ui_build_template_scene(uint32_t tmpl_id) {
 	ui_clear_parts();
 	/* Baseplate */
 	uint8_t br = 100u, bg = 103u, bb = 108u;
-	float bsx = 256.0f, bsy = 4.0f, bsz = 256.0f;
+	float bsx = 2048.0f, bsy = 16.0f, bsz = 2048.0f;
 	if (tmpl_id == 1u) {
 		br = 163u;
 		bg = 162u;
 		bb = 165u;
+		bsx = 512.0f;
+		bsy = 20.0f;
+		bsz = 512.0f;
 	} /* Classic Baseplate */
 	else if (tmpl_id == 2u || tmpl_id == 10u || tmpl_id == 12u) {
 		br = 75u;
@@ -1063,7 +1066,7 @@ static void ui_build_template_scene(uint32_t tmpl_id) {
 		bb = 66u;
 	} /* Homestore floor */
 
-	(void)ui_add_part("Baseplate", "Part", 0.0f, -2.0f, 0.0f, bsx, bsy, bsz, br, bg, bb, 1u, 1u);
+	(void)ui_add_part("Baseplate", "Part", 0.0f, -bsy * 0.5f, 0.0f, bsx, bsy, bsz, br, bg, bb, 1u, 1u);
 	uint32_t spawn_id = ui_add_part("SpawnLocation", "SpawnLocation", 0.0f, 0.5f, 0.0f, 12.0f, 1.0f, 12.0f, 200u, 202u,
 	                                206u, 1u, 1u);
 
@@ -1459,16 +1462,16 @@ static uint32_t ui_handle_verb(uint32_t id) {
 		(void)rbx_studio_wasm_dispatch_verb(3u);
 		ui_push_undo();
 		uint32_t idx = g_ui.part_count;
-		const uint8_t *col = k_part_palette[idx % 8u];
 		char name[UI_PART_NAME_LEN];
 		snprintf(name, sizeof(name), "Part%u", g_ui.next_part_id - ID_PART_BASE + 1u);
 		float px = (float)((int32_t)(idx % 6u) - 2) * 5.0f;
 		float pz = (float)((int32_t)(idx / 6u) - 1) * 5.0f;
-		uint32_t pid = ui_add_part(name, "Part", px, 2.5f, pz, 4.0f, 2.0f, 4.0f, col[0], col[1], col[2], 1u, 1u);
+		float sx = 4.0f, sy = 1.0f, sz = 2.0f;
+		uint32_t pid = ui_add_part(name, "Part", px, sy * 0.5f, pz, sx, sy, sz, 163u, 162u, 165u, 1u, 1u);
 		if (pid) {
 			char vbuf[64];
 			g_ui.selected_id = pid;
-			ui_fmt_vec3(vbuf, sizeof(vbuf), px, 2.5f, pz, 0);
+			ui_fmt_vec3(vbuf, sizeof(vbuf), px, sy * 0.5f, pz, 1);
 			snprintf(msg, sizeof(msg), "Inserted %s at (%s)", name, vbuf);
 			ui_log(msg);
 		}
@@ -2154,28 +2157,36 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 		if (!ui_is_valid_insert_class(arg)) return 0u;
 		ui_push_undo();
 		uint32_t idx = g_ui.part_count;
-		const uint8_t *col = k_part_palette[idx % 8u];
 		char name[UI_PART_NAME_LEN];
 		snprintf(name, sizeof(name), "%s%u", arg, g_ui.next_part_id - ID_PART_BASE + 1u);
 		float px = (float)((int32_t)(idx % 6u) - 2) * 5.0f;
 		float pz = (float)((int32_t)(idx / 6u) - 1) * 5.0f;
-		float sx = 4.0f, sy = 2.0f, sz = 4.0f;
-		uint8_t r = col[0], g = col[1], b = col[2];
+		float sx = 4.0f, sy = 1.0f, sz = 2.0f;
+		uint8_t r = 163u, g = 162u, b = 165u;
 		if (strcmp(arg, "SpawnLocation") == 0) {
-			sx = 12.0f;
+			sx = 6.0f;
 			sy = 1.0f;
-			sz = 12.0f;
-			r = 200u;
-			g = 202u;
-			b = 206u;
+			sz = 6.0f;
+		} else if (strcmp(arg, "CornerWedgePart") == 0 || strcmp(arg, "TrussPart") == 0) {
+			sx = 2.0f;
+			sy = 2.0f;
+			sz = 2.0f;
 		} else if (strcmp(arg, "Sphere") == 0) {
 			sx = 4.0f;
 			sy = 4.0f;
 			sz = 4.0f;
 		} else if (strcmp(arg, "Cylinder") == 0) {
-			sx = 4.0f;
+			sx = 2.0f;
 			sy = 4.0f;
 			sz = 4.0f;
+		} else if (strcmp(arg, "Seat") == 0) {
+			sx = 2.0f;
+			sy = 1.0f;
+			sz = 2.0f;
+		} else if (strcmp(arg, "VehicleSeat") == 0) {
+			sx = 4.0f;
+			sy = 1.0f;
+			sz = 2.0f;
 		} else if (strcmp(arg, "Script") == 0 || strcmp(arg, "LocalScript") == 0 || strcmp(arg, "Folder") == 0 ||
 		           strcmp(arg, "Model") == 0 || strcmp(arg, "PointLight") == 0 || strcmp(arg, "Sound") == 0 ||
 		           strcmp(arg, "Decal") == 0) {
@@ -2183,7 +2194,7 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 			sy = 1.0f;
 			sz = 1.0f;
 		}
-		uint32_t pid = ui_add_part(name, arg, px, 2.5f, pz, sx, sy, sz, r, g, b, 1u, 1u);
+		uint32_t pid = ui_add_part(name, arg, px, sy * 0.5f, pz, sx, sy, sz, r, g, b, 1u, 1u);
 		if (!pid) return 0u;
 		g_ui.selected_id = pid;
 		char msg[UI_OUTPUT_LEN];

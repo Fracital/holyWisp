@@ -1629,7 +1629,6 @@ export function bootStudioWasmUi(): void {
           <div class="st-center-col">
             <div class="st-docstrip" id="st-docstrip">
               <div class="st-doctab is-active" data-doctab="place">
-                ${classSpriteHtml('Workspace', 'workspace', 'st-doctab-icon')}
                 <span class="st-doctab-title" id="st-doctab-title">Baseplate.rbxl</span>
                 <span class="st-doctab-dirty" id="st-doctab-place-dirty" title="Unsaved changes" hidden>●</span>
                 <button type="button" class="st-doctab-close" id="st-doctab-close" title="Close Place (Ctrl+W)">×</button>
@@ -1637,15 +1636,6 @@ export function bootStudioWasmUi(): void {
               <div class="st-docstrip-spacer" id="st-docstrip-spacer"></div>
             </div>
             <div class="st-viewport-wrap" id="st-viewport-wrap">
-              <div class="st-play-banner" id="st-play-banner" hidden>
-                <span class="st-play-banner-dot"></span>
-                <span class="st-play-banner-label" id="st-play-banner-label">Playing (Client)</span>
-                <div class="st-play-banner-actions">
-                  <button type="button" class="st-play-banner-btn" id="st-play-banner-ctx" title="Switch Client/Server view">Current: Client</button>
-                  <button type="button" class="st-play-banner-btn" id="st-play-banner-pause" title="Pause / Resume simulation">Pause</button>
-                  <button type="button" class="st-play-banner-btn is-stop" id="st-play-banner-stop" title="Stop playtest (Shift+F5)">Stop</button>
-                </div>
-              </div>
               <div class="st-view-selector" id="st-view-selector" hidden title="Click an axis to orient camera">
                 <button type="button" data-vs-axis="top">Top</button>
                 <button type="button" data-vs-axis="front">Front</button>
@@ -1768,21 +1758,9 @@ export function bootStudioWasmUi(): void {
     const styleEl = document.createElement('style');
     styleEl.id = 'st-overhaul-styles';
     styleEl.textContent = `
-      /* Dirty indicator on document tabs (layout lives in studio-ui-shell.css at 26px) */
+      /* Dirty indicator on document tabs (layout lives in studio-ui-shell.css) */
       .st-doctab-dirty { color: var(--st-accent, #2f6fbf); font-size: 9px; line-height: 1; flex: 0 0 auto; margin-left: -2px; }
       .st-doctab-dirty[hidden] { display: none; }
-
-      /* Playtest run banner */
-      .st-play-banner { position: absolute; top: 0; left: 0; right: 0; height: 28px; z-index: 25; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: rgba(24, 118, 66, 0.94); color: #fff; font-size: 12px; font-weight: 600; border-bottom: 1px solid rgba(0,0,0,0.28); box-sizing: border-box; }
-      .st-play-banner.is-paused { background: rgba(181, 122, 16, 0.95); }
-      .st-play-banner[hidden] { display: none; }
-      .st-play-banner-dot { width: 8px; height: 8px; border-radius: 50%; background: #7dffb3; flex: 0 0 8px; }
-      .st-play-banner.is-paused .st-play-banner-dot { background: #ffe484; }
-      .st-play-banner-actions { margin-left: auto; display: inline-flex; gap: 6px; }
-      .st-play-banner-btn { height: 20px; padding: 0 8px; border-radius: 2px; border: 1px solid rgba(255,255,255,0.35); background: rgba(0,0,0,0.2); color: #fff; font-size: 11px; cursor: pointer; }
-      .st-play-banner-btn:hover { background: rgba(0,0,0,0.35); }
-      .st-play-banner-btn.is-stop { background: #c53030; border-color: #f56565; }
-      .st-play-banner-btn.is-stop:hover { background: #9b2c2c; }
 
       /* Legacy HTML view selector hidden: WebGL2 ViewSelector cube renders in canvas */
       .st-view-selector { display: none !important; position: absolute; top: 34px; right: 10px; z-index: 15; grid-template-columns: repeat(2, 40px); gap: 3px; padding: 4px; border-radius: 4px; background: rgba(30, 34, 42, 0.84); border: 1px solid rgba(255,255,255,0.18); }
@@ -1868,11 +1846,6 @@ export function bootStudioWasmUi(): void {
   const docTabTitle = document.getElementById('st-doctab-title') as HTMLElement;
   const docTabPlaceDirty = document.getElementById('st-doctab-place-dirty') as HTMLElement;
   const docTabClose = document.getElementById('st-doctab-close') as HTMLButtonElement;
-  const playBannerEl = document.getElementById('st-play-banner') as HTMLElement;
-  const playBannerLabelEl = document.getElementById('st-play-banner-label') as HTMLElement;
-  const playBannerCtxBtn = document.getElementById('st-play-banner-ctx') as HTMLButtonElement;
-  const playBannerPauseBtn = document.getElementById('st-play-banner-pause') as HTMLButtonElement;
-  const playBannerStopBtn = document.getElementById('st-play-banner-stop') as HTMLButtonElement;
   const viewSelectorEl = document.getElementById('st-view-selector') as HTMLElement;
   const scriptEditorEl = document.getElementById('st-script-editor') as HTMLElement;
   const scriptGutterEl = document.getElementById('st-script-gutter') as HTMLElement;
@@ -2262,7 +2235,10 @@ export function bootStudioWasmUi(): void {
       activeDocTab = 'place';
       if (placeTab) placeTab.classList.add('is-active');
       scriptEditorEl.hidden = true;
-      canvas.hidden = playMode;
+      canvas.hidden = playMode && playContextMode !== 'Server';
+      if (!canvas.hidden) {
+        canvas.style.display = '';
+      }
       viewportDirty = true;
       glViewport.markDirty();
     }
@@ -2735,36 +2711,6 @@ export function bootStudioWasmUi(): void {
       applyMarqueeSelection(partIds, additive);
     },
     onMovePart: (id: number, x: number, y: number, z: number) => {
-      if (selectedIds.size > 1 && selectedIds.has(id) && state?.parts) {
-        const cur = state.parts.find((p) => p.id === id);
-        if (cur) {
-          const dx = x - cur.x;
-          const dy = y - cur.y;
-          const dz = z - cur.z;
-          inMultiBroadcast = true;
-          try {
-            dispatchEvent(19, id, `pos=${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
-            if (playMode) {
-              sendBridgeMessage('drag', { partId: id, pos: [x, y, z], patch: { x, y, z } });
-            }
-            for (const otherId of selectedIds) {
-              if (otherId === id) continue;
-              const op = state.parts.find((p) => p.id === otherId);
-              if (!op) continue;
-              const ox = op.x + dx;
-              const oy = op.y + dy;
-              const oz = op.z + dz;
-              dispatchEvent(19, otherId, `pos=${ox.toFixed(2)}, ${oy.toFixed(2)}, ${oz.toFixed(2)}`);
-              if (playMode) {
-                sendBridgeMessage('drag', { partId: otherId, pos: [ox, oy, oz], patch: { x: ox, y: oy, z: oz } });
-              }
-            }
-          } finally {
-            inMultiBroadcast = false;
-          }
-          return;
-        }
-      }
       dispatchEvent(19, id, `pos=${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
       if (playMode) {
         sendBridgeMessage('drag', { partId: id, pos: [x, y, z], patch: { x, y, z } });
@@ -2782,6 +2728,63 @@ export function bootStudioWasmUi(): void {
       if (playMode) {
         sendBridgeMessage('set_prop', { partId: id, patch: { rx, ry, rz } });
       }
+    },
+    onBatchTransform: (ops) => {
+      if (!exp || ops.length === 0) return;
+      for (const op of ops) {
+        if (op.sx !== undefined && op.sy !== undefined && op.sz !== undefined) {
+          exp.rbx_studio_wasm_ui_event(
+            19,
+            op.id,
+            writeScratchString(`size=${op.sx.toFixed(2)}, ${op.sy.toFixed(2)}, ${op.sz.toFixed(2)}`),
+          );
+        }
+        if (op.x !== undefined && op.y !== undefined && op.z !== undefined) {
+          exp.rbx_studio_wasm_ui_event(
+            19,
+            op.id,
+            writeScratchString(`pos=${op.x.toFixed(2)}, ${op.y.toFixed(2)}, ${op.z.toFixed(2)}`),
+          );
+        }
+        if (op.rx !== undefined && op.ry !== undefined && op.rz !== undefined) {
+          exp.rbx_studio_wasm_ui_event(
+            19,
+            op.id,
+            writeScratchString(`rot=${op.rx.toFixed(2)}, ${op.ry.toFixed(2)}, ${op.rz.toFixed(2)}`),
+          );
+        }
+      }
+      const next = syncState();
+      if (playMode) {
+        for (const op of ops) {
+          const hasPos = op.x !== undefined && op.y !== undefined && op.z !== undefined;
+          const hasSize = op.sx !== undefined && op.sy !== undefined && op.sz !== undefined;
+          const hasRot = op.rx !== undefined && op.ry !== undefined && op.rz !== undefined;
+          const patch: Record<string, number> = {};
+          if (hasPos) {
+            patch.x = op.x!;
+            patch.y = op.y!;
+            patch.z = op.z!;
+          }
+          if (hasSize) {
+            patch.sx = op.sx!;
+            patch.sy = op.sy!;
+            patch.sz = op.sz!;
+          }
+          if (hasRot) {
+            patch.rx = op.rx!;
+            patch.ry = op.ry!;
+            patch.rz = op.rz!;
+          }
+          if (hasSize || hasRot) {
+            sendBridgeMessage('set_prop', { partId: op.id, patch });
+          } else if (hasPos) {
+            sendBridgeMessage('drag', { partId: op.id, pos: [op.x!, op.y!, op.z!], patch });
+          }
+        }
+      }
+      viewportDirty = true;
+      if (next) renderProperties(next);
     },
     onToggleLock: (id: number) => {
       if (id < 100) return;
@@ -3229,7 +3232,7 @@ export function bootStudioWasmUi(): void {
         }
         notifyExplorerInserted(rootId);
         extractSkyboxAndMeshes(bytes, prevMaxPartId, rootId);
-        if (state && state.screen === 1 && !playMode && activeDocTab === 'place') {
+        if (state && state.screen === 1 && (!playMode || playContextMode === 'Server') && activeDocTab === 'place') {
           glViewport.render(state, selectedIds);
         }
         logOutput(`Inserted model ${file.name} (${bytes.length} B)`);
@@ -3334,7 +3337,7 @@ export function bootStudioWasmUi(): void {
       for (const id of rigIds) selectedIds.add(id);
       explorerMod?.explorerSetSelection?.(rigIds, { scrollIntoView: true, expandParents: true, syncHost: false });
     }
-    if (state && state.screen === 1 && !playMode && activeDocTab === 'place') {
+    if (state && state.screen === 1 && (!playMode || playContextMode === 'Server') && activeDocTab === 'place') {
       glViewport.render(state, selectedIds);
     }
   }
@@ -4398,7 +4401,7 @@ export function bootStudioWasmUi(): void {
     extractSkyboxAndMeshes(bytes, prevMaxPartId, rootId);
     viewportDirty = true;
     glViewport.markDirty();
-    if (state && state.screen === 1 && !playMode && activeDocTab === 'place') {
+    if (state && state.screen === 1 && (!playMode || playContextMode === 'Server') && activeDocTab === 'place') {
       glViewport.render(state, selectedIds);
     }
     return true;
@@ -4830,27 +4833,24 @@ export function bootStudioWasmUi(): void {
   }
   let prePlaySnapshot: PrePlaySnapshot | null = null;
 
-  function updatePlayBanner(): void {
+  function updatePlayChrome(): void {
+    const dirtyMark = state?.dirty ? ' *' : '';
+    const baseTitle = `${state?.placeTitle || 'Baseplate'}.rbxl${dirtyMark}`;
     if (!playMode || playState === 'stopped') {
-      playBannerEl.hidden = true;
-      playBannerEl.classList.remove('is-paused');
+      docTabTitle.textContent = baseTitle;
+      viewportWrap.classList.remove('is-play-client', 'is-play-server');
       return;
     }
-    const modeTitle =
-      activePlayMode === 'run' ? 'Running' : activePlayMode === 'playHere' ? 'Playing Here' : 'Playing';
-    const stateSuffix = playState === 'paused' ? ' — PAUSED' : '';
-    playBannerLabelEl.textContent = `${modeTitle} (${playContextMode})${stateSuffix}`;
-    playBannerCtxBtn.textContent = `Current: ${playContextMode}`;
-    playBannerPauseBtn.textContent = playState === 'paused' ? 'Resume' : 'Pause';
-    playBannerEl.classList.toggle('is-paused', playState === 'paused');
-    playBannerEl.hidden = false;
+    docTabTitle.textContent = `${baseTitle} - ${playContextMode}`;
+    viewportWrap.classList.toggle('is-play-client', playContextMode === 'Client');
+    viewportWrap.classList.toggle('is-play-server', playContextMode === 'Server');
   }
 
   function togglePlayPause(): void {
     if (!playMode) return;
     playState = playState === 'paused' ? 'running' : 'paused';
     sendBridgeMessage('set_prop', { patch: { paused: playState === 'paused' } });
-    updatePlayBanner();
+    updatePlayChrome();
     logOutput(`Simulation ${playState === 'paused' ? 'paused' : 'resumed'}`);
     if (state) renderRibbon(state);
   }
@@ -4859,14 +4859,38 @@ export function bootStudioWasmUi(): void {
     playContextMode = playContextMode === 'Client' ? 'Server' : 'Client';
     if (playMode) {
       sendBridgeMessage('set_prop', { patch: { context: playContextMode } });
-      updatePlayBanner();
+      if (playContextMode === 'Server') {
+        if (playIframe) {
+          playIframe.style.display = 'none';
+        }
+        canvas.hidden = false;
+        canvas.style.display = '';
+        viewportDirty = true;
+        glViewport.markDirty();
+        updatePlayChrome();
+        if (state) {
+          renderExplorer(state);
+          renderRibbon(state);
+          glViewport.render(state, selectedIds);
+        }
+      } else {
+        canvas.hidden = true;
+        canvas.style.display = 'none';
+        if (playIframe) {
+          playIframe.style.display = '';
+          playIframe.focus();
+        }
+        updatePlayChrome();
+        if (state) {
+          renderExplorer(state);
+          renderRibbon(state);
+        }
+      }
+      logOutput(`Switched simulation context to ${playContextMode}`);
+      return;
     }
     logOutput(`Switched simulation context to ${playContextMode}`);
     if (state) renderRibbon(state);
-  }
-
-  function togglePlayContext(): void {
-    togglePlaySimContext();
   }
 
   function getRibbonDispatchContext(): StudioRibbonDispatchContext {
@@ -4898,9 +4922,11 @@ export function bootStudioWasmUi(): void {
     syncQabPlayButton();
     if (playMode && playIframe) {
       playState = 'running';
-      updatePlayBanner();
+      updatePlayChrome();
       sendInitModeEnvelope(mode);
-      playIframe.focus();
+      if (playContextMode === 'Client') {
+        playIframe.focus();
+      }
       return;
     }
     // Snapshot all unsaved local work before entering playtest so Stop never loses edits
@@ -4928,7 +4954,7 @@ export function bootStudioWasmUi(): void {
     scriptEditorEl.hidden = true;
     viewportWrap.classList.toggle('is-playing', true);
     docStripEl.querySelector('[data-doctab="place"]')?.classList.add('is-playing');
-    updatePlayBanner();
+    updatePlayChrome();
     liveTelemetryStage = 'booting';
     updateTelemetryPill();
     const pid = Number(activePlaceId) > 0 ? activePlaceId : '1818';
@@ -4954,7 +4980,16 @@ export function bootStudioWasmUi(): void {
         iframe.focus();
       }
     });
-    canvas.hidden = true;
+    if (playContextMode === 'Server') {
+      iframe.style.display = 'none';
+      canvas.hidden = false;
+      canvas.style.display = '';
+      viewportDirty = true;
+      glViewport.markDirty();
+    } else {
+      canvas.hidden = true;
+      canvas.style.display = 'none';
+    }
     if (toolboxDragBypassActive) {
       iframe.style.pointerEvents = 'none';
     }
@@ -4969,7 +5004,11 @@ export function bootStudioWasmUi(): void {
       }
     }, 500);
     renderDocTabs();
-    iframe.focus();
+    if (playContextMode === 'Client') {
+      iframe.focus();
+    } else {
+      canvas.focus();
+    }
   }
 
   function stopPlayViewport(): void {
@@ -4979,8 +5018,9 @@ export function bootStudioWasmUi(): void {
     setPlayIframeDragBypass(false);
     closeRibbonSplitMenu();
     clearModalAnchor();
-    updatePlayBanner();
+    updatePlayChrome();
     viewportWrap.classList.toggle('is-playing', false);
+    viewportWrap.classList.remove('is-play-client', 'is-play-server');
     docStripEl.querySelector('[data-doctab="place"]')?.classList.remove('is-playing');
     clearLiveRoomState();
     resetTelemetryPill();
@@ -4988,6 +5028,8 @@ export function bootStudioWasmUi(): void {
       playIframe.remove();
       playIframe = null;
     }
+    canvas.hidden = false;
+    canvas.style.display = '';
     // Restore pre-play unsaved work snapshot so no edits are lost on stop
     if (prePlaySnapshot) {
       localPlaceDirty = localPlaceDirty || prePlaySnapshot.localPlaceDirty;
@@ -7924,7 +7966,7 @@ export function bootStudioWasmUi(): void {
       document.title = 'Roblox Studio';
     } else {
       const dirtyMark = st.dirty ? ' *' : '';
-      docTabTitle.textContent = `${st.placeTitle || 'Baseplate'}.rbxl${dirtyMark}`;
+      updatePlayChrome();
       document.title = `${st.placeTitle || 'Baseplate'}${dirtyMark} - Roblox Studio`;
       renderDocTabs();
       renderRibbon(st);
@@ -8430,7 +8472,7 @@ export function bootStudioWasmUi(): void {
     if (exp) {
       exp.rbx_studio_wasm_step(dt);
     }
-    if (state && state.screen === 1 && !playMode && activeDocTab === 'place') {
+    if (state && state.screen === 1 && (!playMode || playContextMode === 'Server') && activeDocTab === 'place') {
       if (viewportDirty || glViewport.isAnimating()) {
         viewportDirty = false;
         const st = syncState() || state;
@@ -8646,12 +8688,6 @@ export function bootStudioWasmUi(): void {
   });
   docTabClose.addEventListener('click', () => {
     requestClosePlaceTab();
-  });
-  playBannerCtxBtn.addEventListener('click', () => togglePlayContext());
-  playBannerPauseBtn.addEventListener('click', () => togglePlayPause());
-  playBannerStopBtn.addEventListener('click', () => {
-    stopPlayViewport();
-    dispatchEvent(9, 25);
   });
   viewSelectorEl.addEventListener('click', (ev) => {
     const btn = (ev.target as HTMLElement).closest('[data-vs-axis]') as HTMLElement | null;
@@ -8982,20 +9018,23 @@ export function bootStudioWasmUi(): void {
             if (typeof m.prop === 'string' && m.value !== undefined) {
               applyLuauMutationProp(newId, m.prop, m.value, vmIdToWasmId);
             }
-            const inlineProps = [
-              'Position',
-              'Size',
-              'Rotation',
-              'Orientation',
-              'Color',
-              'Color3',
-              'Anchored',
-              'CanCollide',
-              'Transparency',
+            const inlineProps: Array<[string, string[]]> = [
+              ['Position', ['Position', 'position']],
+              ['Size', ['Size', 'size']],
+              ['Rotation', ['Rotation', 'rotation']],
+              ['Orientation', ['Orientation', 'orientation']],
+              ['Color', ['Color', 'color']],
+              ['Color3', ['Color3', 'color3']],
+              ['Anchored', ['Anchored', 'anchored']],
+              ['CanCollide', ['CanCollide', 'canCollide']],
+              ['Transparency', ['Transparency', 'transparency']],
             ];
-            for (const pName of inlineProps) {
-              if (m[pName] !== undefined) {
-                applyLuauMutationProp(newId, pName, m[pName], vmIdToWasmId);
+            for (const [pName, keys] of inlineProps) {
+              for (const k of keys) {
+                if (m[k] !== undefined) {
+                  applyLuauMutationProp(newId, pName, m[k], vmIdToWasmId);
+                  break;
+                }
               }
             }
             touchedScene = true;

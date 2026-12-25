@@ -62,6 +62,20 @@ export interface GlViewportCallbacks {
   onMovePart: (id: number, x: number, y: number, z: number) => void;
   onScalePart: (id: number, sx: number, sy: number, sz: number, x: number, y: number, z: number) => void;
   onRotatePart?: (id: number, rx: number, ry: number, rz: number) => void;
+  onBatchTransform?: (
+    ops: Array<{
+      id: number;
+      x?: number;
+      y?: number;
+      z?: number;
+      sx?: number;
+      sy?: number;
+      sz?: number;
+      rx?: number;
+      ry?: number;
+      rz?: number;
+    }>,
+  ) => void;
   onToggleLock?: (id: number) => void;
   onMarqueeSelect?: (partIds: number[], additive: boolean) => void;
   onContextMenu?: (evt: {
@@ -1901,6 +1915,7 @@ export function createStudioWebGLViewport(
     hitOffsetX: number;
     hitOffsetZ: number;
     dragged: boolean;
+    selectId?: number;
     groupParts: ActiveDragGroupItem[];
     groupIdSet: Set<number>;
   }
@@ -2611,7 +2626,20 @@ export function createStudioWebGLViewport(
       const hitZ = origin.z + dir.z * planeT;
       const expandedParts = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), false);
       const isInExpanded = expandedParts.some((p) => p.id === bestPart!.id);
-      const dragParts = isInExpanded ? expandedParts : [bestPart];
+      let dragParts: GlStudioPart[] = isInExpanded ? expandedParts : [bestPart];
+      let selectId: number | undefined;
+      if (!isInExpanded) {
+        const topModelId = !ev.altKey ? findTopModelOrToolAncestor(lastState, bestPart.id) : null;
+        if (topModelId !== null) {
+          const modelParts = getExpandedSelectedParts(lastState, new Set([topModelId]), false);
+          if (modelParts.length > 0) {
+            dragParts = modelParts;
+          }
+          selectId = topModelId;
+        } else {
+          selectId = bestPart.id;
+        }
+      }
       const dragOrigin: Vec3 = { x: bestPart.x, y: bestPart.y, z: bestPart.z };
       const grp = buildDragGroup(dragParts, dragOrigin);
       activeDrag = {
@@ -2636,6 +2664,7 @@ export function createStudioWebGLViewport(
         hitOffsetX: bestPart.x - hitX,
         hitOffsetZ: bestPart.z - hitZ,
         dragged: false,
+        selectId,
         groupParts: grp.items,
         groupIdSet: grp.idSet,
       };
@@ -2682,12 +2711,18 @@ export function createStudioWebGLViewport(
     if (activeDrag) {
       if (activeDrag.mode === 'freeform') {
         const moveDist = Math.hypot(ev.clientX - activeDrag.startClientX, ev.clientY - activeDrag.startClientY);
-        if (!activeDrag.dragged && moveDist <= 4) return;
+        const dragThreshold = ev.ctrlKey || ev.metaKey || ev.shiftKey ? 8 : 4;
+        if (!activeDrag.dragged && moveDist <= dragThreshold) return;
         if (!activeDrag.dragged) {
           activeDrag.dragged = true;
           canvas.style.cursor = 'grabbing';
-          if (!activeDrag.groupIdSet.has(activeDrag.partId) || !lastSelectedIds.size) {
-            callbacks.onSelect(activeDrag.partId);
+          const targetSelId = activeDrag.selectId ?? activeDrag.partId;
+          if (
+            activeDrag.selectId !== undefined ||
+            !activeDrag.groupIdSet.has(activeDrag.partId) ||
+            !lastSelectedIds.size
+          ) {
+            callbacks.onSelect(targetSelId);
           }
         }
         ev.preventDefault();
@@ -2707,7 +2742,18 @@ export function createStudioWebGLViewport(
         const ny = hit.ny !== 0 ? hit.y + hit.ny * hsy : moveSnap(hit.y);
         const nz = edgeSnap(hit.z + hit.nz * hsz, hsz);
         const dx = nx - activeDrag.startPos.x;
-        const dy = ny - activeDrag.startPos.y;
+        let dy = ny - activeDrag.startPos.y;
+        // Anchor the lowest part in the group flush on upward surfaces so taller/shorter siblings keep offsets.
+        if (hit.ny > 0 && activeDrag.groupParts.length > 0) {
+          let groupMinY = Infinity;
+          for (const gp of activeDrag.groupParts) {
+            const bottomY = gp.startPos.y - gp.startSize.y * 0.5;
+            if (bottomY < groupMinY) groupMinY = bottomY;
+          }
+          if (Number.isFinite(groupMinY)) {
+            dy = hit.y - groupMinY;
+          }
+        }
         const dz = nz - activeDrag.startPos.z;
         let blocked = false;
         if (renderOpts.collisionsEnabled) {
@@ -2719,8 +2765,19 @@ export function createStudioWebGLViewport(
           }
         }
         if (!blocked) {
-          for (const gp of activeDrag.groupParts) {
-            callbacks.onMovePart(gp.id, gp.startPos.x + dx, gp.startPos.y + dy, gp.startPos.z + dz);
+          if (callbacks.onBatchTransform) {
+            callbacks.onBatchTransform(
+              activeDrag.groupParts.map((gp) => ({
+                id: gp.id,
+                x: gp.startPos.x + dx,
+                y: gp.startPos.y + dy,
+                z: gp.startPos.z + dz,
+              })),
+            );
+          } else {
+            for (const gp of activeDrag.groupParts) {
+              callbacks.onMovePart(gp.id, gp.startPos.x + dx, gp.startPos.y + dy, gp.startPos.z + dz);
+            }
           }
         }
         return;
@@ -2737,6 +2794,7 @@ export function createStudioWebGLViewport(
           const dAng = degStep > 0 ? Math.round(dRaw / ((degStep * Math.PI) / 180)) * ((degStep * Math.PI) / 180) : dRaw;
           const isGroup = activeDrag.groupParts.length > 1;
           const useLocal = !isGroup && hasNonZeroEuler(activeDrag.localRot);
+          const rotOps: Array<{ id: number; x?: number; y?: number; z?: number; rx?: number; ry?: number; rz?: number }> = [];
           for (const gp of activeDrag.groupParts) {
             let next: [number, number, number];
             if (useLocal) {
@@ -2746,16 +2804,35 @@ export function createStudioWebGLViewport(
               next[activeDrag.axis] += dAng;
             }
             partRotations.set(gp.id, next);
-            if (isGroup) {
-              const rotatedRel = rotateVecAroundAxis(gp.relPos, activeDrag.axis, dAng);
-              callbacks.onMovePart(
-                gp.id,
-                activeDrag.origin.x + rotatedRel.x,
-                activeDrag.origin.y + rotatedRel.y,
-                activeDrag.origin.z + rotatedRel.z,
-              );
+            if (callbacks.onBatchTransform) {
+              const op: { id: number; x?: number; y?: number; z?: number; rx?: number; ry?: number; rz?: number } = {
+                id: gp.id,
+                rx: next[0],
+                ry: next[1],
+                rz: next[2],
+              };
+              if (isGroup) {
+                const rotatedRel = rotateVecAroundAxis(gp.relPos, activeDrag.axis, dAng);
+                op.x = activeDrag.origin.x + rotatedRel.x;
+                op.y = activeDrag.origin.y + rotatedRel.y;
+                op.z = activeDrag.origin.z + rotatedRel.z;
+              }
+              rotOps.push(op);
+            } else {
+              if (isGroup) {
+                const rotatedRel = rotateVecAroundAxis(gp.relPos, activeDrag.axis, dAng);
+                callbacks.onMovePart(
+                  gp.id,
+                  activeDrag.origin.x + rotatedRel.x,
+                  activeDrag.origin.y + rotatedRel.y,
+                  activeDrag.origin.z + rotatedRel.z,
+                );
+              }
+              callbacks.onRotatePart?.(gp.id, next[0], next[1], next[2]);
             }
-            callbacks.onRotatePart?.(gp.id, next[0], next[1], next[2]);
+          }
+          if (callbacks.onBatchTransform && rotOps.length > 0) {
+            callbacks.onBatchTransform(rotOps);
           }
         }
         return;
@@ -2781,8 +2858,19 @@ export function createStudioWebGLViewport(
           }
         }
         if (!blocked) {
-          for (const gp of activeDrag.groupParts) {
-            callbacks.onMovePart(gp.id, gp.startPos.x + dx, gp.startPos.y + dy, gp.startPos.z + dz);
+          if (callbacks.onBatchTransform) {
+            callbacks.onBatchTransform(
+              activeDrag.groupParts.map((gp) => ({
+                id: gp.id,
+                x: gp.startPos.x + dx,
+                y: gp.startPos.y + dy,
+                z: gp.startPos.z + dz,
+              })),
+            );
+          } else {
+            for (const gp of activeDrag.groupParts) {
+              callbacks.onMovePart(gp.id, gp.startPos.x + dx, gp.startPos.y + dy, gp.startPos.z + dz);
+            }
           }
         }
       } else if (activeDrag.mode === 'scale') {
@@ -2817,7 +2905,13 @@ export function createStudioWebGLViewport(
             pArr[2] += activeDrag.dir.z * actual * 0.5;
           }
           if (!wouldCollide(targetId, pArr[0], pArr[1], pArr[2], nextSize[0], nextSize[1], nextSize[2], activeDrag.groupIdSet)) {
-            callbacks.onScalePart(targetId, nextSize[0], nextSize[1], nextSize[2], pArr[0], pArr[1], pArr[2]);
+            if (callbacks.onBatchTransform) {
+              callbacks.onBatchTransform([
+                { id: targetId, sx: nextSize[0], sy: nextSize[1], sz: nextSize[2], x: pArr[0], y: pArr[1], z: pArr[2] },
+              ]);
+            } else {
+              callbacks.onScalePart(targetId, nextSize[0], nextSize[1], nextSize[2], pArr[0], pArr[1], pArr[2]);
+            }
           }
         } else {
           const anchorDim = Math.max(0.25, ax === 0 ? activeDrag.anchorSize.x : ax === 1 ? activeDrag.anchorSize.y : activeDrag.anchorSize.z);
@@ -2865,8 +2959,22 @@ export function createStudioWebGLViewport(
             updates.push({ id: gp.id, sx: sArr[0], sy: sArr[1], sz: sArr[2], px: pArr[0], py: pArr[1], pz: pArr[2] });
           }
           if (!blocked) {
-            for (const u of updates) {
-              callbacks.onScalePart(u.id, u.sx, u.sy, u.sz, u.px, u.py, u.pz);
+            if (callbacks.onBatchTransform) {
+              callbacks.onBatchTransform(
+                updates.map((u) => ({
+                  id: u.id,
+                  sx: u.sx,
+                  sy: u.sy,
+                  sz: u.sz,
+                  x: u.px,
+                  y: u.py,
+                  z: u.pz,
+                })),
+              );
+            } else {
+              for (const u of updates) {
+                callbacks.onScalePart(u.id, u.sx, u.sy, u.sz, u.px, u.py, u.pz);
+              }
             }
           }
         }
