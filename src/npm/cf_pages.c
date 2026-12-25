@@ -722,13 +722,15 @@ static int cf_resolve_creds(cf_creds *out) {
 		return 0;
 	}
 
+	char hw_user_path[PATH_MAX] = "";
 	char wrangler_path[PATH_MAX] = "";
 	const char *home = getenv("HOME");
 	if (home && home[0]) {
+		snprintf(hw_user_path, sizeof(hw_user_path), "%s/.config/holywisp/cloudflare.toml", home);
 		snprintf(wrangler_path, sizeof(wrangler_path), "%s/.config/.wrangler/config/default.toml", home);
 	}
-	const char *paths[2] = {CF_EDGE_CONFIG, wrangler_path};
-	for (int i = 0; i < 2; i++) {
+	const char *paths[3] = {CF_EDGE_CONFIG, hw_user_path, wrangler_path};
+	for (int i = 0; i < 3; i++) {
 		if (!paths[i][0]) continue;
 		if (parse_toml_creds(paths[i], out) == 0) {
 			if (!out->account_id[0]) {
@@ -744,7 +746,8 @@ static int cf_resolve_creds(cf_creds *out) {
 			return 0;
 		}
 	}
-	fprintf(stderr, "holywisp cf: no Cloudflare credentials found (checked env, %s, %s)\n", CF_EDGE_CONFIG,
+	fprintf(stderr, "holywisp cf: no Cloudflare credentials found (checked env, %s, %s, %s)\n", CF_EDGE_CONFIG,
+	        hw_user_path[0] ? hw_user_path : "~/.config/holywisp/cloudflare.toml",
 	        wrangler_path[0] ? wrangler_path : "~/.config/.wrangler/config/default.toml");
 	return -1;
 }
