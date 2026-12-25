@@ -173,12 +173,180 @@ static void self_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]) {
 	out_hex[64] = '\0';
 }
 
-static const char *self_platform_asset(void) {
-#if defined(__aarch64__) || defined(_M_ARM64)
-	return "holywisp-linux-arm64.tar.gz";
+static const char *self_current_platform(void) {
+#if defined(__linux__)
+#if defined(__aarch64__) || defined(__arm64__)
+	return "linux-arm64";
+#elif defined(__x86_64__) || defined(__amd64__)
+	return "linux-x64";
 #else
-	return "holywisp-linux-x64.tar.gz";
+	return NULL;
 #endif
+#elif defined(__APPLE__)
+#if defined(__aarch64__) || defined(__arm64__)
+	return "darwin-arm64";
+#elif defined(__x86_64__) || defined(__amd64__)
+	return "darwin-x64";
+#else
+	return NULL;
+#endif
+#elif defined(__MINGW32__) || defined(__MINGW64__) || defined(__CYGWIN__)
+#if defined(_M_ARM64) || defined(__aarch64__)
+	return "win32-arm64";
+#elif defined(_M_X64) || defined(__x86_64__)
+	return "win32-x64";
+#else
+	return NULL;
+#endif
+#else
+	return NULL;
+#endif
+}
+
+static const char *self_platform_asset(const char *platform) {
+	if (!platform || !platform[0]) return NULL;
+	if (strcmp(platform, "linux-x64") == 0) return "holywisp-linux-x64.tar.gz";
+	if (strcmp(platform, "linux-arm64") == 0) return "holywisp-linux-arm64.tar.gz";
+	if (strcmp(platform, "darwin-x64") == 0) return "holywisp-darwin-x64.tar.gz";
+	if (strcmp(platform, "darwin-arm64") == 0) return "holywisp-darwin-arm64.tar.gz";
+	if (strcmp(platform, "win32-x64") == 0) return "holywisp-win32-x64.zip";
+	if (strcmp(platform, "win32-arm64") == 0) return "holywisp-win32-arm64.zip";
+	return NULL;
+}
+
+static int self_path_has_dotdot(const char *path) {
+	const char *p = path;
+	while (*p) {
+		const char *sep = p;
+		while (*sep && *sep != '/' && *sep != '\\') sep++;
+		size_t seg_len = (size_t)(sep - p);
+		if (seg_len == 2 && p[0] == '.' && p[1] == '.') return 1;
+		if (!*sep) break;
+		p = sep + 1;
+	}
+	return 0;
+}
+
+/* Selects the holywisp binary member from a newline-delimited archive listing (tar -tzf or unzip -Z1).
+ * Rejects directory entries, absolute paths, and '..' traversal components.
+ * Prefers canonical holywisp-<platform>/<bin>, then flat <bin>, then any relative <prefix>/<bin>. */
+static int self_select_archive_member(const char *listing, const char *platform, char *out_raw, size_t out_raw_cap,
+                                      char *out_norm, size_t out_norm_cap) {
+	if (!listing || !platform || !platform[0] || !out_raw || out_raw_cap == 0 || !out_norm || out_norm_cap == 0) {
+		return -1;
+	}
+	int is_win = strncmp(platform, "win32-", 6) == 0;
+	const char *base_name = is_win ? "holywisp.exe" : "holywisp";
+	char canon[128];
+	int cn = snprintf(canon, sizeof(canon), "holywisp-%s/%s", platform, base_name);
+	if (cn <= 0 || (size_t)cn >= sizeof(canon)) return -1;
+
+	int best_rank = 4;
+	out_raw[0] = '\0';
+	out_norm[0] = '\0';
+
+	const char *p = listing;
+	while (*p) {
+		const char *nl = strchr(p, '\n');
+		size_t llen = nl ? (size_t)(nl - p) : strlen(p);
+		while (llen > 0 && p[llen - 1] == '\r') llen--;
+		if (llen > 0 && llen < 512) {
+			char raw[512];
+			memcpy(raw, p, llen);
+			raw[llen] = '\0';
+			char last = raw[llen - 1];
+			if (last != '/' && last != '\\') {
+				const char *norm = raw;
+				while (norm[0] == '.' && (norm[1] == '/' || norm[1] == '\\')) norm += 2;
+				int is_abs = norm[0] == '/' || norm[0] == '\\' ||
+				             (((norm[0] >= 'a' && norm[0] <= 'z') || (norm[0] >= 'A' && norm[0] <= 'Z')) &&
+				              norm[1] == ':');
+				if (norm[0] && !is_abs && !self_path_has_dotdot(norm)) {
+					char cmp[512];
+					size_t nlen = strlen(norm);
+					if (nlen < sizeof(cmp)) {
+						for (size_t i = 0; i <= nlen; i++) cmp[i] = (norm[i] == '\\') ? '/' : norm[i];
+						const char *slash = strrchr(cmp, '/');
+						const char *bname = slash ? slash + 1 : cmp;
+						if (strcmp(bname, base_name) == 0) {
+							int rank = 3;
+							if (strcmp(cmp, canon) == 0) {
+								rank = 1;
+							} else if (strcmp(cmp, base_name) == 0) {
+								rank = 2;
+							}
+							if (rank < best_rank && strlen(raw) < out_raw_cap && strlen(cmp) < out_norm_cap) {
+								best_rank = rank;
+								memcpy(out_raw, raw, strlen(raw) + 1);
+								memcpy(out_norm, cmp, strlen(cmp) + 1);
+								if (best_rank == 1) return 0;
+							}
+						}
+					}
+				}
+			}
+		}
+		if (!nl) break;
+		p = nl + 1;
+	}
+	return best_rank < 4 ? 0 : -1;
+}
+
+static int self_list_archive(const char *archive_path, int is_zip, char *out_buf, size_t out_cap) {
+	if (!archive_path || !out_buf || out_cap == 0) return -1;
+	if (strchr(archive_path, '\'') != NULL || strlen(archive_path) > 900) return -1;
+	char cmd[1024];
+	int n = is_zip ? snprintf(cmd, sizeof(cmd), "unzip -Z1 '%s' 2>/dev/null", archive_path)
+	               : snprintf(cmd, sizeof(cmd), "tar -tzf '%s' 2>/dev/null", archive_path);
+	if (n <= 0 || (size_t)n >= sizeof(cmd)) return -1;
+	FILE *fp = popen(cmd, "r");
+	if (!fp) return -1;
+	size_t used = 0;
+	while (used + 1 < out_cap) {
+		size_t r = fread(out_buf + used, 1, out_cap - 1 - used, fp);
+		used += r;
+		if (r == 0) break;
+	}
+	out_buf[used] = '\0';
+	int rc = pclose(fp);
+	return (rc == 0 && used > 0) ? 0 : -1;
+}
+
+static int self_write_file(const char *path, const uint8_t *data, size_t len) {
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (fd < 0) return -1;
+	size_t off = 0;
+	while (off < len) {
+		ssize_t w = write(fd, data + off, len - off);
+		if (w < 0) {
+			if (errno == EINTR) continue;
+			close(fd);
+			(void)unlink(path);
+			return -1;
+		}
+		off += (size_t)w;
+	}
+	if (close(fd) != 0) {
+		(void)unlink(path);
+		return -1;
+	}
+	return 0;
+}
+
+static int self_extract_zip_member(const char *archive_path, const char *member, const char *dest_dir) {
+	if (!archive_path || !member || !dest_dir) return -1;
+	if (strchr(archive_path, '\'') != NULL || strchr(member, '\'') != NULL || strchr(dest_dir, '\'') != NULL) {
+		return -1;
+	}
+	char cmd[2048];
+	int n = snprintf(cmd, sizeof(cmd), "unzip -q -o '%s' '%s' -d '%s' 2>/dev/null", archive_path, member, dest_dir);
+	if (n <= 0 || (size_t)n >= sizeof(cmd)) return -1;
+	FILE *fp = popen(cmd, "r");
+	if (!fp) return -1;
+	char drain[256];
+	while (fgets(drain, sizeof(drain), fp)) {
+	}
+	return pclose(fp) == 0 ? 0 : -1;
 }
 
 static int self_parse_sha256sums(const char *sums, const char *asset, char out_hex[65]) {
@@ -371,7 +539,14 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 	if (source_bin && source_bin[0]) {
 		snprintf(staged_path, sizeof(staged_path), "%s", source_bin);
 	} else {
-		const char *asset = self_platform_asset();
+		const char *platform = self_current_platform();
+		const char *asset = self_platform_asset(platform);
+		if (!platform || !asset) {
+			fprintf(stderr, "holywisp self-install: no published release binary for this platform "
+			                "(expected asset pattern holywisp-<platform>.tar.gz or holywisp-<platform>.zip)\n");
+			return 1;
+		}
+		int is_zip = (strlen(asset) > 4 && strcmp(asset + strlen(asset) - 4, ".zip") == 0);
 		char sums_url[512];
 		char rel_base[400];
 		if (strcmp(release_tag, "latest") == 0) {
@@ -426,19 +601,46 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 			return 1;
 		}
 		snprintf(extract_dir, sizeof(extract_dir), "%s/stage-%ld", hw_home, (long)getpid());
-		if (self_mkdir_p(extract_dir) != 0 || hw_hnpm_extract_tar_gz(tgz, tgz_len, extract_dir, 0) != 0) {
-			fprintf(stderr, "holywisp self-install: failed extracting %s\n", asset);
+		if (self_mkdir_p(extract_dir) != 0) {
+			fprintf(stderr, "holywisp self-install: failed creating staging directory %s\n", extract_dir);
 			free(tgz);
 			return 1;
 		}
+		char archive_path[768];
+		int an = snprintf(archive_path, sizeof(archive_path), "%s/%s", extract_dir, asset);
+		if (an <= 0 || (size_t)an >= sizeof(archive_path) || self_write_file(archive_path, tgz, tgz_len) != 0) {
+			fprintf(stderr, "holywisp self-install: failed staging archive %s\n", asset);
+			free(tgz);
+			self_cleanup_stage(extract_dir, NULL);
+			return 1;
+		}
+		char listing[65536];
+		char member_raw[512];
+		char member_norm[512];
+		if (self_list_archive(archive_path, is_zip, listing, sizeof(listing)) != 0 ||
+		    self_select_archive_member(listing, platform, member_raw, sizeof(member_raw), member_norm,
+		                               sizeof(member_norm)) != 0) {
+			fprintf(stderr, "holywisp self-install: archive %s contains no valid %s binary member\n", asset,
+			        is_zip ? "holywisp.exe" : "holywisp");
+			(void)unlink(archive_path);
+			free(tgz);
+			self_cleanup_stage(extract_dir, NULL);
+			return 1;
+		}
+		int extract_rc = is_zip ? self_extract_zip_member(archive_path, member_raw, extract_dir)
+		                        : hw_hnpm_extract_tar_gz(tgz, tgz_len, extract_dir, 0);
+		(void)unlink(archive_path);
 		free(tgz);
-		snprintf(staged_path, sizeof(staged_path), "%s/holywisp", extract_dir);
-		if (access(staged_path, R_OK) != 0) {
-#if defined(__aarch64__) || defined(_M_ARM64)
-			snprintf(staged_path, sizeof(staged_path), "%s/holywisp-linux-arm64/holywisp", extract_dir);
-#else
-			snprintf(staged_path, sizeof(staged_path), "%s/holywisp-linux-x64/holywisp", extract_dir);
-#endif
+		if (extract_rc != 0) {
+			fprintf(stderr, "holywisp self-install: failed extracting %s\n", asset);
+			self_cleanup_stage(extract_dir, NULL);
+			return 1;
+		}
+		int spn = snprintf(staged_path, sizeof(staged_path), "%s/%s", extract_dir, member_norm);
+		if (spn <= 0 || (size_t)spn >= sizeof(staged_path) || access(staged_path, R_OK) != 0) {
+			fprintf(stderr, "holywisp self-install: extracted member '%s' missing from %s\n", member_raw, asset);
+			self_cleanup_stage(extract_dir, staged_path);
+			return 1;
 		}
 	}
 
