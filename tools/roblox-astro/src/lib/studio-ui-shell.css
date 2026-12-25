@@ -2347,24 +2347,26 @@ html[data-studio-theme="dark"] .st-tb-tab img {
 }
 
 .st-exp-filter-wrap {
-  flex: 0 0 30px;
-  height: 30px;
-  padding: 4px 6px 4px 8px;
+  flex: 0 0 32px;
+  height: 32px;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--st-ribbon-border);
   background: var(--st-dock-bg);
   box-sizing: border-box;
+  display: flex;
+  align-items: center;
 }
 
 .st-exp-filter {
   width: 100%;
-  height: 22px;
+  height: 24px;
   margin: 0;
-  padding: 0 7px;
+  padding: 0 8px;
   border: 1px solid var(--st-input-border);
   border-radius: 3px;
   background: var(--st-input-bg);
   color: var(--st-fg);
-  font-size: 11.5px;
+  font-size: 13px;
   outline: none;
   box-sizing: border-box;
 }
@@ -2546,24 +2548,26 @@ html[data-studio-theme="dark"] .st-exp-row.is-selected .st-exp-add-btn:active {
 /* Properties Inspector */
 .st-prop-cat,
 .st-prop-header {
-  height: 26px;
+  height: 24px;
   display: flex;
   align-items: center;
   padding: 0 8px;
   background: var(--st-selection-fill);
   color: var(--st-selection-text);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   border-bottom: 1px solid var(--st-ribbon-border);
+  box-sizing: border-box;
 }
 
 .st-prop-row {
   display: grid;
-  grid-template-columns: 140px 1fr;
-  min-height: 31px;
+  grid-template-columns: minmax(108px, 42%) minmax(0, 1fr);
+  min-height: 26px;
   border-bottom: 1px solid var(--st-ribbon-border);
-  font-size: 14.5px;
-  line-height: 22px;
+  font-size: 13px;
+  line-height: 20px;
+  box-sizing: border-box;
 }
 
 .st-prop-row:nth-child(even) {
@@ -2571,33 +2575,43 @@ html[data-studio-theme="dark"] .st-exp-row.is-selected .st-exp-add-btn:active {
 }
 
 .st-prop-key {
-  padding: 2px 8px;
+  padding: 0 6px 0 18px;
   border-right: 1px solid var(--st-ribbon-border);
   color: var(--st-fg);
+  font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   display: flex;
   align-items: center;
   min-width: 0;
-  line-height: 1.2;
+  line-height: 24px;
 }
 
 .st-prop-val {
-  padding: 1px 4px;
+  padding: 2px 8px 2px 6px;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
+  font-size: 13px;
+}
+
+.st-prop-val input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 48px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--st-accent);
 }
 
 .st-prop-val input[type="checkbox"],
 .st-output-opt-item input[type="checkbox"],
 .st-snap-cb {
-  width: 13px;
-  height: 13px;
-  margin: 0;
-  flex: 0 0 13px;
+  width: 15px;
+  height: 15px;
+  margin: 0 0 0 2px;
+  flex: 0 0 15px;
   display: block;
   accent-color: var(--st-accent);
   vertical-align: middle;
@@ -2612,14 +2626,14 @@ html[data-studio-theme="dark"] .st-snap-cb {
 .st-prop-input {
   width: 100%;
   min-width: 0;
-  height: 19px;
+  height: 22px;
   margin: 0;
   padding: 0 4px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--st-fg);
-  font-size: 11.5px;
-  line-height: 17px;
+  font-size: 13px;
+  line-height: 20px;
   outline: none;
   box-sizing: border-box;
 }
@@ -2641,9 +2655,9 @@ html[data-studio-theme="dark"] .st-snap-cb {
   border-radius: 2px;
   background: var(--st-input-bg);
   color: var(--st-fg);
-  height: 19px;
-  padding: 0 4px;
-  font-size: 11px;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 13px;
   line-height: 1;
   cursor: pointer;
   width: 100%;
@@ -2656,12 +2670,12 @@ html[data-studio-theme="dark"] .st-snap-cb {
 }
 
 .st-prop-swatch {
-  width: 11px;
-  height: 11px;
+  width: 12px;
+  height: 12px;
   display: block;
   border: 1px solid rgba(0, 0, 0, 0.35);
   border-radius: 1px;
-  flex: 0 0 11px;
+  flex: 0 0 12px;
 }
 
 /* Output Dock (Roblox Studio 0.578 sparse chrome) */

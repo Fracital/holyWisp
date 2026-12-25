@@ -1849,21 +1849,22 @@ export function bootStudioWasmUi(): void {
       html[data-studio-theme="dark"] .st-script-highlight .tok-op { color: #cccccc; }
 
       /* Properties panel overhaul widgets */
-      .st-prop-filter-bar { padding: 3px 5px; border-bottom: 1px solid var(--st-ribbon-border); background: var(--st-dock-title-bg); }
-      .st-prop-filter-input { width: 100%; height: 20px; padding: 0 6px; border: 1px solid var(--st-input-border); border-radius: 2px; background: var(--st-input-bg); color: var(--st-fg); font-size: 11px; box-sizing: border-box; }
-      .st-prop-cat-btn { width: 100%; border: 0; text-align: left; cursor: pointer; display: flex; align-items: center; gap: 5px; }
-      .st-prop-readonly { color: var(--st-muted); font-style: italic; font-size: 11px; user-select: text; cursor: default; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .st-prop-select { width: 100%; height: 19px; border: 1px solid var(--st-input-border); border-radius: 2px; background: var(--st-input-bg); color: var(--st-fg); font-size: 11px; padding: 0 2px; box-sizing: border-box; }
-      .st-prop-color-row { display: flex; align-items: center; gap: 4px; width: 100%; min-width: 0; }
-      .st-prop-swatch-btn { width: 18px; height: 18px; flex: 0 0 18px; padding: 1px; border: 1px solid var(--st-input-border); border-radius: 2px; background: var(--st-input-bg); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+      .st-prop-filter-bar { padding: 4px 8px; height: 32px; box-sizing: border-box; border-bottom: 1px solid var(--st-ribbon-border); background: var(--st-dock-bg); display: flex; align-items: center; }
+      .st-prop-filter-input { width: 100%; height: 24px; padding: 0 8px; border: 1px solid var(--st-input-border); border-radius: 3px; background: var(--st-input-bg); color: var(--st-fg); font-size: 13px; box-sizing: border-box; }
+      .st-prop-cat-btn { width: 100%; border: 0; text-align: left; cursor: pointer; display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; font-size: 13px; }
+      .st-prop-readonly { color: var(--st-muted); font-style: italic; font-size: 13px; padding: 0 4px; line-height: 22px; user-select: text; cursor: default; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .st-prop-select { width: 100%; height: 22px; border: 1px solid var(--st-input-border); border-radius: 2px; background: var(--st-input-bg); color: var(--st-fg); font-size: 13px; padding: 0 4px; box-sizing: border-box; }
+      .st-prop-color-row { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+      .st-prop-swatch-btn { width: 20px; height: 20px; flex: 0 0 20px; padding: 1px; border: 1px solid var(--st-input-border); border-radius: 2px; background: var(--st-input-bg); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
       .st-prop-swatch-btn > span { width: 100%; height: 100%; display: block; border-radius: 1px; }
-      .st-prop-hex-input { flex: 1 1 auto; min-width: 0; font-family: Consolas, monospace; font-size: 11px; }
-      .st-prop-range-pair { display: flex; align-items: center; gap: 3px; width: 100%; }
-      .st-prop-range-pair input { flex: 1 1 0; min-width: 0; }
+      .st-prop-hex-input { flex: 1 1 auto; min-width: 0; font-family: Consolas, monospace; font-size: 12.5px; height: 22px; }
+      .st-prop-range-pair { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+      .st-prop-range-pair input[type="range"] { flex: 1 1 auto; min-width: 48px; height: 16px; }
+      .st-prop-range-pair input[type="number"], .st-prop-range-pair span { flex: 0 0 42px; text-align: right; font-variant-numeric: tabular-nums; font-size: 12.5px; }
       .st-prop-udim-wrap { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 2px 0; }
-      .st-prop-udim-top { display: flex; align-items: center; gap: 4px; font-size: 11px; }
+      .st-prop-udim-top { display: flex; align-items: center; gap: 4px; font-size: 12.5px; }
       .st-prop-udim-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; width: 100%; }
-      .st-prop-udim-cell { height: 18px; border: 1px solid var(--st-input-border); border-radius: 2px; background: var(--st-input-bg); color: var(--st-fg); font-size: 10px; padding: 0; cursor: pointer; text-align: center; }
+      .st-prop-udim-cell { height: 22px; border: 1px solid var(--st-input-border); border-radius: 2px; background: var(--st-input-bg); color: var(--st-fg); font-size: 11.5px; padding: 0; cursor: pointer; text-align: center; }
       .st-prop-udim-cell:hover { border-color: var(--st-accent, #2f6fbf); }
       .st-prop-udim-cell.is-active { background: var(--st-accent, #2f6fbf); color: #fff; border-color: var(--st-accent, #2f6fbf); font-weight: 600; }
       .st-spectrum-pop { position: fixed; z-index: 1500; width: 224px; padding: 8px; border-radius: 4px; background: var(--st-dock-bg, #fff); color: var(--st-fg, #1f1f1f); border: 1px solid var(--st-doctab-border, #b6b6b6); box-shadow: 0 6px 20px rgba(0,0,0,0.28); display: flex; flex-direction: column; gap: 6px; font-size: 11px; }
