@@ -250,7 +250,7 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
             studioHotStarted = false;
           });
       }
-      document.querySelectorAll('a[href="/studiomac"], a[href^="/studiomac?"]').forEach((el) => {
+      document.querySelectorAll('a[href="/studiomac-xnu"], a[href^="/studiomac-xnu?"]').forEach((el) => {
         el.addEventListener('pointerenter', warmStudioHot, { once: true, passive: true });
         el.addEventListener('focus', warmStudioHot, { once: true, passive: true });
       });

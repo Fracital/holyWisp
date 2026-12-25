@@ -837,10 +837,276 @@ export function rewriteToolboxThumbUrl(raw: string | undefined): string {
     if (host === 'thumbnails.rbxcdn.com') {
       return `/stomp/up/thumb${u.pathname}${u.search}${u.hash}`;
     }
+    if (
+      host === 'assetdelivery.roblox.com' ||
+      ((host === 'www.roblox.com' || host === 'roblox.com' || host === 'assetgame.roblox.com') &&
+        /^\/(?:v1\/)?asset\/?$/i.test(u.pathname))
+    ) {
+      const id = u.searchParams.get('id');
+      const hash = u.searchParams.get('hash');
+      if (id && /^\d+$/.test(id)) return `/v1/asset/?id=${encodeURIComponent(id)}`;
+      if (hash && /^[0-9a-f]{32}$/i.test(hash)) return `/v1/asset/?hash=${encodeURIComponent(hash.toLowerCase())}`;
+      return `/v1/asset/${u.search}`;
+    }
   } catch {
     // leave malformed URLs untouched so fallback icon can handle them
   }
   return s;
+}
+
+const NEGATIVE_CACHE_STATUSES = new Set<number>([401, 403, 404]);
+const HEX32_RE = /^[0-9a-f]{32}$/i;
+const DIGITS_RE = /^\d+$/;
+
+export interface ToolboxAssetFetchMeta {
+  name?: string;
+  category?: string;
+  hash?: string;
+}
+
+export interface ToolboxAssetFetchResult {
+  ok: boolean;
+  status: number;
+  bytes?: Uint8Array;
+  error?: string;
+  cached: boolean;
+  /** True at most once per asset key per page session so Output logs one line per id, not per attempt. */
+  shouldLogFailure: boolean;
+  /** Formatted Output-panel message when ok is false. */
+  logMessage?: string;
+}
+
+interface AssetKeyInfo {
+  key: string;
+  url: string;
+  displayId: string;
+}
+
+/**
+ * Resolve an asset id, 32-hex MD5 hash, rbxassetid:// ref, or Roblox assetdelivery URL
+ * to the site's same-origin proxied `/v1/asset/` path (never direct cross-origin assetdelivery.roblox.com).
+ */
+export function buildToolboxAssetUrl(
+  assetIdOrRef: number | string,
+  opts?: { hash?: string },
+): string {
+  return resolveAssetKeyInfo(assetIdOrRef, opts?.hash)?.url ?? '';
+}
+
+function resolveAssetKeyInfo(
+  assetIdOrRef: number | string,
+  explicitHash?: string,
+): AssetKeyInfo | null {
+  const hashClean = String(explicitHash || '').trim();
+  if (hashClean && HEX32_RE.test(hashClean)) {
+    const h = hashClean.toLowerCase();
+    return { key: `hash:${h}`, url: `/v1/asset/?hash=${encodeURIComponent(h)}`, displayId: h };
+  }
+  if (typeof assetIdOrRef === 'number') {
+    if (!Number.isFinite(assetIdOrRef) || assetIdOrRef <= 0) return null;
+    const id = String(Math.trunc(assetIdOrRef));
+    return { key: `id:${id}`, url: `/v1/asset/?id=${encodeURIComponent(id)}`, displayId: id };
+  }
+  const raw = String(assetIdOrRef || '').trim();
+  if (!raw) return null;
+  if (DIGITS_RE.test(raw) && Number(raw) > 0) {
+    return { key: `id:${raw}`, url: `/v1/asset/?id=${encodeURIComponent(raw)}`, displayId: raw };
+  }
+  if (HEX32_RE.test(raw)) {
+    const h = raw.toLowerCase();
+    return { key: `hash:${h}`, url: `/v1/asset/?hash=${encodeURIComponent(h)}`, displayId: h };
+  }
+  const rbxId = raw.match(/^rbxassetid:\/\/(\d+)$/i);
+  if (rbxId) {
+    return { key: `id:${rbxId[1]}`, url: `/v1/asset/?id=${encodeURIComponent(rbxId[1])}`, displayId: rbxId[1] };
+  }
+  try {
+    const u = new URL(raw, 'https://roblox.in.net');
+    const id = u.searchParams.get('id');
+    const hash = u.searchParams.get('hash');
+    if (id && DIGITS_RE.test(id) && Number(id) > 0) {
+      return { key: `id:${id}`, url: `/v1/asset/?id=${encodeURIComponent(id)}`, displayId: id };
+    }
+    if (hash && HEX32_RE.test(hash)) {
+      const h = hash.toLowerCase();
+      return { key: `hash:${h}`, url: `/v1/asset/?hash=${encodeURIComponent(h)}`, displayId: h };
+    }
+    const pathId = u.pathname.match(/^\/v[12]\/assets?\/(\d+)(?:\/|$)/i);
+    if (pathId) {
+      return {
+        key: `id:${pathId[1]}`,
+        url: `/v1/asset/?id=${encodeURIComponent(pathId[1])}`,
+        displayId: pathId[1],
+      };
+    }
+    const pathHash = u.pathname.match(/^\/v[12]\/assets?\/by-hash\/([0-9a-f]{32})(?:\/|$)/i);
+    if (pathHash) {
+      const h = pathHash[1].toLowerCase();
+      return { key: `hash:${h}`, url: `/v1/asset/?hash=${encodeURIComponent(h)}`, displayId: h };
+    }
+  } catch {
+    // ignore unparseable refs
+  }
+  return null;
+}
+
+function formatAssetFailureLog(
+  displayId: string,
+  status: number,
+  error: string,
+  meta?: ToolboxAssetFetchMeta,
+): string {
+  const label = (meta?.name || '').trim().slice(0, 44) || meta?.category || 'asset';
+  if (status === 401) {
+    return `Asset ${displayId} (${label}) requires a Roblox .ROBLOSECURITY cookie on assetdelivery.roblox.com (HTTP 401)`;
+  }
+  if (status > 0) {
+    return `Failed to fetch asset ${displayId} (${label}): HTTP ${status}`;
+  }
+  return `Failed to fetch asset ${displayId} (${label}): ${error}`;
+}
+
+// Session-scoped asset & thumbnail caches (survive Toolbox remounts for the page lifetime)
+const assetBytesCache = new Map<string, Uint8Array>();
+const assetInFlight = new Map<string, Promise<ToolboxAssetFetchResult>>();
+const assetNegativeCache = new Map<string, { status: number; error: string }>();
+const assetLoggedFailureKeys = new Set<string>();
+const failedThumbUrls = new Set<string>();
+
+/** Synchronous check for whether an asset id/hash already failed with 401/403/404 in this session. */
+export function isToolboxAssetUnavailable(
+  assetIdOrRef: number | string,
+  opts?: { hash?: string },
+): boolean {
+  const info = resolveAssetKeyInfo(assetIdOrRef, opts?.hash);
+  return info ? assetNegativeCache.has(info.key) : false;
+}
+
+/**
+ * Fetch a Toolbox asset at most once per page session:
+ * - Positive cache for resolved payloads
+ * - In-flight promise dedupe (one HTTP request per id/hash)
+ * - Negative cache for HTTP 401/403/404 (never retried in the same session)
+ * - `shouldLogFailure` is true at most once per asset id/hash per session
+ */
+export async function fetchToolboxAsset(
+  assetIdOrRef: number | string,
+  meta?: ToolboxAssetFetchMeta,
+): Promise<ToolboxAssetFetchResult> {
+  const info = resolveAssetKeyInfo(assetIdOrRef, meta?.hash);
+  if (!info) {
+    return {
+      ok: false,
+      status: 0,
+      error: 'invalid asset id',
+      cached: false,
+      shouldLogFailure: true,
+      logMessage: `Toolbox error: invalid assetId for "${(meta?.name || 'asset').trim().slice(0, 44)}"`,
+    };
+  }
+
+  const cachedBytes = assetBytesCache.get(info.key);
+  if (cachedBytes) {
+    return {
+      ok: true,
+      status: 200,
+      bytes: cachedBytes,
+      cached: true,
+      shouldLogFailure: false,
+    };
+  }
+
+  const neg = assetNegativeCache.get(info.key);
+  if (neg) {
+    return {
+      ok: false,
+      status: neg.status,
+      error: neg.error,
+      cached: true,
+      shouldLogFailure: false,
+      logMessage: formatAssetFailureLog(info.displayId, neg.status, neg.error, meta),
+    };
+  }
+
+  const existing = assetInFlight.get(info.key);
+  if (existing) {
+    const res = await existing;
+    return { ...res, cached: true, shouldLogFailure: false };
+  }
+
+  const promise = (async (): Promise<ToolboxAssetFetchResult> => {
+    try {
+      const resp = await fetch(info.url, {
+        credentials: 'same-origin',
+        referrerPolicy: 'strict-origin-when-cross-origin',
+      });
+      if (!resp.ok) {
+        const status = resp.status;
+        const error = `HTTP ${status}`;
+        if (NEGATIVE_CACHE_STATUSES.has(status)) {
+          assetNegativeCache.set(info.key, { status, error });
+        }
+        const firstLog = !assetLoggedFailureKeys.has(info.key);
+        if (firstLog) assetLoggedFailureKeys.add(info.key);
+        return {
+          ok: false,
+          status,
+          error,
+          cached: false,
+          shouldLogFailure: firstLog,
+          logMessage: formatAssetFailureLog(info.displayId, status, error, meta),
+        };
+      }
+      const ab = await resp.arrayBuffer();
+      if (!ab || ab.byteLength === 0) {
+        const firstLog = !assetLoggedFailureKeys.has(info.key);
+        if (firstLog) assetLoggedFailureKeys.add(info.key);
+        return {
+          ok: false,
+          status: resp.status,
+          error: 'empty response',
+          cached: false,
+          shouldLogFailure: firstLog,
+          logMessage: `Asset ${info.displayId} (${(meta?.name || '').trim().slice(0, 44) || meta?.category || 'asset'}) returned empty response`,
+        };
+      }
+      const bytes = new Uint8Array(ab);
+      assetBytesCache.set(info.key, bytes);
+      return {
+        ok: true,
+        status: resp.status,
+        bytes,
+        cached: false,
+        shouldLogFailure: false,
+      };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      const firstLog = !assetLoggedFailureKeys.has(info.key);
+      if (firstLog) assetLoggedFailureKeys.add(info.key);
+      return {
+        ok: false,
+        status: 0,
+        error,
+        cached: false,
+        shouldLogFailure: firstLog,
+        logMessage: formatAssetFailureLog(info.displayId, 0, error, meta),
+      };
+    } finally {
+      assetInFlight.delete(info.key);
+    }
+  })();
+
+  assetInFlight.set(info.key, promise);
+  return promise;
+}
+
+/** Reset session asset & thumbnail caches (intended for tests). */
+export function clearToolboxAssetCaches(): void {
+  assetBytesCache.clear();
+  assetInFlight.clear();
+  assetNegativeCache.clear();
+  assetLoggedFailureKeys.clear();
+  failedThumbUrls.clear();
 }
 
 function fallbackIconForCategory(cat: ToolboxCategory): string {
@@ -1017,13 +1283,16 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     if (destroyed) return;
     const el = ensureHoverPreviewEl();
     const existingImg = anchorEl.querySelector<HTMLImageElement>('.st-tb-thumb-wrap img');
+    const rawThumb = rewriteToolboxThumbUrl(item.thumbnailUrl);
+    const usableThumb = rawThumb && !failedThumbUrls.has(rawThumb) ? rawThumb : '';
+    const fallbackSrc = fallbackIconForCategory(item.category || activeCategory);
     const imgSrc =
       (existingImg && existingImg.complete && existingImg.naturalWidth > 0
         ? existingImg.currentSrc || existingImg.src
         : '') ||
-      rewriteToolboxThumbUrl(item.thumbnailUrl) ||
-      fallbackIconForCategory(item.category || activeCategory);
-    const isFallback = Boolean(existingImg?.classList.contains('is-fallback'));
+      usableThumb ||
+      fallbackSrc;
+    const isFallback = Boolean(existingImg?.classList.contains('is-fallback')) || imgSrc === fallbackSrc;
     const up = Math.max(0, Number(item.voteUp || 0));
     const down = Math.max(0, Number(item.voteDown || 0));
     const total = up + down;
@@ -1037,6 +1306,14 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     img.className = isFallback ? 'st-tb-hover-preview-img is-fallback' : 'st-tb-hover-preview-img';
     img.src = imgSrc;
     img.alt = '';
+    if (!isFallback && usableThumb) {
+      img.addEventListener('error', () => {
+        failedThumbUrls.add(usableThumb);
+        if (img.src.endsWith(fallbackSrc)) return;
+        img.src = fallbackSrc;
+        img.classList.add('is-fallback');
+      });
+    }
     imgWrap.appendChild(img);
     el.appendChild(imgWrap);
 
@@ -1096,16 +1373,20 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     const ghost = document.createElement('div');
     ghost.className = 'st-tb-drag-ghost';
     const existingImg = sourceEl.querySelector<HTMLImageElement>('.st-tb-thumb-wrap img');
+    const rawThumb = rewriteToolboxThumbUrl(item.thumbnailUrl);
+    const usableThumb = rawThumb && !failedThumbUrls.has(rawThumb) ? rawThumb : '';
+    const fallbackSrc = fallbackIconForCategory(item.category || activeCategory);
     const imgSrc =
       (existingImg && existingImg.complete && existingImg.naturalWidth > 0
         ? existingImg.currentSrc || existingImg.src
         : '') ||
-      rewriteToolboxThumbUrl(item.thumbnailUrl) ||
-      fallbackIconForCategory(item.category || activeCategory);
+      usableThumb ||
+      fallbackSrc;
     const thumb = document.createElement('img');
-    thumb.className = existingImg?.classList.contains('is-fallback')
-      ? 'st-tb-drag-ghost-img is-fallback'
-      : 'st-tb-drag-ghost-img';
+    thumb.className =
+      existingImg?.classList.contains('is-fallback') || imgSrc === fallbackSrc
+        ? 'st-tb-drag-ghost-img is-fallback'
+        : 'st-tb-drag-ghost-img';
     thumb.src = imgSrc;
     thumb.alt = '';
     const meta = document.createElement('div');
@@ -1126,6 +1407,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
   // Audio preview state
   let playingAssetId: number | null = null;
   let audioEl: HTMLAudioElement | null = null;
+  let audioObjectUrl: string | null = null;
 
   function stopAudioPreview(): void {
     if (audioEl) {
@@ -1136,6 +1418,14 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
         // ignore
       }
       audioEl = null;
+    }
+    if (audioObjectUrl) {
+      try {
+        URL.revokeObjectURL(audioObjectUrl);
+      } catch {
+        // ignore
+      }
+      audioObjectUrl = null;
     }
     if (playingAssetId !== null) {
       playingAssetId = null;
@@ -1165,18 +1455,29 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       return;
     }
     stopAudioPreview();
+    if (isToolboxAssetUnavailable(assetId)) return;
     playingAssetId = assetId;
     updateAudioButtons();
-    const el = new Audio(`/v1/asset/?id=${encodeURIComponent(String(assetId))}`);
-    audioEl = el;
-    el.addEventListener('ended', () => {
-      if (playingAssetId === assetId) stopAudioPreview();
-    });
-    el.addEventListener('error', () => {
-      if (playingAssetId === assetId) stopAudioPreview();
-    });
-    void el.play().catch(() => {
-      if (playingAssetId === assetId) stopAudioPreview();
+    void fetchToolboxAsset(assetId, { category: 'audio' }).then((res) => {
+      if (destroyed || playingAssetId !== assetId) return;
+      if (!res.ok || !res.bytes) {
+        stopAudioPreview();
+        return;
+      }
+      const blob = new Blob([res.bytes.slice()]);
+      const objUrl = URL.createObjectURL(blob);
+      audioObjectUrl = objUrl;
+      const el = new Audio(objUrl);
+      audioEl = el;
+      el.addEventListener('ended', () => {
+        if (playingAssetId === assetId) stopAudioPreview();
+      });
+      el.addEventListener('error', () => {
+        if (playingAssetId === assetId) stopAudioPreview();
+      });
+      void el.play().catch(() => {
+        if (playingAssetId === assetId) stopAudioPreview();
+      });
     });
   }
 
@@ -1356,10 +1657,11 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       scrollEl.innerHTML = `<div class="st-tb-grid">${items
         .map((it, idx) => {
           const creator = it.creatorName || 'Roblox';
-          const thumbUrl = rewriteToolboxThumbUrl(it.thumbnailUrl);
+          const rawThumbUrl = rewriteToolboxThumbUrl(it.thumbnailUrl);
+          const thumbUrl = rawThumbUrl && !failedThumbUrls.has(rawThumbUrl) ? rawThumbUrl : '';
           const itemFallback = fallbackIconForCategory(it.category || activeCategory);
           const thumbHtml = thumbUrl
-            ? `<img src="${escapeHtml(thumbUrl)}" alt="" loading="${idx < 12 ? 'eager' : 'lazy'}" decoding="async" draggable="false" data-tb-fallback="${escapeHtml(itemFallback)}" />`
+            ? `<img src="${escapeHtml(thumbUrl)}" alt="" loading="${idx < 12 ? 'eager' : 'lazy'}" decoding="async" draggable="false" data-tb-thumb-url="${escapeHtml(thumbUrl)}" data-tb-fallback="${escapeHtml(itemFallback)}" />`
             : `<img src="${escapeHtml(itemFallback || fallbackSrc)}" alt="" draggable="false" class="is-fallback" />`;
           return `
             <div class="st-tb-card" role="button" tabindex="0" draggable="true" data-tb-idx="${idx}" title="${escapeHtml(it.name)} by ${escapeHtml(creator)} - Click or drag into viewport to insert">
@@ -1377,6 +1679,8 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
 
       scrollEl.querySelectorAll<HTMLImageElement>('img[data-tb-fallback]').forEach((imgEl) => {
         imgEl.addEventListener('error', () => {
+          const origUrl = imgEl.dataset.tbThumbUrl;
+          if (origUrl) failedThumbUrls.add(origUrl);
           const fb = imgEl.dataset.tbFallback || fallbackSrc;
           if (imgEl.src.endsWith(fb)) return;
           imgEl.src = fb;

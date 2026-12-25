@@ -15,6 +15,7 @@
 #include "holywisp/sys.h"
 
 #include "../server/stomp_edge.h"
+#include "roblox_asset_auth.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -138,6 +139,7 @@ enum {
 	RW_CURLOPT_WRITEDATA = 10001,
 	RW_CURLOPT_URL = 10002,
 	RW_CURLOPT_POSTFIELDS = 10015,
+	RW_CURLOPT_USERAGENT = 10018,
 	RW_CURLOPT_HTTPHEADER = 10023,
 	RW_CURLOPT_HEADERDATA = 10029,
 	RW_CURLOPT_CUSTOMREQUEST = 10036,
@@ -211,6 +213,44 @@ static void rw_curl_load_once(void) {
 static int rw_curl_ready(void) {
 	pthread_once(&g_rw_curl_once, rw_curl_load_once);
 	return g_rw_curl.loaded == 1;
+}
+
+static pthread_once_t g_rw_asset_auth_once = PTHREAD_ONCE_INIT;
+static int g_rw_asset_auth_ready = 0;
+
+static void rw_asset_auth_init_once(void) {
+	g_rw_asset_auth_ready = (hw_roblox_asset_session_load(NULL) == 0) ? 1 : 0;
+}
+
+static int rw_asset_auth_ready(void) {
+	pthread_once(&g_rw_asset_auth_once, rw_asset_auth_init_once);
+	return g_rw_asset_auth_ready;
+}
+
+static void rw_secure_zero(void *ptr, size_t len) {
+	volatile unsigned char *p = (volatile unsigned char *)ptr;
+	for (size_t i = 0; i < len; i++) p[i] = 0;
+}
+
+static int rw_url_is_roblox_asset_origin(const char *u) {
+	return u && (strncmp(u, "https://assetdelivery.roblox.com/", 33) == 0 ||
+	             strncmp(u, "https://contentdelivery.roblox.com/", 35) == 0 ||
+	             strncmp(u, "https://thumbnails.roblox.com/", 30) == 0);
+}
+
+static rw_curl_slist *rw_append_asset_auth_cookie(rw_curl_slist *hdrs, int without_dot) {
+	if (!rw_asset_auth_ready()) return hdrs;
+	char cookie_hdr[8192];
+	if (hw_roblox_asset_cookie_header(cookie_hdr, sizeof(cookie_hdr)) != 0) {
+		rw_secure_zero(cookie_hdr, sizeof(cookie_hdr));
+		return hdrs;
+	}
+	if (without_dot && strncmp(cookie_hdr, "Cookie: .ROBLOSECURITY=", 23) == 0) {
+		memmove(cookie_hdr + 8, cookie_hdr + 9, strlen(cookie_hdr + 9) + 1);
+	}
+	hdrs = g_rw_curl.slist_append(hdrs, cookie_hdr);
+	rw_secure_zero(cookie_hdr, sizeof(cookie_hdr));
+	return hdrs;
 }
 
 // ---- Module state -----------------------------------------------------------------------------
@@ -1405,9 +1445,9 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 	}
 
 	// Roblox ?hash= queries use 32-hex MD5 keys and upstream assetdelivery rejects them unauthenticated
-	// with HTTP 403 (code 2: "invalid server request"). The local HWPK store keys /roblox/hwpk/asset/ by
-	// 64-hex SHA-256 only, so unauthenticated ?hash= lookups without id/assetversionid cannot hit it.
-	if ((strcmp(rule->name, "assetdelivery") == 0 || strcmp(rule->name, "contentdelivery") == 0) && req->query &&
+	// with HTTP 403 (code 2: "invalid server request"). Only short-circuit when no session cookie is loaded.
+	if (!rw_asset_auth_ready() &&
+	    (strcmp(rule->name, "assetdelivery") == 0 || strcmp(rule->name, "contentdelivery") == 0) && req->query &&
 	    rw_query_has_key(req->query, "hash") && !rw_query_has_key(req->query, "id") &&
 	    !rw_query_has_key(req->query, "assetversionid")) {
 		add_security_headers(resp, 0);
@@ -1418,8 +1458,9 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		return 1;
 	}
 	// Legacy Slingshot mesh/texture ids (94689376, 94689401) return upstream 401 unauthenticated.
-	// Return a local 404 with a clear reason rather than passing an upstream 401 through as a mesh error.
-	if ((strcmp(rule->name, "assetdelivery") == 0 || strcmp(rule->name, "contentdelivery") == 0) && req->query &&
+	// Return a local 404 only when no session cookie is loaded.
+	if (!rw_asset_auth_ready() &&
+	    (strcmp(rule->name, "assetdelivery") == 0 || strcmp(rule->name, "contentdelivery") == 0) && req->query &&
 	    (strstr(req->query, "id=94689376") != NULL || strstr(req->query, "id=94689401") != NULL)) {
 		add_security_headers(resp, 0);
 		add_hdr(resp, "Cache-Control: no-store");
@@ -1505,8 +1546,14 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		}
 	}
 
+	int is_asset_auth_rule = (strcmp(rule->name, "assetdelivery") == 0 || strcmp(rule->name, "contentdelivery") == 0 ||
+	                          strcmp(rule->name, "thumbnails") == 0);
 	int allow_asset_redir = (strcmp(rule->name, "assetdelivery") == 0 || strcmp(rule->name, "contentdelivery") == 0) &&
 	                        (mb == HW_ROBLOX_WEB_METHOD_GET || mb == HW_ROBLOX_WEB_METHOD_HEAD);
+	int used_nodot_cookie = 0;
+	if (is_asset_auth_rule && rw_url_is_roblox_asset_origin(url) && rw_asset_auth_ready()) {
+		hdrs = rw_append_asset_auth_cookie(hdrs, 0);
+	}
 	rw_proxy_acc acc;
 	memset(&acc, 0, sizeof(acc));
 	int cres = RW_CURLE_OK;
@@ -1520,7 +1567,8 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 	char cur_url[RW_MAX_URL_LEN];
 	snprintf(cur_url, sizeof(cur_url), "%s", url);
 
-	for (int hop = 0; hop <= (allow_asset_redir ? 8 : 0); hop++) {
+	int max_hops = allow_asset_redir ? 8 : (is_asset_auth_rule && rw_asset_auth_ready() ? 1 : 0);
+	for (int hop = 0; hop <= max_hops; hop++) {
 		if (hop > 0) {
 			free(acc.buf);
 			memset(&acc, 0, sizeof(acc));
@@ -1528,9 +1576,15 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 			hdrs = NULL;
 			hdrs = g_rw_curl.slist_append(hdrs, "Origin: https://www.roblox.com");
 			hdrs = g_rw_curl.slist_append(hdrs, "Referer: https://www.roblox.com/");
+			if (is_asset_auth_rule && rw_url_is_roblox_asset_origin(cur_url) && rw_asset_auth_ready()) {
+				hdrs = rw_append_asset_auth_cookie(hdrs, used_nodot_cookie);
+			}
 		}
 		g_rw_curl.easy_setopt(easy, RW_CURLOPT_URL, cur_url);
 		g_rw_curl.easy_setopt(easy, RW_CURLOPT_HTTPHEADER, hdrs);
+		if (is_asset_auth_rule && rw_url_is_roblox_asset_origin(cur_url)) {
+			g_rw_curl.easy_setopt(easy, RW_CURLOPT_USERAGENT, "Roblox/WinInet");
+		}
 		g_rw_curl.easy_setopt(easy, RW_CURLOPT_ACCEPT_ENCODING, "");
 		g_rw_curl.easy_setopt(easy, RW_CURLOPT_FOLLOWLOCATION, 0L);
 		g_rw_curl.easy_setopt(easy, RW_CURLOPT_NOSIGNAL, 1L);
@@ -1563,7 +1617,13 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		if (cres == RW_CURLE_OK) {
 			(void)g_rw_curl.easy_getinfo(easy, RW_CURLINFO_RESPONSE_CODE, &up_status);
 		}
-		if (cres != RW_CURLE_OK || acc.overflow || !allow_asset_redir) break;
+		if (cres != RW_CURLE_OK || acc.overflow) break;
+		if (!used_nodot_cookie && hop < max_hops && up_status == 401 && is_asset_auth_rule &&
+		    rw_url_is_roblox_asset_origin(cur_url) && rw_asset_auth_ready()) {
+			used_nodot_cookie = 1;
+			continue;
+		}
+		if (!allow_asset_redir) break;
 		if ((up_status == 301 || up_status == 302 || up_status == 303 || up_status == 307 || up_status == 308) &&
 		    hop < 6 && is_allowed_asset_redirect_url(acc.location)) {
 			if (mb == HW_ROBLOX_WEB_METHOD_HEAD) head_as_get = 1;
@@ -1887,6 +1947,7 @@ static void *roblox_web_init(const hw_app_host_ctx *host, char *err, size_t err_
 		parse_arg_string(st, host->arg);
 	}
 	load_env_overrides(st);
+	(void)rw_asset_auth_ready();
 	if (host) st->pg = host->pg;
 	st->started_sec = (int64_t)time(NULL);
 	return st;

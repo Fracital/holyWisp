@@ -1,6 +1,50 @@
 // Roblox Studio 0.578 modal dialogs, popovers, and context menus.
 // Pure DOM rendering driven strictly by studio_decomp.wasm UI state.
 
+import {
+  TOOLBOX_CATEGORY_TREE,
+  TOOLBOX_TIMINGS,
+  type ToolboxCategoryDef,
+  type ToolboxCategoryId,
+} from './studio-toolbox-catalog';
+
+export {
+  TOOLBOX_CATEGORY_TREE,
+  TOOLBOX_DRAG_MIME,
+  TOOLBOX_INSTANCE_DRAG_MIME,
+  TOOLBOX_TIMINGS,
+  ToolboxCatalogRegistry,
+  VERIFIED_TOOLBOX_MODELS,
+  createToolboxCardElement,
+  createToolboxDragController,
+  createToolboxTooltipController,
+  createViewportInstanceDragController,
+  filterAndSortToolboxCatalog,
+  formatToolboxCost,
+  isAvatarAccessoryRow,
+  makeCatalogId,
+  normalizeCatalogEntry,
+  openToolboxCategoryMenu,
+  parseCatalogId,
+  serializeToolboxDragPayload,
+} from './studio-toolbox-catalog';
+export type {
+  CatalogItemId,
+  ToolboxCatalogEntry,
+  ToolboxCategoryDef,
+  ToolboxCategoryId,
+  ToolboxCategoryMenuHandle,
+  ToolboxCategoryMenuOptions,
+  ToolboxDragController,
+  ToolboxDragControllerOptions,
+  ToolboxDragPayload,
+  ToolboxSortMode,
+  ToolboxSubcategoryDef,
+  ToolboxTooltipController,
+  ToolboxTooltipOptions,
+  ViewportInstanceDragOptions,
+} from './studio-toolbox-catalog';
+
 export type StudioUiEventFn = (kind: number, id?: number, arg?: string) => void;
 
 export interface StudioAnchorRect {
@@ -100,7 +144,8 @@ export type StudioModalId =
   | 'insert_service'
   | 'rig_builder'
   | 'collision_groups'
-  | 'align_tool';
+  | 'align_tool'
+  | 'toolbox_category_menu';
 
 export interface StudioModalState {
   activeModal?: StudioModalId | (string & {});
@@ -117,6 +162,8 @@ export interface StudioModalState {
   betaFeatures?: StudioSettingItem[] | Record<string, unknown>;
   plugins?: StudioPluginItem[];
   stats?: Record<string, unknown>;
+  toolboxCategory?: ToolboxCategoryId;
+  toolboxSubcategory?: string;
 }
 
 interface BrickColorSwatch {
@@ -489,8 +536,13 @@ function ensureEscapeListener(dispatchEvent: StudioUiEventFn): void {
   viewState.escapeInstalled = true;
   document.addEventListener('keydown', (ev: KeyboardEvent) => {
     if (ev.key !== 'Escape' || !viewState.lastDispatch) return;
+    const tbTooltip = document.querySelector('.st-tb-tooltip.is-open') as HTMLElement | null;
+    if (tbTooltip) {
+      tbTooltip.classList.remove('is-open');
+      tbTooltip.setAttribute('aria-hidden', 'true');
+    }
     const modalRoot = document.querySelector('.st-modal-backdrop, .st-popover-backdrop') as HTMLElement | null;
-    const ctxRoot = document.querySelector('.st-ctx-menu') as HTMLElement | null;
+    const ctxRoot = document.querySelector('.st-ctx-menu:not(.st-tb-cat-menu)') as HTMLElement | null;
     if (ctxRoot && !ctxRoot.hidden) {
       ev.preventDefault();
       closeContextMenu(viewState.lastDispatch);
@@ -2025,6 +2077,212 @@ function renderAlignTool(
   return backdrop;
 }
 
+function renderToolboxCategoryModal(
+  state: StudioModalState,
+  dispatchEvent: StudioUiEventFn,
+  opts?: StudioModalOpts,
+): HTMLElement {
+  const { backdrop, popover } = buildPopoverShell(
+    'Toolbox Categories',
+    'st-tb-cat-menu st-ctx-menu',
+    dispatchEvent,
+    184,
+    280,
+    opts,
+    { left: 16, top: 152 },
+  );
+  popover.setAttribute('role', 'menu');
+
+  const activeCategory: ToolboxCategoryId = state.toolboxCategory || 'models';
+  const activeSubcategory = state.toolboxSubcategory || 'all';
+
+  let submenuEl: HTMLElement | null = null;
+  let openSubTimer: number | null = null;
+  let closeSubTimer: number | null = null;
+  let activeCatIdx = Math.max(
+    0,
+    TOOLBOX_CATEGORY_TREE.findIndex((c) => c.id === activeCategory),
+  );
+  let activeSubIdx = -1;
+  const catButtons: HTMLButtonElement[] = [];
+  let subButtons: HTMLButtonElement[] = [];
+
+  const clearTimers = () => {
+    if (openSubTimer !== null) {
+      window.clearTimeout(openSubTimer);
+      openSubTimer = null;
+    }
+    if (closeSubTimer !== null) {
+      window.clearTimeout(closeSubTimer);
+      closeSubTimer = null;
+    }
+  };
+
+  const closeSubmenu = () => {
+    if (submenuEl) {
+      submenuEl.remove();
+      submenuEl = null;
+    }
+    activeSubIdx = -1;
+  };
+
+  const selectCategory = (catId: ToolboxCategoryId, subId: string) => {
+    clearTimers();
+    closeSubmenu();
+    window.dispatchEvent(
+      new CustomEvent('rbx-studio-action', {
+        detail: { type: 'toolbox_category', category: catId, subcategory: subId },
+      }),
+    );
+    closeModal(dispatchEvent);
+  };
+
+  const highlightCat = (idx: number) => {
+    activeCatIdx = (idx + catButtons.length) % catButtons.length;
+    catButtons.forEach((btn, i) => {
+      const sel = i === activeCatIdx;
+      btn.classList.toggle('is-active', sel);
+      btn.setAttribute('aria-expanded', sel && submenuEl !== null ? 'true' : 'false');
+    });
+  };
+
+  const highlightSub = (idx: number) => {
+    if (subButtons.length === 0) return;
+    activeSubIdx = (idx + subButtons.length) % subButtons.length;
+    subButtons.forEach((btn, i) => btn.classList.toggle('is-active', i === activeSubIdx));
+  };
+
+  const showSubmenu = (cat: ToolboxCategoryDef, anchorBtn: HTMLElement, focusFirst = false) => {
+    clearTimers();
+    closeSubmenu();
+    const sub = el('div', 'st-tb-cat-submenu st-ctx-submenu');
+    sub.setAttribute('role', 'menu');
+    sub.setAttribute('aria-label', `${cat.label} Subcategories`);
+    subButtons = [];
+
+    cat.subcategories.forEach((sc, i) => {
+      const item = el('button', 'st-ctx-item st-tb-cat-subitem', sc.label);
+      item.type = 'button';
+      item.setAttribute('role', 'menuitem');
+      if (cat.id === activeCategory && activeSubcategory === sc.id) {
+        item.classList.add('is-selected');
+      }
+      item.addEventListener('mouseenter', () => {
+        clearTimers();
+        highlightSub(i);
+      });
+      item.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        selectCategory(cat.id, sc.id);
+      });
+      subButtons.push(item);
+      sub.append(item);
+    });
+
+    sub.addEventListener('mouseenter', () => clearTimers());
+    sub.addEventListener('mouseleave', () => {
+      clearTimers();
+      closeSubTimer = window.setTimeout(() => {
+        closeSubTimer = null;
+        closeSubmenu();
+      }, TOOLBOX_TIMINGS.SUBMENU_CLOSE_DELAY_MS);
+    });
+    sub.addEventListener('mousedown', (ev) => ev.stopPropagation());
+
+    backdrop.append(sub);
+    submenuEl = sub;
+
+    const pad = TOOLBOX_TIMINGS.POPUP_VIEWPORT_MARGIN_PX;
+    const rect = anchorBtn.getBoundingClientRect();
+    const subW = 176;
+    const subH = Math.min(260, window.innerHeight - pad * 2);
+    let left = rect.right - 1;
+    if (left + subW > window.innerWidth - pad) {
+      left = Math.max(pad, rect.left - subW + 1);
+    }
+    let top = rect.top - 4;
+    if (top + subH > window.innerHeight - pad) {
+      top = Math.max(pad, window.innerHeight - subH - pad);
+    }
+    sub.style.left = `${Math.round(left)}px`;
+    sub.style.top = `${Math.round(top)}px`;
+    anchorBtn.setAttribute('aria-expanded', 'true');
+    if (focusFirst && subButtons.length > 0) highlightSub(0);
+  };
+
+  TOOLBOX_CATEGORY_TREE.forEach((cat, idx) => {
+    const btn = el('button', 'st-ctx-item st-tb-cat-item has-submenu');
+    btn.type = 'button';
+    btn.setAttribute('role', 'menuitem');
+    btn.setAttribute('aria-haspopup', 'menu');
+    btn.setAttribute('aria-expanded', 'false');
+    if (cat.id === activeCategory) btn.classList.add('is-selected');
+    btn.append(el('span', 'st-ctx-label', cat.label), el('span', 'st-ctx-arrow', '>'));
+
+    btn.addEventListener('mouseenter', () => {
+      clearTimers();
+      highlightCat(idx);
+      openSubTimer = window.setTimeout(() => {
+        openSubTimer = null;
+        showSubmenu(cat, btn, false);
+      }, TOOLBOX_TIMINGS.SUBMENU_OPEN_DELAY_MS);
+    });
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      highlightCat(idx);
+      showSubmenu(cat, btn, true);
+    });
+    catButtons.push(btn);
+    popover.append(btn);
+  });
+
+  popover.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (submenuEl && subButtons.length > 0) highlightSub(activeSubIdx + 1);
+      else highlightCat(activeCatIdx + 1);
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (submenuEl && subButtons.length > 0) highlightSub(activeSubIdx - 1);
+      else highlightCat(activeCatIdx - 1);
+    } else if (ev.key === 'ArrowRight') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const cat = TOOLBOX_CATEGORY_TREE[activeCatIdx];
+      const btn = catButtons[activeCatIdx];
+      if (cat && btn) showSubmenu(cat, btn, true);
+    } else if (ev.key === 'ArrowLeft') {
+      if (submenuEl) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeSubmenu();
+      }
+    } else if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const cat = TOOLBOX_CATEGORY_TREE[activeCatIdx];
+      if (!cat) return;
+      if (submenuEl && activeSubIdx >= 0 && cat.subcategories[activeSubIdx]) {
+        selectCategory(cat.id, cat.subcategories[activeSubIdx].id);
+      } else {
+        const btn = catButtons[activeCatIdx];
+        if (btn) showSubmenu(cat, btn, true);
+      }
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearTimers();
+      closeSubmenu();
+      closeModal(dispatchEvent);
+    }
+  });
+
+  highlightCat(activeCatIdx);
+  return backdrop;
+}
+
 export function renderStudioModal(
   container: HTMLElement,
   state: StudioModalState,
@@ -2100,6 +2358,9 @@ export function renderStudioModal(
       break;
     case 'align_tool':
       node = renderAlignTool(dispatchEvent, rerender, opts);
+      break;
+    case 'toolbox_category_menu':
+      node = renderToolboxCategoryModal(state, dispatchEvent, opts);
       break;
     default:
       container.innerHTML = '';

@@ -77,7 +77,9 @@ import '../lib/studio-ui-shell.css';
       import { bootStudioWasmUi } from '../lib/studio-wasm-ui';
       import { bootLuauVmBridge } from '../lib/luau-vm-bridge';
       import { bootStudioIntegrator } from '../lib/studio-integrator';
+      import { bootStudioRouter } from '../lib/studio-router';
       bootStudioWasmUi();
+      bootStudioRouter();
       void bootLuauVmBridge();
       void bootStudioIntegrator();
     </script>

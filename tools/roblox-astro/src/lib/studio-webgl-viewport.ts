@@ -4,6 +4,24 @@
 // - /studio-textures/sky512_{rt,lf,up,dn,ft,bk}.jpg (from PlatformContent/pc/textures/sky/sky512_*.tex)
 // - Exact DraggerFramework constants from SelectDragger.rbxm (Colors/Move/Scale/RotateHandleView.luau)
 
+import { VIEWPORT_RIGHT_CLICK_MENU } from './studio-context-menus';
+import {
+  STUDIO_MARQUEE_BORDER_RGB,
+  beginDragSelect,
+  buildMarqueeFrustumPlanes,
+  computeCombinedWorldBounds,
+  createDragSelectState,
+  endDragSelect,
+  hitTestDragSelectFrustum,
+  normalizeDragRect,
+  resolveDragSelectAction,
+  updateDragSelect,
+  updateInsertionOrder,
+  type DragSelectCandidate,
+  type DragSelectModifiers,
+  type DragSelectState,
+} from './studio-drag-select';
+
 export interface GlStudioPart {
   id: number;
   parentId?: number;
@@ -38,6 +56,12 @@ export interface GlViewportCallbacks {
   onRotatePart?: (id: number, rx: number, ry: number, rz: number) => void;
   onToggleLock?: (id: number) => void;
   onMarqueeSelect?: (partIds: number[], additive: boolean) => void;
+  onContextMenu?: (evt: {
+    x: number;
+    y: number;
+    hitId: number | null;
+    items: typeof VIEWPORT_RIGHT_CLICK_MENU;
+  }) => void;
 }
 
 export interface GlCameraState {
@@ -122,6 +146,61 @@ interface MeshBuf {
 }
 
 const DEFAULT_CAM: GlCameraState = { x: 0, y: 14, z: 24, yaw: 0, pitch: -0.46 };
+
+// Fallback RGB for --st-viewport-outline: matches spec.themes.light.dialog.primaryButtonBackground (#00A2FF = [0.0, 0.635, 1.0]).
+// Note: docs/studio-0578-ida-ui-spec.json carries no dedicated viewport selection token (themes.light.viewport only has background #AAAAAA).
+const DEFAULT_VIEWPORT_OUTLINE_RGB: [number, number, number] = [0.0, 0.635, 1.0];
+
+// Studio 0.578 camera feel & RotateHandleView scale constants
+const ORBIT_YAW_SCALE = 0.5;       // 0.008 * 0.5 = 0.004 rad/px (0.229 deg/px)
+const ORBIT_PITCH_SCALE = 0.4;     // 0.008 * 0.4 = 0.0032 rad/px (0.8x yaw ratio)
+const ORBIT_PITCH_LIMIT = 1.48;    // +/-84.8 deg pole clamp
+const PAN_DIST_DIVISOR = 64;       // 0.12 * (24/64) = 0.045 studs/px at dist=24 (~1:1 cursor pan)
+const PAN_SCALE_MIN = 0.15;
+const PAN_SCALE_MAX = 3.0;
+const ZOOM_DIST_FACTOR = 0.022;    // ~11% of focus distance per standard wheel detent (delta=5)
+const ZOOM_STEP_MIN = 0.15;
+const ZOOM_STEP_MAX = 4.0;
+const ROTATE_RING_PAD_SCALE = 0.75;
+const ROTATE_RING_MIN_SCALE = 1.4;
+const ROTATE_RING_HIT_TOL_SCALE = 0.42;
+
+function parseCssRgb(raw: string): [number, number, number] | null {
+  const s = raw.trim();
+  if (!s) return null;
+  if (s.startsWith('#')) {
+    const hex = s.slice(1);
+    if (hex.length === 3) {
+      const r = parseInt(hex[0] + hex[0], 16);
+      const g = parseInt(hex[1] + hex[1], 16);
+      const b = parseInt(hex[2] + hex[2], 16);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return [r / 255, g / 255, b / 255];
+      }
+      return null;
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return [r / 255, g / 255, b / 255];
+      }
+      return null;
+    }
+    return null;
+  }
+  const m = s.match(/^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i);
+  if (m) {
+    const r = Number(m[1]);
+    const g = Number(m[2]);
+    const b = Number(m[3]);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [clamp(r / 255, 0, 1), clamp(g / 255, 0, 1), clamp(b / 255, 0, 1)];
+    }
+  }
+  return null;
+}
 
 const RENDERABLE_CLASSES = new Set([
   'Part', 'WedgePart', 'CornerWedgePart', 'TrussPart', 'MeshPart',
@@ -638,7 +717,7 @@ function buildConeData(slices = 20): Float32Array {
   return new Float32Array(out);
 }
 
-function buildTorusData(majorSegs = 64, minorSegs = 10, minorRatio = 0.025): Float32Array {
+function buildTorusData(majorSegs = 64, minorSegs = 10, minorRatio = 0.02): Float32Array {
   const out: number[] = [];
   const p = (u: number, v: number) => {
     const cu = Math.cos(u), su = Math.sin(u);
@@ -672,6 +751,34 @@ function buildWireBoxData(): Float32Array {
   const out: number[] = [];
   for (const [a, b] of edges) {
     out.push(v[a][0], v[a][1], v[a][2], v[b][0], v[b][1], v[b][2]);
+  }
+  return new Float32Array(out);
+}
+
+// 12 edges x 2 triangles (6 verts/edge). Stride 8 floats: p0(3), p1(3), end(1), side(1).
+function buildThickWireBoxData(): Float32Array {
+  const v: [number, number, number][] = [
+    [-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5],
+    [-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5],
+  ];
+  const edges = [
+    [0, 1], [1, 2], [2, 3], [3, 0],
+    [4, 5], [5, 6], [6, 7], [7, 4],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+  const out: number[] = [];
+  const push = (p0: [number, number, number], p1: [number, number, number], end: number, side: number) => {
+    out.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], end, side);
+  };
+  for (const [a, b] of edges) {
+    const p0 = v[a];
+    const p1 = v[b];
+    push(p0, p1, 0, -1);
+    push(p0, p1, 1, -1);
+    push(p0, p1, 1, 1);
+    push(p0, p1, 0, -1);
+    push(p0, p1, 1, 1);
+    push(p0, p1, 0, 1);
   }
   return new Float32Array(out);
 }
@@ -839,6 +946,67 @@ void main() {
   fragColor = uColor;
 }`;
 
+const OVERLAY_VS = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aPos;
+void main() {
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}`;
+
+const OVERLAY_FS = `#version 300 es
+precision highp float;
+out vec4 fragColor;
+uniform vec4 uColor;
+void main() {
+  fragColor = uColor;
+}`;
+
+// Screen-space expanded quad edges so selection outlines are crisp & thick (>1px) in WebGL2.
+const THICK_LINE_VS = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aP0;
+layout(location = 1) in vec3 aP1;
+layout(location = 2) in float aEnd;
+layout(location = 3) in float aSide;
+uniform mat4 uVP;
+uniform mat4 uModel;
+uniform vec2 uViewport;
+uniform float uThicknessPx;
+void main() {
+  vec4 c0 = uVP * uModel * vec4(aP0, 1.0);
+  vec4 c1 = uVP * uModel * vec4(aP1, 1.0);
+  const float nearW = 0.05;
+  if (c0.w < nearW && c1.w < nearW) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  if (c0.w < nearW) {
+    float t = (nearW - c0.w) / max(1e-5, c1.w - c0.w);
+    c0 = mix(c0, c1, t);
+  } else if (c1.w < nearW) {
+    float t = (nearW - c1.w) / max(1e-5, c0.w - c1.w);
+    c1 = mix(c1, c0, t);
+  }
+  vec2 s0 = (c0.xy / c0.w) * 0.5 * uViewport;
+  vec2 s1 = (c1.xy / c1.w) * 0.5 * uViewport;
+  vec2 delta = s1 - s0;
+  float len = length(delta);
+  vec2 dir = len > 1e-4 ? delta / len : vec2(1.0, 0.0);
+  vec2 norm = vec2(-dir.y, dir.x);
+  vec4 c = mix(c0, c1, aEnd);
+  vec2 offsetPx = norm * aSide * (uThicknessPx * 0.5);
+  c.xy += (offsetPx * 2.0 / max(uViewport, vec2(1.0))) * c.w;
+  gl_Position = c;
+}`;
+
+const THICK_LINE_FS = `#version 300 es
+precision highp float;
+out vec4 fragColor;
+uniform vec4 uColor;
+void main() {
+  fragColor = uColor;
+}`;
+
 export function createStudioWebGLViewport(
   canvas: HTMLCanvasElement,
   callbacks: GlViewportCallbacks,
@@ -913,6 +1081,8 @@ export function createStudioWebGLViewport(
   const skyProg = createProgram(gl, SKY_VS, SKY_FS);
   const partProg = createProgram(gl, PART_VS, PART_FS);
   const lineProg = createProgram(gl, LINE_VS, LINE_FS);
+  const overlayProg = createProgram(gl, OVERLAY_VS, OVERLAY_FS);
+  const thickLineProg = createProgram(gl, THICK_LINE_VS, THICK_LINE_FS);
 
   const skyVao = gl.createVertexArray()!;
   const boxMesh = uploadMesh(gl, buildBoxData(), 8);
@@ -922,6 +1092,23 @@ export function createStudioWebGLViewport(
   const coneMesh = uploadMesh(gl, buildConeData(), 8);
   const torusMesh = uploadMesh(gl, buildTorusData(), 8);
   const wireBoxMesh = uploadMesh(gl, buildWireBoxData(), 3, gl.LINES);
+
+  const thickWireData = buildThickWireBoxData();
+  const thickWireVao = gl.createVertexArray()!;
+  const thickWireVbo = gl.createBuffer()!;
+  gl.bindVertexArray(thickWireVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, thickWireVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, thickWireData, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
+  gl.enableVertexAttribArray(2);
+  gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 32, 24);
+  gl.enableVertexAttribArray(3);
+  gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 32, 28);
+  gl.bindVertexArray(null);
+  const thickWireCount = thickWireData.length / 8;
 
   // Dynamic ground grid buffer (rebuilt when gridSize changes)
   const gridVao = gl.createVertexArray()!;
@@ -960,6 +1147,15 @@ export function createStudioWebGLViewport(
   gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
   gl.bindVertexArray(null);
 
+  // Dynamic screen-space overlay quad/border buffer for drag-select rectangle
+  const overlayVao = gl.createVertexArray()!;
+  const overlayVbo = gl.createBuffer()!;
+  gl.bindVertexArray(overlayVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, overlayVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+  gl.bindVertexArray(null);
+
   const uSky = {
     invVP: gl.getUniformLocation(skyProg, 'uInvVP'),
     camPos: gl.getUniformLocation(skyProg, 'uCamPos'),
@@ -986,8 +1182,58 @@ export function createStudioWebGLViewport(
     model: gl.getUniformLocation(lineProg, 'uModel'),
     color: gl.getUniformLocation(lineProg, 'uColor'),
   };
+  const uOverlay = {
+    color: gl.getUniformLocation(overlayProg, 'uColor'),
+  };
+  const uThick = {
+    vp: gl.getUniformLocation(thickLineProg, 'uVP'),
+    model: gl.getUniformLocation(thickLineProg, 'uModel'),
+    viewport: gl.getUniformLocation(thickLineProg, 'uViewport'),
+    thicknessPx: gl.getUniformLocation(thickLineProg, 'uThicknessPx'),
+    color: gl.getUniformLocation(thickLineProg, 'uColor'),
+  };
 
   let lastState: GlStudioState | null = null;
+  let cachedOutlineColor: [number, number, number] | null = null;
+  let cachedOutlineTheme: string | null = null;
+
+  const invalidateOutlineColor = () => {
+    cachedOutlineColor = null;
+  };
+
+  let themeObserver: MutationObserver | null = null;
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.documentElement) {
+    themeObserver = new MutationObserver(() => {
+      invalidateOutlineColor();
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-studio-theme', 'class', 'style'],
+    });
+  }
+
+  const getViewportOutlineColor = (theme?: string): [number, number, number] => {
+    const domTheme =
+      typeof document !== 'undefined' && document.documentElement
+        ? document.documentElement.getAttribute('data-studio-theme')
+        : null;
+    const themeKey = `${theme ?? ''}|${domTheme ?? ''}`;
+    if (cachedOutlineColor !== null && cachedOutlineTheme === themeKey) {
+      return cachedOutlineColor;
+    }
+    let parsed: [number, number, number] | null = null;
+    if (typeof window !== 'undefined' && typeof document !== 'undefined' && document.documentElement) {
+      try {
+        const raw = window.getComputedStyle(document.documentElement).getPropertyValue('--st-viewport-outline');
+        parsed = parseCssRgb(raw);
+      } catch {
+        parsed = null;
+      }
+    }
+    cachedOutlineColor = parsed ?? DEFAULT_VIEWPORT_OUTLINE_RGB;
+    cachedOutlineTheme = themeKey;
+    return cachedOutlineColor;
+  };
   let repaint: (() => void) | null = null;
   let destroyed = false;
 
@@ -1396,6 +1642,9 @@ export function createStudioWebGLViewport(
     return Math.max(0.55, dist * 0.042);
   };
 
+  const getRotateRingRadius = (half: number[], hScale: number): number =>
+    Math.max(Math.max(half[0], half[1], half[2]) + ROTATE_RING_PAD_SCALE * hScale, ROTATE_RING_MIN_SCALE * hScale);
+
   const RING_DEFS: Array<{ r: Vec3; u: Vec3; n: Vec3; axis: 0 | 1 | 2; color: [number, number, number] }> = [
     { r: { x: 0, y: 1, z: 0 }, u: { x: 0, y: 0, z: 1 }, n: { x: 1, y: 0, z: 0 }, axis: 0, color: [1, 0, 0] },
     { r: { x: 1, y: 0, z: 0 }, u: { x: 0, y: 0, z: 1 }, n: { x: 0, y: 1, z: 0 }, axis: 1, color: [0, 1, 0] },
@@ -1412,21 +1661,56 @@ export function createStudioWebGLViewport(
     return { dist: Math.hypot(v.x, v.y, v.z), angle: Math.atan2(dot3(v, rd.u), dot3(v, rd.r)) };
   };
 
-  const hitTestGizmo = (clientX: number, clientY: number): { idx: number; tAxis: number; angle: number; part: GlStudioPart; tool: number } | null => {
+  const getGizmoAnchor = (sp: GlStudioPart): GlStudioPart => {
+    const parts = lastState?.parts;
+    if (!parts || lastSelectedIds.size <= 1) return sp;
+    const sel: GlStudioPart[] = [];
+    for (const p of parts) {
+      if (isBaseplatePart(p)) continue;
+      if (p.id === sp.id || lastSelectedIds.has(p.id)) {
+        sel.push(p);
+      }
+    }
+    if (sel.length <= 1) return sp;
+    const gb = computeCombinedWorldBounds(
+      sel.map((p) => ({
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        sx: p.sx,
+        sy: p.sy,
+        sz: p.sz,
+        rotation: partRotations.get(p.id),
+      })),
+    );
+    if (!gb) return sp;
+    return {
+      ...sp,
+      x: gb.center.x,
+      y: gb.center.y,
+      z: gb.center.z,
+      sx: gb.size.x,
+      sy: gb.size.y,
+      sz: gb.size.z,
+    };
+  };
+
+  const hitTestGizmo = (clientX: number, clientY: number): { idx: number; tAxis: number; angle: number; part: GlStudioPart; anchor: GlStudioPart; tool: number } | null => {
     if (!lastState || lastState.screen !== 1) return null;
     if (renderOpts.lockModeActive) return null;
     const tool = lastState.gizmoTool || 0;
     if (tool !== 1 && tool !== 2 && tool !== 3) return null;
     const sp = (lastState.parts || []).find((p) => p.id === lastState!.selectedId && !isBaseplatePart(p));
     if (!sp || renderOpts.lockedPartIds.has(sp.id)) return null;
+    const anchor = getGizmoAnchor(sp);
     const { origin, dir } = screenToRay(clientX, clientY);
-    const hScale = getGizmoScale(sp);
-    const center: Vec3 = { x: sp.x, y: sp.y, z: sp.z };
-    const half = [sp.sx * 0.5, sp.sy * 0.5, sp.sz * 0.5];
+    const hScale = getGizmoScale(anchor);
+    const center: Vec3 = { x: anchor.x, y: anchor.y, z: anchor.z };
+    const half = [anchor.sx * 0.5, anchor.sy * 0.5, anchor.sz * 0.5];
 
     if (tool === 3) {
-      const ringRad = Math.max(half[0], half[1], half[2]) + 2.2 * hScale;
-      const tol = 0.6 * hScale;
+      const ringRad = getRotateRingRadius(half, hScale);
+      const tol = ROTATE_RING_HIT_TOL_SCALE * hScale;
       let best: { idx: number; angle: number; score: number } | null = null;
       for (let i = 0; i < RING_DEFS.length; i++) {
         const res = rayRingAngle(origin, dir, center, RING_DEFS[i]);
@@ -1436,7 +1720,7 @@ export function createStudioWebGLViewport(
           best = { idx: i, angle: res.angle, score: err };
         }
       }
-      return best ? { idx: best.idx, tAxis: 0, angle: best.angle, part: sp, tool } : null;
+      return best ? { idx: best.idx, tAxis: 0, angle: best.angle, part: sp, anchor, tool } : null;
     }
 
     let best: { idx: number; tAxis: number; score: number } | null = null;
@@ -1461,45 +1745,24 @@ export function createStudioWebGLViewport(
         }
       }
     }
-    return best ? { idx: best.idx, tAxis: best.tAxis, angle: 0, part: sp, tool } : null;
+    return best ? { idx: best.idx, tAxis: best.tAxis, angle: 0, part: sp, anchor, tool } : null;
   };
 
   let lastSelectedIds = new Set<number>();
-  let marqueeDrag: { startX: number; startY: number; curX: number; curY: number; active: boolean } | null = null;
-  let marqueeEl: HTMLDivElement | null = null;
+  let dragSelect: DragSelectState = createDragSelectState();
 
-  const ensureMarqueeEl = (): HTMLDivElement | null => {
-    const parent = canvas.parentElement;
-    if (!parent) return null;
-    if (!marqueeEl) {
-      marqueeEl = document.createElement('div');
-      marqueeEl.className = 'st-marquee-box';
-      parent.appendChild(marqueeEl);
+  const readDragModifiers = (ev: MouseEvent | PointerEvent): DragSelectModifiers => ({
+    ctrlKey: Boolean(ev.ctrlKey),
+    metaKey: Boolean(ev.metaKey),
+    shiftKey: Boolean(ev.shiftKey),
+  });
+
+  const getCurrentSelectedSnapshot = (): Set<number> => {
+    const out = new Set<number>(lastSelectedIds);
+    if (out.size === 0 && lastState && lastState.selectedId > 0) {
+      out.add(lastState.selectedId);
     }
-    return marqueeEl;
-  };
-
-  const removeMarqueeEl = () => {
-    if (marqueeEl) {
-      marqueeEl.remove();
-      marqueeEl = null;
-    }
-  };
-
-  const updateMarqueeEl = (x1: number, y1: number, x2: number, y2: number) => {
-    const parent = canvas.parentElement;
-    if (!parent) return;
-    const el = ensureMarqueeEl();
-    if (!el) return;
-    const pr = parent.getBoundingClientRect();
-    const left = Math.min(x1, x2) - pr.left;
-    const top = Math.min(y1, y2) - pr.top;
-    const width = Math.abs(x2 - x1);
-    const height = Math.abs(y2 - y1);
-    el.style.left = `${Math.round(left)}px`;
-    el.style.top = `${Math.round(top)}px`;
-    el.style.width = `${Math.round(width)}px`;
-    el.style.height = `${Math.round(height)}px`;
+    return out;
   };
 
   const getPartHalfExtentsWorld = (p: GlStudioPart, sx: number, sy: number, sz: number): [number, number, number] => {
@@ -1586,7 +1849,8 @@ export function createStudioWebGLViewport(
     if (hoveredGizmoIdx >= 0) {
       return lastState?.gizmoTool === 1 ? 'move' : 'pointer';
     }
-    if (marqueeDrag?.active) return 'crosshair';
+    // DragSelecting.luau:88-92: Studio uses the standard arrow cursor during drag-select, not crosshair.
+    if (dragSelect.dragging) return 'default';
     if (clientX !== undefined && clientY !== undefined) {
       const hoveredAny = pickPartAtScreen(clientX, clientY, true);
       if (hoveredAny) {
@@ -1598,57 +1862,29 @@ export function createStudioWebGLViewport(
     return 'default';
   };
 
+  // Studio 0.578 center-point frustum hit test (DraggerFramework/Utility/DragSelector.luau:60-169,242-265).
   const pickPartsInScreenRect = (x1: number, y1: number, x2: number, y2: number): number[] => {
     if (!lastState || !lastState.parts) return [];
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return [];
-    const minX = Math.min(x1, x2);
-    const maxX = Math.max(x1, x2);
-    const minY = Math.min(y1, y2);
-    const maxY = Math.max(y1, y2);
-    const hits: number[] = [];
-    const m = lastVP;
+    const dragRect = normalizeDragRect({ x: x1, y: y1 }, { x: x2, y: y2 });
+    if (dragRect.width <= 0 || dragRect.height <= 0) return [];
+    const planes = buildMarqueeFrustumPlanes(dragRect, screenToRay);
+    const candidates: DragSelectCandidate[] = [];
     for (const p of lastState.parts) {
       if (!RENDERABLE_CLASSES.has(p.className) || isBaseplatePart(p)) continue;
       if (p.className === 'Terrain' || p.name === 'Terrain') continue;
       if ((p.transparency || 0) >= 0.99) continue;
       if (renderOpts.lockedPartIds.has(p.id)) continue;
-      const hx = p.sx * 0.5, hy = p.sy * 0.5, hz = p.sz * 0.5;
-      const rot = partRotations.get(p.id) || [0, 0, 0];
-      const hasRot = rot[0] !== 0 || rot[1] !== 0 || rot[2] !== 0;
-      let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
-      let anyInFront = false;
-      for (let ix = -1; ix <= 1; ix += 2) {
-        for (let iy = -1; iy <= 1; iy += 2) {
-          for (let iz = -1; iz <= 1; iz += 2) {
-            const local: Vec3 = { x: ix * hx, y: iy * hy, z: iz * hz };
-            const off = hasRot ? rotateVecByEuler(local, rot[0], rot[1], rot[2]) : local;
-            const wx = p.x + off.x, wy = p.y + off.y, wz = p.z + off.z;
-            const cx = m[0] * wx + m[4] * wy + m[8] * wz + m[12];
-            const cy = m[1] * wx + m[5] * wy + m[9] * wz + m[13];
-            const cw = m[3] * wx + m[7] * wy + m[11] * wz + m[15];
-            if (cw <= 1e-4) continue;
-            anyInFront = true;
-            const sx = rect.left + ((cx / cw) * 0.5 + 0.5) * rect.width;
-            const sy = rect.top + (0.5 - (cy / cw) * 0.5) * rect.height;
-            if (sx < pMinX) pMinX = sx;
-            if (sx > pMaxX) pMaxX = sx;
-            if (sy < pMinY) pMinY = sy;
-            if (sy > pMaxY) pMaxY = sy;
-          }
-        }
-      }
-      if (!anyInFront) continue;
-      if (pMaxX >= minX && pMinX <= maxX && pMaxY >= minY && pMinY <= maxY) {
-        hits.push(p.id);
-      }
+      candidates.push({ id: p.id, center: { x: p.x, y: p.y, z: p.z } });
     }
-    return hits;
+    return hitTestDragSelectFrustum(candidates, planes);
   };
 
   const onPointerDown = (ev: PointerEvent) => {
     if (ev.button !== 0) return;
     if (renderOpts.lockModeActive) return;
+    if (activeDrag || dragSelect.active) return;
     const hit = hitTestGizmo(ev.clientX, ev.clientY);
     if (hit) {
       ev.preventDefault();
@@ -1663,7 +1899,7 @@ export function createStudioWebGLViewport(
         axisIdx: hit.idx,
         axis: a.axis,
         dir: isRot ? (a as typeof RING_DEFS[number]).n : (a as typeof AXIS_DEFS[number]).dir,
-        origin: { x: hit.part.x, y: hit.part.y, z: hit.part.z },
+        origin: { x: hit.anchor.x, y: hit.anchor.y, z: hit.anchor.z },
         startT: hit.tAxis,
         startPos: { x: hit.part.x, y: hit.part.y, z: hit.part.z },
         startSize: { x: hit.part.sx, y: hit.part.sy, z: hit.part.sz },
@@ -1722,30 +1958,38 @@ export function createStudioWebGLViewport(
         dragged: false,
       };
       try { canvas.setPointerCapture(ev.pointerId); } catch {}
-    } else {
-      marqueeDrag = {
-        startX: ev.clientX,
-        startY: ev.clientY,
-        curX: ev.clientX,
-        curY: ev.clientY,
-        active: false,
-      };
+    } else if ((lastState.gizmoTool || 0) === 0) {
+      // Drag-select belongs to the Select tool only (SelectDragger/Bin/main.luau:72 AllowDragSelect = true).
+      dragSelect = beginDragSelect(ev.clientX, ev.clientY, readDragModifiers(ev), getCurrentSelectedSnapshot());
       try { canvas.setPointerCapture(ev.pointerId); } catch {}
     }
   };
 
   const onPointerMove = (ev: PointerEvent) => {
-    if (marqueeDrag) {
-      marqueeDrag.curX = ev.clientX;
-      marqueeDrag.curY = ev.clientY;
-      const dist = Math.hypot(marqueeDrag.curX - marqueeDrag.startX, marqueeDrag.curY - marqueeDrag.startY);
-      if (!marqueeDrag.active && dist > 4) {
-        marqueeDrag.active = true;
-      }
-      if (marqueeDrag.active) {
+    if (dragSelect.active) {
+      dragSelect = updateDragSelect(dragSelect, ev.clientX, ev.clientY, readDragModifiers(ev));
+      if (dragSelect.dragging) {
         ev.preventDefault();
-        canvas.style.cursor = 'crosshair';
-        updateMarqueeEl(marqueeDrag.startX, marqueeDrag.startY, marqueeDrag.curX, marqueeDrag.curY);
+        // DragSelecting.luau:88-92: StandardCursor.getArrow()
+        canvas.style.cursor = 'default';
+        const hitIds = pickPartsInScreenRect(
+          dragSelect.start.x,
+          dragSelect.start.y,
+          dragSelect.current.x,
+          dragSelect.current.y,
+        );
+        const upd = updateInsertionOrder(dragSelect, hitIds);
+        dragSelect = upd.state;
+        // DragSelecting.luau:143-157 & DragSelector.luau:204-319: live-update selection during drag.
+        if (upd.changed) {
+          const action = resolveDragSelectAction(
+            dragSelect.selectionBeforeDrag,
+            upd.orderedIds,
+            dragSelect.modifiers,
+          );
+          callbacks.onMarqueeSelect?.(action.resultIds, false);
+        }
+        repaint?.();
       }
       return;
     }
@@ -1830,17 +2074,21 @@ export function createStudioWebGLViewport(
   };
 
   const onPointerUp = (ev: PointerEvent) => {
-    if (marqueeDrag) {
-      const md = marqueeDrag;
-      marqueeDrag = null;
-      removeMarqueeEl();
+    if (dragSelect.active) {
+      const ds0 = updateDragSelect(dragSelect, ev.clientX, ev.clientY, readDragModifiers(ev));
+      let ds = ds0;
+      if (ds.dragging) {
+        const hitIds = pickPartsInScreenRect(ds.start.x, ds.start.y, ds.current.x, ds.current.y);
+        const upd = updateInsertionOrder(ds, hitIds);
+        ds = upd.state;
+        const action = resolveDragSelectAction(ds.selectionBeforeDrag, upd.orderedIds, ds.modifiers);
+        callbacks.onMarqueeSelect?.(action.resultIds, false);
+        suppressNextClick = true;
+      }
+      dragSelect = endDragSelect(dragSelect);
       canvas.style.cursor = resolveHoverCursor(ev.clientX, ev.clientY);
       try { canvas.releasePointerCapture(ev.pointerId); } catch {}
-      if (md.active) {
-        suppressNextClick = true;
-        const partIds = pickPartsInScreenRect(md.startX, md.startY, md.curX, md.curY);
-        callbacks.onMarqueeSelect?.(partIds, Boolean(ev.ctrlKey || ev.shiftKey));
-      }
+      repaint?.();
       return;
     }
     if (!activeDrag) return;
@@ -1864,13 +2112,29 @@ export function createStudioWebGLViewport(
     }
     const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, false);
     // Clicking empty sky or Baseplate deselects cleanly (id = 0)
-    callbacks.onSelect(hitPart ? hitPart.id : 0, { ctrlKey: ev.ctrlKey, shiftKey: ev.shiftKey });
+    callbacks.onSelect(hitPart ? hitPart.id : 0, {
+      ctrlKey: Boolean(ev.ctrlKey || ev.metaKey),
+      shiftKey: Boolean(ev.shiftKey),
+    });
+  };
+
+  const onContextMenu = (ev: MouseEvent) => {
+    if (!callbacks.onContextMenu) return;
+    if (!lastState || lastState.screen !== 1) return;
+    ev.preventDefault();
+    const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, true);
+    callbacks.onContextMenu({
+      x: ev.clientX,
+      y: ev.clientY,
+      hitId: hitPart ? hitPart.id : null,
+      items: VIEWPORT_RIGHT_CLICK_MENU,
+    });
   };
 
   const abortActiveDrags = () => {
-    if (marqueeDrag) {
-      marqueeDrag = null;
-      removeMarqueeEl();
+    if (dragSelect.active) {
+      dragSelect = endDragSelect(dragSelect);
+      repaint?.();
     }
     if (activeDrag) {
       activeDrag = null;
@@ -1884,6 +2148,7 @@ export function createStudioWebGLViewport(
   window.addEventListener('pointercancel', abortActiveDrags);
   window.addEventListener('blur', abortActiveDrags);
   canvas.addEventListener('click', onClick);
+  canvas.addEventListener('contextmenu', onContextMenu);
 
   const syncSize = () => {
     const rect = canvas.parentElement?.getBoundingClientRect() || canvas.getBoundingClientRect();
@@ -2122,7 +2387,7 @@ export function createStudioWebGLViewport(
       }
     }
 
-    // 3. SelectionBox + 3D DraggerFramework gizmo overlay pass
+    // 3. SelectionBox (thick outline + multi-select group bbox) + 3D DraggerFramework gizmo pass
     const selPartsForOutline: GlStudioPart[] = [];
     for (const p of renderList) {
       if (isBaseplatePart(p)) continue;
@@ -2130,7 +2395,25 @@ export function createStudioWebGLViewport(
         selPartsForOutline.push(p);
       }
     }
+    const outlineRgb = getViewportOutlineColor(st.theme);
+    const dprScale = Math.min(2, window.devicePixelRatio || 1);
     const selStyle = renderOpts.selectionStyle || 'outline';
+
+    const groupBounds =
+      selPartsForOutline.length > 1
+        ? computeCombinedWorldBounds(
+            selPartsForOutline.map((p) => ({
+              x: p.x,
+              y: p.y,
+              z: p.z,
+              sx: p.sx,
+              sy: p.sy,
+              sz: p.sz,
+              rotation: partRotations.get(p.id),
+            })),
+          )
+        : null;
+
     if (selPartsForOutline.length > 0) {
       if (selStyle === 'box' || selStyle === 'both') {
         gl.useProgram(partProg);
@@ -2139,7 +2422,7 @@ export function createStudioWebGLViewport(
         gl.uniform1i(uPart.topDecal, 0);
         gl.uniform1i(uPart.useTex, 0);
         gl.uniform1i(uPart.unlit, 1);
-        gl.uniform3f(uPart.color, 0.0, 0.635, 1.0);
+        gl.uniform3f(uPart.color, outlineRgb[0], outlineRgb[1], outlineRgb[2]);
         gl.uniform1f(uPart.alpha, 0.22);
         gl.depthMask(false);
         gl.bindVertexArray(boxMesh.vao);
@@ -2153,21 +2436,95 @@ export function createStudioWebGLViewport(
         gl.depthMask(true);
       }
       if (selStyle === 'outline' || selStyle === 'both') {
-        gl.useProgram(lineProg);
-        gl.uniformMatrix4fv(uLine.vp, false, lastVP);
-        gl.uniform4f(uLine.color, 0.0, 0.635, 1.0, 1.0);
-        gl.bindVertexArray(wireBoxMesh.vao);
+        gl.useProgram(thickLineProg);
+        gl.uniformMatrix4fv(uThick.vp, false, lastVP);
+        gl.uniform2f(uThick.viewport, w, h);
+        gl.uniform1f(uThick.thicknessPx, (groupBounds ? 2.0 : 3.0) * dprScale);
+        gl.uniform4f(uThick.color, outlineRgb[0], outlineRgb[1], outlineRgb[2], groupBounds ? 0.72 : 1.0);
+        gl.disable(gl.CULL_FACE);
+        gl.bindVertexArray(thickWireVao);
         for (const sp of selPartsForOutline) {
           const spRot = partRotations.get(sp.id) || [0, 0, 0];
           const selM = mat4FromTRSEuler(sp.x, sp.y, sp.z, spRot[0], spRot[1], spRot[2], sp.sx + 0.06, sp.sy + 0.06, sp.sz + 0.06);
-          gl.uniformMatrix4fv(uLine.model, false, selM);
-          gl.drawArrays(wireBoxMesh.mode, 0, wireBoxMesh.count);
+          gl.uniformMatrix4fv(uThick.model, false, selM);
+          gl.drawArrays(gl.TRIANGLES, 0, thickWireCount);
           draws++;
         }
+        if (groupBounds) {
+          gl.uniform1f(uThick.thicknessPx, 3.0 * dprScale);
+          gl.uniform4f(uThick.color, outlineRgb[0], outlineRgb[1], outlineRgb[2], 1.0);
+          const groupM = mat4FromTRS(
+            groupBounds.center.x,
+            groupBounds.center.y,
+            groupBounds.center.z,
+            groupBounds.size.x + 0.14,
+            groupBounds.size.y + 0.14,
+            groupBounds.size.z + 0.14,
+          );
+          gl.uniformMatrix4fv(uThick.model, false, groupM);
+          gl.drawArrays(gl.TRIANGLES, 0, thickWireCount);
+          draws++;
+        }
+        gl.enable(gl.CULL_FACE);
       }
     }
-    if (selectedPart) {
-      const sp = selectedPart;
+    // 3b. Drag-select (rubber band) overlay: above 3D scene & selection outlines, below gizmo handles.
+    // Matches DragSelectionView.luau:24-29 & Colors.luau:58-75: 1px solid #B3B3B3 border, transparent fill.
+    if (dragSelect.active && dragSelect.dragging) {
+      const cr = canvas.getBoundingClientRect();
+      if (cr.width > 0 && cr.height > 0) {
+        const dr = normalizeDragRect(dragSelect.start, dragSelect.current);
+        const dprX = w / cr.width;
+        const dprY = h / cr.height;
+        const pxL = Math.round((dr.left - cr.left) * dprX) + 0.5;
+        const pxR = Math.round((dr.right - cr.left) * dprX) + 0.5;
+        const pxT = Math.round((dr.top - cr.top) * dprY) + 0.5;
+        const pxB = Math.round((dr.bottom - cr.top) * dprY) + 0.5;
+        const x0 = clamp((pxL / w) * 2 - 1, -1, 1);
+        const x1 = clamp((pxR / w) * 2 - 1, -1, 1);
+        const y0 = clamp(1 - (pxT / h) * 2, -1, 1);
+        const y1 = clamp(1 - (pxB / h) * 2, -1, 1);
+        const rectVerts = new Float32Array([
+          x0, y0,
+          x1, y0,
+          x1, y1,
+          x0, y1,
+        ]);
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(false);
+        gl.useProgram(overlayProg);
+        gl.bindVertexArray(overlayVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, overlayVbo);
+        gl.bufferData(gl.ARRAY_BUFFER, rectVerts, gl.DYNAMIC_DRAW);
+        gl.uniform4f(
+          uOverlay.color,
+          STUDIO_MARQUEE_BORDER_RGB[0],
+          STUDIO_MARQUEE_BORDER_RGB[1],
+          STUDIO_MARQUEE_BORDER_RGB[2],
+          1.0,
+        );
+        gl.drawArrays(gl.LINE_LOOP, 0, 4);
+        gl.enable(gl.CULL_FACE);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+        draws += 1;
+      }
+    }
+
+    const gizmoAnchor: GlStudioPart | null = groupBounds && selectedPart
+      ? {
+          ...selectedPart,
+          x: groupBounds.center.x,
+          y: groupBounds.center.y,
+          z: groupBounds.center.z,
+          sx: groupBounds.size.x,
+          sy: groupBounds.size.y,
+          sz: groupBounds.size.z,
+        }
+      : selectedPart;
+    if (gizmoAnchor) {
+      const sp = gizmoAnchor;
 
       const tool = st.gizmoTool || 0;
       if (tool >= 1 && tool <= 3) {
@@ -2231,7 +2588,7 @@ export function createStudioWebGLViewport(
           }
         } else if (tool === 3) {
           // RotateHandleView.luau 3 true 3D interactive torus rings
-          const ringRad = Math.max(half[0], half[1], half[2]) + 2.2 * hScale;
+          const ringRad = getRotateRingRadius(half, hScale);
           gl.bindVertexArray(torusMesh.vao);
           for (let i = 0; i < RING_DEFS.length; i++) {
             const rd = RING_DEFS[i];
@@ -2256,20 +2613,21 @@ export function createStudioWebGLViewport(
     render,
     pickPartsInScreenRect,
     orbit: (dyaw: number, dpitch: number) => {
-      // studio-native-input passes dyaw = -dx * 0.008; subtracting turns view right when dragging right
-      cam.yaw -= dyaw;
-      cam.pitch = clamp(cam.pitch - dpitch, -1.52, 1.52);
+      // studio-native-input passes dyaw = -dx * 0.008; scaling by ORBIT_YAW_SCALE / ORBIT_PITCH_SCALE
+      // matches Studio 0.578 default orbit speed (0.004 rad/px yaw, 0.0032 rad/px pitch).
+      cam.yaw -= dyaw * ORBIT_YAW_SCALE;
+      cam.pitch = clamp(cam.pitch - dpitch * ORBIT_PITCH_SCALE, -ORBIT_PITCH_LIMIT, ORBIT_PITCH_LIMIT);
     },
     move: (fwd: number, right: number, up: number) => {
       const b = getBasis();
-      const panScale = clamp(getFocusDistance() / 24, 0.25, 4);
+      const panScale = clamp(getFocusDistance() / PAN_DIST_DIVISOR, PAN_SCALE_MIN, PAN_SCALE_MAX);
       cam.x += b.forward.x * fwd + (b.right.x * right + b.up.x * up) * panScale;
       cam.y += b.forward.y * fwd + (b.right.y * right + b.up.y * up) * panScale;
       cam.z += b.forward.z * fwd + (b.right.z * right + b.up.z * up) * panScale;
     },
     zoom: (delta: number) => {
       const b = getBasis();
-      const step = -delta * clamp(getFocusDistance() * 0.035, 0.2, 6);
+      const step = -delta * clamp(getFocusDistance() * ZOOM_DIST_FACTOR, ZOOM_STEP_MIN, ZOOM_STEP_MAX);
       cam.x += b.forward.x * step;
       cam.y += b.forward.y * step;
       cam.z += b.forward.z * step;
@@ -2318,13 +2676,22 @@ export function createStudioWebGLViewport(
     },
     destroy: () => {
       destroyed = true;
-      removeMarqueeEl();
+      themeObserver?.disconnect();
+      themeObserver = null;
+      dragSelect = endDragSelect(dragSelect);
       canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', abortActiveDrags);
       window.removeEventListener('blur', abortActiveDrags);
       canvas.removeEventListener('click', onClick);
+      canvas.removeEventListener('contextmenu', onContextMenu);
+      gl.deleteBuffer(thickWireVbo);
+      gl.deleteVertexArray(thickWireVao);
+      gl.deleteProgram(thickLineProg);
+      gl.deleteBuffer(overlayVbo);
+      gl.deleteVertexArray(overlayVao);
+      gl.deleteProgram(overlayProg);
       gl.deleteBuffer(gridVbo);
       gl.deleteVertexArray(gridVao);
       gl.deleteBuffer(weldVbo);

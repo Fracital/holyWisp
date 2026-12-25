@@ -108,6 +108,7 @@ typedef struct RbxScenePart {
 	char material[UI_PART_MAT_LEN];
 	float x, y, z;
 	float sx, sy, sz;
+	float rx, ry, rz;
 	uint8_t r, g, b;
 	float transparency;
 	uint8_t anchored;
@@ -202,6 +203,8 @@ typedef struct RbxUiState {
 	uint32_t dock_command_bar;
 
 	uint32_t selected_id;
+	uint32_t selected_id_count;
+	uint32_t selected_ids[UI_MAX_PARTS];
 	uint32_t next_part_id;
 	uint32_t part_count;
 	RbxScenePart parts[UI_MAX_PARTS];
@@ -856,6 +859,15 @@ static void ui_sync_counts(void) {
 	rbx_wasm_host_set_scene_counts(SERVICE_COUNT + g_ui.part_count, g_ui.part_count);
 }
 
+static const RbxServiceDef *ui_find_service(uint32_t id) {
+	for (uint32_t i = 0u; i < SERVICE_COUNT; ++i) {
+		if (k_services[i].id == id) {
+			return &k_services[i];
+		}
+	}
+	return NULL;
+}
+
 static RbxScenePart *ui_find_part(uint32_t id) {
 	for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
 		if (g_ui.parts[i].id == id) {
@@ -971,6 +983,9 @@ static uint32_t ui_add_node_full(uint32_t parent_id, const char *name, const cha
 	p->sx = sx;
 	p->sy = sy;
 	p->sz = sz;
+	p->rx = 0.0f;
+	p->ry = 0.0f;
+	p->rz = 0.0f;
 	p->r = r;
 	p->g = g;
 	p->b = b;
@@ -1136,7 +1151,7 @@ static void ui_open_place_common(const char *title, const char *recent_name) {
 	(void)rbx_ribbon_mw_update_recent_file(rbx_wasm_host_ribbon(), rbxl_path, 1);
 
 	char log_buf[UI_OUTPUT_LEN];
-	snprintf(log_buf, sizeof(log_buf), "  - Loaded.");
+	snprintf(log_buf, sizeof(log_buf), "Loaded.");
 	ui_log(log_buf);
 }
 
@@ -1530,6 +1545,9 @@ static uint32_t ui_handle_verb(uint32_t id) {
 			RbxScenePart *dst = ui_find_part(pid);
 			if (dst) {
 				ui_copy(dst->material, UI_PART_MAT_LEN, src->material);
+				dst->rx = src->rx;
+				dst->ry = src->ry;
+				dst->rz = src->rz;
 			}
 			g_ui.selected_id = pid;
 			snprintf(msg, sizeof(msg), "Duplicated %s -> %s", src->name, dup_name);
@@ -1675,9 +1693,57 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 	case 9u: /* invoke ribbon action / verb */
 		return ui_handle_verb(id);
 
-	case 10u: /* select explorer/3D part by id */
+	case 10u: { /* select explorer/3D part by id, or optional CSV id list in arg */
+		if (arg && arg[0] != '\0') {
+			uint32_t parsed[UI_MAX_PARTS];
+			uint32_t count = 0u;
+			const char *p = arg;
+			int ok = 1;
+			while (*p != '\0') {
+				while (*p == ' ' || *p == '\t') p++;
+				if (*p == '\0') break;
+				int32_t v = 0;
+				if (!ui_parse_int(&p, &v) || v <= 0) {
+					ok = 0;
+					break;
+				}
+				uint32_t uid = (uint32_t)v;
+				int dup = 0;
+				for (uint32_t i = 0u; i < count; ++i) {
+					if (parsed[i] == uid) {
+						dup = 1;
+						break;
+					}
+				}
+				if (!dup && count < UI_MAX_PARTS) {
+					parsed[count++] = uid;
+				}
+				while (*p == ' ' || *p == '\t') p++;
+				if (*p == ',') {
+					p++;
+					continue;
+				}
+				if (*p != '\0') {
+					ok = 0;
+					break;
+				}
+			}
+			if (ok && count > 0u) {
+				g_ui.selected_id = parsed[0];
+				g_ui.selected_id_count = count;
+				for (uint32_t i = 0u; i < count; ++i) g_ui.selected_ids[i] = parsed[i];
+				return 1u;
+			}
+		}
 		g_ui.selected_id = id;
+		if (id > 0u) {
+			g_ui.selected_id_count = 1u;
+			g_ui.selected_ids[0] = id;
+		} else {
+			g_ui.selected_id_count = 0u;
+		}
 		return 1u;
+	}
 
 	case 11u: { /* command bar string */
 		if (!arg || arg[0] == '\0') return 0u;
@@ -1697,13 +1763,11 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 			for (size_t i = 0u; i < take; ++i) out[i] = s[i];
 			out[take] = '\0';
 			ui_log(out);
-		} else if (strcmp(arg, "workspace.Baseplate") == 0) {
-			ui_log("Instance: Baseplate (Part, Anchored=true)");
 		} else if (strcmp(arg, "clear") == 0) {
 			g_ui.output_count = 0u;
 			g_ui.output_head = 0u;
 		} else {
-			ui_log("Executed command.");
+			ui_log("[CommandBar] Luau VM not attached; command not executed (supports print(...), clear).");
 		}
 		return 1u;
 	}
@@ -1813,7 +1877,7 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 		return 1u;
 	}
 
-	case 19u: { /* set part property: "anchored=1" / "canCollide=0" / "pos=x,y,z" / "size=x,y,z" */
+	case 19u: { /* set part property: "anchored=1" / "canCollide=0" / "pos=x,y,z" / "size=x,y,z" / "rot=x,y,z" */
 		uint32_t pid = id ? id : g_ui.selected_id;
 		RbxScenePart *p = ui_find_part(pid);
 		if (!p) return 0u;
@@ -1855,6 +1919,15 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 			p->sz = sz;
 			return 1u;
 		}
+		if (strcmp(key, "rot") == 0) {
+			float rx = 0.0f, ry = 0.0f, rz = 0.0f;
+			if (!ui_parse_vec3(val, &rx, &ry, &rz)) return 0u;
+			ui_push_undo();
+			p->rx = rx;
+			p->ry = ry;
+			p->rz = rz;
+			return 1u;
+		}
 		if (strcmp(key, "name") == 0 && val[0] != '\0') {
 			ui_push_undo();
 			ui_copy(p->name, UI_PART_NAME_LEN, val);
@@ -1885,6 +1958,30 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 		if (strcmp(key, "soundId") == 0 || strcmp(key, "texture") == 0) {
 			ui_push_undo();
 			ui_copy(p->asset_id, UI_PART_ASSET_LEN, val ? val : "");
+			return 1u;
+		}
+		if (strcmp(key, "parent") == 0 && val[0] != '\0') {
+			int32_t np = 0;
+			const char *vp = val;
+			if (!ui_parse_int(&vp, &np) || *ui_skip_ws(vp) != '\0' || np <= 0) return 0u;
+			uint32_t new_parent = (uint32_t)np;
+			if (new_parent == pid) return 0u;
+			if (new_parent < ID_PART_BASE) {
+				if (!ui_find_service(new_parent)) return 0u;
+			} else {
+				uint32_t cur = new_parent;
+				uint32_t depth = 0u;
+				while (cur >= ID_PART_BASE) {
+					if (cur == pid || depth >= UI_MAX_PARTS) return 0u;
+					const RbxScenePart *anc = ui_find_part(cur);
+					if (!anc) return 0u;
+					cur = anc->parent_id;
+					depth++;
+				}
+			}
+			if (p->parent_id == new_parent) return 1u;
+			ui_push_undo();
+			p->parent_id = new_parent;
 			return 1u;
 		}
 		return 0u;
@@ -2326,9 +2423,19 @@ const char *rbx_studio_wasm_render_ui_json(void) {
 	}
 	jb_char(&jb, ']');
 
-	/* selectedId & properties */
+	/* selectedId, selectedIds & properties */
 	jb_raw(&jb, ",\"selectedId\":");
 	jb_uint(&jb, g_ui.selected_id);
+	jb_raw(&jb, ",\"selectedIds\":[");
+	if (g_ui.selected_id_count > 0u && g_ui.selected_ids[0] == g_ui.selected_id) {
+		for (uint32_t i = 0u; i < g_ui.selected_id_count; ++i) {
+			if (i > 0u) jb_char(&jb, ',');
+			jb_uint(&jb, g_ui.selected_ids[i]);
+		}
+	} else if (g_ui.selected_id > 0u) {
+		jb_uint(&jb, g_ui.selected_id);
+	}
+	jb_char(&jb, ']');
 	jb_raw(&jb, ",\"properties\":[");
 	uint32_t pfirst = 1u;
 	const RbxScenePart *sel_part = ui_find_part(g_ui.selected_id);
@@ -2338,6 +2445,9 @@ const char *rbx_studio_wasm_render_ui_json(void) {
 		if (sel_part->parent_id >= ID_PART_BASE) {
 			const RbxScenePart *pp = ui_find_part(sel_part->parent_id);
 			if (pp) parent_name = pp->name;
+		} else {
+			const RbxServiceDef *ps = ui_find_service(sel_part->parent_id);
+			if (ps) parent_name = ps->name;
 		}
 		jb_emit_prop(&jb, &pfirst, "Name", sel_part->name);
 		jb_emit_prop(&jb, &pfirst, "ClassName", sel_part->class_name);
@@ -2419,6 +2529,12 @@ const char *rbx_studio_wasm_render_ui_json(void) {
 		jb_float(&jb, p->sy);
 		jb_raw(&jb, ",\"sz\":");
 		jb_float(&jb, p->sz);
+		jb_raw(&jb, ",\"rx\":");
+		jb_float(&jb, p->rx);
+		jb_raw(&jb, ",\"ry\":");
+		jb_float(&jb, p->ry);
+		jb_raw(&jb, ",\"rz\":");
+		jb_float(&jb, p->rz);
 		jb_raw(&jb, ",\"r\":");
 		jb_uint(&jb, p->r);
 		jb_raw(&jb, ",\"g\":");

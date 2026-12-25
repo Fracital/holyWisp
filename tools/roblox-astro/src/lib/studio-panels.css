@@ -723,9 +723,8 @@ html[data-studio-theme="dark"] .sp-root {
 .sp-out-line {
   padding: 1px 4px;
   border-radius: 2px;
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
+  display: block;
+  white-space: pre-wrap;
   word-break: break-word;
 }
 
@@ -748,28 +747,30 @@ html[data-studio-theme="dark"] .sp-root {
 }
 
 .sp-out-ts {
-  flex: 0 0 auto;
+  display: inline;
+  margin-right: 4px;
   font-size: 10.5px;
   color: var(--sp-muted);
 }
 
 .sp-out-lvl {
-  flex: 0 0 42px;
+  display: inline-block;
+  min-width: 42px;
+  margin-right: 4px;
   font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
 }
 
 .sp-out-src {
-  flex: 0 0 auto;
+  display: inline;
+  margin-right: 4px;
   font-size: 10.5px;
   color: var(--sp-muted);
 }
 
 .sp-out-msg {
-  flex: 1 1 auto;
-  min-width: 0;
-  white-space: pre-wrap;
+  display: inline;
 }
 
 @media (max-width: 820px) {

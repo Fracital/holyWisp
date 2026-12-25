@@ -3,6 +3,302 @@
 // keyboard shortcuts, camera orbit/pan/fly/zoom, context menu routing,
 // and beforeunload dirty guard.
 
+import {
+  EXPLORER_RIGHT_CLICK_MENU,
+  type StudioContextMenuItem,
+} from './studio-context-menus';
+
+export type ExplorerContextMenuActionRouteKind =
+  | 'callback'
+  | 'dispatch'
+  | 'capability-gated';
+
+export interface ExplorerContextMenuDispatchResult {
+  handled: boolean;
+  actionId: string;
+  route: ExplorerContextMenuActionRouteKind;
+  eventKind?: 9 | 15;
+  eventId?: number;
+  eventArg?: string;
+  requiredCapability?: string;
+  message?: string;
+}
+
+export interface ExplorerContextMenuActionContext {
+  targetId?: number;
+  dispatchEvent: (kind: number, id?: number, arg?: string) => void;
+  onNotify?: (msg: string) => void;
+  onCut?: (targetId: number) => void | Promise<void>;
+  onCopy?: (targetId: number) => void | Promise<void>;
+  onPasteInto?: (targetId: number) => void | Promise<void>;
+  onDuplicate?: (targetId: number) => void | Promise<void>;
+  onDelete?: (targetId: number) => void | Promise<void>;
+  onRename?: (targetId: number) => void | Promise<void>;
+  onGroup?: (targetId: number) => void | Promise<void>;
+  onGroupAsFolder?: (targetId: number) => void | Promise<void>;
+  onUngroup?: (targetId: number) => void | Promise<void>;
+  onSelectChildren?: (targetId: number) => void | Promise<void>;
+  onSelectAll?: (targetId: number) => void | Promise<void>;
+  onFocusCamera?: (targetId: number) => void | Promise<void>;
+  onInsertObject?: (targetId: number) => void | Promise<void>;
+  onInsertPart?: (targetId: number) => void | Promise<void>;
+  onInsertFromFile?: (targetId: number) => void | Promise<void>;
+  onExportSelection?: (targetId: number) => void | Promise<void>;
+  onSaveToRoblox?: (targetId: number) => void | Promise<void>;
+  onCollapseAll?: (targetId: number) => void | Promise<void>;
+  onExpandAll?: (targetId: number) => void | Promise<void>;
+  onToggleProperties?: (targetId: number) => void | Promise<void>;
+}
+
+export interface ExplorerContextMenuEntry extends StudioContextMenuItem {
+  route: ExplorerContextMenuActionRouteKind | 'separator';
+  onSelect?: () => ExplorerContextMenuDispatchResult;
+}
+
+interface ExplorerActionRouteSpec {
+  callbackKey: Exclude<
+    keyof ExplorerContextMenuActionContext,
+    'targetId' | 'dispatchEvent' | 'onNotify'
+  >;
+  label: string;
+  eventKind?: 9 | 15;
+  eventId?: number;
+  eventArg?: string;
+  requiredCapability?: string;
+  gatedReason?: string;
+}
+
+const EXPLORER_ACTION_ROUTES: Readonly<Record<string, ExplorerActionRouteSpec>> = {
+  cutAction: {
+    callbackKey: 'onCut',
+    label: 'Cut',
+    eventKind: 9,
+    eventId: 2,
+    eventArg: '',
+  },
+  copyAction: {
+    callbackKey: 'onCopy',
+    label: 'Copy',
+    eventKind: 9,
+    eventId: 1,
+    eventArg: '',
+  },
+  pasteIntoAction: {
+    callbackKey: 'onPasteInto',
+    label: 'Paste Into',
+    eventKind: 15,
+    eventArg: 'explorer:pasteIntoAction',
+  },
+  duplicateSelectionAction: {
+    callbackKey: 'onDuplicate',
+    label: 'Duplicate',
+    eventKind: 9,
+    eventId: 27,
+    eventArg: '',
+  },
+  deleteSelectedInstanceAction: {
+    callbackKey: 'onDelete',
+    label: 'Delete',
+    eventKind: 9,
+    eventId: 26,
+    eventArg: '',
+  },
+  renameObjectAction: {
+    callbackKey: 'onRename',
+    label: 'Rename',
+    eventKind: 15,
+    eventArg: 'explorer:renameObjectAction',
+  },
+  groupSelectionAction: {
+    callbackKey: 'onGroup',
+    label: 'Group',
+    eventKind: 15,
+    eventArg: 'explorer:groupSelectionAction',
+  },
+  groupSelectionAsFolderAction: {
+    callbackKey: 'onGroupAsFolder',
+    label: 'Group as a Folder',
+    eventKind: 15,
+    eventArg: 'explorer:groupSelectionAsFolderAction',
+  },
+  ungroupSelectionAction: {
+    callbackKey: 'onUngroup',
+    label: 'Ungroup',
+    eventKind: 15,
+    eventArg: 'explorer:ungroupSelectionAction',
+  },
+  selectChildrenAction: {
+    callbackKey: 'onSelectChildren',
+    label: 'Select Children',
+    eventKind: 15,
+    eventArg: 'explorer:selectChildrenAction',
+  },
+  selectAllAction: {
+    callbackKey: 'onSelectAll',
+    label: 'Select All',
+    eventKind: 15,
+    eventArg: 'explorer:selectAllAction',
+  },
+  zoomToAction: {
+    callbackKey: 'onFocusCamera',
+    label: 'Zoom To',
+    eventKind: 15,
+    eventArg: 'explorer:zoomToAction',
+  },
+  insertObjectAction: {
+    callbackKey: 'onInsertObject',
+    label: 'Insert Object...',
+    eventKind: 15,
+    eventArg: 'explorer:insertObjectAction',
+  },
+  PartLargeAction: {
+    callbackKey: 'onInsertPart',
+    label: 'Insert Part',
+    eventKind: 15,
+    eventArg: 'explorer:PartLargeAction',
+  },
+  insertFromFileAction: {
+    callbackKey: 'onInsertFromFile',
+    label: 'Insert from File...',
+    eventKind: 15,
+    eventArg: 'explorer:insertFromFileAction',
+  },
+  exportSelectionAction: {
+    callbackKey: 'onExportSelection',
+    label: 'Save to File...',
+    eventKind: 15,
+    eventArg: 'explorer:exportSelectionAction',
+  },
+  saveToRobloxAction: {
+    callbackKey: 'onSaveToRoblox',
+    label: 'Save to Roblox...',
+    requiredCapability: 'roblox-cloud-publish',
+    gatedReason:
+      'Cloud publishing is unavailable in the local browser runtime; use "Save to File..." to export locally.',
+  },
+  collapseAllAction: {
+    callbackKey: 'onCollapseAll',
+    label: 'Collapse All',
+    eventKind: 15,
+    eventArg: 'explorer:collapseAllAction',
+  },
+  expandAllAction: {
+    callbackKey: 'onExpandAll',
+    label: 'Expand All',
+    eventKind: 15,
+    eventArg: 'explorer:expandAllAction',
+  },
+  togglePropertiesDockAction: {
+    callbackKey: 'onToggleProperties',
+    label: 'Properties',
+    eventKind: 9,
+    eventId: 21,
+    eventArg: '',
+  },
+};
+
+function formatCapabilityGatedMessage(
+  label: string,
+  requiredCapability: string,
+  reason: string,
+): string {
+  return `[CAPABILITY-GATED] ${label}: requires "${requiredCapability}" — ${reason}`;
+}
+
+export function dispatchExplorerContextMenuAction(
+  actionId: string,
+  ctx: ExplorerContextMenuActionContext,
+): ExplorerContextMenuDispatchResult {
+  const targetId = ctx.targetId ?? 0;
+  const spec = EXPLORER_ACTION_ROUTES[actionId];
+  if (!spec) {
+    const requiredCapability = 'explorer-action-handler';
+    const message = formatCapabilityGatedMessage(
+      actionId,
+      requiredCapability,
+      'No Explorer context menu route is registered for this actionId.',
+    );
+    ctx.onNotify?.(message);
+    return {
+      handled: false,
+      actionId,
+      route: 'capability-gated',
+      requiredCapability,
+      message,
+    };
+  }
+
+  const callback = ctx[spec.callbackKey];
+  if (typeof callback === 'function') {
+    void callback(targetId);
+    return {
+      handled: true,
+      actionId,
+      route: 'callback',
+    };
+  }
+
+  if (spec.eventKind !== undefined) {
+    const eventId = spec.eventKind === 9 ? (spec.eventId ?? 0) : targetId;
+    const eventArg = spec.eventArg ?? '';
+    ctx.dispatchEvent(spec.eventKind, eventId, eventArg);
+    return {
+      handled: true,
+      actionId,
+      route: 'dispatch',
+      eventKind: spec.eventKind,
+      eventId,
+      eventArg,
+    };
+  }
+
+  const requiredCapability = spec.requiredCapability ?? 'external-service';
+  const gatedReason = spec.gatedReason ?? 'Required runtime capability is not available.';
+  const message = formatCapabilityGatedMessage(spec.label, requiredCapability, gatedReason);
+  ctx.onNotify?.(message);
+  return {
+    handled: true,
+    actionId,
+    route: 'capability-gated',
+    requiredCapability,
+    message,
+  };
+}
+
+export function buildExplorerContextMenuEntries(
+  opts: ExplorerContextMenuActionContext,
+): ExplorerContextMenuEntry[] {
+  return EXPLORER_RIGHT_CLICK_MENU.map((item) => {
+    if (item.separator || !item.actionId) {
+      return {
+        ...item,
+        route: 'separator',
+      };
+    }
+
+    const actionId = item.actionId;
+    const spec = EXPLORER_ACTION_ROUTES[actionId];
+    const hasCallback = Boolean(spec && typeof opts[spec.callbackKey] === 'function');
+    const route: ExplorerContextMenuActionRouteKind = hasCallback
+      ? 'callback'
+      : spec?.eventKind !== undefined
+        ? 'dispatch'
+        : 'capability-gated';
+
+    return {
+      ...item,
+      route,
+      ...(route === 'capability-gated' && spec?.requiredCapability
+        ? { requiredCapability: spec.requiredCapability }
+        : {}),
+      ...(route === 'capability-gated' && spec?.gatedReason
+        ? { gatedReason: spec.gatedReason }
+        : {}),
+      onSelect: () => dispatchExplorerContextMenuAction(actionId, opts),
+    };
+  });
+}
+
 export interface StudioNativeInputOpts {
   shellEl: HTMLElement;
   viewportEl: HTMLElement;
@@ -23,6 +319,7 @@ export interface StudioNativeInputOpts {
   onStartPlay?: () => void;
   onStopPlay?: () => void;
   onFocusCamera?: () => void;
+  onCloseDocTab?: (target: 'place' | number) => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -280,6 +577,54 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
         return;
       }
       void readAndLoadFile(file);
+    },
+    { signal: sig },
+  );
+
+  // ---- Middle-click on document tabs closes tab (Studio 0.578 parity) ----
+  shellEl.addEventListener(
+    'mousedown',
+    (ev) => {
+      if (ev.button !== 1) return;
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest('.st-doctab')) {
+        ev.preventDefault();
+      }
+    },
+    { signal: sig },
+  );
+
+  shellEl.addEventListener(
+    'auxclick',
+    (ev) => {
+      if (ev.button !== 1 || ev.defaultPrevented) return;
+      const target = ev.target as HTMLElement | null;
+      const tabEl = target?.closest('.st-doctab') as HTMLElement | null;
+      if (!tabEl) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+
+      const scriptIdRaw = tabEl.dataset.scriptTabId;
+      if (scriptIdRaw) {
+        const scriptId = Number(scriptIdRaw);
+        if (opts.onCloseDocTab) {
+          opts.onCloseDocTab(scriptId);
+        } else {
+          const closeBtn = tabEl.querySelector('.st-doctab-close') as HTMLButtonElement | null;
+          closeBtn?.click();
+        }
+        return;
+      }
+
+      if (tabEl.dataset.doctab === 'place') {
+        if (opts.onCloseDocTab) {
+          opts.onCloseDocTab('place');
+        } else {
+          const closeBtn = tabEl.querySelector('#st-doctab-close, .st-doctab-close') as HTMLButtonElement | null;
+          if (closeBtn) closeBtn.click();
+          else dispatchEvent(7, 0, '');
+        }
+      }
     },
     { signal: sig },
   );
@@ -577,6 +922,8 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
       if (inInput || opts.hasActivePopup?.()) return;
 
       if (ev.key === 'Delete' || ev.key === 'Backspace') {
+        if (ev.defaultPrevented) return;
+        if (explorerEl && ev.target instanceof Node && explorerEl.contains(ev.target)) return;
         ev.preventDefault();
         dispatchEvent(9, 26, '');
         return;

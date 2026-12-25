@@ -4,6 +4,7 @@
  */
 import './studio-panels.css';
 import iconMapRaw from '../../../../docs/studio-0578-icon-map.json';
+import { formatOutputTimestamp, normalizeOutputMessage } from './studio-runtime';
 
 interface IconMapShape {
   classImages: {
@@ -636,12 +637,6 @@ function classSpriteStyle(className: string): string {
     : idxMap.Folder ?? 77;
   const tile = ICON_MAP.classImages.tileSize || 16;
   return `background-image:url('${ICON_MAP.classImages.url}');background-position:-${idx * tile}px 0px;`;
-}
-
-function formatTimestamp(d = new Date()): string {
-  const pad2 = (n: number) => String(n).padStart(2, '0');
-  const pad3 = (n: number) => String(n).padStart(3, '0');
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${pad3(d.getMilliseconds())}`;
 }
 
 function clampByte(n: number): number {
@@ -1706,12 +1701,14 @@ export function mountStudioPanels(
 
   /* Output logging */
   function appendOutput(level: StudioOutputLevel, text: string, source = 'Studio'): void {
+    const cleaned = normalizeOutputMessage(text);
+    if (!cleaned) return;
     outputEntries.push({
       id: outputSeq++,
-      ts: formatTimestamp(),
+      ts: formatOutputTimestamp(),
       level,
       source,
-      text,
+      text: cleaned,
     });
     if (outputEntries.length > 500) {
       outputEntries = outputEntries.slice(outputEntries.length - 500);
@@ -1737,13 +1734,8 @@ export function mountStudioPanels(
 
     outListEl.innerHTML = filtered
       .map((e) => {
-        const tsHtml = outputShowTs ? `<span class="sp-out-ts">${escapeHtml(e.ts)}</span>` : '';
-        return `<div class="sp-out-line is-${e.level}" data-out-level="${e.level}">
-          ${tsHtml}
-          <span class="sp-out-lvl">${e.level}</span>
-          <span class="sp-out-src">[${escapeHtml(e.source)}]</span>
-          <span class="sp-out-msg">${escapeHtml(e.text)}</span>
-        </div>`;
+        const tsHtml = outputShowTs ? `<span class="sp-out-ts">${escapeHtml(e.ts)}</span> ` : '';
+        return `<div class="sp-out-line is-${e.level}" data-out-level="${e.level}">${tsHtml}<span class="sp-out-lvl">${e.level}</span> <span class="sp-out-src">[${escapeHtml(e.source)}]</span> <span class="sp-out-msg">${escapeHtml(e.text)}</span></div>`;
       })
       .join('');
 

@@ -167,13 +167,23 @@ function getLuauVm(): LuauVmLike | null {
   return (window as unknown as { __luauVm?: LuauVmLike }).__luauVm ?? null;
 }
 
-function nowStamp(): string {
-  const d = new Date();
+export function formatOutputTimestamp(d: Date = new Date()): string {
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
   const ss = String(d.getSeconds()).padStart(2, '0');
   const ms = String(d.getMilliseconds()).padStart(3, '0');
   return `${hh}:${mm}:${ss}.${ms}`;
+}
+
+export function normalizeOutputMessage(raw: string): string {
+  return String(raw ?? '')
+    .replace(/^\s*\[(?:Asset|Live)\]\s*/gi, '')
+    .replace(/^\s*-\s+/, '')
+    .trim();
+}
+
+export function formatOutputLine(message: string, ts: string = formatOutputTimestamp()): string {
+  return `${ts} ${normalizeOutputMessage(message)}`;
 }
 
 export class StudioRuntime {
@@ -305,7 +315,12 @@ export class StudioRuntime {
     message: string,
     context = 'Studio'
   ): void {
-    this.logs.push({ ts: nowStamp(), level, message, context });
+    this.logs.push({
+      ts: formatOutputTimestamp(),
+      level,
+      message: normalizeOutputMessage(message),
+      context,
+    });
     if (this.logs.length > 500) {
       this.logs.splice(0, this.logs.length - 500);
     }

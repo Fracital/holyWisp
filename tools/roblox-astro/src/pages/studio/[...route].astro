@@ -1,0 +1,29 @@
+---
+// Static deep-link sub-routes under /studio/* (e.g. /studio/play, /studio/toolbox,
+// /studio/explorer, /studio/properties, /studio/view/home, /studio/scripts).
+// Renders the exact same Studio shell as /studio so direct navigation lands on
+// the target view without a redirect or blank flash.
+import StudioPage from '../studio.astro';
+
+export function getStaticPaths() {
+  const routes = [
+    'start',
+    'play',
+    'toolbox',
+    'explorer',
+    'properties',
+    'output',
+    'debugger',
+    'scripts',
+    'view/home',
+    'view/model',
+    'view/avatar',
+    'view/test',
+    'view/view',
+    'view/plugins',
+    'view/ui',
+  ];
+  return routes.map((route) => ({ params: { route } }));
+}
+---
+<StudioPage />
