@@ -1801,6 +1801,7 @@ export function createStudioWebGLViewport(
   interface ParentMapEntry {
     parentId?: number;
     className?: string;
+    inExplorer?: boolean;
   }
   let cachedParentExplorerRef: GlStudioExplorerItem[] | undefined = undefined;
   let cachedParentPartsRef: GlStudioPart[] | undefined = undefined;
@@ -1813,14 +1814,14 @@ export function createStudioWebGLViewport(
     const map = new Map<number, ParentMapEntry>();
     if (st.explorer) {
       for (const item of st.explorer) {
-        map.set(item.id, { parentId: item.parentId, className: item.className });
+        map.set(item.id, { parentId: item.parentId, className: item.className, inExplorer: true });
       }
     }
     if (st.parts) {
       for (const p of st.parts) {
         const existing = map.get(p.id);
         if (!existing) {
-          map.set(p.id, { parentId: p.parentId, className: p.className });
+          map.set(p.id, { parentId: p.parentId, className: p.className, inExplorer: false });
         } else if (existing.parentId === undefined && p.parentId !== undefined) {
           existing.parentId = p.parentId;
         }
@@ -1830,6 +1831,29 @@ export function createStudioWebGLViewport(
     cachedParentPartsRef = st.parts;
     cachedParentMap = map;
     return map;
+  };
+
+  const isDescendantOfWorkspace = (st: GlStudioState, partId: number): boolean => {
+    if (!st.explorer || st.explorer.length === 0) return true;
+    const parentMap = getParentMap(st);
+    const self = parentMap.get(partId);
+    if (!self) return true;
+    if (partId === 1 || self.className === 'Workspace') return true;
+    let curId = self.parentId;
+    if (curId === undefined || curId === 0) {
+      return !self.inExplorer;
+    }
+    for (let depth = 0; depth < 64 && curId !== undefined && curId > 0; depth++) {
+      if (curId === 1) return true;
+      const entry = parentMap.get(curId);
+      if (!entry) return false;
+      if (entry.className === 'Workspace') return true;
+      if (entry.parentId === undefined || entry.parentId === 0 || entry.parentId === curId) {
+        return false;
+      }
+      curId = entry.parentId;
+    }
+    return false;
   };
 
   const expandSelectedPartIds = (st: GlStudioState | null, rawSelectedIds: Set<number>): Set<number> => {
@@ -2119,6 +2143,7 @@ export function createStudioWebGLViewport(
     for (const p of st.parts) {
       if (isBaseplatePart(p)) continue;
       if (!expanded.has(p.id)) continue;
+      if (!isDescendantOfWorkspace(st, p.id)) continue;
       if (!includeLocked && renderOpts.lockedPartIds.has(p.id)) continue;
       out.push(p);
     }
@@ -2280,7 +2305,7 @@ export function createStudioWebGLViewport(
   ): boolean => {
     if (!renderOpts.collisionsEnabled || !lastState?.parts) return false;
     const moving = lastState.parts.find((p) => p.id === partId);
-    if (!moving || moving.canCollide === false) return false;
+    if (!moving || moving.canCollide === false || !isDescendantOfWorkspace(lastState, moving.id)) return false;
     const [mhx, mhy, mhz] = getPartHalfExtentsWorld(moving, nsx, nsy, nsz);
     const eps = 1e-3;
     const mMinX = nx - mhx, mMaxX = nx + mhx;
@@ -2289,6 +2314,7 @@ export function createStudioWebGLViewport(
     for (const other of lastState.parts) {
       if (other.id === partId || lastSelectedIds.has(other.id) || (excludeIds && excludeIds.has(other.id))) continue;
       if (!RENDERABLE_CLASSES.has(other.className)) continue;
+      if (!isDescendantOfWorkspace(lastState, other.id)) continue;
       if (other.canCollide === false) continue;
       if ((other.transparency || 0) >= 0.99) continue;
       const [ohx, ohy, ohz] = getPartHalfExtentsWorld(other, other.sx, other.sy, other.sz);
@@ -2347,6 +2373,7 @@ export function createStudioWebGLViewport(
     let bestT = Infinity;
     for (const p of lastState.parts || []) {
       if (!RENDERABLE_CLASSES.has(p.className) || isBaseplatePart(p)) continue;
+      if (!isDescendantOfWorkspace(lastState, p.id)) continue;
       if ((p.transparency || 0) >= 0.99) continue;
       if (!includeLocked && renderOpts.lockedPartIds.has(p.id)) continue;
       const t = rayAABB(origin, dir, p);
@@ -2518,6 +2545,7 @@ export function createStudioWebGLViewport(
     for (const p of lastState.parts) {
       if (!RENDERABLE_CLASSES.has(p.className) || isBaseplatePart(p)) continue;
       if (p.className === 'Terrain' || p.name === 'Terrain') continue;
+      if (!isDescendantOfWorkspace(lastState, p.id)) continue;
       if ((p.transparency || 0) >= 0.99) continue;
       if (renderOpts.lockedPartIds.has(p.id)) continue;
       candidates.push({ id: p.id, center: { x: p.x, y: p.y, z: p.z } });
@@ -2612,6 +2640,7 @@ export function createStudioWebGLViewport(
     let bestT = Infinity;
     for (const p of lastState.parts || []) {
       if (!RENDERABLE_CLASSES.has(p.className) || isBaseplatePart(p)) continue;
+      if (!isDescendantOfWorkspace(lastState, p.id)) continue;
       if ((p.transparency || 0) >= 0.99) continue;
       if (renderOpts.lockedPartIds.has(p.id)) continue;
       const t = rayAABB(origin, dir, p);
@@ -3229,7 +3258,9 @@ export function createStudioWebGLViewport(
 
     const parts = st.parts || [];
     let selectedPart: GlStudioPart | null = null;
-    const renderList = parts.filter((p) => RENDERABLE_CLASSES.has(p.className) && (p.transparency || 0) < 0.99);
+    const renderList = parts.filter(
+      (p) => RENDERABLE_CLASSES.has(p.className) && (p.transparency || 0) < 0.99 && isDescendantOfWorkspace(st, p.id),
+    );
     // Opaque first, then transparent back-to-front
     renderList.sort((a, b) => {
       const ta = (a.transparency || 0) > 0.01 ? 1 : 0;
@@ -3411,6 +3442,7 @@ export function createStudioWebGLViewport(
     const selPartsForOutline: GlStudioPart[] = [];
     for (const p of renderList) {
       if (isBaseplatePart(p)) continue;
+      if (!isDescendantOfWorkspace(st, p.id)) continue;
       if (expandedSelIds.has(p.id)) {
         selPartsForOutline.push(p);
       }

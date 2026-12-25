@@ -2155,6 +2155,15 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 
 	case 24u: { /* insert object by class name */
 		if (!ui_is_valid_insert_class(arg)) return 0u;
+		uint32_t parent_id = ID_WORKSPACE;
+		if (id > 0u) {
+			if (id < ID_PART_BASE) {
+				if (!ui_find_service(id)) return 0u;
+			} else {
+				if (!ui_find_part(id)) return 0u;
+			}
+			parent_id = id;
+		}
 		ui_push_undo();
 		uint32_t idx = g_ui.part_count;
 		char name[UI_PART_NAME_LEN];
@@ -2194,8 +2203,11 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 			sy = 1.0f;
 			sz = 1.0f;
 		}
-		uint32_t pid = ui_add_part(name, arg, px, sy * 0.5f, pz, sx, sy, sz, r, g, b, 1u, 1u);
-		if (!pid) return 0u;
+		uint32_t pid = ui_add_node_full(parent_id, name, arg, px, sy * 0.5f, pz, sx, sy, sz, r, g, b, 0.0f, 1u, 1u, "");
+		if (!pid) {
+			ui_log("Part limit reached (512).");
+			return 0u;
+		}
 		g_ui.selected_id = pid;
 		char msg[UI_OUTPUT_LEN];
 		snprintf(msg, sizeof(msg), "Inserted %s (%s)", name, arg);

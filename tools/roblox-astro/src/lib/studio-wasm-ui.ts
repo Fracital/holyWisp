@@ -882,6 +882,8 @@ export function bootStudioWasmUi(): void {
   const expandedLiveNodes = new Set<string>();
   let playAutoExpandedPlayers = false;
   let livePollTimer: number | null = null;
+  let viewportRafId = 0;
+  let pageTornDown = false;
   let copiedLivePart: LiveDynPart | null = null;
   let liveChan: BroadcastChannel | null = null;
   let liveTelemetryDpr: number | null = null;
@@ -8453,7 +8455,340 @@ export function bootStudioWasmUi(): void {
     return false;
   }
 
-  let draggedExpId = 0;
+  let draggedExpIds: number[] = [];
+  let dragExpandTimer: number | null = null;
+  let dragExpandTargetId = 0;
+  let explorerClipboardIds: number[] = [];
+  let explorerClipboardCut = false;
+
+  const clearDragExpandTimer = () => {
+    if (dragExpandTimer !== null) {
+      window.clearTimeout(dragExpandTimer);
+      dragExpandTimer = null;
+    }
+    dragExpandTargetId = 0;
+  };
+
+  const clearDragVisuals = () => {
+    clearDragExpandTimer();
+    explorerTree.querySelectorAll('.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
+    explorerTree.querySelectorAll('.is-dragging').forEach((el) => el.classList.remove('is-dragging'));
+  };
+
+  const getDraggableTargetIds = (fallbackId?: number): number[] => {
+    if (selectedIds.size > 0) {
+      const sel = Array.from(selectedIds).filter((id) => id >= 100);
+      if (sel.length > 0 && (!fallbackId || selectedIds.has(fallbackId))) return sel;
+    }
+    if (fallbackId && fallbackId >= 100) return [fallbackId];
+    if (state?.selectedId && state.selectedId >= 100) return [state.selectedId];
+    return [];
+  };
+
+  function copyExplorerIds(ids: number[]): void {
+    const valid = ids.filter((id) => id >= 100);
+    if (!valid.length) return;
+    explorerClipboardIds = [...valid];
+    explorerClipboardCut = false;
+    void nativeInput?.copySelection();
+    logOutput(`Copied ${valid.length} item(s)`);
+  }
+
+  function cutExplorerIds(ids: number[]): void {
+    const valid = ids.filter((id) => id >= 100);
+    if (!valid.length) return;
+    explorerClipboardIds = [...valid];
+    explorerClipboardCut = true;
+    void nativeInput?.cutSelection();
+    logOutput(`Cut ${valid.length} item(s)`);
+  }
+
+  function duplicateExplorerIds(ids: number[]): void {
+    const valid = ids.filter((id) => id >= 100);
+    if (!valid.length) return;
+    const dupIds: number[] = [];
+    for (const sid of valid) {
+      const before = new Set((state?.explorer || []).map((n) => n.id));
+      dispatchEvent(10, sid);
+      dispatchEvent(9, 27);
+      state = syncState() || state;
+      const created = (state?.explorer || []).find((n) => !before.has(n.id));
+      if (created) dupIds.push(created.id);
+    }
+    if (dupIds.length > 0) {
+      selectedIds.clear();
+      for (const did of dupIds) selectedIds.add(did);
+      dispatchEvent(10, dupIds[dupIds.length - 1], dupIds.length > 1 ? dupIds.join(',') : '');
+      notifyExplorerInserted(dupIds[dupIds.length - 1]);
+    }
+    state = syncState() || state;
+    if (state) {
+      renderExplorer(state);
+      renderProperties(state);
+    }
+    glViewport.markDirty();
+    viewportDirty = true;
+    logOutput(`Duplicated ${valid.length} selected instance${valid.length === 1 ? '' : 's'}`);
+  }
+
+  function pasteIntoTarget(targetId: number): void {
+    if (!state || targetId <= 0) return;
+    const srcIds = (
+      explorerClipboardIds.length > 0
+        ? explorerClipboardIds
+        : getDraggableTargetIds()
+    ).filter((id) => id >= 100);
+    if (!srcIds.length) {
+      logOutput('Paste Into: clipboard is empty');
+      return;
+    }
+    const dstNode = (state.explorer || []).find((n) => n.id === targetId);
+    const resultIds: number[] = [];
+    expandedNodes.add(targetId);
+    if (explorerClipboardCut) {
+      for (const srcId of srcIds) {
+        if (srcId === targetId || isDescendantOf(targetId, srcId)) continue;
+        dispatchEvent(19, srcId, `parent=${targetId}`);
+        resultIds.push(srcId);
+      }
+      explorerClipboardCut = false;
+      explorerClipboardIds = [];
+    } else {
+      for (const srcId of srcIds) {
+        if (srcId === targetId || isDescendantOf(targetId, srcId)) continue;
+        const before = new Set((state?.explorer || []).map((n) => n.id));
+        dispatchEvent(10, srcId);
+        dispatchEvent(9, 27);
+        state = syncState() || state;
+        const created = (state?.explorer || []).find((n) => !before.has(n.id));
+        if (created) {
+          dispatchEvent(19, created.id, `parent=${targetId}`);
+          resultIds.push(created.id);
+        }
+      }
+    }
+    state = syncState() || state;
+    if (resultIds.length > 0) {
+      selectedIds.clear();
+      for (const rid of resultIds) selectedIds.add(rid);
+      dispatchEvent(10, resultIds[resultIds.length - 1], resultIds.length > 1 ? resultIds.join(',') : '');
+    }
+    if (state) {
+      renderExplorer(state);
+      renderProperties(state);
+    }
+    viewportDirty = true;
+    glViewport.markDirty();
+    logOutput(`Pasted ${resultIds.length} item(s) into ${dstNode?.name || `#${targetId}`}`);
+  }
+
+  function groupExplorerIds(ids: number[]): void {
+    const valid = ids.filter((id) => id >= 100);
+    if (!valid.length || !state) return;
+    const firstNode = (state.explorer || []).find((n) => n.id === valid[0]);
+    const targetParent = firstNode?.parentId || 1;
+    const beforeExp = new Set((state.explorer || []).map((n) => n.id));
+    dispatchEvent(24, targetParent, 'Model');
+    state = syncState() || state;
+    const createdModel = (state?.explorer || []).find((n) => !beforeExp.has(n.id));
+    const modelId =
+      createdModel?.id ||
+      (state?.selectedId && state.selectedId >= 100 && !valid.includes(state.selectedId)
+        ? state.selectedId
+        : 0);
+    if (modelId >= 100) {
+      expandedNodes.add(targetParent);
+      expandedNodes.add(modelId);
+      for (const sid of valid) {
+        if (sid !== modelId) dispatchEvent(19, sid, `parent=${modelId}`);
+      }
+      selectedIds.clear();
+      selectedIds.add(modelId);
+      dispatchEvent(10, modelId);
+      state = syncState() || state;
+      if (state) {
+        renderExplorer(state);
+        renderProperties(state);
+      }
+      glViewport.markDirty();
+      viewportDirty = true;
+      logOutput(`Grouped ${valid.length} instance${valid.length === 1 ? '' : 's'} into Model`);
+    }
+  }
+
+  function ungroupExplorerIds(ids: number[]): void {
+    if (!state) return;
+    const valid = ids.filter((id) => id >= 100);
+    const modelIds = valid.filter(
+      (id) => (state?.explorer || []).find((n) => n.id === id)?.className === 'Model',
+    );
+    if (!modelIds.length) return;
+    const movedIds: number[] = [];
+    for (const modelId of modelIds) {
+      const modelNode = (state?.explorer || []).find((n) => n.id === modelId);
+      const targetParent = modelNode?.parentId || 1;
+      const children = (state?.explorer || []).filter((n) => n.parentId === modelId);
+      for (const ch of children) {
+        dispatchEvent(19, ch.id, `parent=${targetParent}`);
+        movedIds.push(ch.id);
+      }
+      dispatchEvent(10, modelId);
+      dispatchEvent(9, 26, '');
+      selectedIds.delete(modelId);
+    }
+    state = syncState() || state;
+    if (movedIds.length > 0) {
+      selectedIds.clear();
+      for (const mid of movedIds) selectedIds.add(mid);
+      dispatchEvent(10, movedIds[movedIds.length - 1], movedIds.length > 1 ? movedIds.join(',') : '');
+    }
+    if (state) {
+      renderExplorer(state);
+      renderProperties(state);
+    }
+    glViewport.markDirty();
+    viewportDirty = true;
+    logOutput(`Ungrouped ${modelIds.length} model${modelIds.length === 1 ? '' : 's'}`);
+  }
+
+  function selectChildrenOf(targetId: number): void {
+    if (!state || targetId <= 0) return;
+    const children = (state.explorer || []).filter((n) => n.parentId === targetId);
+    if (!children.length) {
+      logOutput('Select Children: no direct children');
+      return;
+    }
+    expandedNodes.add(targetId);
+    const childIds = children.map((c) => c.id);
+    applyMarqueeSelection(childIds, false);
+    state = syncState() || state;
+    if (state) {
+      renderExplorer(state);
+      renderProperties(state);
+    }
+    viewportDirty = true;
+    glViewport.markDirty();
+    logOutput(`Selected ${childIds.length} child item(s)`);
+  }
+
+  function openExplorerContextMenu(targetId: number, clientX: number, clientY: number): void {
+    if (!state) return;
+    const targetNode = (state.explorer || []).find((n) => n.id === targetId);
+    if (!targetNode) return;
+    const isScriptNode = SCRIPT_CLASSES.has(targetNode.className);
+    const isService = targetId < 100;
+    const canModify = !isService;
+    const actionIds = getDraggableTargetIds(targetId);
+    const hasChildren = (state.explorer || []).some((n) => n.parentId === targetId);
+    const hasModelTarget = actionIds.some(
+      (id) => (state?.explorer || []).find((n) => n.id === id)?.className === 'Model',
+    );
+    const isPartTarget = (state.parts || []).some((p) => p.id === targetId);
+
+    if (!selectedIds.has(targetId)) {
+      selectedIds.clear();
+      selectedIds.add(targetId);
+      dispatchEvent(10, targetId);
+      renderExplorer(state);
+      renderProperties(state);
+    }
+
+    closeOutputCtxMenu();
+    closeOutputOptsMenu();
+    const menu = document.createElement('div');
+    menu.className = 'st-ctx-menu';
+    menu.setAttribute('role', 'menu');
+    const maxX = Math.max(8, window.innerWidth - 220);
+    const maxY = Math.max(8, window.innerHeight - 360);
+    menu.style.left = `${Math.min(Math.max(4, clientX), maxX)}px`;
+    menu.style.top = `${Math.min(Math.max(4, clientY), maxY)}px`;
+
+    const addSep = () => {
+      const s = document.createElement('div');
+      s.className = 'st-ctx-sep';
+      menu.appendChild(s);
+    };
+    const addItem = (
+      label: string,
+      shortcut: string,
+      onClick: () => void,
+      opts?: { disabled?: boolean },
+    ) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'st-ctx-item';
+      b.setAttribute('role', 'menuitem');
+      if (opts?.disabled) {
+        b.disabled = true;
+        b.style.opacity = '0.45';
+        b.style.cursor = 'default';
+      }
+      const lbl = document.createElement('span');
+      lbl.className = 'st-ctx-label';
+      lbl.textContent = label;
+      b.appendChild(lbl);
+      if (shortcut) {
+        const sc = document.createElement('span');
+        sc.className = 'st-ctx-shortcut';
+        sc.textContent = shortcut;
+        b.appendChild(sc);
+      }
+      if (!opts?.disabled) {
+        b.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          closeOutputCtxMenu();
+          onClick();
+        });
+      }
+      menu.appendChild(b);
+    };
+
+    if (isScriptNode) {
+      addItem('Open', '', () => openScriptTab(targetNode));
+      addSep();
+    }
+    addItem('Cut', 'Ctrl+X', () => cutExplorerIds(actionIds), { disabled: !canModify });
+    addItem('Copy', 'Ctrl+C', () => copyExplorerIds(actionIds), { disabled: !canModify });
+    addItem('Paste Into', 'Ctrl+Shift+V', () => pasteIntoTarget(targetId), {
+      disabled: explorerClipboardIds.length === 0 && !canModify,
+    });
+    addItem('Duplicate', 'Ctrl+D', () => duplicateExplorerIds(actionIds), { disabled: !canModify });
+    addItem('Delete', 'Del', () => deleteSelectedItems(), { disabled: !canModify });
+    addSep();
+    addItem('Rename', 'F2', () => beginInlineRename(targetId), { disabled: !canModify });
+    addSep();
+    addItem('Group', 'Ctrl+G', () => groupExplorerIds(actionIds), { disabled: !canModify });
+    addItem('Ungroup', 'Ctrl+U', () => ungroupExplorerIds(actionIds), { disabled: !hasModelTarget });
+    addSep();
+    addItem('Select Children', '', () => selectChildrenOf(targetId), { disabled: !hasChildren });
+    addItem('Zoom To', 'F', () => {
+      if (isPartTarget) {
+        focusSelectedPart();
+      } else {
+        const kids = (state?.explorer || []).filter((n) => n.parentId === targetId).map((c) => c.id);
+        const firstPart = (state?.parts || []).find((p) => p.id === targetId || kids.includes(p.id));
+        if (firstPart) {
+          glViewport.focusPart(firstPart);
+          glViewport.markDirty();
+          viewportDirty = true;
+        }
+      }
+    }, { disabled: !isPartTarget && !hasChildren });
+    addSep();
+    addItem('Insert Object...', 'Ctrl+I', () => {
+      selectedLivePartId = null;
+      selectedLiveNodeKey = null;
+      dispatchEvent(10, targetId);
+      modalAnchorRect = {
+        modalName: 'insert_object',
+        rect: { left: clientX, top: clientY, right: clientX, bottom: clientY, width: 0, height: 0 },
+      };
+      dispatchEvent(14, 0, 'insert_object');
+    });
+
+    document.body.appendChild(menu);
+    outputCtxMenu = menu;
+  }
 
   /* ---- 60 FPS Hardware WebGL2 3D Viewport (idle-gated rAF) ---- */
   canvas.addEventListener('pointerdown', () => { viewportDirty = true; glViewport.markDirty(); }, { passive: true });
@@ -8463,6 +8798,7 @@ export function bootStudioWasmUi(): void {
   window.addEventListener('resize', () => { viewportDirty = true; glViewport.markDirty(); }, { passive: true });
 
   function drawViewport(now: number): void {
+    if (pageTornDown) return;
     const rawMs = Math.max(1, now - lastTs);
     const dt = Math.min(0.1, Math.max(0.001, rawMs / 1000));
     lastTs = now;
@@ -8479,7 +8815,7 @@ export function bootStudioWasmUi(): void {
         glViewport.render(st, selectedIds);
       }
     }
-    window.requestAnimationFrame(drawViewport);
+    viewportRafId = window.requestAnimationFrame(drawViewport);
   }
 
   /* ---- Persistent 1:1 Explorer event delegation & keyboard navigation ---- */
@@ -8601,7 +8937,9 @@ export function bootStudioWasmUi(): void {
         ev.preventDefault();
         ev.stopPropagation();
         const expId = Number(expRow.dataset.expId || 0);
-        dispatchEvent(15, expId, `explorer:${Math.round(ev.clientX)},${Math.round(ev.clientY)}`);
+        if (expId > 0) {
+          openExplorerContextMenu(expId, ev.clientX, ev.clientY);
+        }
       }
       return;
     }
@@ -8802,50 +9140,100 @@ export function bootStudioWasmUi(): void {
       ev.preventDefault();
       return;
     }
-    draggedExpId = id;
+    const ids =
+      selectedIds.size > 0 && selectedIds.has(id)
+        ? Array.from(selectedIds).filter((sid) => sid >= 100)
+        : [id];
+    draggedExpIds = ids;
+    for (const sid of ids) {
+      explorerTree.querySelector(`.st-exp-row[data-exp-id="${sid}"]`)?.classList.add('is-dragging');
+    }
     if (ev.dataTransfer) {
       ev.dataTransfer.effectAllowed = 'move';
-      ev.dataTransfer.setData('text/plain', String(id));
+      ev.dataTransfer.setData('text/plain', ids.join(','));
     }
   });
   explorerTree.addEventListener('dragover', (ev) => {
-    if (draggedExpId < 100) return;
+    if (!draggedExpIds.length) return;
     const row = (ev.target as HTMLElement | null)?.closest('.st-exp-row[data-exp-id]') as HTMLElement | null;
     const targetId = Number(row?.dataset.expId || 0);
-    explorerTree.querySelectorAll('.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
-    if (!row || targetId <= 0 || targetId === draggedExpId || isDescendantOf(targetId, draggedExpId)) return;
+    explorerTree.querySelectorAll('.is-drop-target').forEach((el) => {
+      if (el !== row) el.classList.remove('is-drop-target');
+    });
+    const isInvalid =
+      !row ||
+      targetId <= 0 ||
+      draggedExpIds.some((srcId) => targetId === srcId || isDescendantOf(targetId, srcId));
+    if (isInvalid) {
+      clearDragExpandTimer();
+      row?.classList.remove('is-drop-target');
+      return;
+    }
     ev.preventDefault();
     if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
     row.classList.add('is-drop-target');
+    if (dragExpandTargetId !== targetId) {
+      clearDragExpandTimer();
+      const targetNode = (state?.explorer || []).find((n) => n.id === targetId);
+      const isExpandable =
+        targetNode &&
+        !expandedNodes.has(targetId) &&
+        (targetId < 100 ||
+          targetNode.className === 'Folder' ||
+          targetNode.className === 'Model' ||
+          targetNode.className === 'Tool' ||
+          (state?.explorer || []).some((c) => c.parentId === targetId));
+      if (isExpandable) {
+        dragExpandTargetId = targetId;
+        dragExpandTimer = window.setTimeout(() => {
+          dragExpandTimer = null;
+          if (dragExpandTargetId === targetId && !expandedNodes.has(targetId)) {
+            expandedNodes.add(targetId);
+            if (state) renderExplorer(state);
+          }
+        }, 450);
+      }
+    }
   });
   explorerTree.addEventListener('dragleave', (ev) => {
     const row = (ev.target as HTMLElement | null)?.closest('.st-exp-row[data-exp-id]') as HTMLElement | null;
-    row?.classList.remove('is-drop-target');
-  });
-  explorerTree.addEventListener('drop', (ev) => {
-    explorerTree.querySelectorAll('.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
-    const srcId = draggedExpId;
-    draggedExpId = 0;
-    if (srcId < 100) return;
-    const row = (ev.target as HTMLElement | null)?.closest('.st-exp-row[data-exp-id]') as HTMLElement | null;
-    const targetId = Number(row?.dataset.expId || 0);
-    if (targetId <= 0 || targetId === srcId || isDescendantOf(targetId, srcId)) return;
-    ev.preventDefault();
-    dispatchEvent(19, srcId, `parent=${targetId}`);
-    const srcNode = (state?.explorer || []).find((n) => n.id === srcId);
-    const dstNode = (state?.explorer || []).find((n) => n.id === targetId);
-    if (srcNode && dstNode) {
-      if (srcNode.parentId !== targetId) {
-        srcNode.parentId = targetId;
-        expandedNodes.add(targetId);
-        if (state) renderExplorer(state);
-      }
-      logOutput(`Reparented ${srcNode.name} -> ${dstNode.name}`);
+    if (!row) return;
+    const related = ev.relatedTarget as Node | null;
+    if (related && row.contains(related)) return;
+    row.classList.remove('is-drop-target');
+    const rowId = Number(row.dataset.expId || 0);
+    if (rowId === dragExpandTargetId) {
+      clearDragExpandTimer();
     }
   });
+  explorerTree.addEventListener('drop', (ev) => {
+    const srcIds = [...draggedExpIds];
+    draggedExpIds = [];
+    clearDragVisuals();
+    if (!srcIds.length) return;
+    const row = (ev.target as HTMLElement | null)?.closest('.st-exp-row[data-exp-id]') as HTMLElement | null;
+    const targetId = Number(row?.dataset.expId || 0);
+    if (targetId <= 0) return;
+    const validSrcIds = srcIds.filter((srcId) => srcId >= 100 && srcId !== targetId && !isDescendantOf(targetId, srcId));
+    if (!validSrcIds.length) return;
+    ev.preventDefault();
+    expandedNodes.add(targetId);
+    for (const srcId of validSrcIds) {
+      dispatchEvent(19, srcId, `parent=${targetId}`);
+    }
+    state = syncState() || state;
+    if (state) {
+      renderExplorer(state);
+      renderProperties(state);
+    }
+    viewportDirty = true;
+    glViewport.markDirty();
+    const dstNode = (state?.explorer || []).find((n) => n.id === targetId);
+    logOutput(`Reparented ${validSrcIds.length} item(s) -> ${dstNode?.name || `#${targetId}`}`);
+  });
   explorerTree.addEventListener('dragend', () => {
-    draggedExpId = 0;
-    explorerTree.querySelectorAll('.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
+    draggedExpIds = [];
+    clearDragVisuals();
   });
 
   function parseLuauVec3(val: unknown): [number, number, number] | null {
@@ -9540,118 +9928,45 @@ export function bootStudioWasmUi(): void {
       !playMode &&
       activeDocTab === 'place'
     ) {
-      if (keyLower === 'd') {
-        const ids =
-          selectedIds.size > 0
-            ? Array.from(selectedIds).filter((id) => id >= 100)
-            : state.selectedId >= 100
-              ? [state.selectedId]
-              : [];
+      if (keyLower === 'c' && !ev.shiftKey) {
+        const ids = getDraggableTargetIds();
+        if (ids.length > 0) {
+          explorerClipboardIds = [...ids];
+          explorerClipboardCut = false;
+        }
+      } else if (keyLower === 'x' && !ev.shiftKey) {
+        const ids = getDraggableTargetIds();
+        if (ids.length > 0) {
+          explorerClipboardIds = [...ids];
+          explorerClipboardCut = true;
+        }
+      } else if (keyLower === 'v' && ev.shiftKey) {
+        const targetId = state.selectedId > 0 ? state.selectedId : 1;
+        ev.preventDefault();
+        pasteIntoTarget(targetId);
+        return;
+      } else if (keyLower === 'd') {
+        const ids = getDraggableTargetIds();
         if (ids.length > 0) {
           ev.preventDefault();
-          const dupIds: number[] = [];
-          for (const sid of ids) {
-            const before = new Set((state?.parts || []).map((p) => p.id));
-            dispatchEvent(10, sid);
-            dispatchEvent(9, 27);
-            state = syncState() || state;
-            const created = (state?.parts || []).find((p) => !before.has(p.id));
-            if (created) dupIds.push(created.id);
-          }
-          if (dupIds.length > 0) {
-            selectedIds.clear();
-            for (const did of dupIds) selectedIds.add(did);
-            dispatchEvent(10, dupIds[dupIds.length - 1], dupIds.length > 1 ? dupIds.join(',') : '');
-            notifyExplorerInserted(dupIds[dupIds.length - 1]);
-          }
-          state = syncState() || state;
-          if (state) {
-            renderExplorer(state);
-            renderProperties(state);
-          }
-          glViewport.markDirty();
-          viewportDirty = true;
-          logOutput(`Duplicated ${ids.length} selected instance${ids.length === 1 ? '' : 's'}`);
+          duplicateExplorerIds(ids);
           return;
         }
       } else if (keyLower === 'g') {
-        const ids =
-          selectedIds.size > 0
-            ? Array.from(selectedIds).filter((id) => id >= 100)
-            : state.selectedId >= 100
-              ? [state.selectedId]
-              : [];
+        const ids = getDraggableTargetIds();
         if (ids.length > 0) {
           ev.preventDefault();
-          const firstNode = (state.explorer || []).find((n) => n.id === ids[0]);
-          const targetParent = firstNode?.parentId || 1;
-          const beforeExp = new Set((state.explorer || []).map((n) => n.id));
-          dispatchEvent(24, targetParent, 'Model');
-          state = syncState() || state;
-          const createdModel = (state?.explorer || []).find((n) => !beforeExp.has(n.id));
-          const modelId =
-            createdModel?.id ||
-            (state?.selectedId && state.selectedId >= 100 && !ids.includes(state.selectedId)
-              ? state.selectedId
-              : 0);
-          if (modelId >= 100) {
-            for (const sid of ids) {
-              if (sid !== modelId) dispatchEvent(19, sid, `parent=${modelId}`);
-            }
-            expandedNodes.add(targetParent);
-            expandedNodes.add(modelId);
-            selectedIds.clear();
-            selectedIds.add(modelId);
-            dispatchEvent(10, modelId);
-            state = syncState() || state;
-            if (state) {
-              renderExplorer(state);
-              renderProperties(state);
-            }
-            glViewport.markDirty();
-            viewportDirty = true;
-            logOutput(`Grouped ${ids.length} instance${ids.length === 1 ? '' : 's'} into Model`);
-          }
+          groupExplorerIds(ids);
           return;
         }
       } else if (keyLower === 'u') {
-        const ids =
-          selectedIds.size > 0
-            ? Array.from(selectedIds).filter((id) => id >= 100)
-            : state.selectedId >= 100
-              ? [state.selectedId]
-              : [];
+        const ids = getDraggableTargetIds();
         const modelIds = ids.filter(
           (id) => (state?.explorer || []).find((n) => n.id === id)?.className === 'Model',
         );
         if (modelIds.length > 0) {
           ev.preventDefault();
-          const movedIds: number[] = [];
-          for (const modelId of modelIds) {
-            const modelNode = (state?.explorer || []).find((n) => n.id === modelId);
-            const targetParent = modelNode?.parentId || 1;
-            const children = (state?.explorer || []).filter((n) => n.parentId === modelId);
-            for (const ch of children) {
-              dispatchEvent(19, ch.id, `parent=${targetParent}`);
-              movedIds.push(ch.id);
-            }
-            dispatchEvent(10, modelId);
-            dispatchEvent(9, 26, '');
-            selectedIds.delete(modelId);
-          }
-          state = syncState() || state;
-          if (movedIds.length > 0) {
-            selectedIds.clear();
-            for (const mid of movedIds) selectedIds.add(mid);
-            dispatchEvent(10, movedIds[movedIds.length - 1], movedIds.length > 1 ? movedIds.join(',') : '');
-          }
-          if (state) {
-            renderExplorer(state);
-            renderProperties(state);
-          }
-          glViewport.markDirty();
-          viewportDirty = true;
-          logOutput(`Ungrouped ${modelIds.length} model${modelIds.length === 1 ? '' : 's'}`);
+          ungroupExplorerIds(ids);
           return;
         }
       }
@@ -9788,7 +10103,38 @@ export function bootStudioWasmUi(): void {
       onNotify: (msg) => setStatus(msg),
     });
 
-    renderUi();
+    // Resolve deep-link place target BEFORE first renderUi() and BEFORE hiding #studio-loader
+    // so /studio/<placeId>, /studio/place/<placeId>, /studio/<templateSlug>, and ?placeId=<id>
+    // open straight into the editor with zero Start Page flash.
+    const url = new URL(window.location.href);
+    let initialPlaceId = url.searchParams.get('placeId') || '';
+    let initialTitle = url.searchParams.get('title') || undefined;
+    if (!initialPlaceId) {
+      const mPlace = url.pathname.match(/^\/studio\/(?:place\/)?([^/?#]+)/i);
+      if (mPlace) {
+        const seg = decodeURIComponent(mPlace[1]).trim();
+        if (/^\d+$/.test(seg)) {
+          initialPlaceId = seg;
+        } else {
+          const slugKey = seg.toLowerCase().replace(/-/g, ' ');
+          const tmplPid = TEMPLATE_PLACE_IDS[slugKey];
+          if (tmplPid) {
+            initialPlaceId = String(tmplPid);
+            if (!initialTitle) {
+              initialTitle = seg
+                .split('-')
+                .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+                .join(' ');
+            }
+          }
+        }
+      }
+    }
+    if (initialPlaceId) {
+      openPlaceInEditor(initialPlaceId, initialTitle);
+    } else {
+      renderUi();
+    }
 
     // Hide loader instantly with zero fade transition (matches native Roblox Studio)
     if (loaderEl) {
@@ -9817,17 +10163,38 @@ export function bootStudioWasmUi(): void {
       }),
     };
 
-    // Handle ?placeId=<id>&title=<name> launch query
-    const url = new URL(window.location.href);
-    const placeId = url.searchParams.get('placeId');
-    const title = url.searchParams.get('title') || undefined;
-    if (placeId) {
-      openPlaceInEditor(placeId, title);
-    }
+    window.addEventListener(
+      'pagehide',
+      () => {
+        pageTornDown = true;
+        if (viewportRafId) {
+          window.cancelAnimationFrame(viewportRafId);
+          viewportRafId = 0;
+        }
+        if (livePollTimer !== null) {
+          window.clearInterval(livePollTimer);
+          livePollTimer = null;
+        }
+        if (playIframe) {
+          try {
+            playIframe.src = 'about:blank';
+            playIframe.remove();
+          } catch {}
+          playIframe = null;
+        }
+        try {
+          glViewport.destroy();
+        } catch {}
+        try {
+          nativeInput?.destroy();
+        } catch {}
+      },
+      { once: true },
+    );
 
     void ensureSiblingModules();
     void fetchAccountAndGames();
-    window.requestAnimationFrame(drawViewport);
+    viewportRafId = window.requestAnimationFrame(drawViewport);
   }
 
   boot().catch((err) => {

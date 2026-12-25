@@ -966,17 +966,7 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
     { signal: sig },
   );
 
-  // ---- Dirty guard on tab/window unload ----
-  window.addEventListener(
-    'beforeunload',
-    (ev) => {
-      if (opts.isDirty?.()) {
-        ev.preventDefault();
-        ev.returnValue = '';
-      }
-    },
-    { signal: sig },
-  );
+  // Reload/unload must never block or hang the tab with a synchronous dialog.
 
   return {
     openFile,

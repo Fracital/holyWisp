@@ -2462,9 +2462,13 @@ html[data-studio-theme="dark"] .st-exp-row.is-selected .st-exp-add-btn:active {
 }
 
 .st-exp-row.is-drop-target {
-  background: var(--st-btn-hover);
-  outline: 1px dashed var(--st-input-focus);
+  background: rgba(0, 162, 255, 0.14);
+  outline: 1px solid #00a2ff;
   outline-offset: -1px;
+}
+
+.st-exp-row.is-dragging {
+  opacity: 0.45;
 }
 
 .st-exp-rename-input {
