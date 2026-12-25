@@ -1,8 +1,16 @@
 ---
 // Standalone full-screen same-origin Windows HLE Roblox Studio page on
 // https://roblox.in.net/studiowin. Boots the real RobloxStudioBeta.exe (0.578.0.5780566,
-// PE32) through vibeOS's WasmHleEngine (/vibedos-wasm/vibe-hle.wasm +
-// /vibedos-wasm/vibe-surface.wasm + 38 OS WASM modules via /vibestudio-runtime/).
+// PE32) through vibeOS's WasmHleEngine (/vibedos-wasm/vibe-surface.wasm +
+// 38 OS WASM modules via /vibestudio-runtime/).
+import { STUDIO_PLACE_TEMPLATES } from '../lib/studio-router';
+const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
+  templateId: t.templateId,
+  placeId: t.placeId,
+  name: t.name,
+  slug: t.slug,
+  aliases: t.aliases || [],
+}));
 ---
 <!doctype html>
 <html lang="en">
@@ -48,16 +56,161 @@
         }
       })();
     </script>
+    <script is:inline define:vars={{ placeTemplates }}>
+      (function () {
+        function normSlug(s) {
+          return String(s || '')
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '');
+        }
+        function safeDecode(seg) {
+          try {
+            return decodeURIComponent(seg);
+          } catch (_) {
+            return seg;
+          }
+        }
+        function isNumericId(s) {
+          return /^[1-9][0-9]{0,16}$/.test(String(s || ''));
+        }
+        function findByPlaceId(pid) {
+          var target = String(pid || '').trim();
+          for (var i = 0; i < placeTemplates.length; i++) {
+            if (placeTemplates[i].placeId === target) return placeTemplates[i];
+          }
+          return null;
+        }
+        function findBySlug(raw) {
+          var slug = normSlug(raw);
+          if (!slug) return null;
+          for (var i = 0; i < placeTemplates.length; i++) {
+            var t = placeTemplates[i];
+            if (t.slug === slug || normSlug(t.name) === slug) return t;
+            if (t.aliases && t.aliases.length) {
+              for (var j = 0; j < t.aliases.length; j++) {
+                if (normSlug(t.aliases[j]) === slug) return t;
+              }
+            }
+          }
+          return null;
+        }
+
+        var panels = {
+          play: true,
+          toolbox: true,
+          explorer: true,
+          properties: true,
+          output: true,
+          debugger: true,
+          scripts: true,
+          script: true
+        };
+        var ribbonTabs = {
+          home: true,
+          model: true,
+          avatar: true,
+          test: true,
+          view: true,
+          plugins: true,
+          ui: true
+        };
+
+        var u = new URL(window.location.href);
+        var queryPlaceId = (u.searchParams.get('placeId') || '').trim();
+        var queryTitle = (u.searchParams.get('title') || '').trim();
+        var cleanPath = (u.pathname || '/studiowin').replace(/\/+$/, '') || '/studiowin';
+        var rel = '';
+        if (cleanPath === '/studiowin') {
+          rel = '';
+        } else if (cleanPath.indexOf('/studiowin/') === 0) {
+          rel = cleanPath.slice('/studiowin/'.length);
+        }
+        var segments = rel ? rel.split('/').filter(Boolean) : [];
+        var head = segments.length ? segments[0].toLowerCase() : '';
+
+        var placeId = '';
+        var placeSlug = '';
+        var placeName = '';
+        var templateIndex = null;
+        var initialView = null;
+        var initialPanel = null;
+
+        if (head === 'start') {
+          initialView = 'start';
+        } else if (head === 'view') {
+          initialView = normSlug(segments.slice(1).map(safeDecode).join('/')) || 'home';
+        } else if (head && panels[head]) {
+          initialPanel = head === 'script' ? 'scripts' : head;
+        } else if (head === 'place') {
+          var placeSeg = safeDecode(segments[1] || '').trim();
+          var placeTmpl = findByPlaceId(placeSeg) || findBySlug(placeSeg);
+          if (placeTmpl) {
+            placeId = placeTmpl.placeId;
+            placeSlug = placeTmpl.slug;
+            placeName = placeTmpl.name;
+            templateIndex = placeTmpl.templateId;
+          } else if (isNumericId(placeSeg)) {
+            placeId = placeSeg;
+            placeName = queryTitle || 'Place ' + placeSeg;
+          } else if (queryPlaceId && isNumericId(queryPlaceId)) {
+            placeId = queryPlaceId;
+            placeSlug = placeSeg;
+            placeName = queryTitle || 'Place ' + queryPlaceId;
+          }
+        } else if (head) {
+          var directTmpl = findByPlaceId(head) || findBySlug(safeDecode(segments[0]));
+          if (directTmpl) {
+            placeId = directTmpl.placeId;
+            placeSlug = directTmpl.slug;
+            placeName = directTmpl.name;
+            templateIndex = directTmpl.templateId;
+          } else if (isNumericId(segments[0])) {
+            placeId = segments[0];
+            placeName = queryTitle || 'Place ' + segments[0];
+          } else if (ribbonTabs[normSlug(head)]) {
+            initialView = normSlug(head);
+          }
+        }
+
+        if (!placeId && queryPlaceId && isNumericId(queryPlaceId)) {
+          var qTmpl = findByPlaceId(queryPlaceId);
+          placeId = queryPlaceId;
+          if (qTmpl) {
+            placeSlug = qTmpl.slug;
+            placeName = queryTitle || qTmpl.name;
+            templateIndex = qTmpl.templateId;
+          } else {
+            placeName = queryTitle || 'Place ' + queryPlaceId;
+          }
+        }
+
+        var directPlaceLaunch = Boolean(placeId);
+        window.__VIBESTUDIO_LAUNCH__ = {
+          placeId: placeId || null,
+          placeSlug: placeSlug || null,
+          placeName: placeName || null,
+          templateIndex: templateIndex,
+          initialView: initialView,
+          initialPanel: initialPanel,
+          directPlaceLaunch: directPlaceLaunch
+        };
+
+        if (directPlaceLaunch) {
+          document.documentElement.dataset.directPlaceLaunch = '1';
+        }
+      })();
+    </script>
     <link rel="preload" href="/studio-loader/header_background.webp" as="image" />
     <link rel="preload" href="/studio-loader/header_glow.png" as="image" />
     <link rel="preload" href="/studio-loader/roblox_studio_letterfrom_logo.png" as="image" />
     <link rel="preload" href="/studio-loader/ThreeBoxLoadingAnimation.gif" as="image" />
-    <link rel="preload" href="/vibedos-wasm/vibe-hle.wasm" as="fetch" crossorigin />
     <link rel="preload" href="/vibedos-wasm/vibe-surface.wasm" as="fetch" crossorigin />
     <link rel="preload" href="/roblox-studio/auth-snapshot-sidebar-only/studio-auth-sidebar-only.manifest.json" as="fetch" crossorigin />
     <link rel="preload" href="/roblox-studio/manifest.json" as="fetch" crossorigin />
-    <link rel="modulepreload" href="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-7b8b2ec7" />
-    <link rel="stylesheet" href="/vibestudio-runtime/vibestudio-runtime.css?v=20261224-7b8b2ec7" />
+    <link rel="modulepreload" href="/vibestudio-runtime/vibestudio-runtime.js?v=20261225-hle2" />
+    <link rel="stylesheet" href="/vibestudio-runtime/vibestudio-runtime.css?v=20261225-hle2" />
     <style is:inline>
       :root,
       html[data-studio-theme="light"] {
@@ -196,6 +349,12 @@
       }
       #studio-loader[hidden] {
         display: none !important;
+      }
+      html[data-direct-place-launch="1"] #studio-loader:not([hidden]) {
+        opacity: 1 !important;
+        visibility: visible !important;
+        background: var(--studio-bg) !important;
+        pointer-events: auto !important;
       }
       .qml-loader-menubar {
         flex: 0 0 26px;
@@ -362,6 +521,18 @@
       </div>
       <div class="qml-login-form-group">
         <div id="studio-status">Logging in...</div>
+        <script is:inline>
+          (function () {
+            var launch = window.__VIBESTUDIO_LAUNCH__;
+            if (launch && launch.directPlaceLaunch) {
+              var el = document.getElementById('studio-status');
+              if (el) {
+                var name = launch.placeName || ('Place ' + launch.placeId);
+                el.textContent = 'Opening ' + name + '...';
+              }
+            }
+          })();
+        </script>
         <img
           class="qml-loading-animation"
           src="/studio-loader/ThreeBoxLoadingAnimation.gif"
@@ -464,8 +635,9 @@
           ro.observe(stage);
         }
 
-        var launchPlaceId = (u.searchParams.get('placeId') || '').trim();
-        var launchTitle = (u.searchParams.get('title') || '').trim();
+        var launch = window.__VIBESTUDIO_LAUNCH__ || {};
+        var launchPlaceId = (launch.placeId || u.searchParams.get('placeId') || '').trim();
+        var launchTitle = (launch.placeName || u.searchParams.get('title') || '').trim();
         var studioTitleBase = launchTitle || (launchPlaceId ? 'Place ' + launchPlaceId : '');
         var studioDirty = false;
         window.__vibeStudioDirty = false;
@@ -647,6 +819,6 @@
         });
       })();
     </script>
-    <script type="module" src="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-7b8b2ec7"></script>
+    <script type="module" src="/vibestudio-runtime/vibestudio-runtime.js?v=20261225-hle2"></script>
   </body>
 </html>

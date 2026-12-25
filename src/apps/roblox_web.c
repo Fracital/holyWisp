@@ -1991,6 +1991,21 @@ static int match_rewrite_path(const roblox_web_state *st, const char *path, size
 		}
 		return 0;
 	}
+	if (strncasecmp(path, "/assetdelivery/", 15) == 0) {
+		const char *rest = path + 14;
+		if (strcasecmp(rest, "/asset") == 0 || strcasecmp(rest, "/asset/") == 0 ||
+		    strcasecmp(rest, "/v1/asset") == 0 || strcasecmp(rest, "/v1/asset/") == 0) {
+			rest = "/v1/asset/";
+		}
+		for (size_t i = 0; i < RW_RULE_COUNT; i++) {
+			if (strcmp(K_REWRITE_RULES[i].name, "assetdelivery") == 0) {
+				*rule_idx_out = i;
+				*rest_out = rest;
+				return 1;
+			}
+		}
+		return 0;
+	}
 	if (strncmp(path, "/rbx/", 5) == 0) {
 		after = path + 5;
 	} else if (strncmp(path, "/stomp/up/", 10) == 0) {

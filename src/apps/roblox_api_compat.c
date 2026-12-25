@@ -5186,9 +5186,127 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		hw_buf_free(&tb);
 		return rc;
 	}
+	if (strncmp(path_buf, "/v1/user/", 9) == 0 && strstr(path_buf + 9, "/canmanage/") != NULL) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{\"Success\":true,\"CanManage\":true}", is_head);
+	}
+	if (strcmp(path_buf, "/studio-open-place/v1/openplace") == 0) {
+		if (is_options) return resp_send_options(resp);
+		char pid_s[32] = {0};
+		int64_t place_id = 0;
+		if (query_get_param(req->query, "placeId", pid_s, sizeof(pid_s)) && pid_s[0]) {
+			place_id = strtoll(pid_s, NULL, 10);
+		} else if (query_get_param(req->query, "placeid", pid_s, sizeof(pid_s)) && pid_s[0]) {
+			place_id = strtoll(pid_s, NULL, 10);
+		}
+		if (place_id <= 0) place_id = 95206881LL;
+		const char *tname = "Studio Place";
+		switch (place_id) {
+		case 95206881LL: tname = "Baseplate"; break;
+		case 6560363541LL: tname = "Classic Baseplate"; break;
+		case 95206192LL: tname = "Flat Terrain"; break;
+		case 520390648LL: tname = "Village"; break;
+		case 203810088LL: tname = "Castle"; break;
+		case 366130569LL: tname = "Suburban"; break;
+		case 264719325LL: tname = "Pirate Island"; break;
+		case 13165709401LL: tname = "Modern City"; break;
+		case 203812057LL: tname = "Classic Obby"; break;
+		case 16078915506LL: tname = "Racing"; break;
+		case 17823017290LL: tname = "FPS System"; break;
+		case 17823019220LL: tname = "Laser Tag"; break;
+		case 18636963376LL: tname = "Platformer"; break;
+		default: break;
+		}
+		char json[640];
+		snprintf(json, sizeof(json),
+		         "{\"teamCreateEnabled\":false,\"universe\":{\"Id\":%" PRId64 "},"
+		         "\"place\":{\"Id\":%" PRId64 ",\"Name\":\"%s\","
+		         "\"Creator\":{\"CreatorTargetId\":1,\"CreatorType\":\"User\"}}}",
+		         place_id, place_id, tname);
+		return resp_send_static_json(resp, 200, json, is_head);
+	}
 	if (strcmp(path_buf, "/universes/v1/universes/create") == 0) {
 		if (is_options) return resp_send_options(resp);
 		return resp_send_static_json(resp, 200, "{\"universeId\":1818,\"rootPlaceId\":1818}", is_head);
+	}
+	{
+		int64_t place_id = 0;
+		if (match_id_path(path_buf, "/universes/v1/places/", "/universe", &place_id) ||
+		    match_id_path(path_buf, "/v1/places/", "/universe", &place_id)) {
+			if (is_options) return resp_send_options(resp);
+			char json[64];
+			snprintf(json, sizeof(json), "{\"universeId\":%" PRId64 "}", place_id);
+			return resp_send_static_json(resp, 200, json, is_head);
+		}
+		if (match_id_path(path_buf, "/v1/assetId/", "", &place_id) ||
+		    match_id_path(path_buf, "/v2/assetId/", "", &place_id)) {
+			if (is_options) return resp_send_options(resp);
+			char json[256];
+			snprintf(json, sizeof(json), "{\"location\":\"https://roblox.in.net/v1/asset/?id=%" PRId64 "\"}",
+			         place_id);
+			return resp_send_static_json(resp, 200, json, is_head);
+		}
+		if (match_id_path(path_buf, "/v1/places/", "/teamcreate/active_session/members", &place_id)) {
+			if (is_options) return resp_send_options(resp);
+			return resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
+		}
+		if (match_id_path(path_buf, "/packages-api/v1/places/", "/packages", &place_id)) {
+			if (is_options) return resp_send_options(resp);
+			return resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
+		}
+		if (match_id_path(path_buf, "/v1/universes/", "/configuration", &place_id) ||
+		    match_id_path(path_buf, "/universes/v1/", "/configuration", &place_id)) {
+			if (is_options) return resp_send_options(resp);
+			const char *tname = "Studio Place";
+			switch (place_id) {
+			case 95206881LL: tname = "Baseplate"; break;
+			case 6560363541LL: tname = "Classic Baseplate"; break;
+			case 95206192LL: tname = "Flat Terrain"; break;
+			case 520390648LL: tname = "Village"; break;
+			case 203810088LL: tname = "Castle"; break;
+			case 366130569LL: tname = "Suburban"; break;
+			case 264719325LL: tname = "Pirate Island"; break;
+			case 13165709401LL: tname = "Modern City"; break;
+			case 203812057LL: tname = "Classic Obby"; break;
+			case 16078915506LL: tname = "Racing"; break;
+			case 17823017290LL: tname = "FPS System"; break;
+			case 17823019220LL: tname = "Laser Tag"; break;
+			case 18636963376LL: tname = "Platformer"; break;
+			default: break;
+			}
+			char json[256];
+			snprintf(json, sizeof(json),
+			         "{\"id\":%" PRId64 ",\"name\":\"%s\",\"privacyType\":\"Public\",\"isForSale\":false,"
+			         "\"studioAccessToApisAllowed\":true,\"allowPrivateServers\":false}",
+			         place_id, tname);
+			return resp_send_static_json(resp, 200, json, is_head);
+		}
+		if (match_id_path(path_buf, "/v1/places/", "", &place_id)) {
+			if (is_options) return resp_send_options(resp);
+			const char *tname = "Studio Place";
+			switch (place_id) {
+			case 95206881LL: tname = "Baseplate"; break;
+			case 6560363541LL: tname = "Classic Baseplate"; break;
+			case 95206192LL: tname = "Flat Terrain"; break;
+			case 520390648LL: tname = "Village"; break;
+			case 203810088LL: tname = "Castle"; break;
+			case 366130569LL: tname = "Suburban"; break;
+			case 264719325LL: tname = "Pirate Island"; break;
+			case 13165709401LL: tname = "Modern City"; break;
+			case 203812057LL: tname = "Classic Obby"; break;
+			case 16078915506LL: tname = "Racing"; break;
+			case 17823017290LL: tname = "FPS System"; break;
+			case 17823019220LL: tname = "Laser Tag"; break;
+			case 18636963376LL: tname = "Platformer"; break;
+			default: break;
+			}
+			char json[256];
+			snprintf(json, sizeof(json),
+			         "{\"id\":%" PRId64 ",\"universeId\":%" PRId64 ",\"name\":\"%s\","
+			         "\"maxPlayerCount\":12,\"allowPrivateServers\":false,\"isRootPlace\":true}",
+			         place_id, place_id, tname);
+			return resp_send_static_json(resp, 200, json, is_head);
+		}
 	}
 	if (strcmp(path_buf, "/v1/assets/check-permissions") == 0 || strcmp(path_buf, "/v1/assets/check-actions") == 0) {
 		if (is_options) return resp_send_options(resp);
@@ -5651,6 +5769,22 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (strcmp(path_buf, "/v1/notifications/unread-count") == 0) {
 		return is_options ? resp_send_options(resp) : handle_notifications_unread_count(resp, is_head);
+	}
+	if (strcmp(path_buf, "/notifications/negotiate") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(
+		                        resp, 200,
+		                        "{\"Url\":\"/notifications\","
+		                        "\"ConnectionToken\":\"vibeos-token\","
+		                        "\"ConnectionId\":\"00000000-0000-4000-8000-000000000001\","
+		                        "\"KeepAliveTimeout\":20.0,"
+		                        "\"DisconnectTimeout\":30.0,"
+		                        "\"ConnectionTimeout\":110.0,"
+		                        "\"TryWebSockets\":false,"
+		                        "\"ProtocolVersion\":\"1.4\","
+		                        "\"TransportConnectTimeout\":5.0,"
+		                        "\"LongPollDelay\":0.0}",
+		                        is_head);
 	}
 	if (strcmp(path_buf, "/v1/locales") == 0) {
 		return is_options ? resp_send_options(resp) : handle_locales(resp, is_head);
