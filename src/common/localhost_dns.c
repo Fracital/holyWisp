@@ -4,17 +4,18 @@
  */
 #include "holywisp/localhost_dns.h"
 
-#include <arpa/inet.h>
 #include <ctype.h>
 #include <netdb.h>
-#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 struct hw_localhost_dns {
 	int fd;

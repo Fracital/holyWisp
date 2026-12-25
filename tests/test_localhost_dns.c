@@ -6,22 +6,23 @@
 #include "holywisp/dns.h"
 #include "holywisp/localhost_dns.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 
-#define CHECK(expr)                                                                                                    \
-	do {                                                                                                           \
-		if (!(expr)) {                                                                                         \
-			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr);                                \
-			exit(1);                                                                                       \
-		}                                                                                                      \
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+
+#define CHECK(expr)                                                         \
+	do {                                                                    \
+		if (!(expr)) {                                                      \
+			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr); \
+			exit(1);                                                        \
+		}                                                                   \
 	} while (0)
 
 static uint16_t rd16(const uint8_t *p) {

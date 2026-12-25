@@ -17,13 +17,11 @@
 
 #include "../server/stomp_edge.h"
 
-#include <arpa/inet.h>
 #include <ctype.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
-#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -31,9 +29,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 #ifdef HW_HAVE_OPENSSL
 #include <openssl/err.h>
@@ -1800,15 +1801,14 @@ static int parse_chunked_body(const uint8_t *in, size_t in_len, stomp_sb *out, i
 }
 
 static int sr_exchange(const stomp_state *st, const stomp_url *u, const char *method, const sr_hdr_list *req_hdrs,
-                       const uint8_t *req_body, size_t req_body_len, int64_t deadline_ms, sr_response *resp,
-                       char *err, size_t err_cap) {
+                       const uint8_t *req_body, size_t req_body_len, int64_t deadline_ms, sr_response *resp, char *err,
+                       size_t err_cap) {
 	memset(resp, 0, sizeof(*resp));
 	sr_conn conn;
 	if (sr_connect(st, u, deadline_ms, &conn, err, err_cap) != 0) return -1;
 
 	stomp_sb wire = {0};
-	if (sb_append_str(&wire, method, STOMP_MAX_HDR_BYTES) != 0 ||
-	    sb_append_ch(&wire, ' ', STOMP_MAX_HDR_BYTES) != 0 ||
+	if (sb_append_str(&wire, method, STOMP_MAX_HDR_BYTES) != 0 || sb_append_ch(&wire, ' ', STOMP_MAX_HDR_BYTES) != 0 ||
 	    sb_append_str(&wire, u->path_query, STOMP_MAX_HDR_BYTES) != 0 ||
 	    sb_append_str(&wire, " HTTP/1.1\r\nHost: ", STOMP_MAX_HDR_BYTES) != 0 ||
 	    sb_append_str(&wire, u->host_hdr, STOMP_MAX_HDR_BYTES) != 0 ||
@@ -1941,8 +1941,7 @@ static int sr_exchange(const stomp_state *st, const stomp_url *u, const char *me
 			}
 			while (vlen > 0 && (vs[vlen - 1] == ' ' || vs[vlen - 1] == '\t')) vlen--;
 			(void)hdr_list_add(&resp->headers, lname, ln, vs, vlen);
-			if (strcmp(lname, "transfer-encoding") == 0 && vlen >= 7 &&
-			    strncasecmp(vs + vlen - 7, "chunked", 7) == 0) {
+			if (strcmp(lname, "transfer-encoding") == 0 && vlen >= 7 && strncasecmp(vs + vlen - 7, "chunked", 7) == 0) {
 				resp->chunked = 1;
 			} else if (strcmp(lname, "content-length") == 0 && vlen > 0) {
 				char clbuf[32];
@@ -2221,12 +2220,13 @@ static int handle_sync_relay(const stomp_state *st, const hw_app_http_req *req, 
 		(void)sb_append_json_str(&json, sresp.status_text, strlen(sresp.status_text), out_limit);
 		(void)sb_append_str(&json, ",\"url\":", out_limit);
 		(void)sb_append_json_str(&json, cur_url.href, strlen(cur_url.href), out_limit);
-		(void)sb_append_str(&json, hops > 0 ? ",\"redirected\":true,\"headers\":[" : ",\"redirected\":false,\"headers\":[",
-		                    out_limit);
+		(void)sb_append_str(
+		    &json, hops > 0 ? ",\"redirected\":true,\"headers\":[" : ",\"redirected\":false,\"headers\":[", out_limit);
 		for (size_t i = 0; i < sresp.headers.count; i++) {
 			if (i > 0) (void)sb_append_ch(&json, ',', out_limit);
 			(void)sb_append_ch(&json, '[', out_limit);
-			(void)sb_append_json_str(&json, sresp.headers.items[i].name, strlen(sresp.headers.items[i].name), out_limit);
+			(void)sb_append_json_str(&json, sresp.headers.items[i].name, strlen(sresp.headers.items[i].name),
+			                         out_limit);
 			(void)sb_append_ch(&json, ',', out_limit);
 			(void)sb_append_json_str(&json, sresp.headers.items[i].value, strlen(sresp.headers.items[i].value),
 			                         out_limit);

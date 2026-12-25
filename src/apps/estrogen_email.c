@@ -584,7 +584,7 @@ static int is_bad_helo(const char *helo) {
 
 static int is_suspicious_tld(const char *domain) {
 	static const char *const k_tlds[] = {
-	    ".xyz", ".top",  ".click", ".zip", ".tk",   ".ml",  ".ga",  ".cf",
+	    ".xyz", ".top",  ".click", ".zip",  ".tk",   ".ml",   ".ga",  ".cf",
 	    ".gq",  ".rest", ".icu",   ".buzz", ".work", ".loan", ".cfd",
 	};
 	size_t dlen = strlen(domain);
@@ -624,25 +624,20 @@ static int match_content_pattern(const char *combined, int idx) {
 	case 0: /* content-credential-urgency */
 		return ci_match_word_phrase(combined, "verify your account") ||
 		       ci_match_word_phrase(combined, "account suspended") ||
-		       ci_match_word_phrase(combined, "account locked") ||
-		       ci_match_word_phrase(combined, "account disabled") ||
+		       ci_match_word_phrase(combined, "account locked") || ci_match_word_phrase(combined, "account disabled") ||
 		       ci_match_word_phrase(combined, "confirm your password") ||
 		       ci_match_word_phrase(combined, "reset your password immediately") ||
-		       ci_match_word_phrase(combined, "unusual sign-in") ||
-		       ci_match_word_phrase(combined, "unusual sign in");
+		       ci_match_word_phrase(combined, "unusual sign-in") || ci_match_word_phrase(combined, "unusual sign in");
 	case 1: /* content-payment-scam */
 		return ci_match_word_phrase(combined, "wire transfer") || ci_match_word_phrase(combined, "gift card") ||
 		       ci_match_word_phrase(combined, "crypto giveaway") ||
 		       ci_match_word_phrase(combined, "cryptocurrency giveaway") ||
-		       ci_match_word_phrase(combined, "bitcoin wallet") ||
-		       ci_match_word_phrase(combined, "urgent invoice") ||
+		       ci_match_word_phrase(combined, "bitcoin wallet") || ci_match_word_phrase(combined, "urgent invoice") ||
 		       ci_match_word_phrase(combined, "overdue payment");
 	case 2: /* content-bulk-seo */
-		return ci_match_word_phrase(combined, "seo services") ||
-		       ci_match_word_phrase(combined, "rank #1 on google") ||
-		       ci_match_word_phrase(combined, "guest post opportunity") ||
-		       ci_match_word_phrase(combined, "backlink") || ci_match_word_phrase(combined, "backlinks") ||
-		       ci_match_word_phrase(combined, "b2b leads") ||
+		return ci_match_word_phrase(combined, "seo services") || ci_match_word_phrase(combined, "rank #1 on google") ||
+		       ci_match_word_phrase(combined, "guest post opportunity") || ci_match_word_phrase(combined, "backlink") ||
+		       ci_match_word_phrase(combined, "backlinks") || ci_match_word_phrase(combined, "b2b leads") ||
 		       ci_match_word_phrase(combined, "grow your business fast");
 	case 3: /* content-lottery-prize */
 		return match_congratulations_won(combined) || ci_match_word_phrase(combined, "claim your prize") ||
@@ -869,11 +864,8 @@ static int score_and_format(ee_state *st, const ee_input *in, int rate_exceeded,
 		const char *id;
 		int weight;
 	} k_patterns[5] = {
-	    {"content-credential-urgency", 25},
-	    {"content-payment-scam", 25},
-	    {"content-bulk-seo", 18},
-	    {"content-lottery-prize", 25},
-	    {"content-unsubscribe-bulk", 8},
+	    {"content-credential-urgency", 25}, {"content-payment-scam", 25},    {"content-bulk-seo", 18},
+	    {"content-lottery-prize", 25},      {"content-unsubscribe-bulk", 8},
 	};
 
 	const char *reasons[EE_MAX_REASONS];
@@ -1215,34 +1207,33 @@ static int ee_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		int64_t now = ee_now_ms(st);
 		uint64_t up_s = now >= st->started_ms ? (uint64_t)(now - st->started_ms) / 1000ULL : 0ULL;
 		char body[2048];
-		int blen = snprintf(
-		    body, sizeof(body),
-		    "# HELP estrogen_email_up Whether estrogen_email module is running.\n"
-		    "# TYPE estrogen_email_up gauge\n"
-		    "estrogen_email_up 1\n"
-		    "# HELP estrogen_email_uptime_seconds Module uptime in seconds.\n"
-		    "# TYPE estrogen_email_uptime_seconds gauge\n"
-		    "estrogen_email_uptime_seconds %llu\n"
-		    "# HELP estrogen_email_requests_total Total HTTP requests handled.\n"
-		    "# TYPE estrogen_email_requests_total counter\n"
-		    "estrogen_email_requests_total %llu\n"
-		    "# HELP estrogen_email_allowed_total Total emails scored as allow.\n"
-		    "# TYPE estrogen_email_allowed_total counter\n"
-		    "estrogen_email_allowed_total %llu\n"
-		    "# HELP estrogen_email_blocked_total Total emails scored as quarantine or reject.\n"
-		    "# TYPE estrogen_email_blocked_total counter\n"
-		    "estrogen_email_blocked_total %llu\n"
-		    "# HELP estrogen_email_rate_limited_total Total requests that exceeded per-IP rate limit.\n"
-		    "# TYPE estrogen_email_rate_limited_total counter\n"
-		    "estrogen_email_rate_limited_total %llu\n"
-		    "# HELP estrogen_email_auth_failed_total Total authentication or loopback-gate failures.\n"
-		    "# TYPE estrogen_email_auth_failed_total counter\n"
-		    "estrogen_email_auth_failed_total %llu\n",
-		    (unsigned long long)up_s, (unsigned long long)reqs,
-		    (unsigned long long)atomic_load_explicit(&st->allowed_total, memory_order_relaxed),
-		    (unsigned long long)atomic_load_explicit(&st->blocked_total, memory_order_relaxed),
-		    (unsigned long long)atomic_load_explicit(&st->rate_limited_total, memory_order_relaxed),
-		    (unsigned long long)atomic_load_explicit(&st->auth_failed_total, memory_order_relaxed));
+		int blen = snprintf(body, sizeof(body),
+		                    "# HELP estrogen_email_up Whether estrogen_email module is running.\n"
+		                    "# TYPE estrogen_email_up gauge\n"
+		                    "estrogen_email_up 1\n"
+		                    "# HELP estrogen_email_uptime_seconds Module uptime in seconds.\n"
+		                    "# TYPE estrogen_email_uptime_seconds gauge\n"
+		                    "estrogen_email_uptime_seconds %llu\n"
+		                    "# HELP estrogen_email_requests_total Total HTTP requests handled.\n"
+		                    "# TYPE estrogen_email_requests_total counter\n"
+		                    "estrogen_email_requests_total %llu\n"
+		                    "# HELP estrogen_email_allowed_total Total emails scored as allow.\n"
+		                    "# TYPE estrogen_email_allowed_total counter\n"
+		                    "estrogen_email_allowed_total %llu\n"
+		                    "# HELP estrogen_email_blocked_total Total emails scored as quarantine or reject.\n"
+		                    "# TYPE estrogen_email_blocked_total counter\n"
+		                    "estrogen_email_blocked_total %llu\n"
+		                    "# HELP estrogen_email_rate_limited_total Total requests that exceeded per-IP rate limit.\n"
+		                    "# TYPE estrogen_email_rate_limited_total counter\n"
+		                    "estrogen_email_rate_limited_total %llu\n"
+		                    "# HELP estrogen_email_auth_failed_total Total authentication or loopback-gate failures.\n"
+		                    "# TYPE estrogen_email_auth_failed_total counter\n"
+		                    "estrogen_email_auth_failed_total %llu\n",
+		                    (unsigned long long)up_s, (unsigned long long)reqs,
+		                    (unsigned long long)atomic_load_explicit(&st->allowed_total, memory_order_relaxed),
+		                    (unsigned long long)atomic_load_explicit(&st->blocked_total, memory_order_relaxed),
+		                    (unsigned long long)atomic_load_explicit(&st->rate_limited_total, memory_order_relaxed),
+		                    (unsigned long long)atomic_load_explicit(&st->auth_failed_total, memory_order_relaxed));
 		if (blen < 0 || (size_t)blen >= sizeof(body)) {
 			send_json(resp, 500, "{\"error\":\"internal error\"}");
 			return 1;

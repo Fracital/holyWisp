@@ -11,12 +11,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define CHECK(expr)                                                                                                    \
-	do {                                                                                                           \
-		if (!(expr)) {                                                                                         \
-			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr);                                \
-			exit(1);                                                                                       \
-		}                                                                                                      \
+#define CHECK(expr)                                                         \
+	do {                                                                    \
+		if (!(expr)) {                                                      \
+			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr); \
+			exit(1);                                                        \
+		}                                                                   \
 	} while (0)
 
 static uint64_t g_fake_now_ms = 1000000ULL;
@@ -208,7 +208,7 @@ static void test_scoring_parity(const hw_app_module *mod) {
 	CHECK(dispatch_one(mod, st, "POST", "/api/email/check", auth, 1, allowed, strlen(allowed), &resp) == 1);
 	CHECK(resp.status == 200);
 	CHECK(strcmp((const char *)resp.body,
-	              "{\"verdict\":\"allow\",\"score\":0,\"reasons\":[\"allowlisted\"],\"ttlSec\":300}") == 0);
+	             "{\"verdict\":\"allow\",\"score\":0,\"reasons\":[\"allowlisted\"],\"ttlSec\":300}") == 0);
 	hw_app_http_resp_free(&resp);
 
 	/* Phishing / scam email -> reject, score 100 */

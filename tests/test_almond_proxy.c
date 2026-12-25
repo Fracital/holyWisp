@@ -6,22 +6,23 @@
  */
 #include "holywisp/app.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <unistd.h>
 
-#define CHECK(expr)                                                                                                    \
-	do {                                                                                                           \
-		if (!(expr)) {                                                                                         \
-			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr);                                \
-			exit(1);                                                                                       \
-		}                                                                                                      \
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+#define CHECK(expr)                                                         \
+	do {                                                                    \
+		if (!(expr)) {                                                      \
+			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr); \
+			exit(1);                                                        \
+		}                                                                   \
 	} while (0)
 
 static uint64_t g_fake_now_ms = 5000000ULL;
@@ -95,9 +96,9 @@ static void mock_auth_stop(mock_auth_srv *srv) {
 	pthread_join(srv->thread, NULL);
 }
 
-static int dispatch_http_ip(const hw_app_module *mod, void *st, const char *method, const char *path,
-                            const char *query, const char *req_host, const char *client_ip,
-                            const hw_app_header *hdrs, size_t hcount, hw_app_http_resp *resp) {
+static int dispatch_http_ip(const hw_app_module *mod, void *st, const char *method, const char *path, const char *query,
+                            const char *req_host, const char *client_ip, const hw_app_header *hdrs, size_t hcount,
+                            hw_app_http_resp *resp) {
 	hw_app_http_req req;
 	memset(&req, 0, sizeof(req));
 	req.method = method;
@@ -188,8 +189,8 @@ static void test_static_auth_and_ssrf(const hw_app_module *mod) {
 
 	/* Blocked private / loopback / link-local / CGNAT / IPv4-mapped IPv6 targets -> 403 */
 	const char *const blocked[] = {
-	    "127.0.0.1:8080", "10.0.0.1:443", "172.16.5.4:443", "192.168.1.1:443",
-	    "169.254.169.254:80", "100.64.0.1:443", "[::1]:443", "[fc00::1]:443", "[::ffff:127.0.0.1]:443",
+	    "127.0.0.1:8080", "10.0.0.1:443", "172.16.5.4:443", "192.168.1.1:443",        "169.254.169.254:80",
+	    "100.64.0.1:443", "[::1]:443",    "[fc00::1]:443",  "[::ffff:127.0.0.1]:443",
 	};
 	for (size_t i = 0; i < sizeof(blocked) / sizeof(blocked[0]); i++) {
 		CHECK(dispatch_http(mod, st, "CONNECT", "/", NULL, blocked[i], bearer_ok, 1, &resp) == 1);
@@ -292,8 +293,7 @@ static void test_healthz_and_metrics(const hw_app_module *mod) {
 	CHECK(mock_auth_start(&srv) == 0);
 
 	char arg[512];
-	snprintf(arg, sizeof(arg),
-	         "token=met-tok auth_host=http://127.0.0.1:%d emails=dev@example.com", srv.port);
+	snprintf(arg, sizeof(arg), "token=met-tok auth_host=http://127.0.0.1:%d emails=dev@example.com", srv.port);
 
 	char err[256] = "";
 	hw_app_host_ctx host;

@@ -7,26 +7,28 @@
  */
 #include "holywisp/app.h"
 #include "holywisp/base64.h"
+
 #include "../src/server/internal.h"
 #include "../src/server/site.h"
 #include "test.h"
 
-#include <arpa/inet.h>
 #include <brotli/encode.h>
 #include <errno.h>
-#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <zlib.h>
 #include <zstd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 
 static int has_hdr(const hw_app_http_resp *resp, const char *needle) {
 	for (size_t i = 0; i < resp->extra_header_count; i++) {
@@ -87,8 +89,8 @@ static void send_all(int fd, const void *buf, size_t len) {
 
 static void send_http(int fd, int status, const char *reason, const char *hdrs, const void *body, size_t blen) {
 	char head[2048];
-	int n = snprintf(head, sizeof(head), "HTTP/1.1 %d %s\r\nContent-Length: %zu\r\nConnection: close\r\n%s\r\n",
-	                 status, reason, blen, hdrs ? hdrs : "");
+	int n = snprintf(head, sizeof(head), "HTTP/1.1 %d %s\r\nContent-Length: %zu\r\nConnection: close\r\n%s\r\n", status,
+	                 reason, blen, hdrs ? hdrs : "");
 	send_all(fd, head, (size_t)n);
 	if (body && blen > 0) send_all(fd, body, blen);
 }
@@ -288,11 +290,12 @@ static void test_sync_relay(mock_srv *m) {
 
 	// 3. POST redirect -> GET strips body headers & captures cookies from BOTH hops
 	char reqj[512];
-	snprintf(reqj, sizeof(reqj),
-	         "{\"url\":\"http://127.0.0.1:%u/redir1\",\"method\":\"POST\","
-	         "\"headers\":[[\"Content-Type\",\"application/json\"],[\"Host\",\"evil.test\"],[\"Connection\",\"close\"]],"
-	         "\"body\":\"e30=\",\"redirect\":\"follow\"}",
-	         (unsigned)m->port);
+	snprintf(
+	    reqj, sizeof(reqj),
+	    "{\"url\":\"http://127.0.0.1:%u/redir1\",\"method\":\"POST\","
+	    "\"headers\":[[\"Content-Type\",\"application/json\"],[\"Host\",\"evil.test\"],[\"Connection\",\"close\"]],"
+	    "\"body\":\"e30=\",\"redirect\":\"follow\"}",
+	    (unsigned)m->port);
 	post_relay(reg, reqj, &resp);
 	CHECK(strstr((const char *)resp.body, "\"status\":200") != NULL, "redir landed 200");
 	CHECK(strstr((const char *)resp.body, "\"redirected\":true") != NULL, "redirected true");
@@ -311,8 +314,7 @@ static void test_sync_relay(mock_srv *m) {
 	hw_app_http_resp_free(&resp);
 
 	// 5. redirect: "manual" keeps 302
-	snprintf(reqj, sizeof(reqj),
-	         "{\"url\":\"http://127.0.0.1:%u/redir1\",\"method\":\"POST\",\"redirect\":\"manual\"}",
+	snprintf(reqj, sizeof(reqj), "{\"url\":\"http://127.0.0.1:%u/redir1\",\"method\":\"POST\",\"redirect\":\"manual\"}",
 	         (unsigned)m->port);
 	post_relay(reg, reqj, &resp);
 	CHECK(strstr((const char *)resp.body, "\"status\":302") != NULL, "manual keeps 302");
@@ -996,9 +998,8 @@ static void test_user_agent(mock_srv *m) {
 	}
 
 	// 4. Mobile override kept verbatim; desktop uses same Chrome version
-	static const char *mob_ov =
-	    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) "
-	    "Chrome/146.0.7100.2 Mobile Safari/537.36";
+	static const char *mob_ov = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) "
+	                            "Chrome/146.0.7100.2 Mobile Safari/537.36";
 	setenv("STOMP_USER_AGENT", mob_ov, 1);
 	{
 		hw_app_registry *reg = hw_app_registry_new();

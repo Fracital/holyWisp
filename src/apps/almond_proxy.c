@@ -20,12 +20,10 @@
 #include "holywisp/log.h"
 #include "holywisp/sha256.h"
 
-#include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
-#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -34,9 +32,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <unistd.h>
 
 #ifdef HW_HAVE_OPENSSL
 #include <openssl/err.h>
@@ -743,8 +744,7 @@ static int fetch_http_simple(const ap_url *u, const char *connect_host, const ch
 	                    "Connection: close\r\n"
 	                    "%s"
 	                    "%s",
-	                    method, u->path, u->host_hdr, extra_hdrs ? extra_hdrs : "",
-	                    req_body_len > 0 ? "" : "\r\n");
+	                    method, u->path, u->host_hdr, extra_hdrs ? extra_hdrs : "", req_body_len > 0 ? "" : "\r\n");
 	if (hlen < 0 || (size_t)hlen >= sizeof(req_hdr_buf)) goto done;
 	if (req_body_len > 0) {
 		int cl = snprintf(req_hdr_buf + hlen, sizeof(req_hdr_buf) - (size_t)hlen, "Content-Length: %zu\r\n\r\n",
@@ -1062,7 +1062,8 @@ static int ap_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *fr
 		return 1;
 	}
 
-	if ((frame->opcode == HW_APP_WS_BINARY || frame->opcode == HW_APP_WS_TEXT) && frame->len > 0 && t->upstream_fd >= 0) {
+	if ((frame->opcode == HW_APP_WS_BINARY || frame->opcode == HW_APP_WS_TEXT) && frame->len > 0 &&
+	    t->upstream_fd >= 0) {
 		size_t sent = 0;
 		while (sent < frame->len) {
 			ssize_t n = send(t->upstream_fd, frame->data + sent, frame->len - sent, 0);
@@ -1117,42 +1118,41 @@ static int ap_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		int64_t now = ap_now_ms(st);
 		uint64_t up_s = now >= st->started_ms ? (uint64_t)(now - st->started_ms) / 1000ULL : 0ULL;
 		char body[1536];
-		int blen = snprintf(
-		    body, sizeof(body),
-		    "# HELP almond_proxy_up Whether almond_proxy module is running.\n"
-		    "# TYPE almond_proxy_up gauge\n"
-		    "almond_proxy_up 1\n"
-		    "# HELP almond_proxy_uptime_seconds Module uptime in seconds.\n"
-		    "# TYPE almond_proxy_uptime_seconds gauge\n"
-		    "almond_proxy_uptime_seconds %llu\n"
-		    "# HELP almond_proxy_requests_total Total HTTP requests handled.\n"
-		    "# TYPE almond_proxy_requests_total counter\n"
-		    "almond_proxy_requests_total %llu\n"
-		    "# HELP almond_proxy_connect_total Total CONNECT tunnel requests.\n"
-		    "# TYPE almond_proxy_connect_total counter\n"
-		    "almond_proxy_connect_total %llu\n"
-		    "# HELP almond_proxy_ws_tunnel_total Total WebSocket /tunnel open attempts.\n"
-		    "# TYPE almond_proxy_ws_tunnel_total counter\n"
-		    "almond_proxy_ws_tunnel_total %llu\n"
-		    "# HELP almond_proxy_auth_cache_hits_total Total Fracital auth cache hits.\n"
-		    "# TYPE almond_proxy_auth_cache_hits_total counter\n"
-		    "almond_proxy_auth_cache_hits_total %llu\n"
-		    "# HELP almond_proxy_auth_cache_misses_total Total Fracital auth cache misses.\n"
-		    "# TYPE almond_proxy_auth_cache_misses_total counter\n"
-		    "almond_proxy_auth_cache_misses_total %llu\n"
-		    "# HELP almond_proxy_ssrf_blocked_total Total requests blocked by SSRF filter.\n"
-		    "# TYPE almond_proxy_ssrf_blocked_total counter\n"
-		    "almond_proxy_ssrf_blocked_total %llu\n"
-		    "# HELP almond_proxy_auth_denied_total Total denied auth attempts.\n"
-		    "# TYPE almond_proxy_auth_denied_total counter\n"
-		    "almond_proxy_auth_denied_total %llu\n",
-		    (unsigned long long)up_s, (unsigned long long)reqs,
-		    (unsigned long long)atomic_load_explicit(&st->connect_total, memory_order_relaxed),
-		    (unsigned long long)atomic_load_explicit(&st->ws_tunnel_total, memory_order_relaxed),
-		    (unsigned long long)atomic_load_explicit(&st->auth_cache_hits, memory_order_relaxed),
-		    (unsigned long long)atomic_load_explicit(&st->auth_cache_misses, memory_order_relaxed),
-		    (unsigned long long)atomic_load_explicit(&st->ssrf_blocked_total, memory_order_relaxed),
-		    (unsigned long long)atomic_load_explicit(&st->auth_denied_total, memory_order_relaxed));
+		int blen = snprintf(body, sizeof(body),
+		                    "# HELP almond_proxy_up Whether almond_proxy module is running.\n"
+		                    "# TYPE almond_proxy_up gauge\n"
+		                    "almond_proxy_up 1\n"
+		                    "# HELP almond_proxy_uptime_seconds Module uptime in seconds.\n"
+		                    "# TYPE almond_proxy_uptime_seconds gauge\n"
+		                    "almond_proxy_uptime_seconds %llu\n"
+		                    "# HELP almond_proxy_requests_total Total HTTP requests handled.\n"
+		                    "# TYPE almond_proxy_requests_total counter\n"
+		                    "almond_proxy_requests_total %llu\n"
+		                    "# HELP almond_proxy_connect_total Total CONNECT tunnel requests.\n"
+		                    "# TYPE almond_proxy_connect_total counter\n"
+		                    "almond_proxy_connect_total %llu\n"
+		                    "# HELP almond_proxy_ws_tunnel_total Total WebSocket /tunnel open attempts.\n"
+		                    "# TYPE almond_proxy_ws_tunnel_total counter\n"
+		                    "almond_proxy_ws_tunnel_total %llu\n"
+		                    "# HELP almond_proxy_auth_cache_hits_total Total Fracital auth cache hits.\n"
+		                    "# TYPE almond_proxy_auth_cache_hits_total counter\n"
+		                    "almond_proxy_auth_cache_hits_total %llu\n"
+		                    "# HELP almond_proxy_auth_cache_misses_total Total Fracital auth cache misses.\n"
+		                    "# TYPE almond_proxy_auth_cache_misses_total counter\n"
+		                    "almond_proxy_auth_cache_misses_total %llu\n"
+		                    "# HELP almond_proxy_ssrf_blocked_total Total requests blocked by SSRF filter.\n"
+		                    "# TYPE almond_proxy_ssrf_blocked_total counter\n"
+		                    "almond_proxy_ssrf_blocked_total %llu\n"
+		                    "# HELP almond_proxy_auth_denied_total Total denied auth attempts.\n"
+		                    "# TYPE almond_proxy_auth_denied_total counter\n"
+		                    "almond_proxy_auth_denied_total %llu\n",
+		                    (unsigned long long)up_s, (unsigned long long)reqs,
+		                    (unsigned long long)atomic_load_explicit(&st->connect_total, memory_order_relaxed),
+		                    (unsigned long long)atomic_load_explicit(&st->ws_tunnel_total, memory_order_relaxed),
+		                    (unsigned long long)atomic_load_explicit(&st->auth_cache_hits, memory_order_relaxed),
+		                    (unsigned long long)atomic_load_explicit(&st->auth_cache_misses, memory_order_relaxed),
+		                    (unsigned long long)atomic_load_explicit(&st->ssrf_blocked_total, memory_order_relaxed),
+		                    (unsigned long long)atomic_load_explicit(&st->auth_denied_total, memory_order_relaxed));
 		if (blen < 0 || (size_t)blen >= sizeof(body)) {
 			set_text_resp(resp, 500, "Internal error.\n");
 			return 1;

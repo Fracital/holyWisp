@@ -16,12 +16,10 @@
 #include "holywisp/hw.h"
 #include "holywisp/sha256.h"
 
-#include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
-#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -29,27 +27,30 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <time.h>
-#include <unistd.h>
 
 #ifdef HW_HAVE_OPENSSL
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #endif
 
-#define PM_MAX_COMMITS    30
-#define PM_LOCAL_HISTORY  1000
-#define PM_RESERVE        5
-#define PM_MAX_BACKOFF_MS (15 * 60 * 1000)
-#define PM_AVATAR_SIZE    48
-#define PM_AVATAR_TTL_MS  (24LL * 3600LL * 1000LL)
-#define PM_AVATAR_RETRY   (10LL * 60LL * 1000LL)
-#define PM_AVATAR_MAX     256
-#define PM_AVATAR_SRC_MAX 1024
-#define PM_AVATAR_BYTES   (256u * 1024u)
+#define PM_MAX_COMMITS         30
+#define PM_LOCAL_HISTORY       1000
+#define PM_RESERVE             5
+#define PM_MAX_BACKOFF_MS      (15 * 60 * 1000)
+#define PM_AVATAR_SIZE         48
+#define PM_AVATAR_TTL_MS       (24LL * 3600LL * 1000LL)
+#define PM_AVATAR_RETRY        (10LL * 60LL * 1000LL)
+#define PM_AVATAR_MAX          256
+#define PM_AVATAR_SRC_MAX      1024
+#define PM_AVATAR_BYTES        (256u * 1024u)
 #define PM_SNAP_MAX_BYTES      (64u * 1024u * 1024u)
 #define PM_HTTP_MAX_BYTES      (4u * 1024u * 1024u)
 #define PM_INSTALL_MAX_BYTES   (1024u * 1024u)
@@ -515,9 +516,8 @@ connected:
 #endif
 
 	char reqbuf[2048];
-	int rlen = snprintf(reqbuf, sizeof(reqbuf),
-	                    "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%s\r\n", path, host,
-	                    extra_hdrs ? extra_hdrs : "");
+	int rlen = snprintf(reqbuf, sizeof(reqbuf), "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%s\r\n", path,
+	                    host, extra_hdrs ? extra_hdrs : "");
 	if (rlen <= 0 || (size_t)rlen >= sizeof(reqbuf)) goto fail;
 
 	size_t off = 0;
@@ -1008,10 +1008,10 @@ static void parse_gh_commits_json(pm_state *st, const char *json, size_t len) {
 					}
 				}
 				if (!found && st->email_avatar_count < PM_MAX_COMMITS * 4) {
-					snprintf(st->email_avatars[st->email_avatar_count].email,
-					         sizeof(st->email_avatars[0].email), "%s", comm_author_email);
-					snprintf(st->email_avatars[st->email_avatar_count].url,
-					         sizeof(st->email_avatars[0].url), "%s", avatar_url);
+					snprintf(st->email_avatars[st->email_avatar_count].email, sizeof(st->email_avatars[0].email), "%s",
+					         comm_author_email);
+					snprintf(st->email_avatars[st->email_avatar_count].url, sizeof(st->email_avatars[0].url), "%s",
+					         avatar_url);
 					st->email_avatar_count++;
 				}
 			}
@@ -1154,8 +1154,8 @@ static void pm_read_local_locked(pm_state *st) {
 	st->local_at_ms = pm_wall_ms(st);
 	if (!st->checkout[0]) return;
 
-	const char *log_args[] = {"git", "-C", st->checkout, "log", "-30",
-	                          "--format=%H%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%s%x1e", NULL};
+	const char *log_args[] = {
+	    "git", "-C", st->checkout, "log", "-30", "--format=%H%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%s%x1e", NULL};
 	size_t log_len = 0;
 	char *log_out = pm_run_git(st->checkout, log_args, 256 * 1024, &log_len);
 	st->local_count = 0;
@@ -1411,7 +1411,8 @@ static int64_t pm_next_poll_ms_locked(const pm_state *st, int64_t now) {
 	}
 	if (st->has_remaining && st->reset_ms > now) {
 		int spare = st->remaining - (st->token[0] ? 0 : PM_RESERVE);
-		int64_t budget_at = spare > 0 ? st->checked_at_ms + (st->reset_ms - st->checked_at_ms) / spare : st->reset_ms + 1000;
+		int64_t budget_at = spare > 0 ? st->checked_at_ms + (st->reset_ms - st->checked_at_ms) / spare
+		                              : st->reset_ms + 1000;
 		if (budget_at > at) at = budget_at;
 	}
 	if (st->retry_at_ms > at) at = st->retry_at_ms;
@@ -1801,8 +1802,7 @@ static void *pm_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 	snprintf(st->ua_linux, sizeof(st->ua_linux), "%s", PM_UA_FALLBACK_VERSION);
 	snprintf(st->ua_android, sizeof(st->ua_android), "%s", PM_UA_FALLBACK_VERSION);
 	const char *env_ua_api = getenv("STOMP_CHROME_VERSION_API");
-	snprintf(st->ua_api, sizeof(st->ua_api), "%s",
-	         (env_ua_api && env_ua_api[0]) ? env_ua_api : PM_UA_DEFAULT_API);
+	snprintf(st->ua_api, sizeof(st->ua_api), "%s", (env_ua_api && env_ua_api[0]) ? env_ua_api : PM_UA_DEFAULT_API);
 	size_t ual = strlen(st->ua_api);
 	while (ual > 0 && st->ua_api[ual - 1] == '/') st->ua_api[--ual] = '\0';
 
@@ -2052,7 +2052,8 @@ static int pm_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		}
 		pthread_mutex_unlock(&st->mu);
 		(void)pm_sb_str(
-		    &js, ",\"transports\":{\"primary\":\"/transport/\",\"secondary\":\"/fallback/\",\"holywisp\":\"/holywisp/\"}};\n",
+		    &js,
+		    ",\"transports\":{\"primary\":\"/transport/\",\"secondary\":\"/fallback/\",\"holywisp\":\"/holywisp/\"}};\n",
 		    65536);
 		if (js.err || !js.data) {
 			pm_sb_free(&js);
