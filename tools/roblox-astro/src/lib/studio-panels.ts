@@ -2452,36 +2452,6 @@ function buildNodesFromExplorerManifest(
   };
   window.addEventListener('studio-api-ready', onStudioApiReady);
 
-  // Merge recovered 16,089-node RBXM Explorer tree when served at /studio-data/explorer-tree.json
-  function mergeExplorerManifest(manifest: RawExplorerTreeManifest): void {
-    const corePkgNode = nodeByPath.get('game.CorePackages') ?? treeRoots[0];
-    if (!corePkgNode) return;
-    const pkgRoots = buildNodesFromExplorerManifest(manifest, corePkgNode.path);
-    if (pkgRoots.length === 0) return;
-    corePkgNode.children = pkgRoots;
-    indexTree();
-    renderExplorer();
-    renderProperties();
-    appendOutput(
-      'info',
-      `Loaded recovered RBXM Explorer tree: ${manifest.node_count ?? pkgRoots.length} instances across ${manifest.package_count ?? pkgRoots.length} packages.`,
-      'Explorer'
-    );
-  }
-
-  void (async () => {
-    try {
-      const resp = await fetch('/studio-data/explorer-tree.json');
-      if (!resp.ok || destroyed) return;
-      const manifest = (await resp.json()) as RawExplorerTreeManifest;
-      if (!destroyed && manifest && Array.isArray(manifest.nodes) && manifest.nodes.length > 0) {
-        mergeExplorerManifest(manifest);
-      }
-    } catch {
-      // Static explorer-tree.json not staged yet; retain embedded DataModel tree
-    }
-  })();
-
   // Poll briefly if window.__studioApi mounts asynchronously after panels
   let apiPollAttempts = 0;
   const apiPollTimer = window.setInterval(() => {
@@ -2570,11 +2540,16 @@ function buildNodesFromExplorerManifest(
 
     setTree(tree: unknown[]): void {
       if (destroyed) return;
-      treeRoots = normalizeInputTree(tree);
+      if (tree && !Array.isArray(tree) && typeof tree === 'object' && Array.isArray((tree as RawExplorerTreeManifest).nodes)) {
+        treeRoots = buildNodesFromExplorerManifest(tree as RawExplorerTreeManifest, 'game');
+      } else {
+        treeRoots = normalizeInputTree(tree);
+      }
       indexTree();
       if (!nodeByPath.has(selectedPath) && treeRoots[0]) {
         selectedPath = treeRoots[0].path;
       }
+      expTreeEl.scrollTop = 0;
       renderExplorer();
       renderProperties();
     },
