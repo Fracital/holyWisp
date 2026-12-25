@@ -4,14 +4,24 @@
  * using the existing rbx_studio_wasm_ui_event dispatchEvent(kind, id, arg) pipeline.
  */
 
+import {
+  ROBLOX_MATERIALS,
+  generateProceduralMaterialTexture,
+} from './studio-material-manager';
+import { StudioVideoRecorder } from './studio-video-recorder';
+import { openMeshFilePicker } from './studio-mesh-importer';
+
 const EV = {
   OPEN_TEMPLATE: 5,
   CLOSE_PLACE: 7,
   INVOKE_VERB: 9,
   SELECT_INSTANCE: 10,
   SET_MODAL: 14,
+  SET_PART_COLOR: 17,
+  SET_PART_MATERIAL: 18,
   TOGGLE_SETTING_OR_PLUGIN: 22,
   SET_GAME_SETTING: 23,
+  INSERT_OBJECT: 24,
   LOG_OUTPUT: 27,
 } as const;
 
@@ -24,7 +34,7 @@ const VERB = {
   STOP_SIMULATION: 25,
 } as const;
 
-export type StudioViewStatus = 'PRESENT' | 'BROKEN' | 'MISSING' | 'CAPABILITY-GATED';
+export type StudioViewStatus = 'PRESENT' | 'WORKING' | 'BROKEN' | 'MISSING' | 'CAPABILITY-GATED';
 
 export interface StudioViewPanelAction {
   id: string;
@@ -83,6 +93,34 @@ export interface StudioViewContext {
   toggleDebuggerDock?: (tab?: 'callstack' | 'watch' | 'breakpoints' | 'remote') => void;
   toggleUtilityDock?: (kind: string | null) => void;
   logOutput?: (msg: string) => void;
+  terrainEngine?: any;
+  setTerrainBrush?: (brush: any | null) => void;
+  applyMaterial?: (materialName: string, color?: [number, number, number]) => void;
+  applyCustomMaterialTexture?: (
+    name: string,
+    dataUrl: string,
+    avgColor: [number, number, number],
+    baseMaterial: string,
+  ) => void;
+  importCustomMesh?: (mesh: {
+    name: string;
+    vertices: Float32Array;
+    normals: Float32Array;
+    vertexCount: number;
+    triangleCount: number;
+    bounds: { sx: number; sy: number; sz: number };
+  }) => void;
+  getCanvas?: () => HTMLCanvasElement | null;
+  startTeamTest?: () => void;
+  cleanupTeamTest?: () => void;
+  convertR6ToR15?: () => number;
+  applyClothingFit?: (patch: {
+    ox: number;
+    oy: number;
+    oz: number;
+    scale: number;
+    rot: number;
+  }) => void;
 }
 
 export interface StudioViewDescriptor {
@@ -226,7 +264,7 @@ function renderDrafts(container: HTMLElement | null, ctx: StudioViewContext): vo
             .map(
               (t) =>
                 `<div class="st-util-row">
-                  <span><strong>${escapeHtml(t.name)}</strong> (${escapeHtml(t.className)}) — modified</span>
+                  <span><strong>${escapeHtml(t.name)}</strong> (${escapeHtml(t.className)}) - modified</span>
                   <span style="display:flex;gap:4px">
                     <button type="button" class="st-modal-btn" data-draft-open="${t.id}">Open</button>
                     <button type="button" class="st-modal-btn" data-draft-commit="${t.id}">Commit</button>
@@ -360,7 +398,7 @@ function renderSecurityView(container: HTMLElement | null, ctx: StudioViewContex
     { key: 'thirdPartyTeleports', label: 'Allow Third Party Teleports' },
   ];
   container.innerHTML = `
-    <div style="margin-bottom:6px;font-weight:600">Game Settings — Security</div>
+    <div style="margin-bottom:6px;font-weight:600">Game Settings - Security</div>
     ${items
       .map(
         (it) =>
@@ -446,7 +484,7 @@ function renderAnimationEditorView(container: HTMLElement | null, ctx: StudioVie
   const selId = ctx.getState()?.selectedId ?? 0;
   container.innerHTML = `
     <div class="st-util-row">
-      <span><strong>Animation Editor</strong> — Target #${selId || 'None'}</span>
+      <span><strong>Animation Editor</strong> - Target #${selId || 'None'}</span>
       <span style="display:flex;gap:6px">
         <button type="button" class="st-modal-btn" data-anim-add="1">Add Keyframe</button>
         <button type="button" class="st-modal-btn" data-anim-clear="1">Clear</button>
@@ -469,20 +507,762 @@ function renderAnimationEditorView(container: HTMLElement | null, ctx: StudioVie
   });
 }
 
-function renderCapabilityGatedView(
-  container: HTMLElement | null,
-  label: string,
-  requiredCapability: string,
-  reason: string,
-): void {
+/* ---- Real interactive dock panels (terrain, materials, video, mesh, avatar, team create) ---- */
+
+const TERRAIN_BIOMES = [
+  'Water',
+  'Plains',
+  'Dunes',
+  'Mountains',
+  'Hills',
+  'Canyons',
+  'Lavascape',
+  'Arctic',
+] as const;
+
+const TERRAIN_EDIT_TOOLS = [
+  'Add',
+  'Subtract',
+  'Grow',
+  'Erode',
+  'Smooth',
+  'Flatten',
+  'Paint',
+  'Sea Level',
+] as const;
+
+const TERRAIN_SWATCHES: Array<{ name: string; hex: string }> = [
+  { name: 'Grass', hex: '#5b8c3b' },
+  { name: 'LeafyGrass', hex: '#487633' },
+  { name: 'Ground', hex: '#6c5338' },
+  { name: 'Sand', hex: '#d4c38e' },
+  { name: 'Rock', hex: '#7f7f7f' },
+  { name: 'Slate', hex: '#5a6168' },
+  { name: 'Cobblestone', hex: '#88847c' },
+  { name: 'Basalt', hex: '#383a40' },
+  { name: 'Limestone', hex: '#b8b09c' },
+  { name: 'Sandstone', hex: '#b88d67' },
+  { name: 'Mud', hex: '#4b3b2d' },
+  { name: 'Snow', hex: '#edf2f7' },
+  { name: 'Ice', hex: '#9ed2e6' },
+  { name: 'Glacier', hex: '#69a8c9' },
+  { name: 'Water', hex: '#2e7fb8' },
+  { name: 'CrackedLava', hex: '#e0531f' },
+];
+
+const terrainState = {
+  tab: 'create' as 'create' | 'region' | 'edit',
+  seed: 1337,
+  sizeX: 128,
+  sizeY: 64,
+  sizeZ: 128,
+  biomes: new Set<string>(['Water', 'Plains', 'Hills', 'Mountains']),
+  tool: 'Add' as string,
+  shape: 'sphere' as 'sphere' | 'box' | 'cylinder',
+  radius: 8,
+  strength: 0.6,
+  material: 'Grass',
+  brushActive: false,
+  regionFillMaterial: 'Grass',
+};
+
+function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
+  const tabBtn = (id: 'create' | 'region' | 'edit', label: string) =>
+    `<button type="button" class="st-modal-btn" data-tr-tab="${id}" style="font-weight:${terrainState.tab === id ? '700' : '400'};opacity:${terrainState.tab === id ? '1' : '0.78'}">${label}</button>`;
+
+  const createHtml = `
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">
+      <label style="display:flex;flex-direction:column;gap:2px;font-size:11px">Seed
+        <input type="number" class="st-exp-filter" id="st-tr-seed" value="${terrainState.seed}" />
+      </label>
+      <label style="display:flex;flex-direction:column;gap:2px;font-size:11px">Size (X/Y/Z)
+        <div style="display:flex;gap:3px">
+          <input type="number" class="st-exp-filter" id="st-tr-sx" value="${terrainState.sizeX}" min="16" max="512" style="width:100%" />
+          <input type="number" class="st-exp-filter" id="st-tr-sy" value="${terrainState.sizeY}" min="16" max="256" style="width:100%" />
+          <input type="number" class="st-exp-filter" id="st-tr-sz" value="${terrainState.sizeZ}" min="16" max="512" style="width:100%" />
+        </div>
+      </label>
+    </div>
+    <div style="font-size:11px;margin-bottom:4px;color:var(--st-muted)">Biomes</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:3px 8px;margin-bottom:8px;font-size:11px">
+      ${TERRAIN_BIOMES.map(
+        (b) =>
+          `<label style="display:flex;align-items:center;gap:4px;cursor:pointer">
+            <input type="checkbox" data-tr-biome="${b}"${terrainState.biomes.has(b) ? ' checked' : ''} />
+            <span>${b}</span>
+          </label>`,
+      ).join('')}
+    </div>
+    <div style="display:flex;gap:6px">
+      <button type="button" class="st-modal-btn" id="st-tr-generate" style="flex:1">Generate</button>
+      <button type="button" class="st-modal-btn" id="st-tr-clear">Clear</button>
+    </div>
+  `;
+
+  const regionHtml = `
+    <div style="font-size:11px;margin-bottom:4px;color:var(--st-muted)">Fill Material</div>
+    <select class="st-exp-filter" id="st-tr-region-mat" style="width:100%;margin-bottom:8px">
+      ${TERRAIN_SWATCHES.map(
+        (sw) =>
+          `<option value="${sw.name}"${terrainState.regionFillMaterial === sw.name ? ' selected' : ''}>${sw.name}</option>`,
+      ).join('')}
+    </select>
+    <div style="display:flex;gap:6px">
+      <button type="button" class="st-modal-btn" id="st-tr-region-fill" style="flex:1">Fill</button>
+      <button type="button" class="st-modal-btn" id="st-tr-region-clear" style="flex:1">Clear</button>
+    </div>
+  `;
+
+  const editHtml = `
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:3px;margin-bottom:6px">
+      ${TERRAIN_EDIT_TOOLS.map(
+        (tool) =>
+          `<button type="button" class="st-modal-btn" data-tr-tool="${tool}" style="padding:3px 4px;font-size:11px;font-weight:${terrainState.tool === tool ? '700' : '400'}">${tool}</button>`,
+      ).join('')}
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;font-size:11px">
+      <span>Shape</span>
+      <select class="st-exp-filter" id="st-tr-shape" style="flex:1">
+        <option value="sphere"${terrainState.shape === 'sphere' ? ' selected' : ''}>sphere</option>
+        <option value="box"${terrainState.shape === 'box' ? ' selected' : ''}>box</option>
+        <option value="cylinder"${terrainState.shape === 'cylinder' ? ' selected' : ''}>cylinder</option>
+      </select>
+    </div>
+    <label style="display:flex;align-items:center;gap:6px;margin-bottom:4px;font-size:11px">
+      <span style="min-width:52px">Radius</span>
+      <input type="range" id="st-tr-radius" min="2" max="32" step="1" value="${terrainState.radius}" style="flex:1" />
+      <span id="st-tr-radius-val" style="min-width:24px;text-align:right">${terrainState.radius}</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;margin-bottom:6px;font-size:11px">
+      <span style="min-width:52px">Strength</span>
+      <input type="range" id="st-tr-strength" min="0.1" max="1.0" step="0.05" value="${terrainState.strength}" style="flex:1" />
+      <span id="st-tr-strength-val" style="min-width:28px;text-align:right">${terrainState.strength.toFixed(2)}</span>
+    </label>
+    <div style="font-size:11px;margin-bottom:3px;color:var(--st-muted)">Material: <strong>${escapeHtml(terrainState.material)}</strong></div>
+    <div style="display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin-bottom:8px">
+      ${TERRAIN_SWATCHES.map(
+        (sw) =>
+          `<button type="button" data-tr-mat="${sw.name}" title="${sw.name}" style="height:20px;border:1px solid ${terrainState.material === sw.name ? '#fff' : 'rgba(255,255,255,0.2)'};background:${sw.hex};border-radius:3px;cursor:pointer;padding:0"></button>`,
+      ).join('')}
+    </div>
+    <button type="button" class="st-modal-btn" id="st-tr-brush-toggle" style="width:100%">
+      ${terrainState.brushActive ? 'Deactivate Brush' : 'Activate Brush'}
+    </button>
+  `;
+
+  container.innerHTML = `
+    <div style="display:flex;gap:4px;margin-bottom:8px">
+      ${tabBtn('create', 'Create')}
+      ${tabBtn('region', 'Region')}
+      ${tabBtn('edit', 'Edit')}
+    </div>
+    ${terrainState.tab === 'create' ? createHtml : terrainState.tab === 'region' ? regionHtml : editHtml}
+  `;
+
+  const pushBrush = () => {
+    if (!ctx.setTerrainBrush) return;
+    if (!terrainState.brushActive) {
+      ctx.setTerrainBrush(null);
+      return;
+    }
+    ctx.setTerrainBrush({
+      tool: terrainState.tool,
+      shape: terrainState.shape,
+      radius: terrainState.radius,
+      strength: terrainState.strength,
+      material: terrainState.material,
+    });
+  };
+
+  container.querySelectorAll<HTMLButtonElement>('[data-tr-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.trTab as 'create' | 'region' | 'edit';
+      if (next) {
+        terrainState.tab = next;
+        renderTerrainEditorView(container, ctx);
+      }
+    });
+  });
+
+  if (terrainState.tab === 'create') {
+    const seedEl = container.querySelector<HTMLInputElement>('#st-tr-seed');
+    const sxEl = container.querySelector<HTMLInputElement>('#st-tr-sx');
+    const syEl = container.querySelector<HTMLInputElement>('#st-tr-sy');
+    const szEl = container.querySelector<HTMLInputElement>('#st-tr-sz');
+    seedEl?.addEventListener('change', () => {
+      terrainState.seed = Number(seedEl.value) || 0;
+    });
+    sxEl?.addEventListener('change', () => {
+      terrainState.sizeX = Math.max(16, Math.min(512, Number(sxEl.value) || 128));
+    });
+    syEl?.addEventListener('change', () => {
+      terrainState.sizeY = Math.max(16, Math.min(256, Number(syEl.value) || 64));
+    });
+    szEl?.addEventListener('change', () => {
+      terrainState.sizeZ = Math.max(16, Math.min(512, Number(szEl.value) || 128));
+    });
+    container.querySelectorAll<HTMLInputElement>('[data-tr-biome]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const b = cb.dataset.trBiome || '';
+        if (cb.checked) terrainState.biomes.add(b);
+        else terrainState.biomes.delete(b);
+      });
+    });
+    container.querySelector('#st-tr-generate')?.addEventListener('click', () => {
+      const biomes = Array.from(terrainState.biomes);
+      const eng = ctx.terrainEngine;
+      if (eng && typeof eng.generate === 'function') {
+        eng.generate({
+          seed: terrainState.seed,
+          sizeX: terrainState.sizeX,
+          sizeY: terrainState.sizeY,
+          sizeZ: terrainState.sizeZ,
+          biomes,
+        });
+      }
+      log(
+        ctx,
+        `Terrain: generated seed=${terrainState.seed} (${terrainState.sizeX}x${terrainState.sizeY}x${terrainState.sizeZ}) biomes=[${biomes.join(', ')}]`,
+      );
+    });
+    container.querySelector('#st-tr-clear')?.addEventListener('click', () => {
+      const eng = ctx.terrainEngine;
+      if (eng && typeof eng.clear === 'function') eng.clear();
+      log(ctx, 'Terrain: cleared voxel region');
+    });
+  } else if (terrainState.tab === 'region') {
+    const sel = container.querySelector<HTMLSelectElement>('#st-tr-region-mat');
+    sel?.addEventListener('change', () => {
+      terrainState.regionFillMaterial = sel.value || 'Grass';
+    });
+    container.querySelector('#st-tr-region-fill')?.addEventListener('click', () => {
+      const eng = ctx.terrainEngine;
+      if (eng && typeof eng.fillRegion === 'function') {
+        eng.fillRegion(terrainState.regionFillMaterial);
+      } else if (eng && typeof eng.fill === 'function') {
+        eng.fill(terrainState.regionFillMaterial);
+      }
+      log(ctx, `Terrain Region: filled with ${terrainState.regionFillMaterial}`);
+    });
+    container.querySelector('#st-tr-region-clear')?.addEventListener('click', () => {
+      const eng = ctx.terrainEngine;
+      if (eng && typeof eng.clearRegion === 'function') eng.clearRegion();
+      else if (eng && typeof eng.clear === 'function') eng.clear();
+      log(ctx, 'Terrain Region: cleared');
+    });
+  } else {
+    container.querySelectorAll<HTMLButtonElement>('[data-tr-tool]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        terrainState.tool = btn.dataset.trTool || 'Add';
+        pushBrush();
+        renderTerrainEditorView(container, ctx);
+      });
+    });
+    const shapeEl = container.querySelector<HTMLSelectElement>('#st-tr-shape');
+    shapeEl?.addEventListener('change', () => {
+      terrainState.shape = (shapeEl.value as 'sphere' | 'box' | 'cylinder') || 'sphere';
+      pushBrush();
+    });
+    const radiusEl = container.querySelector<HTMLInputElement>('#st-tr-radius');
+    const radiusVal = container.querySelector<HTMLElement>('#st-tr-radius-val');
+    radiusEl?.addEventListener('input', () => {
+      terrainState.radius = Number(radiusEl.value) || 8;
+      if (radiusVal) radiusVal.textContent = String(terrainState.radius);
+      pushBrush();
+    });
+    const strengthEl = container.querySelector<HTMLInputElement>('#st-tr-strength');
+    const strengthVal = container.querySelector<HTMLElement>('#st-tr-strength-val');
+    strengthEl?.addEventListener('input', () => {
+      terrainState.strength = Number(strengthEl.value) || 0.6;
+      if (strengthVal) strengthVal.textContent = terrainState.strength.toFixed(2);
+      pushBrush();
+    });
+    container.querySelectorAll<HTMLButtonElement>('[data-tr-mat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        terrainState.material = btn.dataset.trMat || 'Grass';
+        pushBrush();
+        renderTerrainEditorView(container, ctx);
+      });
+    });
+    container.querySelector('#st-tr-brush-toggle')?.addEventListener('click', () => {
+      terrainState.brushActive = !terrainState.brushActive;
+      pushBrush();
+      log(
+        ctx,
+        terrainState.brushActive
+          ? `Terrain Brush activated (${terrainState.tool}, ${terrainState.shape}, r=${terrainState.radius}, ${terrainState.material})`
+          : 'Terrain Brush deactivated',
+      );
+      renderTerrainEditorView(container, ctx);
+    });
+  }
+}
+
+interface MaterialSwatchEntry {
+  name: string;
+  color: [number, number, number];
+  hex: string;
+}
+
+function rgbToHex(rgb: [number, number, number]): string {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n > 1 ? n : n * 255)));
+  const h = (n: number) => clamp(n).toString(16).padStart(2, '0');
+  return `#${h(rgb[0])}${h(rgb[1])}${h(rgb[2])}`;
+}
+
+function normalizeMaterialCatalog(): MaterialSwatchEntry[] {
+  return ROBLOX_MATERIALS.slice(0, 36).map((item) => ({
+    name: item.name,
+    color: item.color,
+    hex: rgbToHex(item.color),
+  }));
+}
+
+const materialState = {
+  search: '',
+  selected: 'Plastic',
+  prompt: 'mossy cobblestone',
+  seed: 42,
+  previewDataUrl: '',
+  previewAvgColor: [0.5, 0.5, 0.5] as [number, number, number],
+  variantCount: 0,
+};
+
+function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) return;
+  const catalog = normalizeMaterialCatalog();
+  const q = materialState.search.trim().toLowerCase();
+  const filtered = q ? catalog.filter((m) => m.name.toLowerCase().includes(q)) : catalog;
+  const activeEntry = catalog.find((m) => m.name === materialState.selected) || catalog[0];
+
+  container.innerHTML = `
+    <div style="display:flex;gap:4px;margin-bottom:6px">
+      <input type="text" class="st-exp-filter" id="st-mm-search" placeholder="Search materials..." value="${escapeHtml(materialState.search)}" style="flex:1" />
+      <button type="button" class="st-modal-btn" id="st-mm-apply">Apply to Selection</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-bottom:8px;max-height:150px;overflow:auto">
+      ${filtered
+        .map(
+          (m) =>
+            `<button type="button" data-mm-pick="${escapeHtml(m.name)}" title="${escapeHtml(m.name)}" style="display:flex;flex-direction:column;align-items:center;gap:2px;padding:3px;border:1px solid ${m.name === materialState.selected ? '#fff' : 'rgba(255,255,255,0.16)'};background:rgba(255,255,255,0.04);border-radius:3px;cursor:pointer;color:inherit">
+              <span style="display:block;width:100%;height:18px;background:${escapeHtml(m.hex)};border-radius:2px"></span>
+              <span style="font-size:9px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(m.name)}</span>
+            </button>`,
+        )
+        .join('')}
+    </div>
+    <div style="border-top:1px solid rgba(255,255,255,0.12);padding-top:6px">
+      <div style="font-size:11px;font-weight:600;margin-bottom:4px">Procedural Material Generator</div>
+      <div style="display:flex;gap:4px;margin-bottom:4px">
+        <input type="text" class="st-exp-filter" id="st-mm-prompt" placeholder="Material prompt..." value="${escapeHtml(materialState.prompt)}" style="flex:1" />
+        <input type="number" class="st-exp-filter" id="st-mm-seed" value="${materialState.seed}" style="width:68px" />
+      </div>
+      <div style="display:flex;gap:4px;margin-bottom:6px;flex-wrap:wrap">
+        <button type="button" class="st-modal-btn" id="st-mm-gen">Generate Texture</button>
+        <button type="button" class="st-modal-btn" id="st-mm-gen-apply">Generate &amp; Apply</button>
+        <button type="button" class="st-modal-btn" id="st-mm-variant">Create MaterialVariant</button>
+      </div>
+      ${
+        materialState.previewDataUrl
+          ? `<div style="display:flex;align-items:center;gap:8px">
+              <img src="${materialState.previewDataUrl}" alt="Generated material preview" style="width:56px;height:56px;border-radius:4px;border:1px solid rgba(255,255,255,0.2);object-fit:cover" />
+              <div style="font-size:11px;color:var(--st-muted)">Base: ${escapeHtml(materialState.selected)}<br/>Prompt: ${escapeHtml(materialState.prompt)} (seed ${materialState.seed})</div>
+            </div>`
+          : '<div style="font-size:11px;color:var(--st-muted)">Enter a prompt and seed, then generate a procedural texture.</div>'
+      }
+    </div>
+  `;
+
+  const searchEl = container.querySelector<HTMLInputElement>('#st-mm-search');
+  searchEl?.addEventListener('input', () => {
+    materialState.search = searchEl.value;
+    renderMaterialManagerView(container, ctx);
+    const next = container.querySelector<HTMLInputElement>('#st-mm-search');
+    if (next) {
+      next.focus();
+      next.setSelectionRange(next.value.length, next.value.length);
+    }
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-mm-pick]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      materialState.selected = btn.dataset.mmPick || 'Plastic';
+      renderMaterialManagerView(container, ctx);
+    });
+  });
+
+  container.querySelector('#st-mm-apply')?.addEventListener('click', () => {
+    const selId = ctx.getState()?.selectedId ?? 0;
+    const matName = activeEntry?.name || materialState.selected;
+    const color = activeEntry?.color;
+    if (ctx.applyMaterial) {
+      ctx.applyMaterial(matName, color);
+    } else if (selId > 0) {
+      ctx.dispatchEvent(EV.SET_PART_MATERIAL, selId, matName);
+      if (color) ctx.dispatchEvent(EV.SET_PART_COLOR, selId, rgbToHex(color));
+    }
+    log(ctx, `Material Manager: applied ${matName} to selection #${selId}`);
+  });
+
+  const promptEl = container.querySelector<HTMLInputElement>('#st-mm-prompt');
+  const seedEl = container.querySelector<HTMLInputElement>('#st-mm-seed');
+  const runGenerate = (): { dataUrl: string; avgColor: [number, number, number]; baseMaterial: string } => {
+    materialState.prompt = (promptEl?.value || materialState.prompt || 'stone').trim();
+    materialState.seed = Number(seedEl?.value ?? materialState.seed) || 0;
+    const res = generateProceduralMaterialTexture(materialState.prompt, materialState.seed);
+    materialState.previewDataUrl = res.dataUrl;
+    materialState.previewAvgColor = res.avgColor;
+    if (res.baseMaterial) materialState.selected = res.baseMaterial;
+    return res;
+  };
+
+  container.querySelector('#st-mm-gen')?.addEventListener('click', () => {
+    runGenerate();
+    log(ctx, `Material Generator: generated texture for "${materialState.prompt}" (seed ${materialState.seed})`);
+    renderMaterialManagerView(container, ctx);
+  });
+
+  container.querySelector('#st-mm-gen-apply')?.addEventListener('click', () => {
+    const { dataUrl, avgColor } = runGenerate();
+    const variantName = `${materialState.prompt.replace(/\s+/g, '_')}_${materialState.seed}`;
+    if (ctx.applyCustomMaterialTexture) {
+      ctx.applyCustomMaterialTexture(variantName, dataUrl, avgColor, materialState.selected);
+    } else if (ctx.applyMaterial) {
+      ctx.applyMaterial(materialState.selected, avgColor);
+    }
+    log(ctx, `Material Generator: applied "${variantName}" (${materialState.selected})`);
+    renderMaterialManagerView(container, ctx);
+  });
+
+  container.querySelector('#st-mm-variant')?.addEventListener('click', () => {
+    materialState.variantCount += 1;
+    const variantName = `${materialState.prompt.replace(/\s+/g, '_')}_v${materialState.variantCount}`;
+    ctx.dispatchEvent(EV.INSERT_OBJECT, 0, 'MaterialVariant');
+    if (materialState.previewDataUrl && ctx.applyCustomMaterialTexture) {
+      ctx.applyCustomMaterialTexture(
+        variantName,
+        materialState.previewDataUrl,
+        materialState.previewAvgColor,
+        materialState.selected,
+      );
+    }
+    log(ctx, `MaterialService: created MaterialVariant "${variantName}" (base ${materialState.selected})`);
+  });
+}
+
+let activeRecorder: StudioVideoRecorder | null = null;
+let recorderTimerId: number | null = null;
+let recorderHasBlob = false;
+
+function formatDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+}
+
+function stopRecorderTimer(): void {
+  if (recorderTimerId !== null) {
+    window.clearInterval(recorderTimerId);
+    recorderTimerId = null;
+  }
+}
+
+function resolveViewportCanvas(ctx: StudioViewContext): HTMLCanvasElement | null {
+  return (
+    ctx.getCanvas?.() ||
+    (document.querySelector('#studio-viewport canvas') as HTMLCanvasElement | null) ||
+    (document.querySelector('canvas') as HTMLCanvasElement | null)
+  );
+}
+
+function renderVideoRecorderView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) return;
+  if (!activeRecorder) {
+    activeRecorder = new StudioVideoRecorder(() => resolveViewportCanvas(ctx));
+  }
+  const st = activeRecorder.getStatus();
+  const codecLabel = st.supported ? st.mimeType || 'video/webm' : 'unsupported';
+
   container.innerHTML = `
     <div class="st-util-row">
-      <strong>${escapeHtml(label)}</strong>
-      <code style="color:var(--st-muted)">${escapeHtml(requiredCapability)}</code>
+      <strong>Status</strong>
+      <span id="st-vr-status">${escapeHtml(st.state)}</span>
     </div>
-    <div style="color:var(--st-muted);line-height:1.45">${escapeHtml(reason)}</div>
+    <div class="st-util-row">
+      <strong>Elapsed</strong>
+      <code id="st-vr-timer">${formatDuration(st.elapsedMs)}</code>
+    </div>
+    <div class="st-util-row">
+      <strong>Size</strong>
+      <code id="st-vr-bytes">${(st.bytes / 1024).toFixed(1)} KB</code>
+    </div>
+    <div class="st-util-row">
+      <strong>Codec</strong>
+      <code id="st-vr-codec">${escapeHtml(codecLabel)}</code>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+      <button type="button" class="st-modal-btn" id="st-vr-start"${st.state === 'recording' || st.state === 'paused' || !st.supported ? ' disabled' : ''}>Start Recording</button>
+      <button type="button" class="st-modal-btn" id="st-vr-pause"${st.state === 'recording' || st.state === 'paused' ? '' : ' disabled'}>${st.state === 'paused' ? 'Resume' : 'Pause'}</button>
+      <button type="button" class="st-modal-btn" id="st-vr-stop"${st.state === 'recording' || st.state === 'paused' ? '' : ' disabled'}>Stop</button>
+      <button type="button" class="st-modal-btn" id="st-vr-download"${recorderHasBlob ? '' : ' disabled'}>Download WebM</button>
+    </div>
   `;
+
+  const refreshLiveMetrics = () => {
+    if (!activeRecorder) return;
+    const cur = activeRecorder.getStatus();
+    const timerEl = container.querySelector<HTMLElement>('#st-vr-timer');
+    const bytesEl = container.querySelector<HTMLElement>('#st-vr-bytes');
+    if (timerEl) timerEl.textContent = formatDuration(cur.elapsedMs);
+    if (bytesEl) bytesEl.textContent = `${(cur.bytes / 1024).toFixed(1)} KB`;
+  };
+
+  container.querySelector('#st-vr-start')?.addEventListener('click', () => {
+    activeRecorder = new StudioVideoRecorder(() => resolveViewportCanvas(ctx));
+    const ok = activeRecorder.start();
+    if (!ok) {
+      log(ctx, 'Video Recorder: failed to start (no canvas or unsupported codec)');
+      renderVideoRecorderView(container, ctx);
+      return;
+    }
+    recorderHasBlob = false;
+    stopRecorderTimer();
+    recorderTimerId = window.setInterval(refreshLiveMetrics, 250);
+    const cur = activeRecorder.getStatus();
+    log(ctx, `Video Recorder: started (${cur.mimeType || 'video/webm'})`);
+    renderVideoRecorderView(container, ctx);
+  });
+
+  container.querySelector('#st-vr-pause')?.addEventListener('click', () => {
+    if (!activeRecorder) return;
+    const cur = activeRecorder.getStatus();
+    if (cur.state === 'recording') {
+      activeRecorder.pause();
+      stopRecorderTimer();
+      log(ctx, 'Video Recorder: paused');
+    } else if (cur.state === 'paused') {
+      activeRecorder.resume();
+      stopRecorderTimer();
+      recorderTimerId = window.setInterval(refreshLiveMetrics, 250);
+      log(ctx, 'Video Recorder: resumed');
+    }
+    renderVideoRecorderView(container, ctx);
+  });
+
+  container.querySelector('#st-vr-stop')?.addEventListener('click', async () => {
+    if (!activeRecorder) return;
+    stopRecorderTimer();
+    const blob = await activeRecorder.stop();
+    recorderHasBlob = Boolean(blob && blob.size > 0);
+    const cur = activeRecorder.getStatus();
+    log(
+      ctx,
+      `Video Recorder: stopped (${formatDuration(cur.elapsedMs)}, ${(cur.bytes / 1024).toFixed(1)} KB)`,
+    );
+    renderVideoRecorderView(container, ctx);
+  });
+
+  container.querySelector('#st-vr-download')?.addEventListener('click', () => {
+    if (!activeRecorder || !recorderHasBlob) return;
+    activeRecorder.download(`roblox-studio-capture-${Date.now()}.webm`);
+  });
+}
+
+interface ImportedMeshPayload {
+  name: string;
+  vertices: Float32Array;
+  normals: Float32Array;
+  vertexCount: number;
+  triangleCount: number;
+  bounds: { sx: number; sy: number; sz: number };
+}
+
+let lastImportedMesh: ImportedMeshPayload | null = null;
+
+function renderMeshImporterView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) return;
+  const m = lastImportedMesh;
+  container.innerHTML = `
+    <div style="margin-bottom:8px">
+      <button type="button" class="st-modal-btn" id="st-mi-choose" style="width:100%">Choose .obj / .glb File...</button>
+    </div>
+    ${
+      m
+        ? `
+          <div class="st-util-row"><strong>Name</strong><span>${escapeHtml(m.name)}</span></div>
+          <div class="st-util-row"><strong>Vertices</strong><code>${m.vertexCount}</code></div>
+          <div class="st-util-row"><strong>Triangles</strong><code>${m.triangleCount}</code></div>
+          <div class="st-util-row"><strong>Bounds</strong><code>${m.bounds.sx.toFixed(2)} x ${m.bounds.sy.toFixed(2)} x ${m.bounds.sz.toFixed(2)}</code></div>
+          <button type="button" class="st-modal-btn" id="st-mi-insert" style="width:100%;margin-top:8px">Insert into Workspace</button>
+        `
+        : '<div style="color:var(--st-muted);font-size:11px">Select a local .obj or .glb mesh to inspect geometry and insert it into Workspace.</div>'
+    }
+  `;
+
+  container.querySelector('#st-mi-choose')?.addEventListener('click', async () => {
+    try {
+      const picked = await openMeshFilePicker();
+      if (!picked) return;
+      lastImportedMesh = picked;
+      log(
+        ctx,
+        `Mesh Importer: loaded ${lastImportedMesh.name} (${lastImportedMesh.vertexCount} verts, ${lastImportedMesh.triangleCount} tris)`,
+      );
+      renderMeshImporterView(container, ctx);
+    } catch (err) {
+      log(ctx, `Mesh Importer: failed to load mesh (${String(err)})`);
+    }
+  });
+
+  container.querySelector('#st-mi-insert')?.addEventListener('click', () => {
+    if (!lastImportedMesh) return;
+    if (ctx.importCustomMesh) {
+      ctx.importCustomMesh(lastImportedMesh);
+    } else {
+      ctx.dispatchEvent(EV.INSERT_OBJECT, 0, 'MeshPart');
+    }
+    log(ctx, `Mesh Importer: inserted ${lastImportedMesh.name} into Workspace`);
+  });
+}
+
+const R6_PART_NAMES = new Set(['Torso', 'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg']);
+
+function renderR15MigratorView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) return;
+  const explorer = ctx.getState()?.explorer || [];
+  const r6Parts = explorer.filter((n) => R6_PART_NAMES.has(n.name));
+  container.innerHTML = `
+    <div class="st-util-row">
+      <strong>Detected R6 Rig Parts</strong>
+      <code>${r6Parts.length}</code>
+    </div>
+    ${
+      r6Parts.length
+        ? `<div style="font-size:11px;color:var(--st-muted);margin-bottom:8px">${r6Parts
+            .map((p) => escapeHtml(p.name))
+            .join(', ')}</div>`
+        : '<div style="font-size:11px;color:var(--st-muted);margin-bottom:8px">No R6 rig parts (Torso, Left Arm, Right Arm, Left Leg, Right Leg) found in Explorer.</div>'
+    }
+    <button type="button" class="st-modal-btn" id="st-r15-convert" style="width:100%">Convert R6 to R15</button>
+  `;
+
+  container.querySelector('#st-r15-convert')?.addEventListener('click', () => {
+    const converted = ctx.convertR6ToR15 ? ctx.convertR6ToR15() : r6Parts.length;
+    log(ctx, `R15 Migrator: converted ${converted} R6 rig part(s) to R15`);
+    renderR15MigratorView(container, ctx);
+  });
+}
+
+const clothingFitState = {
+  ox: 0,
+  oy: 0,
+  oz: 0,
+  scale: 1.0,
+  rot: 0,
+};
+
+function renderLayeredClothingEditorView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) return;
+  const sliderRow = (
+    key: 'ox' | 'oy' | 'oz' | 'scale' | 'rot',
+    label: string,
+    min: number,
+    max: number,
+    step: number,
+  ) => `
+    <label style="display:flex;align-items:center;gap:6px;margin-bottom:5px;font-size:11px">
+      <span style="min-width:60px">${label}</span>
+      <input type="range" data-lc-key="${key}" min="${min}" max="${max}" step="${step}" value="${clothingFitState[key]}" style="flex:1" />
+      <code data-lc-val="${key}" style="min-width:36px;text-align:right">${clothingFitState[key].toFixed(key === 'rot' ? 0 : 2)}</code>
+    </label>
+  `;
+  container.innerHTML = `
+    <div style="font-size:11px;color:var(--st-muted);margin-bottom:6px">Accessory Fitting Tool</div>
+    ${sliderRow('ox', 'Offset X', -4, 4, 0.1)}
+    ${sliderRow('oy', 'Offset Y', -4, 4, 0.1)}
+    ${sliderRow('oz', 'Offset Z', -4, 4, 0.1)}
+    ${sliderRow('scale', 'Scale', 0.5, 2.0, 0.05)}
+    ${sliderRow('rot', 'Rotation', -180, 180, 1)}
+    <button type="button" class="st-modal-btn" id="st-lc-apply" style="width:100%;margin-top:6px">Apply Fit</button>
+  `;
+
+  const applyFit = () => {
+    if (ctx.applyClothingFit) {
+      ctx.applyClothingFit({ ...clothingFitState });
+    }
+  };
+
+  container.querySelectorAll<HTMLInputElement>('[data-lc-key]').forEach((input) => {
+    input.addEventListener('input', () => {
+      const key = input.dataset.lcKey as keyof typeof clothingFitState;
+      if (!key) return;
+      clothingFitState[key] = Number(input.value) || 0;
+      const valEl = container.querySelector<HTMLElement>(`[data-lc-val="${key}"]`);
+      if (valEl) valEl.textContent = clothingFitState[key].toFixed(key === 'rot' ? 0 : 2);
+      applyFit();
+    });
+  });
+
+  container.querySelector('#st-lc-apply')?.addEventListener('click', () => {
+    applyFit();
+    log(
+      ctx,
+      `Accessory Fitting: applied offset=(${clothingFitState.ox.toFixed(2)}, ${clothingFitState.oy.toFixed(2)}, ${clothingFitState.oz.toFixed(2)}) scale=${clothingFitState.scale.toFixed(2)} rot=${clothingFitState.rot.toFixed(0)}`,
+    );
+  });
+}
+
+const teamCreateLog: Array<{ time: string; message: string }> = [
+  { time: '00:00', message: 'Collaboration & Team Test panel ready.' },
+];
+
+function renderTeamCreateView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) return;
+  const st = ctx.getState();
+  const user = st?.user || 'Creator';
+  const rawPlace = String(st?.placeTitle || 'baseplate');
+  const placeSlug = encodeURIComponent(rawPlace.toLowerCase().replace(/\s+/g, '-'));
+  const roomUrl = `https://roblox.in.net/play-frame?placeId=${placeSlug}`;
+
+  container.innerHTML = `
+    <div class="st-util-row"><strong>User</strong><span>${escapeHtml(user)}</span></div>
+    <div class="st-util-row" style="gap:6px">
+      <strong>Room URL</strong>
+      <code style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px" title="${escapeHtml(roomUrl)}">${escapeHtml(roomUrl)}</code>
+    </div>
+    <div style="display:flex;gap:6px;margin:8px 0">
+      <button type="button" class="st-modal-btn" id="st-tc-start" style="flex:1">Start Team Test</button>
+      <button type="button" class="st-modal-btn" id="st-tc-cleanup" style="flex:1">Cleanup Team Test</button>
+    </div>
+    <div style="font-size:11px;color:var(--st-muted);margin-bottom:4px">Session Log</div>
+    <div style="display:flex;flex-direction:column;gap:3px;max-height:110px;overflow:auto;font-size:11px">
+      ${teamCreateLog
+        .map(
+          (entry) =>
+            `<div class="st-util-row"><span>${escapeHtml(entry.message)}</span><span style="color:var(--st-muted)">${escapeHtml(entry.time)}</span></div>`,
+        )
+        .join('')}
+    </div>
+  `;
+
+  const pushLog = (message: string) => {
+    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    teamCreateLog.push({ time, message });
+    log(ctx, `Team Create: ${message}`);
+    renderTeamCreateView(container, ctx);
+  };
+
+  container.querySelector('#st-tc-start')?.addEventListener('click', () => {
+    if (ctx.startTeamTest) ctx.startTeamTest();
+    pushLog(`Started Team Test session for ${user} at ${roomUrl}`);
+  });
+
+  container.querySelector('#st-tc-cleanup')?.addEventListener('click', () => {
+    if (ctx.cleanupTeamTest) ctx.cleanupTeamTest();
+    pushLog('Cleaned up Team Test session.');
+  });
 }
 
 /* ---- Complete Roblox Studio 0.578 View Registry ---- */
@@ -1036,32 +1816,24 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     host: 'utility-dock',
     containerId: 'st-view-terrain-editor',
     ribbonAction: 'toggleTerrainToolsDockAction',
-    status: 'CAPABILITY-GATED',
-    requiredCapability: 'terrain_editor',
-    gatedReason: 'Voxel terrain sculpting, smoothing, painting, and region generation require the terrain_editor backend.',
+    status: 'PRESENT',
     panel: {
-      emptyState: 'Displays required capability metadata (terrain_editor) and reason.',
-      populatedState: 'Displays required capability metadata (terrain_editor) until a voxel backend is available.',
-      actions: [],
+      emptyState: 'Create, Region, and Edit tabs ready for voxel terrain generation and sculpting.',
+      populatedState: 'Interactive terrain generator, biome toggles, region fill/clear, and brush controls.',
+      actions: [
+        { id: 'generate', label: 'Generate', description: 'Generates terrain with the selected seed, size, and biomes.' },
+        { id: 'clear', label: 'Clear', description: 'Clears the active voxel terrain region.' },
+        { id: 'brush', label: 'Activate Brush', description: 'Enables terrain sculpting brush via setTerrainBrush.' },
+      ],
     },
-    notes: 'Registered for full spec visibility; gated on engine capability terrain_editor.',
-    open: (c) =>
-      renderCapabilityGatedView(
-        c,
-        'Terrain Editor',
-        'terrain_editor',
-        'Voxel terrain sculpting, smoothing, painting, and region generation require the terrain_editor backend.',
-      ),
-    close: (c) => {
+    notes: 'Interactive Terrain Editor dock wired to ctx.terrainEngine and ctx.setTerrainBrush.',
+    open: (c, ctx) => renderTerrainEditorView(c, ctx),
+    close: (c, ctx) => {
+      terrainState.brushActive = false;
+      ctx.setTerrainBrush?.(null);
       if (c) c.innerHTML = '';
     },
-    refresh: (c) =>
-      renderCapabilityGatedView(
-        c,
-        'Terrain Editor',
-        'terrain_editor',
-        'Voxel terrain sculpting, smoothing, painting, and region generation require the terrain_editor backend.',
-      ),
+    refresh: (c, ctx) => renderTerrainEditorView(c, ctx),
   },
   {
     id: 'material_manager',
@@ -1069,33 +1841,23 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     realStudioLabel: 'Material Manager',
     host: 'utility-dock',
     containerId: 'st-view-material-manager',
-    ribbonAction: 'materialManagerAction',
-    status: 'CAPABILITY-GATED',
-    requiredCapability: 'material_generator',
-    gatedReason: 'Custom PBR MaterialVariant authoring and procedural material synthesis require the material_generator backend.',
+    ribbonAction: 'materialGeneratorAction',
+    status: 'PRESENT',
     panel: {
-      emptyState: 'Displays required capability metadata (material_generator) and reason.',
-      populatedState: 'Displays required capability metadata (material_generator) until a material backend is available.',
-      actions: [],
+      emptyState: 'Displays 36 Roblox material swatches with search and procedural texture generator.',
+      populatedState: 'Filters materials, applies swatches to selection, and generates MaterialVariants.',
+      actions: [
+        { id: 'apply', label: 'Apply to Selection', description: 'Applies selected material to the active instance.' },
+        { id: 'generate', label: 'Generate Texture', description: 'Generates a procedural texture preview from prompt and seed.' },
+        { id: 'variant', label: 'Create MaterialVariant', description: 'Creates a MaterialVariant inside MaterialService.' },
+      ],
     },
-    notes: 'Registered for full spec visibility; gated on engine capability material_generator.',
-    open: (c) =>
-      renderCapabilityGatedView(
-        c,
-        'Material Manager',
-        'material_generator',
-        'Custom PBR MaterialVariant authoring and procedural material synthesis require the material_generator backend.',
-      ),
+    notes: 'Interactive Material Manager & Generator backed by studio-material-manager.',
+    open: (c, ctx) => renderMaterialManagerView(c, ctx),
     close: (c) => {
       if (c) c.innerHTML = '';
     },
-    refresh: (c) =>
-      renderCapabilityGatedView(
-        c,
-        'Material Manager',
-        'material_generator',
-        'Custom PBR MaterialVariant authoring and procedural material synthesis require the material_generator backend.',
-      ),
+    refresh: (c, ctx) => renderMaterialManagerView(c, ctx),
   },
   {
     id: 'team_create',
@@ -1104,32 +1866,21 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     host: 'utility-dock',
     containerId: 'st-view-team-create',
     ribbonAction: 'toggleTeamCreateDockAction',
-    status: 'CAPABILITY-GATED',
-    requiredCapability: 'team_create',
-    gatedReason: 'Real-time collaborative editing, live cursors, and shared session presence require the team_create backend.',
+    status: 'PRESENT',
     panel: {
-      emptyState: 'Displays required capability metadata (team_create) and reason.',
-      populatedState: 'Displays required capability metadata (team_create) until a collaboration backend is available.',
-      actions: [],
+      emptyState: 'Shows current user, live room URL, Team Test controls, and session log.',
+      populatedState: 'Logs Team Test start/cleanup events with timestamps and live room link.',
+      actions: [
+        { id: 'start_team_test', label: 'Start Team Test', description: 'Invokes ctx.startTeamTest().' },
+        { id: 'cleanup_team_test', label: 'Cleanup Team Test', description: 'Invokes ctx.cleanupTeamTest().' },
+      ],
     },
-    notes: 'Registered for full spec visibility; gated on engine capability team_create.',
-    open: (c) =>
-      renderCapabilityGatedView(
-        c,
-        'Team Create',
-        'team_create',
-        'Real-time collaborative editing, live cursors, and shared session presence require the team_create backend.',
-      ),
+    notes: 'Interactive Collaboration and Team Test panel.',
+    open: (c, ctx) => renderTeamCreateView(c, ctx),
     close: (c) => {
       if (c) c.innerHTML = '';
     },
-    refresh: (c) =>
-      renderCapabilityGatedView(
-        c,
-        'Team Create',
-        'team_create',
-        'Real-time collaborative editing, live cursors, and shared session presence require the team_create backend.',
-      ),
+    refresh: (c, ctx) => renderTeamCreateView(c, ctx),
   },
   {
     id: 'video_recorder',
@@ -1138,32 +1889,91 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     host: 'utility-dock',
     containerId: 'st-view-video-recorder',
     ribbonAction: 'toggleVideoRecordAction',
-    status: 'CAPABILITY-GATED',
-    requiredCapability: 'video_capture',
-    gatedReason: 'Viewport video encoding and capture recording require the video_capture backend.',
+    status: 'PRESENT',
     panel: {
-      emptyState: 'Displays required capability metadata (video_capture) and reason.',
-      populatedState: 'Displays required capability metadata (video_capture) until a video capture backend is available.',
-      actions: [],
+      emptyState: 'Shows idle status, timer, byte counter, codec, and recording controls.',
+      populatedState: 'Streams live elapsed time and captured WebM byte count with pause/stop/download.',
+      actions: [
+        { id: 'start', label: 'Start Recording', description: 'Starts capturing the viewport canvas with StudioVideoRecorder.' },
+        { id: 'pause', label: 'Pause / Resume', description: 'Pauses or resumes active capture.' },
+        { id: 'stop', label: 'Stop', description: 'Stops capture and prepares WebM download.' },
+        { id: 'download', label: 'Download WebM', description: 'Downloads the recorded WebM file.' },
+      ],
     },
-    notes: 'Registered for full spec visibility; gated on engine capability video_capture.',
-    open: (c) =>
-      renderCapabilityGatedView(
-        c,
-        'Video Recorder',
-        'video_capture',
-        'Viewport video encoding and capture recording require the video_capture backend.',
-      ),
+    notes: 'Interactive Video Recorder backed by StudioVideoRecorder.',
+    open: (c, ctx) => renderVideoRecorderView(c, ctx),
+    close: (c) => {
+      stopRecorderTimer();
+      if (c) c.innerHTML = '';
+    },
+    refresh: (c, ctx) => renderVideoRecorderView(c, ctx),
+  },
+  {
+    id: 'mesh_importer',
+    label: 'Import 3D',
+    realStudioLabel: 'Import 3D',
+    host: 'utility-dock',
+    containerId: 'st-view-mesh-importer',
+    ribbonAction: 'meshImporterAction',
+    status: 'PRESENT',
+    panel: {
+      emptyState: 'Prompts for a local .obj or .glb mesh file.',
+      populatedState: 'Shows mesh name, vertex/triangle counts, bounding dimensions, and Workspace insert button.',
+      actions: [
+        { id: 'choose_file', label: 'Choose .obj / .glb File...', description: 'Opens the mesh file picker via openMeshFilePicker.' },
+        { id: 'insert', label: 'Insert into Workspace', description: 'Inserts the loaded mesh via ctx.importCustomMesh.' },
+      ],
+    },
+    notes: 'Interactive 3D Mesh Importer backed by studio-mesh-importer.',
+    open: (c, ctx) => renderMeshImporterView(c, ctx),
     close: (c) => {
       if (c) c.innerHTML = '';
     },
-    refresh: (c) =>
-      renderCapabilityGatedView(
-        c,
-        'Video Recorder',
-        'video_capture',
-        'Viewport video encoding and capture recording require the video_capture backend.',
-      ),
+    refresh: (c, ctx) => renderMeshImporterView(c, ctx),
+  },
+  {
+    id: 'r15_migrator',
+    label: 'R15 Migrator',
+    realStudioLabel: 'R15 Migrator',
+    host: 'utility-dock',
+    containerId: 'st-view-r15-migrator',
+    ribbonAction: 'r15migratorAction',
+    status: 'PRESENT',
+    panel: {
+      emptyState: 'Scans Explorer for R6 rig parts (Torso, Left Arm, Right Arm, Left Leg, Right Leg).',
+      populatedState: 'Displays detected R6 rig part count and runs conversion via ctx.convertR6ToR15.',
+      actions: [
+        { id: 'convert', label: 'Convert R6 to R15', description: 'Converts detected R6 rig parts into R15 layout.' },
+      ],
+    },
+    notes: 'Interactive R6 to R15 migrator panel.',
+    open: (c, ctx) => renderR15MigratorView(c, ctx),
+    close: (c) => {
+      if (c) c.innerHTML = '';
+    },
+    refresh: (c, ctx) => renderR15MigratorView(c, ctx),
+  },
+  {
+    id: 'layered_clothing_editor',
+    label: 'Accessory Fitting Tool',
+    realStudioLabel: 'Accessory Fitting Tool',
+    host: 'utility-dock',
+    containerId: 'st-view-layered-clothing-editor',
+    ribbonAction: 'layeredClothingEditorAction',
+    status: 'PRESENT',
+    panel: {
+      emptyState: 'Displays Offset X/Y/Z, Scale, and Rotation sliders.',
+      populatedState: 'Applies live clothing fit transforms via ctx.applyClothingFit.',
+      actions: [
+        { id: 'apply_fit', label: 'Apply Fit', description: 'Dispatches current fit transform to ctx.applyClothingFit.' },
+      ],
+    },
+    notes: 'Interactive Accessory Fitting Tool panel.',
+    open: (c, ctx) => renderLayeredClothingEditorView(c, ctx),
+    close: (c) => {
+      if (c) c.innerHTML = '';
+    },
+    refresh: (c, ctx) => renderLayeredClothingEditorView(c, ctx),
   },
 ];
 

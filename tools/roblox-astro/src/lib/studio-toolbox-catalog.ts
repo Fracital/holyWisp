@@ -1370,7 +1370,7 @@ export function createToolboxTooltipController(opts: ToolboxTooltipOptions = {})
 
     const costEl = document.createElement('div');
     costEl.className = unavailable ? 'st-tb-tooltip-cost is-unavailable' : 'st-tb-tooltip-cost';
-    costEl.textContent = unavailable ? 'Not available — asset cannot be loaded' : `Cost: ${costLabel}`;
+    costEl.textContent = unavailable ? 'Not available: asset cannot be loaded' : `Cost: ${costLabel}`;
     el.appendChild(costEl);
 
     if (entry.description.trim()) {
@@ -1464,7 +1464,7 @@ export function createToolboxCardElement(
   card.setAttribute('role', 'button');
   card.tabIndex = 0;
   card.draggable = true;
-  // Strictly keyed by stable catalogId & assetId — NEVER list index (data-tb-idx).
+  // Strictly keyed by stable catalogId & assetId, NEVER list index (data-tb-idx).
   card.dataset.tbCatalogId = entry.catalogId;
   card.dataset.tbAssetId = String(entry.assetId);
 

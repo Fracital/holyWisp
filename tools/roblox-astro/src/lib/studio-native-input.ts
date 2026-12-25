@@ -202,7 +202,7 @@ function formatCapabilityGatedMessage(
   requiredCapability: string,
   reason: string,
 ): string {
-  return `[CAPABILITY-GATED] ${label}: requires "${requiredCapability}" — ${reason}`;
+  return `[CAPABILITY-GATED] ${label}: requires "${requiredCapability}" - ${reason}`;
 }
 
 export function dispatchExplorerContextMenuAction(

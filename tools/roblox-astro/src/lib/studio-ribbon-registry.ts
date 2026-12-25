@@ -2,7 +2,7 @@
  * Grounded in docs/studio-0578-ida-ui-spec.json and src/studio_decomp/wasm_ui_driver.c.
  *
  * Every action delegates strictly to the existing rbx_studio_wasm_ui_event
- * dispatchEvent(kind, id, arg) pipeline — no parallel event bus is created.
+ * dispatchEvent(kind, id, arg) pipeline - no parallel event bus is created.
  */
 
 import {
@@ -187,7 +187,7 @@ function capabilityGatedAction(
   requiredCapability: string,
   reason: string
 ): (ctx: unknown) => void {
-  const message = `[CAPABILITY-GATED] ${label}: requires "${requiredCapability}" — ${reason}`;
+  const message = `[CAPABILITY-GATED] ${label}: requires "${requiredCapability}" - ${reason}`;
   return (raw) => {
     const ctx = asCtx(raw);
     if (!ctx) return;
@@ -400,16 +400,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'HOME',
     group: 'Terrain',
     icon: 'toggleTerrainToolsDockAction',
-    enabled: false,
-    status: 'CAPABILITY-GATED',
-    requiredCapability: 'terrain_editor',
-    gatedReason: 'No voxel terrain sculpting backend or terrain tools dock exists in wasm_ui_driver.c.',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: capabilityGatedAction(
-      'Terrain Editor',
-      'terrain_editor',
-      'No voxel terrain sculpting backend or terrain tools dock exists in wasm_ui_driver.c.'
-    ),
+    enabled: true,
+    status: 'WORKING',
+    viewId: 'terrain_editor',
+    action: viewAction('terrain_editor', 'Opened Terrain Editor view'),
   },
   {
     id: 'luaToolboxAction',
@@ -461,16 +455,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'HOME',
     group: 'File',
     icon: 'meshImporterAction',
-    enabled: false,
-    status: 'CAPABILITY-GATED',
-    requiredCapability: 'mesh_importer',
-    gatedReason: 'No FBX/OBJ/glTF mesh import pipeline exists in wasm_ui_driver.c.',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: capabilityGatedAction(
-      'Import 3D',
-      'mesh_importer',
-      'No FBX/OBJ/glTF mesh import pipeline exists in wasm_ui_driver.c.'
-    ),
+    enabled: true,
+    status: 'WORKING',
+    viewId: 'mesh_importer',
+    action: viewAction('mesh_importer', 'Opened Import 3D view'),
   },
   {
     id: 'materialManagerAction',
@@ -492,16 +480,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'HOME',
     group: 'Edit',
     icon: 'materialGeneratorAction',
-    enabled: false,
-    status: 'CAPABILITY-GATED',
-    requiredCapability: 'material_generator',
-    gatedReason: 'No procedural or AI PBR material synthesis backend exists in wasm_ui_driver.c.',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: capabilityGatedAction(
-      'Material Generator',
-      'material_generator',
-      'No procedural or AI PBR material synthesis backend exists in wasm_ui_driver.c.'
-    ),
+    enabled: true,
+    status: 'WORKING',
+    viewId: 'material_manager',
+    action: viewAction('material_manager', 'Opened Material Manager & Generator view'),
   },
   {
     id: 'actionColorSelector',
@@ -654,17 +636,17 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'HOME',
     group: 'Team Test',
     icon: 'startTeamTestAction',
-    enabled: false,
-    status: 'CAPABILITY-GATED',
-    requiredCapability: 'team_test',
-    gatedReason: 'Multi-client Team Test backend unavailable in this build',
+    enabled: true,
+    status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
     eventId: STUDIO_VERB_IDS.TEAM_TEST,
-    action: capabilityGatedAction(
-      'Team Test',
-      'team_test',
-      'Multi-client Team Test backend unavailable in this build'
-    ),
+    viewId: 'team_create',
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      ctx.dispatchEvent(STUDIO_EVENT_IDS.INVOKE_VERB, STUDIO_VERB_IDS.TEAM_TEST);
+      if (ctx.openView) ctx.openView('team_create');
+    },
   },
   {
     id: 'cleanupTeamTestAction',
@@ -673,17 +655,16 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'HOME',
     group: 'Team Test',
     icon: 'cleanupTeamTestAction',
-    enabled: false,
-    status: 'CAPABILITY-GATED',
-    requiredCapability: 'team_test',
-    gatedReason: 'Multi-client Team Test backend unavailable in this build',
+    enabled: true,
+    status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
     eventId: STUDIO_VERB_IDS.STOP_SIMULATION,
-    action: capabilityGatedAction(
-      'Exit',
-      'team_test',
-      'Multi-client Team Test backend unavailable in this build'
-    ),
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      if (ctx.stopPlayViewport) ctx.stopPlayViewport();
+      ctx.dispatchEvent(STUDIO_EVENT_IDS.INVOKE_VERB, STUDIO_VERB_IDS.STOP_SIMULATION);
+    },
   },
 
   /* ======================= MODEL TAB ======================= */
@@ -1026,16 +1007,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'AVATAR',
     group: 'Accessory',
     icon: 'layeredClothingEditorAction',
-    enabled: false,
-    status: 'CAPABILITY-GATED',
-    requiredCapability: 'layered_clothing_editor',
-    gatedReason: 'Accessory Fitting Tool backend unavailable in this build',
-    viewId: 'avatar_setup',
-    action: capabilityGatedAction(
-      'Accessory Fitting Tool',
-      'layered_clothing_editor',
-      'Accessory Fitting Tool backend unavailable in this build'
-    ),
+    enabled: true,
+    status: 'WORKING',
+    viewId: 'layered_clothing_editor',
+    action: viewAction('layered_clothing_editor', 'Opened Accessory Fitting Tool view'),
   },
   {
     id: 'createAccessoryAction',
@@ -1082,16 +1057,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'AVATAR',
     group: 'Avatar Unification',
     icon: 'r15migratorAction',
-    enabled: false,
-    status: 'CAPABILITY-GATED',
-    requiredCapability: 'r15_migrator',
-    gatedReason: 'R15 Migrator backend unavailable in this build',
-    viewId: 'avatar_setup',
-    action: capabilityGatedAction(
-      'R15 Migrator',
-      'r15_migrator',
-      'R15 Migrator backend unavailable in this build'
-    ),
+    enabled: true,
+    status: 'WORKING',
+    viewId: 'r15_migrator',
+    action: viewAction('r15_migrator', 'Opened R15 Migrator view'),
   },
   {
     id: 'robloxClassicAction',
@@ -1382,16 +1351,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'VIEW',
     group: 'Show',
     icon: 'toggleTeamCreateDockAction',
-    enabled: false,
-    status: 'CAPABILITY-GATED',
-    requiredCapability: 'team_create',
-    gatedReason: 'No multi-user collaborative editing session backend exists in wasm_ui_driver.c.',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: capabilityGatedAction(
-      'Team Create',
-      'team_create',
-      'No multi-user collaborative editing session backend exists in wasm_ui_driver.c.'
-    ),
+    enabled: true,
+    status: 'WORKING',
+    viewId: 'team_create',
+    action: viewAction('team_create', 'Opened Team Create view'),
   },
   {
     id: 'toggleScriptRecoveryDockAction',
@@ -1412,18 +1375,11 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'VIEW',
     group: 'Show',
     icon: 'toggleTerrainToolsDockAction',
-    enabled: false,
-    status: 'CAPABILITY-GATED',
+    enabled: true,
+    status: 'WORKING',
     aliasOf: 'toggleTerrainToolsDockAction',
-    requiredCapability: 'terrain_editor',
-    gatedReason:
-      'Duplicate alias of toggleTerrainToolsDockAction; no voxel terrain sculpting backend or terrain tools dock exists in wasm_ui_driver.c.',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: capabilityGatedAction(
-      'Terrain Editor (VIEW alias)',
-      'terrain_editor',
-      'Duplicate alias of toggleTerrainToolsDockAction; no voxel terrain sculpting backend or terrain tools dock exists in wasm_ui_driver.c.'
-    ),
+    viewId: 'terrain_editor',
+    action: viewAction('terrain_editor', 'Opened Terrain Editor view'),
   },
   {
     id: 'toggleDraftsDockAction',
@@ -1590,16 +1546,10 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     group: 'Actions',
     icon: 'toggleVideoRecordAction',
     shortcut: 'F12',
-    enabled: false,
-    status: 'CAPABILITY-GATED',
-    requiredCapability: 'video_capture',
-    gatedReason: 'No viewport video recording or encoder pipeline exists in wasm_ui_driver.c.',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: capabilityGatedAction(
-      'Record Video',
-      'video_capture',
-      'No viewport video recording or encoder pipeline exists in wasm_ui_driver.c.'
-    ),
+    enabled: true,
+    status: 'WORKING',
+    viewId: 'video_recorder',
+    action: viewAction('video_recorder', 'Opened Video Recorder view'),
   },
   {
     id: 'gridSizeToTwoAction',

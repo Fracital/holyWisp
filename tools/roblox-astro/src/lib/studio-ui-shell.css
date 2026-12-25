@@ -15,8 +15,8 @@ html[data-studio-theme="light"] {
   --st-selection-fill: #d6e6fa;
   --st-selection-text: #183b6b;
   --st-viewport-outline: #00a2ff;
-  --st-left-dock-width: 316px;
-  --st-right-dock-width: 284px;
+  --st-left-dock-width: 324px;
+  --st-right-dock-width: 300px;
   --st-ribbon-tab-active-border: var(--st-accent);
 
   /* Script Editor Luau syntax highlight tokens (Studio 0.578 Light) */
@@ -223,7 +223,7 @@ body {
   height: 100vh;
   overflow: hidden;
   font-family: var(--st-font);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.3;
   color: var(--st-fg);
   background: var(--st-ribbon-bg);
@@ -236,7 +236,7 @@ input,
 select,
 textarea {
   font-family: inherit;
-  font-size: 13px;
+  font-size: 14px;
   color: inherit;
 }
 
@@ -374,10 +374,10 @@ textarea {
   background: var(--st-ribbon-bg);
 }
 
-/* Top Bar (28px) - FILE + QAB + Ribbon Tabs + Collaborate + Account */
+/* Top Bar (32px) - FILE + QAB + Ribbon Tabs + Collaborate + Account */
 .st-topbar {
-  flex: 0 0 28px;
-  height: 28px;
+  flex: 0 0 32px;
+  height: 32px;
   display: flex;
   align-items: flex-end;
   background: var(--st-tabstrip-bg);
@@ -1072,10 +1072,10 @@ html[data-studio-theme="dark"] .st-fm-exit img {
   flex-direction: column;
 }
 
-/* Ribbon Body (100px; total with 28px tabstrip = 128px) */
+/* Ribbon Body (106px; total with 32px tabstrip = 138px) */
 .st-ribbon-body {
-  flex: 0 0 100px;
-  height: 100px;
+  flex: 0 0 106px;
+  height: 106px;
   background: var(--st-ribbon-bg);
   border-bottom: 1px solid var(--st-ribbon-border);
   display: flex;
@@ -1499,10 +1499,10 @@ html[data-studio-theme="dark"] .st-rib-small img[src*="client"] {
   font-size: 9px;
 }
 
-/* Document Tab Strip (28px) */
+/* Document Tab Strip (30px) */
 .st-docstrip {
-  flex: 0 0 28px;
-  height: 28px;
+  flex: 0 0 30px;
+  height: 30px;
   background: var(--st-docstrip-bg);
   border-bottom: 1px solid var(--st-doctab-border);
   display: flex;
@@ -1516,7 +1516,7 @@ html[data-studio-theme="dark"] .st-rib-small img[src*="client"] {
 }
 
 .st-doctab {
-  height: 25px;
+  height: 27px;
   flex: 0 0 auto;
   min-width: 112px;
   max-width: 240px;
@@ -1530,7 +1530,7 @@ html[data-studio-theme="dark"] .st-rib-small img[src*="client"] {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1;
   cursor: pointer;
   user-select: none;
@@ -1545,7 +1545,7 @@ html[data-studio-theme="dark"] .st-rib-small img[src*="client"] {
 .st-doctab.is-active {
   background: var(--st-doctab-active-bg);
   color: var(--st-doctab-fg);
-  height: 26px;
+  height: 28px;
   margin-bottom: -1px;
   padding-bottom: 0;
   font-weight: 500;
@@ -2275,8 +2275,8 @@ html[data-studio-theme="dark"] .st-tb-tab img {
 }
 
 .st-dock-titlebar {
-  flex: 0 0 26px;
-  height: 26px;
+  flex: 0 0 28px;
+  height: 28px;
   padding: 0 6px 0 8px;
   background: var(--st-dock-title-bg);
   border-top: 1px solid var(--st-dock-title-border);
@@ -2285,7 +2285,7 @@ html[data-studio-theme="dark"] .st-tb-tab img {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 400;
   line-height: 1;
 }
@@ -2363,15 +2363,15 @@ html[data-studio-theme="dark"] .st-tb-tab img {
 
 /* Explorer Tree */
 .st-exp-row {
-  height: 23px;
+  height: 26px;
   padding: 0 6px 0 8px;
   display: flex;
   align-items: center;
   gap: 4px;
   cursor: pointer;
   white-space: nowrap;
-  font-size: 13px;
-  line-height: 23px;
+  font-size: 13.5px;
+  line-height: 26px;
   position: relative;
 }
 
@@ -2546,9 +2546,9 @@ html[data-studio-theme="dark"] .st-exp-row.is-selected .st-exp-add-btn:active {
 .st-prop-row {
   display: grid;
   grid-template-columns: 94px 1fr;
-  min-height: 25px;
+  min-height: 28px;
   border-bottom: 1px solid var(--st-ribbon-border);
-  font-size: 12.5px;
+  font-size: 13.5px;
   line-height: 20px;
 }
 
@@ -2845,7 +2845,7 @@ html[data-studio-theme="dark"] .st-snap-cb {
 .st-output-list {
   padding: 2px 6px;
   font-family: var(--st-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   line-height: 19px;
   user-select: text;

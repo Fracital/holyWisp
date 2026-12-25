@@ -291,7 +291,7 @@ function patchRowElement(
     }
   }
 
-  // Patch name — never clobber an active inline rename <input>
+  // Patch name: never clobber an active inline rename <input>
   if (prev.name !== next.name && !el.querySelector('.st-exp-rename-input')) {
     const nameEl = el.querySelector('.st-exp-name') as HTMLElement | null;
     if (nameEl) nameEl.textContent = next.name;

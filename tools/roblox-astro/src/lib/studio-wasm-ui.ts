@@ -22,7 +22,14 @@ import {
 import {
   createStudioWebGLViewport,
   type StudioWebGLViewportHandle,
+  type TerrainBrushState,
 } from './studio-webgl-viewport';
+import { StudioTerrainEngine } from './studio-terrain-engine';
+import {
+  createStudioViewRegistry,
+  type StudioViewRegistry,
+  type StudioViewContext,
+} from './studio-views';
 import {
   formatOutputTimestamp,
   normalizeOutputMessage,
@@ -653,7 +660,14 @@ export function bootStudioWasmUi(): void {
     | 'script_performance'
     | 'tag_editor'
     | 'code_snippets'
-    | 'global_wind';
+    | 'global_wind'
+    | 'terrain_editor'
+    | 'material_manager'
+    | 'team_create'
+    | 'video_recorder'
+    | 'mesh_importer'
+    | 'r15_migrator'
+    | 'layered_clothing_editor';
   let activeUtilityDock: UtilityDockKind | null = null;
   const instanceTagsMap = new Map<number, Set<string>>();
   let localPlaceDirty = false;
@@ -2802,6 +2816,223 @@ export function bootStudioWasmUi(): void {
     },
   });
   applyViewportRenderOptions();
+  const terrainEngine = new StudioTerrainEngine();
+  glViewport.setTerrainEngine(terrainEngine);
+
+  const getSelectedPartIdsForView = (): number[] => {
+    const ids = new Set<number>();
+    for (const sid of selectedIds) {
+      if (sid >= 100) ids.add(sid);
+    }
+    if (ids.size === 0 && state && state.selectedId >= 100) {
+      ids.add(state.selectedId);
+    }
+    return Array.from(ids);
+  };
+
+  let studioViewRegistryRef: StudioViewRegistry | null = null;
+  const studioViewCtx: StudioViewContext = {
+    dispatchEvent: (kind: number, id?: number, arg?: string) => dispatchEvent(kind, id ?? 0, arg ?? ''),
+    getState: () => state,
+    getOpenScriptTabs: () =>
+      openScriptTabs.map((t) => ({
+        id: t.id,
+        name: t.name,
+        className: t.className,
+        source: t.source,
+        savedSource: t.savedSource,
+        dirty: t.dirty,
+      })),
+    openScriptTab: (node) => openScriptTab(node),
+    saveScriptTab: (id) => {
+      const tab = openScriptTabs.find((t) => t.id === id);
+      if (!tab) return false;
+      tab.savedSource = tab.source;
+      tab.dirty = false;
+      scriptSavedSourceStore.set(id, tab.source);
+      renderDocTabs();
+      return true;
+    },
+    toggleToolbox: (force?: boolean) => toggleToolbox(force),
+    toggleDebuggerDock: (tab?: 'callstack' | 'watch' | 'breakpoints' | 'remote') => {
+      if (tab) {
+        debuggerTab = tab;
+        debuggerOpen = true;
+        dockDebugger.hidden = false;
+        renderDebuggerDock();
+      } else {
+        toggleDebuggerDock();
+      }
+    },
+    toggleUtilityDock: (kind: string | null) => toggleUtilityDock(kind as UtilityDockKind | null),
+    logOutput,
+    terrainEngine,
+    setTerrainBrush: (brush: TerrainBrushState | null) => {
+      glViewport.setTerrainBrush(brush);
+      viewportDirty = true;
+      glViewport.markDirty();
+    },
+    applyMaterial: (materialName: string, color?: [number, number, number]) => {
+      const ids = getSelectedPartIdsForView();
+      if (ids.length === 0) {
+        logOutput(`Material ${materialName}: select a part first.`);
+        return;
+      }
+      for (const pid of ids) {
+        dispatchEvent(19, pid, `material=${materialName}`);
+        if (color) {
+          dispatchEvent(19, pid, `color=${color[0]},${color[1]},${color[2]}`);
+        }
+      }
+      viewportDirty = true;
+      glViewport.markDirty();
+      if (state) renderProperties(state);
+      logOutput(`Applied material ${materialName} to ${ids.length} part(s)`);
+    },
+    applyCustomMaterialTexture: (
+      name: string,
+      dataUrl: string,
+      avgColor: [number, number, number],
+      baseMaterial: string,
+    ) => {
+      const ids = getSelectedPartIdsForView();
+      if (ids.length === 0) {
+        logOutput(`MaterialVariant ${name}: select a part first.`);
+        return;
+      }
+      for (const pid of ids) {
+        dispatchEvent(19, pid, `material=${baseMaterial}`);
+        dispatchEvent(19, pid, `color=${avgColor[0]},${avgColor[1]},${avgColor[2]}`);
+        glViewport.setPartMesh?.(pid, { meshUrl: '', textureUrl: dataUrl });
+      }
+      viewportDirty = true;
+      glViewport.markDirty();
+      if (state) renderProperties(state);
+      logOutput(`Applied MaterialVariant "${name}" (${baseMaterial}) to ${ids.length} part(s)`);
+    },
+    importCustomMesh: (mesh) => {
+      const beforeIds = new Set((state?.parts || []).map((p) => p.id));
+      dispatchEvent(24, 1, 'Part');
+      const afterParts = state?.parts || [];
+      const created = afterParts.find((p) => !beforeIds.has(p.id));
+      if (!created) {
+        logOutput(`Import 3D: failed to create part for "${mesh.name}".`);
+        return;
+      }
+      const newId = created.id;
+      const sx = Math.max(0.2, mesh.bounds.sx || 4);
+      const sy = Math.max(0.2, mesh.bounds.sy || 4);
+      const sz = Math.max(0.2, mesh.bounds.sz || 4);
+      dispatchEvent(19, newId, `name=${mesh.name}`);
+      dispatchEvent(19, newId, `size=${sx.toFixed(2)}, ${sy.toFixed(2)}, ${sz.toFixed(2)}`);
+      glViewport.setCustomPartGeometry(newId, mesh.vertices, mesh.normals);
+      applySelectionClick(newId);
+      viewportDirty = true;
+      glViewport.markDirty();
+      if (state) renderProperties(state);
+      logOutput(
+        `Imported mesh "${mesh.name}" (#${newId}): ${mesh.vertexCount} vertices, ${mesh.triangleCount} triangles`,
+      );
+    },
+    getCanvas: () => canvas,
+    startTeamTest: () => {
+      launchPlayMode('play');
+      logOutput('Started Team Test session (local room)');
+    },
+    cleanupTeamTest: () => {
+      stopPlayViewport();
+      dispatchEvent(9, 25);
+      logOutput('Cleaned up Team Test session');
+    },
+    convertR6ToR15: () => {
+      const r6Map: Record<string, Array<{ name: string; sy: number; ox: number; oy: number }>> = {
+        Torso: [
+          { name: 'UpperTorso', sy: 1.2, ox: 0, oy: 0.4 },
+          { name: 'LowerTorso', sy: 0.8, ox: 0, oy: -0.6 },
+        ],
+        'Left Arm': [
+          { name: 'LeftUpperArm', sy: 0.8, ox: 0, oy: 0.6 },
+          { name: 'LeftLowerArm', sy: 0.8, ox: 0, oy: -0.2 },
+          { name: 'LeftHand', sy: 0.4, ox: 0, oy: -0.8 },
+        ],
+        'Right Arm': [
+          { name: 'RightUpperArm', sy: 0.8, ox: 0, oy: 0.6 },
+          { name: 'RightLowerArm', sy: 0.8, ox: 0, oy: -0.2 },
+          { name: 'RightHand', sy: 0.4, ox: 0, oy: -0.8 },
+        ],
+        'Left Leg': [
+          { name: 'LeftUpperLeg', sy: 0.8, ox: 0, oy: 0.6 },
+          { name: 'LeftLowerLeg', sy: 0.8, ox: 0, oy: -0.2 },
+          { name: 'LeftFoot', sy: 0.4, ox: 0, oy: -0.8 },
+        ],
+        'Right Leg': [
+          { name: 'RightUpperLeg', sy: 0.8, ox: 0, oy: 0.6 },
+          { name: 'RightLowerLeg', sy: 0.8, ox: 0, oy: -0.2 },
+          { name: 'RightFoot', sy: 0.4, ox: 0, oy: -0.8 },
+        ],
+      };
+      const partsSnapshot = (state?.parts || []).slice();
+      let converted = 0;
+      for (const p of partsSnapshot) {
+        const specs = r6Map[p.name];
+        if (!specs) continue;
+        for (const sp of specs) {
+          const before = new Set((state?.parts || []).map((q) => q.id));
+          dispatchEvent(24, 1, 'Part');
+          const created = (state?.parts || []).find((q) => !before.has(q.id));
+          if (!created) continue;
+          dispatchEvent(19, created.id, `name=${sp.name}`);
+          dispatchEvent(
+            19,
+            created.id,
+            `size=${(p.sx || 1).toFixed(2)}, ${sp.sy.toFixed(2)}, ${(p.sz || 1).toFixed(2)}`,
+          );
+          dispatchEvent(
+            19,
+            created.id,
+            `pos=${(p.x + sp.ox).toFixed(2)}, ${(p.y + sp.oy).toFixed(2)}, ${p.z.toFixed(2)}`,
+          );
+          dispatchEvent(19, created.id, `color=${p.r},${p.g},${p.b}`);
+        }
+        converted++;
+      }
+      viewportDirty = true;
+      glViewport.markDirty();
+      if (state) {
+        renderExplorer(state);
+        renderProperties(state);
+      }
+      logOutput(`R15 Migrator: converted ${converted} R6 limb(s)`);
+      return converted;
+    },
+    applyClothingFit: (patch) => {
+      const ids = getSelectedPartIdsForView();
+      if (ids.length === 0) {
+        logOutput('Accessory Fitting Tool: select a part or accessory first.');
+        return;
+      }
+      for (const pid of ids) {
+        const part = (state?.parts || []).find((p) => p.id === pid);
+        if (!part) continue;
+        const nx = part.x + patch.ox;
+        const ny = part.y + patch.oy;
+        const nz = part.z + patch.oz;
+        const sc = Math.max(0.1, patch.scale || 1);
+        dispatchEvent(19, pid, `pos=${nx.toFixed(2)}, ${ny.toFixed(2)}, ${nz.toFixed(2)}`);
+        dispatchEvent(
+          19,
+          pid,
+          `size=${((part.sx || 1) * sc).toFixed(2)}, ${((part.sy || 1) * sc).toFixed(2)}, ${((part.sz || 1) * sc).toFixed(2)}`,
+        );
+        dispatchEvent(19, pid, `rot=0.00, ${patch.rot.toFixed(2)}, 0.00`);
+      }
+      viewportDirty = true;
+      glViewport.markDirty();
+      if (state) renderProperties(state);
+      logOutput(`Applied clothing fit transform to ${ids.length} instance(s)`);
+    },
+  };
+  studioViewRegistryRef = createStudioViewRegistry(studioViewCtx);
   const rightCol = document.getElementById('st-right-col') as HTMLElement;
   const splitRight = document.getElementById('st-split-right') as HTMLElement;
   const splitProps = document.getElementById('st-split-props') as HTMLElement;
@@ -3060,7 +3291,7 @@ export function bootStudioWasmUi(): void {
     }
     dispatchEvent(19, sel.id, 'color=255,68,68');
     dispatchEvent(19, sel.id, 'transparency=0.45');
-    logOutput(`Negated ${sel.name} (#${sel.id}) — translucent red preview`);
+    logOutput(`Negated ${sel.name} (#${sel.id}) - translucent red preview`);
   }
 
   function handleCsgUnion(): void {
@@ -4860,7 +5091,9 @@ export function bootStudioWasmUi(): void {
   function togglePlaySimContext(): void {
     playContextMode = playContextMode === 'Client' ? 'Server' : 'Client';
     if (playMode) {
-      sendBridgeMessage('set_prop', { patch: { context: playContextMode } });
+      if (playIframe && playContextMode === 'Client') {
+        sendBridgeMessage('set_prop', { patch: { context: playContextMode } });
+      }
       if (playContextMode === 'Server') {
         if (playIframe) {
           playIframe.style.display = 'none';
@@ -5049,7 +5282,7 @@ export function bootStudioWasmUi(): void {
     }
     renderDocTabs();
     if (wasPlaying) {
-      logOutput('Playtest stopped — unsaved work preserved.');
+      logOutput('Playtest stopped - unsaved work preserved.');
     }
     if (state) {
       renderExplorer(state);
@@ -5058,7 +5291,21 @@ export function bootStudioWasmUi(): void {
     }
   }
 
+  const STUDIO_VIEW_DOCK_IDS = new Set<UtilityDockKind>([
+    'terrain_editor',
+    'material_manager',
+    'team_create',
+    'video_recorder',
+    'mesh_importer',
+    'r15_migrator',
+    'layered_clothing_editor',
+  ]);
+
   function toggleUtilityDock(kind: UtilityDockKind | null): void {
+    const prev = activeUtilityDock;
+    if (prev && STUDIO_VIEW_DOCK_IDS.has(prev)) {
+      studioViewRegistryRef?.close(prev);
+    }
     if (kind === null || activeUtilityDock === kind) {
       activeUtilityDock = null;
       dockUtility.hidden = true;
@@ -5087,8 +5334,24 @@ export function bootStudioWasmUi(): void {
       tag_editor: 'Tag Editor',
       code_snippets: 'Code Snippets',
       global_wind: 'Global Wind',
+      terrain_editor: 'Terrain Editor',
+      material_manager: 'Material Manager',
+      team_create: 'Team Create',
+      video_recorder: 'Video Recorder',
+      mesh_importer: 'Import 3D',
+      r15_migrator: 'R15 Migrator',
+      layered_clothing_editor: 'Accessory Fitting Tool',
     };
     utilTitleEl.textContent = titles[activeUtilityDock];
+
+    if (STUDIO_VIEW_DOCK_IDS.has(activeUtilityDock) && studioViewRegistryRef) {
+      const desc = studioViewRegistryRef.get(activeUtilityDock);
+      if (desc) {
+        utilBodyEl.innerHTML = `<div id="${escapeHtml(desc.containerId)}" class="st-view-host"></div>`;
+        studioViewRegistryRef.open(activeUtilityDock);
+        return;
+      }
+    }
 
     if (activeUtilityDock === 'asset_manager') {
       const nodes = state?.explorer || [];
@@ -5154,7 +5417,7 @@ export function bootStudioWasmUi(): void {
         utilBodyEl.innerHTML = '<div style="color:var(--st-muted);padding:6px">No Luau analysis warnings or errors found across open scripts.</div>';
       } else {
         utilBodyEl.innerHTML = issues
-          .map((it) => `<div class="st-util-row"><span><strong>${it.severity === 'err' ? 'Error' : 'Warn'}</strong> ${escapeHtml(it.name)}:${it.line} — ${escapeHtml(it.msg)}</span><button type="button" class="st-modal-btn" data-sa-open="${it.id}">Go</button></div>`)
+          .map((it) => `<div class="st-util-row"><span><strong>${it.severity === 'err' ? 'Error' : 'Warn'}</strong> ${escapeHtml(it.name)}:${it.line}: ${escapeHtml(it.msg)}</span><button type="button" class="st-modal-btn" data-sa-open="${it.id}">Go</button></div>`)
           .join('');
         utilBodyEl.querySelectorAll<HTMLButtonElement>('[data-sa-open]').forEach((btn) => {
           btn.addEventListener('click', () => {
@@ -5242,7 +5505,7 @@ export function bootStudioWasmUi(): void {
         { name: 'DataModelSync', freq: '30 Hz', ms: '0.24' },
       ];
       utilBodyEl.innerHTML = jobs
-        .map((j) => `<div class="st-util-row"><strong>${j.name}</strong><span>${j.freq} — ${j.ms} ms</span></div>`)
+        .map((j) => `<div class="st-util-row"><strong>${j.name}</strong><span>${j.freq}: ${j.ms} ms</span></div>`)
         .join('');
       return;
     }
@@ -5365,35 +5628,24 @@ export function bootStudioWasmUi(): void {
       id.includes('collaborate') ||
       act.includes('collaborate') ||
       id.includes('teamcreate') ||
-      act.includes('teamcreate')
-    ) {
-      return { available: true };
-    }
-    if (
+      act.includes('teamcreate') ||
       lbl === 'terrain editor' ||
       id.includes('terraineditor') ||
       act.includes('terraineditor') ||
       act === 'toggleterraintoolsdockaction' ||
-      act === 'toggleterraintoolsdockaliasaction'
-    ) {
-      return { available: false, reason: 'Terrain engine backend unavailable in this build' };
-    }
-    if (
+      act === 'toggleterraintoolsdockaliasaction' ||
       lbl === 'material generator' ||
+      lbl === 'material manager' ||
       id.includes('materialgenerator') ||
-      act.includes('materialgenerator')
-    ) {
-      return { available: false, reason: 'Material Generator backend unavailable in this build' };
-    }
-    if (
+      act.includes('materialgenerator') ||
+      act === 'materialmanageraction' ||
       lbl === 'import 3d' ||
       id.includes('import3d') ||
       act.includes('import3d') ||
-      act === 'meshimporteraction'
-    ) {
-      return { available: false, reason: '3D mesh importer backend unavailable in this build' };
-    }
-    if (
+      act === 'meshimporteraction' ||
+      act === 'togglevideorecordaction' ||
+      act === 'r15migratoraction' ||
+      act === 'layeredclothingeditoraction' ||
       lbl === 'team test' ||
       id === 'startteamtestaction' ||
       act === 'startteamtestaction' ||
@@ -5401,7 +5653,7 @@ export function bootStudioWasmUi(): void {
       id.includes('teamtest') ||
       act.includes('teamtest')
     ) {
-      return { available: false, reason: 'Multi-client Team Test backend unavailable in this build' };
+      return { available: true };
     }
     if (
       act === 'servermode' ||
@@ -5416,10 +5668,7 @@ export function bootStudioWasmUi(): void {
       act === 'togglescriptrecoverydockaction' ||
       act === 'togglechatdockaction' ||
       act === 'togglestudiointernaldebuggerdockaction' ||
-      act === 'togglevideorecordaction' ||
-      act === 'layeredclothingeditoraction' ||
       act === 'animationeditoraction' ||
-      act === 'r15migratoraction' ||
       act === 'robloxclassicaction'
     ) {
       return { available: false, reason: `${b.label || b.action || b.id} backend unavailable in this build` };
@@ -5520,7 +5769,14 @@ export function bootStudioWasmUi(): void {
       (actKey === 'toggleScriptPerformanceDockAction' && activeUtilityDock === 'script_performance') ||
       (actKey === 'toggleTagEditorDockAction' && activeUtilityDock === 'tag_editor') ||
       (actKey === 'toggleCodeSnippetsDockAction' && activeUtilityDock === 'code_snippets') ||
-      (actKey === 'toggleGlobalWindControlDockAction' && activeUtilityDock === 'global_wind');
+      (actKey === 'toggleGlobalWindControlDockAction' && activeUtilityDock === 'global_wind') ||
+      ((actKey === 'toggleTerrainToolsDockAction' || actKey === 'toggleTerrainToolsDockAliasAction') && activeUtilityDock === 'terrain_editor') ||
+      ((actKey === 'materialManagerAction' || actKey === 'materialGeneratorAction') && activeUtilityDock === 'material_manager') ||
+      (actKey === 'toggleTeamCreateDockAction' && activeUtilityDock === 'team_create') ||
+      (actKey === 'toggleVideoRecordAction' && activeUtilityDock === 'video_recorder') ||
+      (actKey === 'meshImporterAction' && activeUtilityDock === 'mesh_importer') ||
+      (actKey === 'r15migratorAction' && activeUtilityDock === 'r15_migrator') ||
+      (actKey === 'layeredClothingEditorAction' && activeUtilityDock === 'layered_clothing_editor');
     const running = isSimulationRunning(st);
     const isStart = isSimStartBtn(b.id, b.label);
     const isPause = isSimPauseBtn(b.id, b.label);
@@ -5876,6 +6132,28 @@ export function bootStudioWasmUi(): void {
           toggleUtilityDock('code_snippets');
         } else if (action === 'toggleGlobalWindControlDockAction' || lbl === 'Global Wind') {
           toggleUtilityDock('global_wind');
+        } else if (
+          action === 'toggleTerrainToolsDockAction' ||
+          action === 'toggleTerrainToolsDockAliasAction' ||
+          lbl === 'Terrain Editor'
+        ) {
+          toggleUtilityDock('terrain_editor');
+        } else if (action === 'materialGeneratorAction' || lbl === 'Material Generator') {
+          toggleUtilityDock('material_manager');
+        } else if (action === 'meshImporterAction' || lbl === 'Import 3D') {
+          toggleUtilityDock('mesh_importer');
+        } else if (action === 'toggleVideoRecordAction') {
+          toggleUtilityDock('video_recorder');
+        } else if (action === 'r15migratorAction') {
+          toggleUtilityDock('r15_migrator');
+        } else if (action === 'layeredClothingEditorAction') {
+          toggleUtilityDock('layered_clothing_editor');
+        } else if (action === 'toggleTeamCreateDockAction') {
+          toggleUtilityDock('team_create');
+        } else if (action === 'cleanupTeamTestAction') {
+          stopPlayViewport();
+          dispatchEvent(9, 25);
+          logOutput('Cleaned up Team Test session');
         } else if (action === 'viewSelectorAction' || lbl === 'View Selector') {
           viewSelectorActive = !viewSelectorActive;
           viewSelectorEl.hidden = true;
@@ -6330,11 +6608,11 @@ export function bootStudioWasmUi(): void {
           action === 'materialManagerAction' ||
           action === 'materialManagerOpenAction' ||
           action === 'toggleMaterialManagerAction' ||
+          action === 'materialGeneratorAction' ||
           lbl === 'Material Manager' ||
           lbl === 'Material'
         ) {
-          setModalAnchor('material_picker', htmlEl);
-          dispatchEvent(14, state && state.selectedId >= 100 ? state.selectedId : 0, 'material_picker');
+          toggleUtilityDock('material_manager');
         } else if (
           lbl.toLowerCase() === 'collaborate' ||
           lbl.toLowerCase() === 'team create' ||
@@ -6343,9 +6621,7 @@ export function bootStudioWasmUi(): void {
           id.toLowerCase().includes('teamcreate') ||
           action.toLowerCase().includes('teamcreate')
         ) {
-          clearModalAnchor();
-          dispatchEvent(14, 0, 'game_settings');
-          dispatchEvent(27, 0, 'Collaborate: opened Game Settings (local standalone session).');
+          toggleUtilityDock('team_create');
         } else if (action === 'diffMenuCloseDiffAction' || id === 'diffMenuCloseDiffAction') {
           diffModeActive = false;
           activeContextualTabId = null;
@@ -6355,24 +6631,12 @@ export function bootStudioWasmUi(): void {
           }
         } else if (action === 'startTeamTestAction' || id === 'startTeamTestAction' || lbl === 'Team Test') {
           dispatchEvent(9, 10);
-          const cap = getRibbonBtnCapability({
-            id: id || 'startTeamTestAction',
-            label: lbl || 'Team Test',
-            action: action || 'startTeamTestAction',
-            verb: 10,
-            active: false,
-          });
-          if (!cap.available) {
-            const reason =
-              htmlEl.dataset.capabilityReason ||
-              cap.reason ||
-              'Multi-client Team Test backend unavailable in this build';
-            htmlEl.dataset.capability = 'unavailable';
-            htmlEl.dataset.capabilityReason = reason;
-            htmlEl.title = `${lbl || 'Team Test'} (${reason})`;
-            logOutput(reason);
-            dispatchEvent(27, 0, reason);
-          }
+          launchPlayMode('play');
+          logOutput('Started Team Test session (local room)');
+        } else if (action === 'cleanupTeamTestAction' || id === 'cleanupTeamTestAction') {
+          stopPlayViewport();
+          dispatchEvent(9, 25);
+          logOutput('Cleaned up Team Test session');
         } else if (htmlEl.dataset.capability === 'unavailable') {
           const reason = htmlEl.dataset.capabilityReason || `${lbl || action || id} backend unavailable in this build`;
           logOutput(reason);
@@ -7334,12 +7598,21 @@ export function bootStudioWasmUi(): void {
     const selPart = (st.parts || []).find((p) => p.id === st.selectedId);
     const selNode = (st.explorer || []).find((n) => n.id === st.selectedId);
     if (!selPart && !selNode && (!st.properties || st.properties.length === 0)) {
+      const propsTitleEl = dockProperties.querySelector('.st-dock-titlebar > span');
+      if (propsTitleEl) propsTitleEl.textContent = 'Properties';
       propsBody.innerHTML = '<div class="st-tb-empty">Select an instance in Explorer or the 3D viewport.</div>';
       return;
     }
 
     const selId = st.selectedId;
     const className = selPart?.className || selNode?.className || 'Instance';
+    const selDisplayName = selPart?.name || selNode?.name || className;
+    const propsTitleEl = dockProperties.querySelector('.st-dock-titlebar > span');
+    if (propsTitleEl) {
+      propsTitleEl.textContent = selectedIds.size > 1
+        ? `Properties (${selectedIds.size} selected)`
+        : `Properties - ${className} "${selDisplayName}"`;
+    }
     const isService = selId < 100;
     const isBasePart = Boolean(selPart) || BASE_PART_CLASSES.has(className);
     const parentNode = selNode ? (st.explorer || []).find((n) => n.id === selNode.parentId) : undefined;
@@ -7464,7 +7737,7 @@ export function bootStudioWasmUi(): void {
         const pair = Array.isArray(val) && val.length >= 2 ? [Number(val[0]) || 0, Number(val[1]) || 0] : [0, 10];
         const min = f.min ?? 0;
         const max = f.max ?? 1000;
-        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><div class="st-prop-range-pair"><input type="text" inputmode="decimal" class="st-prop-input" data-prop-nr-min="${escapeHtml(f.key)}" data-min="${min}" data-max="${max}" value="${fmtNum(pair[0])}" title="Min" aria-label="${escapeHtml(f.label)} Min" /><span>–</span><input type="text" inputmode="decimal" class="st-prop-input" data-prop-nr-max="${escapeHtml(f.key)}" data-min="${min}" data-max="${max}" value="${fmtNum(pair[1])}" title="Max" aria-label="${escapeHtml(f.label)} Max" /></div></div></div>`;
+        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><div class="st-prop-range-pair"><input type="text" inputmode="decimal" class="st-prop-input" data-prop-nr-min="${escapeHtml(f.key)}" data-min="${min}" data-max="${max}" value="${fmtNum(pair[0])}" title="Min" aria-label="${escapeHtml(f.label)} Min" /><span>-</span><input type="text" inputmode="decimal" class="st-prop-input" data-prop-nr-max="${escapeHtml(f.key)}" data-min="${min}" data-max="${max}" value="${fmtNum(pair[1])}" title="Max" aria-label="${escapeHtml(f.label)} Max" /></div></div></div>`;
       }
 
       if (f.kind === 'udim') {
@@ -7484,7 +7757,7 @@ export function bootStudioWasmUi(): void {
       return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><input type="text" class="st-prop-input" data-prop-str="${escapeHtml(f.key)}" data-is-name="${f.kind === 'name' ? '1' : '0'}" value="${isMixed ? '' : escapeHtml(String(val))}"${ph} aria-label="${escapeHtml(f.label)}" /></div></div>`;
     };
 
-    const headerSuffix = selectedIds.size > 1 ? ` (${selectedIds.size} selected)` : ` — ${className}`;
+    const headerSuffix = selectedIds.size > 1 ? ` (${selectedIds.size} selected)` : '';
     const catsHtml = categories
       .map((cat) => {
         const collapsed = collapsedPropCats.has(cat);
@@ -8187,7 +8460,7 @@ export function bootStudioWasmUi(): void {
       breakpoints: 'Breakpoints',
       remote: 'Remote Debugger',
     };
-    dbgTitleEl.textContent = `Debugger — ${tabLabels[debuggerTab]}`;
+    dbgTitleEl.textContent = `Debugger - ${tabLabels[debuggerTab]}`;
     dockDebugger.querySelectorAll<HTMLButtonElement>('[data-dbg-tab]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.dbgTab === debuggerTab);
     });
@@ -8229,7 +8502,7 @@ export function bootStudioWasmUi(): void {
                 `<tr class="st-dbg-row"><td>${f.idx}</td><td>${escapeHtml(f.name)}</td><td>${escapeHtml(f.src)}</td><td>${f.line}</td><td>${escapeHtml(f.what)}</td></tr>`,
             )
             .join('')}</tbody></table>`
-        : `<div class="st-dbg-row">Not running — press Play (F5) or open a Script to inspect execution frames.</div>`;
+        : `<div class="st-dbg-row">Not running: press Play (F5) or open a Script to inspect execution frames.</div>`;
     } else if (debuggerTab === 'watch') {
       dbgToolbarEl.innerHTML = `
         <input type="text" class="st-dbg-input" id="st-dbg-watch-input" placeholder="Add watch expression (e.g. Workspace.Baseplate.Position)" />
@@ -8284,7 +8557,7 @@ export function bootStudioWasmUi(): void {
         <button type="button" class="st-dbg-btn" data-dbg-act="remote-attach">${remoteDbgAttached ? 'Detach' : 'Attach'}</button>
         <button type="button" class="st-dbg-btn" data-dbg-act="remote-refresh" ${connected ? '' : 'disabled'}>Refresh Snapshot</button>
       `;
-      const rttText = lastPollRttMs !== null ? `${lastPollRttMs} ms` : '—';
+      const rttText = lastPollRttMs !== null ? `${lastPollRttMs} ms` : '-';
       dbgBodyEl.innerHTML = `<table class="st-dbg-table"><tbody>
         <tr class="st-dbg-row"><td>Room Session</td><td>${escapeHtml(placeRoom)}</td></tr>
         <tr class="st-dbg-row"><td>Connection</td><td>${connected ? 'Connected (RCC)' : 'Idle (Edit Mode)'}</td></tr>

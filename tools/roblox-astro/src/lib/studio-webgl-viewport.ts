@@ -6,6 +6,11 @@
 
 import { VIEWPORT_RIGHT_CLICK_MENU } from './studio-context-menus';
 import {
+  type StudioTerrainEngine,
+  type TerrainBrushShape,
+  type TerrainBrushTool,
+} from './studio-terrain-engine';
+import {
   STUDIO_MARQUEE_BORDER_RGB,
   beginDragSelect,
   buildMarqueeFrustumPlanes,
@@ -148,6 +153,15 @@ export interface SurfaceHit {
   hitId: number;
 }
 
+export interface TerrainBrushState {
+  active: boolean;
+  tool: TerrainBrushTool;
+  radius: number;
+  strength: number;
+  shape: TerrainBrushShape;
+  material: string;
+}
+
 export interface StudioWebGLViewportHandle {
   render: (st: GlStudioState, selectedIds?: Set<number>) => void;
   pickPartsInScreenRect: (x1: number, y1: number, x2: number, y2: number) => number[];
@@ -164,6 +178,9 @@ export interface StudioWebGLViewportHandle {
   getCameraState: () => GlCameraState;
   getStats: () => { backend: 'webgl2' | 'unavailable'; drawCalls: number; partCount: number };
   setPartMesh: (partId: number, spec: StudioPartMeshSpec | null) => void;
+  setCustomPartGeometry: (partId: number, vertices: Float32Array, normals: Float32Array) => void;
+  setTerrainEngine: (engine: StudioTerrainEngine | null) => void;
+  setTerrainBrush: (brush: TerrainBrushState | null) => void;
   setSkyboxFaces: (faces: StudioSkyboxFacesSpec) => void;
   setLuauAdornments: (list: StudioLuauAdornment[]) => void;
   hitTestViewSelector?: (clientX: number, clientY: number) => ViewSelectorFace | null;
@@ -1114,6 +1131,280 @@ void main() {
   fragColor = uColor;
 }`;
 
+const TERRAIN_VS = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNorm;
+layout(location = 2) in vec3 aColor;
+uniform mat4 uVP;
+out vec3 vNorm;
+out vec3 vColor;
+out vec3 vWorldPos;
+void main() {
+  vWorldPos = aPos;
+  vNorm = aNorm;
+  vColor = aColor;
+  gl_Position = uVP * vec4(aPos, 1.0);
+}`;
+
+const TERRAIN_FS = `#version 300 es
+precision highp float;
+in vec3 vNorm;
+in vec3 vColor;
+in vec3 vWorldPos;
+out vec4 fragColor;
+uniform vec3 uCamPos;
+uniform float uSeaLevel;
+uniform int uHasSea;
+uniform float uTime;
+
+float hwHash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float hwNoise2(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hwHash21(i);
+  float b = hwHash21(i + vec2(1.0, 0.0));
+  float c = hwHash21(i + vec2(0.0, 1.0));
+  float d = hwHash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float hwFbm2(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  for (int i = 0; i < 3; i++) {
+    v += a * hwNoise2(p);
+    p = rot * p * 2.03 + vec2(17.1, 31.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+float hwTriplanarFbm(vec3 wp, vec3 w, float scale) {
+  float nx = hwFbm2(wp.zy * scale);
+  float ny = hwFbm2(wp.xz * scale);
+  float nz = hwFbm2(wp.xy * scale);
+  return nx * w.x + ny * w.y + nz * w.z;
+}
+
+float hwCaustic(vec2 p, float t) {
+  vec2 p1 = p * 0.22 + vec2(t * 0.28, -t * 0.19);
+  vec2 p2 = p * 0.31 + vec2(-t * 0.21, t * 0.26);
+  float n1 = sin(p1.x * 3.1 + sin(p1.y * 2.7 + t * 0.9));
+  float n2 = cos(p2.y * 3.4 - sin(p2.x * 2.9 - t * 0.7));
+  float c = abs(n1 + n2) * 0.5;
+  return pow(1.0 - clamp(c, 0.0, 1.0), 4.0);
+}
+
+void main() {
+  vec3 n = normalize(vNorm);
+  vec3 sun = normalize(vec3(0.45, 0.80, 0.40));
+  vec3 viewDir = normalize(uCamPos - vWorldPos);
+  float dist = length(uCamPos - vWorldPos);
+
+  // Triplanar world-space fBM micro-detail so steep cliffs and flat ground both stay crisp.
+  vec3 blend = pow(abs(n), vec3(4.0));
+  blend /= max(blend.x + blend.y + blend.z, 1e-4);
+  float detailCoarse = hwTriplanarFbm(vWorldPos, blend, 0.08);
+  float detailFine = hwTriplanarFbm(vWorldPos, blend, 0.38);
+  float grain = mix(detailCoarse, detailFine, 0.48);
+
+  vec3 albedo = vColor * mix(0.84, 1.16, grain);
+
+  // Slope-based cliff strata on steep faces.
+  float slope = smoothstep(0.18, 0.55, 1.0 - n.y);
+  float strataWave = sin(vWorldPos.y * 1.15 + detailCoarse * 4.2);
+  float strataBand = strataWave * 0.5 + 0.5;
+  vec3 cliffTint = mix(vec3(0.36, 0.34, 0.32), vec3(0.56, 0.52, 0.47), strataBand * 0.65 + detailFine * 0.35);
+  albedo = mix(albedo, mix(albedo * 0.78, cliffTint, 0.45), slope);
+
+  // Subtle bump-like lighting modulation from micro-grain.
+  float microShade = mix(0.92, 1.08, detailFine);
+  float specStr = 0.04;
+
+  // Wet shoreline darkening within 1.8 studs of sea level.
+  if (uHasSea == 1) {
+    float seaDist = abs(vWorldPos.y - uSeaLevel);
+    float wet = 1.0 - smoothstep(0.0, 1.8, seaDist);
+    albedo *= mix(1.0, 0.62, wet);
+    specStr = mix(specStr, 0.28, wet);
+  }
+
+  float diff = max(dot(n, sun), 0.0);
+  float hemi = n.y * 0.5 + 0.5;
+  vec3 ambient = mix(vec3(0.40, 0.42, 0.46), vec3(0.62, 0.66, 0.72), hemi);
+  vec3 hVec = normalize(sun + viewDir);
+  float spec = pow(max(dot(n, hVec), 0.0), 42.0) * specStr;
+  vec3 lit = albedo * (ambient + diff * 0.62) * microShade + vec3(spec);
+
+  // Underwater turquoise absorption and animated caustics below sea level.
+  if (uHasSea == 1 && vWorldPos.y < uSeaLevel) {
+    float depth = uSeaLevel - vWorldPos.y;
+    float absorb = 1.0 - exp(-depth * 0.11);
+    vec3 deepTint = vec3(0.05, 0.34, 0.46);
+    float cMask = exp(-depth * 0.09) * smoothstep(-0.1, 0.7, n.y);
+    float caustic = hwCaustic(vWorldPos.xz, uTime) * cMask;
+    lit += vec3(0.24, 0.56, 0.62) * caustic * 0.42;
+    lit = mix(lit, deepTint, clamp(absorb, 0.0, 0.78));
+  }
+
+  // Atmospheric horizon fog blending distant terrain gently into the sky horizon.
+  float fog = smoothstep(180.0, 620.0, dist);
+  vec3 horizonCol = vec3(0.76, 0.85, 0.94);
+  lit = mix(lit, horizonCol, fog * 0.68);
+
+  fragColor = vec4(lit, 1.0);
+}`;
+
+const WATER_VS = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aXZ;
+uniform mat4 uVP;
+uniform float uWorldSize;
+uniform float uSeaLevel;
+uniform float uTime;
+out vec3 vWorldPos;
+out vec2 vUv;
+void main() {
+  vec2 xz = aXZ * uWorldSize;
+  float w1 = sin(xz.x * 0.17 + xz.y * 0.11 + uTime * 1.35) * 0.14;
+  float w2 = sin(xz.x * -0.13 + xz.y * 0.21 + uTime * 1.05) * 0.10;
+  float w3 = sin(xz.x * 0.29 - xz.y * 0.19 + uTime * 1.95) * 0.05;
+  vec3 wp = vec3(xz.x, uSeaLevel + w1 + w2 + w3, xz.y);
+  vWorldPos = wp;
+  vUv = aXZ + 0.5;
+  gl_Position = uVP * vec4(wp, 1.0);
+}`;
+
+const WATER_FS = `#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+in vec2 vUv;
+out vec4 fragColor;
+uniform vec3 uCamPos;
+uniform float uSeaLevel;
+uniform float uTime;
+uniform int uHasSky;
+uniform samplerCube uSky;
+uniform int uHasTerrainHeight;
+uniform sampler2D uTerrainHeightTex;
+
+float hwWaveSample(vec2 p, vec2 dir, float freq, float speed, float t) {
+  return sin(dot(p, dir) * freq + t * speed);
+}
+
+void main() {
+  vec2 p = vWorldPos.xz;
+  // 4-directional animated wave gradient in world space.
+  vec2 d1 = normalize(vec2(0.84, 0.54));
+  vec2 d2 = normalize(vec2(-0.56, 0.83));
+  vec2 d3 = normalize(vec2(0.28, -0.96));
+  vec2 d4 = normalize(vec2(-0.91, -0.41));
+
+  float c1 = cos(dot(p, d1) * 0.24 + uTime * 1.55);
+  float c2 = cos(dot(p, d2) * 0.37 + uTime * 1.92);
+  float c3 = cos(dot(p, d3) * 0.61 + uTime * 2.45);
+  float c4 = cos(dot(p, d4) * 1.13 + uTime * 3.15);
+
+  vec2 grad =
+    d1 * c1 * 0.075 +
+    d2 * c2 * 0.060 +
+    d3 * c3 * 0.042 +
+    d4 * c4 * 0.024;
+  vec3 N = normalize(vec3(-grad.x, 1.0, -grad.y));
+
+  vec3 V = normalize(uCamPos - vWorldPos);
+  vec3 sun = normalize(vec3(0.45, 0.80, 0.40));
+  float dist = length(uCamPos - vWorldPos);
+
+  // Sample terrain height encoded in RGBA8: (h + 64) / 192.
+  float depth = 8.0;
+  float shoreAlpha = 1.0;
+  float foam = 0.0;
+  if (uHasTerrainHeight == 1) {
+    float rawH = texture(uTerrainHeightTex, clamp(vUv, 0.0, 1.0)).r;
+    float terrainH = rawH * 192.0 - 64.0;
+    float signedDepth = uSeaLevel - terrainH;
+    if (signedDepth < -0.20) {
+      discard;
+    }
+    depth = max(0.0, signedDepth);
+    shoreAlpha = smoothstep(-0.20, 0.35, signedDepth);
+    float crest =
+      hwWaveSample(p, d1, 0.55, 2.2, uTime) * 0.5 +
+      hwWaveSample(p, d2, 0.85, -1.9, uTime) * 0.5;
+    float foamBand = 1.0 - smoothstep(0.05, 1.95 + crest * 0.45, depth);
+    float foamLine = 1.0 - smoothstep(0.0, 0.55, abs(depth - (0.55 + crest * 0.35)));
+    foam = clamp(foamBand * 0.72 + foamLine * 0.48, 0.0, 1.0);
+  }
+
+  // Shallow turquoise to deep ocean blue blend.
+  vec3 shallowCol = vec3(0.12, 0.56, 0.72);
+  vec3 deepCol = vec3(0.03, 0.20, 0.36);
+  float depthMix = clamp(1.0 - exp(-depth * 0.14), 0.0, 1.0);
+  vec3 waterCol = mix(shallowCol, deepCol, depthMix);
+
+  // Real sky512 cubemap reflection weighted by Schlick Fresnel (F0 = 0.03).
+  vec3 R = reflect(-V, N);
+  vec3 skyRefl;
+  if (uHasSky == 1) {
+    skyRefl = texture(uSky, R).rgb;
+  } else {
+    float h = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+    skyRefl = mix(vec3(0.86, 0.92, 0.97), vec3(0.42, 0.65, 0.91), smoothstep(0.42, 0.95, h));
+  }
+  float F0 = 0.03;
+  float fresnel = F0 + (1.0 - F0) * pow(1.0 - max(dot(N, V), 0.0), 4.0);
+  vec3 col = mix(waterCol, skyRefl, clamp(fresnel, 0.0, 0.88));
+
+  // Crisp directional sun specular sparkle matching TERRAIN_FS sun vector.
+  vec3 H = normalize(sun + V);
+  float ndh = max(dot(N, H), 0.0);
+  float specBroad = pow(ndh, 48.0) * 0.38;
+  float specSharp = pow(ndh, 240.0) * 1.15;
+  col += vec3(1.0, 0.97, 0.88) * (specBroad + specSharp);
+
+  // White shoreline foam crests.
+  vec3 foamCol = vec3(0.92, 0.96, 0.99);
+  col = mix(col, foamCol, foam * 0.82);
+
+  // Atmospheric horizon fog matching TERRAIN_FS.
+  float fog = smoothstep(180.0, 620.0, dist);
+  vec3 horizonCol = vec3(0.76, 0.85, 0.94);
+  col = mix(col, horizonCol, fog * 0.68);
+
+  float alpha = clamp(mix(0.42, 0.88, fresnel) + foam * 0.14, 0.42, 0.88) * shoreAlpha;
+  fragColor = vec4(col, alpha);
+}`;
+
+function buildWaterPlaneData(segments: number): Float32Array {
+  const n = Math.max(1, segments);
+  const out = new Float32Array(n * n * 6 * 2);
+  let k = 0;
+  for (let iz = 0; iz < n; iz++) {
+    const z0 = iz / n - 0.5;
+    const z1 = (iz + 1) / n - 0.5;
+    for (let ix = 0; ix < n; ix++) {
+      const x0 = ix / n - 0.5;
+      const x1 = (ix + 1) / n - 0.5;
+      out[k++] = x0; out[k++] = z0;
+      out[k++] = x0; out[k++] = z1;
+      out[k++] = x1; out[k++] = z1;
+      out[k++] = x0; out[k++] = z0;
+      out[k++] = x1; out[k++] = z1;
+      out[k++] = x1; out[k++] = z0;
+    }
+  }
+  return out;
+}
+
 export function createStudioWebGLViewport(
   canvas: HTMLCanvasElement,
   callbacks: GlViewportCallbacks,
@@ -1173,6 +1464,9 @@ export function createStudioWebGLViewport(
       getCameraState: () => ({ ...cam }),
       getStats: () => ({ backend: 'unavailable', drawCalls: 0, partCount: 0 }),
       setPartMesh: () => {},
+      setCustomPartGeometry: () => {},
+      setTerrainEngine: () => {},
+      setTerrainBrush: () => {},
       setSkyboxFaces: () => {},
       setLuauAdornments: () => {},
       hitTestViewSelector: () => null,
@@ -1198,6 +1492,8 @@ export function createStudioWebGLViewport(
   const overlayProg = createProgram(gl, OVERLAY_VS, OVERLAY_FS);
   const pivotProg = createProgram(gl, PIVOT_VS, PIVOT_FS);
   const thickLineProg = createProgram(gl, THICK_LINE_VS, THICK_LINE_FS);
+  const terrainProg = createProgram(gl, TERRAIN_VS, TERRAIN_FS);
+  const waterProg = createProgram(gl, WATER_VS, WATER_FS);
 
   const skyVao = gl.createVertexArray()!;
   const boxMesh = uploadMesh(gl, buildBoxData(), 8);
@@ -1462,6 +1758,83 @@ export function createStudioWebGLViewport(
     thicknessPx: gl.getUniformLocation(thickLineProg, 'uThicknessPx'),
     color: gl.getUniformLocation(thickLineProg, 'uColor'),
   };
+  const uTerrain = {
+    vp: gl.getUniformLocation(terrainProg, 'uVP'),
+    camPos: gl.getUniformLocation(terrainProg, 'uCamPos'),
+    seaLevel: gl.getUniformLocation(terrainProg, 'uSeaLevel'),
+    hasSea: gl.getUniformLocation(terrainProg, 'uHasSea'),
+    time: gl.getUniformLocation(terrainProg, 'uTime'),
+  };
+  const uWater = {
+    vp: gl.getUniformLocation(waterProg, 'uVP'),
+    worldSize: gl.getUniformLocation(waterProg, 'uWorldSize'),
+    seaLevel: gl.getUniformLocation(waterProg, 'uSeaLevel'),
+    time: gl.getUniformLocation(waterProg, 'uTime'),
+    camPos: gl.getUniformLocation(waterProg, 'uCamPos'),
+    hasSky: gl.getUniformLocation(waterProg, 'uHasSky'),
+    sky: gl.getUniformLocation(waterProg, 'uSky'),
+    hasTerrainHeight: gl.getUniformLocation(waterProg, 'uHasTerrainHeight'),
+    terrainHeightTex: gl.getUniformLocation(waterProg, 'uTerrainHeightTex'),
+  };
+
+  // Subdivided water plane VAO/VBO (48x48 cells spanning [-0.5, 0.5] in X and Z).
+  const waterPlaneData = buildWaterPlaneData(48);
+  const waterVao = gl.createVertexArray()!;
+  const waterVbo = gl.createBuffer()!;
+  gl.bindVertexArray(waterVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, waterVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, waterPlaneData, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+  gl.bindVertexArray(null);
+  const waterVertexCount = waterPlaneData.length / 2;
+
+  // RGBA8 heightfield texture encoding (h + 64) / 192 for shoreline foam and depth tinting.
+  const terrainHeightTex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, terrainHeightTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([85, 85, 85, 255]));
+  let terrainHeightCachedEngine: StudioTerrainEngine | null = null;
+  let terrainHeightCachedVersion = -1;
+  let hasTerrainHeightTex = false;
+
+  // Terrain VAO/VBOs (rebuilt only when terrainEngine.version changes).
+  const terrainVao = gl.createVertexArray()!;
+  const terrainPosVbo = gl.createBuffer()!;
+  const terrainNormVbo = gl.createBuffer()!;
+  const terrainColorVbo = gl.createBuffer()!;
+  gl.bindVertexArray(terrainVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, terrainPosVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, terrainNormVbo);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 12, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, terrainColorVbo);
+  gl.enableVertexAttribArray(2);
+  gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 12, 0);
+  gl.bindVertexArray(null);
+
+  // Dynamic terrain brush preview wireframe VAO/VBO.
+  const terrainBrushVao = gl.createVertexArray()!;
+  const terrainBrushVbo = gl.createBuffer()!;
+  gl.bindVertexArray(terrainBrushVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, terrainBrushVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  gl.bindVertexArray(null);
+
+  let terrainEngine: StudioTerrainEngine | null = null;
+  let terrainBrush: TerrainBrushState | null = null;
+  let terrainCachedEngine: StudioTerrainEngine | null = null;
+  let terrainCachedVersion = -1;
+  let terrainVertexCount = 0;
+  let terrainBrushHit: { x: number; y: number; z: number } | null = null;
+  let terrainBrushPainting = false;
+  let terrainFlattenTargetY: number | undefined = undefined;
 
   let lastState: GlStudioState | null = null;
   let dirty = true;
@@ -1528,6 +1901,7 @@ export function createStudioWebGLViewport(
     tex: WebGLTexture | null;
   }
   const partMeshes = new Map<number, PartMeshEntry>();
+  const customPartBuffers = new Map<number, { vao: WebGLVertexArrayObject; vbo: WebGLBuffer }>();
   const meshCache = new Map<string, MeshBuf>();
   const meshInflight = new Set<string>();
   const texCache = new Map<string, WebGLTexture>();
@@ -1767,6 +2141,85 @@ export function createStudioWebGLViewport(
       };
       img.src = texUrl;
     }
+  };
+
+  const setCustomPartGeometry = (partId: number, vertices: Float32Array, normals: Float32Array) => {
+    const vertCount = Math.floor(vertices.length / 3);
+    if (vertCount <= 0) {
+      const prev = customPartBuffers.get(partId);
+      if (prev) {
+        gl.deleteBuffer(prev.vbo);
+        gl.deleteVertexArray(prev.vao);
+        customPartBuffers.delete(partId);
+      }
+      partMeshes.delete(partId);
+      markDirty();
+      repaint?.();
+      return;
+    }
+    const interleaved = new Float32Array(vertCount * 8);
+    const hasNormals = normals && normals.length >= vertCount * 3;
+    for (let i = 0; i < vertCount; i++) {
+      const s = i * 3;
+      const d = i * 8;
+      interleaved[d] = vertices[s];
+      interleaved[d + 1] = vertices[s + 1];
+      interleaved[d + 2] = vertices[s + 2];
+      interleaved[d + 3] = hasNormals ? normals[s] : 0;
+      interleaved[d + 4] = hasNormals ? normals[s + 1] : 1;
+      interleaved[d + 5] = hasNormals ? normals[s + 2] : 0;
+      interleaved[d + 6] = 0;
+      interleaved[d + 7] = 0;
+    }
+    let buf = customPartBuffers.get(partId);
+    if (!buf) {
+      const vao = gl.createVertexArray()!;
+      const vbo = gl.createBuffer()!;
+      buf = { vao, vbo };
+      customPartBuffers.set(partId, buf);
+    }
+    gl.bindVertexArray(buf.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, interleaved, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 32, 24);
+    gl.bindVertexArray(null);
+
+    partMeshes.set(partId, {
+      meshUrl: `__custom_${partId}`,
+      scale: [1, 1, 1],
+      mesh: { vao: buf.vao, count: vertCount, mode: gl.TRIANGLES },
+      tex: null,
+    });
+    markDirty();
+    repaint?.();
+  };
+
+  const setTerrainEngine = (engine: StudioTerrainEngine | null) => {
+    if (terrainEngine !== engine) {
+      terrainEngine = engine;
+      terrainCachedEngine = null;
+      terrainCachedVersion = -1;
+      terrainVertexCount = 0;
+      terrainBrushHit = null;
+    }
+    markDirty();
+    repaint?.();
+  };
+
+  const setTerrainBrush = (brush: TerrainBrushState | null) => {
+    terrainBrush = brush ? { ...brush } : null;
+    if (!terrainBrush?.active) {
+      terrainBrushPainting = false;
+      terrainFlattenTargetY = undefined;
+      terrainBrushHit = null;
+    }
+    markDirty();
+    repaint?.();
   };
   let lastVP = mat4Identity();
   let lastInvVP = mat4Identity();
@@ -2589,6 +3042,35 @@ export function createStudioWebGLViewport(
       return;
     }
     viewSelectorDownFace = null;
+    if (terrainBrush?.active && terrainEngine && lastState?.screen === 1) {
+      const { origin, dir } = screenToRay(ev.clientX, ev.clientY);
+      const hit = terrainEngine.raycast(origin, dir);
+      if (hit) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        terrainBrushPainting = true;
+        terrainBrushHit = hit;
+        terrainFlattenTargetY = hit.y;
+        terrainEngine.applyBrush({
+          tool: terrainBrush.tool,
+          wx: hit.x,
+          wz: hit.z,
+          radius: terrainBrush.radius,
+          strength: terrainBrush.strength,
+          shape: terrainBrush.shape,
+          material: terrainBrush.material,
+          targetY:
+            terrainBrush.tool === 'flatten' || terrainBrush.tool === 'seaLevel'
+              ? terrainFlattenTargetY
+              : undefined,
+        });
+        canvas.style.cursor = 'crosshair';
+        try { canvas.setPointerCapture(ev.pointerId); } catch {}
+        markDirty();
+        repaint?.();
+        return;
+      }
+    }
     if (renderOpts.lockModeActive) return;
     if (activeDrag || dragSelect.active) return;
     markDirty();
@@ -2708,6 +3190,31 @@ export function createStudioWebGLViewport(
   const onPointerMove = (ev: PointerEvent) => {
     if (orbitDragging) {
       markDirty();
+    }
+    if (terrainBrush?.active && terrainEngine && !orbitDragging && lastState?.screen === 1) {
+      const { origin, dir } = screenToRay(ev.clientX, ev.clientY);
+      const hit = terrainEngine.raycast(origin, dir);
+      terrainBrushHit = hit;
+      canvas.style.cursor = 'crosshair';
+      if (terrainBrushPainting && hit) {
+        ev.preventDefault();
+        terrainEngine.applyBrush({
+          tool: terrainBrush.tool,
+          wx: hit.x,
+          wz: hit.z,
+          radius: terrainBrush.radius,
+          strength: terrainBrush.strength,
+          shape: terrainBrush.shape,
+          material: terrainBrush.material,
+          targetY:
+            terrainBrush.tool === 'flatten' || terrainBrush.tool === 'seaLevel'
+              ? terrainFlattenTargetY
+              : undefined,
+        });
+      }
+      markDirty();
+      repaint?.();
+      return;
     }
     if (dragSelect.active) {
       dragSelect = updateDragSelect(dragSelect, ev.clientX, ev.clientY, readDragModifiers(ev));
@@ -3034,6 +3541,15 @@ export function createStudioWebGLViewport(
       orbitDragging = false;
       markDirty();
     }
+    if (terrainBrushPainting && ev.button === 0) {
+      terrainBrushPainting = false;
+      terrainFlattenTargetY = undefined;
+      suppressNextClick = true;
+      try { canvas.releasePointerCapture(ev.pointerId); } catch {}
+      markDirty();
+      repaint?.();
+      return;
+    }
     if (dragSelect.active) {
       const ds0 = updateDragSelect(dragSelect, ev.clientX, ev.clientY, readDragModifiers(ev));
       let ds = ds0;
@@ -3081,6 +3597,7 @@ export function createStudioWebGLViewport(
       if (hitPart) callbacks.onToggleLock?.(hitPart.id);
       return;
     }
+    if (terrainBrush?.active) return;
     const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, false);
     // Real Studio SelectDragger: clicking a part inside a Model/Tool selects the top Model/Tool unless Alt is held.
     let selectId = hitPart ? hitPart.id : 0;
@@ -3111,6 +3628,8 @@ export function createStudioWebGLViewport(
 
   const abortActiveDrags = () => {
     orbitDragging = false;
+    terrainBrushPainting = false;
+    terrainFlattenTargetY = undefined;
     heldNavKeys.clear();
     if (dragSelect.active) {
       dragSelect = endDragSelect(dragSelect);
@@ -3320,6 +3839,170 @@ export function createStudioWebGLViewport(
       draws++;
     }
     gl.depthMask(true);
+
+    // 2a. Heightfield terrain, animated water plane, and brush preview
+    if (terrainEngine) {
+      const nowSec = performance.now() * 0.001;
+      if (terrainEngine.hasTerrain) {
+        if (terrainCachedEngine !== terrainEngine || terrainCachedVersion !== terrainEngine.version) {
+          const meshData = terrainEngine.buildMeshData();
+          gl.bindBuffer(gl.ARRAY_BUFFER, terrainPosVbo);
+          gl.bufferData(gl.ARRAY_BUFFER, meshData.positions, gl.DYNAMIC_DRAW);
+          gl.bindBuffer(gl.ARRAY_BUFFER, terrainNormVbo);
+          gl.bufferData(gl.ARRAY_BUFFER, meshData.normals, gl.DYNAMIC_DRAW);
+          gl.bindBuffer(gl.ARRAY_BUFFER, terrainColorVbo);
+          gl.bufferData(gl.ARRAY_BUFFER, meshData.colors, gl.DYNAMIC_DRAW);
+          terrainVertexCount = meshData.vertexCount;
+          terrainCachedEngine = terrainEngine;
+          terrainCachedVersion = terrainEngine.version;
+        }
+        if (terrainHeightCachedEngine !== terrainEngine || terrainHeightCachedVersion !== terrainEngine.version) {
+          const n = Math.max(2, terrainEngine.samplesPerSide);
+          const pixels = new Uint8Array(n * n * 4);
+          const ws = terrainEngine.worldSize;
+          for (let iz = 0; iz < n; iz++) {
+            const wz = (iz / (n - 1) - 0.5) * ws;
+            for (let ix = 0; ix < n; ix++) {
+              const wx = (ix / (n - 1) - 0.5) * ws;
+              const h = terrainEngine.getHeightAtWorld(wx, wz);
+              const enc = Math.round(clamp((h + 64) / 192, 0, 1) * 255);
+              const o = (iz * n + ix) * 4;
+              pixels[o] = enc;
+              pixels[o + 1] = enc;
+              pixels[o + 2] = enc;
+              pixels[o + 3] = 255;
+            }
+          }
+          gl.bindTexture(gl.TEXTURE_2D, terrainHeightTex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+          terrainHeightCachedEngine = terrainEngine;
+          terrainHeightCachedVersion = terrainEngine.version;
+          hasTerrainHeightTex = true;
+        }
+        if (terrainVertexCount > 0) {
+          gl.useProgram(terrainProg);
+          gl.uniformMatrix4fv(uTerrain.vp, false, lastVP);
+          gl.uniform3f(uTerrain.camPos, eye.x, eye.y, eye.z);
+          gl.uniform1f(uTerrain.seaLevel, terrainEngine.seaLevel ?? 0);
+          gl.uniform1i(uTerrain.hasSea, terrainEngine.seaLevel !== null ? 1 : 0);
+          gl.uniform1f(uTerrain.time, nowSec);
+          gl.disable(gl.CULL_FACE);
+          gl.bindVertexArray(terrainVao);
+          gl.drawArrays(gl.TRIANGLES, 0, terrainVertexCount);
+          gl.enable(gl.CULL_FACE);
+          draws++;
+        }
+      } else {
+        terrainVertexCount = 0;
+        terrainCachedVersion = terrainEngine.version;
+        terrainCachedEngine = terrainEngine;
+        terrainHeightCachedVersion = terrainEngine.version;
+        terrainHeightCachedEngine = terrainEngine;
+        hasTerrainHeightTex = false;
+      }
+
+      if (terrainEngine.seaLevel !== null) {
+        gl.useProgram(waterProg);
+        gl.uniformMatrix4fv(uWater.vp, false, lastVP);
+        gl.uniform1f(uWater.worldSize, terrainEngine.worldSize);
+        gl.uniform1f(uWater.seaLevel, terrainEngine.seaLevel);
+        gl.uniform1f(uWater.time, nowSec);
+        gl.uniform3f(uWater.camPos, eye.x, eye.y, eye.z);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
+        gl.uniform1i(uWater.sky, 0);
+        gl.uniform1i(uWater.hasSky, hasSky ? 1 : 0);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, terrainHeightTex);
+        gl.uniform1i(uWater.terrainHeightTex, 1);
+        gl.uniform1i(uWater.hasTerrainHeight, hasTerrainHeightTex ? 1 : 0);
+        gl.depthMask(false);
+        gl.disable(gl.CULL_FACE);
+        gl.bindVertexArray(waterVao);
+        gl.drawArrays(gl.TRIANGLES, 0, waterVertexCount);
+        gl.enable(gl.CULL_FACE);
+        gl.depthMask(true);
+        draws++;
+      }
+
+      if (terrainBrush?.active && terrainBrushHit) {
+        const r = Math.max(1, terrainBrush.radius);
+        const cx = terrainBrushHit.x;
+        const cy = terrainBrushHit.y;
+        const cz = terrainBrushHit.z;
+        const verts: number[] = [];
+        const pushSeg = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+          verts.push(x0, y0, z0, x1, y1, z1);
+        };
+        if (terrainBrush.shape === 'box') {
+          const corners: Array<[number, number]> = [
+            [cx - r, cz - r],
+            [cx + r, cz - r],
+            [cx + r, cz + r],
+            [cx - r, cz + r],
+          ];
+          const steps = 8;
+          for (let e = 0; e < 4; e++) {
+            const [ax, az] = corners[e];
+            const [bx, bz] = corners[(e + 1) % 4];
+            for (let s = 0; s < steps; s++) {
+              const t0 = s / steps;
+              const t1 = (s + 1) / steps;
+              const x0 = ax + (bx - ax) * t0;
+              const z0 = az + (bz - az) * t0;
+              const x1 = ax + (bx - ax) * t1;
+              const z1 = az + (bz - az) * t1;
+              pushSeg(x0, terrainEngine.getHeightAtWorld(x0, z0) + 0.35, z0, x1, terrainEngine.getHeightAtWorld(x1, z1) + 0.35, z1);
+            }
+            const hy = terrainEngine.getHeightAtWorld(ax, az) + 0.35;
+            pushSeg(ax, hy, az, ax, hy + r * 0.5, az);
+          }
+        } else {
+          const segs = 36;
+          for (let i = 0; i < segs; i++) {
+            const a0 = (i / segs) * Math.PI * 2;
+            const a1 = ((i + 1) / segs) * Math.PI * 2;
+            const x0 = cx + Math.cos(a0) * r;
+            const z0 = cz + Math.sin(a0) * r;
+            const x1 = cx + Math.cos(a1) * r;
+            const z1 = cz + Math.sin(a1) * r;
+            pushSeg(x0, terrainEngine.getHeightAtWorld(x0, z0) + 0.35, z0, x1, terrainEngine.getHeightAtWorld(x1, z1) + 0.35, z1);
+            if (terrainBrush.shape === 'sphere') {
+              pushSeg(
+                cx + Math.cos(a0) * r,
+                cy + Math.sin(a0) * r,
+                cz,
+                cx + Math.cos(a1) * r,
+                cy + Math.sin(a1) * r,
+                cz,
+              );
+              pushSeg(
+                cx,
+                cy + Math.sin(a0) * r,
+                cz + Math.cos(a0) * r,
+                cx,
+                cy + Math.sin(a1) * r,
+                cz + Math.cos(a1) * r,
+              );
+            }
+          }
+        }
+        const brushData = new Float32Array(verts);
+        gl.bindBuffer(gl.ARRAY_BUFFER, terrainBrushVbo);
+        gl.bufferData(gl.ARRAY_BUFFER, brushData, gl.DYNAMIC_DRAW);
+        gl.useProgram(lineProg);
+        gl.uniformMatrix4fv(uLine.vp, false, lastVP);
+        gl.uniformMatrix4fv(uLine.model, false, mat4Identity());
+        gl.uniform4f(uLine.color, 0.0, 0.9, 1.0, 0.82);
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(false);
+        gl.bindVertexArray(terrainBrushVao);
+        gl.drawArrays(gl.LINES, 0, brushData.length / 3);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+        draws++;
+      }
+    }
 
     // 2b. Ground grid overlay (showGrid)
     if (renderOpts.showGrid) {
@@ -4018,7 +4701,8 @@ export function createStudioWebGLViewport(
     meshInflight.size > 0 ||
     texInflight.size > 0 ||
     skyInflight > 0 ||
-    pivotInflight > 0;
+    pivotInflight > 0 ||
+    Boolean(terrainEngine && terrainEngine.seaLevel !== null);
 
   return {
     render,
@@ -4082,6 +4766,9 @@ export function createStudioWebGLViewport(
     getCameraState: () => ({ ...cam }),
     getStats: () => ({ backend: 'webgl2', drawCalls: lastDrawCalls, partCount: lastState?.parts?.length ?? 0 }),
     setPartMesh,
+    setCustomPartGeometry,
+    setTerrainEngine,
+    setTerrainBrush,
     setSkyboxFaces,
     setLuauAdornments,
     hitTestViewSelector,
@@ -4145,6 +4832,22 @@ export function createStudioWebGLViewport(
       gl.deleteVertexArray(gridVao);
       gl.deleteBuffer(weldVbo);
       gl.deleteVertexArray(weldVao);
+      gl.deleteBuffer(terrainPosVbo);
+      gl.deleteBuffer(terrainNormVbo);
+      gl.deleteBuffer(terrainColorVbo);
+      gl.deleteVertexArray(terrainVao);
+      gl.deleteBuffer(terrainBrushVbo);
+      gl.deleteVertexArray(terrainBrushVao);
+      gl.deleteProgram(terrainProg);
+      gl.deleteBuffer(waterVbo);
+      gl.deleteVertexArray(waterVao);
+      gl.deleteTexture(terrainHeightTex);
+      gl.deleteProgram(waterProg);
+      for (const buf of customPartBuffers.values()) {
+        gl.deleteBuffer(buf.vbo);
+        gl.deleteVertexArray(buf.vao);
+      }
+      customPartBuffers.clear();
     },
   };
 }
