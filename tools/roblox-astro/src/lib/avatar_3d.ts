@@ -64,6 +64,7 @@ export interface Avatar3DOptions {
   showControls?: boolean;
   defaultYaw?: number;
   background?: string;
+  transparent?: boolean;
   onModeChange?: (mode: RenderMode) => void;
 }
 
@@ -74,7 +75,7 @@ export interface Avatar3DHandle {
   setAutoRotate(enabled: boolean): void;
   resetCamera(): void;
   isWebGLSupported(): boolean;
-  captureHeadshotDataUrl(size?: number): string | null;
+  captureHeadshotDataUrl(size?: number, opts?: { transparent?: boolean; bgTop?: string; bgBottom?: string }): string | null;
   dispose(): void;
 }
 
@@ -832,6 +833,7 @@ export interface StageOptions {
   autoRotate?: boolean;
   showControls?: boolean;
   background?: string;
+  transparent?: boolean;
   badgeText?: string;
   onModeChange?: (mode: RenderMode) => void;
   getDrawCalls: (timeSec: number) => PartDrawCall[];
@@ -853,6 +855,7 @@ export interface StageController {
     dist: number;
     targetY: number;
     timeSec?: number;
+    transparent?: boolean;
     bgTop?: string;
     bgBottom?: string;
   }): string | null;
@@ -882,7 +885,9 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
   root.style.minHeight = '180px';
   root.style.overflow = 'hidden';
   root.style.borderRadius = 'inherit';
-  root.style.background = stageOpts.background || DEFAULT_STUDIO_BG;
+  root.style.background = stageOpts.transparent
+    ? 'transparent'
+    : stageOpts.background || DEFAULT_STUDIO_BG;
   root.style.userSelect = 'none';
   root.style.touchAction = 'none';
   root.style.fontFamily =
@@ -897,6 +902,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
   glCanvas.style.width = '100%';
   glCanvas.style.height = '100%';
   glCanvas.style.display = 'block';
+  glCanvas.style.background = 'transparent';
   glCanvas.style.cursor = 'grab';
 
   const snapshotImg = document.createElement('img');
@@ -908,6 +914,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
   snapshotImg.style.width = '100%';
   snapshotImg.style.height = '100%';
   snapshotImg.style.objectFit = 'contain';
+  snapshotImg.style.background = 'transparent';
   snapshotImg.style.display = 'none';
   snapshotImg.style.pointerEvents = 'none';
 
@@ -1088,6 +1095,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
           antialias: true,
           alpha: true,
           depth: true,
+          premultipliedAlpha: false,
         }) as WebGLRenderingContext | null);
 
       if (!ctx) return false;
@@ -1314,6 +1322,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     if (w <= 0 || h <= 0) return;
 
     ctx.viewport(0, 0, w, h);
+    ctx.clearColor(0, 0, 0, 0);
     ctx.clear(ctx.COLOR_BUFFER_BIT | ctx.DEPTH_BUFFER_BIT);
     ctx.useProgram(program);
 
@@ -1647,18 +1656,21 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     const ctx2d = out.getContext('2d');
     if (!ctx2d) return null;
 
-    const grad = ctx2d.createRadialGradient(
-      outSize * 0.5,
-      outSize * 0.34,
-      outSize * 0.08,
-      outSize * 0.5,
-      outSize * 0.5,
-      outSize * 0.72,
-    );
-    grad.addColorStop(0, snap.bgTop || '#f4f6fa');
-    grad.addColorStop(1, snap.bgBottom || '#d3dae6');
-    ctx2d.fillStyle = grad;
-    ctx2d.fillRect(0, 0, outSize, outSize);
+    ctx2d.clearRect(0, 0, outSize, outSize);
+    if (!snap.transparent && (snap.bgTop || snap.bgBottom)) {
+      const grad = ctx2d.createRadialGradient(
+        outSize * 0.5,
+        outSize * 0.34,
+        outSize * 0.08,
+        outSize * 0.5,
+        outSize * 0.5,
+        outSize * 0.72,
+      );
+      grad.addColorStop(0, snap.bgTop || '#f4f6fa');
+      grad.addColorStop(1, snap.bgBottom || '#d3dae6');
+      ctx2d.fillStyle = grad;
+      ctx2d.fillRect(0, 0, outSize, outSize);
+    }
 
     if (webglAvailable && gl && program && primitives) {
       const prevW = glCanvas.width;
@@ -2864,6 +2876,7 @@ export function mountAvatar3D(
     autoRotate: currentOpts.autoRotate === true,
     showControls: currentOpts.showControls,
     background: currentOpts.background,
+    transparent: currentOpts.transparent,
     badgeText: resolved.rigType,
     onModeChange: currentOpts.onModeChange,
     getDrawCalls: (timeSec) => {
@@ -2898,11 +2911,12 @@ export function mountAvatar3D(
     setAutoRotate: (en) => stage.setAutoRotate(en),
     resetCamera: () => stage.resetCamera(),
     isWebGLSupported: () => stage.isWebGLSupported(),
-    captureHeadshotDataUrl(size = 180): string | null {
+    captureHeadshotDataUrl(
+      size = 180,
+      snapOpts?: { transparent?: boolean; bgTop?: string; bgBottom?: string },
+    ): string | null {
       const headY = computeHeadCenterY(resolved);
-      const isDark =
-        typeof document !== 'undefined' &&
-        document.documentElement.dataset.theme === 'dark';
+      const transparent = snapOpts?.transparent !== false;
       return stage.captureSnapshotDataUrl({
         size,
         yaw: 0,
@@ -2910,8 +2924,9 @@ export function mountAvatar3D(
         dist: 4.1 * resolved.headScale,
         targetY: headY - 0.2,
         timeSec: 0,
-        bgTop: isDark ? '#383d47' : '#f7f9fc',
-        bgBottom: isDark ? '#1d2027' : '#cfd7e4',
+        transparent,
+        bgTop: transparent ? undefined : snapOpts?.bgTop,
+        bgBottom: transparent ? undefined : snapOpts?.bgBottom,
       });
     },
     dispose: () => {

@@ -4631,9 +4631,23 @@ export function bootStudioWasmUi(): void {
       extractSkyboxAndMeshes(bytes, 0, 1);
       focusLoadedPlace(loadedState?.parts);
     }
-    // Ensure we are on Place Editor screen if a place loaded.
+    // Ensure we are on Place Editor screen if a place loaded without overwriting it with a stock Baseplate.
     if (ok && state && state.screen === 0) {
-      dispatchEvent(5, 0);
+      const titleArg = name.replace(/\.rbxlx?$/i, '').trim() || 'Untitled Place';
+      const hadParts = (state.parts?.length || 0) > 0;
+      dispatchEvent(6, 0, titleArg);
+      // wasm_ui_driver.c case 6u seeds Baseplate + SpawnLocation when part_count == 0;
+      // remove any synthetic parts injected for a 0-part (e.g. terrain-only) RBXL.
+      if (!hadParts && state && (state.parts?.length || 0) > 0) {
+        const syntheticIds = state.parts
+          .filter((p) => p.name === 'Baseplate' || p.name === 'SpawnLocation')
+          .map((p) => p.id);
+        for (const sid of syntheticIds) {
+          dispatchEvent(10, sid);
+          dispatchEvent(9, 26);
+        }
+        syncState();
+      }
       focusLoadedPlace(state?.parts);
     } else {
       renderUi();
@@ -4751,8 +4765,30 @@ export function bootStudioWasmUi(): void {
     });
     fileMenuLayer.querySelectorAll('[data-fm-recent]').forEach((el) => {
       el.addEventListener('click', () => {
+        const recentName = String((el as HTMLElement).dataset.fmRecent || '').trim();
+        const baseName = recentName.replace(/\.rbxlx?$/i, '').trim();
         dispatchEvent(1, 0, '0');
-        dispatchEvent(5, 0);
+        const matchedGame = (st.games || []).find((g) => g.name === baseName || g.name === recentName);
+        if (matchedGame && matchedGame.placeId > 0) {
+          openPlaceInEditor(String(matchedGame.placeId), matchedGame.name);
+          return;
+        }
+        const matchedTmpl = (st.templates || []).find((t) => t.name === baseName || t.name === recentName);
+        if (matchedTmpl) {
+          const seq = ++placeLoadSeq;
+          const pid = templatePlaceId(matchedTmpl);
+          if (pid > 0) activePlaceId = String(pid);
+          resetClientWorldState();
+          dispatchEvent(5, matchedTmpl.id);
+          if (pid > 0) {
+            fetchAndLoadPlaceAsset(String(pid), matchedTmpl.name, seq);
+          }
+          return;
+        }
+        const pidMatch = baseName.match(/\b(\d{4,})\b/);
+        if (pidMatch) {
+          openPlaceInEditor(pidMatch[1], baseName);
+        }
       });
     });
   }
@@ -4999,7 +5035,6 @@ export function bootStudioWasmUi(): void {
       startGrid.querySelectorAll('[data-open-recent-idx]').forEach((el) => {
         el.addEventListener('click', () => {
           const ds = (el as HTMLElement).dataset;
-          const idx = Number(ds.openRecentIdx || 0);
           const name = String(ds.openRecentName || '').trim();
           const matchedGame = (st.games || []).find((g) => g.name === name);
           if (matchedGame && matchedGame.placeId > 0) {
@@ -5008,7 +5043,14 @@ export function bootStudioWasmUi(): void {
           }
           const matchedTmpl = (st.templates || []).find((t) => t.name === name);
           if (matchedTmpl) {
+            const seq = ++placeLoadSeq;
+            const pid = templatePlaceId(matchedTmpl);
+            if (pid > 0) activePlaceId = String(pid);
+            resetClientWorldState();
             dispatchEvent(5, matchedTmpl.id);
+            if (pid > 0) {
+              fetchAndLoadPlaceAsset(String(pid), matchedTmpl.name, seq);
+            }
             return;
           }
           const pidMatch = name.match(/\b(\d{4,})\b/);
@@ -5016,7 +5058,6 @@ export function bootStudioWasmUi(): void {
             openPlaceInEditor(pidMatch[1], name);
             return;
           }
-          dispatchEvent(5, idx);
         });
       });
     } else {
@@ -8199,7 +8240,7 @@ export function bootStudioWasmUi(): void {
           ? `<img class="st-exp-twisty-img" src="/studio-icons/explorer_${open ? 'expanded' : 'collapsed'}_${themeKey}.png" alt="" />`
           : '';
         rows.push(
-          `<div class="st-exp-row${isSel ? ' is-selected' : ''}"${n.id >= 100 ? ' draggable="true"' : ''} data-exp-id="${n.id}" data-explorer-id="${n.id}" style="padding-left:${depth * 14 + 8}px">
+          `<div class="st-exp-row${isSel ? ' is-selected' : ''}"${n.id >= 100 ? ' draggable="true"' : ''} data-exp-id="${n.id}" data-explorer-id="${n.id}" style="padding-left:${depth * 14 + 6}px">
             <span class="st-exp-twisty" data-twisty-id="${n.id}">${twistyHtml}</span>
             ${classSpriteHtml(n.className, n.icon, 'st-exp-icon')}
             <span class="st-exp-name">${escapeHtml(n.name)}</span>
@@ -8241,7 +8282,7 @@ export function bootStudioWasmUi(): void {
                   ? `<span class="st-exp-twisty" data-live-twisty="${escapeHtml(ex.liveNodeKey)}"><img class="st-exp-twisty-img" src="/studio-icons/explorer_${exOpen ? 'expanded' : 'collapsed'}_${themeKey}.png" alt="" /></span>`
                   : '<span class="st-exp-twisty"></span>';
               rows.push(
-                `<div class="st-exp-row st-exp-row-live${isLiveSel ? ' is-selected' : ''}"${liveAttr} style="padding-left:${curDepth * 14 + 8}px">
+                `<div class="st-exp-row st-exp-row-live${isLiveSel ? ' is-selected' : ''}"${liveAttr} style="padding-left:${curDepth * 14 + 6}px">
                   ${exTwisty}
                   ${classSpriteHtml(ex.className, ex.icon, 'st-exp-icon')}
                   <span class="st-exp-name">${escapeHtml(ex.label)}</span>

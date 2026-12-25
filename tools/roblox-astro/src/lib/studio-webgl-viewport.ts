@@ -48,6 +48,7 @@ export interface GlStudioPart {
   r: number;
   g: number;
   b: number;
+  material?: string;
   transparency?: number;
   anchored?: boolean;
   canCollide?: boolean;
@@ -309,6 +310,54 @@ function isBaseplatePart(p: GlStudioPart): boolean {
   return p.name === 'Baseplate' || (p.sx >= 128 && p.sz >= 128 && p.y <= 1);
 }
 
+const MATERIAL_IDS: Record<string, number> = {
+  plastic: 0,
+  smoothplastic: 1,
+  concrete: 2,
+  asphalt: 2,
+  pavement: 2,
+  wood: 3,
+  woodplanks: 4,
+  brick: 5,
+  cobblestone: 6,
+  metal: 7,
+  diamondplate: 7,
+  corrodedmetal: 7,
+  foil: 8,
+  slate: 9,
+  granite: 9,
+  rock: 9,
+  limestone: 9,
+  basalt: 9,
+  sandstone: 9,
+  crackedlava: 9,
+  marble: 10,
+  grass: 11,
+  leafygrass: 11,
+  sand: 12,
+  salt: 12,
+  snow: 12,
+  mud: 12,
+  ground: 12,
+  neon: 13,
+  glass: 14,
+  forcefield: 14,
+  ice: 15,
+  glacier: 15,
+  fabric: 16,
+  carpet: 16,
+  cardboard: 16,
+};
+
+function resolveMaterialId(p: GlStudioPart): number {
+  const raw = (p.material || '').trim().toLowerCase().replace(/\s+/g, '');
+  if (raw && raw in MATERIAL_IDS) return MATERIAL_IDS[raw];
+  if (p.className === 'MeshPart') return 1;
+  if (isBaseplatePart(p) || p.className === 'SpawnLocation') return 0;
+  if ((p.transparency || 0) >= 0.45) return 14;
+  return 0;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
@@ -375,6 +424,28 @@ function mat4Perspective(fovY: number, aspect: number, near: number, far: number
   m[10] = (far + near) * nf;
   m[11] = -1;
   m[14] = 2 * far * near * nf;
+  return m;
+}
+
+function mat4Ortho(
+  left: number,
+  right: number,
+  bottom: number,
+  top: number,
+  near: number,
+  far: number,
+): Float32Array {
+  const m = new Float32Array(16);
+  const rl = 1 / (right - left);
+  const tb = 1 / (top - bottom);
+  const fn = 1 / (far - near);
+  m[0] = 2 * rl;
+  m[5] = 2 * tb;
+  m[10] = -2 * fn;
+  m[12] = -(right + left) * rl;
+  m[13] = -(top + bottom) * tb;
+  m[14] = -(far + near) * fn;
+  m[15] = 1;
   return m;
 }
 
@@ -1021,6 +1092,21 @@ void main() {
   fragColor = vec4(clamp(col * mix(0.85, 1.15, clamp(uExposure * 0.5 + 0.5, 0.0, 1.0)), 0.0, 1.0), 1.0);
 }`;
 
+const SHADOW_VS = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+uniform mat4 uLightVP;
+uniform mat4 uModel;
+void main() {
+  gl_Position = uLightVP * uModel * vec4(aPos, 1.0);
+}`;
+
+const SHADOW_FS = `#version 300 es
+precision mediump float;
+void main() {
+  // Depth-only pass writes gl_FragDepth automatically.
+}`;
+
 const PART_VS = `#version 300 es
 precision highp float;
 layout(location = 0) in vec3 aPos;
@@ -1028,14 +1114,17 @@ layout(location = 1) in vec3 aNorm;
 layout(location = 2) in vec2 aUv;
 uniform mat4 uVP;
 uniform mat4 uModel;
+uniform mat4 uLightVP;
 out vec3 vWorldPos;
 out vec3 vNorm;
 out vec2 vUv;
+out vec4 vLightPos;
 void main() {
   vec4 wp = uModel * vec4(aPos, 1.0);
   vWorldPos = wp.xyz;
   vNorm = normalize(mat3(uModel) * aNorm);
   vUv = aUv;
+  vLightPos = uLightVP * wp;
   gl_Position = uVP * wp;
 }`;
 
@@ -1044,6 +1133,7 @@ precision highp float;
 in vec3 vWorldPos;
 in vec3 vNorm;
 in vec2 vUv;
+in vec4 vLightPos;
 out vec4 fragColor;
 uniform vec3 uColor;
 uniform float uAlpha;
@@ -1052,15 +1142,91 @@ uniform int uTopStuds;
 uniform int uTopDecal;
 uniform int uUseTex;
 uniform int uUnlit;
+uniform int uMaterialId;
+uniform int uHasShadows;
 uniform sampler2D uStudTex;
 uniform sampler2D uDecalTex;
 uniform sampler2D uMeshTex;
+uniform sampler2D uShadowMap;
 uniform vec3 uAmbientSky;
 uniform vec3 uAmbientGround;
 uniform float uBrightness;
 uniform float uSpecularScale;
 uniform int uLightingSoft;
 ${buildAtmosphereUniformSnippet()}
+
+float hwPartHash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float hwPartNoise2(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hwPartHash21(i);
+  float b = hwPartHash21(i + vec2(1.0, 0.0));
+  float c = hwPartHash21(i + vec2(0.0, 1.0));
+  float d = hwPartHash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float hwPartFbm2(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  for (int i = 0; i < 3; i++) {
+    v += a * hwPartNoise2(p);
+    p = rot * p * 2.03 + vec2(17.1, 31.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+float hwPartTriFbm(vec3 wp, vec3 w, float scale) {
+  return hwPartFbm2(wp.zy * scale) * w.x +
+         hwPartFbm2(wp.xz * scale) * w.y +
+         hwPartFbm2(wp.xy * scale) * w.z;
+}
+
+vec2 hwPartTriUv(vec3 wp, vec3 w) {
+  if (w.y >= w.x && w.y >= w.z) return wp.xz;
+  if (w.x >= w.z) return wp.zy;
+  return wp.xy;
+}
+
+float hwSamplePartShadow(vec4 lightPos, vec3 n, vec3 sunDir) {
+  if (uHasShadows == 0) return 1.0;
+  vec3 proj = lightPos.xyz / max(lightPos.w, 1e-5);
+  vec2 uv = proj.xy * 0.5 + 0.5;
+  if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || proj.z <= 0.0 || proj.z >= 1.0) {
+    return 1.0;
+  }
+  float curDepth = proj.z;
+  float ndl = max(dot(n, sunDir), 0.0);
+  float bias = max(0.0022 * (1.0 - ndl), 0.00075);
+  vec2 texel = vec2(1.0) / vec2(textureSize(uShadowMap, 0));
+  float shadow = 0.0;
+  for (int x = -1; x <= 1; x++) {
+    for (int y = -1; y <= 1; y++) {
+      float pcfDepth = texture(uShadowMap, uv + vec2(float(x), float(y)) * texel).r;
+      shadow += (curDepth - bias > pcfDepth) ? 0.0 : 1.0;
+    }
+  }
+  float edge = smoothstep(0.0, 0.06, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+  return mix(1.0, shadow / 9.0, edge);
+}
+
+vec3 hwAcesToneMap(vec3 x) {
+  const float a = 2.51;
+  const float b = 0.03;
+  const float c = 2.43;
+  const float d = 0.59;
+  const float e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
 void main() {
   vec3 col = uColor;
   if (uUseTex == 1) {
@@ -1069,12 +1235,16 @@ void main() {
     col = t.rgb;
   }
   vec3 n = normalize(vNorm);
-  if (n.y > 0.7 && uTopStuds == 1) {
+  vec3 toCam = uCamPos - vWorldPos;
+  float dist = length(toCam);
+  vec3 viewDir = toCam / max(dist, 1e-4);
+
+  // Studs ONLY on Plastic (uMaterialId == 0) when enabled by host.
+  if (n.y > 0.7 && uTopStuds == 1 && uMaterialId == 0) {
     // studs.png is a 2x2 stud tile (128x128 from studs.dds) -> 0.5 UV per stud
     vec2 suv = vWorldPos.xz * 0.5;
     float s = texture(uStudTex, suv).r;
     float modFactor = mix(0.68, 1.32, s);
-    float dist = length(vWorldPos - uCamPos);
     float fade = 1.0 - smoothstep(140.0, 260.0, dist);
     col *= mix(1.0, modFactor, fade);
   }
@@ -1086,20 +1256,173 @@ void main() {
     fragColor = vec4(col, uAlpha);
     return;
   }
+
+  // Per-material procedural PBR parameters.
+  float roughness = 0.55;
+  float metallic = 0.0;
+  float specBoost = 1.0;
+  float fresnelStrength = 0.0;
+  float detailFade = 1.0 - smoothstep(95.0, 240.0, dist);
+
+  vec3 blend = pow(abs(n), vec3(4.0));
+  blend /= max(blend.x + blend.y + blend.z, 1e-4);
+  vec2 tuv = hwPartTriUv(vWorldPos, blend);
+
+  if (uMaterialId == 1) {
+    // SmoothPlastic
+    roughness = 0.28;
+    specBoost = 1.2;
+  } else if (uMaterialId == 2) {
+    // Concrete / Asphalt / Pavement
+    float agg = hwPartTriFbm(vWorldPos, blend, 1.6);
+    float micro = hwPartTriFbm(vWorldPos, blend, 6.0);
+    col *= mix(1.0, mix(0.88, 1.10, agg * 0.65 + micro * 0.35), detailFade);
+    roughness = 0.88;
+    specBoost = 0.35;
+  } else if (uMaterialId == 3 || uMaterialId == 4) {
+    // Wood / WoodPlanks
+    float grainWave = sin((tuv.y * 8.5 + hwPartFbm2(tuv * vec2(0.8, 3.2)) * 4.5));
+    float grain = grainWave * 0.5 + 0.5;
+    float wMod = mix(0.84, 1.14, grain);
+    if (uMaterialId == 4) {
+      float plank = abs(fract(tuv.y * 0.85) - 0.5);
+      float seam = smoothstep(0.45, 0.495, plank);
+      float rowId = floor(tuv.y * 0.85);
+      float endJoint = smoothstep(0.47, 0.498, abs(fract((tuv.x + rowId * 1.7) * 0.18) - 0.5));
+      wMod *= 1.0 - max(seam, endJoint * 0.7) * 0.42;
+      wMod *= mix(0.92, 1.08, hwPartHash21(vec2(rowId, floor((tuv.x + rowId * 1.7) * 0.18))));
+    }
+    col *= mix(1.0, wMod, detailFade);
+    roughness = 0.72;
+    specBoost = 0.55;
+  } else if (uMaterialId == 5) {
+    // Brick
+    float row = floor(tuv.y * 1.5);
+    float stagger = mod(row, 2.0) * 0.5;
+    vec2 bUv = vec2(tuv.x * 0.75 + stagger, tuv.y * 1.5);
+    vec2 bCell = floor(bUv);
+    vec2 bFrac = fract(bUv);
+    float mortar = step(0.06, bFrac.x) * step(bFrac.x, 0.94) * step(0.09, bFrac.y) * step(bFrac.y, 0.91);
+    float tint = mix(0.86, 1.14, hwPartHash21(bCell));
+    float grit = mix(0.93, 1.07, hwPartNoise2(tuv * 5.0));
+    vec3 brickCol = col * tint * grit;
+    vec3 mortarCol = mix(vec3(0.62, 0.60, 0.57), col * 0.55, 0.35);
+    col = mix(col, mix(mortarCol, brickCol, mortar), detailFade);
+    roughness = 0.84;
+    specBoost = 0.4;
+  } else if (uMaterialId == 6) {
+    // Cobblestone
+    float row = floor(tuv.y * 1.1);
+    vec2 cUv = vec2(tuv.x * 1.1 + mod(row, 2.0) * 0.45, tuv.y * 1.1);
+    vec2 cCell = floor(cUv);
+    vec2 cFrac = fract(cUv) - 0.5;
+    float stone = 1.0 - smoothstep(0.32, 0.46, length(cFrac * vec2(1.0, 1.15)));
+    float sVar = mix(0.80, 1.16, hwPartHash21(cCell));
+    vec3 cCol = mix(col * 0.52, col * sVar, stone);
+    col = mix(col, cCol, detailFade);
+    roughness = 0.86;
+    specBoost = 0.42;
+  } else if (uMaterialId == 7) {
+    // Metal / DiamondPlate / CorrodedMetal
+    float brush = hwPartFbm2(vec2(tuv.x * 1.8, tuv.y * 16.0));
+    col *= mix(1.0, mix(0.90, 1.12, brush), detailFade);
+    roughness = 0.32;
+    metallic = 0.72;
+    specBoost = 1.65;
+    fresnelStrength = 0.38;
+  } else if (uMaterialId == 8) {
+    // Foil
+    float crinkle = hwPartTriFbm(vWorldPos, blend, 3.2);
+    col *= mix(1.0, mix(0.82, 1.20, crinkle), detailFade);
+    roughness = 0.22;
+    metallic = 0.85;
+    specBoost = 2.0;
+    fresnelStrength = 0.5;
+  } else if (uMaterialId == 9) {
+    // Slate / Granite / Rock / Limestone / Basalt
+    float rock1 = hwPartTriFbm(vWorldPos, blend, 0.65);
+    float rock2 = hwPartTriFbm(vWorldPos, blend, 2.6);
+    float rMod = mix(0.76, 1.20, rock1 * 0.62 + rock2 * 0.38);
+    col *= mix(1.0, rMod, detailFade);
+    roughness = 0.82;
+    specBoost = 0.5;
+  } else if (uMaterialId == 10) {
+    // Marble
+    float vein = sin(tuv.x * 2.2 + tuv.y * 1.6 + hwPartFbm2(tuv * 1.4) * 5.2);
+    float mBand = smoothstep(-0.35, 0.75, vein);
+    col = mix(col, col * mix(0.82, 1.12, mBand), detailFade);
+    roughness = 0.24;
+    specBoost = 1.35;
+    fresnelStrength = 0.22;
+  } else if (uMaterialId == 11) {
+    // Grass / LeafyGrass
+    float blades = hwPartTriFbm(vWorldPos, blend, 3.6);
+    float grassPatch = hwPartTriFbm(vWorldPos, blend, 0.45);
+    col *= mix(1.0, mix(0.80, 1.20, blades * 0.6 + grassPatch * 0.4), detailFade);
+    roughness = 0.9;
+    specBoost = 0.22;
+  } else if (uMaterialId == 12) {
+    // Sand / Snow / Mud / Ground
+    float grain = hwPartTriFbm(vWorldPos, blend, 4.5);
+    col *= mix(1.0, mix(0.90, 1.10, grain), detailFade);
+    roughness = 0.92;
+    specBoost = 0.25;
+  } else if (uMaterialId == 13) {
+    // Neon (bright self-lit emissive boost)
+    vec3 glow = col * 1.48;
+    glow = hwApplyAtmosphereFog(glow, dist, -viewDir);
+    fragColor = vec4(hwAcesToneMap(glow), uAlpha);
+    return;
+  } else if (uMaterialId == 14) {
+    // Glass
+    roughness = 0.12;
+    specBoost = 1.9;
+    fresnelStrength = 0.62;
+  } else if (uMaterialId == 15) {
+    // Ice / Glacier
+    float frost = hwPartTriFbm(vWorldPos, blend, 2.2);
+    col = mix(col, mix(col, vec3(0.84, 0.94, 1.0), 0.22 * frost), detailFade);
+    roughness = 0.16;
+    specBoost = 1.75;
+    fresnelStrength = 0.48;
+  } else if (uMaterialId == 16) {
+    // Fabric / Carpet / Cardboard
+    float wx = abs(sin(tuv.x * 26.0));
+    float wy = abs(sin(tuv.y * 26.0));
+    float weave = mix(0.90, 1.08, (wx + wy) * 0.5);
+    col *= mix(1.0, weave, detailFade);
+    roughness = 0.94;
+    specBoost = 0.15;
+  }
+
   vec3 sun = normalize(uSunDir);
   float ndl = dot(n, sun);
   float diff = uLightingSoft == 1 ? max(ndl * 0.5 + 0.5, 0.0) * 0.85 : max(ndl, 0.0);
+  float shadow = hwSamplePartShadow(vLightPos, n, sun);
+
   float hemi = n.y * 0.5 + 0.5;
   vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi);
-  vec3 toCam = uCamPos - vWorldPos;
-  float dist = length(toCam);
-  vec3 viewDir = toCam / max(dist, 1e-4);
+
   vec3 halfDir = normalize(sun + viewDir);
-  float specPower = uLightingSoft == 1 ? 18.0 : 32.0;
-  float specGain = 0.08 + uSpecularScale * 0.22;
+  float specPower = mix(64.0, 10.0, roughness);
+  if (uLightingSoft == 1) specPower *= 0.72;
+  float specGain = (0.06 + uSpecularScale * 0.24) * specBoost;
   float spec = pow(max(dot(n, halfDir), 0.0), specPower) * specGain;
+
   float lightScale = clamp(uBrightness * 0.58, 0.0, 2.2);
-  vec3 lit = col * (ambient + uSunColor * diff * lightScale) + uSunColor * spec;
+  vec3 diffuseColor = col * (1.0 - metallic * 0.45);
+  vec3 specTint = mix(uSunColor, col * uSunColor, metallic * 0.65);
+  vec3 lit = diffuseColor * (ambient + uSunColor * diff * shadow * lightScale) + specTint * spec * shadow;
+
+  if (fresnelStrength > 0.001) {
+    vec3 R = reflect(-viewDir, n);
+    float skyH = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 skyCol = mix(uAmbientGround * 1.15 + vec3(0.18), uAmbientSky * 1.25 + vec3(0.12, 0.24, 0.42), smoothstep(0.38, 0.95, skyH));
+    float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 4.0) * fresnelStrength;
+    lit = mix(lit, skyCol, clamp(fresnel, 0.0, 0.72));
+  }
+
+  lit = hwAcesToneMap(lit * 1.18);
   lit = hwApplyAtmosphereFog(lit, dist, -viewDir);
   fragColor = vec4(lit, uAlpha);
 }`;
@@ -1241,13 +1564,16 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNorm;
 layout(location = 2) in vec3 aColor;
 uniform mat4 uVP;
+uniform mat4 uLightVP;
 out vec3 vNorm;
 out vec3 vColor;
 out vec3 vWorldPos;
+out vec4 vLightPos;
 void main() {
   vWorldPos = aPos;
   vNorm = aNorm;
   vColor = aColor;
+  vLightPos = uLightVP * vec4(aPos, 1.0);
   gl_Position = uVP * vec4(aPos, 1.0);
 }`;
 
@@ -1256,6 +1582,7 @@ precision highp float;
 in vec3 vNorm;
 in vec3 vColor;
 in vec3 vWorldPos;
+in vec4 vLightPos;
 out vec4 fragColor;
 uniform vec3 uCamPos;
 uniform float uSeaLevel;
@@ -1264,6 +1591,8 @@ uniform float uTime;
 uniform vec3 uAmbientSky;
 uniform vec3 uAmbientGround;
 uniform float uBrightness;
+uniform int uHasShadows;
+uniform sampler2D uShadowMap;
 ${buildAtmosphereUniformSnippet()}
 
 float hwHash21(vec2 p) {
@@ -1300,6 +1629,37 @@ float hwTriplanarFbm(vec3 wp, vec3 w, float scale) {
   float ny = hwFbm2(wp.xz * scale);
   float nz = hwFbm2(wp.xy * scale);
   return nx * w.x + ny * w.y + nz * w.z;
+}
+
+float hwSampleTerrainShadow(vec4 lightPos, vec3 n, vec3 sunDir) {
+  if (uHasShadows == 0) return 1.0;
+  vec3 proj = lightPos.xyz / max(lightPos.w, 1e-5);
+  vec2 uv = proj.xy * 0.5 + 0.5;
+  if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || proj.z <= 0.0 || proj.z >= 1.0) {
+    return 1.0;
+  }
+  float curDepth = proj.z;
+  float ndl = max(dot(n, sunDir), 0.0);
+  float bias = max(0.0025 * (1.0 - ndl), 0.0009);
+  vec2 texel = vec2(1.0) / vec2(textureSize(uShadowMap, 0));
+  float shadow = 0.0;
+  for (int x = -1; x <= 1; x++) {
+    for (int y = -1; y <= 1; y++) {
+      float pcfDepth = texture(uShadowMap, uv + vec2(float(x), float(y)) * texel).r;
+      shadow += (curDepth - bias > pcfDepth) ? 0.0 : 1.0;
+    }
+  }
+  float edge = smoothstep(0.0, 0.06, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+  return mix(1.0, shadow / 9.0, edge);
+}
+
+vec3 hwTerrainAces(vec3 x) {
+  const float a = 2.51;
+  const float b = 0.03;
+  const float c = 2.43;
+  const float d = 0.59;
+  const float e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
 float hwCaustic(vec2 p, float t) {
@@ -1346,11 +1706,12 @@ void main() {
   }
 
   float diff = max(dot(n, sun), 0.0);
+  float shadow = hwSampleTerrainShadow(vLightPos, n, sun);
   float hemi = n.y * 0.5 + 0.5;
   vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi);
   vec3 hVec = normalize(sun + viewDir);
   float spec = pow(max(dot(n, hVec), 0.0), 42.0) * specStr;
-  vec3 lit = albedo * (ambient + uSunColor * diff * clamp(uBrightness * 0.62, 0.0, 2.2)) * microShade + uSunColor * spec;
+  vec3 lit = albedo * (ambient + uSunColor * diff * shadow * clamp(uBrightness * 0.62, 0.0, 2.2)) * microShade + uSunColor * spec * shadow;
 
   // Underwater turquoise absorption and animated caustics below sea level.
   if (uHasSea == 1 && vWorldPos.y < uSeaLevel) {
@@ -1363,6 +1724,7 @@ void main() {
     lit = mix(lit, deepTint, clamp(absorb, 0.0, 0.78));
   }
 
+  lit = hwTerrainAces(lit * 1.18);
   // Atmospheric horizon fog blending distant terrain gently into the sky horizon.
   lit = hwApplyAtmosphereFog(lit, dist, -viewDir);
 
@@ -1598,6 +1960,7 @@ export function createStudioWebGLViewport(
   }
 
   const skyProg = createProgram(gl, SKY_VS, SKY_FS);
+  const shadowProg = createProgram(gl, SHADOW_VS, SHADOW_FS);
   const partProg = createProgram(gl, PART_VS, PART_FS);
   const lineProg = createProgram(gl, LINE_VS, LINE_FS);
   const overlayProg = createProgram(gl, OVERLAY_VS, OVERLAY_FS);
@@ -1891,9 +2254,48 @@ export function createStudioWebGLViewport(
     cloudsColor: gl.getUniformLocation(skyProg, 'uCloudsColor'),
     time: gl.getUniformLocation(skyProg, 'uTime'),
   };
+  const uShadow = {
+    lightVP: gl.getUniformLocation(shadowProg, 'uLightVP'),
+    model: gl.getUniformLocation(shadowProg, 'uModel'),
+  };
+  const SHADOW_MAP_SIZE = 2048;
+  let shadowTex: WebGLTexture | null = gl.createTexture();
+  let shadowFbo: WebGLFramebuffer | null = gl.createFramebuffer();
+  let shadowReady = false;
+  if (shadowTex && shadowFbo) {
+    gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.DEPTH_COMPONENT24,
+      SHADOW_MAP_SIZE,
+      SHADOW_MAP_SIZE,
+      0,
+      gl.DEPTH_COMPONENT,
+      gl.UNSIGNED_INT,
+      null,
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.NONE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadowTex, 0);
+    gl.drawBuffers([gl.NONE]);
+    gl.readBuffer(gl.NONE);
+    const fboStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    shadowReady = fboStatus === gl.FRAMEBUFFER_COMPLETE;
+    if (!shadowReady) {
+      console.warn('[studio-webgl-viewport] shadow FBO incomplete, disabling shadows:', fboStatus);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
   const uPart = {
     vp: gl.getUniformLocation(partProg, 'uVP'),
     model: gl.getUniformLocation(partProg, 'uModel'),
+    lightVP: gl.getUniformLocation(partProg, 'uLightVP'),
     color: gl.getUniformLocation(partProg, 'uColor'),
     alpha: gl.getUniformLocation(partProg, 'uAlpha'),
     camPos: gl.getUniformLocation(partProg, 'uCamPos'),
@@ -1901,9 +2303,12 @@ export function createStudioWebGLViewport(
     topDecal: gl.getUniformLocation(partProg, 'uTopDecal'),
     useTex: gl.getUniformLocation(partProg, 'uUseTex'),
     unlit: gl.getUniformLocation(partProg, 'uUnlit'),
+    materialId: gl.getUniformLocation(partProg, 'uMaterialId'),
+    hasShadows: gl.getUniformLocation(partProg, 'uHasShadows'),
     studTex: gl.getUniformLocation(partProg, 'uStudTex'),
     decalTex: gl.getUniformLocation(partProg, 'uDecalTex'),
     meshTex: gl.getUniformLocation(partProg, 'uMeshTex'),
+    shadowMap: gl.getUniformLocation(partProg, 'uShadowMap'),
     sunDir: gl.getUniformLocation(partProg, 'uSunDir'),
     sunColor: gl.getUniformLocation(partProg, 'uSunColor'),
     ambientSky: gl.getUniformLocation(partProg, 'uAmbientSky'),
@@ -1949,10 +2354,13 @@ export function createStudioWebGLViewport(
   };
   const uTerrain = {
     vp: gl.getUniformLocation(terrainProg, 'uVP'),
+    lightVP: gl.getUniformLocation(terrainProg, 'uLightVP'),
     camPos: gl.getUniformLocation(terrainProg, 'uCamPos'),
     seaLevel: gl.getUniformLocation(terrainProg, 'uSeaLevel'),
     hasSea: gl.getUniformLocation(terrainProg, 'uHasSea'),
     time: gl.getUniformLocation(terrainProg, 'uTime'),
+    hasShadows: gl.getUniformLocation(terrainProg, 'uHasShadows'),
+    shadowMap: gl.getUniformLocation(terrainProg, 'uShadowMap'),
     sunDir: gl.getUniformLocation(terrainProg, 'uSunDir'),
     sunColor: gl.getUniformLocation(terrainProg, 'uSunColor'),
     ambientSky: gl.getUniformLocation(terrainProg, 'uAmbientSky'),
@@ -4455,6 +4863,134 @@ export function createStudioWebGLViewport(
       canvas.style.filter = nextFilter === 'none' ? '' : nextFilter;
     }
 
+    const parts = st.parts || [];
+    let selectedPart: GlStudioPart | null = null;
+    const renderList = parts.filter(
+      (p) => RENDERABLE_CLASSES.has(p.className) && (p.transparency || 0) < 0.99 && isDescendantOfWorkspace(st, p.id),
+    );
+    // Opaque first, then transparent back-to-front
+    renderList.sort((a, b) => {
+      const ta = (a.transparency || 0) > 0.01 ? 1 : 0;
+      const tb = (b.transparency || 0) > 0.01 ? 1 : 0;
+      if (ta !== tb) return ta - tb;
+      if (ta === 1) {
+        return (
+          Math.hypot(b.x - eye.x, b.y - eye.y, b.z - eye.z) -
+          Math.hypot(a.x - eye.x, a.y - eye.y, a.z - eye.z)
+        );
+      }
+      return 0;
+    });
+
+    // Ensure terrain VBO is up to date before shadow pass.
+    if (terrainEngine) {
+      if (terrainEngine.hasTerrain) {
+        if (terrainCachedEngine !== terrainEngine || terrainCachedVersion !== terrainEngine.version) {
+          const meshData = terrainEngine.buildMeshData();
+          gl.bindBuffer(gl.ARRAY_BUFFER, terrainPosVbo);
+          gl.bufferData(gl.ARRAY_BUFFER, meshData.positions, gl.DYNAMIC_DRAW);
+          gl.bindBuffer(gl.ARRAY_BUFFER, terrainNormVbo);
+          gl.bufferData(gl.ARRAY_BUFFER, meshData.normals, gl.DYNAMIC_DRAW);
+          gl.bindBuffer(gl.ARRAY_BUFFER, terrainColorVbo);
+          gl.bufferData(gl.ARRAY_BUFFER, meshData.colors, gl.DYNAMIC_DRAW);
+          terrainVertexCount = meshData.vertexCount;
+          terrainCachedEngine = terrainEngine;
+          terrainCachedVersion = terrainEngine.version;
+        }
+      } else {
+        terrainVertexCount = 0;
+      }
+    }
+
+    // 0. Directional Sun Shadow Pass (2048x2048, depth-only, 3x3 PCF sampled in main pass)
+    const sunDirRaw = norm3({ x: lu.uSunDir[0], y: lu.uSunDir[1], z: lu.uSunDir[2] });
+    const shadowsEnabled = shadowReady && Boolean(shadowFbo && shadowTex) && lu.uDayFactor > 0.02 && sunDirRaw.y > 0.02;
+    let lightVP = mat4Identity();
+    if (shadowsEnabled && shadowFbo) {
+      const shadowExtent = 96;
+      const focusCenter = add3(eye, scale3(basis.forward, 32));
+      const snapStep = (shadowExtent * 2) / SHADOW_MAP_SIZE;
+      const snappedFocus: Vec3 = {
+        x: Math.round(focusCenter.x / snapStep) * snapStep,
+        y: Math.round(focusCenter.y / snapStep) * snapStep,
+        z: Math.round(focusCenter.z / snapStep) * snapStep,
+      };
+      const lightEye = add3(snappedFocus, scale3(sunDirRaw, 140));
+      const lightUp = Math.abs(sunDirRaw.y) > 0.96 ? { x: 0, y: 0, z: 1 } : { x: 0, y: 1, z: 0 };
+      const lightView = mat4LookAt(lightEye, snappedFocus, lightUp);
+      const lightProj = mat4Ortho(-shadowExtent, shadowExtent, -shadowExtent, shadowExtent, 1, 360);
+      lightVP = mat4Multiply(lightProj, lightView);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
+      gl.viewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+      gl.colorMask(false, false, false, false);
+      gl.depthMask(true);
+      gl.enable(gl.DEPTH_TEST);
+      gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(1.8, 2.5);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+
+      gl.useProgram(shadowProg);
+      gl.uniformMatrix4fv(uShadow.lightVP, false, lightVP);
+
+      for (const p of renderList) {
+        if ((p.transparency || 0) > 0.5) continue;
+        const custom = partMeshes.get(p.id);
+        const rot = partRotations.get(p.id) || [0, 0, 0];
+        if (custom?.mesh) {
+          let sx = custom.scale[0];
+          let sy = custom.scale[1];
+          let sz = custom.scale[2];
+          let tx = p.x;
+          let ty = p.y;
+          let tz = p.z;
+          if (custom.fitToPartSize && custom.bounds) {
+            const b = custom.bounds;
+            sx = p.sx / Math.max(1e-4, b.maxX - b.minX);
+            sy = p.sy / Math.max(1e-4, b.maxY - b.minY);
+            sz = p.sz / Math.max(1e-4, b.maxZ - b.minZ);
+            const cx = (b.minX + b.maxX) * 0.5;
+            const cy = (b.minY + b.maxY) * 0.5;
+            const cz = (b.minZ + b.maxZ) * 0.5;
+            const centerOff = rotateVecByEuler({ x: cx * sx, y: cy * sy, z: cz * sz }, rot[0], rot[1], rot[2]);
+            tx -= centerOff.x;
+            ty -= centerOff.y;
+            tz -= centerOff.z;
+          }
+          const model = mat4FromTRSEuler(tx, ty, tz, rot[0], rot[1], rot[2], sx, sy, sz);
+          gl.uniformMatrix4fv(uShadow.model, false, model);
+          gl.disable(gl.CULL_FACE);
+          gl.bindVertexArray(custom.mesh.vao);
+          gl.drawArrays(custom.mesh.mode, 0, custom.mesh.count);
+          gl.enable(gl.CULL_FACE);
+          draws++;
+          continue;
+        }
+        const model = mat4FromTRSEuler(p.x, p.y, p.z, rot[0], rot[1], rot[2], p.sx, p.sy, p.sz);
+        gl.uniformMatrix4fv(uShadow.model, false, model);
+        let mesh = boxMesh;
+        if (p.className === 'WedgePart') mesh = wedgeMesh;
+        else if (p.className === 'Sphere' || p.className === 'Ball') mesh = sphereMesh;
+        gl.bindVertexArray(mesh.vao);
+        gl.drawArrays(mesh.mode, 0, mesh.count);
+        draws++;
+      }
+
+      if (terrainEngine?.hasTerrain && terrainVertexCount > 0) {
+        gl.uniformMatrix4fv(uShadow.model, false, mat4Identity());
+        gl.disable(gl.CULL_FACE);
+        gl.bindVertexArray(terrainVao);
+        gl.drawArrays(gl.TRIANGLES, 0, terrainVertexCount);
+        gl.enable(gl.CULL_FACE);
+        draws++;
+      }
+
+      gl.disable(gl.POLYGON_OFFSET_FILL);
+      gl.colorMask(true, true, true, true);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, w, h);
+    }
+
     gl.clearColor(
       lightingFx.atmosphere.color[0] * 0.65,
       lightingFx.atmosphere.color[1] * 0.82,
@@ -4507,8 +5043,10 @@ export function createStudioWebGLViewport(
 
     gl.useProgram(partProg);
     gl.uniformMatrix4fv(uPart.vp, false, lastVP);
+    gl.uniformMatrix4fv(uPart.lightVP, false, lightVP);
     gl.uniform3f(uPart.camPos, eye.x, eye.y, eye.z);
     gl.uniform1i(uPart.unlit, 0);
+    gl.uniform1i(uPart.hasShadows, shadowsEnabled ? 1 : 0);
     gl.uniform3f(uPart.sunDir, lu.uSunDir[0], lu.uSunDir[1], lu.uSunDir[2]);
     gl.uniform3f(uPart.sunColor, lu.uSunColor[0], lu.uSunColor[1], lu.uSunColor[2]);
     gl.uniform3f(uPart.ambientSky, lu.uAmbientSky[0], lu.uAmbientSky[1], lu.uAmbientSky[2]);
@@ -4531,32 +5069,24 @@ export function createStudioWebGLViewport(
     gl.bindTexture(gl.TEXTURE_2D, decalTex);
     gl.uniform1i(uPart.decalTex, 1);
     gl.uniform1i(uPart.meshTex, 2);
+    if (shadowTex) {
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+      gl.uniform1i(uPart.shadowMap, 3);
+    }
     gl.uniform1i(uPart.useTex, 0);
-
-    const parts = st.parts || [];
-    let selectedPart: GlStudioPart | null = null;
-    const renderList = parts.filter(
-      (p) => RENDERABLE_CLASSES.has(p.className) && (p.transparency || 0) < 0.99 && isDescendantOfWorkspace(st, p.id),
-    );
-    // Opaque first, then transparent back-to-front
-    renderList.sort((a, b) => {
-      const ta = (a.transparency || 0) > 0.01 ? 1 : 0;
-      const tb = (b.transparency || 0) > 0.01 ? 1 : 0;
-      if (ta !== tb) return ta - tb;
-      if (ta === 1) {
-        return (
-          Math.hypot(b.x - eye.x, b.y - eye.y, b.z - eye.z) -
-          Math.hypot(a.x - eye.x, a.y - eye.y, a.z - eye.z)
-        );
-      }
-      return 0;
-    });
 
     for (const p of renderList) {
       if (p.id === st.selectedId && !isBaseplatePart(p)) selectedPart = p;
       const custom = partMeshes.get(p.id);
       const isSpawn = p.className === 'SpawnLocation';
-      const wantStuds = !custom?.mesh && !isSpawn && (p.className === 'Part' || p.className === 'Seat' || p.className === 'VehicleSeat');
+      const isBaseplate = isBaseplatePart(p);
+      const matId = resolveMaterialId(p);
+      const wantStuds =
+        !custom?.mesh &&
+        p.className !== 'MeshPart' &&
+        (matId === 0 || isBaseplate || isSpawn) &&
+        (p.className === 'Part' || p.className === 'Seat' || p.className === 'VehicleSeat' || isBaseplate || isSpawn);
       const alpha = clamp(1 - (p.transparency || 0), 0, 1);
       gl.depthMask(alpha > 0.98);
       const rot = partRotations.get(p.id) || [0, 0, 0];
@@ -4587,6 +5117,7 @@ export function createStudioWebGLViewport(
         gl.uniformMatrix4fv(uPart.model, false, model);
         gl.uniform3f(uPart.color, p.r / 255, p.g / 255, p.b / 255);
         gl.uniform1f(uPart.alpha, alpha);
+        gl.uniform1i(uPart.materialId, matId);
         gl.uniform1i(uPart.topStuds, 0);
         gl.uniform1i(uPart.topDecal, 0);
         if (custom.tex) {
@@ -4607,6 +5138,7 @@ export function createStudioWebGLViewport(
       gl.uniformMatrix4fv(uPart.model, false, model);
       gl.uniform3f(uPart.color, p.r / 255, p.g / 255, p.b / 255);
       gl.uniform1f(uPart.alpha, alpha);
+      gl.uniform1i(uPart.materialId, matId);
       gl.uniform1i(uPart.topStuds, wantStuds ? 1 : 0);
       gl.uniform1i(uPart.topDecal, isSpawn ? 1 : 0);
       gl.uniform1i(uPart.useTex, 0);
@@ -4723,10 +5255,17 @@ export function createStudioWebGLViewport(
         if (terrainVertexCount > 0) {
           gl.useProgram(terrainProg);
           gl.uniformMatrix4fv(uTerrain.vp, false, lastVP);
+          gl.uniformMatrix4fv(uTerrain.lightVP, false, lightVP);
           gl.uniform3f(uTerrain.camPos, eye.x, eye.y, eye.z);
           gl.uniform1f(uTerrain.seaLevel, terrainEngine.seaLevel ?? 0);
           gl.uniform1i(uTerrain.hasSea, terrainEngine.seaLevel !== null ? 1 : 0);
           gl.uniform1f(uTerrain.time, nowSec);
+          gl.uniform1i(uTerrain.hasShadows, shadowsEnabled ? 1 : 0);
+          if (shadowTex) {
+            gl.activeTexture(gl.TEXTURE3);
+            gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+            gl.uniform1i(uTerrain.shadowMap, 3);
+          }
           gl.uniform3f(uTerrain.sunDir, lu.uSunDir[0], lu.uSunDir[1], lu.uSunDir[2]);
           gl.uniform3f(uTerrain.sunColor, lu.uSunColor[0], lu.uSunColor[1], lu.uSunColor[2]);
           gl.uniform3f(uTerrain.ambientSky, lu.uAmbientSky[0], lu.uAmbientSky[1], lu.uAmbientSky[2]);
@@ -5728,6 +6267,9 @@ export function createStudioWebGLViewport(
       gl.deleteBuffer(terrainBrushVbo);
       gl.deleteVertexArray(terrainBrushVao);
       gl.deleteProgram(terrainProg);
+      if (shadowFbo) gl.deleteFramebuffer(shadowFbo);
+      if (shadowTex) gl.deleteTexture(shadowTex);
+      gl.deleteProgram(shadowProg);
       gl.deleteBuffer(waterVbo);
       gl.deleteVertexArray(waterVao);
       gl.deleteTexture(terrainHeightTex);
