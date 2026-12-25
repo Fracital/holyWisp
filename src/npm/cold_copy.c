@@ -37,9 +37,15 @@
 
 /* ---------- Self-contained ANSI color & formatting helpers ---------- */
 
-static int cold_use_color(int force_no_color) {
+static int cold_use_color(int force_color, int force_no_color) {
 	if (force_no_color) return 0;
-	if (getenv("NO_COLOR") != NULL) return 0;
+	if (force_color) return 1;
+	const char *no_color = getenv("NO_COLOR");
+	if (no_color && no_color[0] != '\0') return 0;
+	const char *force_env = getenv("FORCE_COLOR");
+	if (force_env && force_env[0] != '\0' && strcmp(force_env, "0") != 0) return 1;
+	const char *cli_force = getenv("CLICOLOR_FORCE");
+	if (cli_force && cli_force[0] != '\0' && strcmp(cli_force, "0") != 0) return 1;
 	const char *term = getenv("TERM");
 	if (term && strcmp(term, "dumb") == 0) return 0;
 	return isatty(STDOUT_FILENO) ? 1 : 0;
@@ -58,35 +64,35 @@ static const char *c_dim(int color) {
 }
 
 static const char *c_green(int color) {
-	return color ? "\033[1;32m" : "";
+	return color ? "\033[38;5;84m" : "";
 }
 
 static const char *c_yellow(int color) {
-	return color ? "\033[1;33m" : "";
+	return color ? "\033[38;5;221m" : "";
 }
 
 static const char *c_red(int color) {
-	return color ? "\033[1;31m" : "";
+	return color ? "\033[38;5;203m" : "";
 }
 
 static const char *c_cyan(int color) {
-	return color ? "\033[1;36m" : "";
+	return color ? "\033[38;5;45m" : "";
 }
 
 static const char *c_pill_connected(int color) {
-	return color ? "\033[1;30;42m" : "";
+	return color ? "\033[1;30;48;5;84m" : "";
 }
 
 static const char *c_pill_locked(int color) {
-	return color ? "\033[1;30;43m" : "";
+	return color ? "\033[1;30;48;5;221m" : "";
 }
 
 static const char *c_pill_disconnected(int color) {
-	return color ? "\033[1;37;41m" : "";
+	return color ? "\033[1;97;48;5;196m" : "";
 }
 
 static const char *c_pill_cold(int color) {
-	return color ? "\033[1;30;46m" : "";
+	return color ? "\033[1;30;48;5;45m" : "";
 }
 
 static void fmt_bytes(uint64_t bytes, char *out, size_t cap) {
@@ -147,10 +153,10 @@ static void fmt_capacity_bar(uint64_t used, uint64_t total, int width, int color
 
 	const char *bar_col = pct >= 90.0 ? c_red(color) : (pct >= 75.0 ? c_yellow(color) : c_green(color));
 	size_t pos = 0;
-	int n = snprintf(out + pos, cap - pos, "[%s", bar_col);
+	int n = snprintf(out + pos, cap - pos, "%s", bar_col);
 	if (n > 0 && (size_t)n < cap - pos) pos += (size_t)n;
 	for (int i = 0; i < filled; i++) {
-		const char *ch = color ? "\xe2\x96\x88" : "#";
+		const char *ch = "\xe2\x96\x88";
 		size_t clen = strlen(ch);
 		if (pos + clen + 1 < cap) {
 			memcpy(out + pos, ch, clen);
@@ -160,14 +166,14 @@ static void fmt_capacity_bar(uint64_t used, uint64_t total, int width, int color
 	n = snprintf(out + pos, cap - pos, "%s%s", c_reset(color), c_dim(color));
 	if (n > 0 && (size_t)n < cap - pos) pos += (size_t)n;
 	for (int i = filled; i < width; i++) {
-		const char *ch = color ? "\xe2\x96\x91" : "-";
+		const char *ch = "\xe2\x96\x91";
 		size_t clen = strlen(ch);
 		if (pos + clen + 1 < cap) {
 			memcpy(out + pos, ch, clen);
 			pos += clen;
 		}
 	}
-	snprintf(out + pos, cap - pos, "%s] %5.1f%%", c_reset(color), pct);
+	snprintf(out + pos, cap - pos, "%s %5.1f%%", c_reset(color), pct);
 }
 
 /* ---------- String & filesystem helpers ---------- */
@@ -2006,8 +2012,94 @@ static void print_usage(FILE *out) {
 	             "  --remote <remote>           Remote path (e.g. gdrive:divide-backups)\n"
 	             "  --dest <dir>                Destination directory for pull\n"
 	             "  --dry-run                   Print pull command without transferring or modifying ledger\n"
+	             "  --json                      Emit JSON output (status, list, verify, mark-cold, eject)\n"
+	             "  --color                     Force ANSI colors\n"
 	             "  --no-color                  Disable ANSI colors (also respects NO_COLOR and non-TTY)\n"
 	             "  -h, --help                  Show this help\n");
+}
+
+static void fprint_json_esc(FILE *out, const char *s) {
+	fputc('"', out);
+	if (s) {
+		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+			switch (*p) {
+			case '"': fputs("\\\"", out); break;
+			case '\\': fputs("\\\\", out); break;
+			case '\b': fputs("\\b", out); break;
+			case '\f': fputs("\\f", out); break;
+			case '\n': fputs("\\n", out); break;
+			case '\r': fputs("\\r", out); break;
+			case '\t': fputs("\\t", out); break;
+			default:
+				if (*p < 0x20)
+					fprintf(out, "\\u%04x", (unsigned)*p);
+				else
+					fputc(*p, out);
+				break;
+			}
+		}
+	}
+	fputc('"', out);
+}
+
+static void render_cold_status_json(const hw_cold_volume *vol, const hw_cold_ledger *lg, FILE *out) {
+	size_t cold_count = 0;
+	uint64_t cold_bytes = 0;
+	for (size_t i = 0; i < lg->count; i++) {
+		if (strcmp(lg->entries[i].state, "COLD") == 0) {
+			cold_count++;
+			cold_bytes += lg->entries[i].size_bytes;
+		}
+	}
+	fputs("{\"state\":", out);
+	fprint_json_esc(out, hw_cold_state_str(vol->state));
+	fputs(",\"uuid\":", out);
+	fprint_json_esc(out, vol->uuid);
+	fputs(",\"slot\":", out);
+	fprint_json_esc(out, vol->slot[0] ? vol->slot : HW_COLD_DEFAULT_SLOT);
+	fputs(",\"model\":", out);
+	fprint_json_esc(out, vol->model[0] ? vol->model : HW_COLD_DEFAULT_MODEL);
+	fputs(",\"block_dev\":", out);
+	fprint_json_esc(out, vol->block_dev);
+	fputs(",\"mapper_dev\":", out);
+	fprint_json_esc(out, vol->mapper_dev);
+	fputs(",\"mount_point\":", out);
+	fprint_json_esc(out, vol->state == HW_COLD_STATE_CONNECTED ? vol->mount_point : lg->last_mount);
+	fputs(",\"fstype\":", out);
+	fprint_json_esc(out, vol->fstype);
+	fprintf(out,
+	        ",\"total_bytes\":%llu,\"used_bytes\":%llu,\"avail_bytes\":%llu,"
+	        "\"entry_count\":%zu,\"cold_count\":%zu,\"cold_bytes\":%llu,\"last_pull_at\":%lld}\n",
+	        (unsigned long long)vol->total_bytes, (unsigned long long)vol->used_bytes,
+	        (unsigned long long)vol->avail_bytes, lg->count, cold_count, (unsigned long long)cold_bytes,
+	        (long long)lg->last_pull_at);
+}
+
+static void render_cold_list_json(const hw_cold_volume *vol, const hw_cold_ledger *lg, FILE *out) {
+	fputs("{\"state\":", out);
+	fprint_json_esc(out, hw_cold_state_str(vol->state));
+	fputs(",\"uuid\":", out);
+	fprint_json_esc(out, vol->uuid);
+	fputs(",\"entries\":[", out);
+	for (size_t i = 0; i < lg->count; i++) {
+		const hw_cold_entry *e = &lg->entries[i];
+		if (i > 0) fputc(',', out);
+		fputs("{\"id\":", out);
+		fprint_json_esc(out, e->id);
+		fputs(",\"state\":", out);
+		fprint_json_esc(out, e->state);
+		fputs(",\"rel_path\":", out);
+		fprint_json_esc(out, e->rel_path);
+		fputs(",\"sha256\":", out);
+		fprint_json_esc(out, e->sha256);
+		fputs(",\"source\":", out);
+		fprint_json_esc(out, e->source);
+		fputs(",\"label\":", out);
+		fprint_json_esc(out, e->label);
+		fprintf(out, ",\"size_bytes\":%llu,\"created_at\":%lld,\"verified_at\":%lld}",
+		        (unsigned long long)e->size_bytes, (long long)e->created_at, (long long)e->verified_at);
+	}
+	fputs("]}\n", out);
 }
 
 int hw_cold_main(int argc, char **argv) {
@@ -2016,7 +2108,9 @@ int hw_cold_main(int argc, char **argv) {
 
 	const char *subcmd = "status";
 	int sub_idx = -1;
+	int force_color = 0;
 	int force_no_color = 0;
+	int as_json = 0;
 
 	/* First pass: locate --config / global overrides and subcommand. */
 	for (int i = 1; i < argc; i++) {
@@ -2026,8 +2120,14 @@ int hw_cold_main(int argc, char **argv) {
 		}
 		if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
 			copy_str(cfg.config_path, sizeof(cfg.config_path), argv[++i]);
+		} else if (strcmp(argv[i], "--color") == 0) {
+			force_color = 1;
+			force_no_color = 0;
 		} else if (strcmp(argv[i], "--no-color") == 0) {
 			force_no_color = 1;
+			force_color = 0;
+		} else if (strcmp(argv[i], "--json") == 0) {
+			as_json = 1;
 		}
 	}
 
@@ -2046,15 +2146,21 @@ int hw_cold_main(int argc, char **argv) {
 			copy_str(cfg.state_dir, sizeof(cfg.state_dir), argv[++i]);
 		} else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
 			i++;
+		} else if (strcmp(argv[i], "--color") == 0) {
+			force_color = 1;
+			force_no_color = 0;
 		} else if (strcmp(argv[i], "--no-color") == 0) {
 			force_no_color = 1;
+			force_color = 0;
+		} else if (strcmp(argv[i], "--json") == 0) {
+			as_json = 1;
 		} else if (argv[i][0] != '-' && sub_idx < 0) {
 			subcmd = argv[i];
 			sub_idx = i;
 		}
 	}
 
-	int color = cold_use_color(force_no_color);
+	int color = cold_use_color(force_color, force_no_color);
 
 	hw_cold_volume vol;
 	hw_cold_probe_volume(&cfg, NULL, &vol);
@@ -2065,28 +2171,51 @@ int hw_cold_main(int argc, char **argv) {
 	int rc = 0;
 	if (strcmp(subcmd, "status") == 0) {
 		(void)save_both_ledgers(&cfg, &vol, &lg);
-		hw_cold_render_status(&vol, &lg, color, stdout);
+		if (as_json)
+			render_cold_status_json(&vol, &lg, stdout);
+		else
+			hw_cold_render_status(&vol, &lg, color, stdout);
 	} else if (strcmp(subcmd, "list") == 0) {
-		hw_cold_render_list(&vol, &lg, color, stdout);
+		if (as_json)
+			render_cold_list_json(&vol, &lg, stdout);
+		else
+			hw_cold_render_list(&vol, &lg, color, stdout);
 	} else if (strcmp(subcmd, "pull") == 0) {
 		int rest_argc = sub_idx >= 0 ? (argc - sub_idx - 1) : 0;
 		char **rest_argv = sub_idx >= 0 ? (argv + sub_idx + 1) : NULL;
 		rc = cmd_pull(&cfg, &vol, &lg, color, rest_argc, rest_argv);
 	} else if (strcmp(subcmd, "verify") == 0) {
 		if (vol.state != HW_COLD_STATE_CONNECTED) {
-			fprintf(stderr, "%sholywisp cold verify:%s volume is %s; mount it before verifying.\n", c_red(color),
-			        c_reset(color), hw_cold_state_str(vol.state));
-			if (vol.state == HW_COLD_STATE_LOCKED) print_udisks_unlock_hint(&vol, color, stderr);
+			if (as_json) {
+				fprintf(stdout, "{\"ok\":false,\"state\":");
+				fprint_json_esc(stdout, hw_cold_state_str(vol.state));
+				fprintf(stdout, ",\"ok_count\":0,\"corrupt_count\":0,\"missing_count\":0}\n");
+			} else {
+				fprintf(stderr, "%sholywisp cold verify:%s volume is %s; mount it before verifying.\n",
+				        c_red(color), c_reset(color), hw_cold_state_str(vol.state));
+				if (vol.state == HW_COLD_STATE_LOCKED) print_udisks_unlock_hint(&vol, color, stderr);
+			}
 			rc = 1;
 		} else {
-			printf("\n%sholywisp cold verify%s  (%zu entries on %s)\n", c_bold(color), c_reset(color), lg.count,
-			       vol.mount_point);
 			size_t ok = 0, fail = 0, miss = 0;
-			int vrc = hw_cold_verify_entries(&lg, &vol, color, stdout, &ok, &fail, &miss);
-			(void)save_both_ledgers(&cfg, &vol, &lg);
-			printf("  Summary: %s%zu ok%s, %s%zu corrupt%s, %s%zu missing%s\n\n", c_green(color), ok, c_reset(color),
-			       fail ? c_red(color) : c_dim(color), fail, c_reset(color), miss ? c_yellow(color) : c_dim(color),
-			       miss, c_reset(color));
+			int vrc = 0;
+			if (as_json) {
+				FILE *devnull = fopen("/dev/null", "wb");
+				vrc = hw_cold_verify_entries(&lg, &vol, 0, devnull ? devnull : stderr, &ok, &fail, &miss);
+				if (devnull) fclose(devnull);
+				(void)save_both_ledgers(&cfg, &vol, &lg);
+				fprintf(stdout,
+				        "{\"ok\":%s,\"ok_count\":%zu,\"corrupt_count\":%zu,\"missing_count\":%zu}\n",
+				        vrc == 0 ? "true" : "false", ok, fail, miss);
+			} else {
+				printf("\n%sholywisp cold verify%s  (%zu entries on %s)\n", c_bold(color), c_reset(color),
+				       lg.count, vol.mount_point);
+				vrc = hw_cold_verify_entries(&lg, &vol, color, stdout, &ok, &fail, &miss);
+				(void)save_both_ledgers(&cfg, &vol, &lg);
+				printf("  Summary: %s%zu ok%s, %s%zu corrupt%s, %s%zu missing%s\n\n", c_green(color), ok,
+				       c_reset(color), fail ? c_red(color) : c_dim(color), fail, c_reset(color),
+				       miss ? c_yellow(color) : c_dim(color), miss, c_reset(color));
+			}
 			rc = (vrc == 0) ? 0 : 1;
 		}
 	} else if (strcmp(subcmd, "mark-cold") == 0) {
@@ -2123,10 +2252,17 @@ int hw_cold_main(int argc, char **argv) {
 				} else {
 					lg.last_pull_at = (int64_t)time(NULL);
 					rc = save_both_ledgers(&cfg, &vol, &lg) == 0 ? 0 : 1;
-					char sz[32];
-					fmt_bytes(bytes, sz, sizeof(sz));
-					printf("  %sCOLD%s  marked %zu files (%s) from %s\n", c_cyan(color), c_reset(color), cnt, sz,
-					       target_path);
+					if (as_json) {
+						fprintf(stdout, "{\"ok\":%s,\"marked\":%zu,\"bytes\":%llu,\"path\":",
+						        rc == 0 ? "true" : "false", cnt, (unsigned long long)bytes);
+						fprint_json_esc(stdout, target_path);
+						fputs("}\n", stdout);
+					} else {
+						char sz[32];
+						fmt_bytes(bytes, sz, sizeof(sz));
+						printf("  %sCOLD%s  marked %zu files (%s) from %s\n", c_cyan(color), c_reset(color),
+						       cnt, sz, target_path);
+					}
 				}
 			} else {
 				hw_cold_entry e;
@@ -2136,32 +2272,52 @@ int hw_cold_main(int argc, char **argv) {
 				} else {
 					lg.last_pull_at = (int64_t)time(NULL);
 					rc = save_both_ledgers(&cfg, &vol, &lg) == 0 ? 0 : 1;
-					char sz[32];
-					fmt_bytes(e.size_bytes, sz, sizeof(sz));
-					printf("  %sCOLD%s  %.12s  %s  %s\n", c_cyan(color), c_reset(color), e.sha256, sz, e.rel_path);
+					if (as_json) {
+						fprintf(stdout, "{\"ok\":%s,\"marked\":1,\"bytes\":%llu,\"sha256\":",
+						        rc == 0 ? "true" : "false", (unsigned long long)e.size_bytes);
+						fprint_json_esc(stdout, e.sha256);
+						fputs(",\"rel_path\":", stdout);
+						fprint_json_esc(stdout, e.rel_path);
+						fputs("}\n", stdout);
+					} else {
+						char sz[32];
+						fmt_bytes(e.size_bytes, sz, sizeof(sz));
+						printf("  %sCOLD%s  %.12s  %s  %s\n", c_cyan(color), c_reset(color), e.sha256, sz, e.rel_path);
+					}
 				}
 			}
 		}
 	} else if (strcmp(subcmd, "eject") == 0) {
 		copy_str(lg.last_state, sizeof(lg.last_state), "DISCONNECTED");
-		if (save_both_ledgers(&cfg, &vol, &lg) != 0) {
+		int saved = (save_both_ledgers(&cfg, &vol, &lg) == 0);
+		if (!saved && !as_json) {
 			fprintf(stderr, "holywisp cold eject: warning: failed to save ledger: %s\n", strerror(errno));
 		}
-		printf("\n%sholywisp cold eject%s  %s DISCONNECTED %s\n", c_bold(color), c_reset(color),
-		       c_pill_disconnected(color), c_reset(color));
-		printf("  Ledgers synced atomically and volume marked DISCONNECTED.\n");
-		printf("  Run these non-root commands to safely detach (zero sudo):\n");
-		printf("    %ssync%s\n", c_cyan(color), c_reset(color));
-		if (vol.mapper_dev[0]) {
-			printf("    %sudisksctl unmount   -b %s%s\n", c_cyan(color), vol.mapper_dev, c_reset(color));
+		if (as_json) {
+			fprintf(stdout, "{\"ok\":%s,\"state\":\"DISCONNECTED\",\"uuid\":", saved ? "true" : "false");
+			fprint_json_esc(stdout, vol.uuid);
+			fputs(",\"mapper_dev\":", stdout);
+			fprint_json_esc(stdout, vol.mapper_dev);
+			fputs(",\"parent_dev\":", stdout);
+			fprint_json_esc(stdout, vol.parent_dev);
+			fputs("}\n", stdout);
 		} else {
-			printf("    %sudisksctl unmount   -b /dev/mapper/luks-%s%s\n", c_cyan(color), vol.uuid, c_reset(color));
+			printf("\n%sholywisp cold eject%s  %s DISCONNECTED %s\n", c_bold(color), c_reset(color),
+			       c_pill_disconnected(color), c_reset(color));
+			printf("  Ledgers synced atomically and volume marked DISCONNECTED.\n");
+			printf("  Run these non-root commands to safely detach (zero sudo):\n");
+			printf("    %ssync%s\n", c_cyan(color), c_reset(color));
+			if (vol.mapper_dev[0]) {
+				printf("    %sudisksctl unmount   -b %s%s\n", c_cyan(color), vol.mapper_dev, c_reset(color));
+			} else {
+				printf("    %sudisksctl unmount   -b /dev/mapper/luks-%s%s\n", c_cyan(color), vol.uuid, c_reset(color));
+			}
+			printf("    %sudisksctl lock      -b /dev/disk/by-uuid/%s%s\n", c_cyan(color), vol.uuid, c_reset(color));
+			if (vol.parent_dev[0]) {
+				printf("    %sudisksctl power-off -b %s%s\n", c_cyan(color), vol.parent_dev, c_reset(color));
+			}
+			printf("\n");
 		}
-		printf("    %sudisksctl lock      -b /dev/disk/by-uuid/%s%s\n", c_cyan(color), vol.uuid, c_reset(color));
-		if (vol.parent_dev[0]) {
-			printf("    %sudisksctl power-off -b %s%s\n", c_cyan(color), vol.parent_dev, c_reset(color));
-		}
-		printf("\n");
 	} else {
 		fprintf(stderr, "holywisp cold: unknown subcommand '%s'\n", subcmd);
 		print_usage(stderr);

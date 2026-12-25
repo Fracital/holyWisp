@@ -16,6 +16,8 @@
 
 int hw_vault_invite_cli(int argc, char **argv);
 int hw_hnpm_dispatch(int argc, char **argv);
+int hw_backup_main(int argc, char **argv);
+int hw_cli_tui_dispatch(int argc, char **argv);
 int hw_edge_cli_dispatch(int argc, char **argv);
 int hw_doctor_dispatch(int argc, char **argv);
 int hw_env_cli_dispatch(int argc, char **argv);
@@ -230,6 +232,13 @@ static int handle_subcommand(int argc, char **argv) {
 			return hw_mcp_run_stdio(stdin, stdout);
 		}
 		hw_hnpm_maybe_auto_update(argv[1]);
+		// Pure C11 backup and restic explorer CLI (`holywisp backup|backups ...`).
+		if (strcmp(argv[1], "backup") == 0 || strcmp(argv[1], "backups") == 0) {
+			return hw_backup_main(argc - 1, argv + 1);
+		}
+		// Pure C11 CLI dispatch for help, auth, deploy-static, and completion install.
+		int cli_tui_rc = hw_cli_tui_dispatch(argc, argv);
+		if (cli_tui_rc >= 0) return cli_tui_rc;
 		// Native zero-Node.js edge operator CLI (list, stats, version, completion, whoami, urls, links,
 		// audit, edge-audit, test, etc.). Dispatched BEFORE hw_hnpm_dispatch so `holywisp audit`,
 		// `holywisp edge-audit`, `holywisp test`, and `holywisp whoami` route to the edge operator CLI
@@ -245,9 +254,9 @@ static int handle_subcommand(int argc, char **argv) {
 			return subcommand_not_native(argc, argv, argv[1]);
 		}
 		static const char *const cli_cmds[] = {
-		    "list",      "stats",         "graph", "links",  "urls",    "filter",  "cf",
-		    "anomalies", "libs",          "test",  "ci",     "auth",    "whoami",  "site",
-		    "domain",    "deploy-static", "rbac",  "backup", "backups", "version", "completion",
+		    "list", "stats", "graph", "links",  "urls",   "filter",  "cf",      "anomalies",
+		    "libs", "test",  "ci",    "whoami", "site",   "domain",  "rbac",    "version",
+		    "completion",
 		};
 		for (size_t i = 0; i < sizeof(cli_cmds) / sizeof(cli_cmds[0]); i++) {
 			if (strcmp(argv[1], cli_cmds[i]) == 0) {

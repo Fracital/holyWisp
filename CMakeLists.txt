@@ -447,9 +447,11 @@ add_library(holywisp-server STATIC
   src/mcp/hw_ci.c
   src/mcp/hw_ci_bench.c
   src/mcp/hw_ci_ghapp.c
+  src/mcp/hw_cli_tui.c
   src/mcp/hw_mcp.c
   src/mcp/hw_mdn.c
   src/mcp/hw_node_docs.c
+  src/mcp/hw_ops_backup.c
   src/mcp/hw_ops_captcha.c
   src/mcp/hw_ops_cf.c
   src/mcp/hw_ops_config.c
@@ -716,6 +718,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_doctor)
   hw_test(test_edge_cli)
   hw_test(test_hw_ci)
+  hw_test(test_hw_cli_tui)
   hw_test(test_ci_app)
   hw_test(test_ci_bench)
   hw_test(test_ci_ghapp)
@@ -726,6 +729,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_hw_ops_service)
   hw_test(test_hw_mdn)
   hw_test(test_hw_node_docs)
+  hw_test(test_hw_ops_backup)
   hw_test(test_hw_ops_dev)
   hw_test(test_hw_ops_libs)
   hw_test(test_hw_ops_test)

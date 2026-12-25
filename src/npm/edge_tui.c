@@ -13,6 +13,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 #define HW_ETUI_MAX_COLS 32
@@ -64,6 +65,13 @@ int hw_etui_should_color(int color_override, int argc, char **argv, FILE *out) {
 
 int hw_etui_term_width(int width_override, int is_tty) {
 	if (width_override > 0) return width_override < 48 ? 48 : width_override;
+#if defined(TIOCGWINSZ)
+	struct winsize ws;
+	if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
+		int cols = (int)ws.ws_col;
+		return cols < 48 ? 48 : (cols > 512 ? 512 : cols);
+	}
+#endif
 	const char *env_cols = getenv("COLUMNS");
 	if (env_cols && env_cols[0] != '\0') {
 		char *end = NULL;
