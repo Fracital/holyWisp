@@ -3004,8 +3004,20 @@ static int conn_should_advertise_alt_svc_h3(const hw_conn *c, const hw_http_requ
 		const hw_der *chain = NULL;
 		size_t chain_len = 0;
 		const uint8_t *key = NULL;
-		return wt_select_cert(srv->wt_sni_cache, NULL, NULL, NULL, sni, &chain, &chain_len, &key, NULL) == 1 &&
-		       chain_len > 0;
+		if (wt_select_cert(srv->wt_sni_cache, NULL, NULL, NULL, sni, &chain, &chain_len, &key, NULL) == 1 &&
+		    chain_len > 0) {
+			return 1;
+		}
+		if (srv->edge_cert_cache) {
+			hw_cached_cert *cc = NULL;
+			if (hw_cert_cache_peek(srv->edge_cert_cache, sni, &cc) == 1 && cc) {
+				int ok = cc->chain_len > 0;
+				if (ok) hw_wt_sni_cache_seed(srv->wt_sni_cache, sni, cc);
+				hw_cached_cert_unref(cc);
+				return ok;
+			}
+		}
+		return 0;
 	}
 	return srv->cfg.webtransport_cert[0] != '\0';
 }

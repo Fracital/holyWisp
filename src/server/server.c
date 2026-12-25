@@ -2053,6 +2053,10 @@ static void acme_invalidate_wt_cb(void *ud, const char *domain) {
 	hw_wt_sni_cache_invalidate((hw_wt_sni_cache *)ud, domain);
 }
 
+static void tls_tcp_seed_wt_sni_cb(void *ud, const char *sni, hw_cached_cert *cert) {
+	hw_wt_sni_cache_seed((hw_wt_sni_cache *)ud, sni, cert);
+}
+
 static void cert_cache_pubsub_invalidate_cb(void *ud, const char *domain) {
 	hw_server *s = (hw_server *)ud;
 	if (!s) return;
@@ -2317,6 +2321,9 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		wt_hosts_unref(s->wt_hosts_cur);
 		errno = EINVAL;
 		goto fail;
+	}
+	if (s->edge_tls_ctx && s->wt_sni_cache) {
+		hw_tls_tcp_ctx_set_sni_seed_cb(s->edge_tls_ctx, tls_tcp_seed_wt_sni_cb, s->wt_sni_cache);
 	}
 	// Unified C11 edge listeners (TCP :80 HTTP/ACME, TCP :443 TLS 1.2/1.3 SNI, TCP :8080 SNI split).
 	if (cfg->http_port > 0 || cfg->https_port > 0) {

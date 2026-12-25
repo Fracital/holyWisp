@@ -43,7 +43,8 @@
 
 typedef struct sni_ctx_entry {
 	char sni[256];
-	SSL_CTX *ssl_ctx; // NULL for negative-cache entry
+	SSL_CTX *ssl_ctx;            // NULL for negative-cache entry
+	hw_cached_cert *cached_cert; // optional parsed P-256 cert for QUIC/H3 SNI cache seeding
 	uint64_t expires_at_ms;
 	struct sni_ctx_entry *lru_prev;
 	struct sni_ctx_entry *lru_next;
@@ -56,6 +57,8 @@ struct hw_tls_tcp_ctx {
 	hw_cert_cache *cert_cache;
 	hw_redis *redis;
 	hw_acme_client *acme;
+	hw_tls_tcp_sni_seed_cb on_sni_seed;
+	void *on_sni_seed_ud;
 	char redis_key_pattern[128];
 	size_t sni_cache_max;
 	uint32_t sni_cache_ttl_s;
@@ -610,6 +613,7 @@ static void sni_entry_remove_locked(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
 		pp = &(*pp)->hash_next;
 	}
 	if (e->ssl_ctx) SSL_CTX_free(e->ssl_ctx);
+	hw_cached_cert_unref(e->cached_cert);
 	free(e);
 	ctx->count--;
 	atomic_store_explicit(&ctx->atomic_count, ctx->count, memory_order_relaxed);
@@ -623,7 +627,8 @@ static sni_ctx_entry *sni_entry_find_locked(hw_tls_tcp_ctx *ctx, const char *sni
 	return NULL;
 }
 
-static void sni_cache_put_locked(hw_tls_tcp_ctx *ctx, const char *norm_sni, SSL_CTX *sctx, uint64_t expires_at_ms) {
+static void sni_cache_put_locked(hw_tls_tcp_ctx *ctx, const char *norm_sni, SSL_CTX *sctx, hw_cached_cert *cc,
+                                 uint64_t expires_at_ms) {
 	sni_ctx_entry *existing = sni_entry_find_locked(ctx, norm_sni);
 	if (existing) sni_entry_remove_locked(ctx, existing);
 
@@ -638,6 +643,10 @@ static void sni_cache_put_locked(hw_tls_tcp_ctx *ctx, const char *norm_sni, SSL_
 	}
 	snprintf(ne->sni, sizeof(ne->sni), "%s", norm_sni);
 	ne->ssl_ctx = sctx; // cache takes ownership of sctx's ref
+	if (cc) {
+		hw_cached_cert_ref(cc);
+		ne->cached_cert = cc;
+	}
 	ne->expires_at_ms = expires_at_ms;
 	size_t idx = (size_t)(sni_hash(ne->sni) & (ctx->bucket_count - 1));
 	ne->hash_next = ctx->buckets[idx];
@@ -659,6 +668,8 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 	uint64_t now = hw_now_ms();
 	pthread_mutex_lock(&ctx->mu);
 	hw_acme_client *acme = ctx->acme;
+	hw_tls_tcp_sni_seed_cb seed_cb = ctx->on_sni_seed;
+	void *seed_ud = ctx->on_sni_seed_ud;
 	sni_ctx_entry *e = sni_entry_find_locked(ctx, norm);
 	if (e) {
 		if (e->expires_at_ms == 0 || now < e->expires_at_ms) {
@@ -666,7 +677,13 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 			sni_lru_push_front(ctx, e);
 			SSL_CTX *hit = e->ssl_ctx;
 			if (hit) SSL_CTX_up_ref(hit);
+			hw_cached_cert *seed_cc = (seed_cb && e->cached_cert) ? e->cached_cert : NULL;
+			if (seed_cc) hw_cached_cert_ref(seed_cc);
 			pthread_mutex_unlock(&ctx->mu);
+			if (seed_cc) {
+				seed_cb(seed_ud, norm, seed_cc);
+				hw_cached_cert_unref(seed_cc);
+			}
 			return hit;
 		}
 		sni_entry_remove_locked(ctx, e);
@@ -680,6 +697,7 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 	}
 
 	SSL_CTX *fetched = NULL;
+	hw_cached_cert *parsed_cc = NULL;
 	int transient_err = 0;
 
 	if (ctx->redis) {
@@ -690,6 +708,7 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 			int rc = hw_redis_get(ctx->redis, key, &blob, &blen);
 			if (rc == 1 && blob) {
 				fetched = build_ssl_ctx_from_blob(ctx, blob, blen);
+				if (fetched && seed_cb) parsed_cc = hw_cert_parse_blob(blob, blen);
 				free(blob);
 			} else if (rc < 0) {
 				transient_err = 1;
@@ -702,13 +721,20 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 		int rc = hw_cert_cache_get(ctx->cert_cache, norm, &cc);
 		if (rc == 1 && cc) {
 			fetched = build_ssl_ctx_from_cached_cert(ctx, cc);
-			hw_cached_cert_unref(cc);
+			if (fetched) {
+				parsed_cc = cc;
+			} else {
+				hw_cached_cert_unref(cc);
+			}
 		} else if (rc < 0) {
 			transient_err = 1;
 		}
 	}
 
-	if (!fetched && transient_err) return NULL;
+	if (!fetched && transient_err) {
+		hw_cached_cert_unref(parsed_cc);
+		return NULL;
+	}
 
 	// Single-label wildcard fallback (e.g. foo.int.eli.gift -> *.int.eli.gift) so new subdomains
 	// get instant trusted TLS without burning per-subdomain ACME rate limits.
@@ -726,8 +752,11 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 				int rc = hw_redis_get(ctx->redis, wkey, &blob, &blen);
 				if (rc == 1 && blob) {
 					fetched = build_ssl_ctx_from_blob(ctx, blob, blen);
+					if (fetched) {
+						used_wildcard = 1;
+						if (seed_cb) parsed_cc = hw_cert_parse_blob(blob, blen);
+					}
 					free(blob);
-					if (fetched) used_wildcard = 1;
 				}
 			}
 		}
@@ -753,8 +782,11 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 	if (fetched) SSL_CTX_up_ref(fetched); // extra ref for caller
 
 	pthread_mutex_lock(&ctx->mu);
-	sni_cache_put_locked(ctx, norm, fetched, now + ttl_ms);
+	sni_cache_put_locked(ctx, norm, fetched, parsed_cc, now + ttl_ms);
 	pthread_mutex_unlock(&ctx->mu);
+
+	if (seed_cb && parsed_cc) seed_cb(seed_ud, norm, parsed_cc);
+	hw_cached_cert_unref(parsed_cc);
 
 	return fetched;
 }
@@ -891,7 +923,7 @@ int hw_tls_tcp_ctx_add_sni_pem(hw_tls_tcp_ctx *ctx, const char *sni, const char 
 
 	pthread_mutex_lock(&ctx->mu);
 	// expires_at_ms == 0 marks a pinned static/injected SNI entry that does not expire on TTL.
-	sni_cache_put_locked(ctx, norm, sctx, 0);
+	sni_cache_put_locked(ctx, norm, sctx, NULL, 0);
 	pthread_mutex_unlock(&ctx->mu);
 	return 0;
 }
@@ -916,6 +948,14 @@ void hw_tls_tcp_ctx_set_acme(hw_tls_tcp_ctx *ctx, hw_acme_client *acme) {
 	pthread_mutex_lock(&ctx->mu);
 	ctx->acme = acme;
 	atomic_store_explicit(&ctx->acme_set, acme != NULL ? 1 : 0, memory_order_release);
+	pthread_mutex_unlock(&ctx->mu);
+}
+
+void hw_tls_tcp_ctx_set_sni_seed_cb(hw_tls_tcp_ctx *ctx, hw_tls_tcp_sni_seed_cb cb, void *ud) {
+	if (!ctx) return;
+	pthread_mutex_lock(&ctx->mu);
+	ctx->on_sni_seed = cb;
+	ctx->on_sni_seed_ud = ud;
 	pthread_mutex_unlock(&ctx->mu);
 }
 
@@ -1310,6 +1350,12 @@ void hw_tls_tcp_ctx_invalidate_sni(hw_tls_tcp_ctx *ctx, const char *sni) {
 void hw_tls_tcp_ctx_set_acme(hw_tls_tcp_ctx *ctx, struct hw_acme_client *acme) {
 	(void)ctx;
 	(void)acme;
+}
+
+void hw_tls_tcp_ctx_set_sni_seed_cb(hw_tls_tcp_ctx *ctx, hw_tls_tcp_sni_seed_cb cb, void *ud) {
+	(void)ctx;
+	(void)cb;
+	(void)ud;
 }
 
 hw_tls_tcp_conn *hw_tls_tcp_conn_new(hw_tls_tcp_ctx *ctx, int fd) {

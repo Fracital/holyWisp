@@ -2320,6 +2320,21 @@ void hw_wt_sni_cache_invalidate(hw_wt_sni_cache *c, const char *sni) {
 	pthread_mutex_unlock(&c->mu);
 }
 
+void hw_wt_sni_cache_seed(hw_wt_sni_cache *c, const char *sni, hw_cached_cert *cert) {
+	if (!c || !sni || !cert || cert->chain_len == 0) return;
+	char norm[256];
+	if (wt_sni_normalize(sni, norm) != 0) return;
+	uint64_t now = hw_now_ms();
+	pthread_mutex_lock(&c->mu);
+	wt_sni_entry *e = wt_sni_find_locked(c, norm);
+	if (e && e->cert && now < e->expires_at_ms) {
+		pthread_mutex_unlock(&c->mu);
+		return;
+	}
+	wt_sni_put_locked(c, norm, cert, now + (uint64_t)c->ttl_s * 1000ULL);
+	pthread_mutex_unlock(&c->mu);
+}
+
 size_t hw_wt_sni_cache_size(hw_wt_sni_cache *c) {
 	if (!c) return 0;
 	pthread_mutex_lock(&c->mu);

@@ -59,6 +59,12 @@ void hw_tls_tcp_ctx_invalidate_sni(hw_tls_tcp_ctx *ctx, const char *sni);
 // Attach or detach a non-owning ACME client for non-blocking ClientHello issuance/renewal.
 void hw_tls_tcp_ctx_set_acme(hw_tls_tcp_ctx *ctx, hw_acme_client *acme);
 
+typedef void (*hw_tls_tcp_sni_seed_cb)(void *ud, const char *sni, hw_cached_cert *cert);
+
+// Register an optional callback invoked with a parsed P-256 hw_cached_cert whenever a TCP TLS
+// SNI lookup resolves a certificate (e.g. to warm the QUIC/H3 SNI cache on cold start).
+void hw_tls_tcp_ctx_set_sni_seed_cb(hw_tls_tcp_ctx *ctx, hw_tls_tcp_sni_seed_cb cb, void *ud);
+
 #ifdef HW_HAVE_OPENSSL
 // Return the underlying default server SSL_CTX (non-owning).
 SSL_CTX *hw_tls_tcp_ctx_default_ssl_ctx(hw_tls_tcp_ctx *ctx);

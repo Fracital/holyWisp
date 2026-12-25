@@ -1439,6 +1439,28 @@ static int fetch_cert_from_redis(hw_cert_cache *c, const char *sni, hw_cached_ce
 	return 0;
 }
 
+int hw_cert_cache_peek(hw_cert_cache *c, const char *sni, hw_cached_cert **out) {
+	if (!c || !sni || !out) return -1;
+	*out = NULL;
+
+	char norm[256];
+	if (normalize_sni(sni, norm) != 0) return -1;
+
+	uint64_t now = hw_now_ms();
+	pthread_mutex_lock(&c->mu);
+	cert_entry *e = entry_find_locked(c, norm);
+	if (e && now < e->expires_at_ms && e->cert) {
+		lru_unlink(c, e);
+		lru_push_front(c, e);
+		hw_cached_cert_ref(e->cert);
+		*out = e->cert;
+		pthread_mutex_unlock(&c->mu);
+		return 1;
+	}
+	pthread_mutex_unlock(&c->mu);
+	return 0;
+}
+
 int hw_cert_cache_get(hw_cert_cache *c, const char *sni, hw_cached_cert **out) {
 	if (!c || !sni || !out) return -1;
 	*out = NULL;

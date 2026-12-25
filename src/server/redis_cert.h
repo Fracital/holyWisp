@@ -173,6 +173,13 @@ void hw_cert_cache_set_invalidate_cb(hw_cert_cache *c, hw_cert_cache_invalidate_
 //  -1  invalid SNI or Redis error.
 int hw_cert_cache_get(hw_cert_cache *c, const char *sni, hw_cached_cert **out);
 
+// Non-blocking in-memory lookup in the LRU cache (never performs Redis I/O).
+// Returns:
+//   1  positive cache hit (*out receives a ref-counted cert; caller must call hw_cached_cert_unref)
+//   0  miss, expired, or negative-cached
+//  -1  invalid arguments or invalid SNI.
+int hw_cert_cache_peek(hw_cert_cache *c, const char *sni, hw_cached_cert **out);
+
 // Immediately invalidate `sni` (or all entries if `sni` is NULL or "*").
 void hw_cert_cache_invalidate(hw_cert_cache *c, const char *sni);
 

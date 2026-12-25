@@ -925,6 +925,7 @@ typedef struct hw_wt_sni_cache hw_wt_sni_cache;
 hw_wt_sni_cache *hw_wt_sni_cache_new(size_t max_entries, uint32_t ttl_s, uint32_t neg_ttl_s);
 void hw_wt_sni_cache_free(hw_wt_sni_cache *c);
 void hw_wt_sni_cache_invalidate(hw_wt_sni_cache *c, const char *sni);
+void hw_wt_sni_cache_seed(hw_wt_sni_cache *c, const char *sni, struct hw_cached_cert *cert);
 size_t hw_wt_sni_cache_size(hw_wt_sni_cache *c);
 
 // Select a QUIC SNI certificate: checks `hosts` (webtransport-cert-dir) first, falls back to

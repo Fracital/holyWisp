@@ -31,6 +31,7 @@
 #include <openssl/evp.h>
 #include <openssl/param_build.h>
 #include <openssl/pem.h>
+#include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <poll.h>
@@ -784,9 +785,200 @@ static void test_live_server_quic_cert_dir_and_redis_sni(void) {
 	qr_redis_stop(&r);
 }
 
+static uint16_t pick_free_tcp_port(void) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) return 0;
+	int one = 1;
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	struct sockaddr_in sa = {0};
+	sa.sin_family = AF_INET;
+	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sa.sin_port = 0;
+	if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+		close(fd);
+		return 0;
+	}
+	socklen_t sl = sizeof(sa);
+	if (getsockname(fd, (struct sockaddr *)&sa, &sl) != 0) {
+		close(fd);
+		return 0;
+	}
+	uint16_t port = ntohs(sa.sin_port);
+	close(fd);
+	return port;
+}
+
+static int https_get_with_sni(uint16_t port, const char *sni, const char *path, char *resp_out, size_t resp_cap) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) return -1;
+	struct timeval tv = {.tv_sec = 5, .tv_usec = 0};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+	struct sockaddr_in sa = {0};
+	sa.sin_family = AF_INET;
+	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sa.sin_port = htons(port);
+	if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+		close(fd);
+		return -1;
+	}
+
+	SSL_CTX *cctx = SSL_CTX_new(TLS_client_method());
+	if (!cctx) {
+		close(fd);
+		return -1;
+	}
+	SSL_CTX_set_verify(cctx, SSL_VERIFY_NONE, NULL);
+	SSL *ssl = SSL_new(cctx);
+	if (!ssl) {
+		SSL_CTX_free(cctx);
+		close(fd);
+		return -1;
+	}
+	SSL_set_tlsext_host_name(ssl, sni);
+	SSL_set_fd(ssl, fd);
+	if (SSL_connect(ssl) != 1) {
+		SSL_free(ssl);
+		SSL_CTX_free(cctx);
+		close(fd);
+		return -1;
+	}
+
+	char req[512];
+	int rlen = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", path, sni);
+	if (rlen <= 0 || SSL_write(ssl, req, rlen) != rlen) {
+		SSL_free(ssl);
+		SSL_CTX_free(cctx);
+		close(fd);
+		return -1;
+	}
+
+	size_t total = 0;
+	while (total + 1 < resp_cap) {
+		int n = SSL_read(ssl, resp_out + total, (int)(resp_cap - 1 - total));
+		if (n <= 0) break;
+		total += (size_t)n;
+	}
+	resp_out[total] = '\0';
+
+	SSL_shutdown(ssl);
+	SSL_free(ssl);
+	SSL_CTX_free(cctx);
+	close(fd);
+	return (int)total;
+}
+
+static void test_cold_start_alt_svc_h3_from_tcp_sni(void) {
+	qr_redis r;
+	qr_redis_start(&r);
+
+	char tmpdir[] = "/tmp/hw_altsvc_h3_XXXXXX";
+	CHECK(mkdtemp(tmpdir) != NULL, "mkdtemp");
+
+	char idx_path[512];
+	snprintf(idx_path, sizeof(idx_path), "%s/index.html", tmpdir);
+	const char *body = "hello cold-start h3\n";
+	write_str_file(idx_path, body, strlen(body));
+
+	hw_buf cert_json, peek_json;
+	hw_buf_init(&cert_json);
+	hw_buf_init(&peek_json);
+	uint8_t pin1[HW_SHA256_LEN], pin2[HW_SHA256_LEN];
+	make_autossl_json("coldstart.example.test", &cert_json, pin1);
+	make_autossl_json("peek-only.example.test", &peek_json, pin2);
+	qr_redis_set(&r, "auto-ssl:coldstart.example.test:latest", hw_buf_head(&cert_json), hw_buf_avail(&cert_json));
+	qr_redis_set(&r, "auto-ssl:peek-only.example.test:latest", hw_buf_head(&peek_json), hw_buf_avail(&peek_json));
+
+	char nx_path[200];
+	snprintf(nx_path, sizeof(nx_path), "%s/edge.conf", tmpdir);
+	char nx_conf[1024];
+	snprintf(nx_conf, sizeof(nx_conf),
+	         "redis_ssl {\n"
+	         "    url \"redis://127.0.0.1:%u/0\";\n"
+	         "    key_prefix \"ssl:\";\n"
+	         "}\n"
+	         "http {\n"
+	         "    server {\n"
+	         "        listen 443 ssl quic;\n"
+	         "        server_name coldstart.example.test peek-only.example.test;\n"
+	         "        root \"%s\";\n"
+	         "    }\n"
+	         "}\n",
+	         r.port, tmpdir);
+	write_str_file(nx_path, nx_conf, strlen(nx_conf));
+
+	uint16_t https_port = pick_free_tcp_port();
+	CHECK(https_port > 0, "pick_free_tcp_port");
+
+	hw_server_config scfg;
+	hw_server_config_defaults(&scfg);
+	snprintf(scfg.host, sizeof(scfg.host), "127.0.0.1");
+	scfg.port = 0;
+	scfg.https_port = https_port;
+	scfg.workers = 1;
+	scfg.webtransport = 1;
+	snprintf(scfg.nginx_config, sizeof(scfg.nginx_config), "%s", nx_path);
+
+	hw_server *srv = hw_server_new(&scfg);
+	CHECK(srv != NULL, "hw_server_new failed");
+	CHECK_EQ(hw_server_start(srv), 0);
+	uint16_t wt_port = hw_server_wt_port(srv);
+	CHECK(wt_port > 0, "wt_port");
+
+	// Cold-start precondition: wt_sni_cache is completely empty (no HTTP/3 client has connected).
+	CHECK(srv->wt_sni_cache != NULL, "wt_sni_cache created");
+	CHECK_EQ(hw_wt_sni_cache_size(srv->wt_sni_cache), 0u);
+
+	char expected_hdr[128];
+	snprintf(expected_hdr, sizeof(expected_hdr), "Alt-Svc: h3=\":%u\"; ma=86400\r\n", (unsigned)wt_port);
+
+	// 1. Very first TCP HTTPS request after boot must immediately advertise Alt-Svc: h3!
+	char resp[4096];
+	int n = https_get_with_sni(https_port, "coldstart.example.test", "/index.html", resp, sizeof(resp));
+	CHECK(n > 0, "first HTTPS GET failed");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "expected 200 OK on first request");
+	CHECK(strstr(resp, expected_hdr) != NULL, "missing Alt-Svc: h3 on cold-start first HTTPS request");
+	CHECK(hw_wt_sni_cache_size(srv->wt_sni_cache) >= 1u, "wt_sni_cache should be seeded by TCP SNI load");
+
+	// 2. Even if wt_sni_cache expires (300s TTL) while tls_tcp SNI cache (1800s TTL) is still warm,
+	//    the next TCP TLS handshake must re-seed wt_sni_cache and still advertise Alt-Svc: h3.
+	hw_wt_sni_cache_invalidate(srv->wt_sni_cache, "coldstart.example.test");
+	CHECK_EQ(hw_wt_sni_cache_size(srv->wt_sni_cache), 0u);
+
+	n = https_get_with_sni(https_port, "coldstart.example.test", "/index.html", resp, sizeof(resp));
+	CHECK(n > 0, "second HTTPS GET failed");
+	CHECK(strstr(resp, expected_hdr) != NULL, "missing Alt-Svc: h3 after wt_sni_cache expiry");
+	CHECK(hw_wt_sni_cache_size(srv->wt_sni_cache) >= 1u, "wt_sni_cache should be re-seeded on tls_tcp cache hit");
+
+	// 3. Verify hw_cert_cache_peek is purely in-memory (zero Redis I/O) and feeds the fallback.
+	hw_cached_cert *cc = NULL;
+	CHECK_EQ(hw_cert_cache_get(srv->edge_cert_cache, "peek-only.example.test", &cc), 1);
+	CHECK(cc != NULL, "cert_cache_get");
+	hw_cached_cert_unref(cc);
+	cc = NULL;
+	int gets_before = atomic_load(&r.get_count);
+	CHECK_EQ(hw_cert_cache_peek(srv->edge_cert_cache, "peek-only.example.test", &cc), 1);
+	CHECK(cc != NULL, "cert_cache_peek hit");
+	CHECK_EQ(atomic_load(&r.get_count), gets_before);
+	hw_cached_cert_unref(cc);
+	cc = NULL;
+	CHECK_EQ(hw_cert_cache_peek(srv->edge_cert_cache, "never-loaded.example.test", &cc), 0);
+	CHECK_EQ(atomic_load(&r.get_count), gets_before);
+
+	hw_server_free(srv);
+	unlink(idx_path);
+	unlink(nx_path);
+	rmdir(tmpdir);
+	hw_buf_free(&cert_json);
+	hw_buf_free(&peek_json);
+	qr_redis_stop(&r);
+}
+
 int main(void) {
 	RUN(test_wt_sni_cache_lru_ttl_and_threads);
 	RUN(test_live_server_quic_cert_dir_and_redis_sni);
+	RUN(test_cold_start_alt_svc_h3_from_tcp_sni);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }
