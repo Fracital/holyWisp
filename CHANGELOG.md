@@ -8,8 +8,23 @@ for versions before 0.5.4 they are the only history.
 Add to "Unreleased" as you change something a user would notice. Cutting a release renames that
 heading to the version and the date.
 
-## Unreleased
+## v0.5.13 (2026-12-25)
 
+- Fixed `install.sh` and `install.ps1` archive extraction: both now inspect the archive listing
+  first (rejecting directories, absolute paths, and `..` traversal) and resolve canonical
+  `holywisp-<platform>/holywisp` before falling back to flat archives, fixing installs against
+  flat tarballs. Hardened `SHA256SUMS` parsing and added `PREFIX`/`--prefix` and `file://`
+  support in `install.sh`.
+- Added archive member assertions to `.github/workflows/release.yml` right after every `tar` and
+  `zip` step so archive layout regressions fail the release build.
+- Fixed `holywisp update` / `self-install` (`src/npm/self_update.c`) to resolve native assets for
+  macOS (`darwin-x64`, `darwin-arm64`) and Windows (`win32-x64`, `win32-arm64`) in addition to
+  Linux, and to locate the binary member from the archive listing while keeping SHA-256, native
+  magic, ELF `DT_NEEDED`, version, non-downgrade, and atomic rollback checks intact.
+- Wired authenticated Roblox assetdelivery session support (`src/apps/roblox_asset_auth.c`,
+  `src/apps/roblox_web.c`) and Studio 0.578 parity updates (DraggerFramework-matched drag select,
+  blue `#00a2ff` selection outlines, VIEW Selection Style mode switching, multi-id WASM selection
+  in `src/studio_decomp/wasm_ui_driver.c`, Explorer/Properties/Toolbox/Command Bar parity).
 - Virtual LAN (Wisp v2 extension `0xE6`, `vlan`, off by default): clients in one room of a relay
   get a vIP each in `vlan-prefix` (`10.66.0.0/16`), listen on TCP and UDP ports of it and open
   ordinary streams to each other through the relay, with no dial and no egress. A lobby open to
