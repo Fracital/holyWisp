@@ -508,15 +508,17 @@ textarea {
 /* Account dropdown */
 .st-account-menu {
   position: fixed;
-  top: 26px;
-  right: 4px;
+  top: 28px;
+  right: 6px;
   z-index: 1200;
-  min-width: 196px;
+  min-width: 204px;
   background: var(--st-menu-bg);
   color: var(--st-menu-fg);
   border: 1px solid var(--st-menu-divider);
-  box-shadow: var(--st-menu-shadow);
-  padding: 4px 0;
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2), 0 2px 6px rgba(0, 0, 0, 0.1);
+  padding: 4px;
+  font-family: 'Segoe UI Variable', 'Segoe UI', 'Source Sans Pro', Arial, sans-serif;
 }
 
 .st-account-header {
@@ -530,16 +532,18 @@ textarea {
 .st-account-item {
   width: 100%;
   border: 0;
+  border-radius: 4px;
   background: transparent;
   color: var(--st-menu-fg);
   text-align: left;
-  padding: 6px 12px;
+  padding: 6px 10px;
   font-size: 12px;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: space-between;
   text-decoration: none;
+  box-sizing: border-box;
 }
 
 .st-account-item:hover {
@@ -564,19 +568,22 @@ textarea {
 
 .st-file-menu {
   position: fixed;
-  top: 26px;
-  left: 0;
+  top: 28px;
+  left: 4px;
   z-index: 1150;
   width: 565px;
   max-width: calc(100vw - 8px);
   height: 504px;
-  max-height: calc(100vh - 32px);
+  max-height: calc(100vh - 34px);
   display: flex;
   flex-direction: column;
   background: var(--st-menu-bg);
   color: var(--st-menu-fg);
   border: 1px solid var(--st-menu-divider);
-  box-shadow: var(--st-menu-shadow);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2), 0 2px 6px rgba(0, 0, 0, 0.1);
+  overflow: hidden;
+  font-family: 'Segoe UI Variable', 'Segoe UI', 'Source Sans Pro', Arial, sans-serif;
 }
 
 .st-file-menu-cols {
@@ -975,8 +982,9 @@ textarea {
 
 .st-ribbon-group-btns {
   display: flex;
-  align-items: stretch;
+  align-items: center;
   gap: 3px;
+  height: 64px;
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -994,20 +1002,21 @@ textarea {
 .st-rib-large-btn {
   min-width: 42px;
   max-width: 66px;
-  min-height: 58px;
-  max-height: 62px;
-  height: 100%;
-  padding: 2px 5px 1px;
+  min-height: 60px;
+  max-height: 60px;
+  height: 60px;
+  padding: 3px 5px;
   border: 1px solid transparent;
-  border-radius: 2px;
+  border-radius: 3px;
   background: transparent;
   color: var(--st-fg);
   cursor: pointer;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: center;
   gap: 2px;
+  box-sizing: border-box;
   font-size: 10.5px;
   line-height: 1.1;
   white-space: normal;
@@ -2177,14 +2186,15 @@ html[data-studio-theme="dark"] .st-output-ctx-item:hover {
   background: var(--st-modal-bg);
   color: var(--st-fg);
   border: 1px solid var(--st-menu-divider);
-  border-radius: 3px;
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2), 0 2px 6px rgba(0, 0, 0, 0.1);
   width: 680px;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 48px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  font-family: 'Segoe UI Variable', 'Segoe UI', 'Source Sans Pro', Arial, sans-serif;
 }
 
 .st-modal-header {

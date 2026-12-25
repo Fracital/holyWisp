@@ -178,6 +178,32 @@ function mat4FromTRS(tx: number, ty: number, tz: number, sx: number, sy: number,
   return m;
 }
 
+function mat4FromTRSEuler(
+  tx: number, ty: number, tz: number,
+  rx: number, ry: number, rz: number,
+  sx: number, sy: number, sz: number,
+): Float32Array {
+  const cx = Math.cos(rx), sinx = Math.sin(rx);
+  const cy = Math.cos(ry), siny = Math.sin(ry);
+  const cz = Math.cos(rz), sinz = Math.sin(rz);
+  // R = Rz * Ry * Rx
+  const r00 = cy * cz;
+  const r01 = cz * siny * sinx - sinz * cx;
+  const r02 = cz * siny * cx + sinz * sinx;
+  const r10 = cy * sinz;
+  const r11 = sinz * siny * sinx + cz * cx;
+  const r12 = sinz * siny * cx - cz * sinx;
+  const r20 = -siny;
+  const r21 = cy * sinx;
+  const r22 = cy * cx;
+  const m = new Float32Array(16);
+  m[0] = r00 * sx; m[1] = r10 * sx; m[2] = r20 * sx; m[3] = 0;
+  m[4] = r01 * sy; m[5] = r11 * sy; m[6] = r21 * sy; m[7] = 0;
+  m[8] = r02 * sz; m[9] = r12 * sz; m[10] = r22 * sz; m[11] = 0;
+  m[12] = tx;      m[13] = ty;      m[14] = tz;      m[15] = 1;
+  return m;
+}
+
 function mat4FromBasis(origin: Vec3, right: Vec3, up: Vec3, dir: Vec3, sRad: number, sLen: number): Float32Array {
   const m = mat4Identity();
   m[0] = right.x * sRad; m[1] = right.y * sRad; m[2] = right.z * sRad;
@@ -552,11 +578,8 @@ void main() {
     col *= mix(1.0, modFactor, fade);
   }
   if (n.y > 0.7 && uTopDecal == 1) {
-    vec2 duv = (vUv - 0.5) * 1.35 + 0.5;
-    if (duv.x >= 0.0 && duv.x <= 1.0 && duv.y >= 0.0 && duv.y <= 1.0) {
-      vec4 d = texture(uDecalTex, duv);
-      col = mix(col, d.rgb, d.a);
-    }
+    vec4 d = texture(uDecalTex, vUv);
+    col = mix(col, d.rgb, d.a);
   }
   if (uUnlit == 1) {
     fragColor = vec4(col, uAlpha);
@@ -695,7 +718,7 @@ export function createStudioWebGLViewport(
   gl.bindTexture(gl.TEXTURE_2D, decalTex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
   const decalImg = new Image();
-  decalImg.src = '/studio-textures/spawn_decal.png';
+  decalImg.src = '/studio-textures/spawn_decal.png?v=3';
   decalImg.onload = () => {
     gl.bindTexture(gl.TEXTURE_2D, decalTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, decalImg);
@@ -745,8 +768,10 @@ export function createStudioWebGLViewport(
   let hoveredGizmoIdx = -1;
   let suppressNextClick = false;
 
+  const partRotations = new Map<number, [number, number, number]>();
+
   interface ActiveDrag {
-    mode: 'move' | 'scale' | 'freeform';
+    mode: 'move' | 'scale' | 'freeform' | 'rotate';
     tool: number;
     partId: number;
     axisIdx: number;
@@ -756,6 +781,8 @@ export function createStudioWebGLViewport(
     startT: number;
     startPos: Vec3;
     startSize: Vec3;
+    startRot: [number, number, number];
+    startAngle: number;
     startClientX: number;
     startClientY: number;
     planeY: number;
@@ -830,16 +857,47 @@ export function createStudioWebGLViewport(
     return Math.max(0.55, dist * 0.042);
   };
 
-  const hitTestGizmo = (clientX: number, clientY: number): { idx: number; tAxis: number; part: GlStudioPart; tool: number } | null => {
+  const RING_DEFS: Array<{ r: Vec3; u: Vec3; n: Vec3; axis: 0 | 1 | 2; color: [number, number, number] }> = [
+    { r: { x: 0, y: 1, z: 0 }, u: { x: 0, y: 0, z: 1 }, n: { x: 1, y: 0, z: 0 }, axis: 0, color: [1, 0, 0] },
+    { r: { x: 1, y: 0, z: 0 }, u: { x: 0, y: 0, z: 1 }, n: { x: 0, y: 1, z: 0 }, axis: 1, color: [0, 1, 0] },
+    { r: { x: 1, y: 0, z: 0 }, u: { x: 0, y: 1, z: 0 }, n: { x: 0, y: 0, z: 1 }, axis: 2, color: [0.15, 0.15, 1] },
+  ];
+
+  const rayRingAngle = (origin: Vec3, dir: Vec3, center: Vec3, rd: typeof RING_DEFS[number]): { dist: number; angle: number } | null => {
+    const denom = dot3(dir, rd.n);
+    if (Math.abs(denom) < 1e-4) return null;
+    const t = dot3(sub3(center, origin), rd.n) / denom;
+    if (t < 0) return null;
+    const hit = add3(origin, scale3(dir, t));
+    const v = sub3(hit, center);
+    return { dist: Math.hypot(v.x, v.y, v.z), angle: Math.atan2(dot3(v, rd.u), dot3(v, rd.r)) };
+  };
+
+  const hitTestGizmo = (clientX: number, clientY: number): { idx: number; tAxis: number; angle: number; part: GlStudioPart; tool: number } | null => {
     if (!lastState || lastState.screen !== 1) return null;
     const tool = lastState.gizmoTool || 0;
-    if (tool !== 1 && tool !== 2) return null;
+    if (tool !== 1 && tool !== 2 && tool !== 3) return null;
     const sp = (lastState.parts || []).find((p) => p.id === lastState!.selectedId && !isBaseplatePart(p));
     if (!sp) return null;
     const { origin, dir } = screenToRay(clientX, clientY);
     const hScale = getGizmoScale(sp);
     const center: Vec3 = { x: sp.x, y: sp.y, z: sp.z };
     const half = [sp.sx * 0.5, sp.sy * 0.5, sp.sz * 0.5];
+
+    if (tool === 3) {
+      const ringRad = Math.max(half[0], half[1], half[2]) + 2.2 * hScale;
+      const tol = 0.6 * hScale;
+      let best: { idx: number; angle: number; score: number } | null = null;
+      for (let i = 0; i < RING_DEFS.length; i++) {
+        const res = rayRingAngle(origin, dir, center, RING_DEFS[i]);
+        if (!res) continue;
+        const err = Math.abs(res.dist - ringRad);
+        if (err <= tol && (!best || err < best.score)) {
+          best = { idx: i, angle: res.angle, score: err };
+        }
+      }
+      return best ? { idx: best.idx, tAxis: 0, angle: best.angle, part: sp, tool } : null;
+    }
 
     let best: { idx: number; tAxis: number; score: number } | null = null;
     for (let i = 0; i < AXIS_DEFS.length; i++) {
@@ -863,7 +921,7 @@ export function createStudioWebGLViewport(
         }
       }
     }
-    return best ? { idx: best.idx, tAxis: best.tAxis, part: sp, tool } : null;
+    return best ? { idx: best.idx, tAxis: best.tAxis, angle: 0, part: sp, tool } : null;
   };
 
   const onPointerDown = (ev: PointerEvent) => {
@@ -872,18 +930,22 @@ export function createStudioWebGLViewport(
     if (hit) {
       ev.preventDefault();
       ev.stopPropagation();
-      const a = AXIS_DEFS[hit.idx];
+      const curRot = partRotations.get(hit.part.id) || [0, 0, 0];
+      const isRot = hit.tool === 3;
+      const a = isRot ? RING_DEFS[hit.idx] : AXIS_DEFS[hit.idx];
       activeDrag = {
-        mode: hit.tool === 2 ? 'scale' : 'move',
+        mode: isRot ? 'rotate' : hit.tool === 2 ? 'scale' : 'move',
         tool: hit.tool,
         partId: hit.part.id,
         axisIdx: hit.idx,
         axis: a.axis,
-        dir: a.dir,
+        dir: isRot ? (a as typeof RING_DEFS[number]).n : (a as typeof AXIS_DEFS[number]).dir,
         origin: { x: hit.part.x, y: hit.part.y, z: hit.part.z },
         startT: hit.tAxis,
         startPos: { x: hit.part.x, y: hit.part.y, z: hit.part.z },
         startSize: { x: hit.part.sx, y: hit.part.sy, z: hit.part.sz },
+        startRot: [curRot[0], curRot[1], curRot[2]],
+        startAngle: hit.angle,
         startClientX: ev.clientX,
         startClientY: ev.clientY,
         planeY: hit.part.y,
@@ -926,6 +988,8 @@ export function createStudioWebGLViewport(
         startT: 0,
         startPos: { x: bestPart.x, y: bestPart.y, z: bestPart.z },
         startSize: { x: bestPart.sx, y: bestPart.sy, z: bestPart.sz },
+        startRot: [0, 0, 0],
+        startAngle: 0,
         startClientX: ev.clientX,
         startClientY: ev.clientY,
         planeY: bestPart.y,
@@ -963,6 +1027,17 @@ export function createStudioWebGLViewport(
       }
       ev.preventDefault();
       const { origin, dir } = screenToRay(ev.clientX, ev.clientY);
+      if (activeDrag.mode === 'rotate') {
+        const res = rayRingAngle(origin, dir, activeDrag.origin, RING_DEFS[activeDrag.axisIdx]);
+        if (res) {
+          const step = Math.PI / 12; // 15 deg snap
+          const dAng = Math.round((res.angle - activeDrag.startAngle) / step) * step;
+          const next: [number, number, number] = [...activeDrag.startRot];
+          next[activeDrag.axis] += dAng;
+          partRotations.set(activeDrag.partId, next);
+        }
+        return;
+      }
       const hit = closestAxisT(origin, dir, activeDrag.origin, activeDrag.dir);
       const delta = snap(hit.tAxis - activeDrag.startT, 0.25);
       if (activeDrag.mode === 'move') {
@@ -1110,7 +1185,8 @@ export function createStudioWebGLViewport(
       const wantStuds = !isSpawn && (p.className === 'Part' || p.className === 'Seat' || p.className === 'VehicleSeat');
       const alpha = clamp(1 - (p.transparency || 0), 0, 1);
       gl.depthMask(alpha > 0.98);
-      const model = mat4FromTRS(p.x, p.y, p.z, p.sx, p.sy, p.sz);
+      const rot = partRotations.get(p.id) || [0, 0, 0];
+      const model = mat4FromTRSEuler(p.x, p.y, p.z, rot[0], rot[1], rot[2], p.sx, p.sy, p.sz);
       gl.uniformMatrix4fv(uPart.model, false, model);
       gl.uniform3f(uPart.color, p.r / 255, p.g / 255, p.b / 255);
       gl.uniform1f(uPart.alpha, alpha);
@@ -1130,7 +1206,8 @@ export function createStudioWebGLViewport(
       const sp = selectedPart;
       gl.useProgram(lineProg);
       gl.uniformMatrix4fv(uLine.vp, false, lastVP);
-      const selM = mat4FromTRS(sp.x, sp.y, sp.z, sp.sx + 0.06, sp.sy + 0.06, sp.sz + 0.06);
+      const spRot = partRotations.get(sp.id) || [0, 0, 0];
+      const selM = mat4FromTRSEuler(sp.x, sp.y, sp.z, spRot[0], spRot[1], spRot[2], sp.sx + 0.06, sp.sy + 0.06, sp.sz + 0.06);
       gl.uniformMatrix4fv(uLine.model, false, selM);
       gl.uniform4f(uLine.color, 0.0, 0.635, 1.0, 1.0);
       gl.bindVertexArray(wireBoxMesh.vao);
@@ -1197,18 +1274,15 @@ export function createStudioWebGLViewport(
             draws++;
           }
         } else if (tool === 3) {
-          // RotateHandleView.luau 3 true 3D torus rings
+          // RotateHandleView.luau 3 true 3D interactive torus rings
           const ringRad = Math.max(half[0], half[1], half[2]) + 2.2 * hScale;
-          const ringDefs: Array<{ r: Vec3; u: Vec3; n: Vec3; color: [number, number, number] }> = [
-            { r: { x: 0, y: 1, z: 0 }, u: { x: 0, y: 0, z: 1 }, n: { x: 1, y: 0, z: 0 }, color: [1, 0, 0] },
-            { r: { x: 1, y: 0, z: 0 }, u: { x: 0, y: 0, z: 1 }, n: { x: 0, y: 1, z: 0 }, color: [0, 1, 0] },
-            { r: { x: 1, y: 0, z: 0 }, u: { x: 0, y: 1, z: 0 }, n: { x: 0, y: 0, z: 1 }, color: [0.15, 0.15, 1] },
-          ];
-          gl.uniform1f(uPart.alpha, 0.85);
           gl.bindVertexArray(torusMesh.vao);
-          for (const rd of ringDefs) {
+          for (let i = 0; i < RING_DEFS.length; i++) {
+            const rd = RING_DEFS[i];
+            const active = i === hoveredGizmoIdx || (activeDrag?.mode === 'rotate' && activeDrag.axisIdx === i);
             gl.uniformMatrix4fv(uPart.model, false, mat4FromBasis(center, rd.r, rd.u, rd.n, ringRad, ringRad));
             gl.uniform3f(uPart.color, rd.color[0], rd.color[1], rd.color[2]);
+            gl.uniform1f(uPart.alpha, active ? 1.0 : 0.82);
             gl.drawArrays(torusMesh.mode, 0, torusMesh.count);
             draws++;
           }

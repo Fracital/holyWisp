@@ -472,8 +472,8 @@ export function bootStudioWasmUi(): void {
   let rightDockWidth = 223;
   let explorerPct = 50;
 
-  // Toolbox state
-  let toolboxOpen = false;
+  // Toolbox state (open by default on Place Editor like native Roblox Studio)
+  let toolboxOpen = true;
   let toolboxTab: ToolboxTab = 'marketplace';
   let toolboxCat: ToolboxCategory = 'models';
   let toolboxQuery = '';
