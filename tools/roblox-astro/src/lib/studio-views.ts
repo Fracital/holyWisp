@@ -2040,7 +2040,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     id: 'terrain_editor',
     label: 'Terrain Editor',
     realStudioLabel: 'Terrain Editor',
-    host: 'utility-dock',
+    host: 'left-dock' as any,
     containerId: 'st-view-terrain-editor',
     ribbonAction: 'toggleTerrainToolsDockAction',
     status: 'PRESENT',
