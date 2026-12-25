@@ -155,14 +155,20 @@ jobs:
           cp build/release/holywisp build/release/holywisp-client README.md "$stage/"
           cp holywisp.conf.example "$stage/holywisp.conf"
           tar -C out -czf "out/holywisp-$PLATFORM.tar.gz" "holywisp-$PLATFORM"
-          tar -tzf "out/holywisp-$PLATFORM.tar.gz" | grep -Fx "holywisp-$PLATFORM/holywisp" >/dev/null
+          # Into a file first: a grep that stops at its first match closes the pipe and ends tar
+          # with EPIPE ("tar: stdout: write error", exit 2), which `pipefail` fails.
+          list="$(mktemp "${RUNNER_TEMP:-/tmp}/holywisp-archive.XXXXXX")"
+          trap 'rm -f "$list"' EXIT
+          tar -tzf "out/holywisp-$PLATFORM.tar.gz" > "$list"
+          grep -Fxq "holywisp-$PLATFORM/holywisp" "$list"
           rm -r "$stage"
           # The client alone, for a machine that only connects to Wisp servers.
           stage="out/holywisp-client-$PLATFORM"
           mkdir -p "$stage"
           cp build/release/holywisp-client README.md "$stage/"
           tar -C out -czf "out/holywisp-client-$PLATFORM.tar.gz" "holywisp-client-$PLATFORM"
-          tar -tzf "out/holywisp-client-$PLATFORM.tar.gz" | grep -Fx "holywisp-client-$PLATFORM/holywisp-client" >/dev/null
+          tar -tzf "out/holywisp-client-$PLATFORM.tar.gz" > "$list"
+          grep -Fxq "holywisp-client-$PLATFORM/holywisp-client" "$list"
           rm -r "$stage"
           # Record DT_NEEDED for each Linux binary so users can verify dynamic deps with one command.
           {
@@ -411,12 +417,18 @@ jobs:
             cp "build/cross-$PLATFORM/holywisp-client$EXT" "$stage/"
           fi
           cp holywisp.conf.example "$stage/holywisp.conf"
+          list="$(mktemp "${RUNNER_TEMP:-/tmp}/holywisp-archive.XXXXXX")"
+          trap 'rm -f "$list"' EXIT
           if [ "$ARCHIVE" = "zip" ]; then
             (cd build/stage && zip -rq "$OLDPWD/out/holywisp-$PLATFORM.zip" "holywisp-$PLATFORM")
-            unzip -Z1 "out/holywisp-$PLATFORM.zip" | grep -Fx "holywisp-$PLATFORM/holywisp$EXT" >/dev/null
+            # Into a file first: a grep that stops at its first match closes the pipe and ends
+            # unzip/tar with EPIPE, which `pipefail` fails.
+            unzip -Z1 "out/holywisp-$PLATFORM.zip" > "$list"
+            grep -Fxq "holywisp-$PLATFORM/holywisp$EXT" "$list"
           else
             tar -C build/stage -czf "out/holywisp-$PLATFORM.tar.gz" "holywisp-$PLATFORM"
-            tar -tzf "out/holywisp-$PLATFORM.tar.gz" | grep -Fx "holywisp-$PLATFORM/holywisp$EXT" >/dev/null
+            tar -tzf "out/holywisp-$PLATFORM.tar.gz" > "$list"
+            grep -Fxq "holywisp-$PLATFORM/holywisp$EXT" "$list"
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
