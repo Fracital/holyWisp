@@ -757,7 +757,8 @@ int luau_proto_decode_insns(const LuauProto *proto, uint8_t opcode_mode, LuauIns
 int64_t luau_insn_target_pc(const LuauInsn *ins) {
 	if (!ins) return -1;
 	int64_t delta = (ins->op == 67 /* JUMPX */) ? (int64_t)ins->e : (int64_t)ins->d;
-	return (int64_t)ins->pc + (int64_t)ins->size + delta;
+	/* In the Luau VM, jump offsets are always relative to pc + 1 (not pc + size). */
+	return (int64_t)ins->pc + 1 + delta;
 }
 
 /* ---- Optional libzstd via dlopen + CLI fallback + LZ4 block decoder ---- */

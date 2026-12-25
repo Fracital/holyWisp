@@ -1,5 +1,4 @@
--- Luau bytecode v7/t3 | opcode_mode=standard | protos=10 | bytes=4226/4226 | coverage=100.0% (391/397, partial=6, uncovered=0) | lift=partial
--- Lift partial reasons: unstructured JUMPIFNOTEQ (1), CALL multi-return (4), unstructured JUMPIF (1)
+-- Luau bytecode v7/t3 | opcode_mode=standard | protos=10 | bytes=4226/4226 | coverage=100.0% (397/397, partial=0, uncovered=0) | lift=full
 
 local v0 = game
 local v2 = "CorePackages"
@@ -43,13 +42,14 @@ local v9 = function(arg0)
 			local v4 = upval_2
 			local v4 = v4.IsLuobuServer
 			local v5 = Enum.TriStateBoolean.True
-			if v4 == v5 then -- LIFT PARTIAL: unstructured jump to pc=26
-			end
-			local v4 = upval_2
-			local v4 = v4.LuobuWhitelisted
-			local v5 = Enum.TriStateBoolean.False
-			if v4 == v5 then
-				local v3 = false
+			if v4 ~= v5 then
+				local v4 = upval_2
+				local v4 = v4.LuobuWhitelisted
+				local v5 = Enum.TriStateBoolean.False
+				if v4 == v5 then
+					local v3 = false
+				end
+				local v3 = true
 			end
 		end
 		v2.watermarkVisible = v3
@@ -187,7 +187,7 @@ local v9 = function(arg0)
 				local v18 = v5 * 450
 				local v14 = v14(v15, v16, v17, v18)
 				v13.Position = v14
-				local v11 = v11(v12, v13) -- LIFT PARTIAL: CALL multi-return
+				local v11 = v11(v12, v13)
 				local v9 = table.insert
 				v9(...)
 				local v10 = v2
@@ -217,7 +217,7 @@ local v9 = function(arg0)
 				local v18 = v19 + 1
 				local v14 = v14(v15, v16, v17, v18)
 				v13.Position = v14
-				local v11 = v11(v12, v13) -- LIFT PARTIAL: CALL multi-return
+				local v11 = v11(v12, v13)
 				local v9 = table.insert
 				v9(...)
 				local v10 = v2
@@ -247,7 +247,7 @@ local v9 = function(arg0)
 				local v18 = v19 + 225
 				local v14 = v14(v15, v16, v17, v18)
 				v13.Position = v14
-				local v11 = v11(v12, v13) -- LIFT PARTIAL: CALL multi-return
+				local v11 = v11(v12, v13)
 				local v9 = table.insert
 				v9(...)
 				local v10 = v2
@@ -277,7 +277,7 @@ local v9 = function(arg0)
 				local v18 = v19 + 226
 				local v14 = v14(v15, v16, v17, v18)
 				v13.Position = v14
-				local v11 = v11(v12, v13) -- LIFT PARTIAL: CALL multi-return
+				local v11 = v11(v12, v13)
 				local v9 = table.insert
 				v9(...)
 			end
@@ -370,8 +370,6 @@ local v9 = function(arg0)
 		local v8 = v8(v9, v10, v11)
 		v7.FullScreenFrame = v8
 		local v4 = v4(v5, v6, v7)
-		if not v4 then -- LIFT PARTIAL: unstructured jump to pc=143
-		end
 	end
 	local v4 = nil
 	return v4

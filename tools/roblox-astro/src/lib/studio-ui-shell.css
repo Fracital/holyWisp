@@ -2391,3 +2391,60 @@ html[data-studio-theme="dark"] .st-output-ctx-item:hover {
   color: var(--st-menu-muted);
   text-align: center;
 }
+
+/* Integrated module seam hosts (ribbon, viewport overlay, panels) */
+.st-integrated-ribbon-host {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  flex: 0 0 auto;
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+#studio-editor:has(#st-integrated-ribbon-host) > #st-ribbon-body {
+  display: none !important;
+}
+
+#studio-app:has(#studio-editor:not([hidden]) #st-integrated-ribbon-host) > .st-topbar {
+  display: none !important;
+}
+
+.st-integrated-viewport-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.st-integrated-viewport-host > * {
+  pointer-events: auto;
+}
+
+.st-integrated-panels-host {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 54%;
+  max-width: 680px;
+  min-width: 420px;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  border-left: 1px solid var(--st-dock-title-border);
+  z-index: 5;
+}
+
+/* When integrated studio-panels host is mounted, hide duplicate legacy docks */
+#st-workspace:has(#st-integrated-panels-host) > #st-right-col,
+#st-workspace:has(#st-integrated-panels-host) > #st-split-right,
+#st-workspace:has(#st-integrated-panels-host) #st-dock-output,
+#st-workspace:has(#st-integrated-panels-host) #st-split-output {
+  display: none !important;
+}
+
+#st-workspace:has(#st-integrated-panels-host) > .st-center-col {
+  flex: 1 1 46%;
+  min-width: 420px;
+}

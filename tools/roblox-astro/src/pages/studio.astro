@@ -76,8 +76,10 @@ import '../lib/studio-ui-shell.css';
     <script>
       import { bootStudioWasmUi } from '../lib/studio-wasm-ui';
       import { bootLuauVmBridge } from '../lib/luau-vm-bridge';
+      import { bootStudioIntegrator } from '../lib/studio-integrator';
       bootStudioWasmUi();
       void bootLuauVmBridge();
+      void bootStudioIntegrator();
     </script>
   </body>
 </html>

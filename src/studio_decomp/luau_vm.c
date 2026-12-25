@@ -164,6 +164,9 @@ struct LuauVM {
 	LVInstance **instances;
 	size_t inst_count;
 	size_t inst_cap;
+	char **services;
+	size_t svc_count;
+	size_t svc_cap;
 	uint32_t next_inst_id;
 	uint32_t dom_op_count;
 	uint32_t step_limit;
@@ -172,6 +175,25 @@ struct LuauVM {
 	LuauStrBuf output;
 	char error[256];
 };
+
+static void record_service(LuauVM *vm, const char *name) {
+	if (!vm || !name || !name[0]) return;
+	for (size_t i = 0; i < vm->svc_count; i++) {
+		if (strcmp(vm->services[i], name) == 0) return;
+	}
+	if (vm->svc_count == vm->svc_cap) {
+		size_t nc = vm->svc_cap ? vm->svc_cap * 2 : 16;
+		char **ns = (char **)realloc(vm->services, nc * sizeof(char *));
+		if (!ns) return;
+		vm->services = ns;
+		vm->svc_cap = nc;
+	}
+	size_t n = strlen(name);
+	char *dup = (char *)malloc(n + 1);
+	if (!dup) return;
+	memcpy(dup, name, n + 1);
+	vm->services[vm->svc_count++] = dup;
+}
 
 static char *vm_strdup(const char *s) {
 	if (!s) s = "";
@@ -268,7 +290,7 @@ static LVValue tbl_get(const LVTable *t, const char *key) {
 }
 
 static void record_dom_op_prefix(LuauVM *vm) {
-	if (vm->dom_op_count > 0) luau_sb_append(&vm->dom_ops, ",");
+	if (vm->dom_ops.len > 0) luau_sb_append(&vm->dom_ops, ",");
 	vm->dom_op_count++;
 }
 
@@ -455,6 +477,7 @@ static int fn_tonumber(LuauVM *vm, LVValue *self, LVValue *args, int argc, LVVal
 static int fn_game_get_service(LuauVM *vm, LVValue *self, LVValue *args, int argc, LVValue *out) {
 	(void)self;
 	const char *sn = (argc >= 1 && args[0].type == LV_STR) ? args[0].u.str : "UnknownService";
+	record_service(vm, sn);
 	record_dom_op_prefix(vm);
 	luau_sb_append(&vm->dom_ops, "{\"op\":\"getService\",\"name\":");
 	luau_sb_append_json_str(&vm->dom_ops, sn);
@@ -810,6 +833,8 @@ HW_VM_EXPORT void luau_vm_free(LuauVM *vm) {
 		free(vm->instances[i]);
 	}
 	free(vm->instances);
+	for (size_t i = 0; i < vm->svc_count; i++) free(vm->services[i]);
+	free(vm->services);
 	if (vm->globals) {
 		for (size_t i = 0; i < vm->globals->count; i++) {
 			free(vm->globals->entries[i].key);
@@ -954,6 +979,7 @@ HW_VM_EXPORT char *luau_vm_eval_source(LuauVM *vm, const char *src, size_t len) 
 	const char *p = copy;
 	char arg[128];
 	while ((p = scan_call_str(p, end, "GetService(", arg, sizeof(arg))) != NULL) {
+		record_service(vm, arg);
 		record_dom_op_prefix(vm);
 		luau_sb_append(&vm->dom_ops, "{\"op\":\"getService\",\"name\":");
 		luau_sb_append_json_str(&vm->dom_ops, arg);
@@ -1019,6 +1045,65 @@ HW_VM_EXPORT char *luau_vm_drain_dom_ops(LuauVM *vm) {
 	luau_sb_printf(&out, "[%s]", vm->dom_ops.data ? vm->dom_ops.data : "");
 	vm->dom_ops.len = 0;
 	if (vm->dom_ops.data) vm->dom_ops.data[0] = '\0';
+	return out.data;
+}
+
+HW_VM_EXPORT char *luau_vm_instances_json(const LuauVM *vm) {
+	LuauStrBuf out;
+	luau_sb_init(&out);
+	if (!vm) {
+		luau_sb_append(&out, "[]");
+		return out.data;
+	}
+	luau_sb_append(&out, "[");
+	for (size_t i = 0; i < vm->inst_count; i++) {
+		const LVInstance *inst = vm->instances[i];
+		if (i > 0) luau_sb_append(&out, ",");
+		luau_sb_printf(&out, "{\"id\":%u,\"parentId\":%u,\"className\":", inst->id, inst->parent_id);
+		luau_sb_append_json_str(&out, inst->class_name);
+		luau_sb_append(&out, ",\"name\":");
+		luau_sb_append_json_str(&out, inst->name);
+		luau_sb_append(&out, ",\"props\":{");
+		if (inst->props) {
+			for (size_t j = 0; j < inst->props->count; j++) {
+				if (j > 0) luau_sb_append(&out, ",");
+				luau_sb_append_json_str(&out, inst->props->entries[j].key);
+				luau_sb_append(&out, ":");
+				char vbuf[256];
+				lv_to_cstr(&inst->props->entries[j].val, vbuf, sizeof(vbuf));
+				luau_sb_append_json_str(&out, vbuf);
+			}
+		}
+		luau_sb_append(&out, "}}");
+	}
+	luau_sb_append(&out, "]");
+	return out.data;
+}
+
+HW_VM_EXPORT char *luau_vm_services_json(const LuauVM *vm) {
+	LuauStrBuf out;
+	luau_sb_init(&out);
+	if (!vm) {
+		luau_sb_append(&out, "[]");
+		return out.data;
+	}
+	luau_sb_append(&out, "[");
+	for (size_t i = 0; i < vm->svc_count; i++) {
+		if (i > 0) luau_sb_append(&out, ",");
+		luau_sb_append_json_str(&out, vm->services[i]);
+	}
+	luau_sb_append(&out, "]");
+	return out.data;
+}
+
+HW_VM_EXPORT char *luau_vm_output_json(const LuauVM *vm) {
+	LuauStrBuf out;
+	luau_sb_init(&out);
+	if (!vm) {
+		luau_sb_append(&out, "[]");
+		return out.data;
+	}
+	luau_sb_printf(&out, "[%s]", vm->output.data ? vm->output.data : "");
 	return out.data;
 }
 

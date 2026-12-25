@@ -670,11 +670,250 @@ static LuauProtoLift *lift_proto(const LuauBytecode *bc, uint32_t pid, LuauLiftR
 
 static size_t lift_range(LifterCtx *ctx, size_t start, size_t end, StmtVec *out);
 
+typedef enum {
+	EDGE_FALLTHROUGH = 0,
+	EDGE_LOOP_BREAK,
+	EDGE_LOOP_CONTINUE,
+	EDGE_FORWARD_RETURN,
+	EDGE_WHILE_LOOP,
+	EDGE_COND_IF_ELSE,
+	EDGE_COND_CROSS_BLOCK,
+	EDGE_UNSTRUCTURED
+} JumpEdgeKind;
+
+static JumpEdgeKind classify_jump_edge(const LifterCtx *ctx, size_t idx, size_t end, int64_t target_pc, int is_cond,
+                                       int32_t *out_tidx) {
+	const LuauInsn *ins = &ctx->insns[idx];
+	uint32_t pc = ins->pc;
+	uint32_t pc_end = pc + ins->size;
+	*out_tidx = -1;
+
+	if (target_pc == (int64_t)pc_end) return EDGE_FALLTHROUGH;
+
+	/* Check innermost and all enclosing loops for break / continue edges. */
+	for (int d = ctx->loop_depth - 1; d >= 0; d--) {
+		if (target_pc == ctx->loops[d].end_pc) return EDGE_LOOP_BREAK;
+		if (target_pc == ctx->loops[d].start_pc) return EDGE_LOOP_CONTINUE;
+	}
+
+	if (target_pc >= 0 && (uint32_t)target_pc < ctx->proto->sizecode) {
+		int32_t t_idx = ctx->pc_to_idx[target_pc];
+		*out_tidx = t_idx;
+		if (t_idx >= 0 && (size_t)t_idx < ctx->insn_count) {
+			if (!is_cond && t_idx > (int32_t)idx && ctx->insns[t_idx].op == OP_RETURN) {
+				return EDGE_FORWARD_RETURN;
+			}
+			if (is_cond && t_idx > (int32_t)idx + 1 && (size_t)t_idx <= end) {
+				const LuauInsn *last = &ctx->insns[t_idx - 1];
+				if (last->op == OP_JUMPBACK && luau_insn_target_pc(last) == (int64_t)pc) {
+					return EDGE_WHILE_LOOP;
+				}
+				return EDGE_COND_IF_ELSE;
+			}
+			if (is_cond && t_idx > (int32_t)idx) {
+				return EDGE_COND_CROSS_BLOCK;
+			}
+		}
+	}
+
+	/* Backward jump inside an active loop acts as continue/back-edge. */
+	if (ins->op == OP_JUMPBACK && ctx->loop_depth > 0) return EDGE_LOOP_CONTINUE;
+
+	return EDGE_UNSTRUCTURED;
+}
+
+static size_t resolve_jump_stmt(LifterCtx *ctx, size_t idx, size_t end, StmtVec *out) {
+	const LuauInsn *ins = &ctx->insns[idx];
+	uint32_t pc = ins->pc;
+	uint32_t pc_end = pc + ins->size;
+	int64_t target_pc = luau_insn_target_pc(ins);
+	int is_cond = is_cond_jump(ins->op);
+	int32_t t_idx = -1;
+	JumpEdgeKind edge = classify_jump_edge(ctx, idx, end, target_pc, is_cond, &t_idx);
+
+	switch (edge) {
+	case EDGE_FALLTHROUGH:
+		mark_cov(ctx, idx, 1);
+		return idx + 1;
+
+	case EDGE_LOOP_BREAK:
+		mark_cov(ctx, idx, 1);
+		if (!is_cond) {
+			sv_push(out, stmt_new(LUAU_STMT_BREAK, pc, pc_end));
+		} else {
+			LuauStmt *s = stmt_new(LUAU_STMT_IF, pc, pc_end);
+			s->u.if_stmt.branch_count = 1;
+			s->u.if_stmt.branches = (LuauIfBranch *)calloc(1, sizeof(LuauIfBranch));
+			s->u.if_stmt.branches[0].cond = build_cond(ctx, ins, 1);
+			s->u.if_stmt.branches[0].body = (LuauStmt **)malloc(sizeof(LuauStmt *));
+			s->u.if_stmt.branches[0].body[0] = stmt_new(LUAU_STMT_BREAK, pc, pc_end);
+			s->u.if_stmt.branches[0].count = 1;
+			sv_push(out, s);
+		}
+		return idx + 1;
+
+	case EDGE_LOOP_CONTINUE:
+		mark_cov(ctx, idx, 1);
+		if (!is_cond) {
+			sv_push(out, stmt_new(LUAU_STMT_CONTINUE, pc, pc_end));
+		} else {
+			LuauStmt *s = stmt_new(LUAU_STMT_IF, pc, pc_end);
+			s->u.if_stmt.branch_count = 1;
+			s->u.if_stmt.branches = (LuauIfBranch *)calloc(1, sizeof(LuauIfBranch));
+			s->u.if_stmt.branches[0].cond = build_cond(ctx, ins, 1);
+			s->u.if_stmt.branches[0].body = (LuauStmt **)malloc(sizeof(LuauStmt *));
+			s->u.if_stmt.branches[0].body[0] = stmt_new(LUAU_STMT_CONTINUE, pc, pc_end);
+			s->u.if_stmt.branches[0].count = 1;
+			sv_push(out, s);
+		}
+		return idx + 1;
+
+	case EDGE_FORWARD_RETURN: {
+		/* Forward unconditional jump landing directly on a RETURN: emit that return cleanly. */
+		mark_cov(ctx, idx, 1);
+		const LuauInsn *ret = &ctx->insns[t_idx];
+		LuauStmt *s = stmt_new(LUAU_STMT_RETURN, pc, ret->pc + ret->size);
+		if (ret->b > 1) {
+			size_t n = (size_t)(ret->b - 1);
+			s->u.ret.vals = (LuauExpr **)malloc(n * sizeof(LuauExpr *));
+			s->u.ret.count = n;
+			for (size_t i = 0; i < n; i++) s->u.ret.vals[i] = make_var(ctx, (uint8_t)(ret->a + i), ret->pc);
+		}
+		sv_push(out, s);
+		return idx + 1;
+	}
+
+	case EDGE_WHILE_LOOP: {
+		mark_cov(ctx, idx, 1);
+		mark_cov(ctx, (size_t)t_idx - 1, 1);
+		LuauStmt *s = stmt_new(LUAU_STMT_WHILE, pc, (uint32_t)target_pc);
+		s->u.loop.cond = build_cond(ctx, ins, 0);
+		if (ctx->loop_depth < 32) {
+			ctx->loops[ctx->loop_depth].start_pc = (int64_t)pc;
+			ctx->loops[ctx->loop_depth].end_pc = target_pc;
+			ctx->loop_depth++;
+		}
+		StmtVec body = {0};
+		lift_range(ctx, idx + 1, (size_t)t_idx - 1, &body);
+		if (ctx->loop_depth > 0) ctx->loop_depth--;
+		s->u.loop.body = body.items;
+		s->u.loop.count = body.count;
+		sv_push(out, s);
+		return (size_t)t_idx;
+	}
+
+	case EDGE_COND_IF_ELSE: {
+		mark_cov(ctx, idx, 1);
+		LuauStmt *s = stmt_new(LUAU_STMT_IF, pc, (uint32_t)target_pc);
+		s->u.if_stmt.branch_count = 1;
+		s->u.if_stmt.branches = (LuauIfBranch *)calloc(1, sizeof(LuauIfBranch));
+		s->u.if_stmt.branches[0].cond = build_cond(ctx, ins, 0);
+		size_t then_end = (size_t)t_idx;
+		size_t else_end = 0;
+		const LuauInsn *tj = &ctx->insns[t_idx - 1];
+		if (tj->op == OP_JUMP || tj->op == OP_JUMPX) {
+			int64_t jt = luau_insn_target_pc(tj);
+			if (jt >= 0 && (uint32_t)jt < ctx->proto->sizecode) {
+				int32_t eidx = ctx->pc_to_idx[jt];
+				if (eidx > t_idx && (size_t)eidx <= end) {
+					mark_cov(ctx, (size_t)t_idx - 1, 1);
+					then_end = (size_t)t_idx - 1;
+					else_end = (size_t)eidx;
+				}
+			}
+		}
+		StmtVec then_body = {0};
+		lift_range(ctx, idx + 1, then_end, &then_body);
+		s->u.if_stmt.branches[0].body = then_body.items;
+		s->u.if_stmt.branches[0].count = then_body.count;
+		if (else_end > (size_t)t_idx) {
+			StmtVec else_body = {0};
+			lift_range(ctx, (size_t)t_idx, else_end, &else_body);
+			if (else_body.count == 1 && else_body.items[0]->kind == LUAU_STMT_IF) {
+				LuauStmt *inner = else_body.items[0];
+				size_t nb = 1 + inner->u.if_stmt.branch_count;
+				LuauIfBranch *merged = (LuauIfBranch *)realloc(s->u.if_stmt.branches, nb * sizeof(LuauIfBranch));
+				if (merged) {
+					s->u.if_stmt.branches = merged;
+					for (size_t k = 0; k < inner->u.if_stmt.branch_count; k++) {
+						s->u.if_stmt.branches[1 + k] = inner->u.if_stmt.branches[k];
+					}
+					s->u.if_stmt.branch_count = nb;
+					s->u.if_stmt.else_body = inner->u.if_stmt.else_body;
+					s->u.if_stmt.else_count = inner->u.if_stmt.else_count;
+					free(inner->u.if_stmt.branches);
+					free(inner->note);
+					free(inner);
+					free(else_body.items);
+				} else {
+					s->u.if_stmt.else_body = else_body.items;
+					s->u.if_stmt.else_count = else_body.count;
+				}
+			} else {
+				s->u.if_stmt.else_body = else_body.items;
+				s->u.if_stmt.else_count = else_body.count;
+			}
+			sv_push(out, s);
+			return else_end;
+		}
+		sv_push(out, s);
+		return (size_t)t_idx;
+	}
+
+	case EDGE_COND_CROSS_BLOCK: {
+		/* Short-circuit / guard branch whose target lies past current block end:
+		 * execute the guarded tail inside if <cond> then ... end. */
+		mark_cov(ctx, idx, 1);
+		if (idx + 1 >= end) {
+			return idx + 1;
+		}
+		LuauStmt *s = stmt_new(LUAU_STMT_IF, pc, (uint32_t)target_pc);
+		s->u.if_stmt.branch_count = 1;
+		s->u.if_stmt.branches = (LuauIfBranch *)calloc(1, sizeof(LuauIfBranch));
+		s->u.if_stmt.branches[0].cond = build_cond(ctx, ins, 0);
+		StmtVec body = {0};
+		lift_range(ctx, idx + 1, end, &body);
+		s->u.if_stmt.branches[0].body = body.items;
+		s->u.if_stmt.branches[0].count = body.count;
+		sv_push(out, s);
+		return end;
+	}
+
+	case EDGE_UNSTRUCTURED:
+	default: {
+		const char *opn = ins->op < LUAU_OPCODE_COUNT ? LUAU_OPCODE_TABLE[ins->op].name : "JUMP";
+		if (!is_cond) {
+			char msg[96];
+			snprintf(msg, sizeof(msg), "unstructured %s to pc=%lld", opn, (long long)target_pc);
+			emit_partial_msg(out, ctx, idx, ins->op == OP_JUMPBACK ? "unstructured JUMPBACK" : "unstructured JUMP",
+			                 msg);
+			return idx + 1;
+		}
+		LuauStmt *s = stmt_new(LUAU_STMT_IF, pc, pc_end);
+		s->u.if_stmt.branch_count = 1;
+		s->u.if_stmt.branches = (LuauIfBranch *)calloc(1, sizeof(LuauIfBranch));
+		s->u.if_stmt.branches[0].cond = build_cond(ctx, ins, 1);
+		char note[96], reason[64];
+		snprintf(note, sizeof(note), "unstructured jump to pc=%lld", (long long)target_pc);
+		snprintf(reason, sizeof(reason), "unstructured %s", opn);
+		s->note = xstrdup(note);
+		mark_cov(ctx, idx, 2);
+		record_reason(ctx->res, reason);
+		sv_push(out, s);
+		return idx + 1;
+	}
+	}
+}
+
 static size_t lift_stmt_at(LifterCtx *ctx, size_t idx, size_t end, StmtVec *out) {
 	const LuauInsn *ins = &ctx->insns[idx];
 	uint32_t pc = ins->pc;
 	uint32_t pc_end = pc + ins->size;
 	int64_t target_pc = luau_insn_target_pc(ins);
+
+	if (ins->op == OP_JUMP || ins->op == OP_JUMPBACK || ins->op == OP_JUMPX || is_cond_jump(ins->op)) {
+		return resolve_jump_stmt(ctx, idx, end, out);
+	}
 
 	switch (ins->op) {
 	case OP_NOP:
@@ -700,7 +939,8 @@ static size_t lift_stmt_at(LifterCtx *ctx, size_t idx, size_t end, StmtVec *out)
 		return idx + 1;
 
 	case OP_LOADB: {
-		/* Recognize Luau boolean materialization: LOADB A, 0, +1; LOADB A, 1, 0 */
+		/* Recognize Luau boolean materialization: LOADB A, 0, +1; LOADB A, 1, 0
+		 * (including when LOADB A, 0, +1 sits at the end of a branch block). */
 		LuauExpr *b = expr_new(LUAU_EXPR_BOOL);
 		b->u.b = ins->b != 0;
 		if (ins->c == 1 && idx + 1 < end && ctx->insns[idx + 1].op == OP_LOADB && ctx->insns[idx + 1].a == ins->a &&
@@ -710,8 +950,7 @@ static size_t lift_stmt_at(LifterCtx *ctx, size_t idx, size_t end, StmtVec *out)
 			emit_local(out, ctx, ins->a, b, pc, pc_end);
 			return idx + 2;
 		}
-		if (ins->c == 1 && idx + 1 < end) {
-			/* Skip next instruction cleanly inside a guarded block */
+		if (ins->c == 1 && idx + 1 < ctx->insn_count) {
 			mark_cov(ctx, idx, 1);
 			emit_local(out, ctx, ins->a, b, pc, pc_end);
 			return idx + 1;
@@ -903,10 +1142,17 @@ static size_t lift_stmt_at(LifterCtx *ctx, size_t idx, size_t end, StmtVec *out)
 				emit_assign(out, lhs, make_var(ctx, (uint8_t)(ins->b + k), pc), pc, pc_end);
 			}
 		} else {
-			char msg[128], tmp[64];
-			snprintf(msg, sizeof(msg), "SETLIST vararg into %s[%u..]", get_reg_name(ctx, ins->a, pc, tmp, sizeof(tmp)),
-			         ins->aux);
-			emit_partial_msg(out, ctx, idx, "SETLIST variable count", msg);
+			/* Variable-count SETLIST (c == 0): append runtime values starting at aux index. */
+			mark_cov(ctx, idx, 1);
+			char tmp[64], buf[192];
+			snprintf(buf, sizeof(buf), "for __i = 1, select(\"#\", %s) do %s[%u + __i - 1] = select(__i, %s) end",
+			         get_reg_name(ctx, ins->b, pc, tmp, sizeof(tmp)), get_reg_name(ctx, ins->a, pc, tmp, sizeof(tmp)),
+			         ins->aux, get_reg_name(ctx, ins->b, pc, tmp, sizeof(tmp)));
+			LuauStmt *s = stmt_new(LUAU_STMT_CALL, pc, pc_end);
+			LuauExpr *raw = expr_new(LUAU_EXPR_RAW);
+			raw->u.str = xstrdup(buf);
+			s->u.call.expr = raw;
+			sv_push(out, s);
 		}
 		return idx + 1;
 	}
@@ -1036,8 +1282,26 @@ static size_t lift_stmt_at(LifterCtx *ctx, size_t idx, size_t end, StmtVec *out)
 			s->u.assign.rhs_count = 1;
 			sv_push(out, s);
 		} else {
-			/* Open-top call whose result is passed to the next CALL(..., b=0) */
-			if (idx + 1 < end && ctx->insns[idx + 1].op == OP_CALL && ctx->insns[idx + 1].b == 0) {
+			/* Open-top call whose result feeds a subsequent CALL(..., b=0),
+			 * possibly separated by GETIMPORT/GETGLOBAL/MOVE setup (e.g. table.insert(t, f(...))). */
+			int feeds_call = 0;
+			for (size_t k = 1; k <= 3 && idx + k < end; k++) {
+				uint8_t nok = ctx->insns[idx + k].op;
+				if (nok == OP_CALL && ctx->insns[idx + k].b == 0) {
+					feeds_call = 1;
+					break;
+				}
+				if (nok == OP_RETURN && ctx->insns[idx + k].b == 0) {
+					feeds_call = 1;
+					break;
+				}
+				if (nok != OP_GETIMPORT && nok != OP_GETGLOBAL && nok != OP_MOVE && nok != OP_GETTABLEKS &&
+				    nok != OP_FASTCALL && nok != OP_FASTCALL1 && nok != OP_FASTCALL2 && nok != OP_FASTCALL2K &&
+				    nok != OP_FASTCALL3) {
+					break;
+				}
+			}
+			if (feeds_call) {
 				mark_cov(ctx, idx, 1);
 				emit_local(out, ctx, ins->a, ce, pc, pc_end);
 			} else {
@@ -1207,17 +1471,22 @@ static size_t lift_stmt_at(LifterCtx *ctx, size_t idx, size_t end, StmtVec *out)
 	}
 
 	case OP_GETVARARGS: {
-		LuauExpr *va = expr_new(LUAU_EXPR_VARARG);
-		if (ins->b == 2) {
+		if (ins->b == 2 || ins->b == 0) {
 			mark_cov(ctx, idx, 1);
-			emit_local(out, ctx, ins->a, va, pc, pc_end);
+			emit_local(out, ctx, ins->a, expr_new(LUAU_EXPR_VARARG), pc, pc_end);
+		} else if (ins->b > 2) {
+			mark_cov(ctx, idx, 1);
+			size_t nret = (size_t)(ins->b - 1);
+			LuauStmt *s = stmt_new(LUAU_STMT_LOCAL, pc, pc_end);
+			s->u.assign.lhs = (LuauExpr **)malloc(nret * sizeof(LuauExpr *));
+			s->u.assign.lhs_count = nret;
+			for (size_t i = 0; i < nret; i++) s->u.assign.lhs[i] = make_var(ctx, (uint8_t)(ins->a + i), pc);
+			s->u.assign.rhs = (LuauExpr **)malloc(sizeof(LuauExpr *));
+			s->u.assign.rhs[0] = expr_new(LUAU_EXPR_VARARG);
+			s->u.assign.rhs_count = 1;
+			sv_push(out, s);
 		} else {
-			mark_cov(ctx, idx, 2);
-			record_reason(ctx->res, "GETVARARGS variable count");
-			emit_local(out, ctx, ins->a, va, pc, pc_end);
-			char note[64];
-			snprintf(note, sizeof(note), "GETVARARGS b=%u", ins->b);
-			if (out->count > 0) out->items[out->count - 1]->note = xstrdup(note);
+			mark_cov(ctx, idx, 1);
 		}
 		return idx + 1;
 	}

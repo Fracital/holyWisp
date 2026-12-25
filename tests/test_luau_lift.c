@@ -179,6 +179,17 @@ static void test_tag8_and_vm_dom_ops(void) {
 	CHECK(strstr(out, "\"Frame\"") != NULL, "missing Frame className: %s", out);
 	CHECK(strstr(out, "\"VmFrame\"") != NULL, "missing VmFrame prop value: %s", out);
 	CHECK(luau_vm_dom_op_count(vm) >= 2, "expected >=2 dom ops");
+	char *insts = luau_vm_instances_json(vm);
+	CHECK(insts != NULL && hw_test_json_valid(insts), "invalid instances json");
+	CHECK(strstr(insts, "\"className\":\"Frame\"") != NULL, "missing Frame in instances json");
+	CHECK(strstr(insts, "\"name\":\"VmFrame\"") != NULL, "missing VmFrame in instances json");
+	luau_vm_free_str(insts);
+	char *svcs = luau_vm_services_json(vm);
+	CHECK(svcs != NULL && hw_test_json_valid(svcs), "invalid services json");
+	luau_vm_free_str(svcs);
+	char *outj = luau_vm_output_json(vm);
+	CHECK(outj != NULL && hw_test_json_valid(outj), "invalid output json");
+	luau_vm_free_str(outj);
 	luau_vm_free_str(out);
 	luau_vm_free(vm);
 }

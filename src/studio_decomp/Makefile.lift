@@ -88,7 +88,7 @@ $(LIFT_EMCC_JS): $(LIFT_LIB_SRCS) luau_bc.h luau_lift.h luau_print.h luau_lift_a
 		-s ALLOW_MEMORY_GROWTH=1 \
 		-s STACK_SIZE=1048576 \
 		-s INITIAL_MEMORY=16777216 \
-		-s "EXPORTED_FUNCTIONS=['_luau_lift_alloc','_luau_lift_free','_luau_lift_bytes','_luau_lift_string','_luau_lift_stats_json','_luau_lift_version','_luau_vm_new','_luau_vm_free','_luau_vm_load','_luau_vm_call','_luau_vm_string','_luau_vm_eval_source','_luau_vm_drain_dom_ops','_luau_vm_error','_luau_vm_free_str','_luau_vm_version','_luau_vm_dom_op_count','_malloc','_free']" \
+		-s "EXPORTED_FUNCTIONS=['_luau_lift_alloc','_luau_lift_free','_luau_lift_bytes','_luau_lift_string','_luau_lift_stats_json','_luau_lift_version','_luau_vm_new','_luau_vm_free','_luau_vm_load','_luau_vm_call','_luau_vm_string','_luau_vm_eval_source','_luau_vm_drain_dom_ops','_luau_vm_instances_json','_luau_vm_services_json','_luau_vm_output_json','_luau_vm_error','_luau_vm_free_str','_luau_vm_version','_luau_vm_dom_op_count','_malloc','_free']" \
 		-s "EXPORTED_RUNTIME_METHODS=['UTF8ToString','stringToUTF8','HEAPU8']" \
 		-s ENVIRONMENT=web,worker,node \
 		-o $@

@@ -34,6 +34,11 @@ char *luau_vm_eval_source(LuauVM *vm, const char *src, size_t len);
 /* Drain accumulated DOM command JSON array and reset the buffer. */
 char *luau_vm_drain_dom_ops(LuauVM *vm);
 
+/* Structured runtime state accessors for Studio Explorer, Properties, Output, and Viewport. */
+char *luau_vm_instances_json(const LuauVM *vm);
+char *luau_vm_services_json(const LuauVM *vm);
+char *luau_vm_output_json(const LuauVM *vm);
+
 /* Return last error message (never NULL). */
 const char *luau_vm_error(const LuauVM *vm);
 

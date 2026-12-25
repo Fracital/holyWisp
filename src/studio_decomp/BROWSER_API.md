@@ -36,6 +36,10 @@ Build settings:
 | `_luau_vm_call` | `(vm: number, protoId: number, argsJsonPtr: number) => number` | Execute proto and return JSON `{ ok, steps, result, output, dom_ops }`. |
 | `_luau_vm_string` | `(vm: number, ptr: number, len: number) => number` | Load and run main proto in one call. |
 | `_luau_vm_drain_dom_ops` | `(vm: number) => number` | Drain recorded DOM command JSON array and reset buffer. |
+| `_luau_vm_eval_source` | `(vm: number, ptr: number, len: number) => number` | Source-mode loader: scan and execute core Roblox API calls (`GetService`, `Instance.new`, `Define/GetFast*`) from plaintext Luau source. |
+| `_luau_vm_instances_json` | `(vm: number) => number` | Return JSON array of live instances: `[{ id, parentId, className, name, props: { ... } }]` for Explorer, Properties, and Viewport. |
+| `_luau_vm_services_json` | `(vm: number) => number` | Return JSON array of unique service names requested via `GetService`. |
+| `_luau_vm_output_json` | `(vm: number) => number` | Return JSON array of `print` / `warn` output lines for the Output console. |
 | `_luau_vm_error` | `(vm: number) => number` | Return last error string pointer. |
 | `_luau_vm_free_str` | `(ptr: number) => void` | Free a string returned by VM exports. |
 | `_luau_vm_version` | `() => number` | Return static version string (`luau_vm/1.0.0`). |

@@ -1,0 +1,455 @@
+/* Roblox Studio Ribbon Stylesheet
+ * Reuses --st-* theme variables from studio-ui-shell.css with self-contained fallbacks.
+ * Supports Light and Dark themes via html[data-studio-theme] or .sr-root[data-theme].
+ */
+
+.sr-root {
+  --sr-font: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
+  --sr-tabstrip-bg: var(--st-tabstrip-bg, #f3f3f3);
+  --sr-ribbon-bg: var(--st-ribbon-bg, #ffffff);
+  --sr-ribbon-border: var(--st-ribbon-border, #e3e3e3);
+  --sr-file-bg: var(--st-file-bg, #92b5ef);
+  --sr-file-hover: var(--st-file-hover, #7aa5e8);
+  --sr-file-fg: var(--st-file-fg, #1b2230);
+  --sr-tab-active-bg: var(--st-tab-active-bg, #ffffff);
+  --sr-tab-active-fg: var(--st-tab-active-fg, #2b579a);
+  --sr-tab-inactive-bg: var(--st-tab-inactive-bg, #f3f3f3);
+  --sr-tab-inactive-fg: var(--st-tab-inactive-fg, #000000);
+  --sr-tab-hover-bg: var(--st-tab-hover-bg, #e7e7e7);
+  --sr-fg: var(--st-fg, #1f1f1f);
+  --sr-muted: var(--st-muted, #61656b);
+  --sr-btn-hover: var(--st-btn-hover, #e5f1fb);
+  --sr-btn-active-bg: var(--st-btn-active-bg, #cfe4fa);
+  --sr-btn-active-border: var(--st-btn-active-border, #2b579a);
+  --sr-btn-active-fg: var(--st-btn-active-fg, #0f2238);
+  --sr-group-label-fg: var(--st-group-label-fg, #6a6a6a);
+  --sr-group-sep: var(--st-group-sep, #e3e3e3);
+  --sr-badge-bg: rgba(0, 0, 0, 0.05);
+  --sr-badge-border: var(--st-ribbon-border, #d4d4d4);
+  --sr-play-dot: #2ea043;
+  --sr-pause-dot: #d29922;
+
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  font-family: var(--sr-font);
+  font-size: 12px;
+  line-height: 1.25;
+  color: var(--sr-fg);
+  background: var(--sr-ribbon-bg);
+  user-select: none;
+  box-sizing: border-box;
+}
+
+.sr-root *,
+.sr-root *::before,
+.sr-root *::after {
+  box-sizing: border-box;
+}
+
+.sr-root[data-theme="dark"] {
+  --sr-tabstrip-bg: #353535;
+  --sr-ribbon-bg: #2e2e2e;
+  --sr-ribbon-border: #222222;
+  --sr-file-bg: #353535;
+  --sr-file-hover: #2e2e2e;
+  --sr-file-fg: #ffffff;
+  --sr-tab-active-bg: #2e2e2e;
+  --sr-tab-active-fg: #e5e5e5;
+  --sr-tab-inactive-bg: #353535;
+  --sr-tab-inactive-fg: #aaaaaa;
+  --sr-tab-hover-bg: #2e2e2e;
+  --sr-fg: #cccccc;
+  --sr-muted: #9e9e9e;
+  --sr-btn-hover: #252525;
+  --sr-btn-active-bg: #1d4b73;
+  --sr-btn-active-border: #35b5ff;
+  --sr-btn-active-fg: #ffffff;
+  --sr-group-label-fg: #aaaaaa;
+  --sr-group-sep: #222222;
+  --sr-badge-bg: rgba(255, 255, 255, 0.06);
+  --sr-badge-border: #444444;
+}
+
+/* ============================================================
+ * Top Strip (26px) - FILE + QAB + Tabs + Live State Indicators
+ * ============================================================ */
+.sr-topbar {
+  flex: 0 0 26px;
+  height: 26px;
+  display: flex;
+  align-items: flex-end;
+  background: var(--sr-tabstrip-bg);
+  border-bottom: 1px solid var(--sr-ribbon-border);
+  position: relative;
+  z-index: 4;
+}
+
+.sr-file-btn {
+  flex: 0 0 56px;
+  width: 56px;
+  height: 25px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: var(--sr-file-bg);
+  color: var(--sr-file-fg);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sr-file-btn:hover {
+  background: var(--sr-file-hover);
+}
+
+.sr-qab {
+  display: flex;
+  align-items: center;
+  height: 25px;
+  padding: 0 5px;
+  gap: 2px;
+  border-right: 1px solid var(--sr-ribbon-border);
+  margin-right: 4px;
+}
+
+.sr-qab-btn {
+  width: 22px;
+  height: 22px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--sr-fg);
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.sr-qab-btn:hover:not(:disabled) {
+  background: var(--sr-btn-hover);
+  border-color: var(--sr-ribbon-border);
+}
+
+.sr-qab-btn.is-active {
+  background: var(--sr-btn-active-bg);
+  border-color: var(--sr-btn-active-border);
+}
+
+.sr-qab-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+  pointer-events: none;
+}
+
+.sr-qab-btn img {
+  width: 16px;
+  height: 16px;
+  display: block;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.sr-tabs {
+  display: flex;
+  align-items: flex-end;
+  height: 25px;
+  gap: 1px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.sr-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.sr-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  background: var(--sr-tab-inactive-bg);
+  color: var(--sr-tab-inactive-fg);
+  height: 25px;
+  padding: 0 12px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.015em;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sr-tab:hover {
+  background: var(--sr-tab-hover-bg);
+}
+
+.sr-tab[aria-selected="true"] {
+  background: var(--sr-tab-active-bg);
+  color: var(--sr-tab-active-fg);
+  border-color: var(--sr-ribbon-border);
+  margin-bottom: -1px;
+  height: 26px;
+  z-index: 2;
+}
+
+.sr-topbar-spacer {
+  flex: 1 1 auto;
+  min-width: 8px;
+}
+
+.sr-status-strip {
+  display: flex;
+  align-items: center;
+  height: 25px;
+  gap: 6px;
+  padding: 0 8px 0 4px;
+  flex: 0 0 auto;
+}
+
+.sr-pill {
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--sr-badge-border);
+  border-radius: 2px;
+  background: var(--sr-badge-bg);
+  color: var(--sr-muted);
+  font-size: 10.5px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.sr-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sr-muted);
+  flex: 0 0 6px;
+}
+
+.sr-pill.is-playing {
+  color: var(--sr-fg);
+  border-color: var(--sr-play-dot);
+}
+
+.sr-pill.is-playing .sr-pill-dot {
+  background: var(--sr-play-dot);
+}
+
+.sr-pill.is-paused {
+  color: var(--sr-fg);
+  border-color: var(--sr-pause-dot);
+}
+
+.sr-pill.is-paused .sr-pill-dot {
+  background: var(--sr-pause-dot);
+}
+
+.sr-theme-btn {
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--sr-badge-border);
+  border-radius: 2px;
+  background: var(--sr-ribbon-bg);
+  color: var(--sr-fg);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.sr-theme-btn:hover {
+  background: var(--sr-btn-hover);
+  border-color: var(--sr-btn-active-border);
+}
+
+/* ============================================================
+ * Ribbon Body (94px; total 120px with 26px topbar)
+ * 3 stacked small rows at 22px each = 66px + group caption = 94px
+ * ============================================================ */
+.sr-body {
+  flex: 0 0 94px;
+  height: 94px;
+  background: var(--sr-ribbon-bg);
+  border-bottom: 1px solid var(--sr-ribbon-border);
+  display: flex;
+  align-items: stretch;
+  padding: 2px 4px 2px;
+  gap: 3px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.sr-group {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 0 4px 0 3px;
+  border-right: 1px solid var(--sr-group-sep);
+  flex: 0 0 auto;
+  min-height: 0;
+}
+
+.sr-group:last-child {
+  border-right: 0;
+}
+
+.sr-group-btns {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.sr-group-label {
+  font-size: 10.5px;
+  line-height: 13px;
+  color: var(--sr-group-label-fg);
+  text-align: center;
+  padding: 1px 2px 0;
+  white-space: nowrap;
+}
+
+/* Large ribbon button (28px icon + 2-line label) */
+.sr-btn-large {
+  min-width: 44px;
+  max-width: 82px;
+  height: 68px;
+  padding: 3px 5px 1px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--sr-fg);
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 2px;
+  font-size: 10.5px;
+  line-height: 1.1;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: break-word;
+  text-align: center;
+}
+
+.sr-btn-large span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.1;
+  max-height: 2.25em;
+}
+
+.sr-btn-large img {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+/* 3-row stacked small button column (22px row height) */
+.sr-small-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 1px;
+  padding: 0 1px;
+}
+
+.sr-btn-small {
+  height: 22px;
+  padding: 0 5px 0 3px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--sr-fg);
+  font-family: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  font-size: 10.5px;
+  line-height: 1;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.sr-btn-small img {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.sr-btn-large:hover:not(:disabled),
+.sr-btn-small:hover:not(:disabled) {
+  background: var(--sr-btn-hover);
+  border-color: var(--sr-ribbon-border);
+}
+
+.sr-btn-large.is-active,
+.sr-btn-small.is-active {
+  background: var(--sr-btn-active-bg);
+  border-color: var(--sr-btn-active-border);
+  color: var(--sr-btn-active-fg);
+}
+
+.sr-btn-large:disabled,
+.sr-btn-small:disabled {
+  opacity: 0.35;
+  cursor: default;
+  pointer-events: none;
+}
+
+.sr-btn-large:focus-visible,
+.sr-btn-small:focus-visible,
+.sr-tab:focus-visible,
+.sr-qab-btn:focus-visible,
+.sr-file-btn:focus-visible,
+.sr-theme-btn:focus-visible {
+  outline: 1px solid var(--sr-btn-active-border);
+  outline-offset: -1px;
+}
+
+/* ClassImages.PNG 16x16 sprite glyph fallback */
+.sr-sprite-16 {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  display: inline-block;
+  background-image: url('/studio-icons/ClassImages.PNG');
+  background-repeat: no-repeat;
+  image-rendering: auto;
+  pointer-events: none;
+}
+
+.sr-btn-large .sr-sprite-16 {
+  transform: scale(1.5);
+  margin: 6px;
+}
