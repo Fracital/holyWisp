@@ -1058,7 +1058,7 @@ function renderPublishModal(
 function renderOpenFromRoblox(
   state: StudioModalState,
   dispatchEvent: StudioUiEventFn,
-  rerender: () => void,
+  _rerender: () => void,
 ): HTMLElement {
   const { backdrop, body, footer } = buildDialogShell('Open from Roblox', dispatchEvent, 638, 410);
   const content = el('div', 'st-modal-content');
@@ -1067,19 +1067,18 @@ function renderOpenFromRoblox(
   search.type = 'search';
   search.placeholder = 'Search My Games and Recent...';
   search.value = viewState.search;
-  search.addEventListener('input', () => {
-    viewState.search = search.value;
-    rerender();
-  });
   content.append(search);
 
-  const q = viewState.search.trim().toLowerCase();
+  const gamesHeading = styleSectionHeading(el('div', 'st-modal-section', 'My Games'));
   const list = el('div', 'st-modal-list');
-  const games = (state.games || []).filter((g) => !q || g.name.toLowerCase().includes(q) || (g.desc || '').toLowerCase().includes(q));
-  const recent = (state.recent || []).filter((r) => !q || r.toLowerCase().includes(q));
 
-  if (games.length > 0) {
-    content.append(styleSectionHeading(el('div', 'st-modal-section', 'My Games')));
+  const populateList = () => {
+    const q = viewState.search.trim().toLowerCase();
+    const games = (state.games || []).filter((g) => !q || g.name.toLowerCase().includes(q) || (g.desc || '').toLowerCase().includes(q));
+    const recent = (state.recent || []).filter((r) => !q || r.toLowerCase().includes(q));
+    gamesHeading.hidden = games.length === 0;
+    list.innerHTML = '';
+
     for (const g of games) {
       const item = el('button', 'st-modal-list-item', g.name);
       item.type = 'button';
@@ -1088,7 +1087,7 @@ function renderOpenFromRoblox(
       item.addEventListener('click', () => {
         viewState.selectedGameId = g.placeId;
         viewState.selectedRecent = '';
-        rerender();
+        populateList();
       });
       item.addEventListener('dblclick', () => {
         dispatchEvent(6, g.placeId, g.name);
@@ -1096,9 +1095,7 @@ function renderOpenFromRoblox(
       });
       list.append(item);
     }
-  }
 
-  if (recent.length > 0) {
     for (const r of recent) {
       const item = el('button', 'st-modal-list-item', `Recent: ${r}`);
       item.type = 'button';
@@ -1106,7 +1103,7 @@ function renderOpenFromRoblox(
       item.addEventListener('click', () => {
         viewState.selectedRecent = r;
         viewState.selectedGameId = 0;
-        rerender();
+        populateList();
       });
       item.addEventListener('dblclick', () => {
         dispatchEvent(6, 0, r);
@@ -1114,13 +1111,19 @@ function renderOpenFromRoblox(
       });
       list.append(item);
     }
-  }
 
-  if (list.children.length === 0) {
-    list.append(el('div', 'st-modal-list-item', 'No matching places found.'));
-  }
+    if (list.children.length === 0) {
+      list.append(el('div', 'st-modal-list-item', 'No matching places found.'));
+    }
+  };
 
-  content.append(list);
+  search.addEventListener('input', () => {
+    viewState.search = search.value;
+    populateList();
+  });
+
+  populateList();
+  content.append(gamesHeading, list);
   body.append(content);
   footer.append(
     makeButton('Cancel', false, () => closeModal(dispatchEvent)),
@@ -1171,7 +1174,7 @@ function renderBetaFeatures(
 
 function renderCustomizeShortcuts(
   dispatchEvent: StudioUiEventFn,
-  rerender: () => void,
+  _rerender: () => void,
 ): HTMLElement {
   const { backdrop, body, footer } = buildDialogShell('Customize Shortcuts', dispatchEvent, 600, 480);
   const content = el('div', 'st-modal-content');
@@ -1180,25 +1183,30 @@ function renderCustomizeShortcuts(
   search.type = 'search';
   search.placeholder = 'Filter actions or shortcuts...';
   search.value = viewState.search;
-  search.addEventListener('input', () => {
-    viewState.search = search.value;
-    rerender();
-  });
   content.append(search);
 
-  const q = viewState.search.trim().toLowerCase();
   const list = el('div', 'st-modal-list');
-  for (const s of SHORTCUTS) {
-    if (q && !s.action.toLowerCase().includes(q) && !s.shortcut.toLowerCase().includes(q) && !s.category.toLowerCase().includes(q)) {
-      continue;
+  const populateList = () => {
+    const q = viewState.search.trim().toLowerCase();
+    list.innerHTML = '';
+    for (const s of SHORTCUTS) {
+      if (q && !s.action.toLowerCase().includes(q) && !s.shortcut.toLowerCase().includes(q) && !s.category.toLowerCase().includes(q)) {
+        continue;
+      }
+      const row = el('div', 'st-modal-row');
+      const left = el('span', undefined, `[${s.category}] ${s.action}`);
+      const right = el('span', 'st-ctx-shortcut', s.shortcut);
+      row.append(left, right);
+      list.append(row);
     }
-    const row = el('div', 'st-modal-row');
-    const left = el('span', undefined, `[${s.category}] ${s.action}`);
-    const right = el('span', 'st-ctx-shortcut', s.shortcut);
-    row.append(left, right);
-    list.append(row);
-  }
+  };
 
+  search.addEventListener('input', () => {
+    viewState.search = search.value;
+    populateList();
+  });
+
+  populateList();
   content.append(list);
   body.append(content);
   footer.append(makeButton('Close', true, () => closeModal(dispatchEvent)));

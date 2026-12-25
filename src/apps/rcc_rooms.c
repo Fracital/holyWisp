@@ -7527,26 +7527,26 @@ static int build_local_appearance_packet(const rcc_rooms_state *st, int is_guest
 			      put_f32(out, K_GUEST_SIZES[i].sz);
 			n++;
 		}
-	}
-	// Canonical R15 RigAttachment CFrames (Attachment.CFrame id=618, type=27) are R15 geometry, not guest
-	// cosmetics, so both guest and signed-in accounts receive the same pivots (including RightShoulder 21130).
-	static const struct {
-		uint32_t id;
-		float x, y, z;
-	} K_R15_RIG_ATTS[16] = {
-	    {21131u, -1.000f, +0.563f, 0.0f}, {21072u, +0.500f, +0.394f, 0.0f}, {21130u, +1.000f, +0.563f, 0.0f},
-	    {21215u, -0.500f, +0.394f, 0.0f}, {21073u, 0.0f, -0.334f, 0.0f},    {21075u, 0.0f, +0.259f, 0.0f},
-	    {21216u, 0.0f, -0.334f, 0.0f},    {21218u, 0.0f, +0.259f, 0.0f},    {21076u, 0.0f, -0.501f, 0.0f},
-	    {21077u, 0.0f, +0.125f, 0.0f},    {21219u, 0.0f, -0.501f, 0.0f},    {21220u, 0.0f, +0.125f, 0.0f},
-	    {21139u, 0.0f, +0.200f, 0.0f},    {21128u, 0.0f, -0.800f, 0.0f},    {21129u, 0.0f, +0.800f, 0.0f},
-	    {21067u, 0.0f, -0.500f, 0.0f},
-	};
-	static const uint8_t K_ATT_CF_ID[2] = {(uint8_t)618u, (uint8_t)(618u >> 8)};
-	for (size_t i = 0; i < HW_ARRAY_LEN(K_R15_RIG_ATTS); i++) {
-		rc |= put_u8(out, 0xdd) | put_ref(out, K_R15_RIG_ATTS[i].id) | put_bytes(out, K_ATT_CF_ID, 2) |
-		      put_u8(out, 1u) | put_f32(out, K_R15_RIG_ATTS[i].x) | put_f32(out, K_R15_RIG_ATTS[i].y) |
-		      put_f32(out, K_R15_RIG_ATTS[i].z) | put_u8(out, 2u);
-		n++;
+		// Canonical blocky R15 RigAttachment CFrames (Attachment.CFrame id=618, type=27) are ONLY for blocky
+		// guests; signed-in accounts keep the Woman/bundle package's native RigAttachment pivots so arms/torso connect.
+		static const struct {
+			uint32_t id;
+			float x, y, z;
+		} K_R15_RIG_ATTS[16] = {
+		    {21131u, -1.000f, +0.563f, 0.0f}, {21072u, +0.500f, +0.394f, 0.0f}, {21130u, +1.000f, +0.563f, 0.0f},
+		    {21215u, -0.500f, +0.394f, 0.0f}, {21073u, 0.0f, -0.334f, 0.0f},    {21075u, 0.0f, +0.259f, 0.0f},
+		    {21216u, 0.0f, -0.334f, 0.0f},    {21218u, 0.0f, +0.259f, 0.0f},    {21076u, 0.0f, -0.501f, 0.0f},
+		    {21077u, 0.0f, +0.125f, 0.0f},    {21219u, 0.0f, -0.501f, 0.0f},    {21220u, 0.0f, +0.125f, 0.0f},
+		    {21139u, 0.0f, +0.200f, 0.0f},    {21128u, 0.0f, -0.800f, 0.0f},    {21129u, 0.0f, +0.800f, 0.0f},
+		    {21067u, 0.0f, -0.500f, 0.0f},
+		};
+		static const uint8_t K_ATT_CF_ID[2] = {(uint8_t)618u, (uint8_t)(618u >> 8)};
+		for (size_t i = 0; i < HW_ARRAY_LEN(K_R15_RIG_ATTS); i++) {
+			rc |= put_u8(out, 0xdd) | put_ref(out, K_R15_RIG_ATTS[i].id) | put_bytes(out, K_ATT_CF_ID, 2) |
+			      put_u8(out, 1u) | put_f32(out, K_R15_RIG_ATTS[i].x) | put_f32(out, K_R15_RIG_ATTS[i].y) |
+			      put_f32(out, K_R15_RIG_ATTS[i].z) | put_u8(out, 2u);
+			n++;
+		}
 	}
 
 	if (st->template_shirt_id && shirt_tex_id > 0) {

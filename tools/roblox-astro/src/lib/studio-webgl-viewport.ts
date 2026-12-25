@@ -859,9 +859,9 @@ export function createStudioWebGLViewport(
     boundingBoxes: false,
     selectionStyle: 'outline',
     showWelds: false,
-    snapMoveEnabled: false,
+    snapMoveEnabled: true,
     snapMoveStep: 1,
-    snapRotateEnabled: false,
+    snapRotateEnabled: true,
     snapRotateStep: 45,
     collisionsEnabled: false,
     lockedPartIds: new Set<number>(),
@@ -1370,7 +1370,7 @@ export function createStudioWebGLViewport(
     return t >= 0 ? t : null;
   };
 
-  const closestAxisT = (ro: Vec3, rd: Vec3, axisOrigin: Vec3, axisDir: Vec3): { tAxis: number; dist: number } => {
+  const closestAxisT = (ro: Vec3, rd: Vec3, axisOrigin: Vec3, axisDir: Vec3): { tAxis: number; dist: number; grazing: boolean } => {
     const w0 = sub3(axisOrigin, ro);
     const a = dot3(axisDir, axisDir);
     const b = dot3(axisDir, rd);
@@ -1378,15 +1378,17 @@ export function createStudioWebGLViewport(
     const d = dot3(axisDir, w0);
     const e = dot3(rd, w0);
     const denom = a * c - b * b;
+    const cosAngle = a > 0 && c > 0 ? Math.abs(b) / Math.sqrt(a * c) : 1;
+    const grazing = cosAngle > 0.94 || Math.abs(denom) <= 1e-6;
     let tAxis = 0, tRay = 0;
-    if (Math.abs(denom) > 1e-6) {
+    if (!grazing) {
       tAxis = (b * e - c * d) / denom;
       tRay = (a * e - b * d) / denom;
     }
     if (tRay < 0) tRay = 0;
     const pA = add3(axisOrigin, scale3(axisDir, tAxis));
     const pR = add3(ro, scale3(rd, tRay));
-    return { tAxis, dist: Math.hypot(pA.x - pR.x, pA.y - pR.y, pA.z - pR.z) };
+    return { tAxis, dist: Math.hypot(pA.x - pR.x, pA.y - pR.y, pA.z - pR.z), grazing };
   };
 
   const getGizmoScale = (sp: GlStudioPart): number => {
@@ -1761,15 +1763,19 @@ export function createStudioWebGLViewport(
         ev.preventDefault();
         const moveSnap = (v: number) =>
           renderOpts.snapMoveEnabled && renderOpts.snapMoveStep > 0 ? snap(v, renderOpts.snapMoveStep) : v;
+        const edgeSnap = (v: number, halfDim: number) =>
+          renderOpts.snapMoveEnabled && renderOpts.snapMoveStep > 0
+            ? snap(v - halfDim, renderOpts.snapMoveStep) + halfDim
+            : v;
         const excl = new Set<number>([activeDrag.partId]);
         const hit = raycastSurfaceImpl(ev.clientX, ev.clientY, excl);
         const dragPart = (lastState?.parts || []).find((p) => p.id === activeDrag!.partId);
         const hsx = dragPart ? dragPart.sx * 0.5 : activeDrag.startSize.x * 0.5;
         const hsy = dragPart ? dragPart.sy * 0.5 : activeDrag.startSize.y * 0.5;
         const hsz = dragPart ? dragPart.sz * 0.5 : activeDrag.startSize.z * 0.5;
-        const nx = moveSnap(hit.x + hit.nx * hsx);
+        const nx = edgeSnap(hit.x + hit.nx * hsx, hsx);
         const ny = hit.ny !== 0 ? hit.y + hit.ny * hsy : moveSnap(hit.y);
-        const nz = moveSnap(hit.z + hit.nz * hsz);
+        const nz = edgeSnap(hit.z + hit.nz * hsz, hsz);
         if (!wouldCollide(activeDrag.partId, nx, ny, nz, hsx * 2, hsy * 2, hsz * 2)) {
           callbacks.onMovePart(activeDrag.partId, nx, ny, nz);
         }
@@ -1791,7 +1797,10 @@ export function createStudioWebGLViewport(
         return;
       }
       const hit = closestAxisT(origin, dir, activeDrag.origin, activeDrag.dir);
+      // Skip grazing-angle rays nearly parallel to the drag axis so coordinates cannot explode.
+      if (hit.grazing || !Number.isFinite(hit.tAxis)) return;
       const rawDelta = hit.tAxis - activeDrag.startT;
+      if (!Number.isFinite(rawDelta) || Math.abs(rawDelta) > 250) return;
       const delta =
         renderOpts.snapMoveEnabled && renderOpts.snapMoveStep > 0 ? snap(rawDelta, renderOpts.snapMoveStep) : rawDelta;
       if (activeDrag.mode === 'move') {
