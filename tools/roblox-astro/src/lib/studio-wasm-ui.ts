@@ -66,8 +66,38 @@ import {
 import {
   ConstraintToolController,
   AlignToolEngine,
+  CONSTRAINT_METADATA,
+  type ConstraintClassName,
 } from './studio-dragger-qol';
+import {
+  installStudioWindowManager,
+  type StudioWindowManager,
+} from './studio-window-mgmt';
+import {
+  analyzeLuau,
+  getLspCompletions,
+  getHoverDoc,
+  findAndReplaceAll,
+  type LuauDiagnostic,
+  type LspCompletionItem,
+} from './studio-lsp';
 import { VisualizationModeManager } from './studio-viz-modes';
+import {
+  renderAssetImporterDialog,
+  type AssetImporterHandle,
+} from './studio-plugin-asset-importer';
+import {
+  renderRigGeneratorDialog,
+  type RigInsertPayload,
+} from './studio-plugin-tools';
+import { renderManageCollaboratorsDialog } from './studio-plugin-asset-manager';
+import {
+  renderGameSettingsDialog,
+  renderPublishPlaceAsDialog,
+  type GameSettingsState,
+  type PublishPlaceAsState,
+  type StudioDialogHandle,
+} from './studio-plugin-game-settings';
 
 interface IconMapShape {
   classImages: {
@@ -746,6 +776,10 @@ export function bootStudioWasmUi(): void {
   const csgHistory = new Map<number, CsgHistoryEntry>();
   const csgOpIdsByPart = new Map<number, number>();
   const constraintTool = new ConstraintToolController();
+  let wmRef: StudioWindowManager | null = null;
+  let updateConstraintHintFn: (() => void) | null = null;
+  let scheduleLspDiagnosticsFn: ((immediate?: boolean) => void) | null = null;
+  let dismissLspPopupsFn: (() => void) | null = null;
   const vizModes = new VisualizationModeManager();
   let placeLoadSeq = 0;
   const DEFAULT_SKYBOX_FACES = {
@@ -2036,6 +2070,38 @@ export function bootStudioWasmUi(): void {
       html[data-studio-theme="dark"] .st-script-highlight .tok-builtin { color: #84d6f7; }
       html[data-studio-theme="dark"] .st-script-highlight .tok-global { color: #61aeee; font-weight: 500; }
       html[data-studio-theme="dark"] .st-script-highlight .tok-op { color: #cccccc; }
+      .st-lsp-statusbar { position: absolute; left: 0; right: 0; bottom: 0; height: 22px; z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px; background: var(--st-dock-bg, #f3f3f3); border-top: 1px solid var(--st-ribbon-border, #d4d4d4); font-size: 11px; color: var(--st-muted, #555); user-select: none; box-sizing: border-box; }
+      .st-lsp-badge { border: 0; background: transparent; color: inherit; font: inherit; padding: 1px 6px; border-radius: 3px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+      .st-lsp-badge:hover { background: var(--st-selection-fill, rgba(47,111,191,0.14)); }
+      .st-lsp-badge.has-errors { color: #c53030; font-weight: 600; }
+      .st-lsp-badge.has-warnings { color: #b7791f; font-weight: 600; }
+      html[data-studio-theme="dark"] .st-lsp-badge.has-errors { color: #fc8181; }
+      html[data-studio-theme="dark"] .st-lsp-badge.has-warnings { color: #f6e05e; }
+      .st-lsp-diag-panel { position: absolute; left: 0; right: 0; bottom: 22px; max-height: 140px; overflow: auto; z-index: 5; background: var(--st-dock-bg, #fff); border-top: 1px solid var(--st-ribbon-border, #ccc); box-shadow: 0 -4px 12px rgba(0,0,0,0.12); font-size: 11.5px; }
+      .st-lsp-diag-panel[hidden] { display: none; }
+      .st-lsp-diag-row { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; color: var(--st-fg, #1f1f1f); text-align: left; padding: 3px 10px; cursor: pointer; font-family: Consolas, monospace; font-size: 11.5px; border-bottom: 1px solid var(--st-ribbon-border, #eee); }
+      .st-lsp-diag-row:hover { background: var(--st-selection-fill, rgba(47,111,191,0.14)); }
+      .st-lsp-diag-sev { font-weight: 600; flex: 0 0 54px; text-transform: uppercase; font-size: 10px; }
+      .st-lsp-diag-sev.is-error { color: #c53030; }
+      .st-lsp-diag-sev.is-warning { color: #b7791f; }
+      .st-lsp-diag-sev.is-info { color: #2b6cb0; }
+      html[data-studio-theme="dark"] .st-lsp-diag-sev.is-error { color: #fc8181; }
+      html[data-studio-theme="dark"] .st-lsp-diag-sev.is-warning { color: #f6e05e; }
+      html[data-studio-theme="dark"] .st-lsp-diag-sev.is-info { color: #63b3ed; }
+      .st-lsp-ac { position: absolute; z-index: 8; min-width: 220px; max-width: 380px; max-height: 210px; overflow: auto; background: var(--st-dock-bg, #fff); color: var(--st-fg, #1f1f1f); border: 1px solid var(--st-input-border, #b8b8b8); border-radius: 3px; box-shadow: 0 6px 18px rgba(0,0,0,0.22); font-family: Consolas, monospace; font-size: 12px; }
+      .st-lsp-ac[hidden] { display: none; }
+      .st-lsp-ac-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 8px; cursor: pointer; white-space: nowrap; }
+      .st-lsp-ac-item.is-active, .st-lsp-ac-item:hover { background: #2f6fbf; color: #fff; }
+      .st-lsp-ac-kind { font-size: 10px; opacity: 0.72; text-transform: lowercase; }
+      .st-lsp-hover { position: absolute; z-index: 7; max-width: 420px; padding: 5px 8px; background: var(--st-dock-bg, #fff); color: var(--st-fg, #1f1f1f); border: 1px solid var(--st-input-border, #b8b8b8); border-radius: 3px; box-shadow: 0 4px 14px rgba(0,0,0,0.2); font-size: 11.5px; line-height: 1.35; pointer-events: none; }
+      .st-lsp-hover[hidden] { display: none; }
+      .st-lsp-hover-sig { font-family: Consolas, monospace; font-weight: 600; margin-bottom: 2px; }
+      .st-lsp-hover-doc { color: var(--st-muted, #555); }
+      .st-lsp-hover-dep { color: #b7791f; font-size: 10.5px; margin-top: 2px; }
+      .st-constraint-hint { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 12; display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 4px; background: rgba(24, 34, 48, 0.9); color: #f5f7fa; border: 1px solid rgba(99, 179, 237, 0.55); font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,0.28); pointer-events: auto; }
+      .st-constraint-hint[hidden] { display: none; }
+      .st-constraint-hint button { border: 1px solid rgba(255,255,255,0.28); background: transparent; color: #f5f7fa; border-radius: 3px; padding: 1px 6px; font-size: 11px; cursor: pointer; }
+      .st-constraint-hint button:hover { background: rgba(255,255,255,0.14); }
 
       /* Properties panel overhaul widgets */
       .st-prop-filter-bar { padding: 3px 6px; height: 30px; box-sizing: border-box; border-bottom: 1px solid var(--st-ribbon-border); background: var(--st-dock-bg); display: flex; align-items: center; }
@@ -2480,9 +2546,11 @@ export function bootStudioWasmUi(): void {
         scriptTextareaEl.value = activeTab.source;
         syncScriptGutter();
       }
+      scheduleLspDiagnosticsFn?.(true);
     } else {
       activeDocTab = 'place';
       if (placeTab) placeTab.classList.add('is-active');
+      dismissLspPopupsFn?.();
       scriptEditorEl.hidden = true;
       canvas.hidden = playMode && playContextMode !== 'Server';
       if (!canvas.hidden) {
@@ -2682,6 +2750,7 @@ export function bootStudioWasmUi(): void {
       }
     }
     syncScriptGutter();
+    scheduleLspDiagnosticsFn?.();
   });
   scriptTextareaEl.addEventListener('scroll', () => {
     scriptGutterEl.scrollTop = scriptTextareaEl.scrollTop;
@@ -2850,9 +2919,290 @@ export function bootStudioWasmUi(): void {
     dispatchEvent(26, 0, st?.placeTitle || 'Baseplate');
   }
 
+  /* ---- Live Luau LSP Diagnostics, Autocomplete & Hover Docs ---- */
+  const lspStatusBarEl = document.createElement('div');
+  lspStatusBarEl.className = 'st-lsp-statusbar';
+  lspStatusBarEl.id = 'st-lsp-statusbar';
+  lspStatusBarEl.innerHTML = `<button type="button" class="st-lsp-badge" id="st-lsp-badge" title="Toggle Luau diagnostics">0 errors, 0 warnings</button><span id="st-lsp-cursor">Ln 1, Col 1</span>`;
+  scriptEditorEl.appendChild(lspStatusBarEl);
+
+  const lspBadgeEl = lspStatusBarEl.querySelector('#st-lsp-badge') as HTMLButtonElement;
+  const lspCursorEl = lspStatusBarEl.querySelector('#st-lsp-cursor') as HTMLElement;
+
+  const lspDiagPanelEl = document.createElement('div');
+  lspDiagPanelEl.className = 'st-lsp-diag-panel';
+  lspDiagPanelEl.id = 'st-lsp-diag-panel';
+  lspDiagPanelEl.hidden = true;
+  scriptEditorEl.appendChild(lspDiagPanelEl);
+
+  const lspAcEl = document.createElement('div');
+  lspAcEl.className = 'st-lsp-ac';
+  lspAcEl.id = 'st-lsp-ac';
+  lspAcEl.hidden = true;
+  scriptCodeWrapEl.appendChild(lspAcEl);
+
+  const lspHoverEl = document.createElement('div');
+  lspHoverEl.className = 'st-lsp-hover';
+  lspHoverEl.id = 'st-lsp-hover';
+  lspHoverEl.hidden = true;
+  scriptCodeWrapEl.appendChild(lspHoverEl);
+
+  let lspDiagTimer: number | null = null;
+  let lspLastDiags: LuauDiagnostic[] = [];
+  let lspAcItems: LspCompletionItem[] = [];
+  let lspAcIndex = 0;
+
+  function updateLspCursorInfo(): void {
+    const pos = scriptTextareaEl.selectionStart || 0;
+    const before = scriptTextareaEl.value.slice(0, pos);
+    const lines = before.split('\n');
+    const ln = lines.length;
+    const col = lines[lines.length - 1].length + 1;
+    lspCursorEl.textContent = `Ln ${ln}, Col ${col}`;
+  }
+
+  function renderLspDiagnostics(): void {
+    const source = scriptTextareaEl.value || '';
+    lspLastDiags = analyzeLuau(source);
+    let errCount = 0;
+    let warnCount = 0;
+    for (const d of lspLastDiags) {
+      if (d.severity === 'error') errCount++;
+      else if (d.severity === 'warning') warnCount++;
+    }
+    const errWord = errCount === 1 ? 'error' : 'errors';
+    const warnWord = warnCount === 1 ? 'warning' : 'warnings';
+    lspBadgeEl.textContent = `${errCount} ${errWord}, ${warnCount} ${warnWord}`;
+    lspBadgeEl.classList.toggle('has-errors', errCount > 0);
+    lspBadgeEl.classList.toggle('has-warnings', errCount === 0 && warnCount > 0);
+
+    if (lspLastDiags.length === 0) {
+      lspDiagPanelEl.innerHTML = `<div style="padding:4px 10px;color:var(--st-muted)">No Luau diagnostics.</div>`;
+      return;
+    }
+    lspDiagPanelEl.innerHTML = lspLastDiags
+      .slice(0, 80)
+      .map(
+        (d, idx) =>
+          `<button type="button" class="st-lsp-diag-row" data-diag-idx="${idx}"><span class="st-lsp-diag-sev is-${d.severity}">${escapeHtml(d.severity)}</span><span>Ln ${d.line}, Col ${d.col}</span><span style="flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(d.message)}</span></button>`,
+      )
+      .join('');
+    lspDiagPanelEl.querySelectorAll<HTMLButtonElement>('[data-diag-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const d = lspLastDiags[Number(btn.dataset.diagIdx || 0)];
+        if (!d) return;
+        const res = computeGoToLineOffset(scriptTextareaEl.value, d.line);
+        const start = Math.min(scriptTextareaEl.value.length, Math.max(0, d.start ?? res.startOffset));
+        const end = Math.min(scriptTextareaEl.value.length, Math.max(start, d.end ?? start));
+        scriptTextareaEl.focus();
+        scriptTextareaEl.setSelectionRange(start, end);
+        const cs = window.getComputedStyle(scriptTextareaEl);
+        const lineH = Math.max(12, parseFloat(cs.lineHeight) || 20);
+        scriptTextareaEl.scrollTop = Math.max(0, (d.line - 3) * lineH);
+        scriptGutterEl.scrollTop = scriptTextareaEl.scrollTop;
+        scriptHighlightEl.scrollTop = scriptTextareaEl.scrollTop;
+        updateLspCursorInfo();
+      });
+    });
+  }
+
+  function scheduleLspDiagnostics(immediate = false): void {
+    if (lspDiagTimer !== null) {
+      window.clearTimeout(lspDiagTimer);
+      lspDiagTimer = null;
+    }
+    if (immediate) {
+      renderLspDiagnostics();
+      updateLspCursorInfo();
+      return;
+    }
+    lspDiagTimer = window.setTimeout(() => {
+      lspDiagTimer = null;
+      renderLspDiagnostics();
+    }, 150);
+    updateLspCursorInfo();
+  }
+  scheduleLspDiagnosticsFn = scheduleLspDiagnostics;
+
+  lspBadgeEl.addEventListener('click', () => {
+    lspDiagPanelEl.hidden = !lspDiagPanelEl.hidden;
+    if (!lspDiagPanelEl.hidden) renderLspDiagnostics();
+  });
+
+  function positionLspPopup(el: HTMLElement, cursorPos: number, below = true): void {
+    const before = scriptTextareaEl.value.slice(0, cursorPos);
+    const lines = before.split('\n');
+    const lineIdx = Math.max(0, lines.length - 1);
+    const colIdx = lines[lineIdx].length;
+    const cs = window.getComputedStyle(scriptTextareaEl);
+    const lineH = Math.max(14, parseFloat(cs.lineHeight) || 20);
+    const charW = 7.8;
+    const topBase = 8 + lineIdx * lineH - scriptTextareaEl.scrollTop;
+    const leftBase = 10 + colIdx * charW - scriptTextareaEl.scrollLeft;
+    const maxW = Math.max(120, scriptCodeWrapEl.clientWidth - 230);
+    const maxH = Math.max(80, scriptCodeWrapEl.clientHeight - 40);
+    el.style.left = `${Math.max(4, Math.min(maxW, leftBase))}px`;
+    el.style.top = below
+      ? `${Math.max(4, Math.min(maxH, topBase + lineH + 2))}px`
+      : `${Math.max(4, topBase - 46)}px`;
+  }
+
+  function closeLspAutocomplete(): void {
+    lspAcEl.hidden = true;
+    lspAcItems = [];
+    lspAcIndex = 0;
+  }
+
+  function dismissLspPopups(): void {
+    closeLspAutocomplete();
+    lspHoverEl.hidden = true;
+  }
+  dismissLspPopupsFn = dismissLspPopups;
+
+  function renderLspAcList(): void {
+    if (lspAcItems.length === 0) {
+      closeLspAutocomplete();
+      return;
+    }
+    lspAcEl.innerHTML = lspAcItems
+      .map(
+        (it, i) =>
+          `<div class="st-lsp-ac-item${i === lspAcIndex ? ' is-active' : ''}" data-ac-idx="${i}"><span>${escapeHtml(it.label)}</span><span class="st-lsp-ac-kind">${escapeHtml(it.kind)}</span></div>`,
+      )
+      .join('');
+    lspAcEl.querySelectorAll<HTMLElement>('[data-ac-idx]').forEach((row) => {
+      row.addEventListener('mousedown', (ev) => {
+        ev.preventDefault();
+        const item = lspAcItems[Number(row.dataset.acIdx || 0)];
+        if (item) commitLspCompletion(item);
+      });
+    });
+    const activeRow = lspAcEl.querySelector('.st-lsp-ac-item.is-active') as HTMLElement | null;
+    activeRow?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function openLspAutocomplete(): void {
+    const src = scriptTextareaEl.value || '';
+    const pos = scriptTextareaEl.selectionStart || 0;
+    const items = getLspCompletions(src, pos, 15);
+    if (items.length === 0) {
+      closeLspAutocomplete();
+      return;
+    }
+    lspAcItems = items;
+    lspAcIndex = 0;
+    lspAcEl.hidden = false;
+    positionLspPopup(lspAcEl, pos, true);
+    renderLspAcList();
+  }
+
+  function commitLspCompletion(item: LspCompletionItem): void {
+    const src = scriptTextareaEl.value || '';
+    const pos = scriptTextareaEl.selectionStart || 0;
+    const before = src.slice(0, pos);
+    const after = src.slice(scriptTextareaEl.selectionEnd || pos);
+    const prefixMatch = before.match(/([A-Za-z0-9_]*)$/);
+    const replaceLen = prefixMatch ? prefixMatch[1].length : 0;
+    const insert = item.insertText || item.label;
+    const nextBefore = before.slice(0, before.length - replaceLen) + insert;
+    scriptTextareaEl.value = nextBefore + after;
+    const nextPos = nextBefore.length;
+    scriptTextareaEl.selectionStart = scriptTextareaEl.selectionEnd = nextPos;
+    closeLspAutocomplete();
+    scriptTextareaEl.dispatchEvent(new Event('input'));
+    scriptTextareaEl.focus();
+  }
+
+  function extractSymbolAtOffset(src: string, pos: number): string {
+    const isWordChar = (ch: string) => /[A-Za-z0-9_.:]/.test(ch);
+    let s = pos;
+    let e = pos;
+    while (s > 0 && isWordChar(src[s - 1])) s--;
+    while (e < src.length && isWordChar(src[e])) e++;
+    return src.slice(s, e).replace(/^[.:]+|[.:]+$/g, '');
+  }
+
+  function updateLspHoverAtOffset(pos: number): void {
+    const src = scriptTextareaEl.value || '';
+    const fullSym = extractSymbolAtOffset(src, pos);
+    const doc = fullSym ? getHoverDoc(fullSym) || getHoverDoc(fullSym.split(/[.:]/).pop() || '') : null;
+    if (!doc) {
+      lspHoverEl.hidden = true;
+      return;
+    }
+    const depHtml = doc.deprecated
+      ? `<div class="st-lsp-hover-dep">Deprecated${doc.replacement ? `: use ${escapeHtml(doc.replacement)}` : ''}</div>`
+      : '';
+    lspHoverEl.innerHTML = `<div class="st-lsp-hover-sig">${escapeHtml(doc.signature)}</div><div class="st-lsp-hover-doc">${escapeHtml(doc.documentation)}</div>${depHtml}`;
+    lspHoverEl.hidden = false;
+    positionLspPopup(lspHoverEl, pos, false);
+  }
+
+  scriptTextareaEl.addEventListener('click', () => {
+    updateLspCursorInfo();
+    updateLspHoverAtOffset(scriptTextareaEl.selectionStart || 0);
+  });
+  scriptTextareaEl.addEventListener('keyup', (ev) => {
+    updateLspCursorInfo();
+    if (ev.key === 'Escape') {
+      dismissLspPopups();
+      return;
+    }
+    if (ev.key === '.' || ev.key === ':') {
+      openLspAutocomplete();
+      return;
+    }
+    if (ev.key === '"' || ev.key === "'") {
+      const before = scriptTextareaEl.value.slice(0, scriptTextareaEl.selectionStart || 0);
+      if (/\b(?:GetService|Instance\.new)\s*\(\s*["']$/.test(before)) {
+        openLspAutocomplete();
+      }
+      return;
+    }
+    if (!lspAcEl.hidden && (ev.key === 'Backspace' || /^[A-Za-z0-9_]$/.test(ev.key))) {
+      openLspAutocomplete();
+    }
+    if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+      if (lspAcEl.hidden) updateLspHoverAtOffset(scriptTextareaEl.selectionStart || 0);
+    }
+  });
+  scriptTextareaEl.addEventListener('blur', () => {
+    window.setTimeout(() => dismissLspPopups(), 120);
+  });
+
   scriptTextareaEl.addEventListener('keydown', (ev) => {
     const mod = ev.ctrlKey || ev.metaKey;
     const keyLower = ev.key.toLowerCase();
+    if (mod && (ev.code === 'Space' || ev.key === ' ')) {
+      ev.preventDefault();
+      openLspAutocomplete();
+      return;
+    }
+    if (!lspAcEl.hidden && lspAcItems.length > 0) {
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        lspAcIndex = (lspAcIndex + 1) % lspAcItems.length;
+        renderLspAcList();
+        return;
+      }
+      if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        lspAcIndex = (lspAcIndex - 1 + lspAcItems.length) % lspAcItems.length;
+        renderLspAcList();
+        return;
+      }
+      if (ev.key === 'Enter' || ev.key === 'Tab') {
+        ev.preventDefault();
+        const item = lspAcItems[lspAcIndex];
+        if (item) commitLspCompletion(item);
+        return;
+      }
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeLspAutocomplete();
+        return;
+      }
+    }
     if (mod && keyLower === 's') {
       ev.preventDefault();
       const id = Number(scriptTextareaEl.dataset.scriptId || 0);
@@ -3419,6 +3769,27 @@ export function bootStudioWasmUi(): void {
     }
   };
 
+  const wm: StudioWindowManager = installStudioWindowManager({
+    workspaceEl: document.getElementById('st-workspace'),
+    onLayoutChange: () => {
+      viewportDirty = true;
+      glViewport.markDirty();
+    },
+    onPanelClose: (panelId) => {
+      if (panelId === 'toolbox') toggleToolbox(false);
+      else if (panelId === 'terrain') toggleTerrainEditor(false);
+      else if (panelId === 'utility') toggleUtilityDock(null);
+      else if (panelId === 'explorer') dispatchEvent(9, 20);
+      else if (panelId === 'properties') dispatchEvent(9, 21);
+      else if (panelId === 'output') dispatchEvent(9, 22);
+      else if (panelId === 'debugger') {
+        if (debuggerOpen) toggleDebuggerDock();
+      }
+    },
+  });
+  wmRef = wm;
+  (window as unknown as { __STUDIO_WM__?: StudioWindowManager }).__STUDIO_WM__ = wm;
+
   function openLocalModal(name: string, anchorEl?: Element | null): void {
     if (anchorEl) setModalAnchor(name, anchorEl);
     else clearModalAnchor();
@@ -3971,6 +4342,7 @@ export function bootStudioWasmUi(): void {
     csgHistory.clear();
     csgOpIdsByPart.clear();
     constraintTool.cancel();
+    updateConstraintHintFn?.();
     viewportDirty = true;
     glViewport.markDirty();
   }
@@ -4017,6 +4389,80 @@ export function bootStudioWasmUi(): void {
     }
   }
 
+  function computePlaceFocusTarget(parts: StudioPart[]): StudioPart | null {
+    if (!parts || parts.length === 0) return null;
+    const isFinitePos = (p: StudioPart): boolean =>
+      Number.isFinite(p.x) &&
+      Number.isFinite(p.y) &&
+      Number.isFinite(p.z) &&
+      Number.isFinite(p.sx) &&
+      Number.isFinite(p.sy) &&
+      Number.isFinite(p.sz);
+    const validParts = parts.filter((p) => {
+      if (!isFinitePos(p)) return false;
+      const absCoord = Math.max(Math.abs(p.x), Math.abs(p.y), Math.abs(p.z));
+      if (absCoord > 10000) return false;
+      const maxDim = Math.max(p.sx, p.sy, p.sz);
+      if (maxDim <= 0.01) return false;
+      // Skip origin zero/tiny config markers.
+      if (absCoord < 0.01 && maxDim < 0.1) return false;
+      return true;
+    });
+    if (validParts.length === 0) return null;
+
+    const spawn = validParts.find((p) => p.className === 'SpawnLocation');
+    if (spawn) {
+      return {
+        ...spawn,
+        sx: Math.min(Math.max(spawn.sx, 8), 28),
+        sy: Math.min(Math.max(spawn.sy, 4), 16),
+        sz: Math.min(Math.max(spawn.sz, 8), 28),
+      };
+    }
+
+    const nonBaseplate = validParts.filter((p) => p.name.toLowerCase() !== 'baseplate');
+    const pool = nonBaseplate.length > 0 ? nonBaseplate : validParts;
+
+    // Use median center so stray far-away geometry does not pull camera into empty sky.
+    const sortedX = pool.map((p) => p.x).sort((a, b) => a - b);
+    const sortedY = pool.map((p) => p.y).sort((a, b) => a - b);
+    const sortedZ = pool.map((p) => p.z).sort((a, b) => a - b);
+    const mid = Math.floor(pool.length / 2);
+    const cx = sortedX[mid];
+    const cy = sortedY[mid];
+    const cz = sortedZ[mid];
+
+    // Measure spread from median using 75th-percentile offsets, clamped to sane view distance.
+    const dx = pool.map((p) => Math.abs(p.x - cx) + p.sx * 0.5).sort((a, b) => a - b);
+    const dy = pool.map((p) => Math.abs(p.y - cy) + p.sy * 0.5).sort((a, b) => a - b);
+    const dz = pool.map((p) => Math.abs(p.z - cz) + p.sz * 0.5).sort((a, b) => a - b);
+    const q75 = Math.min(pool.length - 1, Math.floor(pool.length * 0.75));
+    const clampSpan = (v: number, minVal: number, maxVal: number): number =>
+      Math.min(maxVal, Math.max(minVal, v * 2));
+
+    return {
+      ...pool[0],
+      x: cx,
+      y: cy,
+      z: cz,
+      sx: clampSpan(dx[q75], 12, 96),
+      sy: clampSpan(dy[q75], 6, 48),
+      sz: clampSpan(dz[q75], 12, 96),
+    };
+  }
+
+  function focusLoadedPlace(parts?: StudioPart[]): void {
+    const list = parts && parts.length > 0 ? parts : state?.parts || [];
+    const target = computePlaceFocusTarget(list);
+    if (target) {
+      glViewport.focusPart(target);
+    } else {
+      glViewport.resetCamera();
+    }
+    viewportDirty = true;
+    glViewport.markDirty();
+  }
+
   function loadPlaceBytes(bytes: Uint8Array, name: string, expectedSeq?: number): void {
     if (!exp || !mem) return;
     if (expectedSeq !== undefined) {
@@ -4044,23 +4490,17 @@ export function bootStudioWasmUi(): void {
     } else {
       const loadedState = syncState();
       extractSkyboxAndMeshes(bytes, 0, 1);
-      const loadedParts = loadedState?.parts || [];
-      const focusTarget =
-        loadedParts.find((p) => p.className === 'SpawnLocation') ||
-        loadedParts.find((p) => p.name.toLowerCase() !== 'baseplate') ||
-        loadedParts[0] ||
-        null;
-      if (focusTarget) {
-        glViewport.focusPart(focusTarget);
-      }
-      viewportDirty = true;
-      glViewport.markDirty();
+      focusLoadedPlace(loadedState?.parts);
     }
     // Ensure we are on Place Editor screen if a place loaded.
     if (ok && state && state.screen === 0) {
       dispatchEvent(5, 0);
+      focusLoadedPlace(state?.parts);
     } else {
       renderUi();
+      if (ok) {
+        focusLoadedPlace(state?.parts);
+      }
     }
   }
 
@@ -4721,6 +5161,7 @@ export function bootStudioWasmUi(): void {
     if (!showLeft) {
       dockToolbox.hidden = true;
       dockTerrain.hidden = true;
+      wmRef?.sync();
       return;
     }
     leftCol.style.flexBasis = `${leftDockWidth}px`;
@@ -4728,6 +5169,7 @@ export function bootStudioWasmUi(): void {
     if (terrainEditorOpen) {
       dockToolbox.hidden = true;
       dockTerrain.hidden = false;
+      wmRef?.sync();
       return;
     }
     dockTerrain.hidden = true;
@@ -4735,6 +5177,7 @@ export function bootStudioWasmUi(): void {
     if (toolboxOpen) {
       ensureToolboxMounted();
     }
+    wmRef?.sync();
   }
 
   function logOutput(msg: string): void {
@@ -5510,6 +5953,16 @@ export function bootStudioWasmUi(): void {
           return;
         }
         if (def.insertClass) {
+          if (
+            menuKey === 'createConstraintAction' &&
+            def.insertClass !== 'Attachment' &&
+            Object.prototype.hasOwnProperty.call(CONSTRAINT_METADATA, def.insertClass)
+          ) {
+            constraintTool.begin(def.insertClass as ConstraintClassName);
+            updateConstraintHintFn?.();
+            logOutput(`${def.insertClass}: click first part surface to place Attachment0 (Esc to cancel).`);
+            return;
+          }
           const targetId =
             menuKey === 'actionParticleEffects' || menuKey === 'createConstraintAction'
               ? state && state.selectedId >= 100
@@ -5851,6 +6304,7 @@ export function bootStudioWasmUi(): void {
       dockUtility.hidden = false;
       renderUtilityDock();
     }
+    wmRef?.sync();
     if (state) renderRibbon(state);
   }
 
@@ -6006,21 +6460,45 @@ export function bootStudioWasmUi(): void {
         const q = findInp?.value || '';
         const r = repInp?.value || '';
         if (!q) return;
-        let count = 0;
+        const sourceMap: Record<string, string> = {};
+        const keyToId = new Map<string, number>();
         for (const [id, src] of scriptSourceStore.entries()) {
-          if (src.includes(q)) {
-            const next = src.split(q).join(r);
-            scriptSourceStore.set(id, next);
+          const k = String(id);
+          sourceMap[k] = src;
+          keyToId.set(k, id);
+        }
+        for (const tab of openScriptTabs) {
+          const k = String(tab.id);
+          if (!(k in sourceMap)) {
+            sourceMap[k] = tab.source;
+            keyToId.set(k, tab.id);
+          }
+        }
+        const replaced = findAndReplaceAll(sourceMap, q, r);
+        const activeScriptId = Number(scriptTextareaEl.dataset.scriptId || 0);
+        for (const [k, nextSrc] of Object.entries(replaced.sources)) {
+          const id = keyToId.get(k);
+          if (id === undefined) continue;
+          if (nextSrc !== sourceMap[k]) {
+            scriptSourceStore.set(id, nextSrc);
             const tab = openScriptTabs.find((t) => t.id === id);
             if (tab) {
-              tab.source = next;
+              tab.source = nextSrc;
               tab.dirty = tab.source !== tab.savedSource;
             }
-            count++;
+            if (activeDocTab === id || activeScriptId === id) {
+              scriptTextareaEl.value = nextSrc;
+              syncScriptGutter();
+              scheduleLspDiagnosticsFn?.(true);
+            }
           }
         }
         renderDocTabs();
-        runSearch();
+        if (resEl) {
+          const matchWord = replaced.totalMatches === 1 ? 'match' : 'matches';
+          const fileWord = replaced.filesChanged === 1 ? 'file' : 'files';
+          resEl.textContent = `Replaced ${replaced.totalMatches} ${matchWord} across ${replaced.filesChanged} ${fileWord}.`;
+        }
       });
       return;
     }
@@ -6695,7 +7173,7 @@ export function bootStudioWasmUi(): void {
         } else if (action === 'materialGeneratorAction' || lbl === 'Material Generator') {
           toggleUtilityDock('material_manager');
         } else if (action === 'meshImporterAction' || lbl === 'Import 3D') {
-          toggleUtilityDock('mesh_importer');
+          openLocalModal('asset_importer', htmlEl);
         } else if (action === 'toggleVideoRecordAction') {
           toggleUtilityDock('video_recorder');
         } else if (action === 'r15migratorAction') {
@@ -6727,7 +7205,15 @@ export function bootStudioWasmUi(): void {
         } else if (action === 'toggleUIVisibilityAction' || lbl === 'UI Visibility') {
           uiVisibilityActive = !uiVisibilityActive;
           if (state) renderRibbon(state);
-        } else if (action === 'layoutMenu' || lbl === 'Layouts') {
+        } else if (
+          action === 'layoutMenu' ||
+          action === 'resetViewAction' ||
+          action === 'ViewResetLayout' ||
+          action === 'resetLayout' ||
+          id === 'ViewResetLayout' ||
+          lbl === 'Layouts' ||
+          lbl === 'Reset View'
+        ) {
           leftDockWidth = 308;
           rightDockWidth = 256;
           explorerPct = 50;
@@ -6742,6 +7228,7 @@ export function bootStudioWasmUi(): void {
             if (!state.docks.explorer) dispatchEvent(9, 20);
             if (!state.docks.properties) dispatchEvent(9, 21);
           }
+          wmRef?.resetLayout();
           renderUi();
         } else if (action === 'switchWindowsMenu' || lbl === 'Switch Windows') {
           if (openScriptTabs.length === 0) {
@@ -8726,6 +9213,401 @@ export function bootStudioWasmUi(): void {
     propsBody.scrollTop = prevScrollTop;
   }
 
+  let activePluginModalKey = '';
+  let activePluginModalCleanup: (() => void) | null = null;
+  let pluginGameSettingsDraft: GameSettingsState | null = null;
+
+  function clearPluginModal(): void {
+    if (activePluginModalCleanup) {
+      try {
+        activePluginModalCleanup();
+      } catch {
+        // Ignore teardown errors during rapid modal switching.
+      }
+      activePluginModalCleanup = null;
+    }
+    activePluginModalKey = '';
+  }
+
+  function closePluginModal(): void {
+    clearPluginModal();
+    localActiveModal = '';
+    dispatchEvent(14, 0, '');
+  }
+
+  function importPluginMeshToWorkspace(
+    mesh: {
+      name: string;
+      vertices: Float32Array;
+      normals: Float32Array;
+      bounds: { sx: number; sy: number; sz: number };
+    },
+    anchored = true,
+  ): number | null {
+    const beforeIds = new Set((state?.parts || []).map((p) => p.id));
+    dispatchEvent(24, 1, 'Part');
+    const afterParts = state?.parts || [];
+    const created = afterParts.find((p) => !beforeIds.has(p.id));
+    if (!created) {
+      logOutput(`Import 3D: failed to create part for "${mesh.name}".`);
+      return null;
+    }
+    const newId = created.id;
+    const sx = Math.max(0.2, mesh.bounds.sx || 4);
+    const sy = Math.max(0.2, mesh.bounds.sy || 4);
+    const sz = Math.max(0.2, mesh.bounds.sz || 4);
+    dispatchEvent(19, newId, `name=${mesh.name}`);
+    dispatchEvent(19, newId, `size=${sx.toFixed(2)}, ${sy.toFixed(2)}, ${sz.toFixed(2)}`);
+    dispatchEvent(19, newId, `anchored=${anchored ? '1' : '0'}`);
+    glViewport.setCustomPartGeometry(newId, mesh.vertices, mesh.normals);
+    applySelectionClick(newId);
+    viewportDirty = true;
+    glViewport.markDirty();
+    return newId;
+  }
+
+  function insertRigIntoWorkspace(payload: RigInsertPayload): void {
+    const cam = glViewport.getCameraState();
+    const spawnDist = 14;
+    const baseX = Math.round(cam.x - Math.sin(cam.yaw) * spawnDist);
+    const baseZ = Math.round(cam.z - Math.cos(cam.yaw) * spawnDist);
+    const baseY = 0;
+
+    const beforeModelIds = new Set((state?.explorer || []).map((n) => n.id));
+    dispatchEvent(24, 1, 'Model');
+    const afterNodes = state?.explorer || [];
+    const modelNode = afterNodes.find((n) => !beforeModelIds.has(n.id) && n.className === 'Model');
+    const parentId = modelNode ? modelNode.id : 1;
+    if (modelNode) {
+      dispatchEvent(16, modelNode.id, payload.modelName || `${payload.rigType} Rig`);
+    }
+    dispatchEvent(24, parentId, 'Humanoid');
+
+    const limbColor =
+      payload.bodyShape === 'Block Avatar'
+        ? '163,162,165'
+        : payload.bodyShape === 'Man'
+          ? '234,184,146'
+          : payload.bodyShape === 'Woman'
+            ? '245,205,175'
+            : '215,197,154';
+    const torsoColor =
+      payload.bodyShape === 'Rthro Normal' ? '75,115,175' : '13,105,172';
+
+    const specs: Array<{ name: string; dx: number; dy: number; dz: number; sx: number; sy: number; sz: number; color: string }> =
+      payload.rigType === 'R6'
+        ? [
+            { name: 'HumanoidRootPart', dx: 0, dy: 3, dz: 0, sx: 2, sy: 2, sz: 1, color: torsoColor },
+            { name: 'Torso', dx: 0, dy: 3, dz: 0, sx: 2, sy: 2, sz: 1, color: torsoColor },
+            { name: 'Head', dx: 0, dy: 4.5, dz: 0, sx: 1.2, sy: 1.2, sz: 1.2, color: limbColor },
+            { name: 'Left Arm', dx: -1.5, dy: 3, dz: 0, sx: 1, sy: 2, sz: 1, color: limbColor },
+            { name: 'Right Arm', dx: 1.5, dy: 3, dz: 0, sx: 1, sy: 2, sz: 1, color: limbColor },
+            { name: 'Left Leg', dx: -0.5, dy: 1, dz: 0, sx: 1, sy: 2, sz: 1, color: '100,120,140' },
+            { name: 'Right Leg', dx: 0.5, dy: 1, dz: 0, sx: 1, sy: 2, sz: 1, color: '100,120,140' },
+          ]
+        : [
+            { name: 'HumanoidRootPart', dx: 0, dy: 3, dz: 0, sx: 2, sy: 2, sz: 1, color: torsoColor },
+            { name: 'UpperTorso', dx: 0, dy: 3.4, dz: 0, sx: 2, sy: 1.2, sz: 1, color: torsoColor },
+            { name: 'LowerTorso', dx: 0, dy: 2.4, dz: 0, sx: 2, sy: 0.8, sz: 1, color: torsoColor },
+            { name: 'Head', dx: 0, dy: 4.6, dz: 0, sx: 1.2, sy: 1.2, sz: 1.2, color: limbColor },
+            { name: 'LeftUpperArm', dx: -1.5, dy: 3.6, dz: 0, sx: 1, sy: 1, sz: 1, color: limbColor },
+            { name: 'LeftLowerArm', dx: -1.5, dy: 2.6, dz: 0, sx: 1, sy: 1, sz: 1, color: limbColor },
+            { name: 'RightUpperArm', dx: 1.5, dy: 3.6, dz: 0, sx: 1, sy: 1, sz: 1, color: limbColor },
+            { name: 'RightLowerArm', dx: 1.5, dy: 2.6, dz: 0, sx: 1, sy: 1, sz: 1, color: limbColor },
+            { name: 'LeftUpperLeg', dx: -0.5, dy: 1.5, dz: 0, sx: 1, sy: 1, sz: 1, color: '100,120,140' },
+            { name: 'LeftLowerLeg', dx: -0.5, dy: 0.5, dz: 0, sx: 1, sy: 1, sz: 1, color: '100,120,140' },
+            { name: 'RightUpperLeg', dx: 0.5, dy: 1.5, dz: 0, sx: 1, sy: 1, sz: 1, color: '100,120,140' },
+            { name: 'RightLowerLeg', dx: 0.5, dy: 0.5, dz: 0, sx: 1, sy: 1, sz: 1, color: '100,120,140' },
+          ];
+
+    let createdFirstId: number | null = null;
+    for (const sp of specs) {
+      const beforeIds = new Set((state?.parts || []).map((p) => p.id));
+      dispatchEvent(24, parentId, 'Part');
+      const created = (state?.parts || []).find((p) => !beforeIds.has(p.id));
+      if (!created) continue;
+      if (createdFirstId === null) createdFirstId = created.id;
+      dispatchEvent(19, created.id, `name=${sp.name}`);
+      dispatchEvent(19, created.id, `pos=${(baseX + sp.dx).toFixed(2)},${(baseY + sp.dy).toFixed(2)},${(baseZ + sp.dz).toFixed(2)}`);
+      dispatchEvent(19, created.id, `size=${sp.sx.toFixed(2)},${sp.sy.toFixed(2)},${sp.sz.toFixed(2)}`);
+      dispatchEvent(19, created.id, `color=${sp.color}`);
+      dispatchEvent(19, created.id, 'anchored=1');
+    }
+    if (createdFirstId !== null) {
+      applySelectionClick(createdFirstId);
+    }
+    viewportDirty = true;
+    glViewport.markDirty();
+    logOutput(`Rig Builder: inserted ${payload.rigType} (${payload.bodyShape}) rig "${payload.modelName}".`);
+  }
+
+  function buildGameSettingsState(st: StudioUiState): GameSettingsState {
+    if (pluginGameSettingsDraft) return pluginGameSettingsDraft;
+    const raw = (st.gameSettings && typeof st.gameSettings === 'object' ? st.gameSettings : {}) as Record<string, any>;
+    const creator = st.user || 'Creator';
+    const title = st.placeTitle || 'Baseplate';
+    return {
+      activeCategory: 'basic_info',
+      title: `Game Settings - ${title}`,
+      isDirty: false,
+      validationError: null,
+      basicInfo: {
+        name: String(raw.name || title),
+        description: String(raw.description || ''),
+        creator,
+        genre: String(raw.genre || 'All'),
+        playableDevices: {
+          Computer: true,
+          Phone: true,
+          Tablet: true,
+          Console: false,
+          VR: false,
+        },
+      },
+      permissions: {
+        playability: (raw.playability as GameSettingsState['permissions']['playability']) || 'Private',
+        collaborators: [creator],
+      },
+      monetization: {
+        paidAccessEnabled: false,
+        paidAccessPrice: 25,
+        privateServersEnabled: false,
+        privateServerPrice: 0,
+        subscriptionsEnabled: false,
+      },
+      security: {
+        allowHttpRequests: Boolean(raw.allowHttpRequests),
+        enableStudioAccessToApiServices: Boolean(raw.enableStudioAccessToApiServices),
+        allowThirdPartySales: false,
+        allowThirdPartyTeleports: false,
+      },
+      places: [
+        {
+          id: activePlaceId || '0',
+          name: title,
+          maxPlayers: Number(raw.maxPlayers) || 50,
+          isStartPlace: true,
+        },
+      ],
+      localization: {
+        sourceLocale: 'en-us',
+        autoTextCapture: false,
+        autoTranslate: false,
+      },
+      avatar: {
+        avatarType: (raw.avatarType as GameSettingsState['avatar']['avatarType']) || 'PlayerChoice',
+        animation: 'PlayerChoice',
+        collision: 'OuterBox',
+        scale: {
+          height: 1,
+          width: 1,
+          head: 1,
+          bodyType: 0,
+          proportions: 0,
+        },
+      },
+      world: {
+        preset: null,
+        gravity: Number(raw.gravity) || 196.2,
+        useJumpPower: true,
+        jumpHeight: 7.2,
+        jumpPower: 50,
+        walkSpeed: 16,
+        maxSlopeAngle: 89,
+      },
+      other: {
+        allowCopying: Boolean(raw.allowCopying),
+        collaborativeEditing: Boolean(raw.teamCreateEnabled),
+        draftsMode: false,
+      },
+    };
+  }
+
+  function buildPublishPlaceAsState(st: StudioUiState): PublishPlaceAsState {
+    const creator = st.user || 'Creator';
+    return {
+      mode: 'create',
+      name: st.placeTitle || 'Baseplate',
+      description: '',
+      creator,
+      creators: [creator],
+      genre: 'All',
+      playableDevices: {
+        Computer: true,
+        Phone: true,
+        Tablet: true,
+        Console: false,
+        VR: false,
+      },
+      teamCreate: false,
+      playability: 'Private',
+      existingPlaces: (st.games || []).map((g) => ({
+        id: String(g.id),
+        name: g.title || `Place ${g.id}`,
+        creator,
+      })),
+      selectedTargetId: null,
+    };
+  }
+
+  function renderPluginModalIfMatched(modalName: string, st: StudioUiState): boolean {
+    const supported =
+      modalName === 'asset_importer' ||
+      modalName === 'rig_builder' ||
+      modalName === 'manage_collaborators' ||
+      modalName === 'game_settings' ||
+      modalName === 'publish_to_roblox';
+    if (!supported) {
+      if (activePluginModalKey) clearPluginModal();
+      return false;
+    }
+    if (activePluginModalKey === modalName && !modalLayer.hidden) {
+      return true;
+    }
+    clearPluginModal();
+    activePluginModalKey = modalName;
+    modalLayer.hidden = false;
+    modalLayer.innerHTML = '';
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'st-modal-backdrop';
+    backdrop.style.cssText =
+      'position:fixed;inset:0;background:rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;z-index:9000;padding:16px;';
+
+    const frame = document.createElement('div');
+    frame.className = 'st-plugin-modal-frame';
+    frame.style.cssText =
+      'max-width:min(960px,94vw);max-height:88vh;min-width:min(420px,92vw);overflow:auto;background:var(--st-panel,#2b2b2b);border:1px solid var(--st-border,#3f3f46);border-radius:6px;box-shadow:0 18px 48px rgba(0,0,0,0.55);display:flex;flex-direction:column;';
+    frame.addEventListener('click', (ev) => ev.stopPropagation());
+    frame.addEventListener('contextmenu', (ev) => ev.preventDefault());
+
+    const bodyHost = document.createElement('div');
+    bodyHost.style.cssText = 'flex:1 1 auto;min-height:0;overflow:auto;';
+
+    if (modalName === 'asset_importer' || modalName === 'rig_builder' || modalName === 'manage_collaborators') {
+      const header = document.createElement('div');
+      header.style.cssText =
+        'display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--st-border,#3f3f46);font-weight:600;font-size:13px;';
+      const titleText =
+        modalName === 'asset_importer'
+          ? 'Import 3D'
+          : modalName === 'rig_builder'
+            ? 'Rig Builder'
+            : 'Manage Collaborators';
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = titleText;
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'st-modal-btn';
+      closeBtn.textContent = 'Close';
+      closeBtn.addEventListener('click', () => closePluginModal());
+      header.appendChild(titleSpan);
+      header.appendChild(closeBtn);
+      frame.appendChild(header);
+    }
+
+    frame.appendChild(bodyHost);
+    backdrop.appendChild(frame);
+    backdrop.addEventListener('click', () => closePluginModal());
+    modalLayer.appendChild(backdrop);
+
+    let innerDestroy: (() => void) | null = null;
+    if (modalName === 'asset_importer') {
+      const handle: AssetImporterHandle = renderAssetImporterDialog(bodyHost, {
+        onImport: (result) => {
+          const wanted = new Set(result.selectedNodeIds || []);
+          const meshesToImport = result.meshes.filter(
+            (m, idx) => wanted.size === 0 || wanted.has(`mesh-${idx}`) || wanted.has(m.name),
+          );
+          const list = meshesToImport.length > 0 ? meshesToImport : result.meshes;
+          let count = 0;
+          for (const mesh of list) {
+            const id = importPluginMeshToWorkspace(mesh, result.settings.anchored);
+            if (id !== null) count++;
+          }
+          logOutput(`Import 3D: imported ${count} mesh(es) from ${result.fileName}.`);
+          if (state) renderProperties(state);
+          closePluginModal();
+        },
+        onCancel: () => closePluginModal(),
+      });
+      innerDestroy = () => handle.destroy();
+    } else if (modalName === 'rig_builder') {
+      const disposeRig = renderRigGeneratorDialog(bodyHost, {
+        currentUsername: st.user || 'Creator',
+        onInsertRig: (payload) => {
+          insertRigIntoWorkspace(payload);
+          closePluginModal();
+        },
+        onClose: () => closePluginModal(),
+      });
+      innerDestroy = disposeRig;
+    } else if (modalName === 'manage_collaborators') {
+      renderManageCollaboratorsDialog(bodyHost, {
+        dispatchEvent,
+        getState: () => state,
+        logOutput,
+        onCloseDialog: () => closePluginModal(),
+      });
+    } else if (modalName === 'game_settings') {
+      const gsState = buildGameSettingsState(st);
+      const gsHandle: StudioDialogHandle = renderGameSettingsDialog(bodyHost, gsState, {
+        onChange: (next) => {
+          pluginGameSettingsDraft = next;
+        },
+        onSave: (saved) => {
+          pluginGameSettingsDraft = saved;
+          dispatchEvent(23, 0, `name=${saved.basicInfo.name}`);
+          dispatchEvent(23, 0, `gravity=${saved.world.gravity}`);
+          dispatchEvent(23, 0, `walkSpeed=${saved.world.walkSpeed}`);
+          dispatchEvent(23, 0, `jumpPower=${saved.world.jumpPower}`);
+          dispatchEvent(23, 0, `allowHttpRequests=${saved.security.allowHttpRequests ? 'true' : 'false'}`);
+          dispatchEvent(26, 0, 'game_settings_saved');
+          logOutput(`Game Settings: saved settings for "${saved.basicInfo.name}".`);
+          closePluginModal();
+        },
+        onCancel: () => closePluginModal(),
+      });
+      innerDestroy = () => gsHandle.destroy();
+    } else if (modalName === 'publish_to_roblox') {
+      const pubState = buildPublishPlaceAsState(st);
+      const pubHandle: StudioDialogHandle = renderPublishPlaceAsDialog(bodyHost, pubState, {
+        onCreate: (next) => {
+          dispatchEvent(26, 0, next.name || st.placeTitle || 'Baseplate');
+          logOutput(`Publish to Roblox: queued "${next.name}" (${next.playability || 'Private'}).`);
+          closePluginModal();
+        },
+        onOverwrite: (next, targetId) => {
+          dispatchEvent(26, 0, next.name || st.placeTitle || 'Baseplate');
+          logOutput(`Publish to Roblox: updated place ${targetId} ("${next.name}").`);
+          closePluginModal();
+        },
+        onSaveToFile: () => {
+          void nativeInput?.saveFile(false);
+          closePluginModal();
+        },
+        onCancel: () => closePluginModal(),
+      });
+      innerDestroy = () => pubHandle.destroy();
+    }
+
+    const onKeyDown = (ev: KeyboardEvent): void => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closePluginModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    activePluginModalCleanup = () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (innerDestroy) innerDestroy();
+      modalLayer.innerHTML = '';
+      modalLayer.hidden = true;
+    };
+    return true;
+  }
+
   function renderUi(): void {
     const st = syncState();
     if (!st) return;
@@ -8870,6 +9752,7 @@ export function bootStudioWasmUi(): void {
 
       syncWasmOutputLines(st.output || []);
       renderOutputDock();
+      wmRef?.sync();
     }
 
     renderFileMenu(st);
@@ -8883,15 +9766,17 @@ export function bootStudioWasmUi(): void {
       activeModalName && st.activeModal !== activeModalName
         ? { ...st, activeModal: activeModalName }
         : st;
-    renderStudioModal(modalLayer, modalState, dispatchEvent, {
-      wasmBytes: wasmByteLength,
-      onOpenFile: () => void nativeInput?.openFile(),
-      onSaveFile: () => {
-        void nativeInput?.saveFile(false);
-        dispatchEvent(26, 0, state?.placeTitle || 'Baseplate');
-      },
-      anchorRect: modalAnchorRect?.modalName === activeModalName ? modalAnchorRect.rect : null,
-    });
+    if (!renderPluginModalIfMatched(activeModalName, modalState)) {
+      renderStudioModal(modalLayer, modalState, dispatchEvent, {
+        wasmBytes: wasmByteLength,
+        onOpenFile: () => void nativeInput?.openFile(),
+        onSaveFile: () => {
+          void nativeInput?.saveFile(false);
+          dispatchEvent(26, 0, state?.placeTitle || 'Baseplate');
+        },
+        anchorRect: modalAnchorRect?.modalName === activeModalName ? modalAnchorRect.rect : null,
+      });
+    }
     renderContextMenu(ctxLayer, st, dispatchEvent, {
       onCopy: () => void nativeInput?.copySelection(),
       onCut: () => void nativeInput?.cutSelection(),
@@ -8963,6 +9848,7 @@ export function bootStudioWasmUi(): void {
     }
     dockDebugger.hidden = !debuggerOpen;
     if (debuggerOpen) renderDebuggerDock();
+    wmRef?.sync();
     if (state) renderRibbon(state);
   }
 
@@ -9647,8 +10533,84 @@ export function bootStudioWasmUi(): void {
     outputCtxMenu = menu;
   }
 
+  /* ---- Interactive 2-Click Constraint Tool Hint & Picking ---- */
+  const constraintHintEl = document.createElement('div');
+  constraintHintEl.className = 'st-constraint-hint';
+  constraintHintEl.id = 'st-constraint-hint';
+  constraintHintEl.hidden = true;
+  constraintHintEl.innerHTML = `<span id="st-constraint-hint-text"></span><button type="button" id="st-constraint-cancel">Cancel</button>`;
+  viewportWrap.appendChild(constraintHintEl);
+  const constraintHintTextEl = constraintHintEl.querySelector('#st-constraint-hint-text') as HTMLElement;
+  constraintHintEl.querySelector('#st-constraint-cancel')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    constraintTool.cancel();
+    updateConstraintHint();
+  });
+
+  function updateConstraintHint(): void {
+    const phase = constraintTool.getPhase();
+    const cls = constraintTool.getActiveClass();
+    if (phase === 'idle' || !cls) {
+      constraintHintEl.hidden = true;
+      canvas.style.cursor = '';
+      return;
+    }
+    constraintHintEl.hidden = false;
+    canvas.style.cursor = 'crosshair';
+    constraintHintTextEl.textContent =
+      phase === 'pick_first_attachment'
+        ? `${cls}: Click first part surface for Attachment0 (Esc to cancel)`
+        : `${cls}: Click second part surface for Attachment1 (Esc to cancel)`;
+  }
+  updateConstraintHintFn = updateConstraintHint;
+
+  window.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && constraintTool.getPhase() !== 'idle') {
+      constraintTool.cancel();
+      updateConstraintHint();
+    }
+  });
+
   /* ---- 60 FPS Hardware WebGL2 3D Viewport (idle-gated rAF) ---- */
-  canvas.addEventListener('pointerdown', () => { viewportDirty = true; glViewport.markDirty(); }, { passive: true });
+  canvas.addEventListener('pointerdown', (ev) => {
+    if (ev.button === 0 && constraintTool.getPhase() !== 'idle' && state) {
+      const hit = glViewport.raycastSurface(ev.clientX, ev.clientY);
+      if (hit && hit.hitId >= 100) {
+        const part = (state.parts || []).find((p) => p.id === hit.hitId);
+        if (part) {
+          const emitted = constraintTool.pick({
+            partId: part.id,
+            worldPoint: { x: hit.x, y: hit.y, z: hit.z },
+            worldNormal: { x: hit.nx, y: hit.ny, z: hit.nz },
+            part,
+          });
+          updateConstraintHint();
+          if (emitted) {
+            const targetId = emitted.constraint.part0Id || part.id;
+            dispatchEvent(24, targetId, emitted.constraint.className);
+            expandedIds.add(1);
+            if (targetId >= 100) expandedIds.add(targetId);
+            const nextState = syncState();
+            if (nextState) {
+              if (nextState.selectedId >= 100) notifyExplorerInserted(nextState.selectedId);
+              renderExplorer(nextState);
+              renderProperties(nextState, true);
+            }
+            logOutput(
+              `Created ${emitted.constraint.className} between #${emitted.constraint.part0Id} and #${emitted.constraint.part1Id ?? emitted.constraint.part0Id}`,
+            );
+          }
+          ev.stopPropagation();
+          ev.preventDefault();
+          viewportDirty = true;
+          glViewport.markDirty();
+          return;
+        }
+      }
+    }
+    viewportDirty = true;
+    glViewport.markDirty();
+  }, { passive: false });
   canvas.addEventListener('pointermove', () => { viewportDirty = true; }, { passive: true });
   canvas.addEventListener('pointerup', () => { viewportDirty = true; }, { passive: true });
   canvas.addEventListener('wheel', () => { viewportDirty = true; glViewport.markDirty(); }, { passive: true });
@@ -9934,9 +10896,7 @@ export function bootStudioWasmUi(): void {
   fileBtn.addEventListener('click', () => dispatchEvent(1));
   accountBtn.addEventListener('click', () => dispatchEvent(2));
   collabBtn.addEventListener('click', () => {
-    clearModalAnchor();
-    dispatchEvent(14, 0, 'game_settings');
-    dispatchEvent(27, 0, 'Collaborate: opened Game Settings (local standalone session).');
+    openLocalModal('manage_collaborators');
   });
   docTabClose.addEventListener('click', () => {
     requestClosePlaceTab();
@@ -11207,6 +12167,9 @@ export function bootStudioWasmUi(): void {
           } catch {}
           playIframe = null;
         }
+        try {
+          wmRef?.destroy();
+        } catch {}
         try {
           glViewport.destroy();
         } catch {}

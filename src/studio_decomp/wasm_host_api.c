@@ -45,8 +45,8 @@ extern uint8_t g_gfx_instancing_enabled;
 extern float g_default_fov_y;
 extern uint32_t g_rbx_action_registry;
 
-/* ---- Linear-memory bump/free arena allocator (16 MiB) ---- */
-#define RBX_WASM_ARENA_CAP (16u * 1024u * 1024u)
+/* ---- Linear-memory bump/free arena allocator (48 MiB) ---- */
+#define RBX_WASM_ARENA_CAP (48u * 1024u * 1024u)
 static uint8_t g_wasm_arena[RBX_WASM_ARENA_CAP];
 static uint32_t g_wasm_arena_off = 0u;
 static uint32_t g_wasm_live_allocs = 0u;

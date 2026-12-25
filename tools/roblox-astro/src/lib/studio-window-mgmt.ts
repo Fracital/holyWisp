@@ -4,7 +4,9 @@
  * Zero external dependencies. Persists layout to window.localStorage.
  */
 
-export type PanelId = 'toolbox' | 'explorer' | 'properties' | 'output' | 'debugger' | 'utility' | string;
+export type PanelId = 'toolbox' | 'terrain' | 'explorer' | 'properties' | 'output' | 'debugger' | 'utility' | string;
+
+export type AutoHideEdge = 'left' | 'right' | 'bottom';
 
 export type DockZone = 'left' | 'right' | 'bottom' | 'center' | 'float';
 
@@ -38,6 +40,8 @@ export interface PersistedPanelState {
   weight: number;
   floatRect?: FloatRect;
   lastDockedZone: 'left' | 'right' | 'bottom';
+  autoHide?: boolean;
+  autoHideEdge?: AutoHideEdge;
 }
 
 export interface PersistedTabGroup {
@@ -57,6 +61,10 @@ export interface PersistedWindowLayout {
   bottomHeight: number;
   panels: Record<PanelId, PersistedPanelState>;
   tabGroups: Record<string, PersistedTabGroup>;
+  zones?: Record<PanelId, DockZone>;
+  autoHide?: Record<PanelId, AutoHideEdge>;
+  floatRects?: Record<PanelId, FloatRect>;
+  panelHeights?: Record<PanelId, number>;
 }
 
 export interface StudioWindowManagerOptions {
@@ -85,6 +93,12 @@ export interface StudioWindowManager {
   setActiveTab(groupId: string, panelId: PanelId): void;
   /** Collapse or expand a panel's body while keeping its titlebar visible. */
   setPanelCollapsed(panelId: PanelId, collapsed: boolean): void;
+  /** Pin or auto-hide a panel into an edge tab strip. */
+  setPanelAutoHide(panelId: PanelId, autoHide: boolean, edge?: AutoHideEdge): void;
+  /** Toggle auto-hide state for a panel. */
+  togglePanelAutoHide(panelId: PanelId): void;
+  /** Close a panel (hides it and invokes onPanelClose if provided). */
+  closePanel(panelId: PanelId): void;
   /** Reset all panels, sizes, and tab groups to Studio 0.578 defaults and clear storage. */
   resetLayout(): void;
   /** Detach all listeners, observers, and overlays. */
@@ -115,7 +129,9 @@ export const STUDIO_WM_CONSTANTS = {
   MAX_RIGHT_W: 520,
   MIN_BOTTOM_H: 80,
   MAX_BOTTOM_H: 420,
+  AUTOHIDE_STRIP_THICKNESS: 22,
   FLOAT_BASE_Z: 1200,
+  AUTOHIDE_POPUP_Z: 1180,
 } as const;
 
 export const STUDIO_PANEL_SPECS: Record<string, PanelMinSpec> = {
@@ -128,6 +144,18 @@ export const STUDIO_PANEL_SPECS: Record<string, PanelMinSpec> = {
     minH: 160,
     defaultW: 308,
     defaultH: 460,
+    maxW: 480,
+    maxH: 900,
+  },
+  terrain: {
+    id: 'terrain',
+    domId: 'st-dock-terrain',
+    title: 'Terrain Editor',
+    defaultZone: 'left',
+    minW: 240,
+    minH: 180,
+    defaultW: 308,
+    defaultH: 420,
     maxW: 480,
     maxH: 900,
   },
@@ -195,6 +223,7 @@ export const STUDIO_PANEL_SPECS: Record<string, PanelMinSpec> = {
 
 const KNOWN_PANEL_IDS: PanelId[] = [
   'toolbox',
+  'terrain',
   'explorer',
   'properties',
   'output',
@@ -232,14 +261,27 @@ function createDefaultLayout(): PersistedWindowLayout {
     rightWidth: STUDIO_WM_CONSTANTS.DEFAULT_RIGHT_W,
     bottomHeight: STUDIO_WM_CONSTANTS.DEFAULT_BOTTOM_H,
     panels: {
-      toolbox: { zone: 'left', order: 0, groupId: null, collapsed: false, weight: 1, lastDockedZone: 'left' },
-      explorer: { zone: 'right', order: 0, groupId: null, collapsed: false, weight: 1, lastDockedZone: 'right' },
-      properties: { zone: 'right', order: 1, groupId: null, collapsed: false, weight: 1, lastDockedZone: 'right' },
-      output: { zone: 'bottom', order: 0, groupId: null, collapsed: false, weight: 1, lastDockedZone: 'bottom' },
-      debugger: { zone: 'bottom', order: 1, groupId: null, collapsed: false, weight: 1, lastDockedZone: 'bottom' },
-      utility: { zone: 'bottom', order: 2, groupId: null, collapsed: false, weight: 1, lastDockedZone: 'bottom' },
+      toolbox: { zone: 'left', order: 0, groupId: null, collapsed: false, weight: 1, lastDockedZone: 'left', autoHide: false },
+      terrain: { zone: 'left', order: 1, groupId: null, collapsed: false, weight: 1, lastDockedZone: 'left', autoHide: false },
+      explorer: { zone: 'right', order: 0, groupId: null, collapsed: false, weight: 1, lastDockedZone: 'right', autoHide: false },
+      properties: { zone: 'right', order: 1, groupId: null, collapsed: false, weight: 1, lastDockedZone: 'right', autoHide: false },
+      output: { zone: 'bottom', order: 0, groupId: null, collapsed: false, weight: 1, lastDockedZone: 'bottom', autoHide: false },
+      debugger: { zone: 'bottom', order: 1, groupId: null, collapsed: false, weight: 1, lastDockedZone: 'bottom', autoHide: false },
+      utility: { zone: 'bottom', order: 2, groupId: null, collapsed: false, weight: 1, lastDockedZone: 'bottom', autoHide: false },
     },
     tabGroups: {},
+    zones: {
+      toolbox: 'left',
+      terrain: 'left',
+      explorer: 'right',
+      properties: 'right',
+      output: 'bottom',
+      debugger: 'bottom',
+      utility: 'bottom',
+    },
+    autoHide: {},
+    floatRects: {},
+    panelHeights: {},
   };
 }
 
@@ -289,7 +331,8 @@ function injectWindowMgmtStyles(): void {
   margin-left: auto;
 }
 
-.st-wm-collapse-btn {
+.st-wm-collapse-btn,
+.st-wm-pin-btn {
   flex: 0 0 16px;
   width: 16px;
   height: 16px;
@@ -307,9 +350,137 @@ function injectWindowMgmtStyles(): void {
   opacity: 0.72;
 }
 
-.st-wm-collapse-btn:hover {
+.st-wm-collapse-btn:hover,
+.st-wm-pin-btn:hover {
   opacity: 1;
   background: var(--st-btn-hover, rgba(0, 0, 0, 0.08));
+}
+
+.st-wm-pin-btn.is-autohide {
+  color: #0078d4;
+  opacity: 0.95;
+}
+
+.st-wm-pin-btn svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
+/* Auto-Hide Edge Tab Strips (QtitanDocking parity) */
+.st-wm-autohide-strip {
+  display: flex;
+  background: var(--st-dock-title-bg, #e8e8e8);
+  user-select: none;
+  flex-shrink: 0;
+  z-index: 8;
+}
+
+.st-wm-autohide-strip[hidden] {
+  display: none !important;
+}
+
+.st-wm-autohide-left,
+.st-wm-autohide-right {
+  flex: 0 0 22px;
+  width: 22px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px 0;
+}
+
+.st-wm-autohide-left {
+  border-right: 1px solid var(--st-dock-title-border, #b6b6b6);
+}
+
+.st-wm-autohide-right {
+  border-left: 1px solid var(--st-dock-title-border, #b6b6b6);
+}
+
+.st-wm-autohide-bottom {
+  flex: 0 0 22px;
+  height: 22px;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0 4px;
+  border-top: 1px solid var(--st-dock-title-border, #b6b6b6);
+}
+
+.st-wm-autohide-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--st-dock-title-fg, #1e1e1e);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 2px;
+  position: relative;
+}
+
+.st-wm-autohide-left .st-wm-autohide-tab,
+.st-wm-autohide-right .st-wm-autohide-tab {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  min-height: 54px;
+  padding: 8px 2px;
+  border-left: 2px solid transparent;
+}
+
+.st-wm-autohide-right .st-wm-autohide-tab {
+  transform: none;
+  border-left: 0;
+  border-right: 2px solid transparent;
+}
+
+.st-wm-autohide-bottom .st-wm-autohide-tab {
+  padding: 0 10px;
+  height: 21px;
+  border-bottom: 2px solid transparent;
+}
+
+.st-wm-autohide-tab:hover {
+  background: var(--st-tab-hover-bg, rgba(0, 0, 0, 0.08));
+}
+
+.st-wm-autohide-tab.is-active {
+  background: var(--st-dock-bg, #ffffff);
+  color: #0078d4;
+  border-color: var(--st-dock-title-border, #b6b6b6);
+}
+
+.st-wm-autohide-left .st-wm-autohide-tab.is-active {
+  border-left-color: #0078d4;
+}
+
+.st-wm-autohide-right .st-wm-autohide-tab.is-active {
+  border-right-color: #0078d4;
+}
+
+.st-wm-autohide-bottom .st-wm-autohide-tab.is-active {
+  border-bottom-color: #0078d4;
+}
+
+.st-wm-autohide-popup {
+  position: fixed !important;
+  z-index: 1180 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  border: 1px solid var(--st-dock-title-border, #b6b6b6) !important;
+  background: var(--st-dock-bg, #ffffff);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28), 0 1px 4px rgba(0, 0, 0, 0.16);
+  overflow: hidden;
+  transition: opacity 90ms ease, transform 90ms ease;
+}
+
+.st-wm-autohide-popup[hidden] {
+  display: none !important;
 }
 
 /* Floating Panel & Floating Tab Group */
@@ -563,14 +734,14 @@ function injectWindowMgmtStyles(): void {
   position: fixed;
   z-index: 3900;
   pointer-events: none;
-  background: rgba(47, 111, 191, 0.22);
-  border: 2px solid var(--st-accent, #2f6fbf);
+  background: rgba(0, 120, 212, 0.22);
+  border: 2px solid #0078d4;
   border-radius: 2px;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
-  transition: left 65ms ease, top 65ms ease, width 65ms ease, height 65ms ease;
+  transition: left 60ms ease, top 60ms ease, width 60ms ease, height 60ms ease;
 }
 
-/* Studio 0.578 Dock Compass Overlay */
+/* QtitanDocking 5-Way Dock Compass Overlay */
 .st-wm-compass {
   position: fixed;
   z-index: 3950;
@@ -578,13 +749,33 @@ function injectWindowMgmtStyles(): void {
   inset: 0;
 }
 
+.st-wm-compass-local {
+  position: fixed;
+  width: 112px;
+  height: 112px;
+  pointer-events: none;
+}
+
+.st-wm-compass-local-bg {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 82px;
+  height: 82px;
+  transform: translate(-50%, -50%) rotate(45deg);
+  border-radius: 8px;
+  border: 1px solid rgba(0, 120, 212, 0.45);
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+
 .st-wm-compass-btn {
   position: fixed;
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 4px;
-  border: 1px solid var(--st-dock-title-border, #888);
-  background: var(--st-dock-title-bg, #e3e3e3);
+  border: 1px solid rgba(0, 120, 212, 0.65);
+  background: var(--st-dock-title-bg, #f0f4f8);
   color: var(--st-fg, #1f1f1f);
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
   display: flex;
@@ -592,20 +783,98 @@ function injectWindowMgmtStyles(): void {
   justify-content: center;
   font-size: 13px;
   font-weight: 700;
-  opacity: 0.92;
-  transition: background 80ms ease, color 80ms ease, transform 80ms ease;
+  opacity: 0.94;
+  transition: background 70ms ease, color 70ms ease, transform 70ms ease;
 }
 
 .st-wm-compass-btn.is-hot {
-  background: var(--st-accent, #2f6fbf);
+  background: #0078d4;
   color: #ffffff;
-  border-color: var(--st-accent-hover, #245ca3);
+  border-color: #005a9e;
   transform: scale(1.08);
   opacity: 1;
 }
 
 .st-wm-doctab-dragging {
   opacity: 0.5;
+}
+
+.st-wm-doctab-insert {
+  position: fixed;
+  width: 2px;
+  background: #0078d4;
+  pointer-events: none;
+  z-index: 4100;
+  border-radius: 1px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+
+/* Titlebar Right-Click Context Menu */
+.st-wm-ctx-menu {
+  position: fixed;
+  z-index: 4200;
+  min-width: 176px;
+  padding: 4px 0;
+  background: var(--st-dock-bg, #ffffff);
+  color: var(--st-fg, #1f1f1f);
+  border: 1px solid var(--st-dock-title-border, #b6b6b6);
+  border-radius: 4px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  font-size: 12px;
+  user-select: none;
+}
+
+.st-wm-ctx-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 5px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.st-wm-ctx-item:hover:not(:disabled),
+.st-wm-ctx-item:focus-visible:not(:disabled) {
+  background: #0078d4;
+  color: #ffffff;
+  outline: none;
+}
+
+.st-wm-ctx-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.st-wm-ctx-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--st-dock-title-border, #d8d8d8);
+}
+
+.st-wm-ctx-sub {
+  position: absolute;
+  left: 100%;
+  top: -4px;
+  min-width: 150px;
+  padding: 4px 0;
+  background: var(--st-dock-bg, #ffffff);
+  color: var(--st-fg, #1f1f1f);
+  border: 1px solid var(--st-dock-title-border, #b6b6b6);
+  border-radius: 4px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  display: none;
+}
+
+.st-wm-ctx-item.has-sub:hover > .st-wm-ctx-sub,
+.st-wm-ctx-item.has-sub.is-open > .st-wm-ctx-sub {
+  display: block;
 }
 `;
   document.head.appendChild(style);
@@ -621,8 +890,29 @@ interface DropDecision {
 
 interface CompassButton {
   el: HTMLDivElement;
-  zone: 'left' | 'right' | 'bottom' | 'center';
+  scope: 'outer' | 'local';
+  dir: 'left' | 'right' | 'top' | 'bottom' | 'center';
   rect: FloatRect;
+}
+
+const PUSHPIN_SVG_PINNED =
+  '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M5.5 2.5h5v2.2l1.3 2.8v1.2H4.2V7.5l1.3-2.8V2.5z"/>' +
+  '<path d="M8 8.7v4.8"/>' +
+  '</svg>';
+
+const PUSHPIN_SVG_UNPINNED =
+  '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M13.5 5.5v5h-2.2l-2.8 1.3H7.3V4.2h1.2l2.8 1.3h2.2z"/>' +
+  '<path d="M7.3 8H2.5"/>' +
+  '</svg>';
+
+function updatePinButton(btn: HTMLButtonElement | null, isAutoHide: boolean): void {
+  if (!btn) return;
+  btn.classList.toggle('is-autohide', isAutoHide);
+  btn.title = isAutoHide ? 'Pin Panel (Disable Auto-Hide)' : 'Auto-Hide Panel';
+  btn.setAttribute('aria-pressed', isAutoHide ? 'true' : 'false');
+  btn.innerHTML = isAutoHide ? PUSHPIN_SVG_UNPINNED : PUSHPIN_SVG_PINNED;
 }
 
 export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}): StudioWindowManager {
@@ -659,10 +949,40 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     viewportWrap.appendChild(centerDockEl);
   }
 
+  // Auto-hide edge tab strips (QtitanDocking parity)
+  let autoHideLeftEl = document.getElementById('st-wm-autohide-left') as HTMLElement | null;
+  if (workspaceEl && !autoHideLeftEl) {
+    autoHideLeftEl = document.createElement('div');
+    autoHideLeftEl.className = 'st-wm-autohide-strip st-wm-autohide-left';
+    autoHideLeftEl.id = 'st-wm-autohide-left';
+    autoHideLeftEl.hidden = true;
+    workspaceEl.insertBefore(autoHideLeftEl, workspaceEl.firstChild);
+  }
+
+  let autoHideRightEl = document.getElementById('st-wm-autohide-right') as HTMLElement | null;
+  if (workspaceEl && !autoHideRightEl) {
+    autoHideRightEl = document.createElement('div');
+    autoHideRightEl.className = 'st-wm-autohide-strip st-wm-autohide-right';
+    autoHideRightEl.id = 'st-wm-autohide-right';
+    autoHideRightEl.hidden = true;
+    workspaceEl.appendChild(autoHideRightEl);
+  }
+
+  let autoHideBottomEl = document.getElementById('st-wm-autohide-bottom') as HTMLElement | null;
+  if (centerCol && !autoHideBottomEl) {
+    autoHideBottomEl = document.createElement('div');
+    autoHideBottomEl.className = 'st-wm-autohide-strip st-wm-autohide-bottom';
+    autoHideBottomEl.id = 'st-wm-autohide-bottom';
+    autoHideBottomEl.hidden = true;
+    centerCol.appendChild(autoHideBottomEl);
+  }
+
   // Registry of real panel DOM elements
   const panelEls = new Map<PanelId, HTMLElement>();
   const tabGroupEls = new Map<string, HTMLElement>();
   const panelUserHidden = new Map<PanelId, boolean>();
+  let activeAutoHidePanelId: PanelId | null = null;
+  let ctxMenuEl: HTMLDivElement | null = null;
   let topFloatZ: number = STUDIO_WM_CONSTANTS.FLOAT_BASE_Z;
   let internalMutation = false;
   let saveTimer: number | null = null;
@@ -741,6 +1061,13 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
             : zone === 'left' || zone === 'right' || zone === 'bottom'
               ? zone
               : spec.defaultZone;
+        const autoHideEdge: AutoHideEdge | undefined =
+          p.autoHideEdge === 'left' || p.autoHideEdge === 'right' || p.autoHideEdge === 'bottom'
+            ? p.autoHideEdge
+            : parsed.autoHide && (parsed.autoHide[id] === 'left' || parsed.autoHide[id] === 'right' || parsed.autoHide[id] === 'bottom')
+              ? parsed.autoHide[id]
+              : undefined;
+        const rawFloatRect = p.floatRect ?? parsed.floatRects?.[id];
         merged.panels[id] = {
           zone,
           order: Number.isFinite(p.order) ? p.order : 0,
@@ -748,20 +1075,31 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
           collapsed: Boolean(p.collapsed),
           weight: Number.isFinite(p.weight) && p.weight > 0 ? p.weight : 1,
           lastDockedZone,
+          autoHide: Boolean(p.autoHide || autoHideEdge && parsed.autoHide?.[id]),
+          autoHideEdge: autoHideEdge ?? lastDockedZone,
           floatRect:
-            p.floatRect &&
-            Number.isFinite(p.floatRect.x) &&
-            Number.isFinite(p.floatRect.y) &&
-            Number.isFinite(p.floatRect.w) &&
-            Number.isFinite(p.floatRect.h)
+            rawFloatRect &&
+            Number.isFinite(rawFloatRect.x) &&
+            Number.isFinite(rawFloatRect.y) &&
+            Number.isFinite(rawFloatRect.w) &&
+            Number.isFinite(rawFloatRect.h)
               ? {
-                  x: p.floatRect.x,
-                  y: p.floatRect.y,
-                  w: Math.max(spec.minW, p.floatRect.w),
-                  h: Math.max(spec.minH, p.floatRect.h),
+                  x: rawFloatRect.x,
+                  y: rawFloatRect.y,
+                  w: Math.max(spec.minW, rawFloatRect.w),
+                  h: Math.max(spec.minH, rawFloatRect.h),
                 }
               : undefined,
         };
+      }
+
+      if (parsed.panelHeights && typeof parsed.panelHeights === 'object') {
+        merged.panelHeights = {};
+        for (const [id, h] of Object.entries(parsed.panelHeights)) {
+          if (typeof h === 'number' && Number.isFinite(h) && h > 0) {
+            merged.panelHeights[id] = Math.round(h);
+          }
+        }
       }
 
       if (parsed.tabGroups && typeof parsed.tabGroups === 'object') {
@@ -804,11 +1142,39 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
 
   let layout: PersistedWindowLayout = loadLayout();
 
+  function syncLayoutSummaryFields(): void {
+    const zones: Record<PanelId, DockZone> = {};
+    const autoHide: Record<PanelId, AutoHideEdge> = {};
+    const floatRects: Record<PanelId, FloatRect> = {};
+    const panelHeights: Record<PanelId, number> = { ...(layout.panelHeights ?? {}) };
+
+    for (const [id, p] of Object.entries(layout.panels)) {
+      zones[id] = p.zone;
+      if (p.autoHide) {
+        autoHide[id] = p.autoHideEdge ?? p.lastDockedZone ?? getSpec(id).defaultZone;
+      }
+      if (p.floatRect) {
+        floatRects[id] = { ...p.floatRect };
+      }
+      const el = panelEls.get(id);
+      if (el && !el.hidden && !el.classList.contains('st-wm-tab-inactive')) {
+        const h = Math.round(el.getBoundingClientRect().height);
+        if (h >= 20) panelHeights[id] = h;
+      }
+    }
+
+    layout.zones = zones;
+    layout.autoHide = autoHide;
+    layout.floatRects = floatRects;
+    layout.panelHeights = panelHeights;
+  }
+
   function saveLayoutImmediate(): void {
     if (saveTimer !== null) {
       window.clearTimeout(saveTimer);
       saveTimer = null;
     }
+    syncLayoutSummaryFields();
     try {
       window.localStorage.setItem(storageKey, JSON.stringify(layout));
     } catch {
@@ -924,9 +1290,120 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
 
   function hasVisibleInZone(zone: DockZone): boolean {
     for (const [id, p] of Object.entries(layout.panels)) {
+      if (p.autoHide && zone !== 'float') continue;
       if (p.zone === zone && isPanelVisible(id)) return true;
     }
     return false;
+  }
+
+  function closeCtxMenu(): void {
+    if (ctxMenuEl) {
+      ctxMenuEl.remove();
+      ctxMenuEl = null;
+    }
+  }
+
+  function openTitlebarContextMenu(ev: MouseEvent, panelId: PanelId): void {
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeCtxMenu();
+
+    const st = ensurePanelState(panelId);
+    const menu = document.createElement('div');
+    menu.className = 'st-wm-ctx-menu';
+    menu.setAttribute('role', 'menu');
+    menu.dataset.wmCtxPanel = panelId;
+
+    const addItem = (
+      label: string,
+      onClick: () => void,
+      disabled = false,
+    ): HTMLButtonElement => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'st-wm-ctx-item';
+      btn.setAttribute('role', 'menuitem');
+      btn.textContent = label;
+      btn.disabled = disabled;
+      btn.addEventListener('click', (ce) => {
+        ce.stopPropagation();
+        closeCtxMenu();
+        if (!disabled) onClick();
+      });
+      menu.appendChild(btn);
+      return btn;
+    };
+
+    const addSep = () => {
+      const sep = document.createElement('div');
+      sep.className = 'st-wm-ctx-sep';
+      menu.appendChild(sep);
+    };
+
+    if (st.zone === 'float') {
+      addItem('Re-dock', () => dockPanel(panelId, st.lastDockedZone || getSpec(panelId).defaultZone));
+    } else {
+      addItem('Float', () => togglePanelFloat(panelId));
+    }
+
+    addSep();
+    addItem('Dock Left', () => dockPanel(panelId, 'left'), st.zone === 'left' && !st.autoHide);
+    addItem('Dock Right', () => dockPanel(panelId, 'right'), st.zone === 'right' && !st.autoHide);
+    addItem('Dock Bottom', () => dockPanel(panelId, 'bottom'), st.zone === 'bottom' && !st.autoHide);
+    addItem(st.autoHide ? 'Pin (Disable Auto-Hide)' : 'Auto-Hide', () => togglePanelAutoHide(panelId));
+
+    // Submenu: Tabify with...
+    const otherIds = Array.from(panelEls.keys()).filter((id) => id !== panelId);
+    if (otherIds.length > 0) {
+      const tabItem = document.createElement('div');
+      tabItem.className = 'st-wm-ctx-item has-sub';
+      tabItem.setAttribute('role', 'menuitem');
+      tabItem.tabIndex = 0;
+      const lbl = document.createElement('span');
+      lbl.textContent = 'Tabify with...';
+      const arrow = document.createElement('span');
+      arrow.textContent = '▸';
+      tabItem.appendChild(lbl);
+      tabItem.appendChild(arrow);
+
+      const sub = document.createElement('div');
+      sub.className = 'st-wm-ctx-sub';
+      for (const oid of otherIds) {
+        const sBtn = document.createElement('button');
+        sBtn.type = 'button';
+        sBtn.className = 'st-wm-ctx-item';
+        sBtn.setAttribute('role', 'menuitem');
+        sBtn.textContent = getPanelTitle(oid);
+        sBtn.addEventListener('click', (ce) => {
+          ce.stopPropagation();
+          closeCtxMenu();
+          tabPanelInto(panelId, oid);
+        });
+        sub.appendChild(sBtn);
+      }
+      tabItem.appendChild(sub);
+      tabItem.addEventListener('click', (ce) => {
+        ce.stopPropagation();
+        tabItem.classList.toggle('is-open');
+      });
+      menu.appendChild(tabItem);
+    }
+
+    addSep();
+    addItem('Close', () => closePanel(panelId));
+    addItem('Reset Layout', () => resetLayout());
+
+    // Ensure right-clicking inside the custom menu never leaks browser contextmenu
+    menu.addEventListener('contextmenu', (ce) => ce.preventDefault());
+
+    document.body.appendChild(menu);
+    const mw = menu.offsetWidth || 180;
+    const mh = menu.offsetHeight || 240;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    menu.style.left = `${Math.max(4, Math.min(ev.clientX, vw - mw - 4))}px`;
+    menu.style.top = `${Math.max(4, Math.min(ev.clientY, vh - mh - 4))}px`;
+    ctxMenuEl = menu;
   }
 
   function notifyViewportResize(): void {
@@ -950,7 +1427,30 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       const titlebar = el.querySelector('.st-dock-titlebar') as HTMLElement | null;
       if (titlebar) {
         const closeBtn = titlebar.querySelector('.st-dock-close') as HTMLElement | null;
-        if (!titlebar.querySelector('.st-wm-collapse-btn')) {
+        let actions = titlebar.querySelector('.st-wm-title-actions') as HTMLElement | null;
+        if (!actions) {
+          actions = document.createElement('span');
+          actions.className = 'st-wm-title-actions';
+          if (closeBtn) {
+            titlebar.insertBefore(actions, closeBtn);
+          } else {
+            titlebar.appendChild(actions);
+          }
+        }
+
+        if (!actions.querySelector('.st-wm-pin-btn')) {
+          const pinBtn = document.createElement('button');
+          pinBtn.type = 'button';
+          pinBtn.className = 'st-wm-pin-btn';
+          updatePinButton(pinBtn, Boolean(ensurePanelState(panelId).autoHide));
+          pinBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            togglePanelAutoHide(panelId);
+          });
+          actions.appendChild(pinBtn);
+        }
+
+        if (!actions.querySelector('.st-wm-collapse-btn')) {
           const collapseBtn = document.createElement('button');
           collapseBtn.type = 'button';
           collapseBtn.className = 'st-wm-collapse-btn';
@@ -961,21 +1461,20 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
             const st = ensurePanelState(panelId);
             setPanelCollapsed(panelId, !st.collapsed);
           });
-          if (closeBtn) {
-            const actions = document.createElement('span');
-            actions.className = 'st-wm-title-actions';
-            titlebar.insertBefore(actions, closeBtn);
-            actions.appendChild(collapseBtn);
-            actions.appendChild(closeBtn);
-          } else {
-            titlebar.appendChild(collapseBtn);
-          }
+          actions.appendChild(collapseBtn);
+        }
+
+        if (closeBtn && closeBtn.parentElement !== actions) {
+          actions.appendChild(closeBtn);
         }
 
         titlebar.addEventListener('pointerdown', (ev) => onTitlebarPointerDown(ev, panelId));
         titlebar.addEventListener('dblclick', (ev) => {
           if ((ev.target as HTMLElement | null)?.closest('button, input, select')) return;
           togglePanelFloat(panelId);
+        });
+        titlebar.addEventListener('contextmenu', (ev) => {
+          openTitlebarContextMenu(ev, panelId);
         });
       }
 
@@ -1000,6 +1499,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     const seenGroups = new Set<string>();
 
     for (const [id, p] of Object.entries(layout.panels)) {
+      if (p.autoHide) continue;
       if (p.zone !== zone) continue;
       if (!panelEls.has(id)) continue;
       if (p.groupId && layout.tabGroups[p.groupId]) {
@@ -1205,6 +1705,8 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
           el.classList.toggle('st-wm-collapsed', st.collapsed);
           const cBtn = el.querySelector('.st-wm-collapse-btn');
           if (cBtn) cBtn.textContent = st.collapsed ? '▸' : '▾';
+          updatePinButton(el.querySelector('.st-wm-pin-btn'), Boolean(st.autoHide));
+          el.classList.remove('st-wm-autohide-popup');
         }
       }
       if (!el) continue;
@@ -1304,6 +1806,111 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     }
   }
 
+  function renderAutoHideStrips(): void {
+    const buckets: Record<AutoHideEdge, PanelId[]> = { left: [], right: [], bottom: [] };
+
+    for (const [id, p] of Object.entries(layout.panels)) {
+      const el = panelEls.get(id);
+      if (!el) continue;
+      updatePinButton(el.querySelector('.st-wm-pin-btn'), Boolean(p.autoHide));
+      if (!p.autoHide) {
+        el.classList.remove('st-wm-autohide-popup');
+        continue;
+      }
+      if (!isPanelVisible(id)) {
+        el.classList.remove('st-wm-autohide-popup');
+        el.hidden = true;
+        if (activeAutoHidePanelId === id) activeAutoHidePanelId = null;
+        continue;
+      }
+      const edge: AutoHideEdge = p.autoHideEdge ?? p.lastDockedZone ?? getSpec(id).defaultZone;
+      buckets[edge].push(id);
+    }
+
+    const renderStrip = (edge: AutoHideEdge, stripEl: HTMLElement | null) => {
+      if (!stripEl) return;
+      const ids = buckets[edge];
+      stripEl.innerHTML = '';
+      stripEl.hidden = ids.length === 0;
+      for (const pid of ids) {
+        const tab = document.createElement('button');
+        tab.type = 'button';
+        tab.className = `st-wm-autohide-tab${activeAutoHidePanelId === pid ? ' is-active' : ''}`;
+        tab.dataset.wmAutohidePanel = pid;
+        tab.dataset.wmAutohideEdge = edge;
+        tab.title = getPanelTitle(pid);
+        tab.textContent = getPanelTitle(pid);
+        tab.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          activeAutoHidePanelId = activeAutoHidePanelId === pid ? null : pid;
+          applyLayoutToDom();
+        });
+        stripEl.appendChild(tab);
+      }
+    };
+
+    renderStrip('left', autoHideLeftEl);
+    renderStrip('right', autoHideRightEl);
+    renderStrip('bottom', autoHideBottomEl);
+
+    // Position the active auto-hide panel as a floating overlay anchored to its edge
+    const wsRect = workspaceEl?.getBoundingClientRect() ?? {
+      left: 0,
+      top: 146,
+      width: window.innerWidth || 1280,
+      height: Math.max(400, (window.innerHeight || 720) - 170),
+      right: window.innerWidth || 1280,
+      bottom: (window.innerHeight || 720) - 24,
+    };
+
+    for (const edge of ['left', 'right', 'bottom'] as AutoHideEdge[]) {
+      for (const pid of buckets[edge]) {
+        const el = panelEls.get(pid);
+        if (!el) continue;
+        const spec = getSpec(pid);
+        if (pid === activeAutoHidePanelId) {
+          el.classList.remove('st-wm-floating', 'st-wm-tab-inactive', 'st-wm-collapsed');
+          el.classList.add('st-wm-autohide-popup');
+          el.hidden = false;
+          el.style.flex = '';
+          el.style.zIndex = String(STUDIO_WM_CONSTANTS.AUTOHIDE_POPUP_Z);
+
+          if (edge === 'left') {
+            const stripR = autoHideLeftEl?.getBoundingClientRect();
+            const w = clamp(layout.leftWidth, spec.minW, Math.max(spec.minW, wsRect.width - STUDIO_WM_CONSTANTS.MIN_VIEWPORT_W));
+            el.style.left = `${Math.round(stripR ? stripR.right : wsRect.left + STUDIO_WM_CONSTANTS.AUTOHIDE_STRIP_THICKNESS)}px`;
+            el.style.top = `${Math.round(wsRect.top)}px`;
+            el.style.width = `${Math.round(w)}px`;
+            el.style.height = `${Math.round(wsRect.height)}px`;
+          } else if (edge === 'right') {
+            const stripR = autoHideRightEl?.getBoundingClientRect();
+            const w = clamp(layout.rightWidth, spec.minW, Math.max(spec.minW, wsRect.width - STUDIO_WM_CONSTANTS.MIN_VIEWPORT_W));
+            const rightEdge = stripR ? stripR.left : wsRect.right - STUDIO_WM_CONSTANTS.AUTOHIDE_STRIP_THICKNESS;
+            el.style.left = `${Math.round(Math.max(0, rightEdge - w))}px`;
+            el.style.top = `${Math.round(wsRect.top)}px`;
+            el.style.width = `${Math.round(w)}px`;
+            el.style.height = `${Math.round(wsRect.height)}px`;
+          } else {
+            const cRect = centerCol?.getBoundingClientRect() ?? wsRect;
+            const stripR = autoHideBottomEl?.getBoundingClientRect();
+            const h = clamp(layout.bottomHeight, spec.minH, Math.max(spec.minH, wsRect.height - STUDIO_WM_CONSTANTS.MIN_VIEWPORT_H));
+            const bottomEdge = stripR ? stripR.top : cRect.bottom - STUDIO_WM_CONSTANTS.AUTOHIDE_STRIP_THICKNESS;
+            el.style.left = `${Math.round(cRect.left)}px`;
+            el.style.top = `${Math.round(Math.max(wsRect.top, bottomEdge - h))}px`;
+            el.style.width = `${Math.round(cRect.width)}px`;
+            el.style.height = `${Math.round(h)}px`;
+          }
+          if (el.parentElement !== document.body) {
+            document.body.appendChild(el);
+          }
+        } else {
+          el.classList.remove('st-wm-autohide-popup');
+          el.hidden = true;
+        }
+      }
+    }
+  }
+
   function applyLayoutToDom(): void {
     if (destroyed) return;
     internalMutation = true;
@@ -1324,6 +1931,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       const hasBottom = mountDockedZone('bottom', bottomDockEl, 'v');
       const hasCenter = mountDockedZone('center', centerDockEl, 'h');
       mountFloatingItems();
+      renderAutoHideStrips();
 
       if (leftCol) {
         leftCol.hidden = !hasLeft;
@@ -1575,8 +2183,17 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     window.addEventListener('pointerup', onUp);
   }
 
-  // ---- Drag to Move (Ghost, Dock Compass, Drop Preview, Snap, Escape Cancel) ----
-  function createCompass(): { root: HTMLDivElement; buttons: CompassButton[] } {
+  // ---- Drag to Move (Ghost, QtitanDocking 5-Way Compass, Drop Preview, Snap, Escape Cancel) ----
+  interface CompassState {
+    root: HTMLDivElement;
+    outerButtons: CompassButton[];
+    localWrap: HTMLDivElement;
+    localButtons: CompassButton[];
+    anchorPanelId: PanelId | null;
+    anchorRect: DOMRect | { left: number; top: number; width: number; height: number; right: number; bottom: number };
+  }
+
+  function createCompass(): CompassState {
     const root = document.createElement('div');
     root.className = 'st-wm-compass';
     const wsRect = workspaceEl?.getBoundingClientRect() ?? {
@@ -1589,16 +2206,16 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     };
     const cx = wsRect.left + wsRect.width / 2;
     const cy = wsRect.top + wsRect.height / 2;
-    const size = 32;
+    const size = 30;
 
-    const defs: Array<{ zone: 'left' | 'right' | 'bottom' | 'center'; x: number; y: number; glyph: string }> = [
-      { zone: 'left', x: wsRect.left + 18, y: cy - size / 2, glyph: '◧' },
-      { zone: 'right', x: wsRect.right - 18 - size, y: cy - size / 2, glyph: '◨' },
-      { zone: 'bottom', x: cx - size / 2, y: wsRect.bottom - 18 - size, glyph: '⬓' },
-      { zone: 'center', x: cx - size / 2, y: cy - size / 2, glyph: '▣' },
+    // Outer workspace edge arrows (left, right, bottom)
+    const outerDefs: Array<{ dir: 'left' | 'right' | 'bottom'; x: number; y: number; glyph: string }> = [
+      { dir: 'left', x: wsRect.left + 18, y: cy - size / 2, glyph: '<' },
+      { dir: 'right', x: wsRect.right - 18 - size, y: cy - size / 2, glyph: '>' },
+      { dir: 'bottom', x: cx - size / 2, y: wsRect.bottom - 18 - size, glyph: 'v' },
     ];
 
-    const buttons: CompassButton[] = defs.map((d) => {
+    const outerButtons: CompassButton[] = outerDefs.map((d) => {
       const btn = document.createElement('div');
       btn.className = 'st-wm-compass-btn';
       btn.style.left = `${Math.round(d.x)}px`;
@@ -1607,13 +2224,80 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       root.appendChild(btn);
       return {
         el: btn,
-        zone: d.zone,
+        scope: 'outer',
+        dir: d.dir,
         rect: { x: d.x, y: d.y, w: size, h: size },
       };
     });
 
+    // Local 5-way compass diamond (top, bottom, left, right, center/tabify)
+    const localWrap = document.createElement('div');
+    localWrap.className = 'st-wm-compass-local';
+    const bg = document.createElement('div');
+    bg.className = 'st-wm-compass-local-bg';
+    localWrap.appendChild(bg);
+
+    const localDirs: Array<{ dir: 'top' | 'bottom' | 'left' | 'right' | 'center'; glyph: string }> = [
+      { dir: 'top', glyph: '^' },
+      { dir: 'bottom', glyph: 'v' },
+      { dir: 'left', glyph: '<' },
+      { dir: 'right', glyph: '>' },
+      { dir: 'center', glyph: '+' },
+    ];
+
+    const localButtons: CompassButton[] = localDirs.map((d) => {
+      const btn = document.createElement('div');
+      btn.className = 'st-wm-compass-btn';
+      btn.textContent = d.glyph;
+      localWrap.appendChild(btn);
+      return {
+        el: btn,
+        scope: 'local',
+        dir: d.dir,
+        rect: { x: 0, y: 0, w: size, h: size },
+      };
+    });
+
+    root.appendChild(localWrap);
     document.body.appendChild(root);
-    return { root, buttons };
+
+    const state: CompassState = {
+      root,
+      outerButtons,
+      localWrap,
+      localButtons,
+      anchorPanelId: null,
+      anchorRect: viewportWrap?.getBoundingClientRect() ?? wsRect,
+    };
+    positionLocalCompass(state, state.anchorRect, null);
+    return state;
+  }
+
+  function positionLocalCompass(
+    compass: CompassState,
+    rect: { left: number; top: number; width: number; height: number; right: number; bottom: number },
+    anchorPanelId: PanelId | null,
+  ): void {
+    compass.anchorRect = rect;
+    compass.anchorPanelId = anchorPanelId;
+    const size = 30;
+    const offset = 36;
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    compass.localWrap.style.left = `${Math.round(cx - 56)}px`;
+    compass.localWrap.style.top = `${Math.round(cy - 56)}px`;
+
+    for (const cb of compass.localButtons) {
+      let x = cx - size / 2;
+      let y = cy - size / 2;
+      if (cb.dir === 'top') y = cy - offset - size / 2;
+      else if (cb.dir === 'bottom') y = cy + offset - size / 2;
+      else if (cb.dir === 'left') x = cx - offset - size / 2;
+      else if (cb.dir === 'right') x = cx + offset - size / 2;
+      cb.rect = { x, y, w: size, h: size };
+      cb.el.style.left = `${Math.round(x)}px`;
+      cb.el.style.top = `${Math.round(y)}px`;
+    }
   }
 
   function pointInRect(px: number, py: number, r: { left: number; top: number; right: number; bottom: number }): boolean {
@@ -1628,7 +2312,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     offsetY: number,
     ghostW: number,
     ghostH: number,
-    compassBtns: CompassButton[],
+    compass: CompassState,
   ): DropDecision {
     const wsRect = workspaceEl?.getBoundingClientRect() ?? {
       left: 0,
@@ -1639,35 +2323,85 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       bottom: window.innerHeight - 24,
     };
 
-    // 1. Direct hit on dock compass buttons
-    for (const cb of compassBtns) {
+    // Detect which panel (if any) is currently hovered so the local 5-way compass follows it
+    let hoveredPanelId: PanelId | null = null;
+    let hoveredRect: { left: number; top: number; width: number; height: number; right: number; bottom: number } | null = null;
+    for (const [otherId, otherEl] of panelEls) {
+      if (otherId === dragPanelId || !isPanelVisible(otherId)) continue;
+      if (otherEl.classList.contains('st-wm-tab-inactive')) continue;
+      const r = otherEl.getBoundingClientRect();
+      if (r.width < 20 || r.height < 20) continue;
+      if (pointInRect(clientX, clientY, r)) {
+        hoveredPanelId = otherId;
+        hoveredRect = r;
+        break;
+      }
+    }
+
+    if (hoveredPanelId && hoveredRect) {
+      positionLocalCompass(compass, hoveredRect, hoveredPanelId);
+    } else if (viewportWrap) {
+      const vRect = viewportWrap.getBoundingClientRect();
+      if (vRect.width > 40 && vRect.height > 40) {
+        positionLocalCompass(compass, vRect, null);
+      }
+    }
+
+    const allBtns = [...compass.localButtons, ...compass.outerButtons];
+    for (const cb of allBtns) cb.el.classList.remove('is-hot');
+
+    // 1. Direct hit on 5-way local compass diamond
+    for (const cb of compass.localButtons) {
       const hit =
-        clientX >= cb.rect.x - 6 &&
-        clientX <= cb.rect.x + cb.rect.w + 6 &&
-        clientY >= cb.rect.y - 6 &&
-        clientY <= cb.rect.y + cb.rect.h + 6;
-      cb.el.classList.toggle('is-hot', hit);
-      if (hit) {
-        if (cb.zone === 'left') {
+        clientX >= cb.rect.x - 5 &&
+        clientX <= cb.rect.x + cb.rect.w + 5 &&
+        clientY >= cb.rect.y - 5 &&
+        clientY <= cb.rect.y + cb.rect.h + 5;
+      if (!hit) continue;
+      cb.el.classList.add('is-hot');
+      const r = compass.anchorRect;
+      const aid = compass.anchorPanelId;
+
+      if (aid) {
+        const aState = ensurePanelState(aid);
+        if (cb.dir === 'center') {
           return {
-            kind: 'dock',
-            zone: 'left',
-            previewRect: { x: wsRect.left, y: wsRect.top, w: layout.leftWidth, h: wsRect.height },
+            kind: 'tab',
+            zone: aState.zone,
+            targetPanelId: aid,
+            previewRect: { x: r.left + 3, y: r.top + 3, w: r.width - 6, h: r.height - 6 },
           };
         }
-        if (cb.zone === 'right') {
+        if ((cb.dir === 'top' || cb.dir === 'bottom') && (aState.zone === 'left' || aState.zone === 'right')) {
+          const before = cb.dir === 'top';
           return {
             kind: 'dock',
-            zone: 'right',
+            zone: aState.zone,
+            insertIndex: before ? aState.order : aState.order + 1,
             previewRect: {
-              x: wsRect.right - layout.rightWidth,
-              y: wsRect.top,
-              w: layout.rightWidth,
-              h: wsRect.height,
+              x: r.left,
+              y: before ? r.top : r.top + r.height / 2,
+              w: r.width,
+              h: r.height / 2,
             },
           };
         }
-        if (cb.zone === 'bottom') {
+        if (cb.dir === 'left') {
+          return {
+            kind: 'dock',
+            zone: 'left',
+            previewRect: { x: r.left, y: r.top, w: Math.max(180, r.width / 2), h: r.height },
+          };
+        }
+        if (cb.dir === 'right') {
+          const halfW = Math.max(180, r.width / 2);
+          return {
+            kind: 'dock',
+            zone: 'right',
+            previewRect: { x: r.right - halfW, y: r.top, w: halfW, h: r.height },
+          };
+        }
+        if (cb.dir === 'bottom') {
           const cRect = centerCol?.getBoundingClientRect() ?? wsRect;
           return {
             kind: 'dock',
@@ -1680,40 +2414,108 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
             },
           };
         }
-        if (cb.zone === 'center') {
-          const vRect = viewportWrap?.getBoundingClientRect() ?? wsRect;
-          return {
-            kind: 'dock',
-            zone: 'center',
-            previewRect: { x: vRect.left, y: vRect.top, w: vRect.width, h: vRect.height },
-          };
-        }
-      }
-    }
-
-    // 2. Hit existing visible panel for TAB-GROUPING or stacked dock insertion
-    for (const [otherId, otherEl] of panelEls) {
-      if (otherId === dragPanelId || !isPanelVisible(otherId)) continue;
-      if (otherEl.classList.contains('st-wm-tab-inactive')) continue;
-      const r = otherEl.getBoundingClientRect();
-      if (r.width < 20 || r.height < 20) continue;
-      if (!pointInRect(clientX, clientY, r)) continue;
-
-      const otherState = ensurePanelState(otherId);
-      const relY = clientY - r.top;
-      const edgeBand = Math.min(STUDIO_WM_CONSTANTS.PANEL_TAB_EDGE_PX, r.height * 0.25);
-
-      // Dropping onto titlebar, panel edge tab zone, or inner center joins that panel's tab group
-      if (otherState.zone === 'float' || (relY >= 0 && relY <= edgeBand) || (relY > r.height * 0.25 && relY < r.height * 0.75)) {
         return {
           kind: 'tab',
-          zone: otherState.zone,
-          targetPanelId: otherId,
+          zone: aState.zone,
+          targetPanelId: aid,
           previewRect: { x: r.left + 3, y: r.top + 3, w: r.width - 6, h: r.height - 6 },
         };
       }
 
-      // Top / bottom quarter of a docked panel splits vertically in that dock
+      // Local compass anchored over #st-viewport-wrap
+      if (cb.dir === 'left') {
+        return {
+          kind: 'dock',
+          zone: 'left',
+          previewRect: { x: wsRect.left, y: wsRect.top, w: layout.leftWidth, h: wsRect.height },
+        };
+      }
+      if (cb.dir === 'right') {
+        return {
+          kind: 'dock',
+          zone: 'right',
+          previewRect: { x: wsRect.right - layout.rightWidth, y: wsRect.top, w: layout.rightWidth, h: wsRect.height },
+        };
+      }
+      if (cb.dir === 'bottom') {
+        const cRect = centerCol?.getBoundingClientRect() ?? wsRect;
+        return {
+          kind: 'dock',
+          zone: 'bottom',
+          previewRect: {
+            x: cRect.left,
+            y: cRect.bottom - layout.bottomHeight,
+            w: cRect.width,
+            h: layout.bottomHeight,
+          },
+        };
+      }
+      return {
+        kind: 'dock',
+        zone: 'center',
+        previewRect: { x: r.left, y: r.top, w: r.width, h: r.height },
+      };
+    }
+
+    // 2. Direct hit on outer workspace compass arrows
+    for (const cb of compass.outerButtons) {
+      const hit =
+        clientX >= cb.rect.x - 6 &&
+        clientX <= cb.rect.x + cb.rect.w + 6 &&
+        clientY >= cb.rect.y - 6 &&
+        clientY <= cb.rect.y + cb.rect.h + 6;
+      if (!hit) continue;
+      cb.el.classList.add('is-hot');
+      if (cb.dir === 'left') {
+        return {
+          kind: 'dock',
+          zone: 'left',
+          previewRect: { x: wsRect.left, y: wsRect.top, w: layout.leftWidth, h: wsRect.height },
+        };
+      }
+      if (cb.dir === 'right') {
+        return {
+          kind: 'dock',
+          zone: 'right',
+          previewRect: {
+            x: wsRect.right - layout.rightWidth,
+            y: wsRect.top,
+            w: layout.rightWidth,
+            h: wsRect.height,
+          },
+        };
+      }
+      if (cb.dir === 'bottom') {
+        const cRect = centerCol?.getBoundingClientRect() ?? wsRect;
+        return {
+          kind: 'dock',
+          zone: 'bottom',
+          previewRect: {
+            x: cRect.left,
+            y: cRect.bottom - layout.bottomHeight,
+            w: cRect.width,
+            h: layout.bottomHeight,
+          },
+        };
+      }
+    }
+
+    // 3. Direct drop onto existing visible panel for tab-grouping or stacked dock insertion
+    if (hoveredPanelId && hoveredRect) {
+      const otherState = ensurePanelState(hoveredPanelId);
+      const r = hoveredRect;
+      const relY = clientY - r.top;
+      const edgeBand = Math.min(STUDIO_WM_CONSTANTS.PANEL_TAB_EDGE_PX, r.height * 0.25);
+
+      if (otherState.zone === 'float' || (relY >= 0 && relY <= edgeBand) || (relY > r.height * 0.25 && relY < r.height * 0.75)) {
+        return {
+          kind: 'tab',
+          zone: otherState.zone,
+          targetPanelId: hoveredPanelId,
+          previewRect: { x: r.left + 3, y: r.top + 3, w: r.width - 6, h: r.height - 6 },
+        };
+      }
+
       if (otherState.zone === 'left' || otherState.zone === 'right') {
         const before = relY < r.height / 2;
         return {
@@ -1730,7 +2532,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       }
     }
 
-    // 3. Workspace outer edge snap zones (Left, Right, Bottom)
+    // 4. Workspace outer edge snap zones (Left, Right, Bottom)
     if (clientY >= wsRect.top && clientY <= wsRect.bottom) {
       if (clientX >= wsRect.left && clientX <= wsRect.left + STUDIO_WM_CONSTANTS.DOCK_EDGE_SNAP_PX) {
         return {
@@ -1770,7 +2572,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       }
     }
 
-    // 4. Default: Float at pointer position
+    // 5. Default: Float at pointer position
     const spec = getSpec(dragPanelId);
     const rect = clampFloatRect(
       { x: clientX - offsetX, y: clientY - offsetY, w: ghostW, h: ghostH },
@@ -1804,7 +2606,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     let active = immediate;
     let ghostEl: HTMLDivElement | null = null;
     let previewEl: HTMLDivElement | null = null;
-    let compass: { root: HTMLDivElement; buttons: CompassButton[] } | null = null;
+    let compass: CompassState | null = null;
     let lastDecision: DropDecision | null = null;
 
     function activateDrag(cx: number, cy: number): void {
@@ -1834,7 +2636,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       ghostEl.style.left = `${Math.round(cx - offsetX)}px`;
       ghostEl.style.top = `${Math.round(cy - offsetY)}px`;
 
-      const decision = computeDropDecision(panelId, cx, cy, offsetX, offsetY, ghostW, ghostH, compass.buttons);
+      const decision = computeDropDecision(panelId, cx, cy, offsetX, offsetY, ghostW, ghostH, compass);
       lastDecision = decision;
 
       if (decision.kind === 'float') {
@@ -2004,48 +2806,85 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     window.addEventListener('pointercancel', onCancel);
   }
 
-  // ---- Document Tab Strip (#st-docstrip .st-doctab) Drag-to-Reorder ----
-  let docStripCleanup: (() => void) | null = null;
-  if (docStripEl) {
+  // ---- Document Tab Strip (#st-docstrip .st-doctab and #st-doc-tabs .st-doc-tab) Drag-to-Reorder ----
+  const docStripCleanups: Array<() => void> = [];
+
+  function bindDocTabStrip(stripEl: HTMLElement | null, tabSelector: string): void {
+    if (!stripEl) return;
     const onDocStripDown = (ev: PointerEvent) => {
       if (ev.button !== 0) return;
       const target = ev.target as HTMLElement | null;
       if (target?.closest('button')) return;
-      const tab = target?.closest('.st-doctab') as HTMLElement | null;
-      if (!tab || tab.parentElement !== docStripEl) return;
+      const tab = target?.closest(tabSelector) as HTMLElement | null;
+      if (!tab || tab.parentElement !== stripEl) return;
 
       const startX = ev.clientX;
       let dragging = false;
+      let insertLine: HTMLDivElement | null = null;
+      let insertBeforeEl: HTMLElement | null = null;
+
+      const cleanup = () => {
+        tab.classList.remove('st-wm-doctab-dragging');
+        insertLine?.remove();
+        insertLine = null;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+
       const onMove = (me: PointerEvent) => {
         if (!dragging && Math.abs(me.clientX - startX) >= STUDIO_WM_CONSTANTS.DRAG_THRESHOLD_PX) {
           dragging = true;
           tab.classList.add('st-wm-doctab-dragging');
+          insertLine = document.createElement('div');
+          insertLine.className = 'st-wm-doctab-insert';
+          document.body.appendChild(insertLine);
         }
-        if (!dragging) return;
-        const tabs = Array.from(docStripEl.querySelectorAll<HTMLElement>(':scope > .st-doctab'));
+        if (!dragging || !insertLine) return;
+
+        const tabs = Array.from(stripEl.querySelectorAll<HTMLElement>(`:scope > ${tabSelector}`));
+        const stripRect = stripEl.getBoundingClientRect();
+        insertBeforeEl = null;
+        let lineX = stripRect.right - 2;
         for (const other of tabs) {
-          if (other === tab) continue;
           const r = other.getBoundingClientRect();
-          if (me.clientX >= r.left && me.clientX <= r.right) {
-            if (me.clientX < r.left + r.width / 2) {
-              docStripEl.insertBefore(tab, other);
-            } else {
-              docStripEl.insertBefore(tab, other.nextSibling);
-            }
+          if (me.clientX < r.left + r.width / 2) {
+            insertBeforeEl = other;
+            lineX = r.left - 1;
             break;
+          }
+          lineX = r.right - 1;
+        }
+        insertLine.style.left = `${Math.round(lineX)}px`;
+        insertLine.style.top = `${Math.round(stripRect.top + 2)}px`;
+        insertLine.style.height = `${Math.max(16, Math.round(stripRect.height - 4))}px`;
+      };
+
+      const onUp = () => {
+        const shouldMove = dragging;
+        const targetRef = insertBeforeEl;
+        cleanup();
+        if (shouldMove && targetRef !== tab) {
+          if (targetRef) {
+            stripEl.insertBefore(tab, targetRef);
+          } else {
+            stripEl.appendChild(tab);
           }
         }
       };
-      const onUp = () => {
-        tab.classList.remove('st-wm-doctab-dragging');
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-      };
+
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
     };
-    docStripEl.addEventListener('pointerdown', onDocStripDown);
-    docStripCleanup = () => docStripEl.removeEventListener('pointerdown', onDocStripDown);
+    stripEl.addEventListener('pointerdown', onDocStripDown);
+    docStripCleanups.push(() => stripEl.removeEventListener('pointerdown', onDocStripDown));
+  }
+
+  bindDocTabStrip(docStripEl, '.st-doctab');
+  const altDocTabsEl = document.getElementById('st-doc-tabs') as HTMLElement | null;
+  if (altDocTabsEl && altDocTabsEl !== docStripEl) {
+    bindDocTabStrip(altDocTabsEl, '.st-doc-tab');
   }
 
   // ---- Public Mutations ----
@@ -2066,9 +2905,12 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
   function dockPanel(panelId: PanelId, zone: Exclude<DockZone, 'float'>, insertIndex?: number): void {
     detachPanelFromGroup(panelId);
     const st = ensurePanelState(panelId);
+    st.autoHide = false;
+    if (activeAutoHidePanelId === panelId) activeAutoHidePanelId = null;
     st.zone = zone;
     if (zone === 'left' || zone === 'right' || zone === 'bottom') {
       st.lastDockedZone = zone;
+      st.autoHideEdge = zone;
     }
     const siblings = getZoneItems(zone).filter((it) => !(it.kind === 'panel' && it.id === panelId));
     const idx = insertIndex !== undefined ? clamp(insertIndex, 0, siblings.length) : siblings.length;
@@ -2089,6 +2931,8 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
   function floatPanel(panelId: PanelId, rect?: Partial<FloatRect>): void {
     detachPanelFromGroup(panelId);
     const st = ensurePanelState(panelId);
+    st.autoHide = false;
+    if (activeAutoHidePanelId === panelId) activeAutoHidePanelId = null;
     const spec = getSpec(panelId);
     st.zone = 'float';
     st.floatRect = clampFloatRect(
@@ -2181,7 +3025,58 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     saveLayoutImmediate();
   }
 
+  function setPanelAutoHide(panelId: PanelId, autoHide: boolean, edge?: AutoHideEdge): void {
+    const st = ensurePanelState(panelId);
+    const spec = getSpec(panelId);
+    if (autoHide) {
+      detachPanelFromGroup(panelId);
+      const targetEdge: AutoHideEdge =
+        edge ??
+        (st.zone === 'left' || st.zone === 'right' || st.zone === 'bottom'
+          ? st.zone
+          : st.lastDockedZone || spec.defaultZone);
+      st.autoHide = true;
+      st.autoHideEdge = targetEdge;
+      st.lastDockedZone = targetEdge;
+      if (activeAutoHidePanelId === panelId) activeAutoHidePanelId = null;
+    } else {
+      st.autoHide = false;
+      const targetZone: AutoHideEdge = edge ?? st.autoHideEdge ?? st.lastDockedZone ?? spec.defaultZone;
+      st.zone = targetZone;
+      st.lastDockedZone = targetZone;
+      if (activeAutoHidePanelId === panelId) activeAutoHidePanelId = null;
+    }
+    applyLayoutToDom();
+    notifyViewportResize();
+    saveLayoutImmediate();
+  }
+
+  function togglePanelAutoHide(panelId: PanelId): void {
+    const st = ensurePanelState(panelId);
+    setPanelAutoHide(panelId, !st.autoHide);
+  }
+
+  function closePanel(panelId: PanelId): void {
+    const el = panelEls.get(panelId);
+    if (activeAutoHidePanelId === panelId) activeAutoHidePanelId = null;
+    panelUserHidden.set(panelId, true);
+    if (el) {
+      internalMutation = true;
+      try {
+        el.hidden = true;
+      } finally {
+        internalMutation = false;
+      }
+    }
+    applyLayoutToDom();
+    notifyViewportResize();
+    saveLayoutImmediate();
+    opts.onPanelClose?.(panelId);
+  }
+
   function resetLayout(): void {
+    activeAutoHidePanelId = null;
+    closeCtxMenu();
     layout = createDefaultLayout();
     try {
       window.localStorage.removeItem(storageKey);
@@ -2190,6 +3085,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     }
     applyLayoutToDom();
     notifyViewportResize();
+    syncLayoutSummaryFields();
     opts.onLayoutChange?.(cloneLayout(layout));
   }
 
@@ -2221,14 +3117,45 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     observer.observe(el, { attributes: true, attributeFilter: ['hidden'] });
   }
 
-  // ---- Window Resize & Unload Handlers ----
+  // ---- Window Resize, Dismiss & Unload Handlers ----
   const onWindowResize = () => {
+    closeCtxMenu();
     applyLayoutToDom();
+  };
+  const onGlobalPointerDown = (ev: PointerEvent) => {
+    const target = ev.target as HTMLElement | null;
+    if (ctxMenuEl && !ctxMenuEl.contains(target)) {
+      closeCtxMenu();
+    }
+    if (activeAutoHidePanelId) {
+      const popupEl = panelEls.get(activeAutoHidePanelId);
+      const insidePopup = popupEl?.contains(target) ?? false;
+      const insideStrip = Boolean(target?.closest('.st-wm-autohide-strip'));
+      const insideCtx = Boolean(target?.closest('.st-wm-ctx-menu'));
+      if (!insidePopup && !insideStrip && !insideCtx) {
+        activeAutoHidePanelId = null;
+        applyLayoutToDom();
+      }
+    }
+  };
+  const onGlobalKeyDown = (ke: KeyboardEvent) => {
+    if (ke.key === 'Escape') {
+      if (ctxMenuEl) {
+        closeCtxMenu();
+        return;
+      }
+      if (activeAutoHidePanelId) {
+        activeAutoHidePanelId = null;
+        applyLayoutToDom();
+      }
+    }
   };
   const onBeforeUnload = () => {
     if (saveTimer !== null) saveLayoutImmediate();
   };
   window.addEventListener('resize', onWindowResize);
+  window.addEventListener('pointerdown', onGlobalPointerDown);
+  window.addEventListener('keydown', onGlobalKeyDown);
   window.addEventListener('beforeunload', onBeforeUnload);
 
   // Initial mount
@@ -2243,6 +3170,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       applyLayoutToDom();
     },
     getLayout() {
+      syncLayoutSummaryFields();
       return cloneLayout(layout);
     },
     dockPanel,
@@ -2250,19 +3178,26 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     tabPanelInto,
     setActiveTab,
     setPanelCollapsed,
+    setPanelAutoHide,
+    togglePanelAutoHide,
+    closePanel,
     resetLayout,
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      closeCtxMenu();
+      activeAutoHidePanelId = null;
       if (saveTimer !== null) {
         window.clearTimeout(saveTimer);
         saveTimer = null;
       }
       observer.disconnect();
       window.removeEventListener('resize', onWindowResize);
+      window.removeEventListener('pointerdown', onGlobalPointerDown);
+      window.removeEventListener('keydown', onGlobalKeyDown);
       window.removeEventListener('beforeunload', onBeforeUnload);
       for (const fn of splitterCleanups) fn();
-      docStripCleanup?.();
+      for (const fn of docStripCleanups) fn();
     },
   };
 

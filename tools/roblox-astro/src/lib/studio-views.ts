@@ -15,7 +15,26 @@ import {
   type RobloxMaterialEntry,
 } from './studio-material-manager';
 import { StudioVideoRecorder } from './studio-video-recorder';
-import { openMeshFilePicker } from './studio-mesh-importer';
+import {
+  renderAssetManagerView,
+  renderDraftsWidgetView,
+  type StudioPluginContext,
+} from './studio-plugin-asset-manager';
+import {
+  renderAlignmentToolView,
+  renderPlayerEmulatorView,
+} from './studio-plugin-tools';
+import {
+  renderAnimationEditorView as renderAnimationEditorPluginView,
+  renderAudioDiscoveryView,
+  renderStyleEditorPluginView,
+  renderTagEditorPluginView,
+  type PluginEditorContext,
+} from './studio-plugin-editors';
+import {
+  renderAssetImporterDialog,
+  type AssetImporterHandle,
+} from './studio-plugin-asset-importer';
 import {
   analyzeScene,
   AnnotationsStore,
@@ -27,12 +46,18 @@ import {
   sampleCompressorCurve,
   sampleDistanceAttenuationCurve,
   sampleEqResponse,
+  type AudioApiNodeClass,
+  type DistanceAttenuationMode,
 } from './studio-audio-api';
 import {
+  createStyleRule,
   createStyleSheet,
+  parseSelector,
   resolveGuiComputedStyle,
   toCssDeclarations,
+  type StylePropertyValue,
 } from './studio-styling';
+import { findAndReplaceAll } from './studio-lsp';
 
 const fallbackVizModes = new VisualizationModeManager();
 const fallbackTagEditor = new TagEditorStore();
@@ -300,51 +325,75 @@ function renderScriptRecovery(container: HTMLElement | null, ctx: StudioViewCont
   });
 }
 
+const pluginCleanupMap = new WeakMap<HTMLElement, () => void>();
+const importerHandleMap = new WeakMap<HTMLElement, AssetImporterHandle>();
+
+function runPluginCleanup(container: HTMLElement | null): void {
+  if (!container) return;
+  const cleanup = pluginCleanupMap.get(container);
+  if (cleanup) {
+    pluginCleanupMap.delete(container);
+    cleanup();
+  }
+  const importer = importerHandleMap.get(container);
+  if (importer) {
+    importerHandleMap.delete(container);
+    importer.destroy();
+  }
+}
+
+function toStudioPluginContext(ctx: StudioViewContext): StudioPluginContext {
+  return {
+    dispatchEvent: (kind, id, arg) => ctx.dispatchEvent(kind, id, arg),
+    getState: () => {
+      const s = ctx.getState();
+      if (!s) return null;
+      return {
+        placeTitle: s.placeTitle,
+        user: s.user,
+        explorer: s.explorer,
+        parts: s.parts,
+        gameSettings: s.gameSettings,
+      };
+    },
+    getOpenScriptTabs: ctx.getOpenScriptTabs,
+    openScriptTab: ctx.openScriptTab,
+    saveScriptTab: ctx.saveScriptTab,
+    logOutput: ctx.logOutput,
+    importCustomMesh: ctx.importCustomMesh,
+  };
+}
+
+function toPluginEditorContext(ctx: StudioViewContext): PluginEditorContext {
+  const { tagEditor, audioGraph } = getRuntimeStores();
+  return {
+    getSelectedIds: () => {
+      const id = ctx.getState()?.selectedId;
+      return id ? [String(id)] : [];
+    },
+    getInstances: () => {
+      const explorer = ctx.getState()?.explorer ?? [];
+      return explorer.map((n) => ({
+        id: String(n.id),
+        name: n.name,
+        className: n.className,
+      }));
+    },
+    tagStore: tagEditor,
+    styleSheets: [styleEditorSheet],
+    audioGraph,
+    onSelectInstances: (ids) => {
+      const first = Number(ids[0] || 0);
+      if (first > 0) ctx.dispatchEvent(EV.SELECT_INSTANCE, first);
+    },
+    onStatus: (msg) => log(ctx, msg),
+  };
+}
+
 function renderDrafts(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
-  const openTabs = ctx.getOpenScriptTabs?.() || [];
-  const dirtyTabs = openTabs.filter((t) => t.dirty);
-  container.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
-      <span>Modified script drafts (${dirtyTabs.length})</span>
-      <button type="button" class="st-modal-btn" data-drafts-commit-all="1"${dirtyTabs.length ? '' : ' disabled'}>Commit All</button>
-    </div>
-    ${
-      dirtyTabs.length
-        ? dirtyTabs
-            .map(
-              (t) =>
-                `<div class="st-util-row">
-                  <span><strong>${escapeHtml(t.name)}</strong> (${escapeHtml(t.className)}) - modified</span>
-                  <span style="display:flex;gap:4px">
-                    <button type="button" class="st-modal-btn" data-draft-open="${t.id}">Open</button>
-                    <button type="button" class="st-modal-btn" data-draft-commit="${t.id}">Commit</button>
-                  </span>
-                </div>`,
-            )
-            .join('')
-        : '<div style="color:var(--st-muted)">All scripts are committed. Edit a script to see drafts here.</div>'
-    }
-  `;
-  container.querySelector('[data-drafts-commit-all]')?.addEventListener('click', () => {
-    for (const t of dirtyTabs) ctx.saveScriptTab?.(t.id);
-    renderDrafts(container, ctx);
-  });
-  container.querySelectorAll<HTMLButtonElement>('[data-draft-open]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const t = dirtyTabs.find((x) => x.id === Number(btn.dataset.draftOpen || 0));
-      if (t) ctx.openScriptTab?.({ id: t.id, name: t.name, className: t.className });
-    });
-  });
-  container.querySelectorAll<HTMLButtonElement>('[data-draft-commit]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const id = Number(btn.dataset.draftCommit || 0);
-      if (id > 0) {
-        ctx.saveScriptTab?.(id);
-        renderDrafts(container, ctx);
-      }
-    });
-  });
+  runPluginCleanup(container);
+  renderDraftsWidgetView(container, toStudioPluginContext(ctx));
 }
 
 const teamChatMessages: Array<{ author: string; text: string; time: string }> = [
@@ -525,33 +574,11 @@ function renderAvatarSetupView(container: HTMLElement | null, ctx: StudioViewCon
   });
 }
 
-let animKeyframes: number[] = [0, 15, 30];
-
 function renderAnimationEditorView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
-  const selId = ctx.getState()?.selectedId ?? 0;
-  container.innerHTML = `
-    <div class="st-util-row">
-      <span><strong>Animation Editor</strong> - Target #${selId || 'None'}</span>
-      <span style="display:flex;gap:6px">
-        <button type="button" class="st-modal-btn" data-anim-add="1">Add Keyframe</button>
-        <button type="button" class="st-modal-btn" data-anim-clear="1">Clear</button>
-      </span>
-    </div>
-    <div class="st-util-row">
-      <span>Timeline (30 FPS)</span>
-      <code>${animKeyframes.length ? animKeyframes.map((f) => `◆${f}f`).join('  ') : '(no keyframes)'}</code>
-    </div>
-  `;
-  container.querySelector('[data-anim-add]')?.addEventListener('click', () => {
-    const nextFrame = animKeyframes.length ? animKeyframes[animKeyframes.length - 1] + 15 : 0;
-    animKeyframes.push(nextFrame);
-    renderAnimationEditorView(container, ctx);
-  });
-  container.querySelector('[data-anim-clear]')?.addEventListener('click', () => {
-    animKeyframes = [];
-    renderAnimationEditorView(container, ctx);
-  });
+  runPluginCleanup(container);
+  const cleanup = renderAnimationEditorPluginView(container, toPluginEditorContext(ctx));
+  pluginCleanupMap.set(container, cleanup);
 }
 
 /* ---- Real interactive dock panels (terrain, materials, video, mesh, avatar, team create) ---- */
@@ -1946,47 +1973,29 @@ interface ImportedMeshPayload {
   bounds: { sx: number; sy: number; sz: number };
 }
 
-let lastImportedMesh: ImportedMeshPayload | null = null;
-
 function renderMeshImporterView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
-  const m = lastImportedMesh;
-  container.innerHTML = `
-    <div style="margin-bottom:8px">
-      <button type="button" class="st-modal-btn" id="st-mi-choose" style="width:100%">Choose .obj / .glb File...</button>
-    </div>
-    ${
-      m
-        ? `
-          <div class="st-util-row"><strong>Name</strong><span>${escapeHtml(m.name)}</span></div>
-          <div class="st-util-row"><strong>Vertices</strong><code>${m.vertexCount}</code></div>
-          <div class="st-util-row"><strong>Triangles</strong><code>${m.triangleCount}</code></div>
-          <div class="st-util-row"><strong>Bounds</strong><code>${m.bounds.sx.toFixed(2)} x ${m.bounds.sy.toFixed(2)} x ${m.bounds.sz.toFixed(2)}</code></div>
-          <button type="button" class="st-modal-btn" id="st-mi-insert" style="width:100%;margin-top:8px">Insert into Workspace</button>
-        `
-        : '<div style="color:var(--st-muted);font-size:11px">Select a local .obj or .glb mesh to inspect geometry and insert it into Workspace.</div>'
-    }
-  `;
-
-  container.querySelector('#st-mi-choose')?.addEventListener('click', async () => {
-    try {
-      const picked = await openMeshFilePicker();
-      if (!picked) return;
-      lastImportedMesh = picked;
-      renderMeshImporterView(container, ctx);
-    } catch (err) {
-      log(ctx, `Mesh Importer: failed to load mesh (${String(err)})`);
-    }
+  runPluginCleanup(container);
+  const handle = renderAssetImporterDialog(container, {
+    onImport: (result) => {
+      for (const mesh of result.meshes) {
+        if (ctx.importCustomMesh) {
+          ctx.importCustomMesh(mesh);
+        } else {
+          ctx.dispatchEvent(EV.INSERT_OBJECT, 0, 'MeshPart');
+        }
+      }
+      log(ctx, `Import 3D: imported ${result.meshes.length} mesh(es) from ${result.fileName}`);
+    },
+    onCancel: () => {
+      runPluginCleanup(container);
+      container.innerHTML = '';
+    },
+    onFileLoaded: (fileName, meshes) => {
+      log(ctx, `Import 3D: loaded ${fileName} (${meshes.length} mesh(es))`);
+    },
   });
-
-  container.querySelector('#st-mi-insert')?.addEventListener('click', () => {
-    if (!lastImportedMesh) return;
-    if (ctx.importCustomMesh) {
-      ctx.importCustomMesh(lastImportedMesh);
-    } else {
-      ctx.dispatchEvent(EV.INSERT_OBJECT, 0, 'MeshPart');
-    }
-  });
+  importerHandleMap.set(container, handle);
 }
 
 const R6_PART_NAMES = new Set(['Torso', 'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg']);
@@ -2189,52 +2198,489 @@ function renderTagEditorView(container: HTMLElement | null, ctx: StudioViewConte
     ctx.toggleUtilityDock?.('tag_editor');
     return;
   }
-  const snap = ctx.getState();
-  const selId = snap?.selectedId ? String(snap.selectedId) : '';
-  const { tagEditor } = getRuntimeStores();
-  const selectedTags = selId ? tagEditor.getTags(selId) : [];
-  const allTags = tagEditor.getAllTags();
+  runPluginCleanup(container);
+  const cleanup = renderTagEditorPluginView(container, toPluginEditorContext(ctx));
+  pluginCleanupMap.set(container, cleanup);
+}
+
+/* ---- Style Editor, Audio Mixer, Viz Modes & Annotations, Find & Replace All ---- */
+
+const styleEditorSheet = createStyleSheet({
+  id: 'studio-style-editor-sheet',
+  name: 'StudioStyleSheet',
+  rules: [
+    createStyleRule({
+      id: 'rule-1',
+      name: 'DefaultFrame',
+      selector: 'Frame',
+      priority: 0,
+      properties: {
+        BackgroundColor3: { r: 0.14, g: 0.16, b: 0.2 },
+        BorderSizePixel: 0,
+      },
+    }),
+    createStyleRule({
+      id: 'rule-2',
+      name: 'PrimaryButton',
+      selector: 'TextButton.primary',
+      priority: 1,
+      properties: {
+        BackgroundColor3: { r: 0.0, g: 0.48, b: 0.8 },
+        TextColor3: { r: 1, g: 1, b: 1 },
+      },
+    }),
+  ],
+});
+
+let styleEditorNextRuleId = 3;
+const styleEditorPreviewState = {
+  className: 'Frame',
+  tags: '',
+  selectorDraft: 'Frame.card',
+  propKeyDraft: 'BackgroundColor3',
+  propValDraft: '#2b303a',
+};
+
+function parseStylePropValue(raw: string): StylePropertyValue {
+  const trimmed = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return {
+      r: parseInt(trimmed.slice(1, 3), 16) / 255,
+      g: parseInt(trimmed.slice(3, 5), 16) / 255,
+      b: parseInt(trimmed.slice(5, 7), 16) / 255,
+    };
+  }
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  if (trimmed !== '' && Number.isFinite(Number(trimmed))) return Number(trimmed);
+  return trimmed;
+}
+
+function renderStyleEditorView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('style_editor');
+    return;
+  }
+  runPluginCleanup(container);
+  const cleanup = renderStyleEditorPluginView(container, toPluginEditorContext(ctx));
+  pluginCleanupMap.set(container, cleanup);
+}
+
+const audioMixerState = {
+  lowGain: 2,
+  midGain: -1,
+  highGain: 3,
+  threshold: -18,
+  ratio: 4,
+  makeupGain: 2,
+  distMode: 'InverseTapered' as DistanceAttenuationMode,
+  nextNodeIdx: 1,
+};
+
+function buildSvgPolyline(
+  values: number[],
+  width: number,
+  height: number,
+  minY: number,
+  maxY: number,
+): string {
+  if (!values.length) return '';
+  const spanY = Math.max(0.0001, maxY - minY);
+  const padX = 6;
+  const padY = 6;
+  const plotW = Math.max(1, width - padX * 2);
+  const plotH = Math.max(1, height - padY * 2);
+  return values
+    .map((v, i) => {
+      const x = values.length === 1 ? padX : padX + (i / (values.length - 1)) * plotW;
+      const t = Math.max(0, Math.min(1, (v - minY) / spanY));
+      const y = padY + (1 - t) * plotH;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+}
+
+function renderAudioMixerView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('audio_mixer');
+    return;
+  }
+  const { audioGraph } = getRuntimeStores();
+  const nodes = audioGraph.getNodes();
+
+  const eqFreqs: number[] = [];
+  for (let i = 0; i < 24; i += 1) {
+    eqFreqs.push(20 * Math.pow(1000, i / 23));
+  }
+  const eqValues = sampleEqResponse(
+    {
+      LowGain: audioMixerState.lowGain,
+      MidGain: audioMixerState.midGain,
+      HighGain: audioMixerState.highGain,
+    },
+    eqFreqs,
+  );
+
+  const compInputs: number[] = [];
+  for (let db = -60; db <= 0; db += 3) compInputs.push(db);
+  const compValues = sampleCompressorCurve(
+    {
+      Threshold: audioMixerState.threshold,
+      Ratio: audioMixerState.ratio,
+      MakeupGain: audioMixerState.makeupGain,
+    },
+    compInputs,
+  );
+
+  const distInputs: number[] = [];
+  for (let d = 0; d <= 100; d += 5) distInputs.push(d);
+  const distValues = sampleDistanceAttenuationCurve(
+    [
+      { distance: 0, gain: 1 },
+      { distance: 20, gain: 0.7 },
+      { distance: 60, gain: 0.2 },
+      { distance: 100, gain: 0 },
+    ],
+    distInputs,
+    { mode: audioMixerState.distMode, minDistance: 10, maxDistance: 100 },
+  );
+
+  const svgW = 240;
+  const svgH = 64;
+  const eqPts = buildSvgPolyline(eqValues, svgW, svgH, -24, 24);
+  const compPts = buildSvgPolyline(compValues, svgW, svgH, -60, 12);
+  const distPts = buildSvgPolyline(distValues, svgW, svgH, 0, 1);
+
   container.innerHTML = `<div class="st-util-pad">
-    <div style="font-weight:600;margin-bottom:6px">Tag Editor</div>
-    <div style="font-size:11px;color:var(--st-muted);margin-bottom:6px">Selection: <code>${escapeHtml(selId || 'None')}</code></div>
-    <div style="display:flex;gap:6px;margin-bottom:8px">
-      <input type="text" class="st-exp-filter" id="st-tag-input" placeholder="Add tag..." style="flex:1" ${selId ? '' : 'disabled'} />
-      <button type="button" class="st-modal-btn" id="st-tag-add" ${selId ? '' : 'disabled'}>Add</button>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+      <strong>Audio Mixer (${nodes.length} nodes)</strong>
+      <span style="display:flex;gap:4px">
+        <select class="st-exp-filter" id="st-am-node-class" style="width:120px">
+          <option value="AudioEqualizer">AudioEqualizer</option>
+          <option value="AudioCompressor">AudioCompressor</option>
+          <option value="AudioEmitter">AudioEmitter</option>
+          <option value="AudioFader">AudioFader</option>
+          <option value="AudioFilter">AudioFilter</option>
+          <option value="AudioPlayer">AudioPlayer</option>
+        </select>
+        <button type="button" class="st-modal-btn" id="st-am-add-node">Add</button>
+      </span>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:3px;max-height:80px;overflow:auto;margin-bottom:8px">
+      ${
+        nodes.length
+          ? nodes
+              .map(
+                (n) =>
+                  `<div class="st-util-row" style="font-size:11px">
+                    <span><strong>${escapeHtml(n.className)}</strong> <code>${escapeHtml(n.id)}</code></span>
+                    <button type="button" class="st-modal-btn" data-am-del="${escapeHtml(n.id)}" style="font-size:10px">Remove</button>
+                  </div>`,
+              )
+              .join('')
+          : '<div style="font-size:11px;color:var(--st-muted)">No live audio nodes in graph. Add a node above to inspect it.</div>'
+      }
+    </div>
+    <div style="font-size:11px;font-weight:600;margin-bottom:2px">EQ Frequency Response (20 Hz - 20 kHz, dB)</div>
+    <svg width="100%" viewBox="0 0 ${svgW} ${svgH}" style="background:rgba(0,0,0,0.2);border:1px solid var(--st-border);margin-bottom:4px">
+      <line x1="6" y1="${svgH / 2}" x2="${svgW - 6}" y2="${svgH / 2}" stroke="rgba(255,255,255,0.2)" stroke-dasharray="3,3" />
+      <polyline fill="none" stroke="#4fc3f7" stroke-width="2" points="${eqPts}" />
+    </svg>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;font-size:10px;margin-bottom:8px">
+      <label>Low ${audioMixerState.lowGain}dB<input type="range" id="st-am-low" min="-20" max="12" step="1" value="${audioMixerState.lowGain}" style="width:100%" /></label>
+      <label>Mid ${audioMixerState.midGain}dB<input type="range" id="st-am-mid" min="-20" max="12" step="1" value="${audioMixerState.midGain}" style="width:100%" /></label>
+      <label>High ${audioMixerState.highGain}dB<input type="range" id="st-am-high" min="-20" max="12" step="1" value="${audioMixerState.highGain}" style="width:100%" /></label>
+    </div>
+    <div style="font-size:11px;font-weight:600;margin-bottom:2px">Compressor Transfer (-60 dB to 0 dB)</div>
+    <svg width="100%" viewBox="0 0 ${svgW} ${svgH}" style="background:rgba(0,0,0,0.2);border:1px solid var(--st-border);margin-bottom:4px">
+      <polyline fill="none" stroke="#ffb74d" stroke-width="2" points="${compPts}" />
+    </svg>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;font-size:10px;margin-bottom:8px">
+      <label>Thr ${audioMixerState.threshold}dB<input type="range" id="st-am-thr" min="-60" max="0" step="1" value="${audioMixerState.threshold}" style="width:100%" /></label>
+      <label>Ratio ${audioMixerState.ratio}:1<input type="range" id="st-am-ratio" min="1" max="20" step="1" value="${audioMixerState.ratio}" style="width:100%" /></label>
+      <label>Gain ${audioMixerState.makeupGain}dB<input type="range" id="st-am-makeup" min="-12" max="12" step="1" value="${audioMixerState.makeupGain}" style="width:100%" /></label>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;margin-bottom:2px">
+      <span>Distance Attenuation (0 - 100 studs)</span>
+      <select class="st-exp-filter" id="st-am-dist-mode" style="font-size:10px;padding:1px 4px">
+        ${(['InverseTapered', 'Linear', 'LinearSquared', 'Inverse', 'Custom'] as DistanceAttenuationMode[])
+          .map(
+            (m) =>
+              `<option value="${m}"${audioMixerState.distMode === m ? ' selected' : ''}>${m}</option>`,
+          )
+          .join('')}
+      </select>
+    </div>
+    <svg width="100%" viewBox="0 0 ${svgW} ${svgH}" style="background:rgba(0,0,0,0.2);border:1px solid var(--st-border)">
+      <polyline fill="none" stroke="#81c784" stroke-width="2" points="${distPts}" />
+    </svg>
+  </div>`;
+
+  container.querySelector('#st-am-add-node')?.addEventListener('click', () => {
+    const cls = (container.querySelector<HTMLSelectElement>('#st-am-node-class')?.value ||
+      'AudioEqualizer') as AudioApiNodeClass;
+    const id = `${cls.toLowerCase()}-${audioMixerState.nextNodeIdx++}`;
+    audioGraph.addNode(id, cls);
+    log(ctx, `Added audio node ${cls} (${id})`);
+    renderAudioMixerView(container, ctx);
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-am-del]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.amDel || '';
+      if (id && audioGraph.removeNode(id)) {
+        log(ctx, `Removed audio node ${id}`);
+        renderAudioMixerView(container, ctx);
+      }
+    });
+  });
+
+  const bindRange = (sel: string, apply: (v: number) => void) => {
+    container.querySelector<HTMLInputElement>(sel)?.addEventListener('change', (ev) => {
+      apply(Number((ev.target as HTMLInputElement).value));
+      renderAudioMixerView(container, ctx);
+    });
+  };
+  bindRange('#st-am-low', (v) => {
+    audioMixerState.lowGain = v;
+  });
+  bindRange('#st-am-mid', (v) => {
+    audioMixerState.midGain = v;
+  });
+  bindRange('#st-am-high', (v) => {
+    audioMixerState.highGain = v;
+  });
+  bindRange('#st-am-thr', (v) => {
+    audioMixerState.threshold = v;
+  });
+  bindRange('#st-am-ratio', (v) => {
+    audioMixerState.ratio = v;
+  });
+  bindRange('#st-am-makeup', (v) => {
+    audioMixerState.makeupGain = v;
+  });
+  container.querySelector<HTMLSelectElement>('#st-am-dist-mode')?.addEventListener('change', (ev) => {
+    audioMixerState.distMode = (ev.target as HTMLSelectElement).value as DistanceAttenuationMode;
+    renderAudioMixerView(container, ctx);
+  });
+}
+
+const VIZ_MODE_BUTTONS: ReadonlyArray<
+  | 'Wireframe'
+  | 'CollisionGeometry'
+  | 'PartHeatmap'
+  | 'AnchoredParts'
+  | 'NetworkOwnership'
+  | 'LightInfluence'
+  | 'ShadowCasters'
+  | 'GUI'
+  | 'PlaceAnnotations'
+> = [
+  'Wireframe',
+  'CollisionGeometry',
+  'PartHeatmap',
+  'AnchoredParts',
+  'NetworkOwnership',
+  'LightInfluence',
+  'ShadowCasters',
+  'GUI',
+  'PlaceAnnotations',
+];
+
+function renderVizModesView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('viz_modes');
+    return;
+  }
+  const { vizModes, annotations } = getRuntimeStores();
+  const activeCount = vizModes.getActiveModes().length;
+  const annList = annotations.list({ includeResolved: true });
+  const author = ctx.getState()?.user || 'Creator';
+
+  container.innerHTML = `<div class="st-util-pad">
+    <div style="font-weight:600;margin-bottom:6px">Visualization Modes (${activeCount} active)</div>
+    <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px">
+      ${VIZ_MODE_BUTTONS.map((id) => {
+        const active = vizModes.isModeActive(id);
+        return `<button type="button" class="st-modal-btn" data-vm-toggle="${id}" style="font-size:11px;${active ? 'border-color:var(--st-accent);font-weight:600;' : ''}">${id}${active ? ' [On]' : ''}</button>`;
+      }).join('')}
+    </div>
+    <div style="font-weight:600;margin-bottom:6px">Place Annotations (${annList.length})</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:4px">
+      <input type="text" class="st-exp-filter" id="st-ann-title" placeholder="Annotation title" />
+      <input type="text" class="st-exp-filter" id="st-ann-body" placeholder="Note body" />
+    </div>
+    <div style="display:flex;gap:4px;margin-bottom:8px">
+      <input type="number" class="st-exp-filter" id="st-ann-x" value="0" style="width:52px" aria-label="X" />
+      <input type="number" class="st-exp-filter" id="st-ann-y" value="4" style="width:52px" aria-label="Y" />
+      <input type="number" class="st-exp-filter" id="st-ann-z" value="0" style="width:52px" aria-label="Z" />
+      <button type="button" class="st-modal-btn" id="st-ann-create" style="flex:1">Create 3D Annotation</button>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:4px;max-height:140px;overflow:auto">
+      ${
+        annList.length
+          ? annList
+              .map(
+                (a) => `<div class="st-util-row" style="align-items:flex-start;gap:6px;${a.resolved ? 'opacity:0.6;' : ''}">
+                  <div style="min-width:0;flex:1">
+                    <div><strong>${escapeHtml(a.title || 'Untitled')}</strong> <code style="font-size:10px">(${a.position.map((v) => v.toFixed(1)).join(', ')})</code></div>
+                    <div style="font-size:10px;color:var(--st-muted)">${escapeHtml(a.body)} - ${escapeHtml(a.author)}</div>
+                  </div>
+                  <span style="display:flex;gap:3px">
+                    <button type="button" class="st-modal-btn" data-ann-resolve="${escapeHtml(a.id)}" data-ann-next="${a.resolved ? '0' : '1'}" style="font-size:10px">${a.resolved ? 'Reopen' : 'Resolve'}</button>
+                    <button type="button" class="st-modal-btn" data-ann-delete="${escapeHtml(a.id)}" style="font-size:10px">Delete</button>
+                  </span>
+                </div>`,
+              )
+              .join('')
+          : '<div style="font-size:11px;color:var(--st-muted)">No 3D annotations yet.</div>'
+      }
+    </div>
+  </div>`;
+
+  container.querySelectorAll<HTMLButtonElement>('[data-vm-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const modeId = btn.dataset.vmToggle as Parameters<VisualizationModeManager['toggleMode']>[0];
+      if (!modeId) return;
+      const next = vizModes.toggleMode(modeId);
+      log(ctx, `VisualizationMode ${modeId}: ${next ? 'enabled' : 'disabled'}`);
+      renderVizModesView(container, ctx);
+    });
+  });
+
+  container.querySelector('#st-ann-create')?.addEventListener('click', () => {
+    const title = (container.querySelector<HTMLInputElement>('#st-ann-title')?.value || '').trim();
+    const body = (container.querySelector<HTMLInputElement>('#st-ann-body')?.value || '').trim();
+    const x = Number(container.querySelector<HTMLInputElement>('#st-ann-x')?.value || 0);
+    const y = Number(container.querySelector<HTMLInputElement>('#st-ann-y')?.value || 0);
+    const z = Number(container.querySelector<HTMLInputElement>('#st-ann-z')?.value || 0);
+    if (!title && !body) return;
+    const created = annotations.createAnnotation({
+      title: title || 'Annotation',
+      body,
+      author,
+      position: [x, y, z],
+      instanceId: ctx.getState()?.selectedId || undefined,
+    });
+    log(ctx, `Created annotation ${created.id} at (${x}, ${y}, ${z})`);
+    renderVizModesView(container, ctx);
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-ann-resolve]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.annResolve || '';
+      const next = btn.dataset.annNext === '1';
+      if (id && annotations.resolve(id, next)) {
+        log(ctx, `Annotation ${id}: ${next ? 'resolved' : 'reopened'}`);
+        renderVizModesView(container, ctx);
+      }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-ann-delete]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.annDelete || '';
+      if (id && annotations.delete(id)) {
+        log(ctx, `Deleted annotation ${id}`);
+        renderVizModesView(container, ctx);
+      }
+    });
+  });
+}
+
+const findReplaceState = {
+  query: '',
+  replacement: '',
+  caseSensitive: false,
+  wholeWord: false,
+  regex: false,
+  lastSummary: '',
+  matchesByFile: {} as Record<string, number>,
+};
+
+function renderFindReplaceView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('find_replace');
+    return;
+  }
+  const tabs = ctx.getOpenScriptTabs?.() || [];
+  const sourceMap: Record<string, string> = {};
+  for (const t of tabs) {
+    sourceMap[`${t.name}#${t.id}`] = t.source;
+  }
+  const preview = findReplaceState.query
+    ? findAndReplaceAll(sourceMap, findReplaceState.query, findReplaceState.replacement, {
+        caseSensitive: findReplaceState.caseSensitive,
+        wholeWord: findReplaceState.wholeWord,
+        regex: findReplaceState.regex,
+      })
+    : null;
+  const rows = preview
+    ? Object.entries(preview.matchesByFile).filter(([, count]) => count > 0)
+    : [];
+
+  container.innerHTML = `<div class="st-util-pad">
+    <div style="font-weight:600;margin-bottom:6px">Find All / Replace All (${tabs.length} open scripts)</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:6px">
+      <input type="text" class="st-exp-filter" id="st-fr-query" value="${escapeHtml(findReplaceState.query)}" placeholder="Find..." />
+      <input type="text" class="st-exp-filter" id="st-fr-replace" value="${escapeHtml(findReplaceState.replacement)}" placeholder="Replace with..." />
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;font-size:11px;margin-bottom:6px;flex-wrap:wrap">
+      <label style="cursor:pointer"><input type="checkbox" id="st-fr-case"${findReplaceState.caseSensitive ? ' checked' : ''} /> Case</label>
+      <label style="cursor:pointer"><input type="checkbox" id="st-fr-word"${findReplaceState.wholeWord ? ' checked' : ''} /> Whole word</label>
+      <label style="cursor:pointer"><input type="checkbox" id="st-fr-regex"${findReplaceState.regex ? ' checked' : ''} /> Regex</label>
+      <button type="button" class="st-modal-btn" id="st-fr-find">Find All</button>
+      <button type="button" class="st-modal-btn" id="st-fr-apply"${preview && preview.totalMatches > 0 ? '' : ' disabled'}>Replace All</button>
     </div>
     ${
-      selectedTags.length
-        ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px">${selectedTags
-            .map(
-              (tag) =>
-                `<button type="button" class="st-modal-btn" data-tag-remove="${escapeHtml(tag)}" style="font-size:11px">${escapeHtml(tag)} x</button>`,
-            )
-            .join('')}</div>`
-        : '<div style="font-size:11px;color:var(--st-muted);margin-bottom:8px">No tags on selected instance.</div>'
+      findReplaceState.lastSummary
+        ? `<div style="font-size:11px;color:var(--st-accent);margin-bottom:4px">${escapeHtml(findReplaceState.lastSummary)}</div>`
+        : ''
     }
-    <div style="font-size:11px;color:var(--st-muted)">All tags (${allTags.length}): ${escapeHtml(allTags.join(', ') || 'none')}</div>
+    <div style="font-size:11px;color:var(--st-muted);margin-bottom:4px">
+      ${preview ? `Matches: ${preview.totalMatches} across ${preview.filesChanged} file(s)` : 'Enter a query to search open script tabs.'}
+    </div>
+    <div style="display:flex;flex-direction:column;gap:3px;max-height:110px;overflow:auto">
+      ${rows
+        .map(
+          ([key, count]) =>
+            `<div class="st-util-row" style="font-size:11px"><span>${escapeHtml(key)}</span><code>${count}</code></div>`,
+        )
+        .join('')}
+    </div>
   </div>`;
-  const input = container.querySelector<HTMLInputElement>('#st-tag-input');
-  const addBtn = container.querySelector<HTMLButtonElement>('#st-tag-add');
-  const addTag = () => {
-    const tag = input?.value.trim() || '';
-    if (!selId || !tag) return;
-    if (tagEditor.addTag(selId, tag)) {
-      log(ctx, `Added tag "${tag}" to #${selId}`);
-      renderTagEditorView(container, ctx);
-    }
+
+  const syncInputs = () => {
+    findReplaceState.query = container.querySelector<HTMLInputElement>('#st-fr-query')?.value || '';
+    findReplaceState.replacement = container.querySelector<HTMLInputElement>('#st-fr-replace')?.value || '';
+    findReplaceState.caseSensitive = Boolean(container.querySelector<HTMLInputElement>('#st-fr-case')?.checked);
+    findReplaceState.wholeWord = Boolean(container.querySelector<HTMLInputElement>('#st-fr-word')?.checked);
+    findReplaceState.regex = Boolean(container.querySelector<HTMLInputElement>('#st-fr-regex')?.checked);
   };
-  addBtn?.addEventListener('click', addTag);
-  input?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') addTag();
+
+  container.querySelector('#st-fr-find')?.addEventListener('click', () => {
+    syncInputs();
+    findReplaceState.lastSummary = '';
+    renderFindReplaceView(container, ctx);
   });
-  container.querySelectorAll<HTMLButtonElement>('[data-tag-remove]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const tag = btn.dataset.tagRemove || '';
-      if (!selId || !tag) return;
-      tagEditor.removeTag(selId, tag);
-      log(ctx, `Removed tag "${tag}" from #${selId}`);
-      renderTagEditorView(container, ctx);
+
+  container.querySelector('#st-fr-apply')?.addEventListener('click', () => {
+    syncInputs();
+    const res = findAndReplaceAll(sourceMap, findReplaceState.query, findReplaceState.replacement, {
+      caseSensitive: findReplaceState.caseSensitive,
+      wholeWord: findReplaceState.wholeWord,
+      regex: findReplaceState.regex,
     });
+    for (const t of tabs) {
+      const key = `${t.name}#${t.id}`;
+      if ((res.matchesByFile[key] || 0) > 0 && res.sources[key] !== undefined) {
+        t.source = res.sources[key];
+        t.dirty = true;
+      }
+    }
+    findReplaceState.matchesByFile = res.matchesByFile;
+    findReplaceState.lastSummary = `Replaced ${res.totalMatches} match(es) in ${res.filesChanged} file(s).`;
+    log(ctx, findReplaceState.lastSummary);
+    renderFindReplaceView(container, ctx);
   });
 }
 
@@ -2383,9 +2829,18 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-util-body',
     ribbonAction: 'toggleAssetManagerDockAction',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleUtilityDock?.('asset_manager'),
-    close: (_c, ctx) => ctx.toggleUtilityDock?.(null),
-    refresh: () => {},
+    open: (c, ctx) => {
+      ctx.toggleUtilityDock?.('asset_manager');
+      if (c) renderAssetManagerView(c, toStudioPluginContext(ctx));
+    },
+    close: (c, ctx) => {
+      runPluginCleanup(c);
+      if (c) c.innerHTML = '';
+      ctx.toggleUtilityDock?.(null);
+    },
+    refresh: (c, ctx) => {
+      if (c) renderAssetManagerView(c, toStudioPluginContext(ctx));
+    },
   },
   {
     id: 'game_settings',
@@ -2442,9 +2897,15 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-util-body',
     ribbonAction: 'toggleFindReplaceWidgetAction',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleUtilityDock?.('find_replace'),
-    close: (_c, ctx) => ctx.toggleUtilityDock?.(null),
-    refresh: () => {},
+    open: (c, ctx) => {
+      ctx.toggleUtilityDock?.('find_replace');
+      if (c) renderFindReplaceView(c, ctx);
+    },
+    close: (c, ctx) => {
+      if (c) c.innerHTML = '';
+      ctx.toggleUtilityDock?.(null);
+    },
+    refresh: (c, ctx) => renderFindReplaceView(c, ctx),
   },
   {
     id: 'diagnostics',
@@ -2501,6 +2962,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
       renderTagEditorView(c, ctx);
     },
     close: (c, ctx) => {
+      runPluginCleanup(c);
       if (c) c.innerHTML = '';
       ctx.toggleUtilityDock?.(null);
     },
@@ -2790,6 +3252,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     notes: 'Local client-side 30 FPS keyframe timeline editor.',
     open: (c, ctx) => renderAnimationEditorView(c, ctx),
     close: (c) => {
+      runPluginCleanup(c);
       if (c) c.innerHTML = '';
     },
     refresh: (c, ctx) => renderAnimationEditorView(c, ctx),
@@ -2912,6 +3375,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     notes: 'Interactive 3D Mesh Importer backed by studio-mesh-importer.',
     open: (c, ctx) => renderMeshImporterView(c, ctx),
     close: (c) => {
+      runPluginCleanup(c);
       if (c) c.innerHTML = '';
     },
     refresh: (c, ctx) => renderMeshImporterView(c, ctx),
@@ -2959,6 +3423,163 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
       if (c) c.innerHTML = '';
     },
     refresh: (c, ctx) => renderLayeredClothingEditorView(c, ctx),
+  },
+  {
+    id: 'style_editor',
+    label: 'Style Editor',
+    realStudioLabel: 'Style Editor',
+    host: 'utility-dock',
+    containerId: 'st-view-style-editor',
+    status: 'PRESENT',
+    panel: {
+      emptyState: 'Shows default StyleSheet rules and computed CSS preview.',
+      populatedState: 'Inspects, adds, and removes StyleRule selectors and previews resolved CSS declarations.',
+      actions: [
+        { id: 'add_rule', label: 'Add Rule', description: 'Appends a validated StyleRule to the active StyleSheet.' },
+        { id: 'remove_rule', label: 'Remove', description: 'Removes the selected StyleRule from the StyleSheet.' },
+        { id: 'preview_css', label: 'Preview', description: 'Resolves computed CSS declarations for the target ClassName and tags.' },
+      ],
+    },
+    notes: 'Interactive StyleSheet and StyleRule editor backed by studio-styling.',
+    open: (c, ctx) => renderStyleEditorView(c, ctx),
+    close: (c) => {
+      runPluginCleanup(c);
+      if (c) c.innerHTML = '';
+    },
+    refresh: (c, ctx) => renderStyleEditorView(c, ctx),
+  },
+  {
+    id: 'audio_mixer',
+    label: 'Audio Mixer',
+    realStudioLabel: 'Audio Mixer & Curve Inspector',
+    host: 'utility-dock',
+    containerId: 'st-view-audio-mixer',
+    status: 'PRESENT',
+    panel: {
+      emptyState: 'Shows live node controls and inline SVG EQ, Compressor, and Distance curves.',
+      populatedState: 'Lists AudioApiGraph nodes and renders interactive frequency, transfer, and attenuation SVG curves.',
+      actions: [
+        { id: 'add_node', label: 'Add Audio Node', description: 'Adds an AudioApiGraph node of the chosen class.' },
+        { id: 'remove_node', label: 'Remove', description: 'Removes a node from the AudioApiGraph.' },
+      ],
+    },
+    notes: 'Interactive AudioApiGraph mixer and inline SVG curve inspector backed by studio-audio-api.',
+    open: (c, ctx) => renderAudioMixerView(c, ctx),
+    close: (c) => {
+      if (c) c.innerHTML = '';
+    },
+    refresh: (c, ctx) => renderAudioMixerView(c, ctx),
+  },
+  {
+    id: 'viz_modes',
+    label: 'Visualization Modes',
+    realStudioLabel: 'Visualization Modes & Place Annotations',
+    host: 'utility-dock',
+    containerId: 'st-view-viz-modes',
+    status: 'PRESENT',
+    panel: {
+      emptyState: 'Lists all 9 VisualizationMode toggles and empty annotation list.',
+      populatedState: 'Toggles active VisualizationMode overlays and manages 3D PlaceAnnotations.',
+      actions: [
+        { id: 'toggle_mode', label: 'Toggle Mode', description: 'Toggles a VisualizationMode overlay on VisualizationModeManager.' },
+        { id: 'create_annotation', label: 'Create 3D Annotation', description: 'Adds a PlaceAnnotation with title, body, and XYZ coordinates.' },
+        { id: 'resolve_annotation', label: 'Resolve / Reopen', description: 'Toggles resolved state on a PlaceAnnotation.' },
+        { id: 'delete_annotation', label: 'Delete', description: 'Deletes a PlaceAnnotation from AnnotationsStore.' },
+      ],
+    },
+    notes: 'Interactive VisualizationMode toggles and 3D PlaceAnnotations backed by studio-viz-modes.',
+    open: (c, ctx) => renderVizModesView(c, ctx),
+    close: (c) => {
+      if (c) c.innerHTML = '';
+    },
+    refresh: (c, ctx) => renderVizModesView(c, ctx),
+  },
+  {
+    id: 'align_tool',
+    label: 'Align Tool',
+    realStudioLabel: 'Align Tool',
+    host: 'utility-dock',
+    containerId: 'st-view-align-tool',
+    status: 'PRESENT',
+    notes: '1:1 AlignmentTool.rbxm plugin renderer.',
+    open: (c, ctx) => {
+      if (!c) return;
+      runPluginCleanup(c);
+      const cleanup = renderAlignmentToolView(c, {
+        onStatus: (msg) => log(ctx, msg),
+      });
+      pluginCleanupMap.set(c, cleanup);
+    },
+    close: (c) => {
+      runPluginCleanup(c);
+      if (c) c.innerHTML = '';
+    },
+    refresh: (c, ctx) => {
+      if (!c) return;
+      runPluginCleanup(c);
+      const cleanup = renderAlignmentToolView(c, {
+        onStatus: (msg) => log(ctx, msg),
+      });
+      pluginCleanupMap.set(c, cleanup);
+    },
+  },
+  {
+    id: 'player_emulator',
+    label: 'Player Emulator',
+    realStudioLabel: 'Player Emulator',
+    host: 'utility-dock',
+    containerId: 'st-view-player-emulator',
+    status: 'PRESENT',
+    notes: '1:1 PlayerEmulator.rbxm plugin renderer.',
+    open: (c, ctx) => {
+      if (!c) return;
+      runPluginCleanup(c);
+      const cleanup = renderPlayerEmulatorView(c, {
+        onChange: (state) => {
+          ctx.dispatchEvent(EV.SET_GAME_SETTING, 0, `playerEmulatorLocale=${state.locale}`);
+        },
+      });
+      pluginCleanupMap.set(c, cleanup);
+    },
+    close: (c) => {
+      runPluginCleanup(c);
+      if (c) c.innerHTML = '';
+    },
+    refresh: (c, ctx) => {
+      if (!c) return;
+      runPluginCleanup(c);
+      const cleanup = renderPlayerEmulatorView(c, {
+        onChange: (state) => {
+          ctx.dispatchEvent(EV.SET_GAME_SETTING, 0, `playerEmulatorLocale=${state.locale}`);
+        },
+      });
+      pluginCleanupMap.set(c, cleanup);
+    },
+  },
+  {
+    id: 'audio_discovery',
+    label: 'Audio Discovery',
+    realStudioLabel: 'Audio Discovery',
+    host: 'utility-dock',
+    containerId: 'st-view-audio-discovery',
+    status: 'PRESENT',
+    notes: '1:1 AudioDiscovery.rbxm plugin renderer backed by AudioApiGraph.',
+    open: (c, ctx) => {
+      if (!c) return;
+      runPluginCleanup(c);
+      const cleanup = renderAudioDiscoveryView(c, toPluginEditorContext(ctx));
+      pluginCleanupMap.set(c, cleanup);
+    },
+    close: (c) => {
+      runPluginCleanup(c);
+      if (c) c.innerHTML = '';
+    },
+    refresh: (c, ctx) => {
+      if (!c) return;
+      runPluginCleanup(c);
+      const cleanup = renderAudioDiscoveryView(c, toPluginEditorContext(ctx));
+      pluginCleanupMap.set(c, cleanup);
+    },
   },
 ];
 

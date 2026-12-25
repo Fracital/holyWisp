@@ -7,6 +7,21 @@ import {
   type ToolboxCategoryDef,
   type ToolboxCategoryId,
 } from './studio-toolbox-catalog';
+import {
+  STUDIO_GENRES,
+  renderGameSettingsDialog,
+  renderPublishPlaceAsDialog,
+  type AvatarAnimationMode,
+  type AvatarCollisionMode,
+  type AvatarTypeMode,
+  type GameSettingsCategoryId,
+  type GameSettingsState,
+  type PlayableDeviceId,
+  type PlayabilityMode,
+  type PublishPlaceAsState,
+  type StudioDialogHandle,
+  type WorldPresetId,
+} from './studio-plugin-game-settings';
 
 export {
   TOOLBOX_CATEGORY_TREE,
@@ -499,6 +514,7 @@ const viewState = {
   lastModal: '',
   studioCat: STUDIO_SETTINGS_CATS[0] as string,
   gameCat: GAME_SETTINGS_CATS[0] as string,
+  gameCategoryId: 'basic_info' as GameSettingsCategoryId,
   search: '',
   selectedGameId: 0,
   selectedRecent: '',
@@ -506,8 +522,19 @@ const viewState = {
   publishName: '',
   publishDesc: '',
   publishCreator: '',
-  publishGenre: 'All',
+  publishGenre: 'N/A',
   publishPublic: true,
+  publishMode: 'create' as 'create' | 'overwrite',
+  publishTeamCreate: false,
+  publishSelectedTargetId: null as string | null,
+  publishDevices: {
+    Computer: true,
+    Phone: true,
+    Tablet: true,
+    Console: false,
+    VR: false,
+  } as Record<PlayableDeviceId, boolean>,
+  activePluginDialog: null as StudioDialogHandle | null,
   alignAxis: 'X' as 'X' | 'Y' | 'Z',
   alignMode: 'Center' as 'Min' | 'Center' | 'Max',
   escapeInstalled: false,
@@ -881,209 +908,251 @@ function renderStudioSettings(
   return backdrop;
 }
 
+function normalizePlayability(raw: string): PlayabilityMode {
+  const s = raw.trim().toLowerCase();
+  if (s === 'public') return 'Public';
+  if (s === 'friends') return 'Friends';
+  return 'Private';
+}
+
+function normalizeAvatarType(raw: string): AvatarTypeMode {
+  const s = raw.trim().toLowerCase();
+  if (s === 'r6') return 'R6';
+  if (s === 'player choice' || s === 'playerchoice') return 'PlayerChoice';
+  return 'R15';
+}
+
+function normalizeAvatarCollision(raw: string): AvatarCollisionMode {
+  const s = raw.trim().toLowerCase();
+  if (s === 'inner box' || s === 'innerbox') return 'InnerBox';
+  return 'OuterBox';
+}
+
+function normalizeAvatarAnimation(raw: string): AvatarAnimationMode {
+  const s = raw.trim().toLowerCase();
+  if (s === 'player choice' || s === 'playerchoice') return 'PlayerChoice';
+  return 'Standard';
+}
+
 function renderGameSettings(
   state: StudioModalState,
   dispatchEvent: StudioUiEventFn,
-  rerender: () => void,
+  _rerender: () => void,
 ): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('Game Settings', dispatchEvent, 680, 480);
-  const sidebar = el('div', 'st-modal-sidebar');
-  sidebar.setAttribute('role', 'tablist');
-  const content = el('div', 'st-modal-content');
+  const backdrop = el('div', 'st-modal-backdrop');
+  backdrop.addEventListener('mousedown', (ev) => {
+    if (ev.target === backdrop) closeModal(dispatchEvent);
+  });
 
-  for (const cat of GAME_SETTINGS_CATS) {
-    const nav = el('button', 'st-modal-nav-item', cat);
-    nav.type = 'button';
-    nav.setAttribute('role', 'tab');
-    const isActive = viewState.gameCat === cat;
-    if (isActive) nav.classList.add('is-active');
-    nav.setAttribute('aria-selected', isActive ? 'true' : 'false');
-    nav.addEventListener('click', () => {
-      viewState.gameCat = cat;
-      rerender();
-    });
-    sidebar.append(nav);
-  }
+  const dialog = el('div', 'st-modal');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-label', 'Game Settings');
+  dialog.style.width = '820px';
+  dialog.style.maxWidth = 'calc(100vw - 24px)';
+  dialog.style.height = '600px';
+  dialog.style.maxHeight = 'calc(100vh - 24px)';
+  dialog.style.padding = '0';
+  dialog.style.overflow = 'hidden';
 
-  content.append(styleSectionHeading(el('div', 'st-modal-section', viewState.gameCat)));
+  const presetRaw = getGameSetting(state, 'worldPreset', 'classic').trim().toLowerCase();
+  const worldPreset: WorldPresetId | null =
+    presetRaw === 'classic' || presetRaw === 'realistic' || presetRaw === 'action'
+      ? presetRaw
+      : null;
 
-  const addTextRow = (label: string, key: string, fallback: string, multiline = false) => {
-    const row = el('div', 'st-modal-row');
-    row.append(el('label', undefined, label));
-    if (multiline) {
-      row.style.alignItems = 'flex-start';
-      const ta = el('textarea', 'st-modal-textarea');
-      ta.rows = 3;
-      ta.style.width = '280px';
-      ta.value = getGameSetting(state, key, fallback);
-      ta.addEventListener('change', () => dispatchEvent(23, 0, `${key}=${ta.value}`));
-      row.append(ta);
-    } else {
-      const inp = el('input', 'st-modal-input');
-      inp.type = 'text';
-      inp.style.width = '280px';
-      inp.value = getGameSetting(state, key, fallback);
-      inp.addEventListener('change', () => dispatchEvent(23, 0, `${key}=${inp.value}`));
-      row.append(inp);
-    }
-    content.append(row);
+  const gsState: GameSettingsState = {
+    activeCategory: viewState.gameCategoryId,
+    title: 'Game Settings',
+    basicInfo: {
+      name: getGameSetting(state, 'name', state.placeTitle || 'Untitled Place'),
+      description: getGameSetting(state, 'description', ''),
+      creator: getGameSetting(state, 'creator', state.user || 'Me'),
+      genre: getGameSetting(state, 'genre', 'N/A'),
+      playableDevices: {
+        Computer: asBool(getGameSetting(state, 'deviceComputer', '1')),
+        Phone: asBool(getGameSetting(state, 'devicePhone', '1')),
+        Tablet: asBool(getGameSetting(state, 'deviceTablet', '1')),
+        Console: asBool(getGameSetting(state, 'deviceConsole', '0')),
+        VR: asBool(getGameSetting(state, 'deviceVR', '0')),
+      },
+    },
+    permissions: {
+      playability: normalizePlayability(getGameSetting(state, 'playability', 'Private')),
+      collaborators: [],
+    },
+    monetization: {
+      paidAccessEnabled: asBool(getGameSetting(state, 'paidAccessEnabled', '0')),
+      paidAccessPrice: Number(getGameSetting(state, 'paidAccessPrice', '25')) || 25,
+      privateServersEnabled: asBool(getGameSetting(state, 'privateServersEnabled', '0')),
+      privateServerPrice: Number(getGameSetting(state, 'privateServerPrice', '100')) || 100,
+      subscriptionsEnabled: asBool(getGameSetting(state, 'subscriptionsEnabled', '0')),
+    },
+    security: {
+      allowHttpRequests: asBool(getGameSetting(state, 'httpEnabled', '0')),
+      enableStudioAccessToApiServices: asBool(getGameSetting(state, 'apiAccess', '1')),
+      allowThirdPartySales: asBool(getGameSetting(state, 'thirdPartySales', '0')),
+      allowThirdPartyTeleports: asBool(getGameSetting(state, 'thirdPartyTeleports', '0')),
+    },
+    places: [
+      {
+        id: String(state.games?.[0]?.placeId || 0),
+        name: state.placeTitle || 'Start Place',
+        isStartPlace: true,
+        maxPlayers: Number(getGameSetting(state, 'maxPlayers', '50')) || 50,
+      },
+    ],
+    localization: {
+      sourceLocale: getGameSetting(state, 'sourceLocale', 'en-us'),
+      autoTextCapture: asBool(getGameSetting(state, 'autoTextCapture', '0')),
+      autoTranslate: asBool(getGameSetting(state, 'autoTranslate', '0')),
+    },
+    avatar: {
+      avatarType: normalizeAvatarType(getGameSetting(state, 'avatarType', 'R15')),
+      animation: normalizeAvatarAnimation(getGameSetting(state, 'avatarAnimation', 'Standard')),
+      collision: normalizeAvatarCollision(getGameSetting(state, 'avatarCollision', 'OuterBox')),
+      scale: { height: 100, width: 100, head: 100, bodyType: 0, proportions: 0 },
+    },
+    world: {
+      preset: worldPreset,
+      gravity: Number(getGameSetting(state, 'gravity', '196.2')) || 196.2,
+      useJumpPower: asBool(getGameSetting(state, 'useJumpPower', '1')),
+      jumpHeight: Number(getGameSetting(state, 'jumpHeight', '7.2')) || 7.2,
+      jumpPower: Number(getGameSetting(state, 'jumpPower', '50')) || 50,
+      walkSpeed: Number(getGameSetting(state, 'walkSpeed', '16')) || 16,
+      maxSlopeAngle: Number(getGameSetting(state, 'maxSlopeAngle', '89')) || 89,
+    },
+    other: {
+      allowCopying: asBool(getGameSetting(state, 'allowCopying', '0')),
+      collaborativeEditing: asBool(getGameSetting(state, 'collaborativeEditing', '0')),
+      draftsMode: asBool(getGameSetting(state, 'draftsMode', '0')),
+    },
   };
 
-  const addSelectRow = (label: string, key: string, options: readonly string[], fallback: string) => {
-    const row = el('div', 'st-modal-row');
-    row.append(el('label', undefined, label));
-    const sel = el('select', 'st-modal-select');
-    sel.style.width = '200px';
-    const cur = getGameSetting(state, key, fallback);
-    for (const opt of options) {
-      const o = el('option', undefined, opt);
-      o.value = opt;
-      if (opt === cur) o.selected = true;
-      sel.append(o);
-    }
-    sel.addEventListener('change', () => dispatchEvent(23, 0, `${key}=${sel.value}`));
-    row.append(sel);
-    content.append(row);
-  };
-
-  const addToggleRow = (label: string, key: string, fallback: boolean) => {
-    const row = el('div', 'st-modal-row');
-    row.append(el('label', undefined, label));
-    const chk = el('input');
-    chk.type = 'checkbox';
-    const cur = getGameSetting(state, key, fallback ? '1' : '0');
-    chk.checked = cur === '1' || cur === 'true';
-    chk.addEventListener('change', () => dispatchEvent(23, 0, `${key}=${chk.checked ? '1' : '0'}`));
-    row.append(chk);
-    content.append(row);
-  };
-
-  const addNumberRow = (label: string, key: string, fallback: string, min?: number, step = 'any') => {
-    const row = el('div', 'st-modal-row');
-    row.append(el('label', undefined, label));
-    const inp = el('input', 'st-modal-input');
-    inp.type = 'number';
-    inp.style.width = '120px';
-    if (min !== undefined) inp.min = String(min);
-    inp.step = step;
-    inp.value = getGameSetting(state, key, fallback);
-    inp.addEventListener('change', () => dispatchEvent(23, 0, `${key}=${inp.value}`));
-    row.append(inp);
-    content.append(row);
-  };
-
-  if (viewState.gameCat === 'Basic Info') {
-    addTextRow('Name', 'name', state.placeTitle || 'Untitled Place');
-    addTextRow('Description', 'description', '', true);
-    addSelectRow('Genre', 'genre', GENRES, 'All');
-  } else if (viewState.gameCat === 'Permissions') {
-    addSelectRow('Playability', 'playability', ['Private', 'Friends', 'Public'], 'Private');
-    addNumberRow('Max Players', 'maxPlayers', '50', 1, '1');
-    addToggleRow('Allow Copying', 'allowCopying', false);
-    addToggleRow('Enable Studio Access to APIs', 'apiAccess', true);
-  } else if (viewState.gameCat === 'Avatar') {
-    addSelectRow('Avatar Type', 'avatarType', ['R15', 'R6', 'Player Choice'], 'R15');
-    addSelectRow('Collision', 'avatarCollision', ['Outer Box', 'Inner Box'], 'Outer Box');
-    addSelectRow('Animation', 'avatarAnimation', ['Standard', 'Player Choice'], 'Standard');
-  } else if (viewState.gameCat === 'World') {
-    addNumberRow('Gravity', 'gravity', '196.2', 0);
-    addNumberRow('Jump Power', 'jumpPower', '50', 0);
-    addNumberRow('Walk Speed', 'walkSpeed', '16', 0);
-    addToggleRow('Use Jump Power', 'useJumpPower', true);
-  } else {
-    addToggleRow('Allow Third Party Sales', 'thirdPartySales', false);
-    addToggleRow('Allow Third Party Teleports', 'thirdPartyTeleports', false);
-    addToggleRow('Enable HTTP Requests', 'httpEnabled', false);
-    addToggleRow('Shutdown All Servers on Update', 'shutdownOnUpdate', false);
-  }
-
-  body.append(sidebar, content);
-  footer.append(
-    makeButton('Cancel', false, () => closeModal(dispatchEvent)),
-    makeButton('Save', true, () => {
+  viewState.activePluginDialog = renderGameSettingsDialog(dialog, gsState, {
+    onSelectCategory: (cat) => {
+      viewState.gameCategoryId = cat;
+    },
+    onApplyWorldPreset: (preset) => {
+      dispatchEvent(23, 0, `gravity=${preset.gravity}`);
+      dispatchEvent(23, 0, `jumpHeight=${preset.jumpHeight}`);
+      dispatchEvent(23, 0, `jumpPower=${preset.jumpPower}`);
+      dispatchEvent(23, 0, `walkSpeed=${preset.walkSpeed}`);
+      dispatchEvent(23, 0, `maxSlopeAngle=${preset.maxSlopeAngle}`);
+    },
+    onSave: (next) => {
+      dispatchEvent(23, 0, `name=${next.basicInfo.name}`);
+      dispatchEvent(23, 0, `description=${next.basicInfo.description}`);
+      dispatchEvent(23, 0, `genre=${next.basicInfo.genre}`);
+      dispatchEvent(23, 0, `playability=${next.permissions.playability}`);
+      dispatchEvent(23, 0, `allowCopying=${next.other.allowCopying ? '1' : '0'}`);
+      dispatchEvent(23, 0, `apiAccess=${next.security.enableStudioAccessToApiServices ? '1' : '0'}`);
+      dispatchEvent(23, 0, `thirdPartySales=${next.security.allowThirdPartySales ? '1' : '0'}`);
+      dispatchEvent(23, 0, `thirdPartyTeleports=${next.security.allowThirdPartyTeleports ? '1' : '0'}`);
+      dispatchEvent(23, 0, `httpEnabled=${next.security.allowHttpRequests ? '1' : '0'}`);
+      dispatchEvent(23, 0, `avatarType=${next.avatar.avatarType}`);
+      dispatchEvent(23, 0, `avatarCollision=${next.avatar.collision}`);
+      dispatchEvent(23, 0, `avatarAnimation=${next.avatar.animation}`);
+      dispatchEvent(23, 0, `gravity=${next.world.gravity}`);
+      dispatchEvent(23, 0, `jumpHeight=${next.world.jumpHeight}`);
+      dispatchEvent(23, 0, `jumpPower=${next.world.jumpPower}`);
+      dispatchEvent(23, 0, `walkSpeed=${next.world.walkSpeed}`);
+      dispatchEvent(23, 0, `maxSlopeAngle=${next.world.maxSlopeAngle}`);
+      dispatchEvent(23, 0, `useJumpPower=${next.world.useJumpPower ? '1' : '0'}`);
       dispatchEvent(26, 0, 'game_settings_saved');
       closeModal(dispatchEvent);
-    }),
-  );
+    },
+    onCancel: () => closeModal(dispatchEvent),
+  });
+
+  backdrop.append(dialog);
   return backdrop;
 }
 
 function renderPublishModal(
   state: StudioModalState,
   dispatchEvent: StudioUiEventFn,
+  opts?: StudioModalOpts,
 ): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('Publish to Roblox', dispatchEvent, 520, 400);
-  const content = el('div', 'st-modal-content');
+  const backdrop = el('div', 'st-modal-backdrop');
+  backdrop.addEventListener('mousedown', (ev) => {
+    if (ev.target === backdrop) closeModal(dispatchEvent);
+  });
+
+  const dialog = el('div', 'st-modal');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-label', 'Publish Place As');
+  dialog.style.width = '640px';
+  dialog.style.maxWidth = 'calc(100vw - 24px)';
+  dialog.style.height = '560px';
+  dialog.style.maxHeight = 'calc(100vh - 24px)';
+  dialog.style.padding = '0';
+  dialog.style.overflow = 'hidden';
 
   if (!viewState.publishName) viewState.publishName = state.placeTitle || 'Untitled Place';
   if (!viewState.publishCreator) viewState.publishCreator = state.user || 'Me';
 
-  const nameRow = el('div', 'st-modal-row');
-  nameRow.append(el('label', undefined, 'Name'));
-  const nameInp = el('input', 'st-modal-input');
-  nameInp.style.width = '310px';
-  nameInp.value = viewState.publishName;
-  nameInp.addEventListener('input', () => { viewState.publishName = nameInp.value; });
-  nameRow.append(nameInp);
+  const pubGenre = (STUDIO_GENRES as readonly string[]).includes(viewState.publishGenre)
+    ? viewState.publishGenre
+    : 'N/A';
 
-  const descRow = el('div', 'st-modal-row');
-  descRow.style.alignItems = 'flex-start';
-  descRow.append(el('label', undefined, 'Description'));
-  const descInp = el('textarea', 'st-modal-textarea');
-  descInp.rows = 3;
-  descInp.style.width = '310px';
-  descInp.value = viewState.publishDesc;
-  descInp.addEventListener('input', () => { viewState.publishDesc = descInp.value; });
-  descRow.append(descInp);
+  const pubState: PublishPlaceAsState = {
+    mode: viewState.publishMode,
+    name: viewState.publishName,
+    description: viewState.publishDesc,
+    creator: viewState.publishCreator,
+    creators: [viewState.publishCreator],
+    genre: pubGenre,
+    genres: [...STUDIO_GENRES],
+    playableDevices: { ...viewState.publishDevices },
+    teamCreate: viewState.publishTeamCreate,
+    playability: viewState.publishPublic ? 'Public' : 'Private',
+    existingPlaces: (state.games || []).map((g) => ({
+      id: String(g.placeId),
+      name: g.name,
+      creator: state.user || 'Me',
+    })),
+    selectedTargetId: viewState.publishSelectedTargetId,
+  };
 
-  const creatorRow = el('div', 'st-modal-row');
-  creatorRow.append(el('label', undefined, 'Creator'));
-  const creatorInp = el('input', 'st-modal-input');
-  creatorInp.style.width = '310px';
-  creatorInp.value = viewState.publishCreator;
-  creatorInp.addEventListener('input', () => { viewState.publishCreator = creatorInp.value; });
-  creatorRow.append(creatorInp);
-
-  const genreRow = el('div', 'st-modal-row');
-  genreRow.append(el('label', undefined, 'Genre'));
-  const genreSel = el('select', 'st-modal-select');
-  genreSel.style.width = '310px';
-  for (const g of GENRES) {
-    const o = el('option', undefined, g);
-    o.value = g;
-    if (viewState.publishGenre === g) o.selected = true;
-    genreSel.append(o);
-  }
-  genreSel.addEventListener('change', () => { viewState.publishGenre = genreSel.value; });
-  genreRow.append(genreSel);
-
-  const visRow = el('div', 'st-modal-row');
-  visRow.append(el('label', undefined, 'Playability'));
-  const visSel = el('select', 'st-modal-select');
-  visSel.style.width = '310px';
-  const pubOpt = el('option', undefined, 'Public');
-  pubOpt.value = 'public';
-  const privOpt = el('option', undefined, 'Private');
-  privOpt.value = 'private';
-  if (viewState.publishPublic) pubOpt.selected = true;
-  else privOpt.selected = true;
-  visSel.append(pubOpt, privOpt);
-  visSel.addEventListener('change', () => { viewState.publishPublic = visSel.value === 'public'; });
-  visRow.append(visSel);
-
-  content.append(nameRow, descRow, creatorRow, genreRow, visRow);
-  body.append(content);
-  footer.append(
-    makeButton('Cancel', false, () => closeModal(dispatchEvent)),
-    makeButton('Create', true, () => {
-      dispatchEvent(23, 0, `name=${viewState.publishName}`);
-      dispatchEvent(23, 0, `description=${viewState.publishDesc}`);
-      dispatchEvent(23, 0, `genre=${viewState.publishGenre}`);
-      dispatchEvent(23, 0, `playability=${viewState.publishPublic ? 'Public' : 'Private'}`);
-      dispatchEvent(26, 0, `publish:${viewState.publishName}`);
+  viewState.activePluginDialog = renderPublishPlaceAsDialog(dialog, pubState, {
+    onModeChange: (mode) => {
+      viewState.publishMode = mode;
+    },
+    onChange: (next) => {
+      viewState.publishName = next.name;
+      viewState.publishDesc = next.description;
+      viewState.publishCreator = next.creator;
+      viewState.publishGenre = next.genre;
+      viewState.publishTeamCreate = next.teamCreate;
+      viewState.publishDevices = { ...next.playableDevices };
+      viewState.publishSelectedTargetId = next.selectedTargetId ?? null;
+    },
+    onCreate: (next) => {
+      dispatchEvent(23, 0, `name=${next.name}`);
+      dispatchEvent(23, 0, `description=${next.description}`);
+      dispatchEvent(23, 0, `genre=${next.genre}`);
+      dispatchEvent(23, 0, `playability=${next.playability ?? 'Public'}`);
+      dispatchEvent(26, 0, `publish:${next.name}`);
       closeModal(dispatchEvent);
-    }),
-  );
+    },
+    onOverwrite: (next, targetId) => {
+      dispatchEvent(23, 0, `name=${next.name}`);
+      dispatchEvent(6, Number(targetId) || 0, next.name);
+      dispatchEvent(26, 0, `publish:${next.name}`);
+      closeModal(dispatchEvent);
+    },
+    onSaveToFile: opts?.onSaveFile
+      ? () => {
+          opts.onSaveFile?.();
+          closeModal(dispatchEvent);
+        }
+      : undefined,
+    onCancel: () => closeModal(dispatchEvent),
+  });
+
+  backdrop.append(dialog);
   return backdrop;
 }
 
@@ -2252,6 +2321,10 @@ export function renderStudioModal(
 
   const modal = (state.activeModal || '').trim();
   if (!modal) {
+    if (viewState.activePluginDialog) {
+      viewState.activePluginDialog.destroy();
+      viewState.activePluginDialog = null;
+    }
     viewState.lastModal = '';
     container.innerHTML = '';
     container.hidden = true;
@@ -2269,6 +2342,11 @@ export function renderStudioModal(
     }
   }
 
+  if (viewState.activePluginDialog) {
+    viewState.activePluginDialog.destroy();
+    viewState.activePluginDialog = null;
+  }
+
   const rerender = () => renderStudioModal(container, state, dispatchEvent, opts);
   let node: HTMLElement | null = null;
 
@@ -2280,7 +2358,7 @@ export function renderStudioModal(
       node = renderGameSettings(state, dispatchEvent, rerender);
       break;
     case 'publish_to_roblox':
-      node = renderPublishModal(state, dispatchEvent);
+      node = renderPublishModal(state, dispatchEvent, opts);
       break;
     case 'open_from_roblox':
       node = renderOpenFromRoblox(state, dispatchEvent, rerender);

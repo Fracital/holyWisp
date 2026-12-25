@@ -69,6 +69,14 @@ export const STUDIO_VERB_IDS = {
 
 export type StudioRibbonStatus = 'WORKING' | 'DEAD' | 'MISSING' | 'CAPABILITY-GATED';
 
+export type StudioRibbonEnabledWhen =
+  | 'always'
+  | 'hasSelection'
+  | 'hasPartSelection'
+  | 'multiPartSelection'
+  | 'hasGroupSelection'
+  | 'hasUnionSelection';
+
 export interface StudioRibbonDispatchContext {
   dispatchEvent: (kind: number, id?: number, arg?: string) => void;
   selectedId?: number;
@@ -102,6 +110,8 @@ export interface StudioRibbonItem {
   icon?: string;
   shortcut?: string;
   enabled?: boolean;
+  enabledWhen?: StudioRibbonEnabledWhen;
+  requiresSelection?: boolean;
   status: StudioRibbonStatus;
   /** Primary numeric event kind in rbx_studio_wasm_ui_event (1..27), if applicable. */
   eventKind?: number;
@@ -267,6 +277,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'copyAction',
     shortcut: 'Ctrl+C',
     enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
     eventId: STUDIO_VERB_IDS.COPY_OR_PASTE,
@@ -281,6 +293,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'cutAction',
     shortcut: 'Ctrl+X',
     enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
     eventId: STUDIO_VERB_IDS.CUT,
@@ -295,6 +309,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'duplicateSelectionAction',
     shortcut: 'Ctrl+D',
     enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
     eventId: STUDIO_VERB_IDS.DUPLICATE_SELECTED,
@@ -502,6 +518,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     extraTabs: [{ tab: 'MODEL', group: 'Parts' }],
     icon: 'materialManagerAction',
     enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.SET_MODAL,
     eventArg: 'material_picker',
@@ -528,6 +546,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     extraTabs: [{ tab: 'MODEL', group: 'Parts' }],
     icon: 'actionColorSelector',
     enabled: true,
+    enabledWhen: 'hasPartSelection',
+    requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.SET_MODAL,
     eventArg: 'color_picker',
@@ -543,6 +563,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'groupSelectionAction',
     shortcut: 'Ctrl+G',
     enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
     eventId: STUDIO_VERB_IDS.GROUP,
@@ -558,6 +580,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'lockAction',
     shortcut: 'Alt+L',
     enabled: true,
+    enabledWhen: 'hasPartSelection',
+    requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
     action: clientUiAction('lockAction', 'Toggled Lock mode'),
@@ -572,6 +596,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'anchorAction',
     shortcut: 'Alt+A',
     enabled: true,
+    enabledWhen: 'hasPartSelection',
+    requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.SET_PART_PROP,
     eventArg: 'anchored=1',
@@ -824,6 +850,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     group: 'Alignment',
     icon: 'alignToolAction',
     enabled: true,
+    enabledWhen: 'hasPartSelection',
+    requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.SET_MODAL,
     eventArg: 'align_tool',
@@ -851,6 +879,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'unionSelectionAction',
     shortcut: 'Ctrl+Shift+G',
     enabled: true,
+    enabledWhen: 'multiPartSelection',
+    requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
     action: clientUiAction('unionSelectionAction', 'Union selected parts'),
@@ -863,6 +893,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     group: 'Solid Modeling',
     icon: 'intersectSelectionAction',
     enabled: true,
+    enabledWhen: 'multiPartSelection',
+    requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
     action: clientUiAction('intersectSelectionAction', 'Intersect selected parts'),
@@ -876,6 +908,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'negateSelectionAction',
     shortcut: 'Ctrl+Shift+N',
     enabled: true,
+    enabledWhen: 'hasPartSelection',
+    requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
     action: clientUiAction('negateSelectionAction', 'Negate selected part'),
@@ -889,6 +923,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'separateSelectionAction',
     shortcut: 'Ctrl+Shift+U',
     enabled: true,
+    enabledWhen: 'hasUnionSelection',
+    requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
     action: clientUiAction('separateSelectionAction', 'Separate UnionOperation'),
@@ -2137,6 +2173,8 @@ export interface StudioRibbonGroupBtn {
   verb: number;
   active: boolean;
   enabled: boolean;
+  enabledWhen?: StudioRibbonEnabledWhen;
+  requiresSelection?: boolean;
   shortcut?: string;
   icon?: string;
   status: StudioRibbonStatus;
@@ -2198,6 +2236,8 @@ export function buildRibbonGroupsByTab(): Record<string, StudioRibbonGroupEntry[
       capabilityGated,
     };
     if (item.size !== undefined) btn.size = item.size;
+    if (item.enabledWhen !== undefined) btn.enabledWhen = item.enabledWhen;
+    if (item.requiresSelection !== undefined) btn.requiresSelection = item.requiresSelection;
     if (item.shortcut !== undefined) btn.shortcut = item.shortcut;
     if (item.icon !== undefined) btn.icon = item.icon;
     if (item.viewId !== undefined) btn.viewId = item.viewId;

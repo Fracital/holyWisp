@@ -177,6 +177,15 @@ interface LuauVmLike {
   evalSource?: (source: string) => unknown;
 }
 
+export interface StudioWindowManagerLike {
+  resetLayout?: () => void;
+  [key: string]: unknown;
+}
+
+export function getWindowManager(): StudioWindowManagerLike | null {
+  return (window as unknown as { __STUDIO_WM__?: StudioWindowManagerLike }).__STUDIO_WM__ ?? null;
+}
+
 function getWasm(): WasmBridgeLike | null {
   return (window as unknown as { __STUDIO_WASM__?: WasmBridgeLike }).__STUDIO_WASM__ ?? null;
 }
@@ -820,6 +829,10 @@ export class StudioRuntime {
     return this.alignTool;
   }
 
+  public getWindowManager(): StudioWindowManagerLike | null {
+    return getWindowManager();
+  }
+
   private toCsgPartInput(inst: StudioSceneInstance): CsgPartInput {
     return {
       id: inst.id,
@@ -1236,6 +1249,14 @@ export class StudioRuntime {
       this.toggleDock('assetManager')
     );
     reg(['ViewCommandBar', 'viewCommandBarAction', 'CommandBar'], () => this.toggleDock('commandBar'));
+    reg(['ViewResetLayout', 'resetViewAction', 'ResetLayout'], () => {
+      getWindowManager()?.resetLayout?.();
+      return {
+        ok: true,
+        id: 'ViewResetLayout',
+        message: 'Reset Studio window layout to defaults',
+      };
+    });
     reg(['ViewGameView', 'ViewToolbar', 'ViewTopbar'], () => ({
       ok: true,
       id: 'ViewChrome',

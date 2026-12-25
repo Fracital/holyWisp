@@ -37,6 +37,7 @@ export interface StudioTemplateEntry {
   readonly placeId: string;
   readonly name: string;
   readonly slug: string;
+  readonly aliases?: readonly string[];
 }
 
 /**
@@ -49,7 +50,7 @@ export const STUDIO_PLACE_TEMPLATES: readonly StudioTemplateEntry[] = [
   { templateId: 2, placeId: '95206192', name: 'Flat Terrain', slug: 'flat-terrain' },
   { templateId: 3, placeId: '18636963376', name: 'Platformer', slug: 'platformer' },
   { templateId: 4, placeId: '17823019220', name: 'Laser Tag', slug: 'laser-tag' },
-  { templateId: 5, placeId: '84442400172515', name: '[Studio Beta] Boneheads', slug: 'studio-beta-boneheads' },
+  { templateId: 5, placeId: '84442400172515', name: '[Studio Beta] Boneheads', slug: 'studio-beta-boneheads', aliases: ['boneheads'] },
   { templateId: 6, placeId: '110446511895848', name: 'UGC Homestore', slug: 'ugc-homestore' },
   { templateId: 7, placeId: '17823017290', name: 'FPS System', slug: 'fps-system' },
   { templateId: 8, placeId: '16078915506', name: 'Racing', slug: 'racing' },
@@ -79,7 +80,10 @@ function findTemplateBySlugOrName(raw: string): StudioTemplateEntry | undefined 
   const norm = slugifyViewName(raw);
   if (!norm) return undefined;
   return STUDIO_PLACE_TEMPLATES.find(
-    (t) => t.slug === norm || slugifyViewName(t.name) === norm,
+    (t) =>
+      t.slug === norm ||
+      slugifyViewName(t.name) === norm ||
+      Boolean(t.aliases?.some((a) => slugifyViewName(a) === norm)),
   );
 }
 
@@ -357,12 +361,12 @@ export function parseStudioPath(
       params.placeId = byId.placeId;
       params.templateId = byId.templateId;
       params.slug = byId.slug;
-      params.title = params.title || byId.name;
+      params.title = byId.name;
       return {
         view: 'place',
         params,
         path: `${base}/${byId.placeId}`,
-        search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+        search: preserveQueryParams(search, { ...params, placeId: '', title: byId.name }, 'place'),
       };
     }
     const bySlug = findTemplateBySlugOrName(seg);
@@ -370,12 +374,12 @@ export function parseStudioPath(
       params.placeId = bySlug.placeId;
       params.templateId = bySlug.templateId;
       params.slug = bySlug.slug;
-      params.title = params.title || bySlug.name;
+      params.title = bySlug.name;
       return {
         view: 'place',
         params,
         path: `${base}/${bySlug.placeId}`,
-        search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+        search: preserveQueryParams(search, { ...params, placeId: '', title: bySlug.name }, 'place'),
       };
     }
     if (isPositiveNumericId(seg)) {
@@ -384,16 +388,16 @@ export function parseStudioPath(
         view: 'place',
         params,
         path: `${base}/${seg}`,
-        search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+        search: preserveQueryParams(search, { ...params, placeId: '' }, 'place'),
       };
     }
-    if (isPositiveNumericId(params.placeId)) {
+    if (params.placeId && isPositiveNumericId(params.placeId)) {
       const qPid = String(params.placeId);
       const qTmpl = findTemplateByPlaceId(qPid);
       if (qTmpl) {
         params.templateId = qTmpl.templateId;
         params.slug = qTmpl.slug;
-        params.title = params.title || qTmpl.name;
+        params.title = qTmpl.name;
       } else {
         params.slug = seg;
       }
@@ -401,7 +405,7 @@ export function parseStudioPath(
         view: 'place',
         params,
         path: `${base}/${qPid}`,
-        search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+        search: preserveQueryParams(search, { ...params, placeId: '', title: params.title || '' }, 'place'),
       };
     }
     params.slug = seg;
@@ -410,7 +414,7 @@ export function parseStudioPath(
       view: 'place',
       params,
       path: `${base}/place/${encodeURIComponent(seg)}`,
-      search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+      search: preserveQueryParams(search, { ...params, placeId: '' }, 'place'),
     };
   }
 
@@ -422,13 +426,13 @@ export function parseStudioPath(
     if (tmpl) {
       params.templateId = tmpl.templateId;
       params.slug = tmpl.slug;
-      params.title = params.title || tmpl.name;
+      params.title = tmpl.name;
     }
     return {
       view: 'place',
       params,
       path: `${base}/${pid}`,
-      search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+      search: preserveQueryParams(search, { ...params, placeId: '', title: params.title || '' }, 'place'),
     };
   }
 
@@ -438,12 +442,12 @@ export function parseStudioPath(
     params.placeId = tmplByHead.placeId;
     params.templateId = tmplByHead.templateId;
     params.slug = tmplByHead.slug;
-    params.title = params.title || tmplByHead.name;
+    params.title = tmplByHead.name;
     return {
       view: 'place',
       params,
       path: `${base}/${tmplByHead.placeId}`,
-      search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+      search: preserveQueryParams(search, { ...params, placeId: '', title: tmplByHead.name }, 'place'),
     };
   }
 
@@ -460,6 +464,25 @@ export function parseStudioPath(
     };
   }
 
+  // Unknown place slug paired with a numeric ?placeId=<id> normalizes cleanly to /studio/<id>.
+  if (params.placeId && isPositiveNumericId(params.placeId)) {
+    const qPid = String(params.placeId);
+    const qTmpl = findTemplateByPlaceId(qPid);
+    if (qTmpl) {
+      params.templateId = qTmpl.templateId;
+      params.slug = qTmpl.slug;
+      params.title = qTmpl.name;
+    } else {
+      params.slug = safeDecode(segments[0]);
+    }
+    return {
+      view: 'place',
+      params,
+      path: `${base}/${qPid}`,
+      search: preserveQueryParams(search, { ...params, placeId: '', title: params.title || '' }, 'place'),
+    };
+  }
+
   // Any other unknown /studio/<segment> is an unknown place id -> honest error state.
   params.slug = safeDecode(segments[0]);
   params.unknown = true;
@@ -467,7 +490,7 @@ export function parseStudioPath(
     view: 'place',
     params,
     path: `${base}/${encodeURIComponent(segments[0])}`,
-    search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+    search: preserveQueryParams(search, { ...params, placeId: '' }, 'place'),
   };
 }
 
@@ -490,6 +513,7 @@ export function buildStudioPath(
 
   const normalized = String(view || 'studio').trim().toLowerCase() as StudioView;
   let path = base;
+  let resolvedPlaceTitle: string | undefined;
 
   if (normalized === 'studio') {
     path = base;
@@ -502,12 +526,16 @@ export function buildStudioPath(
       (params.title ? findTemplateBySlugOrName(String(params.title)) : undefined);
     if (tmpl) {
       path = `${base}/${tmpl.placeId}`;
+      resolvedPlaceTitle = tmpl.name;
     } else if (pid && isPositiveNumericId(pid)) {
       path = `${base}/${pid}`;
+      resolvedPlaceTitle = params.title ? String(params.title) : '';
     } else if (params.slug) {
       path = `${base}/place/${encodeURIComponent(String(params.slug))}`;
+      resolvedPlaceTitle = params.title ? String(params.title) : '';
     } else {
       path = base;
+      resolvedPlaceTitle = '';
     }
   } else if (normalized === 'script') {
     const scriptName = String(params.name || params.id || '').trim();
@@ -523,7 +551,13 @@ export function buildStudioPath(
   }
 
   const currentSearch = typeof window !== 'undefined' ? window.location.search : '';
-  const searchParams = normalized === 'place' ? { ...params, placeId: undefined, title: undefined } : params;
+  // Always clear stale placeId and overwrite or clear title on place/start routes.
+  const searchParams: StudioRouteParams =
+    normalized === 'place'
+      ? { ...params, placeId: '', title: resolvedPlaceTitle ?? '' }
+      : normalized === 'studio' || normalized === 'start'
+        ? { ...params, placeId: params.placeId ?? '', title: params.title ?? '' }
+        : params;
   const search = preserveQueryParams(currentSearch, searchParams, normalized);
   return `${path}${search}`;
 }
@@ -1129,11 +1163,13 @@ export function bootStudioRouter(opts: StudioRouterOptions = {}): StudioRouter {
     if (st && st.screen === 1) {
       const placeParams = resolvePlaceParamsFromTitle(st.placeTitle);
       if (placeParams) {
-        const expectedPath = buildStudioPath('place', placeParams, basePath);
+        const expectedUrl = buildStudioPath('place', placeParams, basePath);
+        const expectedParsed = new URL(expectedUrl, 'https://roblox.in.net');
+        const currentUrl = `${currentRoute.path}${currentRoute.search}`;
         if (
           currentRoute.view === 'studio' ||
           currentRoute.view === 'start' ||
-          (currentRoute.view === 'place' && currentRoute.path !== expectedPath)
+          (currentRoute.view === 'place' && currentUrl !== expectedUrl)
         ) {
           persistOpenPlace({
             placeId: placeParams.placeId ? String(placeParams.placeId) : undefined,
@@ -1141,8 +1177,10 @@ export function bootStudioRouter(opts: StudioRouterOptions = {}): StudioRouter {
             title: placeParams.title ? String(placeParams.title) : st.placeTitle,
             slug: placeParams.slug ? String(placeParams.slug) : undefined,
           });
-          // Push a new history entry when transitioning from Start Page or switching places.
-          return navigate('place', placeParams, { replace: false, silent: true });
+          // Push when opening from Start Page or switching to a different place;
+          // replace when only normalizing the query string for the same place.
+          const samePlace = currentRoute.view === 'place' && currentRoute.path === expectedParsed.pathname;
+          return navigate('place', placeParams, { replace: samePlace, silent: true });
         }
       }
     }

@@ -70,6 +70,7 @@ typedef struct InsClassEntry {
 	uint32_t class_index;
 	uint32_t node_start;
 	uint32_t node_count;
+	uint32_t raw_count;
 } InsClassEntry;
 
 typedef struct InsCtx {
@@ -359,7 +360,12 @@ static bool ins_on_inst(void *ctx, uint32_t class_index, const char *class_name,
 	ce->class_index = class_index;
 	ce->node_start = start;
 	ce->node_count = added;
+	ce->raw_count = count;
 	return true;
+}
+
+static int ins_is_sane_float(float v) {
+	return (v == v) && (v >= -1.0e6f) && (v <= 1.0e6f);
 }
 
 static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, size_t prop_name_len,
@@ -373,6 +379,7 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 	const uint8_t *p = payload + 1u;
 	size_t rem = payload_len - 1u;
 	uint32_t n = ce->node_count;
+	uint32_t stride = (ce->raw_count >= n) ? ce->raw_count : n;
 
 	if (ptype == 0x01u && ins_eq_n(prop_name, prop_name_len, "Name")) {
 		size_t off = 0u;
@@ -395,65 +402,66 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 			}
 		}
 	} else if (ptype == 0x03u && ins_eq_n(prop_name, prop_name_len, "BrickColor")) {
-		if (rem >= (size_t)n * 4u) {
+		if (rem >= (size_t)stride * 4u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
 				if (!nd->has_color) {
-					int32_t bc = read_interleaved_i32_zigzag(p, n, i);
+					int32_t bc = read_interleaved_i32_zigzag(p, stride, i);
 					brickcolor_to_rgb(bc, &nd->r, &nd->g, &nd->b);
 				}
 			}
 		}
 	} else if (ptype == 0x0Bu && ins_eq_n(prop_name, prop_name_len, "BrickColor")) {
-		if (rem >= (size_t)n * 4u) {
+		if (rem >= (size_t)stride * 4u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
 				if (!nd->has_color) {
-					uint32_t bc = read_interleaved_u32(p, n, i);
+					uint32_t bc = read_interleaved_u32(p, stride, i);
 					brickcolor_to_rgb((int32_t)bc, &nd->r, &nd->g, &nd->b);
 				}
 			}
 		}
 	} else if (ptype == 0x04u && ins_eq_n(prop_name, prop_name_len, "Transparency")) {
-		if (rem >= (size_t)n * 4u) {
+		if (rem >= (size_t)stride * 4u) {
 			for (uint32_t i = 0u; i < n; ++i) {
-				float tr = read_interleaved_f32(p, n, i);
-				if (tr < 0.0f) tr = 0.0f;
+				float tr = read_interleaved_f32(p, stride, i);
+				if (!(tr == tr) || tr < 0.0f) tr = 0.0f;
 				if (tr > 1.0f) tr = 1.0f;
 				ic->nodes[ce->node_start + i].transparency = tr;
 			}
 		}
 	} else if (ptype == 0x0Cu &&
 	           (ins_eq_n(prop_name, prop_name_len, "Color") || ins_eq_n(prop_name, prop_name_len, "Color3"))) {
-		size_t plane = (size_t)n * 4u;
+		size_t plane = (size_t)stride * 4u;
 		if (rem >= plane * 3u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
-				nd->r = clamp_u8_f(read_interleaved_f32(p, n, i));
-				nd->g = clamp_u8_f(read_interleaved_f32(p + plane, n, i));
-				nd->b = clamp_u8_f(read_interleaved_f32(p + plane * 2u, n, i));
+				nd->r = clamp_u8_f(read_interleaved_f32(p, stride, i));
+				nd->g = clamp_u8_f(read_interleaved_f32(p + plane, stride, i));
+				nd->b = clamp_u8_f(read_interleaved_f32(p + plane * 2u, stride, i));
 				nd->has_color = 1u;
 			}
 		}
 	} else if (ptype == 0x1Au && ins_eq_n(prop_name, prop_name_len, "Color3uint8")) {
-		if (rem >= (size_t)n * 3u) {
+		if (rem >= (size_t)stride * 3u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
 				nd->r = p[i];
-				nd->g = p[n + i];
-				nd->b = p[2u * n + i];
+				nd->g = p[stride + i];
+				nd->b = p[2u * stride + i];
 				nd->has_color = 1u;
 			}
 		}
 	} else if (ptype == 0x0Eu && ins_eq_ci_n(prop_name, prop_name_len, "size")) {
-		size_t plane = (size_t)n * 4u;
+		size_t plane = (size_t)stride * 4u;
 		if (rem >= plane * 3u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
-				float sx = read_interleaved_f32(p, n, i);
-				float sy = read_interleaved_f32(p + plane, n, i);
-				float sz = read_interleaved_f32(p + plane * 2u, n, i);
-				if (sx > 0.0f && sy > 0.0f && sz > 0.0f) {
+				float sx = read_interleaved_f32(p, stride, i);
+				float sy = read_interleaved_f32(p + plane, stride, i);
+				float sz = read_interleaved_f32(p + plane * 2u, stride, i);
+				if (ins_is_sane_float(sx) && ins_is_sane_float(sy) && ins_is_sane_float(sz) && sx > 0.0f && sy > 0.0f &&
+				    sz > 0.0f) {
 					nd->sx = sx;
 					nd->sy = sy;
 					nd->sz = sz;
@@ -463,7 +471,7 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 		}
 	} else if (ptype == 0x10u && ins_eq_n(prop_name, prop_name_len, "CFrame")) {
 		size_t off = 0u;
-		for (uint32_t i = 0u; i < n; ++i) {
+		for (uint32_t i = 0u; i < stride; ++i) {
 			if (off >= rem) return true;
 			uint8_t oid = p[off++];
 			if (oid == 0u) {
@@ -471,15 +479,20 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 				off += 36u;
 			}
 		}
-		size_t plane = (size_t)n * 4u;
+		size_t plane = (size_t)stride * 4u;
 		if (rem - off >= plane * 3u) {
 			const uint8_t *xyz = p + off;
 			for (uint32_t i = 0u; i < n; ++i) {
-				InsNode *nd = &ic->nodes[ce->node_start + i];
-				nd->x = read_interleaved_f32(xyz, n, i);
-				nd->y = read_interleaved_f32(xyz + plane, n, i);
-				nd->z = read_interleaved_f32(xyz + plane * 2u, n, i);
-				nd->has_pos = 1u;
+				float px = read_interleaved_f32(xyz, stride, i);
+				float py = read_interleaved_f32(xyz + plane, stride, i);
+				float pz = read_interleaved_f32(xyz + plane * 2u, stride, i);
+				if (ins_is_sane_float(px) && ins_is_sane_float(py) && ins_is_sane_float(pz)) {
+					InsNode *nd = &ic->nodes[ce->node_start + i];
+					nd->x = px;
+					nd->y = py;
+					nd->z = pz;
+					nd->has_pos = 1u;
+				}
 			}
 		}
 	}

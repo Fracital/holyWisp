@@ -8,6 +8,15 @@
 
 export type StudioContextMenuKey = 'explorerRightClick' | 'viewportRightClick';
 
+export type StudioSelectionCondition =
+  | 'always'
+  | 'hasSelection'
+  | 'singleSelection'
+  | 'hasPartSelection'
+  | 'multiPartSelection'
+  | 'hasGroupSelection'
+  | 'hasUnionSelection';
+
 export interface StudioContextMenuItem {
   /** Human-readable menu label (empty string for separators). */
   label: string;
@@ -23,6 +32,10 @@ export interface StudioContextMenuItem {
   group: string;
   /** Whether the entry is enabled by default (always `false` for separators). */
   enabled: boolean;
+  /** Selection condition governing whether this item is clickable. */
+  enabledWhen?: StudioSelectionCondition;
+  /** True when the entry requires at least one selected instance. */
+  requiresSelection?: boolean;
   /** Optional capability requirement when an item is gated on an external backend. */
   requiredCapability?: string;
   /** Optional human-readable reason when an item is disabled or capability-gated. */
@@ -75,8 +88,17 @@ function menuItem(
   actionId: string,
   shortcut: string | null,
   group: string,
-  opts?: { enabled?: boolean; requiredCapability?: string; gatedReason?: string }
+  opts?: {
+    enabled?: boolean;
+    enabledWhen?: StudioSelectionCondition;
+    requiresSelection?: boolean;
+    requiredCapability?: string;
+    gatedReason?: string;
+  }
 ): StudioContextMenuItem {
+  const requiresSelection =
+    opts?.requiresSelection ??
+    (opts?.enabledWhen !== undefined && opts.enabledWhen !== 'always');
   return {
     label,
     actionId,
@@ -85,6 +107,8 @@ function menuItem(
     separator: false,
     group,
     enabled: opts?.enabled ?? true,
+    ...(opts?.enabledWhen !== undefined ? { enabledWhen: opts.enabledWhen } : {}),
+    ...(requiresSelection ? { requiresSelection: true } : {}),
     ...(opts?.requiredCapability !== undefined
       ? { requiredCapability: opts.requiredCapability }
       : {}),
@@ -109,24 +133,24 @@ function menuSeparator(): StudioContextMenuItem {
  * docs/studio-0578-ida-ui-spec.json `contextMenus.explorerRightClick`).
  */
 export const EXPLORER_RIGHT_CLICK_MENU: readonly StudioContextMenuItem[] = [
-  menuItem('Cut', 'cutAction', 'Ctrl+X', 'edit'),
-  menuItem('Copy', 'copyAction', 'Ctrl+C', 'edit'),
+  menuItem('Cut', 'cutAction', 'Ctrl+X', 'edit', { enabledWhen: 'hasSelection' }),
+  menuItem('Copy', 'copyAction', 'Ctrl+C', 'edit', { enabledWhen: 'hasSelection' }),
   menuItem('Paste Into', 'pasteIntoAction', 'Ctrl+Shift+V', 'edit'),
-  menuItem('Duplicate', 'duplicateSelectionAction', 'Ctrl+D', 'edit'),
-  menuItem('Delete', 'deleteSelectedInstanceAction', 'Delete', 'edit'),
-  menuItem('Rename', 'renameObjectAction', 'F2', 'edit'),
+  menuItem('Duplicate', 'duplicateSelectionAction', 'Ctrl+D', 'edit', { enabledWhen: 'hasSelection' }),
+  menuItem('Delete', 'deleteSelectedInstanceAction', 'Delete', 'edit', { enabledWhen: 'hasSelection' }),
+  menuItem('Rename', 'renameObjectAction', 'F2', 'edit', { enabledWhen: 'singleSelection' }),
   menuSeparator(),
-  menuItem('Group', 'groupSelectionAction', 'Ctrl+G', 'hierarchy'),
-  menuItem('Group as a Folder', 'groupSelectionAsFolderAction', 'Ctrl+Alt+G', 'hierarchy'),
-  menuItem('Ungroup', 'ungroupSelectionAction', 'Ctrl+U', 'hierarchy'),
-  menuItem('Select Children', 'selectChildrenAction', null, 'hierarchy'),
+  menuItem('Group', 'groupSelectionAction', 'Ctrl+G', 'hierarchy', { enabledWhen: 'hasSelection' }),
+  menuItem('Group as a Folder', 'groupSelectionAsFolderAction', 'Ctrl+Alt+G', 'hierarchy', { enabledWhen: 'hasSelection' }),
+  menuItem('Ungroup', 'ungroupSelectionAction', 'Ctrl+U', 'hierarchy', { enabledWhen: 'hasGroupSelection' }),
+  menuItem('Select Children', 'selectChildrenAction', null, 'hierarchy', { enabledWhen: 'hasSelection' }),
   menuItem('Select All', 'selectAllAction', 'Ctrl+A', 'hierarchy'),
   menuSeparator(),
-  menuItem('Zoom To', 'zoomToAction', 'F', 'insert'),
+  menuItem('Zoom To', 'zoomToAction', 'F', 'insert', { enabledWhen: 'hasSelection' }),
   menuItem('Insert Object...', 'insertObjectAction', null, 'insert'),
   menuItem('Insert Part', 'PartLargeAction', null, 'insert'),
   menuItem('Insert from File...', 'insertFromFileAction', null, 'insert'),
-  menuItem('Save to File...', 'exportSelectionAction', null, 'insert'),
+  menuItem('Save to File...', 'exportSelectionAction', null, 'insert', { enabledWhen: 'hasSelection' }),
   menuItem('Save to Roblox...', 'saveToRobloxAction', null, 'insert'),
   menuSeparator(),
   menuItem('Collapse All', 'collapseAllAction', null, 'tree'),
@@ -140,24 +164,24 @@ export const EXPLORER_RIGHT_CLICK_MENU: readonly StudioContextMenuItem[] = [
  * docs/studio-0578-ida-ui-spec.json `contextMenus.viewportRightClick`).
  */
 export const VIEWPORT_RIGHT_CLICK_MENU: readonly StudioContextMenuItem[] = [
-  menuItem('Cut', 'cutAction', 'Ctrl+X', 'edit'),
-  menuItem('Copy', 'copyAction', 'Ctrl+C', 'edit'),
+  menuItem('Cut', 'cutAction', 'Ctrl+X', 'edit', { enabledWhen: 'hasSelection' }),
+  menuItem('Copy', 'copyAction', 'Ctrl+C', 'edit', { enabledWhen: 'hasSelection' }),
   menuItem('Paste Here', 'pasteAction', 'Ctrl+V', 'edit'),
-  menuItem('Duplicate', 'duplicateSelectionAction', 'Ctrl+D', 'edit'),
-  menuItem('Delete', 'deleteSelectedInstanceAction', 'Delete', 'edit'),
+  menuItem('Duplicate', 'duplicateSelectionAction', 'Ctrl+D', 'edit', { enabledWhen: 'hasSelection' }),
+  menuItem('Delete', 'deleteSelectedInstanceAction', 'Delete', 'edit', { enabledWhen: 'hasSelection' }),
   menuSeparator(),
-  menuItem('Group', 'groupSelectionAction', 'Ctrl+G', 'hierarchy'),
-  menuItem('Ungroup', 'ungroupSelectionAction', 'Ctrl+U', 'hierarchy'),
-  menuItem('Lock / Unlock', 'lockAction', null, 'hierarchy'),
-  menuItem('Anchor / Unanchor', 'anchorAction', null, 'hierarchy'),
+  menuItem('Group', 'groupSelectionAction', 'Ctrl+G', 'hierarchy', { enabledWhen: 'hasSelection' }),
+  menuItem('Ungroup', 'ungroupSelectionAction', 'Ctrl+U', 'hierarchy', { enabledWhen: 'hasGroupSelection' }),
+  menuItem('Lock / Unlock', 'lockAction', null, 'hierarchy', { enabledWhen: 'hasPartSelection' }),
+  menuItem('Anchor / Unanchor', 'anchorAction', null, 'hierarchy', { enabledWhen: 'hasPartSelection' }),
   menuSeparator(),
-  menuItem('Select Children', 'selectChildrenAction', null, 'selection'),
-  menuItem('Zoom To', 'zoomToAction', 'F', 'selection'),
+  menuItem('Select Children', 'selectChildrenAction', null, 'selection', { enabledWhen: 'hasSelection' }),
+  menuItem('Zoom To', 'zoomToAction', 'F', 'selection', { enabledWhen: 'hasSelection' }),
   menuSeparator(),
   menuItem('Insert Part', 'PartLargeAction', null, 'insert'),
   menuItem('Insert Object...', 'insertObjectAction', null, 'insert'),
   menuItem('Play Here', 'playHereAction', null, 'insert'),
-  menuItem('Save to File...', 'exportSelectionAction', null, 'insert'),
+  menuItem('Save to File...', 'exportSelectionAction', null, 'insert', { enabledWhen: 'hasSelection' }),
   menuSeparator(),
   menuItem('Show Orientation Indicator', 'toggleViewSelectorAction', null, 'view'),
 ];
