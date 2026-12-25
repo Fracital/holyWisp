@@ -342,6 +342,10 @@ import '../styles/upstream/loading-overlay.css';
           DFIntTextureQualityOverride: '3',
           DFFlagSkipHighResolutiontextureMipsOnLowMemoryDevices2: 'False',
           FIntRenderMaxTextureSize: '4096',
+          FFlagAutomaticDRSDisableHighDPIFramebufferHalving4: 'True',
+          FFlagAutomaticDRSEnableLowDPI: 'False',
+          FFlagAutomaticDRSUseGpuTime2: 'False',
+          FFlagAutomaticDRS4: 'False',
         };
 
         const qs = new URLSearchParams(window.location.search);
@@ -402,7 +406,83 @@ import '../styles/upstream/loading-overlay.css';
         let wsRelayUrl = qs.get('wsRelayUrl') || defaultWsUrl;
         let wtRelayUrl = qs.get('wtRelayUrl') || defaultWtUrl;
 
+        const playStage = document.getElementById('play-frame-stage');
         const playCanvas = document.getElementById('canvas');
+        const MAX_CANVAS_DPR = 2;
+        let desiredCanvasWidth = 0;
+        let desiredCanvasHeight = 0;
+        let lastEmittedDpr = 0;
+        let lastEmittedCanvasW = 0;
+        let lastEmittedCanvasH = 0;
+        let canvasResizeRaf = 0;
+        const syncCanvasBackingStore = () => {
+          if (!(playCanvas instanceof HTMLCanvasElement)) return;
+          const target = playStage || playCanvas;
+          const rect = target.getBoundingClientRect();
+          if (rect.width < 1 || rect.height < 1) return;
+          const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), MAX_CANVAS_DPR);
+          const nextW = Math.max(1, Math.round(rect.width * dpr));
+          const nextH = Math.max(1, Math.round(rect.height * dpr));
+          desiredCanvasWidth = nextW;
+          desiredCanvasHeight = nextH;
+          if (playCanvas.style.width !== '100%') playCanvas.style.width = '100%';
+          if (playCanvas.style.height !== '100%') playCanvas.style.height = '100%';
+          if (playCanvas.width !== nextW || playCanvas.height !== nextH) {
+            playCanvas.width = nextW;
+            playCanvas.height = nextH;
+          }
+          if (
+            dpr !== lastEmittedDpr ||
+            nextW !== lastEmittedCanvasW ||
+            nextH !== lastEmittedCanvasH
+          ) {
+            lastEmittedDpr = dpr;
+            lastEmittedCanvasW = nextW;
+            lastEmittedCanvasH = nextH;
+            postStudioStage('display_metrics', {
+              dpr,
+              canvasW: nextW,
+              canvasH: nextH,
+              drsDisabled: true,
+            });
+          }
+        };
+        const scheduleCanvasBackingStoreSync = () => {
+          if (canvasResizeRaf) return;
+          canvasResizeRaf = window.requestAnimationFrame(() => {
+            canvasResizeRaf = 0;
+            syncCanvasBackingStore();
+          });
+        };
+        syncCanvasBackingStore();
+        let canvasResizeObserver = null;
+        if (typeof ResizeObserver !== 'undefined' && playStage) {
+          canvasResizeObserver = new ResizeObserver(() => {
+            scheduleCanvasBackingStoreSync();
+          });
+          canvasResizeObserver.observe(playStage);
+        }
+        let canvasAttrObserver = null;
+        if (typeof MutationObserver !== 'undefined' && playCanvas instanceof HTMLCanvasElement) {
+          // Guard against Emscripten resetting #canvas back to 1280x720 on boot.
+          canvasAttrObserver = new MutationObserver(() => {
+            if (
+              desiredCanvasWidth > 0 &&
+              desiredCanvasHeight > 0 &&
+              (playCanvas.width !== desiredCanvasWidth ||
+                playCanvas.height !== desiredCanvasHeight ||
+                playCanvas.style.width !== '100%' ||
+                playCanvas.style.height !== '100%')
+            ) {
+              scheduleCanvasBackingStoreSync();
+            }
+          });
+          canvasAttrObserver.observe(playCanvas, {
+            attributes: true,
+            attributeFilter: ['width', 'height', 'style'],
+          });
+        }
+        window.addEventListener('resize', scheduleCanvasBackingStoreSync);
         const playLoadingOverlay = document.getElementById('play-loading-overlay');
         const playLoadingTitle = document.getElementById('play-loading-title');
         const playLoadingStatus = document.getElementById('play-loading-status');
@@ -1001,7 +1081,24 @@ import '../styles/upstream/loading-overlay.css';
           });
         };
 
+        const readStudioFflagOverrides = () => {
+          const out = {};
+          try {
+            const raw = window.localStorage && window.localStorage.getItem('rbx-studio-fflags');
+            if (!raw) return out;
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
+            for (const [k, v] of Object.entries(parsed)) {
+              if (typeof v === 'string') out[k] = v;
+            }
+          } catch {
+            // ignore invalid or inaccessible localStorage overrides
+          }
+          return out;
+        };
+
         const patchClientSettingsResponse = async (res) => {
+          const studioOverrides = readStudioFflagOverrides();
           try {
             const data = await res.json();
             if (data && typeof data === 'object') {
@@ -1009,6 +1106,7 @@ import '../styles/upstream/loading-overlay.css';
                 {},
                 data.applicationSettings || {},
                 PLAYTEST_FLAG_OVERRIDES,
+                studioOverrides,
               );
               return new Response(JSON.stringify(data), {
                 status: 200,
@@ -1018,10 +1116,15 @@ import '../styles/upstream/loading-overlay.css';
           } catch {
             // fall through to safe defaults
           }
-          return new Response(JSON.stringify({ applicationSettings: { ...PLAYTEST_FLAG_OVERRIDES } }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json; charset=utf-8' },
-          });
+          return new Response(
+            JSON.stringify({
+              applicationSettings: Object.assign({}, PLAYTEST_FLAG_OVERRIDES, studioOverrides),
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json; charset=utf-8' },
+            },
+          );
         };
 
         const origFetch = window.fetch.bind(window);
@@ -1466,6 +1569,13 @@ import '../styles/upstream/loading-overlay.css';
           };
           window.addEventListener('pointerdown', sendToolActivate, { capture: true });
           window.addEventListener('pagehide', () => {
+            if (canvasResizeRaf) {
+              window.cancelAnimationFrame(canvasResizeRaf);
+              canvasResizeRaf = 0;
+            }
+            window.removeEventListener('resize', scheduleCanvasBackingStoreSync);
+            try { canvasResizeObserver?.disconnect(); } catch {}
+            try { canvasAttrObserver?.disconnect(); } catch {}
             stopGamepadLoop();
             releaseWakeLock();
             try { navigator.keyboard?.unlock?.(); } catch {}
@@ -1474,7 +1584,9 @@ import '../styles/upstream/loading-overlay.css';
           });
 
           postStudioStage('loading_engine');
+          syncCanvasBackingStore();
           await Promise.all([rewriteReady, loadScript('/rbx/cdn/WasmLoader.js?v=10', true)]);
+          syncCanvasBackingStore();
           postStudioStage('ready');
           playCanvas?.focus({ preventScroll: true });
 

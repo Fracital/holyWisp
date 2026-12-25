@@ -36,6 +36,9 @@ extern void RBX_THISCALL rbx_ungroup_selection_verb_do_it(void *self, void *stat
 extern void RBX_THISCALL rbx_dragger_mode_changed_verb_do_it(void *self, void *state);
 extern void RBX_THISCALL rbx_start_team_test_verb_do_it(void *self, void *state);
 
+extern size_t rbx_lz4_decompress(void *ctx, const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_len);
+extern size_t rbx_zstd_decompress(void *ctx, const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_len);
+
 extern uint8_t g_collision_check_enabled;
 extern uint8_t g_joint_creation_enabled;
 extern uint8_t g_gfx_instancing_enabled;
@@ -76,9 +79,17 @@ void rbx_wasm_free(void *ptr) {
 	}
 	RbxWasmAllocHeader *hdr = ((RbxWasmAllocHeader *)ptr) - 1;
 	if (hdr->magic == RBX_WASM_ALLOC_MAGIC) {
+		uint32_t aligned = (hdr->size + 7u) & ~7u;
+		uint8_t *end = (uint8_t *)(hdr + 1) + aligned;
 		hdr->magic = 0u;
 		if (g_wasm_live_allocs > 0u) {
 			g_wasm_live_allocs--;
+		}
+		if (end == g_wasm_arena + g_wasm_arena_off) {
+			g_wasm_arena_off = (uint32_t)((uint8_t *)hdr - g_wasm_arena);
+		}
+		if (g_wasm_live_allocs == 0u) {
+			g_wasm_arena_off = 0u;
 		}
 	}
 }
@@ -245,6 +256,12 @@ int vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
 			continue;
 		}
 		++p;
+		if (*p == '\0') {
+			break;
+		}
+		while (*p == 'z' || *p == 'l') {
+			++p;
+		}
 		if (*p == '\0') {
 			break;
 		}
@@ -597,6 +614,8 @@ uint32_t rbx_studio_wasm_open_rbxl(const uint8_t *data, uint32_t len) {
 	};
 	hw_binary_callbacks_t cb = {
 	    .ctx = NULL,
+	    .decompress_zstd = rbx_zstd_decompress,
+	    .decompress_lz4 = rbx_lz4_decompress,
 	    .on_meta = cb_on_meta,
 	    .on_inst = cb_on_inst,
 	    .on_prop = cb_on_prop,

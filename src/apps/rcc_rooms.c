@@ -4247,7 +4247,7 @@ static void session_send_respawn(rcc_session *s) {
 		hw_buf_free(&pkt);
 	}
 	session_grant_forcefield(s);
-	if (s->st->template_has_hrp && s->st->template_has_cframe_prop) {
+	if ((s->active_hrp_id || s->st->template_has_hrp) && s->st->template_has_cframe_prop) {
 		session_send_spawn_cframe(s, spawn_pos);
 	}
 	if (n_others > 0) {
@@ -5009,6 +5009,19 @@ static int rcc_tool_cd_slot(uint8_t kind) {
 	if (kind >= 1u && kind <= 7u) return (int)(kind - 1u);
 	if (kind >= 10u && kind <= 14u) return (int)(7u + (kind - 10u));
 	return -1;
+}
+
+static void rcc_aim_to_angles(float aim_x, float aim_y, float *yaw_off_out, float *pitch_out) {
+	float nx = aim_x / 127.0f;
+	float ny = aim_y / 127.0f;
+	if (nx < -1.0f) nx = -1.0f;
+	if (nx > 1.0f) nx = 1.0f;
+	if (ny < -1.0f) ny = -1.0f;
+	if (ny > 1.0f) ny = 1.0f;
+	// Perspective ray angle for Roblox's default 70 deg vertical FOV on a 16:9 viewport:
+	//   tan(35 deg) = 0.7002f, tan(35 deg) * 16/9 = 1.2448f.
+	if (yaw_off_out) *yaw_off_out = atanf(nx * 1.2448f);
+	if (pitch_out) *pitch_out = atanf(ny * 0.7002f);
 }
 
 static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_off, float aim_pitch) {
@@ -6032,16 +6045,16 @@ static void session_send_world(rcc_session *s, const hw_rcc_service_ids *svc) {
 	hw_buf_free(&props);
 }
 
-static int build_spawn_cframe_packet(const rcc_rooms_state *st, const float pos[3], hw_buf *out) {
-	if (!st || !st->template_has_hrp || !st->template_has_cframe_prop) return 0;
+static int build_hrp_cframe_packet(const rcc_rooms_state *st, uint32_t hrp_id, const float pos[3], hw_buf *out) {
+	if (!st || !hrp_id || !st->template_has_cframe_prop) return 0;
 	int rc = put_u8(out, 0xba);
 	uint8_t cf_id_le[2] = {(uint8_t)st->template_cframe_prop_id, (uint8_t)(st->template_cframe_prop_id >> 8)};
 	// Rotation ID 2 is the identity matrix in K_AXES / hw_rcc_rot_from_id.
-	rc |= put_u8(out, 0xdd) | put_ref(out, st->template_hrp_id) | put_bytes(out, cf_id_le, 2) | put_u8(out, 1) |
+	rc |= put_u8(out, 0xdd) | put_ref(out, hrp_id) | put_bytes(out, cf_id_le, 2) | put_u8(out, 1) |
 	      put_f32(out, pos[0]) | put_f32(out, pos[1]) | put_f32(out, pos[2]) | put_u8(out, 2);
 	if (st->template_has_vel_prop) {
 		uint8_t vel_id_le[2] = {(uint8_t)st->template_vel_prop_id, (uint8_t)(st->template_vel_prop_id >> 8)};
-		rc |= put_u8(out, 0xdd) | put_ref(out, st->template_hrp_id) | put_bytes(out, vel_id_le, 2) | put_u8(out, 1) |
+		rc |= put_u8(out, 0xdd) | put_ref(out, hrp_id) | put_bytes(out, vel_id_le, 2) | put_u8(out, 1) |
 		      put_f32(out, 0.0f) | put_f32(out, 0.0f) | put_f32(out, 0.0f);
 	}
 	rc |= put_u8(out, 0x00);
@@ -6050,8 +6063,10 @@ static int build_spawn_cframe_packet(const rcc_rooms_state *st, const float pos[
 
 static void session_send_spawn_cframe(rcc_session *s, const float pos[3]) {
 	if (!s || !s->st || !s->ws) return;
+	uint32_t hrp_id = s->active_hrp_id ? s->active_hrp_id : (s->st->template_has_hrp ? s->st->template_hrp_id : 0u);
+	if (!hrp_id) return;
 	hw_buf pkt = {0};
-	if (build_spawn_cframe_packet(s->st, pos, &pkt) > 0) {
+	if (build_hrp_cframe_packet(s->st, hrp_id, pos, &pkt) > 0) {
 		session_send_bulk(s, &pkt);
 	}
 	hw_buf_free(&pkt);
@@ -8362,8 +8377,9 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 		uint8_t slot = (n >= 1) ? b[0] : 0u;
 		int8_t aim_x = (n >= 2) ? (int8_t)b[1] : 0;
 		int8_t aim_y = (n >= 3) ? (int8_t)b[2] : 0;
-		float aim_yaw_off = ((float)aim_x / 127.0f) * 0.70f;
-		float aim_pitch = ((float)aim_y / 127.0f) * 0.55f;
+		float aim_yaw_off = 0.0f;
+		float aim_pitch = 0.0f;
+		rcc_aim_to_angles((float)aim_x, (float)aim_y, &aim_yaw_off, &aim_pitch);
 		uint8_t kind = s->equipped_tool_kind;
 		if (kind == RCC_TOOL_NONE && slot >= 1u && slot <= s->tool_count) {
 			kind = s->tool_kinds[slot - 1u];
@@ -8569,7 +8585,7 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 						pthread_mutex_lock(&s->st->mu);
 						if (s->has_pos) {
 							memcpy(ref_pos, s->last_pos, sizeof(ref_pos));
-							max_d = 32.0f;
+							max_d = (y < ref_pos[1]) ? 128.0f : 32.0f;
 						} else if (s->room && s->room->place_tpl) {
 							memcpy(ref_pos, s->room->place_tpl->spawn_pos, sizeof(ref_pos));
 						}
@@ -8610,6 +8626,18 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 				fall_h = place_fall_height(s->room);
 				if (s->room && s->room->place_tpl) {
 					memcpy(spawn_pos, s->room->place_tpl->spawn_pos, sizeof(spawn_pos));
+				}
+				if (s->has_pos) {
+					float ddx = x - s->last_pos[0];
+					float ddz = z - s->last_pos[2];
+					float dist = rcc_sqrtf(ddx * ddx + ddz * ddz);
+					if (dist > 0.02f && dist < 20.0f) {
+						s->walk_phase += dist * 1.4f;
+						if (s->walk_phase > 628.3185f) s->walk_phase -= 628.3185f;
+						s->last_yaw = atan2f(-ddx, -ddz);
+					} else if (dist <= 0.02f) {
+						s->walk_phase = 0.0f;
+					}
 				}
 				s->last_pos[0] = x;
 				s->last_pos[1] = y;
@@ -9173,8 +9201,9 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 			if (aim_x > 127) aim_x = 127;
 			if (aim_y < -127) aim_y = -127;
 			if (aim_y > 127) aim_y = 127;
-			float aim_yaw_off = ((float)aim_x / 127.0f) * 0.70f;
-			float aim_pitch = ((float)aim_y / 127.0f) * 0.55f;
+			float aim_yaw_off = 0.0f;
+			float aim_pitch = 0.0f;
+			rcc_aim_to_angles((float)aim_x, (float)aim_y, &aim_yaw_off, &aim_pitch);
 			uint8_t tool_kind = s->equipped_tool_kind;
 			if (tool_kind == RCC_TOOL_NONE && slot >= 1 && (uint64_t)slot <= s->tool_count) {
 				tool_kind = s->tool_kinds[slot - 1];

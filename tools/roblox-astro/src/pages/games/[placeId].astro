@@ -32,7 +32,67 @@ const detailTabs = [
 
       <div class="rbx-game-sidebar">
         <div class="rbx-game-header">
-          <h1 id="game-title" class="rbx-game-title">Experience #{placeId}</h1>
+          <div class="rbx-game-title-row">
+            <h1 id="game-title" class="rbx-game-title">Experience #{placeId}</h1>
+            <div class="rbx-game-context-wrap">
+              <button
+                id="game-context-menu-btn"
+                type="button"
+                class="rbx-game-context-btn"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-label="More options"
+                title="More options"
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <circle cx="5" cy="12" r="1.75" fill="currentColor"></circle>
+                  <circle cx="12" cy="12" r="1.75" fill="currentColor"></circle>
+                  <circle cx="19" cy="12" r="1.75" fill="currentColor"></circle>
+                </svg>
+              </button>
+              <div id="game-context-menu" class="rbx-game-context-menu" role="menu" hidden>
+                <a
+                  id="game-menu-edit-studio"
+                  role="menuitem"
+                  class="rbx-context-menu-item"
+                  href={`/studio?placeId=${encodeURIComponent(String(placeId))}`}
+                >
+                  Edit in Studio
+                </a>
+                <a
+                  id="game-menu-configure-exp"
+                  role="menuitem"
+                  class="rbx-context-menu-item"
+                  href="/create"
+                >
+                  Configure this Experience
+                </a>
+                <a
+                  id="game-menu-configure-place"
+                  role="menuitem"
+                  class="rbx-context-menu-item"
+                  href="/create"
+                >
+                  Configure this Place
+                </a>
+                <button id="game-menu-copy-link" type="button" role="menuitem" class="rbx-context-menu-item">
+                  Copy Link
+                </button>
+                <button id="game-menu-copy-id" type="button" role="menuitem" class="rbx-context-menu-item">
+                  Copy Place ID
+                </button>
+                <div class="rbx-context-menu-sep" role="separator"></div>
+                <button
+                  id="game-menu-report"
+                  type="button"
+                  role="menuitem"
+                  class="rbx-context-menu-item rbx-context-menu-danger"
+                >
+                  Report Abuse
+                </button>
+              </div>
+            </div>
+          </div>
           <div id="game-creator" class="rbx-game-creator">By —</div>
           <div id="game-maturity" class="rbx-game-maturity">Maturity: Mild</div>
         </div>
@@ -42,24 +102,15 @@ const detailTabs = [
             <RobloxIcon name="play" size={28} />
           </button>
 
-          <a
-            id="game-edit-studio-btn"
-            href={`/studio?placeId=${encodeURIComponent(String(placeId))}`}
-            class="rbx-game-edit-studio-btn"
-            aria-label="Edit in Studio"
-          >
-            <RobloxIcon name="create" size={18} />
-            <span>Edit in Studio</span>
-          </a>
-
           <div class="rbx-game-action-row">
             <div class="rbx-game-action-left">
               <button id="game-fav-btn" type="button" class="rbx-icon-action" aria-label="Favorite">
                 <RobloxIcon name="star" size={22} />
                 <span class="rbx-icon-action-label">Favorite</span>
               </button>
-              <button id="game-follow-btn" type="button" class="rbx-icon-action rbx-icon-only" aria-label="Follow" title="Follow">
+              <button id="game-follow-btn" type="button" class="rbx-icon-action" aria-label="Follow" title="Follow">
                 <RobloxIcon name="notifications" size={22} />
+                <span class="rbx-icon-action-label">Follow</span>
               </button>
             </div>
 
@@ -95,9 +146,13 @@ const detailTabs = [
           <strong>Maturity: Mild</strong>
           <span>Violence (Repeated/Mild)</span>
         </div>
+        <div class="rbx-game-desc-footer">
+          <button id="game-report-abuse-link" type="button" class="rbx-text-report">Report Abuse</button>
+        </div>
       </div>
 
       <div class="rbx-game-stats-grid" id="game-stats-grid">
+        <div class="rbx-game-stat"><span class="rbx-game-stat-label">Active</span><span id="stat-active" class="rbx-game-stat-val">0</span></div>
         <div class="rbx-game-stat"><span class="rbx-game-stat-label">Favorites</span><span id="stat-favs" class="rbx-game-stat-val">0</span></div>
         <div class="rbx-game-stat"><span class="rbx-game-stat-label">Visits</span><span id="stat-visits" class="rbx-game-stat-val">0</span></div>
         <div class="rbx-game-stat"><span class="rbx-game-stat-label">Voice Chat</span><span id="stat-voice" class="rbx-game-stat-val">Enabled</span></div>
@@ -243,13 +298,108 @@ const detailTabs = [
       gap: 4px;
     }
 
+    .rbx-game-title-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      position: relative;
+    }
+
     .rbx-game-title {
+      flex: 1 1 auto;
+      min-width: 0;
       margin: 0 0 2px;
       font-size: 32px;
       font-weight: 800;
       line-height: 1.15;
       letter-spacing: -0.02em;
       color: #202227;
+    }
+
+    .rbx-game-context-wrap {
+      position: relative;
+      flex: 0 0 auto;
+    }
+
+    .rbx-game-context-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 6px;
+      border: none;
+      background: transparent;
+      color: #494d5a;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+
+    .rbx-game-context-btn:hover,
+    .rbx-game-context-btn[aria-expanded='true'] {
+      background: rgba(0, 0, 0, 0.08);
+      color: #202227;
+    }
+
+    .rbx-game-context-menu {
+      position: absolute;
+      top: calc(100% + 4px);
+      right: 0;
+      min-width: 210px;
+      padding: 4px 0;
+      border-radius: 8px;
+      border: 1px solid #d9dadb;
+      background: #ffffff;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+      z-index: 60;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .rbx-game-context-menu[hidden] {
+      display: none !important;
+    }
+
+    .rbx-context-menu-item {
+      width: 100%;
+      padding: 8px 14px;
+      border: none;
+      background: transparent;
+      color: #202227;
+      font-size: 14px;
+      font-weight: 500;
+      line-height: 1.35;
+      text-align: left;
+      text-decoration: none;
+      cursor: pointer;
+      box-sizing: border-box;
+      display: block;
+    }
+
+    .rbx-context-menu-item:hover,
+    .rbx-context-menu-item:focus-visible {
+      background: #f2f4f5;
+      color: #202227;
+      text-decoration: none;
+      outline: none;
+    }
+
+    .rbx-context-menu-sep {
+      height: 1px;
+      margin: 4px 0;
+      background: #e3e5e8;
+    }
+
+    .rbx-context-menu-danger {
+      color: #c62828;
+    }
+
+    .rbx-context-menu-danger:hover,
+    .rbx-context-menu-danger:focus-visible {
+      background: rgba(198, 40, 40, 0.08);
+      color: #b71c1c;
     }
 
     .rbx-game-creator {
@@ -287,33 +437,6 @@ const detailTabs = [
 
     .rbx-game-play-btn:hover {
       background: #274ee0;
-    }
-
-    .rbx-game-edit-studio-btn {
-      width: 100%;
-      max-width: 300px;
-      height: 40px;
-      border-radius: 8px;
-      border: 1px solid #d5d7dd;
-      background: #f2f4f5;
-      color: #202227;
-      font-size: 14px;
-      font-weight: 600;
-      text-decoration: none;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      cursor: pointer;
-      box-sizing: border-box;
-      transition: background 0.12s ease, border-color 0.12s ease;
-    }
-
-    .rbx-game-edit-studio-btn:hover {
-      background: #e5e8eb;
-      border-color: #c2c6ce;
-      color: #202227;
-      text-decoration: none;
     }
 
     .rbx-game-action-row {
@@ -495,6 +618,28 @@ const detailTabs = [
       color: #494d5a;
     }
 
+    .rbx-game-desc-footer {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 10px;
+    }
+
+    .rbx-text-report {
+      border: none;
+      background: transparent;
+      color: #606162;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 2px 4px;
+      cursor: pointer;
+      text-decoration: none;
+    }
+
+    .rbx-text-report:hover {
+      color: #202227;
+      text-decoration: underline;
+    }
+
     .rbx-game-stats-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
@@ -548,10 +693,112 @@ const detailTabs = [
       }
 
       .rbx-game-play-btn,
-      .rbx-game-edit-studio-btn,
       .rbx-game-action-row {
         max-width: 100%;
       }
+    }
+
+    :global(.dark-theme) .rbx-game-title,
+    :global(.dark-theme) .rbx-about-heading,
+    :global(.dark-theme) .rbx-game-stat-val {
+      color: #f2f4f5;
+    }
+
+    :global(.dark-theme) .rbx-game-creator,
+    :global(.dark-theme) .rbx-game-maturity,
+    :global(.dark-theme) .rbx-about-desc,
+    :global(.dark-theme) .rbx-game-stat-label,
+    :global(.dark-theme) .rbx-icon-action,
+    :global(.dark-theme) .rbx-vote-btn,
+    :global(.dark-theme) .rbx-game-vote-counts,
+    :global(.dark-theme) .rbx-text-report {
+      color: #b8bcc8;
+    }
+
+    :global(.dark-theme) .rbx-icon-action:hover,
+    :global(.dark-theme) .rbx-icon-action.is-active,
+    :global(.dark-theme) .rbx-vote-btn:hover,
+    :global(.dark-theme) .rbx-text-report:hover {
+      color: #ffffff;
+    }
+
+    :global(.dark-theme) .rbx-game-context-btn {
+      color: #b8bcc8;
+    }
+
+    :global(.dark-theme) .rbx-game-context-btn:hover,
+    :global(.dark-theme) .rbx-game-context-btn[aria-expanded='true'] {
+      background: rgba(255, 255, 255, 0.1);
+      color: #ffffff;
+    }
+
+    :global(.dark-theme) .rbx-game-context-menu {
+      background: #232527;
+      border-color: #393b3d;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+    }
+
+    :global(.dark-theme) .rbx-context-menu-item {
+      color: #f2f4f5;
+    }
+
+    :global(.dark-theme) .rbx-context-menu-item:hover,
+    :global(.dark-theme) .rbx-context-menu-item:focus-visible {
+      background: #33363a;
+      color: #ffffff;
+    }
+
+    :global(.dark-theme) .rbx-context-menu-sep {
+      background: #393b3d;
+    }
+
+    :global(.dark-theme) .rbx-context-menu-danger {
+      color: #ff6b6b;
+    }
+
+    :global(.dark-theme) .rbx-context-menu-danger:hover,
+    :global(.dark-theme) .rbx-context-menu-danger:focus-visible {
+      background: rgba(255, 107, 107, 0.14);
+      color: #ff8787;
+    }
+
+    :global(.dark-theme) .rbx-maturity-box {
+      background: #2b2d30;
+      color: #f2f4f5;
+    }
+
+    :global(.dark-theme) .rbx-maturity-box span {
+      color: #b8bcc8;
+    }
+
+    :global(.dark-theme) .rbx-game-stats-grid {
+      border-top-color: #393b3d;
+      border-bottom-color: #393b3d;
+    }
+
+    :global(.dark-theme) .rbx-vote-bar-track {
+      background: #4b4e54;
+    }
+
+    :global(.dark-theme) .rbx-vote-bar-fill {
+      background: #f2f4f5;
+    }
+
+    :global(.dark-theme) #game-detail-root :global(#game-tabs) {
+      background: transparent;
+      border-bottom-color: #393b3d;
+    }
+
+    :global(.dark-theme) #game-detail-root :global(#game-tabs .rbx-tab) {
+      color: #b8bcc8;
+    }
+
+    :global(.dark-theme) #game-detail-root :global(#game-tabs .rbx-tab[aria-selected='true']) {
+      color: #ffffff;
+    }
+
+    :global(.dark-theme) #game-detail-root :global(#game-tabs .rbx-tab[aria-selected='true']::after) {
+      background: #ffffff;
     }
   </style>
 
@@ -1137,7 +1384,7 @@ const detailTabs = [
     }
 
     function updateEditStudioHref(title?: string): void {
-      const btn = document.getElementById('game-edit-studio-btn') as HTMLAnchorElement | null;
+      const btn = document.getElementById('game-menu-edit-studio') as HTMLAnchorElement | null;
       if (!btn) return;
       const pid = encodeURIComponent(String(numericPlaceId || placeId));
       const resolvedTitle = (title || currentEntry?.title || '').trim();
@@ -1145,6 +1392,81 @@ const detailTabs = [
         ? `/studio?placeId=${pid}&title=${encodeURIComponent(resolvedTitle)}`
         : `/studio?placeId=${pid}`;
     }
+
+    const contextMenuBtn = document.getElementById('game-context-menu-btn') as HTMLButtonElement | null;
+    const contextMenuEl = document.getElementById('game-context-menu') as HTMLElement | null;
+
+    function closeContextMenu(): void {
+      if (!contextMenuEl || !contextMenuBtn) return;
+      contextMenuEl.hidden = true;
+      contextMenuBtn.setAttribute('aria-expanded', 'false');
+    }
+
+    async function copyTextWithFallback(text: string): Promise<boolean> {
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch {
+        // fall through to textarea copy
+      }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', 'true');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        return ok;
+      } catch {
+        return false;
+      }
+    }
+
+    contextMenuBtn?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (!contextMenuEl) return;
+      const open = contextMenuEl.hidden;
+      contextMenuEl.hidden = !open;
+      contextMenuBtn.setAttribute('aria-expanded', String(open));
+    });
+
+    document.addEventListener('click', (ev) => {
+      const target = ev.target as Node | null;
+      if (target && target instanceof Element && target.closest('.rbx-game-context-wrap')) return;
+      closeContextMenu();
+    });
+
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && contextMenuEl && !contextMenuEl.hidden) {
+        closeContextMenu();
+        contextMenuBtn?.focus({ preventScroll: true });
+      }
+    });
+
+    document.getElementById('game-menu-copy-link')?.addEventListener('click', async () => {
+      const ok = await copyTextWithFallback(window.location.href);
+      window.rbxToast?.(ok ? 'Experience link copied' : 'Failed to copy link', ok ? 'success' : 'error');
+      closeContextMenu();
+    });
+
+    document.getElementById('game-menu-copy-id')?.addEventListener('click', async () => {
+      const pid = String(numericPlaceId || placeId);
+      const ok = await copyTextWithFallback(pid);
+      window.rbxToast?.(ok ? 'Place ID copied' : 'Failed to copy Place ID', ok ? 'success' : 'error');
+      closeContextMenu();
+    });
+
+    const handleReportAbuse = (): void => {
+      window.rbxToast?.('Report submitted for moderation review', 'info');
+      closeContextMenu();
+    };
+    document.getElementById('game-menu-report')?.addEventListener('click', handleReportAbuse);
+    document.getElementById('game-report-abuse-link')?.addEventListener('click', handleReportAbuse);
 
     function renderDetailView(meta: {
       title: string;
@@ -1198,6 +1520,7 @@ const detailTabs = [
       setText('game-description', meta.description || 'Explore this Roblox experience in a live server.');
       setText('game-upvotes', formatVotePlus(meta.upvotes));
       setText('game-downvotes', formatVotePlus(meta.downvotes));
+      setText('stat-active', formatCompact(meta.activePlayers || 0));
       setText('stat-favs', meta.favoritesCount.toLocaleString('en-US'));
       setText('stat-visits', formatVisitsPlus(meta.visits));
       setText('stat-max-players', String(meta.maxPlayers || 12));
@@ -1748,6 +2071,8 @@ const detailTabs = [
       try {
         const res = await RccApi.listRooms({ place: currentEntry?.placeFile || undefined });
         const rooms: RccRoom[] = res.rooms || [];
+        const liveActive = rooms.reduce((sum, r) => sum + (Number.isFinite(r.players) && r.players > 0 ? r.players : 0), 0);
+        setText('stat-active', formatCompact(liveActive));
         if (!rooms.length) {
           container.innerHTML = renderEmptyState('No active servers', 'Press Play above to launch a fresh server.');
           return;

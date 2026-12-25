@@ -33,6 +33,9 @@ extern size_t strlen(const char *s);
 extern int strcmp(const char *a, const char *b);
 extern int snprintf(char *buf, size_t cap, const char *fmt, ...);
 
+/* Real Zstd decompressor exported from zstd_decompress_wasm.zig */
+extern size_t rbx_zstd_decompress(void *ctx, const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_len);
+
 /* ---- Limits ---- */
 #define INS_MAX_NODES   512u
 #define INS_MAX_CLASSES 128u
@@ -69,7 +72,6 @@ typedef struct InsCtx {
 	uint32_t node_count;
 	InsClassEntry classes[INS_MAX_CLASSES];
 	uint32_t class_count;
-	uint8_t seen_zstd;
 	uint8_t truncated;
 } InsCtx;
 
@@ -211,7 +213,7 @@ static uint8_t clamp_u8_f(float v) {
 }
 
 /* ---- Freestanding LZ4 block decompressor ---- */
-static size_t rbx_lz4_decompress(void *ctx, const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_len) {
+size_t rbx_lz4_decompress(void *ctx, const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_len) {
 	(void)ctx;
 	size_t sp = 0u;
 	size_t dp = 0u;
@@ -255,16 +257,6 @@ static size_t rbx_lz4_decompress(void *ctx, const uint8_t *src, size_t src_len, 
 		}
 	}
 	return dp;
-}
-
-static size_t rbx_zstd_reject(void *ctx, const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_len) {
-	(void)src;
-	(void)src_len;
-	(void)dst;
-	(void)dst_len;
-	InsCtx *ic = (InsCtx *)ctx;
-	if (ic) ic->seen_zstd = 1u;
-	return 0u;
 }
 
 /* ---- Binary RBXM helpers ---- */
@@ -892,7 +884,7 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 		};
 		hw_binary_callbacks_t cb = {
 		    .ctx = &g_ins,
-		    .decompress_zstd = rbx_zstd_reject,
+		    .decompress_zstd = rbx_zstd_decompress,
 		    .decompress_lz4 = rbx_lz4_decompress,
 		    .on_meta = NULL,
 		    .on_inst = ins_on_inst,
@@ -905,11 +897,7 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 		hw_serializer_error_t err;
 		memset(&err, 0, sizeof(err));
 		if (!hw_serializer_binary_deserialize(&stream, &cb, &err)) {
-			if (g_ins.seen_zstd) {
-				rbx_wasm_host_set_last_error("Zstd-compressed RBXM chunks are not yet supported");
-			} else {
-				rbx_wasm_host_set_last_error(err.has_error ? err.message : "Failed to parse binary RBXM");
-			}
+			rbx_wasm_host_set_last_error(err.has_error ? err.message : "Failed to parse binary RBXM");
 			return 0u;
 		}
 	} else if (data[0] == '<') {

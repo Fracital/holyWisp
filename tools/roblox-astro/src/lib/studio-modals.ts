@@ -1293,8 +1293,38 @@ interface CtxMenuItemDef {
   shortcut?: string;
   icon?: string;
   sep?: boolean;
+  hasSubmenu?: boolean;
   action?: () => void;
 }
+
+const SUBMENU_INSERT_ORDER = [
+  'Part',
+  'WedgePart',
+  'Sphere',
+  'Cylinder',
+  'SpawnLocation',
+  'Model',
+  'Folder',
+  'Script',
+  'LocalScript',
+  'ModuleScript',
+  'PointLight',
+  'SpotLight',
+  'SurfaceLight',
+  'Decal',
+  'Texture',
+  'Sound',
+  'Seat',
+  'Tool',
+  'RemoteEvent',
+  'RemoteFunction',
+  'ScreenGui',
+  'Frame',
+  'TextLabel',
+  'TextButton',
+  'Sky',
+  'Atmosphere',
+];
 
 export function renderContextMenu(
   container: HTMLElement,
@@ -1316,7 +1346,7 @@ export function renderContextMenu(
 
   const items: CtxMenuItemDef[] = isExplorer
     ? [
-        { label: 'Insert Object...', shortcut: 'Ctrl+I', icon: '/studio-icons/ribbon_part_block_16.png', action: () => dispatchEvent(14, 0, 'insert_object') },
+        { label: 'Insert Object', shortcut: 'Ctrl+I', icon: '/studio-icons/ribbon_part_block_16.png', hasSubmenu: true },
         { sep: true },
         { label: 'Copy', shortcut: 'Ctrl+C', icon: '/studio-icons/ribbon_copy_16.png', action: () => (opts?.onCopy ? opts.onCopy() : dispatchEvent(9, 1, '')) },
         { label: 'Cut', shortcut: 'Ctrl+X', icon: '/studio-icons/ribbon_cut_16.png', action: () => (opts?.onCut ? opts.onCut() : dispatchEvent(9, 2, '')) },
@@ -1351,10 +1381,98 @@ export function renderContextMenu(
 
   const menu = el('div', 'st-ctx-menu');
   menu.setAttribute('role', 'menu');
-  const maxX = Math.max(8, window.innerWidth - 208);
-  const maxY = Math.max(8, window.innerHeight - 260);
+  const maxX = Math.max(8, window.innerWidth - 220);
+  const maxY = Math.max(8, window.innerHeight - 280);
   menu.style.left = `${Math.min(Math.max(4, cm.x || 0), maxX)}px`;
   menu.style.top = `${Math.min(Math.max(4, cm.y || 0), maxY)}px`;
+
+  let activeSubmenu: HTMLElement | null = null;
+  const closeSubmenu = () => {
+    if (activeSubmenu) {
+      activeSubmenu.remove();
+      activeSubmenu = null;
+    }
+  };
+
+  const openInsertSubmenu = (anchorBtn: HTMLElement) => {
+    closeSubmenu();
+    const sub = el('div', 'st-ctx-submenu');
+    sub.setAttribute('role', 'menu');
+    sub.setAttribute('aria-label', 'Insert Object');
+
+    const filterWrap = el('div', 'st-ctx-submenu-filter');
+    const filterInput = el('input', 'st-ctx-submenu-input');
+    filterInput.type = 'search';
+    filterInput.placeholder = 'Filter objects...';
+    filterInput.setAttribute('aria-label', 'Filter objects');
+    filterWrap.append(filterInput);
+    sub.append(filterWrap);
+
+    const listEl = el('div', 'st-ctx-submenu-list');
+    sub.append(listEl);
+
+    const classByName = new Map(INSERT_CLASSES.map((c) => [c.name, c]));
+    const orderedClasses = SUBMENU_INSERT_ORDER.map((name) => ({
+      name,
+      spriteIdx: classByName.get(name)?.spriteIdx ?? 0,
+      desc: classByName.get(name)?.desc ?? name,
+    }));
+
+    const renderList = (query: string) => {
+      const q = query.trim().toLowerCase();
+      listEl.innerHTML = '';
+      for (const cls of orderedClasses) {
+        if (q && !cls.name.toLowerCase().includes(q)) continue;
+        const row = el('button', 'st-ctx-item');
+        row.type = 'button';
+        row.setAttribute('role', 'menuitem');
+        row.title = cls.desc;
+        const iconWrap = el('span', 'st-ctx-icon');
+        iconWrap.append(createClassSprite(cls.spriteIdx));
+        row.append(iconWrap, el('span', 'st-ctx-label', cls.name));
+        row.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          closeSubmenu();
+          closeContextMenu(dispatchEvent);
+          dispatchEvent(24, targetId, cls.name);
+        });
+        listEl.append(row);
+      }
+      if (!listEl.childElementCount) {
+        const empty = el('div', 'st-ctx-empty', 'No matching objects');
+        listEl.append(empty);
+      }
+    };
+
+    renderList('');
+    filterInput.addEventListener('input', () => renderList(filterInput.value));
+    filterInput.addEventListener('keydown', (ev) => {
+      ev.stopPropagation();
+      if (ev.key === 'Escape') {
+        closeSubmenu();
+        closeContextMenu(dispatchEvent);
+      }
+    });
+    sub.addEventListener('mousedown', (ev) => ev.stopPropagation());
+
+    const rect = anchorBtn.getBoundingClientRect();
+    const subW = 220;
+    const subH = Math.min(340, window.innerHeight - 16);
+    let left = rect.right - 1;
+    if (left + subW > window.innerWidth - 6) {
+      left = Math.max(4, rect.left - subW + 1);
+    }
+    let top = rect.top - 4;
+    if (top + subH > window.innerHeight - 6) {
+      top = Math.max(4, window.innerHeight - subH - 6);
+    }
+    sub.style.left = `${left}px`;
+    sub.style.top = `${top}px`;
+    sub.style.maxHeight = `${subH}px`;
+
+    container.append(sub);
+    activeSubmenu = sub;
+  };
 
   for (const item of items) {
     if (item.sep) {
@@ -1364,37 +1482,45 @@ export function renderContextMenu(
     const btn = el('button', 'st-ctx-item');
     btn.type = 'button';
     btn.setAttribute('role', 'menuitem');
+    if (item.hasSubmenu) {
+      btn.setAttribute('aria-haspopup', 'menu');
+      btn.classList.add('has-submenu');
+    }
+    const iconWrap = el('span', 'st-ctx-icon');
     if (item.icon) {
       const ico = document.createElement('img');
       ico.src = item.icon;
       ico.alt = '';
       ico.width = 16;
       ico.height = 16;
-      ico.style.flexShrink = '0';
-      ico.style.marginRight = '6px';
-      btn.append(ico);
-    } else {
-      const spacer = el('span');
-      spacer.setAttribute('aria-hidden', 'true');
-      spacer.style.display = 'inline-block';
-      spacer.style.width = '16px';
-      spacer.style.height = '16px';
-      spacer.style.flexShrink = '0';
-      spacer.style.marginRight = '6px';
-      btn.append(spacer);
+      iconWrap.append(ico);
     }
+    btn.append(iconWrap);
     btn.append(el('span', 'st-ctx-label', item.label || ''));
     if (item.shortcut) btn.append(el('span', 'st-ctx-shortcut', item.shortcut));
-    btn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      closeContextMenu(dispatchEvent);
-      item.action?.();
-    });
+    if (item.hasSubmenu) {
+      btn.append(el('span', 'st-ctx-arrow', '▸'));
+      btn.addEventListener('mouseenter', () => openInsertSubmenu(btn));
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openInsertSubmenu(btn);
+      });
+    } else {
+      btn.addEventListener('mouseenter', () => closeSubmenu());
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeSubmenu();
+        closeContextMenu(dispatchEvent);
+        item.action?.();
+      });
+    }
     menu.append(btn);
   }
 
   const onOutside = (ev: MouseEvent) => {
-    if (!menu.contains(ev.target as Node)) {
+    const t = ev.target as Node;
+    if (!menu.contains(t) && (!activeSubmenu || !activeSubmenu.contains(t))) {
+      closeSubmenu();
       closeContextMenu(dispatchEvent);
       document.removeEventListener('mousedown', onOutside, true);
     }

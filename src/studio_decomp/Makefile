@@ -12,7 +12,7 @@ ZIG        := zig
 HOST_CC    := gcc
 CFLAGS     := -std=c11 -O2 -Wall -Wextra -Werror
 WASM_FLAGS := -target wasm32-freestanding -Iwasm_include $(CFLAGS)
-WASM_LD_FLAGS := --no-entry --export-all
+WASM_LD_FLAGS := --no-entry --export-all -z stack-size=2097152
 
 PE_BINARY  ?= /home/dev/.cache/vibeos-roblox-studio/stage/RobloxStudioBeta.exe
 
@@ -48,6 +48,7 @@ MINGW_DIR   := $(BUILD_DIR)/mingw
 WASM_DIR    := $(BUILD_DIR)/wasm
 MINGW_OBJS  := $(patsubst %.c,$(MINGW_DIR)/%.o,$(SRCS))
 WASM_OBJS   := $(patsubst %.c,$(WASM_DIR)/%.o,$(WASM_SRCS))
+WASM_ZIG_OBJ := $(WASM_DIR)/zstd_decompress.o
 WASM_OUT    := studio_decomp.wasm
 VERIFY_BIN  := $(BUILD_DIR)/verify_match
 
@@ -67,8 +68,12 @@ mingw: $(MINGW_OBJS)
 
 wasm: $(WASM_OUT)
 
-$(WASM_OUT): $(WASM_OBJS)
-	$(ZIG) wasm-ld $(WASM_LD_FLAGS) $(WASM_OBJS) -o $(WASM_OUT)
+$(WASM_ZIG_OBJ): zstd_decompress_wasm.zig
+	@mkdir -p $(dir $@)
+	$(ZIG) build-obj -target wasm32-freestanding -O ReleaseSmall -femit-bin=$@ $<
+
+$(WASM_OUT): $(WASM_OBJS) $(WASM_ZIG_OBJ)
+	$(ZIG) wasm-ld $(WASM_LD_FLAGS) $(WASM_OBJS) $(WASM_ZIG_OBJ) -o $(WASM_OUT)
 
 $(VERIFY_BIN): verify_match.c
 	@mkdir -p $(dir $@)

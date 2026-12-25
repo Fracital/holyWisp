@@ -616,6 +616,35 @@ export function bootStudioWasmUi(): void {
   let selectedLivePartId: number | null = null;
   let copiedLivePart: LiveDynPart | null = null;
   let liveChan: BroadcastChannel | null = null;
+  let liveTelemetryDpr: number | null = null;
+  let liveTelemetryW = 0;
+  let liveTelemetryH = 0;
+  let liveTelemetryDrsOff = true;
+  let liveTelemetryStage = 'idle';
+
+  function formatTelemetryDpr(dpr: number): string {
+    return Number.isInteger(dpr) ? String(dpr) : dpr.toFixed(2).replace(/\.?0+$/, '');
+  }
+
+  function updateTelemetryPill(): void {
+    const el = document.getElementById('st-telemetry-pill');
+    if (!el) return;
+    const dprText = liveTelemetryDpr !== null ? `${formatTelemetryDpr(liveTelemetryDpr)}x` : '—';
+    const dimText = liveTelemetryW > 0 && liveTelemetryH > 0 ? `${liveTelemetryW}x${liveTelemetryH}` : '—';
+    const drsText = liveTelemetryDrsOff ? 'off' : 'on';
+    const stageText = liveTelemetryStage || 'idle';
+    el.textContent = `DPR ${dprText} | ${dimText} | DRS ${drsText} | ${stageText}`;
+    el.style.opacity = playMode ? '0.92' : '0.6';
+  }
+
+  function resetTelemetryPill(): void {
+    liveTelemetryDpr = null;
+    liveTelemetryW = 0;
+    liveTelemetryH = 0;
+    liveTelemetryDrsOff = true;
+    liveTelemetryStage = 'idle';
+    updateTelemetryPill();
+  }
 
   const EDIT_SYNC_EXCLUDED_NAMES = new Set([
     'Baseplate',
@@ -719,6 +748,21 @@ export function bootStudioWasmUi(): void {
               void pollLiveRoom();
             }
           }
+        }
+      } else if (msg.type === 'play_frame_stage' && playMode) {
+        const stage = typeof msg.stage === 'string' ? msg.stage.trim() : '';
+        if (stage === 'display_metrics') {
+          const dpr = Number(msg.dpr);
+          const cw = Number(msg.canvasW);
+          const ch = Number(msg.canvasH);
+          if (Number.isFinite(dpr) && dpr > 0) liveTelemetryDpr = dpr;
+          if (Number.isFinite(cw) && cw > 0) liveTelemetryW = Math.round(cw);
+          if (Number.isFinite(ch) && ch > 0) liveTelemetryH = Math.round(ch);
+          if (typeof msg.drsDisabled === 'boolean') liveTelemetryDrsOff = msg.drsDisabled;
+          updateTelemetryPill();
+        } else if (stage) {
+          liveTelemetryStage = stage;
+          updateTelemetryPill();
         }
       }
     });
@@ -1230,6 +1274,7 @@ export function bootStudioWasmUi(): void {
         <div class="st-cmdbar" id="st-cmdbar">
           <span class="st-cmdbar-prompt">&gt;</span>
           <input type="text" class="st-cmdbar-input" id="st-cmdbar-input" placeholder="Run a command" autocomplete="off" />
+          <span class="st-telemetry-pill" id="st-telemetry-pill" style="flex:0 0 auto;font-family:var(--st-mono);font-size:10px;line-height:16px;padding:0 6px;border-radius:3px;border:1px solid var(--st-dock-title-border);color:var(--st-muted);opacity:0.6;white-space:nowrap;user-select:none;" title="Viewport display telemetry">DPR — | — | DRS off | idle</span>
         </div>
       </section>
 
@@ -2107,6 +2152,9 @@ export function bootStudioWasmUi(): void {
       clearOutputEntries();
     }
     playMode = true;
+    viewportWrap.classList.toggle('is-playing', true);
+    liveTelemetryStage = 'booting';
+    updateTelemetryPill();
     const pid = Number(activePlaceId) > 0 ? activePlaceId : '1818';
     const placeName = state?.placeTitle || 'Baseplate';
     const src = `/play-frame?placeId=${encodeURIComponent(pid)}&placeName=${encodeURIComponent(placeName)}&roomId=studio-${encodeURIComponent(pid)}&embed=studio`;
@@ -2140,7 +2188,9 @@ export function bootStudioWasmUi(): void {
 
   function stopPlayViewport(): void {
     playMode = false;
+    viewportWrap.classList.toggle('is-playing', false);
     clearLiveRoomState();
+    resetTelemetryPill();
     if (playIframe) {
       playIframe.remove();
       playIframe = null;
@@ -2944,8 +2994,8 @@ export function bootStudioWasmUi(): void {
         maxZ: number,
         step: number,
       ) => {
-        ctx.strokeStyle = st.theme === 'dark' ? 'rgba(200,220,255,0.14)' : 'rgba(255,255,255,0.28)';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = st.theme === 'dark' ? 'rgba(200,220,255,0.07)' : 'rgba(0,0,0,0.09)';
+        ctx.lineWidth = 0.75;
         ctx.beginPath();
         const startX = Math.floor(Math.max(minX, cam.x - 160) / step) * step;
         const endX = Math.ceil(Math.min(maxX, cam.x + 160) / step) * step;
@@ -2972,10 +3022,89 @@ export function bootStudioWasmUi(): void {
         ctx.stroke();
       };
 
+      const drawPartStuds = (p: StudioPart, isBase: boolean, light: number) => {
+        const hy = p.sy * 0.5;
+        const topY = p.y + hy;
+        if (cam.y <= topY + 0.05) return;
+        const hx = p.sx * 0.5;
+        const hz = p.sz * 0.5;
+        const segs = 8;
+        const rad = 0.27;
+        const elev = 0.08;
+        const drawSingleStud = (sx: number, szPos: number, fillStyle: string, strokeStyle: string, alpha: number) => {
+          const centerCam = toCam({ x: sx, y: topY + elev, z: szPos });
+          if (centerCam.z <= 0.35 || centerCam.z > 65) return;
+          ctx.globalAlpha = alpha;
+          ctx.beginPath();
+          let started = false;
+          for (let i = 0; i < segs; i++) {
+            const ang = (i / segs) * Math.PI * 2;
+            const c = toCam({
+              x: sx + Math.cos(ang) * rad,
+              y: topY + elev,
+              z: szPos + Math.sin(ang) * rad,
+            });
+            if (c.z <= 0.2) return;
+            const sp = projectCam(c);
+            if (!started) {
+              ctx.moveTo(sp.x, sp.y);
+              started = true;
+            } else {
+              ctx.lineTo(sp.x, sp.y);
+            }
+          }
+          ctx.closePath();
+          ctx.fillStyle = fillStyle;
+          ctx.fill();
+          ctx.strokeStyle = strokeStyle;
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+        };
+
+        const studFill = shadeRgb(p.r, p.g, p.b, Math.min(1.25, light * 1.12));
+        const studRim = 'rgba(0,0,0,0.22)';
+        const prevAlpha = ctx.globalAlpha;
+
+        if (!isBase) {
+          const dist = Math.hypot(p.x - cam.x, topY - cam.y, p.z - cam.z);
+          if (dist >= 65) return;
+          const nx = Math.max(1, Math.round(p.sx));
+          const nz = Math.max(1, Math.round(p.sz));
+          if (nx * nz > 256) return;
+          const stepX = p.sx / nx;
+          const stepZ = p.sz / nz;
+          for (let ix = 0; ix < nx; ix++) {
+            const wx = p.x - hx + (ix + 0.5) * stepX;
+            for (let iz = 0; iz < nz; iz++) {
+              const wz = p.z - hz + (iz + 0.5) * stepZ;
+              drawSingleStud(wx, wz, studFill, studRim, prevAlpha);
+            }
+          }
+        } else {
+          const focusX = Math.max(p.x - hx + 12, Math.min(p.x + hx - 12, cam.x + basis.forward.x * 16));
+          const focusZ = Math.max(p.z - hz + 12, Math.min(p.z + hz - 12, cam.z + basis.forward.z * 16));
+          const baseX = Math.floor(focusX);
+          const baseZ = Math.floor(focusZ);
+          for (let dx = -12; dx <= 12; dx++) {
+            const wx = baseX + dx + 0.5;
+            if (wx < p.x - hx + 0.5 || wx > p.x + hx - 0.5) continue;
+            for (let dz = -12; dz <= 12; dz++) {
+              const wz = baseZ + dz + 0.5;
+              if (wz < p.z - hz + 0.5 || wz > p.z + hz - 0.5) continue;
+              const d = Math.hypot(wx - cam.x, topY - cam.y, wz - cam.z);
+              if (d > 28) continue;
+              const fade = Math.max(0.08, Math.min(1, 1 - (d - 10) / 18));
+              drawSingleStud(wx, wz, studFill, studRim, prevAlpha * fade * 0.72);
+            }
+          }
+        }
+        ctx.globalAlpha = prevAlpha;
+      };
+
       let drewBaseplateGrid = false;
       const sun = norm3({ x: 0.45, y: 0.8, z: 0.4 });
       const picked: typeof lastPickedBounds = [];
-      let selectedCenter: ScreenPt | null = null;
+      let selectedPart: StudioPart | null = null;
 
       const RENDERABLE_CLASSES = new Set([
         'Part', 'WedgePart', 'CornerWedgePart', 'TrussPart', 'MeshPart',
@@ -3009,7 +3138,7 @@ export function bootStudioWasmUi(): void {
             ctx.strokeStyle = '#008bea';
             ctx.lineWidth = 2;
             ctx.stroke();
-            selectedCenter = c;
+            selectedPart = p;
           }
           picked.push({ id: p.id, minX: c.x - rad, minY: c.y - rad, maxX: c.x + rad, maxY: c.y + rad, depth: c.depth });
           continue;
@@ -3080,10 +3209,16 @@ export function bootStudioWasmUi(): void {
           }
         }
 
-        // Render stud grid directly on top of the Baseplate slab (near-plane clipped)
+        // Render subtle stud grid and classic brick studs on top faces
         if (isBase && !drewBaseplateGrid) {
           drewBaseplateGrid = true;
           drawGridOnPlane(p.y + hy + 0.02, p.x - hx, p.x + hx, p.z - hz, p.z + hz, 8);
+        }
+        const topLight = isBase
+          ? 0.62 + Math.max(0, dot3({ x: 0, y: 1, z: 0 }, sun)) * 0.42
+          : 0.52 + Math.max(0, dot3({ x: 0, y: 1, z: 0 }, sun)) * 0.56;
+        if (p.className === 'Part' || p.className === 'SpawnLocation' || p.className === 'Seat' || p.className === 'VehicleSeat') {
+          drawPartStuds(p, isBase, topLight);
         }
 
         // SpawnLocation subtle top emblem
@@ -3103,7 +3238,7 @@ export function bootStudioWasmUi(): void {
           picked.push({ id: p.id, minX, minY, maxX, maxY, depth: (minX + maxX) * 0 });
         }
         if (isSel) {
-          selectedCenter = project({ x: p.x, y: p.y, z: p.z });
+          selectedPart = p;
         }
       }
       if (!drewBaseplateGrid) {
@@ -3113,42 +3248,235 @@ export function bootStudioWasmUi(): void {
 
       lastPickedBounds = picked;
 
-      // Transform gizmo overlay on selected part
-      if (selectedCenter && st.gizmoTool && st.gizmoTool > 0) {
-        const cx = selectedCenter.x;
-        const cy = selectedCenter.y;
-        const arm = 44;
-        const axes = [
-          { x: cx + arm, y: cy, color: '#e0423f' },
-          { x: cx, y: cy - arm, color: '#39b54a' },
-          { x: cx - arm * 0.68, y: cy + arm * 0.42, color: '#2b82e3' },
+      // Real 3D Transform Gizmo + Selection Box
+      if (selectedPart) {
+        const sp = selectedPart;
+        const shx = sp.sx * 0.5;
+        const shy = sp.sy * 0.5;
+        const shz = sp.sz * 0.5;
+        const boxVerts: Vec3[] = [
+          { x: sp.x - shx, y: sp.y - shy, z: sp.z - shz },
+          { x: sp.x + shx, y: sp.y - shy, z: sp.z - shz },
+          { x: sp.x + shx, y: sp.y + shy, z: sp.z - shz },
+          { x: sp.x - shx, y: sp.y + shy, z: sp.z - shz },
+          { x: sp.x - shx, y: sp.y - shy, z: sp.z + shz },
+          { x: sp.x + shx, y: sp.y - shy, z: sp.z + shz },
+          { x: sp.x + shx, y: sp.y + shy, z: sp.z + shz },
+          { x: sp.x - shx, y: sp.y + shy, z: sp.z + shz },
         ];
-        if (st.gizmoTool === 3) {
-          // Rotate rings
-          ctx.lineWidth = 2.5;
-          axes.forEach((a, i) => {
-            ctx.strokeStyle = a.color;
-            ctx.beginPath();
-            ctx.ellipse(cx, cy, i === 1 ? 38 : 26, i === 0 ? 38 : 22, i * 0.7, 0, Math.PI * 2);
-            ctx.stroke();
-          });
-        } else {
-          axes.forEach((a) => {
-            ctx.strokeStyle = a.color;
-            ctx.fillStyle = a.color;
-            ctx.lineWidth = 3;
-            ctx.beginPath();
-            ctx.moveTo(cx, cy);
-            ctx.lineTo(a.x, a.y);
-            ctx.stroke();
-            if (st.gizmoTool === 2) {
-              ctx.fillRect(a.x - 4, a.y - 4, 8, 8);
-            } else {
-              ctx.beginPath();
-              ctx.arc(a.x, a.y, 4.5, 0, Math.PI * 2);
-              ctx.fill();
+        const boxCam = boxVerts.map(toCam);
+        const boxEdges: [number, number][] = [
+          [0, 1], [1, 2], [2, 3], [3, 0],
+          [4, 5], [5, 6], [6, 7], [7, 4],
+          [0, 4], [1, 5], [2, 6], [3, 7],
+        ];
+        ctx.strokeStyle = '#00a2ff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (const [ia, ib] of boxEdges) {
+          const seg = clipSegNear(boxCam[ia], boxCam[ib]);
+          if (!seg) continue;
+          const pa = projectCam(seg[0]);
+          const pb = projectCam(seg[1]);
+          ctx.moveTo(pa.x, pa.y);
+          ctx.lineTo(pb.x, pb.y);
+        }
+        ctx.stroke();
+
+        if (st.gizmoTool && st.gizmoTool > 0) {
+          const centerWorld: Vec3 = { x: sp.x, y: sp.y, z: sp.z };
+          const dist = Math.max(2, Math.hypot(sp.x - cam.x, sp.y - cam.y, sp.z - cam.z));
+          const arm = Math.max(2.6, dist * 0.16);
+          const hexToRgb = (hex: string): [number, number, number] => [
+            parseInt(hex.slice(1, 3), 16),
+            parseInt(hex.slice(3, 5), 16),
+            parseInt(hex.slice(5, 7), 16),
+          ];
+
+          const axes3d: { dir: Vec3; up: Vec3; right: Vec3; ext: number; color: string }[] = [
+            { dir: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 }, right: { x: 0, y: 0, z: 1 }, ext: shx, color: '#e03c31' },
+            { dir: { x: -1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 }, right: { x: 0, y: 0, z: -1 }, ext: shx, color: '#e03c31' },
+            { dir: { x: 0, y: 1, z: 0 }, up: { x: 0, y: 0, z: 1 }, right: { x: 1, y: 0, z: 0 }, ext: shy, color: '#3cb34a' },
+            { dir: { x: 0, y: -1, z: 0 }, up: { x: 0, y: 0, z: -1 }, right: { x: 1, y: 0, z: 0 }, ext: shy, color: '#3cb34a' },
+            { dir: { x: 0, y: 0, z: 1 }, up: { x: 0, y: 1, z: 0 }, right: { x: -1, y: 0, z: 0 }, ext: shz, color: '#2b7de9' },
+            { dir: { x: 0, y: 0, z: -1 }, up: { x: 0, y: 1, z: 0 }, right: { x: 1, y: 0, z: 0 }, ext: shz, color: '#2b7de9' },
+          ];
+
+          if (st.gizmoTool === 1) {
+            // Move tool: 6 world-space 3D shafts with shaded 8-sided 3D cones
+            const sortedAxes = axes3d
+              .map((a) => {
+                const baseStart: Vec3 = {
+                  x: centerWorld.x + a.dir.x * a.ext,
+                  y: centerWorld.y + a.dir.y * a.ext,
+                  z: centerWorld.z + a.dir.z * a.ext,
+                };
+                const baseEnd: Vec3 = {
+                  x: baseStart.x + a.dir.x * arm,
+                  y: baseStart.y + a.dir.y * arm,
+                  z: baseStart.z + a.dir.z * arm,
+                };
+                const tip: Vec3 = {
+                  x: baseEnd.x + a.dir.x * (arm * 0.42),
+                  y: baseEnd.y + a.dir.y * (arm * 0.42),
+                  z: baseEnd.z + a.dir.z * (arm * 0.42),
+                };
+                return { a, baseStart, baseEnd, tip, depth: toCam(tip).z };
+              })
+              .sort((x, y) => y.depth - x.depth);
+
+            for (const { a, baseStart, baseEnd, tip } of sortedAxes) {
+              const seg = clipSegNear(toCam(baseStart), toCam(baseEnd));
+              if (seg) {
+                const p0 = projectCam(seg[0]);
+                const p1 = projectCam(seg[1]);
+                ctx.strokeStyle = a.color;
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.moveTo(p0.x, p0.y);
+                ctx.lineTo(p1.x, p1.y);
+                ctx.stroke();
+              }
+              const tipCam = toCam(tip);
+              if (tipCam.z <= 0.25) continue;
+              const tipPt = projectCam(tipCam);
+              const coneRad = arm * 0.16;
+              const sides = 8;
+              const [cr, cg, cb] = hexToRgb(a.color);
+              const tris: { p1: ScreenPt; p2: ScreenPt; d: number; shade: number }[] = [];
+              for (let i = 0; i < sides; i++) {
+                const t0 = (i / sides) * Math.PI * 2;
+                const t1 = ((i + 1) / sides) * Math.PI * 2;
+                const tm = (t0 + t1) * 0.5;
+                const v0: Vec3 = {
+                  x: baseEnd.x + (a.right.x * Math.cos(t0) + a.up.x * Math.sin(t0)) * coneRad,
+                  y: baseEnd.y + (a.right.y * Math.cos(t0) + a.up.y * Math.sin(t0)) * coneRad,
+                  z: baseEnd.z + (a.right.z * Math.cos(t0) + a.up.z * Math.sin(t0)) * coneRad,
+                };
+                const v1: Vec3 = {
+                  x: baseEnd.x + (a.right.x * Math.cos(t1) + a.up.x * Math.sin(t1)) * coneRad,
+                  y: baseEnd.y + (a.right.y * Math.cos(t1) + a.up.y * Math.sin(t1)) * coneRad,
+                  z: baseEnd.z + (a.right.z * Math.cos(t1) + a.up.z * Math.sin(t1)) * coneRad,
+                };
+                const c0 = toCam(v0);
+                const c1 = toCam(v1);
+                if (c0.z <= 0.2 || c1.z <= 0.2) continue;
+                const fn = norm3({
+                  x: a.dir.x * 0.45 + a.right.x * Math.cos(tm) + a.up.x * Math.sin(tm),
+                  y: a.dir.y * 0.45 + a.right.y * Math.cos(tm) + a.up.y * Math.sin(tm),
+                  z: a.dir.z * 0.45 + a.right.z * Math.cos(tm) + a.up.z * Math.sin(tm),
+                });
+                const lit = 0.62 + Math.max(0, dot3(fn, sun)) * 0.5;
+                tris.push({
+                  p1: projectCam(c0),
+                  p2: projectCam(c1),
+                  d: (tipCam.z + c0.z + c1.z) / 3,
+                  shade: lit,
+                });
+              }
+              tris.sort((x, y) => y.d - x.d);
+              for (const tr of tris) {
+                ctx.fillStyle = shadeRgb(cr, cg, cb, tr.shade);
+                ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+                ctx.lineWidth = 0.6;
+                ctx.beginPath();
+                ctx.moveTo(tipPt.x, tipPt.y);
+                ctx.lineTo(tr.p1.x, tr.p1.y);
+                ctx.lineTo(tr.p2.x, tr.p2.y);
+                ctx.closePath();
+                ctx.fill();
+                ctx.stroke();
+              }
             }
-          });
+          } else if (st.gizmoTool === 2) {
+            // Scale tool: 6 face-centered 3D shaded spheres with stems
+            const sortedHandles = axes3d
+              .map((a) => {
+                const start: Vec3 = {
+                  x: centerWorld.x + a.dir.x * a.ext,
+                  y: centerWorld.y + a.dir.y * a.ext,
+                  z: centerWorld.z + a.dir.z * a.ext,
+                };
+                const ball: Vec3 = {
+                  x: start.x + a.dir.x * 1.4,
+                  y: start.y + a.dir.y * 1.4,
+                  z: start.z + a.dir.z * 1.4,
+                };
+                return { a, start, ball, depth: toCam(ball).z };
+              })
+              .sort((x, y) => y.depth - x.depth);
+
+            for (const { a, start, ball } of sortedHandles) {
+              const seg = clipSegNear(toCam(start), toCam(ball));
+              if (seg) {
+                const p0 = projectCam(seg[0]);
+                const p1 = projectCam(seg[1]);
+                ctx.strokeStyle = a.color;
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(p0.x, p0.y);
+                ctx.lineTo(p1.x, p1.y);
+                ctx.stroke();
+              }
+              const bc = toCam(ball);
+              if (bc.z <= 0.25) continue;
+              const bp = projectCam(bc);
+              const rad = Math.max(5, Math.min(12, (0.45 * focal) / bc.z));
+              const [cr, cg, cb] = hexToRgb(a.color);
+              const grad = ctx.createRadialGradient(bp.x - rad * 0.32, bp.y - rad * 0.32, rad * 0.1, bp.x, bp.y, rad);
+              grad.addColorStop(0, shadeRgb(cr, cg, cb, 1.35));
+              grad.addColorStop(0.65, shadeRgb(cr, cg, cb, 0.98));
+              grad.addColorStop(1, shadeRgb(cr, cg, cb, 0.55));
+              ctx.fillStyle = grad;
+              ctx.beginPath();
+              ctx.arc(bp.x, bp.y, rad, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.strokeStyle = 'rgba(0,0,0,0.32)';
+              ctx.lineWidth = 0.9;
+              ctx.stroke();
+            }
+          } else if (st.gizmoTool === 3) {
+            // Rotate tool: 3 true 3D circles (YZ red, XZ green, XY blue)
+            const ringRad = Math.max(shx, shy, shz) + arm * 0.55;
+            const centerDepth = toCam(centerWorld).z;
+            const rings: { u: Vec3; v: Vec3; color: string }[] = [
+              { u: { x: 0, y: 1, z: 0 }, v: { x: 0, y: 0, z: 1 }, color: '#e03c31' },
+              { u: { x: 1, y: 0, z: 0 }, v: { x: 0, y: 0, z: 1 }, color: '#3cb34a' },
+              { u: { x: 1, y: 0, z: 0 }, v: { x: 0, y: 1, z: 0 }, color: '#2b7de9' },
+            ];
+            const segCount = 48;
+            for (const r of rings) {
+              for (let i = 0; i < segCount; i++) {
+                const t0 = (i / segCount) * Math.PI * 2;
+                const t1 = ((i + 1) / segCount) * Math.PI * 2;
+                const w0: Vec3 = {
+                  x: centerWorld.x + (r.u.x * Math.cos(t0) + r.v.x * Math.sin(t0)) * ringRad,
+                  y: centerWorld.y + (r.u.y * Math.cos(t0) + r.v.y * Math.sin(t0)) * ringRad,
+                  z: centerWorld.z + (r.u.z * Math.cos(t0) + r.v.z * Math.sin(t0)) * ringRad,
+                };
+                const w1: Vec3 = {
+                  x: centerWorld.x + (r.u.x * Math.cos(t1) + r.v.x * Math.sin(t1)) * ringRad,
+                  y: centerWorld.y + (r.u.y * Math.cos(t1) + r.v.y * Math.sin(t1)) * ringRad,
+                  z: centerWorld.z + (r.u.z * Math.cos(t1) + r.v.z * Math.sin(t1)) * ringRad,
+                };
+                const c0 = toCam(w0);
+                const c1 = toCam(w1);
+                const seg = clipSegNear(c0, c1);
+                if (!seg) continue;
+                const p0 = projectCam(seg[0]);
+                const p1 = projectCam(seg[1]);
+                const isFront = (seg[0].z + seg[1].z) * 0.5 <= centerDepth + 0.05;
+                ctx.globalAlpha = isFront ? 0.95 : 0.35;
+                ctx.strokeStyle = r.color;
+                ctx.lineWidth = isFront ? 2.6 : 1.6;
+                ctx.beginPath();
+                ctx.moveTo(p0.x, p0.y);
+                ctx.lineTo(p1.x, p1.y);
+                ctx.stroke();
+              }
+            }
+            ctx.globalAlpha = 1;
+          }
         }
       }
 
