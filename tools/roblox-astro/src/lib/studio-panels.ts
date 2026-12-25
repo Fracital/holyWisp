@@ -119,6 +119,33 @@ interface ReflectionClassMeta {
   order: string;
 }
 
+interface StudioApiPropDef {
+  name: string;
+  type: string;
+  type_category: string;
+  category?: string;
+  default?: string;
+  readonly?: boolean;
+  deprecated?: boolean;
+}
+
+interface StudioApiBridge {
+  getInstance(id: number): unknown;
+  getInstanceByPath(path: string): unknown;
+  getProperty(instance: unknown, name: string): unknown;
+  setProperty(instance: unknown, name: string, value: unknown): boolean;
+  getProperties?(className: string): StudioApiPropDef[];
+  getClass?(className: string): { name: string; category?: string; summary?: string } | null;
+  Enums?: Record<string, Record<string, { name?: string; Name?: string; value?: number; Value?: number }>>;
+  getLastError?: () => string | null;
+  datatypes?: {
+    Vector3?: new (x: number, y: number, z: number) => unknown;
+    Color3?: {
+      fromRGB?: (r: number, g: number, b: number) => unknown;
+    };
+  };
+}
+
 interface LuauVmWindow extends Window {
   __luauVm?: {
     ok?: boolean;
@@ -136,6 +163,7 @@ interface LuauVmWindow extends Window {
       method?: string;
     }>;
   };
+  __studioApi?: StudioApiBridge;
   __studioSelectedPath?: string;
 }
 
@@ -1286,14 +1314,85 @@ function classifyPropertyCategory(propName: string): string {
   return 'Behavior';
 }
 
-function buildPropertyEntries(node: StudioTreeNode): StudioPropertyEntry[] {
+function extractColor3(val: unknown): StudioColor3 | null {
+  if (!val || typeof val !== 'object') return null;
+  const o = val as Record<string, unknown>;
+  if (typeof o.r === 'number' && typeof o.g === 'number' && typeof o.b === 'number') {
+    return { r: o.r, g: o.g, b: o.b };
+  }
+  if (typeof o.R === 'number' && typeof o.G === 'number' && typeof o.B === 'number') {
+    return { r: o.R, g: o.G, b: o.B };
+  }
+  return null;
+}
+
+function extractVector3(val: unknown): StudioVector3 | null {
+  if (!val || typeof val !== 'object') return null;
+  const o = val as Record<string, unknown>;
+  if (typeof o.x === 'number' && typeof o.y === 'number' && typeof o.z === 'number') {
+    return { x: o.x, y: o.y, z: o.z };
+  }
+  if (typeof o.X === 'number' && typeof o.Y === 'number' && typeof o.Z === 'number') {
+    return { x: o.X, y: o.Y, z: o.Z };
+  }
+  return null;
+}
+
+function extractEnumName(val: unknown): string {
+  if (typeof val === 'string') return val;
+  if (val && typeof val === 'object') {
+    const o = val as Record<string, unknown>;
+    if (typeof o.Name === 'string') return o.Name;
+    if (typeof o.name === 'string') return o.name;
+  }
+  return val === null || val === undefined ? '' : String(val);
+}
+
+function resolveLiveApiInstance(api: StudioApiBridge | undefined, node: StudioTreeNode): unknown | null {
+  if (!api) return null;
+  try {
+    if (typeof node.viewportId === 'number') {
+      const byId = api.getInstance(node.viewportId);
+      if (byId) return byId;
+    }
+    const candidates = [
+      node.path,
+      node.path.replace(/^game\./, ''),
+      node.path.replace(/\//g, '.'),
+      node.path.replace(/^game\./, '').replace(/\//g, '.'),
+    ];
+    for (const c of candidates) {
+      if (!c) continue;
+      const hit = api.getInstanceByPath(c);
+      if (hit) return hit;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+interface ResolvedPropertySet {
+  entries: StudioPropertyEntry[];
+  source: 'live-api' | 'metadata-fallback';
+  liveInstance: unknown | null;
+}
+
+function buildPropertyEntries(node: StudioTreeNode, api?: StudioApiBridge): ResolvedPropertySet {
   const entries: StudioPropertyEntry[] = [];
   const seen = new Set<string>();
+  const liveInstance = resolveLiveApiInstance(api, node);
 
-  const pushProp = (name: string, val: unknown, forceReadonly = false) => {
+  const pushProp = (
+    name: string,
+    val: unknown,
+    forceReadonly = false,
+    explicitCategory?: string,
+    explicitEnumValues?: string[]
+  ) => {
     if (seen.has(name)) return;
     seen.add(name);
-    const category = classifyPropertyCategory(name);
+    const category = explicitCategory || classifyPropertyCategory(name);
     const isReadonly =
       forceReadonly ||
       name === 'ClassName' ||
@@ -1305,37 +1404,80 @@ function buildPropertyEntries(node: StudioTreeNode): StudioPropertyEntry[] {
         name,
         category,
         kind: 'readonly',
-        value: val === null || val === undefined ? 'nil' : String(val),
+        value: val === null || val === undefined ? 'nil' : extractEnumName(val),
         readonly: true,
       });
       return;
     }
 
-    if (isColor3(val)) {
-      entries.push({ name, category, kind: 'color3', value: { ...val } });
-    } else if (isVector3(val)) {
-      entries.push({ name, category, kind: 'vector3', value: { ...val } });
+    const c3 = extractColor3(val);
+    const v3 = extractVector3(val);
+    const enumOpts =
+      explicitEnumValues && explicitEnumValues.length > 0
+        ? explicitEnumValues
+        : Object.prototype.hasOwnProperty.call(ENUM_OPTIONS, name)
+          ? ENUM_OPTIONS[name]
+          : undefined;
+
+    if (c3) {
+      entries.push({ name, category, kind: 'color3', value: c3 });
+    } else if (v3) {
+      entries.push({ name, category, kind: 'vector3', value: v3 });
     } else if (typeof val === 'boolean') {
       entries.push({ name, category, kind: 'boolean', value: val });
     } else if (typeof val === 'number') {
       entries.push({ name, category, kind: 'number', value: val });
-    } else if (typeof val === 'string' && Object.prototype.hasOwnProperty.call(ENUM_OPTIONS, name)) {
+    } else if (enumOpts) {
       entries.push({
         name,
         category,
         kind: 'enum',
-        value: val,
-        enumValues: ENUM_OPTIONS[name],
+        value: extractEnumName(val),
+        enumValues: enumOpts,
       });
     } else {
       entries.push({
         name,
         category,
         kind: 'string',
-        value: val === null || val === undefined ? '' : String(val),
+        value: val === null || val === undefined ? '' : extractEnumName(val),
       });
     }
   };
+
+  if (api && liveInstance) {
+    const liveName = api.getProperty(liveInstance, 'Name');
+    const liveClass = api.getProperty(liveInstance, 'ClassName');
+    const liveParent = api.getProperty(liveInstance, 'Parent');
+    pushProp('Name', liveName ?? node.name, false, 'Data');
+    pushProp('ClassName', liveClass ?? node.className, true, 'Data');
+    pushProp('Parent', liveParent ? extractEnumName(liveParent) : (node.parentPath ?? 'nil'), true, 'Data');
+
+    const metaProps = api.getProperties ? api.getProperties(node.className) : [];
+    const maxProps = 128;
+    let added = 0;
+    for (const def of metaProps) {
+      if (added >= maxProps) break;
+      if (def.deprecated || seen.has(def.name)) continue;
+      if (def.type_category === 'Class') continue;
+      const liveVal = api.getProperty(liveInstance, def.name);
+      if (liveVal === undefined) continue;
+      let enumValues: string[] | undefined;
+      if (def.type_category === 'Enum' && api.Enums && api.Enums[def.type]) {
+        enumValues = Object.keys(api.Enums[def.type]);
+      }
+      pushProp(def.name, liveVal, Boolean(def.readonly), def.category || undefined, enumValues);
+      added++;
+    }
+
+    for (const [k, v] of Object.entries(node.properties)) {
+      if (classifyPropertyCategory(k) === 'Recovered Provenance') {
+        pushProp(k, v, true, 'Recovered Provenance');
+      }
+    }
+
+    return { entries, source: 'live-api', liveInstance };
+  }
 
   pushProp('Name', node.name, false);
   pushProp('ClassName', node.className, true);
@@ -1346,7 +1488,7 @@ function buildPropertyEntries(node: StudioTreeNode): StudioPropertyEntry[] {
     pushProp(k, v, false);
   }
 
-  return entries;
+  return { entries, source: 'metadata-fallback', liveInstance: null };
 }
 
 export function mountStudioPanels(
@@ -1695,7 +1837,101 @@ export function mountStudioPanels(
     );
   }
 
-  /* Explorer tree rendering */
+interface RawExplorerTreeManifest {
+  source?: string;
+  package_count?: number;
+  node_count?: number;
+  packages?: Record<string, number>;
+  nodes?: Array<{
+    id: number;
+    parentId: number | null;
+    name: string;
+    className: string;
+    path?: string;
+    instancePath?: string;
+    container?: string;
+  }>;
+}
+
+/* Convert rebuild/explorer-tree.json (16,089 RBXM nodes) into StudioTreeNode roots in O(N) */
+function buildNodesFromExplorerManifest(
+  manifest: RawExplorerTreeManifest,
+  mountParentPath = 'game.CorePackages'
+): StudioTreeNode[] {
+  const rawNodes = Array.isArray(manifest.nodes) ? manifest.nodes : [];
+  if (rawNodes.length === 0) return [];
+
+  const byId = new Map<number, StudioTreeNode>();
+  const roots: StudioTreeNode[] = [];
+
+  for (let i = 0; i < rawNodes.length; i++) {
+    const r = rawNodes[i];
+    const name = String(r.name || 'Instance');
+    const className = String(r.className || 'Instance');
+    const instPath = String(r.instancePath || r.path || name);
+    const fullPath = `${mountParentPath}.${instPath.replace(/\//g, '.')}`;
+    let matchedScript: StudioScriptInfo | undefined;
+    if (instPath.endsWith('PropertiesPlugin/Bin/Common/pluginType') || instPath.endsWith('Bin/Common/pluginType')) {
+      matchedScript = RECOVERED_SCRIPTS.PropertiesPluginType;
+    } else if (instPath.endsWith('UIEditor/Plugin/Analytics') || instPath.endsWith('Plugin/Analytics')) {
+      matchedScript = RECOVERED_SCRIPTS.UIEditorAnalytics;
+    } else if (instPath.endsWith('HotModuleReplacement/Bin/Common/defineLuaFlags')) {
+      matchedScript = RECOVERED_SCRIPTS.HotModuleReplacementFlags;
+    } else if (instPath.endsWith('Modules/Common/AvatarChatConstants')) {
+      matchedScript = RECOVERED_SCRIPTS.AvatarChatConstants;
+    }
+
+    const node: StudioTreeNode = {
+      id: `rbxm-${r.id}`,
+      name,
+      className,
+      path: fullPath,
+      parentPath: mountParentPath,
+      children: [],
+      properties: {
+        Name: name,
+        ClassName: className,
+        Archivable: true,
+        InstancePath: instPath,
+        ...(r.container ? { ArtifactPath: r.container } : {}),
+      },
+      script: matchedScript,
+      viewportId: typeof r.id === 'number' ? r.id : undefined,
+    };
+    byId.set(r.id, node);
+  }
+
+  for (let i = 0; i < rawNodes.length; i++) {
+    const r = rawNodes[i];
+    const node = byId.get(r.id);
+    if (!node) continue;
+    if (r.parentId !== null && r.parentId !== undefined) {
+      const parent = byId.get(r.parentId);
+      if (parent && parent !== node) {
+        node.parentPath = parent.path;
+        parent.children.push(node);
+        continue;
+      }
+    }
+    node.parentPath = mountParentPath;
+    roots.push(node);
+  }
+
+  return roots;
+}
+
+/* Explorer tree rendering (virtualized viewport window; never renders 16k rows eagerly) */
+  interface VisibleExplorerRow {
+    node: StudioTreeNode;
+    depth: number;
+    hasChildren: boolean;
+    expanded: boolean;
+  }
+
+  const EXP_ROW_HEIGHT = 20;
+  const EXP_OVERSCAN = 14;
+  let visibleRows: VisibleExplorerRow[] = [];
+
   function nodeMatchesFilter(node: StudioTreeNode, query: string): boolean {
     if (!query) return true;
     if (
@@ -1708,65 +1944,98 @@ export function mountStudioPanels(
     return node.children.some((c) => nodeMatchesFilter(c, query));
   }
 
+  function renderExplorerWindow(): void {
+    const total = visibleRows.length;
+    expTreeEl.setAttribute('data-total-instances', String(nodeByPath.size));
+    expTreeEl.setAttribute('data-visible-rows', String(total));
+
+    if (total === 0) {
+      expTreeEl.setAttribute('data-rendered-rows', '0');
+      expTreeEl.innerHTML = `<div class="sp-empty">No instances match "${escapeHtml(explorerFilter)}".</div>`;
+      return;
+    }
+
+    const viewHeight = expTreeEl.clientHeight || 420;
+    const scrollTop = expTreeEl.scrollTop || 0;
+    const startIdx = Math.max(0, Math.floor(scrollTop / EXP_ROW_HEIGHT) - EXP_OVERSCAN);
+    const endIdx = Math.min(total, Math.ceil((scrollTop + viewHeight) / EXP_ROW_HEIGHT) + EXP_OVERSCAN);
+    const topPad = startIdx * EXP_ROW_HEIGHT;
+    const totalHeight = total * EXP_ROW_HEIGHT;
+
+    expTreeEl.setAttribute('data-rendered-rows', String(endIdx - startIdx));
+
+    let rowsHtml = '';
+    for (let i = startIdx; i < endIdx; i++) {
+      const { node, depth, hasChildren, expanded } = visibleRows[i];
+      const isSel = node.path === selectedPath;
+      const padLeft = 6 + depth * 14;
+      const toggleChar = hasChildren ? (expanded ? 'v' : '>') : '.';
+      rowsHtml += `<div
+        class="sp-exp-row${isSel ? ' is-selected' : ''}"
+        role="treeitem"
+        aria-selected="${isSel ? 'true' : 'false'}"
+        aria-expanded="${hasChildren ? (expanded ? 'true' : 'false') : 'false'}"
+        data-path="${escapeHtml(node.path)}"
+        data-class="${escapeHtml(node.className)}"
+        data-studio-ctx-target="explorer-node"
+        style="padding-left:${padLeft}px"
+      >
+        <button type="button" class="sp-exp-toggle${hasChildren ? '' : ' is-leaf'}" data-toggle-path="${escapeHtml(node.path)}" tabindex="-1" aria-label="Toggle ${escapeHtml(node.name)}">${toggleChar}</button>
+        <span class="sp-class-icon" style="${classSpriteStyle(node.className)}" aria-hidden="true"></span>
+        <span class="sp-exp-name">${escapeHtml(node.name)}</span>
+        <span class="sp-exp-class">${escapeHtml(node.className)}</span>
+      </div>`;
+    }
+
+    expTreeEl.innerHTML = `<div class="sp-exp-spacer" style="height:${totalHeight}px;padding-top:${topPad}px;box-sizing:border-box;">${rowsHtml}</div>`;
+  }
+
   function renderExplorer(): void {
     const query = explorerFilter.trim().toLowerCase();
-    const rows: Array<{ node: StudioTreeNode; depth: number; hasChildren: boolean; expanded: boolean }> = [];
+    const nextRows: VisibleExplorerRow[] = [];
 
     const walk = (nodes: StudioTreeNode[], depth: number) => {
       for (const n of nodes) {
-        if (!nodeMatchesFilter(n, query)) continue;
+        if (query && !nodeMatchesFilter(n, query)) continue;
         const hasChildren = n.children.length > 0;
-        const expanded = Boolean(query) || expandedPaths.has(n.path);
-        rows.push({ node: n, depth, hasChildren, expanded });
+        const expanded = query ? true : expandedPaths.has(n.path);
+        nextRows.push({ node: n, depth, hasChildren, expanded });
         if (hasChildren && expanded) {
           walk(n.children, depth + 1);
         }
       }
     };
     walk(treeRoots, 0);
+    visibleRows = nextRows;
 
-    expCountEl.textContent = `${nodeByPath.size} instances`;
-    if (rows.length === 0) {
-      expTreeEl.innerHTML = `<div class="sp-empty">No instances match "${escapeHtml(explorerFilter)}".</div>`;
-      return;
-    }
-
-    expTreeEl.innerHTML = rows
-      .map(({ node, depth, hasChildren, expanded }) => {
-        const isSel = node.path === selectedPath;
-        const padLeft = 6 + depth * 14;
-        const toggleChar = hasChildren ? (expanded ? 'v' : '>') : '.';
-        return `<div
-          class="sp-exp-row${isSel ? ' is-selected' : ''}"
-          role="treeitem"
-          aria-selected="${isSel ? 'true' : 'false'}"
-          aria-expanded="${hasChildren ? (expanded ? 'true' : 'false') : 'false'}"
-          data-path="${escapeHtml(node.path)}"
-          data-class="${escapeHtml(node.className)}"
-          data-studio-ctx-target="explorer-node"
-          style="padding-left:${padLeft}px"
-        >
-          <button type="button" class="sp-exp-toggle${hasChildren ? '' : ' is-leaf'}" data-toggle-path="${escapeHtml(node.path)}" tabindex="-1" aria-label="Toggle ${escapeHtml(node.name)}">${toggleChar}</button>
-          <span class="sp-class-icon" style="${classSpriteStyle(node.className)}" aria-hidden="true"></span>
-          <span class="sp-exp-name">${escapeHtml(node.name)}</span>
-          <span class="sp-exp-class">${escapeHtml(node.className)}</span>
-        </div>`;
-      })
-      .join('');
+    expCountEl.textContent = `${nodeByPath.size.toLocaleString()} instances`;
+    renderExplorerWindow();
   }
 
   /* Properties inspector rendering */
+  const propsPanelEl = q<HTMLElement>('[data-panel="properties"]');
+
   function renderProperties(): void {
     const node = nodeByPath.get(selectedPath);
     if (!node) {
       propsClassTagEl.textContent = '';
+      propsPanelEl.setAttribute('data-props-source', 'none');
       propsSummaryEl.innerHTML = `<div class="sp-empty">Select an instance in Explorer.</div>`;
       propsBodyEl.innerHTML = '';
       return;
     }
 
+    const resolved = buildPropertyEntries(node, win.__studioApi);
+    propsPanelEl.setAttribute('data-props-source', resolved.source);
+
+    const apiClass = win.__studioApi?.getClass ? win.__studioApi.getClass(node.className) : null;
     const meta = REFLECTION_CLASSES[node.className];
-    propsClassTagEl.textContent = meta ? `${node.className} (${meta.category})` : node.className;
+    const catLabel = apiClass?.category || meta?.category || '';
+    const summaryText = apiClass?.summary || meta?.summary || '';
+    const srcTag = resolved.source === 'live-api' ? 'Live API' : 'Metadata';
+    propsClassTagEl.textContent = catLabel
+      ? `${node.className} (${catLabel}) | ${srcTag}`
+      : `${node.className} | ${srcTag}`;
 
     propsSummaryEl.innerHTML = `
       <div class="sp-props-summary-top">
@@ -1775,11 +2044,11 @@ export function mountStudioPanels(
         <span class="sp-props-sel-class">${escapeHtml(node.className)}</span>
       </div>
       <div class="sp-props-sel-parent">Parent: ${escapeHtml(node.parentPath ?? 'nil')}</div>
-      ${meta && meta.summary ? `<div class="sp-props-sel-desc">${escapeHtml(meta.summary)}</div>` : ''}
+      ${summaryText ? `<div class="sp-props-sel-desc">${escapeHtml(summaryText)}</div>` : ''}
     `;
 
     const query = propsFilter.trim().toLowerCase();
-    const allProps = buildPropertyEntries(node).filter((p) => {
+    const allProps = resolved.entries.filter((p) => {
       if (!query) return true;
       return p.name.toLowerCase().includes(query) || p.category.toLowerCase().includes(query);
     });
@@ -1909,8 +2178,14 @@ export function mountStudioPanels(
   }
 
   /* Event listeners */
+  const onExpScroll = () => {
+    renderExplorerWindow();
+  };
+  expTreeEl.addEventListener('scroll', onExpScroll);
+
   const onExpSearch = () => {
     explorerFilter = expSearchEl.value;
+    expTreeEl.scrollTop = 0;
     renderExplorer();
   };
   expSearchEl.addEventListener('input', onExpSearch);
@@ -2032,6 +2307,23 @@ export function mountStudioPanels(
     }
 
     node.properties[key] = nextVal;
+
+    // Mirror property writes into window.__studioApi when a live instance is bound
+    const liveInst = resolveLiveApiInstance(win.__studioApi, node);
+    if (win.__studioApi && liveInst) {
+      let apiVal: unknown = nextVal;
+      if (isColor3(nextVal) && win.__studioApi.datatypes?.Color3?.fromRGB) {
+        apiVal = win.__studioApi.datatypes.Color3.fromRGB(nextVal.r, nextVal.g, nextVal.b);
+      } else if (isVector3(nextVal) && win.__studioApi.datatypes?.Vector3) {
+        apiVal = new win.__studioApi.datatypes.Vector3(nextVal.x, nextVal.y, nextVal.z);
+      }
+      const ok = win.__studioApi.setProperty(liveInst, key, apiVal);
+      if (!ok) {
+        const errMsg = win.__studioApi.getLastError ? win.__studioApi.getLastError() : 'setProperty rejected value';
+        appendOutput('warn', `API setProperty(${node.name}.${key}) failed: ${errMsg || 'rejected'}`, 'Properties');
+      }
+    }
+
     if (key === 'Name' && typeof nextVal === 'string' && nextVal.trim()) {
       const oldPath = node.path;
       node.name = nextVal.trim();
@@ -2155,6 +2447,55 @@ export function mountStudioPanels(
   };
   window.addEventListener('studio-panel-output', onExternalOutput);
 
+  const onStudioApiReady = () => {
+    if (!destroyed) renderProperties();
+  };
+  window.addEventListener('studio-api-ready', onStudioApiReady);
+
+  // Merge recovered 16,089-node RBXM Explorer tree when served at /studio-data/explorer-tree.json
+  function mergeExplorerManifest(manifest: RawExplorerTreeManifest): void {
+    const corePkgNode = nodeByPath.get('game.CorePackages') ?? treeRoots[0];
+    if (!corePkgNode) return;
+    const pkgRoots = buildNodesFromExplorerManifest(manifest, corePkgNode.path);
+    if (pkgRoots.length === 0) return;
+    corePkgNode.children = pkgRoots;
+    indexTree();
+    renderExplorer();
+    renderProperties();
+    appendOutput(
+      'info',
+      `Loaded recovered RBXM Explorer tree: ${manifest.node_count ?? pkgRoots.length} instances across ${manifest.package_count ?? pkgRoots.length} packages.`,
+      'Explorer'
+    );
+  }
+
+  void (async () => {
+    try {
+      const resp = await fetch('/studio-data/explorer-tree.json');
+      if (!resp.ok || destroyed) return;
+      const manifest = (await resp.json()) as RawExplorerTreeManifest;
+      if (!destroyed && manifest && Array.isArray(manifest.nodes) && manifest.nodes.length > 0) {
+        mergeExplorerManifest(manifest);
+      }
+    } catch {
+      // Static explorer-tree.json not staged yet; retain embedded DataModel tree
+    }
+  })();
+
+  // Poll briefly if window.__studioApi mounts asynchronously after panels
+  let apiPollAttempts = 0;
+  const apiPollTimer = window.setInterval(() => {
+    apiPollAttempts++;
+    if (destroyed || apiPollAttempts > 25) {
+      window.clearInterval(apiPollTimer);
+      return;
+    }
+    if (win.__studioApi && propsPanelEl.getAttribute('data-props-source') !== 'live-api') {
+      renderProperties();
+      window.clearInterval(apiPollTimer);
+    }
+  }, 250);
+
   // Initial render and startup log from recovered manifest
   renderExplorer();
   renderProperties();
@@ -2182,6 +2523,8 @@ export function mountStudioPanels(
     destroy(): void {
       if (destroyed) return;
       destroyed = true;
+      window.clearInterval(apiPollTimer);
+      expTreeEl.removeEventListener('scroll', onExpScroll);
       expSearchEl.removeEventListener('input', onExpSearch);
       expTreeEl.removeEventListener('click', onExpClick);
       expTreeEl.removeEventListener('dblclick', onExpDblClick);
@@ -2204,6 +2547,7 @@ export function mountStudioPanels(
         b.removeEventListener('click', onOutLvlClick);
       }
       window.removeEventListener('studio-panel-output', onExternalOutput);
+      window.removeEventListener('studio-api-ready', onStudioApiReady);
       host.innerHTML = '';
     },
 

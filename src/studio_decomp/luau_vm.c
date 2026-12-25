@@ -11,8 +11,99 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
 #define HW_VM_EXPORT EMSCRIPTEN_KEEPALIVE
+
+// clang-format off
+/* Option (a) single-model contract: delegate host ops to globalThis.__studioApi when present.
+ * Returns 0 / NULL safely in headless Node/worker contexts without __studioApi. */
+EM_JS(uint32_t, host_get_service, (const char *name), {
+	const api = typeof globalThis !== 'undefined' ? globalThis.__studioApi : null;
+	if (!api || typeof api.getService !== 'function') return 0;
+	const res = api.getService(UTF8ToString(name));
+	return (typeof res === 'number' ? res : (res && typeof res.id === 'number' ? res.id : 0)) >>> 0;
+});
+
+EM_JS(uint32_t, host_create_instance, (const char *class_name, uint32_t parent_id), {
+	const api = typeof globalThis !== 'undefined' ? globalThis.__studioApi : null;
+	if (!api || typeof api.createInstance !== 'function') return 0;
+	const res = api.createInstance(UTF8ToString(class_name), parent_id >>> 0);
+	return (typeof res === 'number' ? res : (res && typeof res.id === 'number' ? res.id : 0)) >>> 0;
+});
+
+EM_JS(int, host_set_property, (uint32_t id, const char *key, const char *value_json), {
+	const api = typeof globalThis !== 'undefined' ? globalThis.__studioApi : null;
+	if (!api || typeof api.setProperty !== 'function') return 0;
+	let val = null;
+	try { val = JSON.parse(UTF8ToString(value_json)); } catch (_) { val = UTF8ToString(value_json); }
+	return api.setProperty(id >>> 0, UTF8ToString(key), val) ? 1 : 0;
+});
+
+EM_JS(char *, host_get_property, (uint32_t id, const char *key), {
+	const api = typeof globalThis !== 'undefined' ? globalThis.__studioApi : null;
+	if (!api || typeof api.getProperty !== 'function') return 0;
+	const val = api.getProperty(id >>> 0, UTF8ToString(key));
+	if (val === undefined) return 0;
+	const str = typeof val === 'string' ? val : JSON.stringify(val);
+	const len = lengthBytesUTF8(str) + 1;
+	const ptr = _malloc(len);
+	if (ptr) stringToUTF8(str, ptr, len);
+	return ptr;
+});
+
+EM_JS(char *, host_method_call, (uint32_t id, const char *method, const char *args_json), {
+	const api = typeof globalThis !== 'undefined' ? globalThis.__studioApi : null;
+	if (!api || typeof api.methodCall !== 'function') return 0;
+	let args = [];
+	try { args = JSON.parse(UTF8ToString(args_json)); } catch (_) { args = []; }
+	const res = api.methodCall(id >>> 0, UTF8ToString(method), args);
+	if (res === undefined) return 0;
+	const str = typeof res === 'string' ? res : JSON.stringify(res);
+	const len = lengthBytesUTF8(str) + 1;
+	const ptr = _malloc(len);
+	if (ptr) stringToUTF8(str, ptr, len);
+	return ptr;
+});
+
+EM_JS(uint32_t, host_connect, (uint32_t id, const char *event_name, uint32_t cb_id), {
+	const api = typeof globalThis !== 'undefined' ? globalThis.__studioApi : null;
+	if (!api || typeof api.connect !== 'function') return 0;
+	const res = api.connect(id >>> 0, UTF8ToString(event_name), cb_id >>> 0);
+	return (typeof res === 'number' ? res : 0) >>> 0;
+});
+// clang-format on
 #else
 #define HW_VM_EXPORT
+static inline uint32_t host_get_service(const char *name) {
+	(void)name;
+	return 0;
+}
+static inline uint32_t host_create_instance(const char *class_name, uint32_t parent_id) {
+	(void)class_name;
+	(void)parent_id;
+	return 0;
+}
+static inline int host_set_property(uint32_t id, const char *key, const char *value_json) {
+	(void)id;
+	(void)key;
+	(void)value_json;
+	return 0;
+}
+static inline char *host_get_property(uint32_t id, const char *key) {
+	(void)id;
+	(void)key;
+	return NULL;
+}
+static inline char *host_method_call(uint32_t id, const char *method, const char *args_json) {
+	(void)id;
+	(void)method;
+	(void)args_json;
+	return NULL;
+}
+static inline uint32_t host_connect(uint32_t id, const char *event_name, uint32_t cb_id) {
+	(void)id;
+	(void)event_name;
+	(void)cb_id;
+	return 0;
+}
 #endif
 
 enum {
@@ -365,6 +456,7 @@ static LVInstance *vm_create_instance(LuauVM *vm, const char *class_name) {
 	luau_sb_printf(&vm->dom_ops, "{\"op\":\"createInstance\",\"id\":%u,\"className\":", inst->id);
 	luau_sb_append_json_str(&vm->dom_ops, inst->class_name);
 	luau_sb_append(&vm->dom_ops, "}");
+	(void)host_create_instance(inst->class_name, inst->parent_id);
 	return inst;
 }
 
@@ -392,6 +484,7 @@ static int fn_instance_new(LuauVM *vm, LVValue *self, LVValue *args, int argc, L
 	LVInstance *inst = vm_create_instance(vm, cn);
 	if (argc >= 2 && args[1].type == LV_INSTANCE && inst) {
 		inst->parent_id = args[1].u.inst->id;
+		(void)host_set_property(inst->id, "Parent", "0");
 		record_dom_op_prefix(vm);
 		luau_sb_printf(&vm->dom_ops, "{\"op\":\"setParent\",\"id\":%u,\"parentId\":%u}", inst->id, inst->parent_id);
 	}
@@ -478,6 +571,7 @@ static int fn_game_get_service(LuauVM *vm, LVValue *self, LVValue *args, int arg
 	(void)self;
 	const char *sn = (argc >= 1 && args[0].type == LV_STR) ? args[0].u.str : "UnknownService";
 	record_service(vm, sn);
+	(void)host_get_service(sn);
 	record_dom_op_prefix(vm);
 	luau_sb_append(&vm->dom_ops, "{\"op\":\"getService\",\"name\":");
 	luau_sb_append_json_str(&vm->dom_ops, sn);
@@ -565,6 +659,7 @@ static void record_prop_set(LuauVM *vm, LVInstance *inst, const char *key, const
 		inst->parent_id = val->u.inst->id;
 	}
 	tbl_set(inst->props, key, val);
+	(void)host_set_property(inst->id, key, vbuf);
 	record_dom_op_prefix(vm);
 	luau_sb_printf(&vm->dom_ops, "{\"op\":\"setProp\",\"id\":%u,\"key\":", inst->id);
 	luau_sb_append_json_str(&vm->dom_ops, key);
@@ -980,6 +1075,7 @@ HW_VM_EXPORT char *luau_vm_eval_source(LuauVM *vm, const char *src, size_t len) 
 	char arg[128];
 	while ((p = scan_call_str(p, end, "GetService(", arg, sizeof(arg))) != NULL) {
 		record_service(vm, arg);
+		(void)host_get_service(arg);
 		record_dom_op_prefix(vm);
 		luau_sb_append(&vm->dom_ops, "{\"op\":\"getService\",\"name\":");
 		luau_sb_append_json_str(&vm->dom_ops, arg);
@@ -1013,6 +1109,8 @@ HW_VM_EXPORT char *luau_vm_eval_source(LuauVM *vm, const char *src, size_t len) 
 			luau_sb_append(&vm->dom_ops, ",\"arg\":");
 			luau_sb_append_json_str(&vm->dom_ops, arg);
 			luau_sb_append(&vm->dom_ops, "}");
+			char *hm = host_method_call(0, mname, "[]");
+			free(hm);
 			p++;
 		}
 	}

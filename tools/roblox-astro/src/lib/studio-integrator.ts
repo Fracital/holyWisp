@@ -5,14 +5,15 @@
 import { createStudioRuntime, type StudioRuntime } from './studio-runtime';
 import { mountStudioRibbon, type StudioRibbonHandle } from './studio-ribbon';
 import { mountStudioViewport, type StudioViewportHandle } from './studio-viewport';
-import { mountStudioPanels } from './studio-panels';
+import { mountStudioPanels, type StudioPanelsHandle } from './studio-panels';
 import { mountStudioMenus } from './studio-menus';
+import { mountStudioApi, summaryToApiOptions } from './studio-api';
 
 export interface StudioIntegratorHandle {
   runtime: StudioRuntime;
   ribbon: StudioRibbonHandle | null;
   viewport: StudioViewportHandle | null;
-  panels: { destroy(): void } | null;
+  panels: StudioPanelsHandle | null;
   menus: {
     destroy(): void;
     openContextMenu(x: number, y: number, target: string): void;
@@ -23,6 +24,8 @@ export interface StudioIntegratorHandle {
     luauVmNodes: number;
     sceneInstances: number;
     treeRoots: number;
+    recoveredNodeCount: number;
+    studioApiClasses: number;
     wiredModules: string[];
   };
   destroy(): void;
@@ -73,9 +76,115 @@ export async function bootStudioIntegrator(): Promise<StudioIntegratorHandle> {
   const wiredModules: string[] = [];
   let ribbon: StudioRibbonHandle | null = null;
   let viewport: StudioViewportHandle | null = null;
-  let panels: { destroy(): void } | null = null;
+  let panels: StudioPanelsHandle | null = null;
   let menus: StudioIntegratorHandle['menus'] = null;
   let unsub: (() => void) | null = null;
+
+  // Mount window.__studioApi from recovered /data/api_summary.json (single object model)
+  // and add thin id-based shims matching luau_vm.c Option (a) EM_JS signatures.
+  const ensureStudioApi = async (): Promise<void> => {
+    try {
+      const resp = await fetch('/data/api_summary.json');
+      if (!resp.ok) {
+        runtime.log('warning', `api_summary.json HTTP ${resp.status}`, 'Integrator');
+        return;
+      }
+      const summary = await resp.json();
+      const api = mountStudioApi(summaryToApiOptions(summary)) as unknown as Record<string, any>;
+      // Thin pass-through shims for numeric-id calls from luau_vm.c EM_JS hooks.
+      if (typeof api.createInstance !== 'function') {
+        api.createInstance = (className: string, parentId?: number) => {
+          const parent = parentId ? api.getInstance(parentId) : undefined;
+          return api.newInstance(className, parent);
+        };
+      }
+      const origSetProp = api.setProperty.bind(api);
+      api.setProperty = (instOrId: unknown, key: string, value: unknown) => {
+        const inst = typeof instOrId === 'number' ? api.getInstance(instOrId) : instOrId;
+        if (!inst) return false;
+        return origSetProp(inst, key, value);
+      };
+      const origGetProp = api.getProperty.bind(api);
+      api.getProperty = (instOrId: unknown, key: string) => {
+        const inst = typeof instOrId === 'number' ? api.getInstance(instOrId) : instOrId;
+        if (!inst) return undefined;
+        return origGetProp(inst, key);
+      };
+      if (typeof api.methodCall !== 'function') {
+        api.methodCall = (id: number, method: string, args?: unknown) => {
+          const inst = api.getInstance(id);
+          if (!inst) return null;
+          if (method === 'GetFullName' && typeof inst.GetFullName === 'function') {
+            return inst.GetFullName();
+          }
+          if (method === 'IsA' && Array.isArray(args)) {
+            return api.isA(inst, String(args[0] || ''));
+          }
+          if (method === 'Destroy') {
+            api.destroy(inst);
+            return true;
+          }
+          if (method === 'GetChildren' && typeof inst.GetChildren === 'function') {
+            return inst.GetChildren().map((c: { id: number; name: string; className: string }) => ({
+              id: c.id,
+              name: c.name,
+              className: c.className,
+            }));
+          }
+          if (method === 'FindFirstChild' && Array.isArray(args) && typeof inst.FindFirstChild === 'function') {
+            const found = inst.FindFirstChild(String(args[0] || ''), Boolean(args[1]));
+            return found ? { id: found.id, name: found.name, className: found.className } : null;
+          }
+          return null;
+        };
+      }
+      const stats = api.getStats?.();
+      runtime.state.studioApiClasses = stats?.classes ?? 0;
+      runtime.log(
+        'info',
+        `Mounted window.__studioApi: ${stats?.classes ?? 0} classes, ${stats?.services ?? 0} services`,
+        'StudioApi'
+      );
+      window.dispatchEvent(new CustomEvent('studio-api-ready'));
+      panels?.selectPath(String(runtime.state.selectedPath || 'game.Workspace.Baseplate'));
+    } catch (err) {
+      runtime.log('warning', `studio-api mount failed: ${String(err)}`, 'Integrator');
+    }
+  };
+
+  // Load real 16,089-node RBXM Explorer tree from /data/explorer-tree.json
+  const loadExplorerTree = async (): Promise<void> => {
+    try {
+      const resp = await fetch('/data/explorer-tree.json');
+      if (!resp.ok) {
+        runtime.log('warning', `explorer-tree.json HTTP ${resp.status}`, 'Integrator');
+        return;
+      }
+      const data = (await resp.json()) as {
+        node_count?: number;
+        package_count?: number;
+        nodes?: Array<{
+          id: number;
+          parentId: number | null;
+          name: string;
+          className: string;
+          path: string;
+          container?: string;
+        }>;
+      };
+      if (Array.isArray(data.nodes) && data.nodes.length > 0) {
+        const count = runtime.setRecoveredTree(data.nodes);
+        panels?.setTree(runtime.getTree());
+        panels?.log(
+          'info',
+          `Loaded recovered Explorer tree: ${count} nodes across ${data.package_count ?? 10} packages`,
+          'ExplorerTree'
+        );
+      }
+    } catch (err) {
+      runtime.log('warning', `explorer-tree load failed: ${String(err)}`, 'Integrator');
+    }
+  };
 
   const editorEl = await waitForShell();
   if (!editorEl) {
@@ -214,6 +323,10 @@ export async function bootStudioIntegrator(): Promise<StudioIntegratorHandle> {
       menus?.refresh();
     });
 
+    // Load real 983-class object model + 16,089-node Explorer tree asynchronously
+    void ensureStudioApi();
+    void loadExplorerTree();
+
     // Wait briefly for Luau VM bridge boot and refresh runtime state
     const pollVm = (attempt: number) => {
       const vmNodes = document.querySelectorAll('[data-luau-vm="1"]').length;
@@ -238,11 +351,14 @@ export async function bootStudioIntegrator(): Promise<StudioIntegratorHandle> {
     menus,
     getStats: () => {
       runtime.syncFromWasm();
+      const api = (window as unknown as { __studioApi?: { getStats?: () => { classes?: number } } }).__studioApi;
       return {
         commandCount: runtime.getCommandCount(),
         luauVmNodes: document.querySelectorAll('[data-luau-vm="1"]').length,
         sceneInstances: runtime.getScene().instances.length,
         treeRoots: runtime.getTree().length,
+        recoveredNodeCount: runtime.getRecoveredNodeCount(),
+        studioApiClasses: api?.getStats?.()?.classes ?? 0,
         wiredModules: wiredModules.slice(),
       };
     },

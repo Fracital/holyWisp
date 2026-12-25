@@ -188,6 +188,14 @@ export class StudioRuntime {
   private nextLocalId = 900000;
   private localInstances: StudioSceneInstance[] = [];
   private commandHistory: string[] = [];
+  private recoveredNodes: Array<{
+    id: number;
+    parentId: number | null;
+    name: string;
+    className: string;
+    path: string;
+    container?: string;
+  }> = [];
 
   constructor() {
     const initialTheme =
@@ -420,6 +428,26 @@ export class StudioRuntime {
     }
   }
 
+  public setRecoveredTree(
+    nodes: Array<{
+      id: number;
+      parentId: number | null;
+      name: string;
+      className: string;
+      path: string;
+      container?: string;
+    }>
+  ): number {
+    this.recoveredNodes = Array.isArray(nodes) ? nodes : [];
+    this.state.recoveredNodeCount = this.recoveredNodes.length;
+    this.emit();
+    return this.recoveredNodes.length;
+  }
+
+  public getRecoveredNodeCount(): number {
+    return this.recoveredNodes.length;
+  }
+
   public getScene(): StudioScene {
     const instances: StudioSceneInstance[] = [];
     const seen = new Set<number>();
@@ -453,6 +481,33 @@ export class StudioRuntime {
   }
 
   public getTree(): StudioTreeNode[] {
+    if (this.recoveredNodes.length > 0) {
+      const byId = new Map<number, StudioTreeNode>();
+      const roots: StudioTreeNode[] = [];
+      for (const n of this.recoveredNodes) {
+        const node: StudioTreeNode = {
+          id: n.id,
+          parentId: n.parentId ?? 0,
+          name: n.name,
+          className: n.className,
+          path: n.path,
+          origin: 'wasm',
+          children: [],
+        };
+        byId.set(n.id, node);
+      }
+      for (const n of this.recoveredNodes) {
+        const node = byId.get(n.id)!;
+        const parent = n.parentId !== null && n.parentId !== undefined ? byId.get(n.parentId) : undefined;
+        if (parent && parent !== node) {
+          parent.children = parent.children || [];
+          parent.children.push(node);
+        } else {
+          roots.push(node);
+        }
+      }
+      return roots;
+    }
     const wasm = getWasm();
     const st = wasm?.getState?.();
     const flat: StudioTreeNode[] = [];
