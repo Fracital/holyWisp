@@ -710,7 +710,30 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 
 	if (!fetched && transient_err) return NULL;
 
-	if (acme) {
+	// Single-label wildcard fallback (e.g. foo.int.eli.gift -> *.int.eli.gift) so new subdomains
+	// get instant trusted TLS without burning per-subdomain ACME rate limits.
+	int used_wildcard = 0;
+	if (!fetched && ctx->redis) {
+		const char *dot = strchr(norm, '.');
+		if (dot && dot[1] && strchr(dot + 1, '.')) {
+			char wild[256];
+			char wkey[384];
+			int wn = snprintf(wild, sizeof(wild), "*.%s", dot + 1);
+			if (wn > 0 && (size_t)wn < sizeof(wild) &&
+			    format_redis_key(ctx->redis_key_pattern, wild, wkey, sizeof(wkey)) == 0) {
+				char *blob = NULL;
+				size_t blen = 0;
+				int rc = hw_redis_get(ctx->redis, wkey, &blob, &blen);
+				if (rc == 1 && blob) {
+					fetched = build_ssl_ctx_from_blob(ctx, blob, blen);
+					free(blob);
+					if (fetched) used_wildcard = 1;
+				}
+			}
+		}
+	}
+
+	if (acme && !used_wildcard) {
 		if (!fetched) {
 			(void)hw_acme_client_enqueue(acme, norm);
 		} else {
@@ -761,7 +784,7 @@ void hw_tls_tcp_config_defaults(hw_tls_tcp_config *cfg) {
 	cfg->redis_key_pattern = "auto-ssl:%s:latest";
 	cfg->sni_cache_max = 2048;
 	cfg->sni_cache_ttl_s = 1800;
-	cfg->sni_neg_ttl_s = 120;
+	cfg->sni_neg_ttl_s = 10;
 	cfg->min_proto_version = TLS1_2_VERSION;
 	cfg->alpn_protos = "http/1.1";
 	cfg->client_verify = 1;

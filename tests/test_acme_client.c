@@ -907,8 +907,9 @@ static void test_domain_validation_and_eligibility_gate(void) {
 	CHECK_EQ(hw_acme_domain_eligible(acme, "www.byod.example.com", norm), 1);
 	CHECK_EQ(hw_acme_domain_eligible(acme, "play.byod.example.com", norm), 1);
 
-	// Internal domains, unknown domains, and IP literals are rejected even with catch-all "_" server.
+	// Internal domains, recursive www.www.* probes, unknown domains, and IP literals are rejected.
 	CHECK_EQ(hw_acme_domain_eligible(acme, "splash.internal", norm), 0);
+	CHECK_EQ(hw_acme_domain_eligible(acme, "www.www.pop.int.eli.gift", norm), 0);
 	CHECK_EQ(hw_acme_domain_eligible(acme, "attacker-unknown.example.org", norm), 0);
 	CHECK_EQ(hw_acme_domain_eligible(acme, "127.0.0.1", norm), 0);
 	CHECK_EQ(hw_acme_domain_eligible(acme, "::1", norm), 0);

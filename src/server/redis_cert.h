@@ -158,9 +158,12 @@ typedef struct hw_cert_cache_config {
 
 typedef struct hw_cert_cache hw_cert_cache;
 
+typedef void (*hw_cert_cache_invalidate_cb)(void *ud, const char *sni);
+
 void hw_cert_cache_config_defaults(hw_cert_cache_config *cfg);
 hw_cert_cache *hw_cert_cache_new(const hw_cert_cache_config *cfg);
 void hw_cert_cache_free(hw_cert_cache *c);
+void hw_cert_cache_set_invalidate_cb(hw_cert_cache *c, hw_cert_cache_invalidate_cb cb, void *ud);
 
 // Lookup SNI certificate chain + P-256 private key.
 // Checks LRU cache first; on miss, fetches from Redis and parses PEM bundle or JSON.

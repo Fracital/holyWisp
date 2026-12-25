@@ -2053,6 +2053,13 @@ static void acme_invalidate_wt_cb(void *ud, const char *domain) {
 	hw_wt_sni_cache_invalidate((hw_wt_sni_cache *)ud, domain);
 }
 
+static void cert_cache_pubsub_invalidate_cb(void *ud, const char *domain) {
+	hw_server *s = (hw_server *)ud;
+	if (!s) return;
+	if (s->edge_tls_ctx) hw_tls_tcp_ctx_invalidate_sni(s->edge_tls_ctx, domain);
+	if (s->wt_sni_cache) hw_wt_sni_cache_invalidate(s->wt_sni_cache, domain);
+}
+
 hw_server *hw_server_new(const hw_server_config *cfg) {
 	char err[256];
 	if (hw_server_config_validate(cfg, err, sizeof(err)) != 0) {
@@ -2152,6 +2159,9 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 				snprintf(cc.invalidation_channel, sizeof(cc.invalidation_channel), "%s", rssl->pubsub);
 			}
 			s->edge_cert_cache = hw_cert_cache_new(&cc);
+			if (s->edge_cert_cache) {
+				hw_cert_cache_set_invalidate_cb(s->edge_cert_cache, cert_cache_pubsub_invalidate_cb, s);
+			}
 			hw_redis_config rc;
 			hw_redis_config_defaults(&rc);
 			if (hw_redis_parse_url(rssl->url, &rc) == 0) {

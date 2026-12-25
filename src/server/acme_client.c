@@ -445,6 +445,8 @@ int hw_acme_domain_eligible(hw_acme_client *c, const char *domain, char norm_out
 	if (hw_acme_validate_domain(domain, norm) != 0) return 0;
 	if (norm_out) snprintf(norm_out, 256, "%s", norm);
 	if (is_internal_hostname(norm)) return 0;
+	// Prevent recursive crawler probes like www.www.foo.int.eli.gift from burning ACME quota.
+	if (strncmp(norm, "www.www.", 8) == 0) return 0;
 
 	// 1. Configured explicit server_name check.
 	pthread_mutex_lock(&c->wire_mu);
@@ -1610,9 +1612,10 @@ static int acme_issue_order_locked(hw_acme_client *c, const char *domain, int64_
 		const char *ebody = ord_resp.body.data ? (const char *)hw_buf_head(&ord_resp.body) : "";
 		size_t elen = ord_resp.body.data ? hw_buf_avail(&ord_resp.body) : 0;
 		if (elen > 200) elen = 200;
-		HW_WARN(ACME_TAG, "newOrder failed for %s: HTTP %d: %.*s", domain, ord_resp.status, (int)elen, ebody);
+		int st = ord_resp.status;
+		HW_WARN(ACME_TAG, "newOrder failed for %s: HTTP %d: %.*s", domain, st, (int)elen, ebody);
 		acme_http_resp_free(&ord_resp);
-		return -1;
+		return st == 429 ? -429 : -1;
 	}
 
 	char order_url[512];
@@ -2104,7 +2107,11 @@ int hw_acme_client_process_domain(hw_acme_client *c, const char *domain) {
 	if (irc != 0) {
 		uint32_t fails = 0;
 		uint64_t wait_ms = 0;
-		record_domain_outcome(c, norm, -1, 0, &fails, &wait_ms);
+		if (irc == -429) {
+			record_domain_outcome_ex(c, norm, -1, 0, 1800000u, &fails, &wait_ms);
+		} else {
+			record_domain_outcome(c, norm, -1, 0, &fails, &wait_ms);
+		}
 		if (fails <= 3 || (fails % 6) == 0) {
 			HW_WARN(ACME_TAG, "certificate issuance failed for %s (attempt %u, retry in %llus)", norm, fails,
 			        (unsigned long long)(wait_ms / 1000));

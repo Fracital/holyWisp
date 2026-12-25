@@ -1200,6 +1200,9 @@ struct hw_cert_cache {
 
 	acme_entry acme[ACME_LOCAL_MAX];
 	size_t acme_count;
+
+	hw_cert_cache_invalidate_cb on_invalidate;
+	void *on_invalidate_ud;
 };
 
 static uint64_t fnv1a_str(const char *s) {
@@ -1313,6 +1316,19 @@ static void on_invalidation_msg(const char *channel, const char *msg, size_t msg
 	memcpy(sni, msg, copy_len);
 	sni[copy_len] = '\0';
 	hw_cert_cache_invalidate(c, sni);
+	pthread_mutex_lock(&c->mu);
+	hw_cert_cache_invalidate_cb cb = c->on_invalidate;
+	void *cb_ud = c->on_invalidate_ud;
+	pthread_mutex_unlock(&c->mu);
+	if (cb) cb(cb_ud, sni);
+}
+
+void hw_cert_cache_set_invalidate_cb(hw_cert_cache *c, hw_cert_cache_invalidate_cb cb, void *ud) {
+	if (!c) return;
+	pthread_mutex_lock(&c->mu);
+	c->on_invalidate = cb;
+	c->on_invalidate_ud = ud;
+	pthread_mutex_unlock(&c->mu);
 }
 
 void hw_cert_cache_config_defaults(hw_cert_cache_config *cfg) {
