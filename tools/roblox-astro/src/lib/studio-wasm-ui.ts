@@ -29,7 +29,13 @@ import {
 } from './studio-runtime';
 import {
   buildRibbonGroupsByTab,
+  type StudioRibbonDispatchContext,
 } from './studio-ribbon-registry';
+import {
+  toggleLuauCommentSelection,
+  formatLuauDocument,
+  computeGoToLineOffset,
+} from './studio-script-actions';
 import {
   SELECTION_RENDER_MODES,
   DEFAULT_SELECTION_RENDER_MODE,
@@ -603,6 +609,7 @@ export function bootStudioWasmUi(): void {
   let snapRotateStep = 45;
   let snapMoveEnabled = true;
   let snapMoveStep = 1;
+  let localSpaceMode = false;
   let authenticatedUserName = '';
   let authenticatedUserId = 0;
 
@@ -1534,11 +1541,21 @@ export function bootStudioWasmUi(): void {
     return scratchPtr + offsetBytes;
   }
 
+  let lastRawStateJson = '';
+  let viewportDirty = true;
+  let lastRibbonKey = '';
+  let lastPropsKey = '';
+  let lastPropsSelKey = '';
+
   function syncState(): StudioUiState | null {
     if (!exp) return null;
     const ptr = exp.rbx_studio_wasm_render_ui_json();
     const raw = readCString(ptr);
     if (!raw) return state;
+    if (raw !== lastRawStateJson) {
+      lastRawStateJson = raw;
+      viewportDirty = true;
+    }
     try {
       state = JSON.parse(raw) as StudioUiState;
     } catch {
@@ -1598,15 +1615,6 @@ export function bootStudioWasmUi(): void {
 
       <section id="studio-editor" hidden>
         <div class="st-ribbon-body" id="st-ribbon-body"></div>
-        <div class="st-docstrip" id="st-docstrip">
-          <div class="st-doctab is-active" data-doctab="place">
-            ${classSpriteHtml('Workspace', 'workspace', 'st-doctab-icon')}
-            <span class="st-doctab-title" id="st-doctab-title">Baseplate.rbxl</span>
-            <span class="st-doctab-dirty" id="st-doctab-place-dirty" title="Unsaved changes" hidden>●</span>
-            <button type="button" class="st-doctab-close" id="st-doctab-close" title="Close Place (Ctrl+W)">×</button>
-          </div>
-          <div class="st-docstrip-spacer" id="st-docstrip-spacer"></div>
-        </div>
         <div class="st-workspace" id="st-workspace">
           <aside class="st-left-col" id="st-left-col" hidden>
             <section class="st-dock-panel st-dock-toolbox" id="st-dock-toolbox">
@@ -1619,6 +1627,15 @@ export function bootStudioWasmUi(): void {
           </aside>
           <div class="st-split-v" id="st-split-left" hidden></div>
           <div class="st-center-col">
+            <div class="st-docstrip" id="st-docstrip">
+              <div class="st-doctab is-active" data-doctab="place">
+                ${classSpriteHtml('Workspace', 'workspace', 'st-doctab-icon')}
+                <span class="st-doctab-title" id="st-doctab-title">Baseplate.rbxl</span>
+                <span class="st-doctab-dirty" id="st-doctab-place-dirty" title="Unsaved changes" hidden>●</span>
+                <button type="button" class="st-doctab-close" id="st-doctab-close" title="Close Place (Ctrl+W)">×</button>
+              </div>
+              <div class="st-docstrip-spacer" id="st-docstrip-spacer"></div>
+            </div>
             <div class="st-viewport-wrap" id="st-viewport-wrap">
               <div class="st-play-banner" id="st-play-banner" hidden>
                 <span class="st-play-banner-dot"></span>
@@ -1751,11 +1768,7 @@ export function bootStudioWasmUi(): void {
     const styleEl = document.createElement('style');
     styleEl.id = 'st-overhaul-styles';
     styleEl.textContent = `
-      /* Tab strip baseline alignment & consistent widths */
-      .st-docstrip { flex: 0 0 28px !important; height: 28px !important; align-items: flex-end !important; flex-wrap: nowrap !important; gap: 2px !important; padding: 0 4px !important; overflow-x: auto; overflow-y: hidden; box-sizing: border-box; }
-      .st-doctab { height: 25px !important; flex: 0 0 auto; min-width: 124px; max-width: 210px; padding: 0 6px 0 8px !important; box-sizing: border-box; display: inline-flex !important; align-items: center !important; gap: 6px !important; margin-bottom: 0 !important; position: relative; border-radius: 3px 3px 0 0; }
-      .st-doctab.is-active { height: 26px !important; margin-bottom: -1px !important; padding-bottom: 0 !important; box-shadow: inset 0 2px 0 var(--st-accent, #2f6fbf); z-index: 1; }
-      .st-doctab.is-active.is-playing { box-shadow: inset 0 2px 0 #1f9d55; }
+      /* Dirty indicator on document tabs (layout lives in studio-ui-shell.css at 26px) */
       .st-doctab-dirty { color: var(--st-accent, #2f6fbf); font-size: 9px; line-height: 1; flex: 0 0 auto; margin-left: -2px; }
       .st-doctab-dirty[hidden] { display: none; }
 
@@ -1771,8 +1784,8 @@ export function bootStudioWasmUi(): void {
       .st-play-banner-btn.is-stop { background: #c53030; border-color: #f56565; }
       .st-play-banner-btn.is-stop:hover { background: #9b2c2c; }
 
-      /* 3D View Selector compass overlay */
-      .st-view-selector { position: absolute; top: 34px; right: 10px; z-index: 15; display: grid; grid-template-columns: repeat(2, 40px); gap: 3px; padding: 4px; border-radius: 4px; background: rgba(30, 34, 42, 0.84); border: 1px solid rgba(255,255,255,0.18); }
+      /* Legacy HTML view selector hidden: WebGL2 ViewSelector cube renders in canvas */
+      .st-view-selector { display: none !important; position: absolute; top: 34px; right: 10px; z-index: 15; grid-template-columns: repeat(2, 40px); gap: 3px; padding: 4px; border-radius: 4px; background: rgba(30, 34, 42, 0.84); border: 1px solid rgba(255,255,255,0.18); }
       .st-view-selector[hidden] { display: none; }
       .st-view-selector button { height: 22px; border: 1px solid rgba(255,255,255,0.2); border-radius: 2px; background: rgba(255,255,255,0.08); color: #eef3fa; font-size: 10px; cursor: pointer; }
       .st-view-selector button:hover { background: var(--st-accent, #2f6fbf); }
@@ -2250,6 +2263,8 @@ export function bootStudioWasmUi(): void {
       if (placeTab) placeTab.classList.add('is-active');
       scriptEditorEl.hidden = true;
       canvas.hidden = playMode;
+      viewportDirty = true;
+      glViewport.markDirty();
     }
     if (state && state.screen !== 0) {
       const prevCtxTab = activeContextualTabId;
@@ -2460,11 +2475,185 @@ export function bootStudioWasmUi(): void {
     const line = Math.max(1, Math.min(totalLines, Math.floor(relY / lineH) + 1));
     toggleBreakpoint(tab.id, tab.name, line);
   });
+  function applyScriptEdit(nextText: string, selStart?: number, selEnd?: number): void {
+    const id = Number(scriptTextareaEl.dataset.scriptId || 0);
+    scriptTextareaEl.value = nextText;
+    if (selStart !== undefined) {
+      const end = selEnd !== undefined ? selEnd : selStart;
+      scriptTextareaEl.selectionStart = selStart;
+      scriptTextareaEl.selectionEnd = end;
+    }
+    const tab = openScriptTabs.find((t) => t.id === id);
+    if (tab) {
+      tab.source = nextText;
+      scriptSourceStore.set(id, nextText);
+      const nextDirty = tab.source !== tab.savedSource;
+      if (tab.dirty !== nextDirty) {
+        tab.dirty = nextDirty;
+        renderDocTabs();
+      }
+    }
+    syncScriptGutter();
+    scriptTextareaEl.focus();
+  }
+
+  let goToLineBarEl: HTMLElement | null = null;
+  function scriptGoToLine(): void {
+    if (activeDocTab === 'place' || scriptEditorEl.hidden) {
+      if (openScriptTabs.length > 0) {
+        requestSwitchDocTab(openScriptTabs[0].id);
+      } else {
+        logOutput('Go to Line: open a Script tab first.');
+        return;
+      }
+    }
+    const totalLines = Math.max(1, (scriptTextareaEl.value || '').split('\n').length);
+    if (!goToLineBarEl) {
+      const bar = document.createElement('div');
+      bar.className = 'st-script-gotoline';
+      bar.id = 'st-script-gotoline';
+      bar.innerHTML = `<span>Line</span><input type="number" min="1" step="1" value="1" aria-label="Go to line number" /><button type="button" data-gtl-go="1">Go</button><button type="button" data-gtl-close="1" title="Close">x</button>`;
+      scriptEditorEl.appendChild(bar);
+      const inp = bar.querySelector('input') as HTMLInputElement;
+      const runJump = () => {
+        const lineNum = Number(inp.value);
+        if (Number.isFinite(lineNum) && lineNum >= 1) {
+          const res = computeGoToLineOffset(scriptTextareaEl.value, lineNum);
+          scriptTextareaEl.focus();
+          scriptTextareaEl.setSelectionRange(res.startOffset, res.endOffset);
+          const cs = window.getComputedStyle(scriptTextareaEl);
+          const lineH = Math.max(12, parseFloat(cs.lineHeight) || 20);
+          scriptTextareaEl.scrollTop = Math.max(0, (res.line - 3) * lineH);
+          scriptGutterEl.scrollTop = scriptTextareaEl.scrollTop;
+          scriptHighlightEl.scrollTop = scriptTextareaEl.scrollTop;
+          logOutput(`Moved cursor to line ${res.line}`);
+        }
+        bar.hidden = true;
+      };
+      inp.addEventListener('keydown', (ev) => {
+        ev.stopPropagation();
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          runJump();
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          bar.hidden = true;
+          scriptTextareaEl.focus();
+        }
+      });
+      bar.querySelector('[data-gtl-go]')?.addEventListener('click', runJump);
+      bar.querySelector('[data-gtl-close]')?.addEventListener('click', () => {
+        bar.hidden = true;
+        scriptTextareaEl.focus();
+      });
+      goToLineBarEl = bar;
+    }
+    goToLineBarEl.hidden = false;
+    const inp = goToLineBarEl.querySelector('input') as HTMLInputElement;
+    const curLine = Math.max(1, (scriptTextareaEl.value.slice(0, scriptTextareaEl.selectionStart || 0)).split('\n').length);
+    inp.max = String(totalLines);
+    inp.value = String(curLine);
+    inp.focus();
+    inp.select();
+  }
+
+  function scriptCommentSelection(): void {
+    if (activeDocTab === 'place' || scriptEditorEl.hidden) {
+      logOutput('Comment Selection: open a Script tab first.');
+      return;
+    }
+    const res = toggleLuauCommentSelection(
+      scriptTextareaEl.value,
+      scriptTextareaEl.selectionStart || 0,
+      scriptTextareaEl.selectionEnd || 0,
+    );
+    applyScriptEdit(res.text, res.selStart, res.selEnd);
+    logOutput('Toggled Luau comment on selection');
+  }
+
+  function scriptFormatDocument(): void {
+    if (activeDocTab === 'place' || scriptEditorEl.hidden) {
+      logOutput('Format Document: open a Script tab first.');
+      return;
+    }
+    const curStart = scriptTextareaEl.selectionStart || 0;
+    const formatted = formatLuauDocument(scriptTextareaEl.value);
+    const clampedPos = Math.min(curStart, formatted.length);
+    applyScriptEdit(formatted, clampedPos, clampedPos);
+    logOutput('Formatted active Luau script document');
+  }
+
+  function escapeXmlAttr(s: string): string {
+    return s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+  }
+
+  function serializePlaceToRbxlx(st: StudioUiState | null): string {
+    const parts = st?.parts || [];
+    const items = parts.map((p, idx) => {
+      const ref = `RBX${p.id || idx + 1}`;
+      const r = (Number(p.r ?? 163) / 255).toFixed(4);
+      const g = (Number(p.g ?? 162) / 255).toFixed(4);
+      const b = (Number(p.b ?? 165) / 255).toFixed(4);
+      return `    <Item class="${escapeXmlAttr(p.className || 'Part')}" referent="${escapeXmlAttr(ref)}">
+      <Properties>
+        <string name="Name">${escapeXmlAttr(p.name || 'Part')}</string>
+        <bool name="Anchored">${p.anchored ? 'true' : 'false'}</bool>
+        <bool name="CanCollide">${p.canCollide ? 'true' : 'false'}</bool>
+        <float name="Transparency">${Number(p.transparency ?? 0).toFixed(3)}</float>
+        <Color3 name="Color"><R>${r}</R><G>${g}</G><B>${b}</B></Color3>
+        <Vector3 name="size"><X>${Number(p.sx ?? 4).toFixed(3)}</X><Y>${Number(p.sy ?? 1).toFixed(3)}</Y><Z>${Number(p.sz ?? 2).toFixed(3)}</Z></Vector3>
+        <CoordinateFrame name="CFrame"><X>${Number(p.x ?? 0).toFixed(3)}</X><Y>${Number(p.y ?? 0).toFixed(3)}</Y><Z>${Number(p.z ?? 0).toFixed(3)}</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
+      </Properties>
+    </Item>`;
+    });
+    return `<?xml version="1.0" encoding="utf-8"?>\n<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" version="4">\n  <Item class="Workspace" referent="RBXWORKSPACE">\n    <Properties><string name="Name">Workspace</string></Properties>\n${items.join('\n')}\n  </Item>\n</roblox>\n`;
+  }
+
+  function downloadPlaceCopy(): void {
+    const st = state || syncState();
+    const xml = serializePlaceToRbxlx(st);
+    const rawTitle = (st?.placeTitle || 'Baseplate').replace(/[^\w.-]+/g, '_');
+    const filename = rawTitle.endsWith('.rbxlx') ? rawTitle : `${rawTitle}.rbxlx`;
+    const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    dispatchEvent(26, 0, st?.placeTitle || 'Baseplate');
+    logOutput(`Downloaded local copy as ${filename} (${xml.length} bytes)`);
+  }
+
   scriptTextareaEl.addEventListener('keydown', (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
+    const mod = ev.ctrlKey || ev.metaKey;
+    const keyLower = ev.key.toLowerCase();
+    if (mod && keyLower === 's') {
       ev.preventDefault();
       const id = Number(scriptTextareaEl.dataset.scriptId || 0);
       if (id > 0) saveScriptTab(id);
+      return;
+    }
+    if (mod && keyLower === 'g') {
+      ev.preventDefault();
+      scriptGoToLine();
+      return;
+    }
+    if (mod && ev.key === '/') {
+      ev.preventDefault();
+      scriptCommentSelection();
+      return;
+    }
+    if (ev.altKey && ev.shiftKey && keyLower === 'f') {
+      ev.preventDefault();
+      scriptFormatDocument();
       return;
     }
     if (ev.key === 'Tab') {
@@ -2746,6 +2935,7 @@ export function bootStudioWasmUi(): void {
         snapMoveStep?: number;
         snapRotateEnabled?: boolean;
         snapRotateStep?: number;
+        localSpace?: boolean;
         collisionsEnabled?: boolean;
         lockedPartIds?: Set<number>;
         lockModeActive?: boolean;
@@ -2763,6 +2953,7 @@ export function bootStudioWasmUi(): void {
           snapMoveStep,
           snapRotateEnabled,
           snapRotateStep,
+          localSpace: localSpaceMode,
           collisionsEnabled,
           lockedPartIds,
           lockModeActive,
@@ -4205,6 +4396,8 @@ export function bootStudioWasmUi(): void {
     toolboxCtrl?.recordRecent({ ...item, category: cat });
     notifyExplorerInserted(rootId);
     extractSkyboxAndMeshes(bytes, prevMaxPartId, rootId);
+    viewportDirty = true;
+    glViewport.markDirty();
     if (state && state.screen === 1 && !playMode && activeDocTab === 'place') {
       glViewport.render(state, selectedIds);
     }
@@ -4220,11 +4413,9 @@ export function bootStudioWasmUi(): void {
   function isSimStartBtn(id: string, lbl: string): boolean {
     return (
       id === 'playGameActionGroup' ||
-      id === 'simulationToggleAccuratePlaySoloAction' ||
       id === 'simulationRunAction' ||
       lbl === 'Play' ||
-      lbl === 'Run' ||
-      lbl === 'Current'
+      lbl === 'Run'
     );
   }
 
@@ -4664,13 +4855,40 @@ export function bootStudioWasmUi(): void {
     if (state) renderRibbon(state);
   }
 
-  function togglePlayContext(): void {
-    if (!playMode) return;
+  function togglePlaySimContext(): void {
     playContextMode = playContextMode === 'Client' ? 'Server' : 'Client';
-    sendBridgeMessage('set_prop', { patch: { context: playContextMode } });
-    updatePlayBanner();
-    logOutput(`Switched playtest view to ${playContextMode}`);
+    if (playMode) {
+      sendBridgeMessage('set_prop', { patch: { context: playContextMode } });
+      updatePlayBanner();
+    }
+    logOutput(`Switched simulation context to ${playContextMode}`);
     if (state) renderRibbon(state);
+  }
+
+  function togglePlayContext(): void {
+    togglePlaySimContext();
+  }
+
+  function getRibbonDispatchContext(): StudioRibbonDispatchContext {
+    return {
+      dispatchEvent,
+      selectedId: state?.selectedId ?? 0,
+      activeTab: state?.activeTab ?? 0,
+      running: isSimulationRunning(state),
+      openModal: (modalId: string) => {
+        clearModalAnchor();
+        dispatchEvent(14, 0, modalId);
+      },
+      toggleToolbox: () => toggleToolbox(),
+      launchPlayMode: (mode: 'play' | 'playHere' | 'run') => launchPlayMode(mode),
+      stopPlayViewport: () => stopPlayViewport(),
+      logOutput,
+      togglePlaySimContext,
+      scriptGoToLine,
+      scriptCommentSelection,
+      scriptFormatDocument,
+      downloadPlaceCopy,
+    };
   }
 
   function startPlayViewport(mode: StudioPlayMode = selectedPlayMode): void {
@@ -5269,17 +5487,18 @@ export function bootStudioWasmUi(): void {
     const hasSelection = (playMode && selectedLivePartId !== null) || st.selectedId >= 100;
     const needsSel = ribbonBtnRequiresSelection(b);
     const isDisabled =
-      (running ? isStart : isPause || isStop || isResume || isCurrentCtx) ||
+      (running ? isStart : isPause || isStop || isResume) ||
       (running && isResume && playState !== 'paused') ||
       (needsSel && !hasSelection);
+    const displayLabel = isCurrentCtx ? `Current: ${playContextMode}` : b.label;
     const capAttr = !cap.available
       ? ` data-capability="unavailable" data-capability-reason="${escapeHtml(cap.reason || 'Unavailable in this build')}"`
       : '';
     const titleAttr = !cap.available
-      ? ` title="${escapeHtml(`${b.label || actKey} (${cap.reason || 'unavailable in this build'})`)}"`
+      ? ` title="${escapeHtml(`${displayLabel || actKey} (${cap.reason || 'unavailable in this build'})`)}"`
       : needsSel && !hasSelection
         ? ' title="Select a part or instance first"'
-        : ` title="${escapeHtml(b.label || actKey)}"`;
+        : ` title="${escapeHtml(displayLabel || actKey)}"`;
     const themeKey = st.theme === 'dark' ? 'dark' : 'light';
     const arrowImg = `<img class="st-split-caret-img" src="/studio-icons/dropdown_arrow_${themeKey}.png" width="8" height="8" alt="" draggable="false" />`;
     const sz = small ? 16 : 32;
@@ -5294,7 +5513,7 @@ export function bootStudioWasmUi(): void {
     }
     const iconSrc = ribbonIconUrl(b, sz);
     const cls = small ? 'st-rib-btn-small' : 'st-rib-btn st-rib-large-btn';
-    const btnHtml = `<button type="button" class="${cls}${b.active || isGizmoActive || isToolboxActive || isExtraActive ? ' is-active' : ''}" data-rib-verb="${b.verb}" data-rib-label="${escapeHtml(b.label)}" data-rib-action="${escapeHtml(b.action || '')}" data-rib-id="${escapeHtml(b.id)}"${capAttr}${isDisabled ? ' disabled aria-disabled="true"' : ''}${titleAttr}>${imgIcon(iconSrc, sz)}<span>${escapeHtml(b.label)}</span></button>`;
+    const btnHtml = `<button type="button" class="${cls}${b.active || isGizmoActive || isToolboxActive || isExtraActive ? ' is-active' : ''}" data-rib-verb="${b.verb}" data-rib-label="${escapeHtml(displayLabel)}" data-rib-action="${escapeHtml(b.action || '')}" data-rib-id="${escapeHtml(b.id)}"${capAttr}${isDisabled ? ' disabled aria-disabled="true"' : ''}${titleAttr}>${imgIcon(iconSrc, sz)}<span>${escapeHtml(displayLabel)}</span></button>`;
     if (splitKey) {
       const disabledAttr = isDisabled ? ' disabled aria-disabled="true"' : '';
       const splitCls = small ? 'st-rib-split is-small' : 'st-rib-split';
@@ -5311,6 +5530,53 @@ export function bootStudioWasmUi(): void {
     if (activeContextualTabId && !activeCtxTab) {
       activeContextualTabId = null;
     }
+    const selPartForKey = (st.parts || []).find((p) => p.id === st.selectedId);
+    const ribbonKey = [
+      st.activeTab,
+      activeContextualTabId || '',
+      st.gizmoTool,
+      st.selectedId,
+      selectedIds.size,
+      isSimulationRunning(st) ? 1 : 0,
+      playState,
+      playContextMode,
+      selectedPlayMode,
+      toolboxOpen ? 1 : 0,
+      st.theme,
+      st.docks?.explorer ? 1 : 0,
+      st.docks?.properties ? 1 : 0,
+      st.docks?.output ? 1 : 0,
+      st.docks?.commandBar ? 1 : 0,
+      activeUtilityDock || '',
+      viewSelectorActive ? 1 : 0,
+      uiVisibilityActive ? 1 : 0,
+      collisionsEnabled ? 1 : 0,
+      draggerModePhysical ? 1 : 0,
+      showGridActive ? 1 : 0,
+      gridMaterialActive ? 1 : 0,
+      gridSizeStuds,
+      wireframeActive ? 1 : 0,
+      boundingBoxesActive ? 1 : 0,
+      showWeldsActive ? 1 : 0,
+      audioMuted ? 1 : 0,
+      pivotEditActive ? 1 : 0,
+      pivotSnapActive ? 1 : 0,
+      lockModeActive ? 1 : 0,
+      constraintDetailsActive ? 1 : 0,
+      constraintDrawOnTop ? 1 : 0,
+      constraintGizmoScale,
+      deviceEmulatorPreset,
+      playerEmulatorActive ? 1 : 0,
+      selPartForKey?.anchored ? 1 : 0,
+      selPartForKey ? (lockedPartIds.has(selPartForKey.id) ? 1 : 0) : 0,
+      snapRotateEnabled ? 1 : 0,
+      snapMoveEnabled ? 1 : 0,
+      snapRotateStep,
+      snapMoveStep,
+    ].join('|');
+    if (ribbonKey === lastRibbonKey && ribbonBody.children.length > 0) return;
+    lastRibbonKey = ribbonKey;
+
     const wasmGroups = st.ribbonGroups?.[st.activeTab] || [];
     const tabName = (st.tabs?.[st.activeTab] || PRIMARY_RIBBON_TABS[st.activeTab] || 'HOME').toUpperCase();
     const regGroups = RIBBON_REGISTRY_BY_TAB[tabName];
@@ -5470,9 +5736,32 @@ export function bootStudioWasmUi(): void {
         } else if (action === 'simulationResumeActionV2' || lbl === 'Resume') {
           if (!running) return;
           if (playState === 'paused') togglePlayPause();
-        } else if (action === 'simulationToggleAccuratePlaySoloAction' || lbl === 'Current') {
-          if (!running) return;
-          togglePlayContext();
+        } else if (action === 'simulationToggleAccuratePlaySoloAction' || id === 'simulationToggleAccuratePlaySoloAction' || lbl.startsWith('Current')) {
+          getRibbonDispatchContext().togglePlaySimContext?.();
+        } else if (action === 'packageManagerAction' || id === 'packageManagerAction') {
+          toggleUtilityDock('asset_manager');
+        } else if (action === 'gameSecuritySettingsAction' || id === 'gameSecuritySettingsAction') {
+          clearModalAnchor();
+          dispatchEvent(14, 0, 'game_settings');
+          logOutput('Opened Game Settings (Security)');
+        } else if (action === 'scriptMenuFindAction' || id === 'scriptMenuFindAction') {
+          toggleUtilityDock('find_replace');
+        } else if (action === 'scriptMenuGoToLineAction' || id === 'scriptMenuGoToLineAction') {
+          getRibbonDispatchContext().scriptGoToLine?.();
+        } else if (action === 'scriptMenuCommentSelectionAction' || id === 'scriptMenuCommentSelectionAction') {
+          getRibbonDispatchContext().scriptCommentSelection?.();
+        } else if (action === 'scriptMenuFormatDocumentAction' || id === 'scriptMenuFormatDocumentAction') {
+          getRibbonDispatchContext().scriptFormatDocument?.();
+        } else if (action === 'fileSaveToRobloxAction' || id === 'fileSaveToRobloxAction') {
+          clearModalAnchor();
+          dispatchEvent(14, 0, 'publish_to_roblox');
+        } else if (action === 'filePublishToRobloxAsAction' || id === 'filePublishToRobloxAsAction') {
+          clearModalAnchor();
+          dispatchEvent(14, 0, 'publish_to_roblox');
+        } else if (action === 'fileDownloadCopyAction' || id === 'fileDownloadCopyAction') {
+          getRibbonDispatchContext().downloadPlaceCopy?.();
+        } else if (action === 'fileClosePlaceAction' || id === 'fileClosePlaceAction') {
+          requestClosePlaceTab();
         } else if (isSimStopBtn(id, lbl)) {
           if (!running) return;
           stopPlayViewport();
@@ -5545,7 +5834,7 @@ export function bootStudioWasmUi(): void {
           toggleUtilityDock('global_wind');
         } else if (action === 'viewSelectorAction' || lbl === 'View Selector') {
           viewSelectorActive = !viewSelectorActive;
-          viewSelectorEl.hidden = !viewSelectorActive;
+          viewSelectorEl.hidden = true;
           logOutput(`View Selector ${viewSelectorActive ? 'shown' : 'hidden'}`);
           if (state) renderRibbon(state);
         } else if (action === 'toggleUIVisibilityAction' || lbl === 'UI Visibility') {
@@ -6655,14 +6944,21 @@ export function bootStudioWasmUi(): void {
       return rows;
     }
 
-    if (className === 'Model') {
-      return [
+    if (className === 'Model' || className === 'Tool') {
+      const rows: PropFieldDef[] = [
         ...baseData,
         { key: 'PrimaryPart', label: 'PrimaryPart', category: 'Data', kind: 'readonly', readOnly: true },
-        { key: 'LevelOfDetail', label: 'LevelOfDetail', category: 'Behavior', kind: 'enum', options: ['Automatic', 'Disabled', 'StreamingMesh', 'SLIM'], defaultValue: 'Automatic' },
-        { key: 'WorldPivot', label: 'WorldPivot', category: 'Transform', kind: 'cframe', defaultValue: '0, 0, 0, 0, 0, 0' },
-        { key: 'Scale', label: 'Scale', category: 'Transform', kind: 'number', min: 0.01, max: 100, step: 0.1, defaultValue: 1 },
+        { key: 'Position', label: 'Position', category: 'Transform', kind: 'vector3', min: -100000, max: 100000, defaultValue: '0, 0, 0' },
+        { key: 'Size', label: 'Size', category: 'Transform', kind: 'readonly', readOnly: true, defaultValue: '0, 0, 0' },
       ];
+      if (className === 'Model') {
+        rows.push(
+          { key: 'LevelOfDetail', label: 'LevelOfDetail', category: 'Behavior', kind: 'enum', options: ['Automatic', 'Disabled', 'StreamingMesh', 'SLIM'], defaultValue: 'Automatic' },
+          { key: 'WorldPivot', label: 'WorldPivot', category: 'Transform', kind: 'cframe', defaultValue: '0, 0, 0, 0, 0, 0' },
+          { key: 'Scale', label: 'Scale', category: 'Transform', kind: 'number', min: 0.01, max: 100, step: 0.1, defaultValue: 1 },
+        );
+      }
+      return rows;
     }
 
     if (className === 'Decal' || className === 'Texture') {
@@ -6783,8 +7079,90 @@ export function bootStudioWasmUi(): void {
     return baseData;
   }
 
+  function getDescendantParts(st: StudioUiState, rootId: number): StudioPart[] {
+    const childrenByParent = new Map<number, number[]>();
+    for (const n of st.explorer || []) {
+      const list = childrenByParent.get(n.parentId) || [];
+      list.push(n.id);
+      childrenByParent.set(n.parentId, list);
+    }
+    const visited = new Set<number>([rootId]);
+    const stack = [rootId];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      const kids = childrenByParent.get(cur);
+      if (!kids) continue;
+      for (const kid of kids) {
+        if (!visited.has(kid)) {
+          visited.add(kid);
+          stack.push(kid);
+        }
+      }
+    }
+    return (st.parts || []).filter((p) => visited.has(p.id));
+  }
+
+  function computePartsBounds(parts: StudioPart[]): { cx: number; cy: number; cz: number; sx: number; sy: number; sz: number } {
+    if (parts.length === 0) return { cx: 0, cy: 0, cz: 0, sx: 0, sy: 0, sz: 0 };
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const p of parts) {
+      const hx = (Number(p.sx) || 0) * 0.5;
+      const hy = (Number(p.sy) || 0) * 0.5;
+      const hz = (Number(p.sz) || 0) * 0.5;
+      if (p.x - hx < minX) minX = p.x - hx;
+      if (p.y - hy < minY) minY = p.y - hy;
+      if (p.z - hz < minZ) minZ = p.z - hz;
+      if (p.x + hx > maxX) maxX = p.x + hx;
+      if (p.y + hy > maxY) maxY = p.y + hy;
+      if (p.z + hz > maxZ) maxZ = p.z + hz;
+    }
+    return {
+      cx: (minX + maxX) * 0.5,
+      cy: (minY + maxY) * 0.5,
+      cz: (minZ + maxZ) * 0.5,
+      sx: Math.max(0, maxX - minX),
+      sy: Math.max(0, maxY - minY),
+      sz: Math.max(0, maxZ - minZ),
+    };
+  }
+
   function renderProperties(st: StudioUiState): void {
-    if (propsBody.contains(document.activeElement)) return;
+    const selKeyNow = `${playMode ? 1 : 0}|${selectedLiveNodeKey || ''}|${selectedLivePartId ?? ''}|${st.selectedId}|${Array.from(selectedIds).sort((a, b) => a - b).join(',')}`;
+    const selChanged = selKeyNow !== lastPropsSelKey;
+    if (!selChanged && propsBody.contains(document.activeElement)) return;
+    const prevScrollTop = propsBody.scrollTop;
+    const selPartForCache = (st.parts || []).find((p) => p.id === st.selectedId);
+    const selNodeForCache = (st.explorer || []).find((n) => n.id === st.selectedId);
+    const containerPartsForCache =
+      !selPartForCache && (selNodeForCache?.className === 'Model' || selNodeForCache?.className === 'Tool')
+        ? getDescendantParts(st, st.selectedId)
+        : [];
+    const propsKey = JSON.stringify({
+      selKeyNow,
+      filter: propFilterText,
+      collapsed: Array.from(collapsedPropCats).sort(),
+      node: selNodeForCache ? [selNodeForCache.name, selNodeForCache.className, selNodeForCache.parentId] : null,
+      part: selPartForCache
+        ? [
+            selPartForCache.name,
+            selPartForCache.x, selPartForCache.y, selPartForCache.z,
+            selPartForCache.sx, selPartForCache.sy, selPartForCache.sz,
+            selPartForCache.r, selPartForCache.g, selPartForCache.b,
+            selPartForCache.material,
+            selPartForCache.anchored,
+            selPartForCache.canCollide,
+            selPartForCache.transparency,
+            lockedPartIds.has(selPartForCache.id),
+          ]
+        : null,
+      cparts: containerPartsForCache.map((p) => [p.id, p.name, p.x, p.y, p.z, p.sx, p.sy, p.sz]),
+      props: st.properties,
+      liveLen: playMode ? liveDynParts.length + livePlayers.length : 0,
+    });
+    if (!selChanged && propsKey === lastPropsKey && propsBody.children.length > 0) return;
+    lastPropsSelKey = selKeyNow;
+    lastPropsKey = propsKey;
     if (playMode && selectedLiveNodeKey !== null) {
       const parts = selectedLiveNodeKey.split(':');
       const kind = parts[0];
@@ -6960,8 +7338,14 @@ export function bootStudioWasmUi(): void {
         return `${src.length} chars (${src.split('\n').length} lines)`;
       }
       if (f.key === 'PrimaryPart') {
-        const childPart = (st.parts || []).find((p) => p.parentId === selId);
-        return childPart ? childPart.name : 'nil';
+        const descParts = getDescendantParts(st, selId);
+        return descParts.length > 0 ? descParts[0].name : '(none)';
+      }
+      if (!selPart && (className === 'Model' || className === 'Tool')) {
+        const descParts = getDescendantParts(st, selId);
+        const bounds = computePartsBounds(descParts);
+        if (f.key === 'Position') return `${fmtNum(bounds.cx)}, ${fmtNum(bounds.cy)}, ${fmtNum(bounds.cz)}`;
+        if (f.key === 'Size') return `${fmtNum(bounds.sx)}, ${fmtNum(bounds.sy)}, ${fmtNum(bounds.sz)}`;
       }
       if (selPart) {
         if (f.key === 'Color') return rgbToHex(selPart.r, selPart.g, selPart.b);
@@ -7359,6 +7743,20 @@ export function bootStudioWasmUi(): void {
           } else {
             dispatchEvent(19, selPart.id, msg);
           }
+        } else if (!selPart && (className === 'Model' || className === 'Tool') && key === 'Position') {
+          const descParts = getDescendantParts(st, selId);
+          if (descParts.length > 0) {
+            const bounds = computePartsBounds(descParts);
+            const dx = x - bounds.cx;
+            const dy = y - bounds.cy;
+            const dz = z - bounds.cz;
+            for (const dp of descParts) {
+              dispatchEvent(19, dp.id, `pos=${(dp.x + dx).toFixed(2)},${(dp.y + dy).toFixed(2)},${(dp.z + dz).toFixed(2)}`);
+            }
+            viewportDirty = true;
+            glViewport.markDirty();
+            logOutput(`Moved ${selNode?.name || className} (${descParts.length} part(s)) by delta (${fmtNum(dx)}, ${fmtNum(dy)}, ${fmtNum(dz)})`);
+          }
         } else {
           setOverlayProp(selId, key, formatted);
         }
@@ -7409,6 +7807,8 @@ export function bootStudioWasmUi(): void {
       });
       inp.addEventListener('blur', commitStr);
     });
+
+    propsBody.scrollTop = prevScrollTop;
   }
 
   function renderUi(): void {
@@ -8013,7 +8413,13 @@ export function bootStudioWasmUi(): void {
 
   let draggedExpId = 0;
 
-  /* ---- 60 FPS Hardware WebGL2 3D Viewport ---- */
+  /* ---- 60 FPS Hardware WebGL2 3D Viewport (idle-gated rAF) ---- */
+  canvas.addEventListener('pointerdown', () => { viewportDirty = true; glViewport.markDirty(); }, { passive: true });
+  canvas.addEventListener('pointermove', () => { viewportDirty = true; }, { passive: true });
+  canvas.addEventListener('pointerup', () => { viewportDirty = true; }, { passive: true });
+  canvas.addEventListener('wheel', () => { viewportDirty = true; glViewport.markDirty(); }, { passive: true });
+  window.addEventListener('resize', () => { viewportDirty = true; glViewport.markDirty(); }, { passive: true });
+
   function drawViewport(now: number): void {
     const rawMs = Math.max(1, now - lastTs);
     const dt = Math.min(0.1, Math.max(0.001, rawMs / 1000));
@@ -8025,8 +8431,11 @@ export function bootStudioWasmUi(): void {
       exp.rbx_studio_wasm_step(dt);
     }
     if (state && state.screen === 1 && !playMode && activeDocTab === 'place') {
-      const st = syncState() || state;
-      glViewport.render(st, selectedIds);
+      if (viewportDirty || glViewport.isAnimating()) {
+        viewportDirty = false;
+        const st = syncState() || state;
+        glViewport.render(st, selectedIds);
+      }
     }
     window.requestAnimationFrame(drawViewport);
   }
@@ -8403,24 +8812,264 @@ export function bootStudioWasmUi(): void {
     explorerTree.querySelectorAll('.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
   });
 
+  function parseLuauVec3(val: unknown): [number, number, number] | null {
+    if (Array.isArray(val) && val.length >= 3) {
+      const x = Number(val[0]);
+      const y = Number(val[1]);
+      const z = Number(val[2]);
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) return [x, y, z];
+    } else if (val && typeof val === 'object') {
+      const o = val as Record<string, unknown>;
+      const x = Number(o.x ?? o.X);
+      const y = Number(o.y ?? o.Y);
+      const z = Number(o.z ?? o.Z);
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) return [x, y, z];
+    } else if (typeof val === 'string') {
+      const parts = val.split(',').map((s) => Number(s.trim()));
+      if (parts.length >= 3 && parts.slice(0, 3).every((n) => Number.isFinite(n))) {
+        return [parts[0], parts[1], parts[2]];
+      }
+    }
+    return null;
+  }
+
+  function parseLuauColor(val: unknown): [number, number, number] | null {
+    let r = NaN;
+    let g = NaN;
+    let b = NaN;
+    if (Array.isArray(val) && val.length >= 3) {
+      r = Number(val[0]);
+      g = Number(val[1]);
+      b = Number(val[2]);
+    } else if (val && typeof val === 'object') {
+      const o = val as Record<string, unknown>;
+      r = Number(o.r ?? o.R);
+      g = Number(o.g ?? o.G);
+      b = Number(o.b ?? o.B);
+    } else {
+      return null;
+    }
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return null;
+    if (r >= 0 && r <= 1 && g >= 0 && g <= 1 && b >= 0 && b <= 1) {
+      r = Math.round(r * 255);
+      g = Math.round(g * 255);
+      b = Math.round(b * 255);
+    }
+    return [
+      Math.max(0, Math.min(255, Math.round(r))),
+      Math.max(0, Math.min(255, Math.round(g))),
+      Math.max(0, Math.min(255, Math.round(b))),
+    ];
+  }
+
+  function applyLuauMutationProp(
+    pid: number,
+    prop: string,
+    value: unknown,
+    vmIdToWasmId: Map<number, number>,
+  ): void {
+    const key = prop.trim().toLowerCase();
+    if (key === 'name') {
+      dispatchEvent(16, pid, String(value ?? ''));
+    } else if (key === 'position') {
+      const v = parseLuauVec3(value);
+      if (v) dispatchEvent(19, pid, `pos=${v[0].toFixed(2)},${v[1].toFixed(2)},${v[2].toFixed(2)}`);
+    } else if (key === 'size') {
+      const v = parseLuauVec3(value);
+      if (v) dispatchEvent(19, pid, `size=${v[0].toFixed(2)},${v[1].toFixed(2)},${v[2].toFixed(2)}`);
+    } else if (key === 'rotation' || key === 'orientation') {
+      const v = parseLuauVec3(value);
+      if (v) dispatchEvent(19, pid, `rot=${v[0].toFixed(2)},${v[1].toFixed(2)},${v[2].toFixed(2)}`);
+    } else if (key === 'color' || key === 'color3') {
+      const c = parseLuauColor(value);
+      if (c) dispatchEvent(19, pid, `color=${c[0]},${c[1]},${c[2]}`);
+    } else if (key === 'anchored') {
+      dispatchEvent(19, pid, `anchored=${value ? '1' : '0'}`);
+    } else if (key === 'cancollide') {
+      dispatchEvent(19, pid, `canCollide=${value ? '1' : '0'}`);
+    } else if (key === 'transparency') {
+      const t = Number(value);
+      if (Number.isFinite(t)) dispatchEvent(19, pid, `transparency=${Math.max(0, Math.min(1, t))}`);
+    } else if (key === 'parent') {
+      const rawPid = Number(value);
+      const mapped = vmIdToWasmId.get(rawPid) ?? rawPid;
+      if (Number.isFinite(mapped) && mapped > 0) {
+        dispatchEvent(19, pid, `parent=${mapped}`);
+      }
+    }
+  }
+
+  function resolveLuauTargetId(
+    rawId: unknown,
+    rawName: unknown,
+    vmIdToWasmId: Map<number, number>,
+  ): number {
+    const idNum = Number(rawId);
+    if (Number.isFinite(idNum) && vmIdToWasmId.has(idNum)) {
+      return vmIdToWasmId.get(idNum)!;
+    }
+    if (Number.isFinite(idNum) && idNum >= 100) {
+      const existsInParts = (state?.parts || []).some((p) => p.id === idNum);
+      const existsInExp = (state?.explorer || []).some((n) => n.id === idNum);
+      if (existsInParts || existsInExp) return idNum;
+    }
+    const nameStr = typeof rawName === 'string' ? rawName.trim() : '';
+    if (nameStr) {
+      const partHit = (state?.parts || []).find((p) => p.name === nameStr);
+      if (partHit && partHit.id >= 100) return partHit.id;
+      const expHit = (state?.explorer || []).find((n) => n.name === nameStr);
+      if (expHit && expHit.id >= 100) return expHit.id;
+    }
+    return 0;
+  }
+
+  function execCommandBarLuau(cmd: string): void {
+    const studioLuau = (window as any).__studioLuau;
+    if (studioLuau?.ready && typeof studioLuau.exec === 'function') {
+      logOutput(`> ${cmd}`);
+      if (typeof studioLuau.syncScene === 'function' && state) {
+        studioLuau.syncScene({
+          parts: state.parts || [],
+          explorer: state.explorer || [],
+          selectedIds: Array.from(selectedIds),
+          snapMove: snapMoveStep,
+          snapRotate: snapRotateStep,
+        });
+      }
+      const res = studioLuau.exec(cmd);
+      if (res && Array.isArray(res.output)) {
+        for (const entry of res.output) {
+          const lvl = String(entry?.level || 'print').toLowerCase();
+          const txt = String(entry?.text ?? '');
+          if (lvl === 'warn' || lvl === 'warning') logOutput(`WARN: ${txt}`);
+          else if (lvl === 'error') logOutput(`ERROR: ${txt}`);
+          else logOutput(txt);
+        }
+      }
+      if (res && !res.ok && res.error) {
+        logOutput(`Lua error: ${String(res.error)}`);
+      }
+      const mutations = Array.isArray(res?.mutations) ? res.mutations : [];
+      const vmIdToWasmId = new Map<number, number>();
+      let touchedScene = false;
+      for (const m of mutations) {
+        if (!m || typeof m !== 'object') continue;
+        const op = String(m.op || '').toLowerCase();
+        if (op === 'create') {
+          const cls = String(m.className || 'Part');
+          const beforeIds = new Set<number>([
+            ...(state?.parts || []).map((p) => p.id),
+            ...(state?.explorer || []).map((n) => n.id),
+          ]);
+          const parentNum = Number(m.parentId ?? m.Parent ?? 0);
+          const resolvedParent =
+            Number.isFinite(parentNum) && parentNum > 0
+              ? vmIdToWasmId.get(parentNum) ?? parentNum
+              : 0;
+          dispatchEvent(24, resolvedParent, cls);
+          state = syncState() || state;
+          const createdPart = (state?.parts || []).find((p) => !beforeIds.has(p.id));
+          const createdNode = (state?.explorer || []).find((n) => !beforeIds.has(n.id));
+          const newId =
+            createdPart?.id ||
+            createdNode?.id ||
+            (state?.selectedId && state.selectedId >= 100 ? state.selectedId : 0);
+          if (newId >= 100) {
+            if (typeof m.id === 'number') vmIdToWasmId.set(m.id, newId);
+            if (typeof m.name === 'string' && m.name.trim()) {
+              dispatchEvent(16, newId, m.name.trim());
+            }
+            if (typeof m.prop === 'string' && m.value !== undefined) {
+              applyLuauMutationProp(newId, m.prop, m.value, vmIdToWasmId);
+            }
+            const inlineProps = [
+              'Position',
+              'Size',
+              'Rotation',
+              'Orientation',
+              'Color',
+              'Color3',
+              'Anchored',
+              'CanCollide',
+              'Transparency',
+            ];
+            for (const pName of inlineProps) {
+              if (m[pName] !== undefined) {
+                applyLuauMutationProp(newId, pName, m[pName], vmIdToWasmId);
+              }
+            }
+            touchedScene = true;
+          }
+        } else if (op === 'set') {
+          const pid = resolveLuauTargetId(m.id, m.name, vmIdToWasmId);
+          if (pid >= 100 && typeof m.prop === 'string') {
+            applyLuauMutationProp(pid, m.prop, m.value, vmIdToWasmId);
+            touchedScene = true;
+          }
+        } else if (op === 'delete') {
+          const pid = resolveLuauTargetId(m.id, m.name, vmIdToWasmId);
+          if (pid >= 100) {
+            dispatchEvent(10, pid);
+            dispatchEvent(9, 26, '');
+            selectedIds.delete(pid);
+            touchedScene = true;
+          }
+        } else if (op === 'select' || op === 'selection') {
+          const rawList = Array.isArray(m.ids)
+            ? m.ids
+            : Array.isArray(m.selection)
+              ? m.selection
+              : [];
+          const nextIds: number[] = [];
+          for (const raw of rawList) {
+            const rid = resolveLuauTargetId(raw, undefined, vmIdToWasmId);
+            if (rid >= 100) nextIds.push(rid);
+          }
+          selectedIds.clear();
+          for (const rid of nextIds) selectedIds.add(rid);
+          if (nextIds.length > 0) {
+            dispatchEvent(10, nextIds[nextIds.length - 1], nextIds.length > 1 ? nextIds.join(',') : '');
+          } else {
+            dispatchEvent(10, 0);
+          }
+          touchedScene = true;
+        }
+      }
+      if (touchedScene) {
+        state = syncState() || state;
+        if (state) {
+          renderExplorer(state);
+          renderProperties(state);
+        }
+      }
+      if (Array.isArray(res?.adornments)) {
+        glViewport.setLuauAdornments?.(res.adornments);
+      }
+      glViewport.markDirty();
+      viewportDirty = true;
+      return;
+    }
+    const evalLua = (window as any).__kiemfpEvalLua;
+    if (typeof evalLua === 'function') {
+      logOutput(`> ${cmd}`);
+      const res = evalLua(cmd);
+      if (res && typeof res === 'object') {
+        logOutput(String(res.text ?? (res.ok ? '(nil)' : 'Lua error')));
+      } else {
+        logOutput(String(res ?? '(nil)'));
+      }
+    } else {
+      dispatchEvent(11, 0, cmd);
+    }
+  }
+
   cmdInput.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') {
       const cmd = cmdInput.value.trim();
       if (cmd) {
         cmdHistory.unshift(cmd);
         cmdHistIdx = -1;
-        const evalLua = (window as any).__kiemfpEvalLua;
-        if (typeof evalLua === 'function') {
-          logOutput(`> ${cmd}`);
-          const res = evalLua(cmd);
-          if (res && typeof res === 'object') {
-            logOutput(String(res.text ?? (res.ok ? '(nil)' : 'Lua error')));
-          } else {
-            logOutput(String(res ?? '(nil)'));
-          }
-        } else {
-          dispatchEvent(11, 0, cmd);
-        }
+        execCommandBarLuau(cmd);
         cmdInput.value = '';
       }
     } else if (ev.key === 'ArrowUp') {
@@ -8827,14 +9476,167 @@ export function bootStudioWasmUi(): void {
       closeOutputOptsMenu();
       closeOutputCtxMenu();
       closeRibbonSplitMenu();
-    } else if (ev.key === 'F2' && state && state.screen === 1 && state.selectedId >= 100) {
-      const ae = document.activeElement as HTMLElement | null;
-      const isEditable =
-        ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable);
+      return;
+    }
+    const ae = document.activeElement as HTMLElement | null;
+    const isEditable =
+      ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable);
+    const mod = ev.ctrlKey || ev.metaKey;
+    const keyLower = ev.key.toLowerCase();
+    if (mod && !ev.altKey && !isEditable && state && state.screen === 1 && keyLower === 'l') {
+      ev.preventDefault();
+      localSpaceMode = !localSpaceMode;
+      glViewport.setRenderOptions?.({ localSpace: localSpaceMode });
+      glViewport.markDirty();
+      viewportDirty = true;
+      logOutput(`Transform Space: ${localSpaceMode ? 'Local' : 'World'}`);
+      return;
+    }
+    if (
+      mod &&
+      !ev.altKey &&
+      !isEditable &&
+      state &&
+      state.screen === 1 &&
+      !playMode &&
+      activeDocTab === 'place'
+    ) {
+      if (keyLower === 'd') {
+        const ids =
+          selectedIds.size > 0
+            ? Array.from(selectedIds).filter((id) => id >= 100)
+            : state.selectedId >= 100
+              ? [state.selectedId]
+              : [];
+        if (ids.length > 0) {
+          ev.preventDefault();
+          const dupIds: number[] = [];
+          for (const sid of ids) {
+            const before = new Set((state?.parts || []).map((p) => p.id));
+            dispatchEvent(10, sid);
+            dispatchEvent(9, 27);
+            state = syncState() || state;
+            const created = (state?.parts || []).find((p) => !before.has(p.id));
+            if (created) dupIds.push(created.id);
+          }
+          if (dupIds.length > 0) {
+            selectedIds.clear();
+            for (const did of dupIds) selectedIds.add(did);
+            dispatchEvent(10, dupIds[dupIds.length - 1], dupIds.length > 1 ? dupIds.join(',') : '');
+            notifyExplorerInserted(dupIds[dupIds.length - 1]);
+          }
+          state = syncState() || state;
+          if (state) {
+            renderExplorer(state);
+            renderProperties(state);
+          }
+          glViewport.markDirty();
+          viewportDirty = true;
+          logOutput(`Duplicated ${ids.length} selected instance${ids.length === 1 ? '' : 's'}`);
+          return;
+        }
+      } else if (keyLower === 'g') {
+        const ids =
+          selectedIds.size > 0
+            ? Array.from(selectedIds).filter((id) => id >= 100)
+            : state.selectedId >= 100
+              ? [state.selectedId]
+              : [];
+        if (ids.length > 0) {
+          ev.preventDefault();
+          const firstNode = (state.explorer || []).find((n) => n.id === ids[0]);
+          const targetParent = firstNode?.parentId || 1;
+          const beforeExp = new Set((state.explorer || []).map((n) => n.id));
+          dispatchEvent(24, targetParent, 'Model');
+          state = syncState() || state;
+          const createdModel = (state?.explorer || []).find((n) => !beforeExp.has(n.id));
+          const modelId =
+            createdModel?.id ||
+            (state?.selectedId && state.selectedId >= 100 && !ids.includes(state.selectedId)
+              ? state.selectedId
+              : 0);
+          if (modelId >= 100) {
+            for (const sid of ids) {
+              if (sid !== modelId) dispatchEvent(19, sid, `parent=${modelId}`);
+            }
+            expandedNodes.add(targetParent);
+            expandedNodes.add(modelId);
+            selectedIds.clear();
+            selectedIds.add(modelId);
+            dispatchEvent(10, modelId);
+            state = syncState() || state;
+            if (state) {
+              renderExplorer(state);
+              renderProperties(state);
+            }
+            glViewport.markDirty();
+            viewportDirty = true;
+            logOutput(`Grouped ${ids.length} instance${ids.length === 1 ? '' : 's'} into Model`);
+          }
+          return;
+        }
+      } else if (keyLower === 'u') {
+        const ids =
+          selectedIds.size > 0
+            ? Array.from(selectedIds).filter((id) => id >= 100)
+            : state.selectedId >= 100
+              ? [state.selectedId]
+              : [];
+        const modelIds = ids.filter(
+          (id) => (state?.explorer || []).find((n) => n.id === id)?.className === 'Model',
+        );
+        if (modelIds.length > 0) {
+          ev.preventDefault();
+          const movedIds: number[] = [];
+          for (const modelId of modelIds) {
+            const modelNode = (state?.explorer || []).find((n) => n.id === modelId);
+            const targetParent = modelNode?.parentId || 1;
+            const children = (state?.explorer || []).filter((n) => n.parentId === modelId);
+            for (const ch of children) {
+              dispatchEvent(19, ch.id, `parent=${targetParent}`);
+              movedIds.push(ch.id);
+            }
+            dispatchEvent(10, modelId);
+            dispatchEvent(9, 26, '');
+            selectedIds.delete(modelId);
+          }
+          state = syncState() || state;
+          if (movedIds.length > 0) {
+            selectedIds.clear();
+            for (const mid of movedIds) selectedIds.add(mid);
+            dispatchEvent(10, movedIds[movedIds.length - 1], movedIds.length > 1 ? movedIds.join(',') : '');
+          }
+          if (state) {
+            renderExplorer(state);
+            renderProperties(state);
+          }
+          glViewport.markDirty();
+          viewportDirty = true;
+          logOutput(`Ungrouped ${modelIds.length} model${modelIds.length === 1 ? '' : 's'}`);
+          return;
+        }
+      }
+    }
+    if (ev.key === 'F2' && state && state.screen === 1 && state.selectedId >= 100) {
       if (!isEditable) {
         ev.preventDefault();
         beginInlineRename(state.selectedId);
       }
+    } else if (
+      (ev.key === 'f' || ev.key === 'F') &&
+      !ev.ctrlKey &&
+      !ev.metaKey &&
+      !ev.altKey &&
+      !isEditable &&
+      state &&
+      state.screen === 1 &&
+      !playMode &&
+      activeDocTab === 'place'
+    ) {
+      ev.preventDefault();
+      glViewport.focusSelection();
+      glViewport.markDirty();
+      viewportDirty = true;
     }
   });
 

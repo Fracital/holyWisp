@@ -81,6 +81,11 @@ export interface StudioRibbonDispatchContext {
   stopPlayViewport?: () => void;
   invokeUiAction?: (actionId: string) => void;
   logOutput?: (msg: string) => void;
+  togglePlaySimContext?: () => void;
+  scriptGoToLine?: () => void;
+  scriptCommentSelection?: () => void;
+  scriptFormatDocument?: () => void;
+  downloadPlaceCopy?: () => void;
   renderOptions?: SelectionRenderOptionsCarrier;
   setRenderOptions?: (opts: SelectionRenderOptionsCarrier) => void;
   selectionRenderMode?: SelectionRenderMode;
@@ -583,9 +588,17 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     group: 'Test',
     icon: 'simulationToggleAccuratePlaySoloAction',
     enabled: true,
-    status: 'DEAD',
+    status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: statusNoticeAction('DEAD', 'Switch Client/Server context (bug: disabled while running in isSimStartBtn)'),
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      if (ctx.togglePlaySimContext) {
+        ctx.togglePlaySimContext();
+        return;
+      }
+      ctx.dispatchEvent(STUDIO_EVENT_IDS.LOG_OUTPUT, 0, 'Switched Client/Server simulation context');
+    },
   },
   {
     id: 'simulationResumeActionV2',
@@ -1817,7 +1830,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     action: modalAction('manage_plugins'),
   },
 
-  /* ======================= MISSING REAL STUDIO 0.578 ITEMS ======================= */
+  /* ======================= ADDITIONAL REAL STUDIO 0.578 ITEMS ======================= */
   {
     id: 'packageManagerAction',
     label: 'Package Manager',
@@ -1825,7 +1838,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'VIEW',
     group: 'Show',
     enabled: true,
-    status: 'MISSING',
+    status: 'WORKING',
     viewId: 'package_manager',
     action: viewAction('package_manager', 'Opened Package Manager view'),
   },
@@ -1836,7 +1849,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'HOME',
     group: 'Settings',
     enabled: true,
-    status: 'MISSING',
+    status: 'WORKING',
     viewId: 'security',
     action: viewAction('security', 'Opened Security settings view'),
   },
@@ -1848,7 +1861,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     group: 'Find',
     shortcut: 'Ctrl+F',
     enabled: true,
-    status: 'MISSING',
+    status: 'WORKING',
     viewId: 'find_replace',
     action: viewAction('find_replace', 'Opened Find / Replace'),
   },
@@ -1860,9 +1873,17 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     group: 'Find',
     shortcut: 'Ctrl+G',
     enabled: true,
-    status: 'MISSING',
+    status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: statusNoticeAction('MISSING', 'Go to Line requested'),
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      if (ctx.scriptGoToLine) {
+        ctx.scriptGoToLine();
+        return;
+      }
+      ctx.dispatchEvent(STUDIO_EVENT_IDS.LOG_OUTPUT, 0, 'Go to Line requested');
+    },
   },
   {
     id: 'scriptMenuCommentSelectionAction',
@@ -1872,9 +1893,17 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     group: 'Edit',
     shortcut: 'Ctrl+/',
     enabled: true,
-    status: 'MISSING',
+    status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: statusNoticeAction('MISSING', 'Comment Selection requested'),
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      if (ctx.scriptCommentSelection) {
+        ctx.scriptCommentSelection();
+        return;
+      }
+      ctx.dispatchEvent(STUDIO_EVENT_IDS.LOG_OUTPUT, 0, 'Comment Selection requested');
+    },
   },
   {
     id: 'scriptMenuFormatDocumentAction',
@@ -1884,9 +1913,17 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     group: 'Edit',
     shortcut: 'Alt+Shift+F',
     enabled: true,
-    status: 'MISSING',
+    status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: statusNoticeAction('MISSING', 'Format Document requested'),
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      if (ctx.scriptFormatDocument) {
+        ctx.scriptFormatDocument();
+        return;
+      }
+      ctx.dispatchEvent(STUDIO_EVENT_IDS.LOG_OUTPUT, 0, 'Format Document requested');
+    },
   },
   {
     id: 'fileSaveToRobloxAction',
@@ -1896,7 +1933,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     group: 'Save',
     shortcut: 'Alt+Shift+S',
     enabled: true,
-    status: 'MISSING',
+    status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.SET_MODAL,
     eventArg: 'publish_to_roblox',
     action: modalAction('publish_to_roblox'),
@@ -1909,7 +1946,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     group: 'Publish',
     shortcut: 'Alt+Shift+P',
     enabled: true,
-    status: 'MISSING',
+    status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.SET_MODAL,
     eventArg: 'publish_to_roblox',
     action: modalAction('publish_to_roblox'),
@@ -1921,11 +1958,15 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'FILE',
     group: 'Save',
     enabled: true,
-    status: 'MISSING',
+    status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.MARK_SAVED,
     action: (raw) => {
       const ctx = asCtx(raw);
       if (!ctx) return;
+      if (ctx.downloadPlaceCopy) {
+        ctx.downloadPlaceCopy();
+        return;
+      }
       ctx.dispatchEvent(STUDIO_EVENT_IDS.MARK_SAVED, 0, 'Downloaded local .rbxl copy');
     },
   },
@@ -1937,7 +1978,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     group: 'File',
     shortcut: 'Ctrl+W',
     enabled: true,
-    status: 'MISSING',
+    status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.CLOSE_PLACE,
     action: (raw) => {
       const ctx = asCtx(raw);

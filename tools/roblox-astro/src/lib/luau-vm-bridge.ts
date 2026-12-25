@@ -1,7 +1,8 @@
-// Invisible bridge wiring the Emscripten C11 Luau lifter + VM WASM module
-// (/studio-wasm/luau_lift.wasm) into https://roblox.in.net/studio.
-// Adds zero visible chrome, panels, tabs, or ribbon items. Every DOM node
-// created or updated by executed recovered bytecode carries data-luau-vm="1".
+// Invisible bridge wiring the Emscripten C11 upstream Luau VM WASM module
+// (/studio-wasm/studio_luau.js + /studio-wasm/studio_luau.wasm) into
+// https://roblox.in.net/studio.
+// Exposes window.__studioLuau for live Luau execution and scene sync while
+// keeping window.__luauVm populated for backwards compatibility.
 
 export interface LuauVmDomOp {
   op: 'createInstance' | 'setProp' | 'setParent' | 'getService' | 'methodCall';
@@ -26,25 +27,55 @@ export interface LuauVmBridgeHandle {
   error?: string;
 }
 
-interface LuauWasmModule {
+export interface StudioLuauExecResult {
+  ok: boolean;
+  error?: string;
+  steps: number;
+  output: Array<{ level: 'print' | 'warn' | 'error'; text: string }>;
+  mutations: Array<Record<string, unknown>>;
+  adornments: Array<Record<string, unknown>>;
+}
+
+export interface StudioLuauScenePayload {
+  parts: unknown[];
+  explorer?: unknown[];
+  selectedIds?: number[];
+  snapMove?: number;
+  snapRotate?: number;
+}
+
+export interface StudioLuauHandle {
+  ready: boolean;
+  version: string;
+  exec: (code: string) => StudioLuauExecResult;
+  syncScene: (scene: StudioLuauScenePayload) => void;
+  getAdornments: () => Array<Record<string, unknown>>;
+  error?: string;
+}
+
+interface StudioLuauWasmModule {
   HEAPU8: Uint8Array;
   UTF8ToString(ptr: number): string;
-  _luau_lift_alloc(size: number): number;
-  _luau_lift_free(ptr: number): void;
-  _luau_lift_stats_json(ptr: number, len: number): number;
-  _luau_lift_version(): number;
-  _luau_vm_new(): number;
-  _luau_vm_free(vm: number): void;
-  _luau_vm_string(vm: number, ptr: number, len: number): number;
-  _luau_vm_free_str(ptr: number): void;
-  _luau_vm_version(): number;
+  _hw_studio_luau_init(): number;
+  _hw_studio_luau_exec(ptr: number, len: number): number;
+  _hw_studio_luau_sync_scene(ptr: number, len: number): number;
+  _hw_studio_luau_version(): number;
+  _hw_studio_luau_alloc(size: number): number;
+  _hw_studio_luau_free(ptr: number): void;
+  _hw_studio_luau_free_str(ptr: number): void;
 }
 
 declare global {
   interface Window {
     __luauVm?: LuauVmBridgeHandle;
+    __studioLuau?: StudioLuauHandle;
   }
 }
+
+const STUDIO_LUAU_JS_URL = '/studio-wasm/studio_luau.js';
+const STUDIO_LUAU_WASM_URL = '/studio-wasm/studio_luau.wasm';
+
+const encoder = new TextEncoder();
 
 function getOrCreateHostRoot(): HTMLElement {
   let root = document.getElementById('luau-vm-host-root');
@@ -59,56 +90,108 @@ function getOrCreateHostRoot(): HTMLElement {
   return root;
 }
 
-function replayDomOps(ops: LuauVmDomOp[]): number {
-  const root = getOrCreateHostRoot();
-  const byId = new Map<number, HTMLElement>();
-  let count = root.querySelectorAll('[data-luau-vm="1"]').length + 1;
+function emptyExecResult(error: string): StudioLuauExecResult {
+  return {
+    ok: false,
+    error,
+    steps: 0,
+    output: [{ level: 'error', text: error }],
+    mutations: [],
+    adornments: [],
+  };
+}
 
-  for (const op of ops) {
-    if (op.op === 'getService' && op.name) {
-      const el = document.createElement('div');
-      el.setAttribute('data-luau-vm', '1');
-      el.setAttribute('data-luau-op', 'getService');
-      el.setAttribute('data-luau-service', op.name);
-      el.style.display = 'none';
-      root.appendChild(el);
-      count++;
-    } else if (op.op === 'createInstance' && op.id !== undefined) {
-      const el = document.createElement('div');
-      el.setAttribute('data-luau-vm', '1');
-      el.setAttribute('data-luau-op', 'createInstance');
-      el.setAttribute('data-luau-id', String(op.id));
-      el.setAttribute('data-luau-class', op.className || 'Instance');
-      el.style.display = 'none';
-      byId.set(op.id, el);
-      root.appendChild(el);
-      count++;
-    } else if (op.op === 'setProp' && op.id !== undefined && op.key) {
-      const el = byId.get(op.id);
-      if (el) {
-        el.setAttribute(`data-luau-prop-${op.key.toLowerCase()}`, op.value ?? '');
-        if (op.key === 'Name') el.setAttribute('data-luau-name', op.value ?? '');
-      }
-    } else if (op.op === 'setParent' && op.id !== undefined && op.parentId !== undefined) {
-      const el = byId.get(op.id);
-      const parent = byId.get(op.parentId);
-      if (el && parent) parent.appendChild(el);
-    } else if (op.op === 'methodCall' && op.method) {
-      const el = document.createElement('div');
-      el.setAttribute('data-luau-vm', '1');
-      el.setAttribute('data-luau-op', 'methodCall');
-      el.setAttribute('data-luau-method', op.method);
-      el.style.display = 'none';
-      root.appendChild(el);
-      count++;
-    }
+function withUtf8Buffer<T>(
+  mod: StudioLuauWasmModule,
+  text: string,
+  fn: (ptr: number, len: number) => T
+): T {
+  const bytes = encoder.encode(text);
+  const allocSize = bytes.length > 0 ? bytes.length : 1;
+  const ptr = mod._hw_studio_luau_alloc(allocSize);
+  if (!ptr) {
+    throw new Error('hw_studio_luau_alloc returned null');
   }
-  return count;
+  try {
+    if (bytes.length > 0) {
+      mod.HEAPU8.set(bytes, ptr);
+    } else {
+      mod.HEAPU8[ptr] = 0;
+    }
+    return fn(ptr, bytes.length);
+  } finally {
+    mod._hw_studio_luau_free(ptr);
+  }
+}
+
+function parseExecResult(raw: string): StudioLuauExecResult {
+  const parsed = JSON.parse(raw) as Partial<StudioLuauExecResult>;
+  const ok = Boolean(parsed.ok);
+  const steps = Number(parsed.steps || 0);
+  const output = Array.isArray(parsed.output) ? parsed.output : [];
+  const mutations = Array.isArray(parsed.mutations) ? parsed.mutations : [];
+  const adornments = Array.isArray(parsed.adornments) ? parsed.adornments : [];
+  const result: StudioLuauExecResult = {
+    ok,
+    steps,
+    output,
+    mutations,
+    adornments,
+  };
+  if (parsed.error) {
+    result.error = String(parsed.error);
+  }
+  return result;
 }
 
 export async function bootLuauVmBridge(
-  moduleUrl = '/studio-wasm/studio_boot_module.luau'
+  moduleUrl = STUDIO_LUAU_WASM_URL
 ): Promise<LuauVmBridgeHandle> {
+  let lastAdornments: Array<Record<string, unknown>> = [];
+  let loadedMod: StudioLuauWasmModule | null = null;
+
+  const studioHandle: StudioLuauHandle = {
+    ready: false,
+    version: '',
+    exec: (code: string): StudioLuauExecResult => {
+      if (!loadedMod || !studioHandle.ready) {
+        return emptyExecResult(studioHandle.error || 'Studio Luau VM is not ready');
+      }
+      try {
+        const raw = withUtf8Buffer(loadedMod, code, (inPtr, inLen) => {
+          const outPtr = loadedMod!._hw_studio_luau_exec(inPtr, inLen);
+          if (!outPtr) {
+            throw new Error('hw_studio_luau_exec returned null');
+          }
+          try {
+            return loadedMod!.UTF8ToString(outPtr);
+          } finally {
+            loadedMod!._hw_studio_luau_free_str(outPtr);
+          }
+        });
+        const res = parseExecResult(raw);
+        lastAdornments = res.adornments;
+        handle.steps += res.steps;
+        return res;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return emptyExecResult(msg);
+      }
+    },
+    syncScene: (scene: StudioLuauScenePayload): void => {
+      if (!loadedMod || !studioHandle.ready) return;
+      try {
+        const json = JSON.stringify(scene);
+        withUtf8Buffer(loadedMod, json, (inPtr, inLen) => {
+          loadedMod!._hw_studio_luau_sync_scene(inPtr, inLen);
+        });
+      } catch {
+        // Ignore transient serialization or sync errors so UI callers stay responsive.
+      }
+    },
+    getAdornments: (): Array<Record<string, unknown>> => lastAdornments.slice(),
+  };
+
   const handle: LuauVmBridgeHandle = {
     liftVersion: '',
     vmVersion: '',
@@ -119,62 +202,47 @@ export async function bootLuauVmBridge(
     domOps: [],
     nodeCount: 0,
   };
+
+  window.__studioLuau = studioHandle;
   window.__luauVm = handle;
 
   try {
-    // Load the Emscripten ES6 glue from /studio-wasm/luau_lift.js at runtime
-    // so bundlers do not try to rewrite the public static asset path.
-    const wasmGlueUrl = '/studio-wasm/luau_lift.js';
-    const modFactory = (await import(/* @vite-ignore */ wasmGlueUrl)).default as (
+    // Load the Emscripten ES6 glue from /studio-wasm/studio_luau.js at runtime
+    // so Astro/Vite does not try to bundle the static public ES module path.
+    const modFactory = (await import(/* @vite-ignore */ STUDIO_LUAU_JS_URL)).default as (
       opts?: Record<string, unknown>
-    ) => Promise<LuauWasmModule>;
+    ) => Promise<StudioLuauWasmModule>;
     const mod = await modFactory({
-      locateFile: (p: string) => `/studio-wasm/${p}`,
+      locateFile: (p: string) => '/studio-wasm/' + p,
     });
-    handle.liftVersion = mod.UTF8ToString(mod._luau_lift_version());
-    handle.vmVersion = mod.UTF8ToString(mod._luau_vm_version());
 
-    const resp = await fetch(moduleUrl);
-    if (!resp.ok) {
-      handle.error = `HTTP ${resp.status} fetching ${moduleUrl}`;
+    const initRc = mod._hw_studio_luau_init();
+    const versionPtr = mod._hw_studio_luau_version();
+    const version = versionPtr ? mod.UTF8ToString(versionPtr) : '';
+
+    studioHandle.version = version;
+    handle.vmVersion = version;
+    handle.liftVersion = version;
+
+    if (initRc !== 0) {
+      const errMsg = `hw_studio_luau_init failed with code ${initRc}`;
+      studioHandle.error = errMsg;
+      handle.error = errMsg;
       return handle;
     }
-    const bytes = new Uint8Array(await resp.arrayBuffer());
-    const ptr = mod._luau_lift_alloc(bytes.length);
-    mod.HEAPU8.set(bytes, ptr);
 
-    try {
-      const statsPtr = mod._luau_lift_stats_json(ptr, bytes.length);
-      handle.stats = JSON.parse(mod.UTF8ToString(statsPtr));
-      mod._luau_lift_free(statsPtr);
+    loadedMod = mod;
+    studioHandle.ready = true;
+    handle.ok = true;
 
-      const vm = mod._luau_vm_new();
-      if (!vm) {
-        handle.error = 'luau_vm_new returned null';
-        return handle;
-      }
-      try {
-        const resPtr = mod._luau_vm_string(vm, ptr, bytes.length);
-        const res = JSON.parse(mod.UTF8ToString(resPtr)) as {
-          ok: boolean;
-          steps: number;
-          dom_ops?: LuauVmDomOp[];
-          error?: string;
-        };
-        mod._luau_vm_free_str(resPtr);
-        handle.ok = Boolean(res.ok);
-        handle.steps = Number(res.steps || 0);
-        handle.domOps = Array.isArray(res.dom_ops) ? res.dom_ops : [];
-        if (res.error) handle.error = res.error;
-        handle.nodeCount = replayDomOps(handle.domOps);
-      } finally {
-        mod._luau_vm_free(vm);
-      }
-    } finally {
-      mod._luau_lift_free(ptr);
-    }
+    const root = getOrCreateHostRoot();
+    root.setAttribute('data-luau-version', version);
+    handle.nodeCount = root.querySelectorAll('[data-luau-vm="1"]').length + 1;
   } catch (err) {
-    handle.error = err instanceof Error ? err.message : String(err);
+    const msg = err instanceof Error ? err.message : String(err);
+    studioHandle.error = msg;
+    handle.error = msg;
   }
+
   return handle;
 }

@@ -1082,8 +1082,8 @@ html[data-studio-theme="dark"] .st-fm-exit img {
   border-bottom: 1px solid var(--st-ribbon-border);
   display: flex;
   align-items: stretch;
-  padding: 2px 6px 2px;
-  gap: 2px;
+  padding: 2px 4px 2px;
+  gap: 1px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
@@ -1116,7 +1116,7 @@ html[data-studio-theme="dark"] .st-fm-exit img {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 0 8px;
+  padding: 0 5px;
   border-right: 1px solid var(--st-group-sep);
   flex: 0 0 auto;
 }
@@ -1129,7 +1129,7 @@ html[data-studio-theme="dark"] .st-fm-exit img {
 .st-ribbon-group-btns {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   height: 64px;
   flex: 1 1 auto;
   min-height: 0;
@@ -1146,12 +1146,12 @@ html[data-studio-theme="dark"] .st-fm-exit img {
 
 .st-rib-btn,
 .st-rib-large-btn {
-  min-width: 48px;
-  max-width: 76px;
+  min-width: 44px;
+  max-width: 72px;
   min-height: 60px;
   max-height: 60px;
   height: 60px;
-  padding: 3px 6px;
+  padding: 3px 4px;
   border: 1px solid transparent;
   border-radius: 3px;
   background: transparent;
@@ -1224,7 +1224,7 @@ html[data-studio-theme="dark"] .st-fm-exit img {
 .st-rib-btn-small,
 .st-rib-small {
   height: 20px;
-  padding: 0 6px 0 4px;
+  padding: 0 4px 0 3px;
   border: 1px solid transparent;
   border-radius: 2px;
   background: transparent;
@@ -1233,7 +1233,7 @@ html[data-studio-theme="dark"] .st-fm-exit img {
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 5px;
+  gap: 4px;
   font-size: 10px;
   line-height: 1;
   white-space: nowrap;
@@ -1501,7 +1501,7 @@ html[data-studio-theme="dark"] .st-rib-small img[src*="client"] {
   font-size: 9px;
 }
 
-/* Document Tab Strip (26px) */
+/* Document Tab Strip (26px) - matches docs/studio-0578-ida-ui-spec.json */
 .st-docstrip {
   flex: 0 0 26px;
   height: 26px;
@@ -1509,12 +1509,17 @@ html[data-studio-theme="dark"] .st-rib-small img[src*="client"] {
   border-bottom: 1px solid var(--st-doctab-border);
   display: flex;
   align-items: flex-end;
-  padding: 0 2px;
+  flex-wrap: nowrap;
+  padding: 0 4px;
   gap: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  box-sizing: border-box;
 }
 
 .st-doctab {
-  height: 24px;
+  height: 23px;
+  flex: 0 0 auto;
   min-width: 112px;
   max-width: 240px;
   padding: 0 6px 0 8px;
@@ -1522,6 +1527,7 @@ html[data-studio-theme="dark"] .st-rib-small img[src*="client"] {
   color: var(--st-muted);
   border: 1px solid var(--st-doctab-border);
   border-bottom: 0;
+  border-radius: 3px 3px 0 0;
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
@@ -1530,6 +1536,8 @@ html[data-studio-theme="dark"] .st-rib-small img[src*="client"] {
   line-height: 1;
   cursor: pointer;
   user-select: none;
+  box-sizing: border-box;
+  position: relative;
 }
 
 .st-doctab:hover {
@@ -1539,10 +1547,68 @@ html[data-studio-theme="dark"] .st-rib-small img[src*="client"] {
 .st-doctab.is-active {
   background: var(--st-doctab-active-bg);
   color: var(--st-doctab-fg);
-  height: 25px;
+  height: 24px;
   margin-bottom: -1px;
-  padding-bottom: 1px;
+  padding-bottom: 0;
   font-weight: 500;
+  box-shadow: inset 0 2px 0 var(--st-accent);
+  z-index: 1;
+}
+
+.st-doctab.is-active.is-playing {
+  box-shadow: inset 0 2px 0 #1f9d55;
+}
+
+.st-script-gotoline {
+  position: absolute;
+  top: 8px;
+  right: 14px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  background: var(--st-dock-bg);
+  border: 1px solid var(--st-doctab-border);
+  border-radius: 3px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+  font-size: 11px;
+  color: var(--st-fg);
+}
+
+.st-script-gotoline[hidden] {
+  display: none;
+}
+
+.st-script-gotoline input {
+  width: 68px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--st-input-border);
+  border-radius: 2px;
+  background: var(--st-input-bg);
+  color: var(--st-fg);
+  font-size: 11px;
+  user-select: text;
+}
+
+.st-script-gotoline input:focus {
+  border-color: var(--st-input-focus);
+}
+
+.st-script-gotoline button {
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--st-input-border);
+  border-radius: 2px;
+  background: var(--st-dock-title-bg);
+  color: var(--st-fg);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.st-script-gotoline button:hover {
+  background: var(--st-btn-hover);
 }
 
 .st-doctab-icon {
@@ -2292,8 +2358,7 @@ html[data-studio-theme="dark"] .st-tb-tab img {
 /* Explorer Tree */
 .st-exp-row {
   height: 20px;
-  padding-left: 8px;
-  padding-right: 6px;
+  padding: 0 6px 0 8px;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -2474,6 +2539,7 @@ html[data-studio-theme="dark"] .st-exp-row.is-selected .st-exp-add-btn:active {
   min-height: 22px;
   border-bottom: 1px solid var(--st-ribbon-border);
   font-size: 11.5px;
+  line-height: 18px;
 }
 
 .st-prop-row:nth-child(even) {
@@ -4099,4 +4165,10 @@ html[data-studio-theme="dark"] .st-play-dropdown-menu img[src*="run"] {
 
 .st-dbg-status-dot.is-paused {
   background: #ca9a00;
+}
+
+/* Legacy HTML view selector hidden: WebGL2 ViewSelector cube renders in canvas */
+#st-view-selector,
+.st-view-selector {
+  display: none !important;
 }

@@ -41,12 +41,20 @@ export interface GlStudioPart {
   canCollide?: boolean;
 }
 
+export interface GlStudioExplorerItem {
+  id: number;
+  parentId?: number;
+  name?: string;
+  className?: string;
+}
+
 export interface GlStudioState {
   screen: number;
   theme?: string;
   selectedId: number;
   gizmoTool?: number;
   parts?: GlStudioPart[];
+  explorer?: GlStudioExplorerItem[];
 }
 
 export interface GlViewportCallbacks {
@@ -87,6 +95,18 @@ export interface StudioSkyboxFacesSpec {
   up?: string;
 }
 
+export interface StudioLuauAdornment {
+  kind: 'box' | 'cylinder' | 'cone' | 'sphere' | 'selection_box' | 'pivot_ring';
+  x: number; y: number; z: number;
+  sx?: number; sy?: number; sz?: number;
+  rx?: number; ry?: number; rz?: number;
+  r?: number; g?: number; b?: number;
+  alpha?: number;
+  alwaysOnTop?: boolean;
+}
+
+export type ViewSelectorFace = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
+
 export interface ViewportRenderOptions {
   wireframe?: boolean;
   showGrid?: boolean;
@@ -99,6 +119,7 @@ export interface ViewportRenderOptions {
   snapRotateEnabled?: boolean;
   snapRotateStep?: number;
   collisionsEnabled?: boolean;
+  localSpace?: boolean;
   lockedPartIds?: Set<number>;
   lockModeActive?: boolean;
 }
@@ -120,13 +141,19 @@ export interface StudioWebGLViewportHandle {
   move: (fwd: number, right: number, up: number) => void;
   zoom: (delta: number) => void;
   focusPart: (p: GlStudioPart | null) => void;
+  focusSelection: () => boolean;
   resetCamera: () => void;
+  isAnimating: () => boolean;
+  markDirty: () => void;
   raycastGround: (clientX: number, clientY: number) => { x: number; y: number; z: number };
   raycastSurface: (clientX: number, clientY: number, excludeIds?: Set<number>) => SurfaceHit;
   getCameraState: () => GlCameraState;
   getStats: () => { backend: 'webgl2' | 'unavailable'; drawCalls: number; partCount: number };
   setPartMesh: (partId: number, spec: StudioPartMeshSpec | null) => void;
   setSkyboxFaces: (faces: StudioSkyboxFacesSpec) => void;
+  setLuauAdornments: (list: StudioLuauAdornment[]) => void;
+  hitTestViewSelector?: (clientX: number, clientY: number) => ViewSelectorFace | null;
+  snapCameraToFace?: (face: ViewSelectorFace) => void;
   setRenderOptions: (partial: Partial<ViewportRenderOptions>) => void;
   getRenderOptions: () => ViewportRenderOptions;
   captureScreenshot: () => string | null;
@@ -334,6 +361,50 @@ function rotateVecByEuler(v: Vec3, rx: number, ry: number, rz: number): Vec3 {
     y: r.r10 * v.x + r.r11 * v.y + r.r12 * v.z,
     z: r.r20 * v.x + r.r21 * v.y + r.r22 * v.z,
   };
+}
+
+function hasNonZeroEuler(r: [number, number, number]): boolean {
+  return Math.abs(r[0]) > 1e-6 || Math.abs(r[1]) > 1e-6 || Math.abs(r[2]) > 1e-6;
+}
+
+function composeLocalAxisRotation(
+  baseEuler: [number, number, number],
+  axis: 0 | 1 | 2,
+  deltaAngle: number,
+): [number, number, number] {
+  const b = eulerBasis(baseEuler[0], baseEuler[1], baseEuler[2]);
+  const c = Math.cos(deltaAngle);
+  const s = Math.sin(deltaAngle);
+  // Multiply R_base * R_local(axis, deltaAngle) where R = Rz * Ry * Rx.
+  let a00 = 1, a01 = 0, a02 = 0;
+  let a10 = 0, a11 = 1, a12 = 0;
+  let a20 = 0, a21 = 0, a22 = 1;
+  if (axis === 0) {
+    a11 = c; a12 = -s; a21 = s; a22 = c;
+  } else if (axis === 1) {
+    a00 = c; a02 = s; a20 = -s; a22 = c;
+  } else {
+    a00 = c; a01 = -s; a10 = s; a11 = c;
+  }
+  const r00 = b.r00 * a00 + b.r01 * a10 + b.r02 * a20;
+  const r10 = b.r10 * a00 + b.r11 * a10 + b.r12 * a20;
+  const r20 = b.r20 * a00 + b.r21 * a10 + b.r22 * a20;
+  const r21 = b.r20 * a01 + b.r21 * a11 + b.r22 * a21;
+  const r22 = b.r20 * a02 + b.r21 * a12 + b.r22 * a22;
+  const r01 = b.r00 * a01 + b.r01 * a11 + b.r02 * a21;
+  const r11 = b.r10 * a01 + b.r11 * a11 + b.r12 * a21;
+  const sy = clamp(-r20, -1, 1);
+  const ry = Math.asin(sy);
+  let rx = 0;
+  let rz = 0;
+  if (Math.abs(sy) < 0.99999) {
+    rx = Math.atan2(r21, r22);
+    rz = Math.atan2(r10, r00);
+  } else {
+    rx = 0;
+    rz = Math.atan2(-r01, r11);
+  }
+  return [rx, ry, rz];
 }
 
 function invRotateVecByEuler(v: Vec3, rx: number, ry: number, rz: number): Vec3 {
@@ -961,6 +1032,28 @@ void main() {
   fragColor = uColor;
 }`;
 
+const PIVOT_VS = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aPos;
+layout(location = 1) in vec2 aUv;
+out vec2 vUv;
+void main() {
+  vUv = aUv;
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}`;
+
+const PIVOT_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uTex;
+uniform vec3 uTint;
+void main() {
+  vec4 t = texture(uTex, vUv);
+  if (t.a < 0.01) discard;
+  fragColor = vec4(t.rgb * uTint, t.a);
+}`;
+
 // Screen-space expanded quad edges so selection outlines are crisp & thick (>1px) in WebGL2.
 const THICK_LINE_VS = `#version 300 es
 precision highp float;
@@ -1032,6 +1125,7 @@ export function createStudioWebGLViewport(
     snapRotateEnabled: true,
     snapRotateStep: 45,
     collisionsEnabled: false,
+    localSpace: false,
     lockedPartIds: new Set<number>(),
     lockModeActive: false,
   };
@@ -1056,13 +1150,19 @@ export function createStudioWebGLViewport(
       move: () => {},
       zoom: () => {},
       focusPart: () => {},
+      focusSelection: () => false,
       resetCamera: () => {},
+      isAnimating: () => false,
+      markDirty: () => {},
       raycastGround: () => ({ x: 0, y: 0.5, z: 0 }),
       raycastSurface: () => ({ x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0, hitId: 0 }),
       getCameraState: () => ({ ...cam }),
       getStats: () => ({ backend: 'unavailable', drawCalls: 0, partCount: 0 }),
       setPartMesh: () => {},
       setSkyboxFaces: () => {},
+      setLuauAdornments: () => {},
+      hitTestViewSelector: () => null,
+      snapCameraToFace: () => {},
       setRenderOptions: (partial: Partial<ViewportRenderOptions>) => {
         Object.assign(renderOpts, partial);
         if (partial.lockedPartIds !== undefined) {
@@ -1082,6 +1182,7 @@ export function createStudioWebGLViewport(
   const partProg = createProgram(gl, PART_VS, PART_FS);
   const lineProg = createProgram(gl, LINE_VS, LINE_FS);
   const overlayProg = createProgram(gl, OVERLAY_VS, OVERLAY_FS);
+  const pivotProg = createProgram(gl, PIVOT_VS, PIVOT_FS);
   const thickLineProg = createProgram(gl, THICK_LINE_VS, THICK_LINE_FS);
 
   const skyVao = gl.createVertexArray()!;
@@ -1146,6 +1247,7 @@ export function createStudioWebGLViewport(
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
   gl.bindVertexArray(null);
+  let weldVertsBuf = new Float32Array(0);
 
   // Dynamic screen-space overlay quad/border buffer for drag-select rectangle
   const overlayVao = gl.createVertexArray()!;
@@ -1155,6 +1257,156 @@ export function createStudioWebGLViewport(
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
   gl.bindVertexArray(null);
+  const rectVertsBuf = new Float32Array(8);
+
+  // Reusable screen-space billboard quad for Studio 0.578 PivotRing (32x32 CSS px)
+  const pivotVao = gl.createVertexArray()!;
+  const pivotVbo = gl.createBuffer()!;
+  gl.bindVertexArray(pivotVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, pivotVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
+  gl.bindVertexArray(null);
+  const pivotVertsBuf = new Float32Array(24);
+
+  // Preallocated radial tick marks buffer for active Rotate ring (24 ticks * 2 verts * 3 floats)
+  const rotateTicksVao = gl.createVertexArray()!;
+  const rotateTicksVbo = gl.createBuffer()!;
+  gl.bindVertexArray(rotateTicksVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, rotateTicksVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  gl.bindVertexArray(null);
+  const rotateTicksBuf = new Float32Array(24 * 2 * 3);
+
+  // Subtle 3D local-space indicator tripod buffer (3 axes * 2 verts * 3 floats)
+  const localCrossVao = gl.createVertexArray()!;
+  const localCrossVbo = gl.createBuffer()!;
+  gl.bindVertexArray(localCrossVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, localCrossVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  gl.bindVertexArray(null);
+  const localCrossBuf = new Float32Array(6);
+
+  // ViewSelector orientation cube constants and face meshes (6 separate quads)
+  const VIEW_SEL_SIZE_CSS = 64;
+  const VIEW_SEL_PAD_CSS = 12;
+  const VIEW_SEL_FACES: Array<{
+    face: ViewSelectorFace;
+    label: string;
+    normal: Vec3;
+    verts: Float32Array;
+  }> = [
+    // +Z (FRONT)
+    {
+      face: 'front', label: 'FRONT', normal: { x: 0, y: 0, z: 1 },
+      verts: new Float32Array([
+        -0.5, -0.5,  0.5, 0, 0, 1, 0, 1,
+         0.5, -0.5,  0.5, 0, 0, 1, 1, 1,
+         0.5,  0.5,  0.5, 0, 0, 1, 1, 0,
+        -0.5, -0.5,  0.5, 0, 0, 1, 0, 1,
+         0.5,  0.5,  0.5, 0, 0, 1, 1, 0,
+        -0.5,  0.5,  0.5, 0, 0, 1, 0, 0,
+      ]),
+    },
+    // -Z (BACK)
+    {
+      face: 'back', label: 'BACK', normal: { x: 0, y: 0, z: -1 },
+      verts: new Float32Array([
+         0.5, -0.5, -0.5, 0, 0, -1, 0, 1,
+        -0.5, -0.5, -0.5, 0, 0, -1, 1, 1,
+        -0.5,  0.5, -0.5, 0, 0, -1, 1, 0,
+         0.5, -0.5, -0.5, 0, 0, -1, 0, 1,
+        -0.5,  0.5, -0.5, 0, 0, -1, 1, 0,
+         0.5,  0.5, -0.5, 0, 0, -1, 0, 0,
+      ]),
+    },
+    // +X (RIGHT)
+    {
+      face: 'right', label: 'RIGHT', normal: { x: 1, y: 0, z: 0 },
+      verts: new Float32Array([
+         0.5, -0.5,  0.5, 1, 0, 0, 0, 1,
+         0.5, -0.5, -0.5, 1, 0, 0, 1, 1,
+         0.5,  0.5, -0.5, 1, 0, 0, 1, 0,
+         0.5, -0.5,  0.5, 1, 0, 0, 0, 1,
+         0.5,  0.5, -0.5, 1, 0, 0, 1, 0,
+         0.5,  0.5,  0.5, 1, 0, 0, 0, 0,
+      ]),
+    },
+    // -X (LEFT)
+    {
+      face: 'left', label: 'LEFT', normal: { x: -1, y: 0, z: 0 },
+      verts: new Float32Array([
+        -0.5, -0.5, -0.5, -1, 0, 0, 0, 1,
+        -0.5, -0.5,  0.5, -1, 0, 0, 1, 1,
+        -0.5,  0.5,  0.5, -1, 0, 0, 1, 0,
+        -0.5, -0.5, -0.5, -1, 0, 0, 0, 1,
+        -0.5,  0.5,  0.5, -1, 0, 0, 1, 0,
+        -0.5,  0.5, -0.5, -1, 0, 0, 0, 0,
+      ]),
+    },
+    // +Y (TOP)
+    {
+      face: 'top', label: 'TOP', normal: { x: 0, y: 1, z: 0 },
+      verts: new Float32Array([
+        -0.5,  0.5,  0.5, 0, 1, 0, 0, 1,
+         0.5,  0.5,  0.5, 0, 1, 0, 1, 1,
+         0.5,  0.5, -0.5, 0, 1, 0, 1, 0,
+        -0.5,  0.5,  0.5, 0, 1, 0, 0, 1,
+         0.5,  0.5, -0.5, 0, 1, 0, 1, 0,
+        -0.5,  0.5, -0.5, 0, 1, 0, 0, 0,
+      ]),
+    },
+    // -Y (BOTTOM)
+    {
+      face: 'bottom', label: 'BOTTOM', normal: { x: 0, y: -1, z: 0 },
+      verts: new Float32Array([
+        -0.5, -0.5, -0.5, 0, -1, 0, 0, 1,
+         0.5, -0.5, -0.5, 0, -1, 0, 1, 1,
+         0.5, -0.5,  0.5, 0, -1, 0, 1, 0,
+        -0.5, -0.5, -0.5, 0, -1, 0, 0, 1,
+         0.5, -0.5,  0.5, 0, -1, 0, 1, 0,
+        -0.5, -0.5,  0.5, 0, -1, 0, 0, 0,
+      ]),
+    },
+  ];
+  const viewSelMeshes: MeshBuf[] = VIEW_SEL_FACES.map((f) => uploadMesh(gl, f.verts, 8));
+  const createViewSelFaceTex = (label: string, dark: boolean, hovered: boolean): WebGLTexture => {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d')!;
+    if (hovered) {
+      ctx.fillStyle = dark ? '#2a5d8a' : '#bfe4ff';
+    } else {
+      ctx.fillStyle = dark ? '#3e4249' : '#efefef';
+    }
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.strokeStyle = hovered ? '#00a2ff' : (dark ? '#5a5f68' : '#a8a8a8');
+    ctx.lineWidth = hovered ? 6 : 4;
+    ctx.strokeRect(2, 2, 124, 124);
+    ctx.fillStyle = hovered ? (dark ? '#ffffff' : '#005a99') : (dark ? '#d8dce2' : '#3a3a3a');
+    ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, 64, 66);
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    return tex;
+  };
+  const viewSelFaceTexLight = VIEW_SEL_FACES.map((f) => createViewSelFaceTex(f.label, false, false));
+  const viewSelFaceTexLightHover = VIEW_SEL_FACES.map((f) => createViewSelFaceTex(f.label, false, true));
+  const viewSelFaceTexDark = VIEW_SEL_FACES.map((f) => createViewSelFaceTex(f.label, true, false));
+  const viewSelFaceTexDarkHover = VIEW_SEL_FACES.map((f) => createViewSelFaceTex(f.label, true, true));
 
   const uSky = {
     invVP: gl.getUniformLocation(skyProg, 'uInvVP'),
@@ -1185,6 +1437,10 @@ export function createStudioWebGLViewport(
   const uOverlay = {
     color: gl.getUniformLocation(overlayProg, 'uColor'),
   };
+  const uPivot = {
+    tex: gl.getUniformLocation(pivotProg, 'uTex'),
+    tint: gl.getUniformLocation(pivotProg, 'uTint'),
+  };
   const uThick = {
     vp: gl.getUniformLocation(thickLineProg, 'uVP'),
     model: gl.getUniformLocation(thickLineProg, 'uModel'),
@@ -1194,11 +1450,24 @@ export function createStudioWebGLViewport(
   };
 
   let lastState: GlStudioState | null = null;
+  let dirty = true;
+  let orbitDragging = false;
+  let skyInflight = 0;
+  let pivotInflight = 0;
+  let hoveredPivot = false;
+  const PIVOT_HIT_RADIUS_PX = 15;
+  const PIVOT_QUAD_SIZE_PX = 32;
+  const heldNavKeys = new Set<string>();
+  const NAV_KEYS = new Set(['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
+  const markDirty = () => {
+    dirty = true;
+  };
   let cachedOutlineColor: [number, number, number] | null = null;
   let cachedOutlineTheme: string | null = null;
 
   const invalidateOutlineColor = () => {
     cachedOutlineColor = null;
+    markDirty();
   };
 
   let themeObserver: MutationObserver | null = null;
@@ -1270,6 +1539,7 @@ export function createStudioWebGLViewport(
     if (anisoExt && maxAniso > 0) {
       gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
     }
+    markDirty();
     repaint?.();
   };
 
@@ -1287,8 +1557,37 @@ export function createStudioWebGLViewport(
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    markDirty();
     repaint?.();
   };
+
+  // Authentic Studio 0.578 PivotEditor PivotRing textures (SelectedPivot.png / HoveredPivot.png)
+  const loadPivotTexture = (url: string): WebGLTexture => {
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    pivotInflight++;
+    const img = new Image();
+    img.src = url;
+    img.onload = () => {
+      pivotInflight = Math.max(0, pivotInflight - 1);
+      if (destroyed) return;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      markDirty();
+      repaint?.();
+    };
+    img.onerror = () => {
+      pivotInflight = Math.max(0, pivotInflight - 1);
+    };
+    return tex;
+  };
+  const pivotSelectedTex = loadPivotTexture('/studio-textures/SelectedPivot.png');
+  const pivotHoveredTex = loadPivotTexture('/studio-textures/HoveredPivot.png');
 
   // Load real Roblox sky512 cubemap (?v=2 busts edge/browser cache for rotated up/dn faces)
   const skyTex = gl.createTexture()!;
@@ -1318,33 +1617,42 @@ export function createStudioWebGLViewport(
   ];
   const initSkyGen = skyGen;
   let loadedSkyFaces = 0;
+  skyInflight += skyFaces.length;
   for (const f of skyFaces) {
     gl.texImage2D(f.target, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([140, 185, 230, 255]));
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.src = f.file;
     img.onload = () => {
+      skyInflight = Math.max(0, skyInflight - 1);
       if (destroyed || initSkyGen !== skyGen) return;
       gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
       gl.texImage2D(f.target, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
       loadedSkyFaces++;
       if (loadedSkyFaces === 6) {
         hasSky = true;
+        markDirty();
         repaint?.();
       }
+    };
+    img.onerror = () => {
+      skyInflight = Math.max(0, skyInflight - 1);
     };
   }
 
   const setSkyboxFaces = (faces: StudioSkyboxFacesSpec) => {
     const gen = ++skyGen;
+    markDirty();
     const keys: Array<keyof StudioSkyboxFacesSpec> = ['rt', 'lf', 'up', 'dn', 'bk', 'ft'];
     for (const key of keys) {
       const url = faces[key];
       if (!url) continue;
       const target = SKY_FACE_TARGETS[key];
+      skyInflight++;
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
+        skyInflight = Math.max(0, skyInflight - 1);
         if (destroyed || gen !== skyGen) return;
         gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
         gl.texImage2D(target, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
@@ -1354,9 +1662,11 @@ export function createStudioWebGLViewport(
         gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
         hasSky = true;
+        markDirty();
         repaint?.();
       };
       img.onerror = () => {
+        skyInflight = Math.max(0, skyInflight - 1);
         console.warn(`[StudioWebGLViewport] skybox face '${key}' failed to load: ${url}`);
       };
       img.src = url;
@@ -1364,6 +1674,7 @@ export function createStudioWebGLViewport(
   };
 
   const setPartMesh = (partId: number, spec: StudioPartMeshSpec | null) => {
+    markDirty();
     if (!spec) {
       partMeshes.delete(partId);
       repaint?.();
@@ -1399,6 +1710,7 @@ export function createStudioWebGLViewport(
           for (const pm of partMeshes.values()) {
             if (pm.meshUrl === spec.meshUrl) pm.mesh = uploaded;
           }
+          markDirty();
           repaint?.();
         })
         .catch((err) => {
@@ -1432,6 +1744,7 @@ export function createStudioWebGLViewport(
         for (const pm of partMeshes.values()) {
           if (pm.textureUrl === texUrl) pm.tex = tex;
         }
+        markDirty();
         repaint?.();
       };
       img.onerror = () => {
@@ -1443,11 +1756,128 @@ export function createStudioWebGLViewport(
   };
   let lastVP = mat4Identity();
   let lastInvVP = mat4Identity();
+  let lastViewSelInvVP: Float32Array | null = null;
   let lastDrawCalls = 0;
   let hoveredGizmoIdx = -1;
+  let hoveredViewFace: ViewSelectorFace | null = null;
+  let viewSelectorDownFace: ViewSelectorFace | null = null;
   let suppressNextClick = false;
+  let luauAdornments: StudioLuauAdornment[] = [];
+
+  interface CamSnapAnim {
+    startMs: number;
+    durationMs: number;
+    fromYaw: number;
+    fromPitch: number;
+    toYaw: number;
+    toPitch: number;
+    focusCenter: Vec3;
+    focusDist: number;
+  }
+  let camAnim: CamSnapAnim | null = null;
+
+  const setLuauAdornments = (list: StudioLuauAdornment[]) => {
+    luauAdornments = Array.isArray(list) ? list.slice() : [];
+    markDirty();
+    repaint?.();
+  };
 
   const partRotations = new Map<number, [number, number, number]>();
+
+  interface ParentMapEntry {
+    parentId?: number;
+    className?: string;
+  }
+  let cachedParentExplorerRef: GlStudioExplorerItem[] | undefined = undefined;
+  let cachedParentPartsRef: GlStudioPart[] | undefined = undefined;
+  let cachedParentMap = new Map<number, ParentMapEntry>();
+
+  const getParentMap = (st: GlStudioState): Map<number, ParentMapEntry> => {
+    if (st.explorer === cachedParentExplorerRef && st.parts === cachedParentPartsRef) {
+      return cachedParentMap;
+    }
+    const map = new Map<number, ParentMapEntry>();
+    if (st.explorer) {
+      for (const item of st.explorer) {
+        map.set(item.id, { parentId: item.parentId, className: item.className });
+      }
+    }
+    if (st.parts) {
+      for (const p of st.parts) {
+        const existing = map.get(p.id);
+        if (!existing) {
+          map.set(p.id, { parentId: p.parentId, className: p.className });
+        } else if (existing.parentId === undefined && p.parentId !== undefined) {
+          existing.parentId = p.parentId;
+        }
+      }
+    }
+    cachedParentExplorerRef = st.explorer;
+    cachedParentPartsRef = st.parts;
+    cachedParentMap = map;
+    return map;
+  };
+
+  const expandSelectedPartIds = (st: GlStudioState | null, rawSelectedIds: Set<number>): Set<number> => {
+    const out = new Set<number>();
+    if (!st || !st.parts || rawSelectedIds.size === 0) return out;
+    const parentMap = getParentMap(st);
+    for (const p of st.parts) {
+      if (!RENDERABLE_CLASSES.has(p.className)) continue;
+      if (rawSelectedIds.has(p.id)) {
+        out.add(p.id);
+        continue;
+      }
+      let curId = parentMap.get(p.id)?.parentId ?? p.parentId;
+      for (let depth = 0; depth < 64 && curId !== undefined && curId > 0; depth++) {
+        if (rawSelectedIds.has(curId)) {
+          out.add(p.id);
+          break;
+        }
+        const entry = parentMap.get(curId);
+        if (!entry || entry.parentId === undefined || entry.parentId === curId) break;
+        curId = entry.parentId;
+      }
+    }
+    return out;
+  };
+
+  const findTopModelOrToolAncestor = (st: GlStudioState, partId: number): number | null => {
+    const parentMap = getParentMap(st);
+    let topId: number | null = null;
+    let curId = parentMap.get(partId)?.parentId;
+    for (let depth = 0; depth < 64 && curId !== undefined && curId > 0; depth++) {
+      const entry = parentMap.get(curId);
+      if (!entry) break;
+      if (entry.className === 'Workspace' || entry.className === 'DataModel') break;
+      if (entry.className === 'Model' || entry.className === 'Tool') {
+        topId = curId;
+      }
+      if (entry.parentId === undefined || entry.parentId === curId) break;
+      curId = entry.parentId;
+    }
+    return topId;
+  };
+
+  const rotateVecAroundAxis = (v: Vec3, axis: 0 | 1 | 2, angle: number): Vec3 => {
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    if (axis === 0) {
+      return { x: v.x, y: v.y * c - v.z * s, z: v.y * s + v.z * c };
+    }
+    if (axis === 1) {
+      return { x: v.x * c + v.z * s, y: v.y, z: -v.x * s + v.z * c };
+    }
+    return { x: v.x * c - v.y * s, y: v.x * s + v.y * c, z: v.z };
+  };
+
+  interface ActiveDragGroupItem {
+    id: number;
+    startPos: Vec3;
+    startSize: Vec3;
+    startRot: [number, number, number];
+    relPos: Vec3;
+  }
 
   interface ActiveDrag {
     mode: 'move' | 'scale' | 'freeform' | 'rotate';
@@ -1455,8 +1885,11 @@ export function createStudioWebGLViewport(
     partId: number;
     axisIdx: number;
     axis: 0 | 1 | 2;
+    axisSign: 1 | -1;
     dir: Vec3;
+    localRot: [number, number, number];
     origin: Vec3;
+    anchorSize: Vec3;
     startT: number;
     startPos: Vec3;
     startSize: Vec3;
@@ -1468,6 +1901,8 @@ export function createStudioWebGLViewport(
     hitOffsetX: number;
     hitOffsetZ: number;
     dragged: boolean;
+    groupParts: ActiveDragGroupItem[];
+    groupIdSet: Set<number>;
   }
   let activeDrag: ActiveDrag | null = null;
 
@@ -1661,17 +2096,24 @@ export function createStudioWebGLViewport(
     return { dist: Math.hypot(v.x, v.y, v.z), angle: Math.atan2(dot3(v, rd.u), dot3(v, rd.r)) };
   };
 
-  const getGizmoAnchor = (sp: GlStudioPart): GlStudioPart => {
-    const parts = lastState?.parts;
-    if (!parts || lastSelectedIds.size <= 1) return sp;
-    const sel: GlStudioPart[] = [];
-    for (const p of parts) {
+  const getExpandedSelectedParts = (st: GlStudioState | null, rawSelectedIds: Set<number>, includeLocked = true): GlStudioPart[] => {
+    if (!st || !st.parts) return [];
+    const expanded = expandSelectedPartIds(st, rawSelectedIds);
+    if (expanded.size === 0) return [];
+    const out: GlStudioPart[] = [];
+    for (const p of st.parts) {
       if (isBaseplatePart(p)) continue;
-      if (p.id === sp.id || lastSelectedIds.has(p.id)) {
-        sel.push(p);
-      }
+      if (!expanded.has(p.id)) continue;
+      if (!includeLocked && renderOpts.lockedPartIds.has(p.id)) continue;
+      out.push(p);
     }
-    if (sel.length <= 1) return sp;
+    return out;
+  };
+
+  const getGizmoAnchor = (sp: GlStudioPart): GlStudioPart => {
+    if (!lastState?.parts) return sp;
+    const sel = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), false);
+    if (sel.length <= 1) return sel.length === 1 ? sel[0] : sp;
     const gb = computeCombinedWorldBounds(
       sel.map((p) => ({
         x: p.x,
@@ -1695,14 +2137,49 @@ export function createStudioWebGLViewport(
     };
   };
 
-  const hitTestGizmo = (clientX: number, clientY: number): { idx: number; tAxis: number; angle: number; part: GlStudioPart; anchor: GlStudioPart; tool: number } | null => {
+  const getGizmoRotation = (sp: GlStudioPart, groupCount: number): [number, number, number] => {
+    if (!renderOpts.localSpace || groupCount !== 1) return [0, 0, 0];
+    const r = partRotations.get(sp.id);
+    if (!r || !hasNonZeroEuler(r)) return [0, 0, 0];
+    return [r[0], r[1], r[2]];
+  };
+
+  const getOrientedRingDef = (rd: typeof RING_DEFS[number], rot: [number, number, number]): typeof RING_DEFS[number] => {
+    if (!hasNonZeroEuler(rot)) return rd;
+    return {
+      ...rd,
+      r: norm3(rotateVecByEuler(rd.r, rot[0], rot[1], rot[2])),
+      u: norm3(rotateVecByEuler(rd.u, rot[0], rot[1], rot[2])),
+      n: norm3(rotateVecByEuler(rd.n, rot[0], rot[1], rot[2])),
+    };
+  };
+
+  const getOrientedAxisDir = (dir: Vec3, rot: [number, number, number]): Vec3 => {
+    if (!hasNonZeroEuler(rot)) return dir;
+    return norm3(rotateVecByEuler(dir, rot[0], rot[1], rot[2]));
+  };
+
+  const hitTestGizmo = (clientX: number, clientY: number): {
+    idx: number;
+    tAxis: number;
+    angle: number;
+    part: GlStudioPart;
+    anchor: GlStudioPart;
+    groupParts: GlStudioPart[];
+    tool: number;
+    dir: Vec3;
+    localRot: [number, number, number];
+  } | null => {
     if (!lastState || lastState.screen !== 1) return null;
     if (renderOpts.lockModeActive) return null;
     const tool = lastState.gizmoTool || 0;
     if (tool !== 1 && tool !== 2 && tool !== 3) return null;
-    const sp = (lastState.parts || []).find((p) => p.id === lastState!.selectedId && !isBaseplatePart(p));
-    if (!sp || renderOpts.lockedPartIds.has(sp.id)) return null;
+    const groupParts = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), false);
+    if (groupParts.length === 0) return null;
+    const sp = groupParts.find((p) => p.id === lastState!.selectedId) || groupParts[0];
+    if (!sp) return null;
     const anchor = getGizmoAnchor(sp);
+    const localRot = getGizmoRotation(sp, groupParts.length);
     const { origin, dir } = screenToRay(clientX, clientY);
     const hScale = getGizmoScale(anchor);
     const center: Vec3 = { x: anchor.x, y: anchor.y, z: anchor.z };
@@ -1711,41 +2188,43 @@ export function createStudioWebGLViewport(
     if (tool === 3) {
       const ringRad = getRotateRingRadius(half, hScale);
       const tol = ROTATE_RING_HIT_TOL_SCALE * hScale;
-      let best: { idx: number; angle: number; score: number } | null = null;
+      let best: { idx: number; angle: number; score: number; n: Vec3 } | null = null;
       for (let i = 0; i < RING_DEFS.length; i++) {
-        const res = rayRingAngle(origin, dir, center, RING_DEFS[i]);
+        const rd = getOrientedRingDef(RING_DEFS[i], localRot);
+        const res = rayRingAngle(origin, dir, center, rd);
         if (!res) continue;
         const err = Math.abs(res.dist - ringRad);
         if (err <= tol && (!best || err < best.score)) {
-          best = { idx: i, angle: res.angle, score: err };
+          best = { idx: i, angle: res.angle, score: err, n: rd.n };
         }
       }
-      return best ? { idx: best.idx, tAxis: 0, angle: best.angle, part: sp, anchor, tool } : null;
+      return best ? { idx: best.idx, tAxis: 0, angle: best.angle, part: sp, anchor, groupParts, tool, dir: best.n, localRot } : null;
     }
 
-    let best: { idx: number; tAxis: number; score: number } | null = null;
+    let best: { idx: number; tAxis: number; score: number; aDir: Vec3 } | null = null;
     for (let i = 0; i < AXIS_DEFS.length; i++) {
       const a = AXIS_DEFS[i];
+      const aDir = getOrientedAxisDir(a.dir, localRot);
       const ext = half[a.axis];
       if (tool === 1) {
         const startOff = ext + 0.6 * hScale;
         const endOff = startOff + 5.0 * hScale;
-        const hit = closestAxisT(origin, dir, center, a.dir);
+        const hit = closestAxisT(origin, dir, center, aDir);
         const tol = 0.52 * hScale;
         if (hit.tAxis >= startOff - 0.25 * hScale && hit.tAxis <= endOff + 0.35 * hScale && hit.dist <= tol) {
-          if (!best || hit.dist < best.score) best = { idx: i, tAxis: hit.tAxis, score: hit.dist };
+          if (!best || hit.dist < best.score) best = { idx: i, tAxis: hit.tAxis, score: hit.dist, aDir };
         }
       } else {
         const ballOff = ext + 1.5 * hScale;
-        const ballCenter = add3(center, scale3(a.dir, ballOff));
+        const ballCenter = add3(center, scale3(aDir, ballOff));
         const hitT = raySphere(origin, dir, ballCenter, 0.72 * hScale);
         if (hitT !== null) {
-          const hit = closestAxisT(origin, dir, center, a.dir);
-          if (!best || hitT < best.score) best = { idx: i, tAxis: hit.tAxis, score: hitT };
+          const hit = closestAxisT(origin, dir, center, aDir);
+          if (!best || hitT < best.score) best = { idx: i, tAxis: hitT, score: hitT, aDir };
         }
       }
     }
-    return best ? { idx: best.idx, tAxis: best.tAxis, angle: 0, part: sp, anchor, tool } : null;
+    return best ? { idx: best.idx, tAxis: best.tAxis, angle: 0, part: sp, anchor, groupParts, tool, dir: best.aDir, localRot } : null;
   };
 
   let lastSelectedIds = new Set<number>();
@@ -1782,6 +2261,7 @@ export function createStudioWebGLViewport(
     partId: number,
     nx: number, ny: number, nz: number,
     nsx: number, nsy: number, nsz: number,
+    excludeIds?: Set<number>,
   ): boolean => {
     if (!renderOpts.collisionsEnabled || !lastState?.parts) return false;
     const moving = lastState.parts.find((p) => p.id === partId);
@@ -1792,7 +2272,7 @@ export function createStudioWebGLViewport(
     const mMinY = ny - mhy, mMaxY = ny + mhy;
     const mMinZ = nz - mhz, mMaxZ = nz + mhz;
     for (const other of lastState.parts) {
-      if (other.id === partId || lastSelectedIds.has(other.id)) continue;
+      if (other.id === partId || lastSelectedIds.has(other.id) || (excludeIds && excludeIds.has(other.id))) continue;
       if (!RENDERABLE_CLASSES.has(other.className)) continue;
       if (other.canCollide === false) continue;
       if ((other.transparency || 0) >= 0.99) continue;
@@ -1814,9 +2294,28 @@ export function createStudioWebGLViewport(
   };
 
   const getFocusDistance = (): number => {
-    if (lastState?.parts && lastState.selectedId > 0) {
-      const sp = lastState.parts.find((p) => p.id === lastState!.selectedId && !isBaseplatePart(p));
-      if (sp) return clamp(Math.hypot(sp.x - cam.x, sp.y - cam.y, sp.z - cam.z), 4, 200);
+    if (lastState?.parts) {
+      const sel = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), true);
+      if (sel.length === 1) {
+        const sp = sel[0];
+        return clamp(Math.hypot(sp.x - cam.x, sp.y - cam.y, sp.z - cam.z), 4, 200);
+      }
+      if (sel.length > 1) {
+        const gb = computeCombinedWorldBounds(
+          sel.map((p) => ({
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            sx: p.sx,
+            sy: p.sy,
+            sz: p.sz,
+            rotation: partRotations.get(p.id),
+          })),
+        );
+        if (gb) {
+          return clamp(Math.hypot(gb.center.x - cam.x, gb.center.y - cam.y, gb.center.z - cam.z), 4, 200);
+        }
+      }
     }
     const b = getBasis();
     if (Math.abs(b.forward.y) > 1e-4) {
@@ -1844,11 +2343,141 @@ export function createStudioWebGLViewport(
     return bestPart;
   };
 
+  const hitTestPivot = (clientX: number, clientY: number): boolean => {
+    if (!lastState || lastState.screen !== 1) return false;
+    const tool = lastState.gizmoTool || 0;
+    if (tool < 1 || tool > 3) return false;
+    const groupParts = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), false);
+    if (groupParts.length === 0) return false;
+    const sp = groupParts.find((p) => p.id === lastState!.selectedId) || groupParts[0];
+    if (!sp) return false;
+    const anchor = getGizmoAnchor(sp);
+    const clipX = lastVP[0] * anchor.x + lastVP[4] * anchor.y + lastVP[8] * anchor.z + lastVP[12];
+    const clipY = lastVP[1] * anchor.x + lastVP[5] * anchor.y + lastVP[9] * anchor.z + lastVP[13];
+    const clipW = lastVP[3] * anchor.x + lastVP[7] * anchor.y + lastVP[11] * anchor.z + lastVP[15];
+    if (clipW <= 0.05) return false;
+    const ndcX = clipX / clipW;
+    const ndcY = clipY / clipW;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const sx = rect.left + (ndcX * 0.5 + 0.5) * rect.width;
+    const sy = rect.top + (0.5 - ndcY * 0.5) * rect.height;
+    return Math.hypot(clientX - sx, clientY - sy) <= PIVOT_HIT_RADIUS_PX;
+  };
+
+  const getViewSelectorCssRect = () => {
+    const rect = canvas.getBoundingClientRect();
+    const size = VIEW_SEL_SIZE_CSS;
+    const left = rect.right - VIEW_SEL_PAD_CSS - size;
+    const top = rect.top + VIEW_SEL_PAD_CSS;
+    return { left, top, right: left + size, bottom: top + size, size };
+  };
+
+  const hitTestViewSelector = (clientX: number, clientY: number): ViewSelectorFace | null => {
+    if (!lastState || lastState.screen !== 1 || !lastViewSelInvVP) return null;
+    const vr = getViewSelectorCssRect();
+    if (clientX < vr.left || clientX > vr.right || clientY < vr.top || clientY > vr.bottom) {
+      return null;
+    }
+    const nx = ((clientX - vr.left) / vr.size) * 2 - 1;
+    const ny = 1 - ((clientY - vr.top) / vr.size) * 2;
+    const pNear = unproject(lastViewSelInvVP, nx, ny, -1);
+    const pFar = unproject(lastViewSelInvVP, nx, ny, 1);
+    const rd = norm3(sub3(pFar, pNear));
+    const ori = [pNear.x, pNear.y, pNear.z];
+    const dir = [rd.x, rd.y, rd.z];
+    let tmin = -Infinity;
+    let tmax = Infinity;
+    let hitAxis = -1;
+    let hitSign = 1;
+    for (let i = 0; i < 3; i++) {
+      if (Math.abs(dir[i]) < 1e-6) {
+        if (ori[i] < -0.5 || ori[i] > 0.5) return null;
+      } else {
+        let t1 = (-0.5 - ori[i]) / dir[i];
+        let t2 = (0.5 - ori[i]) / dir[i];
+        let sign = -1;
+        if (t1 > t2) {
+          const tmp = t1; t1 = t2; t2 = tmp;
+          sign = 1;
+        }
+        if (t1 > tmin) {
+          tmin = t1;
+          hitAxis = i;
+          hitSign = sign;
+        }
+        tmax = Math.min(tmax, t2);
+        if (tmin > tmax) return null;
+      }
+    }
+    if (tmax < 0 || hitAxis < 0) return null;
+    if (hitAxis === 0) return hitSign > 0 ? 'right' : 'left';
+    if (hitAxis === 1) return hitSign > 0 ? 'top' : 'bottom';
+    return hitSign > 0 ? 'front' : 'back';
+  };
+
+  const getFocusCenter = (): Vec3 => {
+    if (lastState?.parts) {
+      const sel = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), true);
+      if (sel.length === 1) return { x: sel[0].x, y: sel[0].y, z: sel[0].z };
+      if (sel.length > 1) {
+        const gb = computeCombinedWorldBounds(
+          sel.map((p) => ({
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            sx: p.sx,
+            sy: p.sy,
+            sz: p.sz,
+            rotation: partRotations.get(p.id),
+          })),
+        );
+        if (gb) return { x: gb.center.x, y: gb.center.y, z: gb.center.z };
+      }
+    }
+    const b = getBasis();
+    const dist = getFocusDistance();
+    return add3({ x: cam.x, y: cam.y, z: cam.z }, scale3(b.forward, dist));
+  };
+
+  const snapCameraToFace = (face: ViewSelectorFace) => {
+    const targets: Record<ViewSelectorFace, { yaw: number; pitch: number }> = {
+      front: { yaw: 0, pitch: 0 },
+      back: { yaw: Math.PI, pitch: 0 },
+      right: { yaw: -Math.PI * 0.5, pitch: 0 },
+      left: { yaw: Math.PI * 0.5, pitch: 0 },
+      top: { yaw: 0, pitch: -ORBIT_PITCH_LIMIT },
+      bottom: { yaw: 0, pitch: ORBIT_PITCH_LIMIT },
+    };
+    const t = targets[face];
+    if (!t) return;
+    const focusCenter = getFocusCenter();
+    const focusDist = getFocusDistance();
+    // Shortest angular delta for yaw interpolation
+    let dy = (t.yaw - cam.yaw) % (Math.PI * 2);
+    if (dy > Math.PI) dy -= Math.PI * 2;
+    if (dy < -Math.PI) dy += Math.PI * 2;
+    camAnim = {
+      startMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+      durationMs: 220,
+      fromYaw: cam.yaw,
+      fromPitch: cam.pitch,
+      toYaw: cam.yaw + dy,
+      toPitch: t.pitch,
+      focusCenter,
+      focusDist,
+    };
+    markDirty();
+    repaint?.();
+  };
+
   const resolveHoverCursor = (clientX?: number, clientY?: number): string => {
     if (activeDrag) return 'grabbing';
+    if (hoveredViewFace) return 'pointer';
     if (hoveredGizmoIdx >= 0) {
       return lastState?.gizmoTool === 1 ? 'move' : 'pointer';
     }
+    if (hoveredPivot) return 'pointer';
     // DragSelecting.luau:88-92: Studio uses the standard arrow cursor during drag-select, not crosshair.
     if (dragSelect.dragging) return 'default';
     if (clientX !== undefined && clientY !== undefined) {
@@ -1881,10 +2510,45 @@ export function createStudioWebGLViewport(
     return hitTestDragSelectFrustum(candidates, planes);
   };
 
+  const buildDragGroup = (parts: GlStudioPart[], origin: Vec3): { items: ActiveDragGroupItem[]; idSet: Set<number> } => {
+    const items: ActiveDragGroupItem[] = [];
+    const idSet = new Set<number>();
+    for (const p of parts) {
+      const r = partRotations.get(p.id) || [0, 0, 0];
+      items.push({
+        id: p.id,
+        startPos: { x: p.x, y: p.y, z: p.z },
+        startSize: { x: p.sx, y: p.sy, z: p.sz },
+        startRot: [r[0], r[1], r[2]],
+        relPos: { x: p.x - origin.x, y: p.y - origin.y, z: p.z - origin.z },
+      });
+      idSet.add(p.id);
+    }
+    return { items, idSet };
+  };
+
   const onPointerDown = (ev: PointerEvent) => {
+    if (ev.button === 1 || ev.button === 2) {
+      orbitDragging = true;
+      markDirty();
+      return;
+    }
     if (ev.button !== 0) return;
+    const vsFace = hitTestViewSelector(ev.clientX, ev.clientY);
+    if (vsFace) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      viewSelectorDownFace = vsFace;
+      hoveredViewFace = vsFace;
+      canvas.style.cursor = 'pointer';
+      markDirty();
+      repaint?.();
+      return;
+    }
+    viewSelectorDownFace = null;
     if (renderOpts.lockModeActive) return;
     if (activeDrag || dragSelect.active) return;
+    markDirty();
     const hit = hitTestGizmo(ev.clientX, ev.clientY);
     if (hit) {
       ev.preventDefault();
@@ -1892,14 +2556,20 @@ export function createStudioWebGLViewport(
       const curRot = partRotations.get(hit.part.id) || [0, 0, 0];
       const isRot = hit.tool === 3;
       const a = isRot ? RING_DEFS[hit.idx] : AXIS_DEFS[hit.idx];
+      const anchorOrigin: Vec3 = { x: hit.anchor.x, y: hit.anchor.y, z: hit.anchor.z };
+      const grp = buildDragGroup(hit.groupParts, anchorOrigin);
+      const axisSign: 1 | -1 = isRot ? 1 : (hit.idx % 2 === 0 ? 1 : -1);
       activeDrag = {
         mode: isRot ? 'rotate' : hit.tool === 2 ? 'scale' : 'move',
         tool: hit.tool,
         partId: hit.part.id,
         axisIdx: hit.idx,
         axis: a.axis,
-        dir: isRot ? (a as typeof RING_DEFS[number]).n : (a as typeof AXIS_DEFS[number]).dir,
-        origin: { x: hit.anchor.x, y: hit.anchor.y, z: hit.anchor.z },
+        axisSign,
+        dir: hit.dir,
+        localRot: hit.localRot,
+        origin: anchorOrigin,
+        anchorSize: { x: hit.anchor.sx, y: hit.anchor.sy, z: hit.anchor.sz },
         startT: hit.tAxis,
         startPos: { x: hit.part.x, y: hit.part.y, z: hit.part.z },
         startSize: { x: hit.part.sx, y: hit.part.sy, z: hit.part.sz },
@@ -1911,6 +2581,8 @@ export function createStudioWebGLViewport(
         hitOffsetX: 0,
         hitOffsetZ: 0,
         dragged: true,
+        groupParts: grp.items,
+        groupIdSet: grp.idSet,
       };
       hoveredGizmoIdx = hit.idx;
       canvas.style.cursor = 'grabbing';
@@ -1937,14 +2609,22 @@ export function createStudioWebGLViewport(
       const planeT = Math.abs(dir.y) > 1e-4 ? (bestPart.y - origin.y) / dir.y : bestT;
       const hitX = origin.x + dir.x * planeT;
       const hitZ = origin.z + dir.z * planeT;
+      const expandedParts = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), false);
+      const isInExpanded = expandedParts.some((p) => p.id === bestPart!.id);
+      const dragParts = isInExpanded ? expandedParts : [bestPart];
+      const dragOrigin: Vec3 = { x: bestPart.x, y: bestPart.y, z: bestPart.z };
+      const grp = buildDragGroup(dragParts, dragOrigin);
       activeDrag = {
         mode: 'freeform',
         tool: 0,
         partId: bestPart.id,
         axisIdx: -1,
         axis: 0,
+        axisSign: 1,
         dir: { x: 1, y: 0, z: 0 },
-        origin: { x: bestPart.x, y: bestPart.y, z: bestPart.z },
+        localRot: [0, 0, 0],
+        origin: dragOrigin,
+        anchorSize: { x: bestPart.sx, y: bestPart.sy, z: bestPart.sz },
         startT: 0,
         startPos: { x: bestPart.x, y: bestPart.y, z: bestPart.z },
         startSize: { x: bestPart.sx, y: bestPart.sy, z: bestPart.sz },
@@ -1956,20 +2636,26 @@ export function createStudioWebGLViewport(
         hitOffsetX: bestPart.x - hitX,
         hitOffsetZ: bestPart.z - hitZ,
         dragged: false,
+        groupParts: grp.items,
+        groupIdSet: grp.idSet,
       };
       try { canvas.setPointerCapture(ev.pointerId); } catch {}
-    } else if ((lastState.gizmoTool || 0) === 0) {
-      // Drag-select belongs to the Select tool only (SelectDragger/Bin/main.luau:72 AllowDragSelect = true).
+    } else {
+      // DraggerToolModel.luau:108 & MoveDragger/Bin/main.luau:91: AllowDragSelect = true in all dragger tools (0..3).
       dragSelect = beginDragSelect(ev.clientX, ev.clientY, readDragModifiers(ev), getCurrentSelectedSnapshot());
       try { canvas.setPointerCapture(ev.pointerId); } catch {}
     }
   };
 
   const onPointerMove = (ev: PointerEvent) => {
+    if (orbitDragging) {
+      markDirty();
+    }
     if (dragSelect.active) {
       dragSelect = updateDragSelect(dragSelect, ev.clientX, ev.clientY, readDragModifiers(ev));
       if (dragSelect.dragging) {
         ev.preventDefault();
+        markDirty();
         // DragSelecting.luau:88-92: StandardCursor.getArrow()
         canvas.style.cursor = 'default';
         const hitIds = pickPartsInScreenRect(
@@ -2000,19 +2686,19 @@ export function createStudioWebGLViewport(
         if (!activeDrag.dragged) {
           activeDrag.dragged = true;
           canvas.style.cursor = 'grabbing';
-          if (!lastSelectedIds.has(activeDrag.partId)) {
+          if (!activeDrag.groupIdSet.has(activeDrag.partId) || !lastSelectedIds.size) {
             callbacks.onSelect(activeDrag.partId);
           }
         }
         ev.preventDefault();
+        markDirty();
         const moveSnap = (v: number) =>
           renderOpts.snapMoveEnabled && renderOpts.snapMoveStep > 0 ? snap(v, renderOpts.snapMoveStep) : v;
         const edgeSnap = (v: number, halfDim: number) =>
           renderOpts.snapMoveEnabled && renderOpts.snapMoveStep > 0
             ? snap(v - halfDim, renderOpts.snapMoveStep) + halfDim
             : v;
-        const excl = new Set<number>([activeDrag.partId]);
-        const hit = raycastSurfaceImpl(ev.clientX, ev.clientY, excl);
+        const hit = raycastSurfaceImpl(ev.clientX, ev.clientY, activeDrag.groupIdSet);
         const dragPart = (lastState?.parts || []).find((p) => p.id === activeDrag!.partId);
         const hsx = dragPart ? dragPart.sx * 0.5 : activeDrag.startSize.x * 0.5;
         const hsy = dragPart ? dragPart.sy * 0.5 : activeDrag.startSize.y * 0.5;
@@ -2020,23 +2706,57 @@ export function createStudioWebGLViewport(
         const nx = edgeSnap(hit.x + hit.nx * hsx, hsx);
         const ny = hit.ny !== 0 ? hit.y + hit.ny * hsy : moveSnap(hit.y);
         const nz = edgeSnap(hit.z + hit.nz * hsz, hsz);
-        if (!wouldCollide(activeDrag.partId, nx, ny, nz, hsx * 2, hsy * 2, hsz * 2)) {
-          callbacks.onMovePart(activeDrag.partId, nx, ny, nz);
+        const dx = nx - activeDrag.startPos.x;
+        const dy = ny - activeDrag.startPos.y;
+        const dz = nz - activeDrag.startPos.z;
+        let blocked = false;
+        if (renderOpts.collisionsEnabled) {
+          for (const gp of activeDrag.groupParts) {
+            if (wouldCollide(gp.id, gp.startPos.x + dx, gp.startPos.y + dy, gp.startPos.z + dz, gp.startSize.x, gp.startSize.y, gp.startSize.z, activeDrag.groupIdSet)) {
+              blocked = true;
+              break;
+            }
+          }
+        }
+        if (!blocked) {
+          for (const gp of activeDrag.groupParts) {
+            callbacks.onMovePart(gp.id, gp.startPos.x + dx, gp.startPos.y + dy, gp.startPos.z + dz);
+          }
         }
         return;
       }
       ev.preventDefault();
+      markDirty();
       const { origin, dir } = screenToRay(ev.clientX, ev.clientY);
       if (activeDrag.mode === 'rotate') {
-        const res = rayRingAngle(origin, dir, activeDrag.origin, RING_DEFS[activeDrag.axisIdx]);
+        const rd = getOrientedRingDef(RING_DEFS[activeDrag.axisIdx], activeDrag.localRot);
+        const res = rayRingAngle(origin, dir, activeDrag.origin, rd);
         if (res) {
           const degStep = renderOpts.snapRotateEnabled && renderOpts.snapRotateStep > 0 ? renderOpts.snapRotateStep : 0;
           const dRaw = res.angle - activeDrag.startAngle;
           const dAng = degStep > 0 ? Math.round(dRaw / ((degStep * Math.PI) / 180)) * ((degStep * Math.PI) / 180) : dRaw;
-          const next: [number, number, number] = [...activeDrag.startRot];
-          next[activeDrag.axis] += dAng;
-          partRotations.set(activeDrag.partId, next);
-          callbacks.onRotatePart?.(activeDrag.partId, next[0], next[1], next[2]);
+          const isGroup = activeDrag.groupParts.length > 1;
+          const useLocal = !isGroup && hasNonZeroEuler(activeDrag.localRot);
+          for (const gp of activeDrag.groupParts) {
+            let next: [number, number, number];
+            if (useLocal) {
+              next = composeLocalAxisRotation(gp.startRot, activeDrag.axis, dAng);
+            } else {
+              next = [...gp.startRot];
+              next[activeDrag.axis] += dAng;
+            }
+            partRotations.set(gp.id, next);
+            if (isGroup) {
+              const rotatedRel = rotateVecAroundAxis(gp.relPos, activeDrag.axis, dAng);
+              callbacks.onMovePart(
+                gp.id,
+                activeDrag.origin.x + rotatedRel.x,
+                activeDrag.origin.y + rotatedRel.y,
+                activeDrag.origin.z + rotatedRel.z,
+              );
+            }
+            callbacks.onRotatePart?.(gp.id, next[0], next[1], next[2]);
+          }
         }
         return;
       }
@@ -2048,32 +2768,135 @@ export function createStudioWebGLViewport(
       const delta =
         renderOpts.snapMoveEnabled && renderOpts.snapMoveStep > 0 ? snap(rawDelta, renderOpts.snapMoveStep) : rawDelta;
       if (activeDrag.mode === 'move') {
-        const nx = activeDrag.startPos.x + activeDrag.dir.x * delta;
-        const ny = activeDrag.startPos.y + activeDrag.dir.y * delta;
-        const nz = activeDrag.startPos.z + activeDrag.dir.z * delta;
-        if (!wouldCollide(activeDrag.partId, nx, ny, nz, activeDrag.startSize.x, activeDrag.startSize.y, activeDrag.startSize.z)) {
-          callbacks.onMovePart(activeDrag.partId, nx, ny, nz);
+        const dx = activeDrag.dir.x * delta;
+        const dy = activeDrag.dir.y * delta;
+        const dz = activeDrag.dir.z * delta;
+        let blocked = false;
+        if (renderOpts.collisionsEnabled) {
+          for (const gp of activeDrag.groupParts) {
+            if (wouldCollide(gp.id, gp.startPos.x + dx, gp.startPos.y + dy, gp.startPos.z + dz, gp.startSize.x, gp.startSize.y, gp.startSize.z, activeDrag.groupIdSet)) {
+              blocked = true;
+              break;
+            }
+          }
+        }
+        if (!blocked) {
+          for (const gp of activeDrag.groupParts) {
+            callbacks.onMovePart(gp.id, gp.startPos.x + dx, gp.startPos.y + dy, gp.startPos.z + dz);
+          }
         }
       } else if (activeDrag.mode === 'scale') {
-        const sArr = [activeDrag.startSize.x, activeDrag.startSize.y, activeDrag.startSize.z];
-        const pArr = [activeDrag.startPos.x, activeDrag.startPos.y, activeDrag.startPos.z];
-        const newDim = Math.max(0.25, sArr[activeDrag.axis] + delta);
-        const actual = newDim - sArr[activeDrag.axis];
-        sArr[activeDrag.axis] = newDim;
-        const dirVal = activeDrag.axis === 0 ? activeDrag.dir.x : activeDrag.axis === 1 ? activeDrag.dir.y : activeDrag.dir.z;
-        pArr[activeDrag.axis] += dirVal * actual * 0.5;
-        if (!wouldCollide(activeDrag.partId, pArr[0], pArr[1], pArr[2], sArr[0], sArr[1], sArr[2])) {
-          callbacks.onScalePart(activeDrag.partId, sArr[0], sArr[1], sArr[2], pArr[0], pArr[1], pArr[2]);
+        // ScaleHandles.luau parity:
+        // Shift = uniform scale across all 3 axes preserving aspect ratio.
+        // Ctrl/Meta = symmetric scale from center (keeps center fixed).
+        const ax = activeDrag.axis;
+        const uniform = Boolean(ev.shiftKey);
+        const symmetric = Boolean(ev.ctrlKey || ev.metaKey);
+        const effDelta = symmetric ? delta * 2 : delta;
+        if (activeDrag.groupParts.length <= 1) {
+          const gp = activeDrag.groupParts[0];
+          const sArr = [gp ? gp.startSize.x : activeDrag.startSize.x, gp ? gp.startSize.y : activeDrag.startSize.y, gp ? gp.startSize.z : activeDrag.startSize.z];
+          const pArr = [gp ? gp.startPos.x : activeDrag.startPos.x, gp ? gp.startPos.y : activeDrag.startPos.y, gp ? gp.startPos.z : activeDrag.startPos.z];
+          const targetId = gp ? gp.id : activeDrag.partId;
+          const nextSize = [sArr[0], sArr[1], sArr[2]];
+          if (uniform) {
+            const baseDim = Math.max(0.25, sArr[ax]);
+            const rawRatio = Math.max(0.25, baseDim + effDelta) / baseDim;
+            const minRatio = Math.max(0.25 / Math.max(0.25, sArr[0]), 0.25 / Math.max(0.25, sArr[1]), 0.25 / Math.max(0.25, sArr[2]));
+            const ratio = Math.max(rawRatio, minRatio);
+            nextSize[0] = Math.max(0.25, sArr[0] * ratio);
+            nextSize[1] = Math.max(0.25, sArr[1] * ratio);
+            nextSize[2] = Math.max(0.25, sArr[2] * ratio);
+          } else {
+            nextSize[ax] = Math.max(0.25, sArr[ax] + effDelta);
+          }
+          if (!symmetric) {
+            const actual = nextSize[ax] - sArr[ax];
+            pArr[0] += activeDrag.dir.x * actual * 0.5;
+            pArr[1] += activeDrag.dir.y * actual * 0.5;
+            pArr[2] += activeDrag.dir.z * actual * 0.5;
+          }
+          if (!wouldCollide(targetId, pArr[0], pArr[1], pArr[2], nextSize[0], nextSize[1], nextSize[2], activeDrag.groupIdSet)) {
+            callbacks.onScalePart(targetId, nextSize[0], nextSize[1], nextSize[2], pArr[0], pArr[1], pArr[2]);
+          }
+        } else {
+          const anchorDim = Math.max(0.25, ax === 0 ? activeDrag.anchorSize.x : ax === 1 ? activeDrag.anchorSize.y : activeDrag.anchorSize.z);
+          let ratio = Math.max(0.25, anchorDim + effDelta) / anchorDim;
+          if (uniform) {
+            const minRatio = Math.max(
+              0.25 / Math.max(0.25, activeDrag.anchorSize.x),
+              0.25 / Math.max(0.25, activeDrag.anchorSize.y),
+              0.25 / Math.max(0.25, activeDrag.anchorSize.z),
+            );
+            ratio = Math.max(ratio, minRatio);
+          }
+          const dirVal = activeDrag.axisSign;
+          const anchorCoord = ax === 0 ? activeDrag.origin.x : ax === 1 ? activeDrag.origin.y : activeDrag.origin.z;
+          const fixedEdge = symmetric ? anchorCoord : anchorCoord - dirVal * anchorDim * 0.5;
+          const updates: Array<{ id: number; sx: number; sy: number; sz: number; px: number; py: number; pz: number }> = [];
+          let blocked = false;
+          for (const gp of activeDrag.groupParts) {
+            const sArr = [gp.startSize.x, gp.startSize.y, gp.startSize.z];
+            const pArr = [gp.startPos.x, gp.startPos.y, gp.startPos.z];
+            if (uniform) {
+              sArr[0] = Math.max(0.25, sArr[0] * ratio);
+              sArr[1] = Math.max(0.25, sArr[1] * ratio);
+              sArr[2] = Math.max(0.25, sArr[2] * ratio);
+              if (symmetric) {
+                pArr[0] = activeDrag.origin.x + (pArr[0] - activeDrag.origin.x) * ratio;
+                pArr[1] = activeDrag.origin.y + (pArr[1] - activeDrag.origin.y) * ratio;
+                pArr[2] = activeDrag.origin.z + (pArr[2] - activeDrag.origin.z) * ratio;
+              } else {
+                const fx = activeDrag.origin.x - activeDrag.dir.x * activeDrag.anchorSize.x * 0.5;
+                const fy = activeDrag.origin.y - activeDrag.dir.y * activeDrag.anchorSize.y * 0.5;
+                const fz = activeDrag.origin.z - activeDrag.dir.z * activeDrag.anchorSize.z * 0.5;
+                pArr[0] = fx + (pArr[0] - fx) * ratio;
+                pArr[1] = fy + (pArr[1] - fy) * ratio;
+                pArr[2] = fz + (pArr[2] - fz) * ratio;
+              }
+            } else {
+              sArr[ax] = Math.max(0.25, sArr[ax] * ratio);
+              pArr[ax] = fixedEdge + (pArr[ax] - fixedEdge) * ratio;
+            }
+            if (renderOpts.collisionsEnabled && wouldCollide(gp.id, pArr[0], pArr[1], pArr[2], sArr[0], sArr[1], sArr[2], activeDrag.groupIdSet)) {
+              blocked = true;
+              break;
+            }
+            updates.push({ id: gp.id, sx: sArr[0], sy: sArr[1], sz: sArr[2], px: pArr[0], py: pArr[1], pz: pArr[2] });
+          }
+          if (!blocked) {
+            for (const u of updates) {
+              callbacks.onScalePart(u.id, u.sx, u.sy, u.sz, u.px, u.py, u.pz);
+            }
+          }
         }
       }
       return;
     }
-    const hit = hitTestGizmo(ev.clientX, ev.clientY);
-    hoveredGizmoIdx = hit ? hit.idx : -1;
+    const prevHover = hoveredGizmoIdx;
+    const prevPivot = hoveredPivot;
+    const prevViewFace = hoveredViewFace;
+    hoveredViewFace = hitTestViewSelector(ev.clientX, ev.clientY);
+    if (hoveredViewFace) {
+      hoveredGizmoIdx = -1;
+      hoveredPivot = false;
+    } else {
+      const hit = hitTestGizmo(ev.clientX, ev.clientY);
+      hoveredGizmoIdx = hit ? hit.idx : -1;
+      hoveredPivot = !hit && hitTestPivot(ev.clientX, ev.clientY);
+    }
+    if (hoveredGizmoIdx !== prevHover || hoveredPivot !== prevPivot || hoveredViewFace !== prevViewFace) {
+      markDirty();
+      repaint?.();
+    }
     canvas.style.cursor = resolveHoverCursor(ev.clientX, ev.clientY);
   };
 
   const onPointerUp = (ev: PointerEvent) => {
+    if (orbitDragging && (ev.button === 1 || ev.button === 2)) {
+      orbitDragging = false;
+      markDirty();
+    }
     if (dragSelect.active) {
       const ds0 = updateDragSelect(dragSelect, ev.clientX, ev.clientY, readDragModifiers(ev));
       let ds = ds0;
@@ -2086,6 +2909,7 @@ export function createStudioWebGLViewport(
         suppressNextClick = true;
       }
       dragSelect = endDragSelect(dragSelect);
+      markDirty();
       canvas.style.cursor = resolveHoverCursor(ev.clientX, ev.clientY);
       try { canvas.releasePointerCapture(ev.pointerId); } catch {}
       repaint?.();
@@ -2094,6 +2918,7 @@ export function createStudioWebGLViewport(
     if (!activeDrag) return;
     const wasDragged = activeDrag.dragged;
     activeDrag = null;
+    markDirty();
     if (wasDragged) suppressNextClick = true;
     canvas.style.cursor = resolveHoverCursor(ev.clientX, ev.clientY);
     try { canvas.releasePointerCapture(ev.pointerId); } catch {}
@@ -2105,14 +2930,30 @@ export function createStudioWebGLViewport(
       return;
     }
     if (!lastState || lastState.screen !== 1) return;
+    const downFace = viewSelectorDownFace;
+    viewSelectorDownFace = null;
+    const vsFace = downFace || hitTestViewSelector(ev.clientX, ev.clientY);
+    if (vsFace) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      snapCameraToFace(vsFace);
+      return;
+    }
     if (renderOpts.lockModeActive) {
       const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, true);
       if (hitPart) callbacks.onToggleLock?.(hitPart.id);
       return;
     }
     const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, false);
+    // Real Studio SelectDragger: clicking a part inside a Model/Tool selects the top Model/Tool unless Alt is held.
+    let selectId = hitPart ? hitPart.id : 0;
+    if (hitPart && !ev.altKey) {
+      const topModelId = findTopModelOrToolAncestor(lastState, hitPart.id);
+      if (topModelId !== null) selectId = topModelId;
+    }
+    markDirty();
     // Clicking empty sky or Baseplate deselects cleanly (id = 0)
-    callbacks.onSelect(hitPart ? hitPart.id : 0, {
+    callbacks.onSelect(selectId, {
       ctrlKey: Boolean(ev.ctrlKey || ev.metaKey),
       shiftKey: Boolean(ev.shiftKey),
     });
@@ -2132,13 +2973,32 @@ export function createStudioWebGLViewport(
   };
 
   const abortActiveDrags = () => {
+    orbitDragging = false;
+    heldNavKeys.clear();
     if (dragSelect.active) {
       dragSelect = endDragSelect(dragSelect);
+      markDirty();
       repaint?.();
     }
     if (activeDrag) {
       activeDrag = null;
       canvas.style.cursor = 'default';
+      markDirty();
+    }
+  };
+
+  const onKeyDown = (ev: KeyboardEvent) => {
+    const k = ev.key.toLowerCase();
+    if (NAV_KEYS.has(k)) {
+      heldNavKeys.add(k);
+      markDirty();
+    }
+  };
+
+  const onKeyUp = (ev: KeyboardEvent) => {
+    const k = ev.key.toLowerCase();
+    if (heldNavKeys.delete(k)) {
+      markDirty();
     }
   };
 
@@ -2147,6 +3007,8 @@ export function createStudioWebGLViewport(
   window.addEventListener('pointerup', onPointerUp);
   window.addEventListener('pointercancel', abortActiveDrags);
   window.addEventListener('blur', abortActiveDrags);
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
   canvas.addEventListener('click', onClick);
   canvas.addEventListener('contextmenu', onContextMenu);
 
@@ -2158,20 +3020,54 @@ export function createStudioWebGLViewport(
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
+      markDirty();
     }
     return { w, h };
   };
 
   const render = (st: GlStudioState, selectedIds?: Set<number>) => {
+    const prevSelectedId = lastState?.selectedId ?? 0;
     lastState = st;
-    if (selectedIds) {
-      lastSelectedIds = new Set(selectedIds);
-    } else if (st.selectedId > 0) {
-      lastSelectedIds = new Set([st.selectedId]);
-    } else {
-      lastSelectedIds = new Set();
+    const nextSelectedIds = selectedIds
+      ? new Set(selectedIds)
+      : st.selectedId > 0
+        ? new Set([st.selectedId])
+        : new Set<number>();
+    let selChanged = st.selectedId !== prevSelectedId || nextSelectedIds.size !== lastSelectedIds.size;
+    if (!selChanged) {
+      for (const id of nextSelectedIds) {
+        if (!lastSelectedIds.has(id)) {
+          selChanged = true;
+          break;
+        }
+      }
     }
+    if (selChanged) markDirty();
+    lastSelectedIds = nextSelectedIds;
     if (st.screen !== 1) return;
+
+    // Advance smooth ViewSelector camera snap animation if active
+    if (camAnim) {
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const rawT = clamp((nowMs - camAnim.startMs) / Math.max(1, camAnim.durationMs), 0, 1);
+      const ease = 1 - Math.pow(1 - rawT, 3);
+      cam.yaw = camAnim.fromYaw + (camAnim.toYaw - camAnim.fromYaw) * ease;
+      cam.pitch = clamp(
+        camAnim.fromPitch + (camAnim.toPitch - camAnim.fromPitch) * ease,
+        -ORBIT_PITCH_LIMIT,
+        ORBIT_PITCH_LIMIT,
+      );
+      const animBasis = getBasis();
+      cam.x = camAnim.focusCenter.x - animBasis.forward.x * camAnim.focusDist;
+      cam.y = camAnim.focusCenter.y - animBasis.forward.y * camAnim.focusDist;
+      cam.z = camAnim.focusCenter.z - animBasis.forward.z * camAnim.focusDist;
+      if (rawT >= 1) {
+        camAnim = null;
+      } else {
+        dirty = true;
+      }
+    }
+
     const { w, h } = syncSize();
     gl.viewport(0, 0, w, h);
 
@@ -2362,17 +3258,32 @@ export function createStudioWebGLViewport(
         }
         grp.push(p);
       }
-      const weldVerts: number[] = [];
+      let weldFloats = 0;
       for (const grp of groups.values()) {
         if (grp.length < 2) continue;
-        const root = grp[0];
-        for (let i = 1; i < grp.length; i++) {
-          const sib = grp[i];
-          weldVerts.push(root.x, root.y, root.z, sib.x, sib.y, sib.z);
-        }
+        weldFloats += (grp.length - 1) * 6;
       }
-      if (weldVerts.length > 0) {
-        const wData = new Float32Array(weldVerts);
+      if (weldFloats > 0) {
+        if (weldVertsBuf.length < weldFloats) {
+          let cap = Math.max(64, weldVertsBuf.length || 64);
+          while (cap < weldFloats) cap *= 2;
+          weldVertsBuf = new Float32Array(cap);
+        }
+        let wi = 0;
+        for (const grp of groups.values()) {
+          if (grp.length < 2) continue;
+          const root = grp[0];
+          for (let i = 1; i < grp.length; i++) {
+            const sib = grp[i];
+            weldVertsBuf[wi++] = root.x;
+            weldVertsBuf[wi++] = root.y;
+            weldVertsBuf[wi++] = root.z;
+            weldVertsBuf[wi++] = sib.x;
+            weldVertsBuf[wi++] = sib.y;
+            weldVertsBuf[wi++] = sib.z;
+          }
+        }
+        const wData = weldVertsBuf.subarray(0, weldFloats);
         gl.bindBuffer(gl.ARRAY_BUFFER, weldVbo);
         gl.bufferData(gl.ARRAY_BUFFER, wData, gl.DYNAMIC_DRAW);
         gl.disable(gl.DEPTH_TEST);
@@ -2381,19 +3292,23 @@ export function createStudioWebGLViewport(
         gl.uniformMatrix4fv(uLine.model, false, mat4Identity());
         gl.uniform4f(uLine.color, 0.133, 0.773, 0.369, 0.95);
         gl.bindVertexArray(weldVao);
-        gl.drawArrays(gl.LINES, 0, wData.length / 3);
+        gl.drawArrays(gl.LINES, 0, weldFloats / 3);
         gl.enable(gl.DEPTH_TEST);
         draws++;
       }
     }
 
-    // 3. SelectionBox (thick outline + multi-select group bbox) + 3D DraggerFramework gizmo pass
+    // 3. SelectionBox (thick outline + multi-select/container group bbox) + 3D DraggerFramework gizmo pass
+    const expandedSelIds = expandSelectedPartIds(st, getCurrentSelectedSnapshot());
     const selPartsForOutline: GlStudioPart[] = [];
     for (const p of renderList) {
       if (isBaseplatePart(p)) continue;
-      if (p.id === st.selectedId || lastSelectedIds.has(p.id)) {
+      if (expandedSelIds.has(p.id)) {
         selPartsForOutline.push(p);
       }
+    }
+    if (!selectedPart && selPartsForOutline.length > 0) {
+      selectedPart = selPartsForOutline.find((p) => p.id === st.selectedId) || selPartsForOutline[0];
     }
     const outlineRgb = getViewportOutlineColor(st.theme);
     const dprScale = Math.min(2, window.devicePixelRatio || 1);
@@ -2484,19 +3399,17 @@ export function createStudioWebGLViewport(
         const x1 = clamp((pxR / w) * 2 - 1, -1, 1);
         const y0 = clamp(1 - (pxT / h) * 2, -1, 1);
         const y1 = clamp(1 - (pxB / h) * 2, -1, 1);
-        const rectVerts = new Float32Array([
-          x0, y0,
-          x1, y0,
-          x1, y1,
-          x0, y1,
-        ]);
+        rectVertsBuf[0] = x0; rectVertsBuf[1] = y0;
+        rectVertsBuf[2] = x1; rectVertsBuf[3] = y0;
+        rectVertsBuf[4] = x1; rectVertsBuf[5] = y1;
+        rectVertsBuf[6] = x0; rectVertsBuf[7] = y1;
         gl.disable(gl.DEPTH_TEST);
         gl.disable(gl.CULL_FACE);
         gl.depthMask(false);
         gl.useProgram(overlayProg);
         gl.bindVertexArray(overlayVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, overlayVbo);
-        gl.bufferData(gl.ARRAY_BUFFER, rectVerts, gl.DYNAMIC_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, rectVertsBuf, gl.DYNAMIC_DRAW);
         gl.uniform4f(
           uOverlay.color,
           STUDIO_MARQUEE_BORDER_RGB[0],
@@ -2528,113 +3441,479 @@ export function createStudioWebGLViewport(
 
       const tool = st.gizmoTool || 0;
       if (tool >= 1 && tool <= 3) {
-        gl.clear(gl.DEPTH_BUFFER_BIT);
+        const hScale = getGizmoScale(sp);
+        const half = [sp.sx * 0.5, sp.sy * 0.5, sp.sz * 0.5];
+        const center: Vec3 = { x: sp.x, y: sp.y, z: sp.z };
+        const ringRad = getRotateRingRadius(half, hScale);
+        const gizmoRot = getGizmoRotation(sp, selPartsForOutline.length);
+        const isLocalGizmo = hasNonZeroEuler(gizmoRot);
+
+        const drawGizmoPass = (xrayAlpha: number | null) => {
+          if (xrayAlpha === null) {
+            gl.enable(gl.DEPTH_TEST);
+            gl.depthMask(false);
+          } else {
+            gl.disable(gl.DEPTH_TEST);
+            gl.depthMask(false);
+          }
+          gl.useProgram(partProg);
+          gl.uniformMatrix4fv(uPart.vp, false, lastVP);
+          gl.uniform1i(uPart.topStuds, 0);
+          gl.uniform1i(uPart.topDecal, 0);
+          gl.uniform1i(uPart.useTex, 0);
+          gl.uniform1i(uPart.unlit, 1);
+
+          if (tool === 1) {
+            // MoveHandleView.luau exact proportions
+            const offset = 0.6 * hScale;
+            const shaftLen = 4.0 * hScale;
+            const shaftRad = 0.1 * hScale;
+            const coneH = 1.0 * hScale;
+            const coneRad = 0.3 * hScale;
+            const alpha = xrayAlpha === null ? 1.0 : xrayAlpha;
+            for (let i = 0; i < AXIS_DEFS.length; i++) {
+              const a = AXIS_DEFS[i];
+              const aDir = getOrientedAxisDir(a.dir, gizmoRot);
+              const active = i === hoveredGizmoIdx || (activeDrag?.tool === 1 && activeDrag.axisIdx === i);
+              const boost = active ? 1.28 : 1.0;
+              const col = active ? a.color : a.dim;
+              const upHint = a.axis === 1 ? { x: 0, y: 0, z: 1 } : { x: 0, y: 1, z: 0 };
+              const up = isLocalGizmo ? getOrientedAxisDir(upHint, gizmoRot) : upHint;
+              const right = norm3(cross3(aDir, up));
+              const fixedUp = cross3(right, aDir);
+
+              const shaftStart = add3(center, scale3(aDir, half[a.axis] + offset));
+              gl.uniformMatrix4fv(uPart.model, false, mat4FromBasis(shaftStart, right, fixedUp, aDir, shaftRad * boost, shaftLen));
+              gl.uniform3f(uPart.color, col[0], col[1], col[2]);
+              gl.uniform1f(uPart.alpha, alpha);
+              gl.bindVertexArray(cylMesh.vao);
+              gl.drawArrays(cylMesh.mode, 0, cylMesh.count);
+              draws++;
+
+              const coneStart = add3(shaftStart, scale3(aDir, shaftLen));
+              gl.uniformMatrix4fv(uPart.model, false, mat4FromBasis(coneStart, right, fixedUp, aDir, coneRad * boost, coneH));
+              gl.bindVertexArray(coneMesh.vao);
+              gl.drawArrays(coneMesh.mode, 0, coneMesh.count);
+              draws++;
+            }
+          } else if (tool === 2) {
+            // ScaleHandleView.luau floating spheres (NO stems)
+            const alpha = xrayAlpha === null ? 1.0 : xrayAlpha;
+            for (let i = 0; i < AXIS_DEFS.length; i++) {
+              const a = AXIS_DEFS[i];
+              const aDir = getOrientedAxisDir(a.dir, gizmoRot);
+              const active = i === hoveredGizmoIdx || (activeDrag?.tool === 2 && activeDrag.axisIdx === i);
+              const boost = active ? 1.22 : 1.0;
+              const col = active ? a.color : a.dim;
+              const ballPos = add3(center, scale3(aDir, half[a.axis] + 1.5 * hScale));
+              const dia = 1.0 * hScale * boost;
+              gl.uniformMatrix4fv(uPart.model, false, mat4FromTRS(ballPos.x, ballPos.y, ballPos.z, dia, dia, dia));
+              gl.uniform3f(uPart.color, col[0], col[1], col[2]);
+              gl.uniform1f(uPart.alpha, alpha);
+              gl.bindVertexArray(sphereMesh.vao);
+              gl.drawArrays(sphereMesh.mode, 0, sphereMesh.count);
+              draws++;
+            }
+          } else if (tool === 3) {
+            // RotateHandleView.luau 3 true 3D interactive torus rings
+            const alpha = xrayAlpha === null ? 1.0 : xrayAlpha;
+            gl.bindVertexArray(torusMesh.vao);
+            for (let i = 0; i < RING_DEFS.length; i++) {
+              const rd = getOrientedRingDef(RING_DEFS[i], gizmoRot);
+              const active = i === hoveredGizmoIdx || (activeDrag?.mode === 'rotate' && activeDrag.axisIdx === i);
+              gl.uniformMatrix4fv(uPart.model, false, mat4FromBasis(center, rd.r, rd.u, rd.n, ringRad, ringRad));
+              gl.uniform3f(uPart.color, rd.color[0], rd.color[1], rd.color[2]);
+              gl.uniform1f(uPart.alpha, active && xrayAlpha === null ? 1.0 : alpha);
+              gl.drawArrays(torusMesh.mode, 0, torusMesh.count);
+              draws++;
+            }
+          }
+        };
+
+        // Real DraggerFramework two-pass depth occlusion:
+        // Pass 1: DEPTH_TEST on, solid bright; Pass 2: DEPTH_TEST off, translucent X-ray.
+        drawGizmoPass(null);
+        drawGizmoPass(tool === 2 ? 0.25 : 0.45);
+
+        // Subtle local-space indicator tripod at part corner when localSpace is enabled
+        if (renderOpts.localSpace && selPartsForOutline.length === 1) {
+          const tripLen = 0.9 * hScale;
+          const cornerLocal: Vec3 = { x: -half[0] - 0.15 * hScale, y: -half[1] - 0.15 * hScale, z: -half[2] - 0.15 * hScale };
+          const corner = add3(center, isLocalGizmo ? rotateVecByEuler(cornerLocal, gizmoRot[0], gizmoRot[1], gizmoRot[2]) : cornerLocal);
+          const axes: Array<{ d: Vec3; c: [number, number, number] }> = [
+            { d: getOrientedAxisDir({ x: 1, y: 0, z: 0 }, gizmoRot), c: [1, 0.25, 0.25] },
+            { d: getOrientedAxisDir({ x: 0, y: 1, z: 0 }, gizmoRot), c: [0.25, 0.95, 0.25] },
+            { d: getOrientedAxisDir({ x: 0, y: 0, z: 1 }, gizmoRot), c: [0.3, 0.55, 1] },
+          ];
+          gl.disable(gl.DEPTH_TEST);
+          gl.depthMask(false);
+          gl.useProgram(lineProg);
+          gl.uniformMatrix4fv(uLine.vp, false, lastVP);
+          gl.uniformMatrix4fv(uLine.model, false, mat4Identity());
+          gl.bindVertexArray(localCrossVao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, localCrossVbo);
+          for (const ax of axes) {
+            localCrossBuf[0] = corner.x;
+            localCrossBuf[1] = corner.y;
+            localCrossBuf[2] = corner.z;
+            localCrossBuf[3] = corner.x + ax.d.x * tripLen;
+            localCrossBuf[4] = corner.y + ax.d.y * tripLen;
+            localCrossBuf[5] = corner.z + ax.d.z * tripLen;
+            gl.uniform4f(uLine.color, ax.c[0], ax.c[1], ax.c[2], 0.85);
+            gl.bufferData(gl.ARRAY_BUFFER, localCrossBuf, gl.DYNAMIC_DRAW);
+            gl.drawArrays(gl.LINES, 0, 2);
+            draws++;
+          }
+        }
+
+        // Radial tick marks around the active Rotate ring while dragging (24 ticks at 15 deg, longer at 90 deg)
+        if (tool === 3 && activeDrag?.tool === 3) {
+          const baseRd = RING_DEFS[activeDrag.axisIdx];
+          if (baseRd) {
+            const rd = getOrientedRingDef(baseRd, gizmoRot);
+            let ti = 0;
+            const innerR = ringRad * 0.92;
+            const stepRad = (Math.PI * 2) / 24;
+            for (let i = 0; i < 24; i++) {
+              const ang = i * stepRad;
+              const ca = Math.cos(ang);
+              const sa = Math.sin(ang);
+              const outerR = i % 6 === 0 ? ringRad * 1.18 : ringRad * 1.07;
+              const rx = rd.r.x * ca + rd.u.x * sa;
+              const ry = rd.r.y * ca + rd.u.y * sa;
+              const rz = rd.r.z * ca + rd.u.z * sa;
+              rotateTicksBuf[ti++] = center.x + rx * innerR;
+              rotateTicksBuf[ti++] = center.y + ry * innerR;
+              rotateTicksBuf[ti++] = center.z + rz * innerR;
+              rotateTicksBuf[ti++] = center.x + rx * outerR;
+              rotateTicksBuf[ti++] = center.y + ry * outerR;
+              rotateTicksBuf[ti++] = center.z + rz * outerR;
+            }
+            gl.disable(gl.DEPTH_TEST);
+            gl.depthMask(false);
+            gl.useProgram(lineProg);
+            gl.uniformMatrix4fv(uLine.vp, false, lastVP);
+            gl.uniformMatrix4fv(uLine.model, false, mat4Identity());
+            gl.uniform4f(uLine.color, rd.color[0], rd.color[1], rd.color[2], 0.95);
+            gl.bindVertexArray(rotateTicksVao);
+            gl.bindBuffer(gl.ARRAY_BUFFER, rotateTicksVbo);
+            gl.bufferData(gl.ARRAY_BUFFER, rotateTicksBuf, gl.DYNAMIC_DRAW);
+            gl.drawArrays(gl.LINES, 0, 48);
+            draws++;
+          }
+        }
+
+        // Real Studio 0.578 PivotRing (32x32 CSS px billboard at gizmo anchor, always on top)
+        const pClipX = lastVP[0] * center.x + lastVP[4] * center.y + lastVP[8] * center.z + lastVP[12];
+        const pClipY = lastVP[1] * center.x + lastVP[5] * center.y + lastVP[9] * center.z + lastVP[13];
+        const pClipW = lastVP[3] * center.x + lastVP[7] * center.y + lastVP[11] * center.z + lastVP[15];
+        if (pClipW > 0.05) {
+          const pNdcX = pClipX / pClipW;
+          const pNdcY = pClipY / pClipW;
+          const halfNdcX = (PIVOT_QUAD_SIZE_PX * 0.5 * dprScale / Math.max(1, w)) * 2;
+          const halfNdcY = (PIVOT_QUAD_SIZE_PX * 0.5 * dprScale / Math.max(1, h)) * 2;
+          const x0 = pNdcX - halfNdcX;
+          const x1 = pNdcX + halfNdcX;
+          const y0 = pNdcY - halfNdcY;
+          const y1 = pNdcY + halfNdcY;
+          pivotVertsBuf[0] = x0; pivotVertsBuf[1] = y0; pivotVertsBuf[2] = 0; pivotVertsBuf[3] = 1;
+          pivotVertsBuf[4] = x1; pivotVertsBuf[5] = y0; pivotVertsBuf[6] = 1; pivotVertsBuf[7] = 1;
+          pivotVertsBuf[8] = x1; pivotVertsBuf[9] = y1; pivotVertsBuf[10] = 1; pivotVertsBuf[11] = 0;
+          pivotVertsBuf[12] = x0; pivotVertsBuf[13] = y0; pivotVertsBuf[14] = 0; pivotVertsBuf[15] = 1;
+          pivotVertsBuf[16] = x1; pivotVertsBuf[17] = y1; pivotVertsBuf[18] = 1; pivotVertsBuf[19] = 0;
+          pivotVertsBuf[20] = x0; pivotVertsBuf[21] = y1; pivotVertsBuf[22] = 0; pivotVertsBuf[23] = 0;
+          gl.disable(gl.DEPTH_TEST);
+          gl.disable(gl.CULL_FACE);
+          gl.depthMask(false);
+          gl.useProgram(pivotProg);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, hoveredPivot ? pivotHoveredTex : pivotSelectedTex);
+          gl.uniform1i(uPivot.tex, 0);
+          if (hoveredPivot) {
+            gl.uniform3f(uPivot.tint, 0.0, 0.635, 1.0);
+          } else {
+            gl.uniform3f(uPivot.tint, 1.0, 1.0, 1.0);
+          }
+          gl.bindVertexArray(pivotVao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, pivotVbo);
+          gl.bufferData(gl.ARRAY_BUFFER, pivotVertsBuf, gl.DYNAMIC_DRAW);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          gl.enable(gl.CULL_FACE);
+          draws++;
+        }
+
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+      }
+    }
+
+    // 4. Luau-emitted HandleAdornment WebGL2 pass
+    if (luauAdornments.length > 0) {
+      const drawSingleAdornment = (ad: StudioLuauAdornment, alphaMul: number, forceNoDepth: boolean) => {
+        const sx = ad.sx ?? 1;
+        const sy = ad.sy ?? 1;
+        const sz = ad.sz ?? 1;
+        const rx = ad.rx ?? 0;
+        const ry = ad.ry ?? 0;
+        const rz = ad.rz ?? 0;
+        const cr = ad.r ?? 0.0;
+        const cg = ad.g ?? 0.635;
+        const cb = ad.b ?? 1.0;
+        const alpha = clamp((ad.alpha ?? 0.85) * alphaMul, 0, 1);
+        if (alpha <= 0.005) return;
+
+        if (forceNoDepth) {
+          gl.disable(gl.DEPTH_TEST);
+        } else {
+          gl.enable(gl.DEPTH_TEST);
+        }
+        gl.depthMask(false);
+
+        if (ad.kind === 'selection_box') {
+          gl.useProgram(thickLineProg);
+          gl.uniformMatrix4fv(uThick.vp, false, lastVP);
+          gl.uniform2f(uThick.viewport, w, h);
+          gl.uniform1f(uThick.thicknessPx, 2.2 * dprScale);
+          gl.uniform4f(uThick.color, cr, cg, cb, alpha);
+          const m = mat4FromTRSEuler(ad.x, ad.y, ad.z, rx, ry, rz, sx, sy, sz);
+          gl.uniformMatrix4fv(uThick.model, false, m);
+          gl.disable(gl.CULL_FACE);
+          gl.bindVertexArray(thickWireVao);
+          gl.drawArrays(gl.TRIANGLES, 0, thickWireCount);
+          gl.enable(gl.CULL_FACE);
+          draws++;
+          return;
+        }
+
+        if (ad.kind === 'pivot_ring') {
+          const clipX = lastVP[0] * ad.x + lastVP[4] * ad.y + lastVP[8] * ad.z + lastVP[12];
+          const clipY = lastVP[1] * ad.x + lastVP[5] * ad.y + lastVP[9] * ad.z + lastVP[13];
+          const clipW = lastVP[3] * ad.x + lastVP[7] * ad.y + lastVP[11] * ad.z + lastVP[15];
+          if (clipW <= 0.05) return;
+          const ndcX = clipX / clipW;
+          const ndcY = clipY / clipW;
+          const quadPx = ad.sx ? ad.sx : PIVOT_QUAD_SIZE_PX;
+          const halfNdcX = (quadPx * 0.5 * dprScale / Math.max(1, w)) * 2;
+          const halfNdcY = (quadPx * 0.5 * dprScale / Math.max(1, h)) * 2;
+          const x0 = ndcX - halfNdcX;
+          const x1 = ndcX + halfNdcX;
+          const y0 = ndcY - halfNdcY;
+          const y1 = ndcY + halfNdcY;
+          pivotVertsBuf[0] = x0; pivotVertsBuf[1] = y0; pivotVertsBuf[2] = 0; pivotVertsBuf[3] = 1;
+          pivotVertsBuf[4] = x1; pivotVertsBuf[5] = y0; pivotVertsBuf[6] = 1; pivotVertsBuf[7] = 1;
+          pivotVertsBuf[8] = x1; pivotVertsBuf[9] = y1; pivotVertsBuf[10] = 1; pivotVertsBuf[11] = 0;
+          pivotVertsBuf[12] = x0; pivotVertsBuf[13] = y0; pivotVertsBuf[14] = 0; pivotVertsBuf[15] = 1;
+          pivotVertsBuf[16] = x1; pivotVertsBuf[17] = y1; pivotVertsBuf[18] = 1; pivotVertsBuf[19] = 0;
+          pivotVertsBuf[20] = x0; pivotVertsBuf[21] = y1; pivotVertsBuf[22] = 0; pivotVertsBuf[23] = 0;
+          gl.disable(gl.DEPTH_TEST);
+          gl.disable(gl.CULL_FACE);
+          gl.useProgram(pivotProg);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, pivotSelectedTex);
+          gl.uniform1i(uPivot.tex, 0);
+          gl.uniform3f(uPivot.tint, cr, cg, cb);
+          gl.bindVertexArray(pivotVao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, pivotVbo);
+          gl.bufferData(gl.ARRAY_BUFFER, pivotVertsBuf, gl.DYNAMIC_DRAW);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          gl.enable(gl.CULL_FACE);
+          draws++;
+          return;
+        }
+
         gl.useProgram(partProg);
         gl.uniformMatrix4fv(uPart.vp, false, lastVP);
         gl.uniform1i(uPart.topStuds, 0);
         gl.uniform1i(uPart.topDecal, 0);
         gl.uniform1i(uPart.useTex, 0);
         gl.uniform1i(uPart.unlit, 1);
+        gl.uniform3f(uPart.color, cr, cg, cb);
+        gl.uniform1f(uPart.alpha, alpha);
 
-        const hScale = getGizmoScale(sp);
-        const half = [sp.sx * 0.5, sp.sy * 0.5, sp.sz * 0.5];
-        const center: Vec3 = { x: sp.x, y: sp.y, z: sp.z };
+        let mesh = boxMesh;
+        let model: Float32Array;
+        if (ad.kind === 'cylinder' || ad.kind === 'cone') {
+          mesh = ad.kind === 'cylinder' ? cylMesh : coneMesh;
+          // cylMesh and coneMesh span y in [0, 1] with radius 1; center around (x, y, z).
+          const off = rotateVecByEuler({ x: 0, y: -sy * 0.5, z: 0 }, rx, ry, rz);
+          model = mat4FromTRSEuler(ad.x + off.x, ad.y + off.y, ad.z + off.z, rx, ry, rz, sx * 0.5, sy, sz * 0.5);
+        } else if (ad.kind === 'sphere') {
+          mesh = sphereMesh;
+          model = mat4FromTRSEuler(ad.x, ad.y, ad.z, rx, ry, rz, sx, sy, sz);
+        } else {
+          mesh = boxMesh;
+          model = mat4FromTRSEuler(ad.x, ad.y, ad.z, rx, ry, rz, sx, sy, sz);
+        }
+        gl.uniformMatrix4fv(uPart.model, false, model);
+        gl.bindVertexArray(mesh.vao);
+        gl.drawArrays(mesh.mode, 0, mesh.count);
+        draws++;
+      };
 
-        if (tool === 1) {
-          // MoveHandleView.luau exact proportions
-          const offset = 0.6 * hScale;
-          const shaftLen = 4.0 * hScale;
-          const shaftRad = 0.1 * hScale;
-          const coneH = 1.0 * hScale;
-          const coneRad = 0.3 * hScale;
-          for (let i = 0; i < AXIS_DEFS.length; i++) {
-            const a = AXIS_DEFS[i];
-            const active = i === hoveredGizmoIdx || (activeDrag?.tool === 1 && activeDrag.axisIdx === i);
-            const boost = active ? 1.28 : 1.0;
-            const col = active ? a.color : a.dim;
-            const up = a.axis === 1 ? { x: 0, y: 0, z: 1 } : { x: 0, y: 1, z: 0 };
-            const right = norm3(cross3(a.dir, up));
-            const fixedUp = cross3(right, a.dir);
-
-            const shaftStart = add3(center, scale3(a.dir, half[a.axis] + offset));
-            gl.uniformMatrix4fv(uPart.model, false, mat4FromBasis(shaftStart, right, fixedUp, a.dir, shaftRad * boost, shaftLen));
-            gl.uniform3f(uPart.color, col[0], col[1], col[2]);
-            gl.uniform1f(uPart.alpha, active ? 1.0 : 0.94);
-            gl.bindVertexArray(cylMesh.vao);
-            gl.drawArrays(cylMesh.mode, 0, cylMesh.count);
-            draws++;
-
-            const coneStart = add3(shaftStart, scale3(a.dir, shaftLen));
-            gl.uniformMatrix4fv(uPart.model, false, mat4FromBasis(coneStart, right, fixedUp, a.dir, coneRad * boost, coneH));
-            gl.bindVertexArray(coneMesh.vao);
-            gl.drawArrays(coneMesh.mode, 0, coneMesh.count);
-            draws++;
-          }
-        } else if (tool === 2) {
-          // ScaleHandleView.luau floating spheres (NO stems)
-          for (let i = 0; i < AXIS_DEFS.length; i++) {
-            const a = AXIS_DEFS[i];
-            const active = i === hoveredGizmoIdx || (activeDrag?.tool === 2 && activeDrag.axisIdx === i);
-            const boost = active ? 1.22 : 1.0;
-            const col = active ? a.color : a.dim;
-            const ballPos = add3(center, scale3(a.dir, half[a.axis] + 1.5 * hScale));
-            const dia = 1.0 * hScale * boost;
-            gl.uniformMatrix4fv(uPart.model, false, mat4FromTRS(ballPos.x, ballPos.y, ballPos.z, dia, dia, dia));
-            gl.uniform3f(uPart.color, col[0], col[1], col[2]);
-            gl.uniform1f(uPart.alpha, active ? 1.0 : 0.88);
-            gl.bindVertexArray(sphereMesh.vao);
-            gl.drawArrays(sphereMesh.mode, 0, sphereMesh.count);
-            draws++;
-          }
-        } else if (tool === 3) {
-          // RotateHandleView.luau 3 true 3D interactive torus rings
-          const ringRad = getRotateRingRadius(half, hScale);
-          gl.bindVertexArray(torusMesh.vao);
-          for (let i = 0; i < RING_DEFS.length; i++) {
-            const rd = RING_DEFS[i];
-            const active = i === hoveredGizmoIdx || (activeDrag?.mode === 'rotate' && activeDrag.axisIdx === i);
-            gl.uniformMatrix4fv(uPart.model, false, mat4FromBasis(center, rd.r, rd.u, rd.n, ringRad, ringRad));
-            gl.uniform3f(uPart.color, rd.color[0], rd.color[1], rd.color[2]);
-            gl.uniform1f(uPart.alpha, active ? 1.0 : 0.82);
-            gl.drawArrays(torusMesh.mode, 0, torusMesh.count);
-            draws++;
+      for (const ad of luauAdornments) {
+        if (ad.alwaysOnTop) {
+          drawSingleAdornment(ad, 1.0, true);
+        } else {
+          // Dual-pass depth occlusion: solid-ish pass depth-tested, muted X-ray pass behind geometry.
+          drawSingleAdornment(ad, 1.0, false);
+          if (ad.kind !== 'pivot_ring') {
+            drawSingleAdornment(ad, 0.28, true);
           }
         }
       }
+      gl.enable(gl.DEPTH_TEST);
+      gl.enable(gl.CULL_FACE);
+      gl.depthMask(true);
+    }
+
+    // 5. Authentic 3D WebGL2 ViewSelector orientation cube (top-right corner)
+    {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = rect.width > 0 ? w / rect.width : dprScale;
+      const scaleY = rect.height > 0 ? h / rect.height : dprScale;
+      const vsSizePx = Math.max(24, Math.round(VIEW_SEL_SIZE_CSS * Math.min(scaleX, scaleY)));
+      const vsPadXPx = Math.round(VIEW_SEL_PAD_CSS * scaleX);
+      const vsPadYPx = Math.round(VIEW_SEL_PAD_CSS * scaleY);
+      const vx = Math.max(0, w - vsPadXPx - vsSizePx);
+      const vy = Math.max(0, h - vsPadYPx - vsSizePx);
+
+      const vsEye = scale3(basis.forward, -2.9);
+      const vsView = mat4LookAt(vsEye, { x: 0, y: 0, z: 0 }, basis.up);
+      const vsProj = mat4Perspective(0.68, 1.0, 0.5, 10.0);
+      const vsVP = mat4Multiply(vsProj, vsView);
+      lastViewSelInvVP = mat4Invert(vsVP);
+
+      gl.enable(gl.SCISSOR_TEST);
+      gl.viewport(vx, vy, vsSizePx, vsSizePx);
+      gl.scissor(vx, vy, vsSizePx, vsSizePx);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+
+      const isDark = st.theme === 'dark';
+      const faceTexSet = isDark ? viewSelFaceTexDark : viewSelFaceTexLight;
+      const faceHoverTexSet = isDark ? viewSelFaceTexDarkHover : viewSelFaceTexLightHover;
+      gl.useProgram(partProg);
+      gl.uniformMatrix4fv(uPart.vp, false, vsVP);
+      gl.uniformMatrix4fv(uPart.model, false, mat4Identity());
+      gl.uniform3f(uPart.camPos, vsEye.x, vsEye.y, vsEye.z);
+      gl.uniform1f(uPart.alpha, 1.0);
+      gl.uniform1i(uPart.topStuds, 0);
+      gl.uniform1i(uPart.topDecal, 0);
+      gl.uniform1i(uPart.useTex, 1);
+      gl.uniform1i(uPart.unlit, 1);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.uniform1i(uPart.meshTex, 2);
+      for (let i = 0; i < VIEW_SEL_FACES.length; i++) {
+        const f = VIEW_SEL_FACES[i];
+        const hovered = hoveredViewFace === f.face;
+        gl.bindTexture(gl.TEXTURE_2D, hovered ? faceHoverTexSet[i] : faceTexSet[i]);
+        const m = viewSelMeshes[i];
+        gl.bindVertexArray(m.vao);
+        gl.drawArrays(m.mode, 0, m.count);
+        draws++;
+      }
+
+      // Crisp border edges around cube
+      gl.useProgram(lineProg);
+      gl.uniformMatrix4fv(uLine.vp, false, vsVP);
+      gl.uniformMatrix4fv(uLine.model, false, mat4Identity());
+      if (isDark) {
+        gl.uniform4f(uLine.color, 0.34, 0.36, 0.4, 1.0);
+      } else {
+        gl.uniform4f(uLine.color, 0.6, 0.6, 0.6, 1.0);
+      }
+      gl.bindVertexArray(wireBoxMesh.vao);
+      gl.drawArrays(wireBoxMesh.mode, 0, wireBoxMesh.count);
+      draws++;
+
+      gl.disable(gl.SCISSOR_TEST);
+      gl.viewport(0, 0, w, h);
     }
 
     lastDrawCalls = draws;
+    dirty = false;
   };
   repaint = () => {
     if (lastState) render(lastState, lastSelectedIds);
   };
 
+  const focusSelection = (): boolean => {
+    if (!lastState || !lastState.parts) return false;
+    const rawSel = getCurrentSelectedSnapshot();
+    if (rawSel.size === 0) return false;
+    const sel = getExpandedSelectedParts(lastState, rawSel, true);
+    if (sel.length === 0) return false;
+    const gb = computeCombinedWorldBounds(
+      sel.map((p) => ({
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        sx: p.sx,
+        sy: p.sy,
+        sz: p.sz,
+        rotation: partRotations.get(p.id),
+      })),
+    );
+    if (!gb) return false;
+    const radius = Math.max(2, Math.hypot(gb.size.x, gb.size.y, gb.size.z) * 0.5);
+    const dist = Math.max(6, radius * 2.4);
+    const b = getBasis();
+    cam.x = gb.center.x - b.forward.x * dist;
+    cam.y = gb.center.y - b.forward.y * dist;
+    cam.z = gb.center.z - b.forward.z * dist;
+    markDirty();
+    return true;
+  };
+
+  const isAnimating = (): boolean =>
+    dirty ||
+    camAnim !== null ||
+    heldNavKeys.size > 0 ||
+    orbitDragging ||
+    activeDrag !== null ||
+    (dragSelect.active && dragSelect.dragging) ||
+    meshInflight.size > 0 ||
+    texInflight.size > 0 ||
+    skyInflight > 0 ||
+    pivotInflight > 0;
+
   return {
     render,
     pickPartsInScreenRect,
     orbit: (dyaw: number, dpitch: number) => {
+      camAnim = null;
       // studio-native-input passes dyaw = -dx * 0.008; scaling by ORBIT_YAW_SCALE / ORBIT_PITCH_SCALE
       // matches Studio 0.578 default orbit speed (0.004 rad/px yaw, 0.0032 rad/px pitch).
       cam.yaw -= dyaw * ORBIT_YAW_SCALE;
       cam.pitch = clamp(cam.pitch - dpitch * ORBIT_PITCH_SCALE, -ORBIT_PITCH_LIMIT, ORBIT_PITCH_LIMIT);
+      markDirty();
     },
     move: (fwd: number, right: number, up: number) => {
+      camAnim = null;
       const b = getBasis();
       const panScale = clamp(getFocusDistance() / PAN_DIST_DIVISOR, PAN_SCALE_MIN, PAN_SCALE_MAX);
       cam.x += b.forward.x * fwd + (b.right.x * right + b.up.x * up) * panScale;
       cam.y += b.forward.y * fwd + (b.right.y * right + b.up.y * up) * panScale;
       cam.z += b.forward.z * fwd + (b.right.z * right + b.up.z * up) * panScale;
+      markDirty();
     },
     zoom: (delta: number) => {
+      camAnim = null;
       const b = getBasis();
       const step = -delta * clamp(getFocusDistance() * ZOOM_DIST_FACTOR, ZOOM_STEP_MIN, ZOOM_STEP_MAX);
       cam.x += b.forward.x * step;
       cam.y += b.forward.y * step;
       cam.z += b.forward.z * step;
+      markDirty();
     },
     focusPart: (p: GlStudioPart | null) => {
+      camAnim = null;
       if (!p) {
         Object.assign(cam, DEFAULT_CAM);
+        markDirty();
         return;
       }
       const dist = Math.max(10, Math.hypot(p.sx, p.sy, p.sz) * 1.45);
@@ -2642,10 +3921,19 @@ export function createStudioWebGLViewport(
       cam.x = p.x - b.forward.x * dist;
       cam.y = p.y - b.forward.y * dist;
       cam.z = p.z - b.forward.z * dist;
+      markDirty();
+    },
+    focusSelection: () => {
+      camAnim = null;
+      return focusSelection();
     },
     resetCamera: () => {
+      camAnim = null;
       Object.assign(cam, DEFAULT_CAM);
+      markDirty();
     },
+    isAnimating,
+    markDirty,
     raycastGround: (clientX: number, clientY: number) => {
       const h = raycastSurfaceImpl(clientX, clientY);
       return { x: h.x, y: h.y, z: h.z };
@@ -2655,11 +3943,15 @@ export function createStudioWebGLViewport(
     getStats: () => ({ backend: 'webgl2', drawCalls: lastDrawCalls, partCount: lastState?.parts?.length ?? 0 }),
     setPartMesh,
     setSkyboxFaces,
+    setLuauAdornments,
+    hitTestViewSelector,
+    snapCameraToFace,
     setRenderOptions: (partial: Partial<ViewportRenderOptions>) => {
       Object.assign(renderOpts, partial);
       if (partial.lockedPartIds !== undefined) {
         renderOpts.lockedPartIds = new Set(partial.lockedPartIds);
       }
+      markDirty();
       repaint?.();
     },
     getRenderOptions: () => ({
@@ -2679,11 +3971,14 @@ export function createStudioWebGLViewport(
       themeObserver?.disconnect();
       themeObserver = null;
       dragSelect = endDragSelect(dragSelect);
+      heldNavKeys.clear();
       canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', abortActiveDrags);
       window.removeEventListener('blur', abortActiveDrags);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
       canvas.removeEventListener('click', onClick);
       canvas.removeEventListener('contextmenu', onContextMenu);
       gl.deleteBuffer(thickWireVbo);
@@ -2692,6 +3987,20 @@ export function createStudioWebGLViewport(
       gl.deleteBuffer(overlayVbo);
       gl.deleteVertexArray(overlayVao);
       gl.deleteProgram(overlayProg);
+      gl.deleteBuffer(pivotVbo);
+      gl.deleteVertexArray(pivotVao);
+      gl.deleteTexture(pivotSelectedTex);
+      gl.deleteTexture(pivotHoveredTex);
+      gl.deleteProgram(pivotProg);
+      gl.deleteBuffer(rotateTicksVbo);
+      gl.deleteVertexArray(rotateTicksVao);
+      gl.deleteBuffer(localCrossVbo);
+      gl.deleteVertexArray(localCrossVao);
+      for (const m of viewSelMeshes) gl.deleteVertexArray(m.vao);
+      for (const t of viewSelFaceTexLight) gl.deleteTexture(t);
+      for (const t of viewSelFaceTexLightHover) gl.deleteTexture(t);
+      for (const t of viewSelFaceTexDark) gl.deleteTexture(t);
+      for (const t of viewSelFaceTexDarkHover) gl.deleteTexture(t);
       gl.deleteBuffer(gridVbo);
       gl.deleteVertexArray(gridVao);
       gl.deleteBuffer(weldVbo);

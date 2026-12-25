@@ -1,0 +1,86 @@
+EMSDK := /home/dev/emsdk/upstream/emscripten
+EMCC := $(EMSDK)/emcc
+EMXX := $(EMSDK)/em++
+NODE := /home/dev/.local/opt/node/bin/node
+
+ROOT := /home/dev/src/holyWisp
+LUAU_UP := $(ROOT)/src/engine/luau_upstream
+BUILD := $(ROOT)/src/studio_decomp/build/luau-wasm
+OUT_DIR := $(ROOT)/tools/roblox-astro/public/studio-wasm
+
+OUT_JS := $(OUT_DIR)/studio_luau.js
+OUT_WASM := $(OUT_DIR)/studio_luau.wasm
+
+LUAU_INCS := \
+	-I$(LUAU_UP)/Common/include \
+	-I$(LUAU_UP)/Ast/include \
+	-I$(LUAU_UP)/Bytecode/include \
+	-I$(LUAU_UP)/Compiler/include \
+	-I$(LUAU_UP)/VM/include \
+	-I$(LUAU_UP)/Compiler/src \
+	-I$(LUAU_UP)/VM/src \
+	-I$(ROOT)/src/engine
+
+UPSTREAM_SRCS := \
+	$(wildcard $(LUAU_UP)/Common/src/*.cpp) \
+	$(wildcard $(LUAU_UP)/Ast/src/*.cpp) \
+	$(wildcard $(LUAU_UP)/Bytecode/src/*.cpp) \
+	$(wildcard $(LUAU_UP)/Compiler/src/*.cpp) \
+	$(wildcard $(LUAU_UP)/VM/src/*.cpp)
+
+UPSTREAM_OBJS := $(patsubst $(LUAU_UP)/%.cpp,$(BUILD)/up/%.o,$(UPSTREAM_SRCS))
+BRIDGE_OBJ := $(BUILD)/luau_bridge.o
+ROBLOX_API_OBJ := $(BUILD)/luau_roblox_api.o
+STUDIO_WASM_OBJ := $(BUILD)/studio_luau_wasm.o
+
+ALL_OBJS := $(UPSTREAM_OBJS) $(BRIDGE_OBJ) $(ROBLOX_API_OBJ) $(STUDIO_WASM_OBJ)
+
+UP_CXXFLAGS := -O2 -std=c++17 -fexceptions -w -DHW_WITH_LUAU_UPSTREAM=1 $(LUAU_INCS)
+BRIDGE_CXXFLAGS := -O2 -std=c++17 -fexceptions -Wall -Wextra -Wno-unused-parameter -DHW_WITH_LUAU_UPSTREAM=1 $(LUAU_INCS)
+C_FLAGS := -O2 -std=c11 -DHW_WITH_LUAU_UPSTREAM=1 -I$(ROOT)/src/engine -Wall -Wextra -Wno-unused-parameter
+
+EXPORTED_FUNCS := '["_hw_studio_luau_init","_hw_studio_luau_exec","_hw_studio_luau_sync_scene","_hw_studio_luau_version","_hw_studio_luau_alloc","_hw_studio_luau_free","_hw_studio_luau_free_str","_malloc","_free"]'
+EXPORTED_RT := '["UTF8ToString","stringToUTF8","lengthBytesUTF8","HEAPU8"]'
+
+LDFLAGS := -O2 -fexceptions \
+	-sDISABLE_EXCEPTION_CATCHING=0 \
+	-sMODULARIZE=1 \
+	-sEXPORT_ES6=1 \
+	-sEXPORT_NAME=createStudioLuauModule \
+	-sALLOW_MEMORY_GROWTH=1 \
+	-sENVIRONMENT=web,node \
+	-sEXPORTED_FUNCTIONS=$(EXPORTED_FUNCS) \
+	-sEXPORTED_RUNTIME_METHODS=$(EXPORTED_RT)
+
+.PHONY: all clean
+
+all: $(OUT_JS) $(OUT_WASM) $(OUT_JS).br $(OUT_WASM).br
+
+$(BUILD)/up/%.o: $(LUAU_UP)/%.cpp
+	@mkdir -p $(dir $@)
+	$(EMXX) $(UP_CXXFLAGS) -c $< -o $@
+
+$(BRIDGE_OBJ): $(ROOT)/src/engine/luau_bridge.cpp
+	@mkdir -p $(dir $@)
+	$(EMXX) $(BRIDGE_CXXFLAGS) -c $< -o $@
+
+$(ROBLOX_API_OBJ): $(ROOT)/src/engine/luau_roblox_api.c
+	@mkdir -p $(dir $@)
+	$(EMCC) $(C_FLAGS) -c $< -o $@
+
+$(STUDIO_WASM_OBJ): $(ROOT)/src/studio_decomp/studio_luau_wasm.c
+	@mkdir -p $(dir $@)
+	$(EMCC) $(C_FLAGS) -c $< -o $@
+
+$(OUT_JS) $(OUT_WASM): $(ALL_OBJS)
+	@mkdir -p $(OUT_DIR)
+	$(EMXX) $(ALL_OBJS) $(LDFLAGS) -o $(OUT_JS)
+
+$(OUT_JS).br: $(OUT_JS)
+	$(NODE) -e "const fs=require('fs'),z=require('zlib');fs.writeFileSync(process.argv[2],z.brotliCompressSync(fs.readFileSync(process.argv[1]),{params:{[z.constants.BROTLI_PARAM_QUALITY]:6}}));" $< $@
+
+$(OUT_WASM).br: $(OUT_WASM)
+	$(NODE) -e "const fs=require('fs'),z=require('zlib');fs.writeFileSync(process.argv[2],z.brotliCompressSync(fs.readFileSync(process.argv[1]),{params:{[z.constants.BROTLI_PARAM_QUALITY]:6}}));" $< $@
+
+clean:
+	rm -rf $(BUILD) $(OUT_JS) $(OUT_WASM) $(OUT_JS).br $(OUT_WASM).br
