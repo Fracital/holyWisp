@@ -78,8 +78,9 @@ typedef struct InsClassEntry {
 	uint32_t raw_count;
 } InsClassEntry;
 
+/* Worst-case JSON escaping (\u00xx = 6x) for 8 x 255-byte URLs plus syntax is ~12.4 KiB. */
 #define INS_SKY_URL_LEN  256u
-#define INS_SKY_JSON_CAP 3072u
+#define INS_SKY_JSON_CAP 16384u
 
 typedef struct InsSkyInfo {
 	uint8_t present;
@@ -122,54 +123,57 @@ static void ins_sky_init_defaults(InsSkyInfo *sky) {
 	sky->star_count = 3000;
 }
 
-static void ins_jb_putc(char *buf, size_t cap, size_t *pos, char c) {
+static uint8_t ins_jb_putc(char *buf, size_t cap, size_t *pos, char c) {
 	if (*pos + 1u < cap) {
 		buf[*pos] = c;
 		(*pos)++;
+		return 1u;
 	}
+	return 0u;
 }
 
-static void ins_jb_raw(char *buf, size_t cap, size_t *pos, const char *s) {
-	while (*s != '\0' && *pos + 1u < cap) {
-		buf[*pos] = *s++;
-		(*pos)++;
+static uint8_t ins_jb_raw(char *buf, size_t cap, size_t *pos, const char *s) {
+	while (*s != '\0') {
+		if (!ins_jb_putc(buf, cap, pos, *s++)) return 0u;
 	}
+	return 1u;
 }
 
-static void ins_jb_str(char *buf, size_t cap, size_t *pos, const char *s) {
+static uint8_t ins_jb_str(char *buf, size_t cap, size_t *pos, const char *s) {
 	static const char k_hex[] = "0123456789abcdef";
-	ins_jb_putc(buf, cap, pos, '"');
+	if (!ins_jb_putc(buf, cap, pos, '"')) return 0u;
 	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p != '\0'; ++p) {
 		unsigned char c = *p;
 		if (c == '"') {
-			ins_jb_raw(buf, cap, pos, "\\\"");
+			if (!ins_jb_raw(buf, cap, pos, "\\\"")) return 0u;
 		} else if (c == '\\') {
-			ins_jb_raw(buf, cap, pos, "\\\\");
+			if (!ins_jb_raw(buf, cap, pos, "\\\\")) return 0u;
 		} else if (c == '\b') {
-			ins_jb_raw(buf, cap, pos, "\\b");
+			if (!ins_jb_raw(buf, cap, pos, "\\b")) return 0u;
 		} else if (c == '\f') {
-			ins_jb_raw(buf, cap, pos, "\\f");
+			if (!ins_jb_raw(buf, cap, pos, "\\f")) return 0u;
 		} else if (c == '\n') {
-			ins_jb_raw(buf, cap, pos, "\\n");
+			if (!ins_jb_raw(buf, cap, pos, "\\n")) return 0u;
 		} else if (c == '\r') {
-			ins_jb_raw(buf, cap, pos, "\\r");
+			if (!ins_jb_raw(buf, cap, pos, "\\r")) return 0u;
 		} else if (c == '\t') {
-			ins_jb_raw(buf, cap, pos, "\\t");
+			if (!ins_jb_raw(buf, cap, pos, "\\t")) return 0u;
 		} else if (c < 0x20u) {
-			ins_jb_raw(buf, cap, pos, "\\u00");
-			ins_jb_putc(buf, cap, pos, k_hex[(c >> 4) & 0x0Fu]);
-			ins_jb_putc(buf, cap, pos, k_hex[c & 0x0Fu]);
-		} else {
-			ins_jb_putc(buf, cap, pos, (char)c);
+			if (!ins_jb_raw(buf, cap, pos, "\\u00") || !ins_jb_putc(buf, cap, pos, k_hex[(c >> 4) & 0x0Fu]) ||
+			    !ins_jb_putc(buf, cap, pos, k_hex[c & 0x0Fu])) {
+				return 0u;
+			}
+		} else if (!ins_jb_putc(buf, cap, pos, (char)c)) {
+			return 0u;
 		}
 	}
-	ins_jb_putc(buf, cap, pos, '"');
+	return ins_jb_putc(buf, cap, pos, '"');
 }
 
-static void ins_jb_i32(char *buf, size_t cap, size_t *pos, int32_t v) {
+static uint8_t ins_jb_i32(char *buf, size_t cap, size_t *pos, int32_t v) {
 	char tmp[16];
 	snprintf(tmp, sizeof(tmp), "%d", (int)v);
-	ins_jb_raw(buf, cap, pos, tmp);
+	return ins_jb_raw(buf, cap, pos, tmp);
 }
 
 static void ins_build_skybox_json(const InsSkyInfo *sky) {
@@ -178,27 +182,31 @@ static void ins_build_skybox_json(const InsSkyInfo *sky) {
 		return;
 	}
 	size_t pos = 0u;
-	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, "{\"bk\":");
-	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->bk);
-	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"dn\":");
-	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->dn);
-	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"ft\":");
-	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->ft);
-	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"lf\":");
-	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->lf);
-	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"rt\":");
-	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->rt);
-	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"up\":");
-	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->up);
-	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"sun\":");
-	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->sun);
-	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"moon\":");
-	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->moon);
-	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"celestial\":");
-	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->celestial_shown ? "true" : "false");
-	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"stars\":");
-	ins_jb_i32(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->star_count);
-	ins_jb_putc(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, '}');
+	uint8_t ok = ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, "{\"bk\":") &&
+	             ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->bk) &&
+	             ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"dn\":") &&
+	             ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->dn) &&
+	             ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"ft\":") &&
+	             ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->ft) &&
+	             ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"lf\":") &&
+	             ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->lf) &&
+	             ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"rt\":") &&
+	             ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->rt) &&
+	             ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"up\":") &&
+	             ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->up) &&
+	             ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"sun\":") &&
+	             ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->sun) &&
+	             ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"moon\":") &&
+	             ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->moon) &&
+	             ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"celestial\":") &&
+	             ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->celestial_shown ? "true" : "false") &&
+	             ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"stars\":") &&
+	             ins_jb_i32(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->star_count) &&
+	             ins_jb_putc(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, '}');
+	if (!ok) {
+		g_last_skybox_json[0] = '\0';
+		return;
+	}
 	g_last_skybox_json[pos] = '\0';
 }
 
