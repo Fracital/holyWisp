@@ -370,7 +370,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
       counter: { hits: number },
     ): string {
       if (lines.length === 0) {
-        return '<div class="px-3 py-2 f6 color-fg-muted">No log output recorded.</div>';
+        return '<div class="ci-step-empty">No log output recorded.</div>';
       }
       return lines
         .map((line) => {
@@ -710,7 +710,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
             g.lines.length > 0
               ? `<div class="ci-step-lines">${renderLogLinesHtml(g.lines, q, true, counter)}</div>`
               : g.targets.length === 0
-                ? `<div class="px-3 py-2 f6 color-fg-muted">${logsAuthStatus !== null ? 'Log output requires Bearer authentication.' : 'No output recorded for this step.'}</div>`
+                ? `<div class="ci-step-empty">${logsAuthStatus !== null ? 'Log output requires Bearer authentication.' : 'No output recorded for this step.'}</div>`
                 : '';
 
           const cleanSubtitle = g.subtitle ? g.subtitle.replace(/\bcwd=\S+\s*/g, '').trim() : '';

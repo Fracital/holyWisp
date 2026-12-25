@@ -25,6 +25,7 @@ import {
   type TerrainBrushState,
 } from './studio-webgl-viewport';
 import { StudioTerrainEngine } from './studio-terrain-engine';
+import { loadTerrainFromRbxl } from './studio-terrain-rbxl';
 import {
   createStudioViewRegistry,
   resetTerrainBrushUiState,
@@ -4456,6 +4457,27 @@ export function bootStudioWasmUi(): void {
     const target = computePlaceFocusTarget(list);
     if (target) {
       glViewport.focusPart(target);
+    } else if (terrainEngine.hasTerrain) {
+      const centerY = terrainEngine.getHeightAtWorld(0, 0);
+      glViewport.focusPart({
+        id: 0,
+        parentId: 0,
+        className: 'Part',
+        name: 'Terrain',
+        x: 0,
+        y: centerY,
+        z: 0,
+        sx: 96,
+        sy: 24,
+        sz: 96,
+        r: 106,
+        g: 127,
+        b: 63,
+        transparency: 0,
+        anchored: true,
+        canCollide: true,
+        material: 'Grass',
+      });
     } else {
       glViewport.resetCamera();
     }
@@ -4471,6 +4493,11 @@ export function bootStudioWasmUi(): void {
       placeLoadSeq++;
     }
     resetClientWorldState();
+    const terrainRes = loadTerrainFromRbxl(bytes, terrainEngine);
+    if (terrainRes.regions > 0 && terrainRes.voxels > 0) {
+      viewportDirty = true;
+      glViewport.markDirty();
+    }
     exp.rbx_wasm_reset_arena();
     scratchPtr = 0; // arena was reset; force reallocation on next string write
     const ptr = exp.rbx_wasm_alloc(bytes.length);

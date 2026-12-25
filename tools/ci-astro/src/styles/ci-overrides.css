@@ -1584,6 +1584,27 @@ details.CheckStep[data-step-status="failure"] .ci-step-name {
   overflow-x: auto;
 }
 
+.ci-step-empty {
+  padding: 12px 16px;
+  border-top: var(--ci-border-subtle, 1px solid rgba(127, 127, 127, 0.2));
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ci-fg-muted, #656d76);
+  background-color: var(--ci-canvas);
+}
+
+details.CheckStep[open] > summary.CheckStep-header + .ci-step-empty {
+  border-top: 0;
+}
+
+details.CheckStep[data-step-status="failure"] > .ci-step-empty {
+  border-top-color: var(--ci-status-danger-border);
+}
+
+details.CheckStep[data-step-status="failure"] > .ci-step-lines {
+  padding: 8px 0 10px;
+}
+
 .ci-step-line {
   display: flex;
   align-items: flex-start;

@@ -2627,6 +2627,18 @@ uint32_t rbx_ui_driver_add_node(uint32_t parent_id, const char *name, const char
 	                        can_collide, "");
 }
 
+void rbx_ui_driver_set_part_props(uint32_t id, float rx, float ry, float rz, const char *material) {
+	ensure_init();
+	RbxScenePart *p = ui_find_part(id);
+	if (!p) return;
+	p->rx = rx;
+	p->ry = ry;
+	p->rz = rz;
+	if (material && material[0] != '\0') {
+		ui_copy(p->material, UI_PART_MAT_LEN, material);
+	}
+}
+
 void rbx_ui_driver_select(uint32_t id) {
 	ensure_init();
 	g_ui.selected_id = id ? id : ID_WORKSPACE;

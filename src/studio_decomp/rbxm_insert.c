@@ -20,6 +20,7 @@ extern void rbx_ui_driver_push_undo(void);
 extern uint32_t rbx_ui_driver_add_node(uint32_t parent_id, const char *name, const char *class_name, float x, float y,
                                        float z, float sx, float sy, float sz, uint8_t r, uint8_t g, uint8_t b,
                                        float transparency, uint8_t anchored, uint8_t can_collide);
+extern void rbx_ui_driver_set_part_props(uint32_t id, float rx, float ry, float rz, const char *material);
 extern void rbx_ui_driver_select(uint32_t id);
 extern void rbx_ui_driver_log(const char *msg);
 extern void rbx_ui_driver_set_dirty(void);
@@ -55,8 +56,10 @@ typedef struct InsNode {
 	uint32_t inserted_id;
 	char name[INS_NAME_LEN];
 	char class_name[INS_CLASS_LEN];
+	const char *material;
 	float x, y, z;
 	float sx, sy, sz;
+	float rx, ry, rz;
 	uint8_t r, g, b;
 	float transparency;
 	uint8_t anchored;
@@ -190,6 +193,236 @@ static uint32_t is_part_class(const char *cls) {
 	           : 0u;
 }
 
+/* ---- Roblox Enum.Material numeric ID -> string name ---- */
+static const char *material_id_to_name(uint32_t id) {
+	switch (id) {
+	case 256u:
+		return "Plastic";
+	case 272u:
+		return "SmoothPlastic";
+	case 288u:
+		return "Neon";
+	case 512u:
+		return "Wood";
+	case 528u:
+		return "WoodPlanks";
+	case 784u:
+		return "Marble";
+	case 800u:
+		return "Slate";
+	case 816u:
+		return "Concrete";
+	case 832u:
+		return "Granite";
+	case 848u:
+		return "Brick";
+	case 864u:
+		return "Pebble";
+	case 880u:
+		return "Cobblestone";
+	case 896u:
+		return "Rock";
+	case 912u:
+		return "Sandstone";
+	case 928u:
+		return "Basalt";
+	case 944u:
+		return "CrackedLava";
+	case 1040u:
+		return "CorrodedMetal";
+	case 1056u:
+		return "DiamondPlate";
+	case 1072u:
+		return "Foil";
+	case 1088u:
+		return "Metal";
+	case 1280u:
+		return "Grass";
+	case 1284u:
+		return "LeafyGrass";
+	case 1296u:
+		return "Sand";
+	case 1312u:
+		return "Fabric";
+	case 1328u:
+		return "Snow";
+	case 1344u:
+		return "Mud";
+	case 1360u:
+		return "Ground";
+	case 1376u:
+		return "Asphalt";
+	case 1392u:
+		return "Salt";
+	case 1536u:
+		return "Ice";
+	case 1552u:
+		return "Glacier";
+	case 1568u:
+		return "Glass";
+	case 1584u:
+		return "ForceField";
+	default:
+		return "Plastic";
+	}
+}
+
+/* ---- Freestanding math for 3x3 rotation matrix -> YXZ Euler degrees ---- */
+static double ins_fabs(double x) {
+	return (x < 0.0) ? -x : x;
+}
+
+static double ins_sqrt(double x) {
+	if (x <= 0.0) return 0.0;
+	double g = (x >= 1.0) ? x : 1.0;
+	for (int i = 0; i < 24; ++i) {
+		double ng = 0.5 * (g + x / g);
+		if (ins_fabs(ng - g) <= 1e-12 * g) break;
+		g = ng;
+	}
+	return g;
+}
+
+static double ins_atan_unit(double x) {
+	static const double k_pi_6 = 0.52359877559829887308;
+	static const double k_tan_pi_12 = 0.26794919243112270647;
+	static const double k_sqrt3 = 1.73205080756887729353;
+	int sign = 1;
+	if (x < 0.0) {
+		sign = -1;
+		x = -x;
+	}
+	int shifted = 0;
+	if (x > k_tan_pi_12) {
+		x = (x * k_sqrt3 - 1.0) / (k_sqrt3 + x);
+		shifted = 1;
+	}
+	double x2 = x * x;
+	double term = x;
+	double sum = x;
+	for (int k = 1; k <= 9; ++k) {
+		term = -term * x2;
+		sum += term / (double)(2 * k + 1);
+	}
+	if (shifted) sum += k_pi_6;
+	return (sign < 0) ? -sum : sum;
+}
+
+static double ins_atan2(double y, double x) {
+	static const double k_pi = 3.14159265358979323846;
+	static const double k_pi_2 = 1.57079632679489661923;
+	if (x == 0.0) {
+		if (y > 0.0) return k_pi_2;
+		if (y < 0.0) return -k_pi_2;
+		return 0.0;
+	}
+	if (ins_fabs(y) <= ins_fabs(x)) {
+		double a = ins_atan_unit(y / x);
+		if (x < 0.0) a += (y >= 0.0) ? k_pi : -k_pi;
+		return a;
+	}
+	double a = ins_atan_unit(x / y);
+	return (y > 0.0) ? (k_pi_2 - a) : (-k_pi_2 - a);
+}
+
+static double ins_asin(double x) {
+	static const double k_pi_2 = 1.57079632679489661923;
+	if (x >= 1.0) return k_pi_2;
+	if (x <= -1.0) return -k_pi_2;
+	return ins_atan2(x, ins_sqrt(1.0 - x * x));
+}
+
+static float ins_clean_deg(double rad) {
+	static const double k_rad_to_deg = 57.2957795130823208768;
+	double d = rad * k_rad_to_deg;
+	if (ins_fabs(d) < 1e-4) return 0.0f;
+	return (float)d;
+}
+
+/* Roblox CFrame:ToEulerAnglesYXZ() convention: R = Ry(ry) * Rx(rx) * Rz(rz). */
+static void mat3_to_yxz_deg(float r00, float r01, float r02, float r10, float r11, float r12, float r20, float r21,
+                            float r22, float *rx_deg, float *ry_deg, float *rz_deg) {
+	(void)r01;
+	(void)r21;
+	double sy = -(double)r12;
+	if (sy > 1.0) sy = 1.0;
+	if (sy < -1.0) sy = -1.0;
+	double rx = ins_asin(sy);
+	double ry = 0.0;
+	double rz = 0.0;
+	if (ins_fabs((double)r12) < 0.999999) {
+		ry = ins_atan2((double)r02, (double)r22);
+		rz = ins_atan2((double)r10, (double)r11);
+	} else {
+		ry = ins_atan2(-(double)r20, (double)r00);
+		rz = 0.0;
+	}
+	*rx_deg = ins_clean_deg(rx);
+	*ry_deg = ins_clean_deg(ry);
+	*rz_deg = ins_clean_deg(rz);
+}
+
+/* All 24 standard Roblox RBXM CFrame orient_id rotation matrices (row-major). */
+static int orient_id_to_mat3(uint8_t oid, float m[9]) {
+	static const float k_axis[6][3] = {
+	    {1.0f, 0.0f, 0.0f},  /* Right  (+X) */
+	    {0.0f, 1.0f, 0.0f},  /* Top    (+Y) */
+	    {0.0f, 0.0f, 1.0f},  /* Back   (+Z) */
+	    {-1.0f, 0.0f, 0.0f}, /* Left   (-X) */
+	    {0.0f, -1.0f, 0.0f}, /* Bottom (-Y) */
+	    {0.0f, 0.0f, -1.0f}, /* Front  (-Z) */
+	};
+	if (oid < 0x02u || oid > 0x24u) return 0;
+	uint32_t k = (uint32_t)oid - 1u;
+	uint32_t ix = k / 6u;
+	uint32_t iy = k % 6u;
+	if (ix >= 6u || iy >= 6u || ix == iy || (ix + 3u) % 6u == iy) return 0;
+	const float *cx = k_axis[ix];
+	const float *cy = k_axis[iy];
+	float cz0 = cx[1] * cy[2] - cx[2] * cy[1];
+	float cz1 = cx[2] * cy[0] - cx[0] * cy[2];
+	float cz2 = cx[0] * cy[1] - cx[1] * cy[0];
+	/* Columns are (cx, cy, cz); store row-major. */
+	m[0] = cx[0];
+	m[1] = cy[0];
+	m[2] = cz0;
+	m[3] = cx[1];
+	m[4] = cy[1];
+	m[5] = cz1;
+	m[6] = cx[2];
+	m[7] = cy[2];
+	m[8] = cz2;
+	return 1;
+}
+
+static uint32_t is_priority_class(const char *cls) {
+	if (!cls) return 0u;
+	return (is_part_class(cls) || strcmp(cls, "Model") == 0 || strcmp(cls, "Folder") == 0 || strcmp(cls, "Tool") == 0 ||
+	        strcmp(cls, "Accessory") == 0 || strcmp(cls, "BasePart") == 0)
+	           ? 1u
+	           : 0u;
+}
+
+static uint32_t is_nonvisual_leaf_class(const char *cls) {
+	if (!cls) return 0u;
+	return (strcmp(cls, "Script") == 0 || strcmp(cls, "LocalScript") == 0 || strcmp(cls, "ModuleScript") == 0 ||
+	        strcmp(cls, "Decal") == 0 || strcmp(cls, "Texture") == 0 || strcmp(cls, "Sound") == 0 ||
+	        strcmp(cls, "Attachment") == 0 || strcmp(cls, "Weld") == 0 || strcmp(cls, "WeldConstraint") == 0 ||
+	        strcmp(cls, "Snap") == 0 || strcmp(cls, "Motor6D") == 0 || strcmp(cls, "Motor") == 0 ||
+	        strcmp(cls, "Glue") == 0 || strcmp(cls, "ManualWeld") == 0 || strcmp(cls, "ManualGlue") == 0 ||
+	        strcmp(cls, "IntValue") == 0 || strcmp(cls, "StringValue") == 0 || strcmp(cls, "BoolValue") == 0 ||
+	        strcmp(cls, "NumberValue") == 0 || strcmp(cls, "ObjectValue") == 0 || strcmp(cls, "Vector3Value") == 0 ||
+	        strcmp(cls, "CFrameValue") == 0 || strcmp(cls, "Color3Value") == 0 || strcmp(cls, "BrickColorValue") == 0 ||
+	        strcmp(cls, "SpecialMesh") == 0 || strcmp(cls, "BlockMesh") == 0 || strcmp(cls, "CylinderMesh") == 0 ||
+	        strcmp(cls, "TouchTransmitter") == 0 || strcmp(cls, "ClickDetector") == 0 ||
+	        strcmp(cls, "ParticleEmitter") == 0 || strcmp(cls, "Smoke") == 0 || strcmp(cls, "Fire") == 0 ||
+	        strcmp(cls, "Sparkles") == 0 || strcmp(cls, "BodyVelocity") == 0 || strcmp(cls, "BodyForce") == 0 ||
+	        strcmp(cls, "BodyGyro") == 0 || strcmp(cls, "BodyPosition") == 0 || strcmp(cls, "BodyThrust") == 0 ||
+	        strcmp(cls, "BillboardGui") == 0 || strcmp(cls, "SurfaceGui") == 0)
+	           ? 1u
+	           : 0u;
+}
+
 static uint32_t is_skipped_joint_class(const char *cls) {
 	if (!cls) return 0u;
 	return (strcmp(cls, "Snap") == 0 || strcmp(cls, "Weld") == 0) ? 1u : 0u;
@@ -201,6 +434,7 @@ static void init_node_defaults(InsNode *n, int32_t ref, const char *cls, size_t 
 	n->parent_ref = -1;
 	ins_copy_n(n->class_name, INS_CLASS_LEN, cls, cls_len);
 	ins_copy_n(n->name, INS_NAME_LEN, cls, cls_len);
+	n->material = "Plastic";
 	if (is_part_class(n->class_name)) {
 		n->sx = 4.0f;
 		n->sy = 1.0f;
@@ -401,7 +635,7 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 				ic->nodes[ce->node_start + i].can_collide = (p[i] != 0u) ? 1u : 0u;
 			}
 		}
-	} else if (ptype == 0x03u && ins_eq_n(prop_name, prop_name_len, "BrickColor")) {
+	} else if (ptype == 0x03u && ins_eq_ci_n(prop_name, prop_name_len, "brickcolor")) {
 		if (rem >= (size_t)stride * 4u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
@@ -411,7 +645,15 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 				}
 			}
 		}
-	} else if (ptype == 0x0Bu && ins_eq_n(prop_name, prop_name_len, "BrickColor")) {
+	} else if (ptype == 0x03u && ins_eq_n(prop_name, prop_name_len, "Material")) {
+		if (rem >= (size_t)stride * 4u) {
+			for (uint32_t i = 0u; i < n; ++i) {
+				InsNode *nd = &ic->nodes[ce->node_start + i];
+				int32_t mid = read_interleaved_i32_zigzag(p, stride, i);
+				nd->material = material_id_to_name((uint32_t)mid);
+			}
+		}
+	} else if (ptype == 0x0Bu && ins_eq_ci_n(prop_name, prop_name_len, "brickcolor")) {
 		if (rem >= (size_t)stride * 4u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
@@ -419,6 +661,14 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 					uint32_t bc = read_interleaved_u32(p, stride, i);
 					brickcolor_to_rgb((int32_t)bc, &nd->r, &nd->g, &nd->b);
 				}
+			}
+		}
+	} else if (ptype == 0x12u && ins_eq_n(prop_name, prop_name_len, "Material")) {
+		if (rem >= (size_t)stride * 4u) {
+			for (uint32_t i = 0u; i < n; ++i) {
+				InsNode *nd = &ic->nodes[ce->node_start + i];
+				uint32_t mid = read_interleaved_u32(p, stride, i);
+				nd->material = material_id_to_name(mid);
 			}
 		}
 	} else if (ptype == 0x04u && ins_eq_n(prop_name, prop_name_len, "Transparency")) {
@@ -431,7 +681,7 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 			}
 		}
 	} else if (ptype == 0x0Cu &&
-	           (ins_eq_n(prop_name, prop_name_len, "Color") || ins_eq_n(prop_name, prop_name_len, "Color3"))) {
+	           (ins_eq_ci_n(prop_name, prop_name_len, "color") || ins_eq_n(prop_name, prop_name_len, "Color3"))) {
 		size_t plane = (size_t)stride * 4u;
 		if (rem >= plane * 3u) {
 			for (uint32_t i = 0u; i < n; ++i) {
@@ -442,7 +692,9 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 				nd->has_color = 1u;
 			}
 		}
-	} else if (ptype == 0x1Au && ins_eq_n(prop_name, prop_name_len, "Color3uint8")) {
+	} else if (ptype == 0x1Au &&
+	           (ins_eq_n(prop_name, prop_name_len, "Color3uint8") || ins_eq_ci_n(prop_name, prop_name_len, "color") ||
+	            ins_eq_n(prop_name, prop_name_len, "Color3"))) {
 		if (rem >= (size_t)stride * 3u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
@@ -474,9 +726,32 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 		for (uint32_t i = 0u; i < stride; ++i) {
 			if (off >= rem) return true;
 			uint8_t oid = p[off++];
+			float m[9];
+			int has_mat = 0;
 			if (oid == 0u) {
 				if (rem - off < 36u) return true;
+				if (i < n) {
+					for (uint32_t k = 0u; k < 9u; ++k) {
+						memcpy(&m[k], p + off + k * 4u, 4u);
+					}
+					has_mat = 1;
+				}
 				off += 36u;
+			} else if (i < n) {
+				has_mat = orient_id_to_mat3(oid, m);
+			}
+			if (has_mat && i < n) {
+				int sane = 1;
+				for (uint32_t k = 0u; k < 9u; ++k) {
+					if (!ins_is_sane_float(m[k])) {
+						sane = 0;
+						break;
+					}
+				}
+				if (sane) {
+					InsNode *nd = &ic->nodes[ce->node_start + i];
+					mat3_to_yxz_deg(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], &nd->rx, &nd->ry, &nd->rz);
+				}
 			}
 		}
 		size_t plane = (size_t)stride * 4u;
@@ -679,8 +954,10 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 	int prop_active = 0;
 	float vec_x = 0.0f, vec_y = 0.0f, vec_z = 0.0f;
 	float col_r = 0.0f, col_g = 0.0f, col_b = 0.0f;
+	float rot_m[9] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
 	int saw_x = 0, saw_y = 0, saw_z = 0;
 	int saw_r = 0, saw_g = 0, saw_b = 0;
+	int saw_rot = 0;
 	prop_tag[0] = '\0';
 	prop_name[0] = '\0';
 
@@ -747,11 +1024,17 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 							cur->has_size = 1u;
 						}
 					} else if (ins_eq_n(prop_tag, strlen(prop_tag), "CoordinateFrame") &&
-					           ins_eq_n(prop_name, strlen(prop_name), "CFrame") && saw_x && saw_y && saw_z) {
-						cur->x = vec_x;
-						cur->y = vec_y;
-						cur->z = vec_z;
-						cur->has_pos = 1u;
+					           ins_eq_n(prop_name, strlen(prop_name), "CFrame")) {
+						if (saw_x && saw_y && saw_z) {
+							cur->x = vec_x;
+							cur->y = vec_y;
+							cur->z = vec_z;
+							cur->has_pos = 1u;
+						}
+						if (saw_rot) {
+							mat3_to_yxz_deg(rot_m[0], rot_m[1], rot_m[2], rot_m[3], rot_m[4], rot_m[5], rot_m[6],
+							                rot_m[7], rot_m[8], &cur->rx, &cur->ry, &cur->rz);
+						}
 					} else if (ins_eq_n(prop_tag, strlen(prop_tag), "Color3") &&
 					           (ins_eq_n(prop_name, strlen(prop_name), "Color") ||
 					            ins_eq_n(prop_name, strlen(prop_name), "Color3")) &&
@@ -813,8 +1096,18 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 					prop_active = 1;
 					saw_x = saw_y = saw_z = 0;
 					saw_r = saw_g = saw_b = 0;
+					saw_rot = 0;
 					vec_x = vec_y = vec_z = 0.0f;
 					col_r = col_g = col_b = 0.0f;
+					rot_m[0] = 1.0f;
+					rot_m[1] = 0.0f;
+					rot_m[2] = 0.0f;
+					rot_m[3] = 0.0f;
+					rot_m[4] = 1.0f;
+					rot_m[5] = 0.0f;
+					rot_m[6] = 0.0f;
+					rot_m[7] = 0.0f;
+					rot_m[8] = 1.0f;
 				}
 				continue;
 			}
@@ -839,12 +1132,19 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 					if (tr > 1.0f) tr = 1.0f;
 					cur->transparency = tr;
 				}
-			} else if (ins_eq_n(tag, tlen, "int") && ins_eq_n(pn, pn_len, "BrickColor")) {
+			} else if ((ins_eq_n(tag, tlen, "token") || ins_eq_n(tag, tlen, "int")) &&
+			           ins_eq_n(pn, pn_len, "Material")) {
+				uint32_t mid = 0u;
+				if (xml_parse_u32_range(val, vlen, &mid)) {
+					cur->material = material_id_to_name(mid);
+				}
+			} else if (ins_eq_n(tag, tlen, "int") && ins_eq_ci_n(pn, pn_len, "brickcolor")) {
 				uint32_t bc = 0u;
 				if (!cur->has_color && xml_parse_u32_range(val, vlen, &bc)) {
 					brickcolor_to_rgb((int32_t)bc, &cur->r, &cur->g, &cur->b);
 				}
-			} else if (ins_eq_n(tag, tlen, "Color3uint8") && ins_eq_n(pn, pn_len, "Color3uint8")) {
+			} else if (ins_eq_n(tag, tlen, "Color3uint8") &&
+			           (ins_eq_n(pn, pn_len, "Color3uint8") || ins_eq_ci_n(pn, pn_len, "color"))) {
 				uint32_t argb = 0u;
 				if (xml_parse_u32_range(val, vlen, &argb)) {
 					cur->r = (uint8_t)((argb >> 16) & 0xFFu);
@@ -878,6 +1178,33 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 			} else if (ins_eq_n(tag, tlen, "B")) {
 				col_b = fv;
 				saw_b = 1;
+			} else if (ins_eq_n(tag, tlen, "R00")) {
+				rot_m[0] = fv;
+				saw_rot = 1;
+			} else if (ins_eq_n(tag, tlen, "R01")) {
+				rot_m[1] = fv;
+				saw_rot = 1;
+			} else if (ins_eq_n(tag, tlen, "R02")) {
+				rot_m[2] = fv;
+				saw_rot = 1;
+			} else if (ins_eq_n(tag, tlen, "R10")) {
+				rot_m[3] = fv;
+				saw_rot = 1;
+			} else if (ins_eq_n(tag, tlen, "R11")) {
+				rot_m[4] = fv;
+				saw_rot = 1;
+			} else if (ins_eq_n(tag, tlen, "R12")) {
+				rot_m[5] = fv;
+				saw_rot = 1;
+			} else if (ins_eq_n(tag, tlen, "R20")) {
+				rot_m[6] = fv;
+				saw_rot = 1;
+			} else if (ins_eq_n(tag, tlen, "R21")) {
+				rot_m[7] = fv;
+				saw_rot = 1;
+			} else if (ins_eq_n(tag, tlen, "R22")) {
+				rot_m[8] = fv;
+				saw_rot = 1;
 			}
 		}
 	}
@@ -1012,6 +1339,7 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 				inserted = g_ins.node_count;
 				break;
 			}
+			rbx_ui_driver_set_part_props(id, nd->rx, nd->ry, nd->rz, nd->material);
 			nd->inserted_id = id;
 			inserted++;
 			progress++;
@@ -1035,6 +1363,7 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 			g_ins.truncated = 1u;
 			break;
 		}
+		rbx_ui_driver_set_part_props(id, nd->rx, nd->ry, nd->rz, nd->material);
 		nd->inserted_id = id;
 		inserted++;
 		if (root_id == 0u) {
@@ -1156,84 +1485,105 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 		}
 	}
 
-	/* Topological pass: insert children under resolved parents at exact world coordinates. */
+	/* Pass 1: priority geometry (BasePart, Model, Folder, SpawnLocation, etc.) before non-visual leaf nodes. */
 	uint32_t inserted = 0u;
+	for (uint32_t tier = 0u; tier < 2u; ++tier) {
+		for (uint32_t pass = 0u; pass < g_ins.node_count; ++pass) {
+			uint32_t progress = 0u;
+			uint8_t full = 0u;
+			for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
+				InsNode *nd = &g_ins.nodes[i];
+				if (nd->inserted_id != 0u) continue;
+				if (tier == 0u && !is_priority_class(nd->class_name)) continue;
 
-	for (uint32_t pass = 0u; pass < g_ins.node_count; ++pass) {
-		uint32_t progress = 0u;
-		uint8_t full = 0u;
-		for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
-			InsNode *nd = &g_ins.nodes[i];
-			if (nd->inserted_id != 0u) continue;
+				uint32_t pid = ID_WORKSPACE;
+				if (nd->parent_ref >= 0) {
+					InsNode *par = find_node_by_ref(&g_ins, nd->parent_ref);
+					if (par) {
+						if (par->inserted_id == 0u) {
+							/* In priority tier, wait only for another priority parent; otherwise attach to Workspace.
+							 */
+							if (tier == 0u && !is_priority_class(par->class_name)) {
+								pid = ID_WORKSPACE;
+							} else {
+								continue;
+							}
+						} else if (par->inserted_id == INS_SKIP_ID) {
+							nd->inserted_id = INS_SKIP_ID;
+							progress++;
+							continue;
+						} else {
+							pid = par->inserted_id;
+						}
+					}
+				}
 
-			uint32_t pid = ID_WORKSPACE;
-			if (nd->parent_ref >= 0) {
-				InsNode *par = find_node_by_ref(&g_ins, nd->parent_ref);
-				if (par) {
-					if (par->inserted_id == 0u) continue; /* wait for parent */
-					if (par->inserted_id == INS_SKIP_ID) {
-						nd->inserted_id = INS_SKIP_ID;
+				/* Skip duplicate Camera/Terrain shells under Workspace. */
+				if (pid == ID_WORKSPACE) {
+					if (strcmp(nd->class_name, "Camera") == 0) {
+						nd->inserted_id = ID_CAMERA;
 						progress++;
 						continue;
 					}
-					pid = par->inserted_id;
+					if (strcmp(nd->class_name, "Terrain") == 0) {
+						nd->inserted_id = ID_TERRAIN;
+						progress++;
+						continue;
+					}
 				}
-			}
 
-			/* Skip duplicate Camera/Terrain shells under Workspace. */
-			if (pid == ID_WORKSPACE) {
-				if (strcmp(nd->class_name, "Camera") == 0) {
-					nd->inserted_id = ID_CAMERA;
+				/* Skip leaf joint connectors and in tier 1 skip non-visual leaves if capacity is tight. */
+				if (is_skipped_joint_class(nd->class_name)) {
+					nd->inserted_id = INS_SKIP_ID;
 					progress++;
 					continue;
 				}
-				if (strcmp(nd->class_name, "Terrain") == 0) {
-					nd->inserted_id = ID_TERRAIN;
+				if (tier == 1u && is_nonvisual_leaf_class(nd->class_name) &&
+				    rbx_ui_driver_part_capacity_left() <= 64u) {
+					nd->inserted_id = INS_SKIP_ID;
 					progress++;
 					continue;
 				}
-			}
 
-			/* Skip leaf joint connectors (Snap/Weld) so large classic places keep every part and spawn. */
-			if (is_skipped_joint_class(nd->class_name)) {
-				nd->inserted_id = INS_SKIP_ID;
+				uint32_t id = rbx_ui_driver_add_node(pid, nd->name, nd->class_name, nd->x, nd->y, nd->z, nd->sx, nd->sy,
+				                                     nd->sz, nd->r, nd->g, nd->b, nd->transparency, nd->anchored,
+				                                     nd->can_collide);
+				if (!id) {
+					g_ins.truncated = 1u;
+					full = 1u;
+					break;
+				}
+				rbx_ui_driver_set_part_props(id, nd->rx, nd->ry, nd->rz, nd->material);
+				nd->inserted_id = id;
+				inserted++;
 				progress++;
-				continue;
 			}
-
-			uint32_t id = rbx_ui_driver_add_node(pid, nd->name, nd->class_name, nd->x, nd->y, nd->z, nd->sx, nd->sy,
-			                                     nd->sz, nd->r, nd->g, nd->b, nd->transparency, nd->anchored,
-			                                     nd->can_collide);
-			if (!id) {
-				g_ins.truncated = 1u;
-				full = 1u;
-				break;
-			}
-			nd->inserted_id = id;
-			inserted++;
-			progress++;
+			if (full || progress == 0u) break;
 		}
-		if (full || progress == 0u) break;
 	}
 
-	/* Insert any remaining orphan nodes whose parent links had cycles/missing refs under Workspace. */
+	/* Insert any remaining orphan priority nodes first, then remaining nodes under Workspace. */
 	if (!g_ins.truncated) {
-		for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
-			InsNode *nd = &g_ins.nodes[i];
-			if (nd->inserted_id != 0u) continue;
-			if (strcmp(nd->class_name, "Camera") == 0 || strcmp(nd->class_name, "Terrain") == 0 ||
-			    is_skipped_joint_class(nd->class_name)) {
-				continue;
+		for (uint32_t tier = 0u; tier < 2u; ++tier) {
+			for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
+				InsNode *nd = &g_ins.nodes[i];
+				if (nd->inserted_id != 0u) continue;
+				if (tier == 0u && !is_priority_class(nd->class_name)) continue;
+				if (strcmp(nd->class_name, "Camera") == 0 || strcmp(nd->class_name, "Terrain") == 0 ||
+				    is_skipped_joint_class(nd->class_name)) {
+					continue;
+				}
+				uint32_t id = rbx_ui_driver_add_node(ID_WORKSPACE, nd->name, nd->class_name, nd->x, nd->y, nd->z,
+				                                     nd->sx, nd->sy, nd->sz, nd->r, nd->g, nd->b, nd->transparency,
+				                                     nd->anchored, nd->can_collide);
+				if (!id) {
+					g_ins.truncated = 1u;
+					break;
+				}
+				rbx_ui_driver_set_part_props(id, nd->rx, nd->ry, nd->rz, nd->material);
+				nd->inserted_id = id;
+				inserted++;
 			}
-			uint32_t id = rbx_ui_driver_add_node(ID_WORKSPACE, nd->name, nd->class_name, nd->x, nd->y, nd->z, nd->sx,
-			                                     nd->sy, nd->sz, nd->r, nd->g, nd->b, nd->transparency, nd->anchored,
-			                                     nd->can_collide);
-			if (!id) {
-				g_ins.truncated = 1u;
-				break;
-			}
-			nd->inserted_id = id;
-			inserted++;
 		}
 	}
 
