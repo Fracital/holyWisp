@@ -14,6 +14,7 @@
 #include "holywisp/app.h"
 #include "holywisp/base64.h"
 #include "holywisp/net.h"
+#include "holywisp/sys.h"
 
 #include "../server/stomp_edge.h"
 
@@ -21,6 +22,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netdb.h>
 #include <poll.h>
 #include <pthread.h>
@@ -761,11 +763,13 @@ static int has_crlf(const char *s) {
 	return 0;
 }
 
+#ifdef HW_HAVE_OPENSSL
 static int is_ip_literal(const char *host) {
 	struct in_addr a4;
 	struct in6_addr a6;
 	return inet_pton(AF_INET, host, &a4) == 1 || inet_pton(AF_INET6, host, &a6) == 1;
 }
+#endif
 
 typedef struct stomp_url {
 	int secure;
@@ -1345,7 +1349,7 @@ static int sr_connect(const stomp_state *st, const stomp_url *u, int64_t deadlin
 			enum hw_addr_class cls = hw_addr_classify(ai->ai_addr);
 			if (cls != HW_ADDR_PUBLIC) continue;
 		}
-		fd = socket(ai->ai_family, ai->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, ai->ai_protocol);
+		fd = hw_sys_socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol, 1);
 		if (fd < 0) continue;
 		int is_v6 = (ai->ai_family == AF_INET6);
 		if (st->warp_mark_socket) {

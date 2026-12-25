@@ -15,6 +15,7 @@
 #include "holywisp/app.h"
 #include "holywisp/hw.h"
 #include "holywisp/sha256.h"
+#include "holywisp/sys.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -347,11 +348,13 @@ typedef struct pm_http_resp {
 	size_t body_len;
 } pm_http_resp;
 
+#ifdef HW_HAVE_OPENSSL
 static int pm_is_ip_literal(const char *host) {
 	struct in_addr a4;
 	struct in6_addr a6;
 	return inet_pton(AF_INET, host, &a4) == 1 || inet_pton(AF_INET6, host, &a6) == 1;
 }
+#endif
 
 static int pm_parse_url_parts(const char *url, int *secure, char *host, size_t host_cap, uint16_t *port, char *path,
                               size_t path_cap) {
@@ -427,7 +430,7 @@ static int pm_http_get_cancel(const char *url, const char *extra_hdrs, int timeo
 	int fd = -1;
 	for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
 		if (stop && atomic_load(stop)) break;
-		fd = socket(ai->ai_family, ai->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, ai->ai_protocol);
+		fd = hw_sys_socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol, 1);
 		if (fd < 0) continue;
 		if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
 		if (errno == EINPROGRESS) {
@@ -1107,7 +1110,9 @@ static char *pm_run_git(const char *checkout, const char *const argv[], size_t m
 	*out_len = 0;
 	if (!checkout || !checkout[0]) return NULL;
 	int pfd[2];
-	if (pipe2(pfd, O_CLOEXEC) != 0) return NULL;
+	if (pipe(pfd) != 0) return NULL;
+	(void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
 	pid_t pid = fork();
 	if (pid < 0) {
 		close(pfd[0]);
@@ -1508,8 +1513,8 @@ static int pm_tor_snap_refresh_locked(pm_state *st) {
 		pm_tor_snap_clear(&st->snap);
 		return 0;
 	}
-	if (st->snap.loaded && st->snap.meta_mtime_sec == (int64_t)mst.st_mtim.tv_sec &&
-	    st->snap.meta_mtime_nsec == (int64_t)mst.st_mtim.tv_nsec && st->snap.meta_size == (int64_t)mst.st_size) {
+	if (st->snap.loaded && st->snap.meta_mtime_sec == (int64_t)mst.st_mtime &&
+	    st->snap.meta_size == (int64_t)mst.st_size) {
 		return 1;
 	}
 	pm_tor_snap_clear(&st->snap);
@@ -1543,8 +1548,8 @@ static int pm_tor_snap_refresh_locked(pm_state *st) {
 	st->snap.br = pm_read_file(p_br, PM_SNAP_MAX_BYTES, &st->snap.br_len);
 	st->snap.valid_until_ms = valid_until;
 	snprintf(st->snap.etag, sizeof(st->snap.etag), "\"%.32s\"", sha256);
-	st->snap.meta_mtime_sec = (int64_t)mst.st_mtim.tv_sec;
-	st->snap.meta_mtime_nsec = (int64_t)mst.st_mtim.tv_nsec;
+	st->snap.meta_mtime_sec = (int64_t)mst.st_mtime;
+	st->snap.meta_mtime_nsec = 0;
 	st->snap.meta_size = (int64_t)mst.st_size;
 	st->snap.loaded = 1;
 	return 1;
