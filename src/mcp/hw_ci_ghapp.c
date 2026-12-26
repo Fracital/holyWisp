@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -293,6 +294,39 @@ static const char *json_find_value(const char *json, const char *key) {
 			return after;
 		}
 		p += plen;
+	}
+	return NULL;
+}
+
+static int is_valid_sha40(const char *s) {
+	if (!s || strlen(s) != 40) return 0;
+	for (int i = 0; i < 40; i++) {
+		if (!isxdigit((unsigned char)s[i])) return 0;
+	}
+	return 1;
+}
+
+static const char *json_object_end(const char *open_brace) {
+	if (!open_brace || *open_brace != '{') return NULL;
+	int depth = 0;
+	int in_str = 0;
+	for (const char *p = open_brace; *p; p++) {
+		if (in_str) {
+			if (*p == '\\' && p[1]) {
+				p++;
+			} else if (*p == '"') {
+				in_str = 0;
+			}
+			continue;
+		}
+		if (*p == '"') {
+			in_str = 1;
+		} else if (*p == '{') {
+			depth++;
+		} else if (*p == '}') {
+			depth--;
+			if (depth == 0) return p;
+		}
 	}
 	return NULL;
 }
@@ -877,10 +911,38 @@ int hw_ci_ghapp_parse_webhook(const char *event, const char *body, hw_ci_ghapp_e
 			out->kind = HW_GHAPP_EVT_IGNORE;
 			return out->kind;
 		}
-		const char *head = strstr(body, "\"head\"");
-		if (head) {
-			(void)json_get_str(head, "sha", out->sha, sizeof(out->sha));
-			(void)json_get_str(head, "ref", out->branch, sizeof(out->branch));
+		uint64_t pr_num = 0;
+		const char *pr_obj = strstr(body, "\"pull_request\"");
+		if (pr_obj && json_get_u64(pr_obj, "number", &pr_num) && pr_num > 0 && pr_num <= INT_MAX) {
+			out->pr_number = (int)pr_num;
+		} else if (json_get_u64(body, "number", &pr_num) && pr_num > 0 && pr_num <= INT_MAX) {
+			out->pr_number = (int)pr_num;
+		}
+		const char *head_val = json_find_value(pr_obj ? pr_obj : body, "head");
+		if (head_val && *head_val == '{') {
+			const char *head_end = json_object_end(head_val);
+			const char *sha_val = json_find_value(head_val, "sha");
+			if (sha_val && (!head_end || sha_val < head_end)) {
+				(void)json_get_str(head_val, "sha", out->sha, sizeof(out->sha));
+			}
+			const char *ref_val = json_find_value(head_val, "ref");
+			if (ref_val && (!head_end || ref_val < head_end)) {
+				(void)json_get_str(head_val, "ref", out->branch, sizeof(out->branch));
+			}
+			const char *head_repo_val = json_find_value(head_val, "repo");
+			if (head_repo_val && (!head_end || head_repo_val < head_end) && *head_repo_val == '{') {
+				const char *repo_end = json_object_end(head_repo_val);
+				const char *fn_val = json_find_value(head_repo_val, "full_name");
+				if (fn_val && (!repo_end || fn_val < repo_end)) {
+					(void)json_get_str(head_repo_val, "full_name", out->head_repo, sizeof(out->head_repo));
+				}
+			}
+		}
+		out->is_fork = (!out->head_repo[0] || strcasecmp(out->head_repo, out->repo) != 0) ? 1 : 0;
+		if (!is_valid_sha40(out->sha)) {
+			snprintf(out->reason, sizeof(out->reason), "invalid PR sha");
+			out->kind = HW_GHAPP_EVT_INVALID;
+			return out->kind;
 		}
 		out->kind = HW_GHAPP_EVT_PR;
 		return out->kind;

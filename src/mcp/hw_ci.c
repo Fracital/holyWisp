@@ -4923,6 +4923,10 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 				                     out_body, out_body_len);
 			}
 			if (gk == HW_GHAPP_EVT_PUSH || gk == HW_GHAPP_EVT_PR || gk == HW_GHAPP_EVT_CHECK_RERUN) {
+				if (gk == HW_GHAPP_EVT_PR && gev.is_fork) {
+					return set_json_resp(403, "{\"ok\":false,\"error\":\"untrusted fork pull_request rejected\"}\n",
+					                     out_status, out_ct, ct_cap, out_body, out_body_len);
+				}
 				if (!hw_ci_find_repo(gev.repo)) {
 					return set_json_resp(403, "{\"ok\":false,\"error\":\"repo not pinned\"}\n", out_status, out_ct,
 					                     ct_cap, out_body, out_body_len);

@@ -51,7 +51,10 @@ typedef enum hw_ci_ghapp_event_kind {
 typedef struct hw_ci_ghapp_event {
 	hw_ci_ghapp_event_kind kind;
 	uint64_t installation_id;
+	int pr_number;
+	int is_fork;
 	char repo[256];
+	char head_repo[128];
 	char branch[128];
 	char sha[64];
 	char action[64];
