@@ -858,6 +858,78 @@ static void test_workspace_discover_and_link(void) {
 	fflush(stdout);
 }
 
+static void test_workspace_security_and_json(void) {
+	char tmpl[] = "/tmp/hw_ws_sec_XXXXXX";
+	char *root = mkdtemp(tmpl);
+	CK(root != NULL);
+
+	char path[512], target[512], outside_link[512];
+	snprintf(path, sizeof(path), "%s/ws", root);
+	CK(mkdir(path, 0755) == 0);
+	snprintf(path, sizeof(path), "%s/ws/packages", root);
+	CK(mkdir(path, 0755) == 0);
+	snprintf(path, sizeof(path), "%s/ws/packages/evil", root);
+	CK(mkdir(path, 0755) == 0);
+	snprintf(path, sizeof(path), "%s/ws/packages/quote", root);
+	CK(mkdir(path, 0755) == 0);
+	snprintf(target, sizeof(target), "%s/victim_dir", root);
+	CK(mkdir(target, 0755) == 0);
+	snprintf(outside_link, sizeof(outside_link), "%s/escaped", root);
+	CK(symlink(target, outside_link) == 0);
+
+	snprintf(path, sizeof(path), "%s/ws/package.json", root);
+	FILE *f = fopen(path, "wb");
+	CK(f != NULL);
+	fputs("{\"name\":\"root\",\"workspaces\":[\"packages/*\"]}\n", f);
+	fclose(f);
+
+	snprintf(path, sizeof(path), "%s/ws/packages/evil/package.json", root);
+	f = fopen(path, "wb");
+	CK(f != NULL);
+	fputs("{\"name\":\"../../escaped\",\"version\":\"1.0.0\"}\n", f);
+	fclose(f);
+
+	snprintf(path, sizeof(path), "%s/ws/packages/quote/package.json", root);
+	f = fopen(path, "wb");
+	CK(f != NULL);
+	fputs("{\"name\":\"bad\\\"name\\\\u0041\",\"version\":\"1.0.0\"}\n", f);
+	fclose(f);
+
+	char ws_root[512];
+	snprintf(ws_root, sizeof(ws_root), "%s/ws", root);
+	hw_ws_graph g;
+	CHECK_EQ(hw_ws_discover(ws_root, &g), 0);
+	CHECK_EQ((int)g.pkg_count, 2);
+
+	int linked = 0;
+	CHECK_EQ(hw_ws_link(&g, &linked), 0);
+	CHECK_EQ(linked, 0);
+
+	char rl[512];
+	ssize_t rlen = readlink(outside_link, rl, sizeof(rl) - 1);
+	CK(rlen > 0);
+	rl[rlen] = '\0';
+	CHECK_EQ(strcmp(rl, target), 0);
+
+	FILE *jf = tmpfile();
+	CK(jf != NULL);
+	hw_ws_print_json(&g, jf);
+	CK(fseek(jf, 0, SEEK_SET) == 0);
+	char jbuf[2048];
+	size_t jn = fread(jbuf, 1, sizeof(jbuf) - 1, jf);
+	jbuf[jn] = '\0';
+	fclose(jf);
+	CK(strstr(jbuf, "bad\\\"name\\\\u0041") != NULL);
+
+	hw_ws_free(&g);
+	char cmd[600];
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", root);
+	int rm_rc = system(cmd);
+	CK(rm_rc == 0);
+	printf("ok workspace_security_and_json\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_lock_v3_roundtrip_and_invalidation();
 	test_resolver_semver_overrides_and_github();
@@ -870,6 +942,7 @@ int main(void) {
 	test_npm_info_version_spec_and_404();
 	test_pkg_json_writer_fails_closed();
 	test_workspace_discover_and_link();
+	test_workspace_security_and_json();
 	printf("test_hnpm: %d checks passed\n", g_checks);
 	return 0;
 }

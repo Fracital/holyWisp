@@ -136,6 +136,39 @@ static const char *ws_skip_ws(const char *p) {
 	return p;
 }
 
+static int ws_valid_pkg_name(const char *name) {
+	if (!name || !name[0]) return 0;
+	size_t len = strlen(name);
+	if (len > 214) return 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)name[i];
+		if (c < 0x20 || c == 0x7f || c == '\\' || isspace(c)) return 0;
+	}
+	if (name[0] == '@') {
+		const char *sl = strchr(name, '/');
+		if (!sl || sl == name + 1 || sl[1] == '\0') return 0;
+		if (strchr(sl + 1, '/') != NULL) return 0;
+		const char *scope = name + 1;
+		size_t scope_len = (size_t)(sl - scope);
+		const char *pkg = sl + 1;
+		if (scope[0] == '.' || (scope_len == 1 && scope[0] == '.') ||
+		    (scope_len == 2 && scope[0] == '.' && scope[1] == '.'))
+			return 0;
+		if (pkg[0] == '.' || strcmp(pkg, ".") == 0 || strcmp(pkg, "..") == 0) return 0;
+		return 1;
+	}
+	if (strchr(name, '/') != NULL) return 0;
+	if (name[0] == '.' || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return 0;
+	return 1;
+}
+
+static int ws_hex_val(char c) {
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+	if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+	return -1;
+}
+
 static const char *ws_parse_json_str(const char *p, char *out, size_t cap) {
 	p = ws_skip_ws(p);
 	if (*p != '"') return NULL;
@@ -147,13 +180,26 @@ static const char *ws_parse_json_str(const char *p, char *out, size_t cap) {
 			char e = *p++;
 			if (e == '"' || e == '\\' || e == '/')
 				c = e;
+			else if (e == 'b')
+				c = '\b';
+			else if (e == 'f')
+				c = '\f';
 			else if (e == 'n')
 				c = '\n';
 			else if (e == 't')
 				c = '\t';
 			else if (e == 'r')
 				c = '\r';
-			else
+			else if (e == 'u') {
+				int h0 = p[0] ? ws_hex_val(p[0]) : -1;
+				int h1 = (h0 >= 0 && p[1]) ? ws_hex_val(p[1]) : -1;
+				int h2 = (h1 >= 0 && p[2]) ? ws_hex_val(p[2]) : -1;
+				int h3 = (h2 >= 0 && p[3]) ? ws_hex_val(p[3]) : -1;
+				if (h3 < 0) return NULL;
+				int cp = (h0 << 12) | (h1 << 8) | (h2 << 4) | h3;
+				p += 4;
+				c = (cp > 0 && cp <= 0x7f) ? (char)cp : '?';
+			} else
 				c = e;
 		}
 		if (out && o + 1 < cap) out[o++] = c;
@@ -639,8 +685,13 @@ int hw_ws_link(const hw_ws_graph *g, int *out_linked) {
 	for (size_t i = 0; i < g->pkg_count; i++) {
 		const hw_ws_pkg *pkg = &g->pkgs[i];
 		if (!pkg->name || !pkg->name[0]) continue;
+		if (!ws_valid_pkg_name(pkg->name)) {
+			fprintf(stderr, "holywisp workspace: skipping invalid package name '%s'\n", pkg->name);
+			continue;
+		}
 		char lp[PATH_MAX];
-		snprintf(lp, sizeof(lp), "%s/node_modules/%s", g->root_dir, pkg->name);
+		int n = snprintf(lp, sizeof(lp), "%s/node_modules/%s", g->root_dir, pkg->name);
+		if (n < 0 || (size_t)n >= sizeof(lp)) continue;
 		int r = ws_ensure_symlink(lp, pkg->dir);
 		if (r > 0) linked += r;
 	}
@@ -651,8 +702,10 @@ int hw_ws_link(const hw_ws_graph *g, int *out_linked) {
 		for (size_t j = 0; j < pkg->ws_dep_count; j++) {
 			const hw_ws_pkg *dep = ws_find_by_name(g, pkg->ws_deps[j].name);
 			if (!dep) continue;
+			if (!ws_valid_pkg_name(dep->name)) continue;
 			char lp[PATH_MAX];
-			snprintf(lp, sizeof(lp), "%s/node_modules/%s", pkg->dir, dep->name);
+			int n = snprintf(lp, sizeof(lp), "%s/node_modules/%s", pkg->dir, dep->name);
+			if (n < 0 || (size_t)n >= sizeof(lp)) continue;
 			int r = ws_ensure_symlink(lp, dep->dir);
 			if (r > 0) linked += r;
 		}
@@ -683,17 +736,52 @@ void hw_ws_print_table(const hw_ws_graph *g, FILE *out) {
 	}
 }
 
+static void ws_fprint_json_str(FILE *out, const char *s) {
+	fputc('"', out);
+	if (s) {
+		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+			unsigned char c = *p;
+			if (c == '"')
+				fputs("\\\"", out);
+			else if (c == '\\')
+				fputs("\\\\", out);
+			else if (c == '\b')
+				fputs("\\b", out);
+			else if (c == '\f')
+				fputs("\\f", out);
+			else if (c == '\n')
+				fputs("\\n", out);
+			else if (c == '\r')
+				fputs("\\r", out);
+			else if (c == '\t')
+				fputs("\\t", out);
+			else if (c < 0x20)
+				fprintf(out, "\\u%04x", (unsigned)c);
+			else
+				fputc((int)c, out);
+		}
+	}
+	fputc('"', out);
+}
+
 void hw_ws_print_json(const hw_ws_graph *g, FILE *out) {
 	if (!g || !out) return;
-	fprintf(out, "{\"root\":\"%s\",\"packages\":[", g->root_dir ? g->root_dir : "");
+	fputs("{\"root\":", out);
+	ws_fprint_json_str(out, g->root_dir ? g->root_dir : "");
+	fputs(",\"packages\":[", out);
 	for (size_t i = 0; i < g->pkg_count; i++) {
 		const hw_ws_pkg *p = &g->pkgs[i];
 		if (i > 0) fputc(',', out);
-		fprintf(out, "{\"name\":\"%s\",\"version\":\"%s\",\"dir\":\"%s\",\"workspaceDeps\":[", p->name ? p->name : "",
-		        p->version ? p->version : "", p->rel_dir ? p->rel_dir : "");
+		fputs("{\"name\":", out);
+		ws_fprint_json_str(out, p->name ? p->name : "");
+		fputs(",\"version\":", out);
+		ws_fprint_json_str(out, p->version ? p->version : "");
+		fputs(",\"dir\":", out);
+		ws_fprint_json_str(out, p->rel_dir ? p->rel_dir : "");
+		fputs(",\"workspaceDeps\":[", out);
 		for (size_t j = 0; j < p->ws_dep_count; j++) {
 			if (j > 0) fputc(',', out);
-			fprintf(out, "\"%s\"", p->ws_deps[j].name);
+			ws_fprint_json_str(out, p->ws_deps[j].name);
 		}
 		fputs("]}", out);
 	}

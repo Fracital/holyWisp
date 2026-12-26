@@ -3153,8 +3153,11 @@ static int run_shell_in_dir(const char *dir, const char *cmd, char *const *extra
 	}
 	free(full_cmd);
 	int status = 0;
-	while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-	}
+	pid_t w;
+	do {
+		w = waitpid(pid, &status, 0);
+	} while (w < 0 && errno == EINTR);
+	if (w < 0) return 1;
 	return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 1;
 }
 
