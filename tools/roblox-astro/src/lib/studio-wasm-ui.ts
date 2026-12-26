@@ -3423,25 +3423,6 @@ export function bootStudioWasmUi(): void {
     });
   }
 
-  function drawRotatedTemplateFace(
-    ctx: CanvasRenderingContext2D,
-    img: HTMLImageElement,
-    sx: number,
-    sy: number,
-    sw: number,
-    sh: number,
-    dx: number,
-    dy: number,
-    dw: number,
-    dh: number,
-  ): void {
-    ctx.save();
-    ctx.translate(dx + dw * 0.5, dy + dh * 0.5);
-    ctx.rotate(Math.PI * 0.5);
-    ctx.drawImage(img, sx, sy, sw, sh, -dh * 0.5, -dw * 0.5, dh, dw);
-    ctx.restore();
-  }
-
   function resolveR6CompositTextureUrl(
     partName: string,
     templateUrl: string | undefined,
@@ -3472,24 +3453,14 @@ export function bootStudioWasmUi(): void {
         ctx.fillStyle = `rgb(${bodyRgb[0]}, ${bodyRgb[1]}, ${bodyRgb[2]})`;
         ctx.fillRect(0, 0, W, H);
 
-        // R6 CharacterMesh U-columns on a 1024x512 composite sheet.
-        const colMap: Record<string, [number, number]> = {
-          Torso: [0.033, 0.154],
-          'Right Arm': [0.229, 0.350],
-          'Left Arm': [0.424, 0.545],
-          'Right Leg': [0.619, 0.740],
-          'Left Leg': [0.814, 0.936],
-        };
-        const [u0, u1] = colMap[partName] || [0.033, 0.154];
-        const colX = Math.floor(u0 * W);
-        const colW = Math.ceil((u1 - u0) * W);
-
+        // Fill full 1024x512 sheet seamlessly (no narrow 12% columns or 2px template gaps).
         const drawTorsoSheet = (img: HTMLImageElement): void => {
-          // Rotate each 585x559 template face 90 deg to match R6 CharacterMesh UVs.
-          drawRotatedTemplateFace(ctx, img, 231, 74, 128, 128, colX, 0, colW, 128);
-          drawRotatedTemplateFace(ctx, img, 427, 74, 128, 128, colX, 128, colW, 128);
-          drawRotatedTemplateFace(ctx, img, 361, 74, 64, 128, colX, 256, colW, 128);
-          drawRotatedTemplateFace(ctx, img, 165, 74, 64, 128, colX, 384, colW, 128);
+          ctx.drawImage(img, 231, 74, 128, 128, 0, 0, 512, 256);
+          ctx.drawImage(img, 427, 74, 128, 128, 0, 256, 512, 256);
+          ctx.drawImage(img, 165, 74, 64, 128, 512, 0, 256, 256);
+          ctx.drawImage(img, 361, 74, 64, 128, 768, 0, 256, 256);
+          ctx.drawImage(img, 165, 74, 64, 128, 512, 256, 256, 256);
+          ctx.drawImage(img, 361, 74, 64, 128, 768, 256, 256, 256);
         };
 
         if (partName === 'Torso') {
@@ -3500,26 +3471,15 @@ export function bootStudioWasmUi(): void {
             drawTorsoSheet(tplImg);
           }
           if (tsImg && tsImg.naturalWidth > 0) {
-            drawRotatedTemplateFace(
-              ctx,
-              tsImg,
-              0,
-              0,
-              tsImg.naturalWidth,
-              tsImg.naturalHeight,
-              colX,
-              0,
-              colW,
-              128,
-            );
+            ctx.drawImage(tsImg, 64, 32, 384, 192);
           }
         } else if (tplImg && tplImg.naturalWidth >= 300 && tplImg.naturalHeight >= 300) {
           const isLeft = partName.startsWith('Left');
-          const stripX = isLeft ? 308 : 19;
-          drawRotatedTemplateFace(ctx, tplImg, stripX, 355, 64, 128, colX, 0, colW, 128);
-          drawRotatedTemplateFace(ctx, tplImg, stripX + 66, 355, 64, 128, colX, 128, colW, 128);
-          drawRotatedTemplateFace(ctx, tplImg, stripX + 132, 355, 64, 128, colX, 256, colW, 128);
-          drawRotatedTemplateFace(ctx, tplImg, stripX + 198, 355, 64, 128, colX, 384, colW, 128);
+          const xs = isLeft ? [308, 374, 440, 506] : [19, 85, 151, 217];
+          for (let fi = 0; fi < 4; fi++) {
+            ctx.drawImage(tplImg, xs[fi], 355, 64, 128, fi * 256, 0, 256, 256);
+            ctx.drawImage(tplImg, xs[fi], 355, 64, 128, fi * 256, 256, 256, 256);
+          }
         }
         const dataUrl = c.toDataURL('image/png');
         r6CompositTexCache.set(key, dataUrl);
@@ -3699,10 +3659,16 @@ export function bootStudioWasmUi(): void {
         const ry = dy - pivotY;
         return { oy: pivotY + ry * Math.cos(rx), oz: ry * Math.sin(rx) };
       };
-      const lArmP = pivotOffset(0, lArmRx, 0.5);
-      const rArmP = pivotOffset(0, rArmRx, 0.5);
-      const lLegP = pivotOffset(-2, lLegRx, -1.0);
-      const rLegP = pivotOffset(-2, rLegRx, -1.0);
+      const isWomanPkg = app?.torsoMeshId === 86499666;
+      const armOx = isWomanPkg ? 0.96 : 1.5;
+      const armPivotY = isWomanPkg ? 0.45 : 0.5;
+      const legOx = isWomanPkg ? 0.34 : 0.5;
+      const legDy = isWomanPkg ? -1.62 : -2.0;
+      const legPivotY = isWomanPkg ? -0.80 : -1.0;
+      const lArmP = pivotOffset(0, lArmRx, armPivotY);
+      const rArmP = pivotOffset(0, rArmRx, armPivotY);
+      const lLegP = pivotOffset(legDy, lLegRx, legPivotY);
+      const rLegP = pivotOffset(legDy, rLegRx, legPivotY);
 
       const limbDefs: Array<{
         name: string;
@@ -3720,10 +3686,10 @@ export function bootStudioWasmUi(): void {
       }> = [
         { name: 'Head', ox: 0, oy: 1.5 + idleBob, oz: 0, rx: 0, sx: 1.2, sy: 1.2, sz: 1.2, rgb: headRgb, meshId: app?.headMeshId },
         { name: 'Torso', ox: 0, oy: idleBob * 0.5, oz: 0, rx: 0, sx: 2, sy: 2, sz: 1, rgb: torsoRgb, meshId: app?.torsoMeshId, texId: app?.shirtId, tshirtId: app?.tshirtId },
-        { name: 'Left Arm', ox: -1.5, oy: lArmP.oy + idleBob * 0.5, oz: lArmP.oz, rx: lArmRx, sx: 1, sy: 2, sz: 1, rgb: lArmRgb, meshId: app?.leftArmMeshId, texId: app?.shirtId },
-        { name: 'Right Arm', ox: 1.5, oy: rArmP.oy + idleBob * 0.5, oz: rArmP.oz, rx: rArmRx, sx: 1, sy: 2, sz: 1, rgb: rArmRgb, meshId: app?.rightArmMeshId, texId: app?.shirtId },
-        { name: 'Left Leg', ox: -0.5, oy: lLegP.oy, oz: lLegP.oz, rx: lLegRx, sx: 1, sy: 2, sz: 1, rgb: lLegRgb, meshId: app?.leftLegMeshId, texId: app?.pantsId },
-        { name: 'Right Leg', ox: 0.5, oy: rLegP.oy, oz: rLegP.oz, rx: rLegRx, sx: 1, sy: 2, sz: 1, rgb: rLegRgb, meshId: app?.rightLegMeshId, texId: app?.pantsId },
+        { name: 'Left Arm', ox: -armOx, oy: lArmP.oy + idleBob * 0.5, oz: lArmP.oz, rx: lArmRx, sx: 1, sy: 2, sz: 1, rgb: lArmRgb, meshId: app?.leftArmMeshId, texId: app?.shirtId },
+        { name: 'Right Arm', ox: armOx, oy: rArmP.oy + idleBob * 0.5, oz: rArmP.oz, rx: rArmRx, sx: 1, sy: 2, sz: 1, rgb: rArmRgb, meshId: app?.rightArmMeshId, texId: app?.shirtId },
+        { name: 'Left Leg', ox: -legOx, oy: lLegP.oy, oz: lLegP.oz, rx: lLegRx, sx: 1, sy: 2, sz: 1, rgb: lLegRgb, meshId: app?.leftLegMeshId, texId: app?.pantsId },
+        { name: 'Right Leg', ox: legOx, oy: rLegP.oy, oz: rLegP.oz, rx: rLegRx, sx: 1, sy: 2, sz: 1, rgb: rLegRgb, meshId: app?.rightLegMeshId, texId: app?.pantsId },
       ];
       for (let limb = 0; limb < limbDefs.length; limb++) {
         const def = limbDefs[limb];
@@ -4217,7 +4183,7 @@ export function bootStudioWasmUi(): void {
         </div>
         <nav class="st-tabs" id="st-tabs" role="tablist" aria-label="Ribbon Tabs"></nav>
         <div class="st-topbar-spacer"></div>
-        <button type="button" class="st-ribbon-min-btn" id="st-ribbon-min-btn" title="Minimize the Ribbon (Ctrl+F1)" aria-label="Minimize the Ribbon" aria-expanded="true">^</button>
+        <button type="button" class="st-ribbon-min-btn" id="st-ribbon-min-btn" title="Minimize the Ribbon (Ctrl+F1)" aria-label="Minimize the Ribbon" aria-expanded="true"><img class="st-ribbon-min-img" id="st-ribbon-min-img" src="/studio-icons/dropdown_arrow_light.png" width="10" height="10" alt="" draggable="false" /></button>
         <button type="button" class="st-collab-btn" id="st-collab-btn" title="Collaborate / Team Create">Collaborate</button>
         <button type="button" class="st-help-btn" id="st-help-btn" title="Help" aria-label="Help">?</button>
         <button type="button" class="st-account-btn" id="st-account-btn" aria-haspopup="true" aria-expanded="false">
@@ -7197,7 +7163,7 @@ export function bootStudioWasmUi(): void {
     ribbonMinimized = next;
     ribbonBody.hidden = ribbonMinimized;
     if (ribbonMinBtn) {
-      ribbonMinBtn.textContent = ribbonMinimized ? 'v' : '^';
+      ribbonMinBtn.classList.toggle('is-collapsed', ribbonMinimized);
       ribbonMinBtn.title = ribbonMinimized ? 'Expand the Ribbon (Ctrl+F1)' : 'Minimize the Ribbon (Ctrl+F1)';
       ribbonMinBtn.setAttribute('aria-label', ribbonMinimized ? 'Expand the Ribbon' : 'Minimize the Ribbon');
       ribbonMinBtn.setAttribute('aria-expanded', ribbonMinimized ? 'false' : 'true');

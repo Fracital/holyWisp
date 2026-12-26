@@ -624,15 +624,16 @@ html[data-studio-theme="dark"] .st-tab.is-active {
 }
 
 .st-collab-btn {
-  flex: 0 0 96px;
-  width: 96px;
-  height: 21px;
-  margin: 2px 4px 2px 4px;
+  flex: 0 0 auto;
+  min-width: 88px;
+  height: 22px;
+  margin: 2px 4px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 2px;
-  background: var(--st-collab-bg);
-  color: var(--st-collab-fg);
-  font-size: 12.5px;
+  border-radius: 3px;
+  background: #00a2ff;
+  color: #ffffff;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
@@ -643,7 +644,11 @@ html[data-studio-theme="dark"] .st-tab.is-active {
 }
 
 .st-collab-btn:hover {
-  background: var(--st-collab-hover);
+  background: #008fe0;
+}
+
+.st-collab-btn:active {
+  background: #007cc2;
 }
 
 .st-ribbon-min-btn {
@@ -656,12 +661,23 @@ html[data-studio-theme="dark"] .st-tab.is-active {
   border-radius: 2px;
   background: transparent;
   color: var(--st-fg);
-  font-size: 11px;
   line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.st-ribbon-min-img {
+  display: block;
+  width: 10px;
+  height: 10px;
+  transform: rotate(180deg);
+  transition: transform 0.12s ease;
+}
+
+.st-ribbon-min-btn.is-collapsed .st-ribbon-min-img {
+  transform: rotate(0deg);
 }
 
 .st-ribbon-min-btn:hover {

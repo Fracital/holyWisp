@@ -5910,9 +5910,10 @@ export function createStudioWebGLViewport(
       const matId = resolveMaterialId(p);
       const wantStuds =
         !custom?.mesh &&
+        !isSpawn &&
         p.className !== 'MeshPart' &&
-        (matId === 0 || isBaseplate || isSpawn) &&
-        (p.className === 'Part' || p.className === 'Seat' || p.className === 'VehicleSeat' || isBaseplate || isSpawn);
+        (matId === 0 || isBaseplate) &&
+        (p.className === 'Part' || p.className === 'Seat' || p.className === 'VehicleSeat' || isBaseplate);
       const alpha = clamp(1 - (p.transparency || 0), 0, 1);
       gl.depthMask(alpha > 0.98);
       const rot = partRotations.get(p.id) || [0, 0, 0];

@@ -2997,6 +2997,7 @@ typedef struct rcc_room_deferred {
 	rcc_warm_res res;
 	int has_res;
 	rcc_place_template *free_tpls;
+	uint64_t destroy_lobby_id;
 } rcc_room_deferred;
 
 typedef struct rcc_presence_snap {
@@ -3942,6 +3943,15 @@ static void room_slot_free_locked(rcc_rooms_state *st, rcc_room *r) {
 	}
 }
 
+static void engine_detach_room(rcc_rooms_state *st, uint64_t lobby_id) {
+	if (!st || !lobby_id) return;
+	pthread_mutex_lock(&st->engine_mu);
+	if (st->engine_ready) {
+		(void)hw_lobby_orch_destroy_lobby(&st->orch, lobby_id);
+	}
+	pthread_mutex_unlock(&st->engine_mu);
+}
+
 static void room_deferred_flush(rcc_room_deferred *def) {
 	if (!def) return;
 	if (def->has_res) {
@@ -4113,6 +4123,7 @@ static void room_clear_locked(rcc_rooms_state *st, rcc_room *r, int allow_recycl
 		slab_destroy(&r->slab);
 	}
 	place_cache_release_locked(st, r->place_tpl, def ? &def->free_tpls : NULL);
+	if (def && r->lobby_id) def->destroy_lobby_id = r->lobby_id;
 	free(r->terrain_parts);
 	r->terrain_parts = NULL;
 	memset(r, 0, sizeof(*r));
@@ -4475,12 +4486,37 @@ static int append_dyn_part_bf(const rcc_rooms_state *st, uint32_t id, uint8_t sh
 			rc |= put_u8(out, (uint8_t)pi) | put_bytes(out, rgb, 3);
 		} else if (strcmp(pn, "size") == 0 && sc_pt->props[pi].type == 22) {
 			rc |= put_u8(out, (uint8_t)pi) | put_f32(out, sz[0]) | put_f32(out, sz[1]) | put_f32(out, sz[2]);
+		} else if (strcmp(pn, "TopSurface") == 0 && sc_pt->props[pi].type == 7 &&
+		           strcmp(part_name, "SpawnLocation") == 0) {
+			rc |= put_u8(out, (uint8_t)pi) | put_varint(out, 0u);
 		} else if (strcmp(pn, "Name") == 0 && sc_pt->props[pi].type == 49) {
 			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, (uint8_t)part_name_len) |
 			      put_bytes(out, part_name, part_name_len);
 		}
 	}
 	rc |= put_u8(out, 0xff) | put_ref(out, svc_ws);
+	if (strcmp(part_name, "SpawnLocation") == 0 && rc == 0) {
+		int decal_cid = hw_rcc_schema_class_id(sc_all, "Decal");
+		if (decal_cid >= 0) {
+			const hw_rcc_schema_class *dc = &sc_all->classes[decal_cid];
+			uint8_t dcls_le[2] = {(uint8_t)decal_cid, (uint8_t)(decal_cid >> 8)};
+			uint32_t decal_id = id + 0x20000000u;
+			static const char spawn_tex[] = "rbxasset://textures/SpawnLocation.png";
+			rc |= put_u8(out, 0xbf) | put_ref(out, decal_id) | put_bytes(out, dcls_le, 2) | put_u8(out, 0xff);
+			for (size_t pi = 0; pi < dc->prop_count && pi < 0xff && rc == 0; pi++) {
+				const char *pn = dc->props[pi].name;
+				if (strcmp(pn, "Face") == 0 && dc->props[pi].type == 7) {
+					rc |= put_u8(out, (uint8_t)pi) | put_varint(out, 1u);
+				} else if ((strcmp(pn, "Texture") == 0 || strcmp(pn, "TextureContent") == 0) &&
+				           (dc->props[pi].type == 28 || dc->props[pi].type == 61)) {
+					rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 1u) | put_str(out, spawn_tex, sizeof(spawn_tex) - 1u);
+				} else if (strcmp(pn, "Name") == 0 && dc->props[pi].type == 49) {
+					rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 5u) | put_bytes(out, "Decal", 5u);
+				}
+			}
+			rc |= put_u8(out, 0xff) | put_ref(out, id);
+		}
+	}
 	int sm_cid = (mesh_uri && mesh_uri[0]) ? hw_rcc_schema_class_id(sc_all, "SpecialMesh") : -1;
 	if (sm_cid >= 0 && rc == 0) {
 		const hw_rcc_schema_class *smsc = &sc_all->classes[sm_cid];
@@ -9303,6 +9339,7 @@ size_t hw_rcc_rooms_tick(void *state) {
 		if (reaps[i].ws && reaps[i].ws->close) {
 			(reaps[i].ws->close)(reaps[i].ws, 4008, "inactivity timeout");
 		}
+		engine_detach_room(st, reaps[i].def.destroy_lobby_id);
 		room_deferred_flush(&reaps[i].def);
 		if (reaps[i].has_psnap) presence_enqueue(st, reaps[i].psnap);
 	}
@@ -10438,15 +10475,12 @@ static int create_room(rcc_rooms_state *st, const char *place_req, const char *t
 			slot->join_instances = tpl->join_instances;
 			slot->join_service_props = tpl->join_service_props;
 			room_seed_default_spawn_locked(slot);
-			uint64_t lobby_id = ++st->engine_next_lobby_id;
-			slot->lobby_id = lobby_id;
 			if (json_out) {
 				(void)room_append_json(json_out, slot, is_private);
 				(void)hw_buf_append_u8(json_out, '\n');
 			}
 			psnap = presence_collect_locked(st, slot->place_name);
 			pthread_mutex_unlock(&st->mu);
-			engine_attach_room(st, lobby_id, resolved, place_name, (uint32_t)max_players);
 			place_free_list(stale_free);
 			if (res_out) {
 				memcpy(res_out->room_id, room_id, sizeof(res_out->room_id));
@@ -11694,6 +11728,7 @@ static int handle_delete_room(rcc_rooms_state *st, const hw_app_http_req *req, c
 			(close_ws[i]->close)(close_ws[i], 1000, "room deleted");
 		}
 	}
+	engine_detach_room(st, def.destroy_lobby_id);
 	room_deferred_flush(&def);
 	presence_enqueue(st, psnap);
 
@@ -13544,6 +13579,7 @@ static int rcc_rooms_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 			}
 			hw_buf_free(&del_pkt);
 		}
+		engine_detach_room(st, def.destroy_lobby_id);
 		room_deferred_flush(&def);
 		presence_enqueue(st, psnap);
 		return 1;
