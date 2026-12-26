@@ -2152,8 +2152,8 @@ export function renderAssetImporterDialog(
       preset: currentPreset,
       fileName,
       settings: cloneSettings(settings),
-      meshes: chosenMeshes.length > 0 ? chosenMeshes : [...meshes],
-      selectedNodeIds: selectedNodes.map((n) => n.id),
+      meshes: chosenMeshes,
+      selectedNodeIds: chosenMeshes.map((_, i) => `mesh-${i}`),
     };
     updateStatus(`Imported ${result.meshes.length} mesh(es) from ${fileName}.`, 'ok');
     callbacks.onImport?.(result);

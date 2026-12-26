@@ -3118,6 +3118,9 @@ export function bootStudioWasmUi(): void {
           transparency: typeof patch.transparency === 'number' ? Math.max(0, Math.min(1, patch.transparency)) : cur.transparency,
         };
       }
+      viewportDirty = true;
+      glViewport.markDirty();
+      sendBridgeMessage('set_prop', { partId, patch });
       if (state) {
         renderExplorer(state);
         renderProperties(state);
@@ -3420,48 +3423,103 @@ export function bootStudioWasmUi(): void {
     });
   }
 
+  function drawRotatedTemplateFace(
+    ctx: CanvasRenderingContext2D,
+    img: HTMLImageElement,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    dx: number,
+    dy: number,
+    dw: number,
+    dh: number,
+  ): void {
+    ctx.save();
+    ctx.translate(dx + dw * 0.5, dy + dh * 0.5);
+    ctx.rotate(Math.PI * 0.5);
+    ctx.drawImage(img, sx, sy, sw, sh, -dh * 0.5, -dw * 0.5, dh, dw);
+    ctx.restore();
+  }
+
   function resolveR6CompositTextureUrl(
     partName: string,
     templateUrl: string | undefined,
     bodyRgb: [number, number, number],
     tshirtUrl?: string,
+    pantsUrl?: string,
   ): string | undefined {
-    if (!templateUrl && !tshirtUrl) return undefined;
-    const key = `${partName}|${templateUrl || ''}|${tshirtUrl || ''}|${bodyRgb[0]},${bodyRgb[1]},${bodyRgb[2]}`;
+    if (!templateUrl && !tshirtUrl && !pantsUrl) return undefined;
+    const key = `v2|${partName}|${templateUrl || ''}|${tshirtUrl || ''}|${pantsUrl || ''}|${bodyRgb[0]},${bodyRgb[1]},${bodyRgb[2]}`;
     const cached = r6CompositTexCache.get(key);
     if (cached) return cached;
     if (r6CompositTexInflight.has(key)) return undefined;
     r6CompositTexInflight.add(key);
     void (async () => {
       try {
-        const [tplImg, tsImg] = await Promise.all([
+        const [tplImg, tsImg, pantsImg] = await Promise.all([
           templateUrl ? loadCorsImage(templateUrl) : Promise.resolve(null),
           tshirtUrl ? loadCorsImage(tshirtUrl) : Promise.resolve(null),
+          pantsUrl ? loadCorsImage(pantsUrl) : Promise.resolve(null),
         ]);
+        const W = 1024;
+        const H = 512;
         const c = document.createElement('canvas');
-        c.width = 512;
-        c.height = 512;
+        c.width = W;
+        c.height = H;
         const ctx = c.getContext('2d');
         if (!ctx) return;
         ctx.fillStyle = `rgb(${bodyRgb[0]}, ${bodyRgb[1]}, ${bodyRgb[2]})`;
-        ctx.fillRect(0, 0, 512, 512);
+        ctx.fillRect(0, 0, W, H);
+
+        // R6 CharacterMesh U-columns on a 1024x512 composite sheet.
+        const colMap: Record<string, [number, number]> = {
+          Torso: [0.033, 0.154],
+          'Right Arm': [0.229, 0.350],
+          'Left Arm': [0.424, 0.545],
+          'Right Leg': [0.619, 0.740],
+          'Left Leg': [0.814, 0.936],
+        };
+        const [u0, u1] = colMap[partName] || [0.033, 0.154];
+        const colX = Math.floor(u0 * W);
+        const colW = Math.ceil((u1 - u0) * W);
+
+        const drawTorsoSheet = (img: HTMLImageElement): void => {
+          // Rotate each 585x559 template face 90 deg to match R6 CharacterMesh UVs.
+          drawRotatedTemplateFace(ctx, img, 231, 74, 128, 128, colX, 0, colW, 128);
+          drawRotatedTemplateFace(ctx, img, 427, 74, 128, 128, colX, 128, colW, 128);
+          drawRotatedTemplateFace(ctx, img, 361, 74, 64, 128, colX, 256, colW, 128);
+          drawRotatedTemplateFace(ctx, img, 165, 74, 64, 128, colX, 384, colW, 128);
+        };
+
         if (partName === 'Torso') {
+          if (pantsImg && pantsImg.naturalWidth >= 300 && pantsImg.naturalHeight >= 300) {
+            drawTorsoSheet(pantsImg);
+          }
           if (tplImg && tplImg.naturalWidth >= 300 && tplImg.naturalHeight >= 300) {
-            ctx.drawImage(tplImg, 231, 74, 128, 128, 0, 0, 256, 256);
-            ctx.drawImage(tplImg, 427, 74, 128, 128, 0, 256, 256, 256);
-            ctx.drawImage(tplImg, 165, 74, 64, 128, 256, 0, 128, 256);
-            ctx.drawImage(tplImg, 361, 74, 64, 128, 384, 0, 128, 256);
-            ctx.drawImage(tplImg, 165, 74, 64, 128, 256, 256, 128, 256);
-            ctx.drawImage(tplImg, 361, 74, 64, 128, 384, 256, 128, 256);
+            drawTorsoSheet(tplImg);
           }
           if (tsImg && tsImg.naturalWidth > 0) {
-            ctx.drawImage(tsImg, 32, 32, 192, 192);
+            drawRotatedTemplateFace(
+              ctx,
+              tsImg,
+              0,
+              0,
+              tsImg.naturalWidth,
+              tsImg.naturalHeight,
+              colX,
+              0,
+              colW,
+              128,
+            );
           }
         } else if (tplImg && tplImg.naturalWidth >= 300 && tplImg.naturalHeight >= 300) {
           const isLeft = partName.startsWith('Left');
-          const sx = isLeft ? 308 : 19;
-          ctx.drawImage(tplImg, sx, 355, 264, 128, 0, 0, 512, 256);
-          ctx.drawImage(tplImg, sx, 355, 264, 128, 0, 256, 512, 256);
+          const stripX = isLeft ? 308 : 19;
+          drawRotatedTemplateFace(ctx, tplImg, stripX, 355, 64, 128, colX, 0, colW, 128);
+          drawRotatedTemplateFace(ctx, tplImg, stripX + 66, 355, 64, 128, colX, 128, colW, 128);
+          drawRotatedTemplateFace(ctx, tplImg, stripX + 132, 355, 64, 128, colX, 256, colW, 128);
+          drawRotatedTemplateFace(ctx, tplImg, stripX + 198, 355, 64, 128, colX, 384, colW, 128);
         }
         const dataUrl = c.toDataURL('image/png');
         r6CompositTexCache.set(key, dataUrl);
@@ -3474,6 +3532,13 @@ export function bootStudioWasmUi(): void {
       }
     })();
     return undefined;
+  }
+
+  function mapDynShapeToClassName(shape: number | undefined, fallback: string): string {
+    if (shape === 0) return 'Sphere';
+    if (shape === 2) return 'Cylinder';
+    if (shape === 3) return 'WedgePart';
+    return fallback || 'Part';
   }
 
   function buildRenderStateForViewport(st: StudioUiState): StudioUiState {
@@ -3500,15 +3565,17 @@ export function bootStudioWasmUi(): void {
       const pyaw = dpInterp ? dpInterp.yaw : lp.yaw;
       const existingIdx = idxById.get(lp.id);
       const dupSpawnIdx =
-        existingIdx === undefined && lp.name === 'SpawnLocation'
+        existingIdx === undefined && (lp.className === 'SpawnLocation' || lp.name === 'SpawnLocation')
           ? merged.findIndex((p) => p.className === 'SpawnLocation' || p.name === 'SpawnLocation')
           : -1;
       const targetIdx = existingIdx !== undefined ? existingIdx : dupSpawnIdx;
+      const mappedClassName = mapDynShapeToClassName(lp.shape, lp.className || 'Part');
       if (targetIdx >= 0) {
         const cur = merged[targetIdx];
         merged[targetIdx] = {
           ...cur,
           name: lp.name || cur.name,
+          className: lp.className === 'SpawnLocation' ? 'SpawnLocation' : mappedClassName || cur.className,
           x: px,
           y: py,
           z: pz,
@@ -3521,13 +3588,15 @@ export function bootStudioWasmUi(): void {
           b: lp.b,
           anchored: lp.anchored,
           canCollide: lp.canCollide,
+          material: lp.material ?? cur.material,
+          transparency: lp.transparency ?? cur.transparency,
         };
       } else {
         idxById.set(lp.id, merged.length);
         merged.push({
           id: lp.id,
           name: lp.name || `Part_${lp.id}`,
-          className: lp.className || 'Part',
+          className: mappedClassName,
           x: px,
           y: py,
           z: pz,
@@ -3540,6 +3609,8 @@ export function bootStudioWasmUi(): void {
           b: lp.b,
           anchored: lp.anchored,
           canCollide: lp.canCollide,
+          material: lp.material,
+          transparency: lp.transparency,
         });
       }
     }
@@ -3570,12 +3641,12 @@ export function bootStudioWasmUi(): void {
         hash ^= stableKey.charCodeAt(i);
         hash = Math.imul(hash, 16777619);
       }
-      let slotIdx = (hash >>> 0) % 40000;
+      let slotIdx = (hash >>> 0) % 30000;
       while (usedPlayerSlots.has(slotIdx)) {
-        slotIdx = (slotIdx + 1) % 40000;
+        slotIdx = (slotIdx + 1) % 30000;
       }
       usedPlayerSlots.add(slotIdx);
-      const basePlayerPartId = 900000 + slotIdx * 24;
+      const basePlayerPartId = 900000 + slotIdx * 28;
       const interp = getInterpolatedLivePlayer(lp, idx);
       const yaw = interp.yaw;
       const yawDeg = (yaw * 180) / Math.PI;
@@ -3670,34 +3741,43 @@ export function bootStudioWasmUi(): void {
           anchored: true,
           canCollide: false,
         });
-        if (def.name === 'Head') {
-          const resolvedFace = app && app.faceId > 0
-            ? resolveAvatarAssetUrls(app.faceId, 'texture')
-            : {};
-          const faceUrl = resolvedFace.textureUrl || '/rbx/cdn/content/textures/face.png';
-          glViewport.setPartDecals?.(partId, [{ face: 'Front', textureUrl: faceUrl, transparency: 0 }]);
-          nextAvatarDecalIds.add(partId);
-        }
         const resolvedMesh = def.meshId && def.meshId > 0
           ? resolveAvatarAssetUrls(def.meshId, 'mesh')
           : {};
         const resolvedTex = def.texId && def.texId > 0
           ? resolveAvatarAssetUrls(def.texId, 'texture')
           : {};
-        if (resolvedMesh.meshUrl) {
+        if (def.name === 'Head') {
+          const resolvedFace = app && app.faceId > 0
+            ? resolveAvatarAssetUrls(app.faceId, 'texture')
+            : {};
+          const faceUrl = resolvedFace.textureUrl || '/rbx/cdn/content/textures/face.png';
+          const headMeshUrl = resolvedMesh.meshUrl || '/rbx/cdn/content/avatar/heads/head.mesh';
+          glViewport.setPartMesh?.(partId, {
+            meshUrl: headMeshUrl,
+            textureUrl: faceUrl,
+            scale: [1, 1, 1],
+            fitToPartSize: false,
+            blendOverBaseColor: true,
+          });
+          glViewport.setPartDecals?.(partId, []);
+          nextAvatarPartIds.add(partId);
+        } else if (resolvedMesh.meshUrl) {
           const resolvedTshirt =
             def.name === 'Torso' && def.tshirtId && def.tshirtId > 0
               ? resolveAvatarAssetUrls(def.tshirtId, 'texture')
               : {};
-          const compositUrl =
-            def.name !== 'Head'
-              ? resolveR6CompositTextureUrl(
-                  def.name,
-                  resolvedTex.textureUrl,
-                  def.rgb,
-                  resolvedTshirt.textureUrl,
-                )
-              : undefined;
+          const resolvedPants =
+            def.name === 'Torso' && app && app.pantsId > 0
+              ? resolveAvatarAssetUrls(app.pantsId, 'texture')
+              : {};
+          const compositUrl = resolveR6CompositTextureUrl(
+            def.name,
+            resolvedTex.textureUrl,
+            def.rgb,
+            resolvedTshirt.textureUrl,
+            resolvedPants.textureUrl,
+          );
           glViewport.setPartMesh?.(partId, {
             meshUrl: resolvedMesh.meshUrl,
             textureUrl: compositUrl || undefined,
@@ -3706,16 +3786,7 @@ export function bootStudioWasmUi(): void {
             blendOverBaseColor: false,
           });
           nextAvatarPartIds.add(partId);
-          if (def.name !== 'Head') {
-            glViewport.setPartDecals?.(partId, []);
-          }
-        } else if (def.name === 'Head') {
-          glViewport.setPartMesh?.(partId, {
-            meshUrl: '/rbx/cdn/content/avatar/heads/head.mesh',
-            scale: [1, 1, 1],
-            fitToPartSize: false,
-          });
-          nextAvatarPartIds.add(partId);
+          glViewport.setPartDecals?.(partId, []);
         } else {
           const decals: StudioPartDecalSpec[] = [];
           if (resolvedTex.textureUrl) {
@@ -3837,9 +3908,82 @@ export function bootStudioWasmUi(): void {
             textureUrl: resolvedAcc.textureUrl || undefined,
             scale: accScale,
             fitToPartSize: fitToPart,
+            hideUntilLoaded: true,
           });
           nextAvatarPartIds.add(partId);
         }
+      }
+      if (lp.forceField) {
+        merged.push({
+          id: basePlayerPartId + 22,
+          name: `${lp.label}.ForceField`,
+          className: 'Sphere',
+          x: interp.x,
+          y: renderY + 0.1,
+          z: interp.z,
+          sx: 6.5,
+          sy: 6.5,
+          sz: 6.5,
+          ry: yawDeg,
+          r: 0,
+          g: 220,
+          b: 255,
+          transparency: 0.65,
+          material: 'ForceField',
+          anchored: true,
+          canCollide: false,
+        });
+      }
+      if (lp.equippedTool) {
+        const handOx = 1.5;
+        const handOy = rArmP.oy - 0.85 * Math.cos(rArmRx) + idleBob * 0.5;
+        const handOz = rArmP.oz - 0.85 * Math.sin(rArmRx);
+        const bladeLocalZ = -1.6;
+        const handleLocalZ = -0.35;
+        const handleOy = handOy + handleLocalZ * Math.sin(rArmRx);
+        const handleOz = handOz + handleLocalZ * Math.cos(rArmRx);
+        const bladeOy = handOy + bladeLocalZ * Math.sin(rArmRx);
+        const bladeOz = handOz + bladeLocalZ * Math.cos(rArmRx);
+        const toolRxDeg = (rArmRx * 180) / Math.PI;
+        merged.push({
+          id: basePlayerPartId + 23,
+          name: `${lp.label}.${lp.equippedTool}.Handle`,
+          className: 'Part',
+          x: interp.x + handOx * cosY + handleOz * sinY,
+          y: renderY + handleOy,
+          z: interp.z - handOx * sinY + handleOz * cosY,
+          sx: 0.25,
+          sy: 0.25,
+          sz: 1.0,
+          rx: toolRxDeg,
+          ry: yawDeg,
+          rz: 0,
+          r: 90,
+          g: 70,
+          b: 55,
+          anchored: true,
+          canCollide: false,
+        });
+        merged.push({
+          id: basePlayerPartId + 24,
+          name: `${lp.label}.${lp.equippedTool}.Blade`,
+          className: 'Part',
+          x: interp.x + handOx * cosY + bladeOz * sinY,
+          y: renderY + bladeOy,
+          z: interp.z - handOx * sinY + bladeOz * cosY,
+          sx: 0.14,
+          sy: 0.36,
+          sz: 2.8,
+          rx: toolRxDeg,
+          ry: yawDeg,
+          rz: 0,
+          r: 195,
+          g: 205,
+          b: 215,
+          material: 'Metal',
+          anchored: true,
+          canCollide: false,
+        });
       }
     }
     for (const oldId of appliedAvatarPartIds) {
@@ -3941,6 +4085,9 @@ export function bootStudioWasmUi(): void {
       }
       liveDynParts = liveDynParts.filter((p) => p.id !== partId);
       if (selectedLivePartId === partId) selectedLivePartId = null;
+      viewportDirty = true;
+      glViewport.markDirty();
+      sendBridgeMessage('delete_part', { partId });
       if (state) {
         renderExplorer(state);
         renderProperties(state);
@@ -4878,6 +5025,7 @@ export function bootStudioWasmUi(): void {
   function requestClosePlaceTab(force = false): boolean {
     const doClose = () => {
       stopPlayViewport();
+      pluginGameSettingsDraft = null;
       localPlaceDirty = false;
       openScriptTabs.length = 0;
       activeDocTab = 'place';
@@ -5595,7 +5743,7 @@ export function bootStudioWasmUi(): void {
     },
     onRotatePart: (id: number, rx: number, ry: number, rz: number) => {
       if (playMode && liveDynParts.some((p) => p.id === id)) {
-        scheduleLivePartUpdate(id, { yaw: ry });
+        scheduleLivePartUpdate(id, { rx, yaw: ry, rz });
         viewportDirty = true;
         return;
       }
@@ -8762,12 +8910,7 @@ export function bootStudioWasmUi(): void {
   }
 
   function isSimPauseBtn(id: string, lbl: string): boolean {
-    return (
-      id === 'simulationPauseActionV2' ||
-      id === 'simulationResumeActionV2' ||
-      lbl === 'Pause' ||
-      lbl === 'Resume'
-    );
+    return id === 'simulationPauseActionV2' || lbl === 'Pause';
   }
 
   function isSimStopBtn(id: string, lbl: string): boolean {
@@ -10991,6 +11134,33 @@ export function bootStudioWasmUi(): void {
           return;
         } else if (
           !playMode &&
+          (action === 'copyAction' || id === 'copyAction' || lbl === 'Copy')
+        ) {
+          const ids = getDraggableTargetIds();
+          if (ids.length > 0) {
+            explorerClipboardIds = [...ids];
+            explorerClipboardCut = false;
+          }
+          return;
+        } else if (
+          !playMode &&
+          (action === 'cutAction' || id === 'cutAction' || lbl === 'Cut')
+        ) {
+          const ids = getDraggableTargetIds();
+          if (ids.length > 0) {
+            explorerClipboardIds = [...ids];
+            explorerClipboardCut = true;
+          }
+          return;
+        } else if (
+          !playMode &&
+          (action === 'pasteAction' || id === 'pasteAction' || lbl === 'Paste')
+        ) {
+          const targetId = state && state.selectedId > 0 ? state.selectedId : 1;
+          pasteIntoTarget(targetId);
+          return;
+        } else if (
+          !playMode &&
           (action === 'duplicateSelectionAction' ||
             id === 'duplicateSelectionAction' ||
             lbl === 'Duplicate') &&
@@ -11014,10 +11184,13 @@ export function bootStudioWasmUi(): void {
           !playMode &&
           (action === 'groupSelectionAction' ||
             id === 'groupSelectionAction' ||
-            lbl === 'Group') &&
-          selectedIds.size > 1
+            lbl === 'Group')
         ) {
-          dispatchEvent(9, verb);
+          const ids = getDraggableTargetIds();
+          if (ids.length > 0) {
+            groupExplorerIds(ids, 'Model');
+          }
+          return;
         } else if (
           action === 'actionColorSelector' ||
           action === 'colorAction' ||
@@ -12726,6 +12899,9 @@ export function bootStudioWasmUi(): void {
   }
 
   function closePluginModal(): void {
+    if (activePluginModalKey === 'game_settings') {
+      pluginGameSettingsDraft = null;
+    }
     clearPluginModal();
     localActiveModal = '';
     dispatchEvent(14, 0, '');
@@ -12981,8 +13157,8 @@ export function bootStudioWasmUi(): void {
       teamCreate: false,
       playability: 'Private',
       existingPlaces: (st.games || []).map((g) => ({
-        id: String(g.id),
-        name: g.title || `Place ${g.id}`,
+        id: String(g.placeId),
+        name: g.name || `Place ${g.placeId}`,
         creator,
       })),
       selectedTargetId: null,
@@ -13098,12 +13274,19 @@ export function bootStudioWasmUi(): void {
         },
         onSave: (saved) => {
           pluginGameSettingsDraft = saved;
+          const startPlace = saved.places.find((p) => p.isStartPlace) || saved.places[0];
           dispatchEvent(23, 0, `name=${saved.basicInfo.name}`);
+          dispatchEvent(23, 0, `description=${saved.basicInfo.description}`);
+          dispatchEvent(23, 0, `genre=${saved.basicInfo.genre}`);
+          dispatchEvent(23, 0, `avatarType=${saved.avatar.avatarType}`);
+          if (startPlace && startPlace.maxPlayers !== undefined) {
+            dispatchEvent(23, 0, `maxPlayers=${startPlace.maxPlayers}`);
+          }
+          dispatchEvent(23, 0, `allowPrivateServers=${saved.monetization.privateServersEnabled ? 'true' : 'false'}`);
           dispatchEvent(23, 0, `gravity=${saved.world.gravity}`);
           dispatchEvent(23, 0, `walkSpeed=${saved.world.walkSpeed}`);
           dispatchEvent(23, 0, `jumpPower=${saved.world.jumpPower}`);
           dispatchEvent(23, 0, `allowHttpRequests=${saved.security.allowHttpRequests ? 'true' : 'false'}`);
-          dispatchEvent(26, 0, 'game_settings_saved');
           logOutput(`Game Settings: saved settings for "${saved.basicInfo.name}".`);
           closePluginModal();
         },
@@ -13204,8 +13387,8 @@ export function bootStudioWasmUi(): void {
     const qabPlayBtn = qabEl.querySelector('[data-qab="play"]') as HTMLButtonElement | null;
     const qabStopBtn = qabEl.querySelector('[data-qab="stop"]') as HTMLButtonElement | null;
     const running = isSimulationRunning(st);
-    if (undoBtn && st.canUndo !== undefined) undoBtn.disabled = !st.canUndo;
-    if (redoBtn && st.canRedo !== undefined) redoBtn.disabled = !st.canRedo;
+    if (undoBtn) undoBtn.disabled = !(st.canUndo || propUndoStack.length > 0);
+    if (redoBtn) redoBtn.disabled = !(st.canRedo || propRedoStack.length > 0);
     const qabPlayMenuBtn = qabEl.querySelector('[data-qab="play-menu"]') as HTMLButtonElement | null;
     if (qabPlayBtn) {
       qabPlayBtn.disabled = running;
@@ -14522,13 +14705,13 @@ export function bootStudioWasmUi(): void {
     if (cmd === 'new') {
       requestClosePlaceTab();
     } else if (cmd === 'undo') {
-      if (propUndoStack.length > 0 && !state?.canUndo) {
+      if (propUndoStack.length > 0) {
         undoLocalProp();
       } else {
         dispatchEvent(20);
       }
     } else if (cmd === 'redo') {
-      if (propRedoStack.length > 0 && !state?.canRedo) {
+      if (propRedoStack.length > 0) {
         redoLocalProp();
       } else {
         dispatchEvent(21);
@@ -15895,8 +16078,7 @@ export function bootStudioWasmUi(): void {
       } else if (!playMode && !isSimulationRunning(state)) {
         launchPlayMode('play');
       } else if (playState === 'paused') {
-        debuggerPaused = false;
-        dispatchEvent(9, 23);
+        togglePlayPause();
       }
       return;
     }
@@ -15907,7 +16089,7 @@ export function bootStudioWasmUi(): void {
     }
     if (ev.key === 'F7' && !mod && !ev.altKey && !ev.shiftKey && state && state.screen === 1) {
       ev.preventDefault();
-      if (!playMode && !isSimulationRunning(state)) launchPlayMode('play_here');
+      if (!playMode && !isSimulationRunning(state)) launchPlayMode('playHere');
       return;
     }
 
@@ -15997,13 +16179,13 @@ export function bootStudioWasmUi(): void {
     if (mod && !ev.altKey && !isEditable && state && state.screen === 1) {
       if (keyLower === 'z' && !ev.shiftKey) {
         ev.preventDefault();
-        if (propUndoStack.length > 0 && !state.canUndo) undoLocalProp();
+        if (propUndoStack.length > 0) undoLocalProp();
         else dispatchEvent(20);
         return;
       }
       if ((keyLower === 'y' && !ev.shiftKey) || (keyLower === 'z' && ev.shiftKey)) {
         ev.preventDefault();
-        if (propRedoStack.length > 0 && !state.canRedo) redoLocalProp();
+        if (propRedoStack.length > 0) redoLocalProp();
         else dispatchEvent(21);
         return;
       }

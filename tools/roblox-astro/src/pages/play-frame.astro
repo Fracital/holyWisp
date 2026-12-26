@@ -455,19 +455,19 @@ import '../styles/upstream/loading-overlay.css';
         const studioLiveChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-studio-live') : null;
         let studioBridgeSeq = 0;
         function buildStudioEnvelope(type, extra) {
-          return Object.assign(
-            {
-              bus: 'rbx-studio-live',
-              instanceId: tabInstanceId,
-              seq: ++studioBridgeSeq,
-              type,
-              placeId: String(numericPlaceId),
-              roomId: roomIdStr,
-              mode: studioMode,
-              studioEmbed: isStudioEmbed,
-            },
-            extra || {},
-          );
+          const env = {
+            bus: 'rbx-studio-live',
+            instanceId: tabInstanceId,
+            seq: ++studioBridgeSeq,
+            type,
+            placeId: String(numericPlaceId),
+            mode: studioMode,
+            studioEmbed: isStudioEmbed,
+          };
+          if (/^[0-9a-f]{16}$/i.test(roomIdStr)) {
+            env.roomId = roomIdStr;
+          }
+          return Object.assign(env, extra || {});
         }
         function postToStudio(type, extra) {
           const payload = buildStudioEnvelope(type, extra);
@@ -552,13 +552,28 @@ import '../styles/upstream/loading-overlay.css';
           if (p.slot !== undefined && Number.isFinite(Number(p.slot))) {
             out.slot = Number(p.slot);
           }
+          if (p.walkPhase !== undefined && Number.isFinite(Number(p.walkPhase))) {
+            out.walkPhase = Number(p.walkPhase);
+          }
+          if (p.moving !== undefined) {
+            out.moving = Boolean(p.moving);
+          }
+          if (p.forceField !== undefined) {
+            out.forceField = Boolean(p.forceField);
+          }
+          if (p.swordSwing !== undefined) {
+            out.swordSwing = Boolean(p.swordSwing);
+          }
+          if (p.health !== undefined && Number.isFinite(Number(p.health))) {
+            out.health = Number(p.health);
+          }
           return out;
         }
         function computePlayersSig(list) {
           let sig = '';
           for (let i = 0; i < list.length; i++) {
             const p = list[i];
-            sig += `${p.userId}|${p.username}|${p.x}|${p.y}|${p.z}|${p.yaw ?? ''}|${p.pose ?? ''}|${p.equippedTool};`;
+            sig += `${p.userId}|${p.username}|${p.x}|${p.y}|${p.z}|${p.yaw ?? ''}|${p.pose ?? ''}|${p.walkPhase ?? ''}|${p.moving ? 1 : 0}|${p.forceField ? 1 : 0}|${p.swordSwing ? 1 : 0}|${p.health ?? ''}|${p.equippedTool};`;
           }
           return sig;
         }
@@ -931,9 +946,9 @@ import '../styles/upstream/loading-overlay.css';
           }
           const nextUrl = new URL(window.location.href);
           nextUrl.searchParams.set('resume', '1');
-          const nextWt = new URL(wtRelayUrl, window.location.origin);
-          nextWt.searchParams.set('resume', '1');
-          nextUrl.searchParams.set('wtRelayUrl', nextWt.href);
+          nextUrl.searchParams.delete('wtRelayUrl');
+          nextUrl.searchParams.delete('roomId');
+          nextUrl.searchParams.delete('ticket');
           window.location.replace(nextUrl.href);
         }
 
@@ -2164,6 +2179,39 @@ import '../styles/upstream/loading-overlay.css';
                 return;
               }
               postToStudio('ack', { action: type, ok: true, partId: msg.partId });
+              return;
+            }
+            if (type === 'delete_part') {
+              if (wtCmdChan) {
+                try { wtCmdChan.postMessage(msg); } catch {}
+              }
+              if (Number(msg.partId) > 0 && roomIdStr) {
+                void origFetch(
+                  `/rcc/rooms/${encodeURIComponent(roomIdStr)}/parts/${encodeURIComponent(String(msg.partId))}`,
+                  {
+                    method: 'DELETE',
+                    credentials: 'include',
+                  },
+                )
+                  .then(async (resp) => {
+                    await emitRoomSnapshot();
+                    postToStudio('ack', {
+                      action: 'delete_part',
+                      ok: resp.ok,
+                      partId: msg.partId,
+                    });
+                  })
+                  .catch((err) => {
+                    postToStudio('ack', {
+                      action: 'delete_part',
+                      ok: false,
+                      error: err instanceof Error ? err.message : String(err),
+                      partId: msg.partId,
+                    });
+                  });
+                return;
+              }
+              postToStudio('ack', { action: 'delete_part', ok: false, partId: msg.partId });
               return;
             }
             if (type === 'camera_cframe') {

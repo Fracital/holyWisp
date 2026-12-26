@@ -3042,8 +3042,10 @@ typedef struct rcc_resume_slot {
 
 #define HW_RCC_TOOL_DGRAM_KIND       0x5bu
 #define HW_RCC_TOOL_EQUIP_DGRAM_KIND 0x5cu
-#define RCC_KEEPALIVE_INTERVAL_US    10000000ULL // 10s (< 15s) to prevent ~35s idle Error 277
-#define RCC_INACTIVITY_REAP_US       60000000ULL // 60s (6x keepalive) to reap abandoned half-open clients
+#define RCC_KEEPALIVE_INTERVAL_US    10000000ULL  // 10s (< 15s) to prevent ~35s idle Error 277
+#define RCC_INACTIVITY_REAP_US       60000000ULL  // 60s (6x keepalive) to reap abandoned half-open clients
+#define RCC_EMPTY_ROOM_GRACE_US      30000000ULL  // 30s grace before reaping an emptied room
+#define RCC_NEVER_JOINED_REAP_US     120000000ULL // 120s grace before reaping a never-joined room
 #define RCC_DYN_PARTS_MAX            512u
 #define RCC_TERRAIN_PARTS_MAX        512u
 
@@ -3077,6 +3079,8 @@ struct rcc_room {
 	char access_code[65];
 	int64_t owner_account_id;
 	int64_t created_sec;
+	uint64_t empty_since_us;
+	uint8_t ever_joined;
 	size_t max_players;
 	size_t slab_capacity;
 	size_t active_players;
@@ -4118,6 +4122,7 @@ static void room_clear_locked(rcc_rooms_state *st, rcc_room *r, int allow_recycl
 // ---- wt-relay session protocol (byte-identical to local-rcc/src/session.c) --------------------
 
 static int session_send_frame(rcc_session *s, uint8_t type, uint32_t id, const void *payload, size_t len) {
+	if (!s || !s->ws || !s->ws->send) return -1;
 	hw_buf out = {0};
 	if (hw_rcc_frame_encode(&out, type, id, payload, len) != 0) {
 		hw_buf_free(&out);
@@ -4129,6 +4134,7 @@ static int session_send_frame(rcc_session *s, uint8_t type, uint32_t id, const v
 }
 
 static void session_send_control(rcc_session *s, const char *json) {
+	if (!s || !s->ws || !s->ws->send || !json) return;
 	(void)s->ws->send(s->ws, HW_APP_WS_TEXT, (const uint8_t *)json, strlen(json));
 }
 
@@ -4442,7 +4448,11 @@ static int append_dyn_part_bf(const rcc_rooms_state *st, uint32_t id, uint8_t sh
 	size_t part_name_len = strlen(part_name);
 	if (part_name_len > 63u) part_name_len = 63u;
 	const hw_rcc_schema *sc_all = &st->schema;
-	int cid_part = hw_rcc_schema_class_id(sc_all, "Part");
+	int cid_part = -1;
+	if (name && strcmp(name, "SpawnLocation") == 0) {
+		cid_part = hw_rcc_schema_class_id(sc_all, "SpawnLocation");
+	}
+	if (cid_part < 0) cid_part = hw_rcc_schema_class_id(sc_all, "Part");
 	uint32_t svc_ws = find_svc_id(&st->template_svc, sc_all, "Workspace");
 	if (cid_part < 0 || !svc_ws) return 0;
 	const hw_rcc_schema_class *sc_pt = &sc_all->classes[cid_part];
@@ -4607,7 +4617,11 @@ static int build_dyn_part_props_update(const rcc_rooms_state *st, uint32_t id, i
                                        float transparency, int upd_name, const char *name, hw_buf *out) {
 	if (!st || !st->schema_loaded || !out) return 0;
 	const hw_rcc_schema *sc_all = &st->schema;
-	int cid_part = hw_rcc_schema_class_id(sc_all, "Part");
+	int cid_part = -1;
+	if (name && strcmp(name, "SpawnLocation") == 0) {
+		cid_part = hw_rcc_schema_class_id(sc_all, "SpawnLocation");
+	}
+	if (cid_part < 0) cid_part = hw_rcc_schema_class_id(sc_all, "Part");
 	if (cid_part < 0) return 0;
 	int wrote = 0;
 	int rc = put_u8(out, 0xba);
@@ -7399,6 +7413,9 @@ static int64_t resolve_clothing_texture_id(int64_t asset_id) {
 		return 144076435LL;
 	case 144076358LL:
 		return 144076357LL;
+	case 144076511LL:
+	case 144076512LL:
+		return 144076511LL;
 	case 144076760LL:
 		return 144076759LL;
 	default:
@@ -9039,8 +9056,24 @@ size_t hw_rcc_rooms_tick(void *state) {
 	pthread_mutex_lock(&st->mu);
 	for (size_t i = 0; i < st->max_rooms; i++) {
 		rcc_room *room = &st->rooms[i];
-		if (!room->used || room->active_players == 0) continue;
-		if (room->used && room->active_players > 0) {
+		if (!room->used) continue;
+		if (room->active_players == 0) {
+			uint64_t grace = room->ever_joined ? RCC_EMPTY_ROOM_GRACE_US : RCC_NEVER_JOINED_REAP_US;
+			if (nreaps < HW_ARRAY_LEN(reaps) && room->empty_since_us > 0 && now >= room->empty_since_us &&
+			    (now - room->empty_since_us) >= grace) {
+				reap_evt *re = &reaps[nreaps++];
+				memset(re, 0, sizeof(*re));
+				char place_copy[128];
+				snprintf(place_copy, sizeof(place_copy), "%s", room->place_name);
+				HW_INFO("rcc", "reaping empty room %s (ever_joined=%u, grace_s=%llu)", room->id,
+				        (unsigned)room->ever_joined, (unsigned long long)(grace / 1000000ULL));
+				room_clear_locked(st, room, 1, &re->def);
+				re->psnap = presence_collect_locked(st, place_copy);
+				re->has_psnap = 1;
+			}
+			continue;
+		}
+		if (room->active_players > 0) {
 			for (uint32_t si = 0; si < room->max_players; si++) {
 				rcc_session *ss = slab_at(&room->slab, si);
 				if (!ss || !ss->ws) continue;
@@ -9064,8 +9097,11 @@ size_t hw_rcc_rooms_tick(void *state) {
 						if (was_ready && room->ready_players > 0) room->ready_players--;
 					}
 					if (room->active_players == 0) {
-						HW_INFO("rcc", "#%u reaped after 60s inactivity; tearing down empty room %s", rsid, room->id);
-						room_clear_locked(st, room, 1, &re->def);
+						room->empty_since_us = now_us(CLOCK_MONOTONIC);
+						HW_INFO("rcc", "#%u reaped after 60s inactivity; room %s empty, grace=%llus", rsid, room->id,
+						        (unsigned long long)((room->ever_joined ? RCC_EMPTY_ROOM_GRACE_US
+						                                                : RCC_NEVER_JOINED_REAP_US) /
+						                             1000000ULL));
 					} else {
 						HW_INFO("rcc", "#%u reaped after 60s inactivity from room %s (%zu/%zu remaining)", rsid,
 						        room->id, room->active_players, room->max_players);
@@ -10287,7 +10323,10 @@ typedef struct rcc_create_result {
 // cold slab/AOI allocation all run outside st->mu. Warm hits execute in one brief O(1) lock.
 static void room_seed_default_spawn_locked(rcc_room *slot) {
 	if (!slot || !slot->place_tpl || slot->place_tpl->has_spawn_location) return;
-	if (strcasecmp(slot->place_name, "Baseplate") != 0 && strcasecmp(slot->title, "Baseplate") != 0) return;
+	if (!strcasestr(slot->place_name, "baseplate") && !strcasestr(slot->title, "baseplate") &&
+	    !strcasestr(slot->place_name, "place")) {
+		return;
+	}
 	float pos[3] = {0.0f, 0.5f, 0.0f};
 	float zero[3] = {0.0f, 0.0f, 0.0f};
 	uint32_t sid = room_alloc_dyn_locked(slot, RCC_TOOL_PART, 0, pos, zero, 0.0f, 0);
@@ -10385,6 +10424,8 @@ static int create_room(rcc_rooms_state *st, const char *place_req, const char *t
 			slot->owner_account_id = owner_account_id;
 			if (slot->is_private) memcpy(slot->access_code, access_code, sizeof(slot->access_code));
 			slot->created_sec = created_sec;
+			slot->empty_since_us = now_us(CLOCK_MONOTONIC);
+			slot->ever_joined = 0;
 			slot->max_players = max_players;
 			slot->slab_capacity = wres.capacity_players;
 			slot->slab = wres.slab;
@@ -10397,12 +10438,15 @@ static int create_room(rcc_rooms_state *st, const char *place_req, const char *t
 			slot->join_instances = tpl->join_instances;
 			slot->join_service_props = tpl->join_service_props;
 			room_seed_default_spawn_locked(slot);
+			uint64_t lobby_id = ++st->engine_next_lobby_id;
+			slot->lobby_id = lobby_id;
 			if (json_out) {
 				(void)room_append_json(json_out, slot, is_private);
 				(void)hw_buf_append_u8(json_out, '\n');
 			}
 			psnap = presence_collect_locked(st, slot->place_name);
 			pthread_mutex_unlock(&st->mu);
+			engine_attach_room(st, lobby_id, resolved, place_name, (uint32_t)max_players);
 			place_free_list(stale_free);
 			if (res_out) {
 				memcpy(res_out->room_id, room_id, sizeof(res_out->room_id));
@@ -10470,6 +10514,8 @@ static int create_room(rcc_rooms_state *st, const char *place_req, const char *t
 	slot->owner_account_id = owner_account_id;
 	if (slot->is_private) memcpy(slot->access_code, access_code, sizeof(slot->access_code));
 	slot->created_sec = created_sec;
+	slot->empty_since_us = now_us(CLOCK_MONOTONIC);
+	slot->ever_joined = 0;
 	slot->max_players = max_players;
 	slot->slab_capacity = wres.capacity_players;
 	slot->slab = wres.slab;
@@ -10965,12 +11011,28 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 	uint8_t rgb[3] = {clamp_u8_i64(ir), clamp_u8_i64(ig), clamp_u8_i64(ib)};
 	float zero[3] = {0.0f, 0.0f, 0.0f};
 
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char qcode[80] = "";
+	int have_qcode = req->query && query_get_param(req->query, "accessCode", qcode, sizeof(qcode)) == 0;
+
 	pthread_mutex_lock(&st->mu);
 	rcc_room *r = find_room_locked(st, room_id);
 	if (!r) {
 		pthread_mutex_unlock(&st->mu);
 		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
 		return 1;
+	}
+	if (r->is_private) {
+		int is_owner = authed && (caller.is_admin || caller.account_id == r->owner_account_id);
+		int code_ok = have_qcode && strlen(qcode) == 32 && strlen(r->access_code) == 32 &&
+		              hw_ct_equal(r->access_code, qcode, 32);
+		if (!is_owner && !code_ok) {
+			pthread_mutex_unlock(&st->mu);
+			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
+			return 1;
+		}
 	}
 	if (b_near_player) {
 		int found = 0;
@@ -11096,12 +11158,28 @@ static int handle_update_part(rcc_rooms_state *st, const hw_app_http_req *req, c
 	float transparency = 0.0f;
 	char part_name[64] = "";
 
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char qcode[80] = "";
+	int have_qcode = req->query && query_get_param(req->query, "accessCode", qcode, sizeof(qcode)) == 0;
+
 	pthread_mutex_lock(&st->mu);
 	rcc_room *r = find_room_locked(st, room_id);
 	if (!r) {
 		pthread_mutex_unlock(&st->mu);
 		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
 		return 1;
+	}
+	if (r->is_private) {
+		int is_owner = authed && (caller.is_admin || caller.account_id == r->owner_account_id);
+		int code_ok = have_qcode && strlen(qcode) == 32 && strlen(r->access_code) == 32 &&
+		              hw_ct_equal(r->access_code, qcode, 32);
+		if (!is_owner && !code_ok) {
+			pthread_mutex_unlock(&st->mu);
+			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
+			return 1;
+		}
 	}
 	rcc_dyn_part *dp = NULL;
 	for (size_t i = 0; i < RCC_DYN_PARTS_MAX; i++) {
@@ -11163,12 +11241,28 @@ static int handle_delete_part(rcc_rooms_state *st, const hw_app_http_req *req, c
 		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"origin not allowed\"}\n");
 		return 1;
 	}
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char qcode[80] = "";
+	int have_qcode = req->query && query_get_param(req->query, "accessCode", qcode, sizeof(qcode)) == 0;
+
 	pthread_mutex_lock(&st->mu);
 	rcc_room *r = find_room_locked(st, room_id);
 	if (!r) {
 		pthread_mutex_unlock(&st->mu);
 		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
 		return 1;
+	}
+	if (r->is_private) {
+		int is_owner = authed && (caller.is_admin || caller.account_id == r->owner_account_id);
+		int code_ok = have_qcode && strlen(qcode) == 32 && strlen(r->access_code) == 32 &&
+		              hw_ct_equal(r->access_code, qcode, 32);
+		if (!is_owner && !code_ok) {
+			pthread_mutex_unlock(&st->mu);
+			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
+			return 1;
+		}
 	}
 	int found = 0;
 	for (size_t i = 0; i < RCC_DYN_PARTS_MAX; i++) {
@@ -13371,6 +13465,8 @@ static int rcc_rooms_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 		}
 		s->last_rx_us = now_us(CLOCK_MONOTONIC);
 		room->active_players++;
+		room->empty_since_us = 0;
+		room->ever_joined = 1;
 		conn->app_ud = s;
 		unsigned sid = s->id;
 		size_t cur_players = room->active_players;
@@ -13428,8 +13524,10 @@ static int rcc_rooms_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 				if (was_ready && room->ready_players > 0) room->ready_players--;
 			}
 			if (room->active_players == 0) {
-				HW_INFO("rcc", "#%u disconnected; tearing down empty room %s", sid, room->id);
-				room_clear_locked(st, room, 1, &def);
+				room->empty_since_us = now_us(CLOCK_MONOTONIC);
+				HW_INFO("rcc", "#%u disconnected; room %s empty, grace=%llus", sid, room->id,
+				        (unsigned long long)((room->ever_joined ? RCC_EMPTY_ROOM_GRACE_US : RCC_NEVER_JOINED_REAP_US) /
+				                             1000000ULL));
 			} else {
 				HW_INFO("rcc", "#%u disconnected from room %s (%zu/%zu remaining)", sid, room->id, room->active_players,
 				        room->max_players);

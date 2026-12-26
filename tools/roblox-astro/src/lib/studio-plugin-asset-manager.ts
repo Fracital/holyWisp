@@ -1986,10 +1986,7 @@ export function renderManageCollaboratorsDialog(
       ctx.dispatchEvent(
         EV_SET_GAME_SETTING,
         0,
-        JSON.stringify({
-          teamCreateEnabled,
-          collaboratorCount: collaborators.length,
-        }),
+        `teamCreateEnabled=${teamCreateEnabled ? 'true' : 'false'}`,
       );
       dirty = false;
       logPlugin(

@@ -2054,6 +2054,54 @@ static int handle_user_games_v2(int64_t user_id, hw_app_http_resp *resp, int is_
 
 // ---- Endpoint handlers: Avatar ----------------------------------------------------------------
 
+static int str_contains_ci_span(const char *start, const char *end, const char *needle) {
+	if (!start || !end || !needle || !needle[0] || end <= start) return 0;
+	size_t nlen = strlen(needle);
+	for (const char *p = start; p + nlen <= end; p++) {
+		size_t i = 0;
+		while (i < nlen && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+		if (i == nlen) return 1;
+	}
+	return 0;
+}
+
+static int classify_wearing_asset_type(const char *start, const char *end) {
+	if (!start || !end || end <= start) return 8;
+	const char *fields[2] = {"\"assetType\"", "\"category\""};
+	for (int fi = 0; fi < 2; fi++) {
+		const char *fld = strstr(start, fields[fi]);
+		if (!fld || fld >= end) continue;
+		const char *fend = fld + strlen(fields[fi]);
+		while (fend < end && (*fend == ' ' || *fend == '\t' || *fend == ':')) fend++;
+		const char *val_end = end;
+		if (fend < end && *fend == '{') {
+			const char *close_b = strchr(fend, '}');
+			if (close_b && close_b < val_end) val_end = close_b;
+		} else {
+			const char *comma = strchr(fend, ',');
+			if (comma && comma < val_end) val_end = comma;
+		}
+		if (str_contains_ci_span(fend, val_end, "hair")) return 41;
+		if (str_contains_ci_span(fend, val_end, "t-shirt") || str_contains_ci_span(fend, val_end, "tshirt")) return 2;
+		if (str_contains_ci_span(fend, val_end, "shirt")) return 11;
+		if (str_contains_ci_span(fend, val_end, "pants")) return 12;
+		if (str_contains_ci_span(fend, val_end, "faceaccessory")) return 42;
+		if (str_contains_ci_span(fend, val_end, "neckaccessory")) return 43;
+		if (str_contains_ci_span(fend, val_end, "shoulderaccessory")) return 44;
+		if (str_contains_ci_span(fend, val_end, "frontaccessory")) return 45;
+		if (str_contains_ci_span(fend, val_end, "backaccessory")) return 46;
+		if (str_contains_ci_span(fend, val_end, "waistaccessory")) return 47;
+		if (str_contains_ci_span(fend, val_end, "face")) return 18;
+		if (str_contains_ci_span(fend, val_end, "head")) return 17;
+		if (str_contains_ci_span(fend, val_end, "torso")) return 27;
+		if (str_contains_ci_span(fend, val_end, "rightarm")) return 28;
+		if (str_contains_ci_span(fend, val_end, "leftarm")) return 29;
+		if (str_contains_ci_span(fend, val_end, "leftleg")) return 30;
+		if (str_contains_ci_span(fend, val_end, "rightleg")) return 31;
+	}
+	return 8;
+}
+
 static int compat_append_avatar_from_pg_ex(compat_state *st, int64_t uid, int gender_override, hw_buf *b,
                                            int is_fetch_format) {
 	const char *rig = "R15";
@@ -2151,17 +2199,7 @@ static int compat_append_avatar_from_pg_ex(compat_state *st, int64_t uid, int ge
 				else {
 					const char *obj_end = strchr(endp, '}');
 					if (obj_end) {
-						const char *cat = strstr(endp, "\"category\"");
-						if (cat && cat < obj_end) {
-							if (strstr(cat, "shirt") && strstr(cat, "shirt") < obj_end)
-								atype = 11;
-							else if (strstr(cat, "pants") && strstr(cat, "pants") < obj_end)
-								atype = 12;
-							else if (strstr(cat, "hair") && strstr(cat, "hair") < obj_end)
-								atype = 41;
-							else if (strstr(cat, "face") && strstr(cat, "face") < obj_end)
-								atype = 18;
-						}
+						atype = classify_wearing_asset_type(endp, obj_end);
 					}
 				}
 				out_len += (size_t)snprintf(parsed_fetch_assets + out_len, sizeof(parsed_fetch_assets) - out_len,
@@ -5266,7 +5304,9 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 			return resp_send_static_json(resp, 200, json, is_head);
 		}
 		if (match_id_path(path_buf, "/v1/assetId/", "", &place_id) ||
-		    match_id_path(path_buf, "/v2/assetId/", "", &place_id)) {
+		    match_id_path(path_buf, "/v2/assetId/", "", &place_id) ||
+		    match_id_path(path_buf, "/assetdelivery/v1/assetId/", "", &place_id) ||
+		    match_id_path(path_buf, "/assetdelivery/v2/assetId/", "", &place_id)) {
 			if (is_options) return resp_send_options(resp);
 			char json[256];
 			snprintf(json, sizeof(json), "{\"location\":\"https://roblox.in.net/v1/asset/?id=%" PRId64 "\"}", place_id);
@@ -5281,6 +5321,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 			return resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
 		}
 		if (match_id_path(path_buf, "/v1/universes/", "/configuration", &place_id) ||
+		    match_id_path(path_buf, "/universes/v1/universes/", "/configuration", &place_id) ||
 		    match_id_path(path_buf, "/universes/v1/", "/configuration", &place_id)) {
 			if (is_options) return resp_send_options(resp);
 			const char *tname = "Studio Place";

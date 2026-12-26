@@ -172,6 +172,7 @@ export interface StudioPartMeshSpec {
   scale?: [number, number, number];
   fitToPartSize?: boolean;
   blendOverBaseColor?: boolean;
+  hideUntilLoaded?: boolean;
 }
 
 export interface StudioSkyboxFacesSpec {
@@ -303,6 +304,7 @@ interface Vec3 {
 
 interface MeshBuf {
   vao: WebGLVertexArrayObject;
+  vbo?: WebGLBuffer;
   count: number;
   mode: number;
 }
@@ -767,7 +769,7 @@ function parseRobloxMesh(buffer: ArrayBuffer): Float32Array | null {
     return out;
   }
 
-  // Binary formats: version 2.00/2.01 (12-byte header) & version 3.00/3.01 (16-byte header)
+  // Binary formats: version 2.00/2.01 (12-byte header), version 3.00/3.01 (16-byte header), version 4.00/4.01 (24-byte header)
   const bodyStart = nl + 1;
   const dv = new DataView(buffer, bodyStart);
 
@@ -850,6 +852,47 @@ function parseRobloxMesh(buffer: ArrayBuffer): Float32Array | null {
     return out;
   }
 
+  if (version === 'version 4.00' || version === 'version 4.01') {
+    if (dv.byteLength < 24) return null;
+    const headerSize = dv.getUint16(0, true);
+    const lodType = dv.getUint16(2, true);
+    const numVerts = dv.getUint32(4, true);
+    const numFaces = dv.getUint32(8, true);
+    const numLods = dv.getUint16(12, true);
+    const numBones = dv.getUint16(14, true);
+    const boneNamesSize = dv.getUint32(16, true);
+    const numSubsets = dv.getUint16(20, true);
+    const numHighQualityLods = dv.getUint8(22);
+    const unused = dv.getUint8(23);
+    void (lodType | numLods | boneNamesSize | numSubsets | numHighQualityLods | unused);
+    const vertexSize = 40;
+    const faceSize = 12;
+    if (headerSize < 24 || numVerts === 0 || numFaces === 0) return null;
+    const vertsStart = headerSize;
+    const envelopesBytes = numBones > 0 ? numVerts * 8 : 0;
+    const facesStart = vertsStart + numVerts * vertexSize + envelopesBytes;
+    if (facesStart + numFaces * faceSize > dv.byteLength) return null;
+    const out = new Float32Array(numFaces * 3 * 8);
+    let oi = 0;
+    for (let f = 0; f < numFaces; f++) {
+      const fo = facesStart + f * faceSize;
+      for (let k = 0; k < 3; k++) {
+        const idx = dv.getUint32(fo + k * 4, true);
+        if (idx >= numVerts) return null;
+        const vo = vertsStart + idx * vertexSize;
+        out[oi++] = dv.getFloat32(vo, true);
+        out[oi++] = dv.getFloat32(vo + 4, true);
+        out[oi++] = dv.getFloat32(vo + 8, true);
+        out[oi++] = dv.getFloat32(vo + 12, true);
+        out[oi++] = dv.getFloat32(vo + 16, true);
+        out[oi++] = dv.getFloat32(vo + 20, true);
+        out[oi++] = dv.getFloat32(vo + 24, true);
+        out[oi++] = dv.getFloat32(vo + 28, true);
+      }
+    }
+    return out;
+  }
+
   return null;
 }
 
@@ -876,7 +919,7 @@ function uploadMesh(
     gl.vertexAttribPointer(2, 2, gl.FLOAT, false, stride, 24);
   }
   gl.bindVertexArray(null);
-  return { vao, count: data.length / strideFloats, mode };
+  return { vao, vbo, count: data.length / strideFloats, mode };
 }
 
 function buildBoxData(): Float32Array {
@@ -1194,7 +1237,7 @@ out vec4 vLightPos;
 void main() {
   vec4 wp = uModel * vec4(aPos, 1.0);
   vWorldPos = wp.xyz;
-  vNorm = normalize(mat3(uModel) * aNorm);
+  vNorm = normalize(transpose(inverse(mat3(uModel))) * aNorm);
   vUv = aUv;
   vLightPos = uLightVP * wp;
   gl_Position = uVP * wp;
@@ -2726,6 +2769,7 @@ export function createStudioWebGLViewport(
     scale: [number, number, number];
     fitToPartSize: boolean;
     blendOverBaseColor?: boolean;
+    hideUntilLoaded?: boolean;
     mesh: MeshBuf | null;
     bounds: MeshBounds | null;
     tex: WebGLTexture | null;
@@ -2736,6 +2780,8 @@ export function createStudioWebGLViewport(
   const meshInflight = new Set<string>();
   const texCache = new Map<string, WebGLTexture>();
   const texInflight = new Set<string>();
+  const assetFailUntil = new Map<string, number>();
+  const ASSET_FAIL_COOLDOWN_MS = 30000;
 
   const MAX_ASSET_FETCH_CONCURRENCY = 8;
   let activeAssetFetches = 0;
@@ -3184,6 +3230,7 @@ export function createStudioWebGLViewport(
 
   const ensureDecalTexture = (normUrl: string) => {
     if (decalTexCache.has(normUrl) || decalTexInflight.has(normUrl)) return;
+    if ((assetFailUntil.get(normUrl) || 0) > Date.now()) return;
     decalTexInflight.add(normUrl);
     fetchImageBuffer(normUrl)
       .then((buf) => decodeImageFromBuffer(buf))
@@ -3214,6 +3261,7 @@ export function createStudioWebGLViewport(
         }
       })
       .catch((err) => {
+        assetFailUntil.set(normUrl, Date.now() + ASSET_FAIL_COOLDOWN_MS);
         console.warn(`[StudioWebGLViewport] decal texture failed to load: ${normUrl}`, err);
       })
       .finally(() => {
@@ -3266,17 +3314,44 @@ export function createStudioWebGLViewport(
   };
 
   const setPartDecals = (partId: number, specs: StudioPartDecalSpec[]) => {
-    markDirty();
+    const existing = partDecals.get(partId);
     const list: PartDecalEntry[] = [];
     for (const spec of specs) {
       if (!spec || !spec.textureUrl) continue;
-      const entry = makeDecalEntry(spec);
-      list.push(entry);
+      list.push(makeDecalEntry(spec));
+    }
+    if (existing && existing.length === list.length) {
+      let same = true;
+      for (let i = 0; i < list.length; i++) {
+        const a = existing[i];
+        const b = list[i];
+        const uvSame =
+          (!a.uvRect && !b.uvRect) ||
+          (Boolean(a.uvRect && b.uvRect) &&
+            a.uvRect![0] === b.uvRect![0] &&
+            a.uvRect![1] === b.uvRect![1] &&
+            a.uvRect![2] === b.uvRect![2] &&
+            a.uvRect![3] === b.uvRect![3]);
+        if (
+          a.face !== b.face ||
+          a.textureUrl !== b.textureUrl ||
+          a.transparency !== b.transparency ||
+          !uvSame
+        ) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return;
+    } else if (!existing && list.length === 0) {
+      return;
+    }
+    for (const entry of list) {
       if (!entry.tex) ensureDecalTexture(entry.textureUrl);
     }
     if (list.length === 0) partDecals.delete(partId);
     else partDecals.set(partId, list);
-    repaint?.();
+    markDirty();
   };
 
   const removePartDecal = (partId: number, face: StudioDecalFace) => {
@@ -3402,22 +3477,45 @@ export function createStudioWebGLViewport(
   };
 
   const setPartMesh = (partId: number, spec: StudioPartMeshSpec | null) => {
-    markDirty();
     if (!spec) {
+      if (!partMeshes.has(partId)) return;
       partMeshes.delete(partId);
-      repaint?.();
+      markDirty();
       return;
     }
     const existing = partMeshes.get(partId);
     const hasMeshUrl = Boolean(spec.meshUrl && spec.meshUrl.trim().length > 0);
     if (!hasMeshUrl && existing) {
+      const nextScale: [number, number, number] = spec.scale ? [...spec.scale] : existing.scale;
+      const nextFit = spec.fitToPartSize !== undefined ? Boolean(spec.fitToPartSize) : existing.fitToPartSize;
+      const nextBlend = spec.blendOverBaseColor !== undefined ? Boolean(spec.blendOverBaseColor) : Boolean(existing.blendOverBaseColor);
+      const nextHide = spec.hideUntilLoaded !== undefined ? Boolean(spec.hideUntilLoaded) : Boolean(existing.hideUntilLoaded);
+      const nextTexUrl = spec.textureUrl || undefined;
+      if (
+        existing.textureUrl === nextTexUrl &&
+        existing.scale[0] === nextScale[0] &&
+        existing.scale[1] === nextScale[1] &&
+        existing.scale[2] === nextScale[2] &&
+        existing.fitToPartSize === nextFit &&
+        Boolean(existing.blendOverBaseColor) === nextBlend &&
+        Boolean(existing.hideUntilLoaded) === nextHide
+      ) {
+        return;
+      }
       // Updating only textureUrl (or scale) without wiping the existing mesh geometry.
-      if (spec.scale) existing.scale = [...spec.scale];
-      if (spec.fitToPartSize !== undefined) existing.fitToPartSize = Boolean(spec.fitToPartSize);
-      existing.textureUrl = spec.textureUrl || undefined;
-      existing.tex = spec.textureUrl ? texCache.get(spec.textureUrl) || null : null;
-      if (spec.textureUrl && !existing.tex && !texInflight.has(spec.textureUrl)) {
-        const texUrl = spec.textureUrl;
+      existing.scale = nextScale;
+      existing.fitToPartSize = nextFit;
+      existing.blendOverBaseColor = nextBlend;
+      existing.hideUntilLoaded = nextHide;
+      existing.textureUrl = nextTexUrl;
+      existing.tex = nextTexUrl ? texCache.get(nextTexUrl) || null : null;
+      if (
+        nextTexUrl &&
+        !existing.tex &&
+        !texInflight.has(nextTexUrl) &&
+        (assetFailUntil.get(nextTexUrl) || 0) <= Date.now()
+      ) {
+        const texUrl = nextTexUrl;
         texInflight.add(texUrl);
         runLimitedAssetFetch(async () => {
           try {
@@ -3447,31 +3545,55 @@ export function createStudioWebGLViewport(
               decoded.cleanup();
             }
           } catch (err) {
+            assetFailUntil.set(texUrl, Date.now() + ASSET_FAIL_COOLDOWN_MS);
             console.warn(`[StudioWebGLViewport] failed to load mesh texture ${texUrl}:`, err);
           } finally {
             texInflight.delete(texUrl);
           }
         });
       }
-      repaint?.();
+      markDirty();
       return;
     }
+    const meshUrlVal = hasMeshUrl ? spec.meshUrl : '';
     const scale: [number, number, number] = spec.scale ? [...spec.scale] : [1, 1, 1];
+    const fitToPartSize = Boolean(spec.fitToPartSize);
+    const blendOverBaseColor = Boolean(spec.blendOverBaseColor);
+    const hideUntilLoaded = Boolean(spec.hideUntilLoaded);
+    if (
+      existing &&
+      existing.meshUrl === meshUrlVal &&
+      existing.textureUrl === spec.textureUrl &&
+      existing.scale[0] === scale[0] &&
+      existing.scale[1] === scale[1] &&
+      existing.scale[2] === scale[2] &&
+      existing.fitToPartSize === fitToPartSize &&
+      Boolean(existing.blendOverBaseColor) === blendOverBaseColor &&
+      Boolean(existing.hideUntilLoaded) === hideUntilLoaded
+    ) {
+      return;
+    }
     const cachedMesh = hasMeshUrl ? meshCache.get(spec.meshUrl) || null : null;
     const entry: PartMeshEntry = {
-      meshUrl: hasMeshUrl ? spec.meshUrl : '',
+      meshUrl: meshUrlVal,
       textureUrl: spec.textureUrl,
       scale,
-      fitToPartSize: Boolean(spec.fitToPartSize),
-      blendOverBaseColor: Boolean(spec.blendOverBaseColor),
+      fitToPartSize,
+      blendOverBaseColor,
+      hideUntilLoaded,
       mesh: cachedMesh ? cachedMesh.buf : null,
       bounds: cachedMesh ? cachedMesh.bounds : null,
       tex: spec.textureUrl ? texCache.get(spec.textureUrl) || null : null,
     };
     partMeshes.set(partId, entry);
-    if (entry.mesh) repaint?.();
+    markDirty();
 
-    if (hasMeshUrl && !entry.mesh && !meshInflight.has(spec.meshUrl)) {
+    if (
+      hasMeshUrl &&
+      !entry.mesh &&
+      !meshInflight.has(spec.meshUrl) &&
+      (assetFailUntil.get(spec.meshUrl) || 0) <= Date.now()
+    ) {
       const meshUrl = spec.meshUrl;
       meshInflight.add(meshUrl);
       runLimitedAssetFetch(async () => {
@@ -3482,6 +3604,7 @@ export function createStudioWebGLViewport(
           if (destroyed) return;
           const verts = parseRobloxMesh(buf);
           if (!verts || verts.length === 0) {
+            assetFailUntil.set(meshUrl, Date.now() + ASSET_FAIL_COOLDOWN_MS);
             console.warn(`[StudioWebGLViewport] unsupported or invalid .mesh: ${meshUrl}`);
             return;
           }
@@ -3497,6 +3620,7 @@ export function createStudioWebGLViewport(
           markDirty();
           repaint?.();
         } catch (err) {
+          assetFailUntil.set(meshUrl, Date.now() + ASSET_FAIL_COOLDOWN_MS);
           console.warn(`[StudioWebGLViewport] failed to load mesh ${meshUrl}:`, err);
         } finally {
           meshInflight.delete(meshUrl);
@@ -3504,7 +3628,12 @@ export function createStudioWebGLViewport(
       });
     }
 
-    if (spec.textureUrl && !entry.tex && !texInflight.has(spec.textureUrl)) {
+    if (
+      spec.textureUrl &&
+      !entry.tex &&
+      !texInflight.has(spec.textureUrl) &&
+      (assetFailUntil.get(spec.textureUrl) || 0) <= Date.now()
+    ) {
       const texUrl = spec.textureUrl;
       texInflight.add(texUrl);
       runLimitedAssetFetch(async () => {
@@ -3535,6 +3664,7 @@ export function createStudioWebGLViewport(
             decoded.cleanup();
           }
         } catch (err) {
+          assetFailUntil.set(texUrl, Date.now() + ASSET_FAIL_COOLDOWN_MS);
           console.warn(`[StudioWebGLViewport] failed to load mesh texture ${texUrl}:`, err);
         } finally {
           texInflight.delete(texUrl);
@@ -5552,6 +5682,7 @@ export function createStudioWebGLViewport(
       for (const p of renderList) {
         if ((p.transparency || 0) > 0.5) continue;
         const custom = partMeshes.get(p.id);
+        if (custom && !custom.mesh && custom.hideUntilLoaded) continue;
         const rot = partRotations.get(p.id) || [0, 0, 0];
         if (custom?.mesh) {
           let sx = custom.scale[0];
@@ -5587,6 +5718,7 @@ export function createStudioWebGLViewport(
         let mesh = boxMesh;
         if (p.className === 'WedgePart') mesh = wedgeMesh;
         else if (p.className === 'Sphere' || p.className === 'Ball') mesh = sphereMesh;
+        else if (p.className === 'Cylinder' || p.className === 'CylinderPart') mesh = cylMesh;
         gl.bindVertexArray(mesh.vao);
         gl.drawArrays(mesh.mode, 0, mesh.count);
         draws++;
@@ -5754,6 +5886,7 @@ export function createStudioWebGLViewport(
     for (const p of renderList) {
       if (p.id === st.selectedId && !isBaseplatePart(p)) selectedPart = p;
       const custom = partMeshes.get(p.id);
+      if (custom && !custom.mesh && custom.hideUntilLoaded) continue;
       const isSpawn = p.className === 'SpawnLocation';
       const isBaseplate = isBaseplatePart(p);
       const matId = resolveMaterialId(p);
@@ -5820,6 +5953,7 @@ export function createStudioWebGLViewport(
       let mesh = boxMesh;
       if (p.className === 'WedgePart') mesh = wedgeMesh;
       else if (p.className === 'Sphere' || p.className === 'Ball') mesh = sphereMesh;
+      else if (p.className === 'Cylinder' || p.className === 'CylinderPart') mesh = cylMesh;
       gl.bindVertexArray(mesh.vao);
       gl.drawArrays(mesh.mode, 0, mesh.count);
       draws++;
@@ -7145,6 +7279,14 @@ export function createStudioWebGLViewport(
       gl.deleteProgram(decalProg);
       for (const tex of decalTexCache.values()) gl.deleteTexture(tex);
       decalTexCache.clear();
+      for (const tex of texCache.values()) gl.deleteTexture(tex);
+      texCache.clear();
+      for (const m of meshCache.values()) {
+        if (m.buf.vbo) gl.deleteBuffer(m.buf.vbo);
+        gl.deleteVertexArray(m.buf.vao);
+      }
+      meshCache.clear();
+      assetFailUntil.clear();
       partDecals.clear();
       partPivotOffsets.clear();
       sceneLights = [];

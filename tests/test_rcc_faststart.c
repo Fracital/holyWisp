@@ -481,6 +481,7 @@ static void test_cold_vs_warm_and_async_presence(const char *base_dir) {
 	double cold_replay_ms = 0.0;
 	size_t cold_bytes = 0;
 	ws_join_replay_and_close(mod, st, room_id, ticket, &cold_ws_open_ms, &cold_replay_ms, &cold_bytes);
+	CHECK_EQ(http_delete_room(mod, st, room_id), 200);
 
 	// Must NOT have blocked on the 50 ms Postgres presence sync!
 	CHECK(cold_ws_open_ms < 2.0, "cold WS open blocked on presence sync: %.3f ms", cold_ws_open_ms);
@@ -517,6 +518,7 @@ static void test_cold_vs_warm_and_async_presence(const char *base_dir) {
 
 		size_t wbytes = 0;
 		ws_join_replay_and_close(mod, st, room_id, ticket, &warm_ws_open[i], &warm_replay[i], &wbytes);
+		CHECK_EQ(http_delete_room(mod, st, room_id), 200);
 		// Allow a small periodic tick/AOI packet (<= 128 B) if the room ticker fires during join.
 		CHECK(wbytes >= cold_bytes && wbytes <= cold_bytes + 128, "wbytes=%zu cold_bytes=%zu", wbytes, cold_bytes);
 		sum_ws_open += warm_ws_open[i];
