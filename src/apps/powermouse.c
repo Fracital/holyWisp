@@ -1913,7 +1913,20 @@ static int pm_sse_open(void *app_ud, hw_app_sse_stream *stream) {
 	sub->next = st->sse_subs;
 	st->sse_subs = sub;
 	atomic_fetch_add_explicit(&st->sse_subscribers, 1, memory_order_relaxed);
+	// Close the race between on_http seeing answer_json == NULL and pm_sse_open subscribing.
+	pm_sb frame = {0};
+	if (st->answer_json && st->answer_len > 0) {
+		size_t alen = st->answer_len;
+		while (alen > 0 && st->answer_json[alen - 1] == '\n') alen--;
+		(void)pm_sb_str(&frame, "event: commits\ndata: ", PM_HTTP_MAX_BYTES);
+		(void)pm_sb_append(&frame, st->answer_json, alen, PM_HTTP_MAX_BYTES);
+		(void)pm_sb_str(&frame, "\n\n", PM_HTTP_MAX_BYTES);
+	}
 	pthread_mutex_unlock(&st->mu);
+	if (!frame.err && frame.data && frame.len > 0 && stream->send) {
+		(void)stream->send(stream, frame.data, frame.len);
+	}
+	pm_sb_free(&frame);
 	return 0;
 }
 

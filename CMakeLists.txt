@@ -695,6 +695,8 @@ if(HW_BUILD_TESTS)
   hw_test(test_rcc_aoi)
   hw_test(test_rcc_motion)
   hw_test(test_rcc_faststart)
+  # Its 8-thread concurrent warm create test asserts worst_ms < 5.0 and flakes under parallel CTest CPU contention.
+  set_tests_properties(test_rcc_faststart PROPERTIES RUN_SERIAL ON)
   hw_test(test_rcc_equip_regression)
   hw_test(test_rbxl_universal)
   hw_test(test_roblox_admin)

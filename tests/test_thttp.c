@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <sys/socket.h>
@@ -126,9 +127,22 @@ static void *http_echo_main(void *arg) {
 		char req[8192];
 		size_t got = 0;
 		const char *hend = NULL;
-		for (int i = 0; i < 40 && got < sizeof(req) - 1; i++) {
+		struct timespec ts0;
+		clock_gettime(CLOCK_MONOTONIC, &ts0);
+		int64_t deadline_ms = (int64_t)ts0.tv_sec * 1000 + ts0.tv_nsec / 1000000 + 3000;
+		while (got < sizeof(req) - 1) {
+			struct timespec now;
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			int64_t rem_ms = deadline_ms - ((int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+			if (rem_ms <= 0) break;
+			int wait_ms = rem_ms > 250 ? 250 : (int)rem_ms;
 			struct pollfd rp = {.fd = fd, .events = POLLIN};
-			if (poll(&rp, 1, 100) <= 0) break;
+			int pr = poll(&rp, 1, wait_ms);
+			if (pr < 0) {
+				if (errno == EINTR) continue;
+				break;
+			}
+			if (pr == 0) continue;
 			ssize_t n = recv(fd, req + got, sizeof(req) - 1 - got, 0);
 			if (n <= 0) break;
 			got += (size_t)n;
