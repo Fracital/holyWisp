@@ -35,6 +35,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -1900,6 +1903,9 @@ static void *maint_main(void *arg) {
 				hw_reputation_decay(s->reputation);
 				hw_reputation_evict(s->reputation);
 			}
+#ifdef __GLIBC__
+			if (!stop) (void)malloc_trim(0);
+#endif
 #ifdef __linux__
 			double io_psi = read_psi_some_avg10("/proc/pressure/io");
 			double mem_psi = read_psi_some_avg10("/proc/pressure/memory");

@@ -110,7 +110,8 @@ static inline void conn_release_file_fd(hw_conn *c) {
 #define APP_WS_QUERY_MAX   4095u
 #define APP_WS_BEARER_MAX  4095u
 #define APP_WS_LICENSE_MAX 255u
-#define APP_WS_REASON_MAX  127u
+#define APP_WS_REASON_MAX      127u
+#define APP_WS_MAX_QUEUE_BYTES (8u * 1024u * 1024u)
 
 typedef struct hw_app_ws_state {
 	hw_app_ws_conn conn;
@@ -120,6 +121,7 @@ typedef struct hw_app_ws_state {
 	pthread_t owner_tid;
 	_Atomic int refs;
 	_Atomic int closed;
+	_Atomic size_t queued_bytes;
 	int frag_is_text;
 	uint8_t in_open;
 	uint8_t rejected_on_open;
@@ -2662,6 +2664,7 @@ static int conn_app_ws_send_local(hw_conn *c, enum hw_app_ws_opcode op, const ui
 	} else if (op == HW_APP_WS_PONG) {
 		ws_op = HW_WS_PONG;
 	}
+	if (op != HW_APP_WS_CLOSE && hw_buf_avail(&c->wbuf) + len > APP_WS_MAX_QUEUE_BYTES) return -1;
 	uint8_t hdr[HW_WS_MAX_HEADER];
 	size_t hlen = hw_ws_write_header(hdr, 1, ws_op, len, NULL);
 	size_t saved = c->wbuf.len;
@@ -2703,6 +2706,9 @@ static void app_ws_post_cb(hw_loop *loop, void *ud) {
 			(void)conn_app_ws_send_local(c, m->op, m->len > 0 ? m->payload : NULL, m->len);
 		}
 	}
+	if (!m->do_close && m->len > 0) {
+		atomic_fetch_sub_explicit(&aws->queued_bytes, m->len, memory_order_relaxed);
+	}
 	free(m);
 	app_ws_unref(aws);
 }
@@ -2711,6 +2717,10 @@ static int conn_app_ws_send(hw_app_ws_conn *wc, enum hw_app_ws_opcode op, const 
 	if (!wc || (len > 0 && !data)) return -1;
 	hw_app_ws_state *aws = (hw_app_ws_state *)wc;
 	if (atomic_load_explicit(&aws->closed, memory_order_acquire)) return -1;
+	if (len > APP_WS_MAX_QUEUE_BYTES ||
+	    atomic_load_explicit(&aws->queued_bytes, memory_order_relaxed) + len > APP_WS_MAX_QUEUE_BYTES) {
+		return -1;
+	}
 	// Always defer via hw_loop_post so callers holding a peer-table mutex never re-enter
 	// conn_flush() -> conn_close() -> HW_APP_WS_CLOSE synchronously on the same stack.
 	app_ws_post_msg *m = malloc(sizeof(*m) + len);
@@ -2722,7 +2732,9 @@ static int conn_app_ws_send(hw_app_ws_conn *wc, enum hw_app_ws_opcode op, const 
 	m->do_close = 0;
 	if (len > 0) memcpy(m->payload, data, len);
 	app_ws_ref(aws);
+	if (len > 0) atomic_fetch_add_explicit(&aws->queued_bytes, len, memory_order_relaxed);
 	if (hw_loop_post(aws->loop, app_ws_post_cb, m) != 0) {
+		if (len > 0) atomic_fetch_sub_explicit(&aws->queued_bytes, len, memory_order_relaxed);
 		free(m);
 		app_ws_unref(aws);
 		return -1;
