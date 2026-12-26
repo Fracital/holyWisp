@@ -55,6 +55,7 @@ static const hw_ci_repo g_pinned_repos[] = {
     {"Fracital/PoppyTroppy", "poppytroppy", "/home/dev/src/poppytroppy", "main", "build,test", 0},
     {"Fracital/CantSeeGravity", "cantseegravity", "/home/dev/src/cantseegravity", "main", "lint,build,test,cross:all",
      0},
+    {"Fracital/agentic-patches", "agentic-patches", "/home/dev/src/agentic-patches", "main", "test", 0},
 };
 static const size_t g_pinned_repo_count = sizeof(g_pinned_repos) / sizeof(g_pinned_repos[0]);
 
@@ -2709,6 +2710,17 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			const char *argv[] = {"sh", "-c", "node --test 'test/*.test.mjs'", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
+		if (strcmp(repo->slug, "agentic-patches") == 0) {
+			const char *argv[] = {
+			    "sh", "-c",
+			    "node --test tests/pooledQuotaModels.test.mjs tests/agentMailMcp.test.mjs "
+			    "tests/prAuditSecurity.test.mjs tests/cosGithubAuditor.test.mjs tests/core.test.mjs "
+			    "tests/vibeos-mcp.test.mjs tests/host-desktop-mcp.test.mjs tests/host-diag-mcp.test.mjs "
+			    "tests/systemPromptsWin32Minimax.test.mjs tests/backgroundReactive.test.mjs "
+			    "tests/tmobileTheme.test.mjs",
+			    NULL};
+			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
+		}
 		if (strcmp(repo->slug, "poppytroppy") == 0) {
 			char ci_sh[640];
 			snprintf(ci_sh, sizeof(ci_sh), "%s/scripts/ci.sh", cwd);
@@ -3082,6 +3094,13 @@ static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const 
 				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]), "%s", custom_cmd);
 			} else if (strcmp(tok, "test") == 0 && strcmp(repo->slug, "wispbaby") == 0) {
 				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]), "node --test \"test/*.test.mjs\"");
+			} else if (strcmp(tok, "test") == 0 && strcmp(repo->slug, "agentic-patches") == 0) {
+				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]),
+				         "node --test tests/pooledQuotaModels.test.mjs tests/agentMailMcp.test.mjs "
+				         "tests/prAuditSecurity.test.mjs tests/cosGithubAuditor.test.mjs tests/core.test.mjs "
+				         "tests/vibeos-mcp.test.mjs tests/host-desktop-mcp.test.mjs tests/host-diag-mcp.test.mjs "
+				         "tests/systemPromptsWin32Minimax.test.mjs tests/backgroundReactive.test.mjs "
+				         "tests/tmobileTheme.test.mjs");
 			} else if (strcmp(tok, "test") == 0) {
 				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]),
 				         "HW_SLUG='%s'; %sif [ -f package.json ]; then npm test; else make test; fi", repo->slug,
