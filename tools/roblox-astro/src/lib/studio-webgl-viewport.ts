@@ -1455,7 +1455,10 @@ void main() {
   float shadow = hwSamplePartShadow(vLightPos, n, sun);
 
   float hemi = n.y * 0.5 + 0.5;
-  vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi);
+  vec3 ambG = pow(max(uAmbientGround, vec3(0.0)), vec3(2.2));
+  vec3 ambS = pow(max(uAmbientSky, vec3(0.0)), vec3(2.2));
+  vec3 ambTint = pow(max(uShadowColor, vec3(0.0)), vec3(2.2));
+  vec3 ambient = mix(ambG, ambS, hemi);
 
   vec3 halfDir = normalize(sun + viewDir);
   float specPower = mix(64.0, 10.0, roughness);
@@ -1463,10 +1466,10 @@ void main() {
   float specGain = (0.06 + uSpecularScale * 0.24) * specBoost;
   float spec = pow(max(dot(n, halfDir), 0.0), specPower) * specGain;
 
-  float lightScale = clamp(uBrightness, 0.0, 10.0);
+  float lightScale = clamp(uBrightness, 0.0, 10.0) * 0.45;
   vec3 diffuseColor = col * (1.0 - metallic * 0.45);
   vec3 specTint = mix(uSunColor, col * uSunColor, metallic * 0.65);
-  vec3 shadowAmbient = mix(ambient * uShadowColor, ambient, shadow);
+  vec3 shadowAmbient = mix(ambient * ambTint, ambient, shadow);
   vec3 lit = diffuseColor * (shadowAmbient + uSunColor * diff * shadow * lightScale) + specTint * spec * shadow;
 
   for (int i = 0; i < 8; i++) {
@@ -1578,8 +1581,10 @@ void main() {
     vec3 sun = normalize(uSunDir);
     float diff = max(dot(n, sun), 0.0);
     float hemi = n.y * 0.5 + 0.5;
-    vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi);
-    float lightScale = clamp(uBrightness, 0.0, 10.0);
+    vec3 ambG = pow(max(uAmbientGround, vec3(0.0)), vec3(2.2));
+    vec3 ambS = pow(max(uAmbientSky, vec3(0.0)), vec3(2.2));
+    vec3 ambient = mix(ambG, ambS, hemi);
+    float lightScale = clamp(uBrightness, 0.0, 10.0) * 0.45;
     vec3 lit = lin * (ambient + uSunColor * diff * lightScale);
     lit = pow(clamp(hwDecalAces(lit), 0.0, 1.0), vec3(1.0 / 2.2));
     fragColor = vec4(lit, a);
@@ -1830,11 +1835,14 @@ void main() {
   float diff = max(dot(n, sun), 0.0);
   float shadow = hwSampleTerrainShadow(vLightPos, n, sun);
   float hemi = n.y * 0.5 + 0.5;
-  vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi);
+  vec3 ambG = pow(max(uAmbientGround, vec3(0.0)), vec3(2.2));
+  vec3 ambS = pow(max(uAmbientSky, vec3(0.0)), vec3(2.2));
+  vec3 ambTint = pow(max(uShadowColor, vec3(0.0)), vec3(2.2));
+  vec3 ambient = mix(ambG, ambS, hemi);
   vec3 hVec = normalize(sun + viewDir);
   float spec = pow(max(dot(n, hVec), 0.0), 42.0) * specStr;
-  vec3 shadowAmbient = mix(ambient * uShadowColor, ambient, shadow);
-  vec3 lit = albedo * (shadowAmbient + uSunColor * diff * shadow * clamp(uBrightness, 0.0, 10.0)) + uSunColor * spec * shadow;
+  vec3 shadowAmbient = mix(ambient * ambTint, ambient, shadow);
+  vec3 lit = albedo * (shadowAmbient + uSunColor * diff * shadow * clamp(uBrightness, 0.0, 10.0) * 0.45) + uSunColor * spec * shadow;
 
   // Underwater turquoise absorption and animated caustics below sea level.
   if (uHasSea == 1 && vWorldPos.y < uSeaLevel) {

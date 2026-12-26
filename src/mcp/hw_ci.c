@@ -4079,6 +4079,11 @@ static int enqueue_ci_run(const char *repo_name, const char *branch, const char 
 		int same_sha = (sha && sha[0] && strcmp(g_ci.runs[i].sha, sha) == 0);
 		int same_steps = (strcmp(g_ci.runs[i].steps, eff_steps) == 0);
 		if (same_sha && same_steps) {
+			int incoming_requeued = (event && (strcmp(event, "api") == 0 || strcmp(event, "manual") == 0)) ? 1 : 0;
+			if (incoming_requeued && !g_ci.runs[i].requeued) {
+				g_ci.runs[i].requeued = 1;
+				g_ci.runs[i].priority = ci_priority_for(repo->full_name, 1);
+			}
 			if (out_run) *out_run = g_ci.runs[i];
 			pthread_mutex_unlock(&g_ci.mu);
 			return 0;
@@ -6057,7 +6062,8 @@ int hw_ci_dispatch(int argc, char **argv) {
 		snprintf(live_url, sizeof(live_url), "http://127.0.0.1:%d/api/status", HW_CI_DEFAULT_PORT);
 		const char *sargv[] = {"curl", "-sS", "-f", "-m", "3", "-H", "Host: ci.eli.gift", live_url, NULL};
 		const char *envp[] = {"PATH=/usr/local/bin:/usr/bin:/bin", NULL};
-		if (run_exec_capture(NULL, sargv, envp, 0, buf, sizeof(buf), NULL) == 0 && strstr(buf, "\"service\":\"holywisp-ci\"")) {
+		if (run_exec_capture(NULL, sargv, envp, 0, buf, sizeof(buf), NULL) == 0 &&
+		    strstr(buf, "\"service\":\"holywisp-ci\"")) {
 			fputs(buf, stdout);
 			if (buf[0] && buf[strlen(buf) - 1] != '\n') fputc('\n', stdout);
 			return 0;

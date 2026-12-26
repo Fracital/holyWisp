@@ -3105,7 +3105,7 @@ export function bootStudioWasmUi(): void {
       const cosY = Math.cos(yaw);
       const sinY = Math.sin(yaw);
 
-      // Clamp renderY so feet never sink below solid SpawnLocation/Baseplate surfaces.
+      // Clamp renderY only for surfaces near the feet so elevated roofs/bridges never lift the avatar.
       let renderY = interp.y;
       let highestSurfY: number | null = null;
       for (let bi = 0; bi < baseParts.length; bi++) {
@@ -3115,12 +3115,12 @@ export function bootStudioWasmUi(): void {
         const hz = bp.sz * 0.5 + 0.5;
         if (Math.abs(interp.x - bp.x) <= hx && Math.abs(interp.z - bp.z) <= hz) {
           const surfY = bp.y + bp.sy * 0.5;
-          if (surfY <= interp.y + 0.5 && surfY >= interp.y - 3.5) {
+          if (surfY <= interp.y - 1.8 && surfY >= interp.y - 3.5) {
             if (highestSurfY === null || surfY > highestSurfY) highestSurfY = surfY;
           }
         }
       }
-      if (highestSurfY !== null && renderY < highestSurfY + 3.0) {
+      if (highestSurfY !== null && renderY < highestSurfY + 3.0 && highestSurfY + 3.0 - renderY <= 1.5) {
         renderY = highestSurfY + 3.0;
       }
 
