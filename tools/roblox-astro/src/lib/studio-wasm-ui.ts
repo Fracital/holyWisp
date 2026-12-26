@@ -45,7 +45,7 @@ import {
   STARTER_CLOTHING_SPECS,
 } from './roblox_mesh';
 import { StudioTerrainEngine } from './studio-terrain-engine';
-import { loadTerrainFromRbxl } from './studio-terrain-rbxl';
+import { loadTerrainFromRbxl, lz4BlockDecompress } from './studio-terrain-rbxl';
 import { extractRbxlPartMeshes } from './studio-rbxl-meshes';
 import {
   createStudioViewRegistry,
@@ -1405,6 +1405,178 @@ export function bootStudioWasmUi(): void {
     );
   }
 
+  function isBinaryRbxmBytes(bytes: Uint8Array): boolean {
+    if (bytes.length < 32) return false;
+    return (
+      bytes[0] === 0x3c &&
+      bytes[1] === 0x72 &&
+      bytes[2] === 0x6f &&
+      bytes[3] === 0x62 &&
+      bytes[4] === 0x6c &&
+      bytes[5] === 0x6f &&
+      bytes[6] === 0x78 &&
+      bytes[7] === 0x21
+    );
+  }
+
+  function decodeRbxmInterleavedInt64First(payload: Uint8Array, count: number): number {
+    if (count <= 0 || payload.length < count * 8) return 0;
+    let u = 0n;
+    for (let bi = 0; bi < 8; bi++) {
+      u = (u << 8n) | BigInt(payload[bi * count]);
+    }
+    const s = (u >> 1n) ^ -(u & 1n);
+    if (s <= 0n || s > BigInt(Number.MAX_SAFE_INTEGER)) return 0;
+    return Number(s);
+  }
+
+  function decodeRbxmFirstString(payload: Uint8Array): string {
+    if (payload.length < 4) return '';
+    const len =
+      (payload[0] | (payload[1] << 8) | (payload[2] << 16) | (payload[3] << 24)) >>> 0;
+    if (len === 0 || 4 + len > payload.length) return '';
+    return new TextDecoder('latin1').decode(payload.subarray(4, 4 + len));
+  }
+
+  function decodeRbxmFirstContentUri(payload: Uint8Array): string {
+    // PROP type 0x22 (Content): interleaved zigzag source types, then uri count + strings.
+    const text = new TextDecoder('latin1').decode(payload.subarray(0, Math.min(payload.length, 4096)));
+    const id = extractAssetIdFromText(text);
+    return id > 0 ? `rbxassetid://${id}` : '';
+  }
+
+  function extractAvatarUrlsFromBinaryRbxm(
+    bytes: Uint8Array,
+    kind: 'texture' | 'mesh' | 'accessory',
+  ): ResolvedAvatarAssetUrls {
+    const out: ResolvedAvatarAssetUrls = {};
+    let cmMeshId = 0;
+    let cmTexId = 0;
+    let specialMeshId = 0;
+    let specialTexId = 0;
+    let meshPartId = 0;
+    let meshPartTexId = 0;
+    let clothingTexId = 0;
+    const classes = new Map<number, { name: string; count: number }>();
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let off = 32;
+    while (off + 16 <= bytes.length) {
+      const tag = String.fromCharCode(bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]);
+      const compLen = dv.getUint32(off + 4, true);
+      const uncompLen = dv.getUint32(off + 8, true);
+      off += 16;
+      if (tag === 'END\0') break;
+      const chunkBytes = compLen === 0 ? uncompLen : compLen;
+      if (chunkBytes > bytes.length - off || uncompLen > MAX_ASSET_INSPECT_BYTES) break;
+      let raw: Uint8Array | null;
+      if (compLen === 0) {
+        raw = bytes.subarray(off, off + uncompLen);
+      } else {
+        const src = bytes.subarray(off, off + compLen);
+        // Zstd magic 0xFD2FB528 is not supported by pure-TS lz4BlockDecompress; skip safely.
+        if (
+          src.length >= 4 &&
+          src[0] === 0x28 &&
+          src[1] === 0xb5 &&
+          src[2] === 0x2f &&
+          src[3] === 0xfd
+        ) {
+          raw = null;
+        } else {
+          raw = lz4BlockDecompress(src, uncompLen);
+        }
+      }
+      off += chunkBytes;
+      if (!raw || raw.length < 9) continue;
+      const rdv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+      if (tag === 'INST') {
+        const cid = rdv.getInt32(0, true);
+        const nlen = rdv.getUint32(4, true);
+        if (8 + nlen + 5 > raw.length) continue;
+        const cname = new TextDecoder('latin1').decode(raw.subarray(8, 8 + nlen));
+        const count = rdv.getUint32(8 + nlen + 1, true);
+        classes.set(cid, { name: cname, count });
+      } else if (tag === 'PROP') {
+        const cid = rdv.getInt32(0, true);
+        const cls = classes.get(cid);
+        if (!cls) continue;
+        const nlen = rdv.getUint32(4, true);
+        if (8 + nlen + 1 > raw.length) continue;
+        const pname = new TextDecoder('latin1').decode(raw.subarray(8, 8 + nlen));
+        const ptype = raw[8 + nlen];
+        const payload = raw.subarray(9 + nlen);
+        const cn = cls.name;
+        if (cn === 'CharacterMesh') {
+          if (pname === 'MeshId' && ptype === 0x1b) {
+            const v = decodeRbxmInterleavedInt64First(payload, cls.count);
+            if (v > 0) cmMeshId = v;
+          } else if (
+            (pname === 'OverlayTextureId' || pname === 'BaseTextureId') &&
+            ptype === 0x1b &&
+            !cmTexId
+          ) {
+            const v = decodeRbxmInterleavedInt64First(payload, cls.count);
+            if (v > 0) cmTexId = v;
+          }
+        } else if (cn === 'SpecialMesh' || cn === 'FileMesh') {
+          if (pname === 'MeshId' && (ptype === 0x01 || ptype === 0x22) && !specialMeshId) {
+            const s = ptype === 0x01 ? decodeRbxmFirstString(payload) : decodeRbxmFirstContentUri(payload);
+            const v = extractAssetIdFromText(s);
+            if (v > 0) specialMeshId = v;
+          } else if (
+            (pname === 'TextureId' || pname === 'TextureID') &&
+            (ptype === 0x01 || ptype === 0x22) &&
+            !specialTexId
+          ) {
+            const s = ptype === 0x01 ? decodeRbxmFirstString(payload) : decodeRbxmFirstContentUri(payload);
+            const v = extractAssetIdFromText(s);
+            if (v > 0) specialTexId = v;
+          }
+        } else if (cn === 'MeshPart') {
+          if ((pname === 'MeshId' || pname === 'MeshID') && (ptype === 0x01 || ptype === 0x22) && !meshPartId) {
+            const s = ptype === 0x01 ? decodeRbxmFirstString(payload) : decodeRbxmFirstContentUri(payload);
+            const v = extractAssetIdFromText(s);
+            if (v > 0) meshPartId = v;
+          } else if (
+            (pname === 'TextureID' || pname === 'TextureId') &&
+            (ptype === 0x01 || ptype === 0x22) &&
+            !meshPartTexId
+          ) {
+            const s = ptype === 0x01 ? decodeRbxmFirstString(payload) : decodeRbxmFirstContentUri(payload);
+            const v = extractAssetIdFromText(s);
+            if (v > 0) meshPartTexId = v;
+          }
+        } else if (
+          (cn === 'Shirt' && pname === 'ShirtTemplate') ||
+          (cn === 'Pants' && pname === 'PantsTemplate') ||
+          (cn === 'ShirtGraphic' && pname === 'Graphic') ||
+          (cn === 'Decal' && pname === 'Texture')
+        ) {
+          if ((ptype === 0x01 || ptype === 0x22) && !clothingTexId) {
+            const s = ptype === 0x01 ? decodeRbxmFirstString(payload) : decodeRbxmFirstContentUri(payload);
+            const v = extractAssetIdFromText(s);
+            if (v > 0) clothingTexId = v;
+          }
+        }
+      }
+    }
+    if (kind === 'texture') {
+      const tex = clothingTexId || cmTexId || specialTexId || meshPartTexId;
+      if (tex > 0) out.textureUrl = `/asset/?id=${tex}`;
+    } else if (kind === 'mesh') {
+      const m = cmMeshId || specialMeshId || meshPartId;
+      const t = cmTexId || specialTexId || meshPartTexId;
+      if (m > 0) out.meshUrl = `/asset/?id=${m}`;
+      if (t > 0) out.textureUrl = `/asset/?id=${t}`;
+    } else {
+      const m = specialMeshId || meshPartId || cmMeshId;
+      const t = specialTexId || meshPartTexId || cmTexId || clothingTexId;
+      if (m > 0) out.meshUrl = `/asset/?id=${m}`;
+      if (t > 0) out.textureUrl = `/asset/?id=${t}`;
+    }
+    return out;
+  }
+
   function resolveAvatarAssetUrls(
     assetId: number,
     kind: 'texture' | 'mesh' | 'accessory',
@@ -1439,24 +1611,31 @@ export function bootStudioWasmUi(): void {
           const resp = await fetch(`/asset/?id=${assetId}`, { credentials: 'same-origin' });
           if (resp.ok) {
             const ct = (resp.headers.get('content-type') || '').toLowerCase();
-            const contentLength = Number(resp.headers.get('content-length') || 0);
             let bytes: Uint8Array;
-            if (resp.body && (!Number.isFinite(contentLength) || contentLength <= 0 || contentLength > MAX_ASSET_INSPECT_BYTES)) {
+            let truncated = false;
+            if (resp.body) {
               const reader = resp.body.getReader();
               const chunks: Uint8Array[] = [];
               let total = 0;
               try {
-                while (total < ASSET_TEXT_SAMPLE_BYTES) {
+                while (total < MAX_ASSET_INSPECT_BYTES) {
                   const { value, done } = await reader.read();
                   if (done || !value) break;
-                  const take = Math.min(value.byteLength, ASSET_TEXT_SAMPLE_BYTES - total);
+                  const remain = MAX_ASSET_INSPECT_BYTES - total;
+                  const take = Math.min(value.byteLength, remain);
                   chunks.push(take === value.byteLength ? value : value.subarray(0, take));
                   total += take;
+                  if (value.byteLength > remain) {
+                    truncated = true;
+                    break;
+                  }
                 }
               } finally {
-                try {
-                  await reader.cancel();
-                } catch {}
+                if (truncated) {
+                  try {
+                    await reader.cancel();
+                  } catch {}
+                }
               }
               bytes = new Uint8Array(total);
               let off = 0;
@@ -1466,12 +1645,16 @@ export function bootStudioWasmUi(): void {
               }
             } else {
               const buf = await resp.arrayBuffer();
-              bytes = new Uint8Array(buf);
+              bytes = new Uint8Array(buf.byteLength > MAX_ASSET_INSPECT_BYTES ? buf.slice(0, MAX_ASSET_INSPECT_BYTES) : buf);
             }
             if (isDirectImageBytes(bytes, ct)) {
               result.textureUrl = `/asset/?id=${assetId}`;
             } else if (isDirectMeshBytes(bytes)) {
               result.meshUrl = `/asset/?id=${assetId}`;
+            } else if (isBinaryRbxmBytes(bytes)) {
+              const extracted = extractAvatarUrlsFromBinaryRbxm(bytes, kind);
+              if (extracted.meshUrl) result.meshUrl = extracted.meshUrl;
+              if (extracted.textureUrl) result.textureUrl = extracted.textureUrl;
             } else {
               const sample = new TextDecoder('latin1').decode(
                 bytes.subarray(0, Math.min(bytes.length, ASSET_TEXT_SAMPLE_BYTES)),
@@ -1496,7 +1679,7 @@ export function bootStudioWasmUi(): void {
                 }
               }
             }
-            succeeded = true;
+            succeeded = Boolean(result.meshUrl || result.textureUrl);
           }
         } catch {
           succeeded = false;
@@ -3001,9 +3184,13 @@ export function bootStudioWasmUi(): void {
           glViewport.setPartMesh?.(partId, {
             meshUrl: resolvedMesh.meshUrl,
             textureUrl: resolvedTex.textureUrl || undefined,
-            fitToPartSize: true,
+            scale: def.name === 'Head' ? [1.25, 1.25, 1.25] : [1, 1, 1],
+            fitToPartSize: false,
           });
           nextAvatarPartIds.add(partId);
+          if (def.name !== 'Head') {
+            glViewport.setPartDecals?.(partId, []);
+          }
         } else if (def.name === 'Head') {
           glViewport.setPartMesh?.(partId, {
             meshUrl: '/rbx/cdn/content/avatar/heads/head.mesh',
