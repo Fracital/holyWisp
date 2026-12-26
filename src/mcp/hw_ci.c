@@ -2512,16 +2512,16 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "fracital") == 0) {
-			const char *argv[] = {"npx", "biome", "format", ".", NULL};
+			const char *argv[] = {"holywisp", "exec", "biome", "format", ".", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "kewl") == 0) {
-			const char *argv[] = {"npx", "prettier", "--check", ".", NULL};
+			const char *argv[] = {"holywisp", "exec", "prettier", "--check", ".", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "powermouse") == 0 || strcmp(repo->slug, "estrogen") == 0 ||
 		    strcmp(repo->slug, "infra") == 0) {
-			const char *argv[] = {"npm", "run", "format:check", NULL};
+			const char *argv[] = {"holywisp", "run", "format:check", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		char pkg_path[640];
@@ -2531,7 +2531,7 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for format step\n");
 			return 0;
 		}
-		const char *argv[] = {"npm", "run", "format:check", NULL};
+		const char *argv[] = {"holywisp", "run", "format:check", NULL};
 		return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 	}
 	if (strcmp(step, "lint") == 0) {
@@ -2544,15 +2544,15 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "abstractv2") == 0) {
-			const char *argv[] = {"npm", "--prefix", "main", "run", "lint", NULL};
+			const char *argv[] = {"sh", "-c", "cd main && holywisp run lint", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "powermouse") == 0) {
-			const char *argv[] = {"npm", "run", "build:ci", NULL};
+			const char *argv[] = {"holywisp", "run", "build:ci", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "kewl") == 0) {
-			const char *argv[] = {"corepack", "pnpm", "lint", NULL};
+			const char *argv[] = {"holywisp", "run", "lint", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		char pkg_path[640];
@@ -2562,7 +2562,7 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for lint step\n");
 			return 0;
 		}
-		const char *argv[] = {"npm", "run", "lint", NULL};
+		const char *argv[] = {"holywisp", "run", "lint", NULL};
 		return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 	}
 	if (strcmp(step, "prose") == 0) {
@@ -2577,12 +2577,12 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for prose step\n");
 			return 0;
 		}
-		const char *argv[] = {"npm", "run", "check:prose", NULL};
+		const char *argv[] = {"holywisp", "run", "check:prose", NULL};
 		return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 	}
 	if (strcmp(step, "typecheck") == 0) {
 		if (strcmp(repo->slug, "fracital") == 0) {
-			const char *argv[] = {"npx", "tsc", "-p", "tsconfig.json", "--noEmit", NULL};
+			const char *argv[] = {"holywisp", "exec", "tsc", "-p", "tsconfig.json", "--noEmit", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "vibeos") == 0) {
@@ -2602,11 +2602,11 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "powermouse") == 0) {
-			const char *argv[] = {"npm", "run", "build:ci", NULL};
+			const char *argv[] = {"holywisp", "run", "build:ci", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "kewl") == 0) {
-			const char *argv[] = {"corepack", "pnpm", "typecheck", NULL};
+			const char *argv[] = {"holywisp", "run", "typecheck", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		char pkg_path[640];
@@ -2616,7 +2616,7 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for typecheck step\n");
 			return 0;
 		}
-		const char *argv[] = {"npm", "run", "check", NULL};
+		const char *argv[] = {"holywisp", "run", "check", NULL};
 		return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 	}
 	if (strcmp(step, "build") == 0) {
@@ -2658,11 +2658,11 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "powermouse") == 0) {
-			const char *argv[] = {"npm", "run", "build:ci", NULL};
+			const char *argv[] = {"holywisp", "run", "build:ci", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "kewl") == 0) {
-			const char *argv[] = {"corepack", "pnpm", "build", NULL};
+			const char *argv[] = {"holywisp", "run", "build", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "poppytroppy") == 0) {
@@ -2692,7 +2692,7 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for build step\n");
 			return 0;
 		}
-		const char *argv[] = {"npm", "run", "build", NULL};
+		const char *argv[] = {"holywisp", "run", "build", NULL};
 		return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 	}
 	if (strcmp(step, "test") == 0) {
@@ -2730,7 +2730,7 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "kewl") == 0) {
-			const char *argv[] = {"corepack", "pnpm", "test", NULL};
+			const char *argv[] = {"holywisp", "run", "test", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "wispbaby") == 0) {
@@ -2779,7 +2779,7 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for test step\n");
 			return 0;
 		}
-		const char *argv[] = {"npm", "test", NULL};
+		const char *argv[] = {"holywisp", "run", "test", NULL};
 		return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 	}
 	if (dur_ms) *dur_ms = 0;

@@ -16,6 +16,7 @@
 #include "holywisp/sha256.h"
 #include "holywisp/sha512.h"
 
+#include "../src/npm/workspace.h"
 #include "test.h"
 
 #include <fcntl.h>
@@ -762,6 +763,101 @@ static void test_pkg_json_writer_fails_closed(void) {
 	fflush(stdout);
 }
 
+static void test_workspace_discover_and_link(void) {
+	char tmpl[] = "/tmp/hw_ws_test_XXXXXX";
+	char *root = mkdtemp(tmpl);
+	CK(root != NULL);
+
+	char path[512];
+	snprintf(path, sizeof(path), "%s/apps", root);
+	CK(mkdir(path, 0755) == 0);
+	snprintf(path, sizeof(path), "%s/apps/web", root);
+	CK(mkdir(path, 0755) == 0);
+	snprintf(path, sizeof(path), "%s/packages", root);
+	CK(mkdir(path, 0755) == 0);
+	snprintf(path, sizeof(path), "%s/packages/shared", root);
+	CK(mkdir(path, 0755) == 0);
+	snprintf(path, sizeof(path), "%s/packages/games", root);
+	CK(mkdir(path, 0755) == 0);
+	snprintf(path, sizeof(path), "%s/packages/games/dice", root);
+	CK(mkdir(path, 0755) == 0);
+
+	/* Both package.json "workspaces" and pnpm-workspace.yaml */
+	snprintf(path, sizeof(path), "%s/package.json", root);
+	FILE *f = fopen(path, "wb");
+	CK(f != NULL);
+	fputs("{\"name\":\"@app/root\",\"workspaces\":[\"apps/*\"]}\n", f);
+	fclose(f);
+
+	snprintf(path, sizeof(path), "%s/pnpm-workspace.yaml", root);
+	f = fopen(path, "wb");
+	CK(f != NULL);
+	fputs("packages:\n  - packages/*\n  - 'packages/games/*'\nverifyDepsBeforeRun: false\n", f);
+	fclose(f);
+
+	snprintf(path, sizeof(path), "%s/packages/shared/package.json", root);
+	f = fopen(path, "wb");
+	CK(f != NULL);
+	fputs("{\"name\":\"@app/shared\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"true\"}}\n", f);
+	fclose(f);
+
+	snprintf(path, sizeof(path), "%s/packages/games/dice/package.json", root);
+	f = fopen(path, "wb");
+	CK(f != NULL);
+	fputs("{\"name\":\"@app/dice\",\"version\":\"1.0.0\",\"dependencies\":{\"@app/shared\":\"workspace:*\"}}\n", f);
+	fclose(f);
+
+	snprintf(path, sizeof(path), "%s/apps/web/package.json", root);
+	f = fopen(path, "wb");
+	CK(f != NULL);
+	fputs(
+	    "{\"name\":\"@app/web\",\"version\":\"1.0.0\",\"dependencies\":{\"@app/shared\":\"workspace:^\",\"@app/dice\":\"workspace:~\"}}\n",
+	    f);
+	fclose(f);
+
+	hw_ws_graph g;
+	CHECK_EQ(hw_ws_discover(root, &g), 0);
+	CHECK_EQ((int)g.pkg_count, 3);
+
+	/* Filter matching */
+	const hw_ws_pkg *web = NULL;
+	for (size_t i = 0; i < g.pkg_count; i++) {
+		if (strcmp(g.pkgs[i].name, "@app/web") == 0) web = &g.pkgs[i];
+	}
+	CK(web != NULL);
+	CHECK_EQ(hw_ws_filter_match(web, "@app/web"), 1);
+	CHECK_EQ(hw_ws_filter_match(web, "web"), 1);
+	CHECK_EQ(hw_ws_filter_match(web, "apps/*"), 1);
+	CHECK_EQ(hw_ws_filter_match(web, "@app/*"), 1);
+	CHECK_EQ(hw_ws_filter_match(web, "dice"), 0);
+	CHECK_EQ(hw_ws_pkg_has_script(web, "test"), 0);
+
+	/* Linking */
+	int linked = 0;
+	CHECK_EQ(hw_ws_link(&g, &linked), 0);
+	CHECK_EQ(linked, 6); /* 3 root links + 2 web deps + 1 dice dep */
+
+	snprintf(path, sizeof(path), "%s/apps/web/node_modules/@app/shared/package.json", root);
+	CHECK_EQ(access(path, R_OK), 0);
+	snprintf(path, sizeof(path), "%s/packages/games/dice/node_modules/@app/shared/package.json", root);
+	CHECK_EQ(access(path, R_OK), 0);
+	snprintf(path, sizeof(path), "%s/node_modules/@app/web/package.json", root);
+	CHECK_EQ(access(path, R_OK), 0);
+
+	/* Idempotent re-link */
+	int linked2 = 0;
+	CHECK_EQ(hw_ws_link(&g, &linked2), 0);
+	CHECK_EQ(linked2, 0);
+
+	hw_ws_free(&g);
+	char cmd[600];
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", root);
+	int rm_rc = system(cmd);
+	CK(rm_rc == 0);
+	printf("ok workspace_discover_and_link\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_lock_v3_roundtrip_and_invalidation();
 	test_resolver_semver_overrides_and_github();
@@ -773,6 +869,7 @@ int main(void) {
 	test_npmrc_auth_isolation_and_publish_json();
 	test_npm_info_version_spec_and_404();
 	test_pkg_json_writer_fails_closed();
+	test_workspace_discover_and_link();
 	printf("test_hnpm: %d checks passed\n", g_checks);
 	return 0;
 }

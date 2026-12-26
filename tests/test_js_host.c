@@ -46,16 +46,21 @@ static void test_krunk_same_address_space_rpc(void) {
 	CHECK(strstr((const char *)out, "\"tag\":\"in-mem\"") != NULL, "krunk_call passed userdata");
 
 	CHECK_EQ(vt->krunk_call(vt->host_ctx, "unknown.op", NULL, 0, out, sizeof(out), &out_len, err, sizeof(err)), -1);
-	// Repeated registration of the same prefix must update in place instead of exhausting HW_KRUNK_MAX_RPC (32).
-	for (int i = 0; i < 40; i++) {
-		CHECK_EQ(hw_krunk_host_register("lobby.", mock_krunk_lobby_handler, (void *)"reloaded"), 0);
-	}
+	// Simulate SIGHUP reload: new instance registers the same fn with new ud before old instance unregisters.
+	CHECK_EQ(hw_krunk_host_register("lobby.", mock_krunk_lobby_handler, (void *)"reloaded"), 0);
+	CHECK_EQ(hw_krunk_host_unregister("lobby.", mock_krunk_lobby_handler), 1);
 	out_len = 0;
 	memset(out, 0, sizeof(out));
 	CHECK_EQ(vt->krunk_call(vt->host_ctx, "lobby.list", NULL, 0, out, sizeof(out), &out_len, err, sizeof(err)), 0);
-	CHECK(strstr((const char *)out, "\"tag\":\"reloaded\"") != NULL, "krunk_call used updated userdata");
+	CHECK(strstr((const char *)out, "\"tag\":\"reloaded\"") != NULL, "krunk_call kept reloaded slot after old destroy");
 	CHECK_EQ(hw_krunk_host_unregister("lobby.", mock_krunk_lobby_handler), 1);
 	CHECK_EQ(hw_krunk_host_unregister("lobby.", mock_krunk_lobby_handler), 0);
+	CHECK_EQ(vt->krunk_call(vt->host_ctx, "lobby.list", NULL, 0, out, sizeof(out), &out_len, err, sizeof(err)), -1);
+	// Repeated register/unregister cycles must reuse slots instead of exhausting HW_KRUNK_MAX_RPC (32).
+	for (int i = 0; i < 40; i++) {
+		CHECK_EQ(hw_krunk_host_register("lobby.", mock_krunk_lobby_handler, (void *)"reloaded"), 0);
+		CHECK_EQ(hw_krunk_host_unregister("lobby.", mock_krunk_lobby_handler), 1);
+	}
 	hw_js_host_free(h);
 }
 

@@ -9,7 +9,84 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
+
+#include <sys/stat.h>
+
+// A run orphaned by an engine restart must be reconciled by whichever endpoint the
+// client polls. Watchers poll GET /api/runs/<id>, so the reconciliation has to be
+// armed from that endpoint too: when it was only armed by GET /api/runs, a run
+// orphaned by a restart stayed "queued" forever for a client that only ever asked
+// for that one run, while the queue counter read 0.
+static void test_single_run_poll_reconciles_orphans(void) {
+	char dir[256];
+	snprintf(dir, sizeof(dir), "/tmp/hw_ci_orphan_test_%ld", (long)getpid());
+	int mkrc = mkdir(dir, 0700);
+	CHECK_EQ(mkrc, 0);
+
+	setenv("HW_CI_RUNS_DIR", dir, 1);
+	// The reconciliation runs on the engine's background thread, so the engine has to be
+	// running for it to happen at all.
+	CHECK_EQ(hw_ci_engine_start(2, NULL, dir), 0);
+
+	// A run orphaned by an engine restart: its owning worker PID is dead (a PID far above
+	// the pid_max, so it cannot be alive) and its heartbeat is long past the five minute
+	// staleness window. The engine writes such a run as "queued" and never touches it
+	// again, so only the reconciliation can move it on.
+	const char *id = "orphan-test-run";
+	char path[512];
+	snprintf(path, sizeof(path), "%s/%s.json", dir, id);
+	FILE *f = fopen(path, "w");
+	CHECK(f != NULL, "orphan run file created");
+	if (f) {
+		long long old = (long long)time(NULL) - 3600;
+		fprintf(f,
+		        "{\"id\":\"%s\",\"repo\":\"x/y\",\"slug\":\"y\",\"branch\":\"main\",\"sha\":\"abc\","
+		        "\"event\":\"push\",\"state\":\"queued\",\"runner\":\"devbox\",\"workerPid\":4194303,"
+		        "\"createdAt\":%lld,\"startedAt\":%lld,\"heartbeatAt\":%lld}\n",
+		        id, old, old, old);
+		fclose(f);
+	}
+
+	// Poll the single run endpoint, the way a watcher does.
+	int status = 0;
+	char ct[64] = "";
+	char *body = NULL;
+	size_t body_len = 0;
+	int rc = hw_ci_engine_handle_http("GET", "/api/runs/orphan-test-run", "", NULL, NULL, NULL, NULL, 0, &status, ct,
+	                                  sizeof(ct), NULL, 0, &body, &body_len);
+	CHECK(rc >= 0, "single run poll answered");
+	CHECK_EQ(status, 200);
+
+	// The reconciliation is asynchronous (the endpoint only arms it), so wait for the
+	// background thread to have done the work.
+	char after[512];
+	snprintf(after, sizeof(after), "%s/%s.json", dir, id);
+	char buf[8192] = "";
+	for (int i = 0; i < 100; i++) {
+		buf[0] = '\0';
+		FILE *af = fopen(after, "r");
+		if (af) {
+			size_t n = fread(buf, 1, sizeof(buf) - 1, af);
+			buf[n] = '\0';
+			fclose(af);
+		}
+		if (strstr(buf, "\"state\":\"queued\"") == NULL && strstr(buf, "interrupted") != NULL) break;
+		usleep(100000);
+	}
+
+	// The orphan must no longer be queued: it has to have been reconciled to
+	// interrupted, or the run is stuck for every client that polls one run.
+	CHECK(strstr(buf, "\"state\":\"queued\"") == NULL, "orphaned run is no longer queued");
+	CHECK(strstr(buf, "interrupted") != NULL, "orphaned run was reconciled as interrupted");
+
+	if (body) free(body);
+	hw_ci_engine_stop();
+	unsetenv("HW_CI_RUNS_DIR");
+	unlink(path);
+	rmdir(dir);
+}
 
 static void test_hmac_signature(void) {
 	const char *secret = "0123456789abcdef0123456789abcdef";
@@ -229,5 +306,6 @@ int main(void) {
 	RUN(test_approval_and_sha256sums);
 	RUN(test_resolve_jobs_bounds_and_env_overrides);
 	RUN(test_transient_obj_race_detection);
+	RUN(test_single_run_poll_reconciles_orphans);
 	return 0;
 }

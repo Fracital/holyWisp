@@ -17,6 +17,7 @@
 
 #include "cold_copy.h"
 #include "term_ui.h"
+#include "workspace.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -855,12 +856,20 @@ static int cmd_install_or_ci(int argc, char **argv, int strict_ci) {
 
 	hw_hnpm_lock lk;
 	int cache_hit = 0;
-	if (hw_hnpm_lock_load_cached(lock_path, pkg_path, bin_path, &lk, &cache_hit) != 0) {
+	int have_lock = (hw_hnpm_lock_load_cached(lock_path, pkg_path, bin_path, &lk, &cache_hit) == 0);
+	hw_ws_graph wsg;
+	int have_ws = (hw_ws_discover(".", &wsg) == 0 && wsg.pkg_count > 0);
+	int ws_linked = 0;
+	if (have_ws) {
+		(void)hw_ws_link(&wsg, &ws_linked);
+	}
+	if (!have_lock && !have_ws) {
 		char emsg[256];
 		char cmd_lbl[64];
 		snprintf(cmd_lbl, sizeof(cmd_lbl), "holywisp %s", cname);
 		snprintf(emsg, sizeof(emsg), "failed to scan %s", lock_path);
 		hw_tui_error(&etui, cmd_lbl, emsg, "verify package-lock.json exists and is valid lockfile v3 JSON");
+		hw_ws_free(&wsg);
 		for (size_t i = 0; i < allow_count; i++) free(allow_items[i]);
 		return 1;
 	}
@@ -868,21 +877,30 @@ static int cmd_install_or_ci(int argc, char **argv, int strict_ci) {
 	char cas_dir[512] = "(no HOME)";
 	(void)hw_hnpm_cas_root(cas_dir, sizeof(cas_dir));
 
-	char pill[64], pkg_s[64], maint[160];
+	char pill[64], pkg_s[64], ws_s[96], maint[160];
 	hw_tui_fmt_pill(&tui, cache_hit ? HW_TUI_PILL_UPTODATE : HW_TUI_PILL_VERIFIED,
 	                cache_hit ? "UP-TO-DATE" : "VERIFIED", pill, sizeof(pill));
-	snprintf(pkg_s, sizeof(pkg_s), "%zu packages (%s)", lk.count,
-	         cache_hit ? "hnpm.lock.bin hit" : "scanned lockfile v3");
+	if (have_lock) {
+		snprintf(pkg_s, sizeof(pkg_s), "%zu packages (%s)", lk.count,
+		         cache_hit ? "hnpm.lock.bin hit" : "scanned lockfile v3");
+	} else {
+		snprintf(pkg_s, sizeof(pkg_s), "0 lockfile packages (workspace-only)");
+	}
 	hw_tui_fmt_maintainer(&tui, 1, maint, sizeof(maint));
 
 	hw_tui_section(&tui, strict_ci ? "pm ci" : "pm install", pill);
 	hw_tui_rule(&tui, 72);
 	hw_tui_kv(&tui, "packages", pkg_s);
+	if (have_ws) {
+		snprintf(ws_s, sizeof(ws_s), "%zu workspace package(s), %d link(s) updated", wsg.pkg_count, ws_linked);
+		hw_tui_kv(&tui, "workspaces", ws_s);
+	}
 	hw_tui_kv(&tui, "cas", cas_dir);
 	hw_tui_kv(&tui, "scripts", allow_count > 0 ? "allowlisted" : "fail-closed");
 	hw_tui_kv(&tui, "maintainer", maint);
 
-	hw_hnpm_lock_free(&lk);
+	hw_ws_free(&wsg);
+	if (have_lock) hw_hnpm_lock_free(&lk);
 	for (size_t i = 0; i < allow_count; i++) free(allow_items[i]);
 	return 0;
 }
@@ -3056,39 +3074,497 @@ static int cmd_add_remove_update(int argc, char **argv) {
 	return 0;
 }
 
-static int cmd_run(int argc, char **argv) {
-	if (argc < 2) {
-		fprintf(stderr, "usage: holywisp run <script>\n");
-		return 2;
+static void build_augmented_path(const char *cwd, char *out, size_t cap) {
+	const char *orig = getenv("PATH");
+	if (!orig) orig = "/usr/local/bin:/usr/bin:/bin";
+	char bins[2048];
+	size_t bo = 0;
+	bins[0] = '\0';
+	char cur[PATH_MAX];
+	if (cwd && cwd[0]) {
+		if (realpath(cwd, cur) == NULL) snprintf(cur, sizeof(cur), "%s", cwd);
+	} else if (getcwd(cur, sizeof(cur)) == NULL) {
+		snprintf(cur, sizeof(cur), ".");
 	}
-	size_t len = 0;
-	uint8_t *pkg = slurp_file("package.json", &len);
-	if (!pkg) {
-		fprintf(stderr, "holywisp run: cannot read package.json\n");
+	for (int depth = 0; depth < 8 && cur[0]; depth++) {
+		char cand[PATH_MAX + 32];
+		snprintf(cand, sizeof(cand), "%s/node_modules/.bin", strcmp(cur, "/") == 0 ? "" : cur);
+		struct stat st;
+		if (stat(cand, &st) == 0 && S_ISDIR(st.st_mode)) {
+			int n = snprintf(bins + bo, sizeof(bins) - bo, "%s%s", bo > 0 ? ":" : "", cand);
+			if (n > 0 && bo + (size_t)n < sizeof(bins)) bo += (size_t)n;
+		}
+		if (strcmp(cur, "/") == 0) break;
+		char *sl = strrchr(cur, '/');
+		if (!sl) break;
+		if (sl == cur)
+			cur[1] = '\0';
+		else
+			*sl = '\0';
+	}
+	if (bo > 0)
+		snprintf(out, cap, "%s:%s", bins, orig);
+	else
+		snprintf(out, cap, "%s", orig);
+}
+
+static int run_shell_in_dir(const char *dir, const char *cmd, char *const *extra_args, int extra_argc) {
+	/* Append extra args safely (single-quoted) when provided. */
+	char *full_cmd = NULL;
+	const char *exec_cmd = cmd;
+	if (extra_argc > 0 && extra_args) {
+		size_t cap = strlen(cmd) + 1;
+		for (int i = 0; i < extra_argc; i++) cap += strlen(extra_args[i]) * 4 + 4;
+		full_cmd = malloc(cap);
+		if (!full_cmd) return 1;
+		size_t o = strlen(cmd);
+		memcpy(full_cmd, cmd, o);
+		for (int i = 0; i < extra_argc; i++) {
+			full_cmd[o++] = ' ';
+			full_cmd[o++] = '\'';
+			for (const char *p = extra_args[i]; *p; p++) {
+				if (*p == '\'') {
+					memcpy(full_cmd + o, "'\\''", 4);
+					o += 4;
+				} else {
+					full_cmd[o++] = *p;
+				}
+			}
+			full_cmd[o++] = '\'';
+		}
+		full_cmd[o] = '\0';
+		exec_cmd = full_cmd;
+	}
+	pid_t pid = fork();
+	if (pid < 0) {
+		free(full_cmd);
 		return 1;
+	}
+	if (pid == 0) {
+		if (dir && dir[0] && chdir(dir) != 0) _exit(126);
+		char path_env[4096];
+		build_augmented_path(".", path_env, sizeof(path_env));
+		setenv("PATH", path_env, 1);
+		char sh_bin[] = "/bin/sh";
+		char sh_flag[] = "-c";
+		char *const sh_argv[] = {sh_bin, sh_flag, (char *)exec_cmd, NULL};
+		execv("/bin/sh", sh_argv);
+		_exit(127);
+	}
+	free(full_cmd);
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+	}
+	return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 1;
+}
+
+static int run_script_in_dir(const char *dir, const char *script, char *const *extra_args, int extra_argc,
+                             int quiet_missing) {
+	char pkg_path[PATH_MAX];
+	snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", (dir && dir[0]) ? dir : ".");
+	size_t len = 0;
+	uint8_t *pkg = slurp_file(pkg_path, &len);
+	if (!pkg) {
+		if (!quiet_missing) fprintf(stderr, "holywisp run: cannot read %s\n", pkg_path);
+		return quiet_missing ? 0 : 1;
 	}
 	const char *scripts = strstr((const char *)pkg, "\"scripts\"");
-	char cmd[1024] = "";
-	if (!scripts || extract_json_str(scripts, argv[1], cmd, sizeof(cmd)) != 0 || !cmd[0]) {
+	char cmd[2048] = "";
+	if (!scripts || extract_json_str(scripts, script, cmd, sizeof(cmd)) != 0 || !cmd[0]) {
 		free(pkg);
-		fprintf(stderr, "holywisp run: script '%s' not found in package.json\n", argv[1]);
-		return 1;
+		if (!quiet_missing) fprintf(stderr, "holywisp run: script '%s' not found in %s\n", script, pkg_path);
+		return quiet_missing ? 0 : 1;
 	}
 	free(pkg);
+	return run_shell_in_dir(dir, cmd, extra_args, extra_argc);
+}
 
+static int cmd_run(int argc, char **argv) {
+	if (argc < 2) {
+		fprintf(
+		    stderr,
+		    "usage: holywisp run [--filter <pkg>|-F <pkg>|-r|--recursive|--workspaces] [--parallel] <script> [-- args...]\n");
+		return 2;
+	}
+	const char *filter = NULL;
+	int recursive = 0;
+	int parallel = 0;
+	const char *script = NULL;
+	int extra_idx = argc;
+	for (int i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--") == 0) {
+			extra_idx = i + 1;
+			break;
+		}
+		if (!script) {
+			if ((strcmp(argv[i], "--filter") == 0 || strcmp(argv[i], "-F") == 0 || strcmp(argv[i], "-w") == 0 ||
+			     strcmp(argv[i], "--workspace") == 0) &&
+			    i + 1 < argc) {
+				filter = argv[++i];
+				continue;
+			}
+			if (strncmp(argv[i], "--filter=", 9) == 0) {
+				filter = argv[i] + 9;
+				continue;
+			}
+			if (strncmp(argv[i], "--workspace=", 12) == 0) {
+				filter = argv[i] + 12;
+				continue;
+			}
+			if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--recursive") == 0 ||
+			    strcmp(argv[i], "--workspaces") == 0) {
+				recursive = 1;
+				continue;
+			}
+			if (strcmp(argv[i], "--parallel") == 0) {
+				parallel = 1;
+				continue;
+			}
+			if (strcmp(argv[i], "--if-present") == 0) {
+				continue;
+			}
+			if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+				printf(
+				    "usage: holywisp run [--filter <pkg>|-F <pkg>|-r|--recursive|--workspaces] [--parallel] <script> [-- args...]\n");
+				return 0;
+			}
+			script = argv[i];
+		} else {
+			extra_idx = i;
+			break;
+		}
+	}
+	if (!script || !script[0]) {
+		fprintf(stderr, "holywisp run: missing script name\n");
+		return 2;
+	}
+	int extra_argc = argc - extra_idx;
+	char *const *extra_args = extra_argc > 0 ? argv + extra_idx : NULL;
+
+	if (!filter && !recursive) {
+		return run_script_in_dir(".", script, extra_args, extra_argc, 0);
+	}
+
+	hw_ws_graph g;
+	if (hw_ws_discover(".", &g) != 0 || g.pkg_count == 0) {
+		hw_ws_free(&g);
+		fprintf(stderr, "holywisp run: no workspace packages found\n");
+		return 1;
+	}
+
+	size_t matched = 0;
+	int failed = 0;
+	if (parallel) {
+		pid_t *pids = calloc(g.pkg_count, sizeof(*pids));
+		if (!pids) {
+			hw_ws_free(&g);
+			return 1;
+		}
+		for (size_t i = 0; i < g.pkg_count; i++) {
+			const hw_ws_pkg *p = &g.pkgs[i];
+			if (filter && !hw_ws_filter_match(p, filter)) continue;
+			if (!hw_ws_pkg_has_script(p, script)) continue;
+			matched++;
+			fprintf(stdout, "[holywisp] %s %s (%s)\n", p->name, script, p->rel_dir);
+			fflush(stdout);
+			pid_t pid = fork();
+			if (pid == 0) {
+				int rc = run_script_in_dir(p->dir, script, extra_args, extra_argc, 0);
+				_exit(rc);
+			}
+			pids[i] = pid;
+		}
+		for (size_t i = 0; i < g.pkg_count; i++) {
+			if (pids[i] <= 0) continue;
+			int st = 0;
+			while (waitpid(pids[i], &st, 0) < 0 && errno == EINTR) {
+			}
+			if (!(WIFEXITED(st) && WEXITSTATUS(st) == 0)) failed = 1;
+		}
+		free(pids);
+	} else {
+		for (size_t i = 0; i < g.pkg_count; i++) {
+			const hw_ws_pkg *p = &g.pkgs[i];
+			if (filter && !hw_ws_filter_match(p, filter)) continue;
+			if (!hw_ws_pkg_has_script(p, script)) continue;
+			matched++;
+			fprintf(stdout, "[holywisp] %s %s (%s)\n", p->name, script, p->rel_dir);
+			fflush(stdout);
+			if (run_script_in_dir(p->dir, script, extra_args, extra_argc, 0) != 0) failed = 1;
+		}
+	}
+	hw_ws_free(&g);
+	if (matched == 0) {
+		fprintf(stderr, "holywisp run: no matching workspace package defines script '%s'\n", script);
+		return 1;
+	}
+	return failed ? 1 : 0;
+}
+
+static int find_executable_in_path(const char *name, const char *path_env, char *out, size_t cap) {
+	if (!name || !name[0]) return 0;
+	if (strchr(name, '/') != NULL) {
+		if (access(name, X_OK) == 0) {
+			snprintf(out, cap, "%s", name);
+			return 1;
+		}
+		return 0;
+	}
+	const char *p = path_env ? path_env : "";
+	while (*p) {
+		const char *colon = strchr(p, ':');
+		size_t dlen = colon ? (size_t)(colon - p) : strlen(p);
+		if (dlen > 0 && dlen + strlen(name) + 2 < cap) {
+			memcpy(out, p, dlen);
+			out[dlen] = '/';
+			snprintf(out + dlen + 1, cap - dlen - 1, "%s", name);
+			if (access(out, X_OK) == 0) return 1;
+		}
+		if (!colon) break;
+		p = colon + 1;
+	}
+	return 0;
+}
+
+static int dlx_install_and_exec(const char *spec, int cmd_argc, char **cmd_argv) {
+	char pkg_name[256] = "", ver[128] = "", reg[256] = "";
+	int explicit_reg = 0;
+	if (hw_hnpm_parse_pkg_spec(spec, HW_NPM_UPSTREAM_REGISTRY, pkg_name, sizeof(pkg_name), ver, sizeof(ver), reg,
+	                           sizeof(reg), &explicit_reg) != 0 ||
+	    !pkg_name[0]) {
+		fprintf(stderr, "holywisp dlx: invalid package spec '%s'\n", spec);
+		return 2;
+	}
+	const char *home = getenv("HOME");
+	if (!home || !home[0]) {
+		fprintf(stderr, "holywisp dlx: HOME not set\n");
+		return 1;
+	}
+	char safe[256];
+	size_t si = 0;
+	for (const char *p = spec; *p && si + 1 < sizeof(safe); p++) {
+		char c = *p;
+		safe[si++] = (isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.') ? c : '_';
+	}
+	safe[si] = '\0';
+	char cache_dir[PATH_MAX], pkg_dir[PATH_MAX + 16];
+	snprintf(cache_dir, sizeof(cache_dir), "%s/.cache/holywisp/dlx/%s", home, safe);
+	snprintf(pkg_dir, sizeof(pkg_dir), "%s/package", cache_dir);
+
+	char pkg_json_path[PATH_MAX + 32];
+	snprintf(pkg_json_path, sizeof(pkg_json_path), "%s/package.json", pkg_dir);
+	if (access(pkg_json_path, R_OK) != 0) {
+		char purl[640];
+		if (hw_hnpm_build_packument_url(reg, pkg_name, purl, sizeof(purl)) != 0) return 1;
+		uint8_t *pbody = NULL;
+		size_t plen = 0;
+		long status = 0;
+		int from_cat = 0;
+		if (!explicit_reg) {
+			(void)hw_hnpm_fetch_packument_catalog_first(pkg_name, NULL, &pbody, &plen, &status, &from_cat);
+		}
+		if (!pbody || status != 200) {
+			free(pbody);
+			pbody = NULL;
+			if (hw_hnpm_http_get_accept(purl, "application/json", NULL, &pbody, &plen, &status) != 0 || status != 200 ||
+			    !pbody) {
+				free(pbody);
+				fprintf(stderr, "holywisp dlx: failed to fetch %s (HTTP %ld)\n", spec, status);
+				return 1;
+			}
+		}
+		char resolved_ver[128] = "";
+		if (ver[0] && strcmp(ver, "latest") != 0) {
+			snprintf(resolved_ver, sizeof(resolved_ver), "%s", ver);
+		} else {
+			const char *dt = strstr((const char *)pbody, "\"dist-tags\"");
+			if (dt) (void)extract_json_str(dt, "latest", resolved_ver, sizeof(resolved_ver));
+		}
+		if (!resolved_ver[0]) {
+			free(pbody);
+			fprintf(stderr, "holywisp dlx: could not resolve version for %s\n", spec);
+			return 1;
+		}
+		char vkey[140];
+		snprintf(vkey, sizeof(vkey), "\"%s\"", resolved_ver);
+		const char *vs = strstr((const char *)pbody, vkey);
+		char tarball_url[640] = "";
+		if (vs) (void)extract_json_str(vs, "tarball", tarball_url, sizeof(tarball_url));
+		free(pbody);
+		if (!tarball_url[0]) {
+			fprintf(stderr, "holywisp dlx: no tarball URL for %s@%s\n", pkg_name, resolved_ver);
+			return 1;
+		}
+		uint8_t *tgz = NULL;
+		size_t tgz_len = 0;
+		long tstat = 0;
+		if (hw_hnpm_http_get_accept(tarball_url, "application/octet-stream", NULL, &tgz, &tgz_len, &tstat) != 0 ||
+		    tstat != 200 || !tgz) {
+			free(tgz);
+			fprintf(stderr, "holywisp dlx: tarball download failed (HTTP %ld)\n", tstat);
+			return 1;
+		}
+		if (hw_hnpm_extract_tar_gz(tgz, tgz_len, cache_dir, 0) != 0) {
+			free(tgz);
+			fprintf(stderr, "holywisp dlx: failed to extract %s@%s\n", pkg_name, resolved_ver);
+			return 1;
+		}
+		free(tgz);
+	}
+
+	size_t pjlen = 0;
+	uint8_t *pj = slurp_file(pkg_json_path, &pjlen);
+	if (!pj) {
+		fprintf(stderr, "holywisp dlx: missing extracted package.json in %s\n", pkg_dir);
+		return 1;
+	}
+	char bin_rel[512] = "";
+	const char *binp = strstr((const char *)pj, "\"bin\"");
+	if (binp) {
+		const char *colon = strchr(binp + 5, ':');
+		if (colon) {
+			while (*colon == ':' || *colon == ' ' || *colon == '\t' || *colon == '\r' || *colon == '\n') colon++;
+			if (*colon == '"') {
+				(void)extract_json_str(binp, "bin", bin_rel, sizeof(bin_rel));
+			} else if (*colon == '{') {
+				const char *short_name = strrchr(pkg_name, '/');
+				short_name = short_name ? short_name + 1 : pkg_name;
+				if (extract_json_str(colon, short_name, bin_rel, sizeof(bin_rel)) != 0 || !bin_rel[0]) {
+					/* Fallback to first quoted value in bin object */
+					const char *q1 = strchr(colon + 1, '"');
+					if (q1) {
+						char ktmp[128] = "";
+						size_t ki = 0;
+						q1++;
+						while (*q1 && *q1 != '"' && ki + 1 < sizeof(ktmp)) ktmp[ki++] = *q1++;
+						ktmp[ki] = '\0';
+						(void)extract_json_str(colon, ktmp, bin_rel, sizeof(bin_rel));
+					}
+				}
+			}
+		}
+	}
+	free(pj);
+	if (!bin_rel[0]) {
+		fprintf(stderr, "holywisp dlx: package '%s' does not declare a bin entry\n", pkg_name);
+		return 1;
+	}
+	char bin_abs[PATH_MAX + 544];
+	snprintf(bin_abs, sizeof(bin_abs), "%s/%s", pkg_dir,
+	         (bin_rel[0] == '.' && bin_rel[1] == '/') ? bin_rel + 2 : bin_rel);
 	pid_t pid = fork();
 	if (pid < 0) return 1;
 	if (pid == 0) {
-		char sh_bin[] = "/bin/sh";
-		char sh_flag[] = "-c";
-		char *const sh_argv[] = {sh_bin, sh_flag, cmd, NULL};
-		execv("/bin/sh", sh_argv);
+		char path_env[4096];
+		build_augmented_path(".", path_env, sizeof(path_env));
+		setenv("PATH", path_env, 1);
+		char **exec_argv = calloc((size_t)cmd_argc + 3, sizeof(*exec_argv));
+		if (!exec_argv) _exit(1);
+		int k = 0;
+		exec_argv[k++] = (char *)"node";
+		exec_argv[k++] = bin_abs;
+		for (int i = 0; i < cmd_argc; i++) exec_argv[k++] = cmd_argv[i];
+		exec_argv[k] = NULL;
+		execvp("node", exec_argv);
 		_exit(127);
 	}
 	int status = 0;
 	while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
 	}
-	return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 1;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+static int cmd_exec(int argc, char **argv, int allow_dlx) {
+	int idx = 1;
+	while (idx < argc) {
+		if (strcmp(argv[idx], "--yes") == 0 || strcmp(argv[idx], "-y") == 0) {
+			idx++;
+			continue;
+		}
+		if (strcmp(argv[idx], "--help") == 0 || strcmp(argv[idx], "-h") == 0) {
+			printf("usage: holywisp %s [-y|--yes] [--] <cmd|pkg[@ver]> [args...]\n", allow_dlx ? "dlx" : "exec");
+			return 0;
+		}
+		if (strcmp(argv[idx], "--") == 0) {
+			idx++;
+			break;
+		}
+		if (argv[idx][0] == '-') {
+			idx++;
+			continue;
+		}
+		break;
+	}
+	if (idx >= argc) {
+		fprintf(stderr, "usage: holywisp %s [-y|--yes] [--] <cmd|pkg[@ver]> [args...]\n", allow_dlx ? "dlx" : "exec");
+		return 2;
+	}
+	const char *target = argv[idx];
+	char **rest = argv + idx + 1;
+	int rest_argc = argc - idx - 1;
+
+	char path_env[4096];
+	build_augmented_path(".", path_env, sizeof(path_env));
+	char bin_path[PATH_MAX];
+	if (find_executable_in_path(target, path_env, bin_path, sizeof(bin_path))) {
+		pid_t pid = fork();
+		if (pid < 0) return 1;
+		if (pid == 0) {
+			setenv("PATH", path_env, 1);
+			char **e_argv = calloc((size_t)rest_argc + 2, sizeof(*e_argv));
+			if (!e_argv) _exit(1);
+			e_argv[0] = bin_path;
+			for (int i = 0; i < rest_argc; i++) e_argv[i + 1] = rest[i];
+			e_argv[rest_argc + 1] = NULL;
+			execv(bin_path, e_argv);
+			_exit(127);
+		}
+		int status = 0;
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+		}
+		return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+	}
+	if (allow_dlx) return dlx_install_and_exec(target, rest_argc, rest);
+	fprintf(stderr, "holywisp exec: command '%s' not found in local node_modules/.bin or PATH\n", target);
+	return 127;
+}
+
+static int cmd_workspace(int argc, char **argv) {
+	const char *sub = (argc >= 2) ? argv[1] : "list";
+	if (strcmp(sub, "--help") == 0 || strcmp(sub, "-h") == 0) {
+		printf("usage: holywisp workspace <list|link|run> [args...]\n");
+		return 0;
+	}
+	if (strcmp(sub, "run") == 0) {
+		return cmd_run(argc - 1, argv + 1);
+	}
+	hw_ws_graph g;
+	if (hw_ws_discover(".", &g) != 0) {
+		fprintf(stderr, "holywisp workspace: discovery failed\n");
+		return 1;
+	}
+	if (strcmp(sub, "list") == 0 || strcmp(sub, "ls") == 0) {
+		int want_json = 0;
+		for (int i = 2; i < argc; i++) {
+			if (strcmp(argv[i], "--json") == 0) want_json = 1;
+		}
+		if (want_json)
+			hw_ws_print_json(&g, stdout);
+		else
+			hw_ws_print_table(&g, stdout);
+		hw_ws_free(&g);
+		return 0;
+	}
+	if (strcmp(sub, "link") == 0) {
+		int linked = 0;
+		int rc = hw_ws_link(&g, &linked);
+		printf("[holywisp] workspace link: %zu package(s), %d symlink(s) updated\n", g.pkg_count, linked);
+		hw_ws_free(&g);
+		return rc == 0 ? 0 : 1;
+	}
+	hw_ws_free(&g);
+	fprintf(stderr, "holywisp workspace: unknown subcommand '%s' (expected list, link, or run)\n", sub);
+	return 2;
 }
 
 static int pm_stristr(const char *hay, const char *needle) {
@@ -4052,6 +4528,9 @@ int hw_hnpm_dispatch(int argc, char **argv) {
 	}
 	if (strcmp(cmd, "update") == 0) return hw_hnpm_self_update_cli(argc - 1, argv + 1);
 	if (strcmp(cmd, "run") == 0) return cmd_run(argc - 1, argv + 1);
+	if (strcmp(cmd, "exec") == 0 || strcmp(cmd, "x") == 0) return cmd_exec(argc - 1, argv + 1, 0);
+	if (strcmp(cmd, "dlx") == 0) return cmd_exec(argc - 1, argv + 1, 1);
+	if (strcmp(cmd, "workspace") == 0 || strcmp(cmd, "ws") == 0) return cmd_workspace(argc - 1, argv + 1);
 	if (strcmp(cmd, "pack") == 0) return cmd_pack(argc - 1, argv + 1);
 	if (strcmp(cmd, "publish") == 0) return cmd_publish(argc - 1, argv + 1);
 	if (strcmp(cmd, "pkg") == 0) return cmd_pkg(argc - 1, argv + 1);

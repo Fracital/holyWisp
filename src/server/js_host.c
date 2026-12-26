@@ -65,6 +65,7 @@ typedef struct krunk_rpc_slot {
 	char prefix[64];
 	hw_krunk_host_fn fn;
 	void *ud;
+	size_t refs;
 } krunk_rpc_slot;
 
 typedef struct pg_role_slot {
@@ -107,9 +108,15 @@ int hw_krunk_host_register(const char *op_prefix, hw_krunk_host_fn fn, void *ud)
 	if (!op_prefix || !*op_prefix || !fn) return -1;
 	pthread_mutex_lock(&g_krunk_mu);
 	// Update an existing prefix slot in place so repeated site loads or reloads do not exhaust HW_KRUNK_MAX_RPC.
+	// Refcount identical handlers so a SIGHUP reload (new init before old destroy) keeps the live slot registered.
 	for (size_t i = 0; i < g_krunk_count; i++) {
 		if (strcmp(g_krunk_slots[i].prefix, op_prefix) == 0) {
-			g_krunk_slots[i].fn = fn;
+			if (g_krunk_slots[i].fn == fn) {
+				g_krunk_slots[i].refs++;
+			} else {
+				g_krunk_slots[i].fn = fn;
+				g_krunk_slots[i].refs = 1;
+			}
 			g_krunk_slots[i].ud = ud;
 			pthread_mutex_unlock(&g_krunk_mu);
 			return 0;
@@ -123,6 +130,7 @@ int hw_krunk_host_register(const char *op_prefix, hw_krunk_host_fn fn, void *ud)
 	snprintf(sl->prefix, sizeof(sl->prefix), "%s", op_prefix);
 	sl->fn = fn;
 	sl->ud = ud;
+	sl->refs = 1;
 	pthread_mutex_unlock(&g_krunk_mu);
 	return 0;
 }
@@ -132,6 +140,11 @@ int hw_krunk_host_unregister(const char *op_prefix, hw_krunk_host_fn fn) {
 	pthread_mutex_lock(&g_krunk_mu);
 	for (size_t i = 0; i < g_krunk_count; i++) {
 		if (g_krunk_slots[i].fn == fn && strcmp(g_krunk_slots[i].prefix, op_prefix) == 0) {
+			if (g_krunk_slots[i].refs > 1) {
+				g_krunk_slots[i].refs--;
+				pthread_mutex_unlock(&g_krunk_mu);
+				return 1;
+			}
 			g_krunk_slots[i] = g_krunk_slots[g_krunk_count - 1];
 			g_krunk_count--;
 			pthread_mutex_unlock(&g_krunk_mu);
