@@ -190,6 +190,60 @@ test('formatLuauDocument handles single-line blocks without extra indent', () =>
   assert.equal(formatLuauDocument(src), src);
 });
 
+test('formatLuauDocument preserves trailing whitespace inside [[ ... ]] long strings', () => {
+  const src = [
+    'local function demo()   ',
+    'local s = [[  \t',
+    'line with spaces   ',
+    '   \t',
+    'tabbed\t\t',
+    ']]  ',
+    'local closed = [[ok]]   ',
+    '-- comment   ',
+    'return s .. closed   ',
+    'end   ',
+  ].join('\n');
+
+  const expected = [
+    'local function demo()',
+    '    local s = [[  \t',
+    'line with spaces   ',
+    '   \t',
+    'tabbed\t\t',
+    ']]  ',
+    '    local closed = [[ok]]',
+    '    -- comment',
+    '    return s .. closed',
+    'end',
+  ].join('\n');
+
+  assert.equal(formatLuauDocument(src), expected);
+});
+
+test('formatLuauDocument preserves trailing whitespace inside [=[ ... ]=] long strings and trims CR', () => {
+  const src = [
+    'local function raw()   ',
+    'local text = [=[   \r',
+    'inner ]] text\t  \r',
+    '    \r',
+    ']=]\t ',
+    'local after = 1   ',
+    'end   ',
+  ].join('\n');
+
+  const expected = [
+    'local function raw()',
+    '    local text = [=[   ',
+    'inner ]] text\t  ',
+    '    ',
+    ']=]\t ',
+    '    local after = 1',
+    'end',
+  ].join('\n');
+
+  assert.equal(formatLuauDocument(src), expected);
+});
+
 test('computeGoToLineOffset computes exact offsets and clamps out-of-range lines', () => {
   const src = 'first\nsecond\nthird';
   assert.deepEqual(computeGoToLineOffset(src, 1), { line: 1, startOffset: 0, endOffset: 5 });

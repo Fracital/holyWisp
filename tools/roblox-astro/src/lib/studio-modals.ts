@@ -283,8 +283,52 @@ const MATERIALS: readonly MaterialDef[] = [
 ];
 
 const CLASS_IMAGES_URL = '/studio-icons/ClassImages.PNG';
+const CLASS_IMAGES_DARK_URL = '/studio-icons/ClassImages_dark.PNG';
 const CLASS_IMAGES_WIDTH = 2352;
 const CLASS_IMAGES_TILE = 16;
+
+// All 206 per-class 0.578 Refresh PNGs present in /studio-icons/class-icons/{light,dark}/.
+const CLASS_ICON_NAMES = new Set<string>([
+  'Accessory', 'Actor', 'AdGui', 'AdPortal', 'AirController', 'AlignOrientation',
+  'AlignPosition', 'AngularVelocity', 'Animation', 'AnimationConstraint',
+  'AnimationController', 'Animator', 'ArcHandles', 'Atmosphere', 'Attachment', 'Backpack',
+  'BallSocketConstraint', 'Beam', 'BillboardGui', 'BindableEvent', 'BindableFunction',
+  'BlockMesh', 'BloomEffect', 'BlurEffect', 'BodyAngularVelocity', 'BodyColors', 'BodyForce',
+  'BodyGyro', 'BodyPosition', 'BodyThrust', 'BodyVelocity', 'Bone', 'BoolValue',
+  'BoxHandleAdornment', 'BrickColorValue', 'BubbleChatConfiguration', 'CFrameValue', 'Camera',
+  'CanvasGroup', 'CharacterMesh', 'Chat', 'ChatInputBarConfiguration',
+  'ChatWindowConfiguration', 'ChorusSoundEffect', 'ClickDetector', 'Client', 'ClimbController',
+  'Clouds', 'ColorCorrectionEffect', 'CompressorSoundEffect', 'ConeHandleAdornment',
+  'Configuration', 'CoreGui', 'CornerWedgePart', 'CylinderHandleAdornment',
+  'CylindricalConstraint', 'Decal', 'DepthOfFieldEffect', 'Dialog', 'DialogChoice',
+  'DistortionSoundEffect', 'EchoSoundEffect', 'EqualizerSoundEffect', 'Explosion',
+  'FaceControls', 'Fire', 'FlangeSoundEffect', 'Folder', 'ForceField', 'Frame', 'GameSettings',
+  'GroundController', 'Handles', 'Highlight', 'HingeConstraint', 'Humanoid',
+  'HumanoidDescription', 'ImageButton', 'ImageHandleAdornment', 'ImageLabel', 'Lighting',
+  'LineForce', 'LineHandleAdornment', 'LinearVelocity', 'LocalScript', 'LocalizationService',
+  'LocalizationTable', 'MaterialService', 'MaterialVariant', 'MeshPart', 'Model',
+  'ModuleScript', 'Motor6D', 'NegateOperation', 'NetworkClient', 'NoCollisionConstraint',
+  'Package', 'PackageLink', 'Pants', 'Part', 'ParticleEmitter', 'PathfindingLink',
+  'PathfindingModifier', 'PitchShiftSoundEffect', 'Plane', 'PlaneConstraint', 'Player',
+  'Players', 'PluginGuiService', 'PointLight', 'PrismaticConstraint', 'ProximityPrompt',
+  'RemoteEvent', 'RemoteFunction', 'RenderingTest', 'ReplicatedFirst', 'ReplicatedStorage',
+  'ReverbSoundEffect', 'RigidConstraint', 'RobloxPluginGuiService', 'RocketPropulsion',
+  'RodConstraint', 'RopeConstraint', 'ScreenGui', 'Script', 'ScrollingFrame', 'Seat',
+  'SelectionBox', 'SelectionSphere', 'Server', 'ServerScriptService', 'ServerStorage',
+  'Service', 'Shirt', 'ShirtGraphic', 'Sky', 'Smoke', 'Snap', 'Sound', 'SoundGroup',
+  'SoundService', 'Sparkles', 'SpawnLocation', 'SpecialMesh', 'SphereHandleAdornment',
+  'SpotLight', 'SpringConstraint', 'StandalonePluginScripts', 'StarterCharacterScripts',
+  'StarterGui', 'StarterPack', 'StarterPlayer', 'StarterPlayerScripts', 'SunRaysEffect',
+  'SurfaceAppearance', 'SurfaceGui', 'SurfaceLight', 'SurfaceSelection', 'SwimController',
+  'TaskScheduler', 'Team', 'Teams', 'Terrain', 'TerrainDetail', 'TestService', 'TextBox',
+  'TextButton', 'TextChannel', 'TextChatCommand', 'TextChatService', 'TextLabel', 'Texture',
+  'Tool', 'Torque', 'TorsionSpringConstraint', 'Trail', 'TremoloSoundEffect', 'TrussPart',
+  'UI', 'UIAspectRatioConstraint', 'UICorner', 'UIGradient', 'UIGridLayout', 'UIListLayout',
+  'UIPadding', 'UIPageLayout', 'UIScale', 'UISizeConstraint', 'UIStroke', 'UITableLayout',
+  'UITextSizeConstraint', 'UnionOperation', 'UniversalConstraint', 'Value', 'VectorForce',
+  'VehicleSeat', 'VideoFrame', 'ViewportFrame', 'VoiceChatService', 'WedgePart', 'Weld',
+  'WeldConstraint', 'Workspace', 'WorldModel', 'WrapLayer', 'WrapTarget',
+]);
 
 interface InsertableClass {
   name: string;
@@ -366,16 +410,40 @@ const INSERT_CATEGORY_ORDER = [
 
 function createClassSprite(spriteIdx: number): HTMLSpanElement {
   const sp = el('span');
+  const spriteUrl = isDarkStudioTheme() ? CLASS_IMAGES_DARK_URL : CLASS_IMAGES_URL;
   sp.setAttribute('aria-hidden', 'true');
   sp.style.display = 'inline-block';
   sp.style.width = `${CLASS_IMAGES_TILE}px`;
   sp.style.height = `${CLASS_IMAGES_TILE}px`;
   sp.style.flexShrink = '0';
-  sp.style.backgroundImage = `url('${CLASS_IMAGES_URL}')`;
+  sp.style.backgroundImage = `url('${spriteUrl}')`;
   sp.style.backgroundRepeat = 'no-repeat';
   sp.style.backgroundSize = `${CLASS_IMAGES_WIDTH}px ${CLASS_IMAGES_TILE}px`;
   sp.style.backgroundPosition = `-${spriteIdx * CLASS_IMAGES_TILE}px 0px`;
   return sp;
+}
+
+function createClassIcon(className: string, spriteIdx: number): HTMLElement {
+  if (!CLASS_ICON_NAMES.has(className)) {
+    return createClassSprite(spriteIdx);
+  }
+  const theme = isDarkStudioTheme() ? 'dark' : 'light';
+  const img = document.createElement('img');
+  img.src = `/studio-icons/class-icons/${theme}/${className}.png`;
+  img.alt = '';
+  img.width = CLASS_IMAGES_TILE;
+  img.height = CLASS_IMAGES_TILE;
+  img.draggable = false;
+  img.setAttribute('aria-hidden', 'true');
+  img.style.display = 'inline-block';
+  img.style.width = `${CLASS_IMAGES_TILE}px`;
+  img.style.height = `${CLASS_IMAGES_TILE}px`;
+  img.style.flexShrink = '0';
+  img.style.objectFit = 'contain';
+  img.addEventListener('error', () => {
+    img.replaceWith(createClassSprite(spriteIdx));
+  }, { once: true });
+  return img;
 }
 
 interface ShortcutRow {
@@ -1448,29 +1516,78 @@ function renderManagePlugins(
   state: StudioModalState,
   dispatchEvent: StudioUiEventFn,
 ): HTMLElement {
+  const dark = isDarkStudioTheme();
   const { backdrop, body, footer } = buildDialogShell(
     'Manage Plugins',
     dispatchEvent,
     560,
-    400,
+    408,
     '/studio-icons/file_plugins.png',
   );
   const content = el('div', 'st-modal-content');
+  content.style.display = 'flex';
+  content.style.flexDirection = 'column';
+  content.style.gap = '10px';
   const plugins = state.plugins || [];
+  const enabledCount = plugins.filter((p) => p.enabled !== false).length;
 
-  content.append(styleSectionHeading(el('div', 'st-modal-section', 'Installed Plugins')));
+  const headingRow = styleSectionHeading(el('div', 'st-modal-section'));
+  headingRow.style.display = 'flex';
+  headingRow.style.alignItems = 'center';
+  headingRow.style.justifyContent = 'space-between';
+  headingRow.style.gap = '8px';
+  headingRow.append(el('span', undefined, `Installed Plugins (${plugins.length})`));
+  const summary = el(
+    'span',
+    undefined,
+    plugins.length > 0 ? `${enabledCount} enabled` : 'None active',
+  );
+  summary.style.fontSize = '11px';
+  summary.style.fontWeight = '400';
+  summary.style.color = 'var(--st-muted)';
+  headingRow.append(summary);
+  content.append(headingRow);
 
   if (plugins.length === 0) {
-    const empty = el('div', undefined, 'No plugins installed.');
-    empty.style.padding = '12px 4px';
-    empty.style.fontSize = '12px';
+    const empty = el('div');
+    empty.style.display = 'flex';
+    empty.style.flexDirection = 'column';
+    empty.style.alignItems = 'center';
+    empty.style.justifyContent = 'center';
+    empty.style.gap = '6px';
+    empty.style.padding = '36px 16px';
+    empty.style.textAlign = 'center';
     empty.style.color = 'var(--st-muted)';
+    empty.style.fontSize = '12px';
+    empty.style.border = '1px dashed var(--st-ribbon-border)';
+    empty.style.borderRadius = '4px';
+    empty.style.background = dark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.015)';
+    const emptyIco = document.createElement('img');
+    emptyIco.src = '/studio-icons/file_plugins.png';
+    emptyIco.alt = '';
+    emptyIco.width = 24;
+    emptyIco.height = 24;
+    emptyIco.style.opacity = '0.55';
+    if (dark) emptyIco.style.filter = 'brightness(0) invert(0.8)';
+    empty.append(emptyIco, el('div', undefined, 'No plugins installed.'));
     content.append(empty);
   } else {
     const list = el('div', 'st-modal-list');
+    list.style.display = 'flex';
+    list.style.flexDirection = 'column';
+    list.style.gap = '4px';
     plugins.forEach((p, idx) => {
+      const isEnabled = p.enabled !== false;
       const row = el('div', 'st-modal-row');
-      row.style.padding = '7px 6px';
+      row.style.padding = '8px 10px';
+      row.style.border = '1px solid var(--st-ribbon-border)';
+      row.style.borderRadius = '4px';
+      row.style.background = dark ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.015)';
+      row.style.display = 'flex';
+      row.style.alignItems = 'center';
+      row.style.gap = '10px';
+      row.style.transition = 'background 100ms ease, border-color 100ms ease';
+
       const left = el('div');
       left.style.display = 'flex';
       left.style.alignItems = 'center';
@@ -1478,20 +1595,34 @@ function renderManagePlugins(
       left.style.flex = '1 1 auto';
       left.style.minWidth = '0';
 
+      const icoWrap = el('span');
+      icoWrap.style.display = 'inline-flex';
+      icoWrap.style.alignItems = 'center';
+      icoWrap.style.justifyContent = 'center';
+      icoWrap.style.width = '26px';
+      icoWrap.style.height = '26px';
+      icoWrap.style.borderRadius = '4px';
+      icoWrap.style.flexShrink = '0';
+      icoWrap.style.background = dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.04)';
+      icoWrap.style.border = '1px solid var(--st-ribbon-border)';
       const ico = document.createElement('img');
       ico.src = '/studio-icons/file_plugins.png';
       ico.alt = '';
       ico.width = 16;
       ico.height = 16;
       ico.style.flexShrink = '0';
+      if (dark) ico.style.filter = 'brightness(1.15)';
+      icoWrap.append(ico);
 
       const textWrap = el('div');
       textWrap.style.minWidth = '0';
+      textWrap.style.flex = '1 1 auto';
       const labelText = p.version ? `${p.name} (v${p.version})` : p.name;
       const lbl = el('label', undefined, labelText);
       lbl.style.display = 'block';
       lbl.style.fontWeight = '600';
       lbl.style.fontSize = '12px';
+      lbl.style.color = 'var(--st-fg)';
       lbl.style.overflow = 'hidden';
       lbl.style.textOverflow = 'ellipsis';
       lbl.style.whiteSpace = 'nowrap';
@@ -1507,7 +1638,19 @@ function renderManagePlugins(
         textWrap.append(sub);
       }
 
-      left.append(ico, textWrap);
+      left.append(icoWrap, textWrap);
+
+      const status = el('span', undefined, isEnabled ? 'Enabled' : 'Disabled');
+      status.style.fontSize = '10px';
+      status.style.fontWeight = '600';
+      status.style.padding = '2px 6px';
+      status.style.borderRadius = '3px';
+      status.style.flexShrink = '0';
+      status.style.border = '1px solid var(--st-ribbon-border)';
+      status.style.color = isEnabled ? (dark ? '#7ee08f' : '#1f7a34') : 'var(--st-muted)';
+      status.style.background = isEnabled
+        ? (dark ? 'rgba(61,168,85,0.16)' : 'rgba(61,168,85,0.10)')
+        : 'transparent';
 
       const chk = el('input');
       chk.type = 'checkbox';
@@ -1516,13 +1659,22 @@ function renderManagePlugins(
       chk.style.margin = '0';
       chk.style.flexShrink = '0';
       chk.style.cursor = 'pointer';
-      chk.checked = p.enabled !== false;
-      chk.title = p.enabled !== false ? 'Enabled' : 'Disabled';
+      chk.style.accentColor = 'var(--st-accent, #0078d4)';
+      chk.checked = isEnabled;
+      chk.title = isEnabled ? 'Enabled' : 'Disabled';
+      chk.setAttribute('aria-label', `Enable ${p.name}`);
       const pid = String(p.id ?? p.name);
       chk.addEventListener('change', () => {
-        dispatchEvent(22, 200 + idx, `${pid}=${chk.checked ? '1' : '0'}`);
+        const next = chk.checked;
+        status.textContent = next ? 'Enabled' : 'Disabled';
+        status.style.color = next ? (dark ? '#7ee08f' : '#1f7a34') : 'var(--st-muted)';
+        status.style.background = next
+          ? (dark ? 'rgba(61,168,85,0.16)' : 'rgba(61,168,85,0.10)')
+          : 'transparent';
+        chk.title = next ? 'Enabled' : 'Disabled';
+        dispatchEvent(22, 200 + idx, `${pid}=${next ? '1' : '0'}`);
       });
-      row.append(left, chk);
+      row.append(left, status, chk);
       list.append(row);
     });
     content.append(list);
@@ -1538,11 +1690,12 @@ function renderAboutStudio(
   dispatchEvent: StudioUiEventFn,
   _opts?: StudioModalOpts,
 ): HTMLElement {
+  const dark = isDarkStudioTheme();
   const { backdrop, body, footer } = buildDialogShell(
     'About Roblox Studio',
     dispatchEvent,
-    420,
-    276,
+    430,
+    296,
     '/studio-icons/file_about.png',
   );
   const content = el('div', 'st-modal-content');
@@ -1552,7 +1705,18 @@ function renderAboutStudio(
   content.style.justifyContent = 'center';
   content.style.textAlign = 'center';
   content.style.gap = '8px';
-  content.style.padding = '18px 20px';
+  content.style.padding = '20px 24px';
+
+  const logoWrap = el('div');
+  logoWrap.style.display = 'inline-flex';
+  logoWrap.style.alignItems = 'center';
+  logoWrap.style.justifyContent = 'center';
+  logoWrap.style.width = '64px';
+  logoWrap.style.height = '64px';
+  logoWrap.style.borderRadius = '12px';
+  logoWrap.style.background = dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.035)';
+  logoWrap.style.border = '1px solid var(--st-ribbon-border)';
+  logoWrap.style.marginBottom = '2px';
 
   const logo = document.createElement('img');
   logo.src = '/studio-icons/studio_logo_128.png';
@@ -1560,22 +1724,44 @@ function renderAboutStudio(
   logo.width = 48;
   logo.height = 48;
   logo.style.display = 'block';
+  logoWrap.append(logo);
 
   const heading = el('div', undefined, 'Roblox Studio');
   heading.style.fontSize = '18px';
   heading.style.fontWeight = '600';
+  heading.style.color = 'var(--st-fg)';
+  heading.style.letterSpacing = '-0.01em';
 
-  const version = el('div', undefined, 'Version 0.578.0.5780566');
-  version.style.fontSize = '12px';
-  version.style.color = 'var(--st-muted)';
+  const versionBadge = el('div', undefined, 'Version 0.578.0.5780566');
+  versionBadge.style.fontSize = '11px';
+  versionBadge.style.fontWeight = '600';
+  versionBadge.style.fontVariantNumeric = 'tabular-nums';
+  versionBadge.style.color = 'var(--st-fg)';
+  versionBadge.style.background = dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.045)';
+  versionBadge.style.border = '1px solid var(--st-ribbon-border)';
+  versionBadge.style.borderRadius = '3px';
+  versionBadge.style.padding = '3px 10px';
 
   const link = el('a', undefined, 'https://roblox.in.net');
   link.href = 'https://roblox.in.net';
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
-  link.style.color = 'var(--st-input-focus)';
+  link.style.color = 'var(--st-input-focus, var(--st-accent, #0078d4))';
   link.style.fontSize = '12px';
   link.style.textDecoration = 'none';
+  link.addEventListener('mouseenter', () => {
+    link.style.textDecoration = 'underline';
+  });
+  link.addEventListener('mouseleave', () => {
+    link.style.textDecoration = 'none';
+  });
+
+  const divider = el('div');
+  divider.style.width = '100%';
+  divider.style.maxWidth = '280px';
+  divider.style.height = '1px';
+  divider.style.background = 'var(--st-ribbon-border)';
+  divider.style.margin = '4px 0 2px';
 
   const copyright = el(
     'div',
@@ -1585,7 +1771,7 @@ function renderAboutStudio(
   copyright.style.fontSize = '11px';
   copyright.style.color = 'var(--st-muted)';
 
-  content.append(logo, heading, version, link, copyright);
+  content.append(logoWrap, heading, versionBadge, link, divider, copyright);
   body.append(content);
   footer.append(makeButton('OK', true, () => closeModal(dispatchEvent)));
   return backdrop;
@@ -1688,7 +1874,7 @@ function renderInsertObject(
     label.style.whiteSpace = 'nowrap';
     label.style.overflow = 'hidden';
     label.style.textOverflow = 'ellipsis';
-    btn.append(createClassSprite(cls.spriteIdx), label);
+    btn.append(createClassIcon(cls.name, cls.spriteIdx), label);
 
     btn.addEventListener('mouseenter', () => applyHighlight(idx, false));
     btn.addEventListener('click', (ev) => {
@@ -1968,7 +2154,7 @@ function renderInsertService(
     label.style.whiteSpace = 'nowrap';
     label.style.overflow = 'hidden';
     label.style.textOverflow = 'ellipsis';
-    btn.append(createClassSprite(svc.spriteIdx), label);
+    btn.append(createClassIcon(svc.name, svc.spriteIdx), label);
 
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -2277,59 +2463,90 @@ const ALIGN_MODES: ReadonlyArray<'Min' | 'Center' | 'Max'> = ['Min', 'Center', '
 
 function renderAlignTool(
   dispatchEvent: StudioUiEventFn,
-  rerender: () => void,
+  _rerender: () => void,
   opts?: StudioModalOpts,
 ): HTMLElement {
+  const dark = isDarkStudioTheme();
   const { backdrop, popover } = buildPopoverShell(
     'Align Tool',
     'st-align-popover',
     dispatchEvent,
-    240,
+    256,
     240,
     opts,
     { left: 420, top: 118 },
   );
 
-  popover.style.padding = '10px';
+  popover.style.padding = '10px 12px';
   popover.style.display = 'flex';
   popover.style.flexDirection = 'column';
   popover.style.gap = '10px';
-  popover.style.background = 'var(--st-acrylic-bg, #ffffff)';
-  popover.style.border = '1px solid var(--st-ribbon-border, #c8c8c8)';
+  popover.style.background = 'var(--st-acrylic-bg, var(--st-dock-bg))';
+  popover.style.border = '1px solid var(--st-ribbon-border)';
   popover.style.borderRadius = '4px';
-  popover.style.boxShadow = 'var(--st-menu-shadow, 0 4px 14px rgba(0, 0, 0, 0.16))';
+  popover.style.boxShadow = 'var(--st-menu-shadow, 0 4px 14px rgba(0, 0, 0, 0.22))';
+
+  const headerRow = el('div');
+  headerRow.style.display = 'flex';
+  headerRow.style.alignItems = 'center';
+  headerRow.style.justifyContent = 'space-between';
+  headerRow.style.paddingBottom = '6px';
+  headerRow.style.borderBottom = '1px solid var(--st-ribbon-border)';
 
   const heading = el('div', undefined, 'Align Tool');
   heading.style.fontSize = '12px';
   heading.style.fontWeight = '600';
-  heading.style.color = 'var(--st-fg, #1a1a1a)';
+  heading.style.color = 'var(--st-fg)';
+
+  const closeBtn = el('button', 'st-modal-close');
+  closeBtn.type = 'button';
+  closeBtn.title = 'Close (Esc)';
+  closeBtn.setAttribute('aria-label', 'Close Align Tool');
+  closeBtn.append(createCloseSvg());
+  closeBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    closeModal(dispatchEvent);
+  });
+  headerRow.append(heading, closeBtn);
+
+  const axisColorMap: Record<'X' | 'Y' | 'Z', string> = dark
+    ? { X: '#ff6b6b', Y: '#5cd673', Z: '#5da3ff' }
+    : { X: '#d93838', Y: '#2e9e44', Z: '#2a70d6' };
 
   const grid = el('div', 'st-align-grid');
   grid.style.display = 'grid';
-  grid.style.gridTemplateColumns = '44px repeat(3, minmax(0, 1fr))';
+  grid.style.gridTemplateColumns = '42px repeat(3, minmax(0, 1fr))';
   grid.style.gap = '6px';
   grid.style.alignItems = 'center';
 
   const axisLabel = el('span', undefined, 'Axis');
   axisLabel.style.fontSize = '11px';
-  axisLabel.style.color = 'var(--st-muted, #666666)';
+  axisLabel.style.fontWeight = '600';
+  axisLabel.style.color = 'var(--st-muted)';
   grid.append(axisLabel);
+
+  const styleAxisBtn = (btn: HTMLButtonElement, axis: 'X' | 'Y' | 'Z', isAct: boolean) => {
+    btn.className = isAct ? 'st-modal-btn st-modal-btn-primary' : 'st-modal-btn';
+    btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    btn.style.fontWeight = '600';
+    btn.style.color = isAct ? '#fff' : axisColorMap[axis];
+    btn.style.borderColor = isAct ? axisColorMap[axis] : 'var(--st-input-border)';
+    btn.style.background = isAct ? axisColorMap[axis] : '';
+  };
 
   const axisButtons = new Map<typeof ALIGN_AXES[number], HTMLButtonElement>();
   for (const axis of ALIGN_AXES) {
     const active = viewState.alignAxis === axis;
-    const btn = el('button', active ? 'st-modal-btn st-modal-btn-primary' : 'st-modal-btn', axis);
+    const btn = el('button', 'st-modal-btn', axis);
     btn.type = 'button';
     btn.style.padding = '4px 0';
     btn.style.fontSize = '11px';
-    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    styleAxisBtn(btn, axis, active);
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       viewState.alignAxis = axis;
       for (const [k, b] of axisButtons) {
-        const isAct = k === axis;
-        b.className = isAct ? 'st-modal-btn st-modal-btn-primary' : 'st-modal-btn';
-        b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+        styleAxisBtn(b, k, k === axis);
       }
     });
     axisButtons.set(axis, btn);
@@ -2338,7 +2555,8 @@ function renderAlignTool(
 
   const modeLabel = el('span', undefined, 'Mode');
   modeLabel.style.fontSize = '11px';
-  modeLabel.style.color = 'var(--st-muted, #666666)';
+  modeLabel.style.fontWeight = '600';
+  modeLabel.style.color = 'var(--st-muted)';
   grid.append(modeLabel);
 
   const modeButtons = new Map<typeof ALIGN_MODES[number], HTMLButtonElement>();
@@ -2366,6 +2584,8 @@ function renderAlignTool(
   actions.style.display = 'flex';
   actions.style.justifyContent = 'flex-end';
   actions.style.gap = '6px';
+  actions.style.paddingTop = '6px';
+  actions.style.borderTop = '1px solid var(--st-ribbon-border)';
 
   const applyBtn = makeButton('Apply', true, () => {
     window.dispatchEvent(
@@ -2382,7 +2602,7 @@ function renderAlignTool(
   const cancelBtn = makeButton('Cancel', false, () => closeModal(dispatchEvent));
   actions.append(cancelBtn, applyBtn);
 
-  popover.append(heading, grid, actions);
+  popover.append(headerRow, grid, actions);
   return backdrop;
 }
 
@@ -2867,7 +3087,7 @@ export function renderContextMenu(
         row.type = 'button';
         row.setAttribute('role', 'menuitem');
         const iconWrap = el('span', 'st-ctx-icon');
-        iconWrap.append(createClassSprite(cls.spriteIdx));
+        iconWrap.append(createClassIcon(cls.name, cls.spriteIdx));
         row.append(iconWrap, el('span', 'st-ctx-label', cls.name));
         row.addEventListener('click', (ev) => {
           ev.stopPropagation();

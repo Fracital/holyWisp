@@ -1080,6 +1080,164 @@ html[data-theme="dark"] .st-te-icon-btn img {
   document.head.appendChild(style);
 }
 
+const WAVE4_STYLE_ID = 'st-wave4-styles';
+
+function ensureWave4Styles(): void {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(WAVE4_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = WAVE4_STYLE_ID;
+  style.textContent = `
+/* Wave 4: Align Tool, Asset Manager, Debugger, Script Analysis polish (Light + Dark) */
+.st-pt-root .st-pt-section {
+  border-color: var(--st-ribbon-border);
+}
+.st-pt-root .st-pt-section-title {
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--st-muted);
+}
+.st-pt-root .st-pt-axis-chip {
+  border-radius: 3px;
+  border: 1px solid var(--st-ribbon-border);
+  padding: 2px 6px;
+  transition: background 100ms ease, border-color 100ms ease;
+}
+.st-pt-root .st-pt-axis-chip:hover {
+  background: var(--st-dock-row-hover);
+}
+.st-pt-root .st-pt-btn:focus-visible {
+  outline: 2px solid var(--st-accent, #0078d4);
+  outline-offset: 1px;
+}
+
+/* Asset Manager Light/Dark harmony */
+.st-am-root {
+  color: var(--st-fg);
+  background: var(--st-dock-bg);
+}
+.st-am-topbar,
+.st-am-breadcrumbs,
+.st-am-searchbar {
+  border-color: var(--st-ribbon-border);
+}
+.st-am-tile {
+  border-radius: 4px;
+  transition: background 100ms ease, border-color 100ms ease, box-shadow 100ms ease;
+}
+.st-am-tile:hover {
+  background: var(--st-dock-row-hover);
+}
+.st-am-tile.is-selected,
+.st-am-row.is-selected {
+  border-color: var(--st-accent, #0078d4);
+}
+.st-am-tile-meta {
+  font-variant-numeric: tabular-nums;
+}
+.st-am-row {
+  transition: background 80ms ease;
+}
+.st-am-row:hover {
+  background: var(--st-dock-row-hover);
+}
+.st-am-icon-btn:focus-visible,
+.st-am-btn:focus-visible,
+.st-am-tile:focus-visible {
+  outline: 2px solid var(--st-accent, #0078d4);
+  outline-offset: 1px;
+}
+
+/* Debugger dock Light/Dark polish */
+.st-dock-debugger .st-dbg-tabs {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--st-ribbon-border);
+  background: var(--st-dock-header-bg, var(--st-dock-bg));
+  gap: 1px;
+  padding: 0 4px;
+}
+.st-dock-debugger .st-dbg-tab {
+  position: relative;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--st-muted);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 100ms ease, background 100ms ease, border-color 100ms ease;
+}
+.st-dock-debugger .st-dbg-tab:hover {
+  color: var(--st-fg);
+  background: var(--st-dock-row-hover);
+}
+.st-dock-debugger .st-dbg-tab.is-active {
+  color: var(--st-fg);
+  font-weight: 600;
+  border-bottom-color: var(--st-accent, #0078d4);
+}
+.st-dock-debugger .st-dbg-tab:focus-visible {
+  outline: 2px solid var(--st-accent, #0078d4);
+  outline-offset: -2px;
+}
+.st-dock-debugger .st-dbg-toolbar {
+  border-bottom: 1px solid var(--st-ribbon-border);
+  background: var(--st-dock-bg);
+}
+.st-dock-debugger .st-dbg-body {
+  font-variant-numeric: tabular-nums;
+  background: var(--st-dock-bg);
+  color: var(--st-fg);
+}
+.st-dock-debugger .st-dbg-body .st-util-row {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--st-ribbon-border);
+}
+.st-dock-debugger .st-dbg-body .st-util-row:hover {
+  background: var(--st-dock-row-hover);
+}
+
+/* Script Analysis & utility dock rows polish */
+.st-util-body .st-util-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  font-size: 11px;
+  color: var(--st-fg);
+  border-bottom: 1px solid var(--st-ribbon-border);
+  font-variant-numeric: tabular-nums;
+  transition: background 80ms ease;
+}
+.st-util-body .st-util-row:hover {
+  background: var(--st-dock-row-hover);
+}
+.st-util-body .st-util-row [data-sa-open] {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.st-util-body .st-util-row > span > strong {
+  color: var(--st-fg);
+}
+html[data-studio-theme="dark"] .st-util-body .st-util-row:nth-child(even),
+html[data-studio-theme="dark"] .st-dock-debugger .st-dbg-body .st-util-row:nth-child(even) {
+  background: rgba(255, 255, 255, 0.02);
+}
+html[data-studio-theme="dark"] .st-util-body .st-util-row:hover,
+html[data-studio-theme="dark"] .st-dock-debugger .st-dbg-body .st-util-row:hover {
+  background: var(--st-dock-row-hover);
+}
+`;
+  document.head.appendChild(style);
+}
+
 const mmResizeObservers = new WeakMap<HTMLElement, ResizeObserver>();
 
 function attachMaterialResizeObserver(root: HTMLElement): void {
@@ -3578,6 +3736,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     ribbonAction: 'toggleAssetManagerDockAction',
     status: 'PRESENT',
     open: (c, ctx) => {
+      ensureWave4Styles();
       ctx.toggleUtilityDock?.('asset_manager');
       if (c) {
         renderAssetManagerView(c, toStudioPluginContext(ctx));
@@ -3701,6 +3860,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     ribbonAction: 'toggleScriptAnalysisDockAction',
     status: 'PRESENT',
     open: (c, ctx) => {
+      ensureWave4Styles();
       ctx.toggleUtilityDock?.('script_analysis');
       bindViewContextMenu(c, (ev) => {
         const target = ev.target as HTMLElement | null;
@@ -3731,7 +3891,9 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
       });
     },
     close: (_c, ctx) => ctx.toggleUtilityDock?.(null),
-    refresh: () => {},
+    refresh: () => {
+      ensureWave4Styles();
+    },
   },
   {
     id: 'object_browser',
@@ -3856,7 +4018,10 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-dock-debugger',
     ribbonAction: 'callStackDockWidgetActionV2',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleDebuggerDock?.('callstack'),
+    open: (_c, ctx) => {
+      ensureWave4Styles();
+      ctx.toggleDebuggerDock?.('callstack');
+    },
     close: (_c, ctx) => ctx.toggleDebuggerDock?.(),
     refresh: () => {},
   },
@@ -3869,6 +4034,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     ribbonAction: 'watchDockWidgetActionV2',
     status: 'PRESENT',
     open: (c, ctx) => {
+      ensureWave4Styles();
       ctx.toggleDebuggerDock?.('watch');
       bindViewContextMenu(c, (ev) => {
         const target = ev.target as HTMLElement | null;
@@ -3922,6 +4088,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     ribbonAction: 'breakpointsDockWidgetActionV2',
     status: 'PRESENT',
     open: (c, ctx) => {
+      ensureWave4Styles();
       ctx.toggleDebuggerDock?.('breakpoints');
       bindViewContextMenu(c, (ev) => {
         const target = ev.target as HTMLElement | null;
@@ -3982,7 +4149,10 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-dock-debugger',
     ribbonAction: 'remoteDebugDockWidgetAction',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleDebuggerDock?.('remote'),
+    open: (_c, ctx) => {
+      ensureWave4Styles();
+      ctx.toggleDebuggerDock?.('remote');
+    },
     close: (_c, ctx) => ctx.toggleDebuggerDock?.(),
     refresh: () => {},
   },
@@ -4450,6 +4620,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     notes: '1:1 AlignmentTool.rbxm plugin renderer.',
     open: (c, ctx) => {
       if (!c) return;
+      ensureWave4Styles();
       runPluginCleanup(c);
       const cleanup = renderAlignmentToolView(c, {
         onStatus: (msg) => log(ctx, msg),
@@ -4482,6 +4653,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     notes: '1:1 PlayerEmulator.rbxm plugin renderer.',
     open: (c, ctx) => {
       if (!c) return;
+      ensureWave4Styles();
       runPluginCleanup(c);
       const cleanup = renderPlayerEmulatorView(c, {
         onChange: (state) => {
@@ -4515,6 +4687,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     notes: '1:1 AudioDiscovery.rbxm plugin renderer backed by AudioApiGraph.',
     open: (c, ctx) => {
       if (!c) return;
+      ensureWave4Styles();
       runPluginCleanup(c);
       const cleanup = renderAudioDiscoveryView(c, toPluginEditorContext(ctx));
       pluginCleanupMap.set(c, cleanup);

@@ -4,26 +4,26 @@
 
 .sp-root {
   --sp-bg: var(--st-dock-bg, #ffffff);
-  --sp-title-bg: var(--st-dock-title-bg, #e3e3e3);
-  --sp-title-border: var(--st-dock-title-border, #b6b6b6);
+  --sp-title-bg: var(--st-dock-title-bg, #f5f5f5);
+  --sp-title-border: var(--st-dock-title-border, #d8d8d8);
   --sp-title-fg: var(--st-dock-title-fg, #1e1e1e);
-  --sp-border: var(--st-ribbon-border, #d4d4d4);
-  --sp-row-alt: var(--st-dock-row-alt, #f7f7f7);
+  --sp-border: var(--st-ribbon-border, #d8d8d8);
+  --sp-row-alt: var(--st-dock-row-alt, #f5f5f5);
   --sp-row-hover: var(--st-dock-row-hover, #e8f1fc);
   --sp-row-sel: var(--st-dock-row-sel, #cce2ff);
   --sp-row-sel-fg: var(--st-dock-row-sel-fg, #000000);
   --sp-fg: var(--st-fg, #1f1f1f);
   --sp-muted: var(--st-muted, #61656b);
   --sp-input-bg: var(--st-input-bg, #ffffff);
-  --sp-input-border: var(--st-input-border, #c6c6c6);
+  --sp-input-border: var(--st-input-border, #d8d8d8);
   --sp-input-focus: var(--st-input-focus, #008bea);
   --sp-btn-hover: var(--st-btn-hover, #e5f1fb);
   --sp-accent: var(--st-collab-bg, #008bea);
   --sp-accent-fg: var(--st-collab-fg, #ffffff);
   --sp-font: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
   --sp-mono: var(--st-mono, 'Cascadia Mono', 'Consolas', 'Courier New', monospace);
-  --sp-editor-bg: #fafafa;
-  --sp-editor-gutter-bg: #f0f0f0;
+  --sp-editor-bg: #ffffff;
+  --sp-editor-gutter-bg: #f5f5f5;
   --sp-editor-line-hi: rgba(0, 139, 234, 0.11);
   --sp-warn-fg: #9a5b00;
   --sp-warn-bg: rgba(245, 166, 35, 0.12);
@@ -37,6 +37,7 @@
   --sp-badge-bin-fg: #9a4a00;
   --sp-badge-bin-border: #ffcc80;
 
+  color-scheme: light;
   display: grid;
   grid-template-columns: minmax(360px, 1fr) minmax(290px, 360px);
   grid-template-rows: minmax(0, 1fr);
@@ -53,36 +54,38 @@
   overflow: hidden;
 }
 
-html[data-studio-theme="dark"] .sp-root {
+html[data-studio-theme="dark"] .sp-root,
+.sp-root[data-theme="dark"] {
   --sp-bg: var(--st-dock-bg, #2e2e2e);
-  --sp-title-bg: var(--st-dock-title-bg, #353535);
-  --sp-title-border: var(--st-dock-title-border, #222222);
-  --sp-title-fg: var(--st-dock-title-fg, #d4d4d4);
+  --sp-title-bg: var(--st-dock-title-bg, #252525);
+  --sp-title-border: var(--st-dock-title-border, #3c3c3c);
+  --sp-title-fg: var(--st-dock-title-fg, #e0e0e0);
   --sp-border: var(--st-ribbon-border, #3c3c3c);
-  --sp-row-alt: var(--st-dock-row-alt, #282828);
-  --sp-row-hover: var(--st-dock-row-hover, #383838);
+  --sp-row-alt: var(--st-dock-row-alt, #252525);
+  --sp-row-hover: var(--st-dock-row-hover, #3c3c3c);
   --sp-row-sel: var(--st-dock-row-sel, #0b5a9d);
   --sp-row-sel-fg: var(--st-dock-row-sel-fg, #ffffff);
   --sp-fg: var(--st-fg, #e0e0e0);
-  --sp-muted: var(--st-muted, #a0a0a0);
+  --sp-muted: var(--st-muted, #a8a8a8);
   --sp-input-bg: var(--st-input-bg, #252525);
-  --sp-input-border: var(--st-input-border, #4a4a4a);
+  --sp-input-border: var(--st-input-border, #3c3c3c);
   --sp-input-focus: var(--st-input-focus, #35b5ff);
-  --sp-btn-hover: var(--st-btn-hover, #3a3a3a);
-  --sp-editor-bg: #1e1e1e;
-  --sp-editor-gutter-bg: #252525;
+  --sp-btn-hover: var(--st-btn-hover, #3c3c3c);
+  --sp-editor-bg: #252525;
+  --sp-editor-gutter-bg: #2e2e2e;
   --sp-editor-line-hi: rgba(53, 181, 255, 0.14);
-  --sp-warn-fg: #ffb74d;
-  --sp-warn-bg: rgba(255, 183, 77, 0.12);
-  --sp-err-fg: #ef6c6c;
-  --sp-err-bg: rgba(239, 108, 108, 0.14);
-  --sp-info-fg: #64b5f6;
+  --sp-warn-fg: #ffbe5c;
+  --sp-warn-bg: rgba(255, 190, 92, 0.13);
+  --sp-err-fg: #ff7a7a;
+  --sp-err-bg: rgba(255, 122, 122, 0.14);
+  --sp-info-fg: #72c0ff;
   --sp-badge-src-bg: #12344d;
   --sp-badge-src-fg: #7cc7ff;
   --sp-badge-src-border: #1e5f8f;
   --sp-badge-bin-bg: #472d0b;
   --sp-badge-bin-fg: #ffca7a;
   --sp-badge-bin-border: #8a5614;
+  color-scheme: dark;
 }
 
 .sp-root *,
@@ -185,8 +188,13 @@ html[data-studio-theme="dark"] .sp-root {
   border-radius: 2px;
   background: var(--sp-input-bg);
   color: var(--sp-fg);
+  font-family: inherit;
   font-size: 11.5px;
   outline: none;
+}
+
+.sp-search-input::placeholder {
+  color: var(--sp-muted);
 }
 
 .sp-search-input:focus {
@@ -200,6 +208,7 @@ html[data-studio-theme="dark"] .sp-root {
   border-radius: 2px;
   background: var(--sp-input-bg);
   color: var(--sp-fg);
+  font-family: inherit;
   font-size: 11px;
   cursor: pointer;
   display: inline-flex;
@@ -207,6 +216,13 @@ html[data-studio-theme="dark"] .sp-root {
   justify-content: center;
   gap: 4px;
   white-space: nowrap;
+}
+
+.sp-btn:focus-visible,
+.sp-exp-toggle:focus-visible,
+.sp-prop-group-hdr:focus-visible {
+  outline: 1px solid var(--sp-input-focus);
+  outline-offset: -1px;
 }
 
 .sp-btn:hover {
@@ -446,8 +462,14 @@ html[data-studio-theme="dark"] .sp-root {
   border-radius: 2px;
   background: transparent;
   color: var(--sp-fg);
+  font-family: inherit;
   font-size: 11.5px;
   outline: none;
+}
+
+.sp-prop-select option {
+  background: var(--sp-input-bg);
+  color: var(--sp-fg);
 }
 
 .sp-prop-input:hover,

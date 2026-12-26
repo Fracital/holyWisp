@@ -1993,8 +1993,8 @@ static int match_rewrite_path(const roblox_web_state *st, const char *path, size
 	}
 	if (strncasecmp(path, "/assetdelivery/", 15) == 0) {
 		const char *rest = path + 14;
-		if (strcasecmp(rest, "/asset") == 0 || strcasecmp(rest, "/asset/") == 0 ||
-		    strcasecmp(rest, "/v1/asset") == 0 || strcasecmp(rest, "/v1/asset/") == 0) {
+		if (strcasecmp(rest, "/asset") == 0 || strcasecmp(rest, "/asset/") == 0 || strcasecmp(rest, "/v1/asset") == 0 ||
+		    strcasecmp(rest, "/v1/asset/") == 0) {
 			rest = "/v1/asset/";
 		}
 		for (size_t i = 0; i < RW_RULE_COUNT; i++) {

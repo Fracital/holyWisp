@@ -2427,10 +2427,10 @@ export function createStudioWebGLViewport(
   let dirty = true;
   let orbitDragging = false;
   let rightMouseDown = false;
+  let rightMouseDownAt = 0;
   let rightMouseStartX = 0;
   let rightMouseStartY = 0;
   let rightMouseDragged = false;
-  let suppressNextContextMenu = false;
   let skyInflight = 0;
   let pivotInflight = 0;
   let hoveredPivot = false;
@@ -4170,10 +4170,10 @@ export function createStudioWebGLViewport(
       orbitDragging = true;
       if (ev.button === 2) {
         rightMouseDown = true;
+        rightMouseDownAt = Date.now();
         rightMouseStartX = ev.clientX;
         rightMouseStartY = ev.clientY;
         rightMouseDragged = false;
-        suppressNextContextMenu = false;
       }
       markDirty();
       return;
@@ -4373,7 +4373,7 @@ export function createStudioWebGLViewport(
       return;
     }
     if (orbitDragging) {
-      if (rightMouseDown && !rightMouseDragged && Math.hypot(ev.clientX - rightMouseStartX, ev.clientY - rightMouseStartY) >= 4) {
+      if (rightMouseDown && !rightMouseDragged && Math.hypot(ev.clientX - rightMouseStartX, ev.clientY - rightMouseStartY) >= 3) {
         rightMouseDragged = true;
       }
       markDirty();
@@ -4740,9 +4740,26 @@ export function createStudioWebGLViewport(
     if (orbitDragging && (ev.button === 1 || ev.button === 2)) {
       orbitDragging = false;
       if (ev.button === 2) {
-        if (rightMouseDragged) suppressNextContextMenu = true;
+        const shouldOpenContextMenu =
+          rightMouseDown &&
+          !rightMouseDragged &&
+          heldNavKeys.size === 0 &&
+          rightMouseDownAt > 0 &&
+          Date.now() - rightMouseDownAt < 350 &&
+          Boolean(callbacks.onContextMenu) &&
+          lastState?.screen === 1;
         rightMouseDown = false;
+        rightMouseDownAt = 0;
         rightMouseDragged = false;
+        if (shouldOpenContextMenu) {
+          const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, false);
+          callbacks.onContextMenu?.({
+            x: ev.clientX,
+            y: ev.clientY,
+            hitId: hitPart ? hitPart.id : null,
+            items: VIEWPORT_RIGHT_CLICK_MENU,
+          });
+        }
       }
       markDirty();
     }
@@ -4818,25 +4835,14 @@ export function createStudioWebGLViewport(
 
   const onContextMenu = (ev: MouseEvent) => {
     ev.preventDefault();
-    const wasDragged = suppressNextContextMenu || rightMouseDragged;
-    suppressNextContextMenu = false;
-    if (wasDragged) return;
-    if (!callbacks.onContextMenu) return;
-    if (!lastState || lastState.screen !== 1) return;
-    const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, true);
-    callbacks.onContextMenu({
-      x: ev.clientX,
-      y: ev.clientY,
-      hitId: hitPart ? hitPart.id : null,
-      items: VIEWPORT_RIGHT_CLICK_MENU,
-    });
+    return;
   };
 
   const abortActiveDrags = () => {
     orbitDragging = false;
     rightMouseDown = false;
+    rightMouseDownAt = 0;
     rightMouseDragged = false;
-    suppressNextContextMenu = false;
     viewSelectorDrag = null;
     terrainBrushPainting = false;
     terrainFlattenTargetY = undefined;
@@ -4868,6 +4874,7 @@ export function createStudioWebGLViewport(
     const k = ev.key.toLowerCase();
     if (NAV_KEYS.has(k)) {
       heldNavKeys.add(k);
+      if (rightMouseDown) rightMouseDragged = true;
       markDirty();
     }
   };

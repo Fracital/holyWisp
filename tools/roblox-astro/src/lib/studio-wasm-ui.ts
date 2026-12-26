@@ -271,15 +271,70 @@ interface StudioUiState {
 }
 
 /* ---- Real extracted Roblox Studio 0.578 PNG icons & ClassImages.PNG sprites ---- */
+const NO_DARK_ICON_FILES = new Set<string>([
+  'file_about.png',
+  'file_publishas.png',
+  'file_shortcuts.png',
+  'ribbon_avatarsettings_32.png',
+  'ribbon_character_32.png',
+  'ribbon_checkbox_checked_16.png',
+  'ribbon_checkbox_off_16.png',
+  'ribbon_collisions_16.png',
+  'ribbon_collisions_32.png',
+  'ribbon_draggermode_16.png',
+  'ribbon_draggermode_32.png',
+  'ribbon_grid_16_16.png',
+  'ribbon_grid_2_16.png',
+  'ribbon_grid_4_16.png',
+  'ribbon_import_16.png',
+  'ribbon_joinsurfaces_16.png',
+  'ribbon_joinsurfaces_32.png',
+  'ribbon_layout_manager_32.png',
+  'ribbon_material_manager_32.png',
+  'ribbon_pivot_snap_16.png',
+  'ribbon_remote_debugger_16.png',
+  'ribbon_snap_move_16.png',
+  'ribbon_snap_rotate_16.png',
+  'ribbon_stats_16.png',
+  'ribbon_stats_network_16.png',
+  'ribbon_stats_physics_16.png',
+  'ribbon_stats_render_16.png',
+  'ribbon_stats_summary_16.png',
+]);
+
+function themedStudioIconUrl(src: string, isDark: boolean): string {
+  const qIdx = src.indexOf('?');
+  const path = qIdx >= 0 ? src.slice(0, qIdx) : src;
+  const query = qIdx >= 0 ? src.slice(qIdx) : '';
+  const m = /^\/studio-icons\/(?:dark\/)?((?:ctx|file|qab|ribbon)_.+\.png)$/.exec(path);
+  if (!m) return src;
+  const file = m[1];
+  if (isDark && !NO_DARK_ICON_FILES.has(file)) {
+    return `/studio-icons/dark/${file}${query}`;
+  }
+  return `/studio-icons/${file}${query}`;
+}
+
+function syncThemedStudioIcons(isDark: boolean): void {
+  const imgs = document.querySelectorAll<HTMLImageElement>('img[src*="/studio-icons/"]');
+  for (const img of imgs) {
+    const raw = img.getAttribute('src') || '';
+    const next = themedStudioIconUrl(raw, isDark);
+    if (next !== raw) img.setAttribute('src', next);
+  }
+}
+
 function bustStudioIconUrl(src: string): string {
   if (
     !src.includes('?') &&
     src.endsWith('.png') &&
     (src.startsWith('/studio-icons/ribbon_') ||
       src.startsWith('/studio-icons/qab_') ||
-      src.startsWith('/studio-icons/file_'))
+      src.startsWith('/studio-icons/file_') ||
+      src.startsWith('/studio-icons/ctx_') ||
+      src.startsWith('/studio-icons/dark/'))
   ) {
-    return `${src}?v=5`;
+    return `${src}?v=6`;
   }
   return src;
 }
@@ -288,7 +343,9 @@ function imgIcon(src: string | undefined, size: number, cls = ''): string {
   if (!src) {
     return `<span class="st-rib-icon-fallback" aria-hidden="true"></span>`;
   }
-  return `<img src="${bustStudioIconUrl(src)}" width="${size}" height="${size}" alt="" draggable="false"${cls ? ` class="${cls}"` : ''} />`;
+  const isDark = typeof document !== 'undefined' && document.documentElement.dataset.studioTheme === 'dark';
+  const resolved = bustStudioIconUrl(themedStudioIconUrl(src, isDark));
+  return `<img src="${resolved}" width="${size}" height="${size}" alt="" draggable="false"${cls ? ` class="${cls}"` : ''} />`;
 }
 
 const CLASS_IMAGE_INDICES_LOWER: Record<string, number> = Object.fromEntries(
@@ -843,6 +900,7 @@ export function bootStudioWasmUi(): void {
   let draggerModePhysical = false;
   let lockModeActive = false;
   const lockedPartIds = new Set<number>();
+  const autoLockedBaseplateIds = new Set<number>();
   let pivotEditActive = false;
   let pivotSnapActive = false;
   let audioMuted = false;
@@ -2026,6 +2084,14 @@ export function bootStudioWasmUi(): void {
     } catch {
       return state;
     }
+    if (Array.isArray(state?.parts)) {
+      for (const p of state.parts) {
+        if (p && p.name === 'Baseplate' && !autoLockedBaseplateIds.has(p.id)) {
+          autoLockedBaseplateIds.add(p.id);
+          lockedPartIds.add(p.id);
+        }
+      }
+    }
     const theme = state.theme === 'dark' ? 'dark' : 'light';
     if (document.documentElement.dataset.studioTheme !== theme) {
       document.documentElement.dataset.studioTheme = theme;
@@ -2140,7 +2206,10 @@ export function bootStudioWasmUi(): void {
                 <button type="button" class="st-dock-close" data-close-dock="output" title="Close Output"><img class="st-dock-close-img" src="/studio-icons/shared_close.png" width="12" height="12" alt="" draggable="false" /></button>
               </div>
               <div class="st-output-toolbar" id="st-output-toolbar">
-                <input type="search" class="st-output-filter" id="st-output-filter" placeholder="Filter" autocomplete="off" aria-label="Filter Output" />
+                <div class="st-output-filter-wrap">
+                  <img class="st-output-filter-icon" src="/studio-icons/shared_search.png" width="12" height="12" alt="" draggable="false" />
+                  <input type="search" class="st-output-filter" id="st-output-filter" placeholder="Filter" autocomplete="off" aria-label="Filter Output" />
+                </div>
                 <div class="st-output-dd-wrap">
                   <button type="button" class="st-output-dd-btn" id="st-output-msg-btn" aria-haspopup="menu" aria-expanded="false" title="Filter message types">
                     <span id="st-output-msg-label">All Messages</span>
@@ -2304,10 +2373,12 @@ export function bootStudioWasmUi(): void {
 
       /* Properties panel overhaul widgets */
       .st-prop-filter-bar { padding: 3px 6px; height: 30px; box-sizing: border-box; border-bottom: 1px solid var(--st-ribbon-border); background: var(--st-dock-bg); display: flex; align-items: center; }
-      .st-prop-filter-input { width: 100%; height: 22px; padding: 0 8px; border: 1px solid var(--st-input-border); border-radius: 3px; background: var(--st-input-bg); color: var(--st-fg); font-size: 12.5px; box-sizing: border-box; }
-      .st-prop-cat-btn { width: 100%; border: 0; text-align: left; cursor: pointer; display: flex; align-items: center; gap: 5px; height: 23px; padding: 0 6px; font-size: 12.5px; }
+      .st-prop-filter-input { width: 100%; height: 22px; padding: 0 8px; border: 1px solid var(--st-input-border); border-radius: 3px; background: var(--st-input-bg); color: var(--st-fg); font-size: 12px; outline: none; box-sizing: border-box; }
+      .st-prop-filter-input:focus { border-color: var(--st-input-focus); }
+      .st-prop-cat-btn { width: 100%; border: 0; text-align: left; cursor: pointer; display: flex; align-items: center; gap: 5px; height: 23px; padding: 0 6px; font-size: 12px; }
       .st-prop-readonly { color: var(--st-muted); font-style: italic; font-size: 12px; padding: 0 4px; line-height: 20px; user-select: text; cursor: default; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .st-prop-select { width: 100%; height: 20px; border: 1px solid var(--st-input-border); border-radius: 2px; background: var(--st-input-bg); color: var(--st-fg); font-size: 12px; padding: 0 4px; box-sizing: border-box; }
+      .st-prop-select { width: 100%; height: 20px; border: 1px solid var(--st-input-border); border-radius: 2px; background: var(--st-input-bg); color: var(--st-fg); font-size: 12px; padding: 0 4px; outline: none; white-space: nowrap; box-sizing: border-box; }
+      .st-prop-select:focus { border-color: var(--st-input-focus); }
       .st-prop-color-row { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
       .st-prop-swatch-btn { width: 20px; height: 20px; flex: 0 0 20px; padding: 1px; border: 1px solid var(--st-input-border); border-radius: 2px; background: var(--st-input-bg); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
       .st-prop-swatch-btn > span { width: 100%; height: 100%; display: block; border-radius: 1px; }
@@ -2734,9 +2805,15 @@ export function bootStudioWasmUi(): void {
       const btn = document.createElement('div');
       btn.className = `st-doctab${activeDocTab === tab.id ? ' is-active' : ''}${tab.dirty ? ' is-dirty' : ''}`;
       btn.dataset.scriptTabId = String(tab.id);
-      const iconKey = tab.className === 'LocalScript' ? 'localscript' : tab.className === 'ModuleScript' ? 'modulescript' : 'script';
+      const iconClass =
+        tab.className === 'LocalScript' || tab.className === 'ModuleScript' || tab.className === 'Script'
+          ? tab.className
+          : 'Script';
+      const iconKey =
+        iconClass === 'LocalScript' ? 'localscript' : iconClass === 'ModuleScript' ? 'modulescript' : 'script';
+      btn.title = `${tab.name} (${iconClass})`;
       const dirtyHtml = tab.dirty ? `<span class="st-doctab-dirty" title="Unsaved changes"></span>` : '';
-      btn.innerHTML = `${classSpriteHtml(tab.className, iconKey, 'st-doctab-icon')}<span class="st-doctab-title">${escapeHtml(tab.name)}</span>${dirtyHtml}<button type="button" class="st-doctab-close" data-close-script-tab="${tab.id}" title="Close Script"><img class="st-doctab-close-img" src="/studio-icons/shared_close.png" width="10" height="10" alt="" draggable="false" /></button>`;
+      btn.innerHTML = `${classSpriteHtml(iconClass, iconKey, 'st-doctab-icon')}<span class="st-doctab-title">${escapeHtml(tab.name)}</span>${dirtyHtml}<button type="button" class="st-doctab-close" data-close-script-tab="${tab.id}" title="Close Script"><img class="st-doctab-close-img" src="/studio-icons/shared_close.png" width="10" height="10" alt="" draggable="false" /></button>`;
       docStripEl.insertBefore(btn, docStripSpacer);
     }
     const showingScript = activeDocTab !== 'place';
@@ -5154,15 +5231,15 @@ export function bootStudioWasmUi(): void {
       fileMenuLayer.innerHTML = '';
       return;
     }
-    const items: { label: string; icon: string; cmd: string; sep?: boolean }[] = [
-      { label: 'New', icon: imgIcon(ICON_MAP.fileMenu.new, 16), cmd: 'new' },
-      { label: 'Open from File...', icon: imgIcon(ICON_MAP.fileMenu.openFile, 16), cmd: 'open_file' },
+    const items: { label: string; icon: string; cmd: string; shortcut?: string; sep?: boolean }[] = [
+      { label: 'New', icon: imgIcon(ICON_MAP.fileMenu.new, 16), cmd: 'new', shortcut: 'Ctrl+N' },
+      { label: 'Open from File...', icon: imgIcon(ICON_MAP.fileMenu.openFile, 16), cmd: 'open_file', shortcut: 'Ctrl+O' },
       { label: 'Open from Roblox...', icon: imgIcon(ICON_MAP.fileMenu.openRoblox, 16), cmd: 'open_roblox', sep: true },
-      { label: 'Save to File', icon: imgIcon(ICON_MAP.fileMenu.save, 16), cmd: 'save_file' },
-      { label: 'Save to File As...', icon: imgIcon(ICON_MAP.fileMenu.saveAs, 16), cmd: 'save_as' },
-      { label: 'Publish to Roblox', icon: imgIcon(ICON_MAP.fileMenu.publish, 16), cmd: 'publish', sep: true },
+      { label: 'Save to File', icon: imgIcon(ICON_MAP.fileMenu.save, 16), cmd: 'save_file', shortcut: 'Ctrl+S' },
+      { label: 'Save to File As...', icon: imgIcon(ICON_MAP.fileMenu.saveAs, 16), cmd: 'save_as', shortcut: 'Ctrl+Shift+S' },
+      { label: 'Publish to Roblox', icon: imgIcon(ICON_MAP.fileMenu.publish, 16), cmd: 'publish', shortcut: 'Alt+P', sep: true },
       { label: 'Game Settings', icon: imgIcon(ICON_MAP.fileMenu.gameSettings, 16), cmd: 'game_settings' },
-      { label: 'Studio Settings', icon: imgIcon(ICON_MAP.fileMenu.studioSettings, 16), cmd: 'studio_settings' },
+      { label: 'Studio Settings', icon: imgIcon(ICON_MAP.fileMenu.studioSettings, 16), cmd: 'studio_settings', shortcut: 'Alt+S' },
       { label: 'Customize Shortcuts', icon: imgIcon(ICON_MAP.fileMenu.shortcuts, 16), cmd: 'customize_shortcuts' },
       { label: 'Manage Plugins', icon: imgIcon(ICON_MAP.fileMenu.plugins, 16), cmd: 'manage_plugins', sep: true },
       { label: 'About Roblox Studio', icon: imgIcon(ICON_MAP.fileMenu.about, 16), cmd: 'about_studio' },
@@ -5172,7 +5249,7 @@ export function bootStudioWasmUi(): void {
         ? st.recent
             .map(
               (r) =>
-                `<button type="button" class="st-fm-recent-item" data-fm-recent="${escapeHtml(r)}">${classSpriteHtml('Part', 'part', 'st-class-sprite')}<span>${escapeHtml(r)}</span></button>`,
+                `<button type="button" class="st-fm-recent-item" data-fm-recent="${escapeHtml(r)}"><span class="st-fm-icon">${classSpriteHtml('Part', 'part', 'st-class-sprite')}</span><span class="st-fm-label">${escapeHtml(r)}</span></button>`,
             )
             .join('')
         : '<div class="st-fm-recent-empty">No recent places yet.</div>';
@@ -5185,7 +5262,7 @@ export function bootStudioWasmUi(): void {
             ${items
               .map(
                 (it) =>
-                  `<button type="button" class="st-fm-item" data-fm-cmd="${it.cmd}">${it.icon}<span>${escapeHtml(it.label)}</span></button>${it.sep ? '<div class="st-fm-sep"></div>' : ''}`,
+                  `<button type="button" class="st-fm-item" role="menuitem" data-fm-cmd="${it.cmd}"><span class="st-fm-icon">${it.icon}</span><span class="st-fm-label">${escapeHtml(it.label)}</span>${it.shortcut ? `<span class="st-fm-shortcut">${escapeHtml(it.shortcut)}</span>` : ''}</button>${it.sep ? '<div class="st-fm-sep"></div>' : ''}`,
               )
               .join('')}
           </div>
@@ -5196,11 +5273,13 @@ export function bootStudioWasmUi(): void {
           </div>
         </div>
         <div class="st-file-menu-footer">
-          <button type="button" class="st-fm-exit" data-fm-cmd="exit">${imgIcon(ICON_MAP.fileMenu.exit, 16)}<span>Exit</span></button>
+          <button type="button" class="st-fm-exit" role="menuitem" data-fm-cmd="exit"><span class="st-fm-icon">${imgIcon(ICON_MAP.fileMenu.exit, 16)}</span><span class="st-fm-label">Exit</span></button>
         </div>
       </div>
     `;
     fileMenuLayer.hidden = false;
+    fileMenuLayer.querySelector('.st-file-menu')?.addEventListener('contextmenu', (ev) => ev.preventDefault());
+    fileMenuLayer.querySelector('#st-fm-backdrop')?.addEventListener('contextmenu', (ev) => ev.preventDefault());
 
     document.getElementById('st-fm-backdrop')?.addEventListener('click', () => {
       dispatchEvent(1, 0, '0');
@@ -5291,19 +5370,28 @@ export function bootStudioWasmUi(): void {
       return;
     }
     const nextTheme = st.theme === 'dark' ? 'Light' : 'Dark';
+    const userName = st.user || 'Creator';
     accountMenuLayer.innerHTML = `
       <div class="st-file-menu-backdrop" id="st-acc-backdrop"></div>
-      <div class="st-account-menu" role="menu">
-        <div class="st-account-header">Signed in as <strong>${escapeHtml(st.user || 'Creator')}</strong></div>
-        <button type="button" class="st-account-item" id="st-acc-theme">Switch to ${nextTheme} Theme</button>
-        <button type="button" class="st-account-item" id="st-acc-settings">Studio Settings</button>
+      <div class="st-account-menu" role="menu" aria-label="Account Menu">
+        <div class="st-account-header">
+          <img class="st-account-avatar" src="/studio-icons/shared_default_user.png" width="20" height="20" alt="" draggable="false" />
+          <div class="st-account-header-text">
+            <span class="st-account-name">${escapeHtml(userName)}</span>
+            <span class="st-account-sub">Roblox Studio 0.578</span>
+          </div>
+        </div>
+        <button type="button" class="st-account-item" role="menuitem" id="st-acc-theme"><span class="st-account-icon">${imgIcon(ICON_MAP.fileMenu.about, 14)}</span><span class="st-account-label">Switch to ${nextTheme} Theme</span></button>
+        <button type="button" class="st-account-item" role="menuitem" id="st-acc-settings"><span class="st-account-icon">${imgIcon(ICON_MAP.fileMenu.studioSettings, 14)}</span><span class="st-account-label">Studio Settings</span></button>
         <div class="st-account-sep"></div>
-        <a class="st-account-item" href="/studioc">C++ Recomp (/studioc)</a>
-        <a class="st-account-item" href="/studiowin">Windows HLE (/studiowin)</a>
-        <a class="st-account-item" href="/studiomac">macOS Studio (/studiomac)</a>
+        <a class="st-account-item" role="menuitem" href="/studioc"><span class="st-account-icon"></span><span class="st-account-label">C++ Recomp (/studioc)</span></a>
+        <a class="st-account-item" role="menuitem" href="/studiowin"><span class="st-account-icon"></span><span class="st-account-label">Windows HLE (/studiowin)</span></a>
+        <a class="st-account-item" role="menuitem" href="/studiomac"><span class="st-account-icon"></span><span class="st-account-label">macOS Studio (/studiomac)</span></a>
       </div>
     `;
     accountMenuLayer.hidden = false;
+    accountMenuLayer.querySelector('.st-account-menu')?.addEventListener('contextmenu', (ev) => ev.preventDefault());
+    accountMenuLayer.querySelector('#st-acc-backdrop')?.addEventListener('contextmenu', (ev) => ev.preventDefault());
     document.getElementById('st-acc-backdrop')?.addEventListener('click', () => dispatchEvent(2, 0, '0'));
     document.getElementById('st-acc-theme')?.addEventListener('click', () => {
       const nextDark = st.theme !== 'dark';
@@ -6708,33 +6796,33 @@ export function bootStudioWasmUi(): void {
       tooltip: `Insert ${cls} into selected part`,
       icon16:
         cls === 'Attachment'
-          ? ICON_MAP.ribbon.createAttachmentAction?.icon16 || '/studio-icons/ribbon_part_block_16.png'
+          ? ICON_MAP.ribbon.createAttachmentAction?.icon16 || '/studio-icons/ribbon_attachment_16.png'
           : `/studio-icons/constraints/${cls}.png`,
       insertClass: cls,
     })),
     toggleUIMenuAction: [
-      'ScreenGui',
-      'Frame',
-      'TextLabel',
-      'TextButton',
-      'ImageLabel',
-      'ImageButton',
-      'ScrollingFrame',
-      'UIListLayout',
-      'UICorner',
-    ].map((cls) => ({
+      { cls: 'ScreenGui', icon: '/studio-icons/ribbon_ui_16.png' },
+      { cls: 'Frame', icon: '/studio-icons/ribbon_frame_16.png' },
+      { cls: 'TextLabel', icon: '/studio-icons/ribbon_textlabel_16.png' },
+      { cls: 'TextButton', icon: '/studio-icons/ribbon_textbutton_16.png' },
+      { cls: 'ImageLabel', icon: '/studio-icons/ribbon_imagelabel_16.png' },
+      { cls: 'ImageButton', icon: '/studio-icons/ribbon_imagebutton_16.png' },
+      { cls: 'ScrollingFrame', icon: '/studio-icons/ribbon_scrollingframe_16.png' },
+      { cls: 'UIListLayout', icon: '/studio-icons/ribbon_ui_16.png' },
+      { cls: 'UICorner', icon: '/studio-icons/ribbon_ui_16.png' },
+    ].map(({ cls, icon }) => ({
       name: `insert_${cls}`,
       label: cls,
       value: cls,
       tooltip: `Insert ${cls} into StarterGui or selected container`,
-      icon16: ICON_MAP.ribbon.toggleUIMenuAction?.icon16 || '/studio-icons/ribbon_part_block_16.png',
+      icon16: icon,
       insertClass: cls,
     })),
     selectionRenderModeGroup: SELECTION_RENDER_MODES.map((m) => ({
       name: m.actionName,
       label: m.label,
       tooltip: m.tooltip,
-      icon16: ICON_MAP.ribbon.selectionRenderModeGroup?.icon16 || '/studio-icons/ribbon_part_block_16.png',
+      icon16: ICON_MAP.ribbon.selectionRenderModeGroup?.icon16 || '/studio-icons/ribbon_showboundingboxes_16.png',
       selectionStyle: m.id,
     })),
     serverMode: [
@@ -6847,6 +6935,7 @@ export function bootStudioWasmUi(): void {
     menu.style.gap = '1px';
     menu.style.maxHeight = '320px';
     menu.style.overflowY = 'auto';
+    menu.addEventListener('contextmenu', (ev) => ev.preventDefault());
 
     const items = RIBBON_SPLIT_MENUS[menuKey];
     const anchorVerb = Number(anchorEl.dataset.splitVerb || 0);
@@ -6875,7 +6964,7 @@ export function bootStudioWasmUi(): void {
         menuKey !== 'createConstraintAction'
           ? classSpriteHtml(def.insertClass, '', 'st-exp-icon')
           : imgIcon(def.icon16, 16);
-      item.innerHTML = `${itemIcon}<span>${escapeHtml(def.label)}</span>`;
+      item.innerHTML = `<span class="st-play-dd-icon">${itemIcon}</span><span class="st-play-dd-label">${escapeHtml(def.label)}</span>`;
       item.addEventListener('click', (ev) => {
         ev.stopPropagation();
         closeRibbonSplitMenu();
@@ -6952,6 +7041,9 @@ export function bootStudioWasmUi(): void {
     }
 
     document.body.appendChild(menu);
+    const mw = menu.offsetWidth || 168;
+    const clampedLeft = Math.max(4, Math.min(window.innerWidth - mw - 6, Math.round(r.left)));
+    menu.style.left = `${clampedLeft}px`;
     ribbonSplitMenuEl = menu;
     anchorEl.setAttribute('aria-expanded', 'true');
   }
@@ -9752,13 +9844,13 @@ export function bootStudioWasmUi(): void {
 
       if (playMode || f.readOnly || f.kind === 'readonly') {
         const displayVal = f.kind === 'boolean' ? (val ? 'true' : 'false') : String(val);
-        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><span class="st-prop-readonly" data-prop-readonly="true" aria-readonly="true" title="Read-only${playMode ? ' during Play' : ''}">${escapeHtml(displayVal)}</span></div></div>`;
+        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val"><span class="st-prop-readonly" data-prop-readonly="true" aria-readonly="true" title="Read-only${playMode ? ' during Play' : ''}">${escapeHtml(displayVal)}</span></div></div>`;
       }
 
       if (f.kind === 'color3') {
         const hex = typeof val === 'string' && parseHexColor(val) ? val : '#a3a2a5';
         const swBg = isMixed ? 'linear-gradient(135deg,#888 50%,#ccc 50%)' : hex;
-        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><div class="st-prop-color-row"><button type="button" class="st-prop-swatch-btn" data-prop-color-btn="${escapeHtml(f.key)}" title="Open Color Picker"><span style="background:${swBg}"></span></button><input type="text" class="st-prop-input st-prop-hex-input" data-prop-hex="${escapeHtml(f.key)}" value="${isMixed ? '' : escapeHtml(hex)}"${ph || ' placeholder="#RRGGBB"'} aria-label="${escapeHtml(f.label)} hex" /></div></div></div>`;
+        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val"><div class="st-prop-color-row"><button type="button" class="st-prop-swatch-btn" data-prop-color-btn="${escapeHtml(f.key)}" title="Open Color Picker"><span style="background:${swBg}"></span></button><input type="text" class="st-prop-input st-prop-hex-input" data-prop-hex="${escapeHtml(f.key)}" value="${isMixed ? '' : escapeHtml(hex)}"${ph || ' placeholder="#RRGGBB"'} aria-label="${escapeHtml(f.label)} hex" /></div></div></div>`;
       }
 
       if (f.kind === 'material' || f.kind === 'enum') {
@@ -9766,12 +9858,12 @@ export function bootStudioWasmUi(): void {
         const cur = String(val || opts[0] || '');
         const optsHtml = (isMixed ? `<option value="" selected>(mixed)</option>` : '') +
           opts.map((o) => `<option value="${escapeHtml(o)}"${!isMixed && o === cur ? ' selected' : ''}>${escapeHtml(o)}</option>`).join('');
-        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><select class="st-prop-select" data-prop-enum="${escapeHtml(f.key)}" aria-label="${escapeHtml(f.label)}">${optsHtml}</select></div></div>`;
+        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val"><select class="st-prop-select" data-prop-enum="${escapeHtml(f.key)}" aria-label="${escapeHtml(f.label)}">${optsHtml}</select></div></div>`;
       }
 
       if (f.kind === 'boolean') {
         const checked = !isMixed && Boolean(val);
-        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><input type="checkbox" data-prop-bool="${escapeHtml(f.key)}"${checked ? ' checked' : ''}${isMixed ? ' data-mixed="1"' : ''} aria-label="${escapeHtml(f.label)}" />${isMixed ? '<span style="opacity:0.7">(mixed)</span>' : ''}</div></div>`;
+        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val"><input type="checkbox" data-prop-bool="${escapeHtml(f.key)}"${checked ? ' checked' : ''}${isMixed ? ' data-mixed="1"' : ''} aria-label="${escapeHtml(f.label)}" />${isMixed ? '<span style="opacity:0.7">(mixed)</span>' : ''}</div></div>`;
       }
 
       if (f.kind === 'number') {
@@ -9781,16 +9873,16 @@ export function bootStudioWasmUi(): void {
         const step = f.step ?? 0.1;
         const disp = isMixed ? '' : Number.isInteger(step) ? String(Math.round(num)) : num.toFixed(2);
         if (f.slider) {
-          return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val" style="display:flex;align-items:center;gap:4px"><input type="range" data-prop-range="${escapeHtml(f.key)}" min="${min}" max="${max}" step="${step}" value="${num.toFixed(2)}" style="flex:1;min-width:44px" /><input type="text" inputmode="decimal" class="st-prop-input" data-prop-num="${escapeHtml(f.key)}" data-min="${min}" data-max="${max}" value="${disp}"${ph} style="width:52px" aria-label="${escapeHtml(f.label)}" /></div></div>`;
+          return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val" style="display:flex;align-items:center;gap:4px"><input type="range" data-prop-range="${escapeHtml(f.key)}" min="${min}" max="${max}" step="${step}" value="${num.toFixed(2)}" style="flex:1;min-width:44px" /><input type="text" inputmode="decimal" class="st-prop-input" data-prop-num="${escapeHtml(f.key)}" data-min="${min}" data-max="${max}" value="${disp}"${ph} style="width:52px" aria-label="${escapeHtml(f.label)}" /></div></div>`;
         }
-        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><input type="text" inputmode="decimal" class="st-prop-input" data-prop-num="${escapeHtml(f.key)}" data-min="${min}" data-max="${max}" value="${disp}"${ph} aria-label="${escapeHtml(f.label)}" /></div></div>`;
+        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val"><input type="text" inputmode="decimal" class="st-prop-input" data-prop-num="${escapeHtml(f.key)}" data-min="${min}" data-max="${max}" value="${disp}"${ph} aria-label="${escapeHtml(f.label)}" /></div></div>`;
       }
 
       if (f.kind === 'numberRange') {
         const pair = Array.isArray(val) && val.length >= 2 ? [Number(val[0]) || 0, Number(val[1]) || 0] : [0, 10];
         const min = f.min ?? 0;
         const max = f.max ?? 1000;
-        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><div class="st-prop-range-pair"><input type="text" inputmode="decimal" class="st-prop-input" data-prop-nr-min="${escapeHtml(f.key)}" data-min="${min}" data-max="${max}" value="${fmtNum(pair[0])}" title="Min" aria-label="${escapeHtml(f.label)} Min" /><span>-</span><input type="text" inputmode="decimal" class="st-prop-input" data-prop-nr-max="${escapeHtml(f.key)}" data-min="${min}" data-max="${max}" value="${fmtNum(pair[1])}" title="Max" aria-label="${escapeHtml(f.label)} Max" /></div></div></div>`;
+        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val"><div class="st-prop-range-pair"><input type="text" inputmode="decimal" class="st-prop-input" data-prop-nr-min="${escapeHtml(f.key)}" data-min="${min}" data-max="${max}" value="${fmtNum(pair[0])}" title="Min" aria-label="${escapeHtml(f.label)} Min" /><span>-</span><input type="text" inputmode="decimal" class="st-prop-input" data-prop-nr-max="${escapeHtml(f.key)}" data-min="${min}" data-max="${max}" value="${fmtNum(pair[1])}" title="Max" aria-label="${escapeHtml(f.label)} Max" /></div></div></div>`;
       }
 
       if (f.kind === 'udim') {
@@ -9799,15 +9891,15 @@ export function bootStudioWasmUi(): void {
         for (let t = 0; t < 16; t++) {
           cells.push(`<button type="button" class="st-prop-udim-cell${t === tile ? ' is-active' : ''}" data-udim-cell="${t}" title="Tile ${t} (UDIM ${1001 + t})">${t}</button>`);
         }
-        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><div class="st-prop-udim-wrap"><div class="st-prop-udim-top"><span>Tile</span><input type="text" inputmode="numeric" class="st-prop-input" data-udim-tile-input="${escapeHtml(f.key)}" value="${tile}" style="width:48px;border:1px solid var(--st-input-border)" aria-label="Tile" /><span style="color:var(--st-muted);font-size:10px">(${1001 + tile})</span></div><div class="st-prop-udim-grid" data-udim-grid="${escapeHtml(f.key)}">${cells.join('')}</div></div></div></div>`;
+        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val"><div class="st-prop-udim-wrap"><div class="st-prop-udim-top"><span>Tile</span><input type="text" inputmode="numeric" class="st-prop-input" data-udim-tile-input="${escapeHtml(f.key)}" value="${tile}" style="width:48px;border:1px solid var(--st-input-border)" aria-label="Tile" /><span style="color:var(--st-muted);font-size:10px">(${1001 + tile})</span></div><div class="st-prop-udim-grid" data-udim-grid="${escapeHtml(f.key)}">${cells.join('')}</div></div></div></div>`;
       }
 
       if (f.kind === 'vector2' || f.kind === 'vector3' || f.kind === 'cframe') {
-        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><input type="text" class="st-prop-input" data-prop-vec-kind="${f.kind}" data-prop-vec-key="${escapeHtml(f.key)}" data-min="${f.min ?? -100000}" data-max="${f.max ?? 100000}" value="${isMixed ? '' : escapeHtml(String(val))}"${ph} aria-label="${escapeHtml(f.label)}" /></div></div>`;
+        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val"><input type="text" class="st-prop-input" data-prop-vec-kind="${f.kind}" data-prop-vec-key="${escapeHtml(f.key)}" data-min="${f.min ?? -100000}" data-max="${f.max ?? 100000}" value="${isMixed ? '' : escapeHtml(String(val))}"${ph} aria-label="${escapeHtml(f.label)}" /></div></div>`;
       }
 
       // name or string
-      return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key">${escapeHtml(f.label)}</div><div class="st-prop-val"><input type="text" class="st-prop-input" data-prop-str="${escapeHtml(f.key)}" data-is-name="${f.kind === 'name' ? '1' : '0'}" value="${isMixed ? '' : escapeHtml(String(val))}"${ph} aria-label="${escapeHtml(f.label)}" /></div></div>`;
+      return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val"><input type="text" class="st-prop-input" data-prop-str="${escapeHtml(f.key)}" data-is-name="${f.kind === 'name' ? '1' : '0'}" value="${isMixed ? '' : escapeHtml(String(val))}"${ph} aria-label="${escapeHtml(f.label)}" /></div></div>`;
     };
 
     const headerSuffix = selectedIds.size > 1 ? ` (${selectedIds.size} selected)` : '';
@@ -10577,6 +10669,7 @@ export function bootStudioWasmUi(): void {
   function renderUi(): void {
     const st = syncState();
     if (!st) return;
+    appEl.dataset.screen = st.screen === 0 ? 'start' : 'editor';
 
     const renderKey = JSON.stringify({
       screen: st.screen,
@@ -10620,6 +10713,7 @@ export function bootStudioWasmUi(): void {
         img.src = `/studio-icons/dropdown_arrow_${curThemeKey}.png`;
       });
     }
+    syncThemedStudioIcons(curThemeKey === 'dark');
 
     // QAB Undo/Redo and Play/Stop mutual exclusivity
     const undoBtn = qabEl.querySelector('[data-qab="undo"]') as HTMLButtonElement | null;
@@ -11293,13 +11387,13 @@ export function bootStudioWasmUi(): void {
     glViewport.markDirty();
   }
 
-  function groupExplorerIds(ids: number[]): void {
+  function groupExplorerIds(ids: number[], className: 'Model' | 'Folder' = 'Model'): void {
     const valid = ids.filter((id) => id >= 100);
     if (!valid.length || !state) return;
     const firstNode = (state.explorer || []).find((n) => n.id === valid[0]);
     const targetParent = firstNode?.parentId || 1;
     const beforeExp = new Set((state.explorer || []).map((n) => n.id));
-    dispatchEvent(24, targetParent, 'Model');
+    dispatchEvent(24, targetParent, className);
     state = syncState() || state;
     const createdModel = (state?.explorer || []).find((n) => !beforeExp.has(n.id));
     const modelId =
@@ -12644,6 +12738,17 @@ export function bootStudioWasmUi(): void {
   appEl.addEventListener('contextmenu', (ev) => {
     ev.preventDefault();
   });
+  document.addEventListener('contextmenu', (ev) => {
+    const t = ev.target as HTMLElement | null;
+    if (
+      t &&
+      t.closest(
+        '.st-play-dropdown-menu, .st-color-popover, .st-material-popover, .st-file-menu, .st-file-menu-backdrop, .st-account-menu',
+      )
+    ) {
+      ev.preventDefault();
+    }
+  });
 
   propsBody.addEventListener('contextmenu', (ev) => {
     const row = (ev.target as HTMLElement | null)?.closest('.st-prop-row') as HTMLElement | null;
@@ -13064,6 +13169,7 @@ export function bootStudioWasmUi(): void {
     closeOutputCtxMenu();
     closeRibbonSplitMenu();
   });
+  let ribbonMinimized = false;
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') {
       closeOutputOptsMenu();
@@ -13076,6 +13182,185 @@ export function bootStudioWasmUi(): void {
       ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable);
     const mod = ev.ctrlKey || ev.metaKey;
     const keyLower = ev.key.toLowerCase();
+
+    // Alt-modified Studio 0.578 chrome shortcuts (allowed even while inputs are focused)
+    if (ev.altKey && !mod && !ev.shiftKey) {
+      const digitMatch = /^Digit([1-6])$/.exec(ev.code);
+      const digitIdx = digitMatch
+        ? Number(digitMatch[1]) - 1
+        : /^[1-6]$/.test(ev.key)
+          ? Number(ev.key) - 1
+          : -1;
+      if (digitIdx >= 0 && state && state.screen === 1) {
+        ev.preventDefault();
+        dispatchEvent(1, 0, '0');
+        dispatchEvent(2, 0, '0');
+        dispatchEvent(8, digitIdx);
+        return;
+      }
+      if (keyLower === 'f') {
+        ev.preventDefault();
+        dispatchEvent(1, 0, state?.fileMenuOpen ? '0' : '1');
+        return;
+      }
+      if (keyLower === 's') {
+        ev.preventDefault();
+        dispatchEvent(1, 0, '0');
+        dispatchEvent(14, 0, 'studio_settings');
+        return;
+      }
+      if (keyLower === 'p') {
+        ev.preventDefault();
+        dispatchEvent(1, 0, '0');
+        dispatchEvent(14, 0, 'publish_to_roblox');
+        return;
+      }
+    }
+
+    // Ctrl+F1: Minimize / Expand Ribbon
+    if (mod && !ev.altKey && !ev.shiftKey && ev.key === 'F1' && state && state.screen === 1) {
+      ev.preventDefault();
+      ribbonMinimized = !ribbonMinimized;
+      ribbonBody.hidden = ribbonMinimized;
+      viewportDirty = true;
+      glViewport.markDirty();
+      return;
+    }
+
+    // Function key simulation shortcuts (F5, Shift+F5, F7, F8)
+    if (ev.key === 'F5' && !mod && !ev.altKey && state && state.screen === 1) {
+      ev.preventDefault();
+      if (ev.shiftKey) {
+        if (playMode || isSimulationRunning(state)) {
+          stopPlayViewport();
+          dispatchEvent(9, 25);
+        }
+      } else if (!playMode && !isSimulationRunning(state)) {
+        launchPlayMode('play');
+      } else if (playState === 'paused') {
+        debuggerPaused = false;
+        dispatchEvent(9, 23);
+      }
+      return;
+    }
+    if (ev.key === 'F8' && !mod && !ev.altKey && !ev.shiftKey && state && state.screen === 1) {
+      ev.preventDefault();
+      if (!playMode && !isSimulationRunning(state)) launchPlayMode('run');
+      return;
+    }
+    if (ev.key === 'F7' && !mod && !ev.altKey && !ev.shiftKey && state && state.screen === 1) {
+      ev.preventDefault();
+      if (!playMode && !isSimulationRunning(state)) launchPlayMode('play_here');
+      return;
+    }
+
+    // Global file / tab shortcuts (Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S, Ctrl+Tab)
+    if (mod && !ev.altKey) {
+      if (keyLower === 'n' && !ev.shiftKey) {
+        ev.preventDefault();
+        if (state && state.screen === 1) requestClosePlaceTab();
+        else dispatchEvent(6, 0, 'Baseplate');
+        return;
+      }
+      if (keyLower === 'o' && !ev.shiftKey) {
+        ev.preventDefault();
+        void nativeInput?.openFile();
+        return;
+      }
+      if (keyLower === 's') {
+        ev.preventDefault();
+        void nativeInput?.saveFile(ev.shiftKey);
+        if (state && state.screen === 1) {
+          dispatchEvent(26, 0, state.placeTitle || 'Baseplate');
+        }
+        return;
+      }
+      if (ev.key === 'Tab' && state && state.screen === 1) {
+        const tabs: Array<'place' | number> = ['place', ...openScriptTabs.map((t) => t.id)];
+        if (tabs.length > 1) {
+          ev.preventDefault();
+          const curIdx = tabs.indexOf(activeDocTab);
+          const nextIdx = (curIdx + (ev.shiftKey ? -1 : 1) + tabs.length) % tabs.length;
+          switchDocTab(tabs[nextIdx]);
+        }
+        return;
+      }
+      if (keyLower === 'i' && !ev.shiftKey && !isEditable && state && state.screen === 1) {
+        ev.preventDefault();
+        dispatchEvent(14, 0, 'insert_object');
+        return;
+      }
+    }
+
+    // Ctrl+1..5: Select, Move, Scale, Rotate, Transform
+    if (mod && !ev.altKey && !ev.shiftKey && !isEditable && state && state.screen === 1) {
+      const toolMatch = /^Digit([1-5])$/.exec(ev.code);
+      const toolNum = toolMatch
+        ? Number(toolMatch[1])
+        : /^[1-5]$/.test(ev.key)
+          ? Number(ev.key)
+          : 0;
+      if (toolNum >= 1 && toolNum <= 5) {
+        ev.preventDefault();
+        const gizmoMap: Record<number, number> = { 1: 0, 2: 1, 3: 2, 4: 3, 5: 1 };
+        dispatchEvent(25, gizmoMap[toolNum]);
+        return;
+      }
+    }
+
+    // Ctrl+Shift+G / Ctrl+Alt+G: Group as Folder
+    if (
+      mod &&
+      !isEditable &&
+      state &&
+      state.screen === 1 &&
+      !playMode &&
+      activeDocTab === 'place' &&
+      keyLower === 'g' &&
+      (ev.shiftKey || ev.altKey)
+    ) {
+      const ids = getDraggableTargetIds();
+      if (ids.length > 0) {
+        ev.preventDefault();
+        groupExplorerIds(ids, 'Folder');
+        return;
+      }
+    }
+
+    // Undo / Redo / Select All / Delete (non-editable)
+    if (mod && !ev.altKey && !isEditable && state && state.screen === 1) {
+      if (keyLower === 'z' && !ev.shiftKey) {
+        ev.preventDefault();
+        if (propUndoStack.length > 0 && !state.canUndo) undoLocalProp();
+        else dispatchEvent(20);
+        return;
+      }
+      if ((keyLower === 'y' && !ev.shiftKey) || (keyLower === 'z' && ev.shiftKey)) {
+        ev.preventDefault();
+        if (propRedoStack.length > 0 && !state.canRedo) redoLocalProp();
+        else dispatchEvent(21);
+        return;
+      }
+      if (keyLower === 'a' && !ev.shiftKey && activeDocTab === 'place') {
+        ev.preventDefault();
+        selectAllParts();
+        return;
+      }
+    }
+    if (
+      (ev.key === 'Delete' || ev.key === 'Backspace') &&
+      !mod &&
+      !ev.altKey &&
+      !isEditable &&
+      state &&
+      state.screen === 1 &&
+      activeDocTab === 'place'
+    ) {
+      ev.preventDefault();
+      deleteSelectedItems();
+      return;
+    }
+
     if (mod && !ev.altKey && !isEditable && state && state.screen === 1 && keyLower === 'l') {
       ev.preventDefault();
       localSpaceMode = !localSpaceMode;

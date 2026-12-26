@@ -336,16 +336,18 @@ export function formatLuauDocument(source: string): string {
   const formatted: string[] = [];
 
   for (const rawLine of lines) {
-    const trimmedRight = rawLine.replace(/[ \t\r]+$/, '');
+    const startedInLongString = state.longStringEq !== null;
+    const noCr = rawLine.replace(/\r+$/, '');
+    const trimmedRight = noCr.replace(/[ \t]+$/, '');
     const { tokens, startedInLong } = scanLineTokens(rawLine, state);
 
     if (startedInLong) {
-      formatted.push(trimmedRight);
+      formatted.push(startedInLongString ? noCr : trimmedRight);
       continue;
     }
 
-    const trimmed = trimmedRight.trim();
-    if (trimmed.length === 0) {
+    const lineContent = state.longStringEq !== null ? noCr.trimStart() : trimmedRight.trim();
+    if (lineContent.length === 0) {
       formatted.push('');
       continue;
     }
@@ -369,7 +371,7 @@ export function formatLuauDocument(source: string): string {
     }
 
     const lineLevel = stackIndent(stack);
-    formatted.push(indentUnit.repeat(lineLevel) + trimmed);
+    formatted.push(indentUnit.repeat(lineLevel) + lineContent);
 
     // Apply remaining tokens on this line, collapsing multiple unclosed openers
     // on the same line (such as `foo({`) into a single indent step.

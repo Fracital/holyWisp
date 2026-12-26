@@ -5202,20 +5202,47 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		if (place_id <= 0) place_id = 95206881LL;
 		const char *tname = "Studio Place";
 		switch (place_id) {
-		case 95206881LL: tname = "Baseplate"; break;
-		case 6560363541LL: tname = "Classic Baseplate"; break;
-		case 95206192LL: tname = "Flat Terrain"; break;
-		case 520390648LL: tname = "Village"; break;
-		case 203810088LL: tname = "Castle"; break;
-		case 366130569LL: tname = "Suburban"; break;
-		case 264719325LL: tname = "Pirate Island"; break;
-		case 13165709401LL: tname = "Modern City"; break;
-		case 203812057LL: tname = "Classic Obby"; break;
-		case 16078915506LL: tname = "Racing"; break;
-		case 17823017290LL: tname = "FPS System"; break;
-		case 17823019220LL: tname = "Laser Tag"; break;
-		case 18636963376LL: tname = "Platformer"; break;
-		default: break;
+		case 95206881LL:
+			tname = "Baseplate";
+			break;
+		case 6560363541LL:
+			tname = "Classic Baseplate";
+			break;
+		case 95206192LL:
+			tname = "Flat Terrain";
+			break;
+		case 520390648LL:
+			tname = "Village";
+			break;
+		case 203810088LL:
+			tname = "Castle";
+			break;
+		case 366130569LL:
+			tname = "Suburban";
+			break;
+		case 264719325LL:
+			tname = "Pirate Island";
+			break;
+		case 13165709401LL:
+			tname = "Modern City";
+			break;
+		case 203812057LL:
+			tname = "Classic Obby";
+			break;
+		case 16078915506LL:
+			tname = "Racing";
+			break;
+		case 17823017290LL:
+			tname = "FPS System";
+			break;
+		case 17823019220LL:
+			tname = "Laser Tag";
+			break;
+		case 18636963376LL:
+			tname = "Platformer";
+			break;
+		default:
+			break;
 		}
 		char json[640];
 		snprintf(json, sizeof(json),
@@ -5242,8 +5269,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		    match_id_path(path_buf, "/v2/assetId/", "", &place_id)) {
 			if (is_options) return resp_send_options(resp);
 			char json[256];
-			snprintf(json, sizeof(json), "{\"location\":\"https://roblox.in.net/v1/asset/?id=%" PRId64 "\"}",
-			         place_id);
+			snprintf(json, sizeof(json), "{\"location\":\"https://roblox.in.net/v1/asset/?id=%" PRId64 "\"}", place_id);
 			return resp_send_static_json(resp, 200, json, is_head);
 		}
 		if (match_id_path(path_buf, "/v1/places/", "/teamcreate/active_session/members", &place_id)) {
@@ -5259,20 +5285,47 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 			if (is_options) return resp_send_options(resp);
 			const char *tname = "Studio Place";
 			switch (place_id) {
-			case 95206881LL: tname = "Baseplate"; break;
-			case 6560363541LL: tname = "Classic Baseplate"; break;
-			case 95206192LL: tname = "Flat Terrain"; break;
-			case 520390648LL: tname = "Village"; break;
-			case 203810088LL: tname = "Castle"; break;
-			case 366130569LL: tname = "Suburban"; break;
-			case 264719325LL: tname = "Pirate Island"; break;
-			case 13165709401LL: tname = "Modern City"; break;
-			case 203812057LL: tname = "Classic Obby"; break;
-			case 16078915506LL: tname = "Racing"; break;
-			case 17823017290LL: tname = "FPS System"; break;
-			case 17823019220LL: tname = "Laser Tag"; break;
-			case 18636963376LL: tname = "Platformer"; break;
-			default: break;
+			case 95206881LL:
+				tname = "Baseplate";
+				break;
+			case 6560363541LL:
+				tname = "Classic Baseplate";
+				break;
+			case 95206192LL:
+				tname = "Flat Terrain";
+				break;
+			case 520390648LL:
+				tname = "Village";
+				break;
+			case 203810088LL:
+				tname = "Castle";
+				break;
+			case 366130569LL:
+				tname = "Suburban";
+				break;
+			case 264719325LL:
+				tname = "Pirate Island";
+				break;
+			case 13165709401LL:
+				tname = "Modern City";
+				break;
+			case 203812057LL:
+				tname = "Classic Obby";
+				break;
+			case 16078915506LL:
+				tname = "Racing";
+				break;
+			case 17823017290LL:
+				tname = "FPS System";
+				break;
+			case 17823019220LL:
+				tname = "Laser Tag";
+				break;
+			case 18636963376LL:
+				tname = "Platformer";
+				break;
+			default:
+				break;
 			}
 			char json[256];
 			snprintf(json, sizeof(json),
@@ -5285,20 +5338,47 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 			if (is_options) return resp_send_options(resp);
 			const char *tname = "Studio Place";
 			switch (place_id) {
-			case 95206881LL: tname = "Baseplate"; break;
-			case 6560363541LL: tname = "Classic Baseplate"; break;
-			case 95206192LL: tname = "Flat Terrain"; break;
-			case 520390648LL: tname = "Village"; break;
-			case 203810088LL: tname = "Castle"; break;
-			case 366130569LL: tname = "Suburban"; break;
-			case 264719325LL: tname = "Pirate Island"; break;
-			case 13165709401LL: tname = "Modern City"; break;
-			case 203812057LL: tname = "Classic Obby"; break;
-			case 16078915506LL: tname = "Racing"; break;
-			case 17823017290LL: tname = "FPS System"; break;
-			case 17823019220LL: tname = "Laser Tag"; break;
-			case 18636963376LL: tname = "Platformer"; break;
-			default: break;
+			case 95206881LL:
+				tname = "Baseplate";
+				break;
+			case 6560363541LL:
+				tname = "Classic Baseplate";
+				break;
+			case 95206192LL:
+				tname = "Flat Terrain";
+				break;
+			case 520390648LL:
+				tname = "Village";
+				break;
+			case 203810088LL:
+				tname = "Castle";
+				break;
+			case 366130569LL:
+				tname = "Suburban";
+				break;
+			case 264719325LL:
+				tname = "Pirate Island";
+				break;
+			case 13165709401LL:
+				tname = "Modern City";
+				break;
+			case 203812057LL:
+				tname = "Classic Obby";
+				break;
+			case 16078915506LL:
+				tname = "Racing";
+				break;
+			case 17823017290LL:
+				tname = "FPS System";
+				break;
+			case 17823019220LL:
+				tname = "Laser Tag";
+				break;
+			case 18636963376LL:
+				tname = "Platformer";
+				break;
+			default:
+				break;
 			}
 			char json[256];
 			snprintf(json, sizeof(json),
@@ -5772,19 +5852,18 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (strcmp(path_buf, "/notifications/negotiate") == 0) {
 		return is_options ? resp_send_options(resp)
-		                  : resp_send_static_json(
-		                        resp, 200,
-		                        "{\"Url\":\"/notifications\","
-		                        "\"ConnectionToken\":\"vibeos-token\","
-		                        "\"ConnectionId\":\"00000000-0000-4000-8000-000000000001\","
-		                        "\"KeepAliveTimeout\":20.0,"
-		                        "\"DisconnectTimeout\":30.0,"
-		                        "\"ConnectionTimeout\":110.0,"
-		                        "\"TryWebSockets\":false,"
-		                        "\"ProtocolVersion\":\"1.4\","
-		                        "\"TransportConnectTimeout\":5.0,"
-		                        "\"LongPollDelay\":0.0}",
-		                        is_head);
+		                  : resp_send_static_json(resp, 200,
+		                                          "{\"Url\":\"/notifications\","
+		                                          "\"ConnectionToken\":\"vibeos-token\","
+		                                          "\"ConnectionId\":\"00000000-0000-4000-8000-000000000001\","
+		                                          "\"KeepAliveTimeout\":20.0,"
+		                                          "\"DisconnectTimeout\":30.0,"
+		                                          "\"ConnectionTimeout\":110.0,"
+		                                          "\"TryWebSockets\":false,"
+		                                          "\"ProtocolVersion\":\"1.4\","
+		                                          "\"TransportConnectTimeout\":5.0,"
+		                                          "\"LongPollDelay\":0.0}",
+		                                          is_head);
 	}
 	if (strcmp(path_buf, "/v1/locales") == 0) {
 		return is_options ? resp_send_options(resp) : handle_locales(resp, is_head);
