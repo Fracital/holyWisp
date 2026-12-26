@@ -270,8 +270,8 @@ export function buildScriptEditorContextMenu(
   const ro = Boolean(ctx.readOnly);
   const canUndo = ctx.canUndo !== false;
   const canRedo = ctx.canRedo !== false;
-  const hasSym = ctx.hasSymbolAtCursor !== false;
 
+  // Grounded in ScriptTextEditor.cpp:107-136, DebuggerClient.cpp, and RBXMainWindow.ui.
   return [
     {
       kind: 'item',
@@ -338,32 +338,6 @@ export function buildScriptEditorContextMenu(
       disabled: isEmpty,
       onSelect: cb.onSelectAll,
     },
-    {
-      kind: 'item',
-      id: 'script.goToDeclaration',
-      label: 'Go To Declaration',
-      shortcut: 'F12',
-      icon: '/studio-icons/ctx_gotoline.png',
-      disabled: !hasSym || isEmpty,
-      onSelect: cb.onGoToDeclaration,
-    },
-    {
-      kind: 'item',
-      id: 'script.find',
-      label: 'Find...',
-      shortcut: 'Ctrl+F',
-      icon: '/studio-icons/ctx_find.png',
-      onSelect: cb.onFind,
-    },
-    {
-      kind: 'item',
-      id: 'script.replace',
-      label: 'Replace...',
-      shortcut: 'Ctrl+H',
-      icon: '/studio-icons/ctx_replace.png',
-      disabled: ro,
-      onSelect: cb.onReplace,
-    },
     { kind: 'separator' },
     {
       kind: 'item',
@@ -378,28 +352,11 @@ export function buildScriptEditorContextMenu(
     {
       kind: 'item',
       id: 'script.toggleComment',
-      label: 'Toggle Comment',
-      shortcut: 'Ctrl+/',
+      label: 'Toggle Comment Selection',
+      shortcut: 'Ctrl+Shift+C',
       icon: null,
       disabled: ro || isEmpty,
       onSelect: cb.onToggleComment,
-    },
-    {
-      kind: 'item',
-      id: 'script.formatSelection',
-      label: 'Format Selection',
-      icon: '/studio-icons/ctx_formatselection.png',
-      disabled: ro || !hasSel,
-      onSelect: cb.onFormatSelection,
-    },
-    {
-      kind: 'item',
-      id: 'script.formatDocument',
-      label: 'Format Document',
-      shortcut: 'Alt+Shift+F',
-      icon: '/studio-icons/ctx_formatdocument.png',
-      disabled: ro || isEmpty,
-      onSelect: cb.onFormatDocument,
     },
     { kind: 'separator' },
     {
@@ -439,57 +396,11 @@ export interface PropertiesContextCallbacks {
 }
 
 export function buildPropertiesContextMenu(
-  ctx: PropertiesContextState = {},
-  cb: PropertiesContextCallbacks = {},
+  _ctx: PropertiesContextState = {},
+  _cb: PropertiesContextCallbacks = {},
 ): StudioQtContextMenuItem[] {
-  const hasProp = Boolean(ctx.hasProperty);
-  const ro = Boolean(ctx.readOnly);
-  const hasClip = ctx.hasClipboardValue !== false;
-  const isDefault = Boolean(ctx.isDefaultValue);
-
-  return [
-    {
-      kind: 'item',
-      id: 'props.copyValue',
-      label: 'Copy Value',
-      shortcut: 'Ctrl+C',
-      icon: '/studio-icons/ribbon_copy_16.png',
-      disabled: !hasProp,
-      onSelect: cb.onCopyValue,
-    },
-    {
-      kind: 'item',
-      id: 'props.pasteValue',
-      label: 'Paste Value',
-      shortcut: 'Ctrl+V',
-      icon: '/studio-icons/ribbon_paste_16.png',
-      disabled: !hasProp || ro || !hasClip,
-      onSelect: cb.onPasteValue,
-    },
-    {
-      kind: 'item',
-      id: 'props.resetToDefault',
-      label: 'Reset to Default',
-      icon: '/studio-icons/terrain/Reset.png',
-      disabled: !hasProp || ro || isDefault,
-      onSelect: cb.onResetToDefault,
-    },
-    { kind: 'separator' },
-    {
-      kind: 'item',
-      id: 'props.collapseAllCategories',
-      label: 'Collapse All Categories',
-      icon: '/studio-icons/ctx_collapseall.png',
-      onSelect: cb.onCollapseAllCategories,
-    },
-    {
-      kind: 'item',
-      id: 'props.expandAllCategories',
-      label: 'Expand All Categories',
-      icon: '/studio-icons/ctx_expandall.png',
-      onSelect: cb.onExpandAllCategories,
-    },
-  ];
+  // PropertyTreeWidget in RobloxPropertyWidget.cpp has no custom context menu in Studio 0.578.
+  return [];
 }
 
 export interface OutputContextState {
@@ -516,6 +427,7 @@ export function buildOutputContextMenu(
   const isEmpty = Boolean(ctx.isEmpty);
   const hasSel = ctx.hasSelection !== undefined ? Boolean(ctx.hasSelection) : !isEmpty;
 
+  // Grounded in RobloxTextOutputWidget.cpp:61-78 (Copy, sep, Select All, Clear Output).
   return [
     {
       kind: 'item',
@@ -544,31 +456,6 @@ export function buildOutputContextMenu(
       disabled: isEmpty,
       onSelect: cb.onClearOutput,
     },
-    { kind: 'separator' },
-    {
-      kind: 'item',
-      id: 'output.showTimestamp',
-      label: 'Show Timestamp',
-      checked: Boolean(ctx.showTimestamp),
-      icon: ctx.showTimestamp ? '/studio-icons/ribbon_checkbox_checked_16.png' : null,
-      onSelect: cb.onToggleShowTimestamp,
-    },
-    {
-      kind: 'item',
-      id: 'output.showContext',
-      label: 'Show Context',
-      checked: Boolean(ctx.showContext),
-      icon: ctx.showContext ? '/studio-icons/ribbon_checkbox_checked_16.png' : null,
-      onSelect: cb.onToggleShowContext,
-    },
-    {
-      kind: 'item',
-      id: 'output.wordWrap',
-      label: 'Word Wrap',
-      checked: Boolean(ctx.wordWrap),
-      icon: ctx.wordWrap ? '/studio-icons/ribbon_checkbox_checked_16.png' : null,
-      onSelect: cb.onToggleWordWrap,
-    },
   ];
 }
 
@@ -592,38 +479,11 @@ export function buildDocTabContextMenu(
   ctx: DocTabContextState = {},
   cb: DocTabContextCallbacks = {},
 ): StudioQtContextMenuItem[] {
-  const canClose = ctx.canClose !== false;
-  const canCloseOthers = ctx.canCloseOthers !== false;
-  const canCloseAll = ctx.canCloseAll !== false;
   const canCloseRight = ctx.canCloseRight !== false;
-  const hasPath = Boolean(ctx.path && ctx.path.trim().length > 0);
+  const canCloseOthers = ctx.canCloseOthers !== false;
 
+  // Real Studio 0.578 document tab menu has ONLY these two items (no icons, no separators).
   return [
-    {
-      kind: 'item',
-      id: 'doctab.close',
-      label: 'Close',
-      shortcut: 'Ctrl+F4',
-      icon: '/studio-icons/ctx_close.png',
-      disabled: !canClose,
-      onSelect: cb.onClose,
-    },
-    {
-      kind: 'item',
-      id: 'doctab.closeOthers',
-      label: 'Close Other Tabs',
-      icon: null,
-      disabled: !canCloseOthers,
-      onSelect: cb.onCloseOtherTabs,
-    },
-    {
-      kind: 'item',
-      id: 'doctab.closeAll',
-      label: 'Close All Tabs',
-      icon: null,
-      disabled: !canCloseAll,
-      onSelect: cb.onCloseAllTabs,
-    },
     {
       kind: 'item',
       id: 'doctab.closeRight',
@@ -632,14 +492,13 @@ export function buildDocTabContextMenu(
       disabled: !canCloseRight,
       onSelect: cb.onCloseTabsToRight,
     },
-    { kind: 'separator' },
     {
       kind: 'item',
-      id: 'doctab.copyPath',
-      label: 'Copy Path',
-      icon: '/studio-icons/ribbon_copy_16.png',
-      disabled: !hasPath,
-      onSelect: cb.onCopyPath,
+      id: 'doctab.closeOthers',
+      label: 'Close Other Tabs',
+      icon: null,
+      disabled: !canCloseOthers,
+      onSelect: cb.onCloseOtherTabs,
     },
   ];
 }
@@ -664,6 +523,7 @@ export function buildCommandBarContextMenu(
   const hasSel = Boolean(ctx.hasSelection);
   const isEmpty = Boolean(ctx.isEmpty);
 
+  // Standard Qt QLineEdit::createStandardContextMenu items (no Clear item).
   return [
     {
       kind: 'item',
@@ -701,14 +561,6 @@ export function buildCommandBarContextMenu(
       disabled: isEmpty,
       onSelect: cb.onSelectAll,
     },
-    {
-      kind: 'item',
-      id: 'cmdbar.clear',
-      label: 'Clear',
-      icon: '/studio-icons/ctx_clear.png',
-      disabled: isEmpty,
-      onSelect: cb.onClear,
-    },
   ];
 }
 
@@ -735,7 +587,7 @@ export function openStudioContextMenu(
   opts?: { container?: HTMLElement; onClose?: () => void; menuId?: string },
 ): () => void {
   closeStudioContextMenu();
-  if (typeof document === 'undefined') return () => {};
+  if (typeof document === 'undefined' || items.length === 0) return () => {};
 
   const host = opts?.container || document.body;
   const openPanels: HTMLElement[] = [];

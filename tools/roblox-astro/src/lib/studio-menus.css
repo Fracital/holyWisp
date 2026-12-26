@@ -15,14 +15,15 @@
 
 /* ============================================================================
  * Studio 0.578 Qtitan QMenu Rendering (shared by .stm-menu and .st-ctx-menu)
- * - Light: bg #FFFFFF, border 1px solid #D0D0D0, hover #E5F1FB, text #000000,
- *          disabled #787878, shortcut #6B6B6B, divider #CCCCCC (indented 26px),
+ * - Light: bg #FFFFFF, border 1px solid #B6B6B6, hover #F5F5F5, text #000000,
+ *          disabled #A8A8A8, shortcut #6B6B6B, divider #CCCCCC (indented 26px),
  *          shadow 0 2px 6px rgba(25, 25, 25, 0.18).
- * - Dark:  bg #2E2E2E, border 1px solid #3C3C3C, hover #0078D7 / #424242,
- *          text #CCCCCC, disabled #555555, shortcut #AAAAAA, divider #222222,
+ * - Dark:  bg #2E2E2E, border 1px solid #222222, hover #424242,
+ *          text #CCCCCC, disabled #787878, shortcut #AAAAAA, divider #222222,
  *          shadow 0 2px 8px rgba(0, 0, 0, 0.50).
- * - Geometry: 22px left icon gutter (16x16 icon), 22px row height, right-aligned
- *             muted shortcut, 10px submenu chevron.
+ * - Geometry: border-radius 0 (flat sharp corners), 22px left icon gutter
+ *             (16x16 icon), 22px row height, right-aligned muted shortcut,
+ *             10px submenu chevron.
  * ============================================================================ */
 
 .stm-menu,
@@ -34,16 +35,16 @@
   max-width: 320px;
   max-height: calc(100vh - 16px);
   overflow-y: auto;
-  background: var(--st-menu-bg, #ffffff);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  background: var(--st-acrylic-bg, rgba(249, 249, 249, 0.92));
+  -webkit-backdrop-filter: blur(30px) saturate(150%);
+  backdrop-filter: blur(30px) saturate(150%);
   color: var(--st-menu-fg, #000000);
-  border: 1px solid #d0d0d0;
-  border-radius: 2px;
-  box-shadow: 0 2px 6px rgba(25, 25, 25, 0.18);
-  padding: 2px 0;
+  border: 1px solid var(--st-acrylic-border, rgba(0, 0, 0, 0.08));
+  border-radius: 8px;
+  box-shadow: var(--st-acrylic-shadow, 0 8px 20px rgba(0, 0, 0, 0.14));
+  padding: 4px;
   z-index: 9100;
-  font-family: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
+  font-family: var(--st-font, 'Segoe UI Variable', 'Segoe UI', 'Source Sans Pro', Arial, sans-serif);
   font-size: 12px;
   line-height: 22px;
   user-select: none;
@@ -64,10 +65,10 @@ html[data-studio-theme="dark"] .st-ctx-submenu,
 [data-theme="dark"] .stm-menu,
 [data-theme="dark"] .st-ctx-menu,
 [data-theme="dark"] .st-ctx-submenu {
-  background: #2e2e2e;
+  background: var(--st-acrylic-bg, rgba(46, 46, 46, 0.92));
   color: #cccccc;
-  border-color: #3c3c3c;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  border-color: var(--st-acrylic-border, rgba(255, 255, 255, 0.09));
+  box-shadow: var(--st-acrylic-shadow, 0 10px 28px rgba(0, 0, 0, 0.44));
 }
 
 .stm-menu-header {
@@ -144,7 +145,7 @@ html[data-studio-theme="dark"] .st-ctx-sep,
   min-height: 22px;
   height: 22px;
   border: 0;
-  border-radius: 0;
+  border-radius: 4px;
   background: transparent;
   color: #000000;
   font-family: inherit;
@@ -174,7 +175,7 @@ html[data-studio-theme="dark"] .st-ctx-item,
 .st-ctx-item:hover:not(:disabled),
 .st-ctx-item.is-active:not(:disabled),
 .st-ctx-item:focus-visible:not(:disabled) {
-  background: #e5f1fb;
+  background: #f5f5f5;
   color: #000000;
   outline: none;
 }
@@ -191,7 +192,7 @@ html[data-studio-theme="dark"] .st-ctx-item:focus-visible:not(:disabled),
 [data-theme="dark"] .st-ctx-item:hover:not(:disabled),
 [data-theme="dark"] .st-ctx-item.is-active:not(:disabled),
 [data-theme="dark"] .st-ctx-item:focus-visible:not(:disabled) {
-  background: #0078d7;
+  background: #424242;
   color: #ffffff;
 }
 
@@ -199,8 +200,8 @@ html[data-studio-theme="dark"] .st-ctx-item:focus-visible:not(:disabled),
 .stm-menu-item.is-disabled,
 .st-ctx-item:disabled,
 .st-ctx-item.is-disabled {
-  opacity: 0.48;
-  color: #787878;
+  opacity: 1;
+  color: #a8a8a8;
   cursor: default;
   pointer-events: none;
 }
@@ -213,8 +214,8 @@ html[data-studio-theme="dark"] .st-ctx-item.is-disabled,
 [data-theme="dark"] .stm-menu-item.is-disabled,
 [data-theme="dark"] .st-ctx-item:disabled,
 [data-theme="dark"] .st-ctx-item.is-disabled {
-  opacity: 0.72;
-  color: #888890;
+  opacity: 1;
+  color: #787878;
 }
 
 /* 22px left icon gutter with centered 16x16 icon */
