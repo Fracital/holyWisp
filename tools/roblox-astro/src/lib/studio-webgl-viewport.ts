@@ -2113,13 +2113,14 @@ export function createStudioWebGLViewport(
   const decalProg = createProgram(gl, DECAL_VS, DECAL_FS);
 
   // Unit face quad ([-0.5, 0.5] x [-0.5, 0.5] at z=0) for per-part decals and hovered-face highlight.
+  // UNPACK_FLIP_Y_WEBGL is false, so v=0 is the top row of PNG textures and maps to y=+0.5.
   const decalQuadData = new Float32Array([
-    -0.5, -0.5, 0,  0, 0,
-     0.5, -0.5, 0,  1, 0,
-     0.5,  0.5, 0,  1, 1,
-    -0.5, -0.5, 0,  0, 0,
-     0.5,  0.5, 0,  1, 1,
-    -0.5,  0.5, 0,  0, 1,
+    -0.5, -0.5, 0,  0, 1,
+     0.5, -0.5, 0,  1, 1,
+     0.5,  0.5, 0,  1, 0,
+    -0.5, -0.5, 0,  0, 1,
+     0.5,  0.5, 0,  1, 0,
+    -0.5,  0.5, 0,  0, 0,
   ]);
   const decalQuadVao = gl.createVertexArray()!;
   const decalQuadVbo = gl.createBuffer()!;

@@ -1322,29 +1322,38 @@ export function bootStudioWasmUi(): void {
     face: StudioDecalFace;
     uvRect: [number, number, number, number];
   }>;
+  const pxRect = (x: number, y: number, w: number, h: number): [number, number, number, number] => {
+    const inset = 1.5;
+    return [
+      (x + inset) / 585,
+      (y + inset) / 559,
+      Math.max(1, w - inset * 2) / 585,
+      Math.max(1, h - inset * 2) / 559,
+    ];
+  };
   const R6_TORSO_UVS: ClothingUvMap = [
-    { face: 'Front', uvRect: [231 / 585, 74 / 559, 128 / 585, 128 / 559] },
-    { face: 'Back', uvRect: [427 / 585, 74 / 559, 128 / 585, 128 / 559] },
-    { face: 'Right', uvRect: [165 / 585, 74 / 559, 64 / 585, 128 / 559] },
-    { face: 'Left', uvRect: [361 / 585, 74 / 559, 64 / 585, 128 / 559] },
-    { face: 'Top', uvRect: [231 / 585, 8 / 559, 128 / 585, 64 / 559] },
-    { face: 'Bottom', uvRect: [231 / 585, 204 / 559, 128 / 585, 64 / 559] },
+    { face: 'Front', uvRect: pxRect(231, 74, 128, 128) },
+    { face: 'Back', uvRect: pxRect(427, 74, 128, 128) },
+    { face: 'Right', uvRect: pxRect(165, 74, 64, 128) },
+    { face: 'Left', uvRect: pxRect(361, 74, 64, 128) },
+    { face: 'Top', uvRect: pxRect(231, 8, 128, 64) },
+    { face: 'Bottom', uvRect: pxRect(231, 204, 128, 64) },
   ];
   const R6_RIGHT_LIMB_UVS: ClothingUvMap = [
-    { face: 'Front', uvRect: [217 / 585, 355 / 559, 64 / 585, 128 / 559] },
-    { face: 'Right', uvRect: [151 / 585, 355 / 559, 64 / 585, 128 / 559] },
-    { face: 'Back', uvRect: [85 / 585, 355 / 559, 64 / 585, 128 / 559] },
-    { face: 'Left', uvRect: [19 / 585, 355 / 559, 64 / 585, 128 / 559] },
-    { face: 'Top', uvRect: [217 / 585, 289 / 559, 64 / 585, 64 / 559] },
-    { face: 'Bottom', uvRect: [217 / 585, 485 / 559, 64 / 585, 64 / 559] },
+    { face: 'Front', uvRect: pxRect(217, 355, 64, 128) },
+    { face: 'Right', uvRect: pxRect(151, 355, 64, 128) },
+    { face: 'Back', uvRect: pxRect(85, 355, 64, 128) },
+    { face: 'Left', uvRect: pxRect(19, 355, 64, 128) },
+    { face: 'Top', uvRect: pxRect(217, 289, 64, 64) },
+    { face: 'Bottom', uvRect: pxRect(217, 485, 64, 64) },
   ];
   const R6_LEFT_LIMB_UVS: ClothingUvMap = [
-    { face: 'Front', uvRect: [308 / 585, 355 / 559, 64 / 585, 128 / 559] },
-    { face: 'Left', uvRect: [374 / 585, 355 / 559, 64 / 585, 128 / 559] },
-    { face: 'Back', uvRect: [440 / 585, 355 / 559, 64 / 585, 128 / 559] },
-    { face: 'Right', uvRect: [506 / 585, 355 / 559, 64 / 585, 128 / 559] },
-    { face: 'Top', uvRect: [308 / 585, 289 / 559, 64 / 585, 64 / 559] },
-    { face: 'Bottom', uvRect: [308 / 585, 485 / 559, 64 / 585, 64 / 559] },
+    { face: 'Front', uvRect: pxRect(308, 355, 64, 128) },
+    { face: 'Left', uvRect: pxRect(374, 355, 64, 128) },
+    { face: 'Back', uvRect: pxRect(440, 355, 64, 128) },
+    { face: 'Right', uvRect: pxRect(506, 355, 64, 128) },
+    { face: 'Top', uvRect: pxRect(308, 289, 64, 64) },
+    { face: 'Bottom', uvRect: pxRect(308, 485, 64, 64) },
   ];
 
   function extractAssetIdFromText(text: string): number {
@@ -2913,8 +2922,27 @@ export function bootStudioWasmUi(): void {
       const cosY = Math.cos(yaw);
       const sinY = Math.sin(yaw);
 
+      // Clamp renderY so feet never sink below solid SpawnLocation/Baseplate surfaces.
+      let renderY = interp.y;
+      let highestSurfY: number | null = null;
+      for (let bi = 0; bi < baseParts.length; bi++) {
+        const bp = baseParts[bi];
+        if (bp.id >= 900000 || bp.canCollide === false) continue;
+        const hx = bp.sx * 0.5 + 0.5;
+        const hz = bp.sz * 0.5 + 0.5;
+        if (Math.abs(interp.x - bp.x) <= hx && Math.abs(interp.z - bp.z) <= hz) {
+          const surfY = bp.y + bp.sy * 0.5;
+          if (surfY <= interp.y + 0.5 && surfY >= interp.y - 3.5) {
+            if (highestSurfY === null || surfY > highestSurfY) highestSurfY = surfY;
+          }
+        }
+      }
+      if (highestSurfY !== null && renderY < highestSurfY + 3.0) {
+        renderY = highestSurfY + 3.0;
+      }
+
       // rcc_rooms.c uses standing HumanoidRootPart center Y = spawn_surface_y + 3.0f.
-      // Left/Right Leg are at dy=-2.0 with sy=2.0, so feet sit flush at lp.y - 3.0.
+      // Left/Right Leg are at dy=-2.0 with sy=2.0, so feet sit flush at renderY - 3.0.
       const limbDefs: Array<{
         name: string;
         ox: number;
@@ -2943,7 +2971,7 @@ export function bootStudioWasmUi(): void {
           name: `${lp.label}.${def.name}`,
           className: 'Part',
           x: interp.x + def.ox * cosY + def.oz * sinY,
-          y: interp.y + def.oy,
+          y: renderY + def.oy,
           z: interp.z - def.ox * sinY + def.oz * cosY,
           sx: def.sx,
           sy: def.sy,
@@ -2976,7 +3004,14 @@ export function bootStudioWasmUi(): void {
             fitToPartSize: true,
           });
           nextAvatarPartIds.add(partId);
-        } else if (def.name !== 'Head') {
+        } else if (def.name === 'Head') {
+          glViewport.setPartMesh?.(partId, {
+            meshUrl: '/rbx/cdn/content/avatar/heads/head.mesh',
+            scale: [1.25, 1.25, 1.25],
+            fitToPartSize: false,
+          });
+          nextAvatarPartIds.add(partId);
+        } else {
           const decals: StudioPartDecalSpec[] = [];
           if (resolvedTex.textureUrl) {
             decals.push(...buildClothingUvDecals(def.name, resolvedTex.textureUrl));
@@ -2999,58 +3034,71 @@ export function bootStudioWasmUi(): void {
       for (let ai = 0; ai < maxAcc; ai++) {
         const acc = accessories[ai];
         const partId = basePlayerPartId + 6 + ai;
+        const starterSpec = STARTER_ACCESSORY_SPECS[String(acc.assetId)];
         let ox = 0;
-        let oy = 1.85;
+        let oy = 1.65;
         let oz = 0;
         let sx = 1.5;
         let sy = 1.0;
         let sz = 1.5;
-        if (acc.assetTypeId === 41) {
-          oy = 2.05;
-          sx = 1.6;
-          sy = 1.2;
-          sz = 1.6;
+        let accScale: [number, number, number] = [1, 1, 1];
+        let fitToPart = false;
+        if (starterSpec) {
+          ox = starterSpec.offset[0];
+          oy = 1.5 + starterSpec.offset[1];
+          oz = starterSpec.offset[2];
+          accScale = [starterSpec.scale[0], starterSpec.scale[1], starterSpec.scale[2]];
+          fitToPart = false;
+        } else if (acc.assetTypeId === 8 || acc.assetTypeId === 41) {
+          oy = 1.65;
+          fitToPart = false;
         } else if (acc.assetTypeId === 42) {
           oy = 1.5;
           oz = -0.55;
           sx = 1.2;
           sy = 0.6;
           sz = 0.6;
+          fitToPart = true;
         } else if (acc.assetTypeId === 43) {
           oy = 1.0;
           sx = 1.2;
           sy = 0.5;
           sz = 1.2;
+          fitToPart = true;
         } else if (acc.assetTypeId === 44) {
           ox = 1.3;
           oy = 1.0;
           sx = 0.8;
           sy = 0.8;
           sz = 0.8;
+          fitToPart = true;
         } else if (acc.assetTypeId === 45) {
           oy = 0.2;
           oz = -0.7;
           sx = 1.4;
           sy = 0.8;
           sz = 0.6;
+          fitToPart = true;
         } else if (acc.assetTypeId === 46) {
           oy = 0.2;
           oz = 0.85;
           sx = 1.6;
           sy = 1.8;
           sz = 0.8;
+          fitToPart = true;
         } else if (acc.assetTypeId === 47) {
           oy = -0.9;
           sx = 2.2;
           sy = 0.6;
           sz = 1.2;
+          fitToPart = true;
         }
         merged.push({
           id: partId,
           name: `${lp.label}.${acc.name}`,
           className: 'Part',
           x: interp.x + ox * cosY + oz * sinY,
-          y: interp.y + oy,
+          y: renderY + oy,
           z: interp.z - ox * sinY + oz * cosY,
           sx,
           sy,
@@ -3067,7 +3115,8 @@ export function bootStudioWasmUi(): void {
           glViewport.setPartMesh?.(partId, {
             meshUrl: resolvedAcc.meshUrl,
             textureUrl: resolvedAcc.textureUrl || undefined,
-            fitToPartSize: true,
+            scale: accScale,
+            fitToPartSize: fitToPart,
           });
           nextAvatarPartIds.add(partId);
         }
