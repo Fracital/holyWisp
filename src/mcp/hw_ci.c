@@ -49,6 +49,7 @@ static const hw_ci_repo g_pinned_repos[] = {
     {"Fracital/FlyingGorilla", "fg", "/home/dev/src/FlyingGorilla", "v3.10.0-anticheat", "build,test", 0},
     {"rebel10n/KrunkNative", "krunk", "/home/dev/src/KrunkNative", "main", "lint,build,test,cross:all", 0},
     {"rebel10n/KrunkRust", "krunkrust", "/home/dev/src/KrunkRust", "main", "lint,build,test,cross:all", 0},
+    {"rebel10n/KrunkBots", "krunkbots", "/home/dev/src/krunkbots", "main", "lint,build,test", 0},
     {"Fracital/infra", "infra", "/home/dev/src/infra", "main", "format,prose", 0},
     {"Fracital/wisp.baby", "wispbaby", "/home/dev/src/wisp.baby", "main", "test", 0},
     {"Fracital/PoppyTroppy", "poppytroppy", "/home/dev/src/poppytroppy", "main", "build,test", 0},
@@ -4067,11 +4068,29 @@ static int enqueue_ci_run(const char *repo_name, const char *branch, const char 
 	if (!repo) return -1;
 	pthread_mutex_lock(&g_ci.mu);
 	const char *br = (branch && branch[0]) ? branch : repo->default_branch;
+	const char *eff_steps = (steps && steps[0]) ? steps : repo->default_steps;
+	// Deduplicate identical queued runs (for example, duplicate webhook deliveries for the
+	// same commit with different ghInstallationId values) instead of superseding the first.
+	for (int i = 0; i < g_ci.count; i++) {
+		if (strcmp(g_ci.runs[i].repo, repo->full_name) != 0 || strcmp(g_ci.runs[i].branch, br) != 0 ||
+		    strcmp(g_ci.runs[i].state, "queued") != 0) {
+			continue;
+		}
+		int same_sha = (sha && sha[0] && strcmp(g_ci.runs[i].sha, sha) == 0);
+		int same_steps = (strcmp(g_ci.runs[i].steps, eff_steps) == 0);
+		if (same_sha && same_steps) {
+			if (out_run) *out_run = g_ci.runs[i];
+			pthread_mutex_unlock(&g_ci.mu);
+			return 0;
+		}
+	}
 	char removed_ev[8][320];
 	int nremoved = 0;
 	for (int i = 0; i < g_ci.count; i++) {
 		if (strcmp(g_ci.runs[i].repo, repo->full_name) == 0 && strcmp(g_ci.runs[i].branch, br) == 0 &&
 		    strcmp(g_ci.runs[i].state, "queued") == 0) {
+			// Do not let an empty-sha trigger wipe out a queued run that carries a real sha.
+			if (!(sha && sha[0]) && g_ci.runs[i].sha[0]) continue;
 			snprintf(g_ci.runs[i].state, sizeof(g_ci.runs[i].state), "superseded");
 			if (g_ci.queued > 0) g_ci.queued--;
 			persist_run_files(&g_ci.runs[i], "[holywisp-ci] superseded by newer run\n");
@@ -6034,6 +6053,15 @@ int hw_ci_dispatch(int argc, char **argv) {
 		return 0;
 	}
 	if (strcmp(sub, "status") == 0) {
+		char live_url[256];
+		snprintf(live_url, sizeof(live_url), "http://127.0.0.1:%d/api/status", HW_CI_DEFAULT_PORT);
+		const char *sargv[] = {"curl", "-sS", "-f", "-m", "3", "-H", "Host: ci.eli.gift", live_url, NULL};
+		const char *envp[] = {"PATH=/usr/local/bin:/usr/bin:/bin", NULL};
+		if (run_exec_capture(NULL, sargv, envp, 0, buf, sizeof(buf), NULL) == 0 && strstr(buf, "\"service\":\"holywisp-ci\"")) {
+			fputs(buf, stdout);
+			if (buf[0] && buf[strlen(buf) - 1] != '\n') fputc('\n', stdout);
+			return 0;
+		}
 		hw_ci_status_json(sec.public_url, probe_bwrap(), strlen(sec.webhook_secret) >= 16, strlen(sec.api_token) >= 16,
 		                  0, 0, buf, sizeof(buf));
 		fputs(buf, stdout);
@@ -6235,22 +6263,32 @@ int hw_ci_dispatch(int argc, char **argv) {
 	if (strcmp(sub, "trigger") == 0 && argc >= 4) {
 		const char *repo = argv[3];
 		const char *branch = "";
+		const char *sha = "";
 		const char *steps = "";
 		for (int i = 4; i < argc; i++) {
 			if (strcmp(argv[i], "--branch") == 0 && i + 1 < argc)
 				branch = argv[++i];
+			else if (strcmp(argv[i], "--sha") == 0 && i + 1 < argc)
+				sha = argv[++i];
 			else if (strcmp(argv[i], "--steps") == 0 && i + 1 < argc)
 				steps = argv[++i];
 		}
-		char url[512], auth_hdr[320], payload[512];
+		char url[512], auth_hdr[320], payload[768];
 		snprintf(url, sizeof(url), "%s/api/trigger", sec.public_url);
 		snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s", sec.api_token);
-		snprintf(payload, sizeof(payload), "{\"repo\":\"%s\",\"branch\":\"%s\",\"steps\":\"%s\"}", repo, branch, steps);
+		snprintf(payload, sizeof(payload), "{\"repo\":\"%s\",\"branch\":\"%s\",\"sha\":\"%s\",\"steps\":\"%s\"}", repo,
+		         branch, sha, steps);
 		const char *cargv[] = {"curl", "-sS",   "-m",     "15", "-X",
 		                       "POST", "-H",    auth_hdr, "-H", "Content-Type: application/json",
 		                       "-d",   payload, url,      NULL};
 		const char *envp[] = {"PATH=/usr/local/bin:/usr/bin:/bin", NULL};
-		return run_exec_capture(NULL, cargv, envp, 0, NULL, 0, NULL) == 0 ? 0 : 1;
+		buf[0] = '\0';
+		int rc = run_exec_capture(NULL, cargv, envp, 0, buf, sizeof(buf), NULL);
+		if (buf[0]) {
+			fputs(buf, stdout);
+			if (buf[strlen(buf) - 1] != '\n') fputc('\n', stdout);
+		}
+		return rc == 0 ? 0 : 1;
 	}
 	if (strcmp(sub, "release") == 0 && argc >= 4) {
 		const hw_ci_repo *repo = hw_ci_find_repo(argv[3]);
