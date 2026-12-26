@@ -348,3 +348,65 @@ test('analyzeLuau emits W001-W004 warning codes and diagnostic spans', () => {
     assert.match(s.code, /^W\d{3}$/);
   }
 });
+
+test('analyzeLuau emits W003 for unused local replaced by same-scope redeclaration', () => {
+  const src = [
+    'local x = 1',
+    'local x = 2',
+    'print(x)',
+  ].join('\n');
+
+  const diags = analyzeLuau(src);
+  const unused = diags.filter((d) => d.code === LUAU_WARNING_CODES.UNUSED_LOCAL);
+  assert.equal(unused.length, 1);
+  assert.equal(unused[0].line, 1);
+  assert.match(unused[0].message, /Unused local 'x'/);
+});
+
+test('analyzeLuau defers local binding until after RHS initializer', () => {
+  const withOuter = [
+    'local x = 1',
+    'do',
+    '    local x = x',
+    '    print(x)',
+    'end',
+  ].join('\n');
+
+  const outerDiags = analyzeLuau(withOuter);
+  assert.equal(
+    outerDiags.filter((d) => d.code === LUAU_WARNING_CODES.UNUSED_LOCAL).length,
+    0,
+  );
+  assert.equal(
+    outerDiags.filter((d) => d.code === LUAU_WARNING_CODES.IMPLICIT_GLOBAL).length,
+    0,
+  );
+
+  const withoutOuter = [
+    'local y = y',
+    'print(y)',
+  ].join('\n');
+
+  const noOuterDiags = analyzeLuau(withoutOuter);
+  const implicit = noOuterDiags.filter((d) => d.code === LUAU_WARNING_CODES.IMPLICIT_GLOBAL);
+  assert.equal(implicit.length, 1);
+  assert.equal(implicit[0].line, 1);
+  assert.match(implicit[0].message, /Unknown global 'y'/);
+  assert.equal(
+    noOuterDiags.filter((d) => d.code === LUAU_WARNING_CODES.UNUSED_LOCAL).length,
+    0,
+  );
+
+  const swapSameScope = [
+    'local a = 1',
+    'local b = 2',
+    'local a, b = b, a',
+    'print(a, b)',
+  ].join('\n');
+
+  const swapDiags = analyzeLuau(swapSameScope);
+  assert.equal(
+    swapDiags.filter((d) => d.code === LUAU_WARNING_CODES.UNUSED_LOCAL).length,
+    0,
+  );
+});

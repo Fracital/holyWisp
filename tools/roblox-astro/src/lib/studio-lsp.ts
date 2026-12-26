@@ -1156,25 +1156,30 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
   const scopes: Map<string, LocalBinding>[] = [new Map()];
   const declTokenIndices = new Set<number>();
 
+  const emitUnusedForBinding = (binding: LocalBinding): void => {
+    if (!checkUnusedLocals) return;
+    if (binding.trackUnused && !binding.used && !binding.name.startsWith('_') && binding.token) {
+      const t = binding.token;
+      diagnostics.push(
+        makeDiag(
+          'warning',
+          LUAU_WARNING_CODES.UNUSED_LOCAL,
+          `Unused local '${binding.name}'`,
+          t.start,
+          t.end,
+          t.line,
+          t.col,
+          t.endLine,
+          t.endCol,
+        ),
+      );
+    }
+  };
+
   const emitUnusedForScope = (scope: Map<string, LocalBinding>): void => {
     if (!checkUnusedLocals) return;
     for (const binding of scope.values()) {
-      if (binding.trackUnused && !binding.used && !binding.name.startsWith('_') && binding.token) {
-        const t = binding.token;
-        diagnostics.push(
-          makeDiag(
-            'warning',
-            LUAU_WARNING_CODES.UNUSED_LOCAL,
-            `Unused local '${binding.name}'`,
-            t.start,
-            t.end,
-            t.line,
-            t.col,
-            t.endLine,
-            t.endCol,
-          ),
-        );
-      }
+      emitUnusedForBinding(binding);
     }
   };
 
@@ -1220,6 +1225,10 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
       }
     }
     const target = inRoot ? scopes[0] : scopes[scopes.length - 1];
+    const existing = target.get(name);
+    if (existing) {
+      emitUnusedForBinding(existing);
+    }
     target.set(name, { name, token, used: false, trackUnused });
   };
   const isDeclared = (name: string): boolean => {
@@ -1227,19 +1236,127 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
     return findBinding(name) !== null;
   };
 
+  interface PendingLocalDecl {
+    decls: Array<{ name: string; token: LexToken }>;
+    baseBlockDepth: number;
+    baseDelimDepth: number;
+    eqIndex: number;
+    sawEq: boolean;
+    hasRhsToken: boolean;
+  }
+
+  const EXPR_CONTINUE_OPS = new Set([
+    '.',
+    ':',
+    '(',
+    '[',
+    '{',
+    ',',
+    '::',
+    '+',
+    '-',
+    '*',
+    '/',
+    '//',
+    '%',
+    '^',
+    '..',
+    '==',
+    '~=',
+    '<',
+    '<=',
+    '>',
+    '>=',
+  ]);
+
+  const EXPR_EXPECT_OPERAND_OPS = new Set([
+    '=',
+    ',',
+    '.',
+    ':',
+    '::',
+    '+',
+    '-',
+    '*',
+    '/',
+    '//',
+    '%',
+    '^',
+    '..',
+    '==',
+    '~=',
+    '<',
+    '<=',
+    '>',
+    '>=',
+    '#',
+  ]);
+
+  const EXPR_EXPECT_OPERAND_KWS = new Set(['and', 'or', 'not', 'if', 'then', 'else', 'elseif']);
+  const EXPR_CONTINUE_KWS = new Set(['and', 'or', 'then', 'else', 'elseif']);
+
   const blockStack: BlockEntry[] = [];
   const delimStack: DelimEntry[] = [];
+  const pendingLocals: PendingLocalDecl[] = [];
   const seenUndefined = new Set<string>();
   let pendingRepeatPopLine: number | null = null;
+
+  const flushPendingLocals = (tok: LexToken | null, prev: LexToken | null): void => {
+    while (pendingLocals.length > 0) {
+      const top = pendingLocals[pendingLocals.length - 1];
+      if (blockStack.length > top.baseBlockDepth || delimStack.length > top.baseDelimDepth) {
+        break;
+      }
+      if (tok !== null) {
+        if (!top.sawEq) break;
+        const isSemi = tok.kind === 'op' && tok.value === ';';
+        if (!isSemi) {
+          if (!top.hasRhsToken) break;
+          const prevExpectsOperand =
+            prev !== null &&
+            ((prev.kind === 'op' && EXPR_EXPECT_OPERAND_OPS.has(prev.value)) ||
+              (prev.kind === 'word' && EXPR_EXPECT_OPERAND_KWS.has(prev.value)));
+          if (prevExpectsOperand) break;
+          const tokContinues =
+            (tok.kind === 'op' && EXPR_CONTINUE_OPS.has(tok.value)) ||
+            (tok.kind === 'word' && EXPR_CONTINUE_KWS.has(tok.value));
+          if (tokContinues) break;
+        }
+      }
+      pendingLocals.pop();
+      for (const d of top.decls) {
+        declare(d.name, d.token, false, true, true);
+      }
+    }
+  };
 
   const len = tokens.length;
   for (let i = 0; i < len; i++) {
     const tok = tokens[i];
+    const prev = i > 0 ? tokens[i - 1] : null;
+    if (pendingLocals.length > 0) {
+      const top = pendingLocals[pendingLocals.length - 1];
+      if (!top.sawEq && i === top.eqIndex) {
+        top.sawEq = true;
+        top.hasRhsToken = false;
+        continue;
+      }
+      flushPendingLocals(tok, prev);
+      if (pendingLocals.length > 0) {
+        const active = pendingLocals[pendingLocals.length - 1];
+        if (
+          active.sawEq &&
+          blockStack.length === active.baseBlockDepth &&
+          delimStack.length === active.baseDelimDepth
+        ) {
+          active.hasRhsToken = true;
+        }
+      }
+    }
     if (pendingRepeatPopLine !== null && tok.line !== pendingRepeatPopLine) {
       popScope();
       pendingRepeatPopLine = null;
     }
-    const prev = i > 0 ? tokens[i - 1] : null;
     const next = i + 1 < len ? tokens[i + 1] : null;
     const afterDotOrColon = prev !== null && prev.kind === 'op' && (prev.value === '.' || prev.value === ':');
 
@@ -1323,12 +1440,13 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
             declTokenIndices.add(i + 2);
           }
         } else {
-          // Parse `local a, b, c` list
+          // Parse `local a, b, c` list; defer binding until after RHS initializer
+          const pending: Array<{ name: string; token: LexToken }> = [];
           let j = i + 1;
           while (j < len) {
             const cur = tokens[j];
             if (cur.kind !== 'word' || LUAU_KEYWORDS.has(cur.value)) break;
-            declare(cur.value, cur, false, true, true);
+            pending.push({ name: cur.value, token: cur });
             declTokenIndices.add(j);
             j++;
             // Skip optional Luau type annotation `: Type`
@@ -1340,6 +1458,22 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
               j++;
             } else {
               break;
+            }
+          }
+          if (pending.length > 0) {
+            if (j < len && tokens[j].kind === 'op' && tokens[j].value === '=') {
+              pendingLocals.push({
+                decls: pending,
+                baseBlockDepth: blockStack.length,
+                baseDelimDepth: delimStack.length,
+                eqIndex: j,
+                sawEq: false,
+                hasRhsToken: false,
+              });
+            } else {
+              for (const d of pending) {
+                declare(d.name, d.token, false, true, true);
+              }
             }
           }
         }
@@ -1537,6 +1671,9 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
       }
     }
   }
+
+  // Flush any remaining deferred local declarations before checking unused locals
+  flushPendingLocals(null, tokens.length > 0 ? tokens[tokens.length - 1] : null);
 
   // Emit unused local warnings for any remaining open scopes (including file scope)
   for (let s = scopes.length - 1; s >= 0; s--) {

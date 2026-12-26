@@ -40,6 +40,10 @@ import {
 } from './studio-webgl-viewport';
 import type { StudioLightingOverrides } from './studio-lighting-fx';
 import { BRICK_COLOR_PALETTE } from './avatar_renderer';
+import {
+  STARTER_ACCESSORY_SPECS,
+  STARTER_CLOTHING_SPECS,
+} from './roblox_mesh';
 import { StudioTerrainEngine } from './studio-terrain-engine';
 import { loadTerrainFromRbxl } from './studio-terrain-rbxl';
 import { extractRbxlPartMeshes } from './studio-rbxl-meshes';
@@ -1303,6 +1307,181 @@ export function bootStudioWasmUi(): void {
   const avatarAppearanceInflight = new Set<string>();
   const appliedAvatarPartIds = new Set<number>();
   const appliedAvatarDecalIds = new Set<number>();
+  interface ResolvedAvatarAssetUrls {
+    meshUrl?: string;
+    textureUrl?: string;
+  }
+  const avatarAssetUrlCache = new Map<number, ResolvedAvatarAssetUrls>();
+  const avatarAssetUrlInflight = new Set<number>();
+
+  type ClothingUvMap = ReadonlyArray<{
+    face: StudioDecalFace;
+    uvRect: [number, number, number, number];
+  }>;
+  const R6_TORSO_UVS: ClothingUvMap = [
+    { face: 'Front', uvRect: [231 / 585, 74 / 559, 128 / 585, 128 / 559] },
+    { face: 'Back', uvRect: [427 / 585, 74 / 559, 128 / 585, 128 / 559] },
+    { face: 'Right', uvRect: [165 / 585, 74 / 559, 64 / 585, 128 / 559] },
+    { face: 'Left', uvRect: [361 / 585, 74 / 559, 64 / 585, 128 / 559] },
+    { face: 'Top', uvRect: [231 / 585, 8 / 559, 128 / 585, 64 / 559] },
+    { face: 'Bottom', uvRect: [231 / 585, 204 / 559, 128 / 585, 64 / 559] },
+  ];
+  const R6_RIGHT_LIMB_UVS: ClothingUvMap = [
+    { face: 'Front', uvRect: [217 / 585, 355 / 559, 64 / 585, 128 / 559] },
+    { face: 'Right', uvRect: [151 / 585, 355 / 559, 64 / 585, 128 / 559] },
+    { face: 'Back', uvRect: [85 / 585, 355 / 559, 64 / 585, 128 / 559] },
+    { face: 'Left', uvRect: [19 / 585, 355 / 559, 64 / 585, 128 / 559] },
+    { face: 'Top', uvRect: [217 / 585, 289 / 559, 64 / 585, 64 / 559] },
+    { face: 'Bottom', uvRect: [217 / 585, 485 / 559, 64 / 585, 64 / 559] },
+  ];
+  const R6_LEFT_LIMB_UVS: ClothingUvMap = [
+    { face: 'Front', uvRect: [308 / 585, 355 / 559, 64 / 585, 128 / 559] },
+    { face: 'Left', uvRect: [374 / 585, 355 / 559, 64 / 585, 128 / 559] },
+    { face: 'Back', uvRect: [440 / 585, 355 / 559, 64 / 585, 128 / 559] },
+    { face: 'Right', uvRect: [506 / 585, 355 / 559, 64 / 585, 128 / 559] },
+    { face: 'Top', uvRect: [308 / 585, 289 / 559, 64 / 585, 64 / 559] },
+    { face: 'Bottom', uvRect: [308 / 585, 485 / 559, 64 / 585, 64 / 559] },
+  ];
+
+  function extractAssetIdFromText(text: string): number {
+    const m1 = /rbxassetid:\/\/(\d{5,})/i.exec(text);
+    if (m1) return Number(m1[1]);
+    const m2 = /asset\/\?id=(\d{5,})/i.exec(text);
+    if (m2) return Number(m2[1]);
+    return 0;
+  }
+
+  function extractNamedAssetId(sample: string, names: string[]): number {
+    for (const name of names) {
+      const re = new RegExp(`name=["']${name}["'][^>]*>[\\s\\S]{0,160}?(?:rbxassetid://|asset/\\?id=)(\\d{5,})`, 'i');
+      const m = re.exec(sample);
+      if (m) return Number(m[1]);
+    }
+    return 0;
+  }
+
+  function isDirectImageBytes(bytes: Uint8Array, contentType: string): boolean {
+    if (contentType.startsWith('image/')) return true;
+    if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      return true;
+    }
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return true;
+    }
+    if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+      return true;
+    }
+    if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) {
+      return true;
+    }
+    return false;
+  }
+
+  function isDirectMeshBytes(bytes: Uint8Array): boolean {
+    if (bytes.length < 12) return false;
+    // Roblox .mesh starts with ASCII "version "
+    return (
+      bytes[0] === 0x76 &&
+      bytes[1] === 0x65 &&
+      bytes[2] === 0x72 &&
+      bytes[3] === 0x73 &&
+      bytes[4] === 0x69 &&
+      bytes[5] === 0x6f &&
+      bytes[6] === 0x6e &&
+      bytes[7] === 0x20
+    );
+  }
+
+  function resolveAvatarAssetUrls(
+    assetId: number,
+    kind: 'texture' | 'mesh' | 'accessory',
+  ): ResolvedAvatarAssetUrls {
+    if (!Number.isFinite(assetId) || assetId <= 0) return {};
+    const key = String(assetId);
+    if (kind === 'accessory') {
+      const accSpec = STARTER_ACCESSORY_SPECS[key];
+      if (accSpec) {
+        return {
+          meshUrl: `/asset/?id=${accSpec.meshId}`,
+          textureUrl: `/asset/?id=${accSpec.textureId}`,
+        };
+      }
+    } else if (kind === 'texture') {
+      const clothSpec = STARTER_CLOTHING_SPECS[key];
+      if (clothSpec) {
+        return { textureUrl: `/asset/?id=${clothSpec.templateId}` };
+      }
+    }
+    const cached = avatarAssetUrlCache.get(assetId);
+    if (cached) return cached;
+    if (!avatarAssetUrlInflight.has(assetId)) {
+      avatarAssetUrlInflight.add(assetId);
+      void (async () => {
+        const result: ResolvedAvatarAssetUrls = {};
+        try {
+          const resp = await fetch(`/asset/?id=${assetId}`, { credentials: 'same-origin' });
+          if (resp.ok) {
+            const ct = (resp.headers.get('content-type') || '').toLowerCase();
+            const buf = await resp.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            if (isDirectImageBytes(bytes, ct)) {
+              result.textureUrl = `/asset/?id=${assetId}`;
+            } else if (isDirectMeshBytes(bytes)) {
+              result.meshUrl = `/asset/?id=${assetId}`;
+            } else {
+              const sample = new TextDecoder('latin1').decode(
+                bytes.subarray(0, Math.min(bytes.length, 16384)),
+              );
+              const meshId = extractNamedAssetId(sample, ['MeshId', 'meshId']);
+              const texId = extractNamedAssetId(sample, [
+                'TextureId',
+                'TextureID',
+                'ShirtTemplate',
+                'PantsTemplate',
+                'Graphic',
+                'Texture',
+              ]);
+              if (meshId > 0) result.meshUrl = `/asset/?id=${meshId}`;
+              if (texId > 0) result.textureUrl = `/asset/?id=${texId}`;
+              if (!result.meshUrl && !result.textureUrl) {
+                const nestedId = extractAssetIdFromText(sample);
+                if (nestedId > 0 && nestedId !== assetId) {
+                  if (kind === 'mesh') result.meshUrl = `/asset/?id=${nestedId}`;
+                  else if (kind === 'texture') result.textureUrl = `/asset/?id=${nestedId}`;
+                  else result.meshUrl = `/asset/?id=${nestedId}`;
+                }
+              }
+            }
+          }
+        } catch {
+          // leave result empty on network error
+        } finally {
+          avatarAssetUrlCache.set(assetId, result);
+          avatarAssetUrlInflight.delete(assetId);
+          viewportDirty = true;
+          glViewport.markDirty();
+        }
+      })();
+    }
+    return {};
+  }
+
+  function buildClothingUvDecals(
+    limbName: string,
+    textureUrl: string,
+  ): StudioPartDecalSpec[] {
+    let uvMap: ClothingUvMap | null = null;
+    if (limbName === 'Torso') uvMap = R6_TORSO_UVS;
+    else if (limbName === 'Right Arm' || limbName === 'Right Leg') uvMap = R6_RIGHT_LIMB_UVS;
+    else if (limbName === 'Left Arm' || limbName === 'Left Leg') uvMap = R6_LEFT_LIMB_UVS;
+    if (!uvMap) return [];
+    return uvMap.map((entry) => ({
+      face: entry.face,
+      textureUrl,
+      transparency: 0,
+      uvRect: entry.uvRect,
+    }));
+  }
   const brickColorHexById = new Map<number, string>(
     BRICK_COLOR_PALETTE.map((c) => [c.id, c.hex]),
   );
@@ -2697,9 +2876,10 @@ export function bootStudioWasmUi(): void {
         rgb: [number, number, number];
         meshId?: number;
         texId?: number;
+        tshirtId?: number;
       }> = [
         { name: 'Head', ox: 0, oy: 1.5, oz: 0, sx: 1.2, sy: 1.2, sz: 1.2, rgb: headRgb, meshId: app?.headMeshId },
-        { name: 'Torso', ox: 0, oy: 0, oz: 0, sx: 2, sy: 2, sz: 1, rgb: torsoRgb, meshId: app?.torsoMeshId, texId: app?.shirtId || app?.tshirtId },
+        { name: 'Torso', ox: 0, oy: 0, oz: 0, sx: 2, sy: 2, sz: 1, rgb: torsoRgb, meshId: app?.torsoMeshId, texId: app?.shirtId, tshirtId: app?.tshirtId },
         { name: 'Left Arm', ox: -1.5, oy: 0, oz: 0, sx: 1, sy: 2, sz: 1, rgb: lArmRgb, meshId: app?.leftArmMeshId, texId: app?.shirtId },
         { name: 'Right Arm', ox: 1.5, oy: 0, oz: 0, sx: 1, sy: 2, sz: 1, rgb: rArmRgb, meshId: app?.rightArmMeshId, texId: app?.shirtId },
         { name: 'Left Leg', ox: -0.5, oy: -2, oz: 0, sx: 1, sy: 2, sz: 1, rgb: lLegRgb, meshId: app?.leftLegMeshId, texId: app?.pantsId },
@@ -2726,25 +2906,41 @@ export function bootStudioWasmUi(): void {
           canCollide: false,
         });
         if (def.name === 'Head') {
-          const faceUrl = app && app.faceId > 0
-            ? `/asset/?id=${app.faceId}`
-            : '/studio-textures/face.png';
+          const resolvedFace = app && app.faceId > 0
+            ? resolveAvatarAssetUrls(app.faceId, 'texture')
+            : {};
+          const faceUrl = resolvedFace.textureUrl || '/rbx/cdn/content/textures/face.png';
           glViewport.setPartDecals?.(partId, [{ face: 'Front', textureUrl: faceUrl, transparency: 0 }]);
           nextAvatarDecalIds.add(partId);
         }
-        if (def.meshId && def.meshId > 0) {
+        const resolvedMesh = def.meshId && def.meshId > 0
+          ? resolveAvatarAssetUrls(def.meshId, 'mesh')
+          : {};
+        const resolvedTex = def.texId && def.texId > 0
+          ? resolveAvatarAssetUrls(def.texId, 'texture')
+          : {};
+        if (resolvedMesh.meshUrl) {
           glViewport.setPartMesh?.(partId, {
-            meshUrl: `/asset/?id=${def.meshId}`,
-            textureUrl: def.texId && def.texId > 0 ? `/asset/?id=${def.texId}` : undefined,
+            meshUrl: resolvedMesh.meshUrl,
+            textureUrl: resolvedTex.textureUrl || undefined,
             fitToPartSize: true,
           });
           nextAvatarPartIds.add(partId);
-        } else if (def.texId && def.texId > 0) {
-          glViewport.setPartDecals?.(partId, [
-            { face: 'Front', textureUrl: `/asset/?id=${def.texId}`, transparency: 0 },
-            { face: 'Back', textureUrl: `/asset/?id=${def.texId}`, transparency: 0 },
-          ]);
-          nextAvatarDecalIds.add(partId);
+        } else if (def.name !== 'Head') {
+          const decals: StudioPartDecalSpec[] = [];
+          if (resolvedTex.textureUrl) {
+            decals.push(...buildClothingUvDecals(def.name, resolvedTex.textureUrl));
+          }
+          if (def.name === 'Torso' && def.tshirtId && def.tshirtId > 0) {
+            const resolvedTshirt = resolveAvatarAssetUrls(def.tshirtId, 'texture');
+            if (resolvedTshirt.textureUrl) {
+              decals.push({ face: 'Front', textureUrl: resolvedTshirt.textureUrl, transparency: 0 });
+            }
+          }
+          if (decals.length > 0) {
+            glViewport.setPartDecals?.(partId, decals);
+            nextAvatarDecalIds.add(partId);
+          }
         }
       }
 
@@ -2816,12 +3012,15 @@ export function bootStudioWasmUi(): void {
           anchored: true,
           canCollide: false,
         });
-        glViewport.setPartMesh?.(partId, {
-          meshUrl: `/asset/?id=${acc.assetId}`,
-          textureUrl: `/asset/?id=${acc.assetId}`,
-          fitToPartSize: true,
-        });
-        nextAvatarPartIds.add(partId);
+        const resolvedAcc = resolveAvatarAssetUrls(acc.assetId, 'accessory');
+        if (resolvedAcc.meshUrl) {
+          glViewport.setPartMesh?.(partId, {
+            meshUrl: resolvedAcc.meshUrl,
+            textureUrl: resolvedAcc.textureUrl || undefined,
+            fitToPartSize: true,
+          });
+          nextAvatarPartIds.add(partId);
+        }
       }
     }
     for (const oldId of appliedAvatarPartIds) {
@@ -13104,7 +13303,7 @@ export function bootStudioWasmUi(): void {
       exp.rbx_studio_wasm_step(dt);
     }
     if (state && state.screen === 1 && (!playMode || playContextMode === 'Server') && activeDocTab === 'place') {
-      const interpMoving = playMode && playContextMode === 'Server' ? stepLivePlayerInterpolation(ts) : false;
+      const interpMoving = playMode && playContextMode === 'Server' ? stepLivePlayerInterpolation(now) : false;
       if (viewportDirty || interpMoving || glViewport.isAnimating()) {
         viewportDirty = false;
         const st = syncState() || state;

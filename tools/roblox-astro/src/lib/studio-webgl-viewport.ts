@@ -193,6 +193,8 @@ export interface StudioPartDecalSpec {
   offsetStudsU?: number;
   offsetStudsV?: number;
   isTexture?: boolean;
+  // Normalized [u0, v0, uW, vH] sub-rect in 0..1 texture coordinates (top-left origin for PNG).
+  uvRect?: [number, number, number, number];
 }
 
 export interface StudioHoveredFaceTarget {
@@ -3158,6 +3160,7 @@ export function createStudioWebGLViewport(
     offsetStudsU: number;
     offsetStudsV: number;
     isTexture: boolean;
+    uvRect?: [number, number, number, number];
     tex: WebGLTexture | null;
   }
   const partDecals = new Map<number, PartDecalEntry[]>();
@@ -3218,6 +3221,9 @@ export function createStudioWebGLViewport(
       offsetStudsU: spec.offsetStudsU ?? 0,
       offsetStudsV: spec.offsetStudsV ?? 0,
       isTexture: isTex,
+      uvRect: spec.uvRect
+        ? [spec.uvRect[0], spec.uvRect[1], spec.uvRect[2], spec.uvRect[3]]
+        : undefined,
       tex: decalTexCache.get(normUrl) || null,
     };
   };
@@ -5836,7 +5842,13 @@ export function createStudioWebGLViewport(
           gl.uniformMatrix4fv(uDecal.model, false, dm);
           gl.uniform1f(uDecal.alpha, alpha);
           gl.bindTexture(gl.TEXTURE_2D, decal.tex);
-          if (decal.isTexture) {
+          if (decal.uvRect) {
+            const [u0, v0, uW, vH] = decal.uvRect;
+            gl.uniform2f(uDecal.uvScale, uW, vH);
+            gl.uniform2f(uDecal.uvOffset, u0, v0);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          } else if (decal.isTexture) {
             const tileU = decal.studsPerTileU > 0 ? decal.studsPerTileU : 2;
             const tileV = decal.studsPerTileV > 0 ? decal.studsPerTileV : 2;
             let fw = p.sx;
