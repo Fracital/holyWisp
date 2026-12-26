@@ -454,8 +454,8 @@ import '../styles/upstream/loading-overlay.css';
         const tabInstanceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
         const studioLiveChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-studio-live') : null;
         let studioBridgeSeq = 0;
-        function postToStudio(type, extra) {
-          const payload = Object.assign(
+        function buildStudioEnvelope(type, extra) {
+          return Object.assign(
             {
               bus: 'rbx-studio-live',
               instanceId: tabInstanceId,
@@ -468,6 +468,9 @@ import '../styles/upstream/loading-overlay.css';
             },
             extra || {},
           );
+        }
+        function postToStudio(type, extra) {
+          const payload = buildStudioEnvelope(type, extra);
           if (isStudioEmbed && window.parent && window.parent !== window) {
             try {
               window.parent.postMessage(payload, window.location.origin);
@@ -482,6 +485,215 @@ import '../styles/upstream/loading-overlay.css';
             } catch {
               // ignore
             }
+          }
+        }
+        function emitLiveBridge(type, extra) {
+          const payload = buildStudioEnvelope(type, extra);
+          if (isStudioEmbed && window.parent && window.parent !== window) {
+            try {
+              window.parent.postMessage(payload, window.location.origin);
+            } catch {
+              // ignore
+            }
+          }
+          if (studioLiveChan) {
+            try {
+              studioLiveChan.postMessage(payload);
+            } catch {
+              // ignore
+            }
+          }
+        }
+
+        // Real-time player transform and dynamic part bridge (30Hz throttle, change-only).
+        const LIVE_SYNC_MIN_MS = 33;
+        const LIVE_POLL_ACTIVE_MS = 100;
+        const LIVE_POLL_IDLE_MS = 250;
+        const LIVE_POLL_BACKOFF_AFTER_MS = 2000;
+        let lastLivePlayersSig = '';
+        let lastLiveDynPartsSig = '';
+        let lastLivePlayerEmitMs = 0;
+        let lastLiveDynEmitMs = 0;
+        let lastLiveChangeMs = 0;
+        let lastDirectPushMs = 0;
+        let pendingLivePlayers = null;
+        let pendingLiveDynParts = null;
+        let livePlayerFlushTimer = 0;
+        let liveDynFlushTimer = 0;
+        let livePumpTimer = 0;
+        let livePumpInFlight = false;
+        let liveLocalPlayerState = null;
+        const livePeerPlayerStates = new Map();
+
+        function roundCoord(val) {
+          const n = Number(val);
+          if (!Number.isFinite(n)) return 0;
+          return Math.round(n * 1000) / 1000;
+        }
+        function normalizeBridgePlayer(p) {
+          if (!p || typeof p !== 'object') return null;
+          const out = {
+            userId: Number(p.userId ?? p.accountId ?? 0) || 0,
+            username: String(p.username ?? p.label ?? '').slice(0, 64),
+            x: roundCoord(p.x),
+            y: roundCoord(p.y),
+            z: roundCoord(p.z),
+            equippedTool: String(p.equippedTool ?? ''),
+          };
+          if (p.yaw !== undefined && Number.isFinite(Number(p.yaw))) {
+            out.yaw = roundCoord(p.yaw);
+          }
+          if (p.pose !== undefined && typeof p.pose === 'string') {
+            out.pose = p.pose.slice(0, 32);
+          }
+          if (p.sessionId !== undefined && Number.isFinite(Number(p.sessionId))) {
+            out.sessionId = Number(p.sessionId);
+          }
+          if (p.slot !== undefined && Number.isFinite(Number(p.slot))) {
+            out.slot = Number(p.slot);
+          }
+          return out;
+        }
+        function computePlayersSig(list) {
+          let sig = '';
+          for (let i = 0; i < list.length; i++) {
+            const p = list[i];
+            sig += `${p.userId}|${p.username}|${p.x}|${p.y}|${p.z}|${p.yaw ?? ''}|${p.pose ?? ''}|${p.equippedTool};`;
+          }
+          return sig;
+        }
+        function computeDynPartsSig(list) {
+          let sig = '';
+          for (let i = 0; i < list.length; i++) {
+            const d = list[i];
+            if (!d || typeof d !== 'object') continue;
+            const rgb = Array.isArray(d.rgb) ? d.rgb.join(',') : `${d.r ?? ''},${d.g ?? ''},${d.b ?? ''}`;
+            sig += `${d.id}|${d.name ?? ''}|${roundCoord(d.x)}|${roundCoord(d.y)}|${roundCoord(d.z)}|${roundCoord(d.sx)}|${roundCoord(d.sy)}|${roundCoord(d.sz)}|${roundCoord(d.yaw)}|${roundCoord(d.transparency)}|${rgb}|${d.anchored ? 1 : 0}|${d.canCollide ? 1 : 0}|${d.shape ?? ''}|${d.material ?? ''};`;
+          }
+          return sig;
+        }
+        function flushLivePlayerState() {
+          livePlayerFlushTimer = 0;
+          if (!pendingLivePlayers) return;
+          const players = pendingLivePlayers;
+          pendingLivePlayers = null;
+          const sig = computePlayersSig(players);
+          if (sig === lastLivePlayersSig) return;
+          lastLivePlayersSig = sig;
+          const now = performance.now();
+          lastLivePlayerEmitMs = now;
+          lastLiveChangeMs = now;
+          emitLiveBridge('live_player_state', {
+            players,
+            ts: Date.now(),
+          });
+        }
+        function queueLivePlayerState(rawPlayers, isDirectPush) {
+          if (exited || !Array.isArray(rawPlayers)) return;
+          const normalized = [];
+          for (let i = 0; i < rawPlayers.length; i++) {
+            const np = normalizeBridgePlayer(rawPlayers[i]);
+            if (np) normalized.push(np);
+          }
+          const sig = computePlayersSig(normalized);
+          if (sig === lastLivePlayersSig && !pendingLivePlayers) return;
+          if (isDirectPush) {
+            lastDirectPushMs = performance.now();
+          }
+          pendingLivePlayers = normalized;
+          const elapsed = performance.now() - lastLivePlayerEmitMs;
+          if (elapsed >= LIVE_SYNC_MIN_MS) {
+            if (livePlayerFlushTimer) {
+              window.clearTimeout(livePlayerFlushTimer);
+              livePlayerFlushTimer = 0;
+            }
+            flushLivePlayerState();
+          } else if (!livePlayerFlushTimer) {
+            livePlayerFlushTimer = window.setTimeout(flushLivePlayerState, Math.max(1, Math.ceil(LIVE_SYNC_MIN_MS - elapsed)));
+          }
+        }
+        function flushLiveRoomDelta() {
+          liveDynFlushTimer = 0;
+          if (!pendingLiveDynParts) return;
+          const dynParts = pendingLiveDynParts;
+          pendingLiveDynParts = null;
+          const sig = computeDynPartsSig(dynParts);
+          if (sig === lastLiveDynPartsSig) return;
+          lastLiveDynPartsSig = sig;
+          const now = performance.now();
+          lastLiveDynEmitMs = now;
+          lastLiveChangeMs = now;
+          emitLiveBridge('live_room_delta', {
+            dynParts,
+            ts: Date.now(),
+          });
+        }
+        function queueLiveRoomDelta(rawDynParts, isDirectPush) {
+          if (exited || !Array.isArray(rawDynParts)) return;
+          const sig = computeDynPartsSig(rawDynParts);
+          if (sig === lastLiveDynPartsSig && !pendingLiveDynParts) return;
+          if (isDirectPush) {
+            lastDirectPushMs = performance.now();
+          }
+          pendingLiveDynParts = rawDynParts;
+          const elapsed = performance.now() - lastLiveDynEmitMs;
+          if (elapsed >= LIVE_SYNC_MIN_MS) {
+            if (liveDynFlushTimer) {
+              window.clearTimeout(liveDynFlushTimer);
+              liveDynFlushTimer = 0;
+            }
+            flushLiveRoomDelta();
+          } else if (!liveDynFlushTimer) {
+            liveDynFlushTimer = window.setTimeout(flushLiveRoomDelta, Math.max(1, Math.ceil(LIVE_SYNC_MIN_MS - elapsed)));
+          }
+        }
+        function mergeAndEmitDirectPlayers() {
+          const merged = [];
+          if (liveLocalPlayerState) merged.push(liveLocalPlayerState);
+          for (const peer of livePeerPlayerStates.values()) {
+            merged.push(peer);
+          }
+          if (merged.length > 0) queueLivePlayerState(merged, true);
+        }
+        window.__rbxEmitPlayerState = (playerOrList) => {
+          if (!playerOrList) return;
+          if (Array.isArray(playerOrList)) {
+            queueLivePlayerState(playerOrList, true);
+            return;
+          }
+          if (typeof playerOrList === 'object') {
+            const np = normalizeBridgePlayer(playerOrList);
+            if (!np) return;
+            const localUid = Number(activeUser.userId || 0) || 0;
+            if (!np.userId && localUid) np.userId = localUid;
+            if (!np.username) np.username = activeUser.username || 'Player';
+            liveLocalPlayerState = np;
+            mergeAndEmitDirectPlayers();
+          }
+        };
+        window.__rbxEmitPeerState = (peerId, state) => {
+          if (!peerId || !state || typeof state !== 'object') return;
+          const np = normalizeBridgePlayer(state);
+          if (!np) return;
+          if (!np.username) np.username = String(peerId).slice(0, 64);
+          livePeerPlayerStates.set(String(peerId), np);
+          mergeAndEmitDirectPlayers();
+        };
+        window.__rbxEmitRoomDelta = (dynParts) => {
+          if (Array.isArray(dynParts)) queueLiveRoomDelta(dynParts, true);
+        };
+        function stopLiveTelemetryPump() {
+          if (livePumpTimer) {
+            window.clearTimeout(livePumpTimer);
+            livePumpTimer = 0;
+          }
+          if (livePlayerFlushTimer) {
+            window.clearTimeout(livePlayerFlushTimer);
+            livePlayerFlushTimer = 0;
+          }
+          if (liveDynFlushTimer) {
+            window.clearTimeout(liveDynFlushTimer);
+            liveDynFlushTimer = 0;
           }
         }
         function postStudioStage(stage, extra) {
@@ -1573,11 +1785,55 @@ import '../styles/upstream/loading-overlay.css';
               if (!resp.ok || snapSeq !== lastBridgeSnapshotSeq) return;
               const data = await resp.json();
               if (snapSeq !== lastBridgeSnapshotSeq) return;
+              const players = Array.isArray(data?.players) ? data.players : [];
+              const dynParts = Array.isArray(data?.dynParts) ? data.dynParts : [];
+              const normPlayers = [];
+              for (let i = 0; i < players.length; i++) {
+                const np = normalizeBridgePlayer(players[i]);
+                if (np) normPlayers.push(np);
+              }
+              lastLivePlayersSig = computePlayersSig(normPlayers);
+              lastLiveDynPartsSig = computeDynPartsSig(dynParts);
               postToStudio('snapshot', {
-                players: Array.isArray(data?.players) ? data.players : [],
-                dynParts: Array.isArray(data?.dynParts) ? data.dynParts : [],
+                players,
+                dynParts,
               });
             } catch {}
+          };
+
+          const scheduleLivePump = (delayMs) => {
+            if (exited || livePumpTimer || (!isStudioEmbed && !studioLiveChan)) return;
+            livePumpTimer = window.setTimeout(runLivePump, delayMs);
+          };
+          const runLivePump = async () => {
+            livePumpTimer = 0;
+            if (exited || !roomIdStr || document.visibilityState !== 'visible') return;
+            const now = performance.now();
+            const hasRecentDirectPush = lastDirectPushMs > 0 && now - lastDirectPushMs < 1000;
+            if (!livePumpInFlight && !hasRecentDirectPush) {
+              livePumpInFlight = true;
+              try {
+                const resp = await origFetch(`/rcc/rooms/${encodeURIComponent(roomIdStr)}`, {
+                  credentials: 'include',
+                  headers: { Accept: 'application/json' },
+                });
+                if (resp.ok && !exited) {
+                  const data = await resp.json();
+                  if (Array.isArray(data?.players)) {
+                    queueLivePlayerState(data.players, false);
+                  }
+                  if (Array.isArray(data?.dynParts)) {
+                    queueLiveRoomDelta(data.dynParts, false);
+                  }
+                }
+              } catch {
+                // ignore transient network errors
+              } finally {
+                livePumpInFlight = false;
+              }
+            }
+            const idle = performance.now() - lastLiveChangeMs > LIVE_POLL_BACKOFF_AFTER_MS;
+            scheduleLivePump(idle ? LIVE_POLL_IDLE_MS : LIVE_POLL_ACTIVE_MS);
           };
 
           const seenStudioSeqs = new Set();
@@ -1954,12 +2210,20 @@ import '../styles/upstream/loading-overlay.css';
             try { s?.release?.(); } catch {}
           };
           const onVisibilityChange = () => {
-            if (document.visibilityState === 'visible') void acquireWakeLock();
-            else releaseWakeLock();
+            if (document.visibilityState === 'visible') {
+              void acquireWakeLock();
+              scheduleLivePump(LIVE_POLL_ACTIVE_MS);
+            } else {
+              releaseWakeLock();
+              stopLiveTelemetryPump();
+            }
           };
           document.addEventListener('visibilitychange', onVisibilityChange);
           window.addEventListener('focus', () => { void acquireWakeLock(); });
           void acquireWakeLock();
+          if (isStudioEmbed || studioLiveChan) {
+            scheduleLivePump(LIVE_POLL_ACTIVE_MS);
+          }
 
           // Fullscreen-only Keyboard Lock for Escape
           const onFullscreenChange = () => {
@@ -2080,6 +2344,7 @@ import '../styles/upstream/loading-overlay.css';
             window.removeEventListener('message', onStudioWindowMessage);
             try { canvasResizeObserver?.disconnect(); } catch {}
             try { canvasAttrObserver?.disconnect(); } catch {}
+            stopLiveTelemetryPump();
             stopGamepadLoop();
             releaseWakeLock();
             try { navigator.keyboard?.unlock?.(); } catch {}
@@ -2133,20 +2398,57 @@ import '../styles/upstream/loading-overlay.css';
         audioSink: vcAudioSink,
       });
 
-      // Bridge live 3D player & peer positions into WebAudio HRTF listener/panners (80-stud proximity).
+      const computeYawFromLook = (lookX?: number, lookZ?: number): number | undefined => {
+        if (
+          typeof lookX === 'number' &&
+          typeof lookZ === 'number' &&
+          Number.isFinite(lookX) &&
+          Number.isFinite(lookZ) &&
+          (Math.abs(lookX) > 1e-4 || Math.abs(lookZ) > 1e-4)
+        ) {
+          return Math.atan2(lookX, lookZ);
+        }
+        return undefined;
+      };
+      const forwardLocalTransform = (d: {
+        x: number; y: number; z: number;
+        lookX?: number; lookY?: number; lookZ?: number;
+        yaw?: number; pose?: string;
+      }) => {
+        const emit = (window as unknown as { __rbxEmitPlayerState?: (s: unknown) => void }).__rbxEmitPlayerState;
+        if (typeof emit !== 'function') return;
+        const yaw = typeof d.yaw === 'number' && Number.isFinite(d.yaw)
+          ? d.yaw
+          : computeYawFromLook(d.lookX, d.lookZ);
+        emit({ x: d.x, y: d.y, z: d.z, yaw, pose: d.pose });
+      };
+      const forwardPeerTransform = (peerId: string, x: number, y: number, z: number, yaw?: number, pose?: string) => {
+        const emitPeer = (window as unknown as { __rbxEmitPeerState?: (id: string, s: unknown) => void }).__rbxEmitPeerState;
+        if (typeof emitPeer !== 'function') return;
+        emitPeer(peerId, { username: peerId, x, y, z, yaw, pose });
+      };
+
+      // Bridge live 3D player & peer positions into WebAudio HRTF listener/panners (80-stud proximity)
+      // and forward transforms to the parent Studio live bridge.
       const onLocalPos = (ev: Event) => {
         const d = (ev as CustomEvent<{
           x: number; y: number; z: number;
           lookX?: number; lookY?: number; lookZ?: number;
+          yaw?: number; pose?: string;
         }>).detail;
         if (d && Number.isFinite(d.x) && Number.isFinite(d.y) && Number.isFinite(d.z)) {
           voice.updatePosition(d);
+          forwardLocalTransform(d);
         }
       };
       const onPeerPos = (ev: Event) => {
-        const d = (ev as CustomEvent<{ peerId: string; x: number; y: number; z: number }>).detail;
+        const d = (ev as CustomEvent<{
+          peerId: string; x: number; y: number; z: number;
+          yaw?: number; pose?: string;
+        }>).detail;
         if (d && d.peerId && Number.isFinite(d.x) && Number.isFinite(d.y) && Number.isFinite(d.z)) {
           voice.setPeerPosition(d.peerId, d.x, d.y, d.z);
+          forwardPeerTransform(d.peerId, d.x, d.y, d.z, d.yaw, d.pose);
         }
       };
       window.addEventListener('rbx-voice-position', onLocalPos);
@@ -2164,6 +2466,7 @@ import '../styles/upstream/loading-overlay.css';
             lookY: m.lookY,
             lookZ: m.lookZ,
           });
+          forwardLocalTransform(m);
         } else if (
           m.type === 'voice_peer_position' &&
           typeof m.peerId === 'string' &&
@@ -2172,6 +2475,7 @@ import '../styles/upstream/loading-overlay.css';
           Number.isFinite(m.z)
         ) {
           voice.setPeerPosition(m.peerId, m.x, m.y, m.z);
+          forwardPeerTransform(m.peerId, m.x, m.y, m.z, m.yaw, m.pose);
         }
       });
 

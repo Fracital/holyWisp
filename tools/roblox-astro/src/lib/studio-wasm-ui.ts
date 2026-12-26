@@ -38,6 +38,8 @@ import {
   type StudioWebGLViewportHandle,
   type TerrainBrushState,
 } from './studio-webgl-viewport';
+import type { StudioLightingOverrides } from './studio-lighting-fx';
+import { BRICK_COLOR_PALETTE } from './avatar_renderer';
 import { StudioTerrainEngine } from './studio-terrain-engine';
 import { loadTerrainFromRbxl } from './studio-terrain-rbxl';
 import { extractRbxlPartMeshes } from './studio-rbxl-meshes';
@@ -222,6 +224,9 @@ interface StudioPart {
   sx: number;
   sy: number;
   sz: number;
+  rx?: number;
+  ry?: number;
+  rz?: number;
   r: number;
   g: number;
   b: number;
@@ -1249,9 +1254,78 @@ export function bootStudioWasmUi(): void {
     z: number;
     yaw?: number;
     equippedTool: string;
+    isProvisional?: boolean;
+  }
+  interface ResolvedAvatarAsset {
+    assetId: number;
+    assetTypeId: number;
+    name: string;
+  }
+  interface ResolvedAvatarAppearance {
+    key: string;
+    rigType: 'R6' | 'R15';
+    bodyColors: {
+      headColorId: number;
+      torsoColorId: number;
+      rightArmColorId: number;
+      leftArmColorId: number;
+      rightLegColorId: number;
+      leftLegColorId: number;
+    };
+    assets: ResolvedAvatarAsset[];
+    shirtId: number;
+    pantsId: number;
+    tshirtId: number;
+    faceId: number;
+    headMeshId: number;
+    torsoMeshId: number;
+    leftArmMeshId: number;
+    rightArmMeshId: number;
+    leftLegMeshId: number;
+    rightLegMeshId: number;
+    accessories: ResolvedAvatarAsset[];
+  }
+  interface LivePlayerInterp {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    tx: number;
+    ty: number;
+    tz: number;
+    tyaw: number;
+    lastTs: number;
   }
   let livePlayers: LivePlayer[] = [];
   let liveDynParts: LiveDynPart[] = [];
+  const livePlayerInterpMap = new Map<string, LivePlayerInterp>();
+  const avatarAppearanceCache = new Map<string, ResolvedAvatarAppearance>();
+  const avatarAppearanceInflight = new Set<string>();
+  const appliedAvatarPartIds = new Set<number>();
+  const appliedAvatarDecalIds = new Set<number>();
+  const brickColorHexById = new Map<number, string>(
+    BRICK_COLOR_PALETTE.map((c) => [c.id, c.hex]),
+  );
+  const DEFAULT_BODY_COLORS = {
+    headColorId: 194,
+    torsoColorId: 23,
+    rightArmColorId: 194,
+    leftArmColorId: 194,
+    rightLegColorId: 199,
+    leftLegColorId: 199,
+  };
+  const KNOWN_AVATAR_ASSET_NAMES: Record<number, string> = {
+    62724852: 'Chestnut Bun',
+    62234425: 'Brown Hair',
+    63690008: 'Pal Hair',
+    48474294: 'ROBLOX Girl Hair',
+    48474313: 'ROBLOX Baseball Cap',
+    144076358: 'Blue and Black Motorcycle Shirt',
+    144076436: 'Purple and Teal Top',
+    8561741: 'Blue Shirt',
+    144076511: 'Pink Jeans',
+    144076760: 'Dark Green Jeans',
+  };
   let selectedLivePartId: number | null = null;
   let selectedLiveNodeKey: string | null = null;
   const expandedLiveNodes = new Set<string>();
@@ -1471,8 +1545,331 @@ export function bootStudioWasmUi(): void {
     });
   }
 
+  function resolveLivePlayerStableKey(lp: LivePlayer, idx: number): string {
+    return String(lp.accountId || lp.sessionId || lp.slot || `${lp.label}-${idx}`);
+  }
+
+  function brickColorIdToRgb(id: number, fallback: [number, number, number]): [number, number, number] {
+    const hex = brickColorHexById.get(id);
+    if (!hex) return fallback;
+    const parsed = parseHexColor(hex);
+    return parsed ? [parsed.r, parsed.g, parsed.b] : fallback;
+  }
+
+  function getDefaultSpawnCenter(): [number, number, number] {
+    const parts = state?.parts || [];
+    const spawn = parts.find((p) => p.className === 'SpawnLocation' || p.name === 'SpawnLocation');
+    if (spawn) {
+      return [spawn.x, spawn.y + spawn.sy * 0.5 + 3.0, spawn.z];
+    }
+    const base = parts.find((p) => p.name === 'Baseplate');
+    if (base) {
+      return [base.x, base.y + base.sy * 0.5 + 3.0, base.z];
+    }
+    return [0, 3.0, 0];
+  }
+
+  function seedProvisionalPlayerIfEmpty(): void {
+    if (!playMode || livePlayers.length > 0) return;
+    const [sx, sy, sz] = getDefaultSpawnCenter();
+    const label = authenticatedUserName && authenticatedUserName.trim() ? authenticatedUserName.trim() : 'Player1';
+    const provisional: LivePlayer = {
+      label,
+      accountId: authenticatedUserId > 0 ? authenticatedUserId : undefined,
+      slot: 1,
+      x: sx,
+      y: sy,
+      z: sz,
+      yaw: 0,
+      equippedTool: '',
+      isProvisional: true,
+    };
+    livePlayers = [provisional];
+    ensureAvatarAppearance(provisional);
+  }
+
+  function parseAvatarAppearancePayload(key: string, data: Record<string, unknown>): ResolvedAvatarAppearance {
+    const rawBc = (data.bodyColors && typeof data.bodyColors === 'object' ? data.bodyColors : {}) as Record<string, unknown>;
+    const bcNum = (k: string, fb: number): number => {
+      const v = Number(rawBc[k]);
+      return Number.isFinite(v) && v > 0 ? v : fb;
+    };
+    const bodyColors = {
+      headColorId: bcNum('headColorId', DEFAULT_BODY_COLORS.headColorId),
+      torsoColorId: bcNum('torsoColorId', DEFAULT_BODY_COLORS.torsoColorId),
+      rightArmColorId: bcNum('rightArmColorId', DEFAULT_BODY_COLORS.rightArmColorId),
+      leftArmColorId: bcNum('leftArmColorId', DEFAULT_BODY_COLORS.leftArmColorId),
+      rightLegColorId: bcNum('rightLegColorId', DEFAULT_BODY_COLORS.rightLegColorId),
+      leftLegColorId: bcNum('leftLegColorId', DEFAULT_BODY_COLORS.leftLegColorId),
+    };
+    const rigRaw = String(data.resolvedAvatarType || data.playerAvatarType || 'R6');
+    const rigType: 'R6' | 'R15' = rigRaw === 'R15' ? 'R15' : 'R6';
+    const rawAssets = Array.isArray(data.assetAndAssetTypeIds)
+      ? data.assetAndAssetTypeIds
+      : Array.isArray(data.assets)
+        ? data.assets
+        : [];
+    const assets: ResolvedAvatarAsset[] = [];
+    let shirtId = 0;
+    let pantsId = 0;
+    let tshirtId = 0;
+    let faceId = 0;
+    let headMeshId = 0;
+    let torsoMeshId = 0;
+    let leftArmMeshId = 0;
+    let rightArmMeshId = 0;
+    let leftLegMeshId = 0;
+    let rightLegMeshId = 0;
+    const accessories: ResolvedAvatarAsset[] = [];
+    const accessoryTypes = new Set([8, 41, 42, 43, 44, 45, 46, 47]);
+    for (const item of rawAssets) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const assetId = Number(obj.assetId ?? obj.id ?? 0);
+      if (!Number.isFinite(assetId) || assetId <= 0) continue;
+      let assetTypeId = Number(obj.assetTypeId ?? 0);
+      if (!assetTypeId && obj.assetType && typeof obj.assetType === 'object') {
+        assetTypeId = Number((obj.assetType as Record<string, unknown>).id ?? 0);
+      }
+      const name = String(obj.name || KNOWN_AVATAR_ASSET_NAMES[assetId] || `Asset_${assetId}`);
+      const rec: ResolvedAvatarAsset = { assetId, assetTypeId, name };
+      assets.push(rec);
+      if (assetTypeId === 11 && !shirtId) shirtId = assetId;
+      else if (assetTypeId === 12 && !pantsId) pantsId = assetId;
+      else if (assetTypeId === 2 && !tshirtId) tshirtId = assetId;
+      else if (assetTypeId === 18 && !faceId) faceId = assetId;
+      else if (assetTypeId === 17 && !headMeshId) headMeshId = assetId;
+      else if (assetTypeId === 27 && !torsoMeshId) torsoMeshId = assetId;
+      else if (assetTypeId === 29 && !leftArmMeshId) leftArmMeshId = assetId;
+      else if (assetTypeId === 28 && !rightArmMeshId) rightArmMeshId = assetId;
+      else if (assetTypeId === 30 && !leftLegMeshId) leftLegMeshId = assetId;
+      else if (assetTypeId === 31 && !rightLegMeshId) rightLegMeshId = assetId;
+      else if (accessoryTypes.has(assetTypeId)) accessories.push(rec);
+    }
+    return {
+      key,
+      rigType,
+      bodyColors,
+      assets,
+      shirtId,
+      pantsId,
+      tshirtId,
+      faceId,
+      headMeshId,
+      torsoMeshId,
+      leftArmMeshId,
+      rightArmMeshId,
+      leftLegMeshId,
+      rightLegMeshId,
+      accessories,
+    };
+  }
+
+  function avatarCacheKeyForPlayer(lp: LivePlayer): string {
+    if (lp.accountId && lp.accountId > 0) return `u:${lp.accountId}`;
+    return `l:${lp.label}`;
+  }
+
+  function ensureAvatarAppearance(lp: LivePlayer): ResolvedAvatarAppearance | null {
+    const key = avatarCacheKeyForPlayer(lp);
+    const cached = avatarAppearanceCache.get(key);
+    if (cached) return cached;
+    if (avatarAppearanceInflight.has(key)) return null;
+    avatarAppearanceInflight.add(key);
+    const pid = Number(activePlaceId) > 0 ? activePlaceId : '1818';
+    const uid = lp.accountId && lp.accountId > 0 ? lp.accountId : authenticatedUserId > 0 ? authenticatedUserId : 0;
+    const isSelf = uid > 0 && (uid === authenticatedUserId || lp.isProvisional);
+    void (async () => {
+      try {
+        let data: Record<string, unknown> | null = null;
+        if (uid > 0) {
+          const resp = await fetch(
+            `/v1/avatar-fetch/?placeId=${encodeURIComponent(String(pid))}&userId=${encodeURIComponent(String(uid))}`,
+            { credentials: 'include', headers: { Accept: 'application/json' } },
+          );
+          if (resp.ok) {
+            const json = await resp.json().catch(() => null);
+            if (json && typeof json === 'object') data = json as Record<string, unknown>;
+          }
+        }
+        if (!data && isSelf) {
+          const resp = await fetch('/api/avatar', {
+            credentials: 'include',
+            headers: { Accept: 'application/json' },
+          });
+          if (resp.ok) {
+            const json = await resp.json().catch(() => null);
+            if (json && typeof json === 'object') data = json as Record<string, unknown>;
+          }
+        }
+        if (data) {
+          const parsed = parseAvatarAppearancePayload(key, data);
+          avatarAppearanceCache.set(key, parsed);
+          viewportDirty = true;
+          glViewport.markDirty();
+          if (state && playMode) {
+            renderExplorer(state);
+          }
+        }
+      } catch {
+        // leave uncached so next update can retry
+      } finally {
+        avatarAppearanceInflight.delete(key);
+      }
+    })();
+    return null;
+  }
+
+  function shortestAngleDelta(from: number, to: number): number {
+    let diff = ((to - from + Math.PI) % (Math.PI * 2)) - Math.PI;
+    if (diff < -Math.PI) diff += Math.PI * 2;
+    return diff;
+  }
+
+  function syncLivePlayerInterpTargets(players: LivePlayer[]): void {
+    const now = performance.now();
+    const activeKeys = new Set<string>();
+    for (let i = 0; i < players.length; i++) {
+      const lp = players[i];
+      const key = resolveLivePlayerStableKey(lp, i);
+      activeKeys.add(key);
+      const yaw = Number.isFinite(lp.yaw ?? 0) ? (lp.yaw ?? 0) : 0;
+      const cur = livePlayerInterpMap.get(key);
+      if (!cur) {
+        livePlayerInterpMap.set(key, {
+          x: lp.x,
+          y: lp.y,
+          z: lp.z,
+          yaw,
+          tx: lp.x,
+          ty: lp.y,
+          tz: lp.z,
+          tyaw: yaw,
+          lastTs: now,
+        });
+      } else {
+        cur.tx = lp.x;
+        cur.ty = lp.y;
+        cur.tz = lp.z;
+        cur.tyaw = yaw;
+      }
+    }
+    for (const k of livePlayerInterpMap.keys()) {
+      if (!activeKeys.has(k)) livePlayerInterpMap.delete(k);
+    }
+  }
+
+  function stepLivePlayerInterpolation(nowTs: number): boolean {
+    let moving = false;
+    for (const interp of livePlayerInterpMap.values()) {
+      const dt = Math.min(0.1, Math.max(0.001, (nowTs - interp.lastTs) / 1000));
+      interp.lastTs = nowTs;
+      const alpha = 1 - Math.exp(-18 * dt);
+      const dx = interp.tx - interp.x;
+      const dy = interp.ty - interp.y;
+      const dz = interp.tz - interp.z;
+      const dyaw = shortestAngleDelta(interp.yaw, interp.tyaw);
+      if (Math.abs(dx) > 0.005 || Math.abs(dy) > 0.005 || Math.abs(dz) > 0.005 || Math.abs(dyaw) > 0.003) {
+        interp.x += dx * alpha;
+        interp.y += dy * alpha;
+        interp.z += dz * alpha;
+        interp.yaw += dyaw * alpha;
+        moving = true;
+      } else {
+        interp.x = interp.tx;
+        interp.y = interp.ty;
+        interp.z = interp.tz;
+        interp.yaw = interp.tyaw;
+      }
+    }
+    return moving;
+  }
+
+  function getInterpolatedLivePlayer(lp: LivePlayer, idx: number): { x: number; y: number; z: number; yaw: number } {
+    const key = resolveLivePlayerStableKey(lp, idx);
+    const interp = livePlayerInterpMap.get(key);
+    if (interp) {
+      return { x: interp.x, y: interp.y, z: interp.z, yaw: interp.yaw };
+    }
+    return { x: lp.x, y: lp.y, z: lp.z, yaw: lp.yaw ?? 0 };
+  }
+
+  function applyLivePlayerStateDelta(raw: Record<string, unknown>): void {
+    const rawPlayers = raw.players;
+    const rawPlayer = raw.player;
+    if (Array.isArray(rawPlayers)) {
+      const normalized = normalizeLivePlayers(rawPlayers);
+      if (normalized.length > 0) {
+        applyIncomingSnapshot(rawPlayers, undefined);
+      }
+      return;
+    }
+    const obj = rawPlayer && typeof rawPlayer === 'object' ? (rawPlayer as Record<string, unknown>) : raw;
+    const x = Number(obj.x);
+    const y = Number(obj.y);
+    const z = Number(obj.z);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+    const aid = Number(obj.accountId ?? obj.userId ?? 0);
+    const sid = Number(obj.sessionId ?? obj.id ?? 0);
+    const slot = obj.slot !== undefined ? Number(obj.slot) : undefined;
+    const yaw = obj.yaw !== undefined && Number.isFinite(Number(obj.yaw)) ? Number(obj.yaw) : undefined;
+    const equippedTool = typeof obj.equippedTool === 'string' ? obj.equippedTool.trim() : undefined;
+    const rawName = String(obj.username || obj.displayName || obj.name || '').trim();
+    const matchIdx = livePlayers.findIndex((p) => {
+      if (aid > 0 && p.accountId === aid) return true;
+      if (sid > 0 && p.sessionId === sid) return true;
+      if (slot !== undefined && p.slot === slot) return true;
+      if (p.isProvisional && (livePlayers.length === 1 || (aid > 0 && aid === authenticatedUserId))) return true;
+      return false;
+    });
+    if (matchIdx >= 0) {
+      const cur = livePlayers[matchIdx];
+      const updated: LivePlayer = {
+        ...cur,
+        label: rawName || cur.label,
+        accountId: aid > 0 ? aid : cur.accountId,
+        sessionId: sid > 0 ? sid : cur.sessionId,
+        slot: slot !== undefined ? slot : cur.slot,
+        x,
+        y,
+        z,
+        yaw: yaw !== undefined ? yaw : cur.yaw,
+        equippedTool: equippedTool !== undefined ? equippedTool : cur.equippedTool,
+        isProvisional: false,
+      };
+      livePlayers = livePlayers.map((p, i) => (i === matchIdx ? updated : p));
+      ensureAvatarAppearance(updated);
+    } else {
+      const created: LivePlayer = {
+        label: rawName || (authenticatedUserName ? authenticatedUserName : `Player${livePlayers.length + 1}`),
+        accountId: aid > 0 ? aid : undefined,
+        sessionId: sid > 0 ? sid : undefined,
+        slot,
+        x,
+        y,
+        z,
+        yaw: yaw ?? 0,
+        equippedTool: equippedTool ?? '',
+        isProvisional: false,
+      };
+      livePlayers = [...livePlayers.filter((p) => !p.isProvisional), created];
+      ensureAvatarAppearance(created);
+    }
+    syncLivePlayerInterpTargets(livePlayers);
+    if (playMode && playContextMode === 'Server') {
+      viewportDirty = true;
+      glViewport.markDirty();
+    }
+  }
+
   function applyIncomingSnapshot(rawPlayers: unknown, rawDynParts: unknown): void {
-    const nextPlayers = rawPlayers !== undefined ? normalizeLivePlayers(rawPlayers) : livePlayers;
+    const incomingPlayers = rawPlayers !== undefined ? normalizeLivePlayers(rawPlayers) : livePlayers;
+    const nextPlayers =
+      incomingPlayers.length > 0
+        ? incomingPlayers
+        : playMode && livePlayers.some((p) => p.isProvisional)
+          ? livePlayers
+          : incomingPlayers;
     const nextDynParts = rawDynParts !== undefined ? normalizeLiveDynParts(rawDynParts) : liveDynParts;
     const changed =
       JSON.stringify(nextPlayers) !== JSON.stringify(livePlayers) ||
@@ -1480,6 +1877,8 @@ export function bootStudioWasmUi(): void {
     if (!changed) return;
     livePlayers = nextPlayers;
     liveDynParts = nextDynParts;
+    syncLivePlayerInterpTargets(livePlayers);
+    for (const lp of livePlayers) ensureAvatarAppearance(lp);
     if (playMode && livePlayers.length > 0 && !playAutoExpandedPlayers && state) {
       const playersNode = (state.explorer || []).find((n) => n.className === 'Players' || n.name === 'Players');
       if (playersNode) {
@@ -1572,6 +1971,14 @@ export function bootStudioWasmUi(): void {
       }
     } else if (type === 'snapshot' && playMode) {
       applyIncomingSnapshot(msg.players, msg.dynParts);
+    } else if (type === 'live_player_state' && playMode) {
+      applyLivePlayerStateDelta(msg);
+    } else if (type === 'live_room_delta' && playMode) {
+      if (msg.players !== undefined || msg.dynParts !== undefined) {
+        applyIncomingSnapshot(msg.players, msg.dynParts);
+      } else {
+        applyLivePlayerStateDelta(msg);
+      }
     } else if (type === 'log' && playMode) {
       const text = typeof msg.message === 'string' ? msg.message.trim() : '';
       if (text) logOutput(text);
@@ -1617,6 +2024,15 @@ export function bootStudioWasmUi(): void {
     initModeSentForRoom = '';
     livePlayers = [];
     liveDynParts = [];
+    livePlayerInterpMap.clear();
+    for (const pid of appliedAvatarPartIds) {
+      glViewport.setPartMesh?.(pid, null);
+    }
+    appliedAvatarPartIds.clear();
+    for (const did of appliedAvatarDecalIds) {
+      glViewport.setPartDecals?.(did, []);
+    }
+    appliedAvatarDecalIds.clear();
     selectedLivePartId = null;
     selectedLiveNodeKey = null;
     expandedLiveNodes.clear();
@@ -2107,6 +2523,7 @@ export function bootStudioWasmUi(): void {
 
     glViewport.setSceneLights?.(lights);
     glViewport.setConstraintLinks?.(constraints);
+    glViewport.setLightingOverrides?.(buildLightingOverridesFromState(st));
 
     for (const oldId of lastSyncedDecalPartIds) {
       if (!decalsByPart.has(oldId)) {
@@ -2120,11 +2537,67 @@ export function bootStudioWasmUi(): void {
     }
   }
 
+  function buildLightingOverridesFromState(st: StudioUiState): StudioLightingOverrides | null {
+    const explorer = st.explorer || [];
+    const lightingNode = explorer.find((n) => n.className === 'Lighting');
+    if (!lightingNode) return null;
+    const rec = propOverlayStore.get(lightingNode.id);
+    if (!rec) return null;
+    const lightingPatch: NonNullable<StudioLightingOverrides['lighting']> = {};
+    const numProp = (k: string): number | undefined => {
+      const v = rec[k];
+      if (v === undefined || v === null || v === '') return undefined;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : undefined;
+    };
+    const colorProp = (k: string): [number, number, number] | undefined => {
+      const v = rec[k];
+      if (typeof v === 'string') {
+        const parsed = parseHexColor(v);
+        if (parsed) return [parsed.r / 255, parsed.g / 255, parsed.b / 255];
+      } else if (Array.isArray(v) && v.length === 3) {
+        const r = Number(v[0]);
+        const g = Number(v[1]);
+        const b = Number(v[2]);
+        if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+          const scale = r > 1 || g > 1 || b > 1 ? 1 / 255 : 1;
+          return [r * scale, g * scale, b * scale];
+        }
+      }
+      return undefined;
+    };
+    const brightness = numProp('Brightness');
+    if (brightness !== undefined) lightingPatch.brightness = brightness;
+    const clockTime = numProp('ClockTime');
+    if (clockTime !== undefined) lightingPatch.clockTime = clockTime;
+    const ambient = colorProp('Ambient');
+    if (ambient) lightingPatch.ambient = ambient;
+    const outdoorAmbient = colorProp('OutdoorAmbient');
+    if (outdoorAmbient) lightingPatch.outdoorAmbient = outdoorAmbient;
+    if (typeof rec.GlobalShadows === 'boolean') lightingPatch.globalShadows = rec.GlobalShadows;
+    const shadowSoftness = numProp('ShadowSoftness');
+    if (shadowSoftness !== undefined) lightingPatch.shadowSoftness = shadowSoftness;
+    const fogStart = numProp('FogStart');
+    if (fogStart !== undefined) lightingPatch.fogStart = fogStart;
+    const fogEnd = numProp('FogEnd');
+    if (fogEnd !== undefined) lightingPatch.fogEnd = fogEnd;
+    const fogColor = colorProp('FogColor');
+    if (fogColor) lightingPatch.fogColor = fogColor;
+    if (Object.keys(lightingPatch).length === 0) return null;
+    return { lighting: lightingPatch };
+  }
+
   let transformGizmoActive = false;
   function buildRenderStateForViewport(st: StudioUiState): StudioUiState {
     syncSceneOverlaysToViewport(st);
     const baseState = transformGizmoActive ? { ...st, gizmoTool: 4 } : st;
-    if (!playMode || playContextMode !== 'Server' || (liveDynParts.length === 0 && livePlayers.length === 0)) {
+    if (!playMode || playContextMode !== 'Server') {
+      return baseState;
+    }
+    if (livePlayers.length === 0) {
+      seedProvisionalPlayerIfEmpty();
+    }
+    if (liveDynParts.length === 0 && livePlayers.length === 0) {
       return baseState;
     }
     const baseParts = Array.isArray(baseState.parts) ? baseState.parts : [];
@@ -2144,6 +2617,7 @@ export function bootStudioWasmUi(): void {
           sx: lp.sx,
           sy: lp.sy,
           sz: lp.sz,
+          ry: lp.yaw !== undefined ? (lp.yaw * 180) / Math.PI : cur.ry,
           r: lp.r,
           g: lp.g,
           b: lp.b,
@@ -2162,6 +2636,7 @@ export function bootStudioWasmUi(): void {
           sx: lp.sx,
           sy: lp.sy,
           sz: lp.sz,
+          ry: lp.yaw !== undefined ? (lp.yaw * 180) / Math.PI : 0,
           r: lp.r,
           g: lp.g,
           b: lp.b,
@@ -2170,28 +2645,20 @@ export function bootStudioWasmUi(): void {
         });
       }
     }
-    const r6Limbs: Array<{
-      name: string;
-      ox: number;
-      oy: number;
-      oz: number;
-      sx: number;
-      sy: number;
-      sz: number;
-      r: number;
-      g: number;
-      b: number;
-    }> = [
-      { name: 'Head', ox: 0, oy: 1.5, oz: 0, sx: 1.2, sy: 1.2, sz: 1.2, r: 245, g: 205, b: 48 },
-      { name: 'Torso', ox: 0, oy: 0, oz: 0, sx: 2, sy: 2, sz: 1, r: 33, g: 84, b: 185 },
-      { name: 'Left Arm', ox: -1.5, oy: 0, oz: 0, sx: 1, sy: 2, sz: 1, r: 245, g: 205, b: 48 },
-      { name: 'Right Arm', ox: 1.5, oy: 0, oz: 0, sx: 1, sy: 2, sz: 1, r: 245, g: 205, b: 48 },
-      { name: 'Left Leg', ox: -0.5, oy: -2, oz: 0, sx: 1, sy: 2, sz: 1, r: 75, g: 151, b: 75 },
-      { name: 'Right Leg', ox: 0.5, oy: -2, oz: 0, sx: 1, sy: 2, sz: 1, r: 75, g: 151, b: 75 },
-    ];
+    const nextAvatarPartIds = new Set<number>();
+    const nextAvatarDecalIds = new Set<number>();
     const usedPlayerSlots = new Set<number>();
     for (let idx = 0; idx < livePlayers.length; idx++) {
       const lp = livePlayers[idx];
+      const app = ensureAvatarAppearance(lp);
+      const bc = app ? app.bodyColors : DEFAULT_BODY_COLORS;
+      const headRgb = brickColorIdToRgb(bc.headColorId, [163, 162, 165]);
+      const torsoRgb = brickColorIdToRgb(bc.torsoColorId, [13, 105, 172]);
+      const lArmRgb = brickColorIdToRgb(bc.leftArmColorId, headRgb);
+      const rArmRgb = brickColorIdToRgb(bc.rightArmColorId, headRgb);
+      const lLegRgb = brickColorIdToRgb(bc.leftLegColorId, [99, 95, 98]);
+      const rLegRgb = brickColorIdToRgb(bc.rightLegColorId, [99, 95, 98]);
+
       const stableKey =
         lp.sessionId !== undefined
           ? `s:${lp.sessionId}`
@@ -2205,35 +2672,172 @@ export function bootStudioWasmUi(): void {
         hash ^= stableKey.charCodeAt(i);
         hash = Math.imul(hash, 16777619);
       }
-      let slotIdx = (hash >>> 0) % 90000;
+      let slotIdx = (hash >>> 0) % 40000;
       while (usedPlayerSlots.has(slotIdx)) {
-        slotIdx = (slotIdx + 1) % 90000;
+        slotIdx = (slotIdx + 1) % 40000;
       }
       usedPlayerSlots.add(slotIdx);
-      const basePlayerPartId = 900000 + slotIdx * 10;
-      const yaw = lp.yaw ?? 0;
+      const basePlayerPartId = 900000 + slotIdx * 24;
+      const interp = getInterpolatedLivePlayer(lp, idx);
+      const yaw = interp.yaw;
+      const yawDeg = (yaw * 180) / Math.PI;
       const cosY = Math.cos(yaw);
       const sinY = Math.sin(yaw);
-      for (let limb = 0; limb < r6Limbs.length; limb++) {
-        const def = r6Limbs[limb];
+
+      // rcc_rooms.c uses standing HumanoidRootPart center Y = spawn_surface_y + 3.0f.
+      // Left/Right Leg are at dy=-2.0 with sy=2.0, so feet sit flush at lp.y - 3.0.
+      const limbDefs: Array<{
+        name: string;
+        ox: number;
+        oy: number;
+        oz: number;
+        sx: number;
+        sy: number;
+        sz: number;
+        rgb: [number, number, number];
+        meshId?: number;
+        texId?: number;
+      }> = [
+        { name: 'Head', ox: 0, oy: 1.5, oz: 0, sx: 1.2, sy: 1.2, sz: 1.2, rgb: headRgb, meshId: app?.headMeshId },
+        { name: 'Torso', ox: 0, oy: 0, oz: 0, sx: 2, sy: 2, sz: 1, rgb: torsoRgb, meshId: app?.torsoMeshId, texId: app?.shirtId || app?.tshirtId },
+        { name: 'Left Arm', ox: -1.5, oy: 0, oz: 0, sx: 1, sy: 2, sz: 1, rgb: lArmRgb, meshId: app?.leftArmMeshId, texId: app?.shirtId },
+        { name: 'Right Arm', ox: 1.5, oy: 0, oz: 0, sx: 1, sy: 2, sz: 1, rgb: rArmRgb, meshId: app?.rightArmMeshId, texId: app?.shirtId },
+        { name: 'Left Leg', ox: -0.5, oy: -2, oz: 0, sx: 1, sy: 2, sz: 1, rgb: lLegRgb, meshId: app?.leftLegMeshId, texId: app?.pantsId },
+        { name: 'Right Leg', ox: 0.5, oy: -2, oz: 0, sx: 1, sy: 2, sz: 1, rgb: rLegRgb, meshId: app?.rightLegMeshId, texId: app?.pantsId },
+      ];
+      for (let limb = 0; limb < limbDefs.length; limb++) {
+        const def = limbDefs[limb];
+        const partId = basePlayerPartId + limb;
         merged.push({
-          id: basePlayerPartId + limb,
+          id: partId,
           name: `${lp.label}.${def.name}`,
           className: 'Part',
-          x: lp.x + def.ox * cosY - def.oz * sinY,
-          y: lp.y + def.oy,
-          z: lp.z + def.ox * sinY + def.oz * cosY,
+          x: interp.x + def.ox * cosY + def.oz * sinY,
+          y: interp.y + def.oy,
+          z: interp.z - def.ox * sinY + def.oz * cosY,
           sx: def.sx,
           sy: def.sy,
           sz: def.sz,
-          r: def.r,
-          g: def.g,
-          b: def.b,
+          ry: yawDeg,
+          r: def.rgb[0],
+          g: def.rgb[1],
+          b: def.rgb[2],
           anchored: true,
           canCollide: false,
         });
+        if (def.name === 'Head') {
+          const faceUrl = app && app.faceId > 0
+            ? `/asset/?id=${app.faceId}`
+            : '/studio-textures/face.png';
+          glViewport.setPartDecals?.(partId, [{ face: 'Front', textureUrl: faceUrl, transparency: 0 }]);
+          nextAvatarDecalIds.add(partId);
+        }
+        if (def.meshId && def.meshId > 0) {
+          glViewport.setPartMesh?.(partId, {
+            meshUrl: `/asset/?id=${def.meshId}`,
+            textureUrl: def.texId && def.texId > 0 ? `/asset/?id=${def.texId}` : undefined,
+            fitToPartSize: true,
+          });
+          nextAvatarPartIds.add(partId);
+        } else if (def.texId && def.texId > 0) {
+          glViewport.setPartDecals?.(partId, [
+            { face: 'Front', textureUrl: `/asset/?id=${def.texId}`, transparency: 0 },
+            { face: 'Back', textureUrl: `/asset/?id=${def.texId}`, transparency: 0 },
+          ]);
+          nextAvatarDecalIds.add(partId);
+        }
+      }
+
+      const accessories = app?.accessories || [];
+      const maxAcc = Math.min(accessories.length, 16);
+      for (let ai = 0; ai < maxAcc; ai++) {
+        const acc = accessories[ai];
+        const partId = basePlayerPartId + 6 + ai;
+        let ox = 0;
+        let oy = 1.85;
+        let oz = 0;
+        let sx = 1.5;
+        let sy = 1.0;
+        let sz = 1.5;
+        if (acc.assetTypeId === 41) {
+          oy = 2.05;
+          sx = 1.6;
+          sy = 1.2;
+          sz = 1.6;
+        } else if (acc.assetTypeId === 42) {
+          oy = 1.5;
+          oz = -0.55;
+          sx = 1.2;
+          sy = 0.6;
+          sz = 0.6;
+        } else if (acc.assetTypeId === 43) {
+          oy = 1.0;
+          sx = 1.2;
+          sy = 0.5;
+          sz = 1.2;
+        } else if (acc.assetTypeId === 44) {
+          ox = 1.3;
+          oy = 1.0;
+          sx = 0.8;
+          sy = 0.8;
+          sz = 0.8;
+        } else if (acc.assetTypeId === 45) {
+          oy = 0.2;
+          oz = -0.7;
+          sx = 1.4;
+          sy = 0.8;
+          sz = 0.6;
+        } else if (acc.assetTypeId === 46) {
+          oy = 0.2;
+          oz = 0.85;
+          sx = 1.6;
+          sy = 1.8;
+          sz = 0.8;
+        } else if (acc.assetTypeId === 47) {
+          oy = -0.9;
+          sx = 2.2;
+          sy = 0.6;
+          sz = 1.2;
+        }
+        merged.push({
+          id: partId,
+          name: `${lp.label}.${acc.name}`,
+          className: 'Part',
+          x: interp.x + ox * cosY + oz * sinY,
+          y: interp.y + oy,
+          z: interp.z - ox * sinY + oz * cosY,
+          sx,
+          sy,
+          sz,
+          ry: yawDeg,
+          r: 210,
+          g: 210,
+          b: 210,
+          anchored: true,
+          canCollide: false,
+        });
+        glViewport.setPartMesh?.(partId, {
+          meshUrl: `/asset/?id=${acc.assetId}`,
+          textureUrl: `/asset/?id=${acc.assetId}`,
+          fitToPartSize: true,
+        });
+        nextAvatarPartIds.add(partId);
       }
     }
+    for (const oldId of appliedAvatarPartIds) {
+      if (!nextAvatarPartIds.has(oldId)) {
+        glViewport.setPartMesh?.(oldId, null);
+      }
+    }
+    appliedAvatarPartIds.clear();
+    for (const id of nextAvatarPartIds) appliedAvatarPartIds.add(id);
+    for (const oldId of appliedAvatarDecalIds) {
+      if (!nextAvatarDecalIds.has(oldId)) {
+        glViewport.setPartDecals?.(oldId, []);
+      }
+    }
+    appliedAvatarDecalIds.clear();
+    for (const id of nextAvatarDecalIds) appliedAvatarDecalIds.add(id);
     return { ...st, parts: merged };
   }
 
@@ -7769,6 +8373,8 @@ export function bootStudioWasmUi(): void {
     }
     viewportWrap.appendChild(iframe);
     playIframe = iframe;
+    seedProvisionalPlayerIfEmpty();
+    syncLivePlayerInterpTargets(livePlayers);
     if (livePollTimer !== null) {
       window.clearInterval(livePollTimer);
     }
@@ -7776,7 +8382,7 @@ export function bootStudioWasmUi(): void {
       if (playMode && liveRoomId) {
         void pollLiveRoom();
       }
-    }, 100);
+    }, 50);
     renderDocTabs();
     if (playContextMode === 'Client') {
       iframe.focus();
@@ -9428,8 +10034,31 @@ export function bootStudioWasmUi(): void {
 
     const liveExtrasFor = (n: StudioExplorerNode): LiveExtraItem[] => {
       if (!playMode) return [];
+      const effectivePlayers =
+        livePlayers.length > 0
+          ? livePlayers
+          : (() => {
+              const [sx, sy, sz] = getDefaultSpawnCenter();
+              const label =
+                authenticatedUserName && authenticatedUserName.trim()
+                  ? authenticatedUserName.trim()
+                  : 'Player1';
+              return [
+                {
+                  label,
+                  accountId: authenticatedUserId > 0 ? authenticatedUserId : undefined,
+                  slot: 1,
+                  x: sx,
+                  y: sy,
+                  z: sz,
+                  yaw: 0,
+                  equippedTool: '',
+                  isProvisional: true,
+                },
+              ];
+            })();
       if (n.className === 'Players' || n.name === 'Players') {
-        return livePlayers.map((p, idx) => {
+        return effectivePlayers.map((p, idx) => {
           const pk = livePlayerKey(p, idx);
           const pKey = `player:${pk}`;
           return {
@@ -9447,9 +10076,10 @@ export function bootStudioWasmUi(): void {
         });
       }
       if (n.className === 'Workspace' || n.name === 'Workspace') {
-        const charItems: LiveExtraItem[] = livePlayers.map((p, idx) => {
+        const charItems: LiveExtraItem[] = effectivePlayers.map((p, idx) => {
           const ck = livePlayerKey(p, idx);
           const cKey = `char:${ck}`;
+          const app = ensureAvatarAppearance(p);
           const kids: LiveExtraItem[] = [
             { label: 'Head', className: 'Part', icon: 'part', liveNodeKey: `${cKey}:Head` },
             { label: 'Torso', className: 'Part', icon: 'part', liveNodeKey: `${cKey}:Torso` },
@@ -9459,7 +10089,27 @@ export function bootStudioWasmUi(): void {
             { label: 'Left Leg', className: 'Part', icon: 'part', liveNodeKey: `${cKey}:LeftLeg` },
             { label: 'Right Leg', className: 'Part', icon: 'part', liveNodeKey: `${cKey}:RightLeg` },
             { label: 'Humanoid', className: 'Humanoid', icon: 'humanoid', liveNodeKey: `${cKey}:Humanoid` },
+            { label: 'Body Colors', className: 'BodyColors', icon: 'configuration', liveNodeKey: `${cKey}:BodyColors` },
           ];
+          if (app) {
+            if (app.shirtId > 0) {
+              kids.push({ label: 'Shirt', className: 'Shirt', icon: 'shirt', liveNodeKey: `${cKey}:Shirt` });
+            }
+            if (app.pantsId > 0) {
+              kids.push({ label: 'Pants', className: 'Pants', icon: 'pants', liveNodeKey: `${cKey}:Pants` });
+            }
+            if (app.tshirtId > 0) {
+              kids.push({ label: 'Shirt Graphic', className: 'ShirtGraphic', icon: 'shirt', liveNodeKey: `${cKey}:ShirtGraphic` });
+            }
+            for (const acc of app.accessories) {
+              kids.push({
+                label: acc.name,
+                className: 'Accessory',
+                icon: 'accessory',
+                liveNodeKey: `${cKey}:Acc_${acc.assetId}`,
+              });
+            }
+          }
           if (p.equippedTool) {
             kids.push({ label: p.equippedTool, className: 'Tool', icon: 'tool', liveNodeKey: `${cKey}:Tool` });
           }
@@ -9505,8 +10155,20 @@ export function bootStudioWasmUi(): void {
     }
     const keepIds = new Set<number>();
     if (q) {
+      const matchLive = (list: LiveExtraItem[]): boolean =>
+        list.some(
+          (ex) =>
+            ex.label.toLowerCase().includes(q) ||
+            ex.className.toLowerCase().includes(q) ||
+            (ex.children ? matchLive(ex.children) : false),
+        );
       for (const n of st.explorer || []) {
-        if (n.name.toLowerCase().includes(q) || n.className.toLowerCase().includes(q)) {
+        const extrasForMatch = liveExtrasFor(n);
+        if (
+          n.name.toLowerCase().includes(q) ||
+          n.className.toLowerCase().includes(q) ||
+          (extrasForMatch.length > 0 && matchLive(extrasForMatch))
+        ) {
           let cur: StudioExplorerNode | undefined = n;
           while (cur) {
             keepIds.add(cur.id);
@@ -10103,6 +10765,7 @@ export function bootStudioWasmUi(): void {
         { key: 'Brightness', label: 'Brightness', category: 'Appearance', kind: 'number', min: 0, max: 10, step: 0.1, defaultValue: 2 },
         { key: 'ClockTime', label: 'ClockTime', category: 'Data', kind: 'number', min: 0, max: 24, step: 0.25, defaultValue: 14 },
         { key: 'GlobalShadows', label: 'GlobalShadows', category: 'Appearance', kind: 'boolean', defaultValue: true },
+        { key: 'ShadowSoftness', label: 'ShadowSoftness', category: 'Appearance', kind: 'number', min: 0, max: 1, step: 0.05, defaultValue: 0.5 },
         { key: 'Technology', label: 'Technology', category: 'Appearance', kind: 'enum', options: ['Legacy', 'Voxel', 'Compatibility', 'ShadowMap', 'Future'], defaultValue: 'ShadowMap' },
         { key: 'FogColor', label: 'FogColor', category: 'Fog', kind: 'color3', defaultValue: '#c0c0c0' },
         { key: 'FogStart', label: 'FogStart', category: 'Fog', kind: 'number', min: 0, max: 100000, step: 10, defaultValue: 0 },
@@ -12441,7 +13104,8 @@ export function bootStudioWasmUi(): void {
       exp.rbx_studio_wasm_step(dt);
     }
     if (state && state.screen === 1 && (!playMode || playContextMode === 'Server') && activeDocTab === 'place') {
-      if (viewportDirty || glViewport.isAnimating()) {
+      const interpMoving = playMode && playContextMode === 'Server' ? stepLivePlayerInterpolation(ts) : false;
+      if (viewportDirty || interpMoving || glViewport.isAnimating()) {
         viewportDirty = false;
         const st = syncState() || state;
         glViewport.render(buildRenderStateForViewport(st), selectedIds);
@@ -14397,13 +15061,65 @@ export function bootStudioWasmUi(): void {
       !isEditable &&
       state &&
       state.screen === 1 &&
-      !playMode &&
       activeDocTab === 'place'
     ) {
       ev.preventDefault();
-      glViewport.focusSelection();
-      glViewport.markDirty();
-      viewportDirty = true;
+      if (playMode && selectedLiveNodeKey !== null) {
+        const parts = selectedLiveNodeKey.split(':');
+        const pKey = parts[1] || '';
+        const target = livePlayers.find((p, idx) => resolveLivePlayerStableKey(p, idx) === pKey);
+        if (target) {
+          const tIdx = livePlayers.indexOf(target);
+          const pos = getInterpolatedLivePlayer(target, tIdx);
+          glViewport.focusPart({
+            id: 900000,
+            name: target.label,
+            className: 'Model',
+            x: pos.x,
+            y: pos.y,
+            z: pos.z,
+            sx: 4,
+            sy: 5.5,
+            sz: 2,
+            r: 200,
+            g: 200,
+            b: 200,
+            anchored: true,
+            canCollide: false,
+          });
+          glViewport.markDirty();
+          viewportDirty = true;
+          return;
+        }
+      } else if (playMode && selectedLivePartId !== null) {
+        const lp = liveDynParts.find((p) => p.id === selectedLivePartId);
+        if (lp) {
+          glViewport.focusPart({
+            id: lp.id,
+            name: lp.name,
+            className: lp.className,
+            x: lp.x,
+            y: lp.y,
+            z: lp.z,
+            sx: lp.sx,
+            sy: lp.sy,
+            sz: lp.sz,
+            r: lp.r,
+            g: lp.g,
+            b: lp.b,
+            anchored: lp.anchored,
+            canCollide: lp.canCollide,
+          });
+          glViewport.markDirty();
+          viewportDirty = true;
+          return;
+        }
+      }
+      if (!playMode) {
+        glViewport.focusSelection();
+        glViewport.markDirty();
+        viewportDirty = true;
+      }
     }
   });
 

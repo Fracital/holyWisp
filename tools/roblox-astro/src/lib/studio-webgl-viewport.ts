@@ -1117,7 +1117,6 @@ uniform mat4 uInvVP;
 uniform vec3 uCamPos;
 uniform samplerCube uSky;
 uniform int uHasSky;
-uniform int uDark;
 uniform float uDayFactor;
 uniform float uExposure;
 uniform float uSunRaysIntensity;
@@ -1130,11 +1129,10 @@ void main() {
   vec3 col;
   if (uHasSky == 1) {
     col = texture(uSky, dir).rgb;
-    if (uDark == 1) col *= 0.48;
   } else {
     float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 top = uDark == 1 ? vec3(0.08, 0.13, 0.22) : mix(vec3(0.09, 0.14, 0.26), vec3(0.36, 0.62, 0.92), uDayFactor);
-    vec3 bot = uDark == 1 ? vec3(0.18, 0.26, 0.38) : mix(vec3(0.24, 0.28, 0.38), vec3(0.84, 0.91, 0.97), uDayFactor);
+    vec3 top = mix(vec3(0.09, 0.14, 0.26), vec3(0.36, 0.62, 0.92), uDayFactor);
+    vec3 bot = mix(vec3(0.24, 0.28, 0.38), vec3(0.84, 0.91, 0.97), uDayFactor);
     col = mix(bot, top, smoothstep(0.42, 0.95, h));
   }
   vec3 sDir = normalize(uSunDir);
@@ -1404,10 +1402,11 @@ void main() {
     specBoost = 0.25;
   } else if (uMaterialId == 13) {
     // Neon (bright self-lit emissive boost)
-    vec3 glow = col * 1.48;
+    vec3 neonLin = pow(max(col, vec3(0.0)), vec3(2.2)) * 1.48;
+    vec3 glow = pow(clamp(hwAcesToneMap(neonLin), 0.0, 1.0), vec3(1.0 / 2.2));
     glow = hwApplyAtmosphereFog(glow, dist, -viewDir);
     glow = hwApplyLinearFog(glow, dist);
-    fragColor = vec4(hwAcesToneMap(glow), uAlpha);
+    fragColor = vec4(glow, uAlpha);
     return;
   } else if (uMaterialId == 14) {
     // Glass
@@ -1445,6 +1444,9 @@ void main() {
     specBoost = 0.35;
   }
 
+  // Convert albedo from sRGB to linear before lighting.
+  col = pow(max(col, vec3(0.0)), vec3(2.2));
+
   vec3 sun = normalize(uSunDir);
   float ndl = dot(n, sun);
   float diff = uLightingSoft == 1 ? max(ndl * 0.5 + 0.5, 0.0) * 0.85 : max(ndl, 0.0);
@@ -1459,7 +1461,7 @@ void main() {
   float specGain = (0.06 + uSpecularScale * 0.24) * specBoost;
   float spec = pow(max(dot(n, halfDir), 0.0), specPower) * specGain;
 
-  float lightScale = clamp(uBrightness * 0.58, 0.0, 2.2);
+  float lightScale = clamp(uBrightness, 0.0, 10.0);
   vec3 diffuseColor = col * (1.0 - metallic * 0.45);
   vec3 specTint = mix(uSunColor, col * uSunColor, metallic * 0.65);
   vec3 shadowAmbient = mix(ambient * uShadowColor, ambient, shadow);
@@ -1500,7 +1502,8 @@ void main() {
     lit = mix(lit, skyCol, clamp(fresnel, 0.0, 0.72));
   }
 
-  lit = hwAcesToneMap(lit * 1.18);
+  lit = hwAcesToneMap(lit);
+  lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2));
   lit = hwApplyAtmosphereFog(lit, dist, -viewDir);
   lit = hwApplyLinearFog(lit, dist);
   fragColor = vec4(lit, uAlpha);
@@ -1532,25 +1535,52 @@ uniform mat4 uModel;
 uniform vec2 uUvScale;
 uniform vec2 uUvOffset;
 out vec2 vUv;
+out vec3 vNorm;
 void main() {
   vUv = aUv * uUvScale + uUvOffset;
+  vNorm = normalize(mat3(uModel) * vec3(0.0, 0.0, 1.0));
   gl_Position = uVP * uModel * vec4(aPos, 1.0);
 }`;
 
 const DECAL_FS = `#version 300 es
 precision highp float;
 in vec2 vUv;
+in vec3 vNorm;
 out vec4 fragColor;
 uniform sampler2D uTex;
 uniform float uAlpha;
 uniform int uUseTex;
 uniform vec4 uSolidColor;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uAmbientSky;
+uniform vec3 uAmbientGround;
+uniform float uBrightness;
+
+vec3 hwDecalAces(vec3 x) {
+  const float a = 2.51;
+  const float b = 0.03;
+  const float c = 2.43;
+  const float d = 0.59;
+  const float e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
 void main() {
   if (uUseTex == 1) {
     vec4 t = texture(uTex, vUv);
     float a = t.a * uAlpha;
     if (a < 0.01) discard;
-    fragColor = vec4(t.rgb, a);
+    vec3 lin = pow(max(t.rgb, vec3(0.0)), vec3(2.2));
+    vec3 n = normalize(vNorm);
+    vec3 sun = normalize(uSunDir);
+    float diff = max(dot(n, sun), 0.0);
+    float hemi = n.y * 0.5 + 0.5;
+    vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi);
+    float lightScale = clamp(uBrightness, 0.0, 10.0);
+    vec3 lit = lin * (ambient + uSunColor * diff * lightScale);
+    lit = pow(clamp(hwDecalAces(lit), 0.0, 1.0), vec3(1.0 / 2.2));
+    fragColor = vec4(lit, a);
   } else {
     fragColor = vec4(uSolidColor.rgb, uSolidColor.a * uAlpha);
   }
@@ -1792,6 +1822,9 @@ void main() {
     specStr = mix(specStr, 0.28, wet);
   }
 
+  // Convert albedo from sRGB to linear before lighting.
+  albedo = pow(max(albedo, vec3(0.0)), vec3(2.2));
+
   float diff = max(dot(n, sun), 0.0);
   float shadow = hwSampleTerrainShadow(vLightPos, n, sun);
   float hemi = n.y * 0.5 + 0.5;
@@ -1799,7 +1832,7 @@ void main() {
   vec3 hVec = normalize(sun + viewDir);
   float spec = pow(max(dot(n, hVec), 0.0), 42.0) * specStr;
   vec3 shadowAmbient = mix(ambient * uShadowColor, ambient, shadow);
-  vec3 lit = albedo * (shadowAmbient + uSunColor * diff * shadow * clamp(uBrightness * 0.62, 0.0, 2.2)) + uSunColor * spec * shadow;
+  vec3 lit = albedo * (shadowAmbient + uSunColor * diff * shadow * clamp(uBrightness, 0.0, 10.0)) + uSunColor * spec * shadow;
 
   // Underwater turquoise absorption and animated caustics below sea level.
   if (uHasSea == 1 && vWorldPos.y < uSeaLevel) {
@@ -1812,7 +1845,8 @@ void main() {
     lit = mix(lit, deepTint, clamp(absorb, 0.0, 0.78));
   }
 
-  lit = hwTerrainAces(lit * 1.18);
+  lit = hwTerrainAces(lit);
+  lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2));
   // Atmospheric horizon fog blending distant terrain gently into the sky horizon.
   lit = hwApplyAtmosphereFog(lit, dist, -viewDir);
   lit = hwApplyTerrainLinearFog(lit, dist);
@@ -2339,7 +2373,6 @@ export function createStudioWebGLViewport(
     camPos: gl.getUniformLocation(skyProg, 'uCamPos'),
     sky: gl.getUniformLocation(skyProg, 'uSky'),
     hasSky: gl.getUniformLocation(skyProg, 'uHasSky'),
-    dark: gl.getUniformLocation(skyProg, 'uDark'),
     dayFactor: gl.getUniformLocation(skyProg, 'uDayFactor'),
     exposure: gl.getUniformLocation(skyProg, 'uExposure'),
     sunRaysIntensity: gl.getUniformLocation(skyProg, 'uSunRaysIntensity'),
@@ -2455,6 +2488,11 @@ export function createStudioWebGLViewport(
     alpha: gl.getUniformLocation(decalProg, 'uAlpha'),
     useTex: gl.getUniformLocation(decalProg, 'uUseTex'),
     solidColor: gl.getUniformLocation(decalProg, 'uSolidColor'),
+    sunDir: gl.getUniformLocation(decalProg, 'uSunDir'),
+    sunColor: gl.getUniformLocation(decalProg, 'uSunColor'),
+    ambientSky: gl.getUniformLocation(decalProg, 'uAmbientSky'),
+    ambientGround: gl.getUniformLocation(decalProg, 'uAmbientGround'),
+    brightness: gl.getUniformLocation(decalProg, 'uBrightness'),
   };
   const uOverlay = {
     color: gl.getUniformLocation(overlayProg, 'uColor'),
@@ -5549,34 +5587,11 @@ export function createStudioWebGLViewport(
     }
 
     const isDarkTheme = st.theme === 'dark';
-    const atmoColor: [number, number, number] = isDarkTheme
-      ? [
-          lightingFx.atmosphere.color[0] * 0.28 + 0.04,
-          lightingFx.atmosphere.color[1] * 0.34 + 0.06,
-          lightingFx.atmosphere.color[2] * 0.44 + 0.10,
-        ]
-      : lightingFx.atmosphere.color;
-    const atmoDecay: [number, number, number] = isDarkTheme
-      ? [
-          lightingFx.atmosphere.decay[0] * 0.24 + 0.02,
-          lightingFx.atmosphere.decay[1] * 0.30 + 0.03,
-          lightingFx.atmosphere.decay[2] * 0.42 + 0.06,
-        ]
-      : lightingFx.atmosphere.decay;
-    const fogColor: [number, number, number] = isDarkTheme
-      ? [
-          lightingFx.lighting.fogColor[0] * 0.22 + 0.05,
-          lightingFx.lighting.fogColor[1] * 0.26 + 0.07,
-          lightingFx.lighting.fogColor[2] * 0.34 + 0.11,
-        ]
-      : lightingFx.lighting.fogColor;
-    const cloudsColor: [number, number, number] = isDarkTheme
-      ? [
-          lu.uCloudsColor[0] * 0.46,
-          lu.uCloudsColor[1] * 0.52,
-          lu.uCloudsColor[2] * 0.62,
-        ]
-      : lu.uCloudsColor;
+    // Dark UI theme only styles Studio UI chrome; never darken 3D sky/atmosphere/fog/clouds.
+    const atmoColor: [number, number, number] = lightingFx.atmosphere.color;
+    const atmoDecay: [number, number, number] = lightingFx.atmosphere.decay;
+    const fogColor: [number, number, number] = lightingFx.lighting.fogColor;
+    const cloudsColor: [number, number, number] = lu.uCloudsColor;
 
     gl.clearColor(
       atmoColor[0] * 0.65,
@@ -5596,7 +5611,6 @@ export function createStudioWebGLViewport(
     gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
     gl.uniform1i(uSky.sky, 0);
     gl.uniform1i(uSky.hasSky, hasSky ? 1 : 0);
-    gl.uniform1i(uSky.dark, isDarkTheme ? 1 : 0);
     gl.uniform1f(uSky.dayFactor, lu.uDayFactor);
     gl.uniform1f(uSky.exposure, lu.uExposure);
     gl.uniform1f(uSky.sunRaysIntensity, lu.uSunRaysIntensity);
@@ -5797,6 +5811,11 @@ export function createStudioWebGLViewport(
       gl.uniformMatrix4fv(uDecal.vp, false, lastVP);
       gl.uniform1i(uDecal.tex, 0);
       gl.uniform1i(uDecal.useTex, 1);
+      gl.uniform3f(uDecal.sunDir, lu.uSunDir[0], lu.uSunDir[1], lu.uSunDir[2]);
+      gl.uniform3f(uDecal.sunColor, lu.uSunColor[0], lu.uSunColor[1], lu.uSunColor[2]);
+      gl.uniform3f(uDecal.ambientSky, lu.uAmbientSky[0], lu.uAmbientSky[1], lu.uAmbientSky[2]);
+      gl.uniform3f(uDecal.ambientGround, lu.uAmbientGround[0], lu.uAmbientGround[1], lu.uAmbientGround[2]);
+      gl.uniform1f(uDecal.brightness, lu.uBrightness);
       gl.activeTexture(gl.TEXTURE0);
       gl.enable(gl.DEPTH_TEST);
       gl.depthMask(false);

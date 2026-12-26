@@ -142,14 +142,14 @@ export interface ResolvedLightingFxState {
   uniforms: LightingUniformValues;
 }
 
-// Exact defaults from Roblox Full-API-Dump.json (0.751.0.7511598).
+// Exact defaults for Roblox Studio lighting (globalShadows on, authentic daylight brightness/ambient).
 export const API_DEFAULT_LIGHTING: LightingProps = {
   lightingStyle: 'Realistic',
   prioritizeLightingQuality: true,
-  clockTime: 14,
+  clockTime: 14.5,
   geographicLatitude: 41.7332993,
-  brightness: 1,
-  ambient: [0.5, 0.5, 0.5],
+  brightness: 2.0,
+  ambient: [0.275, 0.275, 0.275],
   outdoorAmbient: [0.5, 0.5, 0.5],
   environmentDiffuseScale: 0,
   environmentSpecularScale: 0,
@@ -157,8 +157,8 @@ export const API_DEFAULT_LIGHTING: LightingProps = {
   fogColor: [0.75, 0.75, 0.75],
   fogStart: 0,
   fogEnd: 100000,
-  globalShadows: false,
-  shadowSoftness: 0.5,
+  globalShadows: true,
+  shadowSoftness: 0.2,
   shadowColor: [0.7, 0.7, 0.72],
 };
 
@@ -201,15 +201,15 @@ export const API_DEFAULT_SUN_RAYS: SunRaysEffectProps = {
   spread: 1,
 };
 
-// Modern Studio subtle atmosphere applied when no Atmosphere child exists in Lighting.
+// Default disabled atmosphere used when no Atmosphere child exists in Lighting.
 export const MODERN_SUBTLE_ATMOSPHERE: AtmosphereProps = {
-  enabled: true,
-  density: 0.18,
-  offset: 0.18,
+  enabled: false,
+  density: 0,
+  offset: 0,
   color: [0.76, 0.85, 0.94],
   decay: [0.42, 0.56, 0.76],
-  glare: 0.18,
-  haze: 0.35,
+  glare: 0,
+  haze: 0,
   startDistance: 0,
 };
 
@@ -515,7 +515,7 @@ export function resolveStudioLightingFx(
       Math.max(0, toFiniteNumber(readProp(lightingNode, 'fogEnd', 'FogEnd'), API_DEFAULT_LIGHTING.fogEnd)),
     globalShadows:
       overrides?.lighting?.globalShadows ??
-      toBool(readProp(lightingNode, 'globalShadows', 'GlobalShadows'), true),
+      toBool(readProp(lightingNode, 'globalShadows', 'GlobalShadows'), API_DEFAULT_LIGHTING.globalShadows),
     shadowSoftness:
       overrides?.lighting?.shadowSoftness ??
       clamp(toFiniteNumber(readProp(lightingNode, 'shadowSoftness', 'ShadowSoftness'), API_DEFAULT_LIGHTING.shadowSoftness), 0, 1),
@@ -578,15 +578,15 @@ export function resolveStudioLightingFx(
   const sunDirection = computeSunDirection(lighting.clockTime, lighting.geographicLatitude);
   const sunElevation = sunDirection[1];
   const dayFactor = clamp((sunElevation + 0.15) / 0.55, 0, 1);
-  const themeScale = darkTheme ? 0.58 : 1.0;
+  // Dark UI theme only styles Studio chrome; never darken the 3D scene.
   const sunColor = computeSunColor(sunElevation);
 
   // Unified Lighting blends Ambient + OutdoorAmbient with EnvironmentDiffuseScale.
   const ambMix = lerp3(lighting.ambient, lighting.outdoorAmbient, 0.5 + lighting.environmentDiffuseScale * 0.35);
   const ambientGround: Vec3Tuple = [
-    clamp((ambMix[0] * 0.72 + 0.06) * themeScale * lerp(0.55, 1.0, dayFactor), 0.05, 1.0),
-    clamp((ambMix[1] * 0.74 + 0.07) * themeScale * lerp(0.58, 1.0, dayFactor), 0.06, 1.0),
-    clamp((ambMix[2] * 0.78 + 0.09) * themeScale * lerp(0.68, 1.0, dayFactor), 0.08, 1.0),
+    clamp((ambMix[0] * 0.72 + 0.06) * lerp(0.55, 1.0, dayFactor), 0.05, 1.0),
+    clamp((ambMix[1] * 0.74 + 0.07) * lerp(0.58, 1.0, dayFactor), 0.06, 1.0),
+    clamp((ambMix[2] * 0.78 + 0.09) * lerp(0.68, 1.0, dayFactor), 0.08, 1.0),
   ];
   const ambientSky: Vec3Tuple = [
     clamp(lerp(ambientGround[0], atmosphere.color[0] * 0.85, 0.38) * lerp(0.62, 1.05, dayFactor), 0.08, 1.0),
