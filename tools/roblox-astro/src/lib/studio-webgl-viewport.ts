@@ -2069,13 +2069,21 @@ export function createStudioWebGLViewport(
   canvas: HTMLCanvasElement,
   callbacks: GlViewportCallbacks,
 ): StudioWebGLViewportHandle {
-  const gl = canvas.getContext('webgl2', {
-    antialias: true,
-    alpha: false,
-    depth: true,
-    preserveDrawingBuffer: true,
-    powerPreference: 'high-performance',
-  });
+  const gl =
+    canvas.getContext('webgl2', {
+      antialias: true,
+      alpha: false,
+      depth: true,
+      preserveDrawingBuffer: true,
+      powerPreference: 'high-performance',
+    }) ||
+    canvas.getContext('webgl2', {
+      antialias: false,
+      alpha: false,
+      depth: true,
+      preserveDrawingBuffer: true,
+    }) ||
+    canvas.getContext('webgl2');
 
   const cam: GlCameraState = { ...DEFAULT_CAM };
   const renderOpts: Required<ViewportRenderOptions> = {
@@ -5537,8 +5545,16 @@ export function createStudioWebGLViewport(
   window.addEventListener('blur', abortActiveDrags);
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
+  const onContextLost = (ev: Event) => {
+    ev.preventDefault();
+  };
+  const onContextRestored = () => {
+    markDirty();
+  };
   canvas.addEventListener('click', onClick);
   canvas.addEventListener('contextmenu', onContextMenu);
+  canvas.addEventListener('webglcontextlost', onContextLost);
+  canvas.addEventListener('webglcontextrestored', onContextRestored);
 
   const syncSize = () => {
     const rect = canvas.parentElement?.getBoundingClientRect() || canvas.getBoundingClientRect();
@@ -5596,7 +5612,12 @@ export function createStudioWebGLViewport(
       }
     }
 
+    const containerRect = canvas.parentElement?.getBoundingClientRect() || canvas.getBoundingClientRect();
     const { w, h } = syncSize();
+    if (containerRect.width < 2 || containerRect.height < 2 || w < 2 || h < 2) {
+      dirty = true;
+      return;
+    }
     gl.viewport(0, 0, w, h);
 
     const basis = getBasis();
@@ -7267,6 +7288,8 @@ export function createStudioWebGLViewport(
       window.removeEventListener('keyup', onKeyUp);
       canvas.removeEventListener('click', onClick);
       canvas.removeEventListener('contextmenu', onContextMenu);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
       gl.deleteBuffer(thickWireVbo);
       gl.deleteVertexArray(thickWireVao);
       gl.deleteProgram(thickLineProg);

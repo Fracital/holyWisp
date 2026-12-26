@@ -14698,28 +14698,49 @@ export function bootStudioWasmUi(): void {
   canvas.addEventListener('pointerup', () => { viewportDirty = true; }, { passive: true });
   canvas.addEventListener('wheel', () => { viewportDirty = true; glViewport.markDirty(); }, { passive: true });
   window.addEventListener('resize', () => { viewportDirty = true; glViewport.markDirty(); }, { passive: true });
+  let viewportResizeObserver: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== 'undefined' && viewportWrap) {
+    viewportResizeObserver = new ResizeObserver(() => {
+      viewportDirty = true;
+      glViewport.markDirty();
+    });
+    viewportResizeObserver.observe(viewportWrap);
+  }
+  let webglUnavailableLogged = false;
 
   function drawViewport(now: number): void {
     if (pageTornDown) return;
-    const rawMs = Math.max(1, now - lastTs);
-    const dt = Math.min(0.1, Math.max(0.001, rawMs / 1000));
-    lastTs = now;
-    lastFrameMs = rawMs;
-    const instFps = Math.min(240, 1000 / rawMs);
-    smoothedFps = smoothedFps * 0.9 + instFps * 0.1;
-    if (exp && !(playMode && playState === 'paused')) {
-      exp.rbx_studio_wasm_step(dt);
-    }
-    if (state && state.screen === 1 && (!playMode || playContextMode === 'Server') && activeDocTab === 'place') {
-      const serverLive = playMode && playContextMode === 'Server' && playState !== 'paused';
-      const interpMoving = serverLive ? stepLivePlayerInterpolation(now) : false;
-      if (viewportDirty || interpMoving || serverLive || glViewport.isAnimating()) {
-        viewportDirty = false;
-        const st = syncState() || state;
-        glViewport.render(buildRenderStateForViewport(st), selectedIds);
+    try {
+      const rawMs = Math.max(1, now - lastTs);
+      const dt = Math.min(0.1, Math.max(0.001, rawMs / 1000));
+      lastTs = now;
+      lastFrameMs = rawMs;
+      const instFps = Math.min(240, 1000 / rawMs);
+      smoothedFps = smoothedFps * 0.9 + instFps * 0.1;
+      if (exp && !(playMode && playState === 'paused')) {
+        exp.rbx_studio_wasm_step(dt);
+      }
+      if (!webglUnavailableLogged && glViewport.getStats().backend === 'unavailable') {
+        webglUnavailableLogged = true;
+        logOutput('WebGL2 context unavailable on viewport canvas');
+      }
+      if (state && state.screen === 1 && (!playMode || playContextMode === 'Server') && activeDocTab === 'place') {
+        const serverLive = playMode && playContextMode === 'Server' && playState !== 'paused';
+        const interpMoving = serverLive ? stepLivePlayerInterpolation(now) : false;
+        if (viewportDirty || interpMoving || serverLive || glViewport.isAnimating()) {
+          viewportDirty = false;
+          const st = syncState() || state;
+          glViewport.render(buildRenderStateForViewport(st), selectedIds);
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logOutput(`Viewport render error: ${msg}`);
+    } finally {
+      if (!pageTornDown) {
+        viewportRafId = window.requestAnimationFrame(drawViewport);
       }
     }
-    viewportRafId = window.requestAnimationFrame(drawViewport);
   }
 
   /* ---- Persistent 1:1 Explorer event delegation & keyboard navigation ---- */
@@ -16982,6 +17003,10 @@ export function bootStudioWasmUi(): void {
           } catch {}
           playIframe = null;
         }
+        try {
+          viewportResizeObserver?.disconnect();
+          viewportResizeObserver = null;
+        } catch {}
         try {
           wmRef?.destroy();
         } catch {}

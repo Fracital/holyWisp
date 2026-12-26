@@ -2933,10 +2933,10 @@ html[data-studio-theme="dark"] .st-doctab.is-active.is-playing {
   color: var(--st-dock-title-fg);
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 4px;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 400;
   line-height: 1;
   box-sizing: border-box;
 }
@@ -2944,8 +2944,8 @@ html[data-studio-theme="dark"] .st-doctab.is-active.is-playing {
 .st-dock-titlebar > span {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 0 38px;
-  text-align: center;
+  padding: 0 54px 0 2px;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6452,9 +6452,9 @@ html[data-studio-theme="dark"] .st-dock-titlebar {
   padding: 0 6px;
   border-top: 1px solid var(--st-dock-title-border);
   border-bottom: 1px solid var(--st-dock-title-border);
-  justify-content: center;
+  justify-content: flex-start;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 400;
   line-height: 1;
 }
 
