@@ -124,6 +124,10 @@ export interface StudioPluginItem {
   author?: string;
   enabled?: boolean;
   desc?: string;
+  permissions?: {
+    scriptInjection?: boolean;
+    httpRequests?: boolean;
+  };
 }
 
 export interface StudioPartItem {
@@ -588,6 +592,9 @@ const viewState = {
   selectedGameId: 0,
   selectedRecent: '',
   insertIndex: 0,
+  insertTab: 'objects' as 'objects' | 'recommended',
+  insertRecommendedOnly: false,
+  capturingShortcutAction: '' as string,
   publishName: '',
   publishDesc: '',
   publishCreator: '',
@@ -753,28 +760,8 @@ function styleSectionHeading(node: HTMLElement): HTMLElement {
   return node;
 }
 
-function isEditableTextTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  if (target.tagName === 'TEXTAREA') return true;
-  if (target.tagName === 'INPUT') {
-    const type = ((target as HTMLInputElement).type || 'text').toLowerCase();
-    return (
-      type === 'text' ||
-      type === 'search' ||
-      type === 'number' ||
-      type === 'url' ||
-      type === 'email' ||
-      type === 'password' ||
-      type === 'tel'
-    );
-  }
-  return false;
-}
-
 function attachDialogContextMenuGuard(root: HTMLElement): void {
   root.addEventListener('contextmenu', (ev) => {
-    if (isEditableTextTarget(ev.target)) return;
     ev.preventDefault();
   });
 }
@@ -874,6 +861,20 @@ function isValidAnchorRect(
   );
 }
 
+function applyAcrylicSurface(node: HTMLElement, dark = isDarkStudioTheme()): void {
+  node.style.background = dark
+    ? 'var(--st-acrylic-bg, rgba(46, 46, 46, 0.92))'
+    : 'var(--st-acrylic-bg, rgba(249, 249, 249, 0.92))';
+  node.style.backdropFilter = 'blur(30px) saturate(150%)';
+  node.style.setProperty('-webkit-backdrop-filter', 'blur(30px) saturate(150%)');
+  node.style.border = dark
+    ? '1px solid var(--st-acrylic-border, rgba(255, 255, 255, 0.09))'
+    : '1px solid var(--st-acrylic-border, rgba(0, 0, 0, 0.08))';
+  node.style.boxShadow = dark
+    ? 'var(--st-acrylic-shadow, 0 10px 28px rgba(0, 0, 0, 0.44))'
+    : 'var(--st-acrylic-shadow, 0 8px 20px rgba(0, 0, 0, 0.14))';
+}
+
 function buildPopoverShell(
   ariaLabel: string,
   popoverClass: string,
@@ -934,6 +935,7 @@ function buildPopoverShell(
   top = Math.max(pad, Math.min(top, window.innerHeight - effH - pad));
   popover.style.left = `${Math.round(left)}px`;
   popover.style.top = `${Math.round(top)}px`;
+  applyAcrylicSurface(popover);
 
   popover.addEventListener('mousedown', (ev) => ev.stopPropagation());
   backdrop.append(popover);
@@ -1465,18 +1467,75 @@ function renderOpenFromRoblox(
   return backdrop;
 }
 
+const SHORTCUT_STORAGE_KEY = 'rbx-studio-shortcuts-v1';
+
+export function getCustomShortcutsMap(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(SHORTCUT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && v.length > 0) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function getShortcutForAction(id: string, fallback: string): string {
+  const map = getCustomShortcutsMap();
+  return map[id] || fallback;
+}
+
+function readShortcutOverrides(): Record<string, string> {
+  return getCustomShortcutsMap();
+}
+
+function writeShortcutOverrides(map: Record<string, string>): void {
+  try {
+    window.localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function formatKeyChord(ev: KeyboardEvent): string | null {
+  if (ev.key === 'Control' || ev.key === 'Shift' || ev.key === 'Alt' || ev.key === 'Meta') {
+    return null;
+  }
+  const parts: string[] = [];
+  if (ev.ctrlKey || ev.metaKey) parts.push('Ctrl');
+  if (ev.altKey) parts.push('Alt');
+  if (ev.shiftKey) parts.push('Shift');
+  const keyName =
+    ev.key === ' '
+      ? 'Space'
+      : ev.key.length === 1
+        ? ev.key.toUpperCase()
+        : ev.key;
+  parts.push(keyName);
+  return parts.join('+');
+}
+
 function renderCustomizeShortcuts(
   dispatchEvent: StudioUiEventFn,
-  _rerender: () => void,
+  rerender: () => void,
 ): HTMLElement {
   const { backdrop, body, footer } = buildDialogShell(
     'Customize Shortcuts',
     dispatchEvent,
-    600,
-    480,
+    680,
+    520,
     '/studio-icons/file_shortcuts.png',
   );
   const content = el('div', 'st-modal-content');
+  const overrides = readShortcutOverrides();
 
   const search = el('input', 'st-modal-search');
   search.type = 'search';
@@ -1484,21 +1543,71 @@ function renderCustomizeShortcuts(
   search.value = viewState.search;
   content.append(search);
 
+  const hint = el('div', undefined, 'Click a row and press a key chord to rebind. Press Escape to cancel.');
+  hint.style.fontSize = '11px';
+  hint.style.color = 'var(--st-muted)';
+  hint.style.margin = '4px 0 6px';
+  content.append(hint);
+
   const list = el('div', 'st-modal-list');
   const populateList = () => {
     const q = viewState.search.trim().toLowerCase();
     list.innerHTML = '';
     for (const s of SHORTCUTS) {
-      if (q && !s.action.toLowerCase().includes(q) && !s.shortcut.toLowerCase().includes(q) && !s.category.toLowerCase().includes(q)) {
+      const bound = overrides[s.action] ?? s.shortcut;
+      if (
+        q &&
+        !s.action.toLowerCase().includes(q) &&
+        !bound.toLowerCase().includes(q) &&
+        !s.category.toLowerCase().includes(q)
+      ) {
         continue;
       }
+      const isCapturing = viewState.capturingShortcutAction === s.action;
       const row = el('div', 'st-modal-row');
+      row.style.cursor = 'pointer';
+      if (isCapturing) {
+        row.style.outline = '1px solid var(--st-accent, #0078d4)';
+        row.style.background = 'var(--st-dock-row-hover, rgba(0,120,212,0.12))';
+      }
       const left = el('span', undefined, `[${s.category}] ${s.action}`);
-      const right = el('span', 'st-ctx-shortcut', s.shortcut);
+      const right = el('span', 'st-ctx-shortcut', isCapturing ? 'Press key chord...' : bound);
+      if (overrides[s.action] && !isCapturing) {
+        right.style.color = 'var(--st-accent, #0078d4)';
+        right.style.fontWeight = '600';
+      }
       row.append(left, right);
+      row.addEventListener('click', () => {
+        viewState.capturingShortcutAction = isCapturing ? '' : s.action;
+        populateList();
+      });
       list.append(row);
     }
   };
+
+  backdrop.addEventListener(
+    'keydown',
+    (ev: KeyboardEvent) => {
+      if (!viewState.capturingShortcutAction) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ev.key === 'Escape') {
+        viewState.capturingShortcutAction = '';
+        populateList();
+        return;
+      }
+      const chord = formatKeyChord(ev);
+      if (!chord) return;
+      const action = viewState.capturingShortcutAction;
+      overrides[action] = chord;
+      writeShortcutOverrides(overrides);
+      window.dispatchEvent(new CustomEvent('studio-shortcuts-changed'));
+      viewState.capturingShortcutAction = '';
+      dispatchEvent(22, 0, `shortcut:${action}=${chord}`);
+      populateList();
+    },
+    true,
+  );
 
   search.addEventListener('input', () => {
     viewState.search = search.value;
@@ -1508,7 +1617,20 @@ function renderCustomizeShortcuts(
   populateList();
   content.append(list);
   body.append(content);
-  footer.append(makeButton('Close', true, () => closeModal(dispatchEvent)));
+  footer.append(
+    makeButton('Reset All', false, () => {
+      viewState.capturingShortcutAction = '';
+      for (const k of Object.keys(overrides)) delete overrides[k];
+      writeShortcutOverrides(overrides);
+      window.dispatchEvent(new CustomEvent('studio-shortcuts-changed'));
+      dispatchEvent(22, 0, 'shortcut:reset_all=1');
+      rerender();
+    }),
+    makeButton('Close', true, () => {
+      viewState.capturingShortcutAction = '';
+      closeModal(dispatchEvent);
+    }),
+  );
   return backdrop;
 }
 
@@ -1675,7 +1797,75 @@ function renderManagePlugins(
         dispatchEvent(22, 200 + idx, `${pid}=${next ? '1' : '0'}`);
       });
       row.append(left, status, chk);
-      list.append(row);
+
+      const permsRow = el('div');
+      permsRow.style.display = 'flex';
+      permsRow.style.alignItems = 'center';
+      permsRow.style.justifyContent = 'space-between';
+      permsRow.style.gap = '8px';
+      permsRow.style.marginTop = '6px';
+      permsRow.style.paddingTop = '6px';
+      permsRow.style.borderTop = '1px solid var(--st-ribbon-border)';
+      permsRow.style.fontSize = '11px';
+      permsRow.style.color = 'var(--st-muted)';
+
+      const permsGroup = el('div');
+      permsGroup.style.display = 'flex';
+      permsGroup.style.alignItems = 'center';
+      permsGroup.style.gap = '10px';
+
+      const makePermToggle = (
+        labelText: string,
+        permKey: 'scriptInjection' | 'httpRequests',
+        initial: boolean,
+      ) => {
+        const lbl = el('label');
+        lbl.style.display = 'inline-flex';
+        lbl.style.alignItems = 'center';
+        lbl.style.gap = '4px';
+        lbl.style.cursor = 'pointer';
+        const cb = el('input');
+        cb.type = 'checkbox';
+        cb.checked = initial;
+        cb.style.margin = '0';
+        cb.style.cursor = 'pointer';
+        cb.setAttribute('aria-label', `${labelText} permission for ${p.name}`);
+        cb.addEventListener('change', () => {
+          dispatchEvent(22, 200 + idx, `${pid}:${permKey}=${cb.checked ? '1' : '0'}`);
+        });
+        lbl.append(cb, el('span', undefined, labelText));
+        return lbl;
+      };
+
+      const scriptPerm = Boolean(p.permissions?.scriptInjection ?? true);
+      const httpPerm = Boolean(p.permissions?.httpRequests ?? false);
+      permsGroup.append(
+        makePermToggle('Script Injection', 'scriptInjection', scriptPerm),
+        makePermToggle('HTTP Requests', 'httpRequests', httpPerm),
+      );
+
+      const uninstallBtn = makeButton('Uninstall', false, () => {
+        dispatchEvent(22, 200 + idx, `${pid}:uninstall=1`);
+        wrapper.remove();
+      });
+      uninstallBtn.style.fontSize = '10.5px';
+      uninstallBtn.style.padding = '2px 8px';
+      uninstallBtn.setAttribute('aria-label', `Uninstall ${p.name}`);
+
+      permsRow.append(permsGroup, uninstallBtn);
+
+      const wrapper = el('div');
+      wrapper.style.display = 'flex';
+      wrapper.style.flexDirection = 'column';
+      wrapper.style.padding = '8px 10px';
+      wrapper.style.border = '1px solid var(--st-ribbon-border)';
+      wrapper.style.borderRadius = '4px';
+      wrapper.style.background = dark ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.015)';
+      row.style.padding = '0';
+      row.style.border = '0';
+      row.style.background = 'transparent';
+      wrapper.append(row, permsRow);
+      list.append(wrapper);
     });
     content.append(list);
   }
@@ -1783,8 +1973,8 @@ function renderInsertObject(
   opts?: StudioModalOpts,
 ): HTMLElement {
   const targetId = state.selectedId || 0;
-  const popoverW = 260;
-  const popoverMaxH = 420;
+  const popoverW = 320;
+  const popoverMaxH = 460;
 
   let defaultLeft = Math.max(6, window.innerWidth - popoverW - 296);
   let defaultTop = 136;
@@ -1807,6 +1997,43 @@ function renderInsertObject(
     { left: defaultLeft, top: defaultTop },
     'left',
   );
+
+  const tabBar = el('div');
+  tabBar.setAttribute('role', 'tablist');
+  tabBar.style.display = 'grid';
+  tabBar.style.gridTemplateColumns = '1fr 1fr';
+  tabBar.style.borderBottom = '1px solid var(--st-ribbon-border)';
+  tabBar.style.background = 'var(--st-tabstrip-bg, transparent)';
+
+  const makeTabBtn = (id: 'objects' | 'recommended', label: string) => {
+    const btn = el('button', undefined, label);
+    btn.type = 'button';
+    btn.setAttribute('role', 'tab');
+    btn.style.height = '28px';
+    btn.style.border = '0';
+    btn.style.borderBottom = '2px solid transparent';
+    btn.style.background = 'transparent';
+    btn.style.fontSize = '11.5px';
+    btn.style.cursor = 'pointer';
+    btn.dataset.insertTab = id;
+    return btn;
+  };
+  const objectsTabBtn = makeTabBtn('objects', 'Objects');
+  const recommendedTabBtn = makeTabBtn('recommended', 'Recommended');
+  tabBar.append(objectsTabBtn, recommendedTabBtn);
+
+  const syncTabUi = () => {
+    const onRec = viewState.insertTab === 'recommended';
+    objectsTabBtn.setAttribute('aria-selected', onRec ? 'false' : 'true');
+    objectsTabBtn.style.fontWeight = onRec ? '400' : '600';
+    objectsTabBtn.style.color = onRec ? 'var(--st-muted)' : 'var(--st-fg)';
+    objectsTabBtn.style.borderBottomColor = onRec ? 'transparent' : 'var(--st-accent, #0078d4)';
+
+    recommendedTabBtn.setAttribute('aria-selected', onRec ? 'true' : 'false');
+    recommendedTabBtn.style.fontWeight = onRec ? '600' : '400';
+    recommendedTabBtn.style.color = onRec ? 'var(--st-fg)' : 'var(--st-muted)';
+    recommendedTabBtn.style.borderBottomColor = onRec ? 'var(--st-accent, #0078d4)' : 'transparent';
+  };
 
   const searchWrap = el('div', 'st-insert-popover-header');
   searchWrap.style.position = 'relative';
@@ -1834,8 +2061,41 @@ function renderInsertObject(
   search.value = viewState.search;
   searchWrap.append(searchIcon, search);
 
+  const recFilterRow = el('label');
+  recFilterRow.style.display = 'flex';
+  recFilterRow.style.alignItems = 'center';
+  recFilterRow.style.gap = '6px';
+  recFilterRow.style.padding = '4px 10px';
+  recFilterRow.style.fontSize = '11px';
+  recFilterRow.style.color = 'var(--st-muted)';
+  recFilterRow.style.borderBottom = '1px solid var(--st-ribbon-border)';
+  recFilterRow.style.cursor = 'pointer';
+  const recCheckbox = el('input');
+  recCheckbox.type = 'checkbox';
+  recCheckbox.checked = viewState.insertRecommendedOnly;
+  recCheckbox.style.margin = '0';
+  recCheckbox.setAttribute('aria-label', 'Show recommended only');
+  recFilterRow.append(recCheckbox, el('span', undefined, 'Show recommended only'));
+
   const list = el('div', 'st-insert-popover-list');
   list.setAttribute('role', 'listbox');
+
+  const footerBar = el('div');
+  footerBar.style.display = 'flex';
+  footerBar.style.alignItems = 'center';
+  footerBar.style.justifyContent = 'flex-end';
+  footerBar.style.gap = '6px';
+  footerBar.style.padding = '6px 8px';
+  footerBar.style.borderTop = '1px solid var(--st-ribbon-border)';
+
+  const insertBtn = makeButton('Insert', true, () => {
+    const chosen = rowClasses[viewState.insertIndex];
+    if (!chosen) return;
+    dispatchEvent(24, targetId, chosen.name);
+    closeModal(dispatchEvent);
+  });
+  const closeBtn = makeButton('Close', false, () => closeModal(dispatchEvent));
+  footerBar.append(insertBtn, closeBtn);
 
   let rowButtons: HTMLButtonElement[] = [];
   let rowClasses: InsertableClass[] = [];
@@ -1887,36 +2147,51 @@ function renderInsertObject(
 
   const rebuildList = (query: string) => {
     const q = query.trim().toLowerCase();
+    const recOnly = viewState.insertTab === 'recommended' || viewState.insertRecommendedOnly;
+    const pool = recOnly ? INSERT_CLASSES.filter((c) => c.frequent) : INSERT_CLASSES;
     list.innerHTML = '';
     rowButtons = [];
     rowClasses = [];
 
     if (!q) {
-      const freq = INSERT_CLASSES.filter((c) => c.frequent);
-      if (freq.length > 0) {
-        list.append(makeCategoryHeader('Frequently Used'));
-        for (const cls of freq) {
-          const idx = rowButtons.length;
-          const btn = makeRow(cls, idx);
-          rowButtons.push(btn);
-          rowClasses.push(cls);
-          list.append(btn);
+      if (recOnly) {
+        if (pool.length > 0) {
+          list.append(makeCategoryHeader('Recommended'));
+          for (const cls of pool) {
+            const idx = rowButtons.length;
+            const btn = makeRow(cls, idx);
+            rowButtons.push(btn);
+            rowClasses.push(cls);
+            list.append(btn);
+          }
         }
-      }
-      for (const cat of INSERT_CATEGORY_ORDER) {
-        const items = INSERT_CLASSES.filter((c) => c.category === cat);
-        if (items.length === 0) continue;
-        list.append(makeCategoryHeader(cat));
-        for (const cls of items) {
-          const idx = rowButtons.length;
-          const btn = makeRow(cls, idx);
-          rowButtons.push(btn);
-          rowClasses.push(cls);
-          list.append(btn);
+      } else {
+        const freq = pool.filter((c) => c.frequent);
+        if (freq.length > 0) {
+          list.append(makeCategoryHeader('Frequently Used'));
+          for (const cls of freq) {
+            const idx = rowButtons.length;
+            const btn = makeRow(cls, idx);
+            rowButtons.push(btn);
+            rowClasses.push(cls);
+            list.append(btn);
+          }
+        }
+        for (const cat of INSERT_CATEGORY_ORDER) {
+          const items = pool.filter((c) => c.category === cat);
+          if (items.length === 0) continue;
+          list.append(makeCategoryHeader(cat));
+          for (const cls of items) {
+            const idx = rowButtons.length;
+            const btn = makeRow(cls, idx);
+            rowButtons.push(btn);
+            rowClasses.push(cls);
+            list.append(btn);
+          }
         }
       }
     } else {
-      const matched = INSERT_CLASSES.filter(
+      const matched = pool.filter(
         (c) => c.name.toLowerCase().includes(q) || c.category.toLowerCase().includes(q),
       ).sort((a, b) => {
         const aPre = a.name.toLowerCase().startsWith(q) ? 0 : 1;
@@ -1936,10 +2211,28 @@ function renderInsertObject(
       }
     }
 
+    syncTabUi();
+    insertBtn.disabled = rowClasses.length === 0;
     applyHighlight(Math.min(viewState.insertIndex, Math.max(0, rowButtons.length - 1)), false);
   };
 
   rebuildList(viewState.search);
+
+  objectsTabBtn.addEventListener('click', () => {
+    viewState.insertTab = 'objects';
+    viewState.insertIndex = 0;
+    rebuildList(viewState.search);
+  });
+  recommendedTabBtn.addEventListener('click', () => {
+    viewState.insertTab = 'recommended';
+    viewState.insertIndex = 0;
+    rebuildList(viewState.search);
+  });
+  recCheckbox.addEventListener('change', () => {
+    viewState.insertRecommendedOnly = recCheckbox.checked;
+    viewState.insertIndex = 0;
+    rebuildList(viewState.search);
+  });
 
   search.addEventListener('input', () => {
     viewState.search = search.value;
@@ -1975,7 +2268,7 @@ function renderInsertObject(
     }
   });
 
-  popover.append(searchWrap, list);
+  popover.append(tabBar, searchWrap, recFilterRow, list, footerBar);
   return backdrop;
 }
 
@@ -2170,105 +2463,6 @@ function renderInsertService(
   }
 
   popover.append(header, list);
-  return backdrop;
-}
-
-const RIG_OPTIONS: ReadonlyArray<{ kind: string; desc: string; joints: string }> = [
-  { kind: 'R6 Block Rig', desc: 'Classic 6-part blocky avatar', joints: 'Motor6D x6' },
-  { kind: 'R6 Mesh Rig', desc: 'Classic 6-part rounded mesh avatar', joints: 'Motor6D x6' },
-  { kind: 'R15 Block Rig', desc: 'Articulated 15-part blocky avatar', joints: 'Motor6D x15' },
-];
-
-function renderRigBuilder(
-  dispatchEvent: StudioUiEventFn,
-): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell(
-    'Rig Builder',
-    dispatchEvent,
-    460,
-    270,
-    '/studio-icons/ribbon_buildrig_32.png',
-  );
-  const content = el('div', 'st-modal-content');
-  content.style.display = 'flex';
-  content.style.flexDirection = 'column';
-  content.style.gap = '10px';
-  content.style.padding = '12px 14px';
-
-  content.append(styleSectionHeading(el('div', 'st-modal-section', 'Select Avatar Rig')));
-
-  const grid = el('div', 'st-rig-grid');
-  grid.style.display = 'grid';
-  grid.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))';
-  grid.style.gap = '10px';
-
-  for (const rig of RIG_OPTIONS) {
-    const card = el('button', 'st-rig-card');
-    card.type = 'button';
-    card.style.display = 'flex';
-    card.style.flexDirection = 'column';
-    card.style.alignItems = 'center';
-    card.style.justifyContent = 'center';
-    card.style.gap = '6px';
-    card.style.padding = '12px 8px';
-    card.style.border = '1px solid var(--st-input-border, #c8c8c8)';
-    card.style.borderRadius = '2px';
-    card.style.background = 'var(--st-modal-card-bg, #ffffff)';
-    card.style.color = 'var(--st-fg, #1a1a1a)';
-    card.style.cursor = 'pointer';
-    card.style.textAlign = 'center';
-
-    const rigIcon = document.createElement('img');
-    rigIcon.src = '/studio-icons/ribbon_character_32.png';
-    rigIcon.alt = '';
-    rigIcon.width = 28;
-    rigIcon.height = 28;
-    rigIcon.style.display = 'block';
-
-    const title = el('div', 'st-rig-card-title', rig.kind);
-    title.style.fontSize = '12px';
-    title.style.fontWeight = '600';
-
-    const desc = el('div', 'st-rig-card-desc', rig.desc);
-    desc.style.fontSize = '11px';
-    desc.style.color = 'var(--st-muted, #666666)';
-
-    const badge = el('div', 'st-rig-card-meta', rig.joints);
-    badge.style.fontSize = '10px';
-    badge.style.color = 'var(--st-muted, #666666)';
-
-    card.append(rigIcon, title, desc, badge);
-    card.addEventListener('mouseenter', () => {
-      card.style.background = 'var(--st-dock-row-hover, #e8f1fc)';
-      card.style.borderColor = 'var(--st-accent, #2f6fbf)';
-    });
-    card.addEventListener('mouseleave', () => {
-      card.style.background = 'var(--st-modal-card-bg, #ffffff)';
-      card.style.borderColor = 'var(--st-input-border, #c8c8c8)';
-    });
-    card.addEventListener('focus', () => {
-      card.style.borderColor = 'var(--st-accent, #2f6fbf)';
-      card.style.outline = '1px solid var(--st-accent, #2f6fbf)';
-    });
-    card.addEventListener('blur', () => {
-      card.style.borderColor = 'var(--st-input-border, #c8c8c8)';
-      card.style.outline = 'none';
-    });
-    card.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      window.dispatchEvent(
-        new CustomEvent('rbx-studio-action', {
-          detail: { type: 'rig', kind: rig.kind },
-        }),
-      );
-      closeModal(dispatchEvent);
-    });
-    grid.append(card);
-  }
-
-  content.append(grid);
-  body.append(content);
-  footer.append(makeButton('Cancel', false, () => closeModal(dispatchEvent)));
   return backdrop;
 }
 
@@ -2481,10 +2675,8 @@ function renderAlignTool(
   popover.style.display = 'flex';
   popover.style.flexDirection = 'column';
   popover.style.gap = '10px';
-  popover.style.background = 'var(--st-acrylic-bg, var(--st-dock-bg))';
-  popover.style.border = '1px solid var(--st-ribbon-border)';
+  applyAcrylicSurface(popover, dark);
   popover.style.borderRadius = '4px';
-  popover.style.boxShadow = 'var(--st-menu-shadow, 0 4px 14px rgba(0, 0, 0, 0.22))';
 
   const headerRow = el('div');
   headerRow.style.display = 'flex';
@@ -2687,6 +2879,7 @@ function renderToolboxCategoryModal(
     const sub = el('div', 'st-tb-cat-submenu st-ctx-submenu');
     sub.setAttribute('role', 'menu');
     sub.setAttribute('aria-label', `${cat.label} Subcategories`);
+    attachDialogContextMenuGuard(sub);
     subButtons = [];
 
     cat.subcategories.forEach((sc, i) => {
@@ -2884,9 +3077,6 @@ export function renderStudioModal(
       break;
     case 'insert_service':
       node = renderInsertService(dispatchEvent, opts);
-      break;
-    case 'rig_builder':
-      node = renderRigBuilder(dispatchEvent);
       break;
     case 'collision_groups':
       node = renderCollisionGroups(dispatchEvent, rerender);

@@ -42,7 +42,6 @@ export const MM_TREE_CATEGORIES = [
   'Plastic',
   'Rock',
   'Wood',
-  'Synthetic',
 ] as const;
 
 export type MmTreeCategory = (typeof MM_TREE_CATEGORIES)[number];
@@ -83,7 +82,6 @@ export const ROBLOX_MATERIALS: RobloxMaterialEntry[] = [
   { name: 'Pavement', category: 'Concrete', color: [0.53, 0.53, 0.51], roughness: 0.84, metalness: 0.0, density: 2.35, friction: 0.65, elasticity: 0.2 },
   { name: 'Sandstone', category: 'Rock', color: [0.76, 0.57, 0.39], roughness: 0.87, metalness: 0.0, density: 2.3, friction: 0.6, elasticity: 0.15 },
   { name: 'Rock', category: 'Rock', color: [0.43, 0.42, 0.4], roughness: 0.9, metalness: 0.0, density: 2.6, friction: 0.65, elasticity: 0.15 },
-  { name: 'Cardboard', category: 'Synthetic', color: [0.65, 0.51, 0.34], roughness: 0.91, metalness: 0.0, density: 0.4, friction: 0.55, elasticity: 0.15 },
 ];
 
 export interface GeneratedMaterialTexture {
@@ -193,7 +191,6 @@ function resolveBaseMaterial(lower: string): { kind: string; baseMaterial: strin
   if (lower.includes('mud')) return { kind: 'mud', baseMaterial: 'Mud' };
   if (lower.includes('ground') || lower.includes('dirt')) return { kind: 'ground', baseMaterial: 'Ground' };
   if (lower.includes('salt')) return { kind: 'salt', baseMaterial: 'Salt' };
-  if (lower.includes('cardboard')) return { kind: 'cardboard', baseMaterial: 'Cardboard' };
   if (lower.includes('glass')) return { kind: 'glass', baseMaterial: 'Glass' };
   if (lower.includes('force')) return { kind: 'forcefield', baseMaterial: 'ForceField' };
   if (lower.includes('neon')) return { kind: 'neon', baseMaterial: 'Neon' };
@@ -262,7 +259,6 @@ export const MATERIAL_TEXTURE_MAP: Record<string, string> = {
   Pavement: '/studio-textures/materials/concrete.png',
   Sandstone: '/studio-textures/materials/sand.png',
   Rock: '/studio-textures/materials/granite.png',
-  Cardboard: '/studio-textures/materials/wood.png',
 };
 
 // Materials whose PNG is an exact 1:1 Studio texture (used untinted unless overrideColor is set).
@@ -845,16 +841,6 @@ function sampleMaterialPixel(
       g = base - 2;
       b = base - 6;
       h = 0.25 + n * 0.65;
-      break;
-    }
-    case 'cardboard': {
-      const flute = Math.sin(v * 34 * Math.PI * 2) * 0.5 + 0.5;
-      const fiber = fbmPeriodic(u * 2, v, 10, 3, seed);
-      const t = flute * 0.35 + fiber * 0.65;
-      r = lerp(138, 188, t);
-      g = lerp(104, 148, t);
-      b = lerp(66, 100, t);
-      h = 0.38 + flute * 0.32;
       break;
     }
     default: {

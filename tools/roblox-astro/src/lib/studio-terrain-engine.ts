@@ -19,7 +19,8 @@ export interface TerrainMaterialDef {
   color: [number, number, number];
 }
 
-// 17 authentic Roblox terrain materials plus Water (normalized RGB [0..1]).
+// 23 authentic Roblox Studio 0.578 terrain materials (normalized RGB [0..1]).
+// Existing valid IDs (0..9, 11..17) are preserved so SmoothGrid decoding stays consistent.
 export const TERRAIN_MATERIALS: TerrainMaterialDef[] = [
   { id: 0, name: 'Grass', color: [106 / 255, 127 / 255, 63 / 255] },
   { id: 1, name: 'LeafyGrass', color: [115 / 255, 132 / 255, 74 / 255] },
@@ -31,7 +32,7 @@ export const TERRAIN_MATERIALS: TerrainMaterialDef[] = [
   { id: 7, name: 'Slate', color: [69 / 255, 76 / 255, 82 / 255] },
   { id: 8, name: 'Basalt', color: [46 / 255, 46 / 255, 54 / 255] },
   { id: 9, name: 'Limestone', color: [206 / 255, 173 / 255, 148 / 255] },
-  { id: 10, name: 'Granite', color: [110 / 255, 104 / 255, 100 / 255] },
+  { id: 10, name: 'Brick', color: [138 / 255, 86 / 255, 62 / 255] },
   { id: 11, name: 'Asphalt', color: [80 / 255, 84 / 255, 84 / 255] },
   { id: 12, name: 'Snow', color: [195 / 255, 199 / 255, 218 / 255] },
   { id: 13, name: 'Glacier', color: [101 / 255, 176 / 255, 234 / 255] },
@@ -39,17 +40,47 @@ export const TERRAIN_MATERIALS: TerrainMaterialDef[] = [
   { id: 15, name: 'CrackedLava', color: [232 / 255, 156 / 255, 74 / 255] },
   { id: 16, name: 'Water', color: [12 / 255, 84 / 255, 92 / 255] },
   { id: 17, name: 'Cobblestone', color: [136 / 255, 132 / 255, 124 / 255] },
+  { id: 18, name: 'Concrete', color: [127 / 255, 132 / 255, 130 / 255] },
+  { id: 19, name: 'WoodPlanks', color: [139 / 255, 109 / 255, 79 / 255] },
+  { id: 20, name: 'Pavement', color: [148 / 255, 148 / 255, 140 / 255] },
+  { id: 21, name: 'Salt', color: [198 / 255, 189 / 255, 181 / 255] },
+  { id: 22, name: 'Air', color: [0, 0, 0] },
 ];
 
 export interface TerrainGenerateOpts {
   seed: number;
   size?: number;
+  posX?: number;
+  posY?: number;
+  posZ?: number;
   sizeX?: number;
   sizeY?: number;
   sizeZ?: number;
+  biomeSize?: number;
+  caves?: boolean;
   biomes: string[];
   amplitude?: number;
   seaLevel?: number;
+}
+
+export interface TerrainHeightmapPixels {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray | Uint8Array;
+}
+
+export interface TerrainImportHeightmapOpts {
+  posX?: number;
+  posY?: number;
+  posZ?: number;
+  sizeX?: number;
+  sizeY?: number;
+  sizeZ?: number;
+  material?: string;
+  colormap?: File | Blob | ArrayBuffer | TerrainHeightmapPixels;
+  heightData?: TerrainHeightmapPixels;
+  minHeight?: number;
+  maxHeight?: number;
 }
 
 export interface TerrainSnapshot {
@@ -156,6 +187,169 @@ function ridgedFbm2D(x: number, z: number, seed: number, octaves = 4): number {
   return norm > 0 ? sum / norm : 0;
 }
 
+function hash3i(ix: number, iy: number, iz: number, seed: number): number {
+  let h = (
+    Math.imul(ix, 374761393) +
+    Math.imul(iy, 2246822519) +
+    Math.imul(iz, 668265263) +
+    Math.imul(seed | 0, 1442695041)
+  ) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) | 0;
+  h = h ^ (h >>> 16);
+  return (h >>> 0) / 4294967296;
+}
+
+function valueNoise3D(x: number, y: number, z: number, seed: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  const fx = smoothstep(x - ix);
+  const fy = smoothstep(y - iy);
+  const fz = smoothstep(z - iz);
+  const c000 = hash3i(ix, iy, iz, seed);
+  const c100 = hash3i(ix + 1, iy, iz, seed);
+  const c010 = hash3i(ix, iy + 1, iz, seed);
+  const c110 = hash3i(ix + 1, iy + 1, iz, seed);
+  const c001 = hash3i(ix, iy, iz + 1, seed);
+  const c101 = hash3i(ix + 1, iy, iz + 1, seed);
+  const c011 = hash3i(ix, iy + 1, iz + 1, seed);
+  const c111 = hash3i(ix + 1, iy + 1, iz + 1, seed);
+  const x00 = lerp(c000, c100, fx);
+  const x10 = lerp(c010, c110, fx);
+  const x01 = lerp(c001, c101, fx);
+  const x11 = lerp(c011, c111, fx);
+  const y0 = lerp(x00, x10, fy);
+  const y1 = lerp(x01, x11, fy);
+  return lerp(y0, y1, fz);
+}
+
+function fbm3D(x: number, y: number, z: number, seed: number, octaves = 3): number {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * valueNoise3D(x * freq, y * freq, z * freq, seed + i * 1307);
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2.03;
+  }
+  return norm > 0 ? sum / norm : 0;
+}
+
+function closestMaterialId(r: number, g: number, b: number): number {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  let bestId = 0;
+  let bestDist = Infinity;
+  for (const mat of TERRAIN_MATERIALS) {
+    if (mat.id === MAT_AIR) continue;
+    const dr = rn - mat.color[0];
+    const dg = gn - mat.color[1];
+    const db = bn - mat.color[2];
+    const d = dr * dr + dg * dg + db * db;
+    if (d < bestDist) {
+      bestDist = d;
+      bestId = mat.id;
+    }
+  }
+  return bestId;
+}
+
+async function decodeImagePixels(
+  input: File | Blob | ArrayBuffer | TerrainHeightmapPixels,
+): Promise<TerrainHeightmapPixels | null> {
+  if (
+    input &&
+    typeof input === 'object' &&
+    'width' in input &&
+    'height' in input &&
+    'data' in input
+  ) {
+    const px = input as TerrainHeightmapPixels;
+    if (px.width > 0 && px.height > 0 && px.data && px.data.length >= px.width * px.height * 4) {
+      return px;
+    }
+    return null;
+  }
+
+  let blob: Blob;
+  if (input instanceof ArrayBuffer) {
+    blob = new Blob([input]);
+  } else if (typeof Blob !== 'undefined' && input instanceof Blob) {
+    blob = input;
+  } else {
+    return null;
+  }
+
+  if (typeof createImageBitmap === 'function' && typeof OffscreenCanvas === 'function') {
+    const bitmap = await createImageBitmap(blob);
+    try {
+      const w = bitmap.width;
+      const h = bitmap.height;
+      const canvas = new OffscreenCanvas(w, h);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(bitmap, 0, 0);
+      const img = ctx.getImageData(0, 0, w, h);
+      return { width: w, height: h, data: img.data };
+    } finally {
+      bitmap.close?.();
+    }
+  }
+
+  if (typeof document !== 'undefined' && typeof Image !== 'undefined' && typeof URL !== 'undefined') {
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Failed to decode heightmap image'));
+        el.src = url;
+      });
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0);
+      const data = ctx.getImageData(0, 0, w, h);
+      return { width: w, height: h, data: data.data };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  return null;
+}
+
+function pickHeightmapFile(): Promise<File | null> {
+  if (typeof document === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/png,image/jpeg,image/webp,image/bmp';
+    input.style.display = 'none';
+    const cleanup = () => {
+      input.remove();
+    };
+    input.addEventListener('change', () => {
+      const file = input.files && input.files.length > 0 ? input.files[0] : null;
+      cleanup();
+      resolve(file);
+    });
+    input.addEventListener('cancel', () => {
+      cleanup();
+      resolve(null);
+    });
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
 const MATERIAL_BY_NAME = new Map<string, number>();
 for (const mat of TERRAIN_MATERIALS) {
   MATERIAL_BY_NAME.set(mat.name.toLowerCase(), mat.id);
@@ -175,6 +369,7 @@ const MAT_SNOW = 12;
 const MAT_GLACIER = 13;
 const MAT_ICE = 14;
 const MAT_CRACKED_LAVA = 15;
+const MAT_AIR = 22;
 
 export class StudioTerrainEngine {
   readonly gridSize = 96;
@@ -247,41 +442,50 @@ export class StudioTerrainEngine {
     this.cellSize = 4;
     this.worldSize = this.gridSize * this.cellSize;
     this.halfSize = this.worldSize * 0.5;
-    this.originX = -this.halfSize;
-    this.originZ = -this.halfSize;
+
+    const posX = Number.isFinite(opts.posX) ? (opts.posX as number) : 0;
+    const posY = Number.isFinite(opts.posY) ? (opts.posY as number) : 0;
+    const posZ = Number.isFinite(opts.posZ) ? (opts.posZ as number) : 0;
+    this.originX = posX - this.halfSize;
+    this.originZ = posZ - this.halfSize;
 
     const seed = Number.isFinite(opts.seed) ? Math.floor(opts.seed) : 1337;
     const hasSizeX = Number.isFinite(opts.sizeX) && (opts.sizeX as number) > 0;
     const hasSizeZ = Number.isFinite(opts.sizeZ) && (opts.sizeZ as number) > 0;
-    const derivedSize =
-      hasSizeX && hasSizeZ
-        ? Math.max(opts.sizeX as number, opts.sizeZ as number)
-        : hasSizeX
-          ? (opts.sizeX as number)
-          : hasSizeZ
-            ? (opts.sizeZ as number)
-            : opts.size;
+    const fallbackSize =
+      Number.isFinite(opts.size) && (opts.size as number) > 0
+        ? clamp(opts.size as number, 32, this.worldSize)
+        : this.worldSize;
+    const activeSizeX = hasSizeX ? clamp(opts.sizeX as number, 32, this.worldSize) : fallbackSize;
+    const activeSizeZ = hasSizeZ ? clamp(opts.sizeZ as number, 32, this.worldSize) : fallbackSize;
+    const activeHalfX = activeSizeX * 0.5;
+    const activeHalfZ = activeSizeZ * 0.5;
+
     const amplitude =
       Number.isFinite(opts.amplitude) && (opts.amplitude as number) > 0
         ? (opts.amplitude as number)
         : Number.isFinite(opts.sizeY) && (opts.sizeY as number) > 0
           ? Math.max(8, (opts.sizeY as number) * 0.45)
           : 28;
+    const biomeSize =
+      Number.isFinite(opts.biomeSize) && (opts.biomeSize as number) > 0
+        ? clamp(opts.biomeSize as number, 16, 512)
+        : 100;
+    const biomeFreqScale = 100 / biomeSize;
+    const featureFreqScale = clamp(biomeFreqScale, 0.25, 4.0);
+    const carveCaves = Boolean(opts.caves);
+
     const rawBiomes = Array.isArray(opts.biomes) && opts.biomes.length > 0 ? opts.biomes : ['Plains', 'Hills'];
     const biomeSet = new Set(rawBiomes.map((b) => b.trim().toLowerCase()));
-    const sizeLimit =
-      Number.isFinite(derivedSize) && (derivedSize as number) > 0
-        ? clamp(derivedSize as number, 32, this.worldSize)
-        : this.worldSize;
-    const activeHalf = sizeLimit * 0.5;
 
     const hasWater = biomeSet.has('water');
     const selected = rawBiomes.map((b) => b.trim().toLowerCase()).filter((b) => b !== 'water');
     const effectiveBiomes = selected.length > 0 ? selected : ['plains'];
+    const waterLevel = Number.isFinite(opts.seaLevel) ? (opts.seaLevel as number) : posY;
 
     const sampleBiome = (biome: string, wx: number, wz: number): { h: number; mat: number } => {
-      const nx = wx * 0.01;
-      const nz = wz * 0.01;
+      const nx = wx * 0.01 * featureFreqScale;
+      const nz = wz * 0.01 * featureFreqScale;
       switch (biome) {
         case 'plains': {
           const n = fbm2D(nx * 0.9, nz * 0.9, seed + 11, 3);
@@ -291,7 +495,7 @@ export class StudioTerrainEngine {
         }
         case 'dunes': {
           const warp = fbm2D(nx * 0.8, nz * 0.8, seed + 23, 2) * 1.4;
-          const wave = Math.sin((wx * 0.045 + warp) * 1.6) * 0.5 + 0.5;
+          const wave = Math.sin((wx * 0.045 * featureFreqScale + warp) * 1.6) * 0.5 + 0.5;
           const n = fbm2D(nx * 1.2, nz * 1.2, seed + 29, 3);
           const h = (wave * 0.65 + n * 0.35) * amplitude * 0.55;
           const mat = n > 0.72 ? MAT_SANDSTONE : MAT_SAND;
@@ -351,9 +555,11 @@ export class StudioTerrainEngine {
     for (let gz = 0; gz < s; gz++) {
       for (let gx = 0; gx < s; gx++) {
         const { wx, wz } = this.gridToWorld(gx, gz);
+        const rx = wx - posX;
+        const rz = wz - posZ;
         const i = this.idx(gx, gz);
-        if (Math.abs(wx) > activeHalf || Math.abs(wz) > activeHalf) {
-          this.heights[i] = 0;
+        if (Math.abs(rx) > activeHalfX || Math.abs(rz) > activeHalfZ) {
+          this.heights[i] = posY;
           this.materials[i] = MAT_GRASS;
           this.mask[i] = 0;
           continue;
@@ -366,7 +572,7 @@ export class StudioTerrainEngine {
           mat = res.mat;
         } else {
           // Smoothly blend across multiple selected biomes using low-frequency selector noise.
-          const sel = fbm2D(wx * 0.0055, wz * 0.0055, seed + 997, 2);
+          const sel = fbm2D(wx * 0.0055 * biomeFreqScale, wz * 0.0055 * biomeFreqScale, seed + 997, 2);
           const pos = clamp(sel, 0, 0.9999) * effectiveBiomes.length;
           const b0 = Math.floor(pos);
           const b1 = Math.min(effectiveBiomes.length - 1, b0 + 1);
@@ -377,17 +583,22 @@ export class StudioTerrainEngine {
           mat = t < 0.5 ? r0.mat : r1.mat;
         }
 
+        h += posY;
+
         // Taper edges down into a water basin when Water biome is enabled.
         if (hasWater) {
-          const edgeDist = Math.max(Math.abs(wx), Math.abs(wz)) / Math.max(1, activeHalf);
+          const edgeDist = Math.max(
+            Math.abs(rx) / Math.max(1, activeHalfX),
+            Math.abs(rz) / Math.max(1, activeHalfZ),
+          );
           if (edgeDist > 0.72) {
             const sink = smoothstep((edgeDist - 0.72) / 0.28);
-            h = lerp(h, -10, sink * 0.85);
+            h = lerp(h, posY - 10, sink * 0.85);
           } else {
             h -= 3.5;
           }
-          if (h < (opts.seaLevel ?? 0) + 1.2 && mat !== MAT_CRACKED_LAVA && mat !== MAT_ICE) {
-            mat = h < (opts.seaLevel ?? 0) - 2.5 ? MAT_MUD : MAT_SAND;
+          if (h < waterLevel + 1.2 && mat !== MAT_CRACKED_LAVA && mat !== MAT_ICE) {
+            mat = h < waterLevel - 2.5 ? MAT_MUD : MAT_SAND;
           }
         }
 
@@ -396,33 +607,177 @@ export class StudioTerrainEngine {
         const distFromOrigin = Math.hypot(wx, wz);
         if (distFromOrigin < 34) {
           const tClear = smoothstep(clamp((distFromOrigin - 18) / 16, 0, 1));
-          const clearingH = -1.2;
+          const clearingH = posY - 1.2;
           h = lerp(clearingH, h, tClear);
           if (tClear < 0.35 && mat !== MAT_SAND) {
             mat = MAT_GRASS;
           }
         }
-        // Keep generated terrain above the baseplate underside (no overhang ceiling).
-        if (!hasWater && h < -2.0) {
-          h = -2.0;
+
+        let cellMask = 1;
+        // Carve 3D cavern tunnels using two orthogonal 3D noise fields.
+        if (carveCaves && distFromOrigin > 28) {
+          const cx = wx * 0.032;
+          const cz = wz * 0.032;
+          let minTunnel = 1.0;
+          let bestDepth = 0;
+          const probeCount = 3;
+          for (let p = 0; p < probeCount; p++) {
+            const depthFrac = (p + 1) / (probeCount + 1);
+            const py = (h - depthFrac * amplitude * 0.65) * 0.045;
+            const c1 = Math.abs(fbm3D(cx, py, cz, seed + 2011, 3) * 2 - 1);
+            const c2 = Math.abs(fbm3D(cx + 31.7, py + 17.3, cz + 53.1, seed + 3019, 3) * 2 - 1);
+            const tunnel = c1 + c2;
+            if (tunnel < minTunnel) {
+              minTunnel = tunnel;
+              bestDepth = depthFrac;
+            }
+          }
+          if (minTunnel < 0.16) {
+            const strength = (0.16 - minTunnel) / 0.16;
+            const carve = strength * amplitude * (0.45 + bestDepth * 0.55);
+            h -= carve;
+            mat = strength > 0.55 ? MAT_SLATE : MAT_ROCK;
+            if (minTunnel < 0.065) {
+              cellMask = 0;
+            }
+          }
+        }
+
+        // Keep generated terrain above the baseplate underside when caves are disabled.
+        const floorY = posY - 2.0;
+        if (!hasWater && !carveCaves && h < floorY) {
+          h = floorY;
         }
 
         this.heights[i] = h;
         this.materials[i] = mat;
-        this.mask[i] = 1;
+        this.mask[i] = cellMask;
       }
     }
 
     if (Number.isFinite(opts.seaLevel)) {
       this.seaLevel = opts.seaLevel as number;
     } else if (hasWater) {
-      this.seaLevel = 0;
+      this.seaLevel = posY;
     } else {
       this.seaLevel = null;
     }
 
     this.hasTerrain = true;
     this.version++;
+  }
+
+  async importHeightmap(
+    file?: File | Blob | ArrayBuffer,
+    opts?: TerrainImportHeightmapOpts,
+  ): Promise<boolean> {
+    let source: File | Blob | ArrayBuffer | TerrainHeightmapPixels | null = null;
+    if (opts?.heightData) {
+      source = opts.heightData;
+    } else if (file !== undefined) {
+      source = file;
+    } else {
+      source = await pickHeightmapFile();
+    }
+    if (!source) return false;
+
+    const hm = await decodeImagePixels(source);
+    if (!hm || hm.width <= 0 || hm.height <= 0) return false;
+
+    const cm = opts?.colormap ? await decodeImagePixels(opts.colormap) : null;
+
+    this.cellSize = 4;
+    this.worldSize = this.gridSize * this.cellSize;
+    this.halfSize = this.worldSize * 0.5;
+
+    const posX = Number.isFinite(opts?.posX) ? (opts!.posX as number) : 0;
+    const posY = Number.isFinite(opts?.posY) ? (opts!.posY as number) : 0;
+    const posZ = Number.isFinite(opts?.posZ) ? (opts!.posZ as number) : 0;
+    this.originX = posX - this.halfSize;
+    this.originZ = posZ - this.halfSize;
+
+    const activeSizeX =
+      Number.isFinite(opts?.sizeX) && (opts!.sizeX as number) > 0
+        ? clamp(opts!.sizeX as number, 32, this.worldSize)
+        : this.worldSize;
+    const activeSizeZ =
+      Number.isFinite(opts?.sizeZ) && (opts!.sizeZ as number) > 0
+        ? clamp(opts!.sizeZ as number, 32, this.worldSize)
+        : this.worldSize;
+    const sizeY =
+      Number.isFinite(opts?.sizeY) && (opts!.sizeY as number) > 0
+        ? (opts!.sizeY as number)
+        : 64;
+    const minHeight = Number.isFinite(opts?.minHeight) ? (opts!.minHeight as number) : 0;
+    const maxHeight = Number.isFinite(opts?.maxHeight) ? (opts!.maxHeight as number) : sizeY;
+    const heightRange = maxHeight - minHeight;
+    const activeHalfX = activeSizeX * 0.5;
+    const activeHalfZ = activeSizeZ * 0.5;
+    const defaultMat = this.getMaterialIndex(opts?.material ?? 'Grass');
+
+    const sampleLuma = (u: number, v: number): { luma: number; alpha: number } => {
+      const fx = clamp(u, 0, 1) * (hm.width - 1);
+      const fy = clamp(v, 0, 1) * (hm.height - 1);
+      const x0 = Math.floor(fx);
+      const y0 = Math.floor(fy);
+      const x1 = Math.min(hm.width - 1, x0 + 1);
+      const y1 = Math.min(hm.height - 1, y0 + 1);
+      const tx = fx - x0;
+      const ty = fy - y0;
+      const lumaAt = (px: number, py: number): number => {
+        const o = (py * hm.width + px) * 4;
+        return (0.299 * hm.data[o] + 0.587 * hm.data[o + 1] + 0.114 * hm.data[o + 2]) / 255;
+      };
+      const top = lerp(lumaAt(x0, y0), lumaAt(x1, y0), tx);
+      const bot = lerp(lumaAt(x0, y1), lumaAt(x1, y1), tx);
+      const ao = (Math.round(fy) * hm.width + Math.round(fx)) * 4 + 3;
+      return { luma: lerp(top, bot, ty), alpha: hm.data[ao] };
+    };
+
+    const s = this.samplesPerSide;
+    for (let gz = 0; gz < s; gz++) {
+      for (let gx = 0; gx < s; gx++) {
+        const { wx, wz } = this.gridToWorld(gx, gz);
+        const rx = wx - posX;
+        const rz = wz - posZ;
+        const i = this.idx(gx, gz);
+        if (Math.abs(rx) > activeHalfX || Math.abs(rz) > activeHalfZ) {
+          this.heights[i] = posY;
+          this.materials[i] = defaultMat;
+          this.mask[i] = 0;
+          continue;
+        }
+        const u = activeSizeX > 0 ? (rx + activeHalfX) / activeSizeX : 0;
+        const v = activeSizeZ > 0 ? (rz + activeHalfZ) / activeSizeZ : 0;
+        const sample = sampleLuma(u, v);
+        if (sample.alpha < 16) {
+          this.heights[i] = posY;
+          this.materials[i] = MAT_AIR;
+          this.mask[i] = 0;
+          continue;
+        }
+        this.heights[i] = posY + minHeight + sample.luma * heightRange;
+        if (cm) {
+          const cx = Math.min(cm.width - 1, Math.round(clamp(u, 0, 1) * (cm.width - 1)));
+          const cy = Math.min(cm.height - 1, Math.round(clamp(v, 0, 1) * (cm.height - 1)));
+          const co = (cy * cm.width + cx) * 4;
+          if (cm.data[co + 3] < 16) {
+            this.materials[i] = MAT_AIR;
+            this.mask[i] = 0;
+            continue;
+          }
+          this.materials[i] = closestMaterialId(cm.data[co], cm.data[co + 1], cm.data[co + 2]);
+        } else {
+          this.materials[i] = defaultMat;
+        }
+        this.mask[i] = 1;
+      }
+    }
+
+    this.hasTerrain = true;
+    this.version++;
+    return true;
   }
 
   applyBrush(opts: TerrainApplyBrushOpts): void {
@@ -895,4 +1250,13 @@ export class StudioTerrainEngine {
     }
     return null;
   }
+}
+
+export async function importHeightmap(
+  file?: File | Blob | ArrayBuffer,
+  engine?: StudioTerrainEngine,
+  opts?: TerrainImportHeightmapOpts,
+): Promise<boolean> {
+  if (!engine) return false;
+  return engine.importHeightmap(file, opts);
 }

@@ -3703,7 +3703,7 @@ html[data-studio-theme="dark"] .st-output-opts-img {
 .st-output-list {
   min-width: 0;
   padding: 2px 6px;
-  overflow-x: hidden;
+  overflow-x: auto;
   overflow-y: auto;
   font-family: Consolas, "Courier New", monospace;
   font-size: 12px;
@@ -3714,12 +3714,18 @@ html[data-studio-theme="dark"] .st-output-opts-img {
 
 .st-output-line {
   display: block;
-  white-space: pre-wrap;
-  word-break: break-word;
-  overflow-wrap: anywhere;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
   padding: 1px 4px;
   border-bottom: 1px solid transparent;
   color: var(--st-fg);
+}
+
+.st-output-list.is-wrap .st-output-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .st-output-line:hover {
@@ -3762,6 +3768,86 @@ html[data-studio-theme="dark"] .st-output-line.is-warning {
 
 html[data-studio-theme="dark"] .st-output-line.is-error {
   color: #ff6b6b;
+}
+
+/* Luau Script Editor diagnostics squiggles */
+.st-luau-diag-error {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: #d93025;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+}
+
+html[data-studio-theme="dark"] .st-luau-diag-error {
+  text-decoration-color: #ff6b6b;
+}
+
+.st-luau-diag-warn {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: #b86e00;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+}
+
+html[data-studio-theme="dark"] .st-luau-diag-warn {
+  text-decoration-color: #ffb84d;
+}
+
+.st-luau-diag-info {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: #0066cc;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+}
+
+html[data-studio-theme="dark"] .st-luau-diag-info {
+  text-decoration-color: #66b2ff;
+}
+
+/* Constraint gizmo scale spinbox in Model ribbon */
+.st-constraint-scale-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 3px;
+}
+
+.st-constraint-scale-num {
+  width: 48px;
+}
+
+/* Find All / Replace flags & clickable matches */
+.st-fr-flags {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--st-muted);
+}
+
+.st-fr-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+}
+
+.st-fr-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.st-fr-row:hover {
+  background: var(--st-dock-row-hover);
 }
 
 .st-output-ts {

@@ -4,7 +4,7 @@
  */
 
 export type ToolboxTab = 'marketplace' | 'inventory' | 'recent' | 'creations';
-export type ToolboxCategory = 'models' | 'decals' | 'audio' | 'meshes' | 'plugins';
+export type ToolboxCategory = 'models' | 'decals' | 'audio' | 'meshes' | 'plugins' | 'accessories';
 export type ToolboxSort = 'relevance' | 'popular' | 'newest' | 'votes';
 
 export interface ToolboxItem {
@@ -79,7 +79,15 @@ const TOOLBOX_RECENT_KEY = 'rbx-studio-toolbox-recent';
 const TOOLBOX_CREATIONS_KEY = 'rbx-studio-toolbox-creations';
 const SCOPED_STYLE_ID = 'st-toolbox-scoped-css';
 
-const CATEGORY_ORDER: ToolboxCategory[] = ['models', 'decals', 'meshes', 'audio', 'plugins'];
+const CATEGORY_ORDER: ToolboxCategory[] = ['models', 'decals', 'meshes', 'audio', 'plugins', 'accessories'];
+
+const ACCESSORY_ASSET_TYPE_IDS: readonly number[] = [8, 41, 42, 43, 44, 45, 46, 47];
+
+const ACCESSORY_ASSET_TYPE_SET = new Set<number>(ACCESSORY_ASSET_TYPE_IDS);
+
+export function isAccessoryAssetTypeId(assetTypeId: number | undefined): boolean {
+  return typeof assetTypeId === 'number' && ACCESSORY_ASSET_TYPE_SET.has(assetTypeId);
+}
 
 const SORT_ORDER: ToolboxSort[] = ['relevance', 'popular', 'newest', 'votes'];
 
@@ -96,6 +104,7 @@ const CATEGORY_LABELS: Record<ToolboxCategory, string> = {
   meshes: 'Meshes',
   audio: 'Audio',
   plugins: 'Plugins',
+  accessories: 'Accessories',
 };
 
 const CATEGORY_ASSET_TYPE_ID: Record<ToolboxCategory, number> = {
@@ -104,6 +113,7 @@ const CATEGORY_ASSET_TYPE_ID: Record<ToolboxCategory, number> = {
   meshes: 40,
   audio: 3,
   plugins: 38,
+  accessories: 8,
 };
 
 const TAB_DEFS: ReadonlyArray<{ id: ToolboxTab; label: string; iconKey: keyof typeof STUDIO_ICONS }> = [
@@ -570,6 +580,72 @@ html[data-studio-theme="dark"] .st-tb-hover-preview-img.is-fallback {
 
 html[data-studio-theme="dark"] .st-tb-root .st-tb-verified {
   background-color: #35b5ff;
+}
+
+.st-tb-root .st-tb-endorsed {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #00a2ff;
+  color: #ffffff;
+  border: 1.5px solid var(--st-dock-bg, #ffffff);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.st-tb-root .st-tb-endorsed-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #00a2ff;
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  margin-left: 2px;
+}
+
+.st-tb-root .st-tb-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 4px 6px;
+}
+
+.st-tb-root .st-tb-load-more {
+  height: 26px;
+  padding: 0 14px;
+  border: 1px solid var(--st-input-border, #c6c6c6);
+  border-radius: 3px;
+  background: var(--st-input-bg, #ffffff);
+  color: var(--st-fg, #1f1f1f);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.st-tb-root .st-tb-load-more:hover:not(:disabled) {
+  border-color: var(--st-input-focus, #008bea);
+  background: var(--st-dock-row-hover, #e8f1fc);
+}
+
+.st-tb-root .st-tb-load-more:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .st-tb-root .st-tb-vote-wrap {
@@ -1222,6 +1298,7 @@ function fallbackIconForCategory(cat: ToolboxCategory): string {
   if (cat === 'plugins') return '/studio-icons/ribbon_manageplugins_32.png';
   if (cat === 'decals') return '/studio-icons/ribbon_imagelabel_32.png';
   if (cat === 'meshes') return '/studio-icons/ribbon_part_32.png';
+  if (cat === 'accessories') return '/studio-icons/ribbon_character_32.png';
   return '/studio-icons/ribbon_toolbox_32.png';
 }
 
@@ -1372,6 +1449,16 @@ async function loadLocalCategoryDataset(cat: ToolboxCategory): Promise<ToolboxIt
   const cached = localDatasetCache.get(cat);
   if (cached && cached.length > 0) return cached;
 
+  if (cat === 'accessories') {
+    const featured = await loadFeaturedFallback(cat);
+    const filtered = featured.filter((r) => isAccessoryAssetTypeId(r.assetTypeId));
+    if (filtered.length > 0) {
+      localDatasetCache.set(cat, filtered);
+      return filtered;
+    }
+    return [];
+  }
+
   try {
     const resp = await fetch(`/data/toolbox/${cat}.json`);
     if (resp.ok) {
@@ -1425,6 +1512,8 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
   let items: ToolboxItem[] = [];
   let source: 'live' | 'local' | 'recent' | '' = '';
   let loading = false;
+  let loadingMore = false;
+  let nextPageCursor: string | null = null;
   let loadSeq = 0;
   let debounceTimer: number | null = null;
   let liveAbort: AbortController | null = null;
@@ -1926,6 +2015,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
                 <div class="st-tb-creator-row">
                   <span class="st-tb-creator-name">${escapeHtml(creator)}${pctLabel}</span>
                   ${it.creatorVerified ? `<span class="st-tb-verified" title="Verified Creator" style="${maskStyle(STUDIO_ICONS.verified)}"></span>` : ''}
+                  ${it.isEndorsed ? `<span class="st-tb-endorsed-inline" data-tb-endorsed="1" title="Endorsed" aria-label="Endorsed">&#9733;</span>` : ''}
                 </div>
               </div>
               <button type="button" class="st-tb-audio-insert" data-tb-audio-insert="${idx}">Insert</button>
@@ -1944,9 +2034,12 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
           const thumbHtml = thumbUrl
             ? `<img src="${escapeHtml(thumbUrl)}" alt="" loading="eager" decoding="async" draggable="false" data-tb-thumb-url="${escapeHtml(thumbUrl)}" data-tb-fallback="${escapeHtml(itemFallback)}" />`
             : `<img src="${escapeHtml(itemFallback || fallbackSrc)}" alt="" draggable="false" class="is-fallback" />`;
+          const endorsedHtml = it.isEndorsed
+            ? `<span class="st-tb-endorsed" data-tb-endorsed="1" title="Endorsed" aria-label="Endorsed">&#9733;</span>`
+            : '';
           return `
             <div class="st-tb-card" role="button" tabindex="0" draggable="${opts.onPointerDrag && !isAudioView ? 'false' : 'true'}" data-tb-idx="${idx}" title="${escapeHtml(it.name)} by ${escapeHtml(creator)} - Click or drag into viewport to insert">
-              <div class="st-tb-thumb-wrap">${thumbHtml}</div>
+              <div class="st-tb-thumb-wrap">${thumbHtml}${endorsedHtml}</div>
               <div class="st-tb-title">${escapeHtml(it.name)}</div>
               <div class="st-tb-creator-row">
                 <span class="st-tb-creator-name">${escapeHtml(creator)}</span>
@@ -1972,6 +2065,22 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
           applyFallback();
         }
       });
+    }
+
+    if (activeTab === 'marketplace' && nextPageCursor) {
+      const pag = document.createElement('div');
+      pag.className = 'st-tb-pagination';
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'st-tb-load-more';
+      moreBtn.dataset.tbLoadMore = '1';
+      moreBtn.disabled = loadingMore;
+      moreBtn.textContent = loadingMore ? 'Loading...' : 'Load More';
+      moreBtn.addEventListener('click', () => {
+        void loadMoreItems();
+      });
+      pag.appendChild(moreBtn);
+      scrollEl.appendChild(pag);
     }
 
     // Bind click, keyboard, audio preview, and drag-to-insert handlers
@@ -2000,7 +2109,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
             }, 80);
           };
           const onMove = (me: PointerEvent) => {
-            if (!started && Math.hypot(me.clientX - startX, me.clientY - startY) > 5) {
+            if (!started && Math.hypot(me.clientX - startX, me.clientY - startY) >= 5) {
               started = true;
               suppressClickAfterDrag = true;
               hideHoverPreview();
@@ -2066,7 +2175,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
           hoverTimer = window.setTimeout(() => {
             hoverTimer = null;
             showHoverPreview(item, el);
-          }, 260);
+          }, 400);
         });
         el.addEventListener('pointerleave', () => {
           hideHoverPreview();
@@ -2106,13 +2215,20 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     kw: string,
     sort: ToolboxSort,
     signal: AbortSignal,
-  ): Promise<ToolboxItem[] | null> {
+    cursor?: string | null,
+  ): Promise<{ items: ToolboxItem[]; nextPageCursor: string | null } | null> {
     try {
       const qs = new URLSearchParams({
         assetTypeId: String(CATEGORY_ASSET_TYPE_ID[cat]),
         keyword: kw,
         sort,
       });
+      if (cat === 'accessories') {
+        qs.set('assetTypeIds', ACCESSORY_ASSET_TYPE_IDS.join(','));
+      }
+      if (cursor) {
+        qs.set('cursor', cursor);
+      }
       const resp = await fetch(`${searchEndpoint}?${qs.toString()}`, {
         credentials: 'same-origin',
         signal,
@@ -2123,10 +2239,59 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       if (!rows || rows.length === 0) return null;
       const normalized = rows
         .map((r: any) => normalizeToolboxRow(r, cat))
-        .filter((r: ToolboxItem) => r.assetId > 0);
-      return normalized.length > 0 ? normalized : null;
+        .filter((r: ToolboxItem) => {
+          if (r.assetId <= 0) return false;
+          if (cat === 'accessories') {
+            return isAccessoryAssetTypeId(r.assetTypeId);
+          }
+          return true;
+        });
+      const nextCursor =
+        typeof json?.nextPageCursor === 'string' && json.nextPageCursor.trim().length > 0
+          ? json.nextPageCursor.trim()
+          : null;
+      return normalized.length > 0 ? { items: normalized, nextPageCursor: nextCursor } : null;
     } catch {
       return null;
+    }
+  }
+
+  async function loadMoreItems(): Promise<void> {
+    if (destroyed || loadingMore || !nextPageCursor || activeTab !== 'marketplace') return;
+    const seq = loadSeq;
+    const cursor = nextPageCursor;
+    const cat = activeCategory;
+    const sort = activeSort;
+    const kw = searchQuery.trim();
+    loadingMore = true;
+    renderItems();
+    const ac = new AbortController();
+    const timeoutId = window.setTimeout(() => ac.abort(), 5000);
+    try {
+      const page = await fetchLiveSearch(cat, kw, sort, ac.signal, cursor);
+      if (destroyed || seq !== loadSeq) return;
+      if (page && page.items.length > 0) {
+        const seen = new Set(items.map((it) => it.assetId));
+        const nextItems = [...items];
+        for (const row of page.items) {
+          if (!seen.has(row.assetId)) {
+            seen.add(row.assetId);
+            nextItems.push(row);
+          }
+        }
+        items = nextItems;
+        nextPageCursor = page.nextPageCursor;
+        source = 'live';
+      } else {
+        nextPageCursor = null;
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (seq === loadSeq) {
+        loadingMore = false;
+        renderItems();
+        emitChange();
+      }
     }
   }
 
@@ -2140,6 +2305,8 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     }
 
     const seq = ++loadSeq;
+    nextPageCursor = null;
+    loadingMore = false;
     const tab = activeTab;
     const cat = activeCategory;
     const sort = activeSort;
@@ -2194,9 +2361,11 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       liveAbort = ac;
       const timeoutId = window.setTimeout(() => ac.abort(), 3500);
       try {
-        const liveRows = await fetchLiveSearch(cat, kw, sort, ac.signal);
+        const livePage = await fetchLiveSearch(cat, kw, sort, ac.signal);
         if (destroyed || seq !== loadSeq) return;
-        if (liveRows && liveRows.length > 0) {
+        if (livePage && livePage.items.length > 0) {
+          const liveRows = livePage.items;
+          nextPageCursor = livePage.nextPageCursor;
           if (cat === 'models' && !kw && sort === 'relevance') {
             const verifiedLocal = filteredLocal.filter((it) => VERIFIED_PUBLIC_MODEL_IDS.has(it.assetId));
             const seen = new Set(verifiedLocal.map((it) => it.assetId));
@@ -2249,6 +2418,14 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
   const onScroll = (): void => {
     hideHoverPreview();
     closeToolboxContextMenu();
+    if (
+      activeTab === 'marketplace' &&
+      nextPageCursor &&
+      !loadingMore &&
+      scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 120
+    ) {
+      void loadMoreItems();
+    }
   };
 
   const onContextMenu = (ev: MouseEvent): void => {

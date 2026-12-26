@@ -55,6 +55,7 @@ export interface GlStudioPart {
   transparency?: number;
   anchored?: boolean;
   canCollide?: boolean;
+  primaryPartId?: number;
 }
 
 export interface GlStudioExplorerItem {
@@ -62,6 +63,57 @@ export interface GlStudioExplorerItem {
   parentId?: number;
   name?: string;
   className?: string;
+  primaryPartId?: number;
+  part0Id?: number;
+  part1Id?: number;
+  Part0?: number;
+  Part1?: number;
+  c0?: [number, number, number];
+  c1?: [number, number, number];
+  enabled?: boolean;
+}
+
+export interface StudioSceneLight {
+  kind: 'PointLight' | 'SpotLight';
+  x: number;
+  y: number;
+  z: number;
+  dx?: number;
+  dy?: number;
+  dz?: number;
+  r: number;
+  g: number;
+  b: number;
+  brightness: number;
+  range: number;
+  angleDeg?: number;
+  enabled?: boolean;
+}
+
+export type StudioConstraintKind =
+  | 'Weld'
+  | 'WeldConstraint'
+  | 'Motor6D'
+  | 'Snap'
+  | 'Attachment'
+  | 'HingeConstraint'
+  | 'BallSocketConstraint'
+  | 'SpringConstraint'
+  | 'RopeConstraint'
+  | 'RodConstraint'
+  | 'PrismaticConstraint'
+  | 'AlignPosition'
+  | 'AlignOrientation'
+  | 'Constraint';
+
+export interface StudioConstraintLink {
+  id?: number;
+  kind: StudioConstraintKind | string;
+  part0Id: number;
+  part1Id?: number;
+  c0?: [number, number, number];
+  c1?: [number, number, number];
+  enabled?: boolean;
 }
 
 export interface GlStudioState {
@@ -72,6 +124,8 @@ export interface GlStudioState {
   parts?: GlStudioPart[];
   explorer?: GlStudioExplorerItem[];
   lightingOverrides?: StudioLightingOverrides;
+  lights?: StudioSceneLight[];
+  constraints?: StudioConstraintLink[];
 }
 
 export interface GlViewportCallbacks {
@@ -94,6 +148,7 @@ export interface GlViewportCallbacks {
     }>,
   ) => void;
   onToggleLock?: (id: number) => void;
+  onPivotChange?: (id: number, px: number, py: number, pz: number) => void;
   onMarqueeSelect?: (partIds: number[], additive: boolean) => void;
   onContextMenu?: (evt: {
     x: number;
@@ -133,6 +188,11 @@ export interface StudioPartDecalSpec {
   face: StudioDecalFace;
   textureUrl: string;
   transparency?: number;
+  studsPerTileU?: number;
+  studsPerTileV?: number;
+  offsetStudsU?: number;
+  offsetStudsV?: number;
+  isTexture?: boolean;
 }
 
 export interface StudioHoveredFaceTarget {
@@ -168,6 +228,7 @@ export interface ViewportRenderOptions {
   snapRotateStep?: number;
   collisionsEnabled?: boolean;
   localSpace?: boolean;
+  pivotEditMode?: boolean;
   lockedPartIds?: Set<number>;
   lockModeActive?: boolean;
 }
@@ -213,8 +274,14 @@ export interface StudioWebGLViewportHandle {
   setTerrainBrush: (brush: TerrainBrushState | null) => void;
   setSkyboxFaces: (faces: StudioSkyboxFacesSpec | null) => void;
   setPartDecal: (partId: number, spec: StudioPartDecalSpec | null) => void;
+  setPartDecals?: (partId: number, specs: StudioPartDecalSpec[]) => void;
+  removePartDecal?: (partId: number, face: StudioDecalFace) => void;
   setHoveredFace: (target: StudioHoveredFaceTarget | null) => void;
   setLuauAdornments: (list: StudioLuauAdornment[]) => void;
+  setSceneLights?: (lights: StudioSceneLight[]) => void;
+  setConstraintLinks?: (links: StudioConstraintLink[]) => void;
+  setPartPivotOffset?: (partId: number, offset: { x: number; y: number; z: number } | null) => void;
+  getPartPivotOffset?: (partId: number) => { x: number; y: number; z: number } | null;
   setLightingOverrides?: (overrides: StudioLightingOverrides | null) => void;
   getLightingState?: () => ResolvedLightingFxState;
   hitTestViewSelector?: (clientX: number, clientY: number) => ViewSelectorFace | null;
@@ -1158,7 +1225,22 @@ uniform vec3 uAmbientGround;
 uniform float uBrightness;
 uniform float uSpecularScale;
 uniform int uLightingSoft;
+uniform float uShadowSoftness;
+uniform vec3 uShadowColor;
+uniform float uFogStart;
+uniform float uFogEnd;
+uniform vec3 uFogColor;
+uniform int uLightCount;
+uniform vec4 uLightPosRange[8];
+uniform vec4 uLightColorBright[8];
+uniform vec4 uLightDirCone[8];
 ${buildAtmosphereUniformSnippet()}
+
+vec3 hwApplyLinearFog(vec3 baseCol, float dist) {
+  if (uFogEnd <= uFogStart || uFogEnd >= 99990.0) return baseCol;
+  float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);
+  return mix(baseCol, uFogColor, f);
+}
 
 // Exact layer mapping into uMaterialArray (17 real Roblox PlatformContent textures).
 int hwMaterialTexLayer(int matId) {
@@ -1200,7 +1282,7 @@ float hwSamplePartShadow(vec4 lightPos, vec3 n, vec3 sunDir) {
   float curDepth = proj.z;
   float ndl = max(dot(n, sunDir), 0.0);
   float bias = max(0.0022 * (1.0 - ndl), 0.00075);
-  vec2 texel = vec2(1.0) / vec2(textureSize(uShadowMap, 0));
+  vec2 texel = (vec2(1.0) / vec2(textureSize(uShadowMap, 0))) * mix(0.35, 3.0, clamp(uShadowSoftness, 0.0, 1.0));
   float shadow = 0.0;
   for (int x = -1; x <= 1; x++) {
     for (int y = -1; y <= 1; y++) {
@@ -1324,6 +1406,7 @@ void main() {
     // Neon (bright self-lit emissive boost)
     vec3 glow = col * 1.48;
     glow = hwApplyAtmosphereFog(glow, dist, -viewDir);
+    glow = hwApplyLinearFog(glow, dist);
     fragColor = vec4(hwAcesToneMap(glow), uAlpha);
     return;
   } else if (uMaterialId == 14) {
@@ -1379,7 +1462,35 @@ void main() {
   float lightScale = clamp(uBrightness * 0.58, 0.0, 2.2);
   vec3 diffuseColor = col * (1.0 - metallic * 0.45);
   vec3 specTint = mix(uSunColor, col * uSunColor, metallic * 0.65);
-  vec3 lit = diffuseColor * (ambient + uSunColor * diff * shadow * lightScale) + specTint * spec * shadow;
+  vec3 shadowAmbient = mix(ambient * uShadowColor, ambient, shadow);
+  vec3 lit = diffuseColor * (shadowAmbient + uSunColor * diff * shadow * lightScale) + specTint * spec * shadow;
+
+  for (int i = 0; i < 8; i++) {
+    if (i >= uLightCount) break;
+    vec3 lPos = uLightPosRange[i].xyz;
+    float lRange = max(uLightPosRange[i].w, 0.01);
+    vec3 toLight = lPos - vWorldPos;
+    float lDist = length(toLight);
+    if (lDist >= lRange) continue;
+    vec3 lDir = toLight / max(lDist, 1e-4);
+    float normDist = lDist / lRange;
+    float atten = (1.0 - normDist);
+    atten = atten * atten;
+    float coneCos = uLightDirCone[i].w;
+    if (coneCos > -1.5) {
+      vec3 spotFwd = normalize(uLightDirCone[i].xyz);
+      float cd = dot(-lDir, spotFwd);
+      float outerCos = coneCos;
+      float innerCos = mix(outerCos, 1.0, 0.25);
+      atten *= smoothstep(outerCos, innerCos, cd);
+    }
+    if (atten <= 0.001) continue;
+    vec3 lCol = uLightColorBright[i].rgb * uLightColorBright[i].a;
+    float lNdl = max(dot(n, lDir), 0.0);
+    vec3 lHalf = normalize(lDir + viewDir);
+    float lSpec = pow(max(dot(n, lHalf), 0.0), specPower) * specGain;
+    lit += (diffuseColor * lNdl + mix(lCol, col * lCol, metallic * 0.5) * lSpec) * lCol * atten;
+  }
 
   if (fresnelStrength > 0.001) {
     vec3 R = reflect(-viewDir, n);
@@ -1391,6 +1502,7 @@ void main() {
 
   lit = hwAcesToneMap(lit * 1.18);
   lit = hwApplyAtmosphereFog(lit, dist, -viewDir);
+  lit = hwApplyLinearFog(lit, dist);
   fragColor = vec4(lit, uAlpha);
 }`;
 
@@ -1417,9 +1529,11 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec2 aUv;
 uniform mat4 uVP;
 uniform mat4 uModel;
+uniform vec2 uUvScale;
+uniform vec2 uUvOffset;
 out vec2 vUv;
 void main() {
-  vUv = aUv;
+  vUv = aUv * uUvScale + uUvOffset;
   gl_Position = uVP * uModel * vec4(aPos, 1.0);
 }`;
 
@@ -1559,9 +1673,20 @@ uniform vec3 uAmbientSky;
 uniform vec3 uAmbientGround;
 uniform float uBrightness;
 uniform int uHasShadows;
+uniform float uShadowSoftness;
+uniform vec3 uShadowColor;
+uniform float uFogStart;
+uniform float uFogEnd;
+uniform vec3 uFogColor;
 uniform sampler2D uShadowMap;
 uniform highp sampler2DArray uMaterialArray;
 ${buildAtmosphereUniformSnippet()}
+
+vec3 hwApplyTerrainLinearFog(vec3 baseCol, float dist) {
+  if (uFogEnd <= uFogStart || uFogEnd >= 99990.0) return baseCol;
+  float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);
+  return mix(baseCol, uFogColor, f);
+}
 
 vec3 hwSampleTerrainTriplanar(vec3 wp, vec3 blend, int layer, float scale) {
   float fl = float(layer);
@@ -1581,7 +1706,7 @@ float hwSampleTerrainShadow(vec4 lightPos, vec3 n, vec3 sunDir) {
   float curDepth = proj.z;
   float ndl = max(dot(n, sunDir), 0.0);
   float bias = max(0.0025 * (1.0 - ndl), 0.0009);
-  vec2 texel = vec2(1.0) / vec2(textureSize(uShadowMap, 0));
+  vec2 texel = (vec2(1.0) / vec2(textureSize(uShadowMap, 0))) * mix(0.35, 3.0, clamp(uShadowSoftness, 0.0, 1.0));
   float shadow = 0.0;
   for (int x = -1; x <= 1; x++) {
     for (int y = -1; y <= 1; y++) {
@@ -1673,7 +1798,8 @@ void main() {
   vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi);
   vec3 hVec = normalize(sun + viewDir);
   float spec = pow(max(dot(n, hVec), 0.0), 42.0) * specStr;
-  vec3 lit = albedo * (ambient + uSunColor * diff * shadow * clamp(uBrightness * 0.62, 0.0, 2.2)) + uSunColor * spec * shadow;
+  vec3 shadowAmbient = mix(ambient * uShadowColor, ambient, shadow);
+  vec3 lit = albedo * (shadowAmbient + uSunColor * diff * shadow * clamp(uBrightness * 0.62, 0.0, 2.2)) + uSunColor * spec * shadow;
 
   // Underwater turquoise absorption and animated caustics below sea level.
   if (uHasSea == 1 && vWorldPos.y < uSeaLevel) {
@@ -1689,6 +1815,7 @@ void main() {
   lit = hwTerrainAces(lit * 1.18);
   // Atmospheric horizon fog blending distant terrain gently into the sky horizon.
   lit = hwApplyAtmosphereFog(lit, dist, -viewDir);
+  lit = hwApplyTerrainLinearFog(lit, dist);
 
   fragColor = vec4(lit, 1.0);
 }`;
@@ -1725,7 +1852,16 @@ uniform int uHasSky;
 uniform samplerCube uSky;
 uniform int uHasTerrainHeight;
 uniform sampler2D uTerrainHeightTex;
+uniform float uFogStart;
+uniform float uFogEnd;
+uniform vec3 uFogColor;
 ${buildAtmosphereUniformSnippet()}
+
+vec3 hwApplyWaterLinearFog(vec3 baseCol, float dist) {
+  if (uFogEnd <= uFogStart || uFogEnd >= 99990.0) return baseCol;
+  float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);
+  return mix(baseCol, uFogColor, f);
+}
 
 float hwWaveSample(vec2 p, vec2 dir, float freq, float speed, float t) {
   return sin(dot(p, dir) * freq + t * speed);
@@ -1808,6 +1944,7 @@ void main() {
 
   // Atmospheric horizon fog matching TERRAIN_FS.
   col = hwApplyAtmosphereFog(col, dist, -V);
+  col = hwApplyWaterLinearFog(col, dist);
 
   float alpha = clamp(mix(0.42, 0.88, fresnel) + foam * 0.14, 0.42, 0.88) * shoreAlpha;
   fragColor = vec4(col, alpha);
@@ -1861,6 +1998,7 @@ export function createStudioWebGLViewport(
     snapRotateStep: 45,
     collisionsEnabled: false,
     localSpace: false,
+    pivotEditMode: false,
     lockedPartIds: new Set<number>(),
     lockModeActive: false,
   };
@@ -1900,8 +2038,14 @@ export function createStudioWebGLViewport(
       setTerrainBrush: () => {},
       setSkyboxFaces: () => {},
       setPartDecal: () => {},
+      setPartDecals: () => {},
+      removePartDecal: () => {},
       setHoveredFace: () => {},
       setLuauAdornments: () => {},
+      setSceneLights: () => {},
+      setConstraintLinks: () => {},
+      setPartPivotOffset: () => {},
+      getPartPivotOffset: () => null,
       setLightingOverrides: () => {},
       getLightingState: () => resolveStudioLightingFx(),
       hitTestViewSelector: () => null,
@@ -2279,6 +2423,15 @@ export function createStudioWebGLViewport(
     brightness: gl.getUniformLocation(partProg, 'uBrightness'),
     specularScale: gl.getUniformLocation(partProg, 'uSpecularScale'),
     lightingSoft: gl.getUniformLocation(partProg, 'uLightingSoft'),
+    shadowSoftness: gl.getUniformLocation(partProg, 'uShadowSoftness'),
+    shadowColor: gl.getUniformLocation(partProg, 'uShadowColor'),
+    fogStart: gl.getUniformLocation(partProg, 'uFogStart'),
+    fogEnd: gl.getUniformLocation(partProg, 'uFogEnd'),
+    fogColor: gl.getUniformLocation(partProg, 'uFogColor'),
+    lightCount: gl.getUniformLocation(partProg, 'uLightCount'),
+    lightPosRange: gl.getUniformLocation(partProg, 'uLightPosRange'),
+    lightColorBright: gl.getUniformLocation(partProg, 'uLightColorBright'),
+    lightDirCone: gl.getUniformLocation(partProg, 'uLightDirCone'),
     atmoEnabled: gl.getUniformLocation(partProg, 'uAtmoEnabled'),
     atmoDensity: gl.getUniformLocation(partProg, 'uAtmoDensity'),
     atmoOffset: gl.getUniformLocation(partProg, 'uAtmoOffset'),
@@ -2296,6 +2449,8 @@ export function createStudioWebGLViewport(
   const uDecal = {
     vp: gl.getUniformLocation(decalProg, 'uVP'),
     model: gl.getUniformLocation(decalProg, 'uModel'),
+    uvScale: gl.getUniformLocation(decalProg, 'uUvScale'),
+    uvOffset: gl.getUniformLocation(decalProg, 'uUvOffset'),
     tex: gl.getUniformLocation(decalProg, 'uTex'),
     alpha: gl.getUniformLocation(decalProg, 'uAlpha'),
     useTex: gl.getUniformLocation(decalProg, 'uUseTex'),
@@ -2323,6 +2478,11 @@ export function createStudioWebGLViewport(
     hasSea: gl.getUniformLocation(terrainProg, 'uHasSea'),
     time: gl.getUniformLocation(terrainProg, 'uTime'),
     hasShadows: gl.getUniformLocation(terrainProg, 'uHasShadows'),
+    shadowSoftness: gl.getUniformLocation(terrainProg, 'uShadowSoftness'),
+    shadowColor: gl.getUniformLocation(terrainProg, 'uShadowColor'),
+    fogStart: gl.getUniformLocation(terrainProg, 'uFogStart'),
+    fogEnd: gl.getUniformLocation(terrainProg, 'uFogEnd'),
+    fogColor: gl.getUniformLocation(terrainProg, 'uFogColor'),
     shadowMap: gl.getUniformLocation(terrainProg, 'uShadowMap'),
     materialArray: gl.getUniformLocation(terrainProg, 'uMaterialArray'),
     sunDir: gl.getUniformLocation(terrainProg, 'uSunDir'),
@@ -2349,6 +2509,9 @@ export function createStudioWebGLViewport(
     sky: gl.getUniformLocation(waterProg, 'uSky'),
     hasTerrainHeight: gl.getUniformLocation(waterProg, 'uHasTerrainHeight'),
     terrainHeightTex: gl.getUniformLocation(waterProg, 'uTerrainHeightTex'),
+    fogStart: gl.getUniformLocation(waterProg, 'uFogStart'),
+    fogEnd: gl.getUniformLocation(waterProg, 'uFogEnd'),
+    fogColor: gl.getUniformLocation(waterProg, 'uFogColor'),
     sunDir: gl.getUniformLocation(waterProg, 'uSunDir'),
     sunColor: gl.getUniformLocation(waterProg, 'uSunColor'),
     atmoEnabled: gl.getUniformLocation(waterProg, 'uAtmoEnabled'),
@@ -2423,6 +2586,13 @@ export function createStudioWebGLViewport(
   let lastState: GlStudioState | null = null;
   let manualLightingOverrides: StudioLightingOverrides | null = null;
   let lastLightingFx: ResolvedLightingFxState = resolveStudioLightingFx();
+  const MAX_SCENE_LIGHTS = 8;
+  let sceneLights: StudioSceneLight[] = [];
+  let constraintLinks: StudioConstraintLink[] = [];
+  const partPivotOffsets = new Map<number, Vec3>();
+  const lightPosRangeBuf = new Float32Array(MAX_SCENE_LIGHTS * 4);
+  const lightColorBrightBuf = new Float32Array(MAX_SCENE_LIGHTS * 4);
+  const lightDirConeBuf = new Float32Array(MAX_SCENE_LIGHTS * 4);
   let lastCanvasFilter = 'none';
   let dirty = true;
   let orbitDragging = false;
@@ -2945,12 +3115,74 @@ export function createStudioWebGLViewport(
     face: StudioDecalFace;
     textureUrl: string;
     transparency: number;
+    studsPerTileU: number;
+    studsPerTileV: number;
+    offsetStudsU: number;
+    offsetStudsV: number;
+    isTexture: boolean;
     tex: WebGLTexture | null;
   }
-  const partDecals = new Map<number, PartDecalEntry>();
+  const partDecals = new Map<number, PartDecalEntry[]>();
   const decalTexCache = new Map<string, WebGLTexture>();
   const decalTexInflight = new Set<string>();
   let hoveredFace: StudioHoveredFaceTarget | null = null;
+
+  const ensureDecalTexture = (normUrl: string) => {
+    if (decalTexCache.has(normUrl) || decalTexInflight.has(normUrl)) return;
+    decalTexInflight.add(normUrl);
+    fetchImageBuffer(normUrl)
+      .then((buf) => decodeImageFromBuffer(buf))
+      .then(({ source, cleanup }) => {
+        try {
+          if (destroyed) return;
+          const tex = gl.createTexture()!;
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+          gl.generateMipmap(gl.TEXTURE_2D);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          if (anisoExt && maxAniso > 0) {
+            gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+          }
+          decalTexCache.set(normUrl, tex);
+          for (const list of partDecals.values()) {
+            for (const d of list) {
+              if (d.textureUrl === normUrl) d.tex = tex;
+            }
+          }
+          markDirty();
+          repaint?.();
+        } finally {
+          cleanup();
+        }
+      })
+      .catch((err) => {
+        console.warn(`[StudioWebGLViewport] decal texture failed to load: ${normUrl}`, err);
+      })
+      .finally(() => {
+        decalTexInflight.delete(normUrl);
+      });
+  };
+
+  const makeDecalEntry = (spec: StudioPartDecalSpec): PartDecalEntry => {
+    const normUrl = normalizeAssetImageUrl(spec.textureUrl);
+    const studsU = spec.studsPerTileU ?? 0;
+    const studsV = spec.studsPerTileV ?? 0;
+    const isTex = Boolean(spec.isTexture || studsU > 0 || studsV > 0);
+    return {
+      face: spec.face,
+      textureUrl: normUrl,
+      transparency: clamp(spec.transparency ?? 0, 0, 1),
+      studsPerTileU: studsU > 0 ? studsU : 0,
+      studsPerTileV: studsV > 0 ? studsV : 0,
+      offsetStudsU: spec.offsetStudsU ?? 0,
+      offsetStudsV: spec.offsetStudsV ?? 0,
+      isTexture: isTex,
+      tex: decalTexCache.get(normUrl) || null,
+    };
+  };
 
   const setPartDecal = (partId: number, spec: StudioPartDecalSpec | null) => {
     markDirty();
@@ -2959,53 +3191,44 @@ export function createStudioWebGLViewport(
       repaint?.();
       return;
     }
-    const normUrl = normalizeAssetImageUrl(spec.textureUrl);
-    const entry: PartDecalEntry = {
-      face: spec.face,
-      textureUrl: normUrl,
-      transparency: clamp(spec.transparency ?? 0, 0, 1),
-      tex: decalTexCache.get(normUrl) || null,
-    };
-    partDecals.set(partId, entry);
+    const entry = makeDecalEntry(spec);
+    const existing = partDecals.get(partId);
+    if (existing) {
+      const idx = existing.findIndex((e) => e.face === entry.face && e.isTexture === entry.isTexture);
+      if (idx >= 0) existing[idx] = entry;
+      else existing.push(entry);
+    } else {
+      partDecals.set(partId, [entry]);
+    }
     if (entry.tex) {
       repaint?.();
       return;
     }
-    if (!decalTexInflight.has(normUrl)) {
-      decalTexInflight.add(normUrl);
-      fetchImageBuffer(normUrl)
-        .then((buf) => decodeImageFromBuffer(buf))
-        .then(({ source, cleanup }) => {
-          try {
-            if (destroyed) return;
-            const tex = gl.createTexture()!;
-            gl.bindTexture(gl.TEXTURE_2D, tex);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-            gl.generateMipmap(gl.TEXTURE_2D);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-            if (anisoExt && maxAniso > 0) {
-              gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
-            }
-            decalTexCache.set(normUrl, tex);
-            for (const d of partDecals.values()) {
-              if (d.textureUrl === normUrl) d.tex = tex;
-            }
-            markDirty();
-            repaint?.();
-          } finally {
-            cleanup();
-          }
-        })
-        .catch((err) => {
-          console.warn(`[StudioWebGLViewport] decal texture failed to load: ${normUrl}`, err);
-        })
-        .finally(() => {
-          decalTexInflight.delete(normUrl);
-        });
+    ensureDecalTexture(entry.textureUrl);
+  };
+
+  const setPartDecals = (partId: number, specs: StudioPartDecalSpec[]) => {
+    markDirty();
+    const list: PartDecalEntry[] = [];
+    for (const spec of specs) {
+      if (!spec || !spec.textureUrl) continue;
+      const entry = makeDecalEntry(spec);
+      list.push(entry);
+      if (!entry.tex) ensureDecalTexture(entry.textureUrl);
     }
+    if (list.length === 0) partDecals.delete(partId);
+    else partDecals.set(partId, list);
+    repaint?.();
+  };
+
+  const removePartDecal = (partId: number, face: StudioDecalFace) => {
+    const existing = partDecals.get(partId);
+    if (!existing) return;
+    const next = existing.filter((e) => e.face !== face);
+    if (next.length === 0) partDecals.delete(partId);
+    else partDecals.set(partId, next);
+    markDirty();
+    repaint?.();
   };
 
   const setHoveredFace = (target: StudioHoveredFaceTarget | null) => {
@@ -3127,10 +3350,58 @@ export function createStudioWebGLViewport(
       repaint?.();
       return;
     }
+    const existing = partMeshes.get(partId);
+    const hasMeshUrl = Boolean(spec.meshUrl && spec.meshUrl.trim().length > 0);
+    if (!hasMeshUrl && existing) {
+      // Updating only textureUrl (or scale) without wiping the existing mesh geometry.
+      if (spec.scale) existing.scale = [...spec.scale];
+      if (spec.fitToPartSize !== undefined) existing.fitToPartSize = Boolean(spec.fitToPartSize);
+      existing.textureUrl = spec.textureUrl || undefined;
+      existing.tex = spec.textureUrl ? texCache.get(spec.textureUrl) || null : null;
+      if (spec.textureUrl && !existing.tex && !texInflight.has(spec.textureUrl)) {
+        const texUrl = spec.textureUrl;
+        texInflight.add(texUrl);
+        runLimitedAssetFetch(async () => {
+          try {
+            const buf = await fetchImageBuffer(texUrl);
+            if (destroyed) return;
+            const decoded = await decodeImageFromBuffer(buf);
+            try {
+              if (destroyed) return;
+              const tex = gl.createTexture()!;
+              gl.bindTexture(gl.TEXTURE_2D, tex);
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, decoded.source);
+              gl.generateMipmap(gl.TEXTURE_2D);
+              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+              if (anisoExt && maxAniso > 0) {
+                gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+              }
+              texCache.set(texUrl, tex);
+              for (const pm of partMeshes.values()) {
+                if (pm.textureUrl === texUrl) pm.tex = tex;
+              }
+              markDirty();
+              repaint?.();
+            } finally {
+              decoded.cleanup();
+            }
+          } catch (err) {
+            console.warn(`[StudioWebGLViewport] failed to load mesh texture ${texUrl}:`, err);
+          } finally {
+            texInflight.delete(texUrl);
+          }
+        });
+      }
+      repaint?.();
+      return;
+    }
     const scale: [number, number, number] = spec.scale ? [...spec.scale] : [1, 1, 1];
-    const cachedMesh = meshCache.get(spec.meshUrl) || null;
+    const cachedMesh = hasMeshUrl ? meshCache.get(spec.meshUrl) || null : null;
     const entry: PartMeshEntry = {
-      meshUrl: spec.meshUrl,
+      meshUrl: hasMeshUrl ? spec.meshUrl : '',
       textureUrl: spec.textureUrl,
       scale,
       fitToPartSize: Boolean(spec.fitToPartSize),
@@ -3141,7 +3412,7 @@ export function createStudioWebGLViewport(
     partMeshes.set(partId, entry);
     if (entry.mesh) repaint?.();
 
-    if (!entry.mesh && !meshInflight.has(spec.meshUrl)) {
+    if (hasMeshUrl && !entry.mesh && !meshInflight.has(spec.meshUrl)) {
       const meshUrl = spec.meshUrl;
       meshInflight.add(meshUrl);
       runLimitedAssetFetch(async () => {
@@ -3298,6 +3569,7 @@ export function createStudioWebGLViewport(
   let lastViewSelInvVP: Float32Array | null = null;
   let lastDrawCalls = 0;
   let hoveredGizmoIdx = -1;
+  let hoveredGizmoTool = -1;
   let hoveredViewFace: ViewSelectorFace | null = null;
   let viewSelectorDrag: {
     pointerId: number;
@@ -3453,7 +3725,7 @@ export function createStudioWebGLViewport(
   }
 
   interface ActiveDrag {
-    mode: 'move' | 'scale' | 'freeform' | 'rotate';
+    mode: 'move' | 'scale' | 'freeform' | 'rotate' | 'pivot';
     tool: number;
     partId: number;
     axisIdx: number;
@@ -3700,7 +3972,16 @@ export function createStudioWebGLViewport(
   const getGizmoAnchor = (sp: GlStudioPart): GlStudioPart => {
     if (!lastState?.parts) return sp;
     const sel = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), false);
-    if (sel.length <= 1) return sel.length === 1 ? sel[0] : sp;
+    if (sel.length <= 1) {
+      const target = sel.length === 1 ? sel[0] : sp;
+      const piv = partPivotOffsets.get(target.id);
+      if (piv && (Math.abs(piv.x) > 1e-6 || Math.abs(piv.y) > 1e-6 || Math.abs(piv.z) > 1e-6)) {
+        const rot = partRotations.get(target.id);
+        const wp = rot && hasNonZeroEuler(rot) ? rotateVecByEuler(piv, rot[0], rot[1], rot[2]) : piv;
+        return { ...target, x: target.x + wp.x, y: target.y + wp.y, z: target.z + wp.z };
+      }
+      return target;
+    }
     const gb = computeCombinedWorldBounds(
       sel.map((p) => ({
         x: p.x,
@@ -3713,11 +3994,15 @@ export function createStudioWebGLViewport(
       })),
     );
     if (!gb) return sp;
+    const piv = partPivotOffsets.get(sp.id);
+    const px = piv ? piv.x : 0;
+    const py = piv ? piv.y : 0;
+    const pz = piv ? piv.z : 0;
     return {
       ...sp,
-      x: gb.center.x,
-      y: gb.center.y,
-      z: gb.center.z,
+      x: gb.center.x + px,
+      y: gb.center.y + py,
+      z: gb.center.z + pz,
       sx: gb.size.x,
       sy: gb.size.y,
       sz: gb.size.z,
@@ -3760,7 +4045,7 @@ export function createStudioWebGLViewport(
     if (!lastState || lastState.screen !== 1) return null;
     if (renderOpts.lockModeActive) return null;
     const tool = lastState.gizmoTool || 0;
-    if (tool !== 1 && tool !== 2 && tool !== 3) return null;
+    if (tool < 1 || tool > 4) return null;
     const groupParts = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), false);
     if (groupParts.length === 0) return null;
     const sp = groupParts.find((p) => p.id === lastState!.selectedId) || groupParts[0];
@@ -3772,20 +4057,59 @@ export function createStudioWebGLViewport(
     const center: Vec3 = { x: anchor.x, y: anchor.y, z: anchor.z };
     const half = [anchor.sx * 0.5, anchor.sy * 0.5, anchor.sz * 0.5];
 
-    if (tool === 3) {
+    if (tool === 3 || tool === 4) {
       const ringRad = getRotateRingRadius(half, hScale);
       const tol = ROTATE_RING_HIT_TOL_SCALE * hScale;
-      let best: { idx: number; angle: number; score: number; n: Vec3 } | null = null;
+      let bestRot: { idx: number; angle: number; score: number; n: Vec3 } | null = null;
       for (let i = 0; i < RING_DEFS.length; i++) {
         const rd = getOrientedRingDef(RING_DEFS[i], localRot);
         const res = rayRingAngle(origin, dir, center, rd);
         if (!res) continue;
         const err = Math.abs(res.dist - ringRad);
-        if (err <= tol && (!best || err < best.score)) {
-          best = { idx: i, angle: res.angle, score: err, n: rd.n };
+        if (err <= tol && (!bestRot || err < bestRot.score)) {
+          bestRot = { idx: i, angle: res.angle, score: err, n: rd.n };
         }
       }
-      return best ? { idx: best.idx, tAxis: 0, angle: best.angle, part: sp, anchor, groupParts, tool, dir: best.n, localRot } : null;
+      if (tool === 3) {
+        return bestRot ? { idx: bestRot.idx, tAxis: 0, angle: bestRot.angle, part: sp, anchor, groupParts, tool: 3, dir: bestRot.n, localRot } : null;
+      }
+      // For Transform (tool === 4), prefer scale/move arrows if directly under cursor, else rotate ring
+      const scaleOff = 6.3 * hScale;
+      let bestHandle: { idx: number; tAxis: number; score: number; aDir: Vec3; handleTool: number } | null = null;
+      for (let i = 0; i < AXIS_DEFS.length; i++) {
+        const a = AXIS_DEFS[i];
+        const aDir = getOrientedAxisDir(a.dir, localRot);
+        const ext = half[a.axis];
+        const ballCenter = add3(center, scale3(aDir, ext + scaleOff));
+        const hitT = raySphere(origin, dir, ballCenter, 0.72 * hScale);
+        if (hitT !== null) {
+          const hit = closestAxisT(origin, dir, center, aDir);
+          if (!bestHandle || hitT < bestHandle.score) {
+            bestHandle = { idx: i, tAxis: hit.tAxis, score: hitT, aDir, handleTool: 2 };
+          }
+        }
+      }
+      if (bestHandle) {
+        return { idx: bestHandle.idx, tAxis: bestHandle.tAxis, angle: 0, part: sp, anchor, groupParts, tool: bestHandle.handleTool, dir: bestHandle.aDir, localRot };
+      }
+      for (let i = 0; i < AXIS_DEFS.length; i++) {
+        const a = AXIS_DEFS[i];
+        const aDir = getOrientedAxisDir(a.dir, localRot);
+        const ext = half[a.axis];
+        const startOff = ext + 0.6 * hScale;
+        const endOff = startOff + 5.0 * hScale;
+        const hit = closestAxisT(origin, dir, center, aDir);
+        const tolMove = 0.52 * hScale;
+        if (hit.tAxis >= startOff - 0.25 * hScale && hit.tAxis <= endOff + 0.35 * hScale && hit.dist <= tolMove) {
+          if (!bestHandle || hit.dist < bestHandle.score) {
+            bestHandle = { idx: i, tAxis: hit.tAxis, score: hit.dist, aDir, handleTool: 1 };
+          }
+        }
+      }
+      if (bestHandle) {
+        return { idx: bestHandle.idx, tAxis: bestHandle.tAxis, angle: 0, part: sp, anchor, groupParts, tool: bestHandle.handleTool, dir: bestHandle.aDir, localRot };
+      }
+      return bestRot ? { idx: bestRot.idx, tAxis: 0, angle: bestRot.angle, part: sp, anchor, groupParts, tool: 3, dir: bestRot.n, localRot } : null;
     }
 
     let best: { idx: number; tAxis: number; score: number; aDir: Vec3 } | null = null;
@@ -3935,7 +4259,7 @@ export function createStudioWebGLViewport(
   const hitTestPivot = (clientX: number, clientY: number): boolean => {
     if (!lastState || lastState.screen !== 1) return false;
     const tool = lastState.gizmoTool || 0;
-    if (tool < 1 || tool > 3) return false;
+    if (tool < 1 || tool > 4) return false;
     const groupParts = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), false);
     if (groupParts.length === 0) return false;
     const sp = groupParts.find((p) => p.id === lastState!.selectedId) || groupParts[0];
@@ -4112,7 +4436,7 @@ export function createStudioWebGLViewport(
     if (activeDrag) return 'grabbing';
     if (hoveredViewFace) return 'pointer';
     if (hoveredGizmoIdx >= 0) {
-      return lastState?.gizmoTool === 1 ? 'move' : 'pointer';
+      return (hoveredGizmoTool === 1 || lastState?.gizmoTool === 1) ? 'move' : 'pointer';
     }
     if (hoveredPivot) return 'pointer';
     // DragSelecting.luau:88-92: Studio uses the standard arrow cursor during drag-select, not crosshair.
@@ -4167,6 +4491,7 @@ export function createStudioWebGLViewport(
 
   const onPointerDown = (ev: PointerEvent) => {
     if (ev.button === 1 || ev.button === 2) {
+      if (viewSelectorDrag) return;
       orbitDragging = true;
       if (ev.button === 2) {
         rightMouseDown = true;
@@ -4179,7 +4504,7 @@ export function createStudioWebGLViewport(
       return;
     }
     if (ev.button !== 0) return;
-    const vsTarget = hitTestViewSelectorTarget(ev.clientX, ev.clientY);
+    const vsTarget = orbitDragging ? null : hitTestViewSelectorTarget(ev.clientX, ev.clientY);
     if (vsTarget) {
       ev.preventDefault();
       ev.stopPropagation();
@@ -4241,12 +4566,14 @@ export function createStudioWebGLViewport(
       ev.stopPropagation();
       const curRot = partRotations.get(hit.part.id) || [0, 0, 0];
       const isRot = hit.tool === 3;
+      const isPivotMove = Boolean(renderOpts.pivotEditMode && hit.tool === 1);
       const a = isRot ? RING_DEFS[hit.idx] : AXIS_DEFS[hit.idx];
       const anchorOrigin: Vec3 = { x: hit.anchor.x, y: hit.anchor.y, z: hit.anchor.z };
       const grp = buildDragGroup(hit.groupParts, anchorOrigin);
       const axisSign: 1 | -1 = isRot ? 1 : (hit.idx % 2 === 0 ? 1 : -1);
+      const curPiv = partPivotOffsets.get(hit.part.id) || { x: 0, y: 0, z: 0 };
       activeDrag = {
-        mode: isRot ? 'rotate' : hit.tool === 2 ? 'scale' : 'move',
+        mode: isPivotMove ? 'pivot' : isRot ? 'rotate' : hit.tool === 2 ? 'scale' : 'move',
         tool: hit.tool,
         partId: hit.part.id,
         axisIdx: hit.idx,
@@ -4257,7 +4584,7 @@ export function createStudioWebGLViewport(
         origin: anchorOrigin,
         anchorSize: { x: hit.anchor.sx, y: hit.anchor.sy, z: hit.anchor.sz },
         startT: hit.tAxis,
-        startPos: { x: hit.part.x, y: hit.part.y, z: hit.part.z },
+        startPos: isPivotMove ? { x: curPiv.x, y: curPiv.y, z: curPiv.z } : { x: hit.part.x, y: hit.part.y, z: hit.part.z },
         startSize: { x: hit.part.sx, y: hit.part.sy, z: hit.part.sz },
         startRot: [curRot[0], curRot[1], curRot[2]],
         startAngle: hit.angle,
@@ -4271,9 +4598,54 @@ export function createStudioWebGLViewport(
         groupIdSet: grp.idSet,
       };
       hoveredGizmoIdx = hit.idx;
+      hoveredGizmoTool = hit.tool;
       canvas.style.cursor = 'grabbing';
       try { canvas.setPointerCapture(ev.pointerId); } catch {}
       return;
+    }
+
+    // Direct PivotRing drag updates part pivot offset without moving part position.
+    if (hitTestPivot(ev.clientX, ev.clientY) && lastState && lastState.screen === 1) {
+      const groupParts = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), false);
+      const sp = groupParts.find((p) => p.id === lastState!.selectedId) || groupParts[0];
+      if (sp) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const anchor = getGizmoAnchor(sp);
+        const curRot = partRotations.get(sp.id) || [0, 0, 0];
+        const curPiv = partPivotOffsets.get(sp.id) || { x: 0, y: 0, z: 0 };
+        const anchorOrigin: Vec3 = { x: anchor.x, y: anchor.y, z: anchor.z };
+        const grp = buildDragGroup(groupParts, anchorOrigin);
+        activeDrag = {
+          mode: 'pivot',
+          tool: lastState.gizmoTool || 1,
+          partId: sp.id,
+          axisIdx: -1,
+          axis: 0,
+          axisSign: 1,
+          dir: getBasis().forward,
+          localRot: [curRot[0], curRot[1], curRot[2]],
+          origin: anchorOrigin,
+          anchorSize: { x: anchor.sx, y: anchor.sy, z: anchor.sz },
+          startT: 0,
+          startPos: { x: curPiv.x, y: curPiv.y, z: curPiv.z },
+          startSize: { x: sp.sx, y: sp.sy, z: sp.sz },
+          startRot: [curRot[0], curRot[1], curRot[2]],
+          startAngle: 0,
+          startClientX: ev.clientX,
+          startClientY: ev.clientY,
+          planeY: anchor.y,
+          hitOffsetX: 0,
+          hitOffsetZ: 0,
+          dragged: true,
+          groupParts: grp.items,
+          groupIdSet: grp.idSet,
+        };
+        hoveredPivot = true;
+        canvas.style.cursor = 'grabbing';
+        try { canvas.setPointerCapture(ev.pointerId); } catch {}
+        return;
+      }
     }
 
     // Freeform drag: grab any non-Baseplate part directly and drag across its horizontal plane
@@ -4353,14 +4725,16 @@ export function createStudioWebGLViewport(
       const totalDist = Math.hypot(ev.clientX - viewSelectorDrag.startX, ev.clientY - viewSelectorDrag.startY);
       if (!viewSelectorDrag.dragged && totalDist >= 4) {
         viewSelectorDrag.dragged = true;
+        hoveredViewFace = null;
       }
       if (viewSelectorDrag.dragged) {
         ev.preventDefault();
+        ev.stopPropagation();
         const dx = ev.clientX - viewSelectorDrag.lastX;
         const dy = ev.clientY - viewSelectorDrag.lastY;
         viewSelectorDrag.lastX = ev.clientX;
         viewSelectorDrag.lastY = ev.clientY;
-        cam.yaw -= dx * 0.008;
+        cam.yaw += dx * 0.008;
         cam.pitch = clamp(cam.pitch - dy * 0.006, -ORBIT_PITCH_LIMIT, ORBIT_PITCH_LIMIT);
         const b = getBasis();
         cam.x = viewSelectorDrag.focusCenter.x - b.forward.x * viewSelectorDrag.focusDist;
@@ -4560,6 +4934,33 @@ export function createStudioWebGLViewport(
         }
         return;
       }
+      if (activeDrag.mode === 'pivot' && activeDrag.axisIdx === -1) {
+        // Camera-facing plane drag from PivotRing updates part pivot offset only.
+        const planeN = activeDrag.dir;
+        const denom = dot3(dir, planeN);
+        if (Math.abs(denom) > 1e-4) {
+          const t = dot3(sub3(activeDrag.origin, origin), planeN) / denom;
+          if (Number.isFinite(t) && t > 0 && t < 500) {
+            const worldHit = add3(origin, scale3(dir, t));
+            const worldDelta = sub3(worldHit, activeDrag.origin);
+            const rot = partRotations.get(activeDrag.partId);
+            const localDelta = rot && hasNonZeroEuler(rot)
+              ? invRotateVecByEuler(worldDelta, rot[0], rot[1], rot[2])
+              : worldDelta;
+            const snapFn = (v: number) =>
+              renderOpts.snapMoveEnabled && renderOpts.snapMoveStep > 0 ? snap(v, renderOpts.snapMoveStep) : v;
+            const nextOff: Vec3 = {
+              x: snapFn(activeDrag.startPos.x + localDelta.x),
+              y: snapFn(activeDrag.startPos.y + localDelta.y),
+              z: snapFn(activeDrag.startPos.z + localDelta.z),
+            };
+            partPivotOffsets.set(activeDrag.partId, nextOff);
+            callbacks.onPivotChange?.(activeDrag.partId, nextOff.x, nextOff.y, nextOff.z);
+            repaint?.();
+          }
+        }
+        return;
+      }
       const hit = closestAxisT(origin, dir, activeDrag.origin, activeDrag.dir);
       // Skip grazing-angle rays nearly parallel to the drag axis so coordinates cannot explode.
       if (hit.grazing || !Number.isFinite(hit.tAxis)) return;
@@ -4567,6 +4968,22 @@ export function createStudioWebGLViewport(
       if (!Number.isFinite(rawDelta) || Math.abs(rawDelta) > 250) return;
       const delta =
         renderOpts.snapMoveEnabled && renderOpts.snapMoveStep > 0 ? snap(rawDelta, renderOpts.snapMoveStep) : rawDelta;
+      if (activeDrag.mode === 'pivot') {
+        const worldDelta = scale3(activeDrag.dir, delta);
+        const rot = partRotations.get(activeDrag.partId);
+        const localDelta = rot && hasNonZeroEuler(rot)
+          ? invRotateVecByEuler(worldDelta, rot[0], rot[1], rot[2])
+          : worldDelta;
+        const nextOff: Vec3 = {
+          x: activeDrag.startPos.x + localDelta.x,
+          y: activeDrag.startPos.y + localDelta.y,
+          z: activeDrag.startPos.z + localDelta.z,
+        };
+        partPivotOffsets.set(activeDrag.partId, nextOff);
+        callbacks.onPivotChange?.(activeDrag.partId, nextOff.x, nextOff.y, nextOff.z);
+        repaint?.();
+        return;
+      }
       if (activeDrag.mode === 'move') {
         const dx = activeDrag.dir.x * delta;
         const dy = activeDrag.dir.y * delta;
@@ -4705,18 +5122,21 @@ export function createStudioWebGLViewport(
       return;
     }
     const prevHover = hoveredGizmoIdx;
+    const prevHoverTool = hoveredGizmoTool;
     const prevPivot = hoveredPivot;
     const prevViewFace = hoveredViewFace;
     hoveredViewFace = hitTestViewSelector(ev.clientX, ev.clientY);
     if (hoveredViewFace) {
       hoveredGizmoIdx = -1;
+      hoveredGizmoTool = -1;
       hoveredPivot = false;
     } else {
       const hit = hitTestGizmo(ev.clientX, ev.clientY);
       hoveredGizmoIdx = hit ? hit.idx : -1;
+      hoveredGizmoTool = hit ? hit.tool : -1;
       hoveredPivot = !hit && hitTestPivot(ev.clientX, ev.clientY);
     }
-    if (hoveredGizmoIdx !== prevHover || hoveredPivot !== prevPivot || hoveredViewFace !== prevViewFace) {
+    if (hoveredGizmoIdx !== prevHover || hoveredGizmoTool !== prevHoverTool || hoveredPivot !== prevPivot || hoveredViewFace !== prevViewFace) {
       markDirty();
       repaint?.();
     }
@@ -4728,10 +5148,12 @@ export function createStudioWebGLViewport(
       const drag = viewSelectorDrag;
       viewSelectorDrag = null;
       suppressNextClick = true;
+      ev.stopPropagation();
       try { canvas.releasePointerCapture(ev.pointerId); } catch {}
       if (!drag.dragged) {
         snapCameraToDir(drag.downTarget.dir);
       }
+      hoveredViewFace = hitTestViewSelector(ev.clientX, ev.clientY);
       canvas.style.cursor = resolveHoverCursor(ev.clientX, ev.clientY);
       markDirty();
       repaint?.();
@@ -5034,7 +5456,12 @@ export function createStudioWebGLViewport(
 
     // 0. Directional Sun Shadow Pass (2048x2048, depth-only, 3x3 PCF sampled in main pass)
     const sunDirRaw = norm3({ x: lu.uSunDir[0], y: lu.uSunDir[1], z: lu.uSunDir[2] });
-    const shadowsEnabled = shadowReady && Boolean(shadowFbo && shadowTex) && lu.uDayFactor > 0.02 && sunDirRaw.y > 0.02;
+    const shadowsEnabled =
+      lightingFx.lighting.globalShadows &&
+      shadowReady &&
+      Boolean(shadowFbo && shadowTex) &&
+      lu.uDayFactor > 0.02 &&
+      sunDirRaw.y > 0.02;
     let lightVP = mat4Identity();
     if (shadowsEnabled && shadowFbo) {
       const shadowExtent = 96;
@@ -5121,10 +5548,40 @@ export function createStudioWebGLViewport(
       gl.viewport(0, 0, w, h);
     }
 
+    const isDarkTheme = st.theme === 'dark';
+    const atmoColor: [number, number, number] = isDarkTheme
+      ? [
+          lightingFx.atmosphere.color[0] * 0.28 + 0.04,
+          lightingFx.atmosphere.color[1] * 0.34 + 0.06,
+          lightingFx.atmosphere.color[2] * 0.44 + 0.10,
+        ]
+      : lightingFx.atmosphere.color;
+    const atmoDecay: [number, number, number] = isDarkTheme
+      ? [
+          lightingFx.atmosphere.decay[0] * 0.24 + 0.02,
+          lightingFx.atmosphere.decay[1] * 0.30 + 0.03,
+          lightingFx.atmosphere.decay[2] * 0.42 + 0.06,
+        ]
+      : lightingFx.atmosphere.decay;
+    const fogColor: [number, number, number] = isDarkTheme
+      ? [
+          lightingFx.lighting.fogColor[0] * 0.22 + 0.05,
+          lightingFx.lighting.fogColor[1] * 0.26 + 0.07,
+          lightingFx.lighting.fogColor[2] * 0.34 + 0.11,
+        ]
+      : lightingFx.lighting.fogColor;
+    const cloudsColor: [number, number, number] = isDarkTheme
+      ? [
+          lu.uCloudsColor[0] * 0.46,
+          lu.uCloudsColor[1] * 0.52,
+          lu.uCloudsColor[2] * 0.62,
+        ]
+      : lu.uCloudsColor;
+
     gl.clearColor(
-      lightingFx.atmosphere.color[0] * 0.65,
-      lightingFx.atmosphere.color[1] * 0.82,
-      lightingFx.atmosphere.color[2] * 0.98,
+      atmoColor[0] * 0.65,
+      atmoColor[1] * 0.82,
+      atmoColor[2] * 0.98,
       1,
     );
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -5139,7 +5596,7 @@ export function createStudioWebGLViewport(
     gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
     gl.uniform1i(uSky.sky, 0);
     gl.uniform1i(uSky.hasSky, hasSky ? 1 : 0);
-    gl.uniform1i(uSky.dark, st.theme === 'dark' ? 1 : 0);
+    gl.uniform1i(uSky.dark, isDarkTheme ? 1 : 0);
     gl.uniform1f(uSky.dayFactor, lu.uDayFactor);
     gl.uniform1f(uSky.exposure, lu.uExposure);
     gl.uniform1f(uSky.sunRaysIntensity, lu.uSunRaysIntensity);
@@ -5149,15 +5606,15 @@ export function createStudioWebGLViewport(
     gl.uniform1i(uSky.atmoEnabled, lu.uAtmoEnabled);
     gl.uniform1f(uSky.atmoDensity, lu.uAtmoDensity);
     gl.uniform1f(uSky.atmoOffset, lu.uAtmoOffset);
-    gl.uniform3f(uSky.atmoColor, lu.uAtmoColor[0], lu.uAtmoColor[1], lu.uAtmoColor[2]);
-    gl.uniform3f(uSky.atmoDecay, lu.uAtmoDecay[0], lu.uAtmoDecay[1], lu.uAtmoDecay[2]);
+    gl.uniform3f(uSky.atmoColor, atmoColor[0], atmoColor[1], atmoColor[2]);
+    gl.uniform3f(uSky.atmoDecay, atmoDecay[0], atmoDecay[1], atmoDecay[2]);
     gl.uniform1f(uSky.atmoGlare, lu.uAtmoGlare);
     gl.uniform1f(uSky.atmoHaze, lu.uAtmoHaze);
     gl.uniform1f(uSky.atmoStartDist, lu.uAtmoStartDist);
     gl.uniform1i(uSky.cloudsEnabled, lu.uCloudsEnabled);
     gl.uniform1f(uSky.cloudsCover, lu.uCloudsCover);
     gl.uniform1f(uSky.cloudsDensity, lu.uCloudsDensity);
-    gl.uniform3f(uSky.cloudsColor, lu.uCloudsColor[0], lu.uCloudsColor[1], lu.uCloudsColor[2]);
+    gl.uniform3f(uSky.cloudsColor, cloudsColor[0], cloudsColor[1], cloudsColor[2]);
     gl.uniform1f(uSky.time, frameTimeSec);
     gl.bindVertexArray(skyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -5184,11 +5641,61 @@ export function createStudioWebGLViewport(
     gl.uniform1f(uPart.brightness, lu.uBrightness);
     gl.uniform1f(uPart.specularScale, lu.uSpecularScale);
     gl.uniform1i(uPart.lightingSoft, lu.uLightingSoft);
+    gl.uniform1f(uPart.shadowSoftness, lightingFx.lighting.shadowSoftness);
+    gl.uniform3f(
+      uPart.shadowColor,
+      lightingFx.lighting.shadowColor[0],
+      lightingFx.lighting.shadowColor[1],
+      lightingFx.lighting.shadowColor[2],
+    );
+    gl.uniform1f(uPart.fogStart, lightingFx.lighting.fogStart);
+    gl.uniform1f(uPart.fogEnd, lightingFx.lighting.fogEnd);
+    gl.uniform3f(
+      uPart.fogColor,
+      fogColor[0],
+      fogColor[1],
+      fogColor[2],
+    );
+    const activeLights = st.lights ?? sceneLights;
+    let uploadedLights = 0;
+    for (let i = 0; i < activeLights.length && uploadedLights < MAX_SCENE_LIGHTS; i++) {
+      const l = activeLights[i];
+      if (!l || l.enabled === false || l.range <= 0 || l.brightness <= 0) continue;
+      const base = uploadedLights * 4;
+      lightPosRangeBuf[base] = l.x;
+      lightPosRangeBuf[base + 1] = l.y;
+      lightPosRangeBuf[base + 2] = l.z;
+      lightPosRangeBuf[base + 3] = l.range;
+      lightColorBrightBuf[base] = clamp(l.r, 0, 1);
+      lightColorBrightBuf[base + 1] = clamp(l.g, 0, 1);
+      lightColorBrightBuf[base + 2] = clamp(l.b, 0, 1);
+      lightColorBrightBuf[base + 3] = Math.max(0, l.brightness);
+      if (l.kind === 'SpotLight') {
+        const fwd = norm3({ x: l.dx ?? 0, y: l.dy ?? -1, z: l.dz ?? 0 });
+        const halfRad = clamp(((l.angleDeg ?? 90) * 0.5 * Math.PI) / 180, 0.05, Math.PI * 0.49);
+        lightDirConeBuf[base] = fwd.x;
+        lightDirConeBuf[base + 1] = fwd.y;
+        lightDirConeBuf[base + 2] = fwd.z;
+        lightDirConeBuf[base + 3] = Math.cos(halfRad);
+      } else {
+        lightDirConeBuf[base] = 0;
+        lightDirConeBuf[base + 1] = -1;
+        lightDirConeBuf[base + 2] = 0;
+        lightDirConeBuf[base + 3] = -2.0;
+      }
+      uploadedLights++;
+    }
+    gl.uniform1i(uPart.lightCount, uploadedLights);
+    if (uploadedLights > 0) {
+      gl.uniform4fv(uPart.lightPosRange, lightPosRangeBuf);
+      gl.uniform4fv(uPart.lightColorBright, lightColorBrightBuf);
+      gl.uniform4fv(uPart.lightDirCone, lightDirConeBuf);
+    }
     gl.uniform1i(uPart.atmoEnabled, lu.uAtmoEnabled);
     gl.uniform1f(uPart.atmoDensity, lu.uAtmoDensity);
     gl.uniform1f(uPart.atmoOffset, lu.uAtmoOffset);
-    gl.uniform3f(uPart.atmoColor, lu.uAtmoColor[0], lu.uAtmoColor[1], lu.uAtmoColor[2]);
-    gl.uniform3f(uPart.atmoDecay, lu.uAtmoDecay[0], lu.uAtmoDecay[1], lu.uAtmoDecay[2]);
+    gl.uniform3f(uPart.atmoColor, atmoColor[0], atmoColor[1], atmoColor[2]);
+    gl.uniform3f(uPart.atmoDecay, atmoDecay[0], atmoDecay[1], atmoDecay[2]);
     gl.uniform1f(uPart.atmoGlare, lu.uAtmoGlare);
     gl.uniform1f(uPart.atmoHaze, lu.uAtmoHaze);
     gl.uniform1f(uPart.atmoStartDist, lu.uAtmoStartDist);
@@ -5284,7 +5791,7 @@ export function createStudioWebGLViewport(
     }
     gl.depthMask(true);
 
-    // 2a-decals. Per-part Decal quads (alpha blended, depth-tested, depth-write off)
+    // 2a-decals. Per-part multi-face Decal and tiled Texture quads (alpha blended, depth-tested, depth-write off)
     if (partDecals.size > 0) {
       gl.useProgram(decalProg);
       gl.uniformMatrix4fv(uDecal.vp, false, lastVP);
@@ -5298,16 +5805,43 @@ export function createStudioWebGLViewport(
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.bindVertexArray(decalQuadVao);
       for (const p of renderList) {
-        const decal = partDecals.get(p.id);
-        if (!decal || !decal.tex) continue;
-        const alpha = clamp(1 - decal.transparency, 0, 1);
-        if (alpha <= 0.005) continue;
-        const dm = buildFaceQuadModel(p, decal.face, 0.01);
-        gl.uniformMatrix4fv(uDecal.model, false, dm);
-        gl.uniform1f(uDecal.alpha, alpha);
-        gl.bindTexture(gl.TEXTURE_2D, decal.tex);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-        draws++;
+        const list = partDecals.get(p.id);
+        if (!list || list.length === 0) continue;
+        for (let di = 0; di < list.length; di++) {
+          const decal = list[di];
+          if (!decal || !decal.tex) continue;
+          const alpha = clamp(1 - decal.transparency, 0, 1);
+          if (alpha <= 0.005) continue;
+          const faceOffset = 0.01 + di * 0.001;
+          const dm = buildFaceQuadModel(p, decal.face, faceOffset);
+          gl.uniformMatrix4fv(uDecal.model, false, dm);
+          gl.uniform1f(uDecal.alpha, alpha);
+          gl.bindTexture(gl.TEXTURE_2D, decal.tex);
+          if (decal.isTexture) {
+            const tileU = decal.studsPerTileU > 0 ? decal.studsPerTileU : 2;
+            const tileV = decal.studsPerTileV > 0 ? decal.studsPerTileV : 2;
+            let fw = p.sx;
+            let fh = p.sy;
+            if (decal.face === 'Top' || decal.face === 'Bottom') {
+              fw = p.sx;
+              fh = p.sz;
+            } else if (decal.face === 'Left' || decal.face === 'Right') {
+              fw = p.sz;
+              fh = p.sy;
+            }
+            gl.uniform2f(uDecal.uvScale, fw / tileU, fh / tileV);
+            gl.uniform2f(uDecal.uvOffset, decal.offsetStudsU / tileU, decal.offsetStudsV / tileV);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+          } else {
+            gl.uniform2f(uDecal.uvScale, 1, 1);
+            gl.uniform2f(uDecal.uvOffset, 0, 0);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          }
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          draws++;
+        }
       }
       gl.enable(gl.CULL_FACE);
       gl.depthMask(true);
@@ -5327,6 +5861,8 @@ export function createStudioWebGLViewport(
         gl.useProgram(decalProg);
         gl.uniformMatrix4fv(uDecal.vp, false, lastVP);
         gl.uniformMatrix4fv(uDecal.model, false, hm);
+        gl.uniform2f(uDecal.uvScale, 1, 1);
+        gl.uniform2f(uDecal.uvOffset, 0, 0);
         gl.uniform1i(uDecal.useTex, 0);
         gl.uniform1f(uDecal.alpha, 1.0);
         gl.uniform4f(uDecal.solidColor, 0.0, 120 / 255, 212 / 255, 0.30);
@@ -5394,6 +5930,21 @@ export function createStudioWebGLViewport(
           gl.uniform1i(uTerrain.hasSea, terrainEngine.seaLevel !== null ? 1 : 0);
           gl.uniform1f(uTerrain.time, nowSec);
           gl.uniform1i(uTerrain.hasShadows, shadowsEnabled ? 1 : 0);
+          gl.uniform1f(uTerrain.shadowSoftness, lightingFx.lighting.shadowSoftness);
+          gl.uniform3f(
+            uTerrain.shadowColor,
+            lightingFx.lighting.shadowColor[0],
+            lightingFx.lighting.shadowColor[1],
+            lightingFx.lighting.shadowColor[2],
+          );
+          gl.uniform1f(uTerrain.fogStart, lightingFx.lighting.fogStart);
+          gl.uniform1f(uTerrain.fogEnd, lightingFx.lighting.fogEnd);
+          gl.uniform3f(
+            uTerrain.fogColor,
+            fogColor[0],
+            fogColor[1],
+            fogColor[2],
+          );
           if (shadowTex) {
             gl.activeTexture(gl.TEXTURE3);
             gl.bindTexture(gl.TEXTURE_2D, shadowTex);
@@ -5410,8 +5961,8 @@ export function createStudioWebGLViewport(
           gl.uniform1i(uTerrain.atmoEnabled, lu.uAtmoEnabled);
           gl.uniform1f(uTerrain.atmoDensity, lu.uAtmoDensity);
           gl.uniform1f(uTerrain.atmoOffset, lu.uAtmoOffset);
-          gl.uniform3f(uTerrain.atmoColor, lu.uAtmoColor[0], lu.uAtmoColor[1], lu.uAtmoColor[2]);
-          gl.uniform3f(uTerrain.atmoDecay, lu.uAtmoDecay[0], lu.uAtmoDecay[1], lu.uAtmoDecay[2]);
+          gl.uniform3f(uTerrain.atmoColor, atmoColor[0], atmoColor[1], atmoColor[2]);
+          gl.uniform3f(uTerrain.atmoDecay, atmoDecay[0], atmoDecay[1], atmoDecay[2]);
           gl.uniform1f(uTerrain.atmoGlare, lu.uAtmoGlare);
           gl.uniform1f(uTerrain.atmoHaze, lu.uAtmoHaze);
           gl.uniform1f(uTerrain.atmoStartDist, lu.uAtmoStartDist);
@@ -5447,11 +5998,19 @@ export function createStudioWebGLViewport(
         gl.uniform1i(uWater.hasTerrainHeight, hasTerrainHeightTex ? 1 : 0);
         gl.uniform3f(uWater.sunDir, lu.uSunDir[0], lu.uSunDir[1], lu.uSunDir[2]);
         gl.uniform3f(uWater.sunColor, lu.uSunColor[0], lu.uSunColor[1], lu.uSunColor[2]);
+        gl.uniform1f(uWater.fogStart, lightingFx.lighting.fogStart);
+        gl.uniform1f(uWater.fogEnd, lightingFx.lighting.fogEnd);
+        gl.uniform3f(
+          uWater.fogColor,
+          fogColor[0],
+          fogColor[1],
+          fogColor[2],
+        );
         gl.uniform1i(uWater.atmoEnabled, lu.uAtmoEnabled);
         gl.uniform1f(uWater.atmoDensity, lu.uAtmoDensity);
         gl.uniform1f(uWater.atmoOffset, lu.uAtmoOffset);
-        gl.uniform3f(uWater.atmoColor, lu.uAtmoColor[0], lu.uAtmoColor[1], lu.uAtmoColor[2]);
-        gl.uniform3f(uWater.atmoDecay, lu.uAtmoDecay[0], lu.uAtmoDecay[1], lu.uAtmoDecay[2]);
+        gl.uniform3f(uWater.atmoColor, atmoColor[0], atmoColor[1], atmoColor[2]);
+        gl.uniform3f(uWater.atmoDecay, atmoDecay[0], atmoDecay[1], atmoDecay[2]);
         gl.uniform1f(uWater.atmoGlare, lu.uAtmoGlare);
         gl.uniform1f(uWater.atmoHaze, lu.uAtmoHaze);
         gl.uniform1f(uWater.atmoStartDist, lu.uAtmoStartDist);
@@ -5552,7 +6111,7 @@ export function createStudioWebGLViewport(
         gl.useProgram(lineProg);
         gl.uniformMatrix4fv(uLine.vp, false, lastVP);
         gl.uniformMatrix4fv(uLine.model, false, mat4Identity());
-        gl.uniform4f(uLine.color, st.theme === 'dark' ? 0.85 : 0.25, st.theme === 'dark' ? 0.88 : 0.28, st.theme === 'dark' ? 0.92 : 0.32, st.theme === 'dark' ? 0.18 : 0.22);
+        gl.uniform4f(uLine.color, isDarkTheme ? 0.82 : 0.22, isDarkTheme ? 0.87 : 0.25, isDarkTheme ? 0.94 : 0.30, isDarkTheme ? 0.26 : 0.26);
         gl.depthMask(false);
         gl.bindVertexArray(gridVao);
         gl.drawArrays(gl.LINES, 0, gridVertexCount);
@@ -5602,63 +6161,131 @@ export function createStudioWebGLViewport(
       }
     }
 
-    // 2e. Weld / sibling-container link lines (showWelds)
+    // 2e. Real Weld / WeldConstraint / Attachment / Constraint 3D adornments (showWelds)
     if (renderOpts.showWelds) {
-      const workspaceIds = new Set<number>();
+      const partById = new Map<number, GlStudioPart>();
       for (const p of parts) {
-        if (p.className === 'Workspace' || p.className === 'DataModel') {
-          workspaceIds.add(p.id);
+        partById.set(p.id, p);
+      }
+      const resolvedLinks: StudioConstraintLink[] = [];
+      const explicitLinks = st.constraints ?? constraintLinks;
+      for (let i = 0; i < explicitLinks.length; i++) {
+        resolvedLinks.push(explicitLinks[i]);
+      }
+      if (st.explorer && st.explorer.length > 0) {
+        for (const item of st.explorer) {
+          const cn = item.className || '';
+          const isWeldOrConstraint =
+            cn === 'Weld' ||
+            cn === 'WeldConstraint' ||
+            cn === 'Motor6D' ||
+            cn === 'Snap' ||
+            cn === 'Attachment' ||
+            cn.endsWith('Constraint');
+          if (!isWeldOrConstraint) continue;
+          const p0 = item.part0Id ?? item.Part0 ?? item.parentId ?? 0;
+          const p1 = item.part1Id ?? item.Part1;
+          if (p0 <= 0 && (!p1 || p1 <= 0)) continue;
+          if (cn !== 'Attachment' && (!p1 || p1 <= 0)) continue;
+          resolvedLinks.push({
+            id: item.id,
+            kind: cn,
+            part0Id: p0,
+            part1Id: p1,
+            c0: item.c0,
+            c1: item.c1,
+            enabled: item.enabled,
+          });
         }
       }
-      const groups = new Map<number, GlStudioPart[]>();
-      for (const p of renderList) {
-        if (isBaseplatePart(p)) continue;
-        const pid = p.parentId;
-        if (!pid || pid <= 0 || workspaceIds.has(pid)) continue;
-        let grp = groups.get(pid);
-        if (!grp) {
-          grp = [];
-          groups.set(pid, grp);
+
+      const toWorldPoint = (p: GlStudioPart, off?: [number, number, number]): Vec3 => {
+        if (!off) return { x: p.x, y: p.y, z: p.z };
+        const rot = partRotations.get(p.id);
+        const local: Vec3 = { x: off[0], y: off[1], z: off[2] };
+        const wOff = rot && hasNonZeroEuler(rot) ? rotateVecByEuler(local, rot[0], rot[1], rot[2]) : local;
+        return { x: p.x + wOff.x, y: p.y + wOff.y, z: p.z + wOff.z };
+      };
+
+      const weldLineFloats: number[] = [];
+      const springLineFloats: number[] = [];
+      const mechLineFloats: number[] = [];
+      const markers: Array<{ pos: Vec3; color: [number, number, number]; alpha: number; radius: number }> = [];
+
+      for (const link of resolvedLinks) {
+        const p0 = partById.get(link.part0Id);
+        if (!p0) continue;
+        const a0 = toWorldPoint(p0, link.c0);
+        const alpha = link.enabled === false ? 0.35 : 0.95;
+        const kind = link.kind || 'Weld';
+
+        if (kind === 'Attachment') {
+          markers.push({ pos: a0, color: [1.0, 0.84, 0.15], alpha, radius: 0.22 });
+          continue;
         }
-        grp.push(p);
+        const p1 = link.part1Id ? partById.get(link.part1Id) : undefined;
+        if (!p1) continue;
+        const a1 = toWorldPoint(p1, link.c1);
+
+        if (kind === 'Weld' || kind === 'WeldConstraint' || kind === 'Motor6D' || kind === 'Snap') {
+          weldLineFloats.push(a0.x, a0.y, a0.z, a1.x, a1.y, a1.z);
+          markers.push({ pos: a0, color: [0.133, 0.773, 0.369], alpha, radius: 0.16 });
+          markers.push({ pos: a1, color: [0.133, 0.773, 0.369], alpha, radius: 0.16 });
+        } else if (kind === 'RopeConstraint' || kind === 'SpringConstraint' || kind === 'RodConstraint') {
+          springLineFloats.push(a0.x, a0.y, a0.z, a1.x, a1.y, a1.z);
+          markers.push({ pos: a0, color: [1.0, 0.58, 0.12], alpha, radius: 0.18 });
+          markers.push({ pos: a1, color: [1.0, 0.58, 0.12], alpha, radius: 0.18 });
+        } else {
+          mechLineFloats.push(a0.x, a0.y, a0.z, a1.x, a1.y, a1.z);
+          markers.push({ pos: a0, color: [0.22, 0.74, 0.97], alpha, radius: 0.18 });
+          markers.push({ pos: a1, color: [0.22, 0.74, 0.97], alpha, radius: 0.18 });
+        }
       }
-      let weldFloats = 0;
-      for (const grp of groups.values()) {
-        if (grp.length < 2) continue;
-        weldFloats += (grp.length - 1) * 6;
-      }
-      if (weldFloats > 0) {
-        if (weldVertsBuf.length < weldFloats) {
+
+      const drawConstraintBatch = (floats: number[], r: number, g: number, b: number, a: number) => {
+        if (floats.length === 0) return;
+        if (weldVertsBuf.length < floats.length) {
           let cap = Math.max(64, weldVertsBuf.length || 64);
-          while (cap < weldFloats) cap *= 2;
+          while (cap < floats.length) cap *= 2;
           weldVertsBuf = new Float32Array(cap);
         }
-        let wi = 0;
-        for (const grp of groups.values()) {
-          if (grp.length < 2) continue;
-          const root = grp[0];
-          for (let i = 1; i < grp.length; i++) {
-            const sib = grp[i];
-            weldVertsBuf[wi++] = root.x;
-            weldVertsBuf[wi++] = root.y;
-            weldVertsBuf[wi++] = root.z;
-            weldVertsBuf[wi++] = sib.x;
-            weldVertsBuf[wi++] = sib.y;
-            weldVertsBuf[wi++] = sib.z;
-          }
-        }
-        const wData = weldVertsBuf.subarray(0, weldFloats);
+        weldVertsBuf.set(floats, 0);
         gl.bindBuffer(gl.ARRAY_BUFFER, weldVbo);
-        gl.bufferData(gl.ARRAY_BUFFER, wData, gl.DYNAMIC_DRAW);
-        gl.disable(gl.DEPTH_TEST);
+        gl.bufferData(gl.ARRAY_BUFFER, weldVertsBuf.subarray(0, floats.length), gl.DYNAMIC_DRAW);
         gl.useProgram(lineProg);
         gl.uniformMatrix4fv(uLine.vp, false, lastVP);
         gl.uniformMatrix4fv(uLine.model, false, mat4Identity());
-        gl.uniform4f(uLine.color, 0.133, 0.773, 0.369, 0.95);
+        gl.uniform4f(uLine.color, r, g, b, a);
         gl.bindVertexArray(weldVao);
-        gl.drawArrays(gl.LINES, 0, weldFloats / 3);
-        gl.enable(gl.DEPTH_TEST);
+        gl.drawArrays(gl.LINES, 0, floats.length / 3);
         draws++;
+      };
+
+      if (weldLineFloats.length > 0 || springLineFloats.length > 0 || mechLineFloats.length > 0 || markers.length > 0) {
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(false);
+        drawConstraintBatch(weldLineFloats, 0.133, 0.773, 0.369, 0.95);
+        drawConstraintBatch(springLineFloats, 1.0, 0.58, 0.12, 0.95);
+        drawConstraintBatch(mechLineFloats, 0.22, 0.74, 0.97, 0.95);
+        if (markers.length > 0) {
+          gl.useProgram(partProg);
+          gl.uniformMatrix4fv(uPart.vp, false, lastVP);
+          gl.uniform1i(uPart.topStuds, 0);
+          gl.uniform1i(uPart.topDecal, 0);
+          gl.uniform1i(uPart.useTex, 0);
+          gl.uniform1i(uPart.unlit, 1);
+          gl.bindVertexArray(sphereMesh.vao);
+          for (const mk of markers) {
+            const d = mk.radius * 2;
+            gl.uniformMatrix4fv(uPart.model, false, mat4FromTRS(mk.pos.x, mk.pos.y, mk.pos.z, d, d, d));
+            gl.uniform3f(uPart.color, mk.color[0], mk.color[1], mk.color[2]);
+            gl.uniform1f(uPart.alpha, mk.alpha);
+            gl.drawArrays(sphereMesh.mode, 0, sphereMesh.count);
+            draws++;
+          }
+        }
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(true);
       }
     }
 
@@ -5748,6 +6375,41 @@ export function createStudioWebGLViewport(
         }
         gl.enable(gl.CULL_FACE);
       }
+
+      // Secondary selection highlight for Model.PrimaryPart when a Model is selected
+      const primaryPartIds = new Set<number>();
+      const selSnap = getCurrentSelectedSnapshot();
+      const checkPrimary = (id: number) => {
+        const expItem = st.explorer?.find((e) => e.id === id);
+        if (expItem?.className === 'Model' && expItem.primaryPartId && expItem.primaryPartId > 0) {
+          primaryPartIds.add(expItem.primaryPartId);
+        }
+        const pItem = parts.find((p) => p.id === id);
+        if (pItem?.className === 'Model' && pItem.primaryPartId && pItem.primaryPartId > 0) {
+          primaryPartIds.add(pItem.primaryPartId);
+        }
+      };
+      if (st.selectedId > 0) checkPrimary(st.selectedId);
+      for (const sid of selSnap) checkPrimary(sid);
+      if (primaryPartIds.size > 0) {
+        gl.useProgram(thickLineProg);
+        gl.uniformMatrix4fv(uThick.vp, false, lastVP);
+        gl.uniform2f(uThick.viewport, w, h);
+        gl.uniform1f(uThick.thicknessPx, 2.2 * dprScale);
+        gl.uniform4f(uThick.color, 1.0, 0.78, 0.18, 0.96);
+        gl.disable(gl.CULL_FACE);
+        gl.bindVertexArray(thickWireVao);
+        for (const ppId of primaryPartIds) {
+          const pp = renderList.find((p) => p.id === ppId);
+          if (!pp) continue;
+          const ppRot = partRotations.get(pp.id) || [0, 0, 0];
+          const ppM = mat4FromTRSEuler(pp.x, pp.y, pp.z, ppRot[0], ppRot[1], ppRot[2], pp.sx + 0.11, pp.sy + 0.11, pp.sz + 0.11);
+          gl.uniformMatrix4fv(uThick.model, false, ppM);
+          gl.drawArrays(gl.TRIANGLES, 0, thickWireCount);
+          draws++;
+        }
+        gl.enable(gl.CULL_FACE);
+      }
     }
     // 3b. Drag-select (rubber band) overlay: above 3D scene & selection outlines, below gizmo handles.
     // Matches DragSelectionView.luau:24-29 & Colors.luau:58-75: 1px solid #B3B3B3 border, transparent fill.
@@ -5792,22 +6454,12 @@ export function createStudioWebGLViewport(
       }
     }
 
-    const gizmoAnchor: GlStudioPart | null = groupBounds && selectedPart
-      ? {
-          ...selectedPart,
-          x: groupBounds.center.x,
-          y: groupBounds.center.y,
-          z: groupBounds.center.z,
-          sx: groupBounds.size.x,
-          sy: groupBounds.size.y,
-          sz: groupBounds.size.z,
-        }
-      : selectedPart;
+    const gizmoAnchor: GlStudioPart | null = selectedPart ? getGizmoAnchor(selectedPart) : null;
     if (gizmoAnchor) {
       const sp = gizmoAnchor;
 
       const tool = st.gizmoTool || 0;
-      if (tool >= 1 && tool <= 3) {
+      if (tool >= 1 && tool <= 4) {
         const hScale = getGizmoScale(sp);
         const half = [sp.sx * 0.5, sp.sy * 0.5, sp.sz * 0.5];
         const center: Vec3 = { x: sp.x, y: sp.y, z: sp.z };
@@ -5830,7 +6482,7 @@ export function createStudioWebGLViewport(
           gl.uniform1i(uPart.useTex, 0);
           gl.uniform1i(uPart.unlit, 1);
 
-          if (tool === 1) {
+          if (tool === 1 || tool === 4) {
             // MoveHandleView.luau exact proportions
             const offset = 0.6 * hScale;
             const shaftLen = 4.0 * hScale;
@@ -5841,7 +6493,7 @@ export function createStudioWebGLViewport(
             for (let i = 0; i < AXIS_DEFS.length; i++) {
               const a = AXIS_DEFS[i];
               const aDir = getOrientedAxisDir(a.dir, gizmoRot);
-              const active = i === hoveredGizmoIdx || (activeDrag?.tool === 1 && activeDrag.axisIdx === i);
+              const active = (i === hoveredGizmoIdx && (tool !== 4 || hoveredGizmoTool === 1)) || (activeDrag?.tool === 1 && activeDrag.axisIdx === i);
               const boost = active ? 1.28 : 1.0;
               const col = active ? a.color : a.dim;
               const upHint = a.axis === 1 ? { x: 0, y: 0, z: 1 } : { x: 0, y: 1, z: 0 };
@@ -5863,17 +6515,19 @@ export function createStudioWebGLViewport(
               gl.drawArrays(coneMesh.mode, 0, coneMesh.count);
               draws++;
             }
-          } else if (tool === 2) {
-            // ScaleHandleView.luau floating spheres (NO stems)
+          }
+          if (tool === 2 || tool === 4) {
+            // ScaleHandleView.luau floating spheres (offset past move cone tips in Transform mode)
             const alpha = xrayAlpha === null ? 1.0 : xrayAlpha;
+            const scaleDist = (tool === 4 ? 6.3 : 1.5) * hScale;
             for (let i = 0; i < AXIS_DEFS.length; i++) {
               const a = AXIS_DEFS[i];
               const aDir = getOrientedAxisDir(a.dir, gizmoRot);
-              const active = i === hoveredGizmoIdx || (activeDrag?.tool === 2 && activeDrag.axisIdx === i);
+              const active = (i === hoveredGizmoIdx && (tool !== 4 || hoveredGizmoTool === 2)) || (activeDrag?.tool === 2 && activeDrag.axisIdx === i);
               const boost = active ? 1.22 : 1.0;
               const col = active ? a.color : a.dim;
-              const ballPos = add3(center, scale3(aDir, half[a.axis] + 1.5 * hScale));
-              const dia = 1.0 * hScale * boost;
+              const ballPos = add3(center, scale3(aDir, half[a.axis] + scaleDist));
+              const dia = (tool === 4 ? 0.85 : 1.0) * hScale * boost;
               gl.uniformMatrix4fv(uPart.model, false, mat4FromTRS(ballPos.x, ballPos.y, ballPos.z, dia, dia, dia));
               gl.uniform3f(uPart.color, col[0], col[1], col[2]);
               gl.uniform1f(uPart.alpha, alpha);
@@ -5881,13 +6535,14 @@ export function createStudioWebGLViewport(
               gl.drawArrays(sphereMesh.mode, 0, sphereMesh.count);
               draws++;
             }
-          } else if (tool === 3) {
+          }
+          if (tool === 3 || tool === 4) {
             // RotateHandleView.luau 3 true 3D interactive torus rings
             const alpha = xrayAlpha === null ? 1.0 : xrayAlpha;
             gl.bindVertexArray(torusMesh.vao);
             for (let i = 0; i < RING_DEFS.length; i++) {
               const rd = getOrientedRingDef(RING_DEFS[i], gizmoRot);
-              const active = i === hoveredGizmoIdx || (activeDrag?.mode === 'rotate' && activeDrag.axisIdx === i);
+              const active = (i === hoveredGizmoIdx && (tool !== 4 || hoveredGizmoTool === 3)) || (activeDrag?.mode === 'rotate' && activeDrag.axisIdx === i);
               gl.uniformMatrix4fv(uPart.model, false, mat4FromBasis(center, rd.r, rd.u, rd.n, ringRad, ringRad));
               gl.uniform3f(uPart.color, rd.color[0], rd.color[1], rd.color[2]);
               gl.uniform1f(uPart.alpha, active && xrayAlpha === null ? 1.0 : alpha);
@@ -6323,8 +6978,33 @@ export function createStudioWebGLViewport(
     setTerrainBrush,
     setSkyboxFaces,
     setPartDecal,
+    setPartDecals,
+    removePartDecal,
     setHoveredFace,
     setLuauAdornments,
+    setSceneLights: (lights: StudioSceneLight[]) => {
+      sceneLights = Array.isArray(lights) ? [...lights] : [];
+      markDirty();
+      repaint?.();
+    },
+    setConstraintLinks: (links: StudioConstraintLink[]) => {
+      constraintLinks = Array.isArray(links) ? [...links] : [];
+      markDirty();
+      repaint?.();
+    },
+    setPartPivotOffset: (partId: number, offset: { x: number; y: number; z: number } | null) => {
+      if (!offset) {
+        partPivotOffsets.delete(partId);
+      } else {
+        partPivotOffsets.set(partId, { x: offset.x, y: offset.y, z: offset.z });
+      }
+      markDirty();
+      repaint?.();
+    },
+    getPartPivotOffset: (partId: number) => {
+      const o = partPivotOffsets.get(partId);
+      return o ? { x: o.x, y: o.y, z: o.z } : null;
+    },
     setLightingOverrides: (overrides: StudioLightingOverrides | null) => {
       manualLightingOverrides = overrides;
       markDirty();
@@ -6420,6 +7100,9 @@ export function createStudioWebGLViewport(
       for (const tex of decalTexCache.values()) gl.deleteTexture(tex);
       decalTexCache.clear();
       partDecals.clear();
+      partPivotOffsets.clear();
+      sceneLights = [];
+      constraintLinks = [];
       imageBufCache.clear();
       for (const buf of customPartBuffers.values()) {
         gl.deleteBuffer(buf.vbo);

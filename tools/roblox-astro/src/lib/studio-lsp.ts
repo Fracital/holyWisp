@@ -17,11 +17,50 @@ export interface LuauDiagnostic {
   message: string;
 }
 
+export interface LuauDiagnosticSpan {
+  start: number;
+  end: number;
+  line: number;
+  col: number;
+  endLine: number;
+  endCol: number;
+  severity: LuauDiagnosticSeverity;
+  code: string;
+  message: string;
+}
+
+export const LUAU_WARNING_CODES = {
+  IMPLICIT_GLOBAL: 'W001',
+  DEPRECATED_API: 'W002',
+  UNUSED_LOCAL: 'W003',
+  SHADOWED_LOCAL: 'W004',
+} as const;
+
+export function toLuauDiagnosticSpans(
+  diagnostics: readonly LuauDiagnostic[],
+): LuauDiagnosticSpan[] {
+  return diagnostics.map((d) => ({
+    start: d.start,
+    end: d.end,
+    line: d.line,
+    col: d.col,
+    endLine: d.endLine,
+    endCol: d.endCol,
+    severity: d.severity,
+    code: d.code,
+    message: d.message,
+  }));
+}
+
 export interface AnalyzeLuauOptions {
   /** Check bare identifiers against scopes and the Roblox/Luau globals allowlist. Default: true. */
   checkUndefinedGlobals?: boolean;
   /** Warn on deprecated Roblox/Luau APIs (wait, spawn, delay, :connect, :remove, LoadLibrary). Default: true. */
   checkDeprecated?: boolean;
+  /** Warn on local variables declared and never read (skips `_`-prefixed names). Default: true. */
+  checkUnusedLocals?: boolean;
+  /** Warn on local variables that shadow an enclosing declaration (skips `_`-prefixed names). Default: true. */
+  checkShadowedLocals?: boolean;
   /** Additional global names to allow without emitting undefined-global warnings. */
   extraGlobals?: readonly string[];
 }
@@ -1089,6 +1128,8 @@ const IF_EXPR_PREV_KWS = new Set(['return', 'and', 'or', 'not']);
 export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): LuauDiagnostic[] {
   const checkUndefinedGlobals = opts.checkUndefinedGlobals !== false;
   const checkDeprecated = opts.checkDeprecated !== false;
+  const checkUnusedLocals = opts.checkUnusedLocals !== false;
+  const checkShadowedLocals = opts.checkShadowedLocals !== false;
   const extraGlobals = opts.extraGlobals ?? [];
 
   const diagnostics: LuauDiagnostic[] = [];
@@ -1104,24 +1145,86 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
   const allowedGlobals = new Set<string>(LUAU_GLOBALS);
   for (const g of extraGlobals) allowedGlobals.add(g);
 
+  interface LocalBinding {
+    name: string;
+    token: LexToken | null;
+    used: boolean;
+    trackUnused: boolean;
+  }
+
   // Lexical scope stack: scopes[0] is file scope
-  const scopes: Set<string>[] = [new Set()];
+  const scopes: Map<string, LocalBinding>[] = [new Map()];
+  const declTokenIndices = new Set<number>();
+
+  const emitUnusedForScope = (scope: Map<string, LocalBinding>): void => {
+    if (!checkUnusedLocals) return;
+    for (const binding of scope.values()) {
+      if (binding.trackUnused && !binding.used && !binding.name.startsWith('_') && binding.token) {
+        const t = binding.token;
+        diagnostics.push(
+          makeDiag(
+            'warning',
+            LUAU_WARNING_CODES.UNUSED_LOCAL,
+            `Unused local '${binding.name}'`,
+            t.start,
+            t.end,
+            t.line,
+            t.col,
+            t.endLine,
+            t.endCol,
+          ),
+        );
+      }
+    }
+  };
+
   const pushScope = (): void => {
-    scopes.push(new Set());
+    scopes.push(new Map());
   };
   const popScope = (): void => {
-    if (scopes.length > 1) scopes.pop();
+    if (scopes.length > 1) {
+      const popped = scopes.pop()!;
+      emitUnusedForScope(popped);
+    }
   };
-  const declare = (name: string, inRoot = false): void => {
-    if (inRoot) scopes[0].add(name);
-    else scopes[scopes.length - 1].add(name);
+  const findBinding = (name: string): LocalBinding | null => {
+    for (let s = scopes.length - 1; s >= 0; s--) {
+      const b = scopes[s].get(name);
+      if (b) return b;
+    }
+    return null;
+  };
+  const declare = (
+    name: string,
+    token: LexToken | null = null,
+    inRoot = false,
+    trackUnused = false,
+    checkShadow = false,
+  ): void => {
+    if (checkShadow && checkShadowedLocals && !name.startsWith('_') && token) {
+      const outer = findBinding(name);
+      if (outer && outer.token) {
+        diagnostics.push(
+          makeDiag(
+            'warning',
+            LUAU_WARNING_CODES.SHADOWED_LOCAL,
+            `Local '${name}' shadows an outer declaration at line ${outer.token.line}`,
+            token.start,
+            token.end,
+            token.line,
+            token.col,
+            token.endLine,
+            token.endCol,
+          ),
+        );
+      }
+    }
+    const target = inRoot ? scopes[0] : scopes[scopes.length - 1];
+    target.set(name, { name, token, used: false, trackUnused });
   };
   const isDeclared = (name: string): boolean => {
     if (allowedGlobals.has(name)) return true;
-    for (let s = scopes.length - 1; s >= 0; s--) {
-      if (scopes[s].has(name)) return true;
-    }
-    return false;
+    return findBinding(name) !== null;
   };
 
   const blockStack: BlockEntry[] = [];
@@ -1181,7 +1284,7 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
           diagnostics.push(
             makeDiag(
               'warning',
-              'deprecated-api',
+              LUAU_WARNING_CODES.DEPRECATED_API,
               `':${tok.value}(' is deprecated; use '${replacement}' instead`,
               prev.start,
               tok.end,
@@ -1200,7 +1303,8 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
     if (tok.value === 'type' && next && next.kind === 'word' && next.value !== '=' && next.value !== '(') {
       const next2 = i + 2 < len ? tokens[i + 2] : null;
       if (next2 && next2.kind === 'op' && (next2.value === '=' || next2.value === '<')) {
-        declare(next.value, true);
+        declare(next.value, next, true, false, false);
+        declTokenIndices.add(i + 1);
         i++;
         continue;
       }
@@ -1215,7 +1319,8 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
         if (next && next.kind === 'word' && next.value === 'function') {
           const fnName = i + 2 < len ? tokens[i + 2] : null;
           if (fnName && fnName.kind === 'word') {
-            declare(fnName.value);
+            declare(fnName.value, fnName, false, true, true);
+            declTokenIndices.add(i + 2);
           }
         } else {
           // Parse `local a, b, c` list
@@ -1223,7 +1328,8 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
           while (j < len) {
             const cur = tokens[j];
             if (cur.kind !== 'word' || LUAU_KEYWORDS.has(cur.value)) break;
-            declare(cur.value);
+            declare(cur.value, cur, false, true, true);
+            declTokenIndices.add(j);
             j++;
             // Skip optional Luau type annotation `: Type`
             if (j < len && tokens[j].kind === 'op' && tokens[j].value === ':') {
@@ -1245,7 +1351,8 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
         const isLocalFn = prev !== null && prev.kind === 'word' && prev.value === 'local';
         if (j < len && tokens[j].kind === 'word' && !LUAU_KEYWORDS.has(tokens[j].value)) {
           if (!isLocalFn) {
-            declare(tokens[j].value, true);
+            declare(tokens[j].value, tokens[j], true, false, false);
+            declTokenIndices.add(j);
           }
           j++;
           while (j + 1 < len && tokens[j].kind === 'op' && (tokens[j].value === '.' || tokens[j].value === ':')) {
@@ -1254,7 +1361,7 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
           }
         }
         pushScope();
-        if (isMethod) declare('self');
+        if (isMethod) declare('self', null, false, false, false);
         // Declare parameter list
         if (j < len && tokens[j].kind === 'op' && tokens[j].value === '(') {
           j++;
@@ -1273,7 +1380,8 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
                 continue;
               }
             } else if (parenDepth === 1 && pt.kind === 'word' && !LUAU_KEYWORDS.has(pt.value)) {
-              declare(pt.value);
+              declare(pt.value, pt, false, false, false);
+              declTokenIndices.add(j);
             }
             j++;
           }
@@ -1294,7 +1402,8 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
         while (j < len) {
           const cur = tokens[j];
           if (cur.kind !== 'word' || LUAU_KEYWORDS.has(cur.value)) break;
-          declare(cur.value);
+          declare(cur.value, cur, false, false, false);
+          declTokenIndices.add(j);
           j++;
           if (j < len && tokens[j].kind === 'op' && tokens[j].value === ':') {
             j++;
@@ -1360,11 +1469,11 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
     // Deprecated global call warnings (wait(, spawn(, delay(, LoadLibrary()
     if (checkDeprecated && next && next.kind === 'op' && next.value === '(') {
       const repl = DEPRECATED_GLOBALS[tok.value];
-      if (repl && !scopes.slice(1).some((s) => s.has(tok.value)) && !scopes[0].has(tok.value)) {
+      if (repl && !findBinding(tok.value)) {
         diagnostics.push(
           makeDiag(
             'warning',
-            'deprecated-api',
+            LUAU_WARNING_CODES.DEPRECATED_API,
             `'${tok.value}(' is deprecated; use '${repl}' instead`,
             tok.start,
             tok.end,
@@ -1393,20 +1502,29 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
     }
 
     // Skip identifiers in declaration positions (already handled above)
-    if (prev && prev.kind === 'word' && (prev.value === 'local' || prev.value === 'function' || prev.value === 'for')) {
+    if (
+      declTokenIndices.has(i) ||
+      (prev && prev.kind === 'word' && (prev.value === 'local' || prev.value === 'function' || prev.value === 'for'))
+    ) {
+      continue;
+    }
+
+    // Mark local binding as referenced
+    const binding = findBinding(tok.value);
+    if (binding) {
+      binding.used = true;
       continue;
     }
 
     // Undefined global check
-    if (checkUndefinedGlobals && !isDeclared(tok.value)) {
-      // Skip function parameters and local assignment targets on the same line
+    if (checkUndefinedGlobals && !allowedGlobals.has(tok.value)) {
       const key = `${tok.value}:${tok.line}:${tok.col}`;
       if (!seenUndefined.has(key)) {
         seenUndefined.add(key);
         diagnostics.push(
           makeDiag(
             'warning',
-            'undefined-global',
+            LUAU_WARNING_CODES.IMPLICIT_GLOBAL,
             `Unknown global '${tok.value}'`,
             tok.start,
             tok.end,
@@ -1418,6 +1536,11 @@ export function analyzeLuau(source: string, opts: AnalyzeLuauOptions = {}): Luau
         );
       }
     }
+  }
+
+  // Emit unused local warnings for any remaining open scopes (including file scope)
+  for (let s = scopes.length - 1; s >= 0; s--) {
+    emitUnusedForScope(scopes[s]);
   }
 
   // Unclosed delimiters

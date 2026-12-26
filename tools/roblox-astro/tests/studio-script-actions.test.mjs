@@ -4,7 +4,18 @@ import {
   toggleLuauCommentSelection,
   formatLuauDocument,
   computeGoToLineOffset,
+  findLuauDeclaration,
+  analyzeLuau,
 } from '../src/lib/studio-script-actions.ts';
+import {
+  ROBLOX_SERVICES as HIGHLIGHT_SERVICES,
+  luauTokens,
+  toLuauDiagnosticSpans,
+} from '../src/lib/studio-syntax-highlight.ts';
+import {
+  ROBLOX_SERVICES as LSP_SERVICES,
+  LUAU_WARNING_CODES,
+} from '../src/lib/studio-lsp.ts';
 
 test('toggleLuauCommentSelection comments a single line with collapsed caret', () => {
   const src = 'local a = 1\nprint(a)\nlocal b = 2';
@@ -257,4 +268,83 @@ test('computeGoToLineOffset computes exact offsets and clamps out-of-range lines
 
   assert.deepEqual(computeGoToLineOffset('', 1), { line: 1, startOffset: 0, endOffset: 0 });
   assert.deepEqual(computeGoToLineOffset('a\n', 2), { line: 2, startOffset: 2, endOffset: 2 });
+});
+
+test('ROBLOX_SERVICES is deduplicated to one canonical exported reference', () => {
+  assert.strictEqual(HIGHLIGHT_SERVICES, LSP_SERVICES);
+  assert.ok(LSP_SERVICES.length > 17);
+  assert.equal(new Set(LSP_SERVICES).size, LSP_SERVICES.length);
+});
+
+test('findLuauDeclaration ignores -- inside quoted and long strings', () => {
+  const src = [
+    'local s = "a--b"; local target = 1',
+    'local m = [[ -- not a comment ]] local afterLong = 2',
+    'local x = 1 -- local ignored = 3',
+    'local fake = "local ghost = 4"',
+    'return target + afterLong + x',
+  ].join('\n');
+
+  const dTarget = findLuauDeclaration(src, src.lastIndexOf('target'));
+  assert.ok(dTarget);
+  assert.equal(dTarget.line, 1);
+  assert.equal(dTarget.col, src.split('\n')[0].indexOf('target') + 1);
+
+  const dAfter = findLuauDeclaration(src, src.lastIndexOf('afterLong'));
+  assert.ok(dAfter);
+  assert.equal(dAfter.line, 2);
+
+  const dIgnored = findLuauDeclaration(src, src.indexOf('ignored'));
+  assert.equal(dIgnored, null);
+
+  const dGhost = findLuauDeclaration(src, src.indexOf('ghost'));
+  assert.equal(dGhost, null);
+});
+
+test('luauTokens highlights backtick interpolated strings and nested braces', () => {
+  const src = 'local msg = `hi {name}, val={({a = 1}).a}` -- trailing';
+  const tokens = luauTokens(src);
+  assert.equal(tokens.map((t) => t.text).join(''), src);
+  assert.ok(tokens.some((t) => t.cls === 'tok-str' && t.text === '`hi '));
+  assert.ok(tokens.some((t) => t.cls === 'tok-ident' && t.text === 'name'));
+  assert.ok(tokens.some((t) => t.cls === 'tok-num' && t.text === '1'));
+  assert.ok(tokens.some((t) => t.cls === 'tok-com' && t.text === '-- trailing'));
+
+  const nested = 'local s = `outer {`inner {x}`} end`';
+  const nestedTokens = luauTokens(nested);
+  assert.equal(nestedTokens.map((t) => t.text).join(''), nested);
+  assert.ok(nestedTokens.some((t) => t.cls === 'tok-str' && t.text === '`outer '));
+  assert.ok(nestedTokens.some((t) => t.cls === 'tok-str' && t.text === '`inner '));
+  assert.ok(nestedTokens.some((t) => t.cls === 'tok-ident' && t.text === 'x'));
+  assert.ok(nestedTokens.some((t) => t.cls === 'tok-str' && t.text === ' end`'));
+});
+
+test('analyzeLuau emits W001-W004 warning codes and diagnostic spans', () => {
+  const src = [
+    'local outer = 1',
+    'local unusedVar = 2',
+    'local _ignored = 3',
+    'local function demo()',
+    '    local outer = 4',
+    '    wait(0.1)',
+    '    print(outer, unknownGlobal)',
+    'end',
+    'demo()',
+    'print(outer)',
+  ].join('\n');
+
+  const diags = analyzeLuau(src);
+  const codes = new Set(diags.map((d) => d.code));
+  assert.ok(codes.has(LUAU_WARNING_CODES.IMPLICIT_GLOBAL)); // W001
+  assert.ok(codes.has(LUAU_WARNING_CODES.DEPRECATED_API)); // W002
+  assert.ok(codes.has(LUAU_WARNING_CODES.UNUSED_LOCAL)); // W003
+  assert.ok(codes.has(LUAU_WARNING_CODES.SHADOWED_LOCAL)); // W004
+  assert.ok(!diags.some((d) => d.code === 'W003' && d.message.includes('_ignored')));
+
+  const spans = toLuauDiagnosticSpans(diags);
+  assert.equal(spans.length, diags.length);
+  for (const s of spans) {
+    assert.ok(s.start >= 0 && s.end >= s.start);
+    assert.match(s.code, /^W\d{3}$/);
+  }
 });

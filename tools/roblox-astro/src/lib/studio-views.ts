@@ -1303,22 +1303,29 @@ const TERRAIN_BRUSH_SHAPES: Array<{ id: 'sphere' | 'box' | 'cylinder'; label: st
 ];
 
 const TERRAIN_SWATCHES: Array<{ name: string; hex: string; textureUrl?: string }> = [
-  { name: 'Grass', hex: '#5b8c3b', textureUrl: '/studio-textures/materials/grass.png' },
-  { name: 'LeafyGrass', hex: '#487633' },
-  { name: 'Ground', hex: '#6c5338' },
-  { name: 'Sand', hex: '#d4c38e', textureUrl: '/studio-textures/materials/sand.png' },
-  { name: 'Rock', hex: '#7f7f7f' },
-  { name: 'Slate', hex: '#5a6168', textureUrl: '/studio-textures/materials/slate.png' },
+  { name: 'Grass', hex: '#6a7f3f', textureUrl: '/studio-textures/materials/grass.png' },
+  { name: 'LeafyGrass', hex: '#73844a' },
+  { name: 'Ground', hex: '#665c3b' },
+  { name: 'Mud', hex: '#3a2e24' },
+  { name: 'Sand', hex: '#8f7e5f', textureUrl: '/studio-textures/materials/sand.png' },
+  { name: 'Sandstone', hex: '#895a47' },
+  { name: 'Rock', hex: '#666c6f' },
+  { name: 'Slate', hex: '#454c52', textureUrl: '/studio-textures/materials/slate.png' },
+  { name: 'Basalt', hex: '#2e2e36' },
+  { name: 'Limestone', hex: '#cead94' },
+  { name: 'Air', hex: '#000000' },
+  { name: 'Asphalt', hex: '#505454' },
+  { name: 'Snow', hex: '#c3c7da' },
+  { name: 'Glacier', hex: '#65b0ea' },
+  { name: 'Ice', hex: '#81c2e0', textureUrl: '/studio-textures/materials/ice.png' },
+  { name: 'CrackedLava', hex: '#e89c4a' },
+  { name: 'Water', hex: '#0c545c', textureUrl: '/studio-icons/terrain/Water.png' },
   { name: 'Cobblestone', hex: '#88847c', textureUrl: '/studio-textures/materials/cobblestone.png' },
-  { name: 'Basalt', hex: '#383a40' },
-  { name: 'Limestone', hex: '#b8b09c' },
-  { name: 'Sandstone', hex: '#b88d67' },
-  { name: 'Mud', hex: '#4b3b2d' },
-  { name: 'Snow', hex: '#edf2f7' },
-  { name: 'Ice', hex: '#9ed2e6', textureUrl: '/studio-textures/materials/ice.png' },
-  { name: 'Glacier', hex: '#69a8c9' },
-  { name: 'Water', hex: '#2e7fb8', textureUrl: '/studio-icons/terrain/Water.png' },
-  { name: 'CrackedLava', hex: '#e0531f' },
+  { name: 'Salt', hex: '#e8e6e0' },
+  { name: 'Pavement', hex: '#878782' },
+  { name: 'Brick', hex: '#9c4c3d', textureUrl: '/studio-textures/materials/brick.png' },
+  { name: 'Concrete', hex: '#949694', textureUrl: '/studio-textures/materials/concrete.png' },
+  { name: 'WoodPlanks', hex: '#8f663d', textureUrl: '/studio-textures/materials/woodplanks.png' },
 ];
 
 const terrainThumbCache = new Map<string, string>();
@@ -1635,6 +1642,8 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         biomes,
       });
       ctx.onTerrainChanged?.(true);
+    } else {
+      log(ctx, 'Terrain Editor: generate requires terrainEngine.generate.');
     }
   };
 
@@ -1643,6 +1652,30 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
     if (eng && typeof eng.clear === 'function') {
       eng.clear();
       ctx.onTerrainChanged?.(true);
+    } else {
+      log(ctx, 'Terrain Editor: clear requires terrainEngine.clear.');
+    }
+  };
+
+  const runRegionFill = () => {
+    const eng = ctx.terrainEngine;
+    if (eng && typeof eng.fillRegion === 'function') {
+      const halfX = terrainState.sizeX * 0.5;
+      const halfZ = terrainState.sizeZ * 0.5;
+      eng.fillRegion(
+        terrainState.posX - halfX,
+        terrainState.posZ - halfZ,
+        terrainState.posX + halfX,
+        terrainState.posZ + halfZ,
+        terrainState.posY + terrainState.sizeY * 0.5,
+        terrainState.regionFillMaterial,
+      );
+      ctx.onTerrainChanged?.(true);
+    } else if (eng && typeof eng.fill === 'function') {
+      eng.fill(terrainState.regionFillMaterial);
+      ctx.onTerrainChanged?.(true);
+    } else {
+      log(ctx, 'Terrain Editor: fill requires terrainEngine.fillRegion.');
     }
   };
 
@@ -1697,7 +1730,33 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
           runClear();
         } else if (id === 'Import') {
           const eng = ctx.terrainEngine;
-          if (eng && typeof eng.importHeightmap === 'function') eng.importHeightmap();
+          if (eng && typeof eng.importHeightmap === 'function') {
+            Promise.resolve(
+              eng.importHeightmap(undefined, {
+                posX: terrainState.posX,
+                posY: terrainState.posY,
+                posZ: terrainState.posZ,
+                sizeX: terrainState.sizeX,
+                sizeY: terrainState.sizeY,
+                sizeZ: terrainState.sizeZ,
+                material: terrainState.material,
+              }),
+            )
+              .then((imported: unknown) => {
+                if (imported === false) {
+                  log(ctx, 'Terrain Editor: heightmap import cancelled.');
+                  return;
+                }
+                ctx.onTerrainChanged?.(true);
+                log(ctx, 'Terrain Editor: heightmap imported.');
+              })
+              .catch((err: unknown) => {
+                const msg = err instanceof Error ? err.message : String(err);
+                log(ctx, `Terrain Editor: heightmap import failed (${msg}).`);
+              });
+          } else {
+            log(ctx, 'Terrain Editor: heightmap import requires terrainEngine.importHeightmap.');
+          }
         }
         renderTerrainEditorView(container, ctx);
       });
@@ -1764,24 +1823,8 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
     container.querySelectorAll<HTMLButtonElement>('[data-tr-region-tool]').forEach((btn) => {
       btn.addEventListener('click', () => {
         terrainState.regionTool = btn.dataset.trRegionTool || 'Select';
-        const eng = ctx.terrainEngine;
         if (terrainState.regionTool === 'Fill') {
-          if (eng && typeof eng.fillRegion === 'function') {
-            const halfX = terrainState.sizeX * 0.5;
-            const halfZ = terrainState.sizeZ * 0.5;
-            eng.fillRegion(
-              terrainState.posX - halfX,
-              terrainState.posZ - halfZ,
-              terrainState.posX + halfX,
-              terrainState.posZ + halfZ,
-              terrainState.posY + terrainState.sizeY * 0.5,
-              terrainState.regionFillMaterial,
-            );
-            ctx.onTerrainChanged?.(true);
-          } else if (eng && typeof eng.fill === 'function') {
-            eng.fill(terrainState.regionFillMaterial);
-            ctx.onTerrainChanged?.(true);
-          }
+          runRegionFill();
         }
         renderTerrainEditorView(container, ctx);
       });
@@ -1801,25 +1844,7 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
       terrainState.regionFillMaterial = sel.value || 'Grass';
       renderTerrainEditorView(container, ctx);
     });
-    container.querySelector('#st-tr-region-fill')?.addEventListener('click', () => {
-      const eng = ctx.terrainEngine;
-      if (eng && typeof eng.fillRegion === 'function') {
-        const halfX = terrainState.sizeX * 0.5;
-        const halfZ = terrainState.sizeZ * 0.5;
-        eng.fillRegion(
-          terrainState.posX - halfX,
-          terrainState.posZ - halfZ,
-          terrainState.posX + halfX,
-          terrainState.posZ + halfZ,
-          terrainState.posY + terrainState.sizeY * 0.5,
-          terrainState.regionFillMaterial,
-        );
-        ctx.onTerrainChanged?.(true);
-      } else if (eng && typeof eng.fill === 'function') {
-        eng.fill(terrainState.regionFillMaterial);
-        ctx.onTerrainChanged?.(true);
-      }
-    });
+    container.querySelector('#st-tr-region-fill')?.addEventListener('click', runRegionFill);
     container.querySelector('#st-tr-region-clear')?.addEventListener('click', () => {
       const eng = ctx.terrainEngine;
       if (eng && typeof eng.clearRegion === 'function') {
@@ -1835,6 +1860,8 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
       } else if (eng && typeof eng.clear === 'function') {
         eng.clear();
         ctx.onTerrainChanged?.(true);
+      } else {
+        log(ctx, 'Terrain Editor: clear requires terrainEngine.clearRegion.');
       }
     });
   } else {
@@ -1971,7 +1998,21 @@ function syncDraftFromItem(item: MaterialDisplayItem): void {
   }
 }
 
+function syncMaterialOverridesWithList(): void {
+  const validBases = new Set(ROBLOX_MATERIALS.map((m) => m.name));
+  const validVariantIds = new Set(materialState.variants.map((v) => v.id));
+  for (const [base, targetId] of Array.from(materialState.overrides.entries())) {
+    if (!validBases.has(base) || (targetId !== base && !validVariantIds.has(targetId))) {
+      materialState.overrides.delete(base);
+    }
+  }
+  for (const v of materialState.variants) {
+    v.isOverride = materialState.overrides.get(v.baseMaterial) === v.id;
+  }
+}
+
 function buildMaterialDisplayList(): MaterialDisplayItem[] {
+  syncMaterialOverridesWithList();
   const builtins: MaterialDisplayItem[] = ROBLOX_MATERIALS.map((entry) => ({
     id: entry.name,
     name: entry.name,
@@ -1991,7 +2032,7 @@ function buildMaterialDisplayList(): MaterialDisplayItem[] {
       entry: v.customColor ? { ...base, color: v.customColor } : base,
       isVariant: true,
       variant: v,
-      isOverridden: materialState.overrides.get(v.baseMaterial) === v.id || v.isOverride,
+      isOverridden: materialState.overrides.get(v.baseMaterial) === v.id,
     };
   });
   return [...variants, ...builtins];

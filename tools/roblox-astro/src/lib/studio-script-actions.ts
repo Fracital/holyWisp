@@ -560,6 +560,180 @@ export function formatLuauSelection(
 }
 
 /**
+ * Strips comments and string literal bodies from a single Luau line while
+ * preserving exact character offsets (replaced with spaces). Tracks multi-line
+ * long comments/strings via `state` and preserves `{expr}` inside backtick
+ * interpolated strings.
+ */
+function stripLineCommentsAndStrings(
+  line: string,
+  state: ScanState,
+): { code: string; startedInLong: boolean } {
+  const startedInLong = state.longCommentEq !== null || state.longStringEq !== null;
+  const out = line.split('');
+  const interpStack: number[] = [];
+  let i = 0;
+
+  const blankRange = (from: number, to: number): void => {
+    for (let k = from; k < to; k++) out[k] = ' ';
+  };
+
+  while (i < line.length) {
+    if (state.longCommentEq !== null) {
+      const closeIdx = findLongClose(line, i, state.longCommentEq);
+      if (closeIdx === -1) {
+        blankRange(i, line.length);
+        return { code: out.join(''), startedInLong };
+      }
+      const end = closeIdx + state.longCommentEq + 2;
+      blankRange(i, end);
+      i = end;
+      state.longCommentEq = null;
+      continue;
+    }
+
+    if (state.longStringEq !== null) {
+      const closeIdx = findLongClose(line, i, state.longStringEq);
+      if (closeIdx === -1) {
+        blankRange(i, line.length);
+        return { code: out.join(''), startedInLong };
+      }
+      const end = closeIdx + state.longStringEq + 2;
+      blankRange(i, end);
+      i = end;
+      state.longStringEq = null;
+      continue;
+    }
+
+    const ch = line[i];
+
+    // Comments: -- or --[=[ ... ]=]
+    if (ch === '-' && line[i + 1] === '-') {
+      const eqCount = matchLongOpen(line, i + 2);
+      if (eqCount !== null) {
+        state.longCommentEq = eqCount;
+        const start = i;
+        i = i + 2 + eqCount + 2;
+        blankRange(start, Math.min(i, line.length));
+        continue;
+      }
+      blankRange(i, line.length);
+      break;
+    }
+
+    // Long string: [=[ ... ]=]
+    if (ch === '[') {
+      const eqCount = matchLongOpen(line, i);
+      if (eqCount !== null) {
+        state.longStringEq = eqCount;
+        const start = i;
+        i = i + eqCount + 2;
+        blankRange(start, Math.min(i, line.length));
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    // Quoted strings: '...' or "..."
+    if (ch === '"' || ch === "'") {
+      const start = i;
+      const quote = ch;
+      i++;
+      while (i < line.length) {
+        if (line[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (line[i] === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      blankRange(start, Math.min(i, line.length));
+      continue;
+    }
+
+    // Backtick interpolated string: `...{expr}...`
+    if (ch === '`') {
+      const start = i;
+      i++;
+      let entered = false;
+      while (i < line.length) {
+        if (line[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (line[i] === '{') {
+          blankRange(start, i + 1);
+          interpStack.push(0);
+          i++;
+          entered = true;
+          break;
+        }
+        if (line[i] === '`') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      if (!entered) {
+        blankRange(start, Math.min(i, line.length));
+      }
+      continue;
+    }
+
+    // Nested braces inside backtick interpolation
+    if (interpStack.length > 0) {
+      const top = interpStack.length - 1;
+      if (ch === '{') {
+        interpStack[top]++;
+        i++;
+        continue;
+      }
+      if (ch === '}') {
+        if (interpStack[top] > 0) {
+          interpStack[top]--;
+          i++;
+          continue;
+        }
+        interpStack.pop();
+        const start = i;
+        i++;
+        let entered = false;
+        while (i < line.length) {
+          if (line[i] === '\\') {
+            i += 2;
+            continue;
+          }
+          if (line[i] === '{') {
+            blankRange(start, i + 1);
+            interpStack.push(0);
+            i++;
+            entered = true;
+            break;
+          }
+          if (line[i] === '`') {
+            i++;
+            break;
+          }
+          i++;
+        }
+        if (!entered) {
+          blankRange(start, Math.min(i, line.length));
+        }
+        continue;
+      }
+    }
+
+    i++;
+  }
+
+  return { code: out.join(''), startedInLong };
+}
+
+/**
  * Extracts the Luau identifier under `cursorOffset` and locates its declaration
  * (`local function`, `function`, `local <name>`, `type <name>`, or `<name> = function`).
  */
@@ -600,23 +774,19 @@ export function findLuauDeclaration(
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
     const rawLine = lines[lineIdx];
-    const { startedInLong } = scanLineTokens(rawLine, state);
-    if (!startedInLong) {
-      const commentIdx = rawLine.indexOf('--');
-      const codePart = commentIdx === -1 ? rawLine : rawLine.slice(0, commentIdx);
-      for (const re of patterns) {
-        const m = re.exec(codePart);
-        if (m) {
-          const symIdx = m.index + m[0].lastIndexOf(symbol);
-          const declStart = lineStartOffset + symIdx;
-          return {
-            symbol,
-            line: lineIdx + 1,
-            col: symIdx + 1,
-            startOffset: declStart,
-            endOffset: declStart + symbol.length,
-          };
-        }
+    const { code: codePart } = stripLineCommentsAndStrings(rawLine, state);
+    for (const re of patterns) {
+      const m = re.exec(codePart);
+      if (m) {
+        const symIdx = m.index + m[0].lastIndexOf(symbol);
+        const declStart = lineStartOffset + symIdx;
+        return {
+          symbol,
+          line: lineIdx + 1,
+          col: symIdx + 1,
+          startOffset: declStart,
+          endOffset: declStart + symbol.length,
+        };
       }
     }
     lineStartOffset += rawLine.length + 1;

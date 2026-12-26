@@ -2345,6 +2345,9 @@ export function mountStudioMenus(api: StudioMenusApi): StudioMenusHandle {
   const root = document.createElement('div');
   root.className = 'stm-root';
   root.setAttribute('data-studio-menus', '1');
+  root.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+  });
   document.body.appendChild(root);
 
   // Active cascading menu panels (index 0 = root menu, 1+ = submenus)

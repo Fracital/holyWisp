@@ -965,7 +965,7 @@ export class TransformDraggerState {
     this.snapMoveEnabled = options?.snapMoveEnabled ?? true;
     this.snapMoveStep = Math.max(1e-4, options?.snapMoveStep ?? 1);
     this.snapRotateEnabled = options?.snapRotateEnabled ?? true;
-    this.snapRotateStepDeg = Math.max(0.1, options?.snapRotateStepDeg ?? 15);
+    this.snapRotateStepDeg = Math.max(0.1, options?.snapRotateStepDeg ?? 45);
     this.pivotOffset = options?.pivotOffset ? { ...options.pivotOffset } : vec3(0, 0, 0);
   }
 

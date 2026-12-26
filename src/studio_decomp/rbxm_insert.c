@@ -42,15 +42,17 @@ extern int snprintf(char *buf, size_t cap, const char *fmt, ...);
 extern size_t rbx_zstd_decompress(void *ctx, const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_len);
 
 /* ---- Limits ---- */
-#define INS_MAX_NODES   16384u
-#define INS_MAX_CLASSES 128u
-#define INS_NAME_LEN    48u
-#define INS_CLASS_LEN   24u
-#define INS_XML_DEPTH   64u
-#define INS_SKIP_ID     0xFFFFFFFFu
-#define ID_WORKSPACE    1u
-#define ID_CAMERA       2u
-#define ID_TERRAIN      3u
+#define INS_MAX_NODES     16384u
+#define INS_REF_HASH_SIZE 32768u /* power of 2, 2x INS_MAX_NODES */
+#define INS_REF_HASH_MASK (INS_REF_HASH_SIZE - 1u)
+#define INS_MAX_CLASSES   128u
+#define INS_NAME_LEN      128u
+#define INS_CLASS_LEN     64u
+#define INS_XML_DEPTH     64u
+#define INS_SKIP_ID       0xFFFFFFFFu
+#define ID_WORKSPACE      1u
+#define ID_CAMERA         2u
+#define ID_TERRAIN        3u
 
 typedef struct InsNode {
 	int32_t ref;
@@ -99,6 +101,7 @@ typedef struct InsSkyInfo {
 typedef struct InsCtx {
 	InsNode nodes[INS_MAX_NODES];
 	uint32_t node_count;
+	uint32_t ref_hash[INS_REF_HASH_SIZE]; /* 0 = empty, else node_idx + 1 */
 	InsClassEntry classes[INS_MAX_CLASSES];
 	uint32_t class_count;
 	uint8_t truncated;
@@ -695,6 +698,8 @@ static void ins_ms_clear(void *ctx) {
 	(void)ctx;
 }
 
+static int quat_to_mat3(float qx, float qy, float qz, float qw, float m[9]);
+
 static InsClassEntry *find_class_entry(InsCtx *ic, uint32_t class_index) {
 	for (uint32_t i = 0u; i < ic->class_count; ++i) {
 		if (ic->classes[i].class_index == class_index) return &ic->classes[i];
@@ -702,11 +707,61 @@ static InsClassEntry *find_class_entry(InsCtx *ic, uint32_t class_index) {
 	return NULL;
 }
 
+static uint32_t ins_ref_hash(int32_t ref) {
+	uint32_t h = (uint32_t)ref;
+	h ^= h >> 16;
+	h *= 0x85EBCA6Bu;
+	h ^= h >> 13;
+	h *= 0xC2B2AE35u;
+	h ^= h >> 16;
+	return h & INS_REF_HASH_MASK;
+}
+
+static void ins_ref_hash_insert(InsCtx *ic, int32_t ref, uint32_t node_idx) {
+	uint32_t slot = ins_ref_hash(ref);
+	for (uint32_t probe = 0u; probe < INS_REF_HASH_SIZE; ++probe) {
+		uint32_t existing = ic->ref_hash[slot];
+		if (existing == 0u) {
+			ic->ref_hash[slot] = node_idx + 1u;
+			return;
+		}
+		if (ic->nodes[existing - 1u].ref == ref) {
+			return;
+		}
+		slot = (slot + 1u) & INS_REF_HASH_MASK;
+	}
+}
+
 static InsNode *find_node_by_ref(InsCtx *ic, int32_t ref) {
-	for (uint32_t i = 0u; i < ic->node_count; ++i) {
-		if (ic->nodes[i].ref == ref) return &ic->nodes[i];
+	uint32_t slot = ins_ref_hash(ref);
+	for (uint32_t probe = 0u; probe < INS_REF_HASH_SIZE; ++probe) {
+		uint32_t entry = ic->ref_hash[slot];
+		if (entry == 0u) return NULL;
+		InsNode *nd = &ic->nodes[entry - 1u];
+		if (nd->ref == ref) return nd;
+		slot = (slot + 1u) & INS_REF_HASH_MASK;
 	}
 	return NULL;
+}
+
+static void ins_sky_set_url(InsSkyInfo *sky, const char *prop_name, size_t prop_name_len, const char *sv, size_t slen) {
+	if (ins_eq_n(prop_name, prop_name_len, "SkyboxBk")) {
+		ins_copy_n(sky->bk, INS_SKY_URL_LEN, sv, slen);
+	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxDn")) {
+		ins_copy_n(sky->dn, INS_SKY_URL_LEN, sv, slen);
+	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxFt")) {
+		ins_copy_n(sky->ft, INS_SKY_URL_LEN, sv, slen);
+	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxLf")) {
+		ins_copy_n(sky->lf, INS_SKY_URL_LEN, sv, slen);
+	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxRt")) {
+		ins_copy_n(sky->rt, INS_SKY_URL_LEN, sv, slen);
+	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxUp")) {
+		ins_copy_n(sky->up, INS_SKY_URL_LEN, sv, slen);
+	} else if (ins_eq_n(prop_name, prop_name_len, "SunTextureId")) {
+		ins_copy_n(sky->sun, INS_SKY_URL_LEN, sv, slen);
+	} else if (ins_eq_n(prop_name, prop_name_len, "MoonTextureId")) {
+		ins_copy_n(sky->moon, INS_SKY_URL_LEN, sv, slen);
+	}
 }
 
 static bool ins_on_inst(void *ctx, uint32_t class_index, const char *class_name, size_t class_name_len, uint8_t format,
@@ -728,8 +783,9 @@ static bool ins_on_inst(void *ctx, uint32_t class_index, const char *class_name,
 			ic->truncated = 1u;
 			break;
 		}
-		init_node_defaults(&ic->nodes[ic->node_count], referents[i], class_name, class_name_len);
-		ic->node_count++;
+		uint32_t idx = ic->node_count++;
+		init_node_defaults(&ic->nodes[idx], referents[i], class_name, class_name_len);
+		ins_ref_hash_insert(ic, referents[i], idx);
 		added++;
 	}
 	InsClassEntry *ce = &ic->classes[ic->class_count++];
@@ -742,6 +798,38 @@ static bool ins_on_inst(void *ctx, uint32_t class_index, const char *class_name,
 
 static int ins_is_sane_float(float v) {
 	return (v == v) && (v >= -1.0e6f) && (v <= 1.0e6f);
+}
+
+static int quat_to_mat3(float qx, float qy, float qz, float qw, float m[9]) {
+	if (!ins_is_sane_float(qx) || !ins_is_sane_float(qy) || !ins_is_sane_float(qz) || !ins_is_sane_float(qw)) {
+		return 0;
+	}
+	double x = (double)qx;
+	double y = (double)qy;
+	double z = (double)qz;
+	double w = (double)qw;
+	double n2 = x * x + y * y + z * z + w * w;
+	if (n2 <= 1e-12) return 0;
+	double inv_n = 1.0 / ins_sqrt(n2);
+	x *= inv_n;
+	y *= inv_n;
+	z *= inv_n;
+	w *= inv_n;
+
+	double xx = x * x, yy = y * y, zz = z * z;
+	double xy = x * y, xz = x * z, yz = y * z;
+	double wx = w * x, wy = w * y, wz = w * z;
+
+	m[0] = (float)(1.0 - 2.0 * (yy + zz));
+	m[1] = (float)(2.0 * (xy - wz));
+	m[2] = (float)(2.0 * (xz + wy));
+	m[3] = (float)(2.0 * (xy + wz));
+	m[4] = (float)(1.0 - 2.0 * (xx + zz));
+	m[5] = (float)(2.0 * (yz - wx));
+	m[6] = (float)(2.0 * (xz - wy));
+	m[7] = (float)(2.0 * (yz + wx));
+	m[8] = (float)(1.0 - 2.0 * (xx + yy));
+	return 1;
 }
 
 static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, size_t prop_name_len,
@@ -762,23 +850,22 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 		if (ptype == 0x01u && rem >= 4u) {
 			uint32_t slen = read_u32_le(p);
 			if (slen <= rem - 4u) {
-				const char *sv = (const char *)(p + 4u);
-				if (ins_eq_n(prop_name, prop_name_len, "SkyboxBk")) {
-					ins_copy_n(ic->sky.bk, INS_SKY_URL_LEN, sv, slen);
-				} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxDn")) {
-					ins_copy_n(ic->sky.dn, INS_SKY_URL_LEN, sv, slen);
-				} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxFt")) {
-					ins_copy_n(ic->sky.ft, INS_SKY_URL_LEN, sv, slen);
-				} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxLf")) {
-					ins_copy_n(ic->sky.lf, INS_SKY_URL_LEN, sv, slen);
-				} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxRt")) {
-					ins_copy_n(ic->sky.rt, INS_SKY_URL_LEN, sv, slen);
-				} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxUp")) {
-					ins_copy_n(ic->sky.up, INS_SKY_URL_LEN, sv, slen);
-				} else if (ins_eq_n(prop_name, prop_name_len, "SunTextureId")) {
-					ins_copy_n(ic->sky.sun, INS_SKY_URL_LEN, sv, slen);
-				} else if (ins_eq_n(prop_name, prop_name_len, "MoonTextureId")) {
-					ins_copy_n(ic->sky.moon, INS_SKY_URL_LEN, sv, slen);
+				ins_sky_set_url(&ic->sky, prop_name, prop_name_len, (const char *)(p + 4u), slen);
+			}
+		} else if (ptype == 0x22u && rem >= (size_t)stride * 4u + 4u) {
+			/* Modern Roblox binary Content (0x22):
+			 * source_types(interleaved zigzag i32[stride]), uri_cnt(u32 LE),
+			 * uris(u32 len + bytes)[uri_cnt], objects, external_objects.
+			 */
+			int32_t stype0 = read_interleaved_i32_zigzag(p, stride, 0u);
+			size_t off = (size_t)stride * 4u;
+			uint32_t uri_cnt = read_u32_le(p + off);
+			off += 4u;
+			if (stype0 == 1 && uri_cnt > 0u && rem - off >= 4u) {
+				uint32_t slen = read_u32_le(p + off);
+				off += 4u;
+				if (slen <= rem - off) {
+					ins_sky_set_url(&ic->sky, prop_name, prop_name_len, (const char *)(p + off), slen);
 				}
 			}
 		} else if (ptype == 0x02u && rem >= 1u && ins_eq_n(prop_name, prop_name_len, "CelestialBodiesShown")) {
@@ -894,7 +981,7 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 				}
 			}
 		}
-	} else if (ptype == 0x10u && ins_eq_n(prop_name, prop_name_len, "CFrame")) {
+	} else if ((ptype == 0x10u || ptype == 0x11u) && ins_eq_n(prop_name, prop_name_len, "CFrame")) {
 		size_t off = 0u;
 		for (uint32_t i = 0u; i < stride; ++i) {
 			if (off >= rem) return true;
@@ -902,14 +989,26 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 			float m[9];
 			int has_mat = 0;
 			if (oid == 0u) {
-				if (rem - off < 36u) return true;
-				if (i < n) {
-					for (uint32_t k = 0u; k < 9u; ++k) {
-						memcpy(&m[k], p + off + k * 4u, 4u);
+				if (ptype == 0x10u) {
+					if (rem - off < 36u) return true;
+					if (i < n) {
+						for (uint32_t k = 0u; k < 9u; ++k) {
+							memcpy(&m[k], p + off + k * 4u, 4u);
+						}
+						has_mat = 1;
 					}
-					has_mat = 1;
+					off += 36u;
+				} else {
+					if (rem - off < 16u) return true;
+					if (i < n) {
+						float q[4];
+						for (uint32_t k = 0u; k < 4u; ++k) {
+							memcpy(&q[k], p + off + k * 4u, 4u);
+						}
+						has_mat = quat_to_mat3(q[0], q[1], q[2], q[3], m);
+					}
+					off += 16u;
 				}
-				off += 36u;
 			} else if (i < n) {
 				has_mat = orient_id_to_mat3(oid, m);
 			}
@@ -961,7 +1060,25 @@ static bool ins_on_prnt(void *ctx, uint8_t format, const int32_t *child_ids, con
 
 /* ---- XML RBXMX parser ---- */
 static int xml_is_ws(char c) {
-	return (c == ' ' || c == '\t' || c == '\r' || c == '\n');
+	return (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v');
+}
+
+static size_t skip_xml_bom_and_ws(const uint8_t *data, uint32_t len) {
+	size_t off = 0u;
+	size_t n = (size_t)len;
+	if (n >= 3u && data[0] == 0xEFu && data[1] == 0xBBu && data[2] == 0xBFu) {
+		off = 3u;
+	}
+	while (off < n && xml_is_ws((char)data[off])) {
+		off++;
+	}
+	return off;
+}
+
+static int is_xml_buffer(const uint8_t *data, uint32_t len) {
+	if (!data || len == 0u) return 0;
+	size_t off = skip_xml_bom_and_ws(data, len);
+	return (off < (size_t)len && data[off] == '<') ? 1 : 0;
 }
 
 static int xml_parse_float_range(const char *s, size_t len, float *out) {
@@ -1070,6 +1187,34 @@ static int xml_get_attr(const char *attrs, size_t attrs_len, const char *key, co
 	return 0;
 }
 
+static size_t xml_append_utf8(char *dst, size_t cap, size_t o, uint32_t cp) {
+	if (cp == 0u || (cp >= 0xD800u && cp <= 0xDFFFu) || cp > 0x10FFFFu) {
+		return o;
+	}
+	if (cp <= 0x7Fu) {
+		if (o + 1u < cap) dst[o++] = (char)cp;
+	} else if (cp <= 0x7FFu) {
+		if (o + 2u < cap) {
+			dst[o++] = (char)(0xC0u | (cp >> 6));
+			dst[o++] = (char)(0x80u | (cp & 0x3Fu));
+		}
+	} else if (cp <= 0xFFFFu) {
+		if (o + 3u < cap) {
+			dst[o++] = (char)(0xE0u | (cp >> 12));
+			dst[o++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+			dst[o++] = (char)(0x80u | (cp & 0x3Fu));
+		}
+	} else {
+		if (o + 4u < cap) {
+			dst[o++] = (char)(0xF0u | (cp >> 18));
+			dst[o++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+			dst[o++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+			dst[o++] = (char)(0x80u | (cp & 0x3Fu));
+		}
+	}
+	return o;
+}
+
 static size_t xml_unescape(char *dst, size_t cap, const char *src, size_t len) {
 	size_t o = 0u;
 	for (size_t i = 0u; i < len && o + 1u < cap;) {
@@ -1099,10 +1244,81 @@ static size_t xml_unescape(char *dst, size_t cap, const char *src, size_t len) {
 				i += 6u;
 				continue;
 			}
+			if (len - i >= 4u && src[i + 1u] == '#') {
+				size_t j = i + 2u;
+				int is_hex = 0;
+				if (j < len && (src[j] == 'x' || src[j] == 'X')) {
+					is_hex = 1;
+					j++;
+				}
+				uint32_t cp = 0u;
+				int digits = 0;
+				while (j < len && src[j] != ';') {
+					char c = src[j];
+					uint32_t d = 0u;
+					if (c >= '0' && c <= '9') {
+						d = (uint32_t)(c - '0');
+					} else if (is_hex && c >= 'a' && c <= 'f') {
+						d = (uint32_t)(c - 'a' + 10);
+					} else if (is_hex && c >= 'A' && c <= 'F') {
+						d = (uint32_t)(c - 'A' + 10);
+					} else {
+						digits = -1;
+						break;
+					}
+					if (cp <= 0x10FFFFu) {
+						cp = is_hex ? (cp * 16u + d) : (cp * 10u + d);
+					}
+					digits++;
+					j++;
+				}
+				if (digits > 0 && j < len && src[j] == ';' && cp > 0u && cp <= 0x10FFFFu &&
+				    !(cp >= 0xD800u && cp <= 0xDFFFu)) {
+					o = xml_append_utf8(dst, cap, o, cp);
+					i = j + 1u;
+					continue;
+				}
+			}
 		}
 		dst[o++] = src[i++];
 	}
 	dst[o] = '\0';
+	return o;
+}
+
+static size_t xml_read_text(const char *s, size_t n, size_t *pos, char *dst, size_t cap, int unescape) {
+	size_t o = 0u;
+	while (*pos < n) {
+		if (s[*pos] == '<') {
+			if (n - *pos >= 9u && memcmp(s + *pos, "<![CDATA[", 9u) == 0) {
+				*pos += 9u;
+				size_t cs = *pos;
+				while (n - *pos >= 3u && memcmp(s + *pos, "]]>", 3u) != 0) (*pos)++;
+				size_t clen = *pos - cs;
+				if (dst && cap > 0u && o + 1u < cap) {
+					size_t take = (clen < (cap - 1u - o)) ? clen : (cap - 1u - o);
+					if (take > 0u) memcpy(dst + o, s + cs, take);
+					o += take;
+				}
+				*pos = (n - *pos >= 3u) ? *pos + 3u : n;
+				continue;
+			}
+			break;
+		}
+		size_t ts = *pos;
+		while (*pos < n && s[*pos] != '<') (*pos)++;
+		size_t tlen = *pos - ts;
+		if (dst && cap > 0u && o + 1u < cap) {
+			if (unescape) {
+				o += xml_unescape(dst + o, cap - o, s + ts, tlen);
+			} else {
+				size_t take = (tlen < (cap - 1u - o)) ? tlen : (cap - 1u - o);
+				if (take > 0u) memcpy(dst + o, s + ts, take);
+				o += take;
+			}
+		}
+	}
+	if (dst && cap > 0u) dst[o] = '\0';
 	return o;
 }
 
@@ -1114,7 +1330,7 @@ static void xml_skip_to_tag_end(const char *s, size_t len, size_t *pos) {
 static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 	const char *s = (const char *)data;
 	size_t n = (size_t)len;
-	size_t pos = 0u;
+	size_t pos = skip_xml_bom_and_ws(data, len);
 
 	int32_t stack[INS_XML_DEPTH];
 	uint32_t depth = 0u;
@@ -1232,6 +1448,7 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 					idx = (int32_t)ic->node_count;
 					InsNode *nd = &ic->nodes[ic->node_count++];
 					init_node_defaults(nd, next_ref++, cls, cls_len);
+					ins_ref_hash_insert(ic, nd->ref, (uint32_t)idx);
 					if (strcmp(nd->class_name, "Sky") == 0) {
 						ic->sky.present = 1u;
 					}
@@ -1289,102 +1506,74 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 			}
 
 			if (self_close) continue;
-			/* Read simple text content up to next '<'. */
-			size_t vs = pos;
-			while (pos < n && s[pos] != '<') pos++;
-			size_t vlen = pos - vs;
-			const char *val = s + vs;
-
 			if (ins_eq_n(tag, tlen, "string") && ins_eq_n(pn, pn_len, "Name")) {
-				(void)xml_unescape(cur->name, INS_NAME_LEN, val, vlen);
+				(void)xml_read_text(s, n, &pos, cur->name, INS_NAME_LEN, 1);
 			} else if (strcmp(cur->class_name, "Sky") == 0 && ins_eq_n(tag, tlen, "string")) {
-				if (ins_eq_n(pn, pn_len, "SkyboxBk")) {
-					(void)xml_unescape(ic->sky.bk, INS_SKY_URL_LEN, val, vlen);
-				} else if (ins_eq_n(pn, pn_len, "SkyboxDn")) {
-					(void)xml_unescape(ic->sky.dn, INS_SKY_URL_LEN, val, vlen);
-				} else if (ins_eq_n(pn, pn_len, "SkyboxFt")) {
-					(void)xml_unescape(ic->sky.ft, INS_SKY_URL_LEN, val, vlen);
-				} else if (ins_eq_n(pn, pn_len, "SkyboxLf")) {
-					(void)xml_unescape(ic->sky.lf, INS_SKY_URL_LEN, val, vlen);
-				} else if (ins_eq_n(pn, pn_len, "SkyboxRt")) {
-					(void)xml_unescape(ic->sky.rt, INS_SKY_URL_LEN, val, vlen);
-				} else if (ins_eq_n(pn, pn_len, "SkyboxUp")) {
-					(void)xml_unescape(ic->sky.up, INS_SKY_URL_LEN, val, vlen);
-				} else if (ins_eq_n(pn, pn_len, "SunTextureId")) {
-					(void)xml_unescape(ic->sky.sun, INS_SKY_URL_LEN, val, vlen);
-				} else if (ins_eq_n(pn, pn_len, "MoonTextureId")) {
-					(void)xml_unescape(ic->sky.moon, INS_SKY_URL_LEN, val, vlen);
-				}
-			} else if (strcmp(cur->class_name, "Sky") == 0 && ins_eq_n(tag, tlen, "bool") &&
-			           ins_eq_n(pn, pn_len, "CelestialBodiesShown")) {
-				ic->sky.celestial_shown = (vlen >= 4u && memcmp(val, "true", 4u) == 0) ? 1u : 0u;
-			} else if (strcmp(cur->class_name, "Sky") == 0 && ins_eq_n(tag, tlen, "int") &&
-			           ins_eq_n(pn, pn_len, "StarCount")) {
-				uint32_t sc = 0u;
-				if (xml_parse_u32_range(val, vlen, &sc)) {
-					ic->sky.star_count = (int32_t)sc;
-				}
-			} else if (ins_eq_n(tag, tlen, "bool") && ins_eq_n(pn, pn_len, "Anchored")) {
-				cur->anchored = (vlen >= 4u && memcmp(val, "true", 4u) == 0) ? 1u : 0u;
-			} else if (ins_eq_n(tag, tlen, "bool") && ins_eq_n(pn, pn_len, "CanCollide")) {
-				cur->can_collide = (vlen >= 4u && memcmp(val, "true", 4u) == 0) ? 1u : 0u;
-			} else if (ins_eq_n(tag, tlen, "float") && ins_eq_n(pn, pn_len, "Transparency")) {
-				float tr = 0.0f;
-				if (xml_parse_float_range(val, vlen, &tr)) {
-					if (tr < 0.0f) tr = 0.0f;
-					if (tr > 1.0f) tr = 1.0f;
-					cur->transparency = tr;
-				}
-			} else if ((ins_eq_n(tag, tlen, "token") || ins_eq_n(tag, tlen, "int")) &&
-			           ins_eq_n(pn, pn_len, "Material")) {
-				uint32_t mid = 0u;
-				if (xml_parse_u32_range(val, vlen, &mid)) {
-					cur->material = material_id_to_name(mid);
-				}
-			} else if (ins_eq_n(tag, tlen, "int") && ins_eq_ci_n(pn, pn_len, "brickcolor")) {
-				uint32_t bc = 0u;
-				if (!cur->has_color && xml_parse_u32_range(val, vlen, &bc)) {
-					brickcolor_to_rgb((int32_t)bc, &cur->r, &cur->g, &cur->b);
-				}
-			} else if (ins_eq_n(tag, tlen, "Color3uint8") &&
-			           (ins_eq_n(pn, pn_len, "Color3uint8") || ins_eq_ci_n(pn, pn_len, "color"))) {
-				uint32_t argb = 0u;
-				if (xml_parse_u32_range(val, vlen, &argb)) {
-					cur->r = (uint8_t)((argb >> 16) & 0xFFu);
-					cur->g = (uint8_t)((argb >> 8) & 0xFFu);
-					cur->b = (uint8_t)(argb & 0xFFu);
-					cur->has_color = 1u;
+				char url_buf[INS_SKY_URL_LEN];
+				size_t ulen = xml_read_text(s, n, &pos, url_buf, INS_SKY_URL_LEN, 1);
+				ins_sky_set_url(&ic->sky, pn, pn_len, url_buf, ulen);
+			} else {
+				char val_buf[64];
+				size_t vlen = xml_read_text(s, n, &pos, val_buf, sizeof(val_buf), 1);
+				const char *val = val_buf;
+				if (strcmp(cur->class_name, "Sky") == 0 && ins_eq_n(tag, tlen, "bool") &&
+				    ins_eq_n(pn, pn_len, "CelestialBodiesShown")) {
+					ic->sky.celestial_shown = (vlen >= 4u && memcmp(val, "true", 4u) == 0) ? 1u : 0u;
+				} else if (strcmp(cur->class_name, "Sky") == 0 && ins_eq_n(tag, tlen, "int") &&
+				           ins_eq_n(pn, pn_len, "StarCount")) {
+					uint32_t sc = 0u;
+					if (xml_parse_u32_range(val, vlen, &sc)) {
+						ic->sky.star_count = (int32_t)sc;
+					}
+				} else if (ins_eq_n(tag, tlen, "bool") && ins_eq_n(pn, pn_len, "Anchored")) {
+					cur->anchored = (vlen >= 4u && memcmp(val, "true", 4u) == 0) ? 1u : 0u;
+				} else if (ins_eq_n(tag, tlen, "bool") && ins_eq_n(pn, pn_len, "CanCollide")) {
+					cur->can_collide = (vlen >= 4u && memcmp(val, "true", 4u) == 0) ? 1u : 0u;
+				} else if (ins_eq_n(tag, tlen, "float") && ins_eq_n(pn, pn_len, "Transparency")) {
+					float tr = 0.0f;
+					if (xml_parse_float_range(val, vlen, &tr)) {
+						if (tr < 0.0f) tr = 0.0f;
+						if (tr > 1.0f) tr = 1.0f;
+						cur->transparency = tr;
+					}
+				} else if ((ins_eq_n(tag, tlen, "token") || ins_eq_n(tag, tlen, "int")) &&
+				           ins_eq_n(pn, pn_len, "Material")) {
+					uint32_t mid = 0u;
+					if (xml_parse_u32_range(val, vlen, &mid)) {
+						cur->material = material_id_to_name(mid);
+					}
+				} else if (ins_eq_n(tag, tlen, "int") && ins_eq_ci_n(pn, pn_len, "brickcolor")) {
+					uint32_t bc = 0u;
+					if (!cur->has_color && xml_parse_u32_range(val, vlen, &bc)) {
+						brickcolor_to_rgb((int32_t)bc, &cur->r, &cur->g, &cur->b);
+					}
+				} else if (ins_eq_n(tag, tlen, "Color3uint8") &&
+				           (ins_eq_n(pn, pn_len, "Color3uint8") || ins_eq_ci_n(pn, pn_len, "color"))) {
+					uint32_t argb = 0u;
+					if (xml_parse_u32_range(val, vlen, &argb)) {
+						cur->r = (uint8_t)((argb >> 16) & 0xFFu);
+						cur->g = (uint8_t)((argb >> 8) & 0xFFu);
+						cur->b = (uint8_t)(argb & 0xFFu);
+						cur->has_color = 1u;
+					}
 				}
 			}
 		} else {
 			if (self_close) continue;
-			size_t vs = pos;
-			while (pos < n && s[pos] != '<') pos++;
-			size_t vlen = pos - vs;
 			if (strcmp(prop_tag, "Content") == 0) {
 				if (strcmp(cur->class_name, "Sky") == 0 && ins_eq_n(tag, tlen, "url")) {
-					if (strcmp(prop_name, "SkyboxBk") == 0) {
-						(void)xml_unescape(ic->sky.bk, INS_SKY_URL_LEN, s + vs, vlen);
-					} else if (strcmp(prop_name, "SkyboxDn") == 0) {
-						(void)xml_unescape(ic->sky.dn, INS_SKY_URL_LEN, s + vs, vlen);
-					} else if (strcmp(prop_name, "SkyboxFt") == 0) {
-						(void)xml_unescape(ic->sky.ft, INS_SKY_URL_LEN, s + vs, vlen);
-					} else if (strcmp(prop_name, "SkyboxLf") == 0) {
-						(void)xml_unescape(ic->sky.lf, INS_SKY_URL_LEN, s + vs, vlen);
-					} else if (strcmp(prop_name, "SkyboxRt") == 0) {
-						(void)xml_unescape(ic->sky.rt, INS_SKY_URL_LEN, s + vs, vlen);
-					} else if (strcmp(prop_name, "SkyboxUp") == 0) {
-						(void)xml_unescape(ic->sky.up, INS_SKY_URL_LEN, s + vs, vlen);
-					} else if (strcmp(prop_name, "SunTextureId") == 0) {
-						(void)xml_unescape(ic->sky.sun, INS_SKY_URL_LEN, s + vs, vlen);
-					} else if (strcmp(prop_name, "MoonTextureId") == 0) {
-						(void)xml_unescape(ic->sky.moon, INS_SKY_URL_LEN, s + vs, vlen);
-					}
+					char url_buf[INS_SKY_URL_LEN];
+					size_t ulen = xml_read_text(s, n, &pos, url_buf, INS_SKY_URL_LEN, 1);
+					ins_sky_set_url(&ic->sky, prop_name, strlen(prop_name), url_buf, ulen);
+				} else {
+					(void)xml_read_text(s, n, &pos, NULL, 0u, 0);
 				}
 				continue;
 			}
+			char val_buf[64];
+			size_t vlen = xml_read_text(s, n, &pos, val_buf, sizeof(val_buf), 1);
 			float fv = 0.0f;
-			if (!xml_parse_float_range(s + vs, vlen, &fv)) continue;
+			if (!xml_parse_float_range(val_buf, vlen, &fv)) continue;
 			if (ins_eq_n(tag, tlen, "X")) {
 				vec_x = fv;
 				saw_x = 1;
@@ -1478,7 +1667,7 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 			rbx_wasm_host_set_last_error(err.has_error ? err.message : "Failed to parse binary RBXM");
 			return 0u;
 		}
-	} else if (data[0] == '<') {
+	} else if (is_xml_buffer(data, len)) {
 		if (!parse_rbxmx(&g_ins, data, len)) {
 			rbx_wasm_host_set_last_error("No instances found in RBXMX");
 			return 0u;
@@ -1700,7 +1889,7 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 		if (!hw_serializer_binary_deserialize(&stream, &cb, &err)) {
 			return 0u;
 		}
-	} else if (data[0] == '<') {
+	} else if (is_xml_buffer(data, len)) {
 		if (!parse_rbxmx(&g_ins, data, len)) {
 			return 0u;
 		}

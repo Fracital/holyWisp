@@ -1,13 +1,22 @@
 import {
+  ROBLOX_SERVICES,
   analyzeLuau,
   getHoverDoc,
   getLspCompletions,
   getSignatureHelp,
+  toLuauDiagnosticSpans,
 } from './studio-lsp.ts';
-import type { LuauDiagnostic } from './studio-lsp.ts';
+import type { LuauDiagnostic, LuauDiagnosticSpan } from './studio-lsp.ts';
 
-export { analyzeLuau, getHoverDoc, getLspCompletions, getSignatureHelp };
-export type { LuauDiagnostic };
+export {
+  ROBLOX_SERVICES,
+  analyzeLuau,
+  getHoverDoc,
+  getLspCompletions,
+  getSignatureHelp,
+  toLuauDiagnosticSpans,
+};
+export type { LuauDiagnostic, LuauDiagnosticSpan };
 
 export interface LuauToken {
   text: string;
@@ -211,11 +220,61 @@ function scanLongBracketClose(code: string, pos: number, eqCount: number): numbe
 }
 
 /**
+ * Scans a Luau backtick interpolated string segment.
+ * When `isOpening` is true, `start` points to the opening `` ` `` which is
+ * consumed as part of the string literal rather than closing it.
+ * Emits a `tok-str` token for the string text. If an unescaped `{` is hit,
+ * emits `{` as `tok-op` and returns `{ nextPos, enteredInterp: true }`.
+ */
+function scanInterpStringSegment(
+  code: string,
+  start: number,
+  isOpening: boolean,
+  tokens: LuauToken[],
+): { nextPos: number; enteredInterp: boolean } {
+  const len = code.length;
+  let i = isOpening ? start + 1 : start;
+  while (i < len) {
+    const c = code.charCodeAt(i);
+    if (c === 92) {
+      if (i + 1 < len) {
+        if (code.charCodeAt(i + 1) === 13 && i + 2 < len && code.charCodeAt(i + 2) === 10) {
+          i += 3;
+        } else {
+          i += 2;
+        }
+      } else {
+        i++;
+      }
+    } else if (c === 123) {
+      if (i > start) {
+        tokens.push({ text: code.slice(start, i), cls: 'tok-str' });
+      }
+      tokens.push({ text: '{', cls: 'tok-op' });
+      return { nextPos: i + 1, enteredInterp: true };
+    } else if (c === 96) {
+      i++;
+      tokens.push({ text: code.slice(start, i), cls: 'tok-str' });
+      return { nextPos: i, enteredInterp: false };
+    } else if (c === 10 || c === 13) {
+      break;
+    } else {
+      i++;
+    }
+  }
+  if (i > start) {
+    tokens.push({ text: code.slice(start, i), cls: 'tok-str' });
+  }
+  return { nextPos: i, enteredInterp: false };
+}
+
+/**
  * Tokenizes Luau source code in a single linear pass.
  * The concatenation of all returned token `text` fields equals `code` exactly.
  */
 export function luauTokens(code: string): LuauToken[] {
   const tokens: LuauToken[] = [];
+  const interpStack: number[] = [];
   const len = code.length;
   let i = 0;
   let prevIdent = '';
@@ -295,8 +354,19 @@ export function luauTokens(code: string): LuauToken[] {
       }
     }
 
-    // 5. Quoted strings (`"..."`, `'...'`) and interpolated strings (`` `...` ``)
-    if (ch === 34 || ch === 39 || ch === 96) {
+    // 5. Quoted strings (`"..."`, `'...'`) and interpolated strings (`` `...{expr}...` ``)
+    if (ch === 96) {
+      const seg = scanInterpStringSegment(code, i, true, tokens);
+      i = seg.nextPos;
+      if (seg.enteredInterp) {
+        interpStack.push(0);
+      }
+      prevIdent = '';
+      prevSep = '';
+      continue;
+    }
+
+    if (ch === 34 || ch === 39) {
       const start = i;
       const quote = ch;
       i++;
@@ -452,6 +522,26 @@ export function luauTokens(code: string): LuauToken[] {
 
       const op = code.slice(start, i);
       tokens.push({ text: op, cls: 'tok-op' });
+      if (interpStack.length > 0) {
+        const topIdx = interpStack.length - 1;
+        if (op === '{') {
+          interpStack[topIdx]++;
+        } else if (op === '}') {
+          if (interpStack[topIdx] > 0) {
+            interpStack[topIdx]--;
+          } else {
+            interpStack.pop();
+            const resumed = scanInterpStringSegment(code, i, false, tokens);
+            i = resumed.nextPos;
+            if (resumed.enteredInterp) {
+              interpStack.push(0);
+            }
+            prevIdent = '';
+            prevSep = '';
+            continue;
+          }
+        }
+      }
       if (op === '.' || op === ':') {
         prevSep = op;
       } else {
@@ -667,26 +757,6 @@ export interface LuauCompletionItem {
   kind: 'keyword' | 'global' | 'service' | 'snippet' | 'ident';
   detail?: string;
 }
-
-const ROBLOX_SERVICES: readonly string[] = [
-  'Workspace',
-  'Players',
-  'Lighting',
-  'ReplicatedStorage',
-  'ServerScriptService',
-  'ServerStorage',
-  'StarterGui',
-  'StarterPack',
-  'StarterPlayer',
-  'SoundService',
-  'TweenService',
-  'UserInputService',
-  'RunService',
-  'HttpService',
-  'DataStoreService',
-  'Debris',
-  'CollectionService',
-];
 
 const COMPLETION_KIND_RANK: Record<LuauCompletionItem['kind'], number> = {
   service: 0,
