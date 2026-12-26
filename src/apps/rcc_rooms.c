@@ -10767,6 +10767,7 @@ static int room_append_detail_json(const rcc_rooms_state *st, hw_buf *b, const r
 		if (json_append(b, tmp) != 0) return -1;
 	}
 	if (json_append(b, ",\"players\":[") != 0) return -1;
+	uint64_t now_m = now_us(CLOCK_MONOTONIC);
 	int first = 1;
 	for (uint32_t ci = 0; ci < r->slab.max_chunks; ci++) {
 		if (!r->slab.chunks[ci]) continue;
@@ -10782,12 +10783,21 @@ static int room_append_detail_json(const rcc_rooms_state *st, hw_buf *b, const r
 					(void)player_cache_get_locked(st, s->account_id, uname, dname, host);
 				}
 				const char *tname = rcc_tool_kind_name(s->equipped_tool_kind);
+				int moving = (s->last_move_us > 0 && now_m >= s->last_move_us && (now_m - s->last_move_us) < 250000ULL)
+				                 ? 1
+				                 : 0;
+				int forcefield = (s->has_forcefield && now_m < s->forcefield_until_us) ? 1 : 0;
+				int sword_swing = (now_m < s->sword_swing_until_us) ? 1 : 0;
 				if (!first && hw_buf_append_u8(b, ',') != 0) return -1;
 				snprintf(tmp, sizeof(tmp), "{\"userId\":%lld,\"username\":", (long long)s->account_id);
 				if (json_append(b, tmp) != 0 || json_append_escaped(b, uname) != 0) return -1;
 				snprintf(tmp, sizeof(tmp),
-				         ",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"equippedTool\":", (double)safe_json_f32(s->last_pos[0]),
-				         (double)safe_json_f32(s->last_pos[1]), (double)safe_json_f32(s->last_pos[2]));
+				         ",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"yaw\":%.4f,\"walkPhase\":%.4f,"
+				         "\"moving\":%s,\"forceField\":%s,\"swordSwing\":%s,\"health\":%.2f,\"equippedTool\":",
+				         (double)safe_json_f32(s->last_pos[0]), (double)safe_json_f32(s->last_pos[1]),
+				         (double)safe_json_f32(s->last_pos[2]), (double)safe_json_f32(s->last_yaw),
+				         (double)safe_json_f32(s->walk_phase), moving ? "true" : "false", forcefield ? "true" : "false",
+				         sword_swing ? "true" : "false", (double)safe_json_f32(s->health));
 				if (json_append(b, tmp) != 0 || json_append_escaped(b, tname) != 0) return -1;
 				if (hw_buf_append_u8(b, '}') != 0) return -1;
 				first = 0;

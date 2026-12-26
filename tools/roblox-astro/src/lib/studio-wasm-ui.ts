@@ -1257,6 +1257,11 @@ export function bootStudioWasmUi(): void {
     y: number;
     z: number;
     yaw?: number;
+    walkPhase?: number;
+    moving?: boolean;
+    forceField?: boolean;
+    swordSwing?: boolean;
+    health?: number;
     equippedTool: string;
     isProvisional?: boolean;
   }
@@ -1298,11 +1303,31 @@ export function bootStudioWasmUi(): void {
     ty: number;
     tz: number;
     tyaw: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    speed: number;
+    walkPhase: number;
+    moving: boolean;
+    airborne: boolean;
+    lastUpdateTs: number;
+    lastTs: number;
+  }
+  interface LiveDynPartInterp {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    tx: number;
+    ty: number;
+    tz: number;
+    tyaw: number;
     lastTs: number;
   }
   let livePlayers: LivePlayer[] = [];
   let liveDynParts: LiveDynPart[] = [];
   const livePlayerInterpMap = new Map<string, LivePlayerInterp>();
+  const liveDynPartInterpMap = new Map<number, LiveDynPartInterp>();
   const avatarAppearanceCache = new Map<string, ResolvedAvatarAppearance>();
   const avatarAppearanceInflight = new Set<string>();
   const appliedAvatarPartIds = new Set<number>();
@@ -2117,6 +2142,71 @@ export function bootStudioWasmUi(): void {
     return `l:${lp.label}`;
   }
 
+  function matchBodyPackageKey(raw: string): keyof typeof BODY_PACKAGE_SPECS | null {
+    const s = raw.trim().toLowerCase();
+    if (!s) return null;
+    if (s === 'woman' || /\bwoman\b/.test(s)) return 'woman';
+    if (s === 'roblox-girl' || /roblox[\s-]*girl/.test(s)) return 'roblox-girl';
+    if (s === 'robloxian-2-0' || /robloxian[\s-]*2\.?0/.test(s)) return 'robloxian-2-0';
+    if (s === 'boy' || /\bboy\b/.test(s)) return 'boy';
+    if (s === 'man' || /\bman\b/.test(s)) return 'man';
+    return null;
+  }
+
+  function applyPackageEntryToAppearance(
+    parsed: ResolvedAvatarAppearance,
+    entry: unknown,
+  ): void {
+    const applyPkg = (pkgKey: keyof typeof BODY_PACKAGE_SPECS | null) => {
+      if (!pkgKey) return;
+      const pkg = BODY_PACKAGE_SPECS[pkgKey];
+      if (!pkg) return;
+      if (pkg.head && !parsed.headMeshId) parsed.headMeshId = pkg.head;
+      if (pkg.torso && !parsed.torsoMeshId) parsed.torsoMeshId = pkg.torso;
+      if (pkg.leftArm && !parsed.leftArmMeshId) parsed.leftArmMeshId = pkg.leftArm;
+      if (pkg.rightArm && !parsed.rightArmMeshId) parsed.rightArmMeshId = pkg.rightArm;
+      if (pkg.leftLeg && !parsed.leftLegMeshId) parsed.leftLegMeshId = pkg.leftLeg;
+      if (pkg.rightLeg && !parsed.rightLegMeshId) parsed.rightLegMeshId = pkg.rightLeg;
+    };
+    const applyId = (sid: number) => {
+      if (!Number.isFinite(sid) || sid <= 0) return;
+      const slot = BODY_PART_ID_TO_SLOT[sid];
+      if (!slot) return;
+      if (slot === 'head' && !parsed.headMeshId) parsed.headMeshId = sid;
+      else if (slot === 'torso' && !parsed.torsoMeshId) parsed.torsoMeshId = sid;
+      else if (slot === 'leftArm' && !parsed.leftArmMeshId) parsed.leftArmMeshId = sid;
+      else if (slot === 'rightArm' && !parsed.rightArmMeshId) parsed.rightArmMeshId = sid;
+      else if (slot === 'leftLeg' && !parsed.leftLegMeshId) parsed.leftLegMeshId = sid;
+      else if (slot === 'rightLeg' && !parsed.rightLegMeshId) parsed.rightLegMeshId = sid;
+    };
+    if (typeof entry === 'string') {
+      applyPkg(matchBodyPackageKey(entry));
+      const num = Number(entry);
+      if (Number.isFinite(num) && num > 0) applyId(num);
+      return;
+    }
+    if (!entry || typeof entry !== 'object') return;
+    const obj = entry as Record<string, unknown>;
+    applyId(Number(obj.id ?? obj.assetId ?? 0));
+    const candidates = [obj.itemKey, obj.name, obj.title, obj.slug];
+    for (const c of candidates) {
+      if (typeof c === 'string') applyPkg(matchBodyPackageKey(c));
+    }
+    const numId = Number(obj.id ?? obj.assetId ?? 0);
+    const cat = String(obj.category || obj.assetType || '').toLowerCase();
+    if (numId > 0) {
+      if (!parsed.shirtId && cat.includes('shirt') && !cat.includes('t-shirt') && !cat.includes('tshirt')) {
+        parsed.shirtId = numId;
+      } else if (!parsed.pantsId && cat.includes('pant')) {
+        parsed.pantsId = numId;
+      } else if (!parsed.tshirtId && (cat.includes('t-shirt') || cat.includes('tshirt'))) {
+        parsed.tshirtId = numId;
+      } else if (!parsed.faceId && cat.includes('face')) {
+        parsed.faceId = numId;
+      }
+    }
+  }
+
   function ensureAvatarAppearance(lp: LivePlayer): ResolvedAvatarAppearance | null {
     const key = avatarCacheKeyForPlayer(lp);
     const cached = avatarAppearanceCache.get(key);
@@ -2151,64 +2241,81 @@ export function bootStudioWasmUi(): void {
         }
         if (data) {
           const parsed = parseAvatarAppearancePayload(key, data);
-          const hasAnyBodyMesh = Boolean(
-            parsed.torsoMeshId || parsed.leftArmMeshId || parsed.rightArmMeshId || parsed.leftLegMeshId || parsed.rightLegMeshId,
-          );
-          if (!hasAnyBodyMesh && isSelf) {
+          const hasAllBodyMeshes = () =>
+            Boolean(
+              parsed.torsoMeshId &&
+                parsed.leftArmMeshId &&
+                parsed.rightArmMeshId &&
+                parsed.leftLegMeshId &&
+                parsed.rightLegMeshId,
+            );
+          const enrichUrls: string[] = [];
+          if (authenticatedUserId > 0 && isSelf) enrichUrls.push('/roblox/avatar/me');
+          if (isSelf) enrichUrls.push('/v1/avatar');
+          if (uid > 0) enrichUrls.push(`/roblox/avatar/users/${encodeURIComponent(String(uid))}`);
+          for (const url of enrichUrls) {
+            if (hasAllBodyMeshes()) break;
             try {
-              const selfResp = await fetch('/v1/avatar', {
+              const eResp = await fetch(url, {
                 credentials: 'include',
                 headers: { Accept: 'application/json' },
               });
-              if (selfResp.ok) {
-                const selfJson = (await selfResp.json().catch(() => null)) as Record<string, unknown> | null;
-                const selfAssets = Array.isArray(selfJson?.assets) ? selfJson.assets : [];
-                for (const sa of selfAssets) {
-                  if (!sa || typeof sa !== 'object') continue;
-                  const sObj = sa as Record<string, unknown>;
-                  const sid = Number(sObj.id ?? sObj.assetId ?? 0);
-                  const sName = String(sObj.name || '');
-                  const slot = BODY_PART_ID_TO_SLOT[sid];
-                  if (slot) {
-                    if (slot === 'torso' && !parsed.torsoMeshId) parsed.torsoMeshId = sid;
-                    else if (slot === 'leftArm' && !parsed.leftArmMeshId) parsed.leftArmMeshId = sid;
-                    else if (slot === 'rightArm' && !parsed.rightArmMeshId) parsed.rightArmMeshId = sid;
-                    else if (slot === 'leftLeg' && !parsed.leftLegMeshId) parsed.leftLegMeshId = sid;
-                    else if (slot === 'rightLeg' && !parsed.rightLegMeshId) parsed.rightLegMeshId = sid;
-                  }
-                  const matchPkg =
-                    /\bwoman\b/i.test(sName) ? BODY_PACKAGE_SPECS.woman :
-                    /roblox\s*girl/i.test(sName) ? BODY_PACKAGE_SPECS['roblox-girl'] :
-                    /robloxian\s*2\.?0/i.test(sName) ? BODY_PACKAGE_SPECS['robloxian-2-0'] :
-                    /\bboy\b/i.test(sName) ? BODY_PACKAGE_SPECS.boy :
-                    /\bman\b/i.test(sName) ? BODY_PACKAGE_SPECS.man : null;
-                  if (matchPkg) {
-                    if (matchPkg.torso && !parsed.torsoMeshId) parsed.torsoMeshId = matchPkg.torso;
-                    if (matchPkg.leftArm && !parsed.leftArmMeshId) parsed.leftArmMeshId = matchPkg.leftArm;
-                    if (matchPkg.rightArm && !parsed.rightArmMeshId) parsed.rightArmMeshId = matchPkg.rightArm;
-                    if (matchPkg.leftLeg && !parsed.leftLegMeshId) parsed.leftLegMeshId = matchPkg.leftLeg;
-                    if (matchPkg.rightLeg && !parsed.rightLegMeshId) parsed.rightLegMeshId = matchPkg.rightLeg;
-                  }
-                }
-                const assignedBodyIds = new Set(
-                  [
-                    parsed.headMeshId,
-                    parsed.torsoMeshId,
-                    parsed.leftArmMeshId,
-                    parsed.rightArmMeshId,
-                    parsed.leftLegMeshId,
-                    parsed.rightLegMeshId,
-                  ].filter((id) => id > 0),
-                );
-                if (assignedBodyIds.size > 0) {
-                  parsed.accessories = parsed.accessories.filter(
-                    (acc) => !assignedBodyIds.has(acc.assetId) && !BODY_PART_ID_TO_SLOT[acc.assetId],
-                  );
-                }
-              }
+              if (!eResp.ok) continue;
+              const eJson = (await eResp.json().catch(() => null)) as Record<string, unknown> | null;
+              if (!eJson || typeof eJson !== 'object') continue;
+              const nestedAvatar =
+                eJson.avatar && typeof eJson.avatar === 'object'
+                  ? (eJson.avatar as Record<string, unknown>)
+                  : eJson;
+              const wearingList = Array.isArray(nestedAvatar.wearing)
+                ? nestedAvatar.wearing
+                : Array.isArray(eJson.wearing)
+                  ? eJson.wearing
+                  : [];
+              for (const w of wearingList) applyPackageEntryToAppearance(parsed, w);
+              const assetsList = Array.isArray(nestedAvatar.assets)
+                ? nestedAvatar.assets
+                : Array.isArray(eJson.assets)
+                  ? eJson.assets
+                  : [];
+              for (const sa of assetsList) applyPackageEntryToAppearance(parsed, sa);
             } catch {
-              // ignore optional /v1/avatar package enrichment error
+              // ignore optional package enrichment error
             }
+          }
+          if (
+            !parsed.torsoMeshId &&
+            !parsed.leftArmMeshId &&
+            !parsed.rightArmMeshId &&
+            !parsed.leftLegMeshId &&
+            !parsed.rightLegMeshId
+          ) {
+            const hasWomanStarter =
+              parsed.accessories.some((a) => a.assetId === 62234425 || a.assetId === 62724852) ||
+              parsed.shirtId === 144076436;
+            const hasManStarter =
+              parsed.accessories.some((a) => a.assetId === 63690008) ||
+              parsed.shirtId === 144076358;
+            if (hasWomanStarter) {
+              applyPackageEntryToAppearance(parsed, 'woman');
+            } else if (hasManStarter) {
+              applyPackageEntryToAppearance(parsed, 'man');
+            }
+          }
+          const assignedBodyIds = new Set(
+            [
+              parsed.headMeshId,
+              parsed.torsoMeshId,
+              parsed.leftArmMeshId,
+              parsed.rightArmMeshId,
+              parsed.leftLegMeshId,
+              parsed.rightLegMeshId,
+            ].filter((id) => id > 0),
+          );
+          if (assignedBodyIds.size > 0) {
+            parsed.accessories = parsed.accessories.filter(
+              (acc) => !assignedBodyIds.has(acc.assetId) && !BODY_PART_ID_TO_SLOT[acc.assetId],
+            );
           }
           avatarAppearanceCache.set(key, parsed);
           viewportDirty = true;
@@ -2239,29 +2346,98 @@ export function bootStudioWasmUi(): void {
       const lp = players[i];
       const key = resolveLivePlayerStableKey(lp, i);
       activeKeys.add(key);
-      const yaw = Number.isFinite(lp.yaw ?? 0) ? (lp.yaw ?? 0) : 0;
+      const hasYaw = lp.yaw !== undefined && Number.isFinite(lp.yaw);
+      const incomingYaw = hasYaw ? (lp.yaw as number) : 0;
       const cur = livePlayerInterpMap.get(key);
       if (!cur) {
         livePlayerInterpMap.set(key, {
           x: lp.x,
           y: lp.y,
           z: lp.z,
-          yaw,
+          yaw: incomingYaw,
           tx: lp.x,
           ty: lp.y,
           tz: lp.z,
-          tyaw: yaw,
+          tyaw: incomingYaw,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          speed: 0,
+          walkPhase: lp.walkPhase !== undefined && Number.isFinite(lp.walkPhase) ? lp.walkPhase : 0,
+          moving: Boolean(lp.moving),
+          airborne: false,
+          lastUpdateTs: now,
           lastTs: now,
         });
       } else {
+        const dt = Math.max(0.016, Math.min(0.5, (now - cur.lastUpdateTs) / 1000));
+        const dx = lp.x - cur.tx;
+        const dy = lp.y - cur.ty;
+        const dz = lp.z - cur.tz;
+        const horizDist = Math.hypot(dx, dz);
+        if (horizDist < 40 && Math.abs(dy) < 40) {
+          cur.vx = dx / dt;
+          cur.vy = dy / dt;
+          cur.vz = dz / dt;
+          const instSpeed = Math.hypot(cur.vx, cur.vz);
+          cur.speed = cur.speed * 0.35 + instSpeed * 0.65;
+          cur.airborne = Math.abs(cur.vy) > 1.8;
+        } else {
+          cur.vx = 0;
+          cur.vy = 0;
+          cur.vz = 0;
+          cur.speed = 0;
+          cur.airborne = false;
+        }
+        cur.moving = Boolean(lp.moving) || cur.speed > 0.35;
+        if (lp.walkPhase !== undefined && Number.isFinite(lp.walkPhase)) {
+          cur.walkPhase = lp.walkPhase;
+        }
         cur.tx = lp.x;
         cur.ty = lp.y;
         cur.tz = lp.z;
-        cur.tyaw = yaw;
+        if (hasYaw && (Math.abs(incomingYaw) > 1e-4 || horizDist <= 0.04)) {
+          cur.tyaw = incomingYaw;
+        } else if (horizDist > 0.04) {
+          cur.tyaw = Math.atan2(-dx, -dz);
+        }
+        cur.lastUpdateTs = now;
       }
     }
     for (const k of livePlayerInterpMap.keys()) {
       if (!activeKeys.has(k)) livePlayerInterpMap.delete(k);
+    }
+  }
+
+  function syncLiveDynPartInterpTargets(parts: LiveDynPart[]): void {
+    const now = performance.now();
+    const activeIds = new Set<number>();
+    for (let i = 0; i < parts.length; i++) {
+      const dp = parts[i];
+      activeIds.add(dp.id);
+      const yaw = dp.yaw !== undefined && Number.isFinite(dp.yaw) ? dp.yaw : 0;
+      const cur = liveDynPartInterpMap.get(dp.id);
+      if (!cur) {
+        liveDynPartInterpMap.set(dp.id, {
+          x: dp.x,
+          y: dp.y,
+          z: dp.z,
+          yaw,
+          tx: dp.x,
+          ty: dp.y,
+          tz: dp.z,
+          tyaw: yaw,
+          lastTs: now,
+        });
+      } else {
+        cur.tx = dp.x;
+        cur.ty = dp.y;
+        cur.tz = dp.z;
+        cur.tyaw = yaw;
+      }
+    }
+    for (const id of liveDynPartInterpMap.keys()) {
+      if (!activeIds.has(id)) liveDynPartInterpMap.delete(id);
     }
   }
 
@@ -2275,7 +2451,7 @@ export function bootStudioWasmUi(): void {
       const dy = interp.ty - interp.y;
       const dz = interp.tz - interp.z;
       const dyaw = shortestAngleDelta(interp.yaw, interp.tyaw);
-      if (Math.abs(dx) > 0.005 || Math.abs(dy) > 0.005 || Math.abs(dz) > 0.005 || Math.abs(dyaw) > 0.003) {
+      if (Math.abs(dx) > 0.003 || Math.abs(dy) > 0.003 || Math.abs(dz) > 0.003 || Math.abs(dyaw) > 0.002) {
         interp.x += dx * alpha;
         interp.y += dy * alpha;
         interp.z += dz * alpha;
@@ -2287,17 +2463,73 @@ export function bootStudioWasmUi(): void {
         interp.z = interp.tz;
         interp.yaw = interp.tyaw;
       }
+      if (nowTs - interp.lastUpdateTs > 260) {
+        interp.speed *= Math.exp(-8 * dt);
+        if (interp.speed < 0.1) {
+          interp.speed = 0;
+          interp.moving = false;
+        }
+        interp.vy *= Math.exp(-6 * dt);
+        if (Math.abs(interp.vy) < 0.5) interp.airborne = false;
+      }
+      if (interp.moving && interp.speed > 0.25) {
+        interp.walkPhase += Math.min(24, interp.speed) * dt * 0.72;
+        if (interp.walkPhase > Math.PI * 200) interp.walkPhase -= Math.PI * 200;
+        moving = true;
+      }
+    }
+    for (const dp of liveDynPartInterpMap.values()) {
+      const dt = Math.min(0.1, Math.max(0.001, (nowTs - dp.lastTs) / 1000));
+      dp.lastTs = nowTs;
+      const alpha = 1 - Math.exp(-18 * dt);
+      const dx = dp.tx - dp.x;
+      const dy = dp.ty - dp.y;
+      const dz = dp.tz - dp.z;
+      const dyaw = shortestAngleDelta(dp.yaw, dp.tyaw);
+      if (Math.abs(dx) > 0.003 || Math.abs(dy) > 0.003 || Math.abs(dz) > 0.003 || Math.abs(dyaw) > 0.002) {
+        dp.x += dx * alpha;
+        dp.y += dy * alpha;
+        dp.z += dz * alpha;
+        dp.yaw += dyaw * alpha;
+        moving = true;
+      } else {
+        dp.x = dp.tx;
+        dp.y = dp.ty;
+        dp.z = dp.tz;
+        dp.yaw = dp.tyaw;
+      }
     }
     return moving;
   }
 
-  function getInterpolatedLivePlayer(lp: LivePlayer, idx: number): { x: number; y: number; z: number; yaw: number } {
+  function getInterpolatedLivePlayer(
+    lp: LivePlayer,
+    idx: number,
+  ): { x: number; y: number; z: number; yaw: number; speed: number; walkPhase: number; moving: boolean; airborne: boolean } {
     const key = resolveLivePlayerStableKey(lp, idx);
     const interp = livePlayerInterpMap.get(key);
     if (interp) {
-      return { x: interp.x, y: interp.y, z: interp.z, yaw: interp.yaw };
+      return {
+        x: interp.x,
+        y: interp.y,
+        z: interp.z,
+        yaw: interp.yaw,
+        speed: interp.speed,
+        walkPhase: interp.walkPhase,
+        moving: interp.moving,
+        airborne: interp.airborne,
+      };
     }
-    return { x: lp.x, y: lp.y, z: lp.z, yaw: lp.yaw ?? 0 };
+    return {
+      x: lp.x,
+      y: lp.y,
+      z: lp.z,
+      yaw: lp.yaw ?? 0,
+      speed: 0,
+      walkPhase: lp.walkPhase ?? 0,
+      moving: Boolean(lp.moving),
+      airborne: false,
+    };
   }
 
   function applyLivePlayerStateDelta(raw: Record<string, unknown>): void {
@@ -2319,6 +2551,12 @@ export function bootStudioWasmUi(): void {
     const sid = Number(obj.sessionId ?? obj.id ?? 0);
     const slot = obj.slot !== undefined ? Number(obj.slot) : undefined;
     const yaw = obj.yaw !== undefined && Number.isFinite(Number(obj.yaw)) ? Number(obj.yaw) : undefined;
+    const walkPhase =
+      obj.walkPhase !== undefined && Number.isFinite(Number(obj.walkPhase)) ? Number(obj.walkPhase) : undefined;
+    const moving = typeof obj.moving === 'boolean' ? obj.moving : undefined;
+    const forceField = typeof obj.forceField === 'boolean' ? obj.forceField : undefined;
+    const swordSwing = typeof obj.swordSwing === 'boolean' ? obj.swordSwing : undefined;
+    const health = obj.health !== undefined && Number.isFinite(Number(obj.health)) ? Number(obj.health) : undefined;
     const equippedTool = typeof obj.equippedTool === 'string' ? obj.equippedTool.trim() : undefined;
     const rawName = String(obj.username || obj.displayName || obj.name || '').trim();
     const matchIdx = livePlayers.findIndex((p) => {
@@ -2330,6 +2568,14 @@ export function bootStudioWasmUi(): void {
     });
     if (matchIdx >= 0) {
       const cur = livePlayers[matchIdx];
+      const dx = x - cur.x;
+      const dz = z - cur.z;
+      const derivedYaw =
+        yaw !== undefined
+          ? yaw
+          : Math.hypot(dx, dz) > 0.04
+            ? Math.atan2(-dx, -dz)
+            : cur.yaw;
       const updated: LivePlayer = {
         ...cur,
         label: rawName || cur.label,
@@ -2339,7 +2585,12 @@ export function bootStudioWasmUi(): void {
         x,
         y,
         z,
-        yaw: yaw !== undefined ? yaw : cur.yaw,
+        yaw: derivedYaw,
+        walkPhase: walkPhase !== undefined ? walkPhase : cur.walkPhase,
+        moving: moving !== undefined ? moving : cur.moving,
+        forceField: forceField !== undefined ? forceField : cur.forceField,
+        swordSwing: swordSwing !== undefined ? swordSwing : cur.swordSwing,
+        health: health !== undefined ? health : cur.health,
         equippedTool: equippedTool !== undefined ? equippedTool : cur.equippedTool,
         isProvisional: false,
       };
@@ -2355,6 +2606,11 @@ export function bootStudioWasmUi(): void {
         y,
         z,
         yaw: yaw ?? 0,
+        walkPhase,
+        moving,
+        forceField,
+        swordSwing,
+        health,
         equippedTool: equippedTool ?? '',
         isProvisional: false,
       };
@@ -2384,6 +2640,7 @@ export function bootStudioWasmUi(): void {
     livePlayers = nextPlayers;
     liveDynParts = nextDynParts;
     syncLivePlayerInterpTargets(livePlayers);
+    syncLiveDynPartInterpTargets(liveDynParts);
     for (const lp of livePlayers) ensureAvatarAppearance(lp);
     if (playMode && livePlayers.length > 0 && !playAutoExpandedPlayers && state) {
       const playersNode = (state.explorer || []).find((n) => n.className === 'Players' || n.name === 'Players');
@@ -2569,6 +2826,11 @@ export function bootStudioWasmUi(): void {
           [x, y, z] = getDefaultSpawnCenter();
         }
         const yaw = obj.yaw !== undefined ? Number(obj.yaw) : undefined;
+        const walkPhase = obj.walkPhase !== undefined ? Number(obj.walkPhase) : undefined;
+        const moving = typeof obj.moving === 'boolean' ? obj.moving : undefined;
+        const forceField = typeof obj.forceField === 'boolean' ? obj.forceField : undefined;
+        const swordSwing = typeof obj.swordSwing === 'boolean' ? obj.swordSwing : undefined;
+        const health = obj.health !== undefined ? Number(obj.health) : undefined;
         const equippedTool = String(obj.equippedTool || '').trim();
         const isGeneric = !name || /^(?:Player|Guest)\s*#?\d+$/i.test(name);
         const useAuthName =
@@ -2592,6 +2854,11 @@ export function bootStudioWasmUi(): void {
           y,
           z,
           yaw: yaw !== undefined && Number.isFinite(yaw) ? yaw : undefined,
+          walkPhase: walkPhase !== undefined && Number.isFinite(walkPhase) ? walkPhase : undefined,
+          moving,
+          forceField,
+          swordSwing,
+          health: health !== undefined && Number.isFinite(health) ? health : undefined,
           equippedTool: equippedTool && equippedTool.toLowerCase() !== 'none' ? equippedTool : '',
         });
       }
@@ -3117,19 +3384,24 @@ export function bootStudioWasmUi(): void {
     const idxById = new Map<number, number>();
     for (let i = 0; i < merged.length; i++) idxById.set(merged[i].id, i);
     for (const lp of liveDynParts) {
+      const dpInterp = liveDynPartInterpMap.get(lp.id);
+      const px = dpInterp ? dpInterp.x : lp.x;
+      const py = dpInterp ? dpInterp.y : lp.y;
+      const pz = dpInterp ? dpInterp.z : lp.z;
+      const pyaw = dpInterp ? dpInterp.yaw : lp.yaw;
       const existingIdx = idxById.get(lp.id);
       if (existingIdx !== undefined) {
         const cur = merged[existingIdx];
         merged[existingIdx] = {
           ...cur,
           name: lp.name || cur.name,
-          x: lp.x,
-          y: lp.y,
-          z: lp.z,
+          x: px,
+          y: py,
+          z: pz,
           sx: lp.sx,
           sy: lp.sy,
           sz: lp.sz,
-          ry: lp.yaw !== undefined ? (lp.yaw * 180) / Math.PI : cur.ry,
+          ry: pyaw !== undefined ? (pyaw * 180) / Math.PI : cur.ry,
           r: lp.r,
           g: lp.g,
           b: lp.b,
@@ -3142,13 +3414,13 @@ export function bootStudioWasmUi(): void {
           id: lp.id,
           name: lp.name || `Part_${lp.id}`,
           className: lp.className || 'Part',
-          x: lp.x,
-          y: lp.y,
-          z: lp.z,
+          x: px,
+          y: py,
+          z: pz,
           sx: lp.sx,
           sy: lp.sy,
           sz: lp.sz,
-          ry: lp.yaw !== undefined ? (lp.yaw * 180) / Math.PI : 0,
+          ry: pyaw !== undefined ? (pyaw * 180) / Math.PI : 0,
           r: lp.r,
           g: lp.g,
           b: lp.b,
@@ -3218,11 +3490,35 @@ export function bootStudioWasmUi(): void {
 
       // rcc_rooms.c uses standing HumanoidRootPart center Y = spawn_surface_y + 3.0f.
       // Left/Right Leg are at dy=-2.0 with sy=2.0, so feet sit flush at renderY - 3.0.
+      const nowSec = performance.now() / 1000;
+      const idleSway = Math.sin(nowSec * 1.9 + idx) * 0.045;
+      const idleBob = Math.sin(nowSec * 2.2 + idx) * 0.025;
+      const walkAmp = interp.moving ? Math.min(1, Math.max(0.18, interp.speed / 16)) * 0.78 : 0;
+      const walkSin = Math.sin(interp.walkPhase);
+      const lLegRx = interp.airborne ? 0.25 : -walkSin * walkAmp;
+      const rLegRx = interp.airborne ? -0.25 : walkSin * walkAmp;
+      const lArmRx = interp.airborne ? 2.85 : walkSin * walkAmp + idleSway;
+      const rArmRx = lp.equippedTool
+        ? Math.PI * 0.5 + (lp.swordSwing ? Math.sin(nowSec * 22) * 0.75 : 0)
+        : interp.airborne
+          ? 2.85
+          : -walkSin * walkAmp - idleSway;
+      const pivotOffset = (dy: number, rx: number, pivotY: number): { oy: number; oz: number } => {
+        if (Math.abs(rx) < 1e-4) return { oy: dy, oz: 0 };
+        const ry = dy - pivotY;
+        return { oy: pivotY + ry * Math.cos(rx), oz: ry * Math.sin(rx) };
+      };
+      const lArmP = pivotOffset(0, lArmRx, 0.5);
+      const rArmP = pivotOffset(0, rArmRx, 0.5);
+      const lLegP = pivotOffset(-2, lLegRx, -1.0);
+      const rLegP = pivotOffset(-2, rLegRx, -1.0);
+
       const limbDefs: Array<{
         name: string;
         ox: number;
         oy: number;
         oz: number;
+        rx: number;
         sx: number;
         sy: number;
         sz: number;
@@ -3231,12 +3527,12 @@ export function bootStudioWasmUi(): void {
         texId?: number;
         tshirtId?: number;
       }> = [
-        { name: 'Head', ox: 0, oy: 1.5, oz: 0, sx: 1.2, sy: 1.2, sz: 1.2, rgb: headRgb, meshId: app?.headMeshId },
-        { name: 'Torso', ox: 0, oy: 0, oz: 0, sx: 2, sy: 2, sz: 1, rgb: torsoRgb, meshId: app?.torsoMeshId, texId: app?.shirtId, tshirtId: app?.tshirtId },
-        { name: 'Left Arm', ox: -1.5, oy: 0, oz: 0, sx: 1, sy: 2, sz: 1, rgb: lArmRgb, meshId: app?.leftArmMeshId, texId: app?.shirtId },
-        { name: 'Right Arm', ox: 1.5, oy: 0, oz: 0, sx: 1, sy: 2, sz: 1, rgb: rArmRgb, meshId: app?.rightArmMeshId, texId: app?.shirtId },
-        { name: 'Left Leg', ox: -0.5, oy: -2, oz: 0, sx: 1, sy: 2, sz: 1, rgb: lLegRgb, meshId: app?.leftLegMeshId, texId: app?.pantsId },
-        { name: 'Right Leg', ox: 0.5, oy: -2, oz: 0, sx: 1, sy: 2, sz: 1, rgb: rLegRgb, meshId: app?.rightLegMeshId, texId: app?.pantsId },
+        { name: 'Head', ox: 0, oy: 1.5 + idleBob, oz: 0, rx: 0, sx: 1.2, sy: 1.2, sz: 1.2, rgb: headRgb, meshId: app?.headMeshId },
+        { name: 'Torso', ox: 0, oy: idleBob * 0.5, oz: 0, rx: 0, sx: 2, sy: 2, sz: 1, rgb: torsoRgb, meshId: app?.torsoMeshId, texId: app?.shirtId, tshirtId: app?.tshirtId },
+        { name: 'Left Arm', ox: -1.5, oy: lArmP.oy + idleBob * 0.5, oz: lArmP.oz, rx: lArmRx, sx: 1, sy: 2, sz: 1, rgb: lArmRgb, meshId: app?.leftArmMeshId, texId: app?.shirtId },
+        { name: 'Right Arm', ox: 1.5, oy: rArmP.oy + idleBob * 0.5, oz: rArmP.oz, rx: rArmRx, sx: 1, sy: 2, sz: 1, rgb: rArmRgb, meshId: app?.rightArmMeshId, texId: app?.shirtId },
+        { name: 'Left Leg', ox: -0.5, oy: lLegP.oy, oz: lLegP.oz, rx: lLegRx, sx: 1, sy: 2, sz: 1, rgb: lLegRgb, meshId: app?.leftLegMeshId, texId: app?.pantsId },
+        { name: 'Right Leg', ox: 0.5, oy: rLegP.oy, oz: rLegP.oz, rx: rLegRx, sx: 1, sy: 2, sz: 1, rgb: rLegRgb, meshId: app?.rightLegMeshId, texId: app?.pantsId },
       ];
       for (let limb = 0; limb < limbDefs.length; limb++) {
         const def = limbDefs[limb];
@@ -3251,7 +3547,9 @@ export function bootStudioWasmUi(): void {
           sx: def.sx,
           sy: def.sy,
           sz: def.sz,
+          rx: (def.rx * 180) / Math.PI,
           ry: yawDeg,
+          rz: 0,
           r: def.rgb[0],
           g: def.rgb[1],
           b: def.rgb[2],
@@ -3278,6 +3576,7 @@ export function bootStudioWasmUi(): void {
             textureUrl: resolvedTex.textureUrl || undefined,
             scale: [1, 1, 1],
             fitToPartSize: false,
+            blendOverBaseColor: true,
           });
           nextAvatarPartIds.add(partId);
           if (def.name !== 'Head') {
@@ -3313,53 +3612,68 @@ export function bootStudioWasmUi(): void {
       for (let ai = 0; ai < maxAcc; ai++) {
         const acc = accessories[ai];
         const partId = basePlayerPartId + 6 + ai;
-        const starterSpec = STARTER_ACCESSORY_SPECS[String(acc.assetId)];
+        const starterId = String(acc.assetId);
+        const starterSpec = STARTER_ACCESSORY_SPECS[starterId];
         let ox = 0;
-        let oy = 1.65;
+        let oy = 1.5 + 0.5 + idleBob;
         let oz = 0;
         let sx = 1.5;
         let sy = 1.0;
         let sz = 1.5;
         let accScale: [number, number, number] = [1, 1, 1];
         let fitToPart = false;
-        if (starterSpec) {
+        // Use rcc_rooms.c:7477-7498 exact stud crown offsets for starter hair.
+        if (starterId === '62724852' || starterId === '62234425') {
+          ox = 0;
+          oy = 1.5 + 0.46 + idleBob;
+          oz = 0;
+          accScale = [1, 1, 1];
+          fitToPart = false;
+        } else if (starterId === '63690008') {
+          ox = 0;
+          oy = 1.5 + 0.48 + idleBob;
+          oz = -0.02;
+          accScale = [1, 1, 1];
+          fitToPart = false;
+        } else if (starterSpec) {
           ox = starterSpec.offset[0];
-          oy = 1.5 + starterSpec.offset[1];
+          oy = 1.5 + starterSpec.offset[1] + idleBob;
           oz = starterSpec.offset[2];
           accScale = [starterSpec.scale[0], starterSpec.scale[1], starterSpec.scale[2]];
           fitToPart = false;
         } else if (acc.assetTypeId === 8 || acc.assetTypeId === 41) {
-          oy = 1.65;
+          oy = 1.5 + 0.5 + idleBob;
+          oz = 0;
           fitToPart = false;
         } else if (acc.assetTypeId === 42) {
-          oy = 1.5;
+          oy = 1.5 + idleBob;
           oz = -0.55;
           sx = 1.2;
           sy = 0.6;
           sz = 0.6;
           fitToPart = true;
         } else if (acc.assetTypeId === 43) {
-          oy = 1.0;
+          oy = 1.0 + idleBob * 0.5;
           sx = 1.2;
           sy = 0.5;
           sz = 1.2;
           fitToPart = true;
         } else if (acc.assetTypeId === 44) {
           ox = 1.3;
-          oy = 1.0;
+          oy = 1.0 + idleBob * 0.5;
           sx = 0.8;
           sy = 0.8;
           sz = 0.8;
           fitToPart = true;
         } else if (acc.assetTypeId === 45) {
-          oy = 0.2;
+          oy = 0.2 + idleBob * 0.5;
           oz = -0.7;
           sx = 1.4;
           sy = 0.8;
           sz = 0.6;
           fitToPart = true;
         } else if (acc.assetTypeId === 46) {
-          oy = 0.2;
+          oy = 0.2 + idleBob * 0.5;
           oz = 0.85;
           sx = 1.6;
           sy = 1.8;
@@ -13721,8 +14035,9 @@ export function bootStudioWasmUi(): void {
       exp.rbx_studio_wasm_step(dt);
     }
     if (state && state.screen === 1 && (!playMode || playContextMode === 'Server') && activeDocTab === 'place') {
-      const interpMoving = playMode && playContextMode === 'Server' ? stepLivePlayerInterpolation(now) : false;
-      if (viewportDirty || interpMoving || glViewport.isAnimating()) {
+      const serverLive = playMode && playContextMode === 'Server' && playState !== 'paused';
+      const interpMoving = serverLive ? stepLivePlayerInterpolation(now) : false;
+      if (viewportDirty || interpMoving || serverLive || glViewport.isAnimating()) {
         viewportDirty = false;
         const st = syncState() || state;
         glViewport.render(buildRenderStateForViewport(st), selectedIds);

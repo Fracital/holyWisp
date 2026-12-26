@@ -171,6 +171,7 @@ export interface StudioPartMeshSpec {
   textureUrl?: string;
   scale?: [number, number, number];
   fitToPartSize?: boolean;
+  blendOverBaseColor?: boolean;
 }
 
 export interface StudioSkyboxFacesSpec {
@@ -1309,6 +1310,9 @@ void main() {
     vec4 t = texture(uMeshTex, vUv);
     if (t.a < 0.05) discard;
     col = t.rgb;
+  } else if (uUseTex == 2) {
+    vec4 t = texture(uMeshTex, vUv);
+    col = mix(col, t.rgb, t.a);
   }
   vec3 n = normalize(vNorm);
   vec3 toCam = uCamPos - vWorldPos;
@@ -2721,6 +2725,7 @@ export function createStudioWebGLViewport(
     textureUrl?: string;
     scale: [number, number, number];
     fitToPartSize: boolean;
+    blendOverBaseColor?: boolean;
     mesh: MeshBuf | null;
     bounds: MeshBounds | null;
     tex: WebGLTexture | null;
@@ -3458,6 +3463,7 @@ export function createStudioWebGLViewport(
       textureUrl: spec.textureUrl,
       scale,
       fitToPartSize: Boolean(spec.fitToPartSize),
+      blendOverBaseColor: Boolean(spec.blendOverBaseColor),
       mesh: cachedMesh ? cachedMesh.buf : null,
       bounds: cachedMesh ? cachedMesh.bounds : null,
       tex: spec.textureUrl ? texCache.get(spec.textureUrl) || null : null,
@@ -5792,7 +5798,7 @@ export function createStudioWebGLViewport(
         if (custom.tex) {
           gl.activeTexture(gl.TEXTURE2);
           gl.bindTexture(gl.TEXTURE_2D, custom.tex);
-          gl.uniform1i(uPart.useTex, 1);
+          gl.uniform1i(uPart.useTex, custom.blendOverBaseColor ? 2 : 1);
         } else {
           gl.uniform1i(uPart.useTex, 0);
         }

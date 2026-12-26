@@ -534,6 +534,18 @@ static void write_file_bytes(const char *path, const void *data, size_t len) {
 	}
 }
 
+static int test_sse_capture_send(hw_app_sse_stream *stream, const void *data, size_t len) {
+	char *dst = stream ? (char *)stream->transport_ud : NULL;
+	if (!dst || !data || len == 0) return 0;
+	size_t cur = strlen(dst);
+	size_t cap = 4096u;
+	if (cur + 1u >= cap) return 0;
+	size_t copy = len < (cap - cur - 1u) ? len : (cap - cur - 1u);
+	memcpy(dst + cur, data, copy);
+	dst[cur + copy] = '\0';
+	return 0;
+}
+
 static void test_powermouse_routes(mock_srv *m) {
 	// Prepare temp tor snapshot dir
 	char tor_dir[] = "/tmp/hw-tor-snap-XXXXXX";
@@ -606,7 +618,17 @@ static void test_powermouse_routes(mock_srv *m) {
 	CHECK(resp.sse_open != NULL, "SSE persistent open callback wired");
 	CHECK(resp.sse_close != NULL, "SSE persistent close callback wired");
 	CHECK(strstr((const char *)resp.body, "retry: 5000") != NULL, "SSE retry line");
-	CHECK(strstr((const char *)resp.body, "event: commits\ndata: ") != NULL, "SSE commits event");
+	CHECK(strstr((const char *)resp.body, "retry: 5000") != NULL, "SSE retry line");
+	char sse_buf[4096];
+	memset(sse_buf, 0, sizeof(sse_buf));
+	hw_app_sse_stream sse_cap;
+	memset(&sse_cap, 0, sizeof(sse_cap));
+	sse_cap.send = test_sse_capture_send;
+	sse_cap.transport_ud = sse_buf;
+	CHECK_EQ(resp.sse_open(resp.sse_ud, &sse_cap), 0);
+	CHECK(strstr(sse_buf, "event: commits\ndata: ") != NULL, "SSE commits event from sse_open");
+	CHECK(strstr(sse_buf + 21, "event: commits\ndata: ") == NULL, "SSE commits event not duplicated");
+	resp.sse_close(resp.sse_ud, &sse_cap);
 	hw_app_http_resp_free(&resp);
 
 	// 3. GET /api/commits/avatars/:name (fetch + cache hit + unknown 404)

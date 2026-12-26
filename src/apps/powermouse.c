@@ -193,6 +193,7 @@ typedef struct pm_tor_snap {
 
 typedef struct pm_sse_sub {
 	hw_app_sse_stream *stream;
+	int sending_init;
 	struct pm_sse_sub *next;
 } pm_sse_sub;
 
@@ -255,6 +256,7 @@ typedef struct pm_state {
 
 	char *answer_json;
 	size_t answer_len;
+	uint64_t answer_gen;
 
 	pm_sse_sub *sse_subs;
 
@@ -1330,6 +1332,7 @@ static void pm_rebuild_answer_locked(pm_state *st) {
 		free(st->answer_json);
 		st->answer_json = sb.data;
 		st->answer_len = sb.len;
+		if (changed) st->answer_gen++;
 		if (changed && st->sse_subs) {
 			pm_sb frame = {0};
 			size_t alen = st->answer_len;
@@ -1339,7 +1342,7 @@ static void pm_rebuild_answer_locked(pm_state *st) {
 			(void)pm_sb_str(&frame, "\n\n", PM_HTTP_MAX_BYTES);
 			if (!frame.err && frame.data && frame.len > 0) {
 				for (pm_sse_sub *sub = st->sse_subs; sub; sub = sub->next) {
-					if (sub->stream && sub->stream->send) {
+					if (!sub->sending_init && sub->stream && sub->stream->send) {
 						(void)sub->stream->send(sub->stream, frame.data, frame.len);
 					}
 				}
@@ -1904,6 +1907,7 @@ static int pm_sse_open(void *app_ud, hw_app_sse_stream *stream) {
 	pm_sse_sub *sub = calloc(1, sizeof(*sub));
 	if (!sub) return -1;
 	sub->stream = stream;
+	sub->sending_init = 1;
 	pthread_mutex_lock(&st->mu);
 	if (atomic_load(&st->stop)) {
 		pthread_mutex_unlock(&st->mu);
@@ -1913,8 +1917,8 @@ static int pm_sse_open(void *app_ud, hw_app_sse_stream *stream) {
 	sub->next = st->sse_subs;
 	st->sse_subs = sub;
 	atomic_fetch_add_explicit(&st->sse_subscribers, 1, memory_order_relaxed);
-	// Close the race between on_http seeing answer_json == NULL and pm_sse_open subscribing.
 	pm_sb frame = {0};
+	uint64_t init_gen = st->answer_gen;
 	if (st->answer_json && st->answer_len > 0) {
 		size_t alen = st->answer_len;
 		while (alen > 0 && st->answer_json[alen - 1] == '\n') alen--;
@@ -1927,6 +1931,21 @@ static int pm_sse_open(void *app_ud, hw_app_sse_stream *stream) {
 		(void)stream->send(stream, frame.data, frame.len);
 	}
 	pm_sb_free(&frame);
+	pm_sb catchup = {0};
+	pthread_mutex_lock(&st->mu);
+	if (st->answer_gen != init_gen && st->answer_json && st->answer_len > 0) {
+		size_t alen = st->answer_len;
+		while (alen > 0 && st->answer_json[alen - 1] == '\n') alen--;
+		(void)pm_sb_str(&catchup, "event: commits\ndata: ", PM_HTTP_MAX_BYTES);
+		(void)pm_sb_append(&catchup, st->answer_json, alen, PM_HTTP_MAX_BYTES);
+		(void)pm_sb_str(&catchup, "\n\n", PM_HTTP_MAX_BYTES);
+	}
+	sub->sending_init = 0;
+	pthread_mutex_unlock(&st->mu);
+	if (!catchup.err && catchup.data && catchup.len > 0 && stream->send) {
+		(void)stream->send(stream, catchup.data, catchup.len);
+	}
+	pm_sb_free(&catchup);
 	return 0;
 }
 
@@ -2164,16 +2183,6 @@ static int pm_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		pm_ensure_poller(st);
 		pm_sb sse = {0};
 		(void)pm_sb_str(&sse, "retry: 5000\n\n", PM_HTTP_MAX_BYTES);
-		pthread_mutex_lock(&st->mu);
-		if (st->answer_json && st->answer_len > 0) {
-			(void)pm_sb_str(&sse, "event: commits\ndata: ", PM_HTTP_MAX_BYTES);
-			// Strip trailing newline from answer_json so SSE frame is clean
-			size_t alen = st->answer_len;
-			while (alen > 0 && st->answer_json[alen - 1] == '\n') alen--;
-			(void)pm_sb_append(&sse, st->answer_json, alen, PM_HTTP_MAX_BYTES);
-			(void)pm_sb_str(&sse, "\n\n", PM_HTTP_MAX_BYTES);
-		}
-		pthread_mutex_unlock(&st->mu);
 		resp->status = 200;
 		snprintf(resp->content_type, sizeof(resp->content_type), "text/event-stream; charset=utf-8");
 		pm_add_hdr(resp, "Cache-Control: no-cache, no-store, no-transform");
