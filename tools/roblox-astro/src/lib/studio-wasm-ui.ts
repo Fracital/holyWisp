@@ -1311,8 +1311,12 @@ export function bootStudioWasmUi(): void {
     meshUrl?: string;
     textureUrl?: string;
   }
-  const avatarAssetUrlCache = new Map<number, ResolvedAvatarAssetUrls>();
-  const avatarAssetUrlInflight = new Set<number>();
+  const avatarAssetUrlCache = new Map<string, ResolvedAvatarAssetUrls>();
+  const avatarAssetUrlInflight = new Set<string>();
+  const avatarAssetUrlFailUntil = new Map<string, number>();
+  const MAX_ASSET_INSPECT_BYTES = 2 * 1024 * 1024;
+  const ASSET_RETRY_COOLDOWN_MS = 15000;
+  const ASSET_TEXT_SAMPLE_BYTES = 16384;
 
   type ClothingUvMap = ReadonlyArray<{
     face: StudioDecalFace;
@@ -1412,25 +1416,56 @@ export function bootStudioWasmUi(): void {
         return { textureUrl: `/asset/?id=${clothSpec.templateId}` };
       }
     }
-    const cached = avatarAssetUrlCache.get(assetId);
+    const cacheKey = `${kind}:${assetId}`;
+    const cached = avatarAssetUrlCache.get(cacheKey);
     if (cached) return cached;
-    if (!avatarAssetUrlInflight.has(assetId)) {
-      avatarAssetUrlInflight.add(assetId);
+    const failUntil = avatarAssetUrlFailUntil.get(cacheKey) || 0;
+    if (failUntil > Date.now()) return {};
+    if (!avatarAssetUrlInflight.has(cacheKey)) {
+      avatarAssetUrlInflight.add(cacheKey);
       void (async () => {
         const result: ResolvedAvatarAssetUrls = {};
+        let succeeded = false;
         try {
           const resp = await fetch(`/asset/?id=${assetId}`, { credentials: 'same-origin' });
           if (resp.ok) {
             const ct = (resp.headers.get('content-type') || '').toLowerCase();
-            const buf = await resp.arrayBuffer();
-            const bytes = new Uint8Array(buf);
+            const contentLength = Number(resp.headers.get('content-length') || 0);
+            let bytes: Uint8Array;
+            if (resp.body && (!Number.isFinite(contentLength) || contentLength <= 0 || contentLength > MAX_ASSET_INSPECT_BYTES)) {
+              const reader = resp.body.getReader();
+              const chunks: Uint8Array[] = [];
+              let total = 0;
+              try {
+                while (total < ASSET_TEXT_SAMPLE_BYTES) {
+                  const { value, done } = await reader.read();
+                  if (done || !value) break;
+                  const take = Math.min(value.byteLength, ASSET_TEXT_SAMPLE_BYTES - total);
+                  chunks.push(take === value.byteLength ? value : value.subarray(0, take));
+                  total += take;
+                }
+              } finally {
+                try {
+                  await reader.cancel();
+                } catch {}
+              }
+              bytes = new Uint8Array(total);
+              let off = 0;
+              for (const c of chunks) {
+                bytes.set(c, off);
+                off += c.byteLength;
+              }
+            } else {
+              const buf = await resp.arrayBuffer();
+              bytes = new Uint8Array(buf);
+            }
             if (isDirectImageBytes(bytes, ct)) {
               result.textureUrl = `/asset/?id=${assetId}`;
             } else if (isDirectMeshBytes(bytes)) {
               result.meshUrl = `/asset/?id=${assetId}`;
             } else {
               const sample = new TextDecoder('latin1').decode(
-                bytes.subarray(0, Math.min(bytes.length, 16384)),
+                bytes.subarray(0, Math.min(bytes.length, ASSET_TEXT_SAMPLE_BYTES)),
               );
               const meshId = extractNamedAssetId(sample, ['MeshId', 'meshId']);
               const texId = extractNamedAssetId(sample, [
@@ -1452,12 +1487,18 @@ export function bootStudioWasmUi(): void {
                 }
               }
             }
+            succeeded = true;
           }
         } catch {
-          // leave result empty on network error
+          succeeded = false;
         } finally {
-          avatarAssetUrlCache.set(assetId, result);
-          avatarAssetUrlInflight.delete(assetId);
+          if (succeeded) {
+            avatarAssetUrlCache.set(cacheKey, result);
+            avatarAssetUrlFailUntil.delete(cacheKey);
+          } else {
+            avatarAssetUrlFailUntil.set(cacheKey, Date.now() + ASSET_RETRY_COOLDOWN_MS);
+          }
+          avatarAssetUrlInflight.delete(cacheKey);
           viewportDirty = true;
           glViewport.markDirty();
         }
@@ -1725,7 +1766,10 @@ export function bootStudioWasmUi(): void {
   }
 
   function resolveLivePlayerStableKey(lp: LivePlayer, idx: number): string {
-    return String(lp.accountId || lp.sessionId || lp.slot || `${lp.label}-${idx}`);
+    if (lp.sessionId !== undefined && lp.sessionId > 0) return `s:${lp.sessionId}`;
+    if (lp.accountId !== undefined && lp.accountId > 0) return `a:${lp.accountId}`;
+    if (lp.slot !== undefined) return `l:${lp.slot}`;
+    return `n:${lp.label}-${idx}`;
   }
 
   function brickColorIdToRgb(id: number, fallback: [number, number, number]): [number, number, number] {
@@ -1977,17 +2021,17 @@ export function bootStudioWasmUi(): void {
     const rawPlayers = raw.players;
     const rawPlayer = raw.player;
     if (Array.isArray(rawPlayers)) {
-      const normalized = normalizeLivePlayers(rawPlayers);
-      if (normalized.length > 0) {
-        applyIncomingSnapshot(rawPlayers, undefined);
-      }
+      applyIncomingSnapshot(rawPlayers, undefined);
       return;
     }
     const obj = rawPlayer && typeof rawPlayer === 'object' ? (rawPlayer as Record<string, unknown>) : raw;
-    const x = Number(obj.x);
-    const y = Number(obj.y);
-    const z = Number(obj.z);
+    let x = Number(obj.x);
+    let y = Number(obj.y);
+    let z = Number(obj.z);
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+    if (Math.abs(x) < 1e-4 && Math.abs(y) < 1e-4 && Math.abs(z) < 1e-4) {
+      [x, y, z] = getDefaultSpawnCenter();
+    }
     const aid = Number(obj.accountId ?? obj.userId ?? 0);
     const sid = Number(obj.sessionId ?? obj.id ?? 0);
     const slot = obj.slot !== undefined ? Number(obj.slot) : undefined;
@@ -2232,9 +2276,15 @@ export function bootStudioWasmUi(): void {
         const sid = Number(obj.sessionId || obj.id || 0);
         const aid = Number(obj.accountId || obj.userId || 0);
         const slot = obj.slot !== undefined ? Number(obj.slot) : undefined;
-        const x = Number(obj.x ?? 0);
-        const y = Number(obj.y ?? 0);
-        const z = Number(obj.z ?? 0);
+        let x = Number(obj.x ?? 0);
+        let y = Number(obj.y ?? 0);
+        let z = Number(obj.z ?? 0);
+        if (!Number.isFinite(x)) x = 0;
+        if (!Number.isFinite(y)) y = 0;
+        if (!Number.isFinite(z)) z = 0;
+        if (Math.abs(x) < 1e-4 && Math.abs(y) < 1e-4 && Math.abs(z) < 1e-4) {
+          [x, y, z] = getDefaultSpawnCenter();
+        }
         const yaw = obj.yaw !== undefined ? Number(obj.yaw) : undefined;
         const equippedTool = String(obj.equippedTool || '').trim();
         const isGeneric = !name || /^(?:Player|Guest)\s*#?\d+$/i.test(name);
@@ -2255,9 +2305,9 @@ export function bootStudioWasmUi(): void {
           sessionId: sid > 0 ? sid : undefined,
           accountId: aid !== 0 ? aid : undefined,
           slot: slot !== undefined && Number.isFinite(slot) ? slot : undefined,
-          x: Number.isFinite(x) ? x : 0,
-          y: Number.isFinite(y) ? y : 0,
-          z: Number.isFinite(z) ? z : 0,
+          x,
+          y,
+          z,
           yaw: yaw !== undefined && Number.isFinite(yaw) ? yaw : undefined,
           equippedTool: equippedTool && equippedTool.toLowerCase() !== 'none' ? equippedTool : '',
         });
