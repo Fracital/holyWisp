@@ -118,6 +118,7 @@ import { renderManageCollaboratorsDialog } from './studio-plugin-asset-manager';
 import {
   renderGameSettingsDialog,
   renderPublishPlaceAsDialog,
+  type GameSettingsCategory,
   type GameSettingsState,
   type PublishPlaceAsState,
   type StudioDialogHandle,
@@ -2965,6 +2966,30 @@ export function bootStudioWasmUi(): void {
     }
   }
 
+  async function ensureLiveRoomForSpawn(): Promise<string> {
+    if (liveRoomId) return liveRoomId;
+    const placeTitle = state?.placeTitle || 'Baseplate';
+    try {
+      const resp = await fetch('/rcc/rooms', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ place: placeTitle, title: placeTitle, isPrivate: true }),
+      });
+      if (resp.ok) {
+        const j = await resp.json().catch(() => null);
+        const rid = String(j?.id || j?.roomId || '').trim();
+        if (rid) {
+          liveRoomId = rid;
+          return rid;
+        }
+      }
+    } catch {
+      // handled by caller fallback
+    }
+    return '';
+  }
+
   async function spawnLivePart(opts?: {
     name?: string;
     x?: number;
@@ -2982,11 +3007,7 @@ export function bootStudioWasmUi(): void {
     material?: string;
     transparency?: number;
   }): Promise<void> {
-    if (!liveRoomId) {
-      logOutput('Cannot spawn Part: waiting for active room ID.');
-      return;
-    }
-    const roomId = liveRoomId;
+    let roomId = await ensureLiveRoomForSpawn();
     const payload: Record<string, unknown> = {
       name: opts?.name ?? 'Part',
       sx: opts?.sx ?? 4,
@@ -3004,17 +3025,36 @@ export function bootStudioWasmUi(): void {
     if (opts?.z !== undefined) payload.z = opts.z;
     if (opts?.material !== undefined) payload.material = opts.material;
     if (opts?.transparency !== undefined) payload.transparency = opts.transparency;
+    if (!roomId) {
+      dispatchEvent(24, 0, String(payload.name || 'Part'));
+      logOutput(`Spawned "${String(payload.name || 'Part')}" locally (no active RCC room).`);
+      return;
+    }
     try {
-      const resp = await fetch(`/rcc/rooms/${encodeURIComponent(roomId)}/spawn`, {
+      let resp = await fetch(`/rcc/rooms/${encodeURIComponent(roomId)}/spawn`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(payload),
       });
+      if (resp.status === 404) {
+        liveRoomId = '';
+        const freshRoomId = await ensureLiveRoomForSpawn();
+        if (freshRoomId) {
+          roomId = freshRoomId;
+          resp = await fetch(`/rcc/rooms/${encodeURIComponent(roomId)}/spawn`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify(payload),
+          });
+        }
+      }
       if (!resp.ok) {
         const body = await resp.text().catch(() => '');
         const detail = body.trim().slice(0, 100);
-        logOutput(`Spawn Part failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
+        dispatchEvent(24, 0, String(payload.name || 'Part'));
+        logOutput(`Spawn Part fallback (HTTP ${resp.status}${detail ? ` ${detail}` : ''}): created locally.`);
         return;
       }
       const resJson = await resp.json().catch(() => null);
@@ -3367,6 +3407,75 @@ export function bootStudioWasmUi(): void {
   }
 
   let transformGizmoActive = false;
+  const r6CompositTexCache = new Map<string, string>();
+  const r6CompositTexInflight = new Set<string>();
+
+  function loadCorsImage(url: string): Promise<HTMLImageElement | null> {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
+  }
+
+  function resolveR6CompositTextureUrl(
+    partName: string,
+    templateUrl: string | undefined,
+    bodyRgb: [number, number, number],
+    tshirtUrl?: string,
+  ): string | undefined {
+    if (!templateUrl && !tshirtUrl) return undefined;
+    const key = `${partName}|${templateUrl || ''}|${tshirtUrl || ''}|${bodyRgb[0]},${bodyRgb[1]},${bodyRgb[2]}`;
+    const cached = r6CompositTexCache.get(key);
+    if (cached) return cached;
+    if (r6CompositTexInflight.has(key)) return undefined;
+    r6CompositTexInflight.add(key);
+    void (async () => {
+      try {
+        const [tplImg, tsImg] = await Promise.all([
+          templateUrl ? loadCorsImage(templateUrl) : Promise.resolve(null),
+          tshirtUrl ? loadCorsImage(tshirtUrl) : Promise.resolve(null),
+        ]);
+        const c = document.createElement('canvas');
+        c.width = 512;
+        c.height = 512;
+        const ctx = c.getContext('2d');
+        if (!ctx) return;
+        ctx.fillStyle = `rgb(${bodyRgb[0]}, ${bodyRgb[1]}, ${bodyRgb[2]})`;
+        ctx.fillRect(0, 0, 512, 512);
+        if (partName === 'Torso') {
+          if (tplImg && tplImg.naturalWidth >= 300 && tplImg.naturalHeight >= 300) {
+            ctx.drawImage(tplImg, 231, 74, 128, 128, 0, 0, 256, 256);
+            ctx.drawImage(tplImg, 427, 74, 128, 128, 0, 256, 256, 256);
+            ctx.drawImage(tplImg, 165, 74, 64, 128, 256, 0, 128, 256);
+            ctx.drawImage(tplImg, 361, 74, 64, 128, 384, 0, 128, 256);
+            ctx.drawImage(tplImg, 165, 74, 64, 128, 256, 256, 128, 256);
+            ctx.drawImage(tplImg, 361, 74, 64, 128, 384, 256, 128, 256);
+          }
+          if (tsImg && tsImg.naturalWidth > 0) {
+            ctx.drawImage(tsImg, 32, 32, 192, 192);
+          }
+        } else if (tplImg && tplImg.naturalWidth >= 300 && tplImg.naturalHeight >= 300) {
+          const isLeft = partName.startsWith('Left');
+          const sx = isLeft ? 308 : 19;
+          ctx.drawImage(tplImg, sx, 355, 264, 128, 0, 0, 512, 256);
+          ctx.drawImage(tplImg, sx, 355, 264, 128, 0, 256, 512, 256);
+        }
+        const dataUrl = c.toDataURL('image/png');
+        r6CompositTexCache.set(key, dataUrl);
+        viewportDirty = true;
+        glViewport.markDirty();
+      } catch {
+        // leave uncached so next update can retry
+      } finally {
+        r6CompositTexInflight.delete(key);
+      }
+    })();
+    return undefined;
+  }
+
   function buildRenderStateForViewport(st: StudioUiState): StudioUiState {
     syncSceneOverlaysToViewport(st);
     const baseState = transformGizmoActive ? { ...st, gizmoTool: 4 } : st;
@@ -3390,9 +3499,14 @@ export function bootStudioWasmUi(): void {
       const pz = dpInterp ? dpInterp.z : lp.z;
       const pyaw = dpInterp ? dpInterp.yaw : lp.yaw;
       const existingIdx = idxById.get(lp.id);
-      if (existingIdx !== undefined) {
-        const cur = merged[existingIdx];
-        merged[existingIdx] = {
+      const dupSpawnIdx =
+        existingIdx === undefined && lp.name === 'SpawnLocation'
+          ? merged.findIndex((p) => p.className === 'SpawnLocation' || p.name === 'SpawnLocation')
+          : -1;
+      const targetIdx = existingIdx !== undefined ? existingIdx : dupSpawnIdx;
+      if (targetIdx >= 0) {
+        const cur = merged[targetIdx];
+        merged[targetIdx] = {
           ...cur,
           name: lp.name || cur.name,
           x: px,
@@ -3571,12 +3685,25 @@ export function bootStudioWasmUi(): void {
           ? resolveAvatarAssetUrls(def.texId, 'texture')
           : {};
         if (resolvedMesh.meshUrl) {
+          const resolvedTshirt =
+            def.name === 'Torso' && def.tshirtId && def.tshirtId > 0
+              ? resolveAvatarAssetUrls(def.tshirtId, 'texture')
+              : {};
+          const compositUrl =
+            def.name !== 'Head'
+              ? resolveR6CompositTextureUrl(
+                  def.name,
+                  resolvedTex.textureUrl,
+                  def.rgb,
+                  resolvedTshirt.textureUrl,
+                )
+              : undefined;
           glViewport.setPartMesh?.(partId, {
             meshUrl: resolvedMesh.meshUrl,
-            textureUrl: resolvedTex.textureUrl || undefined,
+            textureUrl: compositUrl || undefined,
             scale: [1, 1, 1],
             fitToPartSize: false,
-            blendOverBaseColor: true,
+            blendOverBaseColor: false,
           });
           nextAvatarPartIds.add(partId);
           if (def.name !== 'Head') {
@@ -7293,7 +7420,7 @@ export function bootStudioWasmUi(): void {
             dispatchEvent(14, 0, 'publish_to_roblox');
             break;
           case 'game_settings':
-            dispatchEvent(14, 0, 'game_settings');
+            openGameSettingsTab('basic_info');
             break;
           case 'studio_settings':
             dispatchEvent(14, 0, 'studio_settings');
@@ -10325,9 +10452,13 @@ export function bootStudioWasmUi(): void {
           getRibbonDispatchContext().togglePlaySimContext?.();
         } else if (action === 'packageManagerAction' || id === 'packageManagerAction') {
           toggleUtilityDock('asset_manager');
-        } else if (action === 'gameSecuritySettingsAction' || id === 'gameSecuritySettingsAction') {
-          clearModalAnchor();
-          dispatchEvent(14, 0, 'game_settings');
+        } else if (
+          action === 'gameSecuritySettingsAction' ||
+          id === 'gameSecuritySettingsAction' ||
+          action === 'SettingsOpenSecurity' ||
+          lbl === 'Security'
+        ) {
+          openGameSettingsTab('security');
         } else if (action === 'scriptMenuFindAction' || id === 'scriptMenuFindAction') {
           toggleUtilityDock('find_replace');
         } else if (action === 'scriptMenuGoToLineAction' || id === 'scriptMenuGoToLineAction') {
@@ -10511,8 +10642,7 @@ export function bootStudioWasmUi(): void {
           openLocalModal('manage_plugins', htmlEl);
         }
         else if (action === 'luaGameSettingsAction' || lbl === 'Game Settings') {
-          clearModalAnchor();
-          dispatchEvent(14, 0, 'game_settings');
+          openGameSettingsTab('basic_info');
         }
         else if (action === 'insertBasicObject' || id === 'insertBasicObject' || lbl === 'Spawn') {
           if (playMode) {
@@ -12569,6 +12699,19 @@ export function bootStudioWasmUi(): void {
   let activePluginModalKey = '';
   let activePluginModalCleanup: (() => void) | null = null;
   let pluginGameSettingsDraft: GameSettingsState | null = null;
+  let pendingGameSettingsCategory: GameSettingsCategory | null = null;
+
+  function openGameSettingsTab(cat: GameSettingsCategory): void {
+    pendingGameSettingsCategory = cat;
+    if (pluginGameSettingsDraft) {
+      pluginGameSettingsDraft = { ...pluginGameSettingsDraft, activeCategory: cat };
+    }
+    clearModalAnchor();
+    if (activePluginModalKey === 'game_settings' && !modalLayer.hidden) {
+      clearPluginModal();
+    }
+    dispatchEvent(14, 0, 'game_settings');
+  }
 
   function clearPluginModal(): void {
     if (activePluginModalCleanup) {
@@ -12733,12 +12876,17 @@ export function bootStudioWasmUi(): void {
   }
 
   function buildGameSettingsState(st: StudioUiState): GameSettingsState {
-    if (pluginGameSettingsDraft) return pluginGameSettingsDraft;
+    const targetCat: GameSettingsCategory =
+      pendingGameSettingsCategory || pluginGameSettingsDraft?.activeCategory || 'basic_info';
+    pendingGameSettingsCategory = null;
+    if (pluginGameSettingsDraft) {
+      return { ...pluginGameSettingsDraft, activeCategory: targetCat };
+    }
     const raw = (st.gameSettings && typeof st.gameSettings === 'object' ? st.gameSettings : {}) as Record<string, any>;
     const creator = st.user || 'Creator';
     const title = st.placeTitle || 'Baseplate';
     return {
-      activeCategory: 'basic_info',
+      activeCategory: targetCat,
       title: `Game Settings - ${title}`,
       isDirty: false,
       validationError: null,

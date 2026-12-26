@@ -1890,8 +1890,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'luaGameSettingsAction',
     enabled: true,
     status: 'WORKING',
-    viewId: 'security',
-    action: viewAction('security', 'Opened Security settings view'),
+    viewId: 'game_settings',
+    eventArg: 'game_settings:security',
+    action: modalAction('game_settings'),
   },
   {
     id: 'scriptMenuFindAction',

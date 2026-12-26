@@ -10285,6 +10285,33 @@ typedef struct rcc_create_result {
 
 // Lock-minimized room creation: path resolution, stat, CSPRNG, cold place parsing/baking, and
 // cold slab/AOI allocation all run outside st->mu. Warm hits execute in one brief O(1) lock.
+static void room_seed_default_spawn_locked(rcc_room *slot) {
+	if (!slot || !slot->place_tpl || slot->place_tpl->has_spawn_location) return;
+	if (strcasecmp(slot->place_name, "Baseplate") != 0 && strcasecmp(slot->title, "Baseplate") != 0) return;
+	float pos[3] = {0.0f, 0.5f, 0.0f};
+	float zero[3] = {0.0f, 0.0f, 0.0f};
+	uint32_t sid = room_alloc_dyn_locked(slot, RCC_TOOL_PART, 0, pos, zero, 0.0f, 0);
+	if (!sid) return;
+	for (size_t i = 0; i < RCC_DYN_PARTS_MAX; i++) {
+		if (slot->dyn_parts[i].used && slot->dyn_parts[i].id == sid) {
+			rcc_dyn_part *dp = &slot->dyn_parts[i];
+			snprintf(dp->name, sizeof(dp->name), "SpawnLocation");
+			snprintf(dp->material, sizeof(dp->material), "Plastic");
+			dp->size[0] = 12.0f;
+			dp->size[1] = 1.0f;
+			dp->size[2] = 12.0f;
+			dp->rgb[0] = 163u;
+			dp->rgb[1] = 162u;
+			dp->rgb[2] = 165u;
+			dp->anchored = 1u;
+			dp->can_collide = 1u;
+			dp->shape = 1u;
+			dp->transparency = 0.0f;
+			break;
+		}
+	}
+}
+
 static int create_room(rcc_rooms_state *st, const char *place_req, const char *title_req, size_t max_players,
                        int is_private, int64_t owner_account_id, hw_buf *json_out, rcc_create_result *res_out,
                        char *err, size_t err_cap) {
@@ -10369,6 +10396,7 @@ static int create_room(rcc_rooms_state *st, const char *place_req, const char *t
 			slot->replicator = tpl->replicator;
 			slot->join_instances = tpl->join_instances;
 			slot->join_service_props = tpl->join_service_props;
+			room_seed_default_spawn_locked(slot);
 			if (json_out) {
 				(void)room_append_json(json_out, slot, is_private);
 				(void)hw_buf_append_u8(json_out, '\n');
@@ -10453,6 +10481,7 @@ static int create_room(rcc_rooms_state *st, const char *place_req, const char *t
 	slot->replicator = tpl->replicator;
 	slot->join_instances = tpl->join_instances;
 	slot->join_service_props = tpl->join_service_props;
+	room_seed_default_spawn_locked(slot);
 	uint64_t lobby_id = ++st->engine_next_lobby_id;
 	slot->lobby_id = lobby_id;
 	if (json_out) {
