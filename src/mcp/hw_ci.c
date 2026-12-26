@@ -845,44 +845,63 @@ typedef struct {
 	char signing_cert[512];
 	char aws_key_id[256];
 	char aws_secret_key[256];
+	char gh_oauth_client_id[128];
+	char gh_oauth_client_secret[256];
+	char gh_allowed_users[256];
+	char gh_allowed_org[128];
 } ci_secrets;
+
+static void load_secrets_file(const char *path, ci_secrets *s) {
+	FILE *f = fopen(path, "r");
+	if (!f) return;
+	char line[1024];
+	while (fgets(line, sizeof(line), f)) {
+		char *eq = strchr(line, '=');
+		if (!eq || line[0] == '#') continue;
+		*eq = '\0';
+		char *val = eq + 1;
+		size_t vl = strlen(val);
+		while (vl > 0 && (val[vl - 1] == '\n' || val[vl - 1] == '\r')) val[--vl] = '\0';
+		if (strcmp(line, "HW_CI_PUBLIC_URL") == 0)
+			snprintf(s->public_url, sizeof(s->public_url), "%s", val);
+		else if (strcmp(line, "HW_CI_WEBHOOK_SECRET") == 0)
+			snprintf(s->webhook_secret, sizeof(s->webhook_secret), "%s", val);
+		else if (strcmp(line, "HW_CI_API_TOKEN") == 0)
+			snprintf(s->api_token, sizeof(s->api_token), "%s", val);
+		else if (strcmp(line, "HW_CI_GH_TOKEN") == 0)
+			snprintf(s->gh_token, sizeof(s->gh_token), "%s", val);
+		else if (strcmp(line, "HW_CI_APPROVAL_TOKEN") == 0)
+			snprintf(s->approval_token, sizeof(s->approval_token), "%s", val);
+		else if (strcmp(line, "HW_CI_SIGNING_CERT") == 0)
+			snprintf(s->signing_cert, sizeof(s->signing_cert), "%s", val);
+		else if (strcmp(line, "HW_CI_AWS_ACCESS_KEY_ID") == 0)
+			snprintf(s->aws_key_id, sizeof(s->aws_key_id), "%s", val);
+		else if (strcmp(line, "HW_CI_AWS_SECRET_ACCESS_KEY") == 0)
+			snprintf(s->aws_secret_key, sizeof(s->aws_secret_key), "%s", val);
+		else if (strcmp(line, "HW_CI_GH_OAUTH_CLIENT_ID") == 0)
+			snprintf(s->gh_oauth_client_id, sizeof(s->gh_oauth_client_id), "%s", val);
+		else if (strcmp(line, "HW_CI_GH_OAUTH_CLIENT_SECRET") == 0)
+			snprintf(s->gh_oauth_client_secret, sizeof(s->gh_oauth_client_secret), "%s", val);
+		else if (strcmp(line, "HW_CI_GH_ALLOWED_USERS") == 0)
+			snprintf(s->gh_allowed_users, sizeof(s->gh_allowed_users), "%s", val);
+		else if (strcmp(line, "HW_CI_GH_ALLOWED_ORG") == 0)
+			snprintf(s->gh_allowed_org, sizeof(s->gh_allowed_org), "%s", val);
+	}
+	fclose(f);
+}
 
 static void load_secrets(ci_secrets *s) {
 	memset(s, 0, sizeof(*s));
 	snprintf(s->public_url, sizeof(s->public_url), "%s", HW_CI_DEFAULT_PUBLIC_URL);
+	snprintf(s->gh_allowed_users, sizeof(s->gh_allowed_users), "%s", "e9x");
+	snprintf(s->gh_allowed_org, sizeof(s->gh_allowed_org), "%s", "Fracital");
 	const char *home = getenv("HOME");
 	if (home && home[0]) {
 		char path[512];
 		snprintf(path, sizeof(path), "%s/.config/holywisp-ci/secrets.env", home);
-		FILE *f = fopen(path, "r");
-		if (f) {
-			char line[1024];
-			while (fgets(line, sizeof(line), f)) {
-				char *eq = strchr(line, '=');
-				if (!eq || line[0] == '#') continue;
-				*eq = '\0';
-				char *val = eq + 1;
-				size_t vl = strlen(val);
-				while (vl > 0 && (val[vl - 1] == '\n' || val[vl - 1] == '\r')) val[--vl] = '\0';
-				if (strcmp(line, "HW_CI_PUBLIC_URL") == 0)
-					snprintf(s->public_url, sizeof(s->public_url), "%s", val);
-				else if (strcmp(line, "HW_CI_WEBHOOK_SECRET") == 0)
-					snprintf(s->webhook_secret, sizeof(s->webhook_secret), "%s", val);
-				else if (strcmp(line, "HW_CI_API_TOKEN") == 0)
-					snprintf(s->api_token, sizeof(s->api_token), "%s", val);
-				else if (strcmp(line, "HW_CI_GH_TOKEN") == 0)
-					snprintf(s->gh_token, sizeof(s->gh_token), "%s", val);
-				else if (strcmp(line, "HW_CI_APPROVAL_TOKEN") == 0)
-					snprintf(s->approval_token, sizeof(s->approval_token), "%s", val);
-				else if (strcmp(line, "HW_CI_SIGNING_CERT") == 0)
-					snprintf(s->signing_cert, sizeof(s->signing_cert), "%s", val);
-				else if (strcmp(line, "HW_CI_AWS_ACCESS_KEY_ID") == 0)
-					snprintf(s->aws_key_id, sizeof(s->aws_key_id), "%s", val);
-				else if (strcmp(line, "HW_CI_AWS_SECRET_ACCESS_KEY") == 0)
-					snprintf(s->aws_secret_key, sizeof(s->aws_secret_key), "%s", val);
-			}
-			fclose(f);
-		}
+		load_secrets_file(path, s);
+		snprintf(path, sizeof(path), "%s/.config/holywisp-ci/ghapp.env", home);
+		load_secrets_file(path, s);
 	}
 	const char *eu = getenv("HW_CI_PUBLIC_URL");
 	const char *ew = getenv("HW_CI_WEBHOOK_SECRET");
@@ -892,6 +911,10 @@ static void load_secrets(ci_secrets *s) {
 	const char *esc = getenv("HW_CI_SIGNING_CERT");
 	const char *eak = getenv("HW_CI_AWS_ACCESS_KEY_ID");
 	const char *eas = getenv("HW_CI_AWS_SECRET_ACCESS_KEY");
+	const char *eoid = getenv("HW_CI_GH_OAUTH_CLIENT_ID");
+	const char *eosec = getenv("HW_CI_GH_OAUTH_CLIENT_SECRET");
+	const char *eausr = getenv("HW_CI_GH_ALLOWED_USERS");
+	const char *eaorg = getenv("HW_CI_GH_ALLOWED_ORG");
 	if (eu && eu[0]) snprintf(s->public_url, sizeof(s->public_url), "%s", eu);
 	if (ew && ew[0]) snprintf(s->webhook_secret, sizeof(s->webhook_secret), "%s", ew);
 	if (ea && ea[0]) snprintf(s->api_token, sizeof(s->api_token), "%s", ea);
@@ -900,6 +923,10 @@ static void load_secrets(ci_secrets *s) {
 	if (esc && esc[0]) snprintf(s->signing_cert, sizeof(s->signing_cert), "%s", esc);
 	if (eak && eak[0]) snprintf(s->aws_key_id, sizeof(s->aws_key_id), "%s", eak);
 	if (eas && eas[0]) snprintf(s->aws_secret_key, sizeof(s->aws_secret_key), "%s", eas);
+	if (eoid && eoid[0]) snprintf(s->gh_oauth_client_id, sizeof(s->gh_oauth_client_id), "%s", eoid);
+	if (eosec && eosec[0]) snprintf(s->gh_oauth_client_secret, sizeof(s->gh_oauth_client_secret), "%s", eosec);
+	if (eausr && eausr[0]) snprintf(s->gh_allowed_users, sizeof(s->gh_allowed_users), "%s", eausr);
+	if (eaorg && eaorg[0]) snprintf(s->gh_allowed_org, sizeof(s->gh_allowed_org), "%s", eaorg);
 }
 
 int hw_ci_check_approval(const char *expected_token, const char *provided_token) {
@@ -4650,6 +4677,14 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
                              const char *gh_sig_hdr, const char *gh_event_hdr, const uint8_t *body, size_t body_len,
                              int *out_status, char *out_ct, size_t ct_cap, char *out_location, size_t loc_cap,
                              char **out_body, size_t *out_body_len) {
+	return hw_ci_engine_handle_http_ex(method, path, query, auth_hdr, NULL, gh_sig_hdr, gh_event_hdr, body, body_len,
+	                                   out_status, out_ct, ct_cap, out_location, loc_cap, out_body, out_body_len);
+}
+
+int hw_ci_engine_handle_http_ex(const char *method, const char *path, const char *query, const char *auth_hdr,
+                                const char *cookie_hdr, const char *gh_sig_hdr, const char *gh_event_hdr,
+                                const uint8_t *body, size_t body_len, int *out_status, char *out_ct, size_t ct_cap,
+                                char *out_location, size_t loc_cap, char **out_body, size_t *out_body_len) {
 	if (!method || !path || !out_status || !out_body || !out_body_len) return -1;
 	*out_body = NULL;
 	*out_body_len = 0;
@@ -4666,7 +4701,7 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 		hw_ci_bench_probe_result bi = g_ci.bench_cache;
 		int b_cached = g_ci.bench_cache_valid;
 		pthread_mutex_unlock(&g_ci.mu);
-		if (hw_ci_engine_check_bearer(auth_hdr)) {
+		if (hw_ci_engine_check_auth(auth_hdr, cookie_hdr)) {
 			char r_esc[256];
 			json_escape(bi.reason, r_esc, sizeof(r_esc));
 			long long age_s = (b_cached && bi.checked_at > 0) ? ((long long)time(NULL) - (long long)bi.checked_at) : -1;
@@ -5006,7 +5041,7 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 		return set_json_resp(202, resp, out_status, out_ct, ct_cap, out_body, out_body_len);
 	}
 	if (strcmp(method, "POST") == 0 && strcmp(path, "/api/trigger") == 0) {
-		if (!hw_ci_engine_check_bearer(auth_hdr)) {
+		if (!hw_ci_engine_check_auth(auth_hdr, cookie_hdr)) {
 			return set_json_resp(401, "{\"ok\":false,\"error\":\"unauthorized\"}\n", out_status, out_ct, ct_cap,
 			                     out_body, out_body_len);
 		}
@@ -5036,7 +5071,7 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 		return set_json_resp(202, resp, out_status, out_ct, ct_cap, out_body, out_body_len);
 	}
 	if (strcmp(method, "POST") == 0 && strncmp(path, "/api/cancel/", 12) == 0) {
-		if (!hw_ci_engine_check_bearer(auth_hdr)) {
+		if (!hw_ci_engine_check_auth(auth_hdr, cookie_hdr)) {
 			return set_json_resp(401, "{\"ok\":false,\"error\":\"unauthorized\"}\n", out_status, out_ct, ct_cap,
 			                     out_body, out_body_len);
 		}
@@ -5362,20 +5397,55 @@ static void handle_http_conn(int fd) {
 		return;
 	}
 
-	char auth[320] = "", sig[128] = "", evt[64] = "";
+	char auth[320] = "", cookie[2048] = "", sig[128] = "", evt[64] = "";
 	(void)get_hdr(req, "Authorization", auth, sizeof(auth));
+	(void)get_hdr(req, "Cookie", cookie, sizeof(cookie));
 	(void)get_hdr(req, "X-Hub-Signature-256", sig, sizeof(sig));
 	(void)get_hdr(req, "X-GitHub-Event", evt, sizeof(evt));
 
+	{
+		int ostatus = 0, ncookies = 0;
+		char oct[128] = "", oloc[768] = "";
+		char ocookies[3][512];
+		char *obody = NULL;
+		size_t obody_len = 0;
+		int ohr = hw_ci_engine_handle_oauth(method, path, query, cookie, auth, &ostatus, oct, sizeof(oct), oloc,
+		                                    sizeof(oloc), ocookies, &ncookies, &obody, &obody_len);
+		if (ohr == 1) {
+			char hdr[4096];
+			int off = snprintf(hdr, sizeof(hdr),
+			                   "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nCache-Control: no-store\r\n"
+			                   "Content-Length: %zu\r\nConnection: close\r\n",
+			                   ostatus, status_reason_text(ostatus), oct[0] ? oct : "application/json; charset=utf-8",
+			                   obody_len);
+			if (oloc[0] && off > 0 && (size_t)off < sizeof(hdr)) {
+				off += snprintf(hdr + off, sizeof(hdr) - (size_t)off, "Location: %s\r\n", oloc);
+			}
+			for (int i = 0; i < ncookies && off > 0 && (size_t)off < sizeof(hdr); i++) {
+				off += snprintf(hdr + off, sizeof(hdr) - (size_t)off, "Set-Cookie: %s\r\n", ocookies[i]);
+			}
+			if (off > 0 && (size_t)off < sizeof(hdr)) {
+				off += snprintf(hdr + off, sizeof(hdr) - (size_t)off, "\r\n");
+				write_all_fd(fd, hdr, (size_t)off);
+				if (obody && obody_len > 0) write_all_fd(fd, obody, obody_len);
+			}
+			free(obody);
+			free(decoded_body);
+			free(req);
+			close(fd);
+			return;
+		}
+	}
+
 	// Fail closed unconditionally on standalone `ci serve`: raw CI logs and /api/repos + /api/targets
-	// require Bearer auth regardless of peer IP or proxy headers. /api/status stays readable trimmed.
+	// require Bearer auth or a valid GitHub OAuth session cookie. /api/status stays readable trimmed.
 	if (strcmp(method, "GET") == 0) {
 		int need_bearer = (strcmp(path, "/api/repos") == 0 || strcmp(path, "/api/targets") == 0);
 		if (!need_bearer && strncmp(path, "/api/runs/", 10) == 0) {
 			const char *sl = strstr(path + 10, "/logs");
 			if (sl && (strcmp(sl, "/logs") == 0 || strcmp(sl, "/logs/raw") == 0)) need_bearer = 1;
 		}
-		if (need_bearer && !hw_ci_engine_check_bearer(auth)) {
+		if (need_bearer && !hw_ci_engine_check_auth(auth, cookie)) {
 			static const char unauth[] = "{\"ok\":false,\"error\":\"unauthorized: bearer auth required\"}\n";
 			send_http_typed_cc(fd, 401, "Unauthorized", "application/json; charset=utf-8", "no-store", unauth,
 			                   sizeof(unauth) - 1);
@@ -5390,8 +5460,8 @@ static void handle_http_conn(int fd) {
 	char ct[128] = "", loc[256] = "";
 	char *rbody = NULL;
 	size_t rlen = 0;
-	int hr = hw_ci_engine_handle_http(method, path, query, auth, sig, evt, (const uint8_t *)body, body_len, &status, ct,
-	                                  sizeof(ct), loc, sizeof(loc), &rbody, &rlen);
+	int hr = hw_ci_engine_handle_http_ex(method, path, query, auth, cookie, sig, evt, (const uint8_t *)body, body_len,
+	                                     &status, ct, sizeof(ct), loc, sizeof(loc), &rbody, &rlen);
 	if (hr == 1) {
 		if (status == 302 && loc[0]) {
 			char redir[512];
@@ -5770,6 +5840,395 @@ int hw_ci_engine_check_bearer(const char *auth_hdr_or_token) {
 	pthread_mutex_unlock(&g_ci.mu);
 	if (strlen(expected) < 16) return 0;
 	return hw_ci_ct_equal(expected, tok);
+}
+
+int hw_ci_engine_has_gh_oauth(void) {
+	int ok = 0;
+	pthread_mutex_lock(&g_ci.mu);
+	ok = g_ci.secrets.gh_oauth_client_id[0] != '\0' && g_ci.secrets.gh_oauth_client_secret[0] != '\0' &&
+	     strlen(g_ci.secrets.api_token) >= 16;
+	pthread_mutex_unlock(&g_ci.mu);
+	return ok;
+}
+
+static int ci_valid_gh_login(const char *login) {
+	if (!login || !login[0]) return 0;
+	size_t n = strlen(login);
+	if (n > 39) return 0;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)login[i];
+		if (!(isalnum(c) || c == '-')) return 0;
+	}
+	return 1;
+}
+
+static int ci_safe_next_path(const char *next) {
+	if (!next || next[0] != '/' || next[1] == '/') return 0;
+	size_t n = strlen(next);
+	if (n == 0 || n >= 240) return 0;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)next[i];
+		if (c < 0x20 || c == 0x7f || c == ';') return 0;
+	}
+	return 1;
+}
+
+static int ci_extract_query_param(const char *qs, const char *name, char *out, size_t cap) {
+	if (!qs || !name || !out || cap == 0) return 0;
+	out[0] = '\0';
+	size_t nlen = strlen(name);
+	const char *p = qs;
+	while (*p) {
+		if (strncmp(p, name, nlen) == 0 && p[nlen] == '=') {
+			p += nlen + 1;
+			size_t o = 0;
+			while (*p && *p != '&' && o + 1 < cap) {
+				if (*p == '%' && isxdigit((unsigned char)p[1]) && isxdigit((unsigned char)p[2])) {
+					char hx[3] = {p[1], p[2], '\0'};
+					out[o++] = (char)strtol(hx, NULL, 16);
+					p += 3;
+				} else if (*p == '+') {
+					out[o++] = ' ';
+					p++;
+				} else {
+					out[o++] = *p++;
+				}
+			}
+			out[o] = '\0';
+			return 1;
+		}
+		const char *amp = strchr(p, '&');
+		if (!amp) break;
+		p = amp + 1;
+	}
+	return 0;
+}
+
+static int ci_extract_cookie_val(const char *cookie_hdr, const char *name, char *out, size_t cap) {
+	if (!cookie_hdr || !name || !out || cap == 0) return 0;
+	out[0] = '\0';
+	size_t nlen = strlen(name);
+	const char *p = cookie_hdr;
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == ';') p++;
+		if (strncmp(p, name, nlen) == 0 && p[nlen] == '=') {
+			p += nlen + 1;
+			size_t o = 0;
+			while (*p && *p != ';' && o + 1 < cap) {
+				out[o++] = *p++;
+			}
+			while (o > 0 && (out[o - 1] == ' ' || out[o - 1] == '\t')) o--;
+			out[o] = '\0';
+			return 1;
+		}
+		const char *sc = strchr(p, ';');
+		if (!sc) break;
+		p = sc + 1;
+	}
+	return 0;
+}
+
+static int ci_hmac_domain_hex(const char *domain_prefix, const char *payload, char out_hex[65]) {
+	char api_tok[256] = "";
+	pthread_mutex_lock(&g_ci.mu);
+	snprintf(api_tok, sizeof(api_tok), "%s", g_ci.secrets.api_token);
+	pthread_mutex_unlock(&g_ci.mu);
+	if (strlen(api_tok) < 16) return -1;
+	char key[320];
+	int kn = snprintf(key, sizeof(key), "%s%s", domain_prefix, api_tok);
+	if (kn <= 0 || (size_t)kn >= sizeof(key)) return -1;
+	uint8_t dig[HW_SHA256_LEN];
+	hw_hmac_sha256((const uint8_t *)key, (size_t)kn, payload, strlen(payload), dig);
+	hex_encode(dig, HW_SHA256_LEN, out_hex);
+	return 0;
+}
+
+int hw_ci_engine_sign_session_cookie(const char *login, int64_t exp_unix, char *out_val, size_t out_cap) {
+	if (!ci_valid_gh_login(login) || exp_unix <= 0 || !out_val || out_cap < 128) return -1;
+	char payload[128];
+	int pn = snprintf(payload, sizeof(payload), "%s.%lld", login, (long long)exp_unix);
+	if (pn <= 0 || (size_t)pn >= sizeof(payload)) return -1;
+	char sig[65];
+	if (ci_hmac_domain_hex("hw-ci-session-v1:", payload, sig) != 0) return -1;
+	int n = snprintf(out_val, out_cap, "%s.%s", payload, sig);
+	return (n > 0 && (size_t)n < out_cap) ? 0 : -1;
+}
+
+int hw_ci_engine_check_cookie(const char *cookie_hdr, char *out_login, size_t login_cap) {
+	if (out_login && login_cap > 0) out_login[0] = '\0';
+	if (!cookie_hdr || !cookie_hdr[0]) return 0;
+	char val[256] = "";
+	if (!ci_extract_cookie_val(cookie_hdr, "hw_ci_session", val, sizeof(val))) return 0;
+	char *dot1 = strchr(val, '.');
+	if (!dot1) return 0;
+	char *dot2 = strchr(dot1 + 1, '.');
+	if (!dot2) return 0;
+	*dot1 = '\0';
+	*dot2 = '\0';
+	const char *login = val;
+	const char *exp_s = dot1 + 1;
+	const char *sig = dot2 + 1;
+	if (!ci_valid_gh_login(login) || strlen(sig) != 64) return 0;
+	char *endp = NULL;
+	long long exp_unix = strtoll(exp_s, &endp, 10);
+	if (!endp || *endp != '\0' || exp_unix <= (long long)time(NULL)) return 0;
+	char payload[128];
+	int pn = snprintf(payload, sizeof(payload), "%s.%s", login, exp_s);
+	if (pn <= 0 || (size_t)pn >= sizeof(payload)) return 0;
+	char expected[65];
+	if (ci_hmac_domain_hex("hw-ci-session-v1:", payload, expected) != 0) return 0;
+	if (!hw_ci_ct_equal(expected, sig)) return 0;
+	if (out_login && login_cap > 0) snprintf(out_login, login_cap, "%s", login);
+	return 1;
+}
+
+int hw_ci_engine_check_auth(const char *auth_hdr, const char *cookie_hdr) {
+	if (hw_ci_engine_check_bearer(auth_hdr)) return 1;
+	return hw_ci_engine_check_cookie(cookie_hdr, NULL, 0);
+}
+
+static int ci_oauth_sign_state(char *out_state, size_t out_cap) {
+	uint8_t rnd[16];
+	int fd = open("/dev/urandom", O_RDONLY);
+	if (fd < 0) return -1;
+	ssize_t nread = read(fd, rnd, sizeof(rnd));
+	close(fd);
+	if (nread != (ssize_t)sizeof(rnd)) return -1;
+	char nonce[33];
+	hex_encode(rnd, sizeof(rnd), nonce);
+	long long exp_unix = (long long)time(NULL) + 600;
+	char payload[96];
+	snprintf(payload, sizeof(payload), "%s.%lld", nonce, exp_unix);
+	char sig[65];
+	if (ci_hmac_domain_hex("hw-ci-oauth-state-v1:", payload, sig) != 0) return -1;
+	int n = snprintf(out_state, out_cap, "%s.%s", payload, sig);
+	return (n > 0 && (size_t)n < out_cap) ? 0 : -1;
+}
+
+static int ci_oauth_verify_state(const char *state) {
+	if (!state || !state[0] || strlen(state) >= 160) return 0;
+	char buf[160];
+	snprintf(buf, sizeof(buf), "%s", state);
+	char *dot1 = strchr(buf, '.');
+	if (!dot1) return 0;
+	char *dot2 = strchr(dot1 + 1, '.');
+	if (!dot2) return 0;
+	*dot1 = '\0';
+	*dot2 = '\0';
+	const char *exp_s = dot1 + 1;
+	const char *sig = dot2 + 1;
+	if (strlen(buf) != 32 || strlen(sig) != 64) return 0;
+	char *endp = NULL;
+	long long exp_unix = strtoll(exp_s, &endp, 10);
+	if (!endp || *endp != '\0' || exp_unix <= (long long)time(NULL)) return 0;
+	char payload[96];
+	snprintf(payload, sizeof(payload), "%s.%s", buf, exp_s);
+	char expected[65];
+	if (ci_hmac_domain_hex("hw-ci-oauth-state-v1:", payload, expected) != 0) return 0;
+	return hw_ci_ct_equal(expected, sig);
+}
+
+static int ci_login_in_allowlist(const char *login, const char *csv) {
+	if (!login || !login[0] || !csv || !csv[0]) return 0;
+	const char *p = csv;
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == ',') p++;
+		const char *start = p;
+		while (*p && *p != ',' && *p != ' ' && *p != '\t') p++;
+		size_t len = (size_t)(p - start);
+		if (len > 0 && len == strlen(login) && strncasecmp(start, login, len) == 0) return 1;
+	}
+	return 0;
+}
+
+int hw_ci_engine_handle_oauth(const char *method, const char *path, const char *query, const char *cookie_hdr,
+                              const char *auth_hdr, int *out_status, char *out_ct, size_t ct_cap, char *out_location,
+                              size_t loc_cap, char out_cookies[3][512], int *out_cookie_count, char **out_body,
+                              size_t *out_body_len) {
+	if (!method || !path || !out_status || !out_body || !out_body_len) return -1;
+	*out_body = NULL;
+	*out_body_len = 0;
+	if (out_ct && ct_cap) out_ct[0] = '\0';
+	if (out_location && loc_cap) out_location[0] = '\0';
+	if (out_cookie_count) *out_cookie_count = 0;
+	const char *qs = query ? query : "";
+
+	if (strcmp(method, "GET") == 0 && strcmp(path, "/api/auth/me") == 0) {
+		char login[64] = "";
+		int has_oauth = hw_ci_engine_has_gh_oauth();
+		int is_bearer = hw_ci_engine_check_bearer(auth_hdr);
+		int is_cookie = hw_ci_engine_check_cookie(cookie_hdr, login, sizeof(login));
+		const char *meth = is_cookie ? "github" : (is_bearer ? "bearer" : "none");
+		char resp[384];
+		snprintf(resp, sizeof(resp),
+		         "{\"ok\":true,\"authenticated\":%s,\"method\":\"%s\",\"login\":\"%s\",\"githubOAuthConfigured\":%s}\n",
+		         (is_cookie || is_bearer) ? "true" : "false", meth, is_cookie ? login : "",
+		         has_oauth ? "true" : "false");
+		return set_json_resp(200, resp, out_status, out_ct, ct_cap, out_body, out_body_len);
+	}
+
+	if ((strcmp(method, "POST") == 0 && strcmp(path, "/api/auth/logout") == 0) ||
+	    (strcmp(method, "GET") == 0 && strcmp(path, "/github/logout") == 0)) {
+		if (out_cookies && out_cookie_count) {
+			snprintf(out_cookies[(*out_cookie_count)++], 512,
+			         "hw_ci_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
+		}
+		if (strcmp(method, "GET") == 0) {
+			*out_status = 302;
+			if (out_location && loc_cap) snprintf(out_location, loc_cap, "/");
+			return 1;
+		}
+		return set_json_resp(200, "{\"ok\":true}\n", out_status, out_ct, ct_cap, out_body, out_body_len);
+	}
+
+	if (strcmp(method, "GET") == 0 && strcmp(path, "/github/login") == 0) {
+		char cid[128] = "", pub[256] = "";
+		int has_oauth = 0;
+		pthread_mutex_lock(&g_ci.mu);
+		has_oauth = g_ci.secrets.gh_oauth_client_id[0] != '\0' && g_ci.secrets.gh_oauth_client_secret[0] != '\0' &&
+		            strlen(g_ci.secrets.api_token) >= 16;
+		snprintf(cid, sizeof(cid), "%s", g_ci.secrets.gh_oauth_client_id);
+		snprintf(pub, sizeof(pub), "%s", g_ci.secrets.public_url);
+		pthread_mutex_unlock(&g_ci.mu);
+		if (!has_oauth) {
+			return set_json_resp(
+			    503,
+			    "{\"ok\":false,\"error\":\"GitHub OAuth not configured: set HW_CI_GH_OAUTH_CLIENT_ID and "
+			    "HW_CI_GH_OAUTH_CLIENT_SECRET in ~/.config/holywisp-ci/secrets.env\"}\n",
+			    out_status, out_ct, ct_cap, out_body, out_body_len);
+		}
+		char state[160] = "";
+		if (ci_oauth_sign_state(state, sizeof(state)) != 0) {
+			return set_json_resp(500, "{\"ok\":false,\"error\":\"failed to generate oauth state\"}\n", out_status,
+			                     out_ct, ct_cap, out_body, out_body_len);
+		}
+		char cb_url[320], cb_enc[512];
+		snprintf(cb_url, sizeof(cb_url), "%s/github/callback", pub);
+		ci_url_encode_name(cb_url, cb_enc, sizeof(cb_enc));
+		if (out_cookies && out_cookie_count) {
+			snprintf(out_cookies[(*out_cookie_count)++], 512,
+			         "hw_ci_oauth_state=%s; Path=/github; HttpOnly; Secure; SameSite=Lax; Max-Age=600", state);
+			char next[256] = "";
+			if (ci_extract_query_param(qs, "next", next, sizeof(next)) && ci_safe_next_path(next)) {
+				snprintf(out_cookies[(*out_cookie_count)++], 512,
+				         "hw_ci_oauth_next=%s; Path=/github; HttpOnly; Secure; SameSite=Lax; Max-Age=600", next);
+			}
+		}
+		*out_status = 302;
+		if (out_location && loc_cap) {
+			snprintf(out_location, loc_cap,
+			         "https://github.com/login/oauth/authorize?client_id=%s&redirect_uri=%s&scope=read%%3Aorg&state=%s",
+			         cid, cb_enc, state);
+		}
+		return 1;
+	}
+
+	if (strcmp(method, "GET") == 0 && strcmp(path, "/github/callback") == 0) {
+		char code[256] = "", state[160] = "", cookie_state[160] = "";
+		(void)ci_extract_query_param(qs, "code", code, sizeof(code));
+		(void)ci_extract_query_param(qs, "state", state, sizeof(state));
+		(void)ci_extract_cookie_val(cookie_hdr, "hw_ci_oauth_state", cookie_state, sizeof(cookie_state));
+		if (!code[0] || !state[0] || !cookie_state[0] || !hw_ci_ct_equal(state, cookie_state) ||
+		    !ci_oauth_verify_state(state)) {
+			return set_json_resp(400, "{\"ok\":false,\"error\":\"invalid or expired oauth state\"}\n", out_status,
+			                     out_ct, ct_cap, out_body, out_body_len);
+		}
+		char cid[128] = "", csec[256] = "", pub[256] = "", allowed_users[256] = "", allowed_org[128] = "";
+		pthread_mutex_lock(&g_ci.mu);
+		snprintf(cid, sizeof(cid), "%s", g_ci.secrets.gh_oauth_client_id);
+		snprintf(csec, sizeof(csec), "%s", g_ci.secrets.gh_oauth_client_secret);
+		snprintf(pub, sizeof(pub), "%s", g_ci.secrets.public_url);
+		snprintf(allowed_users, sizeof(allowed_users), "%s", g_ci.secrets.gh_allowed_users);
+		snprintf(allowed_org, sizeof(allowed_org), "%s", g_ci.secrets.gh_allowed_org);
+		pthread_mutex_unlock(&g_ci.mu);
+		if (!cid[0] || !csec[0]) {
+			return set_json_resp(503, "{\"ok\":false,\"error\":\"GitHub OAuth not configured\"}\n", out_status, out_ct,
+			                     ct_cap, out_body, out_body_len);
+		}
+		char cb_url[320], cb_enc[512], code_enc[512], csec_enc[512], form[1600];
+		snprintf(cb_url, sizeof(cb_url), "%s/github/callback", pub);
+		ci_url_encode_name(cb_url, cb_enc, sizeof(cb_enc));
+		ci_url_encode_name(code, code_enc, sizeof(code_enc));
+		ci_url_encode_name(csec, csec_enc, sizeof(csec_enc));
+		snprintf(form, sizeof(form), "client_id=%s&client_secret=%s&code=%s&redirect_uri=%s", cid, csec_enc, code_enc,
+		         cb_enc);
+		char tok_resp[4096] = "";
+		long hcode = 0;
+		if (ci_curl_request("POST", "https://github.com/login/oauth/access_token", NULL,
+		                    "application/x-www-form-urlencoded", form, strlen(form), 15, tok_resp, sizeof(tok_resp),
+		                    &hcode) != 0 ||
+		    hcode < 200 || hcode >= 300) {
+			return set_json_resp(502, "{\"ok\":false,\"error\":\"github oauth token exchange failed\"}\n", out_status,
+			                     out_ct, ct_cap, out_body, out_body_len);
+		}
+		char access_token[256] = "";
+		if (!json_get_str_in(tok_resp, "access_token", access_token, sizeof(access_token)) || !access_token[0]) {
+			return set_json_resp(401, "{\"ok\":false,\"error\":\"github oauth did not return access_token\"}\n",
+			                     out_status, out_ct, ct_cap, out_body, out_body_len);
+		}
+		char user_resp[8192] = "";
+		long ucode = 0;
+		if (ci_curl_request("GET", "https://api.github.com/user", access_token, NULL, NULL, 0, 15, user_resp,
+		                    sizeof(user_resp), &ucode) != 0 ||
+		    ucode != 200) {
+			return set_json_resp(502, "{\"ok\":false,\"error\":\"failed to fetch github user\"}\n", out_status, out_ct,
+			                     ct_cap, out_body, out_body_len);
+		}
+		char login[64] = "";
+		if (!json_get_str_in(user_resp, "login", login, sizeof(login)) || !ci_valid_gh_login(login)) {
+			return set_json_resp(401, "{\"ok\":false,\"error\":\"invalid github login\"}\n", out_status, out_ct, ct_cap,
+			                     out_body, out_body_len);
+		}
+		int allowed = ci_login_in_allowlist(login, allowed_users);
+		if (!allowed && allowed_org[0]) {
+			char org_url[256], org_resp[4096] = "";
+			long ocode = 0;
+			snprintf(org_url, sizeof(org_url), "https://api.github.com/user/memberships/orgs/%s", allowed_org);
+			if (ci_curl_request("GET", org_url, access_token, NULL, NULL, 0, 15, org_resp, sizeof(org_resp), &ocode) ==
+			        0 &&
+			    ocode == 200) {
+				char mstate[32] = "";
+				if (json_get_str_in(org_resp, "state", mstate, sizeof(mstate)) && strcmp(mstate, "active") == 0) {
+					allowed = 1;
+				}
+			}
+		}
+		if (!allowed) {
+			char html[512];
+			int hn = snprintf(
+			    html, sizeof(html),
+			    "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3;padding:40px\">"
+			    "<h2>Access denied</h2><p>GitHub user <code>%s</code> is not allowed on holywisp-ci.</p>"
+			    "<p><a style=\"color:#58a6ff\" href=\"/\">Back to runs</a></p></body></html>\n",
+			    login);
+			return set_heap_resp(403, "text/html; charset=utf-8", html, (size_t)(hn > 0 ? hn : 0), out_status, out_ct,
+			                     ct_cap, out_body, out_body_len);
+		}
+		char sess[256] = "";
+		if (hw_ci_engine_sign_session_cookie(login, (int64_t)time(NULL) + 604800, sess, sizeof(sess)) != 0) {
+			return set_json_resp(500, "{\"ok\":false,\"error\":\"failed to sign session\"}\n", out_status, out_ct,
+			                     ct_cap, out_body, out_body_len);
+		}
+		char next[256] = "/";
+		char next_cookie[256] = "";
+		if (ci_extract_cookie_val(cookie_hdr, "hw_ci_oauth_next", next_cookie, sizeof(next_cookie)) &&
+		    ci_safe_next_path(next_cookie)) {
+			snprintf(next, sizeof(next), "%s", next_cookie);
+		}
+		if (out_cookies && out_cookie_count) {
+			snprintf(out_cookies[(*out_cookie_count)++], 512,
+			         "hw_ci_session=%s; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800", sess);
+			snprintf(out_cookies[(*out_cookie_count)++], 512,
+			         "hw_ci_oauth_state=; Path=/github; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
+			snprintf(out_cookies[(*out_cookie_count)++], 512,
+			         "hw_ci_oauth_next=; Path=/github; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
+		}
+		*out_status = 302;
+		if (out_location && loc_cap) snprintf(out_location, loc_cap, "%s", next);
+		return 1;
+	}
+
+	return 0;
 }
 
 int hw_ci_engine_cancel(const char *run_id) {

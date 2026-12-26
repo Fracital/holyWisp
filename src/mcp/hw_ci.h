@@ -153,9 +153,36 @@ const char *hw_ci_engine_runs_dir(void);
 // Returns 1 if a valid API Bearer token (>= 16 bytes) is configured, 0 otherwise.
 int hw_ci_engine_has_api_auth(void);
 
+// Returns 1 if GitHub OAuth client_id + client_secret are configured, 0 otherwise.
+int hw_ci_engine_has_gh_oauth(void);
+
 // Constant-time check of an HTTP Authorization header ("Bearer <token>") or raw token.
 // Returns 1 if api_token is configured (>= 16 bytes) and matches, 0 otherwise.
 int hw_ci_engine_check_bearer(const char *auth_hdr_or_token);
+
+// Sign a session cookie value "<login>.<exp>.<hmac-sha256-hex>" using the engine API token key.
+// Returns 0 on success, -1 on error (e.g. unconfigured secret or invalid login).
+int hw_ci_engine_sign_session_cookie(const char *login, int64_t exp_unix, char *out_val, size_t out_cap);
+
+// Verify an HTTP Cookie header for a valid, non-expired hw_ci_session cookie.
+// Returns 1 if valid (and writes login into out_login when non-NULL), 0 otherwise.
+int hw_ci_engine_check_cookie(const char *cookie_hdr, char *out_login, size_t login_cap);
+
+// Returns 1 if either Bearer auth or a valid hw_ci_session cookie authenticates the request.
+int hw_ci_engine_check_auth(const char *auth_hdr, const char *cookie_hdr);
+
+// Handle GitHub OAuth web login and session endpoints:
+//   GET  /api/auth/me
+//   GET  /github/login
+//   GET  /github/callback
+//   POST /api/auth/logout
+//   GET  /github/logout
+// Returns 1 if handled, 0 if not an OAuth route, -1 on internal error.
+// Caller must free(*out_body) when non-NULL.
+int hw_ci_engine_handle_oauth(const char *method, const char *path, const char *query, const char *cookie_hdr,
+                              const char *auth_hdr, int *out_status, char *out_ct, size_t ct_cap, char *out_location,
+                              size_t loc_cap, char out_cookies[3][512], int *out_cookie_count, char **out_body,
+                              size_t *out_body_len);
 
 // Cancel a queued or running CI run by ID (sends SIGTERM to active child process groups).
 // Returns: 1 = cancelled, 2 = already terminal (409), 0 = not found (404), -1 = invalid id.
@@ -175,6 +202,12 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
                              const char *gh_sig_hdr, const char *gh_event_hdr, const uint8_t *body, size_t body_len,
                              int *out_status, char *out_ct, size_t ct_cap, char *out_location, size_t loc_cap,
                              char **out_body, size_t *out_body_len);
+
+// Extended variant that also accepts Cookie header for GitHub OAuth session auth.
+int hw_ci_engine_handle_http_ex(const char *method, const char *path, const char *query, const char *auth_hdr,
+                                const char *cookie_hdr, const char *gh_sig_hdr, const char *gh_event_hdr,
+                                const uint8_t *body, size_t body_len, int *out_status, char *out_ct, size_t ct_cap,
+                                char *out_location, size_t loc_cap, char **out_body, size_t *out_body_len);
 
 // Resolve bounded build/test job parallelism.
 // Precedence: CTEST_PARALLEL_LEVEL > HOLYWISP_BUILD_JOBS > min(nproc, 8), clamped to [1, 16].

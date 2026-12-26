@@ -180,12 +180,40 @@ static int ci_app_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (!st || !req || !req->method || !req->path || !resp) return 0;
 
 	const char *auth = find_req_hdr(req, "Authorization");
+	const char *cookie = find_req_hdr(req, "Cookie");
+	{
+		int ostatus = 0, ncookies = 0;
+		char oct[128] = "", oloc[768] = "";
+		char ocookies[3][512];
+		char *obody = NULL;
+		size_t obody_len = 0;
+		int ohr = hw_ci_engine_handle_oauth(req->method, req->path, req->query, cookie, auth, &ostatus, oct,
+		                                    sizeof(oct), oloc, sizeof(oloc), ocookies, &ncookies, &obody, &obody_len);
+		if (ohr == 1) {
+			resp->status = ostatus;
+			if (oct[0]) snprintf(resp->content_type, sizeof(resp->content_type), "%s", oct);
+			add_hdr(resp, "Cache-Control: no-store");
+			if (oloc[0]) {
+				char lhdr[800];
+				snprintf(lhdr, sizeof(lhdr), "Location: %s", oloc);
+				add_hdr(resp, lhdr);
+			}
+			for (int i = 0; i < ncookies; i++) {
+				char chdr[540];
+				snprintf(chdr, sizeof(chdr), "Set-Cookie: %s", ocookies[i]);
+				add_hdr(resp, chdr);
+			}
+			int rc = 0;
+			if (obody && obody_len > 0) rc = hw_app_http_resp_set_body(resp, obody, obody_len);
+			free(obody);
+			return rc == 0 ? 1 : -1;
+		}
+	}
+
 	// Fail closed unconditionally: raw CI logs and /api/repos + /api/targets require Bearer auth
-	// regardless of peer IP or proxy headers. /api/status stays readable with host telemetry trimmed
-	// when unauthenticated; dashboard metadata (/api/runs, /api/runs/<id>, /api/events, /api/ws,
-	// /health) stays readable without public_read=1.
+	// or a valid GitHub OAuth session cookie regardless of peer IP or proxy headers.
 	if (strcmp(req->method, "GET") == 0 && is_bearer_only_get(req->path)) {
-		if (!hw_ci_engine_check_bearer(auth)) {
+		if (!hw_ci_engine_check_auth(auth, cookie)) {
 			add_hdr(resp, "Cache-Control: no-store");
 			hw_app_http_resp_set_json(resp, 401, "{\"ok\":false,\"error\":\"unauthorized: bearer auth required\"}\n");
 			return 1;
@@ -226,8 +254,8 @@ static int ci_app_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	char ct[128] = "", loc[256] = "";
 	char *body = NULL;
 	size_t body_len = 0;
-	int hr = hw_ci_engine_handle_http(req->method, req->path, req->query, auth, sig, evt, req->body, req->body_len,
-	                                  &status, ct, sizeof(ct), loc, sizeof(loc), &body, &body_len);
+	int hr = hw_ci_engine_handle_http_ex(req->method, req->path, req->query, auth, cookie, sig, evt, req->body,
+	                                     req->body_len, &status, ct, sizeof(ct), loc, sizeof(loc), &body, &body_len);
 	if (hr == 1) {
 		resp->status = status;
 		if (ct[0]) snprintf(resp->content_type, sizeof(resp->content_type), "%s", ct);

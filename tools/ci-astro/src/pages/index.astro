@@ -165,7 +165,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
 
   <script>
     import { escapeHtml } from '../lib/ansi';
-    import { getAuthHeaders, getSavedApiToken, setSavedApiToken } from '../lib/auth';
+    import { getAuthHeaders, getGitHubLoginUrl, getSavedApiToken, setSavedApiToken } from '../lib/auth';
     import {
       canonicalState,
       computeClientStats,
@@ -297,8 +297,9 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         </div>
         <div class="Box-row p-4">
           <p class="f5 mb-2">${escapeHtml(detail)}</p>
-          <p class="f6 color-fg-muted mb-3">Set a Bearer token in local browser storage to access protected endpoints, or retry once access is restored.</p>
+          <p class="f6 color-fg-muted mb-3">Sign in with GitHub or set a Bearer token in local browser storage to access protected endpoints.</p>
           <div class="d-flex flex-wrap gap-2">
+            <a href="${escapeHtml(getGitHubLoginUrl())}" class="btn btn-sm btn-primary">Sign in with GitHub</a>
             <button type="button" id="btn-set-ci-token" class="btn btn-sm">${hasToken ? 'Update API token' : 'Set API token'}</button>
             <button type="button" id="btn-retry-runs" class="btn btn-sm">Retry</button>
           </div>

@@ -126,7 +126,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
 
   <script>
     import { escapeHtml, renderAnsiLine, stripAnsi } from '../../lib/ansi';
-    import { getAuthHeaders, getSavedApiToken, setSavedApiToken } from '../../lib/auth';
+    import { getAuthHeaders, getGitHubLoginUrl, getSavedApiToken, setSavedApiToken } from '../../lib/auth';
     import {
       canonicalState,
       formatAbsoluteTime,
@@ -738,9 +738,12 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
 
       const logsAuthBannerHtml =
         logsAuthStatus !== null
-          ? `<div class="ci-run-error-banner ci-run-error-banner--muted mb-2" style="margin-top:0;justify-content:space-between;align-items:center;flex-wrap:wrap">
-              <span class="ci-icon-text">${octicon('info', 14)}<span>Build logs require Bearer authentication (HTTP ${logsAuthStatus}). Run metadata and step results are shown below.</span></span>
-              <button type="button" id="btn-set-logs-token" class="btn btn-sm">${getSavedApiToken() ? 'Update API token' : 'Set API token'}</button>
+          ? `<div class="ci-run-error-banner ci-run-error-banner--muted mb-2" style="margin-top:0;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+              <span class="ci-icon-text">${octicon('info', 14)}<span>Sign in with GitHub or set an API token to view build logs (HTTP ${logsAuthStatus}). Run metadata and step results are shown below.</span></span>
+              <span class="d-inline-flex flex-items-center gap-2">
+                <a href="${escapeHtml(getGitHubLoginUrl())}" class="btn btn-sm btn-primary">Sign in with GitHub</a>
+                <button type="button" id="btn-set-logs-token" class="btn btn-sm">${getSavedApiToken() ? 'Update API token' : 'Set API token'}</button>
+              </span>
             </div>`
           : '';
 
@@ -804,7 +807,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
     async function fetchRunLogsText(encId: string): Promise<LogsFetchResult> {
       const headers = getAuthHeaders();
       try {
-        const res = await fetch(`/api/runs/${encId}/logs`, { cache: 'no-store', headers });
+        const res = await fetch(`/api/runs/${encId}/logs`, { cache: 'no-store', credentials: 'same-origin', headers });
         if (res.status === 401 || res.status === 403) {
           return { text: '', unauthorized: true, status: res.status };
         }

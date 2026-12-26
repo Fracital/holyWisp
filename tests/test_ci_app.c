@@ -4,11 +4,13 @@
 #include "holywisp/app.h"
 #include "holywisp/sha256.h"
 
+#include "../src/mcp/hw_ci.h"
 #include "test.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <sys/stat.h>
@@ -471,6 +473,97 @@ static void test_ci_app_routes_and_ws(void) {
 
 	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE, .data = NULL, .len = 0};
 	CHECK_EQ(hw_app_registry_dispatch_ws(reg, &wconn, &f_close), 1);
+
+	// GitHub OAuth session cookie signing + verification + /api/auth/me + /github/login + /github/callback + logout
+	{
+		char sess_val[256] = "";
+		char out_login[64] = "";
+		CHECK_EQ(hw_ci_engine_sign_session_cookie("e9x", (int64_t)time(NULL) + 3600, sess_val, sizeof(sess_val)), 0);
+		char cookie_hdr[320];
+		snprintf(cookie_hdr, sizeof(cookie_hdr), "hw_ci_session=%s", sess_val);
+		CHECK_EQ(hw_ci_engine_check_cookie(cookie_hdr, out_login, sizeof(out_login)), 1);
+		CHECK_STR(out_login, "e9x");
+
+		// Tampered signature rejected
+		char bad_cookie[320];
+		snprintf(bad_cookie, sizeof(bad_cookie), "%s", cookie_hdr);
+		size_t bcl = strlen(bad_cookie);
+		bad_cookie[bcl - 1] = (bad_cookie[bcl - 1] == '0') ? '1' : '0';
+		CHECK_EQ(hw_ci_engine_check_cookie(bad_cookie, out_login, sizeof(out_login)), 0);
+
+		// Expired cookie rejected
+		char exp_val[256] = "";
+		CHECK_EQ(hw_ci_engine_sign_session_cookie("e9x", (int64_t)time(NULL) - 10, exp_val, sizeof(exp_val)), 0);
+		snprintf(bad_cookie, sizeof(bad_cookie), "hw_ci_session=%s", exp_val);
+		CHECK_EQ(hw_ci_engine_check_cookie(bad_cookie, out_login, sizeof(out_login)), 0);
+
+		// GET /api/auth/me unauthenticated -> authenticated:false
+		req.method = "GET";
+		req.path = "/api/auth/me";
+		req.headers = NULL;
+		req.header_count = 0;
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 200);
+		CHECK(strstr((const char *)resp.body, "\"authenticated\":false") != NULL, "auth/me unauthenticated");
+		hw_app_http_resp_free(&resp);
+
+		// GET /api/auth/me with valid GitHub session cookie -> authenticated:true, login:e9x
+		hw_app_header ck_hdr[1] = {{.name = "Cookie", .value = cookie_hdr}};
+		req.headers = ck_hdr;
+		req.header_count = 1;
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 200);
+		CHECK(strstr((const char *)resp.body, "\"authenticated\":true") != NULL, "auth/me cookie authenticated");
+		CHECK(strstr((const char *)resp.body, "\"login\":\"e9x\"") != NULL, "auth/me cookie login");
+		hw_app_http_resp_free(&resp);
+
+		// GET /api/runs/<id>/logs with valid GitHub session cookie -> 200
+		req.path = "/api/runs/test-run-1/logs";
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 200);
+		hw_app_http_resp_free(&resp);
+
+		// GET /github/login returns 503 when unconfigured, or 302 with hw_ci_oauth_state when configured
+		req.path = "/github/login";
+		req.headers = NULL;
+		req.header_count = 0;
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		if (hw_ci_engine_has_gh_oauth()) {
+			CHECK_EQ(resp.status, 302);
+		} else {
+			CHECK_EQ(resp.status, 503);
+		}
+		hw_app_http_resp_free(&resp);
+
+		// GET /github/callback with missing/bad state -> 400
+		req.path = "/github/callback";
+		req.query = "code=abc&state=bad";
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 400);
+		hw_app_http_resp_free(&resp);
+		req.query = NULL;
+
+		// POST /api/auth/logout -> 200 and clears hw_ci_session cookie
+		req.method = "POST";
+		req.path = "/api/auth/logout";
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 200);
+		int saw_clear = 0;
+		for (size_t hi = 0; hi < resp.extra_header_count; hi++) {
+			if (strstr(resp.extra_headers[hi], "hw_ci_session=") != NULL &&
+			    strstr(resp.extra_headers[hi], "Max-Age=0") != NULL) {
+				saw_clear = 1;
+			}
+		}
+		CHECK_EQ(saw_clear, 1);
+		hw_app_http_resp_free(&resp);
+	}
 
 	// Reload hook succeeds.
 	CHECK_EQ(hw_app_registry_reload_all(reg, err, sizeof(err)), 0);
