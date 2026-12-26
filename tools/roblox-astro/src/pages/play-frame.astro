@@ -1042,31 +1042,200 @@ import '../styles/upstream/loading-overlay.css';
         // Guard against forcing OS pointer lock on right-click third-person camera orbit.
         // Track pointerdown/mousedown/mousemove/pointerup/mouseup in capture phase on window so
         // pointerdown (which fires before mousedown) never slips past the guard.
+        // Also capture the pointer and attach same-origin parent fallback listeners so dragging
+        // outside the Studio play iframe keeps orbiting the camera smoothly.
         let rightButtonDown = false;
         let lastRightDownMs = 0;
+        let rightDragActive = false;
+        let rightDragPointerId = -1;
+        let lastDragScreenX = 0;
+        let lastDragScreenY = 0;
+        let lastNativeMoveTs = 0;
+        let lastSynthMoveTs = 0;
+        let parentListenersAttached = false;
+
+        const dispatchSyntheticMouse = (type, clientX, clientY, screenX, screenY, dx, dy, button, buttons) => {
+          const target = playCanvas || document;
+          try {
+            const ev = new MouseEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              view: window,
+              clientX,
+              clientY,
+              screenX,
+              screenY,
+              button,
+              buttons,
+              movementX: dx,
+              movementY: dy,
+            });
+            target.dispatchEvent(ev);
+          } catch {}
+        };
+
+        const isOutsideIframe = (clientX, clientY) =>
+          clientX < 0 || clientY < 0 || clientX > window.innerWidth || clientY > window.innerHeight;
+
+        const onParentContextMenu = (ev) => {
+          if (rightDragActive) ev.preventDefault();
+        };
+
+        const endRightDrag = (emitSynthMouseUp, clientX, clientY, screenX, screenY) => {
+          if (!rightDragActive && !parentListenersAttached) return;
+          const pid = rightDragPointerId;
+          rightDragActive = false;
+          rightButtonDown = false;
+          rightDragPointerId = -1;
+          lastRightDownMs = performance.now();
+          if (pid >= 0) {
+            try {
+              playCanvas?.releasePointerCapture?.(pid);
+            } catch {}
+          }
+          detachParentListeners();
+          if (emitSynthMouseUp) {
+            dispatchSyntheticMouse('mouseup', clientX, clientY, screenX, screenY, 0, 0, 2, 0);
+          }
+        };
+
+        const onParentMouseMove = (ev) => {
+          if (!rightDragActive) {
+            detachParentListeners();
+            return;
+          }
+          if (!(ev.buttons & 2)) {
+            const rect = window.frameElement?.getBoundingClientRect?.();
+            const relX = rect ? ev.clientX - rect.left : ev.clientX;
+            const relY = rect ? ev.clientY - rect.top : ev.clientY;
+            endRightDrag(true, relX, relY, ev.screenX, ev.screenY);
+            return;
+          }
+          const now = performance.now();
+          if (now - lastNativeMoveTs > 12 && now - lastSynthMoveTs > 8) {
+            const rect = window.frameElement?.getBoundingClientRect?.();
+            const relX = rect ? ev.clientX - rect.left : ev.clientX;
+            const relY = rect ? ev.clientY - rect.top : ev.clientY;
+            const dx = ev.screenX - lastDragScreenX;
+            const dy = ev.screenY - lastDragScreenY;
+            lastDragScreenX = ev.screenX;
+            lastDragScreenY = ev.screenY;
+            lastRightDownMs = now;
+            lastSynthMoveTs = now;
+            dispatchSyntheticMouse('mousemove', relX, relY, ev.screenX, ev.screenY, dx, dy, 0, ev.buttons || 2);
+          }
+        };
+
+        const onParentMouseUp = (ev) => {
+          if (!rightDragActive) {
+            detachParentListeners();
+            return;
+          }
+          if (ev.button === 2 || !(ev.buttons & 2)) {
+            const rect = window.frameElement?.getBoundingClientRect?.();
+            const relX = rect ? ev.clientX - rect.left : ev.clientX;
+            const relY = rect ? ev.clientY - rect.top : ev.clientY;
+            endRightDrag(true, relX, relY, ev.screenX, ev.screenY);
+          }
+        };
+
+        const attachParentListeners = () => {
+          if (parentListenersAttached) return;
+          try {
+            if (!window.parent || window.parent === window) return;
+            window.parent.addEventListener('mousemove', onParentMouseMove, true);
+            window.parent.addEventListener('mouseup', onParentMouseUp, true);
+            window.parent.addEventListener('contextmenu', onParentContextMenu, true);
+            parentListenersAttached = true;
+          } catch {}
+        };
+
+        const detachParentListeners = () => {
+          if (!parentListenersAttached) return;
+          parentListenersAttached = false;
+          try {
+            window.parent.removeEventListener('mousemove', onParentMouseMove, true);
+            window.parent.removeEventListener('mouseup', onParentMouseUp, true);
+            window.parent.removeEventListener('contextmenu', onParentContextMenu, true);
+          } catch {}
+        };
+
         const onRightDown = (ev) => {
           if (ev.button === 2 || (ev.buttons & 2)) {
             rightButtonDown = true;
             lastRightDownMs = performance.now();
+            if (ev.type === 'pointerdown') {
+              rightDragActive = true;
+              rightDragPointerId = typeof ev.pointerId === 'number' ? ev.pointerId : -1;
+              lastDragScreenX = ev.screenX;
+              lastDragScreenY = ev.screenY;
+              if (rightDragPointerId >= 0) {
+                try {
+                  playCanvas?.setPointerCapture?.(rightDragPointerId);
+                } catch {}
+              }
+              attachParentListeners();
+            }
           }
         };
         const onRightUp = (ev) => {
           if (ev.button === 2 || !(ev.buttons & 2)) {
-            rightButtonDown = false;
-            lastRightDownMs = performance.now();
+            const outside = isOutsideIframe(ev.clientX, ev.clientY);
+            if (rightDragActive) {
+              endRightDrag(ev.type === 'pointerup' && outside, ev.clientX, ev.clientY, ev.screenX, ev.screenY);
+            } else {
+              rightButtonDown = false;
+              lastRightDownMs = performance.now();
+            }
           }
         };
         window.addEventListener('pointerdown', onRightDown, true);
         window.addEventListener('mousedown', onRightDown, true);
         window.addEventListener('pointerup', onRightUp, true);
+        window.addEventListener('pointercancel', onRightUp, true);
         window.addEventListener('mouseup', onRightUp, true);
+        window.addEventListener(
+          'pointermove',
+          (ev) => {
+            if (!rightDragActive || ev.pointerId !== rightDragPointerId) return;
+            if (!(ev.buttons & 2)) {
+              const outside = isOutsideIframe(ev.clientX, ev.clientY);
+              endRightDrag(outside, ev.clientX, ev.clientY, ev.screenX, ev.screenY);
+              return;
+            }
+            const now = performance.now();
+            const dx = ev.screenX - lastDragScreenX;
+            const dy = ev.screenY - lastDragScreenY;
+            lastDragScreenX = ev.screenX;
+            lastDragScreenY = ev.screenY;
+            lastRightDownMs = now;
+            if (isOutsideIframe(ev.clientX, ev.clientY) && now - lastNativeMoveTs > 12) {
+              lastSynthMoveTs = now;
+              dispatchSyntheticMouse(
+                'mousemove',
+                ev.clientX,
+                ev.clientY,
+                ev.screenX,
+                ev.screenY,
+                dx,
+                dy,
+                0,
+                ev.buttons || 2,
+              );
+            }
+          },
+          true,
+        );
         window.addEventListener(
           'mousemove',
           (ev) => {
+            if (ev.isTrusted) {
+              lastNativeMoveTs = performance.now();
+            }
             if (ev.buttons & 2) {
               rightButtonDown = true;
               lastRightDownMs = performance.now();
-            } else if (rightButtonDown) {
+            } else if (rightButtonDown && !rightDragActive) {
               rightButtonDown = false;
             }
           },
@@ -1075,10 +1244,14 @@ import '../styles/upstream/loading-overlay.css';
         window.addEventListener(
           'blur',
           () => {
-            rightButtonDown = false;
+            if (!rightDragActive) {
+              rightButtonDown = false;
+            }
           },
           true,
         );
+        window.addEventListener('pagehide', detachParentListeners);
+        window.addEventListener('unload', detachParentListeners);
         if (typeof Element !== 'undefined' && Element.prototype) {
           for (const method of ['requestPointerLock', 'mozRequestPointerLock', 'webkitRequestPointerLock']) {
             const origFn = Element.prototype[method];
