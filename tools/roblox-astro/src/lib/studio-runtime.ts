@@ -1,4 +1,4 @@
-// Shared Studio runtime, state layer, and command registry for https://roblox.in.net/studio.
+// Shared Studio runtime, state layer, and command registry for https://roblox.int.eli.gift/studio.
 // Bridges the four Studio UI modules (panels, ribbon, viewport, menus) to the live
 // C11/WASM Studio engine (window.__STUDIO_WASM__) and the Luau VM bridge (window.__luauVm).
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Batch Playwright+Firefox diagnostic runner across live games on roblox.in.net.
+// Batch Playwright+Firefox diagnostic runner across live games on roblox.int.eli.gift.
 // Usage:
 //   node tools/rbx-archive/batch_game_runner.mjs [--limit 25] [--places 1818,189707] [--concurrency 3] [--wait-ms 12000] [--out path.json] [--md path.md]
 
@@ -10,7 +10,7 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 const { firefox } = require('/home/dev/src/roblox/node_modules/playwright');
 
-const BASE_URL = 'https://roblox.in.net';
+const BASE_URL = 'https://roblox.int.eli.gift';
 const PRIORITY_PLACES = [
   1818,      // Crossroads
   189707,    // Natural Disaster Survival

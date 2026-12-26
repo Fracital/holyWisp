@@ -96,6 +96,8 @@
     "premiumfeatures.roblox.com": "api",
   };
   const ASSET_HOSTS = new Set([
+    "www.roblox.int.eli.gift",
+    "roblox.int.eli.gift",
     "www.roblox.in.net",
     "roblox.in.net",
     "www.roblox.com",
@@ -120,8 +122,12 @@
     let rule = RULE_MAP[host];
     if (!rule && /^c\d+\.rbxcdn\.com$/i.test(host)) rule = "rbxcdn";
     if (!rule && /^t\d+\.rbxcdn\.com$/i.test(host)) rule = "thumb";
-    if (!rule && (host.endsWith(".roblox.in.net") || host.endsWith(".in.net"))) {
-      const sub = host.endsWith(".roblox.in.net") ? host.slice(0, -14) : host.slice(0, -7);
+    if (!rule && (host.endsWith(".roblox.int.eli.gift") || host.endsWith(".roblox.in.net") || host.endsWith(".in.net"))) {
+      const sub = host.endsWith(".roblox.int.eli.gift")
+        ? host.slice(0, -20)
+        : host.endsWith(".roblox.in.net")
+          ? host.slice(0, -14)
+          : host.slice(0, -7);
       rule =
         RULE_MAP[sub + ".roblox.com"] ||
         RULE_MAP[sub + ".rbxcdn.com"] ||
@@ -408,6 +414,13 @@
             const msg = ev && ev.data;
             if (!msg || (msg.type !== "tool_equip" && msg.type !== "tool_activate")) return;
             if (userClosed || serverClosed || reconnecting) return;
+            try {
+              const cfg = globalThis.robloxWasmHostConfig || {};
+              if (msg.roomId && cfg.roomId && String(msg.roomId) !== String(cfg.roomId)) return;
+              if (msg.ticket && cfg.ticket && String(msg.ticket) !== String(cfg.ticket)) return;
+            } catch {
+              // ignore
+            }
             if (realWs && realWs.readyState === WS_OPEN) {
               try {
                 if (msg.type === "tool_equip") {

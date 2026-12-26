@@ -12,7 +12,7 @@
  *
  * Usage:
  *   node tools/roblox-astro-verify/verify_wasm_play.mjs \
- *     --base-url https://roblox.in.net \
+ *     --base-url https://roblox.int.eli.gift \
  *     --path /games/1818 \
  *     --cdp http://127.0.0.1:9222 \
  *     --out-dir /tmp/roblox-wasm-e2e-proof \
@@ -29,7 +29,7 @@ const WebSocket = require("ws");
 
 function parseArgs(argv) {
   const opts = {
-    baseUrl: "https://roblox.in.net",
+    baseUrl: "https://roblox.int.eli.gift",
     path: "/games/1818",
     cdp: "http://127.0.0.1:9222",
     outDir: "/tmp/roblox-wasm-e2e-proof",

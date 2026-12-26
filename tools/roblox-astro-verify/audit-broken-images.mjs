@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Live broken-image audit for https://roblox.in.net using Chrome CDP.
+ * Live broken-image audit for https://roblox.int.eli.gift using Chrome CDP.
  *
  * For each path: open a fresh tab, wait for network idle, then report every
  * <img> (src, naturalWidth, complete), every element carrying the
@@ -11,7 +11,7 @@
  *
  * Usage:
  *   node tools/roblox-astro-verify/audit-broken-images.mjs \
- *     --base-url https://roblox.in.net --cdp http://127.0.0.1:9222 \
+ *     --base-url https://roblox.int.eli.gift --cdp http://127.0.0.1:9222 \
  *     --paths /,/home,/catalog,/charts,/games/1818
  */
 import fs from "node:fs";
@@ -23,7 +23,7 @@ const WebSocket = require("ws");
 
 function parseArgs(argv) {
   const o = {
-    baseUrl: "https://roblox.in.net",
+    baseUrl: "https://roblox.int.eli.gift",
     cdp: "http://127.0.0.1:9222",
     paths: ["/", "/home", "/catalog", "/charts", "/games/1818"],
     waitMs: 9000,

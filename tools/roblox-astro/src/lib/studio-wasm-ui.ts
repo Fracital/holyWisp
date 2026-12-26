@@ -320,6 +320,10 @@ function themedStudioIconUrl(src: string, isDark: boolean): string {
   const qIdx = src.indexOf('?');
   const path = qIdx >= 0 ? src.slice(0, qIdx) : src;
   const query = qIdx >= 0 ? src.slice(qIdx) : '';
+  const suffixMatch = /^(\/studio-icons\/.+?)(?:_light|_dark)(\.png)$/.exec(path);
+  if (suffixMatch) {
+    return `${suffixMatch[1]}${isDark ? '_dark' : '_light'}${suffixMatch[2]}${query}`;
+  }
   const m = /^\/studio-icons\/(?:dark\/)?((?:ctx|file|qab|ribbon)_.+\.png)$/.exec(path);
   if (!m) return src;
   const file = m[1];
@@ -963,7 +967,8 @@ export function bootStudioWasmUi(): void {
     | 'script_recovery'
     | 'drafts'
     | 'team_chat'
-    | 'internal_debugger';
+    | 'internal_debugger'
+    | 'player_emulator';
   let activeUtilityDock: UtilityDockKind | null = null;
   const instanceTagsMap = new Map<number, Set<string>>();
   let localPlaceDirty = false;
@@ -1212,6 +1217,7 @@ export function bootStudioWasmUi(): void {
     dynParts?: unknown[];
     message?: string;
     level?: OutputLevel;
+    serverApplied?: boolean;
     ok?: boolean;
     action?: string;
     error?: string;
@@ -1222,13 +1228,24 @@ export function bootStudioWasmUi(): void {
   let ribbonSplitMenuEl: HTMLElement | null = null;
   let toolboxDragBypassActive = false;
   let bridgeSeq = 0;
-  const seenBridgeSeqs = new Set<number>();
+  const seenBridgeSeqs = new Set<string>();
   let playIframe: HTMLIFrameElement | null = null;
   let liveRoomId = '';
+  let liveRoomOwnedByMe = false;
+  let teamTestRoomId = '';
   let syncedRoomId = '';
   let initModeSentForRoom = '';
   let terrainSyncTimer: number | null = null;
   let livePollSeq = 0;
+  const avatarAppearanceFailUntil = new Map<string, number>();
+  interface LiveUndoEntry {
+    kind: 'spawn' | 'update' | 'delete';
+    partId: number;
+    prev?: Record<string, unknown>;
+    next?: Record<string, unknown>;
+  }
+  const liveUndoStack: LiveUndoEntry[] = [];
+  const liveRedoStack: LiveUndoEntry[] = [];
   interface LiveDynPart {
     id: number;
     name: string;
@@ -1821,6 +1838,7 @@ export function bootStudioWasmUi(): void {
   function partShapeCode(className: string): number {
     if (className === 'Sphere' || className === 'Ball') return 0;
     if (className === 'Cylinder') return 2;
+    if (className === 'WedgePart') return 3;
     return 1;
   }
 
@@ -1842,6 +1860,7 @@ export function bootStudioWasmUi(): void {
     for (const p of userParts) {
       const payload = {
         name: p.name,
+        className: p.className,
         x: p.x,
         y: p.y,
         z: p.z,
@@ -1852,6 +1871,10 @@ export function bootStudioWasmUi(): void {
         g: p.g,
         b: p.b,
         anchored: Boolean(p.anchored),
+        canCollide: p.canCollide === undefined ? true : Boolean(p.canCollide),
+        material: p.material || 'Plastic',
+        transparency: typeof p.transparency === 'number' ? p.transparency : 0,
+        yaw: typeof p.ry === 'number' ? (p.ry * Math.PI) / 180 : 0,
         shape: partShapeCode(p.className),
       };
       try {
@@ -1985,7 +2008,7 @@ export function bootStudioWasmUi(): void {
 
   function resolveLivePlayerStableKey(lp: LivePlayer, idx: number): string {
     if (lp.sessionId !== undefined && lp.sessionId > 0) return `s:${lp.sessionId}`;
-    if (lp.accountId !== undefined && lp.accountId > 0) return `a:${lp.accountId}`;
+    if (lp.accountId !== undefined && lp.accountId !== 0) return `a:${lp.accountId}`;
     if (lp.slot !== undefined) return `l:${lp.slot}`;
     return `n:${lp.label}-${idx}`;
   }
@@ -2212,6 +2235,8 @@ export function bootStudioWasmUi(): void {
     const key = avatarCacheKeyForPlayer(lp);
     const cached = avatarAppearanceCache.get(key);
     if (cached) return cached;
+    const failUntil = avatarAppearanceFailUntil.get(key) || 0;
+    if (failUntil > Date.now()) return null;
     if (avatarAppearanceInflight.has(key)) return null;
     avatarAppearanceInflight.add(key);
     const pid = Number(activePlaceId) > 0 ? activePlaceId : '1818';
@@ -2319,14 +2344,17 @@ export function bootStudioWasmUi(): void {
             );
           }
           avatarAppearanceCache.set(key, parsed);
+          avatarAppearanceFailUntil.delete(key);
           viewportDirty = true;
           glViewport.markDirty();
           if (state && playMode) {
             renderExplorer(state);
           }
+        } else {
+          avatarAppearanceFailUntil.set(key, Date.now() + 15000);
         }
       } catch {
-        // leave uncached so next update can retry
+        avatarAppearanceFailUntil.set(key, Date.now() + 15000);
       } finally {
         avatarAppearanceInflight.delete(key);
       }
@@ -2561,10 +2589,10 @@ export function bootStudioWasmUi(): void {
     const equippedTool = typeof obj.equippedTool === 'string' ? obj.equippedTool.trim() : undefined;
     const rawName = String(obj.username || obj.displayName || obj.name || '').trim();
     const matchIdx = livePlayers.findIndex((p) => {
-      if (aid > 0 && p.accountId === aid) return true;
+      if (aid !== 0 && p.accountId === aid) return true;
       if (sid > 0 && p.sessionId === sid) return true;
       if (slot !== undefined && p.slot === slot) return true;
-      if (p.isProvisional && (livePlayers.length === 1 || (aid > 0 && aid === authenticatedUserId))) return true;
+      if (p.isProvisional && (livePlayers.length === 1 || (aid !== 0 && aid === authenticatedUserId))) return true;
       return false;
     });
     if (matchIdx >= 0) {
@@ -2580,7 +2608,7 @@ export function bootStudioWasmUi(): void {
       const updated: LivePlayer = {
         ...cur,
         label: rawName || cur.label,
-        accountId: aid > 0 ? aid : cur.accountId,
+        accountId: aid !== 0 ? aid : cur.accountId,
         sessionId: sid > 0 ? sid : cur.sessionId,
         slot: slot !== undefined ? slot : cur.slot,
         x,
@@ -2600,7 +2628,7 @@ export function bootStudioWasmUi(): void {
     } else {
       const created: LivePlayer = {
         label: rawName || (authenticatedUserName ? authenticatedUserName : `Player${livePlayers.length + 1}`),
-        accountId: aid > 0 ? aid : undefined,
+        accountId: aid !== 0 ? aid : undefined,
         sessionId: sid > 0 ? sid : undefined,
         slot,
         x,
@@ -2674,8 +2702,9 @@ export function bootStudioWasmUi(): void {
     if (!raw || typeof raw !== 'object') return;
     const msg = raw as Record<string, unknown>;
     if (typeof msg.seq === 'number' && Number.isFinite(msg.seq)) {
-      if (seenBridgeSeqs.has(msg.seq)) return;
-      seenBridgeSeqs.add(msg.seq);
+      const seqKey = `${String(msg.instanceId || msg.roomId || '')}:${msg.seq}`;
+      if (seenBridgeSeqs.has(seqKey)) return;
+      seenBridgeSeqs.add(seqKey);
       if (seenBridgeSeqs.size > 256) {
         const oldest = seenBridgeSeqs.values().next().value;
         if (oldest !== undefined) seenBridgeSeqs.delete(oldest);
@@ -2690,12 +2719,11 @@ export function bootStudioWasmUi(): void {
         return;
       }
       if (type === 'crash') {
+        const rawReason = msg.detail || msg.reason || msg.error || msg.message;
         const reason =
-          typeof msg.error === 'string' && msg.error.trim()
-            ? msg.error.trim()
-            : typeof msg.message === 'string' && msg.message.trim()
-              ? msg.message.trim()
-              : 'Play frame crashed';
+          typeof rawReason === 'string' && rawReason.trim()
+            ? rawReason.trim()
+            : 'Play frame crashed';
         logOutput(`Play frame error: ${reason}`);
         return;
       }
@@ -2761,7 +2789,11 @@ export function bootStudioWasmUi(): void {
     if (!liveChan && typeof BroadcastChannel !== 'undefined') {
       liveChan = new BroadcastChannel('rbx-studio-live');
       liveChan.addEventListener('message', (ev) => {
-        handleIncomingBridgeMessage(ev?.data);
+        const data = ev?.data as Record<string, unknown> | undefined;
+        if (playIframe && playIframe.contentWindow) return;
+        const msgRid = typeof data?.roomId === 'string' ? data.roomId.trim() : '';
+        if (liveRoomId && msgRid && msgRid !== liveRoomId) return;
+        handleIncomingBridgeMessage(data);
       });
     }
     if (!liveWindowMsgBound) {
@@ -2783,9 +2815,13 @@ export function bootStudioWasmUi(): void {
       terrainSyncTimer = null;
     }
     livePollSeq++;
+    seenBridgeSeqs.clear();
     liveRoomId = '';
+    liveRoomOwnedByMe = false;
     syncedRoomId = '';
     initModeSentForRoom = '';
+    liveUndoStack.length = 0;
+    liveRedoStack.length = 0;
     livePlayers = [];
     liveDynParts = [];
     livePlayerInterpMap.clear();
@@ -2876,7 +2912,7 @@ export function bootStudioWasmUi(): void {
         const obj = p as Record<string, unknown>;
         const id = Number(obj.id || i + 1);
         const name = String(obj.name || '').trim() || `Part${id > 0 ? ` #${id}` : ''}`;
-        const className = String(obj.className || 'Part');
+        const className = obj.className ? String(obj.className) : '';
         const rgbArr = Array.isArray(obj.rgb) ? obj.rgb : null;
         const r = rgbArr && rgbArr.length >= 3 ? Number(rgbArr[0]) : Number(obj.r ?? 163);
         const g = rgbArr && rgbArr.length >= 3 ? Number(rgbArr[1]) : Number(obj.g ?? 162);
@@ -3006,6 +3042,7 @@ export function bootStudioWasmUi(): void {
     nearPlayer?: boolean;
     material?: string;
     transparency?: number;
+    recordUndo?: boolean;
   }): Promise<void> {
     let roomId = await ensureLiveRoomForSpawn();
     const payload: Record<string, unknown> = {
@@ -3061,6 +3098,11 @@ export function bootStudioWasmUi(): void {
       const newId = Number(resJson?.id ?? resJson?.partId ?? 0);
       if (newId > 0 && Number.isFinite(newId)) {
         selectedLivePartId = newId;
+        if (opts?.recordUndo !== false) {
+          liveUndoStack.push({ kind: 'spawn', partId: newId, next: { ...payload } });
+          if (liveUndoStack.length > 64) liveUndoStack.shift();
+          liveRedoStack.length = 0;
+        }
       }
       sendBridgeMessage('spawn_part', {
         partId: newId > 0 ? newId : undefined,
@@ -3077,9 +3119,33 @@ export function bootStudioWasmUi(): void {
     }
   }
 
-  async function updateLivePart(partId: number, patch: Record<string, unknown>): Promise<void> {
+  async function updateLivePart(
+    partId: number,
+    patch: Record<string, unknown>,
+    recordUndo = true,
+  ): Promise<void> {
     if (!liveRoomId) return;
     const roomId = liveRoomId;
+    const existingForUndo = liveDynParts.find((p) => p.id === partId);
+    const prevSnapshot: Record<string, unknown> | undefined = existingForUndo
+      ? {
+          name: existingForUndo.name,
+          x: existingForUndo.x,
+          y: existingForUndo.y,
+          z: existingForUndo.z,
+          sx: existingForUndo.sx,
+          sy: existingForUndo.sy,
+          sz: existingForUndo.sz,
+          r: existingForUndo.r,
+          g: existingForUndo.g,
+          b: existingForUndo.b,
+          anchored: existingForUndo.anchored,
+          canCollide: existingForUndo.canCollide,
+          yaw: existingForUndo.yaw,
+          material: existingForUndo.material,
+          transparency: existingForUndo.transparency,
+        }
+      : undefined;
     try {
       const resp = await fetch(
         `/rcc/rooms/${encodeURIComponent(roomId)}/parts/${encodeURIComponent(String(partId))}`,
@@ -3095,6 +3161,15 @@ export function bootStudioWasmUi(): void {
         const detail = body.trim().slice(0, 100);
         logOutput(`Update Part #${partId} failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
         return;
+      }
+      if (recordUndo && prevSnapshot) {
+        const prevDiff: Record<string, unknown> = {};
+        for (const k of Object.keys(patch)) {
+          if (k in prevSnapshot) prevDiff[k] = prevSnapshot[k];
+        }
+        liveUndoStack.push({ kind: 'update', partId, prev: prevDiff, next: { ...patch } });
+        if (liveUndoStack.length > 64) liveUndoStack.shift();
+        liveRedoStack.length = 0;
       }
       const idx = liveDynParts.findIndex((p) => p.id === partId);
       if (idx >= 0) {
@@ -3120,7 +3195,7 @@ export function bootStudioWasmUi(): void {
       }
       viewportDirty = true;
       glViewport.markDirty();
-      sendBridgeMessage('set_prop', { partId, patch });
+      sendBridgeMessage('set_prop', { partId, patch, serverApplied: true });
       if (state) {
         renderExplorer(state);
         renderProperties(state);
@@ -3443,6 +3518,11 @@ export function bootStudioWasmUi(): void {
           tshirtUrl ? loadCorsImage(tshirtUrl) : Promise.resolve(null),
           pantsUrl ? loadCorsImage(pantsUrl) : Promise.resolve(null),
         ]);
+        const expectedAny = Boolean(templateUrl || tshirtUrl || pantsUrl);
+        const loadedAny = Boolean(tplImg || tsImg || pantsImg);
+        if (expectedAny && !loadedAny) {
+          return;
+        }
         const W = 1024;
         const H = 512;
         const c = document.createElement('canvas');
@@ -3524,22 +3604,22 @@ export function bootStudioWasmUi(): void {
       const pz = dpInterp ? dpInterp.z : lp.z;
       const pyaw = dpInterp ? dpInterp.yaw : lp.yaw;
       const existingIdx = idxById.get(lp.id);
+      const isLiveSpawn = lp.className === 'SpawnLocation' || (!lp.className && lp.name === 'SpawnLocation');
       const dupSpawnIdx =
-        existingIdx === undefined && (lp.className === 'SpawnLocation' || lp.name === 'SpawnLocation')
-          ? merged.findIndex((p) => p.className === 'SpawnLocation' || p.name === 'SpawnLocation')
+        existingIdx === undefined && isLiveSpawn
+          ? merged.findIndex((p) => p.className === 'SpawnLocation')
           : -1;
       const targetIdx = existingIdx !== undefined ? existingIdx : dupSpawnIdx;
-      const mappedClassName =
-        lp.className === 'SpawnLocation' || lp.name === 'SpawnLocation'
-          ? 'SpawnLocation'
-          : mapDynShapeToClassName(lp.shape, lp.className || 'Part');
+      const mappedClassName = isLiveSpawn
+        ? 'SpawnLocation'
+        : mapDynShapeToClassName(lp.shape, lp.className || 'Part');
       if (targetIdx >= 0) {
         const cur = merged[targetIdx];
         merged[targetIdx] = {
           ...cur,
           name: lp.name || cur.name,
           className:
-            cur.className === 'SpawnLocation' || lp.className === 'SpawnLocation' || lp.name === 'SpawnLocation'
+            cur.className === 'SpawnLocation' || isLiveSpawn
               ? 'SpawnLocation'
               : mappedClassName || cur.className,
           x: px,
@@ -3659,12 +3739,19 @@ export function bootStudioWasmUi(): void {
         const ry = dy - pivotY;
         return { oy: pivotY + ry * Math.cos(rx), oz: ry * Math.sin(rx) };
       };
-      const isWomanPkg = app?.torsoMeshId === 86499666;
-      const armOx = isWomanPkg ? 0.96 : 1.5;
-      const armPivotY = isWomanPkg ? 0.45 : 0.5;
-      const legOx = isWomanPkg ? 0.34 : 0.5;
-      const legDy = isWomanPkg ? -1.62 : -2.0;
-      const legPivotY = isWomanPkg ? -0.80 : -1.0;
+      const torsoMeshId = app?.torsoMeshId || 0;
+      const isWomanPkg = torsoMeshId === 86499666;
+      const isGirlPkg = torsoMeshId === 48474356;
+      const isManPkg = torsoMeshId === 86500008;
+      const isBoyPkg = torsoMeshId === 376530220;
+      const isR20Pkg = torsoMeshId === 27112025;
+      const armOx = isWomanPkg ? 0.96 : isGirlPkg ? 1.18 : isManPkg ? 1.48 : isBoyPkg ? 1.24 : isR20Pkg ? 1.38 : 1.5;
+      const armPivotY = isWomanPkg ? 0.45 : isGirlPkg ? 0.46 : isBoyPkg ? 0.46 : 0.5;
+      const legOx = isWomanPkg ? 0.34 : isGirlPkg ? 0.44 : isManPkg ? 0.52 : isBoyPkg ? 0.46 : isR20Pkg ? 0.50 : 0.5;
+      const legDy = isWomanPkg ? -1.62 : isGirlPkg ? -1.78 : isBoyPkg ? -1.84 : isR20Pkg ? -1.92 : -2.0;
+      const legPivotY = isWomanPkg ? -0.80 : isGirlPkg ? -0.88 : isBoyPkg ? -0.92 : isR20Pkg ? -0.96 : -1.0;
+      const footClearance = isWomanPkg ? 0.38 : isGirlPkg ? 0.22 : isBoyPkg ? 0.16 : isR20Pkg ? 0.08 : 0;
+      const charRenderY = renderY - footClearance;
       const lArmP = pivotOffset(0, lArmRx, armPivotY);
       const rArmP = pivotOffset(0, rArmRx, armPivotY);
       const lLegP = pivotOffset(legDy, lLegRx, legPivotY);
@@ -3699,7 +3786,7 @@ export function bootStudioWasmUi(): void {
           name: `${lp.label}.${def.name}`,
           className: 'Part',
           x: interp.x + def.ox * cosY + def.oz * sinY,
-          y: renderY + def.oy,
+          y: charRenderY + def.oy,
           z: interp.z - def.ox * sinY + def.oz * cosY,
           sx: def.sx,
           sy: def.sy,
@@ -3761,6 +3848,12 @@ export function bootStudioWasmUi(): void {
           glViewport.setPartDecals?.(partId, []);
         } else {
           const decals: StudioPartDecalSpec[] = [];
+          if (def.name === 'Torso' && app && app.pantsId > 0) {
+            const resolvedPants = resolveAvatarAssetUrls(app.pantsId, 'texture');
+            if (resolvedPants.textureUrl) {
+              decals.push(...buildClothingUvDecals('Torso', resolvedPants.textureUrl));
+            }
+          }
           if (resolvedTex.textureUrl) {
             decals.push(...buildClothingUvDecals(def.name, resolvedTex.textureUrl));
           }
@@ -3907,7 +4000,7 @@ export function bootStudioWasmUi(): void {
         });
       }
       if (lp.equippedTool) {
-        const handOx = 1.5;
+        const handOx = armOx;
         const handOy = rArmP.oy - 0.85 * Math.cos(rArmRx) + idleBob * 0.5;
         const handOz = rArmP.oz - 0.85 * Math.sin(rArmRx);
         const bladeLocalZ = -1.6;
@@ -4037,9 +4130,29 @@ export function bootStudioWasmUi(): void {
     }
   }
 
-  async function deleteLivePart(partId: number): Promise<void> {
+  async function deleteLivePart(partId: number, recordUndo = true): Promise<void> {
     if (!liveRoomId) return;
     const roomId = liveRoomId;
+    const existingForUndo = liveDynParts.find((p) => p.id === partId);
+    const prevSnapshot: Record<string, unknown> | undefined = existingForUndo
+      ? {
+          name: existingForUndo.name,
+          x: existingForUndo.x,
+          y: existingForUndo.y,
+          z: existingForUndo.z,
+          sx: existingForUndo.sx,
+          sy: existingForUndo.sy,
+          sz: existingForUndo.sz,
+          r: existingForUndo.r,
+          g: existingForUndo.g,
+          b: existingForUndo.b,
+          anchored: existingForUndo.anchored,
+          shape: existingForUndo.shape,
+          material: existingForUndo.material,
+          transparency: existingForUndo.transparency,
+          nearPlayer: false,
+        }
+      : undefined;
     try {
       const resp = await fetch(
         `/rcc/rooms/${encodeURIComponent(roomId)}/parts/${encodeURIComponent(String(partId))}`,
@@ -4055,11 +4168,16 @@ export function bootStudioWasmUi(): void {
         logOutput(`Delete Part #${partId} failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
         return;
       }
+      if (recordUndo && prevSnapshot) {
+        liveUndoStack.push({ kind: 'delete', partId, prev: prevSnapshot });
+        if (liveUndoStack.length > 64) liveUndoStack.shift();
+        liveRedoStack.length = 0;
+      }
       liveDynParts = liveDynParts.filter((p) => p.id !== partId);
       if (selectedLivePartId === partId) selectedLivePartId = null;
       viewportDirty = true;
       glViewport.markDirty();
-      sendBridgeMessage('delete_part', { partId });
+      sendBridgeMessage('delete_part', { partId, serverApplied: true });
       if (state) {
         renderExplorer(state);
         renderProperties(state);
@@ -6257,13 +6375,23 @@ export function bootStudioWasmUi(): void {
       if (state) renderProperties(state);
     },
     getCanvas: () => canvas,
-    startTeamTest: () => {
-      launchPlayMode('play');
-    },
+    startTeamTest: () => startTeamTestSession(),
     cleanupTeamTest: () => {
-      stopPlayViewport();
+      teamTestRoomId = '';
+      stopPlayViewport({ deleteRoom: true });
       dispatchEvent(9, 25);
     },
+    getLiveRoomInfo: () => ({
+      roomId: liveRoomId,
+      placeId: String(Number(activePlaceId) > 0 ? activePlaceId : '1818'),
+      owned: liveRoomOwnedByMe,
+      teamTestRoomId,
+      players: livePlayers.map((p) => ({
+        label: p.label,
+        accountId: p.accountId,
+        sessionId: p.sessionId,
+      })),
+    }),
     convertR6ToR15: () => {
       const r6Map: Record<string, Array<{ name: string; sy: number; ox: number; oy: number }>> = {
         Torso: [
@@ -9212,14 +9340,102 @@ export function bootStudioWasmUi(): void {
     }
   }
 
-  function launchPlayMode(mode: StudioPlayMode): void {
+  function launchPlayMode(
+    mode: StudioPlayMode,
+    opts?: { roomId?: string; teamTest?: boolean; owned?: boolean },
+  ): void {
     selectedPlayMode = mode;
     closeRibbonSplitMenu();
     syncQabPlayButton();
     if (isSimulationRunning(state)) return;
-    startPlayViewport(mode);
+    startPlayViewport(mode, opts);
     dispatchEvent(9, 24);
     if (state) renderRibbon(state);
+  }
+
+  async function startTeamTestSession(): Promise<void> {
+    let pid = Number(activePlaceId) > 0 ? String(activePlaceId) : '1818';
+    try {
+      const placesResp = await fetch('/rcc/places', {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      if (placesResp.ok) {
+        const pJson = (await placesResp.json().catch(() => null)) as unknown;
+        const list = Array.isArray(pJson)
+          ? pJson
+          : pJson && typeof pJson === 'object' && Array.isArray((pJson as Record<string, unknown>).places)
+            ? ((pJson as Record<string, unknown>).places as unknown[])
+            : pJson && typeof pJson === 'object' && Array.isArray((pJson as Record<string, unknown>).data)
+              ? ((pJson as Record<string, unknown>).data as unknown[])
+              : [];
+        const targetTitle = String(state?.placeTitle || '').trim().toLowerCase();
+        const match =
+          list.find((item) => {
+            if (!item || typeof item !== 'object') return false;
+            const o = item as Record<string, unknown>;
+            return String(o.placeId || o.id || '') === pid;
+          }) ||
+          list.find((item) => {
+            if (!item || typeof item !== 'object') return false;
+            const o = item as Record<string, unknown>;
+            return targetTitle && String(o.name || o.title || '').trim().toLowerCase() === targetTitle;
+          }) ||
+          list[0];
+        if (match && typeof match === 'object') {
+          const o = match as Record<string, unknown>;
+          const resolved = String(o.placeId || o.id || '').trim();
+          if (resolved && Number(resolved) > 0) pid = resolved;
+        }
+      }
+    } catch {
+      // keep activePlaceId fallback
+    }
+
+    let roomId = '';
+    try {
+      const roomResp = await fetch('/rcc/rooms', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          placeId: Number(pid) || pid,
+          isPrivate: false,
+          maxPlayers: Math.max(testPlayersCount, 8),
+        }),
+      });
+      if (roomResp.ok) {
+        const rJson = (await roomResp.json().catch(() => null)) as Record<string, unknown> | null;
+        roomId = String(rJson?.roomId || rJson?.id || '').trim();
+      } else {
+        logOutput(`Team Test: failed to create room (HTTP ${roomResp.status})`);
+      }
+    } catch (err) {
+      logOutput(`Team Test: room creation error (${err instanceof Error ? err.message : String(err)})`);
+    }
+
+    if (roomId) {
+      teamTestRoomId = roomId;
+      const shareUrl = `${window.location.origin}/studio/play?roomId=${encodeURIComponent(roomId)}&placeId=${encodeURIComponent(pid)}`;
+      try {
+        window.history.replaceState(
+          null,
+          '',
+          `/studio/play?roomId=${encodeURIComponent(roomId)}&placeId=${encodeURIComponent(pid)}`,
+        );
+      } catch {
+        // ignore history restrictions
+      }
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(shareUrl).catch(() => {});
+      }
+      logOutput(`Team Test room ready: ${shareUrl}`);
+      dispatchEvent(9, 10);
+      launchPlayMode('play', { roomId, teamTest: true, owned: true });
+    } else {
+      dispatchEvent(9, 10);
+      launchPlayMode('play');
+    }
   }
 
   function openRibbonSplitMenu(menuKey: RibbonSplitMenuKey, anchorEl: HTMLElement): void {
@@ -9458,7 +9674,10 @@ export function bootStudioWasmUi(): void {
     };
   }
 
-  function startPlayViewport(mode: StudioPlayMode = selectedPlayMode): void {
+  function startPlayViewport(
+    mode: StudioPlayMode = selectedPlayMode,
+    opts?: { roomId?: string; teamTest?: boolean; owned?: boolean },
+  ): void {
     activePlayMode = mode;
     selectedPlayMode = mode;
     closeRibbonSplitMenu();
@@ -9504,7 +9723,14 @@ export function bootStudioWasmUi(): void {
     updateTelemetryPill();
     const pid = Number(activePlaceId) > 0 ? activePlaceId : '1818';
     const placeName = state?.placeTitle || 'Baseplate';
-    const sessionRoomId = `studio-${pid}-${Date.now().toString(36)}`;
+    const explicitRoomId = opts?.roomId && /^[0-9a-f]{16}$/i.test(opts.roomId.trim()) ? opts.roomId.trim() : '';
+    const sessionRoomId = explicitRoomId || `studio-${pid}-${Date.now().toString(36)}`;
+    if (explicitRoomId) {
+      liveRoomId = explicitRoomId;
+      liveRoomOwnedByMe = Boolean(opts?.owned);
+      syncedRoomId = opts?.owned ? '' : explicitRoomId;
+      if (opts?.teamTest) teamTestRoomId = explicitRoomId;
+    }
     let src = `/play-frame?placeId=${encodeURIComponent(pid)}&placeName=${encodeURIComponent(placeName)}&roomId=${encodeURIComponent(sessionRoomId)}&embed=studio&studioMode=${encodeURIComponent(mode)}`;
     if (mode === 'playHere') {
       const cam = glViewport.getCameraState();
@@ -9564,9 +9790,12 @@ export function bootStudioWasmUi(): void {
     }
   }
 
-  function stopPlayViewport(): void {
+  function stopPlayViewport(opts?: { deleteRoom?: boolean }): void {
     const wasPlaying = playMode;
-    const rid = liveRoomId;
+    const rid = liveRoomId || (opts?.deleteRoom ? teamTestRoomId : '');
+    const shouldDeleteRoom = Boolean(
+      rid && (opts?.deleteRoom === true || (liveRoomOwnedByMe && !teamTestRoomId)),
+    );
     playMode = false;
     playState = 'stopped';
     playContextMode = 'Client';
@@ -9587,7 +9816,8 @@ export function bootStudioWasmUi(): void {
       playIframe = null;
     }
     clearLiveRoomState();
-    if (rid) {
+    if (shouldDeleteRoom) {
+      if (opts?.deleteRoom) teamTestRoomId = '';
       void fetch(`/rcc/rooms/${encodeURIComponent(rid)}?force=1`, {
         method: 'DELETE',
         credentials: 'include',
@@ -9642,6 +9872,7 @@ export function bootStudioWasmUi(): void {
     'drafts',
     'team_chat',
     'internal_debugger',
+    'player_emulator',
   ]);
 
   function toggleTerrainEditor(force?: boolean): void {
@@ -9716,6 +9947,7 @@ export function bootStudioWasmUi(): void {
       drafts: 'Drafts',
       team_chat: 'Chat',
       internal_debugger: 'Internal Debugger',
+      player_emulator: 'Player Emulator',
     };
     utilTitleEl.textContent = titles[activeUtilityDock];
 
@@ -10612,6 +10844,9 @@ export function bootStudioWasmUi(): void {
           if (state) renderRibbon(state);
         } else if (action === 'constraintDrawOnTopAction' || lbl === 'Draw On Top') {
           constraintDrawOnTop = !constraintDrawOnTop;
+          glViewport.setRenderOptions?.({ showWelds: showWeldsActive || constraintDrawOnTop });
+          viewportDirty = true;
+          glViewport.markDirty();
           if (state) renderRibbon(state);
         } else if (action === 'constraintGizmoScaleAction' && lbl === 'Scale') {
           if (state) renderRibbon(state);
@@ -10621,7 +10856,7 @@ export function bootStudioWasmUi(): void {
           openRibbonSplitMenu('playersMode', htmlEl);
         } else if (action === 'startServerAndPlayersAction' || lbl === 'Start') {
           launchPlayMode('play');
-        } else if (action === 'deviceEmulatorToggleAction' || lbl === 'Device') {
+        } else if (action === 'deviceEmulatorToggleAction' || action === 'uiDeviceEmulatorAction' || lbl === 'Device' || lbl === 'Device Emulator') {
           const order: Array<'off' | 'iphone14' | 'ipad' | 'hd1080'> = ['off', 'iphone14', 'ipad', 'hd1080'];
           deviceEmulatorPreset = order[(order.indexOf(deviceEmulatorPreset) + 1) % order.length];
           const sizes: Record<string, string> = {
@@ -10639,6 +10874,7 @@ export function bootStudioWasmUi(): void {
         } else if (action === 'playerEmulatorToggleAction' || lbl === 'Player') {
           playerEmulatorActive = !playerEmulatorActive;
           viewportWrap.dataset.playerEmulator = playerEmulatorActive ? 'on' : 'off';
+          toggleUtilityDock('player_emulator');
           if (state) renderRibbon(state);
         } else if (action === 'toggleAssetManagerDockAction' || lbl === 'Asset Manager') {
           toggleUtilityDock('asset_manager');
@@ -10690,8 +10926,9 @@ export function bootStudioWasmUi(): void {
           toggleUtilityDock('internal_debugger');
         } else if (action === 'toggleTeamCreateDockAction') {
           toggleUtilityDock('team_create');
-        } else if (action === 'cleanupTeamTestAction') {
-          stopPlayViewport();
+        } else if (action === 'cleanupTeamTestAction' || id === 'cleanupTeamTestAction') {
+          teamTestRoomId = '';
+          stopPlayViewport({ deleteRoom: true });
           dispatchEvent(9, 25);
         } else if (action === 'viewSelectorAction' || lbl === 'View Selector') {
           viewSelectorActive = !viewSelectorActive;
@@ -10700,6 +10937,10 @@ export function bootStudioWasmUi(): void {
           if (state) renderRibbon(state);
         } else if (action === 'toggleUIVisibilityAction' || lbl === 'UI Visibility') {
           uiVisibilityActive = !uiVisibilityActive;
+          viewportWrap.dataset.uiVisibility = uiVisibilityActive ? 'on' : 'off';
+          glViewport.setRenderOptions?.({ showGrid: uiVisibilityActive && showGridActive });
+          viewportDirty = true;
+          glViewport.markDirty();
           if (state) renderRibbon(state);
         } else if (
           action === 'layoutMenu' ||
@@ -10863,6 +11104,14 @@ export function bootStudioWasmUi(): void {
         }
         else if (action === 'togglePivotSnapAction' || id === 'togglePivotSnapAction' || lbl === 'Snap') {
           pivotSnapActive = !pivotSnapActive;
+          glViewport.setRenderOptions?.({
+            snapMoveEnabled: pivotSnapActive || snapMoveEnabled,
+            snapMoveStep,
+            snapRotateEnabled: pivotSnapActive || snapRotateEnabled,
+            snapRotateStep,
+          });
+          viewportDirty = true;
+          glViewport.markDirty();
           if (state) renderRibbon(state);
         }
         else if (action === 'clearPivotAction' || id === 'clearPivotAction' || lbl === 'Reset') {
@@ -11197,12 +11446,79 @@ export function bootStudioWasmUi(): void {
             renderRibbonTabs(state);
             renderRibbon(state);
           }
+        } else if (
+          action === 'uiAlignLeftAction' ||
+          action === 'uiAlignCenterAction' ||
+          action === 'uiAlignRightAction' ||
+          action === 'uiAlignTopAction' ||
+          action === 'uiAlignMiddleAction' ||
+          action === 'uiAlignBottomAction' ||
+          action === 'uiDistributeHorizontalAction' ||
+          action === 'uiDistributeVerticalAction' ||
+          action === 'uiSizeToFitAction'
+        ) {
+          const targetId = state?.selectedId || 0;
+          if (targetId >= 100) {
+            if (action === 'uiAlignLeftAction') setOverlayProp(targetId, 'Position', '0, 0, 0, 0');
+            else if (action === 'uiAlignCenterAction') setOverlayProp(targetId, 'Position', '0.5, 0, 0, 0');
+            else if (action === 'uiAlignRightAction') setOverlayProp(targetId, 'Position', '1, 0, 0, 0');
+            else if (action === 'uiAlignTopAction') setOverlayProp(targetId, 'Position', '0, 0, 0, 0');
+            else if (action === 'uiAlignMiddleAction') setOverlayProp(targetId, 'Position', '0, 0, 0.5, 0');
+            else if (action === 'uiAlignBottomAction') setOverlayProp(targetId, 'Position', '0, 0, 1, 0');
+            else if (action === 'uiSizeToFitAction') setOverlayProp(targetId, 'Size', '1, 0, 1, 0');
+            if (state) renderProperties(state);
+          }
+          logOutput(`UI Layout: applied ${lbl || action}`);
+        } else if (action === 'uiToggleVisibilityAction') {
+          const targetId = state?.selectedId || 0;
+          if (targetId >= 100) {
+            const cur = Boolean(getOverlayProp(targetId, 'Visible', true));
+            setOverlayProp(targetId, 'Visible', !cur);
+            if (state) renderProperties(state);
+          } else {
+            uiVisibilityActive = !uiVisibilityActive;
+            viewportWrap.dataset.uiVisibility = uiVisibilityActive ? 'on' : 'off';
+          }
+          if (state) renderRibbon(state);
+        } else if (action === 'uiToggleGridAction') {
+          showGridActive = !showGridActive;
+          applyViewportRenderOptions();
+          if (state) renderRibbon(state);
+        } else if (action === 'scriptMenuReplaceAction') {
+          toggleUtilityDock('find_replace');
+        } else if (action === 'scriptMenuIndentSelectionAction' || action === 'scriptMenuOutdentSelectionAction') {
+          if (activeDocTab !== 'place' && !scriptEditorEl.hidden) {
+            const val = scriptTextareaEl.value;
+            const s = scriptTextareaEl.selectionStart || 0;
+            const e = scriptTextareaEl.selectionEnd || 0;
+            const lineStart = val.lastIndexOf('\n', Math.max(0, s - 1)) + 1;
+            const rawEnd = val.indexOf('\n', e);
+            const lineEnd = rawEnd < 0 ? val.length : rawEnd;
+            const block = val.slice(lineStart, lineEnd);
+            const lines = block.split('\n');
+            const outdent = action === 'scriptMenuOutdentSelectionAction';
+            const nextLines = lines.map((ln) =>
+              outdent ? ln.replace(/^(\t|  )/, '') : `\t${ln}`,
+            );
+            const nextBlock = nextLines.join('\n');
+            applyScriptEdit(val.slice(0, lineStart) + nextBlock + val.slice(lineEnd), lineStart, lineStart + nextBlock.length);
+          }
+        } else if (action === 'scriptMenuToggleBreakpointAction') {
+          toggleDebuggerDock('breakpoints');
+        } else if (
+          action === 'diffMenuPrevChangeAction' ||
+          action === 'diffMenuNextChangeAction' ||
+          action === 'diffMenuToggleSideBySideAction' ||
+          action === 'diffMenuToggleWhitespaceAction' ||
+          action === 'diffMenuToggleWordWrapAction'
+        ) {
+          if (action === 'diffMenuToggleWordWrapAction') {
+            scriptTextareaEl.style.whiteSpace =
+              scriptTextareaEl.style.whiteSpace === 'pre-wrap' ? 'pre' : 'pre-wrap';
+          }
+          logOutput(`Diff: ${lbl || action}`);
         } else if (action === 'startTeamTestAction' || id === 'startTeamTestAction' || lbl === 'Team Test') {
-          dispatchEvent(9, 10);
-          launchPlayMode('play');
-        } else if (action === 'cleanupTeamTestAction' || id === 'cleanupTeamTestAction') {
-          stopPlayViewport();
-          dispatchEvent(9, 25);
+          void startTeamTestSession();
         } else if (htmlEl.dataset.capability === 'unavailable') {
           const reason = htmlEl.dataset.capabilityReason || `${lbl || action || id} backend unavailable in this build`;
           logOutput(reason);
@@ -11327,18 +11643,27 @@ export function bootStudioWasmUi(): void {
             children: kids,
           };
         });
-        const partItems: LiveExtraItem[] = liveDynParts.map((p) => ({
-          label: p.name,
-          className: p.className || 'Part',
-          icon: 'part',
-          livePartId: p.id,
-        }));
+        const partItems: LiveExtraItem[] = liveDynParts.map((p) => {
+          const isSpawn =
+            p.className === 'SpawnLocation' || (!p.className && p.name === 'SpawnLocation');
+          return {
+            label: p.name,
+            className: isSpawn ? 'SpawnLocation' : p.className || 'Part',
+            icon: isSpawn ? 'spawnlocation' : 'part',
+            livePartId: p.id,
+          };
+        });
         return [...charItems, ...partItems];
       }
       return [];
     };
 
     const hideSyncedEditCopies = playMode && Boolean(syncedRoomId) && syncedRoomId === liveRoomId;
+    const hasLiveSpawnLocation =
+      playMode &&
+      liveDynParts.some(
+        (p) => p.className === 'SpawnLocation' || (!p.className && p.name === 'SpawnLocation'),
+      );
 
     const themeKey = st.theme === 'dark' ? 'dark' : 'light';
     if (accountCaretImg) {
@@ -11393,6 +11718,9 @@ export function bootStudioWasmUi(): void {
           EDIT_SYNC_PART_CLASSES.has(n.className) &&
           !EDIT_SYNC_EXCLUDED_NAMES.has(n.name)
         ) {
+          continue;
+        }
+        if (hasLiveSpawnLocation && n.className === 'SpawnLocation') {
           continue;
         }
         const kids = byParent.get(n.id) || [];
@@ -11559,6 +11887,18 @@ export function bootStudioWasmUi(): void {
   }
 
   function undoLocalProp(): void {
+    if (playMode && liveUndoStack.length > 0) {
+      const entry = liveUndoStack.pop()!;
+      liveRedoStack.push(entry);
+      if (entry.kind === 'spawn') {
+        void deleteLivePart(entry.partId, false);
+      } else if (entry.kind === 'update' && entry.prev) {
+        void updateLivePart(entry.partId, entry.prev, false);
+      } else if (entry.kind === 'delete' && entry.prev) {
+        void spawnLivePart({ ...(entry.prev as Record<string, unknown>), recordUndo: false });
+      }
+      return;
+    }
     const entry = propUndoStack.pop();
     if (!entry) return;
     propRedoStack.push(entry);
@@ -11577,6 +11917,18 @@ export function bootStudioWasmUi(): void {
   }
 
   function redoLocalProp(): void {
+    if (playMode && liveRedoStack.length > 0) {
+      const entry = liveRedoStack.pop()!;
+      liveUndoStack.push(entry);
+      if (entry.kind === 'spawn' && entry.next) {
+        void spawnLivePart({ ...(entry.next as Record<string, unknown>), recordUndo: false });
+      } else if (entry.kind === 'update' && entry.next) {
+        void updateLivePart(entry.partId, entry.next, false);
+      } else if (entry.kind === 'delete') {
+        void deleteLivePart(entry.partId, false);
+      }
+      return;
+    }
     const entry = propRedoStack.pop();
     if (!entry) return;
     propUndoStack.push(entry);
@@ -12529,11 +12881,13 @@ export function bootStudioWasmUi(): void {
 
     const applyColorProp = (key: string, r: number, g: number, b: number, a?: number) => {
       const hex = rgbToHex(r, g, b);
-      if (selPart && key === 'Color') {
-        dispatchEvent(17, selPart.id, `${r},${g},${b}`);
-        if (a !== undefined) {
-          const tr = Math.max(0, Math.min(1, 1 - a / 255));
-          dispatchEvent(19, selPart.id, `transparency=${tr.toFixed(2)}`);
+      if (selParts.length > 0 && key === 'Color') {
+        for (const sp of selParts) {
+          dispatchEvent(17, sp.id, `${r},${g},${b}`);
+          if (a !== undefined) {
+            const tr = Math.max(0, Math.min(1, 1 - a / 255));
+            dispatchEvent(19, sp.id, `transparency=${tr.toFixed(2)}`);
+          }
         }
       } else {
         setOverlayProp(selId, key, hex);
@@ -12579,8 +12933,8 @@ export function bootStudioWasmUi(): void {
       sel.addEventListener('change', () => {
         const v = sel.value;
         if (!v) return;
-        if (selPart && key === 'Material') {
-          dispatchEvent(18, selPart.id, v);
+        if (selParts.length > 0 && key === 'Material') {
+          for (const sp of selParts) dispatchEvent(18, sp.id, v);
         } else {
           setOverlayProp(selId, key, v);
         }
@@ -12592,13 +12946,15 @@ export function bootStudioWasmUi(): void {
       const key = cb.dataset.propBool || '';
       cb.addEventListener('change', () => {
         const val = cb.checked;
-        if (selPart && key === 'Anchored') {
-          dispatchEvent(19, selPart.id, `anchored=${val ? '1' : '0'}`);
-        } else if (selPart && key === 'CanCollide') {
-          dispatchEvent(19, selPart.id, `canCollide=${val ? '1' : '0'}`);
-        } else if (selPart && key === 'Locked') {
-          if (val) lockedPartIds.add(selPart.id);
-          else lockedPartIds.delete(selPart.id);
+        if (selParts.length > 0 && key === 'Anchored') {
+          for (const sp of selParts) dispatchEvent(19, sp.id, `anchored=${val ? '1' : '0'}`);
+        } else if (selParts.length > 0 && key === 'CanCollide') {
+          for (const sp of selParts) dispatchEvent(19, sp.id, `canCollide=${val ? '1' : '0'}`);
+        } else if (selParts.length > 0 && key === 'Locked') {
+          for (const sp of selParts) {
+            if (val) lockedPartIds.add(sp.id);
+            else lockedPartIds.delete(sp.id);
+          }
           applyViewportRenderOptions();
           setOverlayProp(selId, key, val);
         } else {
@@ -12624,8 +12980,8 @@ export function bootStudioWasmUi(): void {
         }
         inp.value = Number.isInteger(parsed) && max > 1 ? String(parsed) : parsed.toFixed(2);
         if (slider) slider.value = parsed.toFixed(2);
-        if (selPart && key === 'Transparency') {
-          dispatchEvent(19, selPart.id, `transparency=${parsed.toFixed(2)}`);
+        if (selParts.length > 0 && key === 'Transparency') {
+          for (const sp of selParts) dispatchEvent(19, sp.id, `transparency=${parsed.toFixed(2)}`);
         } else if (key === 'Gravity') {
           dispatchEvent(23, 0, `gravity=${parsed}`);
           setOverlayProp(selId, key, parsed);
@@ -13175,16 +13531,12 @@ export function bootStudioWasmUi(): void {
       frame.style.background = 'var(--st-surface, #f3f3f3)';
     }
 
-    if (modalName === 'rig_builder' || modalName === 'manage_collaborators') {
+    if (modalName === 'rig_builder') {
       const header = document.createElement('div');
       header.style.cssText =
         'display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--st-border,#3f3f46);font-weight:600;font-size:13px;';
-      const titleText =
-        modalName === 'rig_builder'
-          ? 'Rig Builder'
-          : 'Manage Collaborators';
       const titleSpan = document.createElement('span');
-      titleSpan.textContent = titleText;
+      titleSpan.textContent = 'Rig Builder';
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'st-modal-btn';
@@ -13237,6 +13589,25 @@ export function bootStudioWasmUi(): void {
         getState: () => state,
         logOutput,
         onCloseDialog: () => closePluginModal(),
+        launchPlayMode,
+        getLiveRoomInfo: () => ({
+          roomId: liveRoomId,
+          placeId: String(Number(activePlaceId) > 0 ? activePlaceId : '1818'),
+          owned: liveRoomOwnedByMe,
+          teamTestRoomId,
+          players: livePlayers.map((p) => ({
+            label: p.label,
+            accountId: p.accountId,
+            sessionId: p.sessionId,
+          })),
+        }),
+        startTeamTest: () => startTeamTestSession(),
+        cleanupTeamTest: () => {
+          teamTestRoomId = '';
+          stopPlayViewport({ deleteRoom: true });
+          dispatchEvent(9, 25);
+        },
+        activePlaceId,
       });
     } else if (modalName === 'game_settings') {
       const gsState = buildGameSettingsState(st);
@@ -13359,8 +13730,8 @@ export function bootStudioWasmUi(): void {
     const qabPlayBtn = qabEl.querySelector('[data-qab="play"]') as HTMLButtonElement | null;
     const qabStopBtn = qabEl.querySelector('[data-qab="stop"]') as HTMLButtonElement | null;
     const running = isSimulationRunning(st);
-    if (undoBtn) undoBtn.disabled = !(st.canUndo || propUndoStack.length > 0);
-    if (redoBtn) redoBtn.disabled = !(st.canRedo || propRedoStack.length > 0);
+    if (undoBtn) undoBtn.disabled = !(st.canUndo || propUndoStack.length > 0 || (playMode && liveUndoStack.length > 0));
+    if (redoBtn) redoBtn.disabled = !(st.canRedo || propRedoStack.length > 0 || (playMode && liveRedoStack.length > 0));
     const qabPlayMenuBtn = qabEl.querySelector('[data-qab="play-menu"]') as HTMLButtonElement | null;
     if (qabPlayBtn) {
       qabPlayBtn.disabled = running;
@@ -14061,9 +14432,10 @@ export function bootStudioWasmUi(): void {
   function ungroupExplorerIds(ids: number[]): void {
     if (!state) return;
     const valid = ids.filter((id) => id >= 100);
-    const modelIds = valid.filter(
-      (id) => (state?.explorer || []).find((n) => n.id === id)?.className === 'Model',
-    );
+    const modelIds = valid.filter((id) => {
+      const cls = (state?.explorer || []).find((n) => n.id === id)?.className;
+      return cls === 'Model' || cls === 'Folder';
+    });
     if (!modelIds.length) return;
     const movedIds: number[] = [];
     for (const modelId of modelIds) {
@@ -14119,9 +14491,10 @@ export function bootStudioWasmUi(): void {
     const canModify = !isService;
     const actionIds = getDraggableTargetIds(targetId);
     const hasChildren = (state.explorer || []).some((n) => n.parentId === targetId);
-    const hasModelTarget = actionIds.some(
-      (id) => (state?.explorer || []).find((n) => n.id === id)?.className === 'Model',
-    );
+    const hasModelTarget = actionIds.some((id) => {
+      const cls = (state?.explorer || []).find((n) => n.id === id)?.className;
+      return cls === 'Model' || cls === 'Folder';
+    });
     const isPartTarget = (state.parts || []).some((p) => p.id === targetId);
 
     if (!selectedIds.has(targetId)) {
@@ -14167,7 +14540,7 @@ export function bootStudioWasmUi(): void {
       ico.setAttribute('aria-hidden', 'true');
       if (opts?.icon) {
         const im = document.createElement('img');
-        im.src = bustStudioIconUrl(opts.icon);
+        im.src = bustStudioIconUrl(themedStudioIconUrl(opts.icon, st.theme === 'dark'));
         im.width = 16;
         im.height = 16;
         im.alt = '';
@@ -14677,13 +15050,13 @@ export function bootStudioWasmUi(): void {
     if (cmd === 'new') {
       requestClosePlaceTab();
     } else if (cmd === 'undo') {
-      if (propUndoStack.length > 0) {
+      if (propUndoStack.length > 0 || (playMode && liveUndoStack.length > 0)) {
         undoLocalProp();
       } else {
         dispatchEvent(20);
       }
     } else if (cmd === 'redo') {
-      if (propRedoStack.length > 0) {
+      if (propRedoStack.length > 0 || (playMode && liveRedoStack.length > 0)) {
         redoLocalProp();
       } else {
         dispatchEvent(21);
@@ -16030,6 +16403,33 @@ export function bootStudioWasmUi(): void {
         dispatchEvent(14, 0, 'publish_to_roblox');
         return;
       }
+      if (keyLower === 'a' && !isEditable && state && state.screen === 1) {
+        ev.preventDefault();
+        if (playMode && selectedLivePartId !== null) {
+          const live = liveDynParts.find((p) => p.id === selectedLivePartId);
+          if (live) void updateLivePart(live.id, { anchored: !live.anchored });
+        } else {
+          const sel = (state.parts || []).find((p) => p.id === state.selectedId);
+          if (sel) {
+            dispatchEvent(19, sel.id, `anchored=${sel.anchored ? '0' : '1'}`);
+            renderRibbon(state);
+          }
+        }
+        return;
+      }
+      if (keyLower === 'l' && !isEditable && state && state.screen === 1 && !playMode) {
+        ev.preventDefault();
+        const selId = state.selectedId || 0;
+        if (selId >= 100) {
+          if (lockedPartIds.has(selId)) lockedPartIds.delete(selId);
+          else lockedPartIds.add(selId);
+        } else {
+          lockModeActive = !lockModeActive;
+        }
+        applyViewportRenderOptions();
+        renderRibbon(state);
+        return;
+      }
     }
 
     // Ctrl+F1: Minimize / Expand Ribbon
@@ -16104,6 +16504,20 @@ export function bootStudioWasmUi(): void {
         dispatchEvent(14, 0, 'insert_object');
         return;
       }
+      if (keyLower === 'p' && ev.shiftKey && state && state.screen === 1) {
+        const pf = document.getElementById('st-prop-filter') as HTMLInputElement | null;
+        if (pf) {
+          ev.preventDefault();
+          pf.focus();
+          pf.select();
+        }
+        return;
+      }
+      if (keyLower === 'w' && !ev.shiftKey && state && state.screen === 1) {
+        ev.preventDefault();
+        closeDocumentTab(activeDocTab);
+        return;
+      }
     }
 
     // Ctrl+1..5: Select, Move, Scale, Rotate, Transform
@@ -16151,13 +16565,13 @@ export function bootStudioWasmUi(): void {
     if (mod && !ev.altKey && !isEditable && state && state.screen === 1) {
       if (keyLower === 'z' && !ev.shiftKey) {
         ev.preventDefault();
-        if (propUndoStack.length > 0) undoLocalProp();
+        if (propUndoStack.length > 0 || (playMode && liveUndoStack.length > 0)) undoLocalProp();
         else dispatchEvent(20);
         return;
       }
       if ((keyLower === 'y' && !ev.shiftKey) || (keyLower === 'z' && ev.shiftKey)) {
         ev.preventDefault();
-        if (propRedoStack.length > 0) redoLocalProp();
+        if (propRedoStack.length > 0 || (playMode && liveRedoStack.length > 0)) redoLocalProp();
         else dispatchEvent(21);
         return;
       }
@@ -16251,7 +16665,7 @@ export function bootStudioWasmUi(): void {
           explorerClipboardIds = [...ids];
           explorerClipboardCut = true;
         }
-      } else if (keyLower === 'v' && ev.shiftKey) {
+      } else if (keyLower === 'v') {
         const targetId = state.selectedId > 0 ? state.selectedId : 1;
         ev.preventDefault();
         pasteIntoTarget(targetId);
@@ -16272,9 +16686,10 @@ export function bootStudioWasmUi(): void {
         }
       } else if (keyLower === 'u') {
         const ids = getDraggableTargetIds();
-        const modelIds = ids.filter(
-          (id) => (state?.explorer || []).find((n) => n.id === id)?.className === 'Model',
-        );
+        const modelIds = ids.filter((id) => {
+          const cls = (state?.explorer || []).find((n) => n.id === id)?.className;
+          return cls === 'Model' || cls === 'Folder';
+        });
         if (modelIds.length > 0) {
           ev.preventDefault();
           ungroupExplorerIds(ids);
@@ -16524,6 +16939,18 @@ export function bootStudioWasmUi(): void {
       loadPlaceBytes,
       glViewport,
       getState: () => state,
+      launchPlayMode,
+      getLiveRoomInfo: () => ({
+        roomId: liveRoomId,
+        placeId: String(Number(activePlaceId) > 0 ? activePlaceId : '1818'),
+        owned: liveRoomOwnedByMe,
+        teamTestRoomId,
+        players: livePlayers.map((p) => ({
+          label: p.label,
+          accountId: p.accountId,
+          sessionId: p.sessionId,
+        })),
+      }),
       closeDocumentTab,
       closeTabAtPoint,
       saveScriptTab,

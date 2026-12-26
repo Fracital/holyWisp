@@ -1,4 +1,4 @@
-// Fracital OAuth / SSO integration for roblox.in.net.
+// Fracital OAuth / SSO integration for roblox.int.eli.gift.
 // Drives fracit.al auth endpoints through the same Stomp origin bridge pattern used by src/lib/ads.ts,
 // and supports Fracital's built-in PKCE /browser-auth flow so signed-in Fracital users can auto-link
 // or sign in with Google, Discord, GitHub, Microsoft, or their Fracital account.

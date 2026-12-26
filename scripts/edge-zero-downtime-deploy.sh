@@ -2,7 +2,7 @@
 # Zero-downtime blue/green replacement deploy for holywisp on edge.
 # Uses SO_REUSEPORT overlap between abulxt-edge-wisp.service (blue) and
 # abulxt-edge-wisp-green.service (green), health-probing :6001/health and
-# :443 TLS for wisp.baby and roblox.in.net before stopping the old slot.
+# :443 TLS for wisp.baby and roblox.int.eli.gift before stopping the old slot.
 set -euo pipefail
 
 HOST="edge"
@@ -13,7 +13,7 @@ DRY_RUN=0
 ROLLBACK=0
 CHECK_TIMEOUT_S=25
 READY_ATTEMPTS=120
-HEALTH_HOSTS=("wisp.baby" "roblox.in.net")
+HEALTH_HOSTS=("wisp.baby" "roblox.int.eli.gift")
 
 usage() {
   cat <<EOF
@@ -153,7 +153,7 @@ fi
 
 OLD_PID=$(systemctl show "$OLD_UNIT" -p MainPID --value 2>/dev/null || true)
 echo "[deploy] saving RCC room checkpoint on OLD=$OLD_UNIT (pid=${OLD_PID:-none})"
-curl -sf -m 3 -X POST -H "Host: roblox.in.net" http://127.0.0.1:6001/rcc/internal/checkpoint >/dev/null 2>&1 || true
+curl -sf -m 3 -X POST -H "Host: roblox.int.eli.gift" http://127.0.0.1:6001/rcc/internal/checkpoint >/dev/null 2>&1 || true
 echo "[deploy] overlap: OLD=$OLD_UNIT (pid=${OLD_PID:-none}) -> NEW=$NEW_UNIT"
 rm -f "$NEW_READY"
 systemctl start "$NEW_UNIT"

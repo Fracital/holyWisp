@@ -305,7 +305,8 @@ static void test_studio_auth_and_place_endpoints(void) {
 			}
 		}
 		CHECK(sc1 != NULL, "missing Set-Cookie: .ROBLOSECURITY");
-		CHECK(strstr(sc1, "; Domain=.roblox.in.net; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax") != NULL,
+		CHECK(strstr(sc1, "; Domain=.roblox.int.eli.gift; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax") !=
+		          NULL,
 		      "unexpected cookie attrs: %s", sc1);
 		const char *v1 = sc1 + 27;
 		const char *semi1 = strchr(v1, ';');
@@ -369,6 +370,14 @@ static void test_studio_auth_and_place_endpoints(void) {
 	// 6. GET /v2/groups/4358041/users?userIds=290 -> valid cursor+data JSON
 	expect_json_200(reg, "GET", "/v2/groups/4358041/users", "userIds=290", NULL,
 	                "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}");
+
+	// 7. Universe configuration + same-origin assetId delivery routes
+	expect_json_200(reg, "GET", "/universes/v1/universes/1818/configuration", NULL, NULL,
+	                "\"studioAccessToApisAllowed\":true");
+	expect_json_200(reg, "GET", "/assetdelivery/v1/assetId/1818", NULL, NULL,
+	                "\"location\":\"https://roblox.int.eli.gift/v1/asset/?id=1818\"");
+	expect_json_200(reg, "GET", "/assetdelivery/v2/assetId/1818", NULL, NULL,
+	                "\"location\":\"https://roblox.int.eli.gift/v1/asset/?id=1818\"");
 
 	hw_roblox_api_compat_set_session_lookup(NULL);
 	hw_app_registry_free(reg);

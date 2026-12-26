@@ -1232,12 +1232,14 @@ uniform mat4 uModel;
 uniform mat4 uLightVP;
 out vec3 vWorldPos;
 out vec3 vNorm;
+out vec3 vLocalNorm;
 out vec2 vUv;
 out vec4 vLightPos;
 void main() {
   vec4 wp = uModel * vec4(aPos, 1.0);
   vWorldPos = wp.xyz;
   vNorm = normalize(transpose(inverse(mat3(uModel))) * aNorm);
+  vLocalNorm = normalize(aNorm);
   vUv = aUv;
   vLightPos = uLightVP * wp;
   gl_Position = uVP * wp;
@@ -1247,6 +1249,7 @@ const PART_FS = `#version 300 es
 precision highp float;
 in vec3 vWorldPos;
 in vec3 vNorm;
+in vec3 vLocalNorm;
 in vec2 vUv;
 in vec4 vLightPos;
 out vec4 fragColor;
@@ -1363,7 +1366,7 @@ void main() {
   vec3 viewDir = toCam / max(dist, 1e-4);
 
   // Studs ONLY on Plastic (uMaterialId == 0) when enabled by host.
-  if (n.y > 0.7 && uTopStuds == 1 && uMaterialId == 0) {
+  if (vLocalNorm.y > 0.7 && uTopStuds == 1 && uMaterialId == 0) {
     // studs.png is a 2x2 stud tile (128x128 from studs.dds) -> 0.5 UV per stud
     vec2 suv = vWorldPos.xz * 0.5;
     float s = texture(uStudTex, suv).r;
@@ -1371,7 +1374,7 @@ void main() {
     float fade = 1.0 - smoothstep(140.0, 260.0, dist);
     col *= mix(1.0, modFactor, fade);
   }
-  if (n.y > 0.7 && uTopDecal == 1) {
+  if (vLocalNorm.y > 0.7 && uTopDecal == 1) {
     vec4 d = texture(uDecalTex, vUv);
     col = mix(col, d.rgb, d.a);
   }
@@ -3322,6 +3325,7 @@ export function createStudioWebGLViewport(
     }
     if (existing && existing.length === list.length) {
       let same = true;
+      const nowMs = Date.now();
       for (let i = 0; i < list.length; i++) {
         const a = existing[i];
         const b = list[i];
@@ -3332,10 +3336,21 @@ export function createStudioWebGLViewport(
             a.uvRect![1] === b.uvRect![1] &&
             a.uvRect![2] === b.uvRect![2] &&
             a.uvRect![3] === b.uvRect![3]);
+        const texReadyOrPending =
+          !b.textureUrl ||
+          Boolean(a.tex) ||
+          decalTexInflight.has(b.textureUrl) ||
+          (assetFailUntil.get(b.textureUrl) || 0) > nowMs;
         if (
+          !texReadyOrPending ||
           a.face !== b.face ||
           a.textureUrl !== b.textureUrl ||
           a.transparency !== b.transparency ||
+          a.isTexture !== b.isTexture ||
+          a.studsPerTileU !== b.studsPerTileU ||
+          a.studsPerTileV !== b.studsPerTileV ||
+          a.offsetStudsU !== b.offsetStudsU ||
+          a.offsetStudsV !== b.offsetStudsV ||
           !uvSame
         ) {
           same = false;

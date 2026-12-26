@@ -1,5 +1,5 @@
 ---
-// Standalone zero-vibeOS C11/WASM Roblox Studio 0.578 page on https://roblox.in.net/studio.
+// Standalone zero-vibeOS C11/WASM Roblox Studio 0.578 page on https://roblox.int.eli.gift/studio.
 // Driven 100% by /studio-wasm/studio_decomp.wasm.
 // The legacy vibeOS Windows HLE runner lives at /studiowin.
 import '../lib/studio-ui-shell.css';
@@ -26,6 +26,10 @@ import '../lib/studio-ui-shell.css';
         var t = resolveTheme();
         document.documentElement.dataset.studioTheme = t;
         document.documentElement.style.colorScheme = t;
+        document.addEventListener('DOMContentLoaded', function () {
+          var caret = document.querySelector('#studio-loader .st-caret-img');
+          if (caret) caret.setAttribute('src', '/studio-icons/dropdown_arrow_' + t + '.png');
+        });
       })();
     </script>
     <link rel="preload" href="/studio-wasm/studio_decomp.wasm" as="fetch" crossorigin />
@@ -67,7 +71,7 @@ import '../lib/studio-ui-shell.css';
         <div class="stl-status-text" id="stl-status-text">Loading Roblox Studio...</div>
       </div>
       <div class="stl-footer">
-        Roblox Studio Version 0.578.0.5780566 https://roblox.in.net
+        Roblox Studio Version 0.578.0.5780566 https://roblox.int.eli.gift
       </div>
     </div>
 

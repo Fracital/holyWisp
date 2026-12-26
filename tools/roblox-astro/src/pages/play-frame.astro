@@ -495,6 +495,7 @@ import '../styles/upstream/loading-overlay.css';
             } catch {
               // ignore
             }
+            return;
           }
           if (studioLiveChan) {
             try {
@@ -522,8 +523,10 @@ import '../styles/upstream/loading-overlay.css';
         let liveDynFlushTimer = 0;
         let livePumpTimer = 0;
         let livePumpInFlight = false;
+        const PEER_STALE_MS = 10000;
         let liveLocalPlayerState = null;
         const livePeerPlayerStates = new Map();
+        const livePeerLastSeenMs = new Map();
 
         function roundCoord(val) {
           const n = Number(val);
@@ -662,7 +665,47 @@ import '../styles/upstream/loading-overlay.css';
             liveDynFlushTimer = window.setTimeout(flushLiveRoomDelta, Math.max(1, Math.ceil(LIVE_SYNC_MIN_MS - elapsed)));
           }
         }
+        function pruneStalePeers() {
+          const cutoff = Date.now() - PEER_STALE_MS;
+          for (const [peerId, seenMs] of livePeerLastSeenMs.entries()) {
+            if (seenMs < cutoff) {
+              livePeerLastSeenMs.delete(peerId);
+              livePeerPlayerStates.delete(peerId);
+            }
+          }
+        }
+        function pruneDepartedPeers(serverPlayers) {
+          if (!Array.isArray(serverPlayers) || livePeerPlayerStates.size === 0) return;
+          const activeIds = new Set();
+          const activeNames = new Set();
+          for (let i = 0; i < serverPlayers.length; i++) {
+            const p = serverPlayers[i];
+            if (!p || typeof p !== 'object') continue;
+            const uid = Number(p.userId ?? p.accountId ?? 0);
+            if (uid) activeIds.add(String(uid));
+            const sid = p.sessionId !== undefined ? Number(p.sessionId) : 0;
+            if (sid) activeIds.add(String(sid));
+            const uname = String(p.username ?? p.label ?? '').trim();
+            if (uname) activeNames.add(uname);
+          }
+          for (const [peerId, peer] of livePeerPlayerStates.entries()) {
+            const peerUid = peer && peer.userId ? String(peer.userId) : '';
+            const peerSid = peer && peer.sessionId !== undefined ? String(peer.sessionId) : '';
+            const peerName = peer && peer.username ? String(peer.username).trim() : '';
+            const alive =
+              activeIds.has(peerId) ||
+              activeNames.has(peerId) ||
+              (peerUid && activeIds.has(peerUid)) ||
+              (peerSid && activeIds.has(peerSid)) ||
+              (peerName && activeNames.has(peerName));
+            if (!alive) {
+              livePeerPlayerStates.delete(peerId);
+              livePeerLastSeenMs.delete(peerId);
+            }
+          }
+        }
         function mergeAndEmitDirectPlayers() {
+          pruneStalePeers();
           const merged = [];
           if (liveLocalPlayerState) merged.push(liveLocalPlayerState);
           for (const peer of livePeerPlayerStates.values()) {
@@ -687,11 +730,19 @@ import '../styles/upstream/loading-overlay.css';
           }
         };
         window.__rbxEmitPeerState = (peerId, state) => {
-          if (!peerId || !state || typeof state !== 'object') return;
+          if (!peerId) return;
+          const key = String(peerId);
+          if (!state || typeof state !== 'object') {
+            livePeerPlayerStates.delete(key);
+            livePeerLastSeenMs.delete(key);
+            mergeAndEmitDirectPlayers();
+            return;
+          }
           const np = normalizeBridgePlayer(state);
           if (!np) return;
-          if (!np.username) np.username = String(peerId).slice(0, 64);
-          livePeerPlayerStates.set(String(peerId), np);
+          if (!np.username) np.username = key.slice(0, 64);
+          livePeerPlayerStates.set(key, np);
+          livePeerLastSeenMs.set(key, Date.now());
           mergeAndEmitDirectPlayers();
         };
         window.__rbxEmitRoomDelta = (dynParts) => {
@@ -947,7 +998,9 @@ import '../styles/upstream/loading-overlay.css';
           const nextUrl = new URL(window.location.href);
           nextUrl.searchParams.set('resume', '1');
           nextUrl.searchParams.delete('wtRelayUrl');
-          nextUrl.searchParams.delete('roomId');
+          if (!/^[0-9a-f]{16}$/i.test(roomIdStr)) {
+            nextUrl.searchParams.delete('roomId');
+          }
           nextUrl.searchParams.delete('ticket');
           window.location.replace(nextUrl.href);
         }
@@ -1036,7 +1089,7 @@ import '../styles/upstream/loading-overlay.css';
         playReconnectBtn?.addEventListener('click', () => {
           resetAutoRejoinState();
           autoRejoinInFlight = false;
-          notifyParentExit('crash', 'manual_reconnect');
+          void triggerAutoRejoin('Reconnecting...', 'manual_reconnect');
         });
 
         // Guard against forcing OS pointer lock on right-click third-person camera orbit.
@@ -1048,11 +1101,19 @@ import '../styles/upstream/loading-overlay.css';
         let lastRightDownMs = 0;
         let rightDragActive = false;
         let rightDragPointerId = -1;
+        let hasPointerCapture = false;
         let lastDragScreenX = 0;
         let lastDragScreenY = 0;
         let lastNativeMoveTs = 0;
         let lastSynthMoveTs = 0;
         let parentListenersAttached = false;
+
+        const isLoadingOverlayVisible = () => {
+          if (playLoadingOverlay && !playLoadingOverlay.hidden) return true;
+          const wasmOverlay = document.getElementById('loading-overlay');
+          if (wasmOverlay && !wasmOverlay.hidden) return true;
+          return false;
+        };
 
         const dispatchSyntheticMouse = (type, clientX, clientY, screenX, screenY, dx, dy, button, buttons) => {
           const target = playCanvas || document;
@@ -1084,13 +1145,17 @@ import '../styles/upstream/loading-overlay.css';
         const endRightDrag = (emitSynthMouseUp, clientX, clientY, screenX, screenY) => {
           if (!rightDragActive && !parentListenersAttached) return;
           const pid = rightDragPointerId;
+          const hadCapture = hasPointerCapture;
           rightDragActive = false;
           rightButtonDown = false;
           rightDragPointerId = -1;
+          hasPointerCapture = false;
           lastRightDownMs = performance.now();
-          if (pid >= 0) {
+          if (pid >= 0 && hadCapture) {
             try {
-              playCanvas?.releasePointerCapture?.(pid);
+              if (playCanvas?.hasPointerCapture?.(pid)) {
+                playCanvas.releasePointerCapture(pid);
+              }
             } catch {}
           }
           detachParentListeners();
@@ -1099,23 +1164,31 @@ import '../styles/upstream/loading-overlay.css';
           }
         };
 
+        const onParentBlur = () => {
+          if (rightDragActive) {
+            endRightDrag(true, 0, 0, lastDragScreenX, lastDragScreenY);
+          } else {
+            rightButtonDown = false;
+          }
+        };
+
         const onParentMouseMove = (ev) => {
           if (!rightDragActive) {
             detachParentListeners();
             return;
           }
+          const rect = window.frameElement?.getBoundingClientRect?.();
+          const relX = rect ? ev.clientX - rect.left : ev.clientX;
+          const relY = rect ? ev.clientY - rect.top : ev.clientY;
           if (!(ev.buttons & 2)) {
-            const rect = window.frameElement?.getBoundingClientRect?.();
-            const relX = rect ? ev.clientX - rect.left : ev.clientX;
-            const relY = rect ? ev.clientY - rect.top : ev.clientY;
             endRightDrag(true, relX, relY, ev.screenX, ev.screenY);
             return;
           }
+          if (hasPointerCapture && !isOutsideIframe(relX, relY)) {
+            return;
+          }
           const now = performance.now();
-          if (now - lastNativeMoveTs > 12 && now - lastSynthMoveTs > 8) {
-            const rect = window.frameElement?.getBoundingClientRect?.();
-            const relX = rect ? ev.clientX - rect.left : ev.clientX;
-            const relY = rect ? ev.clientY - rect.top : ev.clientY;
+          if (now - lastNativeMoveTs >= 28 && now - lastSynthMoveTs >= 28) {
             const dx = ev.screenX - lastDragScreenX;
             const dy = ev.screenY - lastDragScreenY;
             lastDragScreenX = ev.screenX;
@@ -1146,6 +1219,7 @@ import '../styles/upstream/loading-overlay.css';
             window.parent.addEventListener('mousemove', onParentMouseMove, true);
             window.parent.addEventListener('mouseup', onParentMouseUp, true);
             window.parent.addEventListener('contextmenu', onParentContextMenu, true);
+            window.parent.addEventListener('blur', onParentBlur, true);
             parentListenersAttached = true;
           } catch {}
         };
@@ -1157,28 +1231,36 @@ import '../styles/upstream/loading-overlay.css';
             window.parent.removeEventListener('mousemove', onParentMouseMove, true);
             window.parent.removeEventListener('mouseup', onParentMouseUp, true);
             window.parent.removeEventListener('contextmenu', onParentContextMenu, true);
+            window.parent.removeEventListener('blur', onParentBlur, true);
           } catch {}
         };
 
         const onRightDown = (ev) => {
+          if (ev.target !== playCanvas || isLoadingOverlayVisible()) return;
           if (ev.button === 2 || (ev.buttons & 2)) {
             rightButtonDown = true;
             lastRightDownMs = performance.now();
             if (ev.type === 'pointerdown') {
               rightDragActive = true;
               rightDragPointerId = typeof ev.pointerId === 'number' ? ev.pointerId : -1;
+              hasPointerCapture = false;
               lastDragScreenX = ev.screenX;
               lastDragScreenY = ev.screenY;
-              if (rightDragPointerId >= 0) {
+              if (rightDragPointerId >= 0 && playCanvas?.setPointerCapture) {
                 try {
-                  playCanvas?.setPointerCapture?.(rightDragPointerId);
-                } catch {}
+                  playCanvas.setPointerCapture(rightDragPointerId);
+                  hasPointerCapture = Boolean(playCanvas.hasPointerCapture?.(rightDragPointerId) ?? true);
+                } catch {
+                  hasPointerCapture = false;
+                }
               }
               attachParentListeners();
             }
           }
         };
         const onRightUp = (ev) => {
+          if (!ev.isTrusted) return;
+          if (ev.type === 'pointerup' && rightDragActive && ev.pointerId !== rightDragPointerId) return;
           if (ev.button === 2 || !(ev.buttons & 2)) {
             const outside = isOutsideIframe(ev.clientX, ev.clientY);
             if (rightDragActive) {
@@ -1189,10 +1271,21 @@ import '../styles/upstream/loading-overlay.css';
             }
           }
         };
+        const onPointerCancel = (ev) => {
+          if (rightDragActive && ev.pointerId === rightDragPointerId) {
+            endRightDrag(true, ev.clientX, ev.clientY, ev.screenX, ev.screenY);
+          }
+        };
+        const onLostPointerCapture = (ev) => {
+          if (ev.pointerId === rightDragPointerId) {
+            hasPointerCapture = false;
+          }
+        };
+        playCanvas?.addEventListener('lostpointercapture', onLostPointerCapture);
         window.addEventListener('pointerdown', onRightDown, true);
         window.addEventListener('mousedown', onRightDown, true);
         window.addEventListener('pointerup', onRightUp, true);
-        window.addEventListener('pointercancel', onRightUp, true);
+        window.addEventListener('pointercancel', onPointerCancel, true);
         window.addEventListener('mouseup', onRightUp, true);
         window.addEventListener(
           'pointermove',
@@ -1209,7 +1302,11 @@ import '../styles/upstream/loading-overlay.css';
             lastDragScreenX = ev.screenX;
             lastDragScreenY = ev.screenY;
             lastRightDownMs = now;
-            if (isOutsideIframe(ev.clientX, ev.clientY) && now - lastNativeMoveTs > 12) {
+            if (
+              isOutsideIframe(ev.clientX, ev.clientY) &&
+              now - lastNativeMoveTs >= 28 &&
+              now - lastSynthMoveTs >= 28
+            ) {
               lastSynthMoveTs = now;
               dispatchSyntheticMouse(
                 'mousemove',
@@ -1244,8 +1341,18 @@ import '../styles/upstream/loading-overlay.css';
         window.addEventListener(
           'blur',
           () => {
-            if (!rightDragActive) {
-              rightButtonDown = false;
+            let parentFocused = false;
+            try {
+              parentFocused = Boolean(
+                window.parent && window.parent !== window && window.parent.document?.hasFocus?.(),
+              );
+            } catch {}
+            if (!document.hasFocus() && !parentFocused) {
+              if (rightDragActive) {
+                endRightDrag(true, 0, 0, lastDragScreenX, lastDragScreenY);
+              } else {
+                rightButtonDown = false;
+              }
             }
           },
           true,
@@ -1481,8 +1588,8 @@ import '../styles/upstream/loading-overlay.css';
           const uname = activeUser.username && activeUser.username !== 'Guest' ? activeUser.username : `Guest ${Math.abs(uid)}`;
           const dname = activeUser.displayName && activeUser.displayName !== 'Guest' ? activeUser.displayName : uname;
           const charApp = `${window.location.origin}/v1/avatar-fetch/?placeId=${reqPlaceId}&userId=${uid}`;
-          const host = window.location.host || 'roblox.in.net';
-          const hostname = window.location.hostname || 'roblox.in.net';
+          const host = window.location.host || 'roblox.int.eli.gift';
+          const hostname = window.location.hostname || 'roblox.int.eli.gift';
           const payload = {
             jobId: reqJobId,
             status: 2,
@@ -1800,6 +1907,66 @@ import '../styles/upstream/loading-overlay.css';
             broadcastRoom();
             return true;
           }
+          const hasRealRoomId = /^[0-9a-f]{16}$/i.test(roomIdStr);
+          if (hasRealRoomId) {
+            if (studioMode === 'run') {
+              defaultWsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws?ticket=${encodeURIComponent(ticketStr)}`;
+              defaultWtUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}&ticket=${encodeURIComponent(ticketStr)}`;
+              wsRelayUrl = qs.get('wsRelayUrl') || defaultWsUrl;
+              wtRelayUrl = qs.get('wtRelayUrl') || defaultWtUrl;
+              broadcastRoom();
+              return true;
+            }
+            try {
+              const joinPayload = {};
+              const accessCode = qs.get('accessCode');
+              if (accessCode) joinPayload.accessCode = accessCode;
+              const joinRes = await origFetch(`/rcc/rooms/${encodeURIComponent(roomIdStr)}/join`, {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify(joinPayload),
+              });
+              if (joinRes.status === 404) {
+                showRecoveryFallback('Room not found', 'This Team Test room has ended.', 'room_not_found');
+                return false;
+              }
+              if (!joinRes.ok) return false;
+              const joined = await joinRes.json();
+              if (!joined?.ticket) return false;
+              roomIdStr = String(joined.roomId || roomIdStr);
+              ticketStr = String(joined.ticket);
+              defaultWsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws?ticket=${encodeURIComponent(ticketStr)}`;
+              defaultWtUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}&ticket=${encodeURIComponent(ticketStr)}`;
+              wsRelayUrl = qs.get('wsRelayUrl') || defaultWsUrl;
+              wtRelayUrl = qs.get('wtRelayUrl') || defaultWtUrl;
+              if (joined.username) {
+                activeUser = {
+                  userId: Number(joined.userId || activeUser.userId || 0) || 0,
+                  username: String(joined.username),
+                  displayName: String(joined.displayName || joined.username),
+                };
+              }
+              try {
+                const joinUidNum = Number(joined.userId);
+                const parts = [
+                  `roomId=${encodeURIComponent(roomIdStr)}`,
+                  `ticket=${encodeURIComponent(ticketStr)}`,
+                ];
+                if (Number.isFinite(joinUidNum) && joinUidNum !== 0) {
+                  parts.push(`userId=${encodeURIComponent(String(Math.trunc(joinUidNum)))}`);
+                }
+                if (joined.username) {
+                  parts.push(`username=${encodeURIComponent(String(joined.username))}`);
+                }
+                document.cookie = `rbx_play_join=${parts.join('&')}; path=/; SameSite=Lax`;
+              } catch {}
+              broadcastRoom();
+              return true;
+            } catch {
+              return false;
+            }
+          }
           try {
             let targetPlace = '';
             const placeNameParam = (qs.get('placeName') || '').trim();
@@ -1961,9 +2128,18 @@ import '../styles/upstream/loading-overlay.css';
           }
 
           const wtCmdChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-wt-cmd') : null;
+          const postWtCmd = (payload) => {
+            if (!wtCmdChan || !payload || typeof payload !== 'object') return;
+            try {
+              const env = Object.assign({}, payload);
+              if (roomIdStr) env.roomId = roomIdStr;
+              if (ticketStr) env.ticket = ticketStr;
+              wtCmdChan.postMessage(env);
+            } catch {}
+          };
           let lastBridgeSnapshotSeq = 0;
           const emitRoomSnapshot = async () => {
-            if (!roomIdStr) return;
+            if (!/^[0-9a-f]{16}$/i.test(roomIdStr)) return;
             const snapSeq = ++lastBridgeSnapshotSeq;
             try {
               const resp = await origFetch(`/rcc/rooms/${encodeURIComponent(roomIdStr)}`, {
@@ -1975,6 +2151,7 @@ import '../styles/upstream/loading-overlay.css';
               if (snapSeq !== lastBridgeSnapshotSeq) return;
               const players = Array.isArray(data?.players) ? data.players : [];
               const dynParts = Array.isArray(data?.dynParts) ? data.dynParts : [];
+              pruneDepartedPeers(players);
               const normPlayers = [];
               for (let i = 0; i < players.length; i++) {
                 const np = normalizeBridgePlayer(players[i]);
@@ -1995,7 +2172,7 @@ import '../styles/upstream/loading-overlay.css';
           };
           const runLivePump = async () => {
             livePumpTimer = 0;
-            if (exited || !roomIdStr || document.visibilityState !== 'visible') return;
+            if (exited || !/^[0-9a-f]{16}$/i.test(roomIdStr) || document.visibilityState !== 'visible') return;
             const now = performance.now();
             const hasRecentDirectPush = lastDirectPushMs > 0 && now - lastDirectPushMs < 1000;
             if (!livePumpInFlight && !hasRecentDirectPush) {
@@ -2008,6 +2185,7 @@ import '../styles/upstream/loading-overlay.css';
                 if (resp.ok && !exited) {
                   const data = await resp.json();
                   if (Array.isArray(data?.players)) {
+                    pruneDepartedPeers(data.players);
                     queueLivePlayerState(data.players, false);
                   }
                   if (Array.isArray(data?.dynParts)) {
@@ -2044,9 +2222,7 @@ import '../styles/upstream/loading-overlay.css';
             }
             const type = typeof msg.type === 'string' ? msg.type : '';
             if (type === 'tool_equip' || type === 'tool_activate' || type === 'cmd') {
-              if (wtCmdChan) {
-                try { wtCmdChan.postMessage(msg); } catch {}
-              }
+              postWtCmd(msg);
               return;
             }
             if (type === 'init_mode') {
@@ -2061,15 +2237,11 @@ import '../styles/upstream/loading-overlay.css';
                 cameraCFrame: msg.cameraCFrame || null,
                 parts: Array.isArray(msg.parts) ? msg.parts : [],
               };
-              if (wtCmdChan) {
-                try {
-                  wtCmdChan.postMessage({
-                    type: 'init_mode',
-                    mode: nextMode,
-                    cameraCFrame: msg.cameraCFrame || null,
-                  });
-                } catch {}
-              }
+              postWtCmd({
+                type: 'init_mode',
+                mode: nextMode,
+                cameraCFrame: msg.cameraCFrame || null,
+              });
               if (msg.cameraCFrame && nextMode === 'playHere') {
                 window.__rbxStudioCameraCFrame = msg.cameraCFrame;
               }
@@ -2085,11 +2257,9 @@ import '../styles/upstream/loading-overlay.css';
               return;
             }
             if (type === 'spawn_part') {
-              if (wtCmdChan) {
-                try { wtCmdChan.postMessage(msg); } catch {}
-              }
+              postWtCmd(msg);
               const hasServerId = Number(msg.partId || msg.part?.id || 0) > 0;
-              if (!hasServerId && msg.part && roomIdStr) {
+              if (msg.serverApplied !== true && !hasServerId && msg.part && /^[0-9a-f]{16}$/i.test(roomIdStr)) {
                 void origFetch(`/rcc/rooms/${encodeURIComponent(roomIdStr)}/spawn`, {
                   method: 'POST',
                   credentials: 'include',
@@ -2114,6 +2284,11 @@ import '../styles/upstream/loading-overlay.css';
               return;
             }
             if (type === 'insert_rbxm') {
+              if (msg.serverApplied === true) {
+                postToStudio('ack', { action: 'insert_rbxm', ok: true, partId: msg.partId, partIds: msg.partIds });
+                void emitRoomSnapshot();
+                return;
+              }
               const rawU = Number(msg.u);
               const rawV = Number(msg.v);
               const u = Number.isFinite(rawU) ? Math.max(0, Math.min(1, rawU)) : 0.5;
@@ -2122,7 +2297,7 @@ import '../styles/upstream/loading-overlay.css';
               const baseX = cam && Number.isFinite(Number(cam.x)) ? Number(cam.x) : 0;
               const baseY = cam && Number.isFinite(Number(cam.y)) ? Number(cam.y) : 8;
               const baseZ = cam && Number.isFinite(Number(cam.z)) ? Number(cam.z) : 0;
-              if (!roomIdStr) {
+              if (!/^[0-9a-f]{16}$/i.test(roomIdStr)) {
                 postToStudio('ack', {
                   action: 'insert_rbxm',
                   ok: false,
@@ -2288,9 +2463,7 @@ import '../styles/upstream/loading-overlay.css';
               return;
             }
             if (type === 'set_prop' || type === 'drag') {
-              if (wtCmdChan) {
-                try { wtCmdChan.postMessage(msg); } catch {}
-              }
+              postWtCmd(msg);
               const patch = msg.patch && typeof msg.patch === 'object' ? { ...msg.patch } : {};
               if (type === 'drag') {
                 for (const key of ['x', 'y', 'z', 'sx', 'sy', 'sz', 'yaw']) {
@@ -2323,7 +2496,12 @@ import '../styles/upstream/loading-overlay.css';
                 postToStudio('ack', { action: type, ok: true });
                 return;
               }
-              if (Number(msg.partId) > 0 && roomIdStr) {
+              if (msg.serverApplied === true) {
+                postToStudio('ack', { action: type, ok: true, partId: msg.partId });
+                void emitRoomSnapshot();
+                return;
+              }
+              if (Number(msg.partId) > 0 && /^[0-9a-f]{16}$/i.test(roomIdStr)) {
                 void origFetch(
                   `/rcc/rooms/${encodeURIComponent(roomIdStr)}/parts/${encodeURIComponent(String(msg.partId))}`,
                   {
@@ -2355,8 +2533,11 @@ import '../styles/upstream/loading-overlay.css';
               return;
             }
             if (type === 'delete_part') {
-              if (wtCmdChan) {
-                try { wtCmdChan.postMessage(msg); } catch {}
+              postWtCmd(msg);
+              if (msg.serverApplied === true) {
+                postToStudio('ack', { action: 'delete_part', ok: true, partId: msg.partId });
+                void emitRoomSnapshot();
+                return;
               }
               if (Number(msg.partId) > 0 && /^[0-9a-f]{16}$/i.test(roomIdStr)) {
                 void origFetch(
@@ -2389,9 +2570,7 @@ import '../styles/upstream/loading-overlay.css';
             }
             if (type === 'camera_cframe') {
               window.__rbxStudioCameraCFrame = msg.cameraCFrame || null;
-              if (wtCmdChan) {
-                try { wtCmdChan.postMessage(msg); } catch {}
-              }
+              postWtCmd(msg);
               postToStudio('ack', { action: 'camera_cframe', ok: true });
             }
           };
@@ -2527,6 +2706,7 @@ import '../styles/upstream/loading-overlay.css';
           let activeToolSlot = 0;
           // Keep CSS cursor: none on #canvas so the engine renders a single native cursor with no duplicate OS cursor.
           window.addEventListener('keydown', (ev) => {
+            if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
             const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
             if (tag === 'input' || tag === 'textarea' || (ev.target && ev.target.isContentEditable)) return;
             const prevSlot = activeToolSlot;
@@ -2536,10 +2716,8 @@ import '../styles/upstream/loading-overlay.css';
               const slot = Number(ev.code.slice(5));
               activeToolSlot = activeToolSlot === slot ? 0 : slot;
             }
-            if (activeToolSlot !== prevSlot && wtCmdChan) {
-              try {
-                wtCmdChan.postMessage({ type: 'tool_equip', slot: activeToolSlot });
-              } catch {}
+            if (activeToolSlot !== prevSlot) {
+              postWtCmd({ type: 'tool_equip', slot: activeToolSlot });
             }
           }, { capture: true });
           const sendToolActivate = (ev) => {
@@ -2551,9 +2729,7 @@ import '../styles/upstream/loading-overlay.css';
             if (ev.clientY >= rect.bottom - 96 || ev.clientY <= rect.top + 56) return;
             const aimX = Math.max(-127, Math.min(127, Math.round(((ev.clientX - rect.left) / (rect.width || 1) - 0.5) * 254)));
             const aimY = Math.max(-127, Math.min(127, Math.round((0.5 - (ev.clientY - rect.top) / (rect.height || 1)) * 254)));
-            try {
-              wtCmdChan.postMessage({ type: 'tool_activate', slot: activeToolSlot, aimX, aimY });
-            } catch {}
+            postWtCmd({ type: 'tool_activate', slot: activeToolSlot, aimX, aimY });
           };
           window.addEventListener('pointerdown', sendToolActivate, { capture: true });
           window.addEventListener('pagehide', () => {

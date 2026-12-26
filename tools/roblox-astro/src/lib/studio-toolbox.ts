@@ -1105,7 +1105,7 @@ function resolveAssetKeyInfo(
     return { key: `id:${rbxId[1]}`, url: `/v1/asset/?id=${encodeURIComponent(rbxId[1])}`, displayId: rbxId[1] };
   }
   try {
-    const u = new URL(raw, 'https://roblox.in.net');
+    const u = new URL(raw, 'https://roblox.int.eli.gift');
     const id = u.searchParams.get('id');
     const hash = u.searchParams.get('hash');
     if (id && DIGITS_RE.test(id) && Number(id) > 0) {

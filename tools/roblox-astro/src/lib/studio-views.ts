@@ -189,8 +189,15 @@ export interface StudioViewContext {
     bounds: { sx: number; sy: number; sz: number };
   }) => void;
   getCanvas?: () => HTMLCanvasElement | null;
-  startTeamTest?: () => void;
+  startTeamTest?: () => void | Promise<void>;
   cleanupTeamTest?: () => void;
+  getLiveRoomInfo?: () => {
+    roomId: string;
+    placeId: string;
+    owned: boolean;
+    teamTestRoomId: string;
+    players: Array<{ label: string; accountId?: number; sessionId?: number }>;
+  };
   convertR6ToR15?: () => number;
   applyClothingFit?: (patch: {
     ox: number;
@@ -3035,19 +3042,39 @@ function renderTeamCreateView(container: HTMLElement | null, ctx: StudioViewCont
   if (!container) return;
   const st = ctx.getState();
   const user = st?.user || 'Creator';
-  const rawPlace = String(st?.placeTitle || 'baseplate');
-  const placeSlug = encodeURIComponent(rawPlace.toLowerCase().replace(/\s+/g, '-'));
-  const roomUrl = `https://roblox.in.net/play-frame?placeId=${placeSlug}`;
+  const info = ctx.getLiveRoomInfo?.();
+  const roomId = String(info?.roomId || info?.teamTestRoomId || '').trim();
+  const placeId = String(info?.placeId || '1818').trim();
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const roomUrl = roomId
+    ? `${origin}/studio/play?roomId=${encodeURIComponent(roomId)}&placeId=${encodeURIComponent(placeId)}`
+    : `${origin}/studio/${encodeURIComponent(placeId)}`;
+  const livePlayers = Array.isArray(info?.players) ? info!.players : [];
 
   container.innerHTML = `
     <div class="st-util-row"><strong>User</strong><span>${escapeHtml(user)}</span></div>
-    <div class="st-util-row" style="gap:6px">
+    <div class="st-util-row"><strong>Room ID</strong><span>${escapeHtml(roomId || 'None')}</span></div>
+    <div class="st-util-row" style="gap:6px;align-items:center">
       <strong>Room URL</strong>
-      <code style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px" title="${escapeHtml(roomUrl)}">${escapeHtml(roomUrl)}</code>
+      <code style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px" title="${escapeHtml(roomUrl)}">${escapeHtml(roomUrl)}</code>
+      <button type="button" class="st-modal-btn" id="st-tc-copy" style="padding:2px 6px;font-size:10px">Copy</button>
     </div>
     <div style="display:flex;gap:6px;margin:8px 0">
       <button type="button" class="st-modal-btn" id="st-tc-start" style="flex:1">Start Team Test</button>
       <button type="button" class="st-modal-btn" id="st-tc-cleanup" style="flex:1">Cleanup Team Test</button>
+    </div>
+    <div style="font-size:11px;color:var(--st-muted);margin-bottom:4px">Connected Players (${livePlayers.length})</div>
+    <div style="display:flex;flex-direction:column;gap:2px;max-height:70px;overflow:auto;font-size:11px;margin-bottom:6px">
+      ${
+        livePlayers.length > 0
+          ? livePlayers
+              .map(
+                (p) =>
+                  `<div class="st-util-row"><span>${escapeHtml(p.label)}</span><span style="color:var(--st-muted)">${p.accountId ? `ID ${p.accountId}` : 'Live'}</span></div>`,
+              )
+              .join('')
+          : `<div class="st-util-row" style="color:var(--st-muted)"><span>No connected players</span></div>`
+      }
     </div>
     <div style="font-size:11px;color:var(--st-muted);margin-bottom:4px">Session Log</div>
     <div style="display:flex;flex-direction:column;gap:3px;max-height:110px;overflow:auto;font-size:11px">
@@ -3066,9 +3093,19 @@ function renderTeamCreateView(container: HTMLElement | null, ctx: StudioViewCont
     renderTeamCreateView(container, ctx);
   };
 
+  container.querySelector('#st-tc-copy')?.addEventListener('click', (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement;
+    copyTextToClipboard(roomUrl);
+    const prev = btn.textContent;
+    btn.textContent = 'Copied';
+    window.setTimeout(() => {
+      btn.textContent = prev;
+    }, 1200);
+  });
+
   container.querySelector('#st-tc-start')?.addEventListener('click', () => {
-    if (ctx.startTeamTest) ctx.startTeamTest();
-    pushLog(`Started Team Test session for ${user} at ${roomUrl}`);
+    if (ctx.startTeamTest) void ctx.startTeamTest();
+    pushLog(`Started Team Test session for ${user}`);
   });
 
   container.querySelector('#st-tc-cleanup')?.addEventListener('click', () => {

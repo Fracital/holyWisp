@@ -268,10 +268,8 @@ export const STUDIO_CONTEXTUAL_TABS: readonly StudioContextualTabDef[] = [
             label: 'Device Emulator',
             shortcut: null,
             description: 'Preview UI layout across mobile, tablet, and console safe areas.',
-            status: 'CAPABILITY-GATED',
-            requiredCapability: 'device-emulator-backend',
-            gatedReason:
-              'Requires the viewport device emulation host to override screen resolution and safe insets.',
+            status: 'WORKING',
+            uiActionId: 'uiDeviceEmulatorAction',
           },
         ],
       },

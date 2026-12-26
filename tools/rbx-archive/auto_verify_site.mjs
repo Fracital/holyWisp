@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Automated full-site E2E regression gate for roblox.in.net.
+// Automated full-site E2E regression gate for roblox.int.eli.gift.
 // Verifies all core routes, zero pageerrors/console errors, zero broken images,
 // zero /thumbs/ or /roblox/ 404s, catalog pagination parity (popular vs updated),
 // and live /rcc/places + /home playable counts.
@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { firefox } = require('/home/dev/src/roblox/node_modules/playwright');
 
-const BASE = 'https://roblox.in.net';
+const BASE = 'https://roblox.int.eli.gift';
 const ROUTES = [
   '/home',
   '/charts',

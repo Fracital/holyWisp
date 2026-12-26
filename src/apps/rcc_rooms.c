@@ -3056,6 +3056,7 @@ typedef struct rcc_dyn_part {
 	uint8_t kind; // RCC_TOOL_* projectile/wall/bomb/part
 	uint32_t owner_session_id;
 	char name[64];
+	char class_name[32];
 	float pos[3];
 	float size[3];
 	float vel[3];
@@ -3063,7 +3064,7 @@ typedef struct rcc_dyn_part {
 	float transparency;
 	char material[32];
 	uint8_t rgb[3];
-	uint8_t shape;       // 0=Ball, 1=Block, 2=Cylinder
+	uint8_t shape;       // 0=Ball, 1=Block, 2=Cylinder, 3=WedgePart
 	uint8_t anchored;    // 0/1
 	uint8_t can_collide; // 0/1
 	uint64_t exp_us;
@@ -4450,24 +4451,80 @@ static int put_dir_cframe_rot(hw_buf *out, const float dir[3], float fallback_ya
 	return put_u8(out, 0u) | put_quat(out, rot);
 }
 
+static uint32_t rcc_material_token(const char *mat) {
+	if (!mat || !mat[0]) return 0u;
+	if (strcasecmp(mat, "Plastic") == 0) return 256u;
+	if (strcasecmp(mat, "SmoothPlastic") == 0) return 272u;
+	if (strcasecmp(mat, "Neon") == 0) return 288u;
+	if (strcasecmp(mat, "Wood") == 0) return 512u;
+	if (strcasecmp(mat, "WoodPlanks") == 0) return 528u;
+	if (strcasecmp(mat, "Marble") == 0) return 784u;
+	if (strcasecmp(mat, "Basalt") == 0) return 788u;
+	if (strcasecmp(mat, "Slate") == 0) return 800u;
+	if (strcasecmp(mat, "CrackedLava") == 0) return 804u;
+	if (strcasecmp(mat, "Concrete") == 0) return 816u;
+	if (strcasecmp(mat, "Limestone") == 0) return 820u;
+	if (strcasecmp(mat, "Granite") == 0) return 832u;
+	if (strcasecmp(mat, "Pavement") == 0) return 836u;
+	if (strcasecmp(mat, "Brick") == 0) return 848u;
+	if (strcasecmp(mat, "Pebble") == 0) return 864u;
+	if (strcasecmp(mat, "Cobblestone") == 0) return 880u;
+	if (strcasecmp(mat, "Rock") == 0) return 896u;
+	if (strcasecmp(mat, "Sandstone") == 0) return 912u;
+	if (strcasecmp(mat, "CorrodedMetal") == 0) return 1040u;
+	if (strcasecmp(mat, "DiamondPlate") == 0) return 1056u;
+	if (strcasecmp(mat, "Foil") == 0) return 1072u;
+	if (strcasecmp(mat, "Metal") == 0) return 1088u;
+	if (strcasecmp(mat, "Grass") == 0) return 1280u;
+	if (strcasecmp(mat, "LeafyGrass") == 0) return 1284u;
+	if (strcasecmp(mat, "Sand") == 0) return 1296u;
+	if (strcasecmp(mat, "Fabric") == 0) return 1312u;
+	if (strcasecmp(mat, "Snow") == 0) return 1328u;
+	if (strcasecmp(mat, "Mud") == 0) return 1344u;
+	if (strcasecmp(mat, "Ground") == 0) return 1360u;
+	if (strcasecmp(mat, "Asphalt") == 0) return 1376u;
+	if (strcasecmp(mat, "Salt") == 0) return 1392u;
+	if (strcasecmp(mat, "Ice") == 0) return 1536u;
+	if (strcasecmp(mat, "Glacier") == 0) return 1552u;
+	if (strcasecmp(mat, "Glass") == 0) return 1568u;
+	if (strcasecmp(mat, "ForceField") == 0) return 1584u;
+	if (strcasecmp(mat, "Air") == 0) return 1792u;
+	if (strcasecmp(mat, "Water") == 0) return 2048u;
+	if (strcasecmp(mat, "Cardboard") == 0) return 2304u;
+	if (strcasecmp(mat, "Carpet") == 0) return 2305u;
+	if (strcasecmp(mat, "CeramicTiles") == 0) return 2306u;
+	if (strcasecmp(mat, "ClayRoofTiles") == 0) return 2307u;
+	if (strcasecmp(mat, "RoofShingles") == 0) return 2308u;
+	if (strcasecmp(mat, "Leather") == 0) return 2309u;
+	if (strcasecmp(mat, "Plaster") == 0) return 2310u;
+	if (strcasecmp(mat, "Rubber") == 0) return 2311u;
+	return 0u;
+}
+
 static int append_dyn_part_bf(const rcc_rooms_state *st, uint32_t id, uint8_t shape, const float pos[3],
                               const float dir[3], float yaw, const float sz[3], const uint8_t rgb[3], uint8_t anchored,
                               uint8_t can_collide, float transparency, const char *mesh_uri, const char *tex_uri,
-                              const char *name, hw_buf *out) {
+                              const char *name, const char *class_name, const char *material, hw_buf *out) {
 	if (!st || !st->schema_loaded || !out) return 0;
 	const char *part_name = (name && name[0]) ? name : "ToolPart";
 	size_t part_name_len = strlen(part_name);
 	if (part_name_len > 63u) part_name_len = 63u;
 	const hw_rcc_schema *sc_all = &st->schema;
+	int is_spawn = (class_name && class_name[0]) ? (strcmp(class_name, "SpawnLocation") == 0)
+	                                             : (name && strcmp(name, "SpawnLocation") == 0);
+	int is_wedge = (class_name && strcmp(class_name, "WedgePart") == 0) || shape == 3u;
 	int cid_part = -1;
-	if (name && strcmp(name, "SpawnLocation") == 0) {
+	if (is_spawn) {
 		cid_part = hw_rcc_schema_class_id(sc_all, "SpawnLocation");
+	} else if (is_wedge) {
+		cid_part = hw_rcc_schema_class_id(sc_all, "WedgePart");
 	}
 	if (cid_part < 0) cid_part = hw_rcc_schema_class_id(sc_all, "Part");
 	uint32_t svc_ws = find_svc_id(&st->template_svc, sc_all, "Workspace");
 	if (cid_part < 0 || !svc_ws) return 0;
 	const hw_rcc_schema_class *sc_pt = &sc_all->classes[cid_part];
 	uint8_t cls_le[2] = {(uint8_t)cid_part, (uint8_t)(cid_part >> 8)};
+	uint32_t mat_tok = rcc_material_token(material);
 	int rc = put_u8(out, 0xbf) | put_ref(out, id) | put_bytes(out, cls_le, 2) | put_u8(out, 0xff);
 	for (size_t pi = 0; pi < sc_pt->prop_count && pi < 0xff && rc == 0; pi++) {
 		const char *pn = sc_pt->props[pi].name;
@@ -4484,10 +4541,11 @@ static int append_dyn_part_bf(const rcc_rooms_state *st, uint32_t id, uint8_t sh
 			rc |= put_u8(out, (uint8_t)pi) | put_f32(out, transparency);
 		} else if (strcmp(pn, "Color3uint8") == 0 && sc_pt->props[pi].type == 20) {
 			rc |= put_u8(out, (uint8_t)pi) | put_bytes(out, rgb, 3);
+		} else if (strcmp(pn, "Material") == 0 && sc_pt->props[pi].type == 7 && mat_tok != 0u) {
+			rc |= put_u8(out, (uint8_t)pi) | put_varint(out, mat_tok);
 		} else if (strcmp(pn, "size") == 0 && sc_pt->props[pi].type == 22) {
 			rc |= put_u8(out, (uint8_t)pi) | put_f32(out, sz[0]) | put_f32(out, sz[1]) | put_f32(out, sz[2]);
-		} else if (strcmp(pn, "TopSurface") == 0 && sc_pt->props[pi].type == 7 &&
-		           strcmp(part_name, "SpawnLocation") == 0) {
+		} else if (strcmp(pn, "TopSurface") == 0 && sc_pt->props[pi].type == 7 && is_spawn) {
 			rc |= put_u8(out, (uint8_t)pi) | put_varint(out, 0u);
 		} else if (strcmp(pn, "Name") == 0 && sc_pt->props[pi].type == 49) {
 			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, (uint8_t)part_name_len) |
@@ -4495,7 +4553,7 @@ static int append_dyn_part_bf(const rcc_rooms_state *st, uint32_t id, uint8_t sh
 		}
 	}
 	rc |= put_u8(out, 0xff) | put_ref(out, svc_ws);
-	if (strcmp(part_name, "SpawnLocation") == 0 && rc == 0) {
+	if (is_spawn && rc == 0) {
 		int decal_cid = hw_rcc_schema_class_id(sc_all, "Decal");
 		if (decal_cid >= 0) {
 			const hw_rcc_schema_class *dc = &sc_all->classes[decal_cid];
@@ -4545,11 +4603,12 @@ static int append_dyn_part_bf(const rcc_rooms_state *st, uint32_t id, uint8_t sh
 static int build_dyn_part_spawn_named(const rcc_rooms_state *st, uint32_t id, uint8_t shape, const float pos[3],
                                       const float dir[3], float yaw, const float sz[3], const uint8_t rgb[3],
                                       uint8_t anchored, uint8_t can_collide, float transparency, const char *mesh_uri,
-                                      const char *tex_uri, const char *name, hw_buf *out) {
+                                      const char *tex_uri, const char *name, const char *class_name,
+                                      const char *material, hw_buf *out) {
 	if (!st || !st->schema_loaded || !out) return 0;
 	int rc = put_u8(out, 0xba);
 	int r = append_dyn_part_bf(st, id, shape, pos, dir, yaw, sz, rgb, anchored, can_collide, transparency, mesh_uri,
-	                           tex_uri, name, out);
+	                           tex_uri, name, class_name, material, out);
 	if (r <= 0) return r;
 	rc |= put_u8(out, 0x00);
 	return rc ? -1 : 1;
@@ -4569,7 +4628,8 @@ static void send_or_bcast_dyn_parts_chunked(rcc_rooms_state *st, rcc_room *room,
 			const rcc_dyn_part *dp = &parts[i];
 			const char *pname = dp->name[0] ? dp->name : "ToolPart";
 			int r = append_dyn_part_bf(st, dp->id, dp->shape, dp->pos, NULL, dp->yaw, dp->size, dp->rgb, dp->anchored,
-			                           dp->can_collide, dp->transparency, NULL, NULL, pname, &pkt);
+			                           dp->can_collide, dp->transparency, NULL, NULL, pname, dp->class_name,
+			                           dp->material, &pkt);
 			if (r < 0) {
 				rc = -1;
 				break;
@@ -4592,7 +4652,7 @@ static int build_dyn_part_spawn(const rcc_rooms_state *st, uint32_t id, uint8_t 
                                 const float dir[3], float yaw, const float sz[3], const uint8_t rgb[3],
                                 uint8_t anchored, const char *mesh_uri, const char *tex_uri, hw_buf *out) {
 	return build_dyn_part_spawn_named(st, id, shape, pos, dir, yaw, sz, rgb, anchored, anchored, 0.0f, mesh_uri,
-	                                  tex_uri, NULL, out);
+	                                  tex_uri, NULL, NULL, NULL, out);
 }
 
 static int build_dyn_part_move(const rcc_rooms_state *st, uint32_t id, const float pos[3], const float dir[3],
@@ -4622,7 +4682,7 @@ static int build_dyn_part_destroy(uint32_t id, hw_buf *out) {
 
 static int put_part_prop_dd(hw_buf *out, const hw_rcc_schema *sc_all, int cid_part, uint32_t id, const char *prop_name,
                             uint8_t want_type, int *wrote, const float pos[3], float yaw, const float sz[3],
-                            const uint8_t rgb[3], uint8_t bval, float fval, const char *sval) {
+                            const uint8_t rgb[3], uint8_t bval, float fval, const char *sval, uint32_t eval) {
 	int pi = hw_rcc_schema_prop_index(sc_all, cid_part, prop_name);
 	if (pi < 0 || sc_all->classes[cid_part].props[pi].type != want_type) return 0;
 	uint16_t pid = sc_all->classes[cid_part].props[pi].id;
@@ -4638,6 +4698,8 @@ static int put_part_prop_dd(hw_buf *out, const hw_rcc_schema *sc_all, int cid_pa
 		rc |= put_u8(out, bval ? 1u : 0u);
 	} else if (want_type == 11u) {
 		rc |= put_f32(out, fval);
+	} else if (want_type == 7u) {
+		rc |= put_varint(out, eval);
 	} else if (want_type == 49u) {
 		size_t slen = sval ? strlen(sval) : 0u;
 		if (slen > 63u) slen = 63u;
@@ -4650,35 +4712,51 @@ static int put_part_prop_dd(hw_buf *out, const hw_rcc_schema *sc_all, int cid_pa
 static int build_dyn_part_props_update(const rcc_rooms_state *st, uint32_t id, int upd_cf, const float pos[3],
                                        float yaw, int upd_sz, const float sz[3], int upd_rgb, const uint8_t rgb[3],
                                        int upd_anch, uint8_t anchored, int upd_col, uint8_t can_collide, int upd_trans,
-                                       float transparency, int upd_name, const char *name, hw_buf *out) {
+                                       float transparency, int upd_name, const char *name, const char *class_name,
+                                       int upd_mat, const char *material, hw_buf *out) {
 	if (!st || !st->schema_loaded || !out) return 0;
 	const hw_rcc_schema *sc_all = &st->schema;
+	int is_spawn = (class_name && class_name[0]) ? (strcmp(class_name, "SpawnLocation") == 0)
+	                                             : (name && strcmp(name, "SpawnLocation") == 0);
+	int is_wedge = (class_name && strcmp(class_name, "WedgePart") == 0);
 	int cid_part = -1;
-	if (name && strcmp(name, "SpawnLocation") == 0) {
+	if (is_spawn) {
 		cid_part = hw_rcc_schema_class_id(sc_all, "SpawnLocation");
+	} else if (is_wedge) {
+		cid_part = hw_rcc_schema_class_id(sc_all, "WedgePart");
 	}
 	if (cid_part < 0) cid_part = hw_rcc_schema_class_id(sc_all, "Part");
 	if (cid_part < 0) return 0;
 	int wrote = 0;
 	int rc = put_u8(out, 0xba);
 	if (upd_cf && rc == 0)
-		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "CFrame", 27u, &wrote, pos, yaw, NULL, NULL, 0u, 0.0f, NULL);
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "CFrame", 27u, &wrote, pos, yaw, NULL, NULL, 0u, 0.0f, NULL,
+		                       0u);
 	if (upd_sz && rc == 0)
-		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "size", 22u, &wrote, NULL, 0.0f, sz, NULL, 0u, 0.0f, NULL);
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "size", 22u, &wrote, NULL, 0.0f, sz, NULL, 0u, 0.0f, NULL,
+		                       0u);
 	if (upd_rgb && rc == 0)
 		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Color3uint8", 20u, &wrote, NULL, 0.0f, NULL, rgb, 0u, 0.0f,
-		                       NULL);
+		                       NULL, 0u);
 	if (upd_anch && rc == 0)
 		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Anchored", 9u, &wrote, NULL, 0.0f, NULL, NULL, anchored,
-		                       0.0f, NULL);
+		                       0.0f, NULL, 0u);
 	if (upd_col && rc == 0)
 		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "CanCollide", 9u, &wrote, NULL, 0.0f, NULL, NULL, can_collide,
-		                       0.0f, NULL);
+		                       0.0f, NULL, 0u);
 	if (upd_trans && rc == 0)
 		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Transparency", 11u, &wrote, NULL, 0.0f, NULL, NULL, 0u,
-		                       transparency, NULL);
+		                       transparency, NULL, 0u);
+	if (upd_mat && material && material[0] && rc == 0) {
+		uint32_t mat_tok = rcc_material_token(material);
+		if (mat_tok != 0u) {
+			rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Material", 7u, &wrote, NULL, 0.0f, NULL, NULL, 0u, 0.0f,
+			                       NULL, mat_tok);
+		}
+	}
 	if (upd_name && rc == 0)
-		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Name", 49u, &wrote, NULL, 0.0f, NULL, NULL, 0u, 0.0f, name);
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Name", 49u, &wrote, NULL, 0.0f, NULL, NULL, 0u, 0.0f, name,
+		                       0u);
 	rc |= put_u8(out, 0x00);
 	if (rc) return -1;
 	return wrote > 0 ? 1 : 0;
@@ -10372,6 +10450,7 @@ static void room_seed_default_spawn_locked(rcc_room *slot) {
 		if (slot->dyn_parts[i].used && slot->dyn_parts[i].id == sid) {
 			rcc_dyn_part *dp = &slot->dyn_parts[i];
 			snprintf(dp->name, sizeof(dp->name), "SpawnLocation");
+			snprintf(dp->class_name, sizeof(dp->class_name), "SpawnLocation");
 			snprintf(dp->material, sizeof(dp->material), "Plastic");
 			dp->size[0] = 12.0f;
 			dp->size[1] = 1.0f;
@@ -10923,17 +11002,20 @@ static int room_append_detail_json(const rcc_rooms_state *st, hw_buf *b, const r
 		snprintf(tmp, sizeof(tmp), "{\"id\":%u,\"name\":", dp->id);
 		if (json_append(b, tmp) != 0 || json_append_escaped(b, pname) != 0) return -1;
 		const char *pmat = dp->material[0] ? dp->material : "Plastic";
+		const char *pcls = dp->class_name[0] ? dp->class_name : "Part";
 		snprintf(tmp, sizeof(tmp),
 		         ",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"sx\":%.3f,\"sy\":%.3f,\"sz\":%.3f,\"yaw\":%.3f,"
 		         "\"transparency\":%.3f,\"rgb\":[%u,%u,%u],\"anchored\":%s,\"shape\":%u,\"canCollide\":%s,"
-		         "\"material\":",
+		         "\"className\":",
 		         (double)safe_json_f32(dp->pos[0]), (double)safe_json_f32(dp->pos[1]),
 		         (double)safe_json_f32(dp->pos[2]), (double)safe_json_f32(dp->size[0]),
 		         (double)safe_json_f32(dp->size[1]), (double)safe_json_f32(dp->size[2]), (double)safe_json_f32(dp->yaw),
 		         (double)safe_json_f32(dp->transparency), (unsigned)dp->rgb[0], (unsigned)dp->rgb[1],
 		         (unsigned)dp->rgb[2], dp->anchored ? "true" : "false", (unsigned)dp->shape,
 		         dp->can_collide ? "true" : "false");
-		if (json_append(b, tmp) != 0 || json_append_escaped(b, pmat) != 0 || hw_buf_append_u8(b, '}') != 0) return -1;
+		if (json_append(b, tmp) != 0 || json_append_escaped(b, pcls) != 0 || json_append(b, ",\"material\":") != 0 ||
+		    json_append_escaped(b, pmat) != 0 || hw_buf_append_u8(b, '}') != 0)
+			return -1;
 		first = 0;
 	}
 	snprintf(tmp, sizeof(tmp), "],\"join\":\"/rcc/rooms/%s/join\",\"ws\":\"/rcc/rooms/%s/ws\"}", r->id, r->id);
@@ -10994,10 +11076,18 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 
 	char raw_name[64] = "";
 	char part_name[64];
+	char raw_class[32] = "";
+	char class_name[32] = "Part";
 	if (body && body_len > 0) {
 		(void)j_object_get_str(body, body_len, "name", raw_name, sizeof(raw_name));
+		(void)j_object_get_str(body, body_len, "className", raw_class, sizeof(raw_class));
 	}
 	sanitize_part_name(raw_name, part_name);
+	if (raw_class[0]) {
+		char tmp_cls[64];
+		sanitize_part_name(raw_class, tmp_cls);
+		snprintf(class_name, sizeof(class_name), "%.31s", tmp_cls);
+	}
 
 	double dx = 0.0, dy = 8.0, dz = 0.0, dyaw = 0.0, dtrans = 0.0;
 	double dsx = 4.0, dsy = 1.0, dsz = 2.0;
@@ -11027,7 +11117,7 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 	}
 	if (!material[0]) snprintf(material, sizeof(material), "Plastic");
 
-	uint8_t shape = (ishape < 0) ? 0u : (ishape > 2) ? 2u : (uint8_t)ishape;
+	uint8_t shape = (ishape < 0) ? 0u : (ishape > 3) ? 3u : (uint8_t)ishape;
 	uint8_t anchored = b_anchored ? 1u : 0u;
 	uint8_t can_collide = b_can_collide ? 1u : 0u;
 	float yaw = isfinite(dyaw) ? (float)dyaw : 0.0f;
@@ -11096,6 +11186,7 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 	for (size_t i = 0; i < RCC_DYN_PARTS_MAX; i++) {
 		if (r->dyn_parts[i].used && r->dyn_parts[i].id == id) {
 			snprintf(r->dyn_parts[i].name, sizeof(r->dyn_parts[i].name), "%s", part_name);
+			snprintf(r->dyn_parts[i].class_name, sizeof(r->dyn_parts[i].class_name), "%s", class_name);
 			memcpy(r->dyn_parts[i].size, sz, sizeof(sz));
 			memcpy(r->dyn_parts[i].rgb, rgb, sizeof(rgb));
 			r->dyn_parts[i].yaw = yaw;
@@ -11111,7 +11202,7 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 
 	hw_buf pkt = {0};
 	if (build_dyn_part_spawn_named(st, id, shape, pos, NULL, yaw, sz, rgb, anchored, can_collide, transparency, NULL,
-	                               NULL, part_name, &pkt) > 0) {
+	                               NULL, part_name, class_name, material, &pkt) > 0) {
 		room_bcast_bulk(st, r, &pkt);
 	}
 	hw_buf_free(&pkt);
@@ -11191,6 +11282,8 @@ static int handle_update_part(rcc_rooms_state *st, const hw_app_http_req *req, c
 	uint8_t can_collide = 1u;
 	float transparency = 0.0f;
 	char part_name[64] = "";
+	char class_name[32] = "";
+	char material[32] = "";
 
 	hw_roblox_account_session caller;
 	char serr[64] = "";
@@ -11253,11 +11346,14 @@ static int handle_update_part(rcc_rooms_state *st, const hw_app_http_req *req, c
 	can_collide = dp->can_collide;
 	transparency = dp->transparency;
 	snprintf(part_name, sizeof(part_name), "%s", dp->name);
+	snprintf(class_name, sizeof(class_name), "%s", dp->class_name);
+	snprintf(material, sizeof(material), "%s", dp->material);
 	pthread_mutex_unlock(&st->mu);
 
 	hw_buf pkt = {0};
 	if (build_dyn_part_props_update(st, part_id, upd_cf, pos, yaw, upd_sz, sz, upd_rgb, rgb, upd_anch, anchored,
-	                                upd_col, can_collide, upd_trans, transparency, upd_name, part_name, &pkt) > 0) {
+	                                upd_col, can_collide, upd_trans, transparency, upd_name, part_name, class_name,
+	                                has_mat, material, &pkt) > 0) {
 		room_bcast_bulk(st, r, &pkt);
 	}
 	hw_buf_free(&pkt);
@@ -11433,6 +11529,12 @@ static int handle_put_terrain(rcc_rooms_state *st, const hw_app_http_req *req, c
 		return 1;
 	}
 
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char qcode[80] = "";
+	int have_qcode = req->query && query_get_param(req->query, "accessCode", qcode, sizeof(qcode)) == 0;
+
 	uint32_t *old_ids = calloc(RCC_TERRAIN_PARTS_MAX, sizeof(*old_ids));
 	size_t old_count = 0;
 
@@ -11444,6 +11546,18 @@ static int handle_put_terrain(rcc_rooms_state *st, const hw_app_http_req *req, c
 		free(parsed);
 		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
 		return 1;
+	}
+	if (r->is_private) {
+		int is_owner = authed && (caller.is_admin || caller.account_id == r->owner_account_id);
+		int code_ok = have_qcode && strlen(qcode) == 32 && strlen(r->access_code) == 32 &&
+		              hw_ct_equal(r->access_code, qcode, 32);
+		if (!is_owner && !code_ok) {
+			pthread_mutex_unlock(&st->mu);
+			free(old_ids);
+			free(parsed);
+			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
+			return 1;
+		}
 	}
 	if (!r->terrain_parts) {
 		r->terrain_parts = calloc(RCC_TERRAIN_PARTS_MAX, sizeof(rcc_dyn_part));
@@ -11495,6 +11609,12 @@ static int handle_delete_terrain(rcc_rooms_state *st, const hw_app_http_req *req
 		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"origin not allowed\"}\n");
 		return 1;
 	}
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char qcode[80] = "";
+	int have_qcode = req->query && query_get_param(req->query, "accessCode", qcode, sizeof(qcode)) == 0;
+
 	uint32_t *old_ids = calloc(RCC_TERRAIN_PARTS_MAX, sizeof(*old_ids));
 	size_t old_count = 0;
 
@@ -11505,6 +11625,17 @@ static int handle_delete_terrain(rcc_rooms_state *st, const hw_app_http_req *req
 		free(old_ids);
 		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
 		return 1;
+	}
+	if (r->is_private) {
+		int is_owner = authed && (caller.is_admin || caller.account_id == r->owner_account_id);
+		int code_ok = have_qcode && strlen(qcode) == 32 && strlen(r->access_code) == 32 &&
+		              hw_ct_equal(r->access_code, qcode, 32);
+		if (!is_owner && !code_ok) {
+			pthread_mutex_unlock(&st->mu);
+			free(old_ids);
+			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
+			return 1;
+		}
 	}
 	if (r->terrain_parts) {
 		for (size_t i = 0; i < RCC_TERRAIN_PARTS_MAX; i++) {
@@ -11686,7 +11817,8 @@ static int handle_delete_room(rcc_rooms_state *st, const hw_app_http_req *req, c
 		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
 		return 1;
 	}
-	if (r->is_private && (!authed || (!caller.is_admin && caller.account_id != r->owner_account_id))) {
+	int is_owner = authed && (caller.is_admin || caller.account_id == r->owner_account_id);
+	if (r->is_private && !is_owner) {
 		pthread_mutex_unlock(&st->mu);
 		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"forbidden\"}\n");
 		return 1;
@@ -11695,6 +11827,11 @@ static int handle_delete_room(rcc_rooms_state *st, const hw_app_http_req *req, c
 		if (!force) {
 			pthread_mutex_unlock(&st->mu);
 			hw_app_http_resp_set_json(resp, 409, "{\"error\":\"room has active session\"}\n");
+			return 1;
+		}
+		if (!is_owner) {
+			pthread_mutex_unlock(&st->mu);
+			hw_app_http_resp_set_json(resp, 403, "{\"error\":\"forbidden\"}\n");
 			return 1;
 		}
 		for (uint32_t si = 0; si < r->max_players; si++) {

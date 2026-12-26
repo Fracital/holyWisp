@@ -1,6 +1,6 @@
 // Invisible bridge wiring the Emscripten C11 upstream Luau VM WASM module
 // (/studio-wasm/studio_luau.js + /studio-wasm/studio_luau.wasm) into
-// https://roblox.in.net/studio.
+// https://roblox.int.eli.gift/studio.
 // Exposes window.__studioLuau for live Luau execution and scene sync while
 // keeping window.__luauVm populated for backwards compatibility.
 

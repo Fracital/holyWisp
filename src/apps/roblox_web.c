@@ -1451,7 +1451,7 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 
 		const char *origin_host = (req->host && req->host[0] && valid_host_str(req->host)) ? req->host
 		                                                                                   : st->frontend_host;
-		if (!origin_host || !origin_host[0]) origin_host = "roblox.in.net";
+		if (!origin_host || !origin_host[0]) origin_host = "roblox.int.eli.gift";
 
 		char addr_host[RW_MAX_HOST_LEN];
 		const char *colon = strchr(origin_host, ':');
@@ -1993,6 +1993,9 @@ static int match_rewrite_path(const roblox_web_state *st, const char *path, size
 	}
 	if (strncasecmp(path, "/assetdelivery/", 15) == 0) {
 		const char *rest = path + 14;
+		if (strncasecmp(rest, "/v1/assetId/", 12) == 0 || strncasecmp(rest, "/v2/assetId/", 12) == 0) {
+			return 0; // Handled by roblox_api_compat with same-origin /v1/asset/?id=... location.
+		}
 		if (strcasecmp(rest, "/asset") == 0 || strcasecmp(rest, "/asset/") == 0 || strcasecmp(rest, "/v1/asset") == 0 ||
 		    strcasecmp(rest, "/v1/asset/") == 0) {
 			rest = "/v1/asset/";

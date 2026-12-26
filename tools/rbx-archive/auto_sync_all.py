@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-BASE_URL = "https://roblox.in.net"
+BASE_URL = "https://roblox.int.eli.gift"
 THUMBS_DIR = Path("tools/roblox-astro/public/thumbs")
 BATCH_SIZE = 50
 THUMB_RE = re.compile(r"^/thumbs/(\d+)-(icon|thumb)\.png$")

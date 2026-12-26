@@ -90,6 +90,20 @@ export interface StudioPluginContext {
     triangleCount: number;
     bounds: { sx: number; sy: number; sz: number };
   }) => void;
+  launchPlayMode?: (
+    mode: 'play' | 'playHere' | 'run',
+    opts?: { roomId?: string; teamTest?: boolean; owned?: boolean },
+  ) => void;
+  getLiveRoomInfo?: () => {
+    roomId: string;
+    placeId: string;
+    owned: boolean;
+    teamTestRoomId: string;
+    players: Array<{ label: string; accountId?: number; sessionId?: number }>;
+  };
+  startTeamTest?: () => void | Promise<void>;
+  cleanupTeamTest?: () => void;
+  activePlaceId?: string;
 }
 
 const EV_SELECT_INSTANCE = 10;
@@ -1771,10 +1785,25 @@ export function renderManageCollaboratorsDialog(
   const placeTitle = state?.placeTitle || 'My Project';
   const initial = readCollaboratorState(ownerName);
 
+  const liveInfo = ctx.getLiveRoomInfo?.();
+  const resolvedPlaceId = String(
+    (liveInfo?.placeId && liveInfo.placeId !== '0' ? liveInfo.placeId : '') ||
+      ctx.activePlaceId ||
+      (state?.placeId || state?.gameId || '1818'),
+  );
+  let activeRoomId = String(liveInfo?.roomId || liveInfo?.teamTestRoomId || '');
+  let connectedPlayers: Array<{ label: string; accountId?: number; sessionId?: number }> =
+    Array.isArray(liveInfo?.players) ? liveInfo!.players.slice() : [];
+  let friendsList: Array<{ id: number; name: string; displayName?: string }> = [];
+  let roomLoading = Boolean(activeRoomId);
+  let friendsLoading = true;
+  let statusMessage = '';
+
   let teamCreateEnabled =
-    typeof state?.gameSettings?.teamCreateEnabled === 'boolean'
+    Boolean(activeRoomId) ||
+    (typeof state?.gameSettings?.teamCreateEnabled === 'boolean'
       ? Boolean(state.gameSettings.teamCreateEnabled)
-      : initial.teamCreateEnabled;
+      : initial.teamCreateEnabled);
   let collaborators: StudioCollaboratorRecord[] = initial.collaborators.map((c) => ({ ...c }));
   let searchQuery = '';
   let dirty = false;
@@ -1791,6 +1820,12 @@ export function renderManageCollaboratorsDialog(
     const canAddNew =
       q.length > 0 &&
       !collaborators.some((c) => c.name.toLowerCase() === q);
+    const filteredFriends = friendsList.filter(
+      (f) =>
+        !q ||
+        f.name.toLowerCase().includes(q) ||
+        String(f.displayName || '').toLowerCase().includes(q),
+    );
 
     container.innerHTML = `
       <div class="st-am-dialog" style="max-width:100%;height:100%;box-shadow:none;border:none;border-radius:0" data-collab-root="1">
@@ -1806,7 +1841,9 @@ export function renderManageCollaboratorsDialog(
                 <div class="st-am-note">
                   ${
                     teamCreateEnabled
-                      ? 'Team Create is enabled for this experience.'
+                      ? activeRoomId
+                        ? `Team Create is enabled. Shared room: ${escapeHtml(activeRoomId)}`
+                        : 'Team Create is enabled. Click Save to create a shared RCC room.'
                       : 'Team Create must be on to give access to your collaborators. Click Save to enable Team Create and edit with your friends.'
                   }
                 </div>
@@ -1816,6 +1853,30 @@ export function renderManageCollaboratorsDialog(
                 <span>${teamCreateEnabled ? 'On' : 'Off'}</span>
               </label>
             </div>
+            ${statusMessage ? `<div class="st-am-note" style="margin-top:6px;color:var(--st-accent,#00a2ff)">${escapeHtml(statusMessage)}</div>` : ''}
+          </div>
+
+          <div class="st-am-collab-card" style="padding:6px 8px">
+            <div style="font-weight:600;font-size:12px;margin-bottom:4px">Connected Players${connectedPlayers.length ? ` (${connectedPlayers.length})` : ''}</div>
+            ${
+              roomLoading
+                ? `<div class="st-am-note">Loading room players...</div>`
+                : connectedPlayers.length > 0
+                  ? connectedPlayers
+                      .map(
+                        (p) =>
+                          `<div class="st-am-collab-row" style="min-height:28px">
+                            <div class="st-am-avatar">${escapeHtml((p.label || '?').slice(0, 1).toUpperCase())}</div>
+                            <div class="st-am-row-main">
+                              <div class="st-am-row-name">${escapeHtml(p.label)}</div>
+                              <div class="st-am-row-sub">${p.accountId ? `ID ${p.accountId}` : 'In session'}</div>
+                            </div>
+                            <span class="st-am-status-pill">Live</span>
+                          </div>`,
+                      )
+                      .join('')
+                  : `<div class="st-am-note">${activeRoomId ? 'No connected players in room yet.' : 'No active shared room. Enable Team Create and save to host one.'}</div>`
+            }
           </div>
 
           <div style="display:flex;gap:6px;align-items:center">
@@ -1868,6 +1929,37 @@ export function renderManageCollaboratorsDialog(
                 : `<div class="st-am-empty" style="min-height:70px">There were no results</div>`
             }
           </div>
+
+          <div class="st-am-collab-card" style="padding:6px 8px">
+            <div style="font-weight:600;font-size:12px;margin-bottom:4px">Invite Friends</div>
+            ${
+              friendsLoading
+                ? `<div class="st-am-note">Loading friends...</div>`
+                : filteredFriends.length > 0
+                  ? filteredFriends
+                      .slice(0, 20)
+                      .map((fr) => {
+                        const already = collaborators.some(
+                          (c) => c.name.toLowerCase() === fr.name.toLowerCase(),
+                        );
+                        return `<div class="st-am-collab-row" style="min-height:28px">
+                          <div class="st-am-avatar">${escapeHtml((fr.displayName || fr.name || '?').slice(0, 1).toUpperCase())}</div>
+                          <div class="st-am-row-main">
+                            <div class="st-am-row-name">${escapeHtml(fr.displayName || fr.name)}</div>
+                            <div class="st-am-row-sub">@${escapeHtml(fr.name)}</div>
+                          </div>
+                          ${
+                            already
+                              ? `<span class="st-am-status-pill">Added</span>`
+                              : `<button type="button" class="st-am-btn" data-collab-invite-friend="${escapeHtml(fr.name)}">Invite</button>`
+                          }
+                        </div>`;
+                      })
+                      .join('')
+                  : `<div class="st-am-note">No friends found.</div>`
+            }
+          </div>
+
           <div class="st-am-note">
             Permissions: <strong>Edit</strong> (Edit this experience) | <strong>Play</strong> (Playtest this experience) | <strong>No Access</strong> (Revoke all permissions)
           </div>
@@ -1925,22 +2017,29 @@ export function renderManageCollaboratorsDialog(
       }
     });
 
-    const addCollaborator = (kind: 'user' | 'group') => {
-      const name = searchQuery.trim();
+    const addCollaborator = (kind: 'user' | 'group', explicitName?: string) => {
+      const name = (explicitName !== undefined ? explicitName : searchQuery).trim();
       if (!name) return;
+      if (collaborators.some((c) => c.name.toLowerCase() === name.toLowerCase())) return;
       collaborators.push({
-        id: `${kind}:${Date.now()}`,
+        id: `${kind}:${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         name,
         kind,
-        permission: 'Play',
+        permission: 'Edit',
       });
-      searchQuery = '';
+      if (explicitName === undefined) searchQuery = '';
       dirty = true;
       paint();
     };
 
     container.querySelector('[data-collab-add-user]')?.addEventListener('click', () => addCollaborator('user'));
     container.querySelector('[data-collab-add-group]')?.addEventListener('click', () => addCollaborator('group'));
+    container.querySelectorAll<HTMLButtonElement>('[data-collab-invite-friend]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const fname = btn.dataset.collabInviteFriend || '';
+        if (fname) addCollaborator('user', fname);
+      });
+    });
 
     container.querySelectorAll<HTMLSelectElement>('[data-collab-perm]').forEach((sel) => {
       sel.addEventListener('change', () => {
@@ -1963,8 +2062,12 @@ export function renderManageCollaboratorsDialog(
     });
 
     const copyLink = (kind: 'edit' | 'test', btn: HTMLButtonElement | null) => {
-      const placeId = Number(state?.placeId || state?.gameId || 0);
-      const url = `https://www.roblox.com/studio/open?placeId=${placeId}&mode=${kind}`;
+      const origin = window.location.origin;
+      const roomParam = activeRoomId ? `roomId=${encodeURIComponent(activeRoomId)}&` : '';
+      const url =
+        kind === 'test'
+          ? `${origin}/studio/play?${roomParam}placeId=${encodeURIComponent(resolvedPlaceId)}`
+          : `${origin}/studio/${encodeURIComponent(resolvedPlaceId)}`;
       copyTextToClipboard(url, () => {
         if (btn) {
           const orig = btn.textContent;
@@ -1982,20 +2085,125 @@ export function renderManageCollaboratorsDialog(
     testLinkBtn?.addEventListener('click', () => copyLink('test', testLinkBtn));
 
     container.querySelector('[data-collab-save]')?.addEventListener('click', () => {
-      writeCollaboratorState({ teamCreateEnabled, collaborators });
-      ctx.dispatchEvent(
-        EV_SET_GAME_SETTING,
-        0,
-        `teamCreateEnabled=${teamCreateEnabled ? 'true' : 'false'}`,
-      );
-      dirty = false;
-      logPlugin(
-        ctx,
-        `Manage Collaborators: Saved ${collaborators.length} collaborator(s) (Team Create: ${teamCreateEnabled ? 'On' : 'Off'})`,
-      );
-      ctx.onCloseDialog?.();
+      void (async () => {
+        writeCollaboratorState({ teamCreateEnabled, collaborators });
+        ctx.dispatchEvent(
+          EV_SET_GAME_SETTING,
+          0,
+          `teamCreateEnabled=${teamCreateEnabled ? 'true' : 'false'}`,
+        );
+        if (teamCreateEnabled && !activeRoomId) {
+          try {
+            const resp = await fetch('/rcc/rooms', {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({
+                placeId: Number(resolvedPlaceId) || resolvedPlaceId,
+                isPrivate: false,
+                maxPlayers: 8,
+              }),
+            });
+            if (resp.ok) {
+              const data = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+              const newRid = String(data?.roomId || data?.id || '').trim();
+              if (newRid) {
+                activeRoomId = newRid;
+                statusMessage = `Shared room created: ${newRid}`;
+                logPlugin(ctx, `Team Create: created shared room ${newRid}`);
+              }
+            } else {
+              logPlugin(ctx, `Team Create: failed to create room (HTTP ${resp.status})`);
+            }
+          } catch (err) {
+            logPlugin(ctx, `Team Create: room create error (${err instanceof Error ? err.message : String(err)})`);
+          }
+        } else if (!teamCreateEnabled && activeRoomId) {
+          const ridToDelete = activeRoomId;
+          try {
+            const resp = await fetch(`/rcc/rooms/${encodeURIComponent(ridToDelete)}?force=1`, {
+              method: 'DELETE',
+              credentials: 'include',
+            });
+            if (resp.ok || resp.status === 404) {
+              activeRoomId = '';
+              connectedPlayers = [];
+              logPlugin(ctx, `Team Create: deleted shared room ${ridToDelete}`);
+            } else {
+              logPlugin(ctx, `Team Create: failed to delete room ${ridToDelete} (HTTP ${resp.status})`);
+            }
+          } catch (err) {
+            logPlugin(ctx, `Team Create: room delete error (${err instanceof Error ? err.message : String(err)})`);
+          }
+        }
+        dirty = false;
+        logPlugin(
+          ctx,
+          `Manage Collaborators: Saved ${collaborators.length} collaborator(s) (Team Create: ${teamCreateEnabled ? 'On' : 'Off'})`,
+        );
+        ctx.onCloseDialog?.();
+      })();
     });
   };
 
   paint();
+
+  if (activeRoomId) {
+    void fetch(`/rcc/rooms/${encodeURIComponent(activeRoomId)}`, {
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    })
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((json: Record<string, unknown> | null) => {
+        if (json && Array.isArray(json.players)) {
+          connectedPlayers = json.players.map((p: unknown, idx: number) => {
+            if (typeof p === 'string') return { label: p };
+            const obj = (p && typeof p === 'object' ? p : {}) as Record<string, unknown>;
+            return {
+              label: String(obj.username || obj.displayName || obj.name || `Player ${idx + 1}`),
+              accountId: Number(obj.accountId || obj.userId || 0) || undefined,
+              sessionId: Number(obj.sessionId || obj.id || 0) || undefined,
+            };
+          });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        roomLoading = false;
+        paint();
+      });
+  }
+
+  void fetch('/roblox/social/friends', {
+    credentials: 'include',
+    headers: { Accept: 'application/json' },
+  })
+    .then((resp) => (resp.ok ? resp.json() : null))
+    .then((json: unknown) => {
+      const list = Array.isArray(json)
+        ? json
+        : json && typeof json === 'object' && Array.isArray((json as Record<string, unknown>).data)
+          ? ((json as Record<string, unknown>).data as unknown[])
+          : json && typeof json === 'object' && Array.isArray((json as Record<string, unknown>).friends)
+            ? ((json as Record<string, unknown>).friends as unknown[])
+            : [];
+      friendsList = list
+        .map((item) => {
+          if (!item || typeof item !== 'object') return null;
+          const obj = item as Record<string, unknown>;
+          const name = String(obj.name || obj.username || '').trim();
+          if (!name) return null;
+          return {
+            id: Number(obj.id || obj.userId || 0),
+            name,
+            displayName: obj.displayName ? String(obj.displayName) : undefined,
+          };
+        })
+        .filter((x): x is { id: number; name: string; displayName?: string } => Boolean(x));
+    })
+    .catch(() => {})
+    .finally(() => {
+      friendsLoading = false;
+      paint();
+    });
 }

@@ -1,4 +1,4 @@
-// Headless data wiring for Roblox Studio 0.578 on https://roblox.in.net/studio.
+// Headless data wiring for Roblox Studio 0.578 on https://roblox.int.eli.gift/studio.
 // Mounts window.__studioApi from /data/api_summary.json + /data/explorer-tree.json
 // without replacing or overlaying any DOM created by studio-wasm-ui.ts.
 

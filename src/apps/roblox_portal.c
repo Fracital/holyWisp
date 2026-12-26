@@ -87,7 +87,7 @@ static void add_security_headers(hw_app_http_resp *resp, int is_html) {
 		    "style-src 'self' 'unsafe-inline'; "
 		    "img-src 'self' data: blob: https://*.rbxcdn.com https://*.roblox.com https://fracit.al https://*.rev.iq; "
 		    "font-src 'self' data: https://*.rbxcdn.com; "
-		    "connect-src 'self' ws: wss: https://*.roblox.com https://*.rbxcdn.com https://*.roblox.in.net https://apis.roblox.in.net https://games.roblox.in.net https://js.rev.iq https://*.rev.iq https://fracit.al roblox-studio-auth-in: roblox-studio-auth:; "
+		    "connect-src 'self' ws: wss: https://*.roblox.com https://*.rbxcdn.com https://*.roblox.int.eli.gift https://apis.roblox.int.eli.gift https://games.roblox.int.eli.gift https://js.rev.iq https://*.rev.iq https://fracit.al roblox-studio-auth-in: roblox-studio-auth:; "
 		    "media-src 'self' blob: https://*.rbxcdn.com; "
 		    "worker-src 'self' blob:; frame-src 'self' blob: https://fracit.al roblox-studio-auth-in: roblox-studio-auth:; frame-ancestors 'self'");
 	}

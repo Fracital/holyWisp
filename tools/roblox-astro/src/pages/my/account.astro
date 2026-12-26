@@ -136,7 +136,7 @@ const SETTINGS_TABS = [
                     <button type="button" class="rbx-btn rbx-btn-sm" id="btn-open-email-verify">Verify</button>
                   </div>
                   <p class="rbx-info-help">
-                    Verification codes are sent from <code>accounts@roblox.in.net</code>.
+                    Verification codes are sent from <code>accounts@roblox.int.eli.gift</code>.
                   </p>
                 </div>
               </div>
@@ -258,7 +258,7 @@ const SETTINGS_TABS = [
                     <div class="two-step-radio-text">
                       <span class="security-2svsetting-label btn-toggle-label">Email</span>
                       <span class="two-step-radio-desc">
-                        Receive a verification code from <code>accounts@roblox.in.net</code> when signing in.
+                        Receive a verification code from <code>accounts@roblox.int.eli.gift</code> when signing in.
                       </span>
                     </div>
                   </div>
@@ -539,7 +539,7 @@ const SETTINGS_TABS = [
   <ConfirmDialog
     id="dialog-email-verify"
     title="Verify email address"
-    description="Enter your email address to receive a verification code from accounts@roblox.in.net."
+    description="Enter your email address to receive a verification code from accounts@roblox.int.eli.gift."
     maxWidth="440px"
   >
     <div id="email-modal-status" class="rbx-inline-status" hidden></div>
@@ -813,7 +813,7 @@ const SETTINGS_TABS = [
         } else if (normalized === 'email') {
           badge.textContent = 'Secure';
           badge.className = 'rbx-status-badge is-ok';
-          text.textContent = 'Email two-step verification is enabled using accounts@roblox.in.net.';
+          text.textContent = 'Email two-step verification is enabled using accounts@roblox.int.eli.gift.';
         } else {
           badge.textContent = 'Standard';
           badge.className = 'rbx-status-badge';
@@ -1327,7 +1327,7 @@ const SETTINGS_TABS = [
         const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
         if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
         updateEmailDisplay(email, false);
-        setInlineStatus('email-modal-status', 'Verification code sent from accounts@roblox.in.net.', 'success');
+        setInlineStatus('email-modal-status', 'Verification code sent from accounts@roblox.int.eli.gift.', 'success');
       } catch (err) {
         setInlineStatus('email-modal-status', err instanceof Error ? err.message : 'Could not send code.', 'error');
       }

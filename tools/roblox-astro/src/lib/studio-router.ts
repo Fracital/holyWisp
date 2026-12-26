@@ -24,6 +24,7 @@ export interface StudioRouteParams {
   view?: string;
   mode?: StudioPlayMode;
   placeId?: string;
+  roomId?: string;
   templateId?: number;
   slug?: string;
   title?: string;
@@ -242,6 +243,12 @@ function preserveQueryParams(
     sp.delete('mode');
   }
 
+  if (view === 'play' && params.roomId) {
+    sp.set('roomId', String(params.roomId));
+  } else {
+    sp.delete('roomId');
+  }
+
   if (view === 'script' && params.id !== undefined && String(params.id).length > 0) {
     sp.set('scriptId', String(params.id));
   } else {
@@ -327,6 +334,8 @@ export function parseStudioPath(
     if (rawMode === 'playHere' || rawMode === 'run' || rawMode === 'play') {
       params.mode = rawMode;
     }
+    const roomId = sp.get('roomId');
+    if (roomId) params.roomId = roomId;
     return {
       view: 'play',
       params,
@@ -505,7 +514,7 @@ export function buildStudioPath(
   const base = normalizeBase(basePath);
 
   if (typeof view === 'string' && view.startsWith('/')) {
-    const url = new URL(view, 'https://roblox.in.net');
+    const url = new URL(view, 'https://roblox.int.eli.gift');
     const parsed = parseStudioPath(url.pathname, url.search, base);
     const mergedParams: StudioRouteParams = { ...parsed.params, ...params };
     return buildStudioPath(parsed.view, mergedParams, base);
@@ -975,7 +984,13 @@ export function bootStudioRouter(opts: StudioRouterOptions = {}): StudioRouter {
           clickPlaceDocTab();
           if (!isPlayActive()) {
             const mode = route.params.mode || 'play';
-            if (mode === 'playHere') {
+            if (route.params.roomId) {
+              (wasm as any).launchPlayMode?.(mode, {
+                roomId: String(route.params.roomId),
+                teamTest: true,
+                owned: false,
+              });
+            } else if (mode === 'playHere') {
               const btn = document.querySelector<HTMLButtonElement>(
                 '#st-ribbon-body [data-rib-action="simulationPlayFromCameraAction"]',
               );
@@ -1111,7 +1126,7 @@ export function bootStudioRouter(opts: StudioRouterOptions = {}): StudioRouter {
     navOpts: NavigateOptions = {},
   ): StudioRoute => {
     const targetUrl = buildStudioPath(view, params, basePath);
-    const parsedUrl = new URL(targetUrl, 'https://roblox.in.net');
+    const parsedUrl = new URL(targetUrl, 'https://roblox.int.eli.gift');
     const route = parseStudioPath(parsedUrl.pathname, parsedUrl.search, basePath);
     return commitHistory(route, {
       replace: Boolean(navOpts.replace),
@@ -1136,7 +1151,11 @@ export function bootStudioRouter(opts: StudioRouterOptions = {}): StudioRouter {
 
     if (isPlayActive()) {
       if (currentRoute.view !== 'play') {
-        return navigate('play', {}, { replace: useReplace, silent: true });
+        return navigate(
+          'play',
+          currentRoute.params.roomId ? { roomId: currentRoute.params.roomId } : {},
+          { replace: useReplace, silent: true },
+        );
       }
       return currentRoute;
     }
@@ -1164,7 +1183,7 @@ export function bootStudioRouter(opts: StudioRouterOptions = {}): StudioRouter {
       const placeParams = resolvePlaceParamsFromTitle(st.placeTitle);
       if (placeParams) {
         const expectedUrl = buildStudioPath('place', placeParams, basePath);
-        const expectedParsed = new URL(expectedUrl, 'https://roblox.in.net');
+        const expectedParsed = new URL(expectedUrl, 'https://roblox.int.eli.gift');
         const currentUrl = `${currentRoute.path}${currentRoute.search}`;
         if (
           currentRoute.view === 'studio' ||

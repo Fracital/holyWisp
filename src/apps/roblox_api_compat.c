@@ -432,12 +432,12 @@ static void compat_abs_thumb_url(const hw_app_http_req *req, const char *raw, ch
 		snprintf(out, cap, "%s", raw);
 		return;
 	}
-	const char *host = (req && req->host && req->host[0]) ? req->host : "roblox.in.net";
+	const char *host = (req && req->host && req->host[0]) ? req->host : "roblox.int.eli.gift";
 	for (const char *p = host; *p; p++) {
 		unsigned char c = (unsigned char)*p;
 		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ||
 		      c == ':')) {
-			host = "roblox.in.net";
+			host = "roblox.int.eli.gift";
 			break;
 		}
 	}
@@ -4325,15 +4325,15 @@ static int buf_append_url_encoded(hw_buf *b, const char *s) {
 
 static int handle_oidc_config(hw_app_http_resp *resp, int is_head) {
 	static const char JSON[] =
-	    "{\"issuer\":\"https://roblox.in.net/oauth/\",\"authorization_endpoint\":\"https://roblox.in.net/oauth/v1/authorize\","
-	    "\"token_endpoint\":\"https://roblox.in.net/oauth/v1/token\","
-	    "\"introspection_endpoint\":\"https://roblox.in.net/oauth/v1/token/introspect\","
-	    "\"revocation_endpoint\":\"https://roblox.in.net/oauth/v1/token/revoke\","
-	    "\"resources_endpoint\":\"https://roblox.in.net/oauth/v1/token/resources\","
-	    "\"userinfo_endpoint\":\"https://roblox.in.net/oauth/v1/userinfo\","
-	    "\"jwks_uri\":\"https://roblox.in.net/oauth/v1/certs\","
-	    "\"registration_endpoint\":\"https://roblox.in.net/oauth/v1/register\","
-	    "\"service_documentation\":\"https://roblox.in.net/docs\","
+	    "{\"issuer\":\"https://roblox.int.eli.gift/oauth/\",\"authorization_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/authorize\","
+	    "\"token_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/token\","
+	    "\"introspection_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/token/introspect\","
+	    "\"revocation_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/token/revoke\","
+	    "\"resources_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/token/resources\","
+	    "\"userinfo_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/userinfo\","
+	    "\"jwks_uri\":\"https://roblox.int.eli.gift/oauth/v1/certs\","
+	    "\"registration_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/register\","
+	    "\"service_documentation\":\"https://roblox.int.eli.gift/docs\","
 	    "\"scopes_supported\":[\"openid\",\"profile\"],\"response_types_supported\":[\"code\"],"
 	    "\"subject_types_supported\":[\"public\"],\"id_token_signing_alg_values_supported\":[\"ES256\"],"
 	    "\"claims_supported\":[\"sub\",\"name\",\"nickname\",\"preferred_username\",\"created_at\",\"profile\"],"
@@ -4403,7 +4403,7 @@ static int handle_oauth_userinfo(compat_state *st, const hw_app_http_req *req, h
 	int64_t exp = now + 86400;
 
 	char email_buf[128];
-	snprintf(email_buf, sizeof(email_buf), "%s@roblox.in.net", u.name[0] ? u.name : "player");
+	snprintf(email_buf, sizeof(email_buf), "%s@roblox.int.eli.gift", u.name[0] ? u.name : "player");
 
 	hw_buf b;
 	hw_buf_init(&b);
@@ -4414,8 +4414,8 @@ static int handle_oauth_userinfo(compat_state *st, const hw_app_http_req *req, h
 	    buf_json_str_empty(&b, u.display_name[0] ? u.display_name : u.name) != 0 ||
 	    buf_puts(&b, ",\"preferred_username\":") != 0 || buf_json_str_empty(&b, u.name[0] ? u.name : "Player") != 0 ||
 	    buf_printf(&b,
-	               ",\"created_at\":1325376000,\"exp\":%" PRId64 ",\"profile\":\"https://roblox.in.net/users/%" PRId64
-	               "/profile\",\"email\":",
+	               ",\"created_at\":1325376000,\"exp\":%" PRId64
+	               ",\"profile\":\"https://roblox.int.eli.gift/users/%" PRId64 "/profile\",\"email\":",
 	               exp, u.id) != 0 ||
 	    buf_json_str_empty(&b, email_buf) != 0 ||
 	    buf_puts(&b, ",\"email_verified\":true,\"verified\":true,\"age_bracket\":\"Age13OrOver\","
@@ -4436,7 +4436,7 @@ static int handle_studio_login(compat_state *st, const hw_app_http_req *req, hw_
 	if (u.id <= 0) u.id = 1;
 
 	char email_buf[128];
-	snprintf(email_buf, sizeof(email_buf), "%s@roblox.in.net", u.name[0] ? u.name : "player");
+	snprintf(email_buf, sizeof(email_buf), "%s@roblox.int.eli.gift", u.name[0] ? u.name : "player");
 
 	char tok[COMPAT_STUDIO_TOKEN_BYTES * 2u + 1u];
 	if (compat_issue_studio_session(st, u.id, tok, sizeof(tok)) != 0) {
@@ -4444,9 +4444,10 @@ static int handle_studio_login(compat_state *st, const hw_app_http_req *req, hw_
 		                              is_head);
 	}
 	char cookie_hdr[256];
-	snprintf(cookie_hdr, sizeof(cookie_hdr),
-	         "Set-Cookie: .ROBLOSECURITY=%s; Domain=.roblox.in.net; Path=/; Max-Age=%d; Secure; HttpOnly; SameSite=Lax",
-	         tok, COMPAT_STUDIO_COOKIE_TTL_S);
+	snprintf(
+	    cookie_hdr, sizeof(cookie_hdr),
+	    "Set-Cookie: .ROBLOSECURITY=%s; Domain=.roblox.int.eli.gift; Path=/; Max-Age=%d; Secure; HttpOnly; SameSite=Lax",
+	    tok, COMPAT_STUDIO_COOKIE_TTL_S);
 
 	hw_buf b;
 	hw_buf_init(&b);
@@ -4741,7 +4742,8 @@ static int handle_oauth_token(compat_state *st, const hw_app_http_req *req, hw_a
 
 	hw_buf pay_buf;
 	hw_buf_init(&pay_buf);
-	if (buf_printf(&pay_buf, "{\"sub\":\"%" PRId64 "\",\"iss\":\"https://roblox.in.net/oauth/\",\"aud\":", u.id) != 0 ||
+	if (buf_printf(&pay_buf,
+	               "{\"sub\":\"%" PRId64 "\",\"iss\":\"https://roblox.int.eli.gift/oauth/\",\"aud\":", u.id) != 0 ||
 	    buf_json_str_empty(&pay_buf, aud_val) != 0 ||
 	    buf_printf(&pay_buf, ",\"iat\":%" PRId64 ",\"exp\":%" PRId64 ",\"nonce\":\"id-roblox\"}", now, exp) != 0) {
 		hw_buf_free(&pay_buf);
@@ -5094,7 +5096,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		    ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}"
 		    ".card{background:#2b2d31;border:1px solid #3f4147;border-radius:8px;padding:14px}"
 		    "a,button{color:#fff;background:#0074bd;border:0;border-radius:6px;padding:8px 12px;text-decoration:none;cursor:pointer;display:inline-block;margin-top:8px}"
-		    "</style></head><body><h1>Roblox Studio</h1><p>Connected to https://roblox.in.net via STomp</p>"
+		    "</style></head><body><h1>Roblox Studio</h1><p>Connected to https://roblox.int.eli.gift via STomp</p>"
 		    "<div class='grid'>"
 		    "<div class='card'><strong>Crossroads</strong><br><small>Place #1818</small><br>"
 		    "<a href='roblox-studio:1+launchmode:edit+task:EditPlace+placeId:1818'>Edit Crossroads</a></div>"
@@ -5113,7 +5115,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		    "<!doctype html><html><head><meta charset='utf-8'><title>Publish to Roblox</title>"
 		    "<style>body{margin:0;padding:24px;font-family:system-ui,sans-serif;background:#1e1f22;color:#f2f3f5}"
 		    "h1{margin:0 0 12px;font-size:18px}p{color:#b5bac1}code{background:#2b2d31;padding:2px 6px;border-radius:4px}</style>"
-		    "</head><body><h1>Publish Place</h1><p>Upload place binaries directly to <code>POST /rcc/places/&lt;name&gt;</code> on https://roblox.in.net.</p>"
+		    "</head><body><h1>Publish Place</h1><p>Upload place binaries directly to <code>POST /rcc/places/&lt;name&gt;</code> on https://roblox.int.eli.gift.</p>"
 		    "<p><a href='/ide/welcome' style='color:#60a5fa'>Back to Start Page</a></p></body></html>";
 		return resp_send_static_html(resp, 200, PUBLISH_HTML, is_head);
 	}
@@ -5311,7 +5313,8 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		    match_id_path(path_buf, "/assetdelivery/v2/assetId/", "", &place_id)) {
 			if (is_options) return resp_send_options(resp);
 			char json[256];
-			snprintf(json, sizeof(json), "{\"location\":\"https://roblox.in.net/v1/asset/?id=%" PRId64 "\"}", place_id);
+			snprintf(json, sizeof(json), "{\"location\":\"https://roblox.int.eli.gift/v1/asset/?id=%" PRId64 "\"}",
+			         place_id);
 			return resp_send_static_json(resp, 200, json, is_head);
 		}
 		if (match_id_path(path_buf, "/v1/places/", "/teamcreate/active_session/members", &place_id)) {

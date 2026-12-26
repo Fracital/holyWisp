@@ -278,7 +278,7 @@
             "properties": {
               "baseUrl": {
                 "type": "string",
-                "description": "Default: https://roblox.in.net"
+                "description": "Default: https://roblox.int.eli.gift"
               }
             }
           }

@@ -7718,7 +7718,7 @@ static int ra_smtp_cmd(int fd, const char *cmd, int want_prefix) {
 static const char *ra_mail_from_addr(void) {
 	const char *env_from = getenv("ROBLOX_MAIL_FROM");
 	if (env_from && ra_valid_email(env_from)) return env_from;
-	return "accounts@roblox.in.net";
+	return "accounts@roblox.int.eli.gift";
 }
 
 #ifdef HW_HAVE_OPENSSL
@@ -7752,7 +7752,7 @@ static int ra_dkim_build_sig_hdr(const char *from_hdr, const char *to_email, con
 	int pn = 0;
 	if (ok) {
 		pn = snprintf(dkim_prefix, sizeof(dkim_prefix),
-		              "v=1; a=rsa-sha256; c=relaxed/relaxed; d=roblox.in.net; s=rbx2fa; "
+		              "v=1; a=rsa-sha256; c=relaxed/relaxed; d=roblox.int.eli.gift; s=rbx2fa; "
 		              "h=from:to:subject:date:message-id:mime-version:content-type; bh=%s; b=",
 		              bh_b64);
 		ok = (pn > 0 && (size_t)pn < sizeof(dkim_prefix));
@@ -7909,15 +7909,16 @@ static int ra_send_email_curl_smtp(const char *to_email, const char *msg, size_t
 	int un = snprintf(url, sizeof(url), "%s://%s:%d", is_smtps ? "smtps" : "smtp", host, port);
 	if (un <= 0 || (size_t)un >= sizeof(url)) return -1;
 
-	// Prefer 2fa@roblox.in.net as envelope MAIL FROM; if the relay rejects a foreign sender, retry with configured
-	// MAIL_FROM / SMTP_USER.
-	if (ra_send_email_curl_smtp_once(url, !is_smtps, user, pass, "2fa@roblox.in.net", to_email, msg, msg_len) == 0) {
+	// Prefer 2fa@roblox.int.eli.gift as envelope MAIL FROM; if the relay rejects a foreign sender, retry with
+	// configured MAIL_FROM / SMTP_USER.
+	if (ra_send_email_curl_smtp_once(url, !is_smtps, user, pass, "2fa@roblox.int.eli.gift", to_email, msg, msg_len) ==
+	    0) {
 		return 0;
 	}
 	const char *fallback_from = (mail_from && ra_valid_email(mail_from))
 	                                ? mail_from
 	                                : ((user && ra_valid_email(user)) ? user : NULL);
-	if (fallback_from && strcmp(fallback_from, "2fa@roblox.in.net") != 0) {
+	if (fallback_from && strcmp(fallback_from, "2fa@roblox.int.eli.gift") != 0) {
 		return ra_send_email_curl_smtp_once(url, !is_smtps, user, pass, fallback_from, to_email, msg, msg_len);
 	}
 	return -1;
@@ -7940,8 +7941,8 @@ static int ra_send_email_code(const char *to_email, const char *code, const char
 	unsigned char rbytes[8] = {0};
 	(void)hw_sys_random(rbytes, sizeof(rbytes));
 	char msgid_hdr[128];
-	snprintf(msgid_hdr, sizeof(msgid_hdr), "<%lld.%02x%02x%02x%02x%02x%02x%02x%02x@roblox.in.net>", (long long)now,
-	         rbytes[0], rbytes[1], rbytes[2], rbytes[3], rbytes[4], rbytes[5], rbytes[6], rbytes[7]);
+	snprintf(msgid_hdr, sizeof(msgid_hdr), "<%lld.%02x%02x%02x%02x%02x%02x%02x%02x@roblox.int.eli.gift>",
+	         (long long)now, rbytes[0], rbytes[1], rbytes[2], rbytes[3], rbytes[4], rbytes[5], rbytes[6], rbytes[7]);
 
 	char body[512];
 	int bn = snprintf(body, sizeof(body),
@@ -8648,7 +8649,7 @@ static int handle_email_send_code(ra_state *st, const hw_app_http_req *req, hw_a
 		hw_app_http_resp_set_json(resp, 502, "{\"error\":\"failed to send email\"}\n");
 		return 1;
 	}
-	hw_app_http_resp_set_json(resp, 200, "{\"ok\":true,\"sent\":true,\"from\":\"2fa@roblox.in.net\"}\n");
+	hw_app_http_resp_set_json(resp, 200, "{\"ok\":true,\"sent\":true,\"from\":\"2fa@roblox.int.eli.gift\"}\n");
 	return 1;
 }
 
@@ -9026,7 +9027,8 @@ static int handle_passkey_register_options(ra_state *st, const hw_app_http_req *
 	    "\"timeout\":60000,\"attestation\":\"none\","
 	    "\"authenticatorSelection\":{\"residentKey\":\"preferred\",\"userVerification\":\"preferred\"}}\n";
 	int ok = (hw_buf_append(&b, "{\"challenge\":", 13) == 0 && json_append_str(&b, chal_b64) == 0 &&
-	          hw_buf_append(&b, ",\"rp\":{\"name\":\"Roblox\",\"id\":\"roblox.in.net\"},\"user\":{\"id\":", 60) == 0 &&
+	          hw_buf_append(&b, ",\"rp\":{\"name\":\"Roblox\",\"id\":\"roblox.int.eli.gift\"},\"user\":{\"id\":", 60) ==
+	              0 &&
 	          json_append_str(&b, uid_b64) == 0 && hw_buf_append(&b, ",\"name\":", 8) == 0 &&
 	          json_append_str(&b, sess.username) == 0 && hw_buf_append(&b, ",\"displayName\":", 15) == 0 &&
 	          json_append_str(&b, sess.display_name) == 0 && hw_buf_append(&b, k_tail, sizeof(k_tail) - 1) == 0);

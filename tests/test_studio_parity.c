@@ -46,32 +46,32 @@ static void test_oauth_pipe_contract(void) {
 	char err[256] = "";
 	char code[128] = "";
 
-	CHECK_EQ(hw_studio_oauth_build_envelope("https://roblox.in.net", "Studio", 4242, "hw_code_1_1797991276",
+	CHECK_EQ(hw_studio_oauth_build_envelope("https://roblox.int.eli.gift", "Studio", 4242, "hw_code_1_1797991276",
 	                                        "st+abc/123==", &env, err, sizeof(err)),
 	         0);
 	CHECK_EQ(hw_studio_oauth_validate_envelope((const char *)hw_buf_head(&env), hw_buf_avail(&env),
-	                                           "https://roblox.in.net-Studio", "st+abc/123==", code, sizeof(code), err,
-	                                           sizeof(err)),
+	                                           "https://roblox.int.eli.gift-Studio", "st+abc/123==", code, sizeof(code),
+	                                           err, sizeof(err)),
 	         0);
 	CHECK_STR(code, "hw_code_1_1797991276");
 	hw_buf_free(&env);
 
 	// Mismatch 1: userid combined with code + state must be rejected.
-	const char *m1 = "{\"SchemaVersion\":1,\"BuildIdentifier\":\"https://roblox.in.net-Studio\","
+	const char *m1 = "{\"SchemaVersion\":1,\"BuildIdentifier\":\"https://roblox.int.eli.gift-Studio\","
 	                 "\"Event\":\"ExternalLoginFlow\","
 	                 "\"Message\":\"{\\\"code\\\":\\\"c1\\\",\\\"state\\\":\\\"s1\\\",\\\"userid\\\":\\\"42\\\"}\","
 	                 "\"ProcessContext\":2,\"Channel\":0,\"ProcessId\":\"4242\"}";
-	CHECK_EQ(hw_studio_oauth_validate_envelope(m1, strlen(m1), "https://roblox.in.net-Studio", "s1", code, sizeof(code),
-	                                           err, sizeof(err)),
+	CHECK_EQ(hw_studio_oauth_validate_envelope(m1, strlen(m1), "https://roblox.int.eli.gift-Studio", "s1", code,
+	                                           sizeof(code), err, sizeof(err)),
 	         -1);
 
 	// Mismatch 2: missing state must be rejected.
-	const char *m2 = "{\"SchemaVersion\":1,\"BuildIdentifier\":\"https://roblox.in.net-Studio\","
+	const char *m2 = "{\"SchemaVersion\":1,\"BuildIdentifier\":\"https://roblox.int.eli.gift-Studio\","
 	                 "\"Event\":\"ExternalLoginFlow\","
 	                 "\"Message\":\"{\\\"code\\\":\\\"c1\\\"}\","
 	                 "\"ProcessContext\":2,\"Channel\":0,\"ProcessId\":\"4242\"}";
-	CHECK_EQ(hw_studio_oauth_validate_envelope(m2, strlen(m2), "https://roblox.in.net-Studio", "s1", code, sizeof(code),
-	                                           err, sizeof(err)),
+	CHECK_EQ(hw_studio_oauth_validate_envelope(m2, strlen(m2), "https://roblox.int.eli.gift-Studio", "s1", code,
+	                                           sizeof(code), err, sizeof(err)),
 	         -1);
 
 	// Mismatch 3: wrong BuildIdentifier must be rejected.
@@ -79,35 +79,35 @@ static void test_oauth_pipe_contract(void) {
 	                 "\"Event\":\"ExternalLoginFlow\","
 	                 "\"Message\":\"{\\\"code\\\":\\\"c1\\\",\\\"state\\\":\\\"s1\\\"}\","
 	                 "\"ProcessContext\":2,\"Channel\":0,\"ProcessId\":\"4242\"}";
-	CHECK_EQ(hw_studio_oauth_validate_envelope(m3, strlen(m3), "https://roblox.in.net-Studio", "s1", code, sizeof(code),
-	                                           err, sizeof(err)),
+	CHECK_EQ(hw_studio_oauth_validate_envelope(m3, strlen(m3), "https://roblox.int.eli.gift-Studio", "s1", code,
+	                                           sizeof(code), err, sizeof(err)),
 	         -1);
 
 	// Wrong SchemaVersion must be rejected.
-	const char *bad_ver = "{\"SchemaVersion\":2,\"BuildIdentifier\":\"https://roblox.in.net-Studio\","
+	const char *bad_ver = "{\"SchemaVersion\":2,\"BuildIdentifier\":\"https://roblox.int.eli.gift-Studio\","
 	                      "\"Event\":\"ExternalLoginFlow\","
 	                      "\"Message\":\"{\\\"code\\\":\\\"c1\\\",\\\"state\\\":\\\"s1\\\"}\","
 	                      "\"ProcessContext\":2,\"Channel\":0,\"ProcessId\":\"4242\"}";
-	CHECK_EQ(hw_studio_oauth_validate_envelope(bad_ver, strlen(bad_ver), "https://roblox.in.net-Studio", "s1", code,
-	                                           sizeof(code), err, sizeof(err)),
+	CHECK_EQ(hw_studio_oauth_validate_envelope(bad_ver, strlen(bad_ver), "https://roblox.int.eli.gift-Studio", "s1",
+	                                           code, sizeof(code), err, sizeof(err)),
 	         -1);
 
 	// State mismatch must be rejected.
-	const char *bad_state = "{\"SchemaVersion\":1,\"BuildIdentifier\":\"https://roblox.in.net-Studio\","
+	const char *bad_state = "{\"SchemaVersion\":1,\"BuildIdentifier\":\"https://roblox.int.eli.gift-Studio\","
 	                        "\"Event\":\"ExternalLoginFlow\","
 	                        "\"Message\":\"{\\\"code\\\":\\\"c1\\\",\\\"state\\\":\\\"wrong\\\"}\","
 	                        "\"ProcessContext\":2,\"Channel\":0,\"ProcessId\":\"4242\"}";
-	CHECK_EQ(hw_studio_oauth_validate_envelope(bad_state, strlen(bad_state), "https://roblox.in.net-Studio", "s1", code,
-	                                           sizeof(code), err, sizeof(err)),
+	CHECK_EQ(hw_studio_oauth_validate_envelope(bad_state, strlen(bad_state), "https://roblox.int.eli.gift-Studio", "s1",
+	                                           code, sizeof(code), err, sizeof(err)),
 	         -1);
 
 	// Unknown inner key must be rejected.
-	const char *bad_key = "{\"SchemaVersion\":1,\"BuildIdentifier\":\"https://roblox.in.net-Studio\","
+	const char *bad_key = "{\"SchemaVersion\":1,\"BuildIdentifier\":\"https://roblox.int.eli.gift-Studio\","
 	                      "\"Event\":\"ExternalLoginFlow\","
 	                      "\"Message\":\"{\\\"code\\\":\\\"c1\\\",\\\"state\\\":\\\"s1\\\",\\\"extra\\\":\\\"x\\\"}\","
 	                      "\"ProcessContext\":2,\"Channel\":0,\"ProcessId\":\"4242\"}";
-	CHECK_EQ(hw_studio_oauth_validate_envelope(bad_key, strlen(bad_key), "https://roblox.in.net-Studio", "s1", code,
-	                                           sizeof(code), err, sizeof(err)),
+	CHECK_EQ(hw_studio_oauth_validate_envelope(bad_key, strlen(bad_key), "https://roblox.int.eli.gift-Studio", "s1",
+	                                           code, sizeof(code), err, sizeof(err)),
 	         -1);
 }
 

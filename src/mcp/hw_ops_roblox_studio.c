@@ -27,7 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define HW_RS_DEFAULT_BASE     "https://roblox.in.net"
+#define HW_RS_DEFAULT_BASE     "https://roblox.int.eli.gift"
 #define HW_RS_DEFAULT_MAC_BASE "http://127.0.0.1:8794"
 #define HW_RS_MAX_CONSOLE      500U
 #define HW_RS_MAX_BODY         (4U * 1024U * 1024U)
@@ -1568,7 +1568,7 @@ static const char
                 "{\"name\":\"get_console_output\",\"description\":\"Return recent Studio Output console log lines.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Default 50.\"},\"target\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"backend\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"baseUrl\":{\"type\":\"string\"}}}}",
                 "{\"name\":\"start_stop_play\",\"description\":\"Toggle Studio playtest mode between 'edit' and 'play'.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"mode\"],\"properties\":{\"mode\":{\"type\":\"string\",\"enum\":[\"edit\",\"play\"]},\"target\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"backend\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"baseUrl\":{\"type\":\"string\"}}}}",
                 "{\"name\":\"get_studio_mode\",\"description\":\"Return the current Studio mode ('edit' or 'play').\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"backend\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"baseUrl\":{\"type\":\"string\"}}}}",
-                "{\"name\":\"list_live_rooms\",\"description\":\"List active RCC game rooms from /rcc/internal/debug/rooms (requires HW_RCC_DEBUG_TOKEN).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"baseUrl\":{\"type\":\"string\",\"description\":\"Default: https://roblox.in.net\"}}}}",
+                "{\"name\":\"list_live_rooms\",\"description\":\"List active RCC game rooms from /rcc/internal/debug/rooms (requires HW_RCC_DEBUG_TOKEN).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"baseUrl\":{\"type\":\"string\",\"description\":\"Default: https://roblox.int.eli.gift\"}}}}",
                 "{\"name\":\"list_live_players\",\"description\":\"List connected players, positions, yaws, health, and server-verified equipped tool state for a live RCC room.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"baseUrl\":{\"type\":\"string\"}}}}",
                 "{\"name\":\"inspect_live_room\",\"description\":\"Dump live RCC room DataModel summary (services, players, equipped tools, dynParts, scriptCount).\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"baseUrl\":{\"type\":\"string\"}}}}",
                 "{\"name\":\"verify_player_tool\",\"description\":\"Verify server-side whether a player in a live RCC room is currently holding a given tool (e.g. Sword, RocketLauncher).\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\",\"toolName\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"toolName\":{\"type\":\"string\"},\"sessionId\":{\"type\":\"integer\"},\"baseUrl\":{\"type\":\"string\"}}}}",

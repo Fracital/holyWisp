@@ -57,8 +57,8 @@
     const host = parsed.hostname.toLowerCase();
     let rule = HOST_TO_RULE[host];
     if (!rule) {
-      if (host.endsWith('.roblox.in.net')) {
-        const sub = host.slice(0, -14);
+      if (host.endsWith('.roblox.int.eli.gift') || host.endsWith('.roblox.in.net')) {
+        const sub = host.endsWith('.roblox.int.eli.gift') ? host.slice(0, -20) : host.slice(0, -14);
         rule =
           HOST_TO_RULE[sub + '.roblox.com'] ||
           HOST_TO_RULE[sub + '.rbxcdn.com'] ||

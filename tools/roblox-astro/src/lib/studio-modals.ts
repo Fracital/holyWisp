@@ -1932,8 +1932,8 @@ function renderAboutStudio(
   versionBadge.style.borderRadius = '3px';
   versionBadge.style.padding = '3px 10px';
 
-  const link = el('a', undefined, 'https://roblox.in.net');
-  link.href = 'https://roblox.in.net';
+  const link = el('a', undefined, 'https://roblox.int.eli.gift');
+  link.href = 'https://roblox.int.eli.gift';
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   link.style.color = 'var(--st-input-focus, var(--st-accent, #0078d4))';

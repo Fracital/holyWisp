@@ -1982,7 +1982,7 @@ static void write_author_profile_pages(const char *out_dir, const char *pub, con
 	             "\"https://discord.com/users/431190024596226050\",\"https://holyunb.locker\","
 	             "\"https://wisp.baby\",\"https://holywisp.fracit.al\",\"https://fracit.al\","
 	             "\"https://stomp.fracit.al\",\"https://estro.help\",\"https://vibeos.fracit.al\","
-	             "\"https://krunk.io\",\"https://roblox.in.net\",\"https://fg.fracit.al\","
+	             "\"https://krunk.io\",\"https://roblox.int.eli.gift\",\"https://fg.fracit.al\","
 	             "\"https://systemya.fracit.al\",\"https://pm.eli.gift\"]}</script>\n");
 	sb_puts(&pg, "</head><body class=\"e9x-page\">\n"
 	             "<canvas id=\"e9x-stars\" class=\"e9x-stars-canvas\" aria-hidden=\"true\"></canvas>\n");
@@ -2077,7 +2077,7 @@ static void write_author_profile_pages(const char *out_dir, const char *pub, con
 	    "<a class=\"e9x-conn-pill\" href=\"https://estro.help\" rel=\"noopener noreferrer\">estro.help</a>\n"
 	    "<a class=\"e9x-conn-pill\" href=\"https://vibeos.fracit.al\" rel=\"noopener noreferrer\">vibeos.fracit.al</a>\n"
 	    "<a class=\"e9x-conn-pill\" href=\"https://krunk.io\" rel=\"noopener noreferrer\">krunk.io</a>\n"
-	    "<a class=\"e9x-conn-pill\" href=\"https://roblox.in.net\" rel=\"noopener noreferrer\">roblox.in.net</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://roblox.int.eli.gift\" rel=\"noopener noreferrer\">roblox.int.eli.gift</a>\n"
 	    "<a class=\"e9x-conn-pill\" href=\"https://fg.fracit.al\" rel=\"noopener noreferrer\">fg.fracit.al</a>\n"
 	    "<a class=\"e9x-conn-pill\" href=\"https://systemya.fracit.al\" rel=\"noopener noreferrer\">systemya.fracit.al</a>\n"
 	    "<a class=\"e9x-conn-pill\" href=\"https://pm.eli.gift\" rel=\"noopener noreferrer\">pm.eli.gift</a>\n"
@@ -3067,7 +3067,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	                   "- [estro.help](https://estro.help)\n"
 	                   "- [vibeos.fracit.al](https://vibeos.fracit.al)\n"
 	                   "- [krunk.io](https://krunk.io)\n"
-	                   "- [roblox.in.net](https://roblox.in.net)\n"
+	                   "- [roblox.int.eli.gift](https://roblox.int.eli.gift)\n"
 	                   "- [fg.fracit.al](https://fg.fracit.al)\n"
 	                   "- [systemya.fracit.al](https://systemya.fracit.al)\n\n## Packages\n\n");
 	sb_puts(&sitemap_xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -4212,7 +4212,7 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 	                                      "https://estro.help",
 	                                      "https://vibeos.fracit.al",
 	                                      "https://krunk.io",
-	                                      "https://roblox.in.net",
+	                                      "https://roblox.int.eli.gift",
 	                                      "https://pm.eli.gift",
 	                                      "e9x-pkg-card",
 	                                      "twitter:card",

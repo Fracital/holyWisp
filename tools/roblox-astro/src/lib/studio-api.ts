@@ -1,4 +1,4 @@
-// Roblox API runtime layer for the Studio clone (https://roblox.in.net/studio).
+// Roblox API runtime layer for the Studio clone (https://roblox.int.eli.gift/studio).
 // Backed strictly by recovered reflection metadata (api_summary.json: 983 classes,
 // 4,433 typed properties, 682 enums, 1,166 events). Zero invented classes or defaults.
 

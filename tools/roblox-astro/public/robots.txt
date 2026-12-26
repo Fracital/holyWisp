@@ -3,4 +3,4 @@ Allow: /
 Disallow: /admin
 Disallow: /my/
 
-Sitemap: https://roblox.in.net/sitemap.xml
+Sitemap: https://roblox.int.eli.gift/sitemap.xml
