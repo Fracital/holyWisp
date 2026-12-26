@@ -2190,6 +2190,21 @@ export function bootStudioWasmUi(): void {
                     if (matchPkg.rightLeg && !parsed.rightLegMeshId) parsed.rightLegMeshId = matchPkg.rightLeg;
                   }
                 }
+                const assignedBodyIds = new Set(
+                  [
+                    parsed.headMeshId,
+                    parsed.torsoMeshId,
+                    parsed.leftArmMeshId,
+                    parsed.rightArmMeshId,
+                    parsed.leftLegMeshId,
+                    parsed.rightLegMeshId,
+                  ].filter((id) => id > 0),
+                );
+                if (assignedBodyIds.size > 0) {
+                  parsed.accessories = parsed.accessories.filter(
+                    (acc) => !assignedBodyIds.has(acc.assetId) && !BODY_PART_ID_TO_SLOT[acc.assetId],
+                  );
+                }
               }
             } catch {
               // ignore optional /v1/avatar package enrichment error
@@ -3181,7 +3196,7 @@ export function bootStudioWasmUi(): void {
       const cosY = Math.cos(yaw);
       const sinY = Math.sin(yaw);
 
-      // Clamp renderY only for surfaces near the feet so elevated roofs/bridges never lift the avatar.
+      // Clamp renderY smoothly for surfaces strictly below the torso center (no ceiling lifts).
       let renderY = interp.y;
       let highestSurfY: number | null = null;
       for (let bi = 0; bi < baseParts.length; bi++) {
@@ -3191,13 +3206,14 @@ export function bootStudioWasmUi(): void {
         const hz = bp.sz * 0.5 + 0.5;
         if (Math.abs(interp.x - bp.x) <= hx && Math.abs(interp.z - bp.z) <= hz) {
           const surfY = bp.y + bp.sy * 0.5;
-          if (surfY <= interp.y - 0.5 && surfY >= interp.y - 3.5) {
+          const gap = interp.y - surfY;
+          if (gap >= 0.25 && gap < 3.0) {
             if (highestSurfY === null || surfY > highestSurfY) highestSurfY = surfY;
           }
         }
       }
-      if (highestSurfY !== null && renderY < highestSurfY + 3.0 && highestSurfY + 3.0 - renderY <= 2.5) {
-        renderY = highestSurfY + 3.0;
+      if (highestSurfY !== null) {
+        renderY = Math.max(renderY, highestSurfY + 3.0);
       }
 
       // rcc_rooms.c uses standing HumanoidRootPart center Y = spawn_surface_y + 3.0f.
@@ -3407,9 +3423,12 @@ export function bootStudioWasmUi(): void {
   }
 
   function deleteSelectedItems(): void {
-    if (playMode && selectedLivePartId !== null) {
-      void deleteLivePart(selectedLivePartId);
-      return;
+    if (playMode) {
+      if (selectedLiveNodeKey !== null) return;
+      if (selectedLivePartId !== null) {
+        void deleteLivePart(selectedLivePartId);
+        return;
+      }
     }
     const ids = (
       selectedIds.size > 0
@@ -5117,6 +5136,9 @@ export function bootStudioWasmUi(): void {
         return;
       }
       dispatchEvent(19, id, `pos=${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
+      if (playMode && liveRoomId) {
+        sendBridgeMessage('set_prop', { partId: id, patch: { x, y, z } });
+      }
     },
     onScalePart: (id: number, sx: number, sy: number, sz: number, x: number, y: number, z: number) => {
       if (playMode && liveDynParts.some((p) => p.id === id)) {
@@ -5126,6 +5148,9 @@ export function bootStudioWasmUi(): void {
       }
       dispatchEvent(19, id, `size=${sx.toFixed(2)}, ${sy.toFixed(2)}, ${sz.toFixed(2)}`);
       dispatchEvent(19, id, `pos=${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
+      if (playMode && liveRoomId) {
+        sendBridgeMessage('set_prop', { partId: id, patch: { sx, sy, sz, x, y, z } });
+      }
     },
     onRotatePart: (id: number, rx: number, ry: number, rz: number) => {
       if (playMode && liveDynParts.some((p) => p.id === id)) {
@@ -5134,6 +5159,9 @@ export function bootStudioWasmUi(): void {
         return;
       }
       dispatchEvent(19, id, `rot=${rx.toFixed(2)}, ${ry.toFixed(2)}, ${rz.toFixed(2)}`);
+      if (playMode && liveRoomId) {
+        sendBridgeMessage('set_prop', { partId: id, patch: { rx, ry, rz, yaw: ry } });
+      }
     },
     onPivotChange: (id: number, px: number, py: number, pz: number) => {
       setOverlayProp(id, 'PivotOffset', `${px.toFixed(2)}, ${py.toFixed(2)}, ${pz.toFixed(2)}`, true);

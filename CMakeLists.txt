@@ -619,6 +619,8 @@ if(HW_BUILD_TESTS)
   hw_test(test_ws)
   hw_test(test_loop)
   hw_test(test_sys)
+  # test_poll_us checks <500 us median wakeup lateness and flakes under parallel CTest CPU contention.
+  set_tests_properties(test_sys PROPERTIES RUN_SERIAL ON)
   hw_unit_test(test_shm_arena holywisp)
   if(NOT WIN32)
     set_target_properties(test_shm_arena PROPERTIES ENABLE_EXPORTS ON)
