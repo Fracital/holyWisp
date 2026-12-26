@@ -2049,7 +2049,15 @@ export function bootStudioWasmUi(): void {
       const name = String(obj.name || KNOWN_AVATAR_ASSET_NAMES[assetId] || `Asset_${assetId}`);
       const rec: ResolvedAvatarAsset = { assetId, assetTypeId, name };
       assets.push(rec);
-      if (assetTypeId === 11 && !shirtId) shirtId = assetId;
+      const pkgSlot = BODY_PART_ID_TO_SLOT[assetId];
+      if (pkgSlot) {
+        if (pkgSlot === 'torso' && !torsoMeshId) torsoMeshId = assetId;
+        else if (pkgSlot === 'leftArm' && !leftArmMeshId) leftArmMeshId = assetId;
+        else if (pkgSlot === 'rightArm' && !rightArmMeshId) rightArmMeshId = assetId;
+        else if (pkgSlot === 'leftLeg' && !leftLegMeshId) leftLegMeshId = assetId;
+        else if (pkgSlot === 'rightLeg' && !rightLegMeshId) rightLegMeshId = assetId;
+        else if (pkgSlot === 'head' && !headMeshId) headMeshId = assetId;
+      } else if (assetTypeId === 11 && !shirtId) shirtId = assetId;
       else if (assetTypeId === 12 && !pantsId) pantsId = assetId;
       else if (assetTypeId === 2 && !tshirtId) tshirtId = assetId;
       else if (assetTypeId === 18 && !faceId) faceId = assetId;
@@ -2078,6 +2086,30 @@ export function bootStudioWasmUi(): void {
       rightLegMeshId,
       accessories,
     };
+  }
+
+  const BODY_PACKAGE_SPECS: Record<string, {
+    torso?: number;
+    leftArm?: number;
+    rightArm?: number;
+    leftLeg?: number;
+    rightLeg?: number;
+    head?: number;
+  }> = {
+    woman: { torso: 86499666, rightArm: 86499698, leftArm: 86499716, rightLeg: 86499753, leftLeg: 86499793 },
+    'roblox-girl': { torso: 48474356, rightArm: 48474375, leftArm: 48474392, rightLeg: 48474410, leftLeg: 48474434 },
+    man: { torso: 86500008, rightArm: 86500036, leftArm: 86500054, rightLeg: 86500064, leftLeg: 86500078 },
+    boy: { torso: 376530220, rightArm: 376531012, leftArm: 376531300, rightLeg: 376531703, leftLeg: 376532000 },
+    'robloxian-2-0': { torso: 27112025, rightArm: 27112039, leftArm: 27112052, rightLeg: 27112056, leftLeg: 27112068 },
+  };
+  const BODY_PART_ID_TO_SLOT: Record<number, 'torso' | 'leftArm' | 'rightArm' | 'leftLeg' | 'rightLeg' | 'head'> = {};
+  for (const spec of Object.values(BODY_PACKAGE_SPECS)) {
+    if (spec.torso) BODY_PART_ID_TO_SLOT[spec.torso] = 'torso';
+    if (spec.leftArm) BODY_PART_ID_TO_SLOT[spec.leftArm] = 'leftArm';
+    if (spec.rightArm) BODY_PART_ID_TO_SLOT[spec.rightArm] = 'rightArm';
+    if (spec.leftLeg) BODY_PART_ID_TO_SLOT[spec.leftLeg] = 'leftLeg';
+    if (spec.rightLeg) BODY_PART_ID_TO_SLOT[spec.rightLeg] = 'rightLeg';
+    if (spec.head) BODY_PART_ID_TO_SLOT[spec.head] = 'head';
   }
 
   function avatarCacheKeyForPlayer(lp: LivePlayer): string {
@@ -2119,6 +2151,50 @@ export function bootStudioWasmUi(): void {
         }
         if (data) {
           const parsed = parseAvatarAppearancePayload(key, data);
+          const hasAnyBodyMesh = Boolean(
+            parsed.torsoMeshId || parsed.leftArmMeshId || parsed.rightArmMeshId || parsed.leftLegMeshId || parsed.rightLegMeshId,
+          );
+          if (!hasAnyBodyMesh && isSelf) {
+            try {
+              const selfResp = await fetch('/v1/avatar', {
+                credentials: 'include',
+                headers: { Accept: 'application/json' },
+              });
+              if (selfResp.ok) {
+                const selfJson = (await selfResp.json().catch(() => null)) as Record<string, unknown> | null;
+                const selfAssets = Array.isArray(selfJson?.assets) ? selfJson.assets : [];
+                for (const sa of selfAssets) {
+                  if (!sa || typeof sa !== 'object') continue;
+                  const sObj = sa as Record<string, unknown>;
+                  const sid = Number(sObj.id ?? sObj.assetId ?? 0);
+                  const sName = String(sObj.name || '');
+                  const slot = BODY_PART_ID_TO_SLOT[sid];
+                  if (slot) {
+                    if (slot === 'torso' && !parsed.torsoMeshId) parsed.torsoMeshId = sid;
+                    else if (slot === 'leftArm' && !parsed.leftArmMeshId) parsed.leftArmMeshId = sid;
+                    else if (slot === 'rightArm' && !parsed.rightArmMeshId) parsed.rightArmMeshId = sid;
+                    else if (slot === 'leftLeg' && !parsed.leftLegMeshId) parsed.leftLegMeshId = sid;
+                    else if (slot === 'rightLeg' && !parsed.rightLegMeshId) parsed.rightLegMeshId = sid;
+                  }
+                  const matchPkg =
+                    /\bwoman\b/i.test(sName) ? BODY_PACKAGE_SPECS.woman :
+                    /roblox\s*girl/i.test(sName) ? BODY_PACKAGE_SPECS['roblox-girl'] :
+                    /robloxian\s*2\.?0/i.test(sName) ? BODY_PACKAGE_SPECS['robloxian-2-0'] :
+                    /\bboy\b/i.test(sName) ? BODY_PACKAGE_SPECS.boy :
+                    /\bman\b/i.test(sName) ? BODY_PACKAGE_SPECS.man : null;
+                  if (matchPkg) {
+                    if (matchPkg.torso && !parsed.torsoMeshId) parsed.torsoMeshId = matchPkg.torso;
+                    if (matchPkg.leftArm && !parsed.leftArmMeshId) parsed.leftArmMeshId = matchPkg.leftArm;
+                    if (matchPkg.rightArm && !parsed.rightArmMeshId) parsed.rightArmMeshId = matchPkg.rightArm;
+                    if (matchPkg.leftLeg && !parsed.leftLegMeshId) parsed.leftLegMeshId = matchPkg.leftLeg;
+                    if (matchPkg.rightLeg && !parsed.rightLegMeshId) parsed.rightLegMeshId = matchPkg.rightLeg;
+                  }
+                }
+              }
+            } catch {
+              // ignore optional /v1/avatar package enrichment error
+            }
+          }
           avatarAppearanceCache.set(key, parsed);
           viewportDirty = true;
           glViewport.markDirty();
@@ -3115,12 +3191,12 @@ export function bootStudioWasmUi(): void {
         const hz = bp.sz * 0.5 + 0.5;
         if (Math.abs(interp.x - bp.x) <= hx && Math.abs(interp.z - bp.z) <= hz) {
           const surfY = bp.y + bp.sy * 0.5;
-          if (surfY <= interp.y - 1.8 && surfY >= interp.y - 3.5) {
+          if (surfY <= interp.y - 0.5 && surfY >= interp.y - 3.5) {
             if (highestSurfY === null || surfY > highestSurfY) highestSurfY = surfY;
           }
         }
       }
-      if (highestSurfY !== null && renderY < highestSurfY + 3.0 && highestSurfY + 3.0 - renderY <= 1.5) {
+      if (highestSurfY !== null && renderY < highestSurfY + 3.0 && highestSurfY + 3.0 - renderY <= 2.5) {
         renderY = highestSurfY + 3.0;
       }
 
@@ -3184,7 +3260,7 @@ export function bootStudioWasmUi(): void {
           glViewport.setPartMesh?.(partId, {
             meshUrl: resolvedMesh.meshUrl,
             textureUrl: resolvedTex.textureUrl || undefined,
-            scale: def.name === 'Head' ? [1.25, 1.25, 1.25] : [1, 1, 1],
+            scale: [1, 1, 1],
             fitToPartSize: false,
           });
           nextAvatarPartIds.add(partId);
@@ -3194,7 +3270,7 @@ export function bootStudioWasmUi(): void {
         } else if (def.name === 'Head') {
           glViewport.setPartMesh?.(partId, {
             meshUrl: '/rbx/cdn/content/avatar/heads/head.mesh',
-            scale: [1.25, 1.25, 1.25],
+            scale: [1, 1, 1],
             fitToPartSize: false,
           });
           nextAvatarPartIds.add(partId);
@@ -3323,15 +3399,16 @@ export function bootStudioWasmUi(): void {
     }
     appliedAvatarDecalIds.clear();
     for (const id of nextAvatarDecalIds) appliedAvatarDecalIds.add(id);
-    return { ...st, parts: merged };
+    return {
+      ...baseState,
+      selectedId: selectedLivePartId ?? baseState.selectedId,
+      parts: merged,
+    };
   }
 
   function deleteSelectedItems(): void {
-    if (playMode) {
-      if (selectedLiveNodeKey !== null) return;
-      if (selectedLivePartId !== null) {
-        void deleteLivePart(selectedLivePartId);
-      }
+    if (playMode && selectedLivePartId !== null) {
+      void deleteLivePart(selectedLivePartId);
       return;
     }
     const ids = (
@@ -3359,6 +3436,9 @@ export function bootStudioWasmUi(): void {
     for (const did of ids) {
       dispatchEvent(10, did);
       dispatchEvent(9, 26, '');
+      if (playMode && liveRoomId) {
+        sendBridgeMessage('delete_part', { partId: did });
+      }
     }
     if (deletedSky) {
       const vpSky = glViewport as unknown as {
@@ -4955,6 +5035,21 @@ export function bootStudioWasmUi(): void {
         }
         return;
       }
+      if (id >= 900000) {
+        selectedLivePartId = null;
+        selectedIds.clear();
+        selectedIds.add(id);
+        viewportDirty = true;
+        glViewport.markDirty();
+        if (state) {
+          renderProperties(state);
+          renderRibbon(state);
+          if (playContextMode === 'Server') {
+            glViewport.render(buildRenderStateForViewport(state), selectedIds);
+          }
+        }
+        return;
+      }
       selectedLivePartId = null;
       selectedLiveNodeKey = null;
     } else {
@@ -5016,8 +5111,7 @@ export function bootStudioWasmUi(): void {
       applyMarqueeSelection(partIds, additive);
     },
     onMovePart: (id: number, x: number, y: number, z: number) => {
-      if (playMode) {
-        if (!liveDynParts.some((p) => p.id === id)) return;
+      if (playMode && liveDynParts.some((p) => p.id === id)) {
         scheduleLivePartUpdate(id, { x, y, z });
         viewportDirty = true;
         return;
@@ -5025,8 +5119,7 @@ export function bootStudioWasmUi(): void {
       dispatchEvent(19, id, `pos=${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
     },
     onScalePart: (id: number, sx: number, sy: number, sz: number, x: number, y: number, z: number) => {
-      if (playMode) {
-        if (!liveDynParts.some((p) => p.id === id)) return;
+      if (playMode && liveDynParts.some((p) => p.id === id)) {
         scheduleLivePartUpdate(id, { sx, sy, sz, x, y, z });
         viewportDirty = true;
         return;
@@ -5035,8 +5128,7 @@ export function bootStudioWasmUi(): void {
       dispatchEvent(19, id, `pos=${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
     },
     onRotatePart: (id: number, rx: number, ry: number, rz: number) => {
-      if (playMode) {
-        if (!liveDynParts.some((p) => p.id === id)) return;
+      if (playMode && liveDynParts.some((p) => p.id === id)) {
         scheduleLivePartUpdate(id, { yaw: ry });
         viewportDirty = true;
         return;
@@ -5051,9 +5143,13 @@ export function bootStudioWasmUi(): void {
     },
     onBatchTransform: (ops) => {
       if (ops.length === 0) return;
+      const wsOps: typeof ops = [];
       if (playMode) {
         for (const op of ops) {
-          if (!liveDynParts.some((p) => p.id === op.id)) continue;
+          if (!liveDynParts.some((p) => p.id === op.id)) {
+            wsOps.push(op);
+            continue;
+          }
           const patch: Record<string, number> = {};
           if (op.x !== undefined && op.y !== undefined && op.z !== undefined) {
             patch.x = op.x;
@@ -5072,11 +5168,14 @@ export function bootStudioWasmUi(): void {
             scheduleLivePartUpdate(op.id, patch);
           }
         }
-        viewportDirty = true;
-        return;
+        if (wsOps.length === 0) {
+          viewportDirty = true;
+          return;
+        }
       }
       if (!exp) return;
-      for (const op of ops) {
+      const targetOps = playMode ? wsOps : ops;
+      for (const op of targetOps) {
         if (op.sx !== undefined && op.sy !== undefined && op.sz !== undefined) {
           exp.rbx_studio_wasm_ui_event(
             19,
@@ -8712,13 +8811,17 @@ export function bootStudioWasmUi(): void {
         sendBridgeMessage('set_prop', { patch: { context: playContextMode } });
       }
       if (playContextMode === 'Server') {
+        // Keep playIframe visible behind the Server canvas so Chromium does not throttle rAF/keepalives (Error 277).
         if (playIframe) {
-          playIframe.style.visibility = 'hidden';
-          playIframe.style.opacity = '0';
+          playIframe.style.visibility = 'visible';
+          playIframe.style.opacity = '1';
           playIframe.style.pointerEvents = 'none';
+          playIframe.style.zIndex = '0';
         }
         canvas.hidden = false;
         canvas.style.display = '';
+        canvas.style.position = 'relative';
+        canvas.style.zIndex = '2';
         viewportDirty = true;
         glViewport.markDirty();
         updatePlayChrome();
@@ -8731,8 +8834,9 @@ export function bootStudioWasmUi(): void {
         canvas.hidden = true;
         canvas.style.display = 'none';
         if (playIframe) {
-          playIframe.style.visibility = '';
-          playIframe.style.opacity = '';
+          playIframe.style.visibility = 'visible';
+          playIframe.style.opacity = '1';
+          playIframe.style.zIndex = '5';
           playIframe.style.pointerEvents = toolboxDragBypassActive ? 'none' : '';
           playIframe.focus();
         }
