@@ -144,26 +144,23 @@ static void test_webhook_parse_events(void) {
 	      "check_suite rerequested parsed");
 	CHECK(ev.installation_id == 7 && strcmp(ev.branch, "master") == 0, "check_suite fields extracted");
 
-	const char *pr_same_json =
-	    "{\"action\":\"opened\",\"number\":42,\"pull_request\":{\"number\":42,"
-	    "\"head\":{\"ref\":\"feat/harden\",\"sha\":\"dddddddddddddddddddddddddddddddddddddddd\","
-	    "\"repo\":{\"full_name\":\"Fracital/holyWisp\"}},"
-	    "\"base\":{\"repo\":{\"full_name\":\"Fracital/holyWisp\"}}},"
-	    "\"repository\":{\"full_name\":\"Fracital/holyWisp\"},\"installation\":{\"id\":11}}";
+	const char *pr_same_json = "{\"action\":\"opened\",\"number\":42,\"pull_request\":{\"number\":42,"
+	                           "\"head\":{\"ref\":\"feat/harden\",\"sha\":\"dddddddddddddddddddddddddddddddddddddddd\","
+	                           "\"repo\":{\"full_name\":\"Fracital/holyWisp\"}},"
+	                           "\"base\":{\"repo\":{\"full_name\":\"Fracital/holyWisp\"}}},"
+	                           "\"repository\":{\"full_name\":\"Fracital/holyWisp\"},\"installation\":{\"id\":11}}";
 	CHECK(hw_ci_ghapp_parse_webhook("pull_request", pr_same_json, &ev) == HW_GHAPP_EVT_PR,
 	      "same-repo pull_request parsed");
 	CHECK(ev.pr_number == 42 && ev.is_fork == 0, "same-repo PR has pr_number=42 and is_fork=0");
 	CHECK(strcmp(ev.head_repo, "Fracital/holyWisp") == 0 && strcmp(ev.branch, "feat/harden") == 0,
 	      "same-repo PR head_repo and branch extracted");
 
-	const char *pr_fork_json =
-	    "{\"action\":\"synchronize\",\"number\":77,\"pull_request\":{"
-	    "\"head\":{\"ref\":\"evil-branch\",\"sha\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\","
-	    "\"repo\":{\"full_name\":\"attacker/holyWisp\"}},"
-	    "\"base\":{\"repo\":{\"full_name\":\"Fracital/holyWisp\"}}},"
-	    "\"repository\":{\"full_name\":\"Fracital/holyWisp\"},\"installation\":{\"id\":11}}";
-	CHECK(hw_ci_ghapp_parse_webhook("pull_request", pr_fork_json, &ev) == HW_GHAPP_EVT_PR,
-	      "fork pull_request parsed");
+	const char *pr_fork_json = "{\"action\":\"synchronize\",\"number\":77,\"pull_request\":{"
+	                           "\"head\":{\"ref\":\"evil-branch\",\"sha\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\","
+	                           "\"repo\":{\"full_name\":\"attacker/holyWisp\"}},"
+	                           "\"base\":{\"repo\":{\"full_name\":\"Fracital/holyWisp\"}}},"
+	                           "\"repository\":{\"full_name\":\"Fracital/holyWisp\"},\"installation\":{\"id\":11}}";
+	CHECK(hw_ci_ghapp_parse_webhook("pull_request", pr_fork_json, &ev) == HW_GHAPP_EVT_PR, "fork pull_request parsed");
 	CHECK(ev.pr_number == 77 && ev.is_fork == 1, "fork PR flagged is_fork=1 with top-level pr_number");
 	CHECK(strcmp(ev.head_repo, "attacker/holyWisp") == 0, "fork PR head_repo extracted");
 
@@ -187,11 +184,10 @@ static void test_webhook_parse_events(void) {
 	CHECK(ev.pr_number == 89 && ev.is_fork == 1 && ev.head_repo[0] == '\0',
 	      "missing head.repo key flagged is_fork=1 without spilling into base.repo");
 
-	const char *pr_bad_sha_json =
-	    "{\"action\":\"opened\",\"pull_request\":{\"number\":90,"
-	    "\"head\":{\"ref\":\"bad\",\"sha\":\"not-a-valid-sha\","
-	    "\"repo\":{\"full_name\":\"Fracital/holyWisp\"}}},"
-	    "\"repository\":{\"full_name\":\"Fracital/holyWisp\"},\"installation\":{\"id\":11}}";
+	const char *pr_bad_sha_json = "{\"action\":\"opened\",\"pull_request\":{\"number\":90,"
+	                              "\"head\":{\"ref\":\"bad\",\"sha\":\"not-a-valid-sha\","
+	                              "\"repo\":{\"full_name\":\"Fracital/holyWisp\"}}},"
+	                              "\"repository\":{\"full_name\":\"Fracital/holyWisp\"},\"installation\":{\"id\":11}}";
 	CHECK(hw_ci_ghapp_parse_webhook("pull_request", pr_bad_sha_json, &ev) == HW_GHAPP_EVT_INVALID,
 	      "malformed PR sha rejected");
 
