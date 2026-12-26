@@ -3569,13 +3569,19 @@ export function bootStudioWasmUi(): void {
           ? merged.findIndex((p) => p.className === 'SpawnLocation' || p.name === 'SpawnLocation')
           : -1;
       const targetIdx = existingIdx !== undefined ? existingIdx : dupSpawnIdx;
-      const mappedClassName = mapDynShapeToClassName(lp.shape, lp.className || 'Part');
+      const mappedClassName =
+        lp.className === 'SpawnLocation' || lp.name === 'SpawnLocation'
+          ? 'SpawnLocation'
+          : mapDynShapeToClassName(lp.shape, lp.className || 'Part');
       if (targetIdx >= 0) {
         const cur = merged[targetIdx];
         merged[targetIdx] = {
           ...cur,
           name: lp.name || cur.name,
-          className: lp.className === 'SpawnLocation' ? 'SpawnLocation' : mappedClassName || cur.className,
+          className:
+            cur.className === 'SpawnLocation' || lp.className === 'SpawnLocation' || lp.name === 'SpawnLocation'
+              ? 'SpawnLocation'
+              : mappedClassName || cur.className,
           x: px,
           y: py,
           z: pz,

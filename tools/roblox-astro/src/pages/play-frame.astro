@@ -2185,7 +2185,7 @@ import '../styles/upstream/loading-overlay.css';
               if (wtCmdChan) {
                 try { wtCmdChan.postMessage(msg); } catch {}
               }
-              if (Number(msg.partId) > 0 && roomIdStr) {
+              if (Number(msg.partId) > 0 && /^[0-9a-f]{16}$/i.test(roomIdStr)) {
                 void origFetch(
                   `/rcc/rooms/${encodeURIComponent(roomIdStr)}/parts/${encodeURIComponent(String(msg.partId))}`,
                   {

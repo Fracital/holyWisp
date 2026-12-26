@@ -3491,7 +3491,13 @@ export function createStudioWebGLViewport(
       const nextBlend = spec.blendOverBaseColor !== undefined ? Boolean(spec.blendOverBaseColor) : Boolean(existing.blendOverBaseColor);
       const nextHide = spec.hideUntilLoaded !== undefined ? Boolean(spec.hideUntilLoaded) : Boolean(existing.hideUntilLoaded);
       const nextTexUrl = spec.textureUrl || undefined;
+      const texReadyOrPending =
+        !nextTexUrl ||
+        Boolean(existing.tex) ||
+        texInflight.has(nextTexUrl) ||
+        (assetFailUntil.get(nextTexUrl) || 0) > Date.now();
       if (
+        texReadyOrPending &&
         existing.textureUrl === nextTexUrl &&
         existing.scale[0] === nextScale[0] &&
         existing.scale[1] === nextScale[1] &&
@@ -3560,8 +3566,20 @@ export function createStudioWebGLViewport(
     const fitToPartSize = Boolean(spec.fitToPartSize);
     const blendOverBaseColor = Boolean(spec.blendOverBaseColor);
     const hideUntilLoaded = Boolean(spec.hideUntilLoaded);
+    const meshReadyOrPending =
+      !hasMeshUrl ||
+      Boolean(existing?.mesh) ||
+      meshInflight.has(meshUrlVal) ||
+      (assetFailUntil.get(meshUrlVal) || 0) > Date.now();
+    const texReadyOrPending =
+      !spec.textureUrl ||
+      Boolean(existing?.tex) ||
+      texInflight.has(spec.textureUrl) ||
+      (assetFailUntil.get(spec.textureUrl) || 0) > Date.now();
     if (
       existing &&
+      meshReadyOrPending &&
+      texReadyOrPending &&
       existing.meshUrl === meshUrlVal &&
       existing.textureUrl === spec.textureUrl &&
       existing.scale[0] === scale[0] &&

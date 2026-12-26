@@ -2056,10 +2056,12 @@ static int handle_user_games_v2(int64_t user_id, hw_app_http_resp *resp, int is_
 
 static int str_contains_ci_span(const char *start, const char *end, const char *needle) {
 	if (!start || !end || !needle || !needle[0] || end <= start) return 0;
+	size_t span = (size_t)(end - start);
 	size_t nlen = strlen(needle);
-	for (const char *p = start; p + nlen <= end; p++) {
+	if (nlen > span) return 0;
+	for (size_t off = 0; off <= span - nlen; off++) {
 		size_t i = 0;
-		while (i < nlen && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+		while (i < nlen && tolower((unsigned char)start[off + i]) == tolower((unsigned char)needle[i])) i++;
 		if (i == nlen) return 1;
 	}
 	return 0;
