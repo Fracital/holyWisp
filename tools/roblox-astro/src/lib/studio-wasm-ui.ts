@@ -59,8 +59,20 @@ import {
 } from './studio-runtime';
 import {
   buildRibbonGroupsByTab,
+  NEXTGEN_TAB_ORDER,
+  NEXTGEN_RIBBON_TABS,
+  type NextGenTabName,
+  type NextGenRibbonControl,
   type StudioRibbonDispatchContext,
 } from './studio-ribbon-registry';
+import {
+  getNextGenRibbonIcon,
+  getNextGenClassIcon,
+  getNextGenStartPageIcon,
+  getNextGenWidgetIcon,
+  getNextGenClipboardIcon,
+  type NextGenTheme,
+} from './studio-nextgen-icons';
 import {
   toggleLuauCommentSelection,
   formatLuauDocument,
@@ -530,7 +542,19 @@ function classSpriteIndex(className: string, fallbackIcon = ''): number {
   return idx.Folder ?? 77;
 }
 
+function currentThemeKey(): NextGenTheme {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.studioTheme === 'light') {
+    return 'light';
+  }
+  return 'dark';
+}
+
 function classSpriteHtml(className: string, fallbackIcon = '', extraCls = 'st-exp-icon'): string {
+  const theme = currentThemeKey();
+  const ngIcon = getNextGenClassIcon(className, theme) || (fallbackIcon ? getNextGenClassIcon(fallbackIcon, theme) : null);
+  if (ngIcon) {
+    return `<img class="${extraCls} st-class-ng-icon" src="${escapeHtml(ngIcon)}" width="16" height="16" alt="" draggable="false" />`;
+  }
   const pngName = resolveRefreshClassIcon(className, fallbackIcon);
   if (pngName) {
     const safe = escapeHtml(pngName);
@@ -714,9 +738,13 @@ const RIBBON_ICON_OVERRIDES: Record<string, { icon16?: string; icon32?: string }
 };
 
 function ribbonIconUrl(btn: StudioRibbonBtn, wantSize: 16 | 32): string | undefined {
+  const ngSize = wantSize === 32 ? 'medium' : 'standard';
+  const theme = currentThemeKey();
   const candidates = [btn.action, btn.id];
   for (const key of candidates) {
     if (!key) continue;
+    const ng = getNextGenRibbonIcon(key, theme, ngSize);
+    if (ng) return ng;
     const ov = RIBBON_ICON_OVERRIDES[key];
     if (ov) {
       return wantSize === 32 ? ov.icon32 || ov.icon16 : ov.icon16 || ov.icon32;
@@ -729,6 +757,8 @@ function ribbonIconUrl(btn: StudioRibbonBtn, wantSize: 16 | 32): string | undefi
   const lbl = (btn.label || '').toLowerCase();
   for (const [kw, act] of Object.entries(ACTION_LABEL_ALIASES)) {
     if (lbl.includes(kw)) {
+      const ng = getNextGenRibbonIcon(act, theme, ngSize);
+      if (ng) return ng;
       const ov = RIBBON_ICON_OVERRIDES[act];
       if (ov) {
         return wantSize === 32 ? ov.icon32 || ov.icon16 : ov.icon16 || ov.icon32;
@@ -849,6 +879,43 @@ export function bootStudioWasmUi(): void {
   const loaderStatus = document.getElementById('stl-status-text');
   const appEl = document.getElementById('studio-app');
   if (!appEl) return;
+
+  // Apply default dark theme immediately before shell mount to prevent white flash
+  let initialTheme: NextGenTheme = 'dark';
+  try {
+    if (window.localStorage.getItem('rbx-theme') === 'light') {
+      initialTheme = 'light';
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+  document.documentElement.dataset.studioTheme = initialTheme;
+  document.documentElement.style.colorScheme = initialTheme;
+
+  // Next Gen 0.751 shell state (persisted preferences)
+  let activeNextGenTab: NextGenTabName = 'Home';
+  let ribbonDensity: 'default' | 'compact' = 'default';
+  let ribbonShowLabels = true;
+  let ribbonCollapsedPref = false;
+  let activePropsTab: 'all' | 'appearance' | 'data' | 'transform' = 'all';
+  let startViewMode: 'grid' | 'list' = 'grid';
+  let activeSysMenu: string | null = null;
+  let footerQueueOpen = false;
+  let footerStatusText = 'Ready';
+  const footerTaskLog: Array<{ ts: string; msg: string }> = [];
+  let customVisibleNgTabs: Set<NextGenTabName> = new Set(NEXTGEN_TAB_ORDER);
+  try {
+    const d = window.localStorage.getItem('rbx-ng-ribbon-density');
+    if (d === 'compact' || d === 'default') ribbonDensity = d;
+    const lbl = window.localStorage.getItem('rbx-ng-ribbon-labels');
+    if (lbl === '0') ribbonShowLabels = false;
+    const col = window.localStorage.getItem('rbx-ng-ribbon-collapsed');
+    if (col === '1') ribbonCollapsedPref = true;
+    const vm = window.localStorage.getItem('rbx-start-view');
+    if (vm === 'list' || vm === 'grid') startViewMode = vm;
+  } catch {
+    // ignore storage restrictions
+  }
 
   let exp: WasmExports | null = null;
   let mem: WebAssembly.Memory | null = null;
@@ -4286,31 +4353,68 @@ export function bootStudioWasmUi(): void {
   }
 
   function buildShellHtml(): string {
+    const t = currentThemeKey();
+    const undoIcon = getNextGenClipboardIcon('Undo', t);
+    const redoIcon = getNextGenClipboardIcon('Redo', t);
+    const playIcon = getNextGenRibbonIcon('playGameActionGroup', t, 'standard') || ICON_MAP.qab.simulationPlayAction?.icon16;
+    const pauseIcon = getNextGenRibbonIcon('simulationPauseActionV2', t, 'standard') || ICON_MAP.ribbon.simulationPauseActionV2?.icon16;
+    const stopIcon = getNextGenRibbonIcon('simulationResetAction', t, 'standard') || ICON_MAP.qab.simulationStopAction?.icon16;
+    const publishIcon = getNextGenRibbonIcon('filePublishToRobloxAsAction', t, 'standard') || ICON_MAP.fileMenu.publish;
+    const assistantIcon = getNextGenWidgetIcon('Assistant', t) || getNextGenRibbonIcon('assistantAction', t, 'standard') || '/studio-icons/ribbon_codesnippets_32.png';
+    const notifIcon = getNextGenWidgetIcon('Notifications', t) || getNextGenRibbonIcon('notificationsAction', t, 'standard') || '/studio-icons/shared_menu.png';
     return `
-      <header class="st-topbar" id="st-topbar">
-        <button type="button" class="st-file-tab" id="st-file-btn" aria-haspopup="true" aria-expanded="false">FILE</button>
-        <div class="st-qab" id="st-qab" aria-label="Quick Access Bar" hidden>
-          <button type="button" class="st-qab-btn" data-qab="new" title="New (Ctrl+N)">${imgIcon(ICON_MAP.qab.fileNewAction?.icon16, 16)}</button>
-          <button type="button" class="st-qab-btn" data-qab="undo" title="Undo (Ctrl+Z)">${imgIcon(ICON_MAP.qab.undoAction?.icon16, 16)}</button>
-          <button type="button" class="st-qab-btn" data-qab="redo" title="Redo (Ctrl+Y)">${imgIcon(ICON_MAP.qab.redoAction?.icon16, 16)}</button>
-          <span class="st-qab-play-split">
-            <button type="button" class="st-qab-btn" data-qab="play" title="Play (F5)">${imgIcon(ICON_MAP.qab.simulationPlayAction?.icon16, 16)}</button>
-            <button type="button" class="st-qab-btn st-qab-play-caret" data-qab="play-menu" title="Play Options" aria-haspopup="menu" aria-expanded="false"><img class="st-split-caret-img" src="/studio-icons/dropdown_arrow_light.png" width="8" height="8" alt="" draggable="false" /></button>
-          </span>
-          <button type="button" class="st-qab-btn" data-qab="stop" title="Stop">${imgIcon(ICON_MAP.qab.simulationStopAction?.icon16, 16)}</button>
+      <nav class="st-sysmenu" id="st-sysmenu" role="menubar" aria-label="System Menu">
+        <button type="button" class="st-sysmenu-btn st-file-tab" id="st-file-btn" data-sysmenu="File" role="menuitem" aria-haspopup="true" aria-expanded="false">File</button>
+        <button type="button" class="st-sysmenu-btn" data-sysmenu="Edit" data-sysmenu-editor-only="1" role="menuitem" aria-haspopup="true" aria-expanded="false">Edit</button>
+        <button type="button" class="st-sysmenu-btn" data-sysmenu="View" data-sysmenu-editor-only="1" role="menuitem" aria-haspopup="true" aria-expanded="false">View</button>
+        <button type="button" class="st-sysmenu-btn" data-sysmenu="Plugins" role="menuitem" aria-haspopup="true" aria-expanded="false">Plugins</button>
+        <button type="button" class="st-sysmenu-btn" data-sysmenu="Test" data-sysmenu-editor-only="1" role="menuitem" aria-haspopup="true" aria-expanded="false">Test</button>
+        <button type="button" class="st-sysmenu-btn" data-sysmenu="Window" data-sysmenu-editor-only="1" role="menuitem" aria-haspopup="true" aria-expanded="false">Window</button>
+        <button type="button" class="st-sysmenu-btn" data-sysmenu="Help" role="menuitem" aria-haspopup="true" aria-expanded="false">Help</button>
+      </nav>
+      <div id="st-sysmenu-popup" class="st-sysmenu-popup-layer" hidden></div>
+
+      <header class="st-topbar st-mezzanine" id="st-mezzanine">
+        <div class="st-mez-left">
+          <div class="st-qab" id="st-qab" aria-label="Play Controls" hidden>
+            <select class="st-mez-testmode" id="st-mez-testmode" aria-label="Test mode" title="Test Mode">
+              <option value="play">Play</option>
+              <option value="playHere">Play Here</option>
+              <option value="run">Run</option>
+            </select>
+            <span class="st-qab-play-split">
+              <button type="button" class="st-qab-btn st-mez-play-btn" data-qab="play" title="Play (F5)">${imgIcon(playIcon, 16)}</button>
+              <button type="button" class="st-qab-btn st-qab-play-caret" data-qab="play-menu" title="Play Options" aria-haspopup="menu" aria-expanded="false"><img class="st-split-caret-img" src="/studio-icons/dropdown_arrow_${t}.png" width="8" height="8" alt="" draggable="false" /></button>
+            </span>
+            <button type="button" class="st-qab-btn" data-qab="pause" title="Pause" disabled>${imgIcon(pauseIcon, 16)}</button>
+            <button type="button" class="st-qab-btn" data-qab="stop" title="Stop (Shift+F5)">${imgIcon(stopIcon, 16)}</button>
+            <button type="button" class="st-qab-btn st-mez-ctx-btn" id="st-mez-ctx-btn" data-qab="sim-context" title="Toggle Client / Server context">Client</button>
+            <span class="st-mez-sep" aria-hidden="true"></span>
+            <button type="button" class="st-qab-btn" data-qab="undo" title="Undo (Ctrl+Z)">${imgIcon(undoIcon, 16)}</button>
+            <button type="button" class="st-qab-btn" data-qab="redo" title="Redo (Ctrl+Y)">${imgIcon(redoIcon, 16)}</button>
+          </div>
         </div>
-        <nav class="st-tabs" id="st-tabs" role="tablist" aria-label="Ribbon Tabs"></nav>
-        <div class="st-topbar-spacer"></div>
-        <button type="button" class="st-ribbon-min-btn" id="st-ribbon-min-btn" title="Minimize the Ribbon (Ctrl+F1)" aria-label="Minimize the Ribbon" aria-expanded="true"><img class="st-ribbon-min-img" id="st-ribbon-min-img" src="/studio-icons/dropdown_arrow_light.png" width="10" height="10" alt="" draggable="false" /></button>
-        <button type="button" class="st-collab-btn" id="st-collab-btn" title="Collaborate / Team Create">Collaborate</button>
-        <button type="button" class="st-help-btn" id="st-help-btn" title="Help" aria-label="Help">?</button>
-        <button type="button" class="st-account-btn" id="st-account-btn" aria-haspopup="true" aria-expanded="false">
-          <span id="st-account-label">Roblox</span><img class="st-caret-img" id="st-account-caret" src="/studio-icons/dropdown_arrow_light.png" alt="" width="10" height="10" />
-        </button>
+        <div class="st-mez-center">
+          <nav class="st-tabs st-ng-tabs" id="st-tabs" role="tablist" aria-label="Ribbon Tabs"></nav>
+          <button type="button" class="st-ng-tabs-add" id="st-ng-tabs-add" title="Manage Tabs" aria-label="Manage Tabs">+</button>
+        </div>
+        <div class="st-mez-right">
+          <button type="button" class="st-collab-btn st-mez-collab-btn" id="st-collab-btn" title="Collaborate / Team Create">Collaborate</button>
+          <button type="button" class="st-mez-icon-btn" id="st-mez-save-btn" title="Save / Publish to Roblox" aria-label="Publish">${imgIcon(publishIcon, 16)}</button>
+          <button type="button" class="st-mez-icon-btn" id="st-mez-assistant-btn" title="Assistant" aria-label="Assistant">${imgIcon(assistantIcon, 16)}</button>
+          <button type="button" class="st-mez-icon-btn" id="st-mez-notif-btn" title="Notifications" aria-label="Notifications">${imgIcon(notifIcon, 16)}</button>
+          <button type="button" class="st-ribbon-min-btn" id="st-ribbon-min-btn" title="Collapse Ribbon (Ctrl+F1)" aria-label="Collapse Ribbon" aria-expanded="true"><img class="st-ribbon-min-img" id="st-ribbon-min-img" src="/studio-icons/dropdown_arrow_${t}.png" width="10" height="10" alt="" draggable="false" /></button>
+          <button type="button" class="st-help-btn" id="st-help-btn" title="Help" aria-label="Help" hidden>?</button>
+          <button type="button" class="st-account-btn st-mez-account-btn" id="st-account-btn" aria-haspopup="true" aria-expanded="false">
+            <img class="st-mez-avatar" src="/studio-icons/shared_default_user.png" width="18" height="18" alt="" draggable="false" />
+            <span id="st-account-label">Roblox</span><img class="st-caret-img" id="st-account-caret" src="/studio-icons/dropdown_arrow_${t}.png" alt="" width="10" height="10" />
+          </button>
+        </div>
       </header>
 
       <div id="st-file-menu-layer" hidden></div>
       <div id="st-account-menu-layer" hidden></div>
+      <div id="st-ribbon-ctx-layer" hidden></div>
       <div class="st-opening-overlay" id="st-opening-overlay" hidden>
         <div class="st-opening-bar">
           <span class="st-opening-label" id="st-opening-label">Opening Place</span>
@@ -4326,8 +4430,14 @@ export function bootStudioWasmUi(): void {
         <aside class="st-start-sidebar" id="st-start-sidebar"></aside>
         <main class="st-start-main">
           <div class="st-start-header" id="st-start-header">
-            <h1 class="st-start-title" id="st-start-title">New</h1>
-            <input type="search" class="st-start-search" id="st-start-search" placeholder="Search templates &amp; games..." autocomplete="off" />
+            <h1 class="st-start-title" id="st-start-title">Recents</h1>
+            <div class="st-start-header-right">
+              <input type="search" class="st-start-search" id="st-start-search" placeholder="Search experiences &amp; templates..." autocomplete="off" />
+              <div class="st-start-view-toggle" id="st-start-view-toggle" role="group" aria-label="View mode">
+                <button type="button" class="st-start-vt-btn is-active" data-start-view="grid" title="Grid View">Grid</button>
+                <button type="button" class="st-start-vt-btn" data-start-view="list" title="List View">List</button>
+              </div>
+            </div>
           </div>
           <div class="st-start-subtabs" id="st-start-subtabs"></div>
           <div class="st-start-grid-wrap">
@@ -4337,7 +4447,7 @@ export function bootStudioWasmUi(): void {
       </section>
 
       <section id="studio-editor" hidden>
-        <div class="st-ribbon-body" id="st-ribbon-body"></div>
+        <div class="st-ribbon-body st-ng-ribbon" id="st-ribbon-body" data-density="${ribbonDensity}" data-show-labels="${ribbonShowLabels ? '1' : '0'}"></div>
         <div class="st-workspace" id="st-workspace">
           <aside class="st-left-col" id="st-left-col" hidden>
             <section class="st-dock-panel st-dock-toolbox" id="st-dock-toolbox">
@@ -4395,7 +4505,7 @@ export function bootStudioWasmUi(): void {
                 <div class="st-output-dd-wrap">
                   <button type="button" class="st-output-dd-btn" id="st-output-msg-btn" aria-haspopup="menu" aria-expanded="false" title="Filter message types">
                     <span id="st-output-msg-label">All Messages</span>
-                    <img class="st-output-dd-caret" src="/studio-icons/dropdown_arrow_light.png" width="8" height="8" alt="" draggable="false" />
+                    <img class="st-output-dd-caret" src="/studio-icons/dropdown_arrow_${t}.png" width="8" height="8" alt="" draggable="false" />
                   </button>
                   <div class="st-output-dd-menu" id="st-output-msg-menu" role="menu" hidden>
                     <label class="st-output-opt-item"><input type="checkbox" data-out-lvl="print" checked />Output</label>
@@ -4407,7 +4517,7 @@ export function bootStudioWasmUi(): void {
                 <div class="st-output-dd-wrap">
                   <button type="button" class="st-output-dd-btn" id="st-output-ctx-btn" aria-haspopup="menu" aria-expanded="false" title="Filter message contexts">
                     <span id="st-output-ctx-label">All Contexts</span>
-                    <img class="st-output-dd-caret" src="/studio-icons/dropdown_arrow_light.png" width="8" height="8" alt="" draggable="false" />
+                    <img class="st-output-dd-caret" src="/studio-icons/dropdown_arrow_${t}.png" width="8" height="8" alt="" draggable="false" />
                   </button>
                   <div class="st-output-dd-menu" id="st-output-ctx-menu" role="menu" hidden>
                     <label class="st-output-opt-item"><input type="checkbox" data-out-ctx="Edit" checked />Edit</label>
@@ -4470,6 +4580,13 @@ export function bootStudioWasmUi(): void {
                 <span>Properties</span>
                 <button type="button" class="st-dock-close" data-close-dock="properties" title="Close Properties"><img class="st-dock-close-img" src="/studio-icons/shared_close.png" width="12" height="12" alt="" draggable="false" /></button>
               </div>
+              <div class="st-props-titlebar" id="st-props-titlebar"></div>
+              <div class="st-props-tabbar" id="st-props-tabbar" role="tablist" aria-label="Properties filter">
+                <button type="button" class="st-props-tab is-active" role="tab" data-props-tab="all" aria-selected="true">All</button>
+                <button type="button" class="st-props-tab" role="tab" data-props-tab="appearance" aria-selected="false">Appearance</button>
+                <button type="button" class="st-props-tab" role="tab" data-props-tab="data" aria-selected="false">Data</button>
+                <button type="button" class="st-props-tab" role="tab" data-props-tab="transform" aria-selected="false">Transform</button>
+              </div>
               <div class="st-dock-body" id="st-properties-body"></div>
             </section>
           </aside>
@@ -4480,6 +4597,21 @@ export function bootStudioWasmUi(): void {
           <button type="button" class="st-cmdbar-chevron" id="st-cmdbar-chevron" aria-label="Command history" title="Command history"></button>
         </div>
       </section>
+
+      <footer class="st-footer" id="st-footer" aria-label="Status Footer">
+        <div class="st-footer-left">
+          <span class="st-footer-conn" id="st-footer-conn" title="Studio connection status">
+            <span class="st-footer-dot is-success" id="st-footer-dot" aria-hidden="true"></span>
+            <span id="st-footer-status">Ready</span>
+          </span>
+        </div>
+        <div class="st-footer-right">
+          <button type="button" class="st-footer-queue-btn" id="st-footer-queue-btn" aria-haspopup="true" aria-expanded="false" title="Task Queue">
+            <span id="st-footer-queue-label">Tasks: Idle</span>
+          </button>
+        </div>
+      </footer>
+      <div class="st-footer-queue-popup" id="st-footer-queue-popup" hidden></div>
 
       <div id="st-modal-layer" hidden></div>
       <div id="st-ctx-layer" hidden></div>
@@ -4614,6 +4746,24 @@ export function bootStudioWasmUi(): void {
   const startGrid = document.getElementById('st-start-grid') as HTMLElement;
   const editorSection = document.getElementById('studio-editor') as HTMLElement;
   const ribbonBody = document.getElementById('st-ribbon-body') as HTMLElement;
+  const sysMenuEl = document.getElementById('st-sysmenu') as HTMLElement | null;
+  const sysMenuPopup = document.getElementById('st-sysmenu-popup') as HTMLElement | null;
+  const mezzanineEl = document.getElementById('st-mezzanine') as HTMLElement | null;
+  const mezTestModeSel = document.getElementById('st-mez-testmode') as HTMLSelectElement | null;
+  const mezCtxBtn = document.getElementById('st-mez-ctx-btn') as HTMLButtonElement | null;
+  const mezSaveBtn = document.getElementById('st-mez-save-btn') as HTMLButtonElement | null;
+  const mezAssistantBtn = document.getElementById('st-mez-assistant-btn') as HTMLButtonElement | null;
+  const mezNotifBtn = document.getElementById('st-mez-notif-btn') as HTMLButtonElement | null;
+  const ngTabsAddBtn = document.getElementById('st-ng-tabs-add') as HTMLButtonElement | null;
+  const ribbonCtxLayer = document.getElementById('st-ribbon-ctx-layer') as HTMLElement | null;
+  const propsTitlebarEl = document.getElementById('st-props-titlebar') as HTMLElement | null;
+  const propsTabbarEl = document.getElementById('st-props-tabbar') as HTMLElement | null;
+  const startViewToggleEl = document.getElementById('st-start-view-toggle') as HTMLElement | null;
+  const footerStatusEl = document.getElementById('st-footer-status') as HTMLElement | null;
+  const footerDotEl = document.getElementById('st-footer-dot') as HTMLElement | null;
+  const footerQueueBtn = document.getElementById('st-footer-queue-btn') as HTMLButtonElement | null;
+  const footerQueueLabel = document.getElementById('st-footer-queue-label') as HTMLElement | null;
+  const footerQueuePopup = document.getElementById('st-footer-queue-popup') as HTMLElement | null;
   const docStripEl = document.getElementById('st-docstrip') as HTMLElement;
   const docStripSpacer = document.getElementById('st-docstrip-spacer') as HTMLElement;
   const docTabTitle = document.getElementById('st-doctab-title') as HTMLElement;
@@ -4841,22 +4991,35 @@ export function bootStudioWasmUi(): void {
     if (activeContextualTabId && !activeCtxTabs.some((t) => t.id === activeContextualTabId)) {
       activeContextualTabId = null;
     }
-    const primaryHtml = (st.tabs || [])
+    const visibleTabs = NEXTGEN_TAB_ORDER.filter((t) => customVisibleNgTabs.has(t));
+    const tabToLegacyIdx: Record<NextGenTabName, number> = {
+      Home: 0,
+      Model: 1,
+      Avatar: 2,
+      UI: 4,
+      Script: 4,
+      Plugins: 5,
+    };
+    const primaryHtml = visibleTabs
       .map(
-        (lbl, idx) =>
-          `<button type="button" class="st-tab" role="tab" aria-selected="${activeContextualTabId === null && idx === st.activeTab ? 'true' : 'false'}" data-tab-idx="${idx}">${escapeHtml(lbl)}</button>`,
+        (name, idx) =>
+          `<button type="button" class="st-tab st-ng-tab${activeContextualTabId === null && name === activeNextGenTab ? ' is-active' : ''}" role="tab" aria-selected="${activeContextualTabId === null && name === activeNextGenTab ? 'true' : 'false'}" data-ng-tab="${escapeHtml(name)}" data-tab-idx="${tabToLegacyIdx[name] ?? idx}" title="${escapeHtml(name)} (Alt+${idx + 1})">${escapeHtml(name)}</button>`,
       )
       .join('');
     const ctxHtml = activeCtxTabs
       .map(
         (ct) =>
-          `<button type="button" class="st-tab st-tab-contextual" role="tab" aria-selected="${ct.id === activeContextualTabId ? 'true' : 'false'}" data-contextual-tab-id="${escapeHtml(ct.id)}" title="${escapeHtml(ct.activationTrigger)}">${escapeHtml(ct.label)}</button>`,
+          `<button type="button" class="st-tab st-ng-tab st-tab-contextual${ct.id === activeContextualTabId ? ' is-active' : ''}" role="tab" aria-selected="${ct.id === activeContextualTabId ? 'true' : 'false'}" data-contextual-tab-id="${escapeHtml(ct.id)}" title="${escapeHtml(ct.activationTrigger)}">${escapeHtml(ct.label)}</button>`,
       )
       .join('');
     tabsEl.innerHTML = primaryHtml + ctxHtml;
-    tabsEl.querySelectorAll('[data-tab-idx]').forEach((el) => {
+    tabsEl.querySelectorAll('[data-ng-tab]').forEach((el) => {
       el.addEventListener('click', () => {
         activeContextualTabId = null;
+        const ngName = (el as HTMLElement).dataset.ngTab as NextGenTabName | undefined;
+        if (ngName && NEXTGEN_TAB_ORDER.includes(ngName)) {
+          activeNextGenTab = ngName;
+        }
         if (state?.fileMenuOpen) {
           state.fileMenuOpen = false;
           fileMenuLayer.hidden = true;
@@ -4871,7 +5034,14 @@ export function bootStudioWasmUi(): void {
           accountBtn.setAttribute('aria-expanded', 'false');
           dispatchEvent(2, 0, '0');
         }
-        dispatchEvent(8, Number((el as HTMLElement).dataset.tabIdx || 0));
+        closeSysMenu();
+        const legacyIdx = Number((el as HTMLElement).dataset.tabIdx || 0);
+        if (state) {
+          renderRibbonTabs(state);
+          lastRibbonKey = '';
+          renderRibbon(state);
+        }
+        dispatchEvent(8, legacyIdx);
       });
     });
     tabsEl.querySelectorAll('[data-contextual-tab-id]').forEach((el) => {
@@ -4892,9 +5062,11 @@ export function bootStudioWasmUi(): void {
           accountBtn.setAttribute('aria-expanded', 'false');
           dispatchEvent(2, 0, '0');
         }
+        closeSysMenu();
         activeContextualTabId = ctId;
         if (state) {
           renderRibbonTabs(state);
+          lastRibbonKey = '';
           renderRibbon(state);
         }
       });
@@ -7247,8 +7419,66 @@ export function bootStudioWasmUi(): void {
     }
   });
 
-  function setStatus(_msg: string): void {
-    // Authentic Roblox Studio 0.578 has no bottom debug status bar.
+  function renderFooterQueuePopup(): void {
+    if (!footerQueuePopup) return;
+    if (!footerQueueOpen) {
+      footerQueuePopup.hidden = true;
+      footerQueuePopup.innerHTML = '';
+      footerQueueBtn?.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    const items = footerTaskLog.slice(-12).reverse();
+    footerQueuePopup.innerHTML = `
+      <div class="st-footer-queue-hdr">
+        <span>Task Queue</span>
+        <button type="button" class="st-footer-queue-clear" id="st-footer-queue-clear">Clear</button>
+      </div>
+      <div class="st-footer-queue-list">
+        ${items.length
+          ? items
+              .map(
+                (it) =>
+                  `<div class="st-footer-queue-item"><span class="st-footer-queue-ts">${escapeHtml(it.ts)}</span><span class="st-footer-queue-msg">${escapeHtml(it.msg)}</span></div>`,
+              )
+              .join('')
+          : '<div class="st-footer-queue-empty">No recent tasks.</div>'}
+      </div>
+    `;
+    footerQueuePopup.hidden = false;
+    footerQueueBtn?.setAttribute('aria-expanded', 'true');
+    document.getElementById('st-footer-queue-clear')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      footerTaskLog.length = 0;
+      footerStatusText = 'Ready';
+      if (footerStatusEl) footerStatusEl.textContent = footerStatusText;
+      if (footerQueueLabel) footerQueueLabel.textContent = 'Tasks: Idle';
+      renderFooterQueuePopup();
+    });
+  }
+
+  function setStatus(msg: string): void {
+    const clean = String(msg || '').trim();
+    if (!clean) return;
+    footerStatusText = clean;
+    const now = new Date();
+    const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+    footerTaskLog.push({ ts, msg: clean });
+    if (footerTaskLog.length > 50) footerTaskLog.shift();
+    if (footerStatusEl) {
+      footerStatusEl.textContent = clean.length > 72 ? `${clean.slice(0, 69)}...` : clean;
+      footerStatusEl.title = clean;
+    }
+    if (footerDotEl) {
+      const lower = clean.toLowerCase();
+      footerDotEl.classList.toggle('is-error', lower.includes('error') || lower.includes('fail'));
+      footerDotEl.classList.toggle('is-success', !lower.includes('error') && !lower.includes('fail'));
+    }
+    if (footerQueueLabel) {
+      footerQueueLabel.textContent = `Tasks: ${footerTaskLog.length}`;
+    }
+    if (footerQueueOpen) {
+      renderFooterQueuePopup();
+    }
   }
 
   function resetClientWorldState(): void {
@@ -7270,14 +7500,33 @@ export function bootStudioWasmUi(): void {
 
   let openingPlaceActive = false;
 
+  function closeSysMenu(): void {
+    activeSysMenu = null;
+    if (sysMenuPopup) {
+      sysMenuPopup.hidden = true;
+      sysMenuPopup.innerHTML = '';
+    }
+    sysMenuEl?.querySelectorAll<HTMLButtonElement>('[data-sysmenu]').forEach((b) => {
+      b.setAttribute('aria-expanded', 'false');
+      b.classList.remove('is-open');
+    });
+  }
+
   function syncTopbarChromeVisibility(st: StudioUiState | null): void {
     const onStart = !st || st.screen === 0;
     const hideEditorChrome = onStart || openingPlaceActive;
     qabEl.hidden = hideEditorChrome;
     tabsEl.style.visibility = hideEditorChrome ? 'hidden' : 'visible';
+    if (ngTabsAddBtn) ngTabsAddBtn.style.visibility = hideEditorChrome ? 'hidden' : 'visible';
     if (ribbonMinBtn) ribbonMinBtn.style.visibility = hideEditorChrome ? 'hidden' : 'visible';
     collabBtn.style.visibility = hideEditorChrome ? 'hidden' : 'visible';
-    if (helpBtn) helpBtn.style.visibility = hideEditorChrome ? 'hidden' : 'visible';
+    if (mezSaveBtn) mezSaveBtn.style.visibility = hideEditorChrome ? 'hidden' : 'visible';
+    if (mezAssistantBtn) mezAssistantBtn.style.visibility = hideEditorChrome ? 'hidden' : 'visible';
+    if (mezNotifBtn) mezNotifBtn.style.visibility = hideEditorChrome ? 'hidden' : 'visible';
+    if (helpBtn) helpBtn.style.visibility = 'hidden';
+    sysMenuEl?.querySelectorAll<HTMLElement>('[data-sysmenu-editor-only]').forEach((el) => {
+      el.hidden = hideEditorChrome;
+    });
   }
 
   function currentPlaceBaseTitle(_st?: StudioUiState | null): string {
@@ -7289,11 +7538,17 @@ export function bootStudioWasmUi(): void {
 
   function setRibbonMinimized(next: boolean): void {
     ribbonMinimized = next;
+    ribbonCollapsedPref = next;
     ribbonBody.hidden = ribbonMinimized;
+    try {
+      window.localStorage.setItem('rbx-ng-ribbon-collapsed', ribbonMinimized ? '1' : '0');
+    } catch {
+      // ignore storage restrictions
+    }
     if (ribbonMinBtn) {
       ribbonMinBtn.classList.toggle('is-collapsed', ribbonMinimized);
-      ribbonMinBtn.title = ribbonMinimized ? 'Expand the Ribbon (Ctrl+F1)' : 'Minimize the Ribbon (Ctrl+F1)';
-      ribbonMinBtn.setAttribute('aria-label', ribbonMinimized ? 'Expand the Ribbon' : 'Minimize the Ribbon');
+      ribbonMinBtn.title = ribbonMinimized ? 'Expand Ribbon (Ctrl+F1)' : 'Collapse Ribbon (Ctrl+F1)';
+      ribbonMinBtn.setAttribute('aria-label', ribbonMinimized ? 'Expand Ribbon' : 'Collapse Ribbon');
       ribbonMinBtn.setAttribute('aria-expanded', ribbonMinimized ? 'false' : 'true');
     }
     viewportDirty = true;
@@ -7302,6 +7557,272 @@ export function bootStudioWasmUi(): void {
 
   ribbonMinBtn?.addEventListener('click', () => {
     setRibbonMinimized(!ribbonMinimized);
+  });
+
+  function closeRibbonCtxMenu(): void {
+    if (ribbonCtxLayer) {
+      ribbonCtxLayer.hidden = true;
+      ribbonCtxLayer.innerHTML = '';
+    }
+  }
+
+  function openRibbonCtxMenu(clientX: number, clientY: number): void {
+    if (!ribbonCtxLayer) return;
+    closeSysMenu();
+    ribbonCtxLayer.innerHTML = `
+      <div class="st-file-menu-backdrop" id="st-ribctx-backdrop"></div>
+      <div class="st-sysmenu-popup" role="menu" style="left:${Math.max(4, Math.min(clientX, window.innerWidth - 200))}px;top:${Math.max(4, Math.min(clientY, window.innerHeight - 160))}px">
+        <button type="button" class="st-sysmenu-item" role="menuitem" data-ribctx="density-default">${ribbonDensity === 'default' ? '&#10003; ' : ''}Default Density</button>
+        <button type="button" class="st-sysmenu-item" role="menuitem" data-ribctx="density-compact">${ribbonDensity === 'compact' ? '&#10003; ' : ''}Compact Density</button>
+        <div class="st-sysmenu-sep"></div>
+        <button type="button" class="st-sysmenu-item" role="menuitem" data-ribctx="toggle-labels">${ribbonShowLabels ? '&#10003; ' : ''}Show Labels</button>
+        <button type="button" class="st-sysmenu-item" role="menuitem" data-ribctx="toggle-collapse">${ribbonMinimized ? '&#10003; ' : ''}Collapse Ribbon</button>
+      </div>
+    `;
+    ribbonCtxLayer.hidden = false;
+    document.getElementById('st-ribctx-backdrop')?.addEventListener('click', () => closeRibbonCtxMenu());
+    ribbonCtxLayer.querySelectorAll<HTMLButtonElement>('[data-ribctx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const act = btn.dataset.ribctx;
+        if (act === 'density-default') ribbonDensity = 'default';
+        else if (act === 'density-compact') ribbonDensity = 'compact';
+        else if (act === 'toggle-labels') ribbonShowLabels = !ribbonShowLabels;
+        else if (act === 'toggle-collapse') setRibbonMinimized(!ribbonMinimized);
+        ribbonBody.dataset.density = ribbonDensity;
+        ribbonBody.dataset.showLabels = ribbonShowLabels ? '1' : '0';
+        try {
+          window.localStorage.setItem('rbx-ng-ribbon-density', ribbonDensity);
+          window.localStorage.setItem('rbx-ng-ribbon-labels', ribbonShowLabels ? '1' : '0');
+        } catch {
+          // ignore storage restrictions
+        }
+        closeRibbonCtxMenu();
+        if (state) {
+          lastRibbonKey = '';
+          renderRibbon(state);
+        }
+      });
+    });
+  }
+
+  ribbonBody.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    openRibbonCtxMenu(ev.clientX, ev.clientY);
+  });
+  mezzanineEl?.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    openRibbonCtxMenu(ev.clientX, ev.clientY);
+  });
+
+  function openSysMenu(name: string, anchor: HTMLElement): void {
+    if (!sysMenuPopup) return;
+    if (name === 'File') {
+      closeSysMenu();
+      return;
+    }
+    if (activeSysMenu === name) {
+      closeSysMenu();
+      return;
+    }
+    closeRibbonCtxMenu();
+    if (state?.fileMenuOpen) {
+      state.fileMenuOpen = false;
+      fileMenuLayer.hidden = true;
+      fileMenuLayer.innerHTML = '';
+      fileBtn.setAttribute('aria-expanded', 'false');
+      dispatchEvent(1, 0, '0');
+    }
+    if (state?.accountMenuOpen) {
+      state.accountMenuOpen = false;
+      accountMenuLayer.hidden = true;
+      accountMenuLayer.innerHTML = '';
+      accountBtn.setAttribute('aria-expanded', 'false');
+      dispatchEvent(2, 0, '0');
+    }
+    type SysItem = { label: string; shortcut?: string; sep?: boolean; run: () => void };
+    const menus: Record<string, SysItem[]> = {
+      Edit: [
+        { label: 'Undo', shortcut: 'Ctrl+Z', run: () => (propUndoStack.length > 0 ? undoLocalProp() : dispatchEvent(20)) },
+        { label: 'Redo', shortcut: 'Ctrl+Y', run: () => (propRedoStack.length > 0 ? redoLocalProp() : dispatchEvent(21)) },
+        { label: 'Cut', shortcut: 'Ctrl+X', sep: true, run: () => dispatchEvent(9, 2) },
+        { label: 'Copy', shortcut: 'Ctrl+C', run: () => dispatchEvent(9, 1) },
+        { label: 'Paste', shortcut: 'Ctrl+V', run: () => dispatchEvent(9, 1) },
+        { label: 'Duplicate', shortcut: 'Ctrl+D', run: () => dispatchEvent(9, 27) },
+        { label: 'Delete', shortcut: 'Del', run: () => deleteSelectedItems() },
+        { label: 'Select All', shortcut: 'Ctrl+A', sep: true, run: () => selectAllParts() },
+        { label: 'Group', shortcut: 'Ctrl+G', sep: true, run: () => dispatchEvent(9, 5) },
+        { label: 'Ungroup', shortcut: 'Ctrl+U', run: () => dispatchEvent(9, 5) },
+        { label: 'Lock', shortcut: 'Alt+L', sep: true, run: () => { lockModeActive = !lockModeActive; if (state) renderRibbon(state); } },
+        { label: 'Anchor', shortcut: 'Alt+A', run: () => { if (state && state.selectedId >= 100) dispatchEvent(19, state.selectedId, 'anchored=1'); } },
+      ],
+      View: [
+        { label: 'Explorer', run: () => dispatchEvent(9, 20) },
+        { label: 'Properties', run: () => dispatchEvent(9, 21) },
+        { label: 'Output', run: () => dispatchEvent(9, 22) },
+        { label: 'Toolbox', run: () => toggleToolbox() },
+        { label: 'Terrain Editor', run: () => toggleTerrainEditor() },
+        { label: 'Toggle Grid', sep: true, run: () => { showGridActive = !showGridActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
+        {
+          label: `Switch to ${currentThemeKey() === 'dark' ? 'Light' : 'Dark'} Theme`,
+          sep: true,
+          run: () => {
+            const nextDark = currentThemeKey() !== 'dark';
+            dispatchEvent(12, nextDark ? 1 : 0, nextDark ? 'dark' : 'light');
+            dispatchEvent(22, 0, `darkTheme=${nextDark ? 'true' : 'false'}`);
+          },
+        },
+      ],
+      Plugins: [
+        { label: 'Manage Plugins', run: () => dispatchEvent(14, 0, 'manage_plugins') },
+      ],
+      Test: [
+        { label: 'Play', shortcut: 'F5', run: () => launchPlayMode('play') },
+        { label: 'Play Here', run: () => launchPlayMode('playHere') },
+        { label: 'Run', shortcut: 'F8', run: () => launchPlayMode('run') },
+        { label: 'Stop', shortcut: 'Shift+F5', sep: true, run: () => { stopPlayViewport(); dispatchEvent(9, 25); } },
+      ],
+      Window: [
+        { label: 'Output', run: () => dispatchEvent(9, 22) },
+        { label: 'Debugger', run: () => toggleDebuggerDock() },
+        { label: 'Material Manager', run: () => toggleUtilityDock('material_manager') },
+        { label: 'Asset Manager', run: () => toggleUtilityDock('asset_manager') },
+        { label: 'Reset Layout', sep: true, run: () => { leftDockWidth = 308; rightDockWidth = 256; explorerPct = 50; setStatus('Layout reset'); } },
+      ],
+      Help: [
+        { label: 'About Studio', run: () => dispatchEvent(14, 0, 'about') },
+        { label: 'Keyboard Shortcuts', run: () => dispatchEvent(14, 0, 'shortcuts') },
+      ],
+    };
+    const items = menus[name] || [];
+    const rect = anchor.getBoundingClientRect();
+    activeSysMenu = name;
+    sysMenuEl?.querySelectorAll<HTMLButtonElement>('[data-sysmenu]').forEach((b) => {
+      const open = b.dataset.sysmenu === name;
+      b.setAttribute('aria-expanded', open ? 'true' : 'false');
+      b.classList.toggle('is-open', open);
+    });
+    sysMenuPopup.innerHTML = `
+      <div class="st-file-menu-backdrop" id="st-sysmenu-backdrop"></div>
+      <div class="st-sysmenu-popup" role="menu" style="left:${Math.round(rect.left)}px;top:${Math.round(rect.bottom)}px">
+        ${items
+          .map(
+            (it, idx) =>
+              `${it.sep ? '<div class="st-sysmenu-sep"></div>' : ''}<button type="button" class="st-sysmenu-item" role="menuitem" data-sysitem="${idx}"><span>${escapeHtml(it.label)}</span>${it.shortcut ? `<span class="st-sysmenu-shortcut">${escapeHtml(it.shortcut)}</span>` : ''}</button>`,
+          )
+          .join('')}
+      </div>
+    `;
+    sysMenuPopup.hidden = false;
+    document.getElementById('st-sysmenu-backdrop')?.addEventListener('click', () => closeSysMenu());
+    sysMenuPopup.querySelectorAll<HTMLButtonElement>('[data-sysitem]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const it = items[Number(btn.dataset.sysitem || -1)];
+        closeSysMenu();
+        it?.run();
+      });
+    });
+  }
+
+  sysMenuEl?.querySelectorAll<HTMLButtonElement>('[data-sysmenu]').forEach((btn) => {
+    const name = btn.dataset.sysmenu || '';
+    if (name === 'File') return;
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openSysMenu(name, btn);
+    });
+  });
+
+  mezTestModeSel?.addEventListener('change', () => {
+    const v = mezTestModeSel.value;
+    if (v === 'play' || v === 'playHere' || v === 'run') {
+      selectedPlayMode = v;
+      setStatus(`Test mode: ${v === 'playHere' ? 'Play Here' : v === 'run' ? 'Run' : 'Play'}`);
+    }
+  });
+  mezSaveBtn?.addEventListener('click', () => {
+    clearModalAnchor();
+    dispatchEvent(14, 0, 'publish_to_roblox');
+  });
+  mezAssistantBtn?.addEventListener('click', () => {
+    setStatus('Assistant ready');
+  });
+  mezNotifBtn?.addEventListener('click', () => {
+    footerQueueOpen = !footerQueueOpen;
+    renderFooterQueuePopup();
+  });
+  ngTabsAddBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (!ribbonCtxLayer) return;
+    const rect = ngTabsAddBtn.getBoundingClientRect();
+    ribbonCtxLayer.innerHTML = `
+      <div class="st-file-menu-backdrop" id="st-ribctx-backdrop"></div>
+      <div class="st-sysmenu-popup" role="menu" style="left:${Math.max(4, Math.min(rect.left, window.innerWidth - 180))}px;top:${Math.round(rect.bottom + 4)}px">
+        ${NEXTGEN_TAB_ORDER.map(
+          (t) =>
+            `<button type="button" class="st-sysmenu-item" role="menuitem" data-toggle-ngtab="${escapeHtml(t)}">${customVisibleNgTabs.has(t) ? '&#10003; ' : ''}${escapeHtml(t)}</button>`,
+        ).join('')}
+      </div>
+    `;
+    ribbonCtxLayer.hidden = false;
+    document.getElementById('st-ribctx-backdrop')?.addEventListener('click', () => closeRibbonCtxMenu());
+    ribbonCtxLayer.querySelectorAll<HTMLButtonElement>('[data-toggle-ngtab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const t = btn.dataset.toggleNgtab as NextGenTabName;
+        if (customVisibleNgTabs.has(t) && customVisibleNgTabs.size > 1) {
+          customVisibleNgTabs.delete(t);
+          if (activeNextGenTab === t) {
+            activeNextGenTab = Array.from(customVisibleNgTabs)[0];
+          }
+        } else {
+          customVisibleNgTabs.add(t);
+        }
+        closeRibbonCtxMenu();
+        if (state) {
+          renderRibbonTabs(state);
+          lastRibbonKey = '';
+          renderRibbon(state);
+        }
+      });
+    });
+  });
+
+  footerQueueBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    footerQueueOpen = !footerQueueOpen;
+    renderFooterQueuePopup();
+  });
+
+  startViewToggleEl?.querySelectorAll<HTMLButtonElement>('[data-start-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.startView === 'list' ? 'list' : 'grid';
+      startViewMode = mode;
+      try {
+        window.localStorage.setItem('rbx-start-view', mode);
+      } catch {
+        // ignore storage restrictions
+      }
+      startViewToggleEl.querySelectorAll<HTMLButtonElement>('[data-start-view]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.startView === mode);
+      });
+      startGrid.classList.toggle('is-list-view', mode === 'list');
+    });
+  });
+  startGrid.classList.toggle('is-list-view', startViewMode === 'list');
+  startViewToggleEl?.querySelectorAll<HTMLButtonElement>('[data-start-view]').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.startView === startViewMode);
+  });
+
+  propsTabbarEl?.querySelectorAll<HTMLButtonElement>('[data-props-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = (btn.dataset.propsTab || 'all') as 'all' | 'appearance' | 'data' | 'transform';
+      activePropsTab = tab;
+      propsTabbarEl.querySelectorAll<HTMLButtonElement>('[data-props-tab]').forEach((b) => {
+        const active = b.dataset.propsTab === tab;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      if (state) renderProperties(state, true);
+    });
   });
 
   helpBtn?.addEventListener('click', () => {
@@ -7849,28 +8370,45 @@ export function bootStudioWasmUi(): void {
   }
 
   function renderStartPage(st: StudioUiState): void {
+    const theme = currentThemeKey();
     const navItems = [
-      { id: 0, label: 'New', icon: imgIcon(ICON_MAP.startSidebar.new, 32) },
-      { id: 1, label: 'My Games', icon: imgIcon(ICON_MAP.startSidebar.myGames, 32) },
-      { id: 2, label: 'Recent', icon: imgIcon(ICON_MAP.startSidebar.recent, 32) },
-      { id: 3, label: 'Archive', icon: imgIcon(ICON_MAP.startSidebar.archive, 32) },
+      { id: 2, key: 'Recents', label: 'Recents' },
+      { id: 0, key: 'Home', label: 'Home' },
+      { id: 1, key: 'Experiences', label: 'Experiences' },
+      { id: 0, key: 'Templates', label: 'Templates', subtab: 0 },
+      { id: 3, key: 'Archive', label: 'Archive' },
     ];
-    startSidebar.innerHTML = navItems
-      .map(
-        (n) =>
-          `<button type="button" class="st-start-nav-btn${st.startNav === n.id ? ' is-active' : ''}" data-start-nav="${n.id}">${n.icon}<span>${n.label}</span></button>`,
-      )
-      .join('');
-    startSidebar.querySelectorAll('[data-start-nav]').forEach((el) => {
+    const logoSrc = getNextGenStartPageIcon('StudioLogo', theme, false) || ICON_MAP.startSidebar.new;
+    startSidebar.innerHTML = `
+      <div class="st-start-brand">
+        ${imgIcon(logoSrc, 24, 'st-start-brand-logo')}
+        <span class="st-start-brand-text">Roblox Studio</span>
+      </div>
+      <button type="button" class="st-start-new-btn" id="st-start-new-exp">+ New Experience</button>
+      <nav class="st-start-nav" aria-label="Start Page Navigation">
+        ${navItems
+          .map((n) => {
+            const active = n.key === 'Templates' ? st.startNav === 0 && st.startSubtab >= 0 : st.startNav === n.id && n.key !== 'Home';
+            const iconSrc = getNextGenStartPageIcon(n.key, theme, active) || (n.id === 1 ? ICON_MAP.startSidebar.myGames : n.id === 2 ? ICON_MAP.startSidebar.recent : n.id === 3 ? ICON_MAP.startSidebar.archive : ICON_MAP.startSidebar.new);
+            return `<button type="button" class="st-start-nav-btn${active ? ' is-active' : ''}" data-start-nav="${n.id}" data-start-key="${n.key}">${imgIcon(iconSrc, 20)}<span>${n.label}</span></button>`;
+          })
+          .join('')}
+      </nav>
+    `;
+    document.getElementById('st-start-new-exp')?.addEventListener('click', () => {
+      dispatchEvent(3, 0);
+      dispatchEvent(4, 0);
+    });
+    startSidebar.querySelectorAll<HTMLButtonElement>('[data-start-nav]').forEach((el) => {
       el.addEventListener('click', () => {
-        dispatchEvent(3, Number((el as HTMLElement).dataset.startNav || 0));
+        dispatchEvent(3, Number(el.dataset.startNav || 0));
       });
     });
 
-    const navLabel = navItems[st.startNav]?.label || 'New';
-    startTitle.textContent = navLabel;
+    const activeNav = navItems.find((n) => n.id === st.startNav && n.key !== 'Home') || navItems[1];
+    startTitle.textContent = activeNav?.label || 'Templates';
     if (startHeader) {
-      startHeader.hidden = st.startNav === 0;
+      startHeader.hidden = false;
     }
 
     if (st.startNav === 0) {
@@ -10660,6 +11198,9 @@ export function bootStudioWasmUi(): void {
     const selPartForKey = (st.parts || []).find((p) => p.id === st.selectedId);
     const ribbonKey = [
       st.activeTab,
+      activeNextGenTab,
+      ribbonDensity,
+      ribbonShowLabels ? 1 : 0,
       activeContextualTabId || '',
       st.gizmoTool,
       transformGizmoActive ? 1 : 0,
@@ -10711,7 +11252,91 @@ export function bootStudioWasmUi(): void {
 
     const wasmGroups = st.ribbonGroups?.[st.activeTab] || [];
     const tabName = (st.tabs?.[st.activeTab] || PRIMARY_RIBBON_TABS[st.activeTab] || 'HOME').toUpperCase();
-    ribbonBody.dataset.ribbonTab = activeCtxTab ? activeCtxTab.id : tabName;
+    ribbonBody.dataset.ribbonTab = activeCtxTab ? activeCtxTab.id : activeNextGenTab;
+    ribbonBody.dataset.density = ribbonDensity;
+    ribbonBody.dataset.showLabels = ribbonShowLabels ? '1' : '0';
+
+    if (!activeCtxTab) {
+      const controls: ReadonlyArray<NextGenRibbonControl> = NEXTGEN_RIBBON_TABS[activeNextGenTab] || NEXTGEN_RIBBON_TABS.Home;
+      const theme = currentThemeKey();
+      const iconSz = ribbonDensity === 'compact' ? 20 : 24;
+      const arrowImg = `<img class="st-split-caret-img" src="/studio-icons/dropdown_arrow_${theme}.png" width="8" height="8" alt="" draggable="false" />`;
+      const hasSel = (playMode && selectedLivePartId !== null) || st.selectedId >= 100;
+      const selPartNow = playMode && selectedLivePartId !== null
+        ? liveDynParts.find((p) => p.id === selectedLivePartId)
+        : (st.parts || []).find((p) => p.id === st.selectedId);
+      const isPartSel = Boolean(selPartNow);
+      const gizmoToolMap: Record<string, number> = {
+        advArrowToolAction: 0,
+        advTranslateAction: 1,
+        resizeAction: 2,
+        advRotateAction: 3,
+        Transform: 4,
+      };
+      const effGizmo = transformGizmoActive ? 4 : st.gizmoTool;
+
+      const ngHtml = controls
+        .map((c) => {
+          if (c.kind === 'separator') {
+            return `<div class="st-ng-sep" aria-hidden="true"></div>`;
+          }
+          if (c.kind === 'grid-controls') {
+            return `<div class="st-ng-grid-controls">
+              <label class="st-snap-row" title="Toggle rotate snap increment">
+                <input type="checkbox" class="st-snap-cb" data-snap-toggle="rotate" data-rib-action="toggleRotateGridAction" data-snap-verb="0"${snapRotateEnabled ? ' checked' : ''} />
+                <span class="st-snap-label">Rotate</span>
+                <input type="number" class="st-snap-num" id="setRotateIncrementAction" data-snap-step="rotate" data-rib-action="setRotateIncrementAction" data-snap-verb="0" min="0" max="360" step="1" value="${snapRotateStep}" aria-label="Rotate snap degrees" />
+                <span class="st-snap-unit">&deg;</span>
+              </label>
+              <label class="st-snap-row" title="Toggle move snap increment">
+                <input type="checkbox" class="st-snap-cb" data-snap-toggle="move" data-rib-action="toggleDragGridAction" data-snap-verb="0"${snapMoveEnabled ? ' checked' : ''} />
+                <span class="st-snap-label">Move</span>
+                <input type="number" class="st-snap-num" id="setDragGridIncrementAction" data-snap-step="move" data-rib-action="setDragGridIncrementAction" data-snap-verb="0" min="0" max="1000" step="0.25" value="${snapMoveStep}" aria-label="Move snap studs" />
+                <span class="st-snap-unit">Studs</span>
+              </label>
+            </div>`;
+          }
+          const act = c.action || c.id;
+          if (act === 'draggerMode') {
+            return `<div class="st-ng-dragger">
+              <select class="st-dragger-select" data-dragger-select="1" data-rib-action="draggerMode" aria-label="Dragger Mode" title="Dragger Mode">
+                <option value="geometric"${!draggerModePhysical ? ' selected' : ''}>Geometric</option>
+                <option value="physical"${draggerModePhysical ? ' selected' : ''}>Physical</option>
+              </select>
+              <label class="st-tool-check" title="Collisions"><input type="checkbox" data-tool-check="collisions" data-rib-action="toggleCollisionCheckAction" data-rib-verb="7"${collisionsEnabled ? ' checked' : ''} /><span>Collisions</span></label>
+            </div>`;
+          }
+          const iconSrc =
+            getNextGenRibbonIcon(c.iconKey, theme, ribbonDensity === 'compact' ? 'standard' : 'medium') ||
+            getNextGenRibbonIcon(act, theme, ribbonDensity === 'compact' ? 'standard' : 'medium') ||
+            ribbonIconUrl({ id: c.id, action: act, label: c.label, verb: 0, active: false }, 32);
+          const needsSel = c.enabledWhen === 'hasSelection' || c.enabledWhen === 'hasPartSelection' || c.enabledWhen === 'multiPartSelection';
+          const disabled = needsSel && (c.enabledWhen === 'hasPartSelection' ? !isPartSel : !hasSel);
+          const gIdx = gizmoToolMap[act];
+          const isActive =
+            (gIdx !== undefined && effGizmo === gIdx) ||
+            (act === 'luaToolboxAction' && toolboxOpen) ||
+            (act === 'toggleExplorerAction' && Boolean(st.docks?.explorer)) ||
+            (act === 'togglePropertiesAction' && Boolean(st.docks?.properties)) ||
+            (act === 'toggleOutputAction' && Boolean(st.docks?.output)) ||
+            (act === 'toggleTerrainToolsDockAction' && terrainEditorOpen) ||
+            (act === 'anchorAction' && Boolean(selPartNow?.anchored)) ||
+            (act === 'lockAction' && (lockModeActive || (st.selectedId >= 100 && lockedPartIds.has(st.selectedId)))) ||
+            (act === 'editPivotAction' && pivotEditActive) ||
+            (act === 'toggleAssetManagerAction' && activeUtilityDock === 'asset_manager');
+          const disAttr = disabled ? ' disabled aria-disabled="true"' : '';
+          const lblHtml = ribbonShowLabels ? `<span class="st-ng-btn-lbl">${escapeHtml(c.label)}</span>` : '';
+          const splitKey = resolveRibbonSplitMenuKey(act, c.menuKey || act);
+          const btnHtml = `<button type="button" class="st-ng-btn st-rib-btn${isActive ? ' is-active' : ''}" data-rib-verb="0" data-rib-label="${escapeHtml(c.label)}" data-rib-action="${escapeHtml(act)}" data-rib-id="${escapeHtml(c.id)}"${disAttr} title="${escapeHtml(c.label)}">${imgIcon(iconSrc, iconSz)}${lblHtml}</button>`;
+          if (c.kind === 'split' && splitKey && RIBBON_SPLIT_MENUS[splitKey]) {
+            return `<div class="st-ng-split" data-split-group="${splitKey}">${btnHtml}<button type="button" class="st-rib-play-caret st-ng-split-caret" data-split-menu="${splitKey}" data-split-verb="0" aria-haspopup="menu" aria-expanded="false" title="${escapeHtml(c.label)} options"${disAttr}>${arrowImg}</button></div>`;
+          }
+          return btnHtml;
+        })
+        .join('');
+
+      ribbonBody.innerHTML = `<div class="st-ng-ribbon-row">${ngHtml}</div>`;
+    } else {
     const regGroups = RIBBON_REGISTRY_BY_TAB[tabName];
     const wasmBtnByKey = new Map<string, StudioRibbonBtn>();
     for (const wg of wasmGroups) {
@@ -10805,6 +11430,7 @@ export function bootStudioWasmUi(): void {
           </div>`;
       })
       .join('');
+    }
 
     ribbonBody.querySelectorAll<HTMLInputElement>('.st-snap-cb').forEach((cb) => {
       cb.addEventListener('change', () => {
@@ -12946,11 +13572,37 @@ export function bootStudioWasmUi(): void {
 
     const headerSuffix = selectedIds.size > 1 ? ` (${selectedIds.size} selected)` : '';
     const themeKey = st.theme === 'dark' ? 'dark' : 'light';
-    const catsHtml = categories
+    if (propsTitlebarEl) {
+      const iconHtml = classSpriteHtml(className, selNode?.icon || '', 'st-props-tb-icon');
+      if (selectedIds.size > 1) {
+        propsTitlebarEl.innerHTML = `${iconHtml}<span class="st-props-tb-title">${selectedIds.size} selected</span>`;
+      } else if (selNode) {
+        propsTitlebarEl.innerHTML = `${iconHtml}<input type="text" class="st-props-tb-name" id="st-props-tb-name" value="${escapeHtml(selNode.name)}" aria-label="Selected instance name" /><span class="st-props-tb-cls">${escapeHtml(className)}</span>`;
+        const tbNameInp = document.getElementById('st-props-tb-name') as HTMLInputElement | null;
+        tbNameInp?.addEventListener('change', () => {
+          const nextName = tbNameInp.value.trim();
+          if (nextName && nextName !== selNode.name) {
+            dispatchEvent(16, selNode.id, nextName);
+          }
+        });
+      } else {
+        propsTitlebarEl.innerHTML = `<span class="st-props-tb-title">No selection</span>`;
+      }
+    }
+    const filteredCategories = categories.filter((cat) => {
+      if (activePropsTab === 'all') return true;
+      const cl = cat.toLowerCase();
+      if (activePropsTab === 'appearance') return cl.includes('appear') || cl.includes('light') || cl.includes('material') || cl.includes('color');
+      if (activePropsTab === 'data') return cl.includes('data') || cl.includes('behavior') || cl.includes('part') || cl.includes('collision') || cl.includes('physics');
+      if (activePropsTab === 'transform') return cl.includes('transform') || cl.includes('position') || cl.includes('cframe') || cl.includes('pivot') || cl.includes('data');
+      return true;
+    });
+    const visibleCategories = filteredCategories.length > 0 ? filteredCategories : categories;
+    const catsHtml = visibleCategories
       .map((cat) => {
         const collapsed = collapsedPropCats.has(cat);
         const rows = collapsed ? '' : (byCat.get(cat) || []).map(renderRow).join('');
-        return `<button type="button" class="st-prop-cat st-prop-cat-btn" data-prop-cat="${escapeHtml(cat)}"><img class="st-prop-twisty" src="/studio-icons/explorer_${collapsed ? 'collapsed' : 'expanded'}_${themeKey}.png" alt="" /><span>${escapeHtml(cat)}${cat === categories[0] ? escapeHtml(headerSuffix) : ''}</span></button>${rows}`;
+        return `<button type="button" class="st-prop-cat st-prop-cat-btn" data-prop-cat="${escapeHtml(cat)}"><img class="st-prop-twisty" src="/studio-icons/explorer_${collapsed ? 'collapsed' : 'expanded'}_${themeKey}.png" alt="" /><span>${escapeHtml(cat)}${cat === visibleCategories[0] ? escapeHtml(headerSuffix) : ''}</span></button>${rows}`;
       })
       .join('');
 
@@ -13847,7 +14499,19 @@ export function bootStudioWasmUi(): void {
     const redoBtn = qabEl.querySelector('[data-qab="redo"]') as HTMLButtonElement | null;
     const qabPlayBtn = qabEl.querySelector('[data-qab="play"]') as HTMLButtonElement | null;
     const qabStopBtn = qabEl.querySelector('[data-qab="stop"]') as HTMLButtonElement | null;
+    const qabPauseBtn = qabEl.querySelector('[data-qab="pause"]') as HTMLButtonElement | null;
     const running = isSimulationRunning(st);
+    if (mezTestModeSel && mezTestModeSel.value !== selectedPlayMode) {
+      mezTestModeSel.value = selectedPlayMode;
+    }
+    if (mezCtxBtn) {
+      mezCtxBtn.textContent = playContextMode;
+      mezCtxBtn.disabled = !running;
+    }
+    if (qabPauseBtn) {
+      qabPauseBtn.disabled = !running || playState === 'paused';
+      qabPauseBtn.setAttribute('aria-disabled', qabPauseBtn.disabled ? 'true' : 'false');
+    }
     if (undoBtn) undoBtn.disabled = !(st.canUndo || propUndoStack.length > 0 || (playMode && liveUndoStack.length > 0));
     if (redoBtn) redoBtn.disabled = !(st.canRedo || propRedoStack.length > 0 || (playMode && liveRedoStack.length > 0));
     const qabPlayMenuBtn = qabEl.querySelector('[data-qab="play-menu"]') as HTMLButtonElement | null;
@@ -15205,6 +15869,12 @@ export function bootStudioWasmUi(): void {
     } else if (cmd === 'play-menu') {
       ev.stopPropagation();
       openRibbonSplitMenu('playGameActionGroup', btn);
+    } else if (cmd === 'pause') {
+      if (!running) return;
+      togglePlayPause();
+    } else if (cmd === 'sim-context') {
+      getRibbonDispatchContext().togglePlaySimContext?.();
+      if (mezCtxBtn) mezCtxBtn.textContent = playContextMode;
     } else if (cmd === 'stop') {
       if (!running) return;
       stopPlayViewport();
@@ -16659,6 +17329,25 @@ export function bootStudioWasmUi(): void {
       }
     }
 
+    // Alt+1..6: Switch Next Gen ribbon tabs
+    if (ev.altKey && !mod && !ev.shiftKey && !isEditable && state && state.screen === 1) {
+      const altTabMatch = /^Digit([1-6])$/.exec(ev.code);
+      const altTabIdx = altTabMatch
+        ? Number(altTabMatch[1]) - 1
+        : /^[1-6]$/.test(ev.key)
+          ? Number(ev.key) - 1
+          : -1;
+      if (altTabIdx >= 0 && altTabIdx < NEXTGEN_TAB_ORDER.length) {
+        ev.preventDefault();
+        activeContextualTabId = null;
+        activeNextGenTab = NEXTGEN_TAB_ORDER[altTabIdx];
+        renderRibbonTabs(state);
+        lastRibbonKey = '';
+        renderRibbon(state);
+        return;
+      }
+    }
+
     // Ctrl+1..5: Select, Move, Scale, Rotate, Transform
     if (mod && !ev.altKey && !ev.shiftKey && !isEditable && state && state.screen === 1) {
       const toolMatch = /^Digit([1-5])$/.exec(ev.code);
@@ -16983,11 +17672,15 @@ export function bootStudioWasmUi(): void {
     exp.rbx_studio_wasm_init();
     bootMs = Math.round(performance.now() - t0);
     try {
-      if (window.localStorage.getItem('rbx-theme') === 'dark') {
-        document.documentElement.dataset.studioTheme = 'dark';
-        document.documentElement.style.colorScheme = 'dark';
-        exp.rbx_studio_wasm_ui_event(12, 1, writeScratchString('dark'));
-        exp.rbx_studio_wasm_ui_event(22, 0, writeScratchString('darkTheme=true'));
+      const storedTheme = window.localStorage.getItem('rbx-theme');
+      const initDark = storedTheme !== 'light';
+      const themeName = initDark ? 'dark' : 'light';
+      document.documentElement.dataset.studioTheme = themeName;
+      document.documentElement.style.colorScheme = themeName;
+      exp.rbx_studio_wasm_ui_event(12, initDark ? 1 : 0, writeScratchString(themeName));
+      exp.rbx_studio_wasm_ui_event(22, 0, writeScratchString(`darkTheme=${initDark ? 'true' : 'false'}`));
+      if (ribbonCollapsedPref) {
+        setRibbonMinimized(true);
       }
     } catch {
       // ignore storage restrictions

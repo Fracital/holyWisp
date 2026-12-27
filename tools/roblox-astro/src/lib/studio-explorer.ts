@@ -11,13 +11,15 @@
 //   Add button: button.st-exp-add-btn[data-exp-add]
 //   Properties: #st-properties-body
 
+import { getNextGenClassIcon } from './studio-nextgen-icons';
+
 export const EXPLORER_TREE_SELECTOR = '#st-explorer-tree';
 export const EXPLORER_ROW_CLASS = 'st-exp-row';
 export const EXPLORER_SELECTED_CLASS = 'is-selected';
 export const EXPLORER_DROP_TARGET_CLASS = 'is-drop-target';
 export const EXPLORER_DRAGGING_CLASS = 'is-dragging';
-export const EXPLORER_ROW_HEIGHT_PX = 22;
-export const EXPLORER_INDENT_PX = 14;
+export const EXPLORER_ROW_HEIGHT_PX = 20;
+export const EXPLORER_INDENT_PX = 12;
 export const EXPLORER_BASE_PAD_PX = 6;
 export const PROPERTIES_BODY_SELECTOR = '#st-properties-body';
 
@@ -182,6 +184,7 @@ function createRowElement(
       ? `${EXPLORER_ROW_CLASS}${spec.selected ? ` ${EXPLORER_SELECTED_CLASS}` : ''}`
       : `${EXPLORER_ROW_CLASS} st-exp-row-live${spec.selected ? ` ${EXPLORER_SELECTED_CLASS}` : ''}`;
   row.style.paddingLeft = `${spec.depth * EXPLORER_INDENT_PX + EXPLORER_BASE_PAD_PX}px`;
+  row.style.height = `${EXPLORER_ROW_HEIGHT_PX}px`;
 
   if (spec.kind === 'exp') {
     row.dataset.expId = String(spec.id);
@@ -217,13 +220,34 @@ function createRowElement(
     tpl.innerHTML = renderClassIconHtml(spec.className, spec.icon, 'st-exp-icon').trim();
     const iconEl = tpl.content.firstElementChild;
     if (iconEl) {
+      if (iconEl instanceof HTMLElement) {
+        iconEl.style.width = '16px';
+        iconEl.style.height = '16px';
+      }
       row.appendChild(iconEl);
     }
   } else {
-    const iconEl = document.createElement('span');
-    iconEl.className = 'st-exp-icon';
-    iconEl.dataset.className = spec.className;
-    row.appendChild(iconEl);
+    const nextGenSrc = getNextGenClassIcon(spec.className, spec.themeKey === 'dark' ? 'dark' : 'light');
+    if (nextGenSrc) {
+      const iconImg = document.createElement('img');
+      iconImg.className = 'st-exp-icon';
+      iconImg.src = nextGenSrc;
+      iconImg.alt = '';
+      iconImg.width = 16;
+      iconImg.height = 16;
+      iconImg.style.width = '16px';
+      iconImg.style.height = '16px';
+      iconImg.draggable = false;
+      iconImg.dataset.className = spec.className;
+      row.appendChild(iconImg);
+    } else {
+      const iconEl = document.createElement('span');
+      iconEl.className = 'st-exp-icon';
+      iconEl.style.width = '16px';
+      iconEl.style.height = '16px';
+      iconEl.dataset.className = spec.className;
+      row.appendChild(iconEl);
+    }
   }
 
   // Name
@@ -302,14 +326,48 @@ function patchRowElement(
     }
   }
 
-  // Patch class icon if className or icon changed
-  if (prev.className !== next.className || prev.icon !== next.icon) {
+  // Patch class icon if className, icon, or fallback theme changed
+  if (
+    prev.className !== next.className ||
+    prev.icon !== next.icon ||
+    (!renderClassIconHtml && prev.themeKey !== next.themeKey)
+  ) {
     const oldIcon = el.querySelector('.st-exp-icon');
-    if (oldIcon && renderClassIconHtml) {
-      const tpl = document.createElement('template');
-      tpl.innerHTML = renderClassIconHtml(next.className, next.icon, 'st-exp-icon').trim();
-      const newIcon = tpl.content.firstElementChild;
-      if (newIcon) oldIcon.replaceWith(newIcon);
+    if (oldIcon) {
+      if (renderClassIconHtml) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = renderClassIconHtml(next.className, next.icon, 'st-exp-icon').trim();
+        const newIcon = tpl.content.firstElementChild;
+        if (newIcon) {
+          if (newIcon instanceof HTMLElement) {
+            newIcon.style.width = '16px';
+            newIcon.style.height = '16px';
+          }
+          oldIcon.replaceWith(newIcon);
+        }
+      } else {
+        const nextGenSrc = getNextGenClassIcon(next.className, next.themeKey === 'dark' ? 'dark' : 'light');
+        if (nextGenSrc) {
+          const iconImg = document.createElement('img');
+          iconImg.className = 'st-exp-icon';
+          iconImg.src = nextGenSrc;
+          iconImg.alt = '';
+          iconImg.width = 16;
+          iconImg.height = 16;
+          iconImg.style.width = '16px';
+          iconImg.style.height = '16px';
+          iconImg.draggable = false;
+          iconImg.dataset.className = next.className;
+          oldIcon.replaceWith(iconImg);
+        } else {
+          const iconEl = document.createElement('span');
+          iconEl.className = 'st-exp-icon';
+          iconEl.style.width = '16px';
+          iconEl.style.height = '16px';
+          iconEl.dataset.className = next.className;
+          oldIcon.replaceWith(iconEl);
+        }
+      }
     }
   }
 

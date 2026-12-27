@@ -2281,3 +2281,138 @@ export function dispatchRibbonItem(idOrAction: string, ctx: StudioRibbonDispatch
   item.action(ctx);
   return true;
 }
+
+/* ======================= 0.751 NEXT GEN RIBBON ======================= */
+
+export const NEXTGEN_TAB_ORDER = ['Home', 'Model', 'Avatar', 'UI', 'Script', 'Plugins'] as const;
+
+export type NextGenTabName = (typeof NEXTGEN_TAB_ORDER)[number];
+
+export interface NextGenRibbonControl {
+  id: string;
+  label: string;
+  iconKey: string;
+  kind: 'button' | 'split' | 'toggle' | 'separator' | 'grid-controls';
+  action?: string;
+  enabledWhen?: StudioRibbonEnabledWhen;
+  menuKey?: string;
+}
+
+export const NEXTGEN_RIBBON_TABS: Record<NextGenTabName, ReadonlyArray<NextGenRibbonControl>> = {
+  Home: [
+    { id: 'ng-home-select', label: 'Select', iconKey: 'Select', kind: 'split', action: 'advArrowToolAction', menuKey: 'select' },
+    { id: 'ng-home-move', label: 'Move', iconKey: 'Move', kind: 'button', action: 'advTranslateAction' },
+    { id: 'ng-home-scale', label: 'Scale', iconKey: 'Scale', kind: 'button', action: 'resizeAction' },
+    { id: 'ng-home-rotate', label: 'Rotate', iconKey: 'Rotate', kind: 'button', action: 'advRotateAction' },
+    { id: 'ng-home-transform', label: 'Transform', iconKey: 'Transform', kind: 'button', action: 'Transform' },
+    { id: 'ng-home-sep-1', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-home-dragger-mode', label: 'Dragger Mode', iconKey: 'DraggerMode', kind: 'split', action: 'draggerMode', menuKey: 'draggerMode' },
+    { id: 'ng-home-grid', label: 'Snap to Grid', iconKey: 'SnapToGrid', kind: 'grid-controls' },
+    { id: 'ng-home-sep-2', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-home-part', label: 'Part', iconKey: 'Part', kind: 'split', action: 'placePartAction', menuKey: 'part' },
+    { id: 'ng-home-terrain', label: 'Terrain', iconKey: 'Terrain', kind: 'button', action: 'toggleTerrainToolsDockAction' },
+    { id: 'ng-home-character', label: 'Character', iconKey: 'Character', kind: 'button', action: 'rigBuilderAction' },
+    { id: 'ng-home-gui', label: 'GUI', iconKey: 'GUI', kind: 'split', action: 'toggleUIMenuAction', menuKey: 'gui' },
+    { id: 'ng-home-script', label: 'Script', iconKey: 'Script', kind: 'split', action: 'insertScriptAction', menuKey: 'script' },
+    { id: 'ng-home-mesh-importer', label: 'Import 3D', iconKey: 'MeshImporter', kind: 'button', action: 'meshImporterAction' },
+    { id: 'ng-home-sep-3', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-home-material', label: 'Material', iconKey: 'Material', kind: 'split', action: 'materialManagerAction', enabledWhen: 'hasSelection', menuKey: 'material' },
+    { id: 'ng-home-color', label: 'Color', iconKey: 'Color', kind: 'split', action: 'actionColorSelector', enabledWhen: 'hasPartSelection', menuKey: 'color' },
+    { id: 'ng-home-group', label: 'Group', iconKey: 'Group', kind: 'split', action: 'groupSelectionAction', enabledWhen: 'hasSelection', menuKey: 'group' },
+    { id: 'ng-home-lock', label: 'Lock', iconKey: 'Lock', kind: 'split', action: 'lockAction', enabledWhen: 'hasPartSelection', menuKey: 'lock' },
+    { id: 'ng-home-anchor', label: 'Anchor', iconKey: 'Anchor', kind: 'toggle', action: 'anchorAction', enabledWhen: 'hasPartSelection' },
+    { id: 'ng-home-sep-4', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-home-explorer', label: 'Explorer', iconKey: 'Explorer', kind: 'toggle', action: 'toggleExplorerAction' },
+    { id: 'ng-home-properties', label: 'Properties', iconKey: 'Properties', kind: 'toggle', action: 'togglePropertiesAction' },
+    { id: 'ng-home-toolbox', label: 'Toolbox', iconKey: 'Toolbox', kind: 'toggle', action: 'luaToolboxAction' },
+    { id: 'ng-home-asset-manager', label: 'Asset Manager', iconKey: 'AssetManager', kind: 'toggle', action: 'toggleAssetManagerAction' },
+  ],
+  Model: [
+    { id: 'ng-model-select', label: 'Select', iconKey: 'Select', kind: 'split', action: 'advArrowToolAction', menuKey: 'select' },
+    { id: 'ng-model-move', label: 'Move', iconKey: 'Move', kind: 'button', action: 'advTranslateAction' },
+    { id: 'ng-model-scale', label: 'Scale', iconKey: 'Scale', kind: 'button', action: 'resizeAction' },
+    { id: 'ng-model-rotate', label: 'Rotate', iconKey: 'Rotate', kind: 'button', action: 'advRotateAction' },
+    { id: 'ng-model-transform', label: 'Transform', iconKey: 'Transform', kind: 'button', action: 'Transform' },
+    { id: 'ng-model-sep-1', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-model-dragger-mode', label: 'Dragger Mode', iconKey: 'DraggerMode', kind: 'split', action: 'draggerMode', menuKey: 'draggerMode' },
+    { id: 'ng-model-grid', label: 'Snap to Grid', iconKey: 'SnapToGrid', kind: 'grid-controls' },
+    { id: 'ng-model-sep-2', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-model-pivot', label: 'Edit Pivot', iconKey: 'Pivot', kind: 'toggle', action: 'editPivotAction', enabledWhen: 'hasSelection' },
+    { id: 'ng-model-reset-pivot', label: 'Reset Pivot', iconKey: 'ResetPivot', kind: 'button', action: 'resetPivotAction', enabledWhen: 'hasSelection' },
+    { id: 'ng-model-sep-3', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-model-part', label: 'Part', iconKey: 'Part', kind: 'split', action: 'placePartAction', menuKey: 'part' },
+    { id: 'ng-model-effect', label: 'Effect', iconKey: 'Effect', kind: 'split', action: 'insertEffectAction', menuKey: 'effect' },
+    { id: 'ng-model-sep-4', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-model-attachment', label: 'Attachment', iconKey: 'Attachment', kind: 'button', action: 'createAttachmentAction' },
+    { id: 'ng-model-constraint', label: 'Constraint', iconKey: 'Constraint', kind: 'split', action: 'createConstraintAction', menuKey: 'constraint' },
+    { id: 'ng-model-weld', label: 'Weld', iconKey: 'Weld', kind: 'button', action: 'createWeldAction', enabledWhen: 'multiPartSelection' },
+    { id: 'ng-model-sep-5', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-model-material', label: 'Material', iconKey: 'Material', kind: 'split', action: 'materialManagerAction', enabledWhen: 'hasSelection', menuKey: 'material' },
+    { id: 'ng-model-color', label: 'Color', iconKey: 'Color', kind: 'split', action: 'actionColorSelector', enabledWhen: 'hasPartSelection', menuKey: 'color' },
+    { id: 'ng-model-group', label: 'Group', iconKey: 'Group', kind: 'split', action: 'groupSelectionAction', enabledWhen: 'hasSelection', menuKey: 'group' },
+    { id: 'ng-model-lock', label: 'Lock', iconKey: 'Lock', kind: 'split', action: 'lockAction', enabledWhen: 'hasPartSelection', menuKey: 'lock' },
+    { id: 'ng-model-anchor', label: 'Anchor', iconKey: 'Anchor', kind: 'toggle', action: 'anchorAction', enabledWhen: 'hasPartSelection' },
+    { id: 'ng-model-sep-6', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-model-align', label: 'Align', iconKey: 'Align', kind: 'button', action: 'alignToolAction', enabledWhen: 'multiPartSelection' },
+    { id: 'ng-model-sep-7', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-model-union', label: 'Union', iconKey: 'Union', kind: 'button', action: 'unionSelectionAction', enabledWhen: 'multiPartSelection' },
+    { id: 'ng-model-intersect', label: 'Intersect', iconKey: 'Intersect', kind: 'button', action: 'intersectSelectionAction', enabledWhen: 'multiPartSelection' },
+    { id: 'ng-model-separate', label: 'Separate', iconKey: 'Separate', kind: 'button', action: 'separateSelectionAction', enabledWhen: 'hasUnionSelection' },
+    { id: 'ng-model-negate', label: 'Negate', iconKey: 'Negate', kind: 'button', action: 'negateSelectionAction', enabledWhen: 'hasPartSelection' },
+  ],
+  Avatar: [
+    { id: 'ng-avatar-select', label: 'Select', iconKey: 'Select', kind: 'split', action: 'advArrowToolAction', menuKey: 'select' },
+    { id: 'ng-avatar-move', label: 'Move', iconKey: 'Move', kind: 'button', action: 'advTranslateAction' },
+    { id: 'ng-avatar-scale', label: 'Scale', iconKey: 'Scale', kind: 'button', action: 'resizeAction' },
+    { id: 'ng-avatar-rotate', label: 'Rotate', iconKey: 'Rotate', kind: 'button', action: 'advRotateAction' },
+    { id: 'ng-avatar-transform', label: 'Transform', iconKey: 'Transform', kind: 'button', action: 'Transform' },
+    { id: 'ng-avatar-sep-1', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-avatar-dragger-mode', label: 'Dragger Mode', iconKey: 'DraggerMode', kind: 'split', action: 'draggerMode', menuKey: 'draggerMode' },
+    { id: 'ng-avatar-grid', label: 'Snap to Grid', iconKey: 'SnapToGrid', kind: 'grid-controls' },
+    { id: 'ng-avatar-sep-2', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-avatar-settings', label: 'Avatar Settings', iconKey: 'AvatarSettings', kind: 'button', action: 'luaGameSettingsAction' },
+    { id: 'ng-avatar-sep-3', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-avatar-character', label: 'Character', iconKey: 'Character', kind: 'button', action: 'rigBuilderAction' },
+    { id: 'ng-avatar-setup', label: 'Setup', iconKey: 'Setup', kind: 'button', action: 'avatarSetupAction' },
+    { id: 'ng-avatar-clothing', label: 'Clothing', iconKey: 'Clothing', kind: 'button', action: 'layeredClothingEditorAction' },
+    { id: 'ng-avatar-sep-4', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-avatar-animation', label: 'Animation', iconKey: 'Animation', kind: 'button', action: 'animationEditorAction' },
+  ],
+  UI: [
+    { id: 'ng-ui-gui', label: 'GUI', iconKey: 'GUI', kind: 'split', action: 'toggleUIMenuAction', menuKey: 'gui' },
+    { id: 'ng-ui-frame', label: 'Frame', iconKey: 'Frame', kind: 'split', action: 'insertFrameAction', menuKey: 'uiFrame' },
+    { id: 'ng-ui-label', label: 'Label', iconKey: 'Label', kind: 'split', action: 'insertTextLabelAction', menuKey: 'uiLabel' },
+    { id: 'ng-ui-input', label: 'Input', iconKey: 'Input', kind: 'split', action: 'insertTextButtonAction', menuKey: 'uiInput' },
+    { id: 'ng-ui-appearance', label: 'Appearance', iconKey: 'Appearance', kind: 'split', action: 'insertUiAppearanceAction', menuKey: 'uiAppearance' },
+    { id: 'ng-ui-layout', label: 'Layout', iconKey: 'Layout', kind: 'split', action: 'insertUiLayoutAction', menuKey: 'uiLayout' },
+    { id: 'ng-ui-constraint', label: 'Constraint', iconKey: 'Constraint', kind: 'split', action: 'insertUiConstraintAction', menuKey: 'uiConstraint' },
+    { id: 'ng-ui-sep-1', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-ui-style-editor', label: 'Style Editor', iconKey: 'StyleEditor', kind: 'toggle', action: 'styleEditorAction' },
+  ],
+  Script: [
+    { id: 'ng-script-back', label: 'Back', iconKey: 'Back', kind: 'button', action: 'scriptNavigateBackAction' },
+    { id: 'ng-script-forward', label: 'Forward', iconKey: 'Forward', kind: 'button', action: 'scriptNavigateForwardAction' },
+    { id: 'ng-script-sep-1', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-script-script', label: 'Script', iconKey: 'Script', kind: 'split', action: 'insertScriptAction', menuKey: 'script' },
+    { id: 'ng-script-sep-2', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-script-format', label: 'Format', iconKey: 'Format', kind: 'split', action: 'formatDocumentAction', menuKey: 'format' },
+    { id: 'ng-script-find', label: 'Find', iconKey: 'Find', kind: 'split', action: 'findInScriptsAction', menuKey: 'find' },
+    { id: 'ng-script-line', label: 'Go to Line', iconKey: 'Line', kind: 'button', action: 'goToLineAction' },
+    { id: 'ng-script-sep-3', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-script-command-bar', label: 'Command Bar', iconKey: 'CommandBar', kind: 'toggle', action: 'toggleCommandBarAction' },
+    { id: 'ng-script-output', label: 'Output', iconKey: 'Output', kind: 'toggle', action: 'toggleOutputAction' },
+    { id: 'ng-script-sep-4', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-script-breakpoints', label: 'Breakpoints', iconKey: 'Breakpoints', kind: 'toggle', action: 'toggleBreakpointsAction' },
+    { id: 'ng-script-call-stack', label: 'Call Stack', iconKey: 'CallStack', kind: 'toggle', action: 'toggleCallStackAction' },
+    { id: 'ng-script-watch', label: 'Watch', iconKey: 'Watch', kind: 'toggle', action: 'toggleWatchAction' },
+    { id: 'ng-script-sep-5', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-script-analysis', label: 'Analysis', iconKey: 'Analysis', kind: 'toggle', action: 'toggleScriptAnalysisAction' },
+    { id: 'ng-script-performance', label: 'Performance', iconKey: 'Performance', kind: 'toggle', action: 'togglePerformanceAction' },
+  ],
+  Plugins: [
+    { id: 'ng-plugins-manage', label: 'Manage Plugins', iconKey: 'ManagePlugins', kind: 'button', action: 'managePluginsAction' },
+    { id: 'ng-plugins-folder', label: 'Plugins Folder', iconKey: 'PluginsFolder', kind: 'button', action: 'openPluginsFolderAction' },
+    { id: 'ng-plugins-sep-1', label: '', iconKey: '', kind: 'separator' },
+    { id: 'ng-plugins-slot', label: 'Installed Plugins', iconKey: 'Plugins', kind: 'button', action: 'pluginsSlotAction', menuKey: 'plugins' },
+  ],
+};

@@ -1,5 +1,5 @@
-/* Roblox Studio 0.578 Qtitan QMenu, context menus, command bar, toolbox, and game settings styles.
- * Matches real Roblox Studio 0.578 Qtitan QMenu geometry and Light/Dark themes pixel-for-pixel.
+/* Roblox Studio 0.751 Foundation menus, context menus, command bar, toolbox, and settings styles.
+ * Defaults to Foundation Dark; Light theme applies via html[data-studio-theme="light"] or [data-theme="light"].
  */
 
 .stm-root {
@@ -7,10 +7,10 @@
   inset: 0;
   pointer-events: none;
   z-index: 9000;
-  font-family: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
+  font-family: var(--st-font, 'Builder Sans', 'BuilderSans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
   font-size: 12px;
   line-height: 1.35;
-  color: var(--st-menu-fg, #000000);
+  color: var(--st-menu-fg, #F7F7F8);
 }
 
 /* ============================================================================
@@ -35,16 +35,14 @@
   max-width: 320px;
   max-height: calc(100vh - 16px);
   overflow-y: auto;
-  background: var(--st-acrylic-bg, rgba(249, 249, 249, 0.92));
-  -webkit-backdrop-filter: blur(30px) saturate(150%);
-  backdrop-filter: blur(30px) saturate(150%);
-  color: var(--st-menu-fg, #000000);
-  border: 1px solid var(--st-acrylic-border, rgba(0, 0, 0, 0.08));
+  background: var(--st-surface-200, #202227);
+  color: var(--st-menu-fg, #F7F7F8);
+  border: 1px solid var(--st-elevated, #353741);
   border-radius: 8px;
-  box-shadow: var(--st-acrylic-shadow, 0 8px 20px rgba(0, 0, 0, 0.14));
+  box-shadow: var(--st-menu-shadow, 0 10px 28px rgba(0, 0, 0, 0.52));
   padding: 4px;
   z-index: 9100;
-  font-family: var(--st-font, 'Segoe UI Variable', 'Segoe UI', 'Source Sans Pro', Arial, sans-serif);
+  font-family: var(--st-font, 'Builder Sans', 'BuilderSans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
   font-size: 12px;
   line-height: 22px;
   user-select: none;
@@ -59,16 +57,16 @@
   overflow: hidden;
 }
 
-html[data-studio-theme="dark"] .stm-menu,
-html[data-studio-theme="dark"] .st-ctx-menu,
-html[data-studio-theme="dark"] .st-ctx-submenu,
-[data-theme="dark"] .stm-menu,
-[data-theme="dark"] .st-ctx-menu,
-[data-theme="dark"] .st-ctx-submenu {
-  background: var(--st-acrylic-bg, rgba(46, 46, 46, 0.92));
-  color: #cccccc;
-  border-color: var(--st-acrylic-border, rgba(255, 255, 255, 0.09));
-  box-shadow: var(--st-acrylic-shadow, 0 10px 28px rgba(0, 0, 0, 0.44));
+html[data-studio-theme="light"] .stm-menu,
+html[data-studio-theme="light"] .st-ctx-menu,
+html[data-studio-theme="light"] .st-ctx-submenu,
+[data-theme="light"] .stm-menu,
+[data-theme="light"] .st-ctx-menu,
+[data-theme="light"] .st-ctx-submenu {
+  background: var(--st-surface-200, #FFFFFF);
+  color: var(--st-text-standard, #121215);
+  border-color: var(--st-divider-soft, rgba(0, 0, 0, 0.12));
+  box-shadow: var(--st-menu-shadow, 0 8px 24px rgba(0, 0, 0, 0.14));
 }
 
 .stm-menu-header {
@@ -142,15 +140,15 @@ html[data-studio-theme="dark"] .st-ctx-sep,
 .stm-menu-item,
 .st-ctx-item {
   width: 100%;
-  min-height: 22px;
-  height: 22px;
+  min-height: 24px;
+  height: 24px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
-  color: #000000;
+  color: var(--st-menu-fg, #F7F7F8);
   font-family: inherit;
   font-size: 12px;
-  line-height: 22px;
+  line-height: 24px;
   text-align: left;
   padding: 0 10px 0 4px;
   display: flex;
@@ -162,11 +160,11 @@ html[data-studio-theme="dark"] .st-ctx-sep,
   box-sizing: border-box;
 }
 
-html[data-studio-theme="dark"] .stm-menu-item,
-html[data-studio-theme="dark"] .st-ctx-item,
-[data-theme="dark"] .stm-menu-item,
-[data-theme="dark"] .st-ctx-item {
-  color: #cccccc;
+html[data-studio-theme="light"] .stm-menu-item,
+html[data-studio-theme="light"] .st-ctx-item,
+[data-theme="light"] .stm-menu-item,
+[data-theme="light"] .st-ctx-item {
+  color: var(--st-text-standard, #121215);
 }
 
 .stm-menu-item:hover:not(:disabled),
@@ -175,25 +173,25 @@ html[data-studio-theme="dark"] .st-ctx-item,
 .st-ctx-item:hover:not(:disabled),
 .st-ctx-item.is-active:not(:disabled),
 .st-ctx-item:focus-visible:not(:disabled) {
-  background: #f5f5f5;
-  color: #000000;
+  background: var(--st-hover-overlay, rgba(187, 194, 209, 0.08));
+  color: var(--st-text-emphasis, #F7F7F8);
   outline: none;
 }
 
-html[data-studio-theme="dark"] .stm-menu-item:hover:not(:disabled),
-html[data-studio-theme="dark"] .stm-menu-item.is-active:not(:disabled),
-html[data-studio-theme="dark"] .stm-menu-item:focus-visible:not(:disabled),
-html[data-studio-theme="dark"] .st-ctx-item:hover:not(:disabled),
-html[data-studio-theme="dark"] .st-ctx-item.is-active:not(:disabled),
-html[data-studio-theme="dark"] .st-ctx-item:focus-visible:not(:disabled),
-[data-theme="dark"] .stm-menu-item:hover:not(:disabled),
-[data-theme="dark"] .stm-menu-item.is-active:not(:disabled),
-[data-theme="dark"] .stm-menu-item:focus-visible:not(:disabled),
-[data-theme="dark"] .st-ctx-item:hover:not(:disabled),
-[data-theme="dark"] .st-ctx-item.is-active:not(:disabled),
-[data-theme="dark"] .st-ctx-item:focus-visible:not(:disabled) {
-  background: #424242;
-  color: #ffffff;
+html[data-studio-theme="light"] .stm-menu-item:hover:not(:disabled),
+html[data-studio-theme="light"] .stm-menu-item.is-active:not(:disabled),
+html[data-studio-theme="light"] .stm-menu-item:focus-visible:not(:disabled),
+html[data-studio-theme="light"] .st-ctx-item:hover:not(:disabled),
+html[data-studio-theme="light"] .st-ctx-item.is-active:not(:disabled),
+html[data-studio-theme="light"] .st-ctx-item:focus-visible:not(:disabled),
+[data-theme="light"] .stm-menu-item:hover:not(:disabled),
+[data-theme="light"] .stm-menu-item.is-active:not(:disabled),
+[data-theme="light"] .stm-menu-item:focus-visible:not(:disabled),
+[data-theme="light"] .st-ctx-item:hover:not(:disabled),
+[data-theme="light"] .st-ctx-item.is-active:not(:disabled),
+[data-theme="light"] .st-ctx-item:focus-visible:not(:disabled) {
+  background: var(--st-hover-overlay, rgba(0, 0, 0, 0.05));
+  color: var(--st-text-emphasis, #202227);
 }
 
 .stm-menu-item:disabled,

@@ -1,35 +1,35 @@
-/* Roblox Studio Ribbon Stylesheet
+/* Roblox Studio 0.751 Foundation Ribbon Stylesheet
  * Reuses --st-* theme variables from studio-ui-shell.css with self-contained fallbacks.
- * Supports Light and Dark themes via html[data-studio-theme] or .sr-root[data-theme].
+ * Defaults to Foundation Dark; Light theme applies via html[data-studio-theme="light"] or .sr-root[data-theme="light"].
  */
 
 .sr-root {
-  --sr-font: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
-  --sr-tabstrip-bg: var(--st-tabstrip-bg, #f5f5f5);
-  --sr-ribbon-bg: var(--st-ribbon-bg, #ffffff);
-  --sr-ribbon-border: var(--st-ribbon-border, #d8d8d8);
-  --sr-file-bg: var(--st-file-bg, #92b5ef);
-  --sr-file-hover: var(--st-file-hover, #7aa5e8);
-  --sr-file-fg: var(--st-file-fg, #1b2230);
-  --sr-tab-active-bg: var(--st-tab-active-bg, #ffffff);
-  --sr-tab-active-fg: var(--st-tab-active-fg, #2b579a);
-  --sr-tab-inactive-bg: var(--st-tab-inactive-bg, #f5f5f5);
-  --sr-tab-inactive-fg: var(--st-tab-inactive-fg, #1f1f1f);
-  --sr-tab-hover-bg: var(--st-tab-hover-bg, #e7e7e7);
-  --sr-fg: var(--st-fg, #1f1f1f);
-  --sr-muted: var(--st-muted, #61656b);
-  --sr-btn-hover: var(--st-btn-hover, #e5f1fb);
-  --sr-btn-active-bg: var(--st-btn-active-bg, #cfe4fa);
-  --sr-btn-active-border: var(--st-btn-active-border, #2b579a);
-  --sr-btn-active-fg: var(--st-btn-active-fg, #0f2238);
-  --sr-group-label-fg: var(--st-group-label-fg, #6a6a6a);
-  --sr-group-sep: var(--st-group-sep, #d8d8d8);
-  --sr-badge-bg: rgba(0, 0, 0, 0.05);
-  --sr-badge-border: var(--st-ribbon-border, #d8d8d8);
-  --sr-play-dot: #2ea043;
-  --sr-pause-dot: #d29922;
+  --sr-font: var(--st-font, 'Builder Sans', 'BuilderSans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
+  --sr-tabstrip-bg: var(--st-surface-200, #202227);
+  --sr-ribbon-bg: var(--st-surface-100, #191A1F);
+  --sr-ribbon-border: var(--st-divider-soft, rgba(255, 255, 255, 0.12));
+  --sr-file-bg: var(--st-surface-200, #202227);
+  --sr-file-hover: var(--st-hover-overlay, rgba(187, 194, 209, 0.08));
+  --sr-file-fg: var(--st-text-standard, #F7F7F8);
+  --sr-tab-active-bg: var(--st-active-pill, #2E2E38);
+  --sr-tab-active-fg: var(--st-text-emphasis, #F7F7F8);
+  --sr-tab-inactive-bg: transparent;
+  --sr-tab-inactive-fg: var(--st-text-secondary, #BCBEC8);
+  --sr-tab-hover-bg: var(--st-hover-overlay, rgba(187, 194, 209, 0.08));
+  --sr-fg: var(--st-text-standard, #F7F7F8);
+  --sr-muted: var(--st-text-secondary, #BCBEC8);
+  --sr-btn-hover: var(--st-hover-overlay, rgba(187, 194, 209, 0.08));
+  --sr-btn-active-bg: var(--st-active-pill, #2E2E38);
+  --sr-btn-active-border: var(--st-input-focus, #3C64FA);
+  --sr-btn-active-fg: var(--st-text-emphasis, #F7F7F8);
+  --sr-group-label-fg: var(--st-text-secondary, #BCBEC8);
+  --sr-group-sep: var(--st-divider-soft, rgba(255, 255, 255, 0.12));
+  --sr-badge-bg: rgba(187, 194, 209, 0.08);
+  --sr-badge-border: rgba(255, 255, 255, 0.12);
+  --sr-play-dot: #1DB16A;
+  --sr-pause-dot: #F2BA2A;
 
-  color-scheme: light;
+  color-scheme: dark;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -48,32 +48,32 @@
   box-sizing: border-box;
 }
 
-html[data-studio-theme="dark"] .sr-root,
-.sr-root[data-theme="dark"] {
-  --sr-tabstrip-bg: var(--st-tabstrip-bg, #252525);
-  --sr-ribbon-bg: var(--st-ribbon-bg, #2e2e2e);
-  --sr-ribbon-border: var(--st-ribbon-border, #3c3c3c);
-  --sr-file-bg: var(--st-file-bg, #252525);
-  --sr-file-hover: var(--st-file-hover, #3c3c3c);
-  --sr-file-fg: var(--st-file-fg, #f0f0f0);
-  --sr-tab-active-bg: var(--st-tab-active-bg, #2e2e2e);
-  --sr-tab-active-fg: var(--st-tab-active-fg, #f0f0f0);
-  --sr-tab-inactive-bg: var(--st-tab-inactive-bg, #252525);
-  --sr-tab-inactive-fg: var(--st-tab-inactive-fg, #b8b8b8);
-  --sr-tab-hover-bg: var(--st-tab-hover-bg, #3c3c3c);
-  --sr-fg: var(--st-fg, #e0e0e0);
-  --sr-muted: var(--st-muted, #a8a8a8);
-  --sr-btn-hover: var(--st-btn-hover, #3c3c3c);
-  --sr-btn-active-bg: var(--st-btn-active-bg, #1d4b73);
-  --sr-btn-active-border: var(--st-btn-active-border, #35b5ff);
-  --sr-btn-active-fg: var(--st-btn-active-fg, #ffffff);
-  --sr-group-label-fg: var(--st-group-label-fg, #a8a8a8);
-  --sr-group-sep: var(--st-group-sep, #3c3c3c);
-  --sr-badge-bg: rgba(255, 255, 255, 0.06);
-  --sr-badge-border: var(--st-ribbon-border, #3c3c3c);
-  --sr-play-dot: #3fb950;
-  --sr-pause-dot: #e3b341;
-  color-scheme: dark;
+html[data-studio-theme="light"] .sr-root,
+.sr-root[data-theme="light"] {
+  --sr-tabstrip-bg: var(--st-surface-200, #FFFFFF);
+  --sr-ribbon-bg: var(--st-surface-100, #FFFFFF);
+  --sr-ribbon-border: var(--st-divider-soft, rgba(0, 0, 0, 0.12));
+  --sr-file-bg: var(--st-surface-200, #FFFFFF);
+  --sr-file-hover: var(--st-hover-overlay, rgba(0, 0, 0, 0.05));
+  --sr-file-fg: var(--st-text-standard, #121215);
+  --sr-tab-active-bg: var(--st-surface-300, #EEEFF1);
+  --sr-tab-active-fg: var(--st-text-emphasis, #202227);
+  --sr-tab-inactive-bg: transparent;
+  --sr-tab-inactive-fg: var(--st-text-secondary, #696A6D);
+  --sr-tab-hover-bg: var(--st-hover-overlay, rgba(0, 0, 0, 0.05));
+  --sr-fg: var(--st-text-standard, #121215);
+  --sr-muted: var(--st-text-muted, #696A6D);
+  --sr-btn-hover: var(--st-hover-overlay, rgba(0, 0, 0, 0.05));
+  --sr-btn-active-bg: var(--st-selected-table, #D0DAFE);
+  --sr-btn-active-border: var(--st-input-focus, #3C64FA);
+  --sr-btn-active-fg: var(--st-text-emphasis, #202227);
+  --sr-group-label-fg: var(--st-text-muted, #696A6D);
+  --sr-group-sep: var(--st-divider-soft, rgba(0, 0, 0, 0.12));
+  --sr-badge-bg: rgba(0, 0, 0, 0.05);
+  --sr-badge-border: rgba(0, 0, 0, 0.12);
+  --sr-play-dot: #01854B;
+  --sr-pause-dot: #AE800B;
+  color-scheme: light;
 }
 
 /* ============================================================
@@ -339,9 +339,9 @@ html[data-studio-theme="dark"] .sr-root,
   min-width: 44px;
   max-width: 82px;
   height: 68px;
-  padding: 3px 5px 1px;
+  padding: 3px 6px 2px;
   border: 1px solid transparent;
-  border-radius: 2px;
+  border-radius: 6px;
   background: transparent;
   color: var(--sr-fg);
   font-family: inherit;
@@ -349,7 +349,7 @@ html[data-studio-theme="dark"] .sr-root,
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: center;
   gap: 2px;
   font-size: 10.5px;
   line-height: 1.1;
@@ -387,9 +387,9 @@ html[data-studio-theme="dark"] .sr-root,
 
 .sr-btn-small {
   height: 22px;
-  padding: 0 5px 0 3px;
+  padding: 0 6px 0 4px;
   border: 1px solid transparent;
-  border-radius: 2px;
+  border-radius: 6px;
   background: transparent;
   color: var(--sr-fg);
   font-family: inherit;
@@ -462,4 +462,57 @@ html[data-studio-theme="dark"] .sr-sprite-16,
 .sr-btn-large .sr-sprite-16 {
   transform: scale(1.5);
   margin: 6px;
+}
+
+/* 0.751 Next Gen Ribbon standalone compatibility helpers */
+.sr-root.is-nextgen .sr-body {
+  flex: 0 0 74px;
+  height: 74px;
+  padding: 4px 8px;
+  align-items: center;
+  gap: 4px;
+}
+
+.sr-root.is-nextgen[data-ribbon-density="compact"] .sr-body {
+  flex: 0 0 58px;
+  height: 58px;
+}
+
+.sr-root.is-nextgen[data-ribbon-labels="hidden"] .sr-body {
+  flex: 0 0 40px;
+  height: 40px;
+}
+
+.sr-root.is-nextgen[data-ribbon-labels="hidden"] .sr-btn-large span,
+.sr-root.is-nextgen[data-ribbon-labels="hidden"] .sr-btn-small span {
+  display: none;
+}
+
+.sr-root.is-nextgen[data-ribbon-collapsed="true"] .sr-body {
+  flex: 0 0 0px;
+  height: 0;
+  padding: 0;
+  border-bottom: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+.sr-root.is-nextgen .sr-group-label {
+  display: none;
+}
+
+.sr-root.is-nextgen .sr-tab {
+  height: 24px;
+  border: 0;
+  border-radius: 24px;
+  text-transform: none;
+  letter-spacing: 0;
+  padding: 0 12px;
+}
+
+.sr-root.is-nextgen .sr-tab[aria-selected="true"] {
+  border: 0;
+  margin-bottom: 0;
+  height: 24px;
+  font-weight: 600;
 }

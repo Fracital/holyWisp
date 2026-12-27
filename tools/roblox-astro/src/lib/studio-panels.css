@@ -1,43 +1,43 @@
-/* Studio panels stylesheet (Explorer, Properties, Script Editor, Output)
- * Uses Studio 0.578 theme tokens from studio-ui-shell.css with light/dark support.
+/* Studio 0.751 Foundation panels stylesheet (Explorer, Properties, Script Editor, Output)
+ * Defaults to Foundation Dark; Light theme applies via html[data-studio-theme="light"] or .sp-root[data-theme="light"].
  */
 
 .sp-root {
-  --sp-bg: var(--st-dock-bg, #ffffff);
-  --sp-title-bg: var(--st-dock-title-bg, #f5f5f5);
-  --sp-title-border: var(--st-dock-title-border, #d8d8d8);
-  --sp-title-fg: var(--st-dock-title-fg, #1e1e1e);
-  --sp-border: var(--st-ribbon-border, #d8d8d8);
-  --sp-row-alt: var(--st-dock-row-alt, #f5f5f5);
-  --sp-row-hover: var(--st-dock-row-hover, #e8f1fc);
-  --sp-row-sel: var(--st-dock-row-sel, #cce2ff);
-  --sp-row-sel-fg: var(--st-dock-row-sel-fg, #000000);
-  --sp-fg: var(--st-fg, #1f1f1f);
-  --sp-muted: var(--st-muted, #61656b);
-  --sp-input-bg: var(--st-input-bg, #ffffff);
-  --sp-input-border: var(--st-input-border, #d8d8d8);
-  --sp-input-focus: var(--st-input-focus, #008bea);
-  --sp-btn-hover: var(--st-btn-hover, #e5f1fb);
-  --sp-accent: var(--st-collab-bg, #008bea);
-  --sp-accent-fg: var(--st-collab-fg, #ffffff);
-  --sp-font: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
+  --sp-bg: var(--st-surface-100, #191A1F);
+  --sp-title-bg: var(--st-surface-200, #202227);
+  --sp-title-border: var(--st-divider, #121215);
+  --sp-title-fg: var(--st-text-emphasis, #F7F7F8);
+  --sp-border: var(--st-divider-soft, rgba(255, 255, 255, 0.12));
+  --sp-row-alt: var(--st-dock-row-alt, #1F2026);
+  --sp-row-hover: var(--st-hover-overlay, rgba(187, 194, 209, 0.08));
+  --sp-row-sel: var(--st-selected-explorer, #005CB5);
+  --sp-row-sel-fg: #F7F7F8;
+  --sp-fg: var(--st-text-standard, #F7F7F8);
+  --sp-muted: var(--st-text-secondary, #BCBEC8);
+  --sp-input-bg: var(--st-input-bg, #282931);
+  --sp-input-border: var(--st-elevated, #353741);
+  --sp-input-focus: var(--st-input-focus, #3C64FA);
+  --sp-btn-hover: var(--st-hover-overlay, rgba(187, 194, 209, 0.08));
+  --sp-accent: var(--st-primary, #335FFF);
+  --sp-accent-fg: #F7F7F8;
+  --sp-font: var(--st-font, 'Builder Sans', 'BuilderSans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
   --sp-mono: var(--st-mono, 'Cascadia Mono', 'Consolas', 'Courier New', monospace);
-  --sp-editor-bg: #ffffff;
-  --sp-editor-gutter-bg: #f5f5f5;
-  --sp-editor-line-hi: rgba(0, 139, 234, 0.11);
-  --sp-warn-fg: #9a5b00;
-  --sp-warn-bg: rgba(245, 166, 35, 0.12);
-  --sp-err-fg: #c62828;
-  --sp-err-bg: rgba(211, 47, 47, 0.11);
-  --sp-info-fg: #0066b8;
-  --sp-badge-src-bg: #e3f2fd;
-  --sp-badge-src-fg: #0b5a9d;
-  --sp-badge-src-border: #90caf9;
-  --sp-badge-bin-bg: #fff3e0;
-  --sp-badge-bin-fg: #9a4a00;
-  --sp-badge-bin-border: #ffcc80;
+  --sp-editor-bg: #191A1F;
+  --sp-editor-gutter-bg: #202227;
+  --sp-editor-line-hi: rgba(51, 95, 255, 0.18);
+  --sp-warn-fg: #F2BA2A;
+  --sp-warn-bg: rgba(242, 186, 42, 0.14);
+  --sp-err-fg: #E75750;
+  --sp-err-bg: rgba(231, 87, 80, 0.16);
+  --sp-info-fg: #528BFF;
+  --sp-badge-src-bg: #13235D;
+  --sp-badge-src-fg: #8FB2FF;
+  --sp-badge-src-border: #335FFF;
+  --sp-badge-bin-bg: #3D2B10;
+  --sp-badge-bin-fg: #F2BA2A;
+  --sp-badge-bin-border: #8A6514;
 
-  color-scheme: light;
+  color-scheme: dark;
   display: grid;
   grid-template-columns: minmax(360px, 1fr) minmax(290px, 360px);
   grid-template-rows: minmax(0, 1fr);
@@ -54,38 +54,40 @@
   overflow: hidden;
 }
 
-html[data-studio-theme="dark"] .sp-root,
-.sp-root[data-theme="dark"] {
-  --sp-bg: var(--st-dock-bg, #2e2e2e);
-  --sp-title-bg: var(--st-dock-title-bg, #252525);
-  --sp-title-border: var(--st-dock-title-border, #3c3c3c);
-  --sp-title-fg: var(--st-dock-title-fg, #e0e0e0);
-  --sp-border: var(--st-ribbon-border, #3c3c3c);
-  --sp-row-alt: var(--st-dock-row-alt, #252525);
-  --sp-row-hover: var(--st-dock-row-hover, #3c3c3c);
-  --sp-row-sel: var(--st-dock-row-sel, #0b5a9d);
-  --sp-row-sel-fg: var(--st-dock-row-sel-fg, #ffffff);
-  --sp-fg: var(--st-fg, #e0e0e0);
-  --sp-muted: var(--st-muted, #a8a8a8);
-  --sp-input-bg: var(--st-input-bg, #252525);
-  --sp-input-border: var(--st-input-border, #3c3c3c);
-  --sp-input-focus: var(--st-input-focus, #35b5ff);
-  --sp-btn-hover: var(--st-btn-hover, #3c3c3c);
-  --sp-editor-bg: #252525;
-  --sp-editor-gutter-bg: #2e2e2e;
-  --sp-editor-line-hi: rgba(53, 181, 255, 0.14);
-  --sp-warn-fg: #ffbe5c;
-  --sp-warn-bg: rgba(255, 190, 92, 0.13);
-  --sp-err-fg: #ff7a7a;
-  --sp-err-bg: rgba(255, 122, 122, 0.14);
-  --sp-info-fg: #72c0ff;
-  --sp-badge-src-bg: #12344d;
-  --sp-badge-src-fg: #7cc7ff;
-  --sp-badge-src-border: #1e5f8f;
-  --sp-badge-bin-bg: #472d0b;
-  --sp-badge-bin-fg: #ffca7a;
-  --sp-badge-bin-border: #8a5614;
-  color-scheme: dark;
+html[data-studio-theme="light"] .sp-root,
+.sp-root[data-theme="light"] {
+  --sp-bg: var(--st-surface-100, #FFFFFF);
+  --sp-title-bg: var(--st-elevated, #E6E7EA);
+  --sp-title-border: var(--st-divider, #BCBEC8);
+  --sp-title-fg: var(--st-text-emphasis, #202227);
+  --sp-border: var(--st-divider-soft, rgba(0, 0, 0, 0.12));
+  --sp-row-alt: #F7F7F8;
+  --sp-row-hover: rgba(0, 0, 0, 0.05);
+  --sp-row-sel: var(--st-selected-explorer, #5A95DF);
+  --sp-row-sel-fg: #FFFFFF;
+  --sp-fg: var(--st-text-standard, #121215);
+  --sp-muted: var(--st-text-muted, #696A6D);
+  --sp-input-bg: var(--st-input-bg, #EEEFF1);
+  --sp-input-border: rgba(0, 0, 0, 0.12);
+  --sp-input-focus: var(--st-input-focus, #3C64FA);
+  --sp-btn-hover: rgba(0, 0, 0, 0.05);
+  --sp-accent: var(--st-primary, #335FFF);
+  --sp-accent-fg: #FFFFFF;
+  --sp-editor-bg: #FFFFFF;
+  --sp-editor-gutter-bg: #F7F7F8;
+  --sp-editor-line-hi: rgba(51, 95, 255, 0.1);
+  --sp-warn-fg: #AE800B;
+  --sp-warn-bg: rgba(174, 128, 11, 0.12);
+  --sp-err-fg: #A41109;
+  --sp-err-bg: rgba(164, 17, 9, 0.1);
+  --sp-info-fg: #005CB5;
+  --sp-badge-src-bg: #D0DAFE;
+  --sp-badge-src-fg: #002DD6;
+  --sp-badge-src-border: #5A95DF;
+  --sp-badge-bin-bg: #FFF3E0;
+  --sp-badge-bin-fg: #AE800B;
+  --sp-badge-bin-border: #F2BA2A;
+  color-scheme: light;
 }
 
 .sp-root *,
@@ -133,8 +135,8 @@ html[data-studio-theme="dark"] .sp-root,
 }
 
 .sp-panel-header {
-  flex: 0 0 24px;
-  height: 24px;
+  flex: 0 0 28px;
+  height: 28px;
   padding: 0 8px;
   display: flex;
   align-items: center;
@@ -143,8 +145,8 @@ html[data-studio-theme="dark"] .sp-root,
   background: var(--sp-title-bg);
   border-bottom: 1px solid var(--sp-title-border);
   color: var(--sp-title-fg);
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   user-select: none;
 }
 
@@ -183,9 +185,9 @@ html[data-studio-theme="dark"] .sp-root,
   flex: 1 1 auto;
   min-width: 60px;
   height: 22px;
-  padding: 0 6px;
+  padding: 0 8px;
   border: 1px solid var(--sp-input-border);
-  border-radius: 2px;
+  border-radius: 6px;
   background: var(--sp-input-bg);
   color: var(--sp-fg);
   font-family: inherit;
@@ -274,7 +276,9 @@ html[data-studio-theme="dark"] .sp-root,
 
 .sp-exp-row {
   height: 20px;
+  margin: 0 4px;
   padding-right: 8px;
+  border-radius: 6px;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -403,7 +407,7 @@ html[data-studio-theme="dark"] .sp-root,
 }
 
 .sp-prop-group-hdr {
-  height: 22px;
+  height: 24px;
   padding: 0 8px;
   display: flex;
   align-items: center;
@@ -411,7 +415,7 @@ html[data-studio-theme="dark"] .sp-root,
   background: var(--sp-title-bg);
   border-bottom: 1px solid var(--sp-border);
   color: var(--sp-title-fg);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   user-select: none;
@@ -537,9 +541,30 @@ html[data-studio-theme="dark"] .sp-root,
 }
 
 .sp-prop-vec-axis {
+  width: 14px;
+  height: 16px;
+  border-radius: 3px;
   font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
   color: var(--sp-muted);
-  flex: 0 0 auto;
+  flex: 0 0 14px;
+}
+
+.sp-prop-vec-axis.is-x {
+  background: var(--st-axis-x, #DF281F);
+  color: #FFFFFF;
+}
+
+.sp-prop-vec-axis.is-y {
+  background: var(--st-axis-y, #39C582);
+  color: #FFFFFF;
+}
+
+.sp-prop-vec-axis.is-z {
+  background: var(--st-axis-z, #2F7AC6);
+  color: #FFFFFF;
 }
 
 .sp-prop-vec-input {
