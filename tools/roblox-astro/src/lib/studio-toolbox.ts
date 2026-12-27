@@ -1,5 +1,5 @@
-/* Roblox Studio 0.578 Authentic Toolbox Component
- * Grounded in BuiltInPlugins/Toolbox and StudioContent/textures/StudioToolbox/.
+/* Roblox Studio 0.751 Toolbox Component
+ * Grounded in BuiltInPlugins/Toolbox/Src/Util/Constants.luac.s and StudioContent/textures/StudioToolbox/.
  * Pure TypeScript + scoped CSS using --st-* theme variables from studio-ui-shell.css.
  */
 
@@ -197,8 +197,8 @@ html[data-studio-theme="dark"] .st-tb-root {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 0 6px;
+  gap: 3px;
+  padding: 0 8px;
   margin: 0;
   font-family: inherit;
   font-size: 11.5px;
@@ -261,21 +261,21 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-tabbtn.is-active {
 }
 
 .st-tb-root .st-tb-header {
-  flex: 0 0 42px;
-  height: 42px;
-  padding: 0 8px;
+  flex: 0 0 43px;
+  height: 43px;
+  padding: 0 9px;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   background: var(--tb-bg);
   border-bottom: 1px solid var(--tb-border);
 }
 
 .st-tb-root .st-tb-cat {
   flex: 0 0 auto;
-  min-width: 82px;
-  max-width: 120px;
-  height: 28px;
+  min-width: 80px;
+  max-width: 125px;
+  height: 25px;
   padding: 0 8px;
   border: 1px solid var(--tb-border);
   border-radius: 6px;
@@ -315,7 +315,7 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-sort {
   position: relative;
   flex: 1 1 auto;
   min-width: 0;
-  height: 28px;
+  height: 25px;
   display: flex;
   align-items: center;
   border: 1px solid var(--tb-border);
@@ -476,7 +476,7 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-searchbox {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 8px;
+  padding: 6px;
   container-type: inline-size;
   scrollbar-width: thin;
   scrollbar-color: rgba(128, 128, 128, 0.38) transparent;
@@ -502,9 +502,9 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-searchbox {
 
 .st-tb-root .st-tb-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-  column-gap: 8px;
-  row-gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(68px, 1fr));
+  column-gap: 6px;
+  row-gap: 14px;
 }
 
 .st-tb-root .st-tb-card {
@@ -512,9 +512,9 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-searchbox {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 5px;
+  padding: 4px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 5px;
   background: transparent;
   color: var(--tb-fg);
   text-align: left;
@@ -608,22 +608,12 @@ html[data-studio-theme="dark"] .st-tb-hover-preview-img.is-fallback {
   min-width: 0;
 }
 
-.st-tb-root .st-tb-verified {
+.st-tb-root .st-tb-verified-img {
   flex: 0 0 12px;
   width: 12px;
   height: 12px;
-  display: inline-block;
-  background-color: #335FFF;
-  -webkit-mask-repeat: no-repeat;
-  mask-repeat: no-repeat;
-  -webkit-mask-position: center;
-  mask-position: center;
-  -webkit-mask-size: contain;
-  mask-size: contain;
-}
-
-html[data-studio-theme="dark"] .st-tb-root .st-tb-verified {
-  background-color: #528BFF;
+  display: block;
+  object-fit: contain;
 }
 
 .st-tb-root .st-tb-endorsed {
@@ -633,18 +623,21 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-verified {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
-  background: #335FFF;
-  color: #FFFFFF;
-  border: 1.5px solid var(--tb-bg);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
+  background: rgba(24, 25, 30, 0.72);
+  border: 0;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
   pointer-events: none;
   z-index: 2;
+}
+
+.st-tb-root .st-tb-endorsed img {
+  width: 13px;
+  height: 13px;
+  display: block;
+  object-fit: contain;
 }
 
 .st-tb-root .st-tb-endorsed-inline {
@@ -655,12 +648,15 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-verified {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #335FFF;
-  color: #FFFFFF;
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 1;
+  background: rgba(24, 25, 30, 0.72);
   margin-left: 2px;
+}
+
+.st-tb-root .st-tb-endorsed-inline img {
+  width: 10px;
+  height: 10px;
+  display: block;
+  object-fit: contain;
 }
 
 .st-tb-root .st-tb-pagination {
@@ -708,19 +704,19 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-verified {
 
 .st-tb-root .st-tb-vote-bar {
   width: 100%;
-  height: 4px;
+  height: 5px;
   border-radius: 2px;
-  background: #e27676;
+  background: #ce645b;
   overflow: hidden;
 }
 
 html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
-  background: rgba(226, 118, 118, 0.7);
+  background: #ce645b;
 }
 
 .st-tb-root .st-tb-vote-fill {
   height: 100%;
-  background: #02b757;
+  background: #52a846;
   border-radius: 2px 0 0 2px;
 }
 
@@ -745,8 +741,8 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
 }
 
 .st-tb-root .st-tb-thumb-glyph {
-  width: 9px;
-  height: 10px;
+  width: 10px;
+  height: 13px;
   display: inline-block;
   background-color: currentColor;
   -webkit-mask-repeat: no-repeat;
@@ -857,8 +853,6 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
 /* Drag ghost element attached briefly to document.body for setDragImage() */
 .st-tb-drag-ghost {
   position: fixed;
-  left: -9999px;
-  top: -9999px;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -872,6 +866,11 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
   font-family: 'Builder Sans', var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
   pointer-events: none;
   z-index: 2147483647;
+}
+
+.st-tb-drag-ghost.is-native-ghost {
+  left: -9999px;
+  top: -9999px;
 }
 
 html[data-studio-theme="dark"] .st-tb-drag-ghost {
@@ -1367,6 +1366,37 @@ export function clearToolboxAssetCaches(): void {
   failedThumbUrls.clear();
 }
 
+function currentToolboxTheme(): 'light' | 'dark' {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.studioTheme === 'dark') {
+    return 'dark';
+  }
+  return 'light';
+}
+
+function inlineFallbackDataUri(theme: 'light' | 'dark'): string {
+  const stroke = theme === 'dark' ? '%23D5D7DD' : '%23494D5A';
+  return `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 24 24' fill='none' stroke='${stroke}' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'><path d='M21 8.5l-9-5-9 5 9 5 9-5z'/><path d='M3 8.5v7l9 5 9-5v-7'/><path d='M12 13.5v7'/></svg>`;
+}
+
+function applyThumbFallback(imgEl: HTMLImageElement, fallbackSrc?: string): void {
+  const origUrl = imgEl.dataset.tbThumbUrl;
+  if (origUrl) failedThumbUrls.add(origUrl);
+  const fb = imgEl.dataset.tbFallback || fallbackSrc || '';
+  if (fb && !imgEl.dataset.tbTriedFallback) {
+    imgEl.dataset.tbTriedFallback = '1';
+    imgEl.src = fb;
+    imgEl.classList.add('is-fallback');
+    imgEl.dataset.tbFallbackKind = 'cat';
+    return;
+  }
+  const dataUri = inlineFallbackDataUri(currentToolboxTheme());
+  if (imgEl.dataset.tbFallbackKind !== 'inline') {
+    imgEl.dataset.tbFallbackKind = 'inline';
+    imgEl.src = dataUri;
+    imgEl.classList.add('is-fallback');
+  }
+}
+
 function fallbackIconForCategory(cat: ToolboxCategory): string {
   if (cat === 'audio') return '/studio-icons/shared_audio.png';
   if (cat === 'plugins') return '/studio-icons/ribbon_manageplugins_32.png';
@@ -1809,7 +1839,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
 
   function createDragGhost(item: ToolboxItem, sourceEl: HTMLElement): HTMLElement {
     const ghost = document.createElement('div');
-    ghost.className = 'st-tb-drag-ghost';
+    ghost.className = 'st-tb-drag-ghost is-native-ghost';
     const existingImg = sourceEl.querySelector<HTMLImageElement>('.st-tb-thumb-wrap img');
     const rawThumb = rewriteToolboxThumbUrl(item.thumbnailUrl);
     const usableThumb = rawThumb && !failedThumbUrls.has(rawThumb) ? rawThumb : '';
@@ -2088,8 +2118,8 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
                 <div class="st-tb-audio-name">${escapeHtml(it.name)}</div>
                 <div class="st-tb-creator-row">
                   <span class="st-tb-creator-name">${escapeHtml(creator)}${pctLabel}</span>
-                  ${it.creatorVerified ? `<span class="st-tb-verified" title="Verified Creator" style="${maskStyle(STUDIO_ICONS.verified)}"></span>` : ''}
-                  ${it.isEndorsed ? `<span class="st-tb-endorsed-inline" data-tb-endorsed="1" title="Endorsed" aria-label="Endorsed">&#9733;</span>` : ''}
+                  ${it.creatorVerified ? `<img class="st-tb-verified-img" src="/studio-icons/nextgen/toolbox/verified-badge-sm-2x.png" alt="Verified" width="12" height="12" />` : ''}
+                  ${it.isEndorsed ? `<span class="st-tb-endorsed-inline" data-tb-endorsed="1" title="Endorsed" aria-label="Endorsed"><img src="/studio-icons/nextgen/toolbox/ico_favorite@2x.png" alt="" width="10" height="10" /></span>` : ''}
                 </div>
               </div>
               <button type="button" class="st-tb-audio-insert" data-tb-audio-insert="${idx}">Insert</button>
@@ -2106,10 +2136,10 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
           const thumbUrl = rawThumbUrl && !failedThumbUrls.has(rawThumbUrl) ? rawThumbUrl : '';
           const itemFallback = fallbackIconForCategory(it.category || activeCategory);
           const thumbHtml = thumbUrl
-            ? `<img src="${escapeHtml(thumbUrl)}" alt="" loading="eager" decoding="async" draggable="false" data-tb-thumb-url="${escapeHtml(thumbUrl)}" data-tb-fallback="${escapeHtml(itemFallback)}" />`
-            : `<img src="${escapeHtml(itemFallback || fallbackSrc)}" alt="" draggable="false" class="is-fallback" />`;
+            ? `<img src="${escapeHtml(thumbUrl)}" alt="" loading="eager" decoding="sync" draggable="false" data-tb-thumb-url="${escapeHtml(thumbUrl)}" data-tb-fallback="${escapeHtml(itemFallback)}" />`
+            : `<img src="${escapeHtml(itemFallback || fallbackSrc)}" alt="" loading="eager" decoding="sync" draggable="false" class="is-fallback" data-tb-fallback="${escapeHtml(itemFallback || fallbackSrc)}" data-tb-tried-fallback="1" data-tb-fallback-kind="cat" />`;
           const endorsedHtml = it.isEndorsed
-            ? `<span class="st-tb-endorsed" data-tb-endorsed="1" title="Endorsed" aria-label="Endorsed">&#9733;</span>`
+            ? `<span class="st-tb-endorsed" data-tb-endorsed="1" title="Endorsed" aria-label="Endorsed"><img src="/studio-icons/nextgen/toolbox/ico_favorite@2x.png" alt="" width="13" height="13" /></span>`
             : '';
           return `
             <div class="st-tb-card" role="button" tabindex="0" draggable="${opts.onPointerDrag && !isAudioView ? 'false' : 'true'}" data-tb-idx="${idx}" title="${escapeHtml(it.name)} by ${escapeHtml(creator)} - Click or drag into viewport to insert">
@@ -2117,7 +2147,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
               <div class="st-tb-title">${escapeHtml(it.name)}</div>
               <div class="st-tb-creator-row">
                 <span class="st-tb-creator-name">${escapeHtml(creator)}</span>
-                ${it.creatorVerified ? `<span class="st-tb-verified" title="Verified Creator" style="${maskStyle(STUDIO_ICONS.verified)}"></span>` : ''}
+                ${it.creatorVerified ? `<img class="st-tb-verified-img" src="/studio-icons/nextgen/toolbox/verified-badge-sm-2x.png" alt="Verified" width="12" height="12" />` : ''}
               </div>
               ${renderVoteBarHtml(it)}
             </div>
@@ -2126,18 +2156,17 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
         .join('')}</div>`;
 
       scrollEl.querySelectorAll<HTMLImageElement>('img[data-tb-fallback]').forEach((imgEl) => {
-        const applyFallback = () => {
-          const origUrl = imgEl.dataset.tbThumbUrl;
-          if (origUrl) failedThumbUrls.add(origUrl);
-          const fb = imgEl.dataset.tbFallback || fallbackSrc;
-          if (imgEl.src.endsWith(fb)) return;
-          imgEl.src = fb;
-          imgEl.classList.add('is-fallback');
-        };
-        imgEl.addEventListener('error', applyFallback);
         if (imgEl.complete && imgEl.naturalWidth === 0) {
-          applyFallback();
+          applyThumbFallback(imgEl, fallbackSrc);
         }
+      });
+      queueMicrotask(() => {
+        if (destroyed) return;
+        scrollEl.querySelectorAll<HTMLImageElement>('img[data-tb-fallback]').forEach((imgEl) => {
+          if (imgEl.complete && imgEl.naturalWidth === 0) {
+            applyThumbFallback(imgEl, fallbackSrc);
+          }
+        });
       });
     }
 
@@ -2608,6 +2637,33 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     void loadTabItems();
   };
 
+  const onThumbError = (ev: Event): void => {
+    const target = ev.target;
+    if (!(target instanceof HTMLImageElement)) return;
+    if (!target.hasAttribute('data-tb-fallback')) return;
+    applyThumbFallback(target, fallbackIconForCategory(activeCategory));
+  };
+
+  const themeObserver =
+    typeof MutationObserver !== 'undefined' && typeof document !== 'undefined'
+      ? new MutationObserver(() => {
+          if (destroyed) return;
+          const nextUri = inlineFallbackDataUri(currentToolboxTheme());
+          scrollEl.querySelectorAll<HTMLImageElement>('img[data-tb-fallback]').forEach((imgEl) => {
+            if (imgEl.dataset.tbFallbackKind === 'inline') {
+              imgEl.src = nextUri;
+            } else if (imgEl.complete && imgEl.naturalWidth === 0) {
+              applyThumbFallback(imgEl, fallbackIconForCategory(activeCategory));
+            }
+          });
+        })
+      : null;
+  themeObserver?.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-studio-theme'],
+  });
+
+  scrollEl.addEventListener('error', onThumbError, true);
   root.addEventListener('contextmenu', onContextMenu);
   tabBarEl.addEventListener('click', onTabClick);
   catSelectEl.addEventListener('change', onCatChange);
@@ -2671,6 +2727,8 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       }
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       if (liveAbort) liveAbort.abort();
+      themeObserver?.disconnect();
+      scrollEl.removeEventListener('error', onThumbError, true);
       root.removeEventListener('contextmenu', onContextMenu);
       tabBarEl.removeEventListener('click', onTabClick);
       catSelectEl.removeEventListener('change', onCatChange);

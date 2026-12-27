@@ -3057,7 +3057,38 @@ export function createStudioWebGLViewport(
     { key: 'ft', target: SKY_FACE_TARGETS.ft, file: '/studio-textures/sky512_ft.jpg?v=2' },
   ];
   const initSkyGen = skyGen;
-  let loadedSkyFaces = 0;
+  const initSkyImages = new Map<keyof StudioSkyboxFacesSpec, HTMLImageElement>();
+  const uploadCubemapIfComplete = (
+    images: Map<keyof StudioSkyboxFacesSpec, TexImageSource>,
+  ): boolean => {
+    if (images.size !== 6) return false;
+    let refW = 0;
+    let refH = 0;
+    for (const f of skyFaces) {
+      const src = images.get(f.key);
+      if (!src) return false;
+      const w = (src as { width?: number }).width || 0;
+      const h = (src as { height?: number }).height || 0;
+      if (w <= 0 || h <= 0 || w !== h) return false;
+      if (refW === 0) {
+        refW = w;
+        refH = h;
+      } else if (w !== refW || h !== refH) {
+        return false;
+      }
+    }
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
+    for (const f of skyFaces) {
+      const src = images.get(f.key)!;
+      gl.texImage2D(f.target, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    }
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    return true;
+  };
   skyInflight += skyFaces.length;
   for (const f of skyFaces) {
     gl.texImage2D(f.target, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([140, 185, 230, 255]));
@@ -3067,10 +3098,8 @@ export function createStudioWebGLViewport(
     img.onload = () => {
       skyInflight = Math.max(0, skyInflight - 1);
       if (destroyed || initSkyGen !== skyGen) return;
-      gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
-      gl.texImage2D(f.target, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-      loadedSkyFaces++;
-      if (loadedSkyFaces === 6) {
+      initSkyImages.set(f.key, img);
+      if (initSkyImages.size === 6 && uploadCubemapIfComplete(initSkyImages)) {
         hasSky = true;
         markDirty();
         repaint?.();
@@ -3185,38 +3214,53 @@ export function createStudioWebGLViewport(
         }
       }
     }
-    if (entries.length === 0) {
+    if (entries.length < 6) {
       hasSky = false;
       markDirty();
       repaint?.();
       return;
     }
+    // Keep procedural daylight sky active until all 6 custom faces decode and upload atomically.
+    hasSky = false;
     markDirty();
+    repaint?.();
+    const decoded = new Map<keyof StudioSkyboxFacesSpec, { source: TexImageSource; cleanup: () => void }>();
+    let failed = false;
+    let remaining = entries.length;
+    const cleanupAll = () => {
+      for (const entry of decoded.values()) entry.cleanup();
+      decoded.clear();
+    };
     for (const { key, url } of entries) {
-      const target = SKY_FACE_TARGETS[key];
       skyInflight++;
       fetchImageBuffer(url)
         .then((buf) => decodeImageFromBuffer(buf))
-        .then(({ source, cleanup }) => {
+        .then((res) => {
           skyInflight = Math.max(0, skyInflight - 1);
-          try {
-            if (destroyed || gen !== skyGen) return;
-            gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
-            gl.texImage2D(target, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-            gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-            gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-            gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
-            hasSky = true;
-            markDirty();
-            repaint?.();
-          } finally {
-            cleanup();
+          if (destroyed || gen !== skyGen || failed) {
+            res.cleanup();
+            return;
+          }
+          decoded.set(key, res);
+          remaining--;
+          if (remaining === 0) {
+            try {
+              const sources = new Map<keyof StudioSkyboxFacesSpec, TexImageSource>();
+              for (const [k, v] of decoded.entries()) sources.set(k, v.source);
+              if (uploadCubemapIfComplete(sources)) {
+                hasSky = true;
+                markDirty();
+                repaint?.();
+              }
+            } finally {
+              cleanupAll();
+            }
           }
         })
         .catch((err) => {
           skyInflight = Math.max(0, skyInflight - 1);
+          failed = true;
+          cleanupAll();
           console.warn(`[StudioWebGLViewport] skybox face '${key}' failed to load: ${url}`, err);
         });
     }
@@ -4487,6 +4531,7 @@ export function createStudioWebGLViewport(
   };
 
   const hitTestPivot = (clientX: number, clientY: number): boolean => {
+    if (!renderOpts.pivotEditMode) return false;
     if (!lastState || lastState.screen !== 1) return false;
     const tool = lastState.gizmoTool || 0;
     if (tool < 1 || tool > 4) return false;
@@ -4834,8 +4879,8 @@ export function createStudioWebGLViewport(
       return;
     }
 
-    // Direct PivotRing drag updates part pivot offset without moving part position.
-    if (hitTestPivot(ev.clientX, ev.clientY) && lastState && lastState.screen === 1) {
+    // Direct PivotRing drag updates part pivot offset only in Pivot Editor mode.
+    if (renderOpts.pivotEditMode && hitTestPivot(ev.clientX, ev.clientY) && lastState && lastState.screen === 1) {
       const groupParts = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), false);
       const sp = groupParts.find((p) => p.id === lastState!.selectedId) || groupParts[0];
       if (sp) {
@@ -7252,6 +7297,9 @@ export function createStudioWebGLViewport(
       Object.assign(renderOpts, partial);
       if (partial.lockedPartIds !== undefined) {
         renderOpts.lockedPartIds = new Set(partial.lockedPartIds);
+      }
+      if (partial.pivotEditMode === false) {
+        hoveredPivot = false;
       }
       markDirty();
       repaint?.();

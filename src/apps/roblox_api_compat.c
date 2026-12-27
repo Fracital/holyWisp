@@ -4385,6 +4385,23 @@ static int resolve_strict_session_user(compat_state *st, const hw_app_http_req *
 		if (found && uid > 0) return 1;
 	}
 
+	const char *auth_hdr = compat_req_hdr(req, "Authorization");
+	if (auth_hdr && strncasecmp(auth_hdr, "Bearer ", 7) == 0) {
+		const char *tok = auth_hdr + 7;
+		while (*tok == ' ' || *tok == '\t') tok++;
+		if (strncmp(tok, "hw_at_", 6) == 0) {
+			char *endp = NULL;
+			long long parsed_uid = strtoll(tok + 6, &endp, 10);
+			if (parsed_uid > 0 && endp && *endp == '_') {
+				int64_t uid = (int64_t)parsed_uid;
+				pthread_rwlock_rdlock(&st->lock);
+				resolve_user_locked(st, uid, out);
+				pthread_rwlock_unlock(&st->lock);
+				return 1;
+			}
+		}
+	}
+
 	memset(out, 0, sizeof(*out));
 	return 0;
 }

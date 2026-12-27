@@ -430,6 +430,21 @@ const RIBBON_ICON_MAP: Readonly<Record<string, IconTarget>> = {
   Settings: nav('Settings'),
   Logout: rStd('RibbonLogoutSmall'),
 
+  // Next Gen ribbon registry iconKeys not yet mapped
+  AdaptiveAnimationSupport: rMed('RibbonBone'),
+  AnimatedImageImporter: rMed('Ribbon3DImport'),
+  AnimationGraphEditor: rMed('RibbonAnimation'),
+  Appearance: rMed('RibbonUIStroke'),
+  Clothing: rMed('RibbonLayered'),
+  DraggerMode: rMed('RibbonGeometric'),
+  Input: rMed('RibbonTextBox'),
+  Label: rMed('RibbonTextLabel'),
+  Layout: rMed('RibbonUIListLayout'),
+  ManagePlugins: wdg('ManagePlugins'),
+  Plugins: wdg('ManagePlugins'),
+  PluginsFolder: wdg('PluginsFolder'),
+  SnapToGrid: rMed('RibbonGeometric'),
+
   // Clipboard shortcuts
   Undo: clip('Undo'),
   Redo: clip('Redo'),
@@ -438,7 +453,47 @@ const RIBBON_ICON_MAP: Readonly<Record<string, IconTarget>> = {
   Paste: clip('Paste'),
   Duplicate: clip('Duplicate'),
 
-  // Legacy Studio action IDs (from studio-ribbon-registry.ts)
+  // Legacy Studio action IDs (from studio-ribbon-registry.ts & studio-wasm-ui.ts)
+  adaptiveAnimationSupportAction: rMed('RibbonBone'),
+  animatedImageImporterAction: rMed('Ribbon3DImport'),
+  animationGraphEditorAction: rMed('RibbonAnimation'),
+  playGameActionGroup: rStd('RibbonPlaySmall'),
+  simulationPauseActionV2: rStd('RibbonPauseSmall'),
+  assistantAction: rStd('RibbonAssistantSmall'),
+  notificationsAction: rStd('RibbonNotificationSmall'),
+  collaborateAction: rStd('RibbonAddCollaboratorSmall'),
+  placeAnnotationsAction: rStd('RibbonAnnotationsSmall'),
+  actionColorSelector: rMed('RibbonColor'),
+  avatarSetupAction: rMed('RibbonSetup'),
+  createAttachmentAction: rMed('RibbonAttachment'),
+  createWeldAction: rMed('RibbonWeldConstraint'),
+  draggerMode: rMed('RibbonGeometric'),
+  findInScriptsAction: rMed('RibbonFind'),
+  formatDocumentAction: rMed('RibbonFormatDocument'),
+  goToLineAction: rMed('RibbonGoToLine'),
+  insertEffectAction: rMed('RibbonEffect_ParticleEmitter'),
+  insertFrameAction: rMed('RibbonFrame'),
+  insertScriptAction: rMed('RibbonScript'),
+  insertTextButtonAction: rMed('RibbonTextButton'),
+  insertTextLabelAction: rMed('RibbonTextLabel'),
+  insertUiAppearanceAction: rMed('RibbonUIStroke'),
+  insertUiConstraintAction: rMed('RibbonUIAspectRatioConstraint'),
+  insertUiLayoutAction: rMed('RibbonUIListLayout'),
+  pluginsSlotAction: wdg('ManagePlugins'),
+  resetPivotAction: rMed('RibbonResetPivot'),
+  scriptNavigateBackAction: rMed('RibbonBack'),
+  scriptNavigateForwardAction: rMed('RibbonFwd'),
+  styleEditorAction: rMed('RibbonStyleEditor'),
+  toggleAssetManagerAction: rMed('RibbonAssetManager'),
+  toggleBreakpointsAction: rMed('RibbonBreakpoints'),
+  toggleCallStackAction: rMed('RibbonCallStack'),
+  toggleCommandBarAction: rMed('RibbonCommand'),
+  toggleExplorerAction: rMed('RibbonExplorer'),
+  toggleOutputAction: rMed('RibbonOutput'),
+  togglePerformanceAction: rMed('RibbonPerformance'),
+  togglePropertiesAction: rMed('RibbonProperties'),
+  toggleScriptAnalysisAction: rMed('RibbonAnalysis'),
+  toggleWatchAction: rMed('RibbonWatch'),
   advArrowToolAction: rMed('RibbonSelect'),
   advTranslateAction: rMed('RibbonMove'),
   resizeAction: rMed('RibbonScale'),
@@ -649,4 +704,11 @@ export function getNextGenClipboardIcon(
   theme: NextGenTheme,
 ): string {
   return `${BASE}/clipboard/${theme}/${name}.png`;
+}
+
+export function getNextGenExplorerIcon(
+  name: 'expanded' | 'collapsed' | 'indentGuide' | 'insertObject' | 'clearSearch' | 'searchHistory',
+  theme: NextGenTheme,
+): string {
+  return `${BASE}/explorer/${theme}/${name}.png`;
 }

@@ -1694,8 +1694,8 @@ export function renderAssetImporterDialog(
         const ti = document.createElement('img');
         const dark = isDarkTheme();
         ti.src = node.expanded
-          ? (dark ? '/studio-icons/explorer_expanded_dark.png' : '/studio-icons/explorer_expanded_light.png')
-          : (dark ? '/studio-icons/explorer_collapsed_dark.png' : '/studio-icons/explorer_collapsed_light.png');
+          ? `/studio-icons/nextgen/explorer/${dark ? 'dark' : 'light'}/expanded.png`
+          : `/studio-icons/nextgen/explorer/${dark ? 'dark' : 'light'}/collapsed.png`;
         ti.alt = '';
         ti.width = 12;
         ti.height = 12;
@@ -1852,8 +1852,8 @@ export function renderAssetImporterDialog(
     const updateArrow = () => {
       const dark = isDarkTheme();
       arrow.src = collapsedSections.has(id)
-        ? (dark ? '/studio-icons/explorer_collapsed_dark.png' : '/studio-icons/explorer_collapsed_light.png')
-        : (dark ? '/studio-icons/explorer_expanded_dark.png' : '/studio-icons/explorer_expanded_light.png');
+        ? `/studio-icons/nextgen/explorer/${dark ? 'dark' : 'light'}/collapsed.png`
+        : `/studio-icons/nextgen/explorer/${dark ? 'dark' : 'light'}/expanded.png`;
     };
     updateArrow();
     hdr.appendChild(arrow);

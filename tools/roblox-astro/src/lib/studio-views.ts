@@ -2049,8 +2049,9 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
   if (!container) return;
   ensureWave3Styles();
   const dark = isDarkStudioTheme();
-  const twistyExpanded = dark ? '/studio-icons/explorer_expanded_dark.png' : '/studio-icons/explorer_expanded_light.png';
-  const twistyCollapsed = dark ? '/studio-icons/explorer_collapsed_dark.png' : '/studio-icons/explorer_collapsed_light.png';
+  const themeKey = dark ? 'dark' : 'light';
+  const twistyExpanded = `/studio-icons/nextgen/explorer/${themeKey}/expanded.png`;
+  const twistyCollapsed = `/studio-icons/nextgen/explorer/${themeKey}/collapsed.png`;
   const gridIcon = dark ? '/studio-icons/material/Grid_DT.png' : '/studio-icons/material/Grid_LT.png';
   const listIcon = dark ? '/studio-icons/material/List_DT.png' : '/studio-icons/material/List_LT.png';
   const fillIcon = dark ? '/studio-icons/material/Fill.png' : '/studio-icons/material/Fill-lighttheme.png';
