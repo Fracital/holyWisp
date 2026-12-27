@@ -106,10 +106,10 @@ static inline void conn_release_file_fd(hw_conn *c) {
 	c->file_cache_slot = -1;
 }
 
-#define APP_WS_PATH_MAX    511u
-#define APP_WS_QUERY_MAX   4095u
-#define APP_WS_BEARER_MAX  4095u
-#define APP_WS_LICENSE_MAX 255u
+#define APP_WS_PATH_MAX        511u
+#define APP_WS_QUERY_MAX       4095u
+#define APP_WS_BEARER_MAX      4095u
+#define APP_WS_LICENSE_MAX     255u
 #define APP_WS_REASON_MAX      127u
 #define APP_WS_MAX_QUEUE_BYTES (8u * 1024u * 1024u)
 
