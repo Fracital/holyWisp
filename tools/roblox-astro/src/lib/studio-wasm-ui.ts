@@ -8133,13 +8133,53 @@ export function bootStudioWasmUi(): void {
     let dragRotX = 0;
     let dragRotY = 0;
     const dragRotZ = 0;
-    let previewParts: Array<{ id: number; ox: number; oy: number; oz: number; hsx: number; hsy: number; hsz: number }> = [];
+    let previewParts: Array<{ id: number; ox: number; oy: number; oz: number; hsx: number; hsy: number; hsz: number; isRenderable: boolean }> = [];
     let previewExclude = new Set<number>();
     let lastClientX = startEv.clientX;
     let lastClientY = startEv.clientY;
     let dropClientX = startEv.clientX;
     let dropClientY = startEv.clientY;
     let curInViewport = false;
+    let tbExpTargetId = 0;
+    let tbExpExpandTimer: number | null = null;
+
+    const PREVIEW_RENDERABLE_CLASSES = new Set([
+      'Part',
+      'MeshPart',
+      'WedgePart',
+      'CornerWedgePart',
+      'TrussPart',
+      'SpawnLocation',
+      'Seat',
+      'VehicleSeat',
+      'UnionOperation',
+    ]);
+
+    const clearTbExpHighlight = () => {
+      if (tbExpExpandTimer !== null) {
+        window.clearTimeout(tbExpExpandTimer);
+        tbExpExpandTimer = null;
+      }
+      tbExpTargetId = 0;
+      explorerTree.querySelectorAll('.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
+    };
+
+    const findExplorerDropRow = (cx: number, cy: number): { row: HTMLElement; targetId: number } | null => {
+      if (explorerTree.hidden) return null;
+      const r = explorerTree.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) {
+        return null;
+      }
+      const els = typeof document.elementsFromPoint === 'function' ? document.elementsFromPoint(cx, cy) : [];
+      for (const el of els) {
+        const row = (el as HTMLElement | null)?.closest?.('.st-exp-row[data-exp-id]') as HTMLElement | null;
+        if (row && explorerTree.contains(row)) {
+          const targetId = Number(row.dataset.expId || 0);
+          if (targetId > 0) return { row, targetId };
+        }
+      }
+      return null;
+    };
 
     const deletePreview = () => {
       if (previewRootId > 0 && exp) {
@@ -8178,8 +8218,10 @@ export function bootStudioWasmUi(): void {
       const hit = vp.raycastSurface
         ? vp.raycastSurface(cx, cy, previewExclude)
         : { ...raycastGroundPlane(cx, cy), nx: 0, ny: 1, nz: 0, hitId: 0 };
-      const minBottomOffset = previewParts.reduce((m, p) => Math.min(m, p.oy - p.hsy), Infinity);
-      const maxTopOffset = previewParts.reduce((m, p) => Math.max(m, p.oy + p.hsy), -Infinity);
+      const boundParts = previewParts.filter((p) => p.isRenderable);
+      const metricParts = boundParts.length > 0 ? boundParts : previewParts;
+      const minBottomOffset = metricParts.reduce((m, p) => Math.min(m, p.oy - p.hsy), Infinity);
+      const maxTopOffset = metricParts.reduce((m, p) => Math.max(m, p.oy + p.hsy), -Infinity);
       const safeMinBottom = Number.isFinite(minBottomOffset) ? minBottomOffset : 0;
       const safeMaxTop = Number.isFinite(maxTopOffset) ? maxTopOffset : 0;
       const baseX = snapV(hit.x);
@@ -8195,6 +8237,7 @@ export function bootStudioWasmUi(): void {
       }
       const st = syncState();
       if (st && st.screen === 1 && !playMode) {
+        glViewport.markDirty();
         glViewport.render(st, selectedIds);
       }
     };
@@ -8225,11 +8268,12 @@ export function bootStudioWasmUi(): void {
         previewChangedSkybox = true;
       }
       const newParts = (st.parts || []).filter((p) => p.id > prevMaxId);
-      if (newParts.length === 0) {
+      const renderableParts = newParts.filter((p) => PREVIEW_RENDERABLE_CLASSES.has(p.className));
+      if (renderableParts.length === 0) {
         const nonPartRoot =
           st.selectedId > prevExplorerMaxId
             ? st.selectedId
-            : (st.explorer || []).find((n) => n.id > prevExplorerMaxId)?.id || 0;
+            : newParts[0]?.id || (st.explorer || []).find((n) => n.id > prevExplorerMaxId)?.id || 0;
         if (nonPartRoot > 0) {
           previewRootId = nonPartRoot;
           previewIsNonPart = true;
@@ -8250,7 +8294,7 @@ export function bootStudioWasmUi(): void {
         previewFailed = true;
         return;
       }
-      const rootId = st.selectedId > 0 ? st.selectedId : newParts[0].id;
+      const rootId = st.selectedId > 0 ? st.selectedId : renderableParts[0].id;
       if (cancelled) {
         exp?.rbx_studio_wasm_ui_event(10, rootId, writeScratchString(''));
         exp?.rbx_studio_wasm_ui_event(9, 26, writeScratchString(''));
@@ -8265,9 +8309,9 @@ export function bootStudioWasmUi(): void {
       }
       previewRootId = rootId;
       previewIsNonPart = false;
-      const cxAvg = newParts.reduce((s, p) => s + p.x, 0) / newParts.length;
-      const cyAvg = newParts.reduce((s, p) => s + p.y, 0) / newParts.length;
-      const czAvg = newParts.reduce((s, p) => s + p.z, 0) / newParts.length;
+      const cxAvg = renderableParts.reduce((s, p) => s + p.x, 0) / renderableParts.length;
+      const cyAvg = renderableParts.reduce((s, p) => s + p.y, 0) / renderableParts.length;
+      const czAvg = renderableParts.reduce((s, p) => s + p.z, 0) / renderableParts.length;
       previewParts = newParts.map((p) => ({
         id: p.id,
         ox: p.x - cxAvg,
@@ -8276,6 +8320,7 @@ export function bootStudioWasmUi(): void {
         hsx: p.sx * 0.5,
         hsy: p.sy * 0.5,
         hsz: p.sz * 0.5,
+        isRenderable: PREVIEW_RENDERABLE_CLASSES.has(p.className),
       }));
       previewExclude = new Set(newParts.map((p) => p.id));
       if (finished) {
@@ -8296,6 +8341,7 @@ export function bootStudioWasmUi(): void {
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onCancel, true);
       window.removeEventListener('keydown', onKey, true);
+      clearTbExpHighlight();
       vp.setHoveredFace?.(null);
       pill.remove();
       setPlayIframeDragBypass(false);
@@ -8306,6 +8352,49 @@ export function bootStudioWasmUi(): void {
       lastClientY = ev.clientY;
       curInViewport = isInsideViewport(ev.clientX, ev.clientY);
       const backInTb = isInsideToolbox(ev.clientX, ev.clientY);
+      const expDrop = !playMode || playContextMode === 'Server' ? findExplorerDropRow(ev.clientX, ev.clientY) : null;
+      if (expDrop) {
+        vp.setHoveredFace?.(null);
+        pill.style.display = '';
+        pill.style.left = `${ev.clientX + 12}px`;
+        pill.style.top = `${ev.clientY + 12}px`;
+        pill.style.opacity = '0.9';
+        if (previewRootId > 0 && !playMode) {
+          deletePreview();
+        }
+        explorerTree.querySelectorAll('.is-drop-target').forEach((el) => {
+          if (el !== expDrop.row) el.classList.remove('is-drop-target');
+        });
+        expDrop.row.classList.add('is-drop-target');
+        if (tbExpTargetId !== expDrop.targetId) {
+          if (tbExpExpandTimer !== null) {
+            window.clearTimeout(tbExpExpandTimer);
+            tbExpExpandTimer = null;
+          }
+          tbExpTargetId = expDrop.targetId;
+          const targetNode = (state?.explorer || []).find((n) => n.id === expDrop.targetId);
+          const isExpandable =
+            targetNode &&
+            !expandedNodes.has(expDrop.targetId) &&
+            (expDrop.targetId < 100 ||
+              targetNode.className === 'Folder' ||
+              targetNode.className === 'Model' ||
+              targetNode.className === 'Tool' ||
+              (state?.explorer || []).some((c) => c.parentId === expDrop.targetId));
+          if (isExpandable) {
+            const tid = expDrop.targetId;
+            tbExpExpandTimer = window.setTimeout(() => {
+              tbExpExpandTimer = null;
+              if (tbExpTargetId === tid && !expandedNodes.has(tid)) {
+                expandedNodes.add(tid);
+                if (state) renderExplorer(state);
+              }
+            }, 450);
+          }
+        }
+        return;
+      }
+      clearTbExpHighlight();
       if (isDecal) {
         pill.style.display = '';
         pill.style.left = `${ev.clientX + 12}px`;
@@ -8395,6 +8484,13 @@ export function bootStudioWasmUi(): void {
       finished = true;
       dropClientX = ev.clientX;
       dropClientY = ev.clientY;
+      const expDrop = !playMode || playContextMode === 'Server' ? findExplorerDropRow(ev.clientX, ev.clientY) : null;
+      if (expDrop) {
+        cleanup();
+        deletePreview();
+        void insertToolboxItem(item, 0, 0, 0, { targetParentId: expDrop.targetId });
+        return;
+      }
       const inVp = isInsideViewport(ev.clientX, ev.clientY);
       const inTb = isInsideToolbox(ev.clientX, ev.clientY);
       cleanup();
@@ -8783,6 +8879,7 @@ export function bootStudioWasmUi(): void {
       decalParentId?: number;
       decalFace?: 'Front' | 'Back' | 'Left' | 'Right' | 'Top' | 'Bottom';
       decalNormal?: { nx: number; ny: number; nz: number };
+      targetParentId?: number;
     },
   ): Promise<boolean> {
     const cat = item.category || toolboxCtrl?.getState().category || 'models';
@@ -8884,12 +8981,27 @@ export function bootStudioWasmUi(): void {
 
     if (!exp || !mem) return false;
 
+    const reparentInsertedIfRequested = (insertedId: number): void => {
+      const targetParentId = opts?.targetParentId || 0;
+      if (targetParentId <= 0 || insertedId < 100 || insertedId === targetParentId) return;
+      dispatchEvent(19, insertedId, `parent=${targetParentId}`);
+      expandedNodes.add(targetParentId);
+      state = syncState() || state;
+      if (state) {
+        renderExplorer(state);
+        renderProperties(state);
+      }
+      viewportDirty = true;
+      glViewport.markDirty();
+    };
+
     if (assetTypeId === 3 || cat === 'audio') {
       dispatchEvent(24, 0, 'Sound');
       const selId = state?.selectedId || 0;
       if (selId >= 100) {
         if (cleanName) dispatchEvent(16, selId, cleanName);
         if (assetId > 0) dispatchEvent(19, selId, `soundId=rbxassetid://${assetId}`);
+        reparentInsertedIfRequested(selId);
         notifyExplorerInserted(selId);
       }
       toolboxCtrl?.recordRecent({ ...item, category: cat });
@@ -8897,7 +9009,12 @@ export function bootStudioWasmUi(): void {
     }
 
     if (assetTypeId === 13 || cat === 'decals') {
-      const parentId = opts?.decalParentId && opts.decalParentId > 0 ? opts.decalParentId : 0;
+      const parentId =
+        opts?.decalParentId && opts.decalParentId > 0
+          ? opts.decalParentId
+          : opts?.targetParentId && opts.targetParentId > 0
+            ? opts.targetParentId
+            : 0;
       const face =
         opts?.decalFace ||
         (opts?.decalNormal
@@ -8984,6 +9101,7 @@ export function bootStudioWasmUi(): void {
       return false;
     }
     toolboxCtrl?.recordRecent({ ...item, category: cat });
+    reparentInsertedIfRequested(rootId);
     notifyExplorerInserted(rootId);
     extractSkyboxAndMeshes(bytes, prevMaxPartId, rootId);
     viewportDirty = true;

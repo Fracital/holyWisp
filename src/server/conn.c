@@ -2717,14 +2717,24 @@ static int conn_app_ws_send(hw_app_ws_conn *wc, enum hw_app_ws_opcode op, const 
 	if (!wc || (len > 0 && !data)) return -1;
 	hw_app_ws_state *aws = (hw_app_ws_state *)wc;
 	if (atomic_load_explicit(&aws->closed, memory_order_acquire)) return -1;
-	if (len > APP_WS_MAX_QUEUE_BYTES ||
-	    atomic_load_explicit(&aws->queued_bytes, memory_order_relaxed) + len > APP_WS_MAX_QUEUE_BYTES) {
-		return -1;
+	if (len > APP_WS_MAX_QUEUE_BYTES) return -1;
+	if (len > 0) {
+		size_t cur = atomic_load_explicit(&aws->queued_bytes, memory_order_relaxed);
+		for (;;) {
+			if (cur > APP_WS_MAX_QUEUE_BYTES || len > APP_WS_MAX_QUEUE_BYTES - cur) return -1;
+			if (atomic_compare_exchange_weak_explicit(&aws->queued_bytes, &cur, cur + len, memory_order_relaxed,
+			                                          memory_order_relaxed)) {
+				break;
+			}
+		}
 	}
 	// Always defer via hw_loop_post so callers holding a peer-table mutex never re-enter
 	// conn_flush() -> conn_close() -> HW_APP_WS_CLOSE synchronously on the same stack.
 	app_ws_post_msg *m = malloc(sizeof(*m) + len);
-	if (!m) return -1;
+	if (!m) {
+		if (len > 0) atomic_fetch_sub_explicit(&aws->queued_bytes, len, memory_order_relaxed);
+		return -1;
+	}
 	m->aws = aws;
 	m->len = len;
 	m->op = op;
@@ -2732,7 +2742,6 @@ static int conn_app_ws_send(hw_app_ws_conn *wc, enum hw_app_ws_opcode op, const 
 	m->do_close = 0;
 	if (len > 0) memcpy(m->payload, data, len);
 	app_ws_ref(aws);
-	if (len > 0) atomic_fetch_add_explicit(&aws->queued_bytes, len, memory_order_relaxed);
 	if (hw_loop_post(aws->loop, app_ws_post_cb, m) != 0) {
 		if (len > 0) atomic_fetch_sub_explicit(&aws->queued_bytes, len, memory_order_relaxed);
 		free(m);
