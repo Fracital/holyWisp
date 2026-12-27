@@ -500,6 +500,16 @@
               void beginReconnect("server_restart");
               return;
             }
+            if (parsed && parsed.t === "ping") {
+              if (realWs && realWs.readyState === WS_OPEN) {
+                try {
+                  realWs.send(JSON.stringify({ t: "pong", ts: Date.now() }));
+                } catch {
+                  // ignore transient send error
+                }
+              }
+              return;
+            }
             if (parsed && parsed.t === "pong") {
               return;
             }
@@ -520,6 +530,15 @@
           if (ws !== realWs) return;
           stopKeepalive();
           if (reconnecting) return;
+          if (
+            !userClosed &&
+            !serverClosed &&
+            initialOpened &&
+            (ev.code === 1006 || ev.code === 1001 || ev.code === 4008)
+          ) {
+            void beginReconnect("close_" + ev.code);
+            return;
+          }
           readyStateVal = WS_CLOSED;
           cleanupCmdChan();
           emit("close", makeEvent("close", { code: ev.code, reason: ev.reason, wasClean: ev.wasClean }));

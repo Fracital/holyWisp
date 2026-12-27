@@ -3044,7 +3044,7 @@ typedef struct rcc_resume_slot {
 #define HW_RCC_TOOL_DGRAM_KIND       0x5bu
 #define HW_RCC_TOOL_EQUIP_DGRAM_KIND 0x5cu
 #define RCC_KEEPALIVE_INTERVAL_US    10000000ULL  // 10s (< 15s) to prevent ~35s idle Error 277
-#define RCC_INACTIVITY_REAP_US       60000000ULL  // 60s (6x keepalive) to reap abandoned half-open clients
+#define RCC_INACTIVITY_REAP_US       300000000ULL // 300s (5m) grace to avoid backgrounded-tab AFK disconnects
 #define RCC_EMPTY_ROOM_GRACE_US      30000000ULL  // 30s grace before reaping an emptied room
 #define RCC_NEVER_JOINED_REAP_US     120000000ULL // 120s grace before reaping a never-joined room
 #define RCC_DYN_PARTS_MAX            512u
@@ -9212,13 +9212,15 @@ size_t hw_rcc_rooms_tick(void *state) {
 					}
 					if (room->active_players == 0) {
 						room->empty_since_us = now_us(CLOCK_MONOTONIC);
-						HW_INFO("rcc", "#%u reaped after 60s inactivity; room %s empty, grace=%llus", rsid, room->id,
+						HW_INFO("rcc", "#%u reaped after %llus inactivity; room %s empty, grace=%llus", rsid,
+						        (unsigned long long)(RCC_INACTIVITY_REAP_US / 1000000ULL), room->id,
 						        (unsigned long long)((room->ever_joined ? RCC_EMPTY_ROOM_GRACE_US
 						                                                : RCC_NEVER_JOINED_REAP_US) /
 						                             1000000ULL));
 					} else {
-						HW_INFO("rcc", "#%u reaped after 60s inactivity from room %s (%zu/%zu remaining)", rsid,
-						        room->id, room->active_players, room->max_players);
+						HW_INFO("rcc", "#%u reaped after %llus inactivity from room %s (%zu/%zu remaining)", rsid,
+						        (unsigned long long)(RCC_INACTIVITY_REAP_US / 1000000ULL), room->id,
+						        room->active_players, room->max_players);
 					}
 					re->psnap = presence_collect_locked(st, place_copy);
 					re->has_psnap = 1;
@@ -9458,6 +9460,9 @@ size_t hw_rcc_rooms_tick(void *state) {
 				total_pkts++;
 			}
 			session_send_control(ks, "{\"t\":\"ping\"}");
+			if (ks->ws->send) {
+				(void)(ks->ws->send)(ks->ws, HW_APP_WS_PING, NULL, 0);
+			}
 		}
 		hw_buf_free(&ka_msg);
 	}

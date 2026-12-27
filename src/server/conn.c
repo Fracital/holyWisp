@@ -5374,6 +5374,15 @@ static int ws_frames(hw_conn *c) {
 			send_control(c, HW_WS_PONG, payload, len);
 			break;
 		case HW_WS_PONG:
+			if (c->app_ws) {
+				c->active_ms = hw_loop_now_us(c->w->loop) / 1000;
+				hw_app_ws_frame af = {
+				    .opcode = HW_APP_WS_PONG,
+				    .data = payload,
+				    .len = len,
+				};
+				(void)hw_app_registry_dispatch_ws(c->app_ws->reg, &c->app_ws->conn, &af);
+			}
 			break;
 		case HW_WS_CLOSE: {
 			uint16_t code = 1000;
