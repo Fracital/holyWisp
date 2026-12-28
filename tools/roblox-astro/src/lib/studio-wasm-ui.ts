@@ -1400,6 +1400,7 @@ export function bootStudioWasmUi(): void {
 
   let selectedPlayMode: StudioPlayMode = 'play';
   let activePlayMode: StudioPlayMode = 'play';
+  let mezLocalServerSelected = false;
   let ribbonSplitMenuEl: HTMLElement | null = null;
   let toolboxDragBypassActive = false;
   let bridgeSeq = 0;
@@ -4546,6 +4547,7 @@ export function bootStudioWasmUi(): void {
               <option value="play">Play</option>
               <option value="playHere">Play Here</option>
               <option value="run">Run</option>
+              <option value="server">Server &amp; Clients</option>
             </select>
             <button type="button" class="st-qab-btn st-mez-play-btn" data-qab="play" title="Play (F5)">${imgIcon(playIcon, 16)}</button>
             <button type="button" class="st-qab-btn" data-qab="pause" title="Pause" disabled>${imgIcon(pauseIcon, 16)}</button>
@@ -5412,10 +5414,46 @@ export function bootStudioWasmUi(): void {
     renderDocTabs();
   }
 
+  async function resolveRccPlaceName(preferredTitle: string): Promise<string> {
+    const norm = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const wanted = norm(preferredTitle || 'Baseplate');
+    try {
+      const resp = await fetch('/rcc/places', {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      if (resp.ok) {
+        const j = (await resp.json().catch(() => null)) as unknown;
+        const list = Array.isArray(j)
+          ? j
+          : j && typeof j === 'object' && Array.isArray((j as Record<string, unknown>).places)
+            ? ((j as Record<string, unknown>).places as unknown[])
+            : j && typeof j === 'object' && Array.isArray((j as Record<string, unknown>).data)
+              ? ((j as Record<string, unknown>).data as unknown[])
+              : [];
+        const getName = (item: unknown): string => {
+          if (!item || typeof item !== 'object') return '';
+          const o = item as Record<string, unknown>;
+          return String(o.name || o.title || '').trim();
+        };
+        const exact = list.map(getName).find((n) => n && norm(n) === wanted);
+        if (exact) return exact;
+        const partial = list.map(getName).find((n) => n && wanted && norm(n).includes(wanted));
+        if (partial) return partial;
+        const first = list.map(getName).find((n) => n.length > 0);
+        if (first) return first;
+      }
+    } catch {
+      // fall through to title default
+    }
+    return preferredTitle.trim() || 'Baseplate';
+  }
+
   async function startLocalServerAndPlayers(): Promise<void> {
     if (isSimulationRunning(state)) return;
     const pid = Number(activePlaceId) > 0 ? String(activePlaceId) : '1818';
     const placeName = state?.placeTitle || 'Baseplate';
+    const rccPlace = await resolveRccPlaceName(placeName);
     let roomId = '';
     try {
       const roomResp = await fetch('/rcc/rooms', {
@@ -5423,8 +5461,10 @@ export function bootStudioWasmUi(): void {
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
+          place: rccPlace,
+          title: placeName,
           placeId: Number(pid) || pid,
-          isPrivate: true,
+          isPrivate: false,
           maxPlayers: Math.max(testPlayersCount, 8),
         }),
       });
@@ -8209,6 +8249,8 @@ export function bootStudioWasmUi(): void {
         { label: 'Play', shortcut: 'F5', run: () => launchPlayMode('play') },
         { label: 'Play Here', run: () => launchPlayMode('playHere') },
         { label: 'Run', shortcut: 'F8', run: () => launchPlayMode('run') },
+        { label: 'Server & Clients', shortcut: 'F7', sep: true, run: () => void startLocalServerAndPlayers() },
+        { label: 'Cleanup Servers & Players', run: () => { stopPlayViewport(); dispatchEvent(9, 25); } },
         { label: 'Pause / Resume', sep: true, run: () => { if (playMode || isSimulationRunning(state)) togglePlayPause(); } },
         { label: 'Stop', shortcut: 'Shift+F5', run: () => { stopPlayViewport(); dispatchEvent(9, 25); } },
       ],
@@ -8273,7 +8315,11 @@ export function bootStudioWasmUi(): void {
 
   mezTestModeSel?.addEventListener('change', () => {
     const v = mezTestModeSel.value;
-    if (v === 'play' || v === 'playHere' || v === 'run') {
+    if (v === 'server') {
+      mezLocalServerSelected = true;
+      setStatus('Test mode: Server & Clients');
+    } else if (v === 'play' || v === 'playHere' || v === 'run') {
+      mezLocalServerSelected = false;
       selectedPlayMode = v;
       setStatus(`Test mode: ${v === 'playHere' ? 'Play Here' : v === 'run' ? 'Run' : 'Play'}`);
     }
@@ -11200,12 +11246,15 @@ export function bootStudioWasmUi(): void {
     }
 
     let roomId = '';
+    const rccPlace = await resolveRccPlaceName(state?.placeTitle || 'Baseplate');
     try {
       const roomResp = await fetch('/rcc/rooms', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
+          place: rccPlace,
+          title: state?.placeTitle || rccPlace,
           placeId: Number(pid) || pid,
           isPrivate: false,
           maxPlayers: Math.max(testPlayersCount, 8),
@@ -16047,8 +16096,9 @@ export function bootStudioWasmUi(): void {
     const qabStopBtn = qabEl.querySelector('[data-qab="stop"]') as HTMLButtonElement | null;
     const qabPauseBtn = qabEl.querySelector('[data-qab="pause"]') as HTMLButtonElement | null;
     const running = isSimulationRunning(st);
-    if (mezTestModeSel && mezTestModeSel.value !== selectedPlayMode) {
-      mezTestModeSel.value = selectedPlayMode;
+    const desiredTestMode = mezLocalServerSelected ? 'server' : selectedPlayMode;
+    if (mezTestModeSel && mezTestModeSel.value !== desiredTestMode) {
+      mezTestModeSel.value = desiredTestMode;
     }
     if (mezCtxBtn) {
       mezCtxBtn.textContent = playContextMode;
@@ -17435,7 +17485,11 @@ export function bootStudioWasmUi(): void {
         dispatchEvent(21);
       }
     } else if (cmd === 'play') {
-      launchPlayMode(selectedPlayMode);
+      if (mezLocalServerSelected) {
+        void startLocalServerAndPlayers();
+      } else {
+        launchPlayMode(selectedPlayMode);
+      }
     } else if (cmd === 'play-menu') {
       ev.stopPropagation();
       openRibbonSplitMenu('playGameActionGroup', btn);
