@@ -13649,7 +13649,7 @@ export function bootStudioWasmUi(): void {
         }
         else if (action === 'goToLineAction' || id === 'ng-script-line') {
           if (activeDocTab !== 'place') {
-            dispatchEvent(14, 0, 'go_to_line');
+            scriptGoToLine();
           } else {
             setStatus('Open a script tab to jump to a line');
           }
