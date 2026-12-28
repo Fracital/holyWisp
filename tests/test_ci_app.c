@@ -568,6 +568,45 @@ static void test_ci_app_routes_and_ws(void) {
 	// Reload hook succeeds.
 	CHECK_EQ(hw_app_registry_reload_all(reg, err, sizeof(err)), 0);
 
+	// Drain mode stops new triggers with 503 and exposes draining=true on /api/status
+	// so restarts drain in-flight runs instead of killing or accepting new ones.
+	CHECK_EQ(hw_ci_engine_is_draining(), 0);
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.client_ip = "127.0.0.1";
+	req.path = "/api/status";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"draining\":false") != NULL, "status reports draining=false before drain");
+	hw_app_http_resp_free(&resp);
+
+	hw_ci_engine_begin_drain();
+	CHECK_EQ(hw_ci_engine_is_draining(), 1);
+
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"draining\":true") != NULL, "status reports draining=true during drain");
+	hw_app_http_resp_free(&resp);
+
+	{
+		const char *trig_body = "{\"repo\":\"Fracital/holyWisp\",\"branch\":\"master\"}";
+		memset(&req, 0, sizeof(req));
+		req.method = "POST";
+		req.client_ip = "127.0.0.1";
+		req.path = "/api/trigger";
+		req.headers = bearer_hdr;
+		req.header_count = 1;
+		req.body = (const uint8_t *)trig_body;
+		req.body_len = strlen(trig_body);
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 503);
+		CHECK(strstr((const char *)resp.body, "draining") != NULL, "trigger 503 mentions draining");
+		hw_app_http_resp_free(&resp);
+	}
+
 	hw_app_registry_free(reg);
 
 	unlink(run_json);

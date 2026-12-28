@@ -137,8 +137,15 @@ typedef void (*hw_ci_event_cb)(const char *event_name, const char *json_data, vo
 // Empty/NULL ui_dir or runs_dir falls back to HW_CI_UI_DIR/HW_CI_RUNS_DIR env vars and defaults.
 int hw_ci_engine_start(int concurrency, const char *ui_dir, const char *runs_dir);
 
-// Release one engine reference; stops and joins worker threads when the last reference drops.
+// Release one engine reference; drains in-flight runs and joins worker threads when the last reference drops.
 void hw_ci_engine_stop(void);
+
+// Mark the CI engine as draining so new triggers/webhooks are rejected with 503 and
+// workers stop picking up queued runs while any in-flight run finishes cleanly.
+void hw_ci_engine_begin_drain(void);
+
+// Returns 1 when the CI engine is draining or stopping, 0 otherwise.
+int hw_ci_engine_is_draining(void);
 
 // Reload secrets and GitHub App credentials in place (SIGHUP / app on_reload).
 int hw_ci_engine_reload(void);

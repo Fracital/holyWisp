@@ -1532,6 +1532,7 @@ typedef struct {
 	int active;
 	int queued;
 	int stop;
+	int draining;
 	int bwrap_ok;
 	int bench_active;
 	char ui_dir[512];
@@ -4437,12 +4438,12 @@ static void *ci_worker_thread(void *arg) {
 	for (;;) {
 		pthread_mutex_lock(&g_ci.mu);
 		int idx = -1;
-		while (!g_ci.stop) {
+		while (!g_ci.stop && !g_ci.draining) {
 			idx = ci_pick_next_queued();
 			if (idx >= 0) break;
 			pthread_cond_wait(&g_ci.cv, &g_ci.mu);
 		}
-		if (g_ci.stop) {
+		if (g_ci.stop || g_ci.draining) {
 			pthread_mutex_unlock(&g_ci.mu);
 			break;
 		}
@@ -4479,6 +4480,10 @@ static int enqueue_ci_run(const char *repo_name, const char *branch, const char 
 	const hw_ci_repo *repo = hw_ci_find_repo(repo_name);
 	if (!repo) return -1;
 	pthread_mutex_lock(&g_ci.mu);
+	if (g_ci.draining || g_ci.stop) {
+		pthread_mutex_unlock(&g_ci.mu);
+		return -2;
+	}
 	const char *br = (branch && branch[0]) ? branch : repo->default_branch;
 	const char *eff_steps = (steps && steps[0]) ? steps : repo->default_steps;
 	// Deduplicate identical queued runs (for example, duplicate webhook deliveries for the
@@ -5064,6 +5069,7 @@ int hw_ci_engine_handle_http_ex(const char *method, const char *path, const char
 	    (strcmp(path, "/health") == 0 || strcmp(path, "/api/health") == 0 || strcmp(path, "/api/status") == 0)) {
 		pthread_mutex_lock(&g_ci.mu);
 		int active = g_ci.active, queued = g_ci.queued, bwrap = g_ci.bwrap_ok, b_act = g_ci.bench_active;
+		int draining = g_ci.draining || g_ci.stop;
 		hw_ci_bench_probe_result bi = g_ci.bench_cache;
 		int b_cached = g_ci.bench_cache_valid;
 		pthread_mutex_unlock(&g_ci.mu);
@@ -5072,14 +5078,14 @@ int hw_ci_engine_handle_http_ex(const char *method, const char *path, const char
 			json_escape(bi.reason, r_esc, sizeof(r_esc));
 			long long age_s = (b_cached && bi.checked_at > 0) ? ((long long)time(NULL) - (long long)bi.checked_at) : -1;
 			snprintf(resp, sizeof(resp),
-			         "{\"ok\":true,\"service\":\"holywisp-ci\",\"engine\":\"c11\",\"publicUrl\":\"%s\","
+			         "{\"ok\":true,\"service\":\"holywisp-ci\",\"engine\":\"c11\",\"draining\":%s,\"publicUrl\":\"%s\","
 			         "\"sandbox\":{\"bwrapAvailable\":%s},"
 			         "\"concurrency\":{\"active\":%d,\"queued\":%d},"
 			         "\"bench\":{\"available\":%s,\"state\":\"%s\",\"active\":%d,\"max\":%d,"
 			         "\"cached\":true,\"cacheAgeSec\":%lld,"
 			         "\"load1\":%.2f,\"memAvailGiB\":%.2f,\"diskFreeGiB\":%.0f,\"checkedAt\":%lld,\"reason\":\"%s\"},"
 			         "\"repos\":%zu,\"webhookConfigured\":%s,\"apiAuthConfigured\":%s}\n",
-			         g_ci.secrets.public_url, bwrap ? "true" : "false", active, queued,
+			         draining ? "true" : "false", g_ci.secrets.public_url, bwrap ? "true" : "false", active, queued,
 			         (b_cached && bi.state == HW_BENCH_OK) ? "true" : "false",
 			         b_cached ? hw_ci_bench_state_name(bi.state) : "unknown", b_act, HW_CI_BENCH_MAX_CONCURRENT, age_s,
 			         bi.load1, bi.mem_available_gib, bi.disk_free_gib, (long long)bi.checked_at, r_esc,
@@ -5088,12 +5094,12 @@ int hw_ci_engine_handle_http_ex(const char *method, const char *path, const char
 		} else {
 			// Trim host telemetry (load1, memAvailGiB, diskFreeGiB, bench.reason) for unauthenticated callers.
 			snprintf(resp, sizeof(resp),
-			         "{\"ok\":true,\"service\":\"holywisp-ci\",\"engine\":\"c11\",\"publicUrl\":\"%s\","
+			         "{\"ok\":true,\"service\":\"holywisp-ci\",\"engine\":\"c11\",\"draining\":%s,\"publicUrl\":\"%s\","
 			         "\"sandbox\":{\"bwrapAvailable\":%s},"
 			         "\"concurrency\":{\"active\":%d,\"queued\":%d},"
 			         "\"bench\":{\"available\":%s,\"state\":\"%s\",\"active\":%d,\"max\":%d,\"cached\":true},"
 			         "\"repos\":%zu,\"webhookConfigured\":%s,\"apiAuthConfigured\":%s}\n",
-			         g_ci.secrets.public_url, bwrap ? "true" : "false", active, queued,
+			         draining ? "true" : "false", g_ci.secrets.public_url, bwrap ? "true" : "false", active, queued,
 			         (b_cached && bi.state == HW_BENCH_OK) ? "true" : "false",
 			         b_cached ? hw_ci_bench_state_name(bi.state) : "unknown", b_act, HW_CI_BENCH_MAX_CONCURRENT,
 			         g_pinned_repo_count, strlen(g_ci.secrets.webhook_secret) >= 16 ? "true" : "false",
@@ -5352,7 +5358,8 @@ int hw_ci_engine_handle_http_ex(const char *method, const char *path, const char
 					                     ct_cap, out_body, out_body_len);
 				}
 				ci_run r;
-				if (enqueue_ci_run(gev.repo, gev.branch, gev.sha, evt, NULL, &r) == 0) {
+				int eq_rc = enqueue_ci_run(gev.repo, gev.branch, gev.sha, evt, NULL, &r);
+				if (eq_rc == 0) {
 					pthread_mutex_lock(&g_ci.mu);
 					for (int i = g_ci.count - 1; i >= 0; i--) {
 						if (strcmp(g_ci.runs[i].id, r.id) == 0) {
@@ -5365,6 +5372,10 @@ int hw_ci_engine_handle_http_ex(const char *method, const char *path, const char
 					         "{\"ok\":true,\"queued\":true,\"runId\":\"%s\",\"targetUrl\":\"%s/runs/%s\"}\n", r.id,
 					         g_ci.secrets.public_url, r.id);
 					return set_json_resp(202, resp, out_status, out_ct, ct_cap, out_body, out_body_len);
+				}
+				if (eq_rc == -2) {
+					return set_json_resp(503, "{\"ok\":false,\"error\":\"ci engine draining\"}\n", out_status, out_ct,
+					                     ct_cap, out_body, out_body_len);
 				}
 				return set_json_resp(400, "{\"ok\":false,\"error\":\"enqueue failed\"}\n", out_status, out_ct, ct_cap,
 				                     out_body, out_body_len);
@@ -5398,7 +5409,12 @@ int hw_ci_engine_handle_http_ex(const char *method, const char *path, const char
 			return set_json_resp(200, resp, out_status, out_ct, ct_cap, out_body, out_body_len);
 		}
 		ci_run r;
-		if (enqueue_ci_run(repo, branch, sha, evt, NULL, &r) != 0) {
+		int eq_rc = enqueue_ci_run(repo, branch, sha, evt, NULL, &r);
+		if (eq_rc == -2) {
+			return set_json_resp(503, "{\"ok\":false,\"error\":\"ci engine draining\"}\n", out_status, out_ct, ct_cap,
+			                     out_body, out_body_len);
+		}
+		if (eq_rc != 0) {
 			return set_json_resp(500, "{\"ok\":false,\"error\":\"enqueue failed\"}\n", out_status, out_ct, ct_cap,
 			                     out_body, out_body_len);
 		}
@@ -5427,7 +5443,12 @@ int hw_ci_engine_handle_http_ex(const char *method, const char *path, const char
 		(void)json_get_str_in(tbuf, "steps", steps, sizeof(steps));
 		free(tbuf);
 		ci_run r;
-		if (enqueue_ci_run(repo, branch, sha, "api", steps, &r) != 0) {
+		int eq_rc = enqueue_ci_run(repo, branch, sha, "api", steps, &r);
+		if (eq_rc == -2) {
+			return set_json_resp(503, "{\"ok\":false,\"error\":\"ci engine draining\"}\n", out_status, out_ct, ct_cap,
+			                     out_body, out_body_len);
+		}
+		if (eq_rc != 0) {
 			return set_json_resp(400, "{\"ok\":false,\"error\":\"unknown repo\"}\n", out_status, out_ct, ct_cap,
 			                     out_body, out_body_len);
 		}
@@ -5487,6 +5508,8 @@ static const char *status_reason_text(int code) {
 		return "Internal Server Error";
 	case 502:
 		return "Bad Gateway";
+	case 503:
+		return "Service Unavailable";
 	default:
 		return "OK";
 	}
@@ -6092,6 +6115,29 @@ int hw_ci_engine_start(int concurrency, const char *ui_dir, const char *runs_dir
 	return 0;
 }
 
+void hw_ci_engine_begin_drain(void) {
+	pthread_mutex_lock(&g_ci_life_mu);
+	if (g_ci.engine_refs > 0) {
+		pthread_mutex_lock(&g_ci.mu);
+		g_ci.draining = 1;
+		pthread_cond_broadcast(&g_ci.cv);
+		pthread_mutex_unlock(&g_ci.mu);
+	}
+	pthread_mutex_unlock(&g_ci_life_mu);
+}
+
+int hw_ci_engine_is_draining(void) {
+	int draining = 0;
+	pthread_mutex_lock(&g_ci_life_mu);
+	if (g_ci.engine_refs > 0) {
+		pthread_mutex_lock(&g_ci.mu);
+		draining = g_ci.draining || g_ci.stop;
+		pthread_mutex_unlock(&g_ci.mu);
+	}
+	pthread_mutex_unlock(&g_ci_life_mu);
+	return draining;
+}
+
 void hw_ci_engine_stop(void) {
 	pthread_mutex_lock(&g_ci_life_mu);
 	if (g_ci.engine_refs <= 0) {
@@ -6103,6 +6149,17 @@ void hw_ci_engine_stop(void) {
 		pthread_mutex_unlock(&g_ci_life_mu);
 		return;
 	}
+	// Mark draining before joining background or worker threads so no new run is
+	// accepted or dequeued while in-flight builds finish cleanly.
+	pthread_mutex_lock(&g_ci.mu);
+	g_ci.draining = 1;
+	g_ci.stop = 1;
+	int active_runs = g_ci.active;
+	pthread_cond_broadcast(&g_ci.cv);
+	pthread_mutex_unlock(&g_ci.mu);
+	if (active_runs > 0) {
+		fprintf(stderr, "[holywisp-ci] draining %d active run(s) before exit\n", active_runs);
+	}
 	pthread_mutex_lock(&g_ci.bg_mu);
 	g_ci.bg_stop = 1;
 	pthread_cond_broadcast(&g_ci.bg_cv);
@@ -6111,10 +6168,6 @@ void hw_ci_engine_stop(void) {
 		pthread_join(g_ci.bg_tid, NULL);
 		g_ci.bg_started = 0;
 	}
-	pthread_mutex_lock(&g_ci.mu);
-	g_ci.stop = 1;
-	pthread_cond_broadcast(&g_ci.cv);
-	pthread_mutex_unlock(&g_ci.mu);
 	for (int i = 0; i < g_ci.nworkers; i++) {
 		pthread_join(g_ci.workers[i], NULL);
 	}
