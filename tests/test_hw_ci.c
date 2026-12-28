@@ -11,8 +11,10 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <utime.h>
 
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 // A run orphaned by an engine restart must be reconciled by whichever endpoint the
 // client polls. Watchers poll GET /api/runs/<id>, so the reconciliation has to be
@@ -298,6 +300,143 @@ static void test_transient_obj_race_detection(void) {
 	CHECK_EQ(hw_ci_is_transient_obj_race(NULL), 0);
 }
 
+static void test_work_ttl_and_prune_and_preflight(void) {
+	unsetenv("HW_CI_WORK_TTL_MIN");
+	CHECK_EQ(hw_ci_work_ttl_sec(), 30UL * 60UL);
+
+	setenv("HW_CI_WORK_TTL_MIN", "15", 1);
+	CHECK_EQ(hw_ci_work_ttl_sec(), 15UL * 60UL);
+
+	setenv("HW_CI_WORK_TTL_MIN", "0", 1);
+	CHECK_EQ(hw_ci_work_ttl_sec(), 0UL);
+
+	setenv("HW_CI_WORK_TTL_MIN", "-5", 1);
+	CHECK_EQ(hw_ci_work_ttl_sec(), 30UL * 60UL);
+
+	setenv("HW_CI_WORK_TTL_MIN", "notanumber", 1);
+	CHECK_EQ(hw_ci_work_ttl_sec(), 30UL * 60UL);
+
+	unsetenv("HW_CI_WORK_TTL_MIN");
+
+	char work_tmpl[] = "/tmp/hw-ci-prune-XXXXXX";
+	char *work_root = mkdtemp(work_tmpl);
+	CHECK(work_root != NULL, "mkdtemp work_root succeeded");
+
+	char stale_free[512], fresh_dir[512], stale_live_name[512], stale_in_use[512];
+	snprintf(stale_free, sizeof(stale_free), "%s/stale-free", work_root);
+	snprintf(fresh_dir, sizeof(fresh_dir), "%s/fresh-dir", work_root);
+	snprintf(stale_live_name, sizeof(stale_live_name), "%s/stale-live-name", work_root);
+	snprintf(stale_in_use, sizeof(stale_in_use), "%s/stale-in-use", work_root);
+
+	CHECK_EQ(mkdir(stale_free, 0700), 0);
+	CHECK_EQ(mkdir(fresh_dir, 0700), 0);
+	CHECK_EQ(mkdir(stale_live_name, 0700), 0);
+	CHECK_EQ(mkdir(stale_in_use, 0700), 0);
+
+	// Place a dummy file inside stale-free to confirm recursive deletion.
+	char dummy_file[600];
+	snprintf(dummy_file, sizeof(dummy_file), "%s/artifact.txt", stale_free);
+	FILE *df = fopen(dummy_file, "w");
+	CHECK(df != NULL, "dummy file created");
+	if (df) {
+		fputs("old", df);
+		fclose(df);
+	}
+
+	struct utimbuf old_ts;
+	old_ts.actime = time(NULL) - 3600;
+	old_ts.modtime = time(NULL) - 3600;
+	CHECK_EQ(utime(stale_free, &old_ts), 0);
+	CHECK_EQ(utime(stale_live_name, &old_ts), 0);
+	CHECK_EQ(utime(stale_in_use, &old_ts), 0);
+
+	// Hold `stale_in_use` as cwd in a live child process; pruner must not delete it.
+	int ready_pipe[2] = {-1, -1};
+	int stop_pipe[2] = {-1, -1};
+	CHECK_EQ(pipe(ready_pipe), 0);
+	CHECK_EQ(pipe(stop_pipe), 0);
+	pid_t child = fork();
+	CHECK(child >= 0, "fork holder child succeeded");
+	if (child == 0) {
+		close(ready_pipe[0]);
+		close(stop_pipe[1]);
+		if (chdir(stale_in_use) != 0) _exit(2);
+		char ok = '1';
+		if (write(ready_pipe[1], &ok, 1) != 1) _exit(3);
+		close(ready_pipe[1]);
+		char buf = 0;
+		ssize_t rrc = read(stop_pipe[0], &buf, 1);
+		(void)rrc;
+		close(stop_pipe[0]);
+		_exit(0);
+	}
+	close(ready_pipe[1]);
+	close(stop_pipe[0]);
+	char ready = 0;
+	CHECK_EQ(read(ready_pipe[0], &ready, 1), 1);
+	close(ready_pipe[0]);
+
+	const char *live_names[] = {"stale-live-name"};
+	size_t pruned = 0;
+	char err[512] = "";
+	int rc = hw_ci_preflight_disk_space(work_root, "/var/tmp", NULL, live_names, 1, 1, 1800, &pruned, err, sizeof(err));
+	CHECK_EQ(rc, 0);
+	CHECK_EQ(pruned, (size_t)1);
+
+	struct stat st;
+	CHECK(stat(stale_free, &st) != 0, "stale unreferenced work dir was pruned");
+	CHECK(stat(fresh_dir, &st) == 0, "fresh work dir was preserved");
+	CHECK(stat(stale_live_name, &st) == 0, "live-named stale work dir was preserved");
+	CHECK(stat(stale_in_use, &st) == 0, "process-bound stale work dir was preserved");
+
+	// Verify the floor fails closed on the work_root path with the standard wording.
+	err[0] = '\0';
+	int fail_rc = hw_ci_preflight_disk_space(work_root, "/var/tmp", NULL, live_names, 1, 1000000000UL, 1800, NULL, err,
+	                                         sizeof(err));
+	CHECK_EQ(fail_rc, -1);
+	CHECK(strstr(err, "[holywisp-ci] ERROR: insufficient free disk space on ") != NULL, "error prefix matches");
+	CHECK(strstr(err, work_root) != NULL, "error reports work_root path");
+
+	// Release child and clean up.
+	close(stop_pipe[1]);
+	int wstatus = 0;
+	(void)waitpid(child, &wstatus, 0);
+	rmdir(stale_in_use);
+	rmdir(stale_live_name);
+	rmdir(fresh_dir);
+	rmdir(work_root);
+}
+
+static void test_wine_runtime_dir_setup(void) {
+	char work_tmpl[] = "/tmp/hw-ci-xdg-XXXXXX";
+	char *work_root = mkdtemp(work_tmpl);
+	CHECK(work_root != NULL, "mkdtemp work_root for xdg succeeded");
+
+	char xdg_dir[512] = "";
+	char err[512] = "";
+	int rc = hw_ci_prepare_wine_runtime_dir(work_root, "run-1234", xdg_dir, sizeof(xdg_dir), err, sizeof(err));
+	CHECK_EQ(rc, 0);
+	struct stat st;
+	CHECK_EQ(stat(xdg_dir, &st), 0);
+	CHECK(S_ISDIR(st.st_mode), "xdg_dir is a directory");
+	CHECK_EQ((st.st_mode & 0777), (mode_t)0700);
+	rmdir(xdg_dir);
+
+	// Fail closed when target path cannot be created (existing regular file at path).
+	char blocker[512];
+	snprintf(blocker, sizeof(blocker), "%s/xdg-blocked", work_root);
+	FILE *bf = fopen(blocker, "w");
+	CHECK(bf != NULL, "blocker file created");
+	if (bf) fclose(bf);
+	err[0] = '\0';
+	rc = hw_ci_prepare_wine_runtime_dir(work_root, "blocked", xdg_dir, sizeof(xdg_dir), err, sizeof(err));
+	CHECK_EQ(rc, -1);
+	CHECK(strstr(err, "XDG_RUNTIME_DIR") != NULL, "error mentions XDG_RUNTIME_DIR");
+
+	unlink(blocker);
+	rmdir(work_root);
+}
+
 int main(void) {
 	RUN(test_hmac_signature);
 	RUN(test_webhook_allowlist_and_fork_rejection);
@@ -306,6 +445,8 @@ int main(void) {
 	RUN(test_approval_and_sha256sums);
 	RUN(test_resolve_jobs_bounds_and_env_overrides);
 	RUN(test_transient_obj_race_detection);
+	RUN(test_work_ttl_and_prune_and_preflight);
+	RUN(test_wine_runtime_dir_setup);
 	RUN(test_single_run_poll_reconciles_orphans);
 	return 0;
 }

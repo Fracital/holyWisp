@@ -526,9 +526,13 @@ static void mkdir_p(const char *dir) {
 // Operators can still set HW_CI_SANDBOX_AS_LIMIT_MB to a positive MB limit when needed.
 #define HW_CI_SANDBOX_AS_LIMIT_MB 0
 
-// Minimum free disk space (MB) required on the CI temp root before starting steps.
-// Operators can override with the HW_CI_MIN_FREE_MB environment variable.
+// Minimum free disk space (MB) required on the CI work root and cache filesystem before
+// starting steps. Operators can override with the HW_CI_MIN_FREE_MB environment variable.
 #define HW_CI_MIN_FREE_MB 2048UL
+
+// Default age threshold (minutes) before stale work directories under the work root are
+// pruned ahead of the pre-build free-space floor check. Overridable via HW_CI_WORK_TTL_MIN.
+#define HW_CI_DEFAULT_WORK_TTL_MIN 30UL
 
 // Age threshold (seconds) before orphaned out/ and wine/ run directories are pruned.
 #define HW_CI_OUT_GRACE_S 3600
@@ -553,15 +557,25 @@ static void ci_wine_root(char *buf, size_t cap) {
 
 static unsigned long ci_min_free_mb(void) {
 	const char *v = getenv("HW_CI_MIN_FREE_MB");
-	if (!v || !v[0]) return HW_CI_MIN_FREE_MB;
+	if (!v || v[0] < '0' || v[0] > '9') return HW_CI_MIN_FREE_MB;
 	char *end = NULL;
 	unsigned long val = strtoul(v, &end, 10);
 	if (end == v || (end && *end != '\0')) return HW_CI_MIN_FREE_MB;
 	return val;
 }
 
+unsigned long hw_ci_work_ttl_sec(void) {
+	const char *v = getenv("HW_CI_WORK_TTL_MIN");
+	if (!v || v[0] < '0' || v[0] > '9') return HW_CI_DEFAULT_WORK_TTL_MIN * 60UL;
+	char *end = NULL;
+	unsigned long mins = strtoul(v, &end, 10);
+	if (end == v || (end && *end != '\0')) return HW_CI_DEFAULT_WORK_TTL_MIN * 60UL;
+	if (mins > 525600UL) mins = 525600UL;
+	return mins * 60UL;
+}
+
 static int ci_check_free_space_mb(const char *path, unsigned long min_mb, char *err_buf, size_t err_cap) {
-	if (min_mb == 0) return 0;
+	if (min_mb == 0 || !path || !path[0]) return 0;
 	struct statvfs sv;
 	if (statvfs(path, &sv) != 0) return 0;
 	unsigned long long free_bytes = (unsigned long long)sv.f_bavail * (unsigned long long)sv.f_frsize;
@@ -576,6 +590,85 @@ static int ci_check_free_space_mb(const char *path, unsigned long min_mb, char *
 		return -1;
 	}
 	return 0;
+}
+
+// Return 1 when `haystack` equals `needle` or starts with `needle/` (exact path prefix).
+static int ci_path_matches_prefix(const char *haystack, const char *needle, size_t nlen) {
+	if (!haystack || !needle || nlen == 0) return 0;
+	if (strncmp(haystack, needle, nlen) != 0) return 0;
+	char next = haystack[nlen];
+	return next == '\0' || next == '/';
+}
+
+// Return 1 when any live process on the host references `dir_path` as its cwd or
+// inside its argv (such as a bubblewrap --bind or --chdir target).
+static int ci_dir_in_use_by_process(const char *dir_path) {
+	if (!dir_path || !dir_path[0]) return 0;
+#ifdef __linux__
+	size_t dlen = strlen(dir_path);
+	while (dlen > 1 && dir_path[dlen - 1] == '/') dlen--;
+	if (dlen >= 1024) return 0;
+	char norm[1024];
+	memcpy(norm, dir_path, dlen);
+	norm[dlen] = '\0';
+
+	DIR *proc = opendir("/proc");
+	if (!proc) return 0;
+	pid_t self_pid = getpid();
+	int in_use = 0;
+	struct dirent *de;
+	while (!in_use && (de = readdir(proc)) != NULL) {
+		if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+		char *end = NULL;
+		long pid = strtol(de->d_name, &end, 10);
+		if (!end || *end != '\0' || pid <= 0 || (pid_t)pid == self_pid) continue;
+
+		char ppath[128];
+		char link_buf[1024];
+		snprintf(ppath, sizeof(ppath), "/proc/%ld/cwd", pid);
+		ssize_t llen = readlink(ppath, link_buf, sizeof(link_buf) - 1);
+		if (llen > 0) {
+			link_buf[llen] = '\0';
+			if (ci_path_matches_prefix(link_buf, norm, dlen)) {
+				in_use = 1;
+				break;
+			}
+		}
+
+		snprintf(ppath, sizeof(ppath), "/proc/%ld/cmdline", pid);
+		int fd = open(ppath, O_RDONLY);
+		if (fd < 0) continue;
+		char cmd[8192];
+		ssize_t n = read(fd, cmd, sizeof(cmd) - 1);
+		close(fd);
+		if (n <= 0) continue;
+		cmd[n] = '\0';
+		ssize_t pos = 0;
+		while (pos < n) {
+			const char *arg = cmd + pos;
+			size_t alen = strlen(arg);
+			if (alen >= dlen) {
+				const char *hit = strstr(arg, norm);
+				while (hit) {
+					char after = hit[dlen];
+					if (after == '\0' || after == '/' || after == ' ' || after == '\'' || after == '"' ||
+					    after == ':') {
+						in_use = 1;
+						break;
+					}
+					hit = strstr(hit + 1, norm);
+				}
+				if (in_use) break;
+			}
+			pos += (ssize_t)alen + 1;
+		}
+	}
+	closedir(proc);
+	return in_use;
+#else
+	(void)dir_path;
+	return 0;
+#endif
 }
 
 static int parse_positive_jobs_env(const char *name) {
@@ -685,6 +778,7 @@ static void ci_prune_worktrees(const char *work_dir, const char *const *live_ids
 			}
 		}
 	}
+	time_t grace_s = (time_t)hw_ci_work_ttl_sec();
 	for (size_t i = 0; i < n; i++) {
 		if (i < HW_CI_WORKTREE_KEEP) continue;
 		int live = 0;
@@ -695,16 +789,19 @@ static void ci_prune_worktrees(const char *work_dir, const char *const *live_ids
 			}
 		}
 		if (live) continue;
-		if (now - entries[i].mtime < HW_CI_WORKTREE_GRACE_S) continue;
+		if (grace_s > 0 && now - entries[i].mtime < grace_s) continue;
+		if (ci_dir_in_use_by_process(entries[i].path)) continue;
 		(void)ci_rm_rf(entries[i].path);
 	}
 }
 
-// Remove non-live run directories under `dir` older than `grace_s`.
-static void ci_prune_dir_stale(const char *dir, const char *const *live_ids, size_t n_live, time_t grace_s) {
+// Remove non-live run directories under `dir` older than `grace_s`, skipping any
+// directory currently bound or used by a live process.
+static size_t ci_prune_dir_stale(const char *dir, const char *const *live_ids, size_t n_live, time_t grace_s) {
 	DIR *d = opendir(dir);
-	if (!d) return;
+	if (!d) return 0;
 	time_t now = time(NULL);
+	size_t removed = 0;
 	struct dirent *de;
 	while ((de = readdir(d)) != NULL) {
 		if (de->d_name[0] == '.') continue;
@@ -714,16 +811,93 @@ static void ci_prune_dir_stale(const char *dir, const char *const *live_ids, siz
 		if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
 		int live = 0;
 		for (size_t k = 0; k < n_live; k++) {
-			if (strcmp(de->d_name, live_ids[k]) == 0) {
+			if (live_ids[k] && strcmp(de->d_name, live_ids[k]) == 0) {
 				live = 1;
 				break;
 			}
 		}
 		if (live) continue;
 		if (grace_s > 0 && now - st.st_mtime < grace_s) continue;
-		(void)ci_rm_rf(path);
+		if (ci_dir_in_use_by_process(path)) continue;
+		if (ci_rm_rf(path) == 0) removed++;
 	}
 	closedir(d);
+	return removed;
+}
+
+size_t hw_ci_prune_stale_work_dirs(const char *work_dir, const char *const *live_names, size_t n_live,
+                                   unsigned long ttl_sec) {
+	if (!work_dir || !work_dir[0]) return 0;
+	return ci_prune_dir_stale(work_dir, live_names, n_live, (time_t)ttl_sec);
+}
+
+int hw_ci_preflight_disk_space(const char *work_dir, const char *cache_dir, const char *ccache_dir,
+                               const char *const *live_names, size_t n_live, unsigned long min_mb,
+                               unsigned long ttl_sec, size_t *out_pruned, char *err_buf, size_t err_cap) {
+	size_t pruned = hw_ci_prune_stale_work_dirs(work_dir, live_names, n_live, ttl_sec);
+	if (out_pruned) *out_pruned = pruned;
+
+	if (work_dir && work_dir[0]) {
+		if (ci_check_free_space_mb(work_dir, min_mb, err_buf, err_cap) != 0) return -1;
+	}
+
+	struct stat work_st, cache_st, ccache_st;
+	int has_work_st = (work_dir && work_dir[0] && stat(work_dir, &work_st) == 0);
+	int has_cache_st = (cache_dir && cache_dir[0] && stat(cache_dir, &cache_st) == 0);
+	if (has_cache_st && (!has_work_st || cache_st.st_dev != work_st.st_dev)) {
+		if (ci_check_free_space_mb(cache_dir, min_mb, err_buf, err_cap) != 0) return -1;
+	}
+	if (ccache_dir && ccache_dir[0] && stat(ccache_dir, &ccache_st) == 0) {
+		int same_as_work = (has_work_st && ccache_st.st_dev == work_st.st_dev);
+		int same_as_cache = (has_cache_st && ccache_st.st_dev == cache_st.st_dev);
+		if (!same_as_work && !same_as_cache) {
+			if (ci_check_free_space_mb(ccache_dir, min_mb, err_buf, err_cap) != 0) return -1;
+		}
+	}
+	return 0;
+}
+
+int hw_ci_prepare_wine_runtime_dir(const char *work_dir, const char *run_id, char *out_dir, size_t out_cap,
+                                   char *err_buf, size_t err_cap) {
+	if (!work_dir || !work_dir[0] || !run_id || !run_id[0] || !out_dir || out_cap == 0) {
+		if (err_buf && err_cap > 0) {
+			snprintf(err_buf, err_cap, "[wine] ERROR: invalid arguments for XDG_RUNTIME_DIR setup\n");
+		}
+		return -1;
+	}
+	mkdir_p(work_dir);
+	int n = snprintf(out_dir, out_cap, "%s/xdg-%s", work_dir, run_id);
+	if (n < 0 || (size_t)n >= out_cap) {
+		if (err_buf && err_cap > 0) {
+			snprintf(err_buf, err_cap, "[wine] ERROR: XDG_RUNTIME_DIR path too long under %s\n", work_dir);
+		}
+		return -1;
+	}
+	if (mkdir(out_dir, 0700) != 0 && errno != EEXIST) {
+		int e = errno;
+		if (err_buf && err_cap > 0) {
+			snprintf(err_buf, err_cap, "[wine] ERROR: failed to create XDG_RUNTIME_DIR %s: %s\n", out_dir, strerror(e));
+		}
+		return -1;
+	}
+	struct stat st;
+	if (stat(out_dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
+		int e = errno ? errno : ENOTDIR;
+		if (err_buf && err_cap > 0) {
+			snprintf(err_buf, err_cap, "[wine] ERROR: XDG_RUNTIME_DIR %s is not a directory: %s\n", out_dir,
+			         strerror(e));
+		}
+		return -1;
+	}
+	if (chmod(out_dir, 0700) != 0) {
+		int e = errno;
+		if (err_buf && err_cap > 0) {
+			snprintf(err_buf, err_cap, "[wine] ERROR: failed to chmod 0700 XDG_RUNTIME_DIR %s: %s\n", out_dir,
+			         strerror(e));
+		}
+		return -1;
+	}
+	return 0;
 }
 
 // Prune now, with the run ids that are still in flight taken from the run store.
@@ -1303,23 +1477,40 @@ typedef struct {
 
 static ci_server_state g_ci;
 
-// Prune now, with the run ids that are still in flight taken from the run store.
-static void ci_prune_worktrees_now(void) {
-	const char *live[64];
-	size_t n_live = 0;
+// Collect directory basenames under work/out/wine that belong to active runs (both run
+// ids and warm-<slug>-<sha> trees) plus optional caller-supplied active basenames.
+static size_t ci_collect_live_work_names(char names[][128], const char *ptrs[], size_t cap, const char *extra1,
+                                         const char *extra2) {
+	size_t n = 0;
 	pthread_mutex_lock(&g_ci.mu);
-	for (int i = 0; i < g_ci.count && n_live < 64; i++) {
+	for (int i = 0; i < g_ci.count && n < cap; i++) {
 		if (strcmp(g_ci.runs[i].state, "running") != 0 && strcmp(g_ci.runs[i].state, "queued") != 0) continue;
-		live[n_live++] = g_ci.runs[i].id;
+		if (g_ci.runs[i].id[0] && n < cap) {
+			snprintf(names[n], 128, "%s", g_ci.runs[i].id);
+			ptrs[n] = names[n];
+			n++;
+		}
+		if (g_ci.runs[i].slug[0] && g_ci.runs[i].sha[0] && n < cap) {
+			snprintf(names[n], 128, "warm-%s-%.40s", g_ci.runs[i].slug, g_ci.runs[i].sha);
+			ptrs[n] = names[n];
+			n++;
+		}
 	}
 	pthread_mutex_unlock(&g_ci.mu);
-	char wdir[512], odir[512], wndir[512];
-	ci_work_dir(wdir, sizeof(wdir));
-	ci_out_root(odir, sizeof(odir));
-	ci_wine_root(wndir, sizeof(wndir));
-	ci_prune_worktrees(wdir, live, n_live);
-	ci_prune_dir_stale(odir, live, n_live, HW_CI_OUT_GRACE_S);
-	ci_prune_dir_stale(wndir, live, n_live, HW_CI_OUT_GRACE_S);
+	if (extra1 && extra1[0] && n < cap) {
+		snprintf(names[n], 128, "%s", extra1);
+		ptrs[n] = names[n];
+		n++;
+	}
+	if (extra2 && extra2[0] && n < cap) {
+		snprintf(names[n], 128, "%s", extra2);
+		ptrs[n] = names[n];
+		n++;
+	}
+	return n;
+}
+
+static void ci_git_prune_all_worktrees(void) {
 	// The trees that were removed are still listed in the git metadata of the repos they
 	// came from, so each one is told to forget them. Without this the metadata grows
 	// without bound and a name that was used once can never be used again.
@@ -1329,6 +1520,21 @@ static void ci_prune_worktrees_now(void) {
 		const char *prune_argv[] = {"git", "-C", repo_path, "worktree", "prune", NULL};
 		(void)run_exec_capture(NULL, prune_argv, NULL, 0, NULL, 0, NULL);
 	}
+}
+
+// Prune now, with the run ids and warm worktree names still in flight taken from the run store.
+static void ci_prune_worktrees_now(void) {
+	char live_buf[128][128];
+	const char *live[128];
+	size_t n_live = ci_collect_live_work_names(live_buf, live, 128, NULL, NULL);
+	char wdir[512], odir[512], wndir[512];
+	ci_work_dir(wdir, sizeof(wdir));
+	ci_out_root(odir, sizeof(odir));
+	ci_wine_root(wndir, sizeof(wndir));
+	ci_prune_worktrees(wdir, live, n_live);
+	(void)ci_prune_dir_stale(odir, live, n_live, HW_CI_OUT_GRACE_S);
+	(void)ci_prune_dir_stale(wndir, live, n_live, HW_CI_OUT_GRACE_S);
+	ci_git_prune_all_worktrees();
 }
 static pthread_mutex_t g_ci_life_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -2304,25 +2510,48 @@ static int run_cross_target(const char *run_id, const char *target, const char *
 			const char *wine_home = "/var/tmp/holywisp-ci/wine-home";
 			mkdir_p(wine_prefix);
 			mkdir_p(wine_home);
-			char sys_reg[512];
-			snprintf(sys_reg, sizeof(sys_reg), "%s/system.reg", wine_prefix);
-			char wp_env[560], wh_env[560];
-			snprintf(wp_env, sizeof(wp_env), "WINEPREFIX=%s", wine_prefix);
-			snprintf(wh_env, sizeof(wh_env), "HOME=%s", wine_home);
-			const char *wenv[] = {
-			    "PATH=/usr/local/bin:/usr/bin:/bin", wp_env, wh_env, "WINEDEBUG=-all", "DISPLAY=", NULL};
-			if (!file_exists(sys_reg)) {
-				const char *boot_argv[] = {"wineboot", "--init", NULL};
-				(void)run_exec_capture(out_dir, boot_argv, wenv, 0, NULL, 0, NULL);
+			char work_root[448], xdg_dir[640], xdg_err[512] = "";
+			ci_work_dir(work_root, sizeof(work_root));
+			if (hw_ci_prepare_wine_runtime_dir(work_root, run_id, xdg_dir, sizeof(xdg_dir), xdg_err, sizeof(xdg_err)) !=
+			    0) {
+				if (log_buf && log_cap) {
+					size_t ul = strlen(log_buf);
+					snprintf(log_buf + ul, log_cap - ul, "%s", xdg_err);
+				}
+				rc = 1;
+			} else {
+				char sys_reg[512];
+				snprintf(sys_reg, sizeof(sys_reg), "%s/system.reg", wine_prefix);
+				char wp_env[560], wh_env[560], xdg_env[672];
+				snprintf(wp_env, sizeof(wp_env), "WINEPREFIX=%s", wine_prefix);
+				snprintf(wh_env, sizeof(wh_env), "HOME=%s", wine_home);
+				snprintf(xdg_env, sizeof(xdg_env), "XDG_RUNTIME_DIR=%s", xdg_dir);
+				const char *wenv[] = {
+				    "PATH=/usr/local/bin:/usr/bin:/bin", wp_env, wh_env, xdg_env, "WINEDEBUG=-all", "DISPLAY=", NULL};
+				if (!file_exists(sys_reg)) {
+					const char *boot_argv[] = {"wineboot", "--init", NULL};
+					(void)run_exec_capture(out_dir, boot_argv, wenv, 0, NULL, 0, NULL);
+				}
+				const char *wargv[] = {"wine", bin_path, NULL};
+				char wlog[4096] = "";
+				int wrc = run_exec_capture(out_dir, wargv, wenv, 0, wlog, sizeof(wlog), NULL);
+				if (wrc != 0 && (strstr(wlog, "c0000135") != NULL || strstr(wlog, "kernel32.dll") != NULL)) {
+					// Stale or arch-mismatched shared wine prefix (for example after a wine upgrade):
+					// recreate it cleanly once with the valid XDG_RUNTIME_DIR and retry.
+					(void)ci_rm_rf(wine_prefix);
+					mkdir_p(wine_prefix);
+					const char *boot_argv[] = {"wineboot", "--init", NULL};
+					(void)run_exec_capture(out_dir, boot_argv, wenv, 0, NULL, 0, NULL);
+					wlog[0] = '\0';
+					wrc = run_exec_capture(out_dir, wargv, wenv, 0, wlog, sizeof(wlog), NULL);
+				}
+				if (log_buf && log_cap) {
+					size_t ul = strlen(log_buf);
+					snprintf(log_buf + ul, log_cap - ul, "[wine] exit=%d %s\n", wrc, wlog);
+				}
+				rc = (wrc == 0 && strstr(wlog, "hw-ci-ok") != NULL) ? 0 : 1;
+				(void)ci_rm_rf(xdg_dir);
 			}
-			const char *wargv[] = {"wine", bin_path, NULL};
-			char wlog[4096] = "";
-			int wrc = run_exec_capture(out_dir, wargv, wenv, 0, wlog, sizeof(wlog), NULL);
-			if (log_buf && log_cap) {
-				size_t ul = strlen(log_buf);
-				snprintf(log_buf + ul, log_cap - ul, "[wine] exit=%d %s\n", wrc, wlog);
-			}
-			rc = (wrc == 0 && strstr(wlog, "hw-ci-ok") != NULL) ? 0 : 1;
 		}
 	} else if (have_zig && strcmp(target, "windows-arm64") == 0) {
 		snprintf(bin_path, sizeof(bin_path), "%s/probe.exe", out_dir);
@@ -3444,6 +3673,16 @@ static void execute_ci_run(ci_run *r) {
 	char ci_wdir[448];
 	ci_work_dir(ci_wdir, sizeof(ci_wdir));
 	mkdir_p(ci_wdir);
+	{
+		char pre_live_buf[128][128];
+		const char *pre_live[128];
+		char pre_warm_name[128] = "";
+		if (r->sha[0]) snprintf(pre_warm_name, sizeof(pre_warm_name), "warm-%s-%.40s", repo->slug, r->sha);
+		size_t n_pre_live = ci_collect_live_work_names(pre_live_buf, pre_live, 128, r->id, pre_warm_name);
+		if (hw_ci_prune_stale_work_dirs(ci_wdir, pre_live, n_pre_live, hw_ci_work_ttl_sec()) > 0) {
+			ci_git_prune_all_worktrees();
+		}
+	}
 	char wt_path[512];
 	snprintf(wt_path, sizeof(wt_path), "%s/%s", ci_wdir, r->id);
 
@@ -3714,15 +3953,43 @@ static void execute_ci_run(ci_run *r) {
 
 	int failed = 0;
 	char disk_err[512] = "";
-	const char *tmp_root = ci_tmp_root();
-	if (ci_check_free_space_mb(tmp_root, ci_min_free_mb(), disk_err, sizeof(disk_err)) != 0) {
-		failed = 1;
-		snprintf(r->error, sizeof(r->error), "%.*s", (int)(sizeof(r->error) - 1), disk_err);
-		size_t elen = strlen(r->error);
-		while (elen > 0 && (r->error[elen - 1] == '\n' || r->error[elen - 1] == '\r')) r->error[--elen] = '\0';
-		persist_run_files(r, disk_err);
-		for (int i = 0; i < r->step_count; i++) {
-			snprintf(r->step_results[i].status, sizeof(r->step_results[i].status), "skipped");
+	{
+		char live_buf[128][128];
+		const char *live_ptrs[128];
+		char cur_warm_name[128] = "";
+		if (r->sha[0]) snprintf(cur_warm_name, sizeof(cur_warm_name), "warm-%s-%.40s", repo->slug, r->sha);
+		size_t n_live = ci_collect_live_work_names(live_buf, live_ptrs, 128, r->id, cur_warm_name);
+		unsigned long ttl_sec = hw_ci_work_ttl_sec();
+
+		char odir[512], wndir[512];
+		ci_out_root(odir, sizeof(odir));
+		ci_wine_root(wndir, sizeof(wndir));
+		(void)hw_ci_prune_stale_work_dirs(odir, live_ptrs, n_live, ttl_sec);
+		(void)hw_ci_prune_stale_work_dirs(wndir, live_ptrs, n_live, ttl_sec);
+
+		char ccache_dir[512] = "";
+		const char *home = getenv("HOME");
+		if (home && home[0]) snprintf(ccache_dir, sizeof(ccache_dir), "%s/.cache/ccache", home);
+
+		size_t pruned_work = 0;
+		int space_rc = hw_ci_preflight_disk_space(ci_wdir, cache_dir, ccache_dir, live_ptrs, n_live, ci_min_free_mb(),
+		                                          ttl_sec, &pruned_work, disk_err, sizeof(disk_err));
+		if (pruned_work > 0) {
+			char pmsg[640];
+			snprintf(pmsg, sizeof(pmsg), "[holywisp-ci] pruned %zu stale work dir(s) under %s (ttl=%lus)\n",
+			         pruned_work, ci_wdir, ttl_sec);
+			persist_run_files(r, pmsg);
+			ci_git_prune_all_worktrees();
+		}
+		if (space_rc != 0) {
+			failed = 1;
+			snprintf(r->error, sizeof(r->error), "%.*s", (int)(sizeof(r->error) - 1), disk_err);
+			size_t elen = strlen(r->error);
+			while (elen > 0 && (r->error[elen - 1] == '\n' || r->error[elen - 1] == '\r')) r->error[--elen] = '\0';
+			persist_run_files(r, disk_err);
+			for (int i = 0; i < r->step_count; i++) {
+				snprintf(r->step_results[i].status, sizeof(r->step_results[i].status), "skipped");
+			}
 		}
 	}
 	if (failed) {

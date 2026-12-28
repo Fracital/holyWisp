@@ -216,6 +216,27 @@ int hw_ci_resolve_jobs(void);
 // Resolve bounded LTO worker parallelism (matches hw_ci_resolve_jobs, clamped to [1, 16]).
 int hw_ci_resolve_lto_jobs(void);
 
+// Resolve stale work-directory TTL in seconds from HW_CI_WORK_TTL_MIN (default 30 minutes).
+unsigned long hw_ci_work_ttl_sec(void);
+
+// Prune directories directly under `work_dir` whose mtime is older than `ttl_sec`,
+// skipping entries listed in `live_names` or referenced by any live process.
+// Returns the number of removed directories.
+size_t hw_ci_prune_stale_work_dirs(const char *work_dir, const char *const *live_names, size_t n_live,
+                                   unsigned long ttl_sec);
+
+// Prune stale work directories under `work_dir`, then verify free space >= `min_mb` on
+// `work_dir` and on the disk-backed cache paths (`cache_dir` and distinct-fs `ccache_dir`).
+// Returns 0 on success, -1 on insufficient space (populating `err_buf`).
+int hw_ci_preflight_disk_space(const char *work_dir, const char *cache_dir, const char *ccache_dir,
+                               const char *const *live_names, size_t n_live, unsigned long min_mb,
+                               unsigned long ttl_sec, size_t *out_pruned, char *err_buf, size_t err_cap);
+
+// Create a per-run XDG_RUNTIME_DIR under `work_dir` with mode 0700 for Wine steps.
+// Fails closed and writes an explicit error message to `err_buf` if creation or chmod fails.
+int hw_ci_prepare_wine_runtime_dir(const char *work_dir, const char *run_id, char *out_dir, size_t out_cap,
+                                   char *err_buf, size_t err_cap);
+
 // Main CLI dispatch hook called from src/server/main.c BEFORE hw_hnpm_dispatch.
 // Returns >= 0 (process exit code) when handled, or -1 for bare `holywisp ci` (npm ci).
 int hw_ci_dispatch(int argc, char **argv);
