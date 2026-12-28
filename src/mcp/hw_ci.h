@@ -237,6 +237,12 @@ int hw_ci_preflight_disk_space(const char *work_dir, const char *cache_dir, cons
 int hw_ci_prepare_wine_runtime_dir(const char *work_dir, const char *run_id, char *out_dir, size_t out_cap,
                                    char *err_buf, size_t err_cap);
 
+// Create or refresh a live-process lease file inside `dir` and refresh `dir`'s mtime.
+int hw_ci_touch_dir_lease(const char *dir, const char *run_id);
+
+// Remove this process's lease file for `run_id` inside `dir` and refresh `dir`'s mtime.
+void hw_ci_release_dir_lease(const char *dir, const char *run_id);
+
 // Main CLI dispatch hook called from src/server/main.c BEFORE hw_hnpm_dispatch.
 // Returns >= 0 (process exit code) when handled, or -1 for bare `holywisp ci` (npm ci).
 int hw_ci_dispatch(int argc, char **argv);

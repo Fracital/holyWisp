@@ -600,8 +600,65 @@ static int ci_path_matches_prefix(const char *haystack, const char *needle, size
 	return next == '\0' || next == '/';
 }
 
-// Return 1 when any live process on the host references `dir_path` as its cwd or
-// inside its argv (such as a bubblewrap --bind or --chdir target).
+// Return 1 when `dir_path` contains a `.hw-ci-lease*` file whose recorded PID is alive.
+static int ci_dir_has_live_lease(const char *dir_path) {
+	if (!dir_path || !dir_path[0]) return 0;
+	DIR *d = opendir(dir_path);
+	if (!d) return 0;
+	int alive = 0;
+	struct dirent *de;
+	while (!alive && (de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, ".hw-ci-lease", 12) != 0) continue;
+		char lpath[1024];
+		if (snprintf(lpath, sizeof(lpath), "%s/%s", dir_path, de->d_name) >= (int)sizeof(lpath)) continue;
+		FILE *f = fopen(lpath, "r");
+		if (!f) continue;
+		char line[128] = "";
+		if (fgets(line, sizeof(line), f) != NULL) {
+			char *end = NULL;
+			long pid = strtol(line, &end, 10);
+			if (end != line && pid > 0) {
+				if (kill((pid_t)pid, 0) == 0 || errno == EPERM) alive = 1;
+			}
+		}
+		fclose(f);
+	}
+	closedir(d);
+	return alive;
+}
+
+int hw_ci_touch_dir_lease(const char *dir, const char *run_id) {
+	if (!dir || !dir[0] || !run_id || !run_id[0]) return -1;
+	struct stat st;
+	if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
+	char lpath[1024];
+	int n = snprintf(lpath, sizeof(lpath), "%s/.hw-ci-lease.%ld.%s", dir, (long)getpid(), run_id);
+	if (n < 0 || (size_t)n >= sizeof(lpath)) return -1;
+	int fd = open(lpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0) return -1;
+	char buf[160];
+	int blen = snprintf(buf, sizeof(buf), "%ld %s\n", (long)getpid(), run_id);
+	if (blen > 0) {
+		ssize_t wr = write(fd, buf, (size_t)blen);
+		(void)wr;
+	}
+	close(fd);
+	(void)utime(dir, NULL);
+	return 0;
+}
+
+void hw_ci_release_dir_lease(const char *dir, const char *run_id) {
+	if (!dir || !dir[0] || !run_id || !run_id[0]) return;
+	char lpath[1024];
+	if (snprintf(lpath, sizeof(lpath), "%s/.hw-ci-lease.%ld.%s", dir, (long)getpid(), run_id) < (int)sizeof(lpath)) {
+		(void)unlink(lpath);
+	}
+	(void)utime(dir, NULL);
+}
+
+// Return 1 when any live process on the host references `dir_path` as its cwd, holds an
+// open file descriptor under `dir_path`, or names `dir_path` in its argv (such as a
+// bubblewrap --bind or --chdir target).
 static int ci_dir_in_use_by_process(const char *dir_path) {
 	if (!dir_path || !dir_path[0]) return 0;
 #ifdef __linux__
@@ -633,6 +690,28 @@ static int ci_dir_in_use_by_process(const char *dir_path) {
 				in_use = 1;
 				break;
 			}
+		}
+
+		snprintf(ppath, sizeof(ppath), "/proc/%ld/fd", pid);
+		DIR *fdd = opendir(ppath);
+		if (fdd) {
+			struct dirent *fde;
+			while (!in_use && (fde = readdir(fdd)) != NULL) {
+				if (fde->d_name[0] == '.') continue;
+				char fdpath[256];
+				if (snprintf(fdpath, sizeof(fdpath), "/proc/%ld/fd/%s", pid, fde->d_name) >= (int)sizeof(fdpath))
+					continue;
+				ssize_t flen = readlink(fdpath, link_buf, sizeof(link_buf) - 1);
+				if (flen > 0) {
+					link_buf[flen] = '\0';
+					if (ci_path_matches_prefix(link_buf, norm, dlen)) {
+						in_use = 1;
+						break;
+					}
+				}
+			}
+			closedir(fdd);
+			if (in_use) break;
 		}
 
 		snprintf(ppath, sizeof(ppath), "/proc/%ld/cmdline", pid);
@@ -789,6 +868,7 @@ static void ci_prune_worktrees(const char *work_dir, const char *const *live_ids
 			}
 		}
 		if (live) continue;
+		if (ci_dir_has_live_lease(entries[i].path)) continue;
 		if (grace_s > 0 && now - entries[i].mtime < grace_s) continue;
 		if (ci_dir_in_use_by_process(entries[i].path)) continue;
 		(void)ci_rm_rf(entries[i].path);
@@ -796,7 +876,7 @@ static void ci_prune_worktrees(const char *work_dir, const char *const *live_ids
 }
 
 // Remove non-live run directories under `dir` older than `grace_s`, skipping any
-// directory currently bound or used by a live process.
+// directory with a live lease or currently bound/opened by a live process.
 static size_t ci_prune_dir_stale(const char *dir, const char *const *live_ids, size_t n_live, time_t grace_s) {
 	DIR *d = opendir(dir);
 	if (!d) return 0;
@@ -817,6 +897,7 @@ static size_t ci_prune_dir_stale(const char *dir, const char *const *live_ids, s
 			}
 		}
 		if (live) continue;
+		if (ci_dir_has_live_lease(path)) continue;
 		if (grace_s > 0 && now - st.st_mtime < grace_s) continue;
 		if (ci_dir_in_use_by_process(path)) continue;
 		if (ci_rm_rf(path) == 0) removed++;
@@ -2489,6 +2570,7 @@ static int run_cross_target(const char *run_id, const char *target, const char *
 	snprintf(out_dir, sizeof(out_dir), "%s/%s", run_out_parent, target);
 	snprintf(wine_dir, sizeof(wine_dir), "%s/%s", wine_root, run_id);
 	mkdir_p(out_dir);
+	(void)hw_ci_touch_dir_lease(run_out_parent, run_id);
 	snprintf(src_path, sizeof(src_path), "%s/probe.c", out_dir);
 	FILE *sf = fopen(src_path, "w");
 	if (!sf) return -1;
@@ -3752,9 +3834,11 @@ static void execute_ci_run(ci_run *r) {
 			cwd = NULL;
 		} else if (warm_ok) {
 			// Reuse it: the build directory inside it is already filled.
-			// Still populate bwrap read-only node_modules binds (nm_set is per-run).
+			// Claim the lease and refresh mtime immediately under g_ci_worktree_mu so a
+			// concurrent prune measures age from this run's claim time, never the prior run.
 			warm_wt = 1;
 			cwd = warm_path;
+			(void)hw_ci_touch_dir_lease(cwd, r->id);
 			need_dep_scan = 1;
 			clock_gettime(CLOCK_MONOTONIC, &wt1);
 			r->worktree_setup_ms = (wt1.tv_sec - wt0.tv_sec) * 1000L + (wt1.tv_nsec - wt0.tv_nsec) / 1000000L;
@@ -3777,6 +3861,7 @@ static void execute_ci_run(ci_run *r) {
 			if (warm_path[0] && run_exec_capture(NULL, warm_argv, env_store, 0, wt_log, sizeof(wt_log), NULL) == 0) {
 				created_wt = 1;
 				cwd = warm_path;
+				(void)hw_ci_touch_dir_lease(cwd, r->id);
 				need_dep_scan = 1;
 				clock_gettime(CLOCK_MONOTONIC, &wt1);
 				r->worktree_setup_ms = (wt1.tv_sec - wt0.tv_sec) * 1000L + (wt1.tv_nsec - wt0.tv_nsec) / 1000000L;
@@ -3785,6 +3870,7 @@ static void execute_ci_run(ci_run *r) {
 				// after the run, which is removed when the run ends.
 				created_wt = 1;
 				cwd = wt_path;
+				(void)hw_ci_touch_dir_lease(cwd, r->id);
 				need_dep_scan = 1;
 				clock_gettime(CLOCK_MONOTONIC, &wt1);
 				r->worktree_setup_ms = (wt1.tv_sec - wt0.tv_sec) * 1000L + (wt1.tv_nsec - wt0.tv_nsec) / 1000000L;
@@ -3951,6 +4037,10 @@ static void execute_ci_run(ci_run *r) {
 	}
 	int use_parallel = (!has_build_step && parallel_count > 1);
 
+	int cwd_in_work_root = (cwd && strncmp(cwd, ci_wdir, strlen(ci_wdir)) == 0 && cwd[strlen(ci_wdir)] == '/');
+	if (cwd_in_work_root) (void)hw_ci_touch_dir_lease(cwd, r->id);
+	if (run_out_dir[0]) (void)hw_ci_touch_dir_lease(run_out_dir, r->id);
+
 	int failed = 0;
 	char disk_err[512] = "";
 	{
@@ -4003,6 +4093,8 @@ static void execute_ci_run(ci_run *r) {
 				continue;
 			}
 			snprintf(sr->status, sizeof(sr->status), "running");
+			if (cwd_in_work_root) (void)hw_ci_touch_dir_lease(cwd, r->id);
+			if (run_out_dir[0]) (void)hw_ci_touch_dir_lease(run_out_dir, r->id);
 			struct timespec rt0, rt1;
 			clock_gettime(CLOCK_REALTIME, &rt0);
 			sr->started_at_ms = (long long)rt0.tv_sec * 1000LL + (long long)(rt0.tv_nsec / 1000000L);
@@ -4040,6 +4132,8 @@ static void execute_ci_run(ci_run *r) {
 				continue;
 			}
 			snprintf(sr->status, sizeof(sr->status), "running");
+			if (cwd_in_work_root) (void)hw_ci_touch_dir_lease(cwd, r->id);
+			if (run_out_dir[0]) (void)hw_ci_touch_dir_lease(run_out_dir, r->id);
 			struct timespec rt0, rt1;
 			clock_gettime(CLOCK_REALTIME, &rt0);
 			sr->started_at_ms = (long long)rt0.tv_sec * 1000LL + (long long)(rt0.tv_nsec / 1000000L);
@@ -4096,6 +4190,8 @@ static void execute_ci_run(ci_run *r) {
 				ci_step_result *sr = &r->step_results[i];
 				if (!is_parallel_ci_step(sr->name)) continue;
 				snprintf(sr->status, sizeof(sr->status), "running");
+				if (cwd_in_work_root) (void)hw_ci_touch_dir_lease(cwd, r->id);
+				if (run_out_dir[0]) (void)hw_ci_touch_dir_lease(run_out_dir, r->id);
 				struct timespec rt0;
 				clock_gettime(CLOCK_REALTIME, &rt0);
 				sr->started_at_ms = (long long)rt0.tv_sec * 1000LL + (long long)(rt0.tv_nsec / 1000000L);
@@ -4155,6 +4251,9 @@ static void execute_ci_run(ci_run *r) {
 			pthread_mutex_destroy(&step_mu);
 		}
 	}
+
+	if (cwd_in_work_root) hw_ci_release_dir_lease(cwd, r->id);
+	if (run_out_dir[0]) hw_ci_release_dir_lease(run_out_dir, r->id);
 
 	if (created_wt) {
 		// The tree that was just checked out is kept: the next run of this same commit

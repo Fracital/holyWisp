@@ -6,6 +6,7 @@
 #include "mcp/hw_ci.h"
 #include "test.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -437,6 +438,103 @@ static void test_wine_runtime_dir_setup(void) {
 	rmdir(work_root);
 }
 
+static void test_live_build_survives_zero_ttl_prune(void) {
+	char work_tmpl[] = "/tmp/hw-ci-live-XXXXXX";
+	char *work_root = mkdtemp(work_tmpl);
+	CHECK(work_root != NULL, "mkdtemp work_root for live build test succeeded");
+
+	char live_fd_dir[512], leased_dir[512], abandoned_dir[512];
+	snprintf(live_fd_dir, sizeof(live_fd_dir), "%s/warm-live-fd-build", work_root);
+	snprintf(leased_dir, sizeof(leased_dir), "%s/warm-holywisp-df25dcf", work_root);
+	snprintf(abandoned_dir, sizeof(abandoned_dir), "%s/warm-abandoned-build", work_root);
+	CHECK_EQ(mkdir(live_fd_dir, 0700), 0);
+	CHECK_EQ(mkdir(leased_dir, 0700), 0);
+	CHECK_EQ(mkdir(abandoned_dir, 0700), 0);
+
+	// Set old mtime on all three dirs (2 hours ago).
+	struct utimbuf old_ts;
+	old_ts.actime = time(NULL) - 7200;
+	old_ts.modtime = time(NULL) - 7200;
+	CHECK_EQ(utime(live_fd_dir, &old_ts), 0);
+	CHECK_EQ(utime(leased_dir, &old_ts), 0);
+	CHECK_EQ(utime(abandoned_dir, &old_ts), 0);
+
+	// Write a stale lease with a dead PID inside abandoned_dir; prune must ignore dead leases.
+	char dead_lease[600];
+	snprintf(dead_lease, sizeof(dead_lease), "%s/.hw-ci-lease.4194303.dead-run", abandoned_dir);
+	FILE *dl = fopen(dead_lease, "w");
+	CHECK(dl != NULL, "dead lease file created");
+	if (dl) {
+		fputs("4194303 dead-run\n", dl);
+		fclose(dl);
+	}
+	CHECK_EQ(utime(abandoned_dir, &old_ts), 0);
+
+	// Touch a live lease on leased_dir and confirm it refreshes mtime.
+	CHECK_EQ(hw_ci_touch_dir_lease(leased_dir, "live-run-1"), 0);
+	struct stat lst;
+	CHECK_EQ(stat(leased_dir, &lst), 0);
+	CHECK(time(NULL) - lst.st_mtime < 60, "touch_dir_lease refreshed dir mtime");
+	// Backdate leased_dir mtime again to prove the live lease protects it even at TTL=0.
+	CHECK_EQ(utime(leased_dir, &old_ts), 0);
+
+	// Start a fake long-running build child holding an open file inside live_fd_dir
+	// (while its cwd stays outside live_fd_dir, specifically testing /proc/*/fd protection).
+	char open_file[600];
+	snprintf(open_file, sizeof(open_file), "%s/build.log", live_fd_dir);
+	int ready_pipe[2] = {-1, -1};
+	int stop_pipe[2] = {-1, -1};
+	CHECK_EQ(pipe(ready_pipe), 0);
+	CHECK_EQ(pipe(stop_pipe), 0);
+	pid_t child = fork();
+	CHECK(child >= 0, "fork fake long-running build succeeded");
+	if (child == 0) {
+		close(ready_pipe[0]);
+		close(stop_pipe[1]);
+		if (chdir("/tmp") != 0) _exit(2);
+		int fd = open(open_file, O_RDWR | O_CREAT, 0600);
+		if (fd < 0) _exit(3);
+		char ok = '1';
+		if (write(ready_pipe[1], &ok, 1) != 1) _exit(4);
+		close(ready_pipe[1]);
+		char buf = 0;
+		ssize_t rrc = read(stop_pipe[0], &buf, 1);
+		(void)rrc;
+		close(fd);
+		close(stop_pipe[0]);
+		_exit(0);
+	}
+	close(ready_pipe[1]);
+	close(stop_pipe[0]);
+	char ready = 0;
+	CHECK_EQ(read(ready_pipe[0], &ready, 1), 1);
+	close(ready_pipe[0]);
+	CHECK_EQ(utime(live_fd_dir, &old_ts), 0);
+
+	// Run prune with TTL=0 and empty live_names: both live dirs must survive, abandoned must be removed.
+	size_t pruned = hw_ci_prune_stale_work_dirs(work_root, NULL, 0, 0);
+	CHECK_EQ(pruned, (size_t)1);
+
+	struct stat st;
+	CHECK(stat(live_fd_dir, &st) == 0, "open-fd live build dir survived TTL=0 prune");
+	CHECK(stat(leased_dir, &st) == 0, "leased live build dir survived TTL=0 prune");
+	CHECK(stat(abandoned_dir, &st) != 0, "abandoned dir with dead lease was removed");
+
+	// Releasing the lease allows a TTL=0 prune to reclaim leased_dir.
+	hw_ci_release_dir_lease(leased_dir, "live-run-1");
+	size_t pruned2 = hw_ci_prune_stale_work_dirs(work_root, NULL, 0, 0);
+	CHECK_EQ(pruned2, (size_t)1);
+	CHECK(stat(leased_dir, &st) != 0, "released dir reclaimed on TTL=0 prune");
+
+	// Clean up child and remaining dir.
+	close(stop_pipe[1]);
+	int wstatus = 0;
+	(void)waitpid(child, &wstatus, 0);
+	unlink(open_file);
+	rmdir(live_fd_dir);
+	rmdir(work_root);
+}
+
 int main(void) {
 	RUN(test_hmac_signature);
 	RUN(test_webhook_allowlist_and_fork_rejection);
@@ -446,6 +544,7 @@ int main(void) {
 	RUN(test_resolve_jobs_bounds_and_env_overrides);
 	RUN(test_transient_obj_race_detection);
 	RUN(test_work_ttl_and_prune_and_preflight);
+	RUN(test_live_build_survives_zero_ttl_prune);
 	RUN(test_wine_runtime_dir_setup);
 	RUN(test_single_run_poll_reconciles_orphans);
 	return 0;
