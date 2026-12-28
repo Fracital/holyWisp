@@ -1619,7 +1619,7 @@ export function renderAssetManagerView(container: HTMLElement | null, ctx: Studi
                 <div class="st-am-details-section">
                   <div class="st-am-details-section-title">Details</div>
                   <div class="st-am-details-row"><span class="st-am-details-key">Asset Type</span><span class="st-am-details-val">${escapeHtml(selectedEntry.className)}</span></div>
-                  <div class="st-am-details-row"><span class="st-am-details-key">Asset ID</span><span class="st-am-details-val">${escapeHtml(selectedEntry.assetId || (selectedEntry.id > 0 ? String(selectedEntry.id) : '-'))}</span></div>
+                  <div class="st-am-details-row"><span class="st-am-details-key">Asset ID</span><span class="st-am-details-val">${escapeHtml((selectedEntry.assetId && selectedEntry.assetId !== '0') ? selectedEntry.assetId : (selectedEntry.id > 0 ? String(selectedEntry.id) : '-'))}</span></div>
                   <div class="st-am-details-row"><span class="st-am-details-key">Source</span><span class="st-am-details-val">${escapeHtml(selectedEntry.source)}</span></div>
                   <div class="st-am-details-row"><span class="st-am-details-key">Added</span><span class="st-am-details-val">${formatAssetDate(selectedEntry.addedAt)}</span></div>
                 </div>
