@@ -277,9 +277,16 @@ function injectPluginStyles(): void {
   gap: 4px;
   height: 34px;
   padding: 0 8px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   background: var(--st-docstrip-bg, #f2f2f2);
   border-bottom: 1px solid var(--st-dock-title-border, #cbcbce);
   flex-shrink: 0;
+}
+
+.st-am-topbar::-webkit-scrollbar {
+  display: none;
 }
 
 .st-am-icon-btn,
@@ -430,6 +437,8 @@ function injectPluginStyles(): void {
   gap: 6px;
   height: 32px;
   padding: 0 8px;
+  min-width: 0;
+  overflow: hidden;
   background: var(--st-dock-bg, #ffffff);
   border-bottom: 1px solid var(--st-group-sep, #e3e3e3);
   flex-shrink: 0;
@@ -489,8 +498,14 @@ function injectPluginStyles(): void {
   overflow: hidden;
 }
 
+.st-am-select {
+  max-width: 112px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
 .st-am-sidebar {
-  width: 176px;
+  width: clamp(118px, 34%, 176px);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
