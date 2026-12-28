@@ -1271,10 +1271,18 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
   }
 
-  function clampLayoutToViewport(): void {
-    const wsRect = workspaceEl?.getBoundingClientRect();
-    const wsW = wsRect && wsRect.width > 100 ? wsRect.width : window.innerWidth || 1280;
-    const wsH = wsRect && wsRect.height > 100 ? wsRect.height : Math.max(400, (window.innerHeight || 720) - 168);
+  function clampLayoutToViewport(cachedWsSize?: { w: number; h: number }): void {
+    const wsRect = cachedWsSize ? null : workspaceEl?.getBoundingClientRect();
+    const wsW = cachedWsSize
+      ? cachedWsSize.w
+      : wsRect && wsRect.width > 100
+        ? wsRect.width
+        : window.innerWidth || 1280;
+    const wsH = cachedWsSize
+      ? cachedWsSize.h
+      : wsRect && wsRect.height > 100
+        ? wsRect.height
+        : Math.max(400, (window.innerHeight || 720) - 168);
 
     const hasLeft = hasVisibleInZone('left');
     const hasRight = hasVisibleInZone('right');
@@ -1763,8 +1771,26 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     mountStudioCtxMenu(menu, ev.clientX, ev.clientY);
   }
 
+  let resizeNotifyRaf = 0;
+
   function notifyViewportResize(): void {
     window.dispatchEvent(new Event('resize'));
+  }
+
+  function scheduleViewportResize(): void {
+    if (resizeNotifyRaf !== 0) return;
+    resizeNotifyRaf = window.requestAnimationFrame(() => {
+      resizeNotifyRaf = 0;
+      if (!destroyed) window.dispatchEvent(new Event('resize'));
+    });
+  }
+
+  function readCachedWsSize(): { w: number; h: number } {
+    const wsRect = workspaceEl?.getBoundingClientRect();
+    return {
+      w: wsRect && wsRect.width > 100 ? wsRect.width : window.innerWidth || 1280,
+      h: wsRect && wsRect.height > 100 ? wsRect.height : Math.max(400, (window.innerHeight || 720) - 168),
+    };
   }
 
   // ---- Decorate every real .st-dock-panel with resize handles & collapse button ----
@@ -1986,15 +2012,32 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       const pairPx = (sumW / totalWeight) * totalSpan;
       if (pairPx < 40) return;
 
-      const onMove = (me: PointerEvent) => {
-        const delta = (orientation === 'h' ? me.clientY : me.clientX) - startPos;
+      let rafId = 0;
+      let latestPos = startPos;
+
+      const apply = () => {
+        const delta = latestPos - startPos;
         const fracA = clamp((wA / sumW) * pairPx + delta, 80, pairPx - 80) / pairPx;
         setItemWeight(itemA, Math.max(0.15, sumW * fracA));
         setItemWeight(itemB, Math.max(0.15, sumW * (1 - fracA)));
         applyZoneFlexWeights(zone, items);
-        notifyViewportResize();
+        scheduleViewportResize();
+      };
+      const onMove = (me: PointerEvent) => {
+        latestPos = orientation === 'h' ? me.clientY : me.clientX;
+        if (rafId === 0) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            apply();
+          });
+        }
       };
       const onUp = () => {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+          apply();
+        }
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         saveLayoutImmediate();
@@ -2369,16 +2412,20 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       const startY = ev.clientY;
       const startVal =
         axis === 'left' ? layout.leftWidth : axis === 'right' ? layout.rightWidth : layout.bottomHeight;
+      const cachedWs = readCachedWsSize();
+      let rafId = 0;
+      let latestX = startX;
+      let latestY = startY;
 
-      const onMove = (me: PointerEvent) => {
+      const apply = () => {
         if (axis === 'left') {
-          layout.leftWidth = startVal + (me.clientX - startX);
+          layout.leftWidth = startVal + (latestX - startX);
         } else if (axis === 'right') {
-          layout.rightWidth = startVal - (me.clientX - startX);
+          layout.rightWidth = startVal - (latestX - startX);
         } else {
-          layout.bottomHeight = startVal - (me.clientY - startY);
+          layout.bottomHeight = startVal - (latestY - startY);
         }
-        clampLayoutToViewport();
+        clampLayoutToViewport(cachedWs);
         if (axis === 'left' && leftCol) {
           leftCol.style.flexBasis = `${layout.leftWidth}px`;
           leftCol.style.width = `${layout.leftWidth}px`;
@@ -2391,9 +2438,24 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
           bottomDockEl.style.flexBasis = `${layout.bottomHeight}px`;
           bottomDockEl.style.height = `${layout.bottomHeight}px`;
         }
-        notifyViewportResize();
+        scheduleViewportResize();
+      };
+      const onMove = (me: PointerEvent) => {
+        latestX = me.clientX;
+        latestY = me.clientY;
+        if (rafId === 0) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            apply();
+          });
+        }
       };
       const onUp = () => {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+          apply();
+        }
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         saveLayoutImmediate();
@@ -2456,10 +2518,13 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
 
       const r0 = host.getBoundingClientRect();
       const base: FloatRect = { x: r0.left, y: r0.top, w: r0.width, h: r0.height };
+      let rafId = 0;
+      let latestX = startX;
+      let latestY = startY;
 
-      const onMove = (me: PointerEvent) => {
-        const dx = me.clientX - startX;
-        const dy = me.clientY - startY;
+      const apply = () => {
+        const dx = latestX - startX;
+        const dy = latestY - startY;
         let { x, y, w, h } = base;
         if (edge.includes('e')) w = base.w + dx;
         if (edge.includes('s')) h = base.h + dy;
@@ -2481,7 +2546,22 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
         host.style.width = `${next.w}px`;
         host.style.height = `${next.h}px`;
       };
+      const onMove = (me: PointerEvent) => {
+        latestX = me.clientX;
+        latestY = me.clientY;
+        if (rafId === 0) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            apply();
+          });
+        }
+      };
       const onUp = () => {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+          apply();
+        }
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         saveLayoutImmediate();
@@ -2494,16 +2574,33 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     // Docked edge resizing: map outer edges to column width/height, inner edges to sibling split weights
     if (st.zone === 'left' && edge === 'e') {
       const startW = layout.leftWidth;
-      const onMove = (me: PointerEvent) => {
-        layout.leftWidth = startW + (me.clientX - startX);
-        clampLayoutToViewport();
+      const cachedWs = readCachedWsSize();
+      let rafId = 0;
+      let latestX = startX;
+      const apply = () => {
+        layout.leftWidth = startW + (latestX - startX);
+        clampLayoutToViewport(cachedWs);
         if (leftCol) {
           leftCol.style.flexBasis = `${layout.leftWidth}px`;
           leftCol.style.width = `${layout.leftWidth}px`;
         }
-        notifyViewportResize();
+        scheduleViewportResize();
+      };
+      const onMove = (me: PointerEvent) => {
+        latestX = me.clientX;
+        if (rafId === 0) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            apply();
+          });
+        }
       };
       const onUp = () => {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+          apply();
+        }
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         saveLayoutImmediate();
@@ -2512,16 +2609,33 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       window.addEventListener('pointerup', onUp);
     } else if (st.zone === 'right' && edge === 'w') {
       const startW = layout.rightWidth;
-      const onMove = (me: PointerEvent) => {
-        layout.rightWidth = startW - (me.clientX - startX);
-        clampLayoutToViewport();
+      const cachedWs = readCachedWsSize();
+      let rafId = 0;
+      let latestX = startX;
+      const apply = () => {
+        layout.rightWidth = startW - (latestX - startX);
+        clampLayoutToViewport(cachedWs);
         if (rightCol) {
           rightCol.style.flexBasis = `${layout.rightWidth}px`;
           rightCol.style.width = `${layout.rightWidth}px`;
         }
-        notifyViewportResize();
+        scheduleViewportResize();
+      };
+      const onMove = (me: PointerEvent) => {
+        latestX = me.clientX;
+        if (rafId === 0) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            apply();
+          });
+        }
       };
       const onUp = () => {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+          apply();
+        }
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         saveLayoutImmediate();
@@ -2530,16 +2644,33 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       window.addEventListener('pointerup', onUp);
     } else if (st.zone === 'bottom' && edge === 'n') {
       const startH = layout.bottomHeight;
-      const onMove = (me: PointerEvent) => {
-        layout.bottomHeight = startH - (me.clientY - startY);
-        clampLayoutToViewport();
+      const cachedWs = readCachedWsSize();
+      let rafId = 0;
+      let latestY = startY;
+      const apply = () => {
+        layout.bottomHeight = startH - (latestY - startY);
+        clampLayoutToViewport(cachedWs);
         if (bottomDockEl) {
           bottomDockEl.style.flexBasis = `${layout.bottomHeight}px`;
           bottomDockEl.style.height = `${layout.bottomHeight}px`;
         }
-        notifyViewportResize();
+        scheduleViewportResize();
+      };
+      const onMove = (me: PointerEvent) => {
+        latestY = me.clientY;
+        if (rafId === 0) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            apply();
+          });
+        }
       };
       const onUp = () => {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+          apply();
+        }
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         saveLayoutImmediate();
@@ -2580,15 +2711,32 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     const pairPx = (sumW / totalWeight) * totalSpan;
     if (pairPx < 40) return;
 
-    const onMove = (me: PointerEvent) => {
-      const delta = (orientation === 'h' ? me.clientY : me.clientX) - startCoord;
+    let rafId = 0;
+    let latestCoord = startCoord;
+
+    const apply = () => {
+      const delta = latestCoord - startCoord;
       const fracA = clamp((wA / sumW) * pairPx + delta, 80, pairPx - 80) / pairPx;
       setItemWeight(first, Math.max(0.15, sumW * fracA));
       setItemWeight(second, Math.max(0.15, sumW * (1 - fracA)));
       applyZoneFlexWeights(zone, items);
-      notifyViewportResize();
+      scheduleViewportResize();
+    };
+    const onMove = (me: PointerEvent) => {
+      latestCoord = orientation === 'h' ? me.clientY : me.clientX;
+      if (rafId === 0) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          apply();
+        });
+      }
     };
     const onUp = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+        apply();
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       saveLayoutImmediate();
@@ -3056,6 +3204,9 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     let previewEl: HTMLDivElement | null = null;
     let compass: CompassState | null = null;
     let lastDecision: DropDecision | null = null;
+    let dragRafId = 0;
+    let pendingCx = startX;
+    let pendingCy = startY;
 
     function activateDrag(cx: number, cy: number): void {
       active = true;
@@ -3063,6 +3214,9 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
 
       ghostEl = document.createElement('div');
       ghostEl.className = 'st-wm-ghost';
+      ghostEl.style.left = '0px';
+      ghostEl.style.top = '0px';
+      ghostEl.style.willChange = 'transform';
       ghostEl.style.width = `${Math.round(ghostW)}px`;
       ghostEl.style.height = `${Math.round(ghostH)}px`;
       const gt = document.createElement('div');
@@ -3087,8 +3241,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
 
     function updateDrag(cx: number, cy: number): void {
       if (!ghostEl || !previewEl || !compass) return;
-      ghostEl.style.left = `${Math.round(cx - offsetX)}px`;
-      ghostEl.style.top = `${Math.round(cy - offsetY)}px`;
+      ghostEl.style.transform = `translate3d(${Math.round(cx - offsetX)}px, ${Math.round(cy - offsetY)}px, 0)`;
 
       const decision = computeDropDecision(panelId, cx, cy, offsetX, offsetY, ghostW, ghostH, compass);
       lastDecision = decision;
@@ -3105,6 +3258,10 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     }
 
     function cleanup(): void {
+      if (dragRafId !== 0) {
+        window.cancelAnimationFrame(dragRafId);
+        dragRafId = 0;
+      }
       panelEl?.classList.remove('st-wm-dragging');
       ghostEl?.remove();
       previewEl?.remove();
@@ -3128,17 +3285,27 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     };
 
     const onMove = (me: PointerEvent) => {
+      pendingCx = me.clientX;
+      pendingCy = me.clientY;
       if (!active) {
-        if (Math.hypot(me.clientX - startX, me.clientY - startY) < STUDIO_WM_CONSTANTS.DRAG_THRESHOLD_PX) {
+        if (Math.hypot(pendingCx - startX, pendingCy - startY) < STUDIO_WM_CONSTANTS.DRAG_THRESHOLD_PX) {
           return;
         }
-        activateDrag(me.clientX, me.clientY);
-      } else {
-        updateDrag(me.clientX, me.clientY);
+        activateDrag(pendingCx, pendingCy);
+      } else if (dragRafId === 0) {
+        dragRafId = window.requestAnimationFrame(() => {
+          dragRafId = 0;
+          updateDrag(pendingCx, pendingCy);
+        });
       }
     };
 
     const onUp = () => {
+      if (active && dragRafId !== 0) {
+        window.cancelAnimationFrame(dragRafId);
+        dragRafId = 0;
+        updateDrag(pendingCx, pendingCy);
+      }
       const committed = active ? lastDecision : null;
       cleanup();
       if (!committed) return;
@@ -3186,8 +3353,30 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     let reordering = false;
     let insertMarker: HTMLDivElement | null = null;
     let targetIdx = -1;
+    let rafId = 0;
+    let latestClientX = startX;
+    let cachedBarRect: DOMRect | null = null;
+    let cachedTabMetrics: Array<{ mid: number; leftRel: number }> = [];
+
+    const updateTabMarker = () => {
+      if (!reordering || !insertMarker || !cachedBarRect) return;
+      targetIdx = cachedTabMetrics.length;
+      let markerX = cachedBarRect.width - 2;
+      for (let i = 0; i < cachedTabMetrics.length; i++) {
+        if (latestClientX < cachedTabMetrics[i].mid) {
+          targetIdx = i;
+          markerX = cachedTabMetrics[i].leftRel;
+          break;
+        }
+      }
+      insertMarker.style.left = `${Math.max(0, Math.round(markerX))}px`;
+    };
 
     const cleanup = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       tabBtn.classList.remove('is-reordering');
       insertMarker?.remove();
       window.removeEventListener('pointermove', onMove);
@@ -3196,6 +3385,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     };
 
     const onMove = (me: PointerEvent) => {
+      latestClientX = me.clientX;
       const dx = me.clientX - startX;
       const dy = me.clientY - startY;
 
@@ -3213,28 +3403,31 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
         insertMarker = document.createElement('div');
         insertMarker.className = 'st-wm-tab-insert';
         barEl.appendChild(insertMarker);
+        const barRect = barEl.getBoundingClientRect();
+        cachedBarRect = barRect;
+        const tabs = Array.from(barEl.querySelectorAll<HTMLButtonElement>('.st-wm-tab'));
+        cachedTabMetrics = tabs.map((t) => {
+          const r = t.getBoundingClientRect();
+          return { mid: r.left + r.width / 2, leftRel: r.left - barRect.left };
+        });
       }
 
-      if (reordering && insertMarker) {
-        const tabs = Array.from(barEl.querySelectorAll<HTMLButtonElement>('.st-wm-tab'));
-        const barRect = barEl.getBoundingClientRect();
-        targetIdx = tabs.length;
-        let markerX = barRect.width - 2;
-        for (let i = 0; i < tabs.length; i++) {
-          const r = tabs[i].getBoundingClientRect();
-          if (me.clientX < r.left + r.width / 2) {
-            targetIdx = i;
-            markerX = r.left - barRect.left;
-            break;
-          }
-        }
-        insertMarker.style.left = `${Math.max(0, Math.round(markerX))}px`;
+      if (reordering && insertMarker && rafId === 0) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          updateTabMarker();
+        });
       }
     };
 
     const onCancel = () => cleanup();
 
     const onUp = () => {
+      if (reordering && rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+        updateTabMarker();
+      }
       const wasReordering = reordering;
       const dropIdx = targetIdx;
       cleanup();
@@ -3276,8 +3469,33 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       let dragging = false;
       let insertLine: HTMLDivElement | null = null;
       let insertBeforeEl: HTMLElement | null = null;
+      let rafId = 0;
+      let latestClientX = startX;
+      let cachedStripRect: DOMRect | null = null;
+      let cachedTabs: Array<{ el: HTMLElement; mid: number; left: number; right: number }> = [];
+
+      const updateInsertLine = () => {
+        if (!dragging || !insertLine || !cachedStripRect) return;
+        insertBeforeEl = null;
+        let lineX = cachedStripRect.right - 2;
+        for (const item of cachedTabs) {
+          if (latestClientX < item.mid) {
+            insertBeforeEl = item.el;
+            lineX = item.left - 1;
+            break;
+          }
+          lineX = item.right - 1;
+        }
+        insertLine.style.left = `${Math.round(lineX)}px`;
+        insertLine.style.top = `${Math.round(cachedStripRect.top + 2)}px`;
+        insertLine.style.height = `${Math.max(16, Math.round(cachedStripRect.height - 4))}px`;
+      };
 
       const cleanup = () => {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
         tab.classList.remove('st-wm-doctab-dragging');
         insertLine?.remove();
         insertLine = null;
@@ -3287,34 +3505,35 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       };
 
       const onMove = (me: PointerEvent) => {
+        latestClientX = me.clientX;
         if (!dragging && Math.abs(me.clientX - startX) >= STUDIO_WM_CONSTANTS.DRAG_THRESHOLD_PX) {
           dragging = true;
           tab.classList.add('st-wm-doctab-dragging');
           insertLine = document.createElement('div');
           insertLine.className = 'st-wm-doctab-insert';
           document.body.appendChild(insertLine);
+          cachedStripRect = stripEl.getBoundingClientRect();
+          const tabs = Array.from(stripEl.querySelectorAll<HTMLElement>(`:scope > ${tabSelector}`));
+          cachedTabs = tabs.map((other) => {
+            const r = other.getBoundingClientRect();
+            return { el: other, mid: r.left + r.width / 2, left: r.left, right: r.right };
+          });
         }
         if (!dragging || !insertLine) return;
-
-        const tabs = Array.from(stripEl.querySelectorAll<HTMLElement>(`:scope > ${tabSelector}`));
-        const stripRect = stripEl.getBoundingClientRect();
-        insertBeforeEl = null;
-        let lineX = stripRect.right - 2;
-        for (const other of tabs) {
-          const r = other.getBoundingClientRect();
-          if (me.clientX < r.left + r.width / 2) {
-            insertBeforeEl = other;
-            lineX = r.left - 1;
-            break;
-          }
-          lineX = r.right - 1;
+        if (rafId === 0) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            updateInsertLine();
+          });
         }
-        insertLine.style.left = `${Math.round(lineX)}px`;
-        insertLine.style.top = `${Math.round(stripRect.top + 2)}px`;
-        insertLine.style.height = `${Math.max(16, Math.round(stripRect.height - 4))}px`;
       };
 
       const onUp = () => {
+        if (dragging && rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+          updateInsertLine();
+        }
         const shouldMove = dragging;
         const targetRef = insertBeforeEl;
         cleanup();
@@ -3662,6 +3881,10 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       if (saveTimer !== null) {
         window.clearTimeout(saveTimer);
         saveTimer = null;
+      }
+      if (resizeNotifyRaf !== 0) {
+        window.cancelAnimationFrame(resizeNotifyRaf);
+        resizeNotifyRaf = 0;
       }
       observer.disconnect();
       window.removeEventListener('resize', onWindowResize);

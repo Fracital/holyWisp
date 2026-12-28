@@ -8056,20 +8056,37 @@ export function bootStudioWasmUi(): void {
         ? mezNotifBtn
         : footerQueueAnchor === 'start-notif'
           ? document.getElementById('st-start-notif-btn')
-          : null;
+          : footerQueueBtn;
+    footerQueuePopup.style.top = '';
+    footerQueuePopup.style.right = '';
+    footerQueuePopup.style.bottom = '';
+    footerQueuePopup.hidden = false;
+    const pad = 6;
+    const popRect = footerQueuePopup.getBoundingClientRect();
+    const popW = popRect.width > 0 ? popRect.width : 300;
+    const popH = popRect.height > 0 ? popRect.height : 350;
     if (anchorEl) {
       const r = anchorEl.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
-        footerQueuePopup.style.top = `${Math.round(r.bottom + 2)}px`;
-        footerQueuePopup.style.right = `${Math.max(6, Math.round(window.innerWidth - r.right))}px`;
-        footerQueuePopup.style.bottom = 'auto';
+        if (footerQueueAnchor === 'footer') {
+          const rawBottom = Math.round(window.innerHeight - r.top + 4);
+          const maxBottom = Math.max(pad, Math.round(window.innerHeight - popH - pad));
+          const rawRight = Math.round(window.innerWidth - r.right);
+          const maxRight = Math.max(pad, Math.round(window.innerWidth - popW - pad));
+          footerQueuePopup.style.top = 'auto';
+          footerQueuePopup.style.bottom = `${Math.max(pad, Math.min(rawBottom, maxBottom))}px`;
+          footerQueuePopup.style.right = `${Math.max(pad, Math.min(rawRight, maxRight))}px`;
+        } else {
+          const rawTop = Math.round(r.bottom + 2);
+          const maxTop = Math.max(pad, Math.round(window.innerHeight - popH - pad));
+          const rawRight = Math.round(window.innerWidth - r.right);
+          const maxRight = Math.max(pad, Math.round(window.innerWidth - popW - pad));
+          footerQueuePopup.style.top = `${Math.max(pad, Math.min(rawTop, maxTop))}px`;
+          footerQueuePopup.style.right = `${Math.max(pad, Math.min(rawRight, maxRight))}px`;
+          footerQueuePopup.style.bottom = 'auto';
+        }
       }
-    } else {
-      footerQueuePopup.style.top = '';
-      footerQueuePopup.style.right = '';
-      footerQueuePopup.style.bottom = '';
     }
-    footerQueuePopup.hidden = false;
     footerQueueBtn?.setAttribute('aria-expanded', footerQueueAnchor === 'footer' ? 'true' : 'false');
     mezNotifBtn?.setAttribute('aria-expanded', footerQueueAnchor === 'notif' ? 'true' : 'false');
     document.getElementById('st-start-notif-btn')?.setAttribute('aria-expanded', footerQueueAnchor === 'start-notif' ? 'true' : 'false');
@@ -8920,6 +8937,22 @@ export function bootStudioWasmUi(): void {
       </div>
     `;
     fileMenuLayer.hidden = false;
+    const fmEl = fileMenuLayer.querySelector('.st-file-menu') as HTMLElement | null;
+    if (fmEl) {
+      const pad = 4;
+      const fr = fileBtn.getBoundingClientRect();
+      const baseTop = fr.height > 0 ? Math.round(fr.bottom + 2) : 26;
+      const baseLeft = fr.width > 0 ? Math.round(fr.left) : pad;
+      const maxH = Math.max(160, window.innerHeight - baseTop - pad);
+      fmEl.style.maxHeight = `${Math.round(maxH)}px`;
+      const mr = fmEl.getBoundingClientRect();
+      const mw = mr.width > 0 ? mr.width : 516;
+      const mh = mr.height > 0 ? mr.height : 320;
+      const clampedLeft = Math.max(pad, Math.min(baseLeft, Math.max(pad, window.innerWidth - mw - pad)));
+      const clampedTop = Math.max(pad, Math.min(baseTop, Math.max(pad, window.innerHeight - mh - pad)));
+      fmEl.style.left = `${Math.round(clampedLeft)}px`;
+      fmEl.style.top = `${Math.round(clampedTop)}px`;
+    }
     fileMenuLayer.querySelector('.st-file-menu')?.addEventListener('contextmenu', (ev) => ev.preventDefault());
     fileMenuLayer.querySelector('#st-fm-backdrop')?.addEventListener('contextmenu', (ev) => ev.preventDefault());
 
@@ -9048,6 +9081,17 @@ export function bootStudioWasmUi(): void {
       </div>
     `;
     accountMenuLayer.hidden = false;
+    const accMenuEl = accountMenuLayer.querySelector('.st-account-menu') as HTMLElement | null;
+    if (accMenuEl) {
+      const pad = 6;
+      const mr = accMenuEl.getBoundingClientRect();
+      const mw = mr.width > 0 ? mr.width : 224;
+      const mh = mr.height > 0 ? mr.height : 180;
+      const maxTop = Math.max(pad, Math.round(window.innerHeight - mh - pad));
+      const maxRight = Math.max(pad, Math.round(window.innerWidth - mw - pad));
+      accMenuEl.style.top = `${Math.max(pad, Math.min(topPx, maxTop))}px`;
+      accMenuEl.style.right = `${Math.max(pad, Math.min(rightPx, maxRight))}px`;
+    }
     accountMenuLayer.querySelectorAll<HTMLImageElement>('img.st-account-avatar').forEach(bindAvatarFallback);
     accountMenuLayer.querySelector('.st-account-menu')?.addEventListener('contextmenu', (ev) => ev.preventDefault());
     accountMenuLayer.querySelector('#st-acc-backdrop')?.addEventListener('contextmenu', (ev) => ev.preventDefault());
@@ -9483,6 +9527,15 @@ export function bootStudioWasmUi(): void {
           </div>
         `;
         ribbonCtxLayer.hidden = false;
+        const kebabEl = ribbonCtxLayer.querySelector('.st-sysmenu-popup') as HTMLElement | null;
+        if (kebabEl) {
+          const pad = 12;
+          const pr = kebabEl.getBoundingClientRect();
+          const cx = Math.max(pad, Math.min(Math.round(rect.left), Math.max(pad, window.innerWidth - pr.width - pad)));
+          const cy = Math.max(pad, Math.min(Math.round(rect.bottom + 4), Math.max(pad, window.innerHeight - pr.height - pad)));
+          kebabEl.style.left = `${Math.round(cx)}px`;
+          kebabEl.style.top = `${Math.round(cy)}px`;
+        }
         document.getElementById('st-home-kebab-backdrop')?.addEventListener('click', () => closeRibbonCtxMenu());
         ribbonCtxLayer.querySelectorAll<HTMLButtonElement>('[data-hk-cmd]').forEach((btn) => {
           btn.addEventListener('click', () => {
@@ -17637,6 +17690,12 @@ export function bootStudioWasmUi(): void {
       void deleteLivePart(lid);
     });
     document.body.appendChild(menu);
+    const liveMenuRect = menu.getBoundingClientRect();
+    const pad = 4;
+    const liveClampedX = Math.max(pad, Math.min(ev.clientX, Math.max(pad, window.innerWidth - liveMenuRect.width - pad)));
+    const liveClampedY = Math.max(pad, Math.min(ev.clientY, Math.max(pad, window.innerHeight - liveMenuRect.height - pad)));
+    menu.style.left = `${Math.round(liveClampedX)}px`;
+    menu.style.top = `${Math.round(liveClampedY)}px`;
     outputCtxMenu = menu;
   });
 
@@ -17676,19 +17735,34 @@ export function bootStudioWasmUi(): void {
   });
 
   /* ---- Wire static controls ---- */
-  fileBtn.addEventListener('click', () => {
+  fileBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
     closeSysMenu();
     closeRibbonCtxMenu();
+    if (footerQueueOpen) {
+      footerQueueOpen = false;
+      renderFooterQueuePopup();
+    }
     dispatchEvent(1);
   });
-  document.getElementById('st-start-avatar-btn')?.addEventListener('click', () => {
+  document.getElementById('st-start-avatar-btn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
     closeSysMenu();
     closeRibbonCtxMenu();
+    if (footerQueueOpen) {
+      footerQueueOpen = false;
+      renderFooterQueuePopup();
+    }
     dispatchEvent(2);
   });
-  accountBtn.addEventListener('click', () => {
+  accountBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
     closeSysMenu();
     closeRibbonCtxMenu();
+    if (footerQueueOpen) {
+      footerQueueOpen = false;
+      renderFooterQueuePopup();
+    }
     dispatchEvent(2);
   });
   collabBtn.addEventListener('click', () => {

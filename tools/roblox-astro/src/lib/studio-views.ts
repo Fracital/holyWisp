@@ -2836,6 +2836,8 @@ function resolveViewportCanvas(ctx: StudioViewContext): HTMLCanvasElement | null
 
 function renderVideoRecorderView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
+  runPluginCleanup(container);
+  stopRecorderTimer();
   if (!activeRecorder) {
     activeRecorder = new StudioVideoRecorder(() => resolveViewportCanvas(ctx));
   }
@@ -2868,13 +2870,23 @@ function renderVideoRecorderView(container: HTMLElement | null, ctx: StudioViewC
   `;
 
   const refreshLiveMetrics = () => {
-    if (!activeRecorder) return;
+    if (!activeRecorder || !container.isConnected) {
+      stopRecorderTimer();
+      return;
+    }
     const cur = activeRecorder.getStatus();
     const timerEl = container.querySelector<HTMLElement>('#st-vr-timer');
     const bytesEl = container.querySelector<HTMLElement>('#st-vr-bytes');
     if (timerEl) timerEl.textContent = formatDuration(cur.elapsedMs);
     if (bytesEl) bytesEl.textContent = `${(cur.bytes / 1024).toFixed(1)} KB`;
   };
+
+  if (st.state === 'recording') {
+    recorderTimerId = window.setInterval(refreshLiveMetrics, 250);
+  }
+  pluginCleanupMap.set(container, () => {
+    stopRecorderTimer();
+  });
 
   container.querySelector('#st-vr-start')?.addEventListener('click', () => {
     activeRecorder = new StudioVideoRecorder(() => resolveViewportCanvas(ctx));
@@ -2885,8 +2897,6 @@ function renderVideoRecorderView(container: HTMLElement | null, ctx: StudioViewC
       return;
     }
     recorderHasBlob = false;
-    stopRecorderTimer();
-    recorderTimerId = window.setInterval(refreshLiveMetrics, 250);
     renderVideoRecorderView(container, ctx);
   });
 
@@ -2895,11 +2905,8 @@ function renderVideoRecorderView(container: HTMLElement | null, ctx: StudioViewC
     const cur = activeRecorder.getStatus();
     if (cur.state === 'recording') {
       activeRecorder.pause();
-      stopRecorderTimer();
     } else if (cur.state === 'paused') {
       activeRecorder.resume();
-      stopRecorderTimer();
-      recorderTimerId = window.setInterval(refreshLiveMetrics, 250);
     }
     renderVideoRecorderView(container, ctx);
   });
@@ -4546,6 +4553,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     open: (c, ctx) => renderVideoRecorderView(c, ctx),
     close: (c) => {
       stopRecorderTimer();
+      runPluginCleanup(c);
       if (c) c.innerHTML = '';
     },
     refresh: (c, ctx) => renderVideoRecorderView(c, ctx),

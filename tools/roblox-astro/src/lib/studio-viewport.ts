@@ -357,6 +357,12 @@ export function mountStudioViewport(
   let lastGizmoHits: GizmoHandleHit[] = [];
   const keysDown = new Set<string>();
   let lastTick = performance.now();
+  let cachedCanvasRect: DOMRect | null = null;
+  let cachedRootW = 0;
+  let cachedRootH = 0;
+  let lastHoverTipId = -1;
+  let pendingTransform: { id: number; payload: Record<string, unknown> } | null = null;
+  let pendingHover: { lx: number; ly: number } | null = null;
 
   const cam: CameraState = {
     target: { x: 0, y: 2, z: 0 },
@@ -521,10 +527,34 @@ export function mountStudioViewport(
     needsDraw = true;
   }
 
+  function getCanvasRect(refresh = false): DOMRect {
+    if (refresh || !cachedCanvasRect) {
+      cachedCanvasRect = canvas.getBoundingClientRect();
+    }
+    return cachedCanvasRect;
+  }
+
+  function invalidateRects(): void {
+    cachedCanvasRect = null;
+    cachedRootW = 0;
+    cachedRootH = 0;
+  }
+
+  function flushPendingTransform(): void {
+    if (!pendingTransform) return;
+    const pt = pendingTransform;
+    pendingTransform = null;
+    api.onTransform(pt.id, pt.payload);
+  }
+
   function syncCanvasSize(): { w: number; h: number; dpr: number } {
-    const rect = root.getBoundingClientRect();
-    const w = Math.max(1, Math.round(rect.width));
-    const h = Math.max(1, Math.round(rect.height));
+    if (cachedRootW <= 0 || cachedRootH <= 0) {
+      const rect = root.getBoundingClientRect();
+      cachedRootW = Math.max(1, Math.round(rect.width));
+      cachedRootH = Math.max(1, Math.round(rect.height));
+    }
+    const w = cachedRootW;
+    const h = cachedRootH;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const pw = Math.round(w * dpr);
     const ph = Math.round(h * dpr);
@@ -1463,25 +1493,56 @@ export function mountStudioViewport(
 
   function updateHoverTip(lx: number, ly: number, id: number): void {
     if (id < 0) {
-      hoverTip.hidden = true;
+      if (lastHoverTipId !== -1) {
+        hoverTip.hidden = true;
+        lastHoverTipId = -1;
+      }
       return;
     }
-    const inst = safeGetScene().instances.find((i) => i.id === id);
-    if (!inst) {
-      hoverTip.hidden = true;
-      return;
+    if (id !== lastHoverTipId) {
+      const inst = safeGetScene().instances.find((i) => i.id === id);
+      if (!inst) {
+        hoverTip.hidden = true;
+        lastHoverTipId = -1;
+        return;
+      }
+      const cat = CLASS_TO_CATEGORY.get(inst.className) || 'External';
+      hoverTip.innerHTML = `<div><strong>${inst.name.replace(/</g, '&lt;')}</strong><span class="sv-hover-cls">${inst.className.replace(/</g, '&lt;')}</span></div><div class="sv-hover-meta">${cat} | ${inst.size.x.toFixed(1)}x${inst.size.y.toFixed(1)}x${inst.size.z.toFixed(1)}</div>`;
+      lastHoverTipId = id;
     }
-    const cat = CLASS_TO_CATEGORY.get(inst.className) || 'External';
-    hoverTip.innerHTML = `<div><strong>${inst.name.replace(/</g, '&lt;')}</strong><span class="sv-hover-cls">${inst.className.replace(/</g, '&lt;')}</span></div><div class="sv-hover-meta">${cat} | ${inst.size.x.toFixed(1)}x${inst.size.y.toFixed(1)}x${inst.size.z.toFixed(1)}</div>`;
-    const maxX = Math.max(12, root.clientWidth - 200);
-    const maxY = Math.max(12, root.clientHeight - 48);
+    const maxX = Math.max(12, (cachedRootW > 0 ? cachedRootW : root.clientWidth) - 200);
+    const maxY = Math.max(12, (cachedRootH > 0 ? cachedRootH : root.clientHeight) - 48);
     hoverTip.style.left = `${Math.min(maxX, lx + 14)}px`;
     hoverTip.style.top = `${Math.min(maxY, ly + 14)}px`;
     hoverTip.hidden = false;
   }
 
+  function processPendingHover(): void {
+    if (!pendingHover) return;
+    const { lx, ly } = pendingHover;
+    pendingHover = null;
+    if (dragKind !== 'none') return;
+    const gHit = hitTestGizmo(lx, ly);
+    if (gHit) {
+      canvas.dataset.svCursor = 'gizmo';
+      if (lastHoverTipId !== -1) {
+        hoverTip.hidden = true;
+        lastHoverTipId = -1;
+      }
+      return;
+    }
+    const hit = hitTestInstance(lx, ly);
+    const newHov = hit ? hit.id : -1;
+    if (newHov !== hoveredId) {
+      hoveredId = newHov;
+      needsDraw = true;
+    }
+    updateHoverTip(lx, ly, newHov);
+    canvas.dataset.svCursor = cameraMode === 'explorer' ? 'default' : cameraMode;
+  }
+
   function onPointerDown(ev: PointerEvent): void {
-    const rect = canvas.getBoundingClientRect();
+    const rect = getCanvasRect(true);
     const lx = ev.clientX - rect.left;
     const ly = ev.clientY - rect.top;
     dragStartX = lx;
@@ -1530,7 +1591,7 @@ export function mountStudioViewport(
   }
 
   function onPointerMove(ev: PointerEvent): void {
-    const rect = canvas.getBoundingClientRect();
+    const rect = getCanvasRect(false);
     const lx = ev.clientX - rect.left;
     const ly = ev.clientY - rect.top;
     const dx = lx - dragLastX;
@@ -1539,20 +1600,7 @@ export function mountStudioViewport(
     dragLastY = ly;
 
     if (dragKind === 'none') {
-      const gHit = hitTestGizmo(lx, ly);
-      if (gHit) {
-        canvas.dataset.svCursor = 'gizmo';
-        hoverTip.hidden = true;
-        return;
-      }
-      const hit = hitTestInstance(lx, ly);
-      const newHov = hit ? hit.id : -1;
-      if (newHov !== hoveredId) {
-        hoveredId = newHov;
-        needsDraw = true;
-      }
-      updateHoverTip(lx, ly, newHov);
-      canvas.dataset.svCursor = cameraMode === 'explorer' ? 'default' : cameraMode;
+      pendingHover = { lx, ly };
       return;
     }
 
@@ -1593,20 +1641,24 @@ export function mountStudioViewport(
         nextRot[h.axis] = Number((nextRot[h.axis] + (dx - dy) * 0.015).toFixed(4));
       }
 
-      api.onTransform(dragStartInst.id, {
-        ...nextCf,
-        size: nextSize,
-        rotation: nextRot,
-      });
+      pendingTransform = {
+        id: dragStartInst.id,
+        payload: {
+          ...nextCf,
+          size: nextSize,
+          rotation: nextRot,
+        },
+      };
       needsDraw = true;
     }
   }
 
   function onPointerUp(ev: PointerEvent): void {
-    const rect = canvas.getBoundingClientRect();
+    const rect = getCanvasRect(false);
     const lx = ev.clientX - rect.left;
     const ly = ev.clientY - rect.top;
     const wasClick = !dragMoved && dragButton === 0 && dragKind !== 'gizmo';
+    flushPendingTransform();
     dragKind = 'none';
     activeGizmoHit = null;
     dragStartInst = null;
@@ -1635,7 +1687,7 @@ export function mountStudioViewport(
   }
 
   function onDblClick(ev: MouseEvent): void {
-    const rect = canvas.getBoundingClientRect();
+    const rect = getCanvasRect(true);
     const hit = hitTestInstance(ev.clientX - rect.left, ev.clientY - rect.top);
     if (hit) {
       selectedId = hit.id;
@@ -1741,6 +1793,7 @@ export function mountStudioViewport(
   }
 
   function onResize(): void {
+    invalidateRects();
     needsDraw = true;
   }
 
@@ -1748,6 +1801,13 @@ export function mountStudioViewport(
     if (destroyed) return;
     const dt = Math.min(0.1, Math.max(0.001, (now - lastTick) / 1000));
     lastTick = now;
+
+    if (pendingHover) {
+      processPendingHover();
+    }
+    if (pendingTransform) {
+      flushPendingTransform();
+    }
 
     if (keysDown.size > 0) {
       const basis = makeOrbitBasis(cam);

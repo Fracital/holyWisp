@@ -885,6 +885,9 @@ html[data-studio-theme="dark"] .st-tab.is-active {
   position: fixed;
   z-index: 9300;
   min-width: 224px;
+  max-width: calc(100vw - 12px);
+  max-height: calc(100vh - 12px);
+  overflow-y: auto;
   background: var(--st-acrylic-bg);
   -webkit-backdrop-filter: blur(30px) saturate(150%);
   backdrop-filter: blur(30px) saturate(150%);
@@ -1014,14 +1017,15 @@ html[data-studio-theme="dark"] .st-account-icon img:not([src*="/studio-icons/dar
 
 .st-file-menu {
   position: fixed;
-  top: 28px;
+  top: 26px;
   left: 4px;
   z-index: 1150;
-  /* Width clears the centered Home tab on 1440px so its right edge does not slice across "Home". */
+  /* Width clears the centered Home tab on 1440px so its right edge does not slice across "Home".
+     Anchored dynamically to #st-file-btn in renderFileMenu(). */
   width: 516px;
   max-width: calc(100vw - 8px);
   height: auto;
-  max-height: calc(100vh - 34px);
+  max-height: calc(100vh - 30px);
   display: flex;
   flex-direction: column;
   background: var(--st-acrylic-bg);
@@ -3837,6 +3841,9 @@ html[data-studio-theme="dark"] .st-output-ctx {
 .st-output-ctx-menu {
   position: fixed;
   min-width: 152px;
+  max-width: calc(100vw - 12px);
+  max-height: calc(100vh - 12px);
+  overflow-y: auto;
   padding: 4px;
   background: var(--st-acrylic-bg);
   -webkit-backdrop-filter: blur(30px) saturate(150%);
@@ -7304,6 +7311,9 @@ html[data-studio-theme="dark"] .st-mezzanine-center .st-tab[aria-selected="true"
   position: fixed;
   z-index: 9250;
   min-width: 196px;
+  max-width: calc(100vw - 12px);
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
   padding: 4px;
   background: var(--st-surface-200);
   border: 1px solid var(--st-elevated);
@@ -8069,7 +8079,9 @@ html[data-studio-theme="light"] .st-card-name {
   right: 8px;
   bottom: 28px;
   width: 300px;
+  max-width: calc(100vw - 12px);
   height: 350px;
+  max-height: calc(100vh - 36px);
   z-index: 9200;
   display: flex;
   flex-direction: column;

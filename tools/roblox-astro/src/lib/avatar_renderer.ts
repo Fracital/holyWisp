@@ -1133,10 +1133,16 @@ export function mountAvatarRenderer(
   canvas.addEventListener('wheel', onWheel, { passive: false });
 
   let resizeObserver: ResizeObserver | null = null;
+  let resizeRaf = 0;
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(() => {
-      syncCanvasSize();
-      renderFrame();
+      if (disposed || resizeRaf) return;
+      resizeRaf = window.requestAnimationFrame(() => {
+        resizeRaf = 0;
+        if (disposed) return;
+        syncCanvasSize();
+        renderFrame();
+      });
     });
     resizeObserver.observe(container);
   }
@@ -1215,6 +1221,10 @@ export function mountAvatarRenderer(
       if (rafId) {
         window.cancelAnimationFrame(rafId);
         rafId = 0;
+      }
+      if (resizeRaf) {
+        window.cancelAnimationFrame(resizeRaf);
+        resizeRaf = 0;
       }
       canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);

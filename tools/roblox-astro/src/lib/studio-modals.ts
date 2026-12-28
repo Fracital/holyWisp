@@ -1929,8 +1929,12 @@ function renderAboutStudio(
   versionBadge.style.borderRadius = '3px';
   versionBadge.style.padding = '3px 10px';
 
-  const link = el('a', undefined, 'https://roblox.in.net');
-  link.href = 'https://roblox.in.net';
+  const portalOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://roblox.int.eli.gift';
+  const link = el('a', undefined, portalOrigin);
+  link.href = portalOrigin;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   link.style.color = 'var(--st-input-focus, var(--st-accent, #0078d4))';
@@ -2913,18 +2917,22 @@ function renderToolboxCategoryModal(
 
     const pad = TOOLBOX_TIMINGS.POPUP_VIEWPORT_MARGIN_PX;
     const rect = anchorBtn.getBoundingClientRect();
-    const subW = 176;
-    const subH = Math.min(260, window.innerHeight - pad * 2);
+    const measured = sub.getBoundingClientRect();
+    const subW = measured.width > 0 ? measured.width : 176;
+    const subH = Math.min(measured.height > 0 ? measured.height : 260, window.innerHeight - pad * 2);
     let left = rect.right - 1;
     if (left + subW > window.innerWidth - pad) {
-      left = Math.max(pad, rect.left - subW + 1);
+      left = rect.left - subW + 1;
     }
+    left = Math.max(pad, Math.min(left, Math.max(pad, window.innerWidth - subW - pad)));
     let top = rect.top - 4;
     if (top + subH > window.innerHeight - pad) {
-      top = Math.max(pad, window.innerHeight - subH - pad);
+      top = window.innerHeight - subH - pad;
     }
+    top = Math.max(pad, Math.min(top, Math.max(pad, window.innerHeight - subH - pad)));
     sub.style.left = `${Math.round(left)}px`;
     sub.style.top = `${Math.round(top)}px`;
+    sub.style.maxHeight = `${Math.round(window.innerHeight - pad * 2)}px`;
     anchorBtn.setAttribute('aria-expanded', 'true');
     if (focusFirst && subButtons.length > 0) highlightSub(0);
   };
@@ -3302,23 +3310,28 @@ export function renderContextMenu(
     });
     sub.addEventListener('mousedown', (ev) => ev.stopPropagation());
 
-    const rect = anchorBtn.getBoundingClientRect();
-    const subW = 220;
-    const subH = Math.min(340, window.innerHeight - 16);
-    let left = rect.right - 1;
-    if (left + subW > window.innerWidth - 6) {
-      left = Math.max(4, rect.left - subW + 1);
-    }
-    let top = rect.top - 4;
-    if (top + subH > window.innerHeight - 6) {
-      top = Math.max(4, window.innerHeight - subH - 6);
-    }
-    sub.style.left = `${left}px`;
-    sub.style.top = `${top}px`;
-    sub.style.maxHeight = `${subH}px`;
-
+    const pad = 6;
+    const maxSubH = Math.min(340, Math.max(120, window.innerHeight - pad * 2));
+    sub.style.maxHeight = `${Math.round(maxSubH)}px`;
     container.append(sub);
     activeSubmenu = sub;
+
+    const rect = anchorBtn.getBoundingClientRect();
+    const measured = sub.getBoundingClientRect();
+    const subW = measured.width > 0 ? measured.width : 220;
+    const subH = Math.min(measured.height > 0 ? measured.height : maxSubH, maxSubH);
+    let left = rect.right - 1;
+    if (left + subW > window.innerWidth - pad) {
+      left = rect.left - subW + 1;
+    }
+    left = Math.max(pad, Math.min(left, Math.max(pad, window.innerWidth - subW - pad)));
+    let top = rect.top - 4;
+    if (top + subH > window.innerHeight - pad) {
+      top = window.innerHeight - subH - pad;
+    }
+    top = Math.max(pad, Math.min(top, Math.max(pad, window.innerHeight - subH - pad)));
+    sub.style.left = `${Math.round(left)}px`;
+    sub.style.top = `${Math.round(top)}px`;
   };
 
   for (const item of items) {

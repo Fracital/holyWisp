@@ -1107,6 +1107,58 @@ import '../styles/upstream/loading-overlay.css';
         let lastNativeMoveTs = 0;
         let lastSynthMoveTs = 0;
         let parentListenersAttached = false;
+        let cachedFrameRect = null;
+        let synthMoveRaf = 0;
+        let pendingSynthMove = null;
+
+        const getCachedFrameRect = () => {
+          if (!cachedFrameRect) {
+            cachedFrameRect = window.frameElement?.getBoundingClientRect?.() || null;
+          }
+          return cachedFrameRect;
+        };
+
+        const invalidateCachedFrameRect = () => {
+          cachedFrameRect = null;
+        };
+
+        const cancelSyntheticMouseMove = () => {
+          if (synthMoveRaf) {
+            window.cancelAnimationFrame(synthMoveRaf);
+            synthMoveRaf = 0;
+          }
+          pendingSynthMove = null;
+        };
+
+        const scheduleSyntheticMouseMove = (clientX, clientY, screenX, screenY, buttons) => {
+          pendingSynthMove = { clientX, clientY, screenX, screenY, buttons };
+          if (synthMoveRaf) return;
+          synthMoveRaf = window.requestAnimationFrame(() => {
+            synthMoveRaf = 0;
+            const pending = pendingSynthMove;
+            pendingSynthMove = null;
+            if (!pending || !rightDragActive) return;
+            const now = performance.now();
+            if (now - lastNativeMoveTs < 28 || now - lastSynthMoveTs < 28) return;
+            const dx = pending.screenX - lastDragScreenX;
+            const dy = pending.screenY - lastDragScreenY;
+            lastDragScreenX = pending.screenX;
+            lastDragScreenY = pending.screenY;
+            lastRightDownMs = now;
+            lastSynthMoveTs = now;
+            dispatchSyntheticMouse(
+              'mousemove',
+              pending.clientX,
+              pending.clientY,
+              pending.screenX,
+              pending.screenY,
+              dx,
+              dy,
+              0,
+              pending.buttons || 2,
+            );
+          });
+        };
 
         const isLoadingOverlayVisible = () => {
           if (playLoadingOverlay && !playLoadingOverlay.hidden) return true;
@@ -1144,6 +1196,7 @@ import '../styles/upstream/loading-overlay.css';
 
         const endRightDrag = (emitSynthMouseUp, clientX, clientY, screenX, screenY) => {
           if (!rightDragActive && !parentListenersAttached) return;
+          cancelSyntheticMouseMove();
           const pid = rightDragPointerId;
           const hadCapture = hasPointerCapture;
           rightDragActive = false;
@@ -1177,7 +1230,7 @@ import '../styles/upstream/loading-overlay.css';
             detachParentListeners();
             return;
           }
-          const rect = window.frameElement?.getBoundingClientRect?.();
+          const rect = getCachedFrameRect();
           const relX = rect ? ev.clientX - rect.left : ev.clientX;
           const relY = rect ? ev.clientY - rect.top : ev.clientY;
           if (!(ev.buttons & 2)) {
@@ -1187,16 +1240,7 @@ import '../styles/upstream/loading-overlay.css';
           if (hasPointerCapture && !isOutsideIframe(relX, relY)) {
             return;
           }
-          const now = performance.now();
-          if (now - lastNativeMoveTs >= 28 && now - lastSynthMoveTs >= 28) {
-            const dx = ev.screenX - lastDragScreenX;
-            const dy = ev.screenY - lastDragScreenY;
-            lastDragScreenX = ev.screenX;
-            lastDragScreenY = ev.screenY;
-            lastRightDownMs = now;
-            lastSynthMoveTs = now;
-            dispatchSyntheticMouse('mousemove', relX, relY, ev.screenX, ev.screenY, dx, dy, 0, ev.buttons || 2);
-          }
+          scheduleSyntheticMouseMove(relX, relY, ev.screenX, ev.screenY, ev.buttons || 2);
         };
 
         const onParentMouseUp = (ev) => {
@@ -1205,7 +1249,7 @@ import '../styles/upstream/loading-overlay.css';
             return;
           }
           if (ev.button === 2 || !(ev.buttons & 2)) {
-            const rect = window.frameElement?.getBoundingClientRect?.();
+            const rect = getCachedFrameRect();
             const relX = rect ? ev.clientX - rect.left : ev.clientX;
             const relY = rect ? ev.clientY - rect.top : ev.clientY;
             endRightDrag(true, relX, relY, ev.screenX, ev.screenY);
@@ -1214,17 +1258,22 @@ import '../styles/upstream/loading-overlay.css';
 
         const attachParentListeners = () => {
           if (parentListenersAttached) return;
+          cachedFrameRect = window.frameElement?.getBoundingClientRect?.() || null;
           try {
             if (!window.parent || window.parent === window) return;
             window.parent.addEventListener('mousemove', onParentMouseMove, true);
             window.parent.addEventListener('mouseup', onParentMouseUp, true);
             window.parent.addEventListener('contextmenu', onParentContextMenu, true);
             window.parent.addEventListener('blur', onParentBlur, true);
+            window.parent.addEventListener('resize', invalidateCachedFrameRect, { passive: true });
+            window.parent.addEventListener('scroll', invalidateCachedFrameRect, { capture: true, passive: true });
             parentListenersAttached = true;
           } catch {}
         };
 
         const detachParentListeners = () => {
+          cancelSyntheticMouseMove();
+          cachedFrameRect = null;
           if (!parentListenersAttached) return;
           parentListenersAttached = false;
           try {
@@ -1232,6 +1281,8 @@ import '../styles/upstream/loading-overlay.css';
             window.parent.removeEventListener('mouseup', onParentMouseUp, true);
             window.parent.removeEventListener('contextmenu', onParentContextMenu, true);
             window.parent.removeEventListener('blur', onParentBlur, true);
+            window.parent.removeEventListener('resize', invalidateCachedFrameRect);
+            window.parent.removeEventListener('scroll', invalidateCachedFrameRect, true);
           } catch {}
         };
 
@@ -1296,29 +1347,18 @@ import '../styles/upstream/loading-overlay.css';
               endRightDrag(outside, ev.clientX, ev.clientY, ev.screenX, ev.screenY);
               return;
             }
-            const now = performance.now();
-            const dx = ev.screenX - lastDragScreenX;
-            const dy = ev.screenY - lastDragScreenY;
-            lastDragScreenX = ev.screenX;
-            lastDragScreenY = ev.screenY;
-            lastRightDownMs = now;
-            if (
-              isOutsideIframe(ev.clientX, ev.clientY) &&
-              now - lastNativeMoveTs >= 28 &&
-              now - lastSynthMoveTs >= 28
-            ) {
-              lastSynthMoveTs = now;
-              dispatchSyntheticMouse(
-                'mousemove',
+            if (isOutsideIframe(ev.clientX, ev.clientY)) {
+              scheduleSyntheticMouseMove(
                 ev.clientX,
                 ev.clientY,
                 ev.screenX,
                 ev.screenY,
-                dx,
-                dy,
-                0,
                 ev.buttons || 2,
               );
+            } else {
+              lastDragScreenX = ev.screenX;
+              lastDragScreenY = ev.screenY;
+              lastRightDownMs = performance.now();
             }
           },
           true,
