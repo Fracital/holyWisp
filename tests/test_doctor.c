@@ -214,6 +214,10 @@ static void test_doctor_detects_and_setup_repairs(void) {
 	join_path(native_path, sizeof(native_path), home_dir, "bin/holywisp-bin");
 	const char *stale_bin = "#!/bin/sh\necho 'holywisp version 0.0.1'\n";
 	write_file(native_path, stale_bin, strlen(stale_bin), 0755);
+	struct utimbuf stale_tb;
+	stale_tb.actime = 1700000000;
+	stale_tb.modtime = 1700000000;
+	CHECK_EQ(utime(native_path, &stale_tb), 0);
 	hw_doctor_report r8;
 	CHECK_EQ(hw_doctor_run(&opts, &r8), 1);
 	CHECK_EQ(find_check(&r8, "installed-binary")->status, HW_CHECK_FAIL);
