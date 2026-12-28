@@ -8226,6 +8226,8 @@ export function bootStudioWasmUi(): void {
         { label: 'Debugger', run: () => toggleDebuggerDock() },
         { label: 'Asset Manager', run: () => toggleUtilityDock('asset_manager') },
         { label: 'Material Manager', run: () => toggleUtilityDock('material_manager') },
+        { label: 'Tag Editor', run: () => toggleUtilityDock('tag_editor') },
+        { label: 'Style Editor', run: () => toggleUtilityDock('style_editor') },
         { label: 'View Selector', sep: true, run: () => { viewSelectorActive = !viewSelectorActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
         { label: 'Wireframe Rendering', run: () => { wireframeActive = !wireframeActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
         { label: 'Toggle Grid', run: () => { showGridActive = !showGridActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
@@ -11877,25 +11879,32 @@ export function bootStudioWasmUi(): void {
     if (state) renderRibbon(state);
   }
 
+  let inToggleUtilityDock = false;
   function toggleUtilityDock(kind: UtilityDockKind | null): void {
     if (kind === 'terrain_editor') {
       toggleTerrainEditor();
       return;
     }
-    const prev = activeUtilityDock;
-    if (prev && STUDIO_VIEW_DOCK_IDS.has(prev)) {
-      studioViewRegistryRef?.close(prev);
-    }
-    if (kind === null || activeUtilityDock === kind) {
+    if (inToggleUtilityDock) return;
+    inToggleUtilityDock = true;
+    try {
+      const prev = activeUtilityDock;
       activeUtilityDock = null;
-      dockUtility.hidden = true;
-    } else {
-      activeUtilityDock = kind;
-      dockUtility.hidden = false;
-      renderUtilityDock();
+      if (prev && STUDIO_VIEW_DOCK_IDS.has(prev)) {
+        studioViewRegistryRef?.close(prev);
+      }
+      if (kind === null || prev === kind) {
+        dockUtility.hidden = true;
+      } else {
+        activeUtilityDock = kind;
+        dockUtility.hidden = false;
+        renderUtilityDock();
+      }
+      wmRef?.sync();
+      if (state) renderRibbon(state);
+    } finally {
+      inToggleUtilityDock = false;
     }
-    wmRef?.sync();
-    if (state) renderRibbon(state);
   }
 
   function renderUtilityDock(): void {

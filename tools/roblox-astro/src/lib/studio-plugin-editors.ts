@@ -110,7 +110,13 @@ const PLUGIN_EDITOR_CSS = `
   min-height: 30px;
   background: var(--st-tabstrip-bg, #2a2a2a);
   border-bottom: 1px solid var(--st-border, #383838);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.st-pe-toolbar::-webkit-scrollbar {
+  display: none;
 }
 
 .st-pe-title {
@@ -129,10 +135,12 @@ const PLUGIN_EDITOR_CSS = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 auto;
   gap: 4px;
   height: 22px;
   padding: 0 8px;
   border-radius: 3px;
+  white-space: nowrap;
   border: 1px solid var(--st-border, #464646);
   background: var(--st-btn-bg, #333333);
   color: var(--st-fg, #e4e4e4);
