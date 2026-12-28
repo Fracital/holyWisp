@@ -7098,8 +7098,8 @@ html[data-studio-theme="dark"] .st-mezzanine-center .st-tab[aria-selected="true"
 #st-ribbon-body.st-ng-ribbon[data-ribbon-tab="MODEL"] .st-rib-btn,
 #st-ribbon-body.st-ng-ribbon[data-ribbon-tab="Model"] .st-rib-large-btn,
 #st-ribbon-body.st-ng-ribbon[data-ribbon-tab="MODEL"] .st-rib-large-btn {
-  min-width: 34px;
-  padding: 4px 4px;
+  min-width: 32px;
+  padding: 4px 3px;
   font-size: 10.5px;
 }
 
@@ -9414,6 +9414,10 @@ html[data-studio-theme="light"] .st-tour-banner {
 .st-home-kebab {
   width: 22px;
   height: 22px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
   border-radius: 4px;
   display: inline-flex;
   align-items: center;
