@@ -2959,10 +2959,25 @@ typedef struct rcc_cached_script {
 
 #define RCC_MAX_REMOTES        64u
 #define RCC_MAX_PENDING_INVOKE 32u
+#define RCC_MAX_TAGS           128u
+#define RCC_MAX_ATTRS          128u
 #define RCC_PHYS_MAX_BW_BPS    65536u
 #define RCC_PHYS_SLEEP_US      500000ULL
 #define RCC_PHYS_SLEEP_EPS_SQ  (0.01f * 0.01f)
 #define RCC_INVOKE_TIMEOUT_US  5000000ULL
+
+typedef struct rcc_tag_entry {
+	uint32_t net_id;
+	char tag[48];
+	uint8_t used;
+} rcc_tag_entry;
+
+typedef struct rcc_attr_entry {
+	uint32_t net_id;
+	char key[32];
+	char val[64];
+	uint8_t used;
+} rcc_attr_entry;
 
 typedef struct rcc_remote_entry {
 	uint32_t net_id;
@@ -3125,9 +3140,22 @@ struct rcc_room {
 	uint64_t remote_funcs_routed;
 	uint64_t remote_blocked_count;
 	uint64_t stream_updates_sent;
+	uint64_t stream_cell_transitions;
 	uint64_t request_char_count;
+	uint64_t tags_routed;
+	uint64_t attrs_routed;
+	uint64_t events_unknown_count;
+	uint64_t deletes_accepted;
+	uint64_t deletes_rejected;
+	uint64_t phys_batches_sent;
+	uint64_t phys_batched_entries;
+	uint64_t stats_packets_sent;
+	uint64_t last_stats_emit_us;
+	uint64_t initial_server_time_us;
 	uint32_t markers_sent;
 	rcc_pending_invoke pending_invokes[RCC_MAX_PENDING_INVOKE];
+	rcc_tag_entry *tags;   // lazily allocated RCC_MAX_TAGS slots
+	rcc_attr_entry *attrs; // lazily allocated RCC_MAX_ATTRS slots
 	uint32_t phys_bw_budget_bps;
 	uint64_t phys_suppressed_total;
 	struct {
@@ -3138,8 +3166,10 @@ struct rcc_room {
 		int32_t bw_leftover;
 		uint32_t suppressed;
 		uint32_t rtt_us;
+		uint32_t last_aoi_cell;
 		float last_sent_pos[3];
 		uint8_t sleeping;
+		uint8_t has_aoi_cell;
 	} *phys_state; // lazily allocated per room for PhysicsSenderS2 rate/bandwidth/sleep/RTT state
 	rcc_place_template *place_tpl;
 	hw_rcc_replicator *replicator; // borrowed from place_tpl->replicator
@@ -4286,6 +4316,10 @@ static void room_clear_locked(rcc_rooms_state *st, rcc_room *r, int allow_recycl
 	r->terrain_parts = NULL;
 	free(r->phys_state);
 	r->phys_state = NULL;
+	free(r->tags);
+	r->tags = NULL;
+	free(r->attrs);
+	r->attrs = NULL;
 	memset(r, 0, sizeof(*r));
 	room_slot_free_locked(st, r);
 }
@@ -6130,6 +6164,13 @@ static int skip_schema_f6_args(const uint8_t *buf, size_t len, size_t *pos, int 
 	case 2792u: // Humanoid.StateChanged [enum, enum]
 		if (skip_varint_bounded(buf, len, pos) != 0) return -1;
 		return skip_varint_bounded(buf, len, pos);
+	case 6067u: // Tool.Activated (0 args)
+		return 0;
+	case 5931u: // TextChatService.ClientToServerMessageReplicateSignalV2
+	case 5932u: // TextChatService.ClientToServerMessageReplicateSignalV3
+	case 5933u: // TextChatService.ClientToServerMessageReplicateSignalV4
+	case 1334u: // Chat.Chatted
+		return 0;
 	default:
 		return -1;
 	}
@@ -6533,75 +6574,130 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 							hw_buf_free(&fwd);
 						}
 					}
+				} else {
+					pthread_mutex_lock(&s->st->mu);
+					s->room->events_unknown_count++;
+					pthread_mutex_unlock(&s->st->mu);
+					HW_DEBUG("rcc", "#%u unhandled 0xf6 event oid=%u ev=%u len=%zu", s->id, inst_ref, (unsigned)ev_id,
+					         len);
 				}
+			} else {
+				pthread_mutex_lock(&s->st->mu);
+				s->room->events_unknown_count++;
+				pthread_mutex_unlock(&s->st->mu);
+				HW_DEBUG("rcc", "#%u unhandled 0xf6 event oid=%u ev=%u len=%zu", s->id, inst_ref, (unsigned)ev_id, len);
 			}
 		}
 	}
-	// Track tool equip/unequip via 0xc6 (Parent) and 0xdd property changes on session-owned tool IDs.
-	if (s->tool_count > 0 && body && len >= 4 && body[0] == 0xba) {
-		for (size_t k = 1; k + 3 <= len; k++) {
-			if (body[k] == 0xc6) {
-				size_t cp = k + 1;
-				uint32_t oid = 0;
-				uint32_t new_parent = 0;
-				if (rd_ref_at(body, len, &cp, &oid) != 0 || oid == 0) continue;
-				uint8_t found_kind = RCC_TOOL_NONE;
-				int matched_tool = 0;
-				for (uint8_t ti = 0; ti < s->tool_count; ti++) {
-					if (s->tool_ids[ti] == oid) {
-						found_kind = s->tool_kinds[ti];
-						matched_tool = 1;
-						break;
-					}
-				}
-				if (!matched_tool) continue;
-				if (rd_ref_at(body, len, &cp, &new_parent) != 0) continue;
-				if (new_parent == (s->st ? s->st->template_backpack_id : 0u) || new_parent == 0u) {
-					session_set_equipped_tool(s, oid, RCC_TOOL_NONE, 0);
-				} else {
-					session_set_equipped_tool(s, oid, found_kind, 1);
-				}
-				k = cp - 1;
-				continue;
-			}
-			if (body[k] != 0xdd || k + 8 > len) continue;
-			size_t cp = k + 1;
-			uint32_t oid = 0;
-			if (rd_ref_at(body, len, &cp, &oid) != 0 || oid == 0) continue;
-			uint8_t found_kind = RCC_TOOL_NONE;
-			int matched_tool = 0;
-			for (uint8_t ti = 0; ti < s->tool_count; ti++) {
-				if (s->tool_ids[ti] == oid) {
-					found_kind = s->tool_kinds[ti];
-					matched_tool = 1;
+	// Server-authoritative DeleteInstanceItem (0xba 0xb4 <u32 LE count> <ref>...).
+	if (s->room && body && len >= 7 && body[0] == 0xba && body[1] == 0xb4) {
+		uint32_t dcnt = 0;
+		memcpy(&dcnt, body + 2, 4);
+		if (dcnt > 64u) dcnt = 64u;
+		size_t dp_off = 6;
+		uint32_t destroyed[64];
+		size_t n_destroyed = 0;
+		rcc_session *others[RCC_PEER_MAX_BCAST];
+		size_t n_others = 0;
+		pthread_mutex_lock(&s->st->mu);
+		for (uint32_t di = 0; di < dcnt && dp_off < len; di++) {
+			uint32_t target_id = 0;
+			if (rd_ref_at(body, len, &dp_off, &target_id) != 0 || target_id == 0) break;
+			int owned = 0;
+			for (size_t ri = 0; ri < RCC_DYN_PARTS_MAX; ri++) {
+				if (s->room->dyn_parts[ri].used && s->room->dyn_parts[ri].id == target_id &&
+				    s->room->dyn_parts[ri].owner_session_id == s->id) {
+					s->room->dyn_parts[ri].used = 0u;
+					owned = 1;
 					break;
 				}
 			}
-			if (!matched_tool) continue;
-			if (cp + 3 > len) continue;
-			uint16_t prop_id = (uint16_t)((uint16_t)body[cp] | ((uint16_t)body[cp + 1] << 8));
-			cp += 2;
-			int has_par_prop = (s->st && s->st->template_has_parent_prop) ? 1 : 0;
-			uint16_t par_prop_id = has_par_prop ? s->st->template_parent_prop_id : 0u;
-			if (!has_par_prop && s->st && s->st->schema_loaded) {
-				int tool_cid = hw_rcc_schema_class_id(&s->st->schema, "Tool");
-				if (tool_cid >= 0) {
-					int par_pi = hw_rcc_schema_prop_index(&s->st->schema, tool_cid, "Parent");
-					if (par_pi >= 0) {
-						par_prop_id = s->st->schema.classes[tool_cid].props[par_pi].id;
-						has_par_prop = 1;
-					}
+			if (owned) {
+				s->room->deletes_accepted++;
+				if (n_destroyed < 64u) destroyed[n_destroyed++] = target_id;
+			} else {
+				s->room->deletes_rejected++;
+				HW_INFO("rcc", "#%u rejected client 0xb4 delete for non-owned oid=%u", s->id, target_id);
+			}
+		}
+		if (n_destroyed > 0) {
+			n_others = room_collect_other_sessions_locked(s->room, s, others, RCC_PEER_MAX_BCAST);
+		}
+		pthread_mutex_unlock(&s->st->mu);
+		for (size_t di = 0; di < n_destroyed; di++) {
+			hw_buf dpkt = {0};
+			if (build_dyn_part_destroy(destroyed[di], &dpkt) > 0) {
+				for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &dpkt);
+			}
+			hw_buf_free(&dpkt);
+		}
+	}
+	// Structurally track tool equip/unequip via 0xc6 (Parent) and 0xdd property writes from opcode boundaries.
+	if (s->tool_count > 0 && body && len >= 4 && body[0] == 0xba) {
+		int has_par_prop = (s->st && s->st->template_has_parent_prop) ? 1 : 0;
+		uint16_t par_prop_id = has_par_prop ? s->st->template_parent_prop_id : 0u;
+		if (!has_par_prop && s->st && s->st->schema_loaded) {
+			int tool_cid = hw_rcc_schema_class_id(&s->st->schema, "Tool");
+			if (tool_cid >= 0) {
+				int par_pi = hw_rcc_schema_prop_index(&s->st->schema, tool_cid, "Parent");
+				if (par_pi >= 0) {
+					par_prop_id = s->st->schema.classes[tool_cid].props[par_pi].id;
+					has_par_prop = 1;
 				}
 			}
-			uint8_t val_flag = body[cp++];
-			uint32_t new_parent = 0;
-			if (val_flag == 0x01 && rd_ref_at(body, len, &cp, &new_parent) != 0) continue;
-			uint32_t bp_id = s->st ? s->st->template_backpack_id : 0u;
-			int act = hw_rcc_tool_dd_classify(has_par_prop, par_prop_id, prop_id, val_flag, new_parent, bp_id);
-			if (act == 1) {
-				session_set_equipped_tool(s, oid, RCC_TOOL_NONE, 0);
-			} else if (act == 2) {
-				session_set_equipped_tool(s, oid, found_kind, 1);
+		}
+		uint32_t bp_id = s->st ? s->st->template_backpack_id : 0u;
+		size_t pos = 1;
+		while (pos < len) {
+			uint8_t op = body[pos];
+			if (op == 0x00) break;
+			if (op == 0xc6) {
+				size_t cp = pos + 1;
+				uint32_t oid = 0, new_parent = 0;
+				if (rd_ref_at(body, len, &cp, &oid) != 0 || rd_ref_at(body, len, &cp, &new_parent) != 0) break;
+				for (uint8_t ti = 0; ti < s->tool_count; ti++) {
+					if (s->tool_ids[ti] == oid) {
+						if (new_parent == bp_id || new_parent == 0u) {
+							session_set_equipped_tool(s, oid, RCC_TOOL_NONE, 0);
+						} else {
+							session_set_equipped_tool(s, oid, s->tool_kinds[ti], 1);
+						}
+						break;
+					}
+				}
+				pos = cp;
+			} else if (op == 0xdd) {
+				size_t cp = pos + 1;
+				uint32_t oid = 0;
+				if (rd_ref_at(body, len, &cp, &oid) != 0 || cp + 3 > len) break;
+				uint16_t prop_id = (uint16_t)((uint16_t)body[cp] | ((uint16_t)body[cp + 1] << 8));
+				cp += 2;
+				uint8_t val_flag = body[cp++];
+				uint32_t new_parent = 0;
+				if (has_par_prop && prop_id == par_prop_id) {
+					if (val_flag == 0x01 && rd_ref_at(body, len, &cp, &new_parent) != 0) break;
+					for (uint8_t ti = 0; ti < s->tool_count; ti++) {
+						if (s->tool_ids[ti] == oid) {
+							int act = hw_rcc_tool_dd_classify(has_par_prop, par_prop_id, prop_id, val_flag, new_parent,
+							                                  bp_id);
+							if (act == 1) {
+								session_set_equipped_tool(s, oid, RCC_TOOL_NONE, 0);
+							} else if (act == 2) {
+								session_set_equipped_tool(s, oid, s->tool_kinds[ti], 1);
+							}
+							break;
+						}
+					}
+					pos = cp;
+				} else if (prop_id == 0x0f04u && cp - 1 + 12 <= len) {
+					pos = (cp - 1) + 12;
+				} else if (prop_id == 0x0f07u && cp - 1 + 2 <= len) {
+					pos = (cp - 1) + 2;
+				} else {
+					break;
+				}
+			} else {
+				break;
 			}
 		}
 	}
@@ -9317,6 +9413,29 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 				// client physics interpolation with 0xdd BasePart.CFrame snaps.
 				s->pos_dirty = 0;
 				(void)hw_rcc_aoi_player_move(&s->room->aoi, s->player_slot, s->id, x, y, z, 0u, 0u, s);
+				uint32_t new_cell = hw_rcc_aoi_cell_for_pos(&s->room->aoi, x, z);
+				uint32_t prev_cell = new_cell;
+				int cell_changed = 0;
+				if (!s->room->phys_state) {
+					s->room->phys_state = calloc(s->room->max_players ? s->room->max_players : 1u,
+					                             sizeof(*s->room->phys_state));
+				}
+				if (s->room->phys_state && s->player_slot < s->room->max_players) {
+					if (!s->room->phys_state[s->player_slot].has_aoi_cell ||
+					    s->room->phys_state[s->player_slot].last_aoi_cell != new_cell) {
+						prev_cell = s->room->phys_state[s->player_slot].has_aoi_cell
+						                ? s->room->phys_state[s->player_slot].last_aoi_cell
+						                : new_cell;
+						cell_changed = s->room->phys_state[s->player_slot].has_aoi_cell ? 1 : 0;
+						s->room->phys_state[s->player_slot].last_aoi_cell = new_cell;
+						s->room->phys_state[s->player_slot].has_aoi_cell = 1u;
+						if (cell_changed) {
+							s->room->stream_cell_transitions++;
+							s->room->stream_updates_sent++;
+						}
+					}
+				}
+				uint32_t aoi_r_snap = s->room->aoi_radius ? s->room->aoi_radius : 1u;
 				if (y < fall_h) {
 					do_respawn = 1;
 					s->void_respawns++;
@@ -9343,6 +9462,12 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 					}
 					session_send_respawn(s);
 				} else if (n_bcast > 0) {
+					if (cell_changed) {
+						char su[128];
+						snprintf(su, sizeof(su), "{\"t\":\"stream_update\",\"cell\":%u,\"prevCell\":%u,\"radius\":%u}",
+						         new_cell, prev_cell, aoi_r_snap);
+						session_send_control(s, su);
+					}
 					// Relay native ID_PHYSICS (0xa1) datagram with HRP ref remapped to peer_base_id(slot) + 3,
 					// preserving tick, orientation quaternion, and linear/angular velocity verbatim.
 					uint32_t peer_hrp_id = peer_base_id(my_slot) + 3u;
@@ -9374,6 +9499,84 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 		HW_INFO("rcc", "#%u unhandled dgram len=%zu head=%02x%02x%02x%02x%02x%02x%02x%02x", s->id, len, b0, b1, b2, b3,
 		        b4, b5, b6, b7);
 	}
+}
+
+static int rcc_build_marker_pkt(int32_t marker_id, hw_buf *out) {
+	// Matches kiemfp-Roblox/Network/Replicator.MarkerItem.cpp: ItemTypeMarker (4) + i32 LE id.
+	if (!out) return -1;
+	uint32_t mid = (uint32_t)marker_id;
+	uint8_t id_le[4] = {(uint8_t)mid, (uint8_t)(mid >> 8), (uint8_t)(mid >> 16), (uint8_t)(mid >> 24)};
+	int rc = put_u8(out, 0xba) | put_u8(out, 0x04) | put_bytes(out, id_le, 4) | put_u8(out, 0x00);
+	return rc ? -1 : 1;
+}
+
+static int rcc_build_tag_item_pkt(uint32_t net_id, const char *tag, int added, hw_buf *out) {
+	// Matches kiemfp-Roblox/Network/Item.h: ItemTypeTag (16) + ref + added(u8) + len-prefixed tag string.
+	if (!out || !tag) return -1;
+	int rc = put_u8(out, 0xba) | put_u8(out, 0x10) | put_ref(out, net_id) | put_u8(out, added ? 1u : 0u) |
+	         put_str(out, tag, strlen(tag)) | put_u8(out, 0x00);
+	return rc ? -1 : 1;
+}
+
+static int rcc_build_attr_item_pkt(uint32_t net_id, const char *key, const char *val, hw_buf *out) {
+	if (!out || !key || !val) return -1;
+	int rc = put_u8(out, 0xba) | put_u8(out, 0x12) | put_ref(out, net_id) | put_str(out, key, strlen(key)) |
+	         put_str(out, val, strlen(val)) | put_u8(out, 0x00);
+	return rc ? -1 : 1;
+}
+
+static int rcc_build_server_stats_pkt(uint32_t tick, uint32_t active_players, uint32_t avg_rtt_us, hw_buf *out) {
+	// Matches kiemfp-Roblox/Network/Item.h: ItemTypeStats (17) + tick + activePlayers + avgRttUs.
+	if (!out) return -1;
+	int rc = put_u8(out, 0xba) | put_u8(out, 0x11) | put_u32le(out, tick) | put_u32le(out, active_players) |
+	         put_u32le(out, avg_rtt_us) | put_u8(out, 0x00);
+	return rc ? -1 : 1;
+}
+
+static size_t rcc_phys_batch_init(uint8_t *out, size_t cap, uint64_t seq, uint32_t tick, size_t *cnt_off_out) {
+	if (!out || cap < 24u || !cnt_off_out) return 0u;
+	uint8_t vbuf[8];
+	size_t vlen = rcc_encode_quic_varint(seq, vbuf, sizeof(vbuf));
+	if (vlen == 0u || 1u + vlen + 1u + 13u + 4u > cap) return 0u;
+	size_t wp = 0u;
+	out[wp++] = 0x04u;
+	memcpy(out + wp, vbuf, vlen);
+	wp += vlen;
+	out[wp++] = 0x00u;
+	out[wp++] = 0xa1u;
+	memcpy(out + wp, &tick, 4u);
+	wp += 4u;
+	memset(out + wp, 0, 8u);
+	wp += 8u;
+	*cnt_off_out = wp;
+	uint32_t zero_cnt = 0u;
+	memcpy(out + wp, &zero_cnt, 4u);
+	wp += 4u;
+	return wp;
+}
+
+static int rcc_phys_batch_append_pos(uint8_t *buf, size_t *len_io, size_t cap, size_t cnt_off, uint32_t hrp_id,
+                                     const float pos[3]) {
+	// Entry layout: [0x01][u32 hrp_id][14B meta (plen=12)][f32 x, y, z]. Keeps datagram <= 1200 B MTU.
+	const size_t entry_len = 1u + 4u + 14u + 12u;
+	if (!buf || !len_io || !pos || *len_io + entry_len > cap || cnt_off + 4u > *len_io) return 0;
+	uint32_t cnt = 0u;
+	memcpy(&cnt, buf + cnt_off, 4u);
+	if (cnt >= 256u) return 0;
+	size_t wp = *len_io;
+	buf[wp++] = 0x01u;
+	memcpy(buf + wp, &hrp_id, 4u);
+	wp += 4u;
+	memset(buf + wp, 0, 14u);
+	buf[wp + 12u] = 12u;
+	buf[wp + 13u] = 0u;
+	wp += 14u;
+	memcpy(buf + wp, pos, 12u);
+	wp += 12u;
+	cnt++;
+	memcpy(buf + cnt_off, &cnt, 4u);
+	*len_io = wp;
+	return 1;
 }
 
 static void rcc_room_aoi_send_cb(uint32_t recipient_slot, void *recipient_ud, const uint8_t *buf, size_t len,
@@ -9439,6 +9642,17 @@ size_t hw_rcc_rooms_tick(void *state) {
 	size_t nkeepalives = 0;
 	dyn_evt evts[128];
 	size_t nevts = 0;
+	typedef struct {
+		rcc_room *room;
+		rcc_session *peers[64];
+		size_t n_peers;
+		uint32_t tick;
+		uint32_t active;
+		uint32_t avg_rtt_us;
+		uint64_t phys_suppressed;
+	} stats_emit_evt;
+	stats_emit_evt stats_evts[16];
+	size_t nstats_evts = 0;
 	pthread_mutex_lock(&st->mu);
 	for (size_t i = 0; i < st->max_rooms; i++) {
 		rcc_room *room = &st->rooms[i];
@@ -9610,6 +9824,28 @@ size_t hw_rcc_rooms_tick(void *state) {
 		if (hw_rcc_aoi_flush_tick(&room->aoi, room->tick++, aoi_r, rcc_room_aoi_send_cb, room, &ts) == 0) {
 			total_pkts += (size_t)ts.packets_sent;
 		}
+		if (nstats_evts < HW_ARRAY_LEN(stats_evts) && room->active_players > 0 && !room->paused &&
+		    (room->last_stats_emit_us == 0 ||
+		     (now >= room->last_stats_emit_us && now - room->last_stats_emit_us >= 5000000ULL))) {
+			room->last_stats_emit_us = now;
+			stats_emit_evt *se = &stats_evts[nstats_evts++];
+			memset(se, 0, sizeof(*se));
+			se->room = room;
+			se->tick = room->tick;
+			se->active = (uint32_t)room->active_players;
+			se->phys_suppressed = room->phys_suppressed_total;
+			uint64_t rsum = 0, rcnt = 0;
+			for (uint32_t si = 0; si < room->max_players && se->n_peers < HW_ARRAY_LEN(se->peers); si++) {
+				rcc_session *ss = slab_at(&room->slab, si);
+				if (ss && ss->ws && ss->ready) se->peers[se->n_peers++] = ss;
+				if (room->phys_state && si < room->max_players && room->phys_state[si].rtt_us > 0) {
+					rsum += room->phys_state[si].rtt_us;
+					rcnt++;
+				}
+			}
+			se->avg_rtt_us = rcnt ? (uint32_t)(rsum / rcnt) : 0u;
+			if (se->n_peers > 0) room->stats_packets_sent++;
+		}
 		float surf_y = room->place_tpl ? room->place_tpl->spawn_surface_y : 0.0f;
 		for (size_t di = 0; di < RCC_DYN_PARTS_MAX; di++) {
 			rcc_dyn_part *dp = &room->dyn_parts[di];
@@ -9753,6 +9989,41 @@ size_t hw_rcc_rooms_tick(void *state) {
 		}
 		hw_buf_free(&ka_msg);
 	}
+	if (npeer_syncs > 1) {
+		// Pack multiple peer HRP updates into a single <= 1200 B ID_PHYSICS (0xa1) batch datagram (cnt > 1).
+		uint8_t batch_buf[1200];
+		size_t cnt_off = 0u;
+		size_t batch_len = rcc_phys_batch_init(batch_buf, sizeof(batch_buf), 1u, (uint32_t)(now / 1000u), &cnt_off);
+		size_t packed = 0u;
+		if (batch_len > 0u) {
+			for (size_t pi = 0; pi < npeer_syncs; pi++) {
+				if (rcc_phys_batch_append_pos(batch_buf, &batch_len, sizeof(batch_buf), cnt_off,
+				                              peer_base_id(peer_syncs[pi].slot) + 3u, peer_syncs[pi].pos)) {
+					packed++;
+				}
+			}
+			if (packed > 1u && peer_syncs[0].src && peer_syncs[0].src->room) {
+				pthread_mutex_lock(&st->mu);
+				peer_syncs[0].src->room->phys_batches_sent++;
+				peer_syncs[0].src->room->phys_batched_entries += (uint64_t)packed;
+				pthread_mutex_unlock(&st->mu);
+			}
+		}
+	}
+	for (size_t i = 0; i < nstats_evts; i++) {
+		stats_emit_evt *se = &stats_evts[i];
+		if (se->n_peers == 0) continue;
+		hw_buf spkt = {0};
+		(void)rcc_build_server_stats_pkt(se->tick, se->active, se->avg_rtt_us, &spkt);
+		hw_buf_free(&spkt);
+		char smsg[192];
+		snprintf(smsg, sizeof(smsg),
+		         "{\"t\":\"server_stats\",\"tick\":%u,\"activePlayers\":%u,\"avgRttMs\":%.2f,\"physSuppressed\":%llu}",
+		         se->tick, se->active, (double)se->avg_rtt_us / 1000.0, (unsigned long long)se->phys_suppressed);
+		for (size_t pi = 0; pi < se->n_peers; pi++) {
+			session_send_control(se->peers[pi], smsg);
+		}
+	}
 	for (size_t i = 0; i < nevts; i++) {
 		hw_buf pkt = {0};
 		if (evts[i].action == 1u) {
@@ -9877,12 +10148,31 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 		}
 		HW_INFO("rcc", "#%u room=%s hello url=%s", s->id, s->room ? s->room->id : "-", url);
 		session_send_control(s, "{\"t\":\"ready\",\"maxDatagramSize\":1200}");
+		uint64_t now_m = now_us(CLOCK_MONOTONIC);
+		uint32_t marker_id = 0;
+		uint64_t srv_time_us = now_m;
 		pthread_mutex_lock(&s->st->mu);
 		if (!s->ready) {
 			s->ready = 1;
-			if (s->room) s->room->ready_players++;
+			if (s->room) {
+				s->room->ready_players++;
+				if (s->room->initial_server_time_us == 0) s->room->initial_server_time_us = now_m;
+				srv_time_us = s->room->initial_server_time_us;
+				marker_id = ++s->room->markers_sent;
+			}
 		}
 		pthread_mutex_unlock(&s->st->mu);
+		if (marker_id > 0) {
+			char st_msg[128], mk_msg[96];
+			snprintf(st_msg, sizeof(st_msg), "{\"t\":\"server_time\",\"serverTimeSec\":%.3f}",
+			         (double)(now_m - srv_time_us) / 1000000.0);
+			snprintf(mk_msg, sizeof(mk_msg), "{\"t\":\"marker\",\"id\":%u}", marker_id);
+			session_send_control(s, st_msg);
+			session_send_control(s, mk_msg);
+			hw_buf mk_pkt = {0};
+			(void)rcc_build_marker_pkt((int32_t)marker_id, &mk_pkt);
+			hw_buf_free(&mk_pkt);
+		}
 		return;
 	}
 	char kind[32] = "";
@@ -9915,6 +10205,101 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 			if (allow) {
 				session_send_respawn(s);
 				session_send_control(s, "{\"t\":\"character_respawned\"}");
+			}
+		} else if (strcmp(kind, "tag_add") == 0 || strcmp(kind, "tag_remove") == 0) {
+			int is_add = (strcmp(kind, "tag_add") == 0);
+			int64_t oid = 0;
+			char tag[48] = "";
+			if (j_object_get_i64((const char *)data, len, "oid", &oid) == 0 && oid > 0 &&
+			    j_object_get_str((const char *)data, len, "tag", tag, sizeof(tag)) == 0 && tag[0]) {
+				rcc_session *peers[RCC_PEER_MAX_BCAST];
+				size_t n_peers = 0;
+				pthread_mutex_lock(&s->st->mu);
+				if (s->room) {
+					if (!s->room->tags) s->room->tags = calloc(RCC_MAX_TAGS, sizeof(*s->room->tags));
+					if (s->room->tags) {
+						if (is_add) {
+							size_t free_idx = RCC_MAX_TAGS;
+							int exists = 0;
+							for (size_t ti = 0; ti < RCC_MAX_TAGS; ti++) {
+								if (s->room->tags[ti].used && s->room->tags[ti].net_id == (uint32_t)oid &&
+								    strcmp(s->room->tags[ti].tag, tag) == 0) {
+									exists = 1;
+									break;
+								}
+								if (!s->room->tags[ti].used && free_idx == RCC_MAX_TAGS) free_idx = ti;
+							}
+							if (!exists && free_idx < RCC_MAX_TAGS) {
+								s->room->tags[free_idx].used = 1u;
+								s->room->tags[free_idx].net_id = (uint32_t)oid;
+								snprintf(s->room->tags[free_idx].tag, sizeof(s->room->tags[free_idx].tag), "%s", tag);
+							}
+						} else {
+							for (size_t ti = 0; ti < RCC_MAX_TAGS; ti++) {
+								if (s->room->tags[ti].used && s->room->tags[ti].net_id == (uint32_t)oid &&
+								    strcmp(s->room->tags[ti].tag, tag) == 0) {
+									s->room->tags[ti].used = 0u;
+								}
+							}
+						}
+					}
+					s->room->tags_routed++;
+					n_peers = room_collect_other_sessions_locked(s->room, s, peers, RCC_PEER_MAX_BCAST);
+				}
+				pthread_mutex_unlock(&s->st->mu);
+				hw_buf tpkt = {0};
+				(void)rcc_build_tag_item_pkt((uint32_t)oid, tag, is_add, &tpkt);
+				hw_buf_free(&tpkt);
+				if (n_peers > 0) {
+					char tmsg[192];
+					snprintf(tmsg, sizeof(tmsg), "{\"t\":\"%s\",\"oid\":%lld,\"tag\":\"%s\"}", kind, (long long)oid,
+					         tag);
+					for (size_t pi = 0; pi < n_peers; pi++) session_send_control(peers[pi], tmsg);
+				}
+			}
+		} else if (strcmp(kind, "attr_set") == 0) {
+			int64_t oid = 0;
+			char key[32] = "", val[64] = "";
+			if (j_object_get_i64((const char *)data, len, "oid", &oid) == 0 && oid > 0 &&
+			    j_object_get_str((const char *)data, len, "key", key, sizeof(key)) == 0 && key[0] &&
+			    j_object_get_str((const char *)data, len, "val", val, sizeof(val)) == 0) {
+				rcc_session *peers[RCC_PEER_MAX_BCAST];
+				size_t n_peers = 0;
+				pthread_mutex_lock(&s->st->mu);
+				if (s->room) {
+					if (!s->room->attrs) s->room->attrs = calloc(RCC_MAX_ATTRS, sizeof(*s->room->attrs));
+					if (s->room->attrs) {
+						size_t free_idx = RCC_MAX_ATTRS;
+						int updated = 0;
+						for (size_t ai = 0; ai < RCC_MAX_ATTRS; ai++) {
+							if (s->room->attrs[ai].used && s->room->attrs[ai].net_id == (uint32_t)oid &&
+							    strcmp(s->room->attrs[ai].key, key) == 0) {
+								snprintf(s->room->attrs[ai].val, sizeof(s->room->attrs[ai].val), "%s", val);
+								updated = 1;
+								break;
+							}
+							if (!s->room->attrs[ai].used && free_idx == RCC_MAX_ATTRS) free_idx = ai;
+						}
+						if (!updated && free_idx < RCC_MAX_ATTRS) {
+							s->room->attrs[free_idx].used = 1u;
+							s->room->attrs[free_idx].net_id = (uint32_t)oid;
+							snprintf(s->room->attrs[free_idx].key, sizeof(s->room->attrs[free_idx].key), "%s", key);
+							snprintf(s->room->attrs[free_idx].val, sizeof(s->room->attrs[free_idx].val), "%s", val);
+						}
+					}
+					s->room->attrs_routed++;
+					n_peers = room_collect_other_sessions_locked(s->room, s, peers, RCC_PEER_MAX_BCAST);
+				}
+				pthread_mutex_unlock(&s->st->mu);
+				hw_buf apkt = {0};
+				(void)rcc_build_attr_item_pkt((uint32_t)oid, key, val, &apkt);
+				hw_buf_free(&apkt);
+				if (n_peers > 0) {
+					char amsg[256];
+					snprintf(amsg, sizeof(amsg), "{\"t\":\"attr_set\",\"oid\":%lld,\"key\":\"%s\",\"val\":\"%s\"}",
+					         (long long)oid, key, val);
+					for (size_t pi = 0; pi < n_peers; pi++) session_send_control(peers[pi], amsg);
+				}
 			}
 		} else if (strcmp(kind, "tool_equip") == 0) {
 			int64_t slot = 0;
@@ -13935,23 +14320,34 @@ static int handle_room_stats(rcc_rooms_state *st, const hw_app_http_req *req, co
 		}
 	}
 	double avg_rtt_ms = rtt_cnt ? ((double)rtt_sum_us / ((double)rtt_cnt * 1000.0)) : 0.0;
+	uint64_t now_m_stats = now_us(CLOCK_MONOTONIC);
+	double srv_time_s = (r->initial_server_time_us && now_m_stats >= r->initial_server_time_us)
+	                        ? ((double)(now_m_stats - r->initial_server_time_us) / 1000000.0)
+	                        : 0.0;
 	int64_t uptime_s = (now_s >= r->created_sec) ? (now_s - r->created_sec) : 0;
-	char hdr[768];
+	char hdr[1152];
 	int hn = snprintf(hdr, sizeof(hdr),
 	                  "{\"ok\":true,\"roomId\":\"%s\",\"place\":\"%s\",\"paused\":%s,"
-	                  "\"uptimeSec\":%lld,\"tick\":%u,\"tickCount\":%llu,\"physicsRateHz\":50,"
+	                  "\"uptimeSec\":%lld,\"serverTimeSec\":%.3f,\"tick\":%u,\"tickCount\":%llu,\"physicsRateHz\":50,"
 	                  "\"aoiRadius\":%u,\"physMaxBandwidthBps\":%u,\"physSuppressed\":%llu,"
-	                  "\"avgRttMs\":%.2f,\"streamUpdatesSent\":%llu,\"requestCharCount\":%llu,\"markersSent\":%u,"
+	                  "\"physBatchesSent\":%llu,\"physBatchedEntries\":%llu,\"statsPacketsSent\":%llu,"
+	                  "\"avgRttMs\":%.2f,\"streamUpdatesSent\":%llu,\"streamCellTransitions\":%llu,"
+	                  "\"requestCharCount\":%llu,\"markersSent\":%u,\"tagsRouted\":%llu,\"attrsRouted\":%llu,"
+	                  "\"eventsUnknown\":%llu,\"deletesAccepted\":%llu,\"deletesRejected\":%llu,"
 	                  "\"remoteEventsRouted\":%llu,\"remoteFuncsRouted\":%llu,\"remoteBlocked\":%llu,"
 	                  "\"maxPlayers\":%zu,\"activePlayers\":%zu,\"readyPlayers\":%zu,"
 	                  "\"dynParts\":%zu,\"joinInstances\":%zu,\"peers\":[",
-	                  r->id, r->place_name, r->paused ? "true" : "false", (long long)uptime_s, r->tick,
+	                  r->id, r->place_name, r->paused ? "true" : "false", (long long)uptime_s, srv_time_s, r->tick,
 	                  (unsigned long long)r->tick_count, r->aoi_radius ? r->aoi_radius : 1u, RCC_PHYS_MAX_BW_BPS,
-	                  (unsigned long long)phys_suppressed, avg_rtt_ms, (unsigned long long)r->stream_updates_sent,
-	                  (unsigned long long)r->request_char_count, r->markers_sent,
-	                  (unsigned long long)r->remote_events_routed, (unsigned long long)r->remote_funcs_routed,
-	                  (unsigned long long)r->remote_blocked_count, r->max_players, r->active_players, r->ready_players,
-	                  dyn_count, r->join_instances);
+	                  (unsigned long long)phys_suppressed, (unsigned long long)r->phys_batches_sent,
+	                  (unsigned long long)r->phys_batched_entries, (unsigned long long)r->stats_packets_sent,
+	                  avg_rtt_ms, (unsigned long long)r->stream_updates_sent,
+	                  (unsigned long long)r->stream_cell_transitions, (unsigned long long)r->request_char_count,
+	                  r->markers_sent, (unsigned long long)r->tags_routed, (unsigned long long)r->attrs_routed,
+	                  (unsigned long long)r->events_unknown_count, (unsigned long long)r->deletes_accepted,
+	                  (unsigned long long)r->deletes_rejected, (unsigned long long)r->remote_events_routed,
+	                  (unsigned long long)r->remote_funcs_routed, (unsigned long long)r->remote_blocked_count,
+	                  r->max_players, r->active_players, r->ready_players, dyn_count, r->join_instances);
 	if (hn > 0) (void)put_bytes(&b, hdr, (size_t)hn);
 	int first = 1;
 	for (uint32_t ci = 0; ci < r->slab.max_chunks; ci++) {
