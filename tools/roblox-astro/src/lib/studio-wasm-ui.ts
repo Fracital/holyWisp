@@ -8270,6 +8270,7 @@ export function bootStudioWasmUi(): void {
         { label: 'Server & Clients', shortcut: 'F7', sep: true, run: () => void startLocalServerAndPlayers() },
         { label: 'Cleanup Servers & Players', run: () => { stopPlayViewport(); dispatchEvent(9, 25); } },
         { label: 'Pause / Resume', sep: true, run: () => { if (playMode || isSimulationRunning(state)) togglePlayPause(); } },
+        { label: 'Respawn Players', run: () => { if (liveRoomId) void fetch(`/rcc/rooms/${encodeURIComponent(liveRoomId)}/respawn`, { method: 'POST', credentials: 'same-origin' }).then(() => logOutput('Respawned players')); } },
         { label: 'Stop', shortcut: 'Shift+F5', run: () => { stopPlayViewport(); dispatchEvent(9, 25); } },
       ],
       Window: [
@@ -11560,7 +11561,17 @@ export function bootStudioWasmUi(): void {
   function togglePlayPause(): void {
     if (!playMode) return;
     playState = playState === 'paused' ? 'running' : 'paused';
-    sendBridgeMessage('set_prop', { patch: { paused: playState === 'paused' } });
+    const paused = playState === 'paused';
+    sendBridgeMessage('set_prop', { patch: { paused } });
+    if (liveRoomId) {
+      const action = paused ? 'pause' : 'resume';
+      void fetch(`/rcc/rooms/${encodeURIComponent(liveRoomId)}/${action}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      }).then((res) => {
+        if (res.ok) logOutput(paused ? 'Server paused' : 'Server resumed');
+      });
+    }
     updatePlayChrome();
     if (state) renderRibbon(state);
   }
