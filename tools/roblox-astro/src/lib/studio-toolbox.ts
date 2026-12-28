@@ -1622,8 +1622,12 @@ async function loadLocalCategoryDataset(cat: ToolboxCategory): Promise<ToolboxIt
 }
 
 async function loadFeaturedFallback(cat: ToolboxCategory): Promise<ToolboxItem[]> {
+  const matchesCat = (r: ToolboxItem): boolean => {
+    if (cat === 'accessories') return isAccessoryAssetTypeId(r.assetTypeId);
+    return !r.assetTypeId || r.assetTypeId === CATEGORY_ASSET_TYPE_ID[cat];
+  };
   if (featuredFallbackCache && featuredFallbackCache.length > 0) {
-    return featuredFallbackCache;
+    return featuredFallbackCache.filter(matchesCat);
   }
   try {
     const resp = await fetch('/data/marketplace-featured.json');
@@ -1634,7 +1638,7 @@ async function loadFeaturedFallback(cat: ToolboxCategory): Promise<ToolboxItem[]
         .map((r: any) => normalizeToolboxRow(r, cat))
         .filter((r: ToolboxItem) => r.assetId > 0);
       featuredFallbackCache = normalized;
-      return normalized;
+      return normalized.filter(matchesCat);
     }
   } catch {
     // ignore
@@ -2404,7 +2408,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
           if (cat === 'accessories') {
             return isAccessoryAssetTypeId(r.assetTypeId);
           }
-          return true;
+          return !r.assetTypeId || r.assetTypeId === CATEGORY_ASSET_TYPE_ID[cat];
         });
       const nextCursor =
         typeof json?.nextPageCursor === 'string' && json.nextPageCursor.trim().length > 0
@@ -2558,6 +2562,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     const next = btn.dataset.tbTab as ToolboxTab | undefined;
     if (!next || next === activeTab) return;
     activeTab = next;
+    items = [];
     void loadTabItems();
   };
 
@@ -2565,6 +2570,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     const next = catSelectEl.value as ToolboxCategory;
     if (!CATEGORY_ORDER.includes(next)) return;
     activeCategory = next;
+    items = [];
     void loadTabItems();
   };
 
@@ -2754,11 +2760,13 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     setTab(tab: ToolboxTab) {
       if (tab === activeTab) return;
       activeTab = tab;
+      items = [];
       void loadTabItems();
     },
     setCategory(cat: ToolboxCategory) {
       if (!CATEGORY_ORDER.includes(cat) || cat === activeCategory) return;
       activeCategory = cat;
+      items = [];
       void loadTabItems();
     },
     setSort(sort: ToolboxSort) {
