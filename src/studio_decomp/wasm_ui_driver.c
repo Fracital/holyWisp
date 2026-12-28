@@ -234,7 +234,7 @@ typedef struct RbxUiState {
 	uint32_t undo_count;
 	uint32_t redo_head;
 	uint32_t redo_count;
-	/* Compound operations like Group and Ungroup emit multiple mutating events; batching collapses them into one undo snapshot. */
+	/* Group and Ungroup emit multiple mutations; batching collapses them into one undo snapshot. */
 	uint32_t undo_batch_depth;
 	uint32_t undo_batch_pushed;
 
@@ -909,7 +909,7 @@ static void ui_undo_clear(void) {
 }
 
 static void ui_push_undo(void) {
-	/* Prevent compound operations (insert plus reparent loops) from pushing multiple undo entries for a single user action. */
+	/* Keep compound operations (insert plus reparent loops) to one undo entry per user action. */
 	if (g_ui.undo_batch_depth > 0u) {
 		if (g_ui.undo_batch_pushed) {
 			g_ui.dirty = 1u;
