@@ -880,12 +880,10 @@ html[data-studio-theme="dark"] .st-tab.is-active {
   opacity: 0.75;
 }
 
-/* Account dropdown (Studio 0.578 Light & Dark, Fluent Acrylic) */
+/* Account dropdown (Studio 0.578 Light & Dark, Fluent Acrylic; anchored dynamically via inline style) */
 .st-account-menu {
   position: fixed;
-  top: 26px;
-  right: 6px;
-  z-index: 1200;
+  z-index: 9300;
   min-width: 224px;
   background: var(--st-acrylic-bg);
   -webkit-backdrop-filter: blur(30px) saturate(150%);
@@ -6641,6 +6639,51 @@ html[data-studio-theme="dark"] .st-wm-compass-btn.is-hot {
   justify-content: center;
   gap: 4px;
   white-space: nowrap;
+}
+
+#st-sysmenu .st-sysmenu-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+  flex: 0 0 auto;
+}
+
+#st-sysmenu .st-sysmenu-notif-btn {
+  width: 22px;
+  height: 20px;
+  flex: 0 0 22px;
+  padding: 0;
+  border-radius: 4px;
+}
+
+#st-sysmenu .st-sysmenu-notif-btn img,
+#st-sysmenu .st-sysmenu-notif-btn svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+
+#st-sysmenu .st-sysmenu-account-btn {
+  height: 20px;
+  padding: 0 6px 0 3px;
+  border-radius: 10px;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--st-text-standard);
+}
+
+#st-sysmenu .st-sysmenu-account-btn:hover,
+#st-sysmenu .st-sysmenu-account-btn[aria-expanded="true"] {
+  background: var(--st-hover-overlay);
+  color: var(--st-text-emphasis);
+}
+
+#st-sysmenu .st-sysmenu-account-btn .st-mez-avatar {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
 }
 
 .st-sysmenu-item:hover,

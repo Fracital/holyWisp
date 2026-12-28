@@ -891,6 +891,7 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
   font-family: 'Builder Sans', var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
   pointer-events: none;
+  will-change: transform;
   z-index: 2147483647;
 }
 
@@ -2402,14 +2403,14 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       const rows = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : null;
       if (!rows || rows.length === 0) return null;
       const normalized = rows
+        .filter((r: any) => {
+          const rawTypeId = Number(r?.assetTypeId ?? r?.asset?.typeId ?? 0);
+          if (!rawTypeId) return cat === 'models';
+          if (cat === 'accessories') return isAccessoryAssetTypeId(rawTypeId);
+          return rawTypeId === CATEGORY_ASSET_TYPE_ID[cat];
+        })
         .map((r: any) => normalizeToolboxRow(r, cat))
-        .filter((r: ToolboxItem) => {
-          if (r.assetId <= 0) return false;
-          if (cat === 'accessories') {
-            return isAccessoryAssetTypeId(r.assetTypeId);
-          }
-          return !r.assetTypeId || r.assetTypeId === CATEGORY_ASSET_TYPE_ID[cat];
-        });
+        .filter((r: ToolboxItem) => r.assetId > 0);
       const nextCursor =
         typeof json?.nextPageCursor === 'string' && json.nextPageCursor.trim().length > 0
           ? json.nextPageCursor.trim()

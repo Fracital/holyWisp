@@ -925,6 +925,7 @@ export function bootStudioWasmUi(): void {
   let startViewMode: 'grid' | 'list' = 'grid';
   let activeSysMenu: string | null = null;
   let footerQueueOpen = false;
+  let footerQueueAnchor: 'footer' | 'notif' | 'start-notif' = 'footer';
   let footerStatusText = 'Ready';
   const footerTaskLog: Array<{ ts: string; msg: string }> = [];
   let customVisibleNgTabs: Set<NextGenTabName> = new Set(NEXTGEN_TAB_ORDER);
@@ -4603,6 +4604,13 @@ export function bootStudioWasmUi(): void {
         <button type="button" class="st-sysmenu-btn" data-sysmenu="Test" data-sysmenu-editor-only="1" role="menuitem" aria-haspopup="true" aria-expanded="false">Test</button>
         <button type="button" class="st-sysmenu-btn" data-sysmenu="Window" data-sysmenu-editor-only="1" role="menuitem" aria-haspopup="true" aria-expanded="false">Window</button>
         <button type="button" class="st-sysmenu-btn" data-sysmenu="Help" role="menuitem" aria-haspopup="true" aria-expanded="false">Help</button>
+        <div class="st-sysmenu-right">
+          <button type="button" class="st-mez-icon-btn st-sysmenu-notif-btn" id="st-mez-notif-btn" title="Notifications" aria-label="Notifications" aria-haspopup="true" aria-expanded="false">${imgIcon(notifIcon, 14)}</button>
+          <button type="button" class="st-account-btn st-mez-account-btn st-sysmenu-account-btn" id="st-account-btn" aria-haspopup="true" aria-expanded="false">
+            <img class="st-mez-avatar" src="/studio-icons/shared_default_user.png" width="16" height="16" alt="" draggable="false" />
+            <span id="st-account-label">Roblox</span><img class="st-caret-img" id="st-account-caret" src="/studio-icons/dropdown_arrow_${t}.png" alt="" width="10" height="10" />
+          </button>
+        </div>
       </nav>
       <div id="st-sysmenu-popup" class="st-sysmenu-popup-layer" hidden></div>
 
@@ -4633,14 +4641,8 @@ export function bootStudioWasmUi(): void {
           <button type="button" class="st-mez-icon-btn" id="st-mez-save-btn" title="Save / Publish to Roblox" aria-label="Publish">${imgIcon(publishIcon, 16)}</button>
           <span class="st-mez-sep" aria-hidden="true"></span>
           <button type="button" class="st-mez-icon-btn" id="st-mez-assistant-btn" title="Assistant" aria-label="Assistant">${imgIcon(assistantIcon, 16)}</button>
-          <span class="st-mez-sep" aria-hidden="true"></span>
-          <button type="button" class="st-mez-icon-btn" id="st-mez-notif-btn" title="Notifications" aria-label="Notifications">${imgIcon(notifIcon, 16)}</button>
-          <button type="button" class="st-ribbon-min-btn" id="st-ribbon-min-btn" title="Collapse Ribbon (Ctrl+F1)" aria-label="Collapse Ribbon" aria-expanded="true"><img class="st-ribbon-min-img" id="st-ribbon-min-img" src="/studio-icons/dropdown_arrow_${t}.png" width="10" height="10" alt="" draggable="false" /></button>
           <button type="button" class="st-help-btn" id="st-help-btn" title="Help" aria-label="Help" hidden>?</button>
-          <button type="button" class="st-account-btn st-mez-account-btn" id="st-account-btn" aria-haspopup="true" aria-expanded="false">
-            <img class="st-mez-avatar" src="/studio-icons/shared_default_user.png" width="18" height="18" alt="" draggable="false" />
-            <span id="st-account-label">Roblox</span><img class="st-caret-img" id="st-account-caret" src="/studio-icons/dropdown_arrow_${t}.png" alt="" width="10" height="10" />
-          </button>
+          <button type="button" class="st-ribbon-min-btn" id="st-ribbon-min-btn" title="Collapse Ribbon (Ctrl+F1)" aria-label="Collapse Ribbon" aria-expanded="true"><img class="st-ribbon-min-img" id="st-ribbon-min-img" src="/studio-icons/dropdown_arrow_${t}.png" width="10" height="10" alt="" draggable="false" /></button>
         </div>
       </header>
 
@@ -8024,13 +8026,18 @@ export function bootStudioWasmUi(): void {
     if (!footerQueueOpen) {
       footerQueuePopup.hidden = true;
       footerQueuePopup.innerHTML = '';
+      footerQueuePopup.style.top = '';
+      footerQueuePopup.style.right = '';
+      footerQueuePopup.style.bottom = '';
       footerQueueBtn?.setAttribute('aria-expanded', 'false');
+      mezNotifBtn?.setAttribute('aria-expanded', 'false');
+      document.getElementById('st-start-notif-btn')?.setAttribute('aria-expanded', 'false');
       return;
     }
     const items = footerTaskLog.slice(-12).reverse();
     footerQueuePopup.innerHTML = `
       <div class="st-footer-queue-hdr">
-        <span>Task Queue</span>
+        <span>${footerQueueAnchor === 'footer' ? 'Task Queue' : 'Notifications'}</span>
         <button type="button" class="st-footer-queue-clear" id="st-footer-queue-clear">Clear</button>
       </div>
       <div class="st-footer-queue-list">
@@ -8041,11 +8048,31 @@ export function bootStudioWasmUi(): void {
                   `<div class="st-footer-queue-item"><span class="st-footer-queue-ts">${escapeHtml(it.ts)}</span><span class="st-footer-queue-msg">${escapeHtml(it.msg)}</span></div>`,
               )
               .join('')
-          : '<div class="st-footer-queue-empty">No recent tasks.</div>'}
+          : '<div class="st-footer-queue-empty">No recent notifications.</div>'}
       </div>
     `;
+    const anchorEl =
+      footerQueueAnchor === 'notif'
+        ? mezNotifBtn
+        : footerQueueAnchor === 'start-notif'
+          ? document.getElementById('st-start-notif-btn')
+          : null;
+    if (anchorEl) {
+      const r = anchorEl.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        footerQueuePopup.style.top = `${Math.round(r.bottom + 2)}px`;
+        footerQueuePopup.style.right = `${Math.max(6, Math.round(window.innerWidth - r.right))}px`;
+        footerQueuePopup.style.bottom = 'auto';
+      }
+    } else {
+      footerQueuePopup.style.top = '';
+      footerQueuePopup.style.right = '';
+      footerQueuePopup.style.bottom = '';
+    }
     footerQueuePopup.hidden = false;
-    footerQueueBtn?.setAttribute('aria-expanded', 'true');
+    footerQueueBtn?.setAttribute('aria-expanded', footerQueueAnchor === 'footer' ? 'true' : 'false');
+    mezNotifBtn?.setAttribute('aria-expanded', footerQueueAnchor === 'notif' ? 'true' : 'false');
+    document.getElementById('st-start-notif-btn')?.setAttribute('aria-expanded', footerQueueAnchor === 'start-notif' ? 'true' : 'false');
     document.getElementById('st-footer-queue-clear')?.addEventListener('click', (ev) => {
       ev.stopPropagation();
       footerTaskLog.length = 0;
@@ -8416,14 +8443,19 @@ export function bootStudioWasmUi(): void {
   mezAssistantBtn?.addEventListener('click', () => {
     setStatus('Assistant ready');
   });
-  mezNotifBtn?.addEventListener('click', () => {
-    footerQueueOpen = !footerQueueOpen;
+  mezNotifBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const shouldClose = footerQueueOpen && footerQueueAnchor === 'notif';
+    footerQueueAnchor = 'notif';
+    footerQueueOpen = !shouldClose;
     renderFooterQueuePopup();
   });
   const startNotifBtn = document.getElementById('st-start-notif-btn') as HTMLButtonElement | null;
   startNotifBtn?.addEventListener('click', (ev) => {
     ev.stopPropagation();
-    footerQueueOpen = !footerQueueOpen;
+    const shouldClose = footerQueueOpen && footerQueueAnchor === 'start-notif';
+    footerQueueAnchor = 'start-notif';
+    footerQueueOpen = !shouldClose;
     renderFooterQueuePopup();
   });
   bindAvatarFallback(document.getElementById('st-start-top-avatar') as HTMLImageElement | null);
@@ -8473,14 +8505,24 @@ export function bootStudioWasmUi(): void {
 
   footerQueueBtn?.addEventListener('click', (ev) => {
     ev.stopPropagation();
-    footerQueueOpen = !footerQueueOpen;
+    const shouldClose = footerQueueOpen && footerQueueAnchor === 'footer';
+    footerQueueAnchor = 'footer';
+    footerQueueOpen = !shouldClose;
     renderFooterQueuePopup();
   });
 
   document.addEventListener('click', (ev) => {
     if (!footerQueueOpen || !footerQueuePopup) return;
     const t = ev.target as Node | null;
-    if (t && (footerQueuePopup.contains(t) || footerQueueBtn?.contains(t))) return;
+    if (
+      t &&
+      (footerQueuePopup.contains(t) ||
+        footerQueueBtn?.contains(t) ||
+        mezNotifBtn?.contains(t) ||
+        startNotifBtn?.contains(t))
+    ) {
+      return;
+    }
     footerQueueOpen = false;
     renderFooterQueuePopup();
   });
@@ -8978,7 +9020,14 @@ export function bootStudioWasmUi(): void {
         authenticatedUserName !== 'Roblox' &&
         authenticatedUserName !== 'Creator',
     );
-    const menuStyle = st.screen === 0 ? ' style="top:42px;right:12px;"' : '';
+    const anchorBtn =
+      st.screen === 0
+        ? document.getElementById('st-start-avatar-btn')
+        : accountBtn;
+    const ar = anchorBtn?.getBoundingClientRect();
+    const topPx = ar && ar.height > 0 ? Math.round(ar.bottom + 2) : st.screen === 0 ? 40 : 26;
+    const rightPx = ar && ar.width > 0 ? Math.max(6, Math.round(window.innerWidth - ar.right)) : 6;
+    const menuStyle = ` style="top:${topPx}px;right:${rightPx}px;"`;
     accountMenuLayer.innerHTML = `
       <div class="st-file-menu-backdrop" id="st-acc-backdrop"></div>
       <div class="st-account-menu" role="menu" aria-label="Account Menu"${menuStyle}>
@@ -9779,14 +9828,27 @@ export function bootStudioWasmUi(): void {
       setHoveredFace?: (spec: { partId: number; nx: number; ny: number; nz: number } | null) => void;
     };
     const isDecal = isDecalToolboxItem(item);
-    const isInsideViewport = (cx: number, cy: number) => {
-      const r = viewportWrap.getBoundingClientRect();
-      return cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom;
+    let cachedVpRect = viewportWrap.getBoundingClientRect();
+    let cachedTbRect = leftCol.getBoundingClientRect();
+    let cachedExpRect = explorerTree.getBoundingClientRect();
+    const refreshDragRects = () => {
+      cachedVpRect = viewportWrap.getBoundingClientRect();
+      cachedTbRect = leftCol.getBoundingClientRect();
+      cachedExpRect = explorerTree.getBoundingClientRect();
     };
+    const isInsideViewport = (cx: number, cy: number) =>
+      cx >= cachedVpRect.left &&
+      cx <= cachedVpRect.right &&
+      cy >= cachedVpRect.top &&
+      cy <= cachedVpRect.bottom;
     const isInsideToolbox = (cx: number, cy: number) => {
       if (!toolboxOpen || terrainEditorOpen || leftCol.hidden) return false;
-      const r = leftCol.getBoundingClientRect();
-      return cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom;
+      return (
+        cx >= cachedTbRect.left &&
+        cx <= cachedTbRect.right &&
+        cy >= cachedTbRect.top &&
+        cy <= cachedTbRect.bottom
+      );
     };
     const snapV = (v: number) =>
       snapMoveEnabled && snapMoveStep > 0 ? Math.round(v / snapMoveStep) * snapMoveStep : v;
@@ -9796,8 +9858,10 @@ export function bootStudioWasmUi(): void {
     pill.style.position = 'fixed';
     pill.style.pointerEvents = 'none';
     pill.style.zIndex = '2600';
-    pill.style.left = `${startEv.clientX + 12}px`;
-    pill.style.top = `${startEv.clientY + 12}px`;
+    pill.style.left = '0';
+    pill.style.top = '0';
+    pill.style.willChange = 'transform';
+    pill.style.transform = `translate3d(${startEv.clientX + 12}px, ${startEv.clientY + 12}px, 0)`;
     pill.style.padding = '0';
     pill.style.border = '0';
     pill.style.borderRadius = '0';
@@ -9848,6 +9912,7 @@ export function bootStudioWasmUi(): void {
     let dragRotY = 0;
     const dragRotZ = 0;
     let previewParts: Array<{ id: number; ox: number; oy: number; oz: number; hsx: number; hsy: number; hsz: number; isRenderable: boolean }> = [];
+    let previewPartRefs = new Map<number, StudioPart>();
     let previewExclude = new Set<number>();
     let lastClientX = startEv.clientX;
     let lastClientY = startEv.clientY;
@@ -9855,7 +9920,9 @@ export function bootStudioWasmUi(): void {
     let dropClientY = startEv.clientY;
     let curInViewport = false;
     let tbExpTargetId = 0;
+    let lastExpDropRow: HTMLElement | null = null;
     let tbExpExpandTimer: number | null = null;
+    let moveRafId: number | null = null;
 
     const PREVIEW_RENDERABLE_CLASSES = new Set([
       'Part',
@@ -9875,12 +9942,15 @@ export function bootStudioWasmUi(): void {
         tbExpExpandTimer = null;
       }
       tbExpTargetId = 0;
-      explorerTree.querySelectorAll('.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
+      if (lastExpDropRow) {
+        lastExpDropRow.classList.remove('is-drop-target');
+        lastExpDropRow = null;
+      }
     };
 
     const findExplorerDropRow = (cx: number, cy: number): { row: HTMLElement; targetId: number } | null => {
       if (explorerTree.hidden) return null;
-      const r = explorerTree.getBoundingClientRect();
+      const r = cachedExpRect;
       if (r.width <= 0 || r.height <= 0 || cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) {
         return null;
       }
@@ -9902,6 +9972,7 @@ export function bootStudioWasmUi(): void {
         skyboxFacesById.delete(previewRootId);
         previewRootId = 0;
         previewParts = [];
+        previewPartRefs.clear();
         previewExclude = new Set<number>();
         previewIsNonPart = false;
         if (previewChangedSkybox) {
@@ -9948,11 +10019,16 @@ export function bootStudioWasmUi(): void {
         const pz = baseZ + pp.oz;
         const arg = `pos=${px.toFixed(3)},${py.toFixed(3)},${pz.toFixed(3)}`;
         exp.rbx_studio_wasm_ui_event(19, pp.id, writeScratchString(arg));
+        const ref = previewPartRefs.get(pp.id);
+        if (ref) {
+          ref.x = px;
+          ref.y = py;
+          ref.z = pz;
+        }
       }
-      const st = syncState();
-      if (st && st.screen === 1 && !playMode) {
+      if (state && state.screen === 1 && !playMode) {
         glViewport.markDirty();
-        glViewport.render(st, selectedIds);
+        glViewport.render(state, selectedIds);
       }
     };
 
@@ -10036,6 +10112,7 @@ export function bootStudioWasmUi(): void {
         hsz: p.sz * 0.5,
         isRenderable: PREVIEW_RENDERABLE_CLASSES.has(p.className),
       }));
+      previewPartRefs = new Map(newParts.map((p) => [p.id, p]));
       previewExclude = new Set(newParts.map((p) => p.id));
       if (finished) {
         // User released over the viewport while the async fetch was in flight.
@@ -10051,35 +10128,43 @@ export function bootStudioWasmUi(): void {
     };
 
     const cleanup = () => {
+      if (moveRafId !== null) {
+        window.cancelAnimationFrame(moveRafId);
+        moveRafId = null;
+      }
       window.removeEventListener('pointermove', onMove, true);
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onCancel, true);
       window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('resize', refreshDragRects);
       clearTbExpHighlight();
       vp.setHoveredFace?.(null);
       pill.remove();
       setPlayIframeDragBypass(false);
     };
 
-    const onMove = (ev: PointerEvent) => {
-      lastClientX = ev.clientX;
-      lastClientY = ev.clientY;
-      curInViewport = isInsideViewport(ev.clientX, ev.clientY);
-      const backInTb = isInsideToolbox(ev.clientX, ev.clientY);
-      const expDrop = !playMode || playContextMode === 'Server' ? findExplorerDropRow(ev.clientX, ev.clientY) : null;
+    const flushMoveFrame = () => {
+      moveRafId = null;
+      if (cancelled || finished) return;
+      const cx = lastClientX;
+      const cy = lastClientY;
+      curInViewport = isInsideViewport(cx, cy);
+      const backInTb = isInsideToolbox(cx, cy);
+      const expDrop = !playMode || playContextMode === 'Server' ? findExplorerDropRow(cx, cy) : null;
       if (expDrop) {
         vp.setHoveredFace?.(null);
         pill.style.display = '';
-        pill.style.left = `${ev.clientX + 12}px`;
-        pill.style.top = `${ev.clientY + 12}px`;
         pill.style.opacity = '0.9';
         if (previewRootId > 0 && !playMode) {
           deletePreview();
         }
-        explorerTree.querySelectorAll('.is-drop-target').forEach((el) => {
-          if (el !== expDrop.row) el.classList.remove('is-drop-target');
-        });
-        expDrop.row.classList.add('is-drop-target');
+        if (lastExpDropRow && lastExpDropRow !== expDrop.row) {
+          lastExpDropRow.classList.remove('is-drop-target');
+        }
+        if (lastExpDropRow !== expDrop.row) {
+          expDrop.row.classList.add('is-drop-target');
+          lastExpDropRow = expDrop.row;
+        }
         if (tbExpTargetId !== expDrop.targetId) {
           if (tbExpExpandTimer !== null) {
             window.clearTimeout(tbExpExpandTimer);
@@ -10111,13 +10196,11 @@ export function bootStudioWasmUi(): void {
       clearTbExpHighlight();
       if (isDecal) {
         pill.style.display = '';
-        pill.style.left = `${ev.clientX + 12}px`;
-        pill.style.top = `${ev.clientY + 12}px`;
         pill.style.opacity = backInTb ? '0.65' : '0.95';
         if (curInViewport && !playMode) {
           const hit = vp.raycastSurface
-            ? vp.raycastSurface(ev.clientX, ev.clientY)
-            : { ...raycastGroundPlane(ev.clientX, ev.clientY), nx: 0, ny: 1, nz: 0, hitId: 0 };
+            ? vp.raycastSurface(cx, cy)
+            : { ...raycastGroundPlane(cx, cy), nx: 0, ny: 1, nz: 0, hitId: 0 };
           vp.setHoveredFace?.(
             hit.hitId > 0 ? { partId: hit.hitId, nx: hit.nx, ny: hit.ny, nz: hit.nz } : null,
           );
@@ -10130,19 +10213,26 @@ export function bootStudioWasmUi(): void {
         pill.style.display = 'none';
         if (previewRootId > 0) {
           if (!previewIsNonPart) {
-            movePreviewToCursor(ev.clientX, ev.clientY);
+            movePreviewToCursor(cx, cy);
           }
         } else if (!inserting && !previewFailed) {
-          void beginPreviewInsert(ev.clientX, ev.clientY);
+          void beginPreviewInsert(cx, cy);
         }
       } else {
         pill.style.display = '';
-        pill.style.left = `${ev.clientX + 12}px`;
-        pill.style.top = `${ev.clientY + 12}px`;
         pill.style.opacity = backInTb ? '0.6' : '0.75';
         if (previewRootId > 0 && !playMode) {
           deletePreview();
         }
+      }
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      lastClientX = ev.clientX;
+      lastClientY = ev.clientY;
+      pill.style.transform = `translate3d(${ev.clientX + 12}px, ${ev.clientY + 12}px, 0)`;
+      if (moveRafId === null) {
+        moveRafId = window.requestAnimationFrame(flushMoveFrame);
       }
     };
 
@@ -10314,6 +10404,7 @@ export function bootStudioWasmUi(): void {
         if (!previewIsNonPart) {
           movePreviewToCursor(ev.clientX, ev.clientY);
         }
+        syncState();
         notifyExplorerInserted(previewRootId);
       } else if (!inserting && !previewFailed) {
         const hit = vp.raycastSurface
@@ -10327,6 +10418,7 @@ export function bootStudioWasmUi(): void {
     window.addEventListener('pointerup', onUp, true);
     window.addEventListener('pointercancel', onCancel, true);
     window.addEventListener('keydown', onKey, true);
+    window.addEventListener('resize', refreshDragRects);
     onMove(startEv);
   }
 
