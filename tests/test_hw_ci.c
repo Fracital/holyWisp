@@ -535,6 +535,102 @@ static void test_live_build_survives_zero_ttl_prune(void) {
 	rmdir(work_root);
 }
 
+static void test_reclaim_warm_git_worktrees_and_report_unfreed(void) {
+	char root_tmpl[] = "/tmp/hw-ci-wt-XXXXXX";
+	char *root = mkdtemp(root_tmpl);
+	CHECK(root != NULL, "mkdtemp root for worktree reclaim test succeeded");
+
+	char origin_dir[256], main_dir[256], work_dir[256];
+	char clean_wt[320], dirty_wt[320], unpushed_wt[320];
+	snprintf(origin_dir, sizeof(origin_dir), "%s/origin.git", root);
+	snprintf(main_dir, sizeof(main_dir), "%s/main", root);
+	snprintf(work_dir, sizeof(work_dir), "%s/work", root);
+	snprintf(clean_wt, sizeof(clean_wt), "%s/warm-demo-clean", work_dir);
+	snprintf(dirty_wt, sizeof(dirty_wt), "%s/warm-demo-dirty", work_dir);
+	snprintf(unpushed_wt, sizeof(unpushed_wt), "%s/warm-demo-unpushed", work_dir);
+	CHECK_EQ(mkdir(work_dir, 0700), 0);
+
+	char cmd[8192];
+	snprintf(cmd, sizeof(cmd),
+	         "git init --bare -q '%s' && "
+	         "git clone -q '%s' '%s' && "
+	         "git -C '%s' config user.name test && "
+	         "git -C '%s' config user.email test@example.com && "
+	         "printf 'base\\n' > '%s/hello.txt' && "
+	         "git -C '%s' add hello.txt && "
+	         "git -C '%s' commit -q -m init && "
+	         "git -C '%s' push -q -u origin HEAD && "
+	         "git -C '%s' worktree add -q --detach '%s' HEAD && "
+	         "git -C '%s' worktree add -q --detach '%s' HEAD && "
+	         "git -C '%s' worktree add -q -b local-wip '%s' HEAD",
+	         origin_dir, origin_dir, main_dir, main_dir, main_dir, main_dir, main_dir, main_dir, main_dir, main_dir,
+	         clean_wt, main_dir, dirty_wt, main_dir, unpushed_wt);
+	CHECK_EQ(system(cmd), 0);
+
+	// Place a dead lease inside clean_wt; it must not block reclamation.
+	char dead_lease[600];
+	snprintf(dead_lease, sizeof(dead_lease), "%s/.hw-ci-lease.4194303.dead-run", clean_wt);
+	FILE *dl = fopen(dead_lease, "w");
+	CHECK(dl != NULL, "dead lease file created in clean_wt");
+	if (dl) {
+		fputs("4194303 dead-run\n", dl);
+		fclose(dl);
+	}
+
+	// Add uncommitted 4096-byte file in dirty_wt.
+	char payload[4096];
+	memset(payload, 'A', sizeof(payload));
+	char dirty_file[600];
+	snprintf(dirty_file, sizeof(dirty_file), "%s/wip.bin", dirty_wt);
+	FILE *df = fopen(dirty_file, "wb");
+	CHECK(df != NULL, "dirty wip.bin created");
+	if (df) {
+		CHECK_EQ(fwrite(payload, 1, sizeof(payload), df), sizeof(payload));
+		fclose(df);
+	}
+
+	// Add an unpushed 4096-byte commit in unpushed_wt.
+	char unpushed_file[600];
+	snprintf(unpushed_file, sizeof(unpushed_file), "%s/local.bin", unpushed_wt);
+	FILE *uf = fopen(unpushed_file, "wb");
+	CHECK(uf != NULL, "unpushed local.bin created");
+	if (uf) {
+		CHECK_EQ(fwrite(payload, 1, sizeof(payload), uf), sizeof(payload));
+		fclose(uf);
+	}
+	snprintf(cmd, sizeof(cmd),
+	         "git -C '%s' config user.name test && "
+	         "git -C '%s' config user.email test@example.com && "
+	         "git -C '%s' add local.bin && "
+	         "git -C '%s' commit -q -m local",
+	         unpushed_wt, unpushed_wt, unpushed_wt, unpushed_wt);
+	CHECK_EQ(system(cmd), 0);
+
+	// Under disk pressure (impossible min_mb), preflight must reclaim the fresh clean worktree
+	// with a dead lease, preserve dirty and unpushed worktrees, and report unfreed bytes.
+	size_t pruned = 0;
+	char err[512] = "";
+	int rc = hw_ci_preflight_disk_space(work_dir, "/var/tmp", NULL, NULL, 0, 1000000000UL, 1800, &pruned, err,
+	                                    sizeof(err));
+	CHECK_EQ(rc, -1);
+	CHECK_EQ(pruned, (size_t)1);
+
+	struct stat st;
+	CHECK(stat(clean_wt, &st) != 0, "clean warm git worktree with dead lease was reclaimed");
+	CHECK(stat(dirty_wt, &st) == 0, "dirty warm git worktree was preserved");
+	CHECK(stat(unpushed_wt, &st) == 0, "unpushed warm git worktree was preserved");
+	const char *marker = strstr(err, "reclaimable bytes not freed: ");
+	CHECK(marker != NULL, "floor error reports reclaimable bytes not freed");
+	if (marker) {
+		unsigned long long unfreed = strtoull(marker + strlen("reclaimable bytes not freed: "), NULL, 10);
+		CHECK(unfreed >= 8192ULL, "unfreed bytes reflects preserved worktrees");
+	}
+
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", root);
+	int rm_rc = system(cmd);
+	CHECK_EQ(rm_rc, 0);
+}
+
 int main(void) {
 	RUN(test_hmac_signature);
 	RUN(test_webhook_allowlist_and_fork_rejection);
@@ -545,6 +641,7 @@ int main(void) {
 	RUN(test_transient_obj_race_detection);
 	RUN(test_work_ttl_and_prune_and_preflight);
 	RUN(test_live_build_survives_zero_ttl_prune);
+	RUN(test_reclaim_warm_git_worktrees_and_report_unfreed);
 	RUN(test_wine_runtime_dir_setup);
 	RUN(test_single_run_poll_reconciles_orphans);
 	return 0;

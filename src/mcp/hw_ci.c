@@ -574,7 +574,8 @@ unsigned long hw_ci_work_ttl_sec(void) {
 	return mins * 60UL;
 }
 
-static int ci_check_free_space_mb(const char *path, unsigned long min_mb, char *err_buf, size_t err_cap) {
+static int ci_check_free_space_mb_ex(const char *path, unsigned long min_mb, unsigned long long unfreed_bytes,
+                                     int show_unfreed, char *err_buf, size_t err_cap) {
 	if (min_mb == 0 || !path || !path[0]) return 0;
 	struct statvfs sv;
 	if (statvfs(path, &sv) != 0) return 0;
@@ -582,14 +583,25 @@ static int ci_check_free_space_mb(const char *path, unsigned long min_mb, char *
 	unsigned long free_mb = (unsigned long)(free_bytes / (1024ULL * 1024ULL));
 	if (free_mb < min_mb) {
 		if (err_buf && err_cap > 0) {
-			snprintf(err_buf, err_cap,
-			         "[holywisp-ci] ERROR: insufficient free disk space on %s: %lu MB free, need at least %lu MB "
-			         "before build\n",
-			         path, free_mb, min_mb);
+			if (show_unfreed) {
+				snprintf(err_buf, err_cap,
+				         "[holywisp-ci] ERROR: insufficient free disk space on %s: %lu MB free, need at least %lu MB "
+				         "before build (reclaimable bytes not freed: %llu)\n",
+				         path, free_mb, min_mb, unfreed_bytes);
+			} else {
+				snprintf(err_buf, err_cap,
+				         "[holywisp-ci] ERROR: insufficient free disk space on %s: %lu MB free, need at least %lu MB "
+				         "before build\n",
+				         path, free_mb, min_mb);
+			}
 		}
 		return -1;
 	}
 	return 0;
+}
+
+static int ci_check_free_space_mb(const char *path, unsigned long min_mb, char *err_buf, size_t err_cap) {
+	return ci_check_free_space_mb_ex(path, min_mb, 0, 0, err_buf, err_cap);
 }
 
 // Return 1 when `haystack` equals `needle` or starts with `needle/` (exact path prefix).
@@ -784,6 +796,127 @@ int hw_ci_resolve_lto_jobs(void) {
 	return hw_ci_resolve_jobs();
 }
 
+// Sum regular-file byte sizes under `path` without following symlinks.
+static unsigned long long ci_dir_bytes(const char *path) {
+	struct stat st;
+	if (lstat(path, &st) != 0) return 0;
+	if (S_ISREG(st.st_mode)) return st.st_size > 0 ? (unsigned long long)st.st_size : 0;
+	if (!S_ISDIR(st.st_mode)) return 0;
+	DIR *d = opendir(path);
+	if (!d) return 0;
+	unsigned long long total = 0;
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+		char child[1024];
+		if (snprintf(child, sizeof(child), "%s/%s", path, de->d_name) >= (int)sizeof(child)) continue;
+		total += ci_dir_bytes(child);
+	}
+	closedir(d);
+	return total;
+}
+
+// Run `git -C <dir_path> <args...>` directly via fork/execvp and capture stdout.
+static int ci_run_git_capture(const char *dir_path, const char *const *args, char *out, size_t out_cap, int *out_rc) {
+	int pfd[2] = {-1, -1};
+	if (pipe(pfd) != 0) return -1;
+	pid_t pid = fork();
+	if (pid < 0) {
+		close(pfd[0]);
+		close(pfd[1]);
+		return -1;
+	}
+	if (pid == 0) {
+		close(pfd[0]);
+		(void)dup2(pfd[1], STDOUT_FILENO);
+		close(pfd[1]);
+		int devnull = open("/dev/null", O_WRONLY);
+		if (devnull >= 0) {
+			(void)dup2(devnull, STDERR_FILENO);
+			close(devnull);
+		}
+		char *argv[16];
+		size_t n = 0;
+		argv[n++] = (char *)"git";
+		argv[n++] = (char *)"-C";
+		argv[n++] = (char *)dir_path;
+		for (size_t i = 0; args[i] && n + 1 < 16; i++) {
+			argv[n++] = (char *)args[i];
+		}
+		argv[n] = NULL;
+		execvp("git", argv);
+		_exit(127);
+	}
+	close(pfd[1]);
+	size_t used = 0;
+	char tmp[512];
+	for (;;) {
+		ssize_t r = read(pfd[0], tmp, sizeof(tmp));
+		if (r < 0) {
+			if (errno == EINTR) continue;
+			break;
+		}
+		if (r == 0) break;
+		if (out && out_cap > 1 && used < out_cap - 1) {
+			size_t take = (size_t)r;
+			if (take > out_cap - 1 - used) take = out_cap - 1 - used;
+			memcpy(out + used, tmp, take);
+			used += take;
+		}
+	}
+	if (out && out_cap > 0) out[used] = '\0';
+	close(pfd[0]);
+	int st = 0;
+	while (waitpid(pid, &st, 0) < 0) {
+		if (errno != EINTR) return -1;
+	}
+	if (out_rc) *out_rc = WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+	return 0;
+}
+
+static int ci_has_non_ws(const char *s) {
+	if (!s) return 0;
+	for (; *s; s++) {
+		if (*s != ' ' && *s != '\t' && *s != '\r' && *s != '\n') return 1;
+	}
+	return 0;
+}
+
+// Return 1 when `dir_path` is a git worktree/repo with uncommitted changes or commits
+// not present on any configured remote; return 0 when it is not a git dir or is clean and pushed.
+static int ci_git_worktree_has_unpushed_work(const char *dir_path) {
+	if (!dir_path || !dir_path[0]) return 0;
+	char git_path[1024];
+	if (snprintf(git_path, sizeof(git_path), "%s/.git", dir_path) >= (int)sizeof(git_path)) return 1;
+	struct stat st;
+	if (lstat(git_path, &st) != 0) return 0;
+
+	char buf[4096];
+	int rc = 0;
+	const char *status_args[] = {"status", "--porcelain", "--untracked-files=normal", NULL};
+	if (ci_run_git_capture(dir_path, status_args, buf, sizeof(buf), &rc) != 0 || rc != 0) return 1;
+	char *p = buf;
+	while (*p) {
+		char *nl = strchr(p, '\n');
+		if (nl) *nl = '\0';
+		if (p[0] != '\0') {
+			// Ignore untracked CI lease files (dead leases must not block reclamation).
+			if (strncmp(p, "?? .hw-ci-lease", 15) != 0) return 1;
+		}
+		if (!nl) break;
+		p = nl + 1;
+	}
+
+	const char *remote_args[] = {"remote", NULL};
+	if (ci_run_git_capture(dir_path, remote_args, buf, sizeof(buf), &rc) != 0 || rc != 0) return 1;
+	if (!ci_has_non_ws(buf)) return 1;
+
+	const char *contains_args[] = {"branch", "-r", "--contains", "HEAD", NULL};
+	if (ci_run_git_capture(dir_path, contains_args, buf, sizeof(buf), &rc) != 0 || rc != 0) return 1;
+	if (!ci_has_non_ws(buf)) return 1;
+	return 0;
+}
+
 // Remove a file or a directory tree. Returns 0 when the path is gone afterwards.
 static int ci_rm_rf(const char *path) {
 	struct stat st;
@@ -871,12 +1004,14 @@ static void ci_prune_worktrees(const char *work_dir, const char *const *live_ids
 		if (ci_dir_has_live_lease(entries[i].path)) continue;
 		if (grace_s > 0 && now - entries[i].mtime < grace_s) continue;
 		if (ci_dir_in_use_by_process(entries[i].path)) continue;
+		if (ci_git_worktree_has_unpushed_work(entries[i].path)) continue;
 		(void)ci_rm_rf(entries[i].path);
 	}
 }
 
 // Remove non-live run directories under `dir` older than `grace_s`, skipping any
-// directory with a live lease or currently bound/opened by a live process.
+// directory with a live lease, currently bound/opened by a live process, or holding
+// uncommitted/unpushed git work.
 static size_t ci_prune_dir_stale(const char *dir, const char *const *live_ids, size_t n_live, time_t grace_s) {
 	DIR *d = opendir(dir);
 	if (!d) return 0;
@@ -900,10 +1035,99 @@ static size_t ci_prune_dir_stale(const char *dir, const char *const *live_ids, s
 		if (ci_dir_has_live_lease(path)) continue;
 		if (grace_s > 0 && now - st.st_mtime < grace_s) continue;
 		if (ci_dir_in_use_by_process(path)) continue;
+		if (ci_git_worktree_has_unpushed_work(path)) continue;
 		if (ci_rm_rf(path) == 0) removed++;
 	}
 	closedir(d);
 	return removed;
+}
+
+// Reclaim oldest non-live, unleased, unused, clean work directories under `work_dir`
+// regardless of TTL until free space reaches `min_mb` or no eligible candidates remain.
+static size_t ci_prune_work_dirs_for_space(const char *work_dir, const char *const *live_ids, size_t n_live,
+                                           unsigned long min_mb) {
+	DIR *d = opendir(work_dir);
+	if (!d) return 0;
+	struct {
+		char path[1024];
+		char id[128];
+		time_t mtime;
+	} entries[256];
+	size_t n = 0;
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL && n < 256) {
+		if (de->d_name[0] == '.') continue;
+		char path[1024];
+		if (snprintf(path, sizeof(path), "%s/%s", work_dir, de->d_name) >= (int)sizeof(path)) continue;
+		struct stat st;
+		if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+		entries[n].mtime = st.st_mtime;
+		snprintf(entries[n].id, sizeof(entries[n].id), "%.127s", de->d_name);
+		snprintf(entries[n].path, sizeof(entries[n].path), "%s", path);
+		n++;
+	}
+	closedir(d);
+
+	// Oldest first so the least recently used warm worktrees are reclaimed first.
+	for (size_t i = 0; i < n; i++) {
+		for (size_t j = i + 1; j < n; j++) {
+			if (entries[j].mtime < entries[i].mtime) {
+				char t_path[1024], t_id[128];
+				time_t t_mtime = entries[i].mtime;
+				memcpy(t_path, entries[i].path, sizeof(t_path));
+				memcpy(t_id, entries[i].id, sizeof(t_id));
+				memcpy(entries[i].path, entries[j].path, sizeof(t_path));
+				memcpy(entries[i].id, entries[j].id, sizeof(t_id));
+				entries[i].mtime = entries[j].mtime;
+				memcpy(entries[j].path, t_path, sizeof(t_path));
+				memcpy(entries[j].id, t_id, sizeof(t_id));
+				entries[j].mtime = t_mtime;
+			}
+		}
+	}
+
+	size_t removed = 0;
+	for (size_t i = 0; i < n; i++) {
+		if (ci_check_free_space_mb(work_dir, min_mb, NULL, 0) == 0) break;
+		int live = 0;
+		for (size_t k = 0; k < n_live; k++) {
+			if (live_ids[k] && strcmp(entries[i].id, live_ids[k]) == 0) {
+				live = 1;
+				break;
+			}
+		}
+		if (live) continue;
+		if (ci_dir_has_live_lease(entries[i].path)) continue;
+		if (ci_dir_in_use_by_process(entries[i].path)) continue;
+		if (ci_git_worktree_has_unpushed_work(entries[i].path)) continue;
+		if (ci_rm_rf(entries[i].path) == 0) removed++;
+	}
+	return removed;
+}
+
+static unsigned long long ci_unreclaimed_work_bytes(const char *work_dir, const char *const *live_ids, size_t n_live) {
+	DIR *d = opendir(work_dir);
+	if (!d) return 0;
+	unsigned long long total = 0;
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.') continue;
+		int live = 0;
+		for (size_t k = 0; k < n_live; k++) {
+			if (live_ids[k] && strcmp(de->d_name, live_ids[k]) == 0) {
+				live = 1;
+				break;
+			}
+		}
+		if (live) continue;
+		char path[1024];
+		if (snprintf(path, sizeof(path), "%s/%s", work_dir, de->d_name) >= (int)sizeof(path)) continue;
+		struct stat st;
+		if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+		total += ci_dir_bytes(path);
+	}
+	closedir(d);
+	return total;
 }
 
 size_t hw_ci_prune_stale_work_dirs(const char *work_dir, const char *const *live_names, size_t n_live,
@@ -916,10 +1140,18 @@ int hw_ci_preflight_disk_space(const char *work_dir, const char *cache_dir, cons
                                const char *const *live_names, size_t n_live, unsigned long min_mb,
                                unsigned long ttl_sec, size_t *out_pruned, char *err_buf, size_t err_cap) {
 	size_t pruned = hw_ci_prune_stale_work_dirs(work_dir, live_names, n_live, ttl_sec);
-	if (out_pruned) *out_pruned = pruned;
 
 	if (work_dir && work_dir[0]) {
-		if (ci_check_free_space_mb(work_dir, min_mb, err_buf, err_cap) != 0) return -1;
+		if (ci_check_free_space_mb(work_dir, min_mb, NULL, 0) != 0) {
+			pruned += ci_prune_work_dirs_for_space(work_dir, live_names, n_live, min_mb);
+		}
+		if (out_pruned) *out_pruned = pruned;
+		if (ci_check_free_space_mb(work_dir, min_mb, NULL, 0) != 0) {
+			unsigned long long unfreed = ci_unreclaimed_work_bytes(work_dir, live_names, n_live);
+			return ci_check_free_space_mb_ex(work_dir, min_mb, unfreed, 1, err_buf, err_cap);
+		}
+	} else if (out_pruned) {
+		*out_pruned = pruned;
 	}
 
 	struct stat work_st, cache_st, ccache_st;
