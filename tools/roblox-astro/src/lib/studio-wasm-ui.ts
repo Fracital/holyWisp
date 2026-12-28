@@ -8401,7 +8401,7 @@ export function bootStudioWasmUi(): void {
       ],
       Help: [
         { label: 'About Studio', run: () => dispatchEvent(14, 0, 'about_studio') },
-        { label: 'Keyboard Shortcuts', run: () => dispatchEvent(14, 0, 'shortcuts') },
+        { label: 'Keyboard Shortcuts', run: () => dispatchEvent(14, 0, 'customize_shortcuts') },
       ],
     };
     const items = menus[name] || [];
