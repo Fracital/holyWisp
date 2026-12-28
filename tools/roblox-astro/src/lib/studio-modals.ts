@@ -2704,7 +2704,12 @@ function renderAlignTool(
 
   const axisColorMap: Record<'X' | 'Y' | 'Z', string> = dark
     ? { X: '#ff6b6b', Y: '#5cd673', Z: '#5da3ff' }
-    : { X: '#d93838', Y: '#2e9e44', Z: '#2a70d6' };
+    : { X: '#b91c1c', Y: '#1b7f4d', Z: '#2464a6' };
+  const axisActiveBgMap: Record<'X' | 'Y' | 'Z', string> = {
+    X: '#df281f',
+    Y: '#1b7f4d',
+    Z: '#2464a6',
+  };
 
   const grid = el('div', 'st-align-grid');
   grid.style.display = 'grid';
@@ -2723,8 +2728,8 @@ function renderAlignTool(
     btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
     btn.style.fontWeight = '600';
     btn.style.color = isAct ? '#fff' : axisColorMap[axis];
-    btn.style.borderColor = isAct ? axisColorMap[axis] : 'var(--st-input-border)';
-    btn.style.background = isAct ? axisColorMap[axis] : '';
+    btn.style.borderColor = isAct ? axisActiveBgMap[axis] : 'var(--st-input-border)';
+    btn.style.background = isAct ? axisActiveBgMap[axis] : '';
   };
 
   const axisButtons = new Map<typeof ALIGN_AXES[number], HTMLButtonElement>();
