@@ -8261,7 +8261,7 @@ export function bootStudioWasmUi(): void {
         { label: 'Debugger', run: () => toggleDebuggerDock() },
         { label: 'Material Manager', run: () => toggleUtilityDock('material_manager') },
         { label: 'Asset Manager', run: () => toggleUtilityDock('asset_manager') },
-        { label: 'Reset Layout', sep: true, run: () => { leftDockWidth = 308; rightDockWidth = 256; explorerPct = 50; setStatus('Layout reset'); } },
+        { label: 'Reset Layout', sep: true, run: () => resetStudioLayout() },
       ],
       Help: [
         { label: 'About Studio', run: () => dispatchEvent(14, 0, 'about_studio') },
@@ -11879,6 +11879,44 @@ export function bootStudioWasmUi(): void {
     if (state) renderRibbon(state);
   }
 
+  function resetStudioLayout(): void {
+    leftDockWidth = 308;
+    rightDockWidth = 256;
+    explorerPct = 50;
+    leftCol.style.flexBasis = `${leftDockWidth}px`;
+    leftCol.style.width = `${leftDockWidth}px`;
+    rightCol.style.flexBasis = `${rightDockWidth}px`;
+    rightCol.style.width = `${rightDockWidth}px`;
+    dockExplorer.style.flex = `1 1 ${explorerPct}%`;
+    dockProperties.style.flex = `1 1 ${100 - explorerPct}%`;
+    toolboxOpen = true;
+    if (terrainEditorOpen) {
+      terrainEditorOpen = false;
+      studioViewRegistryRef?.close('terrain_editor');
+      resetTerrainBrushUiState();
+      glViewport.setTerrainBrush(null);
+    }
+    if (activeUtilityDock) {
+      toggleUtilityDock(null);
+    } else {
+      dockUtility.hidden = true;
+    }
+    if (debuggerOpen) {
+      debuggerOpen = false;
+      dockDebugger.hidden = true;
+    }
+    if (state) {
+      if (!state.docks.explorer) dispatchEvent(9, 20);
+      if (!state.docks.properties) dispatchEvent(9, 21);
+    }
+    wmRef?.resetLayout();
+    renderToolbox();
+    renderUi();
+    viewportDirty = true;
+    glViewport.markDirty();
+    setStatus('Layout reset');
+  }
+
   let inToggleUtilityDock = false;
   function toggleUtilityDock(kind: UtilityDockKind | null): void {
     if (kind === 'terrain_editor') {
@@ -13059,22 +13097,7 @@ export function bootStudioWasmUi(): void {
           lbl === 'Layouts' ||
           lbl === 'Reset View'
         ) {
-          leftDockWidth = 308;
-          rightDockWidth = 256;
-          explorerPct = 50;
-          toolboxOpen = true;
-          terrainEditorOpen = false;
-          studioViewRegistryRef?.close('terrain_editor');
-          resetTerrainBrushUiState();
-          glViewport.setTerrainBrush(null);
-          activeUtilityDock = null;
-          dockUtility.hidden = true;
-          if (state) {
-            if (!state.docks.explorer) dispatchEvent(9, 20);
-            if (!state.docks.properties) dispatchEvent(9, 21);
-          }
-          wmRef?.resetLayout();
-          renderUi();
+          resetStudioLayout();
         } else if (action === 'switchWindowsMenu' || lbl === 'Switch Windows') {
           if (openScriptTabs.length === 0) {
             requestSwitchDocTab('place');
