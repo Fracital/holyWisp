@@ -15257,13 +15257,24 @@ export function bootStudioWasmUi(): void {
           : [];
     const isMultiParts = selParts.length > 1;
     const allSame = <T,>(arr: T[]): boolean => arr.length > 0 && arr.every((v) => v === arr[0]);
+    const selNodes =
+      selectedIds.size > 1
+        ? (st.explorer || []).filter((n) => selectedIds.has(n.id))
+        : selNode
+          ? [selNode]
+          : [];
+    const isMultiNodes = selNodes.length > 1;
     const mixedMap: Record<string, boolean> = {
       Name: isMultiParts && !allSame(selParts.map((p) => p.name)),
+      ClassName: isMultiNodes && !allSame(selNodes.map((n) => n.className)),
+      Parent: isMultiNodes && !allSame(selNodes.map((n) => n.parentId)),
       Color: isMultiParts && !allSame(selParts.map((p) => `${p.r},${p.g},${p.b}`)),
       Material: isMultiParts && !allSame(selParts.map((p) => p.material || 'Plastic')),
       Anchored: isMultiParts && !allSame(selParts.map((p) => Boolean(p.anchored))),
       CanCollide: isMultiParts && !allSame(selParts.map((p) => Boolean(p.canCollide))),
+      Locked: isMultiParts && !allSame(selParts.map((p) => lockedPartIds.has(p.id))),
       Transparency: isMultiParts && !allSame(selParts.map((p) => (Number(p.transparency ?? 0) || 0).toFixed(2))),
+      Reflectance: isMultiParts && !allSame(selParts.map((p) => (Number(getOverlayProp(p.id, 'Reflectance', 0)) || 0).toFixed(2))),
       Position: isMultiParts && !allSame(selParts.map((p) => `${fmtNum(p.x)}, ${fmtNum(p.y)}, ${fmtNum(p.z)}`)),
       Size: isMultiParts && !allSame(selParts.map((p) => `${fmtNum(p.sx)}, ${fmtNum(p.sy)}, ${fmtNum(p.sz)}`)),
     };
@@ -15330,7 +15341,7 @@ export function bootStudioWasmUi(): void {
       const ph = isMixed ? ' placeholder="(mixed)"' : '';
 
       if (playMode || f.readOnly || f.kind === 'readonly') {
-        const displayVal = f.kind === 'boolean' ? (val ? 'true' : 'false') : String(val);
+        const displayVal = isMixed ? '(mixed)' : f.kind === 'boolean' ? (val ? 'true' : 'false') : String(val);
         return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val"><span class="st-prop-readonly" data-prop-readonly="true" aria-readonly="true" title="Read-only${playMode ? ' during Play' : ''}">${escapeHtml(displayVal)}</span></div></div>`;
       }
 
