@@ -985,6 +985,54 @@ hw_lobby_script_ops hw_lobby_script_default_ops(const hw_luau_config *cfg) {
 	return ops;
 }
 
+int hw_lobby_orch_exec_lua(hw_lobby_orch *orch, uint64_t lobby_id, const char *code, size_t code_len, char *out,
+                           size_t out_cap, char *err, size_t err_cap) {
+	if (out && out_cap > 0) out[0] = '\0';
+	if (err && err_cap > 0) err[0] = '\0';
+	if (!orch || !code || code_len == 0) {
+		if (err && err_cap > 0) snprintf(err, err_cap, "invalid exec arguments");
+		return -1;
+	}
+	hw_lobby *lobby = hw_lobby_orch_find(orch, lobby_id);
+	if (!lobby) {
+		if (err && err_cap > 0) snprintf(err, err_cap, "lobby not found");
+		return -1;
+	}
+	if (!lobby->script_state) {
+		if (!orch->script_ops.init) {
+			if (err && err_cap > 0) snprintf(err, err_cap, "script engine unavailable");
+			return -1;
+		}
+		lobby->script_state = orch->script_ops.init(lobby->tmpl, lobby->lobby_id, orch->script_ops.ud);
+		if (!lobby->script_state) {
+			if (err && err_cap > 0) snprintf(err, err_cap, "failed to initialize lobby Luau VM");
+			return -1;
+		}
+		lobby->flags |= HW_LOBBY_F_SCRIPTS;
+	}
+	default_script_state *st = (default_script_state *)lobby->script_state;
+	if (!st || !st->vm) {
+		if (err && err_cap > 0) snprintf(err, err_cap, "lobby Luau VM missing");
+		return -1;
+	}
+	hw_luau_vm_clear_output(st->vm);
+	hw_luau_vm_clear_error(st->vm);
+	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+	hw_luau_err rc = hw_luau_vm_exec(st->vm, code, code_len);
+	const char *vm_out = hw_luau_vm_output(st->vm);
+	if (out && out_cap > 0 && vm_out && vm_out[0]) {
+		snprintf(out, out_cap, "%s", vm_out);
+	}
+	if (rc != HW_LUAU_OK) {
+		const char *vm_err = hw_luau_vm_last_error(st->vm);
+		if (err && err_cap > 0) {
+			snprintf(err, err_cap, "%s", (vm_err && vm_err[0]) ? vm_err : "Luau execution error");
+		}
+		return -1;
+	}
+	return 0;
+}
+
 // ---- Built-in deterministic physics driver (src/engine/physics.h) -----------------------------
 
 static void *default_physics_init(const hw_lobby_template *tmpl, uint64_t lobby_id, void *ud) {

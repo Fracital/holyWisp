@@ -1413,6 +1413,9 @@ export function bootStudioWasmUi(): void {
   let initModeSentForRoom = '';
   let terrainSyncTimer: number | null = null;
   let livePollSeq = 0;
+  let lastServerConsoleSeq = 0;
+  let serverConsolePollInFlight = false;
+  let lastServerConsolePollAt = 0;
   const avatarAppearanceFailUntil = new Map<string, number>();
   interface LiveUndoEntry {
     kind: 'spawn' | 'update' | 'delete';
@@ -2919,6 +2922,10 @@ export function bootStudioWasmUi(): void {
       if (rid) {
         const isNew = rid !== liveRoomId;
         liveRoomId = rid;
+        if (isNew) {
+          lastServerConsoleSeq = 0;
+          lastServerConsolePollAt = 0;
+        }
         if (playMode) {
           if (type === 'play_frame_ready' && initModeSentForRoom !== rid) {
             initModeSentForRoom = rid;
@@ -3007,6 +3014,9 @@ export function bootStudioWasmUi(): void {
     seenBridgeSeqs.clear();
     liveRoomId = '';
     liveRoomOwnedByMe = false;
+    lastServerConsoleSeq = 0;
+    serverConsolePollInFlight = false;
+    lastServerConsolePollAt = 0;
     syncedRoomId = '';
     initModeSentForRoom = '';
     liveUndoStack.length = 0;
@@ -3194,6 +3204,60 @@ export function bootStudioWasmUi(): void {
     }
   }
 
+  async function pollServerConsole(): Promise<void> {
+    if (!playMode || !liveRoomId || serverConsolePollInFlight) return;
+    const now = performance.now();
+    if (now - lastServerConsolePollAt < 400) return;
+    lastServerConsolePollAt = now;
+    serverConsolePollInFlight = true;
+    const roomId = liveRoomId;
+    const seq = livePollSeq;
+    const since = lastServerConsoleSeq;
+    try {
+      const resp = await fetch(
+        `/rcc/rooms/${encodeURIComponent(roomId)}/console?since=${encodeURIComponent(String(since))}`,
+        {
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        },
+      );
+      if (!resp.ok || !playMode || seq !== livePollSeq || roomId !== liveRoomId) return;
+      const data = await resp.json().catch(() => null);
+      if (!playMode || seq !== livePollSeq || roomId !== liveRoomId || !data) return;
+      const lines: unknown[] = Array.isArray(data)
+        ? data
+        : Array.isArray(data.lines)
+          ? data.lines
+          : [];
+      for (const raw of lines) {
+        if (!raw || typeof raw !== 'object') continue;
+        const item = raw as { seq?: unknown; level?: unknown; msg?: unknown };
+        const lineSeq = Number(item.seq);
+        if (Number.isFinite(lineSeq) && lineSeq > lastServerConsoleSeq) {
+          lastServerConsoleSeq = lineSeq;
+        }
+        const msg = typeof item.msg === 'string' ? item.msg : String(item.msg ?? '');
+        if (!msg) continue;
+        const lvl = String(item.level || 'info').toLowerCase();
+        const prefix =
+          lvl === 'error'
+            ? '[Server:ERROR]'
+            : lvl === 'warn' || lvl === 'warning'
+              ? '[Server:WARN]'
+              : '[Server]';
+        logOutput(`${prefix} ${msg}`);
+      }
+      const nextSeq = Number(data?.nextSeq ?? data?.lastSeq);
+      if (Number.isFinite(nextSeq) && nextSeq > lastServerConsoleSeq) {
+        lastServerConsoleSeq = nextSeq;
+      }
+    } catch {
+      // ignore transient network errors during console polling
+    } finally {
+      serverConsolePollInFlight = false;
+    }
+  }
+
   async function ensureLiveRoomForSpawn(): Promise<string> {
     if (liveRoomId) return liveRoomId;
     const placeTitle = state?.placeTitle || 'Baseplate';
@@ -3209,6 +3273,8 @@ export function bootStudioWasmUi(): void {
         const rid = String(j?.id || j?.roomId || '').trim();
         if (rid) {
           liveRoomId = rid;
+          lastServerConsoleSeq = 0;
+          lastServerConsolePollAt = 0;
           return rid;
         }
       }
@@ -8268,7 +8334,7 @@ export function bootStudioWasmUi(): void {
         { label: 'Play Here', run: () => launchPlayMode('playHere') },
         { label: 'Run', shortcut: 'F8', run: () => launchPlayMode('run') },
         { label: 'Server & Clients', shortcut: 'F7', sep: true, run: () => void startLocalServerAndPlayers() },
-        { label: 'Cleanup Servers & Players', run: () => { stopPlayViewport(); dispatchEvent(9, 25); } },
+        { label: 'Cleanup Servers & Players', run: () => void cleanupServersAndPlayers() },
         { label: 'Pause / Resume', sep: true, run: () => { if (playMode || isSimulationRunning(state)) togglePlayPause(); } },
         { label: 'Respawn Players', run: () => { if (liveRoomId) void fetch(`/rcc/rooms/${encodeURIComponent(liveRoomId)}/respawn`, { method: 'POST', credentials: 'same-origin' }).then(() => logOutput('Respawned players')); } },
         { label: 'Stop', shortcut: 'Shift+F5', run: () => { stopPlayViewport(); dispatchEvent(9, 25); } },
@@ -11784,6 +11850,7 @@ export function bootStudioWasmUi(): void {
     livePollTimer = window.setInterval(() => {
       if (playMode && liveRoomId) {
         void pollLiveRoom();
+        void pollServerConsole();
       }
     }, 150);
     renderDocTabs();
@@ -11792,6 +11859,29 @@ export function bootStudioWasmUi(): void {
     } else {
       canvas.focus();
     }
+  }
+
+  async function cleanupServersAndPlayers(): Promise<void> {
+    const rid = liveRoomId;
+    if (rid) {
+      try {
+        await fetch(`/rcc/rooms/${encodeURIComponent(rid)}/cleanup`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        });
+      } catch {
+        // ignore transient cleanup errors before stopping viewport
+      } finally {
+        if (liveRoomId === rid) {
+          liveRoomId = '';
+          lastServerConsoleSeq = 0;
+          lastServerConsolePollAt = 0;
+        }
+      }
+    }
+    stopPlayViewport();
+    dispatchEvent(9, 25);
   }
 
   function stopPlayViewport(opts?: { deleteRoom?: boolean }): void {
@@ -13480,8 +13570,7 @@ export function bootStudioWasmUi(): void {
           if (state) renderRibbon(state);
         }
         else if (action === 'cleanupServersAndPlayersAction' || id === 'cleanupServersAndPlayersAction' || lbl === 'Cleanup') {
-          stopPlayViewport();
-          dispatchEvent(9, 25);
+          void cleanupServersAndPlayers();
         }
         else if (action === 'toggle3DGridAction' || action === 'toggleShowGridAction' || lbl === 'Show Grid') {
           showGridActive = !showGridActive;
@@ -17834,6 +17923,53 @@ export function bootStudioWasmUi(): void {
   }
 
   function execCommandBarLuau(cmd: string): void {
+    if (playMode && playContextMode === 'Server' && liveRoomId) {
+      const roomId = liveRoomId;
+      logOutput(`> ${cmd}`);
+      void (async () => {
+        try {
+          const resp = await fetch(`/rcc/rooms/${encodeURIComponent(roomId)}/exec`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ code: cmd }),
+          });
+          const data = await resp.json().catch(() => null);
+          if (!resp.ok) {
+            const errMsg =
+              typeof data?.error === 'string' && data.error.trim()
+                ? data.error.trim()
+                : `HTTP ${resp.status}`;
+            logOutput(`[Server:ERROR] ${errMsg}`);
+            return;
+          }
+          if (data && typeof data.output === 'string' && data.output.length > 0) {
+            for (const line of data.output.split('\n')) {
+              if (line.length > 0) logOutput(`[Server] ${line}`);
+            }
+          } else if (data && Array.isArray(data.output)) {
+            for (const entry of data.output) {
+              if (typeof entry === 'string') {
+                if (entry.length > 0) logOutput(`[Server] ${entry}`);
+              } else if (entry && typeof entry === 'object') {
+                const msg = String(
+                  (entry as { msg?: unknown; text?: unknown }).msg ??
+                    (entry as { text?: unknown }).text ??
+                    '',
+                );
+                if (msg) logOutput(`[Server] ${msg}`);
+              }
+            }
+          }
+          if (data && typeof data.error === 'string' && data.error.trim()) {
+            logOutput(`[Server:ERROR] ${data.error.trim()}`);
+          }
+        } catch (err) {
+          logOutput(`[Server:ERROR] ${err instanceof Error ? err.message : String(err)}`);
+        }
+      })();
+      return;
+    }
     const studioLuau = (window as any).__studioLuau;
     if (studioLuau?.ready && typeof studioLuau.exec === 'function') {
       logOutput(`> ${cmd}`);

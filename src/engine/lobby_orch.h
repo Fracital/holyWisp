@@ -322,6 +322,12 @@ hw_lobby *hw_lobby_orch_create_lobby(hw_lobby_orch *orch, uint64_t lobby_id, uin
 // Returns 0 on success, -1 if not found.
 int hw_lobby_orch_destroy_lobby(hw_lobby_orch *orch, uint64_t lobby_id);
 
+// Execute a Luau snippet inside a live lobby's VM (lazy-initializing script_state if needed).
+// Captures printed output into `out` and last error into `err`. Caller must serialize access
+// with hw_lobby_orch_tick(). Returns 0 on success, -1 on error.
+int hw_lobby_orch_exec_lua(hw_lobby_orch *orch, uint64_t lobby_id, const char *code, size_t code_len, char *out,
+                           size_t out_cap, char *err, size_t err_cap);
+
 // O(1) lookup by lobby_id. Returns NULL if not found.
 hw_lobby *hw_lobby_orch_find(hw_lobby_orch *orch, uint64_t lobby_id);
 

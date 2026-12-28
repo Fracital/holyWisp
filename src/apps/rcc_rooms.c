@@ -34,6 +34,7 @@
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2961,10 +2962,18 @@ typedef struct rcc_cached_script {
 #define RCC_MAX_PENDING_INVOKE 32u
 #define RCC_MAX_TAGS           128u
 #define RCC_MAX_ATTRS          128u
+#define RCC_CONSOLE_RING_SIZE  128u
 #define RCC_PHYS_MAX_BW_BPS    65536u
 #define RCC_PHYS_SLEEP_US      500000ULL
 #define RCC_PHYS_SLEEP_EPS_SQ  (0.01f * 0.01f)
 #define RCC_INVOKE_TIMEOUT_US  5000000ULL
+
+typedef struct rcc_console_line {
+	uint64_t seq;
+	int64_t ts_ms;
+	uint8_t level; // 0=info, 1=warn, 2=error, 3=output
+	char msg[256];
+} rcc_console_line;
 
 typedef struct rcc_tag_entry {
 	uint32_t net_id;
@@ -3154,8 +3163,10 @@ struct rcc_room {
 	uint64_t initial_server_time_us;
 	uint32_t markers_sent;
 	rcc_pending_invoke pending_invokes[RCC_MAX_PENDING_INVOKE];
-	rcc_tag_entry *tags;   // lazily allocated RCC_MAX_TAGS slots
-	rcc_attr_entry *attrs; // lazily allocated RCC_MAX_ATTRS slots
+	rcc_tag_entry *tags;            // lazily allocated RCC_MAX_TAGS slots
+	rcc_attr_entry *attrs;          // lazily allocated RCC_MAX_ATTRS slots
+	rcc_console_line *console_ring; // lazily allocated RCC_CONSOLE_RING_SIZE slots
+	uint64_t console_next_seq;
 	uint32_t phys_bw_budget_bps;
 	uint64_t phys_suppressed_total;
 	struct {
@@ -4320,6 +4331,9 @@ static void room_clear_locked(rcc_rooms_state *st, rcc_room *r, int allow_recycl
 	r->tags = NULL;
 	free(r->attrs);
 	r->attrs = NULL;
+	free(r->console_ring);
+	r->console_ring = NULL;
+	r->console_next_seq = 0;
 	memset(r, 0, sizeof(*r));
 	room_slot_free_locked(st, r);
 }
@@ -6309,6 +6323,11 @@ static void rcc_walk_0xba_health_cframe(const uint8_t *body, size_t len, uint32_
 	}
 }
 
+static void room_console_push_locked(rcc_room *r, uint8_t level, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+static int json_append(hw_buf *b, const char *s);
+static int json_append_escaped(hw_buf *b, const char *s);
+
 static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hdr[HW_RCC_STREAM_HDR_LEN], int flag,
                                   const uint8_t *body, size_t len) {
 	rcc_session *s = ud;
@@ -6541,6 +6560,8 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 					if (matched->server_only) {
 						pthread_mutex_lock(&s->st->mu);
 						s->room->remote_blocked_count++;
+						room_console_push_locked(s->room, 1u, "blocked 0xf6 to server-only remote oid=%u from #%u",
+						                         inst_ref, s->id);
 						pthread_mutex_unlock(&s->st->mu);
 						HW_INFO("rcc", "#%u blocked 0xf6 to server-only remote oid=%u", s->id, inst_ref);
 					} else {
@@ -6617,6 +6638,8 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 				if (n_destroyed < 64u) destroyed[n_destroyed++] = target_id;
 			} else {
 				s->room->deletes_rejected++;
+				room_console_push_locked(s->room, 1u, "rejected 0xb4 delete for non-owned oid=%u from #%u", target_id,
+				                         s->id);
 				HW_INFO("rcc", "#%u rejected client 0xb4 delete for non-owned oid=%u", s->id, target_id);
 			}
 		}
@@ -9501,36 +9524,56 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 	}
 }
 
-static int rcc_build_marker_pkt(int32_t marker_id, hw_buf *out) {
-	// Matches kiemfp-Roblox/Network/Replicator.MarkerItem.cpp: ItemTypeMarker (4) + i32 LE id.
-	if (!out) return -1;
-	uint32_t mid = (uint32_t)marker_id;
-	uint8_t id_le[4] = {(uint8_t)mid, (uint8_t)(mid >> 8), (uint8_t)(mid >> 16), (uint8_t)(mid >> 24)};
-	int rc = put_u8(out, 0xba) | put_u8(out, 0x04) | put_bytes(out, id_le, 4) | put_u8(out, 0x00);
-	return rc ? -1 : 1;
+static void room_console_push_locked(rcc_room *r, uint8_t level, const char *fmt, ...) {
+	if (!r || !fmt) return;
+	if (!r->console_ring) {
+		r->console_ring = calloc(RCC_CONSOLE_RING_SIZE, sizeof(*r->console_ring));
+		if (!r->console_ring) return;
+	}
+	uint64_t seq = ++r->console_next_seq;
+	size_t idx = (size_t)((seq - 1u) % RCC_CONSOLE_RING_SIZE);
+	rcc_console_line *ln = &r->console_ring[idx];
+	ln->seq = seq;
+	ln->ts_ms = (int64_t)(now_us(CLOCK_REALTIME) / 1000ULL);
+	ln->level = level;
+	va_list ap;
+	va_start(ap, fmt);
+	(void)vsnprintf(ln->msg, sizeof(ln->msg), fmt, ap);
+	va_end(ap);
 }
 
-static int rcc_build_tag_item_pkt(uint32_t net_id, const char *tag, int added, hw_buf *out) {
-	// Matches kiemfp-Roblox/Network/Item.h: ItemTypeTag (16) + ref + added(u8) + len-prefixed tag string.
-	if (!out || !tag) return -1;
-	int rc = put_u8(out, 0xba) | put_u8(out, 0x10) | put_ref(out, net_id) | put_u8(out, added ? 1u : 0u) |
-	         put_str(out, tag, strlen(tag)) | put_u8(out, 0x00);
-	return rc ? -1 : 1;
-}
-
-static int rcc_build_attr_item_pkt(uint32_t net_id, const char *key, const char *val, hw_buf *out) {
-	if (!out || !key || !val) return -1;
-	int rc = put_u8(out, 0xba) | put_u8(out, 0x12) | put_ref(out, net_id) | put_str(out, key, strlen(key)) |
-	         put_str(out, val, strlen(val)) | put_u8(out, 0x00);
-	return rc ? -1 : 1;
-}
-
-static int rcc_build_server_stats_pkt(uint32_t tick, uint32_t active_players, uint32_t avg_rtt_us, hw_buf *out) {
-	// Matches kiemfp-Roblox/Network/Item.h: ItemTypeStats (17) + tick + activePlayers + avgRttUs.
-	if (!out) return -1;
-	int rc = put_u8(out, 0xba) | put_u8(out, 0x11) | put_u32le(out, tick) | put_u32le(out, active_players) |
-	         put_u32le(out, avg_rtt_us) | put_u8(out, 0x00);
-	return rc ? -1 : 1;
+static void room_console_append_json_locked(hw_buf *b, const rcc_room *r, uint64_t since_seq) {
+	if (!b || !r) return;
+	(void)json_append(b, "{\"ok\":true,\"roomId\":");
+	(void)json_append_escaped(b, r->id);
+	char seq_buf[64];
+	int sn = snprintf(seq_buf, sizeof(seq_buf), ",\"nextSeq\":%llu,\"lines\":[",
+	                  (unsigned long long)r->console_next_seq);
+	if (sn > 0) (void)put_bytes(b, seq_buf, (size_t)sn);
+	int first = 1;
+	if (r->console_ring && r->console_next_seq > 0) {
+		uint64_t total = r->console_next_seq;
+		uint64_t start = (total > RCC_CONSOLE_RING_SIZE) ? (total - RCC_CONSOLE_RING_SIZE + 1u) : 1u;
+		if (since_seq >= start) start = since_seq + 1u;
+		for (uint64_t q = start; q <= total; q++) {
+			const rcc_console_line *ln = &r->console_ring[(size_t)((q - 1u) % RCC_CONSOLE_RING_SIZE)];
+			if (ln->seq != q) continue;
+			const char *lvl = (ln->level == 1u)   ? "warn"
+			                  : (ln->level == 2u) ? "error"
+			                  : (ln->level == 3u) ? "output"
+			                                      : "info";
+			char lhdr[128];
+			int lhn = snprintf(lhdr, sizeof(lhdr),
+			                   "%s{\"seq\":%llu,\"tsMs\":%lld,\"level\":\"%s\",\"msg\":", first ? "" : ",",
+			                   (unsigned long long)ln->seq, (long long)ln->ts_ms, lvl);
+			if (lhn > 0) (void)put_bytes(b, lhdr, (size_t)lhn);
+			(void)json_append_escaped(b, ln->msg);
+			(void)put_u8(b, '}');
+			first = 0;
+		}
+	}
+	(void)put_bytes(b, "]}\n", 3);
+	(void)put_u8(b, '\0');
 }
 
 static size_t rcc_phys_batch_init(uint8_t *out, size_t cap, uint64_t seq, uint32_t tick, size_t *cnt_off_out) {
@@ -10013,9 +10056,6 @@ size_t hw_rcc_rooms_tick(void *state) {
 	for (size_t i = 0; i < nstats_evts; i++) {
 		stats_emit_evt *se = &stats_evts[i];
 		if (se->n_peers == 0) continue;
-		hw_buf spkt = {0};
-		(void)rcc_build_server_stats_pkt(se->tick, se->active, se->avg_rtt_us, &spkt);
-		hw_buf_free(&spkt);
 		char smsg[192];
 		snprintf(smsg, sizeof(smsg),
 		         "{\"t\":\"server_stats\",\"tick\":%u,\"activePlayers\":%u,\"avgRttMs\":%.2f,\"physSuppressed\":%llu}",
@@ -10151,6 +10191,11 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 		uint64_t now_m = now_us(CLOCK_MONOTONIC);
 		uint32_t marker_id = 0;
 		uint64_t srv_time_us = now_m;
+		int is_paused = 0;
+		char replay_tags[RCC_MAX_TAGS][192];
+		size_t n_replay_tags = 0;
+		char replay_attrs[RCC_MAX_ATTRS][256];
+		size_t n_replay_attrs = 0;
 		pthread_mutex_lock(&s->st->mu);
 		if (!s->ready) {
 			s->ready = 1;
@@ -10159,6 +10204,27 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 				if (s->room->initial_server_time_us == 0) s->room->initial_server_time_us = now_m;
 				srv_time_us = s->room->initial_server_time_us;
 				marker_id = ++s->room->markers_sent;
+				is_paused = s->room->paused ? 1 : 0;
+				if (s->room->tags) {
+					for (size_t ti = 0; ti < RCC_MAX_TAGS && n_replay_tags < RCC_MAX_TAGS; ti++) {
+						if (s->room->tags[ti].used) {
+							snprintf(replay_tags[n_replay_tags], sizeof(replay_tags[n_replay_tags]),
+							         "{\"t\":\"tag_add\",\"oid\":%u,\"tag\":\"%s\"}", s->room->tags[ti].net_id,
+							         s->room->tags[ti].tag);
+							n_replay_tags++;
+						}
+					}
+				}
+				if (s->room->attrs) {
+					for (size_t ai = 0; ai < RCC_MAX_ATTRS && n_replay_attrs < RCC_MAX_ATTRS; ai++) {
+						if (s->room->attrs[ai].used) {
+							snprintf(replay_attrs[n_replay_attrs], sizeof(replay_attrs[n_replay_attrs]),
+							         "{\"t\":\"attr_set\",\"oid\":%u,\"key\":\"%s\",\"val\":\"%s\"}",
+							         s->room->attrs[ai].net_id, s->room->attrs[ai].key, s->room->attrs[ai].val);
+							n_replay_attrs++;
+						}
+					}
+				}
 			}
 		}
 		pthread_mutex_unlock(&s->st->mu);
@@ -10169,9 +10235,9 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 			snprintf(mk_msg, sizeof(mk_msg), "{\"t\":\"marker\",\"id\":%u}", marker_id);
 			session_send_control(s, st_msg);
 			session_send_control(s, mk_msg);
-			hw_buf mk_pkt = {0};
-			(void)rcc_build_marker_pkt((int32_t)marker_id, &mk_pkt);
-			hw_buf_free(&mk_pkt);
+			if (is_paused) session_send_control(s, "{\"t\":\"paused\",\"paused\":true}");
+			for (size_t ti = 0; ti < n_replay_tags; ti++) session_send_control(s, replay_tags[ti]);
+			for (size_t ai = 0; ai < n_replay_attrs; ai++) session_send_control(s, replay_attrs[ai]);
 		}
 		return;
 	}
@@ -10247,9 +10313,6 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 					n_peers = room_collect_other_sessions_locked(s->room, s, peers, RCC_PEER_MAX_BCAST);
 				}
 				pthread_mutex_unlock(&s->st->mu);
-				hw_buf tpkt = {0};
-				(void)rcc_build_tag_item_pkt((uint32_t)oid, tag, is_add, &tpkt);
-				hw_buf_free(&tpkt);
 				if (n_peers > 0) {
 					char tmsg[192];
 					snprintf(tmsg, sizeof(tmsg), "{\"t\":\"%s\",\"oid\":%lld,\"tag\":\"%s\"}", kind, (long long)oid,
@@ -10291,9 +10354,6 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 					n_peers = room_collect_other_sessions_locked(s->room, s, peers, RCC_PEER_MAX_BCAST);
 				}
 				pthread_mutex_unlock(&s->st->mu);
-				hw_buf apkt = {0};
-				(void)rcc_build_attr_item_pkt((uint32_t)oid, key, val, &apkt);
-				hw_buf_free(&apkt);
 				if (n_peers > 0) {
 					char amsg[256];
 					snprintf(amsg, sizeof(amsg), "{\"t\":\"attr_set\",\"oid\":%lld,\"key\":\"%s\",\"val\":\"%s\"}",
@@ -11078,12 +11138,21 @@ static void presence_enqueue(rcc_rooms_state *st, rcc_presence_snap snap) {
 }
 
 static void luau_log_cb(void *ctx, int is_warn, const char *msg) {
-	(void)ctx;
+	rcc_rooms_state *st = ctx;
 	if (!msg || !msg[0]) return;
 	if (is_warn) {
 		HW_WARN_LIMITED("luau", "%s", msg);
 	} else {
 		HW_DEBUG("luau", "%s", msg);
+	}
+	if (st) {
+		pthread_mutex_lock(&st->mu);
+		for (size_t i = 0; i < st->max_rooms; i++) {
+			if (st->rooms[i].used && st->rooms[i].active_players > 0) {
+				room_console_push_locked(&st->rooms[i], is_warn ? 1u : 3u, "[luau] %s", msg);
+			}
+		}
+		pthread_mutex_unlock(&st->mu);
 	}
 }
 
@@ -11267,6 +11336,8 @@ static int create_room(rcc_rooms_state *st, const char *place_req, const char *t
 			slot->join_instances = tpl->join_instances;
 			slot->join_service_props = tpl->join_service_props;
 			room_seed_default_spawn_locked(slot);
+			room_console_push_locked(slot, 0u, "room %s created (place=%s maxPlayers=%zu)", slot->id, slot->place_name,
+			                         slot->max_players);
 			if (json_out) {
 				(void)room_append_json(json_out, slot, is_private);
 				(void)hw_buf_append_u8(json_out, '\n');
@@ -13424,12 +13495,16 @@ static int handle_debug_room_sub(rcc_rooms_state *st, const char *room_id, const
 	}
 	if (strcmp(sub, "datamodel") == 0 && strcmp(req->method, "GET") == 0) {
 		hw_buf b = {0};
-		char tmp[384];
-		int n = snprintf(tmp, sizeof(tmp),
-		                 "{\"ok\":true,\"roomId\":\"%s\",\"place\":\"%s\",\"tick\":%u,\"paused\":%s,"
-		                 "\"services\":[\"Workspace\",\"Players\",\"Lighting\",\"ReplicatedStorage\","
-		                 "\"StarterPack\",\"StarterGui\",\"Teams\"],\"players\":[",
-		                 r->id, r->place_name, r->tick, r->paused ? "true" : "false");
+		char tmp[768];
+		int n = snprintf(
+		    tmp, sizeof(tmp),
+		    "{\"ok\":true,\"roomId\":\"%s\",\"place\":\"%s\",\"tick\":%u,\"paused\":%s,\"physicsRateHz\":30,"
+		    "\"consoleSeq\":%llu,\"remoteCount\":%zu,"
+		    "\"services\":[\"Workspace\",\"Players\",\"Lighting\",\"MaterialService\",\"ReplicatedFirst\","
+		    "\"ReplicatedStorage\",\"ServerScriptService\",\"ServerStorage\",\"StarterGui\",\"StarterPack\","
+		    "\"StarterPlayer\",\"Teams\",\"SoundService\",\"TextChatService\"],\"players\":[",
+		    r->id, r->place_name, r->tick, r->paused ? "true" : "false", (unsigned long long)r->console_next_seq,
+		    r->place_tpl ? r->place_tpl->remote_count : 0u);
 		if (n > 0) (void)put_bytes(&b, tmp, (size_t)n);
 		int first = 1;
 		for (uint32_t ci = 0; ci < r->slab.max_chunks; ci++) {
@@ -13456,6 +13531,34 @@ static int handle_debug_room_sub(rcc_rooms_state *st, const char *room_id, const
 			                  r->dyn_parts[di].vel[0], r->dyn_parts[di].vel[1], r->dyn_parts[di].vel[2]);
 			if (dn > 0) (void)put_bytes(&b, dbuf, (size_t)dn);
 			first = 0;
+		}
+		(void)put_bytes(&b, "],\"tags\":[", 10);
+		first = 1;
+		if (r->tags) {
+			for (size_t ti = 0; ti < RCC_MAX_TAGS; ti++) {
+				if (!r->tags[ti].used) continue;
+				char tb[64];
+				int tn = snprintf(tb, sizeof(tb), "%s{\"oid\":%u,\"tag\":", first ? "" : ",", r->tags[ti].net_id);
+				if (tn > 0) (void)put_bytes(&b, tb, (size_t)tn);
+				(void)json_append_escaped(&b, r->tags[ti].tag);
+				(void)put_u8(&b, '}');
+				first = 0;
+			}
+		}
+		(void)put_bytes(&b, "],\"attrs\":[", 11);
+		first = 1;
+		if (r->attrs) {
+			for (size_t ai = 0; ai < RCC_MAX_ATTRS; ai++) {
+				if (!r->attrs[ai].used) continue;
+				char ab[64];
+				int an = snprintf(ab, sizeof(ab), "%s{\"oid\":%u,\"key\":", first ? "" : ",", r->attrs[ai].net_id);
+				if (an > 0) (void)put_bytes(&b, ab, (size_t)an);
+				(void)json_append_escaped(&b, r->attrs[ai].key);
+				(void)json_append(&b, ",\"val\":");
+				(void)json_append_escaped(&b, r->attrs[ai].val);
+				(void)put_u8(&b, '}');
+				first = 0;
+			}
 		}
 		size_t script_n = r->place_tpl ? r->place_tpl->script_count : 0;
 		pthread_mutex_unlock(&st->mu);
@@ -13585,8 +13688,16 @@ static int handle_debug_room_sub(rcc_rooms_state *st, const char *room_id, const
 		return 1;
 	}
 	if (strcmp(sub, "console") == 0 && strcmp(req->method, "GET") == 0) {
+		uint64_t since_seq = 0;
+		char since_s[32] = "";
+		if (req->query && query_get_param(req->query, "since", since_s, sizeof(since_s)) == 0 && since_s[0]) {
+			since_seq = strtoull(since_s, NULL, 10);
+		}
+		hw_buf b = {0};
+		room_console_append_json_locked(&b, r, since_seq);
 		pthread_mutex_unlock(&st->mu);
-		hw_app_http_resp_set_json(resp, 200, "{\"ok\":true,\"lines\":[]}\n");
+		hw_app_http_resp_set_json(resp, 200, (const char *)hw_buf_head(&b));
+		hw_buf_free(&b);
 		return 1;
 	}
 	pthread_mutex_unlock(&st->mu);
@@ -14054,6 +14165,12 @@ static int handle_respawn_room(rcc_rooms_state *st, const hw_app_http_req *req, 
                                hw_app_http_resp *resp);
 static int handle_kick_room(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
                             hw_app_http_resp *resp);
+static int handle_room_console(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                               hw_app_http_resp *resp);
+static int handle_cleanup_room(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                               hw_app_http_resp *resp);
+static int handle_exec_room(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                            hw_app_http_resp *resp);
 
 static int rcc_rooms_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	rcc_rooms_state *st = state;
@@ -14240,6 +14357,21 @@ static int rcc_rooms_on_http(void *state, const hw_app_http_req *req, hw_app_htt
 		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 		return 1;
 	}
+	if (strcmp(sub, "console") == 0) {
+		if (strcmp(req->method, "GET") == 0) return handle_room_console(st, req, room_id, resp);
+		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+		return 1;
+	}
+	if (strcmp(sub, "cleanup") == 0) {
+		if (strcmp(req->method, "POST") == 0) return handle_cleanup_room(st, req, room_id, resp);
+		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+		return 1;
+	}
+	if (strcmp(sub, "exec") == 0) {
+		if (strcmp(req->method, "POST") == 0) return handle_exec_room(st, req, room_id, resp);
+		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+		return 1;
+	}
 	if (strcmp(sub, "ws") == 0) {
 		if (!hw_rcc_same_origin(req_hdr(req, "Origin"), req->host)) {
 			hw_app_http_resp_set_json(resp, 403, "{\"error\":\"origin not allowed\"}\n");
@@ -14274,6 +14406,7 @@ static int handle_pause_room(rcc_rooms_state *st, const hw_app_http_req *req, co
 	r->paused = paused ? 1u : 0u;
 	tick_snap = r->tick;
 	snprintf(id_copy, sizeof(id_copy), "%s", r->id);
+	room_console_push_locked(r, 0u, paused ? "server paused at tick %u" : "server resumed at tick %u", tick_snap);
 	for (uint32_t si = 0; si < r->max_players && n_peers < RCC_PEER_MAX_BCAST; si++) {
 		rcc_session *ss = slab_at(&r->slab, si);
 		if (ss && ss->ws) peers_ws[n_peers++] = ss->ws;
@@ -14328,7 +14461,8 @@ static int handle_room_stats(rcc_rooms_state *st, const hw_app_http_req *req, co
 	char hdr[1152];
 	int hn = snprintf(hdr, sizeof(hdr),
 	                  "{\"ok\":true,\"roomId\":\"%s\",\"place\":\"%s\",\"paused\":%s,"
-	                  "\"uptimeSec\":%lld,\"serverTimeSec\":%.3f,\"tick\":%u,\"tickCount\":%llu,\"physicsRateHz\":50,"
+	                  "\"uptimeSec\":%lld,\"serverTimeSec\":%.3f,\"tick\":%u,\"tickCount\":%llu,\"physicsRateHz\":30,"
+	                  "\"consoleSeq\":%llu,\"remoteCount\":%zu,"
 	                  "\"aoiRadius\":%u,\"physMaxBandwidthBps\":%u,\"physSuppressed\":%llu,"
 	                  "\"physBatchesSent\":%llu,\"physBatchedEntries\":%llu,\"statsPacketsSent\":%llu,"
 	                  "\"avgRttMs\":%.2f,\"streamUpdatesSent\":%llu,\"streamCellTransitions\":%llu,"
@@ -14338,10 +14472,11 @@ static int handle_room_stats(rcc_rooms_state *st, const hw_app_http_req *req, co
 	                  "\"maxPlayers\":%zu,\"activePlayers\":%zu,\"readyPlayers\":%zu,"
 	                  "\"dynParts\":%zu,\"joinInstances\":%zu,\"peers\":[",
 	                  r->id, r->place_name, r->paused ? "true" : "false", (long long)uptime_s, srv_time_s, r->tick,
-	                  (unsigned long long)r->tick_count, r->aoi_radius ? r->aoi_radius : 1u, RCC_PHYS_MAX_BW_BPS,
-	                  (unsigned long long)phys_suppressed, (unsigned long long)r->phys_batches_sent,
-	                  (unsigned long long)r->phys_batched_entries, (unsigned long long)r->stats_packets_sent,
-	                  avg_rtt_ms, (unsigned long long)r->stream_updates_sent,
+	                  (unsigned long long)r->tick_count, (unsigned long long)r->console_next_seq,
+	                  r->place_tpl ? r->place_tpl->remote_count : 0u, r->aoi_radius ? r->aoi_radius : 1u,
+	                  RCC_PHYS_MAX_BW_BPS, (unsigned long long)phys_suppressed,
+	                  (unsigned long long)r->phys_batches_sent, (unsigned long long)r->phys_batched_entries,
+	                  (unsigned long long)r->stats_packets_sent, avg_rtt_ms, (unsigned long long)r->stream_updates_sent,
 	                  (unsigned long long)r->stream_cell_transitions, (unsigned long long)r->request_char_count,
 	                  r->markers_sent, (unsigned long long)r->tags_routed, (unsigned long long)r->attrs_routed,
 	                  (unsigned long long)r->events_unknown_count, (unsigned long long)r->deletes_accepted,
@@ -14405,6 +14540,7 @@ static int handle_respawn_room(rcc_rooms_state *st, const hw_app_http_req *req, 
 			}
 		}
 	}
+	if (n_targets > 0) room_console_push_locked(r, 0u, "respawn requested for %zu player(s)", n_targets);
 	pthread_mutex_unlock(&st->mu);
 
 	// session_send_respawn acquires st->mu internally.
@@ -14486,6 +14622,7 @@ static int handle_kick_room(rcc_rooms_state *st, const hw_app_http_req *req, con
 	if (r->active_players == 0) r->empty_since_us = now_us(CLOCK_MONOTONIC);
 	psnap = presence_collect_locked(st, place_copy);
 	has_psnap = 1;
+	room_console_push_locked(r, 1u, "kicked slot=%u reason=%s", kicked_slot, reason);
 	pthread_mutex_unlock(&st->mu);
 
 	if (n_dsts > 0) {
@@ -14514,6 +14651,154 @@ static int handle_kick_room(rcc_rooms_state *st, const hw_app_http_req *req, con
 	char out[192];
 	snprintf(out, sizeof(out), "{\"ok\":true,\"roomId\":\"%s\",\"kickedSlot\":%u}\n", id_copy, kicked_slot);
 	hw_app_http_resp_set_json(resp, 200, out);
+	return 1;
+}
+
+static int handle_room_console(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                               hw_app_http_resp *resp) {
+	uint64_t since_seq = 0;
+	char since_s[32] = "";
+	if (req->query && query_get_param(req->query, "since", since_s, sizeof(since_s)) == 0 && since_s[0]) {
+		since_seq = strtoull(since_s, NULL, 10);
+	}
+	hw_buf b = {0};
+	pthread_mutex_lock(&st->mu);
+	rcc_room *r = find_room_locked(st, room_id);
+	if (!r) {
+		pthread_mutex_unlock(&st->mu);
+		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
+		return 1;
+	}
+	room_console_append_json_locked(&b, r, since_seq);
+	pthread_mutex_unlock(&st->mu);
+	hw_app_http_resp_set_json(resp, 200, (const char *)hw_buf_head(&b));
+	hw_buf_free(&b);
+	return 1;
+}
+
+static int handle_cleanup_room(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                               hw_app_http_resp *resp) {
+	const char *origin = req_hdr(req, "Origin");
+	if (origin && !hw_rcc_same_origin(origin, req->host)) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"origin not allowed\"}\n");
+		return 1;
+	}
+	hw_app_ws_conn *kicked_ws[RCC_PEER_MAX_BCAST];
+	size_t n_kicked = 0;
+	char id_copy[33];
+	char place_copy[128];
+	rcc_room_deferred def;
+	memset(&def, 0, sizeof(def));
+	rcc_presence_snap psnap;
+	pthread_mutex_lock(&st->mu);
+	rcc_room *r = find_room_locked(st, room_id);
+	if (!r) {
+		pthread_mutex_unlock(&st->mu);
+		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
+		return 1;
+	}
+	snprintf(id_copy, sizeof(id_copy), "%s", r->id);
+	snprintf(place_copy, sizeof(place_copy), "%s", r->place_name);
+	for (uint32_t ci = 0; ci < r->slab.max_chunks; ci++) {
+		if (!r->slab.chunks[ci]) continue;
+		for (uint32_t bi = 0; bi < 64u; bi++) {
+			if (!(r->slab.avail_bits[ci] & (1ULL << bi))) {
+				rcc_session *s = &r->slab.chunks[ci][bi];
+				if (!s->ws) continue;
+				if (n_kicked < RCC_PEER_MAX_BCAST) kicked_ws[n_kicked++] = s->ws;
+				s->ws->app_ud = NULL;
+				s->ws = NULL;
+				s->peers_synced = 0;
+				(void)hw_rcc_aoi_player_remove(&r->aoi, s->player_slot);
+				(void)slab_release(r, s);
+			}
+		}
+	}
+	r->active_players = 0;
+	r->ready_players = 0;
+	room_clear_locked(st, r, 1, &def);
+	psnap = presence_collect_locked(st, place_copy);
+	pthread_mutex_unlock(&st->mu);
+
+	room_deferred_flush(&def);
+	engine_detach_room(st, def.destroy_lobby_id);
+	for (size_t i = 0; i < n_kicked; i++) {
+		if (kicked_ws[i] && kicked_ws[i]->send) {
+			static const char msg[] = "{\"t\":\"kick\",\"reason\":\"Server shutting down\"}";
+			(void)(kicked_ws[i]->send)(kicked_ws[i], HW_APP_WS_TEXT, (const uint8_t *)msg, sizeof(msg) - 1u);
+		}
+		if (kicked_ws[i] && kicked_ws[i]->close) {
+			(kicked_ws[i]->close)(kicked_ws[i], 4009, "Server shutting down");
+		}
+	}
+	presence_enqueue(st, psnap);
+	char out[192];
+	snprintf(out, sizeof(out), "{\"ok\":true,\"roomId\":\"%s\",\"kicked\":%zu}\n", id_copy, n_kicked);
+	hw_app_http_resp_set_json(resp, 200, out);
+	return 1;
+}
+
+static int handle_exec_room(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                            hw_app_http_resp *resp) {
+	const char *origin = req_hdr(req, "Origin");
+	if (origin && !hw_rcc_same_origin(origin, req->host)) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"origin not allowed\"}\n");
+		return 1;
+	}
+	char code[4096] = "";
+	if (!req->body || req->body_len == 0 ||
+	    j_object_get_str((const char *)req->body, req->body_len, "code", code, sizeof(code)) != 0 || code[0] == '\0') {
+		hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"code required\"}\n");
+		return 1;
+	}
+	uint64_t lobby_id = 0;
+	pthread_mutex_lock(&st->mu);
+	rcc_room *r = find_room_locked(st, room_id);
+	if (!r) {
+		pthread_mutex_unlock(&st->mu);
+		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
+		return 1;
+	}
+	lobby_id = r->lobby_id;
+	pthread_mutex_unlock(&st->mu);
+
+	if (!st->engine_ready || lobby_id == 0) {
+		hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"room Luau VM unavailable\"}\n");
+		return 1;
+	}
+	char out_buf[2048] = "";
+	char err_buf[512] = "";
+	pthread_mutex_lock(&st->engine_mu);
+	int rc = hw_lobby_orch_exec_lua(&st->orch, lobby_id, code, strlen(code), out_buf, sizeof(out_buf), err_buf,
+	                                sizeof(err_buf));
+	pthread_mutex_unlock(&st->engine_mu);
+
+	pthread_mutex_lock(&st->mu);
+	rcc_room *r2 = find_room_locked(st, room_id);
+	if (r2) {
+		if (rc == 0) {
+			room_console_push_locked(r2, 3u, "%s", out_buf[0] ? out_buf : "(ok)");
+		} else {
+			room_console_push_locked(r2, 2u, "%s", err_buf[0] ? err_buf : "Luau execution error");
+		}
+	}
+	pthread_mutex_unlock(&st->mu);
+
+	hw_buf b = {0};
+	if (rc == 0) {
+		(void)json_append(&b, "{\"ok\":true,\"output\":");
+		(void)json_append_escaped(&b, out_buf);
+		(void)put_bytes(&b, "}\n", 2);
+		(void)put_u8(&b, '\0');
+		hw_app_http_resp_set_json(resp, 200, (const char *)hw_buf_head(&b));
+	} else {
+		(void)json_append(&b, "{\"ok\":false,\"error\":");
+		(void)json_append_escaped(&b, err_buf[0] ? err_buf : "Luau execution error");
+		(void)put_bytes(&b, "}\n", 2);
+		(void)put_u8(&b, '\0');
+		hw_app_http_resp_set_json(resp, 400, (const char *)hw_buf_head(&b));
+	}
+	hw_buf_free(&b);
 	return 1;
 }
 
@@ -14653,6 +14938,8 @@ static int rcc_rooms_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 		room->empty_since_us = 0;
 		room->ever_joined = 1;
 		conn->app_ud = s;
+		room_console_push_locked(room, 0u, "player #%u joined (slot=%u, active=%zu/%zu)", s->id, s->player_slot,
+		                         room->active_players, room->max_players);
 		unsigned sid = s->id;
 		size_t cur_players = room->active_players;
 		size_t max_players = room->max_players;
@@ -14708,6 +14995,8 @@ static int rcc_rooms_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 				if (room->active_players > 0) room->active_players--;
 				if (was_ready && room->ready_players > 0) room->ready_players--;
 			}
+			room_console_push_locked(room, 0u, "player #%u left (slot=%u, active=%zu/%zu)", sid, gone_slot,
+			                         room->active_players, room->max_players);
 			if (room->active_players == 0) {
 				room->empty_since_us = now_us(CLOCK_MONOTONIC);
 				HW_INFO("rcc", "#%u disconnected; room %s empty, grace=%llus", sid, room->id,
