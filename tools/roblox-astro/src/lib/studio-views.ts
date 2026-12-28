@@ -803,9 +803,9 @@ function ensureWave3Styles(): void {
   color: #fff;
   user-select: none;
 }
-.st-te-axis-tag.is-x { background: #d94a4a; }
-.st-te-axis-tag.is-y { background: #3da855; }
-.st-te-axis-tag.is-z { background: #3b82d6; }
+.st-te-axis-tag.is-x { background: #df281f; }
+.st-te-axis-tag.is-y { background: #1b7f4d; }
+.st-te-axis-tag.is-z { background: #2464a6; }
 .st-te-axis-box .st-exp-filter {
   flex: 1 1 auto;
   width: 100%;
