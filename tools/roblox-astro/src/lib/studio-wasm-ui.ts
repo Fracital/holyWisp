@@ -8198,39 +8198,55 @@ export function bootStudioWasmUi(): void {
       accountBtn.setAttribute('aria-expanded', 'false');
       dispatchEvent(2, 0, '0');
     }
-    type SysItem = { label: string; shortcut?: string; sep?: boolean; run: () => void };
+    type SysItem = { label: string; shortcut?: string; sep?: boolean; checked?: boolean; run: () => void };
     const menus: Record<string, SysItem[]> = {
       Edit: [
         { label: 'Undo', shortcut: 'Ctrl+Z', run: () => (propUndoStack.length > 0 ? undoLocalProp() : dispatchEvent(20)) },
         { label: 'Redo', shortcut: 'Ctrl+Y', run: () => (propRedoStack.length > 0 ? redoLocalProp() : dispatchEvent(21)) },
-        { label: 'Cut', shortcut: 'Ctrl+X', sep: true, run: () => dispatchEvent(9, 2) },
-        { label: 'Copy', shortcut: 'Ctrl+C', run: () => dispatchEvent(9, 1) },
-        { label: 'Paste', shortcut: 'Ctrl+V', run: () => dispatchEvent(9, 1) },
+        { label: 'Cut', shortcut: 'Ctrl+X', sep: true, run: () => void nativeInput?.cutSelection() },
+        { label: 'Copy', shortcut: 'Ctrl+C', run: () => void nativeInput?.copySelection() },
+        { label: 'Paste', shortcut: 'Ctrl+V', run: () => void nativeInput?.pasteSelection() },
         { label: 'Duplicate', shortcut: 'Ctrl+D', run: () => dispatchEvent(9, 27) },
         { label: 'Delete', shortcut: 'Del', run: () => deleteSelectedItems() },
         { label: 'Group', shortcut: 'Ctrl+G', sep: true, run: () => { if (!playMode) groupExplorerIds(getDraggableTargetIds()); } },
         { label: 'Ungroup', shortcut: 'Ctrl+U', run: () => { if (!playMode) ungroupExplorerIds(getDraggableTargetIds()); } },
         { label: 'Lock', shortcut: 'Alt+L', run: () => { lockModeActive = !lockModeActive; if (state) renderRibbon(state); } },
         { label: 'Unlock All', run: () => { lockedPartIds.clear(); lockModeActive = false; if (state) renderRibbon(state); setStatus('Unlocked all parts'); } },
-        { label: 'Anchor', shortcut: 'Alt+A', run: () => { if (state && state.selectedId >= 100) dispatchEvent(19, state.selectedId, 'anchored=1'); } },
+        {
+          label: 'Anchor',
+          shortcut: 'Alt+A',
+          run: () => {
+            if (!state) return;
+            const ids = selectedIds.size > 0 ? Array.from(selectedIds).filter((id) => id >= 100) : state.selectedId >= 100 ? [state.selectedId] : [];
+            if (ids.length === 0) return;
+            const firstPart = (state.parts || []).find((p) => p.id === ids[0]);
+            const nextVal = firstPart?.anchored ? '0' : '1';
+            for (const pid of ids) dispatchEvent(19, pid, `anchored=${nextVal}`);
+            state = syncState() || state;
+            if (state) {
+              renderProperties(state, true);
+              renderRibbon(state);
+            }
+          },
+        },
         { label: 'Select All', shortcut: 'Ctrl+A', run: () => selectAllParts() },
       ],
       View: [
-        { label: 'Explorer', run: () => dispatchEvent(9, 20) },
-        { label: 'Properties', run: () => dispatchEvent(9, 21) },
-        { label: 'Output', run: () => dispatchEvent(9, 22) },
+        { label: 'Explorer', checked: Boolean(state?.docks.explorer), run: () => dispatchEvent(9, 20) },
+        { label: 'Properties', checked: Boolean(state?.docks.properties), run: () => dispatchEvent(9, 21) },
+        { label: 'Output', checked: Boolean(state?.docks.output), run: () => dispatchEvent(9, 22) },
         { label: 'Command Bar', run: () => { cmdInput?.focus(); } },
-        { label: 'Toolbox', run: () => toggleToolbox() },
-        { label: 'Terrain Editor', run: () => toggleTerrainEditor() },
-        { label: 'Script Analysis', sep: true, run: () => toggleUtilityDock('script_analysis') },
-        { label: 'Debugger', run: () => toggleDebuggerDock() },
-        { label: 'Asset Manager', run: () => toggleUtilityDock('asset_manager') },
-        { label: 'Material Manager', run: () => toggleUtilityDock('material_manager') },
-        { label: 'Tag Editor', run: () => toggleUtilityDock('tag_editor') },
-        { label: 'Style Editor', run: () => toggleUtilityDock('style_editor') },
-        { label: 'View Selector', sep: true, run: () => { viewSelectorActive = !viewSelectorActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
-        { label: 'Wireframe Rendering', run: () => { wireframeActive = !wireframeActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
-        { label: 'Toggle Grid', run: () => { showGridActive = !showGridActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
+        { label: 'Toolbox', checked: toolboxOpen, run: () => toggleToolbox() },
+        { label: 'Terrain Editor', checked: terrainEditorOpen, run: () => toggleTerrainEditor() },
+        { label: 'Script Analysis', sep: true, checked: activeUtilityDock === 'script_analysis', run: () => toggleUtilityDock('script_analysis') },
+        { label: 'Debugger', checked: debuggerOpen, run: () => toggleDebuggerDock() },
+        { label: 'Asset Manager', checked: activeUtilityDock === 'asset_manager', run: () => toggleUtilityDock('asset_manager') },
+        { label: 'Material Manager', checked: activeUtilityDock === 'material_manager', run: () => toggleUtilityDock('material_manager') },
+        { label: 'Tag Editor', checked: activeUtilityDock === 'tag_editor', run: () => toggleUtilityDock('tag_editor') },
+        { label: 'Style Editor', checked: activeUtilityDock === 'style_editor', run: () => toggleUtilityDock('style_editor') },
+        { label: 'View Selector', sep: true, checked: viewSelectorActive, run: () => { viewSelectorActive = !viewSelectorActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
+        { label: 'Wireframe Rendering', checked: wireframeActive, run: () => { wireframeActive = !wireframeActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
+        { label: 'Toggle Grid', checked: showGridActive, run: () => { showGridActive = !showGridActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
         {
           label: `Switch to ${currentThemeKey() === 'dark' ? 'Light' : 'Dark'} Theme`,
           sep: true,
@@ -8282,7 +8298,7 @@ export function bootStudioWasmUi(): void {
         ${items
           .map(
             (it, idx) =>
-              `${it.sep ? '<div class="st-sysmenu-sep st-sysmenu-popup-sep" role="separator"></div>' : ''}<button type="button" class="st-sysmenu-item-row st-sysmenu-popup-item" role="menuitem" data-sysitem="${idx}"><span class="st-sysmenu-icon" aria-hidden="true"></span><span class="st-sysmenu-label">${escapeHtml(it.label)}</span>${it.shortcut ? `<span class="st-sysmenu-shortcut st-sysmenu-popup-shortcut">${escapeHtml(it.shortcut)}</span>` : ''}</button>`,
+              `${it.sep ? '<div class="st-sysmenu-sep st-sysmenu-popup-sep" role="separator"></div>' : ''}<button type="button" class="st-sysmenu-item-row st-sysmenu-popup-item${it.checked ? ' is-checked' : ''}" role="${it.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'}"${it.checked !== undefined ? ` aria-checked="${it.checked ? 'true' : 'false'}"` : ''} data-sysitem="${idx}"><span class="st-sysmenu-icon" aria-hidden="true">${it.checked ? '&#10003;' : ''}</span><span class="st-sysmenu-label">${escapeHtml(it.label)}</span>${it.shortcut ? `<span class="st-sysmenu-shortcut st-sysmenu-popup-shortcut">${escapeHtml(it.shortcut)}</span>` : ''}</button>`,
           )
           .join('')}
       </div>
