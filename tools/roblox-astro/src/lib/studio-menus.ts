@@ -338,6 +338,33 @@ export function buildScriptEditorContextMenu(
       disabled: isEmpty,
       onSelect: cb.onSelectAll,
     },
+    {
+      kind: 'item',
+      id: 'script.goToDeclaration',
+      label: 'Go to Declaration',
+      shortcut: 'F12',
+      icon: null,
+      disabled: isEmpty,
+      onSelect: cb.onGoToDeclaration,
+    },
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      id: 'script.find',
+      label: 'Find...',
+      shortcut: 'Ctrl+F',
+      icon: null,
+      onSelect: cb.onFind,
+    },
+    {
+      kind: 'item',
+      id: 'script.replace',
+      label: 'Replace...',
+      shortcut: 'Ctrl+H',
+      icon: null,
+      disabled: ro,
+      onSelect: cb.onReplace,
+    },
     { kind: 'separator' },
     {
       kind: 'item',
@@ -357,6 +384,24 @@ export function buildScriptEditorContextMenu(
       icon: null,
       disabled: ro || isEmpty,
       onSelect: cb.onToggleComment,
+    },
+    {
+      kind: 'item',
+      id: 'script.formatSelection',
+      label: 'Format Selection',
+      shortcut: 'Alt+Shift+F',
+      icon: null,
+      disabled: ro || !hasSel,
+      onSelect: cb.onFormatSelection,
+    },
+    {
+      kind: 'item',
+      id: 'script.formatDocument',
+      label: 'Format Document',
+      shortcut: 'Shift+Alt+F',
+      icon: null,
+      disabled: ro || isEmpty,
+      onSelect: cb.onFormatDocument,
     },
     { kind: 'separator' },
     {
@@ -396,11 +441,56 @@ export interface PropertiesContextCallbacks {
 }
 
 export function buildPropertiesContextMenu(
-  _ctx: PropertiesContextState = {},
-  _cb: PropertiesContextCallbacks = {},
+  ctx: PropertiesContextState = {},
+  cb: PropertiesContextCallbacks = {},
 ): StudioQtContextMenuItem[] {
-  // PropertyTreeWidget in RobloxPropertyWidget.cpp has no custom context menu in Studio 0.578.
-  return [];
+  const hasProp = Boolean(ctx.hasProperty);
+  const ro = Boolean(ctx.readOnly);
+  const isDefault = Boolean(ctx.isDefaultValue);
+
+  return [
+    {
+      kind: 'item',
+      id: 'properties.copyValue',
+      label: 'Copy Value',
+      shortcut: 'Ctrl+C',
+      icon: '/studio-icons/ribbon_copy_16.png',
+      disabled: !hasProp,
+      onSelect: cb.onCopyValue,
+    },
+    {
+      kind: 'item',
+      id: 'properties.pasteValue',
+      label: 'Paste Value',
+      shortcut: 'Ctrl+V',
+      icon: '/studio-icons/ribbon_paste_16.png',
+      disabled: !hasProp || ro,
+      onSelect: cb.onPasteValue,
+    },
+    {
+      kind: 'item',
+      id: 'properties.resetToDefault',
+      label: 'Reset to Default',
+      icon: null,
+      disabled: !hasProp || isDefault,
+      onSelect: cb.onResetToDefault,
+    },
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      id: 'properties.collapseAll',
+      label: 'Collapse All Categories',
+      icon: '/studio-icons/ctx_collapseall.png',
+      onSelect: cb.onCollapseAllCategories,
+    },
+    {
+      kind: 'item',
+      id: 'properties.expandAll',
+      label: 'Expand All Categories',
+      icon: '/studio-icons/ctx_expandall.png',
+      onSelect: cb.onExpandAllCategories,
+    },
+  ];
 }
 
 export interface OutputContextState {

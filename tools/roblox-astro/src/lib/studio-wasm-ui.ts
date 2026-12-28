@@ -4519,12 +4519,16 @@ export function bootStudioWasmUi(): void {
 
   let lastRawStateJson = '';
   let viewportDirty = true;
+  let wasmStateDirty = true;
+  let accountMenuAnchor: 'top' | 'sidebar' = 'top';
+  let pendingAssetImportFile: File | null = null;
   let lastRibbonKey = '';
   let lastPropsKey = '';
   let lastPropsSelKey = '';
 
   function syncState(): StudioUiState | null {
     if (!exp) return null;
+    wasmStateDirty = false;
     const ptr = exp.rbx_studio_wasm_render_ui_json();
     const raw = readCString(ptr);
     if (!raw) return state;
@@ -4604,13 +4608,6 @@ export function bootStudioWasmUi(): void {
         <button type="button" class="st-sysmenu-btn" data-sysmenu="Test" data-sysmenu-editor-only="1" role="menuitem" aria-haspopup="true" aria-expanded="false">Test</button>
         <button type="button" class="st-sysmenu-btn" data-sysmenu="Window" data-sysmenu-editor-only="1" role="menuitem" aria-haspopup="true" aria-expanded="false">Window</button>
         <button type="button" class="st-sysmenu-btn" data-sysmenu="Help" role="menuitem" aria-haspopup="true" aria-expanded="false">Help</button>
-        <div class="st-sysmenu-right">
-          <button type="button" class="st-mez-icon-btn st-sysmenu-notif-btn" id="st-mez-notif-btn" title="Notifications" aria-label="Notifications" aria-haspopup="true" aria-expanded="false">${imgIcon(notifIcon, 14)}</button>
-          <button type="button" class="st-account-btn st-mez-account-btn st-sysmenu-account-btn" id="st-account-btn" aria-haspopup="true" aria-expanded="false">
-            <img class="st-mez-avatar" src="/studio-icons/shared_default_user.png" width="16" height="16" alt="" draggable="false" />
-            <span id="st-account-label">Roblox</span><img class="st-caret-img" id="st-account-caret" src="/studio-icons/dropdown_arrow_${t}.png" alt="" width="10" height="10" />
-          </button>
-        </div>
       </nav>
       <div id="st-sysmenu-popup" class="st-sysmenu-popup-layer" hidden></div>
 
@@ -4635,14 +4632,20 @@ export function bootStudioWasmUi(): void {
         <div class="st-mez-center">
           <nav class="st-tabs st-ng-tabs" id="st-tabs" role="tablist" aria-label="Ribbon Tabs"></nav>
           <button type="button" class="st-ng-tabs-add" id="st-ng-tabs-add" title="Manage Tabs" aria-label="Manage Tabs">+</button>
+          <button type="button" class="st-ribbon-min-btn" id="st-ribbon-min-btn" title="Collapse Ribbon (Ctrl+F1)" aria-label="Collapse Ribbon" aria-expanded="true"><img class="st-ribbon-min-img" id="st-ribbon-min-img" src="/studio-icons/dropdown_arrow_${t}.png" width="10" height="10" alt="" draggable="false" /></button>
         </div>
         <div class="st-mez-right">
           <button type="button" class="st-collab-btn st-mez-collab-btn" id="st-collab-btn" title="Collaborate / Team Create">Collaborate</button>
           <button type="button" class="st-mez-icon-btn" id="st-mez-save-btn" title="Save / Publish to Roblox" aria-label="Publish">${imgIcon(publishIcon, 16)}</button>
           <span class="st-mez-sep" aria-hidden="true"></span>
           <button type="button" class="st-mez-icon-btn" id="st-mez-assistant-btn" title="Assistant" aria-label="Assistant">${imgIcon(assistantIcon, 16)}</button>
+          <span class="st-mez-sep" aria-hidden="true"></span>
+          <button type="button" class="st-mez-icon-btn st-mez-notif-btn" id="st-mez-notif-btn" title="Notifications" aria-label="Notifications" aria-haspopup="true" aria-expanded="false">${imgIcon(notifIcon, 16)}</button>
+          <button type="button" class="st-account-btn st-mez-account-btn" id="st-account-btn" title="Roblox" aria-label="Account" aria-haspopup="true" aria-expanded="false">
+            <img class="st-mez-avatar" src="/studio-icons/shared_default_user.png" width="22" height="22" alt="" draggable="false" />
+            <span id="st-account-label" hidden>Roblox</span>
+          </button>
           <button type="button" class="st-help-btn" id="st-help-btn" title="Help" aria-label="Help" hidden>?</button>
-          <button type="button" class="st-ribbon-min-btn" id="st-ribbon-min-btn" title="Collapse Ribbon (Ctrl+F1)" aria-label="Collapse Ribbon" aria-expanded="true"><img class="st-ribbon-min-img" id="st-ribbon-min-img" src="/studio-icons/dropdown_arrow_${t}.png" width="10" height="10" alt="" draggable="false" /></button>
         </div>
       </header>
 
@@ -6353,6 +6356,11 @@ export function bootStudioWasmUi(): void {
       scriptCommentSelection();
       return;
     }
+    if (ev.key === 'F9') {
+      ev.preventDefault();
+      toggleActiveScriptBreakpoint();
+      return;
+    }
     if (ev.altKey && ev.shiftKey && keyLower === 'f') {
       ev.preventDefault();
       scriptFormatDocument();
@@ -6376,7 +6384,6 @@ export function bootStudioWasmUi(): void {
   const viewportWrap = document.getElementById('st-viewport-wrap') as HTMLElement;
   const canvas = document.getElementById('studio-canvas') as HTMLCanvasElement;
   const explorerFilterInput = document.getElementById('st-explorer-filter') as HTMLInputElement;
-  const accountCaretImg = document.getElementById('st-account-caret') as HTMLImageElement;
   const selectedIds = new Set<number>();
   let preserveMultiSelection = false;
   let inMultiBroadcast = false;
@@ -7218,6 +7225,7 @@ export function bootStudioWasmUi(): void {
     }
     const argPtr = arg !== undefined ? writeScratchString(arg) : 0;
     let rc = exp.rbx_studio_wasm_ui_event(kind, id, argPtr);
+    wasmStateDirty = true;
     // JS-side DataModel fallback for Insert Object / Constraint / UI / Effect classes rejected by WASM k_insert_classes[]
     if (kind === 24 && arg && !rc) {
       const cls = arg.trim();
@@ -7750,6 +7758,7 @@ export function bootStudioWasmUi(): void {
         const prevMaxPartId = (state?.parts || []).reduce((m, p) => Math.max(m, p.id), 0);
         new Uint8Array(mem.buffer).set(bytes, ptr);
         const rootId = exp.rbx_studio_wasm_insert_rbxm(ptr, bytes.length, 8, 2.0, 0);
+        wasmStateDirty = true;
         if (!rootId) {
           const err = readCString(exp.rbx_studio_wasm_get_last_error());
           logOutput(`Failed to insert model ${file.name}: ${err || 'parse error'}`);
@@ -8835,6 +8844,7 @@ export function bootStudioWasmUi(): void {
     }
     new Uint8Array(mem.buffer).set(bytes, ptr);
     const ok = exp.rbx_studio_wasm_open_rbxl(ptr, bytes.length);
+    wasmStateDirty = true;
     const err = readCString(exp.rbx_studio_wasm_get_last_error());
     const msg = ok
       ? `Loaded ${name} (${bytes.length} B, instances=${exp.rbx_studio_wasm_get_instance_count()})`
@@ -9053,14 +9063,29 @@ export function bootStudioWasmUi(): void {
         authenticatedUserName !== 'Roblox' &&
         authenticatedUserName !== 'Creator',
     );
-    const anchorBtn =
-      st.screen === 0
+    const isSidebarAnchor = st.screen === 0 && accountMenuAnchor === 'sidebar';
+    const anchorBtn = isSidebarAnchor
+      ? document.getElementById('st-start-user-row')
+      : st.screen === 0
         ? document.getElementById('st-start-avatar-btn')
         : accountBtn;
     const ar = anchorBtn?.getBoundingClientRect();
-    const topPx = ar && ar.height > 0 ? Math.round(ar.bottom + 2) : st.screen === 0 ? 40 : 26;
-    const rightPx = ar && ar.width > 0 ? Math.max(6, Math.round(window.innerWidth - ar.right)) : 6;
-    const menuStyle = ` style="top:${topPx}px;right:${rightPx}px;"`;
+    const topPx = isSidebarAnchor
+      ? ar && ar.height > 0
+        ? Math.round(ar.bottom + 4)
+        : 92
+      : ar && ar.height > 0
+        ? Math.round(ar.bottom + 2)
+        : st.screen === 0
+          ? 40
+          : 26;
+    const leftPx =
+      isSidebarAnchor && ar && ar.width > 0 ? Math.round(ar.left + 8) : 8;
+    const rightPx =
+      ar && ar.width > 0 ? Math.max(6, Math.round(window.innerWidth - ar.right)) : 6;
+    const menuStyle = isSidebarAnchor
+      ? ` style="left:${leftPx}px;top:${topPx}px;right:auto;"`
+      : ` style="top:${topPx}px;right:${rightPx}px;"`;
     accountMenuLayer.innerHTML = `
       <div class="st-file-menu-backdrop" id="st-acc-backdrop"></div>
       <div class="st-account-menu" role="menu" aria-label="Account Menu"${menuStyle}>
@@ -9088,9 +9113,16 @@ export function bootStudioWasmUi(): void {
       const mw = mr.width > 0 ? mr.width : 224;
       const mh = mr.height > 0 ? mr.height : 180;
       const maxTop = Math.max(pad, Math.round(window.innerHeight - mh - pad));
-      const maxRight = Math.max(pad, Math.round(window.innerWidth - mw - pad));
       accMenuEl.style.top = `${Math.max(pad, Math.min(topPx, maxTop))}px`;
-      accMenuEl.style.right = `${Math.max(pad, Math.min(rightPx, maxRight))}px`;
+      if (isSidebarAnchor) {
+        const maxLeft = Math.max(pad, Math.round(window.innerWidth - mw - pad));
+        accMenuEl.style.left = `${Math.max(pad, Math.min(leftPx, maxLeft))}px`;
+        accMenuEl.style.right = 'auto';
+      } else {
+        const maxRight = Math.max(pad, Math.round(window.innerWidth - mw - pad));
+        accMenuEl.style.left = 'auto';
+        accMenuEl.style.right = `${Math.max(pad, Math.min(rightPx, maxRight))}px`;
+      }
     }
     accountMenuLayer.querySelectorAll<HTMLImageElement>('img.st-account-avatar').forEach(bindAvatarFallback);
     accountMenuLayer.querySelector('.st-account-menu')?.addEventListener('contextmenu', (ev) => ev.preventDefault());
@@ -9114,7 +9146,10 @@ export function bootStudioWasmUi(): void {
           authenticatedUserName = '';
           authenticatedUserId = 0;
           authenticatedAvatarUrl = '/studio-icons/shared_default_user.png';
-          if (exp) exp.rbx_studio_wasm_set_user(writeScratchString(''));
+          if (exp) {
+            exp.rbx_studio_wasm_set_user(writeScratchString(''));
+            wasmStateDirty = true;
+          }
           lastRenderKey = '';
           renderUi();
         });
@@ -9321,10 +9356,28 @@ export function bootStudioWasmUi(): void {
         </button>
       </div>
     `;
+    const openBaseplateTemplate = (targetState: StudioUiState): void => {
+      const bp =
+        (targetState.templates || []).find((t) => t.name === 'Baseplate') ||
+        (targetState.templates || [])[0];
+      if (!bp) return;
+      const seq = ++placeLoadSeq;
+      activeLocalFileName = null;
+      const pid = templatePlaceId(bp);
+      if (pid > 0) {
+        activePlaceId = String(pid);
+        showOpeningProgress(5, 'Opening Place');
+      }
+      resetClientWorldState();
+      dispatchEvent(5, bp.id);
+      if (pid > 0) fetchAndLoadPlaceAsset(String(pid), bp.name, seq);
+    };
     startSidebar.querySelectorAll<HTMLImageElement>('img.st-start-user-avatar').forEach(bindAvatarFallback);
-    document.getElementById('st-start-user-row')?.addEventListener('click', () => {
+    document.getElementById('st-start-user-row')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
       closeSysMenu();
       closeRibbonCtxMenu();
+      accountMenuAnchor = 'sidebar';
       dispatchEvent(2);
     });
     document.getElementById('st-start-hide-sidebar')?.addEventListener('click', () => {
@@ -9337,10 +9390,7 @@ export function bootStudioWasmUi(): void {
       if (state) renderStartPage(state);
     });
     document.getElementById('st-start-new-exp')?.addEventListener('click', () => {
-      activeStartNavKey = 'Templates';
-      dispatchEvent(3, 0);
-      dispatchEvent(4, 0);
-      if (state) renderStartPage(state);
+      openBaseplateTemplate(state || st);
     });
     startSidebar.querySelectorAll<HTMLButtonElement>('[data-start-nav]').forEach((el) => {
       el.addEventListener('click', () => {
@@ -9487,18 +9537,7 @@ export function bootStudioWasmUi(): void {
       `;
 
       document.getElementById('st-tour-start-btn')?.addEventListener('click', () => {
-        const bp = (st.templates || []).find((t) => t.name === 'Baseplate') || (st.templates || [])[0];
-        if (!bp) return;
-        const seq = ++placeLoadSeq;
-        activeLocalFileName = null;
-        const pid = templatePlaceId(bp);
-        if (pid > 0) {
-          activePlaceId = String(pid);
-          showOpeningProgress(5, 'Opening Place');
-        }
-        resetClientWorldState();
-        dispatchEvent(5, bp.id);
-        if (pid > 0) fetchAndLoadPlaceAsset(String(pid), bp.name, seq);
+        openBaseplateTemplate(state || st);
       });
       document.getElementById('st-home-view-recents')?.addEventListener('click', () => {
         activeStartNavKey = 'Recents';
@@ -10395,6 +10434,7 @@ export function bootStudioWasmUi(): void {
                 const prevMaxPartId = (state?.parts || []).reduce((m, p) => Math.max(m, p.id), 0);
                 new Uint8Array(mem.buffer).set(bytes, ptr);
                 const rootId = exp.rbx_studio_wasm_insert_rbxm(ptr, bytes.length, 0, 2, 0);
+                wasmStateDirty = true;
                 if (rootId > 0) {
                   const st = syncState();
                   const added = (st?.parts || []).filter(
@@ -10789,6 +10829,7 @@ export function bootStudioWasmUi(): void {
           if (ptr) {
             new Uint8Array(mem.buffer).set(bytes, ptr);
             const rootId = exp.rbx_studio_wasm_insert_rbxm(ptr, bytes.length, baseX, baseY, baseZ);
+            wasmStateDirty = true;
             if (rootId) {
               const afterState = syncState();
               const parsedParts = (afterState?.parts || []).filter((p) => !prevPartIds.has(p.id)).slice(0, 24);
@@ -10954,6 +10995,7 @@ export function bootStudioWasmUi(): void {
     const prevMaxPartId = (state?.parts || []).reduce((m, p) => Math.max(m, p.id), 0);
     new Uint8Array(mem.buffer).set(bytes, ptr);
     const rootId = exp.rbx_studio_wasm_insert_rbxm(ptr, bytes.length, dropX, dropY, dropZ);
+    wasmStateDirty = true;
     if (!rootId) {
       const err = readCString(exp.rbx_studio_wasm_get_last_error());
       logOutput(`Failed to insert asset ${assetId} (${cleanName || cat}): ${err || 'parse error'}`);
@@ -13313,7 +13355,23 @@ export function bootStudioWasmUi(): void {
         } else if (action === 'materialGeneratorAction' || lbl === 'Material Generator') {
           toggleUtilityDock('material_manager');
         } else if (action === 'meshImporterAction' || lbl === 'Import 3D') {
-          openLocalModal('asset_importer', htmlEl);
+          const picker = document.createElement('input');
+          picker.type = 'file';
+          picker.accept = '.fbx,.obj,.gltf,.glb';
+          picker.style.display = 'none';
+          picker.addEventListener(
+            'change',
+            () => {
+              const file = picker.files?.[0];
+              picker.remove();
+              if (!file) return;
+              pendingAssetImportFile = file;
+              openLocalModal('asset_importer', htmlEl);
+            },
+            { once: true },
+          );
+          document.body.appendChild(picker);
+          picker.click();
         } else if (action === 'toggleVideoRecordAction') {
           toggleUtilityDock('video_recorder');
         } else if (action === 'r15migratorAction') {
@@ -14045,8 +14103,10 @@ export function bootStudioWasmUi(): void {
             const nextBlock = nextLines.join('\n');
             applyScriptEdit(val.slice(0, lineStart) + nextBlock + val.slice(lineEnd), lineStart, lineStart + nextBlock.length);
           }
-        } else if (action === 'scriptMenuToggleBreakpointAction') {
-          toggleDebuggerDock('breakpoints');
+        } else if (action === 'scriptMenuToggleBreakpointAction' || action === 'toggleBreakpointAction') {
+          if (!toggleActiveScriptBreakpoint()) {
+            toggleDebuggerDock('breakpoints');
+          }
         } else if (
           action === 'diffMenuPrevChangeAction' ||
           action === 'diffMenuNextChangeAction' ||
@@ -14208,9 +14268,6 @@ export function bootStudioWasmUi(): void {
       );
 
     const themeKey = st.theme === 'dark' ? 'dark' : 'light';
-    if (accountCaretImg) {
-      accountCaretImg.src = `/studio-icons/dropdown_arrow_${themeKey}.png`;
-    }
     const q = explorerFilter.trim().toLowerCase();
     const byId = new Map<number, StudioExplorerNode>();
     for (const n of st.explorer || []) byId.set(n.id, n);
@@ -15474,7 +15531,8 @@ export function bootStudioWasmUi(): void {
       } else if (displayTarget) {
         const targetId = displayTarget.id;
         const targetName = displayTarget.name;
-        propsTitlebarEl.innerHTML = `${iconHtml}<input type="text" class="st-props-tb-name" id="st-props-tb-name" value="${escapeHtml(targetName)}" aria-label="Selected instance name" /><span class="st-props-tb-cls">${escapeHtml(className)}</span>`;
+        const showClassSuffix = className && className !== targetName;
+        propsTitlebarEl.innerHTML = `${iconHtml}<input type="text" class="st-props-tb-name" id="st-props-tb-name" value="${escapeHtml(targetName)}" aria-label="Selected instance name" />${showClassSuffix ? `<span class="st-props-tb-cls">${escapeHtml(className)}</span>` : ''}`;
         const tbNameInp = document.getElementById('st-props-tb-name') as HTMLInputElement | null;
         tbNameInp?.addEventListener('change', () => {
           const nextName = tbNameInp.value.trim();
@@ -16230,6 +16288,11 @@ export function bootStudioWasmUi(): void {
         },
         onCancel: () => closePluginModal(),
       });
+      if (pendingAssetImportFile) {
+        const queuedFile = pendingAssetImportFile;
+        pendingAssetImportFile = null;
+        void handle.loadFile(queuedFile);
+      }
       innerDestroy = () => handle.destroy();
     } else if (modalName === 'rig_builder') {
       const disposeRig = renderRigGeneratorDialog(bodyHost, {
@@ -16371,7 +16434,9 @@ export function bootStudioWasmUi(): void {
 
     fileBtn.setAttribute('aria-expanded', st.fileMenuOpen ? 'true' : 'false');
     accountBtn.setAttribute('aria-expanded', st.accountMenuOpen ? 'true' : 'false');
-    accountLabel.textContent = authenticatedUserName || st.user || 'Account';
+    const accountDisplayName = authenticatedUserName || st.user || 'Account';
+    accountLabel.textContent = accountDisplayName;
+    accountBtn.title = accountDisplayName;
     const mezAvImg = accountBtn.querySelector('.st-mez-avatar') as HTMLImageElement | null;
     if (mezAvImg) {
       bindAvatarFallback(mezAvImg);
@@ -16382,7 +16447,6 @@ export function bootStudioWasmUi(): void {
     const curThemeKey = st.theme === 'dark' ? 'dark' : 'light';
     if (curThemeKey !== lastThemeChromeKey) {
       lastThemeChromeKey = curThemeKey;
-      accountCaretImg.src = `/studio-icons/dropdown_arrow_${curThemeKey}.png`;
       const qabCaretImg = qabEl.querySelector('img.st-split-caret-img') as HTMLImageElement | null;
       if (qabCaretImg) qabCaretImg.src = `/studio-icons/dropdown_arrow_${curThemeKey}.png`;
       const ribMinImg = document.getElementById('st-ribbon-min-img') as HTMLImageElement | null;
@@ -16646,6 +16710,27 @@ export function bootStudioWasmUi(): void {
     if (debuggerOpen && debuggerTab === 'breakpoints') renderDebuggerDock();
   }
 
+  function getActiveScriptTab() {
+    const byDoc = activeDocTab !== 'place' ? openScriptTabs.find((t) => t.id === activeDocTab) : undefined;
+    if (byDoc) return byDoc;
+    const domId = Number(scriptTextareaEl.dataset.scriptId || 0);
+    if (domId > 0) return openScriptTabs.find((t) => t.id === domId);
+    return undefined;
+  }
+
+  function toggleActiveScriptBreakpoint(targetLine?: number): boolean {
+    const activeTab = getActiveScriptTab();
+    if (!activeTab) return false;
+    const totalLines = Math.max(1, (scriptTextareaEl.value || activeTab.source || '').split('\n').length);
+    const rawLine =
+      typeof targetLine === 'number' && Number.isFinite(targetLine)
+        ? Math.floor(targetLine)
+        : scriptTextareaEl.value.slice(0, scriptTextareaEl.selectionStart || 0).split('\n').length;
+    const line = Math.max(1, Math.min(totalLines, rawLine));
+    toggleBreakpoint(activeTab.id, activeTab.name, line);
+    return true;
+  }
+
   function evalWatchExpr(expr: string): { value: string; type: string } {
     const trimmed = expr.trim();
     if (!trimmed) return { value: 'nil', type: 'nil' };
@@ -16709,6 +16794,7 @@ export function bootStudioWasmUi(): void {
     if (exp) {
       const ptr = writeScratchString(trimmed);
       exp.rbx_studio_wasm_ui_event(26, 0, ptr);
+      wasmStateDirty = true;
     }
     return { value: '(evaluated)', type: 'expr' };
   }
@@ -17424,7 +17510,6 @@ export function bootStudioWasmUi(): void {
     viewportDirty = true;
     glViewport.markDirty();
   }, { passive: false });
-  canvas.addEventListener('pointermove', () => { viewportDirty = true; }, { passive: true });
   canvas.addEventListener('pointerup', () => { viewportDirty = true; }, { passive: true });
   canvas.addEventListener('wheel', () => { viewportDirty = true; glViewport.markDirty(); }, { passive: true });
   window.addEventListener('resize', () => { viewportDirty = true; glViewport.markDirty(); }, { passive: true });
@@ -17459,7 +17544,7 @@ export function bootStudioWasmUi(): void {
         const interpMoving = serverLive ? stepLivePlayerInterpolation(now) : false;
         if (viewportDirty || interpMoving || serverLive || glViewport.isAnimating()) {
           viewportDirty = false;
-          const st = syncState() || state;
+          const st = wasmStateDirty || serverLive ? syncState() || state : state;
           glViewport.render(buildRenderStateForViewport(st), selectedIds);
         }
       }
@@ -17753,6 +17838,7 @@ export function bootStudioWasmUi(): void {
       footerQueueOpen = false;
       renderFooterQueuePopup();
     }
+    accountMenuAnchor = 'top';
     dispatchEvent(2);
   });
   accountBtn.addEventListener('click', (ev) => {
@@ -17763,6 +17849,7 @@ export function bootStudioWasmUi(): void {
       footerQueueOpen = false;
       renderFooterQueuePopup();
     }
+    accountMenuAnchor = 'top';
     dispatchEvent(2);
   });
   collabBtn.addEventListener('click', () => {
@@ -18802,6 +18889,30 @@ export function bootStudioWasmUi(): void {
     const start = scriptTextareaEl.selectionStart ?? 0;
     const end = scriptTextareaEl.selectionEnd ?? start;
     const hasSel = end > start;
+    const val = scriptTextareaEl.value || '';
+    const totalLines = Math.max(1, val.split('\n').length);
+    const cursorLine = Math.max(1, Math.min(totalLines, val.slice(0, start).split('\n').length));
+    let clickedLine = cursorLine;
+    const targetEl = ev.target as HTMLElement | null;
+    if (targetEl && (targetEl === scriptTextareaEl || scriptGutterEl.contains(targetEl))) {
+      const gutterLineEl = targetEl.closest('[data-line]') as HTMLElement | null;
+      const explicitLine = gutterLineEl ? Number(gutterLineEl.dataset.line || 0) : 0;
+      if (explicitLine > 0 && Number.isFinite(explicitLine)) {
+        clickedLine = Math.max(1, Math.min(totalLines, explicitLine));
+      } else {
+        const refEl = targetEl === scriptTextareaEl ? scriptTextareaEl : scriptGutterEl;
+        const rect = refEl.getBoundingClientRect();
+        const cs = window.getComputedStyle(refEl);
+        const lineH = Math.max(12, parseFloat(cs.lineHeight) || 20);
+        const padTop = parseFloat(cs.paddingTop) || 0;
+        const relY = ev.clientY - rect.top - padTop + refEl.scrollTop;
+        clickedLine = Math.max(1, Math.min(totalLines, Math.floor(relY / lineH) + 1));
+      }
+    }
+    const activeTab = getActiveScriptTab();
+    const hasBreakpointAtLine = activeTab
+      ? debuggerBreakpoints.some((bp) => bp.scriptId === activeTab.id && bp.line === clickedLine)
+      : false;
     const applySourceEdit = (nextText: string, selStart?: number, selEnd?: number) => {
       scriptTextareaEl.value = nextText;
       if (selStart !== undefined) {
@@ -18816,6 +18927,8 @@ export function bootStudioWasmUi(): void {
         canRedo: true,
         hasSelection: hasSel,
         hasClipboard: true,
+        isEmpty: val.length === 0,
+        hasBreakpointAtLine,
         readOnly: scriptTextareaEl.readOnly,
       },
       {
@@ -18877,10 +18990,32 @@ export function bootStudioWasmUi(): void {
           }
         },
         onFind: () => {
-          dispatchEvent(14, 0, 'find_replace');
+          if (activeUtilityDock !== 'find_replace') toggleUtilityDock('find_replace');
+          const findInput = document.getElementById('st-fr-find') as HTMLInputElement | null;
+          if (findInput) {
+            if (hasSel) {
+              const selectedText = scriptTextareaEl.value.slice(start, end);
+              if (selectedText && !selectedText.includes('\n')) {
+                findInput.value = selectedText;
+                findInput.dispatchEvent(new Event('input', { bubbles: true }));
+              }
+            }
+            findInput.focus();
+            findInput.select();
+          }
         },
         onReplace: () => {
-          dispatchEvent(14, 0, 'find_replace');
+          if (activeUtilityDock !== 'find_replace') toggleUtilityDock('find_replace');
+          const repInput = document.getElementById('st-fr-rep') as HTMLInputElement | null;
+          if (repInput) {
+            repInput.focus();
+            repInput.select();
+          }
+        },
+        onToggleBreakpoint: () => {
+          if (!toggleActiveScriptBreakpoint(clickedLine)) {
+            toggleDebuggerDock('breakpoints');
+          }
         },
         onToggleComment: () => {
           const res = toggleLuauCommentSelection(scriptTextareaEl.value, start, end);
@@ -18894,6 +19029,14 @@ export function bootStudioWasmUi(): void {
         onFormatDocument: () => {
           const formatted = formatLuauDocument(scriptTextareaEl.value);
           applySourceEdit(formatted, start, start);
+        },
+        onExpandAllFolds: () => {
+          scriptEditorEl.dataset.folds = 'expanded';
+          logOutput('Script Editor: expanded all folds');
+        },
+        onCollapseAllFolds: () => {
+          scriptEditorEl.dataset.folds = 'collapsed';
+          logOutput('Script Editor: collapsed all folds');
         },
       },
     );
@@ -19693,6 +19836,7 @@ export function bootStudioWasmUi(): void {
     }
     if (authenticatedUserName) {
       exp.rbx_studio_wasm_set_user(writeScratchString(authenticatedUserName));
+      wasmStateDirty = true;
     }
     try {
       const gResp = await fetch('/v1/user/universes', { credentials: 'same-origin' });
@@ -19747,6 +19891,7 @@ export function bootStudioWasmUi(): void {
     exp = result.instance.exports as unknown as WasmExports;
     mem = exp.memory;
     exp.rbx_studio_wasm_init();
+    wasmStateDirty = true;
     bootMs = Math.round(performance.now() - t0);
     try {
       const storedTheme = window.localStorage.getItem('rbx-theme');

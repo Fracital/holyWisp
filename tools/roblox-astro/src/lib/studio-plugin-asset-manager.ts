@@ -275,11 +275,11 @@ function injectPluginStyles(): void {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 6px;
+  height: 34px;
+  padding: 0 8px;
   background: var(--st-docstrip-bg, #f2f2f2);
   border-bottom: 1px solid var(--st-dock-title-border, #cbcbce);
   flex-shrink: 0;
-  flex-wrap: wrap;
 }
 
 .st-am-icon-btn,
@@ -287,12 +287,12 @@ function injectPluginStyles(): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
   height: 24px;
-  padding: 0 7px;
-  border: 1px solid var(--st-input-border, #cfd0d4);
-  border-radius: 3px;
-  background: var(--st-input-bg, #ffffff);
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
   color: var(--st-fg, #1f1f1f);
   font-family: inherit;
   font-size: 11px;
@@ -301,32 +301,47 @@ function injectPluginStyles(): void {
   white-space: nowrap;
 }
 
+.st-am-btn {
+  border-color: var(--st-input-border, #cfd0d4);
+  background: var(--st-input-bg, #ffffff);
+}
+
 .st-am-icon-btn {
   width: 24px;
   padding: 0;
 }
 
+.st-am-icon-btn svg,
+.st-am-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
 .st-am-icon-btn:hover:not(:disabled),
 .st-am-btn:hover:not(:disabled) {
-  background: var(--st-btn-hover, #e5f1fb);
-  border-color: var(--st-accent, #2f6fbf);
+  background: var(--st-btn-hover, rgba(0, 0, 0, 0.06));
+}
+
+.st-am-btn:hover:not(:disabled) {
+  border-color: var(--st-accent, #335fff);
 }
 
 .st-am-icon-btn:disabled,
 .st-am-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   cursor: default;
 }
 
 .st-am-btn-primary {
-  background: var(--st-accent, #2f6fbf);
-  border-color: var(--st-accent, #2f6fbf);
+  background: var(--st-accent, #335fff);
+  border-color: var(--st-accent, #335fff);
   color: #ffffff;
 }
 
 .st-am-btn-primary:hover:not(:disabled) {
-  background: var(--st-accent-hover, #245ca3);
-  border-color: var(--st-accent-hover, #245ca3);
+  background: var(--st-accent-hover, #2851e0);
+  border-color: var(--st-accent-hover, #2851e0);
   color: #ffffff;
 }
 
@@ -342,22 +357,35 @@ function injectPluginStyles(): void {
 
 .st-am-icon-btn.is-active,
 .st-am-btn.is-active {
-  background: var(--st-btn-active-bg, #d6e6fa);
-  border-color: var(--st-btn-active-border, #2f6fbf);
-  color: var(--st-btn-active-fg, #183b6b);
+  background: var(--st-btn-active-bg, rgba(51, 95, 255, 0.14));
+  border-color: var(--st-btn-active-border, rgba(51, 95, 255, 0.35));
+  color: var(--st-btn-active-fg, var(--st-accent, #335fff));
+}
+
+.st-am-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--st-input-border, #cfd0d4);
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--st-input-bg, #ffffff);
+}
+
+.st-am-view-toggle .st-am-icon-btn {
+  width: 24px;
+  height: 22px;
+  border: none;
+  border-radius: 0;
 }
 
 .st-am-breadcrumbs {
   display: flex;
   align-items: center;
-  gap: 3px;
-  flex: 1 1 120px;
-  min-width: 80px;
+  gap: 2px;
+  flex: 1 1 80px;
+  min-width: 60px;
   height: 24px;
-  padding: 0 6px;
-  border: 1px solid var(--st-input-border, #cfd0d4);
-  border-radius: 3px;
-  background: var(--st-input-bg, #ffffff);
+  padding: 0 4px;
   overflow: hidden;
 }
 
@@ -366,18 +394,18 @@ function injectPluginStyles(): void {
   background: transparent;
   color: var(--st-fg, #1f1f1f);
   font-family: inherit;
-  font-size: 11px;
-  padding: 1px 3px;
-  border-radius: 2px;
+  font-size: 12px;
+  padding: 2px 5px;
+  border-radius: 4px;
   cursor: pointer;
-  max-width: 140px;
+  max-width: 160px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.st-am-crumb:hover {
-  background: var(--st-dock-row-hover, #e8f1fc);
+.st-am-crumb:hover:not(.is-current) {
+  background: var(--st-dock-row-hover, rgba(0, 0, 0, 0.06));
 }
 
 .st-am-crumb.is-current {
@@ -386,27 +414,56 @@ function injectPluginStyles(): void {
 }
 
 .st-am-crumb-sep {
+  display: inline-flex;
+  align-items: center;
   color: var(--st-muted, #61656b);
-  font-size: 11px;
+}
+
+.st-am-crumb-sep svg {
+  width: 12px;
+  height: 12px;
 }
 
 .st-am-searchbar {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 6px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
   background: var(--st-dock-bg, #ffffff);
   border-bottom: 1px solid var(--st-group-sep, #e3e3e3);
   flex-shrink: 0;
+}
+
+.st-am-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 90px;
+}
+
+.st-am-search-icon {
+  position: absolute;
+  left: 7px;
+  display: inline-flex;
+  align-items: center;
+  color: var(--st-muted, #61656b);
+  pointer-events: none;
+}
+
+.st-am-search-icon svg {
+  width: 13px;
+  height: 13px;
 }
 
 .st-am-search-input,
 .st-am-select,
 .st-am-text-input {
   height: 24px;
-  padding: 0 7px;
+  padding: 0 8px;
   border: 1px solid var(--st-input-border, #cfd0d4);
-  border-radius: 3px;
+  border-radius: 4px;
   background: var(--st-input-bg, #ffffff);
   color: var(--st-fg, #1f1f1f);
   font-family: inherit;
@@ -414,27 +471,111 @@ function injectPluginStyles(): void {
 }
 
 .st-am-search-input {
-  flex: 1 1 auto;
-  min-width: 90px;
+  width: 100%;
+  padding-left: 25px;
 }
 
 .st-am-search-input:focus,
 .st-am-select:focus,
 .st-am-text-input:focus {
-  border-color: var(--st-input-focus, var(--st-accent, #2f6fbf));
+  border-color: var(--st-input-focus, var(--st-accent, #335fff));
   outline: none;
+}
+
+.st-am-split {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.st-am-sidebar {
+  width: 176px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 6px;
+  border-right: 1px solid var(--st-group-sep, #e3e3e3);
+  background: var(--st-docstrip-bg, rgba(0, 0, 0, 0.02));
+  overflow-y: auto;
+}
+
+.st-am-sidebar-header {
+  padding: 2px 8px 5px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--st-muted, #61656b);
+}
+
+.st-am-sidebar-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--st-fg, #1f1f1f);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.st-am-sidebar-item:hover {
+  background: var(--st-dock-row-hover, rgba(0, 0, 0, 0.05));
+}
+
+.st-am-sidebar-item.is-active {
+  background: var(--st-btn-active-bg, rgba(51, 95, 255, 0.14));
+  color: var(--st-btn-active-fg, var(--st-accent, #335fff));
+  font-weight: 600;
+}
+
+.st-am-sidebar-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.st-am-sidebar-ico svg {
+  width: 15px;
+  height: 15px;
+}
+
+.st-am-sidebar-lbl {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-am-sidebar-count {
+  font-size: 10px;
+  color: var(--st-muted, #61656b);
+  font-variant-numeric: tabular-nums;
 }
 
 .st-am-body {
   flex: 1 1 auto;
+  min-width: 0;
   overflow: auto;
-  padding: 8px;
+  padding: 10px;
 }
 
 .st-am-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
 }
 
 .st-am-list {
@@ -448,36 +589,36 @@ function injectPluginStyles(): void {
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  gap: 5px;
-  padding: 8px 6px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
+  gap: 6px;
+  padding: 10px 8px;
+  border: 1px solid var(--st-group-sep, rgba(128, 128, 128, 0.18));
+  border-radius: 6px;
+  background: var(--st-dock-bg, transparent);
   color: var(--st-fg, #1f1f1f);
   text-align: center;
   cursor: pointer;
 }
 
 .st-am-tile:hover {
-  background: var(--st-dock-row-hover, #e8f1fc);
-  border-color: var(--st-accent-soft, rgba(47, 111, 191, 0.2));
+  background: var(--st-dock-row-hover, rgba(0, 0, 0, 0.04));
+  border-color: var(--st-input-border, rgba(128, 128, 128, 0.35));
 }
 
 .st-am-tile.is-selected {
-  background: var(--st-selection-fill, #d6e6fa);
-  border-color: var(--st-accent, #2f6fbf);
-  color: var(--st-selection-text, #183b6b);
+  background: var(--st-selection-fill, rgba(51, 95, 255, 0.12));
+  border-color: var(--st-accent, #335fff);
+  box-shadow: inset 0 0 0 0.5px var(--st-accent, #335fff);
+  color: var(--st-fg, #1f1f1f);
 }
 
 .st-am-tile-icon {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 48px;
-  height: 44px;
-  border-radius: 4px;
-  background: var(--st-docstrip-bg, #f2f2f2);
-  border: 1px solid var(--st-group-sep, #e3e3e3);
+  width: 56px;
+  height: 52px;
+  border-radius: 5px;
+  background: var(--st-docstrip-bg, rgba(128, 128, 128, 0.08));
   overflow: hidden;
 }
 
@@ -490,6 +631,7 @@ function injectPluginStyles(): void {
 .st-am-tile-name {
   width: 100%;
   font-size: 11px;
+  font-weight: 500;
   line-height: 1.25;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -503,27 +645,28 @@ function injectPluginStyles(): void {
 
 .st-am-row {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) auto;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
-  padding: 5px 8px;
+  height: 30px;
+  padding: 0 8px;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: 4px;
   cursor: pointer;
 }
 
 .st-am-row:nth-child(even) {
-  background: var(--st-dock-row-alt, #f7f7f7);
+  background: var(--st-dock-row-alt, rgba(128, 128, 128, 0.04));
 }
 
 .st-am-row:hover {
-  background: var(--st-dock-row-hover, #e8f1fc);
+  background: var(--st-dock-row-hover, rgba(0, 0, 0, 0.06));
 }
 
 .st-am-row.is-selected {
-  background: var(--st-selection-fill, #d6e6fa);
-  border-color: var(--st-accent, #2f6fbf);
-  color: var(--st-selection-text, #183b6b);
+  background: var(--st-selection-fill, rgba(51, 95, 255, 0.14));
+  border-color: var(--st-accent, #335fff);
+  color: var(--st-fg, #1f1f1f);
 }
 
 .st-am-row-main {
@@ -560,17 +703,103 @@ function injectPluginStyles(): void {
   color: var(--st-muted, #61656b);
 }
 
-.st-am-statusbar {
+.st-am-details {
+  width: 224px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--st-group-sep, #e3e3e3);
+  background: var(--st-dock-bg, #ffffff);
+  overflow-y: auto;
+}
+
+.st-am-details-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 8px 6px 10px;
+  border-bottom: 1px solid var(--st-group-sep, #e3e3e3);
+}
+
+.st-am-details-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-am-details-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 120px;
+  margin: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--st-group-sep, rgba(128, 128, 128, 0.2));
+  background: var(--st-docstrip-bg, rgba(128, 128, 128, 0.08));
+  overflow: hidden;
+}
+
+.st-am-details-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.st-am-details-thumb svg {
+  width: 40px;
+  height: 40px;
+}
+
+.st-am-details-actions {
+  display: flex;
+  gap: 6px;
+  padding: 0 10px 10px;
+}
+
+.st-am-details-actions .st-am-btn {
+  flex: 1 1 0;
+}
+
+.st-am-details-section {
+  padding: 8px 10px;
+  border-top: 1px solid var(--st-group-sep, #e3e3e3);
+}
+
+.st-am-details-section-title {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--st-muted, #61656b);
+  margin-bottom: 6px;
+}
+
+.st-am-details-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 3px 8px;
-  border-top: 1px solid var(--st-group-sep, #e3e3e3);
-  background: var(--st-status-bg, #f0f0f0);
+  padding: 3px 0;
+  font-size: 11px;
+}
+
+.st-am-details-key {
   color: var(--st-muted, #61656b);
-  font-size: 10px;
   flex-shrink: 0;
+}
+
+.st-am-details-val {
+  color: var(--st-fg, #1f1f1f);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .st-am-ctx-menu {
@@ -1129,6 +1358,31 @@ interface AssetManagerUiState {
   sortMode: AssetSortMode;
   query: string;
   selectedId: string | null;
+  sidebarOpen: boolean;
+}
+
+const AM_SVG = {
+  sidebar: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>',
+  back: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="10 3.5 5.5 8 10 12.5"/></svg>',
+  fwd: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 3.5 10.5 8 6 12.5"/></svg>',
+  crumbSep: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 4 10 8 6 12"/></svg>',
+  import: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2.5"/><polyline points="5 5.5 8 2.5 11 5.5"/><path d="M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/></svg>',
+  search: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.25"/><line x1="10.2" y1="10.2" x2="13.5" y2="13.5"/></svg>',
+  grid: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="2.5" y="2.5" width="4.2" height="4.2" rx="0.8"/><rect x="9.3" y="2.5" width="4.2" height="4.2" rx="0.8"/><rect x="2.5" y="9.3" width="4.2" height="4.2" rx="0.8"/><rect x="9.3" y="9.3" width="4.2" height="4.2" rx="0.8"/></svg>',
+  list: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="3" y1="4.2" x2="13" y2="4.2"/><line x1="3" y1="8" x2="13" y2="8"/><line x1="3" y1="11.8" x2="13" y2="11.8"/></svg>',
+  refresh: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.46-3.54L13 6"/><polyline points="13 2.5 13 6 9.5 6"/></svg>',
+  close: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>',
+  copy: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="5.5" y="5.5" width="7.5" height="8" rx="1"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/></svg>',
+  allAssets: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 4.5a1 1 0 0 1 1-1h3.2l1.2 1.5H13a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></svg>',
+};
+
+function formatAssetDate(ts: number): string {
+  if (!ts || !Number.isFinite(ts)) return '-';
+  try {
+    return new Date(ts).toISOString().slice(0, 10);
+  } catch {
+    return '-';
+  }
 }
 
 const amStateMap = new WeakMap<HTMLElement, AssetManagerUiState>();
@@ -1139,6 +1393,7 @@ export function renderAssetManagerView(container: HTMLElement | null, ctx: Studi
 
   let ui = amStateMap.get(container);
   if (!ui) {
+    const initialW = container.getBoundingClientRect().width || 0;
     ui = {
       currentFolder: null,
       history: [null],
@@ -1147,6 +1402,7 @@ export function renderAssetManagerView(container: HTMLElement | null, ctx: Studi
       sortMode: 'name-asc',
       query: '',
       selectedId: null,
+      sidebarOpen: initialW === 0 || initialW >= 480,
     };
     amStateMap.set(container, ui);
   }
@@ -1202,96 +1458,158 @@ export function renderAssetManagerView(container: HTMLElement | null, ctx: Studi
 
   const canBack = ui.historyIndex > 0;
   const canForward = ui.historyIndex < ui.history.length - 1;
+  const selectedEntry =
+    ui.selectedId !== null
+      ? visibleEntries.find((e) => entryKey(e) === ui!.selectedId) ||
+        allEntries.find((e) => entryKey(e) === ui!.selectedId) ||
+        null
+      : null;
+
+  const containerW = container.getBoundingClientRect().width || 0;
+  const showSidebar = ui.sidebarOpen && !(selectedEntry && containerW > 0 && containerW < 680);
 
   container.innerHTML = `
     <div class="st-am-root" data-am-root="1">
       <div class="st-am-topbar">
-        <button type="button" class="st-am-icon-btn" data-am-back="1" title="Go Back" aria-label="Back"${canBack ? '' : ' disabled'}>&lt;</button>
-        <button type="button" class="st-am-icon-btn" data-am-fwd="1" title="Go Forward" aria-label="Forward"${canForward ? '' : ' disabled'}>&gt;</button>
+        <button type="button" class="st-am-icon-btn${showSidebar ? ' is-active' : ''}" data-am-sidebar-toggle="1" title="Toggle Sidebar" aria-label="Toggle Sidebar">${AM_SVG.sidebar}</button>
+        <button type="button" class="st-am-icon-btn" data-am-back="1" title="Go Back" aria-label="Back"${canBack ? '' : ' disabled'}>${AM_SVG.back}</button>
+        <button type="button" class="st-am-icon-btn" data-am-fwd="1" title="Go Forward" aria-label="Forward"${canForward ? '' : ' disabled'}>${AM_SVG.fwd}</button>
         <div class="st-am-breadcrumbs" aria-label="Breadcrumbs">
           <button type="button" class="st-am-crumb${activeFolderDef ? '' : ' is-current'}" data-am-crumb="root">${escapeHtml(placeTitle)}</button>
           ${
             activeFolderDef
-              ? `<span class="st-am-crumb-sep">&gt;</span><span class="st-am-crumb is-current">${escapeHtml(activeFolderDef.label)}</span>`
+              ? `<span class="st-am-crumb-sep">${AM_SVG.crumbSep}</span><span class="st-am-crumb is-current">${escapeHtml(activeFolderDef.label)}</span>`
               : ''
           }
         </div>
-        <button type="button" class="st-am-btn st-am-btn-primary" data-am-bulk-import="1" title="Import">Bulk import</button>
-        <button type="button" class="st-am-icon-btn${ui.viewMode === 'grid' ? ' is-active' : ''}" data-am-view="grid" title="Grid View" aria-label="Grid View">G</button>
-        <button type="button" class="st-am-icon-btn${ui.viewMode === 'list' ? ' is-active' : ''}" data-am-view="list" title="List View" aria-label="List View">L</button>
-        <button type="button" class="st-am-icon-btn" data-am-refresh="1" title="Refresh" aria-label="Refresh">R</button>
+        <button type="button" class="st-am-btn" data-am-bulk-import="1" title="Import">${AM_SVG.import}<span>Import</span></button>
+        <div class="st-am-view-toggle" role="group" aria-label="View Mode">
+          <button type="button" class="st-am-icon-btn${ui.viewMode === 'grid' ? ' is-active' : ''}" data-am-view="grid" title="Grid View" aria-label="Grid View">${AM_SVG.grid}</button>
+          <button type="button" class="st-am-icon-btn${ui.viewMode === 'list' ? ' is-active' : ''}" data-am-view="list" title="List View" aria-label="List View">${AM_SVG.list}</button>
+        </div>
+        <button type="button" class="st-am-icon-btn" data-am-refresh="1" title="Refresh" aria-label="Refresh">${AM_SVG.refresh}</button>
       </div>
       <div class="st-am-searchbar">
-        <input type="search" class="st-am-search-input" data-am-search="1" placeholder="Filter Assets" value="${escapeHtml(ui.query)}" />
+        <div class="st-am-search-wrap">
+          <span class="st-am-search-icon" aria-hidden="true">${AM_SVG.search}</span>
+          <input type="search" class="st-am-search-input" data-am-search="1" placeholder="Search..." value="${escapeHtml(ui.query)}" />
+        </div>
         <select class="st-am-select" data-am-sort="1" title="Sorting Options">
-          <option value="name-asc"${ui.sortMode === 'name-asc' ? ' selected' : ''}>Name (Ascending)</option>
-          <option value="name-desc"${ui.sortMode === 'name-desc' ? ' selected' : ''}>Name (Descending)</option>
+          <option value="name-asc"${ui.sortMode === 'name-asc' ? ' selected' : ''}>Name (A-Z)</option>
+          <option value="name-desc"${ui.sortMode === 'name-desc' ? ' selected' : ''}>Name (Z-A)</option>
           <option value="recent-added"${ui.sortMode === 'recent-added' ? ' selected' : ''}>Recently Added</option>
           <option value="recent-used"${ui.sortMode === 'recent-used' ? ' selected' : ''}>Recently Used</option>
         </select>
       </div>
-      <div class="st-am-body" data-am-body="1">
+      <div class="st-am-split">
         ${
-          ui.currentFolder === null
-            ? visibleFolders.length
-              ? `<div class="${ui.viewMode === 'grid' ? 'st-am-grid' : 'st-am-list'}">
-                  ${visibleFolders
-                    .map((folder) => {
-                      const count = folderCount(folder.key);
-                      if (ui!.viewMode === 'grid') {
-                        return `<div class="st-am-tile" data-am-folder="${folder.key}" tabindex="0">
-                          <div class="st-am-tile-icon">${folderIconSvg(folder.key)}</div>
-                          <div class="st-am-tile-name">${escapeHtml(folder.label)}</div>
-                          <div class="st-am-tile-meta">${count}</div>
-                        </div>`;
-                      }
-                      return `<div class="st-am-row" data-am-folder="${folder.key}" tabindex="0">
-                        <span>${folderIconSvg(folder.key)}</span>
-                        <div class="st-am-row-main">
-                          <div class="st-am-row-name">${escapeHtml(folder.label)}</div>
-                          <div class="st-am-row-sub">${count} item${count === 1 ? '' : 's'}</div>
-                        </div>
-                        <span class="st-am-tile-meta">&gt;</span>
-                      </div>`;
-                    })
-                    .join('')}
-                </div>`
-              : `<div class="st-am-empty">No results found</div>`
-            : visibleEntries.length
-              ? `<div class="${ui.viewMode === 'grid' ? 'st-am-grid' : 'st-am-list'}">
-                  ${visibleEntries
-                    .map((entry) => {
-                      const key = entryKey(entry);
-                      const sel = ui!.selectedId === key ? ' is-selected' : '';
-                      const thumb = entry.dataUrl
-                        ? `<img src="${escapeHtml(entry.dataUrl)}" alt="${escapeHtml(entry.name)}" />`
-                        : assetIconSvg(entry.folder);
-                      if (ui!.viewMode === 'grid') {
-                        return `<div class="st-am-tile${sel}" data-am-entry="${escapeHtml(key)}" tabindex="0">
-                          <div class="st-am-tile-icon">${thumb}</div>
-                          <div class="st-am-tile-name" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</div>
-                          <div class="st-am-tile-meta">${escapeHtml(entry.className)}</div>
-                        </div>`;
-                      }
-                      return `<div class="st-am-row${sel}" data-am-entry="${escapeHtml(key)}" tabindex="0">
-                        <span>${assetIconSvg(entry.folder)}</span>
-                        <div class="st-am-row-main">
-                          <div class="st-am-row-name">${escapeHtml(entry.name)}</div>
-                          <div class="st-am-row-sub">${escapeHtml(entry.className)} | ID: ${escapeHtml(entry.assetId)}</div>
-                        </div>
-                        <span class="st-am-tile-meta">${escapeHtml(entry.source)}</span>
-                      </div>`;
-                    })
-                    .join('')}
-                </div>`
-              : `<div class="st-am-empty">
-                  <div>${escapeHtml(queryLower ? 'No results found' : activeFolderDef?.emptyLabel || 'No results found')}</div>
-                </div>`
+          showSidebar
+            ? `<nav class="st-am-sidebar" aria-label="Asset folders">
+                <div class="st-am-sidebar-header">This Experience</div>
+                <button type="button" class="st-am-sidebar-item${ui.currentFolder === null ? ' is-active' : ''}" data-am-sidebar-folder="">
+                  <span class="st-am-sidebar-ico">${AM_SVG.allAssets}</span>
+                  <span class="st-am-sidebar-lbl">All Assets</span>
+                  <span class="st-am-sidebar-count">${allEntries.length}</span>
+                </button>
+                ${ASSET_FOLDERS.map((folder) => {
+                  const count = folderCount(folder.key);
+                  const active = ui!.currentFolder === folder.key ? ' is-active' : '';
+                  return `<button type="button" class="st-am-sidebar-item${active}" data-am-sidebar-folder="${folder.key}">
+                    <span class="st-am-sidebar-ico">${folderIconSvg(folder.key)}</span>
+                    <span class="st-am-sidebar-lbl">${escapeHtml(folder.label)}</span>
+                    <span class="st-am-sidebar-count">${count}</span>
+                  </button>`;
+                }).join('')}
+              </nav>`
+            : ''
         }
-      </div>
-      <div class="st-am-statusbar">
-        <span>${activeFolderDef ? `${visibleEntries.length} ${activeFolderDef.label}` : `${allEntries.length} assets in ${placeTitle}`}</span>
-        <span>${activeFolderDef ? activeFolderDef.singularLabel : 'Asset Manager'}</span>
+        <div class="st-am-body" data-am-body="1">
+          ${
+            ui.currentFolder === null
+              ? visibleFolders.length
+                ? `<div class="${ui.viewMode === 'grid' ? 'st-am-grid' : 'st-am-list'}">
+                    ${visibleFolders
+                      .map((folder) => {
+                        const count = folderCount(folder.key);
+                        if (ui!.viewMode === 'grid') {
+                          return `<div class="st-am-tile" data-am-folder="${folder.key}" tabindex="0">
+                            <div class="st-am-tile-icon">${folderIconSvg(folder.key)}</div>
+                            <div class="st-am-tile-name">${escapeHtml(folder.label)}</div>
+                            <div class="st-am-tile-meta">${count}</div>
+                          </div>`;
+                        }
+                        return `<div class="st-am-row" data-am-folder="${folder.key}" tabindex="0">
+                          <span>${folderIconSvg(folder.key)}</span>
+                          <div class="st-am-row-main">
+                            <div class="st-am-row-name">${escapeHtml(folder.label)}</div>
+                            <div class="st-am-row-sub">${count} item${count === 1 ? '' : 's'}</div>
+                          </div>
+                          <span class="st-am-crumb-sep">${AM_SVG.crumbSep}</span>
+                        </div>`;
+                      })
+                      .join('')}
+                  </div>`
+                : `<div class="st-am-empty">No results found</div>`
+              : visibleEntries.length
+                ? `<div class="${ui.viewMode === 'grid' ? 'st-am-grid' : 'st-am-list'}">
+                    ${visibleEntries
+                      .map((entry) => {
+                        const key = entryKey(entry);
+                        const sel = ui!.selectedId === key ? ' is-selected' : '';
+                        const thumb = entry.dataUrl
+                          ? `<img src="${escapeHtml(entry.dataUrl)}" alt="${escapeHtml(entry.name)}" />`
+                          : assetIconSvg(entry.folder);
+                        if (ui!.viewMode === 'grid') {
+                          return `<div class="st-am-tile${sel}" data-am-entry="${escapeHtml(key)}" tabindex="0">
+                            <div class="st-am-tile-icon">${thumb}</div>
+                            <div class="st-am-tile-name" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</div>
+                            <div class="st-am-tile-meta">${escapeHtml(entry.className)}</div>
+                          </div>`;
+                        }
+                        return `<div class="st-am-row${sel}" data-am-entry="${escapeHtml(key)}" tabindex="0">
+                          <span>${assetIconSvg(entry.folder)}</span>
+                          <div class="st-am-row-main">
+                            <div class="st-am-row-name">${escapeHtml(entry.name)}</div>
+                            <div class="st-am-row-sub">${escapeHtml(entry.className)} | ID: ${escapeHtml(entry.assetId)}</div>
+                          </div>
+                          <span class="st-am-tile-meta">${escapeHtml(entry.source)}</span>
+                        </div>`;
+                      })
+                      .join('')}
+                  </div>`
+                : `<div class="st-am-empty">
+                    <div>${escapeHtml(queryLower ? 'No results found' : activeFolderDef?.emptyLabel || 'No results found')}</div>
+                  </div>`
+          }
+        </div>
+        ${
+          selectedEntry
+            ? `<aside class="st-am-details" data-am-details="1" aria-label="Asset Details">
+                <div class="st-am-details-header">
+                  <div class="st-am-details-title" title="${escapeHtml(selectedEntry.name)}">${escapeHtml(selectedEntry.name)}</div>
+                  <button type="button" class="st-am-icon-btn" data-am-details-close="1" title="Close" aria-label="Close Details">${AM_SVG.close}</button>
+                </div>
+                <div class="st-am-details-thumb">
+                  ${
+                    selectedEntry.dataUrl
+                      ? `<img src="${escapeHtml(selectedEntry.dataUrl)}" alt="${escapeHtml(selectedEntry.name)}" />`
+                      : assetIconSvg(selectedEntry.folder)
+                  }
+                </div>
+                <div class="st-am-details-actions">
+                  <button type="button" class="st-am-btn st-am-btn-primary" data-am-details-primary="1">${selectedEntry.folder === 'places' ? 'Open Place' : 'Insert'}</button>
+                  <button type="button" class="st-am-btn" data-am-details-copy-uri="1" title="Copy rbxassetid URI">${AM_SVG.copy}<span>Copy URI</span></button>
+                </div>
+                <div class="st-am-details-section">
+                  <div class="st-am-details-section-title">Details</div>
+                  <div class="st-am-details-row"><span class="st-am-details-key">Asset Type</span><span class="st-am-details-val">${escapeHtml(selectedEntry.className)}</span></div>
+                  <div class="st-am-details-row"><span class="st-am-details-key">Asset ID</span><span class="st-am-details-val">${escapeHtml(selectedEntry.assetId || String(selectedEntry.id))}</span></div>
+                  <div class="st-am-details-row"><span class="st-am-details-key">Source</span><span class="st-am-details-val">${escapeHtml(selectedEntry.source)}</span></div>
+                  <div class="st-am-details-row"><span class="st-am-details-key">Added</span><span class="st-am-details-val">${formatAssetDate(selectedEntry.addedAt)}</span></div>
+                </div>
+              </aside>`
+            : ''
+        }
       </div>
     </div>
   `;
@@ -1364,6 +1682,35 @@ export function renderAssetManagerView(container: HTMLElement | null, ctx: Studi
       true,
     );
   };
+
+  container.querySelector('[data-am-sidebar-toggle]')?.addEventListener('click', () => {
+    ui!.sidebarOpen = !ui!.sidebarOpen;
+    renderAssetManagerView(container, ctx);
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-am-sidebar-folder]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const raw = btn.dataset.amSidebarFolder || '';
+      navigateTo(raw ? (raw as AssetFolderKey) : null);
+    });
+  });
+
+  if (selectedEntry) {
+    container.querySelector('[data-am-details-close]')?.addEventListener('click', () => {
+      ui!.selectedId = null;
+      renderAssetManagerView(container, ctx);
+    });
+    container.querySelector('[data-am-details-primary]')?.addEventListener('click', () => {
+      if (selectedEntry.folder === 'places') handleOpenPlace(selectedEntry);
+      else handleInsert(selectedEntry);
+    });
+    container.querySelector('[data-am-details-copy-uri]')?.addEventListener('click', () => {
+      const uri = `rbxassetid://${selectedEntry.assetId || String(selectedEntry.id)}`;
+      copyTextToClipboard(uri, (ok) => {
+        logPlugin(ctx, ok ? `Asset Manager: Copied ${uri}` : `Asset Manager: ${uri}`);
+      });
+    });
+  }
 
   container.querySelector('[data-am-back]')?.addEventListener('click', () => {
     if (ui!.historyIndex > 0) {
@@ -1501,9 +1848,9 @@ export function renderAssetManagerView(container: HTMLElement | null, ctx: Studi
     if (!entry) return;
 
     el.addEventListener('click', () => {
+      if (ui!.selectedId === key) return;
       ui!.selectedId = key;
-      container.querySelectorAll('.is-selected').forEach((n) => n.classList.remove('is-selected'));
-      el.classList.add('is-selected');
+      renderAssetManagerView(container, ctx);
     });
 
     el.addEventListener('dblclick', () => {
@@ -1513,11 +1860,22 @@ export function renderAssetManagerView(container: HTMLElement | null, ctx: Studi
 
     el.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
-      ui!.selectedId = key;
-      container.querySelectorAll('.is-selected').forEach((n) => n.classList.remove('is-selected'));
-      el.classList.add('is-selected');
+      if (ui!.selectedId !== key) {
+        ui!.selectedId = key;
+        container.querySelectorAll('.is-selected').forEach((n) => n.classList.remove('is-selected'));
+        el.classList.add('is-selected');
+      }
+      const uri = `rbxassetid://${entry.assetId || String(entry.id)}`;
       showContextMenu(ev.clientX, ev.clientY, [
         { label: 'Insert', onClick: () => handleInsert(entry) },
+        {
+          label: 'Copy URI',
+          onClick: () => {
+            copyTextToClipboard(uri, (ok) => {
+              logPlugin(ctx, ok ? `Asset Manager: Copied ${uri}` : `Asset Manager: ${uri}`);
+            });
+          },
+        },
         { label: 'Copy ID to Clipboard', onClick: () => handleCopyId(entry) },
         { label: 'Rename', onClick: () => handleRename(entry) },
         {

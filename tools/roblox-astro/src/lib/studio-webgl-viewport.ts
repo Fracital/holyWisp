@@ -2095,14 +2095,22 @@ export function createStudioWebGLViewport(
       antialias: true,
       alpha: false,
       depth: true,
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
+      desynchronized: true,
+      powerPreference: 'high-performance',
+    }) ||
+    canvas.getContext('webgl2', {
+      antialias: true,
+      alpha: false,
+      depth: true,
+      preserveDrawingBuffer: false,
       powerPreference: 'high-performance',
     }) ||
     canvas.getContext('webgl2', {
       antialias: false,
       alpha: false,
       depth: true,
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
     }) ||
     canvas.getContext('webgl2');
 
@@ -2303,44 +2311,48 @@ export function createStudioWebGLViewport(
   // Dynamic screen-space overlay quad/border buffer for drag-select rectangle
   const overlayVao = gl.createVertexArray()!;
   const overlayVbo = gl.createBuffer()!;
+  const rectVertsBuf = new Float32Array(8);
   gl.bindVertexArray(overlayVao);
   gl.bindBuffer(gl.ARRAY_BUFFER, overlayVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, rectVertsBuf.byteLength, gl.DYNAMIC_DRAW);
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
   gl.bindVertexArray(null);
-  const rectVertsBuf = new Float32Array(8);
 
   // Reusable screen-space billboard quad for Studio 0.578 PivotRing (32x32 CSS px)
   const pivotVao = gl.createVertexArray()!;
   const pivotVbo = gl.createBuffer()!;
+  const pivotVertsBuf = new Float32Array(24);
   gl.bindVertexArray(pivotVao);
   gl.bindBuffer(gl.ARRAY_BUFFER, pivotVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, pivotVertsBuf.byteLength, gl.DYNAMIC_DRAW);
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
   gl.enableVertexAttribArray(1);
   gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
   gl.bindVertexArray(null);
-  const pivotVertsBuf = new Float32Array(24);
 
   // Preallocated radial tick marks buffer for active Rotate ring (24 ticks * 2 verts * 3 floats)
   const rotateTicksVao = gl.createVertexArray()!;
   const rotateTicksVbo = gl.createBuffer()!;
+  const rotateTicksBuf = new Float32Array(24 * 2 * 3);
   gl.bindVertexArray(rotateTicksVao);
   gl.bindBuffer(gl.ARRAY_BUFFER, rotateTicksVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, rotateTicksBuf.byteLength, gl.DYNAMIC_DRAW);
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
   gl.bindVertexArray(null);
-  const rotateTicksBuf = new Float32Array(24 * 2 * 3);
 
   // Subtle 3D local-space indicator tripod buffer (3 axes * 2 verts * 3 floats)
   const localCrossVao = gl.createVertexArray()!;
   const localCrossVbo = gl.createBuffer()!;
+  const localCrossBuf = new Float32Array(6);
   gl.bindVertexArray(localCrossVao);
   gl.bindBuffer(gl.ARRAY_BUFFER, localCrossVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, localCrossBuf.byteLength, gl.DYNAMIC_DRAW);
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
   gl.bindVertexArray(null);
-  const localCrossBuf = new Float32Array(6);
 
   // ViewSelector orientation cube constants and face meshes (6 separate quads)
   const VIEW_SEL_SIZE_CSS = 64;
@@ -2492,6 +2504,18 @@ export function createStudioWebGLViewport(
   let shadowTex: WebGLTexture | null = gl.createTexture();
   let shadowFbo: WebGLFramebuffer | null = gl.createFramebuffer();
   let shadowReady = false;
+  let shadowDirty = true;
+  let shadowValid = false;
+  let lastShadowLightVP = mat4Identity();
+  let lastShadowSunX = NaN;
+  let lastShadowSunY = NaN;
+  let lastShadowSunZ = NaN;
+  let lastShadowH1 = 0;
+  let lastShadowH2 = 0;
+  let lastShadowCasterCount = -1;
+  let lastShadowTerrainEngine: StudioTerrainEngine | null = null;
+  let lastShadowTerrainVersion = -1;
+  let lastShadowFocus: Vec3 | null = null;
   if (shadowTex && shadowFbo) {
     gl.bindTexture(gl.TEXTURE_2D, shadowTex);
     gl.texImage2D(
@@ -3563,6 +3587,7 @@ export function createStudioWebGLViewport(
     customPartBuffers.clear();
     partMeshes.clear();
     partRotations.clear();
+    shadowDirty = true;
     markDirty();
     repaint?.();
   };
@@ -3836,6 +3861,7 @@ export function createStudioWebGLViewport(
       bounds: null,
       tex: null,
     });
+    shadowDirty = true;
     markDirty();
     repaint?.();
   };
@@ -5774,6 +5800,8 @@ export function createStudioWebGLViewport(
     ev.preventDefault();
   };
   const onContextRestored = () => {
+    shadowDirty = true;
+    sizeDirty = true;
     markDirty();
   };
   canvas.addEventListener('click', onClick);
@@ -5781,11 +5809,53 @@ export function createStudioWebGLViewport(
   canvas.addEventListener('webglcontextlost', onContextLost);
   canvas.addEventListener('webglcontextrestored', onContextRestored);
 
+  let sizeDirty = true;
+  let cachedCssWidth = 0;
+  let cachedCssHeight = 0;
+  let cachedCanvasLeft = 0;
+  let cachedCanvasTop = 0;
+  let cachedCanvasWidth = 0;
+  let cachedCanvasHeight = 0;
+  let cachedDpr = Math.min(2, window.devicePixelRatio || 1);
+
+  const refreshCachedLayout = () => {
+    const parentRect = canvas.parentElement?.getBoundingClientRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    const containerRect = parentRect || canvasRect;
+    cachedCssWidth = containerRect.width;
+    cachedCssHeight = containerRect.height;
+    cachedCanvasLeft = canvasRect.left;
+    cachedCanvasTop = canvasRect.top;
+    cachedCanvasWidth = canvasRect.width;
+    cachedCanvasHeight = canvasRect.height;
+    cachedDpr = Math.min(2, window.devicePixelRatio || 1);
+    sizeDirty = false;
+  };
+
+  const onWindowResize = () => {
+    sizeDirty = true;
+    markDirty();
+  };
+  window.addEventListener('resize', onWindowResize);
+  let resizeObserver: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(() => {
+      sizeDirty = true;
+      markDirty();
+    });
+    resizeObserver.observe(canvas);
+    if (canvas.parentElement) {
+      resizeObserver.observe(canvas.parentElement);
+    }
+  }
+
   const syncSize = () => {
-    const rect = canvas.parentElement?.getBoundingClientRect() || canvas.getBoundingClientRect();
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const w = Math.max(1, Math.round(rect.width * dpr));
-    const h = Math.max(1, Math.round(rect.height * dpr));
+    if (sizeDirty || dpr !== cachedDpr || cachedCssWidth <= 0 || cachedCssHeight <= 0) {
+      refreshCachedLayout();
+    }
+    const w = Math.max(1, Math.round(cachedCssWidth * cachedDpr));
+    const h = Math.max(1, Math.round(cachedCssHeight * cachedDpr));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
@@ -5837,9 +5907,8 @@ export function createStudioWebGLViewport(
       }
     }
 
-    const containerRect = canvas.parentElement?.getBoundingClientRect() || canvas.getBoundingClientRect();
     const { w, h } = syncSize();
-    if (containerRect.width < 2 || containerRect.height < 2 || w < 2 || h < 2) {
+    if (cachedCssWidth < 2 || cachedCssHeight < 2 || w < 2 || h < 2) {
       dirty = true;
       return;
     }
@@ -5923,6 +5992,7 @@ export function createStudioWebGLViewport(
     }
 
     // 0. Directional Sun Shadow Pass (2048x2048, depth-only, 3x3 PCF sampled in main pass)
+    // Cached separately from camera dirty state: skipped when only the camera orbited/panned/zoomed.
     const sunDirRaw = norm3({ x: lu.uSunDir[0], y: lu.uSunDir[1], z: lu.uSunDir[2] });
     const shadowsEnabled =
       lightingFx.lighting.globalShadows &&
@@ -5930,92 +6000,152 @@ export function createStudioWebGLViewport(
       Boolean(shadowFbo && shadowTex) &&
       lu.uDayFactor > 0.02 &&
       sunDirRaw.y > 0.02;
-    let lightVP = mat4Identity();
+    let lightVP = lastShadowLightVP;
     if (shadowsEnabled && shadowFbo) {
-      const shadowExtent = 96;
-      const focusCenter = add3(eye, scale3(basis.forward, 32));
-      const snapStep = (shadowExtent * 2) / SHADOW_MAP_SIZE;
-      const snappedFocus: Vec3 = {
-        x: Math.round(focusCenter.x / snapStep) * snapStep,
-        y: Math.round(focusCenter.y / snapStep) * snapStep,
-        z: Math.round(focusCenter.z / snapStep) * snapStep,
-      };
-      const lightEye = add3(snappedFocus, scale3(sunDirRaw, 140));
-      const lightUp = Math.abs(sunDirRaw.y) > 0.96 ? { x: 0, y: 0, z: 1 } : { x: 0, y: 1, z: 0 };
-      const lightView = mat4LookAt(lightEye, snappedFocus, lightUp);
-      const lightProj = mat4Ortho(-shadowExtent, shadowExtent, -shadowExtent, shadowExtent, 1, 360);
-      lightVP = mat4Multiply(lightProj, lightView);
-
-      gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
-      gl.viewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
-      gl.colorMask(false, false, false, false);
-      gl.depthMask(true);
-      gl.enable(gl.DEPTH_TEST);
-      gl.enable(gl.POLYGON_OFFSET_FILL);
-      gl.polygonOffset(1.8, 2.5);
-      gl.clear(gl.DEPTH_BUFFER_BIT);
-
-      gl.useProgram(shadowProg);
-      gl.uniformMatrix4fv(uShadow.lightVP, false, lightVP);
-
-      for (const p of renderList) {
+      let sh1 = 2166136261 | 0;
+      let sh2 = 0x811c9dc5 | 0;
+      let casterCount = 0;
+      for (let i = 0; i < renderList.length; i++) {
+        const p = renderList[i];
         if ((p.transparency || 0) > 0.5) continue;
         const custom = partMeshes.get(p.id);
         if (custom && !custom.mesh && custom.hideUntilLoaded) continue;
-        const rot = partRotations.get(p.id) || [0, 0, 0];
-        if (custom?.mesh) {
-          let sx = custom.scale[0];
-          let sy = custom.scale[1];
-          let sz = custom.scale[2];
-          let tx = p.x;
-          let ty = p.y;
-          let tz = p.z;
-          if (custom.fitToPartSize && custom.bounds) {
-            const b = custom.bounds;
-            sx = p.sx / Math.max(1e-4, b.maxX - b.minX);
-            sy = p.sy / Math.max(1e-4, b.maxY - b.minY);
-            sz = p.sz / Math.max(1e-4, b.maxZ - b.minZ);
-            const cx = (b.minX + b.maxX) * 0.5;
-            const cy = (b.minY + b.maxY) * 0.5;
-            const cz = (b.minZ + b.maxZ) * 0.5;
-            const centerOff = rotateVecByEuler({ x: cx * sx, y: cy * sy, z: cz * sz }, rot[0], rot[1], rot[2]);
-            tx -= centerOff.x;
-            ty -= centerOff.y;
-            tz -= centerOff.z;
+        const rot = partRotations.get(p.id);
+        const shapeCode = p.className === 'WedgePart' ? 1 : (p.className === 'Sphere' || p.className === 'Ball') ? 2 : (p.className === 'Cylinder' || p.className === 'CylinderPart') ? 3 : 0;
+        const meshTag = custom?.mesh ? custom.mesh.count : 0;
+        sh1 = Math.imul(sh1 ^ p.id, 16777619);
+        sh1 = Math.imul(sh1 ^ Math.round(p.x * 1000), 16777619);
+        sh1 = Math.imul(sh1 ^ Math.round(p.y * 1000), 16777619);
+        sh1 = Math.imul(sh1 ^ Math.round(p.z * 1000), 16777619);
+        sh1 = Math.imul(sh1 ^ Math.round(p.sx * 1000), 16777619);
+        sh1 = Math.imul(sh1 ^ Math.round(p.sy * 1000), 16777619);
+        sh1 = Math.imul(sh1 ^ Math.round(p.sz * 1000), 16777619);
+        sh2 = Math.imul(sh2 ^ shapeCode, 16777619);
+        sh2 = Math.imul(sh2 ^ meshTag, 16777619);
+        if (rot) {
+          sh2 = Math.imul(sh2 ^ Math.round(rot[0] * 1000), 16777619);
+          sh2 = Math.imul(sh2 ^ Math.round(rot[1] * 1000), 16777619);
+          sh2 = Math.imul(sh2 ^ Math.round(rot[2] * 1000), 16777619);
+        }
+        casterCount++;
+      }
+
+      const sunChanged =
+        !Number.isFinite(lastShadowSunX) ||
+        Math.abs(sunDirRaw.x - lastShadowSunX) > 1e-4 ||
+        Math.abs(sunDirRaw.y - lastShadowSunY) > 1e-4 ||
+        Math.abs(sunDirRaw.z - lastShadowSunZ) > 1e-4;
+      const curTerrainVer = terrainEngine?.hasTerrain ? terrainEngine.version : -1;
+      const terrainChanged =
+        lastShadowTerrainEngine !== (terrainEngine?.hasTerrain ? terrainEngine : null) ||
+        lastShadowTerrainVersion !== curTerrainVer;
+      const sceneChanged =
+        sh1 !== lastShadowH1 ||
+        sh2 !== lastShadowH2 ||
+        casterCount !== lastShadowCasterCount;
+
+      if (!shadowValid || shadowDirty || sunChanged || terrainChanged || sceneChanged || !lastShadowFocus) {
+        const shadowExtent = 96;
+        const snapStep = (shadowExtent * 2) / SHADOW_MAP_SIZE;
+        const focusAnchor = lastShadowFocus ?? add3(eye, scale3(basis.forward, 32));
+        const snappedFocus: Vec3 = {
+          x: Math.round(focusAnchor.x / snapStep) * snapStep,
+          y: Math.round(focusAnchor.y / snapStep) * snapStep,
+          z: Math.round(focusAnchor.z / snapStep) * snapStep,
+        };
+        const lightEye = add3(snappedFocus, scale3(sunDirRaw, 140));
+        const lightUp = Math.abs(sunDirRaw.y) > 0.96 ? { x: 0, y: 0, z: 1 } : { x: 0, y: 1, z: 0 };
+        const lightView = mat4LookAt(lightEye, snappedFocus, lightUp);
+        const lightProj = mat4Ortho(-shadowExtent, shadowExtent, -shadowExtent, shadowExtent, 1, 360);
+        lightVP = mat4Multiply(lightProj, lightView);
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
+        gl.viewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+        gl.colorMask(false, false, false, false);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(1.8, 2.5);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+
+        gl.useProgram(shadowProg);
+        gl.uniformMatrix4fv(uShadow.lightVP, false, lightVP);
+
+        for (const p of renderList) {
+          if ((p.transparency || 0) > 0.5) continue;
+          const custom = partMeshes.get(p.id);
+          if (custom && !custom.mesh && custom.hideUntilLoaded) continue;
+          const rot = partRotations.get(p.id) || [0, 0, 0];
+          if (custom?.mesh) {
+            let sx = custom.scale[0];
+            let sy = custom.scale[1];
+            let sz = custom.scale[2];
+            let tx = p.x;
+            let ty = p.y;
+            let tz = p.z;
+            if (custom.fitToPartSize && custom.bounds) {
+              const b = custom.bounds;
+              sx = p.sx / Math.max(1e-4, b.maxX - b.minX);
+              sy = p.sy / Math.max(1e-4, b.maxY - b.minY);
+              sz = p.sz / Math.max(1e-4, b.maxZ - b.minZ);
+              const cx = (b.minX + b.maxX) * 0.5;
+              const cy = (b.minY + b.maxY) * 0.5;
+              const cz = (b.minZ + b.maxZ) * 0.5;
+              const centerOff = rotateVecByEuler({ x: cx * sx, y: cy * sy, z: cz * sz }, rot[0], rot[1], rot[2]);
+              tx -= centerOff.x;
+              ty -= centerOff.y;
+              tz -= centerOff.z;
+            }
+            const model = mat4FromTRSEuler(tx, ty, tz, rot[0], rot[1], rot[2], sx, sy, sz);
+            gl.uniformMatrix4fv(uShadow.model, false, model);
+            gl.disable(gl.CULL_FACE);
+            gl.bindVertexArray(custom.mesh.vao);
+            gl.drawArrays(custom.mesh.mode, 0, custom.mesh.count);
+            gl.enable(gl.CULL_FACE);
+            draws++;
+            continue;
           }
-          const model = mat4FromTRSEuler(tx, ty, tz, rot[0], rot[1], rot[2], sx, sy, sz);
+          const model = mat4FromTRSEuler(p.x, p.y, p.z, rot[0], rot[1], rot[2], p.sx, p.sy, p.sz);
           gl.uniformMatrix4fv(uShadow.model, false, model);
+          let mesh = boxMesh;
+          if (p.className === 'WedgePart') mesh = wedgeMesh;
+          else if (p.className === 'Sphere' || p.className === 'Ball') mesh = sphereMesh;
+          else if (p.className === 'Cylinder' || p.className === 'CylinderPart') mesh = cylMesh;
+          gl.bindVertexArray(mesh.vao);
+          gl.drawArrays(mesh.mode, 0, mesh.count);
+          draws++;
+        }
+
+        if (terrainEngine?.hasTerrain && terrainVertexCount > 0) {
+          gl.uniformMatrix4fv(uShadow.model, false, mat4Identity());
           gl.disable(gl.CULL_FACE);
-          gl.bindVertexArray(custom.mesh.vao);
-          gl.drawArrays(custom.mesh.mode, 0, custom.mesh.count);
+          gl.bindVertexArray(terrainVao);
+          gl.drawArrays(gl.TRIANGLES, 0, terrainVertexCount);
           gl.enable(gl.CULL_FACE);
           draws++;
-          continue;
         }
-        const model = mat4FromTRSEuler(p.x, p.y, p.z, rot[0], rot[1], rot[2], p.sx, p.sy, p.sz);
-        gl.uniformMatrix4fv(uShadow.model, false, model);
-        let mesh = boxMesh;
-        if (p.className === 'WedgePart') mesh = wedgeMesh;
-        else if (p.className === 'Sphere' || p.className === 'Ball') mesh = sphereMesh;
-        else if (p.className === 'Cylinder' || p.className === 'CylinderPart') mesh = cylMesh;
-        gl.bindVertexArray(mesh.vao);
-        gl.drawArrays(mesh.mode, 0, mesh.count);
-        draws++;
-      }
 
-      if (terrainEngine?.hasTerrain && terrainVertexCount > 0) {
-        gl.uniformMatrix4fv(uShadow.model, false, mat4Identity());
-        gl.disable(gl.CULL_FACE);
-        gl.bindVertexArray(terrainVao);
-        gl.drawArrays(gl.TRIANGLES, 0, terrainVertexCount);
-        gl.enable(gl.CULL_FACE);
-        draws++;
-      }
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+        gl.colorMask(true, true, true, true);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, w, h);
 
-      gl.disable(gl.POLYGON_OFFSET_FILL);
-      gl.colorMask(true, true, true, true);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, w, h);
+        lastShadowLightVP = lightVP;
+        lastShadowSunX = sunDirRaw.x;
+        lastShadowSunY = sunDirRaw.y;
+        lastShadowSunZ = sunDirRaw.z;
+        lastShadowH1 = sh1;
+        lastShadowH2 = sh2;
+        lastShadowCasterCount = casterCount;
+        lastShadowTerrainEngine = terrainEngine?.hasTerrain ? terrainEngine : null;
+        lastShadowTerrainVersion = curTerrainVer;
+        lastShadowFocus = snappedFocus;
+        shadowValid = true;
+        shadowDirty = false;
+      }
+    } else {
+      shadowValid = false;
+      lightVP = mat4Identity();
     }
 
     const isDarkTheme = st.theme === 'dark';
@@ -6874,15 +7004,14 @@ export function createStudioWebGLViewport(
     // 3b. Drag-select (rubber band) overlay: above 3D scene & selection outlines, below gizmo handles.
     // Matches DragSelectionView.luau:24-29 & Colors.luau:58-75: 1px solid #B3B3B3 border, transparent fill.
     if (dragSelect.active && dragSelect.dragging) {
-      const cr = canvas.getBoundingClientRect();
-      if (cr.width > 0 && cr.height > 0) {
+      if (cachedCanvasWidth > 0 && cachedCanvasHeight > 0) {
         const dr = normalizeDragRect(dragSelect.start, dragSelect.current);
-        const dprX = w / cr.width;
-        const dprY = h / cr.height;
-        const pxL = Math.round((dr.left - cr.left) * dprX) + 0.5;
-        const pxR = Math.round((dr.right - cr.left) * dprX) + 0.5;
-        const pxT = Math.round((dr.top - cr.top) * dprY) + 0.5;
-        const pxB = Math.round((dr.bottom - cr.top) * dprY) + 0.5;
+        const dprX = w / cachedCanvasWidth;
+        const dprY = h / cachedCanvasHeight;
+        const pxL = Math.round((dr.left - cachedCanvasLeft) * dprX) + 0.5;
+        const pxR = Math.round((dr.right - cachedCanvasLeft) * dprX) + 0.5;
+        const pxT = Math.round((dr.top - cachedCanvasTop) * dprY) + 0.5;
+        const pxB = Math.round((dr.bottom - cachedCanvasTop) * dprY) + 0.5;
         const x0 = clamp((pxL / w) * 2 - 1, -1, 1);
         const x1 = clamp((pxR / w) * 2 - 1, -1, 1);
         const y0 = clamp(1 - (pxT / h) * 2, -1, 1);
@@ -6897,7 +7026,7 @@ export function createStudioWebGLViewport(
         gl.useProgram(overlayProg);
         gl.bindVertexArray(overlayVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, overlayVbo);
-        gl.bufferData(gl.ARRAY_BUFFER, rectVertsBuf, gl.DYNAMIC_DRAW);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, rectVertsBuf);
         gl.uniform4f(
           uOverlay.color,
           STUDIO_MARQUEE_BORDER_RGB[0],
@@ -7042,7 +7171,7 @@ export function createStudioWebGLViewport(
             localCrossBuf[4] = corner.y + ax.d.y * tripLen;
             localCrossBuf[5] = corner.z + ax.d.z * tripLen;
             gl.uniform4f(uLine.color, ax.c[0], ax.c[1], ax.c[2], 0.85);
-            gl.bufferData(gl.ARRAY_BUFFER, localCrossBuf, gl.DYNAMIC_DRAW);
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, localCrossBuf);
             gl.drawArrays(gl.LINES, 0, 2);
             draws++;
           }
@@ -7079,7 +7208,7 @@ export function createStudioWebGLViewport(
             gl.uniform4f(uLine.color, rd.color[0], rd.color[1], rd.color[2], 0.95);
             gl.bindVertexArray(rotateTicksVao);
             gl.bindBuffer(gl.ARRAY_BUFFER, rotateTicksVbo);
-            gl.bufferData(gl.ARRAY_BUFFER, rotateTicksBuf, gl.DYNAMIC_DRAW);
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, rotateTicksBuf);
             gl.drawArrays(gl.LINES, 0, 48);
             draws++;
           }
@@ -7118,7 +7247,7 @@ export function createStudioWebGLViewport(
           }
           gl.bindVertexArray(pivotVao);
           gl.bindBuffer(gl.ARRAY_BUFFER, pivotVbo);
-          gl.bufferData(gl.ARRAY_BUFFER, pivotVertsBuf, gl.DYNAMIC_DRAW);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, pivotVertsBuf);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
           gl.enable(gl.CULL_FACE);
           draws++;
@@ -7197,7 +7326,7 @@ export function createStudioWebGLViewport(
           gl.uniform3f(uPivot.tint, cr, cg, cb);
           gl.bindVertexArray(pivotVao);
           gl.bindBuffer(gl.ARRAY_BUFFER, pivotVbo);
-          gl.bufferData(gl.ARRAY_BUFFER, pivotVertsBuf, gl.DYNAMIC_DRAW);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, pivotVertsBuf);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
           gl.enable(gl.CULL_FACE);
           draws++;
@@ -7254,9 +7383,8 @@ export function createStudioWebGLViewport(
     if (renderOpts.showViewSelector === false) {
       lastViewSelInvVP = null;
     } else {
-      const rect = canvas.getBoundingClientRect();
-      const scaleX = rect.width > 0 ? w / rect.width : dprScale;
-      const scaleY = rect.height > 0 ? h / rect.height : dprScale;
+      const scaleX = cachedCanvasWidth > 0 ? w / cachedCanvasWidth : dprScale;
+      const scaleY = cachedCanvasHeight > 0 ? h / cachedCanvasHeight : dprScale;
       const vsSizePx = Math.max(24, Math.round(VIEW_SEL_SIZE_CSS * Math.min(scaleX, scaleY)));
       const vsPadXPx = Math.round(VIEW_SEL_PAD_CSS * scaleX);
       const vsPadYPx = Math.round(VIEW_SEL_PAD_CSS * scaleY);
@@ -7343,7 +7471,7 @@ export function createStudioWebGLViewport(
         localCrossBuf[4] = triadOrigin.y + ax.dir.y * triadLen;
         localCrossBuf[5] = triadOrigin.z + ax.dir.z * triadLen;
         gl.uniform4f(uLine.color, ax.col[0], ax.col[1], ax.col[2], 1.0);
-        gl.bufferData(gl.ARRAY_BUFFER, localCrossBuf, gl.DYNAMIC_DRAW);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, localCrossBuf);
         gl.drawArrays(gl.LINES, 0, 2);
         draws++;
       }
@@ -7514,6 +7642,7 @@ export function createStudioWebGLViewport(
     },
     setLightingOverrides: (overrides: StudioLightingOverrides | null) => {
       manualLightingOverrides = overrides;
+      shadowDirty = true;
       markDirty();
       repaint?.();
     },
@@ -7564,6 +7693,9 @@ export function createStudioWebGLViewport(
       }
       themeObserver?.disconnect();
       themeObserver = null;
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      window.removeEventListener('resize', onWindowResize);
       dragSelect = endDragSelect(dragSelect);
       heldNavKeys.clear();
       canvas.removeEventListener('pointerdown', onPointerDown);
