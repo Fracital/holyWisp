@@ -777,13 +777,13 @@ function ensureWave3Styles(): void {
 }
 .st-te-vec3 {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(56px, 1fr));
   gap: 4px;
 }
 .st-te-axis-box {
   display: flex;
   align-items: center;
-  min-width: 0;
+  min-width: 56px;
   border: 1px solid var(--st-input-border);
   border-radius: 3px;
   background: var(--st-dock-bg);
@@ -809,9 +809,9 @@ function ensureWave3Styles(): void {
 .st-te-axis-box .st-exp-filter {
   flex: 1 1 auto;
   width: 100%;
-  min-width: 0;
+  min-width: 42px;
   height: 24px;
-  padding: 0 4px;
+  padding: 0 3px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -856,8 +856,7 @@ function ensureWave3Styles(): void {
   background: var(--st-btn-hover);
   border-color: var(--st-accent);
 }
-html[data-studio-theme="dark"] .st-te-icon-btn img,
-html[data-theme="dark"] .st-te-icon-btn img {
+html[data-studio-theme="dark"] .st-te-icon-btn img {
   filter: brightness(0) invert(0.86);
 }
 .st-te-biome-item {

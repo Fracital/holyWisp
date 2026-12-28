@@ -341,7 +341,7 @@ const SCOPED_CSS = `
   gap: 6px;
   font-size: 12px;
   font-weight: 600;
-  color: var(--st-dock-title-fg, #1e1e1e);
+  color: var(--st-dock-title-fg, var(--st-text-emphasis, #202227));
 }
 .st-gs-title img {
   width: 16px;
@@ -355,7 +355,7 @@ const SCOPED_CSS = `
   border: 0;
   border-radius: 2px;
   background: transparent;
-  color: var(--st-dock-title-fg, #1e1e1e);
+  color: var(--st-dock-title-fg, var(--st-text-emphasis, #202227));
   cursor: pointer;
   display: inline-flex;
   align-items: center;

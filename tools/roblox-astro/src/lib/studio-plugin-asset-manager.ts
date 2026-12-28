@@ -581,7 +581,7 @@ function injectPluginStyles(): void {
   border: 1px solid var(--st-acrylic-border, rgba(0, 0, 0, 0.14));
   border-radius: 5px;
   background: var(--st-menu-bg, #ffffff);
-  color: var(--st-menu-fg, #1e1e1e);
+  color: var(--st-menu-fg, var(--st-text-standard, #121215));
   box-shadow: var(--st-menu-shadow, 0 8px 20px rgba(0, 0, 0, 0.16));
   font-family: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
   font-size: 12px;

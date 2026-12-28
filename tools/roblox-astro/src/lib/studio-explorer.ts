@@ -22,9 +22,137 @@ export const EXPLORER_ROW_HEIGHT_PX = 20;
 export const EXPLORER_INDENT_PX = 12;
 export const EXPLORER_INDENT_LINE_WIDTH_PX = 1;
 export const EXPLORER_ICON_SIZE_PX = 16;
+export const EXPLORER_TWISTY_SIZE_PX = 12;
 export const EXPLORER_SEARCH_BAR_HEIGHT_PX = 29;
 export const EXPLORER_BASE_PAD_PX = 6;
 export const PROPERTIES_BODY_SELECTOR = '#st-properties-body';
+const EXPLORER_SCOPED_STYLE_ID = 'st-explorer-scoped-css';
+
+const EXPLORER_SCOPED_CSS = `
+.st-exp-filter-wrap {
+  box-sizing: border-box;
+  gap: 4px;
+}
+
+.st-exp-filter {
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  line-height: normal;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+html[data-studio-theme="dark"] .st-exp-filter {
+  border-color: #383B45;
+}
+
+.st-exp-filter::-webkit-search-cancel-button {
+  cursor: pointer;
+  margin-right: 12px;
+  opacity: 0.72;
+}
+
+.st-exp-filter::-webkit-search-cancel-button:hover {
+  opacity: 1;
+}
+
+#st-explorer-tree .st-exp-row {
+  box-sizing: border-box;
+  height: 20px;
+  min-height: 20px;
+  align-items: center;
+  line-height: 1.2;
+}
+
+#st-explorer-tree .st-exp-row[data-depth]:not([data-depth="0"])::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 11px;
+  width: calc(var(--exp-depth, 0) * 12px);
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    to right,
+    rgba(0, 0, 0, 0.08) 0px,
+    rgba(0, 0, 0, 0.08) 1px,
+    transparent 1px,
+    transparent 12px
+  );
+}
+
+html[data-studio-theme="dark"] #st-explorer-tree .st-exp-row[data-depth]:not([data-depth="0"])::before {
+  background-image: repeating-linear-gradient(
+    to right,
+    rgba(255, 255, 255, 0.08) 0px,
+    rgba(255, 255, 255, 0.08) 1px,
+    transparent 1px,
+    transparent 12px
+  );
+}
+
+#st-explorer-tree .st-exp-row.is-selected::before {
+  opacity: 0.35;
+}
+
+#st-explorer-tree .st-exp-twisty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 12px;
+  width: 12px;
+  height: 12px;
+}
+
+#st-explorer-tree .st-exp-twisty-img {
+  width: 12px;
+  height: 12px;
+  object-fit: contain;
+  display: block;
+}
+
+#st-explorer-tree .st-exp-icon {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  display: block;
+  object-fit: contain;
+}
+
+#st-explorer-tree .st-exp-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+
+#st-explorer-tree .st-exp-add-btn {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
+  margin-right: 1px;
+  box-sizing: border-box;
+}
+
+#st-explorer-tree .st-exp-add-btn img {
+  width: 12px;
+  height: 12px;
+  display: block;
+  object-fit: contain;
+}
+`;
+
+function ensureExplorerScopedStyles(): void {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(EXPLORER_SCOPED_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = EXPLORER_SCOPED_STYLE_ID;
+  style.textContent = EXPLORER_SCOPED_CSS;
+  document.head.appendChild(style);
+}
 
 export interface ExplorerNodeData {
   id: number;
@@ -214,8 +342,8 @@ function createRowElement(
     img.className = 'st-exp-twisty-img';
     img.src = `/studio-icons/nextgen/explorer/${spec.themeKey}/${spec.open ? 'expanded' : 'collapsed'}.png`;
     img.alt = '';
-    img.width = EXPLORER_ICON_SIZE_PX;
-    img.height = EXPLORER_ICON_SIZE_PX;
+    img.width = EXPLORER_TWISTY_SIZE_PX;
+    img.height = EXPLORER_TWISTY_SIZE_PX;
     img.draggable = false;
     twisty.appendChild(img);
   }
@@ -326,6 +454,8 @@ function patchRowElement(
           img = document.createElement('img');
           img.className = 'st-exp-twisty-img';
           img.alt = '';
+          img.width = EXPLORER_TWISTY_SIZE_PX;
+          img.height = EXPLORER_TWISTY_SIZE_PX;
           img.draggable = false;
           twisty.appendChild(img);
         }
@@ -398,6 +528,7 @@ function patchRowElement(
 }
 
 export function createStudioExplorerController(host: StudioExplorerHost): StudioExplorerController {
+  ensureExplorerScopedStyles();
   const rowCache = new Map<string, CachedRowEntry>();
   const domSelectedIds = new Set<number>();
   let cursorId = 0;

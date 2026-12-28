@@ -729,9 +729,7 @@ function injectWindowMgmtStyles(): void {
   overflow: hidden;
 }
 
-#studio-app[data-theme="dark"] .st-wm-ghost,
-body[data-theme="dark"] .st-wm-ghost,
-[data-theme="dark"] .st-wm-ghost {
+html[data-studio-theme="dark"] .st-wm-ghost {
   background: rgba(48, 48, 51, 0.78);
   border-color: var(--st-dock-title-border, #3a3a3d);
 }
@@ -797,9 +795,7 @@ body[data-theme="dark"] .st-wm-ghost,
   box-shadow: 0 3px 12px rgba(0, 0, 0, 0.18);
 }
 
-#studio-app[data-theme="dark"] .st-wm-compass-local-bg,
-body[data-theme="dark"] .st-wm-compass-local-bg,
-[data-theme="dark"] .st-wm-compass-local-bg {
+html[data-studio-theme="dark"] .st-wm-compass-local-bg {
   border-color: rgba(90, 90, 98, 0.85);
   background: rgba(38, 38, 42, 0.90);
 }
@@ -821,9 +817,7 @@ body[data-theme="dark"] .st-wm-compass-local-bg,
   transition: background 60ms ease, border-color 60ms ease, color 60ms ease;
 }
 
-#studio-app[data-theme="dark"] .st-wm-compass-btn,
-body[data-theme="dark"] .st-wm-compass-btn,
-[data-theme="dark"] .st-wm-compass-btn {
+html[data-studio-theme="dark"] .st-wm-compass-btn {
   border-color: #55555a;
   background: #323236;
   color: #c8c8ce;

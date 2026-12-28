@@ -10,7 +10,7 @@
   -webkit-user-select: none;
   font-family: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
   font-size: 11px;
-  color: #1e1e1e;
+  color: var(--st-text-standard, #121215);
   background: #8cbdf2;
 }
 

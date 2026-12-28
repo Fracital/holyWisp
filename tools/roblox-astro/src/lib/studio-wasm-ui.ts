@@ -328,13 +328,33 @@ const NO_DARK_ICON_FILES = new Set<string>([
   'ribbon_stats_summary_16.png',
 ]);
 
+let studioThemeIconObserver: MutationObserver | null = null;
+
+const STARTPAGE_LIGHT_ICON_FALLBACK: Record<string, string> = {
+  '/ArchiveFilled.png': '/Archive.png',
+  '/Experience.png': '/Experiences.png',
+  '/ExperienceFilled.png': '/Experiences.png',
+  '/HomeFilled.png': '/Home.png',
+  '/Recent.png': '/Recents.png',
+  '/RecentFilled.png': '/Recents.png',
+  '/TemplateFill.png': '/Template.png',
+};
+
 function themedStudioIconUrl(src: string, isDark: boolean): string {
   const qIdx = src.indexOf('?');
   const path = qIdx >= 0 ? src.slice(0, qIdx) : src;
   const query = qIdx >= 0 ? src.slice(qIdx) : '';
   const nextGenMatch = /^(\/studio-icons\/nextgen\/.+?\/)(?:dark|light)(\/.+\.png)$/.exec(path);
   if (nextGenMatch) {
-    return `${nextGenMatch[1]}${isDark ? 'dark' : 'light'}${nextGenMatch[2]}${query}`;
+    let file = nextGenMatch[2];
+    if (!isDark && nextGenMatch[1] === '/studio-icons/nextgen/startpage/' && STARTPAGE_LIGHT_ICON_FALLBACK[file]) {
+      file = STARTPAGE_LIGHT_ICON_FALLBACK[file];
+    }
+    return `${nextGenMatch[1]}${isDark ? 'dark' : 'light'}${file}${query}`;
+  }
+  const classIconMatch = /^(\/studio-icons\/class-icons\/)(?:dark|light)(\/.+\.png)$/.exec(path);
+  if (classIconMatch) {
+    return `${classIconMatch[1]}${isDark ? 'dark' : 'light'}${classIconMatch[2]}${query}`;
   }
   const suffixMatch = /^(\/studio-icons\/.+?)(?:_light|_dark)(\.png)$/.exec(path);
   if (suffixMatch) {
@@ -4343,10 +4363,26 @@ export function bootStudioWasmUi(): void {
         }
       }
     }
-    const theme = state.theme === 'dark' ? 'dark' : 'light';
+    const domTheme =
+      document.documentElement.dataset.studioTheme === 'dark' ||
+      document.documentElement.dataset.studioTheme === 'light'
+        ? document.documentElement.dataset.studioTheme
+        : null;
+    let storedTheme: NextGenTheme | null = null;
+    try {
+      const rawStored = window.localStorage.getItem('rbx-theme');
+      if (rawStored === 'dark' || rawStored === 'light') storedTheme = rawStored;
+    } catch {
+      // ignore storage restrictions
+    }
+    const wasmTheme: NextGenTheme = state.theme === 'dark' ? 'dark' : 'light';
+    const theme: NextGenTheme = domTheme || storedTheme || wasmTheme;
+    state.theme = theme;
     if (document.documentElement.dataset.studioTheme !== theme) {
       document.documentElement.dataset.studioTheme = theme;
       document.documentElement.style.colorScheme = theme;
+    }
+    if (!storedTheme && !domTheme) {
       try {
         window.localStorage.setItem('rbx-theme', theme);
       } catch {
@@ -4623,6 +4659,17 @@ export function bootStudioWasmUi(): void {
   }
 
   appEl.innerHTML = buildShellHtml();
+
+  if (!studioThemeIconObserver && typeof MutationObserver !== 'undefined') {
+    studioThemeIconObserver = new MutationObserver(() => {
+      syncThemedStudioIcons(document.documentElement.dataset.studioTheme === 'dark');
+    });
+    studioThemeIconObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-studio-theme'],
+    });
+  }
+  syncThemedStudioIcons(document.documentElement.dataset.studioTheme === 'dark');
 
   if (!document.getElementById('st-overhaul-styles')) {
     const styleEl = document.createElement('style');
@@ -6182,7 +6229,6 @@ export function bootStudioWasmUi(): void {
         b.setAttribute('role', 'menuitem');
         if (opts?.disabled) {
           b.disabled = true;
-          b.style.opacity = '0.45';
           b.style.cursor = 'default';
         }
         const ico = document.createElement('span');
@@ -6391,17 +6437,14 @@ export function bootStudioWasmUi(): void {
         }, { icon: '/studio-icons/ctx_zoomto.png' });
       }
 
-      menu.style.left = `${Math.max(4, x)}px`;
-      menu.style.top = `${Math.max(4, y)}px`;
+      menu.style.left = `${Math.max(12, x)}px`;
+      menu.style.top = `${Math.max(12, y)}px`;
       document.body.appendChild(menu);
-      const vpRect = canvas.getBoundingClientRect();
       const menuRect = menu.getBoundingClientRect();
-      const boundRight = Math.min(window.innerWidth, Math.max(vpRect.right, 200)) - 8;
-      const boundBottom = Math.min(window.innerHeight, Math.max(vpRect.bottom, 200)) - 8;
-      const clampedX = Math.min(Math.max(4, x), Math.max(4, boundRight - menuRect.width));
-      const clampedY = Math.min(Math.max(4, y), Math.max(4, boundBottom - menuRect.height));
-      menu.style.left = `${clampedX}px`;
-      menu.style.top = `${clampedY}px`;
+      const clampedX = Math.max(12, Math.min(x, window.innerWidth - menuRect.width - 12));
+      const clampedY = Math.max(12, Math.min(y, window.innerHeight - menuRect.height - 12));
+      menu.style.left = `${Math.round(clampedX)}px`;
+      menu.style.top = `${Math.round(clampedY)}px`;
       outputCtxMenu = menu;
     },
   });
@@ -6702,6 +6745,18 @@ export function bootStudioWasmUi(): void {
     if (kind === 10 && !preserveMultiSelection) {
       selectedIds.clear();
       if (id > 0) selectedIds.add(id);
+    }
+    if (kind === 12) {
+      const nextTheme: NextGenTheme = arg === 'light' || id === 0 ? 'light' : 'dark';
+      document.documentElement.dataset.studioTheme = nextTheme;
+      document.documentElement.style.colorScheme = nextTheme;
+      try {
+        window.localStorage.setItem('rbx-theme', nextTheme);
+      } catch {
+        // ignore storage restrictions
+      }
+      lastRibbonKey = '';
+      lastPropsKey = '';
     }
     if (kind === 14 && (!arg || arg === '')) {
       localActiveModal = '';
@@ -7576,7 +7631,7 @@ export function bootStudioWasmUi(): void {
     closeStudioContextMenu();
     ribbonCtxLayer.innerHTML = `
       <div class="st-file-menu-backdrop" id="st-ribctx-backdrop"></div>
-      <div class="st-sysmenu-popup" role="menu" style="left:${Math.max(4, Math.min(clientX, window.innerWidth - 200))}px;top:${Math.max(4, Math.min(clientY, window.innerHeight - 160))}px">
+      <div class="st-sysmenu-popup" role="menu" style="left:${Math.max(12, clientX)}px;top:${Math.max(12, clientY)}px">
         <button type="button" class="st-sysmenu-item-row st-sysmenu-popup-item" role="menuitem" data-ribctx="density-default"><span class="st-sysmenu-icon" aria-hidden="true">${ribbonDensity === 'default' ? '&#10003;' : ''}</span><span class="st-sysmenu-label">Default Density</span></button>
         <button type="button" class="st-sysmenu-item-row st-sysmenu-popup-item" role="menuitem" data-ribctx="density-compact"><span class="st-sysmenu-icon" aria-hidden="true">${ribbonDensity === 'compact' ? '&#10003;' : ''}</span><span class="st-sysmenu-label">Compact Density</span></button>
         <div class="st-sysmenu-sep st-sysmenu-popup-sep" role="separator"></div>
@@ -7585,6 +7640,14 @@ export function bootStudioWasmUi(): void {
       </div>
     `;
     ribbonCtxLayer.hidden = false;
+    const ribPopup = ribbonCtxLayer.querySelector('.st-sysmenu-popup') as HTMLElement | null;
+    if (ribPopup) {
+      const pr = ribPopup.getBoundingClientRect();
+      const cx = Math.max(12, Math.min(clientX, window.innerWidth - pr.width - 12));
+      const cy = Math.max(12, Math.min(clientY, window.innerHeight - pr.height - 12));
+      ribPopup.style.left = `${Math.round(cx)}px`;
+      ribPopup.style.top = `${Math.round(cy)}px`;
+    }
     document.getElementById('st-ribctx-backdrop')?.addEventListener('click', () => closeRibbonCtxMenu());
     ribbonCtxLayer.querySelectorAll<HTMLButtonElement>('[data-ribctx]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -7729,6 +7792,14 @@ export function bootStudioWasmUi(): void {
       </div>
     `;
     sysMenuPopup.hidden = false;
+    const sysPopupEl = sysMenuPopup.querySelector('.st-sysmenu-popup') as HTMLElement | null;
+    if (sysPopupEl) {
+      const pr = sysPopupEl.getBoundingClientRect();
+      const cx = Math.max(12, Math.min(Math.round(rect.left), window.innerWidth - pr.width - 12));
+      const cy = Math.max(12, Math.min(Math.round(rect.bottom), window.innerHeight - pr.height - 12));
+      sysPopupEl.style.left = `${Math.round(cx)}px`;
+      sysPopupEl.style.top = `${Math.round(cy)}px`;
+    }
     document.getElementById('st-sysmenu-backdrop')?.addEventListener('click', () => closeSysMenu());
     sysMenuPopup.querySelectorAll<HTMLButtonElement>('[data-sysitem]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -7772,7 +7843,7 @@ export function bootStudioWasmUi(): void {
     const rect = ngTabsAddBtn.getBoundingClientRect();
     ribbonCtxLayer.innerHTML = `
       <div class="st-file-menu-backdrop" id="st-ribctx-backdrop"></div>
-      <div class="st-sysmenu-popup" role="menu" style="left:${Math.max(4, Math.min(rect.left, window.innerWidth - 180))}px;top:${Math.round(rect.bottom + 4)}px">
+      <div class="st-sysmenu-popup" role="menu" style="left:${Math.max(12, Math.round(rect.left))}px;top:${Math.max(12, Math.round(rect.bottom + 4))}px">
         ${NEXTGEN_TAB_ORDER.map(
           (t) =>
             `<button type="button" class="st-sysmenu-item-row st-sysmenu-popup-item" role="menuitem" data-toggle-ngtab="${escapeHtml(t)}"><span class="st-sysmenu-icon" aria-hidden="true">${customVisibleNgTabs.has(t) ? '&#10003;' : ''}</span><span class="st-sysmenu-label">${escapeHtml(t)}</span></button>`,
@@ -7780,6 +7851,14 @@ export function bootStudioWasmUi(): void {
       </div>
     `;
     ribbonCtxLayer.hidden = false;
+    const addTabPopup = ribbonCtxLayer.querySelector('.st-sysmenu-popup') as HTMLElement | null;
+    if (addTabPopup) {
+      const pr = addTabPopup.getBoundingClientRect();
+      const cx = Math.max(12, Math.min(Math.round(rect.left), window.innerWidth - pr.width - 12));
+      const cy = Math.max(12, Math.min(Math.round(rect.bottom + 4), window.innerHeight - pr.height - 12));
+      addTabPopup.style.left = `${Math.round(cx)}px`;
+      addTabPopup.style.top = `${Math.round(cy)}px`;
+    }
     document.getElementById('st-ribctx-backdrop')?.addEventListener('click', () => closeRibbonCtxMenu());
     ribbonCtxLayer.querySelectorAll<HTMLButtonElement>('[data-toggle-ngtab]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -10279,9 +10358,13 @@ export function bootStudioWasmUi(): void {
     }
 
     document.body.appendChild(menu);
-    const mw = menu.offsetWidth || 168;
-    const clampedLeft = Math.max(4, Math.min(window.innerWidth - mw - 6, Math.round(r.left)));
+    const mr = menu.getBoundingClientRect();
+    const mw = mr.width || menu.offsetWidth || 168;
+    const mh = mr.height || menu.offsetHeight || 160;
+    const clampedLeft = Math.max(12, Math.min(Math.round(r.left), window.innerWidth - mw - 12));
+    const clampedTop = Math.max(12, Math.min(Math.round(r.bottom + 2), window.innerHeight - mh - 12));
     menu.style.left = `${clampedLeft}px`;
+    menu.style.top = `${clampedTop}px`;
     ribbonSplitMenuEl = menu;
     anchorEl.setAttribute('aria-expanded', 'true');
   }
@@ -13356,7 +13439,13 @@ export function bootStudioWasmUi(): void {
   }
 
   function renderProperties(st: StudioUiState, force = false): void {
-    const selKeyNow = `${playMode ? 1 : 0}|${selectedLiveNodeKey || ''}|${selectedLivePartId ?? ''}|${st.selectedId}|${Array.from(selectedIds).sort((a, b) => a - b).join(',')}`;
+    const effectiveSelId =
+      st.selectedId > 0
+        ? st.selectedId
+        : !playMode && selectedIds.size === 1
+          ? Array.from(selectedIds)[0]
+          : 0;
+    const selKeyNow = `${playMode ? 1 : 0}|${selectedLiveNodeKey || ''}|${selectedLivePartId ?? ''}|${effectiveSelId}|${Array.from(selectedIds).sort((a, b) => a - b).join(',')}`;
     const selChanged = selKeyNow !== lastPropsSelKey;
     const activeEl = document.activeElement;
     const editingInput =
@@ -13365,11 +13454,11 @@ export function bootStudioWasmUi(): void {
       (activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT' || activeEl.tagName === 'TEXTAREA');
     if (!force && !selChanged && editingInput) return;
     const prevScrollTop = propsBody.scrollTop;
-    const selPartForCache = (st.parts || []).find((p) => p.id === st.selectedId);
-    const selNodeForCache = (st.explorer || []).find((n) => n.id === st.selectedId);
+    const selPartForCache = (st.parts || []).find((p) => p.id === effectiveSelId);
+    const selNodeForCache = (st.explorer || []).find((n) => n.id === effectiveSelId);
     const containerPartsForCache =
       !selPartForCache && (selNodeForCache?.className === 'Model' || selNodeForCache?.className === 'Tool')
-        ? getDescendantParts(st, st.selectedId)
+        ? getDescendantParts(st, effectiveSelId)
         : [];
     const liveSelPartForCache =
       playMode && selectedLivePartId !== null
@@ -13386,6 +13475,7 @@ export function bootStudioWasmUi(): void {
         : null;
     const propsKey = JSON.stringify({
       selKeyNow,
+      theme: st.theme,
       filter: propFilterText,
       collapsed: Array.from(collapsedPropCats).sort(),
       node: selNodeForCache ? [selNodeForCache.name, selNodeForCache.className, selNodeForCache.parentId] : null,
@@ -13580,19 +13670,22 @@ export function bootStudioWasmUi(): void {
       selectedLivePartId = null;
     }
 
-    const selPart = (st.parts || []).find((p) => p.id === st.selectedId);
-    const selNode = (st.explorer || []).find((n) => n.id === st.selectedId);
-    if (!selPart && !selNode && (!st.properties || st.properties.length === 0)) {
+    const selPart = (st.parts || []).find((p) => p.id === effectiveSelId);
+    const selNode = (st.explorer || []).find((n) => n.id === effectiveSelId);
+    if (!selPart && !selNode) {
       const propsTitleEl = dockProperties.querySelector('.st-dock-titlebar > span');
       if (propsTitleEl) {
         propsTitleEl.textContent = 'Properties';
         propsTitleEl.setAttribute('title', 'Properties');
       }
+      if (propsTitlebarEl) {
+        propsTitlebarEl.innerHTML = `<span class="st-props-tb-title">No selection</span>`;
+      }
       propsBody.innerHTML = '<div class="st-tb-empty">Select an instance in Explorer or the 3D viewport.</div>';
       return;
     }
 
-    const selId = st.selectedId;
+    const selId = effectiveSelId;
     const className = selPart?.className || selNode?.className || 'Instance';
     const selDisplayName = selPart?.name || selNode?.name || className;
     const propsTitleEl = dockProperties.querySelector('.st-dock-titlebar > span');
@@ -13771,15 +13864,18 @@ export function bootStudioWasmUi(): void {
     const themeKey = st.theme === 'dark' ? 'dark' : 'light';
     if (propsTitlebarEl) {
       const iconHtml = classSpriteHtml(className, selNode?.icon || '', 'st-props-tb-icon');
+      const displayTarget = selNode || selPart;
       if (selectedIds.size > 1) {
         propsTitlebarEl.innerHTML = `${iconHtml}<span class="st-props-tb-title">${selectedIds.size} selected</span>`;
-      } else if (selNode) {
-        propsTitlebarEl.innerHTML = `${iconHtml}<input type="text" class="st-props-tb-name" id="st-props-tb-name" value="${escapeHtml(selNode.name)}" aria-label="Selected instance name" /><span class="st-props-tb-cls">${escapeHtml(className)}</span>`;
+      } else if (displayTarget) {
+        const targetId = displayTarget.id;
+        const targetName = displayTarget.name;
+        propsTitlebarEl.innerHTML = `${iconHtml}<input type="text" class="st-props-tb-name" id="st-props-tb-name" value="${escapeHtml(targetName)}" aria-label="Selected instance name" /><span class="st-props-tb-cls">${escapeHtml(className)}</span>`;
         const tbNameInp = document.getElementById('st-props-tb-name') as HTMLInputElement | null;
         tbNameInp?.addEventListener('change', () => {
           const nextName = tbNameInp.value.trim();
-          if (nextName && nextName !== selNode.name) {
-            dispatchEvent(16, selNode.id, nextName);
+          if (nextName && nextName !== targetName) {
+            dispatchEvent(16, targetId, nextName);
           }
         });
       } else {
@@ -15478,10 +15574,8 @@ export function bootStudioWasmUi(): void {
     const menu = document.createElement('div');
     menu.className = 'st-ctx-menu';
     menu.setAttribute('role', 'menu');
-    const maxX = Math.max(8, window.innerWidth - 220);
-    const maxY = Math.max(8, window.innerHeight - 360);
-    menu.style.left = `${Math.min(Math.max(4, clientX), maxX)}px`;
-    menu.style.top = `${Math.min(Math.max(4, clientY), maxY)}px`;
+    menu.style.left = `${Math.max(12, clientX)}px`;
+    menu.style.top = `${Math.max(12, clientY)}px`;
 
     const addSep = () => {
       const s = document.createElement('div');
@@ -15500,7 +15594,6 @@ export function bootStudioWasmUi(): void {
       b.setAttribute('role', 'menuitem');
       if (opts?.disabled) {
         b.disabled = true;
-        b.style.opacity = '0.45';
         b.style.cursor = 'default';
       }
       const ico = document.createElement('span');
@@ -15581,6 +15674,11 @@ export function bootStudioWasmUi(): void {
     }, { icon: '/studio-icons/ribbon_insertobject_16.png' });
 
     document.body.appendChild(menu);
+    const expMenuRect = menu.getBoundingClientRect();
+    const expClampedX = Math.max(12, Math.min(clientX, window.innerWidth - expMenuRect.width - 12));
+    const expClampedY = Math.max(12, Math.min(clientY, window.innerHeight - expMenuRect.height - 12));
+    menu.style.left = `${Math.round(expClampedX)}px`;
+    menu.style.top = `${Math.round(expClampedY)}px`;
     outputCtxMenu = menu;
   }
 

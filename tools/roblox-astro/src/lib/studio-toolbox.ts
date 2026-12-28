@@ -148,6 +148,8 @@ const SCOPED_CSS = `
   --tb-fg: #121215;
   --tb-muted: #5C5F6A;
   --tb-border: #E6E7EA;
+  --tb-control-border: #D5D7DD;
+  --tb-popover-border: #D5D7DD;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -172,6 +174,8 @@ html[data-studio-theme="dark"] .st-tb-root {
   --tb-fg: #F7F7F8;
   --tb-muted: #9FA3B0;
   --tb-border: #272930;
+  --tb-control-border: #383B45;
+  --tb-popover-border: #3A3D47;
   color-scheme: dark;
 }
 
@@ -188,11 +192,12 @@ html[data-studio-theme="dark"] .st-tb-root {
 
 .st-tb-root .st-tb-tabbtn {
   position: relative;
+  box-sizing: border-box;
   min-width: 0;
   border: 0;
-  border-bottom: 2px solid transparent;
   border-radius: 6px 6px 0 0;
   background: transparent;
+  box-shadow: inset 0 -2px 0 transparent;
   color: var(--tb-muted);
   display: inline-flex;
   align-items: center;
@@ -207,7 +212,7 @@ html[data-studio-theme="dark"] .st-tb-root {
   white-space: nowrap;
   overflow: hidden;
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .st-tb-root .st-tb-tablabel {
@@ -229,13 +234,13 @@ html[data-studio-theme="dark"] .st-tb-root {
 .st-tb-root .st-tb-tabbtn.is-active {
   background: var(--tb-bg);
   color: var(--tb-fg);
-  border-bottom-color: var(--tb-accent);
+  box-shadow: inset 0 -2px 0 var(--tb-accent);
   font-weight: 600;
 }
 
 html[data-studio-theme="dark"] .st-tb-root .st-tb-tabbtn.is-active {
   color: #F7F7F8;
-  border-bottom-color: #335FFF;
+  box-shadow: inset 0 -2px 0 #335FFF;
 }
 
 .st-tb-root .st-tb-tabbtn:focus-visible,
@@ -263,27 +268,30 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-tabbtn.is-active {
 .st-tb-root .st-tb-header {
   flex: 0 0 43px;
   height: 43px;
-  padding: 0 9px;
+  padding: 0 8px;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   background: var(--tb-bg);
   border-bottom: 1px solid var(--tb-border);
+  box-sizing: border-box;
 }
 
 .st-tb-root .st-tb-cat {
   flex: 0 0 auto;
+  box-sizing: border-box;
   min-width: 80px;
   max-width: 125px;
   height: 25px;
   padding: 0 8px;
-  border: 1px solid var(--tb-border);
+  border: 1px solid var(--tb-control-border);
   border-radius: 6px;
   background: var(--tb-surface);
   color: var(--tb-fg);
   color-scheme: light;
   font-family: inherit;
   font-size: 11.5px;
+  line-height: normal;
   outline: none;
   cursor: pointer;
   transition: border-color 0.12s ease, background 0.12s ease;
@@ -293,7 +301,7 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-cat,
 html[data-studio-theme="dark"] .st-tb-root .st-tb-sort {
   color-scheme: dark;
   background: #272930;
-  border-color: #272930;
+  border-color: var(--tb-control-border);
   color: #F7F7F8;
 }
 
@@ -313,12 +321,13 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-sort {
 
 .st-tb-root .st-tb-searchbox {
   position: relative;
+  box-sizing: border-box;
   flex: 1 1 auto;
   min-width: 0;
   height: 25px;
   display: flex;
   align-items: center;
-  border: 1px solid var(--tb-border);
+  border: 1px solid var(--tb-control-border);
   border-radius: 6px;
   background: var(--tb-surface);
   transition: border-color 0.12s ease, background 0.12s ease;
@@ -326,7 +335,7 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-sort {
 
 html[data-studio-theme="dark"] .st-tb-root .st-tb-searchbox {
   background: #272930;
-  border-color: #272930;
+  border-color: var(--tb-control-border);
 }
 
 .st-tb-root .st-tb-searchbox:focus-within {
@@ -352,9 +361,10 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-searchbox {
 }
 
 .st-tb-root .st-tb-clear-btn {
-  flex: 0 0 22px;
-  width: 22px;
-  height: 22px;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  margin-right: 1px;
   border: 0;
   background: transparent;
   color: var(--tb-muted);
@@ -363,7 +373,7 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-searchbox {
   justify-content: center;
   padding: 0;
   cursor: pointer;
-  border-radius: 6px;
+  border-radius: 5px;
 }
 
 .st-tb-root .st-tb-clear-btn .st-tb-icon {
@@ -381,9 +391,9 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-searchbox {
 }
 
 .st-tb-root .st-tb-search-glyph {
-  flex: 0 0 28px;
-  width: 28px;
-  height: 26px;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 100%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -441,18 +451,23 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-searchbox {
 .st-tb-root .st-tb-sort-label {
   font-size: 10px;
   color: var(--tb-muted);
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
 }
 
 .st-tb-root .st-tb-sort {
+  box-sizing: border-box;
   height: 22px;
   padding: 0 6px;
-  border: 1px solid var(--tb-border);
+  border: 1px solid var(--tb-control-border);
   border-radius: 6px;
   background: var(--tb-surface);
   color: var(--tb-fg);
   color-scheme: light;
   font-family: inherit;
   font-size: 10.5px;
+  line-height: normal;
   outline: none;
   cursor: pointer;
 }
@@ -555,7 +570,7 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-card:focus-visible {
 
 html[data-studio-theme="dark"] .st-tb-root .st-tb-thumb-wrap {
   background: #272930;
-  border-color: #272930;
+  border-color: var(--tb-control-border);
 }
 
 .st-tb-root .st-tb-thumb-wrap img {
@@ -597,6 +612,8 @@ html[data-studio-theme="dark"] .st-tb-hover-preview-img.is-fallback {
   align-items: center;
   gap: 3px;
   min-width: 0;
+  height: 14px;
+  line-height: 14px;
   font-size: 10px;
   color: var(--tb-muted);
 }
@@ -613,6 +630,7 @@ html[data-studio-theme="dark"] .st-tb-hover-preview-img.is-fallback {
   width: 12px;
   height: 12px;
   display: block;
+  align-self: center;
   object-fit: contain;
 }
 
@@ -734,16 +752,18 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  line-height: 1;
 }
 
 .st-tb-root .st-tb-vote-total {
   opacity: 0.85;
+  line-height: 1;
 }
 
 .st-tb-root .st-tb-thumb-glyph {
-  width: 10px;
-  height: 13px;
-  display: inline-block;
+  width: 11px;
+  height: 11px;
+  display: block;
   background-color: currentColor;
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
@@ -781,10 +801,11 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
 
 .st-tb-root .st-tb-audio-play {
   flex: 0 0 28px;
+  box-sizing: border-box;
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  border: 1px solid var(--tb-border);
+  border: 1px solid var(--tb-control-border);
   background: var(--tb-surface);
   color: var(--tb-fg);
   display: inline-flex;
@@ -825,14 +846,19 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
 
 .st-tb-root .st-tb-audio-insert {
   flex: 0 0 auto;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 24px;
   padding: 0 9px;
-  border: 1px solid var(--tb-border);
+  border: 1px solid var(--tb-control-border);
   border-radius: 6px;
   background: var(--tb-surface);
   color: var(--tb-fg);
   font-family: inherit;
   font-size: 10.5px;
+  line-height: 1;
   cursor: pointer;
 }
 
@@ -843,7 +869,7 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
 }
 
 .st-tb-root .st-tb-empty {
-  padding: 20px 12px;
+  padding: 28px 16px;
   text-align: center;
   font-size: 11.5px;
   color: var(--tb-muted);
@@ -931,11 +957,11 @@ html[data-studio-theme="dark"] .st-tb-drag-ghost-sub {
 /* Lightweight hover preview popover for non-audio Toolbox cards */
 .st-tb-hover-preview {
   position: fixed;
-  z-index: 2147483000;
+  z-index: 40;
   width: 216px;
   padding: 8px;
   border-radius: 8px;
-  border: 1px solid #E6E7EA;
+  border: 1px solid #D5D7DD;
   background: #FFFFFF;
   color: #121215;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
@@ -953,7 +979,7 @@ html[data-studio-theme="dark"] .st-tb-drag-ghost-sub {
 html[data-studio-theme="dark"] .st-tb-hover-preview {
   background: #202227;
   color: #F7F7F8;
-  border-color: #272930;
+  border-color: #3A3D47;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
 }
 
@@ -994,10 +1020,22 @@ html[data-studio-theme="dark"] .st-tb-hover-preview-img-wrap {
 }
 
 .st-tb-hover-preview-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
   font-size: 10.5px;
   color: #5C5F6A;
   line-height: 1.3;
   word-break: break-word;
+}
+
+.st-tb-hover-preview-meta .st-tb-verified-img {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  display: block;
+  object-fit: contain;
 }
 
 html[data-studio-theme="dark"] .st-tb-hover-preview-meta {
@@ -1057,7 +1095,7 @@ html[data-studio-theme="dark"] .st-tb-hover-preview-votes {
 
 html[data-studio-theme="dark"] .st-tb-hover-preview-hint {
   color: #9FA3B0;
-  border-top-color: #272930;
+  border-top-color: #3A3D47;
 }
 `;
 
@@ -1793,7 +1831,21 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     const metaEl = document.createElement('div');
     metaEl.className = 'st-tb-hover-preview-meta';
     const creatorLabel = item.creatorName || 'Roblox';
-    metaEl.textContent = `${creatorLabel} | ${catLabel} | #${item.assetId}`;
+    const creatorSpan = document.createElement('span');
+    creatorSpan.textContent = creatorLabel;
+    metaEl.appendChild(creatorSpan);
+    if (item.creatorVerified) {
+      const badge = document.createElement('img');
+      badge.className = 'st-tb-verified-img';
+      badge.src = '/studio-icons/nextgen/toolbox/verified-badge-sm-2x.png';
+      badge.alt = 'Verified';
+      badge.width = 12;
+      badge.height = 12;
+      metaEl.appendChild(badge);
+    }
+    const detailSpan = document.createElement('span');
+    detailSpan.textContent = `| ${catLabel} | #${item.assetId}`;
+    metaEl.appendChild(detailSpan);
     el.appendChild(metaEl);
 
     if (desc) {
@@ -2663,14 +2715,26 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     attributeFilter: ['data-studio-theme'],
   });
 
+  const onHoverDismissKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key === 'Escape') hideHoverPreview();
+  };
+
   scrollEl.addEventListener('error', onThumbError, true);
+  scrollEl.addEventListener('mouseleave', hideHoverPreview);
+  scrollEl.addEventListener('pointerdown', hideHoverPreview);
+  scrollEl.addEventListener('mousedown', hideHoverPreview);
   root.addEventListener('contextmenu', onContextMenu);
+  root.addEventListener('mouseleave', hideHoverPreview);
   tabBarEl.addEventListener('click', onTabClick);
   catSelectEl.addEventListener('change', onCatChange);
   sortSelectEl.addEventListener('change', onSortChange);
   scrollEl.addEventListener('scroll', onScroll, { passive: true });
   searchInputEl.addEventListener('input', onSearchInput);
   clearBtnEl.addEventListener('click', onClearClick);
+  window.addEventListener('pointerdown', hideHoverPreview, true);
+  window.addEventListener('mousedown', hideHoverPreview, true);
+  window.addEventListener('keydown', onHoverDismissKeyDown, true);
+  window.addEventListener('blur', hideHoverPreview);
 
   // Auto-load immediately on mount so Toolbox is populated right away
   void loadTabItems();
@@ -2729,13 +2793,21 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       if (liveAbort) liveAbort.abort();
       themeObserver?.disconnect();
       scrollEl.removeEventListener('error', onThumbError, true);
+      scrollEl.removeEventListener('mouseleave', hideHoverPreview);
+      scrollEl.removeEventListener('pointerdown', hideHoverPreview);
+      scrollEl.removeEventListener('mousedown', hideHoverPreview);
       root.removeEventListener('contextmenu', onContextMenu);
+      root.removeEventListener('mouseleave', hideHoverPreview);
       tabBarEl.removeEventListener('click', onTabClick);
       catSelectEl.removeEventListener('change', onCatChange);
       sortSelectEl.removeEventListener('change', onSortChange);
       scrollEl.removeEventListener('scroll', onScroll);
       searchInputEl.removeEventListener('input', onSearchInput);
       clearBtnEl.removeEventListener('click', onClearClick);
+      window.removeEventListener('pointerdown', hideHoverPreview, true);
+      window.removeEventListener('mousedown', hideHoverPreview, true);
+      window.removeEventListener('keydown', onHoverDismissKeyDown, true);
+      window.removeEventListener('blur', hideHoverPreview);
       root.remove();
     },
   };

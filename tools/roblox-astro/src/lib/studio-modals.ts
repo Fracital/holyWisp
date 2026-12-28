@@ -768,10 +768,7 @@ function attachDialogContextMenuGuard(root: HTMLElement): void {
 
 function isDarkStudioTheme(): boolean {
   if (typeof document === 'undefined') return false;
-  return (
-    document.documentElement.getAttribute('data-studio-theme') === 'dark' ||
-    document.documentElement.getAttribute('data-theme') === 'dark'
-  );
+  return document.documentElement.getAttribute('data-studio-theme') === 'dark';
 }
 
 function buildDialogShell(

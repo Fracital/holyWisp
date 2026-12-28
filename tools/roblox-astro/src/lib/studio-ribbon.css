@@ -1,6 +1,6 @@
 /* Roblox Studio 0.751 Foundation Ribbon Stylesheet
  * Reuses --st-* theme variables from studio-ui-shell.css with self-contained fallbacks.
- * Defaults to Foundation Dark; Light theme applies via html[data-studio-theme="light"] or .sr-root[data-theme="light"].
+ * Defaults to Foundation Dark; Light theme applies via html[data-studio-theme="light"].
  */
 
 .sr-root {
@@ -48,8 +48,7 @@
   box-sizing: border-box;
 }
 
-html[data-studio-theme="light"] .sr-root,
-.sr-root[data-theme="light"] {
+html[data-studio-theme="light"] .sr-root {
   --sr-tabstrip-bg: var(--st-surface-200, #FFFFFF);
   --sr-ribbon-bg: var(--st-surface-100, #FFFFFF);
   --sr-ribbon-border: var(--st-divider-soft, rgba(0, 0, 0, 0.12));
@@ -454,8 +453,7 @@ html[data-studio-theme="light"] .sr-root,
   pointer-events: none;
 }
 
-html[data-studio-theme="dark"] .sr-sprite-16,
-.sr-root[data-theme="dark"] .sr-sprite-16 {
+html[data-studio-theme="dark"] .sr-sprite-16 {
   background-image: url('/studio-icons/ClassImages_dark.PNG');
 }
 

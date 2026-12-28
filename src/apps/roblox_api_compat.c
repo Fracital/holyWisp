@@ -4155,7 +4155,14 @@ static const char COMPAT_POLICY_SAFE_JSON[] =
     "\"isEligibleToPurchaseCommerceProduct\":false,\"isEligibleToPurchaseSubscription\":false,"
     "\"isContentSharingAllowed\":true,\"areAdsAllowed\":false,"
     "\"allowedExternalLinkReferences\":[\"Discord\",\"YouTube\",\"Twitch\",\"Guilded\"],"
-    "\"isPhotoToAvatarAllowed\":false,\"canUseChat\":true,\"canUseVoice\":true}";
+    "\"isPhotoToAvatarAllowed\":false,\"canUseChat\":true,\"canUseVoice\":true,"
+    "\"MarketplaceDisabledCategories\":\"\","
+    "\"LoginManager\":{\"UserFacingWebsite\":\"https://roblox.int.eli.gift\"},"
+    "\"WhatsNewWindow\":{\"Enabled\":false},"
+    "\"Toolbox\":{\"Enabled\":true,\"DisableMarketplaceAndRecents\":false,"
+    "\"MarketplaceDisabledCategories\":\"\",\"MarketplaceShouldUsePluginCreatorWhitelist\":false,"
+    "\"DisableRatings\":false,\"HideNonRelevanceSorts\":false,\"HideVerifiedCreatorBadges\":false,"
+    "\"DisableAutocomplete\":false,\"MaxAudioLength\":420,\"ShowRobloxCreatedAssets\":false}}";
 
 static int handle_guac_bundle(const char *bundle, hw_app_http_resp *resp, int is_head) {
 	if (strcmp(bundle, "app-policy") == 0 || strcmp(bundle, "in-experience") == 0 ||
@@ -4189,7 +4196,14 @@ static int handle_guac_bundle(const char *bundle, hw_app_http_resp *resp, int is
 		    "\"shouldShow\":false,\"enabled\":false,\"reminderEnabled\":false,\"showReminder\":false,"
 		    "\"ShouldShowVng\":false,\"shouldShowVng\":false,"
 		    "\"isSubjectToVngPolicies\":false,\"IsSubjectToVngPolicies\":false,"
-		    "\"isTencentLinkingEnabled\":false,\"IsTencentLinkingEnabled\":false}";
+		    "\"isTencentLinkingEnabled\":false,\"IsTencentLinkingEnabled\":false,"
+		    "\"MarketplaceDisabledCategories\":\"\","
+		    "\"LoginManager\":{\"UserFacingWebsite\":\"https://roblox.int.eli.gift\"},"
+		    "\"WhatsNewWindow\":{\"Enabled\":false},"
+		    "\"Toolbox\":{\"Enabled\":true,\"DisableMarketplaceAndRecents\":false,"
+		    "\"MarketplaceDisabledCategories\":\"\",\"MarketplaceShouldUsePluginCreatorWhitelist\":false,"
+		    "\"DisableRatings\":false,\"HideNonRelevanceSorts\":false,\"HideVerifiedCreatorBadges\":false,"
+		    "\"DisableAutocomplete\":false,\"MaxAudioLength\":420,\"ShowRobloxCreatedAssets\":false}}";
 		return resp_send_static_json(resp, 200, JSON, is_head);
 	}
 	if (strcmp(bundle, "content-rating-logo") == 0) {

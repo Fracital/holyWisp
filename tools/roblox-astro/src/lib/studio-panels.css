@@ -1,5 +1,5 @@
 /* Studio 0.751 Foundation panels stylesheet (Explorer, Properties, Script Editor, Output)
- * Defaults to Foundation Dark; Light theme applies via html[data-studio-theme="light"] or .sp-root[data-theme="light"].
+ * Defaults to Foundation Dark; Light theme applies via html[data-studio-theme="light"].
  */
 
 .sp-root {
@@ -54,8 +54,7 @@
   overflow: hidden;
 }
 
-html[data-studio-theme="light"] .sp-root,
-.sp-root[data-theme="light"] {
+html[data-studio-theme="light"] .sp-root {
   --sp-bg: var(--st-surface-100, #FFFFFF);
   --sp-title-bg: var(--st-elevated, #E6E7EA);
   --sp-title-border: var(--st-divider, #BCBEC8);

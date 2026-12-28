@@ -379,6 +379,21 @@ static void test_studio_auth_and_place_endpoints(void) {
 	expect_json_200(reg, "GET", "/assetdelivery/v2/assetId/1818", NULL, NULL,
 	                "\"location\":\"https://roblox.int.eli.gift/v1/asset/?id=1818\"");
 
+	// 8. Studio GUAC / PluginPolicy endpoints must include non-nil MarketplaceDisabledCategories
+	// at top level and inside the nested Toolbox group queried by PluginPolicyService.
+	expect_json_200(reg, "GET", "/universal-app-configuration/v1/behaviors/app-policy/content", NULL, NULL,
+	                "\"MarketplaceDisabledCategories\":\"\"");
+	expect_json_200(reg, "GET", "/universal-app-configuration/v1/behaviors/toolbox/content", NULL, NULL,
+	                "\"Toolbox\":{\"Enabled\":true,\"DisableMarketplaceAndRecents\":false,"
+	                "\"MarketplaceDisabledCategories\":\"\"");
+	expect_json_200(reg, "GET", "/apis/universal-app-configuration/v1/behaviors/plugin-policy/content", NULL, NULL,
+	                "\"MarketplaceDisabledCategories\":\"\"");
+	expect_json_200(reg, "GET", "/guac-v2/v1/bundles/app-policy", NULL, NULL,
+	                "\"Toolbox\":{\"Enabled\":true,\"DisableMarketplaceAndRecents\":false,"
+	                "\"MarketplaceDisabledCategories\":\"\"");
+	expect_json_200(reg, "GET", "/apis/guac-v2/v1/bundles/toolbox", NULL, NULL,
+	                "\"MarketplaceDisabledCategories\":\"\"");
+
 	hw_roblox_api_compat_set_session_lookup(NULL);
 	hw_app_registry_free(reg);
 	printf("ok studio_auth_and_place_endpoints\n");

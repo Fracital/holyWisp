@@ -416,8 +416,7 @@ function injectStyles(): void {
   overflow: hidden;
 }
 
-html[data-studio-theme="dark"] .st-ai-root,
-[data-theme="dark"] .st-ai-root {
+html[data-studio-theme="dark"] .st-ai-root {
   --st-ai-bg: var(--st-modal-bg, #323235);
   --st-ai-panel: var(--st-dock-bg, #303033);
   --st-ai-panel-alt: var(--st-dock-row-alt, #2c2c2f);
@@ -784,8 +783,7 @@ html[data-studio-theme="dark"] .st-ai-root,
   outline-offset: -1px;
 }
 
-html[data-studio-theme="dark"] .st-ai-section-hdr:hover,
-[data-theme="dark"] .st-ai-section-hdr:hover {
+html[data-studio-theme="dark"] .st-ai-section-hdr:hover {
   filter: brightness(1.08);
 }
 
