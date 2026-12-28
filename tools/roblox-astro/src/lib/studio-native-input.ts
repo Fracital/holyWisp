@@ -386,7 +386,14 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
   let rightDragged = false;
   let lastRightDragEndMs = 0;
   let middleDown = false;
+  let orbitPointerId: number | null = null;
   let shiftHeld = false;
+
+  const releaseOrbitCapture = (): void => {
+    if (orbitPointerId === null) return;
+    try { canvasEl.releasePointerCapture(orbitPointerId); } catch {}
+    orbitPointerId = null;
+  };
   let lastX = 0;
   let lastY = 0;
   let canvasFocused = false;
@@ -656,11 +663,8 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
       }
 
       if (inViewport) {
-        if (rightDown || rightDragged || Date.now() - lastRightDragEndMs < 250) {
-          return;
-        }
-        const targetId = opts.getSelectedId?.() || 0;
-        dispatchEvent(15, targetId, `viewport:${Math.round(ev.clientX)},${Math.round(ev.clientY)}`);
+        // studio-webgl-viewport.ts is the single owner of viewport right-click menu opening.
+        return;
       }
     },
     { signal: sig },
@@ -678,9 +682,34 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
   window.addEventListener('blur', () => {
     rightDown = false;
     middleDown = false;
+    releaseOrbitCapture();
     shiftHeld = false;
     heldKeys.clear();
   }, { signal: sig });
+
+  canvasEl.addEventListener(
+    'pointerdown',
+    (ev) => {
+      if (isPlayActive()) return;
+      if (ev.button === 1 || ev.button === 2) {
+        orbitPointerId = ev.pointerId;
+        try { canvasEl.setPointerCapture(ev.pointerId); } catch {}
+      }
+    },
+    { signal: sig },
+  );
+
+  canvasEl.addEventListener(
+    'pointerup',
+    (ev) => {
+      if (orbitPointerId !== null && ev.pointerId === orbitPointerId) {
+        releaseOrbitCapture();
+      }
+    },
+    { signal: sig },
+  );
+
+  canvasEl.addEventListener('pointercancel', releaseOrbitCapture, { signal: sig });
 
   canvasEl.addEventListener(
     'mousedown',
@@ -735,7 +764,7 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
       lastX = ev.clientX;
       lastY = ev.clientY;
       if (rightDown) {
-        if (!rightDragged && Math.hypot(ev.clientX - rightDownX, ev.clientY - rightDownY) > 4) {
+        if (!rightDragged && Math.hypot(ev.clientX - rightDownX, ev.clientY - rightDownY) >= 6) {
           rightDragged = true;
         }
         cameraOrbit(-dx * 0.008, dy * 0.008);
@@ -752,6 +781,7 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
       if (isPlayActive()) {
         rightDown = false;
         middleDown = false;
+        releaseOrbitCapture();
         return;
       }
       if (ev.button === 2) {
@@ -759,8 +789,12 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
           lastRightDragEndMs = Date.now();
         }
         rightDown = false;
+        releaseOrbitCapture();
       }
-      if (ev.button === 1) middleDown = false;
+      if (ev.button === 1) {
+        middleDown = false;
+        releaseOrbitCapture();
+      }
     },
     { signal: sig },
   );
@@ -821,14 +855,7 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
   window.addEventListener(
     'keydown',
     (ev) => {
-      if (isPlayActive()) {
-        if (ev.key === 'F5' && ev.shiftKey) {
-          ev.preventDefault();
-          if (opts.onStopPlay) opts.onStopPlay();
-          else dispatchEvent(9, 25, '');
-        }
-        return;
-      }
+      if (isPlayActive()) return;
 
       if (ev.key === 'Escape') {
         dispatchEvent(14, 0, '');
@@ -876,50 +903,14 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
           dispatchEvent(14, 0, 'insert_object');
           return;
         }
-        if (!inInput && k === 'z') {
-          ev.preventDefault();
-          dispatchEvent(ev.shiftKey ? 21 : 20, 0, '');
-          return;
-        }
-        if (!inInput && k === 'y') {
-          ev.preventDefault();
-          dispatchEvent(21, 0, '');
-          return;
-        }
-        if (!inInput && k === 'd') {
-          ev.preventDefault();
-          dispatchEvent(9, 27, '');
-          return;
-        }
-        if (!inInput && k === 'c') {
-          ev.preventDefault();
-          void copySelection();
-          return;
-        }
-        if (!inInput && k === 'x') {
-          ev.preventDefault();
-          void cutSelection();
-          return;
-        }
-        if (!inInput && k === 'v') {
-          ev.preventDefault();
-          void pasteSelection();
-          return;
-        }
+        // Undo/Redo (Ctrl+Z/Y/Shift+Z), Duplicate (Ctrl+D), and Clipboard
+        // (Ctrl+C/X/V) are handled once by studio-wasm-ui.ts so local property
+        // undo, multi-select, and live-part actions do not double-fire.
         return;
       }
 
-      if (ev.key === 'F5') {
-        ev.preventDefault();
-        if (opts.isRunning?.()) {
-          if (opts.onStopPlay) opts.onStopPlay();
-          else dispatchEvent(9, 25, '');
-        } else {
-          if (opts.onStartPlay) opts.onStartPlay();
-          else dispatchEvent(9, 24, '');
-        }
-        return;
-      }
+      // F5, Shift+F5, F7, and F8 are handled once by studio-wasm-ui.ts so Play
+      // mode is not immediately stopped by a second listener on the same event.
 
       if (inInput || opts.hasActivePopup?.()) return;
 

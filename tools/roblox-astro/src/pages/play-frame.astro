@@ -2496,6 +2496,12 @@ import '../styles/upstream/loading-overlay.css';
                 postToStudio('ack', { action: type, ok: true });
                 return;
               }
+              if (patch.context !== undefined) {
+                window.__rbxStudioContext = String(patch.context);
+                postToStudio('ack', { action: type, ok: true });
+                void emitRoomSnapshot();
+                return;
+              }
               if (msg.serverApplied === true) {
                 postToStudio('ack', { action: type, ok: true, partId: msg.partId });
                 void emitRoomSnapshot();

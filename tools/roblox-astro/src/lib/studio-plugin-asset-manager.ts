@@ -258,7 +258,7 @@ function injectPluginStyles(): void {
   min-height: 200px;
   background: var(--st-dock-bg, #ffffff);
   color: var(--st-fg, #1f1f1f);
-  font-family: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
+  font-family: var(--st-font, 'Builder Sans', 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
   font-size: 12px;
   box-sizing: border-box;
   overflow: hidden;
@@ -583,7 +583,7 @@ function injectPluginStyles(): void {
   background: var(--st-menu-bg, #ffffff);
   color: var(--st-menu-fg, var(--st-text-standard, #121215));
   box-shadow: var(--st-menu-shadow, 0 8px 20px rgba(0, 0, 0, 0.16));
-  font-family: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
+  font-family: var(--st-font, 'Builder Sans', 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
   font-size: 12px;
 }
 
@@ -722,7 +722,7 @@ function injectPluginStyles(): void {
   border-radius: 6px;
   box-shadow: var(--st-menu-shadow, 0 12px 32px rgba(0, 0, 0, 0.24));
   overflow: hidden;
-  font-family: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
+  font-family: var(--st-font, 'Builder Sans', 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
   font-size: 12px;
 }
 
@@ -1831,7 +1831,7 @@ export function renderManageCollaboratorsDialog(
       <div class="st-am-dialog" style="max-width:100%;height:100%;box-shadow:none;border:none;border-radius:0" data-collab-root="1">
         <div class="st-am-dialog-header">
           <span>Collaboration - ${escapeHtml(placeTitle)}</span>
-          <button type="button" class="st-am-icon-btn" data-collab-close="1" aria-label="Close">x</button>
+          <button type="button" class="st-modal-close" data-collab-close="1" aria-label="Close">x</button>
         </div>
         <div class="st-am-dialog-body">
           <div class="st-am-collab-card">

@@ -107,7 +107,7 @@
     "ribbonControlItems": 154
   },
   "liveSources": {
-    "ribbonGroupsRenderLine": 6920,
+    "ribbonGroupsRenderLine": 6947,
     "isUnimplementedRibbonBtnLine": null,
     "collabBtnDisabledLine": null,
     "collabBtnDeadListenerLine": null,
@@ -240,7 +240,7 @@
         "helperFn": "ui_do_undo",
         "cLine": 1467,
         "topCLine": 1879,
-        "caller": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:10971"
+        "caller": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:10998"
       },
       {
         "subId": 29,
@@ -248,7 +248,7 @@
         "helperFn": "ui_do_redo",
         "cLine": 1469,
         "topCLine": 1882,
-        "caller": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:10977"
+        "caller": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:11004"
       }
     ],
     "case9SubActionsZeroCallers": []
@@ -318,616 +318,616 @@
       "id": "pasteAction",
       "label": "Paste",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:318"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:319"
     },
     {
       "area": "ribbon-registry",
       "id": "copyAction",
       "label": "Copy",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:319"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:320"
     },
     {
       "area": "ribbon-registry",
       "id": "cutAction",
       "label": "Cut",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:320"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:321"
     },
     {
       "area": "ribbon-registry",
       "id": "duplicateSelectionAction",
       "label": "Duplicate",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:321"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:322"
     },
     {
       "area": "ribbon-registry",
       "id": "advArrowToolAction",
       "label": "Select",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:322"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:323"
     },
     {
       "area": "ribbon-registry",
       "id": "advTranslateAction",
       "label": "Move",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:323"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:324"
     },
     {
       "area": "ribbon-registry",
       "id": "resizeAction",
       "label": "Scale",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:324"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:325"
     },
     {
       "area": "ribbon-registry",
       "id": "advRotateAction",
       "label": "Rotate",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:325"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:326"
     },
     {
       "area": "ribbon-registry",
       "id": "draggerMode",
       "label": "Dragger Mode",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:381"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:382"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleCollisionCheckAction",
       "label": "Collisions",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:379"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:380"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleJointCreationAction",
       "label": "Join Surfaces",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:380"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:381"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleTerrainToolsDockAction",
       "label": "Editor",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:347"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:348"
     },
     {
       "area": "ribbon-registry",
       "id": "luaToolboxAction",
       "label": "Toolbox",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:346"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:347"
     },
     {
       "area": "ribbon-registry",
       "id": "placePartAction",
       "label": "Part",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:327"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:328"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleUIMenuAction",
       "label": "UI",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:369"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:370"
     },
     {
       "area": "ribbon-registry",
       "id": "meshImporterAction",
       "label": "Import 3D",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:399"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:400"
     },
     {
       "area": "ribbon-registry",
       "id": "materialManagerAction",
       "label": "Material Manager",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:334"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:335"
     },
     {
       "area": "ribbon-registry",
       "id": "materialGeneratorAction",
       "label": "Material Generator",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6794"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6821"
     },
     {
       "area": "ribbon-registry",
       "id": "actionColorSelector",
       "label": "Color",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:333"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:334"
     },
     {
       "area": "ribbon-registry",
       "id": "groupSelectionAction",
       "label": "Group",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:335"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:336"
     },
     {
       "area": "ribbon-registry",
       "id": "lockAction",
       "label": "Lock",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:337"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:338"
     },
     {
       "area": "ribbon-registry",
       "id": "anchorAction",
       "label": "Anchor",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:339"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:340"
     },
     {
       "area": "ribbon-registry",
       "id": "playGameActionGroup",
       "label": "Play",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:403"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:404"
     },
     {
       "area": "ribbon-registry",
       "id": "simulationToggleAccuratePlaySoloAction",
       "label": "Current",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6777"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6804"
     },
     {
       "area": "ribbon-registry",
       "id": "simulationResumeActionV2",
       "label": "Resume",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5530"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5557"
     },
     {
       "area": "ribbon-registry",
       "id": "simulationResetAction",
       "label": "Stop",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:343"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:344"
     },
     {
       "area": "ribbon-registry",
       "id": "luaGameSettingsAction",
       "label": "Game Settings",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:344"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:345"
     },
     {
       "area": "ribbon-registry",
       "id": "startTeamTestAction",
       "label": "Team Test",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:345"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:346"
     },
     {
       "area": "ribbon-registry",
       "id": "cleanupTeamTestAction",
       "label": "Exit Game",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7197"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7224"
     },
     {
       "area": "ribbon-registry",
       "id": "Transform",
       "label": "Transform",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:326"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:327"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleRotateGridAction",
       "label": "Rotate",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:419"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:420"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleDragGridAction",
       "label": "Move",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:423"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:424"
     },
     {
       "area": "ribbon-registry",
       "id": "setRotateIncrementAction",
       "label": "Rotate Increment",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6970"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6997"
     },
     {
       "area": "ribbon-registry",
       "id": "setDragGridIncrementAction",
       "label": "Move Increment",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6971"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6998"
     },
     {
       "area": "ribbon-registry",
       "id": "editPivotAction",
       "label": "Edit Pivot",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6711"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6738"
     },
     {
       "area": "ribbon-registry",
       "id": "togglePivotSnapAction",
       "label": "Snap",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:427"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:428"
     },
     {
       "area": "ribbon-registry",
       "id": "clearPivotAction",
       "label": "Reset",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6712"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6739"
     },
     {
       "area": "ribbon-registry",
       "id": "alignToolAction",
       "label": "Align Tool",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7367"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7394"
     },
     {
       "area": "ribbon-registry",
       "id": "RobloxUIEditor",
       "label": "UI Editor",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5804"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5831"
     },
     {
       "area": "ribbon-registry",
       "id": "unionSelectionAction",
       "label": "Union",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:364"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:365"
     },
     {
       "area": "ribbon-registry",
       "id": "intersectSelectionAction",
       "label": "Intersect",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:367"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:368"
     },
     {
       "area": "ribbon-registry",
       "id": "negateSelectionAction",
       "label": "Negate",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:365"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:366"
     },
     {
       "area": "ribbon-registry",
       "id": "separateSelectionAction",
       "label": "Separate",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:366"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:367"
     },
     {
       "area": "ribbon-registry",
       "id": "createConstraintAction",
       "label": "Create",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:372"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:373"
     },
     {
       "area": "ribbon-registry",
       "id": "showWeldsAction",
       "label": "Show Welds",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6772"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6799"
     },
     {
       "area": "ribbon-registry",
       "id": "showConstraintDetailsAction",
       "label": "Constraint Details",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6774"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6801"
     },
     {
       "area": "ribbon-registry",
       "id": "constraintDrawOnTopAction",
       "label": "Draw On Top",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6775"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6802"
     },
     {
       "area": "ribbon-registry",
       "id": "constraintGizmoScaleAction",
       "label": "Scale",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6776"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6803"
     },
     {
       "area": "ribbon-registry",
       "id": "actionParticleEffects",
       "label": "Effects",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:370"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:371"
     },
     {
       "area": "ribbon-registry",
       "id": "insertBasicObject",
       "label": "Spawn",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7260"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7287"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleBasicObjectsDockAction",
       "label": "Insert Object",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:348"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:349"
     },
     {
       "area": "ribbon-registry",
       "id": "insertModelAction",
       "label": "Model",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7267"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7294"
     },
     {
       "area": "ribbon-registry",
       "id": "insertServiceAction",
       "label": "Service",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7270"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7297"
     },
     {
       "area": "ribbon-registry",
       "id": "collisionGroupsEditorAction",
       "label": "Collision Groups",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7370"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7397"
     },
     {
       "area": "ribbon-registry",
       "id": "executeScriptAction",
       "label": "Run Script",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7373"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7400"
     },
     {
       "area": "ribbon-registry",
       "id": "layeredClothingEditorAction",
       "label": "Accessory Fitting Tool",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6799"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6826"
     },
     {
       "area": "ribbon-registry",
       "id": "createAccessoryAction",
       "label": "Accessory",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7379"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7406"
     },
     {
       "area": "ribbon-registry",
       "id": "rigBuilderAction",
       "label": "Rig Builder",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:359"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:360"
     },
     {
       "area": "ribbon-registry",
       "id": "animationEditorAction",
       "label": "Animation Editor",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:361"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:362"
     },
     {
       "area": "ribbon-registry",
       "id": "r15migratorAction",
       "label": "R15 Migrator",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:479"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:480"
     },
     {
       "area": "ribbon-registry",
       "id": "robloxClassicAction",
       "label": "Avatar Setup",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:483"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:484"
     },
     {
       "area": "ribbon-registry",
       "id": "simulationPauseActionV2",
       "label": "Pause",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:342"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:343"
     },
     {
       "area": "ribbon-registry",
       "id": "startServerAndPlayersAction",
       "label": "Start",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6813"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6840"
     },
     {
       "area": "ribbon-registry",
       "id": "serverMode",
       "label": "Server",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:467"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:468"
     },
     {
       "area": "ribbon-registry",
       "id": "playersMode",
       "label": "Players",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:471"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:472"
     },
     {
       "area": "ribbon-registry",
       "id": "cleanupServersAndPlayersAction",
       "label": "Cleanup",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7400"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7427"
     },
     {
       "area": "ribbon-registry",
       "id": "deviceEmulatorToggleAction",
       "label": "Device",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:362"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:363"
     },
     {
       "area": "ribbon-registry",
       "id": "playerEmulatorToggleAction",
       "label": "Player",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:475"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:476"
     },
     {
       "area": "ribbon-registry",
       "id": "audioToggleAction",
       "label": "Mute",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:363"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:364"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleObjectExplorerDockAction",
       "label": "Explorer",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:349"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:350"
     },
     {
       "area": "ribbon-registry",
       "id": "togglePropertiesDockAction",
       "label": "Properties",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:350"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:351"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleAssetManagerDockAction",
       "label": "Asset Manager",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:353"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:354"
     },
     {
       "area": "ribbon-registry",
       "id": "objectBrowserAction",
       "label": "Object Browser",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:354"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:355"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleOutputWindowDockAction",
       "label": "Output",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:351"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:352"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleScriptAnalysisDockAction",
       "label": "Script Analysis",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:355"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:356"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleCodeSnippetsDockAction",
       "label": "Code Snippets",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:391"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:392"
     },
     {
       "area": "ribbon-registry",
       "id": "viewCommandBarAction",
       "label": "Command Bar",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:352"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:353"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleDiagnosticsDockAction",
       "label": "Diagnostics",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6787"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6814"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleTaskSchedulerDockAction",
       "label": "Task Scheduler",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6788"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6815"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleScriptPerformanceDockAction",
       "label": "Script Performance",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6789"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6816"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleFindReplaceWidgetAction",
       "label": "Find All / Replace All",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:356"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:357"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleTeamCreateDockAction",
       "label": "Team Create",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6795"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6822"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleScriptRecoveryDockAction",
       "label": "Script Recovery",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:395"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:396"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleTerrainToolsDockAliasAction",
       "label": "Terrain Editor",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6793"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6820"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleDraftsDockAction",
       "label": "Drafts",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6803"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6830"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleChatDockAction",
       "label": "Chat",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6804"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6831"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleStudioInternalDebuggerDockAction",
       "label": "Internal Debugger",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6805"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6832"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleTagEditorDockAction",
       "label": "Tag Editor",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6790"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6817"
     },
     {
       "area": "ribbon-registry",
@@ -948,1134 +948,1134 @@
       "id": "watchDockWidgetActionV2",
       "label": "Watch",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6757"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6784"
     },
     {
       "area": "ribbon-registry",
       "id": "remoteDebugDockWidgetAction",
       "label": "Remote Debugger",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:431"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:432"
     },
     {
       "area": "ribbon-registry",
       "id": "layoutMenu",
       "label": "Layouts",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:378"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:379"
     },
     {
       "area": "ribbon-registry",
       "id": "viewSelectorAction",
       "label": "View Selector",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:373"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:374"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleGlobalWindControlDockAction",
       "label": "Global Wind",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6792"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6819"
     },
     {
       "area": "ribbon-registry",
       "id": "actionFullScreen",
       "label": "Full Screen",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:374"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:375"
     },
     {
       "area": "ribbon-registry",
       "id": "screenShotAction",
       "label": "Screen Shot",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:375"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:376"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleVideoRecordAction",
       "label": "Record Video",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6796"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6823"
     },
     {
       "area": "ribbon-registry",
       "id": "gridSizeToTwoAction",
       "label": "2 Studs",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:435"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:436"
     },
     {
       "area": "ribbon-registry",
       "id": "gridSizeToFourAction",
       "label": "4 Studs",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:439"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:440"
     },
     {
       "area": "ribbon-registry",
       "id": "gridSizeToSixteenAction",
       "label": "16 Studs",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:443"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:444"
     },
     {
       "area": "ribbon-registry",
       "id": "toggle3DGridAction",
       "label": "Show Grid",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:377"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:378"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleGridMaterialAction",
       "label": "Grid Material",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6766"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6793"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleWireframeRenderingAction",
       "label": "Wireframe Rendering",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:376"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:377"
     },
     {
       "area": "ribbon-registry",
       "id": "toggleUIVisibilityAction",
       "label": "UI Visibility",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6782"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6809"
     },
     {
       "area": "ribbon-registry",
       "id": "switchWindowsMenu",
       "label": "Switch Windows",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7233"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7260"
     },
     {
       "area": "ribbon-registry",
       "id": "DEPRECATED_toggleBoundingBoxVisibilityAction",
       "label": "Bounding Boxes",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6771"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6798"
     },
     {
       "area": "ribbon-registry",
       "id": "selectionRenderModeGroup",
       "label": "Selection Style",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5580"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5607"
     },
     {
       "area": "ribbon-registry",
       "id": "testStatsAction",
       "label": "Stats",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:447"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:448"
     },
     {
       "area": "ribbon-registry",
       "id": "testRenderStatsAction",
       "label": "Render",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:451"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:452"
     },
     {
       "area": "ribbon-registry",
       "id": "testPhysicsStatsAction",
       "label": "Physics",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:455"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:456"
     },
     {
       "area": "ribbon-registry",
       "id": "testNetworkStatsAction",
       "label": "Network",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:459"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:460"
     },
     {
       "area": "ribbon-registry",
       "id": "testSummaryStatsAction",
       "label": "Summary",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:463"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:464"
     },
     {
       "area": "ribbon-registry",
       "id": "testClearStatsAction",
       "label": "Clear",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7476"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7503"
     },
     {
       "area": "ribbon-registry",
       "id": "managePluginsAction",
       "label": "Manage Plugins",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:357"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:358"
     },
     {
       "area": "ribbon-registry",
       "id": "openPluginsFolderAction",
       "label": "Plugins Folder",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:358"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:359"
     },
     {
       "area": "ribbon-registry",
       "id": "packageManagerAction",
       "label": "Package Manager",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7081"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7108"
     },
     {
       "area": "ribbon-registry",
       "id": "gameSecuritySettingsAction",
       "label": "Security",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7083"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7110"
     },
     {
       "area": "ribbon-registry",
       "id": "scriptMenuFindAction",
       "label": "Find",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7086"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7113"
     },
     {
       "area": "ribbon-registry",
       "id": "scriptMenuGoToLineAction",
       "label": "Go to Line",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7088"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7115"
     },
     {
       "area": "ribbon-registry",
       "id": "scriptMenuCommentSelectionAction",
       "label": "Comment Selection",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7090"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7117"
     },
     {
       "area": "ribbon-registry",
       "id": "scriptMenuFormatDocumentAction",
       "label": "Format Document",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7092"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7119"
     },
     {
       "area": "ribbon-registry",
       "id": "fileSaveToRobloxAction",
       "label": "Save to Roblox",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7094"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7121"
     },
     {
       "area": "ribbon-registry",
       "id": "filePublishToRobloxAsAction",
       "label": "Publish to Roblox As...",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7097"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7124"
     },
     {
       "area": "ribbon-registry",
       "id": "fileDownloadCopyAction",
       "label": "Download a Copy",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7100"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7127"
     },
     {
       "area": "ribbon-registry",
       "id": "fileClosePlaceAction",
       "label": "Close Place",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7102"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7129"
     },
     {
       "area": "ribbon-spec",
       "id": "pasteAction",
       "label": "pasteAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:318"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:319"
     },
     {
       "area": "ribbon-spec",
       "id": "copyAction",
       "label": "copyAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:319"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:320"
     },
     {
       "area": "ribbon-spec",
       "id": "cutAction",
       "label": "cutAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:320"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:321"
     },
     {
       "area": "ribbon-spec",
       "id": "duplicateSelectionAction",
       "label": "duplicateSelectionAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:321"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:322"
     },
     {
       "area": "ribbon-spec",
       "id": "advArrowToolAction",
       "label": "Studio.Common.Action.Select",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:322"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:323"
     },
     {
       "area": "ribbon-spec",
       "id": "advTranslateAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Move",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:323"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:324"
     },
     {
       "area": "ribbon-spec",
       "id": "resizeAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Scale",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:324"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:325"
     },
     {
       "area": "ribbon-spec",
       "id": "advRotateAction",
       "label": "Studio.App.RBXMainWindow.Rotate",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:325"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:326"
     },
     {
       "area": "ribbon-spec",
       "id": "draggerMode",
       "label": "Studio.App.RBXMainWindow.DraggerModeLabel",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:381"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:382"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleCollisionCheckAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Collisions",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:379"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:380"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleJointCreationAction",
       "label": "Studio.App.RobloxRibbonMainWindow.JoinSurfaces",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:380"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:381"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleTerrainToolsDockAction",
       "label": "toggleTerrainToolsDockAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:347"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:348"
     },
     {
       "area": "ribbon-spec",
       "id": "luaToolboxAction",
       "label": "luaToolboxAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:346"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:347"
     },
     {
       "area": "ribbon-spec",
       "id": "placePartAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Part",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:327"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:328"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleUIMenuAction",
       "label": "toggleUIMenuAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:369"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:370"
     },
     {
       "area": "ribbon-spec",
       "id": "meshImporterAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Import3D",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:399"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:400"
     },
     {
       "area": "ribbon-spec",
       "id": "materialManagerAction",
       "label": "Studio.App.RobloxRibbonMainWindow.MaterialManager",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:334"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:335"
     },
     {
       "area": "ribbon-spec",
       "id": "materialGeneratorAction",
       "label": "Studio.App.RobloxRibbonMainWindow.MaterialGenerator",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6794"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6821"
     },
     {
       "area": "ribbon-spec",
       "id": "actionColorSelector",
       "label": "Studio.App.RobloxRibbonMainWindow.Color",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:333"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:334"
     },
     {
       "area": "ribbon-spec",
       "id": "groupSelectionAction",
       "label": "Studio.App.RBXMainWindow.GroupShort",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:335"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:336"
     },
     {
       "area": "ribbon-spec",
       "id": "lockAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Lock",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:337"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:338"
     },
     {
       "area": "ribbon-spec",
       "id": "anchorAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Anchor",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:339"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:340"
     },
     {
       "area": "ribbon-spec",
       "id": "playGameActionGroup",
       "label": "Studio.Common.Action.Play",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:403"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:404"
     },
     {
       "area": "ribbon-spec",
       "id": "simulationToggleAccuratePlaySoloAction",
       "label": "Studio.App.RobloxRibbonMainWindow.CurrentClient",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6777"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6804"
     },
     {
       "area": "ribbon-spec",
       "id": "simulationResumeActionV2",
       "label": "Studio.Common.Action.Resume",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5530"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5557"
     },
     {
       "area": "ribbon-spec",
       "id": "simulationResetAction",
       "label": "Studio.Common.Action.Stop",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:343"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:344"
     },
     {
       "area": "ribbon-spec",
       "id": "luaGameSettingsAction",
       "label": "Studio.App.RobloxRibbonMainWindow.GameSettings",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:344"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:345"
     },
     {
       "area": "ribbon-spec",
       "id": "startTeamTestAction",
       "label": "Studio.App.RobloxRibbonMainWindow.TeamTest",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:345"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:346"
     },
     {
       "area": "ribbon-spec",
       "id": "cleanupTeamTestAction",
       "label": "Studio.App.RobloxRibbonMainWindow.ExitGame",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7197"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7224"
     },
     {
       "area": "ribbon-spec",
       "id": "advArrowToolAction",
       "label": "Studio.Common.Action.Select",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:322"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:323"
     },
     {
       "area": "ribbon-spec",
       "id": "advTranslateAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Move",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:323"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:324"
     },
     {
       "area": "ribbon-spec",
       "id": "resizeAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Scale",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:324"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:325"
     },
     {
       "area": "ribbon-spec",
       "id": "advRotateAction",
       "label": "Studio.App.RBXMainWindow.Rotate",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:325"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:326"
     },
     {
       "area": "ribbon-spec",
       "id": "Transform",
       "label": "Studio.App.RobloxRibbonMainWindow.Transform",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:326"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:327"
     },
     {
       "area": "ribbon-spec",
       "id": "draggerMode",
       "label": "Studio.App.RBXMainWindow.DraggerModeLabel",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:381"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:382"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleCollisionCheckAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Collisions",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:379"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:380"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleJointCreationAction",
       "label": "Studio.App.RobloxRibbonMainWindow.JoinSurfaces",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:380"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:381"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleRotateGridAction",
       "label": "Studio.App.RBXMainWindow.Rotate",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:419"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:420"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleDragGridAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Move",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:423"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:424"
     },
     {
       "area": "ribbon-spec",
       "id": "setRotateIncrementAction",
       "label": "setRotateIncrementAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6970"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6997"
     },
     {
       "area": "ribbon-spec",
       "id": "setDragGridIncrementAction",
       "label": "setDragGridIncrementAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6971"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6998"
     },
     {
       "area": "ribbon-spec",
       "id": "setRotateIncrementAction",
       "label": "setRotateIncrementAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6970"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6997"
     },
     {
       "area": "ribbon-spec",
       "id": "setDragGridIncrementAction",
       "label": "setDragGridIncrementAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6971"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6998"
     },
     {
       "area": "ribbon-spec",
       "id": "editPivotAction",
       "label": "Studio.App.RobloxRibbonMainWindow.EditPivot",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6711"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6738"
     },
     {
       "area": "ribbon-spec",
       "id": "togglePivotSnapAction",
       "label": "Studio.App.RobloxRibbonMainWindow.TogglePivotSnap",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:427"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:428"
     },
     {
       "area": "ribbon-spec",
       "id": "clearPivotAction",
       "label": "Studio.App.RobloxRibbonMainWindow.ClearPivot",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6712"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6739"
     },
     {
       "area": "ribbon-spec",
       "id": "alignToolAction",
       "label": "Studio.App.RobloxRibbonMainWindow.AlignTool",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7367"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7394"
     },
     {
       "area": "ribbon-spec",
       "id": "RobloxUIEditor",
       "label": "Studio.App.RBXMainWindow.UIEditor",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5804"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5831"
     },
     {
       "area": "ribbon-spec",
       "id": "placePartAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Part",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:327"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:328"
     },
     {
       "area": "ribbon-spec",
       "id": "materialManagerAction",
       "label": "Studio.App.RobloxRibbonMainWindow.MaterialManager",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:334"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:335"
     },
     {
       "area": "ribbon-spec",
       "id": "actionColorSelector",
       "label": "Studio.App.RobloxRibbonMainWindow.Color",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:333"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:334"
     },
     {
       "area": "ribbon-spec",
       "id": "groupSelectionAction",
       "label": "Studio.App.RBXMainWindow.GroupShort",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:335"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:336"
     },
     {
       "area": "ribbon-spec",
       "id": "lockAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Lock",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:337"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:338"
     },
     {
       "area": "ribbon-spec",
       "id": "anchorAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Anchor",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:339"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:340"
     },
     {
       "area": "ribbon-spec",
       "id": "unionSelectionAction",
       "label": "unionSelectionAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:364"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:365"
     },
     {
       "area": "ribbon-spec",
       "id": "intersectSelectionAction",
       "label": "intersectSelectionAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:367"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:368"
     },
     {
       "area": "ribbon-spec",
       "id": "negateSelectionAction",
       "label": "negateSelectionAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:365"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:366"
     },
     {
       "area": "ribbon-spec",
       "id": "separateSelectionAction",
       "label": "separateSelectionAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:366"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:367"
     },
     {
       "area": "ribbon-spec",
       "id": "createConstraintAction",
       "label": "Studio.Common.Action.Create",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:372"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:373"
     },
     {
       "area": "ribbon-spec",
       "id": "createConstraintAction",
       "label": "Studio.Common.Action.Create",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:372"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:373"
     },
     {
       "area": "ribbon-spec",
       "id": "showWeldsAction",
       "label": "Studio.App.RobloxRibbonMainWindow.ShowWelds",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6772"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6799"
     },
     {
       "area": "ribbon-spec",
       "id": "showConstraintDetailsAction",
       "label": "Studio.App.RobloxRibbonMainWindow.ConstraintDetails",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6774"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6801"
     },
     {
       "area": "ribbon-spec",
       "id": "constraintDrawOnTopAction",
       "label": "Studio.App.RobloxRibbonMainWindow.DrawOnTop",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6775"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6802"
     },
     {
       "area": "ribbon-spec",
       "id": "constraintGizmoScaleAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Scale",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6776"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6803"
     },
     {
       "area": "ribbon-spec",
       "id": "constraintGizmoScaleAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Scale",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6776"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6803"
     },
     {
       "area": "ribbon-spec",
       "id": "actionParticleEffects",
       "label": "Studio.App.RobloxRibbonMainWindow.Effects",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:370"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:371"
     },
     {
       "area": "ribbon-spec",
       "id": "insertBasicObject",
       "label": "insertBasicObject",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7260"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7287"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleBasicObjectsDockAction",
       "label": "Studio.App.RBXMainWindow.InsertObject",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:348"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:349"
     },
     {
       "area": "ribbon-spec",
       "id": "insertModelAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Model",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7267"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7294"
     },
     {
       "area": "ribbon-spec",
       "id": "insertServiceAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Service",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7270"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7297"
     },
     {
       "area": "ribbon-spec",
       "id": "collisionGroupsEditorAction",
       "label": "Studio.App.RobloxRibbonMainWindow.CollisionGroups",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7370"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7397"
     },
     {
       "area": "ribbon-spec",
       "id": "executeScriptAction",
       "label": "Studio.App.RobloxRibbonMainWindow.RunScript",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7373"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7400"
     },
     {
       "area": "ribbon-spec",
       "id": "insertBasicObject",
       "label": "insertBasicObject",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7260"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7287"
     },
     {
       "area": "ribbon-spec",
       "id": "advArrowToolAction",
       "label": "Studio.Common.Action.Select",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:322"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:323"
     },
     {
       "area": "ribbon-spec",
       "id": "advTranslateAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Move",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:323"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:324"
     },
     {
       "area": "ribbon-spec",
       "id": "resizeAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Scale",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:324"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:325"
     },
     {
       "area": "ribbon-spec",
       "id": "advRotateAction",
       "label": "Studio.App.RBXMainWindow.Rotate",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:325"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:326"
     },
     {
       "area": "ribbon-spec",
       "id": "Transform",
       "label": "Studio.App.RobloxRibbonMainWindow.Transform",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:326"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:327"
     },
     {
       "area": "ribbon-spec",
       "id": "draggerMode",
       "label": "Studio.App.RBXMainWindow.DraggerModeLabel",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:381"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:382"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleCollisionCheckAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Collisions",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:379"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:380"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleJointCreationAction",
       "label": "Studio.App.RobloxRibbonMainWindow.JoinSurfaces",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:380"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:381"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleRotateGridAction",
       "label": "Studio.App.RBXMainWindow.Rotate",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:419"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:420"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleDragGridAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Move",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:423"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:424"
     },
     {
       "area": "ribbon-spec",
       "id": "setRotateIncrementAction",
       "label": "setRotateIncrementAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6970"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6997"
     },
     {
       "area": "ribbon-spec",
       "id": "setDragGridIncrementAction",
       "label": "setDragGridIncrementAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6971"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6998"
     },
     {
       "area": "ribbon-spec",
       "id": "setRotateIncrementAction",
       "label": "setRotateIncrementAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6970"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6997"
     },
     {
       "area": "ribbon-spec",
       "id": "setDragGridIncrementAction",
       "label": "setDragGridIncrementAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6971"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6998"
     },
     {
       "area": "ribbon-spec",
       "id": "layeredClothingEditorAction",
       "label": "Studio.App.RobloxRibbonMainWindow.LayeredClothingEditor",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6799"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6826"
     },
     {
       "area": "ribbon-spec",
       "id": "createAccessoryAction",
       "label": "Studio.App.RobloxRibbonMainWindow.CreateAccessory",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7379"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7406"
     },
     {
       "area": "ribbon-spec",
       "id": "meshImporterAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Import3D",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:399"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:400"
     },
     {
       "area": "ribbon-spec",
       "id": "rigBuilderAction",
       "label": "Studio.App.RobloxRibbonMainWindow.RigBuilder",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:359"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:360"
     },
     {
       "area": "ribbon-spec",
       "id": "animationEditorAction",
       "label": "Studio.App.RobloxRibbonMainWindow.AnimationEditor",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:361"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:362"
     },
     {
       "area": "ribbon-spec",
       "id": "r15migratorAction",
       "label": "Studio.App.RobloxRibbonMainWindow.R15Migrator",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:479"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:480"
     },
     {
       "area": "ribbon-spec",
       "id": "robloxClassicAction",
       "label": "Studio.App.RobloxRibbonMainWindow.RobloxClassic",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:483"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:484"
     },
     {
       "area": "ribbon-spec",
       "id": "playGameActionGroup",
       "label": "Studio.Common.Action.Play",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:403"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:404"
     },
     {
       "area": "ribbon-spec",
       "id": "simulationToggleAccuratePlaySoloAction",
       "label": "Studio.App.RobloxRibbonMainWindow.CurrentClient",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6777"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6804"
     },
     {
       "area": "ribbon-spec",
       "id": "simulationPauseActionV2",
       "label": "Studio.Common.Action.Pause",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:342"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:343"
     },
     {
       "area": "ribbon-spec",
       "id": "simulationResumeActionV2",
       "label": "Studio.Common.Action.Resume",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5530"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5557"
     },
     {
       "area": "ribbon-spec",
       "id": "simulationResetAction",
       "label": "Studio.Common.Action.Stop",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:343"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:344"
     },
     {
       "area": "ribbon-spec",
       "id": "startServerAndPlayersAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Start",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6813"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6840"
     },
     {
       "area": "ribbon-spec",
       "id": "serverMode",
       "label": "serverMode",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:467"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:468"
     },
     {
       "area": "ribbon-spec",
       "id": "playersMode",
       "label": "playersMode",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:471"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:472"
     },
     {
       "area": "ribbon-spec",
       "id": "cleanupServersAndPlayersAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Cleanup",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7400"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7427"
     },
     {
       "area": "ribbon-spec",
       "id": "deviceEmulatorToggleAction",
       "label": "Studio.App.RobloxRibbonMainWindow.DeviceEmulator",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:362"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:363"
     },
     {
       "area": "ribbon-spec",
       "id": "playerEmulatorToggleAction",
       "label": "Studio.App.RobloxRibbonMainWindow.PlayerEmulator",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:475"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:476"
     },
     {
       "area": "ribbon-spec",
       "id": "audioToggleAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Mute",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:363"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:364"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleObjectExplorerDockAction",
       "label": "toggleObjectExplorerDockAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:349"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:350"
     },
     {
       "area": "ribbon-spec",
       "id": "togglePropertiesDockAction",
       "label": "togglePropertiesDockAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:350"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:351"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleAssetManagerDockAction",
       "label": "toggleAssetManagerDockAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:353"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:354"
     },
     {
       "area": "ribbon-spec",
       "id": "luaToolboxAction",
       "label": "luaToolboxAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:346"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:347"
     },
     {
       "area": "ribbon-spec",
       "id": "objectBrowserAction",
       "label": "objectBrowserAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:354"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:355"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleOutputWindowDockAction",
       "label": "Studio.App.RBXMainWindow.Output",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:351"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:352"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleScriptAnalysisDockAction",
       "label": "toggleScriptAnalysisDockAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:355"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:356"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleCodeSnippetsDockAction",
       "label": "toggleCodeSnippetsDockAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:391"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:392"
     },
     {
       "area": "ribbon-spec",
       "id": "viewCommandBarAction",
       "label": "Studio.App.RBXMainWindow.CommandBar",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:352"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:353"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleDiagnosticsDockAction",
       "label": "toggleDiagnosticsDockAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6787"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6814"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleTaskSchedulerDockAction",
       "label": "toggleTaskSchedulerDockAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6788"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6815"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleScriptPerformanceDockAction",
       "label": "toggleScriptPerformanceDockAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6789"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6816"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleFindReplaceWidgetAction",
       "label": "toggleFindReplaceWidgetAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:356"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:357"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleTeamCreateDockAction",
       "label": "toggleTeamCreateDockAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6795"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6822"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleScriptRecoveryDockAction",
       "label": "toggleScriptRecoveryDockAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:395"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:396"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleTerrainToolsDockAliasAction",
       "label": "toggleTerrainToolsDockAliasAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6793"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6820"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleDraftsDockAction",
       "label": "Studio.App.RBXMainWindow.Sandbox",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6803"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6830"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleChatDockAction",
       "label": "Studio.App.RBXMainWindow.ViewTeamChat",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6804"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6831"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleStudioInternalDebuggerDockAction",
       "label": "Studio.App.RBXMainWindow.ViewStudioInternalDebugWidget",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6805"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6832"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleTagEditorDockAction",
       "label": "Studio.App.RobloxRibbonMainWindow.TagEditor",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6790"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6817"
     },
     {
       "area": "ribbon-spec",
@@ -2096,182 +2096,182 @@
       "id": "watchDockWidgetActionV2",
       "label": "Studio.App.Watch.Watch",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6757"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6784"
     },
     {
       "area": "ribbon-spec",
       "id": "remoteDebugDockWidgetAction",
       "label": "Studio.App.RemoteDebugger.Title",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:431"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:432"
     },
     {
       "area": "ribbon-spec",
       "id": "layoutMenu",
       "label": "Studio.App.RobloxRibbonMainWindow.LayoutManager",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:378"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:379"
     },
     {
       "area": "ribbon-spec",
       "id": "viewSelectorAction",
       "label": "Studio.App.RBXMainWindow.ViewSelector",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:373"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:374"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleGlobalWindControlDockAction",
       "label": "Studio.App.RobloxRibbonMainWindow.GlobalWindControl",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6792"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6819"
     },
     {
       "area": "ribbon-spec",
       "id": "actionFullScreen",
       "label": "Studio.App.RBXMainWindow.FullScreen",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:374"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:375"
     },
     {
       "area": "ribbon-spec",
       "id": "screenShotAction",
       "label": "Studio.App.RobloxRibbonMainWindow.ScreenShot",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:375"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:376"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleVideoRecordAction",
       "label": "toggleVideoRecordAction",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6796"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6823"
     },
     {
       "area": "ribbon-spec",
       "id": "gridSizeToTwoAction",
       "label": "Studio.App.RobloxRibbonMainWindow.2Studs",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:435"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:436"
     },
     {
       "area": "ribbon-spec",
       "id": "gridSizeToFourAction",
       "label": "Studio.App.RobloxRibbonMainWindow.4Studs",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:439"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:440"
     },
     {
       "area": "ribbon-spec",
       "id": "gridSizeToSixteenAction",
       "label": "Studio.App.RobloxRibbonMainWindow.16Studs",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:443"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:444"
     },
     {
       "area": "ribbon-spec",
       "id": "toggle3DGridAction",
       "label": "Studio.App.RobloxRibbonMainWindow.ShowGrid",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:377"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:378"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleGridMaterialAction",
       "label": "Studio.App.RBXMainWindow.GridMaterial",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6766"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6793"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleWireframeRenderingAction",
       "label": "Studio.App.RBXMainWindow.WireframeRendering",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:376"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:377"
     },
     {
       "area": "ribbon-spec",
       "id": "toggleUIVisibilityAction",
       "label": "Studio.App.RBXMainWindow.UIVisibility",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6782"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6809"
     },
     {
       "area": "ribbon-spec",
       "id": "switchWindowsMenu",
       "label": "Studio.App.RobloxRibbonMainWindow.SwitchWindows",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7233"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7260"
     },
     {
       "area": "ribbon-spec",
       "id": "DEPRECATED_toggleBoundingBoxVisibilityAction",
       "label": "Studio.App.RobloxRibbonMainWindow.BoundingBoxes",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6771"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:6798"
     },
     {
       "area": "ribbon-spec",
       "id": "selectionRenderModeGroup",
       "label": "Studio.App.RobloxRibbonMainWindow.SelectionRendering",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5580"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:5607"
     },
     {
       "area": "ribbon-spec",
       "id": "testStatsAction",
       "label": "Studio.App.RBXMainWindow.Stats",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:447"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:448"
     },
     {
       "area": "ribbon-spec",
       "id": "testRenderStatsAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Render",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:451"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:452"
     },
     {
       "area": "ribbon-spec",
       "id": "testPhysicsStatsAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Physics",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:455"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:456"
     },
     {
       "area": "ribbon-spec",
       "id": "testNetworkStatsAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Network",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:459"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:460"
     },
     {
       "area": "ribbon-spec",
       "id": "testSummaryStatsAction",
       "label": "Studio.App.RobloxRibbonMainWindow.Summary",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:463"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:464"
     },
     {
       "area": "ribbon-spec",
       "id": "testClearStatsAction",
       "label": "Studio.Common.Action.Clear",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7476"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:7503"
     },
     {
       "area": "ribbon-spec",
       "id": "managePluginsAction",
       "label": "Studio.App.RBXMainWindow.ManagePlugins",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:357"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:358"
     },
     {
       "area": "ribbon-spec",
       "id": "openPluginsFolderAction",
       "label": "Studio.App.RobloxRibbonMainWindow.PluginsFolder",
       "state": "WORKING",
-      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:358"
+      "receipt": "tools/roblox-astro/src/lib/studio-wasm-ui.ts:359"
     },
     {
       "area": "ribbon-contextual",
@@ -2299,98 +2299,98 @@
       "id": "case 1u",
       "label": "event 1",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1482 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:2406"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1482 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:2407"
     },
     {
       "area": "event-top",
       "id": "case 2u",
       "label": "event 2",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1491 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:2413"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1491 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:2414"
     },
     {
       "area": "event-top",
       "id": "case 3u",
       "label": "event 3",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1501 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4753"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1501 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4780"
     },
     {
       "area": "event-top",
       "id": "case 4u",
       "label": "event 4",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1506 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4771"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1506 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4798"
     },
     {
       "area": "event-top",
       "id": "case 5u",
       "label": "event 5",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1511 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4497"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1511 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4524"
     },
     {
       "area": "event-top",
       "id": "case 6u",
       "label": "event 6",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1517 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4386"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1517 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4387"
     },
     {
       "area": "event-top",
       "id": "case 7u",
       "label": "event 7",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1574 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:2656"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1574 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:2657"
     },
     {
       "area": "event-top",
       "id": "case 8u",
       "label": "event 8",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1587 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:2415"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1587 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:2416"
     },
     {
       "area": "event-top",
       "id": "case 9u",
       "label": "event 9",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1591 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:1276"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1591 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:1277"
     },
     {
       "area": "event-top",
       "id": "case 10u",
       "label": "event 10",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1594 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:1729"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1594 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:1730"
     },
     {
       "area": "event-top",
       "id": "case 11u",
       "label": "event 11",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1646 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4150"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1646 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4151"
     },
     {
       "area": "event-top",
       "id": "case 12u",
       "label": "event 12",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1673 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4645"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1673 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4672"
     },
     {
       "area": "event-top",
       "id": "case 13u",
       "label": "event 13",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1687 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:10992"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1687 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:11019"
     },
     {
       "area": "event-top",
       "id": "case 14u",
       "label": "event 14",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1691 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:3797"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1691 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:3798"
     },
     {
       "area": "event-top",
@@ -2404,84 +2404,84 @@
       "id": "case 16u",
       "label": "event 16",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1739 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:3995"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1739 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:3996"
     },
     {
       "area": "event-top",
       "id": "case 17u",
       "label": "event 17",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1748 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:8905"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1748 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:8932"
     },
     {
       "area": "event-top",
       "id": "case 18u",
       "label": "event 18",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1760 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:8955"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1760 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:8982"
     },
     {
       "area": "event-top",
       "id": "case 19u",
       "label": "event 19",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1769 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:3336"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1769 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:3337"
     },
     {
       "area": "event-top",
       "id": "case 20u",
       "label": "event 20",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1879 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:10971"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1879 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:10998"
     },
     {
       "area": "event-top",
       "id": "case 21u",
       "label": "event 21",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1882 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:10977"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1882 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:11004"
     },
     {
       "area": "event-top",
       "id": "case 22u",
       "label": "event 22",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1885 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4646"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1885 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4673"
     },
     {
       "area": "event-top",
       "id": "case 23u",
       "label": "event 23",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1973 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:9002"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1973 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:9029"
     },
     {
       "area": "event-top",
       "id": "case 24u",
       "label": "event 24",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:2042 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:3541"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:2042 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:3542"
     },
     {
       "area": "event-top",
       "id": "case 25u",
       "label": "event 25",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:2101 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:7113"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:2101 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:7140"
     },
     {
       "area": "event-top",
       "id": "case 26u",
       "label": "event 26",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:2106 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:2669"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:2106 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:2670"
     },
     {
       "area": "event-top",
       "id": "case 27u",
       "label": "event 27",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:2111 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4358"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:2111 <- tools/roblox-astro/src/lib/studio-wasm-ui.ts:4359"
     },
     {
       "area": "event-sub9",
@@ -2502,14 +2502,14 @@
       "id": "verb 3u",
       "label": "case-9u sub-action 3: Insert Part / insertObjectAction",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1378 <- dispatchEvent(9, 3) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:7492"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1378 <- dispatchEvent(9, 3) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:7519"
     },
     {
       "area": "event-sub9",
       "id": "verb 4u",
       "label": "case-9u sub-action 4: Color / colorAction",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1393 <- dispatchEvent(9, 4) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:7617"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1393 <- dispatchEvent(9, 4) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:7644"
     },
     {
       "area": "event-sub9",
@@ -2530,98 +2530,98 @@
       "id": "verb 7u",
       "label": "case-9u sub-action 7: toggleCollisionCheckAction",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1472 <- dispatchEvent(9, 7) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:7323"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1472 <- dispatchEvent(9, 7) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:7350"
     },
     {
       "area": "event-sub9",
       "id": "verb 8u",
       "label": "case-9u sub-action 8: toggleJointCreationAction",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1472 <- dispatchEvent(9, 8) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:7329"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1472 <- dispatchEvent(9, 8) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:7356"
     },
     {
       "area": "event-sub9",
       "id": "verb 9u",
       "label": "case-9u sub-action 9: draggerModeAction",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1472 <- dispatchEvent(9, 9) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:7110"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1472 <- dispatchEvent(9, 9) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:7137"
     },
     {
       "area": "event-sub9",
       "id": "verb 10u",
       "label": "case-9u sub-action 10: startTeamTestAction",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1472 <- dispatchEvent(9, 10) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:7646"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1472 <- dispatchEvent(9, 10) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:7673"
     },
     {
       "area": "event-sub9",
       "id": "verb 20u",
       "label": "case-9u sub-action 20: verb 20",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1406 <- dispatchEvent(9, 20) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:3782"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1406 <- dispatchEvent(9, 20) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:3783"
     },
     {
       "area": "event-sub9",
       "id": "verb 21u",
       "label": "case-9u sub-action 21: verb 21",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1409 <- dispatchEvent(9, 21) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:3783"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1409 <- dispatchEvent(9, 21) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:3784"
     },
     {
       "area": "event-sub9",
       "id": "verb 22u",
       "label": "case-9u sub-action 22: verb 22",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1412 <- dispatchEvent(9, 22) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:3784"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1412 <- dispatchEvent(9, 22) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:3785"
     },
     {
       "area": "event-sub9",
       "id": "verb 23u",
       "label": "case-9u sub-action 23: verb 23",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1415 <- dispatchEvent(9, 23) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:10096"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1415 <- dispatchEvent(9, 23) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:10123"
     },
     {
       "area": "event-sub9",
       "id": "verb 24u",
       "label": "case-9u sub-action 24: verb 24",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1418 <- dispatchEvent(9, 24) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:5861"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1418 <- dispatchEvent(9, 24) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:5888"
     },
     {
       "area": "event-sub9",
       "id": "verb 25u",
       "label": "case-9u sub-action 25: verb 25",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1423 <- dispatchEvent(9, 25) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:1276"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1423 <- dispatchEvent(9, 25) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:1277"
     },
     {
       "area": "event-sub9",
       "id": "verb 26u",
       "label": "case-9u sub-action 26: Delete selected part",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1426 <- dispatchEvent(9, 26) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:1730"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1426 <- dispatchEvent(9, 26) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:1731"
     },
     {
       "area": "event-sub9",
       "id": "verb 27u",
       "label": "case-9u sub-action 27: Duplicate selected part",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1444 <- dispatchEvent(9, 27) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:10263"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1444 <- dispatchEvent(9, 27) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:10290"
     },
     {
       "area": "event-sub9",
       "id": "verb 28u",
       "label": "case-9u sub-action 28: Undo",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1467 (duplicate alias of top-level case 20u at :1879 calling ui_do_undo() <- dispatchEvent(20) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:10971)"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1467 (duplicate alias of top-level case 20u at :1879 calling ui_do_undo() <- dispatchEvent(20) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:10998)"
     },
     {
       "area": "event-sub9",
       "id": "verb 29u",
       "label": "case-9u sub-action 29: Redo",
       "state": "WORKING",
-      "receipt": "src/studio_decomp/wasm_ui_driver.c:1469 (duplicate alias of top-level case 21u at :1882 calling ui_do_redo() <- dispatchEvent(21) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:10977)"
+      "receipt": "src/studio_decomp/wasm_ui_driver.c:1469 (duplicate alias of top-level case 21u at :1882 calling ui_do_redo() <- dispatchEvent(21) at tools/roblox-astro/src/lib/studio-wasm-ui.ts:11004)"
     },
     {
       "area": "views",

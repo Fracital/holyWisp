@@ -542,14 +542,14 @@ const DEFAULT_STUDIO_SETTINGS: StudioSettingItem[] = [
   { key: 'rotateIncrement', label: 'Rotate Increment (Degrees)', category: 'Studio', value: 45, type: 'number' },
   { key: 'autoSave', label: 'Auto-Recovery Enabled', category: 'Studio', value: true, type: 'bool' },
   { key: 'autoSaveInterval', label: 'Auto-Recovery Interval (Minutes)', category: 'Studio', value: 5, type: 'number' },
-  { key: 'showOutputTimestamps', label: 'Show Output Timestamps', category: 'Studio', value: false, type: 'bool' },
+  { key: 'showOutputTimestamps', label: 'Show Output Timestamps', category: 'Studio', value: true, type: 'bool' },
   { key: 'cameraSpeed', label: 'Camera Speed', category: 'Rendering', value: 1.5, type: 'number' },
   { key: 'graphicsMode', label: 'Graphics Mode', category: 'Rendering', value: 'Automatic', type: 'select', options: ['Automatic', 'Direct3D11', 'Vulkan', 'OpenGL', 'Metal'] },
   { key: 'qualityLevel', label: 'Editor Quality Level', category: 'Rendering', value: 'Automatic', type: 'select', options: ['Automatic', 'Level 1', 'Level 5', 'Level 10', 'Level 21'] },
   { key: 'showShadows', label: 'Render Shadows', category: 'Rendering', value: true, type: 'bool' },
   { key: 'newMaterialService', label: 'Material Variants', category: 'Rendering', value: true, type: 'bool', desc: 'Custom PBR surface overrides in MaterialService' },
   { key: 'collisionCheck', label: 'Collisions', category: 'Physics', value: false, type: 'bool' },
-  { key: 'joinSurfaces', label: 'Join Surfaces', category: 'Physics', value: true, type: 'bool' },
+  { key: 'joinSurfaces', label: 'Join Surfaces', category: 'Physics', value: false, type: 'bool' },
   { key: 'showConstraintDetails', label: 'Show Constraint Details', category: 'Physics', value: false, type: 'bool' },
   { key: 'adaptiveTimestepping', label: 'Adaptive Physics Timestepping', category: 'Physics', value: true, type: 'bool', desc: 'Variable step solver for idle assemblies' },
   { key: 'uiDragDetectors', label: 'DragDetectors', category: 'Physics', value: true, type: 'bool', desc: 'Interactive 3D drag handles on BaseParts' },
@@ -1929,8 +1929,8 @@ function renderAboutStudio(
   versionBadge.style.borderRadius = '3px';
   versionBadge.style.padding = '3px 10px';
 
-  const link = el('a', undefined, 'https://roblox.int.eli.gift');
-  link.href = 'https://roblox.int.eli.gift';
+  const link = el('a', undefined, 'https://roblox.in.net');
+  link.href = 'https://roblox.in.net';
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   link.style.color = 'var(--st-input-focus, var(--st-accent, #0078d4))';
@@ -3120,6 +3120,7 @@ interface CtxMenuItemDef {
   icon?: string;
   sep?: boolean;
   hasSubmenu?: boolean;
+  disabled?: boolean;
   action?: () => void;
 }
 
@@ -3219,10 +3220,10 @@ export function renderContextMenu(
         { label: 'Insert Part Here', icon: '/studio-icons/ribbon_part_block_16.png', action: () => dispatchEvent(24, 0, 'Part') },
         { label: 'Paste', shortcut: 'Ctrl+V', icon: '/studio-icons/ribbon_paste_16.png', action: () => (opts?.onPaste ? opts.onPaste() : dispatchEvent(9, 1, '')) },
         { sep: true },
-        { label: 'Focus Camera', shortcut: 'F', action: () => opts?.onFocusCamera?.() },
-        { label: 'Select All', icon: '/studio-icons/ribbon_selectall_16.png', action: () => (opts?.onSelectAll ? opts.onSelectAll() : dispatchEvent(10, 1, '')) },
+        { label: 'Focus Camera', shortcut: 'F', icon: '/studio-icons/ctx_zoomto.png', action: () => opts?.onFocusCamera?.() },
+        { label: 'Select All', shortcut: 'Ctrl+A', icon: '/studio-icons/ribbon_selectall_16.png', action: () => (opts?.onSelectAll ? opts.onSelectAll() : dispatchEvent(10, 1, '')) },
         { sep: true },
-        { label: 'Delete Selected', shortcut: 'Del', action: () => dispatchEvent(9, 26, '') },
+        { label: 'Delete Selected', shortcut: 'Del', icon: '/studio-icons/ctx_delete.png', disabled: targetId < 100, action: () => dispatchEvent(9, 26, '') },
       ];
 
   const menu = el('div', 'st-ctx-menu');
@@ -3328,6 +3329,10 @@ export function renderContextMenu(
     const btn = el('button', 'st-ctx-item');
     btn.type = 'button';
     btn.setAttribute('role', 'menuitem');
+    if (item.disabled) {
+      btn.disabled = true;
+      btn.style.cursor = 'default';
+    }
     if (item.hasSubmenu) {
       btn.setAttribute('aria-haspopup', 'menu');
       btn.classList.add('has-submenu');
@@ -3351,7 +3356,7 @@ export function renderContextMenu(
         ev.stopPropagation();
         openInsertSubmenu(btn);
       });
-    } else {
+    } else if (!item.disabled) {
       btn.addEventListener('mouseenter', () => closeSubmenu());
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();

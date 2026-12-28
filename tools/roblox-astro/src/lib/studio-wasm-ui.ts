@@ -126,7 +126,7 @@ import {
   renderRigGeneratorDialog,
   type RigInsertPayload,
 } from './studio-plugin-tools';
-import { renderManageCollaboratorsDialog } from './studio-plugin-asset-manager';
+import { renderAssetManagerView, renderManageCollaboratorsDialog } from './studio-plugin-asset-manager';
 import {
   renderGameSettingsDialog,
   renderPublishPlaceAsDialog,
@@ -998,15 +998,98 @@ export function bootStudioWasmUi(): void {
   let snapMoveEnabled = true;
   let snapMoveStep = 1;
   let localSpaceMode = false;
-  let authenticatedUserName = '';
-  let authenticatedUserId = 0;
+  function findCachedHeadshot(acctHint?: string | number): string {
+    try {
+      const acctKey = acctHint ? `rbx-avatar-headshot:${String(acctHint)}:` : '';
+      const stores = [window.localStorage, window.sessionStorage];
+      for (const st of stores) {
+        if (acctKey) {
+          for (let i = 0; i < st.length; i++) {
+            const k = st.key(i);
+            if (k && k.startsWith(acctKey)) {
+              const val = st.getItem(k);
+              if (val && val.startsWith('data:image/png;base64,')) return val;
+            }
+          }
+        }
+      }
+      for (const st of stores) {
+        for (let i = 0; i < st.length; i++) {
+          const k = st.key(i);
+          if (k && k.startsWith('rbx-avatar-headshot:')) {
+            const val = st.getItem(k);
+            if (val && val.startsWith('data:image/png;base64,')) return val;
+          }
+        }
+      }
+    } catch {
+      // storage unavailable
+    }
+    return '';
+  }
+
+  function rewriteAvatarUrl(raw: string): string {
+    let s = raw.trim();
+    if (!s) return '';
+    if (s.startsWith('//')) s = `https:${s}`;
+    if (s.startsWith('data:') || (s.startsWith('/') && !s.startsWith('//'))) return s;
+    try {
+      const u = new URL(s);
+      const host = u.hostname.toLowerCase();
+      if (host === 'tr.rbxcdn.com' || /^t\d+\.rbxcdn\.com$/.test(host)) {
+        return `/stomp/up/tr${u.pathname}${u.search}${u.hash}`;
+      }
+      if (host === 'thumbnails.rbxcdn.com') {
+        return `/stomp/up/thumb${u.pathname}${u.search}${u.hash}`;
+      }
+    } catch {
+      // keep raw
+    }
+    return s;
+  }
+
+  function resolveAvatarUrl(rawThumb: string | undefined | null, acctHint?: string | number): string {
+    const t = String(rawThumb || '').trim();
+    if (t && !t.includes('avatar-default.png')) return rewriteAvatarUrl(t);
+    const cached = findCachedHeadshot(acctHint);
+    if (cached) return cached;
+    return '/studio-icons/shared_default_user.png';
+  }
+
+  function bindAvatarFallback(img: HTMLImageElement | null): void {
+    if (!img || img.dataset.avFallbackBound === '1') return;
+    img.dataset.avFallbackBound = '1';
+    img.addEventListener('error', () => {
+      const cur = img.getAttribute('src') || '';
+      if (cur.includes('shared_default_user.png')) return;
+      const cached = findCachedHeadshot(authenticatedUserId || authenticatedUserName);
+      if (cached && cur !== cached) {
+        img.src = cached;
+      } else {
+        img.src = '/studio-icons/shared_default_user.png';
+      }
+    });
+  }
+
+  const ssrSess = (window as unknown as { __RBX_SSR_SESSION__?: Record<string, unknown> }).__RBX_SSR_SESSION__;
+  let authenticatedUserName =
+    ssrSess && (ssrSess.username || ssrSess.displayName)
+      ? String(ssrSess.username || ssrSess.displayName).trim()
+      : '';
+  let authenticatedUserId = ssrSess ? Number(ssrSess.accountId || ssrSess.userId || 0) || 0 : 0;
+  let authenticatedAvatarUrl = resolveAvatarUrl(
+    ssrSess?.thumbnail as string | undefined,
+    ssrSess ? (ssrSess.accountId || ssrSess.userId || ssrSess.username) as string | number : undefined,
+  );
 
   // Local modal fallback for Studio modals/popovers not yet in WASM's k_valid_modals
   let localActiveModal = '';
 
-  // Ribbon action state & toggles
-  let collisionsEnabled = true;
-  let joinSurfacesEnabled = true;
+  // Ribbon action state & toggles (default false to match Vinegar 0.578 and studio-modals.ts)
+  let collisionsEnabled = false;
+  let joinSurfacesEnabled = false;
+  let nextLocalInstanceId = 50000;
+  const localInstances: StudioExplorerNode[] = [];
   let draggerModePhysical = false;
   let activeLocalFileName: string | null = null;
   let ribbonMinimized = false;
@@ -1054,6 +1137,7 @@ export function bootStudioWasmUi(): void {
     | 'r15_migrator'
     | 'layered_clothing_editor'
     | 'animation_editor'
+    | 'style_editor'
     | 'avatar_setup'
     | 'script_recovery'
     | 'drafts'
@@ -1239,8 +1323,8 @@ export function bootStudioWasmUi(): void {
       .map((entry) => {
         const divMatch = entry.text.match(/^\s*-\s+(Edit|Client|Server)\s*$/);
         const isDivider = Boolean(divMatch);
-        const displayText = divMatch ? `  -  ${divMatch[1]}` : entry.text;
-        const tsHtml = outputShowTimestamp ? `<span class="st-output-ts">${escapeHtml(entry.ts)}&nbsp;&nbsp;</span>` : '';
+        const displayText = divMatch ? `- ${divMatch[1]}` : entry.text;
+        const tsHtml = outputShowTimestamp ? `<span class="st-output-ts">${escapeHtml(entry.ts)} </span>` : '';
         const ctxHtml = outputShowContext ? `<span class="st-output-ctx">${escapeHtml(entry.context)}</span> ` : '';
         return `<div class="st-output-line is-${entry.level}${isDivider ? ' is-divider' : ''}" data-out-level="${entry.level}">${tsHtml}${ctxHtml}<span class="st-output-msg">${escapeHtml(displayText)}</span></div>`;
       })
@@ -1437,6 +1521,16 @@ export function bootStudioWasmUi(): void {
   let liveDynParts: LiveDynPart[] = [];
   const livePlayerInterpMap = new Map<string, LivePlayerInterp>();
   const liveDynPartInterpMap = new Map<number, LiveDynPartInterp>();
+  const swordSwingStartMs = new Map<string, number>();
+  let lastBridgeSnapshotAt = 0;
+  let serverCameraFramedForSession = false;
+  interface ExtraTestClientTab {
+    index: number;
+    label: string;
+    iframe: HTMLIFrameElement;
+  }
+  const extraTestClients: ExtraTestClientTab[] = [];
+  let activeExtraClientIdx: number | null = null;
   const avatarAppearanceCache = new Map<string, ResolvedAvatarAppearance>();
   const avatarAppearanceInflight = new Set<string>();
   const appliedAvatarPartIds = new Set<number>();
@@ -2853,10 +2947,13 @@ export function bootStudioWasmUi(): void {
         updateTelemetryPill();
       }
     } else if (type === 'snapshot' && playMode) {
+      lastBridgeSnapshotAt = performance.now();
       applyIncomingSnapshot(msg.players, msg.dynParts);
     } else if (type === 'live_player_state' && playMode) {
+      lastBridgeSnapshotAt = performance.now();
       applyLivePlayerStateDelta(msg);
     } else if (type === 'live_room_delta' && playMode) {
+      lastBridgeSnapshotAt = performance.now();
       if (msg.players !== undefined || msg.dynParts !== undefined) {
         applyIncomingSnapshot(msg.players, msg.dynParts);
       } else {
@@ -3069,6 +3166,9 @@ export function bootStudioWasmUi(): void {
 
   async function pollLiveRoom(): Promise<void> {
     if (!playMode || !liveRoomId || livePollInFlight) return;
+    const bridgeAgeMs = lastBridgeSnapshotAt > 0 ? performance.now() - lastBridgeSnapshotAt : Infinity;
+    if (playContextMode === 'Client' && bridgeAgeMs < 500) return;
+    if (bridgeAgeMs < 250) return;
     livePollInFlight = true;
     const roomId = liveRoomId;
     const seq = ++livePollSeq;
@@ -3820,8 +3920,22 @@ export function bootStudioWasmUi(): void {
       const lLegRx = interp.airborne ? 0.25 : -walkSin * walkAmp;
       const rLegRx = interp.airborne ? -0.25 : walkSin * walkAmp;
       const lArmRx = interp.airborne ? 2.85 : walkSin * walkAmp + idleSway;
+      const nowMs = performance.now();
+      const swingKey = stableKey;
+      let swingDeltaRad = 0;
+      if (lp.swordSwing) {
+        let startMs = swordSwingStartMs.get(swingKey);
+        if (startMs === undefined || nowMs - startMs > 320) {
+          startMs = nowMs;
+          swordSwingStartMs.set(swingKey, startMs);
+        }
+        const t = Math.max(0, Math.min(1, (nowMs - startMs) / 260));
+        swingDeltaRad = -Math.sin(t * Math.PI) * 1.15;
+      } else {
+        swordSwingStartMs.delete(swingKey);
+      }
       const rArmRx = lp.equippedTool
-        ? Math.PI * 0.5 + (lp.swordSwing ? Math.sin(nowSec * 22) * 0.75 : 0)
+        ? Math.PI * 0.5 + swingDeltaRad
         : interp.airborne
           ? 2.85
           : -walkSin * walkAmp - idleSway;
@@ -4355,6 +4469,17 @@ export function bootStudioWasmUi(): void {
     } catch {
       return state;
     }
+    if (state && localInstances.length > 0) {
+      const existing = new Set((state.explorer || []).map((n) => n.id));
+      const merged = [...(state.explorer || [])];
+      for (const li of localInstances) {
+        if (!existing.has(li.id)) {
+          merged.push(li);
+          existing.add(li.id);
+        }
+      }
+      state.explorer = merged;
+    }
     if (Array.isArray(state?.parts)) {
       for (const p of state.parts) {
         if (p && p.name === 'Baseplate' && !autoLockedBaseplateIds.has(p.id)) {
@@ -4466,23 +4591,36 @@ export function bootStudioWasmUi(): void {
       </div>
 
       <section id="studio-start" hidden>
-        <aside class="st-start-sidebar" id="st-start-sidebar"></aside>
-        <main class="st-start-main">
-          <div class="st-start-header" id="st-start-header">
-            <h1 class="st-start-title" id="st-start-title">Recents</h1>
-            <div class="st-start-header-right">
-              <input type="search" class="st-start-search" id="st-start-search" placeholder="Search experiences &amp; templates..." autocomplete="off" />
-              <div class="st-start-view-toggle" id="st-start-view-toggle" role="group" aria-label="View mode">
-                <button type="button" class="st-start-vt-btn is-active" data-start-view="grid" title="Grid View">Grid</button>
-                <button type="button" class="st-start-vt-btn" data-start-view="list" title="List View">List</button>
+        <header class="st-start-topbar" id="st-start-topbar">
+          <div class="st-start-topbar-spacer"></div>
+          <div class="st-start-topbar-right">
+            <button type="button" class="st-start-top-icon" id="st-start-notif-btn" title="Notifications" aria-label="Notifications">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            </button>
+            <button type="button" class="st-start-top-avatar-btn" id="st-start-avatar-btn" title="Account" aria-label="Account" aria-haspopup="true" aria-expanded="false">
+              <img class="st-start-top-avatar" id="st-start-top-avatar" src="${escapeHtml(authenticatedAvatarUrl)}" width="26" height="26" alt="" draggable="false" />
+            </button>
+          </div>
+        </header>
+        <div class="st-start-body">
+          <aside class="st-start-sidebar" id="st-start-sidebar"></aside>
+          <main class="st-start-main">
+            <div class="st-start-header" id="st-start-header">
+              <h1 class="st-start-title" id="st-start-title">Home</h1>
+              <div class="st-start-header-right">
+                <input type="search" class="st-start-search" id="st-start-search" placeholder="Search experiences &amp; templates..." autocomplete="off" />
+                <div class="st-start-view-toggle" id="st-start-view-toggle" role="group" aria-label="View mode">
+                  <button type="button" class="st-start-vt-btn is-active" data-start-view="grid" title="Grid View">Grid</button>
+                  <button type="button" class="st-start-vt-btn" data-start-view="list" title="List View">List</button>
+                </div>
               </div>
             </div>
-          </div>
-          <div class="st-start-subtabs" id="st-start-subtabs"></div>
-          <div class="st-start-grid-wrap">
-            <div class="st-card-grid" id="st-start-grid"></div>
-          </div>
-        </main>
+            <div class="st-start-subtabs" id="st-start-subtabs"></div>
+            <div class="st-start-grid-wrap">
+              <div class="st-card-grid" id="st-start-grid"></div>
+            </div>
+          </main>
+        </div>
       </section>
 
       <section id="studio-editor" hidden>
@@ -4683,7 +4821,7 @@ export function bootStudioWasmUi(): void {
 
       /* Script editor syntax highlighting overlay */
       .st-script-code-wrap { position: relative; flex: 1 1 auto; min-width: 0; height: 100%; overflow: hidden; }
-      .st-script-highlight { position: absolute; inset: 0; margin: 0; padding: 8px 10px; font-family: Consolas, 'Cascadia Mono', 'SFMono-Regular', Menlo, monospace; font-size: 13px; line-height: 20px; tab-size: 4; white-space: pre; overflow: hidden; pointer-events: none; box-sizing: border-box; color: var(--st-fg); }
+      .st-script-highlight { position: absolute; inset: 0; margin: 0; padding: 8px 10px; font-family: var(--st-mono); font-size: 13px; line-height: 20px; tab-size: 4; white-space: pre; overflow: hidden; pointer-events: none; box-sizing: border-box; color: var(--st-fg); }
       .st-script-code-wrap .st-script-textarea { position: relative; z-index: 1; width: 100%; height: 100%; background: transparent !important; }
       .st-script-code-wrap.has-hl .st-script-textarea { color: transparent !important; caret-color: var(--st-fg); -webkit-text-fill-color: transparent; }
       .st-script-highlight .tok-kw { color: #0000ff; font-weight: 600; }
@@ -4709,7 +4847,7 @@ export function bootStudioWasmUi(): void {
       html[data-studio-theme="dark"] .st-lsp-badge.has-warnings { color: #f6e05e; }
       .st-lsp-diag-panel { position: absolute; left: 0; right: 0; bottom: 22px; max-height: 140px; overflow: auto; z-index: 5; background: var(--st-dock-bg, #fff); border-top: 1px solid var(--st-ribbon-border, #ccc); box-shadow: 0 -4px 12px rgba(0,0,0,0.12); font-size: 11.5px; }
       .st-lsp-diag-panel[hidden] { display: none; }
-      .st-lsp-diag-row { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; color: var(--st-fg, #1f1f1f); text-align: left; padding: 3px 10px; cursor: pointer; font-family: Consolas, monospace; font-size: 11.5px; border-bottom: 1px solid var(--st-ribbon-border, #eee); }
+      .st-lsp-diag-row { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; color: var(--st-fg, #1f1f1f); text-align: left; padding: 3px 10px; cursor: pointer; font-family: var(--st-mono); font-size: 11.5px; border-bottom: 1px solid var(--st-ribbon-border, #eee); }
       .st-lsp-diag-row:hover { background: var(--st-selection-fill, rgba(47,111,191,0.14)); }
       .st-lsp-diag-sev { font-weight: 600; flex: 0 0 54px; text-transform: uppercase; font-size: 10px; }
       .st-lsp-diag-sev.is-error { color: #c53030; }
@@ -4718,14 +4856,14 @@ export function bootStudioWasmUi(): void {
       html[data-studio-theme="dark"] .st-lsp-diag-sev.is-error { color: #fc8181; }
       html[data-studio-theme="dark"] .st-lsp-diag-sev.is-warning { color: #f6e05e; }
       html[data-studio-theme="dark"] .st-lsp-diag-sev.is-info { color: #63b3ed; }
-      .st-lsp-ac { position: absolute; z-index: 8; min-width: 220px; max-width: 380px; max-height: 210px; overflow: auto; background: var(--st-dock-bg, #fff); color: var(--st-fg, #1f1f1f); border: 1px solid var(--st-input-border, #b8b8b8); border-radius: 3px; box-shadow: 0 6px 18px rgba(0,0,0,0.22); font-family: Consolas, monospace; font-size: 12px; }
+      .st-lsp-ac { position: absolute; z-index: 8; min-width: 220px; max-width: 380px; max-height: 210px; overflow: auto; background: var(--st-dock-bg, #fff); color: var(--st-fg, #1f1f1f); border: 1px solid var(--st-input-border, #b8b8b8); border-radius: 3px; box-shadow: 0 6px 18px rgba(0,0,0,0.22); font-family: var(--st-mono); font-size: 12px; }
       .st-lsp-ac[hidden] { display: none; }
       .st-lsp-ac-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 8px; cursor: pointer; white-space: nowrap; }
       .st-lsp-ac-item.is-active, .st-lsp-ac-item:hover { background: #2f6fbf; color: #fff; }
       .st-lsp-ac-kind { font-size: 10px; opacity: 0.72; text-transform: lowercase; }
       .st-lsp-hover { position: absolute; z-index: 7; max-width: 420px; padding: 5px 8px; background: var(--st-dock-bg, #fff); color: var(--st-fg, #1f1f1f); border: 1px solid var(--st-input-border, #b8b8b8); border-radius: 3px; box-shadow: 0 4px 14px rgba(0,0,0,0.2); font-size: 11.5px; line-height: 1.35; pointer-events: none; }
       .st-lsp-hover[hidden] { display: none; }
-      .st-lsp-hover-sig { font-family: Consolas, monospace; font-weight: 600; margin-bottom: 2px; }
+      .st-lsp-hover-sig { font-family: var(--st-mono); font-weight: 600; margin-bottom: 2px; }
       .st-lsp-hover-doc { color: var(--st-muted, #555); }
       .st-lsp-hover-dep { color: #b7791f; font-size: 10.5px; margin-top: 2px; }
       .st-constraint-hint { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 12; display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 4px; background: rgba(24, 34, 48, 0.9); color: #f5f7fa; border: 1px solid rgba(99, 179, 237, 0.55); font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,0.28); pointer-events: auto; }
@@ -4741,7 +4879,7 @@ export function bootStudioWasmUi(): void {
       .st-prop-color-row { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
       .st-prop-swatch-btn { width: 20px; height: 20px; flex: 0 0 20px; padding: 1px; border: 1px solid var(--st-input-border); border-radius: 2px; background: var(--st-input-bg); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
       .st-prop-swatch-btn > span { width: 100%; height: 100%; display: block; border-radius: 1px; }
-      .st-prop-hex-input { flex: 1 1 auto; min-width: 0; font-family: Consolas, monospace; font-size: 12px; height: 20px; }
+      .st-prop-hex-input { flex: 1 1 auto; min-width: 0; font-family: var(--st-font); font-variant-numeric: tabular-nums; font-size: 11px; padding: 0 4px; height: 20px; }
       .st-prop-range-pair { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
       .st-prop-range-pair input[type="range"] { flex: 1 1 auto; min-width: 48px; height: 16px; }
       .st-prop-range-pair input[type="number"], .st-prop-range-pair span { flex: 0 0 42px; text-align: right; font-variant-numeric: tabular-nums; font-size: 12.5px; }
@@ -5192,20 +5330,159 @@ export function bootStudioWasmUi(): void {
 
   function syncScriptGutter(): void {
     const lines = Math.max(1, scriptTextareaEl.value.split('\n').length);
-    const nums: string[] = [];
-    for (let i = 1; i <= lines; i++) nums.push(String(i));
-    scriptGutterEl.textContent = nums.join('\n');
+    const scriptId = Number(scriptTextareaEl.dataset.scriptId || 0);
+    const bpByLine = new Map<number, boolean>();
+    if (scriptId > 0) {
+      for (const bp of debuggerBreakpoints) {
+        if (bp.scriptId === scriptId) bpByLine.set(bp.line, bp.enabled);
+      }
+    }
+    const html: string[] = [];
+    for (let i = 1; i <= lines; i++) {
+      const enabled = bpByLine.get(i);
+      const cls =
+        enabled === undefined
+          ? 'st-script-gutter-line'
+          : enabled
+            ? 'st-script-gutter-line is-bp'
+            : 'st-script-gutter-line is-bp-disabled';
+      html.push(`<div class="${cls}" data-line="${i}">${i}</div>`);
+    }
+    scriptGutterEl.innerHTML = html.join('');
     scriptGutterEl.scrollTop = scriptTextareaEl.scrollTop;
     renderScriptHighlight();
+  }
+
+  function clearExtraTestClients(): void {
+    for (const c of extraTestClients) {
+      c.iframe.remove();
+    }
+    extraTestClients.length = 0;
+    activeExtraClientIdx = null;
+    docStripEl.querySelectorAll('[data-extra-client-idx]').forEach((el) => el.remove());
+  }
+
+  function selectExtraTestClient(idx: number | null): void {
+    activeExtraClientIdx = idx;
+    if (idx === null) {
+      for (const c of extraTestClients) {
+        c.iframe.style.visibility = 'visible';
+        c.iframe.style.pointerEvents = 'none';
+        c.iframe.style.zIndex = '0';
+      }
+      if (playContextMode === 'Server') {
+        canvas.hidden = false;
+        canvas.style.display = '';
+        canvas.style.position = 'relative';
+        canvas.style.zIndex = '2';
+        if (playIframe) {
+          playIframe.style.visibility = 'visible';
+          playIframe.style.opacity = '1';
+          playIframe.style.pointerEvents = 'none';
+          playIframe.style.zIndex = '0';
+        }
+      } else if (playIframe) {
+        canvas.hidden = true;
+        canvas.style.display = 'none';
+        playIframe.style.visibility = 'visible';
+        playIframe.style.opacity = '1';
+        playIframe.style.pointerEvents = toolboxDragBypassActive ? 'none' : '';
+        playIframe.style.zIndex = '5';
+        playIframe.focus();
+      }
+      renderDocTabs();
+      return;
+    }
+    canvas.hidden = true;
+    canvas.style.display = 'none';
+    if (playIframe) {
+      playIframe.style.visibility = 'visible';
+      playIframe.style.opacity = '1';
+      playIframe.style.pointerEvents = 'none';
+      playIframe.style.zIndex = '0';
+    }
+    for (const c of extraTestClients) {
+      const active = c.index === idx;
+      c.iframe.style.visibility = 'visible';
+      c.iframe.style.opacity = '1';
+      c.iframe.style.pointerEvents = active ? '' : 'none';
+      c.iframe.style.zIndex = active ? '6' : '0';
+      if (active) c.iframe.focus();
+    }
+    renderDocTabs();
+  }
+
+  async function startLocalServerAndPlayers(): Promise<void> {
+    if (isSimulationRunning(state)) return;
+    const pid = Number(activePlaceId) > 0 ? String(activePlaceId) : '1818';
+    const placeName = state?.placeTitle || 'Baseplate';
+    let roomId = '';
+    try {
+      const roomResp = await fetch('/rcc/rooms', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          placeId: Number(pid) || pid,
+          isPrivate: true,
+          maxPlayers: Math.max(testPlayersCount, 8),
+        }),
+      });
+      if (roomResp.ok) {
+        const rJson = (await roomResp.json().catch(() => null)) as Record<string, unknown> | null;
+        roomId = String(rJson?.roomId || rJson?.id || '').trim();
+      } else {
+        logOutput(`Local Server: failed to create room (HTTP ${roomResp.status})`);
+      }
+    } catch (err) {
+      logOutput(`Local Server: room creation error (${err instanceof Error ? err.message : String(err)})`);
+    }
+    if (!roomId) {
+      launchPlayMode(serverModeLocal ? 'run' : 'play');
+      return;
+    }
+    launchPlayMode(serverModeLocal ? 'run' : 'play', { roomId, owned: true });
+    clearExtraTestClients();
+    const extraCount = serverModeLocal ? Math.max(0, testPlayersCount) : Math.max(0, testPlayersCount - 1);
+    for (let i = 1; i <= extraCount; i++) {
+      const iframe = document.createElement('iframe');
+      iframe.className = 'st-play-iframe';
+      iframe.dataset.extraClientIframe = String(i);
+      iframe.src = `/play-frame?placeId=${encodeURIComponent(pid)}&placeName=${encodeURIComponent(placeName)}&roomId=${encodeURIComponent(roomId)}&embed=studio&studioMode=play&clientSlot=${i}`;
+      iframe.tabIndex = 0;
+      iframe.setAttribute(
+        'allow',
+        'fullscreen; gamepad; autoplay; microphone; screen-wake-lock; keyboard-lock; clipboard-read; clipboard-write',
+      );
+      iframe.allowFullscreen = true;
+      iframe.style.visibility = 'visible';
+      iframe.style.opacity = '1';
+      iframe.style.pointerEvents = 'none';
+      iframe.style.zIndex = '0';
+      viewportWrap.appendChild(iframe);
+      extraTestClients.push({ index: i, label: `Player ${i}`, iframe });
+    }
+    if (extraCount > 0) {
+      logOutput(`Local Server + ${extraCount} Player(s) started (room ${roomId})`);
+      renderDocTabs();
+    }
   }
 
   function renderDocTabs(): void {
     const placeTab = docStripEl.querySelector('[data-doctab="place"]') as HTMLElement | null;
     if (placeTab) {
-      placeTab.classList.toggle('is-active', activeDocTab === 'place');
+      placeTab.classList.toggle('is-active', activeDocTab === 'place' && activeExtraClientIdx === null);
       placeTab.classList.toggle('is-playing', playMode);
     }
-    docStripEl.querySelectorAll('[data-script-tab-id]').forEach((el) => el.remove());
+    docStripEl.querySelectorAll('[data-script-tab-id], [data-extra-client-idx]').forEach((el) => el.remove());
+    for (const c of extraTestClients) {
+      const btn = document.createElement('div');
+      btn.className = `st-doctab${activeExtraClientIdx === c.index ? ' is-active' : ''} is-playing`;
+      btn.dataset.extraClientIdx = String(c.index);
+      btn.title = `${c.label} (Live Client)`;
+      btn.innerHTML = `<span class="st-doctab-title">${escapeHtml(c.label)}</span>`;
+      docStripEl.insertBefore(btn, docStripSpacer);
+    }
     for (const tab of openScriptTabs) {
       const btn = document.createElement('div');
       btn.className = `st-doctab${activeDocTab === tab.id ? ' is-active' : ''}${tab.dirty ? ' is-dirty' : ''}`;
@@ -5414,14 +5691,43 @@ export function bootStudioWasmUi(): void {
       return;
     }
     if (target.closest('[data-doctab="place"]') && !target.closest('#st-doctab-close')) {
+      if (activeExtraClientIdx !== null) selectExtraTestClient(null);
       requestSwitchDocTab('place');
+      return;
+    }
+    const extraClientTab = target.closest('[data-extra-client-idx]') as HTMLElement | null;
+    if (extraClientTab) {
+      activeDocTab = 'place';
+      selectExtraTestClient(Number(extraClientTab.dataset.extraClientIdx || 0));
       return;
     }
     const scriptTabEl = target.closest('[data-script-tab-id]') as HTMLElement | null;
     if (scriptTabEl) {
+      if (activeExtraClientIdx !== null) selectExtraTestClient(null);
       requestSwitchDocTab(Number(scriptTabEl.dataset.scriptTabId || 0));
     }
   });
+
+  function syncScriptSourceLengthProp(scriptId: number, src: string): void {
+    if (!state || state.selectedId !== scriptId) return;
+    const text = `${src.length} chars (${src.split('\n').length} lines)`;
+    const row = propsBody.querySelector('.st-prop-row[data-prop="SourceLength"], .st-prop-row[data-prop-key="SourceLength"]') as HTMLElement | null;
+    if (row) {
+      const val = row.querySelector('.st-prop-val, .st-prop-readonly, td:last-child, span:last-child') as HTMLElement | null;
+      if (val) {
+        val.textContent = text;
+        return;
+      }
+    }
+    for (const r of propsBody.querySelectorAll('.st-prop-row')) {
+      const lbl = r.querySelector('.st-prop-name, .st-prop-label, td:first-child, span:first-child');
+      if (lbl && (lbl.textContent || '').trim() === 'SourceLength') {
+        const val = r.querySelector('.st-prop-val, .st-prop-readonly, td:last-child, span:last-child') as HTMLElement | null;
+        if (val) val.textContent = text;
+        return;
+      }
+    }
+  }
 
   scriptTextareaEl.addEventListener('input', () => {
     const id = Number(scriptTextareaEl.dataset.scriptId || 0);
@@ -5436,6 +5742,7 @@ export function bootStudioWasmUi(): void {
       }
     }
     syncScriptGutter();
+    if (id > 0) syncScriptSourceLengthProp(id, scriptTextareaEl.value);
     scheduleLspDiagnosticsFn?.();
   });
   scriptTextareaEl.addEventListener('scroll', () => {
@@ -5447,12 +5754,18 @@ export function bootStudioWasmUi(): void {
     const id = Number(scriptTextareaEl.dataset.scriptId || 0);
     const tab = openScriptTabs.find((t) => t.id === id);
     if (!tab) return;
-    const rect = scriptGutterEl.getBoundingClientRect();
-    const cs = window.getComputedStyle(scriptGutterEl);
-    const lineH = Math.max(12, parseFloat(cs.lineHeight) || 18);
-    const relY = ev.clientY - rect.top + scriptGutterEl.scrollTop;
     const totalLines = Math.max(1, tab.source.split('\n').length);
-    const line = Math.max(1, Math.min(totalLines, Math.floor(relY / lineH) + 1));
+    const lineEl = (ev.target as HTMLElement | null)?.closest('[data-line]') as HTMLElement | null;
+    let line = lineEl ? Number(lineEl.dataset.line || 0) : 0;
+    if (!line || Number.isNaN(line)) {
+      const rect = scriptGutterEl.getBoundingClientRect();
+      const cs = window.getComputedStyle(scriptGutterEl);
+      const lineH = Math.max(12, parseFloat(cs.lineHeight) || 20);
+      const padTop = parseFloat(cs.paddingTop) || 0;
+      const relY = ev.clientY - rect.top - padTop + scriptGutterEl.scrollTop;
+      line = Math.floor(relY / lineH) + 1;
+    }
+    line = Math.max(1, Math.min(totalLines, line));
     toggleBreakpoint(tab.id, tab.name, line);
   });
   function applyScriptEdit(nextText: string, selStart?: number, selEnd?: number): void {
@@ -5665,6 +5978,7 @@ export function bootStudioWasmUi(): void {
 
     if (lspLastDiags.length === 0) {
       lspDiagPanelEl.innerHTML = `<div style="padding:4px 10px;color:var(--st-muted)">No Luau diagnostics.</div>`;
+      if (activeUtilityDock === 'script_analysis') renderUtilityDock();
       return;
     }
     lspDiagPanelEl.innerHTML = lspLastDiags
@@ -5691,6 +6005,7 @@ export function bootStudioWasmUi(): void {
         updateLspCursorInfo();
       });
     });
+    if (activeUtilityDock === 'script_analysis') renderUtilityDock();
   }
 
   function scheduleLspDiagnostics(immediate = false): void {
@@ -5901,6 +6216,30 @@ export function bootStudioWasmUi(): void {
       scriptGoToLine();
       return;
     }
+    if (mod && (keyLower === 'f' || keyLower === 'h')) {
+      ev.preventDefault();
+      if (activeUtilityDock !== 'find_replace') {
+        toggleUtilityDock('find_replace');
+      }
+      const selectedText = scriptTextareaEl.value.slice(
+        scriptTextareaEl.selectionStart,
+        scriptTextareaEl.selectionEnd,
+      );
+      const findInput = document.getElementById('st-fr-find') as HTMLInputElement | null;
+      const repInput = document.getElementById('st-fr-rep') as HTMLInputElement | null;
+      if (findInput && selectedText && !selectedText.includes('\n')) {
+        findInput.value = selectedText;
+        findInput.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (keyLower === 'h' && repInput) {
+        repInput.focus();
+        repInput.select();
+      } else if (findInput) {
+        findInput.focus();
+        findInput.select();
+      }
+      return;
+    }
     if (mod && ev.key === '/') {
       ev.preventDefault();
       scriptCommentSelection();
@@ -5999,6 +6338,7 @@ export function bootStudioWasmUi(): void {
   };
 
   const applyMarqueeSelection = (partIds: number[], additive: boolean) => {
+    const prevKey = Array.from(selectedIds).sort((a, b) => a - b).join(',');
     selectedLivePartId = null;
     if (additive) {
       if (selectedIds.size === 0 && state && state.selectedId > 0) {
@@ -6014,6 +6354,8 @@ export function bootStudioWasmUi(): void {
       for (const pid of partIds) selectedIds.add(pid);
     }
     const selList = Array.from(selectedIds);
+    const nextKey = selList.slice().sort((a, b) => a - b).join(',');
+    if (nextKey === prevKey) return;
     const nextPrimary = selList.length > 0 ? selList[0] : 0;
     preserveMultiSelection = true;
     dispatchEvent(10, nextPrimary, selList.length > 1 ? selList.join(',') : '');
@@ -6158,6 +6500,11 @@ export function bootStudioWasmUi(): void {
             renderRibbon(state);
             viewportDirty = true;
             glViewport.markDirty();
+          } else {
+            // Non-live static workspace part in Play Mode: target it read-only instead of empty sky.
+            selectedLivePartId = null;
+            selectedLiveNodeKey = null;
+            targetId = hitId;
           }
         } else {
           // Select clicked part or its top-level Model/Tool ancestor unless already selected.
@@ -6762,7 +7109,90 @@ export function bootStudioWasmUi(): void {
       localActiveModal = '';
     }
     const argPtr = arg !== undefined ? writeScratchString(arg) : 0;
-    const rc = exp.rbx_studio_wasm_ui_event(kind, id, argPtr);
+    let rc = exp.rbx_studio_wasm_ui_event(kind, id, argPtr);
+    // JS-side DataModel fallback for Insert Object / Constraint / UI / Effect classes rejected by WASM k_insert_classes[]
+    if (kind === 24 && arg && !rc) {
+      const cls = arg.trim();
+      if (cls) {
+        const nodes = state?.explorer || [];
+        const uiClasses = new Set([
+          'ScreenGui',
+          'Frame',
+          'TextLabel',
+          'TextButton',
+          'ImageLabel',
+          'ImageButton',
+          'ScrollingFrame',
+          'TextBox',
+          'UIListLayout',
+          'UIGridLayout',
+          'UIPageLayout',
+          'UITableLayout',
+          'UICorner',
+          'UIStroke',
+          'UIPadding',
+          'UIGradient',
+          'UIAspectRatioConstraint',
+          'UISizeConstraint',
+          'UITextSizeConstraint',
+          'UIScale',
+        ]);
+        const scriptClasses = new Set(['ModuleScript', 'Script', 'LocalScript']);
+        let parentId = id >= 100 ? id : 0;
+        if (!parentId) {
+          if (uiClasses.has(cls)) {
+            parentId = nodes.find((n) => n.className === 'StarterGui' || n.name === 'StarterGui')?.id || 0;
+          } else if (scriptClasses.has(cls)) {
+            parentId = nodes.find((n) => n.className === 'ServerScriptService' || n.name === 'ServerScriptService')?.id || 0;
+          }
+        }
+        if (!parentId) {
+          parentId = nodes.find((n) => n.className === 'Workspace' || n.name === 'Workspace')?.id || 1;
+        }
+        const newId = nextLocalInstanceId++;
+        const parentNode = nodes.find((n) => n.id === parentId);
+        const node: StudioExplorerNode = {
+          id: newId,
+          parentId,
+          name: cls,
+          className: cls,
+          depth: parentNode ? (parentNode.depth ?? 0) + 1 : 1,
+        };
+        localInstances.push(node);
+        // Walk up ancestors so the newly inserted node is immediately visible in Explorer.
+        let ancId = parentId;
+        const ancSeen = new Set<number>();
+        while (ancId > 0 && !ancSeen.has(ancId)) {
+          ancSeen.add(ancId);
+          expandedNodes.add(ancId);
+          const anc = nodes.find((n) => n.id === ancId) || localInstances.find((n) => n.id === ancId);
+          ancId = anc ? anc.parentId : 0;
+        }
+        selectedIds.clear();
+        selectedIds.add(newId);
+        localPlaceDirty = true;
+        logOutput(`Inserted ${cls} "${node.name}"`);
+        rc = 1;
+        if (state) {
+          state.explorer = [...(state.explorer || []), node];
+          state.selectedId = newId;
+        }
+      }
+    } else if (kind === 16 && arg && id >= 50000 && id < 900000) {
+      const li = localInstances.find((n) => n.id === id);
+      if (li) {
+        li.name = arg;
+        localPlaceDirty = true;
+        rc = 1;
+      }
+    } else if (kind === 9 && id === 26 && state && state.selectedId >= 50000 && state.selectedId < 900000) {
+      const idx = localInstances.findIndex((n) => n.id === state!.selectedId);
+      if (idx >= 0) {
+        localInstances.splice(idx, 1);
+        localPlaceDirty = true;
+        rc = 1;
+      }
+    }
     if (
       !inMultiBroadcast &&
       arg &&
@@ -6798,6 +7228,12 @@ export function bootStudioWasmUi(): void {
     }
     if (kind === 22 && arg && arg.startsWith('shortcut:')) {
       refreshCustomShortcuts();
+    }
+    if (kind === 22 && arg && arg.startsWith('showOutputTimestamps=')) {
+      const next = arg.endsWith('=1') || arg.endsWith('=true');
+      outputShowTimestamp = next;
+      if (outputOptTs) outputOptTs.checked = next;
+      renderOutputDock();
     }
     // Fast-path: avoid full Explorer innerHTML rebuild on selection-only, transform/prop edits, modals, tabs, or logs
     const isPropNonStruct =
@@ -6884,6 +7320,7 @@ export function bootStudioWasmUi(): void {
         localSpace?: boolean;
         pivotEditMode?: boolean;
         collisionsEnabled?: boolean;
+        joinSurfacesEnabled?: boolean;
         lockedPartIds?: Set<number>;
         lockModeActive?: boolean;
         showViewSelector?: boolean;
@@ -6897,13 +7334,14 @@ export function bootStudioWasmUi(): void {
           gridSize: gridSizeStuds,
           boundingBoxes: boundingBoxesActive,
           showWelds: showWeldsActive,
-          snapMoveEnabled,
+          snapMoveEnabled: pivotSnapActive || snapMoveEnabled,
           snapMoveStep,
-          snapRotateEnabled,
+          snapRotateEnabled: pivotSnapActive || snapRotateEnabled,
           snapRotateStep,
           localSpace: localSpaceMode,
           pivotEditMode: pivotEditActive,
           collisionsEnabled,
+          joinSurfacesEnabled,
           lockedPartIds,
           lockModeActive,
           showViewSelector: viewSelectorActive,
@@ -7530,7 +7968,8 @@ export function bootStudioWasmUi(): void {
       footerDotEl.classList.toggle('is-success', !lower.includes('error') && !lower.includes('fail'));
     }
     if (footerQueueLabel) {
-      footerQueueLabel.textContent = `Tasks: ${footerTaskLog.length}`;
+      // setStatus records completed messages in footerTaskLog, not active jobs.
+      footerQueueLabel.textContent = 'Tasks: Idle';
     }
     if (footerQueueOpen) {
       renderFooterQueuePopup();
@@ -7548,6 +7987,8 @@ export function bootStudioWasmUi(): void {
     defaultCsgRegistry.clear();
     csgHistory.clear();
     csgOpIdsByPart.clear();
+    localInstances.length = 0;
+    nextLocalInstanceId = 50000;
     constraintTool.cancel();
     updateConstraintHintFn?.();
     viewportDirty = true;
@@ -7738,9 +8179,16 @@ export function bootStudioWasmUi(): void {
         { label: 'Explorer', run: () => dispatchEvent(9, 20) },
         { label: 'Properties', run: () => dispatchEvent(9, 21) },
         { label: 'Output', run: () => dispatchEvent(9, 22) },
+        { label: 'Command Bar', run: () => { cmdInput?.focus(); } },
         { label: 'Toolbox', run: () => toggleToolbox() },
         { label: 'Terrain Editor', run: () => toggleTerrainEditor() },
-        { label: 'Toggle Grid', sep: true, run: () => { showGridActive = !showGridActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
+        { label: 'Script Analysis', sep: true, run: () => toggleUtilityDock('script_analysis') },
+        { label: 'Debugger', run: () => toggleDebuggerDock() },
+        { label: 'Asset Manager', run: () => toggleUtilityDock('asset_manager') },
+        { label: 'Material Manager', run: () => toggleUtilityDock('material_manager') },
+        { label: 'View Selector', sep: true, run: () => { viewSelectorActive = !viewSelectorActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
+        { label: 'Wireframe Rendering', run: () => { wireframeActive = !wireframeActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
+        { label: 'Toggle Grid', run: () => { showGridActive = !showGridActive; applyViewportRenderOptions(); viewportDirty = true; glViewport.markDirty(); } },
         {
           label: `Switch to ${currentThemeKey() === 'dark' ? 'Light' : 'Dark'} Theme`,
           sep: true,
@@ -7753,12 +8201,16 @@ export function bootStudioWasmUi(): void {
       ],
       Plugins: [
         { label: 'Manage Plugins', run: () => dispatchEvent(14, 0, 'manage_plugins') },
+        { label: 'Avatar Importer', sep: true, run: () => openLocalModal('asset_importer') },
+        { label: 'Animation Editor', run: () => toggleUtilityDock('animation_editor') },
+        { label: 'Generate Rig', run: () => openLocalModal('rig_builder') },
       ],
       Test: [
         { label: 'Play', shortcut: 'F5', run: () => launchPlayMode('play') },
         { label: 'Play Here', run: () => launchPlayMode('playHere') },
         { label: 'Run', shortcut: 'F8', run: () => launchPlayMode('run') },
-        { label: 'Stop', shortcut: 'Shift+F5', sep: true, run: () => { stopPlayViewport(); dispatchEvent(9, 25); } },
+        { label: 'Pause / Resume', sep: true, run: () => { if (playMode || isSimulationRunning(state)) togglePlayPause(); } },
+        { label: 'Stop', shortcut: 'Shift+F5', run: () => { stopPlayViewport(); dispatchEvent(9, 25); } },
       ],
       Window: [
         { label: 'Output', run: () => dispatchEvent(9, 22) },
@@ -7768,7 +8220,7 @@ export function bootStudioWasmUi(): void {
         { label: 'Reset Layout', sep: true, run: () => { leftDockWidth = 308; rightDockWidth = 256; explorerPct = 50; setStatus('Layout reset'); } },
       ],
       Help: [
-        { label: 'About Studio', run: () => dispatchEvent(14, 0, 'about') },
+        { label: 'About Studio', run: () => dispatchEvent(14, 0, 'about_studio') },
         { label: 'Keyboard Shortcuts', run: () => dispatchEvent(14, 0, 'shortcuts') },
       ],
     };
@@ -7837,6 +8289,13 @@ export function bootStudioWasmUi(): void {
     footerQueueOpen = !footerQueueOpen;
     renderFooterQueuePopup();
   });
+  const startNotifBtn = document.getElementById('st-start-notif-btn') as HTMLButtonElement | null;
+  startNotifBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    footerQueueOpen = !footerQueueOpen;
+    renderFooterQueuePopup();
+  });
+  bindAvatarFallback(document.getElementById('st-start-top-avatar') as HTMLImageElement | null);
   ngTabsAddBtn?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     if (!ribbonCtxLayer) return;
@@ -7885,6 +8344,21 @@ export function bootStudioWasmUi(): void {
     ev.stopPropagation();
     footerQueueOpen = !footerQueueOpen;
     renderFooterQueuePopup();
+  });
+
+  document.addEventListener('click', (ev) => {
+    if (!footerQueueOpen || !footerQueuePopup) return;
+    const t = ev.target as Node | null;
+    if (t && (footerQueuePopup.contains(t) || footerQueueBtn?.contains(t))) return;
+    footerQueueOpen = false;
+    renderFooterQueuePopup();
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && footerQueueOpen) {
+      footerQueueOpen = false;
+      renderFooterQueuePopup();
+    }
   });
 
   startViewToggleEl?.querySelectorAll<HTMLButtonElement>('[data-start-view]').forEach((btn) => {
@@ -8366,19 +8840,27 @@ export function bootStudioWasmUi(): void {
       return;
     }
     const nextTheme = st.theme === 'dark' ? 'Light' : 'Dark';
-    const userName = st.user || 'Creator';
+    const userName = authenticatedUserName || st.user || 'Account';
+    const avatarSrc = authenticatedAvatarUrl || '/studio-icons/shared_default_user.png';
+    const isSignedIn = Boolean(
+      authenticatedUserName &&
+        authenticatedUserName !== 'Roblox' &&
+        authenticatedUserName !== 'Creator',
+    );
+    const menuStyle = st.screen === 0 ? ' style="top:42px;right:12px;"' : '';
     accountMenuLayer.innerHTML = `
       <div class="st-file-menu-backdrop" id="st-acc-backdrop"></div>
-      <div class="st-account-menu" role="menu" aria-label="Account Menu">
+      <div class="st-account-menu" role="menu" aria-label="Account Menu"${menuStyle}>
         <div class="st-account-header">
-          <img class="st-account-avatar" src="/studio-icons/shared_default_user.png" width="20" height="20" alt="" draggable="false" />
+          <img class="st-account-avatar" src="${escapeHtml(avatarSrc)}" width="24" height="24" alt="" draggable="false" />
           <div class="st-account-header-text">
             <span class="st-account-name">${escapeHtml(userName)}</span>
-            <span class="st-account-sub">Roblox Studio 0.578</span>
+            <span class="st-account-sub">Roblox Studio</span>
           </div>
         </div>
         <button type="button" class="st-account-item" role="menuitem" id="st-acc-theme"><span class="st-account-icon">${imgIcon(ICON_MAP.fileMenu.about, 14)}</span><span class="st-account-label">Switch to ${nextTheme} Theme</span></button>
         <button type="button" class="st-account-item" role="menuitem" id="st-acc-settings"><span class="st-account-icon">${imgIcon(ICON_MAP.fileMenu.studioSettings, 14)}</span><span class="st-account-label">Studio Settings</span></button>
+        ${isSignedIn ? '<button type="button" class="st-account-item" role="menuitem" id="st-acc-signout"><span class="st-account-icon"></span><span class="st-account-label">Sign Out</span></button>' : ''}
         <div class="st-account-sep"></div>
         <a class="st-account-item" role="menuitem" href="/studioc"><span class="st-account-icon"></span><span class="st-account-label">C++ Recomp (/studioc)</span></a>
         <a class="st-account-item" role="menuitem" href="/studiowin"><span class="st-account-icon"></span><span class="st-account-label">Windows HLE (/studiowin)</span></a>
@@ -8386,6 +8868,7 @@ export function bootStudioWasmUi(): void {
       </div>
     `;
     accountMenuLayer.hidden = false;
+    accountMenuLayer.querySelectorAll<HTMLImageElement>('img.st-account-avatar').forEach(bindAvatarFallback);
     accountMenuLayer.querySelector('.st-account-menu')?.addEventListener('contextmenu', (ev) => ev.preventDefault());
     accountMenuLayer.querySelector('#st-acc-backdrop')?.addEventListener('contextmenu', (ev) => ev.preventDefault());
     document.getElementById('st-acc-backdrop')?.addEventListener('click', () => dispatchEvent(2, 0, '0'));
@@ -8398,6 +8881,19 @@ export function bootStudioWasmUi(): void {
     document.getElementById('st-acc-settings')?.addEventListener('click', () => {
       dispatchEvent(2, 0, '0');
       dispatchEvent(14, 0, 'studio_settings');
+    });
+    document.getElementById('st-acc-signout')?.addEventListener('click', () => {
+      dispatchEvent(2, 0, '0');
+      void fetch('/roblox/account/logout', { method: 'POST', credentials: 'same-origin' })
+        .catch(() => {})
+        .finally(() => {
+          authenticatedUserName = '';
+          authenticatedUserId = 0;
+          authenticatedAvatarUrl = '/studio-icons/shared_default_user.png';
+          if (exp) exp.rbx_studio_wasm_set_user(writeScratchString(''));
+          lastRenderKey = '';
+          renderUi();
+        });
     });
   }
 
@@ -8485,42 +8981,142 @@ export function bootStudioWasmUi(): void {
     }
   }
 
-  let activeStartNavKey: 'Recents' | 'Home' | 'Experiences' | 'Templates' | 'Archive' = 'Templates';
+  let activeStartNavKey: 'Recents' | 'Home' | 'Experiences' | 'Templates' | 'Archive' | 'MCP' = 'Home';
+  let startSidebarCollapsed = (() => {
+    try {
+      return window.localStorage.getItem('rbx-start-sidebar-collapsed') === '1';
+    } catch {
+      return false;
+    }
+  })();
+  let startMcpEnabled = true;
+
+  type ArchivedHomeItem = { key: string; name: string; placeId?: number; archivedAt: number };
+  function loadArchivedItems(): ArchivedHomeItem[] {
+    try {
+      const raw = window.localStorage.getItem('rbx-studio-archived-items');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  function saveArchivedItems(items: ArchivedHomeItem[]): void {
+    try {
+      window.localStorage.setItem('rbx-studio-archived-items', JSON.stringify(items));
+    } catch {
+      // storage unavailable
+    }
+  }
+  function formatHomeTimestamp(raw: unknown): string {
+    if (!raw) return '';
+    const d = new Date(String(raw));
+    if (Number.isNaN(d.getTime())) return '';
+    return `Modified ${d.toISOString().slice(0, 10)}`;
+  }
 
   function renderStartPage(st: StudioUiState): void {
     const theme = currentThemeKey();
-    const navItems: { id: number; key: 'Recents' | 'Home' | 'Experiences' | 'Templates' | 'Archive'; label: string; subtab?: number }[] = [
+    const displayUser =
+      authenticatedUserName ||
+      (st.user && st.user !== 'Roblox' && st.user !== 'Creator' ? st.user : '') ||
+      'Account';
+    const avatarSrc = authenticatedAvatarUrl || '/studio-icons/shared_default_user.png';
+    const topAv = document.getElementById('st-start-top-avatar') as HTMLImageElement | null;
+    if (topAv) {
+      bindAvatarFallback(topAv);
+      if (topAv.getAttribute('src') !== avatarSrc) topAv.src = avatarSrc;
+    }
+    const topAvBtn = document.getElementById('st-start-avatar-btn') as HTMLButtonElement | null;
+    if (topAvBtn) topAvBtn.setAttribute('aria-expanded', st.accountMenuOpen ? 'true' : 'false');
+
+    const navItems: { id: number; key: 'Recents' | 'Home' | 'Experiences' | 'Templates' | 'Archive' | 'MCP'; label: string }[] = [
       { id: 2, key: 'Recents', label: 'Recents' },
       { id: 0, key: 'Home', label: 'Home' },
       { id: 1, key: 'Experiences', label: 'Experiences' },
-      { id: 0, key: 'Templates', label: 'Templates', subtab: 0 },
+      { id: 0, key: 'Templates', label: 'Templates' },
       { id: 3, key: 'Archive', label: 'Archive' },
+      { id: 0, key: 'MCP', label: 'MCP' },
     ];
     if (st.startNav === 1) activeStartNavKey = 'Experiences';
     else if (st.startNav === 2) activeStartNavKey = 'Recents';
     else if (st.startNav === 3) activeStartNavKey = 'Archive';
-    else if (activeStartNavKey !== 'Home' && activeStartNavKey !== 'Templates') activeStartNavKey = 'Templates';
+    else if (activeStartNavKey !== 'Home' && activeStartNavKey !== 'Templates' && activeStartNavKey !== 'MCP') {
+      activeStartNavKey = 'Home';
+    }
     const logoSrc = getNextGenStartPageIcon('StudioLogo', theme, false) || ICON_MAP.startSidebar.new;
+    const mcpSvg = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
+    const collapseSvg = startSidebarCollapsed
+      ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/><polyline points="13 10 15 12 13 14"/></svg>'
+      : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/><polyline points="15 10 13 12 15 14"/></svg>';
+
+    startSidebar.classList.toggle('is-collapsed', startSidebarCollapsed);
     startSidebar.innerHTML = `
       <div class="st-start-brand">
-        ${imgIcon(logoSrc, 24, 'st-start-brand-logo')}
-        <span class="st-start-brand-text">Roblox Studio</span>
+        ${imgIcon(logoSrc, 22, 'st-start-brand-logo')}
+        <span class="st-start-brand-text"><strong>ROBLOX</strong> Studio</span>
       </div>
-      <button type="button" class="st-start-new-btn" id="st-start-new-exp">+ New Experience</button>
+      <button type="button" class="st-start-user-row" id="st-start-user-row" title="${escapeHtml(displayUser)}">
+        <img class="st-start-user-avatar" id="st-start-user-avatar" src="${escapeHtml(avatarSrc)}" width="22" height="22" alt="" draggable="false" />
+        <span class="st-start-user-name">${escapeHtml(displayUser)}</span>
+      </button>
+      <button type="button" class="st-start-new-btn" id="st-start-new-exp" title="New Experience">
+        <span class="st-start-new-plus" aria-hidden="true">+</span>
+        <span class="st-start-new-label">New Experience</span>
+      </button>
       <nav class="st-start-nav" aria-label="Start Page Navigation">
         ${navItems
           .map((n) => {
             const active = st.startNav === 0 ? n.key === activeStartNavKey : st.startNav === n.id;
-            const iconSrc = getNextGenStartPageIcon(n.key, theme, active) || (n.id === 1 ? ICON_MAP.startSidebar.myGames : n.id === 2 ? ICON_MAP.startSidebar.recent : n.id === 3 ? ICON_MAP.startSidebar.archive : ICON_MAP.startSidebar.new);
-            return `<button type="button" class="st-start-nav-btn${active ? ' is-active' : ''}" data-start-nav="${n.id}" data-start-key="${n.key}">${imgIcon(iconSrc, 20)}<span>${n.label}</span></button>`;
+            const iconHtml =
+              n.key === 'MCP'
+                ? mcpSvg
+                : imgIcon(
+                    getNextGenStartPageIcon(n.key, theme, active) ||
+                      (n.id === 1
+                        ? ICON_MAP.startSidebar.myGames
+                        : n.id === 2
+                          ? ICON_MAP.startSidebar.recent
+                          : n.id === 3
+                            ? ICON_MAP.startSidebar.archive
+                            : ICON_MAP.startSidebar.new),
+                    18,
+                  );
+            return `<button type="button" class="st-start-nav-btn${active ? ' is-active' : ''}" data-start-nav="${n.id}" data-start-key="${n.key}" title="${n.label}">${iconHtml}<span>${n.label}</span></button>`;
           })
           .join('')}
       </nav>
+      <div class="st-start-sidebar-footer">
+        <a class="st-start-nav-btn st-start-footer-link" href="/create" title="Creator Hub">
+          ${imgIcon(logoSrc, 16)}
+          <span>Creator Hub</span>
+        </a>
+        <button type="button" class="st-start-nav-btn" id="st-start-hide-sidebar" title="${startSidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}">
+          ${collapseSvg}
+          <span>${startSidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}</span>
+        </button>
+      </div>
     `;
+    startSidebar.querySelectorAll<HTMLImageElement>('img.st-start-user-avatar').forEach(bindAvatarFallback);
+    document.getElementById('st-start-user-row')?.addEventListener('click', () => {
+      closeSysMenu();
+      closeRibbonCtxMenu();
+      dispatchEvent(2);
+    });
+    document.getElementById('st-start-hide-sidebar')?.addEventListener('click', () => {
+      startSidebarCollapsed = !startSidebarCollapsed;
+      try {
+        window.localStorage.setItem('rbx-start-sidebar-collapsed', startSidebarCollapsed ? '1' : '0');
+      } catch {
+        // storage unavailable
+      }
+      if (state) renderStartPage(state);
+    });
     document.getElementById('st-start-new-exp')?.addEventListener('click', () => {
       activeStartNavKey = 'Templates';
       dispatchEvent(3, 0);
       dispatchEvent(4, 0);
+      if (state) renderStartPage(state);
     });
     startSidebar.querySelectorAll<HTMLButtonElement>('[data-start-nav]').forEach((el) => {
       el.addEventListener('click', () => {
@@ -8537,11 +9133,315 @@ export function bootStudioWasmUi(): void {
 
     const activeNav =
       st.startNav === 0
-        ? navItems.find((n) => n.key === activeStartNavKey) || navItems[3]
-        : navItems.find((n) => n.id === st.startNav) || navItems[3];
-    startTitle.textContent = activeNav?.label || 'Templates';
-    if (startHeader) {
-      startHeader.hidden = false;
+        ? navItems.find((n) => n.key === activeStartNavKey) || navItems[1]
+        : navItems.find((n) => n.id === st.startNav) || navItems[1];
+    startTitle.textContent = activeNav?.label || 'Home';
+
+    const isHomeView = st.startNav === 0 && activeStartNavKey === 'Home';
+    const isMcpView = st.startNav === 0 && activeStartNavKey === 'MCP';
+    if (startHeader) startHeader.hidden = isHomeView || isMcpView;
+    startGrid.classList.toggle('st-start-home-host', isHomeView || isMcpView);
+
+    const canonicalOrder = [
+      'Baseplate',
+      'Classic Baseplate',
+      'Flat Terrain',
+      'Village',
+      'Castle',
+      'Suburban',
+      'Pirate Island',
+      'Modern City',
+      'Classic Obby',
+      'Racing',
+      'FPS System',
+      'Laser Tag',
+      'Platformer',
+    ];
+    const rankOf = (name: string): number => {
+      const idx = canonicalOrder.indexOf(name);
+      return idx >= 0 ? idx : canonicalOrder.length;
+    };
+
+    if (isHomeView) {
+      startSubtabs.hidden = true;
+      const fallbackIcon = startPagePlaceholderIcon(st.theme);
+      const archivedKeys = new Set(loadArchivedItems().map((a) => a.key));
+      const games = (st.games || [])
+        .filter((g) => !archivedKeys.has(`game:${g.placeId}`))
+        .slice(0, 6);
+      const recents = (st.recent || [])
+        .filter((name) => !archivedKeys.has(`recent:${name}`))
+        .slice(0, 6);
+      const templatesSorted = (st.templates || []).slice().sort((a, b) => rankOf(a.name) - rankOf(b.name));
+
+      const expCardsHtml = games.length
+        ? games
+            .map((g, idx) => {
+              const gRec = g as unknown as Record<string, unknown>;
+              const modLabel = formatHomeTimestamp(gRec.updated || gRec.updatedAt || gRec.modifiedAt);
+              return `<div class="st-home-card" role="button" tabindex="0" data-home-open-game="${escapeHtml(String(g.placeId))}" data-home-open-game-idx="${idx}" data-home-open-game-title="${escapeHtml(g.name)}">
+                  <div class="st-home-card-thumb-wrap">
+                    ${placeThumbHtml(g.placeId, fallbackIcon)}
+                    <img class="st-home-card-badge-av" src="${escapeHtml(avatarSrc)}" width="28" height="28" alt="" draggable="false" />
+                  </div>
+                  <div class="st-home-card-meta">
+                    <div class="st-home-card-pill-row">
+                      <span class="st-home-pill">Ages 16+</span>
+                      <button type="button" class="st-home-kebab" aria-label="More options" data-home-kebab-game="${escapeHtml(String(g.placeId))}" data-home-kebab-title="${escapeHtml(g.name)}" data-home-kebab-idx="${idx}">${imgIcon(getNextGenStartPageIcon('Kebab', theme, false) || '', 16)}</button>
+                    </div>
+                    <div class="st-home-card-title">${escapeHtml(g.name)}</div>
+                    ${modLabel ? `<div class="st-home-card-sub">${escapeHtml(modLabel)}</div>` : ''}
+                    <div class="st-home-card-sub">${escapeHtml(displayUser)}</div>
+                  </div>
+                </div>`;
+            })
+            .join('')
+        : recents.length
+          ? recents
+              .map(
+                (name, idx) =>
+                  `<div class="st-home-card" role="button" tabindex="0" data-home-open-recent-idx="${idx}" data-home-open-recent-name="${escapeHtml(name)}">
+                    <div class="st-home-card-thumb-wrap">
+                      <div class="st-card-thumb">${imgIcon(ICON_MAP.startSidebar.recent, 56)}</div>
+                    </div>
+                    <div class="st-home-card-meta">
+                      <div class="st-home-card-pill-row">
+                        <span class="st-home-pill">Private</span>
+                        <button type="button" class="st-home-kebab" aria-label="More options" data-home-kebab-recent="${escapeHtml(name)}">${imgIcon(getNextGenStartPageIcon('Kebab', theme, false) || '', 16)}</button>
+                      </div>
+                      <div class="st-home-card-title">${escapeHtml(name)}</div>
+                    </div>
+                  </div>`,
+              )
+              .join('')
+          : '<div class="st-start-empty">No recent experiences yet. Start a template below.</div>';
+
+      const tmplCardsHtml = templatesSorted
+        .slice(0, 12)
+        .map(
+          (t) =>
+            `<button type="button" class="st-home-tmpl-card" data-home-open-template="${t.id}" title="${escapeHtml(t.name)}">
+              ${templateThumbHtml(t, st.theme)}
+              <span class="st-home-tmpl-label">${escapeHtml(t.name)}</span>
+            </button>`,
+        )
+        .join('');
+
+      startGrid.innerHTML = `
+        <div class="st-start-home">
+          <h1 class="st-home-welcome">Welcome, ${escapeHtml(displayUser)}</h1>
+          <section class="st-tour-banner" aria-label="Studio Tour">
+            <div class="st-tour-copy">
+              <h2 class="st-tour-title">Take a quick tour</h2>
+              <p class="st-tour-desc">Learn the basics of Studio by creating your first playable experience in this quick guided tour.</p>
+              <button type="button" class="st-tour-btn" id="st-tour-start-btn">Start Learning</button>
+            </div>
+          </section>
+          <section class="st-home-section">
+            <div class="st-home-sec-head">
+              <h2 class="st-home-sec-title">My Recent Experiences</h2>
+              <button type="button" class="st-home-view-all" id="st-home-view-recents">View all</button>
+            </div>
+            <div class="st-home-exp-row">${expCardsHtml}</div>
+          </section>
+          <section class="st-home-section">
+            <div class="st-home-sec-head">
+              <div>
+                <h2 class="st-home-sec-title">Open a Template</h2>
+                <p class="st-home-sec-sub">See what's possible on Roblox in popular genres with our ready-made experiences, or start from scratch.</p>
+              </div>
+              <button type="button" class="st-home-view-all" id="st-home-view-templates">View all</button>
+            </div>
+            <div class="st-home-carousel-wrap">
+              <div class="st-home-tmpl-row" id="st-home-tmpl-row">${tmplCardsHtml}</div>
+              <button type="button" class="st-home-carousel-next" id="st-home-tmpl-next" title="Scroll templates" aria-label="Scroll templates">
+                ${imgIcon(getNextGenStartPageIcon('RightChevron', theme, false) || '', 16)}
+              </button>
+            </div>
+          </section>
+        </div>
+      `;
+
+      document.getElementById('st-tour-start-btn')?.addEventListener('click', () => {
+        const bp = (st.templates || []).find((t) => t.name === 'Baseplate') || (st.templates || [])[0];
+        if (!bp) return;
+        const seq = ++placeLoadSeq;
+        activeLocalFileName = null;
+        const pid = templatePlaceId(bp);
+        if (pid > 0) {
+          activePlaceId = String(pid);
+          showOpeningProgress(5, 'Opening Place');
+        }
+        resetClientWorldState();
+        dispatchEvent(5, bp.id);
+        if (pid > 0) fetchAndLoadPlaceAsset(String(pid), bp.name, seq);
+      });
+      document.getElementById('st-home-view-recents')?.addEventListener('click', () => {
+        activeStartNavKey = 'Recents';
+        dispatchEvent(3, 2);
+      });
+      document.getElementById('st-home-view-templates')?.addEventListener('click', () => {
+        activeStartNavKey = 'Templates';
+        dispatchEvent(3, 0);
+        dispatchEvent(4, 0);
+        if (state) renderStartPage(state);
+      });
+      document.getElementById('st-home-tmpl-next')?.addEventListener('click', () => {
+        const row = document.getElementById('st-home-tmpl-row');
+        if (row) row.scrollBy({ left: 480, behavior: 'smooth' });
+      });
+      const openHomeKebabMenu = (anchor: HTMLElement, opts: { key: string; name: string; placeId?: number; idx?: number; isGame: boolean }) => {
+        if (!ribbonCtxLayer) return;
+        const rect = anchor.getBoundingClientRect();
+        ribbonCtxLayer.innerHTML = `
+          <div class="st-file-menu-backdrop" id="st-home-kebab-backdrop"></div>
+          <div class="st-sysmenu-popup" role="menu" style="left:${Math.max(12, Math.min(window.innerWidth - 190, Math.round(rect.left)))}px;top:${Math.max(12, Math.min(window.innerHeight - 160, Math.round(rect.bottom + 4)))}px">
+            <button type="button" class="st-sysmenu-item-row st-sysmenu-popup-item" role="menuitem" data-hk-cmd="open"><span class="st-sysmenu-label">Open</span></button>
+            <button type="button" class="st-sysmenu-item-row st-sysmenu-popup-item" role="menuitem" data-hk-cmd="details"><span class="st-sysmenu-label">Rename / Open Details</span></button>
+            ${opts.placeId ? `<button type="button" class="st-sysmenu-item-row st-sysmenu-popup-item" role="menuitem" data-hk-cmd="copy"><span class="st-sysmenu-label">Copy Place ID</span></button>` : ''}
+            <button type="button" class="st-sysmenu-item-row st-sysmenu-popup-item" role="menuitem" data-hk-cmd="archive"><span class="st-sysmenu-label">${opts.isGame ? 'Archive' : 'Remove from Recents'}</span></button>
+          </div>
+        `;
+        ribbonCtxLayer.hidden = false;
+        document.getElementById('st-home-kebab-backdrop')?.addEventListener('click', () => closeRibbonCtxMenu());
+        ribbonCtxLayer.querySelectorAll<HTMLButtonElement>('[data-hk-cmd]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const cmd = btn.dataset.hkCmd;
+            closeRibbonCtxMenu();
+            if (cmd === 'open') {
+              if (opts.isGame && opts.placeId) openPlaceInEditor(String(opts.placeId), opts.name, opts.idx || 0);
+              else {
+                const matchedGame = (st.games || []).find((g) => g.name === opts.name);
+                if (matchedGame && matchedGame.placeId > 0) openPlaceInEditor(String(matchedGame.placeId), matchedGame.name);
+              }
+            } else if (cmd === 'details') {
+              if (opts.isGame && opts.placeId) {
+                openPlaceInEditor(String(opts.placeId), opts.name, opts.idx || 0);
+                window.setTimeout(() => openGameSettingsTab('basic_info'), 150);
+              }
+            } else if (cmd === 'copy' && opts.placeId) {
+              void navigator.clipboard?.writeText(String(opts.placeId)).catch(() => {});
+              setStatus(`Copied Place ID ${opts.placeId}`);
+            } else if (cmd === 'archive') {
+              const items = loadArchivedItems().filter((a) => a.key !== opts.key);
+              items.unshift({ key: opts.key, name: opts.name, placeId: opts.placeId, archivedAt: Date.now() });
+              saveArchivedItems(items);
+              if (state) renderStartPage(state);
+            }
+          });
+        });
+      };
+
+      startGrid.querySelectorAll<HTMLElement>('[data-home-kebab-game]').forEach((el) => {
+        el.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const ds = el.dataset;
+          const pid = Number(ds.homeKebabGame || 0);
+          openHomeKebabMenu(el, { key: `game:${pid}`, name: ds.homeKebabTitle || 'Experience', placeId: pid > 0 ? pid : undefined, idx: Number(ds.homeKebabIdx || 0), isGame: true });
+        });
+      });
+      startGrid.querySelectorAll<HTMLElement>('[data-home-kebab-recent]').forEach((el) => {
+        el.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const name = String(el.dataset.homeKebabRecent || '').trim();
+          openHomeKebabMenu(el, { key: `recent:${name}`, name, isGame: false });
+        });
+      });
+
+      startGrid.querySelectorAll('[data-home-open-game]').forEach((el) => {
+        const triggerOpen = () => {
+          const ds = (el as HTMLElement).dataset;
+          openPlaceInEditor(String(ds.homeOpenGame || '0'), ds.homeOpenGameTitle || undefined, Number(ds.homeOpenGameIdx || 0));
+        };
+        el.addEventListener('click', triggerOpen);
+        el.addEventListener('keydown', (ev) => {
+          const ke = ev as KeyboardEvent;
+          if ((ev.target as HTMLElement | null)?.closest('.st-home-kebab')) return;
+          if (ke.key === 'Enter' || ke.key === ' ') {
+            ke.preventDefault();
+            triggerOpen();
+          }
+        });
+      });
+      startGrid.querySelectorAll('[data-home-open-recent-idx]').forEach((el) => {
+        const triggerRecent = () => {
+          const name = String((el as HTMLElement).dataset.homeOpenRecentName || '').trim();
+          const matchedGame = (st.games || []).find((g) => g.name === name);
+          if (matchedGame && matchedGame.placeId > 0) {
+            openPlaceInEditor(String(matchedGame.placeId), matchedGame.name);
+            return;
+          }
+          const matchedTmpl = (st.templates || []).find((t) => t.name === name);
+          if (matchedTmpl) {
+            const seq = ++placeLoadSeq;
+            activeLocalFileName = null;
+            const pid = templatePlaceId(matchedTmpl);
+            if (pid > 0) activePlaceId = String(pid);
+            resetClientWorldState();
+            dispatchEvent(5, matchedTmpl.id);
+            if (pid > 0) fetchAndLoadPlaceAsset(String(pid), matchedTmpl.name, seq);
+          }
+        };
+        el.addEventListener('click', triggerRecent);
+        el.addEventListener('keydown', (ev) => {
+          const ke = ev as KeyboardEvent;
+          if ((ev.target as HTMLElement | null)?.closest('.st-home-kebab')) return;
+          if (ke.key === 'Enter' || ke.key === ' ') {
+            ke.preventDefault();
+            triggerRecent();
+          }
+        });
+      });
+      startGrid.querySelectorAll('[data-home-open-template]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const seq = ++placeLoadSeq;
+          activeLocalFileName = null;
+          const id = Number((el as HTMLElement).dataset.homeOpenTemplate || 0);
+          const tmpl = (st.templates || []).find((t) => t.id === id);
+          const pid = tmpl ? templatePlaceId(tmpl) : 0;
+          if (pid > 0) {
+            activePlaceId = String(pid);
+            showOpeningProgress(5, 'Opening Place');
+          }
+          resetClientWorldState();
+          dispatchEvent(5, id);
+          if (pid > 0) fetchAndLoadPlaceAsset(String(pid), tmpl?.name, seq);
+        });
+      });
+      startGrid.querySelectorAll<HTMLImageElement>('img.st-home-card-badge-av').forEach(bindAvatarFallback);
+      bindPlaceThumbFallbacks();
+      fetchPlaceIcons([...games.map((g) => g.placeId), ...templatesSorted.slice(0, 12).map(templatePlaceId)]);
+      return;
+    }
+
+    if (isMcpView) {
+      startSubtabs.hidden = true;
+      startGrid.innerHTML = `
+        <div class="st-start-home">
+          <h1 class="st-home-welcome">MCP Server</h1>
+          <div class="st-mcp-card">
+            <div class="st-mcp-row">
+              <div>
+                <div class="st-mcp-label">Enable Studio MCP Server</div>
+                <div class="st-mcp-sub">Allow connected MCP clients to inspect and edit open places.</div>
+              </div>
+              <input type="checkbox" id="st-mcp-toggle" ${startMcpEnabled ? 'checked' : ''} />
+            </div>
+            <div class="st-mcp-row">
+              <div>
+                <div class="st-mcp-label">Endpoint</div>
+                <div class="st-mcp-sub"><code>https://holywisp-mcp.int.eli.gift/mcp</code></div>
+              </div>
+              <span class="st-home-pill">${startMcpEnabled ? 'Ready' : 'Disabled'}</span>
+            </div>
+          </div>
+        </div>
+      `;
+      document.getElementById('st-mcp-toggle')?.addEventListener('change', (ev) => {
+        startMcpEnabled = Boolean((ev.target as HTMLInputElement).checked);
+        if (state) renderStartPage(state);
+      });
+      return;
     }
 
     if (st.startNav === 0) {
@@ -8560,25 +9460,6 @@ export function bootStudioWasmUi(): void {
       });
 
       const q = (st.search || '').trim().toLowerCase();
-      const canonicalOrder = [
-        'Baseplate',
-        'Classic Baseplate',
-        'Flat Terrain',
-        'Village',
-        'Castle',
-        'Suburban',
-        'Pirate Island',
-        'Modern City',
-        'Classic Obby',
-        'Racing',
-        'FPS System',
-        'Laser Tag',
-        'Platformer',
-      ];
-      const rankOf = (name: string): number => {
-        const idx = canonicalOrder.indexOf(name);
-        return idx >= 0 ? idx : canonicalOrder.length;
-      };
       const filtered = (st.templates || [])
         .filter((t) => {
           if (st.startSubtab === 1 && t.category !== 'Theme') return false;
@@ -8656,7 +9537,11 @@ export function bootStudioWasmUi(): void {
       fetchPlaceIcons(games.map((g) => g.placeId));
     } else if (st.startNav === 2) {
       startSubtabs.hidden = true;
-      const rec = st.recent || [];
+      const q = (st.search || '').trim().toLowerCase();
+      const archivedKeys = new Set(loadArchivedItems().map((a) => a.key));
+      const rec = (st.recent || []).filter(
+        (name) => !archivedKeys.has(`recent:${name}`) && (!q || name.toLowerCase().includes(q)),
+      );
       startGrid.innerHTML = rec.length
         ? rec
             .map(
@@ -8669,7 +9554,7 @@ export function bootStudioWasmUi(): void {
                 </button>`,
             )
             .join('')
-        : '<div class="st-start-empty">No recent places yet.</div>';
+        : `<div class="st-start-empty">${q ? 'No recent places match your search.' : 'No recent places yet.'}</div>`;
       startGrid.querySelectorAll('[data-open-recent-idx]').forEach((el) => {
         el.addEventListener('click', () => {
           const ds = (el as HTMLElement).dataset;
@@ -8701,7 +9586,31 @@ export function bootStudioWasmUi(): void {
       });
     } else {
       startSubtabs.hidden = true;
-      startGrid.innerHTML = '<div class="st-start-empty">Archive is empty.</div>';
+      const q = (st.search || '').trim().toLowerCase();
+      const archived = loadArchivedItems().filter((a) => !q || a.name.toLowerCase().includes(q));
+      startGrid.innerHTML = archived.length
+        ? archived
+            .map(
+              (a) =>
+                `<div class="st-card" role="group" data-arch-key="${escapeHtml(a.key)}">
+                  <div class="st-card-thumb">${imgIcon(ICON_MAP.startSidebar.archive, 56)}</div>
+                  <div class="st-card-body">
+                    <div class="st-card-name">${escapeHtml(a.name)}</div>
+                    <div class="st-home-card-sub">Archived ${escapeHtml(new Date(a.archivedAt).toISOString().slice(0, 10))}</div>
+                    <button type="button" class="st-home-view-all" data-unarchive-key="${escapeHtml(a.key)}">Restore</button>
+                  </div>
+                </div>`,
+            )
+            .join('')
+        : `<div class="st-start-empty">${q ? 'No archived items match your search.' : 'Archive is empty.'}</div>`;
+      startGrid.querySelectorAll<HTMLButtonElement>('[data-unarchive-key]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const k = btn.dataset.unarchiveKey || '';
+          saveArchivedItems(loadArchivedItems().filter((a) => a.key !== k));
+          if (state) renderStartPage(state);
+        });
+      });
     }
   }
 
@@ -8783,6 +9692,9 @@ export function bootStudioWasmUi(): void {
       thumb.style.height = '48px';
       thumb.style.borderRadius = '0';
       thumb.style.display = 'block';
+      thumb.addEventListener('error', () => {
+        thumb.style.display = 'none';
+      }, { once: true });
       pill.appendChild(thumb);
     }
     document.body.appendChild(pill);
@@ -9839,6 +10751,7 @@ export function bootStudioWasmUi(): void {
   }
 
   type RibbonSplitMenuKey =
+    | 'material'
     | 'placePartAction'
     | 'groupSelectionAction'
     | 'lockToolAction'
@@ -9848,7 +10761,19 @@ export function bootStudioWasmUi(): void {
     | 'toggleUIMenuAction'
     | 'selectionRenderModeGroup'
     | 'serverMode'
-    | 'playersMode';
+    | 'playersMode'
+    | 'script'
+    | 'color'
+    | 'anchor'
+    | 'pivot'
+    | 'attachment'
+    | 'weld'
+    | 'uiFrame'
+    | 'uiLabel'
+    | 'uiInput'
+    | 'uiAppearance'
+    | 'uiLayout'
+    | 'uiConstraint';
 
   interface RibbonSplitMenuItem {
     name: string;
@@ -9861,6 +10786,9 @@ export function bootStudioWasmUi(): void {
     selectionStyle?: 'outline' | 'box' | 'both';
     serverModeValue?: boolean;
     playersCountValue?: number;
+    colorRgb?: [number, number, number];
+    anchorValue?: boolean;
+    pivotAction?: 'edit' | 'reset';
     livePart?: { name: string; shape: number; sx: number; sy: number; sz: number };
   }
 
@@ -10074,11 +11002,89 @@ export function bootStudioWasmUi(): void {
       icon16: '/studio-icons/ribbon_player_16.png?v=5',
       playersCountValue: count,
     })),
+    script: [
+      { name: 'insert_Script', label: 'Script', value: 'Script', tooltip: 'Insert a server Script', icon16: '/studio-icons/ribbon_script_16.png', insertClass: 'Script' },
+      { name: 'insert_LocalScript', label: 'LocalScript', value: 'LocalScript', tooltip: 'Insert a LocalScript', icon16: '/studio-icons/ribbon_localscript_16.png', insertClass: 'LocalScript' },
+      { name: 'insert_ModuleScript', label: 'ModuleScript', value: 'ModuleScript', tooltip: 'Insert a ModuleScript', icon16: '/studio-icons/ribbon_modulescript_16.png', insertClass: 'ModuleScript' },
+    ],
+    color: [
+      { name: 'color_red', label: 'Bright red', tooltip: 'Set part color to Bright red', icon16: '/studio-icons/ribbon_color_16.png', colorRgb: [196, 40, 28] },
+      { name: 'color_orange', label: 'Bright orange', tooltip: 'Set part color to Bright orange', icon16: '/studio-icons/ribbon_color_16.png', colorRgb: [218, 133, 65] },
+      { name: 'color_yellow', label: 'Bright yellow', tooltip: 'Set part color to Bright yellow', icon16: '/studio-icons/ribbon_color_16.png', colorRgb: [245, 205, 48] },
+      { name: 'color_green', label: 'Bright green', tooltip: 'Set part color to Bright green', icon16: '/studio-icons/ribbon_color_16.png', colorRgb: [75, 151, 75] },
+      { name: 'color_blue', label: 'Bright blue', tooltip: 'Set part color to Bright blue', icon16: '/studio-icons/ribbon_color_16.png', colorRgb: [13, 105, 172] },
+      { name: 'color_white', label: 'White', tooltip: 'Set part color to White', icon16: '/studio-icons/ribbon_color_16.png', colorRgb: [242, 243, 243] },
+      { name: 'color_grey', label: 'Medium stone grey', tooltip: 'Set part color to Medium stone grey', icon16: '/studio-icons/ribbon_color_16.png', colorRgb: [163, 162, 165] },
+      { name: 'color_black', label: 'Really black', tooltip: 'Set part color to Really black', icon16: '/studio-icons/ribbon_color_16.png', colorRgb: [17, 17, 17] },
+    ],
+    anchor: [
+      { name: 'anchor_on', label: 'Anchor', tooltip: 'Anchor selected parts', icon16: '/studio-icons/ribbon_anchor_16.png', anchorValue: true },
+      { name: 'anchor_off', label: 'Unanchor', tooltip: 'Unanchor selected parts', icon16: '/studio-icons/ribbon_anchor_16.png', anchorValue: false },
+    ],
+    pivot: [
+      { name: 'pivot_edit', label: 'Edit Pivot', tooltip: 'Toggle pivot editing mode', icon16: '/studio-icons/ribbon_editpivot_16.png', pivotAction: 'edit' },
+      { name: 'pivot_reset', label: 'Reset Pivot', tooltip: 'Reset pivot offset to center', icon16: '/studio-icons/ribbon_resetpivot_16.png', pivotAction: 'reset' },
+    ],
+    attachment: [
+      { name: 'insert_Attachment', label: 'Attachment', value: 'Attachment', tooltip: 'Insert an Attachment', icon16: '/studio-icons/constraints/WeldConstraint.png', insertClass: 'Attachment' },
+      { name: 'insert_Bone', label: 'Bone', value: 'Bone', tooltip: 'Insert a Bone', icon16: '/studio-icons/constraints/WeldConstraint.png', insertClass: 'Bone' },
+    ],
+    weld: [
+      { name: 'insert_WeldConstraint', label: 'WeldConstraint', value: 'WeldConstraint', tooltip: 'Insert a WeldConstraint', icon16: '/studio-icons/constraints/WeldConstraint.png', insertClass: 'WeldConstraint' },
+      { name: 'insert_Weld', label: 'Weld', value: 'Weld', tooltip: 'Insert a Weld', icon16: '/studio-icons/constraints/Weld.png', insertClass: 'Weld' },
+    ],
+    uiFrame: [
+      { name: 'insert_Frame', label: 'Frame', value: 'Frame', tooltip: 'Insert Frame', icon16: '/studio-icons/ribbon_frame_16.png', insertClass: 'Frame' },
+      { name: 'insert_ScrollingFrame', label: 'ScrollingFrame', value: 'ScrollingFrame', tooltip: 'Insert ScrollingFrame', icon16: '/studio-icons/ribbon_scrollingframe_16.png', insertClass: 'ScrollingFrame' },
+      { name: 'insert_CanvasGroup', label: 'CanvasGroup', value: 'CanvasGroup', tooltip: 'Insert CanvasGroup', icon16: '/studio-icons/ribbon_frame_16.png', insertClass: 'CanvasGroup' },
+    ],
+    uiLabel: [
+      { name: 'insert_TextLabel', label: 'TextLabel', value: 'TextLabel', tooltip: 'Insert TextLabel', icon16: '/studio-icons/ribbon_textlabel_16.png', insertClass: 'TextLabel' },
+      { name: 'insert_ImageLabel', label: 'ImageLabel', value: 'ImageLabel', tooltip: 'Insert ImageLabel', icon16: '/studio-icons/ribbon_imagelabel_16.png', insertClass: 'ImageLabel' },
+      { name: 'insert_ViewportFrame', label: 'ViewportFrame', value: 'ViewportFrame', tooltip: 'Insert ViewportFrame', icon16: '/studio-icons/ribbon_frame_16.png', insertClass: 'ViewportFrame' },
+    ],
+    uiInput: [
+      { name: 'insert_TextButton', label: 'TextButton', value: 'TextButton', tooltip: 'Insert TextButton', icon16: '/studio-icons/ribbon_textbutton_16.png', insertClass: 'TextButton' },
+      { name: 'insert_ImageButton', label: 'ImageButton', value: 'ImageButton', tooltip: 'Insert ImageButton', icon16: '/studio-icons/ribbon_imagebutton_16.png', insertClass: 'ImageButton' },
+      { name: 'insert_TextBox', label: 'TextBox', value: 'TextBox', tooltip: 'Insert TextBox', icon16: '/studio-icons/ribbon_textlabel_16.png', insertClass: 'TextBox' },
+    ],
+    uiAppearance: [
+      { name: 'insert_UICorner', label: 'UICorner', value: 'UICorner', tooltip: 'Insert UICorner', icon16: '/studio-icons/ribbon_ui_16.png', insertClass: 'UICorner' },
+      { name: 'insert_UIStroke', label: 'UIStroke', value: 'UIStroke', tooltip: 'Insert UIStroke', icon16: '/studio-icons/ribbon_ui_16.png', insertClass: 'UIStroke' },
+      { name: 'insert_UIGradient', label: 'UIGradient', value: 'UIGradient', tooltip: 'Insert UIGradient', icon16: '/studio-icons/ribbon_ui_16.png', insertClass: 'UIGradient' },
+      { name: 'insert_UIPadding', label: 'UIPadding', value: 'UIPadding', tooltip: 'Insert UIPadding', icon16: '/studio-icons/ribbon_ui_16.png', insertClass: 'UIPadding' },
+    ],
+    uiLayout: [
+      { name: 'insert_UIListLayout', label: 'UIListLayout', value: 'UIListLayout', tooltip: 'Insert UIListLayout', icon16: '/studio-icons/ribbon_ui_16.png', insertClass: 'UIListLayout' },
+      { name: 'insert_UIGridLayout', label: 'UIGridLayout', value: 'UIGridLayout', tooltip: 'Insert UIGridLayout', icon16: '/studio-icons/ribbon_ui_16.png', insertClass: 'UIGridLayout' },
+      { name: 'insert_UIPageLayout', label: 'UIPageLayout', value: 'UIPageLayout', tooltip: 'Insert UIPageLayout', icon16: '/studio-icons/ribbon_ui_16.png', insertClass: 'UIPageLayout' },
+      { name: 'insert_UITableLayout', label: 'UITableLayout', value: 'UITableLayout', tooltip: 'Insert UITableLayout', icon16: '/studio-icons/ribbon_ui_16.png', insertClass: 'UITableLayout' },
+    ],
+    uiConstraint: [
+      { name: 'insert_UIAspectRatioConstraint', label: 'UIAspectRatioConstraint', value: 'UIAspectRatioConstraint', tooltip: 'Insert UIAspectRatioConstraint', icon16: '/studio-icons/ribbon_ui_16.png', insertClass: 'UIAspectRatioConstraint' },
+      { name: 'insert_UISizeConstraint', label: 'UISizeConstraint', value: 'UISizeConstraint', tooltip: 'Insert UISizeConstraint', icon16: '/studio-icons/ribbon_ui_16.png', insertClass: 'UISizeConstraint' },
+      { name: 'insert_UITextSizeConstraint', label: 'UITextSizeConstraint', value: 'UITextSizeConstraint', tooltip: 'Insert UITextSizeConstraint', icon16: '/studio-icons/ribbon_ui_16.png', insertClass: 'UITextSizeConstraint' },
+      { name: 'insert_UIScale', label: 'UIScale', value: 'UIScale', tooltip: 'Insert UIScale', icon16: '/studio-icons/ribbon_ui_16.png', insertClass: 'UIScale' },
+    ],
   };
 
   function resolveRibbonSplitMenuKey(id: string, action?: string): RibbonSplitMenuKey | null {
     if (id === 'lockAction' || action === 'lockAction') return 'lockToolAction';
+    if (id === 'materialManagerAction' || action === 'material') return 'material';
     if (id === 'RobloxUIEditor' || action === 'RobloxUIEditor') return 'toggleUIMenuAction';
+    if (id === 'ng-model-effect' || id === 'insertEffectAction' || action === 'insertEffectAction') return 'actionParticleEffects';
+    if (id === 'insertScriptAction' || action === 'script') return 'script';
+    if (id === 'actionColorSelector' || action === 'color') return 'color';
+    if (id === 'anchorAction' || action === 'anchor') return 'anchor';
+    if (id === 'editPivotAction' || action === 'pivot') return 'pivot';
+    if (id === 'createAttachmentAction' || action === 'attachment') return 'attachment';
+    if (id === 'createWeldAction' || action === 'weld') return 'weld';
+    if (id === 'insertFrameAction' || action === 'uiFrame') return 'uiFrame';
+    if (id === 'insertTextLabelAction' || action === 'uiLabel') return 'uiLabel';
+    if (id === 'insertTextButtonAction' || action === 'uiInput') return 'uiInput';
+    if (id === 'insertUiAppearanceAction' || action === 'uiAppearance') return 'uiAppearance';
+    if (id === 'insertUiLayoutAction' || action === 'uiLayout') return 'uiLayout';
+    if (id === 'insertUiConstraintAction' || action === 'uiConstraint') return 'uiConstraint';
     const keys: RibbonSplitMenuKey[] = [
       'placePartAction',
       'groupSelectionAction',
@@ -10090,6 +11096,18 @@ export function bootStudioWasmUi(): void {
       'selectionRenderModeGroup',
       'serverMode',
       'playersMode',
+      'script',
+      'color',
+      'anchor',
+      'pivot',
+      'attachment',
+      'weld',
+      'uiFrame',
+      'uiLabel',
+      'uiInput',
+      'uiAppearance',
+      'uiLayout',
+      'uiConstraint',
     ];
     for (const k of keys) {
       if (id === k || action === k) return k;
@@ -10254,6 +11272,42 @@ export function bootStudioWasmUi(): void {
     menu.style.overflowY = 'auto';
     menu.addEventListener('contextmenu', (ev) => ev.preventDefault());
 
+    if (menuKey === 'material') {
+      const targetIds =
+        state && state.selectedId >= 100
+          ? [state.selectedId]
+          : Array.from(selectedIds).filter((id) => id >= 100);
+      const curPart = targetIds.length > 0 ? (state?.parts || []).find((p) => p.id === targetIds[0]) : undefined;
+      const curMat = curPart?.material || 'Plastic';
+      for (const mat of STUDIO_MATERIALS) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = `st-play-dropdown-item${mat === curMat ? ' is-selected' : ''}`;
+        item.setAttribute('role', 'menuitem');
+        item.innerHTML = `<span class="st-play-dd-label">${escapeHtml(mat)}</span>`;
+        item.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          closeRibbonSplitMenu();
+          for (const id of targetIds) {
+            dispatchEvent(19, id, `material=${mat}`);
+            setPropOverlay(id, 'Material', mat, true);
+          }
+          if (state) renderProperties(state, true);
+        });
+        menu.appendChild(item);
+      }
+      document.body.appendChild(menu);
+      ribbonSplitMenuEl = menu;
+      const mRect = menu.getBoundingClientRect();
+      if (mRect.right > window.innerWidth - 12) {
+        menu.style.left = `${Math.max(4, Math.round(window.innerWidth - mRect.width - 12))}px`;
+      }
+      if (mRect.bottom > window.innerHeight - 12) {
+        menu.style.top = `${Math.max(4, Math.round(r.top - mRect.height - 2))}px`;
+      }
+      return;
+    }
+
     const items = RIBBON_SPLIT_MENUS[menuKey];
     const anchorVerb = Number(anchorEl.dataset.splitVerb || 0);
     for (const def of items) {
@@ -10305,6 +11359,50 @@ export function bootStudioWasmUi(): void {
           if (state) renderRibbon(state);
           return;
         }
+        if (def.colorRgb) {
+          const [r, g, b] = def.colorRgb;
+          const targetId = state?.selectedId || 0;
+          if (playMode && selectedLivePartId !== null) {
+            void updateLivePart(selectedLivePartId, { r, g, b });
+          } else if (targetId >= 100) {
+            dispatchEvent(19, targetId, `color=${r}, ${g}, ${b}`);
+          }
+          return;
+        }
+        if (def.anchorValue !== undefined) {
+          const targetId = state?.selectedId || 0;
+          if (playMode && selectedLivePartId !== null) {
+            void updateLivePart(selectedLivePartId, { anchored: def.anchorValue });
+          } else if (targetId >= 100) {
+            dispatchEvent(19, targetId, `anchored=${def.anchorValue ? 'true' : 'false'}`);
+          }
+          if (state) renderRibbon(state);
+          return;
+        }
+        if (def.pivotAction) {
+          if (def.pivotAction === 'edit') {
+            pivotEditActive = !pivotEditActive;
+          } else {
+            pivotEditActive = false;
+            const targetIds = selectedIds.size > 0 ? [...selectedIds] : state?.selectedId ? [state.selectedId] : [];
+            for (const pid of targetIds) {
+              glViewport.setPartPivotOffset?.(pid, null);
+              const rec = propOverlayStore.get(pid);
+              if (rec && 'PivotOffset' in rec) {
+                delete rec.PivotOffset;
+                localPlaceDirty = true;
+              }
+            }
+          }
+          applyViewportRenderOptions();
+          glViewport.markDirty();
+          viewportDirty = true;
+          if (state) {
+            renderRibbon(state);
+            renderProperties(state);
+          }
+          return;
+        }
         if (playMode && def.livePart) {
           void spawnLivePart({
             name: def.livePart.name,
@@ -10339,8 +11437,8 @@ export function bootStudioWasmUi(): void {
                 : 0
               : 0;
           dispatchEvent(24, targetId, def.insertClass);
-          expandedIds.add(1);
-          if (targetId >= 100) expandedIds.add(targetId);
+          expandedNodes.add(1);
+          if (targetId >= 100) expandedNodes.add(targetId);
           const nextState = syncState();
           if (nextState) {
             const newId = nextState.selectedId || targetId;
@@ -10402,8 +11500,11 @@ export function bootStudioWasmUi(): void {
 
   function togglePlaySimContext(): void {
     playContextMode = playContextMode === 'Client' ? 'Server' : 'Client';
+    if (activeExtraClientIdx !== null) {
+      selectExtraTestClient(null);
+    }
     if (playMode) {
-      if (playIframe && playContextMode === 'Client') {
+      if (playIframe) {
         sendBridgeMessage('set_prop', { patch: { context: playContextMode } });
       }
       if (playContextMode === 'Server') {
@@ -10418,6 +11519,28 @@ export function bootStudioWasmUi(): void {
         canvas.style.display = '';
         canvas.style.position = 'relative';
         canvas.style.zIndex = '2';
+        if (livePlayers.length > 0) {
+          const p0 = livePlayers[0];
+          const cam = glViewport.getCameraState();
+          const dist = Math.hypot(cam.x - p0.x, cam.y - p0.y, cam.z - p0.z);
+          if (!serverCameraFramedForSession || dist > 30) {
+            glViewport.focusPart({
+              id: 0,
+              name: p0.label || 'Player',
+              className: 'Part',
+              x: p0.x,
+              y: p0.y,
+              z: p0.z,
+              sx: 4,
+              sy: 5,
+              sz: 4,
+              r: 1,
+              g: 1,
+              b: 1,
+            });
+            serverCameraFramedForSession = true;
+          }
+        }
         viewportDirty = true;
         glViewport.markDirty();
         updatePlayChrome();
@@ -10426,6 +11549,7 @@ export function bootStudioWasmUi(): void {
           renderRibbon(state);
           glViewport.render(buildRenderStateForViewport(state), selectedIds);
         }
+        canvas.focus();
       } else {
         canvas.hidden = true;
         canvas.style.display = 'none';
@@ -10552,11 +11676,15 @@ export function bootStudioWasmUi(): void {
       }
     });
     if (playContextMode === 'Server') {
-      iframe.style.visibility = 'hidden';
-      iframe.style.opacity = '0';
+      // Keep playIframe visible behind the Server canvas so Chromium does not throttle rAF/keepalives (Error 277).
+      iframe.style.visibility = 'visible';
+      iframe.style.opacity = '1';
       iframe.style.pointerEvents = 'none';
+      iframe.style.zIndex = '0';
       canvas.hidden = false;
       canvas.style.display = '';
+      canvas.style.position = 'relative';
+      canvas.style.zIndex = '2';
       viewportDirty = true;
       glViewport.markDirty();
     } else {
@@ -10568,6 +11696,8 @@ export function bootStudioWasmUi(): void {
     }
     viewportWrap.appendChild(iframe);
     playIframe = iframe;
+    serverCameraFramedForSession = false;
+    lastBridgeSnapshotAt = 0;
     seedProvisionalPlayerIfEmpty();
     syncLivePlayerInterpTargets(livePlayers);
     if (livePollTimer !== null) {
@@ -10577,7 +11707,7 @@ export function bootStudioWasmUi(): void {
       if (playMode && liveRoomId) {
         void pollLiveRoom();
       }
-    }, 50);
+    }, 150);
     renderDocTabs();
     if (playContextMode === 'Client') {
       iframe.focus();
@@ -10611,6 +11741,10 @@ export function bootStudioWasmUi(): void {
       playIframe.remove();
       playIframe = null;
     }
+    clearExtraTestClients();
+    swordSwingStartMs.clear();
+    lastBridgeSnapshotAt = 0;
+    serverCameraFramedForSession = false;
     clearLiveRoomState();
     if (shouldDeleteRoom) {
       if (opts?.deleteRoom) teamTestRoomId = '';
@@ -10663,6 +11797,8 @@ export function bootStudioWasmUi(): void {
     'r15_migrator',
     'layered_clothing_editor',
     'animation_editor',
+    'style_editor',
+    'tag_editor',
     'avatar_setup',
     'script_recovery',
     'drafts',
@@ -10738,6 +11874,7 @@ export function bootStudioWasmUi(): void {
       r15_migrator: 'R15 Migrator',
       layered_clothing_editor: 'Accessory Fitting Tool',
       animation_editor: 'Animation Editor',
+      style_editor: 'Style Editor',
       avatar_setup: 'Avatar Settings',
       script_recovery: 'Script Recovery',
       drafts: 'Drafts',
@@ -10757,20 +11894,11 @@ export function bootStudioWasmUi(): void {
     }
 
     if (activeUtilityDock === 'asset_manager') {
-      const nodes = state?.explorer || [];
-      const scripts = nodes.filter((n) => SCRIPT_CLASSES.has(n.className));
-      const parts = state?.parts || [];
-      utilBodyEl.innerHTML = `
-        <div class="st-util-row"><strong>Place</strong><span>${escapeHtml(state?.placeTitle || 'Baseplate')} (${parts.length} parts, ${nodes.length} instances)</span></div>
-        <div class="st-util-row"><strong>Scripts</strong><span>${scripts.length} script(s)</span></div>
-        ${scripts.map((s) => `<div class="st-util-row"><span>${escapeHtml(s.name)} (${escapeHtml(s.className)})</span><button type="button" class="st-modal-btn" data-am-open="${s.id}">Open</button></div>`).join('')}
-      `;
-      utilBodyEl.querySelectorAll<HTMLButtonElement>('[data-am-open]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const nid = Number(btn.dataset.amOpen || 0);
-          const node = nodes.find((n) => n.id === nid);
-          if (node) openScriptTab(node);
-        });
+      renderAssetManagerView(utilBodyEl, {
+        dispatchEvent,
+        getState: () => state,
+        openScriptTab,
+        logOutput,
       });
       return;
     }
@@ -10797,36 +11925,63 @@ export function bootStudioWasmUi(): void {
     }
 
     if (activeUtilityDock === 'script_analysis') {
-      const issues: Array<{ id: number; name: string; line: number; msg: string; severity: 'warn' | 'err' }> = [];
+      const issues: Array<{ id: number; name: string; line: number; col: number; start?: number; end?: number; msg: string; severity: 'err' | 'warn' | 'info' }> = [];
       const nodes = state?.explorer || [];
+      const seenIds = new Set<number>();
+      const sources: Array<[number, string]> = [];
+      for (const tab of openScriptTabs) {
+        seenIds.add(tab.id);
+        sources.push([tab.id, tab.source]);
+      }
       for (const [id, src] of scriptSourceStore.entries()) {
+        if (!seenIds.has(id)) sources.push([id, src]);
+      }
+      for (const [id, src] of sources) {
         const node = nodes.find((n) => n.id === id);
-        const name = node?.name || `Script#${id}`;
-        const lines = src.split('\n');
-        let depth = 0;
-        lines.forEach((ln, idx) => {
-          const trimmed = ln.trim();
-          if (/\bwait\s*\(/.test(trimmed) && !/\btask\.wait\s*\(/.test(trimmed)) {
-            issues.push({ id, name, line: idx + 1, msg: 'Deprecated global wait(); prefer task.wait()', severity: 'warn' });
-          }
-          if (/^\s*(function\b|if\b|for\b|while\b|repeat\b)/.test(trimmed)) depth++;
-          if (/\b(end|until)\b/.test(trimmed)) depth = Math.max(0, depth - 1);
-        });
-        if (depth > 0) {
-          issues.push({ id, name, line: lines.length, msg: `Possible unclosed block (${depth} missing 'end')`, severity: 'err' });
+        const name = node?.name || openScriptTabs.find((t) => t.id === id)?.name || `Script#${id}`;
+        const diags = analyzeLuau(src);
+        for (const d of diags) {
+          issues.push({
+            id,
+            name,
+            line: d.line,
+            col: d.col,
+            start: d.start,
+            end: d.end,
+            msg: d.message,
+            severity: d.severity === 'error' ? 'err' : d.severity === 'warning' ? 'warn' : 'info',
+          });
         }
       }
       if (issues.length === 0) {
         utilBodyEl.innerHTML = '<div style="color:var(--st-muted);padding:6px">No Luau analysis warnings or errors found across open scripts.</div>';
       } else {
         utilBodyEl.innerHTML = issues
-          .map((it) => `<div class="st-util-row"><span><strong>${it.severity === 'err' ? 'Error' : 'Warn'}</strong> ${escapeHtml(it.name)}:${it.line}: ${escapeHtml(it.msg)}</span><button type="button" class="st-modal-btn" data-sa-open="${it.id}">Go</button></div>`)
+          .slice(0, 120)
+          .map(
+            (it, idx) =>
+              `<div class="st-util-row" style="display:flex;align-items:center;gap:8px"><span class="st-lsp-diag-sev is-${it.severity === 'err' ? 'error' : it.severity === 'warn' ? 'warning' : 'info'}">${it.severity === 'err' ? 'Error' : it.severity === 'warn' ? 'Warn' : 'Info'}</span><span style="flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(it.name)}:${it.line}:${it.col}: ${escapeHtml(it.msg)}</span><button type="button" class="st-modal-btn" data-sa-idx="${idx}">Go</button></div>`,
+          )
           .join('');
-        utilBodyEl.querySelectorAll<HTMLButtonElement>('[data-sa-open]').forEach((btn) => {
+        utilBodyEl.querySelectorAll<HTMLButtonElement>('[data-sa-idx]').forEach((btn) => {
           btn.addEventListener('click', () => {
-            const nid = Number(btn.dataset.saOpen || 0);
-            const node = nodes.find((n) => n.id === nid);
+            const it = issues[Number(btn.dataset.saIdx || 0)];
+            if (!it) return;
+            const node = nodes.find((n) => n.id === it.id);
+            const tab = openScriptTabs.find((t) => t.id === it.id);
             if (node) openScriptTab(node);
+            else if (tab) openScriptTab({ id: tab.id, name: tab.name, className: tab.className });
+            const res = computeGoToLineOffset(scriptTextareaEl.value, it.line);
+            const start = Math.min(scriptTextareaEl.value.length, Math.max(0, it.start ?? res.startOffset));
+            const end = Math.min(scriptTextareaEl.value.length, Math.max(start, it.end ?? start));
+            scriptTextareaEl.focus();
+            scriptTextareaEl.setSelectionRange(start, end);
+            const cs = window.getComputedStyle(scriptTextareaEl);
+            const lineH = Math.max(12, parseFloat(cs.lineHeight) || 20);
+            scriptTextareaEl.scrollTop = Math.max(0, (it.line - 3) * lineH);
+            scriptGutterEl.scrollTop = scriptTextareaEl.scrollTop;
+            scriptHighlightEl.scrollTop = scriptTextareaEl.scrollTop;
+            updateLspCursorInfo();
           });
         });
       }
@@ -10838,8 +11993,8 @@ export function bootStudioWasmUi(): void {
         <div style="display:flex;gap:4px;margin-bottom:6px">
           <input type="text" class="st-prop-input" id="st-fr-find" placeholder="Find in all scripts..." style="border:1px solid var(--st-input-border)" />
           <input type="text" class="st-prop-input" id="st-fr-rep" placeholder="Replace with..." style="border:1px solid var(--st-input-border)" />
-          <button type="button" class="st-modal-btn" id="st-fr-run">Find</button>
-          <button type="button" class="st-modal-btn" id="st-fr-repall">Replace All</button>
+          <button type="button" class="st-modal-btn" id="st-fr-run" style="white-space:nowrap;flex-shrink:0">Find</button>
+          <button type="button" class="st-modal-btn" id="st-fr-repall" style="white-space:nowrap;flex-shrink:0">Replace All</button>
         </div>
         <div class="st-fr-flags">
           <label class="st-fr-flag"><input type="checkbox" id="st-fr-case" /> Match Case</label>
@@ -10943,6 +12098,7 @@ export function bootStudioWasmUi(): void {
             if (activeDocTab === id || activeScriptId === id) {
               scriptTextareaEl.value = nextSrc;
               syncScriptGutter();
+              syncScriptSourceLengthProp(id, nextSrc);
               scheduleLspDiagnosticsFn?.(true);
             }
           }
@@ -11254,6 +12410,7 @@ export function bootStudioWasmUi(): void {
       (actKey === 'r15migratorAction' && activeUtilityDock === 'r15_migrator') ||
       (actKey === 'layeredClothingEditorAction' && activeUtilityDock === 'layered_clothing_editor') ||
       (actKey === 'animationEditorAction' && activeUtilityDock === 'animation_editor') ||
+      (actKey === 'styleEditorAction' && activeUtilityDock === 'style_editor') ||
       (actKey === 'robloxClassicAction' && activeUtilityDock === 'avatar_setup') ||
       (actKey === 'toggleScriptRecoveryDockAction' && activeUtilityDock === 'script_recovery') ||
       (actKey === 'toggleDraftsDockAction' && activeUtilityDock === 'drafts') ||
@@ -11268,7 +12425,10 @@ export function bootStudioWasmUi(): void {
     const isTeamTest = actKey === 'startTeamTestAction' || b.label === 'Team Test';
     const isStartServer = actKey === 'startServerAndPlayersAction' || b.label === 'Start';
     const cap = getRibbonBtnCapability(b);
-    const hasSelection = (playMode && selectedLivePartId !== null) || st.selectedId >= 100;
+    const hasSelection =
+      (playMode && selectedLivePartId !== null) ||
+      st.selectedId >= 100 ||
+      Array.from(selectedIds).some((id) => id >= 100);
     const needsSel = ribbonBtnRequiresSelection(b);
     const isDisabled =
       (running ? isStart || isTeamTest || isStartServer : isPause || isStop || isResume || isCurrentCtx) ||
@@ -11296,7 +12456,7 @@ export function bootStudioWasmUi(): void {
     const arrowImg = `<img class="st-split-caret-img" src="/studio-icons/dropdown_arrow_${themeKey}.png" width="8" height="8" alt="" draggable="false" />`;
     const sz = small ? 16 : 32;
     if (actKey === 'draggerMode' || b.id === 'draggerMode' || b.label === 'Dragger Mode') {
-      return `<select class="st-dragger-select" data-dragger-select="1" data-rib-action="draggerMode" aria-label="Dragger Mode" title="Dragger Mode"><option value="geometric"${!draggerModePhysical ? ' selected' : ''}>Geometric</option><option value="physical"${draggerModePhysical ? ' selected' : ''}>Physical</option></select>`;
+      return `<label class="st-dragger-mode-label" title="Dragger Mode"><span>Mode:</span><select class="st-dragger-select" data-dragger-select="1" data-rib-action="draggerMode" aria-label="Dragger Mode" title="Dragger Mode"><option value="geometric"${!draggerModePhysical ? ' selected' : ''}>Geometric</option><option value="physical"${draggerModePhysical ? ' selected' : ''}>Physical</option></select></label>`;
     }
     if (actKey === 'toggleCollisionCheckAction' || b.id === 'toggleCollisionCheckAction' || b.label === 'Collisions') {
       return `<label class="st-tool-check" title="Collisions"><input type="checkbox" data-tool-check="collisions" data-rib-action="toggleCollisionCheckAction" data-rib-verb="${b.verb}"${collisionsEnabled ? ' checked' : ''} /><span>Collisions</span></label>`;
@@ -11401,10 +12561,14 @@ export function bootStudioWasmUi(): void {
       const theme = currentThemeKey();
       const iconSz = ribbonDensity === 'compact' ? 20 : 24;
       const arrowImg = `<img class="st-split-caret-img" src="/studio-icons/dropdown_arrow_${theme}.png" width="8" height="8" alt="" draggable="false" />`;
-      const hasSel = (playMode && selectedLivePartId !== null) || st.selectedId >= 100;
+      const effectiveRibbonSelId =
+        st.selectedId >= 100
+          ? st.selectedId
+          : Array.from(selectedIds).find((id) => id >= 100) || st.selectedId;
+      const hasSel = (playMode && selectedLivePartId !== null) || effectiveRibbonSelId >= 100;
       const selPartNow = playMode && selectedLivePartId !== null
         ? liveDynParts.find((p) => p.id === selectedLivePartId)
-        : (st.parts || []).find((p) => p.id === st.selectedId);
+        : (st.parts || []).find((p) => p.id === effectiveRibbonSelId);
       const isPartSel = Boolean(selPartNow);
       const gizmoToolMap: Record<string, number> = {
         advArrowToolAction: 0,
@@ -11439,11 +12603,12 @@ export function bootStudioWasmUi(): void {
           const act = c.action || c.id;
           if (act === 'draggerMode') {
             return `<div class="st-ng-dragger">
-              <select class="st-dragger-select" data-dragger-select="1" data-rib-action="draggerMode" aria-label="Dragger Mode" title="Dragger Mode">
+              <label class="st-dragger-mode-label" title="Dragger Mode"><span>Mode:</span><select class="st-dragger-select" data-dragger-select="1" data-rib-action="draggerMode" aria-label="Dragger Mode" title="Dragger Mode">
                 <option value="geometric"${!draggerModePhysical ? ' selected' : ''}>Geometric</option>
                 <option value="physical"${draggerModePhysical ? ' selected' : ''}>Physical</option>
-              </select>
+              </select></label>
               <label class="st-tool-check" title="Collisions"><input type="checkbox" data-tool-check="collisions" data-rib-action="toggleCollisionCheckAction" data-rib-verb="7"${collisionsEnabled ? ' checked' : ''} /><span>Collisions</span></label>
+              <label class="st-tool-check" title="Join Surfaces"><input type="checkbox" data-tool-check="joinSurfaces" data-rib-action="toggleJointCreationAction" data-rib-verb="8"${joinSurfacesEnabled ? ' checked' : ''} /><span>Join Surfaces</span></label>
             </div>`;
           }
           const iconSrc =
@@ -11468,7 +12633,7 @@ export function bootStudioWasmUi(): void {
           const lblHtml = ribbonShowLabels ? `<span class="st-ng-btn-lbl">${escapeHtml(c.label)}</span>` : '';
           const splitKey = resolveRibbonSplitMenuKey(act, c.menuKey || act);
           const btnHtml = `<button type="button" class="st-ng-btn st-rib-btn${isActive ? ' is-active' : ''}" data-rib-verb="0" data-rib-label="${escapeHtml(c.label)}" data-rib-action="${escapeHtml(act)}" data-rib-id="${escapeHtml(c.id)}"${disAttr} title="${escapeHtml(c.label)}">${imgIcon(iconSrc, iconSz)}${lblHtml}</button>`;
-          if (c.kind === 'split' && splitKey && RIBBON_SPLIT_MENUS[splitKey]) {
+          if (c.kind === 'split' && splitKey && (splitKey === 'material' || RIBBON_SPLIT_MENUS[splitKey])) {
             return `<div class="st-ng-split" data-split-group="${splitKey}">${btnHtml}<button type="button" class="st-rib-play-caret st-ng-split-caret" data-split-menu="${splitKey}" data-split-verb="0" aria-haspopup="menu" aria-expanded="false" title="${escapeHtml(c.label)} options"${disAttr}>${arrowImg}</button></div>`;
           }
           return btnHtml;
@@ -11530,17 +12695,17 @@ export function bootStudioWasmUi(): void {
           return `<div class="st-ribbon-group">
             <div class="st-ribbon-group-btns">
               <div class="st-snap-grid-rows">
-                <label class="st-snap-row" title="Toggle rotate snap increment">
-                  <input type="checkbox" class="st-snap-cb" data-snap-toggle="rotate" data-rib-action="toggleRotateGridAction" data-snap-verb="${rotToggleVerb}"${snapRotateEnabled ? ' checked' : ''} />
-                  <span class="st-snap-label">Rotate</span>
-                  <input type="number" class="st-snap-num" id="setRotateIncrementAction" data-snap-step="rotate" data-rib-action="setRotateIncrementAction" data-snap-verb="${rotStepVerb}" min="0" max="360" step="1" value="${snapRotateStep}" aria-label="Rotate snap degrees" />
-                  <span class="st-snap-unit">&deg;</span>
-                </label>
                 <label class="st-snap-row" title="Toggle move snap increment">
                   <input type="checkbox" class="st-snap-cb" data-snap-toggle="move" data-rib-action="toggleDragGridAction" data-snap-verb="${moveToggleVerb}"${snapMoveEnabled ? ' checked' : ''} />
                   <span class="st-snap-label">Move</span>
                   <input type="number" class="st-snap-num" id="setDragGridIncrementAction" data-snap-step="move" data-rib-action="setDragGridIncrementAction" data-snap-verb="${moveStepVerb}" min="0" max="1000" step="0.25" value="${snapMoveStep}" aria-label="Move snap studs" />
                   <span class="st-snap-unit">Studs</span>
+                </label>
+                <label class="st-snap-row" title="Toggle rotate snap increment">
+                  <input type="checkbox" class="st-snap-cb" data-snap-toggle="rotate" data-rib-action="toggleRotateGridAction" data-snap-verb="${rotToggleVerb}"${snapRotateEnabled ? ' checked' : ''} />
+                  <span class="st-snap-label">Rotate</span>
+                  <input type="number" class="st-snap-num" id="setRotateIncrementAction" data-snap-step="rotate" data-rib-action="setRotateIncrementAction" data-snap-verb="${rotStepVerb}" min="0" max="360" step="1" value="${snapRotateStep}" aria-label="Rotate snap degrees" />
+                  <span class="st-snap-unit">&deg;</span>
                 </label>
               </div>
             </div>
@@ -11639,6 +12804,7 @@ export function bootStudioWasmUi(): void {
         } else if (kind === 'joinSurfaces') {
           joinSurfacesEnabled = cb.checked;
           dispatchEvent(9, 8);
+          applyViewportRenderOptions();
         }
         if (state) renderRibbon(state);
       });
@@ -11649,7 +12815,7 @@ export function bootStudioWasmUi(): void {
         ev.stopPropagation();
         if (caret.disabled || caret.hasAttribute('disabled')) return;
         const menuKey = caret.dataset.splitMenu as RibbonSplitMenuKey | undefined;
-        if (menuKey && RIBBON_SPLIT_MENUS[menuKey]) {
+        if (menuKey && (menuKey === 'material' || RIBBON_SPLIT_MENUS[menuKey])) {
           openRibbonSplitMenu(menuKey, caret);
         }
       });
@@ -11739,7 +12905,7 @@ export function bootStudioWasmUi(): void {
         } else if (action === 'playersMode' || id === 'playersMode' || lbl === 'Players') {
           openRibbonSplitMenu('playersMode', htmlEl);
         } else if (action === 'startServerAndPlayersAction' || lbl === 'Start') {
-          launchPlayMode('play');
+          void startLocalServerAndPlayers();
         } else if (action === 'deviceEmulatorToggleAction' || action === 'uiDeviceEmulatorAction' || lbl === 'Device' || lbl === 'Device Emulator') {
           const order: Array<'off' | 'iphone14' | 'ipad' | 'hd1080'> = ['off', 'iphone14', 'ipad', 'hd1080'];
           deviceEmulatorPreset = order[(order.indexOf(deviceEmulatorPreset) + 1) % order.length];
@@ -11921,18 +13087,29 @@ export function bootStudioWasmUi(): void {
             }
             return;
           }
-          const sel = (state?.parts || []).find((p) => p.id === state?.selectedId);
+          const effSelId =
+            state && state.selectedId >= 100
+              ? state.selectedId
+              : (Array.from(selectedIds).find((sid) => sid >= 100) ?? 0);
+          const sel = (state?.parts || []).find((p) => p.id === effSelId);
           if (sel) {
             const next = !sel.anchored;
             dispatchEvent(19, sel.id, `anchored=${next ? '1' : '0'}`);
-            if (state) renderRibbon(state);
+            state = syncState() || state;
+            if (state) {
+              renderProperties(state, true);
+              renderRibbon(state);
+            }
           }
         }
         else if (action === 'lockAction' || id === 'lockAction' || action === 'lockToolAction' || id === 'lockToolAction' || lbl === 'Lock') {
           if (playMode) {
             return;
           }
-          const selId = state?.selectedId || 0;
+          const selId =
+            state && state.selectedId >= 100
+              ? state.selectedId
+              : (Array.from(selectedIds).find((sid) => sid >= 100) ?? 0);
           if (selId >= 100) {
             if (lockedPartIds.has(selId)) {
               lockedPartIds.delete(selId);
@@ -11943,7 +13120,10 @@ export function bootStudioWasmUi(): void {
             lockModeActive = !lockModeActive;
           }
           applyViewportRenderOptions();
-          if (state) renderRibbon(state);
+          if (state) {
+            renderProperties(state, true);
+            renderRibbon(state);
+          }
         }
         else if (action === 'toggleCollisionCheckAction' || id === 'toggleCollisionCheckAction' || lbl === 'Collisions') {
           collisionsEnabled = !collisionsEnabled;
@@ -11953,7 +13133,10 @@ export function bootStudioWasmUi(): void {
           if (state) renderRibbon(state);
         }
         else if (action === 'toggleJointCreationAction' || id === 'toggleJointCreationAction' || lbl === 'Join Surfaces') {
+          joinSurfacesEnabled = !joinSurfacesEnabled;
           dispatchEvent(9, 8);
+          applyViewportRenderOptions();
+          if (state) renderRibbon(state);
         }
         else if (lbl === 'Call Stack' || action.toLowerCase().includes('callstack') || id.toLowerCase().includes('callstack')) {
           toggleDebuggerDock('callstack');
@@ -11988,12 +13171,7 @@ export function bootStudioWasmUi(): void {
         }
         else if (action === 'togglePivotSnapAction' || id === 'togglePivotSnapAction' || lbl === 'Snap') {
           pivotSnapActive = !pivotSnapActive;
-          glViewport.setRenderOptions?.({
-            snapMoveEnabled: pivotSnapActive || snapMoveEnabled,
-            snapMoveStep,
-            snapRotateEnabled: pivotSnapActive || snapRotateEnabled,
-            snapRotateStep,
-          });
+          applyViewportRenderOptions();
           viewportDirty = true;
           glViewport.markDirty();
           if (state) renderRibbon(state);
@@ -12007,9 +13185,18 @@ export function bootStudioWasmUi(): void {
           const explorer = state?.explorer || [];
           const selNode = explorer.find((n) => n.id === state?.selectedId);
           const sssNode = explorer.find((n) => n.className === 'ServerScriptService' || n.name === 'ServerScriptService');
-          const parentId = selNode && selNode.id > 0 && !BASE_PART_CLASSES.has(selNode.className)
-            ? selNode.id
-            : sssNode?.id || 0;
+          const validScriptParent =
+            selNode &&
+            selNode.id > 0 &&
+            (selNode.className === 'ServerScriptService' ||
+              selNode.className === 'ServerStorage' ||
+              selNode.className === 'ReplicatedStorage' ||
+              selNode.className === 'StarterPack' ||
+              selNode.className === 'StarterGui' ||
+              selNode.className === 'Folder' ||
+              selNode.className === 'Model' ||
+              selNode.className === 'Tool');
+          const parentId = validScriptParent ? selNode.id : sssNode?.id || 0;
           const beforeIds = new Set(explorer.map((n) => n.id));
           dispatchEvent(24, parentId, 'Script');
           if (parentId > 0) expandedNodes.add(parentId);
@@ -12105,6 +13292,9 @@ export function bootStudioWasmUi(): void {
         else if (action === 'insertUiConstraintAction' || id === 'ng-ui-constraint') {
           dispatchEvent(24, 0, 'UIAspectRatioConstraint');
         }
+        else if (action === 'createAttachmentAction' || id === 'ng-model-attachment') {
+          dispatchEvent(24, state?.selectedId || 0, 'Attachment');
+        }
         else if (action === 'createWeldAction' || id === 'ng-model-weld') {
           dispatchEvent(24, state?.selectedId || 0, 'WeldConstraint');
         }
@@ -12115,13 +13305,14 @@ export function bootStudioWasmUi(): void {
         else if (action === 'avatarSetupAction' || id === 'ng-avatar-setup') {
           openGameSettingsTab('basic_info');
         }
-        else if (
-          action === 'styleEditorAction' ||
-          action === 'animatedImageImporterAction' ||
-          action === 'adaptiveAnimationSupportAction' ||
-          action === 'animationGraphEditorAction'
-        ) {
-          setStatus(`${lbl || action} is not available in this web build`);
+        else if (action === 'styleEditorAction') {
+          toggleUtilityDock('style_editor');
+        }
+        else if (action === 'animatedImageImporterAction') {
+          openLocalModal('asset_importer', htmlEl);
+        }
+        else if (action === 'adaptiveAnimationSupportAction' || action === 'animationGraphEditorAction') {
+          toggleUtilityDock('animation_editor');
         }
         else if (action === 'clearPivotAction' || id === 'clearPivotAction' || action === 'resetPivotAction' || id === 'ng-model-reset-pivot' || lbl === 'Reset' || lbl === 'Reset Pivot') {
           pivotEditActive = false;
@@ -12893,6 +14084,16 @@ export function bootStudioWasmUi(): void {
     viewportDirty = true;
     localPlaceDirty = true;
     renderDocTabs();
+    syncQabUndoRedoButtons();
+  }
+
+  function syncQabUndoRedoButtons(): void {
+    const undoBtn = qabEl.querySelector('[data-qab="undo"]') as HTMLButtonElement | null;
+    const redoBtn = qabEl.querySelector('[data-qab="redo"]') as HTMLButtonElement | null;
+    const canUndo = Boolean((state && state.canUndo) || propUndoStack.length > 0 || (playMode && liveUndoStack.length > 0));
+    const canRedo = Boolean((state && state.canRedo) || propRedoStack.length > 0 || (playMode && liveRedoStack.length > 0));
+    if (undoBtn) undoBtn.disabled = !canUndo;
+    if (redoBtn) redoBtn.disabled = !canRedo;
   }
 
   function undoLocalProp(): void {
@@ -12922,7 +14123,8 @@ export function bootStudioWasmUi(): void {
     viewportDirty = true;
     localPlaceDirty = true;
     renderDocTabs();
-    if (state) renderProperties(state);
+    if (state) renderProperties(state, true);
+    syncQabUndoRedoButtons();
   }
 
   function redoLocalProp(): void {
@@ -12951,10 +14153,20 @@ export function bootStudioWasmUi(): void {
     viewportDirty = true;
     localPlaceDirty = true;
     renderDocTabs();
-    if (state) renderProperties(state);
+    if (state) renderProperties(state, true);
+    syncQabUndoRedoButtons();
   }
 
   function parseHexColor(raw: string): { r: number; g: number; b: number; a?: number } | null {
+    const rgbMatch = raw.trim().match(/^\[?\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\]?$/);
+    if (rgbMatch) {
+      const clamp = (n: number) => Math.max(0, Math.min(255, n));
+      return {
+        r: clamp(Number(rgbMatch[1])),
+        g: clamp(Number(rgbMatch[2])),
+        b: clamp(Number(rgbMatch[3])),
+      };
+    }
     const s = raw.trim().replace(/^#/, '');
     if (/^[0-9a-fA-F]{6}$/.test(s)) {
       return {
@@ -12972,6 +14184,11 @@ export function bootStudioWasmUi(): void {
       };
     }
     return null;
+  }
+
+  function formatColor3Rgb(raw: string): string {
+    const p = parseHexColor(raw);
+    return p ? `${p.r}, ${p.g}, ${p.b}` : '163, 162, 165';
   }
 
   function parseStrictNumber(raw: string, min: number, max: number): number | null {
@@ -13349,6 +14566,18 @@ export function bootStudioWasmUi(): void {
       ];
     }
 
+    if (className === 'Terrain') {
+      return [
+        ...baseData,
+        { key: 'WaterColor', label: 'WaterColor', category: 'Appearance', kind: 'color3', defaultValue: '#0c545b' },
+        { key: 'WaterReflectance', label: 'WaterReflectance', category: 'Appearance', kind: 'number', min: 0, max: 1, step: 0.05, slider: true, defaultValue: 1 },
+        { key: 'WaterTransparency', label: 'WaterTransparency', category: 'Appearance', kind: 'number', min: 0, max: 1, step: 0.05, slider: true, defaultValue: 0.3 },
+        { key: 'WaterWaveSize', label: 'WaterWaveSize', category: 'Appearance', kind: 'number', min: 0, max: 1, step: 0.05, slider: true, defaultValue: 0.15 },
+        { key: 'WaterWaveSpeed', label: 'WaterWaveSpeed', category: 'Appearance', kind: 'number', min: 0, max: 100, step: 1, defaultValue: 10 },
+        { key: 'Decoration', label: 'Decoration', category: 'Appearance', kind: 'boolean', defaultValue: false },
+      ];
+    }
+
     if (className === 'Camera') {
       return [
         ...baseData,
@@ -13475,6 +14704,7 @@ export function bootStudioWasmUi(): void {
         : null;
     const propsKey = JSON.stringify({
       selKeyNow,
+      overlay: sceneOverlayVersion,
       theme: st.theme,
       filter: propFilterText,
       collapsed: Array.from(collapsedPropCats).sort(),
@@ -13595,6 +14825,11 @@ export function bootStudioWasmUi(): void {
           propsTitleEl.textContent = 'Properties';
           propsTitleEl.setAttribute('title', `Properties - ${live.className || 'Part'} "${live.name}"`);
         }
+        if (propsTitlebarEl) {
+          const liveCls = live.className || 'Part';
+          const iconHtml = classSpriteHtml(liveCls, live.name, 'st-props-tb-icon');
+          propsTitlebarEl.innerHTML = `${iconHtml}<span class="st-props-tb-title">${escapeHtml(live.name)}</span><span class="st-props-tb-cls">${escapeHtml(liveCls)}</span>`;
+        }
         const hex = rgbToHex(live.r, live.g, live.b);
         const posStr = `${fmtNum(live.x)}, ${fmtNum(live.y)}, ${fmtNum(live.z)}`;
         const sizeStr = `${fmtNum(live.sx)}, ${fmtNum(live.sy)}, ${fmtNum(live.sz)}`;
@@ -13706,7 +14941,22 @@ export function bootStudioWasmUi(): void {
       propsTitleEl.setAttribute('title', tipTitle);
     }
     const isService = selId < 100;
-    const isBasePart = Boolean(selPart) || BASE_PART_CLASSES.has(className);
+    const isBasePart =
+      BASE_PART_CLASSES.has(className) ||
+      (Boolean(selPart) &&
+        !SCRIPT_CLASSES.has(className) &&
+        !isService &&
+        className !== 'Model' &&
+        className !== 'Tool' &&
+        className !== 'Folder' &&
+        className !== 'Decal' &&
+        className !== 'Texture' &&
+        className !== 'Sound' &&
+        className !== 'ParticleEmitter' &&
+        className !== 'PointLight' &&
+        className !== 'SpotLight' &&
+        className !== 'SurfaceLight' &&
+        className !== 'Lighting');
     const parentNode = selNode ? (st.explorer || []).find((n) => n.id === selNode.parentId) : undefined;
     const parentName = parentNode ? parentNode.name : isService ? 'DataModel' : 'Workspace';
 
@@ -13747,7 +14997,7 @@ export function bootStudioWasmUi(): void {
         return `${src.length} chars (${src.split('\n').length} lines)`;
       }
       if (f.key === 'PrimaryPart') {
-        const descParts = getDescendantParts(st, selId);
+        const descParts = getDescendantParts(st, selId).filter((p) => p.id !== selId);
         return descParts.length > 0 ? descParts[0].name : '(none)';
       }
       if (!selPart && (className === 'Model' || className === 'Tool')) {
@@ -13797,8 +15047,9 @@ export function bootStudioWasmUi(): void {
 
       if (f.kind === 'color3') {
         const hex = typeof val === 'string' && parseHexColor(val) ? val : '#a3a2a5';
+        const rgbLabel = formatColor3Rgb(hex);
         const swBg = isMixed ? 'linear-gradient(135deg,#888 50%,#ccc 50%)' : hex;
-        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val"><div class="st-prop-color-row"><button type="button" class="st-prop-swatch-btn" data-prop-color-btn="${escapeHtml(f.key)}" title="Open Color Picker"><span style="background:${swBg}"></span></button><input type="text" class="st-prop-input st-prop-hex-input" data-prop-hex="${escapeHtml(f.key)}" value="${isMixed ? '' : escapeHtml(hex)}"${ph || ' placeholder="#RRGGBB"'} aria-label="${escapeHtml(f.label)} hex" /></div></div></div>`;
+        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val"><div class="st-prop-color-row"><button type="button" class="st-prop-swatch-btn" data-prop-color-btn="${escapeHtml(f.key)}" title="Open Color Picker"><span style="background:${swBg}"></span></button><input type="text" class="st-prop-input st-prop-hex-input" data-prop-hex="${escapeHtml(f.key)}" value="${isMixed ? '' : escapeHtml(rgbLabel)}"${ph || ' placeholder="R, G, B"'} aria-label="${escapeHtml(f.label)} RGB" /></div></div></div>`;
       }
 
       if (f.kind === 'material' || f.kind === 'enum') {
@@ -13845,7 +15096,6 @@ export function bootStudioWasmUi(): void {
       if (f.kind === 'vector2' || f.kind === 'vector3' || f.kind === 'cframe') {
         const isAxisVec =
           f.kind === 'vector3' ||
-          f.kind === 'cframe' ||
           f.key === 'position' ||
           f.key === 'size' ||
           f.key === 'orientation' ||
@@ -13853,7 +15103,8 @@ export function bootStudioWasmUi(): void {
         const axisBadges = isAxisVec
           ? `<span class="st-prop-vec-badges" aria-hidden="true"><span class="st-prop-vec-x">X</span><span class="st-prop-vec-y">Y</span><span class="st-prop-vec-z">Z</span></span>`
           : '';
-        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val">${axisBadges}<input type="text" class="st-prop-input" data-prop-vec-kind="${f.kind}" data-prop-vec-key="${escapeHtml(f.key)}" data-min="${f.min ?? -100000}" data-max="${f.max ?? 100000}" value="${isMixed ? '' : escapeHtml(String(val))}"${ph} aria-label="${escapeHtml(f.label)}" /></div></div>`;
+        const dispVal = isMixed ? '' : String(val);
+        return `<div class="st-prop-row" data-prop-key="${escapeHtml(f.key)}"><div class="st-prop-key" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</div><div class="st-prop-val">${axisBadges}<input type="text" class="st-prop-input" data-prop-vec-kind="${f.kind}" data-prop-vec-key="${escapeHtml(f.key)}" data-min="${f.min ?? -100000}" data-max="${f.max ?? 100000}" value="${escapeHtml(dispVal)}" title="${escapeHtml(dispVal)}"${ph} aria-label="${escapeHtml(f.label)}" /></div></div>`;
       }
 
       // name or string
@@ -13945,16 +15196,18 @@ export function bootStudioWasmUi(): void {
       const sw = row?.querySelector('.st-prop-swatch-btn > span') as HTMLElement | null;
       if (sw) sw.style.background = hex;
       const hexInp = row?.querySelector(`[data-prop-hex="${key}"]`) as HTMLInputElement | null;
-      if (hexInp && document.activeElement !== hexInp) hexInp.value = hex;
+      if (hexInp && document.activeElement !== hexInp) hexInp.value = `${r}, ${g}, ${b}`;
     };
 
-    // Wire Color3 swatch + hex input (Enter or blur)
+    // Wire Color3 swatch + RGB/hex input (Enter or blur)
     propsBody.querySelectorAll<HTMLButtonElement>('[data-prop-color-btn]').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         const key = btn.dataset.propColorBtn || 'Color';
         const hexInp = propsBody.querySelector(`[data-prop-hex="${key}"]`) as HTMLInputElement | null;
-        openSpectrumColorPicker(btn, hexInp?.value || '#a3a2a5', (r, g, b, a) => {
+        const parsedInit = parseHexColor(hexInp?.value || '');
+        const initHex = parsedInit ? rgbToHex(parsedInit.r, parsedInit.g, parsedInit.b) : '#a3a2a5';
+        openSpectrumColorPicker(btn, initHex, (r, g, b, a) => {
           applyColorProp(key, r, g, b, a);
         });
       });
@@ -13967,12 +15220,13 @@ export function bootStudioWasmUi(): void {
           applyColorProp(key, parsed.r, parsed.g, parsed.b, parsed.a);
         } else {
           const fallback = selPart && key === 'Color' ? rgbToHex(selPart.r, selPart.g, selPart.b) : String(getOverlayProp(selId, key, '#a3a2a5'));
-          inp.value = fallback;
+          inp.value = formatColor3Rgb(fallback);
         }
       };
       inp.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter') { ev.preventDefault(); commitHex(); }
       });
+      inp.addEventListener('change', commitHex);
       inp.addEventListener('blur', commitHex);
     });
 
@@ -14041,6 +15295,7 @@ export function bootStudioWasmUi(): void {
       inp.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter') { ev.preventDefault(); applyNum(inp.value); }
       });
+      inp.addEventListener('change', () => applyNum(inp.value));
       inp.addEventListener('blur', () => applyNum(inp.value));
       slider?.addEventListener('input', () => applyNum(slider.value));
     });
@@ -14199,6 +15454,7 @@ export function bootStudioWasmUi(): void {
       inp.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter') { ev.preventDefault(); commitVec(); }
       });
+      inp.addEventListener('change', commitVec);
       inp.addEventListener('blur', commitVec);
     });
 
@@ -14240,6 +15496,7 @@ export function bootStudioWasmUi(): void {
       inp.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter') { ev.preventDefault(); commitStr(); }
       });
+      inp.addEventListener('change', commitStr);
       inp.addEventListener('blur', commitStr);
     });
 
@@ -14569,27 +15826,26 @@ export function bootStudioWasmUi(): void {
     const frame = document.createElement('div');
     frame.className = 'st-plugin-modal-frame';
     frame.style.cssText =
-      'max-width:min(960px,94vw);max-height:88vh;min-width:min(420px,92vw);overflow:auto;background:var(--st-panel,#2b2b2b);border:1px solid var(--st-border,#3f3f46);border-radius:6px;box-shadow:0 18px 48px rgba(0,0,0,0.55);display:flex;flex-direction:column;';
+      'max-width:min(960px,94vw);max-height:88vh;min-width:min(420px,92vw);overflow:auto;background:var(--st-surface-100,#202227);color:var(--st-text-standard,#e5e7eb);border:1px solid var(--st-divider,#3f3f46);border-radius:6px;box-shadow:0 18px 48px rgba(0,0,0,0.45);display:flex;flex-direction:column;';
     frame.addEventListener('click', (ev) => ev.stopPropagation());
     frame.addEventListener('contextmenu', (ev) => ev.preventDefault());
 
     const bodyHost = document.createElement('div');
     bodyHost.style.cssText = 'flex:1 1 auto;min-height:0;overflow:auto;';
 
-    if (modalName === 'asset_importer') {
-      frame.style.background = 'var(--st-surface, #f3f3f3)';
-    }
-
     if (modalName === 'rig_builder') {
       const header = document.createElement('div');
       header.style.cssText =
-        'display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--st-border,#3f3f46);font-weight:600;font-size:13px;';
+        'display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--st-divider,#3f3f46);font-weight:600;font-size:13px;color:var(--st-text-standard,#e5e7eb);background:var(--st-surface-0,#2b2b2b);';
       const titleSpan = document.createElement('span');
       titleSpan.textContent = 'Rig Builder';
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
-      closeBtn.className = 'st-modal-btn';
-      closeBtn.textContent = 'Close';
+      closeBtn.className = 'st-modal-close';
+      closeBtn.setAttribute('aria-label', 'Close');
+      closeBtn.textContent = 'x';
+      closeBtn.style.cssText =
+        'border:none;background:transparent;color:var(--st-text-standard,#e5e7eb);cursor:pointer;font-size:15px;line-height:1;padding:2px 6px;';
       closeBtn.addEventListener('click', () => closePluginModal());
       header.appendChild(titleSpan);
       header.appendChild(closeBtn);
@@ -14733,6 +15989,8 @@ export function bootStudioWasmUi(): void {
       screen: st.screen,
       theme: st.theme,
       user: st.user,
+      authUser: authenticatedUserName,
+      authAvatar: authenticatedAvatarUrl,
       fileMenuOpen: st.fileMenuOpen,
       accountMenuOpen: st.accountMenuOpen,
       startNav: st.startNav,
@@ -14760,7 +16018,14 @@ export function bootStudioWasmUi(): void {
 
     fileBtn.setAttribute('aria-expanded', st.fileMenuOpen ? 'true' : 'false');
     accountBtn.setAttribute('aria-expanded', st.accountMenuOpen ? 'true' : 'false');
-    accountLabel.textContent = st.user || 'Roblox';
+    accountLabel.textContent = authenticatedUserName || st.user || 'Account';
+    const mezAvImg = accountBtn.querySelector('.st-mez-avatar') as HTMLImageElement | null;
+    if (mezAvImg) {
+      bindAvatarFallback(mezAvImg);
+      if (authenticatedAvatarUrl && mezAvImg.getAttribute('src') !== authenticatedAvatarUrl) {
+        mezAvImg.src = authenticatedAvatarUrl;
+      }
+    }
     const curThemeKey = st.theme === 'dark' ? 'dark' : 'light';
     if (curThemeKey !== lastThemeChromeKey) {
       lastThemeChromeKey = curThemeKey;
@@ -14996,6 +16261,7 @@ export function bootStudioWasmUi(): void {
         enabled: true,
       });
     }
+    syncScriptGutter();
     if (debuggerOpen && debuggerTab === 'breakpoints') renderDebuggerDock();
   }
 
@@ -15212,6 +16478,7 @@ export function bootStudioWasmUi(): void {
       const id = Number(bpRm.dataset.dbgBpRm || 0);
       const idx = debuggerBreakpoints.findIndex((b) => b.id === id);
       if (idx >= 0) debuggerBreakpoints.splice(idx, 1);
+      syncScriptGutter();
       renderDebuggerDock();
       return;
     }
@@ -15247,6 +16514,7 @@ export function bootStudioWasmUi(): void {
       }
     } else if (act === 'clear-bp') {
       debuggerBreakpoints.length = 0;
+      syncScriptGutter();
       renderDebuggerDock();
     } else if (act === 'remote-attach') {
       remoteDbgAttached = !remoteDbgAttached;
@@ -15262,7 +16530,10 @@ export function bootStudioWasmUi(): void {
     const bpId = target.dataset.dbgBpToggle;
     if (bpId) {
       const bp = debuggerBreakpoints.find((b) => b.id === Number(bpId));
-      if (bp) bp.enabled = target.checked;
+      if (bp) {
+        bp.enabled = target.checked;
+        syncScriptGutter();
+      }
     }
   });
 
@@ -15642,7 +16913,7 @@ export function bootStudioWasmUi(): void {
     addItem('Duplicate', 'Ctrl+D', () => duplicateExplorerIds(actionIds), { disabled: !canModify, icon: '/studio-icons/ribbon_duplicate_16.png' });
     addItem('Delete', 'Del', () => deleteSelectedItems(), { disabled: !canModify, icon: '/studio-icons/ctx_delete.png' });
     addSep();
-    addItem('Rename', 'F2', () => beginInlineRename(targetId), { disabled: !canModify });
+    addItem('Rename', 'F2', () => beginInlineRename(targetId), { disabled: !canModify, icon: '/studio-icons/ribbon_textbox_16.png' });
     addSep();
     addItem('Group', 'Ctrl+G', () => groupExplorerIds(actionIds), { disabled: !canModify, icon: '/studio-icons/ribbon_group_16.png' });
     addItem('Ungroup', 'Ctrl+U', () => ungroupExplorerIds(actionIds), { disabled: !hasModelTarget, icon: '/studio-icons/ribbon_ungroup_16.png' });
@@ -15737,8 +17008,8 @@ export function bootStudioWasmUi(): void {
           if (emitted) {
             const targetId = emitted.constraint.part0Id || part.id;
             dispatchEvent(24, targetId, emitted.constraint.className);
-            expandedIds.add(1);
-            if (targetId >= 100) expandedIds.add(targetId);
+            expandedNodes.add(1);
+            if (targetId >= 100) expandedNodes.add(targetId);
             const nextState = syncState();
             if (nextState) {
               if (nextState.selectedId >= 100) notifyExplorerInserted(nextState.selectedId);
@@ -16070,6 +17341,11 @@ export function bootStudioWasmUi(): void {
     closeRibbonCtxMenu();
     dispatchEvent(1);
   });
+  document.getElementById('st-start-avatar-btn')?.addEventListener('click', () => {
+    closeSysMenu();
+    closeRibbonCtxMenu();
+    dispatchEvent(2);
+  });
   accountBtn.addEventListener('click', () => {
     closeSysMenu();
     closeRibbonCtxMenu();
@@ -16130,8 +17406,10 @@ export function bootStudioWasmUi(): void {
         toolboxCtrl?.recordRecent({ ...item, category: cat });
         return;
       }
-      const pt = raycastGroundPlane(ev.clientX, ev.clientY);
-      void insertToolboxItem(item, pt.x, pt.y, pt.z);
+      const hit = glViewport.raycastSurface
+        ? glViewport.raycastSurface(ev.clientX, ev.clientY)
+        : { ...raycastGroundPlane(ev.clientX, ev.clientY), nx: 0, ny: 1, nz: 0, hitId: 0 };
+      void insertToolboxItem(item, hit.x, hit.y, hit.z);
     } catch {
       logOutput('Failed to parse dropped Toolbox item payload');
     }
@@ -17734,6 +19012,8 @@ export function bootStudioWasmUi(): void {
       glViewport.setRenderOptions?.({ localSpace: localSpaceMode });
       glViewport.markDirty();
       viewportDirty = true;
+      setStatus(`Transform Space: ${localSpaceMode ? 'Local' : 'World'}`);
+      renderRibbon(state);
       return;
     }
     if (
@@ -17907,20 +19187,47 @@ export function bootStudioWasmUi(): void {
 
   async function fetchAccountAndGames(): Promise<void> {
     if (!exp) return;
+    let resolvedAuthed = false;
     try {
-      const uResp = await fetch('/v1/users/authenticated', { credentials: 'same-origin' });
-      if (uResp.ok) {
-        const u = await uResp.json();
-        const name = String(u?.name || u?.displayName || '').trim();
-        const uid = Number(u?.id || u?.userId || 0);
+      const sResp = await fetch('/roblox/account/session', { credentials: 'same-origin' });
+      if (sResp.ok) {
+        const s = await sResp.json();
+        const name = String(s?.username || s?.displayName || '').trim();
+        const uid = Number(s?.accountId || s?.userId || 0);
+        const rawThumb = String(s?.thumbnail || s?.avatar?.thumbnailUrl || '').trim();
         if (name) {
           authenticatedUserName = name;
           if (uid > 0 && Number.isFinite(uid)) authenticatedUserId = uid;
+          authenticatedAvatarUrl = resolveAvatarUrl(rawThumb, uid || name);
+          resolvedAuthed = true;
           exp.rbx_studio_wasm_set_user(writeScratchString(name));
         }
       }
     } catch {
-      // anonymous / offline
+      // fall through to legacy compat endpoint
+    }
+    if (!resolvedAuthed) {
+      try {
+        const uResp = await fetch('/v1/users/authenticated', { credentials: 'same-origin' });
+        if (uResp.ok) {
+          const u = await uResp.json();
+          const name = String(u?.name || u?.displayName || '').trim();
+          const uid = Number(u?.id || u?.userId || 0);
+          if (name && (authenticatedUserName === '' || (name !== 'Roblox' && name !== 'Creator'))) {
+            authenticatedUserName = name;
+            if (uid > 0 && Number.isFinite(uid)) authenticatedUserId = uid;
+            if (!authenticatedAvatarUrl || authenticatedAvatarUrl.includes('shared_default_user.png')) {
+              authenticatedAvatarUrl = resolveAvatarUrl('', uid || name);
+            }
+            exp.rbx_studio_wasm_set_user(writeScratchString(name));
+          }
+        }
+      } catch {
+        // anonymous / offline
+      }
+    }
+    if (authenticatedUserName) {
+      exp.rbx_studio_wasm_set_user(writeScratchString(authenticatedUserName));
     }
     try {
       const gResp = await fetch('/v1/user/universes', { credentials: 'same-origin' });

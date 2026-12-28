@@ -312,12 +312,13 @@ const SCOPED_CSS = `
 .st-gs-dialog {
   display: flex;
   flex-direction: column;
-  width: 100%;
+  width: 760px;
+  max-width: calc(100vw - 32px);
   height: 100%;
   min-height: 460px;
   background: var(--st-modal-bg, #f8f8f8);
   color: var(--st-fg, #1f1f1f);
-  font-family: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
+  font-family: var(--st-font, 'Builder Sans', 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
   font-size: 13px;
   box-sizing: border-box;
 }
@@ -528,11 +529,15 @@ const SCOPED_CSS = `
   height: 20px;
   flex: 0 0 38px;
   border-radius: 10px;
-  border: 1px solid var(--st-input-border, #cfd0d4);
-  background: var(--st-status-bg, #e3e3e3);
+  border: 1px solid var(--st-input-border, #8a9099);
+  background: #8a9099;
   cursor: pointer;
   padding: 0;
   transition: background 0.14s ease, border-color 0.14s ease;
+}
+:root[data-studio-theme="dark"] .st-gs-switch {
+  background: #4f545d;
+  border-color: #666c78;
 }
 .st-gs-switch:hover {
   border-color: var(--st-accent, #2f6fbf);
@@ -550,6 +555,7 @@ const SCOPED_CSS = `
   height: 14px;
   border-radius: 50%;
   background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
   transform: translateX(2px);
   transition: transform 0.14s ease;
 }

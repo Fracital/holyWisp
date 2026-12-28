@@ -341,7 +341,7 @@ const RIBBON_ICON_MAP: Readonly<Record<string, IconTarget>> = {
   // Attachments, constraints, forces
   Attachment: rMed('RibbonAttachment'),
   Bone: rMed('RibbonBone'),
-  Constraint: rMed('RibbonWeldConstraint'),
+  Constraint: rMed('RibbonSpringConstraint'),
   Weld: rMed('RibbonWeldConstraint'),
   WeldConstraint: rMed('RibbonWeldConstraint'),
   AlignOrientation: rMed('RibbonAlignOrientation'),
@@ -431,9 +431,9 @@ const RIBBON_ICON_MAP: Readonly<Record<string, IconTarget>> = {
   Logout: rStd('RibbonLogoutSmall'),
 
   // Next Gen ribbon registry iconKeys not yet mapped
-  AdaptiveAnimationSupport: rMed('RibbonBone'),
-  AnimatedImageImporter: rMed('Ribbon3DImport'),
-  AnimationGraphEditor: rMed('RibbonAnimation'),
+  AdaptiveAnimationSupport: rMed('RibbonRemapRig'),
+  AnimatedImageImporter: rMed('RibbonVideoFrame'),
+  AnimationGraphEditor: rMed('RibbonAnimationConstraint'),
   Appearance: rMed('RibbonUIStroke'),
   Clothing: rMed('RibbonLayered'),
   DraggerMode: rMed('RibbonGeometric'),
@@ -443,7 +443,7 @@ const RIBBON_ICON_MAP: Readonly<Record<string, IconTarget>> = {
   ManagePlugins: wdg('ManagePlugins'),
   Plugins: wdg('ManagePlugins'),
   PluginsFolder: wdg('PluginsFolder'),
-  SnapToGrid: rMed('RibbonGeometric'),
+  SnapToGrid: rStd('RibbonMoveSpinboxSmall'),
 
   // Clipboard shortcuts
   Undo: clip('Undo'),
@@ -454,9 +454,9 @@ const RIBBON_ICON_MAP: Readonly<Record<string, IconTarget>> = {
   Duplicate: clip('Duplicate'),
 
   // Legacy Studio action IDs (from studio-ribbon-registry.ts & studio-wasm-ui.ts)
-  adaptiveAnimationSupportAction: rMed('RibbonBone'),
-  animatedImageImporterAction: rMed('Ribbon3DImport'),
-  animationGraphEditorAction: rMed('RibbonAnimation'),
+  adaptiveAnimationSupportAction: rMed('RibbonRemapRig'),
+  animatedImageImporterAction: rMed('RibbonVideoFrame'),
+  animationGraphEditorAction: rMed('RibbonAnimationConstraint'),
   playGameActionGroup: rStd('RibbonPlaySmall'),
   simulationPauseActionV2: rStd('RibbonPauseSmall'),
   assistantAction: rStd('RibbonAssistantSmall'),
@@ -509,7 +509,7 @@ const RIBBON_ICON_MAP: Readonly<Record<string, IconTarget>> = {
   negateSelectionAction: rMed('RibbonNegateOperation'),
   editPivotAction: rMed('RibbonEditPivot'),
   clearPivotAction: rMed('RibbonResetPivot'),
-  createConstraintAction: rMed('RibbonWeldConstraint'),
+  createConstraintAction: rMed('RibbonSpringConstraint'),
   createAccessoryAction: rMed('RibbonAccessory'),
   layeredClothingEditorAction: rMed('RibbonLayered'),
   animationEditorAction: rMed('RibbonAnimation'),
@@ -562,8 +562,8 @@ const RIBBON_ICON_MAP: Readonly<Record<string, IconTarget>> = {
   cutAction: clip('Cut'),
   pasteAction: clip('Paste'),
   duplicateSelectionAction: clip('Duplicate'),
-  showWeldsAction: rMed('RibbonWeldConstraint'),
-  showConstraintDetailsAction: rMed('RibbonRigidConstraint'),
+  showWeldsAction: rMed('RibbonRigidConstraint'),
+  showConstraintDetailsAction: rMed('RibbonBallSocketConstraint'),
   toggleCollisionCheckAction: rMed('RibbonNoCollisionConstraint'),
   toggleUIMenuAction: rMed('RibbonGUI'),
   toggleUIVisibilityAction: rMed('RibbonGUI'),

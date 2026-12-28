@@ -1126,7 +1126,7 @@ export function rewriteToolboxThumbUrl(raw: string | undefined): string {
     const u = new URL(candidate);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return s;
     const host = u.hostname.toLowerCase();
-    if (host === 'tr.rbxcdn.com') {
+    if (host === 'tr.rbxcdn.com' || /^t\d+\.rbxcdn\.com$/.test(host)) {
       return `/stomp/up/tr${u.pathname}${u.search}${u.hash}`;
     }
     if (host === 'thumbnails.rbxcdn.com') {
@@ -1841,6 +1841,9 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       badge.alt = 'Verified';
       badge.width = 12;
       badge.height = 12;
+      badge.addEventListener('error', () => {
+        badge.hidden = true;
+      });
       metaEl.appendChild(badge);
     }
     const detailSpan = document.createElement('span');
@@ -2170,8 +2173,8 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
                 <div class="st-tb-audio-name">${escapeHtml(it.name)}</div>
                 <div class="st-tb-creator-row">
                   <span class="st-tb-creator-name">${escapeHtml(creator)}${pctLabel}</span>
-                  ${it.creatorVerified ? `<img class="st-tb-verified-img" src="/studio-icons/nextgen/toolbox/verified-badge-sm-2x.png" alt="Verified" width="12" height="12" />` : ''}
-                  ${it.isEndorsed ? `<span class="st-tb-endorsed-inline" data-tb-endorsed="1" title="Endorsed" aria-label="Endorsed"><img src="/studio-icons/nextgen/toolbox/ico_favorite@2x.png" alt="" width="10" height="10" /></span>` : ''}
+                  ${it.creatorVerified ? `<img class="st-tb-verified-img" src="/studio-icons/nextgen/toolbox/verified-badge-sm-2x.png" alt="Verified" width="12" height="12" data-tb-hide-on-error="1" />` : ''}
+                  ${it.isEndorsed ? `<span class="st-tb-endorsed-inline" data-tb-endorsed="1" title="Endorsed" aria-label="Endorsed"><img src="/studio-icons/nextgen/toolbox/ico_favorite@2x.png" alt="" width="10" height="10" data-tb-hide-on-error="1" /></span>` : ''}
                 </div>
               </div>
               <button type="button" class="st-tb-audio-insert" data-tb-audio-insert="${idx}">Insert</button>
@@ -2191,7 +2194,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
             ? `<img src="${escapeHtml(thumbUrl)}" alt="" loading="eager" decoding="sync" draggable="false" data-tb-thumb-url="${escapeHtml(thumbUrl)}" data-tb-fallback="${escapeHtml(itemFallback)}" />`
             : `<img src="${escapeHtml(itemFallback || fallbackSrc)}" alt="" loading="eager" decoding="sync" draggable="false" class="is-fallback" data-tb-fallback="${escapeHtml(itemFallback || fallbackSrc)}" data-tb-tried-fallback="1" data-tb-fallback-kind="cat" />`;
           const endorsedHtml = it.isEndorsed
-            ? `<span class="st-tb-endorsed" data-tb-endorsed="1" title="Endorsed" aria-label="Endorsed"><img src="/studio-icons/nextgen/toolbox/ico_favorite@2x.png" alt="" width="13" height="13" /></span>`
+            ? `<span class="st-tb-endorsed" data-tb-endorsed="1" title="Endorsed" aria-label="Endorsed"><img src="/studio-icons/nextgen/toolbox/ico_favorite@2x.png" alt="" width="13" height="13" data-tb-hide-on-error="1" /></span>`
             : '';
           return `
             <div class="st-tb-card" role="button" tabindex="0" draggable="${opts.onPointerDrag && !isAudioView ? 'false' : 'true'}" data-tb-idx="${idx}" title="${escapeHtml(it.name)} by ${escapeHtml(creator)} - Click or drag into viewport to insert">
@@ -2199,7 +2202,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
               <div class="st-tb-title">${escapeHtml(it.name)}</div>
               <div class="st-tb-creator-row">
                 <span class="st-tb-creator-name">${escapeHtml(creator)}</span>
-                ${it.creatorVerified ? `<img class="st-tb-verified-img" src="/studio-icons/nextgen/toolbox/verified-badge-sm-2x.png" alt="Verified" width="12" height="12" />` : ''}
+                ${it.creatorVerified ? `<img class="st-tb-verified-img" src="/studio-icons/nextgen/toolbox/verified-badge-sm-2x.png" alt="Verified" width="12" height="12" data-tb-hide-on-error="1" />` : ''}
               </div>
               ${renderVoteBarHtml(it)}
             </div>
@@ -2312,7 +2315,9 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
           activeGhostEl = ghost;
           document.body.appendChild(ghost);
           try {
-            de.dataTransfer.setDragImage(ghost, 22, 22);
+            const gx = Math.round((ghost.offsetWidth || 44) / 2);
+            const gy = Math.round((ghost.offsetHeight || 44) / 2);
+            de.dataTransfer.setDragImage(ghost, gx, gy);
           } catch {
             // ignore synthetic DragEvent environments that reject setDragImage
           }
@@ -2692,6 +2697,10 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
   const onThumbError = (ev: Event): void => {
     const target = ev.target;
     if (!(target instanceof HTMLImageElement)) return;
+    if (target.hasAttribute('data-tb-hide-on-error')) {
+      target.hidden = true;
+      return;
+    }
     if (!target.hasAttribute('data-tb-fallback')) return;
     applyThumbFallback(target, fallbackIconForCategory(activeCategory));
   };

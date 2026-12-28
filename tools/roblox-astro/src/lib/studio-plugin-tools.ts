@@ -388,8 +388,8 @@ function getPluginToolsCss(): string {
   --st-pt-accent-fg: #ffffff;
   --st-pt-err: #c62828;
   --st-pt-err-bg: rgba(198, 40, 40, 0.1);
-  --st-pt-font: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
-  --st-pt-mono: var(--st-mono, 'Cascadia Mono', 'Consolas', monospace);
+  --st-pt-font: var(--st-font, 'Builder Sans', 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
+  --st-pt-mono: var(--st-mono, 'Builder Mono', 'Cascadia Mono', 'Consolas', monospace);
 
   background: var(--st-pt-bg);
   color: var(--st-pt-fg);

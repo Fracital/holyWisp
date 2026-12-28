@@ -556,13 +556,14 @@ html[data-studio-theme="light"] .sp-root {
   color: #FFFFFF;
 }
 
+/* Darkened green/blue fills keep white axis labels above 4.5:1 WCAG AA (#39C582 was 2.21:1, #2F7AC6 was 4.45:1). */
 .sp-prop-vec-axis.is-y {
-  background: var(--st-axis-y, #39C582);
+  background: #1B7F4D;
   color: #FFFFFF;
 }
 
 .sp-prop-vec-axis.is-z {
-  background: var(--st-axis-z, #2F7AC6);
+  background: #2464A6;
   color: #FFFFFF;
 }
 

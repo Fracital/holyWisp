@@ -74,12 +74,22 @@ const STYLE_ELEMENT_ID = 'st-plugin-editors-css';
 
 const PLUGIN_EDITOR_CSS = `
 .st-pe-root {
+  /* Alias legacy plugin-editor variables to the real 0.751 Light/Dark tokens in studio-ui-shell.css. */
+  --st-bg: var(--st-surface-100, #1f1f1f);
+  --st-panel-bg: var(--st-surface-0, #242424);
+  --st-tabstrip-bg: var(--st-surface-300, #2a2a2a);
+  --st-border: var(--st-divider, #383838);
+  --st-btn-bg: var(--st-elevated, #333333);
+  --st-btn-active-bg: var(--st-primary, #335FFF);
+  --st-btn-active-border: var(--st-primary-pressed, #002DD6);
+  --st-btn-active-fg: #ffffff;
+  --st-fg-muted: var(--st-text-secondary, #9a9a9a);
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
   min-height: 240px;
-  font-family: var(--st-font, "Segoe UI", system-ui, -apple-system, sans-serif);
+  font-family: var(--st-font, 'Builder Sans', 'Source Sans Pro', 'Segoe UI', system-ui, -apple-system, sans-serif);
   font-size: 12px;
   color: var(--st-fg, #e0e0e0);
   background: var(--st-bg, #1f1f1f);
@@ -335,14 +345,14 @@ const PLUGIN_EDITOR_CSS = `
   flex-direction: column;
   min-width: 0;
   overflow: hidden;
-  background: #1a1a1a;
+  background: var(--st-bg);
 }
 
 .st-pe-anim-ruler {
   position: relative;
   height: 26px;
   flex: 0 0 26px;
-  background: #252525;
+  background: var(--st-tabstrip-bg);
   border-bottom: 1px solid var(--st-border, #383838);
   cursor: ew-resize;
   user-select: none;
@@ -352,7 +362,7 @@ const PLUGIN_EDITOR_CSS = `
   position: absolute;
   bottom: 0;
   width: 1px;
-  background: #6a6a6a;
+  background: var(--st-border);
   pointer-events: none;
 }
 
@@ -361,7 +371,7 @@ const PLUGIN_EDITOR_CSS = `
   top: 2px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 9px;
-  color: #b8b8b8;
+  color: var(--st-fg-muted);
   transform: translateX(3px);
   pointer-events: none;
 }

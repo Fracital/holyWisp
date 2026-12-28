@@ -408,7 +408,7 @@ function injectStyles(): void {
   min-height: 480px;
   background: var(--st-ai-bg);
   color: var(--st-ai-fg);
-  font-family: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
+  font-family: var(--st-font, 'Builder Sans', 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
   font-size: 12px;
   line-height: 1.35;
   box-sizing: border-box;

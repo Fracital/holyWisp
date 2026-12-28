@@ -150,6 +150,7 @@ export interface GlViewportCallbacks {
   onToggleLock?: (id: number) => void;
   onPivotChange?: (id: number, px: number, py: number, pz: number) => void;
   onMarqueeSelect?: (partIds: number[], additive: boolean) => void;
+  onLocalSpaceChange?: (localSpace: boolean) => void;
   onContextMenu?: (evt: {
     x: number;
     y: number;
@@ -290,6 +291,7 @@ export interface StudioWebGLViewportHandle {
   getLightingState?: () => ResolvedLightingFxState;
   hitTestViewSelector?: (clientX: number, clientY: number) => ViewSelectorFace | null;
   snapCameraToFace?: (face: ViewSelectorFace) => void;
+  toggleLocalSpace?: () => boolean;
   setRenderOptions: (partial: Partial<ViewportRenderOptions>) => void;
   getRenderOptions: () => ViewportRenderOptions;
   captureScreenshot: () => string | null;
@@ -1067,6 +1069,25 @@ function buildWireBoxData(): Float32Array {
     [0, 1], [1, 2], [2, 3], [3, 0],
     [4, 5], [5, 6], [6, 7], [7, 4],
     [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+  const out: number[] = [];
+  for (const [a, b] of edges) {
+    out.push(v[a][0], v[a][1], v[a][2], v[b][0], v[b][1], v[b][2]);
+  }
+  return new Float32Array(out);
+}
+
+// 12 outer edges plus 6 face diagonals so wireframe mode stays visible on flat parts.
+function buildWireBoxTriData(): Float32Array {
+  const v: [number, number, number][] = [
+    [-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5],
+    [-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5],
+  ];
+  const edges = [
+    [0, 1], [1, 2], [2, 3], [3, 0],
+    [4, 5], [5, 6], [6, 7], [7, 4],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+    [0, 2], [4, 6], [0, 5], [3, 6], [1, 6], [0, 7],
   ];
   const out: number[] = [];
   for (const [a, b] of edges) {
@@ -2222,6 +2243,7 @@ export function createStudioWebGLViewport(
   const coneMesh = uploadMesh(gl, buildConeData(), 8);
   const torusMesh = uploadMesh(gl, buildTorusData(), 8);
   const wireBoxMesh = uploadMesh(gl, buildWireBoxData(), 3, gl.LINES);
+  const wireBoxTriMesh = uploadMesh(gl, buildWireBoxTriData(), 3, gl.LINES);
 
   const thickWireData = buildThickWireBoxData();
   const thickWireVao = gl.createVertexArray()!;
@@ -2703,11 +2725,13 @@ export function createStudioWebGLViewport(
   let lastCanvasFilter = 'none';
   let dirty = true;
   let orbitDragging = false;
+  let orbitPointerId: number | null = null;
   let rightMouseDown = false;
   let rightMouseDownAt = 0;
   let rightMouseStartX = 0;
   let rightMouseStartY = 0;
   let rightMouseDragged = false;
+  const RIGHT_CLICK_DRAG_THRESHOLD_PX = 6;
   let skyInflight = 0;
   let pivotInflight = 0;
   let hoveredPivot = false;
@@ -3845,9 +3869,15 @@ export function createStudioWebGLViewport(
   let hoveredGizmoIdx = -1;
   let hoveredGizmoTool = -1;
   let hoveredViewFace: ViewSelectorFace | null = null;
+  let hoveredViewTarget: {
+    face: ViewSelectorFace;
+    dir: Vec3;
+    label: string;
+    dirParts: [number, number, number];
+  } | null = null;
   let viewSelectorDrag: {
     pointerId: number;
-    downTarget: { face: ViewSelectorFace; dir: Vec3; label: string };
+    downTarget: { face: ViewSelectorFace; dir: Vec3; label: string; dirParts: [number, number, number] };
     startX: number;
     startY: number;
     lastX: number;
@@ -4284,8 +4314,27 @@ export function createStudioWebGLViewport(
   };
 
   const getGizmoRotation = (sp: GlStudioPart, groupCount: number): [number, number, number] => {
-    if (!renderOpts.localSpace || groupCount !== 1) return [0, 0, 0];
-    const r = partRotations.get(sp.id);
+    if (!renderOpts.localSpace) return [0, 0, 0];
+    let targetId = sp.id;
+    if (groupCount !== 1) {
+      if (!lastState) return [0, 0, 0];
+      const expanded = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), false);
+      if (expanded.length === 0) return [0, 0, 0];
+      const commonModelId = findTopModelOrToolAncestor(lastState, expanded[0].id);
+      if (commonModelId === null) return [0, 0, 0];
+      for (let i = 1; i < expanded.length; i++) {
+        if (findTopModelOrToolAncestor(lastState, expanded[i].id) !== commonModelId) {
+          return [0, 0, 0];
+        }
+      }
+      const modelItem =
+        lastState.explorer?.find((e) => e.id === commonModelId) ||
+        lastState.parts?.find((p) => p.id === commonModelId);
+      const primaryId = modelItem?.primaryPartId;
+      if (primaryId && primaryId > 0) targetId = primaryId;
+      else return [0, 0, 0];
+    }
+    const r = partRotations.get(targetId);
     if (!r || !hasNonZeroEuler(r)) return [0, 0, 0];
     return [r[0], r[1], r[2]];
   };
@@ -4479,6 +4528,76 @@ export function createStudioWebGLViewport(
     return false;
   };
 
+  const binarySearchMaxT = (test: (t: number) => boolean): number => {
+    if (test(1)) return 1;
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 8; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (test(mid)) lo = mid;
+      else hi = mid;
+    }
+    return lo;
+  };
+
+  const anyGroupPartCollidesAt = (
+    groupParts: ActiveDragGroupItem[],
+    dx: number,
+    dy: number,
+    dz: number,
+    excludeIds: Set<number>,
+  ): boolean => {
+    for (const gp of groupParts) {
+      if (
+        wouldCollide(
+          gp.id,
+          gp.startPos.x + dx,
+          gp.startPos.y + dy,
+          gp.startPos.z + dz,
+          gp.startSize.x,
+          gp.startSize.y,
+          gp.startSize.z,
+          excludeIds,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const resolveMoveDeltaWithCollisions = (
+    groupParts: ActiveDragGroupItem[],
+    dx: number,
+    dy: number,
+    dz: number,
+    excludeIds: Set<number>,
+  ): { dx: number; dy: number; dz: number } => {
+    if (!renderOpts.collisionsEnabled) return { dx, dy, dz };
+    if (!anyGroupPartCollidesAt(groupParts, dx, dy, dz, excludeIds)) return { dx, dy, dz };
+    // Binary-search along the drag vector so parts stop flush instead of halting with a gap.
+    const t = binarySearchMaxT((f) => !anyGroupPartCollidesAt(groupParts, dx * f, dy * f, dz * f, excludeIds));
+    let cdx = dx * t;
+    let cdy = dy * t;
+    let cdz = dz * t;
+    const remX = dx - cdx;
+    const remZ = dz - cdz;
+    const remY = dy - cdy;
+    if (Math.abs(remX) > 1e-4) {
+      const tx = binarySearchMaxT((f) => !anyGroupPartCollidesAt(groupParts, cdx + remX * f, cdy, cdz, excludeIds));
+      cdx += remX * tx;
+    }
+    if (Math.abs(remZ) > 1e-4) {
+      const tz = binarySearchMaxT((f) => !anyGroupPartCollidesAt(groupParts, cdx, cdy, cdz + remZ * f, excludeIds));
+      cdz += remZ * tz;
+    }
+    if (Math.abs(remY) > 1e-4) {
+      const ty = binarySearchMaxT((f) => !anyGroupPartCollidesAt(groupParts, cdx, cdy + remY * f, cdz, excludeIds));
+      cdy += remY * ty;
+    }
+    return { dx: cdx, dy: cdy, dz: cdz };
+  };
+
   const getFocusDistance = (): number => {
     if (lastState?.parts) {
       const sel = getExpandedSelectedParts(lastState, getCurrentSelectedSnapshot(), true);
@@ -4511,13 +4630,19 @@ export function createStudioWebGLViewport(
     return 24;
   };
 
-  const pickPartAtScreen = (clientX: number, clientY: number, includeLocked = false): GlStudioPart | null => {
+  const pickPartAtScreen = (
+    clientX: number,
+    clientY: number,
+    includeLocked = false,
+    includeBaseplate = false,
+  ): GlStudioPart | null => {
     if (!lastState || lastState.screen !== 1) return null;
     const { origin, dir } = screenToRay(clientX, clientY);
     let bestPart: GlStudioPart | null = null;
     let bestT = Infinity;
     for (const p of lastState.parts || []) {
-      if (!RENDERABLE_CLASSES.has(p.className) || isBaseplatePart(p)) continue;
+      if (!RENDERABLE_CLASSES.has(p.className)) continue;
+      if (!includeBaseplate && isBaseplatePart(p)) continue;
       if (!isDescendantOfWorkspace(lastState, p.id)) continue;
       if ((p.transparency || 0) >= 0.99) continue;
       if (!includeLocked && renderOpts.lockedPartIds.has(p.id)) continue;
@@ -4564,7 +4689,7 @@ export function createStudioWebGLViewport(
   const hitTestViewSelectorTarget = (
     clientX: number,
     clientY: number,
-  ): { face: ViewSelectorFace; dir: Vec3; label: string } | null => {
+  ): { face: ViewSelectorFace; dir: Vec3; label: string; dirParts: [number, number, number] } | null => {
     if (renderOpts.showViewSelector === false) return null;
     if (!lastState || lastState.screen !== 1 || !lastViewSelInvVP) return null;
     const vr = getViewSelectorCssRect();
@@ -4635,6 +4760,7 @@ export function createStudioWebGLViewport(
       face,
       dir: norm3({ x: dirParts[0], y: dirParts[1], z: dirParts[2] }),
       label: labelParts.join('-') || face,
+      dirParts: [dirParts[0], dirParts[1], dirParts[2]],
     };
   };
 
@@ -4768,6 +4894,8 @@ export function createStudioWebGLViewport(
     if (ev.button === 1 || ev.button === 2) {
       if (viewSelectorDrag) return;
       orbitDragging = true;
+      orbitPointerId = ev.pointerId;
+      try { canvas.setPointerCapture(ev.pointerId); } catch {}
       if (ev.button === 2) {
         rightMouseDown = true;
         rightMouseDownAt = Date.now();
@@ -4795,6 +4923,7 @@ export function createStudioWebGLViewport(
         focusCenter: getFocusCenter(),
         focusDist: getFocusDistance(),
       };
+      hoveredViewTarget = vsTarget;
       hoveredViewFace = vsTarget.face;
       canvas.style.cursor = 'pointer';
       try { canvas.setPointerCapture(ev.pointerId); } catch {}
@@ -5001,6 +5130,7 @@ export function createStudioWebGLViewport(
       if (!viewSelectorDrag.dragged && totalDist >= 4) {
         viewSelectorDrag.dragged = true;
         hoveredViewFace = null;
+        hoveredViewTarget = null;
       }
       if (viewSelectorDrag.dragged) {
         ev.preventDefault();
@@ -5022,7 +5152,11 @@ export function createStudioWebGLViewport(
       return;
     }
     if (orbitDragging) {
-      if (rightMouseDown && !rightMouseDragged && Math.hypot(ev.clientX - rightMouseStartX, ev.clientY - rightMouseStartY) >= 3) {
+      if (
+        rightMouseDown &&
+        !rightMouseDragged &&
+        Math.hypot(ev.clientX - rightMouseStartX, ev.clientY - rightMouseStartY) >= RIGHT_CLICK_DRAG_THRESHOLD_PX
+      ) {
         rightMouseDragged = true;
       }
       markDirty();
@@ -5067,14 +5201,15 @@ export function createStudioWebGLViewport(
         );
         const upd = updateInsertionOrder(dragSelect, hitIds);
         dragSelect = upd.state;
-        // DragSelecting.luau:143-157 & DragSelector.luau:204-319: live-update selection during drag.
+        // Update visual selection locally during drag; commit WASM selection event once on pointerup.
         if (upd.changed) {
           const action = resolveDragSelectAction(
             dragSelect.selectionBeforeDrag,
             upd.orderedIds,
             dragSelect.modifiers,
           );
-          callbacks.onMarqueeSelect?.(action.resultIds, false);
+          lastSelectedIds = new Set(action.resultIds);
+          markDirty();
         }
         repaint?.();
       }
@@ -5094,7 +5229,10 @@ export function createStudioWebGLViewport(
             !activeDrag.groupIdSet.has(activeDrag.partId) ||
             !lastSelectedIds.size
           ) {
-            callbacks.onSelect(targetSelId);
+            callbacks.onSelect(targetSelId, {
+              ctrlKey: Boolean(ev.ctrlKey || ev.metaKey),
+              shiftKey: Boolean(ev.shiftKey),
+            });
           }
         }
         ev.preventDefault();
@@ -5127,29 +5265,25 @@ export function createStudioWebGLViewport(
           }
         }
         const dz = nz - activeDrag.startPos.z;
-        let blocked = false;
-        if (renderOpts.collisionsEnabled) {
+        const resolved = resolveMoveDeltaWithCollisions(
+          activeDrag.groupParts,
+          dx,
+          dy,
+          dz,
+          activeDrag.groupIdSet,
+        );
+        if (callbacks.onBatchTransform) {
+          callbacks.onBatchTransform(
+            activeDrag.groupParts.map((gp) => ({
+              id: gp.id,
+              x: gp.startPos.x + resolved.dx,
+              y: gp.startPos.y + resolved.dy,
+              z: gp.startPos.z + resolved.dz,
+            })),
+          );
+        } else {
           for (const gp of activeDrag.groupParts) {
-            if (wouldCollide(gp.id, gp.startPos.x + dx, gp.startPos.y + dy, gp.startPos.z + dz, gp.startSize.x, gp.startSize.y, gp.startSize.z, activeDrag.groupIdSet)) {
-              blocked = true;
-              break;
-            }
-          }
-        }
-        if (!blocked) {
-          if (callbacks.onBatchTransform) {
-            callbacks.onBatchTransform(
-              activeDrag.groupParts.map((gp) => ({
-                id: gp.id,
-                x: gp.startPos.x + dx,
-                y: gp.startPos.y + dy,
-                z: gp.startPos.z + dz,
-              })),
-            );
-          } else {
-            for (const gp of activeDrag.groupParts) {
-              callbacks.onMovePart(gp.id, gp.startPos.x + dx, gp.startPos.y + dy, gp.startPos.z + dz);
-            }
+            callbacks.onMovePart(gp.id, gp.startPos.x + resolved.dx, gp.startPos.y + resolved.dy, gp.startPos.z + resolved.dz);
           }
         }
         return;
@@ -5263,29 +5397,25 @@ export function createStudioWebGLViewport(
         const dx = activeDrag.dir.x * delta;
         const dy = activeDrag.dir.y * delta;
         const dz = activeDrag.dir.z * delta;
-        let blocked = false;
-        if (renderOpts.collisionsEnabled) {
+        const resolved = resolveMoveDeltaWithCollisions(
+          activeDrag.groupParts,
+          dx,
+          dy,
+          dz,
+          activeDrag.groupIdSet,
+        );
+        if (callbacks.onBatchTransform) {
+          callbacks.onBatchTransform(
+            activeDrag.groupParts.map((gp) => ({
+              id: gp.id,
+              x: gp.startPos.x + resolved.dx,
+              y: gp.startPos.y + resolved.dy,
+              z: gp.startPos.z + resolved.dz,
+            })),
+          );
+        } else {
           for (const gp of activeDrag.groupParts) {
-            if (wouldCollide(gp.id, gp.startPos.x + dx, gp.startPos.y + dy, gp.startPos.z + dz, gp.startSize.x, gp.startSize.y, gp.startSize.z, activeDrag.groupIdSet)) {
-              blocked = true;
-              break;
-            }
-          }
-        }
-        if (!blocked) {
-          if (callbacks.onBatchTransform) {
-            callbacks.onBatchTransform(
-              activeDrag.groupParts.map((gp) => ({
-                id: gp.id,
-                x: gp.startPos.x + dx,
-                y: gp.startPos.y + dy,
-                z: gp.startPos.z + dz,
-              })),
-            );
-          } else {
-            for (const gp of activeDrag.groupParts) {
-              callbacks.onMovePart(gp.id, gp.startPos.x + dx, gp.startPos.y + dy, gp.startPos.z + dz);
-            }
+            callbacks.onMovePart(gp.id, gp.startPos.x + resolved.dx, gp.startPos.y + resolved.dy, gp.startPos.z + resolved.dz);
           }
         }
       } else if (activeDrag.mode === 'scale') {
@@ -5301,95 +5431,113 @@ export function createStudioWebGLViewport(
           const sArr = [gp ? gp.startSize.x : activeDrag.startSize.x, gp ? gp.startSize.y : activeDrag.startSize.y, gp ? gp.startSize.z : activeDrag.startSize.z];
           const pArr = [gp ? gp.startPos.x : activeDrag.startPos.x, gp ? gp.startPos.y : activeDrag.startPos.y, gp ? gp.startPos.z : activeDrag.startPos.z];
           const targetId = gp ? gp.id : activeDrag.partId;
-          const nextSize = [sArr[0], sArr[1], sArr[2]];
-          if (uniform) {
-            const baseDim = Math.max(0.25, sArr[ax]);
-            const rawRatio = Math.max(0.25, baseDim + effDelta) / baseDim;
-            const minRatio = Math.max(0.25 / Math.max(0.25, sArr[0]), 0.25 / Math.max(0.25, sArr[1]), 0.25 / Math.max(0.25, sArr[2]));
-            const ratio = Math.max(rawRatio, minRatio);
-            nextSize[0] = Math.max(0.25, sArr[0] * ratio);
-            nextSize[1] = Math.max(0.25, sArr[1] * ratio);
-            nextSize[2] = Math.max(0.25, sArr[2] * ratio);
-          } else {
-            nextSize[ax] = Math.max(0.25, sArr[ax] + effDelta);
-          }
-          if (!symmetric) {
-            const actual = nextSize[ax] - sArr[ax];
-            pArr[0] += activeDrag.dir.x * actual * 0.5;
-            pArr[1] += activeDrag.dir.y * actual * 0.5;
-            pArr[2] += activeDrag.dir.z * actual * 0.5;
-          }
-          if (!wouldCollide(targetId, pArr[0], pArr[1], pArr[2], nextSize[0], nextSize[1], nextSize[2], activeDrag.groupIdSet)) {
-            if (callbacks.onBatchTransform) {
-              callbacks.onBatchTransform([
-                { id: targetId, sx: nextSize[0], sy: nextSize[1], sz: nextSize[2], x: pArr[0], y: pArr[1], z: pArr[2] },
-              ]);
+          const computeSingleScale = (d: number) => {
+            const ns = [sArr[0], sArr[1], sArr[2]];
+            const np = [pArr[0], pArr[1], pArr[2]];
+            if (uniform) {
+              const baseDim = Math.max(0.25, sArr[ax]);
+              const rawRatio = Math.max(0.25, baseDim + d) / baseDim;
+              const minRatio = Math.max(0.25 / Math.max(0.25, sArr[0]), 0.25 / Math.max(0.25, sArr[1]), 0.25 / Math.max(0.25, sArr[2]));
+              const ratio = Math.max(rawRatio, minRatio);
+              ns[0] = Math.max(0.25, sArr[0] * ratio);
+              ns[1] = Math.max(0.25, sArr[1] * ratio);
+              ns[2] = Math.max(0.25, sArr[2] * ratio);
             } else {
-              callbacks.onScalePart(targetId, nextSize[0], nextSize[1], nextSize[2], pArr[0], pArr[1], pArr[2]);
+              ns[ax] = Math.max(0.25, sArr[ax] + d);
             }
+            if (!symmetric) {
+              const actual = ns[ax] - sArr[ax];
+              np[0] += activeDrag.dir.x * actual * 0.5;
+              np[1] += activeDrag.dir.y * actual * 0.5;
+              np[2] += activeDrag.dir.z * actual * 0.5;
+            }
+            return { ns, np };
+          };
+          const t = renderOpts.collisionsEnabled
+            ? binarySearchMaxT((f) => {
+                const { ns, np } = computeSingleScale(effDelta * f);
+                return !wouldCollide(targetId, np[0], np[1], np[2], ns[0], ns[1], ns[2], activeDrag.groupIdSet);
+              })
+            : 1;
+          const { ns: nextSize, np: nextPos } = computeSingleScale(effDelta * t);
+          if (callbacks.onBatchTransform) {
+            callbacks.onBatchTransform([
+              { id: targetId, sx: nextSize[0], sy: nextSize[1], sz: nextSize[2], x: nextPos[0], y: nextPos[1], z: nextPos[2] },
+            ]);
+          } else {
+            callbacks.onScalePart(targetId, nextSize[0], nextSize[1], nextSize[2], nextPos[0], nextPos[1], nextPos[2]);
           }
         } else {
           const anchorDim = Math.max(0.25, ax === 0 ? activeDrag.anchorSize.x : ax === 1 ? activeDrag.anchorSize.y : activeDrag.anchorSize.z);
-          let ratio = Math.max(0.25, anchorDim + effDelta) / anchorDim;
+          let targetRatio = Math.max(0.25, anchorDim + effDelta) / anchorDim;
           if (uniform) {
             const minRatio = Math.max(
               0.25 / Math.max(0.25, activeDrag.anchorSize.x),
               0.25 / Math.max(0.25, activeDrag.anchorSize.y),
               0.25 / Math.max(0.25, activeDrag.anchorSize.z),
             );
-            ratio = Math.max(ratio, minRatio);
+            targetRatio = Math.max(targetRatio, minRatio);
           }
           const dirVal = activeDrag.axisSign;
           const anchorCoord = ax === 0 ? activeDrag.origin.x : ax === 1 ? activeDrag.origin.y : activeDrag.origin.z;
           const fixedEdge = symmetric ? anchorCoord : anchorCoord - dirVal * anchorDim * 0.5;
-          const updates: Array<{ id: number; sx: number; sy: number; sz: number; px: number; py: number; pz: number }> = [];
-          let blocked = false;
-          for (const gp of activeDrag.groupParts) {
-            const sArr = [gp.startSize.x, gp.startSize.y, gp.startSize.z];
-            const pArr = [gp.startPos.x, gp.startPos.y, gp.startPos.z];
-            if (uniform) {
-              sArr[0] = Math.max(0.25, sArr[0] * ratio);
-              sArr[1] = Math.max(0.25, sArr[1] * ratio);
-              sArr[2] = Math.max(0.25, sArr[2] * ratio);
-              if (symmetric) {
-                pArr[0] = activeDrag.origin.x + (pArr[0] - activeDrag.origin.x) * ratio;
-                pArr[1] = activeDrag.origin.y + (pArr[1] - activeDrag.origin.y) * ratio;
-                pArr[2] = activeDrag.origin.z + (pArr[2] - activeDrag.origin.z) * ratio;
+          const computeGroupScale = (ratio: number) => {
+            const list: Array<{ id: number; sx: number; sy: number; sz: number; px: number; py: number; pz: number }> = [];
+            for (const gp of activeDrag.groupParts) {
+              const sArr = [gp.startSize.x, gp.startSize.y, gp.startSize.z];
+              const pArr = [gp.startPos.x, gp.startPos.y, gp.startPos.z];
+              if (uniform) {
+                sArr[0] = Math.max(0.25, sArr[0] * ratio);
+                sArr[1] = Math.max(0.25, sArr[1] * ratio);
+                sArr[2] = Math.max(0.25, sArr[2] * ratio);
+                if (symmetric) {
+                  pArr[0] = activeDrag.origin.x + (pArr[0] - activeDrag.origin.x) * ratio;
+                  pArr[1] = activeDrag.origin.y + (pArr[1] - activeDrag.origin.y) * ratio;
+                  pArr[2] = activeDrag.origin.z + (pArr[2] - activeDrag.origin.z) * ratio;
+                } else {
+                  const fx = activeDrag.origin.x - activeDrag.dir.x * activeDrag.anchorSize.x * 0.5;
+                  const fy = activeDrag.origin.y - activeDrag.dir.y * activeDrag.anchorSize.y * 0.5;
+                  const fz = activeDrag.origin.z - activeDrag.dir.z * activeDrag.anchorSize.z * 0.5;
+                  pArr[0] = fx + (pArr[0] - fx) * ratio;
+                  pArr[1] = fy + (pArr[1] - fy) * ratio;
+                  pArr[2] = fz + (pArr[2] - fz) * ratio;
+                }
               } else {
-                const fx = activeDrag.origin.x - activeDrag.dir.x * activeDrag.anchorSize.x * 0.5;
-                const fy = activeDrag.origin.y - activeDrag.dir.y * activeDrag.anchorSize.y * 0.5;
-                const fz = activeDrag.origin.z - activeDrag.dir.z * activeDrag.anchorSize.z * 0.5;
-                pArr[0] = fx + (pArr[0] - fx) * ratio;
-                pArr[1] = fy + (pArr[1] - fy) * ratio;
-                pArr[2] = fz + (pArr[2] - fz) * ratio;
+                sArr[ax] = Math.max(0.25, sArr[ax] * ratio);
+                pArr[ax] = fixedEdge + (pArr[ax] - fixedEdge) * ratio;
               }
-            } else {
-              sArr[ax] = Math.max(0.25, sArr[ax] * ratio);
-              pArr[ax] = fixedEdge + (pArr[ax] - fixedEdge) * ratio;
+              list.push({ id: gp.id, sx: sArr[0], sy: sArr[1], sz: sArr[2], px: pArr[0], py: pArr[1], pz: pArr[2] });
             }
-            if (renderOpts.collisionsEnabled && wouldCollide(gp.id, pArr[0], pArr[1], pArr[2], sArr[0], sArr[1], sArr[2], activeDrag.groupIdSet)) {
-              blocked = true;
-              break;
-            }
-            updates.push({ id: gp.id, sx: sArr[0], sy: sArr[1], sz: sArr[2], px: pArr[0], py: pArr[1], pz: pArr[2] });
-          }
-          if (!blocked) {
-            if (callbacks.onBatchTransform) {
-              callbacks.onBatchTransform(
-                updates.map((u) => ({
-                  id: u.id,
-                  sx: u.sx,
-                  sy: u.sy,
-                  sz: u.sz,
-                  x: u.px,
-                  y: u.py,
-                  z: u.pz,
-                })),
-              );
-            } else {
-              for (const u of updates) {
-                callbacks.onScalePart(u.id, u.sx, u.sy, u.sz, u.px, u.py, u.pz);
-              }
+            return list;
+          };
+          const t = renderOpts.collisionsEnabled
+            ? binarySearchMaxT((f) => {
+                const r = 1 + (targetRatio - 1) * f;
+                const candidate = computeGroupScale(r);
+                for (const u of candidate) {
+                  if (wouldCollide(u.id, u.px, u.py, u.pz, u.sx, u.sy, u.sz, activeDrag.groupIdSet)) {
+                    return false;
+                  }
+                }
+                return true;
+              })
+            : 1;
+          const updates = computeGroupScale(1 + (targetRatio - 1) * t);
+          if (callbacks.onBatchTransform) {
+            callbacks.onBatchTransform(
+              updates.map((u) => ({
+                id: u.id,
+                sx: u.sx,
+                sy: u.sy,
+                sz: u.sz,
+                x: u.px,
+                y: u.py,
+                z: u.pz,
+              })),
+            );
+          } else {
+            for (const u of updates) {
+              callbacks.onScalePart(u.id, u.sx, u.sy, u.sz, u.px, u.py, u.pz);
             }
           }
         }
@@ -5399,8 +5547,9 @@ export function createStudioWebGLViewport(
     const prevHover = hoveredGizmoIdx;
     const prevHoverTool = hoveredGizmoTool;
     const prevPivot = hoveredPivot;
-    const prevViewFace = hoveredViewFace;
-    hoveredViewFace = hitTestViewSelector(ev.clientX, ev.clientY);
+    const prevViewLabel = hoveredViewTarget?.label ?? null;
+    hoveredViewTarget = hitTestViewSelectorTarget(ev.clientX, ev.clientY);
+    hoveredViewFace = hoveredViewTarget ? hoveredViewTarget.face : null;
     if (hoveredViewFace) {
       hoveredGizmoIdx = -1;
       hoveredGizmoTool = -1;
@@ -5411,7 +5560,7 @@ export function createStudioWebGLViewport(
       hoveredGizmoTool = hit ? hit.tool : -1;
       hoveredPivot = !hit && hitTestPivot(ev.clientX, ev.clientY);
     }
-    if (hoveredGizmoIdx !== prevHover || hoveredGizmoTool !== prevHoverTool || hoveredPivot !== prevPivot || hoveredViewFace !== prevViewFace) {
+    if (hoveredGizmoIdx !== prevHover || hoveredGizmoTool !== prevHoverTool || hoveredPivot !== prevPivot || (hoveredViewTarget?.label ?? null) !== prevViewLabel) {
       markDirty();
       repaint?.();
     }
@@ -5428,7 +5577,8 @@ export function createStudioWebGLViewport(
       if (!drag.dragged) {
         snapCameraToDir(drag.downTarget.dir);
       }
-      hoveredViewFace = hitTestViewSelector(ev.clientX, ev.clientY);
+      hoveredViewTarget = hitTestViewSelectorTarget(ev.clientX, ev.clientY);
+      hoveredViewFace = hoveredViewTarget ? hoveredViewTarget.face : null;
       canvas.style.cursor = resolveHoverCursor(ev.clientX, ev.clientY);
       markDirty();
       repaint?.();
@@ -5436,20 +5586,21 @@ export function createStudioWebGLViewport(
     }
     if (orbitDragging && (ev.button === 1 || ev.button === 2)) {
       orbitDragging = false;
+      const capId = orbitPointerId ?? ev.pointerId;
+      orbitPointerId = null;
+      try { canvas.releasePointerCapture(capId); } catch {}
       if (ev.button === 2) {
         const shouldOpenContextMenu =
           rightMouseDown &&
           !rightMouseDragged &&
           heldNavKeys.size === 0 &&
-          rightMouseDownAt > 0 &&
-          Date.now() - rightMouseDownAt < 350 &&
           Boolean(callbacks.onContextMenu) &&
           lastState?.screen === 1;
         rightMouseDown = false;
         rightMouseDownAt = 0;
         rightMouseDragged = false;
         if (shouldOpenContextMenu) {
-          const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, false);
+          const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, true, true);
           callbacks.onContextMenu?.({
             x: ev.clientX,
             y: ev.clientY,
@@ -5511,11 +5662,19 @@ export function createStudioWebGLViewport(
     }
     if (renderOpts.lockModeActive) {
       const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, true);
-      if (hitPart) callbacks.onToggleLock?.(hitPart.id);
+      if (hitPart) {
+        const topModelId = !ev.altKey ? findTopModelOrToolAncestor(lastState, hitPart.id) : null;
+        callbacks.onToggleLock?.(topModelId ?? hitPart.id);
+      }
       return;
     }
     if (terrainBrush?.active) return;
-    const hitPart = pickPartAtScreen(ev.clientX, ev.clientY, false);
+    const hitAny = pickPartAtScreen(ev.clientX, ev.clientY, true);
+    if (hitAny && renderOpts.lockedPartIds.has(hitAny.id)) {
+      // Do not clear the existing selection when clicking a locked part in viewport.
+      return;
+    }
+    const hitPart = hitAny;
     // Real Studio SelectDragger: clicking a part inside a Model/Tool selects the top Model/Tool unless Alt is held.
     let selectId = hitPart ? hitPart.id : 0;
     if (hitPart && !ev.altKey) {
@@ -5537,10 +5696,17 @@ export function createStudioWebGLViewport(
 
   const abortActiveDrags = () => {
     orbitDragging = false;
+    if (orbitPointerId !== null) {
+      try { canvas.releasePointerCapture(orbitPointerId); } catch {}
+      orbitPointerId = null;
+    }
     rightMouseDown = false;
     rightMouseDownAt = 0;
     rightMouseDragged = false;
-    viewSelectorDrag = null;
+    if (viewSelectorDrag) {
+      try { canvas.releasePointerCapture(viewSelectorDrag.pointerId); } catch {}
+      viewSelectorDrag = null;
+    }
     terrainBrushPainting = false;
     terrainFlattenTargetY = undefined;
     heldNavKeys.clear();
@@ -5564,9 +5730,23 @@ export function createStudioWebGLViewport(
     const active = document.activeElement as HTMLElement | null;
     if (active) {
       const tag = active.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'IFRAME') {
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        tag === 'IFRAME' ||
+        active.isContentEditable ||
+        Boolean(active.closest?.('[contenteditable="true"], [contenteditable=""]'))
+      ) {
         return;
       }
+    }
+    if (
+      document.querySelector(
+        '.st-ctx-menu:not([hidden]), .st-ctxmenu:not([hidden]), .st-dropdown:not([hidden]), .st-modal:not([hidden]), [role="menu"]:not([hidden]), [role="dialog"]:not([hidden])',
+      )
+    ) {
+      return;
     }
     const k = ev.key.toLowerCase();
     if (NAV_KEYS.has(k)) {
@@ -6405,13 +6585,13 @@ export function createStudioWebGLViewport(
     if (renderOpts.wireframe) {
       gl.useProgram(lineProg);
       gl.uniformMatrix4fv(uLine.vp, false, lastVP);
-      gl.uniform4f(uLine.color, 0.86, 0.94, 1.0, 0.92);
-      gl.bindVertexArray(wireBoxMesh.vao);
+      gl.uniform4f(uLine.color, 0.15, 0.95, 0.45, 0.95);
+      gl.bindVertexArray(wireBoxTriMesh.vao);
       for (const p of renderList) {
         const rot = partRotations.get(p.id) || [0, 0, 0];
-        const wm = mat4FromTRSEuler(p.x, p.y, p.z, rot[0], rot[1], rot[2], p.sx + 0.02, p.sy + 0.02, p.sz + 0.02);
+        const wm = mat4FromTRSEuler(p.x, p.y, p.z, rot[0], rot[1], rot[2], p.sx + 0.03, p.sy + 0.03, p.sz + 0.03);
         gl.uniformMatrix4fv(uLine.model, false, wm);
-        gl.drawArrays(wireBoxMesh.mode, 0, wireBoxMesh.count);
+        gl.drawArrays(wireBoxTriMesh.mode, 0, wireBoxTriMesh.count);
         draws++;
       }
     }
@@ -6838,7 +7018,7 @@ export function createStudioWebGLViewport(
         drawGizmoPass(tool === 2 ? 0.25 : 0.45);
 
         // Subtle local-space indicator tripod at part corner when localSpace is enabled
-        if (renderOpts.localSpace && selPartsForOutline.length === 1) {
+        if (renderOpts.localSpace && isLocalGizmo) {
           const tripLen = 0.9 * hScale;
           const cornerLocal: Vec3 = { x: -half[0] - 0.15 * hScale, y: -half[1] - 0.15 * hScale, z: -half[2] - 0.15 * hScale };
           const corner = add3(center, isLocalGizmo ? rotateVecByEuler(cornerLocal, gizmoRot[0], gizmoRot[1], gizmoRot[2]) : cornerLocal);
@@ -7083,7 +7263,7 @@ export function createStudioWebGLViewport(
       const vx = Math.max(0, w - vsPadXPx - vsSizePx);
       const vy = Math.max(0, h - vsPadYPx - vsSizePx);
 
-      const vsEye = scale3(basis.forward, -2.9);
+      const vsEye = scale3(basis.forward, -3.35);
       const vsView = mat4LookAt(vsEye, { x: 0, y: 0, z: 0 }, basis.up);
       const vsProj = mat4Perspective(0.68, 1.0, 0.5, 10.0);
       const vsVP = mat4Multiply(vsProj, vsView);
@@ -7102,6 +7282,7 @@ export function createStudioWebGLViewport(
       const isDark = st.theme === 'dark';
       const faceTexSet = isDark ? viewSelFaceTexDark : viewSelFaceTexLight;
       const faceHoverTexSet = isDark ? viewSelFaceTexDarkHover : viewSelFaceTexLightHover;
+      const hdp = hoveredViewTarget?.dirParts;
       gl.useProgram(partProg);
       gl.uniformMatrix4fv(uPart.vp, false, vsVP);
       gl.uniformMatrix4fv(uPart.model, false, mat4Identity());
@@ -7115,7 +7296,15 @@ export function createStudioWebGLViewport(
       gl.uniform1i(uPart.meshTex, 2);
       for (let i = 0; i < VIEW_SEL_FACES.length; i++) {
         const f = VIEW_SEL_FACES[i];
-        const hovered = hoveredViewFace === f.face;
+        const hovered = Boolean(
+          hdp &&
+            ((f.face === 'right' && hdp[0] > 0) ||
+              (f.face === 'left' && hdp[0] < 0) ||
+              (f.face === 'top' && hdp[1] > 0) ||
+              (f.face === 'bottom' && hdp[1] < 0) ||
+              (f.face === 'front' && hdp[2] > 0) ||
+              (f.face === 'back' && hdp[2] < 0)),
+        );
         gl.bindTexture(gl.TEXTURE_2D, hovered ? faceHoverTexSet[i] : faceTexSet[i]);
         const m = viewSelMeshes[i];
         gl.bindVertexArray(m.vao);
@@ -7135,6 +7324,44 @@ export function createStudioWebGLViewport(
       gl.bindVertexArray(wireBoxMesh.vao);
       gl.drawArrays(wireBoxMesh.mode, 0, wireBoxMesh.count);
       draws++;
+
+      // X/Y/Z axis triad lines and arrowhead cones anchored at the (-0.52, -0.52, -0.52) corner
+      const triadOrigin: Vec3 = { x: -0.52, y: -0.52, z: -0.52 };
+      const triadLen = 0.58;
+      const triadAxes: Array<{ dir: Vec3; up: Vec3; col: [number, number, number] }> = [
+        { dir: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 }, col: [0.95, 0.22, 0.22] },
+        { dir: { x: 0, y: 1, z: 0 }, up: { x: 0, y: 0, z: 1 }, col: [0.22, 0.85, 0.28] },
+        { dir: { x: 0, y: 0, z: 1 }, up: { x: 0, y: 1, z: 0 }, col: [0.24, 0.5, 0.98] },
+      ];
+      gl.bindVertexArray(localCrossVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, localCrossVbo);
+      for (const ax of triadAxes) {
+        localCrossBuf[0] = triadOrigin.x;
+        localCrossBuf[1] = triadOrigin.y;
+        localCrossBuf[2] = triadOrigin.z;
+        localCrossBuf[3] = triadOrigin.x + ax.dir.x * triadLen;
+        localCrossBuf[4] = triadOrigin.y + ax.dir.y * triadLen;
+        localCrossBuf[5] = triadOrigin.z + ax.dir.z * triadLen;
+        gl.uniform4f(uLine.color, ax.col[0], ax.col[1], ax.col[2], 1.0);
+        gl.bufferData(gl.ARRAY_BUFFER, localCrossBuf, gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.LINES, 0, 2);
+        draws++;
+      }
+      gl.useProgram(partProg);
+      gl.uniformMatrix4fv(uPart.vp, false, vsVP);
+      gl.uniform1i(uPart.useTex, 0);
+      gl.uniform1i(uPart.unlit, 1);
+      gl.uniform1f(uPart.alpha, 1.0);
+      gl.bindVertexArray(coneMesh.vao);
+      for (const ax of triadAxes) {
+        const right = norm3(cross3(ax.dir, ax.up));
+        const fixedUp = cross3(right, ax.dir);
+        const coneStart = add3(triadOrigin, scale3(ax.dir, triadLen));
+        gl.uniformMatrix4fv(uPart.model, false, mat4FromBasis(coneStart, right, fixedUp, ax.dir, 0.06, 0.16));
+        gl.uniform3f(uPart.color, ax.col[0], ax.col[1], ax.col[2]);
+        gl.drawArrays(coneMesh.mode, 0, coneMesh.count);
+        draws++;
+      }
 
       gl.disable(gl.SCISSOR_TEST);
       gl.viewport(0, 0, w, h);
@@ -7293,13 +7520,25 @@ export function createStudioWebGLViewport(
     getLightingState: () => lastLightingFx,
     hitTestViewSelector,
     snapCameraToFace,
+    toggleLocalSpace: () => {
+      const next = !renderOpts.localSpace;
+      renderOpts.localSpace = next;
+      callbacks.onLocalSpaceChange?.(next);
+      markDirty();
+      repaint?.();
+      return next;
+    },
     setRenderOptions: (partial: Partial<ViewportRenderOptions>) => {
+      const prevLocalSpace = renderOpts.localSpace;
       Object.assign(renderOpts, partial);
       if (partial.lockedPartIds !== undefined) {
         renderOpts.lockedPartIds = new Set(partial.lockedPartIds);
       }
       if (partial.pivotEditMode === false) {
         hoveredPivot = false;
+      }
+      if (partial.localSpace !== undefined && renderOpts.localSpace !== prevLocalSpace) {
+        callbacks.onLocalSpaceChange?.(renderOpts.localSpace);
       }
       markDirty();
       repaint?.();

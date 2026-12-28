@@ -1799,18 +1799,6 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
           }
         }
 
-        if (!actions.querySelector('.st-wm-pin-btn')) {
-          const pinBtn = document.createElement('button');
-          pinBtn.type = 'button';
-          pinBtn.className = 'st-wm-pin-btn';
-          updatePinButton(pinBtn, Boolean(ensurePanelState(panelId).autoHide));
-          pinBtn.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            togglePanelAutoHide(panelId);
-          });
-          actions.appendChild(pinBtn);
-        }
-
         if (!actions.querySelector('.st-wm-collapse-btn')) {
           const collapseBtn = document.createElement('button');
           collapseBtn.type = 'button';
@@ -1823,6 +1811,18 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
             setPanelCollapsed(panelId, !st.collapsed);
           });
           actions.appendChild(collapseBtn);
+        }
+
+        if (!actions.querySelector('.st-wm-pin-btn')) {
+          const pinBtn = document.createElement('button');
+          pinBtn.type = 'button';
+          pinBtn.className = 'st-wm-pin-btn';
+          updatePinButton(pinBtn, Boolean(ensurePanelState(panelId).autoHide));
+          pinBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            togglePanelAutoHide(panelId);
+          });
+          actions.appendChild(pinBtn);
         }
 
         if (closeBtn && closeBtn.parentElement !== actions) {

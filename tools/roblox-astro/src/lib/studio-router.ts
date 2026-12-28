@@ -797,7 +797,7 @@ function showPlaceErrorBanner(rawId: string, onBackToStart: () => void): void {
   banner.style.cssText =
     'position:fixed;top:44px;left:50%;transform:translateX(-50%);z-index:9500;' +
     'background:#fff3f3;color:#8a1f1f;border:1px solid #d98282;border-radius:4px;' +
-    'padding:10px 14px;font-family:var(--st-font,Segoe UI,sans-serif);font-size:12px;' +
+    'padding:10px 14px;font-family:var(--st-font,Builder Sans,Source Sans Pro,Segoe UI,sans-serif);font-size:12px;' +
     'display:flex;align-items:center;gap:12px;box-shadow:0 4px 16px rgba(0,0,0,0.18);';
   const msg = document.createElement('span');
   msg.textContent = `Unknown Studio place "${rawId}". Choose a template or game from the Start Page.`;
