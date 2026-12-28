@@ -234,6 +234,9 @@ typedef struct RbxUiState {
 	uint32_t undo_count;
 	uint32_t redo_head;
 	uint32_t redo_count;
+	/* Compound operations like Group and Ungroup emit multiple mutating events; batching collapses them into one undo snapshot. */
+	uint32_t undo_batch_depth;
+	uint32_t undo_batch_pushed;
 
 	char studio_settings[UI_STUDIO_SETTINGS_COUNT][UI_SETTING_VAL_LEN];
 	uint8_t beta_features[UI_BETA_FEATURES_COUNT];
@@ -901,9 +904,19 @@ static void ui_undo_clear(void) {
 	g_ui.undo_count = 0u;
 	g_ui.redo_head = 0u;
 	g_ui.redo_count = 0u;
+	g_ui.undo_batch_depth = 0u;
+	g_ui.undo_batch_pushed = 0u;
 }
 
 static void ui_push_undo(void) {
+	/* Prevent compound operations (insert plus reparent loops) from pushing multiple undo entries for a single user action. */
+	if (g_ui.undo_batch_depth > 0u) {
+		if (g_ui.undo_batch_pushed) {
+			g_ui.dirty = 1u;
+			return;
+		}
+		g_ui.undo_batch_pushed = 1u;
+	}
 	uint32_t slot = (g_ui.undo_head + g_ui.undo_count) % UI_UNDO_CAP;
 	if (g_ui.undo_count == UI_UNDO_CAP) {
 		slot = g_ui.undo_head;
@@ -2115,6 +2128,23 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 	case 27u: { /* append message to Output panel */
 		if (arg && arg[0] != '\0') {
 			ui_log(arg);
+		}
+		return 1u;
+	}
+
+	case 28u: { /* undo batch transaction: id=1 begin, id=0 end; prevents 1+N undo steps on compound actions */
+		if (id == 1u) {
+			if (g_ui.undo_batch_depth == 0u) {
+				g_ui.undo_batch_pushed = 0u;
+			}
+			g_ui.undo_batch_depth++;
+		} else if (id == 0u) {
+			if (g_ui.undo_batch_depth > 0u) {
+				g_ui.undo_batch_depth--;
+				if (g_ui.undo_batch_depth == 0u) {
+					g_ui.undo_batch_pushed = 0u;
+				}
+			}
 		}
 		return 1u;
 	}

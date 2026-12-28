@@ -8208,8 +8208,8 @@ export function bootStudioWasmUi(): void {
         { label: 'Paste', shortcut: 'Ctrl+V', run: () => dispatchEvent(9, 1) },
         { label: 'Duplicate', shortcut: 'Ctrl+D', run: () => dispatchEvent(9, 27) },
         { label: 'Delete', shortcut: 'Del', run: () => deleteSelectedItems() },
-        { label: 'Group', shortcut: 'Ctrl+G', sep: true, run: () => dispatchEvent(9, 5) },
-        { label: 'Ungroup', shortcut: 'Ctrl+U', run: () => dispatchEvent(9, 5) },
+        { label: 'Group', shortcut: 'Ctrl+G', sep: true, run: () => { if (!playMode) groupExplorerIds(getDraggableTargetIds()); } },
+        { label: 'Ungroup', shortcut: 'Ctrl+U', run: () => { if (!playMode) ungroupExplorerIds(getDraggableTargetIds()); } },
         { label: 'Lock', shortcut: 'Alt+L', run: () => { lockModeActive = !lockModeActive; if (state) renderRibbon(state); } },
         { label: 'Unlock All', run: () => { lockedPartIds.clear(); lockModeActive = false; if (state) renderRibbon(state); setStatus('Unlocked all parts'); } },
         { label: 'Anchor', shortcut: 'Alt+A', run: () => { if (state && state.selectedId >= 100) dispatchEvent(19, state.selectedId, 'anchored=1'); } },
@@ -16791,71 +16791,83 @@ export function bootStudioWasmUi(): void {
   }
 
   function groupExplorerIds(ids: number[], className: 'Model' | 'Folder' = 'Model'): void {
-    const valid = ids.filter((id) => id >= 100);
-    if (!valid.length || !state) return;
-    const firstNode = (state.explorer || []).find((n) => n.id === valid[0]);
-    const targetParent = firstNode?.parentId || 1;
-    const beforeExp = new Set((state.explorer || []).map((n) => n.id));
-    dispatchEvent(24, targetParent, className);
-    state = syncState() || state;
-    const createdModel = (state?.explorer || []).find((n) => !beforeExp.has(n.id));
-    const modelId =
-      createdModel?.id ||
-      (state?.selectedId && state.selectedId >= 100 && !valid.includes(state.selectedId)
-        ? state.selectedId
-        : 0);
-    if (modelId >= 100) {
-      expandedNodes.add(targetParent);
-      expandedNodes.add(modelId);
-      for (const sid of valid) {
-        if (sid !== modelId) dispatchEvent(19, sid, `parent=${modelId}`);
-      }
-      selectedIds.clear();
-      selectedIds.add(modelId);
-      dispatchEvent(10, modelId);
+    /* Bracket compound insert+reparent mutations so Undo reverts the whole Group in one step. */
+    exp?.rbx_studio_wasm_ui_event(28, 1, 0);
+    try {
+      const valid = ids.filter((id) => id >= 100);
+      if (!valid.length || !state) return;
+      const firstNode = (state.explorer || []).find((n) => n.id === valid[0]);
+      const targetParent = firstNode?.parentId || 1;
+      const beforeExp = new Set((state.explorer || []).map((n) => n.id));
+      dispatchEvent(24, targetParent, className);
       state = syncState() || state;
+      const createdModel = (state?.explorer || []).find((n) => !beforeExp.has(n.id));
+      const modelId =
+        createdModel?.id ||
+        (state?.selectedId && state.selectedId >= 100 && !valid.includes(state.selectedId)
+          ? state.selectedId
+          : 0);
+      if (modelId >= 100) {
+        expandedNodes.add(targetParent);
+        expandedNodes.add(modelId);
+        for (const sid of valid) {
+          if (sid !== modelId) dispatchEvent(19, sid, `parent=${modelId}`);
+        }
+        selectedIds.clear();
+        selectedIds.add(modelId);
+        dispatchEvent(10, modelId);
+        state = syncState() || state;
+        if (state) {
+          renderExplorer(state);
+          renderProperties(state);
+        }
+        glViewport.markDirty();
+        viewportDirty = true;
+      }
+    } finally {
+      exp?.rbx_studio_wasm_ui_event(28, 0, 0);
+    }
+  }
+
+  function ungroupExplorerIds(ids: number[]): void {
+    /* Bracket compound reparent+delete mutations so Undo reverts the whole Ungroup in one step. */
+    exp?.rbx_studio_wasm_ui_event(28, 1, 0);
+    try {
+      if (!state) return;
+      const valid = ids.filter((id) => id >= 100);
+      const modelIds = valid.filter((id) => {
+        const cls = (state?.explorer || []).find((n) => n.id === id)?.className;
+        return cls === 'Model' || cls === 'Folder';
+      });
+      if (!modelIds.length) return;
+      const movedIds: number[] = [];
+      for (const modelId of modelIds) {
+        const modelNode = (state?.explorer || []).find((n) => n.id === modelId);
+        const targetParent = modelNode?.parentId || 1;
+        const children = (state?.explorer || []).filter((n) => n.parentId === modelId);
+        for (const ch of children) {
+          dispatchEvent(19, ch.id, `parent=${targetParent}`);
+          movedIds.push(ch.id);
+        }
+        dispatchEvent(10, modelId);
+        dispatchEvent(9, 26, '');
+        selectedIds.delete(modelId);
+      }
+      state = syncState() || state;
+      if (movedIds.length > 0) {
+        selectedIds.clear();
+        for (const mid of movedIds) selectedIds.add(mid);
+        dispatchEvent(10, movedIds[movedIds.length - 1], movedIds.length > 1 ? movedIds.join(',') : '');
+      }
       if (state) {
         renderExplorer(state);
         renderProperties(state);
       }
       glViewport.markDirty();
       viewportDirty = true;
+    } finally {
+      exp?.rbx_studio_wasm_ui_event(28, 0, 0);
     }
-  }
-
-  function ungroupExplorerIds(ids: number[]): void {
-    if (!state) return;
-    const valid = ids.filter((id) => id >= 100);
-    const modelIds = valid.filter((id) => {
-      const cls = (state?.explorer || []).find((n) => n.id === id)?.className;
-      return cls === 'Model' || cls === 'Folder';
-    });
-    if (!modelIds.length) return;
-    const movedIds: number[] = [];
-    for (const modelId of modelIds) {
-      const modelNode = (state?.explorer || []).find((n) => n.id === modelId);
-      const targetParent = modelNode?.parentId || 1;
-      const children = (state?.explorer || []).filter((n) => n.parentId === modelId);
-      for (const ch of children) {
-        dispatchEvent(19, ch.id, `parent=${targetParent}`);
-        movedIds.push(ch.id);
-      }
-      dispatchEvent(10, modelId);
-      dispatchEvent(9, 26, '');
-      selectedIds.delete(modelId);
-    }
-    state = syncState() || state;
-    if (movedIds.length > 0) {
-      selectedIds.clear();
-      for (const mid of movedIds) selectedIds.add(mid);
-      dispatchEvent(10, movedIds[movedIds.length - 1], movedIds.length > 1 ? movedIds.join(',') : '');
-    }
-    if (state) {
-      renderExplorer(state);
-      renderProperties(state);
-    }
-    glViewport.markDirty();
-    viewportDirty = true;
   }
 
   function selectChildrenOf(targetId: number): void {
