@@ -105,8 +105,8 @@ const PLUGIN_EDITOR_CSS = `
 .st-pe-toolbar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
+  gap: 4px;
+  padding: 4px 6px;
   min-height: 30px;
   background: var(--st-tabstrip-bg, #2a2a2a);
   border-bottom: 1px solid var(--st-border, #383838);
@@ -147,7 +147,6 @@ const PLUGIN_EDITOR_CSS = `
   font-size: 11px;
   line-height: 1;
   cursor: pointer;
-  white-space: nowrap;
 }
 
 .st-pe-btn:hover {
@@ -188,6 +187,25 @@ const PLUGIN_EDITOR_CSS = `
   min-width: 140px;
   flex: 1 1 140px;
   max-width: 240px;
+}
+
+.st-pe-toolbar .st-pe-search {
+  min-width: 56px;
+  flex: 1 1 64px;
+  max-width: 180px;
+}
+
+.st-pe-toolbar .st-pe-btn {
+  padding: 0 6px;
+}
+
+.st-pe-toolbar .st-pe-title {
+  margin-right: 2px;
+}
+
+.st-pe-toolbar .st-pe-input {
+  min-width: 72px;
+  flex: 0 1 110px;
 }
 
 .st-pe-badge {

@@ -16217,10 +16217,37 @@ export function bootStudioWasmUi(): void {
     if (!activeModalName || (modalAnchorRect && modalAnchorRect.modalName !== activeModalName)) {
       modalAnchorRect = null;
     }
-    const modalState: StudioUiState =
+    let modalState: StudioUiState =
       activeModalName && st.activeModal !== activeModalName
         ? { ...st, activeModal: activeModalName }
         : st;
+    if (activeModalName === 'studio_settings') {
+      const liveOverrides: Record<string, boolean> = {
+        showOutputTimestamps: outputShowTimestamp,
+        darkTheme: currentThemeKey() === 'dark',
+        showGrid: showGridActive,
+        collisionCheck: collisionsEnabled,
+        joinSurfaces: joinSurfacesEnabled,
+        showConstraintDetails: constraintDetailsActive,
+      };
+      const rawSettings = modalState.settings;
+      if (Array.isArray(rawSettings)) {
+        const merged = rawSettings.map((item) => {
+          const rec = item as Record<string, unknown>;
+          const k = typeof rec.key === 'string' ? rec.key : '';
+          if (k && Object.prototype.hasOwnProperty.call(liveOverrides, k)) {
+            return { ...rec, value: liveOverrides[k], enabled: liveOverrides[k] };
+          }
+          return item;
+        });
+        modalState = { ...modalState, settings: merged as StudioUiState['settings'] };
+      } else if (rawSettings && typeof rawSettings === 'object') {
+        modalState = {
+          ...modalState,
+          settings: { ...(rawSettings as Record<string, unknown>), ...liveOverrides } as StudioUiState['settings'],
+        };
+      }
+    }
     if (!renderPluginModalIfMatched(activeModalName, modalState)) {
       renderStudioModal(modalLayer, modalState, dispatchEvent, {
         wasmBytes: wasmByteLength,
