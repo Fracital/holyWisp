@@ -3231,7 +3231,7 @@ export function renderContextMenu(
       ]
     : [
         { label: 'Insert Part Here', icon: '/studio-icons/ribbon_part_block_16.png', action: () => dispatchEvent(24, 0, 'Part') },
-        { label: 'Paste', shortcut: 'Ctrl+V', icon: '/studio-icons/ribbon_paste_16.png', action: () => (opts?.onPaste ? opts.onPaste() : dispatchEvent(9, 1, '')) },
+        { label: 'Paste', shortcut: 'Ctrl+V', icon: '/studio-icons/ribbon_paste_16.png', action: () => (opts?.onPaste ? opts.onPaste() : dispatchEvent(9, 30, '')) },
         { sep: true },
         { label: 'Focus Camera', shortcut: 'F', icon: '/studio-icons/ctx_zoomto.png', action: () => opts?.onFocusCamera?.() },
         { label: 'Select All', shortcut: 'Ctrl+A', icon: '/studio-icons/ribbon_selectall_16.png', action: () => (opts?.onSelectAll ? opts.onSelectAll() : dispatchEvent(10, 1, '')) },

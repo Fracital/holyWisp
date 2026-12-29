@@ -629,3 +629,182 @@ test('studio_decomp.wasm Studio 0.578 parity: Orientation/Locked/Face/Part0-Part
   assert.ok(!st.explorer.some((n) => n.id === scrId));
   assert.ok(!st.explorer.some((n) => n.id === dupNode.id));
 });
+
+test('studio_decomp.wasm: Game Settings (11 keys), customShortcuts, plugin perms/uninstall, and Copy/Cut/Paste + Undo', async () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const wasmPath = path.resolve(here, '../../../src/studio_decomp/studio_decomp.wasm');
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const exp = instance.exports;
+  const mem = exp.memory;
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  const writeStr = (str) => {
+    const encoded = enc.encode(str);
+    const ptr = exp.rbx_wasm_alloc(encoded.length + 1);
+    const view = new Uint8Array(mem.buffer, ptr, encoded.length + 1);
+    view.set(encoded);
+    view[encoded.length] = 0;
+    return ptr;
+  };
+
+  const readState = () => {
+    const ptr = exp.rbx_studio_wasm_render_ui_json();
+    const buf = new Uint8Array(mem.buffer);
+    let end = ptr;
+    while (end < buf.length && buf[end] !== 0) end++;
+    return JSON.parse(dec.decode(buf.subarray(ptr, end)));
+  };
+
+  const ev = (kind, id = 0, arg = '') => {
+    exp.rbx_wasm_reset_arena();
+    return exp.rbx_studio_wasm_ui_event(kind, id, arg ? writeStr(arg) : 0);
+  };
+
+  exp.rbx_studio_wasm_init();
+  assert.equal(ev(5, 0), 1); // Baseplate
+
+  // 1. All 11 new Game Settings keys round-trip in render_ui_json().gameSettings
+  const gsUpdates = [
+    ['jumpHeight=11.4', 'jumpHeight', 11.4],
+    ['maxSlopeAngle=60', 'maxSlopeAngle', 60],
+    ['useJumpPower=0', 'useJumpPower', false],
+    ['playability=Public', 'playability', 'Public'],
+    ['allowCopying=1', 'allowCopying', true],
+    ['apiAccess=0', 'apiAccess', false],
+    ['thirdPartySales=1', 'thirdPartySales', true],
+    ['thirdPartyTeleports=1', 'thirdPartyTeleports', true],
+    ['httpEnabled=1', 'httpEnabled', true],
+    ['avatarCollision=InnerBox', 'avatarCollision', 'InnerBox'],
+    ['avatarAnimation=PlayerChoice', 'avatarAnimation', 'PlayerChoice'],
+  ];
+  for (const [arg] of gsUpdates) {
+    assert.equal(ev(23, 0, arg), 1, `expected case 23u to accept ${arg}`);
+  }
+  let st = readState();
+  for (const [, field, expected] of gsUpdates) {
+    if (typeof expected === 'number') {
+      assert.ok(
+        Math.abs(st.gameSettings[field] - expected) < 0.01,
+        `expected gameSettings.${field} ~= ${expected}, got ${st.gameSettings[field]}`,
+      );
+    } else {
+      assert.equal(st.gameSettings[field], expected, `expected gameSettings.${field} === ${expected}`);
+    }
+  }
+
+  // 2. shortcut:* overrides + shortcut:reset_all=1 round-trip
+  assert.equal(ev(22, 0, 'shortcut:Copy=Ctrl+Shift+C'), 1);
+  assert.equal(ev(22, 0, 'shortcut:New Place / Start Page=Ctrl+Alt+N'), 1);
+  st = readState();
+  assert.equal(st.customShortcuts['Copy'], 'Ctrl+Shift+C');
+  assert.equal(st.customShortcuts['New Place / Start Page'], 'Ctrl+Alt+N');
+
+  // Update existing override in place
+  assert.equal(ev(22, 0, 'shortcut:Copy=Alt+C'), 1);
+  st = readState();
+  assert.equal(st.customShortcuts['Copy'], 'Alt+C');
+
+  // Reset all clears customShortcuts
+  assert.equal(ev(22, 0, 'shortcut:reset_all=1'), 1);
+  st = readState();
+  assert.deepEqual(st.customShortcuts, {});
+
+  // 3. Plugin permission toggles + uninstall round-trip
+  assert.equal(ev(22, 200, 'builtin_rig:scriptInjection=0'), 1);
+  assert.equal(ev(22, 200, 'builtin_rig:httpRequests=1'), 1);
+  st = readState();
+  let rigPlugin = st.plugins.find((p) => p.id === 'builtin_rig');
+  assert.ok(rigPlugin);
+  assert.equal(rigPlugin.permissions.scriptInjection, false);
+  assert.equal(rigPlugin.permissions.httpRequests, true);
+  assert.equal(rigPlugin.uninstalled, false);
+
+  assert.equal(ev(22, 200, 'builtin_rig:uninstall=1'), 1);
+  st = readState();
+  rigPlugin = st.plugins.find((p) => p.id === 'builtin_rig');
+  assert.ok(rigPlugin);
+  assert.equal(rigPlugin.uninstalled, true);
+  assert.equal(rigPlugin.enabled, false);
+
+  // 4. Copy (9, 1), Cut (9, 2), Paste (9, 30) + Undo end-to-end
+  // Create a Folder container and a customized Part
+  assert.equal(ev(24, 1, 'Folder'), 1);
+  const folderId = readState().selectedId;
+  assert.equal(ev(24, 1, 'Part'), 1);
+  const srcPartId = readState().selectedId;
+  assert.equal(ev(19, srcPartId, 'pos=10, 20, 30'), 1);
+  assert.equal(ev(19, srcPartId, 'orientation=15, 45, 90'), 1);
+  assert.equal(ev(19, srcPartId, 'transparency=0.5'), 1);
+  assert.equal(ev(19, srcPartId, 'locked=1'), 1);
+  assert.equal(ev(18, srcPartId, 'Neon'), 1);
+
+  // Copy selected part, select Folder, Paste into Folder
+  assert.equal(ev(10, srcPartId), 1);
+  assert.equal(ev(9, 1), 1); // Copy
+  assert.equal(ev(10, folderId), 1);
+  assert.equal(ev(9, 30), 1); // Paste into Folder
+  st = readState();
+  const pastedId = st.selectedId;
+  assert.notEqual(pastedId, srcPartId);
+  assert.notEqual(pastedId, folderId);
+  const pastedPart = st.parts.find((p) => p.id === pastedId);
+  assert.ok(pastedPart);
+  assert.equal(pastedPart.parentId, folderId);
+  assert.equal(pastedPart.x, 10);
+  assert.equal(pastedPart.y, 20);
+  assert.equal(pastedPart.z, 30);
+  assert.equal(pastedPart.rx, 15);
+  assert.equal(pastedPart.ry, 45);
+  assert.equal(pastedPart.rz, 90);
+  assert.ok(Math.abs(pastedPart.transparency - 0.5) < 0.01);
+  assert.equal(pastedPart.locked, true);
+  assert.equal(pastedPart.material, 'Neon');
+
+  // Paste while a non-container Part is selected falls back to Workspace (ID_WORKSPACE = 1)
+  assert.equal(ev(9, 30), 1);
+  st = readState();
+  const wsPastedPart = st.parts.find((p) => p.id === st.selectedId);
+  assert.ok(wsPastedPart);
+  assert.equal(wsPastedPart.parentId, 1);
+
+  // Undo removes the Workspace-pasted part in 1 step
+  assert.equal(ev(20, 0), 1);
+  st = readState();
+  assert.ok(!st.parts.some((p) => p.id === wsPastedPart.id));
+  assert.ok(st.parts.some((p) => p.id === pastedId));
+
+  // Cut Folder (with pastedPart child inside) deletes both in 1 undo snapshot
+  assert.equal(ev(10, folderId), 1);
+  assert.equal(ev(9, 2), 1); // Cut
+  st = readState();
+  assert.ok(!st.parts.some((p) => p.id === folderId));
+  assert.ok(!st.parts.some((p) => p.id === pastedId));
+
+  // Undo restores both Folder and child in 1 step
+  assert.equal(ev(20, 0), 1);
+  st = readState();
+  assert.ok(st.parts.some((p) => p.id === folderId));
+  assert.ok(st.parts.some((p) => p.id === pastedId));
+
+  // Paste the cut Folder + child into ReplicatedStorage (id = 8)
+  assert.equal(ev(10, 8), 1);
+  assert.equal(ev(9, 30), 1);
+  st = readState();
+  const pastedFolderId = st.selectedId;
+  const pastedFolder = st.parts.find((p) => p.id === pastedFolderId);
+  assert.ok(pastedFolder);
+  assert.equal(pastedFolder.className, 'Folder');
+  assert.equal(pastedFolder.parentId, 8);
+  const pastedChild = st.parts.find((p) => p.parentId === pastedFolderId);
+  assert.ok(pastedChild);
+  assert.equal(pastedChild.material, 'Neon');
+  assert.equal(pastedChild.locked, true);
+
+  // Undo removes the pasted Folder + child in 1 step
+  assert.equal(ev(20, 0), 1);
+  st = readState();
+  assert.ok(!st.parts.some((p) => p.id === pastedFolderId));
+  assert.ok(!st.parts.some((p) => p.id === pastedChild.id));
+});

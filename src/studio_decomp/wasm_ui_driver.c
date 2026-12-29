@@ -63,9 +63,14 @@ extern int snprintf(char *buf, size_t cap, const char *fmt, ...);
 #define UI_UNDO_CAP              16u
 #define UI_TEMPLATE_COUNT        16u
 #define UI_TAB_COUNT             6u
-#define UI_STUDIO_SETTINGS_COUNT 11u
-#define UI_BETA_FEATURES_COUNT   8u
-#define UI_PLUGIN_COUNT          4u
+#define UI_STUDIO_SETTINGS_COUNT        11u
+#define UI_BETA_FEATURES_COUNT          8u
+#define UI_PLUGIN_COUNT                 4u
+#define UI_MAX_SHORTCUTS                32u
+#define UI_SHORTCUT_ACT_LEN             48u
+#define UI_SHORTCUT_CHORD_LEN           32u
+#define UI_PLUGIN_PERM_SCRIPT_INJECTION 1u
+#define UI_PLUGIN_PERM_HTTP_REQUESTS    2u
 
 /* Explorer root node IDs (parts use IDs >= 100). */
 #define ID_WORKSPACE      1u
@@ -156,16 +161,32 @@ typedef struct RbxPluginDef {
 	uint8_t default_enabled;
 } RbxPluginDef;
 
+typedef struct RbxShortcutOverride {
+	char action[UI_SHORTCUT_ACT_LEN];
+	char chord[UI_SHORTCUT_CHORD_LEN];
+} RbxShortcutOverride;
+
 typedef struct RbxGameSettingsState {
 	char name[UI_GAME_NAME_LEN];
 	char description[UI_GAME_DESC_LEN];
 	char genre[32];
 	char avatar_type[16];
+	char avatar_collision[24];
+	char avatar_animation[24];
+	char playability[24];
 	uint32_t max_players;
 	float gravity;
 	float walk_speed;
 	float jump_power;
+	float jump_height;
+	float max_slope_angle;
+	uint8_t use_jump_power;
 	uint8_t allow_private_servers;
+	uint8_t allow_copying;
+	uint8_t api_access;
+	uint8_t third_party_sales;
+	uint8_t third_party_teleports;
+	uint8_t http_enabled;
 } RbxGameSettingsState;
 
 typedef struct RbxRibbonBtnDef {
@@ -243,12 +264,18 @@ typedef struct RbxUiState {
 	char studio_settings[UI_STUDIO_SETTINGS_COUNT][UI_SETTING_VAL_LEN];
 	uint8_t beta_features[UI_BETA_FEATURES_COUNT];
 	uint8_t plugins_enabled[UI_PLUGIN_COUNT];
+	uint8_t plugins_perms[UI_PLUGIN_COUNT];
+	uint8_t plugins_uninstalled[UI_PLUGIN_COUNT];
+	uint32_t custom_shortcut_count;
+	RbxShortcutOverride custom_shortcuts[UI_MAX_SHORTCUTS];
+	uint32_t clipboard_count;
 	RbxGameSettingsState game_settings;
 } RbxUiState;
 
 static RbxUiState g_ui;
 static RbxSceneSnapshot g_undo_stack[UI_UNDO_CAP];
 static RbxSceneSnapshot g_redo_stack[UI_UNDO_CAP];
+static RbxScenePart g_clipboard_parts[UI_MAX_PARTS];
 static char g_ui_json[UI_JSON_CAP];
 
 /* ---- All 16 official Roblox Studio templates (develop.roblox.com/v1/gametemplates) ---- */
@@ -274,7 +301,7 @@ static const RbxUiTemplate k_templates[UI_TEMPLATE_COUNT] = {
 /* ---- Ribbon tables from RobloxStudioRibbon.xml (0.578) ---- */
 /* HOME (9 groups) */
 static const RbxRibbonBtnDef k_home_clipboard[] = {
-    {"pasteAction", "Paste", "large", 1u, 0u},
+    {"pasteAction", "Paste", "large", 30u, 0u},
     {"copyAction", "Copy", "small", 1u, 0u},
     {"cutAction", "Cut", "small", 2u, 0u},
     {"duplicateSelectionAction", "Duplicate", "small", 27u, 0u},
@@ -1454,16 +1481,31 @@ static void ui_init_defaults(void) {
 	}
 	for (uint32_t i = 0u; i < UI_PLUGIN_COUNT; ++i) {
 		g_ui.plugins_enabled[i] = k_plugins[i].default_enabled;
+		g_ui.plugins_perms[i] = UI_PLUGIN_PERM_SCRIPT_INJECTION;
+		g_ui.plugins_uninstalled[i] = 0u;
 	}
+	g_ui.custom_shortcut_count = 0u;
+	g_ui.clipboard_count = 0u;
 	ui_copy(g_ui.game_settings.name, UI_GAME_NAME_LEN, "Untitled Experience");
 	ui_copy(g_ui.game_settings.description, UI_GAME_DESC_LEN, "");
 	ui_copy(g_ui.game_settings.genre, sizeof(g_ui.game_settings.genre), "All");
 	ui_copy(g_ui.game_settings.avatar_type, sizeof(g_ui.game_settings.avatar_type), "R15");
+	ui_copy(g_ui.game_settings.avatar_collision, sizeof(g_ui.game_settings.avatar_collision), "OuterBox");
+	ui_copy(g_ui.game_settings.avatar_animation, sizeof(g_ui.game_settings.avatar_animation), "Standard");
+	ui_copy(g_ui.game_settings.playability, sizeof(g_ui.game_settings.playability), "Private");
 	g_ui.game_settings.max_players = 50u;
 	g_ui.game_settings.gravity = 196.2f;
 	g_ui.game_settings.walk_speed = 16.0f;
 	g_ui.game_settings.jump_power = 50.0f;
+	g_ui.game_settings.jump_height = 7.2f;
+	g_ui.game_settings.max_slope_angle = 89.0f;
+	g_ui.game_settings.use_jump_power = 1u;
 	g_ui.game_settings.allow_private_servers = 1u;
+	g_ui.game_settings.allow_copying = 0u;
+	g_ui.game_settings.api_access = 1u;
+	g_ui.game_settings.third_party_sales = 0u;
+	g_ui.game_settings.third_party_teleports = 0u;
+	g_ui.game_settings.http_enabled = 0u;
 }
 
 void rbx_ui_driver_init(void) {
@@ -1603,8 +1645,110 @@ static void ui_fmt_vec3(char *buf, size_t cap, float x, float y, float z, int de
 	snprintf(buf, cap, "%s, %s, %s", sx, sy, sz);
 }
 
+static uint32_t ui_is_container_class(const char *cls) {
+	if (!cls) return 0u;
+	return (strcmp(cls, "Model") == 0 || strcmp(cls, "Folder") == 0 || strcmp(cls, "Tool") == 0 ||
+	        strcmp(cls, "Accessory") == 0 || strcmp(cls, "ScreenGui") == 0 || strcmp(cls, "BillboardGui") == 0 ||
+	        strcmp(cls, "SurfaceGui") == 0 || strcmp(cls, "Frame") == 0 || strcmp(cls, "ScrollingFrame") == 0 ||
+	        strcmp(cls, "Configuration") == 0 || strcmp(cls, "Actor") == 0 || strcmp(cls, "Team") == 0 ||
+	        strcmp(cls, "WorldModel") == 0)
+	           ? 1u
+	           : 0u;
+}
+
+static uint32_t ui_mark_selected_hierarchy(uint8_t *mark) {
+	uint32_t any_marked = 0u;
+	for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+		mark[i] = 0u;
+	}
+	if (g_ui.selected_id_count > 0u && g_ui.selected_ids[0] == g_ui.selected_id) {
+		for (uint32_t s = 0u; s < g_ui.selected_id_count; ++s) {
+			uint32_t sid = g_ui.selected_ids[s];
+			if (sid < ID_PART_BASE) continue;
+			for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+				if (g_ui.parts[i].id == sid) {
+					mark[i] = 1u;
+					any_marked = 1u;
+					break;
+				}
+			}
+		}
+	} else if (g_ui.selected_id >= ID_PART_BASE) {
+		for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+			if (g_ui.parts[i].id == g_ui.selected_id) {
+				mark[i] = 1u;
+				any_marked = 1u;
+				break;
+			}
+		}
+	}
+	if (!any_marked) {
+		return 0u;
+	}
+	/* Propagate down the hierarchy so children of selected Models/Folders are included. */
+	uint32_t changed = 1u;
+	while (changed) {
+		changed = 0u;
+		for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+			if (mark[i] || g_ui.parts[i].parent_id < ID_PART_BASE) continue;
+			uint32_t pid = g_ui.parts[i].parent_id;
+			for (uint32_t j = 0u; j < g_ui.part_count; ++j) {
+				if (mark[j] && g_ui.parts[j].id == pid) {
+					mark[i] = 1u;
+					changed = 1u;
+					break;
+				}
+			}
+		}
+	}
+	return 1u;
+}
+
 static uint32_t ui_handle_verb(uint32_t id) {
 	switch (id) {
+	case 1u: { /* Copy selected part(s) and their descendants to clipboard */
+		(void)rbx_studio_wasm_dispatch_verb(1u);
+		static uint8_t copy_mark[UI_MAX_PARTS];
+		if (!ui_mark_selected_hierarchy(copy_mark)) {
+			return 0u;
+		}
+		uint32_t count = 0u;
+		for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+			if (copy_mark[i] && count < UI_MAX_PARTS) {
+				g_clipboard_parts[count++] = g_ui.parts[i];
+			}
+		}
+		g_ui.clipboard_count = count;
+		return count > 0u ? 1u : 0u;
+	}
+	case 2u: { /* Cut selected part(s) and their descendants (1 undo snapshot) */
+		(void)rbx_studio_wasm_dispatch_verb(2u);
+		static uint8_t cut_mark[UI_MAX_PARTS];
+		if (!ui_mark_selected_hierarchy(cut_mark)) {
+			return 0u;
+		}
+		uint32_t count = 0u;
+		for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+			if (cut_mark[i] && count < UI_MAX_PARTS) {
+				g_clipboard_parts[count++] = g_ui.parts[i];
+			}
+		}
+		g_ui.clipboard_count = count;
+		ui_push_undo();
+		uint32_t write_idx = 0u;
+		for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+			if (!cut_mark[i]) {
+				if (write_idx != i) {
+					g_ui.parts[write_idx] = g_ui.parts[i];
+				}
+				write_idx++;
+			}
+		}
+		g_ui.part_count = write_idx;
+		ui_set_selected_single((g_ui.part_count > 0u) ? g_ui.parts[g_ui.part_count - 1u].id : ID_WORKSPACE);
+		ui_sync_counts();
+		return 1u;
+	}
 	case 3u: { /* Insert Part */
 		(void)rbx_studio_wasm_dispatch_verb(3u);
 		ui_push_undo();
@@ -1747,6 +1891,62 @@ static uint32_t ui_handle_verb(uint32_t id) {
 		return ui_do_undo();
 	case 29u: /* Redo */
 		return ui_do_redo();
+	case 30u: { /* Paste clipboard parts into selected container (or ID_WORKSPACE) in 1 undo snapshot */
+		if (g_ui.clipboard_count == 0u || g_ui.part_count >= UI_MAX_PARTS) {
+			return 0u;
+		}
+		uint32_t target_parent = ID_WORKSPACE;
+		if (g_ui.selected_id > 0u && g_ui.selected_id < ID_PART_BASE) {
+			if (ui_find_service(g_ui.selected_id)) {
+				target_parent = g_ui.selected_id;
+			}
+		} else if (g_ui.selected_id >= ID_PART_BASE) {
+			RbxScenePart *sel = ui_find_part(g_ui.selected_id);
+			if (sel && ui_is_container_class(sel->class_name)) {
+				target_parent = sel->id;
+			}
+		}
+		uint32_t to_paste = g_ui.clipboard_count;
+		if (g_ui.part_count + to_paste > UI_MAX_PARTS) {
+			to_paste = UI_MAX_PARTS - g_ui.part_count;
+		}
+		if (to_paste == 0u) {
+			return 0u;
+		}
+		ui_push_undo();
+		static uint32_t new_ids[UI_MAX_PARTS];
+		static uint8_t is_root[UI_MAX_PARTS];
+		for (uint32_t i = 0u; i < to_paste; ++i) {
+			new_ids[i] = g_ui.next_part_id++;
+			is_root[i] = 1u;
+		}
+		for (uint32_t i = 0u; i < to_paste; ++i) {
+			RbxScenePart copy = g_clipboard_parts[i];
+			copy.id = new_ids[i];
+			uint32_t remapped_parent = target_parent;
+			for (uint32_t j = 0u; j < to_paste; ++j) {
+				if (g_clipboard_parts[j].id == g_clipboard_parts[i].parent_id) {
+					remapped_parent = new_ids[j];
+					is_root[i] = 0u;
+					break;
+				}
+			}
+			copy.parent_id = remapped_parent;
+			g_ui.parts[g_ui.part_count++] = copy;
+		}
+		g_ui.selected_id_count = 0u;
+		for (uint32_t i = 0u; i < to_paste; ++i) {
+			if (is_root[i] && g_ui.selected_id_count < UI_MAX_PARTS) {
+				g_ui.selected_ids[g_ui.selected_id_count++] = new_ids[i];
+			}
+		}
+		if (g_ui.selected_id_count == 0u) {
+			g_ui.selected_ids[g_ui.selected_id_count++] = new_ids[0];
+		}
+		g_ui.selected_id = g_ui.selected_ids[0];
+		ui_sync_counts();
+		return 1u;
+	}
 	default:
 		if (id >= 1u && id <= 10u) {
 			return rbx_studio_wasm_dispatch_verb(id);
@@ -2186,11 +2386,78 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 	case 21u: /* redo */
 		return ui_do_redo();
 
-	case 22u: { /* toggle Studio Setting / Beta Feature / Plugin */
+	case 22u: { /* toggle Studio Setting / Beta Feature / Plugin / Shortcut */
 		if (arg && arg[0] != '\0') {
-			char key[48];
+			char key[80];
 			const char *val = NULL;
 			if (ui_split_kv(arg, key, sizeof(key), &val)) {
+				/* Custom shortcuts: shortcut:<action>=<chord> or shortcut:reset_all=1 */
+				if (key[0] == 's' && key[1] == 'h' && key[2] == 'o' && key[3] == 'r' && key[4] == 't' &&
+				    key[5] == 'c' && key[6] == 'u' && key[7] == 't' && key[8] == ':') {
+					const char *action = key + 9;
+					if (strcmp(action, "reset_all") == 0) {
+						g_ui.custom_shortcut_count = 0u;
+						return 1u;
+					}
+					if (action[0] == '\0') return 0u;
+					for (uint32_t i = 0u; i < g_ui.custom_shortcut_count; ++i) {
+						if (strcmp(g_ui.custom_shortcuts[i].action, action) == 0) {
+							if (val[0] == '\0') {
+								for (uint32_t j = i + 1u; j < g_ui.custom_shortcut_count; ++j) {
+									g_ui.custom_shortcuts[j - 1u] = g_ui.custom_shortcuts[j];
+								}
+								g_ui.custom_shortcut_count--;
+							} else {
+								ui_copy(g_ui.custom_shortcuts[i].chord, UI_SHORTCUT_CHORD_LEN, val);
+							}
+							return 1u;
+						}
+					}
+					if (val[0] == '\0') return 1u;
+					if (g_ui.custom_shortcut_count >= UI_MAX_SHORTCUTS) return 0u;
+					RbxShortcutOverride *sc = &g_ui.custom_shortcuts[g_ui.custom_shortcut_count++];
+					ui_copy(sc->action, UI_SHORTCUT_ACT_LEN, action);
+					ui_copy(sc->chord, UI_SHORTCUT_CHORD_LEN, val);
+					return 1u;
+				}
+				/* Plugin permission or uninstall: <pluginId>:<permKey>=0|1 or <pluginId>:uninstall=1 */
+				const char *colon = key;
+				while (*colon != '\0' && *colon != ':') colon++;
+				if (*colon == ':') {
+					char pid[48];
+					size_t plen = (size_t)(colon - key);
+					if (plen >= sizeof(pid)) plen = sizeof(pid) - 1u;
+					for (size_t k = 0u; k < plen; ++k) pid[k] = key[k];
+					pid[plen] = '\0';
+					const char *sub = colon + 1;
+					for (uint32_t i = 0u; i < UI_PLUGIN_COUNT; ++i) {
+						if (strcmp(pid, k_plugins[i].id) == 0) {
+							uint32_t bv = 0u;
+							if (!ui_parse_bool(val, &bv)) return 0u;
+							if (strcmp(sub, "uninstall") == 0) {
+								g_ui.plugins_uninstalled[i] = (uint8_t)bv;
+								if (bv) g_ui.plugins_enabled[i] = 0u;
+								return 1u;
+							}
+							if (strcmp(sub, "scriptInjection") == 0) {
+								if (bv)
+									g_ui.plugins_perms[i] |= UI_PLUGIN_PERM_SCRIPT_INJECTION;
+								else
+									g_ui.plugins_perms[i] &= (uint8_t)~UI_PLUGIN_PERM_SCRIPT_INJECTION;
+								return 1u;
+							}
+							if (strcmp(sub, "httpRequests") == 0) {
+								if (bv)
+									g_ui.plugins_perms[i] |= UI_PLUGIN_PERM_HTTP_REQUESTS;
+								else
+									g_ui.plugins_perms[i] &= (uint8_t)~UI_PLUGIN_PERM_HTTP_REQUESTS;
+								return 1u;
+							}
+							return 0u;
+						}
+					}
+					return 0u;
+				}
 				for (uint32_t i = 0u; i < UI_STUDIO_SETTINGS_COUNT; ++i) {
 					if (strcmp(key, k_studio_settings[i].key) == 0) {
 						ui_copy(g_ui.studio_settings[i], UI_SETTING_VAL_LEN, val);
@@ -2337,6 +2604,79 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 			uint32_t bv = 0u;
 			if (!ui_parse_bool(val, &bv)) return 0u;
 			g_ui.game_settings.allow_private_servers = (uint8_t)bv;
+			g_ui.dirty = 1u;
+			return 1u;
+		}
+		if (strcmp(key, "jumpHeight") == 0) {
+			float jh = 0.0f;
+			const char *p = val;
+			if (!ui_parse_float(&p, &jh) || jh < 0.0f) return 0u;
+			g_ui.game_settings.jump_height = jh;
+			g_ui.dirty = 1u;
+			return 1u;
+		}
+		if (strcmp(key, "maxSlopeAngle") == 0) {
+			float msa = 0.0f;
+			const char *p = val;
+			if (!ui_parse_float(&p, &msa) || msa < 0.0f) return 0u;
+			g_ui.game_settings.max_slope_angle = msa;
+			g_ui.dirty = 1u;
+			return 1u;
+		}
+		if (strcmp(key, "useJumpPower") == 0) {
+			uint32_t bv = 0u;
+			if (!ui_parse_bool(val, &bv)) return 0u;
+			g_ui.game_settings.use_jump_power = (uint8_t)bv;
+			g_ui.dirty = 1u;
+			return 1u;
+		}
+		if (strcmp(key, "playability") == 0) {
+			ui_copy(g_ui.game_settings.playability, sizeof(g_ui.game_settings.playability), val);
+			g_ui.dirty = 1u;
+			return 1u;
+		}
+		if (strcmp(key, "allowCopying") == 0) {
+			uint32_t bv = 0u;
+			if (!ui_parse_bool(val, &bv)) return 0u;
+			g_ui.game_settings.allow_copying = (uint8_t)bv;
+			g_ui.dirty = 1u;
+			return 1u;
+		}
+		if (strcmp(key, "apiAccess") == 0) {
+			uint32_t bv = 0u;
+			if (!ui_parse_bool(val, &bv)) return 0u;
+			g_ui.game_settings.api_access = (uint8_t)bv;
+			g_ui.dirty = 1u;
+			return 1u;
+		}
+		if (strcmp(key, "thirdPartySales") == 0) {
+			uint32_t bv = 0u;
+			if (!ui_parse_bool(val, &bv)) return 0u;
+			g_ui.game_settings.third_party_sales = (uint8_t)bv;
+			g_ui.dirty = 1u;
+			return 1u;
+		}
+		if (strcmp(key, "thirdPartyTeleports") == 0) {
+			uint32_t bv = 0u;
+			if (!ui_parse_bool(val, &bv)) return 0u;
+			g_ui.game_settings.third_party_teleports = (uint8_t)bv;
+			g_ui.dirty = 1u;
+			return 1u;
+		}
+		if (strcmp(key, "httpEnabled") == 0) {
+			uint32_t bv = 0u;
+			if (!ui_parse_bool(val, &bv)) return 0u;
+			g_ui.game_settings.http_enabled = (uint8_t)bv;
+			g_ui.dirty = 1u;
+			return 1u;
+		}
+		if (strcmp(key, "avatarCollision") == 0) {
+			ui_copy(g_ui.game_settings.avatar_collision, sizeof(g_ui.game_settings.avatar_collision), val);
+			g_ui.dirty = 1u;
+			return 1u;
+		}
+		if (strcmp(key, "avatarAnimation") == 0) {
+			ui_copy(g_ui.game_settings.avatar_animation, sizeof(g_ui.game_settings.avatar_animation), val);
 			g_ui.dirty = 1u;
 			return 1u;
 		}
@@ -2840,6 +3180,12 @@ const char *rbx_studio_wasm_render_ui_json(void) {
 	jb_str(&jb, g_ui.game_settings.genre);
 	jb_raw(&jb, ",\"avatarType\":");
 	jb_str(&jb, g_ui.game_settings.avatar_type);
+	jb_raw(&jb, ",\"avatarCollision\":");
+	jb_str(&jb, g_ui.game_settings.avatar_collision);
+	jb_raw(&jb, ",\"avatarAnimation\":");
+	jb_str(&jb, g_ui.game_settings.avatar_animation);
+	jb_raw(&jb, ",\"playability\":");
+	jb_str(&jb, g_ui.game_settings.playability);
 	jb_raw(&jb, ",\"maxPlayers\":");
 	jb_uint(&jb, g_ui.game_settings.max_players);
 	jb_raw(&jb, ",\"gravity\":");
@@ -2848,8 +3194,34 @@ const char *rbx_studio_wasm_render_ui_json(void) {
 	jb_float(&jb, g_ui.game_settings.walk_speed);
 	jb_raw(&jb, ",\"jumpPower\":");
 	jb_float(&jb, g_ui.game_settings.jump_power);
+	jb_raw(&jb, ",\"jumpHeight\":");
+	jb_float(&jb, g_ui.game_settings.jump_height);
+	jb_raw(&jb, ",\"maxSlopeAngle\":");
+	jb_float(&jb, g_ui.game_settings.max_slope_angle);
+	jb_raw(&jb, ",\"useJumpPower\":");
+	jb_bool(&jb, g_ui.game_settings.use_jump_power);
 	jb_raw(&jb, ",\"allowPrivateServers\":");
 	jb_bool(&jb, g_ui.game_settings.allow_private_servers);
+	jb_raw(&jb, ",\"allowCopying\":");
+	jb_bool(&jb, g_ui.game_settings.allow_copying);
+	jb_raw(&jb, ",\"apiAccess\":");
+	jb_bool(&jb, g_ui.game_settings.api_access);
+	jb_raw(&jb, ",\"thirdPartySales\":");
+	jb_bool(&jb, g_ui.game_settings.third_party_sales);
+	jb_raw(&jb, ",\"thirdPartyTeleports\":");
+	jb_bool(&jb, g_ui.game_settings.third_party_teleports);
+	jb_raw(&jb, ",\"httpEnabled\":");
+	jb_bool(&jb, g_ui.game_settings.http_enabled);
+	jb_char(&jb, '}');
+
+	/* customShortcuts */
+	jb_raw(&jb, ",\"customShortcuts\":{");
+	for (uint32_t i = 0u; i < g_ui.custom_shortcut_count; ++i) {
+		if (i > 0u) jb_char(&jb, ',');
+		jb_str(&jb, g_ui.custom_shortcuts[i].action);
+		jb_char(&jb, ':');
+		jb_str(&jb, g_ui.custom_shortcuts[i].chord);
+	}
 	jb_char(&jb, '}');
 
 	/* betaFeatures */
@@ -2880,7 +3252,13 @@ const char *rbx_studio_wasm_render_ui_json(void) {
 		jb_str(&jb, k_plugins[i].version);
 		jb_raw(&jb, ",\"enabled\":");
 		jb_bool(&jb, g_ui.plugins_enabled[i]);
-		jb_char(&jb, '}');
+		jb_raw(&jb, ",\"uninstalled\":");
+		jb_bool(&jb, g_ui.plugins_uninstalled[i]);
+		jb_raw(&jb, ",\"permissions\":{\"scriptInjection\":");
+		jb_bool(&jb, (g_ui.plugins_perms[i] & UI_PLUGIN_PERM_SCRIPT_INJECTION) != 0u);
+		jb_raw(&jb, ",\"httpRequests\":");
+		jb_bool(&jb, (g_ui.plugins_perms[i] & UI_PLUGIN_PERM_HTTP_REQUESTS) != 0u);
+		jb_raw(&jb, "}}");
 	}
 	jb_char(&jb, ']');
 
