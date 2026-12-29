@@ -22,7 +22,7 @@ const friendTabs = [
   <div id="friends-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px"></div>
 
   <script>
-    import { RccApi, SocialApi, escapeHtml } from '../../lib/api';
+    import { AccountApi, RccApi, SocialApi, escapeHtml } from '../../lib/api';
     import { renderEmptyState } from '../../lib/render';
     import { ensureGuestForPlay } from '../../lib/guest';
 
@@ -110,7 +110,7 @@ const friendTabs = [
                 </div>
               </div>
               <div style="display:flex;gap:6px">
-                ${f.roomId ? `<button type="button" class="rbx-btn rbx-btn-play rbx-btn-sm" data-join-friend="${escapeHtml(f.roomId)}">Join</button>` : ''}
+                ${f.roomId ? `<button type="button" class="rbx-btn rbx-btn-play rbx-btn-sm" data-join-friend="${escapeHtml(f.roomId)}" data-friend-place-id="${f.placeId || 0}" data-friend-location="${escapeHtml(f.lastLocation || '')}" data-friend-name="${escapeHtml(f.displayName || f.name)}">Join</button>` : ''}
                 <button type="button" class="rbx-btn rbx-btn-sm" data-unfriend="${f.id}">Unfriend</button>
               </div>
             </div>`,
@@ -120,9 +120,46 @@ const friendTabs = [
           b.addEventListener('click', async () => {
             const ready = await ensureGuestForPlay();
             if (!ready) return;
+            const targetRoomId = b.dataset.joinFriend || '';
+            if (!targetRoomId) return;
             try {
-              const j = await RccApi.joinRoom(b.dataset.joinFriend || '');
-              window.rbxToast?.(`Joined friend's room ${j.roomId}!`, 'success');
+              const j = await RccApi.joinRoom(targetRoomId);
+              const roomIdStr = String(j.roomId || targetRoomId);
+              const ticketStr = String(j.ticket || '');
+              const placeIdStr = String(j.placeId || b.dataset.friendPlaceId || '1818');
+              const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+              let wsUrl = '';
+              if (j.ws) {
+                if (j.ws.startsWith('ws://') || j.ws.startsWith('wss://')) {
+                  wsUrl = j.ws;
+                } else {
+                  const wsPath = j.ws.includes('ticket=') || !ticketStr
+                    ? j.ws
+                    : `${j.ws}${j.ws.includes('?') ? '&' : '?'}ticket=${encodeURIComponent(ticketStr)}`;
+                  wsUrl = `${proto}//${window.location.host}${wsPath}`;
+                }
+              } else {
+                wsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws${ticketStr ? `?ticket=${encodeURIComponent(ticketStr)}` : ''}`;
+              }
+              const wtRelayUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}${ticketStr ? `&ticket=${encodeURIComponent(ticketStr)}` : ''}`;
+              const expTitle = b.dataset.friendLocation || `Joining ${b.dataset.friendName || 'Friend'}`;
+              const params = new URLSearchParams({
+                placeId: placeIdStr,
+                roomId: roomIdStr,
+                ticket: ticketStr,
+                title: expTitle,
+                wsRelayUrl: wsUrl,
+                wtRelayUrl,
+              });
+              const sess = await AccountApi.getSession().catch(() => null);
+              const signedUserId = sess ? Number(sess.accountId || sess.userId || 0) : 0;
+              if (signedUserId > 0 && sess) {
+                params.set('userId', String(signedUserId));
+                params.set('username', sess.username || 'Guest');
+                params.set('displayName', sess.displayName || sess.username || 'Guest');
+              }
+              window.rbxToast?.(`Joined friend's room ${roomIdStr}!`, 'success');
+              window.location.assign(`/play-frame?${params.toString()}`);
             } catch (err) {
               window.rbxToast?.(err instanceof Error ? err.message : 'Join failed', 'error');
             }

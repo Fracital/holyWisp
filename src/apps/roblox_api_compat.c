@@ -43,6 +43,7 @@
 #define COMPAT_NEXT_USER_BASE      1001
 #define COMPAT_REVIQ_HOST          "fracit.al"
 #define COMPAT_REVIQ_WISP_URL      "wss://holywisp.fracit.al/"
+#define COMPAT_PRESENCE_TTL_SEC    120
 
 // ---- Internal data types ----------------------------------------------------------------------
 
@@ -966,18 +967,19 @@ static void resolve_authenticated_user(compat_state *st, const hw_app_http_req *
 	pthread_rwlock_unlock(&st->lock);
 }
 
-static void format_iso_now(compat_state *st, char *out, size_t out_cap) {
-	time_t sec = 0;
-	if (st && st->wall_sec)
-		sec = (time_t)st->wall_sec(st->clock_ud);
-	else
-		sec = time(NULL);
+static void format_iso_sec(int64_t sec_i64, char *out, size_t out_cap) {
+	time_t sec = (time_t)sec_i64;
 	struct tm tm_utc;
 	if (gmtime_r(&sec, &tm_utc)) {
 		strftime(out, out_cap, "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
 	} else {
 		snprintf(out, out_cap, "2026-01-01T00:00:00Z");
 	}
+}
+
+static void format_iso_now(compat_state *st, char *out, size_t out_cap) {
+	int64_t sec = (st && st->wall_sec) ? st->wall_sec(st->clock_ud) : (int64_t)time(NULL);
+	format_iso_sec(sec, out, out_cap);
 }
 
 // ---- Route path helpers -----------------------------------------------------------------------
@@ -2973,6 +2975,83 @@ static int handle_group_users_v2(const compat_state *st, int64_t gid, const hw_a
 
 // ---- Endpoint handlers: Presence, Thumbnails, Badges, Events, Trades, Chat, Auth --------------
 
+typedef struct compat_presence {
+	int found;
+	int user_presence_type; // 0=Offline, 1=Online, 2=InGame, 3=InStudio
+	int64_t place_id;
+	int64_t root_place_id;
+	int64_t universe_id;
+	char room_id[64];
+	char last_location[128];
+	int64_t updated_at;
+} compat_presence;
+
+static int compat_presence_type_code(const char *status) {
+	if (!status) return 0;
+	if (strcmp(status, "online") == 0) return 1;
+	if (strcmp(status, "in_game") == 0) return 2;
+	if (strcmp(status, "in_studio") == 0) return 3;
+	return 0;
+}
+
+static int compat_lookup_user_presence(compat_state *st, int64_t user_id, compat_presence *out) {
+	memset(out, 0, sizeof(*out));
+	if (!st || !st->pg || user_id <= 0) return 0;
+
+	char uid_s[32];
+	snprintf(uid_s, sizeof(uid_s), "%" PRId64, user_id);
+	const char *params[1] = {uid_s};
+	hw_app_pg_result res;
+	memset(&res, 0, sizeof(res));
+	if (compat_pg_exec(st->pg,
+	                   "SELECT status, place_id, room_id, last_location, updated_at "
+	                   "FROM roblox_presence WHERE account_id = $1::bigint LIMIT 1",
+	                   1, params, &res) != 0) {
+		compat_pg_result_free(&res);
+		return 0;
+	}
+	if (res.row_count < 1 || res.rows[0].col_count < 5) {
+		compat_pg_result_free(&res);
+		return 0;
+	}
+
+	int64_t now = compat_now_sec(st);
+	int64_t cutoff = now - COMPAT_PRESENCE_TTL_SEC;
+	int64_t updated_at = res.rows[0].cols[4] ? strtoll(res.rows[0].cols[4], NULL, 10) : 0;
+	out->found = 1;
+	out->updated_at = updated_at;
+
+	if (updated_at >= cutoff && res.rows[0].cols[0]) {
+		int ptype = compat_presence_type_code(res.rows[0].cols[0]);
+		out->user_presence_type = ptype;
+		int64_t pid = res.rows[0].cols[1] ? strtoll(res.rows[0].cols[1], NULL, 10) : 0;
+		if (pid > 0 && (ptype == 2 || ptype == 3)) {
+			out->place_id = pid;
+			out->root_place_id = pid;
+			out->universe_id = pid;
+		}
+		if (res.rows[0].cols[2] && res.rows[0].cols[2][0] && (ptype == 2 || ptype == 3)) {
+			snprintf(out->room_id, sizeof(out->room_id), "%s", res.rows[0].cols[2]);
+		}
+		if (res.rows[0].cols[3] && res.rows[0].cols[3][0]) {
+			snprintf(out->last_location, sizeof(out->last_location), "%s", res.rows[0].cols[3]);
+		} else if (ptype == 2) {
+			snprintf(out->last_location, sizeof(out->last_location), "Playing");
+		} else if (ptype == 3) {
+			snprintf(out->last_location, sizeof(out->last_location), "Roblox Studio");
+		} else if (ptype == 1) {
+			snprintf(out->last_location, sizeof(out->last_location), "Website");
+		} else {
+			snprintf(out->last_location, sizeof(out->last_location), "Offline");
+		}
+	} else {
+		out->user_presence_type = 0;
+		snprintf(out->last_location, sizeof(out->last_location), "Offline");
+	}
+	compat_pg_result_free(&res);
+	return 1;
+}
+
 static int handle_presence_users(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
 	int64_t ids[COMPAT_MAX_BATCH_IDS];
 	size_t id_count = 0;
@@ -3012,17 +3091,19 @@ static int handle_presence_users(compat_state *st, const hw_app_http_req *req, h
 			if (pi.place_id > 0) {
 				if (buf_printf(&b,
 				               "{\"userPresenceType\":%d,\"lastLocation\":\"%s\",\"placeId\":%" PRId64
-				               ",\"rootPlaceId\":%" PRId64 ",\"gameId\":\"%s\",\"universeId\":%" PRId64
-				               ",\"userId\":%" PRId64 ",\"lastOnline\":\"%s\",\"partyId\":\"%s\"",
-				               ptype, loc, pi.place_id, pi.place_id, pi.room_id, pi.place_id, u.id, ts, pi.id) != 0) {
+				               ",\"rootPlaceId\":%" PRId64 ",\"gameId\":\"%s\",\"roomId\":\"%s\","
+				               "\"universeId\":%" PRId64 ",\"userId\":%" PRId64
+				               ",\"lastOnline\":\"%s\",\"partyId\":\"%s\"",
+				               ptype, loc, pi.place_id, pi.place_id, pi.room_id, pi.room_id, pi.place_id, u.id, ts,
+				               pi.id) != 0) {
 					rc = -1;
 					break;
 				}
 			} else {
 				if (buf_printf(&b,
 				               "{\"userPresenceType\":%d,\"lastLocation\":\"%s\",\"placeId\":null,"
-				               "\"rootPlaceId\":null,\"gameId\":null,\"universeId\":null,\"userId\":%" PRId64
-				               ",\"lastOnline\":\"%s\",\"partyId\":\"%s\"",
+				               "\"rootPlaceId\":null,\"gameId\":null,\"roomId\":null,\"universeId\":null,"
+				               "\"userId\":%" PRId64 ",\"lastOnline\":\"%s\",\"partyId\":\"%s\"",
 				               ptype, loc, u.id, ts, pi.id) != 0) {
 					rc = -1;
 					break;
@@ -3040,11 +3121,46 @@ static int handle_presence_users(compat_state *st, const hw_app_http_req *req, h
 			}
 			continue;
 		}
+
+		compat_presence pr;
+		if (compat_lookup_user_presence(st, u.id, &pr)) {
+			char last_ts[32];
+			if (pr.updated_at > 0)
+				format_iso_sec(pr.updated_at, last_ts, sizeof(last_ts));
+			else
+				snprintf(last_ts, sizeof(last_ts), "%s", ts);
+
+			rc |= buf_printf(&b, "{\"userPresenceType\":%d,\"lastLocation\":", pr.user_presence_type);
+			rc |= buf_json_str_empty(&b, pr.last_location);
+			if (pr.place_id > 0) {
+				rc |= buf_printf(&b, ",\"placeId\":%" PRId64 ",\"rootPlaceId\":%" PRId64, pr.place_id,
+				                 pr.root_place_id);
+			} else {
+				rc |= buf_puts(&b, ",\"placeId\":null,\"rootPlaceId\":null");
+			}
+			if (pr.room_id[0]) {
+				rc |= buf_puts(&b, ",\"gameId\":");
+				rc |= buf_json_str_empty(&b, pr.room_id);
+				rc |= buf_puts(&b, ",\"roomId\":");
+				rc |= buf_json_str_empty(&b, pr.room_id);
+			} else {
+				rc |= buf_puts(&b, ",\"gameId\":null,\"roomId\":null");
+			}
+			if (pr.universe_id > 0) {
+				rc |= buf_printf(&b, ",\"universeId\":%" PRId64, pr.universe_id);
+			} else {
+				rc |= buf_puts(&b, ",\"universeId\":null");
+			}
+			rc |= buf_printf(&b, ",\"userId\":%" PRId64 ",\"lastOnline\":\"%s\"}", u.id, last_ts);
+			if (rc != 0) break;
+			continue;
+		}
+
 		int ptype = u.is_online ? 1 : 0;
 		const char *loc = u.is_online ? "Website" : "Offline";
 		if (buf_printf(&b,
 		               "{\"userPresenceType\":%d,\"lastLocation\":\"%s\",\"placeId\":null,"
-		               "\"rootPlaceId\":null,\"gameId\":null,\"universeId\":null,\"userId\":%" PRId64
+		               "\"rootPlaceId\":null,\"gameId\":null,\"roomId\":null,\"universeId\":null,\"userId\":%" PRId64
 		               ",\"lastOnline\":\"%s\"}",
 		               ptype, loc, u.id, ts) != 0) {
 			rc = -1;
@@ -3057,6 +3173,269 @@ static int handle_presence_users(compat_state *st, const hw_app_http_req *req, h
 		rc = -1;
 	hw_buf_free(&b);
 	return rc;
+}
+
+static int handle_play_with_user(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	int64_t target_uid = 0;
+	if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		if (!json_extract_i64((const char *)req->body, req->body_len, "userIdToFollow", &target_uid) ||
+		    target_uid <= 0) {
+			if (!json_extract_i64((const char *)req->body, req->body_len, "userId", &target_uid) || target_uid <= 0) {
+				(void)json_extract_i64((const char *)req->body, req->body_len, "targetUserId", &target_uid);
+			}
+		}
+	}
+	if (target_uid <= 0) {
+		char qbuf[32] = {0};
+		if (query_get_param(req->query, "userIdToFollow", qbuf, sizeof(qbuf)) ||
+		    query_get_param(req->query, "userId", qbuf, sizeof(qbuf))) {
+			target_uid = strtoll(qbuf, NULL, 10);
+		}
+	}
+	if (target_uid <= 0) {
+		return resp_send_static_json(
+		    resp, 400,
+		    "{\"jobId\":null,\"status\":4,\"statusData\":null,\"joinScriptUrl\":null,"
+		    "\"authenticationUrl\":null,\"authenticationTicket\":null,"
+		    "\"message\":\"Invalid userIdToFollow.\",\"joinScript\":null,\"queuePosition\":0}",
+		    is_head);
+	}
+
+	int64_t place_id = 0;
+	char room_id[64] = {0};
+	hw_roblox_party_info pi;
+	if (hw_roblox_party_get_user_party(target_uid, &pi) && pi.place_id > 0) {
+		place_id = pi.place_id;
+		snprintf(room_id, sizeof(room_id), "%s", pi.room_id);
+	} else {
+		compat_presence pr;
+		if (compat_lookup_user_presence(st, target_uid, &pr) && pr.user_presence_type == 2 && pr.place_id > 0) {
+			place_id = pr.place_id;
+			snprintf(room_id, sizeof(room_id), "%s", pr.room_id);
+		}
+	}
+
+	if (place_id <= 0) {
+		return resp_send_static_json(
+		    resp, 200,
+		    "{\"jobId\":null,\"status\":10,\"statusData\":null,\"joinScriptUrl\":null,"
+		    "\"authenticationUrl\":null,\"authenticationTicket\":null,"
+		    "\"message\":\"User you tried to join has left the game.\",\"joinScript\":null,\"queuePosition\":0}",
+		    is_head);
+	}
+
+	if (!room_id[0]) {
+		pthread_rwlock_rdlock(&g_compat_provider_lock);
+		hw_roblox_compat_rooms_fn rfn = g_rooms_provider;
+		void *rud = g_rooms_provider_ud;
+		pthread_rwlock_unlock(&g_compat_provider_lock);
+		if (rfn) {
+			hw_roblox_compat_room r;
+			if (rfn(rud, place_id, &r, 1) > 0 && r.id[0]) {
+				snprintf(room_id, sizeof(room_id), "%s", r.id);
+			}
+		}
+	}
+	if (!room_id[0]) {
+		snprintf(room_id, sizeof(room_id), "local-room-%" PRId64, place_id);
+	}
+
+	compat_user me;
+	resolve_authenticated_user(st, req, &me);
+
+	const char *origin_host = (req && req->host && req->host[0]) ? req->host : "roblox.int.eli.gift";
+	for (const char *p = origin_host; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+		      c == ':')) {
+			origin_host = "roblox.int.eli.gift";
+			break;
+		}
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	rc |= buf_puts(&b, "{\"jobId\":");
+	rc |= buf_json_str_empty(&b, room_id);
+	rc |= buf_printf(&b,
+	                 ",\"status\":2,\"statusData\":null,\"joinScriptUrl\":null,"
+	                 "\"authenticationUrl\":\"https://%s/\",\"authenticationTicket\":\"local-ticket\","
+	                 "\"message\":\"Success\",\"placeId\":%" PRId64 ",\"roomId\":",
+	                 origin_host, place_id);
+	rc |= buf_json_str_empty(&b, room_id);
+	rc |= buf_printf(&b,
+	                 ",\"joinScript\":{\"ClientPort\":0,\"MachineAddress\":\"91.199.82.174\",\"ServerPort\":443,"
+	                 "\"GameFqdn\":\"%s\",\"UserId\":%" PRId64 ",\"UserName\":",
+	                 origin_host, me.id);
+	rc |= buf_json_str_empty(&b, me.name);
+	rc |= buf_puts(&b, ",\"DisplayName\":");
+	rc |= buf_json_str_empty(&b, me.display_name);
+	rc |= buf_puts(&b, ",\"GameId\":");
+	rc |= buf_json_str_empty(&b, room_id);
+	rc |= buf_printf(&b,
+	                 ",\"PlaceId\":%" PRId64 ",\"UniverseId\":%" PRId64 ",\"FollowUserId\":%" PRId64
+	                 ",\"BaseUrl\":\"https://%s/\",\"SessionId\":",
+	                 place_id, place_id, target_uid, origin_host);
+	rc |= buf_json_str_empty(&b, room_id);
+	rc |= buf_printf(&b, ",\"WebTransportRelayUrl\":\"wss://%s/wt-relay?room=", origin_host);
+	rc |= buf_puts(&b, room_id);
+	rc |= buf_puts(&b, "&ticket=local-ticket\",\"UseWebTransport\":true,\"IsLocalJoin\":true},\"queuePosition\":0}");
+
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return out;
+}
+
+static int handle_join_private_or_reserved_game(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                                int is_head, int is_reserved) {
+	int64_t place_id = 0;
+	char access_code[96] = {0};
+	if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		(void)json_extract_i64((const char *)req->body, req->body_len, "placeId", &place_id);
+		if (!json_extract_str((const char *)req->body, req->body_len, "accessCode", access_code, sizeof(access_code)) ||
+		    !access_code[0]) {
+			if (!json_extract_str((const char *)req->body, req->body_len, "linkCode", access_code,
+			                      sizeof(access_code)) ||
+			    !access_code[0]) {
+				(void)json_extract_str((const char *)req->body, req->body_len, "privateServerLinkCode", access_code,
+				                       sizeof(access_code));
+			}
+		}
+	}
+	if (place_id <= 0) {
+		char qbuf[32] = {0};
+		if (query_get_param(req->query, "placeId", qbuf, sizeof(qbuf))) {
+			place_id = strtoll(qbuf, NULL, 10);
+		}
+	}
+	if (!access_code[0]) {
+		if (!query_get_param(req->query, "accessCode", access_code, sizeof(access_code)) || !access_code[0]) {
+			if (!query_get_param(req->query, "linkCode", access_code, sizeof(access_code)) || !access_code[0]) {
+				(void)query_get_param(req->query, "privateServerLinkCode", access_code, sizeof(access_code));
+			}
+		}
+	}
+	if (place_id <= 0 || !access_code[0]) {
+		return resp_send_static_json(
+		    resp, 400,
+		    "{\"jobId\":null,\"status\":4,\"statusData\":null,\"joinScriptUrl\":null,"
+		    "\"authenticationUrl\":null,\"authenticationTicket\":null,"
+		    "\"message\":\"Invalid placeId or accessCode.\",\"joinScript\":null,\"queuePosition\":0}",
+		    is_head);
+	}
+
+	char safe_code[40];
+	size_t sc_len = 0;
+	for (size_t i = 0; access_code[i] && sc_len + 1 < sizeof(safe_code); i++) {
+		unsigned char c = (unsigned char)access_code[i];
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			safe_code[sc_len++] = (char)c;
+		}
+	}
+	safe_code[sc_len] = '\0';
+	if (sc_len == 0) {
+		return resp_send_static_json(
+		    resp, 400,
+		    "{\"jobId\":null,\"status\":4,\"statusData\":null,\"joinScriptUrl\":null,"
+		    "\"authenticationUrl\":null,\"authenticationTicket\":null,"
+		    "\"message\":\"Invalid accessCode format.\",\"joinScript\":null,\"queuePosition\":0}",
+		    is_head);
+	}
+
+	char room_id[64] = {0};
+	int64_t vip_server_id = 0;
+	if (!is_reserved && st && st->pg) {
+		char pid_s[32];
+		snprintf(pid_s, sizeof(pid_s), "%" PRId64, place_id);
+		const char *params[2] = {access_code, pid_s};
+		hw_app_pg_result res;
+		memset(&res, 0, sizeof(res));
+		int qrc = compat_pg_exec(
+		    st->pg,
+		    "SELECT id::text, active::text FROM roblox_vip_servers "
+		    "WHERE join_code = $1 AND place_id = $2::bigint LIMIT 1",
+		    2, params, &res);
+		if (qrc != 0 || res.row_count == 0) {
+			compat_pg_result_free(&res);
+			return resp_send_static_json(
+			    resp, 403,
+			    "{\"jobId\":null,\"status\":12,\"statusData\":null,\"joinScriptUrl\":null,"
+			    "\"authenticationUrl\":null,\"authenticationTicket\":null,"
+			    "\"message\":\"Private server not found or access code is invalid.\",\"joinScript\":null,"
+			    "\"queuePosition\":0}",
+			    is_head);
+		}
+		int active = (res.rows[0].col_count >= 2 && res.rows[0].cols[1] &&
+		              (res.rows[0].cols[1][0] == 't' || res.rows[0].cols[1][0] == '1'));
+		if (res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
+			vip_server_id = strtoll(res.rows[0].cols[0], NULL, 10);
+		}
+		compat_pg_result_free(&res);
+		if (!active) {
+			return resp_send_static_json(
+			    resp, 403,
+			    "{\"jobId\":null,\"status\":12,\"statusData\":null,\"joinScriptUrl\":null,"
+			    "\"authenticationUrl\":null,\"authenticationTicket\":null,"
+			    "\"message\":\"Private server is inactive.\",\"joinScript\":null,\"queuePosition\":0}",
+			    is_head);
+		}
+		snprintf(room_id, sizeof(room_id), "vip-%" PRId64, vip_server_id > 0 ? vip_server_id : place_id);
+	} else {
+		snprintf(room_id, sizeof(room_id), "%s-%" PRId64 "-%.16s", is_reserved ? "res" : "vip", place_id, safe_code);
+	}
+
+	compat_user me;
+	resolve_authenticated_user(st, req, &me);
+
+	const char *origin_host = (req && req->host && req->host[0]) ? req->host : "roblox.int.eli.gift";
+	for (const char *p = origin_host; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+		      c == ':')) {
+			origin_host = "roblox.int.eli.gift";
+			break;
+		}
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	rc |= buf_puts(&b, "{\"jobId\":");
+	rc |= buf_json_str_empty(&b, room_id);
+	rc |= buf_printf(&b,
+	                 ",\"status\":2,\"statusData\":null,\"joinScriptUrl\":null,"
+	                 "\"authenticationUrl\":\"https://%s/\",\"authenticationTicket\":\"local-ticket\","
+	                 "\"message\":\"Success\",\"placeId\":%" PRId64 ",\"roomId\":",
+	                 origin_host, place_id);
+	rc |= buf_json_str_empty(&b, room_id);
+	rc |= buf_puts(&b, ",\"accessCode\":");
+	rc |= buf_json_str_empty(&b, safe_code);
+	rc |= buf_printf(&b,
+	                 ",\"joinScript\":{\"ClientPort\":0,\"MachineAddress\":\"91.199.82.174\",\"ServerPort\":443,"
+	                 "\"GameFqdn\":\"%s\",\"UserId\":%" PRId64 ",\"UserName\":",
+	                 origin_host, me.id);
+	rc |= buf_json_str_empty(&b, me.name);
+	rc |= buf_puts(&b, ",\"DisplayName\":");
+	rc |= buf_json_str_empty(&b, me.display_name);
+	rc |= buf_puts(&b, ",\"GameId\":");
+	rc |= buf_json_str_empty(&b, room_id);
+	rc |= buf_printf(&b,
+	                 ",\"PlaceId\":%" PRId64 ",\"UniverseId\":%" PRId64 ",\"IsPrivateServer\":%s,"
+	                 "\"IsReservedServer\":%s,\"PrivateServerId\":%" PRId64 ",\"BaseUrl\":\"https://%s/\","
+	                 "\"SessionId\":",
+	                 place_id, place_id, is_reserved ? "false" : "true", is_reserved ? "true" : "false", vip_server_id,
+	                 origin_host);
+	rc |= buf_json_str_empty(&b, room_id);
+	rc |= buf_printf(&b, ",\"WebTransportRelayUrl\":\"wss://%s/wt-relay?room=", origin_host);
+	rc |= buf_puts(&b, room_id);
+	rc |= buf_puts(&b, "&accessCode=");
+	rc |= buf_puts(&b, safe_code);
+	rc |= buf_puts(&b, "&ticket=local-ticket\",\"UseWebTransport\":true,\"IsLocalJoin\":true},\"queuePosition\":0}");
+
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return out;
 }
 
 static size_t parse_thumb_requests(const char *body, size_t len, compat_thumb_req *out, size_t max_out) {
@@ -3178,8 +3557,10 @@ static int handle_badge_by_id(int64_t badge_id, hw_app_http_resp *resp, int is_h
 	compat_game *games = calloc(COMPAT_MAX_GAMES, sizeof(*games));
 	if (!games) return -1;
 	size_t gcount = load_games_snapshot(games, COMPAT_MAX_GAMES);
+	int64_t target_uid = (badge_id > 2124000000 && badge_id < 2125000000) ? (badge_id - 2124000000)
+	                                                                    : (gcount > 0 ? games[0].universe_id : 1818);
 	compat_game g;
-	find_or_synth_game(games, gcount, gcount > 0 ? games[0].universe_id : 1818, &g);
+	find_or_synth_game(games, gcount, target_uid, &g);
 	free(games);
 
 	hw_buf b;
@@ -3480,14 +3861,43 @@ static int handle_chat_v2_mark_read(compat_state *st, const hw_app_http_req *req
 	return resp_send_static_json(resp, 200, "{\"resultType\":\"Success\"}", is_head);
 }
 
-static int handle_notifications_unread_count(hw_app_http_resp *resp, int is_head) {
-	hw_buf b;
-	hw_buf_init(&b);
-	int rc = buf_puts(&b, "{\"unreadNotifications\":0,\"statusMessage\":\"Success\"}") == 0
-	             ? resp_send_json(resp, 200, &b, is_head)
-	             : -1;
-	hw_buf_free(&b);
-	return rc;
+static int handle_notifications_unread_count(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                             int is_head) {
+	int64_t count = 0;
+	hw_roblox_account_session sess;
+	if (st && st->pg && compat_lookup_session(st, req, &sess) && sess.account_id > 0) {
+		char aid_s[32];
+		snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
+		const char *p[1] = {aid_s};
+		hw_app_pg_result res;
+		memset(&res, 0, sizeof(res));
+		if (compat_pg_exec(
+		        st->pg,
+		        "SELECT ((SELECT COUNT(*) FROM roblox_notifications "
+		        "WHERE account_id = $1::bigint AND is_read = FALSE) + "
+		        "(SELECT COUNT(*) FROM roblox_friendships "
+		        "WHERE addressee_id = $1::bigint AND status = 'pending'))::text",
+		        1, p, &res) == 0 &&
+		    res.row_count > 0 && res.rows[0].cols[0]) {
+			count = strtoll(res.rows[0].cols[0], NULL, 10);
+			compat_pg_result_free(&res);
+		} else {
+			compat_pg_result_free(&res);
+			memset(&res, 0, sizeof(res));
+			if (compat_pg_exec(
+			        st->pg,
+			        "SELECT COUNT(*)::text FROM roblox_notifications WHERE account_id = $1::bigint AND is_read = FALSE",
+			        1, p, &res) == 0 &&
+			    res.row_count > 0 && res.rows[0].cols[0]) {
+				count = strtoll(res.rows[0].cols[0], NULL, 10);
+			}
+			compat_pg_result_free(&res);
+		}
+		if (count < 0) count = 0;
+	}
+	char out[96];
+	snprintf(out, sizeof(out), "{\"unreadNotifications\":%" PRId64 ",\"statusMessage\":\"Success\"}", count);
+	return resp_send_static_json(resp, 200, out, is_head);
 }
 
 static int upsert_user_locked(compat_state *st, const char *username, compat_user *out) {
@@ -5845,6 +6255,17 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (strcmp(path_buf, "/v1/presence/users") == 0) {
 		return is_options ? resp_send_options(resp) : handle_presence_users(st, req, resp, is_head);
 	}
+	if (strcmp(path_buf, "/v1/play-with-user") == 0 || strcmp(path_buf, "/v2/play-with-user") == 0) {
+		return is_options ? resp_send_options(resp) : handle_play_with_user(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/join-private-game") == 0 || strcmp(path_buf, "/v2/join-private-game") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : handle_join_private_or_reserved_game(st, req, resp, is_head, 0);
+	}
+	if (strcmp(path_buf, "/v1/join-reserved-game") == 0 || strcmp(path_buf, "/v2/join-reserved-game") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : handle_join_private_or_reserved_game(st, req, resp, is_head, 1);
+	}
 	if (strcmp(path_buf, "/v1/users/avatar-headshot") == 0 || strcmp(path_buf, "/v1/users/avatar-bust") == 0 ||
 	    strcmp(path_buf, "/v1/users/avatar") == 0) {
 		return is_options ? resp_send_options(resp) : handle_thumbnails_user_avatars(st, req, resp, is_head);
@@ -5925,7 +6346,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		return is_options ? resp_send_options(resp) : handle_chat_v2_mark_read(st, req, resp, is_head);
 	}
 	if (strcmp(path_buf, "/v1/notifications/unread-count") == 0) {
-		return is_options ? resp_send_options(resp) : handle_notifications_unread_count(resp, is_head);
+		return is_options ? resp_send_options(resp) : handle_notifications_unread_count(st, req, resp, is_head);
 	}
 	if (strcmp(path_buf, "/notifications/negotiate") == 0) {
 		return is_options ? resp_send_options(resp)

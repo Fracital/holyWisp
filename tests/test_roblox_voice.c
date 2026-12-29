@@ -290,11 +290,259 @@ static void test_compat_router_dispatch(void) {
 	hw_app_registry_free(reg);
 }
 
+static void test_ice_compat_aliases(void) {
+	hw_roblox_voice_reset_for_test();
+	hw_roblox_voice_set_credentials("", "", "", "");
+
+	static const char *const aliases[] = {"/v3/rcc/turnauth", "/api/ice-servers", "/v1/turn/all-regions"};
+	for (size_t i = 0; i < 3; i++) {
+		hw_app_http_resp resp;
+		CHECK_EQ(dispatch_voice("GET", aliases[i], NULL, NULL, &resp), 1);
+		CHECK_EQ(resp.status, 200);
+		char *txt = resp_dup_text(&resp);
+		CHECK(txt != NULL, "alias resp text");
+		CHECK(hw_test_json_valid(txt), "alias fallback JSON invalid: %s", txt);
+		CHECK(strstr(txt, "stun:stun.cloudflare.com:3478") != NULL, "missing stun fallback on %s", aliases[i]);
+		free(txt);
+		hw_app_http_resp_free(&resp);
+	}
+
+	fake_http_ctx ctx;
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.next_status = 200;
+	ctx.next_resp = "{\"iceServers\":[{\"urls\":[\"turn:turn.cloudflare.com:3478\"],\"username\":\"u2\","
+	                "\"credential\":\"c2\"}]}";
+	hw_roblox_voice_set_credentials("app1", "sec1", "tk1", "tt1");
+	hw_roblox_voice_set_http_hook(fake_http_cb, &ctx);
+
+	for (size_t i = 0; i < 3; i++) {
+		hw_app_http_resp resp;
+		CHECK_EQ(dispatch_voice("GET", aliases[i], NULL, NULL, &resp), 1);
+		CHECK_EQ(resp.status, 200);
+		char *txt = resp_dup_text(&resp);
+		CHECK(hw_test_json_valid(txt), "alias turn JSON invalid: %s", txt);
+		CHECK(strstr(txt, "\"provider\":\"cloudflare-turn\"") != NULL, "missing turn provider on %s", aliases[i]);
+		free(txt);
+		hw_app_http_resp_free(&resp);
+	}
+	CHECK_EQ(ctx.call_count, 3);
+}
+
+static void test_call_signaling_1v1_and_acls(void) {
+	hw_roblox_voice_reset_for_test();
+	hw_roblox_voice_set_credentials("", "", "", "");
+
+	hw_app_http_resp resp;
+	// Method guard on POST-only call endpoint.
+	CHECK_EQ(dispatch_voice("GET", "/v1/voice/call/start", NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 405);
+	hw_app_http_resp_free(&resp);
+
+	// Start 1:1 call.
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/call/start", NULL,
+	                        "{\"callId\":\"dm-1\",\"callerUserId\":100,\"callerDisplayName\":\"Alice\","
+	                        "\"targetUserId\":200}",
+	                        &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	char *txt = resp_dup_text(&resp);
+	CHECK(hw_test_json_valid(txt), "call start JSON invalid: %s", txt);
+	CHECK(strstr(txt, "\"callId\":\"dm-1\"") != NULL, "missing callId");
+	CHECK(strstr(txt, "\"roomId\":\"call:dm-1\"") != NULL, "missing roomId");
+	CHECK(strstr(txt, "\"status\":\"ringing\"") != NULL, "expected ringing status");
+	CHECK(strstr(txt, "\"isGroup\":false") != NULL, "expected isGroup false");
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	// Duplicate callId is rejected with 409.
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/call/start", NULL,
+	                        "{\"callId\":\"dm-1\",\"callerUserId\":100,\"targetUserId\":200}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 409);
+	hw_app_http_resp_free(&resp);
+
+	// Active call lookup for participant vs non-participant.
+	CHECK_EQ(dispatch_voice("GET", "/v1/voice/call/active", "userId=200", NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	txt = resp_dup_text(&resp);
+	CHECK(hw_test_json_valid(txt), "active JSON invalid: %s", txt);
+	CHECK(strstr(txt, "\"count\":1") != NULL, "expected 1 active call for callee");
+	CHECK(strstr(txt, "\"callId\":\"dm-1\"") != NULL, "missing dm-1 in active");
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_voice("GET", "/v1/voice/call/active", "userId=999", NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	txt = resp_dup_text(&resp);
+	CHECK(strstr(txt, "\"count\":0") != NULL, "expected 0 active calls for outsider");
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	// Non-participant cannot accept.
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/call/accept", NULL, "{\"callId\":\"dm-1\",\"userId\":999}", &resp), 1);
+	CHECK_EQ(resp.status, 403);
+	txt = resp_dup_text(&resp);
+	CHECK(strstr(txt, "call_voice_forbidden") != NULL, "expected call_voice_forbidden: %s", txt);
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	// Callee accepts -> status becomes active.
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/call/accept", NULL,
+	                        "{\"callId\":\"dm-1\",\"userId\":200,\"displayName\":\"Bob\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	txt = resp_dup_text(&resp);
+	CHECK(hw_test_json_valid(txt), "accept JSON invalid: %s", txt);
+	CHECK(strstr(txt, "\"status\":\"active\"") != NULL, "expected active status");
+	CHECK(strstr(txt, "\"displayName\":\"Bob\",\"joined\":true") != NULL, "expected Bob joined");
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	// call: ACL enforcement on join and peers.
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/join", NULL,
+	                        "{\"roomId\":\"call:dm-1\",\"peerId\":\"p-alice\",\"userId\":100}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/join", NULL,
+	                        "{\"roomId\":\"call:dm-1\",\"peerId\":\"p-bob\",\"userId\":200}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/join", NULL,
+	                        "{\"roomId\":\"call:dm-1\",\"peerId\":\"p-eve\",\"userId\":999}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 403);
+	txt = resp_dup_text(&resp);
+	CHECK(strstr(txt, "call_voice_forbidden") != NULL, "expected call_voice_forbidden on join: %s", txt);
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_voice("GET", "/v1/voice/peers", "roomId=call:dm-1&userId=100", NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	txt = resp_dup_text(&resp);
+	CHECK(strstr(txt, "\"count\":2") != NULL, "expected 2 peers in call:dm-1: %s", txt);
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_voice("GET", "/v1/voice/peers", "roomId=call:dm-1&userId=999", NULL, &resp), 1);
+	CHECK_EQ(resp.status, 403);
+	txt = resp_dup_text(&resp);
+	CHECK(strstr(txt, "call_voice_forbidden") != NULL, "expected call_voice_forbidden on peers: %s", txt);
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_voice("GET", "/v1/voice/peers", "roomId=call:dm-1", NULL, &resp), 1);
+	CHECK_EQ(resp.status, 403);
+	hw_app_http_resp_free(&resp);
+
+	// Non-participant cannot end call.
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/call/end", NULL, "{\"callId\":\"dm-1\",\"userId\":999}", &resp), 1);
+	CHECK_EQ(resp.status, 403);
+	hw_app_http_resp_free(&resp);
+
+	// Participant ends call -> cleaned up and ACL now denies access.
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/call/end", NULL, "{\"callId\":\"dm-1\",\"userId\":100}", &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	txt = resp_dup_text(&resp);
+	CHECK(hw_test_json_valid(txt), "end JSON invalid: %s", txt);
+	CHECK(strstr(txt, "\"ended\":true") != NULL, "expected ended true");
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_voice("GET", "/v1/voice/call/active", "userId=100", NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	txt = resp_dup_text(&resp);
+	CHECK(strstr(txt, "\"count\":0") != NULL, "expected 0 active calls after end");
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/join", NULL,
+	                        "{\"roomId\":\"call:dm-1\",\"peerId\":\"p-alice\",\"userId\":100}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 403);
+	hw_app_http_resp_free(&resp);
+}
+
+static void test_call_decline_1v1_and_group(void) {
+	hw_roblox_voice_reset_for_test();
+	hw_roblox_voice_set_credentials("", "", "", "");
+
+	hw_app_http_resp resp;
+	// 1:1 decline ends the call immediately.
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/call/start", NULL,
+	                        "{\"callId\":\"dm-2\",\"callerUserId\":101,\"targetUserId\":202}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/call/decline", NULL, "{\"callId\":\"dm-2\",\"userId\":202}", &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	char *txt = resp_dup_text(&resp);
+	CHECK(hw_test_json_valid(txt), "decline 1v1 JSON invalid: %s", txt);
+	CHECK(strstr(txt, "\"ended\":true") != NULL, "1v1 decline should end call: %s", txt);
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_voice("GET", "/v1/voice/call/active", "userId=101", NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	txt = resp_dup_text(&resp);
+	CHECK(strstr(txt, "\"count\":0") != NULL, "1v1 call should be gone after decline");
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	// Group call: declining removes only that participant while >= 2 remain.
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/call/start", NULL,
+	                        "{\"callId\":\"grp-1\",\"callerUserId\":10,\"participantUserIds\":[20,30]}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	txt = resp_dup_text(&resp);
+	CHECK(hw_test_json_valid(txt), "group start JSON invalid: %s", txt);
+	CHECK(strstr(txt, "\"isGroup\":true") != NULL, "expected isGroup true");
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/call/accept", NULL, "{\"callId\":\"grp-1\",\"userId\":20}", &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/call/decline", NULL, "{\"callId\":\"grp-1\",\"userId\":30}", &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	txt = resp_dup_text(&resp);
+	CHECK(hw_test_json_valid(txt), "group decline JSON invalid: %s", txt);
+	CHECK(strstr(txt, "\"ended\":false") != NULL, "group call should continue with 2 participants: %s", txt);
+	CHECK(strstr(txt, "\"status\":\"active\"") != NULL, "group call should stay active: %s", txt);
+	free(txt);
+	hw_app_http_resp_free(&resp);
+
+	// Declined user 30 is now forbidden from call:grp-1, while 10 and 20 remain allowed.
+	CHECK_EQ(dispatch_voice("GET", "/v1/voice/peers", "roomId=call:grp-1&userId=30", NULL, &resp), 1);
+	CHECK_EQ(resp.status, 403);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_voice("GET", "/v1/voice/peers", "roomId=call:grp-1&userId=20", NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	// Second decline drops participant count below 2 -> ends group call.
+	CHECK_EQ(dispatch_voice("POST", "/v1/voice/call/decline", NULL, "{\"callId\":\"grp-1\",\"userId\":20}", &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	txt = resp_dup_text(&resp);
+	CHECK(strstr(txt, "\"ended\":true") != NULL, "group call should end when <2 participants left: %s", txt);
+	free(txt);
+	hw_app_http_resp_free(&resp);
+}
+
 int main(void) {
 	test_settings_payload();
 	test_ice_fallback_and_turn_proxy();
+	test_ice_compat_aliases();
 	test_room_join_position_mute_and_close();
 	test_sfu_serializers_and_proxy();
+	test_call_signaling_1v1_and_acls();
+	test_call_decline_1v1_and_group();
 	test_compat_router_dispatch();
 	printf("ok roblox_voice\n");
 	return 0;

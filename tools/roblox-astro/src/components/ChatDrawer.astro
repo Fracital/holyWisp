@@ -6,7 +6,26 @@
       <span>Chat</span>
       <span class="rbx-pill" id="rbx-chat-online-count">0</span>
     </span>
+    <span class="rbx-chat-header-actions">
+      <button
+        id="rbx-chat-call-start-btn"
+        type="button"
+        class="rbx-chat-action-btn"
+        title="Start voice call with selected friend"
+      >
+        Call
+      </button>
+    </span>
     <span id="rbx-chat-toggle-label" style="font-size:12px;color:var(--rbx-text-muted)">Toggle</span>
+  </div>
+  <div id="rbx-chat-call-panel" class="rbx-chat-voice-bar" hidden>
+    <span id="rbx-chat-call-status" class="rbx-chat-voice-status">Voice call</span>
+    <span class="rbx-chat-header-actions">
+      <button id="rbx-chat-call-accept-btn" type="button" class="rbx-chat-action-btn" data-active="true" hidden>Accept</button>
+      <button id="rbx-chat-call-decline-btn" type="button" class="rbx-chat-action-btn" hidden>Decline</button>
+      <button id="rbx-chat-call-mute-btn" type="button" class="rbx-chat-action-btn" hidden>Mute</button>
+      <button id="rbx-chat-call-end-btn" type="button" class="rbx-chat-action-btn" hidden>End</button>
+    </span>
   </div>
   <div id="rbx-chat-body" class="rbx-chat-body">
     <div id="rbx-chat-friends" class="rbx-chat-pane-list">
@@ -21,3 +40,150 @@
     </div>
   </div>
 </section>
+
+<script>
+  import { getVoiceCallManager } from '../lib/roblox-voice';
+  import type { VoiceCallManagerState } from '../lib/roblox-voice';
+
+  const callManager = getVoiceCallManager();
+  callManager.startPolling();
+
+  const drawerEl = document.getElementById('rbx-chat-drawer');
+  const headerEl = document.getElementById('rbx-chat-header');
+  const friendsEl = document.getElementById('rbx-chat-friends');
+  const threadEl = document.getElementById('rbx-chat-thread');
+  const startBtn = document.getElementById('rbx-chat-call-start-btn') as HTMLButtonElement | null;
+  const panelEl = document.getElementById('rbx-chat-call-panel');
+  const statusEl = document.getElementById('rbx-chat-call-status');
+  const acceptBtn = document.getElementById('rbx-chat-call-accept-btn') as HTMLButtonElement | null;
+  const declineBtn = document.getElementById('rbx-chat-call-decline-btn') as HTMLButtonElement | null;
+  const muteBtn = document.getElementById('rbx-chat-call-mute-btn') as HTMLButtonElement | null;
+  const endBtn = document.getElementById('rbx-chat-call-end-btn') as HTMLButtonElement | null;
+
+  function openDrawer(): void {
+    if (!drawerEl) return;
+    drawerEl.dataset.open = 'true';
+    headerEl?.setAttribute('aria-expanded', 'true');
+  }
+
+  function getSelectedFriend(): { friendId: number; friendName: string } | null {
+    const selected = friendsEl?.querySelector<HTMLButtonElement>('.rbx-chat-friend-row[aria-selected="true"]');
+    if (!selected) return null;
+    const friendId = Number(selected.dataset.friendId || 0);
+    const friendName = selected.dataset.friendName || 'Friend';
+    return friendId > 0 ? { friendId, friendName } : null;
+  }
+
+  function renderCallPanel(state: VoiceCallManagerState): void {
+    const isIncoming = state.phase === 'ringing_in';
+    const isOutgoing = state.phase === 'ringing_out';
+    const isActive = state.phase === 'active';
+    const visible = isIncoming || isOutgoing || isActive || Boolean(state.error);
+
+    if (startBtn) {
+      startBtn.dataset.active = isActive || isOutgoing || isIncoming ? 'true' : 'false';
+      startBtn.textContent = isIncoming ? 'Ringing' : isActive ? 'In Call' : isOutgoing ? 'Calling...' : 'Call';
+    }
+    if (!panelEl) return;
+    panelEl.hidden = !visible;
+
+    if (statusEl) {
+      if (state.error) {
+        statusEl.textContent = `Call error: ${state.error}`;
+      } else if (isIncoming) {
+        statusEl.textContent = `Incoming call from ${state.peerLabel}`;
+      } else if (isOutgoing) {
+        statusEl.textContent = `Calling ${state.peerLabel}...`;
+      } else if (isActive) {
+        const count = state.voice.peerCount;
+        const suffix = state.voice.muted ? 'Muted' : `${count} peer${count === 1 ? '' : 's'}`;
+        statusEl.textContent = `In call with ${state.peerLabel} (${suffix})`;
+      }
+    }
+
+    if (acceptBtn) acceptBtn.hidden = !isIncoming;
+    if (declineBtn) declineBtn.hidden = !isIncoming;
+    if (muteBtn) {
+      muteBtn.hidden = !isActive;
+      muteBtn.textContent = state.voice.muted ? 'Unmute' : 'Mute';
+      muteBtn.dataset.active = state.voice.muted ? 'false' : 'true';
+    }
+    if (endBtn) endBtn.hidden = !(isActive || isOutgoing);
+
+    if (isIncoming) {
+      openDrawer();
+    }
+  }
+
+  callManager.subscribe(renderCallPanel);
+
+  async function initiateCall(friendId: number, friendName: string): Promise<void> {
+    if (document.documentElement.dataset.auth !== 'authed') {
+      window.rbxToast?.('Sign in to start a voice call', 'error');
+      return;
+    }
+    openDrawer();
+    const res = await callManager.startCall(friendId, friendName);
+    if (res.error) {
+      window.rbxToast?.(`Voice call failed: ${res.error}`, 'error');
+    } else {
+      window.rbxToast?.(`Calling ${friendName}...`, 'info');
+    }
+  }
+
+  startBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const cur = callManager.getState();
+    if (cur.phase === 'ringing_in') {
+      void callManager.acceptCall();
+      return;
+    }
+    if (cur.phase === 'active' || cur.phase === 'ringing_out') {
+      void callManager.endCall();
+      return;
+    }
+    const target = getSelectedFriend();
+    if (!target) {
+      openDrawer();
+      window.rbxToast?.('Select a friend in Chat to start a voice call', 'info');
+      return;
+    }
+    void initiateCall(target.friendId, target.friendName);
+  });
+
+  // Capture clicks on the per-thread Call button rendered by shell.ts so 1:1 calls use /v1/voice/call/start in flat mode.
+  threadEl?.addEventListener(
+    'click',
+    (ev) => {
+      const target = ev.target instanceof Element ? ev.target.closest<HTMLButtonElement>('[data-chat-start-voice]') : null;
+      if (!target) return;
+      const friendId = Number(target.dataset.friendId || 0);
+      if (friendId <= 0) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      const friendName = target.dataset.friendName || 'Friend';
+      void initiateCall(friendId, friendName);
+    },
+    true,
+  );
+
+  acceptBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    void callManager.acceptCall();
+  });
+
+  declineBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    void callManager.declineCall();
+  });
+
+  muteBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    void callManager.toggleMuted();
+  });
+
+  endBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    void callManager.endCall();
+  });
+</script>

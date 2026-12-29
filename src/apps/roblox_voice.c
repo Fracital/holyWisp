@@ -27,8 +27,10 @@
 #define RV_CF_BASE_URL             "https://rtc.live.cloudflare.com/v1"
 #define RV_HTTP_TIMEOUT_MS         8000L
 #define RV_TURN_TIMEOUT_MS         3500L
-#define RV_MAX_RESP_BYTES          (256u * 1024u)
-#define RV_PEER_TTL_SEC            300
+#define RV_MAX_RESP_BYTES       (256u * 1024u)
+#define RV_PEER_TTL_SEC         300
+#define RV_CALL_RINGING_TTL_SEC 300
+#define RV_CALL_ACTIVE_TTL_SEC  3600
 
 // ---- Runtime dlopen(libcurl) ABI (zero compile-time third-party header dependency) ------------
 
@@ -148,9 +150,35 @@ typedef struct rv_peer {
 	int64_t last_seen_sec;
 } rv_peer;
 
+typedef enum rv_call_status {
+	RV_CALL_RINGING = 0,
+	RV_CALL_ACTIVE = 1
+} rv_call_status;
+
+typedef struct rv_call_participant {
+	int64_t user_id;
+	char display_name[64];
+	int joined;
+} rv_call_participant;
+
+typedef struct rv_call_session {
+	int active;
+	char call_id[HW_ROBLOX_VOICE_ID_LEN];
+	char room_id[HW_ROBLOX_VOICE_ID_LEN];
+	int64_t caller_user_id;
+	int is_group;
+	rv_call_status status;
+	rv_call_participant participants[HW_ROBLOX_VOICE_MAX_CALL_PARTICIPANTS];
+	size_t participant_count;
+	int64_t created_at_sec;
+	int64_t updated_at_sec;
+} rv_call_session;
+
 static pthread_mutex_t g_rv_mu = PTHREAD_MUTEX_INITIALIZER;
 static rv_creds g_rv_creds;
 static rv_peer g_rv_peers[HW_ROBLOX_VOICE_MAX_PEERS];
+static rv_call_session g_rv_calls[HW_ROBLOX_VOICE_MAX_CALLS];
+static uint64_t g_rv_call_seq = 0;
 static hw_roblox_voice_http_fn g_rv_http_hook = NULL;
 static void *g_rv_http_hook_ud = NULL;
 
@@ -795,6 +823,200 @@ static int rv_append_peers_json_locked(hw_buf *out, const char *room_id, size_t 
 	return 0;
 }
 
+// ---- Call session registry --------------------------------------------------------------------
+
+static void rv_clear_room_peers_locked(const char *room_id) {
+	if (!room_id || !room_id[0]) return;
+	for (size_t i = 0; i < HW_ROBLOX_VOICE_MAX_PEERS; i++) {
+		if (g_rv_peers[i].active && strcmp(g_rv_peers[i].room_id, room_id) == 0) {
+			memset(&g_rv_peers[i], 0, sizeof(g_rv_peers[i]));
+		}
+	}
+}
+
+static void rv_remove_user_peers_locked(const char *room_id, int64_t user_id) {
+	if (!room_id || !room_id[0] || user_id <= 0) return;
+	for (size_t i = 0; i < HW_ROBLOX_VOICE_MAX_PEERS; i++) {
+		if (g_rv_peers[i].active && strcmp(g_rv_peers[i].room_id, room_id) == 0 && g_rv_peers[i].user_id == user_id) {
+			memset(&g_rv_peers[i], 0, sizeof(g_rv_peers[i]));
+		}
+	}
+}
+
+static void rv_prune_stale_calls_locked(int64_t now_sec) {
+	for (size_t i = 0; i < HW_ROBLOX_VOICE_MAX_CALLS; i++) {
+		rv_call_session *c = &g_rv_calls[i];
+		if (!c->active) continue;
+		int64_t ttl = (c->status == RV_CALL_RINGING) ? RV_CALL_RINGING_TTL_SEC : RV_CALL_ACTIVE_TTL_SEC;
+		if (c->updated_at_sec > 0 && now_sec - c->updated_at_sec > ttl) {
+			rv_clear_room_peers_locked(c->room_id);
+			memset(c, 0, sizeof(*c));
+		}
+	}
+}
+
+static rv_call_session *rv_find_call_by_id_locked(const char *call_id) {
+	if (!call_id || !call_id[0]) return NULL;
+	for (size_t i = 0; i < HW_ROBLOX_VOICE_MAX_CALLS; i++) {
+		if (g_rv_calls[i].active && strcmp(g_rv_calls[i].call_id, call_id) == 0) {
+			return &g_rv_calls[i];
+		}
+	}
+	return NULL;
+}
+
+static rv_call_session *rv_find_call_by_room_locked(const char *room_id) {
+	if (!room_id || !room_id[0]) return NULL;
+	for (size_t i = 0; i < HW_ROBLOX_VOICE_MAX_CALLS; i++) {
+		if (g_rv_calls[i].active && strcmp(g_rv_calls[i].room_id, room_id) == 0) {
+			return &g_rv_calls[i];
+		}
+	}
+	return NULL;
+}
+
+static int rv_call_find_participant_idx(const rv_call_session *c, int64_t user_id) {
+	if (!c || user_id <= 0) return -1;
+	for (size_t i = 0; i < c->participant_count; i++) {
+		if (c->participants[i].user_id == user_id) return (int)i;
+	}
+	return -1;
+}
+
+static int rv_call_add_participant(rv_call_session *c, int64_t user_id, const char *display_name, int joined) {
+	if (!c || user_id <= 0) return 0;
+	int existing = rv_call_find_participant_idx(c, user_id);
+	if (existing >= 0) {
+		if (joined) c->participants[existing].joined = 1;
+		if (display_name && display_name[0]) {
+			snprintf(c->participants[existing].display_name, sizeof(c->participants[existing].display_name), "%s",
+			         display_name);
+		}
+		return 1;
+	}
+	if (c->participant_count >= HW_ROBLOX_VOICE_MAX_CALL_PARTICIPANTS) return 0;
+	rv_call_participant *pt = &c->participants[c->participant_count++];
+	memset(pt, 0, sizeof(*pt));
+	pt->user_id = user_id;
+	pt->joined = joined ? 1 : 0;
+	if (display_name && display_name[0]) {
+		snprintf(pt->display_name, sizeof(pt->display_name), "%s", display_name);
+	}
+	return 1;
+}
+
+static const char *rv_call_status_str(rv_call_status st) {
+	return (st == RV_CALL_ACTIVE) ? "active" : "ringing";
+}
+
+static int rv_append_call_fields_locked(hw_buf *out, const rv_call_session *c) {
+	if (hw_buf_append(out, "\"callId\":", 9) != 0) return -1;
+	if (rv_buf_json_str(out, c->call_id) != 0) return -1;
+	if (hw_buf_append(out, ",\"roomId\":", 10) != 0) return -1;
+	if (rv_buf_json_str(out, c->room_id) != 0) return -1;
+	if (hw_buf_append(out, ",\"status\":", 10) != 0) return -1;
+	if (rv_buf_json_str(out, rv_call_status_str(c->status)) != 0) return -1;
+	if (rv_buf_printf(out,
+	                  ",\"isGroup\":%s,\"callerUserId\":%" PRId64 ",\"createdAt\":%" PRId64 ",\"updatedAt\":%" PRId64
+	                  ",\"participants\":[",
+	                  c->is_group ? "true" : "false", c->caller_user_id, c->created_at_sec, c->updated_at_sec) != 0) {
+		return -1;
+	}
+	for (size_t i = 0; i < c->participant_count; i++) {
+		const rv_call_participant *pt = &c->participants[i];
+		if (i > 0 && rv_buf_push(out, ',') != 0) return -1;
+		if (rv_buf_printf(out, "{\"userId\":%" PRId64 ",\"displayName\":", pt->user_id) != 0) return -1;
+		if (rv_buf_json_str(out, pt->display_name[0] ? pt->display_name : "Player") != 0) return -1;
+		if (rv_buf_printf(out, ",\"joined\":%s}", pt->joined ? "true" : "false") != 0) return -1;
+	}
+	return rv_buf_push(out, ']');
+}
+
+static int rv_extract_call_id(const char *body, size_t body_len, char *out, size_t cap) {
+	if (!out || cap == 0) return 0;
+	out[0] = '\0';
+	if (!body || body_len == 0) return 0;
+	if (rv_json_get_str(body, body_len, "callId", out, cap) && out[0]) {
+		return rv_is_safe_token(out, 58);
+	}
+	char room_buf[HW_ROBLOX_VOICE_ID_LEN];
+	if (rv_json_get_str(body, body_len, "roomId", room_buf, sizeof(room_buf)) && strncmp(room_buf, "call:", 5) == 0 &&
+	    room_buf[5] != '\0') {
+		snprintf(out, cap, "%s", room_buf + 5);
+		return rv_is_safe_token(out, 58);
+	}
+	return 0;
+}
+
+static void rv_parse_call_participant_array(const char *arr, size_t arr_len, rv_call_session *c) {
+	if (!arr || arr_len <= 2 || !c) return;
+	const char *p = arr + 1;
+	const char *end = arr + arr_len - 1;
+	while (p < end && c->participant_count < HW_ROBLOX_VOICE_MAX_CALL_PARTICIPANTS) {
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ',')) p++;
+		if (p >= end) break;
+		if (*p == '{') {
+			const char *os = p++;
+			int depth = 1;
+			while (p < end && depth > 0) {
+				if (*p == '"') {
+					p++;
+					while (p < end && *p != '"') {
+						if (*p == '\\' && p + 1 < end) p++;
+						p++;
+					}
+					if (p < end) p++;
+				} else if (*p == '{') {
+					depth++;
+					p++;
+				} else if (*p == '}') {
+					depth--;
+					p++;
+				} else {
+					p++;
+				}
+			}
+			size_t olen = (size_t)(p - os);
+			int64_t uid = 0;
+			char dname[64];
+			dname[0] = '\0';
+			if (rv_json_get_i64(os, olen, "userId", &uid) && uid > 0) {
+				(void)rv_json_get_str(os, olen, "displayName", dname, sizeof(dname));
+				(void)rv_call_add_participant(c, uid, dname, 0);
+			}
+		} else if (isdigit((unsigned char)*p) || *p == '-') {
+			char num_buf[32];
+			size_t n = 0;
+			while (p < end && (isdigit((unsigned char)*p) || *p == '-') && n + 1 < sizeof(num_buf)) {
+				num_buf[n++] = *p++;
+			}
+			num_buf[n] = '\0';
+			char *endp = NULL;
+			long long v = strtoll(num_buf, &endp, 10);
+			if (endp && endp != num_buf && v > 0) {
+				(void)rv_call_add_participant(c, (int64_t)v, NULL, 0);
+			}
+		} else {
+			p++;
+		}
+	}
+}
+
+int hw_roblox_voice_user_can_access_call_room(const char *room_id, int64_t user_id) {
+	if (!room_id || strncmp(room_id, "call:", 5) != 0) return 1;
+	if (user_id <= 0) return 0;
+	int64_t now = rv_now_sec();
+	int allowed = 0;
+	pthread_mutex_lock(&g_rv_mu);
+	rv_prune_stale_calls_locked(now);
+	rv_call_session *c = rv_find_call_by_room_locked(room_id);
+	if (c && rv_call_find_participant_idx(c, user_id) >= 0) {
+		allowed = 1;
+	}
+	pthread_mutex_unlock(&g_rv_mu);
+	return allowed;
+}
+
 // ---- Endpoint handlers ------------------------------------------------------------------------
 
 static int rv_handle_settings(hw_app_http_resp *resp, int is_head) {
@@ -875,6 +1097,9 @@ static int rv_handle_join(const hw_app_http_req *req, hw_app_http_resp *resp, in
 	if (!hw_roblox_party_user_can_access_voice_room(room_id, user_id)) {
 		return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"party_voice_forbidden\"}", is_head);
 	}
+	if (!hw_roblox_voice_user_can_access_call_room(room_id, user_id)) {
+		return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"call_voice_forbidden\"}", is_head);
+	}
 
 	rv_creds creds;
 	rv_get_creds(&creds);
@@ -909,6 +1134,11 @@ static int rv_handle_join(const hw_app_http_req *req, hw_app_http_resp *resp, in
 
 	pthread_mutex_lock(&g_rv_mu);
 	rv_prune_stale_locked(now);
+	rv_prune_stale_calls_locked(now);
+	if (strncmp(room_id, "call:", 5) == 0) {
+		rv_call_session *call = rv_find_call_by_room_locked(room_id);
+		if (call) call->updated_at_sec = now;
+	}
 	rv_peer *p = rv_upsert_peer_locked(room_id, peer_id, now);
 	if (!p) {
 		pthread_mutex_unlock(&g_rv_mu);
@@ -962,6 +1192,9 @@ static int rv_handle_publish(const hw_app_http_req *req, hw_app_http_resp *resp,
 		(void)rv_json_get_i64(body, body_len, "userId", &pub_uid);
 		if (!hw_roblox_party_user_can_access_voice_room(room_id, pub_uid)) {
 			return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"party_voice_forbidden\"}", is_head);
+		}
+		if (!hw_roblox_voice_user_can_access_call_room(room_id, pub_uid)) {
+			return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"call_voice_forbidden\"}", is_head);
 		}
 	}
 	if (!rv_json_get_str(body, body_len, "mid", mid, sizeof(mid)) || !mid[0]) {
@@ -1191,6 +1424,9 @@ static int rv_handle_close(const hw_app_http_req *req, hw_app_http_resp *resp, i
 		if (!hw_roblox_party_user_can_access_voice_room(room_id, pub_uid)) {
 			return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"party_voice_forbidden\"}", is_head);
 		}
+		if (!hw_roblox_voice_user_can_access_call_room(room_id, pub_uid)) {
+			return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"call_voice_forbidden\"}", is_head);
+		}
 	}
 
 	const char *mids_arr = NULL;
@@ -1336,6 +1572,18 @@ static int rv_handle_peers(const hw_app_http_req *req, hw_app_http_resp *resp, i
 			return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"party_voice_forbidden\"}", is_head);
 		}
 	}
+	if (strncmp(room_id, "call:", 5) == 0) {
+		char uid_buf[32];
+		int64_t q_uid = 0;
+		if (rv_query_get(req->query, "userId", uid_buf, sizeof(uid_buf))) {
+			char *endp = NULL;
+			long long v = strtoll(uid_buf, &endp, 10);
+			if (endp && *endp == '\0' && v > 0) q_uid = (int64_t)v;
+		}
+		if (!hw_roblox_voice_user_can_access_call_room(room_id, q_uid)) {
+			return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"call_voice_forbidden\"}", is_head);
+		}
+	}
 
 	rv_creds creds;
 	rv_get_creds(&creds);
@@ -1368,6 +1616,324 @@ static int rv_handle_peers(const hw_app_http_req *req, hw_app_http_resp *resp, i
 	return send_rc;
 }
 
+// ---- Call signaling endpoints -----------------------------------------------------------------
+
+static int rv_handle_call_start(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	const char *body = (const char *)req->body;
+	size_t body_len = req->body_len;
+	if (body_len == 0 || body_len > HW_ROBLOX_VOICE_MAX_BODY) {
+		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
+	}
+
+	int64_t caller_uid = 0;
+	if ((!rv_json_get_i64(body, body_len, "callerUserId", &caller_uid) || caller_uid <= 0) &&
+	    (!rv_json_get_i64(body, body_len, "userId", &caller_uid) || caller_uid <= 0)) {
+		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_caller_user_id\"}", is_head);
+	}
+
+	char caller_name[64];
+	caller_name[0] = '\0';
+	if (!rv_json_get_str(body, body_len, "callerDisplayName", caller_name, sizeof(caller_name))) {
+		(void)rv_json_get_str(body, body_len, "displayName", caller_name, sizeof(caller_name));
+	}
+
+	char custom_call_id[HW_ROBLOX_VOICE_ID_LEN];
+	custom_call_id[0] = '\0';
+	int has_custom_id = rv_json_get_str(body, body_len, "callId", custom_call_id, sizeof(custom_call_id));
+	if (has_custom_id && !rv_is_safe_token(custom_call_id, 58)) {
+		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_call_id\"}", is_head);
+	}
+
+	rv_call_session staged;
+	memset(&staged, 0, sizeof(staged));
+	staged.active = 1;
+	staged.caller_user_id = caller_uid;
+	staged.status = RV_CALL_RINGING;
+	(void)rv_call_add_participant(&staged, caller_uid, caller_name, 1);
+
+	int64_t target_uid = 0;
+	if (rv_json_get_i64(body, body_len, "targetUserId", &target_uid) && target_uid > 0) {
+		(void)rv_call_add_participant(&staged, target_uid, NULL, 0);
+	}
+	int64_t callee_uid = 0;
+	if (rv_json_get_i64(body, body_len, "calleeUserId", &callee_uid) && callee_uid > 0) {
+		(void)rv_call_add_participant(&staged, callee_uid, NULL, 0);
+	}
+
+	const char *arr = NULL;
+	size_t arr_len = 0;
+	if (rv_json_get_raw_array(body, body_len, "participantUserIds", &arr, &arr_len)) {
+		rv_parse_call_participant_array(arr, arr_len, &staged);
+	}
+	if (rv_json_get_raw_array(body, body_len, "targetUserIds", &arr, &arr_len)) {
+		rv_parse_call_participant_array(arr, arr_len, &staged);
+	}
+	if (rv_json_get_raw_array(body, body_len, "participants", &arr, &arr_len)) {
+		rv_parse_call_participant_array(arr, arr_len, &staged);
+	}
+
+	if (staged.participant_count < 2) {
+		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"missing_participants\"}", is_head);
+	}
+
+	int explicit_group = 0;
+	(void)rv_json_get_bool(body, body_len, "isGroup", &explicit_group);
+	staged.is_group = (staged.participant_count > 2 || explicit_group) ? 1 : 0;
+
+	int64_t now = rv_now_sec();
+	staged.created_at_sec = now;
+	staged.updated_at_sec = now;
+
+	hw_buf out;
+	hw_buf_init(&out);
+
+	pthread_mutex_lock(&g_rv_mu);
+	rv_prune_stale_calls_locked(now);
+
+	if (has_custom_id && custom_call_id[0]) {
+		if (rv_find_call_by_id_locked(custom_call_id)) {
+			pthread_mutex_unlock(&g_rv_mu);
+			hw_buf_free(&out);
+			return rv_send_static_json(resp, 409, "{\"ok\":false,\"error\":\"call_already_exists\"}", is_head);
+		}
+		snprintf(staged.call_id, sizeof(staged.call_id), "%s", custom_call_id);
+	} else {
+		g_rv_call_seq++;
+		snprintf(staged.call_id, sizeof(staged.call_id), "%" PRId64 "-%" PRIu64, now, g_rv_call_seq);
+	}
+	snprintf(staged.room_id, sizeof(staged.room_id), "call:%s", staged.call_id);
+
+	rv_call_session *slot = NULL;
+	for (size_t i = 0; i < HW_ROBLOX_VOICE_MAX_CALLS; i++) {
+		if (!g_rv_calls[i].active) {
+			slot = &g_rv_calls[i];
+			break;
+		}
+	}
+	if (!slot) {
+		pthread_mutex_unlock(&g_rv_mu);
+		hw_buf_free(&out);
+		return rv_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"calls_full\"}", is_head);
+	}
+	*slot = staged;
+	int ok = (hw_buf_append(&out, "{\"ok\":true,", 11) == 0 && rv_append_call_fields_locked(&out, slot) == 0 &&
+	          rv_buf_push(&out, '}') == 0);
+	pthread_mutex_unlock(&g_rv_mu);
+
+	int send_rc = ok ? rv_send_json(resp, 200, (const char *)out.data, out.len, is_head) : -1;
+	hw_buf_free(&out);
+	return send_rc;
+}
+
+static int rv_handle_call_accept(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	const char *body = (const char *)req->body;
+	size_t body_len = req->body_len;
+	if (body_len == 0 || body_len > HW_ROBLOX_VOICE_MAX_BODY) {
+		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
+	}
+
+	char call_id[HW_ROBLOX_VOICE_ID_LEN];
+	if (!rv_extract_call_id(body, body_len, call_id, sizeof(call_id))) {
+		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_call_id\"}", is_head);
+	}
+	int64_t user_id = 0;
+	if (!rv_json_get_i64(body, body_len, "userId", &user_id) || user_id <= 0) {
+		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_user_id\"}", is_head);
+	}
+	char display_name[64];
+	display_name[0] = '\0';
+	(void)rv_json_get_str(body, body_len, "displayName", display_name, sizeof(display_name));
+
+	int64_t now = rv_now_sec();
+	hw_buf out;
+	hw_buf_init(&out);
+
+	pthread_mutex_lock(&g_rv_mu);
+	rv_prune_stale_calls_locked(now);
+	rv_call_session *c = rv_find_call_by_id_locked(call_id);
+	if (!c) {
+		pthread_mutex_unlock(&g_rv_mu);
+		hw_buf_free(&out);
+		return rv_send_static_json(resp, 404, "{\"ok\":false,\"error\":\"call_not_found\"}", is_head);
+	}
+	int idx = rv_call_find_participant_idx(c, user_id);
+	if (idx < 0) {
+		pthread_mutex_unlock(&g_rv_mu);
+		hw_buf_free(&out);
+		return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"call_voice_forbidden\"}", is_head);
+	}
+	c->participants[idx].joined = 1;
+	if (display_name[0]) {
+		snprintf(c->participants[idx].display_name, sizeof(c->participants[idx].display_name), "%s", display_name);
+	}
+	c->status = RV_CALL_ACTIVE;
+	c->updated_at_sec = now;
+	int ok = (hw_buf_append(&out, "{\"ok\":true,", 11) == 0 && rv_append_call_fields_locked(&out, c) == 0 &&
+	          rv_buf_push(&out, '}') == 0);
+	pthread_mutex_unlock(&g_rv_mu);
+
+	int send_rc = ok ? rv_send_json(resp, 200, (const char *)out.data, out.len, is_head) : -1;
+	hw_buf_free(&out);
+	return send_rc;
+}
+
+static int rv_handle_call_decline(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	const char *body = (const char *)req->body;
+	size_t body_len = req->body_len;
+	if (body_len == 0 || body_len > HW_ROBLOX_VOICE_MAX_BODY) {
+		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
+	}
+
+	char call_id[HW_ROBLOX_VOICE_ID_LEN];
+	if (!rv_extract_call_id(body, body_len, call_id, sizeof(call_id))) {
+		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_call_id\"}", is_head);
+	}
+	int64_t user_id = 0;
+	if (!rv_json_get_i64(body, body_len, "userId", &user_id) || user_id <= 0) {
+		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_user_id\"}", is_head);
+	}
+
+	int64_t now = rv_now_sec();
+	hw_buf out;
+	hw_buf_init(&out);
+
+	pthread_mutex_lock(&g_rv_mu);
+	rv_prune_stale_calls_locked(now);
+	rv_call_session *c = rv_find_call_by_id_locked(call_id);
+	if (!c) {
+		pthread_mutex_unlock(&g_rv_mu);
+		hw_buf_free(&out);
+		return rv_send_static_json(resp, 404, "{\"ok\":false,\"error\":\"call_not_found\"}", is_head);
+	}
+	int idx = rv_call_find_participant_idx(c, user_id);
+	if (idx < 0) {
+		pthread_mutex_unlock(&g_rv_mu);
+		hw_buf_free(&out);
+		return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"call_voice_forbidden\"}", is_head);
+	}
+
+	char saved_room[HW_ROBLOX_VOICE_ID_LEN];
+	snprintf(saved_room, sizeof(saved_room), "%s", c->room_id);
+	rv_remove_user_peers_locked(c->room_id, user_id);
+	for (size_t i = (size_t)idx; i + 1 < c->participant_count; i++) {
+		c->participants[i] = c->participants[i + 1];
+	}
+	c->participant_count--;
+
+	int ok = 0;
+	if (!c->is_group || c->participant_count < 2) {
+		rv_clear_room_peers_locked(c->room_id);
+		memset(c, 0, sizeof(*c));
+		ok = (hw_buf_append(&out, "{\"ok\":true,\"callId\":", 20) == 0 && rv_buf_json_str(&out, call_id) == 0 &&
+		      hw_buf_append(&out, ",\"roomId\":", 10) == 0 && rv_buf_json_str(&out, saved_room) == 0 &&
+		      hw_buf_append(&out, ",\"status\":\"ended\",\"ended\":true,\"participants\":[]}", 49) == 0);
+	} else {
+		c->updated_at_sec = now;
+		ok = (hw_buf_append(&out, "{\"ok\":true,\"ended\":false,", 25) == 0 &&
+		      rv_append_call_fields_locked(&out, c) == 0 && rv_buf_push(&out, '}') == 0);
+	}
+	pthread_mutex_unlock(&g_rv_mu);
+
+	int send_rc = ok ? rv_send_json(resp, 200, (const char *)out.data, out.len, is_head) : -1;
+	hw_buf_free(&out);
+	return send_rc;
+}
+
+static int rv_handle_call_end(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	const char *body = (const char *)req->body;
+	size_t body_len = req->body_len;
+	if (body_len == 0 || body_len > HW_ROBLOX_VOICE_MAX_BODY) {
+		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
+	}
+
+	char call_id[HW_ROBLOX_VOICE_ID_LEN];
+	if (!rv_extract_call_id(body, body_len, call_id, sizeof(call_id))) {
+		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_call_id\"}", is_head);
+	}
+	int64_t user_id = 0;
+	int has_uid = rv_json_get_i64(body, body_len, "userId", &user_id);
+
+	int64_t now = rv_now_sec();
+	char saved_room[HW_ROBLOX_VOICE_ID_LEN];
+
+	pthread_mutex_lock(&g_rv_mu);
+	rv_prune_stale_calls_locked(now);
+	rv_call_session *c = rv_find_call_by_id_locked(call_id);
+	if (!c) {
+		pthread_mutex_unlock(&g_rv_mu);
+		return rv_send_static_json(resp, 404, "{\"ok\":false,\"error\":\"call_not_found\"}", is_head);
+	}
+	if (has_uid && user_id > 0 && rv_call_find_participant_idx(c, user_id) < 0) {
+		pthread_mutex_unlock(&g_rv_mu);
+		return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"call_voice_forbidden\"}", is_head);
+	}
+	snprintf(saved_room, sizeof(saved_room), "%s", c->room_id);
+	rv_clear_room_peers_locked(c->room_id);
+	memset(c, 0, sizeof(*c));
+	pthread_mutex_unlock(&g_rv_mu);
+
+	hw_buf out;
+	hw_buf_init(&out);
+	int ok = (hw_buf_append(&out, "{\"ok\":true,\"callId\":", 20) == 0 && rv_buf_json_str(&out, call_id) == 0 &&
+	          hw_buf_append(&out, ",\"roomId\":", 10) == 0 && rv_buf_json_str(&out, saved_room) == 0 &&
+	          hw_buf_append(&out, ",\"status\":\"ended\",\"ended\":true}", 31) == 0);
+	int send_rc = ok ? rv_send_json(resp, 200, (const char *)out.data, out.len, is_head) : -1;
+	hw_buf_free(&out);
+	return send_rc;
+}
+
+static int rv_handle_call_active(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	char uid_buf[32];
+	int64_t user_id = 0;
+	if (rv_query_get(req->query, "userId", uid_buf, sizeof(uid_buf))) {
+		char *endp = NULL;
+		long long v = strtoll(uid_buf, &endp, 10);
+		if (endp && *endp == '\0' && v > 0) user_id = (int64_t)v;
+	}
+	if (user_id <= 0) {
+		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_user_id\"}", is_head);
+	}
+
+	int64_t now = rv_now_sec();
+	hw_buf calls_json;
+	hw_buf_init(&calls_json);
+	size_t count = 0;
+
+	pthread_mutex_lock(&g_rv_mu);
+	rv_prune_stale_calls_locked(now);
+	int ok = (rv_buf_push(&calls_json, '[') == 0);
+	for (size_t i = 0; ok && i < HW_ROBLOX_VOICE_MAX_CALLS; i++) {
+		const rv_call_session *c = &g_rv_calls[i];
+		if (!c->active || rv_call_find_participant_idx(c, user_id) < 0) continue;
+		if (count > 0 && rv_buf_push(&calls_json, ',') != 0) {
+			ok = 0;
+			break;
+		}
+		if (rv_buf_push(&calls_json, '{') != 0 || rv_append_call_fields_locked(&calls_json, c) != 0 ||
+		    rv_buf_push(&calls_json, '}') != 0) {
+			ok = 0;
+			break;
+		}
+		count++;
+	}
+	if (ok && rv_buf_push(&calls_json, ']') != 0) ok = 0;
+	pthread_mutex_unlock(&g_rv_mu);
+
+	if (!ok) {
+		hw_buf_free(&calls_json);
+		return rv_send_static_json(resp, 500, "{\"ok\":false,\"error\":\"encode_failed\"}", is_head);
+	}
+
+	hw_buf out;
+	hw_buf_init(&out);
+	ok = (rv_buf_printf(&out, "{\"ok\":true,\"userId\":%" PRId64 ",\"count\":%zu,\"calls\":", user_id, count) == 0 &&
+	      hw_buf_append(&out, calls_json.data, calls_json.len) == 0 && rv_buf_push(&out, '}') == 0);
+	hw_buf_free(&calls_json);
+	int send_rc = ok ? rv_send_json(resp, 200, (const char *)out.data, out.len, is_head) : -1;
+	hw_buf_free(&out);
+	return send_rc;
+}
+
 // ---- Public dispatch & test hooks -------------------------------------------------------------
 
 int hw_roblox_voice_handle_http(const char *path, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
@@ -1379,7 +1945,9 @@ int hw_roblox_voice_handle_http(const char *path, const hw_app_http_req *req, hw
 	    strcmp(path, "/v1/voice/settings") == 0) {
 		return is_options ? rv_send_options(resp) : rv_handle_settings(resp, is_head);
 	}
-	if (strcmp(path, "/v1/voice/ice") == 0 || strcmp(path, "/voice/v1/ice") == 0) {
+	if (strcmp(path, "/v1/voice/ice") == 0 || strcmp(path, "/voice/v1/ice") == 0 ||
+	    strcmp(path, "/v3/rcc/turnauth") == 0 || strcmp(path, "/api/ice-servers") == 0 ||
+	    strcmp(path, "/v1/turn/all-regions") == 0) {
 		return is_options ? rv_send_options(resp) : rv_handle_ice(resp, is_head);
 	}
 	if (strcmp(path, "/v1/voice/join") == 0 || strcmp(path, "/voice/v1/join") == 0) {
@@ -1415,6 +1983,29 @@ int hw_roblox_voice_handle_http(const char *path, const hw_app_http_req *req, hw
 	if (strcmp(path, "/v1/voice/peers") == 0 || strcmp(path, "/voice/v1/peers") == 0) {
 		return is_options ? rv_send_options(resp) : rv_handle_peers(req, resp, is_head);
 	}
+	if (strcmp(path, "/v1/voice/call/start") == 0 || strcmp(path, "/voice/v1/call/start") == 0) {
+		if (is_options) return rv_send_options(resp);
+		if (!is_post) return rv_send_static_json(resp, 405, "{\"ok\":false,\"error\":\"method_not_allowed\"}", is_head);
+		return rv_handle_call_start(req, resp, is_head);
+	}
+	if (strcmp(path, "/v1/voice/call/accept") == 0 || strcmp(path, "/voice/v1/call/accept") == 0) {
+		if (is_options) return rv_send_options(resp);
+		if (!is_post) return rv_send_static_json(resp, 405, "{\"ok\":false,\"error\":\"method_not_allowed\"}", is_head);
+		return rv_handle_call_accept(req, resp, is_head);
+	}
+	if (strcmp(path, "/v1/voice/call/decline") == 0 || strcmp(path, "/voice/v1/call/decline") == 0) {
+		if (is_options) return rv_send_options(resp);
+		if (!is_post) return rv_send_static_json(resp, 405, "{\"ok\":false,\"error\":\"method_not_allowed\"}", is_head);
+		return rv_handle_call_decline(req, resp, is_head);
+	}
+	if (strcmp(path, "/v1/voice/call/end") == 0 || strcmp(path, "/voice/v1/call/end") == 0) {
+		if (is_options) return rv_send_options(resp);
+		if (!is_post) return rv_send_static_json(resp, 405, "{\"ok\":false,\"error\":\"method_not_allowed\"}", is_head);
+		return rv_handle_call_end(req, resp, is_head);
+	}
+	if (strcmp(path, "/v1/voice/call/active") == 0 || strcmp(path, "/voice/v1/call/active") == 0) {
+		return is_options ? rv_send_options(resp) : rv_handle_call_active(req, resp, is_head);
+	}
 	return 0;
 }
 
@@ -1441,6 +2032,8 @@ void hw_roblox_voice_set_http_hook(hw_roblox_voice_http_fn fn, void *ud) {
 void hw_roblox_voice_reset_for_test(void) {
 	pthread_mutex_lock(&g_rv_mu);
 	memset(g_rv_peers, 0, sizeof(g_rv_peers));
+	memset(g_rv_calls, 0, sizeof(g_rv_calls));
+	g_rv_call_seq = 0;
 	memset(&g_rv_creds, 0, sizeof(g_rv_creds));
 	g_rv_http_hook = NULL;
 	g_rv_http_hook_ud = NULL;

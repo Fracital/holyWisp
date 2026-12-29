@@ -19,14 +19,16 @@
 extern "C" {
 #endif
 
-#define HW_ROBLOX_VOICE_MAX_PEERS    256u
-#define HW_ROBLOX_VOICE_ID_LEN       64u
-#define HW_ROBLOX_VOICE_SESSION_LEN  128u
-#define HW_ROBLOX_VOICE_TRACK_LEN    128u
-#define HW_ROBLOX_VOICE_MID_LEN      64u
-#define HW_ROBLOX_VOICE_MAX_BODY     (128u * 1024u)
-#define HW_ROBLOX_VOICE_TURN_TTL_SEC 3600
-#define HW_ROBLOX_VOICE_DEFAULT_STUN "stun:stun.cloudflare.com:3478"
+#define HW_ROBLOX_VOICE_MAX_PEERS             256u
+#define HW_ROBLOX_VOICE_MAX_CALLS             128u
+#define HW_ROBLOX_VOICE_MAX_CALL_PARTICIPANTS 16u
+#define HW_ROBLOX_VOICE_ID_LEN                64u
+#define HW_ROBLOX_VOICE_SESSION_LEN           128u
+#define HW_ROBLOX_VOICE_TRACK_LEN             128u
+#define HW_ROBLOX_VOICE_MID_LEN               64u
+#define HW_ROBLOX_VOICE_MAX_BODY              (128u * 1024u)
+#define HW_ROBLOX_VOICE_TURN_TTL_SEC          3600
+#define HW_ROBLOX_VOICE_DEFAULT_STUN          "stun:stun.cloudflare.com:3478"
 
 typedef struct hw_roblox_voice_sub_source {
 	const char *session_id;
@@ -48,6 +50,10 @@ int hw_roblox_voice_serialize_publish_req(hw_buf *out, const char *mid, const ch
 int hw_roblox_voice_serialize_subscribe_req(hw_buf *out, const hw_roblox_voice_sub_source *sources, size_t count);
 int hw_roblox_voice_serialize_answer_req(hw_buf *out, const char *sdp_obj_json, size_t sdp_obj_len);
 int hw_roblox_voice_serialize_close_req(hw_buf *out, const char *const *mids, size_t count);
+
+/* Return 1 if `room_id` is not a `call:` room, or if `user_id` is a participant
+ * of that active/ringing call. Return 0 otherwise (deny access to non-participants). */
+int hw_roblox_voice_user_can_access_call_room(const char *room_id, int64_t user_id);
 
 /* Credential override and test helpers. */
 void hw_roblox_voice_set_credentials(const char *app_id, const char *app_secret, const char *turn_key_id,

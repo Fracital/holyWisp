@@ -157,6 +157,17 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
     </main>
 
     {!hideSidebar && <ChatDrawer />}
+    <aside id="rbx-floating-call-bar" class="rbx-floating-call-bar" role="region" aria-label="Active voice call" hidden>
+      <span id="rbx-floating-call-dot" class="rbx-floating-call-dot" aria-hidden="true"></span>
+      <span id="rbx-floating-call-status" class="rbx-floating-call-status">Voice Call</span>
+      <span class="rbx-floating-call-actions">
+        <button id="rbx-floating-call-accept" type="button" class="rbx-floating-call-btn rbx-floating-call-accept" hidden>Accept</button>
+        <button id="rbx-floating-call-decline" type="button" class="rbx-floating-call-btn rbx-floating-call-hangup" hidden>Decline</button>
+        <button id="rbx-floating-call-mute" type="button" class="rbx-floating-call-btn" hidden>Mute</button>
+        <button id="rbx-floating-call-hangup" type="button" class="rbx-floating-call-btn rbx-floating-call-hangup" hidden>Hang Up</button>
+      </span>
+    </aside>
+    <div id="rbx-call-audio-sink" hidden aria-hidden="true"></div>
     <SignInModal />
     <GuestModal />
     <DailyRewardModal />
@@ -168,10 +179,63 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
       import { initExperimentalBanner } from '../lib/experimental';
       import { initRobloxAdSlots } from '../lib/ads';
       import { TixApi, formatCompact } from '../lib/api';
+      import { getVoiceCallManager } from '../lib/roblox-voice';
+      import type { VoiceCallManagerState } from '../lib/roblox-voice';
       initShell();
       initGuestModals();
       initExperimentalBanner();
       initRobloxAdSlots();
+
+      const floatingCallBar = document.getElementById('rbx-floating-call-bar');
+      const floatingCallStatus = document.getElementById('rbx-floating-call-status');
+      const floatingCallDot = document.getElementById('rbx-floating-call-dot');
+      const floatingAcceptBtn = document.getElementById('rbx-floating-call-accept') as HTMLButtonElement | null;
+      const floatingDeclineBtn = document.getElementById('rbx-floating-call-decline') as HTMLButtonElement | null;
+      const floatingMuteBtn = document.getElementById('rbx-floating-call-mute') as HTMLButtonElement | null;
+      const floatingHangupBtn = document.getElementById('rbx-floating-call-hangup') as HTMLButtonElement | null;
+
+      const shellCallManager = getVoiceCallManager();
+      shellCallManager.startPolling();
+
+      function renderFloatingCallBar(state: VoiceCallManagerState): void {
+        if (!floatingCallBar) return;
+        const isIncoming = state.phase === 'ringing_in';
+        const isOutgoing = state.phase === 'ringing_out';
+        const isActive = state.phase === 'active';
+        const visible = isIncoming || isOutgoing || isActive;
+        floatingCallBar.hidden = !visible;
+        if (!visible) return;
+
+        floatingCallBar.dataset.phase = state.phase;
+        if (floatingCallDot) {
+          floatingCallDot.dataset.speaking = state.voice.speaking ? 'true' : 'false';
+          floatingCallDot.dataset.ringing = isIncoming || isOutgoing ? 'true' : 'false';
+        }
+        if (floatingCallStatus) {
+          if (isIncoming) {
+            floatingCallStatus.textContent = `Incoming call: ${state.peerLabel}`;
+          } else if (isOutgoing) {
+            floatingCallStatus.textContent = `Calling ${state.peerLabel}...`;
+          } else {
+            const muteSuffix = state.voice.muted ? ' (Muted)' : '';
+            floatingCallStatus.textContent = `In call: ${state.peerLabel}${muteSuffix}`;
+          }
+        }
+        if (floatingAcceptBtn) floatingAcceptBtn.hidden = !isIncoming;
+        if (floatingDeclineBtn) floatingDeclineBtn.hidden = !isIncoming;
+        if (floatingMuteBtn) {
+          floatingMuteBtn.hidden = !isActive;
+          floatingMuteBtn.textContent = state.voice.muted ? 'Unmute' : 'Mute';
+          floatingMuteBtn.dataset.muted = state.voice.muted ? 'true' : 'false';
+        }
+        if (floatingHangupBtn) floatingHangupBtn.hidden = !(isActive || isOutgoing);
+      }
+
+      shellCallManager.subscribe(renderFloatingCallBar);
+      floatingAcceptBtn?.addEventListener('click', () => void shellCallManager.acceptCall());
+      floatingDeclineBtn?.addEventListener('click', () => void shellCallManager.declineCall());
+      floatingMuteBtn?.addEventListener('click', () => void shellCallManager.toggleMuted());
+      floatingHangupBtn?.addEventListener('click', () => void shellCallManager.endCall());
 
       async function hydrateTixPill(): Promise<void> {
         const tixEl = document.getElementById('rbx-tix-balance');
@@ -294,6 +358,94 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
         text-overflow: ellipsis;
         white-space: nowrap;
         font-weight: 600;
+      }
+
+      .rbx-floating-call-bar {
+        position: fixed;
+        left: 50%;
+        bottom: 16px;
+        transform: translateX(-50%);
+        z-index: 950;
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        max-width: calc(100vw - 24px);
+        padding: 8px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--rbx-border);
+        background: var(--rbx-surface, #1f2226);
+        color: var(--rbx-text-primary);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+        font-size: 13px;
+      }
+
+      .rbx-floating-call-bar[hidden] {
+        display: none !important;
+      }
+
+      .rbx-floating-call-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        flex: 0 0 9px;
+        background: #00b06f;
+      }
+
+      .rbx-floating-call-dot[data-ringing="true"] {
+        background: #f5a623;
+      }
+
+      .rbx-floating-call-dot[data-speaking="true"] {
+        box-shadow: 0 0 0 3px rgba(0, 176, 111, 0.35);
+      }
+
+      .rbx-floating-call-status {
+        font-weight: 700;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 240px;
+      }
+
+      .rbx-floating-call-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .rbx-floating-call-btn {
+        height: 28px;
+        padding: 0 11px;
+        border-radius: 999px;
+        border: 1px solid var(--rbx-border);
+        background: var(--rbx-bg);
+        color: var(--rbx-text-primary);
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .rbx-floating-call-btn[hidden] {
+        display: none !important;
+      }
+
+      .rbx-floating-call-btn[data-muted="true"] {
+        background: #494d5a;
+        border-color: #494d5a;
+        color: #ffffff;
+      }
+
+      .rbx-floating-call-accept {
+        background: #00b06f;
+        border-color: #00b06f;
+        color: #ffffff;
+      }
+
+      .rbx-floating-call-hangup {
+        background: #d32f2f;
+        border-color: #d32f2f;
+        color: #ffffff;
       }
     </style>
   </body>

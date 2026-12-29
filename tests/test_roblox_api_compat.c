@@ -399,10 +399,177 @@ static void test_studio_auth_and_place_endpoints(void) {
 	printf("ok studio_auth_and_place_endpoints\n");
 }
 
+// ---- Mock Postgres pool for presence, notifications, and play-with-user -----------------------
+
+static char *dup_str(const char *s) {
+	size_t n = strlen(s);
+	char *p = malloc(n + 1);
+	if (p) memcpy(p, s, n + 1);
+	return p;
+}
+
+static int mock_pg_set_single_row(hw_app_pg_result *out, size_t ncols, const char *const *vals) {
+	out->rows = calloc(1, sizeof(hw_app_pg_row));
+	if (!out->rows) return -1;
+	out->rows[0].cols = calloc(ncols, sizeof(char *));
+	if (!out->rows[0].cols) {
+		free(out->rows);
+		out->rows = NULL;
+		return -1;
+	}
+	for (size_t i = 0; i < ncols; i++) {
+		out->rows[0].cols[i] = dup_str(vals[i]);
+	}
+	out->rows[0].col_count = ncols;
+	out->row_count = 1;
+	out->col_count = ncols;
+	return 0;
+}
+
+static int mock_pg_exec_params(void *impl, const char *sql, int nparams, const char *const *params,
+                               hw_app_pg_result *out) {
+	(void)impl;
+	memset(out, 0, sizeof(*out));
+	if (!sql) return -1;
+
+	if (strstr(sql, "FROM roblox_presence") != NULL && nparams == 1 && params && params[0]) {
+		if (strcmp(params[0], "156") == 0) {
+			const char *vals[5] = {"in_game", "1818", "rcc-room-1818-join", "Classic: Crossroads", "1769999990"};
+			return mock_pg_set_single_row(out, 5, vals);
+		}
+		if (strcmp(params[0], "200") == 0) {
+			const char *vals[5] = {"in_studio", "9999", "studio-9999", "Roblox Studio", "1769999995"};
+			return mock_pg_set_single_row(out, 5, vals);
+		}
+		if (strcmp(params[0], "201") == 0) {
+			const char *vals[5] = {"in_game", "1818", "stale-room", "Stale Game", "1769999000"};
+			return mock_pg_set_single_row(out, 5, vals);
+		}
+		return 0;
+	}
+
+	if (strstr(sql, "FROM roblox_notifications") != NULL && nparams == 1 && params && params[0]) {
+		if (strcmp(params[0], "424242") == 0) {
+			const char *vals[1] = {"7"};
+			return mock_pg_set_single_row(out, 1, vals);
+		}
+		const char *vals[1] = {"0"};
+		return mock_pg_set_single_row(out, 1, vals);
+	}
+
+	if (strstr(sql, "FROM roblox_vip_servers") != NULL && nparams == 2 && params && params[0] && params[1]) {
+		if (strcmp(params[0], "vip-code-ok") == 0 && strcmp(params[1], "1818") == 0) {
+			const char *vals[2] = {"77", "t"};
+			return mock_pg_set_single_row(out, 2, vals);
+		}
+		if (strcmp(params[0], "vip-code-off") == 0 && strcmp(params[1], "1818") == 0) {
+			const char *vals[2] = {"78", "f"};
+			return mock_pg_set_single_row(out, 2, vals);
+		}
+		return 0;
+	}
+
+	return 0;
+}
+
+static const hw_app_pg_ops MOCK_PG_OPS = {
+    .exec_params = mock_pg_exec_params,
+};
+
+static void test_presence_notifications_play_with_user_and_badges(void) {
+	hw_roblox_api_compat_set_rooms_provider(NULL, NULL);
+	hw_roblox_api_compat_set_session_lookup(mock_session_lookup);
+
+	int64_t now = 1770000000;
+	hw_app_pg_pool pg;
+	memset(&pg, 0, sizeof(pg));
+	pg.ops = &MOCK_PG_OPS;
+
+	hw_app_registry *reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry_new");
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	host.pg = &pg;
+	host.wall_sec = mock_wall_sec;
+	host.clock_ud = &now;
+	char err[128] = {0};
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_roblox_api_compat_v1(), &host, err, sizeof(err)), 0);
+
+	// 1. POST /v1/presence/users backed by roblox_presence (InGame=2, InStudio=3, stale->Offline=0)
+	expect_json_200(reg, "POST", "/v1/presence/users", NULL, "{\"userIds\":[156,200,201]}",
+	                "\"userPresenceType\":2,\"lastLocation\":\"Classic: Crossroads\",\"placeId\":1818,"
+	                "\"rootPlaceId\":1818,\"gameId\":\"rcc-room-1818-join\",\"roomId\":\"rcc-room-1818-join\"");
+	expect_json_200(reg, "POST", "/v1/presence/users", NULL, "{\"userIds\":[200]}",
+	                "\"userPresenceType\":3,\"lastLocation\":\"Roblox Studio\",\"placeId\":9999,"
+	                "\"rootPlaceId\":9999,\"gameId\":\"studio-9999\",\"roomId\":\"studio-9999\"");
+	expect_json_200(reg, "POST", "/v1/presence/users", NULL, "{\"userIds\":[201]}",
+	                "\"userPresenceType\":0,\"lastLocation\":\"Offline\",\"placeId\":null");
+
+	// 2. GET /v1/notifications/unread-count backed by roblox_notifications
+	expect_json_200(reg, "GET", "/v1/notifications/unread-count", NULL, NULL, "\"unreadNotifications\":7");
+	hw_roblox_api_compat_set_session_lookup(NULL);
+	expect_json_200(reg, "GET", "/v1/notifications/unread-count", NULL, NULL, "\"unreadNotifications\":0");
+	hw_roblox_api_compat_set_session_lookup(mock_session_lookup);
+
+	// 3. POST /v1/play-with-user and /v2/play-with-user
+	expect_json_200(reg, "POST", "/v1/play-with-user", NULL, "{\"userIdToFollow\":156}",
+	                "\"jobId\":\"rcc-room-1818-join\",\"status\":2");
+	expect_json_200(reg, "POST", "/v1/play-with-user", NULL, "{\"userIdToFollow\":156}", "\"FollowUserId\":156");
+	expect_json_200(reg, "POST", "/v2/play-with-user", NULL, "{\"userIdToFollow\":156}", "\"PlaceId\":1818");
+	expect_json_200(reg, "POST", "/v1/play-with-user", NULL, "{\"userIdToFollow\":201}", "\"status\":10");
+	{
+		hw_app_http_resp bad;
+		CHECK_EQ(dispatch_req(reg, "POST", "/v1/play-with-user", NULL, "{}", &bad), 1);
+		CHECK_EQ(bad.status, 400);
+		hw_app_http_resp_free(&bad);
+	}
+
+	// 4. Badge awarded-dates and badge-by-id universe resolution
+	expect_json_200(reg, "GET", "/v1/users/156/badges/awarded-dates", "badgeIds=2124001818", NULL, "{\"data\":[]}");
+	expect_json_200(reg, "GET", "/v1/badges/2124001818", NULL, NULL, "\"rootPlaceId\":1818");
+
+	// 5. Private / VIP and Reserved game joins
+	expect_json_200(reg, "POST", "/v1/join-private-game", NULL, "{\"placeId\":1818,\"accessCode\":\"vip-code-ok\"}",
+	                "\"jobId\":\"vip-77\",\"status\":2");
+	expect_json_200(reg, "POST", "/v2/join-private-game", NULL, "{\"placeId\":1818,\"linkCode\":\"vip-code-ok\"}",
+	                "\"IsPrivateServer\":true,\"IsReservedServer\":false,\"PrivateServerId\":77");
+	{
+		hw_app_http_resp off;
+		CHECK_EQ(dispatch_req(reg, "POST", "/v1/join-private-game", NULL,
+		                      "{\"placeId\":1818,\"accessCode\":\"vip-code-off\"}", &off),
+		         1);
+		CHECK_EQ(off.status, 403);
+		CHECK(off.body && strstr((const char *)off.body, "\"status\":12") != NULL, "inactive vip status 12");
+		hw_app_http_resp_free(&off);
+
+		hw_app_http_resp missing;
+		CHECK_EQ(dispatch_req(reg, "POST", "/v1/join-private-game", NULL,
+		                      "{\"placeId\":1818,\"accessCode\":\"no-such-code\"}", &missing),
+		         1);
+		CHECK_EQ(missing.status, 403);
+		hw_app_http_resp_free(&missing);
+
+		hw_app_http_resp bad;
+		CHECK_EQ(dispatch_req(reg, "POST", "/v1/join-reserved-game", NULL, "{\"placeId\":1818}", &bad), 1);
+		CHECK_EQ(bad.status, 400);
+		hw_app_http_resp_free(&bad);
+	}
+	expect_json_200(reg, "POST", "/v1/join-reserved-game", NULL, "{\"placeId\":1818,\"accessCode\":\"res_alpha_1\"}",
+	                "\"jobId\":\"res-1818-res_alpha_1\",\"status\":2");
+	expect_json_200(reg, "POST", "/v2/join-reserved-game", NULL, "{\"placeId\":1818,\"accessCode\":\"res_alpha_1\"}",
+	                "\"IsPrivateServer\":false,\"IsReservedServer\":true");
+
+	hw_roblox_api_compat_set_session_lookup(NULL);
+	hw_app_registry_free(reg);
+	printf("ok presence_notifications_play_with_user_and_badges\n");
+}
+
 int main(void) {
 	test_all_36_endpoints_zero_404();
 	test_trending_dataset_backed_games();
 	test_live_rooms_and_auth_session();
 	test_studio_auth_and_place_endpoints();
+	test_presence_notifications_play_with_user_and_badges();
 	return 0;
 }

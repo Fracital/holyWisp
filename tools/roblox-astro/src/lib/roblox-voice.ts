@@ -1,8 +1,49 @@
 /**
- * Cloudflare Realtime SFU + TURN spatial voice chat client for Roblox.
+ * Cloudflare Realtime SFU + TURN voice client for Roblox.
  * Uses real getUserMedia mic capture, RTCPeerConnection against /v1/voice/*
- * backend routes, and WebAudio HRTF PannerNode spatialization per remote peer.
+ * backend routes, optional WebAudio HRTF PannerNode spatialization (3D in-game)
+ * or flat non-spatial playback (website voice calls), and /v1/voice/call/*
+ * signaling helpers.
  */
+
+export type VoiceMode = 'spatial' | 'flat';
+
+export type VoiceCallStatus =
+  | 'idle'
+  | 'ringing'
+  | 'active'
+  | 'accepted'
+  | 'declined'
+  | 'ended'
+  | 'missed'
+  | string;
+
+export interface VoiceCallRecord {
+  callId: string;
+  roomId: string;
+  status: VoiceCallStatus;
+  callerId: number;
+  callerName: string;
+  calleeId: number;
+  calleeName: string;
+  participants: number[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StartVoiceCallInput {
+  targetUserId: number;
+  targetName?: string;
+  roomId?: string;
+  partyId?: string;
+}
+
+export interface VoiceCallActionResult {
+  ok: boolean;
+  call: VoiceCallRecord | null;
+  calls: VoiceCallRecord[];
+  error: string | null;
+}
 
 export interface VoicePeerState {
   peerId: string;
@@ -33,12 +74,16 @@ export interface VoiceJoinOptions {
   displayName?: string;
   muted?: boolean;
   withMic?: boolean;
+  mode?: VoiceMode;
+  spatial?: boolean;
 }
 
 export interface VoiceState {
   joined: boolean;
   muted: boolean;
   speaking: boolean;
+  mode: VoiceMode;
+  spatial: boolean;
   roomId: string;
   peerId: string;
   sessionId: string;
@@ -53,15 +98,45 @@ export interface RobloxVoiceController {
   join(opts?: VoiceJoinOptions): Promise<VoiceState>;
   leave(): Promise<void>;
   setMuted(muted: boolean): Promise<boolean>;
+  setMode(mode: VoiceMode): void;
   updatePosition(pos: VoicePosition): void;
   setPeerPosition(peerId: string, x: number, y: number, z: number): void;
+  startCall(input: StartVoiceCallInput): Promise<VoiceCallActionResult>;
+  acceptCall(callId: string): Promise<VoiceCallActionResult>;
+  declineCall(callId: string): Promise<VoiceCallActionResult>;
+  endCall(callId: string): Promise<VoiceCallActionResult>;
+  getActiveCalls(): Promise<VoiceCallActionResult>;
   getState(): VoiceState;
+}
+
+export interface VoiceCallManagerState {
+  phase: 'idle' | 'ringing_out' | 'ringing_in' | 'active';
+  call: VoiceCallRecord | null;
+  incomingCall: VoiceCallRecord | null;
+  voice: VoiceState;
+  peerLabel: string;
+  error: string | null;
+}
+
+export interface VoiceCallManager {
+  subscribe(listener: (state: VoiceCallManagerState) => void): () => void;
+  getState(): VoiceCallManagerState;
+  startPolling(): void;
+  stopPolling(): void;
+  refreshActive(): Promise<VoiceCallManagerState>;
+  startCall(targetUserId: number, targetName?: string): Promise<VoiceCallManagerState>;
+  acceptCall(callId?: string): Promise<VoiceCallManagerState>;
+  declineCall(callId?: string): Promise<VoiceCallManagerState>;
+  endCall(callId?: string): Promise<VoiceCallManagerState>;
+  setMuted(muted: boolean): Promise<boolean>;
+  toggleMuted(): Promise<boolean>;
 }
 
 interface RemoteTrackNode {
   key: string;
   peerId: string;
   mid?: string;
+  stream: MediaStream;
   audio: HTMLAudioElement;
   source: MediaStreamAudioSourceNode | null;
   panner: PannerNode | null;
@@ -71,20 +146,183 @@ interface VoiceHudCallbacks {
   onStateChange?: (state: VoiceState) => void;
   audioSink?: HTMLElement | null;
   fetcher?: typeof fetch;
+  mode?: VoiceMode;
+  spatial?: boolean;
+  registerGlobal?: boolean;
 }
 
 declare global {
   interface Window {
     __robloxVoice?: RobloxVoiceController;
+    __robloxCallVoice?: RobloxVoiceController;
+    __robloxCallManager?: VoiceCallManager;
   }
 }
 
 const DEFAULT_STUN: RTCIceServer[] = [{ urls: ['stun:stun.cloudflare.com:3478'] }];
 
+function asRecord(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === 'object' ? (val as Record<string, unknown>) : null;
+}
+
+function readStr(obj: Record<string, unknown>, ...keys: string[]): string {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  }
+  return '';
+}
+
+function readNum(obj: Record<string, unknown>, fallback: number, ...keys: string[]): number {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'string' && v.trim() !== '') {
+      const n = Number(v);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return fallback;
+}
+
+export function normalizeVoiceCall(raw: unknown): VoiceCallRecord | null {
+  const obj = asRecord(raw);
+  if (!obj) return null;
+  const callId = readStr(obj, 'callId', 'call_id', 'id');
+  const roomId = readStr(obj, 'roomId', 'room_id', 'voiceRoomId', 'voice_room_id') || (callId ? `call:${callId}` : '');
+  if (!callId && !roomId) return null;
+  const callerId = readNum(obj, 0, 'callerId', 'caller_id', 'fromUserId', 'from_user_id');
+  const calleeId = readNum(obj, 0, 'calleeId', 'callee_id', 'targetUserId', 'target_user_id', 'toUserId', 'to_user_id');
+  const callerName = readStr(obj, 'callerName', 'caller_name', 'fromName') || (callerId ? `User #${callerId}` : 'Caller');
+  const calleeName = readStr(obj, 'calleeName', 'callee_name', 'targetName', 'toName') || (calleeId ? `User #${calleeId}` : 'Friend');
+  const rawStatus = readStr(obj, 'status', 'state') || 'ringing';
+  const rawParticipants = Array.isArray(obj.participants) ? obj.participants : [];
+  const participants: number[] = [];
+  for (const p of rawParticipants) {
+    if (typeof p === 'number' && Number.isFinite(p)) {
+      participants.push(p);
+    } else if (p && typeof p === 'object') {
+      const uid = readNum(p as Record<string, unknown>, 0, 'userId', 'id');
+      if (uid > 0) participants.push(uid);
+    }
+  }
+  return {
+    callId: callId || roomId.replace(/^call:/, ''),
+    roomId,
+    status: rawStatus.toLowerCase(),
+    callerId,
+    callerName,
+    calleeId,
+    calleeName,
+    participants,
+    createdAt: readNum(obj, 0, 'createdAt', 'created_at'),
+    updatedAt: readNum(obj, 0, 'updatedAt', 'updated_at'),
+  };
+}
+
+function parseVoiceCallResponse(data: unknown, httpOk: boolean, status: number): VoiceCallActionResult {
+  const root = asRecord(data);
+  const error = root && typeof root.error === 'string' && root.error ? root.error : httpOk ? null : `http_${status}`;
+  const rawCall = root ? (root.call ?? (root.callId || root.id || root.roomId ? root : null)) : null;
+  const call = normalizeVoiceCall(rawCall);
+  const rawList = root
+    ? (Array.isArray(root.calls)
+        ? root.calls
+        : Array.isArray(root.activeCalls)
+          ? root.activeCalls
+          : Array.isArray(root.data)
+            ? root.data
+            : [])
+    : [];
+  const calls: VoiceCallRecord[] = [];
+  for (const item of rawList) {
+    const parsed = normalizeVoiceCall(item);
+    if (parsed) calls.push(parsed);
+  }
+  if (!calls.length && call) {
+    calls.push(call);
+  }
+  const primary = call ?? calls[0] ?? null;
+  const ok = httpOk && !(root && root.ok === false);
+  return { ok, call: primary, calls, error: ok ? null : error || 'call_request_failed' };
+}
+
+async function callVoiceEndpoint(
+  path: string,
+  method: 'GET' | 'POST',
+  body?: unknown,
+  fetcher?: typeof fetch,
+): Promise<VoiceCallActionResult> {
+  const doFetch = fetcher ?? window.fetch.bind(window);
+  try {
+    const init: RequestInit = {
+      method,
+      credentials: 'include',
+      cache: 'no-store',
+      headers: method === 'POST' ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
+    };
+    if (method === 'POST' && body !== undefined) {
+      init.body = JSON.stringify(body);
+    }
+    const res = await doFetch(path, init);
+    let data: unknown = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    return parseVoiceCallResponse(data, res.ok, res.status);
+  } catch (err) {
+    return {
+      ok: false,
+      call: null,
+      calls: [],
+      error: err instanceof Error ? err.message : 'network_error',
+    };
+  }
+}
+
+export const VoiceCallApi = {
+  start(input: StartVoiceCallInput, fetcher?: typeof fetch): Promise<VoiceCallActionResult> {
+    return callVoiceEndpoint(
+      '/v1/voice/call/start',
+      'POST',
+      {
+        targetUserId: input.targetUserId,
+        calleeId: input.targetUserId,
+        ...(input.targetName ? { targetName: input.targetName, calleeName: input.targetName } : {}),
+        ...(input.roomId ? { roomId: input.roomId } : {}),
+        ...(input.partyId ? { partyId: input.partyId } : {}),
+      },
+      fetcher,
+    );
+  },
+  accept(callId: string, fetcher?: typeof fetch): Promise<VoiceCallActionResult> {
+    return callVoiceEndpoint('/v1/voice/call/accept', 'POST', { callId }, fetcher);
+  },
+  decline(callId: string, fetcher?: typeof fetch): Promise<VoiceCallActionResult> {
+    return callVoiceEndpoint('/v1/voice/call/decline', 'POST', { callId }, fetcher);
+  },
+  end(callId: string, fetcher?: typeof fetch): Promise<VoiceCallActionResult> {
+    return callVoiceEndpoint('/v1/voice/call/end', 'POST', { callId }, fetcher);
+  },
+  active(fetcher?: typeof fetch): Promise<VoiceCallActionResult> {
+    return callVoiceEndpoint('/v1/voice/call/active', 'GET', undefined, fetcher);
+  },
+};
+
+function resolveVoiceMode(mode?: VoiceMode, spatial?: boolean, fallback: VoiceMode = 'spatial'): VoiceMode {
+  if (mode === 'flat' || mode === 'spatial') return mode;
+  if (typeof spatial === 'boolean') return spatial ? 'spatial' : 'flat';
+  return fallback;
+}
+
 export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): RobloxVoiceController {
   const doFetch = callbacks.fetcher ?? window.fetch.bind(window);
   const sinkEl = callbacks.audioSink ?? document.getElementById('rbx-vc-audio-sink');
 
+  let mode: VoiceMode = resolveVoiceMode(callbacks.mode, callbacks.spatial, 'spatial');
   let roomId = 'default';
   const peerId = `p-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
   let userId = 0;
@@ -117,6 +355,8 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
     joined,
     muted,
     speaking,
+    mode,
+    spatial: mode === 'spatial',
     roomId,
     peerId,
     sessionId,
@@ -171,11 +411,15 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
   };
 
   const applyPeerPanner = (peer: VoicePeerState): void => {
-    const ctx = audioCtx;
-    if (!ctx || !peer.hasPos) return;
-    const t = ctx.currentTime;
     for (const node of remoteNodes.values()) {
-      if (node.peerId !== peer.peerId || !node.panner) continue;
+      if (node.peerId !== peer.peerId) continue;
+      if (mode === 'flat') {
+        node.audio.muted = peer.muted;
+        continue;
+      }
+      const ctx = audioCtx;
+      if (!ctx || !peer.hasPos || !node.panner) continue;
+      const t = ctx.currentTime;
       const p = node.panner;
       if (p.positionX) {
         p.positionX.setTargetAtTime(peer.x, t, 0.015);
@@ -227,6 +471,7 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
     try {
       return await doFetch(path, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
@@ -237,7 +482,7 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
 
   const loadIceServers = async (): Promise<void> => {
     try {
-      const res = await doFetch('/v1/voice/ice', { cache: 'no-store' });
+      const res = await doFetch('/v1/voice/ice', { cache: 'no-store', credentials: 'include' });
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
@@ -248,6 +493,48 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
       }
     } catch {
       iceServers = DEFAULT_STUN;
+    }
+  };
+
+  const configureNodeAudioGraph = (node: RemoteTrackNode): void => {
+    try {
+      node.source?.disconnect();
+      node.panner?.disconnect();
+    } catch {
+      // Ignore disconnect errors during mode switch.
+    }
+    node.source = null;
+    node.panner = null;
+
+    if (mode === 'flat') {
+      const peer = peers.get(node.peerId);
+      node.audio.muted = peer ? peer.muted : false;
+      node.audio.volume = 1;
+      void node.audio.play().catch(() => {});
+      return;
+    }
+
+    const ctx = ensureAudioContext();
+    if (ctx) {
+      try {
+        const source = ctx.createMediaStreamSource(node.stream);
+        const panner = ctx.createPanner();
+        // Real Roblox 80-stud spatial proximity voice (single attenuation owner: PannerNode).
+        panner.panningModel = 'HRTF';
+        panner.distanceModel = 'inverse';
+        panner.refDistance = 7;
+        panner.maxDistance = 80;
+        panner.rolloffFactor = 1.4;
+        source.connect(panner);
+        panner.connect(ctx.destination);
+        node.source = source;
+        node.panner = panner;
+        node.audio.muted = true;
+      } catch {
+        node.audio.muted = false;
+      }
+    } else {
+      node.audio.muted = false;
     }
   };
 
@@ -266,30 +553,11 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
     audio.autoplay = true;
     (audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
     audio.srcObject = stream;
-    sinkEl?.appendChild(audio);
+    (sinkEl ?? document.body)?.appendChild(audio);
 
-    let source: MediaStreamAudioSourceNode | null = null;
-    let panner: PannerNode | null = null;
-    const ctx = ensureAudioContext();
-    if (ctx) {
-      try {
-        source = ctx.createMediaStreamSource(stream);
-        panner = ctx.createPanner();
-        // Real Roblox 80-stud spatial proximity voice (single attenuation owner: PannerNode).
-        panner.panningModel = 'HRTF';
-        panner.distanceModel = 'inverse';
-        panner.refDistance = 7;
-        panner.maxDistance = 80;
-        panner.rolloffFactor = 1.4;
-        source.connect(panner);
-        panner.connect(ctx.destination);
-        audio.muted = true;
-      } catch {
-        audio.muted = false;
-      }
-    }
-
-    remoteNodes.set(key, { key, peerId: matchedPeerId, mid, audio, source, panner });
+    const node: RemoteTrackNode = { key, peerId: matchedPeerId, mid, stream, audio, source: null, panner: null };
+    configureNodeAudioGraph(node);
+    remoteNodes.set(key, node);
     const peer = peers.get(matchedPeerId);
     if (peer) applyPeerPanner(peer);
   };
@@ -381,7 +649,9 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
   const pollPeers = async (): Promise<void> => {
     if (!joined) return;
     try {
-      const res = await doFetch(`/v1/voice/peers?roomId=${encodeURIComponent(roomId)}`, { cache: 'no-store' });
+      const qs = new URLSearchParams({ roomId });
+      if (userId > 0) qs.set('userId', String(userId));
+      const res = await doFetch(`/v1/voice/peers?${qs.toString()}`, { cache: 'no-store', credentials: 'include' });
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data.peers)) {
@@ -404,7 +674,7 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
   };
 
   const flushPosition = (): void => {
-    if (!joined || !pendingPos) return;
+    if (!joined || mode === 'flat' || !pendingPos) return;
     const now = Date.now();
     if (now - lastPosSentAt < 250) return;
     lastPosSentAt = now;
@@ -422,7 +692,14 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
 
   const controller: RobloxVoiceController = {
     async join(opts: VoiceJoinOptions = {}): Promise<VoiceState> {
-      if (opts.roomId) roomId = opts.roomId.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 60) || 'default';
+      const nextMode = resolveVoiceMode(opts.mode, opts.spatial, mode);
+      if (nextMode !== mode) {
+        mode = nextMode;
+        for (const node of remoteNodes.values()) {
+          configureNodeAudioGraph(node);
+        }
+      }
+      if (opts.roomId) roomId = opts.roomId.replace(/[^A-Za-z0-9_:.-]/g, '_').slice(0, 60) || 'default';
       if (typeof opts.userId === 'number') userId = opts.userId;
       if (opts.displayName) displayName = opts.displayName;
       if (typeof opts.muted === 'boolean') muted = opts.muted;
@@ -446,6 +723,8 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
         userId,
         displayName,
         muted,
+        mode,
+        spatial: mode === 'spatial',
       });
       if (!res || !res.ok) {
         lastError = 'join_failed';
@@ -470,7 +749,7 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
       if (pollTimer === null) {
         pollTimer = window.setInterval(() => void pollPeers(), 1200);
       }
-      if (posTimer === null) {
+      if (mode === 'spatial' && posTimer === null) {
         posTimer = window.setInterval(flushPosition, 250);
       }
       void subscribeNewPeers();
@@ -566,7 +845,26 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
       return muted;
     },
 
+    setMode(nextMode: VoiceMode): void {
+      if (nextMode !== 'spatial' && nextMode !== 'flat') return;
+      if (mode === nextMode) return;
+      mode = nextMode;
+      if (mode === 'flat' && posTimer !== null) {
+        window.clearInterval(posTimer);
+        posTimer = null;
+      } else if (mode === 'spatial' && joined && posTimer === null) {
+        posTimer = window.setInterval(flushPosition, 250);
+      }
+      for (const node of remoteNodes.values()) {
+        configureNodeAudioGraph(node);
+        const peer = peers.get(node.peerId);
+        if (peer) applyPeerPanner(peer);
+      }
+      emit();
+    },
+
     updatePosition(pos: VoicePosition): void {
+      if (mode === 'flat') return;
       if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z)) return;
       applyListenerPosition(pos);
       pendingPos = pos;
@@ -596,11 +894,308 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
       }
     },
 
+    startCall(input: StartVoiceCallInput): Promise<VoiceCallActionResult> {
+      return VoiceCallApi.start(input, doFetch);
+    },
+
+    acceptCall(callId: string): Promise<VoiceCallActionResult> {
+      return VoiceCallApi.accept(callId, doFetch);
+    },
+
+    declineCall(callId: string): Promise<VoiceCallActionResult> {
+      return VoiceCallApi.decline(callId, doFetch);
+    },
+
+    endCall(callId: string): Promise<VoiceCallActionResult> {
+      return VoiceCallApi.end(callId, doFetch);
+    },
+
+    getActiveCalls(): Promise<VoiceCallActionResult> {
+      return VoiceCallApi.active(doFetch);
+    },
+
     getState(): VoiceState {
       return snapshot();
     },
   };
 
-  window.__robloxVoice = controller;
+  if (callbacks.registerGlobal !== false) {
+    window.__robloxVoice = controller;
+  }
   return controller;
+}
+
+function getCurrentSessionIdentity(): { userId: number; displayName: string } {
+  const w = window as unknown as {
+    __RBX_SESSION__?: { userId?: string | number; accountId?: number; displayName?: string; username?: string } | null;
+    __RBX_SSR_SESSION__?: { userId?: string | number; accountId?: number; displayName?: string; username?: string } | null;
+  };
+  const sess = w.__RBX_SESSION__ || w.__RBX_SSR_SESSION__ || null;
+  const uid = Number(sess?.accountId ?? sess?.userId ?? 0);
+  const name = sess?.displayName || sess?.username || 'Player';
+  return { userId: Number.isFinite(uid) && uid > 0 ? uid : 0, displayName: name };
+}
+
+function ensureCallAudioSink(): HTMLElement {
+  let sink = document.getElementById('rbx-call-audio-sink');
+  if (!sink) {
+    sink = document.createElement('div');
+    sink.id = 'rbx-call-audio-sink';
+    sink.hidden = true;
+    sink.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(sink);
+  }
+  return sink;
+}
+
+export function getVoiceCallManager(): VoiceCallManager {
+  if (window.__robloxCallManager) return window.__robloxCallManager;
+
+  const listeners = new Set<(state: VoiceCallManagerState) => void>();
+  let currentCall: VoiceCallRecord | null = null;
+  let incomingCall: VoiceCallRecord | null = null;
+  let peerLabel = '';
+  let callError: string | null = null;
+  let activePollTimer: number | null = null;
+
+  const voice = createRobloxVoiceClient({
+    mode: 'flat',
+    audioSink: ensureCallAudioSink(),
+    registerGlobal: false,
+    onStateChange: () => {
+      notify();
+    },
+  });
+  window.__robloxCallVoice = voice;
+
+  const computePhase = (): VoiceCallManagerState['phase'] => {
+    const v = voice.getState();
+    if (v.joined) return 'active';
+    if (currentCall) {
+      const st = currentCall.status;
+      if (st === 'active' || st === 'accepted') return 'active';
+      if (st === 'ringing') {
+        const me = getCurrentSessionIdentity();
+        if (me.userId > 0 && currentCall.callerId === me.userId) return 'ringing_out';
+        return 'ringing_in';
+      }
+    }
+    if (incomingCall && incomingCall.status === 'ringing') return 'ringing_in';
+    return 'idle';
+  };
+
+  const resolvePeerLabel = (call: VoiceCallRecord | null): string => {
+    if (!call) return peerLabel || 'Voice Call';
+    const me = getCurrentSessionIdentity();
+    if (me.userId > 0 && call.callerId === me.userId) {
+      return call.calleeName || peerLabel || (call.calleeId ? `User #${call.calleeId}` : 'Friend');
+    }
+    if (me.userId > 0 && call.calleeId === me.userId) {
+      return call.callerName || peerLabel || (call.callerId ? `User #${call.callerId}` : 'Friend');
+    }
+    return peerLabel || call.calleeName || call.callerName || 'Voice Call';
+  };
+
+  const buildState = (): VoiceCallManagerState => {
+    const activeRef = currentCall ?? incomingCall;
+    return {
+      phase: computePhase(),
+      call: currentCall,
+      incomingCall,
+      voice: voice.getState(),
+      peerLabel: resolvePeerLabel(activeRef),
+      error: callError || voice.getState().error,
+    };
+  };
+
+  const notify = (): void => {
+    const state = buildState();
+    for (const fn of listeners) {
+      try {
+        fn(state);
+      } catch {
+        // Ignore subscriber UI errors.
+      }
+    }
+  };
+
+  const joinCallAudio = async (call: VoiceCallRecord): Promise<void> => {
+    const me = getCurrentSessionIdentity();
+    const targetRoom = call.roomId || `call:${call.callId}`;
+    await voice.join({
+      roomId: targetRoom,
+      userId: me.userId,
+      displayName: me.displayName,
+      muted: false,
+      withMic: true,
+      mode: 'flat',
+    });
+  };
+
+  const manager: VoiceCallManager = {
+    subscribe(listener) {
+      listeners.add(listener);
+      listener(buildState());
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    getState() {
+      return buildState();
+    },
+
+    startPolling() {
+      if (activePollTimer !== null) return;
+      activePollTimer = window.setInterval(() => {
+        if (document.documentElement.dataset.auth !== 'authed') return;
+        void manager.refreshActive();
+      }, 3000);
+      if (document.documentElement.dataset.auth === 'authed') {
+        void manager.refreshActive();
+      }
+    },
+
+    stopPolling() {
+      if (activePollTimer !== null) {
+        window.clearInterval(activePollTimer);
+        activePollTimer = null;
+      }
+    },
+
+    async refreshActive(): Promise<VoiceCallManagerState> {
+      if (document.documentElement.dataset.auth !== 'authed') return buildState();
+      const res = await voice.getActiveCalls();
+      if (!res.ok) return buildState();
+      const me = getCurrentSessionIdentity();
+      const liveCalls = res.calls.filter(
+        (c) => c.status === 'ringing' || c.status === 'active' || c.status === 'accepted',
+      );
+      if (liveCalls.length === 0) {
+        incomingCall = null;
+        if (currentCall) {
+          currentCall = null;
+          if (voice.getState().joined) {
+            await voice.leave();
+          }
+          notify();
+        }
+        return buildState();
+      }
+
+      const activeOne = liveCalls.find((c) => c.status === 'active' || c.status === 'accepted') ?? null;
+      const ringingIn =
+        liveCalls.find((c) => c.status === 'ringing' && (me.userId === 0 || c.callerId !== me.userId)) ?? null;
+      const ringingOut =
+        liveCalls.find((c) => c.status === 'ringing' && me.userId > 0 && c.callerId === me.userId) ?? null;
+
+      if (activeOne) {
+        currentCall = activeOne;
+        incomingCall = null;
+        if (!voice.getState().joined || voice.getState().roomId !== activeOne.roomId) {
+          await joinCallAudio(activeOne);
+        }
+      } else if (ringingOut) {
+        currentCall = ringingOut;
+        incomingCall = ringingIn;
+      } else if (ringingIn) {
+        incomingCall = ringingIn;
+        if (currentCall && currentCall.callId !== ringingIn.callId) {
+          currentCall = null;
+        }
+      }
+      notify();
+      return buildState();
+    },
+
+    async startCall(targetUserId: number, targetName?: string): Promise<VoiceCallManagerState> {
+      callError = null;
+      peerLabel = targetName || (targetUserId > 0 ? `User #${targetUserId}` : 'Friend');
+      const res = await voice.startCall({ targetUserId, targetName });
+      if (!res.ok || !res.call) {
+        callError = res.error || 'call_start_failed';
+        notify();
+        return buildState();
+      }
+      currentCall = res.call;
+      incomingCall = null;
+      notify();
+      await joinCallAudio(res.call);
+      notify();
+      return buildState();
+    },
+
+    async acceptCall(callId?: string): Promise<VoiceCallManagerState> {
+      callError = null;
+      const targetId = callId || incomingCall?.callId || currentCall?.callId || '';
+      if (!targetId) return buildState();
+      const res = await voice.acceptCall(targetId);
+      if (!res.ok) {
+        callError = res.error || 'call_accept_failed';
+        notify();
+        return buildState();
+      }
+      const accepted = res.call ?? incomingCall ?? currentCall;
+      if (accepted) {
+        currentCall = { ...accepted, status: 'active' };
+        incomingCall = null;
+        notify();
+        await joinCallAudio(currentCall);
+      }
+      notify();
+      return buildState();
+    },
+
+    async declineCall(callId?: string): Promise<VoiceCallManagerState> {
+      callError = null;
+      const targetId = callId || incomingCall?.callId || currentCall?.callId || '';
+      if (targetId) {
+        await voice.declineCall(targetId);
+      }
+      if (incomingCall && incomingCall.callId === targetId) incomingCall = null;
+      if (currentCall && currentCall.callId === targetId) currentCall = null;
+      if (voice.getState().joined && !currentCall) {
+        await voice.leave();
+      }
+      notify();
+      return buildState();
+    },
+
+    async endCall(callId?: string): Promise<VoiceCallManagerState> {
+      callError = null;
+      const targetId = callId || currentCall?.callId || incomingCall?.callId || '';
+      if (targetId) {
+        await voice.endCall(targetId);
+      }
+      currentCall = null;
+      incomingCall = null;
+      peerLabel = '';
+      if (voice.getState().joined) {
+        await voice.leave();
+      }
+      notify();
+      return buildState();
+    },
+
+    async setMuted(nextMuted: boolean): Promise<boolean> {
+      const m = await voice.setMuted(nextMuted);
+      notify();
+      return m;
+    },
+
+    async toggleMuted(): Promise<boolean> {
+      const m = await voice.setMuted(!voice.getState().muted);
+      notify();
+      return m;
+    },
+  };
+
+  window.addEventListener('beforeunload', () => {
+    if (voice.getState().joined) {
+      void voice.leave();
+    }
+  });
+
+  window.__robloxCallManager = manager;
+  return manager;
 }
