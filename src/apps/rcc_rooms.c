@@ -13459,6 +13459,27 @@ static int handle_debug_rooms(rcc_rooms_state *st, hw_app_http_resp *resp) {
 	return 1;
 }
 
+static void rcc_dyn_part_append_json(hw_buf *b, const rcc_dyn_part *dp) {
+	const char *pname = dp->name[0] ? dp->name : "Part";
+	const char *pcls = dp->class_name[0] ? dp->class_name : "Part";
+	char tmp[320];
+	int n = snprintf(tmp, sizeof(tmp), "{\"id\":%u,\"name\":", dp->id);
+	if (n > 0) (void)put_bytes(b, tmp, (size_t)n < sizeof(tmp) ? (size_t)n : sizeof(tmp) - 1u);
+	(void)json_append_escaped(b, pname);
+	(void)json_append(b, ",\"className\":");
+	(void)json_append_escaped(b, pcls);
+	n = snprintf(tmp, sizeof(tmp),
+	             ",\"kind\":%u,\"pos\":[%.3f,%.3f,%.3f],\"size\":[%.3f,%.3f,%.3f],"
+	             "\"vel\":[%.3f,%.3f,%.3f],\"rgb\":[%u,%u,%u],\"anchored\":%s,\"canCollide\":%s}",
+	             (unsigned)dp->kind, (double)safe_json_f32(dp->pos[0]), (double)safe_json_f32(dp->pos[1]),
+	             (double)safe_json_f32(dp->pos[2]), (double)safe_json_f32(dp->size[0]),
+	             (double)safe_json_f32(dp->size[1]), (double)safe_json_f32(dp->size[2]),
+	             (double)safe_json_f32(dp->vel[0]), (double)safe_json_f32(dp->vel[1]),
+	             (double)safe_json_f32(dp->vel[2]), (unsigned)dp->rgb[0], (unsigned)dp->rgb[1],
+	             (unsigned)dp->rgb[2], dp->anchored ? "true" : "false", dp->can_collide ? "true" : "false");
+	if (n > 0) (void)put_bytes(b, tmp, (size_t)n < sizeof(tmp) ? (size_t)n : sizeof(tmp) - 1u);
+}
+
 static void rcc_room_serialize_datamodel_locked(const rcc_room *r, hw_buf *b) {
 	char tmp[768];
 	int n = snprintf(
@@ -13488,13 +13509,8 @@ static void rcc_room_serialize_datamodel_locked(const rcc_room *r, hw_buf *b) {
 	first = 1;
 	for (size_t di = 0; di < RCC_DYN_PARTS_MAX; di++) {
 		if (!r->dyn_parts[di].used) continue;
-		char dbuf[192];
-		int dn = snprintf(dbuf, sizeof(dbuf),
-		                  "%s{\"id\":%u,\"kind\":%u,\"pos\":[%.3f,%.3f,%.3f],\"vel\":[%.3f,%.3f,%.3f]}",
-		                  first ? "" : ",", r->dyn_parts[di].id, (unsigned)r->dyn_parts[di].kind,
-		                  r->dyn_parts[di].pos[0], r->dyn_parts[di].pos[1], r->dyn_parts[di].pos[2],
-		                  r->dyn_parts[di].vel[0], r->dyn_parts[di].vel[1], r->dyn_parts[di].vel[2]);
-		if (dn > 0) (void)put_bytes(b, dbuf, (size_t)dn);
+		if (!first) (void)put_u8(b, ',');
+		rcc_dyn_part_append_json(b, &r->dyn_parts[di]);
 		first = 0;
 	}
 	(void)put_bytes(b, "],\"tags\":[", 10);
@@ -14167,6 +14183,10 @@ static int handle_step_room(rcc_rooms_state *st, const hw_app_http_req *req, con
                             hw_app_http_resp *resp);
 static int handle_room_datamodel(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
                                  hw_app_http_resp *resp);
+static int handle_upsert_room_instance(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                                       hw_app_http_resp *resp);
+static int handle_delete_room_instance(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                                       uint32_t part_id, hw_app_http_resp *resp);
 static int handle_room_stats(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
                              hw_app_http_resp *resp);
 static int handle_respawn_room(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
@@ -14362,6 +14382,33 @@ static int rcc_rooms_on_http(void *state, const hw_app_http_req *req, hw_app_htt
 		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 		return 1;
 	}
+	if (strcmp(sub, "instances") == 0) {
+		if (strcmp(req->method, "POST") == 0) return handle_upsert_room_instance(st, req, room_id, resp);
+		if (strcmp(req->method, "DELETE") == 0) {
+			char id_s[32] = "";
+			uint32_t part_id = 0;
+			if (!req->query || query_get_param(req->query, "id", id_s, sizeof(id_s)) != 0 ||
+			    parse_part_id_u32(id_s, &part_id) != 0) {
+				hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid part id\"}\n");
+				return 1;
+			}
+			return handle_delete_room_instance(st, req, room_id, part_id, resp);
+		}
+		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+		return 1;
+	}
+	if (strncmp(sub, "instances/", 10) == 0) {
+		if (strcmp(req->method, "DELETE") != 0) {
+			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
+		uint32_t part_id = 0;
+		if (parse_part_id_u32(sub + 10, &part_id) != 0) {
+			hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid part id\"}\n");
+			return 1;
+		}
+		return handle_delete_room_instance(st, req, room_id, part_id, resp);
+	}
 	if (strcmp(sub, "stats") == 0) {
 		if (strcmp(req->method, "GET") == 0) return handle_room_stats(st, req, room_id, resp);
 		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
@@ -14551,6 +14598,247 @@ static int handle_room_datamodel(rcc_rooms_state *st, const hw_app_http_req *req
 	pthread_mutex_unlock(&st->mu);
 	hw_app_http_resp_set_json(resp, 200, (const char *)hw_buf_head(&b));
 	hw_buf_free(&b);
+	return 1;
+}
+
+static int handle_upsert_room_instance(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                                       hw_app_http_resp *resp) {
+	const char *origin = req_hdr(req, "Origin");
+	if (origin && !hw_rcc_same_origin(origin, req->host)) {
+		hw_app_http_resp_set_json(resp, 403, "{\"ok\":false,\"error\":\"origin not allowed\"}\n");
+		return 1;
+	}
+	if (req->body_len > HW_RCC_MAX_HTTP_BODY) {
+		hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid request body\"}\n");
+		return 1;
+	}
+	const char *body = (const char *)req->body;
+	size_t body_len = req->body_len;
+
+	int64_t req_id_i64 = 0;
+	int has_id = body && body_len > 0 && j_object_get_i64(body, body_len, "id", &req_id_i64) == 0;
+	uint32_t target_id = 0;
+	if (has_id) {
+		if (req_id_i64 <= 0 || req_id_i64 > 0xffffffffLL) {
+			hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid part id\"}\n");
+			return 1;
+		}
+		target_id = (uint32_t)req_id_i64;
+	}
+
+	char raw_name[64] = "";
+	char raw_class[32] = "";
+	char raw_mat[32] = "";
+	int has_name = body && body_len > 0 && j_object_get_str(body, body_len, "name", raw_name, sizeof(raw_name)) == 0;
+	int has_class =
+	    body && body_len > 0 && j_object_get_str(body, body_len, "className", raw_class, sizeof(raw_class)) == 0;
+	int has_mat = body && body_len > 0 && j_object_get_str(body, body_len, "material", raw_mat, sizeof(raw_mat)) == 0;
+
+	double dx = 0.0, dy = 8.0, dz = 0.0, dyaw = 0.0, dtrans = 0.0;
+	double dsx = 4.0, dsy = 1.0, dsz = 2.0;
+	int64_t ir = 163, ig = 162, ib = 165, ishape = 1;
+	int b_anch = 1, b_col = 1;
+	int has_x = body && body_len > 0 && j_object_get_f64(body, body_len, "x", &dx) == 0;
+	int has_y = body && body_len > 0 && j_object_get_f64(body, body_len, "y", &dy) == 0;
+	int has_z = body && body_len > 0 && j_object_get_f64(body, body_len, "z", &dz) == 0;
+	int has_yaw = body && body_len > 0 && j_object_get_f64(body, body_len, "yaw", &dyaw) == 0;
+	int has_sx = body && body_len > 0 && j_object_get_f64(body, body_len, "sx", &dsx) == 0;
+	int has_sy = body && body_len > 0 && j_object_get_f64(body, body_len, "sy", &dsy) == 0;
+	int has_sz = body && body_len > 0 && j_object_get_f64(body, body_len, "sz", &dsz) == 0;
+	int has_r = body && body_len > 0 && j_object_get_i64(body, body_len, "r", &ir) == 0;
+	int has_g = body && body_len > 0 && j_object_get_i64(body, body_len, "g", &ig) == 0;
+	int has_b = body && body_len > 0 && j_object_get_i64(body, body_len, "b", &ib) == 0;
+	int has_anch = body && body_len > 0 && j_object_get_bool(body, body_len, "anchored", &b_anch) == 0;
+	int has_col = body && body_len > 0 && j_object_get_bool(body, body_len, "canCollide", &b_col) == 0;
+	int has_trans = body && body_len > 0 && j_object_get_f64(body, body_len, "transparency", &dtrans) == 0;
+	if (body && body_len > 0) (void)j_object_get_i64(body, body_len, "shape", &ishape);
+
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char acode[80] = "";
+	int have_code = req_extract_access_code(req, 1, acode, sizeof(acode));
+
+	char id_copy[33];
+	rcc_dyn_part snap;
+	memset(&snap, 0, sizeof(snap));
+
+	pthread_mutex_lock(&st->mu);
+	rcc_room *r = find_room_locked(st, room_id);
+	if (!r || !room_private_access_ok_locked(r, authed, &caller, have_code, acode)) {
+		pthread_mutex_unlock(&st->mu);
+		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
+		return 1;
+	}
+	snprintf(id_copy, sizeof(id_copy), "%s", r->id);
+
+	if (has_id) {
+		rcc_dyn_part *dp = NULL;
+		for (size_t i = 0; i < RCC_DYN_PARTS_MAX; i++) {
+			if (r->dyn_parts[i].used && r->dyn_parts[i].id == target_id) {
+				dp = &r->dyn_parts[i];
+				break;
+			}
+		}
+		if (!dp) {
+			pthread_mutex_unlock(&st->mu);
+			hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such part\"}\n");
+			return 1;
+		}
+		if (has_name) sanitize_part_name(raw_name, dp->name);
+		if (has_class && raw_class[0]) {
+			char tmp_cls[64];
+			sanitize_part_name(raw_class, tmp_cls);
+			snprintf(dp->class_name, sizeof(dp->class_name), "%.31s", tmp_cls);
+		}
+		if (has_x) dp->pos[0] = clamp_f32(dx, -2048.0f, 2048.0f, dp->pos[0]);
+		if (has_y) dp->pos[1] = clamp_f32(dy, -512.0f, 2048.0f, dp->pos[1]);
+		if (has_z) dp->pos[2] = clamp_f32(dz, -2048.0f, 2048.0f, dp->pos[2]);
+		if (has_yaw && isfinite(dyaw)) dp->yaw = (float)dyaw;
+		if (has_sx) dp->size[0] = clamp_f32(dsx, 0.1f, 256.0f, dp->size[0]);
+		if (has_sy) dp->size[1] = clamp_f32(dsy, 0.1f, 256.0f, dp->size[1]);
+		if (has_sz) dp->size[2] = clamp_f32(dsz, 0.1f, 256.0f, dp->size[2]);
+		if (has_r) dp->rgb[0] = clamp_u8_i64(ir);
+		if (has_g) dp->rgb[1] = clamp_u8_i64(ig);
+		if (has_b) dp->rgb[2] = clamp_u8_i64(ib);
+		if (has_anch) dp->anchored = b_anch ? 1u : 0u;
+		if (has_col) dp->can_collide = b_col ? 1u : 0u;
+		if (has_trans) dp->transparency = clamp_f32(dtrans, 0.0f, 1.0f, dp->transparency);
+		if (has_mat && raw_mat[0]) snprintf(dp->material, sizeof(dp->material), "%s", raw_mat);
+		snap = *dp;
+		pthread_mutex_unlock(&st->mu);
+
+		int upd_cf = has_x || has_y || has_z || has_yaw;
+		int upd_sz = has_sx || has_sy || has_sz;
+		int upd_rgb = has_r || has_g || has_b;
+		hw_buf pkt = {0};
+		if (build_dyn_part_props_update(st, snap.id, upd_cf, snap.pos, snap.yaw, upd_sz, snap.size, upd_rgb, snap.rgb,
+		                                has_anch, snap.anchored, has_col, snap.can_collide, has_trans,
+		                                snap.transparency, has_name, snap.name, snap.class_name, has_mat, snap.material,
+		                                &pkt) > 0) {
+			room_bcast_bulk(st, r, &pkt);
+		}
+		hw_buf_free(&pkt);
+	} else {
+		char part_name[64];
+		char class_name[32] = "Part";
+		char material[32] = "Plastic";
+		sanitize_part_name(raw_name, part_name);
+		if (has_class && raw_class[0]) {
+			char tmp_cls[64];
+			sanitize_part_name(raw_class, tmp_cls);
+			snprintf(class_name, sizeof(class_name), "%.31s", tmp_cls);
+		}
+		if (has_mat && raw_mat[0]) snprintf(material, sizeof(material), "%s", raw_mat);
+
+		uint8_t shape = (ishape < 0) ? 0u : (ishape > 3) ? 3u : (uint8_t)ishape;
+		uint8_t anchored = b_anch ? 1u : 0u;
+		uint8_t can_collide = b_col ? 1u : 0u;
+		float yaw = isfinite(dyaw) ? (float)dyaw : 0.0f;
+		float transparency = clamp_f32(dtrans, 0.0f, 1.0f, 0.0f);
+		float pos[3] = {
+		    clamp_f32(dx, -2048.0f, 2048.0f, 0.0f),
+		    clamp_f32(dy, -512.0f, 2048.0f, 8.0f),
+		    clamp_f32(dz, -2048.0f, 2048.0f, 0.0f),
+		};
+		float sz[3] = {
+		    clamp_f32(dsx, 0.1f, 256.0f, 4.0f),
+		    clamp_f32(dsy, 0.1f, 256.0f, 1.0f),
+		    clamp_f32(dsz, 0.1f, 256.0f, 2.0f),
+		};
+		uint8_t rgb[3] = {clamp_u8_i64(ir), clamp_u8_i64(ig), clamp_u8_i64(ib)};
+		float zero[3] = {0.0f, 0.0f, 0.0f};
+
+		uint32_t id = room_alloc_dyn_locked(r, RCC_TOOL_PART, 0u, pos, zero, yaw, 0u);
+		if (!id) {
+			pthread_mutex_unlock(&st->mu);
+			hw_app_http_resp_set_json(resp, 507, "{\"ok\":false,\"error\":\"dyn_parts full\"}\n");
+			return 1;
+		}
+		for (size_t i = 0; i < RCC_DYN_PARTS_MAX; i++) {
+			if (r->dyn_parts[i].used && r->dyn_parts[i].id == id) {
+				snprintf(r->dyn_parts[i].name, sizeof(r->dyn_parts[i].name), "%s", part_name);
+				snprintf(r->dyn_parts[i].class_name, sizeof(r->dyn_parts[i].class_name), "%s", class_name);
+				memcpy(r->dyn_parts[i].size, sz, sizeof(sz));
+				memcpy(r->dyn_parts[i].rgb, rgb, sizeof(rgb));
+				r->dyn_parts[i].yaw = yaw;
+				r->dyn_parts[i].transparency = transparency;
+				snprintf(r->dyn_parts[i].material, sizeof(r->dyn_parts[i].material), "%s", material);
+				r->dyn_parts[i].shape = shape;
+				r->dyn_parts[i].anchored = anchored;
+				r->dyn_parts[i].can_collide = can_collide;
+				snap = r->dyn_parts[i];
+				break;
+			}
+		}
+		pthread_mutex_unlock(&st->mu);
+
+		hw_buf pkt = {0};
+		if (build_dyn_part_spawn_named(st, snap.id, snap.shape, snap.pos, NULL, snap.yaw, snap.size, snap.rgb,
+		                               snap.anchored, snap.can_collide, snap.transparency, NULL, NULL, snap.name,
+		                               snap.class_name, snap.material, &pkt) > 0) {
+			room_bcast_bulk(st, r, &pkt);
+		}
+		hw_buf_free(&pkt);
+	}
+
+	hw_buf out = {0};
+	char head[96];
+	snprintf(head, sizeof(head), "{\"ok\":true,\"roomId\":\"%s\",\"part\":", id_copy);
+	(void)json_append(&out, head);
+	rcc_dyn_part_append_json(&out, &snap);
+	(void)json_append(&out, "}\n");
+	resp->status = has_id ? 200 : 201;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return 1;
+}
+
+static int handle_delete_room_instance(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                                       uint32_t part_id, hw_app_http_resp *resp) {
+	const char *origin = req_hdr(req, "Origin");
+	if (origin && !hw_rcc_same_origin(origin, req->host)) {
+		hw_app_http_resp_set_json(resp, 403, "{\"ok\":false,\"error\":\"origin not allowed\"}\n");
+		return 1;
+	}
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char acode[80] = "";
+	int have_code = req_extract_access_code(req, 1, acode, sizeof(acode));
+
+	char id_copy[33];
+	int found = 0;
+	pthread_mutex_lock(&st->mu);
+	rcc_room *r = find_room_locked(st, room_id);
+	if (!r || !room_private_access_ok_locked(r, authed, &caller, have_code, acode)) {
+		pthread_mutex_unlock(&st->mu);
+		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
+		return 1;
+	}
+	snprintf(id_copy, sizeof(id_copy), "%s", r->id);
+	for (size_t i = 0; i < RCC_DYN_PARTS_MAX; i++) {
+		if (r->dyn_parts[i].used && r->dyn_parts[i].id == part_id) {
+			r->dyn_parts[i].used = 0;
+			found = 1;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&st->mu);
+	if (!found) {
+		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such part\"}\n");
+		return 1;
+	}
+	hw_buf pkt = {0};
+	if (build_dyn_part_destroy(part_id, &pkt) > 0) {
+		room_bcast_bulk(st, r, &pkt);
+	}
+	hw_buf_free(&pkt);
+
+	char out[160];
+	snprintf(out, sizeof(out), "{\"ok\":true,\"roomId\":\"%s\",\"deletedId\":%u}\n", id_copy, part_id);
+	hw_app_http_resp_set_json(resp, 200, out);
 	return 1;
 }
 

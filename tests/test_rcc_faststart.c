@@ -1755,6 +1755,205 @@ static void test_studio_step_and_datamodel(const char *base_dir) {
 	fflush(stdout);
 }
 
+static void test_studio_instances_crud(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "studio instances crud init failed: %s", err);
+
+	// Create public and private rooms.
+	char pub_resp[1024] = "";
+	CHECK_EQ(http_studio_req(mod, st, "POST", "/rcc/rooms", NULL,
+	                         "{\"place\":\"100002\",\"title\":\"PublicInst\",\"isPrivate\":false}", 1, pub_resp,
+	                         sizeof(pub_resp)),
+	         201);
+	char pub_id[64] = "";
+	CHECK_EQ(extract_json_str(pub_resp, strlen(pub_resp), "id", pub_id, sizeof(pub_id)), 0);
+
+	char priv_resp[1024] = "";
+	CHECK_EQ(http_studio_req(mod, st, "POST", "/rcc/rooms", NULL,
+	                         "{\"place\":\"100002\",\"title\":\"PrivateInst\",\"isPrivate\":true}", 1, priv_resp,
+	                         sizeof(priv_resp)),
+	         201);
+	char priv_id[64] = "";
+	char access_code[64] = "";
+	CHECK_EQ(extract_json_str(priv_resp, strlen(priv_resp), "id", priv_id, sizeof(priv_id)), 0);
+	CHECK_EQ(extract_json_str(priv_resp, strlen(priv_resp), "accessCode", access_code, sizeof(access_code)), 0);
+	CHECK_EQ(strlen(access_code), 32u);
+
+	char pub_inst[128], pub_dm[128], priv_inst[128], priv_dm[128];
+	snprintf(pub_inst, sizeof(pub_inst), "/rcc/rooms/%s/instances", pub_id);
+	snprintf(pub_dm, sizeof(pub_dm), "/rcc/rooms/%s/datamodel", pub_id);
+	snprintf(priv_inst, sizeof(priv_inst), "/rcc/rooms/%s/instances", priv_id);
+	snprintf(priv_dm, sizeof(priv_dm), "/rcc/rooms/%s/datamodel", priv_id);
+
+	char buf[4096] = "";
+	// 1) Method and parameter validation.
+	CHECK_EQ(http_studio_req(mod, st, "GET", pub_inst, NULL, NULL, 0, NULL, 0), 405);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", pub_inst, NULL, NULL, 0, NULL, 0), 400);
+	char bad_inst_path[160];
+	snprintf(bad_inst_path, sizeof(bad_inst_path), "%s/notanumber", pub_inst);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", bad_inst_path, NULL, NULL, 0, NULL, 0), 400);
+	CHECK_EQ(http_studio_req(mod, st, "POST", bad_inst_path, NULL, "{}", 0, NULL, 0), 405);
+
+	// 2) Create a live dynamic part via POST /instances and verify in GET /datamodel.
+	CHECK_EQ(http_studio_req(mod, st, "POST", pub_inst, NULL,
+	                         "{\"name\":\"StudioBox\",\"x\":12.5,\"y\":6.0,\"z\":-3.25,"
+	                         "\"sx\":8.0,\"sy\":2.5,\"sz\":4.0,\"r\":255,\"g\":64,\"b\":32,"
+	                         "\"anchored\":true,\"canCollide\":false}",
+	                         0, buf, sizeof(buf)),
+	         201);
+	CHECK(strstr(buf, "\"ok\":true") != NULL, "expected ok:true: %s", buf);
+	CHECK(strstr(buf, "\"part\":{") != NULL, "expected part object: %s", buf);
+	CHECK(strstr(buf, "\"name\":\"StudioBox\"") != NULL, "expected name StudioBox: %s", buf);
+	CHECK(strstr(buf, "\"pos\":[12.500,6.000,-3.250]") != NULL, "expected pos: %s", buf);
+	CHECK(strstr(buf, "\"size\":[8.000,2.500,4.000]") != NULL, "expected size: %s", buf);
+	CHECK(strstr(buf, "\"rgb\":[255,64,32]") != NULL, "expected rgb: %s", buf);
+	CHECK(strstr(buf, "\"anchored\":true") != NULL, "expected anchored:true: %s", buf);
+	CHECK(strstr(buf, "\"canCollide\":false") != NULL, "expected canCollide:false: %s", buf);
+	uint32_t part_id = extract_json_u32(buf, "id");
+	CHECK(part_id != 0u, "expected nonzero part_id");
+
+	CHECK_EQ(http_studio_req(mod, st, "GET", pub_dm, NULL, NULL, 0, buf, sizeof(buf)), 200);
+	char expect_id[64];
+	snprintf(expect_id, sizeof(expect_id), "\"id\":%u", part_id);
+	CHECK(strstr(buf, expect_id) != NULL, "expected %s in datamodel: %s", expect_id, buf);
+	CHECK(strstr(buf, "\"name\":\"StudioBox\"") != NULL, "expected StudioBox in datamodel: %s", buf);
+	CHECK(strstr(buf, "\"pos\":[12.500,6.000,-3.250]") != NULL, "expected pos in datamodel: %s", buf);
+	CHECK(strstr(buf, "\"size\":[8.000,2.500,4.000]") != NULL, "expected size in datamodel: %s", buf);
+
+	// 3) Update position/size/name via second POST /instances with id.
+	char upd_body[256];
+	snprintf(upd_body, sizeof(upd_body),
+	         "{\"id\":%u,\"name\":\"MovedBox\",\"x\":20.0,\"y\":10.5,\"z\":5.0,"
+	         "\"sx\":6.0,\"sy\":3.0,\"sz\":2.0,\"canCollide\":true}",
+	         part_id);
+	CHECK_EQ(http_studio_req(mod, st, "POST", pub_inst, NULL, upd_body, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"name\":\"MovedBox\"") != NULL, "expected updated name: %s", buf);
+	CHECK(strstr(buf, "\"pos\":[20.000,10.500,5.000]") != NULL, "expected updated pos: %s", buf);
+	CHECK(strstr(buf, "\"size\":[6.000,3.000,2.000]") != NULL, "expected updated size: %s", buf);
+	CHECK(strstr(buf, "\"rgb\":[255,64,32]") != NULL, "expected preserved rgb: %s", buf);
+	CHECK(strstr(buf, "\"canCollide\":true") != NULL, "expected updated canCollide: %s", buf);
+
+	CHECK_EQ(http_studio_req(mod, st, "GET", pub_dm, NULL, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"name\":\"MovedBox\"") != NULL, "expected MovedBox in datamodel: %s", buf);
+	CHECK(strstr(buf, "\"StudioBox\"") == NULL, "old name must not remain in datamodel: %s", buf);
+	CHECK(strstr(buf, "\"pos\":[20.000,10.500,5.000]") != NULL, "expected updated pos in datamodel: %s", buf);
+	CHECK(strstr(buf, "\"size\":[6.000,3.000,2.000]") != NULL, "expected updated size in datamodel: %s", buf);
+
+	// Unknown update id returns 404.
+	CHECK_EQ(http_studio_req(mod, st, "POST", pub_inst, NULL, "{\"id\":999999,\"name\":\"Ghost\"}", 0, NULL, 0), 404);
+
+	// 4) DELETE /instances/<partId> removes it cleanly; subsequent DELETE returns 404.
+	char del_path[160];
+	snprintf(del_path, sizeof(del_path), "%s/%u", pub_inst, part_id);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", del_path, NULL, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"ok\":true") != NULL, "expected ok:true on delete: %s", buf);
+	CHECK_EQ(extract_json_u32(buf, "deletedId"), part_id);
+
+	CHECK_EQ(http_studio_req(mod, st, "GET", pub_dm, NULL, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"dynParts\":[]") != NULL, "expected empty dynParts after delete: %s", buf);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", del_path, NULL, NULL, 0, NULL, 0), 404);
+
+	// 5) DELETE /instances?id=<partId> query form also works.
+	CHECK_EQ(http_studio_req(mod, st, "POST", pub_inst, NULL, "{\"name\":\"QueryDelPart\"}", 0, buf, sizeof(buf)), 201);
+	uint32_t part_id2 = extract_json_u32(buf, "id");
+	char q_del[64];
+	snprintf(q_del, sizeof(q_del), "id=%u", part_id2);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", pub_inst, q_del, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK_EQ(extract_json_u32(buf, "deletedId"), part_id2);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", pub_inst, q_del, NULL, 0, NULL, 0), 404);
+
+	// 6) Private-room 404 gating on POST and DELETE without accessCode, and success with accessCode / owner session.
+	char good_q[128];
+	snprintf(good_q, sizeof(good_q), "accessCode=%s", access_code);
+	const char *bad_q = "accessCode=00000000000000000000000000000000";
+
+	CHECK_EQ(http_studio_req(mod, st, "POST", priv_inst, NULL, "{\"name\":\"Blocked\"}", 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "POST", priv_inst, bad_q, "{\"name\":\"Blocked\"}", 0, NULL, 0), 404);
+
+	char priv_create_body[256];
+	snprintf(priv_create_body, sizeof(priv_create_body),
+	         "{\"accessCode\":\"%s\",\"name\":\"SecretPart\",\"x\":1.0,\"y\":2.0,\"z\":3.0}", access_code);
+	CHECK_EQ(http_studio_req(mod, st, "POST", priv_inst, NULL, priv_create_body, 0, buf, sizeof(buf)), 201);
+	uint32_t priv_part_id = extract_json_u32(buf, "id");
+
+	// Unauthenticated update/delete without accessCode -> 404.
+	char priv_upd[160];
+	snprintf(priv_upd, sizeof(priv_upd), "{\"id\":%u,\"name\":\"OwnerUpdated\",\"x\":9.0}", priv_part_id);
+	CHECK_EQ(http_studio_req(mod, st, "POST", priv_inst, NULL, priv_upd, 0, NULL, 0), 404);
+
+	// Authenticated owner session succeeds without accessCode.
+	CHECK_EQ(http_studio_req(mod, st, "POST", priv_inst, NULL, priv_upd, 1, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"name\":\"OwnerUpdated\"") != NULL, "expected owner update: %s", buf);
+
+	char priv_del_path[160];
+	snprintf(priv_del_path, sizeof(priv_del_path), "%s/%u", priv_inst, priv_part_id);
+	char priv_del_q[128];
+	snprintf(priv_del_q, sizeof(priv_del_q), "id=%u", priv_part_id);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", priv_del_path, NULL, NULL, 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", priv_del_path, bad_q, NULL, 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", priv_inst, priv_del_q, NULL, 0, NULL, 0), 404);
+
+	// Cross-origin mutating requests are rejected with 403.
+	{
+		hw_app_header evil_hdrs[1] = {{"Origin", "https://evil.example"}};
+		hw_app_http_req ereq = {
+		    .method = "POST",
+		    .path = pub_inst,
+		    .host = "localhost",
+		    .client_ip = "127.0.0.1",
+		    .headers = evil_hdrs,
+		    .header_count = 1u,
+		    .body = (const uint8_t *)"{\"name\":\"Evil\"}",
+		    .body_len = 15u,
+		};
+		hw_app_http_resp eresp;
+		hw_app_http_resp_init(&eresp);
+		CHECK_EQ(mod->on_http(st, &ereq, &eresp), 1);
+		CHECK_EQ(eresp.status, 403);
+		hw_app_http_resp_free(&eresp);
+
+		ereq.method = "DELETE";
+		ereq.path = priv_del_path;
+		ereq.body = NULL;
+		ereq.body_len = 0;
+		hw_app_http_resp_init(&eresp);
+		CHECK_EQ(mod->on_http(st, &ereq, &eresp), 1);
+		CHECK_EQ(eresp.status, 403);
+		hw_app_http_resp_free(&eresp);
+	}
+
+	// Valid accessCode DELETE succeeds 200; subsequent owner DELETE returns 404.
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", priv_del_path, good_q, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK_EQ(extract_json_u32(buf, "deletedId"), priv_part_id);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", priv_del_path, NULL, NULL, 1, NULL, 0), 404);
+
+	CHECK_EQ(http_studio_req(mod, st, "GET", priv_dm, NULL, NULL, 1, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"dynParts\":[]") != NULL, "expected empty private dynParts: %s", buf);
+
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	printf("ok studio_instances_crud (POST create/update, DELETE path+query, datamodel sync, private 404, "
+	       "origin 403)\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	char base_dir[256];
 	char places_dir[320];
@@ -1797,6 +1996,7 @@ int main(void) {
 	test_protected_string_case47_and_dict(base_dir);
 	test_studio_private_access_and_console_clear(base_dir);
 	test_studio_step_and_datamodel(base_dir);
+	test_studio_instances_crud(base_dir);
 
 	// Cleanup temporary fixture directory.
 	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);
