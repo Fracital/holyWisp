@@ -3677,14 +3677,29 @@ static int run_ops_cf_cli(int argc, char **argv) {
 	} else if (strcmp(op, "pages") == 0) {
 		const char *dir = get_opt(argc, argv, "--dir");
 		const char *proj = get_opt(argc, argv, "--project");
+		const char *domain = get_opt(argc, argv, "--domain");
+		const char *branch = get_opt(argc, argv, "--branch");
+		const char *account = get_opt(argc, argv, "--account");
 		if (!dir && argc >= 4 && argv[3][0] != '-') dir = argv[3];
 		if (!dir && !proj) {
 			rc = hw_ops_cf_pages_list("{}", &out, &is_err);
 		} else {
 			buf_append_str(&args, "{\"dir\":");
 			hw_dt_buf_append_json_str(&args, dir ? dir : "");
-			buf_append_str(&args, ",\"projectName\":");
+			buf_append_str(&args, ",\"project\":");
 			hw_dt_buf_append_json_str(&args, proj ? proj : "");
+			if (domain && domain[0]) {
+				buf_append_str(&args, ",\"domain\":");
+				hw_dt_buf_append_json_str(&args, domain);
+			}
+			if (branch && branch[0]) {
+				buf_append_str(&args, ",\"branch\":");
+				hw_dt_buf_append_json_str(&args, branch);
+			}
+			if (account && account[0]) {
+				buf_append_str(&args, ",\"accountId\":");
+				hw_dt_buf_append_json_str(&args, account);
+			}
 			buf_append_str(&args, dry_run ? ",\"dryRun\":true}" : "}");
 			(void)hw_buf_append_u8(&args, '\0');
 			rc = hw_ops_cf_pages((const char *)hw_buf_head(&args), &out, &is_err);

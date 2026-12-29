@@ -149,6 +149,15 @@ static void test_targets_repos_and_redaction(void) {
 	CHECK(hw_ci_repos_json(buf, sizeof(buf)) > 0, "repos json generated");
 	CHECK(strstr(buf, "Fracital/holyWisp") != NULL, "has holyWisp repo");
 	CHECK(strstr(buf, "Fracital/powerMouse") != NULL, "has powerMouse repo");
+	CHECK(strstr(buf, "Fracital/Darkmatter") != NULL, "has Darkmatter repo");
+
+	const hw_ci_repo *dm = hw_ci_find_repo("darkmatter");
+	CHECK(dm != NULL, "finds darkmatter by slug");
+	if (dm) CHECK_STR(dm->full_name, "Fracital/Darkmatter");
+	const hw_ci_repo *dm_alias1 = hw_ci_find_repo("cantseegravity");
+	CHECK(dm_alias1 != NULL && dm_alias1 == dm, "cantseegravity slug aliases Darkmatter");
+	const hw_ci_repo *dm_alias2 = hw_ci_find_repo("Fracital/CantSeeGravity");
+	CHECK(dm_alias2 != NULL && dm_alias2 == dm, "Fracital/CantSeeGravity aliases Darkmatter");
 
 	char log[] = "err token=supersecret12345678 ghp_123456789012345678901234567890";
 	hw_ci_redact_secrets(log, "supersecret12345678", NULL);

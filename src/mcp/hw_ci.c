@@ -53,8 +53,7 @@ static const hw_ci_repo g_pinned_repos[] = {
     {"Fracital/infra", "infra", "/home/dev/src/infra", "main", "format,prose", 0},
     {"Fracital/wisp.baby", "wispbaby", "/home/dev/src/wisp.baby", "main", "test", 0},
     {"Fracital/PoppyTroppy", "poppytroppy", "/home/dev/src/poppytroppy", "main", "build,test", 0},
-    {"Fracital/CantSeeGravity", "cantseegravity", "/home/dev/src/cantseegravity", "main", "lint,build,test,cross:all",
-     0},
+    {"Fracital/Darkmatter", "darkmatter", "/home/dev/src/cantseegravity", "main", "lint,build,test,cross:all", 0},
     {"Fracital/agentic-patches", "agentic-patches", "/home/dev/src/agentic-patches", "main", "test", 0},
 };
 static const size_t g_pinned_repo_count = sizeof(g_pinned_repos) / sizeof(g_pinned_repos[0]);
@@ -97,13 +96,70 @@ int hw_ci_verify_signature(const char *secret, const void *body, size_t body_len
 
 const hw_ci_repo *hw_ci_find_repo(const char *name_or_slug) {
 	if (!name_or_slug || !name_or_slug[0]) return NULL;
+	const char *lookup = name_or_slug;
+	if (strcasecmp(name_or_slug, "cantseegravity") == 0 ||
+	    strcasecmp(name_or_slug, "Fracital/CantSeeGravity") == 0) {
+		lookup = "Fracital/Darkmatter";
+	}
 	for (size_t i = 0; i < g_pinned_repo_count; i++) {
-		if (strcasecmp(g_pinned_repos[i].full_name, name_or_slug) == 0 ||
-		    strcasecmp(g_pinned_repos[i].slug, name_or_slug) == 0) {
+		if (strcasecmp(g_pinned_repos[i].full_name, lookup) == 0 ||
+		    strcasecmp(g_pinned_repos[i].slug, lookup) == 0) {
 			return &g_pinned_repos[i];
 		}
 	}
 	return NULL;
+}
+
+static int ci_is_dir(const char *p) {
+	struct stat st;
+	return p && p[0] && stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+const char *hw_ci_resolve_repo_path(const hw_ci_repo *r, char *out, size_t cap) {
+	if (!out || cap == 0) return "";
+	out[0] = '\0';
+	if (!r || !r->repo_path || !r->repo_path[0]) return out;
+	if (ci_is_dir(r->repo_path)) {
+		snprintf(out, cap, "%s", r->repo_path);
+		return out;
+	}
+	static const char prefix[] = "/home/dev/src/";
+	const size_t plen = sizeof(prefix) - 1;
+	if (strncmp(r->repo_path, prefix, plen) == 0) {
+		const char *home = getenv("HOME");
+		const char *tail = r->repo_path + plen;
+		if (home && home[0] && tail[0]) {
+			char cand[4096];
+			int n = snprintf(cand, sizeof(cand), "%s/src/%s", home, tail);
+			if (n > 0 && (size_t)n < sizeof(cand) && ci_is_dir(cand)) {
+				snprintf(out, cap, "%s", cand);
+				return out;
+			}
+			if (r->slug && strcasecmp(r->slug, "darkmatter") == 0) {
+				static const char *const dm_names[] = {"CantSeeGravity", "Darkmatter"};
+				for (size_t i = 0; i < sizeof(dm_names) / sizeof(dm_names[0]); i++) {
+					n = snprintf(cand, sizeof(cand), "%s/src/%s", home, dm_names[i]);
+					if (n > 0 && (size_t)n < sizeof(cand) && ci_is_dir(cand)) {
+						snprintf(out, cap, "%s", cand);
+						return out;
+					}
+				}
+			}
+			if (r->full_name && r->full_name[0]) {
+				const char *slash = strrchr(r->full_name, '/');
+				const char *name = slash ? slash + 1 : r->full_name;
+				if (name[0]) {
+					n = snprintf(cand, sizeof(cand), "%s/src/%s", home, name);
+					if (n > 0 && (size_t)n < sizeof(cand) && ci_is_dir(cand)) {
+						snprintf(out, cap, "%s", cand);
+						return out;
+					}
+				}
+			}
+		}
+	}
+	snprintf(out, cap, "%s", r->repo_path);
+	return out;
 }
 
 static void replace_all(char *buf, const char *needle, const char *repl) {
@@ -1300,11 +1356,13 @@ int hw_ci_repos_json(char *out, size_t cap) {
 	o += (size_t)snprintf(out + o, cap - o, "{\"ok\":true,\"repos\":[");
 	for (size_t i = 0; i < g_pinned_repo_count && o + 256 < cap; i++) {
 		const hw_ci_repo *r = &g_pinned_repos[i];
+		char rpath[4096];
+		hw_ci_resolve_repo_path(r, rpath, sizeof(rpath));
 		o += (size_t)snprintf(
 		    out + o, cap - o,
 		    "%s{\"fullName\":\"%s\",\"slug\":\"%s\",\"repoPath\":\"%s\",\"exists\":%s,\"defaultBranch\":\"%s\",\"steps\":\"%s\",\"autoShip\":%s}",
-		    i ? "," : "", r->full_name, r->slug, r->repo_path, file_exists(r->repo_path) ? "true" : "false",
-		    r->default_branch, r->default_steps, r->auto_ship ? "true" : "false");
+		    i ? "," : "", r->full_name, r->slug, rpath, ci_is_dir(rpath) ? "true" : "false", r->default_branch,
+		    r->default_steps, r->auto_ship ? "true" : "false");
 	}
 	o += (size_t)snprintf(out + o, cap - o, "]}\n");
 	return (int)o;
@@ -1829,8 +1887,9 @@ static void ci_git_prune_all_worktrees(void) {
 	// came from, so each one is told to forget them. Without this the metadata grows
 	// without bound and a name that was used once can never be used again.
 	for (size_t i = 0; i < sizeof(g_pinned_repos) / sizeof(g_pinned_repos[0]); i++) {
-		const char *repo_path = g_pinned_repos[i].repo_path;
-		if (!repo_path || !repo_path[0]) continue;
+		char repo_path[4096];
+		hw_ci_resolve_repo_path(&g_pinned_repos[i], repo_path, sizeof(repo_path));
+		if (!repo_path[0] || !ci_is_dir(repo_path)) continue;
 		const char *prune_argv[] = {"git", "-C", repo_path, "worktree", "prune", NULL};
 		(void)run_exec_capture(NULL, prune_argv, NULL, 0, NULL, 0, NULL);
 	}
@@ -3708,6 +3767,8 @@ static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const 
 	}
 	persist_run_files(r, NULL);
 
+	char resolved_repo_path[4096];
+	hw_ci_resolve_repo_path(repo, resolved_repo_path, sizeof(resolved_repo_path));
 	hw_ci_bench_step_result bstep_res[MAX_CI_STEPS];
 	memset(bstep_res, 0, sizeof(bstep_res));
 	hw_ci_bench_run_spec spec;
@@ -3715,7 +3776,7 @@ static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const 
 	spec.host = HW_CI_BENCH_HOST;
 	spec.run_id = r->id;
 	spec.repo_slug = repo->slug;
-	spec.repo_path = repo->repo_path;
+	spec.repo_path = resolved_repo_path;
 	spec.commit_sha = r->sha;
 	spec.steps = bsteps;
 	spec.step_count = (size_t)r->step_count;
@@ -3848,7 +3909,9 @@ static void broadcast_run_finished_file(const char *run_id) {
 static void execute_ci_run(ci_run *r) {
 	snprintf(t_ci_run_id, sizeof(t_ci_run_id), "%s", r->id);
 	const hw_ci_repo *repo = hw_ci_find_repo(r->repo);
-	if (!repo || !file_exists(repo->repo_path)) {
+	char repo_dir[4096] = "";
+	if (repo) hw_ci_resolve_repo_path(repo, repo_dir, sizeof(repo_dir));
+	if (!repo || !ci_is_dir(repo_dir)) {
 		snprintf(r->state, sizeof(r->state), "failure");
 		snprintf(r->error, sizeof(r->error), "repo path unavailable");
 		r->finished_at = (long long)time(NULL);
@@ -3882,7 +3945,7 @@ static void execute_ci_run(ci_run *r) {
 
 	// Resolve HEAD sha for manual/API triggers when sha was not supplied.
 	if (!r->sha[0]) {
-		const char *rev_argv[] = {"git", "-C", repo->repo_path, "rev-parse", "HEAD", NULL};
+		const char *rev_argv[] = {"git", "-C", repo_dir, "rev-parse", "HEAD", NULL};
 		char rev_out[128] = "";
 		if (run_exec_capture(NULL, rev_argv, env_store, 0, rev_out, sizeof(rev_out), NULL) == 0) {
 			size_t rl = strlen(rev_out);
@@ -3897,8 +3960,8 @@ static void execute_ci_run(ci_run *r) {
 	hw_ci_runner_cfg rcfg;
 	char repo_cfg_steps[256] = "";
 	char *repo_cfg_raw = calloc(1, 8192);
-	int has_repo_cfg = load_repo_runner_cfg_ex(repo->repo_path, &rcfg, repo_cfg_raw, repo_cfg_raw ? 8192 : 0,
-	                                           repo_cfg_steps, sizeof(repo_cfg_steps));
+	int has_repo_cfg = load_repo_runner_cfg_ex(repo_dir, &rcfg, repo_cfg_raw, repo_cfg_raw ? 8192 : 0, repo_cfg_steps,
+	                                           sizeof(repo_cfg_steps));
 	(void)ghapp_report_check_run(r, &rcfg, "in_progress", NULL);
 	snprintf(r->runner, sizeof(r->runner), "devbox");
 	ci_sync_run_to_store(r);
@@ -4007,7 +4070,7 @@ static void execute_ci_run(ci_run *r) {
 	int warm_wt = 0;
 	char warm_path[512];
 	warm_path[0] = '\0';
-	const char *cwd = repo->repo_path;
+	const char *cwd = repo_dir;
 
 	// Auto-discover all node_modules directories (up to depth 3, e.g. pnpm workspaces like kewl)
 	// and bind-mount them inside bwrap so realpathSync stays inside the worktree root.
@@ -4021,16 +4084,16 @@ static void execute_ci_run(ci_run *r) {
 		char obj_ref[80];
 		snprintf(obj_ref, sizeof(obj_ref), "%s^{commit}", r->sha);
 		int sha_in_repo = 0;
-		const char *cat_argv[] = {"git", "-C", repo->repo_path, "cat-file", "-e", obj_ref, NULL};
+		const char *cat_argv[] = {"git", "-C", repo_dir, "cat-file", "-e", obj_ref, NULL};
 		if (run_exec_capture(NULL, cat_argv, env_store, 0, NULL, 0, NULL) == 0) {
 			sha_in_repo = 1;
 		} else {
-			const char *fetch_argv[] = {"git", "-C", repo->repo_path, "fetch", "--quiet", "origin", NULL};
+			const char *fetch_argv[] = {"git", "-C", repo_dir, "fetch", "--quiet", "origin", NULL};
 			extern char **environ;
 			(void)run_exec_capture(NULL, fetch_argv, (const char *const *)environ, 0, NULL, 0, NULL);
 			if (run_exec_capture(NULL, cat_argv, env_store, 0, NULL, 0, NULL) == 0) sha_in_repo = 1;
 		}
-		const char *wt_argv[] = {"git", "-C", repo->repo_path, "worktree", "add", "--detach", wt_path, r->sha, NULL};
+		const char *wt_argv[] = {"git", "-C", repo_dir, "worktree", "add", "--detach", wt_path, r->sha, NULL};
 		char wt_log[2048] = "";
 		// A warm worktree is one the engine already built at this exact commit for this repo.
 		// Re-running the same commit should not pay for the checkout again, and it should keep
@@ -4084,7 +4147,7 @@ static void execute_ci_run(ci_run *r) {
 			snprintf(warm_wt_argv, sizeof(warm_wt_argv), "%s", warm_path);
 			warm_argv[wi++] = "git";
 			warm_argv[wi++] = "-C";
-			warm_argv[wi++] = repo->repo_path;
+			warm_argv[wi++] = repo_dir;
 			warm_argv[wi++] = "worktree";
 			warm_argv[wi++] = "add";
 			warm_argv[wi++] = "--detach";
@@ -4114,7 +4177,7 @@ static void execute_ci_run(ci_run *r) {
 			struct timespec dep0, dep1;
 			clock_gettime(CLOCK_MONOTONIC, &dep0);
 			if (nm_set) {
-				discover_node_modules_rec(repo->repo_path, cwd, "", 0, use_bwrap, nm_set);
+				discover_node_modules_rec(repo_dir, cwd, "", 0, use_bwrap, nm_set);
 				n_ro_binds = nm_set->count;
 			}
 			clock_gettime(CLOCK_MONOTONIC, &dep1);
@@ -4132,10 +4195,10 @@ static void execute_ci_run(ci_run *r) {
 	}
 
 	// Re-load .holywisp-ci.json from the checked-out worktree so the commit under test
-	// controls its own step commands and step list, falling back to repo_path when absent.
+	// controls its own step commands and step list, falling back to repo_dir when absent.
 	char wt_cfg_steps[256] = "";
 	int has_wt_cfg = 0;
-	if (strcmp(cwd, repo->repo_path) != 0) {
+	if (strcmp(cwd, repo_dir) != 0) {
 		hw_ci_runner_cfg *wt_rcfg = calloc(1, sizeof(*wt_rcfg));
 		char *wt_cfg_raw = calloc(1, 8192);
 		if (wt_rcfg) {
@@ -5064,13 +5127,15 @@ static int build_repos_enriched_json(char **out_buf, size_t *out_len) {
 	size_t o = (size_t)snprintf(out, cap, "{\"ok\":true,\"repos\":[");
 	for (size_t i = 0; i < g_pinned_repo_count && i < 32 && o + 512 < cap; i++) {
 		const hw_ci_repo *r = &g_pinned_repos[i];
+		char rpath[4096];
+		hw_ci_resolve_repo_path(r, rpath, sizeof(rpath));
 		o += (size_t)snprintf(out + o, cap - o,
 		                      "%s{\"fullName\":\"%s\",\"slug\":\"%s\",\"repoPath\":\"%s\",\"exists\":%s,"
 		                      "\"defaultBranch\":\"%s\",\"steps\":\"%s\",\"autoShip\":%s,"
 		                      "\"runCount\":%d,\"latestRunId\":\"%s\",\"latestConclusion\":\"%s\"}",
-		                      i ? "," : "", r->full_name, r->slug, r->repo_path,
-		                      file_exists(r->repo_path) ? "true" : "false", r->default_branch, r->default_steps,
-		                      r->auto_ship ? "true" : "false", counts[i], latest_id[i], latest_state[i]);
+		                      i ? "," : "", r->full_name, r->slug, rpath, ci_is_dir(rpath) ? "true" : "false",
+		                      r->default_branch, r->default_steps, r->auto_ship ? "true" : "false", counts[i],
+		                      latest_id[i], latest_state[i]);
 	}
 	o += (size_t)snprintf(out + o, cap - o, "]}\n");
 	*out_buf = out;
@@ -7461,8 +7526,10 @@ int hw_ci_dispatch(int argc, char **argv) {
 			else if (strcmp(argv[i], "--dry-run") == 0)
 				dry_run = 1;
 		}
-		char cfg_path[512];
-		snprintf(cfg_path, sizeof(cfg_path), "%s/.holywisp-ci.json", repo->repo_path);
+		char repo_dir[4096];
+		hw_ci_resolve_repo_path(repo, repo_dir, sizeof(repo_dir));
+		char cfg_path[4128];
+		snprintf(cfg_path, sizeof(cfg_path), "%s/.holywisp-ci.json", repo_dir);
 		hw_ci_runner_cfg rcfg;
 		size_t cfg_len = 0;
 		char *cfg_json = read_file_alloc(cfg_path, 65536, &cfg_len);
@@ -7478,8 +7545,8 @@ int hw_ci_dispatch(int argc, char **argv) {
 		if (sha[0]) {
 			snprintf(resolved_sha, sizeof(resolved_sha), "%s", sha);
 		} else {
-			char gcmd[640];
-			snprintf(gcmd, sizeof(gcmd), "git -C '%s' rev-parse HEAD 2>/dev/null", repo->repo_path);
+			char gcmd[4224];
+			snprintf(gcmd, sizeof(gcmd), "git -C '%s' rev-parse HEAD 2>/dev/null", repo_dir);
 			FILE *gp = popen(gcmd, "r");
 			if (gp) {
 				if (fgets(resolved_sha, sizeof(resolved_sha), gp)) {
@@ -7493,14 +7560,13 @@ int hw_ci_dispatch(int argc, char **argv) {
 		if (do_build) {
 			const char *rel_cmd = hw_ci_runner_cfg_get_cmd(&rcfg, "release");
 			if (!rel_cmd) {
-				printf("{\"ok\":false,\"error\":\"no \\\"release\\\" command in %s/.holywisp-ci.json\"}\n",
-				       repo->repo_path);
+				printf("{\"ok\":false,\"error\":\"no \\\"release\\\" command in %s/.holywisp-ci.json\"}\n", repo_dir);
 				return 1;
 			}
 			char log_buf[32768] = "";
 			const char *bargv[] = {"sh", "-c", rel_cmd, NULL};
 			const char *benv[] = {"PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin", "HOME=/home/dev", NULL};
-			int brc = run_exec_capture(repo->repo_path, bargv, benv, 0, log_buf, sizeof(log_buf), NULL);
+			int brc = run_exec_capture(repo_dir, bargv, benv, 0, log_buf, sizeof(log_buf), NULL);
 			if (brc != 0) {
 				char esc_log[65536] = "";
 				hw_ci_redact_secrets(log_buf, sec.gh_token, sec.api_token);

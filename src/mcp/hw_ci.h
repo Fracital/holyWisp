@@ -53,6 +53,9 @@ int hw_ci_verify_signature(const char *secret, const void *body, size_t body_len
 // Look up a pinned repository by full_name ("Fracital/holyWisp") or slug ("holywisp").
 const hw_ci_repo *hw_ci_find_repo(const char *name_or_slug);
 
+// Resolve a pinned repository's local directory path into out (falling back to $HOME/src/... when absent).
+const char *hw_ci_resolve_repo_path(const hw_ci_repo *r, char *out, size_t cap);
+
 // Render JSON describing live cross-platform build capabilities (linux-x64, windows-x64,
 // windows-arm64, linux-arm64, macos-x64, macos-arm64, wine, mingw, bwrap, macos dmg, xnu-metal).
 int hw_ci_targets_json(char *out, size_t cap);

@@ -826,6 +826,10 @@ static const char *cf_guess_ctype(const char *rel) {
 	return "application/octet-stream";
 }
 
+static int cf_is_pages_meta_name(const char *n) {
+	return n && (strcmp(n, "_headers") == 0 || strcmp(n, "_redirects") == 0);
+}
+
 static void cf_walk_dir(const char *root, const char *rel, cf_asset_list *list) {
 	char dir_path[PATH_MAX];
 	if (rel[0])
@@ -838,6 +842,9 @@ static void cf_walk_dir(const char *root, const char *rel, cf_asset_list *list) 
 	while ((ent = readdir(d)) != NULL) {
 		const char *n = ent->d_name;
 		if (strcmp(n, ".") == 0 || strcmp(n, "..") == 0) continue;
+		// Cloudflare Pages compiles top-level _headers and _redirects from multipart form fields,
+		// so exclude them from the asset manifest and hash upload.
+		if (!rel[0] && cf_is_pages_meta_name(n)) continue;
 		char nrel[512];
 		int rn = rel[0] ? snprintf(nrel, sizeof(nrel), "%s/%s", rel, n) : snprintf(nrel, sizeof(nrel), "%s", n);
 		if (rn <= 0 || (size_t)rn >= sizeof(nrel)) continue;
@@ -940,22 +947,80 @@ static int cf_state_path(const char *project, const char *suffix, char *out, siz
 	return (n > 0 && (size_t)n < cap) ? 0 : -1;
 }
 
+typedef struct {
+	const char *name;
+	uint8_t *data;
+	size_t len;
+	char hash[33];
+} cf_meta_file;
+
+static void cf_meta_load(const char *dir, cf_meta_file meta[2]) {
+	static const char *const names[2] = {"_headers", "_redirects"};
+	for (size_t i = 0; i < 2; i++) {
+		meta[i].name = names[i];
+		meta[i].data = NULL;
+		meta[i].len = 0;
+		meta[i].hash[0] = '\0';
+		char mp[PATH_MAX];
+		int n = snprintf(mp, sizeof(mp), "%s/%s", dir, names[i]);
+		if (n <= 0 || (size_t)n >= sizeof(mp)) continue;
+		size_t mlen = 0;
+		uint8_t *data = cf_read_file(mp, CF_MAX_FILE_BYTES, &mlen);
+		if (!data) continue;
+		meta[i].data = data;
+		meta[i].len = mlen;
+		hw_blake3_hex32(data, mlen, meta[i].hash);
+	}
+}
+
+static void cf_meta_free(cf_meta_file meta[2]) {
+	for (size_t i = 0; i < 2; i++) {
+		free(meta[i].data);
+		meta[i].data = NULL;
+		meta[i].len = 0;
+	}
+}
+
 /* Manifest line format: "<rel>\t<hash>\n", sorted by rel (the list is sorted before this is called). */
-static void cf_manifest_text(const cf_asset_list *list, cf_sb *out) {
+static void cf_manifest_text(const cf_asset_list *list, const cf_meta_file meta[2], cf_sb *out) {
 	for (size_t i = 0; i < list->count; i++) {
 		cf_sb_puts(out, list->items[i].rel);
 		cf_sb_puts(out, "\t");
 		cf_sb_puts(out, list->items[i].hash);
 		cf_sb_puts(out, "\n");
 	}
+	for (size_t i = 0; i < 2; i++) {
+		if (!meta[i].data) continue;
+		cf_sb_puts(out, meta[i].name);
+		cf_sb_puts(out, "\t");
+		cf_sb_puts(out, meta[i].hash);
+		cf_sb_puts(out, "\n");
+	}
 }
 
-/* Diff the list against the previous deployment's manifest. Returns 0 and fills the counts, or -1 when there is no
- * previous manifest (a first deploy: everything is added). */
-static int cf_manifest_diff(const char *project, const cf_asset_list *list, size_t *changed, size_t *added,
-                            size_t *removed) {
+static void cf_manifest_check_entry(const char *txt, const char *rel, const char *hash, size_t *matched, size_t *added,
+                                    size_t *changed) {
+	char needle[600];
+	snprintf(needle, sizeof(needle), "\n%s\t", rel);
+	const char *hit = strstr(txt, needle + 1) == txt ? txt - 1 : strstr(txt, needle);
+	if (!hit) {
+		(*added)++;
+		return;
+	}
+	(*matched)++;
+	const char *h = hit + strlen(needle);
+	if (strncmp(h, hash, 32) != 0) (*changed)++;
+}
+
+/* Diff the list (plus _headers/_redirects hashes) against the previous deployment's manifest.
+ * Returns 0 and fills the counts, or -1 when there is no previous manifest (a first deploy: everything is added). */
+static int cf_manifest_diff(const char *project, const cf_asset_list *list, const cf_meta_file meta[2], size_t *changed,
+                            size_t *added, size_t *removed) {
 	*changed = 0;
 	*added = list->count;
+	for (size_t i = 0; i < 2; i++) {
+		if (meta[i].data) (*added)++;
+	}
 	*removed = 0;
 	char sp[PATH_MAX];
 	if (cf_state_path(project, "manifest", sp, sizeof(sp)) != 0) return -1;
@@ -973,16 +1038,11 @@ static int cf_manifest_diff(const char *project, const cf_asset_list *list, size
 	size_t seen_prev = 0, matched = 0;
 	*added = 0;
 	for (size_t i = 0; i < list->count; i++) {
-		char needle[600];
-		snprintf(needle, sizeof(needle), "\n%s\t", list->items[i].rel);
-		const char *hit = strstr(txt, needle + 1) == txt ? txt - 1 : strstr(txt, needle);
-		if (!hit) {
-			(*added)++;
-			continue;
-		}
-		matched++;
-		const char *h = hit + strlen(needle);
-		if (strncmp(h, list->items[i].hash, 32) != 0) (*changed)++;
+		cf_manifest_check_entry(txt, list->items[i].rel, list->items[i].hash, &matched, added, changed);
+	}
+	for (size_t i = 0; i < 2; i++) {
+		if (!meta[i].data) continue;
+		cf_manifest_check_entry(txt, meta[i].name, meta[i].hash, &matched, added, changed);
 	}
 	for (const char *l = txt; *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : l + strlen(l)) seen_prev++;
 	*removed = seen_prev > matched ? seen_prev - matched : 0;
@@ -990,12 +1050,12 @@ static int cf_manifest_diff(const char *project, const cf_asset_list *list, size
 	return 0;
 }
 
-static void cf_manifest_save(const char *project, const cf_asset_list *list) {
+static void cf_manifest_save(const char *project, const cf_asset_list *list, const cf_meta_file meta[2]) {
 	char sp[PATH_MAX];
 	if (cf_state_path(project, "manifest", sp, sizeof(sp)) != 0) return;
 	cf_sb t;
 	cf_sb_init(&t);
-	cf_manifest_text(list, &t);
+	cf_manifest_text(list, meta, &t);
 	FILE *f = fopen(sp, "wb");
 	if (f) {
 		fwrite(t.data, 1, t.len, f);
@@ -1072,10 +1132,12 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 		cf_assets_free(&list);
 		return 1;
 	}
+	cf_meta_file meta[2];
+	cf_meta_load(dir, meta);
 
 	qsort(list.items, list.count, sizeof(cf_asset), cf_asset_rel_cmp);
 	size_t d_changed = 0, d_added = 0, d_removed = 0;
-	int have_prev = (cf_manifest_diff(project, &list, &d_changed, &d_added, &d_removed) == 0);
+	int have_prev = (cf_manifest_diff(project, &list, meta, &d_changed, &d_added, &d_removed) == 0);
 	size_t unique_count = 0;
 	cf_sb manifest, hashes_json;
 	cf_sb_init(&manifest);
@@ -1106,6 +1168,7 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 		    project, list.count, unique_count, (domain && domain[0]) ? domain : project);
 		cf_sb_free(&manifest);
 		cf_sb_free(&hashes_json);
+		cf_meta_free(meta);
 		cf_assets_free(&list);
 		return 0;
 	}
@@ -1132,6 +1195,7 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 		       project, list.count);
 		cf_sb_free(&manifest);
 		cf_sb_free(&hashes_json);
+		cf_meta_free(meta);
 		cf_assets_free(&list);
 		return 0;
 	}
@@ -1140,6 +1204,7 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 	if (cf_resolve_creds(&creds) != 0) {
 		cf_sb_free(&manifest);
 		cf_sb_free(&hashes_json);
+		cf_meta_free(meta);
 		cf_assets_free(&list);
 		return 1;
 	}
@@ -1147,6 +1212,7 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 	if (cf_resolve_account(&creds, account_id, acct, sizeof(acct)) != 0) {
 		cf_sb_free(&manifest);
 		cf_sb_free(&hashes_json);
+		cf_meta_free(meta);
 		cf_assets_free(&list);
 		return 1;
 	}
@@ -1166,6 +1232,7 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 		free(resp);
 		cf_sb_free(&manifest);
 		cf_sb_free(&hashes_json);
+		cf_meta_free(meta);
 		cf_assets_free(&list);
 		return 1;
 	}
@@ -1182,6 +1249,7 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 		free(resp);
 		cf_sb_free(&manifest);
 		cf_sb_free(&hashes_json);
+		cf_meta_free(meta);
 		cf_assets_free(&list);
 		return 1;
 	}
@@ -1191,6 +1259,7 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 		free(resp);
 		cf_sb_free(&manifest);
 		cf_sb_free(&hashes_json);
+		cf_meta_free(meta);
 		cf_assets_free(&list);
 		return 1;
 	}
@@ -1207,6 +1276,7 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 		free(resp);
 		cf_sb_free(&manifest);
 		cf_sb_free(&hashes_json);
+		cf_meta_free(meta);
 		cf_assets_free(&list);
 		return 1;
 	}
@@ -1249,6 +1319,7 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 	if (up_err) {
 		cf_sb_free(&manifest);
 		cf_sb_free(&hashes_json);
+		cf_meta_free(meta);
 		cf_assets_free(&list);
 		return 1;
 	}
@@ -1264,6 +1335,7 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 		free(resp);
 		cf_sb_free(&manifest);
 		cf_sb_free(&hashes_json);
+		cf_meta_free(meta);
 		cf_assets_free(&list);
 		return 1;
 	}
@@ -1282,6 +1354,15 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 	cf_sb_puts(&form, BNDRY);
 	cf_sb_puts(&form, "\r\nContent-Disposition: form-data; name=\"branch\"\r\n\r\n");
 	cf_sb_puts(&form, br);
+	for (size_t i = 0; i < 2; i++) {
+		if (!meta[i].data) continue;
+		cf_sb_puts(&form, "\r\n--");
+		cf_sb_puts(&form, BNDRY);
+		cf_sb_puts(&form, "\r\nContent-Disposition: form-data; name=\"");
+		cf_sb_puts(&form, meta[i].name);
+		cf_sb_puts(&form, "\"\r\n\r\n");
+		cf_sb_append_n(&form, (const char *)meta[i].data, meta[i].len);
+	}
 	cf_sb_puts(&form, "\r\n--");
 	cf_sb_puts(&form, BNDRY);
 	cf_sb_puts(&form, "--\r\n");
@@ -1298,6 +1379,7 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 	if (dep_rc != 0 || !cf_json_success((const char *)resp, st)) {
 		fprintf(stderr, "holywisp cf pages: deployment failed (HTTP %ld): %.300s\n", st, resp ? (char *)resp : "");
 		free(resp);
+		cf_meta_free(meta);
 		cf_assets_free(&list);
 		return 1;
 	}
@@ -1345,13 +1427,14 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 	       "}\n",
 	       project, acct, list.count, uploaded, d_changed, d_added, d_removed, dep_status, dep_id, dep_url,
 	       (domain && domain[0]) ? domain : (dep_url[0] ? dep_url : project));
-	cf_manifest_save(project, &list);
+	cf_manifest_save(project, &list, meta);
 	char ev[448];
 	snprintf(ev, sizeof(ev),
 	         "project=%s status=%s files=%zu changed_files=%zu added=%zu removed=%zu uploaded_delta=%zu "
 	         "mode=content-addressed-delta id=%s",
 	         project, dep_status, list.count, d_changed, d_added, d_removed, uploaded, dep_id);
 	if (d_changed + d_added + d_removed > 0) (void)cf_notify_once(project, dep_id, "cf-pages", ev);
+	cf_meta_free(meta);
 	cf_assets_free(&list);
 	return 0;
 }
