@@ -3191,6 +3191,8 @@ export function renderContextMenu(
   const targetId = cm.targetId || state.selectedId || 0;
   const isExplorer = cm.target === 'explorer';
   const targetNode = (state.explorer || []).find((n) => n.id === targetId);
+  const hasTarget = targetId > 0;
+  const hasInstanceTarget = targetId >= 100;
   const isScriptNode =
     isExplorer &&
     Boolean(targetNode) &&
@@ -3210,6 +3212,7 @@ export function renderContextMenu(
         { sep: true },
         { label: 'Copy', shortcut: 'Ctrl+C', icon: '/studio-icons/ribbon_copy_16.png', action: () => (opts?.onCopy ? opts.onCopy() : dispatchEvent(9, 1, '')) },
         { label: 'Cut', shortcut: 'Ctrl+X', icon: '/studio-icons/ribbon_cut_16.png', action: () => (opts?.onCut ? opts.onCut() : dispatchEvent(9, 2, '')) },
+        { label: 'Paste Into', shortcut: 'Ctrl+Shift+V', icon: '/studio-icons/ribbon_paste_16.png', disabled: !hasTarget, action: () => dispatchEvent(9, 31, '') },
         { label: 'Duplicate', shortcut: 'Ctrl+D', icon: '/studio-icons/ribbon_duplicate_16.png', action: () => dispatchEvent(9, 27, '') },
         { label: 'Delete', shortcut: 'Del', action: () => dispatchEvent(9, 26, '') },
         { sep: true },
@@ -3225,18 +3228,27 @@ export function renderContextMenu(
             if (next && next.trim()) dispatchEvent(16, targetId, next.trim());
           },
         },
+        { label: 'Select Children', icon: '/studio-icons/ribbon_selectchildren_16.png', disabled: !hasTarget, action: () => dispatchEvent(9, 33, '') },
         { sep: true },
-        { label: 'Group', icon: '/studio-icons/ribbon_group_16.png', action: () => dispatchEvent(9, 5, '') },
-        { label: 'Ungroup', icon: '/studio-icons/ribbon_ungroup_16.png', action: () => dispatchEvent(9, 6, '') },
+        { label: 'Group', shortcut: 'Ctrl+G', icon: '/studio-icons/ribbon_group_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 5, '') },
+        { label: 'Ungroup', shortcut: 'Ctrl+U', icon: '/studio-icons/ribbon_ungroup_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 6, '') },
+        { sep: true },
+        { label: 'Toggle Lock', shortcut: 'Alt+L', icon: '/studio-icons/ribbon_lock_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 34, '') },
+        { label: 'Toggle Anchor', shortcut: 'Alt+A', icon: '/studio-icons/ribbon_anchor_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 35, '') },
       ]
     : [
         { label: 'Insert Part Here', icon: '/studio-icons/ribbon_part_block_16.png', action: () => dispatchEvent(24, 0, 'Part') },
         { label: 'Paste', shortcut: 'Ctrl+V', icon: '/studio-icons/ribbon_paste_16.png', action: () => (opts?.onPaste ? opts.onPaste() : dispatchEvent(9, 30, '')) },
+        { label: 'Paste Into', shortcut: 'Ctrl+Shift+V', icon: '/studio-icons/ribbon_paste_16.png', disabled: !hasTarget, action: () => dispatchEvent(9, 31, '') },
         { sep: true },
         { label: 'Focus Camera', shortcut: 'F', icon: '/studio-icons/ctx_zoomto.png', action: () => opts?.onFocusCamera?.() },
-        { label: 'Select All', shortcut: 'Ctrl+A', icon: '/studio-icons/ribbon_selectall_16.png', action: () => (opts?.onSelectAll ? opts.onSelectAll() : dispatchEvent(10, 1, '')) },
+        { label: 'Select All', shortcut: 'Ctrl+A', icon: '/studio-icons/ribbon_selectall_16.png', action: () => (opts?.onSelectAll ? opts.onSelectAll() : dispatchEvent(9, 36, '')) },
+        { label: 'Select Children', icon: '/studio-icons/ribbon_selectchildren_16.png', disabled: !hasTarget, action: () => dispatchEvent(9, 33, '') },
         { sep: true },
-        { label: 'Delete Selected', shortcut: 'Del', icon: '/studio-icons/ctx_delete.png', disabled: targetId < 100, action: () => dispatchEvent(9, 26, '') },
+        { label: 'Toggle Lock', shortcut: 'Alt+L', icon: '/studio-icons/ribbon_lock_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 34, '') },
+        { label: 'Toggle Anchor', shortcut: 'Alt+A', icon: '/studio-icons/ribbon_anchor_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 35, '') },
+        { sep: true },
+        { label: 'Delete Selected', shortcut: 'Del', icon: '/studio-icons/ctx_delete.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 26, '') },
       ];
 
   const menu = el('div', 'st-ctx-menu');

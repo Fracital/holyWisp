@@ -86,8 +86,9 @@ const EXPLORER_ACTION_ROUTES: Readonly<Record<string, ExplorerActionRouteSpec>> 
   pasteIntoAction: {
     callbackKey: 'onPasteInto',
     label: 'Paste Into',
-    eventKind: 15,
-    eventArg: 'explorer:pasteIntoAction',
+    eventKind: 9,
+    eventId: 31,
+    eventArg: '',
   },
   duplicateSelectionAction: {
     callbackKey: 'onDuplicate',
@@ -112,8 +113,9 @@ const EXPLORER_ACTION_ROUTES: Readonly<Record<string, ExplorerActionRouteSpec>> 
   groupSelectionAction: {
     callbackKey: 'onGroup',
     label: 'Group',
-    eventKind: 15,
-    eventArg: 'explorer:groupSelectionAction',
+    eventKind: 9,
+    eventId: 5,
+    eventArg: '',
   },
   groupSelectionAsFolderAction: {
     callbackKey: 'onGroupAsFolder',
@@ -124,20 +126,23 @@ const EXPLORER_ACTION_ROUTES: Readonly<Record<string, ExplorerActionRouteSpec>> 
   ungroupSelectionAction: {
     callbackKey: 'onUngroup',
     label: 'Ungroup',
-    eventKind: 15,
-    eventArg: 'explorer:ungroupSelectionAction',
+    eventKind: 9,
+    eventId: 6,
+    eventArg: '',
   },
   selectChildrenAction: {
     callbackKey: 'onSelectChildren',
     label: 'Select Children',
-    eventKind: 15,
-    eventArg: 'explorer:selectChildrenAction',
+    eventKind: 9,
+    eventId: 33,
+    eventArg: '',
   },
   selectAllAction: {
     callbackKey: 'onSelectAll',
     label: 'Select All',
-    eventKind: 15,
-    eventArg: 'explorer:selectAllAction',
+    eventKind: 9,
+    eventId: 36,
+    eventArg: '',
   },
   zoomToAction: {
     callbackKey: 'onFocusCamera',
@@ -545,9 +550,9 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
     try {
       await navigator.clipboard?.readText();
     } catch {
-      // Fall back directly to WASM duplicate/paste verb.
+      // Fall back directly to WASM paste verb.
     }
-    dispatchEvent(9, 27, '');
+    dispatchEvent(9, 30, '');
   }
 
   // ---- Drag & drop external OS .rbxl / .rbxlx / .rbxm files onto viewport ----
@@ -903,6 +908,28 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
           dispatchEvent(14, 0, 'insert_object');
           return;
         }
+        if (!inInput && !opts.hasActivePopup?.()) {
+          if (k === 'v' && ev.shiftKey && !ev.altKey) {
+            ev.preventDefault();
+            dispatchEvent(9, 31, '');
+            return;
+          }
+          if (k === 'g' && !ev.shiftKey && !ev.altKey) {
+            ev.preventDefault();
+            dispatchEvent(9, 5, '');
+            return;
+          }
+          if (k === 'u' && !ev.shiftKey && !ev.altKey) {
+            ev.preventDefault();
+            dispatchEvent(9, 6, '');
+            return;
+          }
+          if (k === 'a' && !ev.shiftKey && !ev.altKey) {
+            ev.preventDefault();
+            dispatchEvent(9, 36, '');
+            return;
+          }
+        }
         // Undo/Redo (Ctrl+Z/Y/Shift+Z), Duplicate (Ctrl+D), and Clipboard
         // (Ctrl+C/X/V) are handled once by studio-wasm-ui.ts so local property
         // undo, multi-select, and live-part actions do not double-fire.
@@ -913,6 +940,20 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
       // mode is not immediately stopped by a second listener on the same event.
 
       if (inInput || opts.hasActivePopup?.()) return;
+
+      if (ev.altKey && !ev.shiftKey) {
+        if (k === 'l') {
+          ev.preventDefault();
+          dispatchEvent(9, 34, '');
+          return;
+        }
+        if (k === 'a') {
+          ev.preventDefault();
+          dispatchEvent(9, 35, '');
+          return;
+        }
+        return;
+      }
 
       if (ev.key === 'Delete' || ev.key === 'Backspace') {
         if (ev.defaultPrevented) return;
