@@ -173,6 +173,12 @@ int hw_hnpm_resolve_github_spec(const char *spec, char *out_url, size_t out_cap)
 		p = spec + 7;
 	} else if (strncmp(spec, "git+https://github.com/", 23) == 0) {
 		p = spec + 23;
+	} else if (strncmp(spec, "git+ssh://git@github.com/", 25) == 0) {
+		p = spec + 25;
+	} else if (strncmp(spec, "ssh://git@github.com/", 21) == 0) {
+		p = spec + 21;
+	} else if (strncmp(spec, "git://github.com/", 17) == 0) {
+		p = spec + 17;
 	} else if (strncmp(spec, "https://github.com/", 19) == 0) {
 		p = spec + 19;
 	} else {

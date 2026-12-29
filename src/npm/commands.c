@@ -24,6 +24,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +56,19 @@ typedef struct {
 	int always_auth;
 	char source[128];
 } hw_hnpm_auth;
+
+#define HNLK_FLAG_DEV           1u
+#define HNLK_FLAG_OPTIONAL      2u
+#define HNLK_FLAG_PEER          4u
+#define HNLK_FLAG_HAS_SCRIPT    8u
+#define HNLK_FLAG_PLATFORM_SKIP 16u
+#define HNLK_FLAG_LINK          32u
+
+static int hnpm_mkdir_p(const char *path);
+static int hnpm_rm_rf(const char *path);
+static void hnpm_link_pkg_bins(const char *pkg_dir, const char *pkg_name, const char *bin_dir, const char *ver_json,
+                               char *summary, size_t summary_cap, int *replaced_out, char *verify_err,
+                               size_t verify_err_cap);
 
 typedef struct {
 	char *path;
@@ -798,6 +812,363 @@ static uint8_t *slurp_file(const char *path, size_t *out_len) {
 	return buf;
 }
 
+static size_t hnpm_nm_depth(const char *path) {
+	size_t depth = 0;
+	const char *p = path;
+	while ((p = strstr(p, "node_modules/")) != NULL) {
+		depth++;
+		p += 13;
+	}
+	return depth;
+}
+
+static int hnpm_url_origin(const char *url, char *out, size_t out_cap) {
+	if (!url || !out || out_cap == 0) return -1;
+	const char *scheme = strstr(url, "://");
+	if (!scheme) return -1;
+	const char *host_start = scheme + 3;
+	const char *slash = strchr(host_start, '/');
+	size_t len = slash ? (size_t)(slash - url) : strlen(url);
+	if (len + 2 > out_cap) return -1;
+	memcpy(out, url, len);
+	out[len] = '/';
+	out[len + 1] = '\0';
+	return 0;
+}
+
+static int hnpm_cas_tgz_path(const char *cas_dir, const hw_hnpm_lock_entry *e, char *out, size_t out_cap) {
+	if (!cas_dir || cas_dir[0] != '/' || !e || !out || out_cap == 0) return -1;
+	const char *key = (e->integrity && e->integrity[0]) ? e->integrity : e->resolved;
+	if (!key || !key[0]) return -1;
+	uint8_t digest[HW_SHA256_LEN];
+	hw_sha256((const uint8_t *)key, strlen(key), digest);
+	static const char hex[] = "0123456789abcdef";
+	char h[HW_SHA256_LEN * 2 + 1];
+	for (size_t i = 0; i < HW_SHA256_LEN; i++) {
+		h[i * 2] = hex[digest[i] >> 4];
+		h[i * 2 + 1] = hex[digest[i] & 0x0fu];
+	}
+	h[HW_SHA256_LEN * 2] = '\0';
+	int n = snprintf(out, out_cap, "%s/tgz/%.2s/%s.tgz", cas_dir, h, h);
+	return (n > 0 && (size_t)n < out_cap) ? 0 : -1;
+}
+
+static int hnpm_write_file_atomic(const char *path, const uint8_t *data, size_t len, size_t salt) {
+	char dir[1024];
+	const char *slash = strrchr(path, '/');
+	if (!slash || (size_t)(slash - path) >= sizeof(dir)) return -1;
+	memcpy(dir, path, (size_t)(slash - path));
+	dir[slash - path] = '\0';
+	if (hnpm_mkdir_p(dir) != 0) return -1;
+
+	char tmp[1100];
+	int n = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld.%zu", path, (long)getpid(), salt);
+	if (n <= 0 || (size_t)n >= sizeof(tmp)) return -1;
+	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0) return -1;
+	size_t off = 0;
+	while (off < len) {
+		ssize_t w = write(fd, data + off, len - off);
+		if (w < 0) {
+			if (errno == EINTR) continue;
+			close(fd);
+			unlink(tmp);
+			return -1;
+		}
+		off += (size_t)w;
+	}
+	if (close(fd) != 0) {
+		unlink(tmp);
+		return -1;
+	}
+	if (rename(tmp, path) != 0) {
+		unlink(tmp);
+		return -1;
+	}
+	return 0;
+}
+
+typedef struct {
+	const hw_hnpm_lock *lk;
+	const size_t *indices;
+	size_t count;
+	size_t next;
+	const char *cas_dir;
+	int strict_ci;
+	pthread_mutex_t mu;
+	size_t fetched;
+	size_t cached;
+	size_t present;
+	size_t skipped;
+	int failed;
+	char err[512];
+} hnpm_lock_mat_ctx;
+
+static void *hnpm_lock_mat_worker(void *arg) {
+	hnpm_lock_mat_ctx *ctx = (hnpm_lock_mat_ctx *)arg;
+	for (;;) {
+		pthread_mutex_lock(&ctx->mu);
+		if (ctx->failed || ctx->next >= ctx->count) {
+			pthread_mutex_unlock(&ctx->mu);
+			break;
+		}
+		size_t slot = ctx->next++;
+		size_t idx = ctx->indices[slot];
+		pthread_mutex_unlock(&ctx->mu);
+
+		const hw_hnpm_lock_entry *e = &ctx->lk->entries[idx];
+		if (!ctx->strict_ci) {
+			char pj[1280];
+			int pn = snprintf(pj, sizeof(pj), "%s/package.json", e->path);
+			if (pn > 0 && (size_t)pn < sizeof(pj) && access(pj, R_OK) == 0) {
+				pthread_mutex_lock(&ctx->mu);
+				ctx->present++;
+				pthread_mutex_unlock(&ctx->mu);
+				continue;
+			}
+		}
+
+		int is_git_codeload = !(strncmp(e->resolved, "https://", 8) == 0 || strncmp(e->resolved, "http://", 7) == 0);
+		char cas_path[1024] = "";
+		int have_cas = (hnpm_cas_tgz_path(ctx->cas_dir, e, cas_path, sizeof(cas_path)) == 0);
+		uint8_t *tgz = NULL;
+		size_t tgz_len = 0;
+		int from_cas = 0;
+
+		if (have_cas && access(cas_path, R_OK) == 0) {
+			tgz = slurp_file(cas_path, &tgz_len);
+			if (tgz && tgz_len > 0) {
+				if (!is_git_codeload && e->integrity && strncmp(e->integrity, "sha512-", 7) == 0 &&
+				    hw_sri_verify_sha512(e->integrity, tgz, tgz_len) != 0) {
+					free(tgz);
+					tgz = NULL;
+					tgz_len = 0;
+					(void)unlink(cas_path);
+				} else {
+					from_cas = 1;
+				}
+			} else {
+				free(tgz);
+				tgz = NULL;
+				tgz_len = 0;
+			}
+		}
+
+		if (!tgz) {
+			char fetch_url[1024] = "";
+			if (strncmp(e->resolved, "https://", 8) == 0 || strncmp(e->resolved, "http://", 7) == 0) {
+				snprintf(fetch_url, sizeof(fetch_url), "%s", e->resolved);
+			} else if (hw_hnpm_resolve_github_spec(e->resolved, fetch_url, sizeof(fetch_url)) != 0) {
+				if (e->flags & HNLK_FLAG_OPTIONAL) {
+					pthread_mutex_lock(&ctx->mu);
+					ctx->skipped++;
+					pthread_mutex_unlock(&ctx->mu);
+					continue;
+				}
+				pthread_mutex_lock(&ctx->mu);
+				if (!ctx->failed) {
+					ctx->failed = 1;
+					snprintf(ctx->err, sizeof(ctx->err), "unsupported resolved URL %s", e->resolved);
+				}
+				pthread_mutex_unlock(&ctx->mu);
+				break;
+			}
+			char origin[256] = "";
+			char auth_hdr[600] = "";
+			if (hnpm_url_origin(fetch_url, origin, sizeof(origin)) == 0) {
+				hw_hnpm_auth auth;
+				pthread_mutex_lock(&ctx->mu);
+				int aok = (hw_hnpm_resolve_auth(origin, e->name, &auth) == 0);
+				pthread_mutex_unlock(&ctx->mu);
+				if (aok && auth.header_value[0]) {
+					snprintf(auth_hdr, sizeof(auth_hdr), "%s", auth.header_value);
+				}
+			}
+			long status = 0;
+			if (hw_hnpm_http_get_accept(fetch_url, "application/octet-stream", auth_hdr[0] ? auth_hdr : NULL, &tgz,
+			                            &tgz_len, &status) != 0 ||
+			    status < 200 || status >= 300 || !tgz || tgz_len == 0) {
+				free(tgz);
+				if (e->flags & HNLK_FLAG_OPTIONAL) {
+					pthread_mutex_lock(&ctx->mu);
+					ctx->skipped++;
+					pthread_mutex_unlock(&ctx->mu);
+					continue;
+				}
+				pthread_mutex_lock(&ctx->mu);
+				if (!ctx->failed) {
+					ctx->failed = 1;
+					snprintf(ctx->err, sizeof(ctx->err), "failed to fetch %s (HTTP %ld)", fetch_url, status);
+				}
+				pthread_mutex_unlock(&ctx->mu);
+				break;
+			}
+			if (!is_git_codeload && e->integrity && strncmp(e->integrity, "sha512-", 7) == 0 &&
+			    hw_sri_verify_sha512(e->integrity, tgz, tgz_len) != 0) {
+				free(tgz);
+				pthread_mutex_lock(&ctx->mu);
+				if (!ctx->failed) {
+					ctx->failed = 1;
+					snprintf(ctx->err, sizeof(ctx->err), "SHA-512 integrity mismatch for %s", e->path);
+				}
+				pthread_mutex_unlock(&ctx->mu);
+				break;
+			}
+			if (have_cas) {
+				(void)hnpm_write_file_atomic(cas_path, tgz, tgz_len, idx);
+			}
+		}
+
+		(void)hnpm_rm_rf(e->path);
+		int xrc = (hnpm_mkdir_p(e->path) != 0 || hw_hnpm_extract_tar_gz(tgz, tgz_len, e->path, 0) != 0) ? -1 : 0;
+		free(tgz);
+		if (xrc != 0) {
+			if (e->flags & HNLK_FLAG_OPTIONAL) {
+				(void)hnpm_rm_rf(e->path);
+				pthread_mutex_lock(&ctx->mu);
+				ctx->skipped++;
+				pthread_mutex_unlock(&ctx->mu);
+				continue;
+			}
+			pthread_mutex_lock(&ctx->mu);
+			if (!ctx->failed) {
+				ctx->failed = 1;
+				snprintf(ctx->err, sizeof(ctx->err), "failed to extract %s", e->path);
+			}
+			pthread_mutex_unlock(&ctx->mu);
+			break;
+		}
+
+		pthread_mutex_lock(&ctx->mu);
+		if (from_cas) {
+			ctx->cached++;
+		} else {
+			ctx->fetched++;
+		}
+		pthread_mutex_unlock(&ctx->mu);
+	}
+	return NULL;
+}
+
+static int hnpm_lock_materialize_all(const hw_hnpm_lock *lk, const char *cas_dir, int strict_ci, size_t *out_fetched,
+                                     size_t *out_cached, size_t *out_present, size_t *out_skipped, size_t *out_bins,
+                                     char *err_buf, size_t err_cap) {
+	if (out_fetched) *out_fetched = 0;
+	if (out_cached) *out_cached = 0;
+	if (out_present) *out_present = 0;
+	if (out_skipped) *out_skipped = 0;
+	if (out_bins) *out_bins = 0;
+	if (err_buf && err_cap > 0) err_buf[0] = '\0';
+	if (!lk || lk->count == 0) return 0;
+
+	size_t max_depth = 0;
+	size_t skipped = 0;
+	size_t *all_idx = malloc(lk->count * sizeof(size_t));
+	size_t *depths = malloc(lk->count * sizeof(size_t));
+	if (!all_idx || !depths) {
+		free(all_idx);
+		free(depths);
+		return -1;
+	}
+	size_t eligible = 0;
+	for (size_t i = 0; i < lk->count; i++) {
+		const hw_hnpm_lock_entry *e = &lk->entries[i];
+		if (!e->path || strncmp(e->path, "node_modules/", 13) != 0 || strstr(e->path, "..") != NULL) continue;
+		if (e->flags & HNLK_FLAG_LINK) continue;
+		if (e->flags & HNLK_FLAG_PLATFORM_SKIP) {
+			skipped++;
+			continue;
+		}
+		if (!e->resolved) continue;
+		char gh_probe[512];
+		int is_http = (strncmp(e->resolved, "https://", 8) == 0 || strncmp(e->resolved, "http://", 7) == 0);
+		if (!is_http && hw_hnpm_resolve_github_spec(e->resolved, gh_probe, sizeof(gh_probe)) != 0) {
+			continue;
+		}
+		size_t d = hnpm_nm_depth(e->path);
+		if (d == 0) continue;
+		if (d > max_depth) max_depth = d;
+		all_idx[eligible] = i;
+		depths[eligible] = d;
+		eligible++;
+	}
+
+	size_t *level_idx = eligible ? malloc(eligible * sizeof(size_t)) : NULL;
+	if (eligible && !level_idx) {
+		free(all_idx);
+		free(depths);
+		return -1;
+	}
+
+	size_t fetched = 0, cached = 0, present = 0;
+	int failed = 0;
+	for (size_t d = 1; d <= max_depth && !failed; d++) {
+		size_t lc = 0;
+		for (size_t j = 0; j < eligible; j++) {
+			if (depths[j] == d) level_idx[lc++] = all_idx[j];
+		}
+		if (lc == 0) continue;
+
+		hnpm_lock_mat_ctx ctx;
+		memset(&ctx, 0, sizeof(ctx));
+		ctx.lk = lk;
+		ctx.indices = level_idx;
+		ctx.count = lc;
+		ctx.cas_dir = cas_dir;
+		ctx.strict_ci = strict_ci;
+		pthread_mutex_init(&ctx.mu, NULL);
+
+		size_t nworkers = 6;
+		if (lc < nworkers) nworkers = lc;
+		if (nworkers <= 1) {
+			hnpm_lock_mat_worker(&ctx);
+		} else {
+			pthread_t th[6];
+			size_t spawned = 0;
+			for (size_t w = 0; w < nworkers; w++) {
+				if (pthread_create(&th[w], NULL, hnpm_lock_mat_worker, &ctx) == 0) spawned++;
+			}
+			for (size_t w = 0; w < spawned; w++) pthread_join(th[w], NULL);
+			if (spawned == 0) hnpm_lock_mat_worker(&ctx);
+		}
+		pthread_mutex_destroy(&ctx.mu);
+
+		fetched += ctx.fetched;
+		cached += ctx.cached;
+		present += ctx.present;
+		skipped += ctx.skipped;
+		if (ctx.failed) {
+			failed = 1;
+			if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "%s", ctx.err);
+		}
+	}
+
+	size_t bins_linked = 0;
+	if (!failed) {
+		for (size_t j = 0; j < eligible; j++) {
+			if (depths[j] != 1) continue;
+			const hw_hnpm_lock_entry *e = &lk->entries[all_idx[j]];
+			const char *pkg_name = (e->name && e->name[0]) ? e->name : (e->path + 13);
+			char bin_summary[512] = "";
+			char bin_err[256] = "";
+			int rep = 0;
+			hnpm_link_pkg_bins(e->path, pkg_name, "node_modules/.bin", NULL, bin_summary, sizeof(bin_summary), &rep,
+			                   bin_err, sizeof(bin_err));
+			if (bin_summary[0]) bins_linked++;
+		}
+	}
+
+	free(level_idx);
+	free(all_idx);
+	free(depths);
+	if (out_fetched) *out_fetched = fetched;
+	if (out_cached) *out_cached = cached;
+	if (out_present) *out_present = present;
+	if (out_skipped) *out_skipped = skipped;
+	if (out_bins) *out_bins = bins_linked;
+	return failed ? -1 : 0;
+}
+
 static int cmd_install_or_ci(int argc, char **argv, int strict_ci) {
 	const char *lock_path = "package-lock.json";
 	const char *pkg_path = "package.json";
@@ -860,9 +1231,6 @@ static int cmd_install_or_ci(int argc, char **argv, int strict_ci) {
 	hw_ws_graph wsg;
 	int have_ws = (hw_ws_discover(".", &wsg) == 0 && wsg.pkg_count > 0);
 	int ws_linked = 0;
-	if (have_ws) {
-		(void)hw_ws_link(&wsg, &ws_linked);
-	}
 	if (!have_lock && !have_ws) {
 		char emsg[256];
 		char cmd_lbl[64];
@@ -877,12 +1245,32 @@ static int cmd_install_or_ci(int argc, char **argv, int strict_ci) {
 	char cas_dir[512] = "(no HOME)";
 	(void)hw_hnpm_cas_root(cas_dir, sizeof(cas_dir));
 
-	char pill[64], pkg_s[64], ws_s[96], maint[160];
-	hw_tui_fmt_pill(&tui, cache_hit ? HW_TUI_PILL_UPTODATE : HW_TUI_PILL_VERIFIED,
-	                cache_hit ? "UP-TO-DATE" : "VERIFIED", pill, sizeof(pill));
+	size_t mat_fetched = 0, mat_cached = 0, mat_present = 0, mat_skipped = 0, mat_bins = 0;
 	if (have_lock) {
-		snprintf(pkg_s, sizeof(pkg_s), "%zu packages (%s)", lk.count,
-		         cache_hit ? "hnpm.lock.bin hit" : "scanned lockfile v3");
+		char mat_err[512] = "";
+		if (hnpm_lock_materialize_all(&lk, cas_dir, strict_ci, &mat_fetched, &mat_cached, &mat_present, &mat_skipped,
+		                              &mat_bins, mat_err, sizeof(mat_err)) != 0) {
+			char cmd_lbl[64];
+			snprintf(cmd_lbl, sizeof(cmd_lbl), "holywisp %s", cname);
+			hw_tui_error(&etui, cmd_lbl, mat_err[0] ? mat_err : "failed to materialize node_modules",
+			             "check network/registry reachability and package-lock.json integrity hashes");
+			hw_ws_free(&wsg);
+			hw_hnpm_lock_free(&lk);
+			for (size_t i = 0; i < allow_count; i++) free(allow_items[i]);
+			return 1;
+		}
+	}
+	if (have_ws) {
+		(void)hw_ws_link(&wsg, &ws_linked);
+	}
+
+	char pill[64], pkg_s[160], ws_s[96], maint[160];
+	int fully_uptodate = (cache_hit && mat_fetched == 0 && mat_cached == 0);
+	hw_tui_fmt_pill(&tui, fully_uptodate ? HW_TUI_PILL_UPTODATE : HW_TUI_PILL_VERIFIED,
+	                fully_uptodate ? "UP-TO-DATE" : "INSTALLED", pill, sizeof(pill));
+	if (have_lock) {
+		snprintf(pkg_s, sizeof(pkg_s), "%zu total (%zu fetched, %zu cas, %zu present, %zu skipped, %zu bin pkgs)",
+		         lk.count, mat_fetched, mat_cached, mat_present, mat_skipped, mat_bins);
 	} else {
 		snprintf(pkg_s, sizeof(pkg_s), "0 lockfile packages (workspace-only)");
 	}

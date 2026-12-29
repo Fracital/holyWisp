@@ -20,13 +20,15 @@
 #include <sys/stat.h>
 
 #define HNLK_MAGIC   "HNLK"
-#define HNLK_VERSION 1u
+#define HNLK_VERSION 2u
 #define HNLK_HDR_LEN 64u /* 32B lock_sha256 + 32B pkg_sha256 */
 
-#define HNLK_FLAG_DEV        1u
-#define HNLK_FLAG_OPTIONAL   2u
-#define HNLK_FLAG_PEER       4u
-#define HNLK_FLAG_HAS_SCRIPT 8u
+#define HNLK_FLAG_DEV           1u
+#define HNLK_FLAG_OPTIONAL      2u
+#define HNLK_FLAG_PEER          4u
+#define HNLK_FLAG_HAS_SCRIPT    8u
+#define HNLK_FLAG_PLATFORM_SKIP 16u
+#define HNLK_FLAG_LINK          32u
 
 typedef struct {
 	char *path;
@@ -369,6 +371,74 @@ static int jskip_value(jscan *js, int depth) {
 	return -1;
 }
 
+static const char *hnlk_host_os(void) {
+#if defined(_WIN32)
+	return "win32";
+#elif defined(__APPLE__)
+	return "darwin";
+#else
+	return "linux";
+#endif
+}
+
+static const char *hnlk_host_cpu(void) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+	return "arm64";
+#elif defined(__i386__) || defined(_M_IX86)
+	return "ia32";
+#else
+	return "x64";
+#endif
+}
+
+static int jscan_platform_array(jscan *js, const char *host_val, int *matched_out) {
+	*matched_out = 1;
+	jskip_ws(js);
+	if (js->pos >= js->len || js->s[js->pos] != '[') {
+		return jskip_value(js, 1);
+	}
+	js->pos++;
+	jskip_ws(js);
+	if (js->pos < js->len && js->s[js->pos] == ']') {
+		js->pos++;
+		return 0;
+	}
+	int has_pos = 0;
+	int pos_hit = 0;
+	int neg_hit = 0;
+	for (;;) {
+		jskip_ws(js);
+		if (js->pos < js->len && js->s[js->pos] == '"') {
+			char *val = NULL;
+			if (jread_string(js, &val, NULL) != 0) return -1;
+			if (val && val[0] == '!') {
+				if (strcmp(val + 1, host_val) == 0) neg_hit = 1;
+			} else if (val && val[0]) {
+				has_pos = 1;
+				if (strcmp(val, host_val) == 0) pos_hit = 1;
+			}
+			free(val);
+		} else {
+			if (jskip_value(js, 2) != 0) return -1;
+		}
+		jskip_ws(js);
+		if (js->pos >= js->len) return -1;
+		if (js->s[js->pos] == ',') {
+			js->pos++;
+			continue;
+		}
+		if (js->s[js->pos] == ']') {
+			js->pos++;
+			break;
+		}
+		return -1;
+	}
+	if (neg_hit || (has_pos && !pos_hit)) {
+		*matched_out = 0;
+	}
+	return 0;
+}
+
 static int jscan_package_obj(jscan *js, hw_hnpm_lock_entry *e) {
 	jskip_ws(js);
 	if (js->pos >= js->len || js->s[js->pos] != '{') return -1;
@@ -443,6 +513,27 @@ static int jscan_package_obj(jscan *js, hw_hnpm_lock_entry *e) {
 				return -1;
 			}
 			if (b) e->flags |= HNLK_FLAG_HAS_SCRIPT;
+		} else if (strcmp(k, "link") == 0) {
+			int b = 0;
+			if (jread_bool(js, &b) != 0) {
+				free(k);
+				return -1;
+			}
+			if (b) e->flags |= HNLK_FLAG_LINK;
+		} else if (strcmp(k, "os") == 0) {
+			int matched = 1;
+			if (jscan_platform_array(js, hnlk_host_os(), &matched) != 0) {
+				free(k);
+				return -1;
+			}
+			if (!matched) e->flags |= HNLK_FLAG_PLATFORM_SKIP;
+		} else if (strcmp(k, "cpu") == 0) {
+			int matched = 1;
+			if (jscan_platform_array(js, hnlk_host_cpu(), &matched) != 0) {
+				free(k);
+				return -1;
+			}
+			if (!matched) e->flags |= HNLK_FLAG_PLATFORM_SKIP;
 		} else {
 			if (jskip_value(js, 1) != 0) {
 				free(k);

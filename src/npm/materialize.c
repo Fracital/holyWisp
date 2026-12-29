@@ -217,11 +217,16 @@ static int is_safe_link_target(const char *member_path, const char *target, int 
 	return 1;
 }
 
-static const char *normalize_tar_path(const char *raw, char *out, size_t out_cap) {
+static const char *normalize_tar_path(const char *raw, const char *strip_prefix, char *out, size_t out_cap) {
 	if (!raw || !out || out_cap == 0) return NULL;
 	const char *p = raw;
 	while (strncmp(p, "./", 2) == 0) p += 2;
-	if (strncmp(p, "package/", 8) == 0) p += 8;
+	if (strip_prefix && strip_prefix[0]) {
+		size_t slen = strlen(strip_prefix);
+		if (strncmp(p, strip_prefix, slen) == 0) p += slen;
+	} else if (strncmp(p, "package/", 8) == 0) {
+		p += 8;
+	}
 	while (*p == '/' && raw[0] != '/') p++;
 	size_t n = strlen(p);
 	while (n > 0 && p[n - 1] == '/') n--;
@@ -324,14 +329,129 @@ static int write_all_fd(int fd, const uint8_t *data, size_t len) {
 	return 0;
 }
 
+/*
+ * Detect npm / DefinitelyTyped / GitHub codeload single-directory wrappers (e.g.
+ * "package/", "react/", "EpoxyTransport-<sha>/"). Only strips a non-"package/"
+ * prefix when every archive member shares that first path component AND
+ * "<prefix>/package.json" exists, so non-package release archives keep their layout.
+ */
+static void detect_pkg_root_prefix(const uint8_t *tar, size_t tar_len, char *out_prefix, size_t out_cap) {
+	snprintf(out_prefix, out_cap, "package/");
+	if (!tar || tar_len < HNPM_TAR_BLOCK || out_cap < 16) return;
+
+	char common[256] = "";
+	int have_common = 0;
+	int all_match = 1;
+	int has_pkg_json = 0;
+
+	size_t off = 0;
+	char *pax_path = NULL;
+	char *pax_link = NULL;
+	while (off + HNPM_TAR_BLOCK <= tar_len) {
+		const uint8_t *hdr = tar + off;
+		int all_zero = 1;
+		for (size_t i = 0; i < HNPM_TAR_BLOCK; i++) {
+			if (hdr[i] != 0) {
+				all_zero = 0;
+				break;
+			}
+		}
+		if (all_zero) break;
+
+		uint64_t size = 0;
+		if (parse_octal((const char *)(hdr + 124), 12, &size) != 0) {
+			all_match = 0;
+			break;
+		}
+		char type = (char)hdr[156];
+		off += HNPM_TAR_BLOCK;
+		uint64_t padded = (size + HNPM_TAR_BLOCK - 1u) & ~((uint64_t)HNPM_TAR_BLOCK - 1u);
+		if (size > tar_len - off || padded > tar_len - off) {
+			all_match = 0;
+			break;
+		}
+		const uint8_t *payload = tar + off;
+		off += (size_t)padded;
+
+		if (type == 'x' || type == 'g') {
+			if (parse_pax_kv((const char *)payload, (size_t)size, &pax_path, &pax_link) != 0) {
+				all_match = 0;
+				break;
+			}
+			continue;
+		}
+
+		char raw_name[512];
+		if (pax_path) {
+			snprintf(raw_name, sizeof(raw_name), "%s", pax_path);
+		} else {
+			char name_buf[101];
+			char prefix_buf[156];
+			memcpy(name_buf, hdr, 100);
+			name_buf[100] = '\0';
+			memcpy(prefix_buf, hdr + 345, 155);
+			prefix_buf[155] = '\0';
+			if (prefix_buf[0] != '\0') {
+				snprintf(raw_name, sizeof(raw_name), "%s/%s", prefix_buf, name_buf);
+			} else {
+				snprintf(raw_name, sizeof(raw_name), "%s", name_buf);
+			}
+		}
+		free(pax_path);
+		pax_path = NULL;
+		free(pax_link);
+		pax_link = NULL;
+
+		const char *p = raw_name;
+		while (strncmp(p, "./", 2) == 0) p += 2;
+		if (!p[0]) continue;
+		if (p[0] == '/') {
+			all_match = 0;
+			break;
+		}
+		const char *slash = strchr(p, '/');
+		size_t seg_len = slash ? (size_t)(slash - p) : strlen(p);
+		if (seg_len == 0 || seg_len >= sizeof(common) - 2) {
+			all_match = 0;
+			break;
+		}
+		if (!slash && type != '5') {
+			all_match = 0;
+			break;
+		}
+		if (!have_common) {
+			memcpy(common, p, seg_len);
+			common[seg_len] = '\0';
+			have_common = 1;
+		} else if (strlen(common) != seg_len || memcmp(common, p, seg_len) != 0) {
+			all_match = 0;
+			break;
+		}
+		if (slash && strcmp(slash + 1, "package.json") == 0 && (type == '\0' || type == '0')) {
+			has_pkg_json = 1;
+		}
+	}
+	free(pax_path);
+	free(pax_link);
+
+	if (all_match && have_common && (has_pkg_json || strcmp(common, "package") == 0)) {
+		snprintf(out_prefix, out_cap, "%s/", common);
+	}
+}
+
 int hw_hnpm_extract_tar_gz(const uint8_t *gz, size_t gz_len, const char *dest_dir, int readonly_mode) {
 	if (!gz || gz_len == 0 || !dest_dir || !dest_dir[0]) return -1;
 	if (mkdir_p_abs(dest_dir) != 0) return -1;
 
 	uint8_t *tar = NULL;
 	size_t tar_len = 0;
-	hw_gz_limits lim = {64u * 1024u * 1024u, 1024u};
+	hw_gz_limits lim = {512u * 1024u * 1024u, 1024u};
 	if (hw_gz_inflate(gz, gz_len, &lim, &tar, &tar_len) != 0) return -1;
+
+	char strip_prefix[260];
+	detect_pkg_root_prefix(tar, tar_len, strip_prefix, sizeof(strip_prefix));
+	size_t strip_bare_len = strlen(strip_prefix);
+	if (strip_bare_len > 0 && strip_prefix[strip_bare_len - 1] == '/') strip_bare_len--;
 
 	int root_fd = open(dest_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (root_fd < 0) {
@@ -416,9 +536,12 @@ int hw_hnpm_extract_tar_gz(const uint8_t *gz, size_t gz_len, const char *dest_di
 		if (raw_name[0] == '/') goto done;
 
 		char norm[512];
-		if (!normalize_tar_path(raw_name, norm, sizeof(norm))) {
-			/* Allow bare "package/" root directory entry to be skipped. */
-			if (strcmp(raw_name, "package/") == 0 || strcmp(raw_name, "package") == 0 || strcmp(raw_name, "./") == 0) {
+		if (!normalize_tar_path(raw_name, strip_prefix, norm, sizeof(norm))) {
+			/* Allow bare root directory entry (e.g. "package/", "react/", "./") to be skipped. */
+			const char *rp = raw_name;
+			while (strncmp(rp, "./", 2) == 0) rp += 2;
+			if (!rp[0] || strcmp(rp, strip_prefix) == 0 ||
+			    (strip_bare_len > 0 && strlen(rp) == strip_bare_len && memcmp(rp, strip_prefix, strip_bare_len) == 0)) {
 				continue;
 			}
 			goto done;
@@ -452,7 +575,7 @@ int hw_hnpm_extract_tar_gz(const uint8_t *gz, size_t gz_len, const char *dest_di
 		} else if (type == '1') {
 			if (is_attest_file(norm)) goto done;
 			char norm_link[512];
-			if (!normalize_tar_path(raw_link, norm_link, sizeof(norm_link))) goto done;
+			if (!normalize_tar_path(raw_link, strip_prefix, norm_link, sizeof(norm_link))) goto done;
 			if (!is_safe_link_target(norm, norm_link, 0)) goto done;
 			if (linkat(root_fd, norm_link, root_fd, norm, 0) != 0) goto done;
 		} else if (type == '2') {
