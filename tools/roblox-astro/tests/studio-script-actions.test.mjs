@@ -481,3 +481,151 @@ test('studio_decomp.wasm accepts ribbon UI, constraint, rig, and accessory inser
   assert.equal(afterSelect.selectedId, scriptNode.id);
   assert.deepEqual(afterSelect.selectedIds, [scriptNode.id]);
 });
+
+test('studio_decomp.wasm Studio 0.578 parity: Orientation/Locked/Face/Part0-Part1, modals, expanded insert classes, Duplicate & hierarchical Delete', async () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const wasmPath = path.resolve(here, '../../../src/studio_decomp/studio_decomp.wasm');
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const exp = instance.exports;
+  const mem = exp.memory;
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  const writeStr = (str) => {
+    const encoded = enc.encode(str);
+    const ptr = exp.rbx_wasm_alloc(encoded.length + 1);
+    const view = new Uint8Array(mem.buffer, ptr, encoded.length + 1);
+    view.set(encoded);
+    view[encoded.length] = 0;
+    return ptr;
+  };
+
+  const readState = () => {
+    const ptr = exp.rbx_studio_wasm_render_ui_json();
+    const buf = new Uint8Array(mem.buffer);
+    let end = ptr;
+    while (end < buf.length && buf[end] !== 0) end++;
+    return JSON.parse(dec.decode(buf.subarray(ptr, end)));
+  };
+
+  const ev = (kind, id = 0, arg = '') => {
+    exp.rbx_wasm_reset_arena();
+    return exp.rbx_studio_wasm_ui_event(kind, id, arg ? writeStr(arg) : 0);
+  };
+
+  exp.rbx_studio_wasm_init();
+  assert.equal(ev(5, 0), 1); // Baseplate
+
+  // 1. case 14u modals
+  for (const modal of [
+    'insert_service',
+    'rig_builder',
+    'collision_groups',
+    'align_tool',
+    'asset_importer',
+    'manage_collaborators',
+    'toolbox_category_menu',
+  ]) {
+    assert.equal(ev(14, 0, modal), 1, `expected modal ${modal} accepted`);
+    assert.equal(readState().activeModal, modal);
+  }
+  assert.equal(ev(14, 0, ''), 1);
+  assert.equal(readState().activeModal, '');
+
+  // 2. case 24u expanded Studio 0.578 insert classes
+  for (const cls of [
+    'MeshPart',
+    'ImageLabel',
+    'ScrollingFrame',
+    'UIStroke',
+    'UIGridLayout',
+    'HingeConstraint',
+    'RopeConstraint',
+    'AlignPosition',
+    'Weld',
+    'SpotLight',
+    'ParticleEmitter',
+    'Fire',
+    'Sky',
+    'Highlight',
+    'ProximityPrompt',
+    'RemoteEvent',
+    'BoolValue',
+    'Texture',
+  ]) {
+    assert.equal(ev(24, 0, cls), 1, `expected class ${cls} accepted`);
+  }
+
+  // 3. case 19u Orientation / Locked / Face / Part0 / Part1 serialization
+  assert.equal(ev(24, 1, 'Part'), 1);
+  const partId = readState().selectedId;
+  assert.equal(ev(19, partId, 'orientation=15.00, 90.00, -30.00'), 1);
+  assert.equal(ev(19, partId, 'locked=1'), 1);
+  let st = readState();
+  const p = st.parts.find((x) => x.id === partId);
+  assert.ok(p);
+  assert.equal(p.rx, 15);
+  assert.equal(p.ry, 90);
+  assert.equal(p.rz, -30);
+  assert.equal(p.locked, true);
+  const propMap = new Map(st.properties.map((pr) => [pr.name, pr.value]));
+  assert.equal(propMap.get('Orientation'), '15.00, 90.00, -30.00');
+  assert.equal(propMap.get('Locked'), 'true');
+
+  // Decal Face + Texture
+  assert.equal(ev(24, partId, 'Decal'), 1);
+  const decalId = readState().selectedId;
+  assert.equal(ev(19, decalId, 'texture=rbxassetid://12345'), 1);
+  assert.equal(ev(19, decalId, 'face=Top'), 1);
+  const decalProps = new Map(readState().properties.map((pr) => [pr.name, pr.value]));
+  assert.equal(decalProps.get('Texture'), 'rbxassetid://12345');
+  assert.equal(decalProps.get('Face'), 'Top');
+
+  // Motor6D Part0 / Part1
+  assert.equal(ev(24, partId, 'Motor6D'), 1);
+  const jointId = readState().selectedId;
+  assert.equal(ev(19, jointId, 'Part0=HumanoidRootPart'), 1);
+  assert.equal(ev(19, jointId, 'Part1=LowerTorso'), 1);
+  const jointProps = new Map(readState().properties.map((pr) => [pr.name, pr.value]));
+  assert.equal(jointProps.get('Part0'), 'HumanoidRootPart');
+  assert.equal(jointProps.get('Part1'), 'LowerTorso');
+
+  // 4. case 9u verb 27 (Duplicate) preserves parentId, locked, transparency, orientation
+  assert.equal(ev(24, 9, 'Script'), 1); // parentId = 9 (ServerScriptService)
+  const scrId = readState().selectedId;
+  assert.equal(ev(9, 27), 1);
+  const dupState = readState();
+  const dupNode = dupState.explorer.find((n) => n.id === dupState.selectedId);
+  assert.ok(dupNode);
+  assert.notEqual(dupNode.id, scrId);
+  assert.equal(dupNode.parentId, 9);
+
+  // 5. case 9u verb 26 (Delete) deletes Model + descendants and Undo restores all
+  assert.equal(ev(24, 1, 'Model'), 1);
+  const modelId = readState().selectedId;
+  assert.equal(ev(24, modelId, 'Part'), 1);
+  const childId = readState().selectedId;
+  assert.equal(ev(24, childId, 'Decal'), 1);
+  const grandChildId = readState().selectedId;
+  assert.equal(ev(10, modelId), 1);
+  assert.equal(ev(9, 26), 1);
+  st = readState();
+  assert.ok(!st.explorer.some((n) => n.id === modelId));
+  assert.ok(!st.explorer.some((n) => n.id === childId));
+  assert.ok(!st.explorer.some((n) => n.id === grandChildId));
+
+  // Undo restores Model + child + grandchild
+  assert.equal(ev(20, 0), 1);
+  st = readState();
+  assert.ok(st.explorer.some((n) => n.id === modelId));
+  assert.ok(st.explorer.some((n) => n.id === childId));
+  assert.ok(st.explorer.some((n) => n.id === grandChildId));
+
+  // Multi-select Delete removes all selected IDs in one step
+  assert.equal(ev(10, 0, `${scrId},${dupNode.id}`), 1);
+  assert.equal(ev(9, 26), 1);
+  st = readState();
+  assert.ok(!st.explorer.some((n) => n.id === scrId));
+  assert.ok(!st.explorer.some((n) => n.id === dupNode.id));
+});

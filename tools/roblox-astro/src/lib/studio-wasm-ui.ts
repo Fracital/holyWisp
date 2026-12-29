@@ -249,6 +249,7 @@ interface StudioPart {
   b: number;
   anchored: boolean;
   canCollide: boolean;
+  locked?: boolean;
   material?: string;
   transparency?: number;
   parentId?: number;
@@ -13204,6 +13205,7 @@ export function bootStudioWasmUi(): void {
         } else if (kind === 'joinSurfaces') {
           joinSurfacesEnabled = cb.checked;
           dispatchEvent(9, 8);
+          dispatchEvent(22, 0, `joinSurfaces=${joinSurfacesEnabled ? 'true' : 'false'}`);
           applyViewportRenderOptions();
         }
         if (state) renderRibbon(state);
@@ -13536,6 +13538,7 @@ export function bootStudioWasmUi(): void {
         else if (action === 'toggleJointCreationAction' || id === 'toggleJointCreationAction' || lbl === 'Join Surfaces') {
           joinSurfacesEnabled = !joinSurfacesEnabled;
           dispatchEvent(9, 8);
+          dispatchEvent(22, 0, `joinSurfaces=${joinSurfacesEnabled ? 'true' : 'false'}`);
           applyViewportRenderOptions();
           if (state) renderRibbon(state);
         }
@@ -15382,11 +15385,12 @@ export function bootStudioWasmUi(): void {
       Material: isMultiParts && !allSame(selParts.map((p) => p.material || 'Plastic')),
       Anchored: isMultiParts && !allSame(selParts.map((p) => Boolean(p.anchored))),
       CanCollide: isMultiParts && !allSame(selParts.map((p) => Boolean(p.canCollide))),
-      Locked: isMultiParts && !allSame(selParts.map((p) => lockedPartIds.has(p.id))),
+      Locked: isMultiParts && !allSame(selParts.map((p) => Boolean(p.locked) || lockedPartIds.has(p.id))),
       Transparency: isMultiParts && !allSame(selParts.map((p) => (Number(p.transparency ?? 0) || 0).toFixed(2))),
       Reflectance: isMultiParts && !allSame(selParts.map((p) => (Number(getOverlayProp(p.id, 'Reflectance', 0)) || 0).toFixed(2))),
       Position: isMultiParts && !allSame(selParts.map((p) => `${fmtNum(p.x)}, ${fmtNum(p.y)}, ${fmtNum(p.z)}`)),
       Size: isMultiParts && !allSame(selParts.map((p) => `${fmtNum(p.sx)}, ${fmtNum(p.sy)}, ${fmtNum(p.sz)}`)),
+      Orientation: isMultiParts && !allSame(selParts.map((p) => `${fmtNum(p.rx ?? 0)}, ${fmtNum(p.ry ?? 0)}, ${fmtNum(p.rz ?? 0)}`)),
     };
 
     const wasmPropMap = new Map<string, string>();
@@ -15422,12 +15426,12 @@ export function bootStudioWasmUi(): void {
         if (f.key === 'Transparency') return Math.max(0, Math.min(1, Number(selPart.transparency ?? 0) || 0));
         if (f.key === 'Anchored') return Boolean(selPart.anchored);
         if (f.key === 'CanCollide') return Boolean(selPart.canCollide);
-        if (f.key === 'Locked') return lockedPartIds.has(selPart.id);
+        if (f.key === 'Locked') return Boolean(selPart.locked) || lockedPartIds.has(selPart.id);
         if (f.key === 'Position') return `${fmtNum(selPart.x)}, ${fmtNum(selPart.y)}, ${fmtNum(selPart.z)}`;
         if (f.key === 'Size') return `${fmtNum(selPart.sx)}, ${fmtNum(selPart.sy)}, ${fmtNum(selPart.sz)}`;
+        if (f.key === 'Orientation') return `${fmtNum(selPart.rx ?? 0)}, ${fmtNum(selPart.ry ?? 0)}, ${fmtNum(selPart.rz ?? 0)}`;
         if (f.key === 'CFrame') {
-          const rot = String(getOverlayProp(selId, 'Orientation', '0, 0, 0'));
-          return `${fmtNum(selPart.x)}, ${fmtNum(selPart.y)}, ${fmtNum(selPart.z)}, ${rot}`;
+          return `${fmtNum(selPart.x)}, ${fmtNum(selPart.y)}, ${fmtNum(selPart.z)}, ${fmtNum(selPart.rx ?? 0)}, ${fmtNum(selPart.ry ?? 0)}, ${fmtNum(selPart.rz ?? 0)}`;
         }
       }
       if (f.key === 'Texture' && wasmPropMap.has('Texture')) return wasmPropMap.get('Texture');
@@ -15668,6 +15672,7 @@ export function bootStudioWasmUi(): void {
           for (const sp of selParts) {
             if (val) lockedPartIds.add(sp.id);
             else lockedPartIds.delete(sp.id);
+            dispatchEvent(19, sp.id, `locked=${val ? '1' : '0'}`);
           }
           applyViewportRenderOptions();
           setOverlayProp(selId, key, val);
@@ -15794,7 +15799,7 @@ export function bootStudioWasmUi(): void {
           const cf = parseCFrame6(inp.value);
           if (!cf) {
             inp.value = selPart
-              ? `${fmtNum(selPart.x)}, ${fmtNum(selPart.y)}, ${fmtNum(selPart.z)}, ${String(getOverlayProp(selId, 'Orientation', '0, 0, 0'))}`
+              ? `${fmtNum(selPart.x)}, ${fmtNum(selPart.y)}, ${fmtNum(selPart.z)}, ${fmtNum(selPart.rx ?? 0)}, ${fmtNum(selPart.ry ?? 0)}, ${fmtNum(selPart.rz ?? 0)}`
               : String(getOverlayProp(selId, key, '0, 0, 0, 0, 0, 0'));
             return;
           }
@@ -15802,6 +15807,7 @@ export function bootStudioWasmUi(): void {
           inp.value = formatted;
           if (selPart && key === 'CFrame') {
             dispatchEvent(19, selPart.id, `pos=${cf[0].toFixed(2)},${cf[1].toFixed(2)},${cf[2].toFixed(2)}`);
+            dispatchEvent(19, selPart.id, `rot=${cf[3].toFixed(2)},${cf[4].toFixed(2)},${cf[5].toFixed(2)}`);
             setOverlayProp(selId, 'Orientation', `${fmtNum(cf[3])}, ${fmtNum(cf[4])}, ${fmtNum(cf[5])}`);
           } else {
             setOverlayProp(selId, key, formatted);
@@ -15815,7 +15821,9 @@ export function bootStudioWasmUi(): void {
             ? `${fmtNum(selPart.x)}, ${fmtNum(selPart.y)}, ${fmtNum(selPart.z)}`
             : selPart && key === 'Size'
               ? `${fmtNum(selPart.sx)}, ${fmtNum(selPart.sy)}, ${fmtNum(selPart.sz)}`
-              : String(getOverlayProp(selId, key, '0, 0, 0'));
+              : selPart && key === 'Orientation'
+                ? `${fmtNum(selPart.rx ?? 0)}, ${fmtNum(selPart.ry ?? 0)}, ${fmtNum(selPart.rz ?? 0)}`
+                : String(getOverlayProp(selId, key, '0, 0, 0'));
           return;
         }
         const x = parseStrictNumber(rawParts[0], min, max);
@@ -15826,7 +15834,9 @@ export function bootStudioWasmUi(): void {
             ? `${fmtNum(selPart.x)}, ${fmtNum(selPart.y)}, ${fmtNum(selPart.z)}`
             : selPart && key === 'Size'
               ? `${fmtNum(selPart.sx)}, ${fmtNum(selPart.sy)}, ${fmtNum(selPart.sz)}`
-              : String(getOverlayProp(selId, key, '0, 0, 0'));
+              : selPart && key === 'Orientation'
+                ? `${fmtNum(selPart.rx ?? 0)}, ${fmtNum(selPart.ry ?? 0)}, ${fmtNum(selPart.rz ?? 0)}`
+                : String(getOverlayProp(selId, key, '0, 0, 0'));
           return;
         }
         const formatted = `${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}`;
@@ -15845,6 +15855,14 @@ export function bootStudioWasmUi(): void {
           } else {
             dispatchEvent(19, selPart.id, msg);
           }
+        } else if (selPart && key === 'Orientation') {
+          const msg = `rot=${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}`;
+          if (isMultiParts) {
+            for (const sp of selParts) dispatchEvent(19, sp.id, msg);
+          } else {
+            dispatchEvent(19, selPart.id, msg);
+          }
+          setOverlayProp(selId, 'Orientation', formatted, false);
         } else if (!selPart && (className === 'Model' || className === 'Tool') && key === 'Position') {
           const descParts = getDescendantParts(st, selId);
           if (descParts.length > 0) {
@@ -18744,7 +18762,7 @@ export function bootStudioWasmUi(): void {
     const canResetEdit =
       Boolean(row) &&
       editParts.length > 0 &&
-      ['Name', 'Position', 'Size', 'Color', 'BrickColor', 'Material', 'Anchored', 'CanCollide', 'Transparency'].includes(propName);
+      ['Name', 'Position', 'Size', 'Orientation', 'Color', 'BrickColor', 'Material', 'Anchored', 'CanCollide', 'Locked', 'Transparency'].includes(propName);
     const canReset = canResetLive || canResetEdit;
 
     const items = buildPropertiesContextMenu(
@@ -18792,6 +18810,8 @@ export function bootStudioWasmUi(): void {
               for (const sp of editParts) dispatchEvent(19, sp.id, 'pos=0.00,5.00,0.00');
             } else if (propName === 'Size') {
               for (const sp of editParts) dispatchEvent(19, sp.id, 'size=4.00,1.00,2.00');
+            } else if (propName === 'Orientation') {
+              for (const sp of editParts) dispatchEvent(19, sp.id, 'rot=0.00,0.00,0.00');
             } else if (propName === 'Color' || propName === 'BrickColor') {
               dispatchEvent(19, primaryId, 'color=163,162,165');
             } else if (propName === 'Material') {
@@ -18800,6 +18820,11 @@ export function bootStudioWasmUi(): void {
               dispatchEvent(19, primaryId, 'anchored=1');
             } else if (propName === 'CanCollide') {
               dispatchEvent(19, primaryId, 'canCollide=1');
+            } else if (propName === 'Locked') {
+              for (const sp of editParts) {
+                lockedPartIds.delete(sp.id);
+                dispatchEvent(19, sp.id, 'locked=0');
+              }
             } else if (propName === 'Transparency') {
               dispatchEvent(19, primaryId, 'transparency=0.00');
             }

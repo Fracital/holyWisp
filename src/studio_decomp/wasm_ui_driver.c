@@ -114,6 +114,8 @@ typedef struct RbxScenePart {
 	float transparency;
 	uint8_t anchored;
 	uint8_t can_collide;
+	uint8_t locked;
+	uint8_t face_idx;
 	char asset_id[UI_PART_ASSET_LEN];
 } RbxScenePart;
 
@@ -596,8 +598,10 @@ static const uint8_t k_part_palette[8][3] = {
 
 /* ---- Valid modal names ---- */
 static const char *const k_valid_modals[] = {
-    "studio_settings", "game_settings", "publish_to_roblox", "open_from_roblox", "customize_shortcuts",
-    "manage_plugins",  "about_studio",  "insert_object",     "color_picker",     "material_picker",
+    "studio_settings",      "game_settings",        "publish_to_roblox", "open_from_roblox", "customize_shortcuts",
+    "manage_plugins",       "about_studio",         "insert_object",     "color_picker",     "material_picker",
+    "insert_service",       "rig_builder",          "collision_groups",  "align_tool",       "asset_importer",
+    "manage_collaborators", "toolbox_category_menu",
 };
 #define VALID_MODAL_COUNT (uint32_t)(sizeof(k_valid_modals) / sizeof(k_valid_modals[0]))
 
@@ -642,6 +646,7 @@ static const char *const k_insert_classes[] = {
     "WedgePart",
     "CornerWedgePart",
     "TrussPart",
+    "MeshPart",
     "Sphere",
     "Cylinder",
     "SpawnLocation",
@@ -655,19 +660,82 @@ static const char *const k_insert_classes[] = {
     "Tool",
     "Accessory",
     "Humanoid",
+    "Bone",
     "Motor6D",
+    "Weld",
     "Attachment",
     "WeldConstraint",
+    "HingeConstraint",
+    "BallSocketConstraint",
+    "RopeConstraint",
+    "RodConstraint",
+    "SpringConstraint",
+    "PrismaticConstraint",
+    "CylindricalConstraint",
+    "RigidConstraint",
+    "AlignPosition",
+    "AlignOrientation",
+    "LinearVelocity",
+    "AngularVelocity",
+    "VectorForce",
+    "Torque",
+    "NoCollisionConstraint",
+    "UniversalConstraint",
+    "PlaneConstraint",
+    "TorsionSpringConstraint",
     "PointLight",
+    "SpotLight",
+    "SurfaceLight",
+    "ParticleEmitter",
+    "Fire",
+    "Smoke",
+    "Sparkles",
+    "Beam",
+    "Trail",
     "Sound",
     "Decal",
+    "Texture",
+    "SurfaceAppearance",
+    "Sky",
+    "Atmosphere",
+    "BloomEffect",
+    "ColorCorrectionEffect",
+    "Highlight",
+    "ClickDetector",
+    "ProximityPrompt",
+    "RemoteEvent",
+    "RemoteFunction",
+    "BindableEvent",
+    "BindableFunction",
+    "BoolValue",
+    "IntValue",
+    "NumberValue",
+    "StringValue",
+    "ObjectValue",
     "ScreenGui",
+    "BillboardGui",
+    "SurfaceGui",
     "Frame",
+    "ScrollingFrame",
+    "CanvasGroup",
+    "ViewportFrame",
     "TextLabel",
     "TextButton",
+    "TextBox",
+    "ImageLabel",
+    "ImageButton",
     "UICorner",
+    "UIStroke",
+    "UIPadding",
+    "UIGradient",
     "UIListLayout",
+    "UIGridLayout",
+    "UIPageLayout",
+    "UITableLayout",
     "UIAspectRatioConstraint",
+    "UISizeConstraint",
+    "UITextSizeConstraint",
+    "UIScale",
 };
 #define INSERT_CLASS_COUNT (uint32_t)(sizeof(k_insert_classes) / sizeof(k_insert_classes[0]))
 
@@ -830,6 +898,116 @@ static uint32_t ui_is_valid_insert_class(const char *name) {
 	return 0u;
 }
 
+static uint32_t ui_parse_face(const char *s, uint8_t *out) {
+	s = ui_skip_ws(s);
+	if (!s || s[0] == '\0') {
+		*out = 0u;
+		return 1u;
+	}
+	if (strcmp(s, "Front") == 0) {
+		*out = 1u;
+		return 1u;
+	}
+	if (strcmp(s, "Back") == 0) {
+		*out = 2u;
+		return 1u;
+	}
+	if (strcmp(s, "Top") == 0) {
+		*out = 3u;
+		return 1u;
+	}
+	if (strcmp(s, "Bottom") == 0) {
+		*out = 4u;
+		return 1u;
+	}
+	if (strcmp(s, "Left") == 0) {
+		*out = 5u;
+		return 1u;
+	}
+	if (strcmp(s, "Right") == 0) {
+		*out = 6u;
+		return 1u;
+	}
+	return 0u;
+}
+
+static const char *ui_face_name(uint8_t idx) {
+	switch (idx) {
+	case 1u:
+		return "Front";
+	case 2u:
+		return "Back";
+	case 3u:
+		return "Top";
+	case 4u:
+		return "Bottom";
+	case 5u:
+		return "Left";
+	case 6u:
+		return "Right";
+	default:
+		return "";
+	}
+}
+
+static uint32_t ui_is_joint_class(const char *cls) {
+	if (!cls) return 0u;
+	return (strcmp(cls, "Motor6D") == 0 || strcmp(cls, "Weld") == 0 || strcmp(cls, "WeldConstraint") == 0 ||
+	        strcmp(cls, "RigidConstraint") == 0 || strcmp(cls, "HingeConstraint") == 0 ||
+	        strcmp(cls, "BallSocketConstraint") == 0 || strcmp(cls, "RopeConstraint") == 0 ||
+	        strcmp(cls, "RodConstraint") == 0 || strcmp(cls, "SpringConstraint") == 0 ||
+	        strcmp(cls, "PrismaticConstraint") == 0 || strcmp(cls, "CylindricalConstraint") == 0 ||
+	        strcmp(cls, "AlignPosition") == 0 || strcmp(cls, "AlignOrientation") == 0 ||
+	        strcmp(cls, "UniversalConstraint") == 0 || strcmp(cls, "PlaneConstraint") == 0 ||
+	        strcmp(cls, "NoCollisionConstraint") == 0 || strcmp(cls, "TorsionSpringConstraint") == 0)
+	           ? 1u
+	           : 0u;
+}
+
+/* Joint Part0/Part1 names share asset_id ("Part0|Part1") so RbxScenePart size stays constant across undo snapshots. */
+static void ui_get_joint_part(const char *asset_id, uint32_t is_part1, char *out, size_t cap) {
+	if (!out || cap == 0u) return;
+	out[0] = '\0';
+	if (!asset_id || asset_id[0] == '\0') return;
+	const char *sep = asset_id;
+	while (*sep != '\0' && *sep != '|') sep++;
+	if (!is_part1) {
+		size_t n = (size_t)(sep - asset_id);
+		if (n + 1u > cap) n = cap - 1u;
+		for (size_t i = 0u; i < n; ++i) out[i] = asset_id[i];
+		out[n] = '\0';
+	} else if (*sep == '|') {
+		ui_copy(out, cap, sep + 1u);
+	}
+}
+
+static void ui_set_joint_part(char *asset_id, size_t cap, uint32_t is_part1, const char *val) {
+	char p0[UI_PART_ASSET_LEN];
+	char p1[UI_PART_ASSET_LEN];
+	ui_get_joint_part(asset_id, 0u, p0, sizeof(p0));
+	ui_get_joint_part(asset_id, 1u, p1, sizeof(p1));
+	if (!is_part1) {
+		ui_copy(p0, sizeof(p0), val ? val : "");
+	} else {
+		ui_copy(p1, sizeof(p1), val ? val : "");
+	}
+	if (p0[0] == '\0' && p1[0] == '\0') {
+		asset_id[0] = '\0';
+	} else {
+		snprintf(asset_id, cap, "%s|%s", p0, p1);
+	}
+}
+
+static void ui_set_selected_single(uint32_t id) {
+	g_ui.selected_id = id;
+	if (id > 0u) {
+		g_ui.selected_id_count = 1u;
+		g_ui.selected_ids[0] = id;
+	} else {
+		g_ui.selected_id_count = 0u;
+	}
+}
+
 static float ui_clampf(float v, float lo, float hi) {
 	if (v < lo) return lo;
 	if (v > hi) return hi;
@@ -920,7 +1098,7 @@ static void ui_snapshot_capture(RbxSceneSnapshot *dst) {
 static void ui_snapshot_restore(const RbxSceneSnapshot *src) {
 	g_ui.part_count = src->part_count;
 	g_ui.next_part_id = src->next_part_id;
-	g_ui.selected_id = src->selected_id;
+	ui_set_selected_single(src->selected_id);
 	for (uint32_t i = 0u; i < src->part_count; ++i) {
 		g_ui.parts[i] = src->parts[i];
 	}
@@ -1029,6 +1207,8 @@ static uint32_t ui_add_node_full(uint32_t parent_id, const char *name, const cha
 	p->transparency = ui_clampf(transparency, 0.0f, 1.0f);
 	p->anchored = anchored ? 1u : 0u;
 	p->can_collide = can_collide ? 1u : 0u;
+	p->locked = 0u;
+	p->face_idx = 0u;
 	ui_copy(p->asset_id, UI_PART_ASSET_LEN, asset_id ? asset_id : "");
 	ui_sync_counts();
 	return p->id;
@@ -1056,7 +1236,13 @@ static const char *ui_icon_for_class(const char *cls) {
 	if (strcmp(cls, "Decal") == 0) return "decal";
 	if (strcmp(cls, "Tool") == 0) return "tool";
 	if (strcmp(cls, "Humanoid") == 0) return "humanoid";
-	if (strcmp(cls, "PointLight") == 0) return "light";
+	if (strcmp(cls, "PointLight") == 0 || strcmp(cls, "SpotLight") == 0 || strcmp(cls, "SurfaceLight") == 0)
+		return "light";
+	if (strcmp(cls, "ScreenGui") == 0 || strcmp(cls, "BillboardGui") == 0 || strcmp(cls, "SurfaceGui") == 0 ||
+	    strcmp(cls, "Frame") == 0 || strcmp(cls, "ScrollingFrame") == 0 || strcmp(cls, "TextLabel") == 0 ||
+	    strcmp(cls, "TextButton") == 0 || strcmp(cls, "TextBox") == 0 || strcmp(cls, "ImageLabel") == 0 ||
+	    strcmp(cls, "ImageButton") == 0)
+		return "gui";
 	return "part";
 }
 
@@ -1430,7 +1616,7 @@ static uint32_t ui_handle_verb(uint32_t id) {
 		float sx = 4.0f, sy = 1.0f, sz = 2.0f;
 		uint32_t pid = ui_add_part(name, "Part", px, sy * 0.5f, pz, sx, sy, sz, 163u, 162u, 165u, 1u, 1u);
 		if (pid) {
-			g_ui.selected_id = pid;
+			ui_set_selected_single(pid);
 		}
 		return 1u;
 	}
@@ -1467,23 +1653,66 @@ static uint32_t ui_handle_verb(uint32_t id) {
 	case 25u:
 		rbx_wasm_host_set_run_state(0u);
 		return 1u;
-	case 26u: { /* Delete selected part */
-		if (g_ui.selected_id < ID_PART_BASE) {
-			return 0u;
-		}
+	case 26u: { /* Delete selected part(s) and their descendants */
+		static uint8_t del_mark[UI_MAX_PARTS];
+		uint32_t any_marked = 0u;
 		for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
-			if (g_ui.parts[i].id == g_ui.selected_id) {
-				ui_push_undo();
-				for (uint32_t j = i; j + 1u < g_ui.part_count; ++j) {
-					g_ui.parts[j] = g_ui.parts[j + 1u];
+			del_mark[i] = 0u;
+		}
+		if (g_ui.selected_id_count > 0u && g_ui.selected_ids[0] == g_ui.selected_id) {
+			for (uint32_t s = 0u; s < g_ui.selected_id_count; ++s) {
+				uint32_t sid = g_ui.selected_ids[s];
+				if (sid < ID_PART_BASE) continue;
+				for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+					if (g_ui.parts[i].id == sid) {
+						del_mark[i] = 1u;
+						any_marked = 1u;
+						break;
+					}
 				}
-				g_ui.part_count--;
-				g_ui.selected_id = (g_ui.part_count > 0u) ? g_ui.parts[g_ui.part_count - 1u].id : ID_WORKSPACE;
-				ui_sync_counts();
-				return 1u;
+			}
+		} else if (g_ui.selected_id >= ID_PART_BASE) {
+			for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+				if (g_ui.parts[i].id == g_ui.selected_id) {
+					del_mark[i] = 1u;
+					any_marked = 1u;
+					break;
+				}
 			}
 		}
-		return 0u;
+		if (!any_marked) {
+			return 0u;
+		}
+		/* Propagate deletion down the hierarchy so children of deleted Models/Folders are not orphaned. */
+		uint32_t changed = 1u;
+		while (changed) {
+			changed = 0u;
+			for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+				if (del_mark[i] || g_ui.parts[i].parent_id < ID_PART_BASE) continue;
+				uint32_t pid = g_ui.parts[i].parent_id;
+				for (uint32_t j = 0u; j < g_ui.part_count; ++j) {
+					if (del_mark[j] && g_ui.parts[j].id == pid) {
+						del_mark[i] = 1u;
+						changed = 1u;
+						break;
+					}
+				}
+			}
+		}
+		ui_push_undo();
+		uint32_t write_idx = 0u;
+		for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+			if (!del_mark[i]) {
+				if (write_idx != i) {
+					g_ui.parts[write_idx] = g_ui.parts[i];
+				}
+				write_idx++;
+			}
+		}
+		g_ui.part_count = write_idx;
+		ui_set_selected_single((g_ui.part_count > 0u) ? g_ui.parts[g_ui.part_count - 1u].id : ID_WORKSPACE);
+		ui_sync_counts();
+		return 1u;
 	}
 	case 27u: { /* Duplicate selected part */
 		RbxScenePart *src = ui_find_part(g_ui.selected_id);
@@ -1491,19 +1720,25 @@ static uint32_t ui_handle_verb(uint32_t id) {
 			return 0u;
 		}
 		ui_push_undo();
+		/* Copy source fields before ui_add_node_full mutates g_ui.parts[]. */
+		RbxScenePart src_copy = *src;
 		char dup_name[UI_PART_NAME_LEN];
-		snprintf(dup_name, sizeof(dup_name), "%s_Copy", src->name);
-		uint32_t pid = ui_add_part(dup_name, src->class_name, src->x + 4.0f, src->y, src->z + 4.0f, src->sx, src->sy,
-		                           src->sz, src->r, src->g, src->b, src->anchored, src->can_collide);
+		snprintf(dup_name, sizeof(dup_name), "%s_Copy", src_copy.name);
+		uint32_t pid = ui_add_node_full(src_copy.parent_id, dup_name, src_copy.class_name, src_copy.x + 4.0f,
+		                                src_copy.y, src_copy.z + 4.0f, src_copy.sx, src_copy.sy, src_copy.sz,
+		                                src_copy.r, src_copy.g, src_copy.b, src_copy.transparency, src_copy.anchored,
+		                                src_copy.can_collide, src_copy.asset_id);
 		if (pid) {
 			RbxScenePart *dst = ui_find_part(pid);
 			if (dst) {
-				ui_copy(dst->material, UI_PART_MAT_LEN, src->material);
-				dst->rx = src->rx;
-				dst->ry = src->ry;
-				dst->rz = src->rz;
+				ui_copy(dst->material, UI_PART_MAT_LEN, src_copy.material);
+				dst->rx = src_copy.rx;
+				dst->ry = src_copy.ry;
+				dst->rz = src_copy.rz;
+				dst->locked = src_copy.locked;
+				dst->face_idx = src_copy.face_idx;
 			}
-			g_ui.selected_id = pid;
+			ui_set_selected_single(pid);
 			return 1u;
 		}
 		return 0u;
@@ -1853,13 +2088,37 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 			p->sz = sz;
 			return 1u;
 		}
-		if (strcmp(key, "rot") == 0) {
+		if (strcmp(key, "rot") == 0 || strcmp(key, "orientation") == 0) {
 			float rx = 0.0f, ry = 0.0f, rz = 0.0f;
 			if (!ui_parse_vec3(val, &rx, &ry, &rz)) return 0u;
 			ui_push_undo();
 			p->rx = rx;
 			p->ry = ry;
 			p->rz = rz;
+			return 1u;
+		}
+		if (strcmp(key, "locked") == 0) {
+			uint32_t bv = 0u;
+			if (!ui_parse_bool(val, &bv)) return 0u;
+			ui_push_undo();
+			p->locked = (uint8_t)bv;
+			return 1u;
+		}
+		if (strcmp(key, "face") == 0) {
+			uint8_t fidx = 0u;
+			if (!ui_parse_face(val, &fidx)) return 0u;
+			ui_push_undo();
+			p->face_idx = fidx;
+			return 1u;
+		}
+		if (strcmp(key, "Part0") == 0 || strcmp(key, "part0") == 0) {
+			ui_push_undo();
+			ui_set_joint_part(p->asset_id, UI_PART_ASSET_LEN, 0u, val);
+			return 1u;
+		}
+		if (strcmp(key, "Part1") == 0 || strcmp(key, "part1") == 0) {
+			ui_push_undo();
+			ui_set_joint_part(p->asset_id, UI_PART_ASSET_LEN, 1u, val);
 			return 1u;
 		}
 		if (strcmp(key, "name") == 0 && val[0] != '\0') {
@@ -2127,24 +2386,17 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 			sx = 4.0f;
 			sy = 1.0f;
 			sz = 2.0f;
-		} else if (strcmp(arg, "Script") == 0 || strcmp(arg, "LocalScript") == 0 || strcmp(arg, "ModuleScript") == 0 ||
-		           strcmp(arg, "Folder") == 0 || strcmp(arg, "Model") == 0 || strcmp(arg, "Tool") == 0 ||
-		           strcmp(arg, "Accessory") == 0 || strcmp(arg, "Humanoid") == 0 || strcmp(arg, "Motor6D") == 0 ||
-		           strcmp(arg, "Attachment") == 0 || strcmp(arg, "WeldConstraint") == 0 ||
-		           strcmp(arg, "PointLight") == 0 || strcmp(arg, "Sound") == 0 || strcmp(arg, "Decal") == 0 ||
-		           strcmp(arg, "ScreenGui") == 0 || strcmp(arg, "Frame") == 0 || strcmp(arg, "TextLabel") == 0 ||
-		           strcmp(arg, "TextButton") == 0 || strcmp(arg, "UICorner") == 0 ||
-		           strcmp(arg, "UIListLayout") == 0 || strcmp(arg, "UIAspectRatioConstraint") == 0) {
+		} else if (strcmp(arg, "Part") != 0 && strcmp(arg, "WedgePart") != 0 && strcmp(arg, "MeshPart") != 0) {
 			sx = 1.0f;
 			sy = 1.0f;
 			sz = 1.0f;
 		}
 		uint32_t pid = ui_add_node_full(parent_id, name, arg, px, sy * 0.5f, pz, sx, sy, sz, r, g, b, 0.0f, 1u, 1u, "");
 		if (!pid) {
-			ui_log("Part limit reached (512).");
+			ui_log("Part limit reached (4096).");
 			return 0u;
 		}
-		g_ui.selected_id = pid;
+		ui_set_selected_single(pid);
 		return 1u;
 	}
 
@@ -2425,6 +2677,8 @@ const char *rbx_studio_wasm_render_ui_json(void) {
 		jb_emit_prop(&jb, &pfirst, "Position", val);
 		ui_fmt_vec3(val, sizeof(val), sel_part->sx, sel_part->sy, sel_part->sz, 2);
 		jb_emit_prop(&jb, &pfirst, "Size", val);
+		ui_fmt_vec3(val, sizeof(val), sel_part->rx, sel_part->ry, sel_part->rz, 2);
+		jb_emit_prop(&jb, &pfirst, "Orientation", val);
 		snprintf(val, sizeof(val), "%u, %u, %u", sel_part->r, sel_part->g, sel_part->b);
 		jb_emit_prop(&jb, &pfirst, "Color", val);
 		ui_fmt_float(val, sizeof(val), sel_part->transparency, 2);
@@ -2432,10 +2686,22 @@ const char *rbx_studio_wasm_render_ui_json(void) {
 		jb_emit_prop(&jb, &pfirst, "Material", sel_part->material);
 		jb_emit_prop(&jb, &pfirst, "Anchored", sel_part->anchored ? "true" : "false");
 		jb_emit_prop(&jb, &pfirst, "CanCollide", sel_part->can_collide ? "true" : "false");
+		jb_emit_prop(&jb, &pfirst, "Locked", sel_part->locked ? "true" : "false");
 		if (strcmp(sel_part->class_name, "Sound") == 0 && sel_part->asset_id[0] != '\0') {
 			jb_emit_prop(&jb, &pfirst, "SoundId", sel_part->asset_id);
-		} else if (strcmp(sel_part->class_name, "Decal") == 0 && sel_part->asset_id[0] != '\0') {
-			jb_emit_prop(&jb, &pfirst, "Texture", sel_part->asset_id);
+		} else if (strcmp(sel_part->class_name, "Decal") == 0 || strcmp(sel_part->class_name, "Texture") == 0) {
+			if (sel_part->asset_id[0] != '\0') {
+				jb_emit_prop(&jb, &pfirst, "Texture", sel_part->asset_id);
+			}
+			if (sel_part->face_idx != 0u) {
+				jb_emit_prop(&jb, &pfirst, "Face", ui_face_name(sel_part->face_idx));
+			}
+		} else if (ui_is_joint_class(sel_part->class_name) && sel_part->asset_id[0] != '\0') {
+			char jp[UI_PART_ASSET_LEN];
+			ui_get_joint_part(sel_part->asset_id, 0u, jp, sizeof(jp));
+			if (jp[0] != '\0') jb_emit_prop(&jb, &pfirst, "Part0", jp);
+			ui_get_joint_part(sel_part->asset_id, 1u, jp, sizeof(jp));
+			if (jp[0] != '\0') jb_emit_prop(&jb, &pfirst, "Part1", jp);
 		}
 	} else {
 		const RbxServiceDef *svc = &k_services[0];
@@ -2518,6 +2784,8 @@ const char *rbx_studio_wasm_render_ui_json(void) {
 		jb_bool(&jb, p->anchored);
 		jb_raw(&jb, ",\"canCollide\":");
 		jb_bool(&jb, p->can_collide);
+		jb_raw(&jb, ",\"locked\":");
+		jb_bool(&jb, p->locked);
 		jb_raw(&jb, ",\"parentId\":");
 		jb_uint(&jb, p->parent_id);
 		jb_char(&jb, '}');
