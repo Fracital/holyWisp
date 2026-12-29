@@ -69,15 +69,16 @@ static int mock_pg_exec_params(void *impl, const char *sql, int nparams, const c
 	if (!sql) return -1;
 
 	if (strstr(sql, "FROM roblox_sessions") != NULL) {
-		// Return one 9-column active session row matching hw_roblox_accounts_lookup_session().
-		static const char *const k_vals[9] = {"sid-faststart-1", "4242",       "fastplayer", "FastPlayer",      "",
-		                                      "1759990000",      "1890000000", "f",          "e3b0c44298fc1c14"};
+		// Return one 12-column active session row matching hw_roblox_accounts_lookup_session().
+		static const char *const k_vals[12] = {"sid-faststart-1", "4242",       "fastplayer", "FastPlayer",
+		                                       "",                "1759990000", "1890000000", "f",
+		                                       "e3b0c44298fc1c14", "f",         "0",          "f"};
 		out->rows = calloc(1, sizeof(*out->rows));
-		out->rows[0].cols = calloc(9, sizeof(char *));
-		out->rows[0].col_count = 9;
+		out->rows[0].cols = calloc(12, sizeof(char *));
+		out->rows[0].col_count = 12;
 		out->row_count = 1;
-		out->col_count = 9;
-		for (size_t i = 0; i < 9; i++) {
+		out->col_count = 12;
+		for (size_t i = 0; i < 12; i++) {
 			out->rows[0].cols[i] = strdup(k_vals[i]);
 		}
 		return 0;
@@ -340,7 +341,7 @@ static int http_join_room(const hw_app_module *mod, void *st, const char *room_i
                           size_t ticket_cap) {
 	char path[128];
 	snprintf(path, sizeof(path), "/rcc/rooms/%s/join", room_id);
-	hw_app_header hdrs[1] = {{"Cookie", "hw_roblox_sid=test-session-token"}};
+	hw_app_header hdrs[1] = {{"Authorization", "Bearer test-session-token"}};
 	hw_app_http_req req = {
 	    .method = "POST",
 	    .path = path,
@@ -1472,6 +1473,150 @@ static void test_protected_string_case47_and_dict(const char *base_dir) {
 	printf("ok protected_string_case47_and_dict (0xba1601/blake2b128/varint/order/Script-idx0/ModuleScript-idx1)\n");
 }
 
+static int http_studio_req(const hw_app_module *mod, void *st, const char *method, const char *path, const char *query,
+                           const char *body, int with_cookie, char *resp_out, size_t resp_cap) {
+	hw_app_header hdrs[1] = {{"Authorization", "Bearer test-session-token"}};
+	hw_app_http_req req = {
+	    .method = method,
+	    .path = path,
+	    .query = query,
+	    .host = "localhost",
+	    .client_ip = "127.0.0.1",
+	    .headers = with_cookie ? hdrs : NULL,
+	    .header_count = with_cookie ? 1u : 0u,
+	    .body = body ? (const uint8_t *)body : NULL,
+	    .body_len = body ? strlen(body) : 0u,
+	};
+	hw_app_http_resp resp;
+	hw_app_http_resp_init(&resp);
+	int handled = mod->on_http(st, &req, &resp);
+	CHECK_EQ(handled, 1);
+	int status = resp.status;
+	if (resp_out && resp_cap > 0) {
+		size_t n = resp.body_len < resp_cap - 1u ? resp.body_len : resp_cap - 1u;
+		if (resp.body && n > 0) memcpy(resp_out, resp.body, n);
+		resp_out[n] = '\0';
+	}
+	hw_app_http_resp_free(&resp);
+	return status;
+}
+
+static void test_studio_private_access_and_console_clear(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "studio parity test init failed: %s", err);
+
+	// Create a private room as the authenticated owner.
+	char create_resp[1024] = "";
+	int st_rc = http_studio_req(mod, st, "POST", "/rcc/rooms", NULL,
+	                            "{\"place\":\"100002\",\"title\":\"PrivateStudio\",\"isPrivate\":true}", 1, create_resp,
+	                            sizeof(create_resp));
+	CHECK_EQ(st_rc, 201);
+	char room_id[64] = "";
+	char access_code[64] = "";
+	CHECK_EQ(extract_json_str(create_resp, strlen(create_resp), "id", room_id, sizeof(room_id)), 0);
+	CHECK_EQ(extract_json_str(create_resp, strlen(create_resp), "accessCode", access_code, sizeof(access_code)), 0);
+	CHECK_EQ(strlen(access_code), 32u);
+
+	char p_pause[128], p_resume[128], p_stats[128], p_respawn[128], p_kick[128], p_console[128], p_cleanup[128],
+	    p_exec[128];
+	snprintf(p_pause, sizeof(p_pause), "/rcc/rooms/%s/pause", room_id);
+	snprintf(p_resume, sizeof(p_resume), "/rcc/rooms/%s/resume", room_id);
+	snprintf(p_stats, sizeof(p_stats), "/rcc/rooms/%s/stats", room_id);
+	snprintf(p_respawn, sizeof(p_respawn), "/rcc/rooms/%s/respawn", room_id);
+	snprintf(p_kick, sizeof(p_kick), "/rcc/rooms/%s/kick", room_id);
+	snprintf(p_console, sizeof(p_console), "/rcc/rooms/%s/console", room_id);
+	snprintf(p_cleanup, sizeof(p_cleanup), "/rcc/rooms/%s/cleanup", room_id);
+	snprintf(p_exec, sizeof(p_exec), "/rcc/rooms/%s/exec", room_id);
+
+	// 1) Unauthenticated caller without accessCode must get 404 on every Studio control route.
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_pause, NULL, "{}", 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_resume, NULL, "{}", 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_stats, NULL, NULL, 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_respawn, NULL, "{}", 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_kick, NULL, "{}", 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_console, NULL, NULL, 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", p_console, NULL, NULL, 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_exec, NULL, "{}", 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_cleanup, NULL, "{}", 0, NULL, 0), 404);
+
+	// 2) Wrong 32-char accessCode must also get 404.
+	const char *bad_q = "accessCode=00000000000000000000000000000000";
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_stats, bad_q, NULL, 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_pause, bad_q, "{}", 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", p_console, bad_q, NULL, 0, NULL, 0), 404);
+
+	// 3) Valid accessCode via query or JSON body succeeds for unauthenticated Studio client.
+	char good_q[128];
+	char body_code[128];
+	snprintf(good_q, sizeof(good_q), "accessCode=%s", access_code);
+	snprintf(body_code, sizeof(body_code), "{\"accessCode\":\"%s\"}", access_code);
+
+	char buf[2048] = "";
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_stats, good_q, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_pause, NULL, body_code, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"paused\":true") != NULL, "expected paused:true, got %s", buf);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_resume, good_q, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"paused\":false") != NULL, "expected paused:false, got %s", buf);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_respawn, NULL, body_code, 0, buf, sizeof(buf)), 200);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_kick, NULL, body_code, 0, buf, sizeof(buf)), 400);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_exec, NULL, body_code, 0, buf, sizeof(buf)), 400);
+
+	// 4) Authenticated owner without accessCode also succeeds.
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_console, NULL, NULL, 1, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "server paused") != NULL, "expected paused log line, got %s", buf);
+
+	// 5) Console since=UINT64_MAX must NOT overflow to start=0 and dump all lines.
+	char q_max[192];
+	snprintf(q_max, sizeof(q_max), "accessCode=%s&since=18446744073709551615", access_code);
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_console, q_max, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"lines\":[]") != NULL, "UINT64_MAX since must return empty lines, got %s", buf);
+
+	// 6) DELETE /console clears ring lines while preserving nextSeq cursor for incremental pollers.
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", p_console, good_q, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"cleared\":true") != NULL, "expected cleared:true, got %s", buf);
+	const char *ns_p = strstr(buf, "\"nextSeq\":");
+	CHECK(ns_p != NULL, "expected nextSeq in clear response: %s", buf);
+	unsigned long long seq_before = strtoull(ns_p + 10, NULL, 10);
+	CHECK(seq_before >= 2ULL, "expected nextSeq >= 2, got %llu", seq_before);
+
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_console, good_q, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"lines\":[]") != NULL, "cleared console must return empty lines, got %s", buf);
+
+	// Push one new line and verify ?since=<seq_before> returns only the new line.
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_pause, good_q, NULL, 0, NULL, 0), 200);
+	char q_since[192];
+	snprintf(q_since, sizeof(q_since), "accessCode=%s&since=%llu", access_code, seq_before);
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_console, q_since, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "server paused") != NULL, "expected new paused line after clear, got %s", buf);
+	CHECK(strstr(buf, "room ") == NULL, "old pre-clear room created line must not reappear: %s", buf);
+
+	// 7) Cleanup with valid accessCode succeeds 200.
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_cleanup, NULL, body_code, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"ok\":true") != NULL, "expected cleanup ok, got %s", buf);
+
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	printf("ok studio_private_access_and_console_clear (9 routes gated, UINT64_MAX since safe, DELETE /console)\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	char base_dir[256];
 	char places_dir[320];
@@ -1512,6 +1657,7 @@ int main(void) {
 	test_anim_relay_framing();
 	test_tool_parent_dd_filter();
 	test_protected_string_case47_and_dict(base_dir);
+	test_studio_private_access_and_console_clear(base_dir);
 
 	// Cleanup temporary fixture directory.
 	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);

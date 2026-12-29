@@ -9551,7 +9551,7 @@ static void room_console_append_json_locked(hw_buf *b, const rcc_room *r, uint64
 	                  (unsigned long long)r->console_next_seq);
 	if (sn > 0) (void)put_bytes(b, seq_buf, (size_t)sn);
 	int first = 1;
-	if (r->console_ring && r->console_next_seq > 0) {
+	if (r->console_ring && r->console_next_seq > 0 && since_seq < r->console_next_seq) {
 		uint64_t total = r->console_next_seq;
 		uint64_t start = (total > RCC_CONSOLE_RING_SIZE) ? (total - RCC_CONSOLE_RING_SIZE + 1u) : 1u;
 		if (since_seq >= start) start = since_seq + 1u;
@@ -14167,6 +14167,8 @@ static int handle_kick_room(rcc_rooms_state *st, const hw_app_http_req *req, con
                             hw_app_http_resp *resp);
 static int handle_room_console(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
                                hw_app_http_resp *resp);
+static int handle_clear_room_console(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                                     hw_app_http_resp *resp);
 static int handle_cleanup_room(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
                                hw_app_http_resp *resp);
 static int handle_exec_room(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
@@ -14359,6 +14361,7 @@ static int rcc_rooms_on_http(void *state, const hw_app_http_req *req, hw_app_htt
 	}
 	if (strcmp(sub, "console") == 0) {
 		if (strcmp(req->method, "GET") == 0) return handle_room_console(st, req, room_id, resp);
+		if (strcmp(req->method, "DELETE") == 0) return handle_clear_room_console(st, req, room_id, resp);
 		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 		return 1;
 	}
@@ -14385,6 +14388,25 @@ static int rcc_rooms_on_http(void *state, const hw_app_http_req *req, hw_app_htt
 	return 1;
 }
 
+static int req_extract_access_code(const hw_app_http_req *req, int allow_body, char *out, size_t cap) {
+	if (!req || !out || cap == 0) return 0;
+	out[0] = '\0';
+	if (req->query && query_get_param(req->query, "accessCode", out, cap) == 0 && out[0] != '\0') return 1;
+	if (allow_body && req->body && req->body_len > 0 &&
+	    j_object_get_str((const char *)req->body, req->body_len, "accessCode", out, cap) == 0 && out[0] != '\0') {
+		return 1;
+	}
+	return 0;
+}
+
+static int room_private_access_ok_locked(const rcc_room *r, int authed, const hw_roblox_account_session *caller,
+                                         int have_code, const char *code) {
+	if (!r->is_private) return 1;
+	if (authed && caller && (caller->is_admin || caller->account_id == r->owner_account_id)) return 1;
+	return have_code && code && strlen(code) == 32 && strlen(r->access_code) == 32 &&
+	       hw_ct_equal(r->access_code, code, 32);
+}
+
 static int handle_pause_room(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id, int paused,
                              hw_app_http_resp *resp) {
 	const char *origin = req_hdr(req, "Origin");
@@ -14392,13 +14414,18 @@ static int handle_pause_room(rcc_rooms_state *st, const hw_app_http_req *req, co
 		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"origin not allowed\"}\n");
 		return 1;
 	}
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char acode[80] = "";
+	int have_code = req_extract_access_code(req, 1, acode, sizeof(acode));
 	hw_app_ws_conn *peers_ws[RCC_PEER_MAX_BCAST];
 	size_t n_peers = 0;
 	uint32_t tick_snap = 0;
 	char id_copy[33];
 	pthread_mutex_lock(&st->mu);
 	rcc_room *r = find_room_locked(st, room_id);
-	if (!r) {
+	if (!r || !room_private_access_ok_locked(r, authed, &caller, have_code, acode)) {
 		pthread_mutex_unlock(&st->mu);
 		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
 		return 1;
@@ -14428,12 +14455,16 @@ static int handle_pause_room(rcc_rooms_state *st, const hw_app_http_req *req, co
 
 static int handle_room_stats(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
                              hw_app_http_resp *resp) {
-	(void)req;
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char acode[80] = "";
+	int have_code = req_extract_access_code(req, 0, acode, sizeof(acode));
 	int64_t now_s = rcc_voice_now(st);
 	hw_buf b = {0};
 	pthread_mutex_lock(&st->mu);
 	rcc_room *r = find_room_locked(st, room_id);
-	if (!r) {
+	if (!r || !room_private_access_ok_locked(r, authed, &caller, have_code, acode)) {
 		pthread_mutex_unlock(&st->mu);
 		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
 		return 1;
@@ -14517,12 +14548,17 @@ static int handle_respawn_room(rcc_rooms_state *st, const hw_app_http_req *req, 
 		(void)j_object_get_i64((const char *)req->body, req->body_len, "sessionId", &sid);
 		(void)j_object_get_i64((const char *)req->body, req->body_len, "slot", &slot);
 	}
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char acode[80] = "";
+	int have_code = req_extract_access_code(req, 1, acode, sizeof(acode));
 	rcc_session *targets[RCC_PEER_MAX_BCAST];
 	size_t n_targets = 0;
 	char id_copy[33];
 	pthread_mutex_lock(&st->mu);
 	rcc_room *r = find_room_locked(st, room_id);
-	if (!r) {
+	if (!r || !room_private_access_ok_locked(r, authed, &caller, have_code, acode)) {
 		pthread_mutex_unlock(&st->mu);
 		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
 		return 1;
@@ -14567,10 +14603,11 @@ static int handle_kick_room(rcc_rooms_state *st, const hw_app_http_req *req, con
 		(void)j_object_get_i64((const char *)req->body, req->body_len, "slot", &slot);
 		(void)j_object_get_str((const char *)req->body, req->body_len, "reason", reason, sizeof(reason));
 	}
-	if (sid < 0 && slot < 0) {
-		hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"sessionId or slot required\"}\n");
-		return 1;
-	}
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char acode[80] = "";
+	int have_code = req_extract_access_code(req, 1, acode, sizeof(acode));
 	hw_app_ws_conn *kicked_ws = NULL;
 	uint32_t kicked_slot = 0;
 	rcc_session *dsts[RCC_PEER_MAX_BCAST];
@@ -14580,9 +14617,14 @@ static int handle_kick_room(rcc_rooms_state *st, const hw_app_http_req *req, con
 	char id_copy[33];
 	pthread_mutex_lock(&st->mu);
 	rcc_room *r = find_room_locked(st, room_id);
-	if (!r) {
+	if (!r || !room_private_access_ok_locked(r, authed, &caller, have_code, acode)) {
 		pthread_mutex_unlock(&st->mu);
 		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
+		return 1;
+	}
+	if (sid < 0 && slot < 0) {
+		pthread_mutex_unlock(&st->mu);
+		hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"sessionId or slot required\"}\n");
 		return 1;
 	}
 	snprintf(id_copy, sizeof(id_copy), "%s", r->id);
@@ -14656,15 +14698,21 @@ static int handle_kick_room(rcc_rooms_state *st, const hw_app_http_req *req, con
 
 static int handle_room_console(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
                                hw_app_http_resp *resp) {
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char acode[80] = "";
+	int have_code = req_extract_access_code(req, 0, acode, sizeof(acode));
 	uint64_t since_seq = 0;
 	char since_s[32] = "";
-	if (req->query && query_get_param(req->query, "since", since_s, sizeof(since_s)) == 0 && since_s[0]) {
+	if (req->query && query_get_param(req->query, "since", since_s, sizeof(since_s)) == 0 && since_s[0] >= '0' &&
+	    since_s[0] <= '9') {
 		since_seq = strtoull(since_s, NULL, 10);
 	}
 	hw_buf b = {0};
 	pthread_mutex_lock(&st->mu);
 	rcc_room *r = find_room_locked(st, room_id);
-	if (!r) {
+	if (!r || !room_private_access_ok_locked(r, authed, &caller, have_code, acode)) {
 		pthread_mutex_unlock(&st->mu);
 		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
 		return 1;
@@ -14676,6 +14724,40 @@ static int handle_room_console(rcc_rooms_state *st, const hw_app_http_req *req, 
 	return 1;
 }
 
+static int handle_clear_room_console(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
+                                     hw_app_http_resp *resp) {
+	const char *origin = req_hdr(req, "Origin");
+	if (origin && !hw_rcc_same_origin(origin, req->host)) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"origin not allowed\"}\n");
+		return 1;
+	}
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char acode[80] = "";
+	int have_code = req_extract_access_code(req, 0, acode, sizeof(acode));
+	char id_copy[33];
+	uint64_t next_seq = 0;
+	pthread_mutex_lock(&st->mu);
+	rcc_room *r = find_room_locked(st, room_id);
+	if (!r || !room_private_access_ok_locked(r, authed, &caller, have_code, acode)) {
+		pthread_mutex_unlock(&st->mu);
+		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
+		return 1;
+	}
+	if (r->console_ring) {
+		memset(r->console_ring, 0, RCC_CONSOLE_RING_SIZE * sizeof(*r->console_ring));
+	}
+	next_seq = r->console_next_seq;
+	snprintf(id_copy, sizeof(id_copy), "%s", r->id);
+	pthread_mutex_unlock(&st->mu);
+	char out[192];
+	snprintf(out, sizeof(out), "{\"ok\":true,\"roomId\":\"%s\",\"cleared\":true,\"nextSeq\":%llu}\n", id_copy,
+	         (unsigned long long)next_seq);
+	hw_app_http_resp_set_json(resp, 200, out);
+	return 1;
+}
+
 static int handle_cleanup_room(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id,
                                hw_app_http_resp *resp) {
 	const char *origin = req_hdr(req, "Origin");
@@ -14683,6 +14765,11 @@ static int handle_cleanup_room(rcc_rooms_state *st, const hw_app_http_req *req, 
 		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"origin not allowed\"}\n");
 		return 1;
 	}
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char acode[80] = "";
+	int have_code = req_extract_access_code(req, 1, acode, sizeof(acode));
 	hw_app_ws_conn *kicked_ws[RCC_PEER_MAX_BCAST];
 	size_t n_kicked = 0;
 	char id_copy[33];
@@ -14692,7 +14779,7 @@ static int handle_cleanup_room(rcc_rooms_state *st, const hw_app_http_req *req, 
 	rcc_presence_snap psnap;
 	pthread_mutex_lock(&st->mu);
 	rcc_room *r = find_room_locked(st, room_id);
-	if (!r) {
+	if (!r || !room_private_access_ok_locked(r, authed, &caller, have_code, acode)) {
 		pthread_mutex_unlock(&st->mu);
 		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
 		return 1;
@@ -14746,17 +14833,25 @@ static int handle_exec_room(rcc_rooms_state *st, const hw_app_http_req *req, con
 		return 1;
 	}
 	char code[4096] = "";
-	if (!req->body || req->body_len == 0 ||
-	    j_object_get_str((const char *)req->body, req->body_len, "code", code, sizeof(code)) != 0 || code[0] == '\0') {
-		hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"code required\"}\n");
-		return 1;
+	if (req->body && req->body_len > 0) {
+		(void)j_object_get_str((const char *)req->body, req->body_len, "code", code, sizeof(code));
 	}
+	hw_roblox_account_session caller;
+	char serr[64] = "";
+	int authed = lookup_caller_session(st, req, &caller, serr, sizeof(serr)) == 1;
+	char acode[80] = "";
+	int have_code = req_extract_access_code(req, 1, acode, sizeof(acode));
 	uint64_t lobby_id = 0;
 	pthread_mutex_lock(&st->mu);
 	rcc_room *r = find_room_locked(st, room_id);
-	if (!r) {
+	if (!r || !room_private_access_ok_locked(r, authed, &caller, have_code, acode)) {
 		pthread_mutex_unlock(&st->mu);
 		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
+		return 1;
+	}
+	if (code[0] == '\0') {
+		pthread_mutex_unlock(&st->mu);
+		hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"code required\"}\n");
 		return 1;
 	}
 	lobby_id = r->lobby_id;
