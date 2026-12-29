@@ -30,6 +30,24 @@ typedef struct hw_studio_ribbon_stats {
 	size_t system_button_items;
 } hw_studio_ribbon_stats;
 
+typedef struct hw_studio_system_menu_stats {
+	size_t menus;
+	size_t submenus;
+	size_t actions;
+	size_t separators;
+} hw_studio_system_menu_stats;
+
+typedef struct hw_studio_oauth2_config {
+	char client_id[128];
+	char metadata_url[512];
+} hw_studio_oauth2_config;
+
+typedef struct hw_studio_reflection_stats {
+	size_t classes;
+	size_t explorer_image_indices;
+	size_t preferred_parents;
+} hw_studio_reflection_stats;
+
 // Populate `out` with the ordered graphics backends attempted by RobloxViewStudio::createView.
 // Returns the number of backends written (0 for HW_STUDIO_GFX_NO_GRAPHICS or unknown modes).
 size_t hw_studio_select_graphics_backends(hw_studio_graphics_mode mode, int gl_disable_on_windows,
@@ -53,5 +71,17 @@ int hw_studio_oauth_validate_envelope(const char *json, size_t len, const char *
 // Parse RobloxStudioRibbon.xml (skipping XML comments) and count TabPage, Group, QuickAccessBar
 // addaction items, and SystemPopup direct items.
 int hw_studio_ribbon_inspect_xml(const char *xml_path, hw_studio_ribbon_stats *out, char *err, size_t err_cap);
+
+// Parse SystemMenu.xml or StartPageSystemMenu.xml (skipping XML comments) and count Menu, SubMenu,
+// Action, and Separator elements.
+int hw_studio_system_menu_inspect_xml(const char *path, hw_studio_system_menu_stats *out, char *err, size_t err_cap);
+
+// Parse ApplicationConfig/OAuth2Config.json and extract distributors.Global clientId and metadataUrl.
+int hw_studio_oauth2_config_inspect_json(const char *path, hw_studio_oauth2_config *out, char *err, size_t err_cap);
+
+// Parse ReflectionMetadata.xml and count ReflectionMetadataClass Item entries, ExplorerImageIndex,
+// and PreferredParent properties.
+int hw_studio_reflection_metadata_inspect_xml(const char *path, hw_studio_reflection_stats *out, char *err,
+                                              size_t err_cap);
 
 #endif

@@ -507,6 +507,184 @@ static int tag_matches(const char *name, size_t nlen, const char *want) {
 	return nlen == wlen && memcmp(name, want, wlen) == 0;
 }
 
+static char *read_file_all(const char *path, size_t max_bytes, size_t *out_len, char *err, size_t err_cap) {
+	FILE *f = fopen(path, "rb");
+	if (!f) {
+		set_err(err, err_cap, "open %s failed: %s", path, strerror(errno));
+		return NULL;
+	}
+	if (fseek(f, 0, SEEK_END) != 0) {
+		fclose(f);
+		set_err(err, err_cap, "fseek failed on %s", path);
+		return NULL;
+	}
+	long sz = ftell(f);
+	if (sz < 0 || (size_t)sz > max_bytes || fseek(f, 0, SEEK_SET) != 0) {
+		fclose(f);
+		set_err(err, err_cap, "invalid file size for %s", path);
+		return NULL;
+	}
+	char *buf = malloc((size_t)sz + 1);
+	if (!buf) {
+		fclose(f);
+		set_err(err, err_cap, "out of memory reading %s", path);
+		return NULL;
+	}
+	size_t got = fread(buf, 1, (size_t)sz, f);
+	fclose(f);
+	buf[got] = '\0';
+	if (out_len) *out_len = got;
+	return buf;
+}
+
+static const char *xml_find_tag_end(const char *p, const char *end) {
+	char quote = 0;
+	while (p < end) {
+		char ch = *p;
+		if (quote) {
+			if (ch == quote) quote = 0;
+		} else if (ch == '"' || ch == '\'') {
+			quote = ch;
+		} else if (ch == '>') {
+			return p;
+		}
+		p++;
+	}
+	return NULL;
+}
+
+static int xml_attr_equals(const char *p, const char *end, const char *attr_name, const char *want_val) {
+	size_t alen = strlen(attr_name);
+	size_t wlen = strlen(want_val);
+	while (p < end) {
+		while (p < end && isspace((unsigned char)*p)) p++;
+		if (p >= end || *p == '/' || *p == '>') break;
+
+		const char *ns = p;
+		while (p < end && !isspace((unsigned char)*p) && *p != '=' && *p != '/' && *p != '>') p++;
+		size_t nlen = (size_t)(p - ns);
+
+		while (p < end && isspace((unsigned char)*p)) p++;
+		if (p >= end || *p != '=') continue;
+		p++;
+		while (p < end && isspace((unsigned char)*p)) p++;
+		if (p >= end || (*p != '"' && *p != '\'')) continue;
+
+		char q = *p++;
+		const char *vs = p;
+		while (p < end && *p != q) p++;
+		size_t vlen = (size_t)(p - vs);
+		if (p < end && *p == q) p++;
+
+		if (nlen == alen && memcmp(ns, attr_name, alen) == 0 && vlen == wlen && memcmp(vs, want_val, wlen) == 0) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int jp_skip_value(jp_cur *c, int depth) {
+	if (depth > 64) return -1;
+	jp_skip_ws(c);
+	if (c->p >= c->end) return -1;
+	char ch = *c->p;
+	if (ch == '"') {
+		hw_buf tmp;
+		hw_buf_init(&tmp);
+		int rc = jp_parse_string(c, &tmp);
+		hw_buf_free(&tmp);
+		return rc;
+	}
+	if (ch == '{') {
+		c->p++;
+		int first = 1;
+		hw_buf key;
+		hw_buf_init(&key);
+		for (;;) {
+			jp_skip_ws(c);
+			if (c->p >= c->end) {
+				hw_buf_free(&key);
+				return -1;
+			}
+			if (*c->p == '}') {
+				c->p++;
+				hw_buf_free(&key);
+				return 0;
+			}
+			if (!first) {
+				if (*c->p != ',') {
+					hw_buf_free(&key);
+					return -1;
+				}
+				c->p++;
+			}
+			first = 0;
+			if (jp_parse_string(c, &key) != 0) {
+				hw_buf_free(&key);
+				return -1;
+			}
+			jp_skip_ws(c);
+			if (c->p >= c->end || *c->p != ':') {
+				hw_buf_free(&key);
+				return -1;
+			}
+			c->p++;
+			if (jp_skip_value(c, depth + 1) != 0) {
+				hw_buf_free(&key);
+				return -1;
+			}
+		}
+	}
+	if (ch == '[') {
+		c->p++;
+		int first = 1;
+		for (;;) {
+			jp_skip_ws(c);
+			if (c->p >= c->end) return -1;
+			if (*c->p == ']') {
+				c->p++;
+				return 0;
+			}
+			if (!first) {
+				if (*c->p != ',') return -1;
+				c->p++;
+			}
+			first = 0;
+			if (jp_skip_value(c, depth + 1) != 0) return -1;
+		}
+	}
+	if (c->end - c->p >= 4 && memcmp(c->p, "true", 4) == 0) {
+		c->p += 4;
+		return 0;
+	}
+	if (c->end - c->p >= 5 && memcmp(c->p, "false", 5) == 0) {
+		c->p += 5;
+		return 0;
+	}
+	if (c->end - c->p >= 4 && memcmp(c->p, "null", 4) == 0) {
+		c->p += 4;
+		return 0;
+	}
+	if (ch == '-' || isdigit((unsigned char)ch)) {
+		if (*c->p == '-') c->p++;
+		if (c->p >= c->end || !isdigit((unsigned char)*c->p)) return -1;
+		while (c->p < c->end && isdigit((unsigned char)*c->p)) c->p++;
+		if (c->p < c->end && *c->p == '.') {
+			c->p++;
+			if (c->p >= c->end || !isdigit((unsigned char)*c->p)) return -1;
+			while (c->p < c->end && isdigit((unsigned char)*c->p)) c->p++;
+		}
+		if (c->p < c->end && (*c->p == 'e' || *c->p == 'E')) {
+			c->p++;
+			if (c->p < c->end && (*c->p == '+' || *c->p == '-')) c->p++;
+			if (c->p >= c->end || !isdigit((unsigned char)*c->p)) return -1;
+			while (c->p < c->end && isdigit((unsigned char)*c->p)) c->p++;
+		}
+		return 0;
+	}
+	return -1;
+}
+
 int hw_studio_ribbon_inspect_xml(const char *xml_path, hw_studio_ribbon_stats *out, char *err, size_t err_cap) {
 	if (!xml_path || !xml_path[0] || !out) {
 		set_err(err, err_cap, "invalid arguments to ribbon XML inspector");
@@ -514,31 +692,9 @@ int hw_studio_ribbon_inspect_xml(const char *xml_path, hw_studio_ribbon_stats *o
 	}
 	memset(out, 0, sizeof(*out));
 
-	FILE *f = fopen(xml_path, "rb");
-	if (!f) {
-		set_err(err, err_cap, "open %s failed: %s", xml_path, strerror(errno));
-		return -1;
-	}
-	if (fseek(f, 0, SEEK_END) != 0) {
-		fclose(f);
-		set_err(err, err_cap, "fseek failed on %s", xml_path);
-		return -1;
-	}
-	long sz = ftell(f);
-	if (sz < 0 || sz > 16 * 1024 * 1024 || fseek(f, 0, SEEK_SET) != 0) {
-		fclose(f);
-		set_err(err, err_cap, "invalid file size for %s", xml_path);
-		return -1;
-	}
-	char *buf = malloc((size_t)sz + 1);
-	if (!buf) {
-		fclose(f);
-		set_err(err, err_cap, "out of memory reading %s", xml_path);
-		return -1;
-	}
-	size_t got = fread(buf, 1, (size_t)sz, f);
-	fclose(f);
-	buf[got] = '\0';
+	size_t got = 0;
+	char *buf = read_file_all(xml_path, 16 * 1024 * 1024, &got, err, err_cap);
+	if (!buf) return -1;
 
 	int in_qab = 0;
 	int in_sys_popup = 0;
@@ -566,7 +722,7 @@ int hw_studio_ribbon_inspect_xml(const char *xml_path, hw_studio_ribbon_stats *o
 		while (ne < end && (isalnum((unsigned char)*ne) || *ne == '_' || *ne == ':' || *ne == '-')) ne++;
 		size_t nlen = (size_t)(ne - ns);
 
-		const char *gt = memchr(ne, '>', (size_t)(end - ne));
+		const char *gt = xml_find_tag_end(ne, end);
 		if (!gt) break;
 		int self_close = (gt > ne && gt[-1] == '/');
 
@@ -595,6 +751,375 @@ int hw_studio_ribbon_inspect_xml(const char *xml_path, hw_studio_ribbon_stats *o
 			} else if (in_sys_popup) {
 				if (sys_popup_depth == 0) out->system_button_items++;
 				if (!self_close) sys_popup_depth++;
+			}
+		}
+		p = gt + 1;
+	}
+
+	free(buf);
+	return 0;
+}
+
+int hw_studio_system_menu_inspect_xml(const char *path, hw_studio_system_menu_stats *out, char *err, size_t err_cap) {
+	if (!path || !path[0] || !out) {
+		set_err(err, err_cap, "invalid arguments to system menu XML inspector");
+		return -1;
+	}
+	memset(out, 0, sizeof(*out));
+
+	size_t got = 0;
+	char *buf = read_file_all(path, 16 * 1024 * 1024, &got, err, err_cap);
+	if (!buf) return -1;
+
+	const char *p = buf;
+	const char *end = buf + got;
+
+	while (p < end) {
+		const char *lt = memchr(p, '<', (size_t)(end - p));
+		if (!lt) break;
+		if (end - lt >= 4 && memcmp(lt, "<!--", 4) == 0) {
+			const char *ce = strstr(lt + 4, "-->");
+			p = ce ? (ce + 3) : end;
+			continue;
+		}
+		if (end - lt >= 9 && memcmp(lt, "<![CDATA[", 9) == 0) {
+			const char *ce = strstr(lt + 9, "]]>");
+			p = ce ? (ce + 3) : end;
+			continue;
+		}
+		if (lt + 1 >= end) break;
+		if (lt[1] == '?' || lt[1] == '!') {
+			const char *gt = xml_find_tag_end(lt + 2, end);
+			p = gt ? (gt + 1) : end;
+			continue;
+		}
+		int is_close = (lt[1] == '/');
+		const char *ns = is_close ? (lt + 2) : (lt + 1);
+		const char *ne = ns;
+		while (ne < end && (isalnum((unsigned char)*ne) || *ne == '_' || *ne == ':' || *ne == '-')) ne++;
+		size_t nlen = (size_t)(ne - ns);
+
+		const char *gt = xml_find_tag_end(ne, end);
+		if (!gt) break;
+
+		if (!is_close) {
+			if (tag_matches(ns, nlen, "Menu")) {
+				out->menus++;
+			} else if (tag_matches(ns, nlen, "SubMenu")) {
+				out->submenus++;
+			} else if (tag_matches(ns, nlen, "Action")) {
+				out->actions++;
+			} else if (tag_matches(ns, nlen, "Separator")) {
+				out->separators++;
+			}
+		}
+		p = gt + 1;
+	}
+
+	free(buf);
+	return 0;
+}
+
+static int parse_oauth2_global_object(jp_cur *c, hw_studio_oauth2_config *out, int *got_client, int *got_meta,
+                                      char *err, size_t err_cap) {
+	jp_skip_ws(c);
+	if (c->p >= c->end || *c->p != '{') {
+		set_err(err, err_cap, "OAuth2Config Global distributor must be a JSON object");
+		return -1;
+	}
+	c->p++;
+
+	hw_buf key, val;
+	hw_buf_init(&key);
+	hw_buf_init(&val);
+
+	int first = 1;
+	int rc = 0;
+	for (;;) {
+		jp_skip_ws(c);
+		if (c->p >= c->end) {
+			set_err(err, err_cap, "unterminated Global distributor object");
+			rc = -1;
+			break;
+		}
+		if (*c->p == '}') {
+			c->p++;
+			break;
+		}
+		if (!first) {
+			if (*c->p != ',') {
+				set_err(err, err_cap, "expected comma in Global distributor object");
+				rc = -1;
+				break;
+			}
+			c->p++;
+		}
+		first = 0;
+		if (jp_parse_string(c, &key) != 0) {
+			set_err(err, err_cap, "invalid key in Global distributor object");
+			rc = -1;
+			break;
+		}
+		jp_skip_ws(c);
+		if (c->p >= c->end || *c->p != ':') {
+			set_err(err, err_cap, "expected colon in Global distributor object");
+			rc = -1;
+			break;
+		}
+		c->p++;
+
+		const char *k = (const char *)hw_buf_head(&key);
+		if (strcmp(k, "clientId") == 0) {
+			if (jp_parse_string(c, &val) != 0) {
+				set_err(err, err_cap, "Global.clientId must be a string");
+				rc = -1;
+				break;
+			}
+			const char *v = (const char *)hw_buf_head(&val);
+			if (strlen(v) >= sizeof(out->client_id)) {
+				set_err(err, err_cap, "Global.clientId exceeds buffer");
+				rc = -1;
+				break;
+			}
+			snprintf(out->client_id, sizeof(out->client_id), "%s", v);
+			*got_client = 1;
+		} else if (strcmp(k, "metadataUrl") == 0) {
+			if (jp_parse_string(c, &val) != 0) {
+				set_err(err, err_cap, "Global.metadataUrl must be a string");
+				rc = -1;
+				break;
+			}
+			const char *v = (const char *)hw_buf_head(&val);
+			if (strlen(v) >= sizeof(out->metadata_url)) {
+				set_err(err, err_cap, "Global.metadataUrl exceeds buffer");
+				rc = -1;
+				break;
+			}
+			snprintf(out->metadata_url, sizeof(out->metadata_url), "%s", v);
+			*got_meta = 1;
+		} else if (jp_skip_value(c, 0) != 0) {
+			set_err(err, err_cap, "invalid value for Global.%s", k);
+			rc = -1;
+			break;
+		}
+	}
+
+	hw_buf_free(&key);
+	hw_buf_free(&val);
+	return rc;
+}
+
+static int parse_oauth2_distributors_object(jp_cur *c, hw_studio_oauth2_config *out, int *got_global, int *got_client,
+                                            int *got_meta, char *err, size_t err_cap) {
+	jp_skip_ws(c);
+	if (c->p >= c->end || *c->p != '{') {
+		set_err(err, err_cap, "OAuth2Config distributors must be a JSON object");
+		return -1;
+	}
+	c->p++;
+
+	hw_buf key;
+	hw_buf_init(&key);
+
+	int first = 1;
+	int rc = 0;
+	for (;;) {
+		jp_skip_ws(c);
+		if (c->p >= c->end) {
+			set_err(err, err_cap, "unterminated distributors object");
+			rc = -1;
+			break;
+		}
+		if (*c->p == '}') {
+			c->p++;
+			break;
+		}
+		if (!first) {
+			if (*c->p != ',') {
+				set_err(err, err_cap, "expected comma in distributors object");
+				rc = -1;
+				break;
+			}
+			c->p++;
+		}
+		first = 0;
+		if (jp_parse_string(c, &key) != 0) {
+			set_err(err, err_cap, "invalid key in distributors object");
+			rc = -1;
+			break;
+		}
+		jp_skip_ws(c);
+		if (c->p >= c->end || *c->p != ':') {
+			set_err(err, err_cap, "expected colon in distributors object");
+			rc = -1;
+			break;
+		}
+		c->p++;
+
+		const char *k = (const char *)hw_buf_head(&key);
+		if (strcmp(k, "Global") == 0) {
+			*got_global = 1;
+			if (parse_oauth2_global_object(c, out, got_client, got_meta, err, err_cap) != 0) {
+				rc = -1;
+				break;
+			}
+		} else if (jp_skip_value(c, 0) != 0) {
+			set_err(err, err_cap, "invalid distributor '%s'", k);
+			rc = -1;
+			break;
+		}
+	}
+
+	hw_buf_free(&key);
+	return rc;
+}
+
+int hw_studio_oauth2_config_inspect_json(const char *path, hw_studio_oauth2_config *out, char *err, size_t err_cap) {
+	if (!path || !path[0] || !out) {
+		set_err(err, err_cap, "invalid arguments to OAuth2Config JSON inspector");
+		return -1;
+	}
+	memset(out, 0, sizeof(*out));
+
+	size_t got = 0;
+	char *buf = read_file_all(path, 1 * 1024 * 1024, &got, err, err_cap);
+	if (!buf) return -1;
+
+	jp_cur c = {buf, buf + got};
+	jp_skip_ws(&c);
+	if (c.p >= c.end || *c.p != '{') {
+		free(buf);
+		set_err(err, err_cap, "OAuth2Config must be a JSON object");
+		return -1;
+	}
+	c.p++;
+
+	hw_buf key;
+	hw_buf_init(&key);
+
+	int got_dist = 0;
+	int got_global = 0;
+	int got_client = 0;
+	int got_meta = 0;
+	int first = 1;
+	int rc = 0;
+	for (;;) {
+		jp_skip_ws(&c);
+		if (c.p >= c.end) {
+			set_err(err, err_cap, "unterminated OAuth2Config JSON");
+			rc = -1;
+			break;
+		}
+		if (*c.p == '}') {
+			c.p++;
+			break;
+		}
+		if (!first) {
+			if (*c.p != ',') {
+				set_err(err, err_cap, "expected comma in OAuth2Config JSON");
+				rc = -1;
+				break;
+			}
+			c.p++;
+		}
+		first = 0;
+		if (jp_parse_string(&c, &key) != 0) {
+			set_err(err, err_cap, "invalid key in OAuth2Config JSON");
+			rc = -1;
+			break;
+		}
+		jp_skip_ws(&c);
+		if (c.p >= c.end || *c.p != ':') {
+			set_err(err, err_cap, "expected colon in OAuth2Config JSON");
+			rc = -1;
+			break;
+		}
+		c.p++;
+
+		const char *k = (const char *)hw_buf_head(&key);
+		if (strcmp(k, "distributors") == 0) {
+			got_dist = 1;
+			if (parse_oauth2_distributors_object(&c, out, &got_global, &got_client, &got_meta, err, err_cap) != 0) {
+				rc = -1;
+				break;
+			}
+		} else if (jp_skip_value(&c, 0) != 0) {
+			set_err(err, err_cap, "invalid value for OAuth2Config.%s", k);
+			rc = -1;
+			break;
+		}
+	}
+
+	hw_buf_free(&key);
+	if (rc == 0) {
+		jp_skip_ws(&c);
+		if (c.p != c.end) {
+			set_err(err, err_cap, "trailing bytes in OAuth2Config JSON");
+			rc = -1;
+		} else if (!got_dist || !got_global) {
+			set_err(err, err_cap, "OAuth2Config missing distributors.Global");
+			rc = -1;
+		} else if (!got_client || !out->client_id[0] || !got_meta || !out->metadata_url[0]) {
+			set_err(err, err_cap, "OAuth2Config distributors.Global missing clientId or metadataUrl");
+			rc = -1;
+		}
+	}
+	free(buf);
+	return rc;
+}
+
+int hw_studio_reflection_metadata_inspect_xml(const char *path, hw_studio_reflection_stats *out, char *err,
+                                              size_t err_cap) {
+	if (!path || !path[0] || !out) {
+		set_err(err, err_cap, "invalid arguments to ReflectionMetadata XML inspector");
+		return -1;
+	}
+	memset(out, 0, sizeof(*out));
+
+	size_t got = 0;
+	char *buf = read_file_all(path, 16 * 1024 * 1024, &got, err, err_cap);
+	if (!buf) return -1;
+
+	const char *p = buf;
+	const char *end = buf + got;
+
+	while (p < end) {
+		const char *lt = memchr(p, '<', (size_t)(end - p));
+		if (!lt) break;
+		if (end - lt >= 4 && memcmp(lt, "<!--", 4) == 0) {
+			const char *ce = strstr(lt + 4, "-->");
+			p = ce ? (ce + 3) : end;
+			continue;
+		}
+		if (end - lt >= 9 && memcmp(lt, "<![CDATA[", 9) == 0) {
+			const char *ce = strstr(lt + 9, "]]>");
+			p = ce ? (ce + 3) : end;
+			continue;
+		}
+		if (lt + 1 >= end) break;
+		if (lt[1] == '?' || lt[1] == '!') {
+			const char *gt = xml_find_tag_end(lt + 2, end);
+			p = gt ? (gt + 1) : end;
+			continue;
+		}
+		int is_close = (lt[1] == '/');
+		const char *ns = is_close ? (lt + 2) : (lt + 1);
+		const char *ne = ns;
+		while (ne < end && (isalnum((unsigned char)*ne) || *ne == '_' || *ne == ':' || *ne == '-')) ne++;
+		size_t nlen = (size_t)(ne - ns);
+
+		const char *gt = xml_find_tag_end(ne, end);
+		if (!gt) break;
+
+		if (!is_close) {
+			if (tag_matches(ns, nlen, "Item")) {
+				if (xml_attr_equals(ne, gt, "class", "ReflectionMetadataClass")) {
+					out->classes++;
+				}
+			} else if (xml_attr_equals(ne, gt, "name", "ExplorerImageIndex")) {
+				out->explorer_image_indices++;
+			} else if (xml_attr_equals(ne, gt, "name", "PreferredParent")) {
+				out->preferred_parents++;
 			}
 		}
 		p = gt + 1;
