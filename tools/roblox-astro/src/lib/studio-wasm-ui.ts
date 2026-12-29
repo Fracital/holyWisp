@@ -84,7 +84,7 @@ import {
   moveLuauLines,
   duplicateLuauLines,
 } from './studio-script-actions';
-import { serializePlaceToRbxlx } from './studio-rbxlx';
+import { parseRbxlxToPlace, serializePlaceToRbxlx } from './studio-rbxlx';
 import { sortExplorerChildren } from './studio-explorer';
 import {
   SELECTION_RENDER_MODES,
@@ -8827,6 +8827,191 @@ export function bootStudioWasmUi(): void {
     glViewport.markDirty();
   }
 
+  function isRbxlxXmlBytes(bytes: Uint8Array, name: string): boolean {
+    // Binary RBXL begins with "<roblox!" (0x3c 0x72 0x6f 0x62 0x6c 0x6f 0x78 0x21).
+    if (
+      bytes.length >= 8 &&
+      bytes[0] === 0x3c &&
+      bytes[1] === 0x72 &&
+      bytes[2] === 0x6f &&
+      bytes[3] === 0x62 &&
+      bytes[4] === 0x6c &&
+      bytes[5] === 0x6f &&
+      bytes[6] === 0x78 &&
+      bytes[7] === 0x21
+    ) {
+      return false;
+    }
+    if (/\.rbxlx$/i.test(name)) return true;
+    const head = new TextDecoder('utf-8', { fatal: false })
+      .decode(bytes.subarray(0, Math.min(bytes.length, 256)))
+      .trimStart();
+    return head.startsWith('<?xml') || /^<roblox[\s>]/i.test(head);
+  }
+
+  function loadRbxlxPlaceText(xmlText: string, name: string, byteLength: number, activeSeq: number): void {
+    const parsed = parseRbxlxToPlace(xmlText);
+    if (parsed.items.length === 0) {
+      const msg = `Failed to parse ${name} (${byteLength} B): no <Item> elements found`;
+      setStatus(msg);
+      dispatchEvent(27, 0, msg.slice(0, 155));
+      hideOpeningProgress();
+      return;
+    }
+
+    const titleArg = name.replace(/\.rbxlx?$/i, '').trim() || 'Untitled Place';
+    dispatchEvent(6, 0, titleArg);
+    let curState = syncState();
+
+    // Remove existing scene parts (including Baseplate/SpawnLocation seeded by case 6u) before importing.
+    const existingIds = (curState?.parts || []).map((p) => p.id);
+    for (const eid of existingIds) {
+      dispatchEvent(10, eid);
+      dispatchEvent(9, 26);
+    }
+    scriptSourceStore.clear();
+    propOverlayStore.clear();
+    lockedPartIds.clear();
+    curState = syncState();
+
+    const serviceIdByClass = new Map<string, number>();
+    for (const node of curState?.explorer || []) {
+      if (node.parentId === 0 || node.id < 100) {
+        if (!serviceIdByClass.has(node.className)) serviceIdByClass.set(node.className, node.id);
+        if (node.name && !serviceIdByClass.has(node.name)) serviceIdByClass.set(node.name, node.id);
+      }
+    }
+    const workspaceId = serviceIdByClass.get('Workspace') ?? 1;
+
+    const parsedIdToWasmId = new Map<number, number>();
+    const referentToWasmId = new Map<string, number>();
+    let insertedCount = 0;
+
+    for (const item of parsed.items) {
+      if (item.parentId === 0) {
+        const existingServiceId = serviceIdByClass.get(item.className) ?? serviceIdByClass.get(item.name);
+        if (existingServiceId !== undefined) {
+          parsedIdToWasmId.set(item.id, existingServiceId);
+          if (item.referent) referentToWasmId.set(item.referent, existingServiceId);
+          continue;
+        }
+      }
+
+      const targetParentId =
+        item.parentId > 0 ? (parsedIdToWasmId.get(item.parentId) ?? workspaceId) : workspaceId;
+      const prevLocalCount = localInstances.length;
+      dispatchEvent(24, targetParentId, item.className);
+
+      let newId = 0;
+      if (localInstances.length > prevLocalCount) {
+        newId = localInstances[localInstances.length - 1].id;
+      } else {
+        const afterState = syncState();
+        newId = afterState?.selectedId || 0;
+      }
+      if (!newId) continue;
+
+      insertedCount++;
+      parsedIdToWasmId.set(item.id, newId);
+      if (item.referent) referentToWasmId.set(item.referent, newId);
+
+      if (item.name) {
+        if (newId >= 50000 && newId < 900000) {
+          dispatchEvent(16, newId, item.name);
+        } else {
+          dispatchEvent(19, newId, `name=${item.name}`);
+        }
+      }
+
+      if (item.x !== undefined && item.y !== undefined && item.z !== undefined) {
+        dispatchEvent(19, newId, `pos=${item.x.toFixed(4)},${item.y.toFixed(4)},${item.z.toFixed(4)}`);
+      }
+      if (item.sx !== undefined && item.sy !== undefined && item.sz !== undefined) {
+        dispatchEvent(19, newId, `size=${item.sx.toFixed(4)},${item.sy.toFixed(4)},${item.sz.toFixed(4)}`);
+      }
+      if (item.rx !== undefined && item.ry !== undefined && item.rz !== undefined) {
+        dispatchEvent(19, newId, `rot=${item.rx.toFixed(4)},${item.ry.toFixed(4)},${item.rz.toFixed(4)}`);
+      }
+      if (item.r !== undefined && item.g !== undefined && item.b !== undefined) {
+        dispatchEvent(19, newId, `color=${item.r},${item.g},${item.b}`);
+      }
+      if (item.material !== undefined) {
+        dispatchEvent(19, newId, `material=${item.material}`);
+      }
+      if (item.transparency !== undefined) {
+        dispatchEvent(19, newId, `transparency=${item.transparency.toFixed(4)}`);
+      }
+      if (item.anchored !== undefined) {
+        dispatchEvent(19, newId, `anchored=${item.anchored ? '1' : '0'}`);
+      }
+      if (item.canCollide !== undefined) {
+        dispatchEvent(19, newId, `canCollide=${item.canCollide ? '1' : '0'}`);
+      }
+      if (item.locked !== undefined) {
+        dispatchEvent(19, newId, `locked=${item.locked ? '1' : '0'}`);
+        if (item.locked) lockedPartIds.add(newId);
+        else lockedPartIds.delete(newId);
+      }
+      if (item.face !== undefined) {
+        dispatchEvent(19, newId, `face=${item.face}`);
+      }
+      if (item.texture !== undefined && item.texture.length > 0) {
+        dispatchEvent(19, newId, `texture=${item.texture}`);
+      }
+
+      if (parsed.scriptSources.has(item.id) || item.source !== undefined) {
+        const src = parsed.scriptSources.get(item.id) ?? item.source ?? '';
+        scriptSourceStore.set(newId, src);
+      }
+
+      // Preserve non-WASM overlay properties (Disabled, StudsPerTileU/V, Face, Texture) for lossless re-export.
+      const overlayRec: Record<string, unknown> = {};
+      if (item.disabled !== undefined) overlayRec.Disabled = item.disabled;
+      if (item.face !== undefined) overlayRec.Face = item.face;
+      if (item.texture !== undefined) overlayRec.Texture = item.texture;
+      if (item.studsPerTileU !== undefined) overlayRec.StudsPerTileU = item.studsPerTileU;
+      if (item.studsPerTileV !== undefined) overlayRec.StudsPerTileV = item.studsPerTileV;
+      if (item.locked !== undefined) overlayRec.Locked = item.locked;
+      if (Object.keys(overlayRec).length > 0) {
+        propOverlayStore.set(newId, overlayRec);
+      }
+    }
+
+    // Second pass: resolve joint/constraint Part0 and Part1 references now that all instances exist.
+    for (const item of parsed.items) {
+      if (!item.part0Ref && !item.part1Ref) continue;
+      const wasmId = parsedIdToWasmId.get(item.id);
+      if (!wasmId) continue;
+      const overlayRec = propOverlayStore.get(wasmId) || {};
+      if (item.part0Ref) {
+        const target0 = parsed.referentMap.get(item.part0Ref);
+        const targetWasmId0 = referentToWasmId.get(item.part0Ref);
+        dispatchEvent(19, wasmId, `Part0=${target0?.name || item.part0Ref}`);
+        overlayRec.Part0 = targetWasmId0 ?? target0?.name ?? item.part0Ref;
+      }
+      if (item.part1Ref) {
+        const target1 = parsed.referentMap.get(item.part1Ref);
+        const targetWasmId1 = referentToWasmId.get(item.part1Ref);
+        dispatchEvent(19, wasmId, `Part1=${target1?.name || item.part1Ref}`);
+        overlayRec.Part1 = targetWasmId1 ?? target1?.name ?? item.part1Ref;
+      }
+      propOverlayStore.set(wasmId, overlayRec);
+    }
+
+    dispatchEvent(26, 0, titleArg);
+    localPlaceDirty = false;
+    const loadedState = syncState();
+    setStatus(`Loaded ${name} (${byteLength} B, instances=${insertedCount})`);
+    renderUi();
+    focusLoadedPlace(loadedState?.parts);
+    showOpeningProgress(100, 'Opening Place');
+    requestAnimationFrame(() => {
+      if (activeSeq === placeLoadSeq) {
+        hideOpeningProgress();
+      }
+    });
+  }
+
   function loadPlaceBytes(bytes: Uint8Array, name: string, expectedSeq?: number, isLocalFile = false): void {
     if (!exp || !mem) {
       hideOpeningProgress();
@@ -8841,6 +9026,11 @@ export function bootStudioWasmUi(): void {
     activeLocalFileName = isLocalFile ? name : null;
     showOpeningProgress(85, 'Opening Place');
     resetClientWorldState();
+    if (isRbxlxXmlBytes(bytes, name)) {
+      const xmlText = new TextDecoder('utf-8').decode(bytes);
+      loadRbxlxPlaceText(xmlText, name, bytes.length, activeSeq);
+      return;
+    }
     const terrainRes = loadTerrainFromRbxl(bytes, terrainEngine);
     if (terrainRes.regions > 0 && terrainRes.voxels > 0) {
       viewportDirty = true;

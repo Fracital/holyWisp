@@ -20,9 +20,13 @@ import {
 } from '../src/lib/studio-explorer.ts';
 import {
   serializePlaceToRbxlx,
+  parseRbxlxToPlace,
   eulerDegToRotationMatrix,
+  rotationMatrixToEulerDeg,
   rgbToColor3uint8,
+  color3uint8ToRgb,
   escapeXml,
+  unescapeXml,
   wrapCdata,
 } from '../src/lib/studio-rbxlx.ts';
 
@@ -569,4 +573,225 @@ test('serializePlaceToRbxlx escapes XML entities, handles multiple CDATA closers
   const emptyXml = serializePlaceToRbxlx(null);
   assert.ok(emptyXml.includes('<Item class="Workspace" referent="RBXWORKSPACE">'));
   assert.ok(emptyXml.trimEnd().endsWith('</roblox>'));
+});
+
+// ============================================================================
+// Pure-TS .rbxlx Importer & Lossless Round-Trip
+// ============================================================================
+
+test('rotationMatrixToEulerDeg inverts eulerDegToRotationMatrix within 0.01 deg and color3uint8ToRgb unpacks channels', () => {
+  const cases = [
+    [0, 0, 0],
+    [90, 0, 0],
+    [0, 90, 0],
+    [0, -90, 0],
+    [0, 0, 90],
+    [30, 45, 60],
+    [-25.5, 17.25, 72.75],
+    [12.34, -40.5, -88.12],
+    [180, 0, 0],
+  ];
+  for (const [rx, ry, rz] of cases) {
+    const m = eulerDegToRotationMatrix(rx, ry, rz);
+    const out = rotationMatrixToEulerDeg(m);
+    assert.ok(Math.abs(out.rx - rx) < 0.01, `rx mismatch for [${rx},${ry},${rz}]: got ${out.rx}`);
+    assert.ok(Math.abs(out.ry - ry) < 0.01, `ry mismatch for [${rx},${ry},${rz}]: got ${out.ry}`);
+    assert.ok(Math.abs(out.rz - rz) < 0.01, `rz mismatch for [${rx},${ry},${rz}]: got ${out.rz}`);
+  }
+
+  for (const [r, g, b] of [
+    [0, 0, 0],
+    [255, 255, 255],
+    [163, 162, 165],
+    [255, 128, 0],
+    [13, 105, 172],
+  ]) {
+    assert.deepEqual(color3uint8ToRgb(rgbToColor3uint8(r, g, b)), { r, g, b });
+  }
+
+  assert.equal(unescapeXml('A &amp; B &lt;C&gt; &quot;D&quot; &apos;E&apos; &#65; &#x42;'), `A & B <C> "D" 'E' A B`);
+  assert.equal(unescapeXml('&amp;lt;'), '&lt;');
+});
+
+test('serializePlaceToRbxlx -> parseRbxlxToPlace losslessly round-trips nested hierarchy, scripts with ]]>, decals, textures, joints, and properties', () => {
+  const original = {
+    placeTitle: 'RoundTripPlace',
+    explorer: [
+      { id: 1, parentId: 0, name: 'Workspace', className: 'Workspace' },
+      { id: 2, parentId: 0, name: 'Lighting', className: 'Lighting' },
+      { id: 3, parentId: 0, name: 'ReplicatedStorage', className: 'ReplicatedStorage' },
+      { id: 4, parentId: 0, name: 'ServerScriptService', className: 'ServerScriptService' },
+      { id: 10, parentId: 1, name: 'Arena & "Lobby"', className: 'Model' },
+      { id: 11, parentId: 10, name: 'Props <v1>', className: 'Folder' },
+      { id: 12, parentId: 11, name: 'Pillar', className: 'Part' },
+      { id: 13, parentId: 12, name: 'Banner', className: 'Decal', Face: 'Top', Texture: 'rbxassetid://123456', Transparency: 0.15 },
+      { id: 14, parentId: 12, name: 'BrickPattern', className: 'Texture', Face: 'Left', Texture: 'rbxassetid://789012?a=1&b=2', Transparency: 0.5, StudsPerTileU: 4.5, StudsPerTileV: 2.25 },
+      { id: 15, parentId: 11, name: 'Cap', className: 'Part' },
+      { id: 16, parentId: 12, name: 'PillarWeld', className: 'WeldConstraint', Part0: 12, Part1: 'Cap' },
+      { id: 17, parentId: 15, name: 'EmptyDecal', className: 'Decal', Face: 'Bottom', Texture: '' },
+      { id: 20, parentId: 4, name: 'MainServer', className: 'Script', Disabled: true },
+      { id: 21, parentId: 3, name: 'SharedConfig', className: 'ModuleScript' },
+      { id: 22, parentId: 11, name: 'ClientFX', className: 'LocalScript', Disabled: false },
+    ],
+    parts: [
+      {
+        id: 12,
+        name: 'Pillar',
+        className: 'Part',
+        x: 10.5,
+        y: 5.25,
+        z: -4.75,
+        sx: 4,
+        sy: 12.5,
+        sz: 4,
+        rx: 30,
+        ry: 45,
+        rz: 60,
+        r: 255,
+        g: 128,
+        b: 16,
+        anchored: true,
+        canCollide: false,
+        locked: true,
+        material: 'Neon',
+        transparency: 0.25,
+      },
+      {
+        id: 15,
+        name: 'Cap',
+        className: 'Part',
+        x: -3,
+        y: 12,
+        z: 8,
+        sx: 5,
+        sy: 1,
+        sz: 5,
+        rx: 0,
+        ry: 90,
+        rz: 0,
+        r: 13,
+        g: 105,
+        b: 172,
+        anchored: false,
+        canCollide: true,
+        locked: false,
+        material: 'SmoothPlastic',
+        transparency: 0,
+      },
+    ],
+  };
+
+  const scriptSources = new Map([
+    [20, 'local a = "close ]]> safely"\nlocal b = "<Item class=\\"Fake\\">]]>"\nprint(a, b)'],
+    [21, 'return {\n\tversion = 2,\n\ttag = "a & b < c"\n}'],
+    [22, 'print("client")'],
+  ]);
+
+  const xml = serializePlaceToRbxlx(original, scriptSources);
+  const parsed = parseRbxlxToPlace(xml);
+
+  assert.equal(parsed.items.length, original.explorer.length);
+  assert.equal(parsed.roots.length, 4);
+  assert.ok(parsed.serviceMap.has('Workspace'));
+  assert.ok(parsed.serviceMap.has('Lighting'));
+  assert.ok(parsed.serviceMap.has('ReplicatedStorage'));
+  assert.ok(parsed.serviceMap.has('ServerScriptService'));
+
+  const byName = new Map(parsed.items.map((it) => [it.name, it]));
+
+  // Verify parent-child hierarchy
+  const ws = parsed.serviceMap.get('Workspace');
+  const arena = byName.get('Arena & "Lobby"');
+  const props = byName.get('Props <v1>');
+  const pillar = byName.get('Pillar');
+  const cap = byName.get('Cap');
+  const banner = byName.get('Banner');
+  const brick = byName.get('BrickPattern');
+  const weld = byName.get('PillarWeld');
+  const emptyDecal = byName.get('EmptyDecal');
+  const mainServer = byName.get('MainServer');
+  const sharedConfig = byName.get('SharedConfig');
+  const clientFx = byName.get('ClientFX');
+
+  assert.ok(ws && arena && props && pillar && cap && banner && brick && weld && emptyDecal && mainServer && sharedConfig && clientFx);
+  assert.equal(arena.parentId, ws.id);
+  assert.equal(arena.className, 'Model');
+  assert.equal(props.parentId, arena.id);
+  assert.equal(props.className, 'Folder');
+  assert.equal(pillar.parentId, props.id);
+  assert.equal(cap.parentId, props.id);
+  assert.equal(banner.parentId, pillar.id);
+  assert.equal(brick.parentId, pillar.id);
+  assert.equal(weld.parentId, pillar.id);
+  assert.equal(emptyDecal.parentId, cap.id);
+  assert.equal(mainServer.parentId, parsed.serviceMap.get('ServerScriptService').id);
+  assert.equal(sharedConfig.parentId, parsed.serviceMap.get('ReplicatedStorage').id);
+  assert.equal(clientFx.parentId, props.id);
+
+  // Verify Part 1 properties (Pillar)
+  assert.equal(pillar.x, 10.5);
+  assert.equal(pillar.y, 5.25);
+  assert.equal(pillar.z, -4.75);
+  assert.equal(pillar.sx, 4);
+  assert.equal(pillar.sy, 12.5);
+  assert.equal(pillar.sz, 4);
+  assert.ok(Math.abs(pillar.rx - 30) < 0.01);
+  assert.ok(Math.abs(pillar.ry - 45) < 0.01);
+  assert.ok(Math.abs(pillar.rz - 60) < 0.01);
+  assert.equal(pillar.r, 255);
+  assert.equal(pillar.g, 128);
+  assert.equal(pillar.b, 16);
+  assert.equal(pillar.material, 'Neon');
+  assert.equal(pillar.transparency, 0.25);
+  assert.equal(pillar.anchored, true);
+  assert.equal(pillar.canCollide, false);
+  assert.equal(pillar.locked, true);
+
+  // Verify Part 2 properties (Cap, gimbal-lock ry = 90)
+  assert.equal(cap.x, -3);
+  assert.equal(cap.y, 12);
+  assert.equal(cap.z, 8);
+  assert.ok(Math.abs(cap.rx - 0) < 0.01);
+  assert.ok(Math.abs(cap.ry - 90) < 0.01);
+  assert.ok(Math.abs(cap.rz - 0) < 0.01);
+  assert.equal(cap.r, 13);
+  assert.equal(cap.g, 105);
+  assert.equal(cap.b, 172);
+  assert.equal(cap.material, 'SmoothPlastic');
+  assert.equal(cap.transparency, 0);
+  assert.equal(cap.anchored, false);
+  assert.equal(cap.canCollide, true);
+  assert.equal(cap.locked, false);
+
+  // Verify Decal and Texture properties
+  assert.equal(banner.face, 'Top');
+  assert.equal(banner.texture, 'rbxassetid://123456');
+  assert.equal(banner.transparency, 0.15);
+  assert.equal(brick.face, 'Left');
+  assert.equal(brick.texture, 'rbxassetid://789012?a=1&b=2');
+  assert.equal(brick.transparency, 0.5);
+  assert.equal(brick.studsPerTileU, 4.5);
+  assert.equal(brick.studsPerTileV, 2.25);
+  assert.equal(emptyDecal.face, 'Bottom');
+  assert.equal(emptyDecal.texture, '');
+
+  // Verify Joint Part0/Part1 references
+  assert.equal(weld.part0Ref, pillar.referent);
+  assert.equal(weld.part1Ref, cap.referent);
+  assert.equal(weld.part0Id, pillar.id);
+  assert.equal(weld.part1Id, cap.id);
+
+  // Verify Script sources (including ]]> CDATA splits) and Disabled flags
+  assert.equal(parsed.scriptSources.get(mainServer.id), scriptSources.get(20));
+  assert.equal(mainServer.source, scriptSources.get(20));
+  assert.equal(mainServer.disabled, true);
+  assert.equal(parsed.scriptSources.get(sharedConfig.id), scriptSources.get(21));
+  assert.equal(parsed.scriptSources.get(clientFx.id), scriptSources.get(22));
+  assert.equal(clientFx.disabled, false);
+
+  // Empty/malformed inputs return empty place safely without throwing
+  const emptyParsed = parseRbxlxToPlace('');
+  assert.equal(emptyParsed.items.length, 0);
+  assert.equal(emptyParsed.serviceMap.size, 0);
+  assert.equal(emptyParsed.scriptSources.size, 0);
 });

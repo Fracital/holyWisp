@@ -138,6 +138,58 @@ export const NORMAL_ID_TOKENS: Readonly<Record<string, number>> = {
   Front: 5,
 };
 
+export const MATERIAL_TOKEN_TO_NAME: Readonly<Record<number, string>> = Object.fromEntries(
+  Object.entries(MATERIAL_ENUM_TOKENS).map(([k, v]) => [v, k]),
+);
+
+export const NORMAL_ID_TOKEN_TO_NAME: Readonly<Record<number, string>> = Object.fromEntries(
+  Object.entries(NORMAL_ID_TOKENS).map(([k, v]) => [v, k]),
+);
+
+export interface ParsedRbxlxItem {
+  id: number;
+  parentId: number;
+  referent: string;
+  className: string;
+  name: string;
+  x?: number;
+  y?: number;
+  z?: number;
+  rx?: number;
+  ry?: number;
+  rz?: number;
+  sx?: number;
+  sy?: number;
+  sz?: number;
+  r?: number;
+  g?: number;
+  b?: number;
+  material?: string;
+  transparency?: number;
+  anchored?: boolean;
+  canCollide?: boolean;
+  locked?: boolean;
+  source?: string;
+  disabled?: boolean;
+  face?: string;
+  texture?: string;
+  studsPerTileU?: number;
+  studsPerTileV?: number;
+  part0Ref?: string;
+  part1Ref?: string;
+  part0Id?: number;
+  part1Id?: number;
+  children: ParsedRbxlxItem[];
+}
+
+export interface ParsedRbxlxPlace {
+  items: ParsedRbxlxItem[];
+  roots: ParsedRbxlxItem[];
+  scriptSources: Map<number, string>;
+  serviceMap: Map<string, ParsedRbxlxItem>;
+  referentMap: Map<string, ParsedRbxlxItem>;
+}
+
 const PART_CLASSES = new Set<string>([
   'Part',
   'MeshPart',
@@ -634,4 +686,450 @@ export function serializePlaceToRbxlx(
     '</roblox>',
     '',
   ].join('\n');
+}
+
+export function unescapeXml(value: string): string {
+  return String(value).replace(
+    /&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g,
+    (match, entity: string) => {
+      switch (entity) {
+        case 'amp':
+          return '&';
+        case 'lt':
+          return '<';
+        case 'gt':
+          return '>';
+        case 'quot':
+          return '"';
+        case 'apos':
+          return "'";
+        default:
+          if (entity.startsWith('#x') || entity.startsWith('#X')) {
+            const cp = Number.parseInt(entity.slice(2), 16);
+            return Number.isFinite(cp) ? String.fromCodePoint(cp) : match;
+          }
+          if (entity.startsWith('#')) {
+            const cp = Number.parseInt(entity.slice(1), 10);
+            return Number.isFinite(cp) ? String.fromCodePoint(cp) : match;
+          }
+          return match;
+      }
+    },
+  );
+}
+
+/**
+ * Converts a 3x3 row-major rotation matrix from a Roblox CoordinateFrame back
+ * into intrinsic XYZ Euler angles in degrees, inverting eulerDegToRotationMatrix.
+ */
+export function rotationMatrixToEulerDeg(
+  m: RotationMatrix3x3,
+): { rx: number; ry: number; rz: number } {
+  const radToDeg = 180 / Math.PI;
+  const r02 = Math.max(-1, Math.min(1, Number.isFinite(m.r02) ? m.r02 : 0));
+  const ry = Math.asin(r02);
+  let rx = 0;
+  let rz = 0;
+
+  if (Math.abs(r02) < 0.9999999) {
+    rx = Math.atan2(cleanZero(-m.r12), cleanZero(m.r22));
+    rz = Math.atan2(cleanZero(-m.r01), cleanZero(m.r00));
+  } else {
+    // Gimbal lock (ry = +/-90 deg): fix rz = 0 and solve rx from r21 / r11.
+    rz = 0;
+    rx = Math.atan2(cleanZero(m.r21), cleanZero(m.r11));
+  }
+
+  return {
+    rx: cleanZero(rx * radToDeg),
+    ry: cleanZero(ry * radToDeg),
+    rz: cleanZero(rz * radToDeg),
+  };
+}
+
+/**
+ * Unpacks Roblox's Color3uint8 unsigned 32-bit integer into 0..255 RGB channels.
+ */
+export function color3uint8ToRgb(packed: number): { r: number; g: number; b: number } {
+  const u = (Number.isFinite(packed) ? packed : 0xffa3a2a5) >>> 0;
+  return {
+    r: (u >>> 16) & 0xff,
+    g: (u >>> 8) & 0xff,
+    b: u & 0xff,
+  };
+}
+
+interface XmlElementNode {
+  tag: string;
+  attrs: Record<string, string>;
+  children: XmlElementNode[];
+  textParts: string[];
+}
+
+function parseXmlAttrs(raw: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const attrRe = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m: RegExpExecArray | null;
+  while ((m = attrRe.exec(raw)) !== null) {
+    attrs[m[1]] = unescapeXml(m[2] !== undefined ? m[2] : m[3] || '');
+  }
+  return attrs;
+}
+
+function parseXmlDocument(xml: string): XmlElementNode[] {
+  const src = xml.charCodeAt(0) === 0xfeff ? xml.slice(1) : xml;
+  const len = src.length;
+  let pos = 0;
+
+  const roots: XmlElementNode[] = [];
+  const stack: XmlElementNode[] = [];
+
+  while (pos < len) {
+    const lt = src.indexOf('<', pos);
+    if (lt === -1) {
+      if (stack.length > 0 && pos < len) {
+        stack[stack.length - 1].textParts.push(unescapeXml(src.slice(pos)));
+      }
+      break;
+    }
+
+    if (lt > pos && stack.length > 0) {
+      stack[stack.length - 1].textParts.push(unescapeXml(src.slice(pos, lt)));
+    }
+
+    if (src.startsWith('<![CDATA[', lt)) {
+      const end = src.indexOf(']]>', lt + 9);
+      if (end === -1) {
+        if (stack.length > 0) {
+          stack[stack.length - 1].textParts.push(src.slice(lt + 9));
+        }
+        break;
+      }
+      if (stack.length > 0) {
+        stack[stack.length - 1].textParts.push(src.slice(lt + 9, end));
+      }
+      pos = end + 3;
+      continue;
+    }
+
+    if (src.startsWith('<!--', lt)) {
+      const end = src.indexOf('-->', lt + 4);
+      pos = end === -1 ? len : end + 3;
+      continue;
+    }
+
+    if (src.startsWith('<?', lt)) {
+      const end = src.indexOf('?>', lt + 2);
+      pos = end === -1 ? len : end + 2;
+      continue;
+    }
+
+    if (src.startsWith('<!', lt)) {
+      const end = src.indexOf('>', lt + 2);
+      pos = end === -1 ? len : end + 1;
+      continue;
+    }
+
+    if (src.charCodeAt(lt + 1) === 47) {
+      // Closing tag </Tag>
+      const gt = src.indexOf('>', lt + 2);
+      if (gt === -1) break;
+      const closeTag = src.slice(lt + 2, gt).trim();
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].tag === closeTag) {
+          stack.length = i;
+          break;
+        }
+      }
+      pos = gt + 1;
+      continue;
+    }
+
+    // Opening or self-closing tag: scan to matching '>' outside quotes.
+    let i = lt + 1;
+    let quote = 0;
+    while (i < len) {
+      const ch = src.charCodeAt(i);
+      if (quote !== 0) {
+        if (ch === quote) quote = 0;
+      } else if (ch === 34 || ch === 39) {
+        quote = ch;
+      } else if (ch === 62) {
+        break;
+      }
+      i++;
+    }
+    if (i >= len) break;
+
+    const rawTag = src.slice(lt + 1, i);
+    const selfClosing = rawTag.endsWith('/');
+    const inner = selfClosing ? rawTag.slice(0, -1).trim() : rawTag.trim();
+    let tagEnd = 0;
+    while (tagEnd < inner.length && !/\s/.test(inner[tagEnd])) {
+      tagEnd++;
+    }
+    const tag = inner.slice(0, tagEnd);
+    const attrStr = inner.slice(tagEnd);
+
+    if (tag) {
+      const el: XmlElementNode = {
+        tag,
+        attrs: attrStr ? parseXmlAttrs(attrStr) : {},
+        children: [],
+        textParts: [],
+      };
+      if (stack.length > 0) {
+        stack[stack.length - 1].children.push(el);
+      } else {
+        roots.push(el);
+      }
+      if (!selfClosing) {
+        stack.push(el);
+      }
+    }
+
+    pos = i + 1;
+  }
+
+  return roots;
+}
+
+function getElementText(el: XmlElementNode): string {
+  return el.textParts.join('');
+}
+
+function getChildFloat(el: XmlElementNode, tagName: string, fallback: number): number {
+  for (const child of el.children) {
+    if (child.tag === tagName) {
+      const n = Number(getElementText(child).trim());
+      return Number.isFinite(n) ? n : fallback;
+    }
+  }
+  return fallback;
+}
+
+function parseBoolText(raw: string): boolean {
+  const s = raw.trim().toLowerCase();
+  return s === 'true' || s === '1';
+}
+
+function decodeMaterialValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Plastic';
+  const asNum = Number(trimmed);
+  if (Number.isFinite(asNum)) {
+    return MATERIAL_TOKEN_TO_NAME[Math.trunc(asNum)] ?? 'Plastic';
+  }
+  if (trimmed in MATERIAL_ENUM_TOKENS) return trimmed;
+  const lower = trimmed.toLowerCase();
+  for (const key of Object.keys(MATERIAL_ENUM_TOKENS)) {
+    if (key.toLowerCase() === lower) return key;
+  }
+  return trimmed;
+}
+
+function decodeFaceValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Front';
+  const asNum = Number(trimmed);
+  if (Number.isFinite(asNum)) {
+    return NORMAL_ID_TOKEN_TO_NAME[Math.trunc(asNum)] ?? 'Front';
+  }
+  if (trimmed in NORMAL_ID_TOKENS) return trimmed;
+  const lower = trimmed.toLowerCase();
+  for (const key of Object.keys(NORMAL_ID_TOKENS)) {
+    if (key.toLowerCase() === lower) return key;
+  }
+  return 'Front';
+}
+
+/**
+ * Pure TypeScript Roblox XML place (.rbxlx) importer.
+ * Parses nested <Item> trees, <Properties>, CFrame rotation matrices,
+ * Color3uint8, Material/Face tokens, ProtectedString CDATA scripts,
+ * Content URLs, and Part0/Part1 <Ref> references without DOMParser.
+ */
+export function parseRbxlxToPlace(xml: string): ParsedRbxlxPlace {
+  const items: ParsedRbxlxItem[] = [];
+  const roots: ParsedRbxlxItem[] = [];
+  const scriptSources = new Map<number, string>();
+  const serviceMap = new Map<string, ParsedRbxlxItem>();
+  const referentMap = new Map<string, ParsedRbxlxItem>();
+
+  if (typeof xml !== 'string' || !xml.trim()) {
+    return { items, roots, scriptSources, serviceMap, referentMap };
+  }
+
+  const docRoots = parseXmlDocument(xml);
+  const robloxEl = docRoots.find((el) => el.tag === 'roblox') || docRoots[0];
+  if (!robloxEl) {
+    return { items, roots, scriptSources, serviceMap, referentMap };
+  }
+
+  let nextId = 1;
+
+  const walkItem = (el: XmlElementNode, parentId: number): ParsedRbxlxItem => {
+    const id = nextId++;
+    const className = el.attrs.class || 'Instance';
+    const referent = el.attrs.referent || `RBX${id}`;
+
+    const item: ParsedRbxlxItem = {
+      id,
+      parentId,
+      referent,
+      className,
+      name: className,
+      children: [],
+    };
+
+    const propsEl = el.children.find((c) => c.tag === 'Properties');
+    if (propsEl) {
+      for (const prop of propsEl.children) {
+        const propName = prop.attrs.name || '';
+        const text = getElementText(prop);
+
+        if (propName === 'Name' && (prop.tag === 'string' || prop.tag === 'ProtectedString')) {
+          item.name = text || className;
+        } else if (propName === 'CFrame' && prop.tag === 'CoordinateFrame') {
+          item.x = getChildFloat(prop, 'X', 0);
+          item.y = getChildFloat(prop, 'Y', 0);
+          item.z = getChildFloat(prop, 'Z', 0);
+          const euler = rotationMatrixToEulerDeg({
+            r00: getChildFloat(prop, 'R00', 1),
+            r01: getChildFloat(prop, 'R01', 0),
+            r02: getChildFloat(prop, 'R02', 0),
+            r10: getChildFloat(prop, 'R10', 0),
+            r11: getChildFloat(prop, 'R11', 1),
+            r12: getChildFloat(prop, 'R12', 0),
+            r20: getChildFloat(prop, 'R20', 0),
+            r21: getChildFloat(prop, 'R21', 0),
+            r22: getChildFloat(prop, 'R22', 1),
+          });
+          item.rx = euler.rx;
+          item.ry = euler.ry;
+          item.rz = euler.rz;
+        } else if ((propName === 'size' || propName === 'Size') && prop.tag === 'Vector3') {
+          item.sx = getChildFloat(prop, 'X', 4);
+          item.sy = getChildFloat(prop, 'Y', 1);
+          item.sz = getChildFloat(prop, 'Z', 2);
+        } else if (propName === 'Color3uint8' && prop.tag === 'Color3uint8') {
+          const packed = Number(text.trim());
+          if (Number.isFinite(packed)) {
+            const rgb = color3uint8ToRgb(packed);
+            item.r = rgb.r;
+            item.g = rgb.g;
+            item.b = rgb.b;
+          }
+        } else if (
+          (propName === 'Color' || propName === 'Color3') &&
+          prop.tag === 'Color3' &&
+          item.r === undefined
+        ) {
+          const cr = getChildFloat(prop, 'R', 163 / 255);
+          const cg = getChildFloat(prop, 'G', 162 / 255);
+          const cb = getChildFloat(prop, 'B', 165 / 255);
+          item.r = Math.max(0, Math.min(255, Math.round(cr * 255)));
+          item.g = Math.max(0, Math.min(255, Math.round(cg * 255)));
+          item.b = Math.max(0, Math.min(255, Math.round(cb * 255)));
+        } else if (propName === 'Material' && (prop.tag === 'token' || prop.tag === 'string')) {
+          item.material = decodeMaterialValue(text);
+        } else if (
+          propName === 'Transparency' &&
+          (prop.tag === 'float' || prop.tag === 'double')
+        ) {
+          const tr = Number(text.trim());
+          if (Number.isFinite(tr)) {
+            item.transparency = Math.max(0, Math.min(1, tr));
+          }
+        } else if (propName === 'Anchored' && prop.tag === 'bool') {
+          item.anchored = parseBoolText(text);
+        } else if (propName === 'CanCollide' && prop.tag === 'bool') {
+          item.canCollide = parseBoolText(text);
+        } else if (propName === 'Locked' && prop.tag === 'bool') {
+          item.locked = parseBoolText(text);
+        } else if (propName === 'Disabled' && prop.tag === 'bool') {
+          item.disabled = parseBoolText(text);
+        } else if (
+          propName === 'Source' &&
+          (prop.tag === 'ProtectedString' || prop.tag === 'string')
+        ) {
+          item.source = text;
+        } else if (propName === 'Face' && (prop.tag === 'token' || prop.tag === 'string')) {
+          item.face = decodeFaceValue(text);
+        } else if (propName === 'Texture' && (prop.tag === 'Content' || prop.tag === 'string')) {
+          if (prop.tag === 'Content') {
+            const urlEl = prop.children.find((c) => c.tag === 'url');
+            item.texture = urlEl ? getElementText(urlEl).trim() : '';
+          } else {
+            item.texture = text.trim();
+          }
+        } else if (
+          propName === 'StudsPerTileU' &&
+          (prop.tag === 'float' || prop.tag === 'double')
+        ) {
+          const v = Number(text.trim());
+          if (Number.isFinite(v)) item.studsPerTileU = v;
+        } else if (
+          propName === 'StudsPerTileV' &&
+          (prop.tag === 'float' || prop.tag === 'double')
+        ) {
+          const v = Number(text.trim());
+          if (Number.isFinite(v)) item.studsPerTileV = v;
+        } else if (propName === 'Part0' && prop.tag === 'Ref') {
+          const refVal = text.trim();
+          if (refVal && refVal !== 'null' && refVal !== 'nil') {
+            item.part0Ref = refVal;
+          }
+        } else if (propName === 'Part1' && prop.tag === 'Ref') {
+          const refVal = text.trim();
+          if (refVal && refVal !== 'null' && refVal !== 'nil') {
+            item.part1Ref = refVal;
+          }
+        }
+      }
+    }
+
+    items.push(item);
+    if (referent && !referentMap.has(referent)) {
+      referentMap.set(referent, item);
+    }
+    if (item.source !== undefined) {
+      scriptSources.set(item.id, item.source);
+    } else if (SCRIPT_CLASSES.has(item.className)) {
+      item.source = '';
+      scriptSources.set(item.id, '');
+    }
+
+    for (const child of el.children) {
+      if (child.tag === 'Item') {
+        const parsedChild = walkItem(child, item.id);
+        item.children.push(parsedChild);
+      }
+    }
+
+    return item;
+  };
+
+  const topItems = robloxEl.tag === 'Item' ? [robloxEl] : robloxEl.children.filter((c) => c.tag === 'Item');
+  for (const rootEl of topItems) {
+    const parsedRoot = walkItem(rootEl, 0);
+    roots.push(parsedRoot);
+    if (!serviceMap.has(parsedRoot.className)) {
+      serviceMap.set(parsedRoot.className, parsedRoot);
+    }
+  }
+
+  // Resolve joint/constraint Part0 and Part1 referents to parsed item ids.
+  for (const item of items) {
+    if (item.part0Ref) {
+      const target0 = referentMap.get(item.part0Ref);
+      if (target0) item.part0Id = target0.id;
+    }
+    if (item.part1Ref) {
+      const target1 = referentMap.get(item.part1Ref);
+      if (target1) item.part1Id = target1.id;
+    }
+  }
+
+  return { items, roots, scriptSources, serviceMap, referentMap };
 }
