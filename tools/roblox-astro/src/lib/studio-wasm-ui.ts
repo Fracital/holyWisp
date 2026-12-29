@@ -13604,7 +13604,7 @@ export function bootStudioWasmUi(): void {
           state = syncState() || state;
           const created = (state?.explorer || []).find((n) => !beforeIds.has(n.id));
           if (created) {
-            dispatchEvent(15, created.id);
+            dispatchEvent(10, created.id);
             renderUi();
             activateExplorerNode(created.id);
             setStatus(`Inserted Script "${created.name}"`);

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   toggleLuauCommentSelection,
   formatLuauDocument,
@@ -409,4 +412,72 @@ test('analyzeLuau defers local binding until after RHS initializer', () => {
     swapDiags.filter((d) => d.code === LUAU_WARNING_CODES.UNUSED_LOCAL).length,
     0,
   );
+});
+
+test('studio_decomp.wasm accepts ribbon UI, constraint, rig, and accessory insert classes', async () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const wasmPath = path.resolve(here, '../../../src/studio_decomp/studio_decomp.wasm');
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const exp = instance.exports;
+  const mem = exp.memory;
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  const writeStr = (str) => {
+    const encoded = enc.encode(str);
+    const ptr = exp.rbx_wasm_alloc(encoded.length + 1);
+    const view = new Uint8Array(mem.buffer, ptr, encoded.length + 1);
+    view.set(encoded);
+    view[encoded.length] = 0;
+    return ptr;
+  };
+
+  const readCString = (ptr) => {
+    const buf = new Uint8Array(mem.buffer);
+    let end = ptr;
+    while (end < buf.length && buf[end] !== 0) end++;
+    return dec.decode(buf.subarray(ptr, end));
+  };
+
+  exp.rbx_studio_wasm_init();
+  exp.rbx_studio_wasm_ui_event(5, 0, 0); // Open Baseplate template
+
+  const classes = [
+    'Frame',
+    'TextLabel',
+    'TextButton',
+    'UICorner',
+    'UIListLayout',
+    'UIAspectRatioConstraint',
+    'Attachment',
+    'WeldConstraint',
+    'Accessory',
+    'Humanoid',
+    'Motor6D',
+    'ModuleScript',
+  ];
+
+  for (const cls of classes) {
+    exp.rbx_wasm_reset_arena();
+    const rc = exp.rbx_studio_wasm_ui_event(24, 0, writeStr(cls));
+    assert.equal(rc, 1, `expected event 24 to accept class ${cls}`);
+  }
+
+  const state = JSON.parse(readCString(exp.rbx_studio_wasm_render_ui_json()));
+  const insertedClasses = new Set(state.explorer.map((n) => n.className));
+  for (const cls of classes) {
+    assert.ok(insertedClasses.has(cls), `expected explorer to contain inserted ${cls}`);
+  }
+
+  // Selecting an inserted Script via event 10 updates selectedId and selectedIds.
+  exp.rbx_wasm_reset_arena();
+  assert.equal(exp.rbx_studio_wasm_ui_event(24, 9, writeStr('Script')), 1);
+  const afterScript = JSON.parse(readCString(exp.rbx_studio_wasm_render_ui_json()));
+  const scriptNode = afterScript.explorer.find((n) => n.className === 'Script');
+  assert.ok(scriptNode);
+  assert.equal(exp.rbx_studio_wasm_ui_event(10, scriptNode.id, 0), 1);
+  const afterSelect = JSON.parse(readCString(exp.rbx_studio_wasm_render_ui_json()));
+  assert.equal(afterSelect.selectedId, scriptNode.id);
+  assert.deepEqual(afterSelect.selectedIds, [scriptNode.id]);
 });

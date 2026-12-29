@@ -638,8 +638,36 @@ static const RbxPluginDef k_plugins[UI_PLUGIN_COUNT] = {
 
 /* ---- Allowed insert object classes ---- */
 static const char *const k_insert_classes[] = {
-    "Part",        "WedgePart", "CornerWedgePart", "TrussPart", "Sphere", "Cylinder",   "SpawnLocation", "Seat",
-    "VehicleSeat", "Script",    "LocalScript",     "Folder",    "Model",  "PointLight", "Sound",         "Decal",
+    "Part",
+    "WedgePart",
+    "CornerWedgePart",
+    "TrussPart",
+    "Sphere",
+    "Cylinder",
+    "SpawnLocation",
+    "Seat",
+    "VehicleSeat",
+    "Script",
+    "LocalScript",
+    "ModuleScript",
+    "Folder",
+    "Model",
+    "Tool",
+    "Accessory",
+    "Humanoid",
+    "Motor6D",
+    "Attachment",
+    "WeldConstraint",
+    "PointLight",
+    "Sound",
+    "Decal",
+    "ScreenGui",
+    "Frame",
+    "TextLabel",
+    "TextButton",
+    "UICorner",
+    "UIListLayout",
+    "UIAspectRatioConstraint",
 };
 #define INSERT_CLASS_COUNT (uint32_t)(sizeof(k_insert_classes) / sizeof(k_insert_classes[0]))
 
@@ -2099,9 +2127,14 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 			sx = 4.0f;
 			sy = 1.0f;
 			sz = 2.0f;
-		} else if (strcmp(arg, "Script") == 0 || strcmp(arg, "LocalScript") == 0 || strcmp(arg, "Folder") == 0 ||
-		           strcmp(arg, "Model") == 0 || strcmp(arg, "PointLight") == 0 || strcmp(arg, "Sound") == 0 ||
-		           strcmp(arg, "Decal") == 0) {
+		} else if (strcmp(arg, "Script") == 0 || strcmp(arg, "LocalScript") == 0 || strcmp(arg, "ModuleScript") == 0 ||
+		           strcmp(arg, "Folder") == 0 || strcmp(arg, "Model") == 0 || strcmp(arg, "Tool") == 0 ||
+		           strcmp(arg, "Accessory") == 0 || strcmp(arg, "Humanoid") == 0 || strcmp(arg, "Motor6D") == 0 ||
+		           strcmp(arg, "Attachment") == 0 || strcmp(arg, "WeldConstraint") == 0 ||
+		           strcmp(arg, "PointLight") == 0 || strcmp(arg, "Sound") == 0 || strcmp(arg, "Decal") == 0 ||
+		           strcmp(arg, "ScreenGui") == 0 || strcmp(arg, "Frame") == 0 || strcmp(arg, "TextLabel") == 0 ||
+		           strcmp(arg, "TextButton") == 0 || strcmp(arg, "UICorner") == 0 ||
+		           strcmp(arg, "UIListLayout") == 0 || strcmp(arg, "UIAspectRatioConstraint") == 0) {
 			sx = 1.0f;
 			sy = 1.0f;
 			sz = 1.0f;

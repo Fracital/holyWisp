@@ -113,7 +113,12 @@ static void test_oauth_pipe_contract(void) {
 
 static void test_staged_crossroads_rbxl(void) {
 	const char *path = STAGE_ROOT "/Places/Crossroads.rbxl";
-	if (access(path, R_OK) != 0) return;
+	if (access(path, R_OK) != 0) {
+		printf("skip test_staged_crossroads_rbxl (%s not present)\n", path);
+		fflush(stdout);
+		g_checks++;
+		return;
+	}
 
 	hw_rcc_place place;
 	memset(&place, 0, sizeof(place));
@@ -153,7 +158,12 @@ static size_t load_rbxm_dir(const char *dir_path) {
 static void test_staged_builtin_plugins_rbxm(void) {
 	const char *p1 = STAGE_ROOT "/BuiltInPlugins/Optimized_Embedded_Signature";
 	const char *p2 = STAGE_ROOT "/BuiltInStandalonePlugins/Optimized_Embedded_Signature";
-	if (access(p1, R_OK) != 0 || access(p2, R_OK) != 0) return;
+	if (access(p1, R_OK) != 0 || access(p2, R_OK) != 0) {
+		printf("skip test_staged_builtin_plugins_rbxm (%s not present)\n", STAGE_ROOT);
+		fflush(stdout);
+		g_checks++;
+		return;
+	}
 
 	size_t n1 = load_rbxm_dir(p1);
 	size_t n2 = load_rbxm_dir(p2);
@@ -164,7 +174,12 @@ static void test_staged_builtin_plugins_rbxm(void) {
 
 static void test_staged_ribbon_xml(void) {
 	const char *path = STAGE_ROOT "/RobloxStudioRibbon.xml";
-	if (access(path, R_OK) != 0) return;
+	if (access(path, R_OK) != 0) {
+		printf("skip test_staged_ribbon_xml (%s not present)\n", path);
+		fflush(stdout);
+		g_checks++;
+		return;
+	}
 
 	hw_studio_ribbon_stats st;
 	char err[256] = "";

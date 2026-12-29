@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import {
   createStudioApi,
   summaryToApiOptions,
@@ -25,11 +26,15 @@ import {
   RBXScriptSignal,
 } from './studio-api.ts';
 
-const API_SUMMARY_PATH = '/home/dev/src/roblox-studio-recon/Lua/Reflection/api_summary.json';
-const summary = JSON.parse(fs.readFileSync(API_SUMMARY_PATH, 'utf8'));
-const apiOpts = summaryToApiOptions(summary);
+const RECON_DIR = process.env.ROBLOX_STUDIO_RECON_DIR || '/home/dev/src/roblox-studio-recon';
+const API_SUMMARY_PATH = path.join(RECON_DIR, 'Lua', 'Reflection', 'api_summary.json');
+const EXPLORER_TREE_PATH = path.join(RECON_DIR, 'rebuild', 'explorer-tree.json');
+const hasApiSummary = fs.existsSync(API_SUMMARY_PATH);
+const summary = hasApiSummary ? JSON.parse(fs.readFileSync(API_SUMMARY_PATH, 'utf8')) : null;
+const apiOpts = summary ? summaryToApiOptions(summary) : null;
 
-test('loads full recovered reflection registry (983 classes, 682 enums, 4433 props)', () => {
+test('loads full recovered reflection registry (983 classes, 682 enums, 4433 props)', (t) => {
+  if (!apiOpts) return t.skip(`api_summary.json not present at ${API_SUMMARY_PATH}`);
   const api = createStudioApi(apiOpts);
   const stats = api.getStats();
   assert.equal(stats.classes, 983);
@@ -39,7 +44,8 @@ test('loads full recovered reflection registry (983 classes, 682 enums, 4433 pro
   assert.ok(stats.instances > stats.services);
 });
 
-test('class lookup and superclass inheritance chain', () => {
+test('class lookup and superclass inheritance chain', (t) => {
+  if (!apiOpts) return t.skip(`api_summary.json not present at ${API_SUMMARY_PATH}`);
   const api = createStudioApi(apiOpts);
   const chain = api.getInheritanceChain('Part');
   assert.equal(chain[0], 'Part');
@@ -55,7 +61,8 @@ test('class lookup and superclass inheritance chain', () => {
   assert.equal(api.isA(part, 'GuiObject'), false);
 });
 
-test('Instance.new applies real defaults from api_summary.json', () => {
+test('Instance.new applies real defaults from api_summary.json', (t) => {
+  if (!apiOpts) return t.skip(`api_summary.json not present at ${API_SUMMARY_PATH}`);
   const api = createStudioApi(apiOpts);
   const part = api.newInstance('Part');
   assert.equal(api.getProperty(part, 'ClassName'), 'Part');
@@ -68,7 +75,8 @@ test('Instance.new applies real defaults from api_summary.json', () => {
   assert.equal(api.getProperty(frame, 'Style').EnumType, 'FrameStyle');
 });
 
-test('property get/set round trip, coercion, and rejection across type categories', () => {
+test('property get/set round trip, coercion, and rejection across type categories', (t) => {
+  if (!apiOpts) return t.skip(`api_summary.json not present at ${API_SUMMARY_PATH}`);
   const api = createStudioApi(apiOpts);
   const ws = api.getService('Workspace');
   const part = api.newInstance('Part', ws);
@@ -168,7 +176,8 @@ test('CFrame and Vector3 math accuracy', () => {
   assert.ok(fm.LookVector.FuzzyEq(new Vector3(0, 0, -1), 1e-5));
 });
 
-test('RBXScriptSignal Connect, Once, Disconnect, Wait and instance tree events', async () => {
+test('RBXScriptSignal Connect, Once, Disconnect, Wait and instance tree events', async (t) => {
+  if (!apiOpts) return t.skip(`api_summary.json not present at ${API_SUMMARY_PATH}`);
   const api = createStudioApi(apiOpts);
   const ws = api.getService('Workspace');
 
@@ -210,7 +219,8 @@ test('RBXScriptSignal Connect, Once, Disconnect, Wait and instance tree events',
   assert.equal(api.getInstanceByPath('Workspace.RenamedPart'), null);
 });
 
-test('service registry returns real objects for standard services in api_summary.json', () => {
+test('service registry returns real objects for standard services in api_summary.json', (t) => {
+  if (!apiOpts) return t.skip(`api_summary.json not present at ${API_SUMMARY_PATH}`);
   const api = createStudioApi(apiOpts);
   let resolved = 0;
   for (const name of STANDARD_SERVICES) {
@@ -223,7 +233,8 @@ test('service registry returns real objects for standard services in api_summary
   assert.ok(resolved >= 30);
 });
 
-test('VM delegation hooks: createInstance, methodCall, wire-format coercion, events shape', () => {
+test('VM delegation hooks: createInstance, methodCall, wire-format coercion, events shape', (t) => {
+  if (!apiOpts) return t.skip(`api_summary.json not present at ${API_SUMMARY_PATH}`);
   const api = createStudioApi(apiOpts);
   const ws = api.getService('Workspace');
 
@@ -274,9 +285,12 @@ test('VM delegation hooks: createInstance, methodCall, wire-format coercion, eve
   assert.equal(api.getInstance(part.id), null);
 });
 
-test('loadExplorerTree loads all 16,089 recovered RBXM nodes with 0 skipped', () => {
-  const treePath = '/home/dev/src/roblox-studio-recon/rebuild/explorer-tree.json';
-  const tree = JSON.parse(fs.readFileSync(treePath, 'utf8'));
+test('loadExplorerTree loads all 16,089 recovered RBXM nodes with 0 skipped', (t) => {
+  if (!apiOpts) return t.skip(`api_summary.json not present at ${API_SUMMARY_PATH}`);
+  if (!fs.existsSync(EXPLORER_TREE_PATH)) {
+    return t.skip(`explorer-tree.json not present at ${EXPLORER_TREE_PATH}`);
+  }
+  const tree = JSON.parse(fs.readFileSync(EXPLORER_TREE_PATH, 'utf8'));
   const api = createStudioApi({ ...apiOpts, explorerTree: tree });
   const stats = api.getStats();
   assert.equal(tree.nodes.length, 16089);
