@@ -79,7 +79,13 @@ import {
   formatLuauSelection,
   findLuauDeclaration,
   computeGoToLineOffset,
+  indentLuauSelection,
+  outdentLuauSelection,
+  moveLuauLines,
+  duplicateLuauLines,
 } from './studio-script-actions';
+import { serializePlaceToRbxlx } from './studio-rbxlx';
+import { sortExplorerChildren } from './studio-explorer';
 import {
   SELECTION_RENDER_MODES,
   DEFAULT_SELECTION_RENDER_MODE,
@@ -5089,7 +5095,7 @@ export function bootStudioWasmUi(): void {
           treeEl: explorerTree,
           propsEl: propsBody,
           filterInputEl: explorerFilterInput,
-          getNodes: () => state?.explorer || [],
+          getNodes: () => sortExplorerChildren(state?.explorer || []),
           getSelectedId: () => state?.selectedId || 0,
           getSelectedIds: () => selectedIds,
           getExpandedNodes: () => expandedNodes,
@@ -5982,40 +5988,9 @@ export function bootStudioWasmUi(): void {
     applyScriptEdit(formatted, clampedPos, clampedPos);
   }
 
-  function escapeXmlAttr(s: string): string {
-    return s
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&apos;');
-  }
-
-  function serializePlaceToRbxlx(st: StudioUiState | null): string {
-    const parts = st?.parts || [];
-    const items = parts.map((p, idx) => {
-      const ref = `RBX${p.id || idx + 1}`;
-      const r = (Number(p.r ?? 163) / 255).toFixed(4);
-      const g = (Number(p.g ?? 162) / 255).toFixed(4);
-      const b = (Number(p.b ?? 165) / 255).toFixed(4);
-      return `    <Item class="${escapeXmlAttr(p.className || 'Part')}" referent="${escapeXmlAttr(ref)}">
-      <Properties>
-        <string name="Name">${escapeXmlAttr(p.name || 'Part')}</string>
-        <bool name="Anchored">${p.anchored ? 'true' : 'false'}</bool>
-        <bool name="CanCollide">${p.canCollide ? 'true' : 'false'}</bool>
-        <float name="Transparency">${Number(p.transparency ?? 0).toFixed(3)}</float>
-        <Color3 name="Color"><R>${r}</R><G>${g}</G><B>${b}</B></Color3>
-        <Vector3 name="size"><X>${Number(p.sx ?? 4).toFixed(3)}</X><Y>${Number(p.sy ?? 1).toFixed(3)}</Y><Z>${Number(p.sz ?? 2).toFixed(3)}</Z></Vector3>
-        <CoordinateFrame name="CFrame"><X>${Number(p.x ?? 0).toFixed(3)}</X><Y>${Number(p.y ?? 0).toFixed(3)}</Y><Z>${Number(p.z ?? 0).toFixed(3)}</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
-      </Properties>
-    </Item>`;
-    });
-    return `<?xml version="1.0" encoding="utf-8"?>\n<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" version="4">\n  <Item class="Workspace" referent="RBXWORKSPACE">\n    <Properties><string name="Name">Workspace</string></Properties>\n${items.join('\n')}\n  </Item>\n</roblox>\n`;
-  }
-
   function downloadPlaceCopy(): void {
     const st = state || syncState();
-    const xml = serializePlaceToRbxlx(st);
+    const xml = serializePlaceToRbxlx(st, scriptSourceStore, propOverlayStore);
     const rawTitle = (st?.placeTitle || 'Baseplate').replace(/[^\w.-]+/g, '_');
     const filename = rawTitle.endsWith('.rbxlx') ? rawTitle : `${rawTitle}.rbxlx`;
     const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
@@ -6367,14 +6342,50 @@ export function bootStudioWasmUi(): void {
       scriptFormatDocument();
       return;
     }
-    if (ev.key === 'Tab') {
+    if (
+      ev.altKey &&
+      !ev.ctrlKey &&
+      !ev.metaKey &&
+      !ev.shiftKey &&
+      (ev.key === 'ArrowUp' || ev.key === 'ArrowDown')
+    ) {
       ev.preventDefault();
-      const start = scriptTextareaEl.selectionStart;
-      const end = scriptTextareaEl.selectionEnd;
-      const val = scriptTextareaEl.value;
-      scriptTextareaEl.value = val.slice(0, start) + '\t' + val.slice(end);
-      scriptTextareaEl.selectionStart = scriptTextareaEl.selectionEnd = start + 1;
-      scriptTextareaEl.dispatchEvent(new Event('input'));
+      const res = moveLuauLines(
+        scriptTextareaEl.value,
+        scriptTextareaEl.selectionStart || 0,
+        scriptTextareaEl.selectionEnd || 0,
+        ev.key === 'ArrowUp' ? 'up' : 'down',
+      );
+      applyScriptEdit(res.text, res.selStart, res.selEnd);
+      return;
+    }
+    if (
+      (ev.altKey &&
+        ev.shiftKey &&
+        !ev.ctrlKey &&
+        !ev.metaKey &&
+        (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) ||
+      (mod && ev.shiftKey && !ev.altKey && keyLower === 'd')
+    ) {
+      ev.preventDefault();
+      const dir = ev.altKey && ev.shiftKey && ev.key === 'ArrowUp' ? 'up' : 'down';
+      const res = duplicateLuauLines(
+        scriptTextareaEl.value,
+        scriptTextareaEl.selectionStart || 0,
+        scriptTextareaEl.selectionEnd || 0,
+        dir,
+      );
+      applyScriptEdit(res.text, res.selStart, res.selEnd);
+      return;
+    }
+    if (ev.key === 'Tab' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
+      const start = scriptTextareaEl.selectionStart || 0;
+      const end = scriptTextareaEl.selectionEnd || 0;
+      const res = ev.shiftKey
+        ? outdentLuauSelection(scriptTextareaEl.value, start, end)
+        : indentLuauSelection(scriptTextareaEl.value, start, end);
+      applyScriptEdit(res.text, res.selStart, res.selEnd);
     }
   });
   const leftCol = document.getElementById('st-left-col') as HTMLElement;
@@ -14312,7 +14323,7 @@ export function bootStudioWasmUi(): void {
     }
 
     const walk = (parentId: number, depth: number) => {
-      const children = byParent.get(parentId) || [];
+      const children = sortExplorerChildren(byParent.get(parentId) || []);
       for (const n of children) {
         if (q && !keepIds.has(n.id)) continue;
         if (
