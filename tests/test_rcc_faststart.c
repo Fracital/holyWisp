@@ -1617,6 +1617,144 @@ static void test_studio_private_access_and_console_clear(const char *base_dir) {
 	fflush(stdout);
 }
 
+static uint32_t extract_json_u32(const char *buf, const char *key) {
+	char needle[64];
+	snprintf(needle, sizeof(needle), "\"%s\":", key);
+	const char *p = strstr(buf, needle);
+	CHECK(p != NULL, "missing key %s in %s", key, buf);
+	return (uint32_t)strtoul(p + strlen(needle), NULL, 10);
+}
+
+static void test_studio_step_and_datamodel(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "studio step/datamodel init failed: %s", err);
+
+	// Create a private room (owner) and a public room.
+	char create_resp[1024] = "";
+	CHECK_EQ(http_studio_req(mod, st, "POST", "/rcc/rooms", NULL,
+	                         "{\"place\":\"100002\",\"title\":\"PrivateStep\",\"isPrivate\":true}", 1, create_resp,
+	                         sizeof(create_resp)),
+	         201);
+	char priv_id[64] = "";
+	char access_code[64] = "";
+	CHECK_EQ(extract_json_str(create_resp, strlen(create_resp), "id", priv_id, sizeof(priv_id)), 0);
+	CHECK_EQ(extract_json_str(create_resp, strlen(create_resp), "accessCode", access_code, sizeof(access_code)), 0);
+	CHECK_EQ(strlen(access_code), 32u);
+
+	char pub_resp[1024] = "";
+	CHECK_EQ(http_studio_req(mod, st, "POST", "/rcc/rooms", NULL,
+	                         "{\"place\":\"100002\",\"title\":\"PublicDM\",\"isPrivate\":false}", 1, pub_resp,
+	                         sizeof(pub_resp)),
+	         201);
+	char pub_id[64] = "";
+	CHECK_EQ(extract_json_str(pub_resp, strlen(pub_resp), "id", pub_id, sizeof(pub_id)), 0);
+
+	char p_pause[128], p_resume[128], p_step[128], p_dm[128], pub_dm[128];
+	snprintf(p_pause, sizeof(p_pause), "/rcc/rooms/%s/pause", priv_id);
+	snprintf(p_resume, sizeof(p_resume), "/rcc/rooms/%s/resume", priv_id);
+	snprintf(p_step, sizeof(p_step), "/rcc/rooms/%s/step", priv_id);
+	snprintf(p_dm, sizeof(p_dm), "/rcc/rooms/%s/datamodel", priv_id);
+	snprintf(pub_dm, sizeof(pub_dm), "/rcc/rooms/%s/datamodel", pub_id);
+
+	char good_q[128];
+	snprintf(good_q, sizeof(good_q), "accessCode=%s", access_code);
+	const char *bad_q = "accessCode=00000000000000000000000000000000";
+
+	char buf[4096] = "";
+	// 1) Method enforcement.
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_step, good_q, NULL, 0, NULL, 0), 405);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_dm, good_q, "{}", 0, NULL, 0), 405);
+
+	// 2) Private-room 404 gate without accessCode or with wrong accessCode.
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_step, NULL, "{}", 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_step, bad_q, "{}", 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_dm, NULL, NULL, 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_dm, bad_q, NULL, 0, NULL, 0), 404);
+
+	// 3) Reject stepping a running (unpaused) room with 409.
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_step, good_q, "{}", 0, buf, sizeof(buf)), 409);
+	CHECK(strstr(buf, "room is not paused") != NULL, "expected room is not paused, got %s", buf);
+
+	// 4) Pause room and test default step (1), multi-step (5), query step (3), and clamping (999 -> 60, 0 -> 1).
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_pause, good_q, NULL, 0, buf, sizeof(buf)), 200);
+	uint32_t t0 = extract_json_u32(buf, "tick");
+
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_step, good_q, "{}", 0, buf, sizeof(buf)), 200);
+	CHECK_EQ(extract_json_u32(buf, "steps"), 1u);
+	CHECK_EQ(extract_json_u32(buf, "tick"), t0 + 1u);
+	CHECK(strstr(buf, "\"paused\":true") != NULL, "expected paused:true, got %s", buf);
+
+	char body_5[160];
+	snprintf(body_5, sizeof(body_5), "{\"accessCode\":\"%s\",\"steps\":5}", access_code);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_step, NULL, body_5, 0, buf, sizeof(buf)), 200);
+	CHECK_EQ(extract_json_u32(buf, "steps"), 5u);
+	CHECK_EQ(extract_json_u32(buf, "tick"), t0 + 6u);
+
+	char q_3[160];
+	snprintf(q_3, sizeof(q_3), "accessCode=%s&steps=3", access_code);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_step, q_3, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK_EQ(extract_json_u32(buf, "steps"), 3u);
+	CHECK_EQ(extract_json_u32(buf, "tick"), t0 + 9u);
+
+	char body_clamp[160];
+	snprintf(body_clamp, sizeof(body_clamp), "{\"accessCode\":\"%s\",\"steps\":999}", access_code);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_step, NULL, body_clamp, 0, buf, sizeof(buf)), 200);
+	CHECK_EQ(extract_json_u32(buf, "steps"), 60u);
+	CHECK_EQ(extract_json_u32(buf, "tick"), t0 + 69u);
+
+	char body_zero[160];
+	snprintf(body_zero, sizeof(body_zero), "{\"accessCode\":\"%s\",\"steps\":0}", access_code);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_step, NULL, body_zero, 0, buf, sizeof(buf)), 200);
+	CHECK_EQ(extract_json_u32(buf, "steps"), 1u);
+	CHECK_EQ(extract_json_u32(buf, "tick"), t0 + 70u);
+
+	// 5) GET /datamodel on private room succeeds with valid accessCode and with authenticated owner.
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_dm, good_q, NULL, 0, buf, sizeof(buf)), 200);
+	char expect_rid[96];
+	snprintf(expect_rid, sizeof(expect_rid), "\"roomId\":\"%s\"", priv_id);
+	CHECK(strstr(buf, expect_rid) != NULL, "expected %s in datamodel: %s", expect_rid, buf);
+	CHECK(strstr(buf, "\"services\":[") != NULL, "expected services in datamodel: %s", buf);
+	CHECK(strstr(buf, "\"players\":[") != NULL, "expected players in datamodel: %s", buf);
+	CHECK(strstr(buf, "\"dynParts\":[") != NULL, "expected dynParts in datamodel: %s", buf);
+	CHECK_EQ(extract_json_u32(buf, "tick"), t0 + 70u);
+
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_dm, NULL, NULL, 1, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, expect_rid) != NULL, "expected %s for owner datamodel: %s", expect_rid, buf);
+
+	// 6) GET /datamodel on public room succeeds without accessCode or auth.
+	CHECK_EQ(http_studio_req(mod, st, "GET", pub_dm, NULL, NULL, 0, buf, sizeof(buf)), 200);
+	snprintf(expect_rid, sizeof(expect_rid), "\"roomId\":\"%s\"", pub_id);
+	CHECK(strstr(buf, expect_rid) != NULL, "expected %s in public datamodel: %s", expect_rid, buf);
+	CHECK(strstr(buf, "\"services\":[") != NULL, "expected services in public datamodel: %s", buf);
+	CHECK(strstr(buf, "\"players\":[") != NULL, "expected players in public datamodel: %s", buf);
+
+	// 7) Resuming the room rejects step with 409 again.
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_resume, good_q, NULL, 0, NULL, 0), 200);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_step, good_q, "{}", 0, NULL, 0), 409);
+
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	printf("ok studio_step_and_datamodel (step 1/5/3/clamp-60/clamp-1/409, datamodel public+private)\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	char base_dir[256];
 	char places_dir[320];
@@ -1658,6 +1796,7 @@ int main(void) {
 	test_tool_parent_dd_filter();
 	test_protected_string_case47_and_dict(base_dir);
 	test_studio_private_access_and_console_clear(base_dir);
+	test_studio_step_and_datamodel(base_dir);
 
 	// Cleanup temporary fixture directory.
 	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);
