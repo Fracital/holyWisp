@@ -11,7 +11,206 @@
 //   Add button: button.st-exp-add-btn[data-exp-add]
 //   Properties: #st-properties-body
 
-import { getNextGenClassIcon } from './studio-nextgen-icons';
+import { getNextGenClassIcon } from './studio-nextgen-icons.ts';
+
+// Official Roblox Studio 0.751 ExplorerImageIndex values from ReflectionMetadata.xml (308 classes).
+export const REFLECTION_EXPLORER_IMAGE_INDEX: Readonly<Record<string, number>> = {
+  Accessory: 32, AccessoryDescription: 104, Accoutrement: 32, Actor: 113, AdGui: 145,
+  AdPlacement: 0, AdPortal: 146, AlignOrientation: 100, AlignPosition: 99, AngularVelocity: 103,
+  Animation: 60, AnimationController: 60, AnimationPlayer: 60, AnimationTrack: 60, Animator: 60,
+  ArcHandles: 56, Atmosphere: 28, Attachment: 81, AudioAnalyzer: 11, AudioChannelMixer: 11,
+  AudioChannelSplitter: 11, AudioChorus: 11, AudioCompressor: 11, AudioDeviceInput: 11,
+  AudioDeviceOutput: 11, AudioDistortion: 11, AudioEcho: 11, AudioEmitter: 11, AudioEqualizer: 11,
+  AudioFader: 11, AudioFDNReverb: 11, AudioFilter: 11, AudioFlanger: 11, AudioGate: 11,
+  AudioLimiter: 11, AudioListener: 11, AudioPitchShifter: 11, AudioPlayer: 11, AudioRecorder: 11,
+  AudioReverb: 11, AudioSpeechToText: 11, AudioStreamReader: 11, AudioStreamWriter: 11,
+  AudioTextToSpeech: 11, AudioTremolo: 11, AudioWindSynthesizer: 11, AuroraScript: 76,
+  Backpack: 20, BallSocketConstraint: 86, Beam: 96, BillboardGui: 64, BindableEvent: 67,
+  BindableFunction: 66, BlockMesh: 8, BloomEffect: 83, BlurEffect: 83, BodyAngularVelocity: 14,
+  BodyForce: 14, BodyGyro: 14, BodyPartDescription: 104, BodyPosition: 14, BodyThrust: 14,
+  BodyVelocity: 14, Bone: 114, BoolValue: 4, BoxHandleAdornment: 111, BrickColorValue: 4,
+  Camera: 5, CanvasGroup: 48, CFrameValue: 4, ChannelTabsConfiguration: 141, CharacterMesh: 60,
+  Chat: 33, ChatInputBarConfiguration: 142, ChatService: 33, ChatWindowConfiguration: 141,
+  ChorusSoundEffect: 84, ClickDetector: 41, Clouds: 28, Color3Value: 4, ColorCorrectionEffect: 83,
+  ColorGradingEffect: 83, CompressorSoundEffect: 84, ConeHandleAdornment: 110, Configuration: 58,
+  Constraint: 86, CoreGui: 46, CorePackages: 20, CornerWedgePart: 1, CustomEvent: 4,
+  CustomEventReceiver: 4, CylinderHandleAdornment: 109, CylinderMesh: 8, CylindricalConstraint: 95,
+  Debris: 30, Decal: 7, DepthOfFieldEffect: 83, Dialog: 62, DialogChoice: 63,
+  DistortionSoundEffect: 84, DoubleConstrainedValue: 4, DragDetector: 41, EchoSoundEffect: 84,
+  EqualizerSoundEffect: 84, Explosion: 36, FaceControls: 129, Fire: 61, Flag: 38, FlagStand: 39,
+  FlangeSoundEffect: 84, FloorWire: 4, Folder: 77, FollowRotationBoneBehavior: 53,
+  FollowTwistBoneBehavior: 53, ForceField: 37, Frame: 48, GeneratedFolder: 77, GuiButton: 52,
+  GuiMain: 47, Handles: 53, HandRigDescription: 53, Hat: 45, Highlight: 133, HingeConstraint: 87,
+  Hint: 33, HopperBin: 22, Humanoid: 9, HumanoidDescription: 104, HumanoidRigDescription: 53,
+  IKControl: 53, ImageButton: 52, ImageHandleAdornment: 108, ImageLabel: 49,
+  IntConstrainedValue: 4, IntValue: 4, JointInstance: 34, Keyframe: 60, KeyframeMarker: 60,
+  Light: 13, Lighting: 13, LinearVelocity: 132, LineForce: 101, LineHandleAdornment: 107,
+  LocalizationService: 92, LocalizationTable: 97, LocalScript: 18, MakeupDescription: 104,
+  MarketplaceService: 46, MaterialService: 131, MaterialVariant: 130, MeshPart: 73, Message: 33,
+  Model: 2, ModuleScript: 76, Motor6D: 106, NegateOperation: 72, NetworkClient: 16,
+  NetworkReplicator: 29, NetworkServer: 15, NoCollisionConstraint: 105, NumberPose: 60,
+  NumberValue: 4, ObjectValue: 4, PackageLink: 98, Pants: 44, ParallelRampPart: 1, Part: 1,
+  ParticleEmitter: 80, ParticleEmitter2D: 80, PartPairLasso: 57, PathfindingLink: 137,
+  PathfindingModifier: 128, PitchShiftSoundEffect: 84, Plane: 134, PlaneConstraint: 134,
+  Platform: 35, PlatformLibraries: 46, Player: 12, PlayerGui: 46, Players: 21, PlayerScripts: 78,
+  Plugin: 86, PluginDebugService: 46, PluginGuiService: 46, PointLight: 13, Pose: 60, PoseBase: 60,
+  Preloaded: 70, PrismaticConstraint: 88, PrismPart: 1, ProximityPrompt: 124,
+  PyramidHandleAdornment: 0, PyramidPart: 1, RayValue: 4, RemoteEvent: 75, RemoteFunction: 74,
+  RenderingTest: 5, ReplicatedFirst: 70, ReplicatedStorage: 70, ReverbSoundEffect: 84,
+  RightAngleRampPart: 1, RigidConstraint: 135, RobloxPluginGuiService: 46, RocketPropulsion: 14,
+  RodConstraint: 90, RopeConstraint: 89, ScreenGui: 47, Script: 6, ScrollingFrame: 48, Seat: 35,
+  SelectionBox: 54, SelectionPartLasso: 57, SelectionPointLasso: 57, SelectionSphere: 54,
+  ServerScriptService: 71, ServerStorage: 69, SessionStorage: 77, Shirt: 43, ShirtGraphic: 40,
+  SkateboardPlatform: 35, Sky: 28, SlidingBallConstraint: 88, Smoke: 59, Snap: 34, Sound: 11,
+  SoundGroup: 85, SoundService: 31, Sparkles: 42, SpawnLocation: 25, SpecialMesh: 8,
+  SphereHandleAdornment: 112, SpotLight: 13, SpringConstraint: 91, StandalonePluginScripts: 78,
+  StarterCharacterScripts: 78, StarterGear: 20, StarterGui: 46, StarterPack: 20, StarterPlayer: 79,
+  StarterPlayerScripts: 78, Status: 2, StringValue: 4, SunRaysEffect: 83, SurfaceAppearance: 10,
+  SurfaceGui: 64, SurfaceGuiBase: 64, SurfaceLight: 13, SurfaceSelection: 55, Team: 24, Teams: 23,
+  Terrain: 65, TerrainDetail: 144, TerrainRegion: 65, TestService: 68, TextBox: 51, TextButton: 51,
+  TextChannel: 140, TextChatCommand: 138, TextChatService: 143, TextDocument: 6, TextLabel: 50,
+  TextSource: 139, Texture: 10, Tool: 17, Torque: 103, TorsionSpringConstraint: 125,
+  TouchTransmitter: 37, Trail: 93, TremoloSoundEffect: 84, TrussPart: 1,
+  UIAspectRatioConstraint: 26, UIBlur: 26, UICorner: 26, UIDragDetector: 41, UIFlexItem: 26,
+  UIGradient: 26, UIGridLayout: 26, UIListLayout: 26, UIPadding: 26, UIPageLayout: 26, UIScale: 26,
+  UIShadow: 26, UISizeConstraint: 26, UIStroke: 26, UITableLayout: 26, UITextSizeConstraint: 26,
+  UnionOperation: 73, UniversalConstraint: 123, UnreliableRemoteEvent: 75, ValueBase: 4,
+  Vector3Value: 4, VectorForce: 102, VehicleSeat: 35, VideoDisplay: 11, VideoFrame: 120,
+  VideoPlayer: 11, ViewportFrame: 52, VoiceChatService: 136, WedgePart: 1, Weld: 34,
+  WeldConstraint: 94, Wire: 11, WireframeHandleAdornment: 113, Workspace: 19, WorldModel: 19,
+  WrapDeformer: 127, WrapLayer: 126, WrapTarget: 127,
+};
+
+// Official Roblox Studio 0.751 ExplorerOrder values from ReflectionMetadata.xml (363 classes).
+export const REFLECTION_EXPLORER_ORDER: Readonly<Record<string, number>> = {
+  Accessory: 30, AccessoryDescription: 22, Accoutrement: 20, Actor: 10, AdGui: 200,
+  AdPlacement: 200, AdPortal: 200, AirController: 20, AlignOrientation: 30, AlignPosition: 30,
+  AngularVelocity: 30, Animation: 220, AnimationConstraint: 30, AnimationController: 220,
+  AnimationPlayer: 220, AnimationTrack: 220, Animator: 220, ArcHandles: 200, Atmosphere: 5,
+  AtmosphereSensor: 20, Attachment: 30, AudioAnalyzer: 10, AudioChannelMixer: 10,
+  AudioChannelSplitter: 10, AudioChorus: 10, AudioCompressor: 10, AudioDeviceInput: 10,
+  AudioDeviceOutput: 10, AudioDistortion: 10, AudioEcho: 10, AudioEmitter: 10, AudioEqualizer: 10,
+  AudioFader: 10, AudioFDNReverb: 10, AudioFilter: 10, AudioFlanger: 10, AudioGate: 10,
+  AudioLimiter: 10, AudioListener: 10, AudioPitchShifter: 10, AudioPlayer: 10, AudioRecorder: 10,
+  AudioReverb: 10, AudioSpeechToText: 10, AudioStreamReader: 10, AudioStreamWriter: 10,
+  AudioTextToSpeech: 10, AudioTremolo: 10, AudioWindSynthesizer: 10, AuroraScript: 50,
+  AvatarAccessoryRules: 20, AvatarAnimationRules: 20, AvatarBodyRules: 20, AvatarClothingRules: 20,
+  AvatarCollisionRules: 20, AvatarRules: 20, Backpack: 30, BackpackItem: 20,
+  BallSocketConstraint: 30, BasePart: 3, Beam: 30, BillboardGui: 140, BindableEvent: 50,
+  BindableFunction: 40, BlockMesh: 30, BloomEffect: 20, BlurEffect: 20, BodyAngularVelocity: 140,
+  BodyColors: 20, BodyForce: 140, BodyGyro: 140, BodyPartDescription: 22, BodyPosition: 140,
+  BodyThrust: 140, BodyVelocity: 140, Bone: 30, BoolValue: 30, BoxHandleAdornment: 205,
+  BrickColorValue: 30, BubbleChatConfiguration: 13, BuoyancySensor: 20, Camera: 5,
+  CanvasGroup: 200, CFrameValue: 30, ChannelTabsConfiguration: 12, CharacterMesh: 220, Chat: 510,
+  ChatInputBarConfiguration: 11, ChatService: 510, ChatWindowConfiguration: 10,
+  ChorusSoundEffect: 20, ClickDetector: 30, ClimbController: 20, Clothing: 20, Clouds: 5,
+  Color3Value: 30, ColorCorrectionEffect: 20, ColorGradingEffect: 20, CompressorSoundEffect: 20,
+  ConeHandleAdornment: 205, Configuration: 220, Constraint: 30, ControllerManager: 20,
+  ControllerPartSensor: 20, ControlState: 31, CoreGui: 30, CorePackages: 30, CornerWedgePart: 120,
+  CustomEvent: 30, CustomEventReceiver: 30, CylinderHandleAdornment: 205, CylinderMesh: 30,
+  CylindricalConstraint: 30, DebugSettings: 20, Decal: 40, DepthOfFieldEffect: 20, Dialog: 220,
+  DialogChoice: 220, DistortionSoundEffect: 20, DoubleConstrainedValue: 30, DragDetector: 30,
+  EchoSoundEffect: 20, EqualizerSoundEffect: 20, Explosion: 30, FaceControls: 105, Feature: 20,
+  Fire: 30, Flag: 30, FlagStand: 30, FlangeSoundEffect: 20, FloorWire: 30, FluidForceSensor: 20,
+  Folder: 10, FollowRotationBoneBehavior: 220, FollowTwistBoneBehavior: 220, ForceField: 30,
+  Frame: 150, FunctionalTest: 10, GameSettings: 20, GeneratedFolder: 10, GlobalDataStore: -1,
+  GlobalSettings: 20, GroundController: 20, GuiButton: 160, GuiMain: 140, Handles: 190,
+  HandRigDescription: 222, HapticEffect: 100, Hat: 30, Highlight: 20, HingeConstraint: 30,
+  Hint: 110, Hole: 20, Hopper: 20, HopperBin: 240, Humanoid: 30, HumanoidDescription: 22,
+  HumanoidRigDescription: 220, IKControl: 220, ImageButton: 160, ImageHandleAdornment: 205,
+  ImageLabel: 180, InputAction: 31, InputActionLabel: 185, InputBinding: 31, InputContext: 31,
+  IntConstrainedValue: 30, IntValue: 30, Item: 20, JointInstance: 200, Keyframe: 220,
+  KeyframeMarker: 220, Light: 30, Lighting: 30, LinearVelocity: 30, LineForce: 30,
+  LineHandleAdornment: 205, LocalizationService: 530, LocalizationTable: 30, LocalScript: 40,
+  MakeupDescription: 22, MaterialService: 30, MaterialVariant: 41, MeshPart: 105, Message: 110,
+  Model: 100, ModuleScript: 50, Motor: 20, Motor6D: 200, NegateOperation: 104, NetworkClient: 30,
+  NetworkReplicator: 30, NetworkServer: 30, NetworkSettings: 20, NoCollisionConstraint: 30,
+  NumberPose: 220, NumberValue: 30, ObjectValue: 30, OrderedDataStore: -1, PackageLink: 1,
+  Pants: 20, ParallelRampPart: 120, Part: 110, ParticleEmitter: 30, ParticleEmitter2D: 30,
+  PartPairLasso: 220, Path2D: 31, PathfindingLink: 210, PathfindingModifier: 210,
+  PhysicsActivitySensor: 20, PitchShiftSoundEffect: 20, Plane: 30, PlaneConstraint: 30,
+  Platform: 30, PlatformLibraries: 30, Player: 10, PlayerGui: 130, PlayerRole: 17, Players: 20,
+  PlayerScripts: 130, Plugin: 30, PluginCapabilities: 30, PluginDebugService: 30,
+  PluginGuiService: 30, PointLight: 30, Pose: 220, PoseBase: 220, Preloaded: 30,
+  PrismaticConstraint: 30, PrismPart: 120, ProceduralModel: 100, ProximityPrompt: 30,
+  PyramidHandleAdornment: 205, PyramidPart: 120, RayValue: 30, RemoteEvent: 50, RemoteFunction: 40,
+  RenderingTest: 40, RenderSettings: 20, ReplicatedFirst: 30, ReplicatedStorage: 30,
+  ReverbSoundEffect: 20, RightAngleRampPart: 120, RigidConstraint: 30, RobloxPluginGuiService: 30,
+  RocketPropulsion: 140, RodConstraint: 30, RopeConstraint: 30, ScreenGui: 140, Script: 30,
+  ScrollingFrame: 150, Seat: 30, SelectionBox: 210, SelectionPartLasso: 220,
+  SelectionPointLasso: 220, SelectionSphere: 210, ServerScriptService: 30, ServerStorage: 30,
+  SessionStorage: 1000, Shirt: 20, ShirtGraphic: 20, SkateboardPlatform: 30, Skin: 20, Sky: 5,
+  SlidingBallConstraint: 30, Smoke: 30, Snap: 200, Sound: 10, SoundGroup: 20, SoundService: 500,
+  Sparkles: 30, SpawnLocation: 30, SpecialMesh: 30, SphereHandleAdornment: 205, SpotLight: 30,
+  SpringConstraint: 30, StandalonePluginScripts: 130, StarterCharacterScripts: 130,
+  StarterGear: 30, StarterGui: 30, StarterPack: 30, StarterPlayer: 30, StarterPlayerScripts: 130,
+  Status: 100, StockSound: -1, StringValue: 30, StyleBase: 200, StyleDerive: 200, StyleLink: 200,
+  StyleQuery: 200, StyleRule: 200, StyleSheet: 200, SunRaysEffect: 20, SurfaceAppearance: 40,
+  SurfaceGui: 140, SurfaceGuiBase: 140, SurfaceLight: 30, SurfaceSelection: 210,
+  SwimController: 20, Team: 10, Teams: 140, Terrain: 5, TerrainDetail: 42, TerrainRegion: 20,
+  TestService: 1000, TextBox: 170, TextButton: 170, TextChannel: 14, TextChannelWindow: 16,
+  TextChatCommand: 15, TextChatService: 511, TextDocument: 55, TextLabel: 190, TextSource: 10,
+  Texture: 40, Tool: 30, Torque: 30, TorsionSpringConstraint: 30, TouchTransmitter: 30, Trail: 30,
+  TremoloSoundEffect: 20, TrussPart: 120, UIAspectRatioConstraint: 30, UIBlur: 30, UICorner: 30,
+  UIDragDetector: 30, UIFlexItem: 130, UIGradient: 30, UIGridLayout: 30, UIListLayout: 30,
+  UIPadding: 30, UIPageLayout: 30, UIScale: 30, UIShadow: 30, UISizeConstraint: 30, UIStroke: 30,
+  UITableLayout: 30, UITextSizeConstraint: 30, UnionOperation: 105, UniversalConstraint: 30,
+  UnreliableRemoteEvent: 51, ValueBase: 30, Vector3Value: 30, VectorForce: 30, VehicleSeat: 30,
+  VideoDisplay: 10, VideoFrame: 18, VideoPlayer: 10, ViewportCamera: 5, ViewportFrame: 30,
+  VoiceChatService: 520, VRService: 1000, WedgePart: 120, Weld: 200, WeldConstraint: 30, Wire: 10,
+  WireframeHandleAdornment: 205, Workspace: 5, WorldModel: 22, WrapDeformer: 32, WrapLayer: 32,
+  WrapTarget: 32, WrapTextureTransfer: 33,
+};
+
+// Canonical top-level Explorer service order sorted by (ExplorerOrder, Name).
+export const EXPLORER_SERVICE_ORDER: readonly string[] = [
+  'Workspace',
+  'Players',
+  'Lighting',
+  'MaterialService',
+  'ReplicatedFirst',
+  'ReplicatedStorage',
+  'ServerScriptService',
+  'ServerStorage',
+  'StarterGui',
+  'StarterPack',
+  'StarterPlayer',
+  'Teams',
+  'SoundService',
+  'Chat',
+  'TextChatService',
+  'VoiceChatService',
+  'LocalizationService',
+  'TestService',
+  'VRService',
+];
+
+export function getExplorerImageIndex(className: string): number {
+  const idx = REFLECTION_EXPLORER_IMAGE_INDEX[className];
+  return idx !== undefined ? idx : 0;
+}
+
+export function getExplorerOrder(className: string): number {
+  const order = REFLECTION_EXPLORER_ORDER[className];
+  return order !== undefined ? order : 1000;
+}
+
+export function compareExplorerNodes(
+  a: Pick<ExplorerNodeData, 'className' | 'name'>,
+  b: Pick<ExplorerNodeData, 'className' | 'name'>,
+): number {
+  const orderDiff = getExplorerOrder(a.className) - getExplorerOrder(b.className);
+  if (orderDiff !== 0) return orderDiff;
+  const nameDiff = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  if (nameDiff !== 0) return nameDiff;
+  return a.className.localeCompare(b.className);
+}
+
+export function sortExplorerChildren<T extends Pick<ExplorerNodeData, 'className' | 'name'>>(
+  children: readonly T[],
+): T[] {
+  return children.slice().sort(compareExplorerNodes);
+}
 
 export const EXPLORER_TREE_SELECTOR = '#st-explorer-tree';
 export const EXPLORER_ROW_CLASS = 'st-exp-row';
@@ -317,6 +516,8 @@ function createRowElement(
   row.style.paddingLeft = `${spec.depth * EXPLORER_INDENT_PX + EXPLORER_BASE_PAD_PX}px`;
   row.style.height = `${EXPLORER_ROW_HEIGHT_PX}px`;
   row.dataset.depth = String(spec.depth);
+  row.dataset.explorerOrder = String(getExplorerOrder(spec.className));
+  row.dataset.explorerImageIndex = String(getExplorerImageIndex(spec.className));
   row.style.setProperty('--exp-depth', String(spec.depth));
 
   if (spec.kind === 'exp') {
@@ -465,6 +666,11 @@ function patchRowElement(
         twisty.innerHTML = '';
       }
     }
+  }
+
+  if (prev.className !== next.className) {
+    el.dataset.explorerOrder = String(getExplorerOrder(next.className));
+    el.dataset.explorerImageIndex = String(getExplorerImageIndex(next.className));
   }
 
   // Patch class icon if className, icon, or fallback theme changed

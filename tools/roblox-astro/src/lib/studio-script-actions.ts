@@ -23,6 +23,15 @@ export interface CommentToggleResult {
   selEnd: number;
 }
 
+export type TextEditResult = CommentToggleResult;
+
+export interface IndentSelectionOptions {
+  /** Explicit indentation unit (for example '\t' or '    '). Auto-detected when omitted. */
+  indentUnit?: string;
+  /** Number of spaces per indent stop when indentUnit is omitted or outdenting spaces (default 4). */
+  tabSize?: number;
+}
+
 export interface GoToLineResult {
   line: number;
   startOffset: number;
@@ -845,4 +854,263 @@ export function findLuauFoldRanges(source: string): FoldRange[] {
 
   ranges.sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
   return ranges;
+}
+
+interface LineBlockSpan {
+  a: number;
+  b: number;
+  blockStart: number;
+  blockEnd: number;
+  startLine: number;
+  endLine: number;
+  trailingNewline: boolean;
+}
+
+function resolveLineBlockSpan(source: string, selStart: number, selEnd: number): LineBlockSpan {
+  const len = source.length;
+  const rawA = clampOffset(selStart, len);
+  const rawB = clampOffset(selEnd, len);
+  const a = Math.min(rawA, rawB);
+  const b = Math.max(rawA, rawB);
+
+  const blockStart = a === 0 ? 0 : source.lastIndexOf('\n', a - 1) + 1;
+  const trailingNewline = b > a && source[b - 1] === '\n';
+  const endProbe = trailingNewline ? b - 1 : b;
+  const nextNl = source.indexOf('\n', endProbe);
+  const blockEnd = nextNl === -1 ? len : nextNl;
+
+  let startLine = 0;
+  for (let i = 0; i < blockStart; i++) {
+    if (source[i] === '\n') startLine++;
+  }
+  let endLine = startLine;
+  for (let i = blockStart; i < blockEnd; i++) {
+    if (source[i] === '\n') endLine++;
+  }
+
+  return { a, b, blockStart, blockEnd, startLine, endLine, trailingNewline };
+}
+
+function resolveIndentUnit(source: string, options?: IndentSelectionOptions): string {
+  if (options?.indentUnit && options.indentUnit.length > 0) {
+    return options.indentUnit;
+  }
+  if (options?.tabSize !== undefined && Number.isFinite(options.tabSize)) {
+    return ' '.repeat(Math.max(1, Math.trunc(options.tabSize)));
+  }
+  return detectIndentUnit(source.split('\n'));
+}
+
+function resolveOutdentWidth(options?: IndentSelectionOptions): number {
+  if (options?.tabSize !== undefined && Number.isFinite(options.tabSize)) {
+    return Math.max(1, Math.trunc(options.tabSize));
+  }
+  if (options?.indentUnit && options.indentUnit.length > 0 && !options.indentUnit.startsWith('\t')) {
+    return options.indentUnit.length;
+  }
+  return 4;
+}
+
+/**
+ * Indents a Luau selection or inserts an indent unit at a collapsed caret.
+ * Auto-detects tabs vs 4 spaces unless `options.indentUnit` or `options.tabSize`
+ * is specified. Preserves exact caret/selection bounds across single-line and
+ * multi-line edits while leaving blank lines in multi-line blocks empty.
+ */
+export function indentLuauSelection(
+  source: string,
+  selStart: number,
+  selEnd: number,
+  options?: IndentSelectionOptions,
+): TextEditResult {
+  const unit = resolveIndentUnit(source, options);
+  const span = resolveLineBlockSpan(source, selStart, selEnd);
+
+  if (span.a === span.b) {
+    const text = source.slice(0, span.a) + unit + source.slice(span.a);
+    const caret = span.a + unit.length;
+    return { text, selStart: caret, selEnd: caret };
+  }
+
+  const block = source.slice(span.blockStart, span.blockEnd);
+  const lines = block.split('\n');
+  const multiLine = lines.length > 1;
+  let addedFirst = 0;
+  let totalAdded = 0;
+
+  const updated = lines.map((line, idx) => {
+    if (multiLine && line.length === 0) return line;
+    if (idx === 0) addedFirst = unit.length;
+    totalAdded += unit.length;
+    return unit + line;
+  });
+
+  const newBlock = updated.join('\n');
+  const text = source.slice(0, span.blockStart) + newBlock + source.slice(span.blockEnd);
+  const nextStart = span.a > span.blockStart ? span.a + addedFirst : span.a;
+  const nextEnd = span.b + totalAdded;
+  return {
+    text,
+    selStart: clampOffset(nextStart, text.length),
+    selEnd: clampOffset(nextEnd, text.length),
+  };
+}
+
+/**
+ * Outdents the current line (when caret is collapsed) or every line spanned by
+ * `[selStart, selEnd]`. Removes one leading tab or up to `tabSize` leading
+ * spaces per line and preserves caret/selection offsets cleanly.
+ */
+export function outdentLuauSelection(
+  source: string,
+  selStart: number,
+  selEnd: number,
+  options?: IndentSelectionOptions,
+): TextEditResult {
+  const maxSpaces = resolveOutdentWidth(options);
+  const span = resolveLineBlockSpan(source, selStart, selEnd);
+  const block = source.slice(span.blockStart, span.blockEnd);
+  const lines = block.split('\n');
+
+  const removedPerLine: number[] = [];
+  let totalRemoved = 0;
+
+  const updated = lines.map((line) => {
+    let removeCount = 0;
+    if (line.startsWith('\t')) {
+      removeCount = 1;
+    } else {
+      while (removeCount < maxSpaces && removeCount < line.length && line[removeCount] === ' ') {
+        removeCount++;
+      }
+    }
+    removedPerLine.push(removeCount);
+    totalRemoved += removeCount;
+    return removeCount > 0 ? line.slice(removeCount) : line;
+  });
+
+  if (totalRemoved === 0) {
+    return { text: source, selStart: span.a, selEnd: span.b };
+  }
+
+  const newBlock = updated.join('\n');
+  const text = source.slice(0, span.blockStart) + newBlock + source.slice(span.blockEnd);
+
+  const removedFirst = removedPerLine[0] || 0;
+  const nextStart =
+    span.a <= span.blockStart + removedFirst ? span.blockStart : span.a - removedFirst;
+
+  if (span.a === span.b) {
+    const caret = clampOffset(nextStart, text.length);
+    return { text, selStart: caret, selEnd: caret };
+  }
+
+  let nextEnd: number;
+  if (span.trailingNewline) {
+    nextEnd = span.b - totalRemoved;
+  } else {
+    let lastLineStart = span.blockStart;
+    for (let i = 0; i < lines.length - 1; i++) {
+      lastLineStart += lines[i].length + 1;
+    }
+    const removedLast = removedPerLine[lines.length - 1] || 0;
+    const removedBeforeLast = totalRemoved - removedLast;
+    const bInLast = Math.max(0, span.b - lastLineStart);
+    const nextBInLast = bInLast <= removedLast ? 0 : bInLast - removedLast;
+    nextEnd = lastLineStart - removedBeforeLast + nextBInLast;
+  }
+
+  return {
+    text,
+    selStart: clampOffset(nextStart, text.length),
+    selEnd: clampOffset(Math.max(nextStart, nextEnd), text.length),
+  };
+}
+
+/**
+ * Moves the current line (or all lines spanned by `[selStart, selEnd]`) up or
+ * down by one line, preserving caret/selection offsets relative to the moved text.
+ */
+export function moveLuauLines(
+  source: string,
+  selStart: number,
+  selEnd: number,
+  direction: 'up' | 'down',
+): TextEditResult {
+  const span = resolveLineBlockSpan(source, selStart, selEnd);
+  const lines = source.split('\n');
+
+  if (direction === 'up') {
+    if (span.startLine === 0) {
+      return { text: source, selStart: span.a, selEnd: span.b };
+    }
+    const prevLine = lines[span.startLine - 1];
+    const moving = lines.slice(span.startLine, span.endLine + 1);
+    const nextLines = [
+      ...lines.slice(0, span.startLine - 1),
+      ...moving,
+      prevLine,
+      ...lines.slice(span.endLine + 1),
+    ];
+    const text = nextLines.join('\n');
+    const delta = -(prevLine.length + 1);
+    return {
+      text,
+      selStart: clampOffset(span.a + delta, text.length),
+      selEnd: clampOffset(span.b + delta, text.length),
+    };
+  }
+
+  if (span.endLine >= lines.length - 1) {
+    return { text: source, selStart: span.a, selEnd: span.b };
+  }
+  const nextLine = lines[span.endLine + 1];
+  const moving = lines.slice(span.startLine, span.endLine + 1);
+  const nextLines = [
+    ...lines.slice(0, span.startLine),
+    nextLine,
+    ...moving,
+    ...lines.slice(span.endLine + 2),
+  ];
+  const text = nextLines.join('\n');
+  const delta = nextLine.length + 1;
+  return {
+    text,
+    selStart: clampOffset(span.a + delta, text.length),
+    selEnd: clampOffset(span.b + delta, text.length),
+  };
+}
+
+/**
+ * Duplicates the current line (or all lines spanned by `[selStart, selEnd]`)
+ * below (`direction = 'down'`, default) or above (`direction = 'up'`), keeping
+ * the caret/selection on the duplicated copy.
+ */
+export function duplicateLuauLines(
+  source: string,
+  selStart: number,
+  selEnd: number,
+  direction: 'down' | 'up' = 'down',
+): TextEditResult {
+  const span = resolveLineBlockSpan(source, selStart, selEnd);
+  const block = source.slice(span.blockStart, span.blockEnd);
+
+  if (direction === 'up') {
+    const text =
+      source.slice(0, span.blockStart) + block + '\n' + source.slice(span.blockStart);
+    return {
+      text,
+      selStart: clampOffset(span.a, text.length),
+      selEnd: clampOffset(span.b, text.length),
+    };
+  }
+
+  const text =
+    source.slice(0, span.blockEnd) + '\n' + block + source.slice(span.blockEnd);
+  const delta = block.length + 1;
+  return {
+    text,
+    selStart: clampOffset(span.a + delta, text.length),
+    selEnd: clampOffset(span.b + delta, text.length),
+  };
 }
