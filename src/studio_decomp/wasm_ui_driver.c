@@ -1704,6 +1704,91 @@ static uint32_t ui_mark_selected_hierarchy(uint8_t *mark) {
 	return 1u;
 }
 
+static uint32_t ui_collect_selected_parts(uint32_t *out_ids, uint32_t cap) {
+	uint32_t count = 0u;
+	if (g_ui.selected_id_count > 0u && g_ui.selected_ids[0] == g_ui.selected_id) {
+		for (uint32_t s = 0u; s < g_ui.selected_id_count && count < cap; ++s) {
+			uint32_t sid = g_ui.selected_ids[s];
+			if (sid < ID_PART_BASE || !ui_find_part(sid)) continue;
+			uint32_t dup = 0u;
+			for (uint32_t k = 0u; k < count; ++k) {
+				if (out_ids[k] == sid) {
+					dup = 1u;
+					break;
+				}
+			}
+			if (!dup) {
+				out_ids[count++] = sid;
+			}
+		}
+	} else if (g_ui.selected_id >= ID_PART_BASE && count < cap && ui_find_part(g_ui.selected_id)) {
+		out_ids[count++] = g_ui.selected_id;
+	}
+	return count;
+}
+
+static uint32_t ui_has_selected_ancestor(uint32_t part_id, const uint32_t *sel_ids, uint32_t sel_count) {
+	RbxScenePart *cur = ui_find_part(part_id);
+	uint32_t guard = 0u;
+	while (cur && cur->parent_id >= ID_PART_BASE && guard < UI_MAX_PARTS) {
+		uint32_t pid = cur->parent_id;
+		for (uint32_t i = 0u; i < sel_count; ++i) {
+			if (sel_ids[i] == pid) {
+				return 1u;
+			}
+		}
+		cur = ui_find_part(pid);
+		guard++;
+	}
+	return 0u;
+}
+
+static uint32_t ui_paste_clipboard_into(uint32_t target_parent) {
+	if (g_ui.clipboard_count == 0u || g_ui.part_count >= UI_MAX_PARTS) {
+		return 0u;
+	}
+	uint32_t to_paste = g_ui.clipboard_count;
+	if (g_ui.part_count + to_paste > UI_MAX_PARTS) {
+		to_paste = UI_MAX_PARTS - g_ui.part_count;
+	}
+	if (to_paste == 0u) {
+		return 0u;
+	}
+	ui_push_undo();
+	static uint32_t new_ids[UI_MAX_PARTS];
+	static uint8_t is_root[UI_MAX_PARTS];
+	for (uint32_t i = 0u; i < to_paste; ++i) {
+		new_ids[i] = g_ui.next_part_id++;
+		is_root[i] = 1u;
+	}
+	for (uint32_t i = 0u; i < to_paste; ++i) {
+		RbxScenePart copy = g_clipboard_parts[i];
+		copy.id = new_ids[i];
+		uint32_t remapped_parent = target_parent;
+		for (uint32_t j = 0u; j < to_paste; ++j) {
+			if (g_clipboard_parts[j].id == g_clipboard_parts[i].parent_id) {
+				remapped_parent = new_ids[j];
+				is_root[i] = 0u;
+				break;
+			}
+		}
+		copy.parent_id = remapped_parent;
+		g_ui.parts[g_ui.part_count++] = copy;
+	}
+	g_ui.selected_id_count = 0u;
+	for (uint32_t i = 0u; i < to_paste; ++i) {
+		if (is_root[i] && g_ui.selected_id_count < UI_MAX_PARTS) {
+			g_ui.selected_ids[g_ui.selected_id_count++] = new_ids[i];
+		}
+	}
+	if (g_ui.selected_id_count == 0u) {
+		g_ui.selected_ids[g_ui.selected_id_count++] = new_ids[0];
+	}
+	g_ui.selected_id = g_ui.selected_ids[0];
+	ui_sync_counts();
+	return 1u;
+}
+
 static uint32_t ui_handle_verb(uint32_t id) {
 	switch (id) {
 	case 1u: { /* Copy selected part(s) and their descendants to clipboard */
@@ -1775,6 +1860,126 @@ static uint32_t ui_handle_verb(uint32_t id) {
 			p->b = k_part_palette[g_ui.color_cycle][2];
 			g_current_brick_color = (int32_t)(194u + g_ui.color_cycle);
 		}
+		return 1u;
+	}
+	case 5u: { /* Group selected parts into a new Model (1 undo snapshot) */
+		static uint32_t sel_ids[UI_MAX_PARTS];
+		static uint32_t top_ids[UI_MAX_PARTS];
+		uint32_t sel_count = ui_collect_selected_parts(sel_ids, UI_MAX_PARTS);
+		if (sel_count == 0u || g_ui.part_count >= UI_MAX_PARTS) {
+			return 0u;
+		}
+		uint32_t top_count = 0u;
+		for (uint32_t i = 0u; i < sel_count; ++i) {
+			if (!ui_has_selected_ancestor(sel_ids[i], sel_ids, sel_count)) {
+				top_ids[top_count++] = sel_ids[i];
+			}
+		}
+		if (top_count == 0u) {
+			return 0u;
+		}
+		RbxScenePart *first = ui_find_part(top_ids[0]);
+		uint32_t model_parent = (first && first->parent_id) ? first->parent_id : ID_WORKSPACE;
+		ui_push_undo();
+		uint32_t model_id =
+		    ui_add_node_full(model_parent, "Model", "Model", 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 163u, 162u, 165u,
+		                     0.0f, 1u, 1u, "");
+		if (!model_id) {
+			return 0u;
+		}
+		for (uint32_t i = 0u; i < top_count; ++i) {
+			RbxScenePart *p = ui_find_part(top_ids[i]);
+			if (p && p->id != model_id) {
+				p->parent_id = model_id;
+			}
+		}
+		ui_set_selected_single(model_id);
+		return 1u;
+	}
+	case 6u: { /* Ungroup selected Model/Folder containers (1 undo snapshot) */
+		static uint32_t sel_ids[UI_MAX_PARTS];
+		static uint8_t del_mark[UI_MAX_PARTS];
+		static uint32_t ungrouped_ids[UI_MAX_PARTS];
+		uint32_t sel_count = ui_collect_selected_parts(sel_ids, UI_MAX_PARTS);
+		if (sel_count == 0u) {
+			return 0u;
+		}
+		for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+			del_mark[i] = 0u;
+		}
+		uint32_t container_count = 0u;
+		uint32_t fallback_parent = ID_WORKSPACE;
+		for (uint32_t s = 0u; s < sel_count; ++s) {
+			for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+				if (g_ui.parts[i].id == sel_ids[s]) {
+					if (strcmp(g_ui.parts[i].class_name, "Model") == 0 ||
+					    strcmp(g_ui.parts[i].class_name, "Folder") == 0) {
+						if (container_count == 0u && g_ui.parts[i].parent_id > 0u) {
+							fallback_parent = g_ui.parts[i].parent_id;
+						}
+						del_mark[i] = 1u;
+						container_count++;
+					}
+					break;
+				}
+			}
+		}
+		if (container_count == 0u) {
+			return 0u;
+		}
+		ui_push_undo();
+		uint32_t ungrouped_count = 0u;
+		for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+			if (del_mark[i]) continue;
+			uint32_t cur_parent = g_ui.parts[i].parent_id;
+			uint32_t reparented = 0u;
+			uint32_t guard = 0u;
+			while (cur_parent >= ID_PART_BASE && guard < UI_MAX_PARTS) {
+				uint32_t parent_deleted = 0u;
+				uint32_t next_parent = ID_WORKSPACE;
+				for (uint32_t j = 0u; j < g_ui.part_count; ++j) {
+					if (g_ui.parts[j].id == cur_parent) {
+						if (del_mark[j]) {
+							parent_deleted = 1u;
+							next_parent = g_ui.parts[j].parent_id ? g_ui.parts[j].parent_id : ID_WORKSPACE;
+						}
+						break;
+					}
+				}
+				if (!parent_deleted) {
+					break;
+				}
+				cur_parent = next_parent;
+				reparented = 1u;
+				guard++;
+			}
+			if (reparented) {
+				g_ui.parts[i].parent_id = cur_parent;
+				if (ungrouped_count < UI_MAX_PARTS) {
+					ungrouped_ids[ungrouped_count++] = g_ui.parts[i].id;
+				}
+			}
+		}
+		uint32_t write_idx = 0u;
+		for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
+			if (!del_mark[i]) {
+				if (write_idx != i) {
+					g_ui.parts[write_idx] = g_ui.parts[i];
+				}
+				write_idx++;
+			}
+		}
+		g_ui.part_count = write_idx;
+		if (ungrouped_count > 0u) {
+			g_ui.selected_id_count = ungrouped_count;
+			for (uint32_t i = 0u; i < ungrouped_count; ++i) {
+				g_ui.selected_ids[i] = ungrouped_ids[i];
+			}
+			g_ui.selected_id = g_ui.selected_ids[0];
+		} else {
+			ui_set_selected_single(fallback_parent);
+		}
+		ui_sync_counts();
 		return 1u;
 	}
 	case 20u:
@@ -1892,9 +2097,6 @@ static uint32_t ui_handle_verb(uint32_t id) {
 	case 29u: /* Redo */
 		return ui_do_redo();
 	case 30u: { /* Paste clipboard parts into selected container (or ID_WORKSPACE) in 1 undo snapshot */
-		if (g_ui.clipboard_count == 0u || g_ui.part_count >= UI_MAX_PARTS) {
-			return 0u;
-		}
 		uint32_t target_parent = ID_WORKSPACE;
 		if (g_ui.selected_id > 0u && g_ui.selected_id < ID_PART_BASE) {
 			if (ui_find_service(g_ui.selected_id)) {
@@ -1906,45 +2108,106 @@ static uint32_t ui_handle_verb(uint32_t id) {
 				target_parent = sel->id;
 			}
 		}
-		uint32_t to_paste = g_ui.clipboard_count;
-		if (g_ui.part_count + to_paste > UI_MAX_PARTS) {
-			to_paste = UI_MAX_PARTS - g_ui.part_count;
+		return ui_paste_clipboard_into(target_parent);
+	}
+	case 31u: { /* Paste Into: clone clipboard directly into selected_id (service or part) */
+		uint32_t target_parent = ID_WORKSPACE;
+		if (g_ui.selected_id > 0u && g_ui.selected_id < ID_PART_BASE) {
+			if (ui_find_service(g_ui.selected_id)) {
+				target_parent = g_ui.selected_id;
+			}
+		} else if (g_ui.selected_id >= ID_PART_BASE) {
+			if (ui_find_part(g_ui.selected_id)) {
+				target_parent = g_ui.selected_id;
+			}
 		}
-		if (to_paste == 0u) {
+		return ui_paste_clipboard_into(target_parent);
+	}
+	case 33u: { /* Select Children: select all direct children of selected_id */
+		if (g_ui.selected_id == 0u) {
 			return 0u;
 		}
-		ui_push_undo();
-		static uint32_t new_ids[UI_MAX_PARTS];
-		static uint8_t is_root[UI_MAX_PARTS];
-		for (uint32_t i = 0u; i < to_paste; ++i) {
-			new_ids[i] = g_ui.next_part_id++;
-			is_root[i] = 1u;
-		}
-		for (uint32_t i = 0u; i < to_paste; ++i) {
-			RbxScenePart copy = g_clipboard_parts[i];
-			copy.id = new_ids[i];
-			uint32_t remapped_parent = target_parent;
-			for (uint32_t j = 0u; j < to_paste; ++j) {
-				if (g_clipboard_parts[j].id == g_clipboard_parts[i].parent_id) {
-					remapped_parent = new_ids[j];
-					is_root[i] = 0u;
-					break;
-				}
-			}
-			copy.parent_id = remapped_parent;
-			g_ui.parts[g_ui.part_count++] = copy;
-		}
-		g_ui.selected_id_count = 0u;
-		for (uint32_t i = 0u; i < to_paste; ++i) {
-			if (is_root[i] && g_ui.selected_id_count < UI_MAX_PARTS) {
-				g_ui.selected_ids[g_ui.selected_id_count++] = new_ids[i];
+		static uint32_t children[UI_MAX_PARTS];
+		uint32_t child_count = 0u;
+		for (uint32_t i = 0u; i < g_ui.part_count && child_count < UI_MAX_PARTS; ++i) {
+			if (g_ui.parts[i].parent_id == g_ui.selected_id) {
+				children[child_count++] = g_ui.parts[i].id;
 			}
 		}
-		if (g_ui.selected_id_count == 0u) {
-			g_ui.selected_ids[g_ui.selected_id_count++] = new_ids[0];
+		if (child_count == 0u) {
+			return 0u;
+		}
+		g_ui.selected_id_count = child_count;
+		for (uint32_t i = 0u; i < child_count; ++i) {
+			g_ui.selected_ids[i] = children[i];
 		}
 		g_ui.selected_id = g_ui.selected_ids[0];
-		ui_sync_counts();
+		return 1u;
+	}
+	case 34u: { /* Toggle Lock on all selected parts (1 undo snapshot) */
+		static uint32_t sel_ids[UI_MAX_PARTS];
+		uint32_t sel_count = ui_collect_selected_parts(sel_ids, UI_MAX_PARTS);
+		if (sel_count == 0u) {
+			return 0u;
+		}
+		uint8_t all_locked = 1u;
+		for (uint32_t i = 0u; i < sel_count; ++i) {
+			RbxScenePart *p = ui_find_part(sel_ids[i]);
+			if (p && !p->locked) {
+				all_locked = 0u;
+				break;
+			}
+		}
+		uint8_t next_locked = all_locked ? 0u : 1u;
+		ui_push_undo();
+		for (uint32_t i = 0u; i < sel_count; ++i) {
+			RbxScenePart *p = ui_find_part(sel_ids[i]);
+			if (p) {
+				p->locked = next_locked;
+			}
+		}
+		return 1u;
+	}
+	case 35u: { /* Toggle Anchor on all selected parts (1 undo snapshot) */
+		static uint32_t sel_ids[UI_MAX_PARTS];
+		uint32_t sel_count = ui_collect_selected_parts(sel_ids, UI_MAX_PARTS);
+		if (sel_count == 0u) {
+			return 0u;
+		}
+		uint8_t all_anchored = 1u;
+		for (uint32_t i = 0u; i < sel_count; ++i) {
+			RbxScenePart *p = ui_find_part(sel_ids[i]);
+			if (p && !p->anchored) {
+				all_anchored = 0u;
+				break;
+			}
+		}
+		uint8_t next_anchored = all_anchored ? 0u : 1u;
+		ui_push_undo();
+		for (uint32_t i = 0u; i < sel_count; ++i) {
+			RbxScenePart *p = ui_find_part(sel_ids[i]);
+			if (p) {
+				p->anchored = next_anchored;
+			}
+		}
+		return 1u;
+	}
+	case 36u: { /* Select All direct children of ID_WORKSPACE */
+		static uint32_t ws_ids[UI_MAX_PARTS];
+		uint32_t ws_count = 0u;
+		for (uint32_t i = 0u; i < g_ui.part_count && ws_count < UI_MAX_PARTS; ++i) {
+			if (g_ui.parts[i].parent_id == ID_WORKSPACE) {
+				ws_ids[ws_count++] = g_ui.parts[i].id;
+			}
+		}
+		if (ws_count == 0u) {
+			return 0u;
+		}
+		g_ui.selected_id_count = ws_count;
+		for (uint32_t i = 0u; i < ws_count; ++i) {
+			g_ui.selected_ids[i] = ws_ids[i];
+		}
+		g_ui.selected_id = g_ui.selected_ids[0];
 		return 1u;
 	}
 	default:

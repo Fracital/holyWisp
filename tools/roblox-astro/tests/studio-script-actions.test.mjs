@@ -808,3 +808,195 @@ test('studio_decomp.wasm: Game Settings (11 keys), customShortcuts, plugin perms
   assert.ok(!st.parts.some((p) => p.id === pastedFolderId));
   assert.ok(!st.parts.some((p) => p.id === pastedChild.id));
 });
+
+test('studio_decomp.wasm: Group (9,5), Ungroup (9,6), Paste Into (9,31), Select Children (9,33), Toggle Lock (9,34), Toggle Anchor (9,35), Select All (9,36)', async () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const wasmPath = path.resolve(here, '../../../src/studio_decomp/studio_decomp.wasm');
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const exp = instance.exports;
+  const mem = exp.memory;
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  const writeStr = (str) => {
+    const encoded = enc.encode(str);
+    const ptr = exp.rbx_wasm_alloc(encoded.length + 1);
+    const view = new Uint8Array(mem.buffer, ptr, encoded.length + 1);
+    view.set(encoded);
+    view[encoded.length] = 0;
+    return ptr;
+  };
+
+  const readState = () => {
+    const ptr = exp.rbx_studio_wasm_render_ui_json();
+    const buf = new Uint8Array(mem.buffer);
+    let end = ptr;
+    while (end < buf.length && buf[end] !== 0) end++;
+    return JSON.parse(dec.decode(buf.subarray(ptr, end)));
+  };
+
+  const ev = (kind, id = 0, arg = '') => {
+    exp.rbx_wasm_reset_arena();
+    return exp.rbx_studio_wasm_ui_event(kind, id, arg ? writeStr(arg) : 0);
+  };
+
+  exp.rbx_studio_wasm_init();
+  assert.equal(ev(5, 0), 1); // Baseplate
+
+  // Create two parts in Workspace and a child Decal under part1
+  assert.equal(ev(24, 1, 'Part'), 1);
+  const part1Id = readState().selectedId;
+  assert.equal(ev(24, 1, 'Part'), 1);
+  const part2Id = readState().selectedId;
+  assert.equal(ev(24, part1Id, 'Decal'), 1);
+  const decalId = readState().selectedId;
+
+  // 1. Group (9,5) + Undo: skips descendant whose ancestor is also selected
+  assert.equal(ev(10, 0, `${part1Id},${part2Id},${decalId}`), 1);
+  assert.equal(ev(9, 5), 1);
+  let st = readState();
+  const groupModelId = st.selectedId;
+  assert.deepEqual(st.selectedIds, [groupModelId]);
+  const groupModel = st.parts.find((p) => p.id === groupModelId);
+  assert.ok(groupModel);
+  assert.equal(groupModel.className, 'Model');
+  assert.equal(groupModel.parentId, 1);
+  assert.equal(st.parts.find((p) => p.id === part1Id)?.parentId, groupModelId);
+  assert.equal(st.parts.find((p) => p.id === part2Id)?.parentId, groupModelId);
+  assert.equal(st.parts.find((p) => p.id === decalId)?.parentId, part1Id);
+
+  // Undo restores original parents and removes the Model in 1 snapshot
+  assert.equal(ev(20, 0), 1);
+  st = readState();
+  assert.ok(!st.parts.some((p) => p.id === groupModelId));
+  assert.equal(st.parts.find((p) => p.id === part1Id)?.parentId, 1);
+  assert.equal(st.parts.find((p) => p.id === part2Id)?.parentId, 1);
+  assert.equal(st.parts.find((p) => p.id === decalId)?.parentId, part1Id);
+
+  // Re-group part1 + part2 into a Model, then test Ungroup (9,6) + Undo
+  assert.equal(ev(10, 0, `${part1Id},${part2Id}`), 1);
+  assert.equal(ev(9, 5), 1);
+  const model2Id = readState().selectedId;
+
+  // 2. Ungroup (9,6) + Undo
+  assert.equal(ev(10, model2Id), 1);
+  assert.equal(ev(9, 6), 1);
+  st = readState();
+  assert.ok(!st.parts.some((p) => p.id === model2Id));
+  assert.equal(st.parts.find((p) => p.id === part1Id)?.parentId, 1);
+  assert.equal(st.parts.find((p) => p.id === part2Id)?.parentId, 1);
+  assert.equal(st.selectedId, part1Id);
+  assert.deepEqual(st.selectedIds, [part1Id, part2Id]);
+
+  // Undo restores Model and reparents children back inside it in 1 snapshot
+  assert.equal(ev(20, 0), 1);
+  st = readState();
+  assert.ok(st.parts.some((p) => p.id === model2Id));
+  assert.equal(st.parts.find((p) => p.id === part1Id)?.parentId, model2Id);
+  assert.equal(st.parts.find((p) => p.id === part2Id)?.parentId, model2Id);
+
+  // Also verify Ungroup works on a Folder
+  assert.equal(ev(24, 1, 'Folder'), 1);
+  const folderId = readState().selectedId;
+  assert.equal(ev(24, folderId, 'Part'), 1);
+  const folderChildId = readState().selectedId;
+  assert.equal(ev(10, folderId), 1);
+  assert.equal(ev(9, 6), 1);
+  st = readState();
+  assert.ok(!st.parts.some((p) => p.id === folderId));
+  assert.equal(st.parts.find((p) => p.id === folderChildId)?.parentId, 1);
+  assert.deepEqual(st.selectedIds, [folderChildId]);
+
+  // 3. Select Children (9,33): selects only direct children of model2Id (not decalId grandchild)
+  assert.equal(ev(10, model2Id), 1);
+  assert.equal(ev(9, 33), 1);
+  st = readState();
+  assert.equal(st.selectedId, part1Id);
+  assert.deepEqual(st.selectedIds, [part1Id, part2Id]);
+
+  // 4. Paste Into (9,31): clones clipboard directly into a non-container Part AND into a service
+  assert.equal(ev(19, part1Id, 'locked=1'), 1);
+  assert.equal(ev(18, part1Id, 'Metal'), 1);
+  assert.equal(ev(10, model2Id), 1);
+  assert.equal(ev(9, 1), 1); // Copy model2Id + its children (part1Id, part2Id, decalId)
+
+  // Paste Into a non-container Part (folderChildId >= ID_PART_BASE)
+  assert.equal(ev(10, folderChildId), 1);
+  assert.equal(ev(9, 31), 1);
+  st = readState();
+  const pastedIntoPartRootId = st.selectedId;
+  assert.deepEqual(st.selectedIds, [pastedIntoPartRootId]);
+  const pastedIntoPartRoot = st.parts.find((p) => p.id === pastedIntoPartRootId);
+  assert.ok(pastedIntoPartRoot);
+  assert.equal(pastedIntoPartRoot.className, 'Model');
+  assert.equal(pastedIntoPartRoot.parentId, folderChildId);
+  const pastedKids = st.parts.filter((p) => p.parentId === pastedIntoPartRootId);
+  assert.equal(pastedKids.length, 2);
+  const pastedMetalChild = pastedKids.find((p) => p.material === 'Metal');
+  assert.ok(pastedMetalChild);
+  assert.equal(pastedMetalChild.locked, true);
+  assert.ok(st.parts.some((p) => p.parentId === pastedMetalChild.id && p.className === 'Decal'));
+
+  // Undo removes the Paste Into hierarchy in 1 snapshot
+  assert.equal(ev(20, 0), 1);
+  st = readState();
+  assert.ok(!st.parts.some((p) => p.id === pastedIntoPartRootId));
+
+  // Paste Into a service (< ID_PART_BASE, ServerStorage = 10)
+  assert.equal(ev(10, 10), 1);
+  assert.equal(ev(9, 31), 1);
+  st = readState();
+  const pastedIntoSvcRootId = st.selectedId;
+  assert.equal(st.parts.find((p) => p.id === pastedIntoSvcRootId)?.parentId, 10);
+
+  // 5. Toggle Lock (9,34): mixed -> all locked -> all unlocked, with 1 undo snapshot per toggle
+  assert.equal(ev(19, part1Id, 'locked=1'), 1);
+  assert.equal(ev(19, part2Id, 'locked=0'), 1);
+  assert.equal(ev(10, 0, `${part1Id},${part2Id}`), 1);
+  assert.equal(ev(9, 34), 1); // mixed -> lock all
+  st = readState();
+  assert.equal(st.parts.find((p) => p.id === part1Id)?.locked, true);
+  assert.equal(st.parts.find((p) => p.id === part2Id)?.locked, true);
+
+  assert.equal(ev(9, 34), 1); // all locked -> unlock all
+  st = readState();
+  assert.equal(st.parts.find((p) => p.id === part1Id)?.locked, false);
+  assert.equal(st.parts.find((p) => p.id === part2Id)?.locked, false);
+
+  assert.equal(ev(20, 0), 1); // undo unlock -> all locked
+  st = readState();
+  assert.equal(st.parts.find((p) => p.id === part1Id)?.locked, true);
+  assert.equal(st.parts.find((p) => p.id === part2Id)?.locked, true);
+
+  // 6. Toggle Anchor (9,35): all anchored -> all unanchored; mixed -> all anchored
+  assert.equal(ev(19, part1Id, 'anchored=1'), 1);
+  assert.equal(ev(19, part2Id, 'anchored=1'), 1);
+  assert.equal(ev(10, 0, `${part1Id},${part2Id}`), 1);
+  assert.equal(ev(9, 35), 1); // all anchored -> unanchor all
+  st = readState();
+  assert.equal(st.parts.find((p) => p.id === part1Id)?.anchored, false);
+  assert.equal(st.parts.find((p) => p.id === part2Id)?.anchored, false);
+
+  assert.equal(ev(19, part1Id, 'anchored=1'), 1); // mixed
+  assert.equal(ev(10, 0, `${part1Id},${part2Id}`), 1);
+  assert.equal(ev(9, 35), 1); // mixed -> anchor all
+  st = readState();
+  assert.equal(st.parts.find((p) => p.id === part1Id)?.anchored, true);
+  assert.equal(st.parts.find((p) => p.id === part2Id)?.anchored, true);
+
+  assert.equal(ev(20, 0), 1); // undo restores mixed state
+  st = readState();
+  assert.equal(st.parts.find((p) => p.id === part1Id)?.anchored, true);
+  assert.equal(st.parts.find((p) => p.id === part2Id)?.anchored, false);
+
+  // 7. Select All (9,36): selects all direct children of ID_WORKSPACE (1) only
+  assert.equal(ev(9, 36), 1);
+  st = readState();
+  const expectedWsChildren = st.parts.filter((p) => p.parentId === 1).map((p) => p.id);
+  assert.ok(expectedWsChildren.length >= 2);
+  assert.equal(st.selectedId, expectedWsChildren[0]);
+  assert.deepEqual(st.selectedIds, expectedWsChildren);
+  assert.ok(!st.selectedIds.includes(part1Id)); // nested inside model2Id
+  assert.ok(!st.selectedIds.includes(pastedIntoSvcRootId)); // under ServerStorage (10)
+});
