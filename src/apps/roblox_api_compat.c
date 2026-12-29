@@ -35,6 +35,9 @@
 #define COMPAT_MAX_USER_ADS        64u
 #define COMPAT_MAX_OAUTH_CODES     64u
 #define COMPAT_MAX_STUDIO_SESSIONS 64u
+#define COMPAT_MAX_EMOTE_SLOTS     8u
+#define COMPAT_MAX_USER_EMOTES     64u
+#define COMPAT_MAX_USER_SETTINGS   64u
 #define COMPAT_STUDIO_TOKEN_BYTES  32u
 #define COMPAT_STUDIO_COOKIE_TTL_S 2592000
 #define COMPAT_MAX_BATCH_IDS       64u
@@ -121,6 +124,26 @@ typedef struct compat_studio_session {
 	int64_t created_at;
 } compat_studio_session;
 
+typedef struct compat_emote_slot {
+	int position; // 1..8
+	int64_t asset_id;
+	char asset_name[64];
+} compat_emote_slot;
+
+typedef struct compat_user_emotes {
+	int64_t user_id;
+	compat_emote_slot slots[COMPAT_MAX_EMOTE_SLOTS];
+	size_t count;
+} compat_user_emotes;
+
+typedef struct compat_user_settings {
+	int64_t user_id;
+	char who_can_chat[32];
+	char who_can_follow[32];
+	char who_can_invite_party[32];
+	int voice_enabled;
+} compat_user_settings;
+
 typedef struct compat_state {
 	pthread_rwlock_t lock;
 	hw_app_pg_pool *pg;
@@ -141,6 +164,10 @@ typedef struct compat_state {
 	_Atomic uint64_t oauth_code_seq;
 	compat_studio_session studio_sessions[COMPAT_MAX_STUDIO_SESSIONS];
 	size_t studio_session_head;
+	compat_user_emotes user_emotes[COMPAT_MAX_USER_EMOTES];
+	size_t user_emotes_count;
+	compat_user_settings user_settings[COMPAT_MAX_USER_SETTINGS];
+	size_t user_settings_count;
 	uint8_t oauth_ec_priv[HW_P256_PRIV_LEN];
 	uint8_t oauth_ec_pub[HW_P256_PUB_LEN];
 	int oauth_ec_ready;
@@ -161,6 +188,7 @@ static hw_roblox_session_lookup_fn g_session_lookup = NULL;
 static void compat_pg_result_free(hw_app_pg_result *res);
 static int compat_pg_exec(hw_app_pg_pool *pg, const char *sql, int nparams, const char *const *params,
                           hw_app_pg_result *out);
+static int compat_json_extract_bool(const char *json, size_t len, const char *key, int *out);
 static int compat_lookup_session(compat_state *st, const hw_app_http_req *req, hw_roblox_account_session *out);
 static const char *compat_req_hdr(const hw_app_http_req *req, const char *name);
 static int64_t compat_now_sec(const compat_state *st);
@@ -370,7 +398,7 @@ static void add_compat_headers(hw_app_http_resp *resp) {
 	add_extra_header(resp, "Roblox-Machine-Id: 00000000-0000-4000-8000-000000000001");
 	// Access-Control-Allow-Origin is set at server scope in roblox.conf so static files
 	// such as /manifest.webmanifest get it without duplicating it here as "*, *".
-	add_extra_header(resp, "Access-Control-Allow-Methods: GET, POST, HEAD, OPTIONS");
+	add_extra_header(resp, "Access-Control-Allow-Methods: GET, POST, PATCH, HEAD, OPTIONS");
 	add_extra_header(resp, "Access-Control-Allow-Headers: Content-Type, X-CSRF-TOKEN");
 }
 
@@ -2106,6 +2134,31 @@ static int classify_wearing_asset_type(const char *start, const char *end) {
 	return 8;
 }
 
+static int compat_append_user_emotes(compat_state *st, int64_t uid, hw_buf *b) {
+	compat_user_emotes copy;
+	memset(&copy, 0, sizeof(copy));
+	if (st && uid > 0) {
+		pthread_rwlock_rdlock(&st->lock);
+		for (size_t i = 0; i < st->user_emotes_count; i++) {
+			if (st->user_emotes[i].user_id == uid) {
+				copy = st->user_emotes[i];
+				break;
+			}
+		}
+		pthread_rwlock_unlock(&st->lock);
+	}
+	if (hw_buf_append_u8(b, '[') != 0) return -1;
+	for (size_t i = 0; i < copy.count; i++) {
+		if (i > 0 && hw_buf_append_u8(b, ',') != 0) return -1;
+		if (buf_printf(b, "{\"assetId\":%" PRId64 ",\"assetName\":", copy.slots[i].asset_id) != 0 ||
+		    buf_json_str_empty(b, copy.slots[i].asset_name) != 0 ||
+		    buf_printf(b, ",\"position\":%d}", copy.slots[i].position) != 0) {
+			return -1;
+		}
+	}
+	return hw_buf_append_u8(b, ']');
+}
+
 static int compat_append_avatar_from_pg_ex(compat_state *st, int64_t uid, int gender_override, hw_buf *b,
                                            int is_fetch_format) {
 	const char *rig = "R15";
@@ -2229,7 +2282,8 @@ static int compat_append_avatar_from_pg_ex(compat_state *st, int64_t uid, int ge
 		                  "\"assetAndAssetTypeIds\":") == 0 &&
 		      buf_puts(b, fetch_assets) == 0 && buf_puts(b, ",\"animationAssetIds\":{},\"bodyColors\":") == 0 &&
 		      buf_puts(b, colors) == 0 && buf_puts(b, ",\"scales\":") == 0 && buf_puts(b, scales) == 0 &&
-		      buf_puts(b, ",\"emotes\":[]}") == 0)
+		      buf_puts(b, ",\"emotes\":") == 0 && compat_append_user_emotes(st, uid, b) == 0 &&
+		      hw_buf_append_u8(b, '}') == 0)
 		         ? 0
 		         : -1;
 	} else {
@@ -2237,11 +2291,126 @@ static int compat_append_avatar_from_pg_ex(compat_state *st, int64_t uid, int ge
 		      buf_puts(b, ",\"playerAvatarType\":") == 0 && buf_json_str_empty(b, rig) == 0 &&
 		      buf_puts(b, ",\"bodyColors\":") == 0 && buf_puts(b, colors) == 0 && buf_puts(b, ",\"assets\":") == 0 &&
 		      buf_puts(b, avatar_assets) == 0 &&
-		      buf_puts(b, ",\"defaultShirtApplied\":false,\"defaultPantsApplied\":false,\"emotes\":[]}") == 0)
+		      buf_puts(b, ",\"defaultShirtApplied\":false,\"defaultPantsApplied\":false,\"emotes\":") == 0 &&
+		      compat_append_user_emotes(st, uid, b) == 0 && hw_buf_append_u8(b, '}') == 0)
 		         ? 0
 		         : -1;
 	}
 	if (got_row) compat_pg_result_free(&res);
+	return rc;
+}
+
+static int handle_emotes_set_all(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	compat_user u;
+	resolve_authenticated_user(st, req, &u);
+
+	compat_emote_slot by_pos[COMPAT_MAX_EMOTE_SLOTS];
+	memset(by_pos, 0, sizeof(by_pos));
+
+	if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		const char *body = (const char *)req->body;
+		size_t blen = req->body_len;
+		const char *end = body + blen;
+		const char *arr = NULL;
+		if (json_find_key_val(body, blen, "emotes", &arr) && arr < end && *arr == '[') {
+			const char *p = arr + 1;
+			while (p < end && *p != ']') {
+				while (p < end && *p != '{' && *p != ']') p++;
+				if (p >= end || *p == ']') break;
+				const char *obj_start = p;
+				int depth = 0;
+				int in_str = 0;
+				while (p < end) {
+					if (*p == '"' && (p == obj_start || *(p - 1) != '\\')) {
+						in_str = !in_str;
+					} else if (!in_str) {
+						if (*p == '{')
+							depth++;
+						else if (*p == '}') {
+							depth--;
+							if (depth == 0) {
+								p++;
+								break;
+							}
+						}
+					}
+					p++;
+				}
+				size_t olen = (size_t)(p - obj_start);
+				int64_t aid = 0;
+				if (!json_extract_i64(obj_start, olen, "assetId", &aid) || aid <= 0) continue;
+				int64_t pos = 0;
+				if (!json_extract_i64(obj_start, olen, "position", &pos)) {
+					(void)json_extract_i64(obj_start, olen, "slot", &pos);
+				}
+				if (pos < 1 || pos > (int64_t)COMPAT_MAX_EMOTE_SLOTS) {
+					for (size_t s = 0; s < COMPAT_MAX_EMOTE_SLOTS; s++) {
+						if (by_pos[s].asset_id == 0) {
+							pos = (int64_t)(s + 1);
+							break;
+						}
+					}
+				}
+				if (pos < 1 || pos > (int64_t)COMPAT_MAX_EMOTE_SLOTS) continue;
+				compat_emote_slot *slot = &by_pos[pos - 1];
+				slot->position = (int)pos;
+				slot->asset_id = aid;
+				slot->asset_name[0] = '\0';
+				if (!json_extract_str(obj_start, olen, "assetName", slot->asset_name, sizeof(slot->asset_name))) {
+					(void)json_extract_str(obj_start, olen, "name", slot->asset_name, sizeof(slot->asset_name));
+				}
+				if (!slot->asset_name[0]) {
+					snprintf(slot->asset_name, sizeof(slot->asset_name), "Emote #%" PRId64, aid);
+				}
+			}
+		} else {
+			for (size_t s = 0; s < COMPAT_MAX_EMOTE_SLOTS; s++) {
+				char key[4];
+				snprintf(key, sizeof(key), "%zu", s + 1);
+				int64_t aid = 0;
+				if (json_extract_i64(body, blen, key, &aid) && aid > 0) {
+					by_pos[s].position = (int)(s + 1);
+					by_pos[s].asset_id = aid;
+					snprintf(by_pos[s].asset_name, sizeof(by_pos[s].asset_name), "Emote #%" PRId64, aid);
+				}
+			}
+		}
+	}
+
+	compat_user_emotes next;
+	memset(&next, 0, sizeof(next));
+	next.user_id = u.id;
+	for (size_t s = 0; s < COMPAT_MAX_EMOTE_SLOTS; s++) {
+		if (by_pos[s].asset_id > 0) {
+			next.slots[next.count++] = by_pos[s];
+		}
+	}
+
+	pthread_rwlock_wrlock(&st->lock);
+	size_t idx = st->user_emotes_count;
+	for (size_t i = 0; i < st->user_emotes_count; i++) {
+		if (st->user_emotes[i].user_id == u.id) {
+			idx = i;
+			break;
+		}
+	}
+	if (idx == st->user_emotes_count) {
+		if (st->user_emotes_count < COMPAT_MAX_USER_EMOTES) {
+			st->user_emotes_count++;
+		} else {
+			idx = 0;
+		}
+	}
+	st->user_emotes[idx] = next;
+	pthread_rwlock_unlock(&st->lock);
+
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = (buf_puts(&b, "{\"success\":true,\"emotes\":") == 0 && compat_append_user_emotes(st, u.id, &b) == 0 &&
+	          hw_buf_append_u8(&b, '}') == 0)
+	             ? resp_send_json(resp, 200, &b, is_head)
+	             : -1;
+	hw_buf_free(&b);
 	return rc;
 }
 
@@ -3553,7 +3722,69 @@ static int handle_thumbnails_batch(compat_state *st, const hw_app_http_req *req,
 	return rc;
 }
 
-static int handle_badge_by_id(int64_t badge_id, hw_app_http_resp *resp, int is_head) {
+static int handle_badge_by_id(compat_state *st, int64_t badge_id, hw_app_http_resp *resp, int is_head) {
+	if (st && st->pg && badge_id > 0) {
+		char bid_s[32];
+		snprintf(bid_s, sizeof(bid_s), "%" PRId64, badge_id);
+		const char *params[1] = {bid_s};
+		hw_app_pg_result res;
+		memset(&res, 0, sizeof(res));
+		const char *sql = "SELECT badge_id::text, place_id::text, name, description, enabled::text, "
+		                  "awarded_count::text, "
+		                  "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), "
+		                  "to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') "
+		                  "FROM roblox_catalog_badges WHERE badge_id = $1::bigint LIMIT 1";
+		if (compat_pg_exec(st->pg, sql, 1, params, &res) == 0 && res.row_count == 1 && res.rows[0].col_count >= 8) {
+			const hw_app_pg_row *r = &res.rows[0];
+			int64_t db_bid = (r->cols[0] && r->cols[0][0]) ? strtoll(r->cols[0], NULL, 10) : badge_id;
+			int64_t place_id = (r->cols[1] && r->cols[1][0]) ? strtoll(r->cols[1], NULL, 10) : 1818;
+			const char *name = (r->cols[2] && r->cols[2][0]) ? r->cols[2] : "Badge";
+			const char *desc = r->cols[3] ? r->cols[3] : "";
+			int enabled = (r->cols[4] && (r->cols[4][0] == 't' || r->cols[4][0] == '1'));
+			int64_t awarded = (r->cols[5] && r->cols[5][0]) ? strtoll(r->cols[5], NULL, 10) : 0;
+			const char *created = (r->cols[6] && r->cols[6][0]) ? r->cols[6] : "2026-01-01T00:00:00Z";
+			const char *updated = (r->cols[7] && r->cols[7][0]) ? r->cols[7] : created;
+
+			compat_game g;
+			memset(&g, 0, sizeof(g));
+			compat_game *games = calloc(COMPAT_MAX_GAMES, sizeof(*games));
+			if (games) {
+				size_t gcount = load_games_snapshot(games, COMPAT_MAX_GAMES);
+				find_or_synth_game(games, gcount, place_id, &g);
+				free(games);
+			} else {
+				g.place_id = place_id;
+				g.universe_id = place_id;
+				snprintf(g.title, sizeof(g.title), "Experience #%" PRId64, place_id);
+			}
+
+			hw_buf b;
+			hw_buf_init(&b);
+			int ok = (buf_printf(&b, "{\"id\":%" PRId64 ",\"name\":", db_bid) == 0 &&
+			          buf_json_str_empty(&b, name) == 0 && buf_puts(&b, ",\"description\":") == 0 &&
+			          buf_json_str_empty(&b, desc) == 0 && buf_puts(&b, ",\"displayName\":") == 0 &&
+			          buf_json_str_empty(&b, name) == 0 && buf_puts(&b, ",\"displayDescription\":") == 0 &&
+			          buf_json_str_empty(&b, desc) == 0 &&
+			          buf_printf(&b,
+			                     ",\"enabled\":%s,\"iconImageId\":%" PRId64 ",\"displayIconImageId\":%" PRId64
+			                     ",\"created\":",
+			                     enabled ? "true" : "false", place_id, place_id) == 0 &&
+			          buf_json_str_empty(&b, created) == 0 && buf_puts(&b, ",\"updated\":") == 0 &&
+			          buf_json_str_empty(&b, updated) == 0 &&
+			          buf_printf(&b,
+			                     ",\"statistics\":{\"pastDayAwardedCount\":0,\"awardedCount\":%" PRId64
+			                     ",\"winRatePercentage\":0},\"awardingUniverse\":{\"id\":%" PRId64 ",\"name\":",
+			                     awarded, g.universe_id) == 0 &&
+			          buf_json_str_empty(&b, g.title) == 0 &&
+			          buf_printf(&b, ",\"rootPlaceId\":%" PRId64 "}}", place_id) == 0);
+			compat_pg_result_free(&res);
+			int rc = ok ? resp_send_json(resp, 200, &b, is_head) : -1;
+			hw_buf_free(&b);
+			return rc;
+		}
+		compat_pg_result_free(&res);
+	}
+
 	compat_game *games = calloc(COMPAT_MAX_GAMES, sizeof(*games));
 	if (!games) return -1;
 	size_t gcount = load_games_snapshot(games, COMPAT_MAX_GAMES);
@@ -3568,6 +3799,68 @@ static int handle_badge_by_id(int64_t badge_id, hw_app_http_resp *resp, int is_h
 	int rc = append_badge_obj(&b, badge_id, &g) == 0 ? resp_send_json(resp, 200, &b, is_head) : -1;
 	hw_buf_free(&b);
 	return rc;
+}
+
+static int handle_user_badge_awarded_dates(compat_state *st, int64_t uid, const hw_app_http_req *req,
+                                           hw_app_http_resp *resp, int is_head) {
+	if (st && st->pg && uid > 0 && req && req->query) {
+		char csv[1024] = {0};
+		int64_t badge_ids[COMPAT_MAX_BATCH_IDS];
+		size_t bcount = 0;
+		if (query_get_param(req->query, "badgeIds", csv, sizeof(csv)) && csv[0]) {
+			bcount = parse_id_csv(csv, badge_ids, COMPAT_MAX_BATCH_IDS);
+		}
+		if (bcount > 0) {
+			char arr_buf[1400];
+			size_t pos = 0;
+			arr_buf[pos++] = '{';
+			for (size_t i = 0; i < bcount && pos + 24 < sizeof(arr_buf); i++) {
+				if (i > 0) arr_buf[pos++] = ',';
+				int n = snprintf(arr_buf + pos, sizeof(arr_buf) - pos, "%" PRId64, badge_ids[i]);
+				if (n > 0) pos += (size_t)n;
+			}
+			arr_buf[pos++] = '}';
+			arr_buf[pos] = '\0';
+
+			char uid_s[32];
+			snprintf(uid_s, sizeof(uid_s), "%" PRId64, uid);
+			const char *params[2] = {uid_s, arr_buf};
+			hw_app_pg_result res;
+			memset(&res, 0, sizeof(res));
+			const char *sql =
+			    "SELECT badge_id::text, "
+			    "to_char(awarded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') "
+			    "FROM roblox_catalog_badge_awards "
+			    "WHERE account_id = $1::bigint AND badge_id = ANY($2::bigint[]) "
+			    "ORDER BY awarded_at DESC";
+			if (compat_pg_exec(st->pg, sql, 2, params, &res) == 0) {
+				hw_buf b;
+				hw_buf_init(&b);
+				int ok = (buf_puts(&b, "{\"data\":[") == 0);
+				int first = 1;
+				for (size_t i = 0; ok && i < res.row_count; i++) {
+					if (res.rows[i].col_count < 2 || !res.rows[i].cols[0]) continue;
+					int64_t bid = strtoll(res.rows[i].cols[0], NULL, 10);
+					if (bid <= 0) continue;
+					const char *dt = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
+					if (!first && hw_buf_append_u8(&b, ',') != 0) {
+						ok = 0;
+						break;
+					}
+					first = 0;
+					ok = (buf_printf(&b, "{\"badgeId\":%" PRId64 ",\"awardedDate\":", bid) == 0 &&
+					      buf_json_str_empty(&b, dt) == 0 && hw_buf_append_u8(&b, '}') == 0);
+				}
+				if (ok) ok = (buf_puts(&b, "]}") == 0);
+				compat_pg_result_free(&res);
+				int rc = ok ? resp_send_json(resp, 200, &b, is_head) : -1;
+				hw_buf_free(&b);
+				return rc;
+			}
+			compat_pg_result_free(&res);
+		}
+	}
+	return resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
 }
 
 static int handle_virtual_events(int64_t universe_id, hw_app_http_resp *resp, int is_head) {
@@ -3624,8 +3917,139 @@ static int handle_chat_conversations(hw_app_http_resp *resp, int is_head) {
 	return rc;
 }
 
-static int handle_chat_v2_settings(hw_app_http_resp *resp, int is_head) {
-	return resp_send_static_json(resp, 200, "{\"chatEnabled\":true,\"isActiveChatUser\":true}", is_head);
+static void compat_load_user_settings(compat_state *st, int64_t uid, compat_user_settings *out) {
+	memset(out, 0, sizeof(*out));
+	out->user_id = uid;
+	snprintf(out->who_can_chat, sizeof(out->who_can_chat), "AllUsers");
+	snprintf(out->who_can_follow, sizeof(out->who_can_follow), "AllUsers");
+	snprintf(out->who_can_invite_party, sizeof(out->who_can_invite_party), "AllUsers");
+	out->voice_enabled = 1;
+	if (!st || uid <= 0) return;
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; i < st->user_settings_count; i++) {
+		if (st->user_settings[i].user_id == uid) {
+			*out = st->user_settings[i];
+			break;
+		}
+	}
+	pthread_rwlock_unlock(&st->lock);
+}
+
+static int compat_normalize_privacy_setting(const char *raw, char *out, size_t out_cap) {
+	if (!raw || !raw[0] || !out || out_cap == 0) return 0;
+	if (strcasecmp(raw, "AllUsers") == 0 || strcasecmp(raw, "Everyone") == 0) {
+		snprintf(out, out_cap, "AllUsers");
+		return 1;
+	}
+	if (strcasecmp(raw, "Friends") == 0) {
+		snprintf(out, out_cap, "Friends");
+		return 1;
+	}
+	if (strcasecmp(raw, "Following") == 0) {
+		snprintf(out, out_cap, "Following");
+		return 1;
+	}
+	if (strcasecmp(raw, "Followers") == 0) {
+		snprintf(out, out_cap, "Followers");
+		return 1;
+	}
+	if (strcasecmp(raw, "NoOne") == 0 || strcasecmp(raw, "Off") == 0) {
+		snprintf(out, out_cap, "NoOne");
+		return 1;
+	}
+	return 0;
+}
+
+static int handle_user_settings(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	compat_user u;
+	resolve_authenticated_user(st, req, &u);
+	compat_user_settings cur;
+	compat_load_user_settings(st, u.id, &cur);
+
+	int is_write = (req->method && (strcasecmp(req->method, "POST") == 0 || strcasecmp(req->method, "PATCH") == 0));
+	if (is_write && req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		const char *body = (const char *)req->body;
+		size_t blen = req->body_len;
+		char val[32];
+		if ((json_extract_str(body, blen, "whoCanChatWithMeInApp", val, sizeof(val)) ||
+		     json_extract_str(body, blen, "whoCanChat", val, sizeof(val)) ||
+		     json_extract_str(body, blen, "chatPrivacy", val, sizeof(val))) &&
+		    val[0]) {
+			(void)compat_normalize_privacy_setting(val, cur.who_can_chat, sizeof(cur.who_can_chat));
+		}
+		if ((json_extract_str(body, blen, "whoCanFollowMe", val, sizeof(val)) ||
+		     json_extract_str(body, blen, "whoCanFollow", val, sizeof(val)) ||
+		     json_extract_str(body, blen, "followPrivacy", val, sizeof(val))) &&
+		    val[0]) {
+			(void)compat_normalize_privacy_setting(val, cur.who_can_follow, sizeof(cur.who_can_follow));
+		}
+		if ((json_extract_str(body, blen, "whoCanInviteMeToParty", val, sizeof(val)) ||
+		     json_extract_str(body, blen, "whoCanInviteToParty", val, sizeof(val)) ||
+		     json_extract_str(body, blen, "partyInvitePrivacy", val, sizeof(val))) &&
+		    val[0]) {
+			(void)compat_normalize_privacy_setting(val, cur.who_can_invite_party, sizeof(cur.who_can_invite_party));
+		}
+		int vflag = 0;
+		if (compat_json_extract_bool(body, blen, "isVoiceEnabled", &vflag) ||
+		    compat_json_extract_bool(body, blen, "voiceEnabled", &vflag) ||
+		    compat_json_extract_bool(body, blen, "isUserOptIn", &vflag) ||
+		    compat_json_extract_bool(body, blen, "isVoiceOn", &vflag)) {
+			cur.voice_enabled = vflag ? 1 : 0;
+		}
+
+		pthread_rwlock_wrlock(&st->lock);
+		size_t idx = st->user_settings_count;
+		for (size_t i = 0; i < st->user_settings_count; i++) {
+			if (st->user_settings[i].user_id == u.id) {
+				idx = i;
+				break;
+			}
+		}
+		if (idx == st->user_settings_count) {
+			if (st->user_settings_count < COMPAT_MAX_USER_SETTINGS) {
+				st->user_settings_count++;
+			} else {
+				idx = 0;
+			}
+		}
+		cur.user_id = u.id;
+		st->user_settings[idx] = cur;
+		pthread_rwlock_unlock(&st->lock);
+	}
+
+	const char *vstr = cur.voice_enabled ? "true" : "false";
+	hw_buf b;
+	hw_buf_init(&b);
+	int ok = (buf_printf(&b,
+	                     "{\"isVoiceEnabled\":%s,\"isUserOptIn\":%s,\"isVerifiedForVoice\":true,"
+	                     "\"isUniverseEnabledForVoice\":true,\"isPlaceEnabledForVoice\":true,"
+	                     "\"isVoiceOn\":%s,\"isBanned\":false,\"bannedUntil\":null,"
+	                     "\"canVerifyAgeForVoice\":false,\"isUserEligible\":true,\"isOptInDisabled\":false,"
+	                     "\"whoCanChatWithMeInApp\":",
+	                     vstr, vstr, vstr) == 0 &&
+	          buf_json_str_empty(&b, cur.who_can_chat) == 0 && buf_puts(&b, ",\"whoCanFollowMe\":") == 0 &&
+	          buf_json_str_empty(&b, cur.who_can_follow) == 0 && buf_puts(&b, ",\"whoCanInviteMeToParty\":") == 0 &&
+	          buf_json_str_empty(&b, cur.who_can_invite_party) == 0 && hw_buf_append_u8(&b, '}') == 0);
+	int rc = ok ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_chat_v2_settings(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	compat_user u;
+	resolve_authenticated_user(st, req, &u);
+	compat_user_settings cur;
+	compat_load_user_settings(st, u.id, &cur);
+	int chat_enabled = (strcasecmp(cur.who_can_chat, "NoOne") != 0);
+	const char *cstr = chat_enabled ? "true" : "false";
+	hw_buf b;
+	hw_buf_init(&b);
+	int ok = (buf_printf(&b, "{\"chatEnabled\":%s,\"isActiveChatUser\":%s,\"whoCanChatWithMeInApp\":", cstr, cstr) ==
+	              0 &&
+	          buf_json_str_empty(&b, cur.who_can_chat) == 0 && hw_buf_append_u8(&b, '}') == 0);
+	int rc = ok ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return rc;
 }
 
 static int handle_chat_v2_user_conversations(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
@@ -5502,7 +5926,10 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	    hw_roblox_party_handle_http(path_buf, req, resp, is_head)) {
 		return 1;
 	}
-	if (strcmp(path_buf, "/v1/settings/user-settings") == 0 || strncmp(path_buf, "/v1/settings/universe/", 22) == 0 ||
+	if (strcmp(path_buf, "/v1/settings/user-settings") == 0) {
+		return is_options ? resp_send_options(resp) : handle_user_settings(st, req, resp, is_head);
+	}
+	if (strncmp(path_buf, "/v1/settings/universe/", 22) == 0 ||
 	    strncmp(path_buf, "/voice/v1/settings/universe/", 28) == 0 ||
 	    strncmp(path_buf, "/v1/settings/place/", 19) == 0 || strncmp(path_buf, "/voice/v1/settings/place/", 25) == 0) {
 		static const char VOICE_SETTINGS_JSON[] =
@@ -6114,11 +6541,8 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 			}
 		}
 		if (match_id_path(path_buf, "/v1/users/", "/badges/awarded-dates", &id)) {
-			hw_buf bb;
-			hw_buf_init(&bb);
-			int rc = (buf_puts(&bb, "{\"data\":[]}") == 0) ? resp_send_json(resp, 200, &bb, is_head) : -1;
-			hw_buf_free(&bb);
-			return is_options ? resp_send_options(resp) : rc;
+			return is_options ? resp_send_options(resp)
+			                  : handle_user_badge_awarded_dates(st, id, req, resp, is_head);
 		}
 		if (match_id_path(path_buf, "/v1/groups/", "/roles", &id)) {
 			return is_options ? resp_send_options(resp) : handle_group_roles_v1(st, id, resp, is_head);
@@ -6164,6 +6588,13 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (strcmp(path_buf, "/v1/avatar/avatar-rules") == 0) {
 		return is_options ? resp_send_options(resp) : handle_avatar_rules(resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/emotes/set-all-emotes") == 0) {
+		if (is_options) return resp_send_options(resp);
+		if (!req->method || strcasecmp(req->method, "POST") != 0) {
+			return resp_send_roblox_error(resp, 405, 0, "Method not allowed.", 0, 0, NULL, is_head);
+		}
+		return handle_emotes_set_all(st, req, resp, is_head);
 	}
 	if (match_id_path(path_buf, "/v1/users/", "/avatar", &id)) {
 		return is_options ? resp_send_options(resp) : handle_user_avatar(st, id, resp, is_head);
@@ -6305,7 +6736,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		return 1;
 	}
 	if (match_id_path(path_buf, "/v1/badges/", "", &id)) {
-		return is_options ? resp_send_options(resp) : handle_badge_by_id(id, resp, is_head);
+		return is_options ? resp_send_options(resp) : handle_badge_by_id(st, id, resp, is_head);
 	}
 	if (match_id_path(path_buf, "/v1/virtual-events/universes/", "", &id)) {
 		return is_options ? resp_send_options(resp) : handle_virtual_events(id, resp, is_head);
@@ -6328,7 +6759,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		return is_options ? resp_send_options(resp) : handle_chat_conversations(resp, is_head);
 	}
 	if (strcmp(path_buf, "/v2/chat-settings") == 0) {
-		return is_options ? resp_send_options(resp) : handle_chat_v2_settings(resp, is_head);
+		return is_options ? resp_send_options(resp) : handle_chat_v2_settings(st, req, resp, is_head);
 	}
 	if (strcmp(path_buf, "/v2/get-user-conversations") == 0) {
 		return is_options ? resp_send_options(resp) : handle_chat_v2_user_conversations(st, req, resp, is_head);

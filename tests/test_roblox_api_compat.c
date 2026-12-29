@@ -469,6 +469,44 @@ static int mock_pg_exec_params(void *impl, const char *sql, int nparams, const c
 		return 0;
 	}
 
+	if (strstr(sql, "FROM roblox_catalog_badges") != NULL && nparams == 1 && params && params[0]) {
+		if (strcmp(params[0], "5001") == 0) {
+			const char *vals[8] = {"5001",
+			                       "1818",
+			                       "Crossroads Champion",
+			                       "Win 10 rounds in Crossroads.",
+			                       "t",
+			                       "420",
+			                       "2026-05-01T10:00:00Z",
+			                       "2026-06-15T12:30:00Z"};
+			return mock_pg_set_single_row(out, 8, vals);
+		}
+		return 0;
+	}
+
+	if (strstr(sql, "FROM roblox_catalog_badge_awards") != NULL && nparams == 2 && params && params[0] && params[1]) {
+		if (strcmp(params[0], "156") == 0 && strstr(params[1], "5001") != NULL) {
+			int has_5002 = (strstr(params[1], "5002") != NULL);
+			size_t nrows = has_5002 ? 2u : 1u;
+			out->rows = calloc(nrows, sizeof(hw_app_pg_row));
+			if (!out->rows) return -1;
+			out->rows[0].cols = calloc(2, sizeof(char *));
+			out->rows[0].cols[0] = dup_str("5001");
+			out->rows[0].cols[1] = dup_str("2026-06-10T08:15:00Z");
+			out->rows[0].col_count = 2;
+			if (has_5002) {
+				out->rows[1].cols = calloc(2, sizeof(char *));
+				out->rows[1].cols[0] = dup_str("5002");
+				out->rows[1].cols[1] = dup_str("2026-06-12T09:30:00Z");
+				out->rows[1].col_count = 2;
+			}
+			out->row_count = nrows;
+			out->col_count = 2;
+			return 0;
+		}
+		return 0;
+	}
+
 	return 0;
 }
 
@@ -525,9 +563,16 @@ static void test_presence_notifications_play_with_user_and_badges(void) {
 		hw_app_http_resp_free(&bad);
 	}
 
-	// 4. Badge awarded-dates and badge-by-id universe resolution
+	// 4. Badge awarded-dates and badge-by-id universe resolution (DB-backed + synthetic fallback)
 	expect_json_200(reg, "GET", "/v1/users/156/badges/awarded-dates", "badgeIds=2124001818", NULL, "{\"data\":[]}");
 	expect_json_200(reg, "GET", "/v1/badges/2124001818", NULL, NULL, "\"rootPlaceId\":1818");
+	expect_json_200(reg, "GET", "/v1/badges/5001", NULL, NULL, "\"name\":\"Crossroads Champion\"");
+	expect_json_200(reg, "GET", "/v1/badges/5001", NULL, NULL, "\"awardedCount\":420");
+	expect_json_200(reg, "GET", "/v1/badges/5001", NULL, NULL, "\"created\":\"2026-05-01T10:00:00Z\"");
+	expect_json_200(reg, "GET", "/v1/users/156/badges/awarded-dates", "badgeIds=5001,5002", NULL,
+	                "{\"badgeId\":5001,\"awardedDate\":\"2026-06-10T08:15:00Z\"}");
+	expect_json_200(reg, "GET", "/v1/users/156/badges/awarded-dates", "badgeIds=5001,5002", NULL,
+	                "{\"badgeId\":5002,\"awardedDate\":\"2026-06-12T09:30:00Z\"}");
 
 	// 5. Private / VIP and Reserved game joins
 	expect_json_200(reg, "POST", "/v1/join-private-game", NULL, "{\"placeId\":1818,\"accessCode\":\"vip-code-ok\"}",
@@ -565,11 +610,72 @@ static void test_presence_notifications_play_with_user_and_badges(void) {
 	printf("ok presence_notifications_play_with_user_and_badges\n");
 }
 
+static void test_emotes_and_privacy_settings(void) {
+	hw_roblox_api_compat_set_rooms_provider(NULL, NULL);
+	hw_roblox_api_compat_set_session_lookup(mock_session_lookup);
+
+	int64_t now = 1770000000;
+	hw_app_registry *reg = make_compat_registry(&now);
+
+	// 1. Default avatar has empty emotes
+	expect_json_200(reg, "GET", "/v1/avatar", NULL, NULL, "\"emotes\":[]");
+
+	// 2. POST /v1/emotes/set-all-emotes with slot->assetId map
+	expect_json_200(reg, "POST", "/v1/emotes/set-all-emotes", NULL, "{\"1\":3360689775,\"3\":3576686446}",
+	                "\"success\":true");
+	expect_json_200(reg, "GET", "/v1/avatar", NULL, NULL, "\"assetId\":3360689775");
+	expect_json_200(reg, "GET", "/v1/users/424242/avatar", NULL, NULL, "\"assetId\":3576686446");
+	expect_json_200(reg, "GET", "/v1/avatar-fetch", "userId=424242", NULL, "\"position\":3");
+
+	// 3. POST /v1/emotes/set-all-emotes with emotes array replaces prior slots
+	expect_json_200(reg, "POST", "/v1/emotes/set-all-emotes", NULL,
+	                "{\"emotes\":[{\"position\":2,\"assetId\":3360692915,\"assetName\":\"Tilt\"}]}",
+	                "\"assetName\":\"Tilt\"");
+	expect_json_200(reg, "GET", "/v1/avatar", NULL, NULL,
+	                "\"emotes\":[{\"assetId\":3360692915,\"assetName\":\"Tilt\",\"position\":2}]");
+
+	// Non-POST on /v1/emotes/set-all-emotes returns 405
+	{
+		hw_app_http_resp bad;
+		CHECK_EQ(dispatch_req(reg, "GET", "/v1/emotes/set-all-emotes", NULL, NULL, &bad), 1);
+		CHECK_EQ(bad.status, 405);
+		hw_app_http_resp_free(&bad);
+	}
+
+	// 4. Default privacy/voice settings + chat-settings
+	expect_json_200(reg, "GET", "/v1/settings/user-settings", NULL, NULL, "\"isVoiceEnabled\":true");
+	expect_json_200(reg, "GET", "/v1/settings/user-settings", NULL, NULL, "\"whoCanChatWithMeInApp\":\"AllUsers\"");
+	expect_json_200(reg, "GET", "/v2/chat-settings", NULL, NULL, "\"chatEnabled\":true");
+
+	// 5. PATCH /v1/settings/user-settings updates privacy and voice fields
+	expect_json_200(reg, "PATCH", "/v1/settings/user-settings", NULL,
+	                "{\"whoCanChatWithMeInApp\":\"Friends\",\"whoCanFollowMe\":\"NoOne\","
+	                "\"whoCanInviteMeToParty\":\"Friends\",\"isVoiceEnabled\":false}",
+	                "\"isVoiceEnabled\":false");
+	expect_json_200(reg, "GET", "/v1/settings/user-settings", NULL, NULL, "\"whoCanChatWithMeInApp\":\"Friends\"");
+	expect_json_200(reg, "GET", "/v1/settings/user-settings", NULL, NULL, "\"whoCanFollowMe\":\"NoOne\"");
+	expect_json_200(reg, "GET", "/v1/settings/user-settings", NULL, NULL, "\"whoCanInviteMeToParty\":\"Friends\"");
+	expect_json_200(reg, "GET", "/v2/chat-settings", NULL, NULL,
+	                "\"chatEnabled\":true,\"isActiveChatUser\":true,\"whoCanChatWithMeInApp\":\"Friends\"");
+
+	// 6. POST /v1/settings/user-settings disabling chat reflects on /v2/chat-settings
+	expect_json_200(reg, "POST", "/v1/settings/user-settings", NULL,
+	                "{\"whoCanChat\":\"NoOne\",\"isVoiceEnabled\":true}", "\"whoCanChatWithMeInApp\":\"NoOne\"");
+	expect_json_200(reg, "GET", "/v1/settings/user-settings", NULL, NULL, "\"isVoiceEnabled\":true");
+	expect_json_200(reg, "GET", "/v2/chat-settings", NULL, NULL,
+	                "\"chatEnabled\":false,\"isActiveChatUser\":false,\"whoCanChatWithMeInApp\":\"NoOne\"");
+
+	hw_roblox_api_compat_set_session_lookup(NULL);
+	hw_app_registry_free(reg);
+	printf("ok emotes_and_privacy_settings\n");
+}
+
 int main(void) {
 	test_all_36_endpoints_zero_404();
 	test_trending_dataset_backed_games();
 	test_live_rooms_and_auth_session();
 	test_studio_auth_and_place_endpoints();
 	test_presence_notifications_play_with_user_and_badges();
+	test_emotes_and_privacy_settings();
 	return 0;
 }
