@@ -1360,7 +1360,9 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 		cf_sb_puts(&form, BNDRY);
 		cf_sb_puts(&form, "\r\nContent-Disposition: form-data; name=\"");
 		cf_sb_puts(&form, meta[i].name);
-		cf_sb_puts(&form, "\"\r\n\r\n");
+		cf_sb_puts(&form, "\"; filename=\"");
+		cf_sb_puts(&form, meta[i].name);
+		cf_sb_puts(&form, "\"\r\nContent-Type: text/plain\r\n\r\n");
 		cf_sb_append_n(&form, (const char *)meta[i].data, meta[i].len);
 	}
 	cf_sb_puts(&form, "\r\n--");
