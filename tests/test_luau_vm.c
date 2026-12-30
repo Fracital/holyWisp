@@ -918,6 +918,103 @@ static void test_wave6_gameplay_apis(void) {
 	fflush(stdout);
 }
 
+typedef struct wave10_mut_log {
+	int playing_true;
+	int playing_false;
+} wave10_mut_log;
+
+static void wave10_on_mut(void *ctx, hw_luau_mut_kind kind, hw_luau_val inst, const char *prop_name, hw_luau_val val,
+                          const hw_luau_val *args, int nargs) {
+	(void)inst;
+	(void)args;
+	(void)nargs;
+	if (kind != HW_LUAU_MUT_PROP || !prop_name || strcmp(prop_name, "Playing") != 0) return;
+	wave10_mut_log *wl = (wave10_mut_log *)ctx;
+	if (val.type == HW_LUAU_BOOL && val.as.b)
+		wl->playing_true++;
+	else if (val.type == HW_LUAU_BOOL && !val.as.b)
+		wl->playing_false++;
+}
+
+static void test_wave10_waitforchild_and_equip(void) {
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+
+	wave10_mut_log wl;
+	memset(&wl, 0, sizeof(wl));
+	hw_luau_roblox_set_mutation_cb(vm, wave10_on_mut, &wl);
+
+	hw_luau_val plr = hw_luau_roblox_add_player(vm, 1010, "W10");
+	CHECK_EQ(plr.type, HW_LUAU_TABLE);
+
+	// 1. WaitForChild yields until matching child arrives, or returns nil after timeout.
+	const char *wfc = "GOT_LATER = nil\n"
+	                  "TIMED_OUT = 'pending'\n"
+	                  "task.spawn(function()\n"
+	                  "  local c = game.ReplicatedStorage:WaitForChild('Remotes')\n"
+	                  "  GOT_LATER = c and c.Name or 'nil'\n"
+	                  "end)\n"
+	                  "task.spawn(function()\n"
+	                  "  local c = game.ReplicatedStorage:WaitForChild('Missing', 0.1)\n"
+	                  "  TIMED_OUT = (c == nil) and 'nil' or 'bad'\n"
+	                  "end)\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm, wfc, strlen(wfc));
+	CHECK(rc == HW_LUAU_OK, "w10 wfc failed: %s", hw_luau_vm_last_error(vm));
+	CHECK_EQ(hw_luau_vm_get_global(vm, "GOT_LATER").type, HW_LUAU_NIL);
+	CHECK_STR(hw_luau_str_data(hw_luau_vm_get_global(vm, "TIMED_OUT").as.s), "pending");
+
+	// Reparent after Name is set -> wakes WaitForChild('Remotes').
+	const char *add = "local f = Instance.new('Folder')\n"
+	                  "f.Name = 'Remotes'\n"
+	                  "f.Parent = game.ReplicatedStorage\n";
+	CHECK_EQ(hw_luau_vm_exec(vm, add, strlen(add)), HW_LUAU_OK);
+	CHECK_STR(hw_luau_str_data(hw_luau_vm_get_global(vm, "GOT_LATER").as.s), "Remotes");
+
+	// Advance past timeout 0.1s -> wakes WaitForChild('Missing', 0.1) with nil.
+	CHECK_EQ(hw_luau_roblox_tick(vm, 1, 0.1), HW_LUAU_OK);
+	CHECK_STR(hw_luau_str_data(hw_luau_vm_get_global(vm, "TIMED_OUT").as.s), "nil");
+
+	// 2. Humanoid:EquipTool / UnequipTools + Sound:Play / Stop / Pause.
+	const char *eq = "local p = game.Players:FindFirstChild('W10')\n"
+	                 "local h = p.Character.Humanoid\n"
+	                 "local t1 = Instance.new('Tool', p.Backpack); t1.Name = 'T1'\n"
+	                 "local t2 = Instance.new('Tool', p.Backpack); t2.Name = 'T2'\n"
+	                 "EQ1 = 0; UNEQ1 = 0; EQ2 = 0; UNEQ2 = 0\n"
+	                 "t1.Equipped:Connect(function() EQ1 = EQ1 + 1 end)\n"
+	                 "t1.Unequipped:Connect(function() UNEQ1 = UNEQ1 + 1 end)\n"
+	                 "t2.Equipped:Connect(function() EQ2 = EQ2 + 1 end)\n"
+	                 "t2.Unequipped:Connect(function() UNEQ2 = UNEQ2 + 1 end)\n"
+	                 "h:EquipTool(t1)\n"
+	                 "h:EquipTool(t2)\n"
+	                 "T1_BP = (t1.Parent == p.Backpack)\n"
+	                 "T2_CH = (t2.Parent == p.Character)\n"
+	                 "h:UnequipTools()\n"
+	                 "T2_BP = (t2.Parent == p.Backpack)\n"
+	                 "local s = Instance.new('Sound', workspace)\n"
+	                 "s:Play()\n"
+	                 "S_ON = (s.Playing and s.IsPlaying)\n"
+	                 "s:Pause()\n"
+	                 "S_OFF = (not s.Playing and not s.IsPlaying)\n";
+	rc = hw_luau_vm_exec(vm, eq, strlen(eq));
+	CHECK(rc == HW_LUAU_OK, "w10 equip/sound failed: %s", hw_luau_vm_last_error(vm));
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "EQ1").as.n, 1.0, 1e-9), "t1 Equipped");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "UNEQ1").as.n, 1.0, 1e-9), "t1 Unequipped on swap");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "EQ2").as.n, 1.0, 1e-9), "t2 Equipped on swap");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "UNEQ2").as.n, 1.0, 1e-9), "t2 Unequipped");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "T1_BP").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "T2_CH").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "T2_BP").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "S_ON").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "S_OFF").as.b, 1);
+	CHECK_EQ(wl.playing_true, 1);
+	CHECK_EQ(wl.playing_false, 1);
+
+	hw_luau_vm_free(vm);
+	printf("ok wave10_waitforchild_and_equip\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -935,6 +1032,7 @@ int main(void) {
 	test_props_backing_damage_and_invoke();
 	test_wave4_gameplay_apis();
 	test_wave6_gameplay_apis();
+	test_wave10_waitforchild_and_equip();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;

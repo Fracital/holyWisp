@@ -3117,16 +3117,21 @@ static int handle_quick_create(ra_state *st, const hw_app_http_req *req, hw_app_
 	}
 
 	size_t victim = 0;
-	int have_empty = 0;
+	size_t cancelled_victim = RA_MAX_QUICK_SLOTS;
 	for (size_t i = 0; i < RA_MAX_QUICK_SLOTS; i++) {
 		if (st->quick_slots[i].status == RA_QUICK_EMPTY) {
 			victim = i;
-			have_empty = 1;
+			cancelled_victim = RA_MAX_QUICK_SLOTS;
 			break;
+		}
+		if (st->quick_slots[i].status == RA_QUICK_CANCELLED &&
+		    (cancelled_victim == RA_MAX_QUICK_SLOTS ||
+		     st->quick_slots[i].created_at < st->quick_slots[cancelled_victim].created_at)) {
+			cancelled_victim = i;
 		}
 		if (st->quick_slots[i].created_at < st->quick_slots[victim].created_at) victim = i;
 	}
-	(void)have_empty;
+	if (cancelled_victim < RA_MAX_QUICK_SLOTS) victim = cancelled_victim;
 	ra_quick_slot *slot = &st->quick_slots[victim];
 	ra_secure_zero(slot, sizeof(*slot));
 	memcpy(slot->code, code, RA_QUICK_CODE_LEN + 1);

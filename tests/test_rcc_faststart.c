@@ -3838,6 +3838,162 @@ static void test_click_detector_and_prompt_ws_routing(const char *base_dir) {
 	fflush(stdout);
 }
 
+typedef struct wave10_dd_cap {
+	int got_text;
+	int got_visible;
+	int got_playing;
+	int got_clock;
+	int got_health;
+	int got_intval;
+	int got_intval_zz;
+} wave10_dd_cap;
+
+static int wave10_dd_ws_send(hw_app_ws_conn *conn, enum hw_app_ws_opcode opcode, const uint8_t *data, size_t len) {
+	wave10_dd_cap *cap = conn->transport_ud;
+	if (opcode != HW_APP_WS_BINARY || !cap || !data || len < 6) return 0;
+	for (size_t i = 0; i + 9 < len; i++) {
+		if (data[i] != 0xba || data[i + 1] != 0xdd || data[i + 2] != 0x01) continue;
+		// put_ref writes 0x01 + u32le (5 bytes), followed by prop id u16le.
+		size_t j = i + 7;
+		if (j + 3 >= len) continue;
+		uint16_t pid = (uint16_t)data[j] | (uint16_t)((uint16_t)data[j + 1] << 8);
+		if (pid == 21u) cap->got_text = 1;
+		if (pid == 22u) cap->got_visible = 1;
+		if (pid == 23u) cap->got_playing = 1;
+		if (pid == 24u) cap->got_clock = 1;
+		if (pid == 25u) cap->got_health = 1;
+		if (pid == 26u) {
+			cap->got_intval = 1;
+			// Count byte 0x01 followed by zigzag(42) = 84 (0x54).
+			if (data[j + 2] == 1u && data[j + 3] == 84u) cap->got_intval_zz = 1;
+		}
+	}
+	return 0;
+}
+
+static void test_wave10_prop_dd_replication(const char *base_dir) {
+	char places_dir[320], data_dir[320], path[384], arg[768];
+	snprintf(places_dir, sizeof(places_dir), "%s/places", base_dir);
+	snprintf(data_dir, sizeof(data_dir), "%s/wave10_mut_data", base_dir);
+	CHECK_EQ(mkdir(data_dir, 0700), 0);
+
+	static const char k_schema[] =
+	    "{\n"
+	    "  \"classes\": [\n"
+	    "    {\"name\": \"Workspace\", \"props\": [{\"name\": \"Name\", \"type\": 49, \"id\": 1}]},\n"
+	    "    {\"name\": \"Part\", \"props\": [{\"name\": \"Name\", \"type\": 49, \"id\": 10}]},\n"
+	    "    {\"name\": \"TextLabel\", \"props\": [\n"
+	    "      {\"name\": \"Text\", \"type\": 2, \"id\": 21},\n"
+	    "      {\"name\": \"Visible\", \"type\": 9, \"id\": 22}\n"
+	    "    ]},\n"
+	    "    {\"name\": \"Sound\", \"props\": [\n"
+	    "      {\"name\": \"PlayingReplicator\", \"type\": 9, \"id\": 23}\n"
+	    "    ]},\n"
+	    "    {\"name\": \"Lighting\", \"props\": [\n"
+	    "      {\"name\": \"ClockTime\", \"type\": 11, \"id\": 24}\n"
+	    "    ]},\n"
+	    "    {\"name\": \"Humanoid\", \"props\": [\n"
+	    "      {\"name\": \"Health\", \"type\": 11, \"id\": 25}\n"
+	    "    ]},\n"
+	    "    {\"name\": \"IntValue\", \"props\": [\n"
+	    "      {\"name\": \"Value\", \"type\": 44, \"id\": 26}\n"
+	    "    ]}\n"
+	    "  ]\n"
+	    "}\n";
+	snprintf(path, sizeof(path), "%s/schema.json", data_dir);
+	write_file_bytes(path, k_schema, sizeof(k_schema) - 1u);
+	snprintf(path, sizeof(path), "%s/template.replay", data_dir);
+	write_test_replay(path);
+
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s,data_dir=%s,schema=%s/schema.json,template=%s/template.replay,"
+	         "max_rooms=4,max_players=4,place_cache_max=4,prewarm_rooms=0",
+	         places_dir, data_dir, data_dir, data_dir);
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.ops = &K_MOCK_PG_OPS, .impl = &pg_impl};
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "wave10 init failed: %s", err);
+
+	char room_id[64] = "", ticket[256] = "";
+	CHECK_EQ(http_create_room(mod, st, "100002", room_id, sizeof(room_id), NULL, NULL), 201);
+	CHECK_EQ(http_join_room(mod, st, room_id, ticket, sizeof(ticket)), 200);
+
+	wave10_dd_cap cap;
+	memset(&cap, 0, sizeof(cap));
+	char wpath[160], wq[320];
+	snprintf(wpath, sizeof(wpath), "/rcc/rooms/%s/ws", room_id);
+	snprintf(wq, sizeof(wq), "ticket=%s", ticket);
+	hw_app_ws_conn ws = {
+	    .conn_id = 901,
+	    .path = wpath,
+	    .query = wq,
+	    .client_ip = "127.0.0.1",
+	    .send = wave10_dd_ws_send,
+	    .close = luau_mut_ws_close,
+	    .transport_ud = &cap,
+	};
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_open), 1);
+	static const char k_hello[] = "{\"url\":\"ws://localhost/rcc\"}";
+	hw_app_ws_frame f_hello = {
+	    .opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_hello, .len = sizeof(k_hello) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_hello), 1);
+	static const uint8_t k_bulk_hdr[7] = {0x06, 0x01, 0x04, 0x00, 0x00, 0x00, 0x01};
+	hw_buf bframe = {0};
+	CHECK_EQ(hw_rcc_frame_encode(&bframe, HW_RCC_T_DATA, 0, k_bulk_hdr, sizeof(k_bulk_hdr)), 0);
+	hw_app_ws_frame f_bin = {.opcode = HW_APP_WS_BINARY, .data = hw_buf_head(&bframe), .len = hw_buf_avail(&bframe)};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_bin), 1);
+	hw_buf_free(&bframe);
+	memset(&cap, 0, sizeof(cap));
+
+	char exec_path[160], exec_resp[512] = "";
+	snprintf(exec_path, sizeof(exec_path), "/rcc/rooms/%s/exec", room_id);
+	static const char k_code[] =
+	    "{\"code\":\""
+	    "local tl = Instance.new('TextLabel'); tl.Parent = workspace; tl.Text = 'Hi'; tl.Visible = false; "
+	    "local sn = Instance.new('Sound'); sn.Parent = workspace; sn.Playing = true; "
+	    "local lt = game:GetService('Lighting'); lt.ClockTime = 18.5; "
+	    "local hm = Instance.new('Humanoid'); hm.Parent = workspace; hm.Health = 45; "
+	    "local iv = Instance.new('IntValue'); iv.Parent = workspace; iv.Value = 42;"
+	    "\"}";
+	CHECK_EQ(http_studio_req(mod, st, "POST", exec_path, NULL, k_code, 1, exec_resp, sizeof(exec_resp)), 200);
+	char con_path[160], con_resp[4096] = "";
+	snprintf(con_path, sizeof(con_path), "/rcc/rooms/%s/console", room_id);
+	CHECK_EQ(http_studio_req(mod, st, "GET", con_path, "since=0", NULL, 1, con_resp, sizeof(con_resp)), 200);
+	CHECK(cap.got_text, "expected 0xdd TextLabel.Text (pid 21): resp=%s console=%s", exec_resp, con_resp);
+	CHECK(cap.got_visible, "expected 0xdd TextLabel.Visible (pid 22): resp=%s console=%s", exec_resp, con_resp);
+	CHECK(cap.got_playing, "expected 0xdd Sound.Playing->PlayingReplicator (pid 23): resp=%s console=%s", exec_resp,
+	      con_resp);
+	CHECK(cap.got_clock, "expected 0xdd Lighting.ClockTime (pid 24): resp=%s console=%s", exec_resp, con_resp);
+	CHECK(cap.got_health, "expected 0xdd Humanoid.Health (pid 25): resp=%s console=%s", exec_resp, con_resp);
+	CHECK(cap.got_intval && cap.got_intval_zz,
+	      "expected 0xdd IntValue.Value type 44 zz(42)=84 (pid 26): resp=%s console=%s", exec_resp, con_resp);
+
+	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_close), 1);
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/schema.json", data_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/template.replay", data_dir);
+	unlink(path);
+	rmdir(data_dir);
+	printf("ok wave10_prop_dd_replication (Text/Visible/PlayingReplicator/ClockTime/Health/Int64Value)\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	char base_dir[256];
 	char places_dir[320];
@@ -3899,6 +4055,7 @@ int main(void) {
 	test_force_anchor_respects_explicit_false(base_dir);
 	test_luau_exec_live_mutation_bcast(base_dir);
 	test_click_detector_and_prompt_ws_routing(base_dir);
+	test_wave10_prop_dd_replication(base_dir);
 
 	// Cleanup temporary fixture directory.
 	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);

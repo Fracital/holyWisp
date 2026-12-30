@@ -2303,6 +2303,7 @@ static const char *net_prop_name(const char *cls, const char *name) {
 	if (strcmp(cls, "Pants") == 0 && strcmp(name, "PantsTemplate") == 0) return "PantsTemplateContent";
 	if (strcmp(cls, "ShirtGraphic") == 0 && strcmp(name, "Graphic") == 0) return "TextureContent";
 	if (strcmp(cls, "Sound") == 0 && strcmp(name, "SoundId") == 0) return "AudioContent";
+	if (strcmp(cls, "Sound") == 0 && strcmp(name, "Playing") == 0) return "PlayingReplicator";
 	if (strcmp(cls, "SurfaceAppearance") == 0) {
 		if (strcmp(name, "ColorMap") == 0) return "ColorMapContent";
 		if (strcmp(name, "MetalnessMap") == 0) return "MetalnessMapContent";
@@ -11803,8 +11804,9 @@ static void engine_mutation_cb(void *ctx, uint64_t lobby_id, const char *kind, i
 					rc |= put_part_prop_dd(&pkt, sc_all, cid, oid, sc_all->classes[cid].props[pi].name, 9u, &wrote,
 					                       NULL, 0.0f, NULL, NULL, bv, 0.0f, NULL, 0u);
 				} else if (ptype == 11u) {
-					float fv = strtof(vs, NULL);
-					if (isfinite(fv)) {
+					char *endp = NULL;
+					float fv = strtof(vs, &endp);
+					if (endp != vs && isfinite(fv)) {
 						rc |= put_part_prop_dd(&pkt, sc_all, cid, oid, sc_all->classes[cid].props[pi].name, 11u, &wrote,
 						                       NULL, 0.0f, NULL, NULL, 0u, fv, NULL, 0u);
 					}
@@ -11842,16 +11844,33 @@ static void engine_mutation_cb(void *ctx, uint64_t lobby_id, const char *kind, i
 						                       NULL, 0.0f, NULL, rgb, 0u, 0.0f, NULL, 0u);
 					}
 				} else if (ptype == 10u) {
-					int32_t iv = (int32_t)strtol(vs, NULL, 10);
-					uint16_t pid = sc_all->classes[cid].props[pi].id;
-					uint8_t id_le[2] = {(uint8_t)pid, (uint8_t)(pid >> 8)};
-					uint32_t zz = ((uint32_t)iv << 1) ^ (uint32_t)(iv >> 31);
-					rc |= put_u8(&pkt, 0xdd) | put_ref(&pkt, oid) | put_bytes(&pkt, id_le, 2) | put_u8(&pkt, 1u) |
-					      put_varint(&pkt, zz);
-					wrote = 1;
+					char *endp = NULL;
+					long iv_l = strtol(vs, &endp, 10);
+					if (endp != vs) {
+						int32_t iv = (int32_t)iv_l;
+						uint16_t pid = sc_all->classes[cid].props[pi].id;
+						uint8_t id_le[2] = {(uint8_t)pid, (uint8_t)(pid >> 8)};
+						uint32_t zz = ((uint32_t)iv << 1) ^ (uint32_t)(iv >> 31);
+						rc |= put_u8(&pkt, 0xdd) | put_ref(&pkt, oid) | put_bytes(&pkt, id_le, 2) | put_u8(&pkt, 1u) |
+						      put_varint(&pkt, zz);
+						wrote = 1;
+					}
+				} else if (ptype == 44u) {
+					char *endp = NULL;
+					long long iv64 = strtoll(vs, &endp, 10);
+					if (endp != vs) {
+						int64_t iv = (int64_t)iv64;
+						uint16_t pid = sc_all->classes[cid].props[pi].id;
+						uint8_t id_le[2] = {(uint8_t)pid, (uint8_t)(pid >> 8)};
+						uint64_t zz = ((uint64_t)iv << 1) ^ (uint64_t)(iv >> 63);
+						rc |= put_u8(&pkt, 0xdd) | put_ref(&pkt, oid) | put_bytes(&pkt, id_le, 2) | put_u8(&pkt, 1u) |
+						      put_varint(&pkt, zz);
+						wrote = 1;
+					}
 				} else if (ptype == 12u) {
-					double dv = strtod(vs, NULL);
-					if (isfinite(dv)) {
+					char *endp = NULL;
+					double dv = strtod(vs, &endp);
+					if (endp != vs && isfinite(dv)) {
 						uint64_t u = 0;
 						memcpy(&u, &dv, 8);
 						uint8_t le[8] = {(uint8_t)u,         (uint8_t)(u >> 8),  (uint8_t)(u >> 16),
@@ -11882,9 +11901,12 @@ static void engine_mutation_cb(void *ctx, uint64_t lobby_id, const char *kind, i
 					rc |= slen ? (put_u8(&pkt, 1u) | put_str(&pkt, vs, slen)) : put_u8(&pkt, 0u);
 					wrote = 1;
 				} else if (ptype == 7u) {
-					unsigned long ev = strtoul(vs, NULL, 10);
-					rc |= put_part_prop_dd(&pkt, sc_all, cid, oid, sc_all->classes[cid].props[pi].name, 7u, &wrote,
-					                       NULL, 0.0f, NULL, NULL, 0u, 0.0f, NULL, (uint32_t)ev);
+					char *endp = NULL;
+					unsigned long ev = strtoul(vs, &endp, 10);
+					if (endp != vs) {
+						rc |= put_part_prop_dd(&pkt, sc_all, cid, oid, sc_all->classes[cid].props[pi].name, 7u, &wrote,
+						                       NULL, 0.0f, NULL, NULL, 0u, 0.0f, NULL, (uint32_t)ev);
+					}
 				}
 				rc |= put_u8(&pkt, 0x00);
 				if (rc == 0 && wrote > 0) room_bcast_bulk(st, target_room, &pkt);
