@@ -951,6 +951,58 @@ int hw_hnpm_auto_update_and_reexec(int argc, char **argv, int force) {
 		return 0;
 	}
 
+	/* Guard against downgrading a newer locally-built binary to an older
+	 * GitHub `latest` release when !force. */
+	if (!force) {
+		char self_exe[512] = "";
+		ssize_t elen = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
+		struct stat self_st;
+		if (elen > 0 && stat(self_exe, &self_st) == 0) {
+			char rel_url[512];
+			snprintf(rel_url, sizeof(rel_url), "https://api.github.com/repos/%s/releases/tags/latest", repo);
+			uint8_t *rel_buf = NULL;
+			size_t rel_len = 0;
+			long rel_status = 0;
+			if (hw_hnpm_http_get_accept(rel_url, "application/vnd.github+json", NULL, &rel_buf, &rel_len,
+			                            &rel_status) == 0 &&
+			    rel_status == 200 && rel_buf && rel_len > 0) {
+				char *rel_str = malloc(rel_len + 1);
+				if (rel_str) {
+					memcpy(rel_str, rel_buf, rel_len);
+					rel_str[rel_len] = '\0';
+					const char *pk = strstr(rel_str, "\"published_at\":\"");
+					if (!pk) pk = strstr(rel_str, "\"updated_at\":\"");
+					if (pk) {
+						pk = strchr(pk + 1, ':');
+						if (pk) pk = strchr(pk, '"');
+						if (pk) {
+							int yy = 0, mo = 0, dd = 0, hh = 0, mi = 0, ss = 0;
+							if (sscanf(pk + 1, "%d-%d-%dT%d:%d:%d", &yy, &mo, &dd, &hh, &mi, &ss) == 6) {
+								struct tm rtm;
+								memset(&rtm, 0, sizeof(rtm));
+								rtm.tm_year = yy - 1900;
+								rtm.tm_mon = mo - 1;
+								rtm.tm_mday = dd;
+								rtm.tm_hour = hh;
+								rtm.tm_min = mi;
+								rtm.tm_sec = ss;
+								time_t remote_epoch = timegm(&rtm);
+								if (remote_epoch > 0 && self_st.st_mtime >= remote_epoch) {
+									self_write_small_file(sha_path, remote_sha);
+									free(rel_str);
+									free(rel_buf);
+									return 0;
+								}
+							}
+						}
+					}
+					free(rel_str);
+				}
+			}
+			free(rel_buf);
+		}
+	}
+
 	char *install_argv[] = {(char *)"holywisp", (char *)"self-install", NULL};
 	if (hw_hnpm_self_install_cli(2, install_argv) != 0) {
 		return 0;

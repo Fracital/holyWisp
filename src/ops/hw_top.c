@@ -1885,6 +1885,46 @@ static double hist_at(const double *hist, int hist_len, int hist_pos, int sample
     return hist[idx];
 }
 
+/* btop-style truecolor vertical RGB gradient helper for smooth braille graphs. */
+static void ln_fg_rgb(hw_line_t *ln, int r, int g, int b) {
+    char esc[32];
+    if (r < 0) r = 0;
+    if (r > 255) r = 255;
+    if (g < 0) g = 0;
+    if (g > 255) g = 255;
+    if (b < 0) b = 0;
+    if (b > 255) b = 255;
+    snprintf(esc, sizeof(esc), "\x1b[38;2;%d;%d;%dm", r, g, b);
+    ln_raw(ln, esc);
+}
+
+static void ln_braille_grad_rgb(hw_line_t *ln, double frac, bool net_up, bool net_down) {
+    if (frac < 0.0) frac = 0.0;
+    if (frac > 1.0) frac = 1.0;
+    if (net_up) {
+        /* Cyan-to-teal gradient for download/RX graph (matches btop). */
+        int r = (int)(32.0 + frac * 48.0);
+        int g = (int)(155.0 + frac * 75.0);
+        int b = (int)(220.0 + frac * 30.0);
+        ln_fg_rgb(ln, r, g, b);
+    } else if (net_down) {
+        /* Violet-to-magenta gradient for upload/TX graph (matches btop). */
+        int r = (int)(145.0 + frac * 90.0);
+        int g = (int)(85.0 + frac * 40.0);
+        int b = (int)(210.0 + frac * 40.0);
+        ln_fg_rgb(ln, r, g, b);
+    } else {
+        /* Emerald -> amber -> coral red vertical gradient for CPU graph (matches btop). */
+        if (frac < 0.5) {
+            double t = frac * 2.0;
+            ln_fg_rgb(ln, (int)(56.0 + t * 174.0), (int)(212.0 - t * 12.0), (int)(116.0 - t * 36.0));
+        } else {
+            double t = (frac - 0.5) * 2.0;
+            ln_fg_rgb(ln, (int)(230.0 + t * 15.0), (int)(200.0 - t * 110.0), (int)(80.0 - t * 5.0));
+        }
+    }
+}
+
 /* Fill braille cells for a vertical bar graph of height graph_h rows (top row = 0). */
 static void ln_braille_hist_row(hw_line_t *ln, const double *hist, int hist_len, int hist_pos,
                                 double scale_max, int width, int row, int graph_h,
@@ -1897,9 +1937,11 @@ static void ln_braille_hist_row(hw_line_t *ln, const double *hist, int hist_len,
     static const unsigned int right_dots[4] = {0x80u, 0x20u, 0x10u, 0x08u};
     int row_from_bot = (graph_h - 1) - row;
     int total_dots = graph_h * 4;
+    bool is_net = (fg && strcmp(fg, COL_RX) == 0);
+    double row_frac = graph_h > 1 ? (double)row_from_bot / (double)(graph_h - 1) : 0.25;
 
-    if (!ascii && fg) {
-        ln_raw(ln, fg);
+    if (!ascii) {
+        ln_braille_grad_rgb(ln, row_frac, is_net, false);
     }
     for (int col = 0; col < width; col++) {
         int col_from_right = (width - 1) - col;
@@ -1907,6 +1949,8 @@ static void ln_braille_hist_row(hw_line_t *ln, const double *hist, int hist_len,
         double vr = hist_at(hist, hist_len, hist_pos, col_from_right * 2);
         int dl = (int)(vl * (double)total_dots / scale_max + 0.5);
         int dr = (int)(vr * (double)total_dots / scale_max + 0.5);
+        if (vl > 0.0 && dl == 0) dl = 1;
+        if (vr > 0.0 && dr == 0) dr = 1;
         if (dl < 0) dl = 0;
         if (dl > total_dots) dl = total_dots;
         if (dr < 0) dr = 0;
@@ -1943,7 +1987,7 @@ static void ln_braille_hist_row(hw_line_t *ln, const double *hist, int hist_len,
             }
         }
     }
-    if (!ascii && fg) {
+    if (!ascii) {
         ln_raw(ln, COL_RST);
     }
 }
@@ -1952,6 +1996,7 @@ static void ln_braille_hist_row(hw_line_t *ln, const double *hist, int hist_len,
 static void ln_braille_hist_row_down(hw_line_t *ln, const double *hist, int hist_len, int hist_pos,
                                      double scale_max, int width, int row, int graph_h,
                                      bool ascii, const char *fg) {
+    (void)fg;
     if (width <= 0 || graph_h <= 0 || scale_max <= 0.0) {
         ln_pad(ln, ln->vis + (width > 0 ? width : 0));
         return;
@@ -1959,9 +2004,10 @@ static void ln_braille_hist_row_down(hw_line_t *ln, const double *hist, int hist
     static const unsigned int left_dots[4] = {0x01u, 0x02u, 0x04u, 0x40u};
     static const unsigned int right_dots[4] = {0x08u, 0x10u, 0x20u, 0x80u};
     int total_dots = graph_h * 4;
+    double row_frac = graph_h > 1 ? (double)row / (double)(graph_h - 1) : 0.25;
 
-    if (!ascii && fg) {
-        ln_raw(ln, fg);
+    if (!ascii) {
+        ln_braille_grad_rgb(ln, row_frac, false, true);
     }
     for (int col = 0; col < width; col++) {
         int col_from_right = (width - 1) - col;
@@ -1969,6 +2015,8 @@ static void ln_braille_hist_row_down(hw_line_t *ln, const double *hist, int hist
         double vr = hist_at(hist, hist_len, hist_pos, col_from_right * 2);
         int dl = (int)(vl * (double)total_dots / scale_max + 0.5);
         int dr = (int)(vr * (double)total_dots / scale_max + 0.5);
+        if (vl > 0.0 && dl == 0) dl = 1;
+        if (vr > 0.0 && dr == 0) dr = 1;
         if (dl < 0) dl = 0;
         if (dl > total_dots) dl = total_dots;
         if (dr < 0) dr = 0;
@@ -2005,7 +2053,7 @@ static void ln_braille_hist_row_down(hw_line_t *ln, const double *hist, int hist
             }
         }
     }
-    if (!ascii && fg) {
+    if (!ascii) {
         ln_raw(ln, COL_RST);
     }
 }
@@ -2173,8 +2221,19 @@ static void render_mem_row(hw_line_t *ln, int width, bool ascii, const char *lab
     int sz_len = (int)strlen(sz);
     int bar_w = inner_w - 2 - 11 - sz_len - 1;
     if (bar_w < 6) bar_w = 6;
-    if (bar_w > 30) bar_w = 30;
-    ln_meter(ln, pct, bar_w, ascii, bar_col);
+    if (bar_w > 18) bar_w = 18;
+    int filled = (int)(pct * (double)bar_w / 100.0 + 0.5);
+    if (filled < 0) filled = 0;
+    if (filled > bar_w) filled = bar_w;
+    if (!ascii && bar_col) ln_raw(ln, bar_col);
+    for (int i = 0; i < filled; i++) {
+        ln_glyph(ln, ascii ? "#" : "\xe2\x96\xa0", 1);
+    }
+    if (!ascii) ln_raw(ln, COL_MUTED);
+    for (int i = filled; i < bar_w; i++) {
+        ln_glyph(ln, ascii ? "." : "\xe2\x96\xa1", 1);
+    }
+    if (!ascii) ln_raw(ln, COL_RST);
     ln_pad(ln, x0 + 1 + (inner_w - 2 - sz_len));
     if (!ascii) ln_raw(ln, COL_TEXT);
     ln_ascii_clip(ln, sz, sz_len);
