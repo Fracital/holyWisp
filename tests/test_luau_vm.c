@@ -1852,6 +1852,19 @@ static void test_wave22_gameplay(void) {
 	CHECK(approx_eq(hw_luau_vm_get_global(vm, "ADD_CNT").as.n, 1.0, 1e-9), "LoadCharacter fired CharacterAdded");
 	CHECK(approx_eq(hw_luau_vm_get_global(vm, "NEW_HP").as.n, 100.0, 1e-9), "LoadCharacter restored Health=100");
 
+	// Guest negative UserId lookup + LoadCharacter regression (Probe #36).
+	hw_luau_val guest = hw_luau_roblox_add_player(vm, (uint64_t)(int64_t)-1234, "Guest 1234");
+	CHECK_EQ(guest.type, HW_LUAU_TABLE);
+	const char *gchk = "local g = game.Players:FindFirstChild('Guest 1234')\n"
+	                   "g.UserId = -1234\n"
+	                   "G_BY_UID = (game.Players:GetPlayerByUserId(-1234) == g)\n"
+	                   "G_ADDED = 0\n"
+	                   "g.CharacterAdded:Connect(function() G_ADDED = G_ADDED + 1 end)\n"
+	                   "g:LoadCharacter()\n";
+	CHECK_EQ(hw_luau_vm_exec(vm, gchk, strlen(gchk)), HW_LUAU_OK);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "G_BY_UID").as.b, 1);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "G_ADDED").as.n, 1.0, 1e-9), "guest LoadCharacter fired");
+
 	hw_luau_vm_free(vm);
 	(void)remove("/tmp/holywisp-datastores/99922/W22Store.json");
 	printf("ok wave22_gameplay\n");

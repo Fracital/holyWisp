@@ -1746,19 +1746,22 @@ static int part_apply_angular_impulse_fn(hw_luau_vm *vm, const hw_luau_val *a, i
 	return 0;
 }
 
+static hw_luau_err respawn_player_inst(hw_luau_vm *vm, roblox_ctx *rc, hw_luau_table *plr);
+
 static int auto_respawn_cb(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
 	*out = hw_luau_nil();
-	if (n < 1 || a[0].type != HW_LUAU_NUM || a[0].as.n < 0.0) return 0;
-	hw_luau_err err = hw_luau_roblox_respawn_player(vm, (uint64_t)a[0].as.n);
+	if (n < 1 || a[0].type != HW_LUAU_NUM) return 0;
+	uint64_t uid = (a[0].as.n < 0.0) ? (uint64_t)(int64_t)a[0].as.n : (uint64_t)a[0].as.n;
+	hw_luau_err err = hw_luau_roblox_respawn_player(vm, uid);
 	return (err == HW_LUAU_OK || err == HW_LUAU_YIELD || err == HW_LUAU_ERR_INVALID) ? 0 : -1;
 }
 
 static int player_load_character_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
 	*out = hw_luau_nil();
 	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
-	hw_luau_val uid_v = inst_get_prop(a[0].as.t, "UserId");
-	if (uid_v.type != HW_LUAU_NUM || uid_v.as.n < 0.0) return 0;
-	hw_luau_err err = hw_luau_roblox_respawn_player(vm, (uint64_t)uid_v.as.n);
+	roblox_ctx *rc = get_ctx(vm);
+	if (!rc) return 0;
+	hw_luau_err err = respawn_player_inst(vm, rc, a[0].as.t);
 	return (err == HW_LUAU_OK || err == HW_LUAU_YIELD) ? 0 : -1;
 }
 
@@ -5420,8 +5423,26 @@ static uint32_t fnv1a_31(const char *s) {
 
 static int players_get_player_by_uid_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
 	*out = hw_luau_nil();
-	if (n < 2 || a[1].type != HW_LUAU_NUM || a[1].as.n < 0.0) return 0;
-	*out = hw_luau_roblox_find_player(vm, (uint64_t)a[1].as.n);
+	if (n < 2 || a[1].type != HW_LUAU_NUM) return 0;
+	double want = a[1].as.n;
+	hw_luau_val pv = get_or_create_service(vm, "Players");
+	if (pv.type == HW_LUAU_TABLE && pv.as.t) {
+		hw_luau_val chv = hw_luau_table_get_str(pv.as.t, "_children");
+		if (chv.type == HW_LUAU_TABLE && chv.as.t) {
+			size_t len = hw_luau_table_len(chv.as.t);
+			for (size_t i = 1; i <= len; i++) {
+				hw_luau_val pl = hw_luau_table_get_idx(chv.as.t, (int64_t)i);
+				if (pl.type != HW_LUAU_TABLE || !pl.as.t) continue;
+				hw_luau_val uv = inst_get_prop(pl.as.t, "UserId");
+				if (uv.type == HW_LUAU_NUM && uv.as.n == want) {
+					*out = pl;
+					return 0;
+				}
+			}
+		}
+	}
+	uint64_t uid = (want < 0.0) ? (uint64_t)(int64_t)want : (uint64_t)want;
+	*out = hw_luau_roblox_find_player(vm, uid);
 	return 0;
 }
 
@@ -7352,27 +7373,31 @@ hw_luau_val hw_luau_roblox_add_player(hw_luau_vm *vm, uint64_t user_id, const ch
 	return plr_v;
 }
 
+static hw_luau_err respawn_player_inst(hw_luau_vm *vm, roblox_ctx *rc, hw_luau_table *plr) {
+	if (!vm || !rc || !plr) return HW_LUAU_ERR_INVALID;
+	hw_luau_val old_chr = inst_get_prop(plr, "Character");
+	if (old_chr.type == HW_LUAU_TABLE && old_chr.as.t) {
+		hw_luau_val cr_sig = inst_get_prop(plr, "CharacterRemoving");
+		(void)signal_fire(vm, cr_sig, &old_chr, 1);
+		set_instance_parent(vm, old_chr.as.t, hw_luau_nil());
+	}
+
+	hw_luau_val nm_v = inst_get_prop(plr, "Name");
+	const char *pname = (nm_v.type == HW_LUAU_STR && nm_v.as.s) ? hw_luau_str_data(nm_v.as.s) : "Player";
+	hw_luau_table *chr = spawn_character_and_starter(vm, rc, plr, pname);
+	if (!chr) return HW_LUAU_ERR_OOM;
+
+	hw_luau_val chr_v = hw_luau_table_val(chr);
+	hw_luau_val ca_sig = inst_get_prop(plr, "CharacterAdded");
+	return signal_fire(vm, ca_sig, &chr_v, 1);
+}
+
 hw_luau_err hw_luau_roblox_respawn_player(hw_luau_vm *vm, uint64_t user_id) {
 	roblox_ctx *rc = get_ctx(vm);
 	if (!rc || !rc->players_by_id) return HW_LUAU_ERR_INVALID;
 	hw_luau_val plr_v = hw_luau_roblox_find_player(vm, user_id);
 	if (plr_v.type != HW_LUAU_TABLE || !plr_v.as.t) return HW_LUAU_ERR_INVALID;
-
-	hw_luau_val old_chr = inst_get_prop(plr_v.as.t, "Character");
-	if (old_chr.type == HW_LUAU_TABLE && old_chr.as.t) {
-		hw_luau_val cr_sig = inst_get_prop(plr_v.as.t, "CharacterRemoving");
-		(void)signal_fire(vm, cr_sig, &old_chr, 1);
-		set_instance_parent(vm, old_chr.as.t, hw_luau_nil());
-	}
-
-	hw_luau_val nm_v = inst_get_prop(plr_v.as.t, "Name");
-	const char *pname = (nm_v.type == HW_LUAU_STR && nm_v.as.s) ? hw_luau_str_data(nm_v.as.s) : "Player";
-	hw_luau_table *chr = spawn_character_and_starter(vm, rc, plr_v.as.t, pname);
-	if (!chr) return HW_LUAU_ERR_OOM;
-
-	hw_luau_val chr_v = hw_luau_table_val(chr);
-	hw_luau_val ca_sig = inst_get_prop(plr_v.as.t, "CharacterAdded");
-	return signal_fire(vm, ca_sig, &chr_v, 1);
+	return respawn_player_inst(vm, rc, plr_v.as.t);
 }
 
 hw_luau_err hw_luau_roblox_remove_player(hw_luau_vm *vm, uint64_t user_id) {
