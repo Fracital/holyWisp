@@ -1,52 +1,713 @@
 ---
+import RobloxIcon from './RobloxIcon.astro';
+
 interface Props {
   id?: string;
   title: string;
+  subtitle?: string;
   seeAllHref?: string;
   seeAllLabel?: string;
   layout?: 'scroll' | 'grid';
   gridId?: string;
+  loading?: boolean;
+  skeletonCount?: number;
+  emptyTitle?: string;
+  emptyMessage?: string;
+  emptyActionHref?: string;
+  emptyActionLabel?: string;
+  showControls?: boolean;
+  cardWidth?: 'default' | 'compact' | 'wide';
+  ariaLabel?: string;
 }
 
 const {
   id,
   title,
+  subtitle,
   seeAllHref,
   seeAllLabel = 'See All',
   layout = 'scroll',
   gridId,
+  loading = false,
+  skeletonCount = 6,
+  emptyTitle = 'No experiences yet',
+  emptyMessage = 'Check back soon or browse all available experiences.',
+  emptyActionHref,
+  emptyActionLabel = 'Browse Charts',
+  showControls = true,
+  cardWidth = 'default',
+  ariaLabel,
 } = Astro.props;
+
+function getSafeHref(raw?: string): string {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  if ((value.startsWith('/') && !value.startsWith('//')) || value.startsWith('#')) {
+    return value;
+  }
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+const isScroll = layout === 'scroll';
+const safeSeeAllHref = getSafeHref(seeAllHref);
+const safeEmptyActionHref = getSafeHref(emptyActionHref);
+const safeSkeletonCount = Math.max(
+  1,
+  Math.min(18, Number.isFinite(skeletonCount) ? Math.floor(skeletonCount) : 6),
+);
+const skeletonItems = Array.from({ length: safeSkeletonCount });
+const slotHtml = await Astro.slots.render('default');
+const hasSlotContent = slotHtml.trim().length > 0;
+const showEmptyState = !loading && !hasSlotContent;
+const showCarouselControls = isScroll && showControls && !loading && hasSlotContent;
+const headingId = id ? `${id}-heading` : undefined;
+const resolvedAriaLabel = ariaLabel || `${title} carousel`;
+const trackClasses = [
+  isScroll ? 'rbx-shelf-track' : 'rbx-game-grid rbx-shelf-grid',
+  cardWidth === 'compact' ? 'rbx-shelf--compact' : '',
+  cardWidth === 'wide' ? 'rbx-shelf--wide' : '',
+]
+  .filter(Boolean)
+  .join(' ');
 ---
-<section id={id} class="rbx-section rbx-shelf">
-  <div class="rbx-section-head">
-    <h2 class="rbx-section-title">{title}</h2>
-    {seeAllHref && (
-      <a href={seeAllHref} class="rbx-see-all">
-        {seeAllLabel} &rarr;
-      </a>
-    )}
+<section
+  id={id}
+  class={`rbx-section rbx-shelf rbx-shelf--${layout}${loading ? ' is-loading' : ''}${showEmptyState ? ' is-empty' : ''}`}
+  data-rbx-shelf
+  data-shelf-layout={layout}
+  data-shelf-loading={loading ? 'true' : 'false'}
+  aria-labelledby={headingId}
+  aria-busy={loading ? 'true' : undefined}
+>
+  <div class="rbx-section-head rbx-shelf-head">
+    <div class="rbx-shelf-titles">
+      <h2 id={headingId} class="rbx-section-title rbx-shelf-title">{title}</h2>
+      {subtitle && <p class="rbx-shelf-subtitle">{subtitle}</p>}
+    </div>
+    <div class="rbx-shelf-actions">
+      {showCarouselControls && (
+        <div class="rbx-shelf-nav" role="group" aria-label={`Scroll ${title}`}>
+          <button
+            type="button"
+            class="rbx-shelf-arrow rbx-shelf-arrow--prev"
+            data-shelf-prev
+            aria-label={`Scroll ${title} left`}
+            disabled
+          >
+            <RobloxIcon name="chevron-left" size={16} />
+          </button>
+          <button
+            type="button"
+            class="rbx-shelf-arrow rbx-shelf-arrow--next"
+            data-shelf-next
+            aria-label={`Scroll ${title} right`}
+          >
+            <RobloxIcon name="chevron-right" size={16} />
+          </button>
+        </div>
+      )}
+      {safeSeeAllHref && (
+        <a href={safeSeeAllHref} class="rbx-see-all rbx-shelf-see-all">
+          <span>{seeAllLabel}</span>
+          <RobloxIcon name="chevron-right" size={14} />
+        </a>
+      )}
+    </div>
   </div>
-  <div
-    id={gridId}
-    class={layout === 'grid' ? 'rbx-game-grid' : 'rbx-shelf-track'}
-  >
-    <slot />
+
+  <div class="rbx-shelf-viewport" data-shelf-viewport>
+    {loading ? (
+      <div
+        id={gridId}
+        class={`${trackClasses} rbx-shelf-skeleton-track`}
+        role="status"
+        aria-live="polite"
+        aria-label={`Loading ${title}`}
+      >
+        {skeletonItems.map(() => (
+          <div class="rbx-shelf-skel-card" aria-hidden="true">
+            <span class="rbx-skeleton rbx-shelf-skel-thumb"></span>
+            <span class="rbx-skeleton rbx-shelf-skel-line rbx-shelf-skel-line--title"></span>
+            <span class="rbx-skeleton rbx-shelf-skel-line rbx-shelf-skel-line--meta"></span>
+            <span class="rbx-skeleton rbx-shelf-skel-bar"></span>
+          </div>
+        ))}
+      </div>
+    ) : hasSlotContent ? (
+      <div
+        id={gridId}
+        class={trackClasses}
+        data-shelf-track
+        role={isScroll ? 'region' : undefined}
+        aria-label={isScroll ? resolvedAriaLabel : undefined}
+        aria-roledescription={isScroll ? 'carousel' : undefined}
+        tabindex={isScroll ? '0' : undefined}
+      >
+        <Fragment set:html={slotHtml} />
+      </div>
+    ) : (
+      <div
+        id={gridId}
+        class="rbx-shelf-empty"
+        role="status"
+        aria-live="polite"
+        data-shelf-empty
+      >
+        <div class="rbx-shelf-empty-icon" aria-hidden="true">
+          <RobloxIcon name="games" size={24} />
+        </div>
+        <p class="rbx-shelf-empty-title">{emptyTitle}</p>
+        {emptyMessage && <p class="rbx-shelf-empty-message">{emptyMessage}</p>}
+        {safeEmptyActionHref && (
+          <a href={safeEmptyActionHref} class="rbx-shelf-empty-action">
+            {emptyActionLabel}
+          </a>
+        )}
+      </div>
+    )}
+
+    {showCarouselControls && (
+      <>
+        <div class="rbx-shelf-fade rbx-shelf-fade--left" data-shelf-fade-left aria-hidden="true"></div>
+        <div class="rbx-shelf-fade rbx-shelf-fade--right" data-shelf-fade-right aria-hidden="true"></div>
+      </>
+    )}
   </div>
 </section>
 
+<script>
+  const shelfCleanups = new WeakMap<HTMLElement, () => void>();
+
+  function getCardStep(track: HTMLElement): number {
+    const first = track.firstElementChild as HTMLElement | null;
+    if (!first) return Math.max(200, Math.floor(track.clientWidth * 0.8));
+    const styles = window.getComputedStyle(track);
+    const gap = Number.parseFloat(styles.columnGap || styles.gap || '12') || 12;
+    const cardWidth = first.getBoundingClientRect().width || 150;
+    const perPage = Math.max(1, Math.floor((track.clientWidth + gap) / (cardWidth + gap)));
+    return Math.max(cardWidth + gap, perPage * (cardWidth + gap));
+  }
+
+  function getScrollBehavior(): ScrollBehavior {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return 'auto';
+    }
+    return 'smooth';
+  }
+
+  function initShelf(shelf: HTMLElement): void {
+    const track = shelf.querySelector<HTMLElement>('[data-shelf-track]');
+    if (!track || shelf.dataset.shelfLayout !== 'scroll') return;
+
+    const prevBtn = shelf.querySelector<HTMLButtonElement>('[data-shelf-prev]');
+    const nextBtn = shelf.querySelector<HTMLButtonElement>('[data-shelf-next]');
+    const nav = shelf.querySelector<HTMLElement>('.rbx-shelf-nav');
+    const fadeLeft = shelf.querySelector<HTMLElement>('[data-shelf-fade-left]');
+    const fadeRight = shelf.querySelector<HTMLElement>('[data-shelf-fade-right]');
+
+    const prevCleanup = shelfCleanups.get(shelf);
+    if (prevCleanup) prevCleanup();
+
+    let rafId = 0;
+
+    function updateState(): void {
+      rafId = 0;
+      const maxScroll = Math.max(0, track!.scrollWidth - track!.clientWidth);
+      const current = track!.scrollLeft;
+      const hasOverflow = maxScroll > 2;
+      const atStart = current <= 2;
+      const atEnd = current >= maxScroll - 2;
+
+      shelf.classList.toggle('has-overflow', hasOverflow);
+      shelf.classList.toggle('is-at-start', atStart);
+      shelf.classList.toggle('is-at-end', atEnd);
+
+      if (nav) nav.hidden = !hasOverflow;
+      if (prevBtn) {
+        prevBtn.disabled = !hasOverflow || atStart;
+        prevBtn.setAttribute('aria-disabled', prevBtn.disabled ? 'true' : 'false');
+      }
+      if (nextBtn) {
+        nextBtn.disabled = !hasOverflow || atEnd;
+        nextBtn.setAttribute('aria-disabled', nextBtn.disabled ? 'true' : 'false');
+      }
+      if (fadeLeft) fadeLeft.classList.toggle('is-visible', hasOverflow && !atStart);
+      if (fadeRight) fadeRight.classList.toggle('is-visible', hasOverflow && !atEnd);
+    }
+
+    function scheduleUpdate(): void {
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(updateState);
+    }
+
+    function scrollByDirection(direction: -1 | 1): void {
+      const step = getCardStep(track!);
+      track!.scrollBy({ left: direction * step, behavior: getScrollBehavior() });
+    }
+
+    function onPrevClick(): void {
+      scrollByDirection(-1);
+    }
+
+    function onNextClick(): void {
+      scrollByDirection(1);
+    }
+
+    function onKeyDown(event: KeyboardEvent): void {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+
+      if (event.key === 'ArrowRight') {
+        if (target === track) {
+          event.preventDefault();
+          scrollByDirection(1);
+        }
+      } else if (event.key === 'ArrowLeft') {
+        if (target === track) {
+          event.preventDefault();
+          scrollByDirection(-1);
+        }
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        track!.scrollTo({ left: 0, behavior: getScrollBehavior() });
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        track!.scrollTo({ left: track!.scrollWidth, behavior: getScrollBehavior() });
+      } else if (event.key === 'PageRight' || event.key === 'PageDown') {
+        if (target === track) {
+          event.preventDefault();
+          scrollByDirection(1);
+        }
+      } else if (event.key === 'PageLeft' || event.key === 'PageUp') {
+        if (target === track) {
+          event.preventDefault();
+          scrollByDirection(-1);
+        }
+      }
+    }
+
+    prevBtn?.addEventListener('click', onPrevClick);
+    nextBtn?.addEventListener('click', onNextClick);
+    track.addEventListener('scroll', scheduleUpdate, { passive: true });
+    track.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', scheduleUpdate, { passive: true });
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => scheduleUpdate());
+      resizeObserver.observe(track);
+    }
+
+    let mutationObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      mutationObserver = new MutationObserver(() => scheduleUpdate());
+      mutationObserver.observe(track, { childList: true });
+    }
+
+    updateState();
+
+    shelfCleanups.set(shelf, () => {
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      prevBtn?.removeEventListener('click', onPrevClick);
+      nextBtn?.removeEventListener('click', onNextClick);
+      track.removeEventListener('scroll', scheduleUpdate);
+      track.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', scheduleUpdate);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    });
+  }
+
+  function initAllShelves(root: ParentNode = document): void {
+    const shelves = root.querySelectorAll<HTMLElement>('[data-rbx-shelf][data-shelf-layout="scroll"]');
+    for (const shelf of shelves) {
+      initShelf(shelf);
+    }
+  }
+
+  initAllShelves();
+  document.addEventListener('astro:page-load', () => initAllShelves());
+</script>
+
 <style>
+  .rbx-shelf {
+    --shelf-card-w: 150px;
+    --shelf-thumb-h: 150px;
+    --shelf-gap: var(--rbx-grid-gap, 16px);
+    --shelf-arrow-bg: var(--rbx-surface-raised, #ffffff);
+    --shelf-arrow-border: var(--rbx-border, #e3e5e8);
+    --shelf-arrow-fg: var(--rbx-text-primary, #191b1d);
+    --shelf-arrow-hover-bg: var(--rbx-pill-hover, #f2f4f5);
+    --shelf-fade-bg: var(--rbx-bg, #ffffff);
+    --shelf-empty-bg: var(--rbx-surface, #f7f7f8);
+    --shelf-empty-border: var(--rbx-border, #e3e5e8);
+    min-width: 0;
+  }
+
+  :global(:root[data-theme='dark']) .rbx-shelf {
+    --shelf-arrow-bg: var(--rbx-surface-raised, #2b2d30);
+    --shelf-arrow-border: var(--rbx-border-strong, #53565a);
+    --shelf-arrow-fg: var(--rbx-text-primary, #f7f7f8);
+    --shelf-arrow-hover-bg: var(--rbx-pill-hover, #323539);
+    --shelf-fade-bg: var(--rbx-bg, #191b1d);
+    --shelf-empty-bg: var(--rbx-surface, #232527);
+    --shelf-empty-border: var(--rbx-border, #393b3d);
+  }
+
+  .rbx-shelf-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+
+  .rbx-shelf-titles {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .rbx-shelf-title {
+    margin: 0;
+    color: var(--rbx-text-primary, #191b1d);
+  }
+
+  .rbx-shelf-subtitle {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.35;
+    color: var(--rbx-text-muted, #606162);
+  }
+
+  .rbx-shelf-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    flex: 0 0 auto;
+  }
+
+  .rbx-shelf-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .rbx-shelf-arrow {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid var(--shelf-arrow-border);
+    background: var(--shelf-arrow-bg);
+    color: var(--shelf-arrow-fg);
+    box-shadow: var(--rbx-shadow-sm, 0 1px 3px rgba(25, 27, 29, 0.08));
+    transition:
+      background-color 0.14s ease,
+      border-color 0.14s ease,
+      opacity 0.14s ease,
+      transform 0.12s ease;
+  }
+
+  .rbx-shelf-arrow:hover:not(:disabled) {
+    background: var(--shelf-arrow-hover-bg);
+    border-color: var(--rbx-border-strong, rgba(27, 37, 75, 0.16));
+  }
+
+  .rbx-shelf-arrow:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+
+  .rbx-shelf-arrow:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: 2px;
+  }
+
+  .rbx-shelf-arrow:disabled {
+    opacity: 0.38;
+    cursor: not-allowed;
+    box-shadow: none;
+  }
+
+  .rbx-shelf-see-all {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    white-space: nowrap;
+  }
+
+  .rbx-shelf-see-all:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: 2px;
+    border-radius: var(--rbx-radius-xs, 4px);
+  }
+
+  .rbx-shelf-viewport {
+    position: relative;
+    min-width: 0;
+  }
+
   .rbx-shelf-track {
     display: flex;
     flex-wrap: nowrap;
-    gap: var(--rbx-grid-gap, 12px);
+    align-items: stretch;
+    gap: var(--shelf-gap);
     overflow-x: auto;
-    padding: 2px 0 8px;
-    scroll-snap-type: x proximity;
+    overflow-y: hidden;
+    padding: 4px 2px 10px;
+    scroll-snap-type: x mandatory;
+    scroll-padding-inline: 2px;
     scrollbar-width: thin;
+    scrollbar-color: var(--rbx-border-strong, rgba(27, 37, 75, 0.24)) transparent;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    border-radius: var(--rbx-radius-md, 8px);
+  }
+
+  .rbx-shelf-track:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: 2px;
+  }
+
+  .rbx-shelf-track::-webkit-scrollbar {
+    height: 6px;
+  }
+
+  .rbx-shelf-track::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .rbx-shelf-track::-webkit-scrollbar-thumb {
+    background: var(--rbx-border-strong, rgba(27, 37, 75, 0.24));
+    border-radius: 999px;
   }
 
   .rbx-shelf-track > :global(*) {
-    flex: 0 0 auto;
+    flex: 0 0 var(--shelf-card-w);
+    width: var(--shelf-card-w);
     scroll-snap-align: start;
+  }
+
+  .rbx-shelf-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(var(--shelf-card-w), 1fr));
+    gap: var(--shelf-gap);
+  }
+
+  .rbx-shelf-grid > :global(*) {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .rbx-shelf--compact {
+    --shelf-card-w: 132px;
+    --shelf-thumb-h: 132px;
+    --shelf-gap: var(--rbx-grid-gap-sm, 12px);
+  }
+
+  .rbx-shelf--wide {
+    --shelf-card-w: 248px;
+    --shelf-thumb-h: 140px;
+  }
+
+  /* Edge gradient fades indicate additional off-screen cards */
+  .rbx-shelf-fade {
+    position: absolute;
+    top: 0;
+    bottom: 10px;
+    width: 36px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.16s ease;
+  }
+
+  .rbx-shelf-fade.is-visible {
+    opacity: 1;
+  }
+
+  .rbx-shelf-fade--left {
+    left: 0;
+    background: linear-gradient(90deg, var(--shelf-fade-bg) 0%, transparent 100%);
+  }
+
+  .rbx-shelf-fade--right {
+    right: 0;
+    background: linear-gradient(270deg, var(--shelf-fade-bg) 0%, transparent 100%);
+  }
+
+  /* Loading skeleton state */
+  .rbx-shelf-skeleton-track {
+    overflow: hidden;
+  }
+
+  .rbx-shelf-skel-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: var(--shelf-card-w);
+    min-width: 0;
+  }
+
+  .rbx-shelf-skel-thumb {
+    width: 100%;
+    height: var(--shelf-thumb-h);
+    border-radius: var(--rbx-radius-md, 8px);
+  }
+
+  .rbx-shelf-skel-line {
+    height: 14px;
+    border-radius: var(--rbx-radius-xs, 4px);
+  }
+
+  .rbx-shelf-skel-line--title {
+    width: 84%;
+  }
+
+  .rbx-shelf-skel-line--meta {
+    width: 56%;
+    height: 12px;
+  }
+
+  .rbx-shelf-skel-bar {
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+  }
+
+  /* Empty state */
+  .rbx-shelf-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 28px 20px;
+    text-align: center;
+    background: var(--shelf-empty-bg);
+    border: 1px dashed var(--shelf-empty-border);
+    border-radius: var(--rbx-radius-md, 8px);
+  }
+
+  .rbx-shelf-empty-icon {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    margin-bottom: 2px;
+    border-radius: 999px;
+    background: var(--shelf-arrow-bg);
+    border: 1px solid var(--shelf-empty-border);
+    color: var(--rbx-text-muted, #606162);
+  }
+
+  .rbx-shelf-empty-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--rbx-text-primary, #191b1d);
+  }
+
+  .rbx-shelf-empty-message {
+    margin: 0;
+    max-width: 360px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--rbx-text-muted, #606162);
+  }
+
+  .rbx-shelf-empty-action {
+    margin-top: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    padding: 0 14px;
+    border-radius: var(--rbx-radius-sm, 6px);
+    background: var(--rbx-accent, #335fff);
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    transition: background-color 0.14s ease;
+  }
+
+  .rbx-shelf-empty-action:hover {
+    background: var(--rbx-accent-hover, #254de0);
+  }
+
+  .rbx-shelf-empty-action:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: 2px;
+  }
+
+  /* Responsive card sizing */
+  @media (max-width: 900px) {
+    .rbx-shelf {
+      --shelf-card-w: 144px;
+      --shelf-thumb-h: 144px;
+      --shelf-gap: var(--rbx-grid-gap-sm, 12px);
+    }
+
+    .rbx-shelf--wide {
+      --shelf-card-w: 220px;
+      --shelf-thumb-h: 124px;
+    }
+  }
+
+  @media (max-width: 600px) {
+    .rbx-shelf {
+      --shelf-card-w: 128px;
+      --shelf-thumb-h: 128px;
+      --shelf-gap: 10px;
+    }
+
+    .rbx-shelf--compact {
+      --shelf-card-w: 116px;
+      --shelf-thumb-h: 116px;
+    }
+
+    .rbx-shelf--wide {
+      --shelf-card-w: 196px;
+      --shelf-thumb-h: 110px;
+    }
+
+    .rbx-shelf-head {
+      align-items: flex-start;
+      gap: 8px;
+    }
+
+    .rbx-shelf-nav {
+      display: none;
+    }
+
+    .rbx-shelf-fade {
+      width: 24px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-shelf-arrow,
+    .rbx-shelf-fade,
+    .rbx-shelf-empty-action {
+      transition: none;
+    }
   }
 </style>

@@ -4,9 +4,13 @@ interface Props {
   title: string;
   description?: string;
   warning?: boolean;
+  destructive?: boolean;
+  role?: 'dialog' | 'alertdialog';
   maxWidth?: string;
   checkboxLabel?: string;
   checkboxId?: string;
+  closeOnBackdrop?: boolean;
+  confirmSelector?: string;
 }
 
 const {
@@ -14,20 +18,36 @@ const {
   title,
   description = '',
   warning = false,
+  destructive = false,
+  role,
   maxWidth = '480px',
   checkboxLabel = '',
   checkboxId = `${id}-checkbox`,
+  closeOnBackdrop = true,
+  confirmSelector = '',
 } = Astro.props;
+
+const isDestructive = warning || destructive;
+const dialogRole = role ?? (isDestructive ? 'alertdialog' : 'dialog');
+const descId = description ? `${id}-desc` : undefined;
 ---
 <div
   id={id}
   class="rbx-confirm-backdrop"
-  role="dialog"
+  role={dialogRole}
   aria-modal="true"
   aria-labelledby={`${id}-title`}
+  aria-describedby={descId}
+  data-confirm-dialog=""
+  data-confirm-close-backdrop={closeOnBackdrop ? 'true' : 'false'}
+  data-confirm-selector={confirmSelector || undefined}
   hidden
 >
-  <div class={`rbx-confirm-dialog${warning ? ' is-warning' : ''}`} style={`max-width:${maxWidth}`}>
+  <div
+    class={`rbx-confirm-dialog${isDestructive ? ' is-warning is-destructive' : ''}`}
+    style={`max-width:${maxWidth}`}
+    tabindex="-1"
+  >
     <button
       id={`${id}-close`}
       type="button"
@@ -41,8 +61,19 @@ const {
     </button>
 
     <div class="rbx-confirm-header">
-      <h2 id={`${id}-title`} class="rbx-confirm-title">{title}</h2>
-      {description && <p class="rbx-confirm-desc">{description}</p>}
+      <div class="rbx-confirm-title-row">
+        {isDestructive && (
+          <span class="rbx-confirm-warn-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+              <line x1="12" y1="9" x2="12" y2="13" />
+              <line x1="12" y1="17" x2="12.01" y2="17" />
+            </svg>
+          </span>
+        )}
+        <h2 id={`${id}-title`} class="rbx-confirm-title">{title}</h2>
+      </div>
+      {description && <p id={descId} class="rbx-confirm-desc">{description}</p>}
     </div>
 
     <div class="rbx-confirm-body">
@@ -61,7 +92,289 @@ const {
   </div>
 </div>
 
+<script>
+  const FOCUSABLE_SELECTOR = [
+    'a[href]',
+    'button:not([disabled])',
+    'input:not([disabled]):not([type="hidden"])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    'summary',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(', ');
+
+  const CLEANUP_KEY = '__rbxConfirmDialogCleanup';
+
+  type CleanupWin = Window & { [CLEANUP_KEY]?: () => void };
+
+  function isVisible(el: HTMLElement): boolean {
+    if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    return el.getClientRects().length > 0;
+  }
+
+  function getFocusable(dialog: HTMLElement): HTMLElement[] {
+    return Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+      (el) => !el.hasAttribute('disabled') && el.tabIndex >= 0 && isVisible(el),
+    );
+  }
+
+  function pickInitialFocus(backdrop: HTMLElement, dialog: HTMLElement): HTMLElement {
+    const explicit = dialog.querySelector<HTMLElement>('[data-confirm-autofocus]');
+    if (explicit && isVisible(explicit)) return explicit;
+
+    const focusables = getFocusable(dialog);
+    const nonClose = focusables.filter((el) => !el.classList.contains('rbx-confirm-close'));
+    const field = nonClose.find((el) => el.matches('input, select, textarea'));
+    if (field) return field;
+
+    const confirmBtn = findConfirmButton(backdrop, dialog);
+    if (confirmBtn && !backdrop.querySelector('.rbx-confirm-dialog.is-destructive')) {
+      return confirmBtn;
+    }
+
+    if (nonClose.length > 0) return nonClose[0];
+    if (focusables.length > 0) return focusables[0];
+    return dialog;
+  }
+
+  function findConfirmButton(backdrop: HTMLElement, dialog: HTMLElement): HTMLElement | null {
+    const customSelector = backdrop.dataset.confirmSelector;
+    if (customSelector) {
+      const custom = dialog.querySelector<HTMLElement>(customSelector);
+      if (custom && isVisible(custom) && !(custom as HTMLButtonElement).disabled) return custom;
+    }
+
+    const candidates = [
+      '[data-confirm-action]',
+      '[data-dialog-confirm]',
+      '.rbx-confirm-footer .rbx-btn-danger',
+      '.rbx-confirm-footer .rbx-btn-primary',
+      '.rbx-confirm-footer button[type="submit"]',
+    ];
+    for (const selector of candidates) {
+      const el = dialog.querySelector<HTMLElement>(selector);
+      if (el && isVisible(el) && !(el as HTMLButtonElement).disabled) return el;
+    }
+    return null;
+  }
+
+  function initConfirmDialogs(): void {
+    const win = window as CleanupWin;
+    if (typeof win[CLEANUP_KEY] === 'function') {
+      win[CLEANUP_KEY]();
+    }
+
+    const backdrops = Array.from(document.querySelectorAll<HTMLElement>('.rbx-confirm-backdrop[data-confirm-dialog]'));
+    if (backdrops.length === 0) return;
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    const openStack: HTMLElement[] = [];
+    const openerMap = new Map<HTMLElement, HTMLElement | null>();
+    const wasOpen = new WeakMap<HTMLElement, boolean>();
+    const observers: MutationObserver[] = [];
+
+    function syncScrollLock(): void {
+      if (openStack.length > 0) {
+        document.documentElement.classList.add('rbx-confirm-open');
+      } else {
+        document.documentElement.classList.remove('rbx-confirm-open');
+      }
+    }
+
+    function topDialog(): HTMLElement | null {
+      for (let i = openStack.length - 1; i >= 0; i -= 1) {
+        const el = openStack[i];
+        if (el.isConnected && !el.hidden) return el;
+      }
+      return null;
+    }
+
+    function handleOpen(backdrop: HTMLElement): void {
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      openerMap.set(backdrop, active && !backdrop.contains(active) ? active : null);
+
+      const idx = openStack.indexOf(backdrop);
+      if (idx !== -1) openStack.splice(idx, 1);
+      openStack.push(backdrop);
+      syncScrollLock();
+
+      const dialog = backdrop.querySelector<HTMLElement>('.rbx-confirm-dialog');
+      if (dialog) {
+        window.requestAnimationFrame(() => {
+          if (backdrop.hidden || !backdrop.isConnected) return;
+          if (!backdrop.contains(document.activeElement)) {
+            pickInitialFocus(backdrop, dialog).focus({ preventScroll: true });
+          }
+        });
+      }
+    }
+
+    function handleClose(backdrop: HTMLElement): void {
+      const idx = openStack.indexOf(backdrop);
+      if (idx !== -1) openStack.splice(idx, 1);
+      syncScrollLock();
+
+      const opener = openerMap.get(backdrop);
+      openerMap.delete(backdrop);
+      if (opener && opener.isConnected && !topDialog()) {
+        try {
+          opener.focus({ preventScroll: true });
+        } catch {
+          // ignore non-focusable opener
+        }
+      }
+    }
+
+    function triggerCancel(backdrop: HTMLElement): void {
+      const cancelEvent = new CustomEvent('confirm-dialog:cancel', {
+        bubbles: true,
+        cancelable: true,
+        detail: { id: backdrop.id },
+      });
+      if (!backdrop.dispatchEvent(cancelEvent)) return;
+
+      const closeBtn = backdrop.querySelector<HTMLElement>(`[data-dialog-close="${backdrop.id}"], .rbx-confirm-close`);
+      if (closeBtn) {
+        closeBtn.click();
+      } else {
+        backdrop.hidden = true;
+      }
+    }
+
+    function onKeyDown(e: KeyboardEvent): void {
+      const backdrop = topDialog();
+      if (!backdrop) return;
+      const dialog = backdrop.querySelector<HTMLElement>('.rbx-confirm-dialog');
+      if (!dialog) return;
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerCancel(backdrop);
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const focusables = getFocusable(dialog);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialog.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+        if (!active || !dialog.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+          return;
+        }
+
+        if (e.shiftKey && (active === first || active === dialog)) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus();
+        }
+        return;
+      }
+
+      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing) {
+        const target = e.target instanceof HTMLElement ? e.target : null;
+        if (!target || !backdrop.contains(target)) return;
+        if (target.closest('textarea, button, a, select, summary, [contenteditable="true"]')) return;
+        if (target.closest('form')) return;
+
+        const confirmBtn = findConfirmButton(backdrop, dialog);
+        if (!confirmBtn) return;
+
+        const confirmEvent = new CustomEvent('confirm-dialog:confirm', {
+          bubbles: true,
+          cancelable: true,
+          detail: { id: backdrop.id },
+        });
+        if (!backdrop.dispatchEvent(confirmEvent)) return;
+
+        e.preventDefault();
+        confirmBtn.click();
+      }
+    }
+
+    function onFocusIn(e: FocusEvent): void {
+      const backdrop = topDialog();
+      if (!backdrop) return;
+      const target = e.target;
+      if (target instanceof Node && backdrop.contains(target)) return;
+
+      const dialog = backdrop.querySelector<HTMLElement>('.rbx-confirm-dialog');
+      if (!dialog) return;
+      const focusables = getFocusable(dialog);
+      (focusables[0] ?? dialog).focus({ preventScroll: true });
+    }
+
+    function cleanup(): void {
+      controller.abort();
+      for (const observer of observers) observer.disconnect();
+      observers.length = 0;
+      openStack.length = 0;
+      openerMap.clear();
+      document.documentElement.classList.remove('rbx-confirm-open');
+      if (win[CLEANUP_KEY] === cleanup) {
+        delete win[CLEANUP_KEY];
+      }
+    }
+
+    for (const backdrop of backdrops) {
+      const initiallyOpen = !backdrop.hidden;
+      wasOpen.set(backdrop, initiallyOpen);
+      if (initiallyOpen) handleOpen(backdrop);
+
+      const observer = new MutationObserver(() => {
+        const isOpen = !backdrop.hidden;
+        const prev = wasOpen.get(backdrop) ?? false;
+        if (isOpen === prev) return;
+        wasOpen.set(backdrop, isOpen);
+        if (isOpen) handleOpen(backdrop);
+        else handleClose(backdrop);
+      });
+      observer.observe(backdrop, { attributes: true, attributeFilter: ['hidden'] });
+      observers.push(observer);
+
+      if (backdrop.dataset.confirmCloseBackdrop === 'false') {
+        backdrop.addEventListener(
+          'click',
+          (e) => {
+            if (e.target === backdrop) {
+              e.stopPropagation();
+            }
+          },
+          { capture: true, signal },
+        );
+      }
+    }
+
+    document.addEventListener('keydown', onKeyDown, { capture: true, signal });
+    document.addEventListener('focusin', onFocusIn, { capture: true, signal });
+    document.addEventListener('astro:before-swap', cleanup, { signal });
+    window.addEventListener('pagehide', cleanup, { signal });
+
+    win[CLEANUP_KEY] = cleanup;
+  }
+
+  initConfirmDialogs();
+  document.addEventListener('astro:page-load', initConfirmDialogs);
+</script>
+
 <style is:global>
+  html.rbx-confirm-open {
+    overflow: hidden;
+  }
+
   .rbx-confirm-backdrop {
     position: fixed;
     inset: 0;
@@ -71,6 +384,13 @@ const {
     justify-content: center;
     padding: 16px;
     background: rgba(18, 18, 21, 0.55);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+  }
+
+  :root[data-theme='dark'] .rbx-confirm-backdrop,
+  html[data-theme='dark'] .rbx-confirm-backdrop {
+    background: rgba(0, 0, 0, 0.68);
   }
 
   .rbx-confirm-backdrop[hidden] {
@@ -89,12 +409,49 @@ const {
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
     font-family: "Builder Sans", "Helvetica Neue", Helvetica, Arial, "Lucida Grande", sans-serif;
     padding: 20px 24px 20px;
+    outline: none;
+    animation: rbx-confirm-in 140ms ease-out;
   }
 
+  @keyframes rbx-confirm-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-confirm-dialog {
+      animation: none;
+    }
+  }
+
+  .rbx-confirm-dialog:focus-visible {
+    box-shadow: 0 0 0 2px #0074e0, 0 12px 32px rgba(0, 0, 0, 0.22);
+  }
+
+  :root[data-theme='dark'] .rbx-confirm-dialog,
   html[data-theme='dark'] .rbx-confirm-dialog {
     background: #232527;
     color: #f7f7f8;
     border-color: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+  }
+
+  .rbx-confirm-dialog.is-warning,
+  .rbx-confirm-dialog.is-destructive {
+    border-top: 3px solid #c62828;
+  }
+
+  :root[data-theme='dark'] .rbx-confirm-dialog.is-warning,
+  html[data-theme='dark'] .rbx-confirm-dialog.is-warning,
+  :root[data-theme='dark'] .rbx-confirm-dialog.is-destructive,
+  html[data-theme='dark'] .rbx-confirm-dialog.is-destructive {
+    border-top-color: #ef5350;
   }
 
   .rbx-confirm-close {
@@ -111,6 +468,7 @@ const {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    transition: background-color 120ms ease, color 120ms ease;
   }
 
   .rbx-confirm-close:hover {
@@ -118,6 +476,17 @@ const {
     color: rgb(32, 34, 39);
   }
 
+  .rbx-confirm-close:focus-visible {
+    outline: 2px solid #0074e0;
+    outline-offset: 2px;
+  }
+
+  :root[data-theme='dark'] .rbx-confirm-close,
+  html[data-theme='dark'] .rbx-confirm-close {
+    color: #bdbebe;
+  }
+
+  :root[data-theme='dark'] .rbx-confirm-close:hover,
   html[data-theme='dark'] .rbx-confirm-close:hover {
     background: rgba(255, 255, 255, 0.1);
     color: #ffffff;
@@ -128,6 +497,25 @@ const {
     margin-bottom: 12px;
   }
 
+  .rbx-confirm-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .rbx-confirm-warn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    color: #c62828;
+  }
+
+  :root[data-theme='dark'] .rbx-confirm-warn-icon,
+  html[data-theme='dark'] .rbx-confirm-warn-icon {
+    color: #f28b82;
+  }
+
   .rbx-confirm-title {
     margin: 0;
     font-size: 20px;
@@ -135,11 +523,15 @@ const {
     line-height: 1.3;
   }
 
-  .rbx-confirm-dialog.is-warning .rbx-confirm-title {
+  .rbx-confirm-dialog.is-warning .rbx-confirm-title,
+  .rbx-confirm-dialog.is-destructive .rbx-confirm-title {
     color: #c62828;
   }
 
-  html[data-theme='dark'] .rbx-confirm-dialog.is-warning .rbx-confirm-title {
+  :root[data-theme='dark'] .rbx-confirm-dialog.is-warning .rbx-confirm-title,
+  html[data-theme='dark'] .rbx-confirm-dialog.is-warning .rbx-confirm-title,
+  :root[data-theme='dark'] .rbx-confirm-dialog.is-destructive .rbx-confirm-title,
+  html[data-theme='dark'] .rbx-confirm-dialog.is-destructive .rbx-confirm-title {
     color: #f28b82;
   }
 
@@ -150,6 +542,7 @@ const {
     color: #606162;
   }
 
+  :root[data-theme='dark'] .rbx-confirm-desc,
   html[data-theme='dark'] .rbx-confirm-desc {
     color: #bdbebe;
   }
@@ -159,6 +552,11 @@ const {
     line-height: 1.45;
   }
 
+  :root[data-theme='dark'] .rbx-confirm-body,
+  html[data-theme='dark'] .rbx-confirm-body {
+    color: #e5e6e8;
+  }
+
   .rbx-confirm-checkbox-row {
     display: flex;
     align-items: center;
@@ -166,11 +564,30 @@ const {
     margin-top: 12px;
     font-size: 13px;
     cursor: pointer;
+    user-select: none;
   }
 
   .rbx-confirm-checkbox {
     width: 16px;
     height: 16px;
+    accent-color: #0074e0;
+  }
+
+  .rbx-confirm-dialog.is-warning .rbx-confirm-checkbox,
+  .rbx-confirm-dialog.is-destructive .rbx-confirm-checkbox {
+    accent-color: #c62828;
+  }
+
+  :root[data-theme='dark'] .rbx-confirm-dialog.is-warning .rbx-confirm-checkbox,
+  html[data-theme='dark'] .rbx-confirm-dialog.is-warning .rbx-confirm-checkbox,
+  :root[data-theme='dark'] .rbx-confirm-dialog.is-destructive .rbx-confirm-checkbox,
+  html[data-theme='dark'] .rbx-confirm-dialog.is-destructive .rbx-confirm-checkbox {
+    accent-color: #ef5350;
+  }
+
+  .rbx-confirm-checkbox:focus-visible {
+    outline: 2px solid #0074e0;
+    outline-offset: 2px;
   }
 
   .rbx-confirm-footer {
@@ -183,11 +600,22 @@ const {
     border-top: 1px solid #e3e4e5;
   }
 
+  :root[data-theme='dark'] .rbx-confirm-footer,
   html[data-theme='dark'] .rbx-confirm-footer {
     border-top-color: rgba(255, 255, 255, 0.12);
   }
 
   .rbx-confirm-footer:empty {
     display: none;
+  }
+
+  @media (max-width: 480px) {
+    .rbx-confirm-dialog {
+      padding: 16px 16px 16px;
+    }
+
+    .rbx-confirm-footer {
+      flex-wrap: wrap;
+    }
   }
 </style>

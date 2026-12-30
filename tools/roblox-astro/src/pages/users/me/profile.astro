@@ -23,6 +23,7 @@ import Shell from '../../../layouts/Shell.astro';
       class="rbx-me-prof-card rbx-me-prof-loading"
       role="status"
       aria-live="polite"
+      aria-busy="true"
     >
       <div class="rbx-me-prof-spinner" aria-hidden="true"></div>
       <h1 class="rbx-me-prof-title">Opening your profile</h1>
@@ -487,9 +488,56 @@ import Shell from '../../../layouts/Shell.astro';
 
     let isGuestMode = false;
     let resolving = false;
+    let abortController: AbortController | null = null;
+    let rateRetryTimer: number | null = null;
+    let rateRetryLeft = 0;
+
+    function clearRateTimer(): void {
+      if (rateRetryTimer !== null) {
+        window.clearInterval(rateRetryTimer);
+        rateRetryTimer = null;
+      }
+      rateRetryLeft = 0;
+      if (retryBtn) {
+        retryBtn.disabled = false;
+        retryBtn.textContent = 'Retry';
+      }
+    }
+
+    function startRateCountdown(seconds: number): void {
+      clearRateTimer();
+      rateRetryLeft = Math.max(1, Math.min(300, Math.ceil(seconds)));
+      if (!retryBtn) return;
+      retryBtn.disabled = true;
+      retryBtn.textContent = `Retry (${rateRetryLeft}s)`;
+      rateRetryTimer = window.setInterval(() => {
+        rateRetryLeft -= 1;
+        if (rateRetryLeft <= 0) {
+          clearRateTimer();
+          return;
+        }
+        if (retryBtn) retryBtn.textContent = `Retry (${rateRetryLeft}s)`;
+      }, 1000);
+    }
+
+    function parseRetryAfter(res: Response): number {
+      const hdr = res.headers.get('Retry-After');
+      if (!hdr) return 5;
+      const secs = Number(hdr);
+      if (Number.isFinite(secs) && secs > 0) return secs;
+      const dateMs = Date.parse(hdr);
+      if (!Number.isNaN(dateMs)) {
+        const diff = (dateMs - Date.now()) / 1000;
+        if (diff > 0) return diff;
+      }
+      return 5;
+    }
 
     function showSection(which: 'loading' | 'guest' | 'error'): void {
-      if (loadingEl) loadingEl.hidden = which !== 'loading';
+      if (loadingEl) {
+        loadingEl.hidden = which !== 'loading';
+        loadingEl.setAttribute('aria-busy', which === 'loading' ? 'true' : 'false');
+      }
       if (guestEl) guestEl.hidden = which !== 'guest';
       if (errorEl) errorEl.hidden = which !== 'error';
     }
@@ -573,21 +621,32 @@ import Shell from '../../../layouts/Shell.astro';
       showSection('guest');
     }
 
-    function renderError(message: string): void {
+    function renderError(message: string, retryAfterSec?: number): void {
       if (errorTextEl) errorTextEl.textContent = message;
       showSection('error');
+      if (retryAfterSec && retryAfterSec > 0) {
+        startRateCountdown(retryAfterSec);
+      } else {
+        clearRateTimer();
+        retryBtn?.focus();
+      }
     }
 
     async function resolveMyProfile(): Promise<void> {
       if (resolving) return;
       resolving = true;
+      clearRateTimer();
       showSection('loading');
       if (loadingTextEl) loadingTextEl.textContent = 'Checking your active Roblox session...';
+
+      abortController?.abort();
+      abortController = new AbortController();
 
       try {
         const res = await fetch('/roblox/account/me', {
           credentials: 'include',
           cache: 'no-store',
+          signal: abortController.signal,
           headers: { Accept: 'application/json' },
         });
 
@@ -597,7 +656,8 @@ import Shell from '../../../layouts/Shell.astro';
         }
 
         if (res.status === 429) {
-          renderError('Too many requests while checking your session. Wait a moment and retry.');
+          const waitSec = parseRetryAfter(res);
+          renderError(`Too many requests while checking your session. Wait ${Math.ceil(waitSec)}s and retry.`, waitSec);
           return;
         }
 
@@ -620,7 +680,8 @@ import Shell from '../../../layouts/Shell.astro';
         }
 
         renderGuestPrompt(data);
-      } catch {
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         const fallback = win.__RBX_SSR_SESSION__;
         if (fallback && !isGuestPayload(fallback)) {
           const id = extractAccountId(fallback);
@@ -684,16 +745,36 @@ import Shell from '../../../layouts/Shell.astro';
       void resolveMyProfile();
     });
 
-    window.addEventListener('rbx:account-claimed', () => {
+    const onAccountClaimed = (): void => {
       void resolveMyProfile();
-    });
+    };
 
-    window.addEventListener('rbx:guest-changed', (ev: Event) => {
+    const onGuestChanged = (ev: Event): void => {
       const detail = (ev as CustomEvent<{ authenticated?: boolean; isGuest?: boolean }>).detail;
       if (detail?.authenticated && !detail.isGuest) {
         void resolveMyProfile();
       }
-    });
+    };
+
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible' && errorEl && !errorEl.hidden && rateRetryLeft <= 0) {
+        void resolveMyProfile();
+      }
+    };
+
+    const onPageHide = (): void => {
+      abortController?.abort();
+      clearRateTimer();
+      window.removeEventListener('rbx:account-claimed', onAccountClaimed);
+      window.removeEventListener('rbx:guest-changed', onGuestChanged);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+
+    window.addEventListener('rbx:account-claimed', onAccountClaimed);
+    window.addEventListener('rbx:guest-changed', onGuestChanged);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
 
     void resolveMyProfile();
   </script>

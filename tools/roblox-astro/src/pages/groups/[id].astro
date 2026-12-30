@@ -17,60 +17,260 @@ const groupTabs = [
   { id: 'configure', label: 'Configure' },
 ];
 ---
-<Shell title={`Community #${id}`} activePath={`/groups/${id}`}>
-  <style>
-    .grp-hero {
+<Shell title={`Community #${id}`} activePath="/communities">
+  <style is:global>
+    .comm-root {
+      --comm-card-bg: var(--rbx-surface, #ffffff);
+      --comm-card-border: var(--rbx-border, rgba(0, 0, 0, 0.1));
+      --comm-muted: var(--rbx-text-muted, #64748b);
+      --comm-secondary: var(--rbx-text-secondary, #334155);
+      --comm-soft-bg: var(--rbx-surface-muted, #f1f5f9);
+      --comm-input-bg: var(--rbx-input-bg, #ffffff);
+      --comm-input-fg: var(--rbx-text, #0f172a);
+    }
+    :root[data-theme='dark'] .comm-root {
+      --comm-card-bg: var(--rbx-surface, #1e293b);
+      --comm-card-border: var(--rbx-border, rgba(255, 255, 255, 0.12));
+      --comm-muted: var(--rbx-text-muted, #94a3b8);
+      --comm-secondary: var(--rbx-text-secondary, #cbd5e1);
+      --comm-soft-bg: rgba(255, 255, 255, 0.06);
+      --comm-input-bg: #0f172a;
+      --comm-input-fg: #f8fafc;
+    }
+
+    .comm-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      margin-bottom: 14px;
+      font-size: 13px;
+      border: 1px solid transparent;
+    }
+    .comm-banner[hidden] {
+      display: none;
+    }
+    .comm-banner-warn {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.4);
+      color: #92400e;
+    }
+    :root[data-theme='dark'] .comm-banner-warn {
+      background: rgba(245, 158, 11, 0.18);
+      border-color: rgba(245, 158, 11, 0.45);
+      color: #fcd34d;
+    }
+    .comm-banner-info {
+      background: rgba(59, 130, 246, 0.1);
+      border-color: rgba(59, 130, 246, 0.35);
+      color: #1e40af;
+    }
+    :root[data-theme='dark'] .comm-banner-info {
+      background: rgba(59, 130, 246, 0.16);
+      border-color: rgba(96, 165, 250, 0.4);
+      color: #bfdbfe;
+    }
+    .comm-banner-err {
+      background: rgba(239, 68, 68, 0.12);
+      border-color: rgba(239, 68, 68, 0.35);
+      color: #991b1b;
+    }
+    :root[data-theme='dark'] .comm-banner-err {
+      background: rgba(239, 68, 68, 0.18);
+      border-color: rgba(248, 113, 113, 0.45);
+      color: #fecaca;
+    }
+
+    .comm-hero {
       display: grid;
-      grid-template-columns: 88px minmax(0, 1fr) auto;
+      grid-template-columns: 92px minmax(0, 1fr) auto;
       gap: 18px;
       align-items: center;
       padding: 18px;
-      border-radius: 12px;
-      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
-      background: var(--rbx-surface, #fff);
+      border-radius: 14px;
+      border: 1px solid var(--comm-card-border);
+      background: var(--comm-card-bg);
       margin-bottom: 14px;
     }
-    @media (max-width: 720px) {
-      .grp-hero {
+    @media (max-width: 760px) {
+      .comm-hero {
         grid-template-columns: 64px minmax(0, 1fr);
+        gap: 12px;
+        padding: 14px;
       }
-      .grp-hero-actions {
+      .comm-hero-actions {
         grid-column: 1 / -1;
       }
     }
-    .grp-emblem {
-      width: 88px;
-      height: 88px;
-      border-radius: 12px;
+    .comm-emblem {
+      width: 92px;
+      height: 92px;
+      border-radius: 14px;
       overflow: hidden;
       background: linear-gradient(135deg, #2563eb, #1e40af);
-      color: #fff;
+      color: #ffffff;
       font-weight: 800;
-      font-size: 34px;
+      font-size: 36px;
       display: flex;
       align-items: center;
       justify-content: center;
+      flex-shrink: 0;
     }
-    .grp-emblem img {
+    @media (max-width: 760px) {
+      .comm-emblem {
+        width: 64px;
+        height: 64px;
+        font-size: 26px;
+      }
+    }
+    .comm-emblem img {
       width: 100%;
       height: 100%;
       object-fit: cover;
+      display: block;
     }
-    .grp-hero-actions {
+    .comm-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .comm-title-row h1 {
+      margin: 0;
+      word-break: break-word;
+    }
+    .comm-meta-row {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      color: var(--comm-muted);
+      margin-top: 6px;
+      align-items: center;
+    }
+    .comm-meta-row a {
+      color: inherit;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .comm-verified {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #2563eb;
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      vertical-align: middle;
+      margin-left: 3px;
+    }
+    .comm-hero-actions {
       display: flex;
       gap: 8px;
       flex-wrap: wrap;
       align-items: center;
     }
-    .grp-meta-row {
+
+    .comm-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 680px) {
+      .comm-kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    .comm-kpi {
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--comm-card-border);
+      background: var(--comm-card-bg);
+    }
+    .comm-kpi-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--comm-muted);
+    }
+    .comm-kpi-val {
+      font-size: 20px;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+
+    .comm-shout-banner {
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(37, 99, 235, 0.35);
+      background: rgba(37, 99, 235, 0.08);
+      margin-bottom: 14px;
       display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
       gap: 12px;
       flex-wrap: wrap;
-      font-size: 13px;
-      color: var(--rbx-text-muted, #666);
-      margin-top: 6px;
     }
-    .grp-filter-bar {
+    .comm-shout-banner[hidden] {
+      display: none;
+    }
+    :root[data-theme='dark'] .comm-shout-banner {
+      background: rgba(59, 130, 246, 0.14);
+      border-color: rgba(96, 165, 250, 0.35);
+    }
+    .comm-shout-body {
+      font-size: 14px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .comm-shout-meta {
+      font-size: 11px;
+      color: var(--comm-muted);
+      white-space: nowrap;
+    }
+
+    .comm-panel {
+      padding: 16px;
+      border-radius: 12px;
+      border: 1px solid var(--comm-card-border);
+      background: var(--comm-card-bg);
+      margin-bottom: 14px;
+    }
+    .comm-panel h2 {
+      margin: 0 0 8px;
+      font-size: 16px;
+    }
+    .comm-panel h3 {
+      margin: 0 0 6px;
+      font-size: 15px;
+    }
+    .comm-helper {
+      margin: 0 0 10px;
+      font-size: 12px;
+      color: var(--comm-muted);
+    }
+
+    .comm-root .rbx-input,
+    .comm-root select.rbx-input {
+      background: var(--comm-input-bg);
+      color: var(--comm-input-fg);
+      border-color: var(--comm-card-border);
+    }
+    .comm-root button:focus-visible,
+    .comm-root a:focus-visible,
+    .comm-root input:focus-visible,
+    .comm-root select:focus-visible {
+      outline: 2px solid #3b82f6;
+      outline-offset: 2px;
+    }
+
+    .comm-filter-bar {
       display: flex;
       gap: 10px;
       align-items: center;
@@ -78,30 +278,50 @@ const groupTabs = [
       flex-wrap: wrap;
       margin-bottom: 12px;
     }
-    .grp-member-row {
+    .comm-filter-controls {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      flex: 1;
+      min-width: 240px;
+    }
+    .comm-char-count {
+      font-size: 11px;
+      color: var(--comm-muted);
+      align-self: center;
+      min-width: 48px;
+      text-align: right;
+    }
+
+    .comm-member-row,
+    .comm-role-card,
+    .comm-wall-post {
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--comm-card-border);
+      background: var(--comm-card-bg);
+      margin-bottom: 10px;
+    }
+    .comm-member-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 12px 14px;
-      border-radius: 10px;
-      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
-      background: var(--rbx-surface, #fff);
-      margin-bottom: 8px;
       flex-wrap: wrap;
     }
-    .grp-member-info {
+    .comm-member-info {
       display: flex;
       align-items: center;
       gap: 12px;
       min-width: 0;
     }
-    .grp-member-avatar {
+    .comm-member-avatar {
       width: 40px;
       height: 40px;
       border-radius: 50%;
-      background: #e5e7eb;
-      color: #374151;
+      background: var(--comm-soft-bg);
+      color: var(--comm-secondary);
       font-weight: 700;
       display: flex;
       align-items: center;
@@ -109,127 +329,258 @@ const groupTabs = [
       overflow: hidden;
       flex-shrink: 0;
     }
-    .grp-member-avatar img {
+    .comm-member-avatar img {
       width: 100%;
       height: 100%;
       object-fit: cover;
+      display: block;
     }
-    .grp-member-actions {
+    .comm-member-link {
+      font-weight: 700;
+      color: inherit;
+      text-decoration: none;
+    }
+    .comm-member-link:hover {
+      text-decoration: underline;
+    }
+    .comm-member-sub {
+      font-size: 12px;
+      color: var(--comm-muted);
+    }
+    .comm-member-actions {
       display: flex;
       gap: 8px;
       align-items: center;
       flex-wrap: wrap;
     }
-    .grp-role-card {
-      padding: 14px;
-      border-radius: 10px;
-      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
-      background: var(--rbx-surface, #fff);
-      margin-bottom: 10px;
-    }
-    .grp-role-edit-grid {
+
+    .comm-role-edit-grid {
       display: grid;
       grid-template-columns: minmax(140px, 1fr) 90px minmax(180px, 2fr) auto;
       gap: 8px;
       align-items: end;
     }
     @media (max-width: 820px) {
-      .grp-role-edit-grid {
+      .comm-role-edit-grid {
         grid-template-columns: 1fr;
       }
     }
-    .grp-wall-post {
-      padding: 12px 14px;
-      border-radius: 10px;
-      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
-      background: var(--rbx-surface, #fff);
-      margin-bottom: 10px;
+
+    .comm-wall-post {
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
       gap: 12px;
     }
+    .comm-wall-body {
+      margin: 5px 0 0;
+      font-size: 13px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: var(--comm-secondary);
+    }
+
+    .comm-store-card {
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid var(--comm-card-border);
+      background: var(--comm-card-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      text-decoration: none;
+      color: inherit;
+    }
+    .comm-store-thumb {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: 8px;
+      background: var(--comm-soft-bg);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 20px;
+      color: var(--comm-muted);
+    }
+    .comm-store-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .comm-store-price {
+      font-size: 12px;
+      color: var(--comm-muted);
+    }
+
+    .comm-form-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .comm-form-row .rbx-input {
+      flex: 1;
+      min-width: 210px;
+    }
+    .comm-section[aria-busy='true'] {
+      opacity: 0.72;
+      transition: opacity 0.15s ease;
+    }
+    .comm-confirm-inline {
+      display: inline-flex;
+      gap: 6px;
+      align-items: center;
+    }
   </style>
 
-  <div id="group-root" data-default-group-id={id}>
-    <div class="grp-hero">
-      <div id="grp-emblem" class="grp-emblem">C</div>
+  <div id="comm-root" class="comm-root" data-default-group-id={id}>
+    <div id="comm-rate-limit-banner" class="comm-banner comm-banner-warn" role="status" aria-live="polite" hidden>
+      <span id="comm-rate-limit-text">Rate limited. Please wait...</span>
+    </div>
+
+    <div id="comm-status-banner" class="comm-banner comm-banner-info" role="status" aria-live="polite" hidden>
+      <span id="comm-status-text"></span>
+      <button id="comm-status-dismiss" type="button" class="rbx-btn rbx-btn-sm">Dismiss</button>
+    </div>
+
+    <div class="comm-hero">
+      <div id="comm-emblem" class="comm-emblem" aria-hidden="true">C</div>
       <div style="min-width:0">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <h1 id="grp-name" class="rbx-page-title" style="margin:0">Community #{id}</h1>
-          <span id="grp-entry-pill" class="rbx-pill" hidden>Public</span>
+        <div class="comm-title-row">
+          <h1 id="comm-name" class="rbx-page-title">Community #{id}</h1>
+          <span id="comm-entry-pill" class="rbx-pill" hidden>Public</span>
+          <span id="comm-my-role-pill" class="rbx-pill" hidden>Member</span>
         </div>
-        <div id="grp-meta" class="grp-meta-row">Loading...</div>
+        <div id="comm-meta" class="comm-meta-row">Loading community details...</div>
       </div>
-      <div class="grp-hero-actions">
-        <button id="grp-join-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">Join</button>
-        <button id="grp-leave-btn" type="button" class="rbx-btn rbx-btn-sm">Leave</button>
+      <div class="comm-hero-actions">
+        <button id="comm-join-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-comm-mutate>Join</button>
+        <button id="comm-leave-btn" type="button" class="rbx-btn rbx-btn-sm" data-comm-mutate hidden>Leave</button>
+        <button id="comm-copy-link-btn" type="button" class="rbx-btn rbx-btn-sm">Copy Link</button>
+        <button id="comm-refresh-btn" type="button" class="rbx-btn rbx-btn-sm">Refresh</button>
+        <a id="comm-canonical-link" href={`/communities/${id}`} class="rbx-btn rbx-btn-sm" title="Open canonical /communities URL">Community View</a>
         <a href="/communities" class="rbx-btn rbx-btn-sm">&larr; All</a>
       </div>
     </div>
 
-    <div id="grp-shout-banner" class="rbx-alert rbx-alert-info" hidden style="margin-bottom:14px"></div>
+    <div id="comm-shout-banner" class="comm-shout-banner" hidden>
+      <div>
+        <strong style="font-size:12px;text-transform:uppercase;letter-spacing:0.04em">Shout</strong>
+        <div id="comm-shout-text" class="comm-shout-body"></div>
+      </div>
+      <span id="comm-shout-time" class="comm-shout-meta"></span>
+    </div>
+
+    <div class="comm-kpi-grid" aria-label="Community summary">
+      <div class="comm-kpi">
+        <div class="comm-kpi-label">Members</div>
+        <div id="comm-kpi-members" class="comm-kpi-val">-</div>
+      </div>
+      <div class="comm-kpi">
+        <div class="comm-kpi-label">Roles</div>
+        <div id="comm-kpi-roles" class="comm-kpi-val">-</div>
+      </div>
+      <div class="comm-kpi">
+        <div class="comm-kpi-label">Wall Posts</div>
+        <div id="comm-kpi-wall" class="comm-kpi-val">-</div>
+      </div>
+      <div class="comm-kpi">
+        <div class="comm-kpi-label">Experiences</div>
+        <div id="comm-kpi-games" class="comm-kpi-val">-</div>
+      </div>
+    </div>
 
     <TabBar id="group-tabs" tabs={groupTabs} />
 
-    <section id="grp-tab-about">
-      <div class="rbx-panel" style="margin-bottom:16px">
-        <h2 style="margin:0 0 8px;font-size:16px">Description</h2>
-        <p id="grp-desc" style="margin:0;white-space:pre-wrap;color:var(--rbx-text-secondary)">Loading...</p>
+    <section id="comm-tab-about" class="comm-section" role="tabpanel">
+      <div class="comm-panel">
+        <h2>Description</h2>
+        <p id="comm-desc" style="margin:0;white-space:pre-wrap;color:var(--comm-secondary)">Loading...</p>
       </div>
-      <div class="rbx-panel">
-        <h3 style="margin:0 0 8px;font-size:15px">Community Shout</h3>
-        <p style="margin:0 0 10px;font-size:12px;color:var(--rbx-text-muted)">
+      <div class="comm-panel">
+        <h3>Community Shout</h3>
+        <p id="comm-shout-help" class="comm-helper">
           Group owner and admins (rank 200+) can update or clear the community shout.
         </p>
-        <form id="grp-shout-form" style="display:flex;gap:8px;flex-wrap:wrap">
-          <input id="grp-shout-input" class="rbx-input" style="flex:1;min-width:220px" maxlength="255" placeholder="Post a community shout..." />
-          <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Update Shout</button>
-          <button id="grp-shout-clear-btn" type="button" class="rbx-btn rbx-btn-sm">Clear</button>
+        <form id="comm-shout-form" class="comm-form-row">
+          <input
+            id="comm-shout-input"
+            class="rbx-input"
+            maxlength="255"
+            placeholder="Post a community shout..."
+            aria-label="Community shout message"
+          />
+          <span id="comm-shout-count" class="comm-char-count">0/255</span>
+          <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-comm-mutate>Update Shout</button>
+          <button id="comm-shout-clear-btn" type="button" class="rbx-btn rbx-btn-sm" data-comm-mutate>Clear</button>
         </form>
       </div>
     </section>
 
-    <section id="grp-tab-members" hidden>
-      <div class="grp-filter-bar">
-        <div style="display:flex;align-items:center;gap:8px">
-          <label for="grp-role-filter" style="font-size:13px;font-weight:600">Filter by role:</label>
-          <select id="grp-role-filter" class="rbx-input" style="width:auto;min-width:180px">
+    <section id="comm-tab-members" class="comm-section" role="tabpanel" hidden>
+      <div class="comm-filter-bar">
+        <div class="comm-filter-controls">
+          <input
+            id="comm-member-search"
+            type="search"
+            class="rbx-input"
+            style="min-width:200px;max-width:300px"
+            placeholder="Search username, display name, or ID..."
+            aria-label="Search members"
+          />
+          <label for="comm-role-filter" style="font-size:13px;font-weight:600">Role:</label>
+          <select id="comm-role-filter" class="rbx-input" style="width:auto;min-width:170px">
             <option value="">All roles</option>
           </select>
+          <button id="comm-members-clear-btn" type="button" class="rbx-btn rbx-btn-sm">Reset</button>
         </div>
-        <div id="grp-members-count" style="font-size:12px;color:var(--rbx-text-muted)"></div>
+        <div id="comm-members-count" style="font-size:12px;color:var(--comm-muted)"></div>
       </div>
-      <div id="grp-members-list"></div>
+      <div id="comm-members-list"></div>
     </section>
 
-    <section id="grp-tab-roles" hidden>
-      <div id="grp-roles-list"></div>
+    <section id="comm-tab-roles" class="comm-section" role="tabpanel" hidden>
+      <div id="comm-roles-list"></div>
     </section>
 
-    <section id="grp-tab-wall" hidden>
-      <form id="grp-wall-form" style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">
-        <input id="grp-wall-input" class="rbx-input" style="flex:1;min-width:220px" maxlength="500" placeholder="Write a message on the community wall..." required />
-        <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Post</button>
+    <section id="comm-tab-wall" class="comm-section" role="tabpanel" hidden>
+      <form id="comm-wall-form" class="comm-form-row" style="margin-bottom:14px">
+        <input
+          id="comm-wall-input"
+          class="rbx-input"
+          maxlength="500"
+          placeholder="Write a message on the community wall..."
+          aria-label="Community wall message"
+          required
+        />
+        <span id="comm-wall-count" class="comm-char-count">0/500</span>
+        <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-comm-mutate>Post</button>
       </form>
-      <div id="grp-wall-list"></div>
+      <div id="comm-wall-list"></div>
     </section>
 
-    <section id="grp-tab-store" hidden>
-      <div id="grp-store-list" class="rbx-item-grid"></div>
+    <section id="comm-tab-store" class="comm-section" role="tabpanel" hidden>
+      <div id="comm-store-list" class="rbx-item-grid"></div>
     </section>
 
-    <section id="grp-tab-games" hidden>
-      <div id="grp-games-list" class="rbx-game-grid"></div>
+    <section id="comm-tab-games" class="comm-section" role="tabpanel" hidden>
+      <div id="comm-games-list" class="rbx-game-grid"></div>
     </section>
 
-    <section id="grp-tab-configure" hidden>
-      <div class="rbx-panel" style="margin-bottom:16px">
-        <h2 style="margin:0 0 6px;font-size:16px">Create New Role</h2>
-        <p style="margin:0 0 12px;font-size:12px;color:var(--rbx-text-muted)">
+    <section id="comm-tab-configure" class="comm-section" role="tabpanel" hidden>
+      <div id="comm-config-notice" class="comm-banner comm-banner-info" hidden>
+        <span id="comm-config-notice-text"></span>
+      </div>
+
+      <div class="comm-panel">
+        <h2>Create New Role</h2>
+        <p class="comm-helper">
           Rank must be between 2 and 254 (rank 1 is Member, rank 255 is Owner). Non-owner admins can only manage ranks strictly below their own.
         </p>
-        <form id="grp-role-create-form" class="grp-role-edit-grid">
+        <form id="comm-role-create-form" class="comm-role-edit-grid">
           <div>
             <label class="rbx-label" for="new-role-name">Role Name</label>
             <input id="new-role-name" class="rbx-input" maxlength="60" placeholder="e.g. Moderator" required />
@@ -242,24 +593,34 @@ const groupTabs = [
             <label class="rbx-label" for="new-role-desc">Description</label>
             <input id="new-role-desc" class="rbx-input" maxlength="250" placeholder="Optional role description" />
           </div>
-          <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Create Role</button>
+          <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-comm-mutate>Create Role</button>
         </form>
       </div>
 
-      <div class="rbx-panel" style="margin-bottom:16px">
-        <h2 style="margin:0 0 10px;font-size:16px">Manage Roles</h2>
-        <div id="grp-config-roles-list"></div>
+      <div class="comm-panel">
+        <h2>Manage Roles</h2>
+        <div id="comm-config-roles-list"></div>
       </div>
 
-      <div class="rbx-panel">
-        <h2 style="margin:0 0 10px;font-size:16px">Manage Member Roles &amp; Exile</h2>
-        <div id="grp-config-members-list"></div>
+      <div class="comm-panel">
+        <div class="comm-filter-bar" style="margin-bottom:10px">
+          <h2 style="margin:0">Manage Member Roles &amp; Exile</h2>
+          <input
+            id="comm-config-member-search"
+            type="search"
+            class="rbx-input"
+            style="width:auto;min-width:200px;max-width:280px"
+            placeholder="Filter members..."
+            aria-label="Filter members in configure tab"
+          />
+        </div>
+        <div id="comm-config-members-list"></div>
       </div>
     </section>
   </div>
 
   <script>
-    import { apiFetch, CatalogApi, GroupsApi, MarketApi, Wave3Api, escapeHtml } from '../../lib/api';
+    import { AccountApi, CatalogApi, MarketApi, escapeHtml } from '../../lib/api';
     import { renderEmptyState, renderGameCardHtml } from '../../lib/render';
 
     interface RoleRow {
@@ -289,8 +650,14 @@ const groupTabs = [
       emblemUrl?: string;
       memberCount: number;
       publicEntryAllowed?: boolean;
+      createdAt?: number;
       shout?: { body?: string; updated?: number };
-      owner?: { userId?: number; username?: string };
+      owner?: {
+        userId?: number;
+        username?: string;
+        displayName?: string;
+        hasVerifiedBadge?: boolean;
+      };
     }
 
     interface WallPost {
@@ -300,12 +667,195 @@ const groupTabs = [
       poster?: { userId?: number; username?: string; displayName?: string };
     }
 
-    const root = document.getElementById('group-root');
-    const match = window.location.pathname.match(/\/groups\/([^/]+)/);
-    const groupId = decodeURIComponent(match?.[1] || root?.dataset.defaultGroupId || '1');
+    class CommHttpError extends Error {
+      status: number;
+      retryAfterSec: number;
+      constructor(status: number, message: string, retryAfterSec = 0) {
+        super(message);
+        this.status = status;
+        this.retryAfterSec = retryAfterSec;
+      }
+    }
 
+    const VALID_TABS = new Set(['about', 'members', 'roles', 'wall', 'store', 'games', 'configure']);
+    const root = document.getElementById('comm-root');
+    const pathMatch = window.location.pathname.match(/\/(?:groups|communities)\/([^/]+)/);
+    const groupId = decodeURIComponent(pathMatch?.[1] || root?.dataset.defaultGroupId || '1');
+    const gidNum = Number(groupId);
+    const initialUrl = new URL(window.location.href);
+    const initialTab = initialUrl.searchParams.get('tab') || 'about';
+    const initialRoleId = initialUrl.searchParams.get('roleId') || '';
+    const initialMemberQuery = initialUrl.searchParams.get('q') || '';
+
+    function syncCanonicalAndHead(currentUrl: URL): void {
+      const canonicalPath = `/communities/${encodeURIComponent(groupId)}${currentUrl.search}${currentUrl.hash}`;
+      const canonicalAnchor = document.getElementById('comm-canonical-link') as HTMLAnchorElement | null;
+      if (canonicalAnchor) canonicalAnchor.href = canonicalPath;
+      const canonicalHref = `${currentUrl.origin}/communities/${encodeURIComponent(groupId)}${currentUrl.search}`;
+      let headLink = document.head.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
+      if (!headLink) {
+        headLink = document.createElement('link');
+        headLink.rel = 'canonical';
+        document.head.appendChild(headLink);
+      }
+      headLink.href = canonicalHref;
+    }
+
+    function syncUrlParams(updates: { tab?: string; roleId?: string; q?: string }): void {
+      const url = new URL(window.location.href);
+      if (updates.tab !== undefined) {
+        if (!updates.tab || updates.tab === 'about') url.searchParams.delete('tab');
+        else url.searchParams.set('tab', updates.tab);
+      }
+      if (updates.roleId !== undefined) {
+        if (!updates.roleId) url.searchParams.delete('roleId');
+        else url.searchParams.set('roleId', updates.roleId);
+      }
+      if (updates.q !== undefined) {
+        if (!updates.q.trim()) url.searchParams.delete('q');
+        else url.searchParams.set('q', updates.q);
+      }
+      window.history.replaceState({}, '', url.toString());
+      syncCanonicalAndHead(url);
+    }
+
+    let cachedDetail: GroupDetail | null = null;
     let cachedRoles: RoleRow[] = [];
-    let selectedRoleFilter = '';
+    let cachedMembers: MemberRow[] = [];
+    let myMemberRow: MemberRow | null = null;
+    let myMemberLoaded = false;
+    let selectedRoleFilter = initialRoleId;
+    let memberSearchQuery = initialMemberQuery;
+    let configMemberSearchQuery = '';
+
+    let sessionUserId = 0;
+    let sessionClaimed = false;
+    let myRoleRank = -1;
+    let isOwner = false;
+    let activeTab = 'about';
+
+    let rateLimitUntil = 0;
+    let rateLimitTimer: number | null = null;
+    let detailSeq = 0;
+    let rolesSeq = 0;
+    let membersSeq = 0;
+    let wallSeq = 0;
+    let storeSeq = 0;
+    let gamesSeq = 0;
+    let configureSeq = 0;
+
+    function safeImgSrc(raw?: string): string {
+      const s = (raw || '').trim();
+      if (!s) return '';
+      if (s.startsWith('/') && !s.startsWith('//')) return s;
+      if (/^https?:\/\//i.test(s)) return s;
+      return '';
+    }
+
+    function parseRetryAfter(headerVal: string | null, fallbackBody?: Record<string, unknown>): number {
+      if (headerVal) {
+        const asInt = Number(headerVal.trim());
+        if (Number.isFinite(asInt) && asInt > 0) return Math.ceil(asInt);
+        const asDate = Date.parse(headerVal);
+        if (Number.isFinite(asDate)) {
+          const diff = Math.ceil((asDate - Date.now()) / 1000);
+          if (diff > 0) return diff;
+        }
+      }
+      const fromBody = Number(fallbackBody?.retryAfter ?? fallbackBody?.retry_after ?? 0);
+      if (Number.isFinite(fromBody) && fromBody > 0) return Math.ceil(fromBody);
+      return 5;
+    }
+
+    function setMutateDisabled(disabled: boolean): void {
+      root?.querySelectorAll<HTMLButtonElement>('[data-comm-mutate]').forEach((btn) => {
+        if (disabled) {
+          btn.dataset.rlPrevDisabled = btn.disabled ? '1' : '0';
+          btn.disabled = true;
+        } else if (btn.dataset.rlPrevDisabled !== '1') {
+          btn.disabled = false;
+        }
+      });
+    }
+
+    function startRateLimitCountdown(seconds: number): void {
+      const sec = Math.max(1, Math.min(300, Math.ceil(seconds)));
+      rateLimitUntil = Math.max(rateLimitUntil, Date.now() + sec * 1000);
+      const banner = document.getElementById('comm-rate-limit-banner');
+      const text = document.getElementById('comm-rate-limit-text');
+      if (banner) banner.hidden = false;
+      setMutateDisabled(true);
+
+      const tick = (): void => {
+        const rem = Math.ceil((rateLimitUntil - Date.now()) / 1000);
+        if (rem <= 0) {
+          if (rateLimitTimer !== null) {
+            window.clearInterval(rateLimitTimer);
+            rateLimitTimer = null;
+          }
+          if (banner) banner.hidden = true;
+          setMutateDisabled(false);
+          updateMembershipControls();
+          return;
+        }
+        if (text) text.textContent = `Too many requests (HTTP 429). Retry available in ${rem}s.`;
+      };
+      tick();
+      if (rateLimitTimer === null) {
+        rateLimitTimer = window.setInterval(tick, 1000);
+      }
+    }
+
+    function showStatusBanner(message: string, kind: 'info' | 'warn' | 'err' = 'info'): void {
+      const banner = document.getElementById('comm-status-banner');
+      const text = document.getElementById('comm-status-text');
+      if (!banner || !text) return;
+      banner.className = `comm-banner comm-banner-${kind}`;
+      text.textContent = message;
+      banner.hidden = false;
+    }
+
+    function hideStatusBanner(): void {
+      const banner = document.getElementById('comm-status-banner');
+      if (banner) banner.hidden = true;
+    }
+
+    async function commFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
+      const headers = new Headers(init.headers || {});
+      if (init.body && !headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
+      const res = await fetch(url, { ...init, credentials: 'include', headers });
+      if (res.status === 204) return {} as T;
+      let data: Record<string, unknown> = {};
+      const ctype = res.headers.get('Content-Type') || '';
+      if (ctype.includes('json')) {
+        try {
+          data = (await res.json()) as Record<string, unknown>;
+        } catch {
+          data = {};
+        }
+      }
+      if (!res.ok) {
+        const msg =
+          (typeof data.error === 'string' && data.error) ||
+          (typeof data.message === 'string' && data.message) ||
+          `HTTP ${res.status}`;
+        if (res.status === 429) {
+          const retrySec = parseRetryAfter(res.headers.get('Retry-After'), data);
+          startRateLimitCountdown(retrySec);
+          throw new CommHttpError(429, `${msg} (retry in ${retrySec}s)`, retrySec);
+        }
+        throw new CommHttpError(res.status, msg);
+      }
+      return data as T;
+    }
+
+    function notifyError(err: unknown, fallback: string): void {
+      const msg = err instanceof Error ? err.message : fallback;
+      window.rbxToast?.(msg, 'error');
+      showStatusBanner(msg, err instanceof CommHttpError && err.status === 429 ? 'warn' : 'err');
+    }
 
     function memberId(m: MemberRow): number {
       return Number(m.user?.userId ?? m.userId ?? m.accountId ?? 0);
@@ -340,9 +890,30 @@ const groupTabs = [
       }
     }
 
+    function setSectionBusy(id: string, busy: boolean): void {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (busy) el.setAttribute('aria-busy', 'true');
+      else el.removeAttribute('aria-busy');
+    }
+
+    function canManage(): boolean {
+      return sessionClaimed && (isOwner || myRoleRank >= 200);
+    }
+
+    function canActOnRank(targetRank: number): boolean {
+      if (!canManage()) return false;
+      if (targetRank >= 255) return false;
+      return isOwner || myRoleRank > targetRank;
+    }
+
     function roleOptionsHtml(selectedId: number, includeOwner = false): string {
       return cachedRoles
-        .filter((r) => includeOwner || r.rank < 255)
+        .filter((r) => {
+          if (!includeOwner && r.rank >= 255) return false;
+          if (!isOwner && r.rank >= myRoleRank && myRoleRank >= 200) return false;
+          return true;
+        })
         .map(
           (r) =>
             `<option value="${r.id}" ${r.id === selectedId ? 'selected' : ''}>${escapeHtml(r.name)} (Rank ${r.rank})</option>`,
@@ -350,57 +921,204 @@ const groupTabs = [
         .join('');
     }
 
-    async function loadDetail(): Promise<void> {
+    function renderRetryHtml(section: string, title: string, message: string): string {
+      return `${renderEmptyState(title, message)}
+        <div style="text-align:center;margin-top:10px">
+          <button type="button" class="rbx-btn rbx-btn-sm" data-retry-section="${escapeHtml(section)}">Retry</button>
+        </div>`;
+    }
+
+    function bindRetryButtons(container: HTMLElement): void {
+      container.querySelectorAll<HTMLButtonElement>('[data-retry-section]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const sec = btn.dataset.retrySection || '';
+          if (sec === 'members') void loadMembers(true);
+          if (sec === 'roles') void loadRoles();
+          if (sec === 'wall') void loadWall();
+          if (sec === 'store') void loadGroupStore();
+          if (sec === 'games') void loadGroupGames();
+          if (sec === 'configure') void loadConfigure();
+        });
+      });
+    }
+
+    function updateMembershipControls(): void {
+      const joinBtn = document.getElementById('comm-join-btn') as HTMLButtonElement | null;
+      const leaveBtn = document.getElementById('comm-leave-btn') as HTMLButtonElement | null;
+      const rolePill = document.getElementById('comm-my-role-pill');
+      const configNotice = document.getElementById('comm-config-notice');
+      const configNoticeText = document.getElementById('comm-config-notice-text');
+      const shoutHelp = document.getElementById('comm-shout-help');
+
+      isOwner = !!(sessionClaimed && sessionUserId > 0 && cachedDetail?.owner?.userId === sessionUserId);
+      const myRow =
+        sessionClaimed && sessionUserId > 0
+          ? myMemberRow || cachedMembers.find((m) => memberId(m) === sessionUserId) || null
+          : null;
+      myRoleRank = isOwner ? 255 : myRow ? memberRoleRank(myRow) : -1;
+      const myRoleLabel = isOwner ? 'Owner' : myRow ? memberRoleName(myRow) : '';
+
+      if (rolePill) {
+        if (myRoleLabel) {
+          rolePill.textContent = `${myRoleLabel} · Rank ${myRoleRank}`;
+          rolePill.hidden = false;
+        } else {
+          rolePill.hidden = true;
+        }
+      }
+
+      const rateLimited = Date.now() < rateLimitUntil;
+      if (joinBtn && leaveBtn) {
+        if (isOwner) {
+          joinBtn.hidden = true;
+          leaveBtn.hidden = true;
+        } else if (myRow) {
+          joinBtn.hidden = true;
+          leaveBtn.hidden = false;
+          leaveBtn.disabled = rateLimited;
+        } else {
+          const isPublic = cachedDetail?.publicEntryAllowed !== false;
+          joinBtn.hidden = false;
+          leaveBtn.hidden = true;
+          joinBtn.textContent = isPublic ? 'Join' : 'Invite Only';
+          joinBtn.disabled = rateLimited || !isPublic;
+        }
+      }
+
+      if (configNotice && configNoticeText) {
+        if (!sessionClaimed) {
+          configNoticeText.textContent = 'Sign in with a claimed account to manage roles or members.';
+          configNotice.hidden = false;
+        } else if (!canManage()) {
+          configNoticeText.textContent = 'Read-only preview: group owner or rank 200+ is required to save role/member changes.';
+          configNotice.hidden = false;
+        } else {
+          configNotice.hidden = true;
+        }
+      }
+
+      if (shoutHelp) {
+        shoutHelp.textContent = canManage()
+          ? 'You can update or clear the community shout.'
+          : 'Group owner and admins (rank 200+) can update or clear the community shout.';
+      }
+      const shoutInput = document.getElementById('comm-shout-input') as HTMLInputElement | null;
+      const shoutClearBtn = document.getElementById('comm-shout-clear-btn') as HTMLButtonElement | null;
+      const shoutSubmitBtn = document.querySelector('#comm-shout-form button[type="submit"]') as HTMLButtonElement | null;
+      if (shoutInput) shoutInput.title = canManage() ? '' : 'Requires owner or rank 200+';
+      if (shoutSubmitBtn && !rateLimited) shoutSubmitBtn.disabled = myMemberLoaded && !canManage();
+      if (shoutClearBtn && !rateLimited) shoutClearBtn.disabled = myMemberLoaded && !canManage();
+    }
+
+    function updateCharCount(inputId: string, countId: string, max: number): void {
+      const input = document.getElementById(inputId) as HTMLInputElement | null;
+      const count = document.getElementById(countId);
+      if (input && count) count.textContent = `${input.value.length}/${max}`;
+    }
+
+    async function loadSession(): Promise<void> {
       try {
-        const g = (await GroupsApi.detail(groupId)) as GroupDetail;
-        document.title = `${g.name} - Roblox`;
-        const nameEl = document.getElementById('grp-name');
-        const metaEl = document.getElementById('grp-meta');
-        const descEl = document.getElementById('grp-desc');
-        const shoutEl = document.getElementById('grp-shout-banner');
-        const shoutInput = document.getElementById('grp-shout-input') as HTMLInputElement | null;
-        const emblemEl = document.getElementById('grp-emblem');
-        const entryPill = document.getElementById('grp-entry-pill');
+        const s = await AccountApi.getSession();
+        sessionClaimed = Boolean(s?.claimed);
+        sessionUserId = Number((s as { userId?: number; accountId?: number })?.userId ?? (s as { accountId?: number })?.accountId ?? 0);
+      } catch {
+        sessionClaimed = false;
+        sessionUserId = 0;
+      }
+      updateMembershipControls();
+    }
+
+    async function loadDetail(): Promise<void> {
+      const seq = ++detailSeq;
+      try {
+        const g = await commFetch<GroupDetail>(`/roblox/groups/${encodeURIComponent(groupId)}`);
+        if (seq !== detailSeq) return;
+        cachedDetail = g;
+        document.title = `${g.name} - Community`;
+
+        const nameEl = document.getElementById('comm-name');
+        const metaEl = document.getElementById('comm-meta');
+        const descEl = document.getElementById('comm-desc');
+        const emblemEl = document.getElementById('comm-emblem');
+        const entryPill = document.getElementById('comm-entry-pill');
+        const shoutBanner = document.getElementById('comm-shout-banner');
+        const shoutText = document.getElementById('comm-shout-text');
+        const shoutTime = document.getElementById('comm-shout-time');
+        const shoutInput = document.getElementById('comm-shout-input') as HTMLInputElement | null;
+        const kpiMembers = document.getElementById('comm-kpi-members');
+
         if (nameEl) nameEl.textContent = g.name;
+        if (kpiMembers) kpiMembers.textContent = String(g.memberCount ?? 0);
+
         if (emblemEl) {
-          if (g.emblemUrl) {
-            emblemEl.innerHTML = `<img src="${escapeHtml(g.emblemUrl)}" alt="${escapeHtml(g.name)}" />`;
+          const safeSrc = safeImgSrc(g.emblemUrl);
+          if (safeSrc) {
+            const ch = (g.name || 'C').trim().charAt(0).toUpperCase();
+            emblemEl.innerHTML = `<img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(g.name)}" data-fallback-letter="${escapeHtml(/[A-Z0-9]/.test(ch) ? ch : 'C')}" />`;
           } else {
             const ch = (g.name || 'C').trim().charAt(0).toUpperCase();
             emblemEl.textContent = /[A-Z0-9]/.test(ch) ? ch : 'C';
           }
         }
+
         if (entryPill) {
           entryPill.textContent = g.publicEntryAllowed === false ? 'Invite Only' : 'Public';
           entryPill.hidden = false;
         }
+
         if (metaEl) {
-          metaEl.innerHTML = `<span>By <strong>${escapeHtml(g.owner?.username || 'Owner')}</strong></span><span>${g.memberCount} ${g.memberCount === 1 ? 'member' : 'members'}</span>`;
+          const ownerUid = Number(g.owner?.userId ?? 0);
+          const ownerLabel = g.owner?.displayName || g.owner?.username || 'Owner';
+          const verifiedHtml = g.owner?.hasVerifiedBadge ? '<span class="comm-verified" title="Verified">✓</span>' : '';
+          const ownerHtml = ownerUid > 0
+            ? `<a href="/users/${ownerUid}/profile"><strong>${escapeHtml(ownerLabel)}</strong></a>${verifiedHtml}`
+            : `<strong>${escapeHtml(ownerLabel)}</strong>${verifiedHtml}`;
+          const created = g.createdAt ? `<span>Created ${escapeHtml(new Date(g.createdAt * 1000).toLocaleDateString())}</span>` : '';
+          metaEl.innerHTML = `<span>By ${ownerHtml}</span><span>${g.memberCount} ${g.memberCount === 1 ? 'member' : 'members'}</span>${created}`;
         }
+
         if (descEl) descEl.textContent = g.description || 'No description.';
-        if (shoutEl) {
+
+        if (shoutBanner && shoutText && shoutTime) {
           if (g.shout?.body) {
-            shoutEl.textContent = `Shout: ${g.shout.body}`;
-            shoutEl.hidden = false;
+            shoutText.textContent = g.shout.body;
+            shoutTime.textContent = formatTime(g.shout.updated);
+            shoutBanner.hidden = false;
           } else {
-            shoutEl.hidden = true;
+            shoutBanner.hidden = true;
           }
         }
-        if (shoutInput && g.shout?.body !== undefined && !shoutInput.value) {
+        if (shoutInput && g.shout?.body !== undefined && document.activeElement !== shoutInput) {
           shoutInput.value = g.shout.body || '';
+          updateCharCount('comm-shout-input', 'comm-shout-count', 255);
         }
-      } catch {
-        const metaEl = document.getElementById('grp-meta');
-        const descEl = document.getElementById('grp-desc');
-        if (metaEl) metaEl.textContent = 'Community not found';
-        if (descEl) descEl.textContent = `Community #${groupId} could not be found. Browse all communities or create a new one.`;
+        updateMembershipControls();
+      } catch (err) {
+        if (seq !== detailSeq) return;
+        const metaEl = document.getElementById('comm-meta');
+        const descEl = document.getElementById('comm-desc');
+        if (metaEl) metaEl.textContent = 'Community unavailable';
+        if (descEl) {
+          descEl.textContent =
+            err instanceof CommHttpError && err.status === 404
+              ? `Community #${groupId} could not be found.`
+              : `Could not load community #${groupId}: ${err instanceof Error ? err.message : 'Error'}`;
+        }
+        if (err instanceof CommHttpError && err.status === 429) notifyError(err, 'Rate limited');
       }
     }
 
     async function fetchRoles(): Promise<RoleRow[]> {
-      const res = await GroupsApi.roles(groupId);
-      cachedRoles = ((res.roles || res.data || []) as RoleRow[]).slice().sort((a, b) => a.rank - b.rank);
-      const filterEl = document.getElementById('grp-role-filter') as HTMLSelectElement | null;
+      const seq = ++rolesSeq;
+      const res = await commFetch<{ roles?: RoleRow[]; data?: RoleRow[] }>(
+        `/roblox/groups/${encodeURIComponent(groupId)}/roles`,
+      );
+      if (seq !== rolesSeq) return cachedRoles;
+      cachedRoles = (res.roles || res.data || []).slice().sort((a, b) => a.rank - b.rank);
+      const kpiRoles = document.getElementById('comm-kpi-roles');
+      if (kpiRoles) kpiRoles.textContent = String(cachedRoles.length);
+
+      const filterEl = document.getElementById('comm-role-filter') as HTMLSelectElement | null;
       if (filterEl) {
         const prev = selectedRoleFilter;
         filterEl.innerHTML =
@@ -417,23 +1135,24 @@ const groupTabs = [
     }
 
     async function loadRoles(): Promise<void> {
-      const el = document.getElementById('grp-roles-list');
+      const el = document.getElementById('comm-roles-list');
       if (!el) return;
+      setSectionBusy('comm-tab-roles', true);
       try {
         const roles = await fetchRoles();
         el.innerHTML = roles.length
           ? roles
               .map(
-                (r) => `<div class="grp-role-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+                (r) => `<div class="comm-role-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
                   <div>
-                    <div style="display:flex;align-items:center;gap:8px">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                       <strong>${escapeHtml(r.name)}</strong>
                       <span class="rbx-pill">Rank ${r.rank}</span>
                     </div>
-                    <div style="font-size:12px;color:var(--rbx-text-muted);margin-top:4px">${escapeHtml(r.description || 'No description')}</div>
+                    <div style="font-size:12px;color:var(--comm-muted);margin-top:4px">${escapeHtml(r.description || 'No description')}</div>
                   </div>
                   <div style="display:flex;align-items:center;gap:10px">
-                    <span style="font-size:12px;color:var(--rbx-text-muted)">${r.memberCount ?? 0} member(s)</span>
+                    <span style="font-size:12px;color:var(--comm-muted)">${r.memberCount ?? 0} member(s)</span>
                     <button type="button" class="rbx-btn rbx-btn-sm" data-filter-role="${r.id}">View Members</button>
                   </div>
                 </div>`,
@@ -443,72 +1162,243 @@ const groupTabs = [
         el.querySelectorAll<HTMLButtonElement>('[data-filter-role]').forEach((btn) => {
           btn.addEventListener('click', () => {
             selectedRoleFilter = btn.dataset.filterRole || '';
-            const filterEl = document.getElementById('grp-role-filter') as HTMLSelectElement | null;
+            const filterEl = document.getElementById('comm-role-filter') as HTMLSelectElement | null;
             if (filterEl) filterEl.value = selectedRoleFilter;
+            syncUrlParams({ roleId: selectedRoleFilter });
             activateTab('members');
           });
         });
       } catch (err) {
-        el.innerHTML = renderEmptyState('Roles unavailable', err instanceof Error ? err.message : 'Error');
+        el.innerHTML = renderRetryHtml('roles', 'Roles unavailable', err instanceof Error ? err.message : 'Error');
+        bindRetryButtons(el);
+      } finally {
+        setSectionBusy('comm-tab-roles', false);
       }
     }
 
-    async function loadMembers(): Promise<void> {
-      const el = document.getElementById('grp-members-list');
-      const countEl = document.getElementById('grp-members-count');
+    function filterMemberRows(rows: MemberRow[], q: string): MemberRow[] {
+      const needle = q.trim().toLowerCase();
+      if (!needle) return rows;
+      return rows.filter((m) => {
+        const uid = String(memberId(m));
+        const uname = memberUsername(m).toLowerCase();
+        const dname = memberName(m).toLowerCase();
+        const rname = memberRoleName(m).toLowerCase();
+        return uid.includes(needle) || uname.includes(needle) || dname.includes(needle) || rname.includes(needle);
+      });
+    }
+
+    function renderMembersList(): void {
+      const el = document.getElementById('comm-members-list');
+      const countEl = document.getElementById('comm-members-count');
       if (!el) return;
+      const filtered = filterMemberRows(cachedMembers, memberSearchQuery);
+      if (countEl) {
+        countEl.textContent = memberSearchQuery.trim()
+          ? `${filtered.length} of ${cachedMembers.length} shown`
+          : `${filtered.length} ${filtered.length === 1 ? 'member' : 'members'} shown`;
+      }
+      el.innerHTML = filtered.length
+        ? filtered
+            .map((m) => {
+              const uid = memberId(m);
+              const uname = memberUsername(m);
+              const dname = memberName(m);
+              const rank = memberRoleRank(m);
+              const rid = memberRoleId(m);
+              const rname = memberRoleName(m);
+              const safeAvatar = safeImgSrc(m.user?.thumbnail);
+              const initial = escapeHtml((uname || '?').charAt(0).toUpperCase());
+              const avatar = safeAvatar
+                ? `<img src="${escapeHtml(safeAvatar)}" alt="${escapeHtml(uname)}" data-fallback-letter="${initial}" />`
+                : initial;
+              const manageable = canActOnRank(rank) && uid !== sessionUserId;
+              return `<div class="comm-member-row" data-member-row="${uid}">
+                <div class="comm-member-info">
+                  <div class="comm-member-avatar">${avatar}</div>
+                  <div>
+                    <a class="comm-member-link" href="/users/${uid}/profile">${escapeHtml(dname)}</a>
+                    <div class="comm-member-sub">@${escapeHtml(uname)} · ID ${uid}</div>
+                  </div>
+                </div>
+                <div class="comm-member-actions">
+                  <span class="rbx-pill">${escapeHtml(rname)} · Rank ${rank}</span>
+                  ${
+                    manageable
+                      ? `<select class="rbx-input" style="width:auto;min-width:155px" data-member-role-select aria-label="Role for ${escapeHtml(uname)}">${roleOptionsHtml(rid, false)}</select>
+                         <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-save-member-role="${uid}" data-comm-mutate>Assign</button>
+                         <button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-exile-member="${uid}" data-comm-mutate>Exile</button>`
+                      : ''
+                  }
+                </div>
+              </div>`;
+            })
+            .join('')
+        : renderEmptyState(
+            'No members found',
+            memberSearchQuery.trim() || selectedRoleFilter
+              ? 'Try clearing your search or role filter.'
+              : 'No members have joined this community yet.',
+          );
+      bindMemberActions(el);
+    }
+
+    function bindTwoStepConfirm(
+      btn: HTMLButtonElement,
+      label: string,
+      onConfirm: () => Promise<void>,
+    ): void {
+      btn.addEventListener('click', async () => {
+        if (btn.dataset.armed === '1') {
+          btn.dataset.armed = '0';
+          btn.disabled = true;
+          try {
+            await onConfirm();
+          } finally {
+            btn.disabled = Date.now() < rateLimitUntil;
+            btn.textContent = label;
+          }
+          return;
+        }
+        btn.dataset.armed = '1';
+        btn.textContent = 'Confirm?';
+        window.setTimeout(() => {
+          if (btn.isConnected && btn.dataset.armed === '1') {
+            btn.dataset.armed = '0';
+            btn.textContent = label;
+          }
+        }, 4000);
+      });
+    }
+
+    function bindMemberActions(container: HTMLElement): void {
+      container.querySelectorAll<HTMLButtonElement>('[data-save-member-role]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const uid = Number(btn.dataset.saveMemberRole);
+          const row = btn.closest<HTMLElement>('[data-member-row]');
+          const sel = row?.querySelector<HTMLSelectElement>('[data-member-role-select]');
+          const roleId = Number(sel?.value || 0);
+          if (!roleId) return;
+          btn.disabled = true;
+          try {
+            await commFetch(`/roblox/groups/${encodeURIComponent(groupId)}/members/${uid}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ roleId }),
+            });
+            window.rbxToast?.('Member role updated!', 'success');
+            await loadMembers(true);
+            if (activeTab === 'configure') await loadConfigure();
+          } catch (err) {
+            notifyError(err, 'Role change failed');
+          } finally {
+            btn.disabled = Date.now() < rateLimitUntil;
+          }
+        });
+      });
+
+      container.querySelectorAll<HTMLButtonElement>('[data-exile-member]').forEach((btn) => {
+        const uid = Number(btn.dataset.exileMember);
+        bindTwoStepConfirm(btn, 'Exile', async () => {
+          try {
+            await commFetch(`/roblox/groups/${encodeURIComponent(groupId)}/members/${uid}`, {
+              method: 'DELETE',
+            });
+            window.rbxToast?.('Member exiled', 'info');
+            await Promise.all([loadDetail(), loadMembers(true)]);
+            if (activeTab === 'configure') await loadConfigure();
+          } catch (err) {
+            notifyError(err, 'Exile failed');
+          }
+        });
+      });
+    }
+
+    async function loadMembers(preserveSearch = false): Promise<void> {
+      const seq = ++membersSeq;
+      const el = document.getElementById('comm-members-list');
+      if (el && activeTab === 'members') setSectionBusy('comm-tab-members', true);
       try {
         await fetchRoles();
         const qs = selectedRoleFilter ? `?roleId=${encodeURIComponent(selectedRoleFilter)}` : '';
-        const res = await apiFetch<{ data?: MemberRow[]; members?: MemberRow[] }>(
+        const mRes = await commFetch<{ data?: MemberRow[]; members?: MemberRow[] }>(
           `/roblox/groups/${encodeURIComponent(groupId)}/members${qs}`,
         );
-        const members = res.data || res.members || [];
-        if (countEl) countEl.textContent = `${members.length} ${members.length === 1 ? 'member' : 'members'} shown`;
-        el.innerHTML = members.length
-          ? members
-              .map((m) => {
-                const uid = memberId(m);
-                const uname = memberUsername(m);
-                const dname = memberName(m);
-                const rank = memberRoleRank(m);
-                const rid = memberRoleId(m);
-                const rname = memberRoleName(m);
-                const avatar = m.user?.thumbnail
-                  ? `<img src="${escapeHtml(m.user.thumbnail)}" alt="${escapeHtml(uname)}" />`
-                  : escapeHtml(uname.charAt(0).toUpperCase());
-                return `<div class="grp-member-row">
-                  <div class="grp-member-info">
-                    <div class="grp-member-avatar">${avatar}</div>
-                    <div>
-                      <strong>${escapeHtml(dname)}</strong>
-                      <div style="font-size:12px;color:var(--rbx-text-muted)">@${escapeHtml(uname)}</div>
-                    </div>
-                  </div>
-                  <div class="grp-member-actions">
-                    <span class="rbx-pill">${escapeHtml(rname)} · Rank ${rank}</span>
-                  </div>
-                </div>`;
-              })
-              .join('')
-          : renderEmptyState('No members found', selectedRoleFilter ? 'No members currently hold this role.' : 'No members have joined this community yet.');
+        if (seq !== membersSeq) return;
+        const rows = mRes.data || mRes.members || [];
+        cachedMembers = rows;
+        if (!selectedRoleFilter) {
+          myMemberLoaded = true;
+          myMemberRow =
+            sessionClaimed && sessionUserId > 0
+              ? rows.find((m) => memberId(m) === sessionUserId) || null
+              : null;
+        }
+        updateMembershipControls();
+        renderMembersList();
       } catch (err) {
-        el.innerHTML = renderEmptyState('Members unavailable', err instanceof Error ? err.message : 'Error');
+        if (seq !== membersSeq) return;
+        if (el) {
+          el.innerHTML = renderRetryHtml('members', 'Members unavailable', err instanceof Error ? err.message : 'Error');
+          bindRetryButtons(el);
+        }
+      } finally {
+        setSectionBusy('comm-tab-members', false);
       }
     }
 
+    function renderConfigMembers(): void {
+      const membersEl = document.getElementById('comm-config-members-list');
+      if (!membersEl) return;
+      const filtered = filterMemberRows(cachedMembers, configMemberSearchQuery);
+      membersEl.innerHTML = filtered.length
+        ? filtered
+            .map((m) => {
+              const uid = memberId(m);
+              const uname = memberUsername(m);
+              const dname = memberName(m);
+              const rank = memberRoleRank(m);
+              const rid = memberRoleId(m);
+              const isOwnerRow = rank >= 255;
+              const initial = escapeHtml((uname || '?').charAt(0).toUpperCase());
+              return `<div class="comm-member-row" data-member-row="${uid}">
+                <div class="comm-member-info">
+                  <div class="comm-member-avatar">${initial}</div>
+                  <div>
+                    <a class="comm-member-link" href="/users/${uid}/profile">${escapeHtml(dname)}</a>
+                    <div class="comm-member-sub">@${escapeHtml(uname)} · Current: ${escapeHtml(memberRoleName(m))} (Rank ${rank})</div>
+                  </div>
+                </div>
+                <div class="comm-member-actions">
+                  ${
+                    isOwnerRow
+                      ? '<span class="rbx-pill">Owner</span>'
+                      : `<select class="rbx-input" style="width:auto;min-width:170px" data-member-role-select aria-label="Assign role for ${escapeHtml(uname)}">${roleOptionsHtml(rid, false)}</select>
+                         <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-save-member-role="${uid}" data-comm-mutate>Assign</button>
+                         <button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-exile-member="${uid}" data-comm-mutate>Exile</button>`
+                  }
+                </div>
+              </div>`;
+            })
+            .join('')
+        : renderEmptyState('No members', configMemberSearchQuery.trim() ? 'No matching members.' : 'No members to manage.');
+      bindMemberActions(membersEl);
+    }
+
     async function loadConfigure(): Promise<void> {
-      const rolesEl = document.getElementById('grp-config-roles-list');
-      const membersEl = document.getElementById('grp-config-members-list');
+      const seq = ++configureSeq;
+      const rolesEl = document.getElementById('comm-config-roles-list');
+      const membersEl = document.getElementById('comm-config-members-list');
       if (!rolesEl || !membersEl) return;
+      setSectionBusy('comm-tab-configure', true);
       try {
         const roles = await fetchRoles();
+        if (seq !== configureSeq) return;
         rolesEl.innerHTML = roles.length
           ? roles
               .map((r) => {
                 const lockedRank = r.rank === 1 || r.rank === 255;
-                return `<div class="grp-role-card" data-role-row="${r.id}">
-                  <div class="grp-role-edit-grid">
+                return `<div class="comm-role-card" data-role-row="${r.id}">
+                  <div class="comm-role-edit-grid">
                     <div>
                       <label class="rbx-label">Name</label>
                       <input class="rbx-input" data-role-name value="${escapeHtml(r.name)}" maxlength="60" />
@@ -522,15 +1412,15 @@ const groupTabs = [
                       <input class="rbx-input" data-role-desc value="${escapeHtml(r.description || '')}" maxlength="250" placeholder="Role description" />
                     </div>
                     <div style="display:flex;gap:6px">
-                      <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-save-role="${r.id}">Save</button>
+                      <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-save-role="${r.id}" data-comm-mutate>Save</button>
                       ${
                         lockedRank
                           ? '<span class="rbx-pill" style="align-self:center">Built-in</span>'
-                          : `<button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-del-role="${r.id}">Delete</button>`
+                          : `<button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-del-role="${r.id}" data-comm-mutate>Delete</button>`
                       }
                     </div>
                   </div>
-                  <div style="font-size:11px;color:var(--rbx-text-muted);margin-top:6px">${r.memberCount ?? 0} member(s) in this role</div>
+                  <div style="font-size:11px;color:var(--comm-muted);margin-top:6px">${r.memberCount ?? 0} member(s) in this role</div>
                 </div>`;
               })
               .join('')
@@ -547,309 +1437,451 @@ const groupTabs = [
             const description = (row.querySelector<HTMLInputElement>('[data-role-desc]')?.value || '').trim();
             const payload: Record<string, unknown> = { name, description };
             if (rankInput && !rankInput.disabled) payload.rank = rankVal;
+            btn.disabled = true;
             try {
-              await apiFetch(`/roblox/groups/${encodeURIComponent(groupId)}/roles/${rid}`, {
+              await commFetch(`/roblox/groups/${encodeURIComponent(groupId)}/roles/${rid}`, {
                 method: 'PATCH',
                 body: JSON.stringify(payload),
               });
               window.rbxToast?.('Role updated!', 'success');
-              void loadConfigure();
+              await loadConfigure();
             } catch (err) {
-              window.rbxToast?.(err instanceof Error ? err.message : 'Role update failed', 'error');
+              notifyError(err, 'Role update failed');
+            } finally {
+              btn.disabled = Date.now() < rateLimitUntil;
             }
           });
         });
 
         rolesEl.querySelectorAll<HTMLButtonElement>('[data-del-role]').forEach((btn) => {
-          btn.addEventListener('click', async () => {
-            const rid = Number(btn.dataset.delRole);
+          const rid = Number(btn.dataset.delRole);
+          bindTwoStepConfirm(btn, 'Delete', async () => {
             try {
-              await apiFetch(`/roblox/groups/${encodeURIComponent(groupId)}/roles/${rid}`, {
+              await commFetch(`/roblox/groups/${encodeURIComponent(groupId)}/roles/${rid}`, {
                 method: 'DELETE',
               });
               window.rbxToast?.('Role deleted and members reassigned to Member', 'info');
-              void loadConfigure();
+              await loadConfigure();
             } catch (err) {
-              window.rbxToast?.(err instanceof Error ? err.message : 'Role delete failed', 'error');
+              notifyError(err, 'Role delete failed');
             }
           });
         });
 
-        const mRes = await apiFetch<{ data?: MemberRow[]; members?: MemberRow[] }>(
+        const mRes = await commFetch<{ data?: MemberRow[]; members?: MemberRow[] }>(
           `/roblox/groups/${encodeURIComponent(groupId)}/members`,
         );
-        const members = mRes.data || mRes.members || [];
-        membersEl.innerHTML = members.length
-          ? members
-              .map((m) => {
-                const uid = memberId(m);
-                const uname = memberUsername(m);
-                const dname = memberName(m);
-                const rank = memberRoleRank(m);
-                const rid = memberRoleId(m);
-                const isOwnerRow = rank >= 255;
-                return `<div class="grp-member-row" data-member-row="${uid}">
-                  <div class="grp-member-info">
-                    <div class="grp-member-avatar">${escapeHtml(uname.charAt(0).toUpperCase())}</div>
-                    <div>
-                      <strong>${escapeHtml(dname)}</strong>
-                      <div style="font-size:12px;color:var(--rbx-text-muted)">@${escapeHtml(uname)} · Current: ${escapeHtml(memberRoleName(m))} (Rank ${rank})</div>
-                    </div>
-                  </div>
-                  <div class="grp-member-actions">
-                    ${
-                      isOwnerRow
-                        ? '<span class="rbx-pill">Owner</span>'
-                        : `<select class="rbx-input" style="width:auto;min-width:170px" data-member-role-select>${roleOptionsHtml(rid, false)}</select>
-                           <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-save-member-role="${uid}">Assign</button>
-                           <button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-exile-member="${uid}">Exile</button>`
-                    }
-                  </div>
-                </div>`;
-              })
-              .join('')
-          : renderEmptyState('No members', 'No members to manage.');
-
-        membersEl.querySelectorAll<HTMLButtonElement>('[data-save-member-role]').forEach((btn) => {
-          btn.addEventListener('click', async () => {
-            const uid = Number(btn.dataset.saveMemberRole);
-            const row = btn.closest<HTMLElement>('[data-member-row]');
-            const sel = row?.querySelector<HTMLSelectElement>('[data-member-role-select]');
-            const roleId = Number(sel?.value || 0);
-            if (!roleId) return;
-            try {
-              await apiFetch(`/roblox/groups/${encodeURIComponent(groupId)}/members/${uid}`, {
-                method: 'PATCH',
-                body: JSON.stringify({ roleId }),
-              });
-              window.rbxToast?.('Member role updated!', 'success');
-              void loadConfigure();
-            } catch (err) {
-              window.rbxToast?.(err instanceof Error ? err.message : 'Role change failed', 'error');
-            }
-          });
-        });
-
-        membersEl.querySelectorAll<HTMLButtonElement>('[data-exile-member]').forEach((btn) => {
-          btn.addEventListener('click', async () => {
-            const uid = Number(btn.dataset.exileMember);
-            try {
-              await apiFetch(`/roblox/groups/${encodeURIComponent(groupId)}/members/${uid}`, {
-                method: 'DELETE',
-              });
-              window.rbxToast?.('Member exiled', 'info');
-              void loadDetail();
-              void loadConfigure();
-            } catch (err) {
-              window.rbxToast?.(err instanceof Error ? err.message : 'Exile failed', 'error');
-            }
-          });
-        });
+        if (seq !== configureSeq) return;
+        cachedMembers = mRes.data || mRes.members || [];
+        myMemberLoaded = true;
+        myMemberRow =
+          sessionClaimed && sessionUserId > 0
+            ? cachedMembers.find((m) => memberId(m) === sessionUserId) || null
+            : null;
+        updateMembershipControls();
+        renderConfigMembers();
       } catch (err) {
-        rolesEl.innerHTML = renderEmptyState('Configure unavailable', err instanceof Error ? err.message : 'Error');
+        if (seq !== configureSeq) return;
+        rolesEl.innerHTML = renderRetryHtml('configure', 'Configure unavailable', err instanceof Error ? err.message : 'Error');
+        bindRetryButtons(rolesEl);
         membersEl.innerHTML = '';
-      }
-    }
-
-    async function loadGroupStore(): Promise<void> {
-      const el = document.getElementById('grp-store-list');
-      if (!el) return;
-      const gidNum = Number(groupId);
-      try {
-        const res = await MarketApi.listListings({
-          group_id: Number.isFinite(gidNum) && gidNum > 0 ? gidNum : undefined,
-          limit: 12,
-        });
-        el.innerHTML = res.listings.length
-          ? res.listings
-              .map(
-                (item) => `<div class="rbx-item-card">
-                  <strong>${escapeHtml(item.title)}</strong>
-                  <span style="font-size:12px;color:var(--rbx-text-muted)">R$ ${item.priceUnits}</span>
-                </div>`,
-              )
-              .join('')
-          : `<div style="grid-column:1/-1">${renderEmptyState('No community store items', 'Publish items in Creator Hub.')}</div>`;
-      } catch {
-        el.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Store unavailable', 'Could not fetch listings.')}</div>`;
-      }
-    }
-
-    async function loadGroupGames(): Promise<void> {
-      const el = document.getElementById('grp-games-list');
-      if (!el) return;
-      const gidNum = Number(groupId);
-      try {
-        const res = await CatalogApi.listEntries({
-          sort: 'updated',
-          group_id: Number.isFinite(gidNum) && gidNum > 0 ? gidNum : undefined,
-          limit: 12,
-        });
-        el.innerHTML = res.entries.length
-          ? res.entries.map((e) => renderGameCardHtml(e)).join('')
-          : `<div style="grid-column:1/-1">${renderEmptyState('No community experiences', 'Publish an experience on /create.')}</div>`;
-      } catch {
-        el.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Experiences unavailable', 'Could not load catalog.')}</div>`;
+      } finally {
+        if (seq === configureSeq) setSectionBusy('comm-tab-configure', false);
       }
     }
 
     async function loadWall(): Promise<void> {
-      const el = document.getElementById('grp-wall-list');
+      const seq = ++wallSeq;
+      const el = document.getElementById('comm-wall-list');
       if (!el) return;
+      setSectionBusy('comm-tab-wall', true);
       try {
-        const res = await GroupsApi.wall(groupId);
-        const posts = (res.data || res.posts || []) as WallPost[];
+        const res = await commFetch<{ data?: WallPost[]; posts?: WallPost[] }>(
+          `/roblox/groups/${encodeURIComponent(groupId)}/wall`,
+        );
+        if (seq !== wallSeq) return;
+        const posts = res.data || res.posts || [];
+        const kpiWall = document.getElementById('comm-kpi-wall');
+        if (kpiWall) kpiWall.textContent = String(posts.length);
+
         el.innerHTML = posts.length
           ? posts
-              .map(
-                (p) => `<div class="grp-wall-post">
+              .map((p) => {
+                const pUid = Number(p.poster?.userId ?? 0);
+                const pName = p.poster?.displayName || p.poster?.username || 'Member';
+                const canDelete = canManage() || (sessionClaimed && sessionUserId > 0 && pUid === sessionUserId);
+                const posterHtml =
+                  pUid > 0
+                    ? `<a class="comm-member-link" style="font-size:13px" href="/users/${pUid}/profile">${escapeHtml(pName)}</a>`
+                    : `<strong style="font-size:13px">${escapeHtml(pName)}</strong>`;
+                return `<div class="comm-wall-post">
                   <div style="min-width:0">
                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                      <strong style="font-size:13px">${escapeHtml(p.poster?.displayName || p.poster?.username || 'Member')}</strong>
-                      <span style="font-size:11px;color:var(--rbx-text-muted)">${escapeHtml(formatTime(p.created))}</span>
+                      ${posterHtml}
+                      <span style="font-size:11px;color:var(--comm-muted)">${escapeHtml(formatTime(p.created))}</span>
                     </div>
-                    <p style="margin:5px 0 0;font-size:13px;white-space:pre-wrap">${escapeHtml(p.body)}</p>
+                    <p class="comm-wall-body">${escapeHtml(p.body)}</p>
                   </div>
-                  <button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-del-wall="${p.id}">Delete</button>
-                </div>`,
-              )
+                  ${
+                    canDelete
+                      ? `<button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-del-wall="${p.id}" data-comm-mutate>Delete</button>`
+                      : ''
+                  }
+                </div>`;
+              })
               .join('')
-          : renderEmptyState('No wall posts yet', 'Be the first member to post on the wall.');
-        el.querySelectorAll<HTMLButtonElement>('[data-del-wall]').forEach((b) =>
-          b.addEventListener('click', async () => {
+          : renderEmptyState('No wall posts yet', 'Join the community to post on the wall.');
+
+        el.querySelectorAll<HTMLButtonElement>('[data-del-wall]').forEach((b) => {
+          const postId = Number(b.dataset.delWall);
+          bindTwoStepConfirm(b, 'Delete', async () => {
             try {
-              await Wave3Api.deleteGroupWallPost(groupId, Number(b.dataset.delWall));
+              await commFetch(`/roblox/groups/${encodeURIComponent(groupId)}/wall/${postId}`, {
+                method: 'DELETE',
+              });
               window.rbxToast?.('Wall post deleted', 'info');
-              void loadWall();
+              await loadWall();
             } catch (err) {
-              window.rbxToast?.(err instanceof Error ? err.message : 'Delete failed', 'error');
+              notifyError(err, 'Delete failed');
             }
-          }),
-        );
+          });
+        });
       } catch (err) {
-        el.innerHTML = renderEmptyState('Wall unavailable', err instanceof Error ? err.message : 'Error');
+        if (seq !== wallSeq) return;
+        el.innerHTML = renderRetryHtml('wall', 'Wall unavailable', err instanceof Error ? err.message : 'Error');
+        bindRetryButtons(el);
+      } finally {
+        setSectionBusy('comm-tab-wall', false);
       }
     }
 
-    document.getElementById('grp-join-btn')?.addEventListener('click', async () => {
+    async function loadGroupStore(): Promise<void> {
+      const seq = ++storeSeq;
+      const el = document.getElementById('comm-store-list');
+      if (!el) return;
+      setSectionBusy('comm-tab-store', true);
       try {
-        await GroupsApi.join(groupId);
-        window.rbxToast?.('Joined community!', 'success');
-        void loadDetail();
-        void loadMembers();
+        const res = await MarketApi.listListings({
+          group_id: Number.isFinite(gidNum) && gidNum > 0 ? gidNum : undefined,
+          limit: 24,
+        });
+        if (seq !== storeSeq) return;
+        el.innerHTML = res.listings.length
+          ? res.listings
+              .map((item) => {
+                const rawThumb = (item as { thumbnailUrl?: string; imageUrl?: string }).thumbnailUrl || (item as { imageUrl?: string }).imageUrl;
+                const safeThumb = safeImgSrc(rawThumb);
+                const letter = escapeHtml((item.title || 'I').charAt(0).toUpperCase());
+                const thumbHtml = safeThumb
+                  ? `<img src="${escapeHtml(safeThumb)}" alt="${escapeHtml(item.title)}" data-fallback-letter="${letter}" />`
+                  : letter;
+                const href = `/catalog/${encodeURIComponent(String(item.id || ''))}`;
+                return `<a class="comm-store-card" href="${href}">
+                  <div class="comm-store-thumb">${thumbHtml}</div>
+                  <strong style="font-size:13px">${escapeHtml(item.title)}</strong>
+                  <span class="comm-store-price">R$ ${escapeHtml(String(item.priceUnits))}</span>
+                </a>`;
+              })
+              .join('')
+          : `<div style="grid-column:1/-1">${renderEmptyState('No community store items', 'Publish items in Creator Hub.')}</div>`;
       } catch (err) {
-        window.rbxToast?.(err instanceof Error ? err.message : 'Join failed', 'error');
+        if (seq !== storeSeq) return;
+        el.innerHTML = `<div style="grid-column:1/-1">${renderRetryHtml('store', 'Store unavailable', err instanceof Error ? err.message : 'Could not fetch listings.')}</div>`;
+        bindRetryButtons(el);
+      } finally {
+        setSectionBusy('comm-tab-store', false);
       }
-    });
-    document.getElementById('grp-leave-btn')?.addEventListener('click', async () => {
+    }
+
+    async function loadGroupGames(): Promise<void> {
+      const seq = ++gamesSeq;
+      const el = document.getElementById('comm-games-list');
+      if (!el) return;
+      setSectionBusy('comm-tab-games', true);
       try {
-        await GroupsApi.leave(groupId);
-        window.rbxToast?.('Left community', 'info');
-        void loadDetail();
-        void loadMembers();
+        const res = await CatalogApi.listEntries({
+          sort: 'updated',
+          group_id: Number.isFinite(gidNum) && gidNum > 0 ? gidNum : undefined,
+          limit: 24,
+        });
+        if (seq !== gamesSeq) return;
+        const kpiGames = document.getElementById('comm-kpi-games');
+        if (kpiGames) kpiGames.textContent = String(res.entries.length);
+        el.innerHTML = res.entries.length
+          ? res.entries.map((e) => renderGameCardHtml(e)).join('')
+          : `<div style="grid-column:1/-1">${renderEmptyState('No community experiences', 'Publish an experience on /create.')}</div>`;
       } catch (err) {
-        window.rbxToast?.(err instanceof Error ? err.message : 'Leave failed', 'error');
+        if (seq !== gamesSeq) return;
+        el.innerHTML = `<div style="grid-column:1/-1">${renderRetryHtml('games', 'Experiences unavailable', err instanceof Error ? err.message : 'Could not load catalog.')}</div>`;
+        bindRetryButtons(el);
+      } finally {
+        setSectionBusy('comm-tab-games', false);
+      }
+    }
+
+    const tabs: Record<string, HTMLElement | null> = {
+      about: document.getElementById('comm-tab-about'),
+      members: document.getElementById('comm-tab-members'),
+      roles: document.getElementById('comm-tab-roles'),
+      wall: document.getElementById('comm-tab-wall'),
+      store: document.getElementById('comm-tab-store'),
+      games: document.getElementById('comm-tab-games'),
+      configure: document.getElementById('comm-tab-configure'),
+    };
+
+    function activateTab(id: string, syncUrl = true): void {
+      const target = VALID_TABS.has(id) ? id : 'about';
+      activeTab = target;
+      document.querySelectorAll<HTMLButtonElement>('#group-tabs [data-tab-id]').forEach((b) => {
+        const selected = b.dataset.tabId === target;
+        b.setAttribute('aria-selected', selected ? 'true' : 'false');
+      });
+      Object.entries(tabs).forEach(([k, el]) => {
+        if (el) el.hidden = k !== target;
+      });
+      if (syncUrl) {
+        syncUrlParams({ tab: target });
+      } else {
+        syncCanonicalAndHead(new URL(window.location.href));
+      }
+      if (target === 'members') void loadMembers(true);
+      if (target === 'roles') void loadRoles();
+      if (target === 'wall') void loadWall();
+      if (target === 'store') void loadGroupStore();
+      if (target === 'games') void loadGroupGames();
+      if (target === 'configure') void loadConfigure();
+    }
+
+    // CSP-safe capture-phase image error fallback.
+    root?.addEventListener(
+      'error',
+      (evt) => {
+        const target = evt.target;
+        if (!(target instanceof HTMLImageElement)) return;
+        const letter = target.dataset.fallbackLetter || '?';
+        const parent = target.parentElement;
+        if (parent) parent.textContent = letter;
+      },
+      true,
+    );
+
+    document.getElementById('comm-status-dismiss')?.addEventListener('click', hideStatusBanner);
+
+    document.getElementById('comm-copy-link-btn')?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        window.rbxToast?.('Community link copied!', 'success');
+      } catch {
+        showStatusBanner('Copy failed; copy the URL from the address bar.', 'info');
       }
     });
 
-    document.getElementById('grp-shout-form')?.addEventListener('submit', async (e) => {
+    document.getElementById('comm-refresh-btn')?.addEventListener('click', async () => {
+      hideStatusBanner();
+      await Promise.all([loadSession(), loadDetail(), loadMembers(true)]);
+      if (activeTab === 'roles') void loadRoles();
+      if (activeTab === 'wall') void loadWall();
+      if (activeTab === 'store') void loadGroupStore();
+      if (activeTab === 'games') void loadGroupGames();
+      if (activeTab === 'configure') void loadConfigure();
+    });
+
+    document.getElementById('comm-join-btn')?.addEventListener('click', async () => {
+      const btn = document.getElementById('comm-join-btn') as HTMLButtonElement | null;
+      if (btn) btn.disabled = true;
+      try {
+        await commFetch(`/roblox/groups/${encodeURIComponent(groupId)}/join`, { method: 'POST' });
+        window.rbxToast?.('Joined community!', 'success');
+        await Promise.all([loadDetail(), loadMembers(true)]);
+      } catch (err) {
+        notifyError(err, 'Join failed');
+      } finally {
+        if (btn && Date.now() >= rateLimitUntil) btn.disabled = false;
+      }
+    });
+
+    document.getElementById('comm-leave-btn')?.addEventListener('click', async () => {
+      const btn = document.getElementById('comm-leave-btn') as HTMLButtonElement | null;
+      if (btn) btn.disabled = true;
+      try {
+        await commFetch(`/roblox/groups/${encodeURIComponent(groupId)}/leave`, { method: 'POST' });
+        window.rbxToast?.('Left community', 'info');
+        await Promise.all([loadDetail(), loadMembers(true)]);
+      } catch (err) {
+        notifyError(err, 'Leave failed');
+      } finally {
+        if (btn && Date.now() >= rateLimitUntil) btn.disabled = false;
+      }
+    });
+
+    document.getElementById('comm-shout-input')?.addEventListener('input', () => {
+      updateCharCount('comm-shout-input', 'comm-shout-count', 255);
+    });
+
+    document.getElementById('comm-wall-input')?.addEventListener('input', () => {
+      updateCharCount('comm-wall-input', 'comm-wall-count', 500);
+    });
+
+    document.getElementById('comm-shout-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const input = document.getElementById('grp-shout-input') as HTMLInputElement | null;
+      const input = document.getElementById('comm-shout-input') as HTMLInputElement | null;
       const msg = (input?.value || '').trim();
       try {
-        await GroupsApi.setShout(groupId, msg);
+        await commFetch(`/roblox/groups/${encodeURIComponent(groupId)}/shout`, {
+          method: 'PATCH',
+          body: JSON.stringify({ message: msg }),
+        });
         window.rbxToast?.(msg ? 'Shout updated!' : 'Shout cleared', 'success');
-        void loadDetail();
+        await loadDetail();
       } catch (err) {
-        window.rbxToast?.(err instanceof Error ? err.message : 'Shout failed', 'error');
+        notifyError(err, 'Shout update failed');
       }
     });
 
-    document.getElementById('grp-shout-clear-btn')?.addEventListener('click', async () => {
-      const input = document.getElementById('grp-shout-input') as HTMLInputElement | null;
+    document.getElementById('comm-shout-clear-btn')?.addEventListener('click', async () => {
+      const input = document.getElementById('comm-shout-input') as HTMLInputElement | null;
       try {
-        await GroupsApi.setShout(groupId, '');
+        await commFetch(`/roblox/groups/${encodeURIComponent(groupId)}/shout`, {
+          method: 'PATCH',
+          body: JSON.stringify({ message: '' }),
+        });
         if (input) input.value = '';
+        updateCharCount('comm-shout-input', 'comm-shout-count', 255);
         window.rbxToast?.('Shout cleared', 'info');
-        void loadDetail();
+        await loadDetail();
       } catch (err) {
-        window.rbxToast?.(err instanceof Error ? err.message : 'Clear failed', 'error');
+        notifyError(err, 'Shout clear failed');
       }
     });
 
-    document.getElementById('grp-wall-form')?.addEventListener('submit', async (e) => {
+    document.getElementById('comm-wall-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const input = document.getElementById('grp-wall-input') as HTMLInputElement | null;
+      const input = document.getElementById('comm-wall-input') as HTMLInputElement | null;
+      const submitBtn = document.querySelector('#comm-wall-form button[type="submit"]') as HTMLButtonElement | null;
       const body = (input?.value || '').trim();
       if (!body) return;
+      if (submitBtn) submitBtn.disabled = true;
       try {
-        await GroupsApi.postWall(groupId, body);
+        await commFetch(`/roblox/groups/${encodeURIComponent(groupId)}/wall`, {
+          method: 'POST',
+          body: JSON.stringify({ body }),
+        });
         if (input) input.value = '';
+        updateCharCount('comm-wall-input', 'comm-wall-count', 500);
         window.rbxToast?.('Posted to wall!', 'success');
-        void loadWall();
+        await loadWall();
       } catch (err) {
-        window.rbxToast?.(err instanceof Error ? err.message : 'Wall post failed', 'error');
+        notifyError(err, 'Wall post failed');
+      } finally {
+        if (submitBtn && Date.now() >= rateLimitUntil) submitBtn.disabled = false;
       }
     });
 
-    document.getElementById('grp-role-filter')?.addEventListener('change', (e) => {
+    document.getElementById('comm-role-filter')?.addEventListener('change', (e) => {
       selectedRoleFilter = (e.target as HTMLSelectElement).value || '';
-      void loadMembers();
+      syncUrlParams({ roleId: selectedRoleFilter });
+      void loadMembers(true);
     });
 
-    document.getElementById('grp-role-create-form')?.addEventListener('submit', async (e) => {
+    document.getElementById('comm-member-search')?.addEventListener('input', (e) => {
+      memberSearchQuery = (e.target as HTMLInputElement).value || '';
+      syncUrlParams({ q: memberSearchQuery });
+      renderMembersList();
+    });
+
+    document.getElementById('comm-members-clear-btn')?.addEventListener('click', () => {
+      selectedRoleFilter = '';
+      memberSearchQuery = '';
+      const searchEl = document.getElementById('comm-member-search') as HTMLInputElement | null;
+      const filterEl = document.getElementById('comm-role-filter') as HTMLSelectElement | null;
+      if (searchEl) searchEl.value = '';
+      if (filterEl) filterEl.value = '';
+      syncUrlParams({ roleId: '', q: '' });
+      void loadMembers(true);
+    });
+
+    document.getElementById('comm-config-member-search')?.addEventListener('input', (e) => {
+      configMemberSearchQuery = (e.target as HTMLInputElement).value || '';
+      renderConfigMembers();
+    });
+
+    document.getElementById('comm-role-create-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const nameEl = document.getElementById('new-role-name') as HTMLInputElement | null;
       const rankEl = document.getElementById('new-role-rank') as HTMLInputElement | null;
       const descEl = document.getElementById('new-role-desc') as HTMLInputElement | null;
+      const submitBtn = document.querySelector('#comm-role-create-form button[type="submit"]') as HTMLButtonElement | null;
       const name = (nameEl?.value || '').trim();
       const rank = Number(rankEl?.value || 0);
       const description = (descEl?.value || '').trim();
       if (!name) return;
+      if (rank < 2 || rank > 254 || !Number.isInteger(rank)) {
+        showStatusBanner('Role rank must be a whole number between 2 and 254.', 'warn');
+        return;
+      }
+      if (cachedRoles.some((r) => r.rank === rank)) {
+        showStatusBanner(`A role with rank ${rank} already exists. Pick a different rank.`, 'warn');
+        return;
+      }
+      if (submitBtn) submitBtn.disabled = true;
       try {
-        await apiFetch(`/roblox/groups/${encodeURIComponent(groupId)}/roles`, {
+        await commFetch(`/roblox/groups/${encodeURIComponent(groupId)}/roles`, {
           method: 'POST',
           body: JSON.stringify({ name, rank, description }),
         });
         if (nameEl) nameEl.value = '';
         if (descEl) descEl.value = '';
         window.rbxToast?.('Role created!', 'success');
-        void loadConfigure();
+        await loadConfigure();
+        if (rankEl) {
+          const used = new Set(cachedRoles.map((r) => r.rank));
+          const maxRank = isOwner ? 254 : Math.max(2, myRoleRank - 1);
+          for (let candidate = Math.min(rank + 1, maxRank); candidate >= 2; candidate--) {
+            if (!used.has(candidate)) {
+              rankEl.value = String(candidate);
+              break;
+            }
+          }
+        }
       } catch (err) {
-        window.rbxToast?.(err instanceof Error ? err.message : 'Create role failed', 'error');
+        notifyError(err, 'Create role failed');
+      } finally {
+        if (submitBtn && Date.now() >= rateLimitUntil) submitBtn.disabled = false;
       }
     });
-
-    const tabs: Record<string, HTMLElement | null> = {
-      about: document.getElementById('grp-tab-about'),
-      members: document.getElementById('grp-tab-members'),
-      roles: document.getElementById('grp-tab-roles'),
-      wall: document.getElementById('grp-tab-wall'),
-      store: document.getElementById('grp-tab-store'),
-      games: document.getElementById('grp-tab-games'),
-      configure: document.getElementById('grp-tab-configure'),
-    };
-
-    function activateTab(id: string): void {
-      document.querySelectorAll<HTMLButtonElement>('#group-tabs [data-tab-id]').forEach((b) => {
-        b.setAttribute('aria-selected', b.dataset.tabId === id ? 'true' : 'false');
-      });
-      Object.entries(tabs).forEach(([k, el]) => {
-        if (el) el.hidden = k !== id;
-      });
-      if (id === 'members') void loadMembers();
-      if (id === 'roles') void loadRoles();
-      if (id === 'wall') void loadWall();
-      if (id === 'store') void loadGroupStore();
-      if (id === 'games') void loadGroupGames();
-      if (id === 'configure') void loadConfigure();
-    }
 
     document.querySelectorAll<HTMLButtonElement>('#group-tabs [data-tab-id]').forEach((btn) => {
       btn.addEventListener('click', () => activateTab(btn.dataset.tabId || 'about'));
     });
 
-    void loadDetail();
-    void fetchRoles().catch(() => {});
+    document.addEventListener('keydown', (evt) => {
+      if (evt.key !== 'Escape') return;
+      root?.querySelectorAll<HTMLButtonElement>('[data-armed="1"]').forEach((btn) => {
+        btn.dataset.armed = '0';
+        if (btn.hasAttribute('data-exile-member')) btn.textContent = 'Exile';
+        else if (btn.hasAttribute('data-del-role') || btn.hasAttribute('data-del-wall')) btn.textContent = 'Delete';
+      });
+    });
+
+    window.addEventListener('rbx:account-claimed', () => {
+      void loadSession().then(() => loadMembers(true));
+    });
+
+    window.addEventListener('pagehide', () => {
+      if (rateLimitTimer !== null) {
+        window.clearInterval(rateLimitTimer);
+        rateLimitTimer = null;
+      }
+    });
+
+    const memberSearchInput = document.getElementById('comm-member-search') as HTMLInputElement | null;
+    if (memberSearchInput && initialMemberQuery) memberSearchInput.value = initialMemberQuery;
+    syncCanonicalAndHead(initialUrl);
+
+    void (async () => {
+      await loadSession();
+      await Promise.allSettled([loadDetail(), loadMembers(true), loadGroupGames(), loadWall()]);
+      activateTab(initialTab, false);
+    })();
   </script>
 </Shell>

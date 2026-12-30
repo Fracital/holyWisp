@@ -1,214 +1,1206 @@
 ---
 import Shell from '../../layouts/Shell.astro';
 
+interface InfoLink {
+  label: string;
+  href: string;
+}
+
 interface InfoSection {
+  id: string;
   heading: string;
   body: string;
+  bullets?: string[];
+  links?: InfoLink[];
 }
+
+type InfoCategory = 'Company' | 'Safety & Help' | 'Legal & Privacy';
 
 interface InfoDoc {
   slug: string;
+  category: InfoCategory;
   title: string;
+  navLabel: string;
   subtitle: string;
   updated: string;
+  effective: string;
+  summary: string;
   sections: InfoSection[];
 }
 
 interface InfoNavItem {
   slug: string;
-  title: string;
+  navLabel: string;
+  category: InfoCategory;
 }
 
 export function getStaticPaths() {
   const docs: InfoDoc[] = [
     {
       slug: 'about',
+      category: 'Company',
       title: 'About Roblox',
+      navLabel: 'About Us',
       subtitle: 'Bringing people together through play, creation, and shared 3D experiences.',
       updated: 'December 2026',
+      effective: 'December 2026',
+      summary:
+        'This portal connects players and creators to live multiplayer experiences, avatar customization, communities, and the Creator Hub in one self-contained web interface.',
       sections: [
         {
+          id: 'mission',
           heading: 'Our Mission',
-          body: 'Roblox is a global platform that brings people together through play, creation, and shared 3D experiences across desktop, mobile, and web.',
+          body: 'Roblox connects people through play, creation, and shared 3D experiences across desktop, mobile, and web. Every surface on this portal is designed to load fast, stay readable in light and dark themes, and keep controls predictable.',
         },
         {
-          heading: 'Play & Create',
-          body: 'Explore trending and classic experiences, customize your R6 or R15 avatar in interactive 3D, or publish places in the Creator Hub to host live multiplayer rooms.',
+          id: 'play-and-create',
+          heading: 'Play and Create',
+          body: 'Browse experiences from Home and Charts, customize R6 and R15 avatars in interactive 3D, and publish places to host multiplayer rooms.',
+          bullets: [
+            'Discover trending, classic, and community-built experiences.',
+            'Equip shirts, pants, accessories, and gear from your inventory and the Marketplace.',
+            'Manage friends, direct chat, and communities without leaving the portal.',
+            'Launch supported native clients from the Download page.',
+          ],
+          links: [
+            { label: 'Explore Home', href: '/home' },
+            { label: 'Download Apps', href: '/download' },
+          ],
         },
         {
-          heading: 'Community First',
-          body: 'Join communities, trade collectibles on the Marketplace, and connect with friends anywhere.',
-        },
-      ],
-    },
-    {
-      slug: 'terms',
-      title: 'Terms of Use',
-      subtitle: 'Rules governing your use of the Roblox platform and services.',
-      updated: 'December 2026',
-      sections: [
-        {
-          heading: '1. Account Responsibility',
-          body: 'You are responsible for keeping your password secure and for all activity conducted under your account. Do not share credentials or attempt to access other accounts.',
+          id: 'architecture',
+          heading: 'Platform Principles',
+          body: 'Assets, fonts, thumbnails, and 3D renderers are served from the same origin with no external ad networks or analytics trackers. Core gameplay and account flows stay accessible across modern browsers and keyboard-only navigation.',
         },
         {
-          heading: '2. Virtual Items & Local Economy',
-          body: 'Robux balances, Marketplace listings, and trades are virtual items governed by Roblox account rules and are non-transferable outside the platform.',
-        },
-        {
-          heading: '3. User-Created Content',
-          body: 'Creators retain responsibility for places, models, and assets uploaded to the Creator Hub. Content that violates Community Standards or applicable law may be removed.',
-        },
-      ],
-    },
-    {
-      slug: 'privacy',
-      title: 'Privacy Policy',
-      subtitle: 'How Roblox handles account sessions, cookies, and privacy controls.',
-      updated: 'December 2026',
-      sections: [
-        {
-          heading: 'Zero Third-Party Tracking',
-          body: 'This portal makes zero outbound requests to advertising networks, analytics trackers, or external CDNs. Fonts, thumbnails, and 3D renderers are served 100% same-origin.',
-        },
-        {
-          heading: 'Session Cookies',
-          body: 'Your account uses secure session cookies to keep you signed in. You can inspect and sign out of active sessions anytime in Account Settings.',
-        },
-        {
-          heading: 'Data Stored',
-          body: 'Only the data required to run your account is stored: username, display name, hashed password, avatar configuration, inventory, friendships, and chat messages.',
-        },
-      ],
-    },
-    {
-      slug: 'community-guidelines',
-      title: 'Community Standards',
-      subtitle: 'Keeping experiences welcoming, fair, and safe for every player and creator.',
-      updated: 'December 2026',
-      sections: [
-        {
-          heading: 'Respect Everyone',
-          body: 'Harassment, hate speech, impersonation, and targeted abuse are prohibited in experiences, group walls, and direct chat.',
-        },
-        {
-          heading: 'Fair Play & Security',
-          body: 'Do not exploit server rooms, automate spam, or attempt to bypass rate limits, authentication gates, or egress policies.',
-        },
-        {
-          heading: 'Safe Creation',
-          body: 'Ensure uploaded `.rbxl` experiences, item titles, and community shouts remain appropriate for all ages.',
-        },
-      ],
-    },
-    {
-      slug: 'parents',
-      title: 'Information for Parents',
-      subtitle: 'Tools and guidance to help families enjoy Roblox safely.',
-      updated: 'December 2026',
-      sections: [
-        {
-          heading: 'Privacy-First Self-Hosted Environment',
-          body: 'Parents and caregivers can review account settings, help configure safe experiences, and stay involved in their family’s time on Roblox.',
-        },
-        {
-          heading: 'Account & Session Controls',
-          body: 'Parents and guardians can review active login sessions, update passwords, and manage profile bio and theme preferences from /my/account.',
-        },
-        {
-          heading: 'Need Assistance?',
-          body: 'Visit the Support Center to browse safety guides or submit a help request.',
+          id: 'contact',
+          heading: 'Help and Feedback',
+          body: 'If you run into a bug, account issue, or broken experience, browse the Support Center guides or log a reference ticket.',
+          links: [{ label: 'Visit Support Center', href: '/support' }],
         },
       ],
     },
     {
       slug: 'jobs',
-      title: 'Careers & Contributors',
-      subtitle: 'Build high-throughput C11 servers, WebGL renderers, and archival tools.',
+      category: 'Company',
+      title: 'Careers and Contributors',
+      navLabel: 'Jobs',
+      subtitle: 'Build high-throughput servers, real-time 3D web renderers, and creator tooling.',
       updated: 'December 2026',
+      effective: 'December 2026',
+      summary:
+        'Our work focuses on fast networking, dependable multiplayer simulation, accessible web UI, and preservation-friendly tooling.',
       sections: [
         {
+          id: 'culture',
           heading: 'Engineering Culture',
-          body: 'Our engineering teams build real-time 3D rendering, global multiplayer networking, creator tools, and safety systems for millions of players.',
+          body: 'Teams focus on measurable performance, clean contracts, and straightforward systems that stay easy to debug and operate.',
+          bullets: [
+            'Prefer clear, testable changes over speculative abstractions.',
+            'Measure latency, memory, and frame pacing before optimizing.',
+            'Keep keyboard navigation, contrast, and responsive layouts in mind on every page.',
+          ],
         },
         {
+          id: 'areas',
           heading: 'Areas of Contribution',
-          body: 'Core relay performance, RCC place replay compatibility, WebGL avatar & item shaders, archival preservation, and Linux desktop packaging.',
+          body: 'Work spans backend networking, game runtime compatibility, web interfaces, and desktop packaging.',
+          bullets: [
+            'Low-latency WebSocket and WebTransport relay performance in C11.',
+            'Multiplayer room orchestration and Luau runtime API compatibility.',
+            'WebGL avatar and item thumbnail rendering with R6 and R15 support.',
+            'Linux desktop packaging, documentation, and end-to-end verification.',
+          ],
         },
         {
+          id: 'get-involved',
           heading: 'Get Involved',
-          body: 'Check out the live portal, test experiences across desktop and mobile, and share feedback via the Support page.',
+          body: 'Explore the portal, report reproducible defects with browser and OS details, and share usability feedback through the Support Center.',
+          links: [
+            { label: 'Support Center', href: '/support' },
+            { label: 'Download Client Setup', href: '/download' },
+          ],
+        },
+      ],
+    },
+    {
+      slug: 'blog',
+      category: 'Company',
+      title: 'Blog and Newsroom',
+      navLabel: 'Blog',
+      subtitle: 'Product notes, platform updates, and engineering dispatches.',
+      updated: 'December 2026',
+      effective: 'December 2026',
+      summary:
+        'Highlights covering recent portal improvements, rendering upgrades, accessibility fixes, and multiplayer server stability.',
+      sections: [
+        {
+          id: 'portal-parity',
+          heading: 'December 2026: Portal Navigation and Theme Parity',
+          body: 'Consistent dark mode styling, responsive layouts, and keyboard-accessible controls have been rolled out across core pages including info guides, support resources, profiles, and catalog browsing.',
+        },
+        {
+          id: 'avatar-rendering',
+          heading: '3D Avatar and Thumbnail Pipeline',
+          body: 'R6 and R15 avatar rendering supports crisp same-origin thumbnails, cached headshots for fast header loading, and consistent lighting in both light and dark themes.',
+        },
+        {
+          id: 'safety-updates',
+          heading: 'Safety and Privacy Documentation',
+          body: 'Dedicated pages for Safety, Accessibility, Parents, and Community Standards are linked directly from the footer and Support Center so policies remain easy to find.',
+          links: [
+            { label: 'Safety and Civility', href: '/info/safety' },
+            { label: 'Accessibility Statement', href: '/info/accessibility' },
+            { label: 'Privacy Policy', href: '/info/privacy' },
+          ],
+        },
+      ],
+    },
+    {
+      slug: 'parents',
+      category: 'Safety & Help',
+      title: 'Information for Parents',
+      navLabel: 'Parents',
+      subtitle: 'Tools and guidance to help families enjoy Roblox safely.',
+      updated: 'December 2026',
+      effective: 'December 2026',
+      summary:
+        'Parents and guardians can review account settings, manage active login sessions, monitor profile details, and find direct support resources.',
+      sections: [
+        {
+          id: 'overview',
+          heading: 'Privacy-First Environment',
+          body: 'This portal serves fonts, thumbnails, and scripts same-origin with no third-party advertising networks or cross-site tracking beacons.',
+        },
+        {
+          id: 'account-controls',
+          heading: 'Account and Session Controls',
+          body: 'Use Account Settings to inspect active sessions, change passwords, adjust display names, and review theme or privacy preferences.',
+          bullets: [
+            'Sign out of unfamiliar or shared devices right away.',
+            'Choose a unique password and avoid reusing passwords from other services.',
+            'Review friend requests, group memberships, and recent chat activity regularly.',
+          ],
+          links: [{ label: 'Account Settings', href: '/my/account' }],
+        },
+        {
+          id: 'family-guidance',
+          heading: 'Healthy Play Habits',
+          body: 'Set clear expectations for play time, online conduct, and what information should stay private in group walls, chat messages, and profile descriptions.',
+          bullets: [
+            'Never share real names, home addresses, school names, phone numbers, or passwords.',
+            'Review the Community Standards together so everyone knows what behavior is expected.',
+            'Take regular breaks and check in on the experiences being played.',
+          ],
+          links: [
+            { label: 'Safety and Civility', href: '/info/safety' },
+            { label: 'Community Standards', href: '/info/community-guidelines' },
+          ],
+        },
+        {
+          id: 'parent-support',
+          heading: 'Need Assistance?',
+          body: 'Visit the Support Center to browse safety guides, troubleshooting articles, or log a help request for review.',
+          links: [{ label: 'Open Support Center', href: '/support' }],
+        },
+      ],
+    },
+    {
+      slug: 'safety',
+      category: 'Safety & Help',
+      title: 'Safety and Civility',
+      navLabel: 'Safety',
+      subtitle: 'Practical guidance for protecting your account and keeping play respectful.',
+      updated: 'December 2026',
+      effective: 'December 2026',
+      summary:
+        'Account security, respectful communication, and safe interaction rules protect every player and creator on the platform.',
+      sections: [
+        {
+          id: 'account-security',
+          heading: 'Protecting Your Account',
+          body: 'Keep credentials private and monitor where your account is signed in. No staff member will ever ask for your password or session cookie.',
+          bullets: [
+            'Use a strong, unique password for your account.',
+            'Sign out on shared or public computers after each session.',
+            'Be cautious of links or offers promising free Robux, limited items, or admin access.',
+          ],
+          links: [{ label: 'Review Account Settings', href: '/my/account' }],
+        },
+        {
+          id: 'safe-communication',
+          heading: 'Respectful Chat and Interactions',
+          body: 'Keep conversations friendly and free of personal information. Block or mute disruptive users and avoid engaging with spam or baiting.',
+        },
+        {
+          id: 'reporting',
+          heading: 'Reporting Issues',
+          body: 'If you spot harassment, impersonation, scams, or an unsafe experience, record the username, place link, and what happened so it can be reviewed through the Support Center.',
+          links: [
+            { label: 'Community Standards', href: '/info/community-guidelines' },
+            { label: 'Support Center', href: '/support' },
+          ],
+        },
+      ],
+    },
+    {
+      slug: 'community-guidelines',
+      category: 'Safety & Help',
+      title: 'Community Standards',
+      navLabel: 'Community Standards',
+      subtitle: 'Keeping experiences welcoming, fair, and safe for every player and creator.',
+      updated: 'December 2026',
+      effective: 'December 2026',
+      summary:
+        'These standards apply to experiences, profile bios, usernames, avatar items, communities, and chat messages across the platform.',
+      sections: [
+        {
+          id: 'respect',
+          heading: '1. Respect Everyone',
+          body: 'Harassment, bullying, hate speech, threats, impersonation, and targeted abuse are prohibited in experiences, group walls, comments, and direct messages.',
+        },
+        {
+          id: 'fair-play',
+          heading: '2. Fair Play and Security',
+          body: 'Do not exploit server rooms, inject unauthorized scripts, automate spam, or attempt to bypass rate limits, authentication checks, or network egress policies.',
+          bullets: [
+            'Report security vulnerabilities responsibly instead of abusing them.',
+            'Do not attempt to access accounts, rooms, or data that do not belong to you.',
+          ],
+        },
+        {
+          id: 'safe-creation',
+          heading: '3. Safe Creation and Assets',
+          body: 'Uploaded experiences, thumbnails, item titles, descriptions, and community shouts must remain appropriate for a general audience.',
+          bullets: [
+            'Avoid misleading thumbnails, deceptive game titles, or scam listings.',
+            'Do not upload malicious scripts or assets intended to disrupt clients or servers.',
+          ],
+        },
+        {
+          id: 'enforcement',
+          heading: '4. Enforcement',
+          body: 'Violations may result in content removal, temporary restrictions, or account suspension depending on severity and repeat history.',
+          links: [
+            { label: 'Safety and Civility', href: '/info/safety' },
+            { label: 'Support Center', href: '/support' },
+          ],
+        },
+      ],
+    },
+    {
+      slug: 'terms',
+      category: 'Legal & Privacy',
+      title: 'Terms of Use',
+      navLabel: 'Terms',
+      subtitle: 'Rules governing your access to and use of the Roblox portal and services.',
+      updated: 'December 2026',
+      effective: 'December 2026',
+      summary:
+        'By creating an account or using the portal, you agree to keep credentials secure, follow Community Standards, and use virtual items within platform rules.',
+      sections: [
+        {
+          id: 'acceptance',
+          heading: '1. Acceptance of Terms',
+          body: 'By accessing the site, signing in, creating an account, or launching experiences, you agree to these Terms of Use, our Privacy Policy, and our Community Standards.',
+          links: [
+            { label: 'Privacy Policy', href: '/info/privacy' },
+            { label: 'Community Standards', href: '/info/community-guidelines' },
+          ],
+        },
+        {
+          id: 'account-responsibility',
+          heading: '2. Account Responsibility',
+          body: 'You are responsible for keeping your password secure and for all activity conducted under your account. Do not share credentials, sell accounts, or attempt to access other users’ accounts.',
+        },
+        {
+          id: 'virtual-items',
+          heading: '3. Virtual Items and Economy',
+          body: 'Robux balances, Tix balances, Marketplace listings, gift cards, and trades are virtual items governed by platform account rules. They have no cash value outside the platform and may not be exchanged for real-world currency.',
+          links: [
+            { label: 'Redeem Gift Card', href: '/redeem' },
+            { label: 'Gift Cards', href: '/giftcards' },
+          ],
+        },
+        {
+          id: 'user-content',
+          heading: '4. User-Created Content',
+          body: 'Creators remain responsible for places, models, scripts, and assets uploaded to the Creator Hub. Content that infringes third-party rights or violates Community Standards or applicable law may be removed.',
+        },
+        {
+          id: 'service-changes',
+          heading: '5. Availability and Changes',
+          body: 'Features, routes, and client compatibility may be updated over time to improve performance, security, and reliability. Material updates to these terms are reflected by the Last Updated date above.',
+        },
+      ],
+    },
+    {
+      slug: 'accessibility',
+      category: 'Legal & Privacy',
+      title: 'Accessibility Statement',
+      navLabel: 'Accessibility',
+      subtitle: 'Our commitment to usable, keyboard-friendly, and readable web experiences.',
+      updated: 'December 2026',
+      effective: 'December 2026',
+      summary:
+        'We aim to keep every page navigable by keyboard, legible in both light and dark themes, and compatible with assistive technologies.',
+      sections: [
+        {
+          id: 'standards',
+          heading: 'Design Approach',
+          body: 'Pages use semantic HTML landmarks, descriptive headings, labeled form controls, and high-contrast color tokens across light and dark modes.',
+          bullets: [
+            'Keyboard focus outlines stay visible on links, buttons, tabs, and inputs.',
+            'Navigation rails and modals use ARIA roles and current-page indicators.',
+            'Text sizes and line heights are tuned for long-form readability on desktop and mobile.',
+          ],
+        },
+        {
+          id: 'themes-and-motion',
+          heading: 'Themes and Readability',
+          body: 'Switch between light and dark themes anytime from the navigation controls. Your preference is stored locally in your browser and applied before page paint to prevent jarring flashes.',
+        },
+        {
+          id: 'known-limits',
+          heading: '3D Experiences and Limitations',
+          body: 'Interactive 3D previews and real-time multiplayer rooms rely on WebGL or native client graphics. Static text descriptions, thumbnails, and metadata remain available alongside those views.',
+        },
+        {
+          id: 'feedback',
+          heading: 'Accessibility Feedback',
+          body: 'If you encounter a barrier such as missing labels, low contrast, or a keyboard trap, report the page URL and browser version through the Support Center so it can be fixed.',
+          links: [{ label: 'Report an Issue', href: '/support' }],
+        },
+      ],
+    },
+    {
+      slug: 'privacy',
+      category: 'Legal & Privacy',
+      title: 'Privacy Policy',
+      navLabel: 'Privacy',
+      subtitle: 'How this portal handles account sessions, cookies, and privacy controls.',
+      updated: 'December 2026',
+      effective: 'December 2026',
+      summary:
+        'The portal makes no outbound requests to ad networks or analytics trackers. Only essential session cookies and account data needed to run features are stored.',
+      sections: [
+        {
+          id: 'no-third-party-tracking',
+          heading: 'Zero Third-Party Tracking',
+          body: 'This portal makes zero outbound requests to advertising networks, analytics trackers, or external CDNs. Fonts, thumbnails, icons, and 3D renderers are served same-origin.',
+        },
+        {
+          id: 'session-cookies',
+          heading: 'Session Cookies and Local Storage',
+          body: 'Essential cookies keep you signed in securely. Browser local storage is used strictly for client preferences such as light/dark theme, cached avatar headshots, and optional local support ticket references.',
+          bullets: [
+            'Theme preference (`rbx-theme`) persists light or dark mode across visits.',
+            'Cached avatar headshots speed up navigation bar rendering on repeat loads.',
+            'No cross-site advertising or behavioral profiling identifiers are set.',
+          ],
+        },
+        {
+          id: 'data-stored',
+          heading: 'Information Stored',
+          body: 'Only the data required to operate your account and social features is stored.',
+          bullets: [
+            'Username, display name, hashed password, and profile bio.',
+            'Avatar configuration, owned inventory, Robux/Tix balances, and trade records.',
+            'Friendships, community memberships, and chat messages you choose to send.',
+          ],
+        },
+        {
+          id: 'choices',
+          heading: 'Your Privacy Choices',
+          body: 'You control your account preferences, active sessions, and locally stored browser data directly.',
+          bullets: [
+            'Review active sessions, update your password, or change profile settings in Account Settings.',
+            'Clear browser site storage at any time to remove cached thumbnails, theme preferences, and local ticket history.',
+            'Reach out through the Support Center if you need help with account data or removal requests.',
+          ],
+          links: [
+            { label: 'Account Settings', href: '/my/account' },
+            { label: 'Support Center', href: '/support' },
+          ],
         },
       ],
     },
   ];
 
-  const navLinks: InfoNavItem[] = docs.map((d) => ({ slug: d.slug, title: d.title }));
-  return docs.map((doc) => ({
-    params: { slug: doc.slug },
-    props: { doc, navLinks },
+  const navLinks: InfoNavItem[] = docs.map((d) => ({
+    slug: d.slug,
+    navLabel: d.navLabel,
+    category: d.category,
   }));
+
+  return docs.map((doc, index) => ({
+    params: { slug: doc.slug },
+    props: {
+      doc,
+      navLinks,
+      prevDoc: index > 0 ? { slug: docs[index - 1].slug, title: docs[index - 1].title } : null,
+      nextDoc: index < docs.length - 1 ? { slug: docs[index + 1].slug, title: docs[index + 1].title } : null,
+    },
+  }));
+}
+
+interface AdjacentDoc {
+  slug: string;
+  title: string;
 }
 
 interface Props {
   doc: InfoDoc;
   navLinks: InfoNavItem[];
+  prevDoc: AdjacentDoc | null;
+  nextDoc: AdjacentDoc | null;
 }
 
-const { doc, navLinks } = Astro.props;
+const { doc, navLinks, prevDoc, nextDoc } = Astro.props;
+
+const categories: InfoCategory[] = ['Company', 'Safety & Help', 'Legal & Privacy'];
+const groupedNav = categories.map((cat) => ({
+  category: cat,
+  items: navLinks.filter((item) => item.category === cat),
+}));
 ---
 <Shell title={doc.title} activePath={`/info/${doc.slug}`}>
   <div class="rbx-info-layout">
-    <aside class="rbx-filter-rail">
-      <div class="rbx-filter-group">
-        <h4>Information</h4>
-        {navLinks.map((item) => (
-          <a
-            href={`/info/${item.slug}`}
-            class="rbx-cat-btn"
-            aria-pressed={item.slug === doc.slug ? 'true' : 'false'}
-          >
-            {item.title}
-          </a>
+    <aside class="rbx-filter-rail rbx-info-rail" aria-label="Information navigation">
+      <nav class="rbx-info-nav-card" aria-label="Information pages">
+        {groupedNav.map((group) => (
+          <div class="rbx-filter-group rbx-info-nav-group">
+            <h4 class="rbx-info-nav-heading">{group.category}</h4>
+            <ul class="rbx-info-nav-list">
+              {group.items.map((item) => {
+                const isActive = item.slug === doc.slug;
+                return (
+                  <li>
+                    <a
+                      href={`/info/${item.slug}`}
+                      class={`rbx-cat-btn rbx-info-nav-link${isActive ? ' is-active' : ''}`}
+                      aria-current={isActive ? 'page' : undefined}
+                    >
+                      {item.navLabel}
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         ))}
-      </div>
-      <div class="rbx-filter-group">
-        <h4>Quick Links</h4>
-        <a href="/support" class="rbx-cat-btn">Support Center</a>
-        <a href="/download" class="rbx-cat-btn">Download Apps</a>
-        <a href="/home" class="rbx-cat-btn">Back to Home</a>
-      </div>
+
+        <div class="rbx-filter-group rbx-info-nav-group rbx-info-quick-group">
+          <h4 class="rbx-info-nav-heading">Quick Links</h4>
+          <ul class="rbx-info-nav-list">
+            <li><a href="/support" class="rbx-cat-btn rbx-info-nav-link">Support Center</a></li>
+            <li><a href="/download" class="rbx-cat-btn rbx-info-nav-link">Download Apps</a></li>
+            <li><a href="/giftcards" class="rbx-cat-btn rbx-info-nav-link">Gift Cards</a></li>
+            <li><a href="/home" class="rbx-cat-btn rbx-info-nav-link">Back to Home</a></li>
+          </ul>
+        </div>
+      </nav>
     </aside>
 
-    <article class="rbx-panel" style="padding:24px">
-      <div style="font-size:12px;color:var(--rbx-text-muted);margin-bottom:6px">
-        Last Updated: {doc.updated}
-      </div>
-      <h1 class="rbx-page-title" style="margin-bottom:8px">{doc.title}</h1>
-      <p style="margin:0 0 22px;font-size:15px;color:var(--rbx-text-secondary)">{doc.subtitle}</p>
+    <article class="rbx-panel rbx-info-article">
+      <nav class="rbx-info-breadcrumb" aria-label="Breadcrumb">
+        <a href="/home">Home</a>
+        <span aria-hidden="true">/</span>
+        <span>Information</span>
+        <span aria-hidden="true">/</span>
+        <span class="rbx-info-crumb-current">{doc.navLabel}</span>
+      </nav>
 
-      <div style="display:flex;flex-direction:column;gap:18px">
+      <header class="rbx-info-header">
+        <div class="rbx-info-meta-row">
+          <span class="rbx-info-category-badge">{doc.category}</span>
+          <span class="rbx-info-meta-text">Last Updated: {doc.updated}</span>
+          <span class="rbx-info-meta-sep" aria-hidden="true">&bull;</span>
+          <span class="rbx-info-meta-text">Effective: {doc.effective}</span>
+          <button type="button" id="rbx-info-print-btn" class="rbx-info-print-btn">
+            Print
+          </button>
+        </div>
+
+        <h1 class="rbx-page-title rbx-info-title">{doc.title}</h1>
+        <p class="rbx-info-subtitle">{doc.subtitle}</p>
+      </header>
+
+      <div class="rbx-info-summary" role="note" aria-label="Summary">
+        <strong class="rbx-info-summary-label">Summary</strong>
+        <p class="rbx-info-summary-text">{doc.summary}</p>
+      </div>
+
+      {doc.sections.length > 1 && (
+        <nav class="rbx-info-toc" aria-label="On this page">
+          <div class="rbx-info-toc-title">On this page</div>
+          <ul class="rbx-info-toc-list">
+            {doc.sections.map((sec) => (
+              <li>
+                <a href={`#${sec.id}`} class="rbx-info-toc-link" data-toc-target={sec.id}>
+                  {sec.heading}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      )}
+
+      <div class="rbx-info-sections">
         {doc.sections.map((sec) => (
-          <section style="padding-top:14px;border-top:1px solid var(--rbx-border)">
-            <h2 style="margin:0 0 8px;font-size:18px">{sec.heading}</h2>
-            <p style="margin:0;line-height:1.6;color:var(--rbx-text-secondary)">{sec.body}</p>
+          <section id={sec.id} class="rbx-info-section" aria-labelledby={`heading-${sec.id}`}>
+            <h2 id={`heading-${sec.id}`} class="rbx-info-section-heading">
+              <span>{sec.heading}</span>
+              <a
+                href={`#${sec.id}`}
+                class="rbx-info-anchor"
+                aria-label={`Link to section ${sec.heading}`}
+              >
+                #
+              </a>
+            </h2>
+            <p class="rbx-info-section-body">{sec.body}</p>
+            {sec.bullets && sec.bullets.length > 0 && (
+              <ul class="rbx-info-bullets">
+                {sec.bullets.map((bullet) => (
+                  <li>{bullet}</li>
+                ))}
+              </ul>
+            )}
+            {sec.links && sec.links.length > 0 && (
+              <div class="rbx-info-inline-links">
+                {sec.links.map((link) => (
+                  <a href={link.href} class="rbx-info-inline-link">
+                    {link.label} &rarr;
+                  </a>
+                ))}
+              </div>
+            )}
           </section>
         ))}
       </div>
+
+      {(prevDoc || nextDoc) && (
+        <nav class="rbx-info-pager" aria-label="Adjacent information pages">
+          {prevDoc ? (
+            <a href={`/info/${prevDoc.slug}`} class="rbx-info-pager-card rbx-info-pager-prev">
+              <span class="rbx-info-pager-label">&larr; Previous</span>
+              <span class="rbx-info-pager-title">{prevDoc.title}</span>
+            </a>
+          ) : (
+            <div />
+          )}
+          {nextDoc && (
+            <a href={`/info/${nextDoc.slug}`} class="rbx-info-pager-card rbx-info-pager-next">
+              <span class="rbx-info-pager-label">Next &rarr;</span>
+              <span class="rbx-info-pager-title">{nextDoc.title}</span>
+            </a>
+          )}
+        </nav>
+      )}
     </article>
   </div>
 
-  <style>
+  <script is:inline>
+    (function () {
+      var printBtn = document.getElementById('rbx-info-print-btn');
+      var onPrint = function () {
+        window.print();
+      };
+      if (printBtn) {
+        printBtn.addEventListener('click', onPrint);
+      }
+
+      var tocLinks = Array.prototype.slice.call(
+        document.querySelectorAll('.rbx-info-toc-link[data-toc-target]')
+      );
+      var sections = tocLinks
+        .map(function (link) {
+          var id = link.getAttribute('data-toc-target');
+          return id ? document.getElementById(id) : null;
+        })
+        .filter(Boolean);
+
+      var setActiveToc = function (activeId) {
+        for (var i = 0; i < tocLinks.length; i++) {
+          var link = tocLinks[i];
+          var isMatch = link.getAttribute('data-toc-target') === activeId;
+          link.classList.toggle('is-active', isMatch);
+          if (isMatch) {
+            link.setAttribute('aria-current', 'true');
+          } else {
+            link.removeAttribute('aria-current');
+          }
+        }
+      };
+
+      var highlightHash = function () {
+        var raw = window.location.hash ? window.location.hash.slice(1) : '';
+        if (raw) {
+          setActiveToc(raw);
+        } else if (sections.length > 0) {
+          setActiveToc(sections[0].id);
+        }
+      };
+
+      highlightHash();
+      window.addEventListener('hashchange', highlightHash);
+
+      var observer = null;
+      if (typeof IntersectionObserver === 'function' && sections.length > 0) {
+        observer = new IntersectionObserver(
+          function (entries) {
+            var visible = entries
+              .filter(function (e) {
+                return e.isIntersecting;
+              })
+              .sort(function (a, b) {
+                return a.boundingClientRect.top - b.boundingClientRect.top;
+              });
+            if (visible.length > 0 && visible[0].target && visible[0].target.id) {
+              setActiveToc(visible[0].target.id);
+            }
+          },
+          { rootMargin: '-80px 0px -65% 0px', threshold: 0 }
+        );
+        for (var s = 0; s < sections.length; s++) {
+          observer.observe(sections[s]);
+        }
+      }
+
+      window.addEventListener('pagehide', function cleanup() {
+        if (printBtn) {
+          printBtn.removeEventListener('click', onPrint);
+        }
+        window.removeEventListener('hashchange', highlightHash);
+        if (observer) {
+          observer.disconnect();
+          observer = null;
+        }
+        window.removeEventListener('pagehide', cleanup);
+      });
+    })();
+  </script>
+
+  <style is:global>
     .rbx-info-layout {
       display: grid;
-      grid-template-columns: 220px minmax(0, 1fr);
+      grid-template-columns: 236px minmax(0, 1fr);
       gap: 20px;
       align-items: start;
+      max-width: 1120px;
+      margin: 0 auto;
+    }
+
+    .rbx-info-rail {
+      position: sticky;
+      top: 72px;
+    }
+
+    .rbx-info-nav-card {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 14px;
+      border-radius: var(--rbx-radius-lg, 12px);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+    }
+
+    :root[data-theme='dark'] .rbx-info-nav-card {
+      background: #232527;
+      border-color: #393b3d;
+    }
+
+    .rbx-info-nav-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .rbx-info-quick-group {
+      padding-top: 12px;
+      border-top: 1px solid var(--rbx-border);
+    }
+
+    :root[data-theme='dark'] .rbx-info-quick-group {
+      border-top-color: #393b3d;
+    }
+
+    .rbx-info-nav-heading {
+      margin: 0 0 4px;
+      padding: 0 8px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-info-nav-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .rbx-info-nav-link {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: var(--rbx-radius-md, 8px);
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.3;
+      color: var(--rbx-text-secondary);
+      text-decoration: none;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+
+    .rbx-info-nav-link:hover {
+      background: var(--rbx-surface-raised, rgba(0, 0, 0, 0.05));
+      color: var(--rbx-text-primary);
+    }
+
+    :root[data-theme='dark'] .rbx-info-nav-link:hover {
+      background: rgba(255, 255, 255, 0.07);
+      color: #f7f7f8;
+    }
+
+    .rbx-info-nav-link.is-active,
+    .rbx-info-nav-link[aria-current='page'] {
+      background: rgba(51, 95, 255, 0.1);
+      color: var(--color-content-link, #335fff);
+      font-weight: 700;
+    }
+
+    :root[data-theme='dark'] .rbx-info-nav-link.is-active,
+    :root[data-theme='dark'] .rbx-info-nav-link[aria-current='page'] {
+      background: rgba(102, 153, 255, 0.16);
+      color: #8ab4ff;
+    }
+
+    .rbx-info-nav-link:focus-visible,
+    .rbx-info-toc-link:focus-visible,
+    .rbx-info-inline-link:focus-visible,
+    .rbx-info-pager-card:focus-visible,
+    .rbx-info-print-btn:focus-visible,
+    .rbx-info-anchor:focus-visible {
+      outline: 2px solid var(--color-content-link, #335fff);
+      outline-offset: 2px;
+    }
+
+    .rbx-info-article {
+      padding: 28px 32px;
+      border-radius: var(--rbx-radius-lg, 12px);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+    }
+
+    :root[data-theme='dark'] .rbx-info-article {
+      background: #232527;
+      border-color: #393b3d;
+    }
+
+    .rbx-info-breadcrumb {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 16px;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-info-breadcrumb a {
+      color: var(--rbx-text-secondary);
+      text-decoration: none;
+    }
+
+    .rbx-info-breadcrumb a:hover {
+      color: var(--rbx-text-primary);
+      text-decoration: underline;
+    }
+
+    .rbx-info-crumb-current {
+      color: var(--rbx-text-primary);
+      font-weight: 600;
+    }
+
+    .rbx-info-header {
+      margin-bottom: 20px;
+    }
+
+    .rbx-info-meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 10px;
+      margin-bottom: 10px;
+    }
+
+    .rbx-info-category-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--color-content-link, #335fff);
+      background: rgba(51, 95, 255, 0.1);
+    }
+
+    :root[data-theme='dark'] .rbx-info-category-badge {
+      color: #8ab4ff;
+      background: rgba(102, 153, 255, 0.16);
+    }
+
+    .rbx-info-meta-text,
+    .rbx-info-meta-sep {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-info-print-btn {
+      margin-left: auto;
+      padding: 4px 12px;
+      border: 1px solid var(--rbx-border-strong, var(--rbx-border));
+      border-radius: var(--rbx-radius-md, 8px);
+      background: transparent;
+      color: var(--rbx-text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+    }
+
+    .rbx-info-print-btn:hover {
+      background: var(--rbx-surface-raised, rgba(0, 0, 0, 0.05));
+      color: var(--rbx-text-primary);
+    }
+
+    :root[data-theme='dark'] .rbx-info-print-btn {
+      border-color: #4b4e52;
+      color: #d5d7dc;
+    }
+
+    :root[data-theme='dark'] .rbx-info-print-btn:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: #ffffff;
+    }
+
+    .rbx-info-title {
+      margin: 0 0 8px;
+      font-size: 30px;
+      font-weight: 800;
+      line-height: 1.15;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-info-subtitle {
+      margin: 0;
+      font-size: 15px;
+      line-height: 1.5;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-info-summary {
+      margin: 0 0 20px;
+      padding: 14px 16px;
+      border-radius: var(--rbx-radius-md, 8px);
+      border-left: 3px solid var(--color-content-link, #335fff);
+      background: rgba(51, 95, 255, 0.05);
+    }
+
+    :root[data-theme='dark'] .rbx-info-summary {
+      border-left-color: #6699ff;
+      background: rgba(102, 153, 255, 0.08);
+    }
+
+    .rbx-info-summary-label {
+      display: block;
+      margin-bottom: 4px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--color-content-link, #335fff);
+    }
+
+    :root[data-theme='dark'] .rbx-info-summary-label {
+      color: #8ab4ff;
+    }
+
+    .rbx-info-summary-text {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-info-toc {
+      margin: 0 0 22px;
+      padding: 12px 16px;
+      border-radius: var(--rbx-radius-md, 8px);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-bg);
+    }
+
+    :root[data-theme='dark'] .rbx-info-toc {
+      background: #1b1d1f;
+      border-color: #393b3d;
+    }
+
+    .rbx-info-toc-title {
+      margin-bottom: 8px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-info-toc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+    }
+
+    .rbx-info-toc-link {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--rbx-text-secondary);
+      text-decoration: none;
+      transition: color 0.12s ease;
+    }
+
+    .rbx-info-toc-link:hover,
+    .rbx-info-toc-link.is-active {
+      color: var(--color-content-link, #335fff);
+      text-decoration: underline;
+    }
+
+    :root[data-theme='dark'] .rbx-info-toc-link:hover,
+    :root[data-theme='dark'] .rbx-info-toc-link.is-active {
+      color: #8ab4ff;
+    }
+
+    .rbx-info-sections {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .rbx-info-section {
+      padding-top: 18px;
+      border-top: 1px solid var(--rbx-border);
+      scroll-margin-top: 84px;
+    }
+
+    :root[data-theme='dark'] .rbx-info-section {
+      border-top-color: #393b3d;
+    }
+
+    .rbx-info-section:target {
+      border-top-color: var(--color-content-link, #335fff);
+    }
+
+    :root[data-theme='dark'] .rbx-info-section:target {
+      border-top-color: #8ab4ff;
+    }
+
+    .rbx-info-section-heading {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0 0 8px;
+      font-size: 19px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-info-anchor {
+      font-size: 15px;
+      font-weight: 500;
+      color: var(--rbx-text-muted);
+      text-decoration: none;
+      opacity: 0;
+      transition: opacity 0.12s ease, color 0.12s ease;
+    }
+
+    .rbx-info-section-heading:hover .rbx-info-anchor,
+    .rbx-info-anchor:focus-visible {
+      opacity: 1;
+      color: var(--color-content-link, #335fff);
+    }
+
+    :root[data-theme='dark'] .rbx-info-section-heading:hover .rbx-info-anchor,
+    :root[data-theme='dark'] .rbx-info-anchor:focus-visible {
+      color: #8ab4ff;
+    }
+
+    .rbx-info-section-body {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.65;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-info-bullets {
+      margin: 10px 0 0;
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-info-inline-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      margin-top: 12px;
+    }
+
+    .rbx-info-inline-link {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--color-content-link, #335fff);
+      text-decoration: none;
+    }
+
+    .rbx-info-inline-link:hover {
+      text-decoration: underline;
+    }
+
+    :root[data-theme='dark'] .rbx-info-inline-link {
+      color: #8ab4ff;
+    }
+
+    .rbx-info-pager {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 28px;
+      padding-top: 18px;
+      border-top: 1px solid var(--rbx-border);
+    }
+
+    :root[data-theme='dark'] .rbx-info-pager {
+      border-top-color: #393b3d;
+    }
+
+    .rbx-info-pager-card {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 12px 14px;
+      border-radius: var(--rbx-radius-md, 8px);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-bg);
+      text-decoration: none;
+      transition: border-color 0.12s ease, background 0.12s ease;
+    }
+
+    .rbx-info-pager-card:hover {
+      border-color: var(--color-content-link, #335fff);
+      background: rgba(51, 95, 255, 0.04);
+    }
+
+    :root[data-theme='dark'] .rbx-info-pager-card {
+      background: #1b1d1f;
+      border-color: #393b3d;
+    }
+
+    :root[data-theme='dark'] .rbx-info-pager-card:hover {
+      border-color: #6699ff;
+      background: rgba(102, 153, 255, 0.08);
+    }
+
+    .rbx-info-pager-next {
+      text-align: right;
+    }
+
+    .rbx-info-pager-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-info-pager-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
     }
 
     @media (max-width: 860px) {
       .rbx-info-layout {
         grid-template-columns: 1fr;
+      }
+
+      .rbx-info-rail {
+        position: static;
+      }
+
+      .rbx-info-nav-list {
+        flex-direction: row;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .rbx-info-nav-link {
+        width: auto;
+        padding: 6px 10px;
+      }
+
+      .rbx-info-article {
+        padding: 20px 18px;
+      }
+
+      .rbx-info-title {
+        font-size: 24px;
+      }
+
+      .rbx-info-pager {
+        grid-template-columns: 1fr;
+      }
+
+      .rbx-info-pager-next {
+        text-align: left;
+      }
+    }
+
+    @media print {
+      .rbx-info-rail,
+      .rbx-info-print-btn,
+      .rbx-info-pager,
+      .rbx-info-anchor,
+      .rbx-info-toc {
+        display: none !important;
+      }
+
+      .rbx-info-layout {
+        display: block;
+      }
+
+      .rbx-info-article {
+        border: none;
+        padding: 0;
+        background: #fff;
+        color: #000;
       }
     }
   </style>
