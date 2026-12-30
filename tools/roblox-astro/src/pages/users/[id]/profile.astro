@@ -1,10 +1,1521 @@
 ---
-import UserProfileView from '../../../components/UserProfileView.astro';
+import Shell from '../../../layouts/Shell.astro';
+import TabBar from '../../../components/TabBar.astro';
 
 export function getStaticPaths() {
   return [{ params: { id: '1' } }];
 }
 
 const { id } = Astro.params;
+const profileTabs = [
+  { id: 'about', label: 'About', active: true },
+  { id: 'creations', label: 'Creations' },
+  { id: 'favorites', label: 'Favorites' },
+  { id: 'badges', label: 'Badges' },
+];
+const headingText = id === 'me' ? 'Profile' : `User #${id}`;
 ---
-<UserProfileView defaultUserId={id} activePath={`/users/${id}/profile`} title={`User #${id} Profile`} />
+<Shell title={`User #${id} Profile`} activePath={`/users/${id}/profile`}>
+  <div id="profile-root" data-default-user-id={id}>
+    <div id="prof-rate-banner" class="rbx-prof-banner" role="alert" hidden></div>
+
+    <div class="rbx-profile-header rbx-prof-header-card">
+      <div class="rbx-prof-avatar-wrap">
+        <div id="prof-avatar" class="rbx-profile-avatar-lg"></div>
+        <span
+          id="prof-presence-dot"
+          class="rbx-prof-presence-dot is-offline"
+          title="Offline"
+          aria-label="Offline"
+        ></span>
+      </div>
+
+      <div class="rbx-prof-head-meta">
+        <div class="rbx-prof-title-row">
+          <h1 id="prof-display-name" class="rbx-page-title rbx-prof-display-name">{headingText}</h1>
+          <span id="prof-verified-slot"></span>
+          <span id="prof-rig-badge" class="rbx-pill rbx-prof-rig-pill" hidden>R15</span>
+        </div>
+
+        <div class="rbx-prof-sub-row">
+          <span id="prof-username" class="rbx-prof-username"></span>
+          <span id="prof-presence-text" class="rbx-prof-presence-text is-offline" role="status" aria-live="polite">
+            Offline
+          </span>
+        </div>
+
+        <div id="prof-social-counts" class="rbx-prof-counts">
+          <a id="prof-friends-count-link" href="/users/friends" class="rbx-prof-count-item">
+            <strong id="prof-friends-count">0</strong>
+            <span>Friends</span>
+          </a>
+          <span class="rbx-prof-count-item">
+            <strong id="prof-followers-count">0</strong>
+            <span>Followers</span>
+          </span>
+          <span class="rbx-prof-count-item">
+            <strong id="prof-following-count">0</strong>
+            <span>Following</span>
+          </span>
+        </div>
+
+        <div class="rbx-prof-actions-bar">
+          <a
+            id="prof-join-btn"
+            href="#"
+            class="rbx-btn rbx-btn-sm rbx-prof-join-btn"
+            hidden
+          >
+            Join Experience
+          </a>
+
+          <div id="prof-other-actions" class="rbx-prof-actions" hidden>
+            <button id="prof-add-friend-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">
+              Add Friend
+            </button>
+            <button id="prof-follow-btn" type="button" class="rbx-btn rbx-btn-sm">
+              Follow
+            </button>
+            <a id="prof-message-btn" href="/my/messages" class="rbx-btn rbx-btn-sm">
+              Message
+            </a>
+            <a id="prof-trade-btn" href="/trades" class="rbx-btn rbx-btn-sm">
+              Trade
+            </a>
+            <div class="rbx-prof-more-wrap">
+              <button
+                id="prof-more-btn"
+                type="button"
+                class="rbx-btn rbx-btn-sm rbx-prof-more-btn"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-label="More profile actions"
+              >
+                ...
+              </button>
+              <div id="prof-more-menu" class="rbx-prof-more-menu" role="menu" hidden>
+                <a id="prof-inventory-link" href="/users/inventory" role="menuitem">View Inventory</a>
+                <a id="prof-party-follow-link" href="/party" role="menuitem">Follow in Party</a>
+                <button id="prof-copy-link-btn" type="button" role="menuitem">Copy Profile Link</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="prof-own-actions" class="rbx-prof-actions" hidden>
+            <a href="/my/avatar" class="rbx-btn rbx-btn-primary rbx-btn-sm">Edit Avatar</a>
+            <a href="/my/account" class="rbx-btn rbx-btn-sm">Edit Profile</a>
+            <a href="/users/inventory" class="rbx-btn rbx-btn-sm">Inventory</a>
+            <a href="/my/messages" class="rbx-btn rbx-btn-sm">Messages</a>
+            <a href="/trades" class="rbx-btn rbx-btn-sm">Trades</a>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <TabBar id="profile-tabs" tabs={profileTabs} />
+
+    <section id="prof-tab-about">
+      <div class="rbx-two-col rbx-prof-about-grid">
+        <div class="rbx-panel rbx-prof-showcase-card">
+          <div class="rbx-prof-panel-head">
+            <h2 class="rbx-prof-panel-title">Avatar Showcase</h2>
+            <div class="rbx-prof-pose-bar" role="group" aria-label="Avatar pose">
+              <button type="button" class="rbx-prof-pose-btn is-active" data-pose="idle">Idle</button>
+              <button type="button" class="rbx-prof-pose-btn" data-pose="walk">Walk</button>
+              <button type="button" class="rbx-prof-pose-btn" data-pose="run">Run</button>
+              <button type="button" class="rbx-prof-pose-btn" data-pose="jump">Jump</button>
+              <button type="button" class="rbx-prof-pose-btn" data-pose="sit">Sit</button>
+            </div>
+          </div>
+          <div id="prof-avatar-3d" class="rbx-prof-avatar-stage"></div>
+        </div>
+
+        <div class="rbx-prof-side-stack">
+          <div class="rbx-panel">
+            <h2 class="rbx-prof-panel-title" style="margin-bottom:8px">About</h2>
+            <p id="prof-status-quote" class="rbx-prof-status-quote" hidden></p>
+            <p id="prof-bio" class="rbx-prof-bio">Loading profile...</p>
+            <div id="prof-meta-grid" class="rbx-prof-meta-grid">
+              <div>
+                <span class="rbx-prof-meta-label">Join Date</span>
+                <span id="prof-join-date" class="rbx-prof-meta-val">--</span>
+              </div>
+              <div>
+                <span class="rbx-prof-meta-label">Last Online</span>
+                <span id="prof-last-online" class="rbx-prof-meta-val">--</span>
+              </div>
+              <div>
+                <span class="rbx-prof-meta-label">User ID</span>
+                <span id="prof-user-id-val" class="rbx-prof-meta-val">{id}</span>
+              </div>
+              <div id="prof-prev-names-wrap" hidden>
+                <span class="rbx-prof-meta-label">Previous Names</span>
+                <span id="prof-prev-names" class="rbx-prof-meta-val">--</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="rbx-panel">
+            <div class="rbx-prof-panel-head" style="margin-bottom:8px">
+              <h3 class="rbx-prof-panel-subtitle">Currently Wearing</h3>
+              <span id="prof-wearing-count" class="rbx-prof-muted-count">0 items</span>
+            </div>
+            <div id="prof-wearing" class="rbx-prof-wearing-grid">Loading avatar...</div>
+          </div>
+
+          <div class="rbx-panel">
+            <div class="rbx-prof-panel-head" style="margin-bottom:8px">
+              <h3 class="rbx-prof-panel-subtitle">Communities</h3>
+              <span id="prof-groups-count" class="rbx-prof-muted-count"></span>
+            </div>
+            <div id="prof-groups" class="rbx-prof-groups-list">Loading communities...</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="rbx-section">
+        <div class="rbx-section-head">
+          <h2 class="rbx-section-title">Friends <span id="prof-friends-heading-count" class="rbx-prof-muted-count"></span></h2>
+          <a id="prof-manage-friends-link" href="/users/friends" class="rbx-see-all" hidden>Manage Friends &rarr;</a>
+        </div>
+        <div id="prof-friends" class="rbx-friends-strip"></div>
+      </div>
+
+      <div class="rbx-section">
+        <div class="rbx-section-head">
+          <h2 class="rbx-section-title">Favorites</h2>
+        </div>
+        <div id="prof-favorites" class="rbx-game-grid"></div>
+      </div>
+    </section>
+
+    <section id="prof-tab-creations" hidden>
+      <div class="rbx-section-head" style="margin-bottom:10px">
+        <h2 class="rbx-section-title">Experiences <span id="prof-creations-count" class="rbx-prof-muted-count"></span></h2>
+      </div>
+      <div id="prof-creations" class="rbx-game-grid"></div>
+    </section>
+
+    <section id="prof-tab-favorites" hidden>
+      <div id="prof-favorites-tab-grid" class="rbx-game-grid"></div>
+    </section>
+
+    <section id="prof-tab-badges" hidden>
+      <div class="rbx-section-head" style="margin-bottom:10px">
+        <h2 class="rbx-section-title">Roblox &amp; Experience Badges <span id="prof-badges-count" class="rbx-prof-muted-count"></span></h2>
+      </div>
+      <div id="prof-badges-grid" class="rbx-prof-badges-grid">
+        <div class="rbx-empty" style="width:100%">
+          <h3>Earned Badges</h3>
+          <p>Loading badges...</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <style is:global>
+    .rbx-prof-banner {
+      margin-bottom: 12px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-warning);
+      background: rgba(246, 136, 2, 0.12);
+      color: var(--rbx-text-primary);
+      font-size: 13px;
+    }
+    .rbx-prof-header-card {
+      gap: 18px;
+      align-items: center;
+      padding: 16px;
+      border-radius: 10px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      margin-bottom: 14px;
+    }
+    .rbx-prof-avatar-wrap {
+      position: relative;
+      flex-shrink: 0;
+    }
+    .rbx-prof-presence-dot {
+      position: absolute;
+      right: 4px;
+      bottom: 4px;
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      border: 3px solid var(--rbx-surface-raised);
+      background: #8b919a;
+    }
+    .rbx-prof-presence-dot.is-online { background: #00a2ff; }
+    .rbx-prof-presence-dot.is-ingame { background: #02b757; }
+    .rbx-prof-presence-dot.is-studio { background: #f68802; }
+    .rbx-prof-presence-dot.is-offline { background: #8b919a; }
+
+    .rbx-prof-head-meta {
+      flex: 1;
+      min-width: 0;
+    }
+    .rbx-prof-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 2px;
+    }
+    .rbx-prof-display-name {
+      margin: 0;
+      line-height: 1.15;
+      word-break: break-word;
+    }
+    .rbx-prof-rig-pill {
+      font-size: 11px;
+      padding: 2px 7px;
+    }
+    .rbx-prof-sub-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      margin-bottom: 8px;
+    }
+    .rbx-prof-username {
+      color: var(--rbx-text-muted);
+    }
+    .rbx-prof-presence-text {
+      font-weight: 600;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+    .rbx-prof-presence-text.is-online { color: #00a2ff; }
+    .rbx-prof-presence-text.is-ingame { color: #02b757; }
+    .rbx-prof-presence-text.is-studio { color: #f68802; }
+
+    .rbx-prof-counts {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+      margin-bottom: 12px;
+    }
+    .rbx-prof-count-item {
+      display: inline-flex;
+      gap: 4px;
+      align-items: baseline;
+      color: inherit;
+      text-decoration: none;
+    }
+    a.rbx-prof-count-item:hover strong {
+      text-decoration: underline;
+    }
+    .rbx-prof-count-item strong {
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-prof-actions-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .rbx-prof-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .rbx-prof-join-btn {
+      background: #02b757;
+      border-color: #02b757;
+      color: #fff;
+      font-weight: 700;
+    }
+    .rbx-prof-join-btn:hover {
+      background: #029949;
+      border-color: #029949;
+      color: #fff;
+    }
+    .rbx-prof-more-wrap {
+      position: relative;
+    }
+    .rbx-prof-more-btn {
+      min-width: 34px;
+      padding-left: 8px;
+      padding-right: 8px;
+      font-weight: 700;
+    }
+    .rbx-prof-more-menu {
+      position: absolute;
+      top: calc(100% + 4px);
+      right: 0;
+      min-width: 170px;
+      display: flex;
+      flex-direction: column;
+      background: var(--rbx-surface-raised);
+      border: 1px solid var(--rbx-border-strong);
+      border-radius: 8px;
+      box-shadow: var(--rbx-shadow-md);
+      z-index: 40;
+      overflow: hidden;
+    }
+    .rbx-prof-more-menu a,
+    .rbx-prof-more-menu button {
+      padding: 8px 12px;
+      text-align: left;
+      font-size: 13px;
+      color: var(--rbx-text-primary);
+      background: transparent;
+      border: 0;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .rbx-prof-more-menu a:hover,
+    .rbx-prof-more-menu button:hover {
+      background: var(--rbx-pill-hover);
+    }
+
+    .rbx-prof-about-grid {
+      margin-bottom: 18px;
+      align-items: stretch;
+    }
+    .rbx-prof-showcase-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .rbx-prof-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .rbx-prof-panel-title {
+      margin: 0;
+      font-size: 16px;
+    }
+    .rbx-prof-panel-subtitle {
+      margin: 0;
+      font-size: 15px;
+    }
+    .rbx-prof-muted-count {
+      font-size: 12px;
+      font-weight: 400;
+      color: var(--rbx-text-muted);
+    }
+    .rbx-prof-pose-bar {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .rbx-prof-pose-btn {
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      color: var(--rbx-text-secondary);
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      cursor: pointer;
+    }
+    .rbx-prof-pose-btn:hover {
+      background: var(--rbx-pill-hover);
+      color: var(--rbx-text-primary);
+    }
+    .rbx-prof-pose-btn.is-active {
+      background: var(--rbx-accent);
+      border-color: var(--rbx-accent);
+      color: #fff;
+    }
+    .rbx-prof-avatar-stage {
+      width: 100%;
+      height: 320px;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--rbx-border);
+      background: radial-gradient(circle at 50% 34%, #f7f9fc 0%, #e4e9f2 60%, #cfd7e4 100%);
+    }
+    :root[data-theme='dark'] .rbx-prof-avatar-stage {
+      background: radial-gradient(circle at 50% 34%, #31353b 0%, #23262b 62%, #181a1e 100%);
+    }
+
+    .rbx-prof-side-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .rbx-prof-status-quote {
+      margin: 0 0 10px;
+      padding: 8px 10px;
+      border-left: 3px solid var(--rbx-accent);
+      border-radius: 0 6px 6px 0;
+      background: var(--rbx-surface);
+      color: var(--rbx-text-primary);
+      font-size: 13px;
+      font-style: italic;
+      white-space: pre-wrap;
+    }
+    .rbx-prof-wearing-type {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--rbx-text-muted);
+    }
+    .rbx-prof-friend-img {
+      width: 100%;
+      height: 100%;
+      border-radius: inherit;
+      object-fit: cover;
+      display: block;
+    }
+    .rbx-prof-friend-initial {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      height: 100%;
+      border-radius: inherit;
+      font-weight: 700;
+      font-size: 18px;
+      color: var(--rbx-text-secondary);
+      background: var(--rbx-surface);
+    }
+    .rbx-prof-bio {
+      margin: 0 0 12px;
+      white-space: pre-wrap;
+      color: var(--rbx-text-secondary);
+      line-height: 1.45;
+    }
+    .rbx-prof-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      gap: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--rbx-border);
+      font-size: 12px;
+    }
+    .rbx-prof-meta-label {
+      display: block;
+      color: var(--rbx-text-muted);
+      margin-bottom: 2px;
+    }
+    .rbx-prof-meta-val {
+      color: var(--rbx-text-primary);
+      font-weight: 600;
+    }
+
+    .rbx-prof-wearing-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+    .rbx-prof-wearing-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      color: var(--rbx-text-primary);
+      font-size: 12px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .rbx-prof-wearing-item:hover {
+      background: var(--rbx-pill-hover);
+      border-color: var(--rbx-border-strong);
+    }
+
+    .rbx-prof-groups-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+    .rbx-prof-group-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      color: var(--rbx-text-primary);
+      text-decoration: none;
+    }
+    .rbx-prof-group-row:hover {
+      background: var(--rbx-pill-hover);
+    }
+    .rbx-prof-group-name {
+      font-weight: 700;
+      font-size: 13px;
+    }
+    .rbx-prof-group-role {
+      font-size: 11px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-prof-friend-avatar-wrap {
+      position: relative;
+      display: inline-flex;
+    }
+    .rbx-prof-friend-dot {
+      position: absolute;
+      right: 1px;
+      bottom: 1px;
+      width: 11px;
+      height: 11px;
+      border-radius: 999px;
+      border: 2px solid var(--rbx-bg);
+      background: #8b919a;
+    }
+    .rbx-prof-friend-dot.is-online { background: #00a2ff; }
+    .rbx-prof-friend-dot.is-ingame { background: #02b757; }
+    .rbx-prof-friend-dot.is-studio { background: #f68802; }
+
+    .rbx-prof-badges-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 12px;
+    }
+    .rbx-prof-badge-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 6px;
+      padding: 14px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+    }
+    .rbx-prof-badge-icon {
+      width: 56px;
+      height: 56px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      color: var(--rbx-accent);
+    }
+    .rbx-prof-badge-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+    .rbx-prof-badge-desc {
+      font-size: 11px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-prof-pose-btn:focus-visible,
+    .rbx-prof-wearing-item:focus-visible,
+    .rbx-prof-group-row:focus-visible,
+    .rbx-prof-more-menu a:focus-visible,
+    .rbx-prof-more-menu button:focus-visible,
+    .rbx-prof-join-btn:focus-visible {
+      outline: 2px solid var(--rbx-accent);
+      outline-offset: 2px;
+    }
+    .rbx-prof-join-btn.is-party {
+      background: var(--rbx-accent);
+      border-color: var(--rbx-accent);
+    }
+    .rbx-prof-join-btn.is-party:hover {
+      background: var(--rbx-accent-hover);
+      border-color: var(--rbx-accent-hover);
+    }
+    #profile-root [hidden],
+    .rbx-prof-actions[hidden],
+    #prof-manage-friends-link[hidden] {
+      display: none !important;
+    }
+    @media (max-width: 640px) {
+      .rbx-prof-header-card {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+    }
+  </style>
+
+  <script>
+    import { AccountApi, AvatarApi, CatalogApi, GroupsApi, SocialApi, Wave3Api, escapeHtml } from '../../../lib/api';
+    import { avatarStateTo3DOptions, mountAvatar3D, renderAvatarHeadshotDataUrl } from '../../../lib/avatar_3d';
+    import type { Avatar3DHandle, AvatarPose } from '../../../lib/avatar_3d';
+    import { renderEmptyState, renderGameCardHtml } from '../../../lib/render';
+
+    type SessionLike = {
+      authenticated?: boolean;
+      isGuest?: boolean;
+      accountId?: number;
+      userId?: number;
+      id?: number;
+    } | null;
+
+    type PresenceEntry = {
+      userPresenceType?: number;
+      lastLocation?: string;
+      placeId?: number | null;
+      rootPlaceId?: number | null;
+      gameId?: string | null;
+      roomId?: string | null;
+      universeId?: number | null;
+      userId?: number;
+      lastOnline?: string;
+      partyId?: string;
+    };
+
+    type GroupRoleRow = {
+      group?: { id?: number; name?: string; description?: string; memberCount?: number };
+      role?: { id?: number; name?: string; rank?: number };
+    };
+
+    type BadgeRow = {
+      id?: number;
+      name?: string;
+      displayName?: string;
+      description?: string;
+      displayDescription?: string;
+      created?: string;
+    };
+
+    type FriendRow = {
+      id?: number;
+      name?: string;
+      displayName?: string;
+      isOnline?: boolean;
+    };
+
+    const root = document.getElementById('profile-root');
+    const match = window.location.pathname.match(/\/users\/([^/]+)\/profile/);
+    const rawUserId = decodeURIComponent(match?.[1] || root?.dataset.defaultUserId || '1');
+
+    let userId = rawUserId;
+    let numericId = Number(rawUserId);
+    let viewerId = 0;
+    let isOwnProfile = false;
+    let isFollowing = false;
+    let isFriend = false;
+    let isAdminOrVerified = false;
+    let profileAvatar3D: Avatar3DHandle | null = null;
+    let profileDisplayName = rawUserId === 'me' ? 'Profile' : `User #${rawUserId}`;
+    let presenceTimer: number | null = null;
+    let friendUserIds: number[] = [];
+
+    const STARTER_NAMES: Record<string, string> = {
+      '63690008': 'Pal Hair',
+      '62724852': 'Chestnut Bun',
+      '48474294': 'ROBLOX Girl - Hair',
+      '48474313': "ROBLOX 'R' Baseball Cap",
+      '144076358': 'Blue and Black Motorcycle Shirt',
+      '144076436': 'Jean Jacket with White Trim',
+      '144076511': 'Jeans',
+      '144076512': 'Jeans',
+      '144076760': 'Dark Green Jeans',
+    };
+
+    const STARTER_TYPES: Record<string, string> = {
+      '63690008': 'Hair',
+      '62724852': 'Hair',
+      '48474294': 'Hair',
+      '48474313': 'Hat',
+      '144076358': 'Shirt',
+      '144076436': 'Shirt',
+      '144076511': 'Pants',
+      '144076512': 'Pants',
+      '144076760': 'Pants',
+    };
+
+    function getSessionId(sess: SessionLike): number {
+      if (!sess || sess.isGuest) return 0;
+      const id = Number(sess.accountId || sess.userId || sess.id || 0);
+      return Number.isFinite(id) && id > 0 ? id : 0;
+    }
+
+    function showRateBanner(msg: string): void {
+      const banner = document.getElementById('prof-rate-banner');
+      if (!banner) return;
+      banner.textContent = msg;
+      banner.hidden = false;
+      window.setTimeout(() => {
+        if (banner.textContent === msg) banner.hidden = true;
+      }, 6000);
+    }
+
+    async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+      const res = await fetch(url, { credentials: 'include', ...init });
+      if (res.status === 429) {
+        showRateBanner('Too many requests. Please wait a moment and try again.');
+        throw new Error('Rate limited (429)');
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()) as T;
+    }
+
+    function formatShortDate(iso?: string): string {
+      if (!iso) return '--';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '--';
+      return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    }
+
+    function safeImgUrl(raw?: string): string {
+      const s = (raw || '').trim();
+      if (!s) return '';
+      if (s.startsWith('/') && !s.startsWith('//')) return s;
+      if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s)) return s;
+      try {
+        const u = new URL(s);
+        if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
+      } catch {
+        return '';
+      }
+      return '';
+    }
+
+    function presenceClass(p?: PresenceEntry): string {
+      const t = Number(p?.userPresenceType || 0);
+      if (t === 2) return 'is-ingame';
+      if (t === 3) return 'is-studio';
+      if (t === 1) return 'is-online';
+      return 'is-offline';
+    }
+
+    function presenceLabel(p?: PresenceEntry): string {
+      const t = Number(p?.userPresenceType || 0);
+      if (t === 2) return p?.lastLocation ? `Playing ${p.lastLocation}` : 'In Experience';
+      if (t === 3) return p?.lastLocation ? `In Studio: ${p.lastLocation}` : 'In Roblox Studio';
+      if (t === 1) return p?.lastLocation || 'Online';
+      return 'Offline';
+    }
+
+    function applyActionVisibility(own: boolean): void {
+      const otherActions = document.getElementById('prof-other-actions');
+      const ownActions = document.getElementById('prof-own-actions');
+      const manageFriends = document.getElementById('prof-manage-friends-link');
+      const friendsCountLink = document.getElementById('prof-friends-count-link') as HTMLAnchorElement | null;
+      if (otherActions) otherActions.hidden = own;
+      if (ownActions) ownActions.hidden = !own;
+      if (manageFriends) manageFriends.hidden = !own;
+      if (friendsCountLink) friendsCountLink.href = own ? '/users/friends' : '#prof-friends';
+    }
+
+    function updateOtherActionLinks(uid: number, name: string): void {
+      const msgBtn = document.getElementById('prof-message-btn') as HTMLAnchorElement | null;
+      const tradeBtn = document.getElementById('prof-trade-btn') as HTMLAnchorElement | null;
+      const invLink = document.getElementById('prof-inventory-link') as HTMLAnchorElement | null;
+      const partyLink = document.getElementById('prof-party-follow-link') as HTMLAnchorElement | null;
+      if (msgBtn) msgBtn.href = `/my/messages?to=${encodeURIComponent(String(uid))}&name=${encodeURIComponent(name)}`;
+      if (tradeBtn) tradeBtn.href = `/trades?targetUserId=${encodeURIComponent(String(uid))}`;
+      if (invLink) invLink.href = `/users/inventory?userId=${encodeURIComponent(String(uid))}`;
+      if (partyLink) partyLink.href = `/party?followUserId=${encodeURIComponent(String(uid))}`;
+    }
+
+    function renderPresence(p?: PresenceEntry): void {
+      const dot = document.getElementById('prof-presence-dot');
+      const text = document.getElementById('prof-presence-text');
+      const joinBtn = document.getElementById('prof-join-btn') as HTMLAnchorElement | null;
+      const lastOnlineEl = document.getElementById('prof-last-online');
+      const cls = presenceClass(p);
+      const label = presenceLabel(p);
+
+      if (dot) {
+        dot.className = `rbx-prof-presence-dot ${cls}`;
+        dot.title = label;
+        dot.setAttribute('aria-label', label);
+      }
+      if (text) {
+        text.className = `rbx-prof-presence-text ${cls}`;
+        text.textContent = label;
+      }
+      if (lastOnlineEl && p?.lastOnline) {
+        lastOnlineEl.textContent = Number(p.userPresenceType || 0) > 0 ? 'Now' : formatShortDate(p.lastOnline);
+      }
+      if (joinBtn) {
+        const placeId = Number(p?.placeId || p?.rootPlaceId || 0);
+        if (!isOwnProfile && Number(p?.userPresenceType || 0) === 2 && placeId > 0) {
+          const qs = new URLSearchParams();
+          const roomId = p?.roomId || p?.gameId;
+          if (roomId) qs.set('roomId', String(roomId));
+          qs.set('followUserId', String(numericId));
+          joinBtn.href = `/games/${encodeURIComponent(String(placeId))}?${qs.toString()}`;
+          joinBtn.textContent = p?.lastLocation && p.lastLocation !== 'Playing' ? `Join ${p.lastLocation}` : 'Join Experience';
+          joinBtn.classList.remove('is-party');
+          joinBtn.hidden = false;
+        } else if (!isOwnProfile && p?.partyId) {
+          joinBtn.href = `/party?followUserId=${encodeURIComponent(String(numericId))}`;
+          joinBtn.textContent = p.lastLocation === 'In Party Voice' ? 'Join Party Voice' : 'Join Party';
+          joinBtn.classList.add('is-party');
+          joinBtn.hidden = false;
+        } else {
+          joinBtn.classList.remove('is-party');
+          joinBtn.hidden = true;
+        }
+      }
+    }
+
+    async function fetchPresences(ids: number[]): Promise<Map<number, PresenceEntry>> {
+      const map = new Map<number, PresenceEntry>();
+      const clean = Array.from(new Set(ids.filter((n) => Number.isFinite(n) && n > 0)));
+      if (!clean.length) return map;
+      try {
+        const data = await fetchJson<{ userPresences?: PresenceEntry[] }>('/v1/presence/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userIds: clean }),
+        });
+        for (const p of data.userPresences || []) {
+          if (p.userId) map.set(Number(p.userId), p);
+        }
+      } catch {
+        // Presence is best-effort.
+      }
+      return map;
+    }
+
+    async function refreshProfilePresence(): Promise<void> {
+      if (!Number.isFinite(numericId) || numericId <= 0) return;
+      const batchIds = [numericId, ...friendUserIds].slice(0, 50);
+      const map = await fetchPresences(batchIds);
+      renderPresence(map.get(numericId));
+      document.querySelectorAll<HTMLElement>('.rbx-prof-friend-dot[data-user-id]').forEach((dot) => {
+        const fid = Number(dot.dataset.userId || 0);
+        const fp = map.get(fid);
+        if (!fp) return;
+        const cls = presenceClass(fp);
+        const label = presenceLabel(fp);
+        dot.className = `rbx-prof-friend-dot ${cls}`;
+        dot.setAttribute('aria-label', label);
+        const tile = dot.closest('.rbx-friend-tile') as HTMLAnchorElement | null;
+        if (tile) {
+          const name = dot.dataset.userName || `User #${fid}`;
+          tile.title = `${name} - ${label}`;
+        }
+      });
+    }
+
+    function updateFriendButtonState(state: 'none' | 'friends' | 'pending_out' | 'pending_in'): void {
+      const btn = document.getElementById('prof-add-friend-btn') as HTMLButtonElement | null;
+      if (!btn) return;
+      btn.dataset.friendState = state;
+      btn.disabled = false;
+      if (state === 'friends') {
+        isFriend = true;
+        btn.textContent = 'Unfriend';
+        btn.className = 'rbx-btn rbx-btn-sm';
+      } else if (state === 'pending_out') {
+        isFriend = false;
+        btn.textContent = 'Pending';
+        btn.className = 'rbx-btn rbx-btn-sm';
+        btn.disabled = true;
+      } else if (state === 'pending_in') {
+        isFriend = false;
+        btn.textContent = 'Accept Request';
+        btn.className = 'rbx-btn rbx-btn-primary rbx-btn-sm';
+      } else {
+        isFriend = false;
+        btn.textContent = 'Add Friend';
+        btn.className = 'rbx-btn rbx-btn-primary rbx-btn-sm';
+      }
+    }
+
+    async function loadProfile(): Promise<void> {
+      let sess: SessionLike = null;
+      try {
+        sess = (await AccountApi.getSession()) as SessionLike;
+      } catch {
+        sess = (window as unknown as { __RBX_SESSION__?: SessionLike }).__RBX_SESSION__ || null;
+      }
+      if (!sess || getSessionId(sess) === 0) {
+        const winSess = (window as unknown as { __RBX_SESSION__?: SessionLike }).__RBX_SESSION__ || null;
+        if (getSessionId(winSess) > 0) sess = winSess;
+      }
+      viewerId = getSessionId(sess);
+
+      if (rawUserId === 'me') {
+        if (viewerId > 0) {
+          userId = String(viewerId);
+          numericId = viewerId;
+          window.history.replaceState(null, '', `/users/${encodeURIComponent(userId)}/profile`);
+        } else {
+          window.location.replace('/login?next=/users/me/profile');
+          return;
+        }
+      } else {
+        userId = rawUserId;
+        numericId = Number(userId);
+      }
+
+      isOwnProfile = viewerId > 0 && Number.isFinite(numericId) && viewerId === numericId;
+      applyActionVisibility(isOwnProfile);
+
+      try {
+        const prof = await AccountApi.getPublicProfile(userId);
+        if (viewerId > 0 && Number(prof.id) === viewerId) {
+          isOwnProfile = true;
+          numericId = Number(prof.id);
+          applyActionVisibility(true);
+        } else if (Number.isFinite(Number(prof.id)) && Number(prof.id) > 0) {
+          numericId = Number(prof.id);
+        }
+        profileDisplayName = prof.displayName || prof.name || `User #${userId}`;
+        document.title = `${profileDisplayName} - Roblox`;
+
+        const dn = document.getElementById('prof-display-name');
+        const un = document.getElementById('prof-username');
+        const bio = document.getElementById('prof-bio');
+        const av = document.getElementById('prof-avatar');
+        const idVal = document.getElementById('prof-user-id-val');
+        const joinEl = document.getElementById('prof-join-date');
+        const verifiedSlot = document.getElementById('prof-verified-slot');
+
+        isAdminOrVerified = Boolean(
+          (prof as unknown as { isAdmin?: boolean; hasVerifiedBadge?: boolean }).isAdmin ||
+            (prof as unknown as { hasVerifiedBadge?: boolean }).hasVerifiedBadge,
+        );
+
+        if (dn) dn.textContent = profileDisplayName;
+        if (verifiedSlot) {
+          verifiedSlot.innerHTML = isAdminOrVerified
+            ? `<span title="Verified Administrator" aria-label="Verified Administrator" style="display:inline-flex;align-items:center"><svg width="18" height="18" viewBox="0 0 16 16" fill="#00a2ff" aria-hidden="true"><path d="M8 1l2 1.8 2.6-.2.8 2.5 2.2 1.4-1 2.4 1 2.4-2.2 1.4-.8 2.5-2.6-.2L8 15l-2-1.8-2.6.2-.8-2.5L.4 9.5l1-2.4-1-2.4 2.2-1.4.8-2.5 2.6.2L8 1z"/><path d="M6.9 10.6L4.3 8l1-1 1.6 1.6 3.8-3.8 1 1-4.8 4.8z" fill="#fff"/></svg></span>`
+            : '';
+        }
+        if (un) un.textContent = `@${prof.name}`;
+        if (bio) bio.textContent = prof.bio || prof.description || 'No bio set yet.';
+        if (idVal && Number.isFinite(numericId) && numericId > 0) idVal.textContent = String(numericId);
+        const createdRaw = (prof as unknown as { created?: string; createdAt?: string }).created ||
+          (prof as unknown as { createdAt?: string }).createdAt;
+        if (joinEl) joinEl.textContent = formatShortDate(createdRaw);
+
+        const rawThumb = safeImgUrl(prof.thumbnail);
+        const isDefaultThumb = !rawThumb || rawThumb === '/thumbs/guest-classic.png';
+        if (av && !isDefaultThumb) {
+          const corsAttr = rawThumb.startsWith('http') ? ' crossorigin="anonymous"' : '';
+          av.innerHTML = `<img src="${escapeHtml(rawThumb)}" alt="${escapeHtml(profileDisplayName)}"${corsAttr} style="width:100%;height:100%;object-fit:cover" />`;
+          av.querySelector('img')?.addEventListener('error', () => {
+            av.innerHTML = '';
+          });
+        }
+      } catch {
+        const bio = document.getElementById('prof-bio');
+        if (bio) bio.textContent = `User #${userId} profile could not be found.`;
+      }
+
+      if (!isOwnProfile && Number.isFinite(numericId) && numericId > 0) {
+        updateOtherActionLinks(numericId, profileDisplayName);
+      }
+
+      // Live presence + Friend / Follower / Following counts + Status + Username History in parallel
+      const [presRes, frCntRes, flwCntRes, flgCntRes, w3Flw, w3Flg, statusRes, histRes] = await Promise.allSettled([
+        fetchPresences([numericId]),
+        fetchJson<{ count?: number }>(`/v1/users/${encodeURIComponent(String(numericId))}/friends/count`),
+        fetchJson<{ count?: number }>(`/v1/users/${encodeURIComponent(String(numericId))}/followers/count`),
+        fetchJson<{ count?: number }>(`/v1/users/${encodeURIComponent(String(numericId))}/followings/count`),
+        Wave3Api.followers(userId),
+        Wave3Api.following(userId),
+        fetchJson<{ status?: string }>(`/v1/users/${encodeURIComponent(String(numericId))}/status`),
+        fetchJson<{ data?: Array<{ name?: string }> }>(
+          `/v1/users/${encodeURIComponent(String(numericId))}/username-history?limit=10`,
+        ),
+      ]);
+
+      const statusEl = document.getElementById('prof-status-quote');
+      if (statusEl && statusRes.status === 'fulfilled') {
+        const stText = (statusRes.value.status || '').trim();
+        if (stText) {
+          statusEl.textContent = `"${stText}"`;
+          statusEl.hidden = false;
+        } else {
+          statusEl.hidden = true;
+        }
+      }
+
+      const prevWrap = document.getElementById('prof-prev-names-wrap');
+      const prevEl = document.getElementById('prof-prev-names');
+      if (prevWrap && prevEl && histRes.status === 'fulfilled') {
+        const names = (histRes.value.data || []).map((r) => (r.name || '').trim()).filter(Boolean);
+        if (names.length) {
+          prevEl.textContent = names.slice(0, 5).join(', ');
+          prevWrap.hidden = false;
+        } else {
+          prevWrap.hidden = true;
+        }
+      }
+
+      if (presRes.status === 'fulfilled') renderPresence(presRes.value.get(numericId));
+      const frCntEl = document.getElementById('prof-friends-count');
+      const flwCntEl = document.getElementById('prof-followers-count');
+      const flgCntEl = document.getElementById('prof-following-count');
+
+      if (frCntEl && frCntRes.status === 'fulfilled' && typeof frCntRes.value.count === 'number') {
+        frCntEl.textContent = String(frCntRes.value.count);
+      }
+      if (flwCntEl) {
+        if (w3Flw.status === 'fulfilled') {
+          flwCntEl.textContent = String(w3Flw.value.count ?? w3Flw.value.data?.length ?? 0);
+        } else if (flwCntRes.status === 'fulfilled' && typeof flwCntRes.value.count === 'number') {
+          flwCntEl.textContent = String(flwCntRes.value.count);
+        }
+      }
+      if (flgCntEl) {
+        if (w3Flg.status === 'fulfilled') {
+          flgCntEl.textContent = String(w3Flg.value.count ?? w3Flg.value.data?.length ?? 0);
+        } else if (flgCntRes.status === 'fulfilled' && typeof flgCntRes.value.count === 'number') {
+          flgCntEl.textContent = String(flgCntRes.value.count);
+        }
+      }
+
+      // Viewer relationship state (friend / incoming request)
+      if (!isOwnProfile && viewerId > 0 && Number.isFinite(numericId) && numericId > 0) {
+        const [myFrRes, myReqRes] = await Promise.allSettled([
+          SocialApi.friends(),
+          SocialApi.friendRequests(),
+        ]);
+        if (myFrRes.status === 'fulfilled' && myFrRes.value.data.some((f) => Number(f.id) === numericId)) {
+          updateFriendButtonState('friends');
+        } else if (myReqRes.status === 'fulfilled') {
+          const incoming = myReqRes.value.data.find((r) => Number(r.id) === numericId || Number((r as unknown as { fromUserId?: number }).fromUserId) === numericId);
+          updateFriendButtonState(incoming ? 'pending_in' : 'none');
+        }
+      }
+
+      // Interactive 3D Avatar Showcase & Currently Wearing
+      const wearEl = document.getElementById('prof-wearing');
+      const wearCountEl = document.getElementById('prof-wearing-count');
+      const stage3DEl = document.getElementById('prof-avatar-3d');
+      const rigBadgeEl = document.getElementById('prof-rig-badge');
+      const avEl = document.getElementById('prof-avatar');
+      try {
+        const av = await AvatarApi.getUser(userId);
+        const rig = av.playerAvatarType || av.rigType || 'R15';
+        if (rigBadgeEl) {
+          rigBadgeEl.textContent = rig;
+          rigBadgeEl.hidden = false;
+        }
+        const avatarOpts = avatarStateTo3DOptions(av);
+
+        if (stage3DEl) {
+          if (profileAvatar3D) {
+            profileAvatar3D.update(avatarOpts);
+          } else {
+            profileAvatar3D = mountAvatar3D(stage3DEl, {
+              ...avatarOpts,
+              defaultYaw: 0.14,
+              autoRotate: false,
+              idleAnimation: true,
+              showControls: true,
+            });
+          }
+        }
+
+        if (avEl) {
+          void renderAvatarHeadshotDataUrl(avatarOpts, 180).then((dataUrl) => {
+            if (!dataUrl || !avEl) return;
+            avEl.innerHTML = `<img src="${escapeHtml(dataUrl)}" alt="${escapeHtml(profileDisplayName)}" style="width:100%;height:100%;object-fit:cover" />`;
+          });
+        }
+
+        if (wearEl) {
+          const rawItems = av.wearing || av.assets || [];
+          const items = rawItems.map((w) => {
+            if (typeof w === 'string') {
+              return {
+                id: /^\d+$/.test(w) ? w : '',
+                name: STARTER_NAMES[w] || w,
+                assetType: STARTER_TYPES[w] || '',
+              };
+            }
+            const k = String(w.itemKey || w.id || '');
+            const rec = w as unknown as { category?: string; subcategory?: string; assetType?: { name?: string } };
+            const assetType = String(rec.assetType?.name || rec.subcategory || rec.category || STARTER_TYPES[k] || '');
+            return {
+              id: /^\d+$/.test(k) ? k : '',
+              name: String(w.name || STARTER_NAMES[k] || k),
+              assetType,
+            };
+          }).filter((item) => item.name);
+
+          if (wearCountEl) wearCountEl.textContent = `${items.length} ${items.length === 1 ? 'item' : 'items'}`;
+          wearEl.innerHTML = items.length
+            ? items
+                .map((item) => {
+                  const href = item.id
+                    ? `/catalog/${encodeURIComponent(item.id)}`
+                    : `/search/catalog?q=${encodeURIComponent(item.name)}`;
+                  const typeTag = item.assetType
+                    ? `<span class="rbx-prof-wearing-type">${escapeHtml(item.assetType)}</span>`
+                    : '';
+                  return `<a href="${href}" class="rbx-prof-wearing-item"><span>${escapeHtml(item.name)}</span>${typeTag}</a>`;
+                })
+                .join('')
+            : '<span>Default outfit</span>';
+        }
+      } catch {
+        if (stage3DEl && !profileAvatar3D) {
+          profileAvatar3D = mountAvatar3D(stage3DEl, {
+            rigType: 'R15',
+            defaultYaw: 0.14,
+            autoRotate: false,
+            idleAnimation: true,
+            showControls: true,
+          });
+        }
+        if (wearEl) wearEl.textContent = 'Default avatar';
+      }
+
+      // Communities via /v1/users/:id/groups/roles (fallback to owned groups)
+      const grpEl = document.getElementById('prof-groups');
+      const grpCntEl = document.getElementById('prof-groups-count');
+      if (grpEl) {
+        let rows: GroupRoleRow[] = [];
+        try {
+          const resp = await fetchJson<{ data?: GroupRoleRow[] }>(
+            `/v1/users/${encodeURIComponent(String(numericId))}/groups/roles`,
+          );
+          rows = resp.data || [];
+        } catch {
+          rows = [];
+        }
+        if (!rows.length) {
+          try {
+            const gr = await GroupsApi.list();
+            rows = (gr.data || [])
+              .filter((g) => g.owner?.userId === numericId)
+              .map((g) => ({
+                group: { id: g.id, name: g.name, memberCount: g.memberCount },
+                role: { name: 'Owner', rank: 255 },
+              }));
+          } catch {
+            rows = [];
+          }
+        }
+        if (grpCntEl) grpCntEl.textContent = rows.length ? `(${rows.length})` : '';
+        grpEl.innerHTML = rows.length
+          ? rows
+              .map((r) => {
+                const gid = r.group?.id || 0;
+                const gname = r.group?.name || `Community #${gid}`;
+                const rname = r.role?.name || 'Member';
+                const members = r.group?.memberCount;
+                const meta = typeof members === 'number' ? `${rname} - ${members} members` : rname;
+                return `<a href="/groups/${encodeURIComponent(String(gid))}" class="rbx-prof-group-row">
+                  <div>
+                    <div class="rbx-prof-group-name">${escapeHtml(gname)}</div>
+                    <div class="rbx-prof-group-role">${escapeHtml(meta)}</div>
+                  </div>
+                  <span aria-hidden="true">&rarr;</span>
+                </a>`;
+              })
+              .join('')
+          : 'No communities joined yet.';
+      }
+
+      // Creations / Places
+      const creationsEl = document.getElementById('prof-creations');
+      const creationsCntEl = document.getElementById('prof-creations-count');
+      if (creationsEl) {
+        try {
+          const cat = await CatalogApi.listEntries({ sort: 'updated', limit: 60 });
+          const mine = cat.entries.filter((e) => e.author?.accountId === numericId);
+          if (creationsCntEl) creationsCntEl.textContent = `(${mine.length})`;
+          creationsEl.innerHTML = mine.length
+            ? mine.map((e) => renderGameCardHtml(e)).join('')
+            : `<div style="grid-column:1/-1">${renderEmptyState('No published creations', 'Experiences authored by this account appear here.')}</div>`;
+        } catch {
+          creationsEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Creations unavailable', 'Could not load published creations right now.')}</div>`;
+        }
+      }
+
+      // Favorites (own account via /roblox/catalog/favorites/me)
+      const favEl = document.getElementById('prof-favorites');
+      const favTabEl = document.getElementById('prof-favorites-tab-grid');
+      if (favEl || favTabEl) {
+        if (!isOwnProfile) {
+          const empty = `<div style="grid-column:1/-1">${renderEmptyState('No public favorites', 'Favorites are only visible on your own profile.')}</div>`;
+          if (favEl) favEl.innerHTML = empty;
+          if (favTabEl) favTabEl.innerHTML = empty;
+        } else {
+          try {
+            const favs = await CatalogApi.myFavorites(24);
+            const html = favs.entries.length
+              ? favs.entries.map((e) => renderGameCardHtml(e)).join('')
+              : `<div style="grid-column:1/-1">${renderEmptyState('No favorites yet', 'Favorite any experience to display it here.')}</div>`;
+            if (favEl) favEl.innerHTML = html;
+            if (favTabEl) favTabEl.innerHTML = html;
+          } catch {
+            const empty = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to view favorites', 'Sign in to see favorite experiences.')}</div>`;
+            if (favEl) favEl.innerHTML = empty;
+            if (favTabEl) favTabEl.innerHTML = empty;
+          }
+        }
+      }
+
+      // Badges via /v1/users/:id/badges
+      const badgesGrid = document.getElementById('prof-badges-grid');
+      const badgesCntEl = document.getElementById('prof-badges-count');
+      if (badgesGrid) {
+        let badges: BadgeRow[] = [];
+        try {
+          const bRes = await fetchJson<{ data?: BadgeRow[] }>(
+            `/v1/users/${encodeURIComponent(String(numericId))}/badges`,
+          );
+          badges = bRes.data || [];
+        } catch {
+          badges = [];
+        }
+        const cards: string[] = [];
+        if (isAdminOrVerified) {
+          cards.push(`<div class="rbx-prof-badge-card">
+            <span class="rbx-prof-badge-icon" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1l2 1.8 2.6-.2.8 2.5 2.2 1.4-1 2.4 1 2.4-2.2 1.4-.8 2.5-2.6-.2L8 15l-2-1.8-2.6.2-.8-2.5L.4 9.5l1-2.4-1-2.4 2.2-1.4.8-2.5 2.6.2L8 1z"/><path d="M6.9 10.6L4.3 8l1-1 1.6 1.6 3.8-3.8 1 1-4.8 4.8z" fill="#fff"/></svg>
+            </span>
+            <div class="rbx-prof-badge-name">Administrator</div>
+            <div class="rbx-prof-badge-desc">Official staff member</div>
+          </div>`);
+        }
+        for (const b of badges) {
+          const bname = b.displayName || b.name || `Badge #${b.id || ''}`;
+          const bdesc = b.displayDescription || b.description || (b.created ? `Awarded ${formatShortDate(b.created)}` : 'Experience badge');
+          cards.push(`<div class="rbx-prof-badge-card">
+            <span class="rbx-prof-badge-icon" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="9" r="6"/><path d="M8.5 14.5L7 22l5-2.5L17 22l-1.5-7.5"/></svg>
+            </span>
+            <div class="rbx-prof-badge-name">${escapeHtml(bname)}</div>
+            <div class="rbx-prof-badge-desc">${escapeHtml(bdesc)}</div>
+          </div>`);
+        }
+        if (badgesCntEl) badgesCntEl.textContent = cards.length ? `(${cards.length})` : '';
+        badgesGrid.innerHTML = cards.length
+          ? cards.join('')
+          : `<div class="rbx-empty" style="width:100%"><h3>No badges earned yet</h3><p>Badges awarded across experiences appear here.</p></div>`;
+      }
+
+      // Friends strip with live presence dots
+      const friendsEl = document.getElementById('prof-friends');
+      const friendsHeadCnt = document.getElementById('prof-friends-heading-count');
+      if (friendsEl) {
+        let frList: FriendRow[] = [];
+        try {
+          if (isOwnProfile) {
+            const fr = await SocialApi.friends();
+            frList = fr.data || [];
+          } else {
+            const fr = await fetchJson<{ data?: FriendRow[] }>(
+              `/v1/users/${encodeURIComponent(String(numericId))}/friends`,
+            );
+            frList = fr.data || [];
+          }
+        } catch {
+          frList = [];
+        }
+
+        if (friendsHeadCnt && frList.length) friendsHeadCnt.textContent = `(${frList.length})`;
+        if (frCntEl && frList.length && frCntEl.textContent === '0') {
+          frCntEl.textContent = String(frList.length);
+        }
+
+        if (!frList.length) {
+          friendUserIds = [];
+          friendsEl.innerHTML = renderEmptyState('No friends listed', 'Friends added to this account appear here.');
+        } else {
+          const fIds = frList.map((f) => Number(f.id || 0)).filter((n) => n > 0);
+          friendUserIds = fIds;
+          const thumbMap = new Map<number, string>();
+          const [fPres, fThumbs] = await Promise.all([
+            fetchPresences(fIds),
+            fIds.length
+              ? fetchJson<{ data?: Array<{ targetId?: number; imageUrl?: string }> }>(
+                  `/v1/users/avatar-headshot?userIds=${encodeURIComponent(fIds.join(','))}&size=150x150&format=Png`,
+                ).catch(() => ({ data: [] }))
+              : Promise.resolve({ data: [] }),
+          ]);
+          for (const row of fThumbs.data || []) {
+            if (row.targetId && row.imageUrl) thumbMap.set(Number(row.targetId), row.imageUrl);
+          }
+          friendsEl.innerHTML = frList
+            .map((f) => {
+              const fid = Number(f.id || 0);
+              const fname = f.displayName || f.name || `User #${fid}`;
+              const fp = fPres.get(fid);
+              const cls = fp ? presenceClass(fp) : f.isOnline ? 'is-online' : 'is-offline';
+              const label = fp ? presenceLabel(fp) : f.isOnline ? 'Online' : 'Offline';
+              const imgUrl = safeImgUrl(thumbMap.get(fid));
+              const avatarInner = imgUrl
+                ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(fname)}" class="rbx-prof-friend-img" loading="lazy" />`
+                : `<span class="rbx-prof-friend-initial" aria-hidden="true">${escapeHtml(fname.slice(0, 1).toUpperCase())}</span>`;
+              return `<a href="/users/${encodeURIComponent(String(fid))}/profile" class="rbx-friend-tile" title="${escapeHtml(`${fname} - ${label}`)}">
+                <span class="rbx-prof-friend-avatar-wrap">
+                  <div class="rbx-friend-avatar">${avatarInner}</div>
+                  <span class="rbx-prof-friend-dot ${cls}" data-user-id="${escapeHtml(String(fid))}" data-user-name="${escapeHtml(fname)}" aria-label="${escapeHtml(label)}"></span>
+                </span>
+                <span class="rbx-friend-name">${escapeHtml(fname)}</span>
+              </a>`;
+            })
+            .join('');
+          friendsEl.querySelectorAll<HTMLImageElement>('img.rbx-prof-friend-img').forEach((img) => {
+            img.addEventListener('error', () => {
+              const parent = img.parentElement;
+              if (!parent) return;
+              const fallback = document.createElement('span');
+              fallback.className = 'rbx-prof-friend-initial';
+              fallback.setAttribute('aria-hidden', 'true');
+              fallback.textContent = (img.alt || '?').slice(0, 1).toUpperCase();
+              parent.replaceChild(fallback, img);
+            });
+          });
+        }
+      }
+
+      if (presenceTimer) window.clearInterval(presenceTimer);
+      presenceTimer = window.setInterval(() => {
+        if (!document.hidden) void refreshProfilePresence();
+      }, 20000);
+    }
+
+    // Pose buttons for 3D Avatar Showcase
+    document.querySelectorAll<HTMLButtonElement>('.rbx-prof-pose-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pose = (btn.dataset.pose || 'idle') as AvatarPose;
+        document.querySelectorAll('.rbx-prof-pose-btn').forEach((b) => b.classList.remove('is-active'));
+        btn.classList.add('is-active');
+        profileAvatar3D?.setPose(pose);
+      });
+    });
+
+    // Friend / Unfriend / Accept button
+    document.getElementById('prof-add-friend-btn')?.addEventListener('click', async (e) => {
+      if (isOwnProfile) return;
+      const btn = e.currentTarget as HTMLButtonElement;
+      const state = btn.dataset.friendState || 'none';
+      try {
+        if (state === 'friends' || isFriend) {
+          await SocialApi.unfriend(numericId);
+          updateFriendButtonState('none');
+          window.rbxToast?.('Removed from friends', 'success');
+        } else if (state === 'pending_in') {
+          await SocialApi.acceptFriend(numericId);
+          updateFriendButtonState('friends');
+          window.rbxToast?.('Friend request accepted!', 'success');
+        } else {
+          await SocialApi.sendFriendRequest(numericId);
+          updateFriendButtonState('pending_out');
+          window.rbxToast?.('Friend request sent!', 'success');
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Request failed';
+        if (msg.includes('429')) showRateBanner('Too many friend requests. Please wait a moment.');
+        window.rbxToast?.(msg, 'error');
+      }
+    });
+
+    // Follow / Unfollow toggle
+    document.getElementById('prof-follow-btn')?.addEventListener('click', async (e) => {
+      if (isOwnProfile) return;
+      const btn = e.currentTarget as HTMLButtonElement;
+      const flwCntEl = document.getElementById('prof-followers-count');
+      const cur = Number(flwCntEl?.textContent || 0);
+      try {
+        if (!isFollowing) {
+          await SocialApi.follow(numericId);
+          isFollowing = true;
+          btn.textContent = 'Following';
+          if (flwCntEl && Number.isFinite(cur)) flwCntEl.textContent = String(cur + 1);
+          window.rbxToast?.('Followed user!', 'success');
+        } else {
+          await fetchJson(`/v1/users/${encodeURIComponent(String(numericId))}/unfollow`, { method: 'POST' });
+          isFollowing = false;
+          btn.textContent = 'Follow';
+          if (flwCntEl && Number.isFinite(cur) && cur > 0) flwCntEl.textContent = String(cur - 1);
+          window.rbxToast?.('Unfollowed user', 'success');
+        }
+      } catch (err) {
+        window.rbxToast?.(err instanceof Error ? err.message : 'Follow action failed', 'error');
+      }
+    });
+
+    // More actions menu
+    const moreBtn = document.getElementById('prof-more-btn');
+    const moreMenu = document.getElementById('prof-more-menu');
+    moreBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!moreMenu) return;
+      const next = moreMenu.hidden;
+      moreMenu.hidden = !next;
+      moreBtn.setAttribute('aria-expanded', String(next));
+    });
+    document.addEventListener('click', () => {
+      if (moreMenu && !moreMenu.hidden) {
+        moreMenu.hidden = true;
+        moreBtn?.setAttribute('aria-expanded', 'false');
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && moreMenu && !moreMenu.hidden) {
+        moreMenu.hidden = true;
+        moreBtn?.setAttribute('aria-expanded', 'false');
+        moreBtn?.focus();
+      }
+    });
+    document.getElementById('prof-copy-link-btn')?.addEventListener('click', async () => {
+      const url = `${window.location.origin}/users/${encodeURIComponent(String(numericId || userId))}/profile`;
+      try {
+        await navigator.clipboard.writeText(url);
+        window.rbxToast?.('Profile link copied!', 'success');
+      } catch {
+        window.rbxToast?.(url, 'info');
+      }
+    });
+
+    // Tabs with URL deep-link sync (?tab=...)
+    const profPanels: Record<string, HTMLElement | null> = {
+      about: document.getElementById('prof-tab-about'),
+      creations: document.getElementById('prof-tab-creations'),
+      favorites: document.getElementById('prof-tab-favorites'),
+      badges: document.getElementById('prof-tab-badges'),
+    };
+    function activateProfileTab(id: string, syncUrl = true): void {
+      const target = id in profPanels ? id : 'about';
+      document.querySelectorAll('#profile-tabs [data-tab-id]').forEach((b) => {
+        b.setAttribute('aria-selected', String((b as HTMLElement).dataset.tabId === target));
+      });
+      Object.entries(profPanels).forEach(([k, el]) => {
+        if (el) el.hidden = k !== target;
+      });
+      if (syncUrl) {
+        const url = new URL(window.location.href);
+        if (target === 'about') url.searchParams.delete('tab');
+        else url.searchParams.set('tab', target);
+        window.history.replaceState(null, '', url.toString());
+      }
+    }
+    document.querySelectorAll<HTMLButtonElement>('#profile-tabs [data-tab-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activateProfileTab(btn.dataset.tabId || 'about', true);
+      });
+    });
+    const initialTab = new URLSearchParams(window.location.search).get('tab') || window.location.hash.replace(/^#/, '');
+    if (initialTab && initialTab in profPanels) {
+      activateProfileTab(initialTab, false);
+    }
+
+    window.addEventListener('pagehide', () => {
+      if (presenceTimer) {
+        window.clearInterval(presenceTimer);
+        presenceTimer = null;
+      }
+      profileAvatar3D?.dispose();
+      profileAvatar3D = null;
+    });
+
+    void loadProfile();
+  </script>
+</Shell>

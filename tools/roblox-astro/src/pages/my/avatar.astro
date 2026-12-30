@@ -11,6 +11,11 @@ import '../../styles/avatar-editor.css';
       </div>
     </div>
 
+    <div id="av-guest-banner" class="rbx-av-guest-banner" hidden>
+      <span>Previewing as guest. Sign in or claim your account to save changes and outfits.</span>
+      <button id="av-guest-signin-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">Sign In</button>
+    </div>
+
     <div class="rbx-av-layout">
       <!-- Left sticky column (340px wide, 340x380px preview stage) -->
       <aside class="rbx-av-aside">
@@ -20,9 +25,33 @@ import '../../styles/avatar-editor.css';
             <img id="av-stage-placeholder" class="rbx-av-stage-placeholder" alt="" hidden />
             <span class="rbx-av-stage-spinner" aria-hidden="true"></span>
           </div>
+          <div class="rbx-av-stage-top">
+            <span id="av-drag-hint" class="rbx-av-hint-pill">Drag to orbit · Scroll to zoom</span>
+            <span id="av-status-pill" class="rbx-av-hint-pill rbx-av-status-dirty" hidden>Unsaved</span>
+          </div>
           <div class="rbx-av-rig-toggle" role="group" aria-label="Avatar rig type">
             <button id="av-rig-r6" type="button" class="rbx-av-rig-btn" aria-pressed="false">R6</button>
             <button id="av-rig-r15" type="button" class="rbx-av-rig-btn" aria-pressed="true">R15</button>
+          </div>
+          <div class="rbx-av-stage-controls" role="group" aria-label="3D preview controls">
+            <button id="av-autorotate-btn" type="button" class="rbx-av-ctrl-btn" aria-pressed="false" title="Toggle auto-rotate" aria-label="Toggle auto-rotate">Spin</button>
+            <button id="av-mode-toggle" type="button" class="rbx-av-ctrl-btn" aria-pressed="true" title="Switch 2D/3D view" aria-label="Switch between 2D and 3D preview">2D</button>
+            <button id="av-zoom-reset" type="button" class="rbx-av-ctrl-btn" title="Reset camera" aria-label="Reset camera">Reset</button>
+            <button id="av-export-btn" type="button" class="rbx-av-ctrl-btn" title="Download full-body PNG" aria-label="Download full-body PNG snapshot">PNG</button>
+          </div>
+        </div>
+
+        <div id="av-pose-bar" class="rbx-av-pose-bar" role="group" aria-label="3D avatar poses"></div>
+
+        <div class="rbx-av-meta-card">
+          <div class="rbx-av-meta-row">
+            <strong id="av-rig-label">R15 Avatar</strong>
+            <span id="av-wearing-count">Wearing 0 items</span>
+          </div>
+          <div class="rbx-av-save-row">
+            <button id="av-save-btn" type="button" class="rbx-av-save-btn">Save</button>
+            <button id="av-revert-btn" type="button" class="rbx-av-reset-btn" hidden>Revert</button>
+            <button id="av-reset-btn" type="button" class="rbx-av-reset-btn">Reset</button>
           </div>
         </div>
 
@@ -30,8 +59,6 @@ import '../../styles/avatar-editor.css';
           <span>Avatar isn't loading correctly?</span>
           <button id="av-redraw-btn" type="button" class="rbx-av-redraw-link">Redraw</button>
         </div>
-
-        <button id="av-save-btn" type="button" class="rbx-av-save-btn" style="width:100%">Save</button>
       </aside>
 
       <!-- Right column: Category Tabs + Sub-tabs + Currently Wearing + Panels + Item Grid -->
@@ -93,7 +120,7 @@ import '../../styles/avatar-editor.css';
   </script>
 
   <script>
-    import { AvatarApi, MarketApi, apiFetch } from '../../lib/api';
+    import { ApiError, AvatarApi, MarketApi, apiFetch } from '../../lib/api';
     import type { AvatarOutfit, AvatarState, MarketListing } from '../../lib/api';
     import {
       AVATAR_RULES_DEFAULT,
@@ -119,7 +146,7 @@ import '../../styles/avatar-editor.css';
       AvatarScaleKey,
     } from '../../lib/avatar_renderer';
     import { avatarStateTo3DOptions, mountAvatar3D, renderAvatarHeadshotDataUrl } from '../../lib/avatar_3d';
-    import type { Avatar3DHandle, Avatar3DOptions } from '../../lib/avatar_3d';
+    import type { Avatar3DHandle, Avatar3DOptions, AvatarPose } from '../../lib/avatar_3d';
 
     /* ---- Category & Sub-tab Taxonomy (1:1 Roblox) ---- */
     type TabId = 'recent' | 'clothing' | 'accessories' | 'body' | 'animations' | 'outfits';
@@ -215,9 +242,21 @@ import '../../styles/avatar-editor.css';
     const SCALE_CONTROLS: Array<{ key: AvatarScaleKey; label: string }> = [
       { key: 'height', label: 'Height' },
       { key: 'width', label: 'Width' },
+      { key: 'depth', label: 'Depth' },
       { key: 'head', label: 'Head' },
       { key: 'proportion', label: 'Proportions' },
       { key: 'bodyType', label: 'Body Type' },
+    ];
+
+    const POSE_OPTIONS: Array<{ id: AvatarPose; label: string }> = [
+      { id: 'idle', label: 'Idle' },
+      { id: 'walk', label: 'Walk' },
+      { id: 'run', label: 'Run' },
+      { id: 'jump', label: 'Jump' },
+      { id: 'fall', label: 'Fall' },
+      { id: 'sit', label: 'Sit' },
+      { id: 'apose', label: 'A-Pose' },
+      { id: 'tpose', label: 'T-Pose' },
     ];
 
     const ANIMATION_PACKS: Array<{ id: string; label: string; desc: string }> = [
@@ -259,6 +298,29 @@ import '../../styles/avatar-editor.css';
         return null;
       }
       return null;
+    }
+
+    function formatApiError(err: unknown, fallback: string): string {
+      if (err instanceof ApiError && err.status === 429) {
+        const body = err.body as { retryAfter?: unknown } | null;
+        const wait =
+          body && typeof body.retryAfter === 'number' && Number.isFinite(body.retryAfter)
+            ? Math.max(1, Math.ceil(body.retryAfter))
+            : null;
+        return wait ? `Too many requests. Try again in ${wait}s.` : 'Too many requests. Please wait a moment.';
+      }
+      return err instanceof Error ? err.message : fallback;
+    }
+
+    function syncUrlParams(): void {
+      try {
+        const u = new URL(window.location.href);
+        u.searchParams.set('tab', activeTab);
+        u.searchParams.set('subtab', activeSubTab);
+        window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+      } catch {
+        // ignore history errors
+      }
     }
 
     function toast(msg: string, kind: 'success' | 'info' | 'error' = 'info'): void {
@@ -541,31 +603,28 @@ import '../../styles/avatar-editor.css';
       thumbEl.appendChild(fallbackImg);
     }
 
-    function badgeColorForKey(key: string): string {
-      let h = 2166136261;
-      for (let i = 0; i < key.length; i++) {
-        h ^= key.charCodeAt(i);
-        h = Math.imul(h, 16777619);
-      }
-      const idx = (h >>> 0) % BRICK_COLOR_PALETTE.length;
-      return BRICK_COLOR_PALETTE[idx].hex;
-    }
-
     /* ---- State ---- */
     let rules: AvatarRules = AVATAR_RULES_DEFAULT;
     let config: AvatarConfig = sanitizeAvatarConfig(DEFAULT_AVATAR_CONFIG);
+    let lastSavedConfig: AvatarConfig | null = null;
     let dirty = false;
     let isAuthed = false;
     let activeTab: TabId = 'body';
     let activeSubTab = 'skintone';
+    let activePose: AvatarPose = 'idle';
+    let autoRotate = false;
     let selectedSkinPart: 'all' | AvatarPartKey = 'all';
     let showAdvancedSkin = false;
     let itemSearchQuery = '';
+    let ownedOnlyFilter = false;
+    let pendingDeleteOutfitId: number | null = null;
+    let pendingDeleteTimer: number | null = null;
     let outfits: AvatarOutfit[] = [];
     let catalogItems: Array<AvatarAssetRef & { owned: boolean; thumbUrl?: string | null }> = [];
     let ownedKeys = new Set<string>();
 
     const viewportEl = document.getElementById('av-viewport');
+    const poseBarEl = document.getElementById('av-pose-bar');
     const tabsEl = document.getElementById('av-tabs');
     const subtabsEl = document.getElementById('av-subtabs');
     const wearingStripEl = document.getElementById('av-wearing-strip');
@@ -576,11 +635,15 @@ import '../../styles/avatar-editor.css';
     const statusPillEl = document.getElementById('av-status-pill');
     const dragHintEl = document.getElementById('av-drag-hint');
     const guestBannerEl = document.getElementById('av-guest-banner');
+    const guestSignInBtn = document.getElementById('av-guest-signin-btn') as HTMLButtonElement | null;
     const rigR6Btn = document.getElementById('av-rig-r6') as HTMLButtonElement | null;
     const rigR15Btn = document.getElementById('av-rig-r15') as HTMLButtonElement | null;
+    const autoRotateBtn = document.getElementById('av-autorotate-btn') as HTMLButtonElement | null;
     const modeToggleBtn = document.getElementById('av-mode-toggle') as HTMLButtonElement | null;
     const zoomResetBtn = document.getElementById('av-zoom-reset') as HTMLButtonElement | null;
+    const exportBtn = document.getElementById('av-export-btn') as HTMLButtonElement | null;
     const saveBtn = document.getElementById('av-save-btn') as HTMLButtonElement | null;
+    const revertBtn = document.getElementById('av-revert-btn') as HTMLButtonElement | null;
     const resetBtn = document.getElementById('av-reset-btn') as HTMLButtonElement | null;
     const redrawBtn = document.getElementById('av-redraw-btn') as HTMLButtonElement | null;
 
@@ -666,6 +729,7 @@ import '../../styles/avatar-editor.css';
     function configTo3DOptions(cfg: AvatarConfig): Avatar3DOptions {
       return {
         rigType: cfg.rigType,
+        pose: activePose,
         headColor: cfg.bodyColors.headColor,
         torsoColor: cfg.bodyColors.torsoColor,
         leftArmColor: cfg.bodyColors.leftArmColor,
@@ -676,8 +740,10 @@ import '../../styles/avatar-editor.css';
         widthScale: cfg.scales.width,
         headScale: cfg.scales.head,
         depthScale: cfg.scales.depth,
+        proportionScale: cfg.scales.proportion,
+        bodyTypeScale: cfg.scales.bodyType,
         wearing: cfg.wearing,
-        autoRotate: false,
+        autoRotate,
         idleAnimation: true,
         showControls: true,
       };
@@ -698,6 +764,15 @@ import '../../styles/avatar-editor.css';
         defaultYaw: 0,
         showControls: true,
         initialMode: '3d',
+        onModeChange: (mode) => {
+          if (modeToggleBtn) {
+            modeToggleBtn.textContent = mode === '3d' ? '2D' : '3D';
+            modeToggleBtn.setAttribute('aria-pressed', String(mode === '3d'));
+          }
+          if (dragHintEl) {
+            dragHintEl.textContent = mode === '3d' ? 'Drag to orbit · Scroll to zoom' : '2D Preview';
+          }
+        },
       });
       if (stageLoadingEl) {
         let attempts = 0;
@@ -718,15 +793,53 @@ import '../../styles/avatar-editor.css';
       hideStageLoading();
     }
 
+    function cloneConfig(cfg: AvatarConfig): AvatarConfig {
+      return sanitizeAvatarConfig(
+        {
+          rigType: cfg.rigType,
+          bodyColors: { ...cfg.bodyColors },
+          scales: { ...cfg.scales },
+          wearing: cfg.wearing.map((w) => ({ ...w })),
+          animation: cfg.animation,
+        },
+        rules,
+      );
+    }
+
     function markDirty(next: boolean): void {
       dirty = next;
       if (statusPillEl) statusPillEl.hidden = !dirty;
+      if (saveBtn) saveBtn.textContent = dirty ? 'Save*' : 'Save';
+      if (revertBtn) revertBtn.hidden = !(dirty && lastSavedConfig);
+    }
+
+    function syncGuestBanner(): void {
+      if (guestBannerEl) guestBannerEl.hidden = isAuthed;
+    }
+
+    function renderPoseBar(): void {
+      if (!poseBarEl) return;
+      clearEl(poseBarEl);
+      for (const pose of POSE_OPTIONS) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rbx-av-pose-btn';
+        btn.textContent = pose.label;
+        btn.setAttribute('aria-pressed', String(activePose === pose.id));
+        btn.addEventListener('click', () => {
+          activePose = pose.id;
+          renderer?.setPose(activePose);
+          renderPoseBar();
+        });
+        poseBarEl.appendChild(btn);
+      }
     }
 
     function syncStageHud(): void {
       const isR6 = config.rigType === 'R6';
       rigR6Btn?.setAttribute('aria-pressed', String(isR6));
       rigR15Btn?.setAttribute('aria-pressed', String(!isR6));
+      if (autoRotateBtn) autoRotateBtn.setAttribute('aria-pressed', String(autoRotate));
       if (rigLabelEl) rigLabelEl.textContent = `${config.rigType} Avatar`;
       if (wearingCountEl) {
         const n = config.wearing.length;
@@ -735,6 +848,7 @@ import '../../styles/avatar-editor.css';
       if (clearWearingBtn) {
         clearWearingBtn.hidden = config.wearing.length === 0;
       }
+      syncGuestBanner();
       renderer?.update(configTo3DOptions(config));
     }
 
@@ -743,6 +857,9 @@ import '../../styles/avatar-editor.css';
       config.rigType = rig;
       markDirty(true);
       syncStageHud();
+      if (activeTab === 'body' && activeSubTab === 'scale') {
+        renderActivePanel();
+      }
     }
 
     function toggleItemEquip(item: AvatarAssetRef): void {
@@ -771,25 +888,52 @@ import '../../styles/avatar-editor.css';
     }
 
     /* ---- Render Functions (strictly DOM APIs, zero innerHTML) ---- */
+    function selectTab(tabId: TabId, subTabId?: string, focusActive = false): void {
+      const def = TABS.find((t) => t.id === tabId) || TABS[0];
+      activeTab = def.id;
+      activeSubTab =
+        subTabId && def.subtabs.some((s) => s.id === subTabId) ? subTabId : def.subtabs[0].id;
+      pendingDeleteOutfitId = null;
+      if (pendingDeleteTimer !== null) {
+        window.clearTimeout(pendingDeleteTimer);
+        pendingDeleteTimer = null;
+      }
+      syncUrlParams();
+      renderTabs();
+      renderSubTabs();
+      renderActivePanel();
+      if (focusActive && tabsEl) {
+        const activeBtn = tabsEl.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+        activeBtn?.focus();
+      }
+    }
+
     function renderTabs(): void {
       if (!tabsEl) return;
       clearEl(tabsEl);
-      for (const tab of TABS) {
+      TABS.forEach((tab, idx) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'rbx-av-tab';
         btn.setAttribute('role', 'tab');
-        btn.setAttribute('aria-selected', String(tab.id === activeTab));
+        const selected = tab.id === activeTab;
+        btn.setAttribute('aria-selected', String(selected));
+        btn.tabIndex = selected ? 0 : -1;
         btn.textContent = tab.label;
-        btn.addEventListener('click', () => {
-          activeTab = tab.id;
-          activeSubTab = tab.subtabs[0].id;
-          renderTabs();
-          renderSubTabs();
-          renderActivePanel();
+        btn.addEventListener('click', () => selectTab(tab.id));
+        btn.addEventListener('keydown', (e) => {
+          let nextIdx = -1;
+          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % TABS.length;
+          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + TABS.length) % TABS.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = TABS.length - 1;
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            selectTab(TABS[nextIdx].id, undefined, true);
+          }
         });
         tabsEl.appendChild(btn);
-      }
+      });
     }
 
     function renderSubTabs(): void {
@@ -809,6 +953,15 @@ import '../../styles/avatar-editor.css';
         btn.textContent = st.label;
         btn.addEventListener('click', () => {
           activeSubTab = st.id;
+          if (
+            activeTab === 'animations' &&
+            (st.id === 'idle' || st.id === 'walk' || st.id === 'run' || st.id === 'jump' || st.id === 'fall')
+          ) {
+            activePose = st.id;
+            renderer?.setPose(activePose);
+            renderPoseBar();
+          }
+          syncUrlParams();
           renderSubTabs();
           renderActivePanel();
         });
@@ -829,16 +982,28 @@ import '../../styles/avatar-editor.css';
       for (const item of config.wearing) {
         const chip = document.createElement('div');
         chip.className = 'rbx-av-wearing-chip';
+        chip.title = `Click to unequip ${item.name || KNOWN_ASSET_META[item.itemKey]?.name || item.itemKey}`;
         chip.addEventListener('click', () => toggleItemEquip(item));
 
         const thumb = document.createElement('div');
         thumb.className = 'rbx-av-wearing-thumb';
         populateItemThumb(thumb, item);
 
+        const info = document.createElement('div');
+        info.className = 'rbx-av-wearing-info';
+
         const nameEl = document.createElement('span');
         nameEl.className = 'rbx-av-wearing-name';
         nameEl.textContent = item.name || KNOWN_ASSET_META[item.itemKey]?.name || item.itemKey;
         nameEl.title = nameEl.textContent;
+        info.appendChild(nameEl);
+
+        if (item.category) {
+          const catEl = document.createElement('span');
+          catEl.className = 'rbx-av-wearing-cat';
+          catEl.textContent = item.category;
+          info.appendChild(catEl);
+        }
 
         const rmBtn = document.createElement('button');
         rmBtn.type = 'button';
@@ -851,7 +1016,7 @@ import '../../styles/avatar-editor.css';
         });
 
         chip.appendChild(thumb);
-        chip.appendChild(nameEl);
+        chip.appendChild(info);
         chip.appendChild(rmBtn);
         wearingStripEl.appendChild(chip);
       }
@@ -866,6 +1031,18 @@ import '../../styles/avatar-editor.css';
       const title = document.createElement('h2');
       title.className = 'rbx-av-panel-title';
       title.textContent = 'Skin Tone';
+      const headerActions = document.createElement('div');
+      headerActions.className = 'rbx-av-panel-tools';
+      const resetColorsBtn = document.createElement('button');
+      resetColorsBtn.type = 'button';
+      resetColorsBtn.className = 'rbx-btn rbx-btn-sm';
+      resetColorsBtn.textContent = 'Reset Colors';
+      resetColorsBtn.addEventListener('click', () => {
+        config.bodyColors = { ...DEFAULT_AVATAR_CONFIG.bodyColors };
+        markDirty(true);
+        syncStageHud();
+        renderActivePanel();
+      });
       const advBtn = document.createElement('button');
       advBtn.type = 'button';
       advBtn.className = 'rbx-btn rbx-btn-sm';
@@ -876,8 +1053,10 @@ import '../../styles/avatar-editor.css';
         if (!showAdvancedSkin) selectedSkinPart = 'all';
         renderActivePanel();
       });
+      headerActions.appendChild(resetColorsBtn);
+      headerActions.appendChild(advBtn);
       header.appendChild(title);
-      header.appendChild(advBtn);
+      header.appendChild(headerActions);
       panel.appendChild(header);
 
       // Advanced per-body-part selector (collapsible like Roblox.com)
@@ -914,10 +1093,44 @@ import '../../styles/avatar-editor.css';
       }
 
       // 32-swatch BrickColor grid
+      const partHexes = [
+        config.bodyColors.headColor,
+        config.bodyColors.torsoColor,
+        config.bodyColors.leftArmColor,
+        config.bodyColors.rightArmColor,
+        config.bodyColors.leftLegColor,
+        config.bodyColors.rightLegColor,
+      ].map((c) => sanitizeHexColor(c).toUpperCase());
+      const allSameColor = partHexes.every((c) => c === partHexes[0]);
       const activeColor =
         selectedSkinPart === 'all'
           ? config.bodyColors.headColor
           : config.bodyColors[`${selectedSkinPart}Color` as keyof AvatarConfig['bodyColors']];
+
+      if (selectedSkinPart === 'all' && !allSameColor) {
+        const mixedNote = document.createElement('p');
+        mixedNote.className = 'rbx-av-empty-inline';
+        mixedNote.style.margin = '0 0 10px';
+        mixedNote.textContent = 'Mixed body colors active. Pick a swatch to apply to all parts or use Advanced.';
+        panel.appendChild(mixedNote);
+      }
+
+      const applySkinColor = (rawHex: string): void => {
+        const hex = sanitizeHexColor(rawHex);
+        if (selectedSkinPart === 'all') {
+          config.bodyColors.headColor = hex;
+          config.bodyColors.torsoColor = hex;
+          config.bodyColors.leftArmColor = hex;
+          config.bodyColors.rightArmColor = hex;
+          config.bodyColors.leftLegColor = hex;
+          config.bodyColors.rightLegColor = hex;
+        } else {
+          const field = `${selectedSkinPart}Color` as keyof AvatarConfig['bodyColors'];
+          config.bodyColors[field] = hex;
+        }
+        markDirty(true);
+        syncStageHud();
+      };
 
       const grid = document.createElement('div');
       grid.className = 'rbx-av-swatch-grid';
@@ -929,7 +1142,9 @@ import '../../styles/avatar-editor.css';
         btn.style.backgroundColor = swatch.hex;
         btn.title = `${swatch.name} (#${swatch.id})`;
         btn.setAttribute('aria-label', `${swatch.name} (${swatch.hex})`);
-        const isActive = activeColor.toUpperCase() === swatch.hex.toUpperCase();
+        const isActive =
+          (selectedSkinPart !== 'all' || allSameColor) &&
+          activeColor.toUpperCase() === swatch.hex.toUpperCase();
         btn.setAttribute('aria-pressed', String(isActive));
 
         if (isActive) {
@@ -940,20 +1155,7 @@ import '../../styles/avatar-editor.css';
         }
 
         btn.addEventListener('click', () => {
-          const hex = sanitizeHexColor(swatch.hex);
-          if (selectedSkinPart === 'all') {
-            config.bodyColors.headColor = hex;
-            config.bodyColors.torsoColor = hex;
-            config.bodyColors.leftArmColor = hex;
-            config.bodyColors.rightArmColor = hex;
-            config.bodyColors.leftLegColor = hex;
-            config.bodyColors.rightLegColor = hex;
-          } else {
-            const field = `${selectedSkinPart}Color` as keyof AvatarConfig['bodyColors'];
-            config.bodyColors[field] = hex;
-          }
-          markDirty(true);
-          syncStageHud();
+          applySkinColor(swatch.hex);
           renderActivePanel();
         });
 
@@ -961,6 +1163,51 @@ import '../../styles/avatar-editor.css';
       }
 
       panel.appendChild(grid);
+
+      if (showAdvancedSkin) {
+        const customRow = document.createElement('div');
+        customRow.className = 'rbx-av-custom-color-row';
+        const customLbl = document.createElement('label');
+        customLbl.htmlFor = 'av-custom-hex';
+        customLbl.className = 'rbx-av-scale-label';
+        customLbl.textContent = 'Custom Hex';
+
+        const colorPicker = document.createElement('input');
+        colorPicker.type = 'color';
+        colorPicker.className = 'rbx-av-color-picker';
+        colorPicker.value = sanitizeHexColor(activeColor);
+        colorPicker.setAttribute('aria-label', 'Pick custom body color');
+
+        const hexInput = document.createElement('input');
+        hexInput.id = 'av-custom-hex';
+        hexInput.type = 'text';
+        hexInput.className = 'rbx-av-item-search';
+        hexInput.style.width = '110px';
+        hexInput.maxLength = 7;
+        hexInput.value = sanitizeHexColor(activeColor).toUpperCase();
+        hexInput.placeholder = '#F5CD30';
+
+        colorPicker.addEventListener('input', () => {
+          hexInput.value = colorPicker.value.toUpperCase();
+          applySkinColor(colorPicker.value);
+        });
+        colorPicker.addEventListener('change', () => {
+          renderActivePanel();
+        });
+        hexInput.addEventListener('change', () => {
+          const clean = sanitizeHexColor(hexInput.value, sanitizeHexColor(activeColor));
+          hexInput.value = clean.toUpperCase();
+          colorPicker.value = clean;
+          applySkinColor(clean);
+          renderActivePanel();
+        });
+
+        customRow.appendChild(customLbl);
+        customRow.appendChild(colorPicker);
+        customRow.appendChild(hexInput);
+        panel.appendChild(customRow);
+      }
+
       host.appendChild(panel);
     }
 
@@ -986,6 +1233,14 @@ import '../../styles/avatar-editor.css';
       header.appendChild(title);
       header.appendChild(resetAll);
       panel.appendChild(header);
+
+      if (config.rigType === 'R6') {
+        const note = document.createElement('p');
+        note.className = 'rbx-av-empty-inline';
+        note.style.margin = '0 0 12px';
+        note.textContent = 'Scaling applies visually to R15 rigs. Switch to R15 on the preview stage to see live changes.';
+        panel.appendChild(note);
+      }
 
       const list = document.createElement('div');
       list.className = 'rbx-av-scales';
@@ -1120,14 +1375,24 @@ import '../../styles/avatar-editor.css';
           promptSignIn('Sign in or claim your account to save outfits.');
           return;
         }
+        submit.disabled = true;
         try {
+          if (dirty) {
+            const ok = await persistAvatar({ silent: true });
+            if (!ok) {
+              submit.disabled = false;
+              return;
+            }
+          }
           await AvatarApi.saveOutfit(name);
           input.value = '';
           toast(`Saved outfit "${name}"`, 'success');
           await loadOutfits();
           renderActivePanel();
         } catch (err) {
-          toast(err instanceof Error ? err.message : 'Failed to save outfit', 'error');
+          toast(formatApiError(err, 'Failed to save outfit'), 'error');
+        } finally {
+          submit.disabled = false;
         }
       });
 
@@ -1177,6 +1442,11 @@ import '../../styles/avatar-editor.css';
         nameEl.className = 'rbx-av-outfit-name';
         nameEl.textContent = sanitizeOutfitName(o.name) || 'Outfit';
 
+        const metaEl = document.createElement('div');
+        metaEl.className = 'rbx-av-item-meta';
+        const wc = Array.isArray(o.wearing) ? o.wearing.length : 0;
+        metaEl.textContent = `${o.rigType || 'R15'} · ${wc} item${wc === 1 ? '' : 's'}`;
+
         const actions = document.createElement('div');
         actions.className = 'rbx-av-outfit-actions';
 
@@ -1187,33 +1457,82 @@ import '../../styles/avatar-editor.css';
         wearBtn.addEventListener('click', async () => {
           const id = sanitizeAssetId(o.id);
           if (!id) return;
+          wearBtn.disabled = true;
           try {
             const nextState = await AvatarApi.wearOutfit(id);
             config = sanitizeAvatarConfig(nextState, rules);
+            lastSavedConfig = cloneConfig(config);
+            pendingDeleteOutfitId = null;
             markDirty(false);
+            clearCachedHeadshots();
             syncStageHud();
             renderWearingStrip();
+            void (async () => {
+              try {
+                const fresh = await renderAvatarHeadshotDataUrl(avatarStateTo3DOptions(nextState), 180);
+                if (fresh && fresh.startsWith('data:image/png;base64,') && fresh.length <= 128 * 1024) {
+                  const navAv = document.getElementById('rbx-nav-avatar');
+                  const img = navAv?.querySelector('img');
+                  if (img) img.src = fresh;
+                  await fetch('/roblox/avatar/headshot', {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ thumbnailDataUrl: fresh }),
+                  });
+                }
+              } catch {
+                // ignore background headshot refresh failures
+              }
+            })();
             toast(`Equipped "${sanitizeOutfitName(o.name)}"`, 'success');
           } catch (err) {
             toast(err instanceof Error ? err.message : 'Failed to wear outfit', 'error');
+          } finally {
+            wearBtn.disabled = false;
           }
         });
 
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'rbx-btn rbx-btn-danger rbx-btn-sm';
-        delBtn.setAttribute('aria-label', `Delete ${sanitizeOutfitName(o.name)}`);
-        delBtn.textContent = '×';
+        const confirming = pendingDeleteOutfitId === o.id;
+        delBtn.setAttribute(
+          'aria-label',
+          confirming ? `Confirm delete ${sanitizeOutfitName(o.name)}` : `Delete ${sanitizeOutfitName(o.name)}`,
+        );
+        delBtn.textContent = confirming ? 'Del?' : '×';
         delBtn.addEventListener('click', async () => {
           const id = sanitizeAssetId(o.id);
           if (!id) return;
+          if (pendingDeleteOutfitId !== o.id) {
+            pendingDeleteOutfitId = o.id;
+            if (pendingDeleteTimer !== null) window.clearTimeout(pendingDeleteTimer);
+            pendingDeleteTimer = window.setTimeout(() => {
+              pendingDeleteTimer = null;
+              if (pendingDeleteOutfitId === o.id) {
+                pendingDeleteOutfitId = null;
+                if (activeTab === 'outfits') renderActivePanel();
+              }
+            }, 4000);
+            renderActivePanel();
+            return;
+          }
+          if (pendingDeleteTimer !== null) {
+            window.clearTimeout(pendingDeleteTimer);
+            pendingDeleteTimer = null;
+          }
+          delBtn.disabled = true;
           try {
             await AvatarApi.deleteOutfit(id);
+            pendingDeleteOutfitId = null;
             outfits = outfits.filter((x) => x.id !== o.id);
             renderActivePanel();
             toast('Outfit deleted', 'info');
           } catch (err) {
             toast(err instanceof Error ? err.message : 'Delete failed', 'error');
+          } finally {
+            delBtn.disabled = false;
           }
         });
 
@@ -1221,6 +1540,7 @@ import '../../styles/avatar-editor.css';
         actions.appendChild(delBtn);
         card.appendChild(thumb);
         card.appendChild(nameEl);
+        card.appendChild(metaEl);
         card.appendChild(actions);
         grid.appendChild(card);
       }
@@ -1232,9 +1552,11 @@ import '../../styles/avatar-editor.css';
     function filterItemsForCurrentTab(): Array<AvatarAssetRef & { owned: boolean; thumbUrl?: string | null }> {
       const q = itemSearchQuery.trim().toLowerCase();
       const applySearch = (list: Array<AvatarAssetRef & { owned: boolean; thumbUrl?: string | null }>) =>
-        q
-          ? list.filter((it) => `${it.name || ''} ${it.itemKey || ''} ${it.category || ''} ${it.subcategory || ''}`.toLowerCase().includes(q))
-          : list;
+        list.filter((it) => {
+          if (ownedOnlyFilter && !it.owned) return false;
+          if (!q) return true;
+          return `${it.name || ''} ${it.itemKey || ''} ${it.category || ''} ${it.subcategory || ''}`.toLowerCase().includes(q);
+        });
 
       if (activeTab === 'recent') {
         const needle = activeSubTab.toLowerCase();
@@ -1333,67 +1655,125 @@ import '../../styles/avatar-editor.css';
       const subLabel = TABS.find((t) => t.id === activeTab)?.subtabs.find((s) => s.id === activeSubTab)?.label;
       title.textContent = subLabel && subLabel !== 'All' ? `${subLabel}` : tabLabel;
       header.appendChild(title);
+
+      const tools = document.createElement('div');
+      tools.className = 'rbx-av-panel-tools';
+
+      const searchInput = document.createElement('input');
+      searchInput.type = 'search';
+      searchInput.className = 'rbx-av-item-search';
+      searchInput.placeholder = 'Search items...';
+      searchInput.value = itemSearchQuery;
+      searchInput.setAttribute('aria-label', 'Search avatar items');
+      searchInput.addEventListener('input', () => {
+        itemSearchQuery = searchInput.value;
+        renderItemsGrid();
+      });
+
+      const ownedTotal = catalogItems.filter((it) => it.owned).length;
+      const ownedBtn = document.createElement('button');
+      ownedBtn.type = 'button';
+      ownedBtn.className = 'rbx-btn rbx-btn-sm rbx-av-filter-btn';
+      ownedBtn.setAttribute('aria-pressed', String(ownedOnlyFilter));
+      const updateOwnedLabel = (): void => {
+        ownedBtn.textContent = ownedOnlyFilter ? `Owned (${ownedTotal})` : `All (${catalogItems.length})`;
+      };
+      updateOwnedLabel();
+      ownedBtn.addEventListener('click', () => {
+        ownedOnlyFilter = !ownedOnlyFilter;
+        ownedBtn.setAttribute('aria-pressed', String(ownedOnlyFilter));
+        updateOwnedLabel();
+        renderItemsGrid();
+      });
+
+      tools.appendChild(searchInput);
+      tools.appendChild(ownedBtn);
+      header.appendChild(tools);
       panel.appendChild(header);
 
-      const items = filterItemsForCurrentTab();
-      const grid = document.createElement('div');
-      grid.className = 'rbx-av-items-grid';
+      const gridHost = document.createElement('div');
+      panel.appendChild(gridHost);
 
-      for (const item of items) {
-        const isEquipped = config.wearing.some((w) => w.itemKey === item.itemKey);
-        const card = document.createElement('div');
-        card.className = 'rbx-av-item-card';
-        card.dataset.equipped = String(isEquipped);
-        card.setAttribute('role', 'button');
-        card.tabIndex = 0;
-        card.setAttribute('aria-pressed', String(isEquipped));
-        card.addEventListener('click', () => toggleItemEquip(item));
-        card.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            toggleItemEquip(item);
-          }
-        });
-
-        const thumb = document.createElement('div');
-        thumb.className = 'rbx-av-item-thumb';
-        populateItemThumb(thumb, item);
-
-        if (isEquipped) {
-          const badge = document.createElement('span');
-          badge.className = 'rbx-av-item-badge';
-          badge.setAttribute('aria-label', 'Equipped');
-          badge.textContent = '✓';
-          thumb.appendChild(badge);
+      const renderItemsGrid = (): void => {
+        clearEl(gridHost);
+        const items = filterItemsForCurrentTab();
+        if (!items.length) {
+          const empty = document.createElement('p');
+          empty.className = 'rbx-av-empty-inline';
+          empty.textContent = ownedOnlyFilter
+            ? 'No owned items match this filter.'
+            : 'No items match your search.';
+          gridHost.appendChild(empty);
+          return;
         }
+        const grid = document.createElement('div');
+        grid.className = 'rbx-av-items-grid';
 
-        const knownMeta = KNOWN_ASSET_META[item.itemKey];
-        const initialName =
-          item.name && item.name !== item.itemKey
-            ? item.name
-            : knownMeta?.name || assetDetailsCache.get(item.itemKey)?.name || item.itemKey;
-
-        const itemTitle = document.createElement('div');
-        itemTitle.className = 'rbx-av-item-title';
-        itemTitle.textContent = initialName;
-        itemTitle.title = initialName;
-
-        const numId = extractNumericAssetId(item);
-        if (numId && (!item.name || item.name === item.itemKey) && !knownMeta && !assetDetailsCache.has(numId)) {
-          void fetchAssetDetails(numId).then((info) => {
-            if (!info || !card.isConnected) return;
-            item.name = info.name;
-            itemTitle.textContent = info.name;
-            itemTitle.title = info.name;
+        for (const item of items) {
+          const isEquipped = config.wearing.some((w) => w.itemKey === item.itemKey);
+          const card = document.createElement('div');
+          card.className = 'rbx-av-item-card';
+          card.dataset.equipped = String(isEquipped);
+          card.setAttribute('role', 'button');
+          card.tabIndex = 0;
+          card.setAttribute('aria-pressed', String(isEquipped));
+          card.addEventListener('click', () => toggleItemEquip(item));
+          card.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              toggleItemEquip(item);
+            }
           });
+
+          const thumb = document.createElement('div');
+          thumb.className = 'rbx-av-item-thumb';
+          populateItemThumb(thumb, item);
+
+          if (!item.owned) {
+            const tag = document.createElement('span');
+            tag.className = 'rbx-av-item-tag';
+            tag.textContent = 'Try-On';
+            thumb.appendChild(tag);
+          }
+
+          if (isEquipped) {
+            const badge = document.createElement('span');
+            badge.className = 'rbx-av-item-badge';
+            badge.setAttribute('aria-label', 'Equipped');
+            badge.textContent = '✓';
+            thumb.appendChild(badge);
+          }
+
+          const knownMeta = KNOWN_ASSET_META[item.itemKey];
+          const initialName =
+            item.name && item.name !== item.itemKey
+              ? item.name
+              : knownMeta?.name || assetDetailsCache.get(item.itemKey)?.name || item.itemKey;
+
+          const itemTitle = document.createElement('div');
+          itemTitle.className = 'rbx-av-item-title';
+          itemTitle.textContent = initialName;
+          itemTitle.title = initialName;
+
+          const numId = extractNumericAssetId(item);
+          if (numId && (!item.name || item.name === item.itemKey) && !knownMeta && !assetDetailsCache.has(numId)) {
+            void fetchAssetDetails(numId).then((info) => {
+              if (!info || !card.isConnected) return;
+              item.name = info.name;
+              itemTitle.textContent = info.name;
+              itemTitle.title = info.name;
+            });
+          }
+
+          card.appendChild(thumb);
+          card.appendChild(itemTitle);
+          grid.appendChild(card);
         }
 
-        card.appendChild(thumb);
-        card.appendChild(itemTitle);
-        grid.appendChild(card);
-      }
+        gridHost.appendChild(grid);
+      };
 
-      panel.appendChild(grid);
+      renderItemsGrid();
       host.appendChild(panel);
     }
 
@@ -1441,6 +1821,7 @@ import '../../styles/avatar-editor.css';
       try {
         const av = await AvatarApi.getMe();
         config = sanitizeAvatarConfig(av, rules);
+        lastSavedConfig = cloneConfig(config);
         isAuthed = true;
         markDirty(false);
         syncStageHud();
@@ -1525,13 +1906,62 @@ import '../../styles/avatar-editor.css';
     rigR6Btn?.addEventListener('click', () => setRig('R6'));
     rigR15Btn?.addEventListener('click', () => setRig('R15'));
 
+    guestSignInBtn?.addEventListener('click', () => {
+      promptSignIn('Sign in or claim your account to save your avatar.');
+    });
+
+    autoRotateBtn?.addEventListener('click', () => {
+      autoRotate = !autoRotate;
+      autoRotateBtn.setAttribute('aria-pressed', String(autoRotate));
+      renderer?.setAutoRotate(autoRotate);
+    });
+
     modeToggleBtn?.addEventListener('click', () => {
       if (!renderer) return;
-      renderer.setMode(renderer.getMode() === '3d' ? '2d' : '3d');
+      const next = renderer.getMode() === '3d' ? '2d' : '3d';
+      renderer.setMode(next);
+      modeToggleBtn.textContent = next === '3d' ? '2D' : '3D';
+      modeToggleBtn.setAttribute('aria-pressed', String(next === '3d'));
     });
 
     zoomResetBtn?.addEventListener('click', () => {
       renderer?.resetCamera();
+    });
+
+    exportBtn?.addEventListener('click', () => {
+      if (!renderer) return;
+      const dataUrl = renderer.captureFullBodyDataUrl(512, { transparent: false });
+      if (!dataUrl || !dataUrl.startsWith('data:image/png;base64,')) {
+        toast('PNG export unavailable in this browser', 'error');
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = `avatar-${config.rigType.toLowerCase()}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      toast('Exported full-body PNG', 'success');
+    });
+
+    if (renderer && !renderer.isWebGLSupported()) {
+      if (dragHintEl) dragHintEl.textContent = '2D fallback (WebGL unavailable)';
+      if (autoRotateBtn) autoRotateBtn.disabled = true;
+      if (modeToggleBtn) modeToggleBtn.disabled = true;
+    }
+
+    window.addEventListener('beforeunload', (e) => {
+      if (!dirty || !isAuthed) return;
+      e.preventDefault();
+      e.returnValue = '';
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (!dirty || !isAuthed) return;
+        e.preventDefault();
+        void persistAvatar();
+      }
     });
 
     redrawBtn?.addEventListener('click', () => {
@@ -1548,6 +1978,16 @@ import '../../styles/avatar-editor.css';
       renderActivePanel();
     });
 
+    revertBtn?.addEventListener('click', () => {
+      if (!lastSavedConfig) return;
+      config = cloneConfig(lastSavedConfig);
+      markDirty(false);
+      syncStageHud();
+      renderWearingStrip();
+      renderActivePanel();
+      toast('Reverted unsaved changes', 'info');
+    });
+
     resetBtn?.addEventListener('click', () => {
       config = sanitizeAvatarConfig(DEFAULT_AVATAR_CONFIG, rules);
       markDirty(true);
@@ -1557,36 +1997,27 @@ import '../../styles/avatar-editor.css';
       toast('Reset avatar to classic defaults', 'info');
     });
 
-    document.querySelectorAll<HTMLButtonElement>('[data-avatar-preset]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const key = btn.dataset.avatarPreset as 'girl' | 'boy' | 'classic' | undefined;
-        const preset = key ? STARTER_PRESETS[key] : undefined;
-        if (!preset) return;
-        config = sanitizeAvatarConfig(
-          {
-            ...config,
-            rigType: preset.config.rigType ?? config.rigType,
-            bodyColors: preset.config.bodyColors ?? config.bodyColors,
-            scales: preset.config.scales ?? config.scales,
-            wearing: preset.config.wearing ?? config.wearing,
-          },
-          rules,
-        );
-        markDirty(true);
-        syncStageHud();
-        renderWearingStrip();
-        renderActivePanel();
-        toast(`Applied ${preset.label} preset`, 'info');
-      });
-    });
+    function clearCachedHeadshots(): void {
+      try {
+        for (const st of [localStorage, sessionStorage]) {
+          const stale: string[] = [];
+          for (let i = 0; i < st.length; i++) {
+            const k = st.key(i);
+            if (k && k.startsWith('rbx-avatar-headshot:')) stale.push(k);
+          }
+          for (const k of stale) st.removeItem(k);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
 
-    saveBtn?.addEventListener('click', async () => {
+    async function persistAvatar(opts: { silent?: boolean } = {}): Promise<boolean> {
       if (!isAuthed) {
         promptSignIn('Sign in or claim your account to save your avatar.');
-        return;
+        return false;
       }
-      if (!saveBtn) return;
-      saveBtn.disabled = true;
+      if (saveBtn) saveBtn.disabled = true;
       try {
         const clean = sanitizeAvatarConfig(config, rules);
         const ownedWearing = clean.wearing
@@ -1613,10 +2044,11 @@ import '../../styles/avatar-editor.css';
         }
 
         const saved = await apiFetch<AvatarState>('/roblox/avatar/me', {
-          method: 'PUT',
+          method: 'PATCH',
           body: JSON.stringify(payload),
         });
         config = sanitizeAvatarConfig(saved, rules);
+        lastSavedConfig = cloneConfig(config);
         let freshThumb: string | null = thumbnailDataUrl;
         try {
           const fresh = await renderAvatarHeadshotDataUrl(avatarStateTo3DOptions(saved), 180);
@@ -1626,18 +2058,7 @@ import '../../styles/avatar-editor.css';
         } catch {
           // keep renderer snapshot
         }
-        try {
-          for (const st of [localStorage, sessionStorage]) {
-            const stale: string[] = [];
-            for (let i = 0; i < st.length; i++) {
-              const k = st.key(i);
-              if (k && k.startsWith('rbx-avatar-headshot:')) stale.push(k);
-            }
-            for (const k of stale) st.removeItem(k);
-          }
-        } catch {
-          // ignore storage errors
-        }
+        clearCachedHeadshots();
         if (freshThumb) {
           const navAv = document.getElementById('rbx-nav-avatar');
           if (navAv) {
@@ -1659,19 +2080,40 @@ import '../../styles/avatar-editor.css';
         syncStageHud();
         renderWearingStrip();
         renderActivePanel();
-        if (skippedCount > 0) {
-          toast(`Saved! (${skippedCount} unowned try-on item(s) skipped)`, 'info');
-        } else {
-          toast('Avatar saved!', 'success');
+        if (!opts.silent) {
+          if (skippedCount > 0) {
+            toast(`Saved! (${skippedCount} unowned try-on item(s) skipped)`, 'info');
+          } else {
+            toast('Avatar saved!', 'success');
+          }
         }
+        return true;
       } catch (err) {
-        toast(err instanceof Error ? err.message : 'Save failed', 'error');
+        toast(formatApiError(err, 'Save failed'), 'error');
+        return false;
       } finally {
-        saveBtn.disabled = false;
+        if (saveBtn) saveBtn.disabled = false;
       }
+    }
+
+    saveBtn?.addEventListener('click', () => {
+      void persistAvatar();
     });
 
     /* ---- Initial Boot ---- */
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const t = params.get('tab') as TabId | null;
+      const st = params.get('subtab');
+      const def = t ? TABS.find((x) => x.id === t) : undefined;
+      if (def) {
+        activeTab = def.id;
+        activeSubTab = st && def.subtabs.some((s) => s.id === st) ? st : def.subtabs[0].id;
+      }
+    } catch {
+      // ignore URL parse errors
+    }
+    renderPoseBar();
     renderTabs();
     renderSubTabs();
     syncStageHud();
@@ -1704,8 +2146,8 @@ import '../../styles/avatar-editor.css';
     })();
   </script>
 
-  <style>
-    .rbx-av-stage-loading {
+  <style is:global>
+    .rbx-av-page .rbx-av-stage-loading {
       position: absolute;
       inset: 0;
       display: flex;
@@ -1717,19 +2159,19 @@ import '../../styles/avatar-editor.css';
       pointer-events: none;
     }
 
-    :global(:root[data-theme='dark']) .rbx-av-stage-loading {
+    :root[data-theme='dark'] .rbx-av-page .rbx-av-stage-loading {
       background: radial-gradient(circle at 50% 34%, #363a42 0%, #262930 58%, #1b1d22 100%);
     }
 
-    .rbx-av-stage-loading[data-ready='true'] {
+    .rbx-av-page .rbx-av-stage-loading[data-ready='true'] {
       opacity: 0;
     }
 
-    .rbx-av-stage-loading[hidden] {
+    .rbx-av-page .rbx-av-stage-loading[hidden] {
       display: none;
     }
 
-    .rbx-av-stage-placeholder {
+    .rbx-av-page .rbx-av-stage-placeholder {
       width: 200px;
       height: 200px;
       object-fit: contain;
@@ -1737,7 +2179,7 @@ import '../../styles/avatar-editor.css';
       border-radius: 12px;
     }
 
-    .rbx-av-stage-spinner {
+    .rbx-av-page .rbx-av-stage-spinner {
       width: 28px;
       height: 28px;
       border-radius: 50%;
@@ -1746,7 +2188,7 @@ import '../../styles/avatar-editor.css';
       animation: rbx-av-spin 0.8s linear infinite;
     }
 
-    .rbx-av-stage-loading[data-has-placeholder='true'] .rbx-av-stage-spinner {
+    .rbx-av-page .rbx-av-stage-loading[data-has-placeholder='true'] .rbx-av-stage-spinner {
       position: absolute;
       right: 12px;
       bottom: 12px;
@@ -1759,6 +2201,117 @@ import '../../styles/avatar-editor.css';
       to {
         transform: rotate(360deg);
       }
+    }
+
+    .rbx-av-page .rbx-av-status-dirty {
+      background: rgba(217, 119, 6, 0.9);
+      color: #ffffff;
+    }
+
+    .rbx-av-page .rbx-av-pose-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      width: 100%;
+    }
+
+    .rbx-av-page .rbx-av-pose-btn {
+      flex: 1 0 auto;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid var(--color-stroke-default);
+      background: var(--color-surface-0);
+      color: var(--color-content-default);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+    }
+
+    .rbx-av-page .rbx-av-pose-btn:hover {
+      background: var(--color-state-hover);
+    }
+
+    .rbx-av-page .rbx-av-pose-btn[aria-pressed='true'] {
+      background: var(--color-content-emphasis);
+      border-color: var(--color-content-emphasis);
+      color: var(--color-surface-0);
+    }
+
+    :root[data-theme='dark'] .rbx-av-page .rbx-av-pose-btn {
+      background: var(--color-surface-100);
+      border-color: var(--color-stroke-default);
+      color: var(--color-content-default);
+    }
+
+    :root[data-theme='dark'] .rbx-av-page .rbx-av-pose-btn[aria-pressed='true'] {
+      background: var(--color-content-emphasis);
+      color: var(--color-surface-0);
+    }
+
+    .rbx-av-page .rbx-av-custom-color-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--color-stroke-default);
+    }
+
+    .rbx-av-page .rbx-av-color-picker {
+      width: 36px;
+      height: 30px;
+      padding: 2px;
+      border: 1px solid var(--color-stroke-default);
+      border-radius: 6px;
+      background: var(--color-surface-0);
+      cursor: pointer;
+    }
+
+    .rbx-av-page .rbx-av-item-tag {
+      position: absolute;
+      left: 6px;
+      bottom: 6px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(25, 27, 29, 0.72);
+      color: #ffffff;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+    }
+
+    .rbx-av-page .rbx-av-ctrl-btn[aria-pressed='true'] {
+      background: var(--color-content-emphasis);
+      color: var(--color-surface-0);
+      border-color: var(--color-content-emphasis);
+    }
+
+    .rbx-av-page .rbx-av-ctrl-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .rbx-av-page .rbx-av-filter-btn[aria-pressed='true'] {
+      background: var(--color-content-emphasis);
+      color: var(--color-surface-0);
+      border-color: var(--color-content-emphasis);
+    }
+
+    .rbx-av-page .rbx-av-save-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    .rbx-av-page .rbx-av-save-row .rbx-av-save-btn {
+      flex: 1 1 auto;
+    }
+
+    .rbx-av-page :is(button, a, input, [role='button']):focus-visible {
+      outline: 2px solid var(--color-system-emphasis, #335fff);
+      outline-offset: 2px;
     }
   </style>
 </Shell>

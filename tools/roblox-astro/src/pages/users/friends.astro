@@ -6,201 +6,1321 @@ const friendTabs = [
   { id: 'all', label: 'Friends', active: true },
   { id: 'online', label: 'Online' },
   { id: 'requests', label: 'Friend Requests' },
+  { id: 'followers', label: 'Followers' },
+  { id: 'following', label: 'Following' },
 ];
 ---
 <Shell title="Friends" activePath="/users/friends">
-  <div class="rbx-page-header">
-    <h1 class="rbx-page-title">Friends (<span id="friends-total-count">0</span>)</h1>
-    <form id="friend-add-form" style="display:flex;gap:8px;align-items:center">
-      <input id="friend-target-id" type="number" min="1" class="rbx-input" placeholder="Account ID" style="width:150px" required />
-      <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Send Request</button>
-    </form>
+  <div class="rbx-page-header rbx-friends-header">
+    <div>
+      <h1 class="rbx-page-title">Friends (<span id="friends-total-count">0</span>)</h1>
+      <div class="rbx-friends-summary" id="friends-summary" aria-live="polite">
+        <span class="rbx-friends-stat"><strong id="stat-online">0</strong> Online</span>
+        <span class="rbx-friends-stat"><strong id="stat-ingame">0</strong> In Game</span>
+        <span class="rbx-friends-stat"><strong id="stat-requests">0</strong> Requests</span>
+        <span class="rbx-friends-stat"><strong id="stat-followers">0</strong> Followers</span>
+        <span class="rbx-friends-stat"><strong id="stat-following">0</strong> Following</span>
+      </div>
+    </div>
+    <div class="rbx-friends-actions">
+      <form id="friend-search-form" class="rbx-friends-search-form" role="search">
+        <input
+          id="friend-filter-input"
+          type="search"
+          class="rbx-input"
+          placeholder="Search users or filter list..."
+          aria-label="Search users or filter list"
+          autocomplete="off"
+        />
+        <button type="submit" class="rbx-btn rbx-btn-sm">Search Users</button>
+      </form>
+      <form id="friend-add-form" class="rbx-friends-add-form">
+        <input
+          id="friend-target-id"
+          type="number"
+          min="1"
+          class="rbx-input"
+          placeholder="Account ID"
+          aria-label="Account ID"
+          style="width:128px"
+          required
+        />
+        <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm" id="friend-add-btn">Send Request</button>
+      </form>
+    </div>
   </div>
+
+  <div id="friends-ratelimit-banner" class="rbx-friends-banner rbx-friends-banner--warn" role="alert" hidden></div>
+
+  <section id="friends-user-search-panel" class="rbx-panel rbx-friends-search-panel" aria-label="User search results" hidden>
+    <div class="rbx-friends-search-head">
+      <h2 class="rbx-friends-search-title">People Search: <span id="friends-search-query"></span></h2>
+      <button type="button" class="rbx-btn rbx-btn-sm" id="friends-search-clear">Close</button>
+    </div>
+    <div id="friends-search-results" class="rbx-friends-grid"></div>
+  </section>
 
   <TabBar id="friends-tabs" tabs={friendTabs} />
 
-  <div id="friends-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px"></div>
+  <div id="friends-list" class="rbx-friends-grid" aria-live="polite"></div>
+
+  <style is:global>
+    .rbx-friends-header {
+      flex-wrap: wrap;
+      align-items: flex-start;
+      gap: 14px;
+    }
+
+    .rbx-friends-summary {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 6px;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-friends-stat strong {
+      color: var(--rbx-text-primary);
+      font-weight: 700;
+    }
+
+    .rbx-friends-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .rbx-friends-search-form,
+    .rbx-friends-add-form {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .rbx-friends-search-form .rbx-input {
+      width: 220px;
+    }
+
+    .rbx-friends-banner {
+      margin-bottom: 14px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      border: 1px solid var(--rbx-border);
+    }
+
+    .rbx-friends-banner--warn {
+      background: rgba(245, 130, 32, 0.14);
+      border-color: rgba(245, 130, 32, 0.45);
+      color: #8a4300;
+    }
+
+    :root[data-theme='dark'] .rbx-friends-banner--warn {
+      background: rgba(245, 130, 32, 0.18);
+      border-color: rgba(245, 130, 32, 0.55);
+      color: #ffd09a;
+    }
+
+    .rbx-friends-search-panel {
+      margin-bottom: 16px;
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+    }
+
+    .rbx-friends-search-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .rbx-friends-search-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-friends-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      gap: 14px;
+    }
+
+    .rbx-friend-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px;
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      border-radius: 10px;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .rbx-friend-card:hover {
+      border-color: var(--rbx-border-strong);
+      background: var(--rbx-surface-raised);
+    }
+
+    .rbx-friend-card-main {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .rbx-friend-avatar-wrap {
+      position: relative;
+      flex-shrink: 0;
+      width: 54px;
+      height: 54px;
+    }
+
+    .rbx-friend-avatar-wrap .rbx-friend-avatar {
+      width: 54px;
+      height: 54px;
+      border-radius: 50%;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+      background: var(--rbx-surface-raised);
+      border: 1px solid var(--rbx-border);
+    }
+
+    .rbx-friend-avatar-wrap .rbx-friend-avatar img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .rbx-presence-ring {
+      position: absolute;
+      right: 0;
+      bottom: 0;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 2px solid var(--rbx-surface);
+      background: #8c9196;
+    }
+
+    .rbx-presence-ring[data-ptype='1'] {
+      background: #00a2ff;
+    }
+
+    .rbx-presence-ring[data-ptype='2'] {
+      background: #00b06f;
+    }
+
+    .rbx-presence-ring[data-ptype='3'] {
+      background: #f58220;
+    }
+
+    .rbx-friend-meta {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .rbx-friend-name-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .rbx-friend-name {
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+      text-decoration: none;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .rbx-friend-name:hover {
+      text-decoration: underline;
+    }
+
+    .rbx-verified-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #0066ff;
+      color: #fff;
+      font-size: 10px;
+      font-weight: 800;
+      flex-shrink: 0;
+    }
+
+    .rbx-friend-handle {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .rbx-friend-status {
+      margin-top: 3px;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .rbx-friend-status[data-ptype='1'] {
+      color: #0077cc;
+      font-weight: 600;
+    }
+
+    .rbx-friend-status[data-ptype='2'] {
+      color: #008a56;
+      font-weight: 600;
+    }
+
+    .rbx-friend-status[data-ptype='3'] {
+      color: #c76200;
+      font-weight: 600;
+    }
+
+    :root[data-theme='dark'] .rbx-friend-status[data-ptype='1'] {
+      color: #5bbcff;
+    }
+
+    :root[data-theme='dark'] .rbx-friend-status[data-ptype='2'] {
+      color: #36d694;
+    }
+
+    :root[data-theme='dark'] .rbx-friend-status[data-ptype='3'] {
+      color: #ffb266;
+    }
+
+    .rbx-friend-card-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      align-items: flex-end;
+      flex-shrink: 0;
+    }
+
+    .rbx-friend-card-actions-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .rbx-btn-join-game {
+      background: #00b06f;
+      border-color: #009c62;
+      color: #fff;
+      font-weight: 700;
+    }
+
+    .rbx-btn-join-game:hover {
+      background: #009c62;
+    }
+
+    :root[data-theme='dark'] .rbx-btn-join-game {
+      background: #02b757;
+      border-color: #02a04c;
+      color: #fff;
+    }
+
+    .rbx-btn-join-game:focus-visible,
+    .rbx-friend-card button:focus-visible,
+    .rbx-friend-card a:focus-visible,
+    .rbx-friends-header button:focus-visible,
+    .rbx-friends-header input:focus-visible {
+      outline: 2px solid #00a2ff;
+      outline-offset: 2px;
+    }
+
+    @media (max-width: 640px) {
+      .rbx-friends-search-form .rbx-input {
+        width: 170px;
+      }
+
+      .rbx-friend-card {
+        flex-direction: column;
+        align-items: stretch;
+      }
+
+      .rbx-friend-card-actions {
+        align-items: flex-start;
+      }
+
+      .rbx-friend-card-actions-row {
+        justify-content: flex-start;
+      }
+    }
+  </style>
 
   <script>
-    import { AccountApi, RccApi, SocialApi, escapeHtml } from '../../lib/api';
-    import { renderEmptyState } from '../../lib/render';
+    import { AccountApi, ApiError, RccApi, SocialApi, Wave3Api, apiFetch, escapeHtml } from '../../lib/api';
+    import type { FriendEntry, FriendRequestEntry } from '../../lib/api';
+    import { isSafeSameOriginImg, renderEmptyState } from '../../lib/render';
     import { ensureGuestForPlay } from '../../lib/guest';
 
-    let tab: 'all' | 'online' | 'requests' = 'all';
+    type FriendsTab = 'all' | 'online' | 'requests' | 'followers' | 'following';
+
+    interface UserPresenceRow {
+      userId: number;
+      userPresenceType: number;
+      lastLocation?: string;
+      placeId?: number;
+      roomId?: string;
+      gameId?: string;
+    }
+
+    interface FollowRow {
+      id: number;
+      name: string;
+      displayName?: string;
+      thumbnail?: string;
+      createdAt?: number;
+    }
+
+    interface SearchUserRow {
+      id: number;
+      name: string;
+      displayName?: string;
+      thumbnail?: string;
+      hasVerifiedBadge?: boolean;
+    }
+
+    const VALID_TABS: FriendsTab[] = ['all', 'online', 'requests', 'followers', 'following'];
+
     const listEl = document.getElementById('friends-list');
     const countEl = document.getElementById('friends-total-count');
+    const statOnlineEl = document.getElementById('stat-online');
+    const statInGameEl = document.getElementById('stat-ingame');
+    const statReqEl = document.getElementById('stat-requests');
+    const statFollowersEl = document.getElementById('stat-followers');
+    const statFollowingEl = document.getElementById('stat-following');
+    const rateLimitBanner = document.getElementById('friends-ratelimit-banner');
+    const searchPanel = document.getElementById('friends-user-search-panel');
+    const searchQueryEl = document.getElementById('friends-search-query');
+    const searchResultsEl = document.getElementById('friends-search-results');
+    const filterInput = document.getElementById('friend-filter-input') as HTMLInputElement | null;
+    const addForm = document.getElementById('friend-add-form') as HTMLFormElement | null;
+    const addBtn = document.getElementById('friend-add-btn') as HTMLButtonElement | null;
 
-    async function load(): Promise<void> {
+    const initialParams = new URLSearchParams(window.location.search);
+    const initialTab = initialParams.get('tab') as FriendsTab | null;
+    let tab: FriendsTab = initialTab && VALID_TABS.includes(initialTab) ? initialTab : 'all';
+    if (filterInput && initialParams.get('q')) {
+      filterInput.value = initialParams.get('q') || '';
+    }
+
+    let currentAccountId = 0;
+    let rateLimitUntil = 0;
+    let rateLimitTimer: number | null = null;
+    let pollTimer: number | null = null;
+    let lastSearchKeyword = '';
+    let followingIds = new Set<number>();
+    let cachedFriends: FriendEntry[] = [];
+    let cachedRequests: FriendRequestEntry[] = [];
+    let cachedFollowRows: FollowRow[] = [];
+    let cachedPresenceMap = new Map<number, UserPresenceRow>();
+    let cachedTabLoaded: FriendsTab | null = null;
+
+    function syncTabUi(): void {
+      document.querySelectorAll<HTMLButtonElement>('#friends-tabs [data-tab-id]').forEach((b) => {
+        b.setAttribute('aria-selected', b.dataset.tabId === tab ? 'true' : 'false');
+      });
+    }
+
+    function setTabUrl(nextTab: FriendsTab): void {
+      const url = new URL(window.location.href);
+      if (nextTab === 'all') {
+        url.searchParams.delete('tab');
+      } else {
+        url.searchParams.set('tab', nextTab);
+      }
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+
+    function extractRetryAfter(err: unknown): number {
+      if (err instanceof ApiError && err.body && typeof err.body === 'object') {
+        const ra = (err.body as { retryAfter?: unknown }).retryAfter;
+        if (typeof ra === 'number' && Number.isFinite(ra) && ra > 0) return Math.ceil(ra);
+      }
+      return 30;
+    }
+
+    function handleRateLimitError(err: unknown, fallbackMessage: string): boolean {
+      if (err instanceof ApiError && err.status === 429) {
+        const secs = extractRetryAfter(err);
+        triggerRateLimit(secs);
+        window.rbxToast?.(`Rate limited. Retry in ${secs}s.`, 'error');
+        return true;
+      }
+      if (err instanceof ApiError && err.status === 403) {
+        const rawErr = err.body && typeof err.body === 'object' ? String((err.body as { error?: unknown }).error || '') : '';
+        if (/guest|unclaimed/i.test(rawErr) || /guest|unclaimed/i.test(err.message)) {
+          window.rbxToast?.('Sign in or claim your account to manage friends and follows.', 'error');
+          return true;
+        }
+      }
+      window.rbxToast?.(err instanceof Error ? err.message : fallbackMessage, 'error');
+      return false;
+    }
+
+    function isRateLimited(): boolean {
+      return Date.now() < rateLimitUntil;
+    }
+
+    function triggerRateLimit(seconds: number): void {
+      rateLimitUntil = Date.now() + Math.max(1, seconds) * 1000;
+      updateRateLimitBanner();
+      if (rateLimitTimer !== null) window.clearInterval(rateLimitTimer);
+      rateLimitTimer = window.setInterval(() => {
+        updateRateLimitBanner();
+        if (!isRateLimited() && rateLimitTimer !== null) {
+          window.clearInterval(rateLimitTimer);
+          rateLimitTimer = null;
+        }
+      }, 1000);
+    }
+
+    function updateRateLimitBanner(): void {
+      if (!rateLimitBanner) return;
+      const remain = Math.ceil((rateLimitUntil - Date.now()) / 1000);
+      if (remain > 0) {
+        rateLimitBanner.hidden = false;
+        rateLimitBanner.textContent = `Too many requests (HTTP 429). Please wait ${remain}s before trying again.`;
+        if (addBtn) addBtn.disabled = true;
+      } else {
+        rateLimitBanner.hidden = true;
+        rateLimitBanner.textContent = '';
+        if (addBtn) addBtn.disabled = false;
+      }
+    }
+
+    function initialsFor(name: string): string {
+      const cleaned = (name || '?').trim();
+      if (!cleaned) return '?';
+      return cleaned.slice(0, 2).toUpperCase();
+    }
+
+    function renderAvatar(thumbnail: string | undefined, displayName: string, ptype: number, showPresence: boolean): string {
+      const safeImg = isSafeSameOriginImg(thumbnail) ? thumbnail : '';
+      const initials = initialsFor(displayName);
+      const inner = safeImg
+        ? `<img src="${escapeHtml(safeImg)}" alt="${escapeHtml(displayName)}" data-avatar-initials="${escapeHtml(initials)}" loading="lazy" />`
+        : escapeHtml(initials);
+      const dot = showPresence
+        ? `<span class="rbx-presence-ring" data-ptype="${ptype}" title="${escapeHtml(presenceLabel(ptype))}"></span>`
+        : '';
+      return `<div class="rbx-friend-avatar-wrap"><div class="rbx-friend-avatar">${inner}</div>${dot}</div>`;
+    }
+
+    function wireAvatarFallbacks(container: HTMLElement): void {
+      container.querySelectorAll<HTMLImageElement>('img[data-avatar-initials]').forEach((img) => {
+        img.addEventListener('error', () => {
+          const parent = img.parentElement;
+          if (!parent) return;
+          parent.textContent = img.dataset.avatarInitials || '?';
+        }, { once: true });
+      });
+    }
+
+    function presenceLabel(ptype: number, lastLocation?: string): string {
+      if (ptype === 2) return lastLocation && lastLocation !== 'Offline' ? lastLocation : 'In Game';
+      if (ptype === 3) return lastLocation && lastLocation !== 'Offline' ? lastLocation : 'In Studio';
+      if (ptype === 1) return lastLocation && lastLocation !== 'Offline' ? lastLocation : 'Online';
+      return 'Offline';
+    }
+
+    async function fetchBatchPresence(userIds: number[]): Promise<Map<number, UserPresenceRow>> {
+      const map = new Map<number, UserPresenceRow>();
+      const unique = Array.from(new Set(userIds.filter((id) => Number.isFinite(id) && id > 0))).slice(0, 100);
+      if (!unique.length) return map;
+
+      const body = JSON.stringify({ userIds: unique });
+      let rows: UserPresenceRow[] = [];
+      try {
+        const res = await apiFetch<{ userPresences?: UserPresenceRow[] }>('/v1/presence/users', {
+          method: 'POST',
+          body,
+        });
+        rows = Array.isArray(res.userPresences) ? res.userPresences : [];
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 429) {
+          triggerRateLimit(extractRetryAfter(err));
+          return map;
+        }
+        try {
+          const fallback = await apiFetch<{ userPresences?: UserPresenceRow[] }>(
+            '/roblox/social/presence/users',
+            { method: 'POST', body },
+          );
+          rows = Array.isArray(fallback.userPresences) ? fallback.userPresences : [];
+        } catch {
+          return map;
+        }
+      }
+      for (const row of rows) {
+        if (row && typeof row.userId === 'number') {
+          map.set(row.userId, row);
+        }
+      }
+      return map;
+    }
+
+    async function fetchFollowCount(userId: number): Promise<{ followersCount: number; followingCount: number }> {
+      if (!userId) return { followersCount: 0, followingCount: 0 };
+      try {
+        const res = await apiFetch<{ followersCount?: number; followingCount?: number }>(
+          `/roblox/social/follow/${encodeURIComponent(String(userId))}`,
+        );
+        return {
+          followersCount: Number(res.followersCount || 0),
+          followingCount: Number(res.followingCount || 0),
+        };
+      } catch {
+        return { followersCount: 0, followingCount: 0 };
+      }
+    }
+
+    async function fetchFriendStatuses(userIds: number[]): Promise<Map<number, string>> {
+      const map = new Map<number, string>();
+      const unique = Array.from(new Set(userIds.filter((id) => Number.isFinite(id) && id > 0))).slice(0, 100);
+      if (!unique.length) return map;
+      try {
+        const res = await apiFetch<{ data?: Array<{ id: number; status: string }> }>(
+          `/roblox/social/friends/statuses?userIds=${encodeURIComponent(unique.join(','))}`,
+        );
+        for (const item of res.data || []) {
+          map.set(item.id, item.status);
+        }
+      } catch {
+        // Optional enrichment
+      }
+      return map;
+    }
+
+    async function joinFriendGame(
+      roomId: string,
+      placeId: number,
+      location: string,
+      friendName: string,
+    ): Promise<void> {
+      const ready = await ensureGuestForPlay();
+      if (!ready) return;
+
+      if (!roomId && placeId > 0) {
+        window.location.assign(`/games/${encodeURIComponent(String(placeId))}?autoPlay=1`);
+        return;
+      }
+      if (!roomId) return;
+
+      try {
+        const j = await RccApi.joinRoom(roomId);
+        const roomIdStr = String(j.roomId || roomId);
+        const ticketStr = String(j.ticket || '');
+        const placeIdStr = String(j.placeId || placeId || '1818');
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        let wsUrl = '';
+        if (j.ws) {
+          if (j.ws.startsWith('ws://') || j.ws.startsWith('wss://')) {
+            wsUrl = j.ws;
+          } else {
+            const wsPath = j.ws.includes('ticket=') || !ticketStr
+              ? j.ws
+              : `${j.ws}${j.ws.includes('?') ? '&' : '?'}ticket=${encodeURIComponent(ticketStr)}`;
+            wsUrl = `${proto}//${window.location.host}${wsPath}`;
+          }
+        } else {
+          wsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws${ticketStr ? `?ticket=${encodeURIComponent(ticketStr)}` : ''}`;
+        }
+        const wtRelayUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}${ticketStr ? `&ticket=${encodeURIComponent(ticketStr)}` : ''}`;
+        const expTitle = location || `Joining ${friendName || 'Friend'}`;
+        const params = new URLSearchParams({
+          placeId: placeIdStr,
+          roomId: roomIdStr,
+          ticket: ticketStr,
+          title: expTitle,
+          wsRelayUrl: wsUrl,
+          wtRelayUrl,
+        });
+        const sess = await AccountApi.getSession().catch(() => null);
+        const signedUserId = sess ? Number(sess.accountId || sess.userId || 0) : 0;
+        if (signedUserId > 0 && sess) {
+          params.set('userId', String(signedUserId));
+          params.set('username', sess.username || 'Guest');
+          params.set('displayName', sess.displayName || sess.username || 'Guest');
+        }
+        window.rbxToast?.(`Joined friend's room ${roomIdStr}!`, 'success');
+        window.location.assign(`/play-frame?${params.toString()}`);
+      } catch (err) {
+        if (placeId > 0) {
+          window.rbxToast?.('Room unavailable, opening experience page...', 'info');
+          window.location.assign(`/games/${encodeURIComponent(String(placeId))}?autoPlay=1`);
+          return;
+        }
+        handleRateLimitError(err, 'Join failed');
+      }
+    }
+
+    function wireJoinButtons(container: HTMLElement): void {
+      container.querySelectorAll<HTMLButtonElement>('[data-join-friend]').forEach((b) => {
+        b.addEventListener('click', async () => {
+          b.disabled = true;
+          try {
+            await joinFriendGame(
+              b.dataset.joinFriend || '',
+              Number(b.dataset.friendPlaceId || 0),
+              b.dataset.friendLocation || '',
+              b.dataset.friendName || '',
+            );
+          } finally {
+            b.disabled = false;
+          }
+        });
+      });
+    }
+
+    async function ensureCurrentAccountId(): Promise<number> {
+      if (currentAccountId > 0) return currentAccountId;
+      try {
+        const sess = await AccountApi.getSession();
+        currentAccountId = Number(sess.accountId || sess.userId || 0);
+      } catch {
+        currentAccountId = 0;
+      }
+      return currentAccountId;
+    }
+
+    function getFilterTerm(): string {
+      return (filterInput?.value || '').trim().toLowerCase();
+    }
+
+    async function refreshSummaryCounts(friendsList?: FriendEntry[], reqCountOverride?: number): Promise<void> {
+      const uid = await ensureCurrentAccountId();
+      const [cntRes, reqRes, followRes, notifRes] = await Promise.all([
+        SocialApi.friendsCount().catch(() => ({ count: friendsList ? friendsList.length : 0 })),
+        typeof reqCountOverride === 'number'
+          ? Promise.resolve({ data: new Array(reqCountOverride) as FriendRequestEntry[] })
+          : SocialApi.friendRequests().catch(() => ({ data: [] as FriendRequestEntry[] })),
+        fetchFollowCount(uid),
+        apiFetch<{ unreadNotifications?: number; count?: number }>('/roblox/social/notifications/unread-count').catch(() => null),
+      ]);
+      if (countEl) countEl.textContent = String(cntRes.count || 0);
+      if (statReqEl) statReqEl.textContent = String(reqRes.data.length);
+      if (statFollowersEl) statFollowersEl.textContent = String(followRes.followersCount);
+      if (statFollowingEl) statFollowingEl.textContent = String(followRes.followingCount);
+      if (notifRes) {
+        const unread = Number(notifRes.unreadNotifications ?? notifRes.count ?? 0);
+        const badge = document.getElementById('rbx-notif-badge');
+        if (badge) {
+          badge.textContent = unread > 99 ? '99+' : String(unread);
+          badge.hidden = unread <= 0;
+        }
+      }
+      if (friendsList) {
+        const online = friendsList.filter((f) => f.userPresenceType > 0 || f.isOnline).length;
+        const inGame = friendsList.filter((f) => f.userPresenceType === 2).length;
+        if (statOnlineEl) statOnlineEl.textContent = String(online);
+        if (statInGameEl) statInGameEl.textContent = String(inGame);
+      }
+    }
+
+    function mergePresence(f: FriendEntry, p?: UserPresenceRow): FriendEntry {
+      if (!p) return f;
+      const roomId = p.roomId || p.gameId || f.roomId || '';
+      const placeId = p.placeId || f.placeId || 0;
+      const ptype = typeof p.userPresenceType === 'number' ? p.userPresenceType : f.userPresenceType;
+      const lastLocation = p.lastLocation || f.lastLocation || presenceLabel(ptype);
+      return {
+        ...f,
+        userPresenceType: ptype,
+        isOnline: ptype > 0,
+        placeId,
+        roomId,
+        lastLocation,
+        presence: ptype === 2 ? 'in_game' : ptype === 3 ? 'in_studio' : ptype === 1 ? 'online' : 'offline',
+      };
+    }
+
+    function renderFriendCard(f: FriendEntry): string {
+      const display = f.displayName || f.name;
+      const ptype = f.userPresenceType || (f.isOnline ? 1 : 0);
+      const loc = presenceLabel(ptype, f.lastLocation || f.presence);
+      const canJoin = ptype === 2 && (Boolean(f.roomId) || (f.placeId || 0) > 0);
+      const joinBtn = canJoin || Boolean(f.roomId)
+        ? `<button type="button" class="rbx-btn rbx-btn-sm rbx-btn-join-game" data-join-friend="${escapeHtml(f.roomId || '')}" data-friend-place-id="${f.placeId || 0}" data-friend-location="${escapeHtml(loc)}" data-friend-name="${escapeHtml(display)}">Join Game</button>`
+        : '';
+      return `
+        <div class="rbx-friend-card" data-friend-id="${f.id}">
+          <div class="rbx-friend-card-main">
+            ${renderAvatar(f.thumbnail, display, ptype, true)}
+            <div class="rbx-friend-meta">
+              <div class="rbx-friend-name-row">
+                <a href="/users/${f.id}/profile" class="rbx-friend-name">${escapeHtml(display)}</a>
+              </div>
+              <div class="rbx-friend-handle">@${escapeHtml(f.name)}</div>
+              <div class="rbx-friend-status" data-ptype="${ptype}" title="${escapeHtml(loc)}">
+                ${escapeHtml(loc)}
+              </div>
+            </div>
+          </div>
+          <div class="rbx-friend-card-actions">
+            <div class="rbx-friend-card-actions-row">
+              ${joinBtn}
+              <a href="/my/messages?to=${f.id}" class="rbx-btn rbx-btn-sm">Message</a>
+              <button type="button" class="rbx-btn rbx-btn-sm" data-unfriend="${f.id}">Unfriend</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderFollowCard(row: FollowRow, p: UserPresenceRow | undefined, isFollowingTab: boolean): string {
+      const display = row.displayName || row.name;
+      const ptype = p ? p.userPresenceType : 0;
+      const loc = presenceLabel(ptype, p?.lastLocation);
+      const roomId = p?.roomId || p?.gameId || '';
+      const placeId = p?.placeId || 0;
+      const alreadyFollowing = isFollowingTab || followingIds.has(row.id);
+      const joinBtn = (ptype === 2 && (roomId || placeId > 0)) || Boolean(roomId)
+        ? `<button type="button" class="rbx-btn rbx-btn-sm rbx-btn-join-game" data-join-friend="${escapeHtml(roomId)}" data-friend-place-id="${placeId}" data-friend-location="${escapeHtml(loc)}" data-friend-name="${escapeHtml(display)}">Join Game</button>`
+        : '';
+      const followBtn = alreadyFollowing
+        ? `<button type="button" class="rbx-btn rbx-btn-sm" data-unfollow="${row.id}">Unfollow</button>`
+        : `<button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-follow-user="${row.id}">${isFollowingTab ? 'Follow' : 'Follow Back'}</button>`;
+      return `
+        <div class="rbx-friend-card" data-user-id="${row.id}">
+          <div class="rbx-friend-card-main">
+            ${renderAvatar(row.thumbnail, display, ptype, true)}
+            <div class="rbx-friend-meta">
+              <div class="rbx-friend-name-row">
+                <a href="/users/${row.id}/profile" class="rbx-friend-name">${escapeHtml(display)}</a>
+              </div>
+              <div class="rbx-friend-handle">@${escapeHtml(row.name)}</div>
+              <div class="rbx-friend-status" data-ptype="${ptype}" title="${escapeHtml(loc)}">
+                ${escapeHtml(loc)}
+              </div>
+            </div>
+          </div>
+          <div class="rbx-friend-card-actions">
+            <div class="rbx-friend-card-actions-row">
+              ${joinBtn}
+              ${followBtn}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    async function refreshFollowingIds(uid: number): Promise<Set<number>> {
+      if (!uid) return followingIds;
+      try {
+        const res = await Wave3Api.following(uid);
+        const rows = (res.data || []) as FollowRow[];
+        followingIds = new Set(rows.map((r) => r.id));
+      } catch {
+        // Keep existing cache on transient errors.
+      }
+      return followingIds;
+    }
+
+    function wireRequestButtons(): void {
+      if (!listEl) return;
+      listEl.querySelectorAll<HTMLButtonElement>('[data-accept]').forEach((b) =>
+        b.addEventListener('click', async () => {
+          if (isRateLimited()) return;
+          b.disabled = true;
+          try {
+            await SocialApi.acceptFriend(Number(b.dataset.accept));
+            window.rbxToast?.('Friend request accepted', 'success');
+            void load();
+          } catch (err) {
+            handleRateLimitError(err, 'Failed to accept request');
+            b.disabled = false;
+          }
+        }),
+      );
+      listEl.querySelectorAll<HTMLButtonElement>('[data-decline]').forEach((b) =>
+        b.addEventListener('click', async () => {
+          if (isRateLimited()) return;
+          b.disabled = true;
+          try {
+            await SocialApi.declineFriend(Number(b.dataset.decline));
+            window.rbxToast?.('Friend request declined', 'info');
+            void load();
+          } catch (err) {
+            handleRateLimitError(err, 'Failed to decline request');
+            b.disabled = false;
+          }
+        }),
+      );
+    }
+
+    function wireFollowButtons(): void {
+      if (!listEl) return;
+      wireJoinButtons(listEl);
+      listEl.querySelectorAll<HTMLButtonElement>('[data-unfollow]').forEach((b) =>
+        b.addEventListener('click', async () => {
+          if (isRateLimited()) return;
+          const targetId = Number(b.dataset.unfollow);
+          b.disabled = true;
+          try {
+            await apiFetch(`/roblox/social/follow/${targetId}`, { method: 'DELETE' });
+            followingIds.delete(targetId);
+            window.rbxToast?.('Unfollowed user', 'info');
+            void load();
+          } catch (err) {
+            handleRateLimitError(err, 'Failed to unfollow');
+            b.disabled = false;
+          }
+        }),
+      );
+      listEl.querySelectorAll<HTMLButtonElement>('[data-follow-user]').forEach((b) =>
+        b.addEventListener('click', async () => {
+          if (isRateLimited()) return;
+          const targetId = Number(b.dataset.followUser);
+          b.disabled = true;
+          try {
+            await SocialApi.follow(targetId);
+            followingIds.add(targetId);
+            window.rbxToast?.('Now following user', 'success');
+            void load();
+          } catch (err) {
+            handleRateLimitError(err, 'Failed to follow user');
+            b.disabled = false;
+          }
+        }),
+      );
+    }
+
+    function wireFriendButtons(): void {
+      if (!listEl) return;
+      wireJoinButtons(listEl);
+      listEl.querySelectorAll<HTMLButtonElement>('[data-unfriend]').forEach((b) =>
+        b.addEventListener('click', async () => {
+          if (isRateLimited()) return;
+          b.disabled = true;
+          try {
+            await SocialApi.unfriend(Number(b.dataset.unfriend));
+            window.rbxToast?.('Removed friend', 'info');
+            void load();
+          } catch (err) {
+            handleRateLimitError(err, 'Failed to remove friend');
+            b.disabled = false;
+          }
+        }),
+      );
+    }
+
+    function renderActiveTabFromCache(): boolean {
+      if (!listEl || cachedTabLoaded !== tab) return false;
+      const qFilter = getFilterTerm();
+
+      if (tab === 'requests') {
+        const filtered = qFilter
+          ? cachedRequests.filter(
+              (r) =>
+                r.name.toLowerCase().includes(qFilter) ||
+                (r.displayName || '').toLowerCase().includes(qFilter),
+            )
+          : cachedRequests;
+        if (!filtered.length) {
+          listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('No pending friend requests', qFilter ? 'No requests match your filter.' : 'Incoming friend requests will appear here.')}</div>`;
+          return true;
+        }
+        listEl.innerHTML = filtered
+          .map((r) => {
+            const display = r.displayName || r.name;
+            const sentLabel = r.sentAt ? new Date(r.sentAt * 1000).toLocaleDateString() : '';
+            return `
+              <div class="rbx-friend-card" data-request-id="${r.id}">
+                <div class="rbx-friend-card-main">
+                  ${renderAvatar(r.thumbnail, display, 0, false)}
+                  <div class="rbx-friend-meta">
+                    <div class="rbx-friend-name-row">
+                      <a href="/users/${r.id}/profile" class="rbx-friend-name">${escapeHtml(display)}</a>
+                    </div>
+                    <div class="rbx-friend-handle">@${escapeHtml(r.name)}</div>
+                    ${sentLabel ? `<div class="rbx-friend-status">Requested ${escapeHtml(sentLabel)}</div>` : ''}
+                  </div>
+                </div>
+                <div class="rbx-friend-card-actions">
+                  <div class="rbx-friend-card-actions-row">
+                    <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-accept="${r.id}">Accept</button>
+                    <button type="button" class="rbx-btn rbx-btn-sm" data-decline="${r.id}">Decline</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+        wireRequestButtons();
+        wireAvatarFallbacks(listEl);
+        return true;
+      }
+
+      if (tab === 'followers' || tab === 'following') {
+        const isFollowingTab = tab === 'following';
+        const filtered = qFilter
+          ? cachedFollowRows.filter(
+              (r) =>
+                r.name.toLowerCase().includes(qFilter) ||
+                (r.displayName || '').toLowerCase().includes(qFilter),
+            )
+          : cachedFollowRows;
+        if (!filtered.length) {
+          listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState(isFollowingTab ? 'Not following anyone yet' : 'No followers yet', qFilter ? 'No users match your filter.' : (isFollowingTab ? 'Search for players above to follow them.' : 'Players who follow you will appear here.'))}</div>`;
+          return true;
+        }
+        listEl.innerHTML = filtered
+          .map((r) => renderFollowCard(r, cachedPresenceMap.get(r.id), isFollowingTab))
+          .join('');
+        wireFollowButtons();
+        wireAvatarFallbacks(listEl);
+        return true;
+      }
+
+      const filtered = qFilter
+        ? cachedFriends.filter(
+            (f) =>
+              f.name.toLowerCase().includes(qFilter) ||
+              (f.displayName || '').toLowerCase().includes(qFilter),
+          )
+        : cachedFriends;
+      if (!filtered.length) {
+        listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('No friends to display', tab === 'online' ? 'None of your friends are online right now.' : (qFilter ? 'No friends match your filter.' : 'Search users above or send a friend request by Account ID.'))}</div>`;
+        return true;
+      }
+      listEl.innerHTML = filtered.map(renderFriendCard).join('');
+      wireFriendButtons();
+      wireAvatarFallbacks(listEl);
+      return true;
+    }
+
+    async function load(silent = false): Promise<void> {
       if (!listEl) return;
       if ((window as unknown as { __RBX_SESSION__?: unknown }).__RBX_SESSION__ === null) {
         if (countEl) countEl.textContent = '0';
-        listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to view friends', 'Log in to manage your friends and incoming requests.')}</div>`;
+        listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to view friends', 'Log in to manage your friends, requests, followers, and following.')}</div>`;
         return;
       }
-      listEl.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading...</div>`;
+      if (!silent) {
+        listEl.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading...</div>`;
+      }
       try {
-        const cnt = await SocialApi.friendsCount().catch(() => ({ count: 0 }));
-        if (countEl) countEl.textContent = String(cnt.count);
+        const uid = await ensureCurrentAccountId();
 
         if (tab === 'requests') {
           const res = await SocialApi.friendRequests();
-          if (!res.data.length) {
-            listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('No pending friend requests', 'Incoming friend requests will appear here.')}</div>`;
+          cachedRequests = res.data;
+          cachedTabLoaded = 'requests';
+          void refreshSummaryCounts(undefined, res.data.length);
+          renderActiveTabFromCache();
+          return;
+        }
+
+        if (tab === 'followers' || tab === 'following') {
+          if (!uid) {
+            listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to view follows', 'Log in to view your followers and following lists.')}</div>`;
             return;
           }
-          listEl.innerHTML = res.data
-            .map(
-              (r) => `
-              <div class="rbx-panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-                <div>
-                  <a href="/users/${r.id}/profile" style="font-weight:700">${escapeHtml(r.displayName || r.name)}</a>
-                  <div style="font-size:12px;color:var(--rbx-text-muted)">@${escapeHtml(r.name)}</div>
-                </div>
-                <div style="display:flex;gap:6px">
-                  <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-accept="${r.id}">Accept</button>
-                  <button type="button" class="rbx-btn rbx-btn-sm" data-decline="${r.id}">Decline</button>
-                </div>
-              </div>`,
-            )
-            .join('');
-          listEl.querySelectorAll<HTMLButtonElement>('[data-accept]').forEach((b) =>
-            b.addEventListener('click', async () => {
-              await SocialApi.acceptFriend(Number(b.dataset.accept));
-              window.rbxToast?.('Friend request accepted', 'success');
-              void load();
-            }),
-          );
-          listEl.querySelectorAll<HTMLButtonElement>('[data-decline]').forEach((b) =>
-            b.addEventListener('click', async () => {
-              await SocialApi.declineFriend(Number(b.dataset.decline));
-              window.rbxToast?.('Friend request declined', 'info');
-              void load();
-            }),
-          );
+          const isFollowingTab = tab === 'following';
+          const res = isFollowingTab ? await Wave3Api.following(uid) : await Wave3Api.followers(uid);
+          const rows = (res.data || []) as FollowRow[];
+          if (isFollowingTab) {
+            followingIds = new Set(rows.map((r) => r.id));
+          } else {
+            await refreshFollowingIds(uid);
+          }
+          cachedFollowRows = rows;
+          cachedPresenceMap = await fetchBatchPresence(rows.map((r) => r.id));
+          cachedTabLoaded = tab;
+          void refreshSummaryCounts();
+          renderActiveTabFromCache();
           return;
         }
 
         const res = tab === 'online' ? await SocialApi.onlineFriends() : await SocialApi.friends();
-        const qFilter = (new URLSearchParams(window.location.search).get('q') || '').trim().toLowerCase();
-        const filtered = qFilter
-          ? res.data.filter(
-              (f) =>
-                f.name.toLowerCase().includes(qFilter) ||
-                (f.displayName || '').toLowerCase().includes(qFilter),
-            )
-          : res.data;
-        if (!filtered.length) {
-          listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('No friends to display', tab === 'online' ? 'None of your friends are online right now.' : 'Send a friend request using the Account ID box above.')}</div>`;
+        const presenceMap = await fetchBatchPresence(res.data.map((f) => f.id));
+        const enriched = res.data.map((f) => mergePresence(f, presenceMap.get(f.id)));
+        void refreshSummaryCounts(enriched);
+
+        // Sort: In Game (2) -> In Studio (3) -> Online (1) -> Offline (0), then displayName.
+        const order = (p: number) => (p === 2 ? 0 : p === 3 ? 1 : p === 1 ? 2 : 3);
+        cachedFriends = [...enriched].sort((a, b) => {
+          const d = order(a.userPresenceType) - order(b.userPresenceType);
+          if (d !== 0) return d;
+          return (a.displayName || a.name).localeCompare(b.displayName || b.name);
+        });
+        cachedPresenceMap = presenceMap;
+        cachedTabLoaded = tab;
+        renderActiveTabFromCache();
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 429) {
+          triggerRateLimit(extractRetryAfter(err));
+          if (!silent) {
+            listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Rate limited', 'Please wait a moment and try again.')}</div>`;
+          }
           return;
         }
-        listEl.innerHTML = filtered
-          .map(
-            (f) => `
-            <div class="rbx-panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-              <div style="display:flex;align-items:center;gap:12px">
-                <div class="rbx-friend-avatar" style="width:52px;height:52px;font-size:18px">
-                  
+        if (!silent) {
+          listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to manage friends', err instanceof Error ? err.message : 'Unauthorized')}</div>`;
+        }
+      }
+    }
+
+    async function runUserSearch(rawKeyword: string): Promise<void> {
+      const kw = rawKeyword.trim();
+      if (!searchPanel || !searchResultsEl || !searchQueryEl) return;
+      if (kw.length < 2) {
+        window.rbxToast?.('Enter at least 2 characters to search users.', 'info');
+        return;
+      }
+      lastSearchKeyword = kw;
+      searchPanel.hidden = false;
+      searchQueryEl.textContent = kw;
+      searchResultsEl.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">Searching...</div>`;
+
+      try {
+        const res = await apiFetch<{ data?: SearchUserRow[] }>(
+          `/roblox/account/users/search?keyword=${encodeURIComponent(kw)}&limit=25`,
+        );
+        const rows = Array.isArray(res.data) ? res.data : [];
+        if (!rows.length) {
+          searchResultsEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('No users found', `No accounts matched "${escapeHtml(kw)}".`)}</div>`;
+          return;
+        }
+        const ids = rows.map((r) => r.id);
+        const myId = await ensureCurrentAccountId();
+        await refreshFollowingIds(myId);
+        const [presenceMap, statusMap] = await Promise.all([
+          fetchBatchPresence(ids),
+          fetchFriendStatuses(ids),
+        ]);
+        searchResultsEl.innerHTML = rows
+          .map((u) => {
+            const display = u.displayName || u.name;
+            const p = presenceMap.get(u.id);
+            const ptype = p ? p.userPresenceType : 0;
+            const loc = presenceLabel(ptype, p?.lastLocation);
+            const fStatus = statusMap.get(u.id) || 'NotFriends';
+            const verified = u.hasVerifiedBadge
+              ? `<span class="rbx-verified-badge" title="Verified" aria-label="Verified">&#10003;</span>`
+              : '';
+            const isSelf = myId > 0 && u.id === myId;
+            let actionBtn = '';
+            if (!isSelf) {
+              if (fStatus === 'Friends') {
+                actionBtn = `<span class="rbx-pill" style="font-size:12px">Friends</span>`;
+              } else if (fStatus === 'RequestSent') {
+                actionBtn = `<button type="button" class="rbx-btn rbx-btn-sm" disabled>Pending</button>`;
+              } else if (fStatus === 'RequestReceived') {
+                actionBtn = `<button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-search-accept="${u.id}">Accept</button>`;
+              } else {
+                actionBtn = `<button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-search-add="${u.id}">Add Friend</button>`;
+              }
+            }
+            const followBtn = isSelf
+              ? ''
+              : followingIds.has(u.id)
+                ? `<button type="button" class="rbx-btn rbx-btn-sm" data-search-unfollow="${u.id}">Unfollow</button>`
+                : `<button type="button" class="rbx-btn rbx-btn-sm" data-search-follow="${u.id}">Follow</button>`;
+            return `
+              <div class="rbx-friend-card">
+                <div class="rbx-friend-card-main">
+                  ${renderAvatar(u.thumbnail, display, ptype, true)}
+                  <div class="rbx-friend-meta">
+                    <div class="rbx-friend-name-row">
+                      <a href="/users/${u.id}/profile" class="rbx-friend-name">${escapeHtml(display)}</a>
+                      ${verified}
+                    </div>
+                    <div class="rbx-friend-handle">@${escapeHtml(u.name)}</div>
+                    <div class="rbx-friend-status" data-ptype="${ptype}">${escapeHtml(loc)}</div>
+                  </div>
                 </div>
-                <div>
-                  <a href="/users/${f.id}/profile" style="font-weight:700">${escapeHtml(f.displayName || f.name)}</a>
-                  <div style="font-size:12px;color:var(--rbx-text-muted)">
-                    <span class="rbx-status-dot" data-online="${f.isOnline ? 'true' : 'false'}" style="display:inline-block;margin-right:4px"></span>
-                    ${escapeHtml(f.lastLocation || f.presence)}
+                <div class="rbx-friend-card-actions">
+                  <div class="rbx-friend-card-actions-row">
+                    ${actionBtn}
+                    ${followBtn}
                   </div>
                 </div>
               </div>
-              <div style="display:flex;gap:6px">
-                ${f.roomId ? `<button type="button" class="rbx-btn rbx-btn-play rbx-btn-sm" data-join-friend="${escapeHtml(f.roomId)}" data-friend-place-id="${f.placeId || 0}" data-friend-location="${escapeHtml(f.lastLocation || '')}" data-friend-name="${escapeHtml(f.displayName || f.name)}">Join</button>` : ''}
-                <button type="button" class="rbx-btn rbx-btn-sm" data-unfriend="${f.id}">Unfriend</button>
-              </div>
-            </div>`,
-          )
+            `;
+          })
           .join('');
-        listEl.querySelectorAll<HTMLButtonElement>('[data-join-friend]').forEach((b) =>
+
+        wireAvatarFallbacks(searchResultsEl);
+        searchResultsEl.querySelectorAll<HTMLButtonElement>('[data-search-add]').forEach((b) =>
           b.addEventListener('click', async () => {
-            const ready = await ensureGuestForPlay();
-            if (!ready) return;
-            const targetRoomId = b.dataset.joinFriend || '';
-            if (!targetRoomId) return;
+            if (isRateLimited()) return;
+            const targetId = Number(b.dataset.searchAdd);
+            b.disabled = true;
             try {
-              const j = await RccApi.joinRoom(targetRoomId);
-              const roomIdStr = String(j.roomId || targetRoomId);
-              const ticketStr = String(j.ticket || '');
-              const placeIdStr = String(j.placeId || b.dataset.friendPlaceId || '1818');
-              const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-              let wsUrl = '';
-              if (j.ws) {
-                if (j.ws.startsWith('ws://') || j.ws.startsWith('wss://')) {
-                  wsUrl = j.ws;
-                } else {
-                  const wsPath = j.ws.includes('ticket=') || !ticketStr
-                    ? j.ws
-                    : `${j.ws}${j.ws.includes('?') ? '&' : '?'}ticket=${encodeURIComponent(ticketStr)}`;
-                  wsUrl = `${proto}//${window.location.host}${wsPath}`;
-                }
-              } else {
-                wsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws${ticketStr ? `?ticket=${encodeURIComponent(ticketStr)}` : ''}`;
-              }
-              const wtRelayUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}${ticketStr ? `&ticket=${encodeURIComponent(ticketStr)}` : ''}`;
-              const expTitle = b.dataset.friendLocation || `Joining ${b.dataset.friendName || 'Friend'}`;
-              const params = new URLSearchParams({
-                placeId: placeIdStr,
-                roomId: roomIdStr,
-                ticket: ticketStr,
-                title: expTitle,
-                wsRelayUrl: wsUrl,
-                wtRelayUrl,
-              });
-              const sess = await AccountApi.getSession().catch(() => null);
-              const signedUserId = sess ? Number(sess.accountId || sess.userId || 0) : 0;
-              if (signedUserId > 0 && sess) {
-                params.set('userId', String(signedUserId));
-                params.set('username', sess.username || 'Guest');
-                params.set('displayName', sess.displayName || sess.username || 'Guest');
-              }
-              window.rbxToast?.(`Joined friend's room ${roomIdStr}!`, 'success');
-              window.location.assign(`/play-frame?${params.toString()}`);
+              await SocialApi.sendFriendRequest(targetId);
+              b.textContent = 'Pending';
+              window.rbxToast?.('Friend request sent!', 'success');
             } catch (err) {
-              window.rbxToast?.(err instanceof Error ? err.message : 'Join failed', 'error');
+              handleRateLimitError(err, 'Failed to send request');
+              b.disabled = false;
             }
           }),
         );
-        listEl.querySelectorAll<HTMLButtonElement>('[data-unfriend]').forEach((b) =>
+
+        searchResultsEl.querySelectorAll<HTMLButtonElement>('[data-search-accept]').forEach((b) =>
           b.addEventListener('click', async () => {
-            await SocialApi.unfriend(Number(b.dataset.unfriend));
-            window.rbxToast?.('Removed friend', 'info');
-            void load();
+            if (isRateLimited()) return;
+            const targetId = Number(b.dataset.searchAccept);
+            b.disabled = true;
+            try {
+              await SocialApi.acceptFriend(targetId);
+              window.rbxToast?.('Friend request accepted!', 'success');
+              void runUserSearch(lastSearchKeyword);
+              void load();
+            } catch (err) {
+              handleRateLimitError(err, 'Failed to accept request');
+              b.disabled = false;
+            }
+          }),
+        );
+
+        searchResultsEl.querySelectorAll<HTMLButtonElement>('[data-search-follow]').forEach((b) =>
+          b.addEventListener('click', async () => {
+            if (isRateLimited()) return;
+            const targetId = Number(b.dataset.searchFollow);
+            b.disabled = true;
+            try {
+              await SocialApi.follow(targetId);
+              followingIds.add(targetId);
+              window.rbxToast?.('Now following user', 'success');
+              void refreshSummaryCounts();
+              void runUserSearch(lastSearchKeyword);
+            } catch (err) {
+              handleRateLimitError(err, 'Failed to follow user');
+              b.disabled = false;
+            }
+          }),
+        );
+
+        searchResultsEl.querySelectorAll<HTMLButtonElement>('[data-search-unfollow]').forEach((b) =>
+          b.addEventListener('click', async () => {
+            if (isRateLimited()) return;
+            const targetId = Number(b.dataset.searchUnfollow);
+            b.disabled = true;
+            try {
+              await apiFetch(`/roblox/social/follow/${targetId}`, { method: 'DELETE' });
+              followingIds.delete(targetId);
+              window.rbxToast?.('Unfollowed user', 'info');
+              void refreshSummaryCounts();
+              void runUserSearch(lastSearchKeyword);
+            } catch (err) {
+              handleRateLimitError(err, 'Failed to unfollow');
+              b.disabled = false;
+            }
           }),
         );
       } catch (err) {
-        listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to manage friends', err instanceof Error ? err.message : 'Unauthorized')}</div>`;
+        if (err instanceof ApiError && err.status === 429) {
+          triggerRateLimit(extractRetryAfter(err));
+          searchResultsEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Rate limited', 'Too many searches. Please wait and try again.')}</div>`;
+          return;
+        }
+        searchResultsEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Search failed', err instanceof Error ? err.message : 'Unable to search users.')}</div>`;
       }
     }
 
     document.querySelectorAll<HTMLButtonElement>('#friends-tabs [data-tab-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('#friends-tabs [data-tab-id]').forEach((b) => b.setAttribute('aria-selected', 'false'));
-        btn.setAttribute('aria-selected', 'true');
-        tab = (btn.dataset.tabId as 'all' | 'online' | 'requests') || 'all';
+        tab = (btn.dataset.tabId as FriendsTab) || 'all';
+        syncTabUi();
+        setTabUrl(tab);
         void load();
       });
     });
 
-    const addForm = document.getElementById('friend-add-form') as HTMLFormElement | null;
-    addForm?.addEventListener('submit', async (e) => {
+    const searchForm = document.getElementById('friend-search-form') as HTMLFormElement | null;
+    searchForm?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const input = document.getElementById('friend-target-id') as HTMLInputElement | null;
-      const targetId = Number(input?.value || 0);
-      if (!targetId) return;
-      try {
-        await SocialApi.sendFriendRequest(targetId);
-        window.rbxToast?.(`Sent friend request to #${targetId}`, 'success');
-        if (input) input.value = '';
-      } catch (err) {
-        window.rbxToast?.(err instanceof Error ? err.message : 'Failed to send request', 'error');
+      const val = (filterInput?.value || '').trim();
+      const url = new URL(window.location.href);
+      if (val) url.searchParams.set('q', val);
+      else url.searchParams.delete('q');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      void load();
+      if (val.length >= 2) {
+        void runUserSearch(val);
       }
     });
 
+    filterInput?.addEventListener('input', () => {
+      if (!renderActiveTabFromCache()) {
+        void load(true);
+      }
+    });
+
+    document.getElementById('friends-search-clear')?.addEventListener('click', () => {
+      if (searchPanel) searchPanel.hidden = true;
+      lastSearchKeyword = '';
+    });
+
+    addForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (isRateLimited()) return;
+      const input = document.getElementById('friend-target-id') as HTMLInputElement | null;
+      const targetId = Number(input?.value || 0);
+      if (!targetId) return;
+      if (addBtn) addBtn.disabled = true;
+      try {
+        const res = await SocialApi.sendFriendRequest(targetId) as { status?: string };
+        const msg = res?.status === 'accepted'
+          ? `You and #${targetId} are now friends!`
+          : `Sent friend request to #${targetId}`;
+        window.rbxToast?.(msg, 'success');
+        if (input) input.value = '';
+        void load();
+      } catch (err) {
+        handleRateLimitError(err, 'Failed to send request');
+      } finally {
+        if (addBtn && !isRateLimited()) addBtn.disabled = false;
+      }
+    });
+
+    syncTabUi();
     void load();
+    if (filterInput?.value.trim().length && filterInput.value.trim().length >= 2) {
+      void runUserSearch(filterInput.value.trim());
+    }
+
+    // Refresh live presence periodically while the tab is visible.
+    pollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && !isRateLimited() && tab !== 'requests') {
+        void load(true);
+      }
+    }, 15000);
+
+    window.addEventListener('pagehide', () => {
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (rateLimitTimer !== null) window.clearInterval(rateLimitTimer);
+    });
   </script>
 </Shell>

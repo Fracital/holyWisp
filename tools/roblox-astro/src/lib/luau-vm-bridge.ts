@@ -2467,6 +2467,48 @@ do
               end
             end
           end)
+          rawset(inst, 'TakeDamage', function(self, amount)
+            local dmg = tonumber(amount) or 0
+            if dmg <= 0 then return end
+            local prev = tonumber(self.Health) or 0
+            if prev <= 0 then return end
+            local nextHp = math.max(0, prev - dmg)
+            self.Health = nextHp
+            local hcSig = rawget(self, 'HealthChanged')
+            if hcSig ~= nil then _fireSignal(hcSig, nextHp) end
+            if nextHp <= 0 then
+              local diedSig = rawget(self, 'Died')
+              if diedSig ~= nil then _fireSignal(diedSig) end
+            end
+          end)
+        end
+        if inst:IsA('Tool') then
+          if rawget(inst, 'Activated') == nil then
+            rawset(inst, 'Activated', { _listeners = {}, Connect = function(s, fn)
+              local c = { Connected = true, connected = true, _fn = fn, fn = fn }
+              c.Disconnect = function() c.Connected = false; c.connected = false end
+              c.disconnect = c.Disconnect
+              s._listeners[#s._listeners + 1] = c
+              return c
+            end, Once = function(s, fn)
+              local c = { Connected = true, connected = true, once = true, _fn = fn, fn = fn }
+              c.Disconnect = function() c.Connected = false; c.connected = false end
+              c.disconnect = c.Disconnect
+              s._listeners[#s._listeners + 1] = c
+              return c
+            end })
+          end
+          rawset(inst, 'Activate', function(self)
+            local sig = rawget(self, 'Activated')
+            if sig ~= nil then _fireSignal(sig) end
+          end)
+        end
+        if inst:IsA('Seat') then
+          rawset(inst, 'Sit', function(self, humanoid)
+            if type(humanoid) ~= 'table' then return end
+            self.Occupant = humanoid
+            humanoid.Sit = true
+          end)
         end
         if inst:IsA('BasePart') then
           if rawget(inst, 'AssemblyLinearVelocity') == nil and Vector3 then
@@ -3081,12 +3123,22 @@ do
     workspace.FindPartOnRay = function(self, ray, ignorePart)
       return self:FindPartOnRayWithIgnoreList(ray, ignorePart ~= nil and { ignorePart } or {})
     end
+    local sp = game:GetService('StarterPlayer')
+    if sp then
+      if sp.CharacterWalkSpeed == nil then sp.CharacterWalkSpeed = 16 end
+      if sp.CharacterJumpPower == nil then sp.CharacterJumpPower = 50 end
+      if sp.CharacterJumpHeight == nil then sp.CharacterJumpHeight = 7.2 end
+      if sp.CameraMaxZoomDistance == nil then sp.CameraMaxZoomDistance = 400 end
+      if sp.CameraMinZoomDistance == nil then sp.CameraMinZoomDistance = 0.5 end
+    end
   end
 
   -- 18. Players & Lighting helper methods
   if game and type(game.GetService) == 'function' then
     local plrs = game:GetService('Players')
     if plrs then
+      if plrs.RespawnTime == nil then plrs.RespawnTime = 5.0 end
+      if plrs.CharacterAutoLoads == nil then plrs.CharacterAutoLoads = true end
       if plrs.GetPlayerByUserId == nil then
         plrs.GetPlayerByUserId = function(self, userId)
           local uid = tonumber(userId)

@@ -7,70 +7,356 @@ const messageTabs = [
   { id: 'sent', label: 'Sent' },
   { id: 'archive', label: 'Archive' },
   { id: 'notifications', label: 'Notifications' },
+  { id: 'chat', label: 'Chat' },
 ];
 ---
 <Shell title="Messages" activePath="/my/messages">
   <div class="rbx-page-header">
     <div>
       <h1 class="rbx-page-title">Messages</h1>
-      <p style="margin:4px 0 0;color:var(--rbx-text-muted);font-size:13px">
-        Direct conversations, archived threads, and account notifications.
+      <p class="rbx-msg-subtitle">
+        Private messages, archived mail, account notifications, and platform chat.
       </p>
     </div>
-    <button id="msg-new-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">New Message</button>
+    <div class="rbx-msg-header-actions">
+      <button id="msg-refresh-btn" type="button" class="rbx-btn rbx-btn-sm">Refresh</button>
+      <button id="msg-new-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">New Message</button>
+    </div>
   </div>
 
-  <div id="msg-compose-panel" class="rbx-panel" style="margin-bottom:16px" hidden>
-    <h2 style="margin:0 0 10px;font-size:16px">Start Conversation</h2>
-    <form id="msg-compose-form" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end">
-      <div class="rbx-field" style="margin:0;flex:0 0 150px">
-        <label class="rbx-label" for="msg-target-id">Recipient User ID</label>
-        <input id="msg-target-id" name="participantUserId" type="number" min="1" class="rbx-input" placeholder="e.g. 2" required />
+  <div id="msg-rate-limit-banner" class="rbx-alert rbx-alert-warning" role="alert" aria-live="assertive" hidden></div>
+  <div id="msg-guest-notice" class="rbx-alert rbx-alert-info" role="status" hidden>
+    Sign in to view your Messages and Notifications.{' '}
+    <a href="/login?ReturnUrl=/my/messages" class="rbx-msg-link">Log In &rarr;</a>
+  </div>
+  <div id="msg-claim-notice" class="rbx-alert rbx-alert-info" role="status" hidden>
+    Claim your Guest account to send private messages or start chat conversations.{' '}
+    <a href="/login?ReturnUrl=/my/messages" class="rbx-msg-link">Claim Account &rarr;</a>
+  </div>
+
+  <div id="msg-compose-panel" class="rbx-panel rbx-msg-compose" hidden>
+    <div class="rbx-msg-compose-head">
+      <h2>New Private Message</h2>
+      <button id="msg-compose-cancel" type="button" class="rbx-btn rbx-btn-sm" aria-label="Close composer">Close</button>
+    </div>
+    <div id="msg-compose-error" class="rbx-alert rbx-alert-error" role="alert" hidden></div>
+    <form id="msg-compose-form" class="rbx-msg-compose-form">
+      <div class="rbx-msg-compose-row">
+        <div class="rbx-field rbx-msg-field-recipient">
+          <label class="rbx-label" for="msg-target-id">Recipient User ID</label>
+          <input
+            id="msg-target-id"
+            name="recipientId"
+            type="number"
+            min="1"
+            step="1"
+            class="rbx-input"
+            placeholder="e.g. 2"
+            required
+          />
+        </div>
+        <div class="rbx-field rbx-msg-field-search">
+          <label class="rbx-label" for="msg-user-lookup">Find User by Name</label>
+          <input
+            id="msg-user-lookup"
+            type="search"
+            class="rbx-input"
+            placeholder="Search username..."
+            autocomplete="off"
+          />
+          <div id="msg-user-results" class="rbx-msg-lookup-results" role="listbox" hidden></div>
+        </div>
+        <div class="rbx-field rbx-msg-field-subject">
+          <label class="rbx-label" for="msg-subject">
+            Subject <span id="msg-subject-count" class="rbx-msg-counter">0/127</span>
+          </label>
+          <input
+            id="msg-subject"
+            name="subject"
+            class="rbx-input"
+            maxlength="127"
+            placeholder="Enter subject"
+            required
+          />
+        </div>
       </div>
-      <div class="rbx-field" style="margin:0;flex:1 1 200px">
-        <label class="rbx-label" for="msg-subject">Subject</label>
-        <input id="msg-subject" name="title" class="rbx-input" placeholder="Optional subject" />
+      <div class="rbx-field">
+        <label class="rbx-label" for="msg-body">
+          Message <span id="msg-body-count" class="rbx-msg-counter">0/1023</span>
+        </label>
+        <textarea
+          id="msg-body"
+          name="body"
+          class="rbx-input rbx-msg-textarea"
+          rows="4"
+          maxlength="1023"
+          placeholder="Write your private message..."
+          required
+        ></textarea>
       </div>
-      <div class="rbx-field" style="margin:0;flex:2 1 260px">
-        <label class="rbx-label" for="msg-body">Message</label>
-        <input id="msg-body" name="content" class="rbx-input" placeholder="Write a message..." required />
+      <div class="rbx-msg-compose-actions">
+        <button id="msg-compose-submit" type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Send Message</button>
+        <span id="msg-compose-status" class="rbx-msg-status" role="status" aria-live="polite"></span>
       </div>
-      <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Send</button>
-      <button id="msg-compose-cancel" type="button" class="rbx-btn rbx-btn-sm">Cancel</button>
     </form>
   </div>
 
   <TabBar id="msg-tabs" tabs={messageTabs} />
 
-  <div id="msg-guest-notice" class="rbx-alert rbx-alert-info" hidden>
-    Sign in to view your Messages and Notifications.{' '}
-    <a href="/login?ReturnUrl=/my/messages" style="color:var(--color-content-link);font-weight:700">Log In &rarr;</a>
-  </div>
+  <section id="msg-pm-panel" aria-label="Private messages">
+    <div class="rbx-msg-toolbar">
+      <input
+        id="msg-filter-input"
+        type="search"
+        class="rbx-input rbx-msg-filter-input"
+        placeholder="Filter by subject, user, or text..."
+        aria-label="Filter messages"
+      />
+      <label id="msg-unread-only-wrap" class="rbx-msg-check">
+        <input id="msg-unread-only" type="checkbox" />
+        <span>Unread only</span>
+      </label>
+      <span id="msg-summary" class="rbx-msg-summary" aria-live="polite"></span>
+    </div>
 
-  <div id="msg-threads-layout" class="rbx-msg-layout">
-    <aside id="msg-list" class="rbx-panel" style="padding:10px"></aside>
-    <section id="msg-detail" class="rbx-panel" style="display:flex;flex-direction:column;min-height:360px">
-      <div id="msg-detail-head" style="padding-bottom:10px;border-bottom:1px solid var(--rbx-border);margin-bottom:12px">
-        <strong id="msg-detail-title">Select a conversation</strong>
-      </div>
-      <div id="msg-detail-feed" style="flex:1;display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:380px"></div>
-      <form id="msg-reply-form" style="display:flex;gap:8px;margin-top:12px" hidden>
-        <input id="msg-reply-input" class="rbx-input" placeholder="Reply to conversation..." required />
-        <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Send</button>
-      </form>
-    </section>
-  </div>
-
-  <section id="msg-notifs-panel" hidden>
-    <div id="msg-notifs-list" style="display:flex;flex-direction:column;gap:10px"></div>
+    <div id="msg-pm-layout" class="rbx-msg-layout">
+      <aside id="msg-pm-list" class="rbx-panel rbx-msg-list" aria-label="Message list"></aside>
+      <article id="msg-pm-detail" class="rbx-panel rbx-msg-detail">
+        <div id="msg-pm-detail-head" class="rbx-msg-detail-head">
+          <div>
+            <h2 id="msg-pm-detail-title" class="rbx-msg-detail-title">Select a message</h2>
+            <div id="msg-pm-detail-meta" class="rbx-msg-detail-meta"></div>
+          </div>
+          <div id="msg-pm-detail-actions" class="rbx-msg-detail-actions" hidden>
+            <button id="msg-pm-mark-read" type="button" class="rbx-btn rbx-btn-sm">Mark Read</button>
+            <button id="msg-pm-archive" type="button" class="rbx-btn rbx-btn-sm">Archive</button>
+          </div>
+        </div>
+        <div id="msg-pm-detail-body" class="rbx-msg-detail-body">
+          <p class="rbx-msg-muted">Choose a message from the list to read its contents or reply.</p>
+        </div>
+        <form id="msg-pm-reply-form" class="rbx-msg-reply-form" hidden>
+          <div class="rbx-msg-reply-head">
+            <label class="rbx-label" for="msg-pm-reply-input">Reply</label>
+            <span id="msg-reply-count" class="rbx-msg-counter">0/1023</span>
+          </div>
+          <textarea
+            id="msg-pm-reply-input"
+            class="rbx-input rbx-msg-textarea"
+            rows="3"
+            maxlength="1023"
+            placeholder="Write a reply..."
+            required
+          ></textarea>
+          <div class="rbx-msg-compose-actions">
+            <button id="msg-pm-reply-submit" type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Send Reply</button>
+            <span id="msg-reply-status" class="rbx-msg-status" role="status" aria-live="polite"></span>
+          </div>
+        </form>
+      </article>
+    </div>
   </section>
 
-  <style>
+  <section id="msg-notifs-panel" aria-label="Notifications" hidden>
+    <div class="rbx-msg-toolbar">
+      <span id="msg-notifs-summary" class="rbx-msg-summary" aria-live="polite"></span>
+      <button id="msg-notifs-read-all" type="button" class="rbx-btn rbx-btn-sm">Mark All Read</button>
+    </div>
+    <div id="msg-notifs-list" class="rbx-msg-notifs-list"></div>
+  </section>
+
+  <section id="msg-chat-panel" aria-label="Platform chat" hidden>
+    <div class="rbx-msg-toolbar">
+      <form id="msg-chat-new-form" class="rbx-msg-chat-new">
+        <input
+          id="msg-chat-new-uid"
+          type="number"
+          min="1"
+          step="1"
+          class="rbx-input rbx-msg-chat-uid"
+          placeholder="User ID"
+          aria-label="Participant User ID"
+          required
+        />
+        <input
+          id="msg-chat-new-title"
+          class="rbx-input rbx-msg-chat-title-input"
+          placeholder="Optional conversation title"
+          aria-label="Conversation title"
+          maxlength="80"
+        />
+        <button id="msg-chat-new-submit" type="submit" class="rbx-btn rbx-btn-sm">Start Chat</button>
+      </form>
+      <span id="msg-chat-summary" class="rbx-msg-summary" aria-live="polite"></span>
+    </div>
+    <div class="rbx-msg-layout">
+      <aside id="msg-chat-list" class="rbx-panel rbx-msg-list" aria-label="Chat conversations"></aside>
+      <div class="rbx-panel rbx-msg-detail">
+        <div class="rbx-msg-detail-head">
+          <h2 id="msg-chat-title" class="rbx-msg-detail-title">Select a conversation</h2>
+        </div>
+        <div id="msg-chat-feed" class="rbx-msg-chat-feed"></div>
+        <form id="msg-chat-reply-form" class="rbx-msg-chat-reply" hidden>
+          <input id="msg-chat-reply-input" class="rbx-input" placeholder="Reply in chat..." maxlength="1000" required />
+          <button id="msg-chat-reply-submit" type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Send</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <style is:global>
+    .rbx-msg-subtitle {
+      margin: 4px 0 0;
+      color: var(--rbx-text-muted);
+      font-size: 13px;
+    }
+
+    .rbx-msg-header-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .rbx-msg-link {
+      color: var(--color-content-link);
+      font-weight: 700;
+    }
+
+    .rbx-msg-compose {
+      margin-bottom: 16px;
+    }
+
+    .rbx-msg-compose-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+
+    .rbx-msg-compose-head h2 {
+      margin: 0;
+      font-size: 16px;
+    }
+
+    .rbx-msg-compose-form {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .rbx-msg-compose-row {
+      display: grid;
+      grid-template-columns: 150px minmax(180px, 240px) minmax(0, 1fr);
+      gap: 10px;
+      align-items: start;
+    }
+
+    .rbx-msg-field-recipient,
+    .rbx-msg-field-search,
+    .rbx-msg-field-subject {
+      margin: 0;
+      position: relative;
+    }
+
+    .rbx-msg-lookup-results {
+      position: absolute;
+      top: 100%;
+      left: 0;
+      right: 0;
+      z-index: 20;
+      margin-top: 4px;
+      background: var(--rbx-surface-raised, var(--rbx-surface));
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-md);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+      max-height: 220px;
+      overflow-y: auto;
+    }
+
+    .rbx-msg-lookup-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      width: 100%;
+      padding: 8px 10px;
+      border: 0;
+      background: transparent;
+      color: var(--rbx-text-primary);
+      font-size: 13px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .rbx-msg-lookup-item:hover,
+    .rbx-msg-lookup-item:focus-visible {
+      background: var(--rbx-pill-hover);
+      outline: none;
+    }
+
+    .rbx-msg-textarea {
+      resize: vertical;
+      min-height: 76px;
+      font-family: inherit;
+    }
+
+    .rbx-msg-counter {
+      font-weight: 400;
+      font-size: 11px;
+      color: var(--rbx-text-muted);
+      margin-left: 6px;
+    }
+
+    .rbx-msg-compose-actions {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .rbx-msg-status {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-msg-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin: 12px 0;
+    }
+
+    .rbx-msg-filter-input {
+      max-width: 320px;
+    }
+
+    .rbx-msg-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .rbx-msg-summary {
+      margin-left: auto;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
     .rbx-msg-layout {
       display: grid;
-      grid-template-columns: minmax(220px, 310px) minmax(0, 1fr);
+      grid-template-columns: minmax(250px, 340px) minmax(0, 1fr);
       gap: 16px;
       align-items: start;
+    }
+
+    .rbx-msg-list {
+      padding: 10px;
+      max-height: 540px;
+      overflow-y: auto;
     }
 
     .rbx-msg-row {
@@ -80,164 +366,858 @@ const messageTabs = [
       width: 100%;
       padding: 10px 12px;
       border: 1px solid transparent;
+      border-left: 3px solid transparent;
       border-radius: var(--rbx-radius-md);
       background: transparent;
+      color: var(--rbx-text-primary);
       text-align: left;
       margin-bottom: 4px;
+      cursor: pointer;
     }
 
     .rbx-msg-row:hover,
+    .rbx-msg-row:focus-visible,
     .rbx-msg-row[aria-current='true'] {
       background: var(--rbx-pill-hover);
       border-color: var(--rbx-border);
     }
 
-    .rbx-msg-bubble {
-      padding: 9px 12px;
-      border-radius: var(--rbx-radius-md);
-      background: var(--rbx-surface);
-      border: 1px solid var(--rbx-border);
+    .rbx-msg-row:focus-visible,
+    .rbx-msg-lookup-item:focus-visible,
+    .rbx-msg-link:focus-visible {
+      outline: 2px solid var(--color-content-link, #0077ff);
+      outline-offset: 2px;
+    }
+
+    .rbx-msg-row.is-unread {
+      border-left-color: var(--color-content-link, #0077ff);
+      background: var(--rbx-surface-raised, var(--rbx-surface));
+    }
+
+    .rbx-msg-row-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
       font-size: 13px;
     }
 
+    .rbx-msg-row-subject {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-weight: 500;
+    }
+
+    .rbx-msg-row.is-unread .rbx-msg-row-subject {
+      font-weight: 700;
+    }
+
+    .rbx-msg-unread-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--color-content-link, #0077ff);
+      flex-shrink: 0;
+    }
+
+    .rbx-msg-row-meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-msg-row-preview {
+      font-size: 12px;
+      color: var(--rbx-text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .rbx-msg-detail {
+      display: flex;
+      flex-direction: column;
+      min-height: 400px;
+    }
+
+    .rbx-msg-detail-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--rbx-border);
+      margin-bottom: 14px;
+    }
+
+    .rbx-msg-detail-title {
+      margin: 0;
+      font-size: 18px;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-msg-detail-meta {
+      margin-top: 4px;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-msg-detail-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .rbx-msg-detail-body {
+      flex: 1;
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--rbx-text-primary);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .rbx-msg-muted {
+      color: var(--rbx-text-muted);
+      font-size: 13px;
+      margin: 0;
+    }
+
+    .rbx-msg-reply-form {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--rbx-border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .rbx-msg-reply-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .rbx-msg-notifs-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .rbx-msg-notif-card {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      border-left: 3px solid transparent;
+    }
+
+    .rbx-msg-notif-card.is-unread {
+      border-left-color: var(--color-content-link, #0077ff);
+    }
+
+    .rbx-msg-notif-card.is-read {
+      opacity: 0.72;
+    }
+
+    .rbx-msg-notif-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-msg-kind-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--rbx-border);
+      color: var(--rbx-text-secondary);
+      background: var(--rbx-surface-raised, var(--rbx-bg));
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .rbx-msg-notif-body {
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+      margin-top: 4px;
+      word-break: break-word;
+    }
+
+    .rbx-msg-notif-meta {
+      font-size: 11px;
+      color: var(--rbx-text-muted);
+      margin-top: 4px;
+    }
+
+    .rbx-msg-chat-feed {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow-y: auto;
+      max-height: 380px;
+    }
+
+    .rbx-msg-bubble {
+      padding: 9px 12px;
+      border-radius: var(--rbx-radius-md);
+      background: var(--rbx-surface-raised, var(--rbx-surface));
+      border: 1px solid var(--rbx-border);
+      font-size: 13px;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-msg-bubble-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+      font-size: 12px;
+    }
+
+    .rbx-msg-chat-reply {
+      display: flex;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .rbx-msg-chat-new {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .rbx-msg-chat-uid {
+      width: 110px;
+    }
+
+    .rbx-msg-chat-title-input {
+      width: 220px;
+    }
+
+    .rbx-msg-tab-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      margin-left: 6px;
+      border-radius: 999px;
+      background: var(--color-content-link, #0077ff);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1;
+    }
+
+    :root[data-theme='dark'] .rbx-msg-row.is-unread {
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    :root[data-theme='dark'] .rbx-msg-row[aria-current='true'] {
+      border-color: rgba(255, 255, 255, 0.22);
+    }
+
+    :root[data-theme='dark'] .rbx-msg-kind-pill {
+      background: rgba(255, 255, 255, 0.06);
+      border-color: rgba(255, 255, 255, 0.16);
+      color: var(--rbx-text-primary);
+    }
+
+    :root[data-theme='dark'] .rbx-msg-tab-badge {
+      background: #3b82f6;
+      color: #ffffff;
+    }
+
+    :root[data-theme='dark'] .rbx-msg-lookup-results {
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    }
+
     @media (max-width: 768px) {
+      .rbx-msg-compose-row,
       .rbx-msg-layout {
         grid-template-columns: 1fr;
+      }
+
+      .rbx-msg-summary {
+        margin-left: 0;
       }
     }
   </style>
 
   <script>
-    import { ApiError, ChatApi, Wave3Api, escapeHtml } from '../../lib/api';
-    import type { ChatConversation, NotificationItem } from '../../lib/api';
+    import { ApiError, escapeHtml } from '../../lib/api';
+    import type { ChatConversation, ChatMessage } from '../../lib/api';
     import { renderEmptyState } from '../../lib/render';
     import { showToast } from '../../lib/shell';
 
-    type TabId = 'inbox' | 'sent' | 'archive' | 'notifications';
+    type TabId = 'inbox' | 'sent' | 'archive' | 'notifications' | 'chat';
 
-    const ARCHIVE_KEY = 'rbx-archived-convs';
+    interface PmParty {
+      id: number;
+      name: string;
+    }
+
+    interface PrivateMessage {
+      id: number;
+      sender: PmParty;
+      recipient: PmParty;
+      subject: string;
+      body: string;
+      isRead: boolean;
+      created: number;
+    }
+
+    interface NotificationRow {
+      id: number;
+      kind?: string;
+      title?: string;
+      body?: string;
+      message?: string;
+      actorId?: number;
+      isRead?: boolean;
+      read?: boolean;
+      createdAt?: number | string;
+    }
+
+    interface UserSearchRow {
+      id?: number;
+      userId?: number;
+      name?: string;
+      username?: string;
+      displayName?: string;
+    }
+
+    const SUBJECT_MAX = 127;
+    const BODY_MAX = 1023;
+
     let currentTab: TabId = 'inbox';
+    let messages: PrivateMessage[] = [];
+    let selectedPmId: number | null = null;
+    let notifications: NotificationRow[] = [];
+    let lastNotifTotalUnread = 0;
     let conversations: ChatConversation[] = [];
     let selectedConvId: number | null = null;
+    let rateLimitTimer: number | null = null;
+    let rateLimitUntil = 0;
+    let lookupDebounce: number | null = null;
 
-    const listEl = document.getElementById('msg-list');
-    const detailTitle = document.getElementById('msg-detail-title');
-    const detailFeed = document.getElementById('msg-detail-feed');
-    const replyForm = document.getElementById('msg-reply-form') as HTMLFormElement | null;
-    const replyInput = document.getElementById('msg-reply-input') as HTMLInputElement | null;
-    const threadsLayout = document.getElementById('msg-threads-layout');
-    const notifsPanel = document.getElementById('msg-notifs-panel');
-    const notifsList = document.getElementById('msg-notifs-list');
+    const rateLimitBanner = document.getElementById('msg-rate-limit-banner');
     const guestNotice = document.getElementById('msg-guest-notice');
+    const claimNotice = document.getElementById('msg-claim-notice');
     const composePanel = document.getElementById('msg-compose-panel');
     const composeForm = document.getElementById('msg-compose-form') as HTMLFormElement | null;
+    const composeError = document.getElementById('msg-compose-error');
+    const composeStatus = document.getElementById('msg-compose-status');
+    const composeSubmit = document.getElementById('msg-compose-submit') as HTMLButtonElement | null;
+    const targetIdInput = document.getElementById('msg-target-id') as HTMLInputElement | null;
+    const userLookupInput = document.getElementById('msg-user-lookup') as HTMLInputElement | null;
+    const userResults = document.getElementById('msg-user-results');
+    const subjectInput = document.getElementById('msg-subject') as HTMLInputElement | null;
+    const bodyInput = document.getElementById('msg-body') as HTMLTextAreaElement | null;
+    const subjectCount = document.getElementById('msg-subject-count');
+    const bodyCount = document.getElementById('msg-body-count');
 
-    function getArchivedIds(): Set<number> {
-      try {
-        const raw = localStorage.getItem(ARCHIVE_KEY);
-        if (!raw) return new Set();
-        const arr = JSON.parse(raw) as unknown;
-        return Array.isArray(arr) ? new Set(arr.map(Number).filter(Number.isFinite)) : new Set();
-      } catch {
-        return new Set();
+    const pmPanel = document.getElementById('msg-pm-panel');
+    const filterInput = document.getElementById('msg-filter-input') as HTMLInputElement | null;
+    const unreadOnlyWrap = document.getElementById('msg-unread-only-wrap');
+    const unreadOnlyCheck = document.getElementById('msg-unread-only') as HTMLInputElement | null;
+    const summaryEl = document.getElementById('msg-summary');
+    const pmListEl = document.getElementById('msg-pm-list');
+    const pmDetailTitle = document.getElementById('msg-pm-detail-title');
+    const pmDetailMeta = document.getElementById('msg-pm-detail-meta');
+    const pmDetailActions = document.getElementById('msg-pm-detail-actions');
+    const pmMarkReadBtn = document.getElementById('msg-pm-mark-read') as HTMLButtonElement | null;
+    const pmArchiveBtn = document.getElementById('msg-pm-archive') as HTMLButtonElement | null;
+    const pmDetailBody = document.getElementById('msg-pm-detail-body');
+    const pmReplyForm = document.getElementById('msg-pm-reply-form') as HTMLFormElement | null;
+    const pmReplyInput = document.getElementById('msg-pm-reply-input') as HTMLTextAreaElement | null;
+    const pmReplySubmit = document.getElementById('msg-pm-reply-submit') as HTMLButtonElement | null;
+    const replyCount = document.getElementById('msg-reply-count');
+    const replyStatus = document.getElementById('msg-reply-status');
+
+    const notifsPanel = document.getElementById('msg-notifs-panel');
+    const notifsSummary = document.getElementById('msg-notifs-summary');
+    const notifsReadAllBtn = document.getElementById('msg-notifs-read-all') as HTMLButtonElement | null;
+    const notifsList = document.getElementById('msg-notifs-list');
+
+    const chatPanel = document.getElementById('msg-chat-panel');
+    const chatNewForm = document.getElementById('msg-chat-new-form') as HTMLFormElement | null;
+    const chatNewUid = document.getElementById('msg-chat-new-uid') as HTMLInputElement | null;
+    const chatNewTitle = document.getElementById('msg-chat-new-title') as HTMLInputElement | null;
+    const chatNewSubmit = document.getElementById('msg-chat-new-submit') as HTMLButtonElement | null;
+    const chatSummary = document.getElementById('msg-chat-summary');
+    const chatList = document.getElementById('msg-chat-list');
+    const chatTitle = document.getElementById('msg-chat-title');
+    const chatFeed = document.getElementById('msg-chat-feed');
+    const chatReplyForm = document.getElementById('msg-chat-reply-form') as HTMLFormElement | null;
+    const chatReplyInput = document.getElementById('msg-chat-reply-input') as HTMLInputElement | null;
+    const chatReplySubmit = document.getElementById('msg-chat-reply-submit') as HTMLButtonElement | null;
+
+    class HttpStatusError extends Error {
+      status: number;
+      retryAfter: number;
+      code: string;
+      constructor(status: number, message: string, retryAfter = 0, code = '') {
+        super(message);
+        this.name = 'HttpStatusError';
+        this.status = status;
+        this.retryAfter = retryAfter;
+        this.code = code;
       }
     }
 
-    function toggleArchive(id: number): void {
-      const set = getArchivedIds();
-      if (set.has(id)) set.delete(id);
-      else set.add(id);
-      try {
-        localStorage.setItem(ARCHIVE_KEY, JSON.stringify(Array.from(set)));
-      } catch {
-        // ignore
+    async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+      const headers = new Headers(init.headers ?? {});
+      if (init.body && typeof init.body === 'string' && !headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
       }
-      renderConversationList();
+      if (!headers.has('Accept')) headers.set('Accept', 'application/json');
+
+      const res = await fetch(url, { credentials: 'include', ...init, headers });
+      const text = await res.text();
+      let data: Record<string, unknown> | null = null;
+      if (text) {
+        try {
+          data = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          data = { raw: text };
+        }
+      }
+      if (!res.ok) {
+        const retryHdr = Number(res.headers.get('Retry-After'));
+        const retryBody = data && typeof data.retryAfter === 'number' ? data.retryAfter : 0;
+        const retryAfter = Number.isFinite(retryHdr) && retryHdr > 0 ? Math.ceil(retryHdr) : retryBody > 0 ? Math.ceil(retryBody) : 0;
+        const code = data && typeof data.code === 'string' ? data.code : '';
+        const msg =
+          data && typeof data.message === 'string'
+            ? data.message
+            : data && typeof data.error === 'string'
+              ? data.error
+              : `HTTP ${res.status}`;
+        throw new HttpStatusError(res.status, msg, retryAfter, code);
+      }
+      return (data ?? {}) as T;
     }
 
-    async function loadConversationMessages(convId: number): Promise<void> {
-      selectedConvId = convId;
-      const conv = conversations.find((c) => c.id === convId);
-      if (detailTitle) {
-        const archived = getArchivedIds().has(convId);
-        detailTitle.innerHTML = `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <span>${escapeHtml(conv?.title || `Conversation #${convId}`)}</span>
-            <button type="button" id="msg-archive-toggle" class="rbx-btn rbx-btn-sm">${archived ? 'Unarchive' : 'Archive'}</button>
-          </div>
-        `;
-        document.getElementById('msg-archive-toggle')?.addEventListener('click', () => {
-          toggleArchive(convId);
-          void loadConversationMessages(convId);
-        });
-      }
-      if (replyForm) replyForm.hidden = false;
-      if (detailFeed) detailFeed.innerHTML = '<div style="color:var(--rbx-text-muted);font-size:13px">Loading messages...</div>';
+    function formatTime(raw?: number | string): string {
+      if (raw === undefined || raw === null || raw === '') return '';
+      const num = Number(raw);
+      const d = Number.isFinite(num) && num > 0 ? new Date(num > 1e12 ? num : num * 1000) : new Date(String(raw));
+      return Number.isNaN(d.getTime()) ? '' : d.toLocaleString();
+    }
 
-      try {
-        const res = await ChatApi.messages(convId);
-        const msgs = res.messages || [];
-        if (!detailFeed) return;
-        if (msgs.length === 0) {
-          detailFeed.innerHTML = renderEmptyState('No Messages Yet', 'Send the first message below.');
+    function safeInt(raw: unknown): number {
+      const n = Number(raw);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    }
+
+    function hasCtrlChars(str: string): boolean {
+      for (let i = 0; i < str.length; i += 1) {
+        const code = str.charCodeAt(i);
+        if (code < 0x20 || code === 0x7f) return true;
+      }
+      return false;
+    }
+
+    function setSendButtonsDisabled(disabled: boolean): void {
+      if (composeSubmit) composeSubmit.disabled = disabled;
+      if (pmReplySubmit) pmReplySubmit.disabled = disabled;
+      if (chatReplySubmit) chatReplySubmit.disabled = disabled;
+      if (chatNewSubmit) chatNewSubmit.disabled = disabled;
+      if (pmMarkReadBtn) pmMarkReadBtn.disabled = disabled;
+      if (pmArchiveBtn) pmArchiveBtn.disabled = disabled;
+      if (notifsReadAllBtn) {
+        const unreadCount = notifications.filter((n) => !(n.isRead ?? n.read)).length;
+        notifsReadAllBtn.disabled = disabled || unreadCount === 0;
+      }
+      document.querySelectorAll<HTMLButtonElement>('[data-mark-notif-read]').forEach((btn) => {
+        btn.disabled = disabled;
+      });
+    }
+
+    function startRateLimitCooldown(seconds: number): void {
+      const waitSec = Math.max(1, Math.ceil(seconds || 60));
+      rateLimitUntil = Date.now() + waitSec * 1000;
+      setSendButtonsDisabled(true);
+
+      const tick = () => {
+        const left = Math.ceil((rateLimitUntil - Date.now()) / 1000);
+        if (left <= 0) {
+          if (rateLimitTimer !== null) {
+            window.clearInterval(rateLimitTimer);
+            rateLimitTimer = null;
+          }
+          if (rateLimitBanner) {
+            rateLimitBanner.hidden = true;
+            rateLimitBanner.textContent = '';
+          }
+          setSendButtonsDisabled(false);
           return;
         }
-        detailFeed.innerHTML = msgs
-          .map(
-            (m) => `
-            <div class="rbx-msg-bubble">
-              <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:4px;font-size:12px">
-                <strong>${escapeHtml(m.senderName || `User #${m.senderUserId}`)}</strong>
-                <span style="color:var(--rbx-text-muted)">${m.createdAt ? new Date(m.createdAt * 1000).toLocaleString() : ''}</span>
-              </div>
-              <div>${escapeHtml(m.content)}</div>
-            </div>
-          `,
-          )
-          .join('');
-        detailFeed.scrollTop = detailFeed.scrollHeight;
-      } catch (err) {
-        if (detailFeed) {
-          detailFeed.innerHTML = renderEmptyState('Unable to load thread', escapeHtml(err instanceof Error ? err.message : 'Error'));
+        if (rateLimitBanner) {
+          rateLimitBanner.hidden = false;
+          rateLimitBanner.textContent = `Rate limit reached (HTTP 429). Please wait ${left}s before sending again.`;
+        }
+      };
+
+      if (rateLimitTimer !== null) window.clearInterval(rateLimitTimer);
+      tick();
+      rateLimitTimer = window.setInterval(tick, 1000);
+    }
+
+    function handleActionError(err: unknown, inlineEl?: HTMLElement | null): void {
+      if (err instanceof HttpStatusError) {
+        if (err.status === 401) {
+          if (guestNotice) guestNotice.hidden = false;
+        } else if (err.status === 403 && err.code === 'GUEST_ACCOUNT_UNCLAIMED') {
+          if (claimNotice) claimNotice.hidden = false;
+        } else if (err.status === 429) {
+          startRateLimitCooldown(err.retryAfter || 60);
+        }
+        if (inlineEl) {
+          inlineEl.textContent = err.message;
+          inlineEl.hidden = false;
+        }
+        showToast(err.message, 'error');
+        return;
+      }
+      if (err instanceof ApiError) {
+        if (err.status === 401 && guestNotice) guestNotice.hidden = false;
+        if (err.status === 429) startRateLimitCooldown(60);
+        if (inlineEl) {
+          inlineEl.textContent = err.message;
+          inlineEl.hidden = false;
+        }
+        showToast(err.message, 'error');
+        return;
+      }
+      const msg = err instanceof Error ? err.message : 'Request failed';
+      if (inlineEl) {
+        inlineEl.textContent = msg;
+        inlineEl.hidden = false;
+      }
+      showToast(msg, 'error');
+    }
+
+    function setTabBadge(tabId: TabId, count: number): void {
+      const btn = document.querySelector<HTMLButtonElement>(`#msg-tabs [data-tab-id="${tabId}"]`);
+      if (!btn) return;
+      let badge = btn.querySelector<HTMLSpanElement>('.rbx-msg-tab-badge');
+      if (count <= 0) {
+        if (badge) badge.remove();
+        return;
+      }
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'rbx-msg-tab-badge';
+        btn.appendChild(badge);
+      }
+      badge.textContent = count > 99 ? '99+' : String(count);
+    }
+
+    function updateChromeBadge(id: string, count: number): void {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = count > 99 ? '99+' : String(Math.max(0, count));
+      el.hidden = count <= 0;
+    }
+
+    async function syncUnreadBadges(): Promise<void> {
+      const [msgRes, notifRes] = await Promise.allSettled([
+        requestJson<{ count?: number }>('/roblox/social/messages/unread-count'),
+        requestJson<{ unreadNotifications?: number; count?: number }>('/roblox/social/notifications/unread-count'),
+      ]);
+
+      if (msgRes.status === 'fulfilled') {
+        const msgCount = Number(msgRes.value.count ?? 0);
+        if (Number.isFinite(msgCount)) {
+          updateChromeBadge('rbx-msg-badge', msgCount);
+          setTabBadge('inbox', msgCount);
+        }
+      }
+      if (notifRes.status === 'fulfilled') {
+        const raw = notifRes.value.unreadNotifications ?? notifRes.value.count ?? 0;
+        const notifCount = Number(raw);
+        if (Number.isFinite(notifCount)) {
+          lastNotifTotalUnread = Math.max(0, notifCount);
+          updateChromeBadge('rbx-notif-badge', lastNotifTotalUnread);
+          setTabBadge('notifications', lastNotifTotalUnread);
+          if (currentTab === 'notifications') updateNotificationsSummary();
         }
       }
     }
 
-    function renderConversationList(): void {
-      if (!listEl) return;
-      const archived = getArchivedIds();
-      const filtered = conversations.filter((c) => {
-        if (currentTab === 'archive') return archived.has(c.id);
-        return !archived.has(c.id);
-      });
+    function updateNotificationsSummary(): void {
+      if (!notifsSummary) return;
+      const unreadCount = notifications.filter((n) => !(n.isRead ?? n.read)).length;
+      const pendingExtras = Math.max(0, lastNotifTotalUnread - unreadCount);
+      if (pendingExtras > 0) {
+        notifsSummary.innerHTML = `${notifications.length} notifications (${unreadCount} unread) &middot; <a href="/users/friends" class="rbx-msg-link">${pendingExtras} pending friend request${pendingExtras === 1 ? '' : 's'}</a>`;
+      } else {
+        notifsSummary.textContent = `${notifications.length} notifications (${unreadCount} unread)`;
+      }
+    }
 
-      if (filtered.length === 0) {
-        listEl.innerHTML = renderEmptyState(
-          currentTab === 'archive' ? 'Archive Empty' : 'No Conversations',
-          'Start a new message using the button above.',
+    function buildReplySubject(subject: string): string {
+      const trimmed = subject.trim();
+      const base = /^re:/i.test(trimmed) ? trimmed : `Re: ${trimmed || 'Message'}`;
+      return base.slice(0, SUBJECT_MAX);
+    }
+
+    function getFilteredMessages(): PrivateMessage[] {
+      const q = (filterInput?.value || '').trim().toLowerCase();
+      const unreadOnly = currentTab === 'inbox' && Boolean(unreadOnlyCheck?.checked);
+      return messages.filter((m) => {
+        if (unreadOnly && m.isRead) return false;
+        if (!q) return true;
+        return (
+          m.subject.toLowerCase().includes(q) ||
+          m.body.toLowerCase().includes(q) ||
+          m.sender.name.toLowerCase().includes(q) ||
+          m.recipient.name.toLowerCase().includes(q)
         );
+      });
+    }
+
+    function renderPmDetail(pm: PrivateMessage | null): void {
+      if (!pmDetailTitle || !pmDetailMeta || !pmDetailBody || !pmDetailActions || !pmReplyForm) return;
+      if (!pm) {
+        pmDetailTitle.textContent = 'Select a message';
+        pmDetailMeta.textContent = '';
+        pmDetailActions.hidden = true;
+        pmReplyForm.hidden = true;
+        pmDetailBody.innerHTML = '<p class="rbx-msg-muted">Choose a message from the list to read its contents or reply.</p>';
         return;
       }
 
-      listEl.innerHTML = filtered
-        .map(
-          (c) => `
-          <button type="button" class="rbx-msg-row" data-conv-id="${c.id}" aria-current="${c.id === selectedConvId ? 'true' : 'false'}">
-            <strong style="font-size:13px">${escapeHtml(c.title || `Conversation #${c.id}`)}</strong>
-            <span style="font-size:12px;color:var(--rbx-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
-              ${escapeHtml(c.lastMessage || 'No messages yet')}
-            </span>
-          </button>
-        `,
-        )
+      const other = currentTab === 'sent' ? pm.recipient : pm.sender;
+      const senderId = safeInt(pm.sender.id);
+      const recipientId = safeInt(pm.recipient.id);
+      pmDetailTitle.textContent = pm.subject || '(No subject)';
+      pmDetailMeta.innerHTML = `From <a href="/users/${senderId}/profile" class="rbx-msg-link">${escapeHtml(pm.sender.name || `User #${senderId}`)}</a> to <a href="/users/${recipientId}/profile" class="rbx-msg-link">${escapeHtml(pm.recipient.name || `User #${recipientId}`)}</a> &middot; ${escapeHtml(formatTime(pm.created))}${pm.isRead ? ' &middot; Read' : ' &middot; Unread'}`;
+      pmDetailBody.textContent = pm.body || '';
+
+      const isRecipientFolder = currentTab === 'inbox' || currentTab === 'archive';
+      pmDetailActions.hidden = !isRecipientFolder;
+      if (pmMarkReadBtn) {
+        pmMarkReadBtn.hidden = !isRecipientFolder || pm.isRead;
+      }
+      if (pmArchiveBtn) {
+        pmArchiveBtn.hidden = currentTab !== 'inbox';
+      }
+
+      pmReplyForm.hidden = false;
+      if (pmReplyInput) {
+        pmReplyInput.placeholder = `Reply to ${other.name || `User #${other.id}`}...`;
+      }
+    }
+
+    async function markPmRead(pm: PrivateMessage, silent = false): Promise<void> {
+      if (pm.isRead || currentTab === 'sent') return;
+      if (!silent && pmMarkReadBtn) pmMarkReadBtn.disabled = true;
+      try {
+        await requestJson<{ ok?: boolean }>(`/roblox/messages/${safeInt(pm.id)}/read`, { method: 'POST' });
+        pm.isRead = true;
+        renderPmList();
+        renderPmDetail(pm);
+        void syncUnreadBadges();
+        if (!silent) showToast('Marked as read', 'success');
+      } catch (err) {
+        if (!silent) handleActionError(err);
+      } finally {
+        if (rateLimitTimer === null && pmMarkReadBtn) pmMarkReadBtn.disabled = false;
+      }
+    }
+
+    async function archivePm(pm: PrivateMessage): Promise<void> {
+      if (currentTab !== 'inbox') return;
+      if (pmArchiveBtn) pmArchiveBtn.disabled = true;
+      try {
+        await requestJson<{ ok?: boolean }>(`/roblox/messages/${safeInt(pm.id)}/archive`, { method: 'POST' });
+        messages = messages.filter((m) => safeInt(m.id) !== safeInt(pm.id));
+        if (selectedPmId === safeInt(pm.id)) {
+          selectedPmId = messages[0] ? safeInt(messages[0].id) : null;
+        }
+        renderPmList();
+        renderPmDetail(messages.find((m) => safeInt(m.id) === selectedPmId) ?? null);
+        void syncUnreadBadges();
+        showToast('Message archived', 'success');
+      } catch (err) {
+        handleActionError(err);
+      } finally {
+        if (rateLimitTimer === null && pmArchiveBtn) pmArchiveBtn.disabled = false;
+      }
+    }
+
+    function renderPmList(): void {
+      if (!pmListEl) return;
+      const filtered = getFilteredMessages();
+      if (summaryEl) {
+        const unread = currentTab === 'inbox' ? messages.filter((m) => !m.isRead).length : 0;
+        summaryEl.textContent =
+          currentTab === 'inbox'
+            ? `${filtered.length} shown (${unread} unread)`
+            : `${filtered.length} ${currentTab === 'sent' ? 'sent' : 'archived'}`;
+      }
+
+      if (filtered.length === 0) {
+        const emptyTitle =
+          currentTab === 'archive' ? 'Archive Empty' : currentTab === 'sent' ? 'No Sent Messages' : 'Inbox Empty';
+        const emptyDesc = filterInput?.value.trim()
+          ? 'No messages match your filter.'
+          : 'Start a conversation using New Message.';
+        pmListEl.innerHTML = renderEmptyState(emptyTitle, emptyDesc);
+        return;
+      }
+
+      pmListEl.innerHTML = filtered
+        .map((m) => {
+          const mid = safeInt(m.id);
+          const other = currentTab === 'sent' ? m.recipient : m.sender;
+          const unread = currentTab !== 'sent' && !m.isRead;
+          const active = mid === selectedPmId;
+          return `
+            <button type="button" class="rbx-msg-row${unread ? ' is-unread' : ''}" data-pm-id="${mid}" aria-current="${active ? 'true' : 'false'}">
+              <div class="rbx-msg-row-top">
+                <span class="rbx-msg-row-subject">${escapeHtml(m.subject || '(No subject)')}</span>
+                ${unread ? '<span class="rbx-msg-unread-dot" aria-label="Unread"></span>' : ''}
+              </div>
+              <div class="rbx-msg-row-meta">
+                <span>${currentTab === 'sent' ? 'To: ' : 'From: '}${escapeHtml(other.name || `User #${safeInt(other.id)}`)}</span>
+                <span>${escapeHtml(formatTime(m.created))}</span>
+              </div>
+              <div class="rbx-msg-row-preview">${escapeHtml(m.body || '')}</div>
+            </button>
+          `;
+        })
         .join('');
 
-      listEl.querySelectorAll<HTMLButtonElement>('[data-conv-id]').forEach((btn) => {
+      const rowButtons = Array.from(pmListEl.querySelectorAll<HTMLButtonElement>('[data-pm-id]'));
+      rowButtons.forEach((btn, idx) => {
         btn.addEventListener('click', () => {
-          const id = Number(btn.dataset.convId);
-          if (Number.isFinite(id)) {
-            void loadConversationMessages(id);
-            renderConversationList();
+          const id = safeInt(btn.dataset.pmId);
+          const pm = messages.find((m) => safeInt(m.id) === id) ?? null;
+          selectedPmId = pm ? safeInt(pm.id) : null;
+          renderPmList();
+          renderPmDetail(pm);
+          if (pm && currentTab === 'inbox' && !pm.isRead && rateLimitTimer === null) {
+            void markPmRead(pm, true);
+          }
+        });
+        btn.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowDown' && idx + 1 < rowButtons.length) {
+            e.preventDefault();
+            rowButtons[idx + 1]?.focus();
+          } else if (e.key === 'ArrowUp' && idx - 1 >= 0) {
+            e.preventDefault();
+            rowButtons[idx - 1]?.focus();
+          }
+        });
+      });
+    }
+
+    async function loadPrivateMessages(tab: 'inbox' | 'sent' | 'archive'): Promise<void> {
+      if (!pmListEl) return;
+      pmListEl.innerHTML = '<div class="rbx-msg-muted" style="padding:10px">Loading messages...</div>';
+      try {
+        const res = await requestJson<{ collection?: PrivateMessage[] }>(`/roblox/messages?tab=${encodeURIComponent(tab)}`);
+        if (guestNotice) guestNotice.hidden = true;
+        if (pmPanel) pmPanel.hidden = false;
+        messages = Array.isArray(res.collection) ? res.collection : [];
+        if (selectedPmId === null || !messages.some((m) => m.id === selectedPmId)) {
+          selectedPmId = messages[0]?.id ?? null;
+        }
+        renderPmList();
+        const selected = messages.find((m) => m.id === selectedPmId) ?? null;
+        renderPmDetail(selected);
+        if (selected && tab === 'inbox' && !selected.isRead && rateLimitTimer === null) {
+          void markPmRead(selected, true);
+        }
+        void syncUnreadBadges();
+      } catch (err) {
+        messages = [];
+        selectedPmId = null;
+        renderPmDetail(null);
+        if (err instanceof HttpStatusError && err.status === 401) {
+          if (guestNotice) guestNotice.hidden = false;
+          if (pmPanel) pmPanel.hidden = true;
+          return;
+        }
+        pmListEl.innerHTML = renderEmptyState(
+          'Unable to Load Messages',
+          escapeHtml(err instanceof Error ? err.message : 'Error'),
+        );
+      }
+    }
+
+    function renderNotifications(): void {
+      if (!notifsList) return;
+      const unreadCount = notifications.filter((n) => !(n.isRead ?? n.read)).length;
+      updateNotificationsSummary();
+      if (notifsReadAllBtn) {
+        notifsReadAllBtn.disabled = rateLimitTimer !== null || unreadCount === 0;
+      }
+      if (notifications.length === 0) {
+        notifsList.innerHTML = renderEmptyState('All Caught Up', 'You have no notifications right now.');
+        return;
+      }
+      notifsList.innerHTML = notifications
+        .map((n) => {
+          const nid = safeInt(n.id);
+          const actorId = safeInt(n.actorId);
+          const isRead = Boolean(n.isRead ?? n.read);
+          const actorLink =
+            actorId > 0
+              ? ` &middot; <a href="/users/${actorId}/profile" class="rbx-msg-link">View User #${actorId}</a>`
+              : '';
+          return `
+            <div class="rbx-panel rbx-msg-notif-card${isRead ? ' is-read' : ' is-unread'}">
+              <div>
+                <div class="rbx-msg-notif-head">
+                  <strong style="font-size:14px">${escapeHtml(n.title || 'Notification')}</strong>
+                  ${n.kind ? `<span class="rbx-msg-kind-pill">${escapeHtml(n.kind)}</span>` : ''}
+                </div>
+                <div class="rbx-msg-notif-body">${escapeHtml(n.body || n.message || '')}</div>
+                <div class="rbx-msg-notif-meta">${escapeHtml(formatTime(n.createdAt))}${actorLink}</div>
+              </div>
+              ${
+                isRead
+                  ? '<span class="rbx-msg-muted">Read</span>'
+                  : `<button type="button" class="rbx-btn rbx-btn-sm" data-mark-notif-read="${nid}"${rateLimitTimer !== null ? ' disabled' : ''}>Mark Read</button>`
+              }
+            </div>
+          `;
+        })
+        .join('');
+
+      notifsList.querySelectorAll<HTMLButtonElement>('[data-mark-notif-read]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = safeInt(btn.dataset.markNotifRead);
+          if (!id) return;
+          try {
+            await requestJson<{ ok?: boolean }>(`/roblox/social/notifications/${id}/read`, { method: 'POST' });
+            const target = notifications.find((n) => safeInt(n.id) === id);
+            if (target) {
+              target.isRead = true;
+              target.read = true;
+            }
+            renderNotifications();
+            void syncUnreadBadges();
+            showToast('Notification marked as read', 'success');
+          } catch (err) {
+            handleActionError(err);
           }
         });
       });
@@ -245,74 +1225,121 @@ const messageTabs = [
 
     async function loadNotifications(): Promise<void> {
       if (!notifsList) return;
-      notifsList.innerHTML = '<div style="color:var(--rbx-text-muted);font-size:13px">Loading notifications...</div>';
+      notifsList.innerHTML = '<div class="rbx-msg-muted">Loading notifications...</div>';
       try {
-        const res = await Wave3Api.listNotifications();
-        const items: NotificationItem[] = res.data || res.notifications || [];
-        if (items.length === 0) {
-          notifsList.innerHTML = renderEmptyState('All Caught Up', 'You have no notifications right now.');
-          return;
-        }
-        notifsList.innerHTML = items
-          .map((n) => {
-            const read = Boolean(n.isRead ?? n.read);
-            return `
-              <div class="rbx-panel" style="display:flex;justify-content:space-between;align-items:center;gap:12px;opacity:${read ? '0.72' : '1'}">
-                <div>
-                  <strong style="font-size:14px">${escapeHtml(n.title || 'Notification')}</strong>
-                  <div style="font-size:13px;color:var(--rbx-text-secondary);margin-top:2px">${escapeHtml(n.body || n.message || '')}</div>
-                </div>
-                ${
-                  read
-                    ? '<span style="font-size:12px;color:var(--rbx-text-muted)">Read</span>'
-                    : `<button type="button" class="rbx-btn rbx-btn-sm" data-mark-read="${n.id}">Mark Read</button>`
-                }
-              </div>
-            `;
-          })
-          .join('');
-
-        notifsList.querySelectorAll<HTMLButtonElement>('[data-mark-read]').forEach((btn) => {
-          btn.addEventListener('click', async () => {
-            const id = Number(btn.dataset.markRead);
-            try {
-              await Wave3Api.markNotificationRead(id);
-              showToast('Notification marked as read', 'success');
-              await loadNotifications();
-            } catch (err) {
-              showToast(err instanceof Error ? err.message : 'Failed', 'error');
-            }
-          });
-        });
+        const res = await requestJson<{ data?: NotificationRow[]; notifications?: NotificationRow[] }>(
+          '/roblox/social/notifications',
+        );
+        if (guestNotice) guestNotice.hidden = true;
+        notifications = res.data || res.notifications || [];
+        renderNotifications();
+        void syncUnreadBadges();
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (err instanceof HttpStatusError && err.status === 401) {
           if (guestNotice) guestNotice.hidden = false;
-          notifsList.innerHTML = '';
+          if (notifsPanel) notifsPanel.hidden = true;
           return;
         }
-        notifsList.innerHTML = renderEmptyState('Notifications Unavailable', escapeHtml(err instanceof Error ? err.message : 'Error'));
+        notifsList.innerHTML = renderEmptyState(
+          'Notifications Unavailable',
+          escapeHtml(err instanceof Error ? err.message : 'Error'),
+        );
       }
     }
 
-    async function loadConversations(): Promise<void> {
+    async function loadChatMessages(convId: number): Promise<void> {
+      selectedConvId = convId;
+      const conv = conversations.find((c) => c.id === convId);
+      if (chatTitle) chatTitle.textContent = conv?.title || `Conversation #${convId}`;
+      if (chatReplyForm) chatReplyForm.hidden = false;
+      if (chatFeed) chatFeed.innerHTML = '<div class="rbx-msg-muted">Loading chat...</div>';
       try {
-        const res = await ChatApi.conversations();
-        conversations = res.conversations || [];
-        if (guestNotice) guestNotice.hidden = true;
-        renderConversationList();
-        if (conversations.length > 0 && selectedConvId === null) {
-          await loadConversationMessages(conversations[0]!.id);
-          renderConversationList();
-        }
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
-          if (guestNotice) guestNotice.hidden = false;
-          if (threadsLayout) threadsLayout.hidden = true;
+        const res = await requestJson<{ messages?: ChatMessage[] }>(`/roblox/chat/conversations/${convId}/messages`);
+        const msgs = res.messages || [];
+        if (!chatFeed) return;
+        if (msgs.length === 0) {
+          chatFeed.innerHTML = renderEmptyState('No Messages Yet', 'Send the first chat message below.');
           return;
         }
-        if (listEl) {
-          listEl.innerHTML = renderEmptyState('Unable to load messages', escapeHtml(err instanceof Error ? err.message : 'Error'));
+        chatFeed.innerHTML = msgs
+          .map(
+            (m) => `
+            <div class="rbx-msg-bubble">
+              <div class="rbx-msg-bubble-head">
+                <strong>${escapeHtml(m.senderName || `User #${safeInt(m.senderUserId)}`)}</strong>
+                <span class="rbx-msg-muted">${escapeHtml(formatTime(m.createdAt))}</span>
+              </div>
+              <div>${escapeHtml(m.content)}</div>
+            </div>
+          `,
+          )
+          .join('');
+        chatFeed.scrollTop = chatFeed.scrollHeight;
+      } catch (err) {
+        if (chatFeed) {
+          chatFeed.innerHTML = renderEmptyState(
+            'Unable to Load Thread',
+            escapeHtml(err instanceof Error ? err.message : 'Error'),
+          );
         }
+      }
+    }
+
+    function renderChatList(): void {
+      if (!chatList) return;
+      if (chatSummary) {
+        chatSummary.textContent = `${conversations.length} conversation${conversations.length === 1 ? '' : 's'}`;
+      }
+      if (conversations.length === 0) {
+        chatList.innerHTML = renderEmptyState('No Conversations', 'Start a chat using the form above.');
+        return;
+      }
+      chatList.innerHTML = conversations
+        .map((c) => {
+          const cid = safeInt(c.id);
+          return `
+          <button type="button" class="rbx-msg-row" data-conv-id="${cid}" aria-current="${cid === selectedConvId ? 'true' : 'false'}">
+            <div class="rbx-msg-row-top">
+              <span class="rbx-msg-row-subject">${escapeHtml(c.title || `Conversation #${cid}`)}</span>
+            </div>
+            <div class="rbx-msg-row-preview">${escapeHtml(c.lastMessage || 'No messages yet')}</div>
+          </button>
+        `;
+        })
+        .join('');
+      chatList.querySelectorAll<HTMLButtonElement>('[data-conv-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = safeInt(btn.dataset.convId);
+          if (id > 0) {
+            void loadChatMessages(id);
+            renderChatList();
+          }
+        });
+      });
+    }
+
+    async function loadChatConversations(): Promise<void> {
+      if (!chatList) return;
+      chatList.innerHTML = '<div class="rbx-msg-muted" style="padding:10px">Loading conversations...</div>';
+      try {
+        const res = await requestJson<{ conversations?: ChatConversation[] }>('/roblox/chat/conversations');
+        if (guestNotice) guestNotice.hidden = true;
+        conversations = res.conversations || [];
+        renderChatList();
+        if (conversations.length > 0 && selectedConvId === null) {
+          await loadChatMessages(safeInt(conversations[0]!.id));
+          renderChatList();
+        }
+      } catch (err) {
+        if ((err instanceof HttpStatusError || err instanceof ApiError) && err.status === 401) {
+          if (guestNotice) guestNotice.hidden = false;
+          if (chatPanel) chatPanel.hidden = true;
+          return;
+        }
+        chatList.innerHTML = renderEmptyState(
+          'Unable to Load Chat',
+          escapeHtml(err instanceof Error ? err.message : 'Error'),
+        );
       }
     }
 
@@ -321,14 +1348,76 @@ const messageTabs = [
       document.querySelectorAll<HTMLButtonElement>('#msg-tabs [data-tab-id]').forEach((btn) => {
         btn.setAttribute('aria-selected', btn.dataset.tabId === tab ? 'true' : 'false');
       });
+      if (pmPanel) pmPanel.hidden = !(tab === 'inbox' || tab === 'sent' || tab === 'archive');
+      if (notifsPanel) notifsPanel.hidden = tab !== 'notifications';
+      if (chatPanel) chatPanel.hidden = tab !== 'chat';
+      if (unreadOnlyWrap) unreadOnlyWrap.hidden = tab !== 'inbox';
+
+      try {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set('tab', tab);
+        window.history.replaceState({}, '', nextUrl.toString());
+      } catch {
+        // ignore
+      }
+
       if (tab === 'notifications') {
-        if (threadsLayout) threadsLayout.hidden = true;
-        if (notifsPanel) notifsPanel.hidden = false;
         void loadNotifications();
+      } else if (tab === 'chat') {
+        void loadChatConversations();
       } else {
-        if (notifsPanel) notifsPanel.hidden = true;
-        if (threadsLayout) threadsLayout.hidden = false;
-        renderConversationList();
+        selectedPmId = null;
+        void loadPrivateMessages(tab);
+      }
+    }
+
+    function refreshCurrentTab(): void {
+      if (currentTab === 'notifications') void loadNotifications();
+      else if (currentTab === 'chat') void loadChatConversations();
+      else void loadPrivateMessages(currentTab);
+    }
+
+    function updateCounters(): void {
+      if (subjectCount && subjectInput) subjectCount.textContent = `${subjectInput.value.length}/${SUBJECT_MAX}`;
+      if (bodyCount && bodyInput) bodyCount.textContent = `${bodyInput.value.length}/${BODY_MAX}`;
+      if (replyCount && pmReplyInput) replyCount.textContent = `${pmReplyInput.value.length}/${BODY_MAX}`;
+    }
+
+    async function searchUsers(keyword: string): Promise<void> {
+      if (!userResults) return;
+      const trimmed = keyword.trim();
+      if (trimmed.length < 2) {
+        userResults.hidden = true;
+        userResults.innerHTML = '';
+        return;
+      }
+      try {
+        const res = await requestJson<{ data?: UserSearchRow[] }>(
+          `/roblox/account/users/search?keyword=${encodeURIComponent(trimmed)}&limit=6`,
+        );
+        const rows = Array.isArray(res.data) ? res.data : [];
+        if (rows.length === 0) {
+          userResults.innerHTML = '<div class="rbx-msg-muted" style="padding:8px 10px">No users found.</div>';
+          userResults.hidden = false;
+          return;
+        }
+        userResults.innerHTML = rows
+          .map((u) => {
+            const uid = Number(u.id ?? u.userId ?? 0);
+            const label = u.displayName || u.name || u.username || `User #${uid}`;
+            return `<button type="button" class="rbx-msg-lookup-item" role="option" data-pick-uid="${uid}"><span>${escapeHtml(label)}</span><span class="rbx-msg-muted">#${uid}</span></button>`;
+          })
+          .join('');
+        userResults.hidden = false;
+        userResults.querySelectorAll<HTMLButtonElement>('[data-pick-uid]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const uid = Number(btn.dataset.pickUid);
+            if (targetIdInput && uid > 0) targetIdInput.value = String(uid);
+            userResults.hidden = true;
+          });
+        });
+      } catch {
+        userResults.hidden = true;
       }
     }
 
@@ -338,47 +1427,231 @@ const messageTabs = [
       });
     });
 
-    document.getElementById('msg-new-btn')?.addEventListener('click', () => {
-      if (composePanel) composePanel.hidden = !composePanel.hidden;
+    document.getElementById('msg-refresh-btn')?.addEventListener('click', () => {
+      refreshCurrentTab();
     });
+
+    document.getElementById('msg-new-btn')?.addEventListener('click', () => {
+      if (!composePanel) return;
+      composePanel.hidden = !composePanel.hidden;
+      if (!composePanel.hidden) targetIdInput?.focus();
+    });
+
     document.getElementById('msg-compose-cancel')?.addEventListener('click', () => {
       if (composePanel) composePanel.hidden = true;
+      if (composeError) composeError.hidden = true;
+    });
+
+    filterInput?.addEventListener('input', () => renderPmList());
+    unreadOnlyCheck?.addEventListener('change', () => renderPmList());
+    subjectInput?.addEventListener('input', updateCounters);
+    bodyInput?.addEventListener('input', updateCounters);
+    pmReplyInput?.addEventListener('input', updateCounters);
+
+    userLookupInput?.addEventListener('input', () => {
+      if (lookupDebounce !== null) window.clearTimeout(lookupDebounce);
+      const val = userLookupInput.value;
+      lookupDebounce = window.setTimeout(() => void searchUsers(val), 250);
+    });
+
+    userLookupInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && userResults) {
+        userResults.hidden = true;
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!userResults || userResults.hidden) return;
+      const target = e.target as Node | null;
+      if (target && !userResults.contains(target) && target !== userLookupInput) {
+        userResults.hidden = true;
+      }
+    });
+
+    bodyInput?.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        composeForm?.requestSubmit();
+      }
+    });
+
+    pmReplyInput?.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        pmReplyForm?.requestSubmit();
+      }
+    });
+
+    pmMarkReadBtn?.addEventListener('click', () => {
+      const pm = messages.find((m) => m.id === selectedPmId);
+      if (pm) void markPmRead(pm, false);
+    });
+
+    pmArchiveBtn?.addEventListener('click', () => {
+      const pm = messages.find((m) => m.id === selectedPmId);
+      if (pm) void archivePm(pm);
+    });
+
+    notifsReadAllBtn?.addEventListener('click', async () => {
+      try {
+        await requestJson<{ ok?: boolean }>('/roblox/social/notifications/read-all', { method: 'POST' });
+        notifications.forEach((n) => {
+          n.isRead = true;
+          n.read = true;
+        });
+        renderNotifications();
+        void syncUnreadBadges();
+        showToast('All notifications marked as read', 'success');
+      } catch (err) {
+        handleActionError(err);
+      }
     });
 
     composeForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const fd = new FormData(composeForm);
-      const targetId = Number(fd.get('participantUserId'));
-      const title = String(fd.get('title') || '').trim();
-      const content = String(fd.get('content') || '').trim();
-      if (!Number.isFinite(targetId) || !content) return;
+      if (composeError) composeError.hidden = true;
+      if (composeStatus) composeStatus.textContent = '';
+
+      const recipientId = Number(targetIdInput?.value || 0);
+      const subject = (subjectInput?.value || '').trim();
+      const body = (bodyInput?.value || '').trim();
+      if (!Number.isInteger(recipientId) || recipientId <= 0 || !subject || !body) {
+        if (composeError) {
+          composeError.textContent = 'Recipient User ID, subject, and message body are required.';
+          composeError.hidden = false;
+        }
+        return;
+      }
+      if (hasCtrlChars(subject)) {
+        if (composeError) {
+          composeError.textContent = 'Subject cannot contain control characters.';
+          composeError.hidden = false;
+        }
+        return;
+      }
+
+      if (composeSubmit) composeSubmit.disabled = true;
       try {
-        const created = await ChatApi.startConversation(targetId, title);
-        await ChatApi.sendMessage(created.id, content);
+        await requestJson<{ id: number; ok: boolean }>('/roblox/messages', {
+          method: 'POST',
+          body: JSON.stringify({ recipientId, subject, body }),
+        });
         composeForm.reset();
+        updateCounters();
         if (composePanel) composePanel.hidden = true;
-        showToast('Message sent!', 'success');
-        await loadConversations();
-        await loadConversationMessages(created.id);
+        if (composeStatus) composeStatus.textContent = '';
+        showToast('Private message sent', 'success');
+        if (currentTab === 'sent') void loadPrivateMessages('sent');
+        else switchTab('sent');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Failed to send message', 'error');
+        handleActionError(err, composeError);
+      } finally {
+        if (rateLimitTimer === null && composeSubmit) composeSubmit.disabled = false;
       }
     });
 
-    replyForm?.addEventListener('submit', async (e) => {
+    pmReplyForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (selectedConvId === null || !replyInput) return;
-      const content = replyInput.value.trim();
-      if (!content) return;
+      if (!pmReplyInput || selectedPmId === null) return;
+      const pm = messages.find((m) => m.id === selectedPmId);
+      if (!pm) return;
+      const body = pmReplyInput.value.trim();
+      if (!body) return;
+
+      const target = currentTab === 'sent' ? pm.recipient : pm.sender;
+      const subject = buildReplySubject(pm.subject);
+      if (replyStatus) replyStatus.textContent = 'Sending...';
+      if (pmReplySubmit) pmReplySubmit.disabled = true;
+
       try {
-        await ChatApi.sendMessage(selectedConvId, content);
-        replyInput.value = '';
-        await loadConversationMessages(selectedConvId);
+        await requestJson<{ id: number; ok: boolean }>('/roblox/messages', {
+          method: 'POST',
+          body: JSON.stringify({ recipientId: target.id, subject, body }),
+        });
+        pmReplyInput.value = '';
+        updateCounters();
+        if (replyStatus) replyStatus.textContent = 'Reply sent.';
+        showToast('Reply sent', 'success');
+        void syncUnreadBadges();
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Reply failed', 'error');
+        if (replyStatus) replyStatus.textContent = '';
+        handleActionError(err);
+      } finally {
+        if (rateLimitTimer === null && pmReplySubmit) pmReplySubmit.disabled = false;
       }
     });
 
-    void loadConversations();
+    chatNewForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const participantUserId = safeInt(chatNewUid?.value);
+      const title = (chatNewTitle?.value || '').trim();
+      if (!participantUserId) return;
+      if (chatNewSubmit) chatNewSubmit.disabled = true;
+      try {
+        const created = await requestJson<{ id?: number }>('/roblox/chat/conversations', {
+          method: 'POST',
+          body: JSON.stringify({ participantUserId, title }),
+        });
+        chatNewForm.reset();
+        showToast('Chat conversation started', 'success');
+        await loadChatConversations();
+        const cid = safeInt(created.id);
+        if (cid > 0) {
+          await loadChatMessages(cid);
+          renderChatList();
+        }
+      } catch (err) {
+        handleActionError(err);
+      } finally {
+        if (rateLimitTimer === null && chatNewSubmit) chatNewSubmit.disabled = false;
+      }
+    });
+
+    chatReplyForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (selectedConvId === null || !chatReplyInput) return;
+      const content = chatReplyInput.value.trim();
+      if (!content) return;
+      if (chatReplySubmit) chatReplySubmit.disabled = true;
+      try {
+        await requestJson<Record<string, unknown>>(`/roblox/chat/conversations/${selectedConvId}/messages`, {
+          method: 'POST',
+          body: JSON.stringify({ content }),
+        });
+        chatReplyInput.value = '';
+        await loadChatMessages(selectedConvId);
+      } catch (err) {
+        handleActionError(err);
+      } finally {
+        if (rateLimitTimer === null && chatReplySubmit) chatReplySubmit.disabled = false;
+      }
+    });
+
+    // Hydrate initial tab and optional compose deep link from query string.
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    const toParam = params.get('to') || params.get('recipientId');
+    const subjParam = params.get('subject');
+    if (toParam && targetIdInput && Number(toParam) > 0) {
+      targetIdInput.value = String(Math.floor(Number(toParam)));
+      if (composePanel) composePanel.hidden = false;
+    }
+    if (subjParam && subjectInput) {
+      subjectInput.value = subjParam.slice(0, SUBJECT_MAX);
+      if (composePanel) composePanel.hidden = false;
+    }
+    updateCounters();
+
+    const validTabs: TabId[] = ['inbox', 'sent', 'archive', 'notifications', 'chat'];
+    const initialTab: TabId = tabParam && (validTabs as string[]).includes(tabParam) ? (tabParam as TabId) : 'inbox';
+    switchTab(initialTab);
+
+    // Visibility-aware periodic badge sync so unread counts stay current while tab is open.
+    const badgePollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncUnreadBadges();
+      }
+    }, 30000);
+    window.addEventListener('beforeunload', () => window.clearInterval(badgePollTimer));
   </script>
 </Shell>

@@ -14,14 +14,24 @@ import Shell from '../../layouts/Shell.astro';
       />
       <div class="rbx-cps-header-copy">
         <a id="cps-back-link" href="/games" class="rbx-cps-back-link">&larr; Back to Experience</a>
-        <h1 class="rbx-page-title rbx-cps-title">Configure Private Server</h1>
+        <div class="rbx-cps-title-row">
+          <h1 class="rbx-page-title rbx-cps-title">Configure Private Server</h1>
+          <span id="cps-status-badge" class="rbx-cps-status-badge" hidden>Inactive</span>
+        </div>
         <p id="cps-game-name" class="rbx-cps-subtitle">Loading server details...</p>
+        <p id="cps-owner-meta" class="rbx-cps-owner-meta" hidden></p>
+      </div>
+      <div class="rbx-cps-header-actions">
+        <button id="cps-header-join-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" hidden disabled>
+          Join Server
+        </button>
       </div>
     </div>
 
     <div id="cps-error" class="rbx-panel rbx-cps-error" role="alert" hidden>
       <strong id="cps-error-title">Unable to load private server</strong>
       <p id="cps-error-msg" style="margin:6px 0 0;color:var(--rbx-text-muted)"></p>
+      <div id="cps-server-picker" class="rbx-cps-server-picker" hidden></div>
       <div style="margin-top:12px">
         <a href="/games" class="rbx-btn rbx-btn-sm">Browse Experiences</a>
         <a href="/login" class="rbx-btn rbx-btn-primary rbx-btn-sm" style="margin-left:8px">Log In</a>
@@ -30,7 +40,10 @@ import Shell from '../../layouts/Shell.astro';
 
     <div id="cps-content" hidden>
       <section class="rbx-panel rbx-cps-section">
-        <h2 class="rbx-cps-section-title">Server Name</h2>
+        <div class="rbx-cps-row" style="margin-bottom:10px">
+          <h2 class="rbx-cps-section-title" style="margin:0">Server Name</h2>
+          <span id="cps-name-count" class="rbx-cps-char-count">0 / 50</span>
+        </div>
         <form id="cps-name-form" class="rbx-cps-inline-form">
           <input
             id="cps-name-input"
@@ -59,9 +72,39 @@ import Shell from '../../layouts/Shell.astro';
         <div id="cps-join-link-wrap" class="rbx-cps-join-wrap">
           <label for="join-link" class="rbx-label">Private Server Link</label>
           <div class="rbx-cps-inline-form">
-            <input id="join-link" type="text" readonly class="rbx-input" value="" />
+            <input id="join-link" type="text" readonly class="rbx-input rbx-cps-mono" value="" />
             <button id="cps-copy-link-btn" type="button" class="rbx-btn">Copy</button>
             <button id="generate_private_server_link_btn" type="button" class="rbx-btn">Regenerate</button>
+          </div>
+
+          <div class="rbx-cps-code-row">
+            <div class="rbx-cps-code-group">
+              <label for="cps-join-code" class="rbx-label" style="margin:0">Access / Link Code</label>
+              <input id="cps-join-code" type="text" readonly class="rbx-input rbx-cps-mono rbx-cps-code-input" value="" />
+              <button id="cps-copy-code-btn" type="button" class="rbx-btn rbx-btn-sm">Copy Code</button>
+            </div>
+            <div class="rbx-cps-launch-group">
+              <button id="cps-join-server-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">
+                Join Private Server
+              </button>
+              <button id="cps-join-reserved-btn" type="button" class="rbx-btn rbx-btn-sm">
+                Reserved Deep Link
+              </button>
+              <button id="cps-party-reserve-btn" type="button" class="rbx-btn rbx-btn-sm">
+                Reserve for Party
+              </button>
+            </div>
+          </div>
+
+          <div id="cps-deeplink-status" class="rbx-cps-deeplink-box" hidden>
+            <div class="rbx-cps-deeplink-meta">
+              <span id="cps-deeplink-label" class="rbx-cps-deeplink-label">Resolved Room</span>
+              <code id="cps-deeplink-room" class="rbx-cps-mono"></code>
+            </div>
+            <div class="rbx-cps-deeplink-actions">
+              <a id="cps-deeplink-anchor" href="/games" class="rbx-btn rbx-btn-primary rbx-btn-sm">Open Game</a>
+              <button id="cps-copy-deeplink-btn" type="button" class="rbx-btn rbx-btn-sm">Copy Deep Link</button>
+            </div>
           </div>
         </div>
       </section>
@@ -80,10 +123,24 @@ import Shell from '../../layouts/Shell.astro';
 
         <div class="rbx-cps-row" style="margin-bottom:12px">
           <div>
-            <h2 class="rbx-cps-section-title" style="margin:0">Server Members</h2>
+            <div class="rbx-cps-title-row">
+              <h2 class="rbx-cps-section-title" style="margin:0">Server Members</h2>
+              <span id="cps-members-count" class="rbx-cps-count-badge">0 allowed</span>
+            </div>
             <p class="rbx-cps-help">Players listed below can always join while Allow Joining is enabled.</p>
           </div>
           <button id="add-players-button" type="button" class="rbx-btn">Add Players</button>
+        </div>
+
+        <div id="cps-members-filter-wrap" class="rbx-cps-filter-wrap" hidden>
+          <input
+            id="cps-members-filter"
+            type="search"
+            class="rbx-input"
+            placeholder="Filter allowed players..."
+            aria-label="Filter allowed players"
+            autocomplete="off"
+          />
         </div>
 
         <div id="cps-members-list" class="rbx-cps-chips"></div>
@@ -126,11 +183,19 @@ import Shell from '../../layouts/Shell.astro';
           <button type="button" class="rbx-cps-modal-close" data-close-modal="cps-add-modal" aria-label="Close">&times;</button>
         </div>
         <div class="rbx-cps-modal-body">
+          <div class="rbx-cps-modal-tabs" role="tablist">
+            <button id="cps-tab-search" type="button" class="rbx-cps-tab is-active" role="tab" aria-selected="true">
+              Search Players
+            </button>
+            <button id="cps-tab-friends" type="button" class="rbx-cps-tab" role="tab" aria-selected="false">
+              My Friends
+            </button>
+          </div>
           <input
             id="cps-user-search-input"
             type="search"
             class="rbx-input"
-            placeholder="Search by username..."
+            placeholder="Search by username or numeric user ID..."
             autocomplete="off"
           />
           <div id="cps-user-search-results" class="rbx-cps-search-results"></div>
@@ -158,7 +223,7 @@ import Shell from '../../layouts/Shell.astro';
     </div>
   </div>
 
-  <style>
+  <style is:global>
     .rbx-cps-root {
       max-width: 780px;
       margin: 0 auto;
@@ -181,6 +246,286 @@ import Shell from '../../layouts/Shell.astro';
     }
     .rbx-cps-header-copy {
       min-width: 0;
+      flex: 1 1 auto;
+    }
+    .rbx-cps-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 0 0 auto;
+    }
+    .rbx-cps-title-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .rbx-cps-status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text-muted);
+    }
+    .rbx-cps-status-badge::before {
+      content: '';
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .rbx-cps-status-badge.is-active {
+      color: #008450;
+      background: rgba(0, 176, 111, 0.12);
+      border-color: rgba(0, 176, 111, 0.35);
+    }
+    .rbx-cps-status-badge.is-inactive {
+      color: #c22d2d;
+      background: rgba(217, 56, 56, 0.1);
+      border-color: rgba(217, 56, 56, 0.3);
+    }
+    .rbx-cps-owner-meta {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+    .rbx-cps-char-count,
+    .rbx-cps-count-badge {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--rbx-text-muted);
+      background: var(--rbx-surface-raised);
+      border: 1px solid var(--rbx-border);
+      border-radius: 999px;
+      padding: 2px 8px;
+    }
+    .rbx-cps-mono {
+      font-family: 'Builder Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+    }
+    .rbx-cps-code-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+    .rbx-cps-code-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      flex: 1 1 260px;
+      min-width: 0;
+    }
+    .rbx-cps-code-input {
+      width: auto;
+      min-width: 150px;
+      max-width: 240px;
+      padding: 6px 10px;
+      height: 32px;
+    }
+    .rbx-cps-launch-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .rbx-cps-deeplink-box {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-bg);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .rbx-cps-deeplink-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+    .rbx-cps-deeplink-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--rbx-text-muted);
+    }
+    .rbx-cps-deeplink-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .rbx-cps-filter-wrap {
+      margin-top: 10px;
+    }
+    .rbx-cps-server-picker {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .rbx-cps-server-pick-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text-primary);
+      text-decoration: none;
+    }
+    .rbx-cps-server-pick-item:hover {
+      background: var(--rbx-pill-hover);
+      border-color: var(--rbx-border-strong);
+    }
+    .rbx-cps-modal-tabs {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .rbx-cps-tab {
+      flex: 1 1 0;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-bg);
+      color: var(--rbx-text-secondary);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .rbx-cps-tab:hover {
+      background: var(--rbx-pill-hover);
+    }
+    .rbx-cps-tab.is-active {
+      background: var(--rbx-surface-raised);
+      border-color: var(--rbx-accent);
+      color: var(--rbx-text-primary);
+    }
+    .rbx-cps-danger-zone {
+      border-color: rgba(217, 56, 56, 0.28);
+    }
+    .rbx-cps-switch input:focus-visible + .rbx-cps-slider {
+      outline: 2px solid var(--rbx-accent);
+      outline-offset: 2px;
+    }
+    .rbx-cps-switch input:disabled + .rbx-cps-slider {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .rbx-cps-search-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+    }
+    .rbx-cps-search-item:hover {
+      background: var(--rbx-pill-hover);
+    }
+    .rbx-cps-avatar-wrap {
+      position: relative;
+      display: inline-flex;
+      flex: 0 0 24px;
+    }
+    .rbx-cps-online-dot {
+      position: absolute;
+      right: -1px;
+      bottom: -1px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #00b06f;
+      border: 1.5px solid var(--rbx-surface-raised);
+    }
+    .rbx-cps-verified {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      margin-left: 4px;
+      border-radius: 50%;
+      background: var(--rbx-accent);
+      color: #ffffff;
+      font-size: 9px;
+      font-weight: 800;
+      vertical-align: middle;
+    }
+    :root[data-theme='dark'] .rbx-cps-status-badge.is-active {
+      color: #4ade80;
+      background: rgba(34, 197, 94, 0.16);
+      border-color: rgba(74, 222, 128, 0.35);
+    }
+    :root[data-theme='dark'] .rbx-cps-status-badge.is-inactive {
+      color: #f87171;
+      background: rgba(248, 113, 113, 0.16);
+      border-color: rgba(248, 113, 113, 0.35);
+    }
+    :root[data-theme='dark'] .rbx-cps-modal {
+      background: var(--rbx-surface);
+      border-color: var(--rbx-border-strong);
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.6);
+    }
+    :root[data-theme='dark'] .rbx-cps-modal-backdrop {
+      background: rgba(0, 0, 0, 0.72);
+    }
+    :root[data-theme='dark'] .rbx-cps-danger-zone {
+      border-color: rgba(248, 113, 113, 0.32);
+      background: rgba(226, 35, 26, 0.06);
+    }
+    :root[data-theme='dark'] .rbx-cps-slider {
+      background: #4b4e54;
+    }
+    :root[data-theme='dark'] .rbx-cps-switch input:checked + .rbx-cps-slider {
+      background: #00b06f;
+    }
+    :root[data-theme='dark'] .rbx-cps-deeplink-box {
+      background: var(--rbx-surface-raised);
+      border-color: var(--rbx-border-strong);
+    }
+    :root[data-theme='dark'] .rbx-cps-chip,
+    :root[data-theme='dark'] .rbx-cps-count-badge,
+    :root[data-theme='dark'] .rbx-cps-char-count,
+    :root[data-theme='dark'] .rbx-cps-price-badge {
+      background: var(--rbx-surface-raised);
+      border-color: var(--rbx-border-strong);
+      color: var(--rbx-text-primary);
+    }
+    :root[data-theme='dark'] .rbx-cps-code-input {
+      background: var(--rbx-bg);
+      border-color: var(--rbx-border-strong);
+      color: var(--rbx-text-primary);
+    }
+    :root[data-theme='dark'] .rbx-cps-tab.is-active {
+      background: var(--rbx-surface-raised);
+      border-color: var(--rbx-accent);
+      color: var(--rbx-text-primary);
+    }
+    :root[data-theme='dark'] .rbx-cps-chip-remove:hover {
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
     }
     .rbx-cps-back-link {
       font-size: 13px;
@@ -404,11 +749,14 @@ import Shell from '../../layouts/Shell.astro';
       id: number;
       name: string;
       displayName: string;
+      isOnline?: boolean;
+      hasVerifiedBadge?: boolean;
     }
     interface VipServer {
       id: number;
       name: string;
       game: { id: number; name: string; rootPlace: { id: number } };
+      owner?: VipUser;
       joinCode: string;
       link: string;
       active: boolean;
@@ -426,10 +774,30 @@ import Shell from '../../layouts/Shell.astro';
         canRenew: boolean;
       };
     }
+    interface JoinResponse {
+      jobId?: string;
+      roomId?: string;
+      accessCode?: string;
+      launchUrl?: string;
+      reservedServerAccessCode?: string;
+      status?: number;
+      message?: string;
+      joinScript?: {
+        GameId?: string;
+        PrivateServerId?: number;
+        IsReservedServer?: boolean;
+        IsPrivateServer?: boolean;
+      };
+    }
 
     const params = new URLSearchParams(window.location.search);
     const vipId = params.get('privateServerId') || '';
+    const fallbackPlaceId = params.get('placeId') || '';
+    const MAX_MEMBERS = 64;
     let currentServer: VipServer | null = null;
+    let currentDeepLink = '';
+    let modalTab: 'search' | 'friends' = 'search';
+    let cachedFriends: VipUser[] | null = null;
     let pendingConfirmAction: (() => Promise<void>) | null = null;
 
     function toast(msg: string, kind: 'success' | 'error' | 'info' = 'info'): void {
@@ -478,6 +846,60 @@ import Shell from '../../layouts/Shell.astro';
       openModal('cps-confirm-modal');
     }
 
+    async function copyText(text: string, btn?: HTMLButtonElement | null, okToast = 'Copied to clipboard'): Promise<void> {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      toast(okToast, 'success');
+      if (btn) {
+        const prev = btn.textContent || '';
+        btn.textContent = 'Copied';
+        window.setTimeout(() => {
+          if (btn.textContent === 'Copied') btn.textContent = prev;
+        }, 1200);
+      }
+    }
+
+    function buildPartyDeepLink(placeId: number, roomId: string, accessCode: string, isReserved: boolean): string {
+      const qs = new URLSearchParams();
+      if (roomId) qs.set('roomId', roomId);
+      if (accessCode) {
+        qs.set('accessCode', accessCode);
+        if (isReserved) {
+          qs.set('reservedServerAccessCode', accessCode);
+        } else {
+          qs.set('privateServerLinkCode', accessCode);
+        }
+      }
+      return `/games/${placeId}?${qs.toString()}`;
+    }
+
+    function updateNameCounter(): void {
+      const input = document.getElementById('cps-name-input') as HTMLInputElement | null;
+      const counter = document.getElementById('cps-name-count');
+      const saveBtn = document.getElementById('cps-name-save-btn') as HTMLButtonElement | null;
+      const val = input?.value || '';
+      if (counter) counter.textContent = `${val.length} / 50`;
+      if (saveBtn && currentServer) {
+        const trimmed = val.trim();
+        saveBtn.disabled = !trimmed || trimmed === (currentServer.name || '').trim();
+      }
+    }
+
+    function isMember(uid: number): boolean {
+      return !!currentServer?.permissions?.users?.some((u) => Number(u.id) === uid);
+    }
+
     async function apiJson<T>(url: string, init: RequestInit = {}): Promise<T> {
       const res = await fetch(url, {
         credentials: 'include',
@@ -505,13 +927,44 @@ import Shell from '../../layouts/Shell.astro';
       if (backLink && placeId > 0) backLink.href = `/games/${placeId}`;
 
       const icon = document.getElementById('cps-place-icon') as HTMLImageElement | null;
-      if (icon && placeId > 0) icon.src = `/roblox/thumbnails/GameIcon/${placeId}?size=150x150`;
+      if (icon && placeId > 0) {
+        icon.addEventListener('error', () => {
+          icon.src = '/icons/roblox/favicon.svg';
+        }, { once: true });
+        icon.src = `/roblox/thumbnails/GameIcon/${placeId}?size=150x150`;
+      }
 
       const gameName = document.getElementById('cps-game-name');
       if (gameName) gameName.textContent = srv.game?.name || `Experience #${placeId}`;
 
+      const ownerMeta = document.getElementById('cps-owner-meta');
+      if (ownerMeta) {
+        if (srv.owner?.name || srv.owner?.displayName) {
+          ownerMeta.textContent = `Server #${srv.id} · Owner: ${srv.owner.displayName || srv.owner.name}`;
+          ownerMeta.hidden = false;
+        } else {
+          ownerMeta.textContent = `Server #${srv.id}`;
+          ownerMeta.hidden = false;
+        }
+      }
+
+      const statusBadge = document.getElementById('cps-status-badge');
+      if (statusBadge) {
+        statusBadge.hidden = false;
+        statusBadge.textContent = srv.active ? 'Active' : 'Inactive';
+        statusBadge.classList.toggle('is-active', !!srv.active);
+        statusBadge.classList.toggle('is-inactive', !srv.active);
+      }
+
+      const headerJoinBtn = document.getElementById('cps-header-join-btn') as HTMLButtonElement | null;
+      if (headerJoinBtn) {
+        headerJoinBtn.hidden = false;
+        headerJoinBtn.disabled = !srv.active || !srv.joinCode;
+      }
+
       const nameInput = document.getElementById('cps-name-input') as HTMLInputElement | null;
       if (nameInput) nameInput.value = srv.name || '';
+      updateNameCounter();
 
       const activeToggle = document.getElementById('cps-active-toggle') as HTMLInputElement | null;
       if (activeToggle) activeToggle.checked = !!srv.active;
@@ -519,20 +972,46 @@ import Shell from '../../layouts/Shell.astro';
       const joinLinkInput = document.getElementById('join-link') as HTMLInputElement | null;
       const copyBtn = document.getElementById('cps-copy-link-btn') as HTMLButtonElement | null;
       const regenBtn = document.getElementById('generate_private_server_link_btn') as HTMLButtonElement | null;
-      const fullLink = srv.link
-        ? srv.link.startsWith('http')
-          ? srv.link
-          : `${window.location.origin}${srv.link}`
+      const codeInput = document.getElementById('cps-join-code') as HTMLInputElement | null;
+      const copyCodeBtn = document.getElementById('cps-copy-code-btn') as HTMLButtonElement | null;
+      const joinBtn = document.getElementById('cps-join-server-btn') as HTMLButtonElement | null;
+      const reservedBtn = document.getElementById('cps-join-reserved-btn') as HTMLButtonElement | null;
+
+      const rawLink = srv.link || (srv.joinCode && placeId > 0 ? `/games/${placeId}?privateServerLinkCode=${encodeURIComponent(srv.joinCode)}` : '');
+      const fullLink = rawLink
+        ? rawLink.startsWith('http')
+          ? rawLink
+          : `${window.location.origin}${rawLink}`
         : '';
-      if (joinLinkInput) joinLinkInput.value = srv.active ? fullLink : 'Allow Joining is disabled';
+      if (joinLinkInput) {
+        joinLinkInput.value = srv.active ? (fullLink || 'No link generated yet') : 'Allow Joining is disabled';
+      }
       if (copyBtn) copyBtn.disabled = !srv.active || !fullLink;
-      if (regenBtn) regenBtn.disabled = !srv.active;
+      if (regenBtn) {
+        regenBtn.disabled = !srv.active;
+        regenBtn.textContent = srv.joinCode ? 'Regenerate' : 'Generate Link';
+      }
+      if (codeInput) codeInput.value = srv.active ? (srv.joinCode || '') : '';
+      if (copyCodeBtn) copyCodeBtn.disabled = !srv.active || !srv.joinCode;
+      if (joinBtn) joinBtn.disabled = !srv.active || !srv.joinCode;
+      if (reservedBtn) reservedBtn.disabled = !srv.active || !srv.joinCode;
+
+      if (!srv.active) {
+        const dlBox = document.getElementById('cps-deeplink-status');
+        if (dlBox) dlBox.hidden = true;
+        currentDeepLink = '';
+      }
 
       const friendsToggle = document.getElementById('cps-friends-toggle') as HTMLInputElement | null;
       if (friendsToggle) friendsToggle.checked = !!srv.permissions?.friendsAllowed;
 
       const addBtn = document.getElementById('add-players-button') as HTMLButtonElement | null;
-      if (addBtn) addBtn.disabled = !srv.active;
+      const memberCount = (srv.permissions?.users || []).length;
+      if (addBtn) {
+        const atCap = memberCount >= MAX_MEMBERS;
+        addBtn.disabled = !srv.active || atCap;
+        addBtn.title = atCap ? `Maximum of ${MAX_MEMBERS} allowed players reached` : '';
+      }
 
       renderMembers(srv.permissions?.users || []);
 
@@ -549,43 +1028,91 @@ import Shell from '../../layouts/Shell.astro';
       const subDate = document.getElementById('cps-sub-date-label');
       if (subDate) {
         const iso = srv.subscription?.expirationDate || '';
-        const formatted = iso ? new Date(iso).toLocaleDateString() : '--';
+        const parsed = iso ? new Date(iso) : null;
+        const formatted = parsed && !Number.isNaN(parsed.getTime()) ? parsed.toLocaleDateString() : '--';
         subDate.textContent = srv.subscription?.active
           ? `Renewal date: ${formatted}`
           : `Expiration date: ${formatted}`;
       }
+      const partyBtn = document.getElementById('cps-party-reserve-btn') as HTMLButtonElement | null;
+      if (partyBtn) partyBtn.disabled = !srv.active;
     }
 
     function renderMembers(users: VipUser[]): void {
       const list = document.getElementById('cps-members-list');
       const empty = document.getElementById('cps-members-empty');
+      const countBadge = document.getElementById('cps-members-count');
+      const filterWrap = document.getElementById('cps-members-filter-wrap');
+      const filterInput = document.getElementById('cps-members-filter') as HTMLInputElement | null;
+
+      if (countBadge) countBadge.textContent = `${users.length} / ${MAX_MEMBERS} allowed`;
+      if (filterWrap) filterWrap.hidden = users.length < 4;
+      const addBtn = document.getElementById('add-players-button') as HTMLButtonElement | null;
+      if (addBtn && currentServer) {
+        const atCap = users.length >= MAX_MEMBERS;
+        addBtn.disabled = !currentServer.active || atCap;
+        addBtn.title = atCap ? `Maximum of ${MAX_MEMBERS} allowed players reached` : '';
+      }
+
       if (!list) return;
       if (!users.length) {
         list.innerHTML = '';
-        if (empty) empty.hidden = false;
+        if (empty) {
+          empty.textContent = 'No players added yet.';
+          empty.hidden = false;
+        }
         return;
       }
+
+      const q = (filterInput?.value || '').trim().toLowerCase();
+      const filtered = q
+        ? users.filter(
+            (u) =>
+              (u.displayName || '').toLowerCase().includes(q) ||
+              (u.name || '').toLowerCase().includes(q) ||
+              String(u.id).includes(q),
+          )
+        : users;
+
+      if (!filtered.length) {
+        list.innerHTML = '';
+        if (empty) {
+          empty.textContent = `No allowed players match "${q}".`;
+          empty.hidden = false;
+        }
+        return;
+      }
+
       if (empty) empty.hidden = true;
-      list.innerHTML = users
-        .map(
-          (u) => `
+      list.innerHTML = filtered
+        .map((u) => {
+          const safeUid = Number(u.id) || 0;
+          const label = escapeHtml(u.displayName || u.name);
+          return `
           <span class="rbx-cps-chip">
             <img
               class="rbx-cps-chip-avatar"
-              src="/roblox/thumbnails/AvatarHeadshot/${u.id}?size=48x48"
+              src="/roblox/thumbnails/AvatarHeadshot/${safeUid}?size=48x48"
+              loading="lazy"
+              decoding="async"
               alt=""
             />
-            <span>${escapeHtml(u.displayName || u.name)}</span>
+            <span>${label}</span>
             <button
               type="button"
               class="rbx-cps-chip-remove"
-              data-remove-uid="${u.id}"
-              data-remove-name="${escapeHtml(u.displayName || u.name)}"
-              aria-label="Remove ${escapeHtml(u.displayName || u.name)}"
+              data-remove-uid="${safeUid}"
+              data-remove-name="${label}"
+              aria-label="Remove ${label}"
             >&times;</button>
-          </span>`,
-        )
+          </span>`;
+        })
         .join('');
+      list.querySelectorAll<HTMLImageElement>('img.rbx-cps-chip-avatar').forEach((img) => {
+        img.addEventListener('error', () => {
+          img.src = '/icons/roblox/favicon.svg';
+        }, { once: true });
+      });
       list.querySelectorAll<HTMLButtonElement>('[data-remove-uid]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const uid = Number(btn.dataset.removeUid || '0');
@@ -605,6 +1132,12 @@ import Shell from '../../layouts/Shell.astro';
               );
               currentServer.permissions = perms;
               renderMembers(perms.users || []);
+              const addMatch = document.querySelector<HTMLButtonElement>(`[data-add-uid="${uid}"]`);
+              if (addMatch) {
+                addMatch.disabled = false;
+                addMatch.classList.add('rbx-btn-primary');
+                addMatch.textContent = 'Add';
+              }
               toast(`Removed ${uname}`, 'success');
             },
           );
@@ -612,8 +1145,208 @@ import Shell from '../../layouts/Shell.astro';
       });
     }
 
+    function renderCandidateUsers(users: VipUser[], emptyMsg: string): void {
+      const box = document.getElementById('cps-user-search-results');
+      if (!box) return;
+      if (!users.length) {
+        box.innerHTML = `<p class="rbx-cps-help">${escapeHtml(emptyMsg)}</p>`;
+        return;
+      }
+      box.innerHTML = users
+        .map((u) => {
+          const safeUid = Number(u.id) || 0;
+          const added = isMember(safeUid);
+          const verified = u.hasVerifiedBadge
+            ? '<span class="rbx-cps-verified" title="Verified" aria-label="Verified">&#10003;</span>'
+            : '';
+          const onlineDot = u.isOnline
+            ? '<span class="rbx-cps-online-dot" title="Online" aria-label="Online"></span>'
+            : '';
+          return `
+            <div class="rbx-cps-search-item">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                <span class="rbx-cps-avatar-wrap">
+                  <img class="rbx-cps-chip-avatar" src="/roblox/thumbnails/AvatarHeadshot/${safeUid}?size=48x48" loading="lazy" decoding="async" alt="" />
+                  ${onlineDot}
+                </span>
+                <div style="min-width:0">
+                  <div style="font-weight:700;font-size:13px">${escapeHtml(u.displayName || u.name)}${verified}</div>
+                  <div style="font-size:12px;color:var(--rbx-text-muted)">@${escapeHtml(u.name)} · #${safeUid}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="rbx-btn rbx-btn-sm ${added ? '' : 'rbx-btn-primary'}"
+                data-add-uid="${safeUid}"
+                ${added ? 'disabled' : ''}
+              >${added ? 'Added' : 'Add'}</button>
+            </div>`;
+        })
+        .join('');
+      box.querySelectorAll<HTMLImageElement>('img.rbx-cps-chip-avatar').forEach((img) => {
+        img.addEventListener('error', () => {
+          img.src = '/icons/roblox/favicon.svg';
+        }, { once: true });
+      });
+      box.querySelectorAll<HTMLButtonElement>('[data-add-uid]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          if (!currentServer) return;
+          const uidNum = Number(btn.dataset.addUid || '0');
+          if (!uidNum || uidNum <= 0) return;
+          btn.disabled = true;
+          try {
+            const inv = await apiJson<{ canInvite: boolean }>(
+              `/v1/vip-server/can-invite/${encodeURIComponent(String(uidNum))}`,
+            );
+            if (!inv.canInvite) {
+              btn.disabled = false;
+              toast('This player cannot be invited due to privacy settings', 'error');
+              return;
+            }
+            const perms = await apiJson<VipServer['permissions']>(
+              `/v1/vip-servers/${currentServer.id}/permissions`,
+              {
+                method: 'PATCH',
+                body: JSON.stringify({ usersToAdd: [uidNum] }),
+              },
+            );
+            currentServer.permissions = perms;
+            renderMembers(perms.users || []);
+            btn.classList.remove('rbx-btn-primary');
+            btn.textContent = 'Added';
+            toast('Player added to allowlist', 'success');
+          } catch (err) {
+            btn.disabled = false;
+            toast(err instanceof Error ? err.message : 'Failed to add player', 'error');
+          }
+        });
+      });
+    }
+
+    async function loadFriendsList(): Promise<void> {
+      const box = document.getElementById('cps-user-search-results');
+      if (box) box.innerHTML = '<p class="rbx-cps-help">Loading friends...</p>';
+      try {
+        if (!cachedFriends) {
+          const me = await apiJson<{ id: number }>('/v1/users/authenticated');
+          const res = await apiJson<{ data: VipUser[] }>(`/v1/users/${me.id}/friends`);
+          cachedFriends = res.data || [];
+        }
+        const q = ((document.getElementById('cps-user-search-input') as HTMLInputElement | null)?.value || '')
+          .trim()
+          .toLowerCase();
+        const filtered = q
+          ? cachedFriends.filter(
+              (u) =>
+                (u.displayName || '').toLowerCase().includes(q) ||
+                (u.name || '').toLowerCase().includes(q) ||
+                String(u.id).includes(q),
+            )
+          : cachedFriends;
+        renderCandidateUsers(filtered, q ? 'No friends match your filter.' : 'No friends found.');
+      } catch (err) {
+        if (box) {
+          box.innerHTML = `<p class="rbx-cps-help">${escapeHtml(
+            err instanceof Error ? err.message : 'Unable to load friends',
+          )}</p>`;
+        }
+      }
+    }
+
+    async function resolveJoinDeepLink(mode: 'private' | 'reserved', navigate: boolean): Promise<void> {
+      if (!currentServer || !currentServer.active || !currentServer.joinCode) {
+        toast('Enable Allow Joining with a valid link code first', 'error');
+        return;
+      }
+      const placeId = currentServer.game?.rootPlace?.id || currentServer.game?.id || 0;
+      const endpoint = mode === 'reserved' ? '/v1/join-reserved-game' : '/v1/join-private-game';
+      const payload =
+        mode === 'reserved'
+          ? {
+              placeId,
+              reservedServerAccessCode: currentServer.joinCode,
+              accessCode: currentServer.joinCode,
+            }
+          : {
+              placeId,
+              accessCode: currentServer.joinCode,
+              linkCode: currentServer.joinCode,
+              privateServerLinkCode: currentServer.joinCode,
+            };
+      try {
+        const res = await apiJson<JoinResponse>(endpoint, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        const roomId = res.roomId || res.jobId || res.joinScript?.GameId || `vip-${currentServer.id}`;
+        const code = res.accessCode || currentServer.joinCode;
+        const relUrl = buildPartyDeepLink(placeId, roomId, code, mode === 'reserved');
+        currentDeepLink = `${window.location.origin}${relUrl}`;
+
+        const box = document.getElementById('cps-deeplink-status');
+        const label = document.getElementById('cps-deeplink-label');
+        const roomEl = document.getElementById('cps-deeplink-room');
+        const anchor = document.getElementById('cps-deeplink-anchor') as HTMLAnchorElement | null;
+        if (label) label.textContent = mode === 'reserved' ? 'Reserved Room' : 'Private Room';
+        if (roomEl) roomEl.textContent = roomId;
+        if (anchor) anchor.href = relUrl;
+        if (box) box.hidden = false;
+
+        if (navigate) {
+          window.location.href = relUrl;
+          return;
+        }
+        toast(
+          mode === 'reserved' ? `Reserved deep link ready (${roomId})` : `Private server ready (${roomId})`,
+          'success',
+        );
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Failed to resolve join link', 'error');
+      }
+    }
+
     async function loadServer(): Promise<void> {
       if (!vipId || !/^\d+$/.test(vipId)) {
+        if (fallbackPlaceId && /^\d+$/.test(fallbackPlaceId)) {
+          try {
+            const list = await apiJson<{ data: VipServer[] }>(`/v1/games/vip-servers/${fallbackPlaceId}`);
+            const servers = list.data || [];
+            if (servers.length === 1) {
+              const target = `/private-server/configure?privateServerId=${servers[0].id}`;
+              window.history.replaceState({}, '', target);
+              renderServer(servers[0]);
+              return;
+            }
+            showError(
+              'Select a Private Server',
+              servers.length
+                ? `Choose a private server for experience #${fallbackPlaceId} to configure:`
+                : `You do not own any private servers for experience #${fallbackPlaceId}.`,
+            );
+            const picker = document.getElementById('cps-server-picker');
+            if (picker && servers.length > 0) {
+              picker.hidden = false;
+              picker.innerHTML = servers
+                .map(
+                  (s) => `
+                  <a class="rbx-cps-server-pick-item" href="/private-server/configure?privateServerId=${s.id}">
+                    <span><strong>${escapeHtml(s.name || `Server #${s.id}`)}</strong></span>
+                    <span class="rbx-cps-status-badge ${s.active ? 'is-active' : 'is-inactive'}">
+                      ${s.active ? 'Active' : 'Inactive'}
+                    </span>
+                  </a>`,
+                )
+                .join('');
+            }
+            return;
+          } catch (err) {
+            showError(
+              'Unable to list private servers',
+              err instanceof Error ? err.message : 'Open this page from a game Servers tab.',
+            );
+            return;
+          }
+        }
         showError('Missing private server ID', 'Open this page from a game Servers tab.');
         return;
       }
@@ -628,14 +1361,21 @@ import Shell from '../../layouts/Shell.astro';
       }
     }
 
+    document.getElementById('cps-name-input')?.addEventListener('input', updateNameCounter);
+
     document.getElementById('cps-name-form')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       if (!currentServer) return;
       const input = document.getElementById('cps-name-input') as HTMLInputElement | null;
+      const saveBtn = document.getElementById('cps-name-save-btn') as HTMLButtonElement | null;
       const name = (input?.value || '').trim();
       if (!name) {
         toast('Server name cannot be empty', 'error');
         return;
+      }
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving...';
       }
       try {
         const updated = await apiJson<VipServer>(`/v1/vip-servers/${currentServer.id}`, {
@@ -646,12 +1386,16 @@ import Shell from '../../layouts/Shell.astro';
         toast('Server name saved', 'success');
       } catch (err) {
         toast(err instanceof Error ? err.message : 'Failed to save name', 'error');
+      } finally {
+        if (saveBtn) saveBtn.textContent = 'Save';
+        updateNameCounter();
       }
     });
 
     document.getElementById('cps-active-toggle')?.addEventListener('change', async (ev) => {
       if (!currentServer) return;
       const el = ev.target as HTMLInputElement;
+      el.disabled = true;
       try {
         const updated = await apiJson<VipServer>(`/v1/vip-servers/${currentServer.id}`, {
           method: 'PATCH',
@@ -662,39 +1406,110 @@ import Shell from '../../layouts/Shell.astro';
       } catch (err) {
         el.checked = !el.checked;
         toast(err instanceof Error ? err.message : 'Failed to update setting', 'error');
+      } finally {
+        el.disabled = false;
       }
     });
 
-    document.getElementById('cps-copy-link-btn')?.addEventListener('click', async () => {
+    document.getElementById('cps-copy-link-btn')?.addEventListener('click', (ev) => {
       const input = document.getElementById('join-link') as HTMLInputElement | null;
-      if (!input || !input.value) return;
+      if (!input || !input.value || !currentServer?.active) return;
+      void copyText(input.value, ev.currentTarget as HTMLButtonElement | null, 'Join link copied');
+    });
+
+    document.getElementById('cps-copy-code-btn')?.addEventListener('click', (ev) => {
+      if (!currentServer?.active || !currentServer.joinCode) return;
+      void copyText(currentServer.joinCode, ev.currentTarget as HTMLButtonElement | null, 'Access code copied');
+    });
+
+    document.getElementById('cps-copy-deeplink-btn')?.addEventListener('click', (ev) => {
+      if (!currentDeepLink) return;
+      void copyText(currentDeepLink, ev.currentTarget as HTMLButtonElement | null, 'Deep link copied');
+    });
+
+    document.getElementById('cps-header-join-btn')?.addEventListener('click', () => {
+      void resolveJoinDeepLink('private', true);
+    });
+
+    document.getElementById('cps-join-server-btn')?.addEventListener('click', () => {
+      void resolveJoinDeepLink('private', false);
+    });
+
+    document.getElementById('cps-join-reserved-btn')?.addEventListener('click', () => {
+      void resolveJoinDeepLink('reserved', false);
+    });
+
+    document.getElementById('cps-party-reserve-btn')?.addEventListener('click', async () => {
+      if (!currentServer || !currentServer.active) return;
+      const placeId = currentServer.game?.rootPlace?.id || currentServer.game?.id || 0;
+      const btn = document.getElementById('cps-party-reserve-btn') as HTMLButtonElement | null;
+      if (btn) btn.disabled = true;
       try {
-        await navigator.clipboard.writeText(input.value);
-        toast('Join link copied', 'success');
-      } catch {
-        input.select();
-        document.execCommand('copy');
-        toast('Join link copied', 'success');
+        const res = await apiJson<JoinResponse>('/roblox/party/reserve-server', {
+          method: 'POST',
+          body: JSON.stringify({ placeId }),
+        });
+        const roomId = res.roomId || res.jobId || `party-${placeId}`;
+        const code = res.reservedServerAccessCode || res.accessCode || currentServer.joinCode;
+        const relUrl = res.launchUrl || buildPartyDeepLink(placeId, roomId, code, true);
+        currentDeepLink = relUrl.startsWith('http') ? relUrl : `${window.location.origin}${relUrl}`;
+        const box = document.getElementById('cps-deeplink-status');
+        const label = document.getElementById('cps-deeplink-label');
+        const roomEl = document.getElementById('cps-deeplink-room');
+        const anchor = document.getElementById('cps-deeplink-anchor') as HTMLAnchorElement | null;
+        if (label) label.textContent = 'Party Reserved';
+        if (roomEl) roomEl.textContent = roomId;
+        if (anchor) anchor.href = relUrl;
+        if (box) box.hidden = false;
+        toast(`Reserved party server ready (${roomId})`, 'success');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Party reserve failed';
+        toast(`${msg} - falling back to reserved link`, 'info');
+        await resolveJoinDeepLink('reserved', false);
+      } finally {
+        if (btn && currentServer) btn.disabled = !currentServer.active;
       }
     });
 
-    document.getElementById('generate_private_server_link_btn')?.addEventListener('click', async () => {
+    async function regenerateJoinCode(): Promise<void> {
       if (!currentServer) return;
+      const regenBtn = document.getElementById('generate_private_server_link_btn') as HTMLButtonElement | null;
+      if (regenBtn) regenBtn.disabled = true;
       try {
         const updated = await apiJson<VipServer>(`/v1/vip-servers/${currentServer.id}`, {
           method: 'PATCH',
           body: JSON.stringify({ newJoinCode: true }),
         });
         renderServer(updated);
+        const dlBox = document.getElementById('cps-deeplink-status');
+        if (dlBox) dlBox.hidden = true;
+        currentDeepLink = '';
         toast('Generated a new private server link', 'success');
       } catch (err) {
         toast(err instanceof Error ? err.message : 'Failed to regenerate link', 'error');
+      } finally {
+        if (regenBtn && currentServer) regenBtn.disabled = !currentServer.active;
+      }
+    }
+
+    document.getElementById('generate_private_server_link_btn')?.addEventListener('click', () => {
+      if (!currentServer) return;
+      if (currentServer.joinCode) {
+        openConfirm(
+          'Regenerate Private Server Link',
+          'Generating a new link will immediately invalidate the current join link and access code.',
+          'Regenerate',
+          regenerateJoinCode,
+        );
+      } else {
+        void regenerateJoinCode();
       }
     });
 
     document.getElementById('cps-friends-toggle')?.addEventListener('change', async (ev) => {
       if (!currentServer) return;
       const el = ev.target as HTMLInputElement;
+      el.disabled = true;
       try {
         const perms = await apiJson<VipServer['permissions']>(
           `/v1/vip-servers/${currentServer.id}/permissions`,
@@ -708,13 +1523,20 @@ import Shell from '../../layouts/Shell.astro';
       } catch (err) {
         el.checked = !el.checked;
         toast(err instanceof Error ? err.message : 'Failed to update friends setting', 'error');
+      } finally {
+        el.disabled = false;
       }
+    });
+
+    document.getElementById('cps-members-filter')?.addEventListener('input', () => {
+      if (currentServer) renderMembers(currentServer.permissions?.users || []);
     });
 
     document.getElementById('subscription-status-toggle')?.addEventListener('change', async (ev) => {
       if (!currentServer) return;
       const el = ev.target as HTMLInputElement;
       const desired = el.checked;
+      el.disabled = true;
       try {
         const sub = await apiJson<VipServer['subscription']>(
           `/v1/vip-servers/${currentServer.id}/subscription`,
@@ -738,6 +1560,8 @@ import Shell from '../../layouts/Shell.astro';
       } catch (err) {
         el.checked = !desired;
         toast(err instanceof Error ? err.message : 'Failed to update subscription', 'error');
+      } finally {
+        if (currentServer?.subscription?.canRenew) el.disabled = false;
       }
     });
 
@@ -762,81 +1586,79 @@ import Shell from '../../layouts/Shell.astro';
       );
     });
 
+    function setModalTab(tab: 'search' | 'friends'): void {
+      modalTab = tab;
+      const searchTab = document.getElementById('cps-tab-search');
+      const friendsTab = document.getElementById('cps-tab-friends');
+      const input = document.getElementById('cps-user-search-input') as HTMLInputElement | null;
+      const box = document.getElementById('cps-user-search-results');
+      searchTab?.classList.toggle('is-active', tab === 'search');
+      searchTab?.setAttribute('aria-selected', tab === 'search' ? 'true' : 'false');
+      friendsTab?.classList.toggle('is-active', tab === 'friends');
+      friendsTab?.setAttribute('aria-selected', tab === 'friends' ? 'true' : 'false');
+      if (input) {
+        input.placeholder =
+          tab === 'friends' ? 'Filter your friends...' : 'Search by username or numeric user ID...';
+      }
+      if (tab === 'friends') {
+        void loadFriendsList();
+      } else if (box) {
+        const q = (input?.value || '').trim();
+        if (q.length < 2 && !/^\d+$/.test(q)) {
+          box.innerHTML = '<p class="rbx-cps-help">Type at least 2 characters or a user ID to search.</p>';
+        } else {
+          input?.dispatchEvent(new Event('input'));
+        }
+      }
+    }
+
+    document.getElementById('cps-tab-search')?.addEventListener('click', () => setModalTab('search'));
+    document.getElementById('cps-tab-friends')?.addEventListener('click', () => setModalTab('friends'));
+
     document.getElementById('add-players-button')?.addEventListener('click', () => {
       openModal('cps-add-modal');
+      setModalTab(modalTab);
       const input = document.getElementById('cps-user-search-input') as HTMLInputElement | null;
       if (input) input.focus();
     });
 
     let searchTimer: number | null = null;
-    document.getElementById('cps-user-search-input')?.addEventListener('input', (ev) => {
-      const q = ((ev.target as HTMLInputElement).value || '').trim();
-      if (searchTimer) window.clearTimeout(searchTimer);
-      searchTimer = window.setTimeout(async () => {
-        const box = document.getElementById('cps-user-search-results');
-        if (!box) return;
-        if (q.length < 2) {
-          box.innerHTML = '';
-          return;
+    async function runUserSearch(q: string): Promise<void> {
+      const box = document.getElementById('cps-user-search-results');
+      if (!box) return;
+      if (q.length < 2 && !/^\d+$/.test(q)) {
+        box.innerHTML = '<p class="rbx-cps-help">Type at least 2 characters or a user ID to search.</p>';
+        return;
+      }
+      try {
+        let users: VipUser[] = [];
+        if (/^\d+$/.test(q)) {
+          const single = await apiJson<VipUser>(`/v1/users/${encodeURIComponent(q)}`).catch(() => null);
+          if (single && single.id) users = [single];
         }
-        try {
+        if (!users.length) {
           const res = await apiJson<{ data: VipUser[] }>(
             `/v1/users/search?keyword=${encodeURIComponent(q)}&limit=10`,
           );
-          const users = res.data || [];
-          if (!users.length) {
-            box.innerHTML = '<p class="rbx-cps-help">No players found.</p>';
-            return;
-          }
-          box.innerHTML = users
-            .map(
-              (u) => `
-              <div class="rbx-cps-search-item">
-                <div style="display:flex;align-items:center;gap:8px;min-width:0">
-                  <img class="rbx-cps-chip-avatar" src="/roblox/thumbnails/AvatarHeadshot/${u.id}?size=48x48" alt="" />
-                  <div style="min-width:0">
-                    <div style="font-weight:700;font-size:13px">${escapeHtml(u.displayName || u.name)}</div>
-                    <div style="font-size:12px;color:var(--rbx-text-muted)">@${escapeHtml(u.name)}</div>
-                  </div>
-                </div>
-                <button type="button" class="rbx-btn rbx-btn-sm rbx-btn-primary" data-add-uid="${u.id}">Add</button>
-              </div>`,
-            )
-            .join('');
-          box.querySelectorAll<HTMLButtonElement>('[data-add-uid]').forEach((btn) => {
-            btn.addEventListener('click', async () => {
-              if (!currentServer) return;
-              const uid = btn.dataset.addUid || '';
-              try {
-                const inv = await apiJson<{ canInvite: boolean }>(
-                  `/v1/vip-server/can-invite/${encodeURIComponent(uid)}`,
-                );
-                if (!inv.canInvite) {
-                  toast('This player cannot be invited due to privacy settings', 'error');
-                  return;
-                }
-                const perms = await apiJson<VipServer['permissions']>(
-                  `/v1/vip-servers/${currentServer.id}/permissions`,
-                  {
-                    method: 'PATCH',
-                    body: JSON.stringify({ usersToAdd: [uid] }),
-                  },
-                );
-                currentServer.permissions = perms;
-                renderMembers(perms.users || []);
-                btn.disabled = true;
-                btn.textContent = 'Added';
-                toast('Player added to allowlist', 'success');
-              } catch (err) {
-                toast(err instanceof Error ? err.message : 'Failed to add player', 'error');
-              }
-            });
-          });
-        } catch (err) {
-          box.innerHTML = `<p class="rbx-cps-help">${escapeHtml(
-            err instanceof Error ? err.message : 'Search failed',
-          )}</p>`;
+          users = res.data || [];
         }
+        renderCandidateUsers(users, 'No players found.');
+      } catch (err) {
+        box.innerHTML = `<p class="rbx-cps-help">${escapeHtml(
+          err instanceof Error ? err.message : 'Search failed',
+        )}</p>`;
+      }
+    }
+
+    document.getElementById('cps-user-search-input')?.addEventListener('input', (ev) => {
+      const q = ((ev.target as HTMLInputElement).value || '').trim();
+      if (modalTab === 'friends') {
+        void loadFriendsList();
+        return;
+      }
+      if (searchTimer) window.clearTimeout(searchTimer);
+      searchTimer = window.setTimeout(() => {
+        void runUserSearch(q);
       }, 220);
     });
 
@@ -867,8 +1689,28 @@ import Shell from '../../layouts/Shell.astro';
 
     window.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
+        const addModal = document.getElementById('cps-add-modal');
+        const searchInput = document.getElementById('cps-user-search-input') as HTMLInputElement | null;
+        if (addModal && !addModal.hidden && document.activeElement === searchInput && searchInput?.value) {
+          searchInput.value = '';
+          searchInput.dispatchEvent(new Event('input'));
+          return;
+        }
         closeModal('cps-add-modal');
         closeModal('cps-confirm-modal');
+      }
+    });
+
+    document.getElementById('cps-user-search-input')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        if (searchTimer) window.clearTimeout(searchTimer);
+        const q = ((ev.currentTarget as HTMLInputElement).value || '').trim();
+        if (modalTab === 'friends') {
+          void loadFriendsList();
+        } else {
+          void runUserSearch(q);
+        }
       }
     });
 
