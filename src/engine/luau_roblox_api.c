@@ -33,6 +33,14 @@
 #define MAX_ACTIVE_TWEENS 128
 #define MAX_DEBRIS_ITEMS  256
 #define MAX_MOVETOS       64
+#define MAX_SOUND_TIMERS  64
+
+typedef struct sound_timer {
+	int active;
+	int paused;
+	hw_luau_table *sound;
+	double remaining;
+} sound_timer;
 
 typedef struct moveto_req {
 	hw_luau_table *hum;
@@ -153,6 +161,7 @@ typedef struct roblox_ctx {
 	size_t debris_cap;
 
 	moveto_req movetos[MAX_MOVETOS];
+	sound_timer sounds[MAX_SOUND_TIMERS];
 	struct hw_physics_world *phys_world;
 
 	hw_luau_remote_fn remote_cb;
@@ -1837,6 +1846,32 @@ static int sound_play_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_va
 		inst_set_prop(vm, a[0].as.t, "Playing", tval);
 		inst_set_prop(vm, a[0].as.t, "IsPlaying", tval);
 		emit_mut(rc, HW_LUAU_MUT_PROP, a[0], "Playing", tval, NULL, 0);
+		if (rc) {
+			hw_luau_val loop_v = inst_get_prop(a[0].as.t, "Looped");
+			int looped = (loop_v.type == HW_LUAU_BOOL && loop_v.as.b);
+			hw_luau_val tl_v = inst_get_prop(a[0].as.t, "TimeLength");
+			double tl = (tl_v.type == HW_LUAU_NUM && tl_v.as.n > 0.0) ? tl_v.as.n : 0.0;
+			if (!looped && tl > 0.0) {
+				sound_timer *slot = NULL;
+				for (size_t i = 0; i < MAX_SOUND_TIMERS; i++) {
+					if (rc->sounds[i].active && rc->sounds[i].sound == a[0].as.t) {
+						slot = &rc->sounds[i];
+						break;
+					}
+					if (!slot && !rc->sounds[i].active) slot = &rc->sounds[i];
+				}
+				if (slot) {
+					if (slot->active && slot->paused && slot->sound == a[0].as.t) {
+						slot->paused = 0;
+					} else {
+						slot->active = 1;
+						slot->paused = 0;
+						slot->sound = a[0].as.t;
+						slot->remaining = tl;
+					}
+				}
+			}
+		}
 	}
 	return 0;
 }
@@ -1849,8 +1884,60 @@ static int sound_stop_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_va
 		inst_set_prop(vm, a[0].as.t, "Playing", fval);
 		inst_set_prop(vm, a[0].as.t, "IsPlaying", fval);
 		emit_mut(rc, HW_LUAU_MUT_PROP, a[0], "Playing", fval, NULL, 0);
+		if (rc) {
+			for (size_t i = 0; i < MAX_SOUND_TIMERS; i++) {
+				if (rc->sounds[i].active && rc->sounds[i].sound == a[0].as.t) {
+					rc->sounds[i].active = 0;
+					rc->sounds[i].paused = 0;
+					rc->sounds[i].sound = NULL;
+				}
+			}
+		}
 	}
 	return 0;
+}
+
+static int sound_pause_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n >= 1 && a[0].type == HW_LUAU_TABLE && a[0].as.t) {
+		roblox_ctx *rc = get_ctx(vm);
+		hw_luau_val fval = hw_luau_bool(0);
+		inst_set_prop(vm, a[0].as.t, "Playing", fval);
+		inst_set_prop(vm, a[0].as.t, "IsPlaying", fval);
+		emit_mut(rc, HW_LUAU_MUT_PROP, a[0], "Playing", fval, NULL, 0);
+		if (rc) {
+			for (size_t i = 0; i < MAX_SOUND_TIMERS; i++) {
+				if (rc->sounds[i].active && rc->sounds[i].sound == a[0].as.t) {
+					rc->sounds[i].paused = 1;
+				}
+			}
+		}
+	}
+	return 0;
+}
+
+static void step_sound_timers(hw_luau_vm *vm, roblox_ctx *rc, double dt) {
+	if (!vm || !rc || dt <= 0.0) return;
+	for (size_t i = 0; i < MAX_SOUND_TIMERS; i++) {
+		sound_timer *st = &rc->sounds[i];
+		if (!st->active || st->paused || !st->sound) continue;
+		st->remaining -= dt;
+		if (st->remaining <= 0.0) {
+			hw_luau_table *snd = st->sound;
+			st->active = 0;
+			st->paused = 0;
+			st->sound = NULL;
+			hw_luau_val fval = hw_luau_bool(0);
+			inst_set_prop(vm, snd, "Playing", fval);
+			inst_set_prop(vm, snd, "IsPlaying", fval);
+			emit_mut(rc, HW_LUAU_MUT_PROP, hw_luau_table_val(snd), "Playing", fval, NULL, 0);
+			hw_luau_val ended = inst_get_prop(snd, "Ended");
+			if (ended.type == HW_LUAU_TABLE) {
+				hw_luau_val sid = inst_get_prop(snd, "SoundId");
+				(void)signal_fire(vm, ended, &sid, 1);
+			}
+		}
+	}
 }
 
 static int humanoid_unequip_tools_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
@@ -2204,9 +2291,11 @@ static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const 
 		hw_luau_table_set_str(vm, props, "PlaybackSpeed", hw_luau_num(1.0));
 		hw_luau_table_set_str(vm, props, "Looped", hw_luau_bool(0));
 		hw_luau_table_set_str(vm, props, "Playing", hw_luau_bool(0));
+		hw_luau_table_set_str(vm, props, "TimeLength", hw_luau_num(0.0));
+		hw_luau_table_set_str(vm, props, "Ended", make_signal(vm));
 		hw_luau_table_set_str(vm, props, "Play", hw_luau_cfunc_val(sound_play_fn));
 		hw_luau_table_set_str(vm, props, "Stop", hw_luau_cfunc_val(sound_stop_fn));
-		hw_luau_table_set_str(vm, props, "Pause", hw_luau_cfunc_val(sound_stop_fn));
+		hw_luau_table_set_str(vm, props, "Pause", hw_luau_cfunc_val(sound_pause_fn));
 		hw_luau_table_set_str(vm, props, "Resume", hw_luau_cfunc_val(sound_play_fn));
 	} else if (strcmp(cls_name, "Explosion") == 0) {
 		hw_luau_table_set_str(vm, props, "Position", make_vec3(vm, 0.0, 0.0, 0.0));
@@ -6259,6 +6348,8 @@ hw_luau_err hw_luau_roblox_tick(hw_luau_vm *vm, uint64_t tick, double dt) {
 	}
 	step_humanoid_movetos(vm, rc, hw_luau_vm_dt(vm));
 	if (hw_luau_vm_status(vm) != HW_LUAU_OK) return hw_luau_vm_status(vm);
+	step_sound_timers(vm, rc, hw_luau_vm_dt(vm));
+	if (hw_luau_vm_status(vm) != HW_LUAU_OK) return hw_luau_vm_status(vm);
 
 	// 3. Fire RunService.Stepped(sim_time, dt) and RunService.Heartbeat(dt).
 	hw_luau_val stepped_args[2] = {hw_luau_num(now), hw_luau_num(hw_luau_vm_dt(vm))};
@@ -6735,6 +6826,45 @@ hw_luau_val hw_luau_roblox_add_player(hw_luau_vm *vm, uint64_t user_id, const ch
 		inst_set_prop(vm, plr, "PlayerGui", hw_luau_table_val(pgui));
 	}
 
+	// Auto-assign to the smallest AutoAssignable Team before spawning so SpawnLocation matches.
+	hw_luau_val teams_v = get_or_create_service(vm, "Teams");
+	if (teams_v.type == HW_LUAU_TABLE && teams_v.as.t) {
+		hw_luau_val tch = hw_luau_table_get_str(teams_v.as.t, "_children");
+		hw_luau_val pch = hw_luau_table_get_str(players_v.as.t, "_children");
+		if (tch.type == HW_LUAU_TABLE && tch.as.t) {
+			size_t tlen = hw_luau_table_len(tch.as.t);
+			hw_luau_table *best_team = NULL;
+			size_t best_count = SIZE_MAX;
+			for (size_t i = 1; i <= tlen; i++) {
+				hw_luau_val tv = hw_luau_table_get_idx(tch.as.t, (int64_t)i);
+				if (tv.type != HW_LUAU_TABLE || !tv.as.t) continue;
+				hw_luau_val tcn = hw_luau_table_get_str(tv.as.t, "ClassName");
+				if (tcn.type != HW_LUAU_STR || strcmp(hw_luau_str_data(tcn.as.s), "Team") != 0) continue;
+				hw_luau_val aa = inst_get_prop(tv.as.t, "AutoAssignable");
+				if (aa.type == HW_LUAU_BOOL && !aa.as.b) continue;
+				size_t cnt = 0;
+				if (pch.type == HW_LUAU_TABLE && pch.as.t) {
+					size_t plen = hw_luau_table_len(pch.as.t);
+					for (size_t j = 1; j <= plen; j++) {
+						hw_luau_val pv = hw_luau_table_get_idx(pch.as.t, (int64_t)j);
+						if (pv.type != HW_LUAU_TABLE || !pv.as.t) continue;
+						hw_luau_val pt = inst_get_prop(pv.as.t, "Team");
+						if (pt.type == HW_LUAU_TABLE && pt.as.t == tv.as.t) cnt++;
+					}
+				}
+				if (cnt < best_count) {
+					best_count = cnt;
+					best_team = tv.as.t;
+				}
+			}
+			if (best_team) {
+				inst_set_prop(vm, plr, "Team", hw_luau_table_val(best_team));
+				hw_luau_val tc = inst_get_prop(best_team, "TeamColor");
+				if (tc.type == HW_LUAU_TABLE) inst_set_prop(vm, plr, "TeamColor", tc);
+			}
+		}
+	}
+
 	hw_luau_table *chr = spawn_character_and_starter(vm, rc, plr, pname);
 
 	hw_luau_val plr_v = hw_luau_table_val(plr);
@@ -6909,9 +7039,50 @@ hw_luau_err hw_luau_roblox_fire_chatted(hw_luau_vm *vm, uint64_t user_id, const 
 	return signal_fire(vm, sig, args, 2);
 }
 
+static int find_obj_world_pos(hw_luau_table *obj, double out_xyz[3]) {
+	hw_luau_table *cur = obj;
+	for (int d = 0; cur && d < 16; d++) {
+		hw_luau_val cn = hw_luau_table_get_str(cur, "ClassName");
+		const char *cls = cn.type == HW_LUAU_STR ? hw_luau_str_data(cn.as.s) : "";
+		if (class_is_a(cls, "BasePart")) {
+			hw_luau_val pv = inst_get_prop(cur, "Position");
+			if (is_type(pv, "Vector3")) {
+				out_xyz[0] = tbl_num(pv.as.t, "X", 0.0);
+				out_xyz[1] = tbl_num(pv.as.t, "Y", 0.0);
+				out_xyz[2] = tbl_num(pv.as.t, "Z", 0.0);
+				return 1;
+			}
+		}
+		hw_luau_val par = hw_luau_table_get_str(cur, "_parent");
+		cur = (par.type == HW_LUAU_TABLE) ? par.as.t : NULL;
+	}
+	return 0;
+}
+
+static int in_interaction_range(hw_luau_table *obj, hw_luau_val plr, double default_dist) {
+	if (!obj || plr.type != HW_LUAU_TABLE || !plr.as.t) return 1;
+	hw_luau_val chr = inst_get_prop(plr.as.t, "Character");
+	if (chr.type != HW_LUAU_TABLE || !chr.as.t) return 1;
+	hw_luau_val hrp = inst_get_prop(chr.as.t, "HumanoidRootPart");
+	if (hrp.type != HW_LUAU_TABLE || !hrp.as.t) return 1;
+	hw_luau_val ppos = inst_get_prop(hrp.as.t, "Position");
+	if (!is_type(ppos, "Vector3")) return 1;
+	double opos[3];
+	if (!find_obj_world_pos(obj, opos)) return 1;
+	hw_luau_val md_v = inst_get_prop(obj, "MaxActivationDistance");
+	double max_d = (md_v.type == HW_LUAU_NUM && md_v.as.n >= 0.0) ? md_v.as.n : default_dist;
+	double dx = tbl_num(ppos.as.t, "X", 0.0) - opos[0];
+	double dy = tbl_num(ppos.as.t, "Y", 0.0) - opos[1];
+	double dz = tbl_num(ppos.as.t, "Z", 0.0) - opos[2];
+	return (dx * dx + dy * dy + dz * dz) <= (max_d * max_d);
+}
+
 hw_luau_err hw_luau_roblox_fire_click_detector(hw_luau_vm *vm, hw_luau_val detector, uint64_t user_id) {
 	if (!vm || detector.type != HW_LUAU_TABLE || !detector.as.t) return HW_LUAU_ERR_INVALID;
+	hw_luau_val en = inst_get_prop(detector.as.t, "Enabled");
+	if (en.type == HW_LUAU_BOOL && !en.as.b) return HW_LUAU_OK;
 	hw_luau_val plr = hw_luau_roblox_find_player(vm, user_id);
+	if (!in_interaction_range(detector.as.t, plr, 32.0)) return HW_LUAU_OK;
 	hw_luau_val sig = inst_get_prop(detector.as.t, "MouseClick");
 	return signal_fire(vm, sig, &plr, 1);
 }
@@ -6921,6 +7092,7 @@ hw_luau_err hw_luau_roblox_fire_proximity_prompt(hw_luau_vm *vm, hw_luau_val pro
 	hw_luau_val en = inst_get_prop(prompt.as.t, "Enabled");
 	if (en.type == HW_LUAU_BOOL && !en.as.b) return HW_LUAU_OK;
 	hw_luau_val plr = hw_luau_roblox_find_player(vm, user_id);
+	if (!in_interaction_range(prompt.as.t, plr, 10.0)) return HW_LUAU_OK;
 	hw_luau_val sig = inst_get_prop(prompt.as.t, "Triggered");
 	return signal_fire(vm, sig, &plr, 1);
 }

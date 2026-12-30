@@ -1017,6 +1017,7 @@ static int header_has_token(const char *val, const char *want) {
 	}
 	return 0;
 }
+
 static void parse_cache_control(const char *val, rf_resp *r) {
 	if (!val) return;
 	const char *p = val;
@@ -1100,8 +1101,10 @@ static size_t rf_header_cb(const char *ptr, size_t size, size_t nmemb, void *use
 				errno = 0;
 				char *end = NULL;
 				long long val = strtoll(v, &end, 10);
-				if (errno == 0 && end != v && val >= 0) {
-					if (val > 1000000000LL) {
+				if (end != v && *skip_ws(end) == '\0' && (errno == ERANGE || val >= 0)) {
+					if (errno == ERANGE) {
+						r->retry_after_s = 3600L;
+					} else if (val > 1000000000LL) {
 						time_t now = time(NULL);
 						long long delta = val - (long long)now;
 						if (delta < 0) delta = 0;
@@ -1146,8 +1149,12 @@ static size_t rf_header_cb(const char *ptr, size_t size, size_t nmemb, void *use
 		if (header_has_token(skip_ws(line + 18), "chunked")) r->chunked = 1;
 	} else if (strncasecmp(line, "Location:", 9) == 0) {
 		const char *v = skip_ws(line + 9);
-		if (strlen(v) < sizeof(r->location)) {
-			snprintf(r->location, sizeof(r->location), "%s", v);
+		size_t vlen = strlen(v);
+		if (vlen > 0 && vlen < sizeof(r->location)) {
+			memcpy(r->location, v, vlen + 1);
+		} else if (vlen >= sizeof(r->location)) {
+			r->header_error = 1;
+			return 0;
 		}
 	} else if (strncasecmp(line, "Content-Length:", 15) == 0) {
 		const char *v = skip_ws(line + 15);
@@ -1859,7 +1866,7 @@ static int perform_single_get(const char *url, const rf_config *cfg, const char 
 		const char *msg = g_rf_curl.easy_strerror(rc);
 		snprintf(err, err_cap, "curl(%d): %s", rc, msg ? msg : "unknown");
 		if (resp->overflow) snprintf(err, err_cap, "response exceeded %u bytes", RF_MAX_RESP_BYTES);
-		if (resp->header_error) snprintf(err, err_cap, "conflicting_content_length");
+		if (resp->header_error) snprintf(err, err_cap, "invalid_or_conflicting_header");
 	}
 	if (resolve_list) g_rf_curl.slist_free_all(resolve_list);
 	g_rf_curl.slist_free_all(hdrs);

@@ -1524,6 +1524,100 @@ static void test_wave18_gameplay(void) {
 	fflush(stdout);
 }
 
+static void test_wave19_gameplay(void) {
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+
+	const char *setup = "local teams = game:GetService('Teams')\n"
+	                    "local red = Instance.new('Team', teams)\n"
+	                    "red.Name = 'Red'\n"
+	                    "red.TeamColor = BrickColor.new('Bright red')\n"
+	                    "red.AutoAssignable = true\n"
+	                    "local blue = Instance.new('Team', teams)\n"
+	                    "blue.Name = 'Blue'\n"
+	                    "blue.TeamColor = BrickColor.new('Bright blue')\n"
+	                    "blue.AutoAssignable = true\n"
+	                    "local hs = game:GetService('HttpService')\n"
+	                    "GUID_W = hs:GenerateGUID(true)\n"
+	                    "GUID_B = hs:GenerateGUID(false)\n"
+	                    "local s1 = Instance.new('Sound', workspace)\n"
+	                    "s1.SoundId = 'rbxassetid://1234'\n"
+	                    "s1.TimeLength = 0.15\n"
+	                    "SND_ENDED = ''\n"
+	                    "s1.Ended:Connect(function(id) SND_ENDED = id end)\n"
+	                    "s1:Play()\n"
+	                    "local s2 = Instance.new('Sound', workspace)\n"
+	                    "s2.TimeLength = 0.15\n"
+	                    "SND2_FIRED = false\n"
+	                    "s2.Ended:Connect(function() SND2_FIRED = true end)\n"
+	                    "s2:Play()\n"
+	                    "s2:Stop()\n"
+	                    "local box = Instance.new('Part', workspace)\n"
+	                    "box.Position = Vector3.new(0, 5, 0)\n"
+	                    "CD = Instance.new('ClickDetector', box)\n"
+	                    "CD.MaxActivationDistance = 10\n"
+	                    "CD_HITS = 0\n"
+	                    "CD.MouseClick:Connect(function() CD_HITS = CD_HITS + 1 end)\n"
+	                    "PP = Instance.new('ProximityPrompt', box)\n"
+	                    "PP.MaxActivationDistance = 8\n"
+	                    "PP_HITS = 0\n"
+	                    "PP.Triggered:Connect(function() PP_HITS = PP_HITS + 1 end)\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm, setup, strlen(setup));
+	CHECK(rc == HW_LUAU_OK, "w19 setup failed: %s", hw_luau_vm_last_error(vm));
+
+	// GUID format check
+	const char *gw = hw_luau_str_data(hw_luau_vm_get_global(vm, "GUID_W").as.s);
+	const char *gb = hw_luau_str_data(hw_luau_vm_get_global(vm, "GUID_B").as.s);
+	CHECK_EQ(strlen(gw), 38);
+	CHECK(gw[0] == '{' && gw[37] == '}', "wrapped GUID braces");
+	CHECK_EQ(strlen(gb), 36);
+	CHECK(gb[14] == '4', "UUID v4 version nibble");
+
+	// Teams auto-assign & balance
+	hw_luau_val p1 = hw_luau_roblox_add_player(vm, 1001, "T1");
+	hw_luau_val p2 = hw_luau_roblox_add_player(vm, 1002, "T2");
+	CHECK(p1.type == HW_LUAU_TABLE && p2.type == HW_LUAU_TABLE, "players added");
+	const char *tchk = "local p1 = game.Players:FindFirstChild('T1')\n"
+	                   "local p2 = game.Players:FindFirstChild('T2')\n"
+	                   "T1_NAME = p1.Team and p1.Team.Name or ''\n"
+	                   "T2_NAME = p2.Team and p2.Team.Name or ''\n"
+	                   "T1_SYNC = (p1.TeamColor.Name == p1.Team.TeamColor.Name)\n"
+	                   "T2_SYNC = (p2.TeamColor.Name == p2.Team.TeamColor.Name)\n";
+	CHECK_EQ(hw_luau_vm_exec(vm, tchk, strlen(tchk)), HW_LUAU_OK);
+	const char *t1 = hw_luau_str_data(hw_luau_vm_get_global(vm, "T1_NAME").as.s);
+	const char *t2 = hw_luau_str_data(hw_luau_vm_get_global(vm, "T2_NAME").as.s);
+	CHECK(strcmp(t1, t2) != 0, "auto-balanced onto different teams");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "T1_SYNC").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "T2_SYNC").as.b, 1);
+
+	// Sound.Ended timer & Stop cancellation
+	for (uint64_t t = 1; t <= 4; t++) {
+		CHECK_EQ(hw_luau_roblox_tick(vm, t, 0.05), HW_LUAU_OK);
+	}
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm, "SND_ENDED").as.s), "rbxassetid://1234") == 0,
+	      "Sound.Ended fired with SoundId");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "SND2_FIRED").as.b, 0);
+
+	// ClickDetector & ProximityPrompt range checks
+	hw_luau_val cd = hw_luau_vm_get_global(vm, "CD");
+	hw_luau_val pp = hw_luau_vm_get_global(vm, "PP");
+	CHECK_EQ(hw_luau_roblox_move_player(vm, 1001, 50.0, 5.0, 0.0), HW_LUAU_OK);
+	CHECK_EQ(hw_luau_roblox_fire_click_detector(vm, cd, 1001), HW_LUAU_OK);
+	CHECK_EQ(hw_luau_roblox_fire_proximity_prompt(vm, pp, 1001), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "CD_HITS").as.n, 0.0, 1e-9), "far ClickDetector rejected");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "PP_HITS").as.n, 0.0, 1e-9), "far ProximityPrompt rejected");
+	CHECK_EQ(hw_luau_roblox_move_player(vm, 1001, 3.0, 5.0, 0.0), HW_LUAU_OK);
+	CHECK_EQ(hw_luau_roblox_fire_click_detector(vm, cd, 1001), HW_LUAU_OK);
+	CHECK_EQ(hw_luau_roblox_fire_proximity_prompt(vm, pp, 1001), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "CD_HITS").as.n, 1.0, 1e-9), "near ClickDetector accepted");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "PP_HITS").as.n, 1.0, 1e-9), "near ProximityPrompt accepted");
+
+	hw_luau_vm_free(vm);
+	printf("ok wave19_gameplay\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -1548,6 +1642,7 @@ int main(void) {
 	test_wave16_gameplay();
 	test_wave17_gameplay();
 	test_wave18_gameplay();
+	test_wave19_gameplay();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;

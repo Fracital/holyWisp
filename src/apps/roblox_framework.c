@@ -1173,7 +1173,8 @@ static void extract_query_param(const char *query, const char *key, char *dst, s
 
 static void resp_add_header(hw_app_http_resp *resp, const char *line) {
 	if (!resp || !line || resp->extra_header_count >= HW_APP_MAX_HEADERS) return;
-	snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "%s", line);
+	int n = snprintf(resp->extra_headers[resp->extra_header_count], HW_APP_MAX_HDR_LINE, "%s", line);
+	if (n >= 0 && (size_t)n < HW_APP_MAX_HDR_LINE) resp->extra_header_count++;
 }
 
 static bool header_value_safe(const char *s, size_t max_len) {
@@ -1294,11 +1295,14 @@ static void apply_framework_headers(const hw_app_http_req *req, hw_app_http_resp
 	const char *origin = find_req_header(req, "Origin");
 	const char *req_host = (req->host && req->host[0] != '\0') ? req->host : find_req_header(req, "Host");
 	if (origin && origin_is_allowed(origin, req_host) && resp->extra_header_count < HW_APP_MAX_HEADERS) {
-		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
-		         "Access-Control-Allow-Origin: %s", origin);
-		resp_add_header(resp, "Access-Control-Allow-Credentials: true");
-		if (!is_preflight) {
-			resp_add_header(resp, "Access-Control-Expose-Headers: X-Request-Id, X-CSRF-TOKEN");
+		int n = snprintf(resp->extra_headers[resp->extra_header_count], HW_APP_MAX_HDR_LINE,
+		                 "Access-Control-Allow-Origin: %s", origin);
+		if (n >= 0 && (size_t)n < HW_APP_MAX_HDR_LINE) {
+			resp->extra_header_count++;
+			resp_add_header(resp, "Access-Control-Allow-Credentials: true");
+			if (!is_preflight) {
+				resp_add_header(resp, "Access-Control-Expose-Headers: X-Request-Id, X-CSRF-TOKEN");
+			}
 		}
 	}
 	if (is_preflight) {
@@ -1505,7 +1509,9 @@ static bool negotiate_accept_language(const char *hdr, char *dst, size_t cap) {
 		p = comma + 1;
 	}
 	if (best[0] == '\0') return false;
-	snprintf(dst, cap, "%s", best);
+	size_t blen = strlen(best);
+	if (blen + 1 > cap) return false;
+	memcpy(dst, best, blen + 1);
 	return true;
 }
 
@@ -1607,7 +1613,9 @@ static void format_iso8601_utc(int64_t unix_sec, char dst[32]) {
 
 static void resp_add_request_id(hw_app_http_resp *resp, uint64_t req_id) {
 	if (!resp || req_id == 0 || resp->extra_header_count >= HW_APP_MAX_HEADERS) return;
-	snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "X-Request-Id: %" PRIu64, req_id);
+	int n = snprintf(resp->extra_headers[resp->extra_header_count], HW_APP_MAX_HDR_LINE, "X-Request-Id: %" PRIu64,
+	                 req_id);
+	if (n >= 0 && (size_t)n < HW_APP_MAX_HDR_LINE) resp->extra_header_count++;
 }
 
 static bool has_nonempty_header_val(const char *v) {
@@ -1713,7 +1721,10 @@ static int framework_handle_http(void *inst, const hw_app_http_req *req, hw_app_
 	if (is_bootstrap && st && st->pg && has_auth) {
 		hw_roblox_session_lookup_fn lookup = hw_roblox_account_session_lookup();
 		char err[128];
+		err[0] = '\0';
 		if (lookup && lookup(req, st->pg, &sess, err, sizeof(err)) == 1 && sess.account_id > 0) {
+			sess.username[sizeof(sess.username) - 1] = '\0';
+			sess.display_name[sizeof(sess.display_name) - 1] = '\0';
 			ctx.user.is_authenticated = true;
 			ctx.user.user_id = (uint64_t)sess.account_id;
 			ctx.user.name = sess.username;
@@ -1765,8 +1776,9 @@ static int framework_handle_http(void *inst, const hw_app_http_req *req, hw_app_
 	}
 	resp_add_request_id(resp, ctx.request_id);
 	if (ctx.csrf_token && header_value_safe(ctx.csrf_token, 512) && resp->extra_header_count < HW_APP_MAX_HEADERS) {
-		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "X-CSRF-TOKEN: %s",
-		         ctx.csrf_token);
+		int n = snprintf(resp->extra_headers[resp->extra_header_count], HW_APP_MAX_HDR_LINE, "X-CSRF-TOKEN: %s",
+		                 ctx.csrf_token);
+		if (n >= 0 && (size_t)n < HW_APP_MAX_HDR_LINE) resp->extra_header_count++;
 	}
 	if (is_bootstrap && (ctx.user.is_authenticated || has_auth)) {
 		resp_add_header(resp, "Cache-Control: private, no-store");

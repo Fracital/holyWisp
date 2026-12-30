@@ -406,6 +406,7 @@ int hw_hwpk_cas_decode(const uint8_t buf[HW_HWPK_CAS_RECORD_SIZE], hw_hwpk_cas_e
 	out->codec = buf[48];
 	out->kind = buf[49];
 	out->ref_count = get_u32(buf + 52);
+	if (out->codec > HW_HWPK_CODEC_ZSTD_DICT || out->kind > HW_HWPK_CAS_TEXTURE) return -1;
 	return 0;
 }
 
@@ -435,6 +436,10 @@ int hw_hwpk_toc_decode(const uint8_t buf[HW_HWPK_TOC_RECORD_SIZE], hw_hwpk_toc_e
 	out->raw_len = get_u32(buf + 20);
 	out->kind = buf[24];
 	out->codec = buf[25];
+	if ((out->kind != HW_HWPK_ENTRY_PLACE && out->kind != HW_HWPK_ENTRY_ASSET) ||
+	    out->codec > HW_HWPK_CODEC_ZSTD_DICT) {
+		return -1;
+	}
 	out->flags = get_u16(buf + 26);
 	out->name_str_id = get_u32(buf + 28);
 	memcpy(out->block_sha256, buf + 32, HW_SHA256_LEN);
@@ -1982,7 +1987,12 @@ static int reader_init_common(hw_hwpk_reader *r, uint64_t total_size, char *err,
 	}
 	size_t cmask = r->cas_ht_cap - 1;
 	for (size_t i = 0; i < r->cas_count; i++) {
-		hw_hwpk_cas_decode(cas_raw + i * HW_HWPK_CAS_RECORD_SIZE, &r->cas[i]);
+		if (hw_hwpk_cas_decode(cas_raw + i * HW_HWPK_CAS_RECORD_SIZE, &r->cas[i]) != 0) {
+			free(cas_raw);
+			free(toc_raw);
+			set_err(err, err_cap, "invalid HWPK CAS record");
+			return -1;
+		}
 		size_t slot = (size_t)(get_u64(r->cas[i].sha256) & cmask);
 		while (r->cas_ht[slot] != 0) slot = (slot + 1) & cmask;
 		r->cas_ht[slot] = (uint32_t)(i + 1);
@@ -2009,7 +2019,11 @@ static int reader_init_common(hw_hwpk_reader *r, uint64_t total_size, char *err,
 	size_t pmask = r->place_ht_cap - 1;
 	size_t smask = r->sha_ht_cap - 1;
 	for (size_t i = 0; i < r->toc_count; i++) {
-		hw_hwpk_toc_decode(toc_raw + i * HW_HWPK_TOC_RECORD_SIZE, &r->toc[i]);
+		if (hw_hwpk_toc_decode(toc_raw + i * HW_HWPK_TOC_RECORD_SIZE, &r->toc[i]) != 0) {
+			free(toc_raw);
+			set_err(err, err_cap, "invalid HWPK TOC record");
+			return -1;
+		}
 		size_t pslot = (size_t)(mix_u64(r->toc[i].place_id) & pmask);
 		while (r->place_ht[pslot] != 0) pslot = (pslot + 1) & pmask;
 		r->place_ht[pslot] = (uint32_t)(i + 1);
@@ -2588,7 +2602,7 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 			}
 		} else if (enc == ENC_BOOL_BITS) {
 			size_t nb = (m + 7) / 8;
-			if (pos + nb > plen) {
+			if (nb > plen - pos) {
 				free(targets);
 				goto fail;
 			}
@@ -2602,7 +2616,7 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 			pos += nb;
 		} else if (enc == ENC_CFRAME) {
 			size_t obytes = (m * 5 + 7) / 8;
-			if (pos + obytes > plen) {
+			if (obytes > plen - pos) {
 				free(targets);
 				goto fail;
 			}
@@ -3012,7 +3026,7 @@ static int scan_asset_ids_in_bytes(const uint8_t *p, size_t len, hw_hwpk_asset_r
 	}
 
 	for (size_t i = 0; i < len; i++) {
-		if (i + k_pfx_asset_len < len && mem_ieq(p + i, k_pfx_asset, k_pfx_asset_len)) {
+		if (len - i > k_pfx_asset_len && mem_ieq(p + i, k_pfx_asset, k_pfx_asset_len)) {
 			uint64_t id = 0;
 			size_t end = i + k_pfx_asset_len;
 			if (parse_u64_digits(p, len, end, &id, &end) == 0) {
@@ -3022,7 +3036,7 @@ static int scan_asset_ids_in_bytes(const uint8_t *p, size_t len, hw_hwpk_asset_r
 			continue;
 		}
 		// Match ?id=<n> or &id=<n> (covers roblox.com/asset/?id=... and rbxthumb://...&id=...)
-		if (i + 1 + k_pfx_id_len < len && (p[i] == '?' || p[i] == '&') && mem_ieq(p + i + 1, k_pfx_id, k_pfx_id_len)) {
+		if (len - i > 1 + k_pfx_id_len && (p[i] == '?' || p[i] == '&') && mem_ieq(p + i + 1, k_pfx_id, k_pfx_id_len)) {
 			uint64_t id = 0;
 			size_t end = i + 1 + k_pfx_id_len;
 			if (parse_u64_digits(p, len, end, &id, &end) == 0) {
@@ -3032,7 +3046,7 @@ static int scan_asset_ids_in_bytes(const uint8_t *p, size_t len, hw_hwpk_asset_r
 			continue;
 		}
 		// Skip past rbxthumb:// prefix so its &id= param is scanned directly.
-		if (i + k_pfx_thumb_len < len && mem_ieq(p + i, k_pfx_thumb, k_pfx_thumb_len)) {
+		if (len - i > k_pfx_thumb_len && mem_ieq(p + i, k_pfx_thumb, k_pfx_thumb_len)) {
 			i += k_pfx_thumb_len - 1;
 		}
 	}
@@ -3061,6 +3075,10 @@ int hw_hwpk_extract_asset_refs(const hw_rcc_place *place, hw_hwpk_asset_refs *ou
 	for (size_t i = 0; i < place->instance_count; i++) {
 		const hw_rcc_instance *in = &place->instances[i];
 		if (in->ref < 0) continue;
+		if (in->prop_count > 0 && !in->props) {
+			hw_hwpk_asset_refs_free(out);
+			return -1;
+		}
 		for (size_t p = 0; p < in->prop_count; p++) {
 			const hw_rcc_prop *pr = &in->props[p];
 			if (!pr->raw || pr->raw_len == 0) continue;
