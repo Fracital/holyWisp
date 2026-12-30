@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 struct hw_rcc_place;
+struct hw_physics_world;
 
 typedef void (*hw_luau_remote_fn)(void *ctx, const char *event_name, const hw_luau_val *args, int nargs);
 
@@ -83,6 +84,9 @@ hw_luau_err hw_luau_roblox_move_player(hw_luau_vm *vm, uint64_t user_id, double 
 
 // Configure the numeric PlaceId (also used to namespace DataStoreService disk persistence).
 void hw_luau_roblox_set_place_id(hw_luau_vm *vm, uint64_t place_id);
+
+// Optionally bind a live hw_physics_world so Workspace:Raycast() queries real physics bodies.
+void hw_luau_roblox_set_physics_world(hw_luau_vm *vm, struct hw_physics_world *world);
 
 // Interactive object signal triggers.
 hw_luau_err hw_luau_roblox_fire_chatted(hw_luau_vm *vm, uint64_t user_id, const char *msg);

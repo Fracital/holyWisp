@@ -86,7 +86,14 @@ const asset = getOfficialAsset(spriteSpec ? spriteSpec.assetId : (name as Standa
 
 let boxW = hasExplicitW ? toPositiveInt(width, safeSize) : safeSize;
 let boxH = hasExplicitH ? toPositiveInt(height, safeSize) : safeSize;
-if (!spriteSpec && asset.width && asset.height && asset.width > 0 && asset.height > 0) {
+if (spriteSpec) {
+  // Keep sprite cells square when only one dimension is given so SVGs with preserveAspectRatio="none" do not stretch.
+  if (hasExplicitW && !hasExplicitH) {
+    boxH = boxW;
+  } else if (hasExplicitH && !hasExplicitW) {
+    boxW = boxH;
+  }
+} else if (asset.width && asset.height && asset.width > 0 && asset.height > 0) {
   if (hasExplicitW && !hasExplicitH) {
     boxH = Math.max(1, Math.round((boxW * asset.height) / asset.width));
   } else if (hasExplicitH && !hasExplicitW) {

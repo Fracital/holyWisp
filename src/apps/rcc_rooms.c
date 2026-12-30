@@ -11818,7 +11818,63 @@ static void engine_mutation_cb(void *ctx, uint64_t lobby_id, const char *kind, i
 		}
 	}
 	pthread_mutex_unlock(&st->mu);
-	if (!target_room || !has_players || instance_ref <= 0) return;
+	if (!target_room || !has_players) return;
+
+	if (strcmp(kind, "teleport_place") == 0 && value_str && value_str[0]) {
+		char *endp = NULL;
+		errno = 0;
+		unsigned long long place_id = strtoull(value_str, &endp, 10);
+		if (errno == 0 && endp != value_str && place_id > 0) {
+			uint64_t target_uid = 0;
+			if (name && name[0]) {
+				char *uend = NULL;
+				errno = 0;
+				unsigned long long uv = strtoull(name, &uend, 10);
+				if (errno == 0 && uend != name && *uend == '\0' && uv > 0) target_uid = (uint64_t)uv;
+			}
+			if (!target_uid && instance_ref > 0) target_uid = (uint64_t)instance_ref;
+			rcc_session *tpeers[RCC_PEER_MAX_BCAST];
+			size_t n_tpeers = 0;
+			pthread_mutex_lock(&st->mu);
+			if (target_room->used && target_room->lobby_id == lobby_id) {
+				if (target_uid) {
+					for (uint32_t ci = 0; ci < target_room->slab.max_chunks && n_tpeers == 0; ci++) {
+						if (!target_room->slab.chunks[ci]) continue;
+						for (uint32_t bi = 0; bi < 64u && n_tpeers == 0; bi++) {
+							if (!(target_room->slab.avail_bits[ci] & (1ULL << bi))) {
+								rcc_session *ss = &target_room->slab.chunks[ci][bi];
+								if (ss->ws && ss->ready && (uint64_t)ss->account_id == target_uid) {
+									tpeers[n_tpeers++] = ss;
+								}
+							}
+						}
+					}
+				}
+				if (n_tpeers == 0) {
+					for (uint32_t ci = 0; ci < target_room->slab.max_chunks && n_tpeers < RCC_PEER_MAX_BCAST; ci++) {
+						if (!target_room->slab.chunks[ci]) continue;
+						for (uint32_t bi = 0; bi < 64u && n_tpeers < RCC_PEER_MAX_BCAST; bi++) {
+							if (!(target_room->slab.avail_bits[ci] & (1ULL << bi))) {
+								rcc_session *ss = &target_room->slab.chunks[ci][bi];
+								if (ss->ws && ss->ready) tpeers[n_tpeers++] = ss;
+							}
+						}
+					}
+				}
+			}
+			pthread_mutex_unlock(&st->mu);
+			if (n_tpeers > 0) {
+				char tp_msg[128];
+				snprintf(tp_msg, sizeof(tp_msg), "{\"t\":\"teleport_place\",\"placeId\":%llu}", place_id);
+				for (size_t ti = 0; ti < n_tpeers; ti++) {
+					session_send_control(tpeers[ti], tp_msg);
+				}
+			}
+		}
+		return;
+	}
+
+	if (instance_ref <= 0) return;
 
 	if (strcmp(kind, "prop") == 0 && name && strcmp(name, "HumanoidRootPart") == 0 && prop_name &&
 	    (strcmp(prop_name, "CFrame") == 0 || strcmp(prop_name, "Position") == 0) && value_str && value_str[0]) {

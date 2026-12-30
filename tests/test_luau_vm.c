@@ -755,6 +755,7 @@ static void test_props_backing_damage_and_invoke(void) {
 }
 
 static void test_wave4_gameplay_apis(void) {
+	(void)remove("/tmp/holywisp-badges/42.json");
 	hw_luau_vm *vm = hw_luau_vm_new(NULL);
 	CHECK(vm != NULL, "vm created");
 	CHECK_EQ(hw_luau_roblox_register(vm), 0);
@@ -826,6 +827,7 @@ static void test_wave4_gameplay_apis(void) {
 	CHECK(approx_eq(hw_luau_vm_get_global(vm, "RESP_ADDED").as.n, 1.0, 1e-9), "CharacterAdded fired");
 
 	hw_luau_vm_free(vm);
+	(void)remove("/tmp/holywisp-badges/42.json");
 	printf("ok wave4_gameplay_apis\n");
 	fflush(stdout);
 }
@@ -1153,6 +1155,86 @@ static void test_wave14_cs_tween_debris(void) {
 	fflush(stdout);
 }
 
+typedef struct wave15_mut_log {
+	int pos_muts;
+	int tp_place;
+} wave15_mut_log;
+
+static void wave15_on_mut(void *ctx, hw_luau_mut_kind kind, hw_luau_val inst, const char *prop_name, hw_luau_val val,
+                          const hw_luau_val *args, int nargs) {
+	(void)inst;
+	(void)args;
+	(void)nargs;
+	if (kind != HW_LUAU_MUT_PROP || !prop_name) return;
+	wave15_mut_log *wl = (wave15_mut_log *)ctx;
+	if (strcmp(prop_name, "Position") == 0) wl->pos_muts++;
+	if (strcmp(prop_name, "teleport_place") == 0 && val.type == HW_LUAU_NUM) wl->tp_place = (int)val.as.n;
+}
+
+static void test_wave15_gameplay(void) {
+	(void)remove("/tmp/holywisp-badges/555.json");
+	hw_luau_vm *vm1 = hw_luau_vm_new(NULL);
+	CHECK(vm1 != NULL, "vm1 created");
+	CHECK_EQ(hw_luau_roblox_register(vm1), 0);
+	wave15_mut_log wl;
+	memset(&wl, 0, sizeof(wl));
+	hw_luau_roblox_set_mutation_cb(vm1, wave15_on_mut, &wl);
+
+	hw_luau_val plr = hw_luau_roblox_add_player(vm1, 555, "W15");
+	CHECK_EQ(plr.type, HW_LUAU_TABLE);
+
+	const char *src = "local p = game.Players:FindFirstChild('W15')\n"
+	                  "local bp = p:FindFirstChildOfClass('Backpack')\n"
+	                  "local tool = Instance.new('Tool', bp)\n"
+	                  "local h = p.Character:FindFirstChildOfClass('Humanoid')\n"
+	                  "h:EquipTool(tool)\n"
+	                  "h:UnequipTools()\n"
+	                  "BACK_IN_BP = (tool.Parent == bp)\n"
+	                  "p.Character.HumanoidRootPart.Position = Vector3.new(0, 5, 0)\n"
+	                  "h.WalkSpeed = 20\n"
+	                  "MOVED_OK = nil\n"
+	                  "h.MoveToFinished:Connect(function(ok) MOVED_OK = ok end)\n"
+	                  "h:MoveTo(Vector3.new(20, 5, 0))\n"
+	                  "game:GetService('BadgeService'):AwardBadge(555, 888)\n"
+	                  "local mp = game:GetService('MarketplaceService')\n"
+	                  "PASS_BEFORE = mp:UserOwnsGamePassAsync(555, 999)\n"
+	                  "PASS_FIRED = false\n"
+	                  "mp.PromptGamePassPurchaseFinished:Connect(function(_, pid, ok) "
+	                  "PASS_FIRED = (pid == 999 and ok == true) end)\n"
+	                  "mp:PromptGamePassPurchase(p, 999)\n"
+	                  "PASS_AFTER = mp:UserOwnsGamePassAsync(555, 999)\n"
+	                  "game:GetService('TeleportService'):Teleport(1818, p)\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm1, src, strlen(src));
+	CHECK(rc == HW_LUAU_OK, "w15 exec failed: %s", hw_luau_vm_last_error(vm1));
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "BACK_IN_BP").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "PASS_BEFORE").as.b, 0);
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "PASS_FIRED").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "PASS_AFTER").as.b, 1);
+	CHECK_EQ(wl.tp_place, 1818);
+
+	// Step 1.0s at WalkSpeed=20 -> reaches (20, 5, 0), emits Position muts, fires MoveToFinished(true).
+	int pre_pos = wl.pos_muts;
+	for (uint64_t t = 1; t <= 10; t++) {
+		CHECK_EQ(hw_luau_roblox_tick(vm1, t, 0.1), HW_LUAU_OK);
+	}
+	CHECK(wl.pos_muts > pre_pos, "MoveTo emitted Position mutations");
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "MOVED_OK").type, HW_LUAU_BOOL);
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "MOVED_OK").as.b, 1);
+	hw_luau_vm_free(vm1);
+
+	// Verify badge persistence across VM restart.
+	hw_luau_vm *vm2 = hw_luau_vm_new(NULL);
+	CHECK(vm2 != NULL, "vm2 created");
+	CHECK_EQ(hw_luau_roblox_register(vm2), 0);
+	const char *bchk = "HAS_B = game:GetService('BadgeService'):UserHasBadgeAsync(555, 888)\n";
+	CHECK_EQ(hw_luau_vm_exec(vm2, bchk, strlen(bchk)), HW_LUAU_OK);
+	CHECK_EQ(hw_luau_vm_get_global(vm2, "HAS_B").as.b, 1);
+	hw_luau_vm_free(vm2);
+	(void)remove("/tmp/holywisp-badges/555.json");
+	printf("ok wave15_gameplay\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -1173,6 +1255,7 @@ int main(void) {
 	test_wave10_waitforchild_and_equip();
 	test_wave13_features();
 	test_wave14_cs_tween_debris();
+	test_wave15_gameplay();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;

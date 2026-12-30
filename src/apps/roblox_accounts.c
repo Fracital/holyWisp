@@ -3998,6 +3998,8 @@ static int handle_claim(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	int use_tx = (pg->ops->acquire_conn && pg->ops->exec_params_conn && pg->ops->release_conn);
 	void *conn = use_tx ? pg->ops->acquire_conn(pg->impl) : NULL;
 	if (use_tx && !conn) {
+		ra_secure_zero(salt_hex, sizeof(salt_hex));
+		ra_secure_zero(hash_hex, sizeof(hash_hex));
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
 	}
@@ -4005,6 +4007,8 @@ static int handle_claim(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	hw_app_pg_result res = {0};
 	if (conn) {
 		if (pg->ops->exec_params_conn(pg->impl, conn, "BEGIN", 0, NULL, &res) != 0) {
+			ra_secure_zero(salt_hex, sizeof(salt_hex));
+			ra_secure_zero(hash_hex, sizeof(hash_hex));
 			pg_result_free(&res);
 			pg->ops->release_conn(pg->impl, conn);
 			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
@@ -4019,6 +4023,8 @@ static int handle_claim(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	int crc = conn ? pg->ops->exec_params_conn(pg->impl, conn, chk_sql, 2, chk_params, &res)
 	               : pg_exec(pg, chk_sql, 2, chk_params, &res);
 	if (crc != 0) {
+		ra_secure_zero(salt_hex, sizeof(salt_hex));
+		ra_secure_zero(hash_hex, sizeof(hash_hex));
 		pg_result_free(&res);
 		if (conn) {
 			(void)pg->ops->exec_params_conn(pg->impl, conn, "ROLLBACK", 0, NULL, &res);
@@ -4029,6 +4035,8 @@ static int handle_claim(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 		return 1;
 	}
 	if (res.row_count > 0) {
+		ra_secure_zero(salt_hex, sizeof(salt_hex));
+		ra_secure_zero(hash_hex, sizeof(hash_hex));
 		pg_result_free(&res);
 		if (conn) {
 			(void)pg->ops->exec_params_conn(pg->impl, conn, "ROLLBACK", 0, NULL, &res);
@@ -8057,7 +8065,7 @@ static int handle_chat_messages(ra_state *st, const hw_app_http_req *req, hw_app
 		            "INSERT INTO roblox_chat_messages (conversation_id, sender_id, content, created_at) "
 		            "VALUES ($1::bigint, $2::bigint, $3, $4::bigint) RETURNING message_id",
 		            4, params, &res) != 0 ||
-		    res.row_count != 1 || !res.rows[0].cols[0]) {
+		    res.row_count != 1 || res.rows[0].col_count < 1 || !res.rows[0].cols[0]) {
 			pg_result_free(&res);
 			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"failed to send message\"}\n");
 			return 1;
@@ -8234,7 +8242,7 @@ static int handle_private_messages(ra_state *st, const hw_app_http_req *req, hw_
 		            "INSERT INTO roblox_private_messages (sender_id, recipient_id, subject, body, created_at) "
 		            "VALUES ($1::bigint, $2::bigint, $3, $4, $5::bigint) RETURNING message_id",
 		            5, params, &res) != 0 ||
-		    res.row_count != 1 || !res.rows[0].cols[0]) {
+		    res.row_count != 1 || res.rows[0].col_count < 1 || !res.rows[0].cols[0]) {
 			pg_result_free(&res);
 			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 			return 1;
@@ -10237,6 +10245,7 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 	if (json_get_str(ubody, "username", raw_username, sizeof(raw_username)) != 0) {
 		snprintf(raw_username, sizeof(raw_username), "%s", display_name);
 	}
+	if (resp_buf.data) ra_secure_zero(resp_buf.data, resp_buf.cap);
 	hw_buf_free(&resp_buf);
 
 	if (!fracital_uid[0]) {
@@ -10266,7 +10275,7 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 		return 1;
 	}
 
-	if (fres.row_count > 0 && fres.rows[0].cols[0]) {
+	if (fres.row_count > 0 && fres.rows[0].col_count >= 6 && fres.rows[0].cols[0]) {
 		account_id = strtoll(fres.rows[0].cols[0], NULL, 10);
 		prof.user_id = account_id;
 		snprintf(prof.username, sizeof(prof.username), "%s", fres.rows[0].cols[1] ? fres.rows[0].cols[1] : "");
@@ -10337,8 +10346,12 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 			        "SELECT account_id::text, account_name, display_name, avatar_url, is_admin::text, enabled::text "
 			        "FROM roblox_accounts WHERE email IS NOT NULL AND email_verified = TRUE "
 			        "AND LOWER(email) = LOWER($1) AND fracital_user_id IS NULL LIMIT 1",
-			        1, ep, &eres) == 0 &&
-			    eres.row_count > 0 && eres.rows[0].cols[0]) {
+			        1, ep, &eres) != 0) {
+				pg_result_free(&eres);
+				hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+				return 1;
+			}
+			if (eres.row_count > 0 && eres.rows[0].col_count >= 6 && eres.rows[0].cols[0]) {
 				int enabled = (eres.rows[0].cols[5] && (eres.rows[0].cols[5][0] == 't' || eres.rows[0].cols[5][0] == '1'));
 				if (enabled) {
 					account_id = strtoll(eres.rows[0].cols[0], NULL, 10);
@@ -10419,7 +10432,7 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 			    "ON CONFLICT (account_name) DO NOTHING "
 			    "RETURNING account_id::text",
 			    9, ip, &ires);
-			if (irc == 0 && ires.row_count > 0 && ires.rows[0].cols[0]) {
+			if (irc == 0 && ires.row_count > 0 && ires.rows[0].col_count >= 1 && ires.rows[0].cols[0]) {
 				account_id = strtoll(ires.rows[0].cols[0], NULL, 10);
 				created = 1;
 				pg_result_free(&ires);
@@ -11936,7 +11949,11 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 				hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 				return 1;
 			}
-			if (strcmp(slash, "/members") == 0) return handle_group_members(st, req, resp, gid);
+			if (strcmp(slash, "/members") == 0) {
+				if (strcmp(m, "GET") == 0 || strcmp(m, "PATCH") == 0) return handle_group_members(st, req, resp, gid);
+				hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+				return 1;
+			}
 			if (strncmp(slash, "/members/", 9) == 0 && slash[9] && !strchr(slash + 9, '/')) {
 				int64_t member_uid = 0;
 				if (!parse_positive_i64(slash + 9, &member_uid)) {
@@ -11945,7 +11962,11 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 				}
 				return handle_group_member_item(st, req, resp, gid, member_uid);
 			}
-			if (strcmp(slash, "/wall") == 0) return handle_group_wall(st, req, resp, gid);
+			if (strcmp(slash, "/wall") == 0) {
+				if (strcmp(m, "GET") == 0 || strcmp(m, "POST") == 0) return handle_group_wall(st, req, resp, gid);
+				hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+				return 1;
+			}
 			if (strncmp(slash, "/wall/", 6) == 0 && slash[6] && !strchr(slash + 6, '/')) {
 				int64_t post_id = 0;
 				if (!parse_positive_i64(slash + 6, &post_id)) {
@@ -11974,7 +11995,11 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 			return 1;
 		}
-		if (strcmp(p, "/roblox/chat/conversations") == 0) return handle_chat_conversations(st, req, resp);
+		if (strcmp(p, "/roblox/chat/conversations") == 0) {
+			if (strcmp(m, "GET") == 0 || strcmp(m, "POST") == 0) return handle_chat_conversations(st, req, resp);
+			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
 		if (strncmp(p, "/roblox/chat/conversations/", 27) == 0 && p[27]) {
 			const char *rest = p + 27;
 			const char *slash = strchr(rest, '/');
@@ -11998,7 +12023,11 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 
 	// Private Messages routes (/roblox/messages/*)
 	if (is_msgs) {
-		if (strcmp(p, "/roblox/messages") == 0) return handle_private_messages(st, req, resp);
+		if (strcmp(p, "/roblox/messages") == 0) {
+			if (strcmp(m, "GET") == 0 || strcmp(m, "POST") == 0) return handle_private_messages(st, req, resp);
+			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
 		if (strcmp(p, "/roblox/messages/unread/count") == 0) {
 			if (strcmp(m, "GET") == 0) return handle_unread_count(st, req, resp, 0);
 			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");

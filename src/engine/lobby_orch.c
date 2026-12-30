@@ -1087,7 +1087,9 @@ static void lobby_mut_forward_cb(void *ctx, hw_luau_mut_kind kind, hw_luau_val i
 	} else if (val.type == HW_LUAU_TABLE && val.as.t) {
 		format_table_val_str(val.as.t, val_buf, sizeof(val_buf));
 	}
-	st->mutation_cb(st->mutation_ctx, st->lobby_id, mut_kind_str(kind), ref, cls_name, inst_name,
+	const char *mut_kind = (prop_name && strcmp(prop_name, "teleport_place") == 0) ? "teleport_place"
+	                                                                                : mut_kind_str(kind);
+	st->mutation_cb(st->mutation_ctx, st->lobby_id, mut_kind, ref, cls_name, inst_name,
 	                prop_name ? prop_name : "", val_buf);
 }
 
@@ -1551,8 +1553,12 @@ static void lobby_physics_contact_cb(void *ctx, hw_physics_contact_event event, 
 }
 
 static void lobby_physics_detach_cb(hw_lobby_orch *orch, hw_lobby *l) {
-	if (!orch || !l || !l->physics_state) return;
-	if (orch->physics_ops.init != default_physics_init) return;
+	if (!orch || !l) return;
+	if (l->script_state && orch->script_ops.init == default_script_init) {
+		default_script_state *st = (default_script_state *)l->script_state;
+		if (st->vm) hw_luau_roblox_set_physics_world(st->vm, NULL);
+	}
+	if (!l->physics_state || orch->physics_ops.init != default_physics_init) return;
 	hw_physics_world *w = (hw_physics_world *)l->physics_state;
 	if (w->contact_cb == lobby_physics_contact_cb && w->contact_cb_ctx == l) {
 		hw_physics_world_set_contact_cb(w, NULL, NULL);
@@ -1567,6 +1573,7 @@ static void lobby_physics_sync_tick(hw_lobby_orch *orch, hw_lobby *l) {
 	if (!st->vm || !w->bodies) return;
 
 	if (!w->contact_cb) {
+		hw_luau_roblox_set_physics_world(st->vm, w);
 		hw_physics_world_set_contact_cb(w, lobby_physics_contact_cb, l);
 		return;
 	}

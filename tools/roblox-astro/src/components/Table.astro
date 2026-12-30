@@ -83,7 +83,7 @@ const hasRegionName = Boolean(regionLabel || ariaLabelledBy);
 <div
   class={wrapClasses}
   role={hasRegionName ? 'region' : undefined}
-  tabindex="0"
+  tabindex={hasRegionName ? '0' : undefined}
   aria-label={regionLabel}
   aria-labelledby={!regionLabel ? ariaLabelledBy : undefined}
   data-loading={loading ? 'true' : undefined}
@@ -218,9 +218,35 @@ const hasRegionName = Boolean(regionLabel || ariaLabelledBy);
       tbody.appendChild(frag);
     };
 
+    const syncOverflow = (wrap) => {
+      if (!wrap) return;
+      const overflowsX = wrap.scrollWidth > wrap.clientWidth + 1;
+      const overflowsY = wrap.scrollHeight > wrap.clientHeight + 1;
+      const scrollable = overflowsX || overflowsY;
+      if (scrollable) {
+        wrap.setAttribute('data-scrollable', 'true');
+        wrap.setAttribute('tabindex', '0');
+      } else {
+        wrap.removeAttribute('data-scrollable');
+        if (wrap.getAttribute('role') !== 'region') {
+          wrap.removeAttribute('tabindex');
+        }
+      }
+    };
+
     const bindTable = (table) => {
       if (!table || table.getAttribute('data-table-init') === 'true') return;
       table.setAttribute('data-table-init', 'true');
+
+      const wrap = table.closest('.rbx-table-wrap');
+      if (wrap) {
+        syncOverflow(wrap);
+        if (typeof ResizeObserver === 'function') {
+          const ro = new ResizeObserver(() => syncOverflow(wrap));
+          ro.observe(wrap);
+          ro.observe(table);
+        }
+      }
 
       table.addEventListener('click', (event) => {
         const target = event.target instanceof Element ? event.target.closest('[data-sort-trigger]') : null;
@@ -648,10 +674,13 @@ const hasRegionName = Boolean(regionLabel || ariaLabelledBy);
   }
 
   @media (forced-colors: active) {
-    .rbx-table th[aria-sort='ascending'] .rbx-table-sort-icon::before,
-    .rbx-table th[aria-sort='descending'] .rbx-table-sort-icon::after {
+    .rbx-table th[aria-sort='ascending'] .rbx-table-sort-icon::before {
       opacity: 1;
       border-bottom-color: Highlight;
+    }
+
+    .rbx-table th[aria-sort='descending'] .rbx-table-sort-icon::after {
+      opacity: 1;
       border-top-color: Highlight;
     }
 
