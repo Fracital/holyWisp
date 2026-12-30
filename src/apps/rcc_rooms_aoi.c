@@ -47,8 +47,16 @@ static float get_f32_le(const uint8_t *p) {
 	return v;
 }
 
+static int is_finite_f32(float v) {
+	return (v - v) == 0.0f;
+}
+
 static int32_t floor_to_i32(float v) {
-	if (!(v == v)) return 0; // NaN -> cell 0
+	if (!is_finite_f32(v)) {
+		if (v > 0.0f) return INT32_MAX;
+		if (v < 0.0f) return INT32_MIN;
+		return 0; // NaN -> cell 0
+	}
 	if (v >= 2147483520.0f) return INT32_MAX;
 	if (v <= -2147483648.0f) return INT32_MIN;
 	int32_t i = (int32_t)v;
@@ -94,7 +102,12 @@ static void cell_link_slot(hw_rcc_aoi *aoi, uint32_t cell_idx, uint32_t slot_idx
 static void cell_unlink_slot(hw_rcc_aoi *aoi, uint32_t slot_idx) {
 	hw_rcc_aoi_slot *s = &aoi->slots[slot_idx];
 	uint32_t cell_idx = s->cell_idx;
-	if (cell_idx == HW_RCC_AOI_NONE) return;
+	if (cell_idx >= aoi->cell_count) {
+		s->cell_idx = HW_RCC_AOI_NONE;
+		s->prev_slot = HW_RCC_AOI_NONE;
+		s->next_slot = HW_RCC_AOI_NONE;
+		return;
+	}
 
 	if (s->prev_slot != HW_RCC_AOI_NONE) {
 		aoi->slots[s->prev_slot].next_slot = s->next_slot;
@@ -127,7 +140,13 @@ int hw_rcc_aoi_init(hw_rcc_aoi *aoi, const hw_rcc_aoi_config *cfg) {
 		errno = EINVAL;
 		return -1;
 	}
-	if (cfg->max_players == 0 || cfg->grid_w == 0 || cfg->grid_h == 0 || !(cfg->cell_size > 0.0f)) {
+	if (cfg->max_players == 0 || cfg->grid_w == 0 || cfg->grid_h == 0 || !is_finite_f32(cfg->cell_size) ||
+	    !(cfg->cell_size > 0.0f) || !is_finite_f32(cfg->origin_x) || !is_finite_f32(cfg->origin_z)) {
+		errno = EINVAL;
+		return -1;
+	}
+	float inv_cell_size = 1.0f / cfg->cell_size;
+	if (!is_finite_f32(inv_cell_size) || !(inv_cell_size > 0.0f)) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -168,7 +187,7 @@ int hw_rcc_aoi_init(hw_rcc_aoi *aoi, const hw_rcc_aoi_config *cfg) {
 	aoi->cell_count = cell_count;
 	aoi->dirty_words = dirty_words;
 	aoi->cell_size = cfg->cell_size;
-	aoi->inv_cell_size = 1.0f / cfg->cell_size;
+	aoi->inv_cell_size = inv_cell_size;
 	aoi->origin_x = cfg->origin_x;
 	aoi->origin_z = cfg->origin_z;
 	return 0;
@@ -185,7 +204,7 @@ void hw_rcc_aoi_free(hw_rcc_aoi *aoi) {
 }
 
 uint32_t hw_rcc_aoi_cell_for_pos(const hw_rcc_aoi *aoi, float x, float z) {
-	if (!aoi || aoi->cell_count == 0) return 0;
+	if (!aoi || aoi->cell_count == 0 || aoi->grid_w == 0 || aoi->grid_h == 0) return 0;
 	int32_t cx = floor_to_i32((x - aoi->origin_x) * aoi->inv_cell_size);
 	int32_t cz = floor_to_i32((z - aoi->origin_z) * aoi->inv_cell_size);
 	if (cx < 0) cx = 0;
@@ -200,7 +219,7 @@ uint32_t hw_rcc_aoi_cell_count(const hw_rcc_aoi *aoi) {
 }
 
 uint32_t hw_rcc_aoi_cell_player_count(const hw_rcc_aoi *aoi, uint32_t cell_idx) {
-	if (!aoi || cell_idx >= aoi->cell_count) return 0;
+	if (!aoi || !aoi->cell_players || cell_idx >= aoi->cell_count) return 0;
 	return aoi->cell_players[cell_idx];
 }
 
@@ -211,7 +230,8 @@ int hw_rcc_aoi_cell_is_dirty(const hw_rcc_aoi *aoi, uint32_t cell_idx) {
 
 int hw_rcc_aoi_player_move(hw_rcc_aoi *aoi, uint32_t slot, uint32_t entity_id, float x, float y, float z, uint16_t yaw,
                            uint16_t state_flags, void *user_data) {
-	if (!aoi || !aoi->slots || slot >= aoi->max_players) {
+	if (!aoi || !aoi->slots || !aoi->cell_head || !aoi->cell_players || !aoi->dirty_bits || slot >= aoi->max_players ||
+	    !is_finite_f32(x) || !is_finite_f32(y) || !is_finite_f32(z)) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -226,7 +246,13 @@ int hw_rcc_aoi_player_move(hw_rcc_aoi *aoi, uint32_t slot, uint32_t entity_id, f
 	} else if (s->cell_idx != new_cell) {
 		uint32_t old_cell = s->cell_idx;
 		cell_unlink_slot(aoi, slot);
-		if (old_cell != HW_RCC_AOI_NONE) dirty_set(aoi, old_cell);
+		if (old_cell < aoi->cell_count) {
+			if (aoi->cell_players[old_cell] == 0) {
+				dirty_clear(aoi, old_cell);
+			} else {
+				dirty_set(aoi, old_cell);
+			}
+		}
 		cell_link_slot(aoi, new_cell, slot);
 	}
 
@@ -243,7 +269,7 @@ int hw_rcc_aoi_player_move(hw_rcc_aoi *aoi, uint32_t slot, uint32_t entity_id, f
 }
 
 int hw_rcc_aoi_player_remove(hw_rcc_aoi *aoi, uint32_t slot) {
-	if (!aoi || !aoi->slots || slot >= aoi->max_players) {
+	if (!aoi || !aoi->slots || !aoi->cell_head || !aoi->cell_players || !aoi->dirty_bits || slot >= aoi->max_players) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -252,7 +278,13 @@ int hw_rcc_aoi_player_remove(hw_rcc_aoi *aoi, uint32_t slot) {
 
 	uint32_t old_cell = s->cell_idx;
 	cell_unlink_slot(aoi, slot);
-	if (old_cell != HW_RCC_AOI_NONE) dirty_set(aoi, old_cell);
+	if (old_cell < aoi->cell_count) {
+		if (aoi->cell_players[old_cell] == 0) {
+			dirty_clear(aoi, old_cell);
+		} else {
+			dirty_set(aoi, old_cell);
+		}
+	}
 
 	s->active = 0;
 	s->dirty = 0;
@@ -285,7 +317,7 @@ void hw_rcc_aoi_clear_dirty(hw_rcc_aoi *aoi) {
 }
 
 int hw_rcc_aoi_pack_cell(hw_rcc_aoi *aoi, uint32_t cell_idx, uint32_t tick, hw_rcc_aoi_snapshot *out) {
-	if (!aoi || !aoi->cell_bufs || cell_idx >= aoi->cell_count) {
+	if (!aoi || !aoi->cell_bufs || !aoi->cell_head || !aoi->slots || !aoi->dirty_bits || cell_idx >= aoi->cell_count) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -295,12 +327,16 @@ int hw_rcc_aoi_pack_cell(hw_rcc_aoi *aoi, uint32_t cell_idx, uint32_t tick, hw_r
 	size_t off = HW_RCC_AOI_SNAP_HDR_BYTES;
 	uint16_t count = 0;
 	uint16_t flags = 0;
+	uint32_t split_prev = HW_RCC_AOI_NONE;
+	uint32_t split_head = HW_RCC_AOI_NONE;
 
-	for (uint32_t idx = aoi->cell_head[cell_idx]; idx != HW_RCC_AOI_NONE; idx = aoi->slots[idx].next_slot) {
+	for (uint32_t idx = aoi->cell_head[cell_idx]; idx < aoi->max_players; idx = aoi->slots[idx].next_slot) {
 		hw_rcc_aoi_slot *s = &aoi->slots[idx];
-		if (!s->dirty) continue;
+		if (!s->active || !s->dirty) continue;
 		if (off + HW_RCC_AOI_SNAP_ENTRY_BYTES > HW_RCC_AOI_MTU_MAX) {
 			flags |= HW_RCC_AOI_SNAP_TRUNCATED;
+			split_head = idx;
+			split_prev = s->prev_slot;
 			break;
 		}
 		put_u32_le(dst + off, s->entity_id);
@@ -312,6 +348,23 @@ int hw_rcc_aoi_pack_cell(hw_rcc_aoi *aoi, uint32_t cell_idx, uint32_t tick, hw_r
 		off += HW_RCC_AOI_SNAP_ENTRY_BYTES;
 		count++;
 		s->dirty = 0;
+	}
+
+	// Rotate the packed prefix to the cell list tail when truncated so crowded cells drain
+	// round-robin across ticks instead of starving entities near the tail forever.
+	if ((flags & HW_RCC_AOI_SNAP_TRUNCATED) != 0 && split_prev != HW_RCC_AOI_NONE && split_head != HW_RCC_AOI_NONE) {
+		uint32_t old_head = aoi->cell_head[cell_idx];
+		if (old_head != HW_RCC_AOI_NONE && old_head != split_head) {
+			uint32_t tail = split_head;
+			while (aoi->slots[tail].next_slot < aoi->max_players) {
+				tail = aoi->slots[tail].next_slot;
+			}
+			aoi->cell_head[cell_idx] = split_head;
+			aoi->slots[split_head].prev_slot = HW_RCC_AOI_NONE;
+			aoi->slots[split_prev].next_slot = HW_RCC_AOI_NONE;
+			aoi->slots[tail].next_slot = old_head;
+			aoi->slots[old_head].prev_slot = tail;
+		}
 	}
 
 	if (count == 0) {
@@ -374,24 +427,29 @@ int hw_rcc_aoi_get_cell_snapshot(const hw_rcc_aoi *aoi, uint32_t cell_idx, hw_rc
 
 size_t hw_rcc_aoi_iterate_players(const hw_rcc_aoi *aoi, uint32_t cell_idx, uint32_t radius, hw_rcc_aoi_player_cb cb,
                                   void *ctx) {
-	if (!aoi || !aoi->cell_head || cell_idx >= aoi->cell_count) return 0;
+	if (!aoi || !aoi->cell_head || !aoi->slots || aoi->grid_w == 0 || aoi->grid_h == 0 ||
+	    cell_idx >= aoi->cell_count) {
+		return 0;
+	}
 
 	uint32_t cx = cell_idx % aoi->grid_w;
 	uint32_t cz = cell_idx / aoi->grid_w;
 
 	uint32_t x_min = (cx > radius) ? (cx - radius) : 0u;
-	uint32_t x_max = (cx + radius < aoi->grid_w) ? (cx + radius) : (aoi->grid_w - 1u);
+	uint32_t x_max = (radius < (aoi->grid_w - 1u - cx)) ? (cx + radius) : (aoi->grid_w - 1u);
 	uint32_t z_min = (cz > radius) ? (cz - radius) : 0u;
-	uint32_t z_max = (cz + radius < aoi->grid_h) ? (cz + radius) : (aoi->grid_h - 1u);
+	uint32_t z_max = (radius < (aoi->grid_h - 1u - cz)) ? (cz + radius) : (aoi->grid_h - 1u);
 
 	size_t visited = 0;
 	for (uint32_t gz = z_min; gz <= z_max; gz++) {
 		uint32_t row = gz * aoi->grid_w;
 		for (uint32_t gx = x_min; gx <= x_max; gx++) {
-			for (uint32_t sidx = aoi->cell_head[row + gx]; sidx != HW_RCC_AOI_NONE; sidx = aoi->slots[sidx].next_slot) {
+			for (uint32_t sidx = aoi->cell_head[row + gx]; sidx < aoi->max_players;) {
 				const hw_rcc_aoi_slot *s = &aoi->slots[sidx];
+				uint32_t next_sidx = s->next_slot;
 				if (cb) cb(sidx, s->entity_id, s->user_data, ctx);
 				visited++;
+				sidx = next_sidx;
 			}
 		}
 	}
@@ -417,7 +475,7 @@ static void aoi_fanout_player_cb(uint32_t slot, uint32_t entity_id, void *user_d
 
 int hw_rcc_aoi_flush_tick(hw_rcc_aoi *aoi, uint32_t tick, uint32_t radius, hw_rcc_aoi_send_cb send_cb, void *send_ctx,
                           hw_rcc_aoi_tick_stats *stats_out) {
-	if (!aoi || !aoi->slots) {
+	if (!aoi || !aoi->slots || !aoi->cell_head || !aoi->cell_bufs || !aoi->dirty_bits) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -481,8 +539,12 @@ int hw_rcc_aoi_snapshot_parse_hdr(const uint8_t *buf, size_t len, hw_rcc_aoi_sna
 }
 
 int hw_rcc_aoi_snapshot_parse_entry(const uint8_t *buf, size_t len, uint16_t index, hw_rcc_aoi_delta *out) {
+	if (!out) {
+		errno = EINVAL;
+		return -1;
+	}
 	hw_rcc_aoi_snapshot_hdr hdr;
-	if (!out || hw_rcc_aoi_snapshot_parse_hdr(buf, len, &hdr) != 0) return -1;
+	if (hw_rcc_aoi_snapshot_parse_hdr(buf, len, &hdr) != 0) return -1;
 	if (index >= hdr.entry_count) {
 		errno = EINVAL;
 		return -1;

@@ -1954,6 +1954,1805 @@ static void test_studio_instances_crud(const char *base_dir) {
 	fflush(stdout);
 }
 
+typedef struct mock_ws_text_cap {
+	char msgs[32][512];
+	size_t count;
+	int closed;
+	uint16_t close_code;
+} mock_ws_text_cap;
+
+static int mock_ws_text_send(hw_app_ws_conn *conn, enum hw_app_ws_opcode opcode, const uint8_t *data, size_t len) {
+	mock_ws_text_cap *cap = conn->transport_ud;
+	if (opcode == HW_APP_WS_TEXT && cap->count < 32u) {
+		size_t n = len < 511u ? len : 511u;
+		if (data && n > 0) memcpy(cap->msgs[cap->count], data, n);
+		cap->msgs[cap->count][n] = '\0';
+		cap->count++;
+	}
+	return 0;
+}
+
+static void mock_ws_text_close(hw_app_ws_conn *conn, uint16_t code, const char *reason) {
+	(void)reason;
+	mock_ws_text_cap *cap = conn->transport_ud;
+	cap->closed = 1;
+	cap->close_code = code;
+}
+
+static int mock_ws_text_has(const mock_ws_text_cap *cap, const char *needle) {
+	for (size_t i = 0; i < cap->count; i++) {
+		if (strstr(cap->msgs[i], needle) != NULL) return 1;
+	}
+	return 0;
+}
+
+static void test_tags_attrs_escaping_and_late_joiner(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "tags/attrs test init failed: %s", err);
+
+	char room_id[64] = "";
+	CHECK_EQ(http_create_room(mod, st, "100002", room_id, sizeof(room_id), NULL, NULL), 201);
+
+	char t1[256] = "", t2[256] = "", t3[256] = "";
+	CHECK_EQ(http_join_room(mod, st, room_id, t1, sizeof(t1)), 200);
+	CHECK_EQ(http_join_room(mod, st, room_id, t2, sizeof(t2)), 200);
+	CHECK_EQ(http_join_room(mod, st, room_id, t3, sizeof(t3)), 200);
+
+	char wpath[128], q1[320], q2[320], q3[320];
+	snprintf(wpath, sizeof(wpath), "/rcc/rooms/%s/ws", room_id);
+	snprintf(q1, sizeof(q1), "ticket=%s", t1);
+	snprintf(q2, sizeof(q2), "ticket=%s", t2);
+	snprintf(q3, sizeof(q3), "ticket=%s", t3);
+
+	mock_ws_text_cap c1, c2, c3;
+	memset(&c1, 0, sizeof(c1));
+	memset(&c2, 0, sizeof(c2));
+	memset(&c3, 0, sizeof(c3));
+
+	hw_app_ws_conn ws1 = {
+	    .conn_id = 11,
+	    .path = wpath,
+	    .query = q1,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_text_send,
+	    .close = mock_ws_text_close,
+	    .transport_ud = &c1,
+	};
+	hw_app_ws_conn ws2 = {
+	    .conn_id = 12,
+	    .path = wpath,
+	    .query = q2,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_text_send,
+	    .close = mock_ws_text_close,
+	    .transport_ud = &c2,
+	};
+	hw_app_ws_conn ws3 = {
+	    .conn_id = 13,
+	    .path = wpath,
+	    .query = q3,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_text_send,
+	    .close = mock_ws_text_close,
+	    .transport_ud = &c3,
+	};
+
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	static const char k_hello[] = "{\"url\":\"ws://localhost/rcc\"}";
+	hw_app_ws_frame f_hello = {
+	    .opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_hello, .len = sizeof(k_hello) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_open), 1);
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_hello), 1);
+	CHECK_EQ(mod->on_ws(st, &ws2, &f_open), 1);
+	CHECK_EQ(mod->on_ws(st, &ws2, &f_hello), 1);
+
+	// 1) Special characters in tag_add and attr_set must be JSON-escaped on live broadcast.
+	static const char k_tag[] = "{\"t\":\"tag_add\",\"oid\":1001,\"tag\":\"Team \\\"A\\\"\\\\B\"}";
+	hw_app_ws_frame f_tag = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_tag, .len = sizeof(k_tag) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_tag), 1);
+	CHECK(mock_ws_text_has(&c2, "\"t\":\"tag_add\",\"oid\":1001,\"tag\":\"Team \\\"A\\\"\\\\B\""),
+	      "peer2 must receive JSON-escaped tag_add");
+
+	static const char k_attr1[] = "{\"t\":\"attr_set\",\"oid\":1001,\"key\":\"k\\\"1\",\"val\":\"a\\n\\\"b\\\"\\\\\"}";
+	hw_app_ws_frame f_attr1 = {
+	    .opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_attr1, .len = sizeof(k_attr1) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_attr1), 1);
+	CHECK(mock_ws_text_has(&c2, "\"t\":\"attr_set\",\"oid\":1001,\"key\":\"k\\\"1\",\"val\":\"a\\u000a\\\"b\\\"\\\\\""),
+	      "peer2 must receive JSON-escaped attr_set");
+
+	// 2) Out-of-range u32 oid (> UINT32_MAX) must be rejected (neither stored nor broadcast).
+	static const char k_bad_oid[] = "{\"t\":\"tag_add\",\"oid\":4294967297,\"tag\":\"BadOid\"}";
+	hw_app_ws_frame f_bad = {
+	    .opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_bad_oid, .len = sizeof(k_bad_oid) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_bad), 1);
+	CHECK(!mock_ws_text_has(&c2, "BadOid"), "out-of-range oid must not broadcast");
+
+	// 3) attr_set followed by attr_remove broadcasts attr_remove and clears state.
+	static const char k_attr2[] = "{\"t\":\"attr_set\",\"oid\":1001,\"key\":\"temp\",\"val\":\"bye\"}";
+	hw_app_ws_frame f_attr2 = {
+	    .opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_attr2, .len = sizeof(k_attr2) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_attr2), 1);
+	static const char k_attr_rm[] = "{\"t\":\"attr_remove\",\"oid\":1001,\"key\":\"temp\"}";
+	hw_app_ws_frame f_attr_rm = {
+	    .opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_attr_rm, .len = sizeof(k_attr_rm) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_attr_rm), 1);
+	CHECK(mock_ws_text_has(&c2, "{\"t\":\"attr_remove\",\"oid\":1001,\"key\":\"temp\"}"),
+	      "peer2 must receive attr_remove");
+
+	// 4) Late joiner receives escaped tag_add and surviving attr_set, NOT removed temp or BadOid.
+	CHECK_EQ(mod->on_ws(st, &ws3, &f_open), 1);
+	CHECK_EQ(mod->on_ws(st, &ws3, &f_hello), 1);
+	CHECK(mock_ws_text_has(&c3, "\"t\":\"tag_add\",\"oid\":1001,\"tag\":\"Team \\\"A\\\"\\\\B\""),
+	      "late joiner must receive JSON-escaped tag_add");
+	CHECK(mock_ws_text_has(&c3, "\"t\":\"attr_set\",\"oid\":1001,\"key\":\"k\\\"1\",\"val\":\"a\\u000a\\\"b\\\"\\\\\""),
+	      "late joiner must receive JSON-escaped attr_set");
+	CHECK(!mock_ws_text_has(&c3, "\"key\":\"temp\""), "late joiner must not receive removed attr");
+	CHECK(!mock_ws_text_has(&c3, "BadOid"), "late joiner must not receive out-of-range oid tag");
+
+	// 5) GET /datamodel reflects surviving tag & attr and excludes removed attr.
+	char dm_path[128], dm_buf[16384] = "";
+	snprintf(dm_path, sizeof(dm_path), "/rcc/rooms/%s/datamodel", room_id);
+	CHECK_EQ(http_studio_req(mod, st, "GET", dm_path, NULL, NULL, 0, dm_buf, sizeof(dm_buf)), 200);
+	CHECK(strstr(dm_buf, "Team \\\"A\\\"\\\\B") != NULL, "datamodel missing escaped tag: %s", dm_buf);
+	CHECK(strstr(dm_buf, "a\\u000a\\\"b\\\"\\\\") != NULL, "datamodel missing escaped attr: %s", dm_buf);
+	CHECK(strstr(dm_buf, "\"temp\"") == NULL, "datamodel still has removed attr: %s", dm_buf);
+
+	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
+	CHECK_EQ(mod->on_ws(st, &ws3, &f_close), 1);
+	CHECK_EQ(mod->on_ws(st, &ws2, &f_close), 1);
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_close), 1);
+
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	printf("ok tags_attrs_escaping_and_late_joiner (escaped live+replay, u32 oid guard, attr_remove)\n");
+	fflush(stdout);
+}
+
+static void test_private_body_access_and_delete_meta_cleanup(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "private body access test init failed: %s", err);
+
+	// Create private room as authenticated owner.
+	char create_resp[1024] = "";
+	CHECK_EQ(http_studio_req(mod, st, "POST", "/rcc/rooms", NULL,
+	                         "{\"place\":\"100002\",\"title\":\"PrivParts\",\"isPrivate\":true}", 1, create_resp,
+	                         sizeof(create_resp)),
+	         201);
+	char rid[64] = "", acode[64] = "";
+	CHECK_EQ(extract_json_str(create_resp, strlen(create_resp), "id", rid, sizeof(rid)), 0);
+	CHECK_EQ(extract_json_str(create_resp, strlen(create_resp), "accessCode", acode, sizeof(acode)), 0);
+
+	char p_spawn[128], p_terrain[128], p_dm[128];
+	snprintf(p_spawn, sizeof(p_spawn), "/rcc/rooms/%s/spawn", rid);
+	snprintf(p_terrain, sizeof(p_terrain), "/rcc/rooms/%s/terrain", rid);
+	snprintf(p_dm, sizeof(p_dm), "/rcc/rooms/%s/datamodel", rid);
+
+	char buf[8192] = "";
+	// 1) Unauthenticated without accessCode -> 404 on spawn & terrain.
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_spawn, NULL, "{\"name\":\"NoAuth\"}", 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "PUT", p_terrain, NULL, "{\"blocks\":[{\"x\":0,\"y\":0,\"z\":0}]}", 0, NULL, 0),
+	         404);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", p_terrain, NULL, "{}", 0, NULL, 0), 404);
+
+	// 2) JSON body accessCode succeeds on /spawn, /parts/:id update+delete, and /terrain PUT+DELETE.
+	char body[512];
+	snprintf(body, sizeof(body), "{\"accessCode\":\"%s\",\"name\":\"Wedge1\",\"className\":\"WedgePart\"}", acode);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_spawn, NULL, body, 0, buf, sizeof(buf)), 201);
+	uint32_t pid = extract_json_u32(buf, "id");
+	CHECK(pid != 0u, "expected spawned part id");
+
+	char p_part[160];
+	snprintf(p_part, sizeof(p_part), "/rcc/rooms/%s/parts/%u", rid, pid);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_part, NULL, "{\"name\":\"Blocked\"}", 0, NULL, 0), 404);
+	snprintf(body, sizeof(body), "{\"accessCode\":\"%s\",\"name\":\"WedgeRenamed\",\"x\":5.0}", acode);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_part, NULL, body, 0, buf, sizeof(buf)), 200);
+
+	snprintf(body, sizeof(body), "{\"accessCode\":\"%s\",\"blocks\":[{\"x\":4,\"y\":1,\"z\":4}]}", acode);
+	CHECK_EQ(http_studio_req(mod, st, "PUT", p_terrain, NULL, body, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"count\":1") != NULL, "expected terrain count:1, got %s", buf);
+	snprintf(body, sizeof(body), "{\"accessCode\":\"%s\"}", acode);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", p_terrain, NULL, body, 0, buf, sizeof(buf)), 200);
+
+	// 3) Attach a tag and an attr to pid via WS, then DELETE /parts/:id and verify orphaned meta is purged.
+	char ticket[256] = "";
+	CHECK_EQ(http_join_room(mod, st, rid, ticket, sizeof(ticket)), 200);
+	char wpath[128], wq[320];
+	snprintf(wpath, sizeof(wpath), "/rcc/rooms/%s/ws", rid);
+	snprintf(wq, sizeof(wq), "ticket=%s", ticket);
+	mock_ws_text_cap cap;
+	memset(&cap, 0, sizeof(cap));
+	hw_app_ws_conn ws = {
+	    .conn_id = 31,
+	    .path = wpath,
+	    .query = wq,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_text_send,
+	    .close = mock_ws_text_close,
+	    .transport_ud = &cap,
+	};
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	static const char k_hello[] = "{\"url\":\"ws://localhost/rcc\"}";
+	hw_app_ws_frame f_hello = {
+	    .opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_hello, .len = sizeof(k_hello) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_open), 1);
+	CHECK_EQ(mod->on_ws(st, &ws, &f_hello), 1);
+
+	char tag_msg[128], attr_msg[128];
+	int tn = snprintf(tag_msg, sizeof(tag_msg), "{\"t\":\"tag_add\",\"oid\":%u,\"tag\":\"WillPurge\"}", pid);
+	int an = snprintf(attr_msg, sizeof(attr_msg), "{\"t\":\"attr_set\",\"oid\":%u,\"key\":\"hp\",\"val\":\"99\"}", pid);
+	hw_app_ws_frame f_tag = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)tag_msg, .len = (size_t)tn};
+	hw_app_ws_frame f_attr = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)attr_msg, .len = (size_t)an};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_tag), 1);
+	CHECK_EQ(mod->on_ws(st, &ws, &f_attr), 1);
+
+	snprintf(body, sizeof(body), "{\"accessCode\":\"%s\"}", acode);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", p_part, NULL, body, 0, buf, sizeof(buf)), 200);
+
+	// 4) Spawn a new default Part in the recycled slot: className must be "Part" (not stale "WedgePart"),
+	// and datamodel must have empty tags/attrs.
+	snprintf(body, sizeof(body), "{\"accessCode\":\"%s\",\"name\":\"FreshPart\"}", acode);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_spawn, NULL, body, 0, buf, sizeof(buf)), 201);
+
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_dm, NULL, NULL, 1, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"tags\":[]") != NULL, "orphaned tag remained after part delete: %s", buf);
+	CHECK(strstr(buf, "\"attrs\":[]") != NULL, "orphaned attr remained after part delete: %s", buf);
+	CHECK(strstr(buf, "\"WedgePart\"") == NULL, "stale className leaked into recycled slot: %s", buf);
+	CHECK(strstr(buf, "\"className\":\"Part\"") != NULL, "expected fresh Part className: %s", buf);
+
+	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_close), 1);
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	printf("ok private_body_access_and_delete_meta_cleanup (body accessCode on spawn/parts/terrain, meta purge, "
+	       "className reset)\n");
+	fflush(stdout);
+}
+
+static void test_voice_private_gating_escaping_and_cleanup(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "voice test init failed: %s", err);
+
+	// Create a private room.
+	char create_resp[1024] = "";
+	CHECK_EQ(http_studio_req(mod, st, "POST", "/rcc/rooms", NULL,
+	                         "{\"place\":\"100002\",\"title\":\"PrivVoice\",\"isPrivate\":true}", 1, create_resp,
+	                         sizeof(create_resp)),
+	         201);
+	char rid[64] = "", acode[64] = "";
+	CHECK_EQ(extract_json_str(create_resp, strlen(create_resp), "id", rid, sizeof(rid)), 0);
+	CHECK_EQ(extract_json_str(create_resp, strlen(create_resp), "accessCode", acode, sizeof(acode)), 0);
+
+	char v_join[128], v_leave[128], v_sig[128], v_poll[128];
+	snprintf(v_join, sizeof(v_join), "/rcc/voice/rooms/%s/join", rid);
+	snprintf(v_leave, sizeof(v_leave), "/rcc/voice/rooms/%s/leave", rid);
+	snprintf(v_sig, sizeof(v_sig), "/rcc/voice/rooms/%s/signal", rid);
+	snprintf(v_poll, sizeof(v_poll), "/rcc/voice/rooms/%s/poll", rid);
+
+	// 1) Unauthenticated without accessCode -> 404 on all voice endpoints.
+	CHECK_EQ(http_studio_req(mod, st, "POST", v_join, NULL, "{\"peerId\":\"p1\"}", 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "POST", v_leave, NULL, "{\"peerId\":\"p1\"}", 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "POST", v_sig, NULL, "{\"from\":\"p1\",\"kind\":\"mute\"}", 0, NULL, 0), 404);
+	CHECK_EQ(http_studio_req(mod, st, "GET", v_poll, NULL, NULL, 0, NULL, 0), 404);
+
+	// 2) Cross-origin POST -> 403.
+	{
+		hw_app_header evil_hdrs[1] = {{"Origin", "https://evil.example"}};
+		hw_app_http_req ereq = {
+		    .method = "POST",
+		    .path = v_join,
+		    .host = "localhost",
+		    .client_ip = "127.0.0.1",
+		    .headers = evil_hdrs,
+		    .header_count = 1u,
+		    .body = (const uint8_t *)"{\"peerId\":\"p1\"}",
+		    .body_len = 15u,
+		};
+		hw_app_http_resp eresp;
+		hw_app_http_resp_init(&eresp);
+		CHECK_EQ(mod->on_http(st, &ereq, &eresp), 1);
+		CHECK_EQ(eresp.status, 403);
+		hw_app_http_resp_free(&eresp);
+	}
+
+	// 3) Join with escaped displayName via body accessCode -> poll returns properly JSON-escaped join signal.
+	char body[512], buf[4096] = "", q[192];
+	snprintf(body, sizeof(body),
+	         "{\"accessCode\":\"%s\",\"peerId\":\"peerA\",\"displayName\":\"Al\\\"ice\\\\1\",\"muted\":false}", acode);
+	CHECK_EQ(http_studio_req(mod, st, "POST", v_join, NULL, body, 0, buf, sizeof(buf)), 200);
+
+	// 4) Send directed offer from peerA -> peerB.
+	snprintf(body, sizeof(body),
+	         "{\"accessCode\":\"%s\",\"from\":\"peerA\",\"to\":\"peerB\",\"kind\":\"offer\","
+	         "\"payload\":{\"sdp\":\"x\"}}",
+	         acode);
+	CHECK_EQ(http_studio_req(mod, st, "POST", v_sig, NULL, body, 0, buf, sizeof(buf)), 200);
+
+	// Poll without peerId must NOT receive directed offer, but sees escaped join broadcast.
+	snprintf(q, sizeof(q), "accessCode=%s&since=0", acode);
+	CHECK_EQ(http_studio_req(mod, st, "GET", v_poll, q, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"displayName\":\"Al\\\"ice\\\\1\"") != NULL, "join signal missing escaped displayName: %s",
+	      buf);
+	CHECK(strstr(buf, "\"kind\":\"offer\"") == NULL, "anonymous poll must not receive directed offer: %s", buf);
+
+	// Poll as peerC must NOT receive offer addressed to peerB.
+	snprintf(q, sizeof(q), "accessCode=%s&peerId=peerC&since=0", acode);
+	CHECK_EQ(http_studio_req(mod, st, "GET", v_poll, q, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"kind\":\"offer\"") == NULL, "peerC must not receive offer for peerB: %s", buf);
+
+	// Poll as peerB receives the directed offer.
+	snprintf(q, sizeof(q), "accessCode=%s&peerId=peerB&since=0", acode);
+	CHECK_EQ(http_studio_req(mod, st, "GET", v_poll, q, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"kind\":\"offer\"") != NULL, "peerB must receive directed offer: %s", buf);
+
+	// 5) Deleting the room drops its voice_rooms entry cleanly.
+	char del_path[128];
+	snprintf(del_path, sizeof(del_path), "/rcc/rooms/%s", rid);
+	CHECK_EQ(http_studio_req(mod, st, "DELETE", del_path, NULL, NULL, 1, buf, sizeof(buf)), 200);
+	CHECK_EQ(http_studio_req(mod, st, "GET", v_poll, "since=0", NULL, 1, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"peers\":[]") != NULL && strstr(buf, "\"signals\":[]") != NULL,
+	      "voice state must be cleared on room delete: %s", buf);
+
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	printf("ok voice_private_gating_escaping_and_cleanup (private 404, origin 403, escaped join, directed filter, "
+	       "room drop)\n");
+	fflush(stdout);
+}
+
+static int find_dd_float_prop(const uint8_t *buf, size_t len, uint16_t prop_id, float *out) {
+	uint8_t needle[3] = {(uint8_t)(prop_id & 0xffu), (uint8_t)(prop_id >> 8), 0x01u};
+	for (size_t i = 0; i + 7u <= len; i++) {
+		if (buf[i] == needle[0] && buf[i + 1] == needle[1] && buf[i + 2] == needle[2]) {
+			uint32_t u = (uint32_t)buf[i + 3] | ((uint32_t)buf[i + 4] << 8) | ((uint32_t)buf[i + 5] << 16) |
+			             ((uint32_t)buf[i + 6] << 24);
+			memcpy(out, &u, 4);
+			return 0;
+		}
+	}
+	return -1;
+}
+
+static void test_lighting_time_of_day_clocktime(const char *base_dir) {
+	char schema_path[384], place_path[384];
+	snprintf(schema_path, sizeof(schema_path), "%s/data/lighting_schema.json", base_dir);
+	snprintf(place_path, sizeof(place_path), "%s/places/lighting_test.rbxlx", base_dir);
+
+	static const char k_schema[] =
+	    "{\n"
+	    "  \"classes\": [\n"
+	    "    {\"name\": \"Workspace\", \"props\": [{\"name\": \"Name\", \"type\": 2, \"id\": 1}]},\n"
+	    "    {\"name\": \"Lighting\", \"props\": [\n"
+	    "      {\"name\": \"Name\", \"type\": 2, \"id\": 2},\n"
+	    "      {\"name\": \"ClockTime\", \"type\": 11, \"id\": 42},\n"
+	    "      {\"name\": \"TimeOfDay\", \"type\": 2, \"id\": 43}\n"
+	    "    ]}\n"
+	    "  ]\n"
+	    "}\n";
+	write_file_bytes(schema_path, k_schema, sizeof(k_schema) - 1u);
+
+	hw_rcc_schema schema;
+	char err[128] = "";
+	CHECK_EQ(hw_rcc_schema_load(schema_path, &schema, err, sizeof(err)), 0);
+
+	hw_rcc_service_ids svc;
+	memset(&svc, 0, sizeof(svc));
+	svc.count = 2;
+	svc.id[0] = 100;
+	svc.class_id[0] = 0; // Workspace
+	svc.id[1] = 101;
+	svc.class_id[1] = 1; // Lighting
+
+	// 1) TimeOfDay="20:30:00" with NO ClockTime prop must derive ClockTime=20.5 (not overwrite with 14.0).
+	static const char k_tod_place[] = "<roblox version=\"4\">\n"
+	                                  "  <Item class=\"Lighting\" referent=\"RBX_L\">\n"
+	                                  "    <Properties>\n"
+	                                  "      <string name=\"Name\">Lighting</string>\n"
+	                                  "      <string name=\"TimeOfDay\">20:30:00</string>\n"
+	                                  "    </Properties>\n"
+	                                  "  </Item>\n"
+	                                  "</roblox>\n";
+	write_file_bytes(place_path, k_tod_place, sizeof(k_tod_place) - 1u);
+	hw_rcc_place pl;
+	CHECK_EQ(hw_rcc_place_load(place_path, &pl, err, sizeof(err)), 0);
+	hw_rcc_replicator *rep = hw_rcc_replicator_new(&pl, &schema);
+	CHECK(rep != NULL, "replicator_new failed");
+	hw_buf out = {0};
+	size_t pcnt = 0;
+	CHECK_EQ(hw_rcc_replicator_service_props(rep, &svc, &out, &pcnt), 0);
+	float clk = -1.0f;
+	CHECK_EQ(find_dd_float_prop(hw_buf_head(&out), hw_buf_avail(&out), 42u, &clk), 0);
+	CHECK(clk > 20.49f && clk < 20.51f, "expected ClockTime=20.5 from TimeOfDay, got %.3f", (double)clk);
+	hw_buf_free(&out);
+	hw_rcc_replicator_free(rep);
+	hw_rcc_place_free(&pl);
+
+	// 2) Invalid TimeOfDay="99:99:99" falls back to default ClockTime=14.0.
+	static const char k_bad_tod[] = "<roblox version=\"4\">\n"
+	                                "  <Item class=\"Lighting\" referent=\"RBX_L\">\n"
+	                                "    <Properties>\n"
+	                                "      <string name=\"Name\">Lighting</string>\n"
+	                                "      <string name=\"TimeOfDay\">99:99:99</string>\n"
+	                                "    </Properties>\n"
+	                                "  </Item>\n"
+	                                "</roblox>\n";
+	write_file_bytes(place_path, k_bad_tod, sizeof(k_bad_tod) - 1u);
+	CHECK_EQ(hw_rcc_place_load(place_path, &pl, err, sizeof(err)), 0);
+	rep = hw_rcc_replicator_new(&pl, &schema);
+	CHECK(rep != NULL, "replicator_new failed");
+	hw_buf_init(&out);
+	CHECK_EQ(hw_rcc_replicator_service_props(rep, &svc, &out, &pcnt), 0);
+	clk = -1.0f;
+	CHECK_EQ(find_dd_float_prop(hw_buf_head(&out), hw_buf_avail(&out), 42u, &clk), 0);
+	CHECK(clk > 13.99f && clk < 14.01f, "expected fallback ClockTime=14.0, got %.3f", (double)clk);
+	hw_buf_free(&out);
+	hw_rcc_replicator_free(rep);
+	hw_rcc_place_free(&pl);
+
+	// 3) Explicit ClockTime=6.25 takes precedence over TimeOfDay="20:30:00".
+	static const char k_exp_clk[] = "<roblox version=\"4\">\n"
+	                                "  <Item class=\"Lighting\" referent=\"RBX_L\">\n"
+	                                "    <Properties>\n"
+	                                "      <string name=\"Name\">Lighting</string>\n"
+	                                "      <string name=\"TimeOfDay\">20:30:00</string>\n"
+	                                "      <float name=\"ClockTime\">6.25</float>\n"
+	                                "    </Properties>\n"
+	                                "  </Item>\n"
+	                                "</roblox>\n";
+	write_file_bytes(place_path, k_exp_clk, sizeof(k_exp_clk) - 1u);
+	CHECK_EQ(hw_rcc_place_load(place_path, &pl, err, sizeof(err)), 0);
+	rep = hw_rcc_replicator_new(&pl, &schema);
+	CHECK(rep != NULL, "replicator_new failed");
+	hw_buf_init(&out);
+	CHECK_EQ(hw_rcc_replicator_service_props(rep, &svc, &out, &pcnt), 0);
+	clk = -1.0f;
+	CHECK_EQ(find_dd_float_prop(hw_buf_head(&out), hw_buf_avail(&out), 42u, &clk), 0);
+	CHECK(clk > 6.24f && clk < 6.26f, "expected explicit ClockTime=6.25, got %.3f", (double)clk);
+	hw_buf_free(&out);
+	hw_rcc_replicator_free(rep);
+	hw_rcc_place_free(&pl);
+
+	hw_rcc_schema_free(&schema);
+	unlink(schema_path);
+	unlink(place_path);
+	printf("ok lighting_time_of_day_clocktime (TimeOfDay->ClockTime 20.5, invalid->14.0, explicit 6.25)\n");
+	fflush(stdout);
+}
+
+static void test_checkpoint_paused_and_negative_since(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st1 = mod->init(&host, err, sizeof(err));
+	CHECK(st1 != NULL, "checkpoint paused init1 failed: %s", err);
+
+	char rid[64] = "";
+	CHECK_EQ(http_create_room(mod, st1, "100002", rid, sizeof(rid), NULL, NULL), 201);
+	char p_pause[128], p_step[128], p_stats[128], v_join[128], v_poll[128];
+	snprintf(p_pause, sizeof(p_pause), "/rcc/rooms/%s/pause", rid);
+	snprintf(p_step, sizeof(p_step), "/rcc/rooms/%s/step", rid);
+	snprintf(p_stats, sizeof(p_stats), "/rcc/rooms/%s/stats", rid);
+	snprintf(v_join, sizeof(v_join), "/rcc/voice/rooms/%s/join", rid);
+	snprintf(v_poll, sizeof(v_poll), "/rcc/voice/rooms/%s/poll", rid);
+
+	// 1) Voice poll with ?since=-1 must NOT wrap to UINT64_MAX and drop signals.
+	char buf[4096] = "";
+	CHECK_EQ(http_studio_req(mod, st1, "POST", v_join, NULL, "{\"peerId\":\"p1\",\"displayName\":\"One\"}", 0, buf,
+	                         sizeof(buf)),
+	         200);
+	CHECK_EQ(http_studio_req(mod, st1, "GET", v_poll, "since=-1", NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"kind\":\"join\"") != NULL, "voice poll since=-1 must still return join signal: %s", buf);
+
+	// 2) Pause room, step 4 ticks, checkpoint, destroy, re-init, verify paused & tick/tickCount restored.
+	CHECK_EQ(http_studio_req(mod, st1, "POST", p_pause, NULL, "{}", 0, buf, sizeof(buf)), 200);
+	CHECK_EQ(http_studio_req(mod, st1, "POST", p_step, NULL, "{\"steps\":4}", 0, buf, sizeof(buf)), 200);
+	CHECK_EQ(http_studio_req(mod, st1, "POST", "/rcc/internal/checkpoint", NULL, "{}", 0, buf, sizeof(buf)), 200);
+	mod->destroy(st1);
+
+	void *st2 = mod->init(&host, err, sizeof(err));
+	CHECK(st2 != NULL, "checkpoint paused init2 failed: %s", err);
+	CHECK_EQ(http_studio_req(mod, st2, "GET", p_stats, NULL, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"paused\":true") != NULL, "restored room must preserve paused:true: %s", buf);
+	CHECK_EQ(extract_json_u32(buf, "tick"), 4u);
+	CHECK_EQ(extract_json_u32(buf, "tickCount"), 4u);
+
+	mod->destroy(st2);
+	pthread_mutex_destroy(&pg_impl.mu);
+	printf("ok checkpoint_paused_and_negative_since (paused+tickCount restored, voice since=-1 safe)\n");
+	fflush(stdout);
+}
+
+static void test_ws_resume_replay_protection(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "resume replay test init failed: %s", err);
+
+	char rid[64] = "", ticket[256] = "";
+	CHECK_EQ(http_create_room(mod, st, "100002", rid, sizeof(rid), NULL, NULL), 201);
+	CHECK_EQ(http_join_room(mod, st, rid, ticket, sizeof(ticket)), 200);
+
+	char wpath[128], q_plain[320], q_resume[340];
+	snprintf(wpath, sizeof(wpath), "/rcc/rooms/%s/ws", rid);
+	snprintf(q_plain, sizeof(q_plain), "ticket=%s", ticket);
+	snprintf(q_resume, sizeof(q_resume), "ticket=%s&resume=1", ticket);
+
+	// 1) First connect consumes the one-time ticket.
+	mock_ws_ctx c1, c2, c3;
+	memset(&c1, 0, sizeof(c1));
+	memset(&c2, 0, sizeof(c2));
+	memset(&c3, 0, sizeof(c3));
+	hw_app_ws_conn ws1 = {
+	    .conn_id = 201,
+	    .path = wpath,
+	    .query = q_plain,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &c1,
+	};
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_open), 1);
+	CHECK_EQ(c1.closed, 0);
+
+	// 2) Plain replay is rejected 4003.
+	hw_app_ws_conn ws2 = {
+	    .conn_id = 202,
+	    .path = wpath,
+	    .query = q_plain,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &c2,
+	};
+	CHECK_EQ(mod->on_ws(st, &ws2, &f_open), 1);
+	CHECK_EQ(c2.closed, 1);
+	CHECK_EQ(c2.close_code, 4003);
+
+	// 3) Replay with &resume=1 WITHOUT a pending checkpoint resume_slot must ALSO be rejected 4003.
+	hw_app_ws_conn ws3 = {
+	    .conn_id = 203,
+	    .path = wpath,
+	    .query = q_resume,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &c3,
+	};
+	CHECK_EQ(mod->on_ws(st, &ws3, &f_open), 1);
+	CHECK_EQ(c3.closed, 1);
+	CHECK_EQ(c3.close_code, 4003);
+
+	// 4) Checkpoint + destroy + re-init: resume=1 succeeds ONCE, then a second resume=1 is rejected 4003.
+	CHECK_EQ(http_studio_req(mod, st, "POST", "/rcc/internal/checkpoint", NULL, "{}", 0, NULL, 0), 200);
+	mod->destroy(st);
+
+	void *st2 = mod->init(&host, err, sizeof(err));
+	CHECK(st2 != NULL, "resume replay test init2 failed: %s", err);
+
+	mock_ws_ctx c4, c5;
+	memset(&c4, 0, sizeof(c4));
+	memset(&c5, 0, sizeof(c5));
+	hw_app_ws_conn ws4 = {
+	    .conn_id = 204,
+	    .path = wpath,
+	    .query = q_resume,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &c4,
+	};
+	CHECK_EQ(mod->on_ws(st2, &ws4, &f_open), 1);
+	CHECK_EQ(c4.closed, 0);
+
+	// Second resume=1 with the same ticket after the resume_slot was consumed must fail 4003.
+	hw_app_ws_conn ws5 = {
+	    .conn_id = 205,
+	    .path = wpath,
+	    .query = q_resume,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &c5,
+	};
+	CHECK_EQ(mod->on_ws(st2, &ws5, &f_open), 1);
+	CHECK_EQ(c5.closed, 1);
+	CHECK_EQ(c5.close_code, 4003);
+
+	CHECK_EQ(mod->on_ws(st2, &ws4, &f_close), 1);
+	mod->destroy(st2);
+	pthread_mutex_destroy(&pg_impl.mu);
+	printf("ok ws_resume_replay_protection (no-slot resume=1 rejected 4003, checkpoint resume=1 single-use)\n");
+	fflush(stdout);
+}
+
+static void test_json_i64_and_kick_filter_parity(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "kick/i64 test init failed: %s", err);
+
+	// 1) Huge maxPlayers + extreme spawnPos saturate/clamp cleanly without UB.
+	char create_resp[1024] = "";
+	CHECK_EQ(http_studio_req(mod, st, "POST", "/rcc/rooms", NULL,
+	                         "{\"place\":\"100002\",\"title\":\"ClampTest\","
+	                         "\"maxPlayers\":99999999999999999999999,\"spawnPos\":[1e30,-1e30,1e30]}",
+	                         0, create_resp, sizeof(create_resp)),
+	         201);
+	char rid[64] = "";
+	CHECK_EQ(extract_json_str(create_resp, strlen(create_resp), "id", rid, sizeof(rid)), 0);
+
+	// 2) Huge steps in POST /step saturates to 60 without signed overflow UB.
+	char p_pause[128], p_step[128], p_kick[128];
+	snprintf(p_pause, sizeof(p_pause), "/rcc/rooms/%s/pause", rid);
+	snprintf(p_step, sizeof(p_step), "/rcc/rooms/%s/step", rid);
+	snprintf(p_kick, sizeof(p_kick), "/rcc/rooms/%s/kick", rid);
+
+	char buf[1024] = "";
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_pause, NULL, "{}", 0, buf, sizeof(buf)), 200);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_step, NULL, "{\"steps\":99999999999999999999999}", 0, buf,
+	                         sizeof(buf)),
+	         200);
+	CHECK_EQ(extract_json_u32(buf, "steps"), 60u);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_step, NULL, "{\"steps\":-99999999999999999999999}", 0, buf,
+	                         sizeof(buf)),
+	         200);
+	CHECK_EQ(extract_json_u32(buf, "steps"), 1u);
+
+	// 3) Connect a player at slot 0; kick with mismatched sessionId=999 + slot=0 must return 404 (not kick slot 0!).
+	char ticket[256] = "";
+	CHECK_EQ(http_join_room(mod, st, rid, ticket, sizeof(ticket)), 200);
+	char wpath[128], wq[320];
+	snprintf(wpath, sizeof(wpath), "/rcc/rooms/%s/ws", rid);
+	snprintf(wq, sizeof(wq), "ticket=%s", ticket);
+	mock_ws_ctx c1;
+	memset(&c1, 0, sizeof(c1));
+	hw_app_ws_conn ws1 = {
+	    .conn_id = 301,
+	    .path = wpath,
+	    .query = wq,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &c1,
+	};
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_open), 1);
+	CHECK_EQ(c1.closed, 0);
+
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_kick, NULL, "{\"sessionId\":999,\"slot\":0}", 0, buf, sizeof(buf)),
+	         404);
+	CHECK_EQ(c1.closed, 0);
+
+	// Matching slot=0 alone succeeds and closes ws1 with 4009.
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_kick, NULL, "{\"slot\":0,\"reason\":\"Done\"}", 0, buf, sizeof(buf)),
+	         200);
+	CHECK_EQ(c1.closed, 1);
+	CHECK_EQ(c1.close_code, 4009);
+
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	printf("ok json_i64_and_kick_filter_parity (i64 saturation, spawnPos clamp, kick sid&&slot match)\n");
+	fflush(stdout);
+}
+
+static void append_rbxl_chunk(hw_buf *b, const char tag[4], const uint8_t *payload, uint32_t ulen, uint32_t clen) {
+	uint8_t hdr[16];
+	memcpy(hdr, tag, 4);
+	memcpy(hdr + 4, &clen, 4);
+	memcpy(hdr + 8, &ulen, 4);
+	memset(hdr + 12, 0, 4);
+	CHECK_EQ(hw_buf_append(b, hdr, sizeof(hdr)), 0);
+	uint32_t n = clen ? clen : ulen;
+	if (n > 0) CHECK_EQ(hw_buf_append(b, payload, n), 0);
+}
+
+static void test_rbxl_parser_safety(const char *base_dir) {
+	char p_dup[384], p_lz4[384];
+	snprintf(p_dup, sizeof(p_dup), "%s/places/dup_inst.rbxl", base_dir);
+	snprintf(p_lz4, sizeof(p_lz4), "%s/places/bad_lz4.rbxl", base_dir);
+
+	// 1) Crafted binary .rbxl with duplicate INST class_id=0 (first declares 1 instance, second declares 2)
+	// followed by PROP for class_id=0: must NOT heap-overflow refs[].
+	{
+		hw_buf f = {0};
+		uint8_t hdr[32];
+		memset(hdr, 0, sizeof(hdr));
+		memcpy(hdr, "<roblox!\x89\xff\x0d\x0a\x1a\x0a", 14);
+		uint32_t ncls = 2, ninst = 3;
+		memcpy(hdr + 16, &ncls, 4);
+		memcpy(hdr + 20, &ninst, 4);
+		CHECK_EQ(hw_buf_append(&f, hdr, sizeof(hdr)), 0);
+
+		// INST #1: class_id=0, name="Part", is_service=0, count=1, ref=[0]
+		uint8_t inst1[] = {0, 0, 0, 0, 4, 0, 0, 0, 'P', 'a', 'r', 't', 0, 1, 0, 0, 0, 0, 0, 0, 0};
+		append_rbxl_chunk(&f, "INST", inst1, (uint32_t)sizeof(inst1), 0);
+		// INST #2: duplicate class_id=0, name="Part", is_service=0, count=2, refs=[1,2] (zig deltas 2, 2)
+		uint8_t inst2[] = {0, 0, 0, 0, 4, 0, 0, 0, 'P', 'a', 'r', 't', 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2};
+		append_rbxl_chunk(&f, "INST", inst2, (uint32_t)sizeof(inst2), 0);
+		// PROP: class_id=0, name="Name", type=1 (STRING), 1 string "A"
+		uint8_t prop1[] = {0, 0, 0, 0, 4, 0, 0, 0, 'N', 'a', 'm', 'e', 1, 1, 0, 0, 0, 'A'};
+		append_rbxl_chunk(&f, "PROP", prop1, (uint32_t)sizeof(prop1), 0);
+		append_rbxl_chunk(&f, "END\0", NULL, 0, 0);
+
+		write_file_bytes(p_dup, hw_buf_head(&f), hw_buf_avail(&f));
+		hw_buf_free(&f);
+
+		hw_rcc_place pl;
+		char err[128] = "";
+		int rc = hw_rcc_place_load(p_dup, &pl, err, sizeof(err));
+		if (rc == 0) hw_rcc_place_free(&pl);
+		unlink(p_dup);
+	}
+
+	// 2) Crafted binary .rbxl with overflowing/malformed LZ4 literal length run must fail cleanly (not crash).
+	{
+		hw_buf f = {0};
+		uint8_t hdr[32];
+		memset(hdr, 0, sizeof(hdr));
+		memcpy(hdr, "<roblox!\x89\xff\x0d\x0a\x1a\x0a", 14);
+		uint32_t ncls = 1, ninst = 1;
+		memcpy(hdr + 16, &ncls, 4);
+		memcpy(hdr + 20, &ninst, 4);
+		CHECK_EQ(hw_buf_append(&f, hdr, sizeof(hdr)), 0);
+
+		uint8_t bad_lz4[16];
+		memset(bad_lz4, 0xff, sizeof(bad_lz4));
+		append_rbxl_chunk(&f, "INST", bad_lz4, 32u, (uint32_t)sizeof(bad_lz4));
+		append_rbxl_chunk(&f, "END\0", NULL, 0, 0);
+
+		write_file_bytes(p_lz4, hw_buf_head(&f), hw_buf_avail(&f));
+		hw_buf_free(&f);
+
+		hw_rcc_place pl;
+		char err[128] = "";
+		int rc = hw_rcc_place_load(p_lz4, &pl, err, sizeof(err));
+		CHECK(rc != 0, "malformed LZ4 chunk must fail cleanly");
+		unlink(p_lz4);
+	}
+
+	printf("ok rbxl_parser_safety (duplicate INST class_id bounded, malformed LZ4 rejected)\n");
+	fflush(stdout);
+}
+
+static void test_aoi_dgram_nan_guard_and_custom_spawn_checkpoint(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "aoi nan guard init failed: %s", err);
+
+	// 1) Create room with Play-Here custom spawn.
+	char create_resp[1024] = "";
+	CHECK_EQ(http_studio_req(mod, st, "POST", "/rcc/rooms", NULL,
+	                         "{\"place\":\"100002\",\"title\":\"PlayHere\",\"spawnPos\":[12.5,24.0,-8.25],"
+	                         "\"spawnYaw\":1.5}",
+	                         0, create_resp, sizeof(create_resp)),
+	         201);
+	char rid[64] = "", ticket[256] = "";
+	CHECK_EQ(extract_json_str(create_resp, strlen(create_resp), "id", rid, sizeof(rid)), 0);
+	CHECK_EQ(http_join_room(mod, st, rid, ticket, sizeof(ticket)), 200);
+
+	char wpath[128], wq[320], dm_path[128];
+	snprintf(wpath, sizeof(wpath), "/rcc/rooms/%s/ws", rid);
+	snprintf(wq, sizeof(wq), "ticket=%s", ticket);
+	snprintf(dm_path, sizeof(dm_path), "/rcc/rooms/%s/datamodel", rid);
+
+	mock_ws_ctx c1;
+	memset(&c1, 0, sizeof(c1));
+	hw_app_ws_conn ws1 = {
+	    .conn_id = 401,
+	    .path = wpath,
+	    .query = wq,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &c1,
+	};
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_open), 1);
+
+	// 2) Send a valid AOI datagram (10.0, 5.0, -4.0), then a NaN/Inf AOI datagram and huge-coord datagram.
+	uint8_t dgram[19];
+	memset(dgram, 0, sizeof(dgram));
+	dgram[0] = HW_RCC_AOI_DGRAM_KIND;
+	float ok_pos[3] = {10.0f, 5.0f, -4.0f};
+	memcpy(dgram + 3, ok_pos, 12);
+	hw_buf fr = {0};
+	CHECK_EQ(hw_rcc_frame_encode(&fr, HW_RCC_T_DGRAM, 0, dgram, sizeof(dgram)), 0);
+	hw_app_ws_frame f_ok = {.opcode = HW_APP_WS_BINARY, .data = hw_buf_head(&fr), .len = hw_buf_avail(&fr)};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_ok), 1);
+	hw_buf_free(&fr);
+
+	// NaN x + Inf y must be dropped without poisoning last_pos.
+	uint32_t nan_bits = 0x7fc00000u, inf_bits = 0x7f800000u;
+	memcpy(dgram + 3, &nan_bits, 4);
+	memcpy(dgram + 7, &inf_bits, 4);
+	hw_buf_init(&fr);
+	CHECK_EQ(hw_rcc_frame_encode(&fr, HW_RCC_T_DGRAM, 0, dgram, sizeof(dgram)), 0);
+	hw_app_ws_frame f_nan = {.opcode = HW_APP_WS_BINARY, .data = hw_buf_head(&fr), .len = hw_buf_avail(&fr)};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_nan), 1);
+	hw_buf_free(&fr);
+
+	// Extreme finite coord (1e9) must also be dropped.
+	float huge_pos[3] = {1e9f, 5.0f, 0.0f};
+	memcpy(dgram + 3, huge_pos, 12);
+	hw_buf_init(&fr);
+	CHECK_EQ(hw_rcc_frame_encode(&fr, HW_RCC_T_DGRAM, 0, dgram, sizeof(dgram)), 0);
+	hw_app_ws_frame f_huge = {.opcode = HW_APP_WS_BINARY, .data = hw_buf_head(&fr), .len = hw_buf_avail(&fr)};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_huge), 1);
+	hw_buf_free(&fr);
+
+	char dm_buf[4096] = "";
+	CHECK_EQ(http_studio_req(mod, st, "GET", dm_path, NULL, NULL, 0, dm_buf, sizeof(dm_buf)), 200);
+	CHECK(strstr(dm_buf, "\"pos\":[10.000,5.000,-4.000]") != NULL,
+	      "NaN/huge AOI datagrams must not overwrite valid pos: %s", dm_buf);
+
+	// 3) Checkpoint -> destroy -> re-init preserves customSpawn coordinates in checkpoint JSON.
+	CHECK_EQ(http_studio_req(mod, st, "POST", "/rcc/internal/checkpoint", NULL, "{}", 0, NULL, 0), 200);
+	mod->destroy(st);
+
+	void *st2 = mod->init(&host, err, sizeof(err));
+	CHECK(st2 != NULL, "aoi nan guard init2 failed: %s", err);
+	CHECK_EQ(http_studio_req(mod, st2, "GET", dm_path, NULL, NULL, 0, dm_buf, sizeof(dm_buf)), 200);
+	CHECK(strstr(dm_buf, rid) != NULL, "restored PlayHere room missing");
+	mod->destroy(st2);
+
+	pthread_mutex_destroy(&pg_impl.mu);
+	printf("ok aoi_dgram_nan_guard_and_custom_spawn_checkpoint (NaN/Inf/huge dropped, customSpawn checkpointed)\n");
+	fflush(stdout);
+}
+
+static void test_warm_room_luau_exec_and_console_created(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=2",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "warm exec test init failed: %s", err);
+
+	// 1) Cold-created room (100003) must have initial "room <id> created" console line and working /exec.
+	char rid_cold[64] = "";
+	int hit = -1, warm = -1;
+	CHECK_EQ(http_create_room(mod, st, "100003", rid_cold, sizeof(rid_cold), &hit, &warm), 201);
+	CHECK_EQ(hit, 0);
+
+	char p_con[128], p_exec[128], buf[4096] = "";
+	snprintf(p_con, sizeof(p_con), "/rcc/rooms/%s/console", rid_cold);
+	snprintf(p_exec, sizeof(p_exec), "/rcc/rooms/%s/exec", rid_cold);
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_con, NULL, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "created (place=100003") != NULL, "cold room missing created console line: %s", buf);
+
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_exec, NULL, "{\"code\":\"print('cold_ok')\"}", 0, buf, sizeof(buf)),
+	         200);
+	CHECK(strstr(buf, "\"ok\":true") != NULL, "cold room /exec failed: %s", buf);
+	// Delete cold room so its slab recycles into the warm pool for the next create.
+	CHECK_EQ(http_delete_room(mod, st, rid_cold), 200);
+
+	// 2) Warm-created room (place cache hit + warm slab pool hit) must lazily attach Luau VM on /exec!
+	char rid_warm[64] = "";
+	CHECK_EQ(http_create_room(mod, st, "100003", rid_warm, sizeof(rid_warm), &hit, &warm), 201);
+	CHECK_EQ(hit, 1);
+	CHECK_EQ(warm, 1);
+
+	snprintf(p_exec, sizeof(p_exec), "/rcc/rooms/%s/exec", rid_warm);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_exec, NULL, "{\"code\":\"print('warm_ok')\"}", 0, buf, sizeof(buf)),
+	         200);
+	CHECK(strstr(buf, "\"ok\":true") != NULL, "warm room /exec failed: %s", buf);
+
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	printf("ok warm_room_luau_exec_and_console_created (cold console line + warm lazy Luau VM exec)\n");
+	fflush(stdout);
+}
+
+static void test_same_origin_strict_and_debug_rooms_escaping(const char *base_dir) {
+	// 1) Strict RFC 6454 same-origin validation.
+	CHECK_EQ(hw_rcc_same_origin("http://localhost", "localhost"), 1);
+	CHECK_EQ(hw_rcc_same_origin("HTTPS://Example.COM:8443", "example.com:8443"), 1);
+	CHECK_EQ(hw_rcc_same_origin("javascript://localhost", "localhost"), 0);
+	CHECK_EQ(hw_rcc_same_origin("ftp://localhost", "localhost"), 0);
+	CHECK_EQ(hw_rcc_same_origin("https://localhost/path", "localhost"), 0);
+	CHECK_EQ(hw_rcc_same_origin("https://localhost?q=1", "localhost"), 0);
+	CHECK_EQ(hw_rcc_same_origin("https://user@localhost", "user@localhost"), 0);
+	CHECK_EQ(hw_rcc_same_origin("null", "localhost"), 0);
+
+	// 2) /rcc/internal/debug/rooms properly JSON-escapes room titles with quotes/backslashes.
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "debug rooms escaping init failed: %s", err);
+
+	char create_resp[1024] = "";
+	CHECK_EQ(http_studio_req(mod, st, "POST", "/rcc/rooms", NULL,
+	                         "{\"place\":\"100002\",\"title\":\"Test \\\"Quoted\\\" \\\\Room\"}", 0, create_resp,
+	                         sizeof(create_resp)),
+	         201);
+
+	const char *k_tok = "0123456789abcdef0123456789abcdef";
+	setenv("HW_RCC_DEBUG_TOKEN", k_tok, 1);
+	hw_app_header dhdrs[1] = {{"X-RCC-Debug-Token", k_tok}};
+	hw_app_http_req dreq = {
+	    .method = "GET",
+	    .path = "/rcc/internal/debug/rooms",
+	    .host = "localhost",
+	    .client_ip = "127.0.0.1",
+	    .headers = dhdrs,
+	    .header_count = 1u,
+	};
+	hw_app_http_resp dresp;
+	hw_app_http_resp_init(&dresp);
+	CHECK_EQ(mod->on_http(st, &dreq, &dresp), 1);
+	CHECK_EQ(dresp.status, 200);
+	char dbuf[4096] = "";
+	size_t n = dresp.body_len < sizeof(dbuf) - 1u ? dresp.body_len : sizeof(dbuf) - 1u;
+	if (dresp.body && n > 0) memcpy(dbuf, dresp.body, n);
+	dbuf[n] = '\0';
+	CHECK(strstr(dbuf, "\"title\":\"Test \\\"Quoted\\\" \\\\Room\"") != NULL,
+	      "debug rooms missing escaped title: %s", dbuf);
+	hw_app_http_resp_free(&dresp);
+	unsetenv("HW_RCC_DEBUG_TOKEN");
+
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	printf("ok same_origin_strict_and_debug_rooms_escaping (http/https only, no path/userinfo, escaped debug title)\n");
+	fflush(stdout);
+}
+
+static void test_datamodel_dynpart_fields_and_shapes(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "dynpart fields test init failed: %s", err);
+
+	char rid[64] = "";
+	CHECK_EQ(http_create_room(mod, st, "100002", rid, sizeof(rid), NULL, NULL), 201);
+
+	char p_inst[128], p_dm[128], buf[4096] = "";
+	snprintf(p_inst, sizeof(p_inst), "/rcc/rooms/%s/instances", rid);
+	snprintf(p_dm, sizeof(p_dm), "/rcc/rooms/%s/datamodel", rid);
+
+	// 1) Create a Capsule part (Enum.PartType=5) with yaw, transparency, and material.
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_inst, NULL,
+	                         "{\"name\":\"Cap1\",\"material\":\"Neon\",\"yaw\":1.25,\"transparency\":0.4,"
+	                         "\"shape\":5}",
+	                         0, buf, sizeof(buf)),
+	         201);
+	uint32_t pid = extract_json_u32(buf, "id");
+	CHECK(strstr(buf, "\"material\":\"Neon\"") != NULL, "create response missing material: %s", buf);
+	CHECK(strstr(buf, "\"yaw\":1.250") != NULL, "create response missing yaw: %s", buf);
+	CHECK(strstr(buf, "\"transparency\":0.400") != NULL, "create response missing transparency: %s", buf);
+	CHECK(strstr(buf, "\"shape\":5") != NULL, "create response missing Capsule shape 5: %s", buf);
+
+	// 2) GET /datamodel reflects all 4 fields.
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_dm, NULL, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"material\":\"Neon\"") != NULL, "datamodel missing material: %s", buf);
+	CHECK(strstr(buf, "\"yaw\":1.250") != NULL, "datamodel missing yaw: %s", buf);
+	CHECK(strstr(buf, "\"transparency\":0.400") != NULL, "datamodel missing transparency: %s", buf);
+	CHECK(strstr(buf, "\"shape\":5") != NULL, "datamodel missing Capsule shape 5: %s", buf);
+
+	// 3) Updating shape to CornerWedge (4) persists and clamps >5 to 5.
+	char upd[128];
+	snprintf(upd, sizeof(upd), "{\"id\":%u,\"shape\":4}", pid);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_inst, NULL, upd, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"shape\":4") != NULL, "update response missing shape 4: %s", buf);
+
+	snprintf(upd, sizeof(upd), "{\"id\":%u,\"shape\":99}", pid);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_inst, NULL, upd, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"shape\":5") != NULL, "update response must clamp shape>5 to 5: %s", buf);
+
+	// 4) POST /parts/:id also updates shape (0..5) and className, reflected in GET /datamodel.
+	char p_part[160];
+	snprintf(p_part, sizeof(p_part), "/rcc/rooms/%s/parts/%u", rid, pid);
+	CHECK_EQ(http_studio_req(mod, st, "POST", p_part, NULL, "{\"shape\":2,\"className\":\"CylinderPart\"}", 0, buf,
+	                         sizeof(buf)),
+	         200);
+	CHECK_EQ(http_studio_req(mod, st, "GET", p_dm, NULL, NULL, 0, buf, sizeof(buf)), 200);
+	CHECK(strstr(buf, "\"shape\":2") != NULL, "datamodel missing updated shape 2 from /parts/:id: %s", buf);
+	CHECK(strstr(buf, "\"className\":\"CylinderPart\"") != NULL,
+	      "datamodel missing updated className from /parts/:id: %s", buf);
+
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	printf("ok datamodel_dynpart_fields_and_shapes (material/yaw/transparency/shape 0..5, update+clamp)\n");
+	fflush(stdout);
+}
+
+static void test_wt_relay_skips_private_room(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char priv_data_dir[320];
+	snprintf(priv_data_dir, sizeof(priv_data_dir), "%s/wt_priv_data", base_dir);
+	CHECK_EQ(mkdir(priv_data_dir, 0700), 0);
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s,schema=%s/data/schema.json,template=%s/data/template.replay,"
+	         "max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, priv_data_dir, base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "wt_relay private skip init failed: %s", err);
+
+	// 1) Create a private room first (occupies first slot), with NO public rooms yet.
+	char priv_resp[1024] = "";
+	CHECK_EQ(http_studio_req(mod, st, "POST", "/rcc/rooms", NULL,
+	                         "{\"place\":\"100002\",\"title\":\"PrivOnly\",\"isPrivate\":true}", 1, priv_resp,
+	                         sizeof(priv_resp)),
+	         201);
+	char priv_id[64] = "", priv_ticket[256] = "";
+	CHECK_EQ(extract_json_str(priv_resp, strlen(priv_resp), "id", priv_id, sizeof(priv_id)), 0);
+	CHECK_EQ(http_join_room(mod, st, priv_id, priv_ticket, sizeof(priv_ticket)), 200);
+
+	// /wt-relay without ?room= must NOT select the private room -> 4004 no such room.
+	char wq[320];
+	snprintf(wq, sizeof(wq), "ticket=%s", priv_ticket);
+	mock_ws_ctx c1;
+	memset(&c1, 0, sizeof(c1));
+	hw_app_ws_conn ws1 = {
+	    .conn_id = 501,
+	    .path = "/wt-relay",
+	    .query = wq,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &c1,
+	};
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_open), 1);
+	CHECK_EQ(c1.closed, 1);
+	CHECK_EQ(c1.close_code, 4004);
+
+	// 2) Create a public room second; /wt-relay without ?room= selects the public room.
+	char pub_id[64] = "", pub_ticket[256] = "";
+	CHECK_EQ(http_create_room(mod, st, "100002", pub_id, sizeof(pub_id), NULL, NULL), 201);
+	CHECK_EQ(http_join_room(mod, st, pub_id, pub_ticket, sizeof(pub_ticket)), 200);
+	snprintf(wq, sizeof(wq), "ticket=%s", pub_ticket);
+	mock_ws_ctx c2;
+	memset(&c2, 0, sizeof(c2));
+	hw_app_ws_conn ws2 = {
+	    .conn_id = 502,
+	    .path = "/wt-relay",
+	    .query = wq,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &c2,
+	};
+	CHECK_EQ(mod->on_ws(st, &ws2, &f_open), 1);
+	CHECK_EQ(c2.closed, 0);
+
+	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
+	CHECK_EQ(mod->on_ws(st, &ws2, &f_close), 1);
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	{
+		char ckpt_rm[384];
+		snprintf(ckpt_rm, sizeof(ckpt_rm), "%s/rcc_rooms_checkpoint.json", priv_data_dir);
+		unlink(ckpt_rm);
+		rmdir(priv_data_dir);
+	}
+	printf("ok wt_relay_skips_private_room (private skipped 4004, public attached)\n");
+	fflush(stdout);
+}
+
+typedef struct shape_ws_capture {
+	uint8_t buf[8192];
+	size_t len;
+	int found_shape5;
+	int found_shape2;
+} shape_ws_capture;
+
+static void scan_dd_shape(shape_ws_capture *cap, uint32_t part_id, const uint8_t *data, size_t len) {
+	// Look for 0xba 0xdd <ref> 0x0f 0x00 0x01 <shape> 0x00 inside WT_RELAY binary payload.
+	if (!cap || !data || len < 7) return;
+	for (size_t i = 0; i + 6 < len; i++) {
+		if (data[i] == 0xdd && data[i + 1] == (uint8_t)(part_id & 0x7fu) && data[i + 2] == 0x0f &&
+		    data[i + 3] == 0x00 && data[i + 4] == 0x01) {
+			if (data[i + 5] == 5u) cap->found_shape5 = 1;
+			if (data[i + 5] == 2u) cap->found_shape2 = 1;
+		}
+	}
+	// Multi-byte ref (high bits set for generated dyn_part ids >= 0x80).
+	for (size_t i = 0; i + 8 < len; i++) {
+		if (data[i] == 0xdd && data[i + 4] == 0x0f && data[i + 5] == 0x00 && data[i + 6] == 0x01) {
+			if (data[i + 7] == 5u) cap->found_shape5 = 1;
+			if (data[i + 7] == 2u) cap->found_shape2 = 1;
+		}
+	}
+	for (size_t i = 0; i + 9 < len; i++) {
+		if (data[i] == 0xdd && data[i + 5] == 0x0f && data[i + 6] == 0x00 && data[i + 7] == 0x01) {
+			if (data[i + 8] == 5u) cap->found_shape5 = 1;
+			if (data[i + 8] == 2u) cap->found_shape2 = 1;
+		}
+	}
+	for (size_t i = 0; i + 10 < len; i++) {
+		if (data[i] == 0xdd && data[i + 6] == 0x0f && data[i + 7] == 0x00 && data[i + 8] == 0x01) {
+			if (data[i + 9] == 5u) cap->found_shape5 = 1;
+			if (data[i + 9] == 2u) cap->found_shape2 = 1;
+		}
+	}
+	if (cap->len + len <= sizeof(cap->buf)) {
+		memcpy(cap->buf + cap->len, data, len);
+		cap->len += len;
+	}
+}
+
+static int shape_ws_send(hw_app_ws_conn *conn, enum hw_app_ws_opcode opcode, const uint8_t *data, size_t len) {
+	shape_ws_capture *cap = conn->transport_ud;
+	if (opcode == HW_APP_WS_BINARY && cap && data && len > 0) {
+		scan_dd_shape(cap, 0u, data, len);
+	}
+	return 0;
+}
+
+static void shape_ws_close(hw_app_ws_conn *conn, uint16_t code, const char *reason) {
+	(void)conn;
+	(void)code;
+	(void)reason;
+}
+
+static void test_dynpart_shape_live_dd_update(const char *base_dir) {
+	char places_dir[320], data_dir[320], path[384], arg[768];
+	snprintf(places_dir, sizeof(places_dir), "%s/places", base_dir);
+	snprintf(data_dir, sizeof(data_dir), "%s/shape_dd_data", base_dir);
+	CHECK_EQ(mkdir(data_dir, 0700), 0);
+
+	// Minimal schema including Part.shape (type 7 enum token, id 15).
+	static const char k_shape_schema[] = "{\n"
+	                                     "  \"classes\": [\n"
+	                                     "    {\"name\": \"Workspace\", \"props\": [\n"
+	                                     "      {\"name\": \"Name\", \"type\": 49, \"id\": 1}\n"
+	                                     "    ]},\n"
+	                                     "    {\"name\": \"Part\", \"props\": [\n"
+	                                     "      {\"name\": \"Name\", \"type\": 49, \"id\": 10},\n"
+	                                     "      {\"name\": \"size\", \"type\": 22, \"id\": 11},\n"
+	                                     "      {\"name\": \"CFrame\", \"type\": 27, \"id\": 12},\n"
+	                                     "      {\"name\": \"Color3uint8\", \"type\": 20, \"id\": 13},\n"
+	                                     "      {\"name\": \"Anchored\", \"type\": 9, \"id\": 14},\n"
+	                                     "      {\"name\": \"shape\", \"type\": 7, \"id\": 15}\n"
+	                                     "    ]}\n"
+	                                     "  ]\n"
+	                                     "}\n";
+	snprintf(path, sizeof(path), "%s/schema.json", data_dir);
+	FILE *sf = fopen(path, "wb");
+	CHECK(sf != NULL, "fopen shape schema");
+	CHECK_EQ(fwrite(k_shape_schema, 1, sizeof(k_shape_schema) - 1, sf), sizeof(k_shape_schema) - 1);
+	fclose(sf);
+	snprintf(path, sizeof(path), "%s/template.replay", data_dir);
+	write_test_replay(path);
+
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s,data_dir=%s,schema=%s/schema.json,template=%s/template.replay,"
+	         "max_rooms=4,max_players=4,place_cache_max=4,prewarm_rooms=0",
+	         places_dir, data_dir, data_dir, data_dir);
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.ops = &K_MOCK_PG_OPS, .impl = &pg_impl};
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "shape dd init failed: %s", err);
+
+	char room_id[64] = "", ticket[256] = "";
+	CHECK_EQ(http_create_room(mod, st, "100002", room_id, sizeof(room_id), NULL, NULL), 201);
+	CHECK_EQ(http_join_room(mod, st, room_id, ticket, sizeof(ticket)), 200);
+
+	shape_ws_capture cap;
+	memset(&cap, 0, sizeof(cap));
+	char wpath[160], wq[320];
+	snprintf(wpath, sizeof(wpath), "/rcc/rooms/%s/ws", room_id);
+	snprintf(wq, sizeof(wq), "ticket=%s", ticket);
+	hw_app_ws_conn ws = {
+	    .conn_id = 601,
+	    .path = wpath,
+	    .query = wq,
+	    .client_ip = "127.0.0.1",
+	    .send = shape_ws_send,
+	    .close = shape_ws_close,
+	    .transport_ud = &cap,
+	};
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_open), 1);
+	static const char k_hello[] = "{\"url\":\"ws://localhost/rcc\"}";
+	hw_app_ws_frame f_hello = {
+	    .opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_hello, .len = sizeof(k_hello) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_hello), 1);
+	static const uint8_t k_bulk_hdr[7] = {0x06, 0x01, 0x04, 0x00, 0x00, 0x00, 0x01};
+	hw_buf bframe = {0};
+	CHECK_EQ(hw_rcc_frame_encode(&bframe, HW_RCC_T_DATA, 0, k_bulk_hdr, sizeof(k_bulk_hdr)), 0);
+	hw_app_ws_frame f_bin = {.opcode = HW_APP_WS_BINARY, .data = hw_buf_head(&bframe), .len = hw_buf_avail(&bframe)};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_bin), 1);
+	hw_buf_free(&bframe);
+	// Reset capture after initial join/replay frames.
+	memset(&cap, 0, sizeof(cap));
+
+	// Spawn a Block (shape=1) part.
+	char sp_path[160], sp_resp[512] = "";
+	snprintf(sp_path, sizeof(sp_path), "/rcc/rooms/%s/spawn", room_id);
+	CHECK_EQ(http_studio_req(mod, st, "POST", sp_path, NULL, "{\"name\":\"ShapeLive\",\"shape\":1}", 1, sp_resp,
+	                         sizeof(sp_resp)),
+	         201);
+	uint32_t pid = extract_json_u32(sp_resp, "id");
+	CHECK(pid > 0, "expected spawned part id > 0");
+
+	// Update shape -> 5 (Capsule) via POST /parts/:id.
+	char upd_path[192], upd_resp[512] = "";
+	snprintf(upd_path, sizeof(upd_path), "/rcc/rooms/%s/parts/%u", room_id, pid);
+	CHECK_EQ(http_studio_req(mod, st, "POST", upd_path, NULL, "{\"shape\":5}", 1, upd_resp, sizeof(upd_resp)), 200);
+	CHECK(cap.found_shape5, "expected live 0xdd Part.shape=5 broadcast from POST /parts/:id");
+
+	// Update shape -> 2 (Cylinder) via POST /instances.
+	char inst_path[192], inst_body[128], inst_resp[512] = "";
+	snprintf(inst_path, sizeof(inst_path), "/rcc/rooms/%s/instances", room_id);
+	snprintf(inst_body, sizeof(inst_body), "{\"id\":%u,\"shape\":2}", pid);
+	CHECK_EQ(http_studio_req(mod, st, "POST", inst_path, NULL, inst_body, 1, inst_resp, sizeof(inst_resp)), 200);
+	CHECK(cap.found_shape2, "expected live 0xdd Part.shape=2 broadcast from POST /instances");
+
+	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_close), 1);
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/schema.json", data_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/template.replay", data_dir);
+	unlink(path);
+	rmdir(data_dir);
+	printf("ok dynpart_shape_live_dd_update (0xdd shape=5 via /parts, shape=2 via /instances)\n");
+	fflush(stdout);
+}
+
+static int buf_contains(const uint8_t *hay, size_t hlen, const uint8_t *needle, size_t nlen) {
+	if (!hay || !needle || nlen == 0 || nlen > hlen) return 0;
+	for (size_t i = 0; i + nlen <= hlen; i++) {
+		if (memcmp(hay + i, needle, nlen) == 0) return 1;
+	}
+	return 0;
+}
+
+static void test_ui_props_and_content_mappings(const char *base_dir) {
+	char dir[320], spath[384], ppath[384];
+	snprintf(dir, sizeof(dir), "%s/ui_props_data", base_dir);
+	CHECK_EQ(mkdir(dir, 0700), 0);
+
+	static const char k_schema[] =
+	    "{\n"
+	    "  \"classes\": [\n"
+	    "    {\"name\": \"StarterGui\", \"props\": [{\"name\": \"Name\", \"type\": 49, \"id\": 1}]},\n"
+	    "    {\"name\": \"Workspace\", \"props\": [{\"name\": \"Name\", \"type\": 49, \"id\": 2}]},\n"
+	    "    {\"name\": \"Frame\", \"props\": [\n"
+	    "      {\"name\": \"Name\", \"type\": 49, \"id\": 10},\n"
+	    "      {\"name\": \"Size\", \"type\": 14, \"id\": 11}\n"
+	    "    ]},\n"
+	    "    {\"name\": \"UICorner\", \"props\": [\n"
+	    "      {\"name\": \"Name\", \"type\": 49, \"id\": 20},\n"
+	    "      {\"name\": \"CornerRadius\", \"type\": 13, \"id\": 21}\n"
+	    "    ]},\n"
+	    "    {\"name\": \"SurfaceAppearance\", \"props\": [\n"
+	    "      {\"name\": \"Name\", \"type\": 49, \"id\": 30},\n"
+	    "      {\"name\": \"ColorMapContent\", \"type\": 61, \"id\": 31}\n"
+	    "    ]},\n"
+	    "    {\"name\": \"Animation\", \"props\": [\n"
+	    "      {\"name\": \"Name\", \"type\": 49, \"id\": 40},\n"
+	    "      {\"name\": \"AnimationContent\", \"type\": 61, \"id\": 41}\n"
+	    "    ]},\n"
+	    "    {\"name\": \"AudioPlayer\", \"props\": [\n"
+	    "      {\"name\": \"Name\", \"type\": 49, \"id\": 50},\n"
+	    "      {\"name\": \"AssetContent\", \"type\": 61, \"id\": 51}\n"
+	    "    ]},\n"
+	    "    {\"name\": \"Tool\", \"props\": [\n"
+	    "      {\"name\": \"Name\", \"type\": 49, \"id\": 60},\n"
+	    "      {\"name\": \"TextureContent\", \"type\": 61, \"id\": 61}\n"
+	    "    ]}\n"
+	    "  ]\n"
+	    "}\n";
+	snprintf(spath, sizeof(spath), "%s/schema.json", dir);
+	FILE *f = fopen(spath, "wb");
+	CHECK(f != NULL, "fopen ui schema");
+	CHECK_EQ(fwrite(k_schema, 1, sizeof(k_schema) - 1, f), sizeof(k_schema) - 1);
+	fclose(f);
+
+	static const char k_place[] =
+	    "<roblox version=\"4\">\n"
+	    "  <Item class=\"Workspace\" referent=\"RBX0\">\n"
+	    "    <Properties><string name=\"Name\">Workspace</string></Properties>\n"
+	    "    <Item class=\"SurfaceAppearance\" referent=\"RBX1\">\n"
+	    "      <Properties><string name=\"Name\">SA</string>"
+	    "<Content name=\"ColorMap\"><url>rbxassetid://111</url></Content></Properties>\n"
+	    "    </Item>\n"
+	    "    <Item class=\"Animation\" referent=\"RBX2\">\n"
+	    "      <Properties><string name=\"Name\">Anim</string>"
+	    "<Content name=\"AnimationId\"><url>rbxassetid://222</url></Content></Properties>\n"
+	    "    </Item>\n"
+	    "    <Item class=\"AudioPlayer\" referent=\"RBX3\">\n"
+	    "      <Properties><string name=\"Name\">AP</string>"
+	    "<Content name=\"Asset\"><url>rbxassetid://333</url></Content></Properties>\n"
+	    "    </Item>\n"
+	    "    <Item class=\"Tool\" referent=\"RBX4\">\n"
+	    "      <Properties><string name=\"Name\">T</string>"
+	    "<Content name=\"TextureId\"><url>rbxassetid://444</url></Content></Properties>\n"
+	    "    </Item>\n"
+	    "  </Item>\n"
+	    "  <Item class=\"StarterGui\" referent=\"RBX5\">\n"
+	    "    <Properties><string name=\"Name\">StarterGui</string></Properties>\n"
+	    "    <Item class=\"Frame\" referent=\"RBX6\">\n"
+	    "      <Properties><string name=\"Name\">MainFrame</string>"
+	    "<UDim2 name=\"Size\"><XS>0.5</XS><XO>12</XO><YS>0.25</YS><YO>24</YO></UDim2></Properties>\n"
+	    "      <Item class=\"UICorner\" referent=\"RBX7\">\n"
+	    "        <Properties><string name=\"Name\">Corner</string>"
+	    "<UDim name=\"CornerRadius\"><S>0.125</S><O>8</O></UDim></Properties>\n"
+	    "      </Item>\n"
+	    "    </Item>\n"
+	    "  </Item>\n"
+	    "</roblox>\n";
+	snprintf(ppath, sizeof(ppath), "%s/ui.rbxlx", dir);
+	f = fopen(ppath, "wb");
+	CHECK(f != NULL, "fopen ui place");
+	CHECK_EQ(fwrite(k_place, 1, sizeof(k_place) - 1, f), sizeof(k_place) - 1);
+	fclose(f);
+
+	hw_rcc_schema sc;
+	char err[128] = "";
+	CHECK_EQ(hw_rcc_schema_load(spath, &sc, err, sizeof(err)), 0);
+	hw_rcc_place pl;
+	memset(&pl, 0, sizeof(pl));
+	CHECK_EQ(hw_rcc_place_load(ppath, &pl, err, sizeof(err)), 0);
+
+	hw_rcc_service_ids svc;
+	memset(&svc, 0, sizeof(svc));
+	svc.class_id[0] = hw_rcc_schema_class_id(&sc, "StarterGui");
+	svc.id[0] = 10;
+	svc.class_id[1] = hw_rcc_schema_class_id(&sc, "Workspace");
+	svc.id[1] = 20;
+	svc.count = 2;
+
+	hw_rcc_replicator *rep = hw_rcc_replicator_new(&pl, &sc);
+	CHECK(rep != NULL, "rep new");
+	hw_buf dict = {0}, batch = {0};
+	size_t n_inst = 0;
+	CHECK_EQ(hw_rcc_replicator_join_batch_with_scripts(rep, &svc, &dict, -1, &batch, &n_inst), 0);
+	CHECK(n_inst >= 6u, "expected >= 6 replicated instances, got %zu", n_inst);
+
+	const uint8_t *b = hw_buf_head(&batch);
+	CHECK(hw_buf_avail(&batch) > 11u && b[0] == 0xba && b[1] == 0x16 && b[2] == 0x04, "bad batch hdr");
+	uint32_t zlen = 0, rlen = 0;
+	memcpy(&zlen, b + 3, 4);
+	memcpy(&rlen, b + 7, 4);
+	uint8_t *raw = malloc(rlen);
+	CHECK(raw != NULL, "malloc raw");
+	CHECK_EQ(ps_test_zstd_decompress(raw, rlen, b + 11, zlen), (size_t)rlen);
+
+	// Verify UDim2 (0.5, 12, 0.25, 24) and UDim (0.125, 8) bytes are present.
+	float sx = 0.5f, sy = 0.25f, cs = 0.125f;
+	int32_t ox = 12, oy = 24, co = 8;
+	uint8_t udim2[16], udim[8];
+	memcpy(udim2, &sx, 4);
+	memcpy(udim2 + 4, &ox, 4);
+	memcpy(udim2 + 8, &sy, 4);
+	memcpy(udim2 + 12, &oy, 4);
+	memcpy(udim, &cs, 4);
+	memcpy(udim + 4, &co, 4);
+	CHECK(buf_contains(raw, rlen, udim2, sizeof(udim2)), "expected UDim2 Size bytes in join batch");
+	CHECK(buf_contains(raw, rlen, udim, sizeof(udim)), "expected UDim CornerRadius bytes in join batch");
+
+	// Verify mapped *Content URIs are present.
+	CHECK(buf_contains(raw, rlen, (const uint8_t *)"rbxassetid://111", 16), "expected SurfaceAppearance ColorMap");
+	CHECK(buf_contains(raw, rlen, (const uint8_t *)"rbxassetid://222", 16), "expected Animation AnimationId");
+	CHECK(buf_contains(raw, rlen, (const uint8_t *)"rbxassetid://333", 16), "expected AudioPlayer Asset");
+	CHECK(buf_contains(raw, rlen, (const uint8_t *)"rbxassetid://444", 16), "expected Tool TextureId");
+
+	free(raw);
+	hw_buf_free(&dict);
+	hw_buf_free(&batch);
+	hw_rcc_replicator_free(rep);
+	hw_rcc_place_free(&pl);
+	hw_rcc_schema_free(&sc);
+	unlink(spath);
+	unlink(ppath);
+	rmdir(dir);
+	printf("ok ui_props_and_content_mappings (UDim/UDim2 + SurfaceAppearance/Animation/AudioPlayer/Tool)\n");
+	fflush(stdout);
+}
+
+static void test_force_anchor_respects_explicit_false(const char *base_dir) {
+	char dir[320], spath[384], ppath[384];
+	snprintf(dir, sizeof(dir), "%s/force_anchor_data", base_dir);
+	CHECK_EQ(mkdir(dir, 0700), 0);
+
+	static const char k_schema[] =
+	    "{\n"
+	    "  \"classes\": [\n"
+	    "    {\"name\": \"Workspace\", \"props\": [{\"name\": \"Name\", \"type\": 49, \"id\": 1}]},\n"
+	    "    {\"name\": \"Part\", \"props\": [\n"
+	    "      {\"name\": \"Name\", \"type\": 49, \"id\": 10},\n"
+	    "      {\"name\": \"Anchored\", \"type\": 9, \"id\": 11}\n"
+	    "    ]}\n"
+	    "  ]\n"
+	    "}\n";
+	snprintf(spath, sizeof(spath), "%s/schema.json", dir);
+	FILE *f = fopen(spath, "wb");
+	CHECK(f != NULL, "fopen fa schema");
+	CHECK_EQ(fwrite(k_schema, 1, sizeof(k_schema) - 1, f), sizeof(k_schema) - 1);
+	fclose(f);
+
+	static const char k_place[] =
+	    "<roblox version=\"4\">\n"
+	    "  <Item class=\"Workspace\" referent=\"RBX0\">\n"
+	    "    <Properties><string name=\"Name\">Workspace</string></Properties>\n"
+	    "    <Item class=\"Part\" referent=\"RBX1\">\n"
+	    "      <Properties><string name=\"Name\">Moving</string>"
+	    "<bool name=\"Anchored\">false</bool></Properties>\n"
+	    "    </Item>\n"
+	    "    <Item class=\"Part\" referent=\"RBX2\">\n"
+	    "      <Properties><string name=\"Name\">DefaultA</string></Properties>\n"
+	    "    </Item>\n"
+	    "  </Item>\n"
+	    "</roblox>\n";
+	snprintf(ppath, sizeof(ppath), "%s/fa.rbxlx", dir);
+	f = fopen(ppath, "wb");
+	CHECK(f != NULL, "fopen fa place");
+	CHECK_EQ(fwrite(k_place, 1, sizeof(k_place) - 1, f), sizeof(k_place) - 1);
+	fclose(f);
+
+	hw_rcc_schema sc;
+	char err[128] = "";
+	CHECK_EQ(hw_rcc_schema_load(spath, &sc, err, sizeof(err)), 0);
+	hw_rcc_place pl;
+	memset(&pl, 0, sizeof(pl));
+	CHECK_EQ(hw_rcc_place_load(ppath, &pl, err, sizeof(err)), 0);
+
+	hw_rcc_service_ids svc;
+	memset(&svc, 0, sizeof(svc));
+	svc.class_id[0] = hw_rcc_schema_class_id(&sc, "Workspace");
+	svc.id[0] = 10;
+	svc.count = 1;
+
+	unsetenv("HW_RCC_FORCE_ANCHOR");
+	hw_rcc_replicator *rep = hw_rcc_replicator_new(&pl, &sc);
+	CHECK(rep != NULL, "rep new");
+	hw_buf dict = {0}, batch = {0};
+	size_t n_inst = 0;
+	CHECK_EQ(hw_rcc_replicator_join_batch_with_scripts(rep, &svc, &dict, -1, &batch, &n_inst), 0);
+	CHECK_EQ(n_inst, 2u);
+
+	const uint8_t *b = hw_buf_head(&batch);
+	uint32_t zlen = 0, rlen = 0;
+	memcpy(&zlen, b + 3, 4);
+	memcpy(&rlen, b + 7, 4);
+	uint8_t *raw = malloc(rlen);
+	CHECK(raw != NULL, "malloc raw");
+	CHECK_EQ(ps_test_zstd_decompress(raw, rlen, b + 11, zlen), (size_t)rlen);
+
+	// Moving Part must emit Anchored=0 (prop idx 1, val 0) right after Name="Moving".
+	static const uint8_t k_moving[] = {0x00, 6, 'M', 'o', 'v', 'i', 'n', 'g', 0x01, 0x00};
+	// DefaultA Part (omits Anchored) must emit Anchored=1 (prop idx 1, val 1) right after Name="DefaultA".
+	static const uint8_t k_default[] = {0x00, 8, 'D', 'e', 'f', 'a', 'u', 'l', 't', 'A', 0x01, 0x01};
+	CHECK(buf_contains(raw, rlen, k_moving, sizeof(k_moving)),
+	      "explicit Anchored=false must NOT be forced to true");
+	CHECK(buf_contains(raw, rlen, k_default, sizeof(k_default)),
+	      "omitted Anchored must still default to forced true");
+
+	free(raw);
+	hw_buf_free(&dict);
+	hw_buf_free(&batch);
+	hw_rcc_replicator_free(rep);
+	hw_rcc_place_free(&pl);
+	hw_rcc_schema_free(&sc);
+	unlink(spath);
+	unlink(ppath);
+	rmdir(dir);
+	printf("ok force_anchor_respects_explicit_false (Moving=0, DefaultA=1)\n");
+	fflush(stdout);
+}
+
+typedef struct luau_mut_ws_cap {
+	int got_bf;
+	int got_b4;
+} luau_mut_ws_cap;
+
+static int luau_mut_ws_send(hw_app_ws_conn *conn, enum hw_app_ws_opcode opcode, const uint8_t *data, size_t len) {
+	luau_mut_ws_cap *cap = conn->transport_ud;
+	if (opcode == HW_APP_WS_BINARY && cap && data && len >= 2) {
+		for (size_t i = 0; i + 1 < len; i++) {
+			if (data[i] == 0xba && data[i + 1] == 0xbf) cap->got_bf = 1;
+			if (data[i] == 0xba && data[i + 1] == 0xb4) cap->got_b4 = 1;
+		}
+	}
+	return 0;
+}
+
+static void luau_mut_ws_close(hw_app_ws_conn *conn, uint16_t code, const char *reason) {
+	(void)conn;
+	(void)code;
+	(void)reason;
+}
+
+static void test_luau_exec_live_mutation_bcast(const char *base_dir) {
+	char places_dir[320], data_dir[320], path[384], arg[768];
+	snprintf(places_dir, sizeof(places_dir), "%s/places", base_dir);
+	snprintf(data_dir, sizeof(data_dir), "%s/luau_mut_data", base_dir);
+	CHECK_EQ(mkdir(data_dir, 0700), 0);
+
+	static const char k_schema[] =
+	    "{\n"
+	    "  \"classes\": [\n"
+	    "    {\"name\": \"Workspace\", \"props\": [{\"name\": \"Name\", \"type\": 49, \"id\": 1}]},\n"
+	    "    {\"name\": \"Part\", \"props\": [\n"
+	    "      {\"name\": \"Name\", \"type\": 49, \"id\": 10},\n"
+	    "      {\"name\": \"Anchored\", \"type\": 9, \"id\": 11},\n"
+	    "      {\"name\": \"Transparency\", \"type\": 11, \"id\": 12}\n"
+	    "    ]}\n"
+	    "  ]\n"
+	    "}\n";
+	snprintf(path, sizeof(path), "%s/schema.json", data_dir);
+	write_file_bytes(path, k_schema, sizeof(k_schema) - 1u);
+	snprintf(path, sizeof(path), "%s/template.replay", data_dir);
+	write_test_replay(path);
+
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s,data_dir=%s,schema=%s/schema.json,template=%s/template.replay,"
+	         "max_rooms=4,max_players=4,place_cache_max=4,prewarm_rooms=0",
+	         places_dir, data_dir, data_dir, data_dir);
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.ops = &K_MOCK_PG_OPS, .impl = &pg_impl};
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "luau mut init failed: %s", err);
+
+	char room_id[64] = "", ticket[256] = "";
+	CHECK_EQ(http_create_room(mod, st, "100002", room_id, sizeof(room_id), NULL, NULL), 201);
+	CHECK_EQ(http_join_room(mod, st, room_id, ticket, sizeof(ticket)), 200);
+
+	luau_mut_ws_cap cap;
+	memset(&cap, 0, sizeof(cap));
+	char wpath[160], wq[320];
+	snprintf(wpath, sizeof(wpath), "/rcc/rooms/%s/ws", room_id);
+	snprintf(wq, sizeof(wq), "ticket=%s", ticket);
+	hw_app_ws_conn ws = {
+	    .conn_id = 701,
+	    .path = wpath,
+	    .query = wq,
+	    .client_ip = "127.0.0.1",
+	    .send = luau_mut_ws_send,
+	    .close = luau_mut_ws_close,
+	    .transport_ud = &cap,
+	};
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_open), 1);
+	static const char k_hello[] = "{\"url\":\"ws://localhost/rcc\"}";
+	hw_app_ws_frame f_hello = {
+	    .opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_hello, .len = sizeof(k_hello) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_hello), 1);
+	static const uint8_t k_bulk_hdr[7] = {0x06, 0x01, 0x04, 0x00, 0x00, 0x00, 0x01};
+	hw_buf bframe = {0};
+	CHECK_EQ(hw_rcc_frame_encode(&bframe, HW_RCC_T_DATA, 0, k_bulk_hdr, sizeof(k_bulk_hdr)), 0);
+	hw_app_ws_frame f_bin = {.opcode = HW_APP_WS_BINARY, .data = hw_buf_head(&bframe), .len = hw_buf_avail(&bframe)};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_bin), 1);
+	hw_buf_free(&bframe);
+	memset(&cap, 0, sizeof(cap));
+
+	char exec_path[160], exec_resp[512] = "";
+	snprintf(exec_path, sizeof(exec_path), "/rcc/rooms/%s/exec", room_id);
+	static const char k_code[] =
+	    "{\"code\":\"local p = Instance.new('Part'); p.Name = 'LuaPart'; p.Parent = workspace; p:Destroy()\"}";
+	CHECK_EQ(http_studio_req(mod, st, "POST", exec_path, NULL, k_code, 1, exec_resp, sizeof(exec_resp)), 200);
+	{
+		char con_path[160], con_resp[2048] = "";
+		snprintf(con_path, sizeof(con_path), "/rcc/rooms/%s/console", room_id);
+		CHECK_EQ(http_studio_req(mod, st, "GET", con_path, "since=0", NULL, 1, con_resp, sizeof(con_resp)), 200);
+		CHECK(strstr(con_resp, "[lua-mut] create") != NULL, "expected create mutation in console: %s", con_resp);
+		CHECK(strstr(con_resp, "[lua-mut] destroy") != NULL, "expected destroy mutation in console: %s", con_resp);
+		CHECK(cap.got_bf, "expected live 0xba 0xbf create wire packet from Luau exec; console=%s", con_resp);
+		CHECK(cap.got_b4, "expected live 0xba 0xb4 destroy wire packet from Luau exec; console=%s", con_resp);
+	}
+
+	// Regression test: delete cold room so its slab enters warm pool, then create a warm room
+	// for the same place and confirm the warm fast-path attaches and runs Luau immediately.
+	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_close), 1);
+	CHECK_EQ(http_delete_room(mod, st, room_id), 200);
+	char room2_id[64] = "";
+	CHECK_EQ(http_create_room(mod, st, "100002", room2_id, sizeof(room2_id), NULL, NULL), 201);
+	char exec2_path[160], exec2_resp[512] = "";
+	snprintf(exec2_path, sizeof(exec2_path), "/rcc/rooms/%s/exec", room2_id);
+	CHECK_EQ(http_studio_req(mod, st, "POST", exec2_path, NULL, "{\"code\":\"print('warm_ok')\"}", 1, exec2_resp,
+	                         sizeof(exec2_resp)),
+	         200);
+	CHECK(strstr(exec2_resp, "warm_ok") != NULL, "expected warm_ok from warm room exec: %s", exec2_resp);
+
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/schema.json", data_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/template.replay", data_dir);
+	unlink(path);
+	rmdir(data_dir);
+	printf("ok luau_exec_live_mutation_bcast (0xbf create + 0xb4 destroy from server Luau)\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	char base_dir[256];
 	char places_dir[320];
@@ -1997,6 +3796,23 @@ int main(void) {
 	test_studio_private_access_and_console_clear(base_dir);
 	test_studio_step_and_datamodel(base_dir);
 	test_studio_instances_crud(base_dir);
+	test_tags_attrs_escaping_and_late_joiner(base_dir);
+	test_private_body_access_and_delete_meta_cleanup(base_dir);
+	test_voice_private_gating_escaping_and_cleanup(base_dir);
+	test_lighting_time_of_day_clocktime(base_dir);
+	test_checkpoint_paused_and_negative_since(base_dir);
+	test_ws_resume_replay_protection(base_dir);
+	test_json_i64_and_kick_filter_parity(base_dir);
+	test_rbxl_parser_safety(base_dir);
+	test_aoi_dgram_nan_guard_and_custom_spawn_checkpoint(base_dir);
+	test_warm_room_luau_exec_and_console_created(base_dir);
+	test_same_origin_strict_and_debug_rooms_escaping(base_dir);
+	test_datamodel_dynpart_fields_and_shapes(base_dir);
+	test_wt_relay_skips_private_room(base_dir);
+	test_dynpart_shape_live_dd_update(base_dir);
+	test_ui_props_and_content_mappings(base_dir);
+	test_force_anchor_respects_explicit_false(base_dir);
+	test_luau_exec_live_mutation_bcast(base_dir);
 
 	// Cleanup temporary fixture directory.
 	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);

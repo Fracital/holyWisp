@@ -155,6 +155,86 @@ void hw_rcc_arms_set_walk(hw_rcc_arms *a, float swing);
 // The shoulder angle the Part CFrame and the shoulder Motor6D use: the slewed state, nothing added.
 float hw_rcc_arm_pose_angle(const hw_rcc_arms *a, uint8_t arm);
 
+// ---- character physics (Humanoid locomotion, climbing, seats, impulse, teleport) --------------
+
+#define HW_RCC_CHAR_WALK_SPEED       16.0f  // Roblox Humanoid.WalkSpeed default (studs/s)
+#define HW_RCC_CHAR_CLIMB_SPEED      11.2f  // TrussPart ladder climb speed (0.7 * WalkSpeed)
+#define HW_RCC_CHAR_JUMP_POWER       50.0f  // Roblox Humanoid.JumpPower default (studs/s)
+#define HW_RCC_CHAR_JUMP_HEIGHT      7.2f   // Roblox Humanoid.JumpHeight default (studs)
+#define HW_RCC_CHAR_GRAVITY          196.2f // Roblox Workspace.Gravity default (studs/s^2)
+#define HW_RCC_CHAR_HIP_HEIGHT       2.0f   // Roblox R15 Humanoid.HipHeight default (studs)
+#define HW_RCC_CHAR_MAX_SLOPE_DEG    89.0f  // Roblox Humanoid.MaxSlopeAngle default (deg)
+#define HW_RCC_CHAR_COYOTE_S         0.12f  // grace window after leaving ground where jump fires
+#define HW_RCC_CHAR_JUMP_BUFFER_S    0.12f  // input buffer before touching ground
+#define HW_RCC_CHAR_VEHICLE_MAX_SPD  25.0f  // Roblox VehicleSeat.MaxSpeed default (studs/s)
+#define HW_RCC_CHAR_VEHICLE_TURN_SPD 1.0f   // Roblox VehicleSeat.TurnSpeed default (rad/s)
+#define HW_RCC_CHAR_MAX_SPEED        250.0f // hard clamp on character speed (anti-tunneling)
+
+enum {
+	HW_RCC_HUM_RUNNING = 0,
+	HW_RCC_HUM_FREEFALL = 1,
+	HW_RCC_HUM_JUMPING = 2,
+	HW_RCC_HUM_CLIMBING = 3,
+	HW_RCC_HUM_SEATED = 4,
+	HW_RCC_HUM_LANDED = 5,
+	HW_RCC_HUM_DEAD = 6
+};
+
+typedef struct hw_rcc_char_phys {
+	float pos[3];          // HumanoidRootPart position (studs)
+	float vel[3];          // Linear velocity (studs/s)
+	float yaw;             // Heading angle (radians, wrapped to (-pi, pi])
+	float walk_speed;      // Studs/s
+	float climb_speed;     // Studs/s
+	float jump_power;      // Studs/s
+	float gravity;         // Studs/s^2 (positive downward magnitude)
+	float hip_height;      // Studs
+	float max_slope_deg;   // Degrees
+	float floor_y;         // World Y of the last grounded floor contact
+	float floor_normal[3]; // Unit surface normal of ground (default {0, 1, 0})
+	float ladder_normal[3];
+	float coyote_s;        // Remaining coyote-time window (s)
+	float jump_buffer_s;   // Remaining jump-buffer window (s)
+	float seat_max_speed;  // VehicleSeat.MaxSpeed (studs/s)
+	float seat_turn_speed; // VehicleSeat.TurnSpeed (rad/s)
+	uint8_t state;         // HW_RCC_HUM_*
+	uint8_t grounded;      // On walkable ground
+	uint8_t on_ladder;     // Touching a TrussPart / ladder
+	uint8_t seated;        // Seated on Seat or VehicleSeat
+	uint8_t is_vehicle;    // 1 if VehicleSeat, 0 if plain Seat
+	uint8_t just_jumped;   // Edge flag set on the step where jump impulse fired
+	uint8_t just_landed;   // Edge flag set on the step where landing occurred
+} hw_rcc_char_phys;
+
+// Initialize a character at spawn_pos with Roblox Humanoid defaults.
+void hw_rcc_char_init(hw_rcc_char_phys *c, const float spawn_pos[3], float yaw);
+
+// Set JumpPower from JumpHeight using Roblox's UseJumpPower=false formula: sqrt(2 * g * h).
+void hw_rcc_char_use_jump_height(hw_rcc_char_phys *c, float jump_height);
+
+// Update ground contact state and floor normal (rejects slopes steeper than max_slope_deg).
+void hw_rcc_char_set_ground(hw_rcc_char_phys *c, int grounded, float floor_y, const float floor_normal[3]);
+
+// Update TrussPart / ladder proximity. Entering a ladder clears downward velocity.
+void hw_rcc_char_set_ladder(hw_rcc_char_phys *c, int on_ladder, const float ladder_normal[3]);
+
+// Seat or unseat the character on a Seat or VehicleSeat.
+void hw_rcc_char_sit(hw_rcc_char_phys *c, int seated, const float seat_pos[3], float seat_yaw, int is_vehicle,
+                     float max_speed, float turn_speed);
+
+// Apply an instantaneous knockback/pad/explosion impulse (studs/s delta).
+void hw_rcc_char_apply_impulse(hw_rcc_char_phys *c, const float impulse[3]);
+
+// Server-authoritative teleport/respawn (obby checkpoints, kill-bricks).
+// Zeroes velocity, clears jump/coyote/seated/ladder flags, resets ring, and pushes the new pose.
+int hw_rcc_char_teleport(hw_rcc_char_phys *c, hw_rcc_motion_ring *ring, uint64_t t_us, const float pos[3], float yaw);
+
+// Step character locomotion by dt_s (clamped to [0, 0.1] s).
+// move_x/move_z are world-space or heading-relative desired direction components (clamped to unit len).
+// throttle/steer in [-1, 1] drive VehicleSeat motion when seated with is_vehicle=1.
+void hw_rcc_char_step(hw_rcc_char_phys *c, float dt_s, float move_x, float move_z, int jump_pressed, float throttle,
+                      float steer);
+
 #ifdef __cplusplus
 }
 #endif
