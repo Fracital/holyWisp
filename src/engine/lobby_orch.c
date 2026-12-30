@@ -985,6 +985,66 @@ static hw_luau_val inst_raw_prop(hw_luau_table *t, const char *key) {
 	return hw_luau_nil();
 }
 
+static void format_table_val_str(hw_luau_table *t, char *out, size_t out_cap) {
+	if (!t || !out || out_cap == 0) return;
+	out[0] = '\0';
+
+	// Vector3: { X, Y, Z }
+	hw_luau_val vx = hw_luau_table_get_str(t, "X");
+	hw_luau_val vy = hw_luau_table_get_str(t, "Y");
+	hw_luau_val vz = hw_luau_table_get_str(t, "Z");
+	if (vx.type == HW_LUAU_NUM && vy.type == HW_LUAU_NUM && vz.type == HW_LUAU_NUM) {
+		snprintf(out, out_cap, "%.6g,%.6g,%.6g", vx.as.n, vy.as.n, vz.as.n);
+		return;
+	}
+
+	// CFrame: { Position = Vector3 } or { p = Vector3 } or { X/Y/Z }
+	hw_luau_val pos = hw_luau_table_get_str(t, "Position");
+	if (pos.type != HW_LUAU_TABLE) pos = hw_luau_table_get_str(t, "p");
+	if (pos.type == HW_LUAU_TABLE && pos.as.t) {
+		hw_luau_val px = hw_luau_table_get_str(pos.as.t, "X");
+		hw_luau_val py = hw_luau_table_get_str(pos.as.t, "Y");
+		hw_luau_val pz = hw_luau_table_get_str(pos.as.t, "Z");
+		if (px.type == HW_LUAU_NUM && py.type == HW_LUAU_NUM && pz.type == HW_LUAU_NUM) {
+			snprintf(out, out_cap, "%.6g,%.6g,%.6g", px.as.n, py.as.n, pz.as.n);
+			return;
+		}
+	}
+
+	// Color3: { R, G, B }
+	hw_luau_val vr = hw_luau_table_get_str(t, "R");
+	hw_luau_val vg = hw_luau_table_get_str(t, "G");
+	hw_luau_val vb = hw_luau_table_get_str(t, "B");
+	if (vr.type == HW_LUAU_NUM && vg.type == HW_LUAU_NUM && vb.type == HW_LUAU_NUM) {
+		snprintf(out, out_cap, "%.6g,%.6g,%.6g", vr.as.n, vg.as.n, vb.as.n);
+		return;
+	}
+
+	// BrickColor: { Number } or { Name }
+	hw_luau_val bc_num = hw_luau_table_get_str(t, "Number");
+	if (bc_num.type == HW_LUAU_NUM) {
+		snprintf(out, out_cap, "%.0f", bc_num.as.n);
+		return;
+	}
+	hw_luau_val bc_name = hw_luau_table_get_str(t, "Name");
+	if (bc_name.type == HW_LUAU_STR && bc_name.as.s) {
+		snprintf(out, out_cap, "%s", hw_luau_str_data(bc_name.as.s));
+		return;
+	}
+
+	// UDim2: { X = { Scale, Offset }, Y = { Scale, Offset } }
+	if (vx.type == HW_LUAU_TABLE && vx.as.t && vy.type == HW_LUAU_TABLE && vy.as.t) {
+		hw_luau_val xs = hw_luau_table_get_str(vx.as.t, "Scale");
+		hw_luau_val xo = hw_luau_table_get_str(vx.as.t, "Offset");
+		hw_luau_val ys = hw_luau_table_get_str(vy.as.t, "Scale");
+		hw_luau_val yo = hw_luau_table_get_str(vy.as.t, "Offset");
+		if (xs.type == HW_LUAU_NUM && xo.type == HW_LUAU_NUM && ys.type == HW_LUAU_NUM && yo.type == HW_LUAU_NUM) {
+			snprintf(out, out_cap, "%.6g,%d,%.6g,%d", xs.as.n, (int)xo.as.n, ys.as.n, (int)yo.as.n);
+			return;
+		}
+	}
+}
+
 static void lobby_mut_forward_cb(void *ctx, hw_luau_mut_kind kind, hw_luau_val inst, const char *prop_name,
                                  hw_luau_val val, const hw_luau_val *args, int nargs) {
 	default_script_state *st = (default_script_state *)ctx;
@@ -1010,6 +1070,8 @@ static void lobby_mut_forward_cb(void *ctx, hw_luau_mut_kind kind, hw_luau_val i
 		snprintf(val_buf, sizeof(val_buf), "%.6g", val.as.n);
 	} else if (val.type == HW_LUAU_BOOL) {
 		snprintf(val_buf, sizeof(val_buf), "%s", val.as.b ? "true" : "false");
+	} else if (val.type == HW_LUAU_TABLE && val.as.t) {
+		format_table_val_str(val.as.t, val_buf, sizeof(val_buf));
 	}
 	st->mutation_cb(st->mutation_ctx, st->lobby_id, mut_kind_str(kind), ref, cls_name, inst_name,
 	                prop_name ? prop_name : "", val_buf);

@@ -1366,6 +1366,7 @@ static int ra_copy_operator_cookie(ra_state *st, const char *override_path, char
 static ra_rl_slot *rl_find_or_alloc(ra_state *st, const char *key, int64_t now) {
 	ra_rl_slot *empty = NULL;
 	ra_rl_slot *oldest = &st->rl_slots[0];
+	ra_rl_slot *oldest_unlocked = NULL;
 	for (size_t i = 0; i < RA_MAX_RL_SLOTS; i++) {
 		ra_rl_slot *s = &st->rl_slots[i];
 		if (s->key[0] == '\0') {
@@ -1374,8 +1375,11 @@ static ra_rl_slot *rl_find_or_alloc(ra_state *st, const char *key, int64_t now) 
 		}
 		if (strcmp(s->key, key) == 0) return s;
 		if (s->last_seen < oldest->last_seen) oldest = s;
+		if (s->locked_until <= now && (!oldest_unlocked || s->last_seen < oldest_unlocked->last_seen)) {
+			oldest_unlocked = s;
+		}
 	}
-	ra_rl_slot *slot = empty ? empty : oldest;
+	ra_rl_slot *slot = empty ? empty : (oldest_unlocked ? oldest_unlocked : oldest);
 	memset(slot, 0, sizeof(*slot));
 	snprintf(slot->key, sizeof(slot->key), "%s", key);
 	slot->burst_window_start = now;
@@ -1395,7 +1399,7 @@ static int ra_rl_check_burst(ra_state *st, const char *key, int *retry_after_out
 		s->burst_window_start = now;
 		s->burst_count = 0;
 	}
-	s->burst_count++;
+	if (s->burst_count <= RA_RL_MAX_BURST) s->burst_count++;
 	if (s->burst_count > RA_RL_MAX_BURST) {
 		int rem = (int)(RA_RL_WINDOW_SEC - (now - s->burst_window_start));
 		if (rem < 1) rem = 1;
@@ -1441,7 +1445,7 @@ static int ra_rl_record_fail(ra_state *st, const char *key, int *lock_sec_out) {
 	s->fail_count++;
 	int locked = 0;
 	if (s->fail_count >= RA_LOCKOUT_THRESHOLD) {
-		s->lockout_strikes++;
+		if (s->lockout_strikes < 5) s->lockout_strikes++;
 		int shift = s->lockout_strikes - 1;
 		if (shift > 4) shift = 4;
 		int dur = RA_LOCKOUT_BASE_SEC << shift;
@@ -3154,9 +3158,11 @@ static int handle_quick_status(ra_state *st, const hw_app_http_req *req, hw_app_
 	char raw_code[64] = "";
 	char private_key[128] = "";
 	char code[RA_QUICK_CODE_LEN + 1] = "";
-	if (json_get_str(body_str, "code", raw_code, sizeof(raw_code)) != 0 ||
-	    json_get_str(body_str, "privateKey", private_key, sizeof(private_key)) != 0 ||
-	    ra_quick_normalize_code(raw_code, code) != 0) {
+	int parsed = (json_get_str(body_str, "code", raw_code, sizeof(raw_code)) == 0 &&
+	              json_get_str(body_str, "privateKey", private_key, sizeof(private_key)) == 0 &&
+	              ra_quick_normalize_code(raw_code, code) == 0);
+	ra_secure_zero(body_str, sizeof(body_str));
+	if (!parsed) {
 		ra_secure_zero(private_key, sizeof(private_key));
 		hw_app_http_resp_set_json(resp, 200, "{\"status\":\"CodeInvalid\"}\n");
 		return 1;
@@ -3169,11 +3175,11 @@ static int handle_quick_status(ra_state *st, const hw_app_http_req *req, hw_app_
 	pthread_mutex_lock(&st->quick_mu);
 	ra_quick_slot *slot = ra_quick_find_locked(st, code);
 	if (slot) {
-		if (slot->expires_at <= now) {
+		if (!ra_quick_const_eq(slot->private_key, private_key)) {
+			status_str = "CodeInvalid";
+		} else if (slot->expires_at <= now) {
 			ra_secure_zero(slot, sizeof(*slot));
 			status_str = "CodeExpired";
-		} else if (!ra_quick_const_eq(slot->private_key, private_key)) {
-			status_str = "CodeInvalid";
 		} else {
 			expires_at = slot->expires_at;
 			if (slot->status == RA_QUICK_CREATED) {
@@ -3218,9 +3224,11 @@ static int handle_quick_cancel(ra_state *st, const hw_app_http_req *req, hw_app_
 	char raw_code[64] = "";
 	char private_key[128] = "";
 	char code[RA_QUICK_CODE_LEN + 1] = "";
-	if (json_get_str(body_str, "code", raw_code, sizeof(raw_code)) != 0 ||
-	    json_get_str(body_str, "privateKey", private_key, sizeof(private_key)) != 0 ||
-	    ra_quick_normalize_code(raw_code, code) != 0) {
+	int parsed = (json_get_str(body_str, "code", raw_code, sizeof(raw_code)) == 0 &&
+	              json_get_str(body_str, "privateKey", private_key, sizeof(private_key)) == 0 &&
+	              ra_quick_normalize_code(raw_code, code) == 0);
+	ra_secure_zero(body_str, sizeof(body_str));
+	if (!parsed) {
 		ra_secure_zero(private_key, sizeof(private_key));
 		hw_app_http_resp_set_json(resp, 200, "{\"status\":\"CodeInvalid\"}\n");
 		return 1;
@@ -3337,9 +3345,11 @@ static int handle_quick_redeem(ra_state *st, const hw_app_http_req *req, hw_app_
 	char raw_code[64] = "";
 	char private_key[128] = "";
 	char code[RA_QUICK_CODE_LEN + 1] = "";
-	if (json_get_str(body_str, "code", raw_code, sizeof(raw_code)) != 0 ||
-	    json_get_str(body_str, "privateKey", private_key, sizeof(private_key)) != 0 ||
-	    ra_quick_normalize_code(raw_code, code) != 0) {
+	int parsed = (json_get_str(body_str, "code", raw_code, sizeof(raw_code)) == 0 &&
+	              json_get_str(body_str, "privateKey", private_key, sizeof(private_key)) == 0 &&
+	              ra_quick_normalize_code(raw_code, code) == 0);
+	ra_secure_zero(body_str, sizeof(body_str));
+	if (!parsed) {
 		ra_secure_zero(private_key, sizeof(private_key));
 		resp_auth_error(resp, 400, 0, "CodeInvalid", "CodeInvalid", "Invalid Quick Sign-in credentials.");
 		return 1;
@@ -3357,11 +3367,11 @@ static int handle_quick_redeem(ra_state *st, const hw_app_http_req *req, hw_app_
 	ra_quick_slot *slot = ra_quick_find_locked(st, code);
 	if (!slot) {
 		result_code = 1;
+	} else if (!ra_quick_const_eq(slot->private_key, private_key)) {
+		result_code = 3;
 	} else if (slot->expires_at <= now) {
 		ra_secure_zero(slot, sizeof(*slot));
 		result_code = 2;
-	} else if (!ra_quick_const_eq(slot->private_key, private_key)) {
-		result_code = 3;
 	} else if (slot->status == RA_QUICK_CANCELLED) {
 		result_code = 5;
 	} else if (slot->status != RA_QUICK_VALIDATED) {
