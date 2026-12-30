@@ -18,16 +18,48 @@ export type GameSettingsCategoryId =
   | 'world'
   | 'other';
 
+export type GameSettingsCategory = GameSettingsCategoryId;
+
 export type WorldPresetId = 'classic' | 'realistic' | 'action';
 export type AvatarTypeMode = 'R6' | 'R15' | 'PlayerChoice';
 export type AvatarCollisionMode = 'InnerBox' | 'OuterBox';
 export type AvatarAnimationMode = 'Standard' | 'PlayerChoice';
+export type AvatarClothingMode = 'Default' | 'PlayerChoice';
+export type AvatarBodyPartsMode = 'Standard' | 'PlayerChoice';
 export type AvatarScalePresetId =
   | 'default'
   | 'classic_scale'
   | 'full_classic'
   | 'rthro'
   | 'player_choice';
+
+export interface WorldSyncPayload {
+  workspace: {
+    Gravity: number;
+  };
+  starterPlayer: {
+    CharacterUseJumpPower: boolean;
+    CharacterJumpHeight: number;
+    CharacterJumpPower: number;
+    CharacterWalkSpeed: number;
+    CharacterMaxSlopeAngle: number;
+  };
+}
+
+export interface AvatarSettingsSummary {
+  rigType: AvatarTypeMode;
+  animation: AvatarAnimationMode;
+  collision: AvatarCollisionMode;
+  clothing: AvatarClothingMode;
+  bodyParts: AvatarBodyPartsMode;
+  scale: {
+    HeightScale: number;
+    WidthScale: number;
+    HeadScale: number;
+    BodyTypeScale: number;
+    ProportionScale: number;
+  };
+}
 
 export type PlayableDeviceId = 'Computer' | 'Phone' | 'Tablet' | 'Console' | 'VR';
 export type PlayabilityMode = 'Public' | 'Friends' | 'Private';
@@ -70,8 +102,62 @@ export interface GameSettingsLocalSecret {
   hasValue: boolean;
 }
 
+export interface GameSettingsPassEntry {
+  id: string;
+  name: string;
+  price: number | null;
+  isForSale?: boolean;
+}
+
+export interface GameSettingsDevProductEntry {
+  id: string;
+  name: string;
+  price: number | null;
+  description?: string;
+}
+
+export interface GameSettingsPrivateServerEntry {
+  id: string;
+  name: string;
+  active: boolean;
+  maxPlayers?: number;
+}
+
+export interface GameSettingsBadgeEntry {
+  id: string;
+  name: string;
+  enabled: boolean;
+  awardedCount?: number;
+}
+
+export interface UniverseMonetizationCatalog {
+  gamePasses: GameSettingsPassEntry[];
+  developerProducts: GameSettingsDevProductEntry[];
+  privateServers: GameSettingsPrivateServerEntry[];
+  badges?: GameSettingsBadgeEntry[];
+  freeBadgesQuota?: number | null;
+}
+
+export interface GameSettingsApiOptions {
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+}
+
+export interface GameSettingsDataStoreEntry {
+  name: string;
+  createdTime?: string;
+}
+
+export interface GameSettingsCollaboratorEntry {
+  subjectId: number;
+  username: string;
+  action: string;
+}
+
 export interface GameSettingsState {
   activeCategory: GameSettingsCategoryId;
+  universeId?: string | number;
   title?: string;
   isDirty?: boolean;
   validationError?: string | null;
@@ -94,6 +180,11 @@ export interface GameSettingsState {
     privateServersEnabled: boolean;
     privateServerPrice: number;
     subscriptionsEnabled: boolean;
+    passes?: GameSettingsPassEntry[];
+    developerProducts?: GameSettingsDevProductEntry[];
+    privateServers?: GameSettingsPrivateServerEntry[];
+    badges?: GameSettingsBadgeEntry[];
+    freeBadgesQuota?: number | null;
   };
   security: {
     allowHttpRequests: boolean;
@@ -103,6 +194,7 @@ export interface GameSettingsState {
     allowClientSideTeleports?: boolean;
     allowMeshTextureApis?: boolean;
     localSecrets?: GameSettingsLocalSecret[];
+    datastores?: GameSettingsDataStoreEntry[];
   };
   places: GameSettingsPlaceEntry[];
   localization: {
@@ -114,6 +206,8 @@ export interface GameSettingsState {
     avatarType: AvatarTypeMode;
     animation: AvatarAnimationMode;
     collision: AvatarCollisionMode;
+    clothing?: AvatarClothingMode;
+    bodyParts?: AvatarBodyPartsMode;
     preset?: AvatarScalePresetId;
     scale: AvatarScaleValues;
   };
@@ -137,6 +231,7 @@ export interface GameSettingsCallbacks {
   onSelectCategory?: (category: GameSettingsCategoryId) => void;
   onChange?: (next: GameSettingsState) => void;
   onApplyWorldPreset?: (preset: WorldPresetConfig) => void;
+  onSyncWorldProperties?: (payload: WorldSyncPayload) => void;
   onSave?: (state: GameSettingsState) => void;
   onCancel?: () => void;
   onClose?: () => void;
@@ -144,6 +239,11 @@ export interface GameSettingsCallbacks {
   onAddPlace?: () => void;
   onShutdownServers?: () => void;
   onRestartServers?: () => void;
+  universeId?: string | number;
+  apiBaseUrl?: string;
+  fetchImpl?: typeof fetch;
+  syncWithApi?: boolean;
+  onSaveError?: (message: string) => void;
 }
 
 export interface PublishPlaceAsTarget {
@@ -180,6 +280,9 @@ export interface PublishPlaceAsCallbacks {
   onCancel?: () => void;
   onClose?: () => void;
   iconSrc?: string;
+  apiBaseUrl?: string;
+  fetchImpl?: typeof fetch;
+  syncWithApi?: boolean;
 }
 
 export interface StudioDialogHandle {
@@ -261,7 +364,79 @@ export const STUDIO_GENRES: readonly string[] = [
   'Utility & Other',
 ];
 
-const AVATAR_SCALE_SLIDERS: readonly {
+export const STUDS_TO_METERS = 0.28;
+
+export function studsToMeters(studs: number): number {
+  if (!Number.isFinite(studs)) return 0;
+  return Math.round(studs * STUDS_TO_METERS * 100) / 100;
+}
+
+export function metersToStuds(meters: number): number {
+  if (!Number.isFinite(meters)) return 0;
+  return Math.round((meters / STUDS_TO_METERS) * 100) / 100;
+}
+
+export function toWorkspaceStarterPlayerProps(
+  world: GameSettingsState['world']
+): WorldSyncPayload {
+  return {
+    workspace: {
+      Gravity: Number.isFinite(world.gravity) ? world.gravity : 196.2,
+    },
+    starterPlayer: {
+      CharacterUseJumpPower: Boolean(world.useJumpPower),
+      CharacterJumpHeight: Number.isFinite(world.jumpHeight) ? world.jumpHeight : 7.2,
+      CharacterJumpPower: Number.isFinite(world.jumpPower) ? world.jumpPower : 50,
+      CharacterWalkSpeed: Number.isFinite(world.walkSpeed) ? world.walkSpeed : 16,
+      CharacterMaxSlopeAngle: Number.isFinite(world.maxSlopeAngle) ? world.maxSlopeAngle : 89,
+    },
+  };
+}
+
+export function fromWorkspaceStarterPlayerProps(
+  props: Partial<{
+    workspace?: Partial<WorldSyncPayload['workspace']>;
+    starterPlayer?: Partial<WorldSyncPayload['starterPlayer']>;
+  }>,
+  current?: GameSettingsState['world']
+): GameSettingsState['world'] {
+  const base: GameSettingsState['world'] = current
+    ? { ...current }
+    : {
+        preset: 'classic',
+        gravity: 196.2,
+        useJumpPower: true,
+        jumpHeight: 7.2,
+        jumpPower: 50,
+        walkSpeed: 16,
+        maxSlopeAngle: 89,
+      };
+  if (typeof props.workspace?.Gravity === 'number' && Number.isFinite(props.workspace.Gravity)) {
+    base.gravity = Math.min(1000, Math.max(0, props.workspace.Gravity));
+  }
+  const sp = props.starterPlayer;
+  if (sp) {
+    if (typeof sp.CharacterUseJumpPower === 'boolean') {
+      base.useJumpPower = sp.CharacterUseJumpPower;
+    }
+    if (typeof sp.CharacterJumpHeight === 'number' && Number.isFinite(sp.CharacterJumpHeight)) {
+      base.jumpHeight = Math.min(500, Math.max(0, sp.CharacterJumpHeight));
+    }
+    if (typeof sp.CharacterJumpPower === 'number' && Number.isFinite(sp.CharacterJumpPower)) {
+      base.jumpPower = Math.min(1000, Math.max(0, sp.CharacterJumpPower));
+    }
+    if (typeof sp.CharacterWalkSpeed === 'number' && Number.isFinite(sp.CharacterWalkSpeed)) {
+      base.walkSpeed = Math.min(500, Math.max(0, sp.CharacterWalkSpeed));
+    }
+    if (typeof sp.CharacterMaxSlopeAngle === 'number' && Number.isFinite(sp.CharacterMaxSlopeAngle)) {
+      base.maxSlopeAngle = Math.min(89, Math.max(0, sp.CharacterMaxSlopeAngle));
+    }
+  }
+  base.preset = detectWorldPreset(base);
+  return base;
+}
+
+export const AVATAR_SCALE_SLIDERS: readonly {
   key: keyof AvatarScaleValues;
   label: string;
   min: number;
@@ -274,7 +449,7 @@ const AVATAR_SCALE_SLIDERS: readonly {
   { key: 'proportions', label: 'Proportions', min: 0, max: 100 },
 ];
 
-const AVATAR_SCALE_PRESETS: readonly {
+export const AVATAR_SCALE_PRESETS: readonly {
   id: AvatarScalePresetId;
   label: string;
   values: AvatarScaleValues;
@@ -306,6 +481,51 @@ const AVATAR_SCALE_PRESETS: readonly {
   },
 ];
 
+export function toAvatarSettingsSummary(
+  avatar: GameSettingsState['avatar']
+): AvatarSettingsSummary {
+  const norm = normalizeAvatarScale(avatar.scale);
+  return {
+    rigType: avatar.avatarType,
+    animation: avatar.animation,
+    collision: avatar.collision,
+    clothing: avatar.clothing ?? 'PlayerChoice',
+    bodyParts: avatar.bodyParts ?? 'PlayerChoice',
+    scale: {
+      HeightScale: Math.round(norm.height) / 100,
+      WidthScale: Math.round(norm.width) / 100,
+      HeadScale: Math.round(norm.head) / 100,
+      BodyTypeScale: Math.round(norm.bodyType) / 100,
+      ProportionScale: Math.round(norm.proportions) / 100,
+    },
+  };
+}
+
+const LOCALE_OPTIONS: readonly { code: string; label: string }[] = [
+  { code: 'en-us', label: 'English (en-us)' },
+  { code: 'es-es', label: 'Spanish (es-es)' },
+  { code: 'fr-fr', label: 'French (fr-fr)' },
+  { code: 'de-de', label: 'German (de-de)' },
+  { code: 'it-it', label: 'Italian (it-it)' },
+  { code: 'pt-br', label: 'Portuguese (pt-br)' },
+  { code: 'ru-ru', label: 'Russian (ru-ru)' },
+  { code: 'ja-jp', label: 'Japanese (ja-jp)' },
+  { code: 'ko-kr', label: 'Korean (ko-kr)' },
+  { code: 'zh-cn', label: 'Chinese Simplified (zh-cn)' },
+  { code: 'zh-tw', label: 'Chinese Traditional (zh-tw)' },
+  { code: 'pl-pl', label: 'Polish (pl-pl)' },
+  { code: 'tr-tr', label: 'Turkish (tr-tr)' },
+  { code: 'id-id', label: 'Indonesian (id-id)' },
+  { code: 'th-th', label: 'Thai (th-th)' },
+  { code: 'vi-vn', label: 'Vietnamese (vi-vn)' },
+];
+
+const PLAYABILITY_DESCRIPTIONS: Record<PlayabilityMode, string> = {
+  Public: 'Everyone on Roblox can play this experience.',
+  Friends: 'Only your friends can play this experience.',
+  Private: 'Only you and authorized developers can play this experience.',
+};
+
 const STYLE_ELEMENT_ID = 'st-gs-plugin-styles';
 
 const SCOPED_CSS = `
@@ -313,7 +533,7 @@ const SCOPED_CSS = `
   display: flex;
   flex-direction: column;
   width: 760px;
-  max-width: calc(100vw - 32px);
+  max-width: 100%;
   height: 100%;
   min-height: 460px;
   background: var(--st-modal-bg, #f8f8f8);
@@ -546,6 +766,10 @@ const SCOPED_CSS = `
   outline: 2px solid var(--st-accent, #2f6fbf);
   outline-offset: 2px;
 }
+.st-gs-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .st-gs-switch.is-on {
   background: var(--st-accent, #2f6fbf);
   border-color: var(--st-accent, #2f6fbf);
@@ -723,15 +947,91 @@ const SCOPED_CSS = `
   color: var(--st-muted, #61656b);
   margin-top: 2px;
 }
+.st-gs-char-count.is-over {
+  color: #d13438;
+  font-weight: 600;
+}
+.st-gs-icon-preview {
+  width: 64px;
+  height: 64px;
+  border-radius: 4px;
+  border: 1px solid var(--st-input-border, #cfd0d4);
+  object-fit: cover;
+  display: block;
+  background: var(--st-dock-row-alt, #f0f0f0);
+}
+.st-gs-collab-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 420px;
+}
+.st-gs-collab-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--st-group-sep, #e3e3e3);
+  border-radius: 2px;
+  background: var(--st-dock-row-alt, #f7f7f7);
+  font-size: 12px;
+}
+.st-gs-collab-add {
+  display: flex;
+  gap: 6px;
+  max-width: 420px;
+  margin-bottom: 8px;
+}
+.st-gs-btn-sm {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+.st-gs-unit-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.st-gs-is-disabled {
+  opacity: 0.55;
+}
+.st-gs-dirty-badge {
+  font-size: 11px;
+  color: var(--st-muted, #61656b);
+}
+.st-gs-secret-add {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  max-width: 480px;
+}
+.st-gs-target-filter {
+  margin-bottom: 10px;
+}
+.st-gs-input:disabled,
+.st-gs-textarea:disabled,
+.st-gs-select:disabled,
+.st-gs-slider:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 `;
 
-export function ensureGameSettingsStyles(): void {
-  if (typeof document === 'undefined') return;
-  if (document.getElementById(STYLE_ELEMENT_ID)) return;
-  const style = document.createElement('style');
+export function ensureGameSettingsStyles(doc?: Document | null): void {
+  const targetDoc = doc ?? (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc || !targetDoc.head) return;
+  if (targetDoc.getElementById(STYLE_ELEMENT_ID)) return;
+  const style = targetDoc.createElement('style');
   style.id = STYLE_ELEMENT_ID;
   style.textContent = SCOPED_CSS;
-  document.head.appendChild(style);
+  targetDoc.head.appendChild(style);
+}
+
+let activeRenderDoc: Document | null = null;
+
+function currentDoc(): Document {
+  return activeRenderDoc ?? document;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -739,18 +1039,20 @@ function el<K extends keyof HTMLElementTagNameMap>(
   className?: string,
   text?: string
 ): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
+  const node = currentDoc().createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
 }
 
 function isEditableTextTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  if (target.tagName === 'TEXTAREA') return true;
-  if (target.tagName === 'INPUT') {
-    const type = ((target as HTMLInputElement).type || 'text').toLowerCase();
+  if (!target || typeof (target as HTMLElement).tagName !== 'string') return false;
+  const elem = target as HTMLElement;
+  if (elem.isContentEditable) return true;
+  if (elem.getAttribute?.('role') === 'textbox') return true;
+  if (elem.tagName === 'TEXTAREA') return true;
+  if (elem.tagName === 'INPUT') {
+    const type = ((elem as HTMLInputElement).type || 'text').toLowerCase();
     return (
       type === 'text' ||
       type === 'search' ||
@@ -771,15 +1073,16 @@ function createDialogHeader(
 ): HTMLDivElement {
   const header = el('div', 'st-gs-header');
   const titleEl = el('h1', 'st-gs-title');
+  const doc = currentDoc();
   if (iconSrc) {
-    const img = document.createElement('img');
+    const img = doc.createElement('img');
     img.src = iconSrc;
     img.alt = '';
     img.width = 16;
     img.height = 16;
     titleEl.appendChild(img);
   }
-  titleEl.appendChild(document.createTextNode(title));
+  titleEl.appendChild(doc.createTextNode(title));
   header.appendChild(titleEl);
 
   if (onClose) {
@@ -788,12 +1091,12 @@ function createDialogHeader(
     closeBtn.title = 'Close (Esc)';
     closeBtn.setAttribute('aria-label', 'Close');
     const ns = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(ns, 'svg');
+    const svg = doc.createElementNS(ns, 'svg');
     svg.setAttribute('viewBox', '0 0 10 10');
     svg.setAttribute('width', '10');
     svg.setAttribute('height', '10');
     svg.setAttribute('aria-hidden', 'true');
-    const path = document.createElementNS(ns, 'path');
+    const path = doc.createElementNS(ns, 'path');
     path.setAttribute('d', 'M1 1 L9 9 M9 1 L1 9');
     path.setAttribute('stroke', 'currentColor');
     path.setAttribute('stroke-width', '1.3');
@@ -807,12 +1110,29 @@ function createDialogHeader(
   return header;
 }
 
-function createSwitch(checked: boolean, ariaLabel: string, onToggle: (next: boolean) => void): HTMLButtonElement {
+function isImeComposing(ev: KeyboardEvent): boolean {
+  return Boolean(ev.isComposing || ev.keyCode === 229 || ev.key === 'Process' || ev.key === 'Dead');
+}
+
+function escapeAttrSelector(val: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(val);
+  }
+  return val.replace(/["\\]/g, '\\$&');
+}
+
+function createSwitch(
+  checked: boolean,
+  ariaLabel: string,
+  onToggle: (next: boolean) => void,
+  focusKey?: string
+): HTMLButtonElement {
   const btn = el('button', checked ? 'st-gs-switch is-on' : 'st-gs-switch');
   btn.type = 'button';
   btn.setAttribute('role', 'switch');
   btn.setAttribute('aria-checked', checked ? 'true' : 'false');
   btn.setAttribute('aria-label', ariaLabel);
+  btn.setAttribute('data-focus-key', focusKey ?? `switch:${ariaLabel}`);
   btn.appendChild(el('span', 'st-gs-switch-knob'));
   btn.addEventListener('click', () => {
     onToggle(!checked);
@@ -824,22 +1144,47 @@ function createToggleRow(
   label: string,
   description: string,
   checked: boolean,
-  onToggle: (next: boolean) => void
+  onToggle: (next: boolean) => void,
+  disabled = false,
+  focusKey?: string
 ): HTMLDivElement {
-  const row = el('div', 'st-gs-toggle-row');
+  const row = el('div', disabled ? 'st-gs-toggle-row st-gs-is-disabled' : 'st-gs-toggle-row');
   const info = el('div', 'st-gs-toggle-info');
   info.appendChild(el('div', 'st-gs-toggle-label', label));
   if (description) {
     info.appendChild(el('p', 'st-gs-desc', description));
   }
   row.appendChild(info);
-  row.appendChild(createSwitch(checked, label, onToggle));
+  const sw = createSwitch(checked, label, onToggle, focusKey);
+  if (disabled) sw.disabled = true;
+  row.appendChild(sw);
   return row;
 }
+
+let formControlIdSeq = 0;
 
 function createFormRow(label: string, control: HTMLElement, desc?: string): HTMLDivElement {
   const row = el('div', 'st-gs-row');
   const lbl = el('label', 'st-gs-label', label);
+  const tag = control.tagName;
+  const isDirectFocusable =
+    (tag === 'INPUT' &&
+      (control as HTMLInputElement).type !== 'radio' &&
+      (control as HTMLInputElement).type !== 'checkbox') ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT';
+  const focusable = isDirectFocusable
+    ? (control as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement)
+    : control.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+        'input:not([type="radio"]):not([type="checkbox"]), textarea, select'
+      );
+  if (focusable) {
+    if (!focusable.id) {
+      formControlIdSeq += 1;
+      focusable.id = `st-gs-ctrl-${formControlIdSeq}`;
+    }
+    lbl.htmlFor = focusable.id;
+  }
   const right = el('div');
   right.appendChild(control);
   if (desc) right.appendChild(el('p', 'st-gs-desc', desc));
@@ -848,22 +1193,55 @@ function createFormRow(label: string, control: HTMLElement, desc?: string): HTML
   return row;
 }
 
+function normalizePlayableDevices(
+  devices: Partial<Record<PlayableDeviceId, boolean>> | undefined
+): Record<PlayableDeviceId, boolean> {
+  return {
+    Computer: Boolean(devices?.Computer),
+    Phone: Boolean(devices?.Phone),
+    Tablet: Boolean(devices?.Tablet),
+    Console: Boolean(devices?.Console),
+    VR: Boolean(devices?.VR),
+  };
+}
+
 function cloneGameSettingsState(state: GameSettingsState): GameSettingsState {
+  const validCategory = GAME_SETTINGS_CATEGORIES.some((c) => c.id === state.activeCategory)
+    ? state.activeCategory
+    : 'basic_info';
   return {
     ...state,
+    activeCategory: validCategory,
     basicInfo: {
       ...state.basicInfo,
-      playableDevices: { ...state.basicInfo.playableDevices },
+      playableDevices: normalizePlayableDevices(state.basicInfo.playableDevices),
     },
     permissions: {
       ...state.permissions,
       collaborators: [...state.permissions.collaborators],
     },
-    monetization: { ...state.monetization },
+    monetization: {
+      ...state.monetization,
+      passes: state.monetization.passes
+        ? state.monetization.passes.map((p) => ({ ...p }))
+        : undefined,
+      developerProducts: state.monetization.developerProducts
+        ? state.monetization.developerProducts.map((p) => ({ ...p }))
+        : undefined,
+      privateServers: state.monetization.privateServers
+        ? state.monetization.privateServers.map((s) => ({ ...s }))
+        : undefined,
+      badges: state.monetization.badges
+        ? state.monetization.badges.map((b) => ({ ...b }))
+        : undefined,
+    },
     security: {
       ...state.security,
       localSecrets: state.security.localSecrets
         ? state.security.localSecrets.map((s) => ({ ...s }))
+        : undefined,
+      datastores: state.security.datastores
+        ? state.security.datastores.map((d) => ({ ...d }))
         : undefined,
     },
     places: state.places.map((p) => ({ ...p })),
@@ -878,11 +1256,13 @@ function cloneGameSettingsState(state: GameSettingsState): GameSettingsState {
 }
 
 function clonePublishState(state: PublishPlaceAsState): PublishPlaceAsState {
+  const validMode: PublishFlowMode = state.mode === 'overwrite' ? 'overwrite' : 'create';
   return {
     ...state,
+    mode: validMode,
     creators: [...state.creators],
     genres: state.genres ? [...state.genres] : undefined,
-    playableDevices: { ...state.playableDevices },
+    playableDevices: normalizePlayableDevices(state.playableDevices),
     existingPlaces: state.existingPlaces
       ? state.existingPlaces.map((p) => ({ ...p }))
       : undefined,
@@ -901,17 +1281,18 @@ function createDeviceCheckboxes(
   devices: Record<PlayableDeviceId, boolean>,
   onToggle: (id: PlayableDeviceId, next: boolean) => void
 ): HTMLDivElement {
+  const doc = currentDoc();
   const grid = el('div', 'st-gs-check-grid');
   for (const dev of PLAYABLE_DEVICES) {
     const label = el('label', 'st-gs-check-label');
-    const cb = document.createElement('input');
+    const cb = doc.createElement('input');
     cb.type = 'checkbox';
     cb.checked = Boolean(devices[dev.id]);
     cb.addEventListener('change', () => {
       onToggle(dev.id, cb.checked);
     });
     label.appendChild(cb);
-    label.appendChild(document.createTextNode(dev.label));
+    label.appendChild(doc.createTextNode(dev.label));
     grid.appendChild(label);
   }
   return grid;
@@ -923,8 +1304,19 @@ function createGenreSelect(
   onChange: (genre: string) => void
 ): HTMLSelectElement {
   const sel = el('select', 'st-gs-select');
+  const seen = new Set<string>();
+  const options: string[] = [];
+  if (selected && !genres.includes(selected)) {
+    seen.add(selected);
+    options.push(selected);
+  }
   for (const g of genres) {
-    const opt = document.createElement('option');
+    if (!g || seen.has(g)) continue;
+    seen.add(g);
+    options.push(g);
+  }
+  for (const g of options) {
+    const opt = currentDoc().createElement('option');
     opt.value = g;
     opt.textContent = g;
     if (g === selected) opt.selected = true;
@@ -946,15 +1338,839 @@ function createNumberInput(
   input.min = String(min);
   input.max = String(max);
   input.step = String(step);
-  input.value = String(value);
+  let lastValid = Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : min;
+  input.value = String(lastValid);
+  input.addEventListener('input', () => {
+    const trimmed = input.value.trim();
+    if (!trimmed || trimmed === '-' || trimmed === '.' || trimmed === '-.') return;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < min || parsed > max) return;
+    lastValid = parsed;
+    onChange(parsed);
+  });
   input.addEventListener('change', () => {
-    const parsed = Number(input.value);
-    if (!Number.isFinite(parsed)) return;
+    const trimmed = input.value.trim();
+    if (!trimmed) {
+      input.value = String(lastValid);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      input.value = String(lastValid);
+      return;
+    }
     const clamped = Math.min(max, Math.max(min, parsed));
+    lastValid = clamped;
     input.value = String(clamped);
     onChange(clamped);
   });
   return input;
+}
+
+function normalizeAvatarScaleValue(
+  raw: number,
+  slider: { min: number; max: number }
+): number {
+  if (!Number.isFinite(raw)) return slider.min;
+  const scaled = slider.min >= 70 && raw > 0 && raw <= 2 ? Math.round(raw * 100) : Math.round(raw);
+  return Math.min(slider.max, Math.max(slider.min, scaled));
+}
+
+export function normalizeAvatarScale(scale: AvatarScaleValues): AvatarScaleValues {
+  const out = { ...scale };
+  for (const slider of AVATAR_SCALE_SLIDERS) {
+    out[slider.key] = normalizeAvatarScaleValue(scale[slider.key], slider);
+  }
+  return out;
+}
+
+export function detectAvatarScalePreset(scale: AvatarScaleValues): AvatarScalePresetId | undefined {
+  const norm = normalizeAvatarScale(scale);
+  for (const preset of AVATAR_SCALE_PRESETS) {
+    if (
+      norm.height === preset.values.height &&
+      norm.width === preset.values.width &&
+      norm.head === preset.values.head &&
+      norm.bodyType === preset.values.bodyType &&
+      norm.proportions === preset.values.proportions
+    ) {
+      return preset.id;
+    }
+  }
+  return undefined;
+}
+
+export function computeJumpPowerFromHeight(jumpHeight: number, gravity: number): number {
+  if (!Number.isFinite(jumpHeight) || !Number.isFinite(gravity) || jumpHeight <= 0 || gravity <= 0) {
+    return 0;
+  }
+  return Math.round(Math.sqrt(2 * gravity * jumpHeight) * 100) / 100;
+}
+
+export function computeJumpHeightFromPower(jumpPower: number, gravity: number): number {
+  if (!Number.isFinite(jumpPower) || !Number.isFinite(gravity) || jumpPower <= 0 || gravity <= 0) {
+    return 0;
+  }
+  return Math.round(((jumpPower * jumpPower) / (2 * gravity)) * 100) / 100;
+}
+
+export function detectWorldPreset(world: GameSettingsState['world']): WorldPresetId | null {
+  const near = (a: number, b: number): boolean => Math.abs(a - b) <= 0.05;
+  for (const preset of WORLD_PRESETS) {
+    if (
+      near(world.gravity, preset.gravity) &&
+      near(world.walkSpeed, preset.walkSpeed) &&
+      near(world.maxSlopeAngle, preset.maxSlopeAngle) &&
+      (world.useJumpPower
+        ? near(world.jumpPower, preset.jumpPower)
+        : near(world.jumpHeight, preset.jumpHeight))
+    ) {
+      return preset.id;
+    }
+  }
+  return null;
+}
+
+export function toApiUniverseAvatarType(
+  mode: AvatarTypeMode
+): 'MorphToR6' | 'MorphToR15' | 'PlayerChoice' {
+  if (mode === 'R6') return 'MorphToR6';
+  if (mode === 'R15') return 'MorphToR15';
+  return 'PlayerChoice';
+}
+
+export function fromApiUniverseAvatarType(raw: unknown): AvatarTypeMode {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'r6' || s === 'morphtor6') return 'R6';
+  if (s === 'r15' || s === 'morphtor15') return 'R15';
+  return 'PlayerChoice';
+}
+
+function normalizeApiPlayability(raw: unknown): PlayabilityMode {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'public') return 'Public';
+  if (s === 'friends') return 'Friends';
+  return 'Private';
+}
+
+function resolveNumericUniverseId(raw: string | number | undefined): number {
+  if (raw === undefined || raw === null) return 0;
+  const n = Number(String(raw).trim());
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function joinApiUrl(baseUrl: string | undefined, path: string): string {
+  const base = (baseUrl ?? '').replace(/\/+$/, '');
+  return `${base}${path}`;
+}
+
+async function fetchJsonValueSafe(
+  url: string,
+  init: RequestInit,
+  opts?: GameSettingsApiOptions
+): Promise<unknown> {
+  const fn = opts?.fetchImpl ?? (typeof fetch === 'function' ? fetch : null);
+  if (!fn) return null;
+  try {
+    const res = await fn(url, {
+      ...init,
+      signal: opts?.signal,
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function fetchJsonSafe(
+  url: string,
+  init: RequestInit,
+  opts?: GameSettingsApiOptions
+): Promise<Record<string, unknown> | null> {
+  const data = await fetchJsonValueSafe(url, init, opts);
+  return data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+}
+
+export interface RemoteUniverseGameSettings {
+  name?: string;
+  description?: string;
+  genre?: string;
+  playability?: PlayabilityMode;
+  avatarType?: AvatarTypeMode;
+  paidAccessEnabled?: boolean;
+  enableStudioAccessToApiServices?: boolean;
+  privateServersEnabled?: boolean;
+  allowCopying?: boolean;
+  collaborativeEditing?: boolean;
+  collaborators?: string[];
+  collaboratorEntries?: GameSettingsCollaboratorEntry[];
+  autoTextCapture?: boolean;
+  autoTranslate?: boolean;
+  playableDevices?: Record<PlayableDeviceId, boolean>;
+  maxPlayers?: number;
+  canManage?: boolean;
+  canCloudEdit?: boolean;
+}
+
+export async function fetchUniverseGameSettings(
+  universeId: string | number,
+  opts?: GameSettingsApiOptions
+): Promise<RemoteUniverseGameSettings | null> {
+  const uid = resolveNumericUniverseId(universeId);
+  if (uid <= 0) return null;
+
+  const [cfg, tc, place, collabJson, locJson, permJson] = await Promise.all([
+    fetchJsonSafe(
+      joinApiUrl(opts?.baseUrl, `/develop/v2/universes/${uid}/configuration`),
+      { method: 'GET' },
+      opts
+    ),
+    fetchJsonSafe(
+      joinApiUrl(opts?.baseUrl, `/team-create-api/v1/universes/${uid}/settings`),
+      { method: 'GET' },
+      opts
+    ),
+    fetchJsonSafe(
+      joinApiUrl(opts?.baseUrl, `/develop/v2/places/${uid}`),
+      { method: 'GET' },
+      opts
+    ),
+    fetchJsonSafe(
+      joinApiUrl(opts?.baseUrl, `/team-create-api/v1/universes/${uid}/collaborators`),
+      { method: 'GET' },
+      opts
+    ),
+    fetchJsonSafe(
+      joinApiUrl(
+        opts?.baseUrl,
+        `/localization-tables-api/v1/auto-localization-table/games/${uid}/auto-localization-table`
+      ),
+      { method: 'GET' },
+      opts
+    ),
+    fetchJsonSafe(
+      joinApiUrl(opts?.baseUrl, `/develop/v1/universes/${uid}/permissions`),
+      { method: 'GET' },
+      opts
+    ),
+  ]);
+
+  if (!cfg && !tc && !place && !collabJson && !locJson && !permJson) return null;
+
+  const out: RemoteUniverseGameSettings = {};
+  if (cfg) {
+    if (typeof cfg.name === 'string') out.name = cfg.name;
+    if (typeof cfg.description === 'string') out.description = cfg.description;
+    if (typeof cfg.genre === 'string') out.genre = cfg.genre;
+    if (cfg.privacyType !== undefined) out.playability = normalizeApiPlayability(cfg.privacyType);
+    if (cfg.universeAvatarType !== undefined) {
+      out.avatarType = fromApiUniverseAvatarType(cfg.universeAvatarType);
+    }
+    if (typeof cfg.isForSale === 'boolean') out.paidAccessEnabled = cfg.isForSale;
+    if (typeof cfg.studioAccessToApisAllowed === 'boolean') {
+      out.enableStudioAccessToApiServices = cfg.studioAccessToApisAllowed;
+    }
+    if (typeof cfg.allowPrivateServers === 'boolean') {
+      out.privateServersEnabled = cfg.allowPrivateServers;
+    }
+    if (typeof cfg.isCopyingAllowed === 'boolean') out.allowCopying = cfg.isCopyingAllowed;
+    if (Array.isArray(cfg.playableDevices)) {
+      const devices: Record<PlayableDeviceId, boolean> = {
+        Computer: false,
+        Phone: false,
+        Tablet: false,
+        Console: false,
+        VR: false,
+      };
+      for (const rawDev of cfg.playableDevices) {
+        const key = String(rawDev) as PlayableDeviceId;
+        if (key in devices) devices[key] = true;
+      }
+      if (countSelectedDevices(devices) > 0) {
+        out.playableDevices = devices;
+      }
+    }
+  }
+  if (tc && typeof tc.isEnabled === 'boolean') {
+    out.collaborativeEditing = tc.isEnabled;
+  }
+  if (place && typeof place.maxPlayerCount === 'number' && Number.isFinite(place.maxPlayerCount)) {
+    out.maxPlayers = Math.min(700, Math.max(1, Math.round(place.maxPlayerCount)));
+  }
+  if (collabJson && Array.isArray(collabJson.data)) {
+    const names: string[] = [];
+    const entries: GameSettingsCollaboratorEntry[] = [];
+    for (const entry of collabJson.data) {
+      if (typeof entry === 'string' && entry.trim()) {
+        names.push(entry.trim());
+      } else if (entry && typeof entry === 'object') {
+        const obj = entry as Record<string, unknown>;
+        const uname = obj.username ?? obj.name ?? obj.displayName;
+        if (typeof uname === 'string' && uname.trim()) {
+          const clean = uname.trim();
+          names.push(clean);
+          const sid = Number(obj.subjectId ?? obj.userId ?? 0);
+          entries.push({
+            subjectId: Number.isFinite(sid) && sid > 0 ? Math.floor(sid) : 0,
+            username: clean,
+            action: typeof obj.action === 'string' && obj.action ? obj.action : 'Edit',
+          });
+        }
+      }
+    }
+    if (names.length > 0) out.collaborators = names;
+    if (entries.length > 0) out.collaboratorEntries = entries;
+  }
+  if (locJson) {
+    if (typeof locJson.isAutoLocalizationTableEnabled === 'boolean') {
+      out.autoTextCapture = locJson.isAutoLocalizationTableEnabled;
+    }
+    if (typeof locJson.shouldUseCloudTable === 'boolean') {
+      out.autoTranslate = locJson.shouldUseCloudTable;
+    }
+  }
+  if (permJson) {
+    if (typeof permJson.canManage === 'boolean') out.canManage = permJson.canManage;
+    if (typeof permJson.canCloudEdit === 'boolean') out.canCloudEdit = permJson.canCloudEdit;
+  }
+  return out;
+}
+
+export async function saveUniverseGameSettings(
+  universeId: string | number,
+  state: GameSettingsState,
+  opts?: GameSettingsApiOptions
+): Promise<boolean> {
+  const uid = resolveNumericUniverseId(universeId);
+  if (uid <= 0) return false;
+
+  const startPlace = state.places.find((p) => p.isStartPlace) ?? state.places[0];
+  const placeId = resolveNumericUniverseId(startPlace?.id) || uid;
+  const playableDevices = PLAYABLE_DEVICES.filter((d) => state.basicInfo.playableDevices[d.id]).map(
+    (d) => d.id
+  );
+  const headers = { 'Content-Type': 'application/json' };
+
+  const requests: Promise<Record<string, unknown> | null>[] = [
+    fetchJsonSafe(
+      joinApiUrl(opts?.baseUrl, `/develop/v2/universes/${uid}/configuration`),
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          name: state.basicInfo.name,
+          description: state.basicInfo.description,
+          genre: state.basicInfo.genre,
+          privacyType: state.permissions.playability,
+          universeAvatarType: toApiUniverseAvatarType(state.avatar.avatarType),
+          isForSale: state.monetization.paidAccessEnabled,
+          studioAccessToApisAllowed: state.security.enableStudioAccessToApiServices,
+          allowPrivateServers: state.monetization.privateServersEnabled,
+          isCopyingAllowed: state.other.allowCopying,
+          playableDevices,
+        }),
+      },
+      opts
+    ),
+    fetchJsonSafe(
+      joinApiUrl(opts?.baseUrl, `/team-create-api/v1/universes/${uid}/settings`),
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          isEnabled: state.other.collaborativeEditing,
+        }),
+      },
+      opts
+    ),
+  ];
+  const patchedPlaceIds = new Set<number>();
+  const placesToPatch =
+    state.places.length > 0
+      ? state.places
+      : [{ id: String(uid), name: state.basicInfo.name, isStartPlace: true, maxPlayers: 50 }];
+  for (const place of placesToPatch) {
+    const pid = resolveNumericUniverseId(place.id) || (place.isStartPlace ? uid : 0);
+    if (pid <= 0 || patchedPlaceIds.has(pid)) continue;
+    patchedPlaceIds.add(pid);
+    const isStart = Boolean(place.isStartPlace) || pid === placeId;
+    requests.push(
+      fetchJsonSafe(
+        joinApiUrl(opts?.baseUrl, `/develop/v2/places/${pid}`),
+        {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({
+            name: isStart ? state.basicInfo.name : place.name,
+            ...(isStart ? { description: state.basicInfo.description } : {}),
+            maxPlayerCount: place.maxPlayers ?? 50,
+            allowCopying: state.other.allowCopying,
+            allowPrivateServers: state.monetization.privateServersEnabled,
+          }),
+        },
+        opts
+      )
+    );
+  }
+
+  if (state.permissions.playability === 'Public' || state.permissions.playability === 'Private') {
+    const act = state.permissions.playability === 'Public' ? 'activate' : 'deactivate';
+    requests.push(
+      fetchJsonSafe(
+        joinApiUrl(opts?.baseUrl, `/develop/v1/universes/${uid}/${act}`),
+        { method: 'POST' },
+        opts
+      )
+    );
+  }
+
+  const results = await Promise.all(requests);
+  return results.some(Boolean);
+}
+
+export async function fetchPublishTargets(
+  opts?: GameSettingsApiOptions
+): Promise<PublishPlaceAsTarget[]> {
+  const json = await fetchJsonSafe(
+    joinApiUrl(opts?.baseUrl, '/universes/v1/search'),
+    { method: 'GET' },
+    opts
+  );
+  const rawList = Array.isArray(json?.data) ? json.data : [];
+  const targets: PublishPlaceAsTarget[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = String(obj.rootPlaceId ?? obj.id ?? '').trim();
+    if (!id) continue;
+    const creatorObj =
+      obj.creator && typeof obj.creator === 'object'
+        ? (obj.creator as Record<string, unknown>)
+        : null;
+    const creator = String(obj.creatorName ?? creatorObj?.name ?? 'Me');
+    targets.push({
+      id,
+      name: String(obj.name ?? `Place ${id}`),
+      creator,
+      updatedAt: typeof obj.updated === 'string' ? obj.updated : undefined,
+    });
+  }
+  return targets;
+}
+
+function parseCollaboratorsResponse(
+  json: Record<string, unknown> | null
+): GameSettingsCollaboratorEntry[] {
+  const raw = Array.isArray(json?.data) ? json.data : [];
+  const entries: GameSettingsCollaboratorEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const username = String(obj.username ?? obj.name ?? obj.displayName ?? '').trim();
+    if (!username) continue;
+    const sid = Number(obj.subjectId ?? obj.userId ?? 0);
+    entries.push({
+      subjectId: Number.isFinite(sid) && sid > 0 ? Math.floor(sid) : 0,
+      username,
+      action: typeof obj.action === 'string' && obj.action ? obj.action : 'Edit',
+    });
+  }
+  return entries;
+}
+
+export async function fetchUniverseCollaborators(
+  universeId: string | number,
+  opts?: GameSettingsApiOptions
+): Promise<GameSettingsCollaboratorEntry[]> {
+  const uid = resolveNumericUniverseId(universeId);
+  if (uid <= 0) return [];
+  const json = await fetchJsonSafe(
+    joinApiUrl(opts?.baseUrl, `/team-create-api/v1/universes/${uid}/collaborators`),
+    { method: 'GET' },
+    opts
+  );
+  return parseCollaboratorsResponse(json);
+}
+
+export async function addUniverseCollaborator(
+  universeId: string | number,
+  input: { username?: string; subjectId?: number; action?: string },
+  opts?: GameSettingsApiOptions
+): Promise<GameSettingsCollaboratorEntry[] | null> {
+  const uid = resolveNumericUniverseId(universeId);
+  if (uid <= 0) return null;
+  const json = await fetchJsonSafe(
+    joinApiUrl(opts?.baseUrl, `/team-create-api/v1/universes/${uid}/collaborators`),
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(input.subjectId && input.subjectId > 0 ? { subjectId: input.subjectId } : {}),
+        ...(input.username ? { username: input.username } : {}),
+        action: input.action ?? 'Edit',
+      }),
+    },
+    opts
+  );
+  if (!json) return null;
+  return parseCollaboratorsResponse(json);
+}
+
+export async function removeUniverseCollaborator(
+  universeId: string | number,
+  subjectId: number,
+  opts?: GameSettingsApiOptions
+): Promise<boolean> {
+  const uid = resolveNumericUniverseId(universeId);
+  if (uid <= 0 || !Number.isFinite(subjectId) || subjectId <= 0) return false;
+  const sid = Math.floor(subjectId);
+  const json = await fetchJsonSafe(
+    joinApiUrl(
+      opts?.baseUrl,
+      `/team-create-api/v1/universes/${uid}/collaborators?subjectId=${sid}`
+    ),
+    {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subjectId: sid }),
+    },
+    opts
+  );
+  return Boolean(json);
+}
+
+export async function createUniverseDeveloperProduct(
+  universeId: string | number,
+  input: { name: string; description?: string; priceInRobux: number },
+  opts?: GameSettingsApiOptions
+): Promise<GameSettingsDevProductEntry | null> {
+  const uid = resolveNumericUniverseId(universeId);
+  const cleanName = input.name.trim();
+  if (uid <= 0 || !cleanName) return null;
+  const price = Number.isFinite(input.priceInRobux)
+    ? Math.max(0, Math.round(input.priceInRobux))
+    : 0;
+  const json = await fetchJsonSafe(
+    joinApiUrl(opts?.baseUrl, `/developer-products/v1/universes/${uid}/developerproducts`),
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: cleanName,
+        description: input.description ?? '',
+        priceInRobux: price,
+      }),
+    },
+    opts
+  );
+  if (!json) return null;
+  const rawPrice = json.PriceInRobux ?? json.priceInRobux ?? price;
+  return {
+    id: String(json.ProductId ?? json.DeveloperProductId ?? json.id ?? ''),
+    name: String(json.Name ?? json.name ?? cleanName),
+    price: typeof rawPrice === 'number' && Number.isFinite(rawPrice) ? rawPrice : price,
+    description:
+      typeof json.Description === 'string'
+        ? json.Description
+        : typeof json.description === 'string'
+          ? json.description
+          : input.description,
+  };
+}
+
+export async function fetchUniversePlaces(
+  universeId: string | number,
+  opts?: GameSettingsApiOptions
+): Promise<GameSettingsPlaceEntry[]> {
+  const uid = resolveNumericUniverseId(universeId);
+  if (uid <= 0) return [];
+  const json =
+    (await fetchJsonSafe(
+      joinApiUrl(opts?.baseUrl, `/develop/v1/universes/${uid}/places?limit=50`),
+      { method: 'GET' },
+      opts
+    )) ??
+    (await fetchJsonSafe(
+      joinApiUrl(opts?.baseUrl, `/v1/universes/${uid}/places?limit=50`),
+      { method: 'GET' },
+      opts
+    ));
+  const raw = Array.isArray(json?.data) ? json.data : [];
+  const places: GameSettingsPlaceEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = String(obj.id ?? obj.placeId ?? '').trim();
+    if (!id) continue;
+    const maxRaw = obj.maxPlayerCount ?? obj.maxPlayers;
+    places.push({
+      id,
+      name: String(obj.name ?? `Place ${id}`),
+      isStartPlace: Boolean(obj.isRootPlace ?? obj.isStartPlace ?? id === String(uid)),
+      maxPlayers:
+        typeof maxRaw === 'number' && Number.isFinite(maxRaw)
+          ? Math.min(700, Math.max(1, Math.round(maxRaw)))
+          : undefined,
+    });
+  }
+  return places;
+}
+
+export async function fetchUniverseSecrets(
+  universeId: string | number,
+  opts?: GameSettingsApiOptions
+): Promise<GameSettingsLocalSecret[]> {
+  const uid = resolveNumericUniverseId(universeId);
+  if (uid <= 0) return [];
+  const json = await fetchJsonSafe(
+    joinApiUrl(opts?.baseUrl, `/secrets-store/v1/universes/${uid}/secrets`),
+    { method: 'GET' },
+    opts
+  );
+  const raw = Array.isArray(json?.secrets)
+    ? json.secrets
+    : Array.isArray(json?.data)
+      ? json.data
+      : [];
+  const out: GameSettingsLocalSecret[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const name = String(obj.name ?? obj.key ?? '').trim();
+    if (!name) continue;
+    const domain = String(obj.domain ?? '*').trim() || '*';
+    const hasValue =
+      typeof obj.hasValue === 'boolean'
+        ? obj.hasValue
+        : Boolean(obj.value ?? true);
+    out.push({ name, domain, hasValue });
+  }
+  return out;
+}
+
+export async function fetchUniverseDataStores(
+  universeId: string | number,
+  opts?: GameSettingsApiOptions
+): Promise<GameSettingsDataStoreEntry[]> {
+  const uid = resolveNumericUniverseId(universeId);
+  if (uid <= 0) return [];
+  const json = await fetchJsonSafe(
+    joinApiUrl(opts?.baseUrl, `/datastores/v1/universes/${uid}/standard-datastores`),
+    { method: 'GET' },
+    opts
+  );
+  const raw = Array.isArray(json?.datastores) ? json.datastores : [];
+  const out: GameSettingsDataStoreEntry[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim()) {
+      out.push({ name: item.trim() });
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      const name = String(obj.name ?? '').trim();
+      if (name) {
+        out.push({
+          name,
+          createdTime: typeof obj.createdTime === 'string' ? obj.createdTime : undefined,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+export async function fetchPublishCreators(
+  opts?: GameSettingsApiOptions
+): Promise<string[]> {
+  const json = await fetchJsonSafe(
+    joinApiUrl(opts?.baseUrl, '/creator-home-api/v1/groups'),
+    { method: 'GET' },
+    opts
+  );
+  const rawList = Array.isArray(json?.groups)
+    ? json.groups
+    : Array.isArray(json?.data)
+      ? json.data
+      : [];
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const name = String(obj.name ?? obj.groupName ?? '').trim();
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    names.push(name);
+  }
+  return names;
+}
+
+export async function fetchUniverseMonetizationCatalog(
+  universeId: string | number,
+  opts?: GameSettingsApiOptions
+): Promise<UniverseMonetizationCatalog> {
+  const uid = resolveNumericUniverseId(universeId);
+  if (uid <= 0) {
+    return {
+      gamePasses: [],
+      developerProducts: [],
+      privateServers: [],
+      badges: [],
+      freeBadgesQuota: null,
+    };
+  }
+
+  const [passesJson, devProdsJson, privServersJson, badgesJson, quotaJson] = await Promise.all([
+    fetchJsonSafe(
+      joinApiUrl(opts?.baseUrl, `/game-passes/v1/universes/${uid}/game-passes`),
+      { method: 'GET' },
+      opts
+    ),
+    fetchJsonSafe(
+      joinApiUrl(opts?.baseUrl, `/developer-products/v1/universes/${uid}/developerproducts`),
+      { method: 'GET' },
+      opts
+    ),
+    fetchJsonSafe(
+      joinApiUrl(opts?.baseUrl, `/private-servers/v1/universes/${uid}/private-servers`),
+      { method: 'GET' },
+      opts
+    ),
+    fetchJsonSafe(
+      joinApiUrl(opts?.baseUrl, `/badges/v1/universes/${uid}/badges`),
+      { method: 'GET' },
+      opts
+    ),
+    fetchJsonValueSafe(
+      joinApiUrl(opts?.baseUrl, `/badges/v1/universes/${uid}/free-badges-quota`),
+      { method: 'GET' },
+      opts
+    ),
+  ]);
+
+  const rawPasses = Array.isArray(passesJson?.data)
+    ? passesJson.data
+    : Array.isArray(passesJson?.gamePasses)
+      ? passesJson.gamePasses
+      : [];
+  const gamePasses: GameSettingsPassEntry[] = rawPasses
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      id: String(item.id ?? item.productId ?? ''),
+      name: String(item.displayName ?? item.name ?? 'Unnamed Pass'),
+      price: typeof item.price === 'number' && Number.isFinite(item.price) ? item.price : null,
+      isForSale: typeof item.isForSale === 'boolean' ? item.isForSale : undefined,
+    }));
+
+  const rawProds = Array.isArray(devProdsJson?.DeveloperProducts)
+    ? devProdsJson.DeveloperProducts
+    : Array.isArray(devProdsJson?.data)
+      ? devProdsJson.data
+      : [];
+  const developerProducts: GameSettingsDevProductEntry[] = rawProds
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => {
+      const rawPrice = item.PriceInRobux ?? item.priceInRobux ?? item.price;
+      return {
+        id: String(item.ProductId ?? item.id ?? ''),
+        name: String(item.Name ?? item.name ?? 'Unnamed Product'),
+        price: typeof rawPrice === 'number' && Number.isFinite(rawPrice) ? rawPrice : null,
+        description:
+          typeof item.Description === 'string'
+            ? item.Description
+            : typeof item.description === 'string'
+              ? item.description
+              : undefined,
+      };
+    });
+
+  const rawServers = Array.isArray(privServersJson?.data) ? privServersJson.data : [];
+  const privateServers: GameSettingsPrivateServerEntry[] = rawServers
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      id: String(item.vipServerId ?? item.id ?? ''),
+      name: String(item.name ?? 'Private Server'),
+      active: Boolean(item.active ?? true),
+      maxPlayers:
+        typeof item.maxPlayers === 'number' && Number.isFinite(item.maxPlayers)
+          ? item.maxPlayers
+          : undefined,
+    }));
+
+  const rawBadges = Array.isArray(badgesJson?.data) ? badgesJson.data : [];
+  const badges: GameSettingsBadgeEntry[] = rawBadges
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => {
+      const stats =
+        item.statistics && typeof item.statistics === 'object'
+          ? (item.statistics as Record<string, unknown>)
+          : null;
+      return {
+        id: String(item.id ?? ''),
+        name: String(item.displayName ?? item.name ?? 'Unnamed Badge'),
+        enabled: item.enabled !== false,
+        awardedCount:
+          typeof stats?.awardedCount === 'number' && Number.isFinite(stats.awardedCount)
+            ? stats.awardedCount
+            : undefined,
+      };
+    });
+
+  const rawQuota =
+    typeof quotaJson === 'number'
+      ? quotaJson
+      : quotaJson && typeof quotaJson === 'object'
+        ? ((quotaJson as Record<string, unknown>).quota ??
+          (quotaJson as Record<string, unknown>).freeBadgesQuota)
+        : null;
+  const freeBadgesQuota =
+    typeof rawQuota === 'number' && Number.isFinite(rawQuota) ? rawQuota : null;
+
+  return { gamePasses, developerProducts, privateServers, badges, freeBadgesQuota };
+}
+
+export interface PlayTestGameSettingsSnapshot {
+  httpEnabled: boolean;
+  studioApiAccess: boolean;
+  thirdPartySales: boolean;
+  thirdPartyTeleports: boolean;
+  clientSideTeleports: boolean;
+  meshTextureApis: boolean;
+  localSecrets: GameSettingsLocalSecret[];
+  maxPlayers: number;
+  allowCopying: boolean;
+  collaborativeEditing: boolean;
+  draftsMode: boolean;
+  localization: GameSettingsState['localization'];
+  avatar: AvatarSettingsSummary;
+  world: WorldSyncPayload;
+}
+
+export function toPlayTestGameSettingsSnapshot(
+  state: GameSettingsState
+): PlayTestGameSettingsSnapshot {
+  const startPlace = state.places.find((p) => p.isStartPlace) ?? state.places[0];
+  const rawMax = startPlace?.maxPlayers;
+  const maxPlayers =
+    typeof rawMax === 'number' && Number.isFinite(rawMax)
+      ? Math.min(700, Math.max(1, Math.round(rawMax)))
+      : 50;
+  return {
+    httpEnabled: Boolean(state.security.allowHttpRequests),
+    studioApiAccess: Boolean(state.security.enableStudioAccessToApiServices),
+    thirdPartySales: Boolean(state.security.allowThirdPartySales),
+    thirdPartyTeleports: Boolean(state.security.allowThirdPartyTeleports),
+    clientSideTeleports: state.security.allowClientSideTeleports !== false,
+    meshTextureApis: Boolean(state.security.allowMeshTextureApis),
+    localSecrets: (state.security.localSecrets ?? []).map((s) => ({ ...s })),
+    maxPlayers,
+    allowCopying: Boolean(state.other.allowCopying),
+    collaborativeEditing: Boolean(state.other.collaborativeEditing),
+    draftsMode: Boolean(state.other.collaborativeEditing && state.other.draftsMode),
+    localization: { ...state.localization },
+    avatar: toAvatarSettingsSummary(state.avatar),
+    world: toWorkspaceStarterPlayerProps(state.world),
+  };
 }
 
 export function renderGameSettingsDialog(
@@ -962,11 +2178,93 @@ export function renderGameSettingsDialog(
   state: GameSettingsState,
   callbacks: GameSettingsCallbacks = {}
 ): StudioDialogHandle {
-  ensureGameSettingsStyles();
+  ensureGameSettingsStyles(container.ownerDocument);
   const draft = cloneGameSettingsState(state);
+  draft.avatar.scale = normalizeAvatarScale(draft.avatar.scale);
+  if (draft.avatar.preset === undefined) {
+    draft.avatar.preset = detectAvatarScalePreset(draft.avatar.scale);
+  }
+  if (draft.world.preset === null) {
+    draft.world.preset = detectWorldPreset(draft.world);
+  }
+
+  const remoteUniverseId = resolveNumericUniverseId(
+    callbacks.universeId ?? state.universeId
+  );
+  const remoteSyncEnabled =
+    remoteUniverseId > 0 && callbacks.syncWithApi !== false;
+  let disposed = false;
+  const abortController =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const apiOpts: GameSettingsApiOptions = {
+    baseUrl: callbacks.apiBaseUrl,
+    fetchImpl: callbacks.fetchImpl,
+    signal: abortController?.signal,
+  };
+  let monetizationCatalogLoaded = false;
+  let monetizationCatalogLoading = false;
+  let datastoresLoaded = false;
+  let datastoresLoading = false;
+  let secretsLoaded = false;
+  let secretsLoading = false;
+  let placesLoaded = false;
+  let placesLoading = false;
+  let remoteStartMaxPlayers: number | null = null;
+  let canManageUniverse = true;
+  let localDevProductSeq = 1;
+  const collaboratorSubjectIds = new Map<string, number>();
+  const collaboratorActions = new Map<string, string>();
+
+  const validateGameSettings = (): string | null => {
+    if (!draft.basicInfo.name.trim()) {
+      return 'Name cannot be empty.';
+    }
+    if (draft.basicInfo.name.length > 50) {
+      return 'Name must be 50 characters or fewer.';
+    }
+    if (draft.basicInfo.description.length > 1000) {
+      return 'Description must be 1000 characters or fewer.';
+    }
+    if (countSelectedDevices(draft.basicInfo.playableDevices) === 0) {
+      return 'You must select at least one playable device.';
+    }
+    return null;
+  };
+
+  let saveBtnRef: HTMLButtonElement | null = null;
+  let revertBtnRef: HTMLButtonElement | null = null;
+  let errorBannerRef: HTMLDivElement | null = null;
+  let dirtyBadgeRef: HTMLSpanElement | null = null;
+  let savedSnapshot = cloneGameSettingsState(draft);
+
+  const syncValidationUi = (): void => {
+    if (saveBtnRef) {
+      saveBtnRef.disabled = !canManageUniverse || Boolean(draft.validationError);
+    }
+    if (errorBannerRef) {
+      if (draft.validationError) {
+        errorBannerRef.textContent = draft.validationError;
+        errorBannerRef.hidden = false;
+      } else {
+        errorBannerRef.textContent = '';
+        errorBannerRef.hidden = true;
+      }
+    }
+  };
+
+  const syncDirtyUi = (): void => {
+    if (dirtyBadgeRef) {
+      dirtyBadgeRef.textContent = draft.isDirty ? 'Unsaved changes' : '';
+      dirtyBadgeRef.hidden = !draft.isDirty;
+    }
+    if (revertBtnRef) {
+      revertBtnRef.disabled = !draft.isDirty;
+    }
+  };
 
   const emitChange = (rerender = false): void => {
     draft.isDirty = true;
+    syncDirtyUi();
     callbacks.onChange?.(cloneGameSettingsState(draft));
     if (rerender) render();
   };
@@ -976,34 +2274,105 @@ export function renderGameSettingsDialog(
       ?? GAME_SETTINGS_CATEGORIES[0];
     content.appendChild(el('h2', 'st-gs-page-title', cat.label));
 
-    if (draft.validationError) {
-      content.appendChild(el('div', 'st-gs-error', draft.validationError));
+    const errBanner = el('div', 'st-gs-error', draft.validationError ?? '');
+    errBanner.setAttribute('role', 'alert');
+    errBanner.setAttribute('aria-live', 'polite');
+    errBanner.hidden = !draft.validationError;
+    errorBannerRef = errBanner;
+    content.appendChild(errBanner);
+
+    if (!canManageUniverse) {
+      content.appendChild(
+        el(
+          'div',
+          'st-gs-warning',
+          'You do not have permission to edit settings for this experience.'
+        )
+      );
     }
 
     switch (draft.activeCategory) {
       case 'basic_info': {
+        const nameWrap = el('div');
         const nameInput = el('input', 'st-gs-input');
         nameInput.type = 'text';
         nameInput.maxLength = 50;
         nameInput.value = draft.basicInfo.name;
+        const nameInvalid = !draft.basicInfo.name.trim() || draft.basicInfo.name.length > 50;
+        if (nameInvalid && draft.validationError) {
+          nameInput.setAttribute('aria-invalid', 'true');
+        }
+        const nameCount = el(
+          'div',
+          draft.basicInfo.name.length > 50 ? 'st-gs-char-count is-over' : 'st-gs-char-count',
+          `${draft.basicInfo.name.length}/50`
+        );
         nameInput.addEventListener('input', () => {
+          const prevName = draft.basicInfo.name;
           draft.basicInfo.name = nameInput.value;
+          const startPlace = draft.places.find((p) => p.isStartPlace);
+          if (startPlace && (!startPlace.name || startPlace.name === prevName)) {
+            startPlace.name = nameInput.value;
+          }
+          nameCount.textContent = `${draft.basicInfo.name.length}/50`;
+          nameCount.classList.toggle('is-over', draft.basicInfo.name.length > 50);
+          const invalid = !draft.basicInfo.name.trim() || draft.basicInfo.name.length > 50;
+          if (invalid) {
+            nameInput.setAttribute('aria-invalid', 'true');
+          } else {
+            nameInput.removeAttribute('aria-invalid');
+          }
+          draft.validationError = validateGameSettings();
+          syncValidationUi();
           emitChange(false);
         });
-        content.appendChild(createFormRow('Name', nameInput));
+        nameWrap.appendChild(nameInput);
+        nameWrap.appendChild(nameCount);
+        content.appendChild(createFormRow('Name', nameWrap));
 
+        const descWrap = el('div');
         const descInput = el('textarea', 'st-gs-textarea');
         descInput.maxLength = 1000;
         descInput.value = draft.basicInfo.description;
+        if (draft.basicInfo.description.length > 1000) {
+          descInput.setAttribute('aria-invalid', 'true');
+        }
+        const descCount = el(
+          'div',
+          draft.basicInfo.description.length > 1000 ? 'st-gs-char-count is-over' : 'st-gs-char-count',
+          `${draft.basicInfo.description.length}/1000`
+        );
         descInput.addEventListener('input', () => {
           draft.basicInfo.description = descInput.value;
+          descCount.textContent = `${draft.basicInfo.description.length}/1000`;
+          descCount.classList.toggle('is-over', draft.basicInfo.description.length > 1000);
+          if (draft.basicInfo.description.length > 1000) {
+            descInput.setAttribute('aria-invalid', 'true');
+          } else {
+            descInput.removeAttribute('aria-invalid');
+          }
+          draft.validationError = validateGameSettings();
+          syncValidationUi();
           emitChange(false);
         });
-        content.appendChild(createFormRow('Description', descInput));
+        descWrap.appendChild(descInput);
+        descWrap.appendChild(descCount);
+        content.appendChild(createFormRow('Description', descWrap));
 
         const creatorLabel = el('div', 'st-gs-meta', draft.basicInfo.creator);
         creatorLabel.style.paddingTop = '4px';
         content.appendChild(createFormRow('Game Owner', creatorLabel));
+
+        if (draft.basicInfo.iconUrl) {
+          const iconImg = currentDoc().createElement('img');
+          iconImg.className = 'st-gs-icon-preview';
+          iconImg.src = draft.basicInfo.iconUrl;
+          iconImg.alt = `${draft.basicInfo.name || 'Experience'} icon`;
+          iconImg.addEventListener('error', () => {
+            iconImg.style.display = 'none';
+          });
+          content.appendChild(createFormRow('Game Icon', iconImg));
+        }
 
         const genreSelect = createGenreSelect(draft.basicInfo.genre, STUDIO_GENRES, (g) => {
           draft.basicInfo.genre = g;
@@ -1011,23 +2380,58 @@ export function renderGameSettingsDialog(
         });
         content.appendChild(createFormRow('Genre', genreSelect));
 
+        if (draft.basicInfo.subgenre !== undefined) {
+          const subgenreInput = el('input', 'st-gs-input');
+          subgenreInput.type = 'text';
+          subgenreInput.maxLength = 50;
+          subgenreInput.value = draft.basicInfo.subgenre;
+          subgenreInput.placeholder = 'Optional subgenre';
+          subgenreInput.addEventListener('input', () => {
+            draft.basicInfo.subgenre = subgenreInput.value;
+            emitChange(false);
+          });
+          content.appendChild(createFormRow('Subgenre', subgenreInput));
+        }
+
+        const devWrap = el('div');
+        const formatDeviceNote = (): string => {
+          const notes: string[] = [];
+          if (draft.basicInfo.playableDevices.Console) {
+            notes.push('Console experiences require gamepad navigation and console content compliance.');
+          }
+          if (draft.basicInfo.playableDevices.VR) {
+            notes.push('VR enabled for supported headsets.');
+          }
+          return notes.join(' ');
+        };
+        const devNote = el('p', 'st-gs-desc', formatDeviceNote());
+        devNote.hidden = !devNote.textContent;
         const devGrid = createDeviceCheckboxes(draft.basicInfo.playableDevices, (id, next) => {
           draft.basicInfo.playableDevices[id] = next;
-          draft.validationError =
-            countSelectedDevices(draft.basicInfo.playableDevices) === 0
-              ? 'You must select at least one playable device.'
-              : null;
-          emitChange(true);
+          const note = formatDeviceNote();
+          devNote.textContent = note;
+          devNote.hidden = !note;
+          draft.validationError = validateGameSettings();
+          syncValidationUi();
+          emitChange(false);
         });
-        content.appendChild(createFormRow('Playable Devices', devGrid));
+        devWrap.appendChild(devGrid);
+        devWrap.appendChild(devNote);
+        content.appendChild(createFormRow('Playable Devices', devWrap));
         break;
       }
 
       case 'permissions': {
+        const playabilityWrap = el('div');
         const group = el('div', 'st-gs-radio-group');
+        const playabilityDesc = el(
+          'p',
+          'st-gs-desc',
+          PLAYABILITY_DESCRIPTIONS[draft.permissions.playability] ?? ''
+        );
         for (const mode of ['Public', 'Friends', 'Private'] as PlayabilityMode[]) {
           const label = el('label', 'st-gs-radio-label');
-          const radio = document.createElement('input');
+          const radio = currentDoc().createElement('input');
           radio.type = 'radio';
           radio.name = 'st-gs-playability';
           radio.value = mode;
@@ -1035,21 +2439,150 @@ export function renderGameSettingsDialog(
           radio.addEventListener('change', () => {
             if (!radio.checked) return;
             draft.permissions.playability = mode;
+            playabilityDesc.textContent = PLAYABILITY_DESCRIPTIONS[mode] ?? '';
             emitChange(false);
           });
           label.appendChild(radio);
-          label.appendChild(document.createTextNode(mode));
+          label.appendChild(currentDoc().createTextNode(mode));
           group.appendChild(label);
         }
-        content.appendChild(createFormRow('Playability', group));
+        playabilityWrap.appendChild(group);
+        playabilityWrap.appendChild(playabilityDesc);
+        content.appendChild(createFormRow('Playability', playabilityWrap));
 
         const collabWrap = el('div');
+        const addRow = el('div', 'st-gs-collab-add');
+        const collabInput = el('input', 'st-gs-input');
+        collabInput.type = 'text';
+        collabInput.placeholder = 'Add collaborator username...';
+        collabInput.setAttribute('aria-label', 'Add collaborator username');
+        const roleSelect = el('select', 'st-gs-select');
+        roleSelect.style.width = '88px';
+        roleSelect.style.flex = '0 0 auto';
+        roleSelect.setAttribute('aria-label', 'Collaborator permission');
+        for (const role of ['Edit', 'Play'] as const) {
+          const opt = currentDoc().createElement('option');
+          opt.value = role;
+          opt.textContent = role;
+          roleSelect.appendChild(opt);
+        }
+        const addCollab = (): void => {
+          const name = collabInput.value.trim();
+          if (!name) return;
+          const action = roleSelect.value === 'Play' ? 'Play' : 'Edit';
+          const exists = draft.permissions.collaborators.some(
+            (c) => c.toLowerCase() === name.toLowerCase()
+          );
+          if (exists) {
+            collabInput.value = '';
+            return;
+          }
+          draft.permissions.collaborators.push(name);
+          collaboratorActions.set(name.toLowerCase(), action);
+          if (remoteSyncEnabled) {
+            void addUniverseCollaborator(
+              remoteUniverseId,
+              { username: name, action },
+              apiOpts
+            ).then((entries) => {
+              if (disposed || !entries) return;
+              for (const entry of entries) {
+                if (entry.subjectId > 0) {
+                  collaboratorSubjectIds.set(entry.username.toLowerCase(), entry.subjectId);
+                }
+                if (entry.action) {
+                  collaboratorActions.set(entry.username.toLowerCase(), entry.action);
+                }
+              }
+            });
+          }
+          emitChange(true);
+        };
+        collabInput.addEventListener('keydown', (ev) => {
+          if (isImeComposing(ev)) return;
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            addCollab();
+          }
+        });
+        const addCollabBtn = el('button', 'st-gs-btn', 'Add');
+        addCollabBtn.type = 'button';
+        addCollabBtn.addEventListener('click', addCollab);
+        addRow.appendChild(collabInput);
+        addRow.appendChild(roleSelect);
+        addRow.appendChild(addCollabBtn);
+        collabWrap.appendChild(addRow);
+
         if (draft.permissions.collaborators.length === 0) {
           collabWrap.appendChild(el('p', 'st-gs-desc', 'No collaborators added.'));
         } else {
-          for (const name of draft.permissions.collaborators) {
-            collabWrap.appendChild(el('div', 'st-gs-meta', name));
-          }
+          const list = el('div', 'st-gs-collab-list');
+          draft.permissions.collaborators.forEach((name, idx) => {
+            const item = el('div', 'st-gs-collab-item');
+            const isOwner =
+              Boolean(draft.basicInfo.creator) &&
+              name.toLowerCase() === draft.basicInfo.creator.toLowerCase();
+            const currentRole = collaboratorActions.get(name.toLowerCase()) ?? 'Edit';
+            item.appendChild(
+              el('span', undefined, isOwner ? `${name} (Owner)` : name)
+            );
+            if (!isOwner) {
+              const rowControls = el('div');
+              rowControls.style.display = 'inline-flex';
+              rowControls.style.alignItems = 'center';
+              rowControls.style.gap = '6px';
+
+              const itemRoleSelect = el('select', 'st-gs-select');
+              itemRoleSelect.style.width = '76px';
+              itemRoleSelect.style.padding = '2px 5px';
+              itemRoleSelect.setAttribute('aria-label', `Permission for ${name}`);
+              for (const r of ['Edit', 'Play'] as const) {
+                const opt = currentDoc().createElement('option');
+                opt.value = r;
+                opt.textContent = r;
+                if (r === currentRole) opt.selected = true;
+                itemRoleSelect.appendChild(opt);
+              }
+              itemRoleSelect.addEventListener('change', () => {
+                const nextAction = itemRoleSelect.value === 'Play' ? 'Play' : 'Edit';
+                collaboratorActions.set(name.toLowerCase(), nextAction);
+                if (remoteSyncEnabled) {
+                  const sid = collaboratorSubjectIds.get(name.toLowerCase());
+                  void addUniverseCollaborator(
+                    remoteUniverseId,
+                    {
+                      username: name,
+                      ...(sid && sid > 0 ? { subjectId: sid } : {}),
+                      action: nextAction,
+                    },
+                    apiOpts
+                  );
+                }
+                emitChange(false);
+              });
+
+              const removeBtn = el('button', 'st-gs-btn st-gs-btn-sm', 'Remove');
+              removeBtn.type = 'button';
+              removeBtn.setAttribute('aria-label', `Remove ${name}`);
+              removeBtn.addEventListener('click', () => {
+                draft.permissions.collaborators.splice(idx, 1);
+                collaboratorActions.delete(name.toLowerCase());
+                if (remoteSyncEnabled) {
+                  const sid = collaboratorSubjectIds.get(name.toLowerCase());
+                  if (sid && sid > 0) {
+                    collaboratorSubjectIds.delete(name.toLowerCase());
+                    void removeUniverseCollaborator(remoteUniverseId, sid, apiOpts);
+                  }
+                }
+                emitChange(true);
+              });
+              rowControls.appendChild(itemRoleSelect);
+              rowControls.appendChild(removeBtn);
+              item.appendChild(rowControls);
+            }
+            list.appendChild(item);
+          });
+          collabWrap.appendChild(list);
         }
         content.appendChild(createFormRow('Collaborators', collabWrap));
         break;
@@ -1063,20 +2596,38 @@ export function renderGameSettingsDialog(
             draft.monetization.paidAccessEnabled,
             (next) => {
               draft.monetization.paidAccessEnabled = next;
+              if (
+                next &&
+                (!Number.isFinite(draft.monetization.paidAccessPrice) ||
+                  draft.monetization.paidAccessPrice < 25)
+              ) {
+                draft.monetization.paidAccessPrice = 25;
+              }
               emitChange(true);
             }
           )
         );
         if (draft.monetization.paidAccessEnabled) {
-          content.appendChild(
-            createFormRow(
-              'Price (Robux)',
-              createNumberInput(draft.monetization.paidAccessPrice, 25, 1000, 1, (v) => {
-                draft.monetization.paidAccessPrice = v;
-                emitChange(false);
-              })
-            )
+          const paidPrice = Number.isFinite(draft.monetization.paidAccessPrice)
+            ? Math.min(1000, Math.max(25, Math.round(draft.monetization.paidAccessPrice)))
+            : 25;
+          draft.monetization.paidAccessPrice = paidPrice;
+          const paidWrap = el('div');
+          const paidHint = el(
+            'p',
+            'st-gs-desc',
+            `You earn ${Math.floor(paidPrice * 0.7)} Robux per purchase (70% after 30% marketplace fee).`
           );
+          paidWrap.appendChild(
+            createNumberInput(paidPrice, 25, 1000, 1, (v) => {
+              const rounded = Math.round(v);
+              draft.monetization.paidAccessPrice = rounded;
+              paidHint.textContent = `You earn ${Math.floor(rounded * 0.7)} Robux per purchase (70% after 30% marketplace fee).`;
+              emitChange(false);
+            })
+          );
+          paidWrap.appendChild(paidHint);
+          content.appendChild(createFormRow('Price (Robux)', paidWrap));
         }
         content.appendChild(
           createToggleRow(
@@ -1085,20 +2636,38 @@ export function renderGameSettingsDialog(
             draft.monetization.privateServersEnabled,
             (next) => {
               draft.monetization.privateServersEnabled = next;
+              if (
+                next &&
+                (!Number.isFinite(draft.monetization.privateServerPrice) ||
+                  draft.monetization.privateServerPrice < 0)
+              ) {
+                draft.monetization.privateServerPrice = 0;
+              }
               emitChange(true);
             }
           )
         );
         if (draft.monetization.privateServersEnabled) {
-          content.appendChild(
-            createFormRow(
-              'Monthly Price (Robux)',
-              createNumberInput(draft.monetization.privateServerPrice, 0, 10000, 1, (v) => {
-                draft.monetization.privateServerPrice = v;
-                emitChange(false);
-              })
-            )
+          const psPrice = Number.isFinite(draft.monetization.privateServerPrice)
+            ? Math.min(10000, Math.max(0, Math.round(draft.monetization.privateServerPrice)))
+            : 0;
+          draft.monetization.privateServerPrice = psPrice;
+          const formatPsHint = (p: number): string =>
+            p === 0
+              ? 'Free private servers (0 Robux/month).'
+              : `You earn ${Math.floor(p * 0.7)} Robux/month per server (70% after 30% marketplace fee).`;
+          const psWrap = el('div');
+          const psHint = el('p', 'st-gs-desc', formatPsHint(psPrice));
+          psWrap.appendChild(
+            createNumberInput(psPrice, 0, 10000, 1, (v) => {
+              const rounded = Math.round(v);
+              draft.monetization.privateServerPrice = rounded;
+              psHint.textContent = formatPsHint(rounded);
+              emitChange(false);
+            })
           );
+          psWrap.appendChild(psHint);
+          content.appendChild(createFormRow('Monthly Price (Robux)', psWrap));
         }
         content.appendChild(
           createToggleRow(
@@ -1111,6 +2680,146 @@ export function renderGameSettingsDialog(
             }
           )
         );
+
+        const renderCatalogSection = (
+          title: string,
+          columns: readonly string[],
+          rows: readonly (readonly string[])[],
+          emptyText: string
+        ): void => {
+          const sec = el('div', 'st-gs-section');
+          sec.style.marginTop = '14px';
+          sec.appendChild(el('h3', 'st-gs-section-title', title));
+          if (monetizationCatalogLoading && rows.length === 0) {
+            sec.appendChild(el('p', 'st-gs-desc', `Loading ${title.toLowerCase()}...`));
+          } else if (rows.length === 0) {
+            sec.appendChild(el('p', 'st-gs-desc', emptyText));
+          } else {
+            const table = el('table', 'st-gs-table');
+            const thead = currentDoc().createElement('thead');
+            const hr = currentDoc().createElement('tr');
+            for (const col of columns) hr.appendChild(el('th', undefined, col));
+            thead.appendChild(hr);
+            table.appendChild(thead);
+            const tbody = currentDoc().createElement('tbody');
+            for (const row of rows) {
+              const tr = currentDoc().createElement('tr');
+              for (const cell of row) tr.appendChild(el('td', undefined, cell));
+              tbody.appendChild(tr);
+            }
+            table.appendChild(tbody);
+            sec.appendChild(table);
+          }
+          content.appendChild(sec);
+        };
+
+        if (
+          remoteSyncEnabled ||
+          draft.monetization.passes !== undefined ||
+          draft.monetization.developerProducts !== undefined ||
+          draft.monetization.privateServers !== undefined
+        ) {
+          const passes = draft.monetization.passes ?? [];
+          renderCatalogSection(
+            'Passes',
+            ['Name', 'ID', 'Price'],
+            passes.map((p) => [p.name, p.id, p.price === null ? 'Off Sale' : `${p.price} R$`]),
+            'No passes configured for this experience.'
+          );
+          const products = draft.monetization.developerProducts ?? [];
+          renderCatalogSection(
+            'Developer Products',
+            ['Name', 'Product ID', 'Price'],
+            products.map((p) => [p.name, p.id, p.price === null ? 'Off Sale' : `${p.price} R$`]),
+            'No developer products configured for this experience.'
+          );
+          if (canManageUniverse) {
+            const addProdRow = el('div', 'st-gs-secret-add');
+            const pNameInput = el('input', 'st-gs-input');
+            pNameInput.type = 'text';
+            pNameInput.placeholder = 'New developer product name';
+            pNameInput.setAttribute('aria-label', 'Developer product name');
+            const pPriceInput = el('input', 'st-gs-input st-gs-input-num');
+            pPriceInput.type = 'number';
+            pPriceInput.min = '0';
+            pPriceInput.max = '1000000';
+            pPriceInput.step = '1';
+            pPriceInput.value = '50';
+            pPriceInput.setAttribute('aria-label', 'Developer product price in Robux');
+            const createProd = (): void => {
+              const pname = pNameInput.value.trim();
+              if (!pname) return;
+              const rawPrice = Number(pPriceInput.value);
+              const price = Number.isFinite(rawPrice) ? Math.max(0, Math.round(rawPrice)) : 0;
+              if (remoteSyncEnabled) {
+                addProdBtn.disabled = true;
+                void createUniverseDeveloperProduct(
+                  remoteUniverseId,
+                  { name: pname, priceInRobux: price },
+                  apiOpts
+                ).then((created) => {
+                  if (disposed) return;
+                  if (created) {
+                    const list = draft.monetization.developerProducts ?? [];
+                    list.push(created);
+                    draft.monetization.developerProducts = list;
+                    emitChange(true);
+                  } else {
+                    addProdBtn.disabled = false;
+                  }
+                });
+              } else {
+                const list = draft.monetization.developerProducts ?? [];
+                list.push({
+                  id: `local-${localDevProductSeq++}`,
+                  name: pname,
+                  price,
+                });
+                draft.monetization.developerProducts = list;
+                emitChange(true);
+              }
+            };
+            const addProdBtn = el('button', 'st-gs-btn', 'Create');
+            addProdBtn.type = 'button';
+            addProdBtn.addEventListener('click', createProd);
+            const onProdKeyDown = (ev: KeyboardEvent): void => {
+              if (isImeComposing(ev)) return;
+              if (ev.key === 'Enter') {
+                ev.preventDefault();
+                createProd();
+              }
+            };
+            pNameInput.addEventListener('keydown', onProdKeyDown);
+            pPriceInput.addEventListener('keydown', onProdKeyDown);
+            addProdRow.appendChild(pNameInput);
+            addProdRow.appendChild(pPriceInput);
+            addProdRow.appendChild(addProdBtn);
+            content.appendChild(addProdRow);
+          }
+          const pServers = draft.monetization.privateServers ?? [];
+          renderCatalogSection(
+            'Active Private Servers',
+            ['Name', 'Server ID', 'Status'],
+            pServers.map((s) => [s.name, s.id, s.active ? 'Active' : 'Inactive']),
+            'No active private servers.'
+          );
+          const badges = draft.monetization.badges ?? [];
+          const quotaSuffix =
+            typeof draft.monetization.freeBadgesQuota === 'number'
+              ? ` (${draft.monetization.freeBadgesQuota} free daily remaining)`
+              : '';
+          renderCatalogSection(
+            `Badges${quotaSuffix}`,
+            ['Name', 'Badge ID', 'Awarded', 'Status'],
+            badges.map((b) => [
+              b.name,
+              b.id,
+              b.awardedCount !== undefined ? String(b.awardedCount) : '-',
+              b.enabled ? 'Enabled' : 'Disabled',
+            ]),
+            'No badges configured for this experience.'
+          );
+        }
         break;
       }
 
@@ -1192,7 +2901,11 @@ export function renderGameSettingsDialog(
             )
           );
         }
-        if (draft.security.localSecrets && draft.security.localSecrets.length > 0) {
+        if (remoteSyncEnabled || draft.security.localSecrets !== undefined) {
+          if (!draft.security.localSecrets) {
+            draft.security.localSecrets = [];
+          }
+          const secrets = draft.security.localSecrets;
           const sec = el('div', 'st-gs-section');
           sec.appendChild(el('h3', 'st-gs-section-title', 'Local Secrets'));
           sec.appendChild(
@@ -1203,24 +2916,123 @@ export function renderGameSettingsDialog(
             )
           );
           const table = el('table', 'st-gs-table');
-          const thead = document.createElement('thead');
-          const hr = document.createElement('tr');
+          const thead = currentDoc().createElement('thead');
+          const hr = currentDoc().createElement('tr');
           hr.appendChild(el('th', undefined, 'Name'));
           hr.appendChild(el('th', undefined, 'Domain'));
           hr.appendChild(el('th', undefined, 'Value'));
+          hr.appendChild(el('th', undefined, ''));
           thead.appendChild(hr);
           table.appendChild(thead);
-          const tbody = document.createElement('tbody');
-          for (const item of draft.security.localSecrets) {
-            const tr = document.createElement('tr');
-            tr.appendChild(el('td', undefined, item.name));
-            tr.appendChild(el('td', undefined, item.domain));
-            tr.appendChild(el('td', undefined, item.hasValue ? 'hidden' : ''));
-            tbody.appendChild(tr);
+          const tbody = currentDoc().createElement('tbody');
+          if (secrets.length === 0) {
+            const emptyTr = currentDoc().createElement('tr');
+            const emptyTd = el(
+              'td',
+              'st-gs-meta',
+              secretsLoading ? 'Loading local secrets...' : 'No local secrets configured.'
+            );
+            emptyTd.colSpan = 4;
+            emptyTr.appendChild(emptyTd);
+            tbody.appendChild(emptyTr);
+          } else {
+            secrets.forEach((item, idx) => {
+              const tr = currentDoc().createElement('tr');
+              tr.appendChild(el('td', undefined, item.name));
+              tr.appendChild(el('td', undefined, item.domain));
+              tr.appendChild(el('td', undefined, item.hasValue ? 'hidden' : ''));
+              const actTd = currentDoc().createElement('td');
+              const rmBtn = el('button', 'st-gs-btn st-gs-btn-sm', 'Remove');
+              rmBtn.type = 'button';
+              rmBtn.setAttribute('aria-label', `Remove secret ${item.name}`);
+              rmBtn.addEventListener('click', () => {
+                secrets.splice(idx, 1);
+                emitChange(true);
+              });
+              actTd.appendChild(rmBtn);
+              tr.appendChild(actTd);
+              tbody.appendChild(tr);
+            });
           }
           table.appendChild(tbody);
           sec.appendChild(table);
+
+          const addSecretRow = el('div', 'st-gs-secret-add');
+          const sNameInput = el('input', 'st-gs-input');
+          sNameInput.type = 'text';
+          sNameInput.placeholder = 'Secret name';
+          sNameInput.setAttribute('aria-label', 'Local secret name');
+          const sDomainInput = el('input', 'st-gs-input');
+          sDomainInput.type = 'text';
+          sDomainInput.placeholder = 'Domain (e.g. *.example.com)';
+          sDomainInput.setAttribute('aria-label', 'Local secret domain');
+          const sValueInput = el('input', 'st-gs-input');
+          sValueInput.type = 'password';
+          sValueInput.placeholder = 'Secret value';
+          sValueInput.setAttribute('aria-label', 'Local secret value');
+          const addSecret = (): void => {
+            const name = sNameInput.value.trim();
+            const domain = sDomainInput.value.trim() || '*';
+            if (!name) return;
+            const hasVal = sValueInput.value.length > 0 || true;
+            const existing = secrets.find((s) => s.name === name);
+            if (existing) {
+              existing.domain = domain;
+              existing.hasValue = hasVal;
+            } else {
+              secrets.push({ name, domain, hasValue: hasVal });
+            }
+            emitChange(true);
+          };
+          const addSecretBtn = el('button', 'st-gs-btn', 'Add');
+          addSecretBtn.type = 'button';
+          addSecretBtn.addEventListener('click', addSecret);
+          const onSecretKeyDown = (ev: KeyboardEvent): void => {
+            if (isImeComposing(ev)) return;
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              addSecret();
+            }
+          };
+          sNameInput.addEventListener('keydown', onSecretKeyDown);
+          sDomainInput.addEventListener('keydown', onSecretKeyDown);
+          sValueInput.addEventListener('keydown', onSecretKeyDown);
+          addSecretRow.appendChild(sNameInput);
+          addSecretRow.appendChild(sDomainInput);
+          addSecretRow.appendChild(sValueInput);
+          addSecretRow.appendChild(addSecretBtn);
+          sec.appendChild(addSecretRow);
+
           content.appendChild(sec);
+        }
+        if (remoteSyncEnabled || draft.security.datastores !== undefined) {
+          const dsSec = el('div', 'st-gs-section');
+          dsSec.style.marginTop = '14px';
+          dsSec.appendChild(el('h3', 'st-gs-section-title', 'Standard DataStores'));
+          const dsList = draft.security.datastores ?? [];
+          if (datastoresLoading && dsList.length === 0) {
+            dsSec.appendChild(el('p', 'st-gs-desc', 'Loading standard datastores...'));
+          } else if (dsList.length === 0) {
+            dsSec.appendChild(el('p', 'st-gs-desc', 'No standard DataStores found for this experience.'));
+          } else {
+            const dsTable = el('table', 'st-gs-table');
+            const dsHead = currentDoc().createElement('thead');
+            const dsHr = currentDoc().createElement('tr');
+            dsHr.appendChild(el('th', undefined, 'Name'));
+            dsHr.appendChild(el('th', undefined, 'Created'));
+            dsHead.appendChild(dsHr);
+            dsTable.appendChild(dsHead);
+            const dsBody = currentDoc().createElement('tbody');
+            for (const ds of dsList) {
+              const tr = currentDoc().createElement('tr');
+              tr.appendChild(el('td', undefined, ds.name));
+              tr.appendChild(el('td', undefined, ds.createdTime ?? '-'));
+              dsBody.appendChild(tr);
+            }
+            dsTable.appendChild(dsBody);
+            dsSec.appendChild(dsTable);
+          }
+          content.appendChild(dsSec);
         }
         break;
       }
@@ -1229,25 +3041,57 @@ export function renderGameSettingsDialog(
         const headerActions = el('div', 'st-gs-section');
         const addBtn = el('button', 'st-gs-btn', 'Add New');
         addBtn.type = 'button';
-        addBtn.addEventListener('click', () => callbacks.onAddPlace?.());
+        if (callbacks.onAddPlace) {
+          addBtn.addEventListener('click', () => callbacks.onAddPlace?.());
+        } else {
+          addBtn.disabled = true;
+          addBtn.title = 'Available when connected to a published experience';
+        }
         headerActions.appendChild(addBtn);
         content.appendChild(headerActions);
 
         const table = el('table', 'st-gs-table');
-        const thead = document.createElement('thead');
-        const hr = document.createElement('tr');
+        const thead = currentDoc().createElement('thead');
+        const hr = currentDoc().createElement('tr');
         hr.appendChild(el('th', undefined, 'Name'));
         hr.appendChild(el('th', undefined, 'Place ID'));
+        hr.appendChild(el('th', undefined, 'Max Players'));
         hr.appendChild(el('th', undefined, 'Role'));
         thead.appendChild(hr);
         table.appendChild(thead);
-        const tbody = document.createElement('tbody');
-        for (const place of draft.places) {
-          const tr = document.createElement('tr');
-          tr.appendChild(el('td', undefined, place.name));
-          tr.appendChild(el('td', undefined, place.id));
-          tr.appendChild(el('td', undefined, place.isStartPlace ? 'Start Place' : 'Place'));
-          tbody.appendChild(tr);
+        const tbody = currentDoc().createElement('tbody');
+        if (draft.places.length === 0) {
+          const emptyRow = currentDoc().createElement('tr');
+          const emptyCell = el(
+            'td',
+            'st-gs-meta',
+            placesLoading ? 'Loading places...' : 'No places configured.'
+          );
+          emptyCell.colSpan = 4;
+          emptyRow.appendChild(emptyCell);
+          tbody.appendChild(emptyRow);
+        } else {
+          for (const place of draft.places) {
+            const tr = currentDoc().createElement('tr');
+            tr.appendChild(el('td', undefined, place.name));
+            tr.appendChild(el('td', undefined, place.id));
+            const maxTd = currentDoc().createElement('td');
+            const initialMax =
+              Number.isFinite(place.maxPlayers) && (place.maxPlayers as number) >= 1
+                ? Math.min(700, Math.round(place.maxPlayers as number))
+                : 50;
+            place.maxPlayers = initialMax;
+            const maxInput = createNumberInput(initialMax, 1, 700, 1, (v) => {
+              place.maxPlayers = Math.round(v);
+              emitChange(false);
+            });
+            maxInput.style.width = '76px';
+            maxInput.setAttribute('aria-label', `Max players for ${place.name}`);
+            maxTd.appendChild(maxInput);
+            tr.appendChild(maxTd);
+            tr.appendChild(el('td', undefined, place.isStartPlace ? 'Start Place' : 'Place'));
+            tbody.appendChild(tr);
+          }
         }
         table.appendChild(tbody);
         content.appendChild(table);
@@ -1255,14 +3099,32 @@ export function renderGameSettingsDialog(
       }
 
       case 'localization': {
-        const localeSelect = createGenreSelect(
-          draft.localization.sourceLocale,
-          ['en-us', 'es-es', 'fr-fr', 'de-de', 'pt-br', 'ja-jp', 'ko-kr', 'zh-cn'],
-          (loc) => {
-            draft.localization.sourceLocale = loc;
-            emitChange(false);
-          }
-        );
+        const localeSelect = el('select', 'st-gs-select');
+        const normalizedLocale = (draft.localization.sourceLocale || 'en-us')
+          .trim()
+          .toLowerCase()
+          .replace(/_/g, '-');
+        const matchedLocale = LOCALE_OPTIONS.find((o) => o.code === normalizedLocale);
+        if (matchedLocale) {
+          draft.localization.sourceLocale = matchedLocale.code;
+        } else if (draft.localization.sourceLocale) {
+          const customOpt = currentDoc().createElement('option');
+          customOpt.value = draft.localization.sourceLocale;
+          customOpt.textContent = draft.localization.sourceLocale;
+          customOpt.selected = true;
+          localeSelect.appendChild(customOpt);
+        }
+        for (const loc of LOCALE_OPTIONS) {
+          const opt = currentDoc().createElement('option');
+          opt.value = loc.code;
+          opt.textContent = loc.label;
+          if (loc.code === draft.localization.sourceLocale) opt.selected = true;
+          localeSelect.appendChild(opt);
+        }
+        localeSelect.addEventListener('change', () => {
+          draft.localization.sourceLocale = localeSelect.value;
+          emitChange(false);
+        });
         content.appendChild(createFormRow('Source Language', localeSelect));
         content.appendChild(
           createToggleRow(
@@ -1306,33 +3168,36 @@ export function renderGameSettingsDialog(
         ];
         for (const opt of avatarTypes) {
           const label = el('label', 'st-gs-radio-label');
-          const radio = document.createElement('input');
+          const radio = currentDoc().createElement('input');
           radio.type = 'radio';
           radio.name = 'st-gs-avatar-type';
           radio.value = opt.id;
           radio.checked = draft.avatar.avatarType === opt.id;
+          radio.setAttribute('data-focus-key', `avatar-type:${opt.id}`);
           radio.addEventListener('change', () => {
             if (!radio.checked) return;
             draft.avatar.avatarType = opt.id;
-            emitChange(false);
+            emitChange(true);
           });
           label.appendChild(radio);
-          label.appendChild(document.createTextNode(opt.label));
+          label.appendChild(currentDoc().createTextNode(opt.label));
           typeGroup.appendChild(label);
         }
         content.appendChild(createFormRow('Avatar Type', typeGroup));
 
-        const animGroup = el('div', 'st-gs-radio-group');
+        const isR6 = draft.avatar.avatarType === 'R6';
+        const animGroup = el('div', isR6 ? 'st-gs-radio-group st-gs-is-disabled' : 'st-gs-radio-group');
         const animOpts: { id: AvatarAnimationMode; label: string }[] = [
           { id: 'Standard', label: 'Standard' },
           { id: 'PlayerChoice', label: 'Player Choice' },
         ];
         for (const opt of animOpts) {
           const label = el('label', 'st-gs-radio-label');
-          const radio = document.createElement('input');
+          const radio = currentDoc().createElement('input');
           radio.type = 'radio';
           radio.name = 'st-gs-avatar-anim';
           radio.value = opt.id;
+          radio.disabled = isR6;
           radio.checked = draft.avatar.animation === opt.id;
           radio.addEventListener('change', () => {
             if (!radio.checked) return;
@@ -1340,22 +3205,32 @@ export function renderGameSettingsDialog(
             emitChange(false);
           });
           label.appendChild(radio);
-          label.appendChild(document.createTextNode(opt.label));
+          label.appendChild(currentDoc().createTextNode(opt.label));
           animGroup.appendChild(label);
         }
-        content.appendChild(createFormRow('Animation', animGroup));
+        content.appendChild(
+          createFormRow(
+            'Animation',
+            animGroup,
+            isR6 ? 'Custom R15 animation packs only apply to R15 and Player Choice avatars.' : undefined
+          )
+        );
 
-        const collisionGroup = el('div', 'st-gs-radio-group');
+        const collisionGroup = el(
+          'div',
+          isR6 ? 'st-gs-radio-group st-gs-is-disabled' : 'st-gs-radio-group'
+        );
         const collisionOpts: { id: AvatarCollisionMode; label: string }[] = [
           { id: 'OuterBox', label: 'Outer Box' },
           { id: 'InnerBox', label: 'Inner Box' },
         ];
         for (const opt of collisionOpts) {
           const label = el('label', 'st-gs-radio-label');
-          const radio = document.createElement('input');
+          const radio = currentDoc().createElement('input');
           radio.type = 'radio';
           radio.name = 'st-gs-avatar-collision';
           radio.value = opt.id;
+          radio.disabled = isR6;
           radio.checked = draft.avatar.collision === opt.id;
           radio.addEventListener('change', () => {
             if (!radio.checked) return;
@@ -1363,29 +3238,97 @@ export function renderGameSettingsDialog(
             emitChange(false);
           });
           label.appendChild(radio);
-          label.appendChild(document.createTextNode(opt.label));
+          label.appendChild(currentDoc().createTextNode(opt.label));
           collisionGroup.appendChild(label);
         }
-        content.appendChild(createFormRow('Collision', collisionGroup));
+        content.appendChild(
+          createFormRow(
+            'Collision',
+            collisionGroup,
+            isR6 ? 'Inner Box / Outer Box collision modes only apply to R15 and Player Choice avatars.' : undefined
+          )
+        );
+
+        if (draft.avatar.clothing !== undefined) {
+          const clothingGroup = el('div', 'st-gs-radio-group');
+          const clothingOpts: { id: AvatarClothingMode; label: string }[] = [
+            { id: 'Default', label: 'Default' },
+            { id: 'PlayerChoice', label: 'Player Choice' },
+          ];
+          for (const opt of clothingOpts) {
+            const label = el('label', 'st-gs-radio-label');
+            const radio = currentDoc().createElement('input');
+            radio.type = 'radio';
+            radio.name = 'st-gs-avatar-clothing';
+            radio.value = opt.id;
+            radio.checked = draft.avatar.clothing === opt.id;
+            radio.addEventListener('change', () => {
+              if (!radio.checked) return;
+              draft.avatar.clothing = opt.id;
+              emitChange(false);
+            });
+            label.appendChild(radio);
+            label.appendChild(currentDoc().createTextNode(opt.label));
+            clothingGroup.appendChild(label);
+          }
+          content.appendChild(createFormRow('Clothing', clothingGroup));
+        }
+
+        if (draft.avatar.bodyParts !== undefined) {
+          const bodyPartsGroup = el('div', 'st-gs-radio-group');
+          const bodyPartOpts: { id: AvatarBodyPartsMode; label: string }[] = [
+            { id: 'Standard', label: 'Standard' },
+            { id: 'PlayerChoice', label: 'Player Choice' },
+          ];
+          for (const opt of bodyPartOpts) {
+            const label = el('label', 'st-gs-radio-label');
+            const radio = currentDoc().createElement('input');
+            radio.type = 'radio';
+            radio.name = 'st-gs-avatar-bodyparts';
+            radio.value = opt.id;
+            radio.checked = draft.avatar.bodyParts === opt.id;
+            radio.addEventListener('change', () => {
+              if (!radio.checked) return;
+              draft.avatar.bodyParts = opt.id;
+              emitChange(false);
+            });
+            label.appendChild(radio);
+            label.appendChild(currentDoc().createTextNode(opt.label));
+            bodyPartsGroup.appendChild(label);
+          }
+          content.appendChild(createFormRow('Body Parts', bodyPartsGroup));
+        }
 
         const presetBar = el('div', 'st-gs-preset-group');
+        const avatarPresetBtns: { id: AvatarScalePresetId; btn: HTMLButtonElement }[] = [];
         for (const p of AVATAR_SCALE_PRESETS) {
+          const isSelected = !isR6 && draft.avatar.preset === p.id;
           const btn = el(
             'button',
-            draft.avatar.preset === p.id ? 'st-gs-btn is-selected' : 'st-gs-btn',
+            isSelected ? 'st-gs-btn is-selected' : 'st-gs-btn',
             p.label
           );
           btn.type = 'button';
+          btn.disabled = isR6;
+          btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+          btn.setAttribute('data-focus-key', `avatar-preset:${p.id}`);
           btn.addEventListener('click', () => {
             draft.avatar.preset = p.id;
             draft.avatar.scale = { ...p.values };
             emitChange(true);
           });
+          avatarPresetBtns.push({ id: p.id, btn });
           presetBar.appendChild(btn);
         }
-        content.appendChild(createFormRow('Presets', presetBar));
+        content.appendChild(
+          createFormRow(
+            'Presets',
+            presetBar,
+            isR6 ? 'Avatar scaling presets only apply to R15 and Player Choice avatars.' : undefined
+          )
+        );
 
-        const scaleWrap = el('div', 'st-gs-section');
+        const scaleWrap = el('div', isR6 ? 'st-gs-section st-gs-is-disabled' : 'st-gs-section');
         scaleWrap.appendChild(el('h3', 'st-gs-section-title', 'Scale'));
         for (const slider of AVATAR_SCALE_SLIDERS) {
           const sRow = el('div', 'st-gs-slider-row');
@@ -1395,14 +3338,29 @@ export function renderGameSettingsDialog(
           range.min = String(slider.min);
           range.max = String(slider.max);
           range.step = '1';
-          const currentVal = draft.avatar.scale[slider.key];
+          range.disabled = isR6;
+          range.setAttribute('aria-label', slider.label);
+          const currentVal = normalizeAvatarScaleValue(draft.avatar.scale[slider.key], slider);
+          draft.avatar.scale[slider.key] = currentVal;
           range.value = String(currentVal);
-          const valOut = el('span', 'st-gs-slider-val', `${currentVal}%`);
+          const valOut = el(
+            'span',
+            'st-gs-slider-val',
+            `${currentVal}% (${(currentVal / 100).toFixed(2)}x)`
+          );
+          valOut.style.minWidth = '86px';
+          sRow.style.gridTemplateColumns = '120px minmax(0, 1fr) 88px';
           range.addEventListener('input', () => {
             const v = Number(range.value);
             draft.avatar.scale[slider.key] = v;
-            draft.avatar.preset = undefined;
-            valOut.textContent = `${v}%`;
+            const matched = detectAvatarScalePreset(draft.avatar.scale);
+            draft.avatar.preset = matched;
+            for (const entry of avatarPresetBtns) {
+              const active = entry.id === matched;
+              entry.btn.classList.toggle('is-selected', active);
+              entry.btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+            }
+            valOut.textContent = `${v}% (${(v / 100).toFixed(2)}x)`;
             emitChange(false);
           });
           sRow.appendChild(range);
@@ -1415,14 +3373,27 @@ export function renderGameSettingsDialog(
 
       case 'world': {
         const presetBar = el('div', 'st-gs-preset-group');
+        const worldPresetBtns: { id: WorldPresetId; btn: HTMLButtonElement }[] = [];
+        const syncWorldPresetSelection = (): void => {
+          const matched = detectWorldPreset(draft.world);
+          draft.world.preset = matched;
+          for (const entry of worldPresetBtns) {
+            const active = entry.id === matched;
+            entry.btn.classList.toggle('is-selected', active);
+            entry.btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+          }
+        };
         for (const preset of WORLD_PRESETS) {
+          const isSelected = draft.world.preset === preset.id;
           const btn = el(
             'button',
-            draft.world.preset === preset.id ? 'st-gs-btn is-selected' : 'st-gs-btn',
+            isSelected ? 'st-gs-btn is-selected' : 'st-gs-btn',
             preset.label
           );
           btn.type = 'button';
           btn.title = preset.tooltip;
+          btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+          btn.setAttribute('data-focus-key', `world-preset:${preset.id}`);
           btn.addEventListener('click', () => {
             draft.world.preset = preset.id;
             draft.world.gravity = preset.gravity;
@@ -1431,22 +3402,52 @@ export function renderGameSettingsDialog(
             draft.world.walkSpeed = preset.walkSpeed;
             draft.world.maxSlopeAngle = preset.maxSlopeAngle;
             callbacks.onApplyWorldPreset?.(preset);
+            callbacks.onSyncWorldProperties?.(toWorkspaceStarterPlayerProps(draft.world));
             emitChange(true);
           });
+          worldPresetBtns.push({ id: preset.id, btn });
           presetBar.appendChild(btn);
         }
         content.appendChild(createFormRow('Presets', presetBar));
 
-        content.appendChild(
-          createFormRow(
-            'Workspace Gravity:',
-            createNumberInput(draft.world.gravity, 0, 1000, 0.1, (v) => {
-              draft.world.gravity = v;
-              draft.world.preset = null;
-              emitChange(false);
-            })
-          )
+        const wrapUnit = (input: HTMLInputElement, unit: string): HTMLDivElement => {
+          const wrap = el('div', 'st-gs-unit-row');
+          const unitSpan = el('span', 'st-gs-meta', unit);
+          wrap.appendChild(input);
+          wrap.appendChild(unitSpan);
+          return wrap;
+        };
+
+        const gravityUnitWrap = wrapUnit(
+          createNumberInput(draft.world.gravity, 0, 1000, 0.1, (v) => {
+            draft.world.gravity = v;
+            const gSpan = gravityUnitWrap.querySelector<HTMLElement>('.st-gs-meta');
+            if (gSpan) gSpan.textContent = `studs/s^2 (${studsToMeters(v).toFixed(2)} m/s^2)`;
+            updateJumpEquiv();
+            syncWorldPresetSelection();
+            callbacks.onSyncWorldProperties?.(toWorkspaceStarterPlayerProps(draft.world));
+            emitChange(false);
+          }),
+          `studs/s^2 (${studsToMeters(draft.world.gravity).toFixed(2)} m/s^2)`
         );
+
+        const jumpEquivNote = el('p', 'st-gs-desc');
+        const updateJumpEquiv = (): void => {
+          if (draft.world.gravity <= 0) {
+            jumpEquivNote.textContent = 'Zero gravity: jump arc is unbounded.';
+            return;
+          }
+          if (draft.world.useJumpPower) {
+            const h = computeJumpHeightFromPower(draft.world.jumpPower, draft.world.gravity);
+            jumpEquivNote.textContent = `Equivalent Jump Height: ${h.toFixed(2)} studs (${studsToMeters(h).toFixed(2)} m)`;
+          } else {
+            const p = computeJumpPowerFromHeight(draft.world.jumpHeight, draft.world.gravity);
+            jumpEquivNote.textContent = `Equivalent Jump Power: ${p.toFixed(2)} studs/s (${studsToMeters(p).toFixed(2)} m/s)`;
+          }
+        };
+        updateJumpEquiv();
+
+        content.appendChild(createFormRow('Workspace Gravity:', gravityUnitWrap));
 
         content.appendChild(
           createToggleRow(
@@ -1455,54 +3456,74 @@ export function renderGameSettingsDialog(
             draft.world.useJumpPower,
             (next) => {
               draft.world.useJumpPower = next;
+              draft.world.preset = detectWorldPreset(draft.world);
+              callbacks.onSyncWorldProperties?.(toWorkspaceStarterPlayerProps(draft.world));
               emitChange(true);
             }
           )
         );
 
         if (draft.world.useJumpPower) {
-          content.appendChild(
-            createFormRow(
-              'Jump Power:',
-              createNumberInput(draft.world.jumpPower, 0, 1000, 0.1, (v) => {
-                draft.world.jumpPower = v;
-                draft.world.preset = null;
-                emitChange(false);
-              })
-            )
+          const jpWrap = el('div');
+          const jpUnitWrap = wrapUnit(
+            createNumberInput(draft.world.jumpPower, 0, 1000, 0.1, (v) => {
+              draft.world.jumpPower = v;
+              const uSpan = jpUnitWrap.querySelector<HTMLElement>('.st-gs-meta');
+              if (uSpan) uSpan.textContent = `studs/s (${studsToMeters(v).toFixed(2)} m/s)`;
+              updateJumpEquiv();
+              syncWorldPresetSelection();
+              callbacks.onSyncWorldProperties?.(toWorkspaceStarterPlayerProps(draft.world));
+              emitChange(false);
+            }),
+            `studs/s (${studsToMeters(draft.world.jumpPower).toFixed(2)} m/s)`
           );
+          jpWrap.appendChild(jpUnitWrap);
+          jpWrap.appendChild(jumpEquivNote);
+          content.appendChild(createFormRow('Jump Power:', jpWrap));
         } else {
-          content.appendChild(
-            createFormRow(
-              'Jump Height:',
-              createNumberInput(draft.world.jumpHeight, 0, 500, 0.1, (v) => {
-                draft.world.jumpHeight = v;
-                draft.world.preset = null;
-                emitChange(false);
-              })
-            )
+          const jhWrap = el('div');
+          const jhUnitWrap = wrapUnit(
+            createNumberInput(draft.world.jumpHeight, 0, 500, 0.1, (v) => {
+              draft.world.jumpHeight = v;
+              const uSpan = jhUnitWrap.querySelector<HTMLElement>('.st-gs-meta');
+              if (uSpan) uSpan.textContent = `studs (${studsToMeters(v).toFixed(2)} m)`;
+              updateJumpEquiv();
+              syncWorldPresetSelection();
+              callbacks.onSyncWorldProperties?.(toWorkspaceStarterPlayerProps(draft.world));
+              emitChange(false);
+            }),
+            `studs (${studsToMeters(draft.world.jumpHeight).toFixed(2)} m)`
           );
+          jhWrap.appendChild(jhUnitWrap);
+          jhWrap.appendChild(jumpEquivNote);
+          content.appendChild(createFormRow('Jump Height:', jhWrap));
         }
 
-        content.appendChild(
-          createFormRow(
-            'Walk Speed:',
-            createNumberInput(draft.world.walkSpeed, 0, 500, 0.1, (v) => {
-              draft.world.walkSpeed = v;
-              draft.world.preset = null;
-              emitChange(false);
-            })
-          )
+        const wsUnitWrap = wrapUnit(
+          createNumberInput(draft.world.walkSpeed, 0, 500, 0.1, (v) => {
+            draft.world.walkSpeed = v;
+            const uSpan = wsUnitWrap.querySelector<HTMLElement>('.st-gs-meta');
+            if (uSpan) uSpan.textContent = `studs/s (${studsToMeters(v).toFixed(2)} m/s)`;
+            syncWorldPresetSelection();
+            callbacks.onSyncWorldProperties?.(toWorkspaceStarterPlayerProps(draft.world));
+            emitChange(false);
+          }),
+          `studs/s (${studsToMeters(draft.world.walkSpeed).toFixed(2)} m/s)`
         );
+        content.appendChild(createFormRow('Walk Speed:', wsUnitWrap));
 
         content.appendChild(
           createFormRow(
             'Max Slope Angle:',
-            createNumberInput(draft.world.maxSlopeAngle, 0, 89, 1, (v) => {
-              draft.world.maxSlopeAngle = v;
-              draft.world.preset = null;
-              emitChange(false);
-            })
+            wrapUnit(
+              createNumberInput(draft.world.maxSlopeAngle, 0, 89, 1, (v) => {
+                draft.world.maxSlopeAngle = v;
+                syncWorldPresetSelection();
+                callbacks.onSyncWorldProperties?.(toWorkspaceStarterPlayerProps(draft.world));
+                emitChange(false);
+              }),
+              'degrees'
+            )
           )
         );
         break;
@@ -1527,6 +3548,9 @@ export function renderGameSettingsDialog(
             draft.other.collaborativeEditing,
             (next) => {
               draft.other.collaborativeEditing = next;
+              if (!next) {
+                draft.other.draftsMode = false;
+              }
               emitChange(true);
             }
           )
@@ -1534,12 +3558,15 @@ export function renderGameSettingsDialog(
         content.appendChild(
           createToggleRow(
             'Enable Drafts Mode',
-            'Keep script edits as local drafts until explicitly committed.',
-            draft.other.draftsMode,
+            draft.other.collaborativeEditing
+              ? 'Keep script edits as local drafts until explicitly committed.'
+              : 'Requires Collaborative Editing to be enabled.',
+            draft.other.collaborativeEditing && draft.other.draftsMode,
             (next) => {
               draft.other.draftsMode = next;
               emitChange(true);
-            }
+            },
+            !draft.other.collaborativeEditing
           )
         );
 
@@ -1547,10 +3574,20 @@ export function renderGameSettingsDialog(
         serverActions.style.marginTop = '14px';
         const restartBtn = el('button', 'st-gs-btn', 'Restart Servers');
         restartBtn.type = 'button';
-        restartBtn.addEventListener('click', () => callbacks.onRestartServers?.());
+        if (callbacks.onRestartServers) {
+          restartBtn.addEventListener('click', () => callbacks.onRestartServers?.());
+        } else {
+          restartBtn.disabled = true;
+          restartBtn.title = 'Requires a published experience with active servers';
+        }
         const shutdownBtn = el('button', 'st-gs-btn', 'Shutdown All Servers');
         shutdownBtn.type = 'button';
-        shutdownBtn.addEventListener('click', () => callbacks.onShutdownServers?.());
+        if (callbacks.onShutdownServers) {
+          shutdownBtn.addEventListener('click', () => callbacks.onShutdownServers?.());
+        } else {
+          shutdownBtn.disabled = true;
+          shutdownBtn.title = 'Requires a published experience with active servers';
+        }
         serverActions.appendChild(restartBtn);
         serverActions.appendChild(shutdownBtn);
         content.appendChild(serverActions);
@@ -1559,14 +3596,68 @@ export function renderGameSettingsDialog(
     }
   };
 
+  let lastRenderedCategory: GameSettingsCategoryId = draft.activeCategory;
+  const ownerDoc = container.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+
   const render = (): void => {
+    const prevDoc = activeRenderDoc;
+    activeRenderDoc = ownerDoc;
+    try {
+    const prevContent = container.querySelector<HTMLElement>('.st-gs-content');
+    const prevScrollTop =
+      prevContent && lastRenderedCategory === draft.activeCategory ? prevContent.scrollTop : 0;
+    const activeEl =
+      ownerDoc &&
+      ownerDoc.activeElement &&
+      typeof (ownerDoc.activeElement as HTMLElement).getAttribute === 'function' &&
+      container.contains(ownerDoc.activeElement)
+        ? (ownerDoc.activeElement as HTMLElement)
+        : null;
+    const prevFocusKey = activeEl?.getAttribute('data-focus-key') ?? null;
+
+    lastRenderedCategory = draft.activeCategory;
     container.replaceChildren();
+    const handleSave = (): void => {
+      if (!canManageUniverse) return;
+      const err = validateGameSettings();
+      if (err) {
+        draft.validationError = err;
+        syncValidationUi();
+        return;
+      }
+      draft.validationError = null;
+      draft.isDirty = false;
+      syncValidationUi();
+      syncDirtyUi();
+      const snapshot = cloneGameSettingsState(draft);
+      savedSnapshot = cloneGameSettingsState(snapshot);
+      callbacks.onSyncWorldProperties?.(toWorkspaceStarterPlayerProps(snapshot.world));
+      if (remoteSyncEnabled) {
+        void saveUniverseGameSettings(remoteUniverseId, snapshot, apiOpts).then((ok) => {
+          if (disposed || ok) return;
+          const msg = 'Failed to sync settings to Roblox API.';
+          draft.validationError = msg;
+          syncValidationUi();
+          callbacks.onSaveError?.(msg);
+        });
+      }
+      callbacks.onSave?.(snapshot);
+    };
+
     const root = el('div', 'st-gs-dialog');
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', draft.title ?? 'Game Settings');
     root.addEventListener('contextmenu', (ev) => {
       if (isEditableTextTarget(ev.target)) return;
       ev.preventDefault();
+    });
+    root.addEventListener('keydown', (ev) => {
+      if (isImeComposing(ev)) return;
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key?.toLowerCase() === 's') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        handleSave();
+      }
     });
 
     const header = createDialogHeader(
@@ -1580,61 +3671,294 @@ export function renderGameSettingsDialog(
     const nav = el('nav', 'st-gs-nav');
     nav.setAttribute('aria-label', 'Game Settings Categories');
 
-    for (const item of GAME_SETTINGS_CATEGORIES) {
+    const selectCategory = (catId: GameSettingsCategoryId, focusNav: boolean): void => {
+      draft.activeCategory = catId;
+      if (catId === 'monetization') {
+        ensureMonetizationCatalog();
+      } else if (catId === 'security') {
+        ensureDataStores();
+        ensureSecrets();
+      } else if (catId === 'places') {
+        ensurePlaces();
+      }
+      callbacks.onSelectCategory?.(catId);
+      render();
+      if (focusNav) {
+        const activeBtn = container.querySelector<HTMLButtonElement>(
+          `.st-gs-nav-btn[data-category="${catId}"]`
+        );
+        activeBtn?.focus();
+      }
+    };
+
+    GAME_SETTINGS_CATEGORIES.forEach((item, idx) => {
+      const isActive = item.id === draft.activeCategory;
       const btn = el(
         'button',
-        item.id === draft.activeCategory ? 'st-gs-nav-btn is-active' : 'st-gs-nav-btn',
+        isActive ? 'st-gs-nav-btn is-active' : 'st-gs-nav-btn',
         item.label
       );
       btn.type = 'button';
       btn.setAttribute('data-category', item.id);
-      btn.addEventListener('click', () => {
-        draft.activeCategory = item.id;
-        callbacks.onSelectCategory?.(item.id);
-        render();
+      if (isActive) btn.setAttribute('aria-current', 'page');
+      btn.addEventListener('click', () => selectCategory(item.id, false));
+      btn.addEventListener('keydown', (ev) => {
+        if (isImeComposing(ev)) return;
+        let nextIdx = -1;
+        if (ev.key === 'ArrowDown') {
+          nextIdx = (idx + 1) % GAME_SETTINGS_CATEGORIES.length;
+        } else if (ev.key === 'ArrowUp') {
+          nextIdx = (idx - 1 + GAME_SETTINGS_CATEGORIES.length) % GAME_SETTINGS_CATEGORIES.length;
+        } else if (ev.key === 'Home') {
+          nextIdx = 0;
+        } else if (ev.key === 'End') {
+          nextIdx = GAME_SETTINGS_CATEGORIES.length - 1;
+        }
+        if (nextIdx >= 0) {
+          ev.preventDefault();
+          selectCategory(GAME_SETTINGS_CATEGORIES[nextIdx].id, true);
+        }
       });
       nav.appendChild(btn);
-    }
+    });
 
     const content = el('div', 'st-gs-content');
     renderCategoryContent(content);
+    if (!canManageUniverse) {
+      const controls = content.querySelectorAll<
+        HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement
+      >('input, textarea, select, button');
+      for (const ctrl of controls) {
+        ctrl.disabled = true;
+      }
+    }
 
     body.appendChild(nav);
     body.appendChild(content);
     root.appendChild(body);
 
     const footer = el('div', 'st-gs-footer');
+    const dirtyBadge = el('span', 'st-gs-dirty-badge', draft.isDirty ? 'Unsaved changes' : '');
+    dirtyBadge.hidden = !draft.isDirty;
+    dirtyBadgeRef = dirtyBadge;
+    footer.appendChild(dirtyBadge);
     const actions = el('div', 'st-gs-footer-actions');
 
     const cancelBtn = el('button', 'st-gs-btn', 'Cancel');
     cancelBtn.type = 'button';
     cancelBtn.addEventListener('click', () => callbacks.onCancel?.());
 
-    const saveBtn = el('button', 'st-gs-btn st-gs-btn-primary', 'Save');
-    saveBtn.type = 'button';
-    saveBtn.disabled = Boolean(draft.validationError);
-    saveBtn.addEventListener('click', () => {
-      if (countSelectedDevices(draft.basicInfo.playableDevices) === 0) {
-        draft.validationError = 'You must select at least one playable device.';
-        render();
-        return;
-      }
-      draft.isDirty = false;
-      callbacks.onSave?.(cloneGameSettingsState(draft));
+    const revertBtn = el('button', 'st-gs-btn', 'Revert');
+    revertBtn.type = 'button';
+    revertBtn.disabled = !draft.isDirty;
+    revertBtn.title = 'Discard unsaved edits and restore saved values';
+    revertBtnRef = revertBtn;
+    revertBtn.addEventListener('click', () => {
+      if (!draft.isDirty) return;
+      const keepCat = draft.activeCategory;
+      const restored = cloneGameSettingsState(savedSnapshot);
+      restored.activeCategory = keepCat;
+      restored.isDirty = false;
+      restored.validationError = null;
+      Object.assign(draft, restored);
+      callbacks.onSyncWorldProperties?.(toWorkspaceStarterPlayerProps(draft.world));
+      callbacks.onChange?.(cloneGameSettingsState(draft));
+      render();
     });
 
+    const saveBtn = el('button', 'st-gs-btn st-gs-btn-primary', 'Save');
+    saveBtn.type = 'button';
+    saveBtn.disabled = !canManageUniverse || Boolean(draft.validationError);
+    saveBtnRef = saveBtn;
+    saveBtn.addEventListener('click', handleSave);
+
+    actions.appendChild(revertBtn);
     actions.appendChild(cancelBtn);
     actions.appendChild(saveBtn);
     footer.appendChild(actions);
     root.appendChild(footer);
 
     container.appendChild(root);
+    if (prevScrollTop > 0) {
+      content.scrollTop = prevScrollTop;
+    }
+    if (prevFocusKey) {
+      const nextFocus = container.querySelector<HTMLElement>(
+        `[data-focus-key="${escapeAttrSelector(prevFocusKey)}"]`
+      );
+      nextFocus?.focus();
+    }
+    } finally {
+      activeRenderDoc = prevDoc;
+    }
   };
+
+  const ensureMonetizationCatalog = (): void => {
+    if (!remoteSyncEnabled || monetizationCatalogLoaded || monetizationCatalogLoading) return;
+    monetizationCatalogLoading = true;
+    void fetchUniverseMonetizationCatalog(remoteUniverseId, apiOpts).then((catalog) => {
+      monetizationCatalogLoading = false;
+      monetizationCatalogLoaded = true;
+      if (disposed) return;
+      draft.monetization.passes = catalog.gamePasses;
+      draft.monetization.developerProducts = catalog.developerProducts;
+      draft.monetization.privateServers = catalog.privateServers;
+      draft.monetization.badges = catalog.badges ?? [];
+      draft.monetization.freeBadgesQuota = catalog.freeBadgesQuota ?? null;
+      if (draft.activeCategory === 'monetization') {
+        render();
+      }
+    });
+  };
+
+  const ensureDataStores = (): void => {
+    if (!remoteSyncEnabled || datastoresLoaded || datastoresLoading) return;
+    datastoresLoading = true;
+    void fetchUniverseDataStores(remoteUniverseId, apiOpts).then((list) => {
+      datastoresLoading = false;
+      datastoresLoaded = true;
+      if (disposed) return;
+      draft.security.datastores = list;
+      if (draft.activeCategory === 'security') {
+        render();
+      }
+    });
+  };
+
+  const ensureSecrets = (): void => {
+    if (!remoteSyncEnabled || secretsLoaded || secretsLoading) return;
+    secretsLoading = true;
+    void fetchUniverseSecrets(remoteUniverseId, apiOpts).then((remoteSecrets) => {
+      secretsLoading = false;
+      secretsLoaded = true;
+      if (disposed) return;
+      if (remoteSecrets.length > 0) {
+        const merged = [...(draft.security.localSecrets ?? [])];
+        for (const rs of remoteSecrets) {
+          if (!merged.some((s) => s.name === rs.name)) {
+            merged.push(rs);
+          }
+        }
+        draft.security.localSecrets = merged;
+      }
+      if (draft.activeCategory === 'security') {
+        render();
+      }
+    });
+  };
+
+  const ensurePlaces = (): void => {
+    if (!remoteSyncEnabled || placesLoaded || placesLoading) return;
+    placesLoading = true;
+    void fetchUniversePlaces(remoteUniverseId, apiOpts).then((remotePlaces) => {
+      placesLoading = false;
+      placesLoaded = true;
+      if (disposed) return;
+      if (remotePlaces.length > 0) {
+        const merged = [...draft.places];
+        for (const rp of remotePlaces) {
+          if (!merged.some((p) => p.id === rp.id)) {
+            merged.push({
+              ...rp,
+              maxPlayers:
+                rp.maxPlayers ??
+                (rp.isStartPlace && remoteStartMaxPlayers !== null
+                  ? remoteStartMaxPlayers
+                  : undefined),
+            });
+          }
+        }
+        draft.places = merged;
+      }
+      if (draft.activeCategory === 'places') {
+        render();
+      }
+    });
+  };
+
+  if (remoteSyncEnabled) {
+    void fetchUniverseGameSettings(remoteUniverseId, apiOpts).then((remote) => {
+      if (disposed || !remote) return;
+      if (remote.canManage !== undefined) {
+        canManageUniverse = remote.canManage;
+      }
+      if (draft.isDirty) {
+        syncValidationUi();
+        return;
+      }
+      if (remote.name !== undefined) draft.basicInfo.name = remote.name;
+      if (remote.description !== undefined) draft.basicInfo.description = remote.description;
+      if (remote.genre !== undefined) draft.basicInfo.genre = remote.genre;
+      if (remote.playableDevices) draft.basicInfo.playableDevices = remote.playableDevices;
+      if (remote.playability !== undefined) draft.permissions.playability = remote.playability;
+      if (remote.avatarType !== undefined) draft.avatar.avatarType = remote.avatarType;
+      if (remote.paidAccessEnabled !== undefined) {
+        draft.monetization.paidAccessEnabled = remote.paidAccessEnabled;
+      }
+      if (remote.privateServersEnabled !== undefined) {
+        draft.monetization.privateServersEnabled = remote.privateServersEnabled;
+      }
+      if (remote.enableStudioAccessToApiServices !== undefined) {
+        draft.security.enableStudioAccessToApiServices = remote.enableStudioAccessToApiServices;
+      }
+      if (remote.allowCopying !== undefined) draft.other.allowCopying = remote.allowCopying;
+      if (remote.collaborativeEditing !== undefined) {
+        draft.other.collaborativeEditing = remote.collaborativeEditing;
+      }
+      if (remote.collaboratorEntries) {
+        for (const entry of remote.collaboratorEntries) {
+          if (entry.subjectId > 0) {
+            collaboratorSubjectIds.set(entry.username.toLowerCase(), entry.subjectId);
+          }
+          if (entry.action) {
+            collaboratorActions.set(entry.username.toLowerCase(), entry.action);
+          }
+        }
+      }
+      if (remote.collaborators && remote.collaborators.length > 0) {
+        const merged = [...draft.permissions.collaborators];
+        for (const name of remote.collaborators) {
+          if (!merged.some((c) => c.toLowerCase() === name.toLowerCase())) {
+            merged.push(name);
+          }
+        }
+        draft.permissions.collaborators = merged;
+      }
+      if (remote.autoTextCapture !== undefined) {
+        draft.localization.autoTextCapture = remote.autoTextCapture;
+      }
+      if (remote.autoTranslate !== undefined) {
+        draft.localization.autoTranslate = remote.autoTranslate;
+      }
+      if (remote.maxPlayers !== undefined) {
+        remoteStartMaxPlayers = remote.maxPlayers;
+        if (draft.places.length > 0) {
+          const startPlace = draft.places.find((p) => p.isStartPlace) ?? draft.places[0];
+          if (startPlace) startPlace.maxPlayers = remote.maxPlayers;
+        }
+      }
+      render();
+    });
+    if (draft.activeCategory === 'monetization') {
+      ensureMonetizationCatalog();
+    } else if (draft.activeCategory === 'security') {
+      ensureDataStores();
+      ensureSecrets();
+    } else if (draft.activeCategory === 'places') {
+      ensurePlaces();
+    }
+  }
 
   render();
 
   return {
     destroy: () => {
+      disposed = true;
+      abortController?.abort();
+      saveBtnRef = null;
+      revertBtnRef = null;
+      errorBannerRef = null;
+      dirtyBadgeRef = null;
       container.replaceChildren();
     },
   };
@@ -1645,8 +3969,21 @@ export function renderPublishPlaceAsDialog(
   state: PublishPlaceAsState,
   callbacks: PublishPlaceAsCallbacks = {}
 ): StudioDialogHandle {
-  ensureGameSettingsStyles();
+  ensureGameSettingsStyles(container.ownerDocument);
   const draft = clonePublishState(state);
+  let targetFilterQuery = '';
+  let targetsLoading = false;
+  let disposed = false;
+  const abortController =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+
+  const hasValidSelectedTarget = (): boolean => {
+    if (!draft.selectedTargetId) return false;
+    return (draft.existingPlaces ?? []).some((t) => t.id === draft.selectedTargetId);
+  };
+  if (draft.selectedTargetId && !hasValidSelectedTarget()) {
+    draft.selectedTargetId = null;
+  }
 
   const emitChange = (rerender = false): void => {
     callbacks.onChange?.(clonePublishState(draft));
@@ -1655,20 +3992,66 @@ export function renderPublishPlaceAsDialog(
 
   const validateCreate = (): string | null => {
     if (!draft.name.trim()) return 'Name cannot be empty.';
+    if (draft.name.length > 50) return 'Name must be 50 characters or fewer.';
+    if (draft.description.length > 1000) return 'Description must be 1000 characters or fewer.';
     if (countSelectedDevices(draft.playableDevices) === 0) {
       return 'You must select at least one playable device.';
     }
     return null;
   };
 
+  let lastRenderedMode: PublishFlowMode = draft.mode;
+  const ownerDoc = container.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+
   const render = (): void => {
+    const prevDoc = activeRenderDoc;
+    activeRenderDoc = ownerDoc;
+    try {
+    const prevContent = container.querySelector<HTMLElement>('.st-gs-content');
+    const prevScrollTop =
+      prevContent && lastRenderedMode === draft.mode ? prevContent.scrollTop : 0;
+    const activeEl =
+      ownerDoc &&
+      ownerDoc.activeElement &&
+      typeof (ownerDoc.activeElement as HTMLElement).getAttribute === 'function' &&
+      container.contains(ownerDoc.activeElement)
+        ? (ownerDoc.activeElement as HTMLElement)
+        : null;
+    const prevFocusKey = activeEl?.getAttribute('data-focus-key') ?? null;
+
+    lastRenderedMode = draft.mode;
     container.replaceChildren();
+    const handlePublishSubmit = (): void => {
+      if (draft.isSubmitting) return;
+      if (draft.mode === 'create') {
+        const err = validateCreate();
+        if (err) {
+          draft.errorMessage = err;
+          render();
+          return;
+        }
+        draft.errorMessage = null;
+        callbacks.onCreate?.(clonePublishState(draft));
+      } else if (hasValidSelectedTarget() && draft.selectedTargetId) {
+        draft.errorMessage = null;
+        callbacks.onOverwrite?.(clonePublishState(draft), draft.selectedTargetId);
+      }
+    };
+
     const root = el('div', 'st-gs-dialog');
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', 'Publish Place As');
     root.addEventListener('contextmenu', (ev) => {
       if (isEditableTextTarget(ev.target)) return;
       ev.preventDefault();
+    });
+    root.addEventListener('keydown', (ev) => {
+      if (isImeComposing(ev)) return;
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key === 'Enter') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        handlePublishSubmit();
+      }
     });
 
     const header = createDialogHeader(
@@ -1680,18 +4063,38 @@ export function renderPublishPlaceAsDialog(
 
     const content = el('div', 'st-gs-content');
 
+    const switchMode = (nextMode: PublishFlowMode, focusTab: boolean): void => {
+      draft.mode = nextMode;
+      draft.errorMessage = null;
+      callbacks.onModeChange?.(nextMode);
+      render();
+      if (focusTab) {
+        const tabBtn = container.querySelector<HTMLButtonElement>(
+          `.st-gs-mode-tabs [data-mode="${nextMode}"]`
+        );
+        tabBtn?.focus();
+      }
+    };
+
     const modeTabs = el('div', 'st-gs-mode-tabs');
+    modeTabs.setAttribute('role', 'tablist');
     const createTab = el(
       'button',
       draft.mode === 'create' ? 'st-gs-btn is-selected' : 'st-gs-btn',
       'Create new experience...'
     );
     createTab.type = 'button';
-    createTab.addEventListener('click', () => {
-      draft.mode = 'create';
-      draft.errorMessage = null;
-      callbacks.onModeChange?.('create');
-      render();
+    createTab.disabled = Boolean(draft.isSubmitting);
+    createTab.setAttribute('role', 'tab');
+    createTab.setAttribute('data-mode', 'create');
+    createTab.setAttribute('aria-selected', draft.mode === 'create' ? 'true' : 'false');
+    createTab.addEventListener('click', () => switchMode('create', false));
+    createTab.addEventListener('keydown', (ev) => {
+      if (draft.isSubmitting || isImeComposing(ev)) return;
+      if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        switchMode('overwrite', true);
+      }
     });
 
     const overwriteTab = el(
@@ -1700,20 +4103,38 @@ export function renderPublishPlaceAsDialog(
       'Update existing experience...'
     );
     overwriteTab.type = 'button';
-    overwriteTab.addEventListener('click', () => {
-      draft.mode = 'overwrite';
-      draft.errorMessage = null;
-      callbacks.onModeChange?.('overwrite');
-      render();
+    overwriteTab.disabled = Boolean(draft.isSubmitting);
+    overwriteTab.setAttribute('role', 'tab');
+    overwriteTab.setAttribute('data-mode', 'overwrite');
+    overwriteTab.setAttribute('aria-selected', draft.mode === 'overwrite' ? 'true' : 'false');
+    overwriteTab.addEventListener('click', () => switchMode('overwrite', false));
+    overwriteTab.addEventListener('keydown', (ev) => {
+      if (draft.isSubmitting || isImeComposing(ev)) return;
+      if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        switchMode('create', true);
+      }
     });
 
     modeTabs.appendChild(createTab);
     modeTabs.appendChild(overwriteTab);
     content.appendChild(modeTabs);
 
-    if (draft.errorMessage) {
-      content.appendChild(el('div', 'st-gs-error', draft.errorMessage));
-    }
+    const errBanner = el('div', 'st-gs-error', draft.errorMessage ?? '');
+    errBanner.setAttribute('role', 'alert');
+    errBanner.setAttribute('aria-live', 'polite');
+    errBanner.hidden = !draft.errorMessage;
+    content.appendChild(errBanner);
+    const syncPublishError = (): void => {
+      if (draft.errorMessage) {
+        errBanner.textContent = draft.errorMessage;
+        errBanner.hidden = false;
+      } else {
+        errBanner.textContent = '';
+        errBanner.hidden = true;
+      }
+    };
+
     if (draft.statusMessage) {
       content.appendChild(el('div', 'st-gs-warning', draft.statusMessage));
     }
@@ -1724,10 +4145,27 @@ export function renderPublishPlaceAsDialog(
       nameInput.type = 'text';
       nameInput.maxLength = 50;
       nameInput.value = draft.name;
-      const nameCount = el('div', 'st-gs-char-count', `${draft.name.length}/50`);
+      if ((!draft.name.trim() || draft.name.length > 50) && draft.errorMessage) {
+        nameInput.setAttribute('aria-invalid', 'true');
+      }
+      const nameCount = el(
+        'div',
+        draft.name.length > 50 ? 'st-gs-char-count is-over' : 'st-gs-char-count',
+        `${draft.name.length}/50`
+      );
       nameInput.addEventListener('input', () => {
         draft.name = nameInput.value;
         nameCount.textContent = `${draft.name.length}/50`;
+        nameCount.classList.toggle('is-over', draft.name.length > 50);
+        if (!draft.name.trim() || draft.name.length > 50) {
+          nameInput.setAttribute('aria-invalid', 'true');
+        } else {
+          nameInput.removeAttribute('aria-invalid');
+        }
+        if (draft.errorMessage && !validateCreate()) {
+          draft.errorMessage = null;
+          syncPublishError();
+        }
         emitChange(false);
       });
       nameWrap.appendChild(nameInput);
@@ -1738,17 +4176,38 @@ export function renderPublishPlaceAsDialog(
       const descInput = el('textarea', 'st-gs-textarea');
       descInput.maxLength = 1000;
       descInput.value = draft.description;
-      const descCount = el('div', 'st-gs-char-count', `${draft.description.length}/1000`);
+      if (draft.description.length > 1000) {
+        descInput.setAttribute('aria-invalid', 'true');
+      }
+      const descCount = el(
+        'div',
+        draft.description.length > 1000 ? 'st-gs-char-count is-over' : 'st-gs-char-count',
+        `${draft.description.length}/1000`
+      );
       descInput.addEventListener('input', () => {
         draft.description = descInput.value;
         descCount.textContent = `${draft.description.length}/1000`;
+        descCount.classList.toggle('is-over', draft.description.length > 1000);
+        if (draft.description.length > 1000) {
+          descInput.setAttribute('aria-invalid', 'true');
+        } else {
+          descInput.removeAttribute('aria-invalid');
+        }
+        if (draft.errorMessage && !validateCreate()) {
+          draft.errorMessage = null;
+          syncPublishError();
+        }
         emitChange(false);
       });
       descWrap.appendChild(descInput);
       descWrap.appendChild(descCount);
       content.appendChild(createFormRow('Description', descWrap));
 
-      const creatorList = draft.creators.length > 0 ? draft.creators : [draft.creator];
+      const fallbackCreator = draft.creator.trim() || 'Me';
+      if (!draft.creator.trim()) draft.creator = fallbackCreator;
+      const creatorList = draft.creators.filter((c) => c && c.trim()).length > 0
+        ? draft.creators
+        : [fallbackCreator];
       const creatorSelect = createGenreSelect(draft.creator, creatorList, (c) => {
         draft.creator = c;
         emitChange(false);
@@ -1762,11 +4221,54 @@ export function renderPublishPlaceAsDialog(
       });
       content.appendChild(createFormRow('Genre', genreSelect));
 
+      const devWrap = el('div');
+      const formatPubDeviceNote = (): string => {
+        const notes: string[] = [];
+        if (draft.playableDevices.Console) {
+          notes.push('Console experiences require gamepad navigation and console content compliance.');
+        }
+        if (draft.playableDevices.VR) {
+          notes.push('VR enabled for supported headsets.');
+        }
+        return notes.join(' ');
+      };
+      const pubDevNote = el('p', 'st-gs-desc', formatPubDeviceNote());
+      pubDevNote.hidden = !pubDevNote.textContent;
       const devGrid = createDeviceCheckboxes(draft.playableDevices, (id, next) => {
         draft.playableDevices[id] = next;
+        const note = formatPubDeviceNote();
+        pubDevNote.textContent = note;
+        pubDevNote.hidden = !note;
+        if (draft.errorMessage && !validateCreate()) {
+          draft.errorMessage = null;
+          syncPublishError();
+        }
         emitChange(false);
       });
-      content.appendChild(createFormRow('Playable Devices', devGrid));
+      devWrap.appendChild(devGrid);
+      devWrap.appendChild(pubDevNote);
+      content.appendChild(createFormRow('Playable Devices', devWrap));
+
+      if (draft.playability !== undefined) {
+        const playabilityGroup = el('div', 'st-gs-radio-group');
+        for (const mode of ['Public', 'Friends', 'Private'] as PlayabilityMode[]) {
+          const label = el('label', 'st-gs-radio-label');
+          const radio = currentDoc().createElement('input');
+          radio.type = 'radio';
+          radio.name = 'st-gs-publish-playability';
+          radio.value = mode;
+          radio.checked = draft.playability === mode;
+          radio.addEventListener('change', () => {
+            if (!radio.checked) return;
+            draft.playability = mode;
+            emitChange(false);
+          });
+          label.appendChild(radio);
+          label.appendChild(currentDoc().createTextNode(mode));
+          playabilityGroup.appendChild(label);
+        }
+        content.appendChild(createFormRow('Playability', playabilityGroup));
+      }
 
       content.appendChild(
         createToggleRow(
@@ -1785,30 +4287,119 @@ export function renderPublishPlaceAsDialog(
       );
       const targets = draft.existingPlaces ?? [];
       if (targets.length === 0) {
-        content.appendChild(el('p', 'st-gs-desc', 'No existing experiences available.'));
+        content.appendChild(
+          el(
+            'p',
+            'st-gs-desc',
+            targetsLoading
+              ? 'Loading existing experiences...'
+              : 'No existing experiences available.'
+          )
+        );
       } else {
+        const filterInput = el('input', 'st-gs-input st-gs-target-filter');
+        filterInput.type = 'search';
+        filterInput.placeholder = 'Search existing experiences...';
+        filterInput.setAttribute('aria-label', 'Search existing experiences');
+        filterInput.value = targetFilterQuery;
+        content.appendChild(filterInput);
+
         const list = el('div', 'st-gs-target-list');
-        for (const t of targets) {
-          const isSelected = draft.selectedTargetId === t.id;
-          const item = el(
-            'button',
-            isSelected ? 'st-gs-target-item is-selected' : 'st-gs-target-item'
-          );
-          item.type = 'button';
-          const left = el('div');
-          left.appendChild(el('div', 'st-gs-toggle-label', t.name));
-          left.appendChild(el('div', 'st-gs-meta', `${t.creator} (${t.id})`));
-          item.appendChild(left);
-          if (t.updatedAt) {
-            item.appendChild(el('span', 'st-gs-meta', t.updatedAt));
+        const renderTargetList = (): void => {
+          list.replaceChildren();
+          const q = targetFilterQuery.trim().toLowerCase();
+          const filtered = q
+            ? targets.filter(
+                (t) =>
+                  t.name.toLowerCase().includes(q) ||
+                  t.creator.toLowerCase().includes(q) ||
+                  t.id.toLowerCase().includes(q)
+              )
+            : targets;
+          if (filtered.length === 0) {
+            list.appendChild(
+              el('p', 'st-gs-desc', `No experiences match "${targetFilterQuery.trim()}".`)
+            );
+            return;
           }
-          item.addEventListener('click', () => {
-            draft.selectedTargetId = t.id;
-            emitChange(true);
+          filtered.forEach((t, idx) => {
+            const isSelected = draft.selectedTargetId === t.id;
+            const item = el(
+              'button',
+              isSelected ? 'st-gs-target-item is-selected' : 'st-gs-target-item'
+            );
+            item.type = 'button';
+            item.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+            item.setAttribute('data-focus-key', `target:${t.id}`);
+            const left = el('div');
+            left.appendChild(el('div', 'st-gs-toggle-label', t.name));
+            left.appendChild(el('div', 'st-gs-meta', `${t.creator} (${t.id})`));
+            item.appendChild(left);
+            if (t.updatedAt) {
+              item.appendChild(el('span', 'st-gs-meta', t.updatedAt));
+            }
+            item.addEventListener('click', () => {
+              draft.selectedTargetId = t.id;
+              emitChange(true);
+            });
+            item.addEventListener('dblclick', () => {
+              if (draft.isSubmitting) return;
+              draft.selectedTargetId = t.id;
+              draft.errorMessage = null;
+              callbacks.onOverwrite?.(clonePublishState(draft), t.id);
+            });
+            item.addEventListener('keydown', (ev) => {
+              if (isImeComposing(ev)) return;
+              let nextIdx = -1;
+              if (ev.key === 'ArrowDown') {
+                nextIdx = (idx + 1) % filtered.length;
+              } else if (ev.key === 'ArrowUp') {
+                nextIdx = (idx - 1 + filtered.length) % filtered.length;
+              } else if (ev.key === 'Home') {
+                nextIdx = 0;
+              } else if (ev.key === 'End') {
+                nextIdx = filtered.length - 1;
+              }
+              if (nextIdx >= 0) {
+                ev.preventDefault();
+                const nextTarget = filtered[nextIdx];
+                draft.selectedTargetId = nextTarget.id;
+                emitChange(true);
+                const nextBtn = container.querySelector<HTMLButtonElement>(
+                  `[data-focus-key="${escapeAttrSelector(`target:${nextTarget.id}`)}"]`
+                );
+                nextBtn?.focus();
+              }
+            });
+            list.appendChild(item);
           });
-          list.appendChild(item);
-        }
+        };
+        filterInput.addEventListener('input', () => {
+          targetFilterQuery = filterInput.value;
+          renderTargetList();
+        });
+        filterInput.addEventListener('keydown', (ev) => {
+          if (isImeComposing(ev)) return;
+          if (ev.key === 'Escape' && filterInput.value) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            filterInput.value = '';
+            targetFilterQuery = '';
+            renderTargetList();
+          }
+        });
+        renderTargetList();
         content.appendChild(list);
+        const selectedTarget = targets.find((t) => t.id === draft.selectedTargetId);
+        if (selectedTarget) {
+          const selNote = el(
+            'p',
+            'st-gs-desc',
+            `Selected target: ${selectedTarget.name} (${selectedTarget.id})`
+          );
+          selNote.style.marginTop = '8px';
+          content.appendChild(selNote);
+        }
       }
     }
 
@@ -1818,7 +4409,9 @@ export function renderPublishPlaceAsDialog(
     if (callbacks.onSaveToFile) {
       const fileBtn = el('button', 'st-gs-btn', 'Save to file...');
       fileBtn.type = 'button';
+      fileBtn.disabled = Boolean(draft.isSubmitting);
       fileBtn.addEventListener('click', () => {
+        if (draft.isSubmitting) return;
         callbacks.onSaveToFile?.(clonePublishState(draft));
       });
       footer.appendChild(fileBtn);
@@ -1829,27 +4422,17 @@ export function renderPublishPlaceAsDialog(
     cancelBtn.type = 'button';
     cancelBtn.addEventListener('click', () => callbacks.onCancel?.());
 
-    const submitLabel = draft.mode === 'create' ? 'Create' : 'Overwrite';
+    const submitLabel = draft.isSubmitting
+      ? 'Publishing...'
+      : draft.mode === 'create'
+        ? 'Create'
+        : 'Overwrite';
     const submitBtn = el('button', 'st-gs-btn st-gs-btn-primary', submitLabel);
     submitBtn.type = 'button';
     submitBtn.disabled =
       Boolean(draft.isSubmitting) ||
-      (draft.mode === 'overwrite' && !draft.selectedTargetId);
-    submitBtn.addEventListener('click', () => {
-      if (draft.mode === 'create') {
-        const err = validateCreate();
-        if (err) {
-          draft.errorMessage = err;
-          render();
-          return;
-        }
-        draft.errorMessage = null;
-        callbacks.onCreate?.(clonePublishState(draft));
-      } else if (draft.selectedTargetId) {
-        draft.errorMessage = null;
-        callbacks.onOverwrite?.(clonePublishState(draft), draft.selectedTargetId);
-      }
-    });
+      (draft.mode === 'overwrite' && !hasValidSelectedTarget());
+    submitBtn.addEventListener('click', handlePublishSubmit);
 
     actions.appendChild(cancelBtn);
     actions.appendChild(submitBtn);
@@ -1857,12 +4440,65 @@ export function renderPublishPlaceAsDialog(
     root.appendChild(footer);
 
     container.appendChild(root);
+    if (prevScrollTop > 0) {
+      content.scrollTop = prevScrollTop;
+    }
+    if (prevFocusKey) {
+      const nextFocus = container.querySelector<HTMLElement>(
+        `[data-focus-key="${escapeAttrSelector(prevFocusKey)}"]`
+      );
+      nextFocus?.focus();
+    }
+    } finally {
+      activeRenderDoc = prevDoc;
+    }
   };
+
+  if (callbacks.syncWithApi) {
+    const pubApiOpts: GameSettingsApiOptions = {
+      baseUrl: callbacks.apiBaseUrl,
+      fetchImpl: callbacks.fetchImpl,
+      signal: abortController?.signal,
+    };
+    targetsLoading = true;
+    void fetchPublishTargets(pubApiOpts).then((remoteTargets) => {
+      targetsLoading = false;
+      if (disposed) return;
+      if (remoteTargets.length > 0) {
+        const existing = draft.existingPlaces ?? [];
+        const merged = [...existing];
+        for (const t of remoteTargets) {
+          if (!merged.some((e) => e.id === t.id)) {
+            merged.push(t);
+          }
+        }
+        draft.existingPlaces = merged;
+      }
+      if (draft.mode === 'overwrite') {
+        render();
+      }
+    });
+    void fetchPublishCreators(pubApiOpts).then((groups) => {
+      if (disposed || groups.length === 0) return;
+      const merged = draft.creators.length > 0 ? [...draft.creators] : [draft.creator];
+      for (const g of groups) {
+        if (!merged.some((c) => c.toLowerCase() === g.toLowerCase())) {
+          merged.push(g);
+        }
+      }
+      draft.creators = merged;
+      if (draft.mode === 'create') {
+        render();
+      }
+    });
+  }
 
   render();
 
   return {
     destroy: () => {
+      disposed = true;
+      abortController?.abort();
       container.replaceChildren();
     },
   };

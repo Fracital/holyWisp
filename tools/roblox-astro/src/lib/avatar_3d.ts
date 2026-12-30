@@ -33,6 +33,23 @@ import type { ParsedRobloxMesh, RobloxBodyMeshKey } from './roblox_mesh';
 
 export type RenderMode = '3d' | '2d';
 
+export type AccessoryAttachmentName =
+  | 'HatAttachment'
+  | 'HairAttachment'
+  | 'FaceFrontAttachment'
+  | 'FaceCenterAttachment'
+  | 'NeckAttachment'
+  | 'BodyFrontAttachment'
+  | 'BodyBackAttachment'
+  | 'WaistCenterAttachment'
+  | 'WaistFrontAttachment'
+  | 'WaistBackAttachment'
+  | 'LeftShoulderAttachment'
+  | 'RightShoulderAttachment'
+  | 'LeftFootAttachment'
+  | 'RightFootAttachment'
+  | 'RightGripAttachment';
+
 export interface WearingItemInput {
   id?: number;
   itemKey?: string;
@@ -41,23 +58,37 @@ export interface WearingItemInput {
   category?: string;
   subcategory?: string;
   color?: string;
+  attachment?: AccessoryAttachmentName;
+  meshId?: string | number;
+  textureId?: string | number;
+  offset?: Vec3;
+  scale?: Vec3;
+  rotation?: Vec3;
+  layerOrder?: number;
 }
+
+export type AvatarPose = 'idle' | 'tpose' | 'apose' | 'walk' | 'run' | 'jump' | 'fall' | 'sit';
 
 export interface Avatar3DOptions {
   rigType?: 'R6' | 'R15';
+  pose?: AvatarPose;
   headColor?: string;
   torsoColor?: string;
   leftArmColor?: string;
   rightArmColor?: string;
   leftLegColor?: string;
   rightLegColor?: string;
-  bodyColors?: Record<string, string | number>;
+  bodyColors?: Record<string, string | number | { r?: number; g?: number; b?: number; R?: number; G?: number; B?: number }>;
   heightScale?: number;
   widthScale?: number;
   headScale?: number;
   depthScale?: number;
+  proportionScale?: number;
+  bodyTypeScale?: number;
   scales?: Record<string, number>;
   wearing?: Array<string | WearingItemInput>;
+  faceId?: string | number;
+  tshirtId?: string | number;
   autoRotate?: boolean;
   idleAnimation?: boolean;
   initialMode?: RenderMode;
@@ -73,9 +104,11 @@ export interface Avatar3DHandle {
   setMode(mode: RenderMode): void;
   getMode(): RenderMode;
   setAutoRotate(enabled: boolean): void;
+  setPose(pose: AvatarPose): void;
   resetCamera(): void;
   isWebGLSupported(): boolean;
   captureHeadshotDataUrl(size?: number, opts?: { transparent?: boolean; bgTop?: string; bgBottom?: string }): string | null;
+  captureFullBodyDataUrl(size?: number, opts?: { transparent?: boolean; bgTop?: string; bgBottom?: string; yaw?: number; pitch?: number }): string | null;
   dispose(): void;
 }
 
@@ -95,6 +128,7 @@ export type PrimitiveKind =
   | 'cone'
   | 'torus'
   | 'disc'
+  | 'quad'
   | 'rbxHead'
   | 'rbxTorso'
   | 'rbxLeftArm'
@@ -111,7 +145,7 @@ export interface PartDrawCall {
   spec?: number;
   shininess?: number;
   alpha?: number;
-  mode?: 0 | 1 | 2; // 0 = lit plastic/metal, 1 = soft shadow disc, 2 = unlit/emissive
+  mode?: 0 | 1 | 2 | 3; // 0 = lit plastic/skin-blend, 1 = soft shadow disc, 2 = unlit/emissive, 3 = lit alpha-cutout decal
   useTex?: boolean;
   customPrim?: string;
   texKey?: string;
@@ -129,45 +163,276 @@ export interface CameraConfig {
 }
 
 const BRICK_COLOR_MAP: Record<number, string> = {
-  1: '#f2f3f3',
-  5: '#d7c59a',
-  11: '#80bbdb',
-  18: '#cc8e69',
-  21: '#c4281c',
-  23: '#0d69ac',
-  24: '#f5cd30',
-  26: '#1b2a35',
-  28: '#287f47',
-  37: '#4b974b',
-  38: '#a05f35',
-  45: '#b4d2e4',
-  102: '#6e99ca',
-  104: '#6b327c',
-  106: '#da8541',
-  119: '#a4bd47',
-  125: '#eab892',
-  135: '#74869d',
-  141: '#27462d',
-  151: '#789082',
-  192: '#694028',
-  194: '#a3a2a5',
-  199: '#635f62',
-  217: '#7c5c46',
-  226: '#fdea8d',
-  1001: '#f8f8f8',
-  1002: '#cdcdcd',
-  1003: '#111111',
-  1004: '#ff0000',
-  1006: '#b480ff',
-  1009: '#ffff00',
-  1010: '#0000ff',
-  1011: '#002060',
-  1016: '#ff66cc',
-  1020: '#00ff00',
+  1: '#f2f3f3', // White
+  2: '#a1a5a2', // Grey
+  3: '#f9e999', // Light yellow
+  5: '#d7c59a', // Brick yellow
+  6: '#c2dab8', // Light green (Mint)
+  9: '#e8bac8', // Light reddish violet
+  11: '#80bbdb', // Pastel Blue
+  12: '#cb8442', // Light orange brown
+  18: '#cc8e69', // Nougat
+  21: '#c4281c', // Bright red
+  22: '#c470a0', // Med. reddish violet
+  23: '#0d69ac', // Bright blue
+  24: '#f5cd30', // Bright yellow
+  25: '#624732', // Earth orange
+  26: '#1b2a35', // Black
+  27: '#6d6e6c', // Dark grey
+  28: '#287f47', // Dark green
+  29: '#a1c48c', // Medium green
+  36: '#f3cf9b', // Lig. Yellowich orange
+  37: '#4b974b', // Bright green
+  38: '#a05f35', // Dark orange
+  39: '#c1cade', // Light bluish violet
+  40: '#ececec', // Transparent
+  41: '#cd544b', // Tr. Red
+  42: '#c1dff0', // Tr. Lg blue
+  43: '#7bb6e8', // Tr. Blue
+  44: '#f7f18d', // Tr. Yellow
+  45: '#b4d2e4', // Light blue
+  47: '#d9856c', // Tr. Flu. Reddish orange
+  48: '#84b68d', // Tr. Green
+  49: '#f8f184', // Tr. Flu. Green
+  50: '#ece8de', // Phosph. White
+  100: '#eec4b6', // Light red
+  101: '#da867a', // Medium red
+  102: '#6e99ca', // Medium blue
+  103: '#c7c1b7', // Light grey
+  104: '#6b327c', // Bright violet
+  105: '#e29b40', // Br. yellowish orange
+  106: '#da8541', // Bright orange
+  107: '#008f9c', // Bright bluish green
+  108: '#685c43', // Earth yellow
+  110: '#435493', // Bright bluish violet
+  111: '#bfb7b1', // Tr. Brown
+  112: '#6874ac', // Medium bluish violet
+  113: '#e5adc8', // Tr. Medi. reddish violet
+  115: '#c7d23c', // Med. yellowish green
+  116: '#55a5af', // Med. bluish green
+  118: '#b7d7d5', // Light bluish green
+  119: '#a4bd47', // Br. yellowish green
+  120: '#d9e4a7', // Lig. yellowish green
+  121: '#e7ac58', // Med. yellowish orange
+  123: '#d36f4c', // Br. reddish orange
+  124: '#923978', // Bright reddish violet
+  125: '#eab892', // Light orange
+  126: '#a5a5cb', // Tr. Bright bluish violet
+  127: '#dc9095', // Gold
+  128: '#ae7a59', // Dark nougat
+  131: '#9ca3a8', // Silver
+  133: '#d5733d', // Neon orange
+  134: '#d8dd56', // Neon green
+  135: '#74869d', // Sand blue
+  136: '#877c90', // Sand violet
+  137: '#e09864', // Medium orange
+  138: '#958a73', // Sand yellow
+  140: '#203a56', // Earth blue
+  141: '#27462d', // Earth green
+  143: '#cfe2f7', // Tr. Flu. Blue
+  145: '#7988a1', // Sand blue metallic
+  146: '#958ea3', // Sand violet metallic
+  147: '#938767', // Sand yellow metallic
+  148: '#575857', // Dark grey metallic
+  149: '#161d32', // Black metallic
+  150: '#abadac', // Light grey metallic
+  151: '#789082', // Sand green
+  153: '#957977', // Sand red
+  154: '#7b2e2f', // Dark red
+  157: '#fff67b', // Tr. Flu. Yellow
+  158: '#e1a4c2', // Tr. Flu. Red
+  168: '#756c62', // Gun metallic
+  176: '#97695b', // Red flip/flop
+  178: '#b48455', // Yellow flip/flop
+  179: '#898788', // Silver flip/flop
+  180: '#d7a94b', // Curry
+  190: '#f9d62e', // Fire Yellow
+  191: '#e8ab2d', // Flame yellowish orange
+  192: '#694028', // Reddish brown
+  193: '#cf6024', // Flame reddish orange
+  194: '#a3a2a5', // Medium stone grey
+  195: '#4667a4', // Royal blue
+  196: '#23478b', // Dark Royal blue
+  198: '#8e4285', // Bright reddish lilac
+  199: '#635f62', // Dark stone grey
+  200: '#828a5d', // Lemon metalic
+  208: '#e5e4df', // Light stone grey
+  209: '#b08e44', // Dark Curry
+  210: '#709578', // Faded green
+  211: '#79b5b5', // Turquoise
+  212: '#9fc3e9', // Light Royal blue
+  213: '#6c81b7', // Medium Royal blue
+  216: '#904c2a', // Rust
+  217: '#7c5c46', // Brown
+  218: '#96709f', // Reddish lilac
+  219: '#6b629b', // Lilac
+  220: '#a7a9ce', // Light lilac
+  221: '#cd6298', // Bright purple
+  222: '#e4adc8', // Light purple
+  223: '#dc9095', // Light pink
+  224: '#f0d5a0', // Light brick yellow
+  225: '#ebb87f', // Warm yellowish orange
+  226: '#fdea8d', // Cool yellow
+  232: '#7dbbdd', // Dove blue
+  268: '#342b75', // Medium lilac
+  301: '#506d54', // Slates
+  302: '#5b5d69', // Teal
+  303: '#0010b0', // Deep blue
+  304: '#2c651d', // Dark green
+  305: '#527cae', // Steel blue
+  306: '#335882', // Storm blue
+  307: '#102adc', // Lapis
+  308: '#3d1585', // Dark indigo
+  309: '#348e40', // Camo
+  310: '#5b9a4c', // Sea green
+  311: '#9fa1ac', // Shamrock
+  312: '#592259', // Plum
+  313: '#1f801d', // Parsley green
+  314: '#9fadc0', // Ghost grey
+  315: '#0989cf', // Electric blue
+  316: '#7b007b', // Eggplant
+  317: '#7c9c6b', // Moss
+  318: '#8aab85', // Artichoke
+  319: '#b9c4b1', // Sage green
+  320: '#cacbd1', // Pastel light blue
+  321: '#a75e9b', // Magenta
+  322: '#7b2f7b', // Royal purple
+  323: '#94be81', // Mint
+  324: '#a8bd99', // Pastel green
+  325: '#dfdfde', // Lily white
+  327: '#970000', // Crimson
+  328: '#b1e5a6', // Mint
+  329: '#98c2db', // Baby blue
+  330: '#ff98dc', // Carnation pink
+  331: '#ff5959', // Persimmon
+  332: '#750000', // Maroon
+  333: '#efb838', // Gold
+  334: '#f8d96d', // Daisy orange
+  335: '#e7e7ec', // Pearl
+  336: '#c7d4e4', // Fog
+  337: '#ff9494', // Salmon
+  338: '#be6862', // Terra Cotta
+  339: '#562424', // Cocoa
+  340: '#f1e7c7', // Wheat
+  341: '#fef3bb', // Buttermilk
+  342: '#e0b2d0', // Mauve
+  343: '#d490bd', // Sunrise
+  344: '#965555', // Tawny
+  345: '#8f4c2a', // Rust
+  346: '#d3be96', // Cashmere
+  347: '#e2dcbc', // Khaki
+  348: '#edeae2', // Lily white
+  349: '#e9dada', // Seashell
+  350: '#883e3e', // Burgundy
+  351: '#bc9b5d', // Cork
+  352: '#c7ac78', // Burlap
+  353: '#cabfa3', // Beige
+  354: '#bbb3b2', // Oyster
+  355: '#6c584b', // Pine Cone
+  356: '#a0844f', // Fawn brown
+  357: '#958988', // Hurricane grey
+  358: '#aba89e', // Cloudy grey
+  359: '#af9483', // Linen
+  360: '#966766', // Copper
+  361: '#564236', // Dirt brown
+  362: '#7e683f', // Bronze
+  363: '#69665c', // Flint
+  364: '#5a4c42', // Dark taupe
+  365: '#6a3909', // Burnt Sienna
+  1001: '#f8f8f8', // Institutional white
+  1002: '#cdcdcd', // Mid gray
+  1003: '#111111', // Really black
+  1004: '#ff0000', // Really red
+  1005: '#ffb000', // Deep orange
+  1006: '#b480ff', // Alder
+  1007: '#a34b4b', // Dusty Rose
+  1008: '#c1be42', // Olive
+  1009: '#ffff00', // New Yeller
+  1010: '#0000ff', // Really blue
+  1011: '#002060', // Navy blue
+  1012: '#2154b9', // Deep blue
+  1013: '#04afec', // Cyan
+  1014: '#aa5500', // CGA brown
+  1015: '#aa00aa', // Magenta
+  1016: '#ff66cc', // Pink
+  1017: '#ffaf00', // Deep orange
+  1018: '#12eed4', // Teal
+  1019: '#00ffff', // Toothpaste
+  1020: '#00ff00', // Lime green
+  1021: '#3a7d15', // Camo
+  1022: '#7f8e64', // Grime
+  1023: '#8c5b9f', // Lavender
+  1024: '#afddff', // Pastel light blue
+  1025: '#ffc9c9', // Pastel orange
+  1026: '#b1a7ff', // Pastel violet
+  1027: '#9ff3e9', // Pastel blue-green
+  1028: '#ccffcc', // Pastel green
+  1029: '#ffffcc', // Pastel yellow
+  1030: '#ffcc99', // Pastel brown
+  1031: '#6225d1', // Royal purple
+  1032: '#ff00bf', // Hot pink
+};
+
+const BRICK_COLOR_NAME_MAP: Record<string, string> = {
+  'white': '#f2f3f3',
+  'institutional white': '#f8f8f8',
+  'grey': '#a1a5a2',
+  'light stone grey': '#e5e4df',
+  'medium stone grey': '#a3a2a5',
+  'dark stone grey': '#635f62',
+  'black': '#1b2a35',
+  'really black': '#111111',
+  'brick yellow': '#d7c59a',
+  'bright yellow': '#f5cd30',
+  'cool yellow': '#fdea8d',
+  'new yeller': '#ffff00',
+  'bright blue': '#0d69ac',
+  'medium blue': '#6e99ca',
+  'light blue': '#b4d2e4',
+  'pastel blue': '#80bbdb',
+  'earth blue': '#203a56',
+  'navy blue': '#002060',
+  'really blue': '#0000ff',
+  'bright red': '#c4281c',
+  'really red': '#ff0000',
+  'crimson': '#970000',
+  'maroon': '#750000',
+  'bright green': '#4b974b',
+  'dark green': '#287f47',
+  'earth green': '#27462d',
+  'lime green': '#00ff00',
+  'sand green': '#789082',
+  'sand blue': '#74869d',
+  'bright orange': '#da8541',
+  'dark orange': '#a05f35',
+  'light orange': '#eab892',
+  'nougat': '#cc8e69',
+  'dark nougat': '#ae7a59',
+  'reddish brown': '#694028',
+  'brown': '#7c5c46',
+  'pastel brown': '#ffcc99',
+  'cocoa': '#562424',
+  'linen': '#af9483',
+  'cashmere': '#d3be96',
+  'khaki': '#e2dcbc',
+  'bright violet': '#6b327c',
+  'royal purple': '#6225d1',
+  'hot pink': '#ff00bf',
+  'pink': '#ff66cc',
+  'cyan': '#04afec',
+  'teal': '#12eed4',
+  'gold': '#efb838',
 };
 
 function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) {
+    return v === Infinity ? hi : lo;
+  }
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+function finiteOr(v: unknown, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
 export function hashString(key: string): number {
@@ -209,18 +474,38 @@ export function hashColorCss(key: string, sat = 66, light = 48): string {
 }
 
 export function parseColorToRgb(
-  input: string | number | undefined,
+  input:
+    | string
+    | number
+    | { r?: number; g?: number; b?: number; R?: number; G?: number; B?: number }
+    | undefined,
   fallback: RgbColor = [0.96, 0.8, 0.19],
 ): RgbColor {
   if (typeof input === 'number') {
     const mapped = BRICK_COLOR_MAP[input];
     return mapped ? parseColorToRgb(mapped, fallback) : hashColorRgb(`brick:${input}`);
   }
+  if (input && typeof input === 'object') {
+    const r = input.r ?? input.R;
+    const g = input.g ?? input.G;
+    const b = input.b ?? input.B;
+    if (typeof r === 'number' && typeof g === 'number' && typeof b === 'number' &&
+        Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      const scale = r > 1 || g > 1 || b > 1 ? 1 / 255 : 1;
+      return [clamp(r * scale, 0, 1), clamp(g * scale, 0, 1), clamp(b * scale, 0, 1)];
+    }
+    return fallback;
+  }
   if (!input || typeof input !== 'string') return fallback;
   const s = input.trim();
 
-  if (s.startsWith('#')) {
-    const hex = s.slice(1);
+  const namedBrick = BRICK_COLOR_NAME_MAP[s.toLowerCase()];
+  if (namedBrick) {
+    return parseColorToRgb(namedBrick, fallback);
+  }
+
+  if (s.startsWith('#') || /^[0-9a-f]{3}$|^[0-9a-f]{6}$/i.test(s)) {
+    const hex = s.startsWith('#') ? s.slice(1) : s;
     if (hex.length === 3) {
       const r = parseInt(hex[0] + hex[0], 16);
       const g = parseInt(hex[1] + hex[1], 16);
@@ -485,7 +770,8 @@ function buildBoxGeometry(): RawGeometry {
     { n: [1, 0, 0], corners: [[0.5, -0.5, 0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [0.5, 0.5, 0.5]] },
     { n: [-1, 0, 0], corners: [[-0.5, -0.5, -0.5], [-0.5, -0.5, 0.5], [-0.5, 0.5, 0.5], [-0.5, 0.5, -0.5]] },
   ];
-  const uvs: Array<[number, number]> = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  // Top-to-bottom V coordinates matching UNPACK_FLIP_Y_WEBGL = 0 (consistent with bevelBox & quad)
+  const uvs: Array<[number, number]> = [[0, 1], [1, 1], [1, 0], [0, 0]];
 
   let base = 0;
   for (const f of faces) {
@@ -709,6 +995,18 @@ function buildDiscGeometry(): RawGeometry {
   return { vertices, indices };
 }
 
+function buildQuadGeometry(): RawGeometry {
+  // Front-facing (+Z) unit quad with top-to-bottom UVs matching UNPACK_FLIP_Y_WEBGL = 0
+  const vertices = new Float32Array([
+    -0.5, -0.5, 0, 0, 0, 1, 0, 1,
+     0.5, -0.5, 0, 0, 0, 1, 1, 1,
+     0.5,  0.5, 0, 0, 0, 1, 1, 0,
+    -0.5,  0.5, 0, 0, 0, 1, 0, 0,
+  ]);
+  const indices = new Uint16Array([0, 1, 2, 0, 2, 3]);
+  return { vertices, indices };
+}
+
 /* ---- WebGL1 Shader Sources ---- */
 
 const VERT_SHADER = `
@@ -727,7 +1025,8 @@ varying vec2 vUv;
 void main() {
   vec4 wp = uModel * vec4(aPos, 1.0);
   vWorldPos = wp.xyz;
-  vNormal = normalize(uNormalMat * aNorm);
+  vec3 n = uNormalMat * aNorm;
+  vNormal = length(n) > 1e-5 ? normalize(n) : vec3(0.0, 1.0, 0.0);
   vUv = aUv;
   gl_Position = uMVP * vec4(aPos, 1.0);
 }
@@ -754,13 +1053,13 @@ uniform float uUseTex;
 uniform sampler2D uTex;
 
 void main() {
-  if (uMode > 1.5) {
+  if (uMode > 1.5 && uMode < 2.5) {
     // Unlit / emissive accent (eyes, smile, glowing visor/gems)
     gl_FragColor = vec4(uColor, uAlpha);
     return;
   }
 
-  if (uMode > 0.5) {
+  if (uMode > 0.5 && uMode < 1.5) {
     // Soft radial floor shadow disc
     vec2 d = vUv * 2.0 - 1.0;
     float r = length(d);
@@ -772,7 +1071,16 @@ void main() {
   }
 
   vec3 baseColor = uColor;
-  if (uUseTex > 0.5) {
+  float outAlpha = uAlpha;
+  if (uMode > 2.5) {
+    // Lit alpha-cutout / alpha-blended decal (T-Shirt / ShirtGraphic / layered decals)
+    if (uUseTex > 0.5) {
+      vec4 tex = texture2D(uTex, vUv);
+      outAlpha = uAlpha * tex.a;
+      if (outAlpha < 0.01) discard;
+      baseColor = tex.rgb * uColor;
+    }
+  } else if (uUseTex > 0.5) {
     vec4 tex = texture2D(uTex, vUv);
     baseColor = mix(uColor, tex.rgb, tex.a);
   }
@@ -814,7 +1122,7 @@ void main() {
            + rimLight * (0.40 + 0.60 * baseColor)
            + envHint
            + vec3(specKey);
-  gl_FragColor = vec4(clamp(lit, 0.0, 1.0), uAlpha);
+  gl_FragColor = vec4(clamp(lit, 0.0, 1.0), outAlpha);
 }
 `;
 
@@ -845,6 +1153,7 @@ export interface StageController {
   getMode(): RenderMode;
   setAutoRotate(enabled: boolean): void;
   setBadge(text: string): void;
+  setBackground(background: string | undefined, transparent?: boolean): void;
   resetCamera(): void;
   requestRender(): void;
   isWebGLSupported(): boolean;
@@ -864,7 +1173,11 @@ export interface StageController {
   hasCustomPrim(key: string): boolean;
   hasCustomTex(key: string): boolean;
   ensureAccessoryLoaded(assetId: string): void;
-  ensureClothingLoaded(assetId: string): void;
+  ensureCustomAccessoryLoaded(assetId: string, meshId?: string, textureId?: string): void;
+  ensureClothingLoaded(assetId: string, kind?: 'shirt' | 'pants'): void;
+  ensureCompositeTorsoLoaded(shirtId: string, pantsId: string): void;
+  ensureFaceDecalLoaded(assetId: string): void;
+  ensureTShirtLoaded(assetId: string): void;
   ensureBodyPartMeshLoaded(slot: RobloxBodyMeshKey, assetId: string): void;
   clearAccessories(): void;
   syncCachedAssets(): void;
@@ -876,9 +1189,70 @@ const DEFAULT_STUDIO_BG =
 
 export function createInteractiveStage(stageOpts: StageOptions): StageController {
   const { container, camera } = stageOpts;
+  const doc: Document | null =
+    container?.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  const win: (Window & typeof globalThis) | null =
+    (doc?.defaultView as (Window & typeof globalThis) | null) ||
+    (typeof window !== 'undefined' ? window : null);
+
+  if (!container || !doc) {
+    let headlessMode: RenderMode = '2d';
+    return {
+      setMode(m: RenderMode) {
+        headlessMode = m === '3d' ? '2d' : m;
+        stageOpts.onModeChange?.(headlessMode);
+      },
+      getMode: () => headlessMode,
+      setAutoRotate() {},
+      setBadge() {},
+      setBackground() {},
+      resetCamera() {},
+      requestRender() {},
+      isWebGLSupported: () => false,
+      captureSnapshotDataUrl: () => null,
+      hasFaceTexture: () => false,
+      hasMesh: () => false,
+      hasCustomPrim: () => false,
+      hasCustomTex: () => false,
+      ensureAccessoryLoaded() {},
+      ensureCustomAccessoryLoaded() {},
+      ensureClothingLoaded() {},
+      ensureCompositeTorsoLoaded() {},
+      ensureFaceDecalLoaded() {},
+      ensureTShirtLoaded() {},
+      ensureBodyPartMeshLoaded() {},
+      clearAccessories() {},
+      syncCachedAssets() {},
+      dispose() {},
+    };
+  }
+
+  const getDevicePixelRatio = (): number => {
+    const raw = win?.devicePixelRatio ?? (typeof devicePixelRatio === 'number' ? devicePixelRatio : 1);
+    return clamp(finiteOr(raw, 1), 1, 2);
+  };
+
+  const scheduleFrame = (cb: FrameRequestCallback): number => {
+    if (win && typeof win.requestAnimationFrame === 'function') {
+      return win.requestAnimationFrame(cb);
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      return requestAnimationFrame(cb);
+    }
+    return 0;
+  };
+
+  const cancelFrame = (id: number): void => {
+    if (!id) return;
+    if (win && typeof win.cancelAnimationFrame === 'function') {
+      win.cancelAnimationFrame(id);
+    } else if (typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(id);
+    }
+  };
 
   // Build isolated root wrapper inside container
-  const root = document.createElement('div');
+  const root = doc.createElement('div');
   root.style.position = 'relative';
   root.style.width = '100%';
   root.style.height = '100%';
@@ -896,7 +1270,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
   root.setAttribute('role', 'region');
   root.setAttribute('aria-label', 'Interactive 3D preview');
 
-  const glCanvas = document.createElement('canvas');
+  const glCanvas = doc.createElement('canvas');
   glCanvas.style.position = 'absolute';
   glCanvas.style.inset = '0';
   glCanvas.style.width = '100%';
@@ -905,7 +1279,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
   glCanvas.style.background = 'transparent';
   glCanvas.style.cursor = 'grab';
 
-  const snapshotImg = document.createElement('img');
+  const snapshotImg = doc.createElement('img');
   snapshotImg.alt = 'Avatar 2D snapshot';
   snapshotImg.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
   snapshotImg.draggable = false;
@@ -923,14 +1297,14 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
 
   // Single authentic Roblox bottom-right 2D/3D toggle button (no invented pills)
   const showControls = stageOpts.showControls !== false;
-  const controlsBar = document.createElement('div');
+  const controlsBar = doc.createElement('div');
   controlsBar.style.position = 'absolute';
   controlsBar.style.right = '12px';
   controlsBar.style.bottom = '12px';
   controlsBar.style.display = 'flex';
   controlsBar.style.zIndex = '2';
 
-  const modeBtn = document.createElement('button');
+  const modeBtn = doc.createElement('button');
   modeBtn.type = 'button';
   modeBtn.textContent = '2D';
   modeBtn.title = 'Switch between 3D and 2D view';
@@ -955,7 +1329,12 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     root.appendChild(controlsBar);
   }
 
-  container.replaceChildren(root);
+  if (typeof container.replaceChildren === 'function') {
+    container.replaceChildren(root);
+  } else {
+    while (container.firstChild) container.removeChild(container.firstChild);
+    container.appendChild(root);
+  }
 
   /* ---- WebGL1 Initialization ---- */
 
@@ -1022,6 +1401,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     ctx: WebGLRenderingContext,
     geo: { vertices: Float32Array; indices: Uint16Array },
   ): GpuPrimitive | null => {
+    if (typeof ctx.isContextLost === 'function' && ctx.isContextLost()) return null;
     const vbo = ctx.createBuffer();
     const ibo = ctx.createBuffer();
     if (!vbo || !ibo) {
@@ -1071,14 +1451,22 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
 
   const uploadFaceImage = (ctx: WebGLRenderingContext, img: HTMLImageElement): void => {
     if (faceTexReady) return;
+    if (typeof ctx.isContextLost === 'function' && ctx.isContextLost()) return;
+    const imgW = img.naturalWidth || img.width || 0;
+    const imgH = img.naturalHeight || img.height || 0;
+    if (imgW <= 0 || imgH <= 0) return;
     const tex = ctx.createTexture();
     if (!tex) return;
-    ctx.bindTexture(ctx.TEXTURE_2D, tex);
-    ctx.pixelStorei(ctx.UNPACK_FLIP_Y_WEBGL, 0);
-    applyTextureFilters(ctx);
-    ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, ctx.RGBA, ctx.UNSIGNED_BYTE, img);
-    faceTex = tex;
-    faceTexReady = true;
+    try {
+      ctx.bindTexture(ctx.TEXTURE_2D, tex);
+      ctx.pixelStorei(ctx.UNPACK_FLIP_Y_WEBGL, 0);
+      applyTextureFilters(ctx);
+      ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, ctx.RGBA, ctx.UNSIGNED_BYTE, img);
+      faceTex = tex;
+      faceTexReady = true;
+    } catch {
+      ctx.deleteTexture(tex);
+    }
   };
 
   const initWebGL = (): boolean => {
@@ -1133,9 +1521,10 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
       const cone = uploadPrimitive(ctx, buildConeGeometry());
       const torus = uploadPrimitive(ctx, buildTorusGeometry());
       const disc = uploadPrimitive(ctx, buildDiscGeometry());
+      const quad = uploadPrimitive(ctx, buildQuadGeometry());
 
-      if (!box || !bevelBox || !cylinder || !head || !sphere || !cone || !torus || !disc) {
-        const list = [box, bevelBox, cylinder, head, sphere, cone, torus, disc];
+      if (!box || !bevelBox || !cylinder || !head || !sphere || !cone || !torus || !disc || !quad) {
+        const list = [box, bevelBox, cylinder, head, sphere, cone, torus, disc, quad];
         for (const p of list) {
           if (p) {
             ctx.deleteBuffer(p.vbo);
@@ -1148,7 +1537,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
 
       gl = ctx;
       program = prog;
-      primitives = { box, bevelBox, cylinder, head, sphere, cone, torus, disc };
+      primitives = { box, bevelBox, cylinder, head, sphere, cone, torus, disc, quad };
 
       aPosLoc = ctx.getAttribLocation(prog, 'aPos');
       aNormLoc = ctx.getAttribLocation(prog, 'aNorm');
@@ -1219,19 +1608,31 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     stageOpts.initialMode === '2d' || !webglAvailable ? '2d' : '3d';
   let autoRotate = stageOpts.autoRotate === true;
   let badgeBase = stageOpts.badgeText || '';
+  if (badgeBase && root.dataset) root.dataset.rigType = badgeBase;
   let disposed = false;
 
-  let yaw = camera.defaultYaw;
-  let pitch = camera.defaultPitch;
-  let dist = camera.defaultDist;
-  let targetYaw = camera.defaultYaw;
-  let targetPitch = camera.defaultPitch;
-  let targetDist = camera.defaultDist;
+  const defaultYaw = finiteOr(camera.defaultYaw, 0);
+  const defaultPitch = clamp(finiteOr(camera.defaultPitch, 0.09), -0.62, 0.92);
+  const minDist = Math.max(0.5, finiteOr(camera.minDist, 3.0));
+  const maxDist = Math.max(minDist + 0.5, finiteOr(camera.maxDist, 20.0));
+  const defaultDist = clamp(finiteOr(camera.defaultDist, 10.0), minDist, maxDist);
+  const defaultTargetY = finiteOr(camera.targetY, 2.5);
+  const defaultFovDeg = clamp(finiteOr(camera.fovDeg, 34), 10, 110);
+
+  let yaw = defaultYaw;
+  let pitch = defaultPitch;
+  let dist = defaultDist;
+  let targetYaw = defaultYaw;
+  let targetPitch = defaultPitch;
+  let targetDist = defaultDist;
 
   let dragging = false;
   let activePointerId: number | null = null;
   let lastX = 0;
   let lastY = 0;
+  const activePointers = new Map<number, { x: number; y: number }>();
+  let pinchStartDist = 0;
+  let pinchStartCamDist = camera.defaultDist;
 
   let rafId = 0;
   let lastFrameMs = 0;
@@ -1260,8 +1661,31 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
   };
 
   const updateCanonical2DSnapshot = (): void => {
+    if (webglAvailable && gl && program && primitives) {
+      const prevW = glCanvas.width;
+      const prevH = glCanvas.height;
+      const dpr = getDevicePixelRatio();
+      const snapW = Math.max(1, Math.round(cssWidth * dpr));
+      const snapH = Math.max(1, Math.round(cssHeight * dpr));
+      const resized = prevW !== snapW || prevH !== snapH;
+      if (resized) {
+        glCanvas.width = snapW;
+        glCanvas.height = snapH;
+      }
+      draw3DFrameWithCamera(0, defaultYaw, defaultPitch, defaultDist, defaultTargetY);
+      try {
+        snapshotImg.src = glCanvas.toDataURL('image/png');
+      } catch {
+        // ignore
+      }
+      if (resized) {
+        glCanvas.width = prevW;
+        glCanvas.height = prevH;
+      }
+      return;
+    }
     if (stageOpts.render2D) {
-      const tmp = document.createElement('canvas');
+      const tmp = doc.createElement('canvas');
       tmp.width = Math.max(1, glCanvas.width || cssWidth);
       tmp.height = Math.max(1, glCanvas.height || cssHeight);
       stageOpts.render2D(tmp);
@@ -1270,31 +1694,14 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
       } catch {
         // ignore
       }
-      return;
     }
-    if (!webglAvailable || !gl || !program || !primitives) return;
-    const prevW = glCanvas.width;
-    const prevH = glCanvas.height;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const snapW = Math.max(1, Math.round(cssWidth * dpr));
-    const snapH = Math.max(1, Math.round(cssHeight * dpr));
-    glCanvas.width = snapW;
-    glCanvas.height = snapH;
-    draw3DFrameWithCamera(0, camera.defaultYaw, camera.defaultPitch, camera.defaultDist, camera.targetY);
-    try {
-      snapshotImg.src = glCanvas.toDataURL('image/png');
-    } catch {
-      // ignore
-    }
-    glCanvas.width = prevW;
-    glCanvas.height = prevH;
   };
 
   const resizeCanvases = (): void => {
     const rect = root.getBoundingClientRect();
     cssWidth = Math.max(1, Math.round(rect.width || container.clientWidth || 300));
     cssHeight = Math.max(1, Math.round(rect.height || container.clientHeight || 320));
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = getDevicePixelRatio();
     const pw = Math.max(1, Math.round(cssWidth * dpr));
     const ph = Math.max(1, Math.round(cssHeight * dpr));
 
@@ -1316,6 +1723,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
   ): void => {
     if (!gl || !program || !primitives) return;
     const ctx = gl;
+    if (typeof ctx.isContextLost === 'function' && ctx.isContextLost()) return;
 
     const w = glCanvas.width;
     const h = glCanvas.height;
@@ -1327,7 +1735,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     ctx.useProgram(program);
 
     const aspect = w / h;
-    const fovRad = ((camera.fovDeg ?? 34) * Math.PI) / 180;
+    const fovRad = (defaultFovDeg * Math.PI) / 180;
     mat4Perspective(projMat, fovRad, aspect, 0.1, 60.0);
 
     const cp = Math.cos(camPitch);
@@ -1356,10 +1764,10 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
       for (let i = 0; i < calls.length; i++) {
         const c = calls[i];
         const alpha = c.alpha ?? 1.0;
-        const isTransparent = alpha < 0.999 || c.mode === 1;
+        const isTransparent = alpha < 0.999 || c.mode === 1 || c.mode === 3;
         if (isTransparent !== transparentPass) continue;
 
-        if (c.mode === 1) {
+        if (c.mode === 1 || c.mode === 3) {
           ctx.disable(ctx.CULL_FACE);
         } else {
           ctx.enable(ctx.CULL_FACE);
@@ -1445,7 +1853,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
 
   const draw3DFrame = (timeSec: number): void => {
     if (mode !== '3d') return;
-    draw3DFrameWithCamera(timeSec, yaw, pitch, dist, camera.targetY);
+    draw3DFrameWithCamera(timeSec, yaw, pitch, dist, defaultTargetY);
   };
 
   const tick = (nowMs: number): void => {
@@ -1453,8 +1861,10 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
       rafId = 0;
       return;
     }
-    const dt = lastFrameMs > 0 ? Math.min((nowMs - lastFrameMs) / 1000, 0.05) : 0.016;
-    lastFrameMs = nowMs;
+    const safeNow = Number.isFinite(nowMs) ? nowMs : lastFrameMs + 16;
+    const dt =
+      lastFrameMs > 0 ? clamp((safeNow - lastFrameMs) / 1000, 0.001, 0.05) : 0.016;
+    lastFrameMs = safeNow;
     animTimeSec += dt;
 
     if (autoRotate && !dragging) {
@@ -1467,18 +1877,18 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     dist += (targetDist - dist) * damp;
 
     draw3DFrame(animTimeSec);
-    rafId = requestAnimationFrame(tick);
+    rafId = scheduleFrame(tick);
   };
 
   const startLoop = (): void => {
     if (disposed || mode !== '3d' || rafId !== 0) return;
     lastFrameMs = 0;
-    rafId = requestAnimationFrame(tick);
+    rafId = scheduleFrame(tick);
   };
 
   const stopLoop = (): void => {
     if (rafId !== 0) {
-      cancelAnimationFrame(rafId);
+      cancelFrame(rafId);
       rafId = 0;
     }
   };
@@ -1487,11 +1897,21 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
 
   const onPointerDown = (e: PointerEvent): void => {
     if (mode !== '3d' || e.button !== 0) return;
-    dragging = true;
-    activePointerId = e.pointerId;
-    lastX = e.clientX;
-    lastY = e.clientY;
-    glCanvas.style.cursor = 'grabbing';
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activePointers.size === 2) {
+      const pts = Array.from(activePointers.values());
+      pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchStartCamDist = targetDist;
+      dragging = false;
+      activePointerId = null;
+      glCanvas.style.cursor = 'grab';
+    } else if (activePointers.size === 1) {
+      dragging = true;
+      activePointerId = e.pointerId;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      glCanvas.style.cursor = 'grabbing';
+    }
     try {
       glCanvas.setPointerCapture(e.pointerId);
     } catch {
@@ -1500,9 +1920,25 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
   };
 
   const onPointerMove = (e: PointerEvent): void => {
+    if (activePointers.has(e.pointerId)) {
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activePointers.size === 2 && pinchStartDist > 4) {
+        const pts = Array.from(activePointers.values());
+        const curDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        if (Number.isFinite(curDist) && curDist > 4) {
+          targetDist = clamp(
+            pinchStartCamDist * (pinchStartDist / curDist),
+            minDist,
+            maxDist,
+          );
+        }
+        return;
+      }
+    }
     if (!dragging || activePointerId !== e.pointerId) return;
     const dx = e.clientX - lastX;
     const dy = e.clientY - lastY;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
     lastX = e.clientX;
     lastY = e.clientY;
     targetYaw -= dx * 0.011;
@@ -1510,10 +1946,15 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
   };
 
   const onPointerUp = (e: PointerEvent): void => {
-    if (activePointerId !== e.pointerId) return;
-    dragging = false;
-    activePointerId = null;
-    glCanvas.style.cursor = 'grab';
+    activePointers.delete(e.pointerId);
+    if (activePointers.size < 2) {
+      pinchStartDist = 0;
+    }
+    if (activePointerId === e.pointerId) {
+      dragging = false;
+      activePointerId = null;
+      glCanvas.style.cursor = 'grab';
+    }
     try {
       if (glCanvas.hasPointerCapture(e.pointerId)) {
         glCanvas.releasePointerCapture(e.pointerId);
@@ -1523,11 +1964,21 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     }
   };
 
+  const onVisibilityChange = (): void => {
+    if (disposed || mode !== '3d') return;
+    if (doc.visibilityState === 'hidden') {
+      stopLoop();
+    } else {
+      startLoop();
+    }
+  };
+
   const onWheel = (e: WheelEvent): void => {
     if (mode !== '3d') return;
+    if (!Number.isFinite(e.deltaY) || e.deltaY === 0) return;
     e.preventDefault();
     const factor = e.deltaY > 0 ? 1.08 : 0.92;
-    targetDist = clamp(targetDist * factor, camera.minDist, camera.maxDist);
+    targetDist = clamp(targetDist * factor, minDist, maxDist);
   };
 
   const onDblClick = (): void => {
@@ -1536,7 +1987,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
   };
 
   const onKeyDown = (e: KeyboardEvent): void => {
-    if (mode !== '3d') return;
+    if (mode !== '3d' || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'ArrowLeft') {
       targetYaw -= 0.25;
     } else if (e.key === 'ArrowRight') {
@@ -1546,9 +1997,9 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     } else if (e.key === 'ArrowDown') {
       targetPitch = clamp(targetPitch - 0.14, -0.62, 0.92);
     } else if (e.key === '+' || e.key === '=') {
-      targetDist = clamp(targetDist * 0.9, camera.minDist, camera.maxDist);
+      targetDist = clamp(targetDist * 0.9, minDist, maxDist);
     } else if (e.key === '-') {
-      targetDist = clamp(targetDist * 1.1, camera.minDist, camera.maxDist);
+      targetDist = clamp(targetDist * 1.1, minDist, maxDist);
     } else if (e.key === 'r' || e.key === 'R') {
       resetCamera();
     } else {
@@ -1557,15 +2008,42 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     e.preventDefault();
   };
 
+  let restoreTo3DOnContextRestored = false;
+
   const onContextLost = (e: Event): void => {
     e.preventDefault();
     stopLoop();
+    restoreTo3DOnContextRestored = mode === '3d';
     webglAvailable = false;
+    // Clear invalidated GPU handles without calling gl.delete* on a lost context
+    gl = null;
+    program = null;
+    primitives = null;
+    faceTex = null;
+    faceTexReady = false;
+    fallbackTex = null;
+    customPrimitives.clear();
+    customTextures.clear();
+    pendingAssets.clear();
     setMode('2d');
+  };
+
+  const onContextRestored = (): void => {
+    if (disposed) return;
+    webglAvailable = initWebGL();
+    if (!webglAvailable) return;
+    if (restoreTo3DOnContextRestored) {
+      restoreTo3DOnContextRestored = false;
+      setMode('3d');
+    } else {
+      syncHud();
+      updateCanonical2DSnapshot();
+    }
   };
 
   const onModeBtnClick = (): void => {
     if (!webglAvailable) return;
+    restoreTo3DOnContextRestored = false;
     setMode(mode === '3d' ? '2d' : '3d');
   };
 
@@ -1590,9 +2068,9 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
   };
 
   const resetCamera = (): void => {
-    targetYaw = camera.defaultYaw;
-    targetPitch = camera.defaultPitch;
-    targetDist = camera.defaultDist;
+    targetYaw = defaultYaw;
+    targetPitch = defaultPitch;
+    targetDist = defaultDist;
   };
 
   glCanvas.addEventListener('pointerdown', onPointerDown);
@@ -1602,17 +2080,56 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
   glCanvas.addEventListener('wheel', onWheel, { passive: false });
   glCanvas.addEventListener('dblclick', onDblClick);
   glCanvas.addEventListener('webglcontextlost', onContextLost);
+  glCanvas.addEventListener('webglcontextrestored', onContextRestored);
   root.addEventListener('keydown', onKeyDown);
   modeBtn.addEventListener('click', onModeBtnClick);
+  if (typeof doc.addEventListener === 'function') {
+    doc.addEventListener('visibilitychange', onVisibilityChange);
+  }
 
   let resizeObserver: ResizeObserver | null = null;
   const onWindowResize = (): void => resizeCanvases();
-  if (typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(() => resizeCanvases());
+  const RO = win?.ResizeObserver ?? (typeof ResizeObserver !== 'undefined' ? ResizeObserver : null);
+  if (RO) {
+    resizeObserver = new RO(() => resizeCanvases());
     resizeObserver.observe(root);
-  } else {
-    window.addEventListener('resize', onWindowResize);
+  } else if (win) {
+    win.addEventListener('resize', onWindowResize);
   }
+
+  // Watch HiDPI devicePixelRatio changes (monitor move / browser zoom)
+  let dprMediaQuery: MediaQueryList | null = null;
+  const detachDprWatcher = (): void => {
+    if (!dprMediaQuery) return;
+    if (typeof dprMediaQuery.removeEventListener === 'function') {
+      dprMediaQuery.removeEventListener('change', onDprChange);
+    } else if (typeof dprMediaQuery.removeListener === 'function') {
+      dprMediaQuery.removeListener(onDprChange);
+    }
+    dprMediaQuery = null;
+  };
+  const attachDprWatcher = (): void => {
+    detachDprWatcher();
+    if (disposed || !win || typeof win.matchMedia !== 'function') return;
+    const rawDpr = finiteOr(win.devicePixelRatio, 1);
+    try {
+      const mq = win.matchMedia(`(resolution: ${rawDpr}dppx)`);
+      if (typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', onDprChange);
+      } else if (typeof mq.addListener === 'function') {
+        mq.addListener(onDprChange);
+      }
+      dprMediaQuery = mq;
+    } catch {
+      // ignore unsupported media query environments
+    }
+  };
+  function onDprChange(): void {
+    if (disposed) return;
+    resizeCanvases();
+    attachDprWatcher();
+  }
+  attachDprWatcher();
 
   // Initial layout & start
   syncHud();
@@ -1650,7 +2167,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
 
   const captureSnapshotDataUrl: StageController['captureSnapshotDataUrl'] = (snap) => {
     const outSize = clamp(Math.round(snap.size ?? 180), 48, 512);
-    const out = document.createElement('canvas');
+    const out = doc.createElement('canvas');
     out.width = outSize;
     out.height = outSize;
     const ctx2d = out.getContext('2d');
@@ -1675,18 +2192,23 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     if (webglAvailable && gl && program && primitives) {
       const prevW = glCanvas.width;
       const prevH = glCanvas.height;
-      glCanvas.width = outSize;
-      glCanvas.height = outSize;
+      const resized = prevW !== outSize || prevH !== outSize;
+      if (resized) {
+        glCanvas.width = outSize;
+        glCanvas.height = outSize;
+      }
       draw3DFrameWithCamera(
-        snap.timeSec ?? 0,
-        snap.yaw,
-        snap.pitch,
-        snap.dist,
-        snap.targetY,
+        finiteOr(snap.timeSec, 0),
+        finiteOr(snap.yaw, defaultYaw),
+        clamp(finiteOr(snap.pitch, defaultPitch), -1.45, 1.45),
+        Math.max(0.5, finiteOr(snap.dist, defaultDist)),
+        finiteOr(snap.targetY, defaultTargetY),
       );
       ctx2d.drawImage(glCanvas, 0, 0, outSize, outSize);
-      glCanvas.width = prevW;
-      glCanvas.height = prevH;
+      if (resized) {
+        glCanvas.width = prevW;
+        glCanvas.height = prevH;
+      }
       if (mode === '3d') {
         draw3DFrame(animTimeSec);
       }
@@ -1698,7 +2220,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     }
 
     if (stageOpts.render2D) {
-      const temp = document.createElement('canvas');
+      const temp = doc.createElement('canvas');
       temp.width = outSize;
       temp.height = outSize;
       stageOpts.render2D(temp);
@@ -1718,13 +2240,21 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     src: HTMLImageElement | HTMLCanvasElement,
   ): void => {
     if (customTextures.has(key)) return;
+    if (typeof ctx.isContextLost === 'function' && ctx.isContextLost()) return;
+    const srcW = 'naturalWidth' in src ? src.naturalWidth || src.width : src.width;
+    const srcH = 'naturalHeight' in src ? src.naturalHeight || src.height : src.height;
+    if (!srcW || !srcH || srcW <= 0 || srcH <= 0) return;
     const tex = ctx.createTexture();
     if (!tex) return;
-    ctx.bindTexture(ctx.TEXTURE_2D, tex);
-    ctx.pixelStorei(ctx.UNPACK_FLIP_Y_WEBGL, 0);
-    applyTextureFilters(ctx);
-    ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, ctx.RGBA, ctx.UNSIGNED_BYTE, src);
-    customTextures.set(key, tex);
+    try {
+      ctx.bindTexture(ctx.TEXTURE_2D, tex);
+      ctx.pixelStorei(ctx.UNPACK_FLIP_Y_WEBGL, 0);
+      applyTextureFilters(ctx);
+      ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, ctx.RGBA, ctx.UNSIGNED_BYTE, src);
+      customTextures.set(key, tex);
+    } catch {
+      ctx.deleteTexture(tex);
+    }
   };
 
   const ensureAccessoryLoaded = (assetId: string): void => {
@@ -1754,16 +2284,28 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     });
   };
 
-  const ensureClothingLoaded = (assetId: string): void => {
-    if (!webglAvailable || !gl || !STARTER_CLOTHING_SPECS[assetId]) return;
+  const ensureClothingLoaded = (assetId: string, kind?: 'shirt' | 'pants'): void => {
+    if (!webglAvailable || !gl || !assetId) return;
     const spec = STARTER_CLOTHING_SPECS[assetId];
-    const utKey = `${spec.kind}:${assetId}:upperTorso`;
-    const ltKey = `${spec.kind}:${assetId}:lowerTorso`;
-    const ulKey = `${spec.kind}:${assetId}:upperLimb`;
-    const llKey = `${spec.kind}:${assetId}:lowerLimb`;
-    const ftKey = `${spec.kind}:${assetId}:foot`;
-    if (customTextures.has(utKey) && customTextures.has(ulKey)) return;
-    const cached = getCachedClothingTemplate(assetId);
+    const resolvedKind = spec ? spec.kind : kind;
+    if (!resolvedKind) return;
+    const utKey = `${resolvedKind}:${assetId}:upperTorso`;
+    const ltKey = `${resolvedKind}:${assetId}:lowerTorso`;
+    const ulKey = `${resolvedKind}:${assetId}:upperLimb`;
+    const llKey = `${resolvedKind}:${assetId}:lowerLimb`;
+    const ftKey = `${resolvedKind}:${assetId}:foot`;
+    if (
+      customTextures.has(utKey) &&
+      customTextures.has(ltKey) &&
+      customTextures.has(ulKey) &&
+      customTextures.has(llKey) &&
+      customTextures.has(ftKey)
+    ) {
+      return;
+    }
+    const cached = spec
+      ? getCachedClothingTemplate(assetId)
+      : getCachedCustomClothingTemplate(assetId, resolvedKind);
     if (cached) {
       uploadCanvasOrImageTex(gl, utKey, cached.upperTorso);
       uploadCanvasOrImageTex(gl, ltKey, cached.lowerTorso);
@@ -1772,10 +2314,13 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
       uploadCanvasOrImageTex(gl, ftKey, cached.foot);
       return;
     }
-    const pKey = `cloth:${assetId}`;
+    const pKey = `cloth:${resolvedKind}:${assetId}`;
     if (pendingAssets.has(pKey)) return;
     pendingAssets.add(pKey);
-    void loadClothingTemplate(assetId).then((loaded) => {
+    const loader = spec
+      ? loadClothingTemplate(assetId)
+      : loadCustomClothingTemplate(assetId, resolvedKind, doc);
+    void loader.then((loaded) => {
       pendingAssets.delete(pKey);
       if (disposed || !gl || !loaded) return;
       uploadCanvasOrImageTex(gl, utKey, loaded.upperTorso);
@@ -1788,13 +2333,123 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     });
   };
 
+  const ensureCompositeTorsoLoaded = (shirtId: string, pantsId: string): void => {
+    if (!webglAvailable || !gl || !shirtId || !pantsId) return;
+    const utKey = `comp:torso:${shirtId}:${pantsId}:upperTorso`;
+    const ltKey = `comp:torso:${shirtId}:${pantsId}:lowerTorso`;
+    if (customTextures.has(utKey) && customTextures.has(ltKey)) return;
+    const shirt =
+      getCachedClothingTemplate(shirtId) ?? getCachedCustomClothingTemplate(shirtId, 'shirt');
+    const pants =
+      getCachedClothingTemplate(pantsId) ?? getCachedCustomClothingTemplate(pantsId, 'pants');
+    if (!shirt || !pants) return;
+
+    const compositeTwo = (
+      bottom: HTMLCanvasElement,
+      top: HTMLCanvasElement,
+    ): HTMLCanvasElement | null => {
+      const w = Math.max(bottom.width || 0, top.width || 0);
+      const h = Math.max(bottom.height || 0, top.height || 0);
+      if (w <= 0 || h <= 0) return null;
+      const c = doc.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx2d = c.getContext('2d');
+      if (!ctx2d) return null;
+      ctx2d.clearRect(0, 0, w, h);
+      ctx2d.drawImage(bottom, 0, 0, w, h);
+      ctx2d.drawImage(top, 0, 0, w, h);
+      return c;
+    };
+
+    if (!customTextures.has(utKey)) {
+      const mergedUt = compositeTwo(pants.upperTorso, shirt.upperTorso);
+      if (mergedUt) uploadCanvasOrImageTex(gl, utKey, mergedUt);
+    }
+    if (!customTextures.has(ltKey)) {
+      const mergedLt = compositeTwo(pants.lowerTorso, shirt.lowerTorso);
+      if (mergedLt) uploadCanvasOrImageTex(gl, ltKey, mergedLt);
+    }
+  };
+
+  const ensureAssetImageTexLoaded = (prefix: string, assetId: string): void => {
+    if (!webglAvailable || !gl || !assetId) return;
+    const texKey = `${prefix}:${assetId}`;
+    if (customTextures.has(texKey)) return;
+    const cached = getCachedAssetImage(assetId);
+    if (cached) {
+      uploadCanvasOrImageTex(gl, texKey, cached);
+      return;
+    }
+    if (pendingAssets.has(texKey)) return;
+    pendingAssets.add(texKey);
+    void loadAssetImage(assetId).then((img) => {
+      pendingAssets.delete(texKey);
+      if (disposed || !gl || !img) return;
+      uploadCanvasOrImageTex(gl, texKey, img);
+      if (mode === '3d') draw3DFrame(animTimeSec);
+      else updateCanonical2DSnapshot();
+    });
+  };
+
+  const ensureFaceDecalLoaded = (assetId: string): void => {
+    ensureAssetImageTexLoaded('face', assetId);
+  };
+
+  const ensureTShirtLoaded = (assetId: string): void => {
+    ensureAssetImageTexLoaded('tshirt', assetId);
+  };
+
+  const ensureCustomAccessoryLoaded = (
+    assetId: string,
+    meshId?: string,
+    textureId?: string,
+  ): void => {
+    if (!webglAvailable || !gl || !assetId) return;
+    if (STARTER_ACCESSORY_SPECS[assetId]) {
+      ensureAccessoryLoaded(assetId);
+      return;
+    }
+    const primKey = `acc:${assetId}`;
+    if (customPrimitives.has(primKey) && (!textureId || customTextures.has(primKey))) return;
+    const pKey = `customacc:${assetId}:${meshId || ''}:${textureId || ''}`;
+    if (pendingAssets.has(pKey)) return;
+    pendingAssets.add(pKey);
+    void loadCustomAccessoryAssets(assetId, meshId, textureId).then((loaded) => {
+      pendingAssets.delete(pKey);
+      if (disposed || !gl || !loaded) return;
+      if (loaded.mesh && !customPrimitives.has(primKey)) {
+        const up = uploadPrimitive(gl, loaded.mesh);
+        if (up) customPrimitives.set(primKey, up);
+      }
+      if (loaded.texture && !customTextures.has(primKey)) {
+        uploadCanvasOrImageTex(gl, primKey, loaded.texture);
+      }
+      if (mode === '3d') draw3DFrame(animTimeSec);
+      else updateCanonical2DSnapshot();
+    });
+  };
+
   return {
     setMode,
     getMode: () => mode,
     setAutoRotate,
     setBadge(text: string): void {
       badgeBase = text;
+      if (root.dataset) {
+        if (badgeBase) {
+          root.dataset.rigType = badgeBase;
+        } else {
+          delete root.dataset.rigType;
+        }
+      }
       syncHud();
+    },
+    setBackground(background: string | undefined, transparent?: boolean): void {
+      if (disposed) return;
+      root.style.background = transparent
+        ? 'transparent'
+        : background || DEFAULT_STUDIO_BG;
     },
     resetCamera,
     requestRender(): void {
@@ -1812,7 +2467,11 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     hasCustomPrim: (key: string) => customPrimitives.has(key),
     hasCustomTex: (key: string) => customTextures.has(key),
     ensureAccessoryLoaded,
+    ensureCustomAccessoryLoaded,
     ensureClothingLoaded,
+    ensureCompositeTorsoLoaded,
+    ensureFaceDecalLoaded,
+    ensureTShirtLoaded,
     ensureBodyPartMeshLoaded(slot: RobloxBodyMeshKey, assetId: string): void {
       if (!webglAvailable || !gl || !assetId) return;
       const primKey = `pkg:${slot}:${assetId}`;
@@ -1838,24 +2497,32 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
     },
     clearAccessories(): void {
       if (!gl) return;
+      const lost = typeof gl.isContextLost === 'function' && gl.isContextLost();
       const accPrimKeys: string[] = [];
       customPrimitives.forEach((p, k) => {
         if (k.startsWith('acc:')) {
-          gl!.deleteBuffer(p.vbo);
-          gl!.deleteBuffer(p.ibo);
+          if (!lost) {
+            gl!.deleteBuffer(p.vbo);
+            gl!.deleteBuffer(p.ibo);
+          }
           accPrimKeys.push(k);
         }
       });
       for (const k of accPrimKeys) customPrimitives.delete(k);
 
-      const accTexKeys: string[] = [];
+      const dynamicTexKeys: string[] = [];
       customTextures.forEach((t, k) => {
-        if (k.startsWith('acc:')) {
-          gl!.deleteTexture(t);
-          accTexKeys.push(k);
+        if (
+          k.startsWith('acc:') ||
+          k.startsWith('face:') ||
+          k.startsWith('tshirt:') ||
+          k.startsWith('comp:torso:')
+        ) {
+          if (!lost) gl!.deleteTexture(t);
+          dynamicTexKeys.push(k);
         }
       });
-      for (const k of accTexKeys) customTextures.delete(k);
+      for (const k of dynamicTexKeys) customTextures.delete(k);
     },
     syncCachedAssets(): void {
       if (!gl || !primitives) return;
@@ -1875,12 +2542,38 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
       if (disposed) return;
       disposed = true;
       stopLoop();
+      if (activePointerId !== null) {
+        try {
+          if (glCanvas.hasPointerCapture(activePointerId)) {
+            glCanvas.releasePointerCapture(activePointerId);
+          }
+        } catch {
+          // ignore
+        }
+        activePointerId = null;
+      }
+      for (const pid of activePointers.keys()) {
+        try {
+          if (glCanvas.hasPointerCapture(pid)) {
+            glCanvas.releasePointerCapture(pid);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      activePointers.clear();
+      dragging = false;
+      pendingAssets.clear();
 
       if (resizeObserver) {
         resizeObserver.disconnect();
         resizeObserver = null;
-      } else {
-        window.removeEventListener('resize', onWindowResize);
+      } else if (win) {
+        win.removeEventListener('resize', onWindowResize);
+      }
+      detachDprWatcher();
+      if (typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('visibilitychange', onVisibilityChange);
       }
 
       glCanvas.removeEventListener('pointerdown', onPointerDown);
@@ -1890,41 +2583,39 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
       glCanvas.removeEventListener('wheel', onWheel);
       glCanvas.removeEventListener('dblclick', onDblClick);
       glCanvas.removeEventListener('webglcontextlost', onContextLost);
+      glCanvas.removeEventListener('webglcontextrestored', onContextRestored);
       root.removeEventListener('keydown', onKeyDown);
       modeBtn.removeEventListener('click', onModeBtnClick);
 
       if (gl) {
-        if (primitives) {
-          const kinds = Object.keys(primitives) as PrimitiveKind[];
-          for (const k of kinds) {
-            const p = primitives[k];
-            if (p) {
-              gl.deleteBuffer(p.vbo);
-              gl.deleteBuffer(p.ibo);
+        const lost = typeof gl.isContextLost === 'function' && gl.isContextLost();
+        if (!lost) {
+          if (primitives) {
+            const kinds = Object.keys(primitives) as PrimitiveKind[];
+            for (const k of kinds) {
+              const p = primitives[k];
+              if (p) {
+                gl.deleteBuffer(p.vbo);
+                gl.deleteBuffer(p.ibo);
+              }
             }
           }
-          primitives = null;
+          if (faceTex) gl.deleteTexture(faceTex);
+          if (fallbackTex) gl.deleteTexture(fallbackTex);
+          customPrimitives.forEach((p) => {
+            gl!.deleteBuffer(p.vbo);
+            gl!.deleteBuffer(p.ibo);
+          });
+          customTextures.forEach((t) => gl!.deleteTexture(t));
+          if (program) gl.deleteProgram(program);
         }
-        if (faceTex) {
-          gl.deleteTexture(faceTex);
-          faceTex = null;
-          faceTexReady = false;
-        }
-        if (fallbackTex) {
-          gl.deleteTexture(fallbackTex);
-          fallbackTex = null;
-        }
-        customPrimitives.forEach((p) => {
-          gl!.deleteBuffer(p.vbo);
-          gl!.deleteBuffer(p.ibo);
-        });
+        primitives = null;
+        faceTex = null;
+        faceTexReady = false;
+        fallbackTex = null;
         customPrimitives.clear();
-        customTextures.forEach((t) => gl!.deleteTexture(t));
         customTextures.clear();
-        if (program) {
-          gl.deleteProgram(program);
-          program = null;
-        }
+        program = null;
         gl = null;
       }
 
@@ -1944,10 +2635,18 @@ interface NormalizedWearing {
   label: string;
   category: string;
   color: RgbColor;
+  attachment?: AccessoryAttachmentName;
+  meshId?: string;
+  textureId?: string;
+  offset?: Vec3;
+  scale?: Vec3;
+  rotation?: Vec3;
+  layerOrder?: number;
 }
 
-interface ResolvedAvatar {
+export interface ResolvedAvatar {
   rigType: 'R6' | 'R15';
+  pose: AvatarPose;
   headColor: RgbColor;
   torsoColor: RgbColor;
   leftArmColor: RgbColor;
@@ -1964,29 +2663,51 @@ interface ResolvedAvatar {
   widthScale: number;
   headScale: number;
   depthScale: number;
+  proportionScale: number;
+  bodyTypeScale: number;
+  faceId: string | null;
+  tshirtId: string | null;
   wearing: NormalizedWearing[];
   wearingKeys: string[];
   idleAnimation: boolean;
 }
 
+function rgbToHexCss(rgb: RgbColor): string {
+  const toHex = (n: number): string =>
+    clamp(Math.round(n * 255), 0, 255).toString(16).padStart(2, '0');
+  return `#${toHex(rgb[0])}${toHex(rgb[1])}${toHex(rgb[2])}`;
+}
+
+function normalizeCssColor(s: string): string {
+  const t = s.trim();
+  const named = BRICK_COLOR_NAME_MAP[t.toLowerCase()];
+  if (named) return named;
+  return /^[0-9a-f]{3}$|^[0-9a-f]{6}$/i.test(t) ? `#${t}` : t;
+}
+
 function resolveColorField(
   direct: string | undefined,
-  bodyColors: Record<string, string | number> | undefined,
+  bodyColors: Avatar3DOptions['bodyColors'],
   keys: string[],
   fallbackCss: string,
 ): { css: string; rgb: RgbColor } {
   if (direct && direct.trim()) {
-    return { css: direct.trim(), rgb: parseColorToRgb(direct) };
+    const rgb = parseColorToRgb(direct);
+    return { css: normalizeCssColor(direct), rgb };
   }
   if (bodyColors) {
     for (const k of keys) {
       const val = bodyColors[k];
       if (typeof val === 'string' && val.trim()) {
-        return { css: val.trim(), rgb: parseColorToRgb(val) };
+        return { css: normalizeCssColor(val), rgb: parseColorToRgb(val) };
       }
       if (typeof val === 'number') {
         const mapped = BRICK_COLOR_MAP[val] || hashColorCss(`brick:${val}`);
         return { css: mapped, rgb: parseColorToRgb(val) };
+      }
+      if (val && typeof val === 'object') {
+        const rgb = parseColorToRgb(val);
+        return { css: rgbToHexCss(rgb), rgb };
       }
     }
   }
@@ -2007,53 +2728,91 @@ function normalizeWearing(raw: Avatar3DOptions['wearing']): NormalizedWearing[] 
       const label = String(entry.title || entry.name || entry.itemKey || key);
       const category = String(entry.category || entry.subcategory || '');
       const color = entry.color ? parseColorToRgb(entry.color) : hashColorRgb(key);
-      out.push({ key, label, category, color });
+      out.push({
+        key,
+        label,
+        category,
+        color,
+        attachment: entry.attachment,
+        meshId: entry.meshId !== undefined ? String(entry.meshId) : undefined,
+        textureId: entry.textureId !== undefined ? String(entry.textureId) : undefined,
+        offset: entry.offset,
+        scale: entry.scale,
+        rotation: entry.rotation,
+        layerOrder: typeof entry.layerOrder === 'number' && Number.isFinite(entry.layerOrder)
+          ? entry.layerOrder
+          : undefined,
+      });
     }
   }
   return out;
 }
 
-function resolveAvatar(opts: Avatar3DOptions): ResolvedAvatar {
+const VALID_POSES = new Set<AvatarPose>(['idle', 'tpose', 'apose', 'walk', 'run', 'jump', 'fall', 'sit']);
+
+export function resolveAvatar(opts: Avatar3DOptions): ResolvedAvatar {
   const rigType: 'R6' | 'R15' = opts.rigType === 'R6' ? 'R6' : 'R15';
+  const pose: AvatarPose = opts.pose && VALID_POSES.has(opts.pose) ? opts.pose : 'idle';
   const bc = opts.bodyColors;
   const sc = opts.scales;
 
-  const head = resolveColorField(opts.headColor, bc, ['headColor', 'headColorId'], '#f5cd30');
-  const torso = resolveColorField(opts.torsoColor, bc, ['torsoColor', 'torsoColorId'], '#0d69ac');
+  const head = resolveColorField(
+    opts.headColor,
+    bc,
+    ['headColor', 'headColor3', 'headColorId', 'HeadColor3', 'HeadColor'],
+    '#f5cd30',
+  );
+  const torso = resolveColorField(
+    opts.torsoColor,
+    bc,
+    ['torsoColor', 'torsoColor3', 'torsoColorId', 'TorsoColor3', 'TorsoColor'],
+    '#0d69ac',
+  );
   const leftArm = resolveColorField(
     opts.leftArmColor,
     bc,
-    ['leftArmColor', 'leftArmColorId', 'headColor'],
+    ['leftArmColor', 'leftArmColor3', 'leftArmColorId', 'LeftArmColor3', 'LeftArmColor'],
     head.css,
   );
   const rightArm = resolveColorField(
     opts.rightArmColor,
     bc,
-    ['rightArmColor', 'rightArmColorId', 'headColor'],
+    ['rightArmColor', 'rightArmColor3', 'rightArmColorId', 'RightArmColor3', 'RightArmColor'],
     head.css,
   );
   const leftLeg = resolveColorField(
     opts.leftLegColor,
     bc,
-    ['leftLegColor', 'leftLegColorId'],
+    ['leftLegColor', 'leftLegColor3', 'leftLegColorId', 'LeftLegColor3', 'LeftLegColor'],
     '#4b974b',
   );
   const rightLeg = resolveColorField(
     opts.rightLegColor,
     bc,
-    ['rightLegColor', 'rightLegColorId'],
+    ['rightLegColor', 'rightLegColor3', 'rightLegColorId', 'RightLegColor3', 'RightLegColor'],
     '#4b974b',
   );
 
-  const heightScale = clamp(opts.heightScale ?? sc?.height ?? 1.0, 0.85, 1.15);
-  const widthScale = clamp(opts.widthScale ?? sc?.width ?? 1.0, 0.72, 1.15);
-  const headScale = clamp(opts.headScale ?? sc?.head ?? 1.0, 0.75, 1.25);
-  const depthScale = clamp(opts.depthScale ?? sc?.depth ?? 1.0, 0.75, 1.15);
+  const heightScale = clamp(finiteOr(opts.heightScale ?? sc?.height, 1.0), 0.85, 1.15);
+  const widthScale = clamp(finiteOr(opts.widthScale ?? sc?.width, 1.0), 0.70, 1.15);
+  const headScale = clamp(finiteOr(opts.headScale ?? sc?.head, 1.0), 0.75, 1.25);
+  const depthScale = clamp(finiteOr(opts.depthScale ?? sc?.depth, 1.0), 0.70, 1.15);
+  const proportionScale = clamp(finiteOr(opts.proportionScale ?? sc?.proportion, 0.0), 0.0, 1.0);
+  const bodyTypeScale = clamp(finiteOr(opts.bodyTypeScale ?? sc?.bodyType, 0.0), 0.0, 1.0);
+  const faceId =
+    opts.faceId !== undefined && opts.faceId !== null && String(opts.faceId).trim() !== ''
+      ? String(opts.faceId).trim()
+      : null;
+  const tshirtId =
+    opts.tshirtId !== undefined && opts.tshirtId !== null && String(opts.tshirtId).trim() !== ''
+      ? String(opts.tshirtId).trim()
+      : null;
 
   const wearing = normalizeWearing(opts.wearing);
 
   return {
     rigType,
+    pose,
     headColor: head.rgb,
     torsoColor: torso.rgb,
     leftArmColor: leftArm.rgb,
@@ -2070,9 +2829,114 @@ function resolveAvatar(opts: Avatar3DOptions): ResolvedAvatar {
     widthScale,
     headScale,
     depthScale,
+    proportionScale,
+    bodyTypeScale,
+    faceId,
+    tshirtId,
     wearing,
     wearingKeys: wearing.map((w) => w.key),
     idleAnimation: opts.idleAnimation !== false,
+  };
+}
+
+export interface HumanoidDescriptionInput {
+  RigType?: 'R6' | 'R15';
+  rigType?: 'R6' | 'R15';
+  HeadColor?: string | number | { r?: number; g?: number; b?: number; R?: number; G?: number; B?: number };
+  TorsoColor?: string | number | { r?: number; g?: number; b?: number; R?: number; G?: number; B?: number };
+  LeftArmColor?: string | number | { r?: number; g?: number; b?: number; R?: number; G?: number; B?: number };
+  RightArmColor?: string | number | { r?: number; g?: number; b?: number; R?: number; G?: number; B?: number };
+  LeftLegColor?: string | number | { r?: number; g?: number; b?: number; R?: number; G?: number; B?: number };
+  RightLegColor?: string | number | { r?: number; g?: number; b?: number; R?: number; G?: number; B?: number };
+  HeightScale?: number;
+  WidthScale?: number;
+  HeadScale?: number;
+  DepthScale?: number;
+  ProportionScale?: number;
+  BodyTypeScale?: number;
+  Shirt?: number | string;
+  Pants?: number | string;
+  GraphicTShirt?: number | string;
+  Face?: number | string;
+  Head?: number | string;
+  Torso?: number | string;
+  LeftArm?: number | string;
+  RightArm?: number | string;
+  LeftLeg?: number | string;
+  RightLeg?: number | string;
+  HatAccessory?: string;
+  HairAccessory?: string;
+  FaceAccessory?: string;
+  NeckAccessory?: string;
+  ShouldersAccessory?: string;
+  FrontAccessory?: string;
+  BackAccessory?: string;
+  WaistAccessory?: string;
+}
+
+/**
+ * Adapter from Roblox Studio 0.751 `HumanoidDescription` properties to `Avatar3DOptions`.
+ */
+export function humanoidDescriptionTo3DOptions(desc: HumanoidDescriptionInput): Avatar3DOptions {
+  const bodyColors: NonNullable<Avatar3DOptions['bodyColors']> = {};
+  if (desc.HeadColor !== undefined) bodyColors.HeadColor = desc.HeadColor;
+  if (desc.TorsoColor !== undefined) bodyColors.TorsoColor = desc.TorsoColor;
+  if (desc.LeftArmColor !== undefined) bodyColors.LeftArmColor = desc.LeftArmColor;
+  if (desc.RightArmColor !== undefined) bodyColors.RightArmColor = desc.RightArmColor;
+  if (desc.LeftLegColor !== undefined) bodyColors.LeftLegColor = desc.LeftLegColor;
+  if (desc.RightLegColor !== undefined) bodyColors.RightLegColor = desc.RightLegColor;
+
+  const wearing: WearingItemInput[] = [];
+  const pushId = (raw: number | string | undefined, category: string): void => {
+    if (raw === undefined || raw === null) return;
+    const s = String(raw).trim();
+    if (!s || s === '0') return;
+    wearing.push({ itemKey: s, category });
+  };
+  const pushCsv = (csv: string | undefined, category: string): void => {
+    if (!csv) return;
+    for (const part of csv.split(',')) {
+      const s = part.trim();
+      if (s && s !== '0') wearing.push({ itemKey: s, category });
+    }
+  };
+
+  pushId(desc.Shirt, 'Shirt');
+  pushId(desc.Pants, 'Pants');
+  pushId(desc.Head, 'Head');
+  pushId(desc.Torso, 'Torso');
+  pushId(desc.LeftArm, 'LeftArm');
+  pushId(desc.RightArm, 'RightArm');
+  pushId(desc.LeftLeg, 'LeftLeg');
+  pushId(desc.RightLeg, 'RightLeg');
+
+  pushCsv(desc.HatAccessory, 'HatAccessory');
+  pushCsv(desc.HairAccessory, 'HairAccessory');
+  pushCsv(desc.FaceAccessory, 'FaceAccessory');
+  pushCsv(desc.NeckAccessory, 'NeckAccessory');
+  pushCsv(desc.ShouldersAccessory, 'ShoulderAccessory');
+  pushCsv(desc.FrontAccessory, 'FrontAccessory');
+  pushCsv(desc.BackAccessory, 'BackAccessory');
+  pushCsv(desc.WaistAccessory, 'WaistAccessory');
+
+  const faceId = desc.Face && String(desc.Face) !== '0' ? String(desc.Face) : undefined;
+  const tshirtId =
+    desc.GraphicTShirt && String(desc.GraphicTShirt) !== '0'
+      ? String(desc.GraphicTShirt)
+      : undefined;
+
+  return {
+    rigType: (desc.RigType || desc.rigType) === 'R6' ? 'R6' : 'R15',
+    bodyColors,
+    heightScale: desc.HeightScale,
+    widthScale: desc.WidthScale,
+    headScale: desc.HeadScale,
+    depthScale: desc.DepthScale,
+    proportionScale: desc.ProportionScale,
+    bodyTypeScale: desc.BodyTypeScale,
+    faceId,
+    tshirtId,
+    wearing,
   };
 }
 
@@ -2083,10 +2947,13 @@ function resolveAvatar(opts: Avatar3DOptions): ResolvedAvatar {
 export function avatarStateTo3DOptions(state: AvatarState): Avatar3DOptions {
   const rig = state.playerAvatarType || state.rigType || 'R15';
   const rawWearing = state.wearing || state.assets || [];
+  const sc = state.scales;
   return {
     rigType: rig === 'R6' ? 'R6' : 'R15',
     bodyColors: state.bodyColors,
-    scales: state.scales,
+    scales: sc,
+    proportionScale: sc?.proportion,
+    bodyTypeScale: sc?.bodyType,
     wearing: rawWearing,
   };
 }
@@ -2111,23 +2978,36 @@ const NO_MESH_FLAGS: BodyMeshFlags = {
   face: false,
 };
 
-function computeHeadCenterY(av: ResolvedAvatar): number {
+function computeEffectiveR15Scales(av: ResolvedAvatar): { w: number; h: number; d: number } {
+  // Studio 0.751 R15 HumanoidDescription: proportion (0..1) slims torso/limbs slightly,
+  // bodyType (0..1) subtly elongates vertical stature while keeping feet grounded at y=0.
+  const prop = av.proportionScale;
+  const bt = av.bodyTypeScale;
+  return {
+    w: av.widthScale * (1 - 0.1 * prop) * (1 - 0.05 * bt),
+    h: av.heightScale * (1 + 0.06 * bt),
+    d: av.depthScale * (1 - 0.08 * prop) * (1 - 0.04 * bt),
+  };
+}
+
+export function computeHeadCenterY(av: ResolvedAvatar): number {
   const isR15 = av.rigType === 'R15';
-  const h = av.heightScale;
   const hs = av.headScale;
   if (isR15) {
+    const { h } = computeEffectiveR15Scales(av);
     // Exact R15 morpherEditorR15.rbxmx height from grounded foot bottom (y=0) to head center
     return 3.92 * h + 0.47 * hs;
   }
-  const legH = 1.95 * h;
-  const torsoH = 1.92 * h;
-  const headH = 1.08 * hs;
-  const torsoBaseY = legH + 0.02;
-  return torsoBaseY + torsoH + 0.04 + headH * 0.5;
+  const h = av.heightScale;
+  // Exact R6 rig height: legH (2.0*h) + torsoH (2.0*h) + headH * 0.47 (1.12*hs*0.47)
+  const legH = 2.0 * h;
+  const torsoH = 2.0 * h;
+  const headH = 1.12 * hs;
+  return legH + torsoH + headH * 0.47;
 }
 
 /* Official Roblox R15 dimensions & Motor6D C0/C1 from morpherEditorR15.rbxmx */
-const R15_SIZES = {
+export const R15_SIZES = {
   lowerTorso: [2.0, 0.3921, 1.0] as Vec3,
   upperTorso: [2.0, 1.568, 1.0] as Vec3,
   head: [1.14, 1.12, 1.14] as Vec3,
@@ -2139,7 +3019,7 @@ const R15_SIZES = {
   foot: [1.0, 0.294, 1.0] as Vec3,
 };
 
-const R15_MOTOR6D = {
+export const R15_MOTOR6D = {
   waist: { c0: [0.0, 0.196, 0.0] as Vec3, c1: [0.0, -0.784, 0.0] as Vec3 },
   neck: { c0: [0.0, 0.784, 0.0] as Vec3, c1: [0.0, -0.58, 0.0] as Vec3 },
   leftShoulder: { c0: [-0.97, 0.5518, 0.0] as Vec3, c1: [0.5, 0.3864, 0.0] as Vec3 },
@@ -2160,11 +3040,88 @@ function sv3(v: Vec3, w: number, h: number, d: number): Vec3 {
   return [v[0] * w, v[1] * h, v[2] * d];
 }
 
+interface ResolvedAccessoryAttachment {
+  assetId: string;
+  attachment: AccessoryAttachmentName;
+  meshId?: string;
+  textureId?: string;
+  offset: Vec3;
+  scale: Vec3;
+  rotation: Vec3;
+  layerOrder: number;
+}
+
 interface RealWearingIds {
   accessoryIds: string[];
+  accessories: ResolvedAccessoryAttachment[];
   shirtId: string | null;
   pantsId: string | null;
+  faceId: string | null;
+  tshirtId: string | null;
   bodyParts: Partial<Record<RobloxBodyMeshKey, string>>;
+}
+
+const LAYERED_CLOTHING_DEFAULTS: Record<string, { attachment: AccessoryAttachmentName; order: number }> = {
+  tshirtaccessory: { attachment: 'BodyFrontAttachment', order: 1 },
+  shirtaccessory: { attachment: 'BodyFrontAttachment', order: 2 },
+  pantsaccessory: { attachment: 'WaistCenterAttachment', order: 2 },
+  shortsaccessory: { attachment: 'WaistCenterAttachment', order: 3 },
+  dressskirtaccessory: { attachment: 'WaistCenterAttachment', order: 4 },
+  sweateraccessory: { attachment: 'BodyFrontAttachment', order: 4 },
+  jacketaccessory: { attachment: 'BodyFrontAttachment', order: 5 },
+  leftshoeaccessory: { attachment: 'LeftFootAttachment', order: 6 },
+  rightshoeaccessory: { attachment: 'RightFootAttachment', order: 6 },
+};
+
+function inferAttachmentFromCategory(cat: string): { attachment: AccessoryAttachmentName; order: number } | null {
+  const norm = cat.toLowerCase().replace(/[\s_-]+/g, '');
+  if (LAYERED_CLOTHING_DEFAULTS[norm]) return LAYERED_CLOTHING_DEFAULTS[norm];
+  if (norm === 'hat' || norm === 'hataccessory') return { attachment: 'HatAttachment', order: 10 };
+  if (norm === 'hair' || norm === 'hairaccessory') return { attachment: 'HairAttachment', order: 9 };
+  if (norm === 'faceaccessory') return { attachment: 'FaceFrontAttachment', order: 10 };
+  if (norm === 'neckaccessory') return { attachment: 'NeckAttachment', order: 8 };
+  if (norm === 'shoulderaccessory' || norm === 'leftshoulderaccessory') {
+    return { attachment: 'LeftShoulderAttachment', order: 8 };
+  }
+  if (norm === 'rightshoulderaccessory') return { attachment: 'RightShoulderAttachment', order: 8 };
+  if (norm === 'frontaccessory') return { attachment: 'BodyFrontAttachment', order: 8 };
+  if (norm === 'backaccessory') return { attachment: 'BodyBackAttachment', order: 8 };
+  if (norm === 'waistaccessory') return { attachment: 'WaistCenterAttachment', order: 8 };
+  if (norm === 'tool' || norm === 'gear') return { attachment: 'RightGripAttachment', order: 12 };
+  return null;
+}
+
+const R15_RIG_ATTACHMENT_OFFSETS: Record<AccessoryAttachmentName, Vec3> = {
+  HatAttachment: [0, 0.56, 0],
+  HairAttachment: [0, 0.56, 0],
+  FaceFrontAttachment: [0, 0, 0.56],
+  FaceCenterAttachment: [0, 0, 0],
+  NeckAttachment: [0, 0.78, 0],
+  BodyFrontAttachment: [0, 0, 0.5],
+  BodyBackAttachment: [0, 0, -0.5],
+  WaistCenterAttachment: [0, 0, 0],
+  WaistFrontAttachment: [0, 0, 0.5],
+  WaistBackAttachment: [0, 0, -0.5],
+  LeftShoulderAttachment: [-0.5, 0.5, 0],
+  RightShoulderAttachment: [0.5, 0.5, 0],
+  LeftFootAttachment: [0, 0, 0],
+  RightFootAttachment: [0, 0, 0],
+  RightGripAttachment: [0, -0.1, 0.25],
+};
+
+const R6_RIG_ATTACHMENT_OFFSETS: Record<AccessoryAttachmentName, Vec3> = {
+  ...R15_RIG_ATTACHMENT_OFFSETS,
+  NeckAttachment: [0, 1.0, 0],
+  WaistCenterAttachment: [0, -0.85, 0],
+  WaistFrontAttachment: [0, -0.85, 0.5],
+  WaistBackAttachment: [0, -0.85, -0.5],
+  LeftShoulderAttachment: [0, 0.85, 0],
+  RightShoulderAttachment: [0, 0.85, 0],
+  RightGripAttachment: [0, -1.0, 0.25],
+};
+
+function getAttachmentOffset(rigType: 'R6' | 'R15', att: AccessoryAttachmentName): Vec3 {
+  return rigType === 'R6' ? R6_RIG_ATTACHMENT_OFFSETS[att] : R15_RIG_ATTACHMENT_OFFSETS[att];
 }
 
 interface BodyPackageSpec {
@@ -2226,6 +3183,142 @@ for (const spec of Object.values(BODY_PACKAGE_SPECS)) {
 
 const bodyPartMeshCache = new Map<string, ParsedRobloxMesh | null>();
 const bodyPartMeshPromises = new Map<string, Promise<ParsedRobloxMesh | null>>();
+const assetImageCache = new Map<string, HTMLImageElement | null>();
+const assetImagePromises = new Map<string, Promise<HTMLImageElement | null>>();
+
+interface CustomClothingTemplate {
+  assetId: string;
+  kind: 'shirt' | 'pants';
+  upperTorso: HTMLCanvasElement;
+  lowerTorso: HTMLCanvasElement;
+  upperLimb: HTMLCanvasElement;
+  lowerLimb: HTMLCanvasElement;
+  foot: HTMLCanvasElement;
+}
+
+const customClothingCache = new Map<string, CustomClothingTemplate | null>();
+const customClothingPromises = new Map<string, Promise<CustomClothingTemplate | null>>();
+
+function getCachedCustomClothingTemplate(
+  assetId: string,
+  kind: 'shirt' | 'pants',
+): CustomClothingTemplate | null {
+  return customClothingCache.get(`${kind}:${assetId}`) ?? null;
+}
+
+function cropClothingCanvas(
+  doc: Document,
+  img: HTMLImageElement,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+): HTMLCanvasElement {
+  const scaleX = (img.naturalWidth || 585) / 585;
+  const scaleY = (img.naturalHeight || 559) / 559;
+  const c = doc.createElement('canvas');
+  c.width = sw;
+  c.height = sh;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.drawImage(
+      img,
+      Math.round(sx * scaleX),
+      Math.round(sy * scaleY),
+      Math.round(sw * scaleX),
+      Math.round(sh * scaleY),
+      0,
+      0,
+      sw,
+      sh,
+    );
+  }
+  return c;
+}
+
+function loadCustomClothingTemplate(
+  assetId: string,
+  kind: 'shirt' | 'pants',
+  doc: Document | null = typeof document !== 'undefined' ? document : null,
+  depth = 0,
+): Promise<CustomClothingTemplate | null> {
+  const key = `${kind}:${assetId}`;
+  if (customClothingCache.has(key)) return Promise.resolve(customClothingCache.get(key) ?? null);
+  const inflight = customClothingPromises.get(key);
+  if (inflight) return inflight;
+  if (!doc || depth > 2) return Promise.resolve(null);
+
+  const cropFromImg = (img: HTMLImageElement): CustomClothingTemplate => ({
+    assetId,
+    kind,
+    upperTorso: cropClothingCanvas(doc, img, 231, 74, 128, 102),
+    lowerTorso: cropClothingCanvas(doc, img, 231, 176, 128, 26),
+    upperLimb: cropClothingCanvas(doc, img, 217, 355, 64, 58),
+    lowerLimb: cropClothingCanvas(doc, img, 217, 413, 64, 52),
+    foot: cropClothingCanvas(doc, img, 217, 465, 64, 18),
+  });
+
+  const p = loadAssetImage(assetId)
+    .then(async (img) => {
+      if (img && img.naturalWidth >= 256 && img.naturalHeight >= 256) {
+        const result = cropFromImg(img);
+        customClothingCache.set(key, result);
+        return result;
+      }
+      // Catalog Shirt/Pants assets are often XML/RBXM wrappers referencing the PNG template ID
+      if (typeof fetch === 'function' && depth < 2) {
+        const res = await fetch(`/v1/asset/?id=${encodeURIComponent(assetId)}`, {
+          credentials: 'same-origin',
+        });
+        if (res.ok) {
+          const buf = await res.arrayBuffer();
+          const nestedId = extractMeshIdFromBytes(new Uint8Array(buf));
+          if (nestedId && nestedId !== assetId) {
+            const nested = await loadCustomClothingTemplate(nestedId, kind, doc, depth + 1);
+            if (nested) customClothingCache.set(key, nested);
+            else customClothingPromises.delete(key);
+            return nested;
+          }
+        }
+      }
+      customClothingPromises.delete(key);
+      return null;
+    })
+    .catch(() => {
+      customClothingPromises.delete(key);
+      return null;
+    });
+
+  customClothingPromises.set(key, p);
+  return p;
+}
+
+function getCachedAssetImage(assetId: string): HTMLImageElement | null {
+  return assetImageCache.get(assetId) ?? null;
+}
+
+function loadAssetImage(assetId: string): Promise<HTMLImageElement | null> {
+  if (assetImageCache.has(assetId)) return Promise.resolve(assetImageCache.get(assetId) ?? null);
+  const inflight = assetImagePromises.get(assetId);
+  if (inflight) return inflight;
+  if (typeof Image === 'undefined') return Promise.resolve(null);
+  const p = new Promise<HTMLImageElement | null>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.decoding = 'async';
+    img.onload = () => {
+      assetImageCache.set(assetId, img);
+      resolve(img);
+    };
+    img.onerror = () => {
+      assetImagePromises.delete(assetId);
+      resolve(null);
+    };
+    img.src = `/v1/asset/?id=${encodeURIComponent(assetId)}`;
+  });
+  assetImagePromises.set(assetId, p);
+  return p;
+}
 
 function getCachedBodyPartMesh(assetId: string): ParsedRobloxMesh | null {
   return bodyPartMeshCache.get(assetId) ?? null;
@@ -2245,6 +3338,87 @@ function extractMeshIdFromBytes(bytes: Uint8Array): string | null {
   return null;
 }
 
+export function extractAccessoryIdsFromBytes(bytes: Uint8Array): {
+  meshId: string | null;
+  textureId: string | null;
+} {
+  try {
+    const sample = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(bytes.length, 16384)));
+    const meshTag =
+      /name=["']MeshId["'][^>]*>[\s\S]{0,160}?(?:rbxassetid:\/\/|asset\/\?id=)(\d{5,})/i.exec(sample);
+    const texTag =
+      /name=["']TextureId["'][^>]*>[\s\S]{0,160}?(?:rbxassetid:\/\/|asset\/\?id=)(\d{5,})/i.exec(sample);
+    return {
+      meshId: meshTag ? meshTag[1] : extractMeshIdFromBytes(bytes),
+      textureId: texTag ? texTag[1] : null,
+    };
+  } catch {
+    return { meshId: null, textureId: null };
+  }
+}
+
+interface LoadedCustomAccessory {
+  mesh: ParsedRobloxMesh | null;
+  texture: HTMLImageElement | null;
+}
+
+const customAccessoryCache = new Map<string, LoadedCustomAccessory>();
+const customAccessoryPromises = new Map<string, Promise<LoadedCustomAccessory | null>>();
+
+function loadCustomAccessoryAssets(
+  assetId: string,
+  explicitMeshId?: string,
+  explicitTextureId?: string,
+): Promise<LoadedCustomAccessory | null> {
+  const key = `${assetId}:${explicitMeshId || ''}:${explicitTextureId || ''}`;
+  if (customAccessoryCache.has(key)) return Promise.resolve(customAccessoryCache.get(key)!);
+  const inflight = customAccessoryPromises.get(key);
+  if (inflight) return inflight;
+
+  const p = (async (): Promise<LoadedCustomAccessory | null> => {
+    let meshId = explicitMeshId || null;
+    let textureId = explicitTextureId || null;
+    let directMesh: ParsedRobloxMesh | null = null;
+
+    if (!meshId && typeof fetch === 'function') {
+      try {
+        const res = await fetch(`/v1/asset/?id=${encodeURIComponent(assetId)}`, {
+          credentials: 'same-origin',
+        });
+        if (res.ok) {
+          const buf = await res.arrayBuffer();
+          directMesh = parseRobloxMesh(buf, false);
+          if (!directMesh) {
+            const parsed = extractAccessoryIdsFromBytes(new Uint8Array(buf));
+            meshId = parsed.meshId;
+            if (!textureId) textureId = parsed.textureId;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const [mesh, texture] = await Promise.all([
+      directMesh ? Promise.resolve(directMesh) : meshId ? loadBodyPartMesh(meshId) : Promise.resolve(null),
+      textureId ? loadAssetImage(textureId) : Promise.resolve(null),
+    ]);
+    const result: LoadedCustomAccessory = { mesh, texture };
+    if (mesh) {
+      customAccessoryCache.set(key, result);
+    } else {
+      customAccessoryPromises.delete(key);
+    }
+    return mesh ? result : null;
+  })().catch(() => {
+    customAccessoryPromises.delete(key);
+    return null;
+  });
+
+  customAccessoryPromises.set(key, p);
+  return p;
+}
+
 function loadBodyPartMesh(assetId: string, depth = 0): Promise<ParsedRobloxMesh | null> {
   if (bodyPartMeshCache.has(assetId)) return Promise.resolve(bodyPartMeshCache.get(assetId) ?? null);
   const inflight = bodyPartMeshPromises.get(assetId);
@@ -2254,7 +3428,10 @@ function loadBodyPartMesh(assetId: string, depth = 0): Promise<ParsedRobloxMesh 
   const p = fetch(`/v1/asset/?id=${encodeURIComponent(assetId)}`, { credentials: 'same-origin' })
     .then((r) => (r.ok ? r.arrayBuffer() : null))
     .then(async (buf) => {
-      if (!buf || buf.byteLength < 16) return null;
+      if (!buf || buf.byteLength < 16) {
+        bodyPartMeshPromises.delete(assetId);
+        return null;
+      }
       const direct = parseRobloxMesh(buf, true);
       if (direct) {
         bodyPartMeshCache.set(assetId, direct);
@@ -2263,14 +3440,15 @@ function loadBodyPartMesh(assetId: string, depth = 0): Promise<ParsedRobloxMesh 
       const nestedId = extractMeshIdFromBytes(new Uint8Array(buf));
       if (nestedId && nestedId !== assetId) {
         const nested = await loadBodyPartMesh(nestedId, depth + 1);
-        bodyPartMeshCache.set(assetId, nested);
+        if (nested) bodyPartMeshCache.set(assetId, nested);
+        else bodyPartMeshPromises.delete(assetId);
         return nested;
       }
-      bodyPartMeshCache.set(assetId, null);
+      bodyPartMeshPromises.delete(assetId);
       return null;
     })
     .catch(() => {
-      bodyPartMeshCache.set(assetId, null);
+      bodyPartMeshPromises.delete(assetId);
       return null;
     });
 
@@ -2289,29 +3467,77 @@ function applyPackageSpec(bodyParts: Partial<Record<RobloxBodyMeshKey, string>>,
 
 function resolveWearingAssetIds(av: ResolvedAvatar): RealWearingIds {
   const accessoryIds: string[] = [];
+  const accessories: ResolvedAccessoryAttachment[] = [];
+  const seenAcc = new Set<string>();
   let shirtId: string | null = null;
   let pantsId: string | null = null;
+  let faceId: string | null = av.faceId;
+  let tshirtId: string | null = av.tshirtId;
   const bodyParts: Partial<Record<RobloxBodyMeshKey, string>> = {};
+
+  const pushAccessory = (
+    assetId: string,
+    attachment: AccessoryAttachmentName,
+    opts?: {
+      meshId?: string;
+      textureId?: string;
+      offset?: Vec3;
+      scale?: Vec3;
+      rotation?: Vec3;
+      layerOrder?: number;
+    },
+  ): void => {
+    if (seenAcc.has(assetId)) return;
+    seenAcc.add(assetId);
+    accessoryIds.push(assetId);
+    const starter = STARTER_ACCESSORY_SPECS[assetId];
+    accessories.push({
+      assetId,
+      attachment,
+      meshId: opts?.meshId,
+      textureId: opts?.textureId,
+      offset: opts?.offset ?? (starter ? starter.offset : getAttachmentOffset(av.rigType, attachment)),
+      scale: opts?.scale ?? (starter ? starter.scale : [1, 1, 1]),
+      rotation: opts?.rotation ?? [0, 0, 0],
+      layerOrder: opts?.layerOrder ?? 10,
+    });
+  };
 
   for (const item of av.wearing) {
     const raw = `${item.key} ${item.label}`;
+    const cat = item.category.toLowerCase();
     const numMatch = /\b(\d{6,})\b/.exec(raw);
     const id = numMatch ? numMatch[1] : null;
-    if (id && STARTER_ACCESSORY_SPECS[id] && !accessoryIds.includes(id)) {
-      accessoryIds.push(id);
-    } else if (/chestnut\s*bun/i.test(raw) && !accessoryIds.includes('62724852')) {
-      accessoryIds.push('62724852');
-    } else if (/pal\s*hair/i.test(raw) && !accessoryIds.includes('63690008')) {
-      accessoryIds.push('63690008');
+    const inferred = inferAttachmentFromCategory(item.category);
+    if (id && STARTER_ACCESSORY_SPECS[id]) {
+      pushAccessory(id, item.attachment ?? 'HairAttachment', item);
+    } else if (/chestnut\s*bun/i.test(raw)) {
+      pushAccessory('62724852', item.attachment ?? 'HairAttachment', item);
+    } else if (/pal\s*hair/i.test(raw)) {
+      pushAccessory('63690008', item.attachment ?? 'HairAttachment', item);
+    } else if (id && (item.attachment || item.meshId || inferred)) {
+      pushAccessory(id, item.attachment ?? inferred?.attachment ?? 'HatAttachment', {
+        ...item,
+        layerOrder: item.layerOrder ?? inferred?.order ?? 10,
+      });
+    }
+
+    if (!faceId && id && (cat === 'face' || /\bface\b/i.test(cat))) {
+      faceId = id;
+    }
+    if (!tshirtId && id && (/t-?shirt|shirtgraphic/i.test(cat)) && !inferred) {
+      tshirtId = id;
     }
 
     if (!shirtId) {
       if (id && STARTER_CLOTHING_SPECS[id]?.kind === 'shirt') shirtId = id;
+      else if (id && /^shirt$/i.test(cat.trim())) shirtId = id;
       else if (/jean\s*jacket|lavender|pink.*shirt|girl.*shirt/i.test(raw)) shirtId = '144076436';
       else if (/motorcycle|blue.*black.*shirt|boy.*shirt/i.test(raw)) shirtId = '144076358';
     }
     if (!pantsId) {
       if (id && STARTER_CLOTHING_SPECS[id]?.kind === 'pants') pantsId = id;
+      else if (id && /^pants$/i.test(cat.trim())) pantsId = id;
       else if (/dark\s*green\s*jeans/i.test(raw)) pantsId = '144076760';
       else if (/\bjeans\b|girl.*pants/i.test(raw)) pantsId = '144076512';
     }
@@ -2331,10 +3557,11 @@ function resolveWearingAssetIds(av: ResolvedAvatar): RealWearingIds {
       applyPackageSpec(bodyParts, BODY_PACKAGE_SPECS.man);
     }
   }
-  return { accessoryIds, shirtId, pantsId, bodyParts };
+  accessories.sort((a, b) => a.layerOrder - b.layerOrder);
+  return { accessoryIds, accessories, shirtId, pantsId, faceId, tshirtId, bodyParts };
 }
 
-function buildAvatarDrawCalls(
+export function buildAvatarDrawCalls(
   av: ResolvedAvatar,
   t: number,
   meshFlags: BodyMeshFlags = NO_MESH_FLAGS,
@@ -2342,28 +3569,157 @@ function buildAvatarDrawCalls(
 ): PartDrawCall[] {
   const calls: PartDrawCall[] = [];
   const isR15 = av.rigType === 'R15';
-  const h = av.heightScale;
-  const w = av.widthScale;
-  const d = av.depthScale;
+  const r15Scales = isR15 ? computeEffectiveR15Scales(av) : null;
+  const h = r15Scales ? r15Scales.h : av.heightScale;
+  const w = r15Scales ? r15Scales.w : av.widthScale;
+  const d = r15Scales ? r15Scales.d : av.depthScale;
   const hs = av.headScale;
 
-  // Built-in Roblox R15 Idle breathing & straight-forward calm pose
-  const breath = av.idleAnimation ? Math.sin(t * 1.9) : 0;
+  // Built-in Roblox R15/R6 Pose & Motor6D Joint Angles (idle / tpose / apose / walk / run / jump / fall / sit)
+  const isTPose = av.pose === 'tpose';
+  const isAPose = av.pose === 'apose';
+  const isWalk = av.pose === 'walk';
+  const isRun = av.pose === 'run';
+  const isJump = av.pose === 'jump';
+  const isFall = av.pose === 'fall';
+  const isSit = av.pose === 'sit';
+  const isLoco = isWalk || isRun;
+  const breath = av.idleAnimation && av.pose === 'idle' ? Math.sin(t * 1.9) : 0;
+  const locoFreq = isRun ? 10.5 : 6.0;
+  const locoAmp = isRun ? 0.92 : 0.55;
+  const walkPhase = isLoco ? (av.idleAnimation ? t * locoFreq : 0.75) : 0;
+  const walkSwing = isLoco ? Math.sin(walkPhase) * locoAmp : 0;
+  const walkKneeL = isLoco ? Math.max(0, -Math.cos(walkPhase)) * (isRun ? 0.75 : 0.42) : 0;
+  const walkKneeR = isLoco ? Math.max(0, Math.cos(walkPhase)) * (isRun ? 0.75 : 0.42) : 0;
   const headGlance = 0;
-  const torsoTurn = 0;
+  const torsoTurn = isLoco ? Math.sin(walkPhase) * (isRun ? 0.14 : 0.08) : 0;
+  const torsoPitch = isRun ? -0.14 : isJump ? -0.06 : isFall ? 0.08 : 0;
+  const rootYOffset = isLoco
+    ? Math.abs(Math.sin(walkPhase)) * (isRun ? 0.12 : 0.05) * h
+    : isSit
+      ? -0.92 * h
+      : 0;
+
+  const lShoulderRot: Vec3 = isTPose
+    ? [0, 0, -Math.PI * 0.5]
+    : isAPose
+      ? [0, 0, -0.52]
+      : isJump
+        ? [-2.65, 0, -0.18]
+        : isFall
+          ? [-2.15, 0, -0.35]
+          : isSit
+            ? [0.45, 0, 0.08]
+            : isLoco
+              ? [-walkSwing, 0, 0.04]
+              : [breath * 0.018, 0, 0.032];
+  const hasEquippedTool = av.wearing.some((item) => {
+    const norm = item.category.toLowerCase().replace(/[\s_-]+/g, '');
+    return item.attachment === 'RightGripAttachment' || norm === 'tool' || norm === 'gear';
+  });
+  const rShoulderRot: Vec3 = hasEquippedTool && av.pose !== 'tpose' && av.pose !== 'apose'
+    ? [-Math.PI * 0.48, 0, 0.04]
+    : isTPose
+    ? [0, 0, Math.PI * 0.5]
+    : isAPose
+      ? [0, 0, 0.52]
+      : isJump
+        ? [-2.65, 0, 0.18]
+        : isFall
+          ? [-2.15, 0, 0.35]
+          : isSit
+            ? [0.45, 0, -0.08]
+            : isLoco
+              ? [walkSwing, 0, -0.04]
+              : [-breath * 0.018, 0, -0.032];
+  const lElbowRot: Vec3 = isTPose || isAPose
+    ? [0, 0, 0]
+    : isJump
+      ? [-0.35, 0, 0]
+      : isFall
+        ? [-0.55, 0, 0]
+        : isSit
+          ? [-0.85, 0, 0]
+          : isLoco
+            ? [-(isRun ? 0.72 : 0.22) - Math.max(0, -walkSwing) * 0.35, 0, 0]
+            : [-0.08 - breath * 0.012, 0, 0];
+  const rElbowRot: Vec3 = isTPose || isAPose
+    ? [0, 0, 0]
+    : isJump
+      ? [-0.35, 0, 0]
+      : isFall
+        ? [-0.55, 0, 0]
+        : isSit
+          ? [-0.85, 0, 0]
+          : isLoco
+            ? [-(isRun ? 0.72 : 0.22) - Math.max(0, walkSwing) * 0.35, 0, 0]
+            : [-0.08 - breath * 0.012, 0, 0];
+  const lHipRot: Vec3 = isSit
+    ? [-Math.PI * 0.48, 0, 0]
+    : isJump
+      ? [0.18, 0, 0]
+      : isFall
+        ? [-0.25, 0, -0.08]
+        : isLoco
+          ? [walkSwing, 0, 0]
+          : [0, 0, 0];
+  const rHipRot: Vec3 = isSit
+    ? [-Math.PI * 0.48, 0, 0]
+    : isJump
+      ? [-0.42, 0, 0]
+      : isFall
+        ? [0.22, 0, 0.08]
+        : isLoco
+          ? [-walkSwing, 0, 0]
+          : [0, 0, 0];
+  const lKneeRot: Vec3 = isSit
+    ? [Math.PI * 0.48, 0, 0]
+    : isJump
+      ? [0.35, 0, 0]
+      : isFall
+        ? [0.55, 0, 0]
+        : isLoco
+          ? [walkKneeL, 0, 0]
+          : [0, 0, 0];
+  const rKneeRot: Vec3 = isSit
+    ? [Math.PI * 0.48, 0, 0]
+    : isJump
+      ? [0.65, 0, 0]
+      : isFall
+        ? [0.25, 0, 0]
+        : isLoco
+          ? [walkKneeR, 0, 0]
+          : [0, 0, 0];
 
   // Resolve real Roblox asset IDs (never invent fake procedural hats or hash-colored clothing)
-  const { accessoryIds, shirtId, pantsId, bodyParts } = resolveWearingAssetIds(av);
+  const { accessories, shirtId, pantsId, faceId, tshirtId, bodyParts } = resolveWearingAssetIds(av);
   if (stage) {
-    for (const aid of accessoryIds) stage.ensureAccessoryLoaded(aid);
-    if (shirtId) stage.ensureClothingLoaded(shirtId);
-    if (pantsId) stage.ensureClothingLoaded(pantsId);
+    for (const acc of accessories) {
+      if (STARTER_ACCESSORY_SPECS[acc.assetId]) {
+        stage.ensureAccessoryLoaded(acc.assetId);
+      } else {
+        stage.ensureCustomAccessoryLoaded(acc.assetId, acc.meshId, acc.textureId);
+      }
+    }
+    if (shirtId) stage.ensureClothingLoaded(shirtId, 'shirt');
+    if (pantsId) stage.ensureClothingLoaded(pantsId, 'pants');
+    if (shirtId && pantsId) stage.ensureCompositeTorsoLoaded(shirtId, pantsId);
+    if (faceId) stage.ensureFaceDecalLoaded(faceId);
+    if (tshirtId) stage.ensureTShirtLoaded(tshirtId);
     (Object.keys(bodyParts) as RobloxBodyMeshKey[]).forEach((slot) => {
       const bid = bodyParts[slot];
       if (bid) stage.ensureBodyPartMeshLoaded(slot, bid);
     });
   }
 
+  const compUpperTorsoTex =
+    shirtId && pantsId && stage?.hasCustomTex(`comp:torso:${shirtId}:${pantsId}:upperTorso`)
+      ? `comp:torso:${shirtId}:${pantsId}:upperTorso`
+      : undefined;
+  const compLowerTorsoTex =
+    shirtId && pantsId && stage?.hasCustomTex(`comp:torso:${shirtId}:${pantsId}:lowerTorso`)
+      ? `comp:torso:${shirtId}:${pantsId}:lowerTorso`
+      : undefined;
   const shirtUpperTorsoTex =
     shirtId && stage?.hasCustomTex(`shirt:${shirtId}:upperTorso`)
       ? `shirt:${shirtId}:upperTorso`
@@ -2380,6 +3736,14 @@ function buildAvatarDrawCalls(
     shirtId && stage?.hasCustomTex(`shirt:${shirtId}:lowerLimb`)
       ? `shirt:${shirtId}:lowerLimb`
       : undefined;
+  const pantsUpperTorsoTex =
+    pantsId && stage?.hasCustomTex(`pants:${pantsId}:upperTorso`)
+      ? `pants:${pantsId}:upperTorso`
+      : undefined;
+  const pantsLowerTorsoTex =
+    pantsId && stage?.hasCustomTex(`pants:${pantsId}:lowerTorso`)
+      ? `pants:${pantsId}:lowerTorso`
+      : undefined;
   const pantsUpperLimbTex =
     pantsId && stage?.hasCustomTex(`pants:${pantsId}:upperLimb`)
       ? `pants:${pantsId}:upperLimb`
@@ -2392,6 +3756,12 @@ function buildAvatarDrawCalls(
     pantsId && stage?.hasCustomTex(`pants:${pantsId}:foot`)
       ? `pants:${pantsId}:foot`
       : undefined;
+  const customFaceTex =
+    faceId && stage?.hasCustomTex(`face:${faceId}`) ? `face:${faceId}` : undefined;
+  const tshirtTex =
+    tshirtId && stage?.hasCustomTex(`tshirt:${tshirtId}`) ? `tshirt:${tshirtId}` : undefined;
+  const resolvedLowerTorsoTex = compLowerTorsoTex ?? shirtLowerTorsoTex ?? pantsLowerTorsoTex;
+  const resolvedUpperTorsoTex = compUpperTorsoTex ?? shirtUpperTorsoTex ?? pantsUpperTorsoTex;
 
   // Soft studio floor contact shadow + ambient bounce shadow disc at y = 0
   calls.push({
@@ -2430,7 +3800,7 @@ function buildAvatarDrawCalls(
   const armPrimL: PrimitiveKind = meshFlags.leftArm ? 'rbxLeftArm' : isR15 ? 'bevelBox' : 'box';
   const armPrimR: PrimitiveKind = meshFlags.rightArm ? 'rbxRightArm' : isR15 ? 'bevelBox' : 'box';
   const headPrim: PrimitiveKind = meshFlags.head ? 'rbxHead' : 'head';
-  const useFaceDecal = meshFlags.head && meshFlags.face;
+  const useFaceDecal = Boolean(customFaceTex) || (meshFlags.head && meshFlags.face);
   const headYawOffset = meshFlags.head || headCustomPrim ? Math.PI : 0;
 
   // Real skin colors only (real Shirt/Pants template PNGs composite via texKey)
@@ -2442,6 +3812,12 @@ function buildAvatarDrawCalls(
 
   let headMat: Float32Array;
   let upperTorsoMat: Float32Array;
+  let lowerTorsoMatRef: Float32Array;
+  let leftShoulderBoneMat: Float32Array;
+  let rightShoulderBoneMat: Float32Array;
+  let rightHandBoneMat: Float32Array;
+  let leftFootBoneMat: Float32Array;
+  let rightFootBoneMat: Float32Array;
   let headH = 1.08 * hs;
   let headW = 1.12 * hs;
   let torsoH = 1.92 * h;
@@ -2450,30 +3826,31 @@ function buildAvatarDrawCalls(
 
   if (isR15) {
     // Hierarchical Motor6D R15 skeleton rooted at grounded LowerTorso (feet flush at y = 0)
-    const rootY = 2.156 * h;
+    const rootY = 2.156 * h + rootYOffset;
     const lowerTorsoMat = new Float32Array(16);
-    mat4Compose(lowerTorsoMat, [0, rootY, 0], [0, torsoTurn * 0.4, 0], [1, 1, 1]);
+    mat4Compose(lowerTorsoMat, [0, rootY, 0], [torsoPitch * 0.4, torsoTurn * 0.4, 0], [1, 1, 1]);
+    lowerTorsoMatRef = lowerTorsoMat;
 
     calls.push({
-      primitive: !torsoCustomPrim && shirtLowerTorsoTex ? 'bevelBox' : torsoPrim,
+      primitive: !torsoCustomPrim && resolvedLowerTorsoTex ? 'bevelBox' : torsoPrim,
       customPrim: torsoCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(lowerTorsoMat, sv3(R15_SIZES.lowerTorso, w, h, d)),
       color: torsoCol,
-      texKey: shirtLowerTorsoTex,
+      texKey: resolvedLowerTorsoTex,
     });
 
     const lUpperLegMat = mat4Motor6D(
       lowerTorsoMat,
       sv3(R15_MOTOR6D.leftHip.c0, w, h, d),
-      [0, 0, 0],
+      lHipRot,
       sv3(R15_MOTOR6D.leftHip.c1, w, h, d),
     );
     const lLowerLegMat = mat4Motor6D(
       lUpperLegMat,
       sv3(R15_MOTOR6D.leftKnee.c0, w, h, d),
-      [0, 0, 0],
+      lKneeRot,
       sv3(R15_MOTOR6D.leftKnee.c1, w, h, d),
     );
     const lFootMat = mat4Motor6D(
@@ -2482,6 +3859,7 @@ function buildAvatarDrawCalls(
       [0, 0, 0],
       sv3(R15_MOTOR6D.leftAnkle.c1, w, h, d),
     );
+    leftFootBoneMat = lFootMat;
     calls.push({
       primitive: !legLCustomPrim && pantsUpperLimbTex ? 'bevelBox' : legPrimL,
       customPrim: legLCustomPrim,
@@ -2513,13 +3891,13 @@ function buildAvatarDrawCalls(
     const rUpperLegMat = mat4Motor6D(
       lowerTorsoMat,
       sv3(R15_MOTOR6D.rightHip.c0, w, h, d),
-      [0, 0, 0],
+      rHipRot,
       sv3(R15_MOTOR6D.rightHip.c1, w, h, d),
     );
     const rLowerLegMat = mat4Motor6D(
       rUpperLegMat,
       sv3(R15_MOTOR6D.rightKnee.c0, w, h, d),
-      [0, 0, 0],
+      rKneeRot,
       sv3(R15_MOTOR6D.rightKnee.c1, w, h, d),
     );
     const rFootMat = mat4Motor6D(
@@ -2528,6 +3906,7 @@ function buildAvatarDrawCalls(
       [0, 0, 0],
       sv3(R15_MOTOR6D.rightAnkle.c1, w, h, d),
     );
+    rightFootBoneMat = rFootMat;
     calls.push({
       primitive: !legRCustomPrim && pantsUpperLimbTex ? 'bevelBox' : legPrimR,
       customPrim: legRCustomPrim,
@@ -2560,34 +3939,35 @@ function buildAvatarDrawCalls(
     upperTorsoMat = mat4Motor6D(
       lowerTorsoMat,
       sv3(R15_MOTOR6D.waist.c0, w, h, d),
-      [breath * 0.014, torsoTurn * 0.6, 0],
+      [breath * 0.014 + torsoPitch * 0.6, torsoTurn * 0.6, 0],
       sv3(R15_MOTOR6D.waist.c1, w, h, d),
       [0, breath * 0.008, 0],
     );
     calls.push({
-      primitive: !torsoCustomPrim && shirtUpperTorsoTex ? 'bevelBox' : torsoPrim,
+      primitive: !torsoCustomPrim && resolvedUpperTorsoTex ? 'bevelBox' : torsoPrim,
       customPrim: torsoCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(upperTorsoMat, sv3(R15_SIZES.upperTorso, w, h, d)),
       color: torsoCol,
-      texKey: shirtUpperTorsoTex,
+      texKey: resolvedUpperTorsoTex,
     });
     torsoW = R15_SIZES.upperTorso[0] * w;
     torsoH = R15_SIZES.upperTorso[1] * h;
     torsoD = R15_SIZES.upperTorso[2] * d;
 
-    // Left Arm (natural relaxed idle hang)
+    // Left Arm (Motor6D pose)
     const lUpperArmMat = mat4Motor6D(
       upperTorsoMat,
       sv3(R15_MOTOR6D.leftShoulder.c0, w, h, d),
-      [breath * 0.018, 0, 0.032],
+      lShoulderRot,
       sv3(R15_MOTOR6D.leftShoulder.c1, w, h, d),
     );
+    leftShoulderBoneMat = lUpperArmMat;
     const lLowerArmMat = mat4Motor6D(
       lUpperArmMat,
       sv3(R15_MOTOR6D.leftElbow.c0, w, h, d),
-      [-0.08 - breath * 0.012, 0, 0],
+      lElbowRot,
       sv3(R15_MOTOR6D.leftElbow.c1, w, h, d),
     );
     const lHandMat = mat4Motor6D(
@@ -2623,17 +4003,18 @@ function buildAvatarDrawCalls(
       color: av.leftArmColor,
     });
 
-    // Right Arm (natural relaxed idle hang)
+    // Right Arm (Motor6D pose)
     const rUpperArmMat = mat4Motor6D(
       upperTorsoMat,
       sv3(R15_MOTOR6D.rightShoulder.c0, w, h, d),
-      [-breath * 0.018, 0, -0.032],
+      rShoulderRot,
       sv3(R15_MOTOR6D.rightShoulder.c1, w, h, d),
     );
+    rightShoulderBoneMat = rUpperArmMat;
     const rLowerArmMat = mat4Motor6D(
       rUpperArmMat,
       sv3(R15_MOTOR6D.rightElbow.c0, w, h, d),
-      [-0.08 - breath * 0.012, 0, 0],
+      rElbowRot,
       sv3(R15_MOTOR6D.rightElbow.c1, w, h, d),
     );
     const rHandMat = mat4Motor6D(
@@ -2642,6 +4023,7 @@ function buildAvatarDrawCalls(
       [0, 0, 0],
       sv3(R15_MOTOR6D.rightWrist.c1, w, h, d),
     );
+    rightHandBoneMat = rHandMat;
     calls.push({
       primitive: !armRCustomPrim && shirtUpperLimbTex ? 'bevelBox' : armPrimR,
       customPrim: armRCustomPrim,
@@ -2688,45 +4070,65 @@ function buildAvatarDrawCalls(
       spec: 0.44,
       shininess: 52,
       useTex: useFaceDecal,
+      texKey: customFaceTex,
     });
   } else {
-    // Classic R6 rig (flush joints, crisp leg separation)
+    // Classic R6 6-part Motor6D rig (Torso -> Left/Right Hip, Left/Right Shoulder, Neck)
     const legH = 2.0 * h;
     const legW = 0.94 * w;
     const legD = 0.96 * d;
     const legX = legW * 0.5 + 0.03 * w;
 
+    torsoH = 2.0 * h;
+    torsoW = 2.0 * w;
+    torsoD = 1.0 * d;
+    const torsoCenterY = legH + torsoH * 0.5 + rootYOffset;
+    upperTorsoMat = new Float32Array(16);
+    mat4Compose(upperTorsoMat, [0, torsoCenterY, 0], [torsoPitch, torsoTurn * 0.5, 0], [1, 1, 1]);
+    lowerTorsoMatRef = upperTorsoMat;
+
+    const lLegMat = mat4Motor6D(
+      upperTorsoMat,
+      [-legX, -torsoH * 0.5, 0],
+      lHipRot,
+      [0, legH * 0.5, 0],
+    );
+    const rLegMat = mat4Motor6D(
+      upperTorsoMat,
+      [legX, -torsoH * 0.5, 0],
+      rHipRot,
+      [0, legH * 0.5, 0],
+    );
+    leftFootBoneMat = mat4Child(lLegMat, [0, -legH * 0.5 + 0.15 * h, 0], undefined, [1, 1, 1]);
+    rightFootBoneMat = mat4Child(rLegMat, [0, -legH * 0.5 + 0.15 * h, 0], undefined, [1, 1, 1]);
+
     calls.push({
       primitive: !legLCustomPrim && pantsUpperLimbTex ? 'bevelBox' : legPrimL,
       customPrim: legLCustomPrim,
-      pos: [-legX, legH * 0.5, 0],
-      scale: [legW, legH, legD],
+      pos: [0, 0, 0],
+      scale: [1, 1, 1],
+      matrix: mat4WithScale(lLegMat, [legW, legH, legD]),
       color: legColL,
       texKey: pantsUpperLimbTex,
     });
     calls.push({
       primitive: !legRCustomPrim && pantsUpperLimbTex ? 'bevelBox' : legPrimR,
       customPrim: legRCustomPrim,
-      pos: [legX, legH * 0.5, 0],
-      scale: [legW, legH, legD],
+      pos: [0, 0, 0],
+      scale: [1, 1, 1],
+      matrix: mat4WithScale(rLegMat, [legW, legH, legD]),
       color: legColR,
       texKey: pantsUpperLimbTex,
     });
 
-    torsoH = 2.0 * h;
-    torsoW = 2.0 * w;
-    torsoD = 1.0 * d;
-    const torsoCenterY = legH + torsoH * 0.5;
-    upperTorsoMat = new Float32Array(16);
-    mat4Compose(upperTorsoMat, [0, torsoCenterY, 0], [0, torsoTurn * 0.5, 0], [1, 1, 1]);
     calls.push({
-      primitive: !torsoCustomPrim && shirtUpperTorsoTex ? 'bevelBox' : torsoPrim,
+      primitive: !torsoCustomPrim && resolvedUpperTorsoTex ? 'bevelBox' : torsoPrim,
       customPrim: torsoCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4WithScale(upperTorsoMat, [torsoW, torsoH, torsoD]),
       color: torsoCol,
-      texKey: shirtUpperTorsoTex,
+      texKey: resolvedUpperTorsoTex,
     });
 
     const armH = 2.0 * h;
@@ -2734,8 +4136,11 @@ function buildAvatarDrawCalls(
     const armD = 0.98 * d;
     const armX = torsoW * 0.5 + armW * 0.5 - 0.02 * w;
 
-    const lArmMat = mat4Motor6D(upperTorsoMat, [-armX, torsoH * 0.5, 0], [breath * 0.02, 0, 0.025], [0, armH * 0.5, 0]);
-    const rArmMat = mat4Motor6D(upperTorsoMat, [armX, torsoH * 0.5, 0], [-breath * 0.02, 0, -0.025], [0, armH * 0.5, 0]);
+    const lArmMat = mat4Motor6D(upperTorsoMat, [-armX, torsoH * 0.5, 0], lShoulderRot, [0, armH * 0.5, 0]);
+    const rArmMat = mat4Motor6D(upperTorsoMat, [armX, torsoH * 0.5, 0], rShoulderRot, [0, armH * 0.5, 0]);
+    leftShoulderBoneMat = lArmMat;
+    rightShoulderBoneMat = rArmMat;
+    rightHandBoneMat = rArmMat;
 
     calls.push({
       primitive: !armLCustomPrim && shirtUpperLimbTex ? 'bevelBox' : armPrimL,
@@ -2769,6 +4174,29 @@ function buildAvatarDrawCalls(
       spec: 0.44,
       shininess: 52,
       useTex: useFaceDecal,
+      texKey: customFaceTex,
+    });
+  }
+
+  // Front-chest T-Shirt (ShirtGraphic) alpha-cutout quad composited slightly proud of UpperTorso / Torso
+  if (tshirtTex) {
+    const graphicSize = Math.min(torsoW * 0.72, torsoH * 0.82);
+    calls.push({
+      primitive: 'quad',
+      pos: [0, 0, 0],
+      scale: [1, 1, 1],
+      matrix: mat4Child(
+        upperTorsoMat,
+        [0, 0, torsoD * 0.506],
+        undefined,
+        [graphicSize, graphicSize, 1],
+      ),
+      color: [1, 1, 1],
+      texKey: tshirtTex,
+      alpha: 1.0,
+      mode: 3,
+      spec: 0.18,
+      shininess: 22,
     });
   }
 
@@ -2822,12 +4250,40 @@ function buildAvatarDrawCalls(
     });
   }
 
-  // Real parsed Roblox accessory `.mesh` + textures parented to Head (zero fake hats!)
-  for (const aid of accessoryIds) {
-    const spec = STARTER_ACCESSORY_SPECS[aid];
-    const primKey = `acc:${aid}`;
-    if (!spec || !stage?.hasCustomPrim(primKey)) continue;
+  // Real parsed Roblox accessory `.mesh` + textures parented to canonical Studio 0.751 Attachment bone
+  const boneForAttachment = (att: AccessoryAttachmentName): { mat: Float32Array; sx: number; sy: number; sz: number; yawOff: number } => {
+    switch (att) {
+      case 'HatAttachment':
+      case 'HairAttachment':
+      case 'FaceFrontAttachment':
+      case 'FaceCenterAttachment':
+        return { mat: headMat, sx: hs, sy: hs, sz: hs, yawOff: headYawOffset };
+      case 'NeckAttachment':
+      case 'BodyFrontAttachment':
+      case 'BodyBackAttachment':
+        return { mat: upperTorsoMat, sx: w, sy: h, sz: d, yawOff: 0 };
+      case 'WaistCenterAttachment':
+      case 'WaistFrontAttachment':
+      case 'WaistBackAttachment':
+        return { mat: lowerTorsoMatRef, sx: w, sy: h, sz: d, yawOff: 0 };
+      case 'LeftShoulderAttachment':
+        return { mat: leftShoulderBoneMat, sx: w, sy: h, sz: d, yawOff: 0 };
+      case 'RightShoulderAttachment':
+        return { mat: rightShoulderBoneMat, sx: w, sy: h, sz: d, yawOff: 0 };
+      case 'LeftFootAttachment':
+        return { mat: leftFootBoneMat, sx: w, sy: h, sz: d, yawOff: 0 };
+      case 'RightFootAttachment':
+        return { mat: rightFootBoneMat, sx: w, sy: h, sz: d, yawOff: 0 };
+      case 'RightGripAttachment':
+        return { mat: rightHandBoneMat, sx: w, sy: h, sz: d, yawOff: 0 };
+    }
+  };
+
+  for (const acc of accessories) {
+    const primKey = `acc:${acc.assetId}`;
+    if (!stage?.hasCustomPrim(primKey)) continue;
     const hasTex = stage.hasCustomTex(primKey);
+    const bone = boneForAttachment(acc.attachment);
     calls.push({
       primitive: 'box',
       customPrim: primKey,
@@ -2835,10 +4291,10 @@ function buildAvatarDrawCalls(
       pos: [0, 0, 0],
       scale: [1, 1, 1],
       matrix: mat4Child(
-        headMat,
-        [spec.offset[0] * hs, spec.offset[1] * hs, spec.offset[2] * hs],
-        [0, headYawOffset, 0],
-        [spec.scale[0] * hs, spec.scale[1] * hs, spec.scale[2] * hs],
+        bone.mat,
+        [acc.offset[0] * bone.sx, acc.offset[1] * bone.sy, acc.offset[2] * bone.sz],
+        [acc.rotation[0], acc.rotation[1] + bone.yawOff, acc.rotation[2]],
+        [acc.scale[0] * bone.sx, acc.scale[1] * bone.sy, acc.scale[2] * bone.sz],
       ),
       color: hasTex ? [1, 1, 1] : [0.36, 0.24, 0.16],
       spec: 0.2,
@@ -2853,6 +4309,63 @@ function buildAvatarDrawCalls(
  * Public Entrypoint: mountAvatar3D
  * ========================================================================== */
 
+/**
+ * 2D front-orthographic fallback renderer used ONLY when WebGL is unavailable or lost.
+ * Projects the exact R6/R15 rig draw calls onto a 2D canvas with studio shading.
+ */
+function renderAvatar2DFallback(canvas: HTMLCanvasElement, av: ResolvedAvatar): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width || 180;
+  const h = canvas.height || 180;
+  ctx.clearRect(0, 0, w, h);
+
+  const calls = buildAvatarDrawCalls(av, 0);
+  const scale = Math.min(w, h) / 6.2;
+  const cx = w * 0.5;
+  const baseY = h * 0.9;
+
+  for (const c of calls) {
+    if (c.mode === 1) {
+      // Soft floor shadow ellipse
+      ctx.save();
+      ctx.fillStyle = `rgba(18, 24, 38, ${clamp((c.alpha ?? 0.2) * 0.8, 0, 0.5)})`;
+      ctx.beginPath();
+      ctx.ellipse(cx, baseY, Math.max(4, c.scale[0] * scale * 0.45), Math.max(2, scale * 0.14), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      continue;
+    }
+    const px = c.matrix ? c.matrix[12] : c.pos[0];
+    const py = c.matrix ? c.matrix[13] : c.pos[1];
+    const sx = c.matrix ? Math.hypot(c.matrix[0], c.matrix[1], c.matrix[2]) : c.scale[0];
+    const sy = c.matrix ? Math.hypot(c.matrix[4], c.matrix[5], c.matrix[6]) : c.scale[1];
+    if (!Number.isFinite(px) || !Number.isFinite(py) || sx <= 0 || sy <= 0) continue;
+
+    const rw = sx * scale;
+    const rh = sy * scale;
+    const rx = cx + px * scale - rw * 0.5;
+    const ry = baseY - py * scale - rh * 0.5;
+    const r = clamp(Math.round(c.color[0] * 255), 0, 255);
+    const g = clamp(Math.round(c.color[1] * 255), 0, 255);
+    const b = clamp(Math.round(c.color[2] * 255), 0, 255);
+
+    ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+    if (c.primitive === 'head' || c.primitive === 'rbxHead' || c.primitive === 'sphere') {
+      const rad = Math.min(rw, rh) * 0.34;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(rx, ry, rw, rh, rad);
+      } else {
+        ctx.rect(rx, ry, rw, rh);
+      }
+      ctx.fill();
+    } else {
+      ctx.fillRect(rx, ry, rw, rh);
+    }
+  }
+}
+
 export function mountAvatar3D(
   container: HTMLElement,
   opts: Avatar3DOptions = {},
@@ -2864,7 +4377,7 @@ export function mountAvatar3D(
   const stage = createInteractiveStage({
     container,
     camera: {
-      defaultYaw: currentOpts.defaultYaw ?? 0.16,
+      defaultYaw: finiteOr(currentOpts.defaultYaw, 0.16),
       defaultPitch: 0.09,
       defaultDist: 10.4,
       targetY: 2.58,
@@ -2879,6 +4392,7 @@ export function mountAvatar3D(
     transparent: currentOpts.transparent,
     badgeText: resolved.rigType,
     onModeChange: currentOpts.onModeChange,
+    render2D: (canvas) => renderAvatar2DFallback(canvas, resolved),
     getDrawCalls: (timeSec) => {
       const meshFlags: BodyMeshFlags = stageRef
         ? {
@@ -2904,11 +4418,19 @@ export function mountAvatar3D(
       if (typeof next.autoRotate === 'boolean') {
         stage.setAutoRotate(next.autoRotate);
       }
+      if ('background' in next || 'transparent' in next) {
+        stage.setBackground(currentOpts.background, currentOpts.transparent);
+      }
       stage.requestRender();
     },
     setMode: (m) => stage.setMode(m),
     getMode: () => stage.getMode(),
     setAutoRotate: (en) => stage.setAutoRotate(en),
+    setPose(pose: AvatarPose): void {
+      currentOpts = { ...currentOpts, pose };
+      resolved = resolveAvatar(currentOpts);
+      stage.requestRender();
+    },
     resetCamera: () => stage.resetCamera(),
     isWebGLSupported: () => stage.isWebGLSupported(),
     captureHeadshotDataUrl(
@@ -2923,6 +4445,23 @@ export function mountAvatar3D(
         pitch: 0.06,
         dist: 4.1 * resolved.headScale,
         targetY: headY - 0.2,
+        timeSec: 0,
+        transparent,
+        bgTop: transparent ? undefined : snapOpts?.bgTop,
+        bgBottom: transparent ? undefined : snapOpts?.bgBottom,
+      });
+    },
+    captureFullBodyDataUrl(
+      size = 352,
+      snapOpts?: { transparent?: boolean; bgTop?: string; bgBottom?: string; yaw?: number; pitch?: number },
+    ): string | null {
+      const transparent = snapOpts?.transparent !== false;
+      return stage.captureSnapshotDataUrl({
+        size,
+        yaw: finiteOr(snapOpts?.yaw, currentOpts.defaultYaw ?? 0.16),
+        pitch: finiteOr(snapOpts?.pitch, 0.09),
+        dist: 10.4,
+        targetY: 2.58,
         timeSec: 0,
         transparent,
         bgTop: transparent ? undefined : snapOpts?.bgTop,
@@ -2948,8 +4487,15 @@ let headshotHandle: Avatar3DHandle | null = null;
 let headshotQueue: Promise<unknown> = Promise.resolve();
 
 function ensureHeadshotHandle(): Avatar3DHandle | null {
-  if (typeof document === 'undefined') return null;
-  if (headshotHandle) return headshotHandle;
+  if (typeof document === 'undefined' || !document.body) return null;
+  if (headshotHandle && headshotHost && headshotHost.isConnected) return headshotHandle;
+  if (headshotHandle) {
+    headshotHandle.dispose();
+    headshotHandle = null;
+  }
+  if (headshotHost && headshotHost.parentElement) {
+    headshotHost.parentElement.removeChild(headshotHost);
+  }
   const host = document.createElement('div');
   host.style.position = 'fixed';
   host.style.left = '-9999px';
@@ -2969,28 +4515,80 @@ function ensureHeadshotHandle(): Avatar3DHandle | null {
   return headshotHandle;
 }
 
-export async function renderAvatarHeadshotDataUrl(
+export function disposeHeadshotRenderer(): void {
+  if (headshotHandle) {
+    headshotHandle.dispose();
+    headshotHandle = null;
+  }
+  if (headshotHost && headshotHost.parentElement) {
+    headshotHost.parentElement.removeChild(headshotHost);
+  }
+  headshotHost = null;
+}
+
+export function clearAvatarAssetCaches(): void {
+  bodyPartMeshCache.clear();
+  bodyPartMeshPromises.clear();
+  customClothingCache.clear();
+  customClothingPromises.clear();
+  assetImageCache.clear();
+  assetImagePromises.clear();
+  customAccessoryCache.clear();
+  customAccessoryPromises.clear();
+}
+
+async function renderOffscreenAvatarSnapshot(
   avatar: Partial<Avatar3DOptions>,
-  size = 180,
+  size: number,
+  kind: 'headshot' | 'fullbody',
 ): Promise<string | null> {
   if (typeof document === 'undefined') return null;
 
   const task = async (): Promise<string | null> => {
     const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T | null> =>
-      Promise.race([
-        p,
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), ms)),
-      ]);
+      new Promise<T | null>((resolve) => {
+        const timer = globalThis.setTimeout(() => resolve(null), ms);
+        p.then(
+          (val) => {
+            globalThis.clearTimeout(timer);
+            resolve(val);
+          },
+          () => {
+            globalThis.clearTimeout(timer);
+            resolve(null);
+          },
+        );
+      });
 
     const tmpResolved = resolveAvatar(avatar);
-    const { accessoryIds, shirtId, pantsId, bodyParts } = resolveWearingAssetIds(tmpResolved);
+    const { accessories, shirtId, pantsId, faceId, tshirtId, bodyParts } = resolveWearingAssetIds(tmpResolved);
     const assetLoads: Array<Promise<unknown>> = [
       loadAllRobloxBodyMeshes(),
       loadRobloxFaceTexture(),
     ];
-    for (const aid of accessoryIds) assetLoads.push(loadStarterAccessory(aid));
-    if (shirtId) assetLoads.push(loadClothingTemplate(shirtId));
-    if (pantsId) assetLoads.push(loadClothingTemplate(pantsId));
+    for (const acc of accessories) {
+      if (STARTER_ACCESSORY_SPECS[acc.assetId]) {
+        assetLoads.push(loadStarterAccessory(acc.assetId));
+      } else {
+        assetLoads.push(loadCustomAccessoryAssets(acc.assetId, acc.meshId, acc.textureId));
+      }
+    }
+    if (shirtId) {
+      assetLoads.push(
+        STARTER_CLOTHING_SPECS[shirtId]
+          ? loadClothingTemplate(shirtId)
+          : loadCustomClothingTemplate(shirtId, 'shirt'),
+      );
+    }
+    if (pantsId) {
+      assetLoads.push(
+        STARTER_CLOTHING_SPECS[pantsId]
+          ? loadClothingTemplate(pantsId)
+          : loadCustomClothingTemplate(pantsId, 'pants'),
+      );
+    }
+    if (faceId) assetLoads.push(loadAssetImage(faceId));
+    if (tshirtId) assetLoads.push(loadAssetImage(tshirtId));
     (Object.keys(bodyParts) as RobloxBodyMeshKey[]).forEach((slot) => {
       const bid = bodyParts[slot];
       if (bid) assetLoads.push(loadBodyPartMesh(bid));
@@ -3001,8 +4599,9 @@ export async function renderAvatarHeadshotDataUrl(
     const handle = ensureHeadshotHandle();
     if (!handle) return null;
     if (headshotHost) {
-      headshotHost.style.width = `${size}px`;
-      headshotHost.style.height = `${size}px`;
+      const clampedSize = clamp(Math.round(finiteOr(size, 180)), 48, 512);
+      headshotHost.style.width = `${clampedSize}px`;
+      headshotHost.style.height = `${clampedSize}px`;
     }
     // Always clear previous avatar's accessory meshes/textures before rendering a new avatar.
     const stage = headshotStageByHandle.get(handle);
@@ -3012,6 +4611,7 @@ export async function renderAvatarHeadshotDataUrl(
     }
     handle.update({
       rigType: avatar.rigType || 'R15',
+      pose: avatar.pose,
       headColor: avatar.headColor,
       torsoColor: avatar.torsoColor,
       leftArmColor: avatar.leftArmColor,
@@ -3023,11 +4623,18 @@ export async function renderAvatarHeadshotDataUrl(
       widthScale: avatar.widthScale,
       headScale: avatar.headScale,
       depthScale: avatar.depthScale,
+      proportionScale: avatar.proportionScale,
+      bodyTypeScale: avatar.bodyTypeScale,
       scales: avatar.scales,
+      faceId: avatar.faceId,
+      tshirtId: avatar.tshirtId,
       wearing: avatar.wearing || [],
       autoRotate: false,
       idleAnimation: false,
     });
+    if (kind === 'fullbody') {
+      return handle.captureFullBodyDataUrl(size);
+    }
     return handle.captureHeadshotDataUrl(size);
   };
 
@@ -3037,4 +4644,18 @@ export async function renderAvatarHeadshotDataUrl(
     () => undefined,
   );
   return next;
+}
+
+export function renderAvatarHeadshotDataUrl(
+  avatar: Partial<Avatar3DOptions>,
+  size = 180,
+): Promise<string | null> {
+  return renderOffscreenAvatarSnapshot(avatar, size, 'headshot');
+}
+
+export function renderAvatarFullBodyDataUrl(
+  avatar: Partial<Avatar3DOptions>,
+  size = 352,
+): Promise<string | null> {
+  return renderOffscreenAvatarSnapshot(avatar, size, 'fullbody');
 }

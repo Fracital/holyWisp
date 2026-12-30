@@ -1,9 +1,84 @@
+export type MaterialPatternName = 'Regular' | 'Organic';
+
+export type MaterialAlphaModeName = 'Overlay' | 'Transparency' | 'TintMask' | 'Opaque';
+
+export type SurfaceTypeName =
+  | 'Smooth'
+  | 'Glue'
+  | 'Weld'
+  | 'Studs'
+  | 'Inlet'
+  | 'Universal'
+  | 'Hinge'
+  | 'Motor'
+  | 'SteppingMotor'
+  | 'SmoothNoOutlines';
+
+export const ENUM_MATERIAL_PATTERN: readonly MaterialPatternName[] = ['Regular', 'Organic'] as const;
+
+export const ENUM_MATERIAL_PATTERN_VALUES: Readonly<Record<MaterialPatternName, number>> = {
+  Regular: 0,
+  Organic: 1,
+};
+
+export const ENUM_ALPHA_MODE: readonly MaterialAlphaModeName[] = [
+  'Overlay',
+  'Transparency',
+  'TintMask',
+  'Opaque',
+] as const;
+
+export const ENUM_ALPHA_MODE_VALUES: Readonly<Record<MaterialAlphaModeName, number>> = {
+  Overlay: 0,
+  Transparency: 1,
+  TintMask: 2,
+  Opaque: 3,
+};
+
+export const ENUM_SURFACE_TYPE: readonly SurfaceTypeName[] = [
+  'Smooth',
+  'Glue',
+  'Weld',
+  'Studs',
+  'Inlet',
+  'Universal',
+  'Hinge',
+  'Motor',
+  'SteppingMotor',
+  'SmoothNoOutlines',
+] as const;
+
+export const ENUM_SURFACE_TYPE_VALUES: Readonly<Record<SurfaceTypeName, number>> = {
+  Smooth: 0,
+  Glue: 1,
+  Weld: 2,
+  Studs: 3,
+  Inlet: 4,
+  Universal: 5,
+  Hinge: 6,
+  Motor: 7,
+  SteppingMotor: 8,
+  SmoothNoOutlines: 10,
+};
+
+export const MATERIAL_VARIANT_LIMITS = {
+  studsPerTile: { min: 0.1, max: 20, default: 10, ticks: 200 },
+  emissiveStrength: { min: 0, max: 40, default: 1, ticks: 2000 },
+  density: { min: 0.01, max: 100 },
+  friction: { min: 0, max: 2 },
+  elasticity: { min: 0, max: 1 },
+  frictionWeight: { min: 0, max: 100, default: 1 },
+  elasticityWeight: { min: 0, max: 100, default: 1 },
+} as const;
+
 export interface RobloxMaterialEntry {
   name: string;
   category: string;
   color: [number, number, number];
   roughness: number;
   metalness: number;
+  enumValue?: number;
+  browsable?: boolean;
   density?: number;
   friction?: number;
   elasticity?: number;
@@ -17,15 +92,22 @@ export interface MaterialVariantRecord {
   id: string;
   name: string;
   baseMaterial: string;
-  materialPattern: 'Regular' | 'Organic';
+  materialPattern: MaterialPatternName;
   studsPerTile: number;
   colorMap: string;
   metalnessMap: string;
   normalMap: string;
   roughnessMap: string;
+  emissiveMaskContent?: string;
+  emissiveStrength?: number;
+  emissiveTint?: [number, number, number];
+  alphaMode?: MaterialAlphaModeName;
+  texturePack?: string;
   density: number;
   friction: number;
   elasticity: number;
+  frictionWeight?: number;
+  elasticityWeight?: number;
   isOverride: boolean;
   customColor?: [number, number, number];
 }
@@ -47,45 +129,72 @@ export const MM_TREE_CATEGORIES = [
 export type MmTreeCategory = (typeof MM_TREE_CATEGORIES)[number];
 
 export const ROBLOX_MATERIALS: RobloxMaterialEntry[] = [
-  { name: 'Plastic', category: 'Plastic', color: [0.64, 0.64, 0.65], roughness: 0.52, metalness: 0.0, density: 0.7, friction: 0.3, elasticity: 0.5 },
-  { name: 'SmoothPlastic', category: 'Plastic', color: [0.76, 0.76, 0.78], roughness: 0.18, metalness: 0.0, density: 0.7, friction: 0.2, elasticity: 0.5 },
-  { name: 'Neon', category: 'Plastic', color: [0.22, 0.88, 1.0], roughness: 0.12, metalness: 0.0, density: 0.7, friction: 0.3, elasticity: 0.5, emissive: 0.85 },
-  { name: 'Wood', category: 'Wood', color: [0.49, 0.34, 0.21], roughness: 0.76, metalness: 0.0, density: 0.35, friction: 0.48, elasticity: 0.2 },
-  { name: 'WoodPlanks', category: 'Wood', color: [0.56, 0.4, 0.24], roughness: 0.72, metalness: 0.0, density: 0.35, friction: 0.48, elasticity: 0.2 },
-  { name: 'Marble', category: 'Rock', color: [0.87, 0.86, 0.84], roughness: 0.22, metalness: 0.0, density: 2.55, friction: 0.22, elasticity: 0.2 },
-  { name: 'Slate', category: 'Rock', color: [0.35, 0.37, 0.4], roughness: 0.82, metalness: 0.0, density: 2.7, friction: 0.4, elasticity: 0.15 },
-  { name: 'Concrete', category: 'Concrete', color: [0.58, 0.59, 0.58], roughness: 0.88, metalness: 0.0, density: 2.38, friction: 0.7, elasticity: 0.2 },
-  { name: 'Granite', category: 'Rock', color: [0.48, 0.44, 0.42], roughness: 0.64, metalness: 0.0, density: 2.75, friction: 0.4, elasticity: 0.2 },
-  { name: 'Brick', category: 'Brick', color: [0.61, 0.3, 0.24], roughness: 0.85, metalness: 0.0, density: 2.4, friction: 0.8, elasticity: 0.15 },
-  { name: 'Pebble', category: 'Rock', color: [0.52, 0.5, 0.47], roughness: 0.8, metalness: 0.0, density: 2.4, friction: 0.4, elasticity: 0.15 },
-  { name: 'Cobblestone', category: 'Rock', color: [0.47, 0.46, 0.43], roughness: 0.86, metalness: 0.0, density: 2.5, friction: 0.45, elasticity: 0.2 },
-  { name: 'CorrodedMetal', category: 'Metal', color: [0.48, 0.34, 0.26], roughness: 0.78, metalness: 0.62, density: 7.8, friction: 0.4, elasticity: 0.25 },
-  { name: 'DiamondPlate', category: 'Metal', color: [0.55, 0.58, 0.62], roughness: 0.36, metalness: 0.88, density: 7.8, friction: 0.35, elasticity: 0.25 },
-  { name: 'Foil', category: 'Metal', color: [0.82, 0.84, 0.87], roughness: 0.16, metalness: 0.96, density: 2.7, friction: 0.3, elasticity: 0.25 },
-  { name: 'Metal', category: 'Metal', color: [0.63, 0.65, 0.68], roughness: 0.28, metalness: 0.92, density: 7.8, friction: 0.4, elasticity: 0.25 },
-  { name: 'Grass', category: 'Organic', color: [0.29, 0.55, 0.24], roughness: 0.88, metalness: 0.0, density: 0.9, friction: 0.8, elasticity: 0.1 },
-  { name: 'LeafyGrass', category: 'Organic', color: [0.24, 0.49, 0.2], roughness: 0.9, metalness: 0.0, density: 0.85, friction: 0.82, elasticity: 0.1 },
-  { name: 'Sand', category: 'Ground', color: [0.85, 0.78, 0.58], roughness: 0.91, metalness: 0.0, density: 1.5, friction: 0.8, elasticity: 0.05 },
-  { name: 'Fabric', category: 'Fabric', color: [0.58, 0.42, 0.55], roughness: 0.93, metalness: 0.0, density: 0.7, friction: 0.85, elasticity: 0.15 },
-  { name: 'Snow', category: 'Ice', color: [0.94, 0.96, 0.99], roughness: 0.84, metalness: 0.0, density: 0.35, friction: 0.25, elasticity: 0.05 },
-  { name: 'Mud', category: 'Ground', color: [0.33, 0.24, 0.16], roughness: 0.68, metalness: 0.0, density: 1.6, friction: 0.65, elasticity: 0.05 },
-  { name: 'Ground', category: 'Ground', color: [0.42, 0.33, 0.22], roughness: 0.92, metalness: 0.0, density: 1.5, friction: 0.75, elasticity: 0.1 },
-  { name: 'Asphalt', category: 'Ground', color: [0.22, 0.23, 0.25], roughness: 0.91, metalness: 0.0, density: 2.3, friction: 0.85, elasticity: 0.15 },
-  { name: 'Salt', category: 'Ground', color: [0.91, 0.9, 0.88], roughness: 0.86, metalness: 0.0, density: 2.1, friction: 0.6, elasticity: 0.1 },
-  { name: 'Ice', category: 'Ice', color: [0.67, 0.86, 0.95], roughness: 0.12, metalness: 0.0, density: 0.92, friction: 0.02, elasticity: 0.15, transparent: 0.2 },
-  { name: 'Glacier', category: 'Ice', color: [0.56, 0.78, 0.9], roughness: 0.24, metalness: 0.0, density: 0.92, friction: 0.05, elasticity: 0.15 },
-  { name: 'Glass', category: 'Glass', color: [0.78, 0.89, 0.94], roughness: 0.05, metalness: 0.0, density: 2.4, friction: 0.2, elasticity: 0.2, transparent: 0.48 },
-  { name: 'ForceField', category: 'Glass', color: [0.38, 0.72, 1.0], roughness: 0.08, metalness: 0.0, density: 0.7, friction: 0.3, elasticity: 0.5, emissive: 0.45, transparent: 0.5 },
-  { name: 'CrackedLava', category: 'Rock', color: [0.95, 0.34, 0.12], roughness: 0.6, metalness: 0.0, density: 2.6, friction: 0.6, elasticity: 0.15, emissive: 0.55 },
-  { name: 'Basalt', category: 'Rock', color: [0.23, 0.24, 0.26], roughness: 0.88, metalness: 0.0, density: 2.9, friction: 0.55, elasticity: 0.15 },
-  { name: 'Limestone', category: 'Rock', color: [0.79, 0.75, 0.66], roughness: 0.83, metalness: 0.0, density: 2.5, friction: 0.55, elasticity: 0.15 },
-  { name: 'Pavement', category: 'Concrete', color: [0.53, 0.53, 0.51], roughness: 0.84, metalness: 0.0, density: 2.35, friction: 0.65, elasticity: 0.2 },
-  { name: 'Sandstone', category: 'Rock', color: [0.76, 0.57, 0.39], roughness: 0.87, metalness: 0.0, density: 2.3, friction: 0.6, elasticity: 0.15 },
-  { name: 'Rock', category: 'Rock', color: [0.43, 0.42, 0.4], roughness: 0.9, metalness: 0.0, density: 2.6, friction: 0.65, elasticity: 0.15 },
+  { name: 'Plastic', category: 'Plastic', enumValue: 256, color: [0.64, 0.64, 0.65], roughness: 0.52, metalness: 0.0, density: 0.7, friction: 0.3, elasticity: 0.5 },
+  { name: 'SmoothPlastic', category: 'Plastic', enumValue: 272, color: [0.76, 0.76, 0.78], roughness: 0.18, metalness: 0.0, density: 0.7, friction: 0.2, elasticity: 0.5 },
+  { name: 'Neon', category: 'Plastic', enumValue: 288, color: [0.22, 0.88, 1.0], roughness: 0.12, metalness: 0.0, density: 0.7, friction: 0.3, elasticity: 0.5, emissive: 0.85 },
+  { name: 'Wood', category: 'Wood', enumValue: 512, color: [0.49, 0.34, 0.21], roughness: 0.76, metalness: 0.0, density: 0.35, friction: 0.48, elasticity: 0.2 },
+  { name: 'WoodPlanks', category: 'Wood', enumValue: 528, color: [0.56, 0.4, 0.24], roughness: 0.72, metalness: 0.0, density: 0.35, friction: 0.48, elasticity: 0.2 },
+  { name: 'Marble', category: 'Rock', enumValue: 784, color: [0.87, 0.86, 0.84], roughness: 0.22, metalness: 0.0, density: 2.55, friction: 0.22, elasticity: 0.2 },
+  { name: 'Slate', category: 'Rock', enumValue: 800, color: [0.35, 0.37, 0.4], roughness: 0.82, metalness: 0.0, density: 2.7, friction: 0.4, elasticity: 0.15 },
+  { name: 'Concrete', category: 'Concrete', enumValue: 816, color: [0.58, 0.59, 0.58], roughness: 0.88, metalness: 0.0, density: 2.38, friction: 0.7, elasticity: 0.2 },
+  { name: 'Granite', category: 'Rock', enumValue: 832, color: [0.48, 0.44, 0.42], roughness: 0.64, metalness: 0.0, density: 2.75, friction: 0.4, elasticity: 0.2 },
+  { name: 'Brick', category: 'Brick', enumValue: 848, color: [0.61, 0.3, 0.24], roughness: 0.85, metalness: 0.0, density: 2.4, friction: 0.8, elasticity: 0.15 },
+  { name: 'Pebble', category: 'Rock', enumValue: 864, color: [0.52, 0.5, 0.47], roughness: 0.8, metalness: 0.0, density: 2.4, friction: 0.4, elasticity: 0.15 },
+  { name: 'Cobblestone', category: 'Rock', enumValue: 880, color: [0.47, 0.46, 0.43], roughness: 0.86, metalness: 0.0, density: 2.5, friction: 0.45, elasticity: 0.2 },
+  { name: 'CorrodedMetal', category: 'Metal', enumValue: 1040, color: [0.48, 0.34, 0.26], roughness: 0.78, metalness: 0.62, density: 7.8, friction: 0.4, elasticity: 0.25 },
+  { name: 'DiamondPlate', category: 'Metal', enumValue: 1056, color: [0.55, 0.58, 0.62], roughness: 0.36, metalness: 0.88, density: 7.8, friction: 0.35, elasticity: 0.25 },
+  { name: 'Foil', category: 'Metal', enumValue: 1072, color: [0.82, 0.84, 0.87], roughness: 0.16, metalness: 0.96, density: 2.7, friction: 0.3, elasticity: 0.25 },
+  { name: 'Metal', category: 'Metal', enumValue: 1088, color: [0.63, 0.65, 0.68], roughness: 0.28, metalness: 0.92, density: 7.8, friction: 0.4, elasticity: 0.25 },
+  { name: 'Grass', category: 'Organic', enumValue: 1280, color: [0.29, 0.55, 0.24], roughness: 0.88, metalness: 0.0, density: 0.9, friction: 0.8, elasticity: 0.1 },
+  { name: 'LeafyGrass', category: 'Organic', enumValue: 1284, color: [0.24, 0.49, 0.2], roughness: 0.9, metalness: 0.0, density: 0.85, friction: 0.82, elasticity: 0.1 },
+  { name: 'Sand', category: 'Ground', enumValue: 1296, color: [0.85, 0.78, 0.58], roughness: 0.91, metalness: 0.0, density: 1.5, friction: 0.8, elasticity: 0.05 },
+  { name: 'Fabric', category: 'Fabric', enumValue: 1312, color: [0.58, 0.42, 0.55], roughness: 0.93, metalness: 0.0, density: 0.7, friction: 0.85, elasticity: 0.15 },
+  { name: 'Snow', category: 'Ice', enumValue: 1328, color: [0.94, 0.96, 0.99], roughness: 0.84, metalness: 0.0, density: 0.35, friction: 0.25, elasticity: 0.05 },
+  { name: 'Mud', category: 'Ground', enumValue: 1344, color: [0.33, 0.24, 0.16], roughness: 0.68, metalness: 0.0, density: 1.6, friction: 0.65, elasticity: 0.05 },
+  { name: 'Ground', category: 'Ground', enumValue: 1360, color: [0.42, 0.33, 0.22], roughness: 0.92, metalness: 0.0, density: 1.5, friction: 0.75, elasticity: 0.1 },
+  { name: 'Asphalt', category: 'Ground', enumValue: 1376, color: [0.22, 0.23, 0.25], roughness: 0.91, metalness: 0.0, density: 2.3, friction: 0.85, elasticity: 0.15 },
+  { name: 'Salt', category: 'Ground', enumValue: 1392, color: [0.91, 0.9, 0.88], roughness: 0.86, metalness: 0.0, density: 2.1, friction: 0.6, elasticity: 0.1 },
+  { name: 'Ice', category: 'Ice', enumValue: 1536, color: [0.67, 0.86, 0.95], roughness: 0.12, metalness: 0.0, density: 0.92, friction: 0.02, elasticity: 0.15, transparent: 0.2 },
+  { name: 'Glacier', category: 'Ice', enumValue: 1552, color: [0.56, 0.78, 0.9], roughness: 0.24, metalness: 0.0, density: 0.92, friction: 0.05, elasticity: 0.15 },
+  { name: 'Glass', category: 'Glass', enumValue: 1568, color: [0.78, 0.89, 0.94], roughness: 0.05, metalness: 0.0, density: 2.4, friction: 0.2, elasticity: 0.2, transparent: 0.48 },
+  { name: 'ForceField', category: 'Glass', enumValue: 1584, color: [0.38, 0.72, 1.0], roughness: 0.08, metalness: 0.0, density: 0.7, friction: 0.3, elasticity: 0.5, emissive: 0.45, transparent: 0.5 },
+  { name: 'CrackedLava', category: 'Rock', enumValue: 804, color: [0.95, 0.34, 0.12], roughness: 0.6, metalness: 0.0, density: 2.6, friction: 0.6, elasticity: 0.15, emissive: 0.55 },
+  { name: 'Basalt', category: 'Rock', enumValue: 788, color: [0.23, 0.24, 0.26], roughness: 0.88, metalness: 0.0, density: 2.9, friction: 0.55, elasticity: 0.15 },
+  { name: 'Limestone', category: 'Rock', enumValue: 820, color: [0.79, 0.75, 0.66], roughness: 0.83, metalness: 0.0, density: 2.5, friction: 0.55, elasticity: 0.15 },
+  { name: 'Pavement', category: 'Concrete', enumValue: 836, color: [0.53, 0.53, 0.51], roughness: 0.84, metalness: 0.0, density: 2.35, friction: 0.65, elasticity: 0.2 },
+  { name: 'Sandstone', category: 'Rock', enumValue: 912, color: [0.76, 0.57, 0.39], roughness: 0.87, metalness: 0.0, density: 2.3, friction: 0.6, elasticity: 0.15 },
+  { name: 'Rock', category: 'Rock', enumValue: 896, color: [0.43, 0.42, 0.4], roughness: 0.9, metalness: 0.0, density: 2.6, friction: 0.65, elasticity: 0.15 },
+  { name: 'Cardboard', category: 'Wood', enumValue: 2304, color: [0.68, 0.54, 0.38], roughness: 0.89, metalness: 0.0, density: 0.4, friction: 0.5, elasticity: 0.15 },
+  { name: 'Carpet', category: 'Fabric', enumValue: 2305, color: [0.56, 0.48, 0.44], roughness: 0.95, metalness: 0.0, density: 0.55, friction: 0.85, elasticity: 0.1 },
+  { name: 'CeramicTiles', category: 'Brick', enumValue: 2306, color: [0.85, 0.84, 0.81], roughness: 0.24, metalness: 0.0, density: 2.4, friction: 0.35, elasticity: 0.2 },
+  { name: 'ClayRoofTiles', category: 'Brick', enumValue: 2307, color: [0.72, 0.36, 0.24], roughness: 0.78, metalness: 0.0, density: 2.2, friction: 0.65, elasticity: 0.18 },
+  { name: 'RoofShingles', category: 'Wood', enumValue: 2308, color: [0.34, 0.33, 0.34], roughness: 0.84, metalness: 0.0, density: 1.3, friction: 0.7, elasticity: 0.15 },
+  { name: 'Leather', category: 'Fabric', enumValue: 2309, color: [0.44, 0.27, 0.18], roughness: 0.54, metalness: 0.0, density: 0.86, friction: 0.6, elasticity: 0.25 },
+  { name: 'Plaster', category: 'Concrete', enumValue: 2310, color: [0.88, 0.86, 0.82], roughness: 0.82, metalness: 0.0, density: 1.8, friction: 0.6, elasticity: 0.15 },
+  { name: 'Rubber', category: 'Plastic', enumValue: 2311, color: [0.19, 0.2, 0.22], roughness: 0.66, metalness: 0.0, density: 1.1, friction: 0.95, elasticity: 0.75 },
+];
+
+export const NON_BROWSABLE_MATERIALS: readonly RobloxMaterialEntry[] = [
+  { name: 'Air', category: 'Ground', enumValue: 1792, browsable: false, color: [0.85, 0.92, 0.98], roughness: 0.0, metalness: 0.0, density: 0.01, friction: 0.0, elasticity: 0.0, transparent: 1.0 },
+  { name: 'Water', category: 'Ground', enumValue: 2048, browsable: false, color: [0.16, 0.52, 0.74], roughness: 0.06, metalness: 0.0, density: 1.0, friction: 0.02, elasticity: 0.0, transparent: 0.55 },
+] as const;
+
+export const ALL_ENUM_MATERIALS: readonly RobloxMaterialEntry[] = [
+  ...ROBLOX_MATERIALS,
+  ...NON_BROWSABLE_MATERIALS,
 ];
 
 export interface GeneratedMaterialTexture {
   dataUrl: string;
+  avgColor: [number, number, number];
+  baseMaterial: string;
+}
+
+export interface GeneratedMaterialPbrMaps {
+  colorMapDataUrl: string;
+  normalMapDataUrl: string;
+  roughnessMapDataUrl: string;
+  metalnessMapDataUrl: string;
   avgColor: [number, number, number];
   baseMaterial: string;
 }
@@ -97,6 +206,17 @@ export interface MaterialPreviewOptions {
   pitch?: number;
   overrideColor?: [number, number, number];
   tileScale?: number;
+  studsPerTile?: number;
+  materialPattern?: MaterialPatternName;
+  colorMapUrl?: string;
+  metalnessMapUrl?: string;
+  normalMapUrl?: string;
+  roughnessMapUrl?: string;
+  emissiveMaskUrl?: string;
+  emissiveStrength?: number;
+  emissiveTint?: [number, number, number];
+  alphaMode?: MaterialAlphaModeName;
+  ownerDocument?: Document | null;
 }
 
 function hashString(s: string): number {
@@ -163,24 +283,33 @@ function lerp(a: number, b: number, t: number): number {
 }
 
 function resolveBaseMaterial(lower: string): { kind: string; baseMaterial: string } {
+  if (lower.includes('cardboard') || lower.includes('kraft') || lower.includes('corrugat')) return { kind: 'cardboard', baseMaterial: 'Cardboard' };
+  if (lower.includes('carpet') || lower.includes('rug')) return { kind: 'carpet', baseMaterial: 'Carpet' };
+  if (lower.includes('ceramic') || lower.includes('porcelain') || lower.includes('terrazzo')) return { kind: 'ceramictiles', baseMaterial: 'CeramicTiles' };
+  if (lower.includes('clay') || lower.includes('terracotta')) return { kind: 'clayrooftiles', baseMaterial: 'ClayRoofTiles' };
+  if (lower.includes('shingle') || lower.includes('roof')) return { kind: 'roofshingles', baseMaterial: 'RoofShingles' };
+  if (lower.includes('tile')) return { kind: 'ceramictiles', baseMaterial: 'CeramicTiles' };
+  if (lower.includes('leather') || lower.includes('hide') || lower.includes('suede')) return { kind: 'leather', baseMaterial: 'Leather' };
+  if (lower.includes('plaster') || lower.includes('stucco') || lower.includes('drywall')) return { kind: 'plaster', baseMaterial: 'Plaster' };
+  if (lower.includes('rubber') || lower.includes('elastomer') || lower.includes('tire')) return { kind: 'rubber', baseMaterial: 'Rubber' };
   if (lower.includes('brick')) return { kind: 'brick', baseMaterial: 'Brick' };
-  if (lower.includes('plank')) return { kind: 'plank', baseMaterial: 'WoodPlanks' };
-  if (lower.includes('wood')) return { kind: 'wood', baseMaterial: 'Wood' };
+  if (lower.includes('plank') || lower.includes('boardwalk') || lower.includes('decking')) return { kind: 'plank', baseMaterial: 'WoodPlanks' };
+  if (lower.includes('wood') || lower.includes('oak') || lower.includes('pine') || lower.includes('timber') || lower.includes('bark') || lower.includes('birch') || lower.includes('mahogany')) return { kind: 'wood', baseMaterial: 'Wood' };
   if (lower.includes('granite')) return { kind: 'granite', baseMaterial: 'Granite' };
   if (lower.includes('marble')) return { kind: 'marble', baseMaterial: 'Marble' };
   if (lower.includes('diamond')) return { kind: 'diamond', baseMaterial: 'DiamondPlate' };
-  if (lower.includes('corrod') || lower.includes('rust')) return { kind: 'corroded', baseMaterial: 'CorrodedMetal' };
+  if (lower.includes('corrod') || lower.includes('rust') || lower.includes('patina')) return { kind: 'corroded', baseMaterial: 'CorrodedMetal' };
   if (lower.includes('foil')) return { kind: 'foil', baseMaterial: 'Foil' };
-  if (lower.includes('metal')) return { kind: 'metal', baseMaterial: 'Metal' };
-  if (lower.includes('leaf')) return { kind: 'leaf', baseMaterial: 'LeafyGrass' };
-  if (lower.includes('grass')) return { kind: 'grass', baseMaterial: 'Grass' };
+  if (lower.includes('metal') || lower.includes('steel') || lower.includes('iron') || lower.includes('copper') || lower.includes('gold') || lower.includes('silver') || lower.includes('chrome') || lower.includes('bronze') || lower.includes('aluminum')) return { kind: 'metal', baseMaterial: 'Metal' };
+  if (lower.includes('leaf') || lower.includes('moss')) return { kind: 'leaf', baseMaterial: 'LeafyGrass' };
+  if (lower.includes('grass') || lower.includes('turf') || lower.includes('lawn')) return { kind: 'grass', baseMaterial: 'Grass' };
   if (lower.includes('sandstone')) return { kind: 'sandstone', baseMaterial: 'Sandstone' };
   if (lower.includes('sand')) return { kind: 'sand', baseMaterial: 'Sand' };
   if (lower.includes('lava') || lower.includes('magma')) return { kind: 'lava', baseMaterial: 'CrackedLava' };
   if (lower.includes('glacier')) return { kind: 'glacier', baseMaterial: 'Glacier' };
   if (lower.includes('ice')) return { kind: 'ice', baseMaterial: 'Ice' };
   if (lower.includes('snow')) return { kind: 'snow', baseMaterial: 'Snow' };
-  if (lower.includes('fabric') || lower.includes('carpet') || lower.includes('cloth')) return { kind: 'fabric', baseMaterial: 'Fabric' };
+  if (lower.includes('fabric') || lower.includes('cloth')) return { kind: 'fabric', baseMaterial: 'Fabric' };
   if (lower.includes('asphalt')) return { kind: 'asphalt', baseMaterial: 'Asphalt' };
   if (lower.includes('pavement')) return { kind: 'pavement', baseMaterial: 'Pavement' };
   if (lower.includes('concrete')) return { kind: 'concrete', baseMaterial: 'Concrete' };
@@ -259,6 +388,14 @@ export const MATERIAL_TEXTURE_MAP: Record<string, string> = {
   Pavement: '/studio-textures/materials/concrete.png',
   Sandstone: '/studio-textures/materials/sand.png',
   Rock: '/studio-textures/materials/granite.png',
+  Cardboard: '/studio-textures/materials/wood.png',
+  Carpet: '/studio-textures/materials/fabric.png',
+  CeramicTiles: '/studio-textures/materials/marble.png',
+  ClayRoofTiles: '/studio-textures/materials/brick.png',
+  RoofShingles: '/studio-textures/materials/slate.png',
+  Leather: '/studio-textures/materials/fabric.png',
+  Plaster: '/studio-textures/materials/concrete.png',
+  Rubber: '',
 };
 
 // Materials whose PNG is an exact 1:1 Studio texture (used untinted unless overrideColor is set).
@@ -303,8 +440,19 @@ interface RealTextureTile {
 
 const REAL_TEXTURE_CACHE = new Map<string, RealTextureTile>();
 const PENDING_TEXTURE_LOADS = new Map<string, Promise<RealTextureTile | null>>();
+const FAILED_TEXTURE_URLS = new Set<string>();
 const SPHERE_URL_CACHE = new Map<string, string>();
 const TEXTURE_LISTENERS = new Set<(url: string) => void>();
+
+const FLAT_PBR_MATERIALS = new Set<string>([
+  'Plastic',
+  'SmoothPlastic',
+  'Neon',
+  'Glass',
+  'ForceField',
+  'Air',
+  'Water',
+]);
 
 export function onMaterialTextureLoaded(listener: (url: string) => void): () => void {
   TEXTURE_LISTENERS.add(listener);
@@ -313,9 +461,11 @@ export function onMaterialTextureLoaded(listener: (url: string) => void): () => 
   };
 }
 
-function buildTileFromImage(img: HTMLImageElement): RealTextureTile | null {
+function buildTileFromImage(img: HTMLImageElement, ownerDoc?: Document | null): RealTextureTile | null {
+  const doc = ownerDoc || img.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  if (!doc) return null;
   const size = 128;
-  const off = document.createElement('canvas');
+  const off = doc.createElement('canvas');
   off.width = size;
   off.height = size;
   const ctx = off.getContext('2d');
@@ -353,8 +503,71 @@ function buildTileFromImage(img: HTMLImageElement): RealTextureTile | null {
   };
 }
 
-function loadRealTextureTile(url: string): Promise<RealTextureTile | null> {
-  if (!url || typeof document === 'undefined' || typeof Image === 'undefined') {
+const PROCEDURAL_TILE_CACHE = new Map<string, RealTextureTile>();
+
+function buildProceduralTile(entry: RobloxMaterialEntry, size = 64): RealTextureTile {
+  const key = `${entry.name}|${size}`;
+  const cached = PROCEDURAL_TILE_CACHE.get(key);
+  if (cached) return cached;
+  const count = size * size;
+  const rgba = new Uint8ClampedArray(count * 4);
+  const height = new Float32Array(count);
+  const seed = hashString(entry.name.toLowerCase());
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const [r, g, b, h] = sampleMaterialPixel(entry.name, u, v, seed, entry.color);
+      const i = y * size + x;
+      const p = i * 4;
+      rgba[p] = r;
+      rgba[p + 1] = g;
+      rgba[p + 2] = b;
+      rgba[p + 3] = 255;
+      height[i] = h;
+      sumR += r;
+      sumG += g;
+      sumB += b;
+    }
+  }
+  const tile: RealTextureTile = {
+    size,
+    rgba,
+    height,
+    avgR: Math.max(0.08, sumR / (count * 255)),
+    avgG: Math.max(0.08, sumG / (count * 255)),
+    avgB: Math.max(0.08, sumB / (count * 255)),
+  };
+  if (PROCEDURAL_TILE_CACHE.size < 64) {
+    PROCEDURAL_TILE_CACHE.set(key, tile);
+  }
+  return tile;
+}
+
+function isLoadableBrowserImageUrl(url: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!trimmed || /[\x00-\x1f\x7f\s]/.test(trimmed)) return false;
+  if (trimmed.startsWith('//')) return false;
+  return (
+    trimmed.startsWith('/') ||
+    /^https?:\/\//i.test(trimmed) ||
+    /^data:image\/(?:png|jpe?g|webp|gif|bmp|avif);base64,/i.test(trimmed) ||
+    /^blob:/i.test(trimmed)
+  );
+}
+
+function loadRealTextureTile(url: string, ownerDoc?: Document | null): Promise<RealTextureTile | null> {
+  if (!url || !isLoadableBrowserImageUrl(url) || FAILED_TEXTURE_URLS.has(url)) {
+    return Promise.resolve(null);
+  }
+  const doc = ownerDoc || (typeof document !== 'undefined' ? document : null);
+  const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
+  const ImageCtor = (win && typeof win.Image === 'function' ? win.Image : typeof Image !== 'undefined' ? Image : null);
+  if (!doc || !ImageCtor) {
     return Promise.resolve(null);
   }
   const cached = REAL_TEXTURE_CACHE.get(url);
@@ -363,11 +576,11 @@ function loadRealTextureTile(url: string): Promise<RealTextureTile | null> {
   if (pending) return pending;
 
   const p = new Promise<RealTextureTile | null>((resolve) => {
-    const img = new Image();
+    const img = new ImageCtor();
     img.crossOrigin = 'anonymous';
     img.decoding = 'async';
     img.onload = () => {
-      const tile = buildTileFromImage(img);
+      const tile = buildTileFromImage(img, doc);
       PENDING_TEXTURE_LOADS.delete(url);
       if (tile) {
         REAL_TEXTURE_CACHE.set(url, tile);
@@ -379,11 +592,14 @@ function loadRealTextureTile(url: string): Promise<RealTextureTile | null> {
             // ignore listener errors
           }
         }
+      } else {
+        FAILED_TEXTURE_URLS.add(url);
       }
       resolve(tile);
     };
     img.onerror = () => {
       PENDING_TEXTURE_LOADS.delete(url);
+      FAILED_TEXTURE_URLS.add(url);
       resolve(null);
     };
     img.src = url;
@@ -392,8 +608,16 @@ function loadRealTextureTile(url: string): Promise<RealTextureTile | null> {
   return p;
 }
 
-export async function preloadMaterialTextures(): Promise<void> {
-  await Promise.all(REAL_MATERIAL_TEXTURE_URLS.map((u) => loadRealTextureTile(u)));
+export async function preloadMaterialTextures(ownerDoc?: Document | null): Promise<void> {
+  await Promise.all(REAL_MATERIAL_TEXTURE_URLS.map((u) => loadRealTextureTile(u, ownerDoc)));
+}
+
+export function clearMaterialTextureCache(): void {
+  REAL_TEXTURE_CACHE.clear();
+  PENDING_TEXTURE_LOADS.clear();
+  FAILED_TEXTURE_URLS.clear();
+  PROCEDURAL_TILE_CACHE.clear();
+  SPHERE_URL_CACHE.clear();
 }
 
 function buildUniformTile(color: [number, number, number]): RealTextureTile {
@@ -843,6 +1067,141 @@ function sampleMaterialPixel(
       h = 0.25 + n * 0.65;
       break;
     }
+    case 'cardboard': {
+      const flute = Math.sin(u * 24 * Math.PI * 2) * 0.5 + 0.5;
+      const fiber = fbmPeriodic(u, v, 12, 3, seed);
+      const speck = valueNoisePeriodic(u * 64, v * 64, 64, seed + 29);
+      const t = flute * 0.28 + fiber * 0.54 + speck * 0.18;
+      r = lerp(144, 198, t);
+      g = lerp(112, 162, t);
+      b = lerp(74, 114, t);
+      h = 0.35 + flute * 0.25 + fiber * 0.25;
+      break;
+    }
+    case 'carpet': {
+      const tuftX = Math.sin(u * 40 * Math.PI * 2) * 0.5 + 0.5;
+      const tuftY = Math.sin(v * 40 * Math.PI * 2) * 0.5 + 0.5;
+      const pile = valueNoisePeriodic(u * 64, v * 64, 64, seed + 11);
+      const heather = fbmPeriodic(u, v, 8, 3, seed);
+      const t = tuftX * tuftY * 0.35 + pile * 0.4 + heather * 0.25;
+      r = lerp(112, 166, t);
+      g = lerp(96, 146, t);
+      b = lerp(88, 134, t);
+      h = 0.22 + pile * 0.55 + tuftX * tuftY * 0.2;
+      break;
+    }
+    case 'ceramictiles': {
+      const cols = 4;
+      const rows = 4;
+      const tx = (u * cols) % 1;
+      const ty = (v * rows) % 1;
+      const grout = tx < 0.055 || ty < 0.055;
+      const cid = hash2Periodic(Math.floor(u * cols), Math.floor(v * rows), cols, seed);
+      const glaze = fbmPeriodic(u, v, 8, 2, seed + 13);
+      if (grout) {
+        const gm = 148 + glaze * 18;
+        r = gm;
+        g = gm - 2;
+        b = gm - 5;
+        h = 0.14;
+      } else {
+        const shade = 0.92 + cid * 0.14;
+        const base = (206 + glaze * 24) * shade;
+        r = base;
+        g = base - 2;
+        b = base - 6;
+        h = 0.78 + glaze * 0.08;
+      }
+      break;
+    }
+    case 'clayrooftiles': {
+      const cols = 6;
+      const rows = 4;
+      const row = Math.floor(v * rows);
+      const rx = (u * cols) % 1;
+      const ry = (v * rows) % 1;
+      const arch = Math.sin(rx * Math.PI);
+      const overlap = ry < 0.09;
+      const tid = hash2Periodic(Math.floor(u * cols), row, 12, seed);
+      const n = fbmPeriodic(u, v, 10, 3, seed + 7);
+      const tint = (0.82 + tid * 0.32) * (overlap ? 0.58 : 0.72 + arch * 0.38);
+      r = (176 + n * 42) * tint;
+      g = (84 + n * 28) * tint;
+      b = (52 + n * 18) * tint;
+      h = overlap ? 0.15 : 0.32 + arch * 0.62;
+      break;
+    }
+    case 'roofshingles': {
+      const rows = 6;
+      const cols = 4;
+      const row = Math.floor(v * rows);
+      const off = (row & 1) * 0.5;
+      const sx = (u * cols + off) % 1;
+      const sy = (v * rows) % 1;
+      const slit = sx < 0.04 && sy > 0.35;
+      const lip = sy < 0.09;
+      const sid = hash2Periodic(Math.floor(u * cols + off), row, 16, seed);
+      const grit = valueNoisePeriodic(u * 64, v * 64, 64, seed + 37);
+      const shade = (lip || slit ? 0.52 : 0.8 + sid * 0.3) * (0.88 + grit * 0.24);
+      const base = 88 * shade;
+      r = base + 2;
+      g = base;
+      b = base + 3;
+      h = lip || slit ? 0.16 : 0.55 + grit * 0.28;
+      break;
+    }
+    case 'leather': {
+      const gx = u * 10;
+      const gy = v * 10;
+      const ix = Math.floor(gx);
+      const iy = Math.floor(gy);
+      let d1 = 9;
+      let d2 = 9;
+      for (let oy = -1; oy <= 1; oy++) {
+        for (let ox = -1; ox <= 1; ox++) {
+          const cx = ix + ox;
+          const cy = iy + oy;
+          const dx = cx + 0.18 + hash2Periodic(cx, cy, 10, seed + 3) * 0.64 - gx;
+          const dy = cy + 0.18 + hash2Periodic(cx, cy, 10, seed + 19) * 0.64 - gy;
+          const d = Math.hypot(dx, dy);
+          if (d < d1) {
+            d2 = d1;
+            d1 = d;
+          } else if (d < d2) {
+            d2 = d;
+          }
+        }
+      }
+      const crease = clamp01((d2 - d1) * 5.5);
+      const macro = fbmPeriodic(u, v, 6, 3, seed);
+      const t = crease * 0.45 + macro * 0.55;
+      r = lerp(82, 138, t);
+      g = lerp(48, 86, t);
+      b = lerp(30, 56, t);
+      h = 0.28 + crease * 0.58 + macro * 0.14;
+      break;
+    }
+    case 'plaster': {
+      const trowel = fbmPeriodic(u, v, 6, 4, seed);
+      const swirl = Math.sin((u * 4 + trowel * 2.4) * Math.PI * 2) * 0.5 + 0.5;
+      const chalk = valueNoisePeriodic(u * 48, v * 48, 48, seed + 23);
+      const base = 204 + trowel * 26 + swirl * 10 + (chalk - 0.5) * 12;
+      r = base;
+      g = base - 3;
+      b = base - 9;
+      h = 0.42 + trowel * 0.34 + swirl * 0.12;
+      break;
+    }
+    case 'rubber': {
+      const stipple = valueNoisePeriodic(u * 64, v * 64, 64, seed + 5);
+      const micro = fbmPeriodic(u, v, 12, 2, seed + 41);
+      const base = 40 + micro * 16 + stipple * 12;
+      r = base;
+      g = base + 2;
+      b = base + 5;
+      h = 0.44 + stipple * 0.22;
+      break;
+    }
     default: {
       const n = fbmPeriodic(u, v, 8, 3, seed);
       r = lerp(baseColor[0] * 180, Math.min(255, baseColor[0] * 285), n);
@@ -860,37 +1219,75 @@ function resolvePreviewTile(
   entry: RobloxMaterialEntry,
   overrideColor?: [number, number, number],
   onReady?: () => void,
+  customColorMapUrl?: string,
+  ownerDoc?: Document | null,
 ): { tile: RealTextureTile; tint: [number, number, number]; hasRealTexture: boolean } {
-  const texUrl = getMaterialTextureUrl(entry.name);
-  if (!texUrl) {
+  const customUrl = customColorMapUrl && isLoadableBrowserImageUrl(customColorMapUrl) ? customColorMapUrl.trim() : '';
+  if (customUrl) {
+    const customTile = REAL_TEXTURE_CACHE.get(customUrl);
+    if (customTile) {
+      if (!overrideColor) {
+        return { tile: customTile, tint: [1, 1, 1], hasRealTexture: true };
+      }
+      return {
+        tile: customTile,
+        tint: [
+          Math.min(2.2, Math.max(0.12, overrideColor[0] / customTile.avgR)),
+          Math.min(2.2, Math.max(0.12, overrideColor[1] / customTile.avgG)),
+          Math.min(2.2, Math.max(0.12, overrideColor[2] / customTile.avgB)),
+        ],
+        hasRealTexture: true,
+      };
+    }
+    if (!FAILED_TEXTURE_URLS.has(customUrl)) {
+      void loadRealTextureTile(customUrl, ownerDoc).then((loaded) => {
+        if (loaded && onReady) onReady();
+      });
+    }
+  }
+
+  if (FLAT_PBR_MATERIALS.has(entry.name)) {
     return {
       tile: buildUniformTile(overrideColor || entry.color),
       tint: [1, 1, 1],
       hasRealTexture: false,
     };
   }
-  const realTile = REAL_TEXTURE_CACHE.get(texUrl);
-  if (!realTile) {
-    void loadRealTextureTile(texUrl).then((loaded) => {
-      if (loaded && onReady) onReady();
-    });
-    return {
-      tile: buildUniformTile(overrideColor || entry.color),
-      tint: [1, 1, 1],
-      hasRealTexture: false,
-    };
+
+  const texUrl = DIRECT_TEXTURE_MATERIALS.has(entry.name) ? getMaterialTextureUrl(entry.name) : '';
+  if (texUrl) {
+    const realTile = REAL_TEXTURE_CACHE.get(texUrl);
+    if (realTile) {
+      if (!overrideColor) {
+        return { tile: realTile, tint: [1, 1, 1], hasRealTexture: true };
+      }
+      return {
+        tile: realTile,
+        tint: [
+          Math.min(2.2, Math.max(0.12, overrideColor[0] / realTile.avgR)),
+          Math.min(2.2, Math.max(0.12, overrideColor[1] / realTile.avgG)),
+          Math.min(2.2, Math.max(0.12, overrideColor[2] / realTile.avgB)),
+        ],
+        hasRealTexture: true,
+      };
+    }
+    if (!FAILED_TEXTURE_URLS.has(texUrl)) {
+      void loadRealTextureTile(texUrl, ownerDoc).then((loaded) => {
+        if (loaded && onReady) onReady();
+      });
+    }
   }
-  const shouldTint = Boolean(overrideColor) || !DIRECT_TEXTURE_MATERIALS.has(entry.name);
-  if (!shouldTint) {
-    return { tile: realTile, tint: [1, 1, 1], hasRealTexture: true };
+
+  const procTile = buildProceduralTile(entry);
+  if (!overrideColor) {
+    return { tile: procTile, tint: [1, 1, 1], hasRealTexture: true };
   }
-  const target = overrideColor || entry.color;
   return {
-    tile: realTile,
+    tile: procTile,
     tint: [
-      Math.min(2.2, Math.max(0.12, target[0] / realTile.avgR)),
-      Math.min(2.2, Math.max(0.12, target[1] / realTile.avgG)),
-      Math.min(2.2, Math.max(0.12, target[2] / realTile.avgB)),
+      Math.min(2.2, Math.max(0.12, overrideColor[0] / procTile.avgR)),
+      Math.min(2.2, Math.max(0.12, overrideColor[1] / procTile.avgG)),
+      Math.min(2.2, Math.max(0.12, overrideColor[2] / procTile.avgB)),
     ],
     hasRealTexture: true,
   };
@@ -900,10 +1297,10 @@ function sampleTileBilinear(
   tile: RealTextureTile,
   u: number,
   v: number,
-): [number, number, number, number, number, number] {
+): [number, number, number, number, number, number, number] {
   const s = tile.size;
   if (s <= 1) {
-    return [tile.rgba[0] / 255, tile.rgba[1] / 255, tile.rgba[2] / 255, tile.height[0], 0, 0];
+    return [tile.rgba[0] / 255, tile.rgba[1] / 255, tile.rgba[2] / 255, tile.height[0], 0, 0, tile.rgba[3] / 255];
   }
   const uu = (((u % 1) + 1) % 1) * s;
   const vv = (((v % 1) + 1) % 1) * s;
@@ -927,6 +1324,7 @@ function sampleTileBilinear(
   const r = tile.rgba[i00 * 4] * w00 + tile.rgba[i10 * 4] * w10 + tile.rgba[i01 * 4] * w01 + tile.rgba[i11 * 4] * w11;
   const g = tile.rgba[i00 * 4 + 1] * w00 + tile.rgba[i10 * 4 + 1] * w10 + tile.rgba[i01 * 4 + 1] * w01 + tile.rgba[i11 * 4 + 1] * w11;
   const b = tile.rgba[i00 * 4 + 2] * w00 + tile.rgba[i10 * 4 + 2] * w10 + tile.rgba[i01 * 4 + 2] * w01 + tile.rgba[i11 * 4 + 2] * w11;
+  const a = tile.rgba[i00 * 4 + 3] * w00 + tile.rgba[i10 * 4 + 3] * w10 + tile.rgba[i01 * 4 + 3] * w01 + tile.rgba[i11 * 4 + 3] * w11;
 
   const xm = (x0 - 1 + s) % s;
   const ym = (y0 - 1 + s) % s;
@@ -934,12 +1332,40 @@ function sampleTileBilinear(
   const dHy = tile.height[y1 * s + x0] - tile.height[ym * s + x0];
   const h = tile.height[i00] * w00 + tile.height[i10] * w10 + tile.height[i01] * w01 + tile.height[i11] * w11;
 
-  return [r / 255, g / 255, b / 255, h, dHx, dHy];
+  return [r / 255, g / 255, b / 255, h, dHx, dHy, a / 255];
 }
 
 function normalize3(x: number, y: number, z: number): [number, number, number] {
   const len = Math.hypot(x, y, z) || 1;
   return [x / len, y / len, z / len];
+}
+
+interface PbrMapTiles {
+  normalTile: RealTextureTile | null;
+  roughnessTile: RealTextureTile | null;
+  metalnessTile: RealTextureTile | null;
+  emissiveMaskTile: RealTextureTile | null;
+  emissiveStrength?: number;
+  emissiveTint?: [number, number, number];
+  alphaMode?: MaterialAlphaModeName;
+  overrideColor?: [number, number, number];
+}
+
+function resolveOptionalPbrTile(
+  url: string | undefined,
+  onReady?: () => void,
+  ownerDoc?: Document | null,
+): RealTextureTile | null {
+  if (!url || !isLoadableBrowserImageUrl(url)) return null;
+  const trimmed = url.trim();
+  const cached = REAL_TEXTURE_CACHE.get(trimmed);
+  if (cached) return cached;
+  if (!FAILED_TEXTURE_URLS.has(trimmed)) {
+    void loadRealTextureTile(trimmed, ownerDoc).then((loaded) => {
+      if (loaded && onReady) onReady();
+    });
+  }
+  return null;
 }
 
 function shadeSurface(
@@ -953,16 +1379,38 @@ function shadeSurface(
   nz: number,
   bumpStrength: number,
   scale: number,
+  pbrMaps?: PbrMapTiles,
 ): [number, number, number, number] {
-  const [rawR, rawG, rawB, h, dHx, dHy] = sampleTileBilinear(tile, u * scale, v * scale);
-  const ar = clamp01(rawR * tint[0]);
-  const ag = clamp01(rawG * tint[1]);
-  const ab = clamp01(rawB * tint[2]);
+  const su = u * scale;
+  const sv = v * scale;
+  const [rawR, rawG, rawB, h, dHx, dHy, rawA] = sampleTileBilinear(tile, su, sv);
+  let ar = clamp01(rawR * tint[0]);
+  let ag = clamp01(rawG * tint[1]);
+  let ab = clamp01(rawB * tint[2]);
+  if (pbrMaps?.alphaMode === 'TintMask' && pbrMaps.overrideColor) {
+    const mask = clamp01(rawA < 0.99 ? rawA : h);
+    ar = lerp(rawR, rawR * pbrMaps.overrideColor[0], mask);
+    ag = lerp(rawG, rawG * pbrMaps.overrideColor[1], mask);
+    ab = lerp(rawB, rawB * pbrMaps.overrideColor[2], mask);
+  } else if (pbrMaps?.alphaMode === 'Overlay' && pbrMaps.overrideColor && rawA < 0.99) {
+    ar = lerp(pbrMaps.overrideColor[0], rawR, rawA);
+    ag = lerp(pbrMaps.overrideColor[1], rawG, rawA);
+    ab = lerp(pbrMaps.overrideColor[2], rawB, rawA);
+  }
 
-  // Perturb normal slightly from procedural height map
+  // Perturb normal from tangent-space NormalMap (when provided) or height map derivatives
   let pnx = nx - dHx * bumpStrength;
   let pny = ny - dHy * bumpStrength;
   let pnz = nz;
+  if (pbrMaps?.normalTile) {
+    const [nr, ng, nb] = sampleTileBilinear(pbrMaps.normalTile, su, sv);
+    const tx = nr * 2 - 1;
+    const ty = ng * 2 - 1;
+    const tz = Math.max(0.05, nb * 2 - 1);
+    pnx = nx + tx * 0.65;
+    pny = ny + ty * 0.65;
+    pnz = nz * tz;
+  }
   [pnx, pny, pnz] = normalize3(pnx, pny, pnz);
 
   // Key directional light (top-left-front), cool fill light (bottom-right)
@@ -977,8 +1425,12 @@ function shadeSurface(
   const ndh = Math.max(0, pnx * hx + pny * hy + pnz * hz);
   const ndv = Math.max(0, pnz);
 
-  const rough = clamp01(entry.roughness);
-  const metal = clamp01(entry.metalness);
+  const rough = pbrMaps?.roughnessTile
+    ? clamp01(sampleTileBilinear(pbrMaps.roughnessTile, su, sv)[0])
+    : clamp01(entry.roughness);
+  const metal = pbrMaps?.metalnessTile
+    ? clamp01(sampleTileBilinear(pbrMaps.metalnessTile, su, sv)[0])
+    : clamp01(entry.metalness);
   const shininess = Math.pow(2, (1 - rough) * 8.5 + 1.5);
   const specPower = Math.pow(ndh, shininess);
   const specIntensity = (1 - rough * 0.85) * (metal > 0.3 ? 1.35 : 0.72);
@@ -994,9 +1446,25 @@ function shadeSurface(
   const specB = lerp(1, ab, metal);
 
   const emissive = entry.emissive ?? 0;
-  let r = ar * (ambient + diffuse) + specR * specPower * specIntensity + specR * fresnel * 0.42 + ar * emissive;
-  let g = ag * (ambient + diffuse) + specG * specPower * specIntensity + specG * fresnel * 0.45 + ag * emissive;
-  let b = ab * (ambient + diffuse) + specB * specPower * specIntensity + specB * fresnel * 0.52 + ab * emissive;
+  let emR = ar * emissive;
+  let emG = ag * emissive;
+  let emB = ab * emissive;
+  if (pbrMaps?.emissiveMaskTile) {
+    const [mr, mg, mb] = sampleTileBilinear(pbrMaps.emissiveMaskTile, su, sv);
+    const str = clamp01((pbrMaps.emissiveStrength ?? 1) * 0.25);
+    const et = pbrMaps.emissiveTint || [1, 1, 1];
+    emR += mr * et[0] * str;
+    emG += mg * et[1] * str;
+    emB += mb * et[2] * str;
+  } else if (pbrMaps?.emissiveTint && pbrMaps.emissiveStrength && pbrMaps.emissiveStrength > 0) {
+    const str = clamp01(pbrMaps.emissiveStrength * 0.05);
+    emR += ar * pbrMaps.emissiveTint[0] * str;
+    emG += ag * pbrMaps.emissiveTint[1] * str;
+    emB += ab * pbrMaps.emissiveTint[2] * str;
+  }
+  let r = ar * (ambient + diffuse) + specR * specPower * specIntensity + specR * fresnel * 0.42 + emR;
+  let g = ag * (ambient + diffuse) + specG * specPower * specIntensity + specG * fresnel * 0.45 + emG;
+  let b = ab * (ambient + diffuse) + specB * specPower * specIntensity + specB * fresnel * 0.52 + emB;
 
   // Soft environment reflection band on glossy/metallic surfaces
   if (metal > 0.4 || rough < 0.25) {
@@ -1008,11 +1476,23 @@ function shadeSurface(
   }
 
   let alpha = 1;
+  if (pbrMaps?.alphaMode === 'Transparency') {
+    alpha = clamp01(rawA);
+  }
   if (entry.transparent && entry.transparent > 0) {
-    alpha = clamp01(1 - entry.transparent * (1 - fresnel * 1.15 - specPower * 0.9));
+    alpha *= clamp01(1 - entry.transparent * (1 - fresnel * 1.15 - specPower * 0.9));
   }
 
   return [clampByte(r * 255), clampByte(g * 255), clampByte(b * 255), clampByte(alpha * 255)];
+}
+
+function sanitizeRgb(color?: [number, number, number]): [number, number, number] | undefined {
+  if (!color || color.length !== 3) return undefined;
+  return [
+    clamp01(Number.isFinite(color[0]) ? color[0] : 0.5),
+    clamp01(Number.isFinite(color[1]) ? color[1] : 0.5),
+    clamp01(Number.isFinite(color[2]) ? color[2] : 0.5),
+  ];
 }
 
 export function renderMaterialPreviewToCanvas(
@@ -1020,21 +1500,71 @@ export function renderMaterialPreviewToCanvas(
   entry: RobloxMaterialEntry,
   opts: MaterialPreviewOptions = {},
 ): void {
-  const size = Math.max(40, Math.min(256, Math.round(opts.size || canvas.width || 96)));
+  const rawSize = typeof opts.size === 'number' && Number.isFinite(opts.size) ? opts.size : canvas.width || 96;
+  const size = Math.max(40, Math.min(256, Math.round(rawSize)));
   if (canvas.width !== size) canvas.width = size;
   if (canvas.height !== size) canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
   const shape: MaterialPreviewShape = opts.shape || 'sphere';
-  const yaw = opts.yaw ?? 0.35;
-  const pitch = opts.pitch ?? 0.22;
-  const tileScale = opts.tileScale ?? 1.65;
-  const { tile, tint, hasRealTexture } = resolvePreviewTile(entry, opts.overrideColor, () => {
+  const yaw = typeof opts.yaw === 'number' && Number.isFinite(opts.yaw) ? opts.yaw : 0.35;
+  const pitch = typeof opts.pitch === 'number' && Number.isFinite(opts.pitch) ? opts.pitch : 0.22;
+  const safeOverrideColor = sanitizeRgb(opts.overrideColor);
+  const baseTileScale =
+    typeof opts.tileScale === 'number' && Number.isFinite(opts.tileScale) && opts.tileScale > 0
+      ? Math.max(0.25, Math.min(16, opts.tileScale))
+      : typeof opts.studsPerTile === 'number' && Number.isFinite(opts.studsPerTile) && opts.studsPerTile > 0
+        ? Math.max(0.4, Math.min(8, 16.5 / opts.studsPerTile))
+        : 1.65;
+  const organicPattern = opts.materialPattern === 'Organic';
+  const effectiveEntry: RobloxMaterialEntry =
+    opts.emissiveStrength !== undefined || opts.alphaMode !== undefined
+      ? {
+          ...entry,
+          emissive:
+            opts.emissiveStrength !== undefined && Number.isFinite(opts.emissiveStrength)
+              ? Math.max(0, Math.min(2, (entry.emissive ?? 0) + opts.emissiveStrength * 0.05))
+              : entry.emissive,
+          transparent:
+            opts.alphaMode === 'Opaque'
+              ? 0
+              : opts.alphaMode === 'Transparency'
+                ? Math.max(entry.transparent ?? 0, 0.35)
+                : entry.transparent,
+        }
+      : entry;
+  const ownerDoc = opts.ownerDocument || canvas.ownerDocument;
+  const rerender = () => {
     if (canvas.isConnected !== false) {
       renderMaterialPreviewToCanvas(canvas, entry, opts);
     }
-  });
+  };
+  const { tile, tint, hasRealTexture } = resolvePreviewTile(
+    effectiveEntry,
+    safeOverrideColor,
+    rerender,
+    opts.colorMapUrl,
+    ownerDoc,
+  );
+  const pbrMaps: PbrMapTiles | undefined =
+    opts.normalMapUrl ||
+    opts.roughnessMapUrl ||
+    opts.metalnessMapUrl ||
+    opts.emissiveMaskUrl ||
+    opts.emissiveTint ||
+    opts.alphaMode === 'TintMask'
+      ? {
+          normalTile: resolveOptionalPbrTile(opts.normalMapUrl, rerender, ownerDoc),
+          roughnessTile: resolveOptionalPbrTile(opts.roughnessMapUrl, rerender, ownerDoc),
+          metalnessTile: resolveOptionalPbrTile(opts.metalnessMapUrl, rerender, ownerDoc),
+          emissiveMaskTile: resolveOptionalPbrTile(opts.emissiveMaskUrl, rerender, ownerDoc),
+          emissiveStrength: opts.emissiveStrength,
+          emissiveTint: sanitizeRgb(opts.emissiveTint),
+          alphaMode: opts.alphaMode,
+          overrideColor: safeOverrideColor,
+        }
+      : undefined;
   const bumpStrength = !hasRealTexture
     ? 0
     : entry.roughness < 0.2
@@ -1042,6 +1572,21 @@ export function renderMaterialPreviewToCanvas(
       : entry.name === 'DiamondPlate'
         ? 2.4
         : 1.35;
+  const patternSeed = hashString(entry.name);
+  const mapUv = (u: number, v: number): [number, number] => {
+    if (!organicPattern) return [u, v];
+    const cu = Math.floor(u * baseTileScale);
+    const cv = Math.floor(v * baseTileScale);
+    const rotIdx = Math.floor(hash2Periodic(cu, cv, 16, patternSeed) * 4) & 3;
+    const ox = hash2Periodic(cu, cv, 16, patternSeed + 17) * 0.5;
+    const oy = hash2Periodic(cu, cv, 16, patternSeed + 31) * 0.5;
+    const lu = u + ox;
+    const lv = v + oy;
+    if (rotIdx === 1) return [lv, -lu];
+    if (rotIdx === 2) return [-lu, -lv];
+    if (rotIdx === 3) return [-lv, lu];
+    return [lu, lv];
+  };
 
   const img = ctx.createImageData(size, size);
   const data = img.data;
@@ -1086,7 +1631,8 @@ export function renderMaterialPreviewToCanvas(
         const [rx, ry, rz] = rotateVec(nx, ny, nz);
         const u = Math.atan2(rx, rz) / (Math.PI * 2) + 0.5;
         const v = Math.acos(Math.max(-1, Math.min(1, ry))) / Math.PI;
-        const [r, g, b, a] = shadeSurface(entry, tile, tint, u, v, nx, ny, nz, bumpStrength, tileScale);
+        const [mu, mv] = mapUv(u, v);
+        const [r, g, b, a] = shadeSurface(effectiveEntry, tile, tint, mu, mv, nx, ny, nz, bumpStrength, baseTileScale, pbrMaps);
         // Antialias outer rim
         const edgeDist = radius - Math.sqrt(rr);
         const aa = clamp01(edgeDist * size * 0.5);
@@ -1127,7 +1673,8 @@ export function renderMaterialPreviewToCanvas(
           u = Math.atan2(nx, nz) / (Math.PI * 2) + 0.5 + yaw / (Math.PI * 2);
           v = (sy + halfH) / (halfH * 2) + pitch * 0.2;
         }
-        const [r, g, b, a] = shadeSurface(entry, tile, tint, u, v, nx, ny, nz, bumpStrength, tileScale * 0.9);
+        const [mu, mv] = mapUv(u, v);
+        const [r, g, b, a] = shadeSurface(effectiveEntry, tile, tint, mu, mv, nx, ny, nz, bumpStrength, baseTileScale * 0.9, pbrMaps);
         data[outIdx] = r;
         data[outIdx + 1] = g;
         data[outIdx + 2] = b;
@@ -1168,7 +1715,8 @@ export function renderMaterialPreviewToCanvas(
           u = x / 0.72 + yaw * 0.22;
           v = (y + 0.1) / 0.92 + pitch * 0.22;
         }
-        const [r, g, b, a] = shadeSurface(entry, tile, tint, u, v, nx, ny, nz, bumpStrength, tileScale * 0.85);
+        const [mu, mv] = mapUv(u, v);
+        const [r, g, b, a] = shadeSurface(effectiveEntry, tile, tint, mu, mv, nx, ny, nz, bumpStrength, baseTileScale * 0.85, pbrMaps);
         data[outIdx] = r;
         data[outIdx + 1] = g;
         data[outIdx + 2] = b;
@@ -1184,53 +1732,109 @@ export function renderMaterialPreviewDataUrl(
   entry: RobloxMaterialEntry,
   opts: MaterialPreviewOptions = {},
 ): string {
-  if (typeof document === 'undefined') return getMaterialTextureUrl(entry.name);
-  const size = Math.max(40, Math.min(256, Math.round(opts.size || 96)));
+  const doc = opts.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  if (!doc) return getMaterialTextureUrl(entry.name);
+  const rawSize = typeof opts.size === 'number' && Number.isFinite(opts.size) ? opts.size : 96;
+  const size = Math.max(40, Math.min(256, Math.round(rawSize)));
   const shape = opts.shape || 'sphere';
-  const yaw = opts.yaw ?? 0.35;
-  const pitch = opts.pitch ?? 0.22;
-  const tileScale = opts.tileScale ?? 1.65;
-  const col = opts.overrideColor || entry.color;
-  const texUrl = getMaterialTextureUrl(entry.name);
+  const yaw = typeof opts.yaw === 'number' && Number.isFinite(opts.yaw) ? opts.yaw : 0.35;
+  const pitch = typeof opts.pitch === 'number' && Number.isFinite(opts.pitch) ? opts.pitch : 0.22;
+  const tileScale =
+    typeof opts.tileScale === 'number' && Number.isFinite(opts.tileScale) && opts.tileScale > 0
+      ? Math.max(0.25, Math.min(16, opts.tileScale))
+      : typeof opts.studsPerTile === 'number' && Number.isFinite(opts.studsPerTile) && opts.studsPerTile > 0
+        ? Math.max(0.4, Math.min(8, 16.5 / opts.studsPerTile))
+        : 1.65;
+  const pattern = opts.materialPattern || 'Regular';
+  const col = sanitizeRgb(opts.overrideColor) || entry.color;
+  const customUrl = opts.colorMapUrl && isLoadableBrowserImageUrl(opts.colorMapUrl) ? opts.colorMapUrl.trim() : '';
+  const texUrl = customUrl || (DIRECT_TEXTURE_MATERIALS.has(entry.name) ? getMaterialTextureUrl(entry.name) : '');
   const realLoaded = texUrl ? REAL_TEXTURE_CACHE.has(texUrl) : true;
-  if (texUrl && !realLoaded) {
-    void loadRealTextureTile(texUrl);
-    if (shape === 'sphere' && !opts.overrideColor) {
+  if (texUrl && !realLoaded && !FAILED_TEXTURE_URLS.has(texUrl)) {
+    void loadRealTextureTile(texUrl, doc);
+    if (!customUrl && shape === 'sphere' && !opts.overrideColor && DIRECT_TEXTURE_MATERIALS.has(entry.name)) {
       return texUrl;
     }
   }
-  const cacheKey = `${entry.name}|${texUrl}|${realLoaded ? 1 : 0}|${size}|${shape}|${yaw.toFixed(2)}|${pitch.toFixed(2)}|${tileScale.toFixed(2)}|${col[0].toFixed(2)},${col[1].toFixed(2)},${col[2].toFixed(2)}`;
+  const emKey = opts.emissiveStrength !== undefined ? opts.emissiveStrength.toFixed(2) : '';
+  const etKey = opts.emissiveTint
+    ? `${opts.emissiveTint[0].toFixed(2)},${opts.emissiveTint[1].toFixed(2)},${opts.emissiveTint[2].toFixed(2)}`
+    : '';
+  const amKey = opts.alphaMode || '';
+  const pbrKey = [opts.normalMapUrl, opts.roughnessMapUrl, opts.metalnessMapUrl, opts.emissiveMaskUrl]
+    .map((u) => {
+      const t = u && isLoadableBrowserImageUrl(u) ? u.trim() : '';
+      return t ? `${t}:${REAL_TEXTURE_CACHE.has(t) ? 1 : 0}` : '';
+    })
+    .join(',');
+  const cacheKey = `${entry.name}|${texUrl}|${realLoaded ? 1 : 0}|${size}|${shape}|${pattern}|${emKey}|${etKey}|${amKey}|${pbrKey}|${yaw.toFixed(2)}|${pitch.toFixed(2)}|${tileScale.toFixed(2)}|${col[0].toFixed(2)},${col[1].toFixed(2)},${col[2].toFixed(2)}`;
   const cached = SPHERE_URL_CACHE.get(cacheKey);
   if (cached) return cached;
 
-  const canvas = document.createElement('canvas');
+  const canvas = doc.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   renderMaterialPreviewToCanvas(canvas, entry, opts);
   const url = canvas.toDataURL('image/png');
-  if (realLoaded && SPHERE_URL_CACHE.size < 256) {
+  if (realLoaded) {
+    if (SPHERE_URL_CACHE.size >= 256) {
+      const oldest = SPHERE_URL_CACHE.keys().next().value;
+      if (oldest !== undefined) SPHERE_URL_CACHE.delete(oldest);
+    }
     SPHERE_URL_CACHE.set(cacheKey, url);
   }
   return url;
 }
 
+export function previewOptionsFromVariant(
+  variant: MaterialVariantRecord,
+  baseOpts: MaterialPreviewOptions = {},
+): MaterialPreviewOptions {
+  return {
+    ...baseOpts,
+    studsPerTile: variant.studsPerTile,
+    materialPattern: variant.materialPattern,
+    colorMapUrl: variant.colorMap || baseOpts.colorMapUrl,
+    metalnessMapUrl: variant.metalnessMap || baseOpts.metalnessMapUrl,
+    normalMapUrl: variant.normalMap || baseOpts.normalMapUrl,
+    roughnessMapUrl: variant.roughnessMap || baseOpts.roughnessMapUrl,
+    emissiveMaskUrl: variant.emissiveMaskContent || baseOpts.emissiveMaskUrl,
+    emissiveStrength: variant.emissiveStrength ?? baseOpts.emissiveStrength,
+    emissiveTint: variant.emissiveTint ?? baseOpts.emissiveTint,
+    alphaMode: variant.alphaMode ?? baseOpts.alphaMode,
+    overrideColor: variant.customColor ?? baseOpts.overrideColor,
+  };
+}
+
 export function generateProceduralMaterialTexture(
   prompt: string,
   seed: number,
+  ownerDocument?: Document | null,
 ): GeneratedMaterialTexture {
   const size = 256;
   const lower = (prompt || '').toLowerCase();
   const resolved = resolveBaseMaterial(lower);
   const fullSeed = (hashString(lower) ^ Math.imul(Math.floor(seed) | 0, 2654435761)) >>> 0;
+  const baseEntry = ROBLOX_MATERIALS.find((m) => m.name === resolved.baseMaterial);
+  const baseColor: [number, number, number] = baseEntry ? baseEntry.color : [0.5, 0.5, 0.5];
 
-  const canvas = document.createElement('canvas');
+  const doc = ownerDocument || (typeof document !== 'undefined' ? document : null);
+  if (!doc) {
+    return {
+      dataUrl: '',
+      avgColor: [...baseColor] as [number, number, number],
+      baseMaterial: resolved.baseMaterial,
+    };
+  }
+
+  const canvas = doc.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     return {
       dataUrl: '',
-      avgColor: [0.5, 0.5, 0.5],
+      avgColor: [...baseColor] as [number, number, number],
       baseMaterial: resolved.baseMaterial,
     };
   }
@@ -1241,9 +1845,6 @@ export function generateProceduralMaterialTexture(
   let sumR = 0;
   let sumG = 0;
   let sumB = 0;
-
-  const baseEntry = ROBLOX_MATERIALS.find((m) => m.name === resolved.baseMaterial);
-  const baseColor: [number, number, number] = baseEntry ? baseEntry.color : [0.5, 0.5, 0.5];
 
   for (let y = 0; y < size; y++) {
     const v = y / size;
@@ -1274,6 +1875,135 @@ export function generateProceduralMaterialTexture(
   };
 }
 
+export function generateProceduralPbrMaps(
+  prompt: string,
+  seed: number,
+  ownerDocument?: Document | null,
+): GeneratedMaterialPbrMaps {
+  const size = 256;
+  const lower = (prompt || '').toLowerCase();
+  const resolved = resolveBaseMaterial(lower);
+  const fullSeed = (hashString(lower) ^ Math.imul(Math.floor(seed) | 0, 2654435761)) >>> 0;
+  const baseEntry = ROBLOX_MATERIALS.find((m) => m.name === resolved.baseMaterial);
+  const baseColor: [number, number, number] = baseEntry ? baseEntry.color : [0.5, 0.5, 0.5];
+  const baseRough = baseEntry ? baseEntry.roughness : 0.5;
+  const baseMetal = baseEntry ? baseEntry.metalness : 0.0;
+
+  const doc = ownerDocument || (typeof document !== 'undefined' ? document : null);
+  if (!doc) {
+    return {
+      colorMapDataUrl: '',
+      normalMapDataUrl: '',
+      roughnessMapDataUrl: '',
+      metalnessMapDataUrl: '',
+      avgColor: [...baseColor] as [number, number, number],
+      baseMaterial: resolved.baseMaterial,
+    };
+  }
+
+  const mkCanvas = () => {
+    const c = doc.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    return c;
+  };
+  const colorCanvas = mkCanvas();
+  const normalCanvas = mkCanvas();
+  const roughCanvas = mkCanvas();
+  const metalCanvas = mkCanvas();
+  const cCtx = colorCanvas.getContext('2d');
+  const nCtx = normalCanvas.getContext('2d');
+  const rCtx = roughCanvas.getContext('2d');
+  const mCtx = metalCanvas.getContext('2d');
+  if (!cCtx || !nCtx || !rCtx || !mCtx) {
+    return {
+      colorMapDataUrl: '',
+      normalMapDataUrl: '',
+      roughnessMapDataUrl: '',
+      metalnessMapDataUrl: '',
+      avgColor: [...baseColor] as [number, number, number],
+      baseMaterial: resolved.baseMaterial,
+    };
+  }
+
+  const cImg = cCtx.createImageData(size, size);
+  const nImg = nCtx.createImageData(size, size);
+  const rImg = rCtx.createImageData(size, size);
+  const mImg = mCtx.createImageData(size, size);
+  const heights = new Float32Array(size * size);
+
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const [cr, cg, cb, h] = sampleMaterialPixel(resolved.baseMaterial, u, v, fullSeed, baseColor);
+      const i = y * size + x;
+      const idx = i * 4;
+      cImg.data[idx] = cr;
+      cImg.data[idx + 1] = cg;
+      cImg.data[idx + 2] = cb;
+      cImg.data[idx + 3] = 255;
+      heights[i] = h;
+      sumR += cr;
+      sumG += cg;
+      sumB += cb;
+
+      const roughVal = clampByte(clamp01(baseRough + (0.5 - h) * 0.28) * 255);
+      rImg.data[idx] = roughVal;
+      rImg.data[idx + 1] = roughVal;
+      rImg.data[idx + 2] = roughVal;
+      rImg.data[idx + 3] = 255;
+
+      const metalVal = clampByte(clamp01(baseMetal > 0.1 ? baseMetal * (0.7 + h * 0.35) : 0) * 255);
+      mImg.data[idx] = metalVal;
+      mImg.data[idx + 1] = metalVal;
+      mImg.data[idx + 2] = metalVal;
+      mImg.data[idx + 3] = 255;
+    }
+  }
+
+  // Derive tangent-space NormalMap from periodic height field finite differences
+  const strength = 2.4;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const dX = (heights[y * size + xp] - heights[y * size + xm]) * strength;
+      const dY = (heights[yp * size + x] - heights[ym * size + x]) * strength;
+      const [nx, ny, nz] = normalize3(-dX, -dY, 1);
+      const idx = (y * size + x) * 4;
+      nImg.data[idx] = clampByte((nx * 0.5 + 0.5) * 255);
+      nImg.data[idx + 1] = clampByte((ny * 0.5 + 0.5) * 255);
+      nImg.data[idx + 2] = clampByte((nz * 0.5 + 0.5) * 255);
+      nImg.data[idx + 3] = 255;
+    }
+  }
+
+  cCtx.putImageData(cImg, 0, 0);
+  nCtx.putImageData(nImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+  mCtx.putImageData(mImg, 0, 0);
+  const pixelCount = size * size;
+  return {
+    colorMapDataUrl: colorCanvas.toDataURL('image/png'),
+    normalMapDataUrl: normalCanvas.toDataURL('image/png'),
+    roughnessMapDataUrl: roughCanvas.toDataURL('image/png'),
+    metalnessMapDataUrl: metalCanvas.toDataURL('image/png'),
+    avgColor: [
+      sumR / (pixelCount * 255),
+      sumG / (pixelCount * 255),
+      sumB / (pixelCount * 255),
+    ],
+    baseMaterial: resolved.baseMaterial,
+  };
+}
+
 export interface MaterialContextMenuItem {
   id: string;
   label: string;
@@ -1288,6 +2018,7 @@ export interface MaterialContextMenuCallbacks {
   onApply: () => void;
   onToggleOverride: () => void;
   onCreateVariant: () => void;
+  onToggleFavorite?: () => void;
   onShowInExplorer?: () => void;
   onCopyName: () => void;
   onRename?: () => void;
@@ -1296,8 +2027,10 @@ export interface MaterialContextMenuCallbacks {
 
 export interface MaterialContextMenuOptions {
   name: string;
+  baseMaterial?: string;
   isVariant: boolean;
   isOverridden: boolean;
+  isFavorite?: boolean;
   dark?: boolean;
   callbacks: MaterialContextMenuCallbacks;
 }
@@ -1307,6 +2040,8 @@ export function buildMaterialContextMenuItems(
 ): MaterialContextMenuItem[] {
   const dark = Boolean(opts.dark);
   const fillIcon = dark ? '/studio-icons/material/Fill.png' : '/studio-icons/material/Fill-lighttheme.png';
+  const targetBase = opts.baseMaterial || (!opts.isVariant ? opts.name : '');
+  const canOverride = targetBase ? isOverridableBaseMaterial(targetBase) : true;
   return [
     {
       id: 'apply',
@@ -1318,8 +2053,21 @@ export function buildMaterialContextMenuItems(
       id: 'override',
       label: opts.isOverridden ? 'Clear Override' : 'Set as Override',
       icon: fillIcon,
+      disabled: !canOverride && !opts.isOverridden,
       action: opts.callbacks.onToggleOverride,
     },
+    ...(opts.callbacks.onToggleFavorite
+      ? [
+          {
+            id: 'favorite',
+            label: opts.isFavorite ? 'Remove from Favorites' : 'Add to Favorites',
+            icon: opts.isFavorite
+              ? '/studio-icons/material/Favorite-Filled.png'
+              : '/studio-icons/material/Favorite.png',
+            action: opts.callbacks.onToggleFavorite,
+          },
+        ]
+      : []),
     { id: 'sep-1', label: '', icon: null, separator: true },
     {
       id: 'create-variant',
@@ -1363,50 +2111,110 @@ export function buildMaterialContextMenuItems(
   ];
 }
 
+const ACTIVE_MATERIAL_CTX_MENUS = new WeakMap<Document, (restoreFocus?: boolean) => void>();
+
 export function openMaterialContextMenu(
   ev: MouseEvent,
   opts: MaterialContextMenuOptions,
 ): () => void {
   ev.preventDefault();
   ev.stopPropagation();
-  if (typeof document === 'undefined') return () => {};
+  const targetNode = (ev.target || ev.currentTarget) as Node | null;
+  const doc =
+    targetNode?.ownerDocument ||
+    (typeof document !== 'undefined' ? document : null);
+  if (!doc || !doc.body) return () => {};
+  const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
 
-  const existing = document.querySelector<HTMLElement>('.st-ctx-menu[data-mm-ctx="1"]');
+  const prevClose = ACTIVE_MATERIAL_CTX_MENUS.get(doc);
+  if (prevClose) {
+    prevClose(true);
+  }
+  const existing = doc.querySelector<HTMLElement>('.st-ctx-menu[data-mm-ctx="1"]');
   if (existing) existing.remove();
 
   const items = buildMaterialContextMenuItems(opts);
-  const menu = document.createElement('div');
+  const menu = doc.createElement('div');
   menu.className = 'st-ctx-menu';
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', `${opts.name} actions`);
   menu.dataset.mmCtx = '1';
 
-  const close = () => {
-    window.removeEventListener('pointerdown', onOutside, true);
-    window.removeEventListener('keydown', onKeyDown, true);
-    window.removeEventListener('resize', close);
+  let closed = false;
+  const buttons: HTMLButtonElement[] = [];
+  const rawActive = doc.activeElement as HTMLElement | null;
+  const fallbackTarget = (ev.currentTarget || ev.target) as HTMLElement | null;
+  const prevFocus =
+    rawActive && rawActive.isConnected
+      ? rawActive
+      : fallbackTarget && fallbackTarget.isConnected
+        ? fallbackTarget
+        : null;
+
+  const close = (restoreFocus = false) => {
+    if (closed) return;
+    closed = true;
+    if (ACTIVE_MATERIAL_CTX_MENUS.get(doc) === close) {
+      ACTIVE_MATERIAL_CTX_MENUS.delete(doc);
+    }
+    if (win) {
+      win.removeEventListener('pointerdown', onOutside, true);
+      win.removeEventListener('keydown', onKeyDown, true);
+      win.removeEventListener('resize', onDismiss);
+      win.removeEventListener('blur', onDismiss);
+    }
+    doc.removeEventListener('scroll', onScroll, true);
     menu.remove();
+    if (restoreFocus && prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+      try {
+        prevFocus.focus({ preventScroll: true });
+      } catch {
+        // ignore focus errors
+      }
+    }
   };
 
+  const onDismiss = () => close(false);
   const onOutside = (pe: PointerEvent) => {
-    if (!menu.contains(pe.target as Node)) close();
+    if (!menu.contains(pe.target as Node)) close(false);
+  };
+  const onScroll = (se: Event) => {
+    if (!menu.contains(se.target as Node)) close(false);
   };
   const onKeyDown = (ke: KeyboardEvent) => {
+    if (ke.isComposing || ke.keyCode === 229) return;
     if (ke.key === 'Escape') {
       ke.preventDefault();
-      close();
+      close(true);
+      return;
+    }
+    const enabled = buttons.filter((b) => !b.disabled);
+    if (enabled.length === 0) return;
+    const activeIdx = enabled.indexOf(doc.activeElement as HTMLButtonElement);
+    if (ke.key === 'ArrowDown') {
+      ke.preventDefault();
+      enabled[(activeIdx + 1 + enabled.length) % enabled.length].focus();
+    } else if (ke.key === 'ArrowUp') {
+      ke.preventDefault();
+      enabled[(activeIdx - 1 + enabled.length) % enabled.length].focus();
+    } else if (ke.key === 'Home') {
+      ke.preventDefault();
+      enabled[0].focus();
+    } else if (ke.key === 'End') {
+      ke.preventDefault();
+      enabled[enabled.length - 1].focus();
     }
   };
 
   for (const item of items) {
     if (item.separator) {
-      const sep = document.createElement('div');
+      const sep = doc.createElement('div');
       sep.className = 'st-ctx-sep';
       sep.setAttribute('role', 'separator');
       menu.appendChild(sep);
       continue;
     }
-    const btn = document.createElement('button');
+    const btn = doc.createElement('button');
     btn.type = 'button';
     btn.className = 'st-ctx-item';
     btn.setAttribute('role', 'menuitem');
@@ -1414,10 +2222,10 @@ export function openMaterialContextMenu(
       btn.disabled = true;
       btn.setAttribute('aria-disabled', 'true');
     }
-    const ico = document.createElement('span');
+    const ico = doc.createElement('span');
     ico.className = 'st-ctx-icon';
     if (item.icon) {
-      const img = document.createElement('img');
+      const img = doc.createElement('img');
       img.src = item.icon;
       img.alt = '';
       img.width = 16;
@@ -1425,13 +2233,13 @@ export function openMaterialContextMenu(
       img.draggable = false;
       ico.appendChild(img);
     }
-    const label = document.createElement('span');
+    const label = doc.createElement('span');
     label.className = 'st-ctx-label';
     label.textContent = item.label;
     btn.appendChild(ico);
     btn.appendChild(label);
     if (item.shortcut) {
-      const sc = document.createElement('span');
+      const sc = doc.createElement('span');
       sc.className = 'st-ctx-shortcut';
       sc.textContent = item.shortcut;
       btn.appendChild(sc);
@@ -1442,6 +2250,7 @@ export function openMaterialContextMenu(
       close();
       item.action?.();
     });
+    buttons.push(btn);
     menu.appendChild(btn);
   }
 
@@ -1450,15 +2259,1303 @@ export function openMaterialContextMenu(
     ce.stopPropagation();
   });
 
-  document.body.appendChild(menu);
+  doc.body.appendChild(menu);
   const rect = menu.getBoundingClientRect();
-  const maxX = Math.max(4, window.innerWidth - rect.width - 4);
-  const maxY = Math.max(4, window.innerHeight - rect.height - 4);
-  menu.style.left = `${Math.min(Math.max(4, ev.clientX), maxX)}px`;
-  menu.style.top = `${Math.min(Math.max(4, ev.clientY), maxY)}px`;
+  const viewW = win ? win.innerWidth : doc.documentElement?.clientWidth || 1024;
+  const viewH = win ? win.innerHeight : doc.documentElement?.clientHeight || 768;
+  const maxX = Math.max(4, viewW - rect.width - 4);
+  const maxY = Math.max(4, viewH - rect.height - 4);
+  const rawX = Number.isFinite(ev.clientX) ? ev.clientX : 4;
+  const rawY = Number.isFinite(ev.clientY) ? ev.clientY : 4;
+  menu.style.left = `${Math.min(Math.max(4, rawX), maxX)}px`;
+  menu.style.top = `${Math.min(Math.max(4, rawY), maxY)}px`;
 
-  window.addEventListener('pointerdown', onOutside, true);
-  window.addEventListener('keydown', onKeyDown, true);
-  window.addEventListener('resize', close);
-  return close;
+  ACTIVE_MATERIAL_CTX_MENUS.set(doc, close);
+  if (win) {
+    win.addEventListener('pointerdown', onOutside, true);
+    win.addEventListener('keydown', onKeyDown, true);
+    win.addEventListener('resize', onDismiss);
+    win.addEventListener('blur', onDismiss);
+  }
+  doc.addEventListener('scroll', onScroll, true);
+  const firstEnabled = buttons.find((b) => !b.disabled);
+  if (firstEnabled && typeof firstEnabled.focus === 'function') {
+    try {
+      firstEnabled.focus({ preventScroll: true });
+    } catch {
+      // ignore focus errors
+    }
+  }
+  return () => close(false);
+}
+
+// ============================================================================
+// Studio 0.751 MaterialService & MaterialVariant Parity Helpers
+// ============================================================================
+
+export const NON_OVERRIDABLE_MATERIALS: ReadonlySet<string> = new Set<string>([
+  'Neon',
+  'Glass',
+  'ForceField',
+  'Air',
+  'Water',
+]);
+
+export function isOverridableBaseMaterial(name: string): boolean {
+  const entry = findMaterialEntry(name);
+  if (!entry || entry.browsable === false) return false;
+  return !NON_OVERRIDABLE_MATERIALS.has(entry.name);
+}
+
+export function findMaterialEntry(nameOrEnum: string | number): RobloxMaterialEntry | null {
+  if (typeof nameOrEnum === 'number') {
+    return ALL_ENUM_MATERIALS.find((m) => m.enumValue === nameOrEnum) || null;
+  }
+  const raw = (nameOrEnum || '').trim();
+  if (!raw) return null;
+  if (/^\d+$/.test(raw)) {
+    const num = Number(raw);
+    const byNum = ALL_ENUM_MATERIALS.find((m) => m.enumValue === num);
+    if (byNum) return byNum;
+  }
+  const exact = ALL_ENUM_MATERIALS.find((m) => m.name === raw);
+  if (exact) return exact;
+  const lower = raw.toLowerCase();
+  return ALL_ENUM_MATERIALS.find((m) => m.name.toLowerCase() === lower) || null;
+}
+
+export function validateMaterialAssetUri(uri: string): boolean {
+  const s = (uri || '').trim();
+  if (!s) return true;
+  if (/[\x00-\x1f\x7f]/.test(s)) return false;
+  if (/^rbxassetid:\/\/\d+$/.test(s)) return true;
+  if (/^rbxasset:\/\/[^\s]+$/.test(s)) return true;
+  if (/^https?:\/\/[^\s]+$/i.test(s)) return true;
+  if (/^\/(?!\/)[^\s]*$/.test(s)) return true;
+  if (/^data:image\/(?:png|jpe?g|webp|gif|bmp|avif);base64,[a-z0-9+/=]+$/i.test(s)) return true;
+  if (/^blob:[^\s]+$/i.test(s)) return true;
+  return false;
+}
+
+function clampFinite(val: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+export function getMaterialCategoryCounts(
+  variants: readonly MaterialVariantRecord[] = [],
+  overrides?: ReadonlyMap<string, string> | Record<string, string>,
+  favorites?: ReadonlySet<string>,
+  recents?: readonly string[],
+): Record<string, number> {
+  const counts: Record<string, number> = {
+    All: ROBLOX_MATERIALS.length + variants.length,
+    Materials: ROBLOX_MATERIALS.length,
+    'Custom Variants': variants.length,
+    Overrides: 0,
+    Favorites: 0,
+    Recents: 0,
+  };
+  for (const cat of MM_TREE_CATEGORIES) {
+    counts[cat] = 0;
+  }
+  const validKeys = new Set<string>();
+  for (const m of ROBLOX_MATERIALS) {
+    counts[m.category] = (counts[m.category] || 0) + 1;
+    validKeys.add(m.name);
+  }
+  const variantByBaseAndName = new Set<string>();
+  for (const v of variants) {
+    const base = findMaterialEntry(v.baseMaterial);
+    if (base && base.browsable !== false) {
+      counts[base.category] = (counts[base.category] || 0) + 1;
+      variantByBaseAndName.add(`${base.name}\0${v.name}`);
+    }
+    validKeys.add(v.id);
+    validKeys.add(v.name);
+  }
+  if (favorites) {
+    for (const f of favorites) {
+      if (validKeys.has(f)) counts.Favorites += 1;
+    }
+  }
+  if (recents) {
+    const seenRecents = new Set<string>();
+    for (const r of recents) {
+      if (validKeys.has(r) && !seenRecents.has(r)) {
+        seenRecents.add(r);
+        counts.Recents += 1;
+      }
+    }
+  }
+  if (overrides instanceof Map) {
+    for (const [rawBase, rawTarget] of overrides.entries()) {
+      const target = typeof rawTarget === 'string' ? rawTarget.trim() : '';
+      if (!target) continue;
+      const baseEntry = findMaterialEntry(rawBase);
+      if (baseEntry && variantByBaseAndName.has(`${baseEntry.name}\0${target}`)) {
+        counts.Overrides += 1;
+      }
+    }
+  } else if (overrides && typeof overrides === 'object') {
+    for (const [k, rawTarget] of Object.entries(overrides)) {
+      const target = typeof rawTarget === 'string' ? rawTarget.trim() : '';
+      if (!target) continue;
+      const rawBase = k.endsWith('Name') ? k.slice(0, -4) : k;
+      const baseEntry = findMaterialEntry(rawBase);
+      if (baseEntry && variantByBaseAndName.has(`${baseEntry.name}\0${target}`)) {
+        counts.Overrides += 1;
+      }
+    }
+  } else {
+    counts.Overrides = variants.filter((v) => v.isOverride).length;
+  }
+  return counts;
+}
+
+export function resolveSurfaceType(val: unknown, fallback: SurfaceTypeName = 'Smooth'): SurfaceTypeName {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (ENUM_SURFACE_TYPE.includes(trimmed as SurfaceTypeName)) {
+      return trimmed as SurfaceTypeName;
+    }
+    const lower = trimmed.toLowerCase();
+    const ci = ENUM_SURFACE_TYPE.find((s) => s.toLowerCase() === lower);
+    if (ci) return ci;
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number(trimmed);
+      const byNum = ENUM_SURFACE_TYPE.find((s) => ENUM_SURFACE_TYPE_VALUES[s] === n);
+      if (byNum) return byNum;
+    }
+  } else if (typeof val === 'number' && Number.isFinite(val)) {
+    const byNum = ENUM_SURFACE_TYPE.find((s) => ENUM_SURFACE_TYPE_VALUES[s] === val);
+    if (byNum) return byNum;
+  }
+  return fallback;
+}
+
+export interface MaterialVariantValidationIssue {
+  field: string;
+  message: string;
+}
+
+export function validateMaterialVariant(
+  variant: Partial<MaterialVariantRecord>,
+): MaterialVariantValidationIssue[] {
+  const issues: MaterialVariantValidationIssue[] = [];
+  if (!variant.name || !variant.name.trim()) {
+    issues.push({ field: 'name', message: 'MaterialVariant Name cannot be empty.' });
+  }
+  const base = variant.baseMaterial ? findMaterialEntry(variant.baseMaterial) : null;
+  if (!base || base.browsable === false) {
+    issues.push({ field: 'baseMaterial', message: 'BaseMaterial must be a browsable Enum.Material.' });
+  } else if (variant.isOverride && !isOverridableBaseMaterial(base.name)) {
+    issues.push({ field: 'isOverride', message: `${base.name} cannot be overridden via MaterialService.` });
+  }
+  if (
+    variant.studsPerTile !== undefined &&
+    (!Number.isFinite(variant.studsPerTile) ||
+      variant.studsPerTile < MATERIAL_VARIANT_LIMITS.studsPerTile.min ||
+      variant.studsPerTile > MATERIAL_VARIANT_LIMITS.studsPerTile.max)
+  ) {
+    issues.push({
+      field: 'studsPerTile',
+      message: `StudsPerTile must be between ${MATERIAL_VARIANT_LIMITS.studsPerTile.min} and ${MATERIAL_VARIANT_LIMITS.studsPerTile.max}.`,
+    });
+  }
+  if (
+    variant.emissiveStrength !== undefined &&
+    (!Number.isFinite(variant.emissiveStrength) ||
+      variant.emissiveStrength < MATERIAL_VARIANT_LIMITS.emissiveStrength.min ||
+      variant.emissiveStrength > MATERIAL_VARIANT_LIMITS.emissiveStrength.max)
+  ) {
+    issues.push({
+      field: 'emissiveStrength',
+      message: `EmissiveStrength must be between ${MATERIAL_VARIANT_LIMITS.emissiveStrength.min} and ${MATERIAL_VARIANT_LIMITS.emissiveStrength.max}.`,
+    });
+  }
+  if (
+    variant.materialPattern !== undefined &&
+    !ENUM_MATERIAL_PATTERN.includes(variant.materialPattern)
+  ) {
+    issues.push({
+      field: 'materialPattern',
+      message: `MaterialPattern must be one of: ${ENUM_MATERIAL_PATTERN.join(', ')}.`,
+    });
+  }
+  if (variant.alphaMode !== undefined && !ENUM_ALPHA_MODE.includes(variant.alphaMode)) {
+    issues.push({
+      field: 'alphaMode',
+      message: `AlphaMode must be one of: ${ENUM_ALPHA_MODE.join(', ')}.`,
+    });
+  }
+  const physChecks: Array<[keyof MaterialVariantRecord, string, number, number]> = [
+    ['density', 'Density', MATERIAL_VARIANT_LIMITS.density.min, MATERIAL_VARIANT_LIMITS.density.max],
+    ['friction', 'Friction', MATERIAL_VARIANT_LIMITS.friction.min, MATERIAL_VARIANT_LIMITS.friction.max],
+    ['elasticity', 'Elasticity', MATERIAL_VARIANT_LIMITS.elasticity.min, MATERIAL_VARIANT_LIMITS.elasticity.max],
+    ['frictionWeight', 'FrictionWeight', MATERIAL_VARIANT_LIMITS.frictionWeight.min, MATERIAL_VARIANT_LIMITS.frictionWeight.max],
+    ['elasticityWeight', 'ElasticityWeight', MATERIAL_VARIANT_LIMITS.elasticityWeight.min, MATERIAL_VARIANT_LIMITS.elasticityWeight.max],
+  ];
+  for (const [key, label, min, max] of physChecks) {
+    const val = variant[key];
+    if (val !== undefined && (typeof val !== 'number' || !Number.isFinite(val) || val < min || val > max)) {
+      issues.push({ field: key, message: `${label} must be between ${min} and ${max}.` });
+    }
+  }
+  const mapFields: Array<[keyof MaterialVariantRecord, string]> = [
+    ['colorMap', 'ColorMap'],
+    ['metalnessMap', 'MetalnessMap'],
+    ['normalMap', 'NormalMap'],
+    ['roughnessMap', 'RoughnessMap'],
+    ['emissiveMaskContent', 'EmissiveMaskContent'],
+    ['texturePack', 'TexturePack'],
+  ];
+  for (const [key, label] of mapFields) {
+    const val = variant[key];
+    if (typeof val === 'string' && val.trim() && !validateMaterialAssetUri(val)) {
+      issues.push({ field: key, message: `${label} must be a valid rbxassetid://, rbxasset://, https://, or relative URL.` });
+    }
+  }
+  return issues;
+}
+
+export function getDefaultMaterialOverridesMap(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const m of ROBLOX_MATERIALS) {
+    if (isOverridableBaseMaterial(m.name)) {
+      out[`${m.name}Name`] = m.name;
+    }
+  }
+  return out;
+}
+
+export function normalizeMaterialVariant(
+  input: Partial<MaterialVariantRecord> & { id: string; name: string; baseMaterial: string },
+): MaterialVariantRecord {
+  const baseEntry = findMaterialEntry(input.baseMaterial) || ROBLOX_MATERIALS[0];
+  const baseName = baseEntry.browsable === false ? 'Plastic' : baseEntry.name;
+  const pattern: MaterialPatternName = input.materialPattern === 'Organic' ? 'Organic' : 'Regular';
+  const alphaMode: MaterialAlphaModeName =
+    input.alphaMode && ENUM_ALPHA_MODE.includes(input.alphaMode) ? input.alphaMode : 'Overlay';
+  const sanitizeMap = (v: unknown): string => {
+    const s = typeof v === 'string' ? v.trim() : '';
+    return validateMaterialAssetUri(s) ? s : '';
+  };
+  return {
+    id: String(input.id),
+    name: (input.name || `${baseName}Variant`).trim() || `${baseName}Variant`,
+    baseMaterial: baseName,
+    materialPattern: pattern,
+    studsPerTile: clampFinite(
+      input.studsPerTile,
+      MATERIAL_VARIANT_LIMITS.studsPerTile.min,
+      MATERIAL_VARIANT_LIMITS.studsPerTile.max,
+      MATERIAL_VARIANT_LIMITS.studsPerTile.default,
+    ),
+    colorMap: sanitizeMap(input.colorMap),
+    metalnessMap: sanitizeMap(input.metalnessMap),
+    normalMap: sanitizeMap(input.normalMap),
+    roughnessMap: sanitizeMap(input.roughnessMap),
+    emissiveMaskContent: sanitizeMap(input.emissiveMaskContent),
+    emissiveStrength: clampFinite(
+      input.emissiveStrength,
+      MATERIAL_VARIANT_LIMITS.emissiveStrength.min,
+      MATERIAL_VARIANT_LIMITS.emissiveStrength.max,
+      MATERIAL_VARIANT_LIMITS.emissiveStrength.default,
+    ),
+    emissiveTint:
+      Array.isArray(input.emissiveTint) && input.emissiveTint.length === 3
+        ? ([
+            clampFinite(input.emissiveTint[0], 0, 1, 1),
+            clampFinite(input.emissiveTint[1], 0, 1, 1),
+            clampFinite(input.emissiveTint[2], 0, 1, 1),
+          ] as [number, number, number])
+        : [1, 1, 1],
+    alphaMode,
+    texturePack: sanitizeMap(input.texturePack),
+    density: clampFinite(
+      input.density,
+      MATERIAL_VARIANT_LIMITS.density.min,
+      MATERIAL_VARIANT_LIMITS.density.max,
+      baseEntry.density ?? 0.7,
+    ),
+    friction: clampFinite(
+      input.friction,
+      MATERIAL_VARIANT_LIMITS.friction.min,
+      MATERIAL_VARIANT_LIMITS.friction.max,
+      baseEntry.friction ?? 0.3,
+    ),
+    elasticity: clampFinite(
+      input.elasticity,
+      MATERIAL_VARIANT_LIMITS.elasticity.min,
+      MATERIAL_VARIANT_LIMITS.elasticity.max,
+      baseEntry.elasticity ?? 0.5,
+    ),
+    frictionWeight: clampFinite(
+      input.frictionWeight,
+      MATERIAL_VARIANT_LIMITS.frictionWeight.min,
+      MATERIAL_VARIANT_LIMITS.frictionWeight.max,
+      MATERIAL_VARIANT_LIMITS.frictionWeight.default,
+    ),
+    elasticityWeight: clampFinite(
+      input.elasticityWeight,
+      MATERIAL_VARIANT_LIMITS.elasticityWeight.min,
+      MATERIAL_VARIANT_LIMITS.elasticityWeight.max,
+      MATERIAL_VARIANT_LIMITS.elasticityWeight.default,
+    ),
+    isOverride: Boolean(input.isOverride),
+    ...(Array.isArray(input.customColor) && input.customColor.length === 3
+      ? {
+          customColor: [
+            clampFinite(input.customColor[0], 0, 1, baseEntry.color[0]),
+            clampFinite(input.customColor[1], 0, 1, baseEntry.color[1]),
+            clampFinite(input.customColor[2], 0, 1, baseEntry.color[2]),
+          ] as [number, number, number],
+        }
+      : {}),
+  };
+}
+
+export interface MaterialCatalogFilterOptions {
+  query?: string;
+  category?: string;
+  favorites?: ReadonlySet<string>;
+  recents?: readonly string[];
+}
+
+export function filterMaterialCatalog<
+  T extends {
+    id?: string;
+    name: string;
+    baseMaterial: string;
+    category: string;
+    enumValue?: number;
+    isVariant?: boolean;
+    isOverridden?: boolean;
+  },
+>(items: readonly T[], opts: MaterialCatalogFilterOptions = {}): T[] {
+  const cat = (opts.category || 'All').trim();
+  const q = (opts.query || '').trim().toLowerCase();
+  const favs = opts.favorites;
+  const recentOrder = new Map<string, number>();
+  if (opts.recents) {
+    for (let i = 0; i < opts.recents.length; i++) {
+      if (!recentOrder.has(opts.recents[i])) recentOrder.set(opts.recents[i], i);
+    }
+  }
+  const keyOf = (item: T): string => item.id || item.name;
+
+  const matchesCategory = (item: T): boolean => {
+    if (!cat || cat === 'All') return true;
+    if (cat === 'Overrides') return Boolean(item.isOverridden);
+    if (cat === 'Custom Variants') return Boolean(item.isVariant);
+    if (cat === 'Materials') return !item.isVariant;
+    if (cat === 'Favorites') return Boolean(favs && (favs.has(keyOf(item)) || favs.has(item.name)));
+    if (cat === 'Recents') return recentOrder.has(keyOf(item)) || recentOrder.has(item.name);
+    return item.category.toLowerCase() === cat.toLowerCase();
+  };
+
+  const scoreItem = (item: T): number => {
+    if (!q) return 0;
+    const nameL = item.name.toLowerCase();
+    const baseL = item.baseMaterial.toLowerCase();
+    const catL = item.category.toLowerCase();
+    if (nameL === q) return 100;
+    if (nameL.startsWith(q)) return 80;
+    if (nameL.includes(q)) return 60;
+    if (baseL === q) return 50;
+    if (baseL.startsWith(q)) return 40;
+    if (baseL.includes(q)) return 30;
+    if (item.enumValue !== undefined && String(item.enumValue) === q) return 25;
+    if (catL.includes(q)) return 15;
+    return -1;
+  };
+
+  const scored: Array<{ item: T; score: number; index: number; recentRank: number }> = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!matchesCategory(item)) continue;
+    const score = scoreItem(item);
+    if (score < 0) continue;
+    const rRank = recentOrder.get(keyOf(item)) ?? recentOrder.get(item.name) ?? Number.MAX_SAFE_INTEGER;
+    scored.push({ item, score, index: i, recentRank: rRank });
+  }
+  if (q) {
+    scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  } else if (cat === 'Recents') {
+    scored.sort((a, b) => a.recentRank - b.recentRank || a.index - b.index);
+  }
+  return scored.map((s) => s.item);
+}
+
+export type OverrideStatusListener = (baseMaterial: string, overrideName: string) => void;
+export type MaterialOverrideStatus = 'None' | 'Overridden' | 'Invalid';
+
+export class MaterialServiceStore {
+  use2022Materials = true;
+  materialFillToolEnabled = false;
+  currentMaterial = 'Plastic';
+  private readonly variants = new Map<string, MaterialVariantRecord>();
+  private readonly overrides = new Map<string, string>();
+  private readonly favorites = new Set<string>();
+  private recents: string[] = [];
+  private readonly listeners = new Set<OverrideStatusListener>();
+  private readonly fillToolListeners = new Set<(enabled: boolean) => void>();
+  private readonly changeListeners = new Set<() => void>();
+
+  onChanged(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  private emitChanged(): void {
+    for (const fn of this.changeListeners) {
+      try {
+        fn();
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }
+
+  toggleFavorite(id: string): boolean {
+    const key = (id || '').trim();
+    if (!key) return false;
+    let added = false;
+    if (this.favorites.has(key)) {
+      this.favorites.delete(key);
+    } else {
+      this.favorites.add(key);
+      added = true;
+    }
+    this.emitChanged();
+    return added;
+  }
+
+  isFavorite(id: string): boolean {
+    return this.favorites.has((id || '').trim());
+  }
+
+  listFavorites(): string[] {
+    return Array.from(this.favorites);
+  }
+
+  recordRecent(id: string, maxItems = 16): void {
+    const key = (id || '').trim();
+    if (!key) return;
+    const cap = Math.max(1, Math.min(64, Math.floor(maxItems)));
+    this.recents = [key, ...this.recents.filter((x) => x !== key)].slice(0, cap);
+    this.emitChanged();
+  }
+
+  listRecents(): string[] {
+    return [...this.recents];
+  }
+
+  onOverrideStatusChanged(listener: OverrideStatusListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  getMaterialOverrideChanged(
+    baseMaterial: string,
+    listener: (overrideName: string) => void,
+  ): () => void {
+    const entry = findMaterialEntry(baseMaterial);
+    const canonBase = entry ? entry.name : baseMaterial;
+    const wrapped: OverrideStatusListener = (base, name) => {
+      if (base === canonBase) listener(name);
+    };
+    return this.onOverrideStatusChanged(wrapped);
+  }
+
+  onMaterialFillToolEnabledChanged(listener: (enabled: boolean) => void): () => void {
+    this.fillToolListeners.add(listener);
+    return () => {
+      this.fillToolListeners.delete(listener);
+    };
+  }
+
+  getIsMaterialActionAsToolEnabled(): boolean {
+    return this.materialFillToolEnabled;
+  }
+
+  toggleMaterialFillToolEnabled(): boolean {
+    this.materialFillToolEnabled = !this.materialFillToolEnabled;
+    for (const fn of this.fillToolListeners) {
+      try {
+        fn(this.materialFillToolEnabled);
+      } catch {
+        // ignore listener errors
+      }
+    }
+    this.emitChanged();
+    return this.materialFillToolEnabled;
+  }
+
+  setCurrentMaterial(material: string): boolean {
+    const entry = findMaterialEntry(material);
+    if (!entry || entry.browsable === false) return false;
+    if (this.currentMaterial !== entry.name) {
+      this.currentMaterial = entry.name;
+      this.emitChanged();
+    }
+    return true;
+  }
+
+  setUse2022Materials(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.use2022Materials !== next) {
+      this.use2022Materials = next;
+      this.emitChanged();
+    }
+  }
+
+  getOverrideStatus(baseMaterial: string): MaterialOverrideStatus {
+    const entry = findMaterialEntry(baseMaterial);
+    if (!entry) return 'None';
+    const name = this.overrides.get(entry.name);
+    if (!name) return 'None';
+    return this.getMaterialVariant(entry.name, name) ? 'Overridden' : 'Invalid';
+  }
+
+  private emitOverrideChange(baseMaterial: string, overrideName: string): void {
+    for (const fn of this.listeners) {
+      try {
+        fn(baseMaterial, overrideName);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }
+
+  private syncOverrideFlags(): void {
+    for (const v of this.variants.values()) {
+      v.isOverride = this.overrides.get(v.baseMaterial) === v.name;
+    }
+  }
+
+  registerVariant(
+    input: Partial<MaterialVariantRecord> & { id: string; name: string; baseMaterial: string },
+  ): MaterialVariantRecord {
+    const norm = normalizeMaterialVariant(input);
+    this.variants.set(norm.id, norm);
+    if (norm.isOverride && isOverridableBaseMaterial(norm.baseMaterial)) {
+      const prevOverride = this.overrides.get(norm.baseMaterial) || '';
+      this.setBaseMaterialOverride(norm.baseMaterial, norm.name);
+      if (prevOverride === norm.name) {
+        this.syncOverrideFlags();
+        this.emitChanged();
+      }
+    } else {
+      this.syncOverrideFlags();
+      this.emitChanged();
+    }
+    return norm;
+  }
+
+  updateVariant(id: string, patch: Partial<MaterialVariantRecord>): MaterialVariantRecord | null {
+    const existing = this.variants.get(id);
+    if (!existing) return null;
+    const prevBase = existing.baseMaterial;
+    const prevName = existing.name;
+    const wasOverriding = this.overrides.get(prevBase) === prevName;
+
+    const updated = normalizeMaterialVariant({
+      ...existing,
+      ...patch,
+      id: existing.id,
+      name: patch.name ?? existing.name,
+      baseMaterial: patch.baseMaterial ?? existing.baseMaterial,
+    });
+    this.variants.set(id, updated);
+
+    if (patch.isOverride === false && wasOverriding) {
+      this.overrides.delete(prevBase);
+      this.emitOverrideChange(prevBase, '');
+    } else if (patch.isOverride === true && isOverridableBaseMaterial(updated.baseMaterial)) {
+      if (wasOverriding && updated.baseMaterial !== prevBase) {
+        this.overrides.delete(prevBase);
+        this.emitOverrideChange(prevBase, '');
+      }
+      if (this.overrides.get(updated.baseMaterial) !== updated.name) {
+        this.overrides.set(updated.baseMaterial, updated.name);
+        this.emitOverrideChange(updated.baseMaterial, updated.name);
+      }
+    } else if (wasOverriding && (updated.baseMaterial !== prevBase || updated.name !== prevName)) {
+      if (updated.baseMaterial === prevBase) {
+        this.overrides.set(prevBase, updated.name);
+        this.emitOverrideChange(prevBase, updated.name);
+      } else {
+        this.overrides.delete(prevBase);
+        this.emitOverrideChange(prevBase, '');
+        if (updated.isOverride && isOverridableBaseMaterial(updated.baseMaterial)) {
+          this.overrides.set(updated.baseMaterial, updated.name);
+          this.emitOverrideChange(updated.baseMaterial, updated.name);
+        }
+      }
+    }
+    this.syncOverrideFlags();
+    this.emitChanged();
+    return updated;
+  }
+
+  renameVariant(id: string, newName: string): MaterialVariantRecord | null {
+    const existing = this.variants.get(id);
+    if (!existing) return null;
+    const unique = this.ensureUniqueVariantName(existing.baseMaterial, newName, id);
+    return this.updateVariant(id, { name: unique });
+  }
+
+  ensureUniqueVariantName(baseMaterial: string, desiredName: string, excludeId?: string): string {
+    const entry = findMaterialEntry(baseMaterial);
+    const canonBase = entry ? entry.name : baseMaterial;
+    const base = (desiredName || `${canonBase}Variant`).trim() || `${canonBase}Variant`;
+    const used = new Set<string>();
+    for (const v of this.variants.values()) {
+      if (v.baseMaterial === canonBase && v.id !== excludeId) {
+        used.add(v.name.toLowerCase());
+      }
+    }
+    if (!used.has(base.toLowerCase())) return base;
+    let suffix = 2;
+    while (used.has(`${base}${suffix}`.toLowerCase())) {
+      suffix++;
+    }
+    return `${base}${suffix}`;
+  }
+
+  removeVariant(id: string): boolean {
+    const existing = this.variants.get(id);
+    if (!existing) return false;
+    this.variants.delete(id);
+    this.favorites.delete(id);
+    this.recents = this.recents.filter((r) => r !== id);
+    if (this.overrides.get(existing.baseMaterial) === existing.name) {
+      this.overrides.delete(existing.baseMaterial);
+      this.emitOverrideChange(existing.baseMaterial, '');
+    }
+    this.syncOverrideFlags();
+    this.emitChanged();
+    return true;
+  }
+
+  getVariantById(id: string): MaterialVariantRecord | null {
+    return this.variants.get(id) || null;
+  }
+
+  getMaterialVariant(baseMaterial: string, name: string): MaterialVariantRecord | null {
+    const entry = findMaterialEntry(baseMaterial);
+    const canonBase = entry ? entry.name : baseMaterial;
+    for (const v of this.variants.values()) {
+      if (v.baseMaterial === canonBase && v.name === name) return v;
+    }
+    return null;
+  }
+
+  listVariants(baseMaterial?: string): MaterialVariantRecord[] {
+    if (!baseMaterial) return Array.from(this.variants.values());
+    const entry = findMaterialEntry(baseMaterial);
+    const canonBase = entry ? entry.name : baseMaterial;
+    return Array.from(this.variants.values()).filter((v) => v.baseMaterial === canonBase);
+  }
+
+  getBaseMaterialOverride(baseMaterial: string): string {
+    const entry = findMaterialEntry(baseMaterial);
+    if (!entry) return '';
+    return this.overrides.get(entry.name) || '';
+  }
+
+  setBaseMaterialOverride(baseMaterial: string, variantName: string): boolean {
+    const entry = findMaterialEntry(baseMaterial);
+    if (!entry || !isOverridableBaseMaterial(entry.name)) return false;
+    const trimmed = (variantName || '').trim();
+    const prev = this.overrides.get(entry.name) || '';
+    if (!trimmed) {
+      if (prev) {
+        this.overrides.delete(entry.name);
+        this.syncOverrideFlags();
+        this.emitOverrideChange(entry.name, '');
+        this.emitChanged();
+      }
+      return true;
+    }
+    if (prev !== trimmed) {
+      this.overrides.set(entry.name, trimmed);
+      this.syncOverrideFlags();
+      this.emitOverrideChange(entry.name, trimmed);
+      this.emitChanged();
+    }
+    return true;
+  }
+
+  private variantSeq = 0;
+
+  createVariant(
+    baseMaterial: string,
+    partial: Partial<Omit<MaterialVariantRecord, 'id' | 'baseMaterial'>> = {},
+  ): MaterialVariantRecord {
+    const entry = findMaterialEntry(baseMaterial) || ROBLOX_MATERIALS[0];
+    const canonBase = entry.browsable === false ? 'Plastic' : entry.name;
+    let id = `mv-${++this.variantSeq}`;
+    while (this.variants.has(id)) {
+      id = `mv-${++this.variantSeq}`;
+    }
+    const name = this.ensureUniqueVariantName(canonBase, partial.name || `${canonBase}Variant`);
+    return this.registerVariant({
+      ...partial,
+      id,
+      name,
+      baseMaterial: canonBase,
+    });
+  }
+
+  duplicateVariant(id: string): MaterialVariantRecord | null {
+    const src = this.variants.get(id);
+    if (!src) return null;
+    const { id: _oldId, isOverride: _oldOvr, ...rest } = src;
+    return this.createVariant(src.baseMaterial, {
+      ...rest,
+      name: this.ensureUniqueVariantName(src.baseMaterial, `${src.name}Copy`),
+      isOverride: false,
+      ...(src.customColor ? { customColor: [...src.customColor] as [number, number, number] } : {}),
+      ...(src.emissiveTint ? { emissiveTint: [...src.emissiveTint] as [number, number, number] } : {}),
+    });
+  }
+
+  resetAllOverrides(): string[] {
+    const cleared = Array.from(this.overrides.keys());
+    if (cleared.length === 0) return cleared;
+    this.overrides.clear();
+    this.syncOverrideFlags();
+    for (const base of cleared) {
+      this.emitOverrideChange(base, '');
+    }
+    this.emitChanged();
+    return cleared;
+  }
+
+  clearVariants(): void {
+    const hadVariants = this.variants.size > 0;
+    const clearedOverrides = Array.from(this.overrides.keys());
+    for (const id of this.variants.keys()) {
+      this.favorites.delete(id);
+    }
+    const variantIds = new Set(this.variants.keys());
+    this.recents = this.recents.filter((r) => !variantIds.has(r));
+    this.variants.clear();
+    this.overrides.clear();
+    for (const base of clearedOverrides) {
+      this.emitOverrideChange(base, '');
+    }
+    if (hadVariants || clearedOverrides.length > 0) {
+      this.emitChanged();
+    }
+  }
+
+  resolveEffectiveMaterial(
+    baseMaterial: string,
+    explicitVariantName?: string,
+  ): {
+    baseMaterial: string;
+    entry: RobloxMaterialEntry;
+    variant: MaterialVariantRecord | null;
+    source: 'explicit' | 'override' | 'builtin';
+  } {
+    const entry = findMaterialEntry(baseMaterial) || ROBLOX_MATERIALS[0];
+    const trimmed = (explicitVariantName || '').trim();
+    if (trimmed) {
+      const explicit = this.getMaterialVariant(entry.name, trimmed);
+      if (explicit) {
+        return { baseMaterial: entry.name, entry, variant: explicit, source: 'explicit' };
+      }
+    }
+    const overrideName = this.overrides.get(entry.name);
+    if (overrideName) {
+      const overridden = this.getMaterialVariant(entry.name, overrideName);
+      if (overridden) {
+        return { baseMaterial: entry.name, entry, variant: overridden, source: 'override' };
+      }
+    }
+    return { baseMaterial: entry.name, entry, variant: null, source: 'builtin' };
+  }
+
+  getOverrideMap(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [base, name] of this.overrides.entries()) {
+      out[`${base}Name`] = name;
+    }
+    return out;
+  }
+
+  getFullOverrideMap(): Record<string, string> {
+    return {
+      ...getDefaultMaterialOverridesMap(),
+      ...this.getOverrideMap(),
+    };
+  }
+
+  exportSnapshot(): MaterialServiceSnapshot {
+    return {
+      use2022Materials: this.use2022Materials,
+      overrides: this.getOverrideMap(),
+      variants: this.listVariants().map((v) => ({
+        ...v,
+        ...(v.customColor ? { customColor: [...v.customColor] as [number, number, number] } : {}),
+        ...(v.emissiveTint ? { emissiveTint: [...v.emissiveTint] as [number, number, number] } : {}),
+      })),
+      favorites: this.listFavorites(),
+      recents: this.listRecents(),
+    };
+  }
+
+  importSnapshot(snapshot: Partial<MaterialServiceSnapshot>): void {
+    this.variants.clear();
+    this.overrides.clear();
+    this.favorites.clear();
+    this.recents = [];
+    if (typeof snapshot.use2022Materials === 'boolean') {
+      this.use2022Materials = snapshot.use2022Materials;
+    }
+    if (Array.isArray(snapshot.variants)) {
+      for (const raw of snapshot.variants) {
+        if (!raw || typeof raw.id !== 'string' || typeof raw.baseMaterial !== 'string') continue;
+        const norm = normalizeMaterialVariant({
+          ...raw,
+          id: raw.id,
+          name: raw.name || `${raw.baseMaterial}Variant`,
+          baseMaterial: raw.baseMaterial,
+        });
+        this.variants.set(norm.id, norm);
+      }
+    }
+    if (snapshot.overrides && typeof snapshot.overrides === 'object') {
+      for (const [k, v] of Object.entries(snapshot.overrides)) {
+        if (typeof v !== 'string' || !v.trim()) continue;
+        const trimmed = v.trim();
+        const base = k.endsWith('Name') ? k.slice(0, -4) : k;
+        if (isOverridableBaseMaterial(base)) {
+          const entry = findMaterialEntry(base);
+          if (entry && (trimmed !== entry.name || this.getMaterialVariant(entry.name, trimmed))) {
+            this.overrides.set(entry.name, trimmed);
+          }
+        }
+      }
+    }
+    for (const v of this.variants.values()) {
+      if (v.isOverride && isOverridableBaseMaterial(v.baseMaterial) && !this.overrides.has(v.baseMaterial)) {
+        this.overrides.set(v.baseMaterial, v.name);
+      }
+    }
+    if (Array.isArray(snapshot.favorites)) {
+      for (const f of snapshot.favorites) {
+        if (typeof f === 'string' && f.trim()) this.favorites.add(f.trim());
+      }
+    }
+    if (Array.isArray(snapshot.recents)) {
+      for (const r of snapshot.recents) {
+        if (typeof r === 'string' && r.trim() && !this.recents.includes(r.trim()) && this.recents.length < 16) {
+          this.recents.push(r.trim());
+        }
+      }
+    }
+    this.syncOverrideFlags();
+    this.emitChanged();
+  }
+}
+
+export interface MaterialServiceSnapshot {
+  use2022Materials: boolean;
+  overrides: Record<string, string>;
+  variants: MaterialVariantRecord[];
+  favorites?: string[];
+  recents?: string[];
+}
+
+export interface MaterialCatalogDisplayItem {
+  id: string;
+  name: string;
+  baseMaterial: string;
+  category: string;
+  enumValue?: number;
+  entry: RobloxMaterialEntry;
+  isVariant: boolean;
+  variant?: MaterialVariantRecord;
+  isOverridden: boolean;
+  isFavorite: boolean;
+}
+
+export function buildMaterialDisplayCatalog(
+  store: MaterialServiceStore,
+): MaterialCatalogDisplayItem[] {
+  const variantItems: MaterialCatalogDisplayItem[] = store.listVariants().map((v) => {
+    const base = findMaterialEntry(v.baseMaterial) || ROBLOX_MATERIALS[0];
+    return {
+      id: v.id,
+      name: v.name,
+      baseMaterial: v.baseMaterial,
+      category: base.category,
+      enumValue: base.enumValue,
+      entry: v.customColor ? { ...base, color: v.customColor } : base,
+      isVariant: true,
+      variant: v,
+      isOverridden: store.getBaseMaterialOverride(v.baseMaterial) === v.name,
+      isFavorite: store.isFavorite(v.id),
+    };
+  });
+  const builtinItems: MaterialCatalogDisplayItem[] = ROBLOX_MATERIALS.map((entry) => ({
+    id: entry.name,
+    name: entry.name,
+    baseMaterial: entry.name,
+    category: entry.category,
+    enumValue: entry.enumValue,
+    entry,
+    isVariant: false,
+    isOverridden: store.getOverrideStatus(entry.name) === 'Overridden',
+    isFavorite: store.isFavorite(entry.name),
+  }));
+  return [...variantItems, ...builtinItems];
+}
+
+export interface ApplyMaterialPayload {
+  material: string;
+  materialVariant: string;
+  topSurface?: SurfaceTypeName;
+  bottomSurface?: SurfaceTypeName;
+  customPhysicalProperties: {
+    density: number;
+    friction: number;
+    elasticity: number;
+    frictionWeight: number;
+    elasticityWeight: number;
+  };
+}
+
+export function buildApplyMaterialPayload(
+  target: RobloxMaterialEntry | MaterialVariantRecord,
+  surfaces?: { topSurface?: SurfaceTypeName; bottomSurface?: SurfaceTypeName },
+): ApplyMaterialPayload {
+  const isVariant = 'baseMaterial' in target;
+  const baseEntry = isVariant
+    ? findMaterialEntry(target.baseMaterial) || ROBLOX_MATERIALS[0]
+    : target;
+  const top = surfaces?.topSurface && ENUM_SURFACE_TYPE.includes(surfaces.topSurface) ? surfaces.topSurface : undefined;
+  const bot =
+    surfaces?.bottomSurface && ENUM_SURFACE_TYPE.includes(surfaces.bottomSurface) ? surfaces.bottomSurface : undefined;
+  return {
+    material: baseEntry.name,
+    materialVariant: isVariant ? target.name : '',
+    ...(top ? { topSurface: top } : {}),
+    ...(bot ? { bottomSurface: bot } : {}),
+    customPhysicalProperties: {
+      density: isVariant ? target.density : (baseEntry.density ?? 0.7),
+      friction: isVariant ? target.friction : (baseEntry.friction ?? 0.3),
+      elasticity: isVariant ? target.elasticity : (baseEntry.elasticity ?? 0.5),
+      frictionWeight: isVariant ? (target.frictionWeight ?? 1) : 1,
+      elasticityWeight: isVariant ? (target.elasticityWeight ?? 1) : 1,
+    },
+  };
+}
+
+export interface VariantAvgPbr {
+  avgRoughness: number;
+  avgMetalness: number;
+}
+
+export function computeVariantAvgPbr(variant: MaterialVariantRecord): VariantAvgPbr {
+  const base = findMaterialEntry(variant.baseMaterial) || ROBLOX_MATERIALS[0];
+  let avgRoughness = base.roughness;
+  let avgMetalness = base.metalness;
+  if (variant.roughnessMap) {
+    const rTile = REAL_TEXTURE_CACHE.get(variant.roughnessMap.trim());
+    if (rTile) avgRoughness = clamp01(rTile.avgR);
+  }
+  if (variant.metalnessMap) {
+    const mTile = REAL_TEXTURE_CACHE.get(variant.metalnessMap.trim());
+    if (mTile) avgMetalness = clamp01(mTile.avgR);
+  }
+  return { avgRoughness, avgMetalness };
+}
+
+export interface SerializedMaterialVariantProps {
+  Name: string;
+  BaseMaterial: number;
+  BaseMaterialName: string;
+  AvgMetalness: number;
+  AvgRoughness: number;
+  ColorMap: string;
+  MetalnessMap: string;
+  NormalMap: string;
+  RoughnessMap: string;
+  EmissiveMaskContent: string;
+  EmissiveStrength: number;
+  EmissiveTint: [number, number, number];
+  AlphaMode: number;
+  AlphaModeName: MaterialAlphaModeName;
+  MaterialPattern: number;
+  MaterialPatternName: MaterialPatternName;
+  StudsPerTile: number;
+  TexturePack: string;
+  CustomPhysicalProperties: {
+    Density: number;
+    Friction: number;
+    Elasticity: number;
+    FrictionWeight: number;
+    ElasticityWeight: number;
+  };
+}
+
+export function serializeMaterialVariantProps(
+  variant: MaterialVariantRecord,
+): SerializedMaterialVariantProps {
+  const norm = normalizeMaterialVariant(variant);
+  const baseEntry = findMaterialEntry(norm.baseMaterial) || ROBLOX_MATERIALS[0];
+  const alphaMode = norm.alphaMode || 'Overlay';
+  const avgPbr = computeVariantAvgPbr(norm);
+  return {
+    Name: norm.name,
+    BaseMaterial: baseEntry.enumValue ?? 256,
+    BaseMaterialName: baseEntry.name,
+    AvgMetalness: avgPbr.avgMetalness,
+    AvgRoughness: avgPbr.avgRoughness,
+    ColorMap: norm.colorMap,
+    MetalnessMap: norm.metalnessMap,
+    NormalMap: norm.normalMap,
+    RoughnessMap: norm.roughnessMap,
+    EmissiveMaskContent: norm.emissiveMaskContent || '',
+    EmissiveStrength: norm.emissiveStrength ?? 1,
+    EmissiveTint: norm.emissiveTint ? [...norm.emissiveTint] as [number, number, number] : [1, 1, 1],
+    AlphaMode: ENUM_ALPHA_MODE_VALUES[alphaMode],
+    AlphaModeName: alphaMode,
+    MaterialPattern: ENUM_MATERIAL_PATTERN_VALUES[norm.materialPattern],
+    MaterialPatternName: norm.materialPattern,
+    StudsPerTile: norm.studsPerTile,
+    TexturePack: norm.texturePack || '',
+    CustomPhysicalProperties: {
+      Density: norm.density,
+      Friction: norm.friction,
+      Elasticity: norm.elasticity,
+      FrictionWeight: norm.frictionWeight ?? 1,
+      ElasticityWeight: norm.elasticityWeight ?? 1,
+    },
+  };
+}
+
+function extractContentString(primary: unknown, contentObj?: unknown): string {
+  for (const cand of [primary, contentObj]) {
+    if (typeof cand === 'string' && cand.trim()) return cand.trim();
+    if (cand && typeof cand === 'object') {
+      const rec = cand as Record<string, unknown>;
+      const uri = rec.uri ?? rec.Uri ?? rec.url ?? rec.Url;
+      if (typeof uri === 'string' && uri.trim()) return uri.trim();
+    }
+  }
+  return '';
+}
+
+function extractColor3Tuple(val: unknown): [number, number, number] | undefined {
+  if (Array.isArray(val) && val.length === 3) {
+    return [Number(val[0]), Number(val[1]), Number(val[2])];
+  }
+  if (val && typeof val === 'object') {
+    const rec = val as Record<string, unknown>;
+    const r = rec.r ?? rec.R;
+    const g = rec.g ?? rec.G;
+    const b = rec.b ?? rec.B;
+    if (r !== undefined && g !== undefined && b !== undefined) {
+      return [Number(r), Number(g), Number(b)];
+    }
+  }
+  return undefined;
+}
+
+function extractOptionalNumber(val: unknown): number | undefined {
+  if (typeof val === 'number') return val;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const n = Number(val);
+    if (Number.isFinite(n)) return n;
+  }
+  return undefined;
+}
+
+export function deserializeMaterialVariantProps(
+  id: string,
+  props: Record<string, unknown>,
+): MaterialVariantRecord {
+  const rawBase = props.BaseMaterialName ?? props.BaseMaterial;
+  const baseEntry =
+    typeof rawBase === 'number' || typeof rawBase === 'string'
+      ? findMaterialEntry(rawBase) || ROBLOX_MATERIALS[0]
+      : ROBLOX_MATERIALS[0];
+
+  const rawPattern = props.MaterialPatternName ?? props.MaterialPattern;
+  const materialPattern: MaterialPatternName =
+    rawPattern === 'Organic' || rawPattern === 1 || rawPattern === '1' ? 'Organic' : 'Regular';
+
+  const rawAlpha = props.AlphaModeName ?? props.AlphaMode;
+  let alphaMode: MaterialAlphaModeName = 'Overlay';
+  if (typeof rawAlpha === 'string' && ENUM_ALPHA_MODE.includes(rawAlpha as MaterialAlphaModeName)) {
+    alphaMode = rawAlpha as MaterialAlphaModeName;
+  } else {
+    const alphaNum = extractOptionalNumber(rawAlpha);
+    if (alphaNum !== undefined) {
+      const match = ENUM_ALPHA_MODE.find((k) => ENUM_ALPHA_MODE_VALUES[k] === alphaNum);
+      if (match) alphaMode = match;
+    }
+  }
+
+  const cpp =
+    props.CustomPhysicalProperties && typeof props.CustomPhysicalProperties === 'object'
+      ? (props.CustomPhysicalProperties as Record<string, unknown>)
+      : {};
+
+  return normalizeMaterialVariant({
+    id,
+    name: typeof props.Name === 'string' ? props.Name : `${baseEntry.name}Variant`,
+    baseMaterial: baseEntry.name,
+    materialPattern,
+    studsPerTile: extractOptionalNumber(props.StudsPerTile),
+    colorMap: extractContentString(props.ColorMap, props.ColorMapContent),
+    metalnessMap: extractContentString(props.MetalnessMap, props.MetalnessMapContent),
+    normalMap: extractContentString(props.NormalMap, props.NormalMapContent),
+    roughnessMap: extractContentString(props.RoughnessMap, props.RoughnessMapContent),
+    emissiveMaskContent: extractContentString(props.EmissiveMaskContent, props.EmissiveMask),
+    emissiveStrength: extractOptionalNumber(props.EmissiveStrength),
+    emissiveTint: extractColor3Tuple(props.EmissiveTint),
+    alphaMode,
+    texturePack: extractContentString(props.TexturePack, props.TexturePackContent),
+    density: extractOptionalNumber(cpp.Density ?? cpp.density),
+    friction: extractOptionalNumber(cpp.Friction ?? cpp.friction),
+    elasticity: extractOptionalNumber(cpp.Elasticity ?? cpp.elasticity),
+    frictionWeight: extractOptionalNumber(cpp.FrictionWeight ?? cpp.frictionWeight),
+    elasticityWeight: extractOptionalNumber(cpp.ElasticityWeight ?? cpp.elasticityWeight),
+    isOverride: false,
+  });
+}
+
+export interface MaterialPhysicalProperties {
+  density: number;
+  friction: number;
+  elasticity: number;
+  frictionWeight: number;
+  elasticityWeight: number;
+}
+
+export interface MaterialRenderParams {
+  baseMaterial: string;
+  variantName: string;
+  color: [number, number, number];
+  roughness: number;
+  metalness: number;
+  emissive: number;
+  emissiveStrength: number;
+  emissiveTint: [number, number, number];
+  transparent: number;
+  studsPerTile: number;
+  materialPattern: MaterialPatternName;
+  alphaMode: MaterialAlphaModeName;
+  colorMapUrl: string;
+  normalMapUrl: string;
+  roughnessMapUrl: string;
+  metalnessMapUrl: string;
+  emissiveMaskUrl: string;
+  source: 'explicit' | 'override' | 'builtin';
+}
+
+export interface ResolvedPartMaterial extends MaterialRenderParams {
+  physicalProperties: MaterialPhysicalProperties;
+  variant: MaterialVariantRecord | null;
+}
+
+export function getMaterialPhysicalProperties(
+  materialNameOrEnum: string | number,
+  variant?: MaterialVariantRecord | null,
+): MaterialPhysicalProperties {
+  const entry = findMaterialEntry(materialNameOrEnum) || ROBLOX_MATERIALS[0];
+  return {
+    density: variant ? variant.density : (entry.density ?? 0.7),
+    friction: variant ? variant.friction : (entry.friction ?? 0.3),
+    elasticity: variant ? variant.elasticity : (entry.elasticity ?? 0.5),
+    frictionWeight: variant ? (variant.frictionWeight ?? 1) : 1,
+    elasticityWeight: variant ? (variant.elasticityWeight ?? 1) : 1,
+  };
+}
+
+export function getMaterialRenderParams(
+  baseMaterial: string | number,
+  variant?: MaterialVariantRecord | null,
+  overrideColor?: [number, number, number],
+  source: 'explicit' | 'override' | 'builtin' = variant ? 'explicit' : 'builtin',
+): MaterialRenderParams {
+  const entry = findMaterialEntry(baseMaterial) || ROBLOX_MATERIALS[0];
+  const avgPbr = variant ? computeVariantAvgPbr(variant) : null;
+  const safeColor = sanitizeRgb(overrideColor) || sanitizeRgb(variant?.customColor) || [...entry.color] as [number, number, number];
+  const alphaMode: MaterialAlphaModeName = variant?.alphaMode || 'Overlay';
+  const emissiveStrength = variant?.emissiveStrength ?? 1;
+  const emissiveTint: [number, number, number] = variant?.emissiveTint
+    ? [...variant.emissiveTint] as [number, number, number]
+    : [1, 1, 1];
+  const baseTexUrl = DIRECT_TEXTURE_MATERIALS.has(entry.name) ? getMaterialTextureUrl(entry.name) : '';
+  return {
+    baseMaterial: entry.name,
+    variantName: variant?.name || '',
+    color: safeColor,
+    roughness: avgPbr ? avgPbr.avgRoughness : entry.roughness,
+    metalness: avgPbr ? avgPbr.avgMetalness : entry.metalness,
+    emissive: entry.emissive ?? 0,
+    emissiveStrength,
+    emissiveTint,
+    transparent:
+      alphaMode === 'Opaque'
+        ? 0
+        : alphaMode === 'Transparency'
+          ? Math.max(entry.transparent ?? 0, 0.35)
+          : (entry.transparent ?? 0),
+    studsPerTile: variant?.studsPerTile ?? MATERIAL_VARIANT_LIMITS.studsPerTile.default,
+    materialPattern: variant?.materialPattern || 'Regular',
+    alphaMode,
+    colorMapUrl: variant?.colorMap || baseTexUrl,
+    normalMapUrl: variant?.normalMap || '',
+    roughnessMapUrl: variant?.roughnessMap || '',
+    metalnessMapUrl: variant?.metalnessMap || '',
+    emissiveMaskUrl: variant?.emissiveMaskContent || '',
+    source,
+  };
+}
+
+export function resolvePartMaterial(
+  store: MaterialServiceStore,
+  baseMaterial: string | number,
+  explicitVariantName?: string,
+  overrideColor?: [number, number, number],
+): ResolvedPartMaterial {
+  const entry = findMaterialEntry(baseMaterial) || ROBLOX_MATERIALS[0];
+  const resolved = store.resolveEffectiveMaterial(entry.name, explicitVariantName);
+  const renderParams = getMaterialRenderParams(
+    resolved.baseMaterial,
+    resolved.variant,
+    overrideColor,
+    resolved.source,
+  );
+  return {
+    ...renderParams,
+    physicalProperties: getMaterialPhysicalProperties(resolved.baseMaterial, resolved.variant),
+    variant: resolved.variant,
+  };
+}
+
+export function computePartMass(
+  volume: number,
+  materialNameOrEnum: string | number,
+  variant?: MaterialVariantRecord | null,
+  massless = false,
+): number {
+  if (massless || !Number.isFinite(volume) || volume <= 0) return 0;
+  const props = getMaterialPhysicalProperties(materialNameOrEnum, variant);
+  return volume * props.density;
 }

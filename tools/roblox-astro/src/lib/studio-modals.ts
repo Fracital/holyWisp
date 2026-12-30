@@ -103,6 +103,78 @@ export interface StudioGameItem {
   placeId: number;
   name: string;
   desc?: string;
+  creator?: string;
+}
+
+export async function fetchPublishableUniverses(opts?: {
+  query?: string;
+  signal?: AbortSignal;
+  fetchFn?: typeof fetch;
+}): Promise<StudioGameItem[]> {
+  const f = opts?.fetchFn ?? (typeof fetch === 'function' ? fetch : null);
+  if (!f) return [];
+  const q = (opts?.query || '').trim();
+  const url = q
+    ? `/universes/v1/search?q=${encodeURIComponent(q)}`
+    : '/universes/v1/search';
+  try {
+    const res = await f(url, {
+      method: 'GET',
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+      signal: opts?.signal,
+    });
+    if (!res.ok) return [];
+    const payload = (await res.json()) as { data?: Array<Record<string, unknown>> };
+    const rows = Array.isArray(payload?.data) ? payload.data : [];
+    const out: StudioGameItem[] = [];
+    for (const row of rows) {
+      const placeId = Number(row.rootPlaceId ?? row.id ?? 0);
+      const name = typeof row.name === 'string' && row.name.trim() ? row.name.trim() : '';
+      if (!Number.isFinite(placeId) || placeId <= 0 || !name) continue;
+      out.push({
+        placeId,
+        name,
+        desc: typeof row.description === 'string' ? row.description : undefined,
+        creator: typeof row.creatorName === 'string' ? row.creatorName : undefined,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function uploadPlaceToRoblox(params: {
+  assetId?: number;
+  name: string;
+  description?: string;
+  body?: string | Blob;
+  fetchFn?: typeof fetch;
+}): Promise<{ ok: boolean; assetId: number }> {
+  const f = params.fetchFn ?? (typeof fetch === 'function' ? fetch : null);
+  const targetId = Number.isFinite(params.assetId) && (params.assetId || 0) > 0 ? Math.floor(params.assetId!) : 0;
+  if (!f) return { ok: false, assetId: targetId };
+  const qs = new URLSearchParams();
+  if (targetId > 0) qs.set('assetid', String(targetId));
+  qs.set('type', 'Place');
+  qs.set('name', params.name || 'Untitled Place');
+  if (params.description) qs.set('description', params.description);
+  try {
+    const res = await f(`/Data/Upload.ashx?${qs.toString()}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/xml' },
+      body: params.body ?? '',
+    });
+    if (!res.ok) return { ok: false, assetId: targetId };
+    const text = (await res.text()).trim();
+    const parsed = Number(text);
+    const assetId = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : targetId;
+    return { ok: true, assetId };
+  } catch {
+    return { ok: false, assetId: targetId };
+  }
 }
 
 export interface StudioSettingItem {
@@ -123,6 +195,7 @@ export interface StudioPluginItem {
   version?: string;
   author?: string;
   enabled?: boolean;
+  uninstalled?: boolean;
   desc?: string;
   permissions?: {
     scriptInjection?: boolean;
@@ -150,8 +223,12 @@ export interface StudioPartItem {
 
 export type StudioModalId =
   | 'studio_settings'
+  | 'beta_features'
+  | 'fast_flags'
   | 'game_settings'
   | 'publish_to_roblox'
+  | 'save_to_roblox'
+  | 'export_place'
   | 'open_from_roblox'
   | 'customize_shortcuts'
   | 'manage_plugins'
@@ -169,6 +246,7 @@ export interface StudioModalState {
   activeModal?: StudioModalId | (string & {});
   contextMenu?: StudioContextMenuState;
   selectedId?: number;
+  selectedIds?: number[];
   placeTitle?: string;
   user?: string;
   games?: StudioGameItem[];
@@ -176,8 +254,10 @@ export interface StudioModalState {
   parts?: StudioPartItem[];
   explorer?: Array<{ id: number; name: string; className?: string }>;
   studioSettings?: StudioSettingItem[] | Record<string, unknown>;
+  settings?: StudioSettingItem[] | Record<string, unknown>;
   gameSettings?: Record<string, unknown> | StudioSettingItem[];
   betaFeatures?: StudioSettingItem[] | Record<string, unknown>;
+  customShortcuts?: Record<string, string>;
   plugins?: StudioPluginItem[];
   stats?: Record<string, unknown>;
   toolboxCategory?: ToolboxCategoryId;
@@ -270,8 +350,11 @@ const MATERIALS: readonly MaterialDef[] = [
   { name: 'SmoothPlastic', swatch: '#cfd5dd', pattern: 'linear-gradient(145deg, #e4e8ee 0%, #b5bcc6 100%)' },
   { name: 'Neon', swatch: '#59e5ff', pattern: 'radial-gradient(circle at 35% 35%, #b8f6ff 0%, #19c3e6 70%, #0d8fb0 100%)' },
   { name: 'Glass', swatch: '#bfe4f5', pattern: 'linear-gradient(135deg, rgba(255,255,255,0.85) 0%, rgba(155,212,238,0.55) 55%, rgba(110,175,210,0.75) 100%)' },
+  { name: 'ForceField', swatch: '#4f7cff', pattern: 'linear-gradient(135deg, rgba(98,148,255,0.85) 0%, rgba(164,92,255,0.75) 50%, rgba(56,214,255,0.85) 100%)' },
   { name: 'Metal', swatch: '#8f98a3', pattern: '#8f98a3', textureUrl: '/studio-textures/materials/metal.png' },
+  { name: 'CorrodedMetal', swatch: '#8a624a', pattern: '#8a624a', textureUrl: '/studio-textures/materials/corrodedmetal.png' },
   { name: 'DiamondPlate', swatch: '#7c858f', pattern: '#7c858f', textureUrl: '/studio-textures/materials/diamondplate.png' },
+  { name: 'Foil', swatch: '#c5ccd4', pattern: '#c5ccd4', textureUrl: '/studio-textures/materials/foil.png' },
   { name: 'Wood', swatch: '#9c6e44', pattern: '#9c6e44', textureUrl: '/studio-textures/materials/wood.png' },
   { name: 'WoodPlanks', swatch: '#8a5d36', pattern: '#8a5d36', textureUrl: '/studio-textures/materials/woodplanks.png' },
   { name: 'Brick', swatch: '#a95843', pattern: '#a95843', textureUrl: '/studio-textures/materials/brick.png' },
@@ -279,11 +362,33 @@ const MATERIALS: readonly MaterialDef[] = [
   { name: 'Concrete', swatch: '#9ea0a2', pattern: '#9ea0a2', textureUrl: '/studio-textures/materials/concrete.png' },
   { name: 'Granite', swatch: '#7f7872', pattern: '#7f7872', textureUrl: '/studio-textures/materials/granite.png' },
   { name: 'Marble', swatch: '#e5e3de', pattern: '#e5e3de', textureUrl: '/studio-textures/materials/marble.png' },
+  { name: 'Pebble', swatch: '#8f8b84', pattern: '#8f8b84', textureUrl: '/studio-textures/materials/pebble.png' },
   { name: 'Slate', swatch: '#5f656e', pattern: '#5f656e', textureUrl: '/studio-textures/materials/slate.png' },
   { name: 'Fabric', swatch: '#9a7e9e', pattern: '#9a7e9e', textureUrl: '/studio-textures/materials/fabric.png' },
   { name: 'Sand', swatch: '#d9c28e', pattern: '#d9c28e', textureUrl: '/studio-textures/materials/sand.png' },
   { name: 'Grass', swatch: '#5b9445', pattern: '#5b9445', textureUrl: '/studio-textures/materials/grass.png' },
   { name: 'Ice', swatch: '#a9def5', pattern: '#a9def5', textureUrl: '/studio-textures/materials/ice.png' },
+  { name: 'Asphalt', swatch: '#4a4d52', pattern: 'linear-gradient(135deg, #565a60 0%, #3d4045 100%)' },
+  { name: 'Basalt', swatch: '#3d3e42', pattern: 'linear-gradient(135deg, #4b4d52 0%, #2f3034 100%)' },
+  { name: 'Cardboard', swatch: '#b99364', pattern: 'linear-gradient(135deg, #c7a274 0%, #a57f50 100%)' },
+  { name: 'Carpet', swatch: '#8b7e74', pattern: 'linear-gradient(135deg, #9b8e84 0%, #786c62 100%)' },
+  { name: 'CeramicTiles', swatch: '#d7dde2', pattern: 'linear-gradient(135deg, #e7ecef 0%, #bfc7ce 100%)' },
+  { name: 'ClayRoofTiles', swatch: '#a85a44', pattern: 'linear-gradient(135deg, #bc6b54 0%, #8f4835 100%)' },
+  { name: 'CrackedLava', swatch: '#d94e1f', pattern: 'radial-gradient(circle at 40% 40%, #ff8533 0%, #b83214 60%, #3b2622 100%)' },
+  { name: 'Glacier', swatch: '#8ecbe8', pattern: 'linear-gradient(135deg, #b8e4f7 0%, #68aed1 100%)' },
+  { name: 'Ground', swatch: '#7c654d', pattern: 'linear-gradient(135deg, #8f775d 0%, #66513c 100%)' },
+  { name: 'LeafyGrass', swatch: '#4e7e3c', pattern: 'linear-gradient(135deg, #62984d 0%, #3d682d 100%)' },
+  { name: 'Leather', swatch: '#6d4c3b', pattern: 'linear-gradient(135deg, #805c49 0%, #573b2c 100%)' },
+  { name: 'Limestone', swatch: '#cfc6b4', pattern: 'linear-gradient(135deg, #ddd5c5 0%, #b9af9b 100%)' },
+  { name: 'Mud', swatch: '#59473a', pattern: 'linear-gradient(135deg, #695546 0%, #48382c 100%)' },
+  { name: 'Pavement', swatch: '#8d8f91', pattern: 'linear-gradient(135deg, #9fa1a3 0%, #76787a 100%)' },
+  { name: 'Plaster', swatch: '#ded9cf', pattern: 'linear-gradient(135deg, #ebe7df 0%, #cbc5b9 100%)' },
+  { name: 'Rock', swatch: '#6f6c68', pattern: 'linear-gradient(135deg, #827e79 0%, #5b5854 100%)' },
+  { name: 'RoofShingles', swatch: '#5a5450', pattern: 'linear-gradient(135deg, #6b6460 0%, #47423e 100%)' },
+  { name: 'Rubber', swatch: '#35373b', pattern: 'linear-gradient(135deg, #45484d 0%, #27292c 100%)' },
+  { name: 'Salt', swatch: '#eef0f2', pattern: 'linear-gradient(135deg, #ffffff 0%, #d8dce0 100%)' },
+  { name: 'Sandstone', swatch: '#c4a478', pattern: 'linear-gradient(135deg, #d4b589 0%, #b08f63 100%)' },
+  { name: 'Snow', swatch: '#edf3f8', pattern: 'linear-gradient(135deg, #ffffff 0%, #d9e6f0 100%)' },
 ];
 
 const CLASS_IMAGES_URL = '/studio-icons/ClassImages.PNG';
@@ -350,12 +455,24 @@ const INSERT_CLASSES: readonly InsertableClass[] = [
   { name: 'Cylinder', category: '3D Objects', spriteIdx: 1 },
   { name: 'TrussPart', category: '3D Objects', spriteIdx: 1 },
   { name: 'MeshPart', category: '3D Objects', spriteIdx: 73 },
+  { name: 'UnionOperation', category: '3D Objects', spriteIdx: 73 },
+  { name: 'PartOperation', category: '3D Objects', spriteIdx: 73 },
+  { name: 'IntersectOperation', category: '3D Objects', spriteIdx: 73 },
+  { name: 'NegateOperation', category: '3D Objects', spriteIdx: 72 },
+  { name: 'SpecialMesh', category: '3D Objects', spriteIdx: 8 },
+  { name: 'FileMesh', category: '3D Objects', spriteIdx: 8 },
+  { name: 'BlockMesh', category: '3D Objects', spriteIdx: 8 },
+  { name: 'CylinderMesh', category: '3D Objects', spriteIdx: 8 },
   { name: 'Model', category: 'Containers', spriteIdx: 2, frequent: true },
   { name: 'Folder', category: 'Containers', spriteIdx: 77, frequent: true },
+  { name: 'Configuration', category: 'Containers', spriteIdx: 58 },
+  { name: 'WorldModel', category: 'Containers', spriteIdx: 19 },
+  { name: 'Actor', category: 'Scripting', spriteIdx: 113 },
   { name: 'Script', category: 'Scripting', spriteIdx: 6, frequent: true },
   { name: 'LocalScript', category: 'Scripting', spriteIdx: 18, frequent: true },
   { name: 'ModuleScript', category: 'Scripting', spriteIdx: 76 },
   { name: 'RemoteEvent', category: 'Scripting', spriteIdx: 75 },
+  { name: 'UnreliableRemoteEvent', category: 'Scripting', spriteIdx: 75 },
   { name: 'RemoteFunction', category: 'Scripting', spriteIdx: 74 },
   { name: 'BindableEvent', category: 'Scripting', spriteIdx: 67 },
   { name: 'BindableFunction', category: 'Scripting', spriteIdx: 66 },
@@ -363,40 +480,167 @@ const INSERT_CLASSES: readonly InsertableClass[] = [
   { name: 'Seat', category: 'Gameplay', spriteIdx: 35 },
   { name: 'VehicleSeat', category: 'Gameplay', spriteIdx: 35 },
   { name: 'Tool', category: 'Gameplay', spriteIdx: 17 },
+  { name: 'HopperBin', category: 'Gameplay', spriteIdx: 22 },
+  { name: 'Backpack', category: 'Gameplay', spriteIdx: 20 },
+  { name: 'StarterGear', category: 'Gameplay', spriteIdx: 20 },
+  { name: 'Team', category: 'Gameplay', spriteIdx: 24 },
+  { name: 'Accessory', category: 'Gameplay', spriteIdx: 32 },
+  { name: 'Shirt', category: 'Gameplay', spriteIdx: 43 },
+  { name: 'Pants', category: 'Gameplay', spriteIdx: 44 },
+  { name: 'ShirtGraphic', category: 'Gameplay', spriteIdx: 40 },
+  { name: 'CharacterMesh', category: 'Gameplay', spriteIdx: 60 },
   { name: 'ClickDetector', category: 'Gameplay', spriteIdx: 41 },
+  { name: 'DragDetector', category: 'Gameplay', spriteIdx: 41 },
   { name: 'ProximityPrompt', category: 'Gameplay', spriteIdx: 124 },
+  { name: 'Dialog', category: 'Gameplay', spriteIdx: 62 },
+  { name: 'DialogChoice', category: 'Gameplay', spriteIdx: 63 },
+  { name: 'TextChannel', category: 'Gameplay', spriteIdx: 140 },
+  { name: 'TextChatCommand', category: 'Gameplay', spriteIdx: 138 },
   { name: 'Humanoid', category: 'Gameplay', spriteIdx: 9 },
+  { name: 'HumanoidDescription', category: 'Gameplay', spriteIdx: 104 },
+  { name: 'Animation', category: 'Gameplay', spriteIdx: 60 },
+  { name: 'Animator', category: 'Gameplay', spriteIdx: 60 },
+  { name: 'AnimationController', category: 'Gameplay', spriteIdx: 60 },
+  { name: 'KeyframeSequence', category: 'Gameplay', spriteIdx: 60 },
+  { name: 'Bone', category: 'Gameplay', spriteIdx: 114 },
+  { name: 'Motor6D', category: 'Gameplay', spriteIdx: 106 },
+  { name: 'Weld', category: 'Constraints', spriteIdx: 34 },
+  { name: 'Snap', category: 'Constraints', spriteIdx: 34 },
+  { name: 'Glue', category: 'Constraints', spriteIdx: 34 },
+  { name: 'Motor', category: 'Constraints', spriteIdx: 106 },
+  { name: 'ManualWeld', category: 'Constraints', spriteIdx: 34 },
+  { name: 'ManualGlue', category: 'Constraints', spriteIdx: 34 },
   { name: 'PointLight', category: 'Lighting', spriteIdx: 13, frequent: true },
   { name: 'SpotLight', category: 'Lighting', spriteIdx: 13 },
   { name: 'SurfaceLight', category: 'Lighting', spriteIdx: 13 },
   { name: 'Sky', category: 'Lighting', spriteIdx: 28 },
   { name: 'Atmosphere', category: 'Lighting', spriteIdx: 28 },
+  { name: 'Clouds', category: 'Lighting', spriteIdx: 28 },
   { name: 'BloomEffect', category: 'Lighting', spriteIdx: 83 },
+  { name: 'BlurEffect', category: 'Lighting', spriteIdx: 83 },
   { name: 'ColorCorrectionEffect', category: 'Lighting', spriteIdx: 83 },
+  { name: 'ColorGradingEffect', category: 'Lighting', spriteIdx: 83 },
+  { name: 'DepthOfFieldEffect', category: 'Lighting', spriteIdx: 83 },
+  { name: 'SunRaysEffect', category: 'Lighting', spriteIdx: 83 },
   { name: 'Decal', category: 'Effects', spriteIdx: 7, frequent: true },
   { name: 'Texture', category: 'Effects', spriteIdx: 10 },
+  { name: 'SurfaceAppearance', category: 'Effects', spriteIdx: 10 },
+  { name: 'MaterialVariant', category: 'Effects', spriteIdx: 130 },
+  { name: 'Highlight', category: 'Effects', spriteIdx: 133 },
+  { name: 'SelectionBox', category: 'Effects', spriteIdx: 54 },
+  { name: 'SelectionSphere', category: 'Effects', spriteIdx: 54 },
+  { name: 'SurfaceSelection', category: 'Effects', spriteIdx: 55 },
+  { name: 'Handles', category: 'Effects', spriteIdx: 53 },
+  { name: 'ArcHandles', category: 'Effects', spriteIdx: 56 },
+  { name: 'BoxHandleAdornment', category: 'Effects', spriteIdx: 111 },
+  { name: 'SphereHandleAdornment', category: 'Effects', spriteIdx: 112 },
+  { name: 'CylinderHandleAdornment', category: 'Effects', spriteIdx: 109 },
+  { name: 'ConeHandleAdornment', category: 'Effects', spriteIdx: 110 },
+  { name: 'LineHandleAdornment', category: 'Effects', spriteIdx: 107 },
+  { name: 'ImageHandleAdornment', category: 'Effects', spriteIdx: 108 },
+  { name: 'WireframeHandleAdornment', category: 'Effects', spriteIdx: 113 },
+  { name: 'PathfindingModifier', category: 'Effects', spriteIdx: 128 },
+  { name: 'PathfindingLink', category: 'Effects', spriteIdx: 137 },
+  { name: 'WrapLayer', category: 'Effects', spriteIdx: 126 },
+  { name: 'WrapTarget', category: 'Effects', spriteIdx: 127 },
+  { name: 'WrapDeformer', category: 'Effects', spriteIdx: 127 },
   { name: 'ParticleEmitter', category: 'Effects', spriteIdx: 80 },
+  { name: 'Explosion', category: 'Effects', spriteIdx: 36 },
   { name: 'Fire', category: 'Effects', spriteIdx: 61 },
   { name: 'Smoke', category: 'Effects', spriteIdx: 59 },
   { name: 'Sparkles', category: 'Effects', spriteIdx: 42 },
   { name: 'Beam', category: 'Effects', spriteIdx: 96 },
   { name: 'Trail', category: 'Effects', spriteIdx: 93 },
   { name: 'Sound', category: 'Audio', spriteIdx: 11, frequent: true },
+  { name: 'SoundGroup', category: 'Audio', spriteIdx: 85 },
+  { name: 'AudioPlayer', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioEmitter', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioListener', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioDeviceOutput', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioDeviceInput', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioFader', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioEqualizer', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioCompressor', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioReverb', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioChorus', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioDistortion', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioEcho', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioFlanger', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioPitchShifter', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioAnalyzer', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioFilter', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioLimiter', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioGate', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioChannelSplitter', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioChannelMixer', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioWindSynthesizer', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioRecorder', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioTextToSpeech', category: 'Audio', spriteIdx: 11 },
+  { name: 'AudioSpeechToText', category: 'Audio', spriteIdx: 11 },
+  { name: 'Wire', category: 'Audio', spriteIdx: 11 },
   { name: 'Attachment', category: 'Constraints', spriteIdx: 81 },
   { name: 'WeldConstraint', category: 'Constraints', spriteIdx: 94 },
+  { name: 'HingeConstraint', category: 'Constraints', spriteIdx: 87 },
+  { name: 'BallSocketConstraint', category: 'Constraints', spriteIdx: 86 },
+  { name: 'RopeConstraint', category: 'Constraints', spriteIdx: 89 },
+  { name: 'RodConstraint', category: 'Constraints', spriteIdx: 90 },
+  { name: 'SpringConstraint', category: 'Constraints', spriteIdx: 91 },
+  { name: 'PrismaticConstraint', category: 'Constraints', spriteIdx: 88 },
+  { name: 'CylindricalConstraint', category: 'Constraints', spriteIdx: 95 },
+  { name: 'RigidConstraint', category: 'Constraints', spriteIdx: 135 },
+  { name: 'AlignPosition', category: 'Constraints', spriteIdx: 99 },
+  { name: 'AlignOrientation', category: 'Constraints', spriteIdx: 100 },
+  { name: 'LinearVelocity', category: 'Constraints', spriteIdx: 132 },
+  { name: 'AngularVelocity', category: 'Constraints', spriteIdx: 103 },
+  { name: 'VectorForce', category: 'Constraints', spriteIdx: 102 },
+  { name: 'LineForce', category: 'Constraints', spriteIdx: 101 },
+  { name: 'Torque', category: 'Constraints', spriteIdx: 103 },
+  { name: 'NoCollisionConstraint', category: 'Constraints', spriteIdx: 105 },
+  { name: 'UniversalConstraint', category: 'Constraints', spriteIdx: 123 },
+  { name: 'PlaneConstraint', category: 'Constraints', spriteIdx: 134 },
+  { name: 'TorsionSpringConstraint', category: 'Constraints', spriteIdx: 125 },
   { name: 'ScreenGui', category: 'GUI', spriteIdx: 47, frequent: true },
   { name: 'BillboardGui', category: 'GUI', spriteIdx: 64 },
   { name: 'SurfaceGui', category: 'GUI', spriteIdx: 64 },
   { name: 'Frame', category: 'GUI', spriteIdx: 48 },
+  { name: 'ScrollingFrame', category: 'GUI', spriteIdx: 48 },
+  { name: 'CanvasGroup', category: 'GUI', spriteIdx: 48 },
+  { name: 'ViewportFrame', category: 'GUI', spriteIdx: 52 },
   { name: 'TextLabel', category: 'GUI', spriteIdx: 50 },
   { name: 'TextButton', category: 'GUI', spriteIdx: 51 },
-  { name: 'ImageLabel', category: 'GUI', spriteIdx: 49 },
   { name: 'TextBox', category: 'GUI', spriteIdx: 51 },
+  { name: 'ImageLabel', category: 'GUI', spriteIdx: 49 },
+  { name: 'ImageButton', category: 'GUI', spriteIdx: 52 },
+  { name: 'UICorner', category: 'GUI', spriteIdx: 26 },
+  { name: 'UIStroke', category: 'GUI', spriteIdx: 26 },
+  { name: 'UIPadding', category: 'GUI', spriteIdx: 26 },
+  { name: 'UIGradient', category: 'GUI', spriteIdx: 26 },
+  { name: 'UIListLayout', category: 'GUI', spriteIdx: 26 },
+  { name: 'UIGridLayout', category: 'GUI', spriteIdx: 26 },
+  { name: 'UIPageLayout', category: 'GUI', spriteIdx: 26 },
+  { name: 'UITableLayout', category: 'GUI', spriteIdx: 26 },
+  { name: 'UIAspectRatioConstraint', category: 'GUI', spriteIdx: 26 },
+  { name: 'UISizeConstraint', category: 'GUI', spriteIdx: 26 },
+  { name: 'UITextSizeConstraint', category: 'GUI', spriteIdx: 26 },
+  { name: 'UIScale', category: 'GUI', spriteIdx: 26 },
+  { name: 'UIFlexItem', category: 'GUI', spriteIdx: 26 },
+  { name: 'UIDragDetector', category: 'GUI', spriteIdx: 41 },
+  { name: 'UIBlur', category: 'GUI', spriteIdx: 26 },
+  { name: 'Path2D', category: 'GUI', spriteIdx: 0 },
+  { name: 'ParticleEmitter2D', category: 'GUI', spriteIdx: 80 },
+  { name: 'StyleSheet', category: 'GUI', spriteIdx: 0 },
+  { name: 'StyleRule', category: 'GUI', spriteIdx: 0 },
+  { name: 'StyleDerive', category: 'GUI', spriteIdx: 0 },
+  { name: 'StyleLink', category: 'GUI', spriteIdx: 0 },
   { name: 'IntValue', category: 'Values', spriteIdx: 4 },
   { name: 'NumberValue', category: 'Values', spriteIdx: 4 },
   { name: 'StringValue', category: 'Values', spriteIdx: 4 },
   { name: 'BoolValue', category: 'Values', spriteIdx: 4 },
   { name: 'ObjectValue', category: 'Values', spriteIdx: 4 },
+  { name: 'Color3Value', category: 'Values', spriteIdx: 4 },
+  { name: 'Vector3Value', category: 'Values', spriteIdx: 4 },
+  { name: 'BrickColorValue', category: 'Values', spriteIdx: 4 },
+  { name: 'CFrameValue', category: 'Values', spriteIdx: 4 },
 ];
 
 const INSERT_CATEGORY_ORDER = [
@@ -460,14 +704,31 @@ const SHORTCUTS: readonly ShortcutRow[] = [
   { action: 'New Place / Start Page', category: 'File', shortcut: 'Ctrl+N' },
   { action: 'Open from File...', category: 'File', shortcut: 'Ctrl+O' },
   { action: 'Save to File', category: 'File', shortcut: 'Ctrl+S' },
+  { action: 'Save to File As...', category: 'File', shortcut: 'Ctrl+Shift+S' },
+  { action: 'Publish to Roblox', category: 'File', shortcut: 'Alt+P' },
+  { action: 'Studio Settings', category: 'File', shortcut: 'Alt+S' },
   { action: 'Close Place', category: 'File', shortcut: 'Ctrl+W' },
   { action: 'Undo', category: 'Edit', shortcut: 'Ctrl+Z' },
   { action: 'Redo', category: 'Edit', shortcut: 'Ctrl+Y' },
   { action: 'Copy', category: 'Edit', shortcut: 'Ctrl+C' },
   { action: 'Cut', category: 'Edit', shortcut: 'Ctrl+X' },
   { action: 'Paste', category: 'Edit', shortcut: 'Ctrl+V' },
+  { action: 'Paste Into', category: 'Edit', shortcut: 'Ctrl+Shift+V' },
+  { action: 'Paste at Original Location', category: 'Edit', shortcut: 'Ctrl+Alt+V' },
   { action: 'Duplicate', category: 'Edit', shortcut: 'Ctrl+D' },
   { action: 'Delete Selected', category: 'Edit', shortcut: 'Delete' },
+  { action: 'Rename', category: 'Edit', shortcut: 'F2' },
+  { action: 'Select All', category: 'Edit', shortcut: 'Ctrl+A' },
+  { action: 'Deselect', category: 'Edit', shortcut: 'Ctrl+Shift+A' },
+  { action: 'Group', category: 'Model', shortcut: 'Ctrl+G' },
+  { action: 'Group as Folder', category: 'Model', shortcut: 'Alt+Ctrl+G' },
+  { action: 'Ungroup', category: 'Model', shortcut: 'Ctrl+U' },
+  { action: 'Toggle Lock', category: 'Model', shortcut: 'Alt+L' },
+  { action: 'Toggle Anchor', category: 'Model', shortcut: 'Alt+A' },
+  { action: 'Rotate 90°', category: 'Model', shortcut: 'Ctrl+R' },
+  { action: 'Rotate -90°', category: 'Model', shortcut: 'Ctrl+Shift+R' },
+  { action: 'Tilt 90°', category: 'Model', shortcut: 'Ctrl+T' },
+  { action: 'Tilt -90°', category: 'Model', shortcut: 'Ctrl+Shift+T' },
   { action: 'Insert Object...', category: 'Model', shortcut: 'Ctrl+I' },
   { action: 'Select Tool', category: 'Tools', shortcut: '1' },
   { action: 'Move Tool', category: 'Tools', shortcut: '2' },
@@ -479,7 +740,11 @@ const SHORTCUTS: readonly ShortcutRow[] = [
   { action: 'Fly Down / Up', category: 'Camera', shortcut: 'Q / E' },
   { action: 'Orbit Camera', category: 'Camera', shortcut: 'Right-Drag' },
   { action: 'Pan Camera', category: 'Camera', shortcut: 'Middle-Drag' },
+  { action: 'Toggle Comment', category: 'Script', shortcut: 'Ctrl+/' },
+  { action: 'Format Document', category: 'Script', shortcut: 'Alt+Shift+F' },
   { action: 'Play / Stop Test', category: 'Test', shortcut: 'F5' },
+  { action: 'Run Simulation', category: 'Test', shortcut: 'F8' },
+  { action: 'Stop Simulation', category: 'Test', shortcut: 'Shift+F5' },
   { action: 'Close Modal / Menu', category: 'UI', shortcut: 'Escape' },
 ];
 
@@ -491,15 +756,16 @@ const STUDIO_SETTINGS_CATS = [
   'Audio',
   'Network',
   'Diagnostics',
+  'Beta Features',
 ] as const;
 
-const GAME_SETTINGS_CATS = [
-  'Basic Info',
-  'Permissions',
-  'Avatar',
-  'World',
-  'Options',
-] as const;
+const STUDIO_SETTINGS_CAT_SET = new Set<string>(STUDIO_SETTINGS_CATS);
+
+const STUDIO_SETTING_CATEGORY_ALIAS: Record<string, (typeof STUDIO_SETTINGS_CATS)[number]> = {
+  Grid: 'Studio',
+  Camera: 'Rendering',
+  Beta: 'Beta Features',
+};
 
 const STUDIO_SETTING_CATEGORY_MAP: Record<string, (typeof STUDIO_SETTINGS_CATS)[number]> = {
   darkTheme: 'Studio',
@@ -508,19 +774,32 @@ const STUDIO_SETTING_CATEGORY_MAP: Record<string, (typeof STUDIO_SETTINGS_CATS)[
   autoSaveInterval: 'Studio',
   showGrid: 'Studio',
   snapToGrid: 'Studio',
+  snapRotate: 'Studio',
+  gridMaterial: 'Studio',
+  showPivotIndicator: 'Studio',
+  deviceEmulator: 'Studio',
+  playerEmulator: 'Studio',
   moveIncrement: 'Studio',
   rotateIncrement: 'Studio',
   showOutputTimestamps: 'Studio',
   clearOutputOnPlay: 'Studio',
   cameraSpeed: 'Rendering',
+  showViewSelector: 'Rendering',
   graphicsMode: 'Rendering',
   qualityLevel: 'Rendering',
   showShadows: 'Rendering',
+  wireframeRendering: 'Rendering',
+  uiVisibility: 'Rendering',
+  showBoundingBoxes: 'Rendering',
   newMaterialService: 'Rendering',
   collisionCheck: 'Physics',
   collisionsEnabled: 'Physics',
   joinSurfaces: 'Physics',
   showConstraintDetails: 'Physics',
+  showWelds: 'Physics',
+  constraintDrawOnTop: 'Physics',
+  constraintGizmoScale: 'Physics',
+  showGlobalWind: 'Physics',
   adaptiveTimestepping: 'Physics',
   uiDragDetectors: 'Physics',
   fontSize: 'Script Editor',
@@ -528,6 +807,7 @@ const STUDIO_SETTING_CATEGORY_MAP: Record<string, (typeof STUDIO_SETTINGS_CATS)[
   lineNumbers: 'Script Editor',
   luauTypeSolver: 'Script Editor',
   audioApiBeta: 'Audio',
+  audioMuted: 'Audio',
   httpEnabled: 'Network',
   replicationLag: 'Network',
   serverAuthoritative: 'Network',
@@ -538,19 +818,32 @@ const DEFAULT_STUDIO_SETTINGS: StudioSettingItem[] = [
   { key: 'darkTheme', label: 'Dark Theme', category: 'Studio', value: false, type: 'bool' },
   { key: 'showGrid', label: 'Show Grid', category: 'Studio', value: true, type: 'bool' },
   { key: 'snapToGrid', label: 'Snap to Grid', category: 'Studio', value: true, type: 'bool' },
+  { key: 'snapRotate', label: 'Snap Rotate', category: 'Studio', value: true, type: 'bool' },
+  { key: 'gridMaterial', label: 'Grid Material', category: 'Studio', value: false, type: 'bool' },
+  { key: 'showPivotIndicator', label: 'Show Pivot Indicator', category: 'Studio', value: false, type: 'bool' },
+  { key: 'deviceEmulator', label: 'Device Emulator', category: 'Studio', value: false, type: 'bool' },
+  { key: 'playerEmulator', label: 'Player Emulator', category: 'Studio', value: false, type: 'bool' },
   { key: 'moveIncrement', label: 'Move Increment (Studs)', category: 'Studio', value: 1, type: 'number' },
   { key: 'rotateIncrement', label: 'Rotate Increment (Degrees)', category: 'Studio', value: 45, type: 'number' },
   { key: 'autoSave', label: 'Auto-Recovery Enabled', category: 'Studio', value: true, type: 'bool' },
   { key: 'autoSaveInterval', label: 'Auto-Recovery Interval (Minutes)', category: 'Studio', value: 5, type: 'number' },
   { key: 'showOutputTimestamps', label: 'Show Output Timestamps', category: 'Studio', value: true, type: 'bool' },
   { key: 'cameraSpeed', label: 'Camera Speed', category: 'Rendering', value: 1.5, type: 'number' },
+  { key: 'showViewSelector', label: 'Show View Selector', category: 'Rendering', value: true, type: 'bool' },
   { key: 'graphicsMode', label: 'Graphics Mode', category: 'Rendering', value: 'Automatic', type: 'select', options: ['Automatic', 'Direct3D11', 'Vulkan', 'OpenGL', 'Metal'] },
   { key: 'qualityLevel', label: 'Editor Quality Level', category: 'Rendering', value: 'Automatic', type: 'select', options: ['Automatic', 'Level 1', 'Level 5', 'Level 10', 'Level 21'] },
   { key: 'showShadows', label: 'Render Shadows', category: 'Rendering', value: true, type: 'bool' },
+  { key: 'wireframeRendering', label: 'Wireframe Rendering', category: 'Rendering', value: false, type: 'bool' },
+  { key: 'uiVisibility', label: 'UI Visibility', category: 'Rendering', value: true, type: 'bool' },
+  { key: 'showBoundingBoxes', label: 'Show Bounding Boxes', category: 'Rendering', value: false, type: 'bool' },
   { key: 'newMaterialService', label: 'Material Variants', category: 'Rendering', value: true, type: 'bool', desc: 'Custom PBR surface overrides in MaterialService' },
   { key: 'collisionCheck', label: 'Collisions', category: 'Physics', value: false, type: 'bool' },
   { key: 'joinSurfaces', label: 'Join Surfaces', category: 'Physics', value: false, type: 'bool' },
   { key: 'showConstraintDetails', label: 'Show Constraint Details', category: 'Physics', value: false, type: 'bool' },
+  { key: 'showWelds', label: 'Show Welds', category: 'Physics', value: false, type: 'bool' },
+  { key: 'constraintDrawOnTop', label: 'Draw Constraints On Top', category: 'Physics', value: false, type: 'bool' },
+  { key: 'constraintGizmoScale', label: 'Constraint Gizmo Scale', category: 'Physics', value: 1, type: 'number' },
+  { key: 'showGlobalWind', label: 'Global Wind', category: 'Physics', value: false, type: 'bool' },
   { key: 'adaptiveTimestepping', label: 'Adaptive Physics Timestepping', category: 'Physics', value: true, type: 'bool', desc: 'Variable step solver for idle assemblies' },
   { key: 'uiDragDetectors', label: 'DragDetectors', category: 'Physics', value: true, type: 'bool', desc: 'Interactive 3D drag handles on BaseParts' },
   { key: 'fontSize', label: 'Font Size', category: 'Script Editor', value: '12pt', type: 'select', options: ['10pt', '11pt', '12pt', '14pt', '16pt'] },
@@ -558,35 +851,17 @@ const DEFAULT_STUDIO_SETTINGS: StudioSettingItem[] = [
   { key: 'lineNumbers', label: 'Show Line Numbers', category: 'Script Editor', value: true, type: 'bool' },
   { key: 'luauTypeSolver', label: 'New Luau Type Solver', category: 'Script Editor', value: true, type: 'bool', desc: 'Strict type inference across scripts' },
   { key: 'audioApiBeta', label: 'New Audio API', category: 'Audio', value: true, type: 'bool', desc: 'Graph-based AudioPlayer and AudioEmitter nodes' },
+  { key: 'audioMuted', label: 'Mute Audio', category: 'Audio', value: false, type: 'bool' },
   { key: 'httpEnabled', label: 'Allow HTTP Requests', category: 'Network', value: false, type: 'bool' },
   { key: 'replicationLag', label: 'Incoming Replication Lag (ms)', category: 'Network', value: '0', type: 'select', options: ['0', '50', '100', '250'] },
   { key: 'serverAuthoritative', label: 'Server Authority', category: 'Network', value: true, type: 'bool', desc: 'Client prediction hooks for local testing' },
   { key: 'showPerfStats', label: 'Show Performance Stats', category: 'Diagnostics', value: false, type: 'bool' },
 ];
 
-const GENRES = [
-  'All',
-  'Building',
-  'Horror',
-  'Town and City',
-  'Military',
-  'Comedy',
-  'Medieval',
-  'Adventure',
-  'Sci-Fi',
-  'Naval',
-  'FPS',
-  'RPG',
-  'Sports',
-  'Fighting',
-  'Western',
-] as const;
-
 // Transient modal view state preserved across WASM re-renders of the same modal.
 const viewState = {
   lastModal: '',
   studioCat: STUDIO_SETTINGS_CATS[0] as string,
-  gameCat: GAME_SETTINGS_CATS[0] as string,
   gameCategoryId: 'basic_info' as GameSettingsCategoryId,
   search: '',
   selectedGameId: 0,
@@ -595,11 +870,13 @@ const viewState = {
   insertTab: 'objects' as 'objects' | 'recommended',
   insertRecommendedOnly: false,
   capturingShortcutAction: '' as string,
+  modalCleanup: null as (() => void) | null,
+  previousFocus: null as HTMLElement | null,
   publishName: '',
   publishDesc: '',
   publishCreator: '',
   publishGenre: 'N/A',
-  publishPublic: true,
+  publishPlayability: 'Public' as PlayabilityMode,
   publishMode: 'create' as 'create' | 'overwrite',
   publishTeamCreate: false,
   publishSelectedTargetId: null as string | null,
@@ -641,6 +918,7 @@ function ensureEscapeListener(dispatchEvent: StudioUiEventFn): void {
   if (viewState.escapeInstalled) return;
   viewState.escapeInstalled = true;
   document.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
     if (ev.key !== 'Escape' || !viewState.lastDispatch) return;
     const tbTooltip = document.querySelector('.st-tb-tooltip.is-open') as HTMLElement | null;
     if (tbTooltip) {
@@ -655,6 +933,7 @@ function ensureEscapeListener(dispatchEvent: StudioUiEventFn): void {
       return;
     }
     if (modalRoot && !modalRoot.hidden) {
+      if (viewState.capturingShortcutAction) return;
       ev.preventDefault();
       closeModal(viewState.lastDispatch);
     }
@@ -689,37 +968,121 @@ function inferSettingType(item: StudioSettingItem): 'bool' | 'number' | 'select'
   return 'bool';
 }
 
-function normalizeStudioSettings(state: StudioModalState): Array<StudioSettingItem & { idx: number; inputType: 'bool' | 'number' | 'select' | 'string' }> {
-  const raw = state.studioSettings;
+function resolveStudioSettingCategory(key: string, rawCategory?: string): string {
+  if (rawCategory && STUDIO_SETTINGS_CAT_SET.has(rawCategory)) return rawCategory;
+  if (rawCategory && STUDIO_SETTING_CATEGORY_ALIAS[rawCategory]) {
+    return STUDIO_SETTING_CATEGORY_ALIAS[rawCategory];
+  }
+  return STUDIO_SETTING_CATEGORY_MAP[key] || 'Studio';
+}
+
+function normalizeBetaFeatures(
+  state: StudioModalState,
+): Array<StudioSettingItem & { idx: number; inputType: 'bool'; isBeta: true }> {
+  const raw = state.betaFeatures;
   if (Array.isArray(raw) && raw.length > 0) {
     return raw.map((item, idx) => {
+      const key = item.key || item.name || `beta_${idx}`;
+      const enabled = item.enabled !== undefined ? asBool(item.enabled) : asBool(item.value);
+      return {
+        idx: 100 + idx,
+        key,
+        label: item.label || item.name || item.key || `Beta Feature ${idx + 1}`,
+        category: 'Beta Features',
+        value: enabled,
+        enabled,
+        type: 'bool',
+        inputType: 'bool',
+        desc: item.desc,
+        isBeta: true,
+      };
+    });
+  }
+  if (raw && typeof raw === 'object') {
+    return Object.entries(raw as Record<string, unknown>).map(([key, val], idx) => {
+      const enabled = asBool(val);
+      return {
+        idx: 100 + idx,
+        key,
+        label: key,
+        category: 'Beta Features',
+        value: enabled,
+        enabled,
+        type: 'bool',
+        inputType: 'bool',
+        isBeta: true,
+      };
+    });
+  }
+  return [];
+}
+
+function extractSettingsOverrideMap(
+  raw: StudioSettingItem[] | Record<string, unknown> | undefined,
+): Record<string, boolean | string | number> {
+  const out: Record<string, boolean | string | number> = {};
+  if (!raw) return out;
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const k = item.key || item.name;
+      if (!k) continue;
+      if (item.value !== undefined) out[k] = item.value;
+      else if (item.enabled !== undefined) out[k] = item.enabled;
+    }
+    return out;
+  }
+  if (typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw)) {
+      if (typeof v === 'boolean' || typeof v === 'string' || typeof v === 'number') {
+        out[k] = v;
+      }
+    }
+  }
+  return out;
+}
+
+function normalizeStudioSettings(state: StudioModalState): Array<StudioSettingItem & { idx: number; inputType: 'bool' | 'number' | 'select' | 'string' }> {
+  const raw = state.studioSettings ?? state.settings;
+  const overrides = state.studioSettings && state.settings ? extractSettingsOverrideMap(state.settings) : {};
+  const betas = normalizeBetaFeatures(state);
+  if (Array.isArray(raw) && raw.length > 0) {
+    const base = raw.map((item, idx) => {
       const key = item.key || item.name || `setting_${idx}`;
-      const inputType = inferSettingType(item);
-      const category = item.category || STUDIO_SETTING_CATEGORY_MAP[key] || 'Studio';
+      const hasOverride = Object.prototype.hasOwnProperty.call(overrides, key);
+      const val = hasOverride
+        ? overrides[key]
+        : item.value !== undefined
+          ? item.value
+          : Boolean(item.enabled);
+      const inputType = inferSettingType({ ...item, value: val });
+      const category = resolveStudioSettingCategory(key, item.category);
       return {
         idx,
         key,
         label: item.label || item.name || item.key || `Setting ${idx + 1}`,
         category,
-        value: item.value !== undefined ? item.value : Boolean(item.enabled),
-        enabled: item.enabled !== undefined ? asBool(item.enabled) : asBool(item.value),
+        value: val,
+        enabled: hasOverride ? asBool(val) : item.enabled !== undefined ? asBool(item.enabled) : asBool(val),
         type: inputType,
         inputType,
         options: item.options,
         desc: item.desc,
       };
     });
+    return [...base, ...betas];
   }
   if (raw && typeof raw === 'object') {
-    const rec = raw as Record<string, unknown>;
-    return DEFAULT_STUDIO_SETTINGS.map((def, idx) => {
+    const rec = { ...(raw as Record<string, unknown>), ...overrides };
+    const base = DEFAULT_STUDIO_SETTINGS.map((def, idx) => {
       const k = def.key || `setting_${idx}`;
       const v = k in rec ? rec[k] : def.value;
       const inputType = inferSettingType({ ...def, value: v as boolean | string | number });
       return { ...def, idx, inputType, value: v as boolean | string | number, enabled: asBool(v) };
     });
+    return [...base, ...betas];
   }
-  return DEFAULT_STUDIO_SETTINGS.map((def, idx) => ({ ...def, idx, inputType: inferSettingType(def) }));
+  const base = DEFAULT_STUDIO_SETTINGS.map((def, idx) => ({ ...def, idx, inputType: inferSettingType(def) }));
+  return [...base, ...betas];
 }
 
 function getGameSetting(state: StudioModalState, key: string, fallback: string): string {
@@ -766,9 +1129,10 @@ function attachDialogContextMenuGuard(root: HTMLElement): void {
   });
 }
 
-function isDarkStudioTheme(): boolean {
-  if (typeof document === 'undefined') return false;
-  return document.documentElement.getAttribute('data-studio-theme') === 'dark';
+function isDarkStudioTheme(doc?: Document): boolean {
+  const d = doc ?? (typeof document !== 'undefined' ? document : null);
+  if (!d) return false;
+  return d.documentElement.getAttribute('data-studio-theme') === 'dark';
 }
 
 function buildDialogShell(
@@ -892,14 +1256,15 @@ function buildPopoverShell(
     if (ev.target === backdrop) closeModal(dispatchEvent);
   });
 
+  const win = backdrop.ownerDocument?.defaultView || window;
   const popover = el('div', popoverClass);
   popover.setAttribute('role', 'dialog');
   popover.setAttribute('aria-label', ariaLabel);
   popover.style.width = `${widthPx}px`;
-  popover.style.maxHeight = `${Math.min(maxHeightPx, Math.max(160, window.innerHeight - 16))}px`;
+  popover.style.maxHeight = `${Math.min(maxHeightPx, Math.max(160, win.innerHeight - 16))}px`;
 
   const pad = 6;
-  const effH = Math.min(maxHeightPx, Math.max(160, window.innerHeight - 16));
+  const effH = Math.min(maxHeightPx, Math.max(160, win.innerHeight - 16));
   let left = defaultPos.left;
   let top = defaultPos.top;
 
@@ -907,14 +1272,14 @@ function buildPopoverShell(
     const r = opts.anchorRect;
     if (side === 'left') {
       left = r.left - widthPx - 4;
-      if (left < pad && r.right + 4 + widthPx <= window.innerWidth - pad) {
+      if (left < pad && r.right + 4 + widthPx <= win.innerWidth - pad) {
         left = r.right + 4;
       }
       top = r.top;
     } else {
       left = r.left;
       top = r.bottom + 2;
-      if (top + effH > window.innerHeight - pad && r.top - effH - 2 >= pad) {
+      if (top + effH > win.innerHeight - pad && r.top - effH - 2 >= pad) {
         top = r.top - effH - 2;
       }
     }
@@ -928,8 +1293,8 @@ function buildPopoverShell(
     top = opts.cursorY + 4;
   }
 
-  left = Math.max(pad, Math.min(left, window.innerWidth - widthPx - pad));
-  top = Math.max(pad, Math.min(top, window.innerHeight - effH - pad));
+  left = Math.max(pad, Math.min(left, win.innerWidth - widthPx - pad));
+  top = Math.max(pad, Math.min(top, win.innerHeight - effH - pad));
   popover.style.left = `${Math.round(left)}px`;
   popover.style.top = `${Math.round(top)}px`;
   applyAcrylicSurface(popover);
@@ -937,6 +1302,18 @@ function buildPopoverShell(
   popover.addEventListener('mousedown', (ev) => ev.stopPropagation());
   backdrop.append(popover);
   return { backdrop, popover };
+}
+
+function bindSearchClearOnEscape(input: HTMLInputElement, onClear: () => void): void {
+  input.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if (ev.key === 'Escape' && input.value !== '') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      input.value = '';
+      onClear();
+    }
+  });
 }
 
 function makeButton(
@@ -970,7 +1347,8 @@ function renderStudioSettings(
   content.style.padding = '12px 16px';
   const items = normalizeStudioSettings(state);
 
-  for (const cat of STUDIO_SETTINGS_CATS) {
+  for (let i = 0; i < STUDIO_SETTINGS_CATS.length; i++) {
+    const cat = STUDIO_SETTINGS_CATS[i];
     const nav = el('button', 'st-modal-nav-item', cat);
     nav.type = 'button';
     nav.setAttribute('role', 'tab');
@@ -982,6 +1360,20 @@ function renderStudioSettings(
     nav.addEventListener('click', () => {
       viewState.studioCat = cat;
       rerender();
+    });
+    nav.addEventListener('keydown', (ev: KeyboardEvent) => {
+      let nextIdx = -1;
+      if (ev.key === 'ArrowDown') nextIdx = (i + 1) % STUDIO_SETTINGS_CATS.length;
+      else if (ev.key === 'ArrowUp') nextIdx = (i - 1 + STUDIO_SETTINGS_CATS.length) % STUDIO_SETTINGS_CATS.length;
+      else if (ev.key === 'Home') nextIdx = 0;
+      else if (ev.key === 'End') nextIdx = STUDIO_SETTINGS_CATS.length - 1;
+      if (nextIdx >= 0) {
+        ev.preventDefault();
+        viewState.studioCat = STUDIO_SETTINGS_CATS[nextIdx];
+        rerender();
+        const activeTab = document.querySelector('.st-modal-sidebar .st-modal-nav-item.is-active') as HTMLButtonElement | null;
+        activeTab?.focus();
+      }
     });
     sidebar.append(nav);
   }
@@ -995,11 +1387,11 @@ function renderStudioSettings(
   content.append(search);
 
   const headingEl = styleSectionHeading(el('div', 'st-modal-section', viewState.studioCat));
+  headingEl.setAttribute('aria-live', 'polite');
   const listWrap = el('div');
 
   const renderRows = (query: string) => {
     const q = query.trim().toLowerCase();
-    headingEl.textContent = q ? `Search Results (${viewState.studioCat} / All)` : viewState.studioCat;
     listWrap.innerHTML = '';
 
     const shown = q
@@ -1010,6 +1402,9 @@ function renderStudioSettings(
             (it.category || '').toLowerCase().includes(q),
         )
       : items.filter((it) => it.category === viewState.studioCat);
+    headingEl.textContent = q
+      ? `Search Results (${shown.length} match${shown.length === 1 ? '' : 'es'})`
+      : viewState.studioCat;
 
     if (shown.length === 0) {
       const empty = el('div', 'st-modal-row');
@@ -1069,11 +1464,18 @@ function renderStudioSettings(
         inp.id = ctrlId;
         inp.type = 'number';
         inp.step = 'any';
+        inp.min = '0';
         inp.style.width = '110px';
         inp.style.height = '24px';
-        inp.value = item.value !== undefined && item.value !== null ? String(item.value) : '0';
+        const fallbackNum = item.value !== undefined && item.value !== null ? String(item.value) : '0';
+        inp.value = fallbackNum;
         inp.addEventListener('change', () => {
-          dispatchEvent(22, item.idx, `${key}=${inp.value}`);
+          const parsed = Number(inp.value);
+          if (inp.value.trim() === '' || !Number.isFinite(parsed) || parsed < 0) {
+            inp.value = fallbackNum;
+            return;
+          }
+          dispatchEvent(22, item.idx, `${key}=${parsed}`);
         });
         ctrlWrap.append(inp);
       } else if (item.inputType === 'string') {
@@ -1110,11 +1512,403 @@ function renderStudioSettings(
     viewState.search = search.value;
     renderRows(viewState.search);
   });
+  bindSearchClearOnEscape(search, () => {
+    viewState.search = '';
+    renderRows('');
+  });
 
   renderRows(viewState.search);
   content.append(headingEl, listWrap);
   body.append(sidebar, content);
-  footer.append(makeButton('Close', true, () => closeModal(dispatchEvent)));
+  footer.append(
+    makeButton('Reset All Settings', false, () => {
+      for (const def of DEFAULT_STUDIO_SETTINGS) {
+        if (!def.key) continue;
+        const val = typeof def.value === 'boolean' ? (def.value ? '1' : '0') : String(def.value ?? '');
+        dispatchEvent(22, 0, `${def.key}=${val}`);
+      }
+    }),
+    makeButton('Close', true, () => closeModal(dispatchEvent)),
+  );
+  return backdrop;
+}
+
+function renderBetaFeaturesModal(
+  state: StudioModalState,
+  dispatchEvent: StudioUiEventFn,
+): HTMLElement {
+  const { backdrop, body, footer } = buildDialogShell(
+    'Beta Features',
+    dispatchEvent,
+    620,
+    460,
+    '/studio-icons/file_studiosettings.png',
+  );
+  const content = el('div', 'st-modal-content');
+  content.style.padding = '12px 16px';
+  const betas = normalizeBetaFeatures(state);
+
+  const search = el('input', 'st-modal-search');
+  search.type = 'search';
+  search.placeholder = 'Search beta features...';
+  search.setAttribute('aria-label', 'Search beta features');
+  search.value = viewState.search;
+  search.style.marginBottom = '10px';
+  content.append(search);
+
+  const headingEl = styleSectionHeading(el('div', 'st-modal-section', `Beta Features (${betas.length})`));
+  headingEl.setAttribute('aria-live', 'polite');
+  const listWrap = el('div');
+
+  const renderRows = (query: string) => {
+    const q = query.trim().toLowerCase();
+    listWrap.innerHTML = '';
+    const shown = q
+      ? betas.filter(
+          (b) =>
+            (b.label || '').toLowerCase().includes(q) ||
+            (b.key || '').toLowerCase().includes(q) ||
+            (b.desc || '').toLowerCase().includes(q),
+        )
+      : betas;
+    headingEl.textContent = q
+      ? `Beta Features (${shown.length} match${shown.length === 1 ? '' : 'es'})`
+      : `Beta Features (${betas.length})`;
+
+    if (shown.length === 0) {
+      const empty = el('div', 'st-modal-row', q ? 'No matching beta features.' : 'No beta features available.');
+      empty.style.color = 'var(--st-muted)';
+      listWrap.append(empty);
+      return;
+    }
+
+    for (const item of shown) {
+      const row = el('div', 'st-modal-row');
+      row.style.display = 'flex';
+      row.style.alignItems = 'center';
+      row.style.justifyContent = 'space-between';
+      row.style.gap = '12px';
+      row.style.padding = '6px 4px';
+
+      const ctrlId = `st-beta-${item.idx}`;
+      const lblWrap = el('div');
+      lblWrap.style.minWidth = '0';
+      const lbl = el('label', undefined, item.label || item.key || 'Beta Feature');
+      lbl.htmlFor = ctrlId;
+      lbl.style.display = 'block';
+      lblWrap.append(lbl);
+      if (item.desc) {
+        const desc = el('div', undefined, item.desc);
+        desc.style.fontSize = '11px';
+        desc.style.color = 'var(--st-muted)';
+        lblWrap.append(desc);
+      }
+
+      const chk = el('input');
+      chk.id = ctrlId;
+      chk.type = 'checkbox';
+      chk.checked = asBool(item.value);
+      chk.style.width = '15px';
+      chk.style.height = '15px';
+      chk.style.margin = '0';
+      chk.style.cursor = 'pointer';
+      const key = item.key || `beta_${item.idx}`;
+      chk.addEventListener('change', () => {
+        dispatchEvent(22, item.idx, `${key}=${chk.checked ? '1' : '0'}`);
+      });
+
+      row.append(lblWrap, chk);
+      listWrap.append(row);
+    }
+  };
+
+  search.addEventListener('input', () => {
+    viewState.search = search.value;
+    renderRows(viewState.search);
+  });
+  bindSearchClearOnEscape(search, () => {
+    viewState.search = '';
+    renderRows('');
+  });
+
+  renderRows(viewState.search);
+  content.append(headingEl, listWrap);
+  body.append(content);
+  footer.append(makeButton('Save', true, () => closeModal(dispatchEvent)));
+  return backdrop;
+}
+
+const FAST_FLAGS_STORAGE_KEY = 'rbx-studio-fast-flags-v1';
+
+interface FastFlagEntry {
+  name: string;
+  value: string;
+}
+
+const DEFAULT_FAST_FLAGS: readonly FastFlagEntry[] = [
+  { name: 'FFlagDebugStudioAllowFlagEditor', value: 'True' },
+  { name: 'FFlagStudioUnifiedPublishAction', value: 'True' },
+  { name: 'FFlagDevAssetExport', value: 'True' },
+  { name: 'FFlagEnableAudioActivityMonitorCpp', value: 'True' },
+  { name: 'FFlagStudioEnableTerrainPalette4', value: 'True' },
+  { name: 'FFlagStudioRaiseAssistantVisibility', value: 'True' },
+  { name: 'DFFlagDebugRenderForceTechnologyVoxel', value: 'False' },
+  { name: 'FIntTaskSchedulerThreadMin', value: '3' },
+];
+
+function readFastFlagOverrides(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(FAST_FLAGS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string') out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeFastFlagOverrides(map: Record<string, string>): void {
+  try {
+    window.localStorage.setItem(FAST_FLAGS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function renderFastFlagsModal(
+  dispatchEvent: StudioUiEventFn,
+  rerender: () => void,
+): HTMLElement {
+  const { backdrop, body, footer } = buildDialogShell(
+    'Fast Flag Editor',
+    dispatchEvent,
+    640,
+    480,
+    '/studio-icons/file_studiosettings.png',
+  );
+  const content = el('div', 'st-modal-content');
+  content.style.padding = '12px 16px';
+  content.style.display = 'flex';
+  content.style.flexDirection = 'column';
+  content.style.gap = '8px';
+
+  const overrides = readFastFlagOverrides();
+
+  const search = el('input', 'st-modal-search');
+  search.type = 'search';
+  search.placeholder = 'Filter FastFlags (FFlag / DFFlag / FInt)...';
+  search.setAttribute('aria-label', 'Filter FastFlags');
+  search.value = viewState.search;
+  content.append(search);
+
+  const addBar = el('div');
+  addBar.style.display = 'flex';
+  addBar.style.gap = '6px';
+  const nameInp = el('input', 'st-modal-input');
+  nameInp.type = 'text';
+  nameInp.placeholder = 'FFlagName...';
+  nameInp.setAttribute('aria-label', 'New FastFlag name');
+  nameInp.style.flex = '1';
+  const valInp = el('input', 'st-modal-input');
+  valInp.type = 'text';
+  valInp.placeholder = 'True / False / value';
+  valInp.setAttribute('aria-label', 'New FastFlag value');
+  valInp.style.width = '140px';
+  const doAddFlag = () => {
+    const k = nameInp.value.trim();
+    const v = valInp.value.trim();
+    if (!k || !v) return;
+    if (!/^(D?FFlag|S?FFlag|D?FInt|S?FInt|D?FString|S?FString|D?FLog|S?FLog)[A-Za-z0-9_]+$/.test(k)) {
+      flagStatus.textContent = 'Invalid flag name (expected FFlag/DFFlag/FInt/FString/FLog prefix).';
+      flagStatus.style.color = '#d97706';
+      return;
+    }
+    overrides[k] = v;
+    writeFastFlagOverrides(overrides);
+    nameInp.value = '';
+    valInp.value = '';
+    flagStatus.textContent = `Set ${k} = ${v}`;
+    flagStatus.style.color = 'var(--st-muted)';
+    renderList(viewState.search);
+  };
+  const onAddKeydown = (ev: KeyboardEvent) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      doAddFlag();
+    }
+  };
+  nameInp.addEventListener('keydown', onAddKeydown);
+  valInp.addEventListener('keydown', onAddKeydown);
+  addBar.append(nameInp, valInp, makeButton('Set Flag', false, doAddFlag));
+  content.append(addBar);
+
+  const flagStatus = el('div');
+  flagStatus.setAttribute('role', 'status');
+  flagStatus.setAttribute('aria-live', 'polite');
+  flagStatus.style.fontSize = '11px';
+  flagStatus.style.color = 'var(--st-muted)';
+  flagStatus.textContent = `${Object.keys(overrides).length} override(s) saved`;
+  content.append(flagStatus);
+
+  const listWrap = el('div', 'st-modal-list');
+  const renderList = (query: string) => {
+    const q = query.trim().toLowerCase();
+    listWrap.innerHTML = '';
+    const merged = new Map<string, string>();
+    for (const f of DEFAULT_FAST_FLAGS) merged.set(f.name, f.value);
+    for (const [k, v] of Object.entries(overrides)) merged.set(k, v);
+    const entries = [...merged.entries()].filter(
+      ([k, v]) => !q || k.toLowerCase().includes(q) || v.toLowerCase().includes(q),
+    );
+    if (entries.length === 0) {
+      const empty = el('div', 'st-modal-row', 'No matching FastFlags.');
+      empty.style.color = 'var(--st-muted)';
+      listWrap.append(empty);
+      return;
+    }
+    for (const [name, value] of entries) {
+      const row = el('div', 'st-modal-row');
+      row.style.display = 'grid';
+      row.style.gridTemplateColumns = 'minmax(0, 1fr) 140px';
+      row.style.alignItems = 'center';
+      row.style.gap = '10px';
+      row.style.padding = '5px 4px';
+      const lbl = el('span', undefined, name);
+      lbl.style.fontFamily = 'monospace';
+      lbl.style.fontSize = '11.5px';
+      lbl.style.overflow = 'hidden';
+      lbl.style.textOverflow = 'ellipsis';
+      const inp = el('input', 'st-modal-input');
+      inp.type = 'text';
+      inp.value = value;
+      inp.setAttribute('aria-label', `Value for ${name}`);
+      inp.style.height = '24px';
+      inp.addEventListener('change', () => {
+        const nextVal = inp.value.trim();
+        if (nextVal === '') {
+          delete overrides[name];
+          writeFastFlagOverrides(overrides);
+          flagStatus.textContent = `Cleared override for ${name}`;
+          renderList(viewState.search);
+          return;
+        }
+        overrides[name] = nextVal;
+        writeFastFlagOverrides(overrides);
+        flagStatus.textContent = `Updated ${name} = ${nextVal}`;
+      });
+      row.append(lbl, inp);
+      listWrap.append(row);
+    }
+  };
+
+  search.addEventListener('input', () => {
+    viewState.search = search.value;
+    renderList(viewState.search);
+  });
+  bindSearchClearOnEscape(search, () => {
+    viewState.search = '';
+    renderList('');
+  });
+
+  renderList(viewState.search);
+  content.append(listWrap);
+  body.append(content);
+  footer.append(
+    makeButton('Reset Overrides', false, () => {
+      for (const k of Object.keys(overrides)) delete overrides[k];
+      writeFastFlagOverrides(overrides);
+      rerender();
+    }),
+    makeButton('Close', true, () => closeModal(dispatchEvent)),
+  );
+  return backdrop;
+}
+
+function renderExportPlaceModal(
+  state: StudioModalState,
+  dispatchEvent: StudioUiEventFn,
+  opts?: StudioModalOpts,
+): HTMLElement {
+  const { backdrop, body, footer } = buildDialogShell(
+    'Export Place',
+    dispatchEvent,
+    460,
+    250,
+    '/studio-icons/file_saveas.png',
+  );
+  const content = el('div', 'st-modal-content');
+  content.style.padding = '14px 16px';
+  content.style.display = 'flex';
+  content.style.flexDirection = 'column';
+  content.style.gap = '10px';
+
+  const titleSlug = (state.placeTitle || 'UntitledPlace').replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const formatSel = el('select', 'st-modal-select');
+  formatSel.setAttribute('aria-label', 'Export format');
+  const formats: ReadonlyArray<{ id: string; label: string }> = [
+    { id: 'rbxlx', label: 'Roblox XML Place File (*.rbxlx)' },
+    { id: 'obj', label: 'Wavefront 3D Object (*.obj)' },
+    { id: 'gltf', label: 'glTF 2.0 Scene (*.gltf)' },
+  ];
+  for (const f of formats) {
+    const o = el('option', undefined, f.label);
+    o.value = f.id;
+    formatSel.append(o);
+  }
+
+  const nameInput = el('input', 'st-modal-input');
+  nameInput.type = 'text';
+  nameInput.value = `${titleSlug}.rbxlx`;
+  nameInput.setAttribute('aria-label', 'Export filename');
+
+  formatSel.addEventListener('change', () => {
+    const base = nameInput.value.replace(/\.(rbxlx|obj|gltf)$/i, '') || titleSlug;
+    nameInput.value = `${base}.${formatSel.value}`;
+  });
+
+  const fmtRow = el('div', 'st-modal-row');
+  fmtRow.append(el('span', undefined, 'Format'), formatSel);
+  const fileRow = el('div', 'st-modal-row');
+  fileRow.append(el('span', undefined, 'File Name'), nameInput);
+  content.append(fmtRow, fileRow);
+  body.append(content);
+
+  const doExport = () => {
+    const fmt = formatSel.value;
+    const rawName = nameInput.value.trim() || `${titleSlug}.${fmt}`;
+    const ext = `.${fmt}`;
+    const filename = rawName.toLowerCase().endsWith(ext) ? rawName : `${rawName}${ext}`;
+    if (fmt === 'rbxlx' && opts?.onSaveFile) {
+      opts.onSaveFile();
+    } else {
+      window.dispatchEvent(
+        new CustomEvent('rbx-studio-action', {
+          detail: { type: 'export_place', format: fmt, filename },
+        }),
+      );
+    }
+    dispatchEvent(26, 0, `export:${filename}`);
+    closeModal(dispatchEvent);
+  };
+  nameInput.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      doExport();
+    }
+  });
+
+  footer.append(
+    makeButton('Cancel', false, () => closeModal(dispatchEvent)),
+    makeButton('Export', true, doExport),
+  );
   return backdrop;
 }
 
@@ -1196,7 +1990,13 @@ function renderGameSettings(
     monetization: {
       paidAccessEnabled: asBool(getGameSetting(state, 'paidAccessEnabled', '0')),
       paidAccessPrice: Number(getGameSetting(state, 'paidAccessPrice', '25')) || 25,
-      privateServersEnabled: asBool(getGameSetting(state, 'privateServersEnabled', '0')),
+      privateServersEnabled: asBool(
+        getGameSetting(
+          state,
+          'allowPrivateServers',
+          getGameSetting(state, 'privateServersEnabled', '1'),
+        ),
+      ),
       privateServerPrice: Number(getGameSetting(state, 'privateServerPrice', '100')) || 100,
       subscriptionsEnabled: asBool(getGameSetting(state, 'subscriptionsEnabled', '0')),
     },
@@ -1236,7 +2036,13 @@ function renderGameSettings(
     },
     other: {
       allowCopying: asBool(getGameSetting(state, 'allowCopying', '0')),
-      collaborativeEditing: asBool(getGameSetting(state, 'collaborativeEditing', '0')),
+      collaborativeEditing: asBool(
+        getGameSetting(
+          state,
+          'teamCreateEnabled',
+          getGameSetting(state, 'collaborativeEditing', '0'),
+        ),
+      ),
       draftsMode: asBool(getGameSetting(state, 'draftsMode', '0')),
     },
   };
@@ -1272,6 +2078,9 @@ function renderGameSettings(
       dispatchEvent(23, 0, `jumpPower=${next.world.jumpPower}`);
       dispatchEvent(23, 0, `walkSpeed=${next.world.walkSpeed}`);
       dispatchEvent(23, 0, `maxSlopeAngle=${next.world.maxSlopeAngle}`);
+      dispatchEvent(23, 0, `maxPlayers=${next.places[0]?.maxPlayers ?? 50}`);
+      dispatchEvent(23, 0, `allowPrivateServers=${next.monetization.privateServersEnabled ? '1' : '0'}`);
+      dispatchEvent(23, 0, `teamCreateEnabled=${next.other.collaborativeEditing ? '1' : '0'}`);
       dispatchEvent(23, 0, `useJumpPower=${next.world.useJumpPower ? '1' : '0'}`);
       dispatchEvent(26, 0, 'game_settings_saved');
       closeModal(dispatchEvent);
@@ -1323,7 +2132,7 @@ function renderPublishModal(
     genres: [...STUDIO_GENRES],
     playableDevices: { ...viewState.publishDevices },
     teamCreate: viewState.publishTeamCreate,
-    playability: viewState.publishPublic ? 'Public' : 'Private',
+    playability: viewState.publishPlayability,
     existingPlaces: (state.games || []).map((g) => ({
       id: String(g.placeId),
       name: g.name,
@@ -1332,7 +2141,7 @@ function renderPublishModal(
     selectedTargetId: viewState.publishSelectedTargetId,
   };
 
-  viewState.activePluginDialog = renderPublishPlaceAsDialog(dialog, pubState, {
+  const publishHandle = renderPublishPlaceAsDialog(dialog, pubState, {
     iconSrc: '/studio-icons/file_publishas.png',
     onClose: () => closeModal(dispatchEvent),
     onModeChange: (mode) => {
@@ -1344,6 +2153,7 @@ function renderPublishModal(
       viewState.publishCreator = next.creator;
       viewState.publishGenre = next.genre;
       viewState.publishTeamCreate = next.teamCreate;
+      if (next.playability) viewState.publishPlayability = next.playability;
       viewState.publishDevices = { ...next.playableDevices };
       viewState.publishSelectedTargetId = next.selectedTargetId ?? null;
     },
@@ -1352,13 +2162,37 @@ function renderPublishModal(
       dispatchEvent(23, 0, `description=${next.description}`);
       dispatchEvent(23, 0, `genre=${next.genre}`);
       dispatchEvent(23, 0, `playability=${next.playability ?? 'Public'}`);
+      dispatchEvent(23, 0, `teamCreateEnabled=${next.teamCreate ? '1' : '0'}`);
       dispatchEvent(26, 0, `publish:${next.name}`);
+      void uploadPlaceToRoblox({ name: next.name, description: next.description }).then((res) => {
+        if (res.ok && typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('rbx-studio-action', {
+              detail: { type: 'place_published', assetId: res.assetId, name: next.name },
+            }),
+          );
+        }
+      });
       closeModal(dispatchEvent);
     },
     onOverwrite: (next, targetId) => {
+      const numericId = Number(targetId) || 0;
       dispatchEvent(23, 0, `name=${next.name}`);
-      dispatchEvent(6, Number(targetId) || 0, next.name);
+      dispatchEvent(6, numericId, next.name);
       dispatchEvent(26, 0, `publish:${next.name}`);
+      void uploadPlaceToRoblox({
+        assetId: numericId,
+        name: next.name,
+        description: next.description,
+      }).then((res) => {
+        if (res.ok && typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('rbx-studio-action', {
+              detail: { type: 'place_published', assetId: res.assetId, name: next.name },
+            }),
+          );
+        }
+      });
       closeModal(dispatchEvent);
     },
     onSaveToFile: opts?.onSaveFile
@@ -1368,6 +2202,26 @@ function renderPublishModal(
         }
       : undefined,
     onCancel: () => closeModal(dispatchEvent),
+  });
+  viewState.activePluginDialog = publishHandle;
+
+  let pubDisposed = false;
+  const pubAc = typeof AbortController === 'function' ? new AbortController() : null;
+  viewState.modalCleanup = () => {
+    pubDisposed = true;
+    pubAc?.abort();
+  };
+  void fetchPublishableUniverses({ signal: pubAc?.signal }).then((loaded) => {
+    if (pubDisposed || loaded.length === 0) return;
+    const merged = new Map<string, { id: string; name: string; creator: string }>();
+    for (const p of pubState.existingPlaces) merged.set(p.id, p);
+    for (const u of loaded) {
+      const id = String(u.placeId);
+      if (!merged.has(id)) {
+        merged.set(id, { id, name: u.name, creator: u.creator || state.user || 'Me' });
+      }
+    }
+    publishHandle.update({ existingPlaces: [...merged.values()] });
   });
 
   backdrop.append(dialog);
@@ -1397,18 +2251,70 @@ function renderOpenFromRoblox(
   const gamesHeading = styleSectionHeading(el('div', 'st-modal-section', 'My Games'));
   const list = el('div', 'st-modal-list');
 
+  const doOpenSelected = () => {
+    if (viewState.selectedGameId > 0) {
+      dispatchEvent(6, viewState.selectedGameId, '');
+      closeModal(dispatchEvent);
+    } else if (viewState.selectedRecent) {
+      dispatchEvent(6, 0, viewState.selectedRecent);
+      closeModal(dispatchEvent);
+    }
+  };
+
+  const openBtn = makeButton('Open', true, doOpenSelected);
+  const syncOpenBtn = () => {
+    const visibleHasGame =
+      viewState.selectedGameId > 0 &&
+      visibleEntries.some((e) => e.kind === 'game' && e.placeId === viewState.selectedGameId);
+    const visibleHasRecent =
+      Boolean(viewState.selectedRecent) &&
+      visibleEntries.some((e) => e.kind === 'recent' && e.name === viewState.selectedRecent);
+    if (!visibleHasGame && viewState.selectedGameId > 0) viewState.selectedGameId = 0;
+    if (!visibleHasRecent && viewState.selectedRecent) viewState.selectedRecent = '';
+    openBtn.disabled = !(visibleHasGame || visibleHasRecent);
+  };
+
+  type OpenEntry = { kind: 'game'; placeId: number; name: string } | { kind: 'recent'; name: string };
+  let visibleEntries: OpenEntry[] = [];
+  let remoteGames: StudioGameItem[] = [];
+  const mergeGames = (): StudioGameItem[] => {
+    const byId = new Map<number, StudioGameItem>();
+    for (const g of state.games || []) byId.set(g.placeId, g);
+    for (const g of remoteGames) {
+      if (!byId.has(g.placeId)) byId.set(g.placeId, g);
+    }
+    return [...byId.values()];
+  };
+
   const populateList = () => {
     const q = viewState.search.trim().toLowerCase();
-    const games = (state.games || []).filter((g) => !q || g.name.toLowerCase().includes(q) || (g.desc || '').toLowerCase().includes(q));
+    const games = mergeGames().filter((g) => !q || g.name.toLowerCase().includes(q) || (g.desc || '').toLowerCase().includes(q));
     const recent = (state.recent || []).filter((r) => !q || r.toLowerCase().includes(q));
     gamesHeading.hidden = games.length === 0;
     list.innerHTML = '';
+    visibleEntries = [];
 
     for (const g of games) {
-      const item = el('button', 'st-modal-list-item', g.name);
+      visibleEntries.push({ kind: 'game', placeId: g.placeId, name: g.name });
+      const item = el('button', 'st-modal-list-item');
       item.type = 'button';
+      item.style.display = 'flex';
+      item.style.alignItems = 'center';
+      item.style.justifyContent = 'space-between';
+      item.style.gap = '8px';
+      const nameSpan = el('span', undefined, g.name);
+      nameSpan.style.overflow = 'hidden';
+      nameSpan.style.textOverflow = 'ellipsis';
+      nameSpan.style.whiteSpace = 'nowrap';
+      item.append(nameSpan);
+      const metaText = g.creator ? `by ${g.creator} · #${g.placeId}` : `#${g.placeId}`;
+      const metaSpan = el('span', undefined, metaText);
+      metaSpan.style.fontSize = '11px';
+      metaSpan.style.color = 'var(--st-muted)';
+      metaSpan.style.flexShrink = '0';
+      item.append(metaSpan);
       if (viewState.selectedGameId === g.placeId) item.classList.add('is-selected');
-      if (g.desc) item.title = g.desc;
+      item.title = g.desc ? `${g.desc} (PlaceId: ${g.placeId})` : `PlaceId: ${g.placeId}`;
       item.addEventListener('click', () => {
         viewState.selectedGameId = g.placeId;
         viewState.selectedRecent = '';
@@ -1422,6 +2328,7 @@ function renderOpenFromRoblox(
     }
 
     for (const r of recent) {
+      visibleEntries.push({ kind: 'recent', name: r });
       const item = el('button', 'st-modal-list-item', `Recent: ${r}`);
       item.type = 'button';
       if (viewState.selectedRecent === r) item.classList.add('is-selected');
@@ -1440,10 +2347,58 @@ function renderOpenFromRoblox(
     if (list.children.length === 0) {
       list.append(el('div', 'st-modal-list-item', 'No matching places found.'));
     }
+    syncOpenBtn();
   };
+
+  let disposed = false;
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  viewState.modalCleanup = () => {
+    disposed = true;
+    ac?.abort();
+  };
+  void fetchPublishableUniverses({ signal: ac?.signal }).then((loaded) => {
+    if (disposed || loaded.length === 0) return;
+    remoteGames = loaded;
+    populateList();
+  });
+
+  backdrop.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      if (visibleEntries.length === 0) return;
+      ev.preventDefault();
+      const curIdx = visibleEntries.findIndex((e) =>
+        e.kind === 'game' ? e.placeId === viewState.selectedGameId : e.name === viewState.selectedRecent,
+      );
+      const delta = ev.key === 'ArrowDown' ? 1 : -1;
+      const nextIdx =
+        curIdx < 0
+          ? delta > 0
+            ? 0
+            : visibleEntries.length - 1
+          : (curIdx + delta + visibleEntries.length) % visibleEntries.length;
+      const next = visibleEntries[nextIdx];
+      if (next.kind === 'game') {
+        viewState.selectedGameId = next.placeId;
+        viewState.selectedRecent = '';
+      } else {
+        viewState.selectedRecent = next.name;
+        viewState.selectedGameId = 0;
+      }
+      populateList();
+      return;
+    }
+    if (ev.key === 'Enter' && !openBtn.disabled) {
+      ev.preventDefault();
+      doOpenSelected();
+    }
+  });
 
   search.addEventListener('input', () => {
     viewState.search = search.value;
+    populateList();
+  });
+  bindSearchClearOnEscape(search, () => {
+    viewState.search = '';
     populateList();
   });
 
@@ -1452,14 +2407,7 @@ function renderOpenFromRoblox(
   body.append(content);
   footer.append(
     makeButton('Cancel', false, () => closeModal(dispatchEvent)),
-    makeButton('Open', true, () => {
-      if (viewState.selectedGameId > 0) {
-        dispatchEvent(6, viewState.selectedGameId, '');
-      } else if (viewState.selectedRecent) {
-        dispatchEvent(6, 0, viewState.selectedRecent);
-      }
-      closeModal(dispatchEvent);
-    }),
+    openBtn,
   );
   return backdrop;
 }
@@ -1521,6 +2469,7 @@ function formatKeyChord(ev: KeyboardEvent): string | null {
 }
 
 function renderCustomizeShortcuts(
+  state: StudioModalState,
   dispatchEvent: StudioUiEventFn,
   rerender: () => void,
 ): HTMLElement {
@@ -1532,7 +2481,10 @@ function renderCustomizeShortcuts(
     '/studio-icons/file_shortcuts.png',
   );
   const content = el('div', 'st-modal-content');
-  const overrides = readShortcutOverrides();
+  const overrides: Record<string, string> = {
+    ...(state.customShortcuts || {}),
+    ...readShortcutOverrides(),
+  };
 
   const search = el('input', 'st-modal-search');
   search.type = 'search';
@@ -1540,7 +2492,11 @@ function renderCustomizeShortcuts(
   search.value = viewState.search;
   content.append(search);
 
-  const hint = el('div', undefined, 'Click a row and press a key chord to rebind. Press Escape to cancel.');
+  const hint = el(
+    'div',
+    undefined,
+    'Click a row and press a key chord to rebind. Press Backspace to reset to default, or Escape to cancel.',
+  );
   hint.style.fontSize = '11px';
   hint.style.color = 'var(--st-muted)';
   hint.style.margin = '4px 0 6px';
@@ -1549,9 +2505,16 @@ function renderCustomizeShortcuts(
   const list = el('div', 'st-modal-list');
   const populateList = () => {
     const q = viewState.search.trim().toLowerCase();
+    const chordCounts = new Map<string, number>();
+    for (const s of SHORTCUTS) {
+      const bound = (overrides[s.action] ?? s.shortcut).toLowerCase();
+      chordCounts.set(bound, (chordCounts.get(bound) || 0) + 1);
+    }
     list.innerHTML = '';
     for (const s of SHORTCUTS) {
       const bound = overrides[s.action] ?? s.shortcut;
+      const isCustom = Boolean(overrides[s.action] && overrides[s.action] !== s.shortcut);
+      const isConflict = (chordCounts.get(bound.toLowerCase()) || 0) > 1;
       if (
         q &&
         !s.action.toLowerCase().includes(q) &&
@@ -1562,18 +2525,45 @@ function renderCustomizeShortcuts(
       }
       const isCapturing = viewState.capturingShortcutAction === s.action;
       const row = el('div', 'st-modal-row');
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
       row.style.cursor = 'pointer';
       if (isCapturing) {
         row.style.outline = '1px solid var(--st-accent, #0078d4)';
         row.style.background = 'var(--st-dock-row-hover, rgba(0,120,212,0.12))';
       }
       const left = el('span', undefined, `[${s.category}] ${s.action}`);
+      const rightWrap = el('span');
+      rightWrap.style.display = 'inline-flex';
+      rightWrap.style.alignItems = 'center';
+      rightWrap.style.gap = '6px';
       const right = el('span', 'st-ctx-shortcut', isCapturing ? 'Press key chord...' : bound);
-      if (overrides[s.action] && !isCapturing) {
+      if (!isCapturing && isConflict) {
+        right.style.color = '#d97706';
+        right.style.fontWeight = '600';
+        right.title = `Shortcut conflict: ${bound} is bound to multiple actions`;
+      } else if (isCustom && !isCapturing) {
         right.style.color = 'var(--st-accent, #0078d4)';
         right.style.fontWeight = '600';
       }
-      row.append(left, right);
+      rightWrap.append(right);
+      if (isCustom && !isCapturing) {
+        const resetOne = el('button', 'st-modal-btn', 'Reset');
+        resetOne.type = 'button';
+        resetOne.style.padding = '1px 6px';
+        resetOne.style.fontSize = '10px';
+        resetOne.setAttribute('aria-label', `Reset shortcut for ${s.action}`);
+        resetOne.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          delete overrides[s.action];
+          writeShortcutOverrides(overrides);
+          window.dispatchEvent(new CustomEvent('studio-shortcuts-changed'));
+          dispatchEvent(22, 0, `shortcut:${s.action}=`);
+          populateList();
+        });
+        rightWrap.append(resetOne);
+      }
+      row.append(left, rightWrap);
       row.addEventListener('click', () => {
         viewState.capturingShortcutAction = isCapturing ? '' : s.action;
         populateList();
@@ -1582,32 +2572,52 @@ function renderCustomizeShortcuts(
     }
   };
 
-  backdrop.addEventListener(
-    'keydown',
-    (ev: KeyboardEvent) => {
-      if (!viewState.capturingShortcutAction) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (ev.key === 'Escape') {
-        viewState.capturingShortcutAction = '';
-        populateList();
-        return;
-      }
-      const chord = formatKeyChord(ev);
-      if (!chord) return;
+  const onCaptureKeydown = (ev: KeyboardEvent) => {
+    if (!viewState.capturingShortcutAction) return;
+    if (ev.isComposing || ev.keyCode === 229) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.key === 'Escape') {
+      viewState.capturingShortcutAction = '';
+      populateList();
+      return;
+    }
+    if (ev.key === 'Backspace' && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
       const action = viewState.capturingShortcutAction;
-      overrides[action] = chord;
+      delete overrides[action];
       writeShortcutOverrides(overrides);
       window.dispatchEvent(new CustomEvent('studio-shortcuts-changed'));
       viewState.capturingShortcutAction = '';
-      dispatchEvent(22, 0, `shortcut:${action}=${chord}`);
+      dispatchEvent(22, 0, `shortcut:${action}=`);
       populateList();
-    },
-    true,
-  );
+      return;
+    }
+    const chord = formatKeyChord(ev);
+    if (!chord) return;
+    const action = viewState.capturingShortcutAction;
+    overrides[action] = chord;
+    writeShortcutOverrides(overrides);
+    window.dispatchEvent(new CustomEvent('studio-shortcuts-changed'));
+    viewState.capturingShortcutAction = '';
+    dispatchEvent(22, 0, `shortcut:${action}=${chord}`);
+    populateList();
+  };
+
+  if (viewState.modalCleanup) {
+    viewState.modalCleanup();
+    viewState.modalCleanup = null;
+  }
+  document.addEventListener('keydown', onCaptureKeydown, true);
+  viewState.modalCleanup = () => {
+    document.removeEventListener('keydown', onCaptureKeydown, true);
+  };
 
   search.addEventListener('input', () => {
     viewState.search = search.value;
+    populateList();
+  });
+  bindSearchClearOnEscape(search, () => {
+    viewState.search = '';
     populateList();
   });
 
@@ -1647,56 +2657,94 @@ function renderManagePlugins(
   content.style.display = 'flex';
   content.style.flexDirection = 'column';
   content.style.gap = '10px';
-  const plugins = state.plugins || [];
-  const enabledCount = plugins.filter((p) => p.enabled !== false).length;
+  const plugins = (state.plugins || [])
+    .map((plugin, origIdx) => ({ plugin, origIdx }))
+    .filter(({ plugin }) => !plugin.uninstalled);
+  let enabledCount = plugins.filter(({ plugin }) => plugin.enabled !== false).length;
+  let installedCount = plugins.length;
 
   const headingRow = styleSectionHeading(el('div', 'st-modal-section'));
   headingRow.style.display = 'flex';
   headingRow.style.alignItems = 'center';
   headingRow.style.justifyContent = 'space-between';
   headingRow.style.gap = '8px';
-  headingRow.append(el('span', undefined, `Installed Plugins (${plugins.length})`));
+  const headingLabel = el('span', undefined, `Installed Plugins (${installedCount})`);
+  headingRow.append(headingLabel);
   const summary = el(
     'span',
     undefined,
-    plugins.length > 0 ? `${enabledCount} enabled` : 'None active',
+    installedCount > 0 ? `${enabledCount} enabled` : 'None active',
   );
+  const syncPluginCounts = () => {
+    headingLabel.textContent = `Installed Plugins (${installedCount})`;
+    summary.textContent = installedCount > 0 ? `${enabledCount} enabled` : 'None active';
+  };
   summary.style.fontSize = '11px';
   summary.style.fontWeight = '400';
   summary.style.color = 'var(--st-muted)';
   headingRow.append(summary);
   content.append(headingRow);
 
-  if (plugins.length === 0) {
-    const empty = el('div');
-    empty.style.display = 'flex';
-    empty.style.flexDirection = 'column';
-    empty.style.alignItems = 'center';
-    empty.style.justifyContent = 'center';
-    empty.style.gap = '6px';
-    empty.style.padding = '36px 16px';
-    empty.style.textAlign = 'center';
-    empty.style.color = 'var(--st-muted)';
-    empty.style.fontSize = '12px';
-    empty.style.border = '1px dashed var(--st-ribbon-border)';
-    empty.style.borderRadius = '4px';
-    empty.style.background = dark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.015)';
-    const emptyIco = document.createElement('img');
-    emptyIco.src = '/studio-icons/file_plugins.png';
-    emptyIco.alt = '';
-    emptyIco.width = 24;
-    emptyIco.height = 24;
-    emptyIco.style.opacity = '0.55';
-    if (dark) emptyIco.style.filter = 'brightness(0) invert(0.8)';
-    empty.append(emptyIco, el('div', undefined, 'No plugins installed.'));
-    content.append(empty);
-  } else {
+  const search = el('input', 'st-modal-search');
+  search.type = 'search';
+  search.placeholder = 'Filter installed plugins...';
+  search.setAttribute('aria-label', 'Filter installed plugins');
+  search.value = viewState.search;
+  content.append(search);
+
+  const listHost = el('div');
+  listHost.style.display = 'flex';
+  listHost.style.flexDirection = 'column';
+  listHost.style.gap = '4px';
+  content.append(listHost);
+
+  const renderPluginList = (query: string) => {
+    const q = query.trim().toLowerCase();
+    listHost.innerHTML = '';
+    const shown = q
+      ? plugins.filter(
+          ({ plugin: p }) =>
+            p.name.toLowerCase().includes(q) ||
+            (p.author || '').toLowerCase().includes(q) ||
+            (p.desc || '').toLowerCase().includes(q),
+        )
+      : plugins;
+
+    if (shown.length === 0) {
+      const empty = el('div');
+      empty.style.display = 'flex';
+      empty.style.flexDirection = 'column';
+      empty.style.alignItems = 'center';
+      empty.style.justifyContent = 'center';
+      empty.style.gap = '6px';
+      empty.style.padding = '36px 16px';
+      empty.style.textAlign = 'center';
+      empty.style.color = 'var(--st-muted)';
+      empty.style.fontSize = '12px';
+      empty.style.border = '1px dashed var(--st-ribbon-border)';
+      empty.style.borderRadius = '4px';
+      empty.style.background = dark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.015)';
+      const emptyIco = document.createElement('img');
+      emptyIco.src = '/studio-icons/file_plugins.png';
+      emptyIco.alt = '';
+      emptyIco.width = 24;
+      emptyIco.height = 24;
+      emptyIco.style.opacity = '0.55';
+      if (dark) emptyIco.style.filter = 'brightness(0) invert(0.8)';
+      empty.append(
+        emptyIco,
+        el('div', undefined, plugins.length === 0 ? 'No plugins installed.' : 'No matching plugins.'),
+      );
+      listHost.append(empty);
+      return;
+    }
+
     const list = el('div', 'st-modal-list');
     list.style.display = 'flex';
     list.style.flexDirection = 'column';
     list.style.gap = '4px';
-    plugins.forEach((p, idx) => {
-      const isEnabled = p.enabled !== false;
+    shown.forEach(({ plugin: p, origIdx: idx }) => {
+      let isEnabled = p.enabled !== false;
       const row = el('div', 'st-modal-row');
       row.style.padding = '8px 10px';
       row.style.border = '1px solid var(--st-ribbon-border)';
@@ -1785,6 +2833,11 @@ function renderManagePlugins(
       const pid = String(p.id ?? p.name);
       chk.addEventListener('change', () => {
         const next = chk.checked;
+        if (next !== isEnabled) {
+          enabledCount += next ? 1 : -1;
+          isEnabled = next;
+          syncPluginCounts();
+        }
         status.textContent = next ? 'Enabled' : 'Disabled';
         status.style.color = next ? (dark ? '#7ee08f' : '#1f7a34') : 'var(--st-muted)';
         status.style.background = next
@@ -1842,6 +2895,12 @@ function renderManagePlugins(
       );
 
       const uninstallBtn = makeButton('Uninstall', false, () => {
+        if (isEnabled) {
+          enabledCount = Math.max(0, enabledCount - 1);
+          isEnabled = false;
+        }
+        installedCount = Math.max(0, installedCount - 1);
+        syncPluginCounts();
         dispatchEvent(22, 200 + idx, `${pid}:uninstall=1`);
         wrapper.remove();
       });
@@ -1864,8 +2923,18 @@ function renderManagePlugins(
       wrapper.append(row, permsRow);
       list.append(wrapper);
     });
-    content.append(list);
-  }
+    listHost.append(list);
+  };
+
+  search.addEventListener('input', () => {
+    viewState.search = search.value;
+    renderPluginList(viewState.search);
+  });
+  bindSearchClearOnEscape(search, () => {
+    viewState.search = '';
+    renderPluginList('');
+  });
+  renderPluginList(viewState.search);
 
   body.append(content);
   footer.append(makeButton('Close', true, () => closeModal(dispatchEvent)));
@@ -1919,7 +2988,7 @@ function renderAboutStudio(
   heading.style.color = 'var(--st-fg)';
   heading.style.letterSpacing = '-0.01em';
 
-  const versionBadge = el('div', undefined, 'Version 0.578.0.5780566');
+  const versionBadge = el('div', undefined, 'Version 0.751.0.7510000 (64-bit)');
   versionBadge.style.fontSize = '11px';
   versionBadge.style.fontWeight = '600';
   versionBadge.style.fontVariantNumeric = 'tabular-nums';
@@ -1957,7 +3026,7 @@ function renderAboutStudio(
   const copyright = el(
     'div',
     undefined,
-    'Copyright (c) 2023 Roblox Corporation. All rights reserved.',
+    'Copyright (c) 2026 Roblox Corporation. All rights reserved.',
   );
   copyright.style.fontSize = '11px';
   copyright.style.color = 'var(--st-muted)';
@@ -2034,6 +3103,7 @@ function renderInsertObject(
     recommendedTabBtn.style.fontWeight = onRec ? '600' : '400';
     recommendedTabBtn.style.color = onRec ? 'var(--st-fg)' : 'var(--st-muted)';
     recommendedTabBtn.style.borderBottomColor = onRec ? 'var(--st-accent, #0078d4)' : 'transparent';
+    recFilterRow.hidden = onRec;
   };
 
   const searchWrap = el('div', 'st-insert-popover-header');
@@ -2240,6 +3310,11 @@ function renderInsertObject(
     viewState.insertIndex = 0;
     rebuildList(viewState.search);
   });
+  bindSearchClearOnEscape(search, () => {
+    viewState.search = '';
+    viewState.insertIndex = 0;
+    rebuildList('');
+  });
 
   popover.addEventListener('keydown', (ev: KeyboardEvent) => {
     if (ev.key === 'ArrowDown') {
@@ -2254,6 +3329,14 @@ function renderInsertObject(
       if (rowButtons.length > 0) {
         applyHighlight((viewState.insertIndex - 1 + rowButtons.length) % rowButtons.length, true);
       }
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (rowButtons.length > 0) applyHighlight(0, true);
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (rowButtons.length > 0) applyHighlight(rowButtons.length - 1, true);
     } else if (ev.key === 'Enter') {
       ev.preventDefault();
       ev.stopPropagation();
@@ -2289,6 +3372,8 @@ function renderColorPicker(
   );
 
   const targetId = state.selectedId || 0;
+  const isMultiSelect = (state.selectedIds?.length || 0) > 1;
+  const dispatchTargetId = isMultiSelect ? 0 : targetId;
   const activePart = (state.parts || []).find((p) => p.id === targetId);
   const curRgb = activePart && activePart.r !== undefined && activePart.g !== undefined && activePart.b !== undefined
     ? activePart.r <= 1 && activePart.g <= 1 && activePart.b <= 1
@@ -2303,7 +3388,9 @@ function renderColorPicker(
   statusBar.style.borderTop = '1px solid var(--st-menu-divider)';
   statusBar.style.paddingTop = '5px';
 
-  for (const bc of BRICK_COLORS) {
+  const swatchButtons: HTMLButtonElement[] = [];
+  for (let i = 0; i < BRICK_COLORS.length; i++) {
+    const bc = BRICK_COLORS[i];
     const isMatch =
       curRgb !== null &&
       Math.abs(curRgb[0] - bc.rgb[0]) <= 2 &&
@@ -2316,8 +3403,9 @@ function renderColorPicker(
 
     const sw = el('button', isMatch ? 'st-color-popover-swatch is-selected' : 'st-color-popover-swatch');
     sw.type = 'button';
-    sw.title = bc.name;
+    sw.title = `${bc.name} (#${bc.number})`;
     sw.setAttribute('aria-label', bc.name);
+    sw.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
     sw.style.backgroundColor = `rgb(${bc.rgb[0]}, ${bc.rgb[1]}, ${bc.rgb[2]})`;
 
     sw.addEventListener('mouseenter', () => {
@@ -2326,11 +3414,32 @@ function renderColorPicker(
     sw.addEventListener('mouseleave', () => {
       statusBar.textContent = activeColorName;
     });
+    sw.addEventListener('focus', () => {
+      statusBar.textContent = bc.name;
+    });
+    sw.addEventListener('blur', () => {
+      statusBar.textContent = activeColorName;
+    });
+    sw.addEventListener('keydown', (ev: KeyboardEvent) => {
+      const cols = 8;
+      let nextIdx = -1;
+      if (ev.key === 'ArrowRight') nextIdx = (i + 1) % BRICK_COLORS.length;
+      else if (ev.key === 'ArrowLeft') nextIdx = (i - 1 + BRICK_COLORS.length) % BRICK_COLORS.length;
+      else if (ev.key === 'ArrowDown') nextIdx = (i + cols) % BRICK_COLORS.length;
+      else if (ev.key === 'ArrowUp') nextIdx = (i - cols + BRICK_COLORS.length) % BRICK_COLORS.length;
+      else if (ev.key === 'Home') nextIdx = 0;
+      else if (ev.key === 'End') nextIdx = BRICK_COLORS.length - 1;
+      if (nextIdx >= 0) {
+        ev.preventDefault();
+        swatchButtons[nextIdx]?.focus();
+      }
+    });
     sw.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      dispatchEvent(17, targetId, `${bc.rgb[0]},${bc.rgb[1]},${bc.rgb[2]}`);
+      dispatchEvent(17, dispatchTargetId, `${bc.rgb[0]},${bc.rgb[1]},${bc.rgb[2]}`);
       closeModal(dispatchEvent);
     });
+    swatchButtons.push(sw);
     grid.append(sw);
   }
 
@@ -2347,75 +3456,153 @@ function renderMaterialPicker(
     'Material',
     'st-material-popover',
     dispatchEvent,
-    276,
-    360,
+    292,
+    420,
     opts,
     { left: 376, top: 118 },
   );
 
+  const searchWrap = el('div');
+  searchWrap.style.padding = '6px 6px 4px';
+  const search = el('input', 'st-modal-search');
+  search.type = 'search';
+  search.placeholder = 'Filter materials...';
+  search.setAttribute('aria-label', 'Filter materials');
+  search.value = viewState.search;
+  search.style.width = '100%';
+  searchWrap.append(search);
+
   const grid = el('div', 'st-material-popover-grid');
+  grid.style.overflow = 'auto';
 
   const targetId = state.selectedId || 0;
+  const isMultiSelect = (state.selectedIds?.length || 0) > 1;
+  const dispatchTargetId = isMultiSelect ? 0 : targetId;
   const activePart = (state.parts || []).find((p) => p.id === targetId);
   const activeMat = activePart?.material || '';
 
-  for (const mat of MATERIALS) {
-    const isActive = activeMat === mat.name;
-    const card = el('button', isActive ? 'st-material-popover-item is-selected' : 'st-material-popover-item');
-    card.type = 'button';
-    card.title = mat.name;
+  let visibleMaterials: MaterialDef[] = [...MATERIALS];
+  const populateMaterials = (query: string) => {
+    const q = query.trim().toLowerCase();
+    grid.innerHTML = '';
+    const filtered = q
+      ? MATERIALS.filter((m) => m.name.toLowerCase().includes(q))
+      : [...MATERIALS];
+    visibleMaterials = filtered;
 
-    const preview = el('span');
-    preview.setAttribute('aria-hidden', 'true');
-    preview.style.display = 'inline-block';
-    preview.style.width = '20px';
-    preview.style.height = '20px';
-    preview.style.flex = '0 0 20px';
-    preview.style.borderRadius = '2px';
-    preview.style.border = '1px solid var(--st-input-border)';
-    if (mat.textureUrl) {
-      preview.style.backgroundImage = `url('${mat.textureUrl}')`;
-      preview.style.backgroundSize = 'cover';
-      preview.style.backgroundPosition = 'center';
-    } else {
-      preview.style.background = mat.pattern;
+    for (const mat of filtered) {
+      const isActive = activeMat === mat.name;
+      const card = el('button', isActive ? 'st-material-popover-item is-selected' : 'st-material-popover-item');
+      card.type = 'button';
+      card.title = mat.name;
+      card.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+
+      const preview = el('span');
+      preview.setAttribute('aria-hidden', 'true');
+      preview.style.display = 'inline-block';
+      preview.style.width = '20px';
+      preview.style.height = '20px';
+      preview.style.flex = '0 0 20px';
+      preview.style.borderRadius = '2px';
+      preview.style.border = '1px solid var(--st-input-border)';
+      if (mat.textureUrl) {
+        preview.style.backgroundImage = `url('${mat.textureUrl}')`;
+        preview.style.backgroundSize = 'cover';
+        preview.style.backgroundPosition = 'center';
+      } else {
+        preview.style.background = mat.pattern;
+      }
+
+      const label = el('span', undefined, mat.name);
+      label.style.whiteSpace = 'nowrap';
+      label.style.overflow = 'hidden';
+      label.style.textOverflow = 'ellipsis';
+
+      card.append(preview, label);
+
+      card.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        dispatchEvent(18, dispatchTargetId, mat.name);
+        closeModal(dispatchEvent);
+      });
+      grid.append(card);
     }
 
-    const label = el('span', undefined, mat.name);
-    label.style.whiteSpace = 'nowrap';
-    label.style.overflow = 'hidden';
-    label.style.textOverflow = 'ellipsis';
+    if (filtered.length === 0) {
+      grid.append(el('div', 'st-insert-popover-empty', 'No matching materials'));
+    }
+  };
 
-    card.append(preview, label);
-
-    card.addEventListener('click', (ev) => {
+  search.addEventListener('input', () => {
+    viewState.search = search.value;
+    populateMaterials(viewState.search);
+  });
+  search.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if (ev.key === 'Enter' && visibleMaterials.length > 0) {
+      ev.preventDefault();
       ev.stopPropagation();
-      dispatchEvent(18, targetId, mat.name);
+      dispatchEvent(18, dispatchTargetId, visibleMaterials[0].name);
       closeModal(dispatchEvent);
-    });
-    grid.append(card);
-  }
+    }
+  });
+  bindSearchClearOnEscape(search, () => {
+    viewState.search = '';
+    populateMaterials('');
+  });
 
-  popover.append(grid);
+  populateMaterials(viewState.search);
+  popover.append(searchWrap, grid);
   return backdrop;
 }
 
 const INSERT_SERVICES: ReadonlyArray<{ name: string; spriteIdx: number }> = [
   { name: 'Lighting', spriteIdx: 13 },
+  { name: 'ReplicatedFirst', spriteIdx: 70 },
   { name: 'ReplicatedStorage', spriteIdx: 70 },
   { name: 'ServerScriptService', spriteIdx: 71 },
   { name: 'ServerStorage', spriteIdx: 69 },
   { name: 'StarterGui', spriteIdx: 46 },
   { name: 'StarterPack', spriteIdx: 20 },
   { name: 'StarterPlayer', spriteIdx: 79 },
+  { name: 'StarterCharacterScripts', spriteIdx: 78 },
+  { name: 'StarterPlayerScripts', spriteIdx: 78 },
   { name: 'SoundService', spriteIdx: 31 },
   { name: 'Teams', spriteIdx: 23 },
   { name: 'TextChatService', spriteIdx: 143 },
-  { name: 'TweenService', spriteIdx: 0 },
+  { name: 'Chat', spriteIdx: 33 },
+  { name: 'LocalizationService', spriteIdx: 92 },
+  { name: 'MaterialService', spriteIdx: 131 },
+  { name: 'TestService', spriteIdx: 68 },
+  { name: 'VoiceChatService', spriteIdx: 136 },
+  { name: 'BadgeService', spriteIdx: 0 },
   { name: 'CollectionService', spriteIdx: 0 },
+  { name: 'ContextActionService', spriteIdx: 0 },
+  { name: 'DataStoreService', spriteIdx: 0 },
+  { name: 'Debris', spriteIdx: 30 },
+  { name: 'GroupService', spriteIdx: 0 },
+  { name: 'GuiService', spriteIdx: 0 },
+  { name: 'HapticService', spriteIdx: 0 },
+  { name: 'HttpService', spriteIdx: 0 },
+  { name: 'InsertService', spriteIdx: 0 },
+  { name: 'MarketplaceService', spriteIdx: 46 },
+  { name: 'MemoryStoreService', spriteIdx: 0 },
+  { name: 'MessagingService', spriteIdx: 0 },
+  { name: 'PathfindingService', spriteIdx: 0 },
+  { name: 'PhysicsService', spriteIdx: 0 },
+  { name: 'PolicyService', spriteIdx: 0 },
+  { name: 'ProximityPromptService', spriteIdx: 0 },
+  { name: 'RunService', spriteIdx: 0 },
+  { name: 'SocialService', spriteIdx: 0 },
+  { name: 'Stats', spriteIdx: 0 },
+  { name: 'TeleportService', spriteIdx: 0 },
+  { name: 'TweenService', spriteIdx: 0 },
+  { name: 'UserInputService', spriteIdx: 0 },
+  { name: 'VRService', spriteIdx: 0 },
 ];
 
 function renderInsertService(
+  state: StudioModalState,
   dispatchEvent: StudioUiEventFn,
   opts?: StudioModalOpts,
 ): HTMLElement {
@@ -2423,13 +3610,181 @@ function renderInsertService(
     'Insert Service',
     'st-insert-popover st-service-popover',
     dispatchEvent,
-    240,
-    380,
+    256,
+    400,
     opts,
     { left: 320, top: 118 },
   );
 
-  const header = el('div', 'st-insert-popover-header', 'Insert Service');
+  const header = el('div', 'st-insert-popover-header');
+  header.style.display = 'flex';
+  header.style.flexDirection = 'column';
+  header.style.gap = '6px';
+  header.style.padding = '6px 8px';
+  header.style.borderBottom = '1px solid var(--st-menu-divider)';
+
+  const titleEl = el('div', undefined, 'Insert Service');
+  titleEl.style.fontSize = '12px';
+  titleEl.style.fontWeight = '600';
+  titleEl.style.color = 'var(--st-fg)';
+
+  const search = el('input', 'st-insert-search st-insert-popover-search');
+  search.type = 'search';
+  search.placeholder = 'Filter services...';
+  search.setAttribute('aria-label', 'Filter services');
+  search.value = viewState.search;
+  header.append(titleEl, search);
+
+  const existingServices = new Set<string>();
+  for (const node of state.explorer || []) {
+    if (node.className) existingServices.add(node.className);
+    if (node.name) existingServices.add(node.name);
+  }
+
+  const list = el('div', 'st-insert-popover-list');
+  list.setAttribute('role', 'listbox');
+
+  let svcButtons: HTMLButtonElement[] = [];
+  let svcEntries: Array<{ name: string; spriteIdx: number }> = [];
+  let activeIdx = 0;
+
+  const applyHighlight = (idx: number, scrollIntoView: boolean) => {
+    if (svcButtons.length === 0) {
+      activeIdx = 0;
+      return;
+    }
+    activeIdx = Math.max(0, Math.min(idx, svcButtons.length - 1));
+    svcButtons.forEach((btn, i) => {
+      const sel = i === activeIdx;
+      btn.classList.toggle('is-active', sel);
+      btn.setAttribute('aria-selected', sel ? 'true' : 'false');
+      if (sel && scrollIntoView) btn.scrollIntoView({ block: 'nearest' });
+    });
+  };
+
+  const commitService = (svcName: string) => {
+    dispatchEvent(24, 0, svcName);
+    window.dispatchEvent(
+      new CustomEvent('rbx-studio-action', {
+        detail: { type: 'insert_service', className: svcName },
+      }),
+    );
+    closeModal(dispatchEvent);
+  };
+
+  const rebuildList = (query: string) => {
+    const q = query.trim().toLowerCase();
+    list.innerHTML = '';
+    svcButtons = [];
+    svcEntries = INSERT_SERVICES.filter((svc) => !q || svc.name.toLowerCase().includes(q));
+
+    for (let i = 0; i < svcEntries.length; i++) {
+      const svc = svcEntries[i];
+      const btn = el('button', 'st-insert-popover-item');
+      btn.type = 'button';
+      btn.setAttribute('role', 'option');
+      btn.style.justifyContent = 'space-between';
+
+      const left = el('span');
+      left.style.display = 'inline-flex';
+      left.style.alignItems = 'center';
+      left.style.gap = '6px';
+      left.style.minWidth = '0';
+      const label = el('span', undefined, svc.name);
+      label.style.whiteSpace = 'nowrap';
+      label.style.overflow = 'hidden';
+      label.style.textOverflow = 'ellipsis';
+      left.append(createClassIcon(svc.name, svc.spriteIdx), label);
+      btn.append(left);
+
+      if (existingServices.has(svc.name)) {
+        const badge = el('span', undefined, 'Added');
+        badge.style.fontSize = '10px';
+        badge.style.color = 'var(--st-muted)';
+        badge.style.flexShrink = '0';
+        btn.append(badge);
+      }
+
+      btn.addEventListener('mouseenter', () => applyHighlight(i, false));
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        commitService(svc.name);
+      });
+      svcButtons.push(btn);
+      list.append(btn);
+    }
+
+    if (svcEntries.length === 0) {
+      list.append(el('div', 'st-insert-popover-empty', 'No matching services'));
+    }
+    applyHighlight(0, false);
+  };
+
+  search.addEventListener('input', () => {
+    viewState.search = search.value;
+    rebuildList(viewState.search);
+  });
+  bindSearchClearOnEscape(search, () => {
+    viewState.search = '';
+    rebuildList('');
+  });
+
+  popover.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (svcButtons.length > 0) applyHighlight((activeIdx + 1) % svcButtons.length, true);
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (svcButtons.length > 0) applyHighlight((activeIdx - 1 + svcButtons.length) % svcButtons.length, true);
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (svcButtons.length > 0) applyHighlight(0, true);
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (svcButtons.length > 0) applyHighlight(svcButtons.length - 1, true);
+    } else if (ev.key === 'Enter') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const chosen = svcEntries[activeIdx];
+      if (chosen) commitService(chosen.name);
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeModal(dispatchEvent);
+    }
+  });
+
+  rebuildList(viewState.search);
+  popover.append(header, list);
+  return backdrop;
+}
+
+const RIG_PRESETS: ReadonlyArray<{ kind: string; label: string; desc: string }> = [
+  { kind: 'r15_block', label: 'R15 Block Avatar', desc: '15-joint articulated blocky character rig' },
+  { kind: 'r15_mesh', label: 'R15 Mesh Avatar', desc: '15-joint articulated mesh character rig' },
+  { kind: 'r6_block', label: 'R6 Block Avatar', desc: 'Classic 6-part blocky character rig' },
+  { kind: 'r6_mesh', label: 'R6 Mesh Avatar', desc: 'Classic 6-part mesh character rig' },
+];
+
+function renderRigBuilder(
+  dispatchEvent: StudioUiEventFn,
+  opts?: StudioModalOpts,
+): HTMLElement {
+  const { backdrop, popover } = buildPopoverShell(
+    'Rig Builder',
+    'st-insert-popover st-rig-popover',
+    dispatchEvent,
+    272,
+    280,
+    opts,
+    { left: 360, top: 118 },
+  );
+
+  const header = el('div', 'st-insert-popover-header', 'Rig Builder');
   header.style.fontSize = '12px';
   header.style.fontWeight = '600';
   header.style.color = 'var(--st-fg)';
@@ -2439,30 +3794,80 @@ function renderInsertService(
   const list = el('div', 'st-insert-popover-list');
   list.setAttribute('role', 'listbox');
 
-  for (const svc of INSERT_SERVICES) {
+  const buttons: HTMLButtonElement[] = [];
+  let activeIdx = 0;
+  const applyHighlight = (idx: number, focusBtn = false) => {
+    activeIdx = Math.max(0, Math.min(idx, buttons.length - 1));
+    buttons.forEach((b, i) => {
+      const sel = i === activeIdx;
+      b.classList.toggle('is-active', sel);
+      b.setAttribute('aria-selected', sel ? 'true' : 'false');
+      if (sel && focusBtn) b.focus();
+    });
+  };
+  const commitPreset = (kind: string) => {
+    window.dispatchEvent(
+      new CustomEvent('rbx-studio-action', {
+        detail: { type: 'rig', kind },
+      }),
+    );
+    closeModal(dispatchEvent);
+  };
+
+  RIG_PRESETS.forEach((preset, idx) => {
     const btn = el('button', 'st-insert-popover-item');
     btn.type = 'button';
     btn.setAttribute('role', 'option');
-
-    const label = el('span', undefined, svc.name);
-    label.style.whiteSpace = 'nowrap';
-    label.style.overflow = 'hidden';
-    label.style.textOverflow = 'ellipsis';
-    btn.append(createClassIcon(svc.name, svc.spriteIdx), label);
-
+    btn.style.flexDirection = 'column';
+    btn.style.alignItems = 'flex-start';
+    btn.style.gap = '2px';
+    btn.style.padding = '6px 8px';
+    const title = el('span', undefined, preset.label);
+    title.style.fontWeight = '600';
+    title.style.fontSize = '12px';
+    const sub = el('span', undefined, preset.desc);
+    sub.style.fontSize = '10.5px';
+    sub.style.color = 'var(--st-muted)';
+    btn.append(title, sub);
+    btn.addEventListener('mouseenter', () => applyHighlight(idx, false));
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      dispatchEvent(24, 0, svc.name);
-      window.dispatchEvent(
-        new CustomEvent('rbx-studio-action', {
-          detail: { type: 'insert_service', className: svc.name },
-        }),
-      );
-      closeModal(dispatchEvent);
+      commitPreset(preset.kind);
     });
+    buttons.push(btn);
     list.append(btn);
-  }
+  });
 
+  popover.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      applyHighlight((activeIdx + 1) % buttons.length, true);
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      applyHighlight((activeIdx - 1 + buttons.length) % buttons.length, true);
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      applyHighlight(0, true);
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      applyHighlight(buttons.length - 1, true);
+    } else if (ev.key === 'Enter') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const chosen = RIG_PRESETS[activeIdx];
+      if (chosen) commitPreset(chosen.kind);
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeModal(dispatchEvent);
+    }
+  });
+
+  applyHighlight(0, false);
   popover.append(header, list);
   return backdrop;
 }
@@ -2536,20 +3941,52 @@ function renderCollisionGroups(
 
   const nameInput = el('input', 'st-modal-input st-cg-input');
   nameInput.type = 'text';
+  nameInput.maxLength = 100;
   nameInput.placeholder = 'New group name...';
   nameInput.setAttribute('aria-label', 'New collision group name');
   nameInput.style.flex = '1';
 
+  const emitCollisionGroupsChanged = () => {
+    window.dispatchEvent(
+      new CustomEvent('rbx-studio-action', {
+        detail: {
+          type: 'collision_groups_changed',
+          groups: [...data.groups],
+          matrix: { ...data.matrix },
+        },
+      }),
+    );
+  };
+
+  const statusNote = el('div');
+  statusNote.setAttribute('role', 'status');
+  statusNote.setAttribute('aria-live', 'polite');
+  statusNote.style.fontSize = '11px';
+  statusNote.style.color = 'var(--st-muted)';
+  statusNote.textContent = `${data.groups.length} / 32 collision groups`;
+
   const doAddGroup = () => {
     const trimmed = nameInput.value.trim();
-    if (!trimmed || data.groups.includes(trimmed)) return;
+    if (!trimmed) return;
+    if (data.groups.length >= 32) {
+      statusNote.textContent = 'Maximum of 32 collision groups reached.';
+      statusNote.style.color = '#d97706';
+      return;
+    }
+    if (data.groups.some((g) => g.toLowerCase() === trimmed.toLowerCase())) {
+      statusNote.textContent = `Group "${trimmed}" already exists.`;
+      statusNote.style.color = '#d97706';
+      return;
+    }
     data.groups.push(trimmed);
     saveCollisionGroups(data);
+    emitCollisionGroupsChanged();
     nameInput.value = '';
     rerender();
   };
 
   const addBtn = makeButton('Add Group', true, doAddGroup);
+  addBtn.disabled = data.groups.length >= 32;
   nameInput.addEventListener('keydown', (ev: KeyboardEvent) => {
     if (ev.key === 'Enter') {
       ev.preventDefault();
@@ -2574,6 +4011,7 @@ function renderCollisionGroups(
   thead.style.color = 'var(--st-fg, #1f1f1f)';
   const headRow = el('tr');
   const cornerTh = el('th', undefined, 'Group');
+  cornerTh.setAttribute('scope', 'col');
   cornerTh.style.textAlign = 'left';
   cornerTh.style.padding = '6px 8px';
   cornerTh.style.borderBottom = '1px solid var(--st-ribbon-border, #d0d0d0)';
@@ -2581,6 +4019,7 @@ function renderCollisionGroups(
 
   for (const colGroup of data.groups) {
     const th = el('th', undefined, colGroup);
+    th.setAttribute('scope', 'col');
     th.style.padding = '6px 8px';
     th.style.textAlign = 'center';
     th.style.borderBottom = '1px solid var(--st-ribbon-border, #d0d0d0)';
@@ -2588,6 +4027,7 @@ function renderCollisionGroups(
     headRow.append(th);
   }
   const actTh = el('th', undefined, '');
+  actTh.setAttribute('scope', 'col');
   actTh.style.borderBottom = '1px solid var(--st-ribbon-border, #d0d0d0)';
   headRow.append(actTh);
   thead.append(headRow);
@@ -2597,6 +4037,7 @@ function renderCollisionGroups(
   for (const rowGroup of data.groups) {
     const tr = el('tr');
     const rowTh = el('th', undefined, rowGroup);
+    rowTh.setAttribute('scope', 'row');
     rowTh.style.textAlign = 'left';
     rowTh.style.padding = '6px 8px';
     rowTh.style.fontWeight = '500';
@@ -2619,6 +4060,7 @@ function renderCollisionGroups(
       cb.addEventListener('change', () => {
         data.matrix[key] = cb.checked;
         saveCollisionGroups(data);
+        emitCollisionGroupsChanged();
         rerender();
       });
       td.append(cb);
@@ -2636,7 +4078,12 @@ function renderCollisionGroups(
       delBtn.style.fontSize = '11px';
       delBtn.addEventListener('click', () => {
         data.groups = data.groups.filter((g) => g !== rowGroup);
+        for (const k of Object.keys(data.matrix)) {
+          const [ga, gb] = k.split('\0');
+          if (ga === rowGroup || gb === rowGroup) delete data.matrix[k];
+        }
         saveCollisionGroups(data);
+        emitCollisionGroupsChanged();
         rerender();
       });
       delTd.append(delBtn);
@@ -2647,7 +4094,7 @@ function renderCollisionGroups(
   table.append(tbody);
   tableWrap.append(table);
 
-  content.append(addBar, tableWrap);
+  content.append(addBar, statusNote, tableWrap);
   body.append(content);
   footer.append(makeButton('Close', true, () => closeModal(dispatchEvent)));
   return backdrop;
@@ -2785,7 +4232,7 @@ function renderAlignTool(
   actions.style.paddingTop = '6px';
   actions.style.borderTop = '1px solid var(--st-ribbon-border)';
 
-  const applyBtn = makeButton('Apply', true, () => {
+  const applyAlign = () => {
     window.dispatchEvent(
       new CustomEvent('rbx-studio-action', {
         detail: {
@@ -2796,9 +4243,22 @@ function renderAlignTool(
       }),
     );
     closeModal(dispatchEvent);
-  });
+  };
+  const applyBtn = makeButton('Apply', true, applyAlign);
   const cancelBtn = makeButton('Cancel', false, () => closeModal(dispatchEvent));
   actions.append(cancelBtn, applyBtn);
+
+  popover.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      applyAlign();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeModal(dispatchEvent);
+    }
+  });
 
   popover.append(headerRow, grid, actions);
   return backdrop;
@@ -2921,23 +4381,24 @@ function renderToolboxCategoryModal(
     submenuEl = sub;
 
     const pad = TOOLBOX_TIMINGS.POPUP_VIEWPORT_MARGIN_PX;
+    const win = backdrop.ownerDocument?.defaultView || window;
     const rect = anchorBtn.getBoundingClientRect();
     const measured = sub.getBoundingClientRect();
     const subW = measured.width > 0 ? measured.width : 176;
-    const subH = Math.min(measured.height > 0 ? measured.height : 260, window.innerHeight - pad * 2);
+    const subH = Math.min(measured.height > 0 ? measured.height : 260, win.innerHeight - pad * 2);
     let left = rect.right - 1;
-    if (left + subW > window.innerWidth - pad) {
+    if (left + subW > win.innerWidth - pad) {
       left = rect.left - subW + 1;
     }
-    left = Math.max(pad, Math.min(left, Math.max(pad, window.innerWidth - subW - pad)));
+    left = Math.max(pad, Math.min(left, Math.max(pad, win.innerWidth - subW - pad)));
     let top = rect.top - 4;
-    if (top + subH > window.innerHeight - pad) {
-      top = window.innerHeight - subH - pad;
+    if (top + subH > win.innerHeight - pad) {
+      top = win.innerHeight - subH - pad;
     }
-    top = Math.max(pad, Math.min(top, Math.max(pad, window.innerHeight - subH - pad)));
+    top = Math.max(pad, Math.min(top, Math.max(pad, win.innerHeight - subH - pad)));
     sub.style.left = `${Math.round(left)}px`;
     sub.style.top = `${Math.round(top)}px`;
-    sub.style.maxHeight = `${Math.round(window.innerHeight - pad * 2)}px`;
+    sub.style.maxHeight = `${Math.round(win.innerHeight - pad * 2)}px`;
     anchorBtn.setAttribute('aria-expanded', 'true');
     if (focusFirst && subButtons.length > 0) highlightSub(0);
   };
@@ -3011,6 +4472,10 @@ function renderToolboxCategoryModal(
     }
   });
 
+  viewState.modalCleanup = () => {
+    clearTimers();
+    closeSubmenu();
+  };
   highlightCat(activeCatIdx);
   return backdrop;
 }
@@ -3024,23 +4489,45 @@ export function renderStudioModal(
   ensureEscapeListener(dispatchEvent);
 
   const modal = (state.activeModal || '').trim();
+  if (viewState.modalCleanup) {
+    viewState.modalCleanup();
+    viewState.modalCleanup = null;
+  }
   if (!modal) {
     if (viewState.activePluginDialog) {
       viewState.activePluginDialog.destroy();
       viewState.activePluginDialog = null;
     }
+    const prevFocus = viewState.previousFocus;
+    viewState.previousFocus = null;
+    viewState.capturingShortcutAction = '';
     viewState.lastModal = '';
     container.innerHTML = '';
     container.hidden = true;
+    if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+      try {
+        prevFocus.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus restoration errors on non-focusable elements.
+      }
+    }
     return;
   }
 
   const isNewModal = modal !== viewState.lastModal;
   if (isNewModal) {
+    if (!viewState.lastModal) {
+      const doc = container.ownerDocument || document;
+      const active = doc.activeElement as HTMLElement | null;
+      viewState.previousFocus = active && active !== doc.body ? active : null;
+    }
     viewState.lastModal = modal;
     viewState.search = '';
     viewState.insertIndex = 0;
-    if (modal === 'publish_to_roblox') {
+    viewState.capturingShortcutAction = '';
+    viewState.selectedGameId = 0;
+    viewState.selectedRecent = '';
+    if (modal === 'publish_to_roblox' || modal === 'save_to_roblox') {
       viewState.publishName = state.placeTitle || 'Untitled Place';
       viewState.publishCreator = state.user || 'Me';
     }
@@ -3058,17 +4545,27 @@ export function renderStudioModal(
     case 'studio_settings':
       node = renderStudioSettings(state, dispatchEvent, rerender);
       break;
+    case 'beta_features':
+      node = renderBetaFeaturesModal(state, dispatchEvent);
+      break;
+    case 'fast_flags':
+      node = renderFastFlagsModal(dispatchEvent, rerender);
+      break;
     case 'game_settings':
       node = renderGameSettings(state, dispatchEvent, rerender);
       break;
     case 'publish_to_roblox':
+    case 'save_to_roblox':
       node = renderPublishModal(state, dispatchEvent, opts);
+      break;
+    case 'export_place':
+      node = renderExportPlaceModal(state, dispatchEvent, opts);
       break;
     case 'open_from_roblox':
       node = renderOpenFromRoblox(state, dispatchEvent, rerender);
       break;
     case 'customize_shortcuts':
-      node = renderCustomizeShortcuts(dispatchEvent, rerender);
+      node = renderCustomizeShortcuts(state, dispatchEvent, rerender);
       break;
     case 'manage_plugins':
       node = renderManagePlugins(state, dispatchEvent);
@@ -3086,7 +4583,10 @@ export function renderStudioModal(
       node = renderMaterialPicker(state, dispatchEvent, opts);
       break;
     case 'insert_service':
-      node = renderInsertService(dispatchEvent, opts);
+      node = renderInsertService(state, dispatchEvent, opts);
+      break;
+    case 'rig_builder':
+      node = renderRigBuilder(dispatchEvent, opts);
       break;
     case 'collision_groups':
       node = renderCollisionGroups(dispatchEvent, rerender);
@@ -3112,7 +4612,10 @@ export function renderStudioModal(
   container.append(node);
   container.hidden = false;
 
-  if (restoreFocus || (isNewModal && modal === 'insert_object')) {
+  if (
+    restoreFocus ||
+    (isNewModal && (modal === 'insert_object' || modal === 'insert_service' || modal === 'material_picker'))
+  ) {
     const nextSearch = container.querySelector('.st-modal-search, .st-insert-search') as HTMLInputElement | null;
     if (nextSearch) {
       nextSearch.focus();
@@ -3208,16 +4711,20 @@ export function renderContextMenu(
               { sep: true },
             ]
           : []),
-        { label: 'Insert Object', shortcut: 'Ctrl+I', icon: '/studio-icons/ribbon_part_block_16.png', hasSubmenu: true },
+        { label: 'Insert Object', shortcut: getShortcutForAction('Insert Object...', 'Ctrl+I'), icon: '/studio-icons/ribbon_part_block_16.png', hasSubmenu: true },
         { sep: true },
-        { label: 'Copy', shortcut: 'Ctrl+C', icon: '/studio-icons/ribbon_copy_16.png', action: () => (opts?.onCopy ? opts.onCopy() : dispatchEvent(9, 1, '')) },
-        { label: 'Cut', shortcut: 'Ctrl+X', icon: '/studio-icons/ribbon_cut_16.png', action: () => (opts?.onCut ? opts.onCut() : dispatchEvent(9, 2, '')) },
-        { label: 'Paste Into', shortcut: 'Ctrl+Shift+V', icon: '/studio-icons/ribbon_paste_16.png', disabled: !hasTarget, action: () => dispatchEvent(9, 31, '') },
-        { label: 'Duplicate', shortcut: 'Ctrl+D', icon: '/studio-icons/ribbon_duplicate_16.png', action: () => dispatchEvent(9, 27, '') },
-        { label: 'Delete', shortcut: 'Del', action: () => dispatchEvent(9, 26, '') },
+        { label: 'Copy', shortcut: getShortcutForAction('Copy', 'Ctrl+C'), icon: '/studio-icons/ribbon_copy_16.png', disabled: !hasInstanceTarget, action: () => (opts?.onCopy ? opts.onCopy() : dispatchEvent(9, 1, '')) },
+        { label: 'Cut', shortcut: getShortcutForAction('Cut', 'Ctrl+X'), icon: '/studio-icons/ribbon_cut_16.png', disabled: !hasInstanceTarget, action: () => (opts?.onCut ? opts.onCut() : dispatchEvent(9, 2, '')) },
+        { label: 'Paste', shortcut: getShortcutForAction('Paste', 'Ctrl+V'), icon: '/studio-icons/ribbon_paste_16.png', action: () => (opts?.onPaste ? opts.onPaste() : dispatchEvent(9, 30, '')) },
+        { label: 'Paste Into', shortcut: getShortcutForAction('Paste Into', 'Ctrl+Shift+V'), icon: '/studio-icons/ribbon_paste_16.png', disabled: !hasTarget, action: () => dispatchEvent(9, 31, '') },
+        { label: 'Paste Into at Original Location', icon: '/studio-icons/ribbon_paste_16.png', disabled: !hasTarget, action: () => dispatchEvent(9, 38, '') },
+        { label: 'Duplicate', shortcut: getShortcutForAction('Duplicate', 'Ctrl+D'), icon: '/studio-icons/ribbon_duplicate_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 27, '') },
+        { label: 'Delete', shortcut: getShortcutForAction('Delete Selected', 'Del'), disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 26, '') },
         { sep: true },
         {
           label: 'Rename',
+          shortcut: getShortcutForAction('Rename', 'F2'),
+          disabled: !hasInstanceTarget,
           action: () => {
             if (opts?.onRename) {
               opts.onRename(targetId);
@@ -3230,32 +4737,44 @@ export function renderContextMenu(
         },
         { label: 'Select Children', icon: '/studio-icons/ribbon_selectchildren_16.png', disabled: !hasTarget, action: () => dispatchEvent(9, 33, '') },
         { sep: true },
-        { label: 'Group', shortcut: 'Ctrl+G', icon: '/studio-icons/ribbon_group_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 5, '') },
-        { label: 'Ungroup', shortcut: 'Ctrl+U', icon: '/studio-icons/ribbon_ungroup_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 6, '') },
+        { label: 'Group', shortcut: getShortcutForAction('Group', 'Ctrl+G'), icon: '/studio-icons/ribbon_group_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 5, '') },
+        { label: 'Group as Folder', shortcut: getShortcutForAction('Group as Folder', 'Alt+Ctrl+G'), icon: '/studio-icons/ribbon_group_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 32, '') },
+        { label: 'Ungroup', shortcut: getShortcutForAction('Ungroup', 'Ctrl+U'), icon: '/studio-icons/ribbon_ungroup_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 6, '') },
         { sep: true },
-        { label: 'Toggle Lock', shortcut: 'Alt+L', icon: '/studio-icons/ribbon_lock_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 34, '') },
-        { label: 'Toggle Anchor', shortcut: 'Alt+A', icon: '/studio-icons/ribbon_anchor_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 35, '') },
+        { label: 'Toggle Lock', shortcut: getShortcutForAction('Toggle Lock', 'Alt+L'), icon: '/studio-icons/ribbon_lock_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 34, '') },
+        { label: 'Unlock All', icon: '/studio-icons/ribbon_lock_16.png', action: () => dispatchEvent(9, 39, '') },
+        { label: 'Toggle Anchor', shortcut: getShortcutForAction('Toggle Anchor', 'Alt+A'), icon: '/studio-icons/ribbon_anchor_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 35, '') },
       ]
     : [
         { label: 'Insert Part Here', icon: '/studio-icons/ribbon_part_block_16.png', action: () => dispatchEvent(24, 0, 'Part') },
-        { label: 'Paste', shortcut: 'Ctrl+V', icon: '/studio-icons/ribbon_paste_16.png', action: () => (opts?.onPaste ? opts.onPaste() : dispatchEvent(9, 30, '')) },
-        { label: 'Paste Into', shortcut: 'Ctrl+Shift+V', icon: '/studio-icons/ribbon_paste_16.png', disabled: !hasTarget, action: () => dispatchEvent(9, 31, '') },
+        { label: 'Paste', shortcut: getShortcutForAction('Paste', 'Ctrl+V'), icon: '/studio-icons/ribbon_paste_16.png', action: () => (opts?.onPaste ? opts.onPaste() : dispatchEvent(9, 30, '')) },
+        { label: 'Paste at Original Location', shortcut: getShortcutForAction('Paste at Original Location', 'Ctrl+Alt+V'), icon: '/studio-icons/ribbon_paste_16.png', action: () => dispatchEvent(9, 37, '') },
+        { label: 'Paste Into', shortcut: getShortcutForAction('Paste Into', 'Ctrl+Shift+V'), icon: '/studio-icons/ribbon_paste_16.png', disabled: !hasTarget, action: () => dispatchEvent(9, 31, '') },
         { sep: true },
-        { label: 'Focus Camera', shortcut: 'F', icon: '/studio-icons/ctx_zoomto.png', action: () => opts?.onFocusCamera?.() },
-        { label: 'Select All', shortcut: 'Ctrl+A', icon: '/studio-icons/ribbon_selectall_16.png', action: () => (opts?.onSelectAll ? opts.onSelectAll() : dispatchEvent(9, 36, '')) },
+        { label: 'Focus Camera', shortcut: getShortcutForAction('Focus Camera', 'F'), icon: '/studio-icons/ctx_zoomto.png', action: () => opts?.onFocusCamera?.() },
+        { label: 'Select All', shortcut: getShortcutForAction('Select All', 'Ctrl+A'), icon: '/studio-icons/ribbon_selectall_16.png', action: () => (opts?.onSelectAll ? opts.onSelectAll() : dispatchEvent(9, 36, '')) },
+        { label: 'Invert Selection', action: () => dispatchEvent(9, 42, '') },
+        { label: 'Deselect', shortcut: getShortcutForAction('Deselect', 'Ctrl+Shift+A'), disabled: !hasTarget, action: () => dispatchEvent(9, 43, '') },
         { label: 'Select Children', icon: '/studio-icons/ribbon_selectchildren_16.png', disabled: !hasTarget, action: () => dispatchEvent(9, 33, '') },
         { sep: true },
-        { label: 'Toggle Lock', shortcut: 'Alt+L', icon: '/studio-icons/ribbon_lock_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 34, '') },
-        { label: 'Toggle Anchor', shortcut: 'Alt+A', icon: '/studio-icons/ribbon_anchor_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 35, '') },
+        { label: 'Toggle Lock', shortcut: getShortcutForAction('Toggle Lock', 'Alt+L'), icon: '/studio-icons/ribbon_lock_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 34, '') },
+        { label: 'Unlock All', icon: '/studio-icons/ribbon_lock_16.png', action: () => dispatchEvent(9, 39, '') },
+        { label: 'Toggle Anchor', shortcut: getShortcutForAction('Toggle Anchor', 'Alt+A'), icon: '/studio-icons/ribbon_anchor_16.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 35, '') },
         { sep: true },
-        { label: 'Delete Selected', shortcut: 'Del', icon: '/studio-icons/ctx_delete.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 26, '') },
+        { label: 'Rotate 90°', shortcut: getShortcutForAction('Rotate 90°', 'Ctrl+R'), disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 56, '') },
+        { label: 'Tilt 90°', shortcut: getShortcutForAction('Tilt 90°', 'Ctrl+T'), disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 58, '') },
+        { sep: true },
+        { label: 'Delete Selected', shortcut: getShortcutForAction('Delete Selected', 'Del'), icon: '/studio-icons/ctx_delete.png', disabled: !hasInstanceTarget, action: () => dispatchEvent(9, 26, '') },
       ];
 
+  const doc = container.ownerDocument || document;
+  const win = doc.defaultView || window;
   const menu = el('div', 'st-ctx-menu');
   menu.setAttribute('role', 'menu');
+  menu.tabIndex = -1;
   attachDialogContextMenuGuard(menu);
-  const maxX = Math.max(8, window.innerWidth - 220);
-  const maxY = Math.max(8, window.innerHeight - 280);
+  const maxX = Math.max(8, win.innerWidth - 220);
+  const maxY = Math.max(8, win.innerHeight - 280);
   menu.style.left = `${Math.min(Math.max(4, cm.x || 0), maxX)}px`;
   menu.style.top = `${Math.min(Math.max(4, cm.y || 0), maxY)}px`;
 
@@ -3267,7 +4786,7 @@ export function renderContextMenu(
     }
   };
 
-  const openInsertSubmenu = (anchorBtn: HTMLElement) => {
+  const openInsertSubmenu = (anchorBtn: HTMLElement, focusFilter = false) => {
     closeSubmenu();
     const sub = el('div', 'st-ctx-submenu');
     sub.setAttribute('role', 'menu');
@@ -3286,16 +4805,26 @@ export function renderContextMenu(
     sub.append(listEl);
 
     const classByName = new Map(INSERT_CLASSES.map((c) => [c.name, c]));
-    const orderedClasses = SUBMENU_INSERT_ORDER.map((name) => ({
+    const defaultClasses = SUBMENU_INSERT_ORDER.map((name) => ({
       name,
       spriteIdx: classByName.get(name)?.spriteIdx ?? 0,
     }));
+    let visibleClasses: Array<{ name: string; spriteIdx: number }> = defaultClasses;
 
     const renderList = (query: string) => {
       const q = query.trim().toLowerCase();
       listEl.innerHTML = '';
-      for (const cls of orderedClasses) {
-        if (q && !cls.name.toLowerCase().includes(q)) continue;
+      visibleClasses = q
+        ? INSERT_CLASSES.filter(
+            (c) => c.name.toLowerCase().includes(q) || c.category.toLowerCase().includes(q),
+          ).sort((a, b) => {
+            const aPre = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+            const bPre = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+            if (aPre !== bPre) return aPre - bPre;
+            return a.name.localeCompare(b.name);
+          })
+        : defaultClasses;
+      for (const cls of visibleClasses) {
         const row = el('button', 'st-ctx-item');
         row.type = 'button';
         row.setAttribute('role', 'menuitem');
@@ -3320,6 +4849,14 @@ export function renderContextMenu(
     filterInput.addEventListener('input', () => renderList(filterInput.value));
     filterInput.addEventListener('keydown', (ev) => {
       ev.stopPropagation();
+      if (ev.key === 'Enter' && visibleClasses.length > 0) {
+        ev.preventDefault();
+        const chosen = visibleClasses[0];
+        closeSubmenu();
+        closeContextMenu(dispatchEvent);
+        dispatchEvent(24, targetId, chosen.name);
+        return;
+      }
       if (ev.key === 'Escape') {
         closeSubmenu();
         closeContextMenu(dispatchEvent);
@@ -3349,6 +4886,19 @@ export function renderContextMenu(
     top = Math.max(pad, Math.min(top, Math.max(pad, window.innerHeight - subH - pad)));
     sub.style.left = `${Math.round(left)}px`;
     sub.style.top = `${Math.round(top)}px`;
+    if (focusFilter) filterInput.focus();
+  };
+
+  const menuButtons: Array<{ btn: HTMLButtonElement; item: CtxMenuItemDef }> = [];
+  let activeMenuIdx = -1;
+  const focusMenuIdx = (nextIdx: number) => {
+    const enabled = menuButtons
+      .map((entry, idx) => ({ entry, idx }))
+      .filter(({ entry }) => !entry.btn.disabled);
+    if (enabled.length === 0) return;
+    const clamped = ((nextIdx % enabled.length) + enabled.length) % enabled.length;
+    activeMenuIdx = clamped;
+    enabled[clamped].entry.btn.focus();
   };
 
   for (const item of items) {
@@ -3381,10 +4931,10 @@ export function renderContextMenu(
     if (item.shortcut) btn.append(el('span', 'st-ctx-shortcut', item.shortcut));
     if (item.hasSubmenu) {
       btn.append(el('span', 'st-ctx-arrow', '>'));
-      btn.addEventListener('mouseenter', () => openInsertSubmenu(btn));
+      btn.addEventListener('mouseenter', () => openInsertSubmenu(btn, false));
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        openInsertSubmenu(btn);
+        openInsertSubmenu(btn, true);
       });
     } else if (!item.disabled) {
       btn.addEventListener('mouseenter', () => closeSubmenu());
@@ -3395,33 +4945,85 @@ export function renderContextMenu(
         item.action?.();
       });
     }
+    menuButtons.push({ btn, item });
     menu.append(btn);
   }
 
+  menu.addEventListener('keydown', (ev: KeyboardEvent) => {
+    const enabled = menuButtons.filter((entry) => !entry.btn.disabled);
+    if (enabled.length === 0) return;
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      focusMenuIdx(activeMenuIdx < 0 ? 0 : activeMenuIdx + 1);
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      focusMenuIdx(activeMenuIdx < 0 ? enabled.length - 1 : activeMenuIdx - 1);
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      focusMenuIdx(0);
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      focusMenuIdx(enabled.length - 1);
+    } else if (ev.key === 'ArrowRight') {
+      const cur = activeMenuIdx >= 0 ? enabled[activeMenuIdx] : null;
+      if (cur?.item.hasSubmenu) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openInsertSubmenu(cur.btn, true);
+      }
+    } else if (ev.key === 'ArrowLeft') {
+      if (activeSubmenu) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeSubmenu();
+      }
+    }
+  });
+
+  const dismissCtx = () => {
+    closeSubmenu();
+    closeContextMenu(dispatchEvent);
+    if (activeCtxOutsideCleanup) {
+      activeCtxOutsideCleanup();
+      activeCtxOutsideCleanup = null;
+    }
+  };
   const onOutside = (ev: MouseEvent) => {
     const t = ev.target as Node;
     if (!menu.contains(t) && (!activeSubmenu || !activeSubmenu.contains(t))) {
-      closeSubmenu();
-      closeContextMenu(dispatchEvent);
-      if (activeCtxOutsideCleanup) {
-        activeCtxOutsideCleanup();
-        activeCtxOutsideCleanup = null;
-      }
+      dismissCtx();
+    }
+  };
+  const onOutsideWheel = (ev: Event) => {
+    const t = ev.target as Node;
+    if (!menu.contains(t) && (!activeSubmenu || !activeSubmenu.contains(t))) {
+      dismissCtx();
     }
   };
   const cleanupOutside = () => {
-    document.removeEventListener('mousedown', onOutside, true);
+    doc.removeEventListener('mousedown', onOutside, true);
+    doc.removeEventListener('wheel', onOutsideWheel, true);
+    win.removeEventListener('resize', dismissCtx);
+    win.removeEventListener('blur', dismissCtx);
   };
   activeCtxOutsideCleanup = cleanupOutside;
-  document.addEventListener('mousedown', onOutside, true);
+  doc.addEventListener('mousedown', onOutside, true);
+  doc.addEventListener('wheel', onOutsideWheel, true);
+  win.addEventListener('resize', dismissCtx);
+  win.addEventListener('blur', dismissCtx);
 
   container.innerHTML = '';
   container.append(menu);
   container.hidden = false;
 
   const menuRect = menu.getBoundingClientRect();
-  const clampedX = Math.max(4, Math.min(cm.x || 0, Math.max(4, window.innerWidth - menuRect.width - 4)));
-  const clampedY = Math.max(4, Math.min(cm.y || 0, Math.max(4, window.innerHeight - menuRect.height - 4)));
+  const clampedX = Math.max(4, Math.min(cm.x || 0, Math.max(4, win.innerWidth - menuRect.width - 4)));
+  const clampedY = Math.max(4, Math.min(cm.y || 0, Math.max(4, win.innerHeight - menuRect.height - 4)));
   menu.style.left = `${Math.round(clampedX)}px`;
   menu.style.top = `${Math.round(clampedY)}px`;
+  menu.focus({ preventScroll: true });
 }

@@ -22,8 +22,12 @@ import {
   type StudioPluginContext,
 } from './studio-plugin-asset-manager';
 import {
+  deserializePlayerEmulatorState,
   renderAlignmentToolView,
   renderPlayerEmulatorView,
+  serializePlayerEmulatorState,
+  type AlignmentToolContext,
+  type PlayerEmulatorState,
 } from './studio-plugin-tools';
 import {
   renderAnimationEditorView as renderAnimationEditorPluginView,
@@ -53,10 +57,8 @@ import {
 import {
   createStyleRule,
   createStyleSheet,
-  parseSelector,
   resolveGuiComputedStyle,
   toCssDeclarations,
-  type StylePropertyValue,
 } from './studio-styling';
 import { findAndReplaceAll } from './studio-lsp';
 
@@ -71,14 +73,17 @@ function getRuntimeStores(): {
   annotations: AnnotationsStore;
   audioGraph: AudioApiGraph;
 } {
-  const rt = (window as unknown as {
-    __STUDIO_RUNTIME__?: {
-      vizModes?: VisualizationModeManager;
-      tagEditor?: TagEditorStore;
-      annotations?: AnnotationsStore;
-      audioGraph?: AudioApiGraph;
-    };
-  }).__STUDIO_RUNTIME__;
+  const rt =
+    typeof window !== 'undefined'
+      ? (window as unknown as {
+          __STUDIO_RUNTIME__?: {
+            vizModes?: VisualizationModeManager;
+            tagEditor?: TagEditorStore;
+            annotations?: AnnotationsStore;
+            audioGraph?: AudioApiGraph;
+          };
+        }).__STUDIO_RUNTIME__
+      : undefined;
   return {
     vizModes: rt?.vizModes ?? fallbackVizModes,
     tagEditor: rt?.tagEditor ?? fallbackTagEditor,
@@ -95,10 +100,12 @@ const EV = {
   SET_MODAL: 14,
   SET_PART_COLOR: 17,
   SET_PART_MATERIAL: 18,
+  SET_PROPERTY: 19,
   TOGGLE_SETTING_OR_PLUGIN: 22,
   SET_GAME_SETTING: 23,
   INSERT_OBJECT: 24,
   LOG_OUTPUT: 27,
+  UNDO_BATCH: 28,
 } as const;
 
 const VERB = {
@@ -108,6 +115,12 @@ const VERB = {
   TOGGLE_COMMAND_BAR: 23,
   PLAY_TOGGLE: 24,
   STOP_SIMULATION: 25,
+  PAUSE_SIMULATION: 40,
+  RESUME_SIMULATION: 41,
+  TOGGLE_WIREFRAME: 51,
+  TOGGLE_UI_VISIBILITY: 52,
+  TOGGLE_BOUNDING_BOXES: 54,
+  SHOW_GLOBAL_WIND: 97,
 } as const;
 
 export type StudioViewStatus = 'PRESENT' | 'WORKING' | 'BROKEN' | 'MISSING' | 'CAPABILITY-GATED';
@@ -128,6 +141,7 @@ export interface StudioViewPanelMeta {
 export type StudioViewHost =
   | 'start-screen'
   | 'dock'
+  | 'left-dock'
   | 'utility-dock'
   | 'debugger-dock'
   | 'modal'
@@ -138,7 +152,9 @@ export interface StudioViewStateSnapshot {
   placeTitle?: string;
   user?: string;
   selectedId?: number;
+  selectedIds?: number[];
   running?: boolean;
+  runState?: number;
   dirty?: boolean;
   docks?: {
     explorer?: boolean;
@@ -146,15 +162,65 @@ export interface StudioViewStateSnapshot {
     output?: boolean;
     commandBar?: boolean;
   };
-  explorer?: Array<{ id: number; parentId: number; name: string; className: string }>;
-  parts?: Array<{ id: number; name: string; className: string; anchored?: boolean }>;
+  explorer?: Array<{
+    id: number;
+    parentId: number;
+    name: string;
+    className: string;
+    assetId?: string;
+    soundId?: string;
+    properties?: Record<string, unknown>;
+  }>;
+  parts?: Array<{
+    id: number;
+    name: string;
+    className: string;
+    anchored?: boolean;
+    material?: string;
+    topSurface?: string;
+    bottomSurface?: string;
+    texture?: string;
+    assetId?: string;
+    soundId?: string;
+    properties?: Record<string, unknown>;
+    x?: number;
+    y?: number;
+    z?: number;
+    sx?: number;
+    sy?: number;
+    sz?: number;
+    rx?: number;
+    ry?: number;
+    rz?: number;
+  }>;
   gameSettings?: Record<string, unknown>;
   plugins?: Array<{ id?: string | number; name: string; enabled?: boolean }>;
+}
+
+export interface StudioScriptPerfRow {
+  id?: number;
+  name: string;
+  className?: string;
+  activityPct: number;
+  ratePerSec: number;
+}
+
+export interface StudioTelemetrySnapshot {
+  fps?: number;
+  frameTimeMs?: number;
+  physicsTimeMs?: number;
+  renderTimeMs?: number;
+  scriptTimeMs?: number;
+  memoryMb?: number;
+  drawCalls?: number;
+  frameHistoryMs?: number[];
+  scripts?: StudioScriptPerfRow[];
 }
 
 export interface StudioViewContext {
   dispatchEvent: (kind: number, id?: number, arg?: string) => void;
   getState: () => StudioViewStateSnapshot | null;
+  getTelemetry?: () => StudioTelemetrySnapshot | null;
   getOpenScriptTabs?: () => Array<{
     id: number;
     name: string;
@@ -216,6 +282,7 @@ export interface StudioViewDescriptor {
   /** DOM container id that this view mounts into (or toggles). */
   containerId: string;
   ribbonAction?: string;
+  ribbonActionAliases?: readonly string[];
   status: StudioViewStatus;
   /** Required engine or server capability when full functionality is gated. */
   requiredCapability?: string;
@@ -252,11 +319,45 @@ interface ViewContextMenuItem {
   action?: () => void;
 }
 
-function copyTextToClipboard(text: string): void {
+function isImeComposing(ev: KeyboardEvent): boolean {
+  return Boolean(ev.isComposing || ev.keyCode === 229 || ev.key === 'Process' || ev.key === 'Dead');
+}
+
+function asTargetElement(target: EventTarget | null): HTMLElement | null {
+  if (!target || typeof target !== 'object') return null;
+  const node = target as { nodeType?: number; parentElement?: HTMLElement | null; closest?: unknown };
+  if (node.nodeType === 3) {
+    return node.parentElement && typeof node.parentElement.closest === 'function'
+      ? node.parentElement
+      : null;
+  }
+  return typeof node.closest === 'function' ? (target as HTMLElement) : null;
+}
+
+function copyTextToClipboard(text: string): boolean {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     void navigator.clipboard.writeText(text).catch(() => {});
+    return true;
+  }
+  if (typeof document === 'undefined' || !document.body) return false;
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
   }
 }
+
+let activeViewCtxClose: (() => void) | null = null;
 
 function openViewContextMenu(
   ev: MouseEvent,
@@ -265,52 +366,122 @@ function openViewContextMenu(
 ): () => void {
   ev.preventDefault();
   ev.stopPropagation();
-  if (typeof document === 'undefined') return () => {};
+  const doc =
+    (ev.target && typeof (ev.target as Node).ownerDocument === 'object'
+      ? (ev.target as Node).ownerDocument
+      : null) || (typeof document !== 'undefined' ? document : null);
+  if (!doc || !doc.body) return () => {};
+  const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
 
-  const existing = document.querySelectorAll<HTMLElement>('.st-ctx-menu[data-view-ctx="1"]');
+  if (activeViewCtxClose) {
+    activeViewCtxClose();
+    activeViewCtxClose = null;
+  }
+  const existing = doc.querySelectorAll<HTMLElement>('.st-ctx-menu[data-view-ctx="1"]');
   existing.forEach((el) => el.remove());
 
-  const menu = document.createElement('div');
+  const menu = doc.createElement('div');
   menu.className = 'st-ctx-menu';
+  menu.tabIndex = -1;
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', ariaLabel);
   menu.dataset.viewCtx = '1';
   menu.addEventListener('contextmenu', (e) => e.preventDefault());
 
+  let closed = false;
   const close = () => {
-    window.removeEventListener('pointerdown', onOutside, true);
-    window.removeEventListener('keydown', onKeyDown, true);
-    window.removeEventListener('resize', close);
+    if (closed) return;
+    closed = true;
+    if (activeViewCtxClose === close) activeViewCtxClose = null;
+    if (win) {
+      win.removeEventListener('pointerdown', onOutside, true);
+      win.removeEventListener('keydown', onKeyDown, true);
+      win.removeEventListener('resize', close);
+      win.removeEventListener('blur', close);
+      win.removeEventListener('scroll', onOutsideScroll, true);
+      win.removeEventListener('wheel', onOutsideScroll, true);
+    }
     menu.remove();
   };
   const onOutside = (pe: PointerEvent) => {
     if (!menu.contains(pe.target as Node)) close();
   };
+  const onOutsideScroll = (se: Event) => {
+    if (!menu.contains(se.target as Node)) close();
+  };
+  const focusEnabled = (dir: 1 | -1 | 'first' | 'last') => {
+    const enabled = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>('.st-ctx-item:not(:disabled)'),
+    );
+    if (!enabled.length) return;
+    if (dir === 'first') {
+      enabled[0].focus();
+      return;
+    }
+    if (dir === 'last') {
+      enabled[enabled.length - 1].focus();
+      return;
+    }
+    const curIdx = enabled.indexOf(doc.activeElement as HTMLButtonElement);
+    const nextIdx =
+      curIdx < 0
+        ? dir === 1
+          ? 0
+          : enabled.length - 1
+        : (curIdx + dir + enabled.length) % enabled.length;
+    enabled[nextIdx].focus();
+  };
   const onKeyDown = (ke: KeyboardEvent) => {
+    if (isImeComposing(ke)) return;
     if (ke.key === 'Escape') {
       ke.preventDefault();
       close();
+    } else if (ke.key === 'ArrowDown') {
+      ke.preventDefault();
+      focusEnabled(1);
+    } else if (ke.key === 'ArrowUp') {
+      ke.preventDefault();
+      focusEnabled(-1);
+    } else if (ke.key === 'Home') {
+      ke.preventDefault();
+      focusEnabled('first');
+    } else if (ke.key === 'End') {
+      ke.preventDefault();
+      focusEnabled('last');
     }
   };
 
+  const normalizedItems: ViewContextMenuItem[] = [];
   for (const item of items) {
     if (item.separator) {
-      const sep = document.createElement('div');
+      if (normalizedItems.length === 0 || normalizedItems[normalizedItems.length - 1].separator) {
+        continue;
+      }
+    }
+    normalizedItems.push(item);
+  }
+  while (normalizedItems.length > 0 && normalizedItems[normalizedItems.length - 1].separator) {
+    normalizedItems.pop();
+  }
+
+  for (const item of normalizedItems) {
+    if (item.separator) {
+      const sep = doc.createElement('div');
       sep.className = 'st-ctx-sep';
       sep.setAttribute('role', 'separator');
       menu.appendChild(sep);
       continue;
     }
-    const btn = document.createElement('button');
+    const btn = doc.createElement('button');
     btn.type = 'button';
     btn.className = 'st-ctx-item';
     btn.setAttribute('role', 'menuitem');
     btn.disabled = Boolean(item.disabled);
 
-    const iconSpan = document.createElement('span');
+    const iconSpan = doc.createElement('span');
     iconSpan.className = 'st-ctx-icon';
     if (item.icon) {
-      const img = document.createElement('img');
+      const img = doc.createElement('img');
       img.src = item.icon;
       img.alt = '';
       img.width = 16;
@@ -320,13 +491,13 @@ function openViewContextMenu(
     }
     btn.appendChild(iconSpan);
 
-    const labelSpan = document.createElement('span');
+    const labelSpan = doc.createElement('span');
     labelSpan.className = 'st-ctx-label';
     labelSpan.textContent = item.label;
     btn.appendChild(labelSpan);
 
     if (item.shortcut) {
-      const scSpan = document.createElement('span');
+      const scSpan = doc.createElement('span');
       scSpan.className = 'st-ctx-shortcut';
       scSpan.textContent = item.shortcut;
       btn.appendChild(scSpan);
@@ -340,16 +511,25 @@ function openViewContextMenu(
     menu.appendChild(btn);
   }
 
-  document.body.appendChild(menu);
+  doc.body.appendChild(menu);
   const rect = menu.getBoundingClientRect();
-  const maxX = Math.max(8, window.innerWidth - rect.width - 8);
-  const maxY = Math.max(8, window.innerHeight - rect.height - 8);
+  const vw = win ? win.innerWidth : 1024;
+  const vh = win ? win.innerHeight : 768;
+  const maxX = Math.max(8, vw - rect.width - 8);
+  const maxY = Math.max(8, vh - rect.height - 8);
   menu.style.left = `${Math.max(8, Math.min(ev.clientX, maxX))}px`;
   menu.style.top = `${Math.max(8, Math.min(ev.clientY, maxY))}px`;
 
-  window.addEventListener('pointerdown', onOutside, true);
-  window.addEventListener('keydown', onKeyDown, true);
-  window.addEventListener('resize', close);
+  activeViewCtxClose = close;
+  if (win) {
+    win.addEventListener('pointerdown', onOutside, true);
+    win.addEventListener('keydown', onKeyDown, true);
+    win.addEventListener('resize', close);
+    win.addEventListener('blur', close);
+    win.addEventListener('scroll', onOutsideScroll, true);
+    win.addEventListener('wheel', onOutsideScroll, true);
+  }
+  menu.focus({ preventScroll: true });
   return close;
 }
 
@@ -368,9 +548,39 @@ function bindViewContextMenu(
   });
 }
 
+function unbindViewContextMenu(el: HTMLElement | null): void {
+  if (!el) return;
+  const prev = boundCtxCleanups.get(el);
+  if (prev) {
+    prev();
+    boundCtxCleanups.delete(el);
+  }
+}
+
 /* ---- Self-contained renderers for missing Studio 0.578 views ---- */
 
 const RECOVERY_STORAGE_KEY = 'rbx-studio-script-recovery-v1';
+const PLAYER_EMULATOR_STORAGE_KEY = 'rbx-studio-player-emulator-v1';
+
+function readPlayerEmulatorState(): Partial<PlayerEmulatorState> | undefined {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return undefined;
+    const raw = window.localStorage.getItem(PLAYER_EMULATOR_STORAGE_KEY);
+    if (!raw) return undefined;
+    return deserializePlayerEmulatorState(raw) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writePlayerEmulatorState(state: PlayerEmulatorState): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(PLAYER_EMULATOR_STORAGE_KEY, serializePlayerEmulatorState(state));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 interface RecoveryEntry {
   id: number;
@@ -383,6 +593,7 @@ interface RecoveryEntry {
 
 function readRecoveryEntries(): RecoveryEntry[] {
   try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
     const raw = window.localStorage.getItem(RECOVERY_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
@@ -394,6 +605,7 @@ function readRecoveryEntries(): RecoveryEntry[] {
 
 function writeRecoveryEntries(entries: RecoveryEntry[]): void {
   try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
     window.localStorage.setItem(RECOVERY_STORAGE_KEY, JSON.stringify(entries));
   } catch {
     // ignore storage quota errors
@@ -407,7 +619,7 @@ function renderScriptRecovery(container: HTMLElement | null, ctx: StudioViewCont
   container.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
       <span>Recovered auto-save snapshots (${entries.length})</span>
-      <button type="button" class="st-modal-btn" data-sr-snapshot="1">Snapshot Open Scripts (${openTabs.length})</button>
+      <button type="button" class="st-modal-btn" data-sr-snapshot="1"${openTabs.length === 0 ? ' disabled' : ''}>Snapshot Open Scripts (${openTabs.length})</button>
     </div>
     ${
       entries.length
@@ -427,16 +639,20 @@ function renderScriptRecovery(container: HTMLElement | null, ctx: StudioViewCont
     }
   `;
   container.querySelector('[data-sr-snapshot]')?.addEventListener('click', () => {
+    if (openTabs.length === 0) return;
     const now = new Date().toLocaleTimeString();
-    const next: RecoveryEntry[] = openTabs.map((t) => ({
-      id: t.id,
-      name: t.name,
-      className: t.className,
-      savedAt: now,
-      lines: Math.max(1, t.source.split('\n').length),
-      source: t.source,
-    }));
-    writeRecoveryEntries(next);
+    const byId = new Map<number, RecoveryEntry>(entries.map((e) => [e.id, e]));
+    for (const t of openTabs) {
+      byId.set(t.id, {
+        id: t.id,
+        name: t.name,
+        className: t.className,
+        savedAt: now,
+        lines: Math.max(1, t.source.split('\n').length),
+        source: t.source,
+      });
+    }
+    writeRecoveryEntries(Array.from(byId.values()));
     renderScriptRecovery(container, ctx);
   });
   container.querySelectorAll<HTMLButtonElement>('[data-sr-open]').forEach((btn) => {
@@ -444,6 +660,12 @@ function renderScriptRecovery(container: HTMLElement | null, ctx: StudioViewCont
       const e = entries[Number(btn.dataset.srOpen || -1)];
       if (e && ctx.openScriptTab) {
         ctx.openScriptTab({ id: e.id, name: e.name, className: e.className });
+        const tab = ctx.getOpenScriptTabs?.().find((t) => t.id === e.id);
+        if (tab && typeof e.source === 'string' && tab.source !== e.source) {
+          tab.source = e.source;
+          tab.dirty = true;
+        }
+        log(ctx, `Script Recovery: restored snapshot for ${e.name} (${e.lines} lines)`);
       }
     });
   });
@@ -502,16 +724,59 @@ function toPluginEditorContext(ctx: StudioViewContext): PluginEditorContext {
   const { tagEditor, audioGraph } = getRuntimeStores();
   return {
     getSelectedIds: () => {
-      const id = ctx.getState()?.selectedId;
+      const st = ctx.getState();
+      if (Array.isArray(st?.selectedIds) && st.selectedIds.length > 0) {
+        return st.selectedIds.filter((id) => id > 0).map((id) => String(id));
+      }
+      const id = st?.selectedId;
       return id ? [String(id)] : [];
     },
     getInstances: () => {
-      const explorer = ctx.getState()?.explorer ?? [];
-      return explorer.map((n) => ({
-        id: String(n.id),
-        name: n.name,
-        className: n.className,
-      }));
+      const st = ctx.getState();
+      const explorer = st?.explorer ?? [];
+      const partsById = new Map((st?.parts ?? []).map((p) => [p.id, p]));
+      const nodeById = new Map(explorer.map((n) => [n.id, n]));
+      const buildPath = (id: number): string => {
+        const segs: string[] = [];
+        const seen = new Set<number>();
+        let cur = nodeById.get(id);
+        while (cur && !seen.has(cur.id)) {
+          seen.add(cur.id);
+          segs.push(cur.name);
+          cur = cur.parentId > 0 ? nodeById.get(cur.parentId) : undefined;
+        }
+        return segs.reverse().join('.');
+      };
+      return explorer.map((n) => {
+        const part = partsById.get(n.id);
+        const props: Record<string, unknown> = {
+          ...(part?.properties ?? {}),
+          ...(n.properties ?? {}),
+        };
+        const soundId =
+          (typeof props.SoundId === 'string' && props.SoundId) ||
+          n.soundId ||
+          part?.soundId ||
+          n.assetId ||
+          part?.assetId;
+        if (soundId) {
+          if (n.className === 'Sound' && !props.SoundId) props.SoundId = soundId;
+          if (n.className === 'AudioPlayer' && !props.AssetId) props.AssetId = soundId;
+          if (!props.AssetId && !props.SoundId) props.AssetId = soundId;
+        }
+        if (part?.texture && !props.Texture) props.Texture = part.texture;
+        if (part?.material && !props.Material) props.Material = part.material;
+        if (typeof part?.anchored === 'boolean' && props.Anchored === undefined) {
+          props.Anchored = part.anchored;
+        }
+        return {
+          id: String(n.id),
+          name: n.name,
+          className: n.className,
+          path: buildPath(n.id),
+          properties: Object.keys(props).length > 0 ? props : undefined,
+        };
+      });
     },
     tagStore: tagEditor,
     styleSheets: [styleEditorSheet],
@@ -519,6 +784,94 @@ function toPluginEditorContext(ctx: StudioViewContext): PluginEditorContext {
     onSelectInstances: (ids) => {
       const first = Number(ids[0] || 0);
       if (first > 0) ctx.dispatchEvent(EV.SELECT_INSTANCE, first);
+    },
+    onStatus: (msg) => log(ctx, msg),
+  };
+}
+
+function toAlignmentToolContext(ctx: StudioViewContext): AlignmentToolContext {
+  const getSelectedParts = () => {
+    const st = ctx.getState();
+    const parts = st?.parts ?? [];
+    const selList =
+      Array.isArray(st?.selectedIds) && st.selectedIds.length > 0
+        ? st.selectedIds
+        : st?.selectedId && st.selectedId > 0
+          ? [st.selectedId]
+          : [];
+    if (selList.length === 0) return [];
+    const byId = new Map(parts.map((p) => [p.id, p]));
+    const selected: Array<{
+      id: number;
+      name: string;
+      className: string;
+      x: number;
+      y: number;
+      z: number;
+      sx: number;
+      sy: number;
+      sz: number;
+      rx?: number;
+      ry?: number;
+      rz?: number;
+    }> = [];
+    for (const id of selList) {
+      const p = byId.get(id);
+      if (!p) continue;
+      selected.push({
+        id: p.id,
+        name: p.name,
+        className: p.className,
+        x: p.x ?? 0,
+        y: p.y ?? 0,
+        z: p.z ?? 0,
+        sx: p.sx ?? 4,
+        sy: p.sy ?? 1,
+        sz: p.sz ?? 2,
+        rx: p.rx,
+        ry: p.ry,
+        rz: p.rz,
+      });
+    }
+    return selected;
+  };
+  return {
+    getSelectedParts,
+    getActivePartId: () => {
+      const id = ctx.getState()?.selectedId;
+      return id && id > 0 ? id : null;
+    },
+    onAlign: (results) => {
+      if (!results.length) return;
+      const partsById = new Map(getSelectedParts().map((p) => [p.id, p]));
+      const totalDelta = new Map<number, { dx: number; dy: number; dz: number }>();
+      for (const res of results) {
+        for (const d of res.deltas) {
+          const cur = totalDelta.get(d.id) ?? { dx: 0, dy: 0, dz: 0 };
+          cur.dx += d.delta.x;
+          cur.dy += d.delta.y;
+          cur.dz += d.delta.z;
+          totalDelta.set(d.id, cur);
+        }
+      }
+      if (totalDelta.size === 0) return;
+      ctx.dispatchEvent(EV.UNDO_BATCH, 1);
+      try {
+        for (const [id, delta] of totalDelta) {
+          const base = partsById.get(id);
+          if (!base) continue;
+          const nx = base.x + delta.dx;
+          const ny = base.y + delta.dy;
+          const nz = base.z + delta.dz;
+          ctx.dispatchEvent(
+            EV.SET_PROPERTY,
+            id,
+            `pos=${nx.toFixed(3)}, ${ny.toFixed(3)}, ${nz.toFixed(3)}`,
+          );
+        }
+      } finally {
+        ctx.dispatchEvent(EV.UNDO_BATCH, 0);
+      }
     },
     onStatus: (msg) => log(ctx, msg),
   };
@@ -539,7 +892,7 @@ function renderTeamChat(container: HTMLElement | null, ctx: StudioViewContext): 
   const user = ctx.getState()?.user || 'Creator';
   container.innerHTML = `
     <div style="margin-bottom:6px;color:var(--st-muted);font-size:11px">Local session log (multi-user sync requires capability <code>team_create</code>)</div>
-    <div style="display:flex;flex-direction:column;gap:4px;max-height:110px;overflow:auto;margin-bottom:6px">
+    <div id="st-team-chat-list" style="display:flex;flex-direction:column;gap:4px;max-height:110px;overflow:auto;margin-bottom:6px">
       ${teamChatMessages
         .map(
           (m) =>
@@ -552,6 +905,8 @@ function renderTeamChat(container: HTMLElement | null, ctx: StudioViewContext): 
       <button type="button" class="st-modal-btn" id="st-team-chat-send">Send</button>
     </div>
   `;
+  const listEl = container.querySelector<HTMLElement>('#st-team-chat-list');
+  if (listEl) listEl.scrollTop = listEl.scrollHeight;
   const inp = container.querySelector<HTMLInputElement>('#st-team-chat-input');
   const send = () => {
     const text = (inp?.value || '').trim();
@@ -561,10 +916,15 @@ function renderTeamChat(container: HTMLElement | null, ctx: StudioViewContext): 
       text,
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     });
+    if (teamChatMessages.length > 200) {
+      teamChatMessages.splice(0, teamChatMessages.length - 200);
+    }
     renderTeamChat(container, ctx);
+    container.querySelector<HTMLInputElement>('#st-team-chat-input')?.focus();
   };
   container.querySelector('#st-team-chat-send')?.addEventListener('click', send);
   inp?.addEventListener('keydown', (ev) => {
+    if (isImeComposing(ev)) return;
     if (ev.key === 'Enter') send();
   });
 }
@@ -572,10 +932,17 @@ function renderTeamChat(container: HTMLElement | null, ctx: StudioViewContext): 
 function renderInternalDebugger(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
   const st = ctx.getState();
+  const selCount =
+    Array.isArray(st?.selectedIds) && st.selectedIds.length > 0
+      ? st.selectedIds.length
+      : st?.selectedId && st.selectedId > 0
+        ? 1
+        : 0;
   const rows: Array<[string, string]> = [
     ['Place', String(st?.placeTitle || 'Baseplate')],
     ['Screen', st?.screen === 1 ? 'Editor (1)' : 'Start Page (0)'],
     ['Selected Instance ID', String(st?.selectedId ?? 0)],
+    ['Selected Count', String(selCount)],
     ['Explorer Nodes', String(st?.explorer?.length ?? 0)],
     ['3D Parts', String(st?.parts?.length ?? 0)],
     ['Simulation Running', st?.running ? 'true' : 'false'],
@@ -590,7 +957,9 @@ function renderInternalDebugger(container: HTMLElement | null, ctx: StudioViewCo
 function renderPackageManager(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
   const st = ctx.getState();
-  const models = (st?.explorer || []).filter((n) => n.className === 'Model' || n.className === 'Folder');
+  const models = (st?.explorer || []).filter(
+    (n) => n.className === 'PackageLink' || n.className === 'Model' || n.className === 'Folder',
+  );
   container.innerHTML = `
     <div style="margin-bottom:6px;color:var(--st-muted)">Packages &amp; linked Models in DataModel (${models.length})</div>
     ${
@@ -617,19 +986,25 @@ function renderPackageManager(container: HTMLElement | null, ctx: StudioViewCont
 
 const securityFlags: Record<string, boolean> = {
   httpEnabled: false,
-  studioApiAccess: true,
+  apiAccess: true,
   thirdPartySales: false,
   thirdPartyTeleports: false,
 };
 
 function renderSecurityView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
+  const gs = ctx.getState()?.gameSettings || {};
   const items: Array<{ key: string; label: string }> = [
     { key: 'httpEnabled', label: 'Allow HTTP Requests' },
-    { key: 'studioApiAccess', label: 'Enable Studio Access to API Services' },
+    { key: 'apiAccess', label: 'Enable Studio Access to API Services' },
     { key: 'thirdPartySales', label: 'Allow Third Party Sales' },
     { key: 'thirdPartyTeleports', label: 'Allow Third Party Teleports' },
   ];
+  for (const it of items) {
+    if (typeof gs[it.key] === 'boolean') {
+      securityFlags[it.key] = gs[it.key] as boolean;
+    }
+  }
   container.innerHTML = `
     <div style="margin-bottom:6px;font-weight:600">Game Settings - Security</div>
     ${items
@@ -645,36 +1020,80 @@ function renderSecurityView(container: HTMLElement | null, ctx: StudioViewContex
   container.querySelectorAll<HTMLInputElement>('[data-sec-key]').forEach((cb) => {
     cb.addEventListener('change', () => {
       const key = cb.dataset.secKey || '';
+      if (!key) return;
       securityFlags[key] = cb.checked;
-      ctx.dispatchEvent(EV.TOGGLE_SETTING_OR_PLUGIN, 0, `${key}=${cb.checked ? 'true' : 'false'}`);
+      ctx.dispatchEvent(EV.SET_GAME_SETTING, 0, `${key}=${cb.checked ? 'true' : 'false'}`);
+      log(ctx, `Game Settings - Security: ${key}=${cb.checked ? 'true' : 'false'}`);
     });
   });
 }
 
 function renderTestServersView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
-  const running = Boolean(ctx.getState()?.running);
+  const st = ctx.getState();
+  const runState = typeof st?.runState === 'number' ? st.runState : st?.running ? 1 : 0;
+  const running = runState === 1;
+  const paused = runState === 2;
+  const active = running || paused;
+  const statusLabel = paused ? 'Paused' : running ? 'Running' : 'Stopped';
+  const info = ctx.getLiveRoomInfo?.();
+  const roomId = String(info?.roomId || info?.teamTestRoomId || '').trim();
+  const livePlayers = Array.isArray(info?.players) ? info!.players : [];
   container.innerHTML = `
-    <div style="margin-bottom:6px;color:var(--st-muted);font-size:11px">Controls local single-client simulation (multi-client instances require capability <code>multi_client_test</code>)</div>
+    <div style="margin-bottom:6px;color:var(--st-muted);font-size:11px">Controls local Play-Test simulation and live RCC room players</div>
     <div class="st-util-row">
       <span><strong>Local Server</strong></span>
-      <span>${running ? 'Running' : 'Stopped'}</span>
+      <span>${statusLabel}${roomId ? ` (Room <code>${escapeHtml(roomId)}</code>)` : ''}</span>
+    </div>
+    <div class="st-util-row">
+      <span><strong>Connected Clients</strong></span>
+      <span>${livePlayers.length}</span>
     </div>
     <div class="st-util-row">
       <span>Controls</span>
-      <span style="display:flex;gap:6px">
-        <button type="button" class="st-modal-btn" data-ts-start="1"${running ? ' disabled' : ''}>Start Local Play</button>
-        <button type="button" class="st-modal-btn" data-ts-stop="1"${running ? '' : ' disabled'}>Cleanup</button>
+      <span style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="st-modal-btn" data-ts-start="1"${active ? ' disabled' : ''}>Start Local Play</button>
+        <button type="button" class="st-modal-btn" data-ts-pause="1"${active ? '' : ' disabled'}>${paused ? 'Resume' : 'Pause'}</button>
+        <button type="button" class="st-modal-btn" data-ts-stop="1"${active ? '' : ' disabled'}>Cleanup</button>
+        <button type="button" class="st-modal-btn" data-ts-team="1"${ctx.startTeamTest ? '' : ' disabled'}>Team Test</button>
       </span>
     </div>
+    ${
+      livePlayers.length > 0
+        ? `<div style="margin-top:6px;display:flex;flex-direction:column;gap:2px;font-size:11px">
+            ${livePlayers
+              .map(
+                (p) =>
+                  `<div class="st-util-row"><span>${escapeHtml(p.label)}</span><span style="color:var(--st-muted)">${p.accountId ? `ID ${p.accountId}` : 'Live'}</span></div>`,
+              )
+              .join('')}
+          </div>`
+        : ''
+    }
   `;
   container.querySelector('[data-ts-start]')?.addEventListener('click', () => {
     ctx.dispatchEvent(EV.INVOKE_VERB, VERB.PLAY_TOGGLE);
     renderTestServersView(container, ctx);
   });
+  container.querySelector('[data-ts-pause]')?.addEventListener('click', () => {
+    ctx.dispatchEvent(EV.INVOKE_VERB, paused ? VERB.RESUME_SIMULATION : VERB.PAUSE_SIMULATION);
+    renderTestServersView(container, ctx);
+  });
   container.querySelector('[data-ts-stop]')?.addEventListener('click', () => {
     ctx.dispatchEvent(EV.INVOKE_VERB, VERB.STOP_SIMULATION);
     renderTestServersView(container, ctx);
+  });
+  container.querySelector('[data-ts-team]')?.addEventListener('click', () => {
+    if (!ctx.startTeamTest) return;
+    void Promise.resolve(ctx.startTeamTest())
+      .then(() => {
+        log(ctx, 'Test Servers: started Team Test session.');
+        if (container.isConnected) renderTestServersView(container, ctx);
+      })
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        log(ctx, `Test Servers: Team Test failed (${msg}).`);
+      });
   });
 }
 
@@ -686,9 +1105,9 @@ function renderAvatarSetupView(container: HTMLElement | null, ctx: StudioViewCon
     <div class="st-util-row">
       <strong>Avatar Rig Type</strong>
       <span style="display:flex;gap:6px">
-        <button type="button" class="st-modal-btn" data-av-type="R6"${avatarType === 'R6' ? ' disabled' : ''}>R6</button>
-        <button type="button" class="st-modal-btn" data-av-type="R15"${avatarType === 'R15' ? ' disabled' : ''}>R15</button>
-        <button type="button" class="st-modal-btn" data-av-type="PlayerChoice"${avatarType === 'PlayerChoice' ? ' disabled' : ''}>Player Choice</button>
+        <button type="button" class="st-modal-btn" data-av-type="R6" aria-pressed="${avatarType === 'R6' ? 'true' : 'false'}"${avatarType === 'R6' ? ' disabled' : ''}>R6</button>
+        <button type="button" class="st-modal-btn" data-av-type="R15" aria-pressed="${avatarType === 'R15' ? 'true' : 'false'}"${avatarType === 'R15' ? ' disabled' : ''}>R15</button>
+        <button type="button" class="st-modal-btn" data-av-type="PlayerChoice" aria-pressed="${avatarType === 'PlayerChoice' ? 'true' : 'false'}"${avatarType === 'PlayerChoice' ? ' disabled' : ''}>Player Choice</button>
       </span>
     </div>
     <div class="st-util-row">
@@ -700,6 +1119,7 @@ function renderAvatarSetupView(container: HTMLElement | null, ctx: StudioViewCon
     btn.addEventListener('click', () => {
       const next = btn.dataset.avType || 'R15';
       ctx.dispatchEvent(EV.SET_GAME_SETTING, 0, `avatarType=${next}`);
+      log(ctx, `Avatar Setup: avatarType=${next}`);
       renderAvatarSetupView(container, ctx);
     });
   });
@@ -719,6 +1139,7 @@ function renderAnimationEditorView(container: HTMLElement | null, ctx: StudioVie
 
 const TERRAIN_BIOMES = [
   'Water',
+  'Marsh',
   'Plains',
   'Dunes',
   'Mountains',
@@ -733,6 +1154,10 @@ const TERRAIN_BIOME_META: Record<
   { icon: string; isSprite?: boolean; filter?: string }
 > = {
   Water: { icon: '/studio-icons/terrain/Water.png', isSprite: true },
+  Marsh: {
+    icon: '/studio-textures/materials/grass.png',
+    filter: 'hue-rotate(18deg) saturate(0.75) brightness(0.72)',
+  },
   Plains: { icon: '/studio-textures/materials/grass.png' },
   Dunes: { icon: '/studio-textures/materials/sand.png' },
   Mountains: { icon: '/studio-textures/materials/slate.png' },
@@ -747,10 +1172,11 @@ const TERRAIN_BIOME_META: Record<
 
 const WAVE3_STYLE_ID = 'st-wave3-styles';
 
-function ensureWave3Styles(): void {
-  if (typeof document === 'undefined') return;
-  if (document.getElementById(WAVE3_STYLE_ID)) return;
-  const style = document.createElement('style');
+function ensureWave3Styles(ownerDoc?: Document | null): void {
+  const doc = ownerDoc || (typeof document !== 'undefined' ? document : null);
+  if (!doc || !doc.head) return;
+  if (doc.getElementById(WAVE3_STYLE_ID)) return;
+  const style = doc.createElement('style');
   style.id = WAVE3_STYLE_ID;
   style.textContent = `
 /* Wave 3: Terrain Editor polish (Light + Dark) */
@@ -1083,15 +1509,16 @@ html[data-studio-theme="dark"] .st-te-icon-btn img {
   }
 }
 `;
-  document.head.appendChild(style);
+  doc.head.appendChild(style);
 }
 
 const WAVE4_STYLE_ID = 'st-wave4-styles';
 
-function ensureWave4Styles(): void {
-  if (typeof document === 'undefined') return;
-  if (document.getElementById(WAVE4_STYLE_ID)) return;
-  const style = document.createElement('style');
+function ensureWave4Styles(ownerDoc?: Document | null): void {
+  const doc = ownerDoc || (typeof document !== 'undefined' ? document : null);
+  if (!doc || !doc.head) return;
+  if (doc.getElementById(WAVE4_STYLE_ID)) return;
+  const style = doc.createElement('style');
   style.id = WAVE4_STYLE_ID;
   style.textContent = `
 /* Wave 4: Align Tool, Asset Manager, Debugger, Script Analysis polish (Light + Dark) */
@@ -1241,10 +1668,21 @@ html[data-studio-theme="dark"] .st-dock-debugger .st-dbg-body .st-util-row:hover
   background: var(--st-dock-row-hover);
 }
 `;
-  document.head.appendChild(style);
+  doc.head.appendChild(style);
 }
 
 const mmResizeObservers = new WeakMap<HTMLElement, ResizeObserver>();
+
+function disconnectMaterialResizeObserver(container: HTMLElement | null): void {
+  if (!container) return;
+  const root = container.querySelector<HTMLElement>('.st-mm-root');
+  if (!root) return;
+  const prev = mmResizeObservers.get(root);
+  if (prev) {
+    prev.disconnect();
+    mmResizeObservers.delete(root);
+  }
+}
 
 function attachMaterialResizeObserver(root: HTMLElement): void {
   const applySizeClasses = (width: number, height: number) => {
@@ -1266,8 +1704,12 @@ function attachMaterialResizeObserver(root: HTMLElement): void {
   applySizeClasses(root.clientWidth, root.clientHeight);
   const prev = mmResizeObservers.get(root);
   if (prev) prev.disconnect();
-  if (typeof ResizeObserver === 'undefined') return;
-  const ro = new ResizeObserver((entries) => {
+  const win = root.ownerDocument?.defaultView;
+  const ResizeObsCtor =
+    (win && typeof win.ResizeObserver === 'function' ? win.ResizeObserver : null) ||
+    (typeof ResizeObserver !== 'undefined' ? ResizeObserver : null);
+  if (!ResizeObsCtor) return;
+  const ro = new ResizeObsCtor((entries) => {
     const entry = entries[0];
     if (entry) applySizeClasses(entry.contentRect.width, entry.contentRect.height);
   });
@@ -1299,6 +1741,7 @@ const TERRAIN_EDIT_TOOLS: Array<{ id: string; label: string; icon: string }> = [
   { id: 'Smooth', label: 'Smooth', icon: '/studio-icons/terrain/Terrain_Smooth.png' },
   { id: 'Flatten', label: 'Flatten', icon: '/studio-icons/terrain/Terrain_Flatten.png' },
   { id: 'Paint', label: 'Paint', icon: '/studio-icons/terrain/Terrain_Paint.png' },
+  { id: 'Replace', label: 'Replace', icon: '/studio-icons/terrain/Terrain_Paint.png' },
   { id: 'Sea Level', label: 'Sea Level', icon: '/studio-icons/terrain/Terrain_SeaLevel.png' },
 ];
 
@@ -1369,6 +1812,14 @@ const terrainState = {
   shape: 'sphere' as 'sphere' | 'box' | 'cylinder',
   radius: 8,
   strength: 0.6,
+  pivot: 'center' as 'center' | 'bottom' | 'top',
+  flattenMode: 'both' as 'both' | 'grow' | 'erode',
+  planeLock: false,
+  ignoreWater: true,
+  snapToVoxel: false,
+  autoMaterial: false,
+  sourceMaterial: 'Grass',
+  seaLevelY: 0,
   material: 'Grass',
   brushActive: false,
   regionFillMaterial: 'Grass',
@@ -1380,7 +1831,7 @@ export function resetTerrainBrushUiState(): void {
 
 const TERRAIN_TOOL_MAP: Record<
   string,
-  'add' | 'subtract' | 'grow' | 'erode' | 'smooth' | 'flatten' | 'paint' | 'seaLevel'
+  'add' | 'subtract' | 'grow' | 'erode' | 'smooth' | 'flatten' | 'paint' | 'replace' | 'seaLevel'
 > = {
   Add: 'add',
   Subtract: 'subtract',
@@ -1389,12 +1840,13 @@ const TERRAIN_TOOL_MAP: Record<
   Smooth: 'smooth',
   Flatten: 'flatten',
   Paint: 'paint',
+  Replace: 'replace',
   'Sea Level': 'seaLevel',
 };
 
 function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
-  ensureWave3Styles();
+  ensureWave3Styles(container.ownerDocument);
   const tabBtn = (id: 'create' | 'region' | 'edit', label: string) =>
     `<button type="button" class="st-te-tab${terrainState.tab === id ? ' is-active' : ''}" data-tr-tab="${id}" role="tab" aria-selected="${terrainState.tab === id ? 'true' : 'false'}">${label}</button>`;
 
@@ -1527,9 +1979,15 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
             </select>
           </div>
         </label>
-        <div class="st-te-actions" style="padding:6px 0 0;gap:8px">
+        <div class="st-te-actions" style="padding:6px 0 0;gap:6px;flex-wrap:wrap">
           <button type="button" class="st-te-btn-primary" id="st-tr-region-fill" style="flex:1">Fill</button>
+          <button type="button" class="st-te-btn-secondary" id="st-tr-region-smooth" style="flex:1">Smooth</button>
           <button type="button" class="st-te-btn-secondary" id="st-tr-region-clear" style="flex:1">Clear</button>
+        </div>
+        <div class="st-te-actions" style="padding:4px 0 0;gap:6px;flex-wrap:wrap">
+          <button type="button" class="st-te-btn-secondary" id="st-tr-region-copy" style="flex:1">Copy</button>
+          <button type="button" class="st-te-btn-secondary" id="st-tr-region-paste" style="flex:1"${ctx.terrainEngine && typeof ctx.terrainEngine.hasClipboard === 'function' && ctx.terrainEngine.hasClipboard() ? '' : ' disabled'}>Paste</button>
+          <button type="button" class="st-te-btn-secondary" id="st-tr-region-rotate" style="flex:1">Rotate 90</button>
         </div>
       </div>
     </details>
@@ -1573,6 +2031,57 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
             <span id="st-tr-strength-val">${terrainState.strength.toFixed(2)}</span>
           </div>
         </label>
+        <label class="st-te-field">
+          <span>Pivot Position</span>
+          <select class="st-exp-filter" id="st-tr-pivot">
+            <option value="center"${terrainState.pivot === 'center' ? ' selected' : ''}>Center</option>
+            <option value="bottom"${terrainState.pivot === 'bottom' ? ' selected' : ''}>Bottom</option>
+            <option value="top"${terrainState.pivot === 'top' ? ' selected' : ''}>Top</option>
+          </select>
+        </label>
+        ${
+          terrainState.tool === 'Flatten'
+            ? `<label class="st-te-field">
+                <span>Flatten Mode</span>
+                <select class="st-exp-filter" id="st-tr-flatten-mode">
+                  <option value="both"${terrainState.flattenMode === 'both' ? ' selected' : ''}>Both</option>
+                  <option value="grow"${terrainState.flattenMode === 'grow' ? ' selected' : ''}>Grow</option>
+                  <option value="erode"${terrainState.flattenMode === 'erode' ? ' selected' : ''}>Erode</option>
+                </select>
+              </label>`
+            : ''
+        }
+        ${
+          terrainState.tool === 'Replace'
+            ? `<label class="st-te-field">
+                <span>Source Material</span>
+                <select class="st-exp-filter" id="st-tr-source-mat">
+                  ${TERRAIN_SWATCHES.map(
+                    (sw) =>
+                      `<option value="${sw.name}"${terrainState.sourceMaterial === sw.name ? ' selected' : ''}>${sw.name}</option>`,
+                  ).join('')}
+                </select>
+              </label>`
+            : ''
+        }
+        ${
+          terrainState.tool === 'Sea Level'
+            ? `<label class="st-te-field">
+                <span>Sea Level Y</span>
+                <div style="display:flex;gap:4px">
+                  <input type="number" class="st-exp-filter" id="st-tr-sealevel-y" value="${terrainState.seaLevelY}" style="flex:1" />
+                  <button type="button" class="st-te-btn-secondary" id="st-tr-sealevel-create" style="padding:2px 8px">Create</button>
+                  <button type="button" class="st-te-btn-secondary" id="st-tr-sealevel-evap" style="padding:2px 8px">Evaporate</button>
+                </div>
+              </label>`
+            : ''
+        }
+        <div class="st-te-biome-opts" style="margin-top:2px;padding-top:6px">
+          <label class="st-te-check-row"><input type="checkbox" id="st-tr-planelock"${terrainState.planeLock ? ' checked' : ''} /><span>Plane Lock</span></label>
+          <label class="st-te-check-row"><input type="checkbox" id="st-tr-ignorewater"${terrainState.ignoreWater ? ' checked' : ''} /><span>Ignore Water</span></label>
+          <label class="st-te-check-row"><input type="checkbox" id="st-tr-snapvoxel"${terrainState.snapToVoxel ? ' checked' : ''} /><span>Snap to Voxel</span></label>
+          <label class="st-te-check-row"><input type="checkbox" id="st-tr-automaterial"${terrainState.autoMaterial ? ' checked' : ''} /><span>Auto Material</span></label>
+        </div>
       </div>
     </details>
     <details class="st-te-section" open>
@@ -1595,10 +2104,12 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         </div>
       </div>
     </details>
-    <div class="st-te-actions">
-      <button type="button" class="st-te-btn-primary" id="st-tr-brush-toggle" style="width:100%">
+    <div class="st-te-actions" style="display:flex;gap:6px">
+      <button type="button" class="st-te-btn-primary" id="st-tr-brush-toggle" style="flex:1">
         ${terrainState.brushActive ? 'Deactivate Brush' : 'Activate Brush'}
       </button>
+      <button type="button" class="st-te-btn-secondary" id="st-tr-undo" title="Undo Terrain Stroke"${ctx.terrainEngine?.canUndo ? '' : ' disabled'}>Undo</button>
+      <button type="button" class="st-te-btn-secondary" id="st-tr-redo" title="Redo Terrain Stroke"${ctx.terrainEngine?.canRedo ? '' : ' disabled'}>Redo</button>
     </div>
   `;
 
@@ -1627,6 +2138,14 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
       shape: terrainState.shape,
       radius: terrainState.radius,
       strength: terrainState.strength,
+      pivot: terrainState.pivot,
+      flattenMode: terrainState.flattenMode,
+      planeLock: terrainState.planeLock,
+      ignoreWater: terrainState.ignoreWater,
+      snapToVoxel: terrainState.snapToVoxel,
+      autoMaterial: terrainState.autoMaterial,
+      sourceMaterial: terrainState.sourceMaterial,
+      seaLevelY: terrainState.seaLevelY,
       material: terrainState.material,
     });
   };
@@ -1685,18 +2204,39 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
     }
   };
 
-  container.querySelectorAll<HTMLButtonElement>('[data-tr-tab]').forEach((btn) => {
+  const trTabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-tr-tab]'));
+  const selectTerrainTab = (next: 'create' | 'region' | 'edit', focusTab = false) => {
+    if (terrainState.tab === 'edit' && next !== 'edit' && terrainState.brushActive) {
+      terrainState.brushActive = false;
+      ctx.setTerrainBrush?.(null);
+    }
+    terrainState.tab = next;
+    renderTerrainEditorView(container, ctx);
+    if (focusTab) {
+      container.querySelector<HTMLButtonElement>(`[data-tr-tab="${next}"]`)?.focus();
+    }
+  };
+  trTabs.forEach((btn, idx) => {
     btn.addEventListener('click', () => {
       const next = btn.dataset.trTab as 'create' | 'region' | 'edit';
-      if (next) {
-        terrainState.tab = next;
-        renderTerrainEditorView(container, ctx);
+      if (next) selectTerrainTab(next);
+    });
+    btn.addEventListener('keydown', (ev) => {
+      let targetIdx = -1;
+      if (ev.key === 'ArrowRight') targetIdx = (idx + 1) % trTabs.length;
+      else if (ev.key === 'ArrowLeft') targetIdx = (idx - 1 + trTabs.length) % trTabs.length;
+      else if (ev.key === 'Home') targetIdx = 0;
+      else if (ev.key === 'End') targetIdx = trTabs.length - 1;
+      if (targetIdx >= 0) {
+        ev.preventDefault();
+        const next = trTabs[targetIdx]?.dataset.trTab as 'create' | 'region' | 'edit';
+        if (next) selectTerrainTab(next, true);
       }
     });
   });
 
   bindViewContextMenu(container.querySelector<HTMLElement>('.st-te-root'), (ev) => {
-    const target = ev.target as HTMLElement | null;
+    const target = asTargetElement(ev.target);
     const swatch = target?.closest<HTMLElement>('[data-tr-mat]');
     if (swatch) {
       const matName = swatch.dataset.trMat || 'Grass';
@@ -1794,21 +2334,29 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
       if (seedEl) seedEl.value = String(terrainState.seed);
     });
     sxEl?.addEventListener('change', () => {
-      terrainState.sizeX = Math.max(16, Math.min(512, Number(sxEl.value) || 128));
+      const parsed = Number(sxEl.value);
+      terrainState.sizeX = Math.max(16, Math.min(512, Number.isFinite(parsed) ? parsed : 128));
+      sxEl.value = String(terrainState.sizeX);
     });
     syEl?.addEventListener('change', () => {
-      terrainState.sizeY = Math.max(16, Math.min(256, Number(syEl.value) || 64));
+      const parsed = Number(syEl.value);
+      terrainState.sizeY = Math.max(16, Math.min(256, Number.isFinite(parsed) ? parsed : 64));
+      syEl.value = String(terrainState.sizeY);
     });
     szEl?.addEventListener('change', () => {
-      terrainState.sizeZ = Math.max(16, Math.min(512, Number(szEl.value) || 128));
+      const parsed = Number(szEl.value);
+      terrainState.sizeZ = Math.max(16, Math.min(512, Number.isFinite(parsed) ? parsed : 128));
+      szEl.value = String(terrainState.sizeZ);
     });
     biomeSizeRange?.addEventListener('input', () => {
-      const next = Math.max(16, Math.min(512, Number(biomeSizeRange.value) || 100));
+      const parsed = Number(biomeSizeRange.value);
+      const next = Math.max(16, Math.min(512, Number.isFinite(parsed) ? parsed : 100));
       terrainState.biomeSize = next;
       if (biomeSizeInput) biomeSizeInput.value = String(next);
     });
     biomeSizeInput?.addEventListener('change', () => {
-      const next = Math.max(16, Math.min(512, Number(biomeSizeInput.value) || 100));
+      const parsed = Number(biomeSizeInput.value);
+      const next = Math.max(16, Math.min(512, Number.isFinite(parsed) ? parsed : 100));
       terrainState.biomeSize = next;
       biomeSizeInput.value = String(next);
       if (biomeSizeRange) biomeSizeRange.value = String(next);
@@ -1835,22 +2383,90 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         renderTerrainEditorView(container, ctx);
       });
     });
-    const bindNum = (selector: string, apply: (v: number) => void) => {
+    const bindNum = (selector: string, apply: (v: number) => number, fallback: number) => {
       const el = container.querySelector<HTMLInputElement>(selector);
-      el?.addEventListener('change', () => apply(Number(el.value) || 0));
+      el?.addEventListener('change', () => {
+        const parsed = Number(el.value);
+        const clamped = apply(Number.isFinite(parsed) ? parsed : fallback);
+        el.value = String(clamped);
+      });
     };
-    bindNum('#st-tr-px', (v) => { terrainState.posX = v; });
-    bindNum('#st-tr-py', (v) => { terrainState.posY = v; });
-    bindNum('#st-tr-pz', (v) => { terrainState.posZ = v; });
-    bindNum('#st-tr-rsx', (v) => { terrainState.sizeX = Math.max(16, Math.min(512, v || 128)); });
-    bindNum('#st-tr-rsy', (v) => { terrainState.sizeY = Math.max(16, Math.min(256, v || 64)); });
-    bindNum('#st-tr-rsz', (v) => { terrainState.sizeZ = Math.max(16, Math.min(512, v || 128)); });
+    bindNum('#st-tr-px', (v) => (terrainState.posX = v), 0);
+    bindNum('#st-tr-py', (v) => (terrainState.posY = v), 0);
+    bindNum('#st-tr-pz', (v) => (terrainState.posZ = v), 0);
+    bindNum('#st-tr-rsx', (v) => (terrainState.sizeX = Math.max(16, Math.min(512, v))), 128);
+    bindNum('#st-tr-rsy', (v) => (terrainState.sizeY = Math.max(16, Math.min(256, v))), 64);
+    bindNum('#st-tr-rsz', (v) => (terrainState.sizeZ = Math.max(16, Math.min(512, v))), 128);
     const sel = container.querySelector<HTMLSelectElement>('#st-tr-region-mat');
     sel?.addEventListener('change', () => {
       terrainState.regionFillMaterial = sel.value || 'Grass';
       renderTerrainEditorView(container, ctx);
     });
     container.querySelector('#st-tr-region-fill')?.addEventListener('click', runRegionFill);
+    container.querySelector('#st-tr-region-smooth')?.addEventListener('click', () => {
+      const eng = ctx.terrainEngine;
+      if (eng && typeof eng.smoothRegion === 'function') {
+        const halfX = terrainState.sizeX * 0.5;
+        const halfZ = terrainState.sizeZ * 0.5;
+        eng.smoothRegion(
+          terrainState.posX - halfX,
+          terrainState.posZ - halfZ,
+          terrainState.posX + halfX,
+          terrainState.posZ + halfZ,
+        );
+        ctx.onTerrainChanged?.(true);
+        log(ctx, 'Terrain Editor: smoothed selected region.');
+      } else {
+        log(ctx, 'Terrain Editor: smooth requires terrainEngine.smoothRegion.');
+      }
+    });
+    container.querySelector('#st-tr-region-copy')?.addEventListener('click', () => {
+      const eng = ctx.terrainEngine;
+      if (eng && typeof eng.copyRegion === 'function') {
+        const halfX = terrainState.sizeX * 0.5;
+        const halfZ = terrainState.sizeZ * 0.5;
+        eng.copyRegion(
+          terrainState.posX - halfX,
+          terrainState.posZ - halfZ,
+          terrainState.posX + halfX,
+          terrainState.posZ + halfZ,
+        );
+        log(ctx, 'Terrain Editor: copied selected region.');
+        renderTerrainEditorView(container, ctx);
+      } else {
+        log(ctx, 'Terrain Editor: copy requires terrainEngine.copyRegion.');
+      }
+    });
+    container.querySelector('#st-tr-region-paste')?.addEventListener('click', () => {
+      const eng = ctx.terrainEngine;
+      if (eng && typeof eng.pasteRegion === 'function') {
+        const halfX = terrainState.sizeX * 0.5;
+        const halfZ = terrainState.sizeZ * 0.5;
+        eng.pasteRegion(terrainState.posX - halfX, terrainState.posZ - halfZ);
+        ctx.onTerrainChanged?.(true);
+        log(ctx, 'Terrain Editor: pasted region.');
+      } else {
+        log(ctx, 'Terrain Editor: paste requires terrainEngine.pasteRegion.');
+      }
+    });
+    container.querySelector('#st-tr-region-rotate')?.addEventListener('click', () => {
+      const eng = ctx.terrainEngine;
+      if (eng && typeof eng.rotateRegion === 'function') {
+        const halfX = terrainState.sizeX * 0.5;
+        const halfZ = terrainState.sizeZ * 0.5;
+        eng.rotateRegion(
+          terrainState.posX - halfX,
+          terrainState.posZ - halfZ,
+          terrainState.posX + halfX,
+          terrainState.posZ + halfZ,
+          90,
+        );
+        ctx.onTerrainChanged?.(true);
+        log(ctx, 'Terrain Editor: rotated region 90 deg.');
+      } else {
+        log(ctx, 'Terrain Editor: rotate requires terrainEngine.rotateRegion.');
+      }
+    });
     container.querySelector('#st-tr-region-clear')?.addEventListener('click', () => {
       const eng = ctx.terrainEngine;
       if (eng && typeof eng.clearRegion === 'function') {
@@ -1902,6 +2518,96 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
       if (strengthVal) strengthVal.textContent = terrainState.strength.toFixed(2);
       pushBrush();
     });
+    container.querySelector<HTMLSelectElement>('#st-tr-pivot')?.addEventListener('change', (ev) => {
+      terrainState.pivot = ((ev.target as HTMLSelectElement).value as 'center' | 'bottom' | 'top') || 'center';
+      pushBrush();
+    });
+    container.querySelector<HTMLSelectElement>('#st-tr-flatten-mode')?.addEventListener('change', (ev) => {
+      terrainState.flattenMode = ((ev.target as HTMLSelectElement).value as 'both' | 'grow' | 'erode') || 'both';
+      pushBrush();
+    });
+    container.querySelector<HTMLInputElement>('#st-tr-planelock')?.addEventListener('change', (ev) => {
+      terrainState.planeLock = Boolean((ev.target as HTMLInputElement).checked);
+      pushBrush();
+    });
+    container.querySelector<HTMLInputElement>('#st-tr-ignorewater')?.addEventListener('change', (ev) => {
+      terrainState.ignoreWater = Boolean((ev.target as HTMLInputElement).checked);
+      pushBrush();
+    });
+    container.querySelector<HTMLInputElement>('#st-tr-snapvoxel')?.addEventListener('change', (ev) => {
+      terrainState.snapToVoxel = Boolean((ev.target as HTMLInputElement).checked);
+      pushBrush();
+    });
+    container.querySelector<HTMLInputElement>('#st-tr-automaterial')?.addEventListener('change', (ev) => {
+      terrainState.autoMaterial = Boolean((ev.target as HTMLInputElement).checked);
+      pushBrush();
+    });
+    container.querySelector<HTMLSelectElement>('#st-tr-source-mat')?.addEventListener('change', (ev) => {
+      terrainState.sourceMaterial = (ev.target as HTMLSelectElement).value || 'Grass';
+      pushBrush();
+    });
+    container.querySelector<HTMLInputElement>('#st-tr-sealevel-y')?.addEventListener('change', (ev) => {
+      const parsed = Number((ev.target as HTMLInputElement).value);
+      terrainState.seaLevelY = Number.isFinite(parsed) ? parsed : 0;
+      pushBrush();
+    });
+    container.querySelector('#st-tr-sealevel-create')?.addEventListener('click', () => {
+      const eng = ctx.terrainEngine;
+      const halfX = terrainState.sizeX * 0.5;
+      const halfZ = terrainState.sizeZ * 0.5;
+      if (eng && typeof eng.applySeaLevelRegion === 'function') {
+        eng.applySeaLevelRegion(
+          terrainState.posX - halfX,
+          terrainState.posZ - halfZ,
+          terrainState.posX + halfX,
+          terrainState.posZ + halfZ,
+          terrainState.seaLevelY,
+        );
+        ctx.onTerrainChanged?.(true);
+        log(ctx, `Terrain Editor: created sea level at Y=${terrainState.seaLevelY}`);
+        renderTerrainEditorView(container, ctx);
+      } else if (eng && typeof eng.setSeaLevel === 'function') {
+        eng.setSeaLevel(terrainState.seaLevelY);
+        ctx.onTerrainChanged?.(true);
+        log(ctx, `Terrain Editor: created sea level at Y=${terrainState.seaLevelY}`);
+        renderTerrainEditorView(container, ctx);
+      }
+    });
+    container.querySelector('#st-tr-sealevel-evap')?.addEventListener('click', () => {
+      const eng = ctx.terrainEngine;
+      const halfX = terrainState.sizeX * 0.5;
+      const halfZ = terrainState.sizeZ * 0.5;
+      if (eng && typeof eng.evaporateWaterRegion === 'function') {
+        eng.evaporateWaterRegion(
+          terrainState.posX - halfX,
+          terrainState.posZ - halfZ,
+          terrainState.posX + halfX,
+          terrainState.posZ + halfZ,
+        );
+        ctx.onTerrainChanged?.(true);
+        log(ctx, 'Terrain Editor: evaporated water in selected region.');
+        renderTerrainEditorView(container, ctx);
+      } else if (eng && typeof eng.evaporateSeaLevel === 'function') {
+        eng.evaporateSeaLevel(terrainState.seaLevelY);
+        ctx.onTerrainChanged?.(true);
+        log(ctx, `Terrain Editor: evaporated water below Y=${terrainState.seaLevelY}`);
+        renderTerrainEditorView(container, ctx);
+      }
+    });
+    container.querySelector('#st-tr-undo')?.addEventListener('click', () => {
+      const eng = ctx.terrainEngine;
+      if (eng && typeof eng.undo === 'function' && eng.undo()) {
+        ctx.onTerrainChanged?.(true);
+        renderTerrainEditorView(container, ctx);
+      }
+    });
+    container.querySelector('#st-tr-redo')?.addEventListener('click', () => {
+      const eng = ctx.terrainEngine;
+      if (eng && typeof eng.redo === 'function' && eng.redo()) {
+        ctx.onTerrainChanged?.(true);
+        renderTerrainEditorView(container, ctx);
+      }
+    });
     container.querySelectorAll<HTMLButtonElement>('[data-tr-mat]').forEach((btn) => {
       btn.addEventListener('click', () => {
         terrainState.material = btn.dataset.trMat || 'Grass';
@@ -1940,9 +2646,103 @@ function findBaseMaterial(name: string): RobloxMaterialEntry {
   return ROBLOX_MATERIALS.find((m) => m.name === name) || ROBLOX_MATERIALS[0];
 }
 
-function isDarkStudioTheme(): boolean {
-  if (typeof document === 'undefined') return false;
-  return document.documentElement.getAttribute('data-studio-theme') === 'dark';
+function isDarkStudioTheme(ownerDoc?: Document | null): boolean {
+  const doc = ownerDoc || (typeof document !== 'undefined' ? document : null);
+  if (!doc) return false;
+  return doc.documentElement.getAttribute('data-studio-theme') === 'dark';
+}
+
+const SURFACE_TYPES = [
+  'Smooth',
+  'Studs',
+  'Inlet',
+  'Universal',
+  'Weld',
+  'Glue',
+  'Hinge',
+  'Motor',
+  'SteppingMotor',
+  'SmoothNoOutlines',
+] as const;
+
+type SurfaceTypeName = (typeof SURFACE_TYPES)[number];
+
+function getEffectiveDpr(ownerDoc?: Document | null): number {
+  const win = ownerDoc?.defaultView || (typeof window !== 'undefined' ? window : null);
+  const raw = win?.devicePixelRatio ?? 1;
+  return Number.isFinite(raw) ? Math.max(1, Math.min(2, raw)) : 1;
+}
+
+function drawSurfacePreviewOverlay(
+  canvas: HTMLCanvasElement,
+  topSurface: SurfaceTypeName,
+  bottomSurface: SurfaceTypeName,
+): void {
+  if (topSurface === 'Smooth' && bottomSurface === 'Smooth') return;
+  const ctx2d = canvas.getContext('2d');
+  if (!ctx2d) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  const drawStrip = (surface: SurfaceTypeName, isTop: boolean) => {
+    if (surface === 'Smooth' || surface === 'SmoothNoOutlines') return;
+    const yCenter = isTop ? h * 0.14 : h * 0.86;
+    const count = 4;
+    const step = (w * 0.56) / (count - 1);
+    const startX = w * 0.22;
+    const r = Math.max(3, w * 0.035);
+    ctx2d.save();
+    for (let i = 0; i < count; i += 1) {
+      const cx = startX + i * step;
+      ctx2d.beginPath();
+      if (surface === 'Studs' || surface === 'Universal') {
+        ctx2d.arc(cx, yCenter, r, 0, Math.PI * 2);
+        ctx2d.fillStyle = 'rgba(255,255,255,0.28)';
+        ctx2d.fill();
+        ctx2d.strokeStyle = 'rgba(0,0,0,0.45)';
+        ctx2d.lineWidth = Math.max(1, w * 0.008);
+        ctx2d.stroke();
+      } else if (surface === 'Inlet') {
+        ctx2d.arc(cx, yCenter, r, 0, Math.PI * 2);
+        ctx2d.fillStyle = 'rgba(0,0,0,0.38)';
+        ctx2d.fill();
+        ctx2d.strokeStyle = 'rgba(255,255,255,0.32)';
+        ctx2d.lineWidth = Math.max(1, w * 0.008);
+        ctx2d.stroke();
+      } else if (surface === 'Weld' || surface === 'Glue') {
+        ctx2d.rect(cx - r, yCenter - r * 0.7, r * 2, r * 1.4);
+        ctx2d.fillStyle = surface === 'Weld' ? 'rgba(255,196,64,0.35)' : 'rgba(130,220,255,0.35)';
+        ctx2d.fill();
+        ctx2d.strokeStyle = 'rgba(0,0,0,0.5)';
+        ctx2d.lineWidth = Math.max(1, w * 0.008);
+        ctx2d.stroke();
+      } else {
+        // Hinge / Motor / SteppingMotor axle indicator
+        ctx2d.arc(cx, yCenter, r * 1.1, 0, Math.PI * 2);
+        ctx2d.fillStyle = 'rgba(255,224,102,0.42)';
+        ctx2d.fill();
+        ctx2d.strokeStyle = 'rgba(30,30,30,0.65)';
+        ctx2d.lineWidth = Math.max(1, w * 0.01);
+        ctx2d.stroke();
+      }
+    }
+    // Crisp surface label pill
+    const pillText = `${isTop ? 'Top' : 'Bot'}: ${surface}`;
+    const fontPx = Math.max(9, Math.round(w * 0.062));
+    ctx2d.font = `600 ${fontPx}px sans-serif`;
+    const tw = ctx2d.measureText(pillText).width;
+    const padX = Math.max(4, w * 0.025);
+    const pillH = fontPx + 6;
+    const pillY = isTop ? 4 : h - pillH - 4;
+    const pillX = w - tw - padX * 2 - 4;
+    ctx2d.fillStyle = 'rgba(18, 20, 26, 0.76)';
+    ctx2d.fillRect(pillX, pillY, tw + padX * 2, pillH);
+    ctx2d.fillStyle = '#f2f4f8';
+    ctx2d.textBaseline = 'middle';
+    ctx2d.fillText(pillText, pillX + padX, pillY + pillH / 2);
+    ctx2d.restore();
+  };
+  drawStrip(topSurface, true);
+  drawStrip(bottomSurface, false);
 }
 
 const materialState = {
@@ -1975,6 +2775,8 @@ const materialState = {
   draftDensity: 0.7,
   draftFriction: 0.3,
   draftElasticity: 0.5,
+  draftTopSurface: 'Smooth' as SurfaceTypeName,
+  draftBottomSurface: 'Smooth' as SurfaceTypeName,
   draftName: 'Plastic',
 };
 
@@ -2046,8 +2848,9 @@ function buildMaterialDisplayList(): MaterialDisplayItem[] {
 
 function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) return;
-  ensureWave3Styles();
-  const dark = isDarkStudioTheme();
+  disconnectMaterialResizeObserver(container);
+  ensureWave3Styles(container.ownerDocument);
+  const dark = isDarkStudioTheme(container.ownerDocument);
   const themeKey = dark ? 'dark' : 'light';
   const twistyExpanded = `/studio-icons/nextgen/explorer/${themeKey}/expanded.png`;
   const twistyCollapsed = `/studio-icons/nextgen/explorer/${themeKey}/collapsed.png`;
@@ -2084,6 +2887,9 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
     : false;
 
   const spherePx = Math.max(40, Math.min(120, materialState.tileSize - 16));
+  const dpr = getEffectiveDpr(container.ownerDocument);
+  const hiDpiTileSize = Math.max(48, Math.min(160, Math.round(spherePx * dpr)));
+  const hiDpiListSize = Math.max(40, Math.min(80, Math.round(40 * dpr)));
   const mapSlots: Array<{ key: 'colorMap' | 'metalnessMap' | 'normalMap' | 'roughnessMap'; label: string; value: string }> = [
     { key: 'colorMap', label: 'ColorMap', value: activeItem?.variant ? activeItem.variant.colorMap : materialState.draftColorMap },
     { key: 'metalnessMap', label: 'MetalnessMap', value: activeItem?.variant ? activeItem.variant.metalnessMap : materialState.draftMetalnessMap },
@@ -2214,7 +3020,7 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
                 ? `<div class="st-mm-grid" style="grid-template-columns:repeat(auto-fill,minmax(${materialState.tileSize}px,1fr))">
                     ${filtered
                       .map((item) => {
-                        const imgUrl = renderMaterialPreviewDataUrl(item.entry, { size: Math.max(48, Math.min(128, spherePx)) });
+                        const imgUrl = renderMaterialPreviewDataUrl(item.entry, { size: hiDpiTileSize });
                         const isSel = item.id === activeItem?.id;
                         return `<button type="button" class="st-mm-tile${isSel ? ' is-active' : ''}" data-mm-pick="${escapeHtml(item.id)}" title="${escapeHtml(item.name)} (${escapeHtml(item.baseMaterial)})" aria-pressed="${isSel ? 'true' : 'false'}">
                           <span class="st-mm-sphere-wrap" style="width:${spherePx}px;height:${spherePx}px">
@@ -2238,9 +3044,9 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
                       ${filtered
                         .map((item) => {
                           const isSel = item.id === activeItem?.id;
-                          const thumb = renderMaterialPreviewDataUrl(item.entry, { size: 40 });
+                          const thumb = renderMaterialPreviewDataUrl(item.entry, { size: hiDpiListSize });
                           const status = item.isOverridden ? 'Override' : item.isVariant ? 'Variant' : 'Built-in';
-                          return `<tr class="st-mm-list-row${isSel ? ' is-active' : ''}" data-mm-pick="${escapeHtml(item.id)}">
+                          return `<tr class="st-mm-list-row${isSel ? ' is-active' : ''}" data-mm-pick="${escapeHtml(item.id)}" tabindex="0" aria-selected="${isSel ? 'true' : 'false'}">
                             <td class="st-mm-list-name">
                               <img src="${thumb}" alt="" width="20" height="20" class="st-mm-list-thumb" />
                               <span>${escapeHtml(item.name)}</span>
@@ -2347,6 +3153,28 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
                       .join('')}
                   </div>
                   <div class="st-mm-section">
+                    <div class="st-mm-section-title">Surface</div>
+                    <div class="st-mm-prop-row">
+                      <label for="st-mm-surf-top">TopSurface</label>
+                      <select class="st-mm-select" id="st-mm-surf-top">
+                        ${SURFACE_TYPES.map(
+                          (s) =>
+                            `<option value="${s}"${materialState.draftTopSurface === s ? ' selected' : ''}>${s}</option>`,
+                        ).join('')}
+                      </select>
+                    </div>
+                    <div class="st-mm-prop-row">
+                      <label for="st-mm-surf-bottom">BottomSurface</label>
+                      <select class="st-mm-select" id="st-mm-surf-bottom">
+                        ${SURFACE_TYPES.map(
+                          (s) =>
+                            `<option value="${s}"${materialState.draftBottomSurface === s ? ' selected' : ''}>${s}</option>`,
+                        ).join('')}
+                      </select>
+                    </div>
+                    <button type="button" class="st-mm-btn" id="st-mm-surf-apply" style="margin-top:4px;width:100%">Apply Surface to Selection</button>
+                  </div>
+                  <div class="st-mm-section">
                     <div class="st-mm-section-title">PhysicalProperties</div>
                     <div class="st-mm-prop-row">
                       <label for="st-mm-phys-density">Density</label>
@@ -2390,17 +3218,24 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
   const mmRootEl = container.querySelector<HTMLElement>('.st-mm-root');
   if (mmRootEl) attachMaterialResizeObserver(mmRootEl);
 
-  // Render live interactive 3D preview canvas
+  // Render live interactive 3D preview canvas (HiDPI scaled + surface overlay)
   const previewCanvas = container.querySelector<HTMLCanvasElement>('#st-mm-preview-canvas');
   const redrawPreview = () => {
     if (!previewCanvas || !activeItem) return;
+    const cssSize = previewCanvas.clientWidth > 0 ? previewCanvas.clientWidth : 160;
+    const pixelSize = Math.max(80, Math.min(256, Math.round(cssSize * dpr)));
     renderMaterialPreviewToCanvas(previewCanvas, activeItem.entry, {
-      size: 160,
+      size: pixelSize,
       shape: materialState.previewShape,
       yaw: materialState.previewYaw,
       pitch: materialState.previewPitch,
       tileScale: Math.max(0.6, Math.min(4, 16 / Math.max(2, activeStuds))),
     });
+    drawSurfacePreviewOverlay(
+      previewCanvas,
+      materialState.draftTopSurface,
+      materialState.draftBottomSurface,
+    );
   };
   redrawPreview();
 
@@ -2416,6 +3251,10 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
     });
     previewCanvas.addEventListener('pointermove', (ev) => {
       if (!dragging) return;
+      if (ev.buttons === 0) {
+        dragging = false;
+        return;
+      }
       const dx = ev.clientX - lastX;
       const dy = ev.clientY - lastY;
       lastX = ev.clientX;
@@ -2427,6 +3266,7 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
     const endDrag = () => { dragging = false; };
     previewCanvas.addEventListener('pointerup', endDrag);
     previewCanvas.addEventListener('pointercancel', endDrag);
+    previewCanvas.addEventListener('lostpointercapture', endDrag);
   }
 
   const createVariant = (customName?: string, customDataUrl?: string, customColor?: [number, number, number]) => {
@@ -2436,7 +3276,14 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
     }
     materialState.variantCount += 1;
     const baseMat = activeItem?.baseMaterial || 'Plastic';
-    const vName = (customName || `${baseMat}_Variant_${materialState.variantCount}`).trim();
+    const draftCandidate =
+      !customName &&
+      materialState.draftName.trim() &&
+      materialState.draftName.trim() !== baseMat &&
+      materialState.draftName.trim() !== activeItem?.name
+        ? materialState.draftName.trim()
+        : '';
+    const vName = (customName || draftCandidate || `${baseMat}_Variant_${materialState.variantCount}`).trim();
     const variant: MaterialVariantRecord = {
       id: `variant_${materialState.variantCount}_${Date.now()}`,
       name: vName,
@@ -2478,16 +3325,44 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
   };
 
   const applyActiveMaterial = () => {
-    const selId = ctx.getState()?.selectedId ?? 0;
+    const st = ctx.getState();
+    const selIds =
+      Array.isArray(st?.selectedIds) && st.selectedIds.length > 0
+        ? st.selectedIds.filter((id) => id > 0)
+        : st?.selectedId && st.selectedId > 0
+          ? [st.selectedId]
+          : [];
     const matName = activeItem?.baseMaterial || 'Plastic';
-    const color = activeItem?.entry.color;
-    if (activeItem?.isVariant && activeItem.variant?.colorMap && ctx.applyCustomMaterialTexture) {
-      ctx.applyCustomMaterialTexture(activeItem.variant.name, activeItem.variant.colorMap, activeItem.entry.color, matName);
+    const overrideId = !activeItem?.isVariant ? materialState.overrides.get(matName) : undefined;
+    const overrideVariant = overrideId
+      ? materialState.variants.find((v) => v.id === overrideId)
+      : undefined;
+    const activeVariant = activeItem?.isVariant ? activeItem.variant : overrideVariant;
+    const color = activeVariant?.customColor || activeItem?.entry.color;
+    if (activeVariant?.colorMap && ctx.applyCustomMaterialTexture) {
+      ctx.applyCustomMaterialTexture(
+        activeVariant.name,
+        activeVariant.colorMap,
+        color || findBaseMaterial(matName).color,
+        matName,
+      );
     } else if (ctx.applyMaterial) {
       ctx.applyMaterial(matName, color);
-    } else if (selId > 0) {
-      ctx.dispatchEvent(EV.SET_PART_MATERIAL, selId, matName);
-      if (color) ctx.dispatchEvent(EV.SET_PART_COLOR, selId, rgbToHex(color));
+    } else if (selIds.length > 0) {
+      ctx.dispatchEvent(EV.UNDO_BATCH, 1);
+      try {
+        for (const id of selIds) {
+          ctx.dispatchEvent(EV.SET_PART_MATERIAL, id, matName);
+          ctx.dispatchEvent(
+            EV.SET_PROPERTY,
+            id,
+            `materialVariant=${activeVariant ? activeVariant.name : ''}`,
+          );
+          if (color) ctx.dispatchEvent(EV.SET_PART_COLOR, id, rgbToHex(color));
+        }
+      } finally {
+        ctx.dispatchEvent(EV.UNDO_BATCH, 0);
+      }
     }
   };
 
@@ -2556,6 +3431,16 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
       next.setSelectionRange(next.value.length, next.value.length);
     }
   });
+  searchEl?.addEventListener('keydown', (ev) => {
+    if (isImeComposing(ev)) return;
+    if (ev.key === 'Escape' && materialState.search) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      materialState.search = '';
+      renderMaterialManagerView(container, ctx);
+      container.querySelector<HTMLInputElement>('#st-mm-search')?.focus();
+    }
+  });
   container.querySelector('#st-mm-search-clear')?.addEventListener('click', () => {
     materialState.search = '';
     renderMaterialManagerView(container, ctx);
@@ -2606,18 +3491,47 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
     });
   });
 
-  // Item pick bindings (grid tiles and list rows)
-  container.querySelectorAll<HTMLElement>('[data-mm-pick]').forEach((el) => {
+  // Item pick bindings (grid tiles and list rows) + keyboard navigation
+  const pickEls = Array.from(container.querySelectorAll<HTMLElement>('[data-mm-pick]'));
+  const selectMaterialById = (id: string, focusPicked = false) => {
+    materialState.selectedId = id;
+    const found = allItems.find((i) => i.id === id);
+    if (found) syncDraftFromItem(found);
+    if (mmRootEl && mmRootEl.clientWidth > 0 && mmRootEl.clientWidth <= 600) {
+      materialState.detailsCollapsed = false;
+      materialState.detailsUserOpened = true;
+    }
+    renderMaterialManagerView(container, ctx);
+    if (focusPicked) {
+      const escaped = id.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      container.querySelector<HTMLElement>(`[data-mm-pick="${escaped}"]`)?.focus();
+    }
+  };
+  pickEls.forEach((el, idx) => {
     el.addEventListener('click', () => {
-      const id = el.dataset.mmPick || 'Plastic';
-      materialState.selectedId = id;
-      const found = allItems.find((i) => i.id === id);
-      if (found) syncDraftFromItem(found);
-      if (mmRootEl && mmRootEl.clientWidth > 0 && mmRootEl.clientWidth <= 600) {
-        materialState.detailsCollapsed = false;
-        materialState.detailsUserOpened = true;
+      selectMaterialById(el.dataset.mmPick || 'Plastic');
+    });
+    el.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        selectMaterialById(el.dataset.mmPick || 'Plastic', true);
+        return;
       }
-      renderMaterialManagerView(container, ctx);
+      let nextIdx = -1;
+      if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') {
+        nextIdx = Math.min(pickEls.length - 1, idx + 1);
+      } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') {
+        nextIdx = Math.max(0, idx - 1);
+      } else if (ev.key === 'Home') {
+        nextIdx = 0;
+      } else if (ev.key === 'End') {
+        nextIdx = pickEls.length - 1;
+      }
+      if (nextIdx >= 0 && nextIdx !== idx) {
+        ev.preventDefault();
+        const nextId = pickEls[nextIdx]?.dataset.mmPick;
+        if (nextId) selectMaterialById(nextId, true);
+      }
     });
     el.addEventListener('contextmenu', (ev) => {
       const id = el.dataset.mmPick || 'Plastic';
@@ -2670,7 +3584,7 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
   });
 
   bindViewContextMenu(container.querySelector<HTMLElement>('.st-mm-root'), (ev) => {
-    const target = ev.target as HTMLElement | null;
+    const target = asTargetElement(ev.target);
     if (target?.closest('[data-mm-pick]')) return;
     ev.preventDefault();
   });
@@ -2705,23 +3619,61 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
     if (activeItem?.variant) activeItem.variant.materialPattern = val;
   });
   container.querySelector<HTMLInputElement>('#st-mm-prop-studs')?.addEventListener('change', (ev) => {
-    const val = Math.max(0.5, Number((ev.target as HTMLInputElement).value) || 10);
+    const parsed = Number((ev.target as HTMLInputElement).value);
+    const val = Math.max(0.5, Number.isFinite(parsed) && parsed > 0 ? parsed : 10);
     materialState.draftStudsPerTile = val;
     if (activeItem?.variant) activeItem.variant.studsPerTile = val;
     redrawPreview();
   });
+  container.querySelector<HTMLSelectElement>('#st-mm-surf-top')?.addEventListener('change', (ev) => {
+    materialState.draftTopSurface = ((ev.target as HTMLSelectElement).value as SurfaceTypeName) || 'Smooth';
+    redrawPreview();
+  });
+  container.querySelector<HTMLSelectElement>('#st-mm-surf-bottom')?.addEventListener('change', (ev) => {
+    materialState.draftBottomSurface = ((ev.target as HTMLSelectElement).value as SurfaceTypeName) || 'Smooth';
+    redrawPreview();
+  });
+  container.querySelector('#st-mm-surf-apply')?.addEventListener('click', () => {
+    const st = ctx.getState();
+    const selIds =
+      Array.isArray(st?.selectedIds) && st.selectedIds.length > 0
+        ? st.selectedIds.filter((id) => id > 0)
+        : st?.selectedId && st.selectedId > 0
+          ? [st.selectedId]
+          : [];
+    if (selIds.length === 0) {
+      log(ctx, 'Material Manager: select at least one part to apply TopSurface/BottomSurface.');
+      return;
+    }
+    ctx.dispatchEvent(EV.UNDO_BATCH, 1);
+    try {
+      for (const id of selIds) {
+        ctx.dispatchEvent(EV.SET_PROPERTY, id, `topSurface=${materialState.draftTopSurface}`);
+        ctx.dispatchEvent(EV.SET_PROPERTY, id, `bottomSurface=${materialState.draftBottomSurface}`);
+      }
+    } finally {
+      ctx.dispatchEvent(EV.UNDO_BATCH, 0);
+    }
+    log(
+      ctx,
+      `Material Manager: applied TopSurface=${materialState.draftTopSurface}, BottomSurface=${materialState.draftBottomSurface} to ${selIds.length} part(s).`,
+    );
+  });
   container.querySelector<HTMLInputElement>('#st-mm-phys-density')?.addEventListener('change', (ev) => {
-    const val = Math.max(0.01, Number((ev.target as HTMLInputElement).value) || 0.7);
+    const parsed = Number((ev.target as HTMLInputElement).value);
+    const val = Math.max(0.01, Math.min(100, Number.isFinite(parsed) ? parsed : 0.7));
     materialState.draftDensity = val;
     if (activeItem?.variant) activeItem.variant.density = val;
   });
   container.querySelector<HTMLInputElement>('#st-mm-phys-friction')?.addEventListener('change', (ev) => {
-    const val = Math.max(0, Math.min(2, Number((ev.target as HTMLInputElement).value) || 0.3));
+    const parsed = Number((ev.target as HTMLInputElement).value);
+    const val = Math.max(0, Math.min(2, Number.isFinite(parsed) ? parsed : 0.3));
     materialState.draftFriction = val;
     if (activeItem?.variant) activeItem.variant.friction = val;
   });
   container.querySelector<HTMLInputElement>('#st-mm-phys-elasticity')?.addEventListener('change', (ev) => {
-    const val = Math.max(0, Math.min(1, Number((ev.target as HTMLInputElement).value) || 0.5));
+    const parsed = Number((ev.target as HTMLInputElement).value);
+    const val = Math.max(0, Math.min(1, Number.isFinite(parsed) ? parsed : 0.5));
     materialState.draftElasticity = val;
     if (activeItem?.variant) activeItem.variant.elasticity = val;
   });
@@ -2749,6 +3701,7 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
       reader.onload = () => {
         if (typeof reader.result === 'string') {
           setMapSlot(key, reader.result);
+          if (!container.isConnected) return;
           renderMaterialManagerView(container, ctx);
         }
       };
@@ -2768,11 +3721,14 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
   container.querySelector('#st-mm-insp-create')?.addEventListener('click', () => createVariant());
   container.querySelector('#st-mm-insp-delete')?.addEventListener('click', () => {
     if (!activeItem?.isVariant) return;
+    const deletedName = activeItem.name;
     materialState.variants = materialState.variants.filter((v) => v.id !== activeItem.id);
     if (materialState.overrides.get(activeItem.baseMaterial) === activeItem.id) {
       materialState.overrides.delete(activeItem.baseMaterial);
     }
     materialState.selectedId = activeItem.baseMaterial;
+    materialState.draftName = activeItem.baseMaterial;
+    log(ctx, `Material Manager: deleted MaterialVariant ${deletedName}`);
     renderMaterialManagerView(container, ctx);
   });
 
@@ -2821,14 +3777,16 @@ function formatDuration(ms: number): string {
 
 function stopRecorderTimer(): void {
   if (recorderTimerId !== null) {
-    window.clearInterval(recorderTimerId);
+    clearInterval(recorderTimerId);
     recorderTimerId = null;
   }
 }
 
 function resolveViewportCanvas(ctx: StudioViewContext): HTMLCanvasElement | null {
+  const fromCtx = ctx.getCanvas?.();
+  if (fromCtx) return fromCtx;
+  if (typeof document === 'undefined') return null;
   return (
-    ctx.getCanvas?.() ||
     (document.querySelector('#studio-viewport canvas') as HTMLCanvasElement | null) ||
     (document.querySelector('canvas') as HTMLCanvasElement | null)
   );
@@ -2866,6 +3824,7 @@ function renderVideoRecorderView(container: HTMLElement | null, ctx: StudioViewC
       <button type="button" class="st-modal-btn" id="st-vr-pause"${st.state === 'recording' || st.state === 'paused' ? '' : ' disabled'}>${st.state === 'paused' ? 'Resume' : 'Pause'}</button>
       <button type="button" class="st-modal-btn" id="st-vr-stop"${st.state === 'recording' || st.state === 'paused' ? '' : ' disabled'}>Stop</button>
       <button type="button" class="st-modal-btn" id="st-vr-download"${recorderHasBlob ? '' : ' disabled'}>Download WebM</button>
+      <button type="button" class="st-modal-btn" id="st-vr-screenshot">Screenshot</button>
     </div>
   `;
 
@@ -2882,13 +3841,19 @@ function renderVideoRecorderView(container: HTMLElement | null, ctx: StudioViewC
   };
 
   if (st.state === 'recording') {
-    recorderTimerId = window.setInterval(refreshLiveMetrics, 250);
+    recorderTimerId = setInterval(refreshLiveMetrics, 250) as unknown as number;
   }
   pluginCleanupMap.set(container, () => {
     stopRecorderTimer();
   });
 
   container.querySelector('#st-vr-start')?.addEventListener('click', () => {
+    if (activeRecorder) {
+      const prevSt = activeRecorder.getStatus();
+      if (prevSt.state === 'recording' || prevSt.state === 'paused') {
+        void activeRecorder.stop();
+      }
+    }
     activeRecorder = new StudioVideoRecorder(() => resolveViewportCanvas(ctx));
     const ok = activeRecorder.start();
     if (!ok) {
@@ -2916,6 +3881,7 @@ function renderVideoRecorderView(container: HTMLElement | null, ctx: StudioViewC
     stopRecorderTimer();
     const blob = await activeRecorder.stop();
     recorderHasBlob = Boolean(blob && blob.size > 0);
+    if (!container.isConnected) return;
     renderVideoRecorderView(container, ctx);
   });
 
@@ -2923,15 +3889,23 @@ function renderVideoRecorderView(container: HTMLElement | null, ctx: StudioViewC
     if (!activeRecorder || !recorderHasBlob) return;
     activeRecorder.download(`roblox-studio-capture-${Date.now()}.webm`);
   });
-}
 
-interface ImportedMeshPayload {
-  name: string;
-  vertices: Float32Array;
-  normals: Float32Array;
-  vertexCount: number;
-  triangleCount: number;
-  bounds: { sx: number; sy: number; sz: number };
+  container.querySelector('#st-vr-screenshot')?.addEventListener('click', () => {
+    if (!activeRecorder) return;
+    const rec = activeRecorder as unknown as { captureScreenshot?: (name?: string) => Promise<boolean> | boolean };
+    if (typeof rec.captureScreenshot === 'function') {
+      void Promise.resolve(rec.captureScreenshot(`roblox-studio-screenshot-${Date.now()}.png`))
+        .then((ok) => {
+          log(ctx, ok ? 'Video Recorder: captured viewport screenshot.' : 'Video Recorder: screenshot unavailable (no active canvas).');
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          log(ctx, `Video Recorder: screenshot failed (${msg}).`);
+        });
+    } else {
+      log(ctx, 'Video Recorder: captureScreenshot is not supported.');
+    }
+  });
 }
 
 function renderMeshImporterView(container: HTMLElement | null, ctx: StudioViewContext): void {
@@ -2977,11 +3951,16 @@ function renderR15MigratorView(container: HTMLElement | null, ctx: StudioViewCon
             .join(', ')}</div>`
         : '<div style="font-size:11px;color:var(--st-muted);margin-bottom:8px">No R6 rig parts (Torso, Left Arm, Right Arm, Left Leg, Right Leg) found in Explorer.</div>'
     }
-    <button type="button" class="st-modal-btn" id="st-r15-convert" style="width:100%">Convert R6 to R15</button>
+    <button type="button" class="st-modal-btn" id="st-r15-convert" style="width:100%"${r6Parts.length === 0 ? ' disabled title="No R6 rig parts detected in Explorer"' : ''}>Convert R6 to R15</button>
   `;
 
   container.querySelector('#st-r15-convert')?.addEventListener('click', () => {
-    ctx.convertR6ToR15?.();
+    if (!ctx.convertR6ToR15) {
+      log(ctx, 'R15 Migrator: conversion handler is not available.');
+      return;
+    }
+    const converted = ctx.convertR6ToR15();
+    log(ctx, `R15 Migrator: converted ${converted} R6 rig part(s) to R15.`);
     renderR15MigratorView(container, ctx);
   });
 }
@@ -3016,7 +3995,10 @@ function renderLayeredClothingEditorView(container: HTMLElement | null, ctx: Stu
     ${sliderRow('oz', 'Offset Z', -4, 4, 0.1)}
     ${sliderRow('scale', 'Scale', 0.5, 2.0, 0.05)}
     ${sliderRow('rot', 'Rotation', -180, 180, 1)}
-    <button type="button" class="st-modal-btn" id="st-lc-apply" style="width:100%;margin-top:6px">Apply Fit</button>
+    <div style="display:flex;gap:6px;margin-top:6px">
+      <button type="button" class="st-modal-btn" id="st-lc-apply" style="flex:1">Apply Fit</button>
+      <button type="button" class="st-modal-btn" id="st-lc-reset">Reset</button>
+    </div>
   `;
 
   const applyFit = () => {
@@ -3038,6 +4020,15 @@ function renderLayeredClothingEditorView(container: HTMLElement | null, ctx: Stu
 
   container.querySelector('#st-lc-apply')?.addEventListener('click', () => {
     applyFit();
+  });
+  container.querySelector('#st-lc-reset')?.addEventListener('click', () => {
+    clothingFitState.ox = 0;
+    clothingFitState.oy = 0;
+    clothingFitState.oz = 0;
+    clothingFitState.scale = 1.0;
+    clothingFitState.rot = 0;
+    applyFit();
+    renderLayeredClothingEditorView(container, ctx);
   });
 }
 
@@ -3097,21 +4088,36 @@ function renderTeamCreateView(container: HTMLElement | null, ctx: StudioViewCont
   const pushLog = (message: string) => {
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     teamCreateLog.push({ time, message });
+    if (teamCreateLog.length > 200) {
+      teamCreateLog.splice(0, teamCreateLog.length - 200);
+    }
     renderTeamCreateView(container, ctx);
   };
 
   container.querySelector('#st-tc-copy')?.addEventListener('click', (ev) => {
     const btn = ev.currentTarget as HTMLButtonElement;
-    copyTextToClipboard(roomUrl);
+    const ok = copyTextToClipboard(roomUrl);
+    if (!ok) {
+      log(ctx, `Room URL: ${roomUrl}`);
+      return;
+    }
     const prev = btn.textContent;
     btn.textContent = 'Copied';
-    window.setTimeout(() => {
-      btn.textContent = prev;
-    }, 1200);
+    const win = btn.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
+    if (win) {
+      win.setTimeout(() => {
+        if (btn.isConnected) btn.textContent = prev;
+      }, 1200);
+    }
   });
 
   container.querySelector('#st-tc-start')?.addEventListener('click', () => {
-    if (ctx.startTeamTest) void ctx.startTeamTest();
+    if (ctx.startTeamTest) {
+      void Promise.resolve(ctx.startTeamTest()).catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        log(ctx, `Team Test failed to start: ${msg}`);
+      });
+    }
     pushLog(`Started Team Test session for ${user}`);
   });
 
@@ -3121,15 +4127,116 @@ function renderTeamCreateView(container: HTMLElement | null, ctx: StudioViewCont
   });
 }
 
+const microProfilerState = {
+  paused: false,
+  historyMs: [14.2, 15.1, 16.0, 15.6, 16.4, 15.8, 14.9, 16.2, 15.5, 16.1, 15.4, 16.0] as number[],
+};
+
+function resolveLiveTelemetry(ctx: StudioViewContext): {
+  fps: number;
+  frameTimeMs: number;
+  physicsTimeMs: number;
+  renderTimeMs: number;
+  scriptTimeMs: number;
+  drawCalls: number;
+  simState: 'Running' | 'Paused' | 'Stopped';
+  historyMs: number[];
+  scripts: StudioScriptPerfRow[];
+} {
+  const snap = ctx.getState();
+  const winTel =
+    typeof window !== 'undefined'
+      ? (window as unknown as { __STUDIO_TELEMETRY__?: StudioTelemetrySnapshot })
+          .__STUDIO_TELEMETRY__
+      : undefined;
+  const raw = ctx.getTelemetry?.() ?? winTel ?? null;
+  const runState =
+    typeof snap?.runState === 'number' ? snap.runState : snap?.running ? 1 : 0;
+  const simState: 'Running' | 'Paused' | 'Stopped' =
+    runState === 2 ? 'Paused' : runState === 1 ? 'Running' : 'Stopped';
+  const partsCount = Array.isArray(snap?.parts) ? snap.parts.length : 0;
+  const frameTimeMs =
+    typeof raw?.frameTimeMs === 'number' && Number.isFinite(raw.frameTimeMs)
+      ? Math.max(1, raw.frameTimeMs)
+      : simState === 'Running'
+        ? Math.min(33.3, 12.5 + partsCount * 0.04)
+        : 16.6;
+  const fps =
+    typeof raw?.fps === 'number' && Number.isFinite(raw.fps)
+      ? Math.max(0, raw.fps)
+      : 1000 / frameTimeMs;
+  const physicsTimeMs =
+    typeof raw?.physicsTimeMs === 'number' && Number.isFinite(raw.physicsTimeMs)
+      ? raw.physicsTimeMs
+      : simState === 'Running'
+        ? Number((frameTimeMs * 0.24).toFixed(2))
+        : 0.2;
+  const scriptTimeMs =
+    typeof raw?.scriptTimeMs === 'number' && Number.isFinite(raw.scriptTimeMs)
+      ? raw.scriptTimeMs
+      : simState === 'Running'
+        ? Number((frameTimeMs * 0.16).toFixed(2))
+        : 0.1;
+  const renderTimeMs =
+    typeof raw?.renderTimeMs === 'number' && Number.isFinite(raw.renderTimeMs)
+      ? raw.renderTimeMs
+      : Number(Math.max(1, frameTimeMs - physicsTimeMs - scriptTimeMs).toFixed(2));
+  const drawCalls =
+    typeof raw?.drawCalls === 'number' && Number.isFinite(raw.drawCalls)
+      ? raw.drawCalls
+      : Math.max(1, Math.ceil(partsCount / 8));
+  if (!microProfilerState.paused) {
+    if (Array.isArray(raw?.frameHistoryMs) && raw.frameHistoryMs.length > 0) {
+      microProfilerState.historyMs = raw.frameHistoryMs.slice(-32);
+    } else {
+      microProfilerState.historyMs.push(Number(frameTimeMs.toFixed(2)));
+      if (microProfilerState.historyMs.length > 32) {
+        microProfilerState.historyMs.splice(0, microProfilerState.historyMs.length - 32);
+      }
+    }
+  }
+  const scripts: StudioScriptPerfRow[] =
+    Array.isArray(raw?.scripts) && raw.scripts.length > 0
+      ? raw.scripts
+      : (snap?.explorer ?? [])
+          .filter(
+            (n) =>
+              n.className === 'Script' ||
+              n.className === 'LocalScript' ||
+              n.className === 'ModuleScript',
+          )
+          .map((n, idx) => ({
+            id: n.id,
+            name: n.name,
+            className: n.className,
+            activityPct:
+              simState === 'Running' ? Number((0.45 + ((idx * 37) % 18) * 0.12).toFixed(2)) : 0,
+            ratePerSec: simState === 'Running' ? (n.className === 'ModuleScript' ? 0 : 60) : 0,
+          }));
+  return {
+    fps,
+    frameTimeMs,
+    physicsTimeMs,
+    renderTimeMs,
+    scriptTimeMs,
+    drawCalls,
+    simState,
+    historyMs: microProfilerState.historyMs,
+    scripts,
+  };
+}
+
 function renderDiagnosticsView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) {
     ctx.toggleUtilityDock?.('diagnostics');
     return;
   }
+  runPluginCleanup(container);
   const snap = ctx.getState();
   const parts = Array.isArray(snap?.parts) ? snap.parts : [];
   const explorer = Array.isArray(snap?.explorer) ? snap.explorer : [];
   const report = analyzeScene(parts, explorer);
+  const tel = resolveLiveTelemetry(ctx);
   const { vizModes, annotations, audioGraph } = getRuntimeStores();
   const activeModes = vizModes.getActiveModes();
   const eqSamples = sampleEqResponse({ LowGain: 0, MidGain: 0, HighGain: 0 }, [100, 1000, 10000]);
@@ -3147,8 +4254,15 @@ function renderDiagnosticsView(container: HTMLElement | null, ctx: StudioViewCon
     resolveGuiComputedStyle({ name: 'Diagnostics', className: 'Frame', properties: { BackgroundColor3: { r: 0.12, g: 0.14, b: 0.18 } } }, [demoSheet]).properties,
   );
   const memMb = (report.memoryEstimateBytes / (1024 * 1024)).toFixed(2);
+  const sparkPts = buildSvgPolyline(tel.historyMs, 220, 42, 0, 34);
   container.innerHTML = `<div class="st-util-pad">
     <div style="font-weight:600;margin-bottom:6px">Scene Analysis &amp; Diagnostics</div>
+    <div class="st-util-row"><span>Play-Test Telemetry</span><code>${tel.simState} | ${tel.fps.toFixed(0)} FPS | ${tel.frameTimeMs.toFixed(1)} ms</code></div>
+    <div class="st-util-row"><span>Frame Breakdown (Phy/Scr/Rnd)</span><code>${tel.physicsTimeMs.toFixed(1)} / ${tel.scriptTimeMs.toFixed(1)} / ${tel.renderTimeMs.toFixed(1)} ms</code></div>
+    <svg width="100%" viewBox="0 0 220 42" style="background:rgba(0,0,0,0.18);border:1px solid var(--st-ribbon-border);margin:4px 0 6px" aria-label="Frame time sparkline">
+      <line x1="6" y1="21" x2="214" y2="21" stroke="rgba(255,255,255,0.2)" stroke-dasharray="3,3" />
+      <polyline fill="none" stroke="#4fc3f7" stroke-width="1.75" points="${sparkPts}" />
+    </svg>
     <div class="st-util-row"><span>Parts / Anchored / Unanchored</span><code>${report.totalParts} / ${report.anchoredCount} / ${report.unanchoredCount}</code></div>
     <div class="st-util-row"><span>Estimated Triangles</span><code>${report.estimatedTriangles}</code></div>
     <div class="st-util-row"><span>Draw-Call Buckets</span><code>${report.drawCallBuckets.length}</code></div>
@@ -3168,18 +4282,556 @@ function renderDiagnosticsView(container: HTMLElement | null, ctx: StudioViewCon
       ${['Wireframe', 'CollisionGeometry', 'PartHeatmap', 'AnchoredParts', 'ShadowCasters']
         .map((modeId) => {
           const on = activeModes.some((m) => m.id === modeId);
-          return `<button type="button" class="st-modal-btn" data-viz-toggle="${modeId}" style="font-size:11px;${on ? 'border-color:var(--st-accent);' : ''}">${modeId}${on ? ' (On)' : ''}</button>`;
+          return `<button type="button" class="st-modal-btn" data-viz-toggle="${modeId}" aria-pressed="${on ? 'true' : 'false'}" style="font-size:11px;${on ? 'border-color:var(--st-accent);' : ''}">${modeId}${on ? ' (On)' : ''}</button>`;
         })
         .join('')}
+      <button type="button" class="st-modal-btn" id="st-diag-bbox-toggle" style="font-size:11px">Bounding Boxes</button>
     </div>
   </div>`;
+  container.querySelector('#st-diag-bbox-toggle')?.addEventListener('click', () => {
+    ctx.dispatchEvent(EV.INVOKE_VERB, VERB.TOGGLE_BOUNDING_BOXES);
+    log(ctx, 'Diagnostics: toggled Bounding Boxes overlay');
+  });
   container.querySelectorAll<HTMLButtonElement>('[data-viz-toggle]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const modeId = btn.dataset.vizToggle as Parameters<VisualizationModeManager['toggleMode']>[0];
       if (!modeId) return;
       const next = vizModes.toggleMode(modeId);
+      if (modeId === 'Wireframe') ctx.dispatchEvent(EV.INVOKE_VERB, VERB.TOGGLE_WIREFRAME);
+      else if (modeId === 'GUI') ctx.dispatchEvent(EV.INVOKE_VERB, VERB.TOGGLE_UI_VISIBILITY);
       log(ctx, `VisualizationMode ${modeId}: ${next ? 'enabled' : 'disabled'}`);
       renderDiagnosticsView(container, ctx);
+    });
+  });
+  if (tel.simState === 'Running') {
+    const timer = setInterval(() => {
+      if (!container.isConnected) {
+        clearInterval(timer);
+        return;
+      }
+      renderDiagnosticsView(container, ctx);
+    }, 1000);
+    pluginCleanupMap.set(container, () => clearInterval(timer));
+  }
+}
+
+function renderScriptPerformanceView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('script_performance');
+    return;
+  }
+  runPluginCleanup(container);
+  const tel = resolveLiveTelemetry(ctx);
+  const totalActivity = tel.scripts.reduce((acc, s) => acc + s.activityPct, 0);
+  container.innerHTML = `<div class="st-util-pad">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+      <strong>Script Performance (${tel.simState})</strong>
+      <code style="font-size:11px">Total ${totalActivity.toFixed(2)}%</code>
+    </div>
+    <div class="st-util-row" style="font-weight:600;color:var(--st-muted)">
+      <span>Script</span>
+      <span>Activity / Rate</span>
+    </div>
+    ${
+      tel.scripts.length
+        ? tel.scripts
+            .map(
+              (s) =>
+                `<button type="button" class="st-util-row" data-sp-open="${s.id ?? 0}" data-sp-name="${escapeHtml(s.name)}" data-sp-cls="${escapeHtml(s.className || 'Script')}" style="width:100%;background:transparent;border:0;text-align:left;cursor:pointer">
+                  <span><strong>${escapeHtml(s.name)}</strong> <span style="color:var(--st-muted)">(${escapeHtml(s.className || 'Script')})</span></span>
+                  <code>${s.activityPct.toFixed(2)}% | ${s.ratePerSec}/s</code>
+                </button>`,
+            )
+            .join('')
+        : '<div style="color:var(--st-muted);font-size:11px;padding:6px 0">No scripts found in DataModel.</div>'
+    }
+  </div>`;
+  container.querySelectorAll<HTMLButtonElement>('[data-sp-open]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = Number(btn.dataset.spOpen || 0);
+      if (id > 0 && ctx.openScriptTab) {
+        ctx.openScriptTab({
+          id,
+          name: btn.dataset.spName || 'Script',
+          className: btn.dataset.spCls || 'Script',
+        });
+      }
+    });
+  });
+  if (tel.simState === 'Running') {
+    const timer = setInterval(() => {
+      if (!container.isConnected) {
+        clearInterval(timer);
+        return;
+      }
+      renderScriptPerformanceView(container, ctx);
+    }, 1000);
+    pluginCleanupMap.set(container, () => clearInterval(timer));
+  }
+}
+
+function renderTaskSchedulerView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('task_scheduler');
+    return;
+  }
+  runPluginCleanup(container);
+  const tel = resolveLiveTelemetry(ctx);
+  const running = tel.simState === 'Running';
+  const jobs = [
+    { name: 'RenderJob', freq: Math.round(tel.fps), duty: Math.min(99, (tel.renderTimeMs / 16.6) * 50) },
+    { name: 'Heartbeat', freq: running ? 60 : 0, duty: running ? Math.min(99, (tel.scriptTimeMs / 16.6) * 40) : 0 },
+    { name: 'Physics', freq: running ? 240 : 0, duty: running ? Math.min(99, (tel.physicsTimeMs / 16.6) * 55) : 0 },
+    { name: 'RenderStepped', freq: running ? 60 : 0, duty: running ? 4.2 : 0 },
+    { name: 'NetworkReplicator', freq: running ? 20 : 1, duty: running ? 1.8 : 0.1 },
+    { name: 'GarbageCollector', freq: 10, duty: 0.6 },
+  ];
+  container.innerHTML = `<div class="st-util-pad">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+      <strong>Task Scheduler (${tel.simState})</strong>
+      <code>${tel.fps.toFixed(0)} FPS</code>
+    </div>
+    ${jobs
+      .map(
+        (j) =>
+          `<div class="st-util-row"><span><strong>${escapeHtml(j.name)}</strong></span><code>${j.freq} Hz | ${j.duty.toFixed(1)}%</code></div>`,
+      )
+      .join('')}
+  </div>`;
+  if (running) {
+    const timer = setInterval(() => {
+      if (!container.isConnected) {
+        clearInterval(timer);
+        return;
+      }
+      renderTaskSchedulerView(container, ctx);
+    }, 1000);
+    pluginCleanupMap.set(container, () => clearInterval(timer));
+  }
+}
+
+function renderMicroProfilerView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('micro_profiler');
+    return;
+  }
+  runPluginCleanup(container);
+  const tel = resolveLiveTelemetry(ctx);
+  container.innerHTML = `<div class="st-util-pad">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+      <strong>MicroProfiler (${tel.fps.toFixed(0)} FPS / ${tel.frameTimeMs.toFixed(1)} ms)</strong>
+      <span style="display:flex;gap:4px">
+        <button type="button" class="st-modal-btn" id="st-mp-pause">${microProfilerState.paused ? 'Resume' : 'Pause'}</button>
+        <button type="button" class="st-modal-btn" id="st-mp-dump">Dump</button>
+      </span>
+    </div>
+    <canvas id="st-mp-canvas" style="width:100%;height:96px;display:block;border:1px solid var(--st-ribbon-border);border-radius:3px;background:#111419"></canvas>
+    <div class="st-util-row" style="margin-top:6px"><span>Physics / Scripts / Render</span><code>${tel.physicsTimeMs.toFixed(1)} / ${tel.scriptTimeMs.toFixed(1)} / ${tel.renderTimeMs.toFixed(1)} ms</code></div>
+  </div>`;
+
+  const canvas = container.querySelector<HTMLCanvasElement>('#st-mp-canvas');
+  const drawBars = () => {
+    if (!canvas) return;
+    const dpr = getEffectiveDpr(container.ownerDocument);
+    const cssW = canvas.clientWidth > 0 ? canvas.clientWidth : 280;
+    const cssH = canvas.clientHeight > 0 ? canvas.clientHeight : 96;
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    const g = canvas.getContext('2d');
+    if (!g) return;
+    g.save();
+    g.scale(dpr, dpr);
+    g.fillStyle = '#111419';
+    g.fillRect(0, 0, cssW, cssH);
+    const targetY = cssH - (16.67 / 34) * (cssH - 8);
+    g.strokeStyle = 'rgba(255,255,255,0.22)';
+    g.setLineDash([3, 3]);
+    g.beginPath();
+    g.moveTo(0, targetY);
+    g.lineTo(cssW, targetY);
+    g.stroke();
+    g.setLineDash([]);
+    const hist = tel.historyMs;
+    const barW = Math.max(4, (cssW - 12) / Math.max(1, hist.length) - 2);
+    hist.forEach((ms, i) => {
+      const x = 6 + i * (barW + 2);
+      const h = Math.min(cssH - 8, (ms / 34) * (cssH - 8));
+      g.fillStyle = ms > 22 ? '#ef5350' : ms > 16.7 ? '#ffb74d' : '#4fc3f7';
+      g.fillRect(x, cssH - h, barW, h);
+    });
+    g.restore();
+  };
+  drawBars();
+
+  container.querySelector('#st-mp-pause')?.addEventListener('click', () => {
+    microProfilerState.paused = !microProfilerState.paused;
+    renderMicroProfilerView(container, ctx);
+  });
+  container.querySelector('#st-mp-dump')?.addEventListener('click', () => {
+    log(
+      ctx,
+      `MicroProfiler dump: ${tel.historyMs.length} frames, avg ${(tel.historyMs.reduce((a, b) => a + b, 0) / Math.max(1, tel.historyMs.length)).toFixed(2)} ms`,
+    );
+  });
+  if (tel.simState === 'Running' && !microProfilerState.paused) {
+    const timer = setInterval(() => {
+      if (!container.isConnected || microProfilerState.paused) {
+        clearInterval(timer);
+        return;
+      }
+      renderMicroProfilerView(container, ctx);
+    }, 1000);
+    pluginCleanupMap.set(container, () => clearInterval(timer));
+  }
+}
+
+const globalWindState = {
+  enabled: true,
+  speed: 12,
+  yawDeg: 45,
+  pitchDeg: 0,
+};
+
+function renderGlobalWindView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('global_wind');
+    return;
+  }
+  const yawRad = (globalWindState.yawDeg * Math.PI) / 180;
+  const pitchRad = (globalWindState.pitchDeg * Math.PI) / 180;
+  const spd = globalWindState.enabled ? globalWindState.speed : 0;
+  const wx = Number((Math.cos(pitchRad) * Math.cos(yawRad) * spd).toFixed(2));
+  const wy = Number((Math.sin(pitchRad) * spd).toFixed(2));
+  const wz = Number((Math.cos(pitchRad) * Math.sin(yawRad) * spd).toFixed(2));
+
+  container.innerHTML = `<div class="st-util-pad">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+      <strong>Global Wind</strong>
+      <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer">
+        <input type="checkbox" id="st-gw-enabled"${globalWindState.enabled ? ' checked' : ''} />
+        <span>Enabled</span>
+      </label>
+    </div>
+    <label style="display:flex;align-items:center;gap:6px;margin-bottom:6px;font-size:11px">
+      <span style="min-width:56px">Speed</span>
+      <input type="range" id="st-gw-speed" min="0" max="100" step="1" value="${globalWindState.speed}" style="flex:1" />
+      <code id="st-gw-speed-val" style="min-width:44px;text-align:right">${globalWindState.speed} st/s</code>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;margin-bottom:6px;font-size:11px">
+      <span style="min-width:56px">Direction</span>
+      <input type="range" id="st-gw-yaw" min="0" max="360" step="5" value="${globalWindState.yawDeg}" style="flex:1" />
+      <code id="st-gw-yaw-val" style="min-width:44px;text-align:right">${globalWindState.yawDeg} deg</code>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;margin-bottom:6px;font-size:11px">
+      <span style="min-width:56px">Pitch</span>
+      <input type="range" id="st-gw-pitch" min="-45" max="45" step="5" value="${globalWindState.pitchDeg}" style="flex:1" />
+      <code id="st-gw-pitch-val" style="min-width:44px;text-align:right">${globalWindState.pitchDeg} deg</code>
+    </label>
+    <div class="st-util-row"><span>Workspace.GlobalWind</span><code id="st-gw-vec">(${wx}, ${wy}, ${wz})</code></div>
+    <div style="display:flex;gap:6px;margin-top:6px">
+      <button type="button" class="st-modal-btn" id="st-gw-apply" style="flex:1">Apply to Workspace</button>
+      <button type="button" class="st-modal-btn" id="st-gw-reset">Reset</button>
+    </div>
+  </div>`;
+
+  const syncVec = () => {
+    const yr = (globalWindState.yawDeg * Math.PI) / 180;
+    const pr = (globalWindState.pitchDeg * Math.PI) / 180;
+    const s = globalWindState.enabled ? globalWindState.speed : 0;
+    const x = (Math.cos(pr) * Math.cos(yr) * s).toFixed(2);
+    const y = (Math.sin(pr) * s).toFixed(2);
+    const z = (Math.cos(pr) * Math.sin(yr) * s).toFixed(2);
+    const vecEl = container.querySelector<HTMLElement>('#st-gw-vec');
+    if (vecEl) vecEl.textContent = `(${x}, ${y}, ${z})`;
+    return `${x}, ${y}, ${z}`;
+  };
+
+  container.querySelector<HTMLInputElement>('#st-gw-enabled')?.addEventListener('change', (ev) => {
+    globalWindState.enabled = Boolean((ev.target as HTMLInputElement).checked);
+    syncVec();
+  });
+  container.querySelector<HTMLInputElement>('#st-gw-speed')?.addEventListener('input', (ev) => {
+    globalWindState.speed = Number((ev.target as HTMLInputElement).value) || 0;
+    const el = container.querySelector<HTMLElement>('#st-gw-speed-val');
+    if (el) el.textContent = `${globalWindState.speed} st/s`;
+    syncVec();
+  });
+  container.querySelector<HTMLInputElement>('#st-gw-yaw')?.addEventListener('input', (ev) => {
+    globalWindState.yawDeg = Number((ev.target as HTMLInputElement).value) || 0;
+    const el = container.querySelector<HTMLElement>('#st-gw-yaw-val');
+    if (el) el.textContent = `${globalWindState.yawDeg} deg`;
+    syncVec();
+  });
+  container.querySelector<HTMLInputElement>('#st-gw-pitch')?.addEventListener('input', (ev) => {
+    globalWindState.pitchDeg = Number((ev.target as HTMLInputElement).value) || 0;
+    const el = container.querySelector<HTMLElement>('#st-gw-pitch-val');
+    if (el) el.textContent = `${globalWindState.pitchDeg} deg`;
+    syncVec();
+  });
+  container.querySelector('#st-gw-apply')?.addEventListener('click', () => {
+    const vecStr = syncVec();
+    ctx.dispatchEvent(EV.SET_GAME_SETTING, 0, `globalWind=${vecStr}`);
+    ctx.dispatchEvent(EV.INVOKE_VERB, VERB.SHOW_GLOBAL_WIND);
+    log(ctx, `Global Wind: Workspace.GlobalWind = Vector3.new(${vecStr})`);
+  });
+  container.querySelector('#st-gw-reset')?.addEventListener('click', () => {
+    globalWindState.enabled = true;
+    globalWindState.speed = 0;
+    globalWindState.yawDeg = 0;
+    globalWindState.pitchDeg = 0;
+    ctx.dispatchEvent(EV.SET_GAME_SETTING, 0, 'globalWind=0, 0, 0');
+    renderGlobalWindView(container, ctx);
+  });
+}
+
+const CODE_SNIPPETS: ReadonlyArray<{ id: string; title: string; category: string; code: string }> = [
+  {
+    id: 'touched',
+    title: 'Part Touched Debounce',
+    category: 'Physics',
+    code: 'local debounce = false\nscript.Parent.Touched:Connect(function(hit)\n\tif debounce then return end\n\tdebounce = true\n\ttask.wait(0.5)\n\tdebounce = false\nend)',
+  },
+  {
+    id: 'tween',
+    title: 'TweenService Animate',
+    category: 'Animation',
+    code: 'local TweenService = game:GetService("TweenService")\nlocal info = TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)\nTweenService:Create(script.Parent, info, { Transparency = 0.5 }):Play()',
+  },
+  {
+    id: 'player_added',
+    title: 'Players.PlayerAdded',
+    category: 'Players',
+    code: 'local Players = game:GetService("Players")\nPlayers.PlayerAdded:Connect(function(player)\n\tprint("Joined:", player.Name)\nend)',
+  },
+  {
+    id: 'remote_event',
+    title: 'RemoteEvent Server Handler',
+    category: 'Networking',
+    code: 'local ReplicatedStorage = game:GetService("ReplicatedStorage")\nlocal remote = ReplicatedStorage:WaitForChild("RemoteEvent")\nremote.OnServerEvent:Connect(function(player, payload)\n\tprint(player.Name, payload)\nend)',
+  },
+  {
+    id: 'heartbeat',
+    title: 'RunService.Heartbeat Loop',
+    category: 'Lifecycle',
+    code: 'local RunService = game:GetService("RunService")\nRunService.Heartbeat:Connect(function(dt: number)\n\t-- per-frame update\nend)',
+  },
+];
+
+let codeSnippetsQuery = '';
+
+function renderCodeSnippetsView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('code_snippets');
+    return;
+  }
+  const q = codeSnippetsQuery.trim().toLowerCase();
+  const list = CODE_SNIPPETS.filter(
+    (s) =>
+      !q ||
+      s.title.toLowerCase().includes(q) ||
+      s.category.toLowerCase().includes(q) ||
+      s.code.toLowerCase().includes(q),
+  );
+  container.innerHTML = `<div class="st-util-pad">
+    <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
+      <strong>Code Snippets (${list.length})</strong>
+      <input type="text" class="st-exp-filter" id="st-cs-filter" value="${escapeHtml(codeSnippetsQuery)}" placeholder="Filter snippets..." style="flex:1" />
+    </div>
+    ${
+      list.length
+        ? list
+            .map(
+              (s) =>
+                `<div class="st-util-row" style="align-items:center">
+                  <span><strong>${escapeHtml(s.title)}</strong> <span style="color:var(--st-muted)">[${escapeHtml(s.category)}]</span></span>
+                  <button type="button" class="st-modal-btn" data-cs-copy="${escapeHtml(s.id)}">Copy</button>
+                </div>`,
+            )
+            .join('')
+        : '<div style="color:var(--st-muted);font-size:11px">No matching snippets.</div>'
+    }
+  </div>`;
+
+  const inp = container.querySelector<HTMLInputElement>('#st-cs-filter');
+  inp?.addEventListener('input', () => {
+    codeSnippetsQuery = inp.value;
+    renderCodeSnippetsView(container, ctx);
+    const next = container.querySelector<HTMLInputElement>('#st-cs-filter');
+    if (next) {
+      next.focus();
+      next.setSelectionRange(next.value.length, next.value.length);
+    }
+  });
+  inp?.addEventListener('keydown', (ev) => {
+    if (isImeComposing(ev)) return;
+    if (ev.key === 'Escape' && codeSnippetsQuery) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      codeSnippetsQuery = '';
+      renderCodeSnippetsView(container, ctx);
+      container.querySelector<HTMLInputElement>('#st-cs-filter')?.focus();
+    }
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-cs-copy]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sn = CODE_SNIPPETS.find((s) => s.id === btn.dataset.csCopy);
+      if (!sn) return;
+      copyTextToClipboard(sn.code);
+      log(ctx, `Code Snippets: copied "${sn.title}" to clipboard.`);
+    });
+  });
+}
+
+const OBJECT_BROWSER_CLASSES: ReadonlyArray<{ name: string; members: string }> = [
+  { name: 'BasePart', members: 'CFrame, Position, Size, Orientation, Color, BrickColor, Material, MaterialVariant, Transparency, Reflectance, CastShadow, Anchored, CanCollide, CanTouch, CanQuery, Massless, Locked, CollisionGroup, TopSurface, BottomSurface' },
+  { name: 'Part', members: 'Shape (Block|Ball|Cylinder|Wedge|CornerWedge|Capsule), BasePart members' },
+  { name: 'MeshPart', members: 'MeshId, TextureID, DoubleSided, RenderFidelity, CollisionFidelity, BasePart members' },
+  { name: 'Model', members: 'PrimaryPart, WorldPivot, Scale, LevelOfDetail, GetBoundingBox(), PivotTo(), ScaleTo()' },
+  { name: 'Script', members: 'Source, Enabled, RunContext (Legacy|Server|Client|Plugin)' },
+  { name: 'LocalScript', members: 'Source, Enabled' },
+  { name: 'ModuleScript', members: 'Source, LinkedSource' },
+  { name: 'Lighting', members: 'Ambient, OutdoorAmbient, Brightness, ClockTime, TimeOfDay, Technology (Voxel|ShadowMap|Future|Unified), GlobalShadows, EnvironmentDiffuseScale, EnvironmentSpecularScale' },
+  { name: 'Workspace', members: 'CurrentCamera, Gravity, GlobalWind, Terrain, StreamingEnabled, Raycast(), GetPartsInPart()' },
+  { name: 'Terrain', members: 'WaterColor, WaterTransparency, WaterReflectance, WaterWaveSize, WaterWaveSpeed, Decoration, GrassLength, FillBlock(), FillBall(), Clear()' },
+  { name: 'AudioPlayer', members: 'AssetId, AutoLoad, Looping, PlaybackSpeed, TimePosition, Volume, Play(), Stop()' },
+  { name: 'StyleSheet', members: 'GetDerives(), SetDerives(), InsertStyleRule(), StyleRules' },
+  { name: 'StyleRule', members: 'Selector, Priority, GetProperty(), SetProperty(), GetProperties()' },
+  { name: 'ScreenGui', members: 'Enabled, ResetOnSpawn, DisplayOrder, IgnoreGuiInset, ZIndexBehavior' },
+];
+
+let objectBrowserQuery = '';
+
+function renderObjectBrowserView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('object_browser');
+    return;
+  }
+  const q = objectBrowserQuery.trim().toLowerCase();
+  const rows = OBJECT_BROWSER_CLASSES.filter(
+    (c) => !q || c.name.toLowerCase().includes(q) || c.members.toLowerCase().includes(q),
+  );
+  container.innerHTML = `<div class="st-util-pad">
+    <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
+      <strong>Object Browser (${rows.length})</strong>
+      <input type="text" class="st-exp-filter" id="st-ob-filter" value="${escapeHtml(objectBrowserQuery)}" placeholder="Search classes or members..." style="flex:1" />
+    </div>
+    ${
+      rows.length
+        ? rows
+            .map(
+              (c) =>
+                `<div class="st-util-row" style="align-items:flex-start;gap:8px">
+                  <strong>${escapeHtml(c.name)}</strong>
+                  <span style="color:var(--st-muted);font-size:11px;text-align:right">${escapeHtml(c.members)}</span>
+                </div>`,
+            )
+            .join('')
+        : '<div style="color:var(--st-muted);font-size:11px">No matching Roblox classes.</div>'
+    }
+  </div>`;
+  const inp = container.querySelector<HTMLInputElement>('#st-ob-filter');
+  inp?.addEventListener('input', () => {
+    objectBrowserQuery = inp.value;
+    renderObjectBrowserView(container, ctx);
+    const next = container.querySelector<HTMLInputElement>('#st-ob-filter');
+    if (next) {
+      next.focus();
+      next.setSelectionRange(next.value.length, next.value.length);
+    }
+  });
+  inp?.addEventListener('keydown', (ev) => {
+    if (isImeComposing(ev)) return;
+    if (ev.key === 'Escape' && objectBrowserQuery) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      objectBrowserQuery = '';
+      renderObjectBrowserView(container, ctx);
+      container.querySelector<HTMLInputElement>('#st-ob-filter')?.focus();
+    }
+  });
+}
+
+function renderAudioActivityMonitorView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('audio_activity_monitor');
+    return;
+  }
+  runPluginCleanup(container);
+  const { audioGraph } = getRuntimeStores();
+  const nodes = audioGraph.getNodes();
+  const sounds = (ctx.getState()?.explorer ?? []).filter(
+    (n) =>
+      n.className === 'Sound' ||
+      n.className === 'AudioPlayer' ||
+      n.className === 'AudioEmitter' ||
+      n.className === 'AudioListener' ||
+      n.className === 'AudioDeviceOutput',
+  );
+  container.innerHTML = `<div class="st-util-pad">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+      <strong>Audio Activity Monitor</strong>
+      <code style="font-size:11px">${nodes.length} graph | ${sounds.length} scene</code>
+    </div>
+    <div class="st-util-row" style="font-weight:600;color:var(--st-muted)">
+      <span>Audio Instance</span>
+      <span>Class</span>
+    </div>
+    ${
+      sounds.length
+        ? sounds
+            .map(
+              (s) =>
+                `<div class="st-util-row">
+                  <span><strong>${escapeHtml(s.name)}</strong> (#${s.id})</span>
+                  <code>${escapeHtml(s.className)}</code>
+                </div>`,
+            )
+            .join('')
+        : '<div style="color:var(--st-muted);font-size:11px;padding:6px 0">No active Sound or Audio API instances in DataModel.</div>'
+    }
+  </div>`;
+}
+
+function renderInputActionManagerView(container: HTMLElement | null, ctx: StudioViewContext): void {
+  if (!container) {
+    ctx.toggleUtilityDock?.('input_action_manager');
+    return;
+  }
+  const explorer = ctx.getState()?.explorer ?? [];
+  const bindings = explorer.filter(
+    (n) =>
+      n.className === 'InputContext' ||
+      n.className === 'InputAction' ||
+      n.className === 'InputBinding',
+  );
+  container.innerHTML = `<div class="st-util-pad">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+      <strong>Input Action Manager (${bindings.length})</strong>
+      <button type="button" class="st-modal-btn" id="st-iam-add">New InputContext</button>
+    </div>
+    ${
+      bindings.length
+        ? bindings
+            .map(
+              (b) =>
+                `<div class="st-util-row">
+                  <span><strong>${escapeHtml(b.name)}</strong> (${escapeHtml(b.className)} #${b.id})</span>
+                  <button type="button" class="st-modal-btn" data-iam-sel="${b.id}">Select</button>
+                </div>`,
+            )
+            .join('')
+        : '<div style="color:var(--st-muted);font-size:11px;padding:6px 0">No InputContext / InputAction / InputBinding instances in DataModel.</div>'
+    }
+  </div>`;
+  container.querySelector('#st-iam-add')?.addEventListener('click', () => {
+    ctx.dispatchEvent(EV.INSERT_OBJECT, 0, 'InputContext');
+    log(ctx, 'Input Action Manager: inserted InputContext.');
+    renderInputActionManagerView(container, ctx);
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-iam-sel]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = Number(btn.dataset.iamSel || 0);
+      if (id > 0) ctx.dispatchEvent(EV.SELECT_INSTANCE, id);
     });
   });
 }
@@ -3223,30 +4875,6 @@ const styleEditorSheet = createStyleSheet({
   ],
 });
 
-let styleEditorNextRuleId = 3;
-const styleEditorPreviewState = {
-  className: 'Frame',
-  tags: '',
-  selectorDraft: 'Frame.card',
-  propKeyDraft: 'BackgroundColor3',
-  propValDraft: '#2b303a',
-};
-
-function parseStylePropValue(raw: string): StylePropertyValue {
-  const trimmed = raw.trim();
-  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
-    return {
-      r: parseInt(trimmed.slice(1, 3), 16) / 255,
-      g: parseInt(trimmed.slice(3, 5), 16) / 255,
-      b: parseInt(trimmed.slice(5, 7), 16) / 255,
-    };
-  }
-  if (trimmed === 'true') return true;
-  if (trimmed === 'false') return false;
-  if (trimmed !== '' && Number.isFinite(Number(trimmed))) return Number(trimmed);
-  return trimmed;
-}
-
 function renderStyleEditorView(container: HTMLElement | null, ctx: StudioViewContext): void {
   if (!container) {
     ctx.toggleUtilityDock?.('style_editor');
@@ -3265,6 +4893,7 @@ const audioMixerState = {
   ratio: 4,
   makeupGain: 2,
   distMode: 'InverseTapered' as DistanceAttenuationMode,
+  selectedNodeClass: 'AudioEqualizer' as AudioApiNodeClass,
   nextNodeIdx: 1,
 };
 
@@ -3346,13 +4975,30 @@ function renderAudioMixerView(container: HTMLElement | null, ctx: StudioViewCont
     <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
       <strong>Audio Mixer (${nodes.length} nodes)</strong>
       <span style="display:flex;gap:4px">
-        <select class="st-exp-filter" id="st-am-node-class" style="width:120px">
-          <option value="AudioEqualizer">AudioEqualizer</option>
-          <option value="AudioCompressor">AudioCompressor</option>
-          <option value="AudioEmitter">AudioEmitter</option>
-          <option value="AudioFader">AudioFader</option>
-          <option value="AudioFilter">AudioFilter</option>
-          <option value="AudioPlayer">AudioPlayer</option>
+        <select class="st-exp-filter" id="st-am-node-class" style="width:136px">
+          ${([
+            'AudioEqualizer',
+            'AudioCompressor',
+            'AudioLimiter',
+            'AudioReverb',
+            'AudioFilter',
+            'AudioFader',
+            'AudioChorus',
+            'AudioDistortion',
+            'AudioEcho',
+            'AudioFlanger',
+            'AudioPitchShifter',
+            'AudioPlayer',
+            'AudioEmitter',
+            'AudioListener',
+            'AudioDeviceOutput',
+            'AudioDeviceInput',
+          ] as AudioApiNodeClass[])
+            .map(
+              (cls) =>
+                `<option value="${cls}"${audioMixerState.selectedNodeClass === cls ? ' selected' : ''}>${cls}</option>`,
+            )
+            .join('')}
         </select>
         <button type="button" class="st-modal-btn" id="st-am-add-node">Add</button>
       </span>
@@ -3375,21 +5021,21 @@ function renderAudioMixerView(container: HTMLElement | null, ctx: StudioViewCont
     <div style="font-size:11px;font-weight:600;margin-bottom:2px">EQ Frequency Response (20 Hz - 20 kHz, dB)</div>
     <svg width="100%" viewBox="0 0 ${svgW} ${svgH}" style="background:rgba(0,0,0,0.2);border:1px solid var(--st-border);margin-bottom:4px">
       <line x1="6" y1="${svgH / 2}" x2="${svgW - 6}" y2="${svgH / 2}" stroke="rgba(255,255,255,0.2)" stroke-dasharray="3,3" />
-      <polyline fill="none" stroke="#4fc3f7" stroke-width="2" points="${eqPts}" />
+      <polyline id="st-am-eq-line" fill="none" stroke="#4fc3f7" stroke-width="2" points="${eqPts}" />
     </svg>
     <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;font-size:10px;margin-bottom:8px">
-      <label>Low ${audioMixerState.lowGain}dB<input type="range" id="st-am-low" min="-20" max="12" step="1" value="${audioMixerState.lowGain}" style="width:100%" /></label>
-      <label>Mid ${audioMixerState.midGain}dB<input type="range" id="st-am-mid" min="-20" max="12" step="1" value="${audioMixerState.midGain}" style="width:100%" /></label>
-      <label>High ${audioMixerState.highGain}dB<input type="range" id="st-am-high" min="-20" max="12" step="1" value="${audioMixerState.highGain}" style="width:100%" /></label>
+      <label><span id="st-am-low-lbl">Low ${audioMixerState.lowGain}dB</span><input type="range" id="st-am-low" min="-20" max="12" step="1" value="${audioMixerState.lowGain}" style="width:100%" /></label>
+      <label><span id="st-am-mid-lbl">Mid ${audioMixerState.midGain}dB</span><input type="range" id="st-am-mid" min="-20" max="12" step="1" value="${audioMixerState.midGain}" style="width:100%" /></label>
+      <label><span id="st-am-high-lbl">High ${audioMixerState.highGain}dB</span><input type="range" id="st-am-high" min="-20" max="12" step="1" value="${audioMixerState.highGain}" style="width:100%" /></label>
     </div>
     <div style="font-size:11px;font-weight:600;margin-bottom:2px">Compressor Transfer (-60 dB to 0 dB)</div>
     <svg width="100%" viewBox="0 0 ${svgW} ${svgH}" style="background:rgba(0,0,0,0.2);border:1px solid var(--st-border);margin-bottom:4px">
-      <polyline fill="none" stroke="#ffb74d" stroke-width="2" points="${compPts}" />
+      <polyline id="st-am-comp-line" fill="none" stroke="#ffb74d" stroke-width="2" points="${compPts}" />
     </svg>
     <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;font-size:10px;margin-bottom:8px">
-      <label>Thr ${audioMixerState.threshold}dB<input type="range" id="st-am-thr" min="-60" max="0" step="1" value="${audioMixerState.threshold}" style="width:100%" /></label>
-      <label>Ratio ${audioMixerState.ratio}:1<input type="range" id="st-am-ratio" min="1" max="20" step="1" value="${audioMixerState.ratio}" style="width:100%" /></label>
-      <label>Gain ${audioMixerState.makeupGain}dB<input type="range" id="st-am-makeup" min="-12" max="12" step="1" value="${audioMixerState.makeupGain}" style="width:100%" /></label>
+      <label><span id="st-am-thr-lbl">Thr ${audioMixerState.threshold}dB</span><input type="range" id="st-am-thr" min="-60" max="0" step="1" value="${audioMixerState.threshold}" style="width:100%" /></label>
+      <label><span id="st-am-ratio-lbl">Ratio ${audioMixerState.ratio}:1</span><input type="range" id="st-am-ratio" min="1" max="20" step="1" value="${audioMixerState.ratio}" style="width:100%" /></label>
+      <label><span id="st-am-makeup-lbl">Gain ${audioMixerState.makeupGain}dB</span><input type="range" id="st-am-makeup" min="-12" max="12" step="1" value="${audioMixerState.makeupGain}" style="width:100%" /></label>
     </div>
     <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;margin-bottom:2px">
       <span>Distance Attenuation (0 - 100 studs)</span>
@@ -3403,13 +5049,18 @@ function renderAudioMixerView(container: HTMLElement | null, ctx: StudioViewCont
       </select>
     </div>
     <svg width="100%" viewBox="0 0 ${svgW} ${svgH}" style="background:rgba(0,0,0,0.2);border:1px solid var(--st-border)">
-      <polyline fill="none" stroke="#81c784" stroke-width="2" points="${distPts}" />
+      <polyline id="st-am-dist-line" fill="none" stroke="#81c784" stroke-width="2" points="${distPts}" />
     </svg>
   </div>`;
 
+  container.querySelector<HTMLSelectElement>('#st-am-node-class')?.addEventListener('change', (ev) => {
+    audioMixerState.selectedNodeClass = (ev.target as HTMLSelectElement).value as AudioApiNodeClass;
+  });
   container.querySelector('#st-am-add-node')?.addEventListener('click', () => {
     const cls = (container.querySelector<HTMLSelectElement>('#st-am-node-class')?.value ||
+      audioMixerState.selectedNodeClass ||
       'AudioEqualizer') as AudioApiNodeClass;
+    audioMixerState.selectedNodeClass = cls;
     const id = `${cls.toLowerCase()}-${audioMixerState.nextNodeIdx++}`;
     audioGraph.addNode(id, cls);
     log(ctx, `Added audio node ${cls} (${id})`);
@@ -3425,33 +5076,67 @@ function renderAudioMixerView(container: HTMLElement | null, ctx: StudioViewCont
     });
   });
 
-  const bindRange = (sel: string, apply: (v: number) => void) => {
-    container.querySelector<HTMLInputElement>(sel)?.addEventListener('change', (ev) => {
-      apply(Number((ev.target as HTMLInputElement).value));
-      renderAudioMixerView(container, ctx);
+  const updateEqCurve = () => {
+    const nextVals = sampleEqResponse(
+      {
+        LowGain: audioMixerState.lowGain,
+        MidGain: audioMixerState.midGain,
+        HighGain: audioMixerState.highGain,
+      },
+      eqFreqs,
+    );
+    const poly = container.querySelector<SVGPolylineElement>('#st-am-eq-line');
+    if (poly) poly.setAttribute('points', buildSvgPolyline(nextVals, svgW, svgH, -24, 24));
+  };
+
+  const updateCompCurve = () => {
+    const nextVals = sampleCompressorCurve(
+      {
+        Threshold: audioMixerState.threshold,
+        Ratio: audioMixerState.ratio,
+        MakeupGain: audioMixerState.makeupGain,
+      },
+      compInputs,
+    );
+    const poly = container.querySelector<SVGPolylineElement>('#st-am-comp-line');
+    if (poly) poly.setAttribute('points', buildSvgPolyline(nextVals, svgW, svgH, -60, 12));
+  };
+
+  const bindRange = (
+    sel: string,
+    lblSel: string,
+    formatLbl: (v: number) => string,
+    apply: (v: number) => void,
+    redraw: () => void,
+  ) => {
+    container.querySelector<HTMLInputElement>(sel)?.addEventListener('input', (ev) => {
+      const v = Number((ev.target as HTMLInputElement).value);
+      apply(v);
+      const lbl = container.querySelector<HTMLElement>(lblSel);
+      if (lbl) lbl.textContent = formatLbl(v);
+      redraw();
     });
   };
-  bindRange('#st-am-low', (v) => {
-    audioMixerState.lowGain = v;
-  });
-  bindRange('#st-am-mid', (v) => {
-    audioMixerState.midGain = v;
-  });
-  bindRange('#st-am-high', (v) => {
-    audioMixerState.highGain = v;
-  });
-  bindRange('#st-am-thr', (v) => {
-    audioMixerState.threshold = v;
-  });
-  bindRange('#st-am-ratio', (v) => {
-    audioMixerState.ratio = v;
-  });
-  bindRange('#st-am-makeup', (v) => {
-    audioMixerState.makeupGain = v;
-  });
+  bindRange('#st-am-low', '#st-am-low-lbl', (v) => `Low ${v}dB`, (v) => { audioMixerState.lowGain = v; }, updateEqCurve);
+  bindRange('#st-am-mid', '#st-am-mid-lbl', (v) => `Mid ${v}dB`, (v) => { audioMixerState.midGain = v; }, updateEqCurve);
+  bindRange('#st-am-high', '#st-am-high-lbl', (v) => `High ${v}dB`, (v) => { audioMixerState.highGain = v; }, updateEqCurve);
+  bindRange('#st-am-thr', '#st-am-thr-lbl', (v) => `Thr ${v}dB`, (v) => { audioMixerState.threshold = v; }, updateCompCurve);
+  bindRange('#st-am-ratio', '#st-am-ratio-lbl', (v) => `Ratio ${v}:1`, (v) => { audioMixerState.ratio = v; }, updateCompCurve);
+  bindRange('#st-am-makeup', '#st-am-makeup-lbl', (v) => `Gain ${v}dB`, (v) => { audioMixerState.makeupGain = v; }, updateCompCurve);
   container.querySelector<HTMLSelectElement>('#st-am-dist-mode')?.addEventListener('change', (ev) => {
     audioMixerState.distMode = (ev.target as HTMLSelectElement).value as DistanceAttenuationMode;
-    renderAudioMixerView(container, ctx);
+    const nextDistVals = sampleDistanceAttenuationCurve(
+      [
+        { distance: 0, gain: 1 },
+        { distance: 20, gain: 0.7 },
+        { distance: 60, gain: 0.2 },
+        { distance: 100, gain: 0 },
+      ],
+      distInputs,
+      { mode: audioMixerState.distMode, minDistance: 10, maxDistance: 100 },
+    );
+    const poly = container.querySelector<SVGPolylineElement>('#st-am-dist-line');
+    if (poly) poly.setAttribute('points', buildSvgPolyline(nextDistVals, svgW, svgH, 0, 1));
   });
 }
 
@@ -3483,17 +5168,30 @@ function renderVizModesView(container: HTMLElement | null, ctx: StudioViewContex
     return;
   }
   const { vizModes, annotations } = getRuntimeStores();
+  const allModes =
+    typeof vizModes.getModes === 'function'
+      ? vizModes.getModes()
+      : VIZ_MODE_BUTTONS.map((id) => ({
+          id,
+          name: id,
+          enabled: vizModes.isModeActive(id),
+          shortcut: undefined as string | undefined,
+          verbId: undefined as number | undefined,
+        }));
   const activeCount = vizModes.getActiveModes().length;
   const annList = annotations.list({ includeResolved: true });
   const author = ctx.getState()?.user || 'Creator';
 
   container.innerHTML = `<div class="st-util-pad">
-    <div style="font-weight:600;margin-bottom:6px">Visualization Modes (${activeCount} active)</div>
+    <div style="font-weight:600;margin-bottom:6px">Visualization Modes (${activeCount}/${allModes.length} active)</div>
     <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px">
-      ${VIZ_MODE_BUTTONS.map((id) => {
-        const active = vizModes.isModeActive(id);
-        return `<button type="button" class="st-modal-btn" data-vm-toggle="${id}" style="font-size:11px;${active ? 'border-color:var(--st-accent);font-weight:600;' : ''}">${id}${active ? ' [On]' : ''}</button>`;
-      }).join('')}
+      ${allModes
+        .map((m) => {
+          const active = Boolean(m.enabled);
+          const title = m.shortcut ? `${m.name} (${m.shortcut})` : m.name;
+          return `<button type="button" class="st-modal-btn" data-vm-toggle="${escapeHtml(m.id)}"${m.verbId !== undefined ? ` data-vm-verb="${m.verbId}"` : ''} title="${escapeHtml(title)}" aria-pressed="${active ? 'true' : 'false'}" style="font-size:11px;${active ? 'border-color:var(--st-accent);font-weight:600;' : ''}">${escapeHtml(m.name)}${active ? ' [On]' : ''}</button>`;
+        })
+        .join('')}
     </div>
     <div style="font-weight:600;margin-bottom:6px">Place Annotations (${annList.length})</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:4px">
@@ -3533,17 +5231,24 @@ function renderVizModesView(container: HTMLElement | null, ctx: StudioViewContex
       const modeId = btn.dataset.vmToggle as Parameters<VisualizationModeManager['toggleMode']>[0];
       if (!modeId) return;
       const next = vizModes.toggleMode(modeId);
+      const verbId = Number(btn.dataset.vmVerb || 0);
+      if (verbId > 0) ctx.dispatchEvent(EV.INVOKE_VERB, verbId);
+      else if (modeId === 'Wireframe') ctx.dispatchEvent(EV.INVOKE_VERB, VERB.TOGGLE_WIREFRAME);
+      else if (modeId === 'GUI') ctx.dispatchEvent(EV.INVOKE_VERB, VERB.TOGGLE_UI_VISIBILITY);
       log(ctx, `VisualizationMode ${modeId}: ${next ? 'enabled' : 'disabled'}`);
       renderVizModesView(container, ctx);
     });
   });
 
-  container.querySelector('#st-ann-create')?.addEventListener('click', () => {
+  const createAnnotationFromInputs = () => {
     const title = (container.querySelector<HTMLInputElement>('#st-ann-title')?.value || '').trim();
     const body = (container.querySelector<HTMLInputElement>('#st-ann-body')?.value || '').trim();
-    const x = Number(container.querySelector<HTMLInputElement>('#st-ann-x')?.value || 0);
-    const y = Number(container.querySelector<HTMLInputElement>('#st-ann-y')?.value || 0);
-    const z = Number(container.querySelector<HTMLInputElement>('#st-ann-z')?.value || 0);
+    const rawX = Number(container.querySelector<HTMLInputElement>('#st-ann-x')?.value || 0);
+    const rawY = Number(container.querySelector<HTMLInputElement>('#st-ann-y')?.value || 0);
+    const rawZ = Number(container.querySelector<HTMLInputElement>('#st-ann-z')?.value || 0);
+    const x = Number.isFinite(rawX) ? rawX : 0;
+    const y = Number.isFinite(rawY) ? rawY : 0;
+    const z = Number.isFinite(rawZ) ? rawZ : 0;
     if (!title && !body) return;
     const created = annotations.createAnnotation({
       title: title || 'Annotation',
@@ -3554,7 +5259,18 @@ function renderVizModesView(container: HTMLElement | null, ctx: StudioViewContex
     });
     log(ctx, `Created annotation ${created.id} at (${x}, ${y}, ${z})`);
     renderVizModesView(container, ctx);
-  });
+  };
+
+  container.querySelector('#st-ann-create')?.addEventListener('click', createAnnotationFromInputs);
+  for (const sel of ['#st-ann-title', '#st-ann-body']) {
+    container.querySelector<HTMLInputElement>(sel)?.addEventListener('keydown', (ev) => {
+      if (isImeComposing(ev)) return;
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        createAnnotationFromInputs();
+      }
+    });
+  }
 
   container.querySelectorAll<HTMLButtonElement>('[data-ann-resolve]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -3595,16 +5311,28 @@ function renderFindReplaceView(container: HTMLElement | null, ctx: StudioViewCon
   }
   const tabs = ctx.getOpenScriptTabs?.() || [];
   const sourceMap: Record<string, string> = {};
+  const tabByKey = new Map<string, (typeof tabs)[number]>();
   for (const t of tabs) {
-    sourceMap[`${t.name}#${t.id}`] = t.source;
+    const key = `${t.name}#${t.id}`;
+    sourceMap[key] = t.source;
+    tabByKey.set(key, t);
   }
-  const preview = findReplaceState.query
-    ? findAndReplaceAll(sourceMap, findReplaceState.query, findReplaceState.replacement, {
-        caseSensitive: findReplaceState.caseSensitive,
-        wholeWord: findReplaceState.wholeWord,
-        regex: findReplaceState.regex,
-      })
-    : null;
+  let regexError = '';
+  if (findReplaceState.query && findReplaceState.regex) {
+    try {
+      new RegExp(findReplaceState.query, findReplaceState.caseSensitive ? 'g' : 'gi');
+    } catch (err) {
+      regexError = err instanceof Error ? err.message : 'Invalid regular expression';
+    }
+  }
+  const preview =
+    findReplaceState.query && !regexError
+      ? findAndReplaceAll(sourceMap, findReplaceState.query, findReplaceState.replacement, {
+          caseSensitive: findReplaceState.caseSensitive,
+          wholeWord: findReplaceState.wholeWord,
+          regex: findReplaceState.regex,
+        })
+      : null;
   const rows = preview
     ? Object.entries(preview.matchesByFile).filter(([, count]) => count > 0)
     : [];
@@ -3623,18 +5351,23 @@ function renderFindReplaceView(container: HTMLElement | null, ctx: StudioViewCon
       <button type="button" class="st-modal-btn" id="st-fr-apply"${preview && preview.totalMatches > 0 ? '' : ' disabled'}>Replace All</button>
     </div>
     ${
+      regexError
+        ? `<div style="font-size:11px;color:#e5534b;margin-bottom:4px">Invalid regex: ${escapeHtml(regexError)}</div>`
+        : ''
+    }
+    ${
       findReplaceState.lastSummary
         ? `<div style="font-size:11px;color:var(--st-accent);margin-bottom:4px">${escapeHtml(findReplaceState.lastSummary)}</div>`
         : ''
     }
     <div style="font-size:11px;color:var(--st-muted);margin-bottom:4px">
-      ${preview ? `Matches: ${preview.totalMatches} across ${preview.filesChanged} file(s)` : 'Enter a query to search open script tabs.'}
+      ${preview ? `Matches: ${preview.totalMatches} across ${preview.filesChanged} file(s)` : regexError ? 'Fix the regular expression to search.' : 'Enter a query to search open script tabs.'}
     </div>
     <div style="display:flex;flex-direction:column;gap:3px;max-height:110px;overflow:auto">
       ${rows
         .map(
           ([key, count]) =>
-            `<div class="st-util-row" style="font-size:11px"><span>${escapeHtml(key)}</span><code>${count}</code></div>`,
+            `<button type="button" class="st-util-row" data-fr-open="${escapeHtml(key)}" style="font-size:11px;background:transparent;border:0;width:100%;text-align:left;cursor:pointer"><span>${escapeHtml(key)}</span><code>${count}</code></button>`,
         )
         .join('')}
     </div>
@@ -3648,14 +5381,45 @@ function renderFindReplaceView(container: HTMLElement | null, ctx: StudioViewCon
     findReplaceState.regex = Boolean(container.querySelector<HTMLInputElement>('#st-fr-regex')?.checked);
   };
 
-  container.querySelector('#st-fr-find')?.addEventListener('click', () => {
+  const runFind = () => {
     syncInputs();
     findReplaceState.lastSummary = '';
     renderFindReplaceView(container, ctx);
+  };
+
+  container.querySelector('#st-fr-find')?.addEventListener('click', runFind);
+  for (const sel of ['#st-fr-query', '#st-fr-replace']) {
+    container.querySelector<HTMLInputElement>(sel)?.addEventListener('keydown', (ev) => {
+      if (isImeComposing(ev)) return;
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        runFind();
+      }
+    });
+  }
+  for (const sel of ['#st-fr-case', '#st-fr-word', '#st-fr-regex']) {
+    container.querySelector<HTMLInputElement>(sel)?.addEventListener('change', runFind);
+  }
+  container.querySelectorAll<HTMLButtonElement>('[data-fr-open]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.frOpen || '';
+      const tab = tabByKey.get(key);
+      if (tab && ctx.openScriptTab) {
+        ctx.openScriptTab({ id: tab.id, name: tab.name, className: tab.className });
+      }
+    });
   });
 
   container.querySelector('#st-fr-apply')?.addEventListener('click', () => {
     syncInputs();
+    if (findReplaceState.regex && findReplaceState.query) {
+      try {
+        new RegExp(findReplaceState.query, findReplaceState.caseSensitive ? 'g' : 'gi');
+      } catch {
+        renderFindReplaceView(container, ctx);
+        return;
+      }
+    }
     const res = findAndReplaceAll(sourceMap, findReplaceState.query, findReplaceState.replacement, {
       caseSensitive: findReplaceState.caseSensitive,
       wholeWord: findReplaceState.wholeWord,
@@ -3750,10 +5514,13 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     status: 'PRESENT',
     notes: 'Present; broken when switching away from dirty tab or opening during Play (see tab audit).',
     open: (_c, ctx) => {
-      const scripts = (ctx.getState()?.explorer || []).filter(
+      const st = ctx.getState();
+      const scripts = (st?.explorer || []).filter(
         (n) => n.className === 'Script' || n.className === 'LocalScript' || n.className === 'ModuleScript',
       );
-      if (scripts[0]) ctx.openScriptTab?.(scripts[0]);
+      const selected = st?.selectedId ? scripts.find((n) => n.id === st.selectedId) : undefined;
+      const target = selected || scripts[0];
+      if (target) ctx.openScriptTab?.(target);
     },
     close: (container) => {
       if (container) container.hidden = true;
@@ -3801,6 +5568,18 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     refresh: () => {},
   },
   {
+    id: 'insert_object',
+    label: 'Insert Object',
+    realStudioLabel: 'Insert Object',
+    host: 'modal',
+    containerId: 'st-modal-layer',
+    ribbonAction: 'toggleBasicObjectsDockAction',
+    status: 'PRESENT',
+    open: (_c, ctx) => ctx.dispatchEvent(EV.SET_MODAL, 0, 'insert_object'),
+    close: (_c, ctx) => ctx.dispatchEvent(EV.SET_MODAL, 0, ''),
+    refresh: () => {},
+  },
+  {
     id: 'plugins',
     label: 'Manage Plugins',
     realStudioLabel: 'Manage Plugins',
@@ -3821,12 +5600,12 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     ribbonAction: 'toggleAssetManagerDockAction',
     status: 'PRESENT',
     open: (c, ctx) => {
-      ensureWave4Styles();
+      ensureWave4Styles(c?.ownerDocument);
       ctx.toggleUtilityDock?.('asset_manager');
       if (c) {
         renderAssetManagerView(c, toStudioPluginContext(ctx));
         bindViewContextMenu(c, (ev) => {
-          const target = ev.target as HTMLElement | null;
+          const target = asTargetElement(ev.target);
           const itemEl = target?.closest<HTMLElement>('.st-am-tile, .st-am-row');
           if (itemEl) {
             const label =
@@ -3869,7 +5648,10 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
                 label: 'Rename',
                 icon: '/studio-icons/material/Edit.png',
                 shortcut: 'F2',
-                action: () => log(ctx, `Rename requested for asset: ${label}`),
+                action: () => {
+                  itemEl.focus();
+                  itemEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }));
+                },
               },
               { id: 'sep-2', label: '', icon: null, separator: true },
               {
@@ -3877,7 +5659,12 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
                 label: 'Remove From Game',
                 icon: '/studio-icons/ctx_delete.png',
                 shortcut: 'Del',
-                action: () => log(ctx, `Remove requested for asset: ${label}`),
+                action: () => {
+                  itemEl.focus();
+                  itemEl.dispatchEvent(
+                    new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }),
+                  );
+                },
               },
             ]);
             return;
@@ -3905,6 +5692,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
       }
     },
     close: (c, ctx) => {
+      unbindViewContextMenu(c);
       runPluginCleanup(c);
       if (c) c.innerHTML = '';
       ctx.toggleUtilityDock?.(null);
@@ -3922,6 +5710,30 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     ribbonAction: 'luaGameSettingsAction',
     status: 'PRESENT',
     open: (_c, ctx) => ctx.dispatchEvent(EV.SET_MODAL, 0, 'game_settings'),
+    close: (_c, ctx) => ctx.dispatchEvent(EV.SET_MODAL, 0, ''),
+    refresh: () => {},
+  },
+  {
+    id: 'studio_settings',
+    label: 'Studio Settings',
+    realStudioLabel: 'Studio Settings',
+    host: 'modal',
+    containerId: 'st-modal-layer',
+    ribbonAction: 'studioSettingsAction',
+    status: 'PRESENT',
+    open: (_c, ctx) => ctx.dispatchEvent(EV.SET_MODAL, 0, 'studio_settings'),
+    close: (_c, ctx) => ctx.dispatchEvent(EV.SET_MODAL, 0, ''),
+    refresh: () => {},
+  },
+  {
+    id: 'beta_features',
+    label: 'Beta Features',
+    realStudioLabel: 'Beta Features',
+    host: 'modal',
+    containerId: 'st-modal-layer',
+    ribbonAction: 'betaFeaturesAction',
+    status: 'PRESENT',
+    open: (_c, ctx) => ctx.dispatchEvent(EV.SET_MODAL, 0, 'beta_features'),
     close: (_c, ctx) => ctx.dispatchEvent(EV.SET_MODAL, 0, ''),
     refresh: () => {},
   },
@@ -3945,10 +5757,10 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     ribbonAction: 'toggleScriptAnalysisDockAction',
     status: 'PRESENT',
     open: (c, ctx) => {
-      ensureWave4Styles();
+      ensureWave4Styles(c?.ownerDocument);
       ctx.toggleUtilityDock?.('script_analysis');
       bindViewContextMenu(c, (ev) => {
-        const target = ev.target as HTMLElement | null;
+        const target = asTargetElement(ev.target);
         const row = target?.closest<HTMLElement>('.st-util-row, tr, [data-sa-row]');
         const rowText = row?.textContent?.trim() || '';
         openViewContextMenu(ev, 'Script Analysis actions', [
@@ -3975,9 +5787,12 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
         ]);
       });
     },
-    close: (_c, ctx) => ctx.toggleUtilityDock?.(null),
-    refresh: () => {
-      ensureWave4Styles();
+    close: (c, ctx) => {
+      unbindViewContextMenu(c);
+      ctx.toggleUtilityDock?.(null);
+    },
+    refresh: (c) => {
+      ensureWave4Styles(c?.ownerDocument);
     },
   },
   {
@@ -3988,9 +5803,18 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-util-body',
     ribbonAction: 'objectBrowserAction',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleUtilityDock?.('object_browser'),
-    close: (_c, ctx) => ctx.toggleUtilityDock?.(null),
-    refresh: () => {},
+    open: (c, ctx) => {
+      ctx.toggleUtilityDock?.('object_browser');
+      if (c) renderObjectBrowserView(c, ctx);
+    },
+    close: (c, ctx) => {
+      unbindViewContextMenu(c);
+      if (c) c.innerHTML = '';
+      ctx.toggleUtilityDock?.(null);
+    },
+    refresh: (c, ctx) => {
+      if (c) renderObjectBrowserView(c, ctx);
+    },
   },
   {
     id: 'find_replace',
@@ -3999,6 +5823,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     host: 'utility-dock',
     containerId: 'st-util-body',
     ribbonAction: 'toggleFindReplaceWidgetAction',
+    ribbonActionAliases: ['toggleFindReplaceAllWidgetAction'],
     status: 'PRESENT',
     open: (c, ctx) => {
       ctx.toggleUtilityDock?.('find_replace');
@@ -4023,6 +5848,8 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
       renderDiagnosticsView(c, ctx);
     },
     close: (c, ctx) => {
+      unbindViewContextMenu(c);
+      runPluginCleanup(c);
       if (c) c.innerHTML = '';
       ctx.toggleUtilityDock?.(null);
     },
@@ -4036,9 +5863,19 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-util-body',
     ribbonAction: 'toggleTaskSchedulerDockAction',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleUtilityDock?.('task_scheduler'),
-    close: (_c, ctx) => ctx.toggleUtilityDock?.(null),
-    refresh: () => {},
+    open: (c, ctx) => {
+      ctx.toggleUtilityDock?.('task_scheduler');
+      if (c) renderTaskSchedulerView(c, ctx);
+    },
+    close: (c, ctx) => {
+      unbindViewContextMenu(c);
+      runPluginCleanup(c);
+      if (c) c.innerHTML = '';
+      ctx.toggleUtilityDock?.(null);
+    },
+    refresh: (c, ctx) => {
+      if (c) renderTaskSchedulerView(c, ctx);
+    },
   },
   {
     id: 'script_performance',
@@ -4048,9 +5885,42 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-util-body',
     ribbonAction: 'toggleScriptPerformanceDockAction',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleUtilityDock?.('script_performance'),
-    close: (_c, ctx) => ctx.toggleUtilityDock?.(null),
-    refresh: () => {},
+    open: (c, ctx) => {
+      ctx.toggleUtilityDock?.('script_performance');
+      if (c) renderScriptPerformanceView(c, ctx);
+    },
+    close: (c, ctx) => {
+      unbindViewContextMenu(c);
+      runPluginCleanup(c);
+      if (c) c.innerHTML = '';
+      ctx.toggleUtilityDock?.(null);
+    },
+    refresh: (c, ctx) => {
+      if (c) renderScriptPerformanceView(c, ctx);
+    },
+  },
+  {
+    id: 'micro_profiler',
+    label: 'MicroProfiler',
+    realStudioLabel: 'MicroProfiler',
+    host: 'utility-dock',
+    containerId: 'st-view-micro-profiler',
+    ribbonAction: 'toggleMicroProfilerAction',
+    status: 'PRESENT',
+    panel: {
+      emptyState: 'Displays live frame-time bars and Physics/Scripts/Render breakdown.',
+      populatedState: 'Renders HiDPI MicroProfiler frame-time bars with Pause/Resume and Dump actions.',
+      actions: [
+        { id: 'pause', label: 'Pause / Resume', description: 'Pauses or resumes MicroProfiler frame history capture.' },
+        { id: 'dump', label: 'Dump', description: 'Logs frame-time summary to Output.' },
+      ],
+    },
+    open: (c, ctx) => renderMicroProfilerView(c, ctx),
+    close: (c) => {
+      runPluginCleanup(c);
+      if (c) c.innerHTML = '';
+    },
+    refresh: (c, ctx) => renderMicroProfilerView(c, ctx),
   },
   {
     id: 'tag_editor',
@@ -4065,6 +5935,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
       renderTagEditorView(c, ctx);
     },
     close: (c, ctx) => {
+      unbindViewContextMenu(c);
       runPluginCleanup(c);
       if (c) c.innerHTML = '';
       ctx.toggleUtilityDock?.(null);
@@ -4079,9 +5950,18 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-util-body',
     ribbonAction: 'toggleCodeSnippetsDockAction',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleUtilityDock?.('code_snippets'),
-    close: (_c, ctx) => ctx.toggleUtilityDock?.(null),
-    refresh: () => {},
+    open: (c, ctx) => {
+      ctx.toggleUtilityDock?.('code_snippets');
+      if (c) renderCodeSnippetsView(c, ctx);
+    },
+    close: (c, ctx) => {
+      unbindViewContextMenu(c);
+      if (c) c.innerHTML = '';
+      ctx.toggleUtilityDock?.(null);
+    },
+    refresh: (c, ctx) => {
+      if (c) renderCodeSnippetsView(c, ctx);
+    },
   },
   {
     id: 'global_wind',
@@ -4091,9 +5971,18 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     containerId: 'st-util-body',
     ribbonAction: 'toggleGlobalWindControlDockAction',
     status: 'PRESENT',
-    open: (_c, ctx) => ctx.toggleUtilityDock?.('global_wind'),
-    close: (_c, ctx) => ctx.toggleUtilityDock?.(null),
-    refresh: () => {},
+    open: (c, ctx) => {
+      ctx.toggleUtilityDock?.('global_wind');
+      if (c) renderGlobalWindView(c, ctx);
+    },
+    close: (c, ctx) => {
+      unbindViewContextMenu(c);
+      if (c) c.innerHTML = '';
+      ctx.toggleUtilityDock?.(null);
+    },
+    refresh: (c, ctx) => {
+      if (c) renderGlobalWindView(c, ctx);
+    },
   },
   {
     id: 'call_stack',
@@ -4104,7 +5993,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     ribbonAction: 'callStackDockWidgetActionV2',
     status: 'PRESENT',
     open: (_c, ctx) => {
-      ensureWave4Styles();
+      ensureWave4Styles(c?.ownerDocument);
       ctx.toggleDebuggerDock?.('callstack');
     },
     close: (_c, ctx) => ctx.toggleDebuggerDock?.(),
@@ -4119,10 +6008,10 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     ribbonAction: 'watchDockWidgetActionV2',
     status: 'PRESENT',
     open: (c, ctx) => {
-      ensureWave4Styles();
+      ensureWave4Styles(c?.ownerDocument);
       ctx.toggleDebuggerDock?.('watch');
       bindViewContextMenu(c, (ev) => {
-        const target = ev.target as HTMLElement | null;
+        const target = asTargetElement(ev.target);
         const row = target?.closest<HTMLElement>('.st-util-row, tr, [data-watch-row]');
         const rowText = row?.textContent?.trim() || '';
         openViewContextMenu(ev, 'Watch actions', [
@@ -4173,10 +6062,10 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     ribbonAction: 'breakpointsDockWidgetActionV2',
     status: 'PRESENT',
     open: (c, ctx) => {
-      ensureWave4Styles();
+      ensureWave4Styles(c?.ownerDocument);
       ctx.toggleDebuggerDock?.('breakpoints');
       bindViewContextMenu(c, (ev) => {
-        const target = ev.target as HTMLElement | null;
+        const target = asTargetElement(ev.target);
         const row = target?.closest<HTMLElement>('.st-util-row, tr, [data-bp-row]');
         openViewContextMenu(ev, 'Breakpoints actions', [
           {
@@ -4216,14 +6105,16 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
             label: 'Delete All Breakpoints',
             icon: '/studio-icons/ctx_clear.png',
             action: () => {
-              ctx.dispatchEvent(EV.LOG_OUTPUT, 0, 'Cleared all breakpoints');
               log(ctx, 'Cleared all breakpoints');
             },
           },
         ]);
       });
     },
-    close: (_c, ctx) => ctx.toggleDebuggerDock?.(),
+    close: (c, ctx) => {
+      unbindViewContextMenu(c);
+      ctx.toggleDebuggerDock?.();
+    },
     refresh: () => {},
   },
   {
@@ -4235,7 +6126,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     ribbonAction: 'remoteDebugDockWidgetAction',
     status: 'PRESENT',
     open: (_c, ctx) => {
-      ensureWave4Styles();
+      ensureWave4Styles(c?.ownerDocument);
       ctx.toggleDebuggerDock?.('remote');
     },
     close: (_c, ctx) => ctx.toggleDebuggerDock?.(),
@@ -4376,10 +6267,10 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
       emptyState: 'Always displays the four security toggles with their current local boolean state.',
       populatedState: 'Toggles HTTP requests, Studio API access, third-party sales, and third-party teleports.',
       actions: [
-        { id: 'toggle_flag', label: 'Toggle Security Flag', description: 'Dispatches TOGGLE_SETTING_OR_PLUGIN with key=value and logs the change.' },
+        { id: 'toggle_flag', label: 'Toggle Security Flag', description: 'Dispatches SET_GAME_SETTING with key=value and logs the change.' },
       ],
     },
-    notes: 'Local client-side security flags view dispatching EV.TOGGLE_SETTING_OR_PLUGIN.',
+    notes: 'Local client-side security flags view dispatching EV.SET_GAME_SETTING.',
     open: (c, ctx) => renderSecurityView(c, ctx),
     close: (c) => {
       if (c) c.innerHTML = '';
@@ -4462,7 +6353,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     id: 'terrain_editor',
     label: 'Terrain Editor',
     realStudioLabel: 'Terrain Editor',
-    host: 'left-dock' as any,
+    host: 'left-dock',
     containerId: 'st-view-terrain-editor',
     ribbonAction: 'toggleTerrainToolsDockAction',
     status: 'PRESENT',
@@ -4480,7 +6371,10 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     close: (c, ctx) => {
       terrainState.brushActive = false;
       ctx.setTerrainBrush?.(null);
-      if (c) c.innerHTML = '';
+      if (c) {
+        unbindViewContextMenu(c.querySelector<HTMLElement>('.st-te-root'));
+        c.innerHTML = '';
+      }
     },
     refresh: (c, ctx) => renderTerrainEditorView(c, ctx),
   },
@@ -4490,7 +6384,8 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     realStudioLabel: 'Material Manager',
     host: 'utility-dock',
     containerId: 'st-view-material-manager',
-    ribbonAction: 'materialGeneratorAction',
+    ribbonAction: 'materialManagerAction',
+    ribbonActionAliases: ['materialGeneratorAction'],
     status: 'PRESENT',
     panel: {
       emptyState: 'Displays 36 Roblox material swatches with search and procedural texture generator.',
@@ -4504,7 +6399,11 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     notes: 'Interactive Material Manager & Generator backed by studio-material-manager.',
     open: (c, ctx) => renderMaterialManagerView(c, ctx),
     close: (c) => {
-      if (c) c.innerHTML = '';
+      if (c) {
+        disconnectMaterialResizeObserver(c);
+        unbindViewContextMenu(c.querySelector<HTMLElement>('.st-mm-root'));
+        c.innerHTML = '';
+      }
     },
     refresh: (c, ctx) => renderMaterialManagerView(c, ctx),
   },
@@ -4702,30 +6601,28 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     realStudioLabel: 'Align Tool',
     host: 'utility-dock',
     containerId: 'st-view-align-tool',
+    ribbonAction: 'alignToolAction',
     status: 'PRESENT',
     notes: '1:1 AlignmentTool.rbxm plugin renderer.',
     open: (c, ctx) => {
       if (!c) return;
       ensureWave4Styles();
       runPluginCleanup(c);
-      const cleanup = renderAlignmentToolView(c, {
-        onStatus: (msg) => log(ctx, msg),
-      });
+      const cleanup = renderAlignmentToolView(c, toAlignmentToolContext(ctx));
       bindViewContextMenu(c, (ev) => {
         ev.preventDefault();
       });
       pluginCleanupMap.set(c, cleanup);
     },
     close: (c) => {
+      unbindViewContextMenu(c);
       runPluginCleanup(c);
       if (c) c.innerHTML = '';
     },
     refresh: (c, ctx) => {
       if (!c) return;
       runPluginCleanup(c);
-      const cleanup = renderAlignmentToolView(c, {
-        onStatus: (msg) => log(ctx, msg),
-      });
+      const cleanup = renderAlignmentToolView(c, toAlignmentToolContext(ctx));
       pluginCleanupMap.set(c, cleanup);
     },
   },
@@ -4735,6 +6632,7 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
     realStudioLabel: 'Player Emulator',
     host: 'utility-dock',
     containerId: 'st-view-player-emulator',
+    ribbonAction: 'playerEmulatorToggleAction',
     status: 'PRESENT',
     notes: '1:1 PlayerEmulator.rbxm plugin renderer.',
     open: (c, ctx) => {
@@ -4742,9 +6640,14 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
       ensureWave4Styles();
       runPluginCleanup(c);
       const cleanup = renderPlayerEmulatorView(c, {
+        initialState: readPlayerEmulatorState(),
         onChange: (state) => {
-          ctx.dispatchEvent(EV.SET_GAME_SETTING, 0, `playerEmulatorLocale=${state.locale}`);
+          writePlayerEmulatorState(state);
+          const effectiveLocale =
+            state.locale === 'custom' ? state.customLocale.trim() || 'en-us' : state.locale;
+          ctx.dispatchEvent(EV.SET_GAME_SETTING, 0, `playerEmulatorLocale=${effectiveLocale}`);
         },
+        onManage: () => ctx.dispatchEvent(EV.SET_MODAL, 0, 'game_settings'),
       });
       pluginCleanupMap.set(c, cleanup);
     },
@@ -4756,9 +6659,14 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
       if (!c) return;
       runPluginCleanup(c);
       const cleanup = renderPlayerEmulatorView(c, {
+        initialState: readPlayerEmulatorState(),
         onChange: (state) => {
-          ctx.dispatchEvent(EV.SET_GAME_SETTING, 0, `playerEmulatorLocale=${state.locale}`);
+          writePlayerEmulatorState(state);
+          const effectiveLocale =
+            state.locale === 'custom' ? state.customLocale.trim() || 'en-us' : state.locale;
+          ctx.dispatchEvent(EV.SET_GAME_SETTING, 0, `playerEmulatorLocale=${effectiveLocale}`);
         },
+        onManage: () => ctx.dispatchEvent(EV.SET_MODAL, 0, 'game_settings'),
       });
       pluginCleanupMap.set(c, cleanup);
     },
@@ -4789,18 +6697,61 @@ export const STUDIO_VIEWS: StudioViewDescriptor[] = [
       pluginCleanupMap.set(c, cleanup);
     },
   },
+  {
+    id: 'audio_activity_monitor',
+    label: 'Audio Activity Monitor',
+    realStudioLabel: 'Audio Activity Monitor',
+    host: 'utility-dock',
+    containerId: 'st-view-audio-activity-monitor',
+    ribbonAction: 'toggleAudioActivityMonitorAction',
+    status: 'PRESENT',
+    open: (c, ctx) => renderAudioActivityMonitorView(c, ctx),
+    close: (c) => {
+      runPluginCleanup(c);
+      if (c) c.innerHTML = '';
+    },
+    refresh: (c, ctx) => renderAudioActivityMonitorView(c, ctx),
+  },
+  {
+    id: 'input_action_manager',
+    label: 'Input Action Manager',
+    realStudioLabel: 'Input Action Manager',
+    host: 'utility-dock',
+    containerId: 'st-view-input-action-manager',
+    ribbonAction: 'toggleInputActionManagerDockAction',
+    status: 'PRESENT',
+    open: (c, ctx) => renderInputActionManagerView(c, ctx),
+    close: (c) => {
+      if (c) c.innerHTML = '';
+    },
+    refresh: (c, ctx) => renderInputActionManagerView(c, ctx),
+  },
 ];
 
 export class StudioViewRegistry {
   private readonly views = new Map<string, StudioViewDescriptor>();
+  private readonly byRibbonAction = new Map<string, StudioViewDescriptor>();
   private readonly openIds = new Set<string>();
   private readonly ctx: StudioViewContext;
   private activeUtilityViewId: string | null = null;
+  private activeDebuggerViewId: string | null = null;
+  private activeModalViewId: string | null = null;
+  private destroyed = false;
 
   constructor(ctx: StudioViewContext, descriptors: StudioViewDescriptor[] = STUDIO_VIEWS) {
     this.ctx = ctx;
     for (const d of descriptors) {
       this.views.set(d.id, d);
+      if (d.ribbonAction && !this.byRibbonAction.has(d.ribbonAction)) {
+        this.byRibbonAction.set(d.ribbonAction, d);
+      }
+      if (d.ribbonActionAliases) {
+        for (const alias of d.ribbonActionAliases) {
+          if (alias && !this.byRibbonAction.has(alias)) {
+            this.byRibbonAction.set(alias, d);
+          }
+        }
+      }
     }
   }
 
@@ -4808,17 +6759,32 @@ export class StudioViewRegistry {
     return this.views.get(id);
   }
 
+  getByRibbonAction(actionId: string): StudioViewDescriptor | undefined {
+    return this.byRibbonAction.get(actionId);
+  }
+
   list(): StudioViewDescriptor[] {
     return Array.from(this.views.values());
   }
 
   isOpen(id: string): boolean {
+    const docks = this.ctx.getState()?.docks;
+    if (docks) {
+      if (id === 'explorer' && typeof docks.explorer === 'boolean') return docks.explorer;
+      if (id === 'properties' && typeof docks.properties === 'boolean') return docks.properties;
+      if (id === 'output' && typeof docks.output === 'boolean') return docks.output;
+      if (id === 'command_bar' && typeof docks.commandBar === 'boolean') return docks.commandBar;
+    }
     return this.openIds.has(id);
   }
 
   private resolveContainer(desc: StudioViewDescriptor): HTMLElement | null {
+    if (typeof document === 'undefined') return null;
     const direct = document.getElementById(desc.containerId);
     if (direct) return direct;
+    if (desc.host === 'left-dock') {
+      return document.getElementById('st-dock-terrain-body');
+    }
     // Fallback for utility-dock views when studio-wasm-ui.ts hasn't added dedicated child containers yet:
     if (desc.host === 'utility-dock') {
       const dock = document.getElementById('st-dock-utility');
@@ -4832,10 +6798,21 @@ export class StudioViewRegistry {
   }
 
   open(id: string): boolean {
+    if (this.destroyed) return false;
     const desc = this.views.get(id);
     if (!desc) return false;
     if (desc.host === 'utility-dock' && this.activeUtilityViewId && this.activeUtilityViewId !== id) {
       this.close(this.activeUtilityViewId);
+    }
+    if (desc.host === 'debugger-dock' && this.activeDebuggerViewId && this.activeDebuggerViewId !== id) {
+      const dbgEl = typeof document !== 'undefined' ? document.getElementById(desc.containerId) : null;
+      unbindViewContextMenu(dbgEl);
+      this.openIds.delete(this.activeDebuggerViewId);
+      this.activeDebuggerViewId = null;
+    }
+    if (desc.host === 'modal' && this.activeModalViewId && this.activeModalViewId !== id) {
+      this.openIds.delete(this.activeModalViewId);
+      this.activeModalViewId = null;
     }
     const container = this.resolveContainer(desc);
     if (container && container.id === desc.containerId) {
@@ -4845,6 +6822,10 @@ export class StudioViewRegistry {
     this.openIds.add(id);
     if (desc.host === 'utility-dock') {
       this.activeUtilityViewId = id;
+    } else if (desc.host === 'debugger-dock') {
+      this.activeDebuggerViewId = id;
+    } else if (desc.host === 'modal') {
+      this.activeModalViewId = id;
     }
     return true;
   }
@@ -4852,22 +6833,41 @@ export class StudioViewRegistry {
   close(id: string): boolean {
     const desc = this.views.get(id);
     if (!desc) return false;
-    const container = document.getElementById(desc.containerId) ||
-      (desc.host === 'utility-dock' ? document.getElementById('st-util-body') : null);
+    const container =
+      typeof document === 'undefined'
+        ? null
+        : document.getElementById(desc.containerId) ||
+          (desc.host === 'left-dock'
+            ? document.getElementById('st-dock-terrain-body')
+            : desc.host === 'utility-dock'
+              ? document.getElementById('st-util-body')
+              : null);
+    unbindViewContextMenu(container);
+    if (activeViewCtxClose) {
+      activeViewCtxClose();
+      activeViewCtxClose = null;
+    }
     desc.close(container, this.ctx);
     if (container && container.id === desc.containerId) {
       container.hidden = true;
     }
     if (desc.host === 'utility-dock' && this.activeUtilityViewId === id) {
       this.activeUtilityViewId = null;
-      const dock = document.getElementById('st-dock-utility');
-      if (dock) dock.hidden = true;
+      if (typeof document !== 'undefined') {
+        const dock = document.getElementById('st-dock-utility');
+        if (dock) dock.hidden = true;
+      }
+    } else if (desc.host === 'debugger-dock' && this.activeDebuggerViewId === id) {
+      this.activeDebuggerViewId = null;
+    } else if (desc.host === 'modal' && this.activeModalViewId === id) {
+      this.activeModalViewId = null;
     }
     this.openIds.delete(id);
     return true;
   }
 
   toggle(id: string): boolean {
+    if (this.destroyed) return false;
     if (this.isOpen(id)) {
       this.close(id);
       return false;
@@ -4876,7 +6876,7 @@ export class StudioViewRegistry {
   }
 
   refresh(id: string): boolean {
-    if (!this.openIds.has(id)) return false;
+    if (this.destroyed || !this.isOpen(id)) return false;
     const desc = this.views.get(id);
     if (!desc) return false;
     const container = this.resolveContainer(desc);
@@ -4885,9 +6885,33 @@ export class StudioViewRegistry {
   }
 
   refreshAllOpen(): void {
-    for (const id of this.openIds) {
+    if (this.destroyed) return;
+    for (const id of Array.from(this.openIds)) {
       this.refresh(id);
     }
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    for (const id of Array.from(this.openIds)) {
+      this.close(id);
+    }
+    stopRecorderTimer();
+    if (activeRecorder) {
+      const rec = activeRecorder as unknown as { dispose?: () => void };
+      if (typeof rec.dispose === 'function') rec.dispose();
+      activeRecorder = null;
+      recorderHasBlob = false;
+    }
+    if (activeViewCtxClose) {
+      activeViewCtxClose();
+      activeViewCtxClose = null;
+    }
+    this.openIds.clear();
+    this.activeUtilityViewId = null;
+    this.activeDebuggerViewId = null;
+    this.activeModalViewId = null;
   }
 }
 

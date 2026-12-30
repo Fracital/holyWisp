@@ -20,8 +20,14 @@ export interface ToolboxItem {
   isEndorsed?: boolean;
   voteUp?: number;
   voteDown?: number;
+  userVote?: boolean | null;
   thumbnailUrl?: string;
   category?: ToolboxCategory;
+  /** Optional explicit audio duration in seconds (falls back to parsing description text). */
+  durationSeconds?: number;
+  createdUtc?: string;
+  updatedUtc?: string;
+  price?: number;
 }
 
 export interface StudioToolboxState {
@@ -29,6 +35,9 @@ export interface StudioToolboxState {
   category: ToolboxCategory;
   sort: ToolboxSort;
   query: string;
+  verifiedOnly: boolean;
+  endorsedOnly: boolean;
+  creatorFilter: string;
   itemCount: number;
   source: 'live' | 'local' | 'recent' | '';
 }
@@ -52,6 +61,22 @@ export interface StudioToolboxOptions {
   initialSort?: ToolboxSort;
   /** Optional live search endpoint override (default: '/toolbox-service/v1/search/items/details'). */
   searchEndpoint?: string;
+  /** Optional marketplace category fallback endpoint base (default: '/toolbox-service/v1/marketplace'). */
+  marketplaceEndpoint?: string;
+  /** Optional item details endpoint override (default: '/toolbox-service/v1/items/details'). */
+  detailsEndpoint?: string;
+  /** Optional Creator Store asset endpoint base override (default: '/creator-store-api/v1/assets'). */
+  creatorStoreEndpoint?: string;
+  /** Optional Creations endpoint base override (default: '/toolbox-service/v1/creations'). */
+  creationsEndpoint?: string;
+  /** Optional Inventory endpoint base override (default: '/toolbox-service/v1/inventory/user'). */
+  inventoryEndpoint?: string;
+  /** Optional Recent endpoint base override (default: '/toolbox-service/v1/recent/user'). */
+  recentEndpoint?: string;
+  /** Optional signed-in userId for live Inventory/Recent endpoints (default: 1). */
+  userId?: number;
+  /** Optional Voting endpoint base override (default: '/toolbox-service/v1/voting/assets'). */
+  votingEndpoint?: string;
 }
 
 export interface StudioToolboxController {
@@ -67,6 +92,12 @@ export interface StudioToolboxController {
   setSort(sort: ToolboxSort): void;
   /** Programmatically set search query. */
   setQuery(query: string): void;
+  /** Programmatically toggle Verified Creators filter. */
+  setVerifiedOnly(enabled: boolean): void;
+  /** Programmatically toggle Endorsed-only filter. */
+  setEndorsedOnly(enabled: boolean): void;
+  /** Programmatically filter by creator name (empty string clears). */
+  setCreatorFilter(creatorName: string): void;
   /** Focus the search input. */
   focusSearch(): void;
   /** Read current state snapshot. */
@@ -77,6 +108,7 @@ export interface StudioToolboxController {
 
 const TOOLBOX_RECENT_KEY = 'rbx-studio-toolbox-recent';
 const TOOLBOX_CREATIONS_KEY = 'rbx-studio-toolbox-creations';
+const TOOLBOX_AUDIO_VOL_KEY = 'rbx-studio-toolbox-audio-vol';
 const SCOPED_STYLE_ID = 'st-toolbox-scoped-css';
 
 const CATEGORY_ORDER: ToolboxCategory[] = ['models', 'decals', 'meshes', 'audio', 'plugins', 'accessories'];
@@ -319,6 +351,10 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-sort {
   border-color: var(--tb-accent);
 }
 
+.st-tb-root .st-tb-cat[hidden] {
+  display: none;
+}
+
 .st-tb-root .st-tb-searchbox {
   position: relative;
   box-sizing: border-box;
@@ -482,8 +518,82 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-searchbox {
 }
 
 .st-tb-root .st-tb-sort[hidden],
-.st-tb-root .st-tb-sort-label[hidden] {
+.st-tb-root .st-tb-sort-label[hidden],
+.st-tb-root .st-tb-verified-toggle[hidden],
+.st-tb-root .st-tb-endorsed-toggle[hidden],
+.st-tb-root .st-tb-creator-chip[hidden] {
   display: none;
+}
+
+.st-tb-root .st-tb-verified-toggle,
+.st-tb-root .st-tb-endorsed-toggle {
+  box-sizing: border-box;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--tb-control-border);
+  border-radius: 6px;
+  background: var(--tb-surface);
+  color: var(--tb-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.st-tb-root .st-tb-verified-toggle .st-tb-icon {
+  width: 11px;
+  height: 11px;
+}
+
+.st-tb-root .st-tb-verified-toggle:hover,
+.st-tb-root .st-tb-endorsed-toggle:hover {
+  border-color: var(--tb-accent-hover);
+  color: var(--tb-fg);
+}
+
+.st-tb-root .st-tb-verified-toggle.is-active,
+.st-tb-root .st-tb-endorsed-toggle.is-active {
+  background: var(--tb-accent);
+  border-color: var(--tb-accent);
+  color: #FFFFFF;
+}
+
+.st-tb-root .st-tb-verified-toggle:focus-visible,
+.st-tb-root .st-tb-endorsed-toggle:focus-visible,
+.st-tb-root .st-tb-creator-chip:focus-visible {
+  outline: 1px solid var(--tb-accent);
+  outline-offset: -1px;
+}
+
+.st-tb-root .st-tb-creator-chip {
+  box-sizing: border-box;
+  height: 19px;
+  max-width: 120px;
+  padding: 0 6px;
+  border: 1px solid var(--tb-accent);
+  border-radius: 10px;
+  background: rgba(51, 95, 255, 0.14);
+  color: var(--tb-fg);
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.st-tb-root .st-tb-creator-chip:hover {
+  background: rgba(51, 95, 255, 0.24);
 }
 
 .st-tb-root .st-tb-scroll {
@@ -541,6 +651,10 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-searchbox {
   transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
+.st-tb-root .st-tb-card.is-unavailable {
+  opacity: 0.62;
+}
+
 .st-tb-root .st-tb-card:hover,
 .st-tb-root .st-tb-card:focus-visible {
   background: var(--tb-surface);
@@ -548,7 +662,11 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-searchbox {
   box-shadow: 0 0 0 1px var(--tb-accent), 0 4px 12px rgba(0, 0, 0, 0.1);
 }
 
-html[data-studio-theme="dark"] .st-tb-root .st-tb-card:hover,
+html[data-studio-theme="dark"] .st-tb-root .st-tb-card.is-unavailable {
+  opacity: 0.62;
+}
+
+.st-tb-root .st-tb-card:hover,
 html[data-studio-theme="dark"] .st-tb-root .st-tb-card:focus-visible {
   background: #202227;
   border-color: #528BFF;
@@ -703,6 +821,11 @@ html[data-studio-theme="dark"] .st-tb-hover-preview-img.is-fallback {
   background: var(--tb-elevated);
 }
 
+.st-tb-root .st-tb-load-more:focus-visible {
+  outline: 1px solid var(--tb-accent);
+  outline-offset: -1px;
+}
+
 .st-tb-root .st-tb-load-more:disabled {
   opacity: 0.6;
   cursor: default;
@@ -794,9 +917,11 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
   transition: border-color 0.12s ease, background 0.12s ease;
 }
 
-.st-tb-root .st-tb-audio-row:hover {
+.st-tb-root .st-tb-audio-row:hover,
+.st-tb-root .st-tb-audio-row:focus-visible {
   border-color: var(--tb-accent);
   background: var(--tb-surface);
+  outline: none;
 }
 
 .st-tb-root .st-tb-audio-play {
@@ -820,11 +945,16 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
   height: 12px;
 }
 
-.st-tb-root .st-tb-audio-play:hover,
+.st-tb-root .st-tb-audio-play:hover:not(:disabled),
 .st-tb-root .st-tb-audio-play.is-playing {
   background: var(--tb-accent);
   border-color: var(--tb-accent);
   color: #FFFFFF;
+}
+
+.st-tb-root .st-tb-audio-play:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .st-tb-root .st-tb-audio-info {
@@ -868,12 +998,134 @@ html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
   color: #FFFFFF;
 }
 
+.st-tb-root .st-tb-audio-bar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--tb-border);
+  background: var(--tb-surface);
+  color: var(--tb-fg);
+}
+
+.st-tb-root .st-tb-audio-bar[hidden] {
+  display: none;
+}
+
+.st-tb-root .st-tb-audio-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.st-tb-root .st-tb-audio-bar-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.st-tb-root .st-tb-audio-bar-time {
+  font-size: 9.5px;
+  color: var(--tb-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.st-tb-root .st-tb-audio-bar-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.st-tb-root .st-tb-audio-scrub {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 4px;
+  accent-color: var(--tb-accent);
+  cursor: pointer;
+}
+
+.st-tb-root .st-tb-audio-vol {
+  flex: 0 0 54px;
+  width: 54px;
+  height: 4px;
+  accent-color: var(--tb-accent);
+  cursor: pointer;
+}
+
+.st-tb-root .st-tb-audio-stop {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tb-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+
+.st-tb-root .st-tb-audio-stop:hover {
+  background: var(--tb-elevated);
+  color: var(--tb-fg);
+}
+
+.st-tb-root .st-tb-audio-stop:focus-visible,
+.st-tb-root .st-tb-audio-bar-toggle:focus-visible {
+  outline: 1px solid var(--tb-accent);
+  outline-offset: -1px;
+}
+
+.st-tb-root .st-tb-audio-bar-toggle {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--tb-control-border);
+  border-radius: 50%;
+  background: var(--tb-bg);
+  color: var(--tb-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+
+.st-tb-root .st-tb-audio-bar-toggle:hover {
+  border-color: var(--tb-accent);
+  background: var(--tb-accent);
+  color: #FFFFFF;
+}
+
+.st-tb-root .st-tb-audio-bar-toggle .st-tb-icon {
+  width: 10px;
+  height: 10px;
+}
+
+.st-tb-root .st-tb-audio-stop .st-tb-icon {
+  width: 11px;
+  height: 11px;
+}
+
 .st-tb-root .st-tb-empty {
   padding: 28px 16px;
   text-align: center;
   font-size: 11.5px;
   color: var(--tb-muted);
   line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
 }
 
 /* Drag ghost element attached briefly to document.body for setDragImage() */
@@ -1100,13 +1352,14 @@ html[data-studio-theme="dark"] .st-tb-hover-preview-hint {
 }
 `;
 
-function ensureScopedStyles(): void {
-  if (typeof document === 'undefined') return;
-  if (document.getElementById(SCOPED_STYLE_ID)) return;
-  const style = document.createElement('style');
+function ensureScopedStyles(doc?: Document): void {
+  const targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc || !targetDoc.head) return;
+  if (targetDoc.getElementById(SCOPED_STYLE_ID)) return;
+  const style = targetDoc.createElement('style');
   style.id = SCOPED_STYLE_ID;
   style.textContent = SCOPED_CSS;
-  document.head.appendChild(style);
+  targetDoc.head.appendChild(style);
 }
 
 function escapeHtml(s: string): string {
@@ -1118,10 +1371,55 @@ function escapeHtml(s: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function getCaseInsensitiveParam(params: URLSearchParams, ...names: string[]): string | null {
+  for (const name of names) {
+    const direct = params.get(name);
+    if (direct !== null) return direct;
+  }
+  const lowerNames = new Set(names.map((n) => n.toLowerCase()));
+  for (const [k, v] of params.entries()) {
+    if (lowerNames.has(k.toLowerCase())) return v;
+  }
+  return null;
+}
+
+function extractAssetPathInfo(pathname: string): { id?: string; hash?: string } {
+  const pathId = pathname.match(
+    /^\/(?:assetdelivery\/)?v[12]\/(?:assets?|assetId)\/(\d+)(?:\/|$)/i,
+  );
+  if (pathId) return { id: pathId[1] };
+  const pathHash = pathname.match(
+    /^\/(?:assetdelivery\/)?v[12]\/assets?\/by-hash\/([0-9a-f]{32})(?:\/|$)/i,
+  );
+  if (pathHash) return { hash: pathHash[1].toLowerCase() };
+  return {};
+}
+
+function extractRbxThumbAssetId(raw: string): string | null {
+  if (!/^rbxthumb:\/\//i.test(raw)) return null;
+  const queryPart = raw.slice('rbxthumb://'.length);
+  const params = new URLSearchParams(queryPart);
+  const type = getCaseInsensitiveParam(params, 'type');
+  const id = getCaseInsensitiveParam(params, 'id');
+  if (type && type.toLowerCase() === 'asset' && id && DIGITS_RE.test(id) && Number(id) > 0) {
+    return id;
+  }
+  return null;
+}
+
 export function rewriteToolboxThumbUrl(raw: string | undefined): string {
   const s = String(raw || '').trim();
   if (!s) return '';
+  if (/^(?:javascript|vbscript|file):/i.test(s)) return '';
   if (s.startsWith('/') && !s.startsWith('//')) return s;
+  const rbxAsset = s.match(/^rbxassetid:\/\/(\d+)$/i);
+  if (rbxAsset && Number(rbxAsset[1]) > 0) {
+    return `/v1/asset/?id=${encodeURIComponent(rbxAsset[1])}`;
+  }
+  const rbxThumbId = extractRbxThumbAssetId(s);
+  if (rbxThumbId) {
+    return `/v1/asset/?id=${encodeURIComponent(rbxThumbId)}`;
+  }
   const candidate = s.startsWith('//') ? `https:${s}` : s;
   try {
     const u = new URL(candidate);
@@ -1136,13 +1434,20 @@ export function rewriteToolboxThumbUrl(raw: string | undefined): string {
     if (
       host === 'assetdelivery.roblox.com' ||
       ((host === 'www.roblox.com' || host === 'roblox.com' || host === 'assetgame.roblox.com') &&
-        /^\/(?:v1\/)?asset\/?$/i.test(u.pathname))
+        (/^\/(?:v1\/)?asset\/?$/i.test(u.pathname) || /^\/thumbs\/asset\.ashx$/i.test(u.pathname)))
     ) {
-      const id = u.searchParams.get('id');
-      const hash = u.searchParams.get('hash');
-      if (id && /^\d+$/.test(id)) return `/v1/asset/?id=${encodeURIComponent(id)}`;
+      const id = getCaseInsensitiveParam(u.searchParams, 'id', 'assetId');
+      const hash = getCaseInsensitiveParam(u.searchParams, 'hash');
+      if (id && /^\d+$/.test(id) && Number(id) > 0) return `/v1/asset/?id=${encodeURIComponent(id)}`;
       if (hash && /^[0-9a-f]{32}$/i.test(hash)) return `/v1/asset/?hash=${encodeURIComponent(hash.toLowerCase())}`;
-      return `/v1/asset/${u.search}`;
+      const fromPath = extractAssetPathInfo(u.pathname);
+      if (fromPath.id && Number(fromPath.id) > 0) {
+        return `/v1/asset/?id=${encodeURIComponent(fromPath.id)}`;
+      }
+      if (fromPath.hash) {
+        return `/v1/asset/?hash=${encodeURIComponent(fromPath.hash)}`;
+      }
+      return u.search ? `/v1/asset/${u.search}` : s;
     }
   } catch {
     // leave malformed URLs untouched so fallback icon can handle them
@@ -1213,13 +1518,17 @@ function resolveAssetKeyInfo(
     return { key: `hash:${h}`, url: `/v1/asset/?hash=${encodeURIComponent(h)}`, displayId: h };
   }
   const rbxId = raw.match(/^rbxassetid:\/\/(\d+)$/i);
-  if (rbxId) {
+  if (rbxId && Number(rbxId[1]) > 0) {
     return { key: `id:${rbxId[1]}`, url: `/v1/asset/?id=${encodeURIComponent(rbxId[1])}`, displayId: rbxId[1] };
+  }
+  const rbxThumbId = extractRbxThumbAssetId(raw);
+  if (rbxThumbId) {
+    return { key: `id:${rbxThumbId}`, url: `/v1/asset/?id=${encodeURIComponent(rbxThumbId)}`, displayId: rbxThumbId };
   }
   try {
     const u = new URL(raw, 'https://roblox.int.eli.gift');
-    const id = u.searchParams.get('id');
-    const hash = u.searchParams.get('hash');
+    const id = getCaseInsensitiveParam(u.searchParams, 'id', 'assetId');
+    const hash = getCaseInsensitiveParam(u.searchParams, 'hash');
     if (id && DIGITS_RE.test(id) && Number(id) > 0) {
       return { key: `id:${id}`, url: `/v1/asset/?id=${encodeURIComponent(id)}`, displayId: id };
     }
@@ -1227,18 +1536,20 @@ function resolveAssetKeyInfo(
       const h = hash.toLowerCase();
       return { key: `hash:${h}`, url: `/v1/asset/?hash=${encodeURIComponent(h)}`, displayId: h };
     }
-    const pathId = u.pathname.match(/^\/v[12]\/assets?\/(\d+)(?:\/|$)/i);
-    if (pathId) {
+    const fromPath = extractAssetPathInfo(u.pathname);
+    if (fromPath.id && Number(fromPath.id) > 0) {
       return {
-        key: `id:${pathId[1]}`,
-        url: `/v1/asset/?id=${encodeURIComponent(pathId[1])}`,
-        displayId: pathId[1],
+        key: `id:${fromPath.id}`,
+        url: `/v1/asset/?id=${encodeURIComponent(fromPath.id)}`,
+        displayId: fromPath.id,
       };
     }
-    const pathHash = u.pathname.match(/^\/v[12]\/assets?\/by-hash\/([0-9a-f]{32})(?:\/|$)/i);
-    if (pathHash) {
-      const h = pathHash[1].toLowerCase();
-      return { key: `hash:${h}`, url: `/v1/asset/?hash=${encodeURIComponent(h)}`, displayId: h };
+    if (fromPath.hash) {
+      return {
+        key: `hash:${fromPath.hash}`,
+        url: `/v1/asset/?hash=${encodeURIComponent(fromPath.hash)}`,
+        displayId: fromPath.hash,
+      };
     }
   } catch {
     // ignore unparseable refs
@@ -1263,11 +1574,133 @@ function formatAssetFailureLog(
 }
 
 // Session-scoped asset & thumbnail caches (survive Toolbox remounts for the page lifetime)
+const MAX_ASSET_BYTES_CACHE_ENTRIES = 64;
+const ASSET_FETCH_TIMEOUT_MS = 20000;
 const assetBytesCache = new Map<string, Uint8Array>();
 const assetInFlight = new Map<string, Promise<ToolboxAssetFetchResult>>();
 const assetNegativeCache = new Map<string, { status: number; error: string }>();
 const assetLoggedFailureKeys = new Set<string>();
 const failedThumbUrls = new Set<string>();
+const itemDetailsCache = new Map<number, ToolboxItem>();
+const itemDetailsInFlight = new Map<number, Promise<ToolboxItem | null>>();
+
+/**
+ * Fetch batch asset metadata via `/toolbox-service/v1/items/details?assetIds=...`.
+ * Returns a Map keyed by assetId; results are cached for the page session.
+ */
+export async function fetchToolboxItemDetails(
+  assetIds: readonly number[],
+  opts?: { endpoint?: string; signal?: AbortSignal; fallbackCategory?: ToolboxCategory },
+): Promise<Map<number, ToolboxItem>> {
+  const endpoint = opts?.endpoint || '/toolbox-service/v1/items/details';
+  const fallbackCat = opts?.fallbackCategory || 'models';
+  const out = new Map<number, ToolboxItem>();
+  const missing: number[] = [];
+  for (const rawId of assetIds) {
+    const id = Number.isFinite(rawId) && rawId > 0 ? Math.trunc(rawId) : 0;
+    if (!id) continue;
+    const cached = itemDetailsCache.get(id);
+    if (cached) {
+      out.set(id, cached);
+    } else if (!missing.includes(id)) {
+      missing.push(id);
+    }
+  }
+  if (missing.length === 0) return out;
+  for (let i = 0; i < missing.length; i += 50) {
+    if (opts?.signal?.aborted) break;
+    const chunk = missing.slice(i, i + 50);
+    try {
+      const qs = new URLSearchParams({ assetIds: chunk.join(',') });
+      const resp = await fetch(`${endpoint}?${qs.toString()}`, {
+        credentials: 'same-origin',
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      });
+      if (!resp.ok) continue;
+      const json = await resp.json();
+      const rows = Array.isArray(json)
+        ? json
+        : Array.isArray(json?.data)
+          ? json.data
+          : Array.isArray(json?.creatorStoreAssets)
+            ? json.creatorStoreAssets
+            : [];
+      for (const r of rows) {
+        const normalized = normalizeToolboxRow(r, fallbackCat, true);
+        if (normalized.assetId > 0) {
+          itemDetailsCache.set(normalized.assetId, normalized);
+          out.set(normalized.assetId, normalized);
+        }
+      }
+    } catch {
+      // ignore network errors; callers fall back to existing item metadata
+    }
+  }
+  return out;
+}
+
+/**
+ * Fetch single Creator Store asset details via `/creator-store-api/v1/assets/{id}`,
+ * falling back to `/toolbox-service/v1/items/details?assetIds={id}` if unavailable.
+ */
+export async function fetchCreatorStoreAsset(
+  assetId: number,
+  opts?: {
+    creatorStoreEndpoint?: string;
+    detailsEndpoint?: string;
+    signal?: AbortSignal;
+    fallbackCategory?: ToolboxCategory;
+  },
+): Promise<ToolboxItem | null> {
+  const id = Number.isFinite(assetId) && assetId > 0 ? Math.trunc(assetId) : 0;
+  if (!id) return null;
+  const cached = itemDetailsCache.get(id);
+  if (cached) return cached;
+  const existing = itemDetailsInFlight.get(id);
+  if (existing) return existing;
+
+  const base = (opts?.creatorStoreEndpoint || '/creator-store-api/v1/assets').replace(/\/+$/, '');
+  const fallbackCat = opts?.fallbackCategory || 'models';
+  const promise = (async (): Promise<ToolboxItem | null> => {
+    try {
+      const resp = await fetch(`${base}/${id}`, {
+        credentials: 'same-origin',
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      });
+      if (resp.ok) {
+        const json = await resp.json();
+        const normalized = normalizeToolboxRow(json, fallbackCat, true);
+        if (normalized.assetId > 0) {
+          itemDetailsCache.set(normalized.assetId, normalized);
+          return normalized;
+        }
+      }
+    } catch {
+      // fall through to batch details endpoint
+    }
+    const batch = await fetchToolboxItemDetails([id], {
+      endpoint: opts?.detailsEndpoint,
+      signal: opts?.signal,
+      fallbackCategory: fallbackCat,
+    });
+    return batch.get(id) ?? null;
+  })().finally(() => {
+    itemDetailsInFlight.delete(id);
+  });
+
+  itemDetailsInFlight.set(id, promise);
+  return promise;
+}
+
+function putAssetBytesCache(key: string, bytes: Uint8Array): void {
+  if (assetBytesCache.has(key)) {
+    assetBytesCache.delete(key);
+  } else if (assetBytesCache.size >= MAX_ASSET_BYTES_CACHE_ENTRIES) {
+    const oldestKey = assetBytesCache.keys().next().value;
+    if (oldestKey !== undefined) assetBytesCache.delete(oldestKey);
+  }
+  assetBytesCache.set(key, bytes);
+}
 
 /** Synchronous check for whether an asset id/hash already failed with 401/403/404 in this session. */
 export function isToolboxAssetUnavailable(
@@ -1303,6 +1736,9 @@ export async function fetchToolboxAsset(
 
   const cachedBytes = assetBytesCache.get(info.key);
   if (cachedBytes) {
+    // Refresh LRU order on cache hit
+    assetBytesCache.delete(info.key);
+    assetBytesCache.set(info.key, cachedBytes);
     return {
       ok: true,
       status: 200,
@@ -1331,10 +1767,17 @@ export async function fetchToolboxAsset(
   }
 
   const promise = (async (): Promise<ToolboxAssetFetchResult> => {
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = ac
+      ? setTimeout(() => {
+          ac.abort();
+        }, ASSET_FETCH_TIMEOUT_MS)
+      : null;
     try {
       const resp = await fetch(info.url, {
         credentials: 'same-origin',
         referrerPolicy: 'strict-origin-when-cross-origin',
+        ...(ac ? { signal: ac.signal } : {}),
       });
       if (!resp.ok) {
         const status = resp.status;
@@ -1367,7 +1810,7 @@ export async function fetchToolboxAsset(
         };
       }
       const bytes = new Uint8Array(ab);
-      assetBytesCache.set(info.key, bytes);
+      putAssetBytesCache(info.key, bytes);
       return {
         ok: true,
         status: resp.status,
@@ -1376,7 +1819,12 @@ export async function fetchToolboxAsset(
         shouldLogFailure: false,
       };
     } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
+      const error =
+        ac?.signal.aborted
+          ? `timeout after ${Math.round(ASSET_FETCH_TIMEOUT_MS / 1000)}s`
+          : err instanceof Error
+            ? err.message
+            : String(err);
       const firstLog = !assetLoggedFailureKeys.has(info.key);
       if (firstLog) assetLoggedFailureKeys.add(info.key);
       return {
@@ -1388,12 +1836,104 @@ export async function fetchToolboxAsset(
         logMessage: formatAssetFailureLog(info.displayId, 0, error, meta),
       };
     } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
       assetInFlight.delete(info.key);
     }
   })();
 
   assetInFlight.set(info.key, promise);
   return promise;
+}
+
+/**
+ * Fetch fresh vote counts and current user vote via
+ * `GET /toolbox-service/v1/voting/assets/:id/votes`.
+ */
+export async function fetchToolboxAssetVotes(
+  assetId: number,
+  opts?: { endpoint?: string; signal?: AbortSignal },
+): Promise<{ ok: boolean; voteUp?: number; voteDown?: number; userVote?: boolean | null }> {
+  const id = Number.isFinite(assetId) && assetId > 0 ? Math.trunc(assetId) : 0;
+  if (!id) return { ok: false };
+  const base = (opts?.endpoint || '/toolbox-service/v1/voting/assets').replace(/\/+$/, '');
+  try {
+    const resp = await fetch(`${base}/${id}/votes`, {
+      credentials: 'same-origin',
+      ...(opts?.signal ? { signal: opts.signal } : {}),
+    });
+    if (!resp.ok) return { ok: false };
+    const json = await resp.json();
+    const rawUp = Number(json?.upVotes ?? json?.voteUp ?? json?.voting?.upVotes);
+    const rawDown = Number(json?.downVotes ?? json?.voteDown ?? json?.voting?.downVotes);
+    const voteUp = Number.isFinite(rawUp) && rawUp >= 0 ? Math.trunc(rawUp) : undefined;
+    const voteDown = Number.isFinite(rawDown) && rawDown >= 0 ? Math.trunc(rawDown) : undefined;
+    const rawUserVote = json?.userVote ?? json?.voting?.userVote;
+    const userVote: boolean | null | undefined =
+      typeof rawUserVote === 'boolean' ? rawUserVote : rawUserVote === null ? null : undefined;
+    const cached = itemDetailsCache.get(id);
+    if (cached) {
+      if (voteUp !== undefined) cached.voteUp = voteUp;
+      if (voteDown !== undefined) cached.voteDown = voteDown;
+      if (userVote !== undefined) cached.userVote = userVote;
+    }
+    return { ok: true, voteUp, voteDown, userVote };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Vote up/down (or unvote with `vote = null`) on a Toolbox asset via
+ * `POST/DELETE /toolbox-service/v1/voting/assets/:id/vote`.
+ */
+export async function voteToolboxAsset(
+  assetId: number,
+  vote: boolean | null,
+  opts?: { endpoint?: string; signal?: AbortSignal },
+): Promise<{ ok: boolean; status: number; voteUp?: number; voteDown?: number; userVote?: boolean | null }> {
+  const id = Number.isFinite(assetId) && assetId > 0 ? Math.trunc(assetId) : 0;
+  if (!id) return { ok: false, status: 0 };
+  const base = (opts?.endpoint || '/toolbox-service/v1/voting/assets').replace(/\/+$/, '');
+  try {
+    const isDelete = vote === null;
+    const resp = await fetch(`${base}/${id}/vote`, {
+      method: isDelete ? 'DELETE' : 'POST',
+      credentials: 'same-origin',
+      ...(isDelete
+        ? {}
+        : {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ vote: Boolean(vote) }),
+          }),
+      ...(opts?.signal ? { signal: opts.signal } : {}),
+    });
+    if (!resp.ok) return { ok: false, status: resp.status };
+    let json: any = null;
+    try {
+      json = await resp.json();
+    } catch {
+      json = null;
+    }
+    const rawUp = Number(json?.upVotes ?? json?.voteUp ?? json?.voting?.upVotes);
+    const rawDown = Number(json?.downVotes ?? json?.voteDown ?? json?.voting?.downVotes);
+    const voteUp = Number.isFinite(rawUp) && rawUp >= 0 ? Math.trunc(rawUp) : undefined;
+    const voteDown = Number.isFinite(rawDown) && rawDown >= 0 ? Math.trunc(rawDown) : undefined;
+    const userVote: boolean | null =
+      typeof json?.userVote === 'boolean'
+        ? json.userVote
+        : json?.userVote === null
+          ? null
+          : vote;
+    const cached = itemDetailsCache.get(id);
+    if (cached) {
+      if (voteUp !== undefined) cached.voteUp = voteUp;
+      if (voteDown !== undefined) cached.voteDown = voteDown;
+      cached.userVote = userVote;
+    }
+    return { ok: true, status: resp.status, voteUp, voteDown, userVote };
+  } catch {
+    return { ok: false, status: 0 };
+  }
 }
 
 /** Reset session asset & thumbnail caches (intended for tests). */
@@ -1403,10 +1943,13 @@ export function clearToolboxAssetCaches(): void {
   assetNegativeCache.clear();
   assetLoggedFailureKeys.clear();
   failedThumbUrls.clear();
+  itemDetailsCache.clear();
+  itemDetailsInFlight.clear();
 }
 
-function currentToolboxTheme(): 'light' | 'dark' {
-  if (typeof document !== 'undefined' && document.documentElement.dataset.studioTheme === 'dark') {
+function currentToolboxTheme(doc?: Document): 'light' | 'dark' {
+  const targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (targetDoc && targetDoc.documentElement?.dataset?.studioTheme === 'dark') {
     return 'dark';
   }
   return 'light';
@@ -1428,7 +1971,7 @@ function applyThumbFallback(imgEl: HTMLImageElement, fallbackSrc?: string): void
     imgEl.dataset.tbFallbackKind = 'cat';
     return;
   }
-  const dataUri = inlineFallbackDataUri(currentToolboxTheme());
+  const dataUri = inlineFallbackDataUri(currentToolboxTheme(imgEl.ownerDocument));
   if (imgEl.dataset.tbFallbackKind !== 'inline') {
     imgEl.dataset.tbFallbackKind = 'inline';
     imgEl.src = dataUri;
@@ -1445,35 +1988,156 @@ function fallbackIconForCategory(cat: ToolboxCategory): string {
   return '/studio-icons/ribbon_toolbox_32.png';
 }
 
-function normalizeToolboxRow(r: any, cat: ToolboxCategory): ToolboxItem {
-  const assetId = Number(r?.assetId ?? r?.id ?? r?.asset?.id ?? 0);
-  const assetTypeId = Number(r?.assetTypeId ?? r?.asset?.typeId ?? CATEGORY_ASSET_TYPE_ID[cat]);
+function categoryForAssetTypeId(
+  assetTypeId: number | undefined,
+  fallback: ToolboxCategory,
+): ToolboxCategory {
+  if (typeof assetTypeId !== 'number' || !Number.isFinite(assetTypeId) || assetTypeId <= 0) {
+    return fallback;
+  }
+  if (isAccessoryAssetTypeId(assetTypeId)) return 'accessories';
+  for (const cat of CATEGORY_ORDER) {
+    if (CATEGORY_ASSET_TYPE_ID[cat] === assetTypeId) return cat;
+  }
+  return fallback;
+}
+
+function normalizeCreatorType(raw: unknown): string {
+  if (raw === 1 || raw === '1') return 'User';
+  if (raw === 2 || raw === '2') return 'Group';
+  const s = String(raw || '').trim();
+  return s || 'User';
+}
+
+function normalizeFiatPrice(r: any): number | undefined {
+  const rawPrice = Number(r?.price);
+  if (Number.isFinite(rawPrice) && rawPrice >= 0) return rawPrice;
+  const qty = r?.fiatProduct?.price?.quantity;
+  if (qty && typeof qty === 'object') {
+    const sig = Number(qty.significand);
+    const exp = Number(qty.exponent ?? 0);
+    if (Number.isFinite(sig) && Number.isFinite(exp)) {
+      const val = sig * Math.pow(10, exp);
+      if (Number.isFinite(val) && val >= 0) return val;
+    }
+  }
+  return undefined;
+}
+
+function sanitizeToolboxText(raw: unknown, maxLen = 2000): string {
+  const s = String(raw ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim();
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1).trimEnd()}...` : s;
+}
+
+function normalizeToolboxRow(r: any, cat: ToolboxCategory, preserveMissingType = false): ToolboxItem {
+  const rawAssetId = Number(r?.assetId ?? r?.id ?? r?.asset?.id ?? 0);
+  const assetId = Number.isFinite(rawAssetId) && rawAssetId > 0 ? Math.trunc(rawAssetId) : 0;
+  const rawTypeId = Number(r?.assetTypeId ?? r?.asset?.assetTypeId ?? r?.asset?.typeId ?? 0);
+  const assetTypeId =
+    Number.isFinite(rawTypeId) && rawTypeId > 0
+      ? Math.trunc(rawTypeId)
+      : preserveMissingType
+        ? undefined
+        : CATEGORY_ASSET_TYPE_ID[cat];
+  const rawCreatorId = Number(r?.creatorId ?? r?.creator?.id ?? 0);
+  const voteUp = Math.max(0, Math.trunc(Number(r?.voteUp ?? r?.upVotes ?? r?.voting?.upVotes ?? 0) || 0));
+  const voteDown = Math.max(
+    0,
+    Math.trunc(Number(r?.voteDown ?? r?.downVotes ?? r?.voting?.downVotes ?? 0) || 0),
+  );
+  const rawUserVote = r?.userVote ?? r?.voting?.userVote;
+  const userVote = typeof rawUserVote === 'boolean' ? rawUserVote : rawUserVote === null ? null : undefined;
+  const rawDur = Number(
+    r?.durationSeconds ?? r?.audioDurationSeconds ?? r?.duration ?? r?.asset?.durationSeconds,
+  );
+  const durationSeconds =
+    Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : undefined;
+  const createdUtc = String(r?.createdUtc ?? r?.asset?.createdUtc ?? '').trim() || undefined;
+  const updatedUtc = String(r?.updatedUtc ?? r?.asset?.updatedUtc ?? '').trim() || undefined;
+  const price = normalizeFiatPrice(r);
+  const cleanName = sanitizeToolboxText(r?.name ?? r?.asset?.name ?? '', 180) || 'Untitled';
+  const cleanDesc = sanitizeToolboxText(r?.description ?? r?.asset?.description ?? '', 2000);
+  const cleanCreator = sanitizeToolboxText(r?.creatorName ?? r?.creator?.name ?? '', 120) || 'Roblox';
   return {
     assetId,
     assetTypeId,
     assetType: String(r?.assetType ?? r?.asset?.typeName ?? ''),
-    name: String(r?.name ?? r?.asset?.name ?? 'Untitled'),
-    description: String(r?.description ?? r?.asset?.description ?? ''),
-    creatorId: Number(r?.creatorId ?? r?.creator?.id ?? 0) || undefined,
-    creatorName: String(r?.creatorName ?? r?.creator?.name ?? 'Roblox'),
-    creatorType: String(r?.creatorType ?? r?.creator?.type ?? 'User'),
+    name: cleanName,
+    description: cleanDesc,
+    creatorId: Number.isFinite(rawCreatorId) && rawCreatorId > 0 ? Math.trunc(rawCreatorId) : undefined,
+    creatorName: cleanCreator,
+    creatorType: normalizeCreatorType(r?.creatorType ?? r?.creator?.type),
     creatorVerified: Boolean(
-      r?.creatorVerified ?? r?.creatorHasVerifiedBadge ?? r?.creator?.hasVerifiedBadge,
+      r?.creatorVerified ??
+        r?.creatorHasVerifiedBadge ??
+        r?.creator?.hasVerifiedBadge ??
+        r?.creator?.isVerifiedCreator,
     ),
-    isEndorsed: Boolean(r?.isEndorsed ?? r?.asset?.isEndorsed),
-    voteUp: Number(r?.voteUp ?? r?.voting?.upVotes ?? 0),
-    voteDown: Number(r?.voteDown ?? r?.voting?.downVotes ?? 0),
+    isEndorsed: Boolean(r?.isEndorsed ?? r?.asset?.isEndorsed ?? r?.endorsed),
+    voteUp,
+    voteDown,
+    ...(userVote !== undefined ? { userVote } : {}),
     thumbnailUrl: rewriteToolboxThumbUrl(r?.thumbnailUrl ?? r?.thumbUrl),
-    category: cat,
+    category: preserveMissingType ? categoryForAssetTypeId(assetTypeId, cat) : cat,
+    ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+    ...(createdUtc ? { createdUtc } : {}),
+    ...(updatedUtc ? { updatedUtc } : {}),
+    ...(price !== undefined ? { price } : {}),
   };
+}
+
+function formatAudioDurationLabel(desc: string | undefined, explicitSeconds?: number): string {
+  if (typeof explicitSeconds === 'number' && Number.isFinite(explicitSeconds) && explicitSeconds > 0) {
+    const secs = Math.round(explicitSeconds);
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    return `${mins}:${rem < 10 ? '0' : ''}${rem}`;
+  }
+  if (!desc) return '';
+  const m = desc.match(/\bDuration:\s*(\d+)\s*s(?:ec(?:ond)?s?)?\b/i);
+  if (!m) return '';
+  const secs = Number(m[1]);
+  if (!Number.isFinite(secs) || secs <= 0) return '';
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return `${mins}:${rem < 10 ? '0' : ''}${rem}`;
+}
+
+function itemMatchesCategory(item: ToolboxItem, cat: ToolboxCategory): boolean {
+  if (item.category) return item.category === cat;
+  if (cat === 'accessories') return isAccessoryAssetTypeId(item.assetTypeId);
+  return !item.assetTypeId || item.assetTypeId === CATEGORY_ASSET_TYPE_ID[cat];
 }
 
 function readStoredItems(key: string): ToolboxItem[] {
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = globalThis.localStorage?.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.slice(0, 40) : [];
+    if (!Array.isArray(parsed)) return [];
+    const out: ToolboxItem[] = [];
+    for (const r of parsed) {
+      if (!r || typeof r !== 'object') continue;
+      const assetId = Number((r as ToolboxItem).assetId || 0);
+      if (!Number.isFinite(assetId) || assetId <= 0) continue;
+      const catCandidate = (r as ToolboxItem).category;
+      const validCat =
+        catCandidate && CATEGORY_ORDER.includes(catCandidate)
+          ? catCandidate
+          : categoryForAssetTypeId(Number((r as ToolboxItem).assetTypeId || 0) || undefined, 'models');
+      out.push({
+        ...(r as ToolboxItem),
+        assetId: Math.trunc(assetId),
+        name: String((r as ToolboxItem).name || 'Untitled'),
+        thumbnailUrl: rewriteToolboxThumbUrl((r as ToolboxItem).thumbnailUrl),
+        category: validCat,
+      });
+      if (out.length >= 40) break;
+    }
+    return out;
   } catch {
     return [];
   }
@@ -1481,29 +2145,99 @@ function readStoredItems(key: string): ToolboxItem[] {
 
 function writeStoredItems(key: string, items: ToolboxItem[]): void {
   try {
-    window.localStorage.setItem(key, JSON.stringify(items.slice(0, 40)));
+    globalThis.localStorage?.setItem(key, JSON.stringify(items.slice(0, 40)));
   } catch {
     // ignore storage quota errors
   }
 }
 
-function formatCompactCount(n: number): string {
-  if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`;
-  return String(n);
+function asElement(target: EventTarget | null): HTMLElement | null {
+  if (!target || typeof target !== 'object') return null;
+  const node = target as Node;
+  if (node.nodeType === 1) return node as HTMLElement;
+  if (node.nodeType === 3) return node.parentElement;
+  return null;
 }
 
-function sortItems(list: ToolboxItem[], sort: ToolboxSort): ToolboxItem[] {
-  if (sort === 'relevance' || list.length <= 1) return list;
+function isImgElement(target: EventTarget | null): target is HTMLImageElement {
+  const el = asElement(target);
+  return Boolean(el && el.tagName === 'IMG');
+}
+
+function readStoredAudioVolume(): number {
+  try {
+    const raw = globalThis.localStorage?.getItem(TOOLBOX_AUDIO_VOL_KEY) ?? null;
+    if (raw === null) return 0.8;
+    const v = Number(raw);
+    return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.8;
+  } catch {
+    return 0.8;
+  }
+}
+
+function writeStoredAudioVolume(vol: number): void {
+  try {
+    globalThis.localStorage?.setItem(TOOLBOX_AUDIO_VOL_KEY, String(Math.max(0, Math.min(1, vol))));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function formatCompactCount(n: number): string {
+  const v = Math.max(0, Math.trunc(Number(n) || 0));
+  if (v >= 999950) return `${(v / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (v >= 1000) return `${(v / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(v);
+}
+
+function normalizeSearchText(raw: string | undefined): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .toLowerCase();
+}
+
+function sortItems(list: ToolboxItem[], sort: ToolboxSort, query = ''): ToolboxItem[] {
+  if (list.length <= 1) return list;
+  const q = normalizeSearchText(query).trim();
+  if (sort === 'relevance') {
+    if (!q) return list;
+    const score = (it: ToolboxItem): number => {
+      const idStr = String(it.assetId);
+      const name = normalizeSearchText(it.name);
+      const creator = normalizeSearchText(it.creatorName);
+      if (idStr === q || q === `rbxassetid://${idStr}` || q === `#${idStr}`) return 100;
+      if (name === q) return 90;
+      if (name.startsWith(q)) return 75;
+      if (name.includes(q)) return 60;
+      if (creator.includes(q)) return 40;
+      return 10;
+    };
+    return list.slice().sort((a, b) => score(b) - score(a));
+  }
   const copy = list.slice();
   if (sort === 'popular') {
     copy.sort((a, b) => {
-      const ta = Math.max(0, Number(a.voteUp || 0)) + Math.max(0, Number(a.voteDown || 0));
-      const tb = Math.max(0, Number(b.voteUp || 0)) + Math.max(0, Number(b.voteDown || 0));
-      return tb - ta;
+      const ua = Math.max(0, Number(a.voteUp || 0));
+      const da = Math.max(0, Number(a.voteDown || 0));
+      const ub = Math.max(0, Number(b.voteUp || 0));
+      const db = Math.max(0, Number(b.voteDown || 0));
+      const totalDiff = ub + db - (ua + da);
+      if (totalDiff !== 0) return totalDiff;
+      if (ub !== ua) return ub - ua;
+      return Number(b.assetId || 0) - Number(a.assetId || 0);
     });
   } else if (sort === 'newest') {
-    copy.sort((a, b) => Number(b.assetId || 0) - Number(a.assetId || 0));
+    copy.sort((a, b) => {
+      const ta = Date.parse(a.updatedUtc || a.createdUtc || '');
+      const tb = Date.parse(b.updatedUtc || b.createdUtc || '');
+      if (Number.isFinite(ta) && Number.isFinite(tb) && tb !== ta) {
+        return tb - ta;
+      }
+      return Number(b.assetId || 0) - Number(a.assetId || 0);
+    });
   } else if (sort === 'votes') {
     copy.sort((a, b) => {
       const ua = Math.max(0, Number(a.voteUp || 0));
@@ -1513,7 +2247,8 @@ function sortItems(list: ToolboxItem[], sort: ToolboxSort): ToolboxItem[] {
       const pa = ua + da > 0 ? ua / (ua + da) : 0;
       const pb = ub + db > 0 ? ub / (ub + db) : 0;
       if (pb !== pa) return pb - pa;
-      return ub - ua;
+      if (ub !== ua) return ub - ua;
+      return Number(b.assetId || 0) - Number(a.assetId || 0);
     });
   }
   return copy;
@@ -1557,16 +2292,48 @@ interface ToolboxCtxEntry {
   action?: () => void;
 }
 
-function filterItems(items: ToolboxItem[], query: string): ToolboxItem[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return items;
-  return items.filter(
-    (it) =>
-      (it.name || '').toLowerCase().includes(q) ||
-      (it.description || '').toLowerCase().includes(q) ||
-      (it.creatorName || '').toLowerCase().includes(q) ||
-      String(it.assetId).includes(q),
-  );
+function filterItems(
+  items: ToolboxItem[],
+  query: string,
+  opts?: { verifiedOnly?: boolean; endorsedOnly?: boolean; creatorFilter?: string },
+): ToolboxItem[] {
+  let list = items;
+  if (opts?.verifiedOnly) {
+    list = list.filter((it) => Boolean(it.creatorVerified));
+  }
+  if (opts?.endorsedOnly) {
+    list = list.filter((it) => Boolean(it.isEndorsed));
+  }
+  const creatorNeedle = normalizeSearchText(opts?.creatorFilter).trim().replace(/^@+/, '');
+  if (creatorNeedle) {
+    list = list.filter(
+      (it) =>
+        normalizeSearchText(it.creatorName).trim() === creatorNeedle ||
+        (it.creatorId !== undefined && String(it.creatorId) === creatorNeedle),
+    );
+  }
+  const q = normalizeSearchText(query).trim();
+  if (!q) return list;
+  const tokens = q
+    .split(/\s+/)
+    .map((t) => t.replace(/^rbxassetid:\/\//i, '').replace(/^#(?=\d+$)/, ''))
+    .filter(Boolean);
+  if (tokens.length === 0) return list;
+  return list.filter((it) => {
+    const name = normalizeSearchText(it.name);
+    const desc = normalizeSearchText(it.description);
+    const creator = normalizeSearchText(it.creatorName);
+    const type = normalizeSearchText(it.assetType);
+    const idStr = String(it.assetId);
+    return tokens.every(
+      (tok) =>
+        name.includes(tok) ||
+        desc.includes(tok) ||
+        creator.includes(tok) ||
+        type.includes(tok) ||
+        idStr.includes(tok),
+    );
+  });
 }
 
 function maskStyle(dataUri: string): string {
@@ -1586,40 +2353,52 @@ const VERIFIED_PUBLIC_MODEL_IDS = new Set<number>([
 
 // Module-level caches shared across remounts in the same page session
 const localDatasetCache = new Map<ToolboxCategory, ToolboxItem[]>();
+const localDatasetInFlight = new Map<ToolboxCategory, Promise<ToolboxItem[]>>();
 let featuredFallbackCache: ToolboxItem[] | null = null;
+let featuredFallbackInFlight: Promise<ToolboxItem[]> | null = null;
 
 async function loadLocalCategoryDataset(cat: ToolboxCategory): Promise<ToolboxItem[]> {
   const cached = localDatasetCache.get(cat);
   if (cached && cached.length > 0) return cached;
 
-  if (cat === 'accessories') {
-    const featured = await loadFeaturedFallback(cat);
-    const filtered = featured.filter((r) => isAccessoryAssetTypeId(r.assetTypeId));
-    if (filtered.length > 0) {
-      localDatasetCache.set(cat, filtered);
-      return filtered;
-    }
-    return [];
-  }
+  const existing = localDatasetInFlight.get(cat);
+  if (existing) return existing;
 
-  try {
-    const resp = await fetch(`/data/toolbox/${cat}.json`);
-    if (resp.ok) {
-      const json = await resp.json();
-      const rows = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [];
-      const normalized = rows
-        .map((r: any) => normalizeToolboxRow(r, cat))
-        .filter((r: ToolboxItem) => r.assetId > 0);
-      if (normalized.length > 0) {
-        localDatasetCache.set(cat, normalized);
-        return normalized;
+  const promise = (async (): Promise<ToolboxItem[]> => {
+    if (cat === 'accessories') {
+      const featured = await loadFeaturedFallback(cat);
+      const filtered = featured.filter((r) => isAccessoryAssetTypeId(r.assetTypeId));
+      if (filtered.length > 0) {
+        localDatasetCache.set(cat, filtered);
+        return filtered;
       }
+      return [];
     }
-  } catch {
-    // fall through to marketplace-featured fallback
-  }
 
-  return loadFeaturedFallback(cat);
+    try {
+      const resp = await fetch(`/data/toolbox/${cat}.json`);
+      if (resp.ok) {
+        const json = await resp.json();
+        const rows = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [];
+        const normalized = rows
+          .map((r: any) => normalizeToolboxRow(r, cat))
+          .filter((r: ToolboxItem) => r.assetId > 0);
+        if (normalized.length > 0) {
+          localDatasetCache.set(cat, normalized);
+          return normalized;
+        }
+      }
+    } catch {
+      // fall through to marketplace-featured fallback
+    }
+
+    return loadFeaturedFallback(cat);
+  })().finally(() => {
+    localDatasetInFlight.delete(cat);
+  });
+
+  localDatasetInFlight.set(cat, promise);
+  return promise;
 }
 
 async function loadFeaturedFallback(cat: ToolboxCategory): Promise<ToolboxItem[]> {
@@ -1627,57 +2406,100 @@ async function loadFeaturedFallback(cat: ToolboxCategory): Promise<ToolboxItem[]
     if (cat === 'accessories') return isAccessoryAssetTypeId(r.assetTypeId);
     return !r.assetTypeId || r.assetTypeId === CATEGORY_ASSET_TYPE_ID[cat];
   };
+  const projectForCat = (rows: ToolboxItem[]): ToolboxItem[] =>
+    rows
+      .filter(matchesCat)
+      .map((r) => ({
+        ...r,
+        assetTypeId: r.assetTypeId || CATEGORY_ASSET_TYPE_ID[cat],
+        category: cat,
+      }));
   if (featuredFallbackCache && featuredFallbackCache.length > 0) {
-    return featuredFallbackCache.filter(matchesCat);
+    return projectForCat(featuredFallbackCache);
   }
-  try {
-    const resp = await fetch('/data/marketplace-featured.json');
-    if (resp.ok) {
-      const json = await resp.json();
-      const rows = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [];
-      const normalized = rows
-        .map((r: any) => normalizeToolboxRow(r, cat))
-        .filter((r: ToolboxItem) => r.assetId > 0);
-      featuredFallbackCache = normalized;
-      return normalized.filter(matchesCat);
-    }
-  } catch {
-    // ignore
+  if (!featuredFallbackInFlight) {
+    featuredFallbackInFlight = (async (): Promise<ToolboxItem[]> => {
+      try {
+        const resp = await fetch('/data/marketplace-featured.json');
+        if (resp.ok) {
+          const json = await resp.json();
+          const rows = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [];
+          const normalized = rows
+            .map((r: any) => normalizeToolboxRow(r, 'models', true))
+            .filter((r: ToolboxItem) => r.assetId > 0);
+          featuredFallbackCache = normalized;
+          return normalized;
+        }
+      } catch {
+        // ignore
+      }
+      return [];
+    })().finally(() => {
+      featuredFallbackInFlight = null;
+    });
   }
-  return [];
+  const all = await featuredFallbackInFlight;
+  return projectForCat(all);
 }
 
 export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxController {
-  ensureScopedStyles();
+  const doc = opts.container.ownerDocument || document;
+  const win = doc.defaultView || window;
+  ensureScopedStyles(doc);
 
   const searchEndpoint = opts.searchEndpoint || '/toolbox-service/v1/search/items/details';
-  let activeTab: ToolboxTab = opts.initialTab || 'marketplace';
-  let activeCategory: ToolboxCategory = opts.initialCategory || 'models';
+  const marketplaceEndpoint = (opts.marketplaceEndpoint || '/toolbox-service/v1/marketplace').replace(/\/+$/, '');
+  const detailsEndpoint = opts.detailsEndpoint || '/toolbox-service/v1/items/details';
+  const creatorStoreEndpoint = opts.creatorStoreEndpoint || '/creator-store-api/v1/assets';
+  const creationsEndpoint = (opts.creationsEndpoint || '/toolbox-service/v1/creations').replace(/\/+$/, '');
+  const inventoryEndpoint = (opts.inventoryEndpoint || '/toolbox-service/v1/inventory/user').replace(/\/+$/, '');
+  const recentEndpoint = (opts.recentEndpoint || '/toolbox-service/v1/recent/user').replace(/\/+$/, '');
+  const activeUserId =
+    typeof opts.userId === 'number' && Number.isFinite(opts.userId) && opts.userId > 0
+      ? Math.trunc(opts.userId)
+      : 1;
+  const votingEndpoint = (opts.votingEndpoint || '/toolbox-service/v1/voting/assets').replace(/\/+$/, '');
+  let activeTab: ToolboxTab =
+    opts.initialTab && TAB_DEFS.some((t) => t.id === opts.initialTab) ? opts.initialTab : 'marketplace';
+  let activeCategory: ToolboxCategory =
+    opts.initialCategory && CATEGORY_ORDER.includes(opts.initialCategory)
+      ? opts.initialCategory
+      : 'models';
   let activeSort: ToolboxSort =
     opts.initialSort && SORT_ORDER.includes(opts.initialSort) ? opts.initialSort : 'relevance';
   let searchQuery = '';
+  let verifiedOnly = false;
+  let endorsedOnly = false;
+  let creatorFilter = '';
   let items: ToolboxItem[] = [];
   let source: 'live' | 'local' | 'recent' | '' = '';
   let loading = false;
   let loadingMore = false;
+  let loadMoreFailed = false;
   let nextPageCursor: string | null = null;
+  let liveTotalResults: number | null = null;
   let loadSeq = 0;
   let debounceTimer: number | null = null;
   let liveAbort: AbortController | null = null;
+  let loadMoreAbort: AbortController | null = null;
+  let cleanupActivePointerDrag: (() => void) | null = null;
   let recentItems: ToolboxItem[] = readStoredItems(TOOLBOX_RECENT_KEY);
   let destroyed = false;
 
   // Hover preview state (non-audio cards only; real metadata + thumbnail, no fake 3D)
   let hoverTimer: number | null = null;
   let hoverPreviewEl: HTMLElement | null = null;
+  let hoverPreviewAssetId: number | null = null;
   let activeGhostEl: HTMLElement | null = null;
   let activeCtxMenuEl: HTMLElement | null = null;
 
   function closeToolboxContextMenu(): void {
     if (!activeCtxMenuEl) return;
-    window.removeEventListener('pointerdown', onCtxOutside, true);
-    window.removeEventListener('keydown', onCtxKeyDown, true);
-    window.removeEventListener('resize', closeToolboxContextMenu);
+    win.removeEventListener('pointerdown', onCtxOutside, true);
+    win.removeEventListener('keydown', onCtxKeyDown, true);
+    win.removeEventListener('resize', closeToolboxContextMenu);
+    win.removeEventListener('blur', closeToolboxContextMenu);
+    win.removeEventListener('wheel', closeToolboxContextMenu);
     activeCtxMenuEl.remove();
     activeCtxMenuEl = null;
   }
@@ -1689,16 +2511,42 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
   }
 
   function onCtxKeyDown(ke: KeyboardEvent): void {
+    if (!activeCtxMenuEl || !ke.key) return;
     if (ke.key === 'Escape') {
       ke.preventDefault();
       closeToolboxContextMenu();
+      return;
+    }
+    if (
+      ke.key === 'ArrowDown' ||
+      ke.key === 'ArrowUp' ||
+      ke.key === 'Home' ||
+      ke.key === 'End'
+    ) {
+      const buttons = Array.from(
+        activeCtxMenuEl.querySelectorAll<HTMLButtonElement>('.st-ctx-item:not(:disabled)'),
+      );
+      if (buttons.length === 0) return;
+      ke.preventDefault();
+      const curIdx = buttons.indexOf(doc.activeElement as HTMLButtonElement);
+      let nextIdx = 0;
+      if (ke.key === 'ArrowDown') {
+        nextIdx = curIdx >= 0 ? (curIdx + 1) % buttons.length : 0;
+      } else if (ke.key === 'ArrowUp') {
+        nextIdx = curIdx >= 0 ? (curIdx - 1 + buttons.length) % buttons.length : buttons.length - 1;
+      } else if (ke.key === 'Home') {
+        nextIdx = 0;
+      } else if (ke.key === 'End') {
+        nextIdx = buttons.length - 1;
+      }
+      buttons[nextIdx]?.focus();
     }
   }
 
   function openToolboxContextMenu(clientX: number, clientY: number, entries: ToolboxCtxEntry[], ariaLabel: string): void {
     closeToolboxContextMenu();
     hideHoverPreview();
-    const menu = document.createElement('div');
+    const menu = doc.createElement('div');
     menu.className = 'st-ctx-menu';
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', ariaLabel);
@@ -1706,13 +2554,13 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
 
     for (const entry of entries) {
       if (entry.separator) {
-        const sep = document.createElement('div');
+        const sep = doc.createElement('div');
         sep.className = 'st-ctx-sep';
         sep.setAttribute('role', 'separator');
         menu.appendChild(sep);
         continue;
       }
-      const btn = document.createElement('button');
+      const btn = doc.createElement('button');
       btn.type = 'button';
       btn.className = 'st-ctx-item';
       btn.setAttribute('role', 'menuitem');
@@ -1720,10 +2568,10 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
         btn.disabled = true;
         btn.setAttribute('aria-disabled', 'true');
       }
-      const ico = document.createElement('span');
+      const ico = doc.createElement('span');
       ico.className = 'st-ctx-icon';
       if (entry.icon) {
-        const img = document.createElement('img');
+        const img = doc.createElement('img');
         img.src = entry.icon;
         img.alt = '';
         img.width = 16;
@@ -1731,13 +2579,13 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
         img.draggable = false;
         ico.appendChild(img);
       }
-      const label = document.createElement('span');
+      const label = doc.createElement('span');
       label.className = 'st-ctx-label';
       label.textContent = entry.label;
       btn.appendChild(ico);
       btn.appendChild(label);
       if (entry.shortcut) {
-        const sc = document.createElement('span');
+        const sc = doc.createElement('span');
         sc.className = 'st-ctx-shortcut';
         sc.textContent = entry.shortcut;
         btn.appendChild(sc);
@@ -1756,36 +2604,41 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       ce.stopPropagation();
     });
 
-    document.body.appendChild(menu);
+    doc.body.appendChild(menu);
     activeCtxMenuEl = menu;
     const rect = menu.getBoundingClientRect();
-    const maxX = Math.max(4, window.innerWidth - rect.width - 4);
-    const maxY = Math.max(4, window.innerHeight - rect.height - 4);
+    const maxX = Math.max(4, win.innerWidth - rect.width - 4);
+    const maxY = Math.max(4, win.innerHeight - rect.height - 4);
     menu.style.left = `${Math.min(Math.max(4, clientX), maxX)}px`;
     menu.style.top = `${Math.min(Math.max(4, clientY), maxY)}px`;
 
-    window.addEventListener('pointerdown', onCtxOutside, true);
-    window.addEventListener('keydown', onCtxKeyDown, true);
-    window.addEventListener('resize', closeToolboxContextMenu);
+    win.addEventListener('pointerdown', onCtxOutside, true);
+    win.addEventListener('keydown', onCtxKeyDown, true);
+    win.addEventListener('resize', closeToolboxContextMenu);
+    win.addEventListener('blur', closeToolboxContextMenu);
+    win.addEventListener('wheel', closeToolboxContextMenu, { passive: true });
+    menu.querySelector<HTMLButtonElement>('.st-ctx-item:not(:disabled)')?.focus();
   }
 
   function hideHoverPreview(): void {
     if (hoverTimer !== null) {
-      window.clearTimeout(hoverTimer);
+      win.clearTimeout(hoverTimer);
       hoverTimer = null;
     }
+    hoverPreviewAssetId = null;
     if (hoverPreviewEl) {
       hoverPreviewEl.classList.remove('is-open');
+      hoverPreviewEl.setAttribute('aria-hidden', 'true');
     }
   }
 
   function ensureHoverPreviewEl(): HTMLElement {
     if (hoverPreviewEl) return hoverPreviewEl;
-    const el = document.createElement('div');
+    const el = doc.createElement('div');
     el.className = 'st-tb-hover-preview';
     el.setAttribute('role', 'tooltip');
     el.setAttribute('aria-hidden', 'true');
-    document.body.appendChild(el);
+    doc.body.appendChild(el);
     hoverPreviewEl = el;
     return el;
   }
@@ -1811,39 +2664,42 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     const desc = (item.description || '').trim();
 
     el.innerHTML = '';
-    const imgWrap = document.createElement('div');
+    const imgWrap = doc.createElement('div');
     imgWrap.className = 'st-tb-hover-preview-img-wrap';
-    const img = document.createElement('img');
+    const img = doc.createElement('img');
     img.className = isFallback ? 'st-tb-hover-preview-img is-fallback' : 'st-tb-hover-preview-img';
     img.src = imgSrc;
     img.alt = '';
-    if (!isFallback && usableThumb) {
-      img.addEventListener('error', () => {
-        failedThumbUrls.add(usableThumb);
-        if (img.src.endsWith(fallbackSrc)) return;
-        img.src = fallbackSrc;
-        img.classList.add('is-fallback');
-      });
+    img.dataset.tbFallback = fallbackSrc;
+    if (usableThumb && !isFallback) {
+      img.dataset.tbThumbUrl = usableThumb;
+    } else if (isFallback) {
+      img.dataset.tbTriedFallback = '1';
+      img.dataset.tbFallbackKind = 'cat';
     }
+    img.addEventListener('error', () => {
+      applyThumbFallback(img, fallbackSrc);
+    });
     imgWrap.appendChild(img);
     el.appendChild(imgWrap);
 
-    const titleEl = document.createElement('div');
+    const titleEl = doc.createElement('div');
     titleEl.className = 'st-tb-hover-preview-title';
     titleEl.textContent = item.name || 'Untitled';
     el.appendChild(titleEl);
 
-    const metaEl = document.createElement('div');
+    const metaEl = doc.createElement('div');
     metaEl.className = 'st-tb-hover-preview-meta';
     const creatorLabel = item.creatorName || 'Roblox';
-    const creatorSpan = document.createElement('span');
+    const creatorSpan = doc.createElement('span');
     creatorSpan.textContent = creatorLabel;
     metaEl.appendChild(creatorSpan);
     if (item.creatorVerified) {
-      const badge = document.createElement('img');
+      const badge = doc.createElement('img');
       badge.className = 'st-tb-verified-img';
       badge.src = '/studio-icons/nextgen/toolbox/verified-badge-sm-2x.png';
       badge.alt = 'Verified';
+      badge.title = 'Verified Creator';
       badge.width = 12;
       badge.height = 12;
       badge.addEventListener('error', () => {
@@ -1851,13 +2707,15 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       });
       metaEl.appendChild(badge);
     }
-    const detailSpan = document.createElement('span');
-    detailSpan.textContent = `| ${catLabel} | #${item.assetId}`;
+    const detailSpan = doc.createElement('span');
+    detailSpan.textContent = item.isEndorsed
+      ? `| Endorsed | ${catLabel} | #${item.assetId}`
+      : `| ${catLabel} | #${item.assetId}`;
     metaEl.appendChild(detailSpan);
     el.appendChild(metaEl);
 
     if (desc) {
-      const descEl = document.createElement('div');
+      const descEl = doc.createElement('div');
       descEl.className = 'st-tb-hover-preview-desc';
       descEl.textContent = desc;
       el.appendChild(descEl);
@@ -1865,18 +2723,42 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
 
     if (total > 0) {
       const pct = Math.round((up / total) * 100);
-      const votesEl = document.createElement('div');
+      const votesEl = doc.createElement('div');
       votesEl.className = 'st-tb-hover-preview-votes';
       votesEl.textContent = `${pct}% positive (${up.toLocaleString()} up, ${down.toLocaleString()} down)`;
       el.appendChild(votesEl);
     }
 
-    const hintEl = document.createElement('div');
+    const unavailable = isToolboxAssetUnavailable(item.assetId);
+    if (unavailable || activeTab === 'marketplace' || item.price !== undefined) {
+      const costEl = doc.createElement('div');
+      costEl.className = unavailable ? 'st-tb-tooltip-cost is-unavailable' : 'st-tb-tooltip-cost';
+      costEl.textContent = unavailable
+        ? 'Unavailable (requires Roblox auth)'
+        : typeof item.price === 'number' && item.price > 0
+          ? `R$ ${item.price.toLocaleString()}`
+          : 'Free';
+      el.appendChild(costEl);
+    }
+
+    if (item.updatedUtc) {
+      const dateMatch = item.updatedUtc.match(/^\d{4}-\d{2}-\d{2}/);
+      if (dateMatch) {
+        const updEl = doc.createElement('div');
+        updEl.className = 'st-tb-hover-preview-votes';
+        updEl.textContent = `Updated ${dateMatch[0]}`;
+        el.appendChild(updEl);
+      }
+    }
+
+    const hintEl = doc.createElement('div');
     hintEl.className = 'st-tb-hover-preview-hint';
     hintEl.textContent = 'Click or drag into viewport to insert';
     el.appendChild(hintEl);
 
     el.classList.add('is-open');
+    el.setAttribute('aria-hidden', 'false');
+    hoverPreviewAssetId = item.assetId;
 
     // Position next to the hovered card, clamped cleanly inside the viewport.
     const rect = anchorEl.getBoundingClientRect();
@@ -1886,19 +2768,38 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     if (left < margin) {
       left = rect.right + margin;
     }
-    if (left + pvRect.width > window.innerWidth - margin) {
-      left = Math.max(margin, window.innerWidth - pvRect.width - margin);
+    if (left + pvRect.width > win.innerWidth - margin) {
+      left = Math.max(margin, win.innerWidth - pvRect.width - margin);
     }
-    let top = rect.top;
-    if (top + pvRect.height > window.innerHeight - margin) {
-      top = Math.max(margin, window.innerHeight - pvRect.height - margin);
+    let top = Math.max(margin, rect.top);
+    if (top + pvRect.height > win.innerHeight - margin) {
+      top = Math.max(margin, win.innerHeight - pvRect.height - margin);
     }
     el.style.left = `${Math.round(left)}px`;
     el.style.top = `${Math.round(top)}px`;
+
+    // Lazily enrich missing description/metadata via Creator Store / Toolbox details endpoint
+    if (item.assetId > 0 && !item.updatedUtc && !itemDetailsCache.has(item.assetId)) {
+      const targetId = item.assetId;
+      void fetchCreatorStoreAsset(targetId, {
+        creatorStoreEndpoint,
+        detailsEndpoint,
+        fallbackCategory: item.category || activeCategory,
+      }).then((details) => {
+        if (destroyed || !details) return;
+        if (!item.description && details.description) item.description = details.description;
+        if (details.updatedUtc) item.updatedUtc = details.updatedUtc;
+        if (details.createdUtc) item.createdUtc = details.createdUtc;
+        if (details.price !== undefined && item.price === undefined) item.price = details.price;
+        if (hoverPreviewAssetId === targetId && el.classList.contains('is-open') && anchorEl.isConnected) {
+          showHoverPreview(item, anchorEl);
+        }
+      });
+    }
   }
 
   function createDragGhost(item: ToolboxItem, sourceEl: HTMLElement): HTMLElement {
-    const ghost = document.createElement('div');
+    const ghost = doc.createElement('div');
     ghost.className = 'st-tb-drag-ghost is-native-ghost';
     const existingImg = sourceEl.querySelector<HTMLImageElement>('.st-tb-thumb-wrap img');
     const rawThumb = rewriteToolboxThumbUrl(item.thumbnailUrl);
@@ -1910,19 +2811,27 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
         : '') ||
       usableThumb ||
       fallbackSrc;
-    const thumb = document.createElement('img');
-    thumb.className =
-      existingImg?.classList.contains('is-fallback') || imgSrc === fallbackSrc
-        ? 'st-tb-drag-ghost-img is-fallback'
-        : 'st-tb-drag-ghost-img';
+    const thumbIsFallback = Boolean(existingImg?.classList.contains('is-fallback')) || imgSrc === fallbackSrc;
+    const thumb = doc.createElement('img');
+    thumb.className = thumbIsFallback ? 'st-tb-drag-ghost-img is-fallback' : 'st-tb-drag-ghost-img';
     thumb.src = imgSrc;
     thumb.alt = '';
-    const meta = document.createElement('div');
+    thumb.dataset.tbFallback = fallbackSrc;
+    if (usableThumb && !thumbIsFallback) {
+      thumb.dataset.tbThumbUrl = usableThumb;
+    } else if (thumbIsFallback) {
+      thumb.dataset.tbTriedFallback = '1';
+      thumb.dataset.tbFallbackKind = 'cat';
+    }
+    thumb.addEventListener('error', () => {
+      applyThumbFallback(thumb, fallbackSrc);
+    });
+    const meta = doc.createElement('div');
     meta.className = 'st-tb-drag-ghost-meta';
-    const nameEl = document.createElement('div');
+    const nameEl = doc.createElement('div');
     nameEl.className = 'st-tb-drag-ghost-name';
     nameEl.textContent = item.name || 'Untitled';
-    const subEl = document.createElement('div');
+    const subEl = doc.createElement('div');
     subEl.className = 'st-tb-drag-ghost-sub';
     const catLabel = CATEGORY_LABELS[item.category || activeCategory] || 'Asset';
     subEl.textContent = `${item.creatorName || 'Roblox'} | ${catLabel}`;
@@ -1935,8 +2844,50 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
 
   // Audio preview state
   let playingAssetId: number | null = null;
+  let playingAssetName = '';
   let audioEl: HTMLAudioElement | null = null;
   let audioObjectUrl: string | null = null;
+  let audioVolume = readStoredAudioVolume();
+  let audioScrubbing = false;
+
+  function formatPlaybackClock(secs: number): string {
+    if (!Number.isFinite(secs) || secs < 0) return '0:00';
+    const whole = Math.floor(secs);
+    const m = Math.floor(whole / 60);
+    const s = whole % 60;
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  }
+
+  function syncAudioBarUi(): void {
+    if (!audioBarEl) return;
+    if (playingAssetId === null) {
+      audioBarEl.hidden = true;
+      audioBarTitleEl.textContent = '';
+      audioBarTimeEl.textContent = '0:00 / 0:00';
+      audioScrubEl.value = '0';
+      return;
+    }
+    audioBarEl.hidden = false;
+    audioBarTitleEl.textContent = playingAssetName || `Audio #${playingAssetId}`;
+    const cur = audioEl && Number.isFinite(audioEl.currentTime) ? audioEl.currentTime : 0;
+    const dur = audioEl && Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : 0;
+    audioBarTimeEl.textContent = `${formatPlaybackClock(cur)} / ${formatPlaybackClock(dur)}`;
+    if (!audioScrubbing) {
+      audioScrubEl.value = dur > 0 ? String(Math.round((cur / dur) * 1000)) : '0';
+    }
+    const volPct = Math.round(audioVolume * 100);
+    audioVolEl.value = String(volPct);
+    audioVolEl.title = `Preview volume: ${volPct}%`;
+    const isPaused = Boolean(audioEl && audioEl.paused);
+    audioBarToggleEl.title = isPaused ? 'Resume preview' : 'Pause preview';
+    audioBarToggleEl.setAttribute('aria-label', isPaused ? 'Resume preview' : 'Pause preview');
+    const toggleIcon = audioBarToggleEl.querySelector<HTMLElement>('.st-tb-icon');
+    if (toggleIcon) {
+      const uri = isPaused ? STUDIO_ICONS.play : STUDIO_ICONS.pause;
+      toggleIcon.style.webkitMaskImage = `url('${uri}')`;
+      toggleIcon.style.maskImage = `url('${uri}')`;
+    }
+  }
 
   function stopAudioPreview(): void {
     if (audioEl) {
@@ -1956,19 +2907,58 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       }
       audioObjectUrl = null;
     }
+    audioScrubbing = false;
     if (playingAssetId !== null) {
       playingAssetId = null;
+      playingAssetName = '';
       updateAudioButtons();
     }
+    syncAudioBarUi();
+  }
+
+  function detectAudioMimeType(bytes: Uint8Array): string {
+    if (bytes.length >= 4) {
+      if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
+        return 'audio/ogg';
+      }
+      if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) {
+        return 'audio/wav';
+      }
+      if (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) {
+        return 'audio/flac';
+      }
+      if (
+        (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
+        (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)
+      ) {
+        return 'audio/mpeg';
+      }
+    }
+    return '';
   }
 
   function updateAudioButtons(): void {
     root.querySelectorAll<HTMLButtonElement>('[data-tb-audio-play]').forEach((btn) => {
       const id = Number(btn.dataset.tbAudioPlay || 0);
-      const isPlaying = id > 0 && id === playingAssetId;
+      const unavailable = id > 0 && isToolboxAssetUnavailable(id);
+      const isPlaying =
+        !unavailable && id > 0 && id === playingAssetId && !(audioEl && audioEl.paused);
+      btn.disabled = unavailable;
+      if (unavailable) {
+        btn.setAttribute('aria-disabled', 'true');
+      } else {
+        btn.removeAttribute('aria-disabled');
+      }
       btn.classList.toggle('is-playing', isPlaying);
-      btn.title = isPlaying ? 'Stop preview' : 'Preview audio';
-      btn.setAttribute('aria-label', isPlaying ? 'Stop preview' : 'Preview audio');
+      const label = unavailable
+        ? 'Audio preview unavailable'
+        : isPlaying
+          ? 'Stop preview'
+          : id === playingAssetId
+            ? 'Resume preview'
+            : 'Preview audio';
+      btn.title = label;
+      btn.setAttribute('aria-label', label);
       const icon = btn.querySelector<HTMLElement>('.st-tb-icon');
       if (icon) {
         const uri = isPlaying ? STUDIO_ICONS.pause : STUDIO_ICONS.play;
@@ -1978,26 +2968,60 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     });
   }
 
-  function toggleAudioPreview(assetId: number): void {
+  function toggleAudioPreview(assetId: number, assetName?: string): void {
     if (playingAssetId === assetId) {
+      if (audioEl && audioEl.paused) {
+        void audioEl.play().catch(() => {
+          stopAudioPreview();
+        });
+        updateAudioButtons();
+        syncAudioBarUi();
+        return;
+      }
       stopAudioPreview();
       return;
     }
     stopAudioPreview();
-    if (isToolboxAssetUnavailable(assetId)) return;
+    if (isToolboxAssetUnavailable(assetId)) {
+      updateAudioButtons();
+      return;
+    }
     playingAssetId = assetId;
+    playingAssetName = (assetName || '').trim();
     updateAudioButtons();
-    void fetchToolboxAsset(assetId, { category: 'audio' }).then((res) => {
+    syncAudioBarUi();
+    void fetchToolboxAsset(assetId, { name: assetName, category: 'audio' }).then((res) => {
       if (destroyed || playingAssetId !== assetId) return;
       if (!res.ok || !res.bytes) {
         stopAudioPreview();
+        updateAudioButtons();
         return;
       }
-      const blob = new Blob([res.bytes.slice()]);
+      const mime = detectAudioMimeType(res.bytes);
+      const blob = mime ? new Blob([res.bytes], { type: mime }) : new Blob([res.bytes]);
       const objUrl = URL.createObjectURL(blob);
       audioObjectUrl = objUrl;
       const el = new Audio(objUrl);
+      el.volume = audioVolume;
       audioEl = el;
+      el.addEventListener('loadedmetadata', () => {
+        if (playingAssetId === assetId) syncAudioBarUi();
+      });
+      el.addEventListener('timeupdate', () => {
+        if (playingAssetId === assetId) syncAudioBarUi();
+      });
+      el.addEventListener('play', () => {
+        if (playingAssetId === assetId) {
+          updateAudioButtons();
+          syncAudioBarUi();
+        }
+      });
+      el.addEventListener('pause', () => {
+        if (playingAssetId === assetId) {
+          updateAudioButtons();
+          syncAudioBarUi();
+        }
+      });
       el.addEventListener('ended', () => {
         if (playingAssetId === assetId) stopAudioPreview();
       });
@@ -2011,13 +3035,13 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
   }
 
   // Build root DOM inside opts.container
-  const root = document.createElement('div');
+  const root = doc.createElement('div');
   root.className = 'st-tb-root';
   root.innerHTML = `
     <div class="st-tb-tabbar" role="tablist" aria-label="Toolbox Tabs">
       ${TAB_DEFS.map(
         (t) =>
-          `<button type="button" class="st-tb-tabbtn${t.id === activeTab ? ' is-active' : ''}" role="tab" aria-selected="${t.id === activeTab ? 'true' : 'false'}" data-tb-tab="${t.id}" title="${escapeHtml(t.label)}" aria-label="${escapeHtml(t.label)}"><span class="st-tb-icon" style="${maskStyle(STUDIO_ICONS[t.iconKey])}"></span><span class="st-tb-tablabel">${escapeHtml(t.label)}</span></button>`,
+          `<button type="button" class="st-tb-tabbtn${t.id === activeTab ? ' is-active' : ''}" role="tab" tabindex="${t.id === activeTab ? '0' : '-1'}" aria-selected="${t.id === activeTab ? 'true' : 'false'}" data-tb-tab="${t.id}" title="${escapeHtml(t.label)}" aria-label="${escapeHtml(t.label)}"><span class="st-tb-icon" style="${maskStyle(STUDIO_ICONS[t.iconKey])}"></span><span class="st-tb-tablabel">${escapeHtml(t.label)}</span></button>`,
       ).join('')}
     </div>
     <div class="st-tb-header">
@@ -2037,11 +3061,19 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       </div>
     </div>
     <div class="st-tb-subheader">
-      <div class="st-tb-subheader-left">
+      <div class="st-tb-subheader-left" aria-live="polite">
         <span data-tb-status>Marketplace</span>
         <span class="st-tb-count" data-tb-count></span>
+        <button type="button" class="st-tb-creator-chip" data-tb-creator-chip title="Clear creator filter" hidden></button>
       </div>
       <div class="st-tb-subheader-right">
+        <button type="button" class="st-tb-verified-toggle" data-tb-verified-toggle aria-pressed="false" title="Show only Verified Creators">
+          <span class="st-tb-icon" style="${maskStyle(STUDIO_ICONS.verified)}"></span>
+          <span>Verified</span>
+        </button>
+        <button type="button" class="st-tb-endorsed-toggle" data-tb-endorsed-toggle aria-pressed="false" title="Show only Endorsed items">
+          <span>Endorsed</span>
+        </button>
         <span class="st-tb-sort-label" data-tb-sort-label>Sort:</span>
         <select class="st-tb-sort" aria-label="Sort Toolbox items">
           ${SORT_ORDER.map(
@@ -2051,6 +3083,22 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       </div>
     </div>
     <div class="st-tb-scroll" data-tb-scroll></div>
+    <div class="st-tb-audio-bar" data-tb-audio-bar hidden>
+      <div class="st-tb-audio-bar-top">
+        <span class="st-tb-audio-bar-title" data-tb-audio-bar-title></span>
+        <span class="st-tb-audio-bar-time" data-tb-audio-bar-time>0:00 / 0:00</span>
+      </div>
+      <div class="st-tb-audio-bar-controls">
+        <button type="button" class="st-tb-audio-bar-toggle" data-tb-audio-bar-toggle title="Pause preview" aria-label="Pause preview">
+          <span class="st-tb-icon" style="${maskStyle(STUDIO_ICONS.pause)}"></span>
+        </button>
+        <input type="range" class="st-tb-audio-scrub" data-tb-audio-scrub min="0" max="1000" value="0" aria-label="Seek audio preview" />
+        <input type="range" class="st-tb-audio-vol" data-tb-audio-vol min="0" max="100" value="80" title="Preview volume" aria-label="Audio preview volume" />
+        <button type="button" class="st-tb-audio-stop" data-tb-audio-stop title="Stop preview" aria-label="Stop audio preview">
+          <span class="st-tb-icon" style="${maskStyle(STUDIO_ICONS.clear)}"></span>
+        </button>
+      </div>
+    </div>
   `;
 
   opts.container.innerHTML = '';
@@ -2062,9 +3110,19 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
   const clearBtnEl = root.querySelector<HTMLButtonElement>('.st-tb-clear-btn')!;
   const statusEl = root.querySelector<HTMLElement>('[data-tb-status]')!;
   const countEl = root.querySelector<HTMLElement>('[data-tb-count]')!;
+  const creatorChipEl = root.querySelector<HTMLButtonElement>('[data-tb-creator-chip]')!;
+  const verifiedToggleEl = root.querySelector<HTMLButtonElement>('[data-tb-verified-toggle]')!;
+  const endorsedToggleEl = root.querySelector<HTMLButtonElement>('[data-tb-endorsed-toggle]')!;
   const sortLabelEl = root.querySelector<HTMLElement>('[data-tb-sort-label]')!;
   const sortSelectEl = root.querySelector<HTMLSelectElement>('.st-tb-sort')!;
   const scrollEl = root.querySelector<HTMLElement>('[data-tb-scroll]')!;
+  const audioBarEl = root.querySelector<HTMLElement>('[data-tb-audio-bar]')!;
+  const audioBarTitleEl = root.querySelector<HTMLElement>('[data-tb-audio-bar-title]')!;
+  const audioBarTimeEl = root.querySelector<HTMLElement>('[data-tb-audio-bar-time]')!;
+  const audioBarToggleEl = root.querySelector<HTMLButtonElement>('[data-tb-audio-bar-toggle]')!;
+  const audioScrubEl = root.querySelector<HTMLInputElement>('[data-tb-audio-scrub]')!;
+  const audioVolEl = root.querySelector<HTMLInputElement>('[data-tb-audio-vol]')!;
+  const audioStopEl = root.querySelector<HTMLButtonElement>('[data-tb-audio-stop]')!;
 
   function emitChange(): void {
     opts.onChange?.({
@@ -2072,26 +3130,72 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       category: activeCategory,
       sort: activeSort,
       query: searchQuery,
+      verifiedOnly,
+      endorsedOnly,
+      creatorFilter,
       itemCount: items.length,
       source,
     });
   }
 
   function recordRecent(item: ToolboxItem): void {
-    const entry: ToolboxItem = { ...item, category: item.category || activeCategory };
+    const id = Number(item?.assetId || 0);
+    if (!Number.isFinite(id) || id <= 0) return;
+    const entry: ToolboxItem = { ...item, assetId: Math.trunc(id), category: item.category || activeCategory };
     recentItems = [entry, ...recentItems.filter((r) => r.assetId !== entry.assetId)].slice(0, 40);
     writeStoredItems(TOOLBOX_RECENT_KEY, recentItems);
     if (activeTab === 'recent') {
-      items = filterItems(recentItems, searchQuery);
+      items = filterItems(recentItems, searchQuery, { verifiedOnly, endorsedOnly, creatorFilter });
       source = 'recent';
       renderItems();
+      emitChange();
     }
+  }
+
+  function removeRecent(assetId: number): void {
+    recentItems = recentItems.filter((r) => r.assetId !== assetId);
+    writeStoredItems(TOOLBOX_RECENT_KEY, recentItems);
+    if (activeTab === 'recent') {
+      items = filterItems(recentItems, searchQuery, { verifiedOnly, endorsedOnly, creatorFilter });
+      source = 'recent';
+      renderItems();
+      emitChange();
+    }
+  }
+
+  function clearRecent(): void {
+    recentItems = [];
+    writeStoredItems(TOOLBOX_RECENT_KEY, recentItems);
+    if (activeTab === 'recent') {
+      items = [];
+      source = 'recent';
+      renderItems();
+      emitChange();
+    }
+  }
+
+  function syncAssetAvailabilityUi(assetId: number): void {
+    if (destroyed || !isToolboxAssetUnavailable(assetId)) return;
+    scrollEl
+      .querySelectorAll<HTMLElement>(`[data-tb-asset-id="${assetId}"]`)
+      .forEach((el) => {
+        if (el.classList.contains('st-tb-card')) {
+          el.classList.add('is-unavailable');
+        }
+      });
+    updateAudioButtons();
   }
 
   function triggerInsert(item: ToolboxItem): void {
     const entry: ToolboxItem = { ...item, category: item.category || activeCategory };
     recordRecent(entry);
-    void opts.onInsert(entry, 0, 0, 0);
+    void Promise.resolve(opts.onInsert(entry, 0, 0, 0))
+      .catch(() => {
+        // caller handles insert errors; avoid unhandled promise rejections
+      })
+      .finally(() => {
+        syncAssetAvailabilityUi(entry.assetId);
+      });
   }
 
   function updateHeaderUi(): void {
@@ -2099,12 +3203,31 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       const isAct = btn.dataset.tbTab === activeTab;
       btn.classList.toggle('is-active', isAct);
       btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+      btn.tabIndex = isAct ? 0 : -1;
     });
     catSelectEl.value = activeCategory;
+    catSelectEl.hidden = activeTab === 'recent';
     sortSelectEl.value = activeSort;
     sortSelectEl.hidden = activeTab === 'recent';
     sortLabelEl.hidden = activeTab === 'recent';
-    if (document.activeElement !== searchInputEl) {
+    verifiedToggleEl.hidden = false;
+    verifiedToggleEl.classList.toggle('is-active', verifiedOnly);
+    verifiedToggleEl.setAttribute('aria-pressed', verifiedOnly ? 'true' : 'false');
+    verifiedToggleEl.title = verifiedOnly
+      ? 'Showing Verified Creators only (click to show all)'
+      : 'Show only Verified Creators';
+    endorsedToggleEl.hidden = false;
+    endorsedToggleEl.classList.toggle('is-active', endorsedOnly);
+    endorsedToggleEl.setAttribute('aria-pressed', endorsedOnly ? 'true' : 'false');
+    endorsedToggleEl.title = endorsedOnly
+      ? 'Showing Endorsed items only (click to show all)'
+      : 'Show only Endorsed items';
+    creatorChipEl.hidden = creatorFilter.length === 0;
+    if (creatorFilter.length > 0) {
+      creatorChipEl.textContent = `By: ${creatorFilter} ×`;
+      creatorChipEl.title = `Clear creator filter (${creatorFilter})`;
+    }
+    if (doc.activeElement !== searchInputEl) {
       searchInputEl.value = searchQuery;
     }
     clearBtnEl.hidden = searchQuery.length === 0;
@@ -2129,6 +3252,10 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
 
   function renderItems(): void {
     if (destroyed) return;
+    if (cleanupActivePointerDrag) {
+      cleanupActivePointerDrag();
+      cleanupActivePointerDrag = null;
+    }
     hideHoverPreview();
     updateHeaderUi();
 
@@ -2140,21 +3267,45 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     } else {
       statusEl.textContent = `${tabLabel} / ${CATEGORY_LABELS[activeCategory]}`;
     }
-    countEl.textContent = items.length > 0 ? `${items.length}` : '';
+    if (items.length > 0) {
+      countEl.textContent =
+        liveTotalResults !== null && liveTotalResults > items.length
+          ? `${items.length} / ${liveTotalResults}`
+          : `${items.length}`;
+    } else {
+      countEl.textContent = '';
+    }
 
     if (loading && items.length === 0) {
-      scrollEl.innerHTML = `<div class="st-tb-empty">Loading ${escapeHtml(CATEGORY_LABELS[activeCategory])}...</div>`;
+      scrollEl.innerHTML = `<div class="st-tb-empty" role="status">Loading ${escapeHtml(CATEGORY_LABELS[activeCategory])}...</div>`;
       return;
     }
 
     if (items.length === 0) {
+      const hasFilters = Boolean(searchQuery.trim() || verifiedOnly || endorsedOnly || creatorFilter);
       const msg =
         activeTab === 'recent'
-          ? 'No recently inserted assets yet. Click or drag any item in Marketplace to insert it.'
+          ? hasFilters
+            ? 'No recent insertions matching active filters.'
+            : 'No recently inserted assets yet. Click or drag any item in Marketplace to insert it.'
           : searchQuery.trim()
             ? `No ${CATEGORY_LABELS[activeCategory].toLowerCase()} matching "${escapeHtml(searchQuery.trim())}".`
-            : `Loading ${escapeHtml(CATEGORY_LABELS[activeCategory].toLowerCase())}...`;
-      scrollEl.innerHTML = `<div class="st-tb-empty">${msg}</div>`;
+            : hasFilters
+              ? `No ${escapeHtml(CATEGORY_LABELS[activeCategory].toLowerCase())} matching active filters.`
+              : `No ${escapeHtml(CATEGORY_LABELS[activeCategory].toLowerCase())} available.`;
+      scrollEl.innerHTML = `<div class="st-tb-empty" role="status"><span>${msg}</span>${hasFilters ? '<button type="button" class="st-tb-load-more" data-tb-reset-filters="1">Reset Filters</button>' : ''}</div>`;
+      const resetBtn = scrollEl.querySelector<HTMLButtonElement>('[data-tb-reset-filters]');
+      if (resetBtn) {
+        resetBtn.addEventListener('click', () => {
+          searchQuery = '';
+          searchInputEl.value = '';
+          clearBtnEl.hidden = true;
+          verifiedOnly = false;
+          endorsedOnly = false;
+          creatorFilter = '';
+          void loadTabItems();
+        });
+      }
       return;
     }
 
@@ -2167,22 +3318,30 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
           const down = Math.max(0, Number(it.voteDown || 0));
           const total = up + down;
           const pctLabel = total > 0 ? ` - ${Math.round((up / total) * 100)}%` : '';
-          const isPlaying = playingAssetId === it.assetId;
+          const durLabel = formatAudioDurationLabel(it.description, it.durationSeconds);
+          const durSuffix = durLabel ? ` - ${durLabel}` : '';
+          const unavailable = isToolboxAssetUnavailable(it.assetId);
+          const isPlaying = !unavailable && playingAssetId === it.assetId;
           const playUri = isPlaying ? STUDIO_ICONS.pause : STUDIO_ICONS.play;
+          const playLabel = unavailable
+            ? 'Audio preview unavailable'
+            : isPlaying
+              ? 'Stop preview'
+              : 'Preview audio';
           return `
-            <div class="st-tb-audio-row" draggable="true" data-tb-idx="${idx}" title="${escapeHtml(it.name)} by ${escapeHtml(creator)}">
-              <button type="button" class="st-tb-audio-play${isPlaying ? ' is-playing' : ''}" data-tb-audio-play="${it.assetId}" title="${isPlaying ? 'Stop preview' : 'Preview audio'}" aria-label="${isPlaying ? 'Stop preview' : 'Preview audio'}">
+            <div class="st-tb-audio-row" role="button" tabindex="0" draggable="true" data-tb-idx="${idx}" data-tb-asset-id="${it.assetId}" title="${escapeHtml(it.name)} by ${escapeHtml(creator)}">
+              <button type="button" class="st-tb-audio-play${isPlaying ? ' is-playing' : ''}" data-tb-audio-play="${it.assetId}"${unavailable ? ' disabled aria-disabled="true"' : ''} title="${playLabel}" aria-label="${playLabel}">
                 <span class="st-tb-icon" style="${maskStyle(playUri)}"></span>
               </button>
               <div class="st-tb-audio-info">
                 <div class="st-tb-audio-name">${escapeHtml(it.name)}</div>
                 <div class="st-tb-creator-row">
-                  <span class="st-tb-creator-name">${escapeHtml(creator)}${pctLabel}</span>
-                  ${it.creatorVerified ? `<img class="st-tb-verified-img" src="/studio-icons/nextgen/toolbox/verified-badge-sm-2x.png" alt="Verified" width="12" height="12" data-tb-hide-on-error="1" />` : ''}
+                  <span class="st-tb-creator-name">${escapeHtml(creator)}${pctLabel}${durSuffix}</span>
+                  ${it.creatorVerified ? `<img class="st-tb-verified-img" src="/studio-icons/nextgen/toolbox/verified-badge-sm-2x.png" alt="Verified" title="Verified Creator" width="12" height="12" data-tb-hide-on-error="1" />` : ''}
                   ${it.isEndorsed ? `<span class="st-tb-endorsed-inline" data-tb-endorsed="1" title="Endorsed" aria-label="Endorsed"><img src="/studio-icons/nextgen/toolbox/ico_favorite@2x.png" alt="" width="10" height="10" data-tb-hide-on-error="1" /></span>` : ''}
                 </div>
               </div>
-              <button type="button" class="st-tb-audio-insert" data-tb-audio-insert="${idx}">Insert</button>
+              <button type="button" class="st-tb-audio-insert" data-tb-audio-insert="${idx}" aria-label="Insert ${escapeHtml(it.name)}">Insert</button>
             </div>
           `;
         })
@@ -2201,13 +3360,14 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
           const endorsedHtml = it.isEndorsed
             ? `<span class="st-tb-endorsed" data-tb-endorsed="1" title="Endorsed" aria-label="Endorsed"><img src="/studio-icons/nextgen/toolbox/ico_favorite@2x.png" alt="" width="13" height="13" data-tb-hide-on-error="1" /></span>`
             : '';
+          const unavailable = isToolboxAssetUnavailable(it.assetId);
           return `
-            <div class="st-tb-card" role="button" tabindex="0" draggable="${opts.onPointerDrag && !isAudioView ? 'false' : 'true'}" data-tb-idx="${idx}" title="${escapeHtml(it.name)} by ${escapeHtml(creator)} - Click or drag into viewport to insert">
+            <div class="st-tb-card${unavailable ? ' is-unavailable' : ''}" role="button" tabindex="0" draggable="${opts.onPointerDrag && !isAudioView ? 'false' : 'true'}" data-tb-idx="${idx}" data-tb-asset-id="${it.assetId}" title="${escapeHtml(it.name)} by ${escapeHtml(creator)}${unavailable ? ' (Unavailable)' : ' - Click or drag into viewport to insert'}">
               <div class="st-tb-thumb-wrap">${thumbHtml}${endorsedHtml}</div>
               <div class="st-tb-title">${escapeHtml(it.name)}</div>
               <div class="st-tb-creator-row">
                 <span class="st-tb-creator-name">${escapeHtml(creator)}</span>
-                ${it.creatorVerified ? `<img class="st-tb-verified-img" src="/studio-icons/nextgen/toolbox/verified-badge-sm-2x.png" alt="Verified" width="12" height="12" data-tb-hide-on-error="1" />` : ''}
+                ${it.creatorVerified ? `<img class="st-tb-verified-img" src="/studio-icons/nextgen/toolbox/verified-badge-sm-2x.png" alt="Verified" title="Verified Creator" width="12" height="12" data-tb-hide-on-error="1" />` : ''}
               </div>
               ${renderVoteBarHtml(it)}
             </div>
@@ -2231,14 +3391,24 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     }
 
     if (activeTab === 'marketplace' && nextPageCursor) {
-      const pag = document.createElement('div');
+      const pag = doc.createElement('div');
       pag.className = 'st-tb-pagination';
-      const moreBtn = document.createElement('button');
+      const moreBtn = doc.createElement('button');
       moreBtn.type = 'button';
       moreBtn.className = 'st-tb-load-more';
       moreBtn.dataset.tbLoadMore = '1';
       moreBtn.disabled = loadingMore;
-      moreBtn.textContent = loadingMore ? 'Loading...' : 'Load More';
+      const remaining =
+        liveTotalResults !== null && liveTotalResults > items.length
+          ? liveTotalResults - items.length
+          : 0;
+      moreBtn.textContent = loadingMore
+        ? 'Loading...'
+        : loadMoreFailed
+          ? 'Retry Load More'
+          : remaining > 0
+            ? `Load More (${remaining} remaining)`
+            : 'Load More';
       moreBtn.addEventListener('click', () => {
         void loadMoreItems();
       });
@@ -2260,43 +3430,53 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
         el.addEventListener('pointerdown', (ev) => {
           const pe = ev as PointerEvent;
           if (pe.button !== 0) return;
-          const target = pe.target as HTMLElement | null;
+          const target = asElement(pe.target);
           if (target?.closest('[data-tb-audio-play]')) return;
           pe.preventDefault();
           const startX = pe.clientX;
           const startY = pe.clientY;
           let started = false;
           const clearSuppressLater = () => {
-            window.setTimeout(() => {
+            win.setTimeout(() => {
               suppressClickAfterDrag = false;
             }, 80);
+          };
+          const removeWindowDragListeners = () => {
+            win.removeEventListener('pointermove', onMove, true);
+            win.removeEventListener('pointerup', onUp, true);
+            win.removeEventListener('pointercancel', onUp, true);
+            win.removeEventListener('blur', onUp);
+            if (cleanupActivePointerDrag === removeWindowDragListeners) {
+              cleanupActivePointerDrag = null;
+            }
           };
           const onMove = (me: PointerEvent) => {
             if (!started && Math.hypot(me.clientX - startX, me.clientY - startY) >= 5) {
               started = true;
               suppressClickAfterDrag = true;
               hideHoverPreview();
-              window.removeEventListener('pointermove', onMove, true);
-              window.removeEventListener('pointerup', onUp, true);
-              window.removeEventListener('pointercancel', onUp, true);
+              removeWindowDragListeners();
               // Always clear suppressClickAfterDrag after the drag finishes so later clicks work.
-              window.addEventListener('pointerup', clearSuppressLater, { capture: true, once: true });
-              window.addEventListener('pointercancel', clearSuppressLater, { capture: true, once: true });
-              window.setTimeout(clearSuppressLater, 500);
+              win.addEventListener('pointerup', clearSuppressLater, { capture: true, once: true });
+              win.addEventListener('pointercancel', clearSuppressLater, { capture: true, once: true });
+              win.setTimeout(clearSuppressLater, 500);
               opts.onPointerDrag?.({ ...item, category: item.category || activeCategory }, me, el);
             }
           };
           const onUp = () => {
-            window.removeEventListener('pointermove', onMove, true);
-            window.removeEventListener('pointerup', onUp, true);
-            window.removeEventListener('pointercancel', onUp, true);
+            removeWindowDragListeners();
             if (started) {
               clearSuppressLater();
             }
           };
-          window.addEventListener('pointermove', onMove, true);
-          window.addEventListener('pointerup', onUp, true);
-          window.addEventListener('pointercancel', onUp, true);
+          if (cleanupActivePointerDrag) {
+            cleanupActivePointerDrag();
+          }
+          cleanupActivePointerDrag = removeWindowDragListeners;
+          win.addEventListener('pointermove', onMove, true);
+          win.addEventListener('pointerup', onUp, true);
+          win.addEventListener('pointercancel', onUp, true);
+          win.addEventListener('blur', onUp);
         });
       }
 
@@ -2310,6 +3490,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
         if (!de.dataTransfer) return;
         const payload: ToolboxItem = { ...item, category: item.category || activeCategory };
         de.dataTransfer.setData('application/x-roblox-toolbox', JSON.stringify(payload));
+        de.dataTransfer.setData('text/plain', `rbxassetid://${payload.assetId}`);
         de.dataTransfer.effectAllowed = 'copy';
         if (typeof de.dataTransfer.setDragImage === 'function') {
           if (activeGhostEl) {
@@ -2318,7 +3499,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
           }
           const ghost = createDragGhost(payload, el);
           activeGhostEl = ghost;
-          document.body.appendChild(ghost);
+          doc.body.appendChild(ghost);
           try {
             const gx = Math.round((ghost.offsetWidth || 44) / 2);
             const gy = Math.round((ghost.offsetHeight || 44) / 2);
@@ -2326,7 +3507,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
           } catch {
             // ignore synthetic DragEvent environments that reject setDragImage
           }
-          window.setTimeout(() => {
+          win.setTimeout(() => {
             ghost.remove();
             if (activeGhostEl === ghost) activeGhostEl = null;
           }, 0);
@@ -2336,8 +3517,8 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
 
       if (!isAudioView) {
         el.addEventListener('pointerenter', () => {
-          if (hoverTimer !== null) window.clearTimeout(hoverTimer);
-          hoverTimer = window.setTimeout(() => {
+          if (hoverTimer !== null) win.clearTimeout(hoverTimer);
+          hoverTimer = win.setTimeout(() => {
             hoverTimer = null;
             showHoverPreview(item, el);
           }, 400);
@@ -2353,13 +3534,17 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
           ev.stopPropagation();
           return;
         }
-        const target = ev.target as HTMLElement | null;
+        const target = asElement(ev.target);
         if (target?.closest('[data-tb-audio-play]')) return;
         triggerInsert(item);
       });
 
       el.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter' || ev.key === ' ') {
+          const target = asElement(ev.target);
+          if (target && target !== el && target.closest('button, a, input, select')) {
+            return;
+          }
           ev.preventDefault();
           triggerInsert(item);
         }
@@ -2370,7 +3555,8 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         const id = Number(btn.dataset.tbAudioPlay || 0);
-        if (id > 0) toggleAudioPreview(id);
+        const item = items.find((it) => it.assetId === id);
+        if (id > 0) toggleAudioPreview(id, item?.name);
       });
     });
   }
@@ -2381,7 +3567,43 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     sort: ToolboxSort,
     signal: AbortSignal,
     cursor?: string | null,
-  ): Promise<{ items: ToolboxItem[]; nextPageCursor: string | null } | null> {
+    filter?: { verifiedOnly?: boolean; endorsedOnly?: boolean; creatorFilter?: string },
+  ): Promise<{ items: ToolboxItem[]; nextPageCursor: string | null; totalResults: number | null } | null> {
+    const parseSearchPayload = (
+      json: any,
+    ): { items: ToolboxItem[]; nextPageCursor: string | null; totalResults: number | null } | null => {
+      const rows = Array.isArray(json)
+        ? json
+        : Array.isArray(json?.data)
+          ? json.data
+          : Array.isArray(json?.creatorStoreAssets)
+            ? json.creatorStoreAssets
+            : null;
+      if (!rows) return null;
+      if (rows.length === 0) {
+        return { items: [], nextPageCursor: null, totalResults: 0 };
+      }
+      const normalized = rows
+        .filter((r: any) => {
+          const rawTypeId = Number(r?.assetTypeId ?? r?.asset?.assetTypeId ?? r?.asset?.typeId ?? 0);
+          if (!rawTypeId) return cat === 'models';
+          if (cat === 'accessories') return isAccessoryAssetTypeId(rawTypeId);
+          return rawTypeId === CATEGORY_ASSET_TYPE_ID[cat];
+        })
+        .map((r: any) => normalizeToolboxRow(r, cat))
+        .filter((r: ToolboxItem) => r.assetId > 0);
+      const rawCursor =
+        typeof json?.nextPageCursor === 'string' && json.nextPageCursor.trim().length > 0
+          ? json.nextPageCursor.trim()
+          : typeof json?.nextPageToken === 'string' && json.nextPageToken.trim().length > 0
+            ? json.nextPageToken.trim()
+            : null;
+      const rawTotal = Number(json?.totalResults);
+      const totalResults =
+        Number.isFinite(rawTotal) && rawTotal >= normalized.length ? Math.trunc(rawTotal) : null;
+      return { items: normalized, nextPageCursor: rawCursor, totalResults };
+    };
+
     try {
       const qs = new URLSearchParams({
         assetTypeId: String(CATEGORY_ASSET_TYPE_ID[cat]),
@@ -2391,31 +3613,38 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       if (cat === 'accessories') {
         qs.set('assetTypeIds', ACCESSORY_ASSET_TYPE_IDS.join(','));
       }
+      if (filter?.verifiedOnly) {
+        qs.set('includeOnlyVerifiedCreators', 'true');
+      }
+      if (filter?.endorsedOnly) {
+        qs.set('includeOnlyEndorsed', 'true');
+      }
+      if (filter?.creatorFilter) {
+        qs.set('creatorName', filter.creatorFilter);
+      }
       if (cursor) {
         qs.set('cursor', cursor);
+        qs.set('pageToken', cursor);
       }
       const resp = await fetch(`${searchEndpoint}?${qs.toString()}`, {
         credentials: 'same-origin',
         signal,
       });
-      if (!resp.ok) return null;
-      const json = await resp.json();
-      const rows = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : null;
-      if (!rows || rows.length === 0) return null;
-      const normalized = rows
-        .filter((r: any) => {
-          const rawTypeId = Number(r?.assetTypeId ?? r?.asset?.typeId ?? 0);
-          if (!rawTypeId) return cat === 'models';
-          if (cat === 'accessories') return isAccessoryAssetTypeId(rawTypeId);
-          return rawTypeId === CATEGORY_ASSET_TYPE_ID[cat];
-        })
-        .map((r: any) => normalizeToolboxRow(r, cat))
-        .filter((r: ToolboxItem) => r.assetId > 0);
-      const nextCursor =
-        typeof json?.nextPageCursor === 'string' && json.nextPageCursor.trim().length > 0
-          ? json.nextPageCursor.trim()
-          : null;
-      return normalized.length > 0 ? { items: normalized, nextPageCursor: nextCursor } : null;
+      if (resp.ok) {
+        const parsed = parseSearchPayload(await resp.json());
+        if (parsed) return parsed;
+      }
+      // Fallback to `/toolbox-service/v1/marketplace/:assetTypeId` when search endpoint returns non-OK
+      if (!signal.aborted && !kw) {
+        const mktResp = await fetch(`${marketplaceEndpoint}/${CATEGORY_ASSET_TYPE_ID[cat]}?${qs.toString()}`, {
+          credentials: 'same-origin',
+          signal,
+        });
+        if (mktResp.ok) {
+          return parseSearchPayload(await mktResp.json());
+        }
+      }
+      return null;
     } catch {
       return null;
     }
@@ -2429,16 +3658,39 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     const sort = activeSort;
     const kw = searchQuery.trim();
     loadingMore = true;
-    renderItems();
+    loadMoreFailed = false;
+    const existingMoreBtn = scrollEl.querySelector<HTMLButtonElement>('[data-tb-load-more]');
+    if (existingMoreBtn) {
+      existingMoreBtn.disabled = true;
+      existingMoreBtn.textContent = 'Loading...';
+    } else {
+      renderItems();
+    }
+    if (loadMoreAbort) {
+      loadMoreAbort.abort();
+      loadMoreAbort = null;
+    }
     const ac = new AbortController();
-    const timeoutId = window.setTimeout(() => ac.abort(), 5000);
+    loadMoreAbort = ac;
+    const timeoutId = win.setTimeout(() => ac.abort(), 5000);
     try {
-      const page = await fetchLiveSearch(cat, kw, sort, ac.signal, cursor);
+      const page = await fetchLiveSearch(cat, kw, sort, ac.signal, cursor, {
+        verifiedOnly,
+        endorsedOnly,
+        creatorFilter,
+      });
       if (destroyed || seq !== loadSeq) return;
-      if (page && page.items.length > 0) {
+      if (page === null) {
+        loadMoreFailed = true;
+      } else if (page.items.length > 0) {
+        const filteredRows = filterItems(page.items, '', {
+          verifiedOnly,
+          endorsedOnly,
+          creatorFilter,
+        });
         const seen = new Set(items.map((it) => it.assetId));
         const nextItems = [...items];
-        for (const row of page.items) {
+        for (const row of filteredRows) {
           if (!seen.has(row.assetId)) {
             seen.add(row.assetId);
             nextItems.push(row);
@@ -2446,15 +3698,21 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
         }
         items = nextItems;
         nextPageCursor = page.nextPageCursor;
+        if (page.totalResults !== null) {
+          liveTotalResults = Math.max(page.totalResults, nextItems.length);
+        }
         source = 'live';
       } else {
         nextPageCursor = null;
       }
     } finally {
-      window.clearTimeout(timeoutId);
+      win.clearTimeout(timeoutId);
+      if (loadMoreAbort === ac) loadMoreAbort = null;
       if (seq === loadSeq) {
         loadingMore = false;
+        const prevScrollTop = scrollEl.scrollTop;
         renderItems();
+        scrollEl.scrollTop = prevScrollTop;
         emitChange();
       }
     }
@@ -2464,14 +3722,25 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     if (destroyed) return;
     stopAudioPreview();
 
+    if (debounceTimer !== null) {
+      win.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
     if (liveAbort) {
       liveAbort.abort();
       liveAbort = null;
     }
+    if (loadMoreAbort) {
+      loadMoreAbort.abort();
+      loadMoreAbort = null;
+    }
 
     const seq = ++loadSeq;
     nextPageCursor = null;
+    liveTotalResults = null;
     loadingMore = false;
+    loadMoreFailed = false;
+    scrollEl.scrollTop = 0;
     const tab = activeTab;
     const cat = activeCategory;
     const sort = activeSort;
@@ -2480,10 +3749,57 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     if (tab === 'recent') {
       loading = false;
       recentItems = readStoredItems(TOOLBOX_RECENT_KEY);
-      items = filterItems(recentItems, kw);
+      items = filterItems(recentItems, kw, { verifiedOnly, endorsedOnly, creatorFilter });
       source = 'recent';
       renderItems();
       emitChange();
+
+      // Best-effort hydrate additional server-side recent insertions
+      const ac = new AbortController();
+      liveAbort = ac;
+      const timeoutId = win.setTimeout(() => ac.abort(), 3000);
+      try {
+        const rqs = new URLSearchParams({ keyword: kw });
+        if (creatorFilter) rqs.set('creatorName', creatorFilter);
+        if (verifiedOnly) rqs.set('includeOnlyVerifiedCreators', 'true');
+        if (endorsedOnly) rqs.set('includeOnlyEndorsed', 'true');
+        const resp = await fetch(
+          `${recentEndpoint}/${activeUserId}/${CATEGORY_ASSET_TYPE_ID[cat]}?${rqs.toString()}`,
+          { credentials: 'same-origin', signal: ac.signal },
+        );
+        if (destroyed || seq !== loadSeq) return;
+        if (resp.ok) {
+          const json = await resp.json();
+          const rows = Array.isArray(json)
+            ? json
+            : Array.isArray(json?.data)
+              ? json.data
+              : Array.isArray(json?.creatorStoreAssets)
+                ? json.creatorStoreAssets
+                : [];
+          const liveRecent = rows
+            .map((r: any) => normalizeToolboxRow(r, cat, true))
+            .filter((r: ToolboxItem) => r.assetId > 0);
+          if (liveRecent.length > 0) {
+            const seen = new Set(recentItems.map((r) => r.assetId));
+            const merged = [...recentItems];
+            for (const row of liveRecent) {
+              if (!seen.has(row.assetId)) {
+                seen.add(row.assetId);
+                merged.push(row);
+              }
+            }
+            items = filterItems(merged, kw, { verifiedOnly, endorsedOnly, creatorFilter });
+            renderItems();
+            emitChange();
+          }
+        }
+      } catch {
+        // keep local recent items on network error
+      } finally {
+        win.clearTimeout(timeoutId);
+        if (liveAbort === ac) liveAbort = null;
+      }
       return;
     }
 
@@ -2494,14 +3810,14 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     let localRows = await loadLocalCategoryDataset(cat);
     if (destroyed || seq !== loadSeq) return;
 
-    if (tab === 'inventory') {
+    if (tab === 'inventory' && localRows.length === 0) {
       const featured = await loadFeaturedFallback(cat);
       if (destroyed || seq !== loadSeq) return;
-      // Show verified/owned category items first, supplemented by featured catalog items if needed
-      const base = localRows.length > 0 ? localRows : featured;
-      localRows = base;
+      localRows = featured;
     } else if (tab === 'creations') {
-      const userCreations = readStoredItems(TOOLBOX_CREATIONS_KEY);
+      const userCreations = readStoredItems(TOOLBOX_CREATIONS_KEY).filter((c) =>
+        itemMatchesCategory(c, cat),
+      );
       const seen = new Set(userCreations.map((c) => c.assetId));
       const merged = [...userCreations];
       for (const r of localRows) {
@@ -2513,25 +3829,132 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       localRows = merged;
     }
 
-    const filteredLocal = sortItems(filterItems(localRows, kw), sort);
+    const filterOpts = { verifiedOnly, endorsedOnly, creatorFilter };
+    const filteredLocal = sortItems(filterItems(localRows, kw, filterOpts), sort, kw);
     items = filteredLocal;
     source = 'local';
     loading = false;
     renderItems();
     emitChange();
 
-    // 2. For Marketplace, optionally upgrade results from live endpoint using integer assetTypeId
-    if (tab === 'marketplace') {
+    // 2. For Marketplace, Inventory, or Creations, optionally upgrade results from live endpoints
+    if (tab === 'inventory') {
       const ac = new AbortController();
       liveAbort = ac;
-      const timeoutId = window.setTimeout(() => ac.abort(), 3500);
+      const timeoutId = win.setTimeout(() => ac.abort(), 3500);
       try {
-        const livePage = await fetchLiveSearch(cat, kw, sort, ac.signal);
+        const iqs = new URLSearchParams({ keyword: kw, sort });
+        if (cat === 'accessories') {
+          iqs.set('assetTypeIds', ACCESSORY_ASSET_TYPE_IDS.join(','));
+        }
+        if (verifiedOnly) iqs.set('includeOnlyVerifiedCreators', 'true');
+        if (endorsedOnly) iqs.set('includeOnlyEndorsed', 'true');
+        if (creatorFilter) iqs.set('creatorName', creatorFilter);
+        const resp = await fetch(
+          `${inventoryEndpoint}/${activeUserId}/${CATEGORY_ASSET_TYPE_ID[cat]}?${iqs.toString()}`,
+          { credentials: 'same-origin', signal: ac.signal },
+        );
+        if (destroyed || seq !== loadSeq) return;
+        if (resp.ok) {
+          const json = await resp.json();
+          const rows = Array.isArray(json)
+            ? json
+            : Array.isArray(json?.data)
+              ? json.data
+              : Array.isArray(json?.creatorStoreAssets)
+                ? json.creatorStoreAssets
+                : [];
+          const liveInv = rows
+            .map((r: any) => normalizeToolboxRow(r, cat))
+            .filter((r: ToolboxItem) => r.assetId > 0);
+          if (liveInv.length > 0) {
+            const seen = new Set(liveInv.map((r: ToolboxItem) => r.assetId));
+            const merged = [...liveInv];
+            for (const r of localRows) {
+              if (!seen.has(r.assetId)) {
+                seen.add(r.assetId);
+                merged.push(r);
+              }
+            }
+            items = sortItems(filterItems(merged, kw, filterOpts), sort, kw);
+            source = 'live';
+            renderItems();
+            emitChange();
+          }
+        }
+      } catch {
+        // keep local inventory on network error
+      } finally {
+        win.clearTimeout(timeoutId);
+        if (liveAbort === ac) liveAbort = null;
+      }
+    } else if (tab === 'creations') {
+      const ac = new AbortController();
+      liveAbort = ac;
+      const timeoutId = win.setTimeout(() => ac.abort(), 3500);
+      try {
+        const cqs = new URLSearchParams({ keyword: kw, sort });
+        if (cat === 'accessories') {
+          cqs.set('assetTypeIds', ACCESSORY_ASSET_TYPE_IDS.join(','));
+        }
+        if (verifiedOnly) {
+          cqs.set('includeOnlyVerifiedCreators', 'true');
+        }
+        if (endorsedOnly) {
+          cqs.set('includeOnlyEndorsed', 'true');
+        }
+        if (creatorFilter) {
+          cqs.set('creatorName', creatorFilter);
+        }
+        const resp = await fetch(`${creationsEndpoint}/${CATEGORY_ASSET_TYPE_ID[cat]}?${cqs.toString()}`, {
+          credentials: 'same-origin',
+          signal: ac.signal,
+        });
+        if (destroyed || seq !== loadSeq) return;
+        if (resp.ok) {
+          const json = await resp.json();
+          const rows = Array.isArray(json)
+            ? json
+            : Array.isArray(json?.data)
+              ? json.data
+              : Array.isArray(json?.creatorStoreAssets)
+                ? json.creatorStoreAssets
+                : [];
+          const liveCreations = rows
+            .map((r: any) => normalizeToolboxRow(r, cat))
+            .filter((r: ToolboxItem) => r.assetId > 0);
+          if (liveCreations.length > 0) {
+            const seen = new Set(liveCreations.map((r: ToolboxItem) => r.assetId));
+            const merged = [...liveCreations];
+            for (const r of localRows) {
+              if (!seen.has(r.assetId)) {
+                seen.add(r.assetId);
+                merged.push(r);
+              }
+            }
+            items = sortItems(filterItems(merged, kw, filterOpts), sort, kw);
+            source = 'live';
+            renderItems();
+            emitChange();
+          }
+        }
+      } catch {
+        // keep local creations on network error
+      } finally {
+        win.clearTimeout(timeoutId);
+        if (liveAbort === ac) liveAbort = null;
+      }
+    } else if (tab === 'marketplace') {
+      const ac = new AbortController();
+      liveAbort = ac;
+      const timeoutId = win.setTimeout(() => ac.abort(), 3500);
+      try {
+        const livePage = await fetchLiveSearch(cat, kw, sort, ac.signal, null, filterOpts);
         if (destroyed || seq !== loadSeq) return;
         if (livePage && livePage.items.length > 0) {
-          const liveRows = livePage.items;
+          const liveRows = filterItems(livePage.items, '', filterOpts);
           nextPageCursor = livePage.nextPageCursor;
-          if (cat === 'models' && !kw && sort === 'relevance') {
+          if (cat === 'models' && !kw && sort === 'relevance' && !verifiedOnly && !endorsedOnly && !creatorFilter) {
             const verifiedLocal = filteredLocal.filter((it) => VERIFIED_PUBLIC_MODEL_IDS.has(it.assetId));
             const seen = new Set(verifiedLocal.map((it) => it.assetId));
             const merged = [...verifiedLocal];
@@ -2542,15 +3965,17 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
               }
             }
             items = merged;
-          } else {
+          } else if (liveRows.length > 0 || verifiedOnly || endorsedOnly || creatorFilter) {
             items = liveRows;
           }
+          liveTotalResults =
+            livePage.totalResults !== null ? Math.max(livePage.totalResults, items.length) : null;
           source = 'live';
           renderItems();
           emitChange();
         }
       } finally {
-        window.clearTimeout(timeoutId);
+        win.clearTimeout(timeoutId);
         if (liveAbort === ac) liveAbort = null;
       }
     }
@@ -2558,7 +3983,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
 
   // Event listeners
   const onTabClick = (ev: MouseEvent): void => {
-    const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-tb-tab]');
+    const btn = asElement(ev.target)?.closest<HTMLButtonElement>('[data-tb-tab]');
     if (!btn) return;
     const next = btn.dataset.tbTab as ToolboxTab | undefined;
     if (!next || next === activeTab) return;
@@ -2589,14 +4014,138 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
       activeTab === 'marketplace' &&
       nextPageCursor &&
       !loadingMore &&
+      !loadMoreFailed &&
       scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 120
     ) {
       void loadMoreItems();
     }
   };
 
+  function applyItemVote(item: ToolboxItem, desiredVote: boolean): void {
+    const nextVote: boolean | null = item.userVote === desiredVote ? null : desiredVote;
+    const prevVote = item.userVote ?? null;
+    const prevUp = Math.max(0, Number(item.voteUp || 0));
+    const prevDown = Math.max(0, Number(item.voteDown || 0));
+    // Optimistically update counts so UI responds immediately
+    let nextUp = prevUp;
+    let nextDown = prevDown;
+    if (prevVote === true) nextUp = Math.max(0, nextUp - 1);
+    else if (prevVote === false) nextDown = Math.max(0, nextDown - 1);
+    if (nextVote === true) nextUp += 1;
+    else if (nextVote === false) nextDown += 1;
+    item.userVote = nextVote;
+    item.voteUp = nextUp;
+    item.voteDown = nextDown;
+    const prevScroll = scrollEl.scrollTop;
+    renderItems();
+    scrollEl.scrollTop = prevScroll;
+
+    void voteToolboxAsset(item.assetId, nextVote, { endpoint: votingEndpoint }).then((res) => {
+      if (destroyed) return;
+      if (res.ok) {
+        if (res.voteUp !== undefined) item.voteUp = res.voteUp;
+        if (res.voteDown !== undefined) item.voteDown = res.voteDown;
+        if (res.userVote !== undefined) item.userVote = res.userVote;
+      } else {
+        item.userVote = prevVote;
+        item.voteUp = prevUp;
+        item.voteDown = prevDown;
+      }
+      const curScroll = scrollEl.scrollTop;
+      renderItems();
+      scrollEl.scrollTop = curScroll;
+    });
+  }
+
+  function openItemContextMenu(item: ToolboxItem, cardEl: HTMLElement, clientX: number, clientY: number): void {
+    const isAudioItem = (item.category || activeCategory) === 'audio' || item.assetTypeId === 3;
+    const isActivelyPlaying = playingAssetId === item.assetId && !(audioEl && audioEl.paused);
+    const isPausedHere = playingAssetId === item.assetId && Boolean(audioEl && audioEl.paused);
+    const itemEntries: ToolboxCtxEntry[] = [
+      {
+        id: 'insert',
+        label: 'Insert',
+        icon: '/studio-icons/ribbon_insertobject_16.png',
+        action: () => triggerInsert(item),
+      },
+    ];
+    if (isAudioItem) {
+      const audioUnavailable = isToolboxAssetUnavailable(item.assetId);
+      itemEntries.push({
+        id: 'audio-preview',
+        label: isActivelyPlaying
+          ? 'Stop Audio Preview'
+          : isPausedHere
+            ? 'Resume Audio Preview'
+            : 'Preview Audio',
+        icon: '/studio-icons/shared_audio.png',
+        disabled: audioUnavailable,
+        action: () => toggleAudioPreview(item.assetId, item.name),
+      });
+    }
+    itemEntries.push(
+      {
+        id: 'details',
+        label: 'View Asset Details',
+        icon: '/studio-icons/shared_alert_info@2x.png',
+        action: () => showHoverPreview(item, cardEl),
+      },
+      { id: 'sep-1', label: '', icon: null, separator: true },
+      {
+        id: 'copy-id',
+        label: 'Copy Asset ID',
+        icon: '/studio-icons/ribbon_copy_16.png',
+        action: () => copyTextToClipboard(String(item.assetId)),
+      },
+      {
+        id: 'copy-uri',
+        label: 'Copy Asset URI',
+        icon: '/studio-icons/ribbon_copy_16.png',
+        action: () => copyTextToClipboard(`rbxassetid://${item.assetId}`),
+      },
+      { id: 'sep-vote', label: '', icon: null, separator: true },
+      {
+        id: 'vote-up',
+        label: item.userVote === true ? 'Remove Upvote' : 'Upvote Asset',
+        icon: null,
+        action: () => applyItemVote(item, true),
+      },
+      {
+        id: 'vote-down',
+        label: item.userVote === false ? 'Remove Downvote' : 'Downvote Asset',
+        icon: null,
+        action: () => applyItemVote(item, false),
+      },
+    );
+    if (item.creatorName) {
+      const cName = item.creatorName.trim();
+      const sameCreator = creatorFilter.toLowerCase() === cName.toLowerCase();
+      itemEntries.push({
+        id: 'filter-creator',
+        label: sameCreator ? `Clear Creator Filter (${cName})` : `Filter by ${cName}`,
+        icon: '/studio-icons/ctx_find.png',
+        action: () => {
+          creatorFilter = sameCreator ? '' : cName;
+          void loadTabItems();
+        },
+      });
+    }
+    if (activeTab === 'recent') {
+      itemEntries.push(
+        { id: 'sep-2', label: '', icon: null, separator: true },
+        {
+          id: 'remove-recent',
+          label: 'Remove from Recent',
+          icon: '/studio-icons/ctx_clear.png',
+          action: () => removeRecent(item.assetId),
+        },
+      );
+    }
+    openToolboxContextMenu(clientX, clientY, itemEntries, `${item.name} actions`);
+  }
+
   const onContextMenu = (ev: MouseEvent): void => {
-    const target = ev.target as HTMLElement | null;
+    const target = asElement(ev.target);
     // Let text inputs keep standard editing behavior only if explicitly needed,
     // otherwise prevent native browser menu from ever leaking inside Toolbox.
     ev.preventDefault();
@@ -2604,86 +4153,81 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
 
     const cardEl = target?.closest<HTMLElement>('[data-tb-idx]');
     if (cardEl) {
+      const assetId = Number(cardEl.dataset.tbAssetId || 0);
       const idx = Number(cardEl.dataset.tbIdx || -1);
-      const item = idx >= 0 ? items[idx] : undefined;
+      const item =
+        (assetId > 0 ? items.find((it) => it.assetId === assetId) : undefined) ||
+        (idx >= 0 ? items[idx] : undefined);
       if (item) {
-        openToolboxContextMenu(
-          ev.clientX,
-          ev.clientY,
-          [
-            {
-              id: 'insert',
-              label: 'Insert',
-              icon: '/studio-icons/ribbon_insertobject_16.png',
-              action: () => triggerInsert(item),
-            },
-            {
-              id: 'details',
-              label: 'View Asset Details',
-              icon: '/studio-icons/shared_alert_info@2x.png',
-              action: () => showHoverPreview(item, cardEl),
-            },
-            { id: 'sep-1', label: '', icon: null, separator: true },
-            {
-              id: 'copy-id',
-              label: 'Copy Asset ID',
-              icon: '/studio-icons/ribbon_copy_16.png',
-              action: () => copyTextToClipboard(String(item.assetId)),
-            },
-            {
-              id: 'copy-uri',
-              label: 'Copy Asset URI',
-              icon: '/studio-icons/ribbon_copy_16.png',
-              action: () => copyTextToClipboard(`rbxassetid://${item.assetId}`),
-            },
-          ],
-          `${item.name} actions`,
-        );
+        openItemContextMenu(item, cardEl, ev.clientX, ev.clientY);
         return;
       }
     }
 
-    openToolboxContextMenu(
-      ev.clientX,
-      ev.clientY,
-      [
-        {
-          id: 'refresh',
-          label: 'Refresh',
-          icon: '/studio-icons/ctx_refresh.png',
-          shortcut: 'F5',
-          action: () => void loadTabItems(),
+    const bgEntries: ToolboxCtxEntry[] = [
+      {
+        id: 'refresh',
+        label: 'Refresh',
+        icon: '/studio-icons/ctx_refresh.png',
+        shortcut: 'F5',
+        action: () => void loadTabItems(),
+      },
+      { id: 'sep-1', label: '', icon: null, separator: true },
+      {
+        id: 'clear-search',
+        label: 'Clear Search',
+        icon: '/studio-icons/ctx_clear.png',
+        disabled: searchQuery.length === 0,
+        action: () => onClearClick(),
+      },
+      {
+        id: 'reset-filters',
+        label: 'Reset All Filters',
+        icon: '/studio-icons/ctx_clear.png',
+        disabled: searchQuery.length === 0 && !verifiedOnly && !endorsedOnly && creatorFilter.length === 0,
+        action: () => {
+          searchQuery = '';
+          searchInputEl.value = '';
+          clearBtnEl.hidden = true;
+          verifiedOnly = false;
+          endorsedOnly = false;
+          creatorFilter = '';
+          void loadTabItems();
         },
-        { id: 'sep-1', label: '', icon: null, separator: true },
+      },
+      {
+        id: 'focus-search',
+        label: 'Focus Search',
+        icon: '/studio-icons/ctx_find.png',
+        action: () => searchInputEl.focus(),
+      },
+    ];
+    if (activeTab === 'recent') {
+      bgEntries.push(
+        { id: 'sep-2', label: '', icon: null, separator: true },
         {
-          id: 'clear-search',
-          label: 'Clear Search',
+          id: 'clear-recent',
+          label: 'Clear Recent History',
           icon: '/studio-icons/ctx_clear.png',
-          disabled: searchQuery.length === 0,
-          action: () => onClearClick(),
+          disabled: recentItems.length === 0,
+          action: () => clearRecent(),
         },
-        {
-          id: 'focus-search',
-          label: 'Focus Search',
-          icon: '/studio-icons/ctx_find.png',
-          action: () => searchInputEl.focus(),
-        },
-      ],
-      'Toolbox actions',
-    );
+      );
+    }
+    openToolboxContextMenu(ev.clientX, ev.clientY, bgEntries, 'Toolbox actions');
   };
 
   const onSearchInput = (): void => {
     searchQuery = searchInputEl.value;
     clearBtnEl.hidden = searchQuery.length === 0;
     if (activeTab === 'recent') {
-      items = filterItems(recentItems, searchQuery);
+      items = filterItems(recentItems, searchQuery, { verifiedOnly, endorsedOnly, creatorFilter });
       renderItems();
       emitChange();
       return;
     }
-    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
-    debounceTimer = window.setTimeout(() => {
+    if (debounceTimer !== null) win.clearTimeout(debounceTimer);
+    debounceTimer = win.setTimeout(() => {
       debounceTimer = null;
       void loadTabItems();
     }, 150);
@@ -2695,7 +4239,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     clearBtnEl.hidden = true;
     searchInputEl.focus();
     if (debounceTimer !== null) {
-      window.clearTimeout(debounceTimer);
+      win.clearTimeout(debounceTimer);
       debounceTimer = null;
     }
     void loadTabItems();
@@ -2703,9 +4247,14 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
 
   const onThumbError = (ev: Event): void => {
     const target = ev.target;
-    if (!(target instanceof HTMLImageElement)) return;
+    if (!isImgElement(target)) return;
     if (target.hasAttribute('data-tb-hide-on-error')) {
-      target.hidden = true;
+      const endorsedParent = target.closest<HTMLElement>('[data-tb-endorsed]');
+      if (endorsedParent) {
+        endorsedParent.hidden = true;
+      } else {
+        target.hidden = true;
+      }
       return;
     }
     if (!target.hasAttribute('data-tb-fallback')) return;
@@ -2713,10 +4262,10 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
   };
 
   const themeObserver =
-    typeof MutationObserver !== 'undefined' && typeof document !== 'undefined'
+    typeof MutationObserver !== 'undefined' && doc.documentElement
       ? new MutationObserver(() => {
           if (destroyed) return;
-          const nextUri = inlineFallbackDataUri(currentToolboxTheme());
+          const nextUri = inlineFallbackDataUri(currentToolboxTheme(doc));
           scrollEl.querySelectorAll<HTMLImageElement>('img[data-tb-fallback]').forEach((imgEl) => {
             if (imgEl.dataset.tbFallbackKind === 'inline') {
               imgEl.src = nextUri;
@@ -2726,31 +4275,274 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
           });
         })
       : null;
-  themeObserver?.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['data-studio-theme'],
-  });
+  if (doc.documentElement) {
+    themeObserver?.observe(doc.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-studio-theme'],
+    });
+  }
+
+  const onTabKeyDown = (ev: KeyboardEvent): void => {
+    if (
+      !ev.key ||
+      (ev.key !== 'ArrowLeft' &&
+        ev.key !== 'ArrowRight' &&
+        ev.key !== 'Home' &&
+        ev.key !== 'End')
+    ) {
+      return;
+    }
+    const tabs = Array.from(tabBarEl.querySelectorAll<HTMLButtonElement>('[data-tb-tab]'));
+    if (tabs.length === 0) return;
+    const curIdx = tabs.findIndex((b) => b === doc.activeElement || b.dataset.tbTab === activeTab);
+    let nextIdx = curIdx >= 0 ? curIdx : 0;
+    if (ev.key === 'ArrowRight') nextIdx = (nextIdx + 1) % tabs.length;
+    else if (ev.key === 'ArrowLeft') nextIdx = (nextIdx - 1 + tabs.length) % tabs.length;
+    else if (ev.key === 'Home') nextIdx = 0;
+    else if (ev.key === 'End') nextIdx = tabs.length - 1;
+    ev.preventDefault();
+    const nextBtn = tabs[nextIdx];
+    const nextTab = nextBtn?.dataset.tbTab as ToolboxTab | undefined;
+    nextBtn?.focus();
+    if (nextTab && nextTab !== activeTab) {
+      activeTab = nextTab;
+      items = [];
+      void loadTabItems();
+    }
+  };
+
+  const onSearchKeyDown = (ev: KeyboardEvent): void => {
+    if (!ev.key || ev.isComposing || ev.keyCode === 229) return;
+    if (ev.key === 'Escape' && searchQuery.length > 0) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onClearClick();
+      return;
+    }
+    if (ev.key === 'ArrowDown') {
+      const firstItem = scrollEl.querySelector<HTMLElement>('[data-tb-idx]');
+      if (firstItem) {
+        ev.preventDefault();
+        firstItem.focus();
+      }
+      return;
+    }
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      if (debounceTimer !== null) {
+        win.clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+      searchQuery = searchInputEl.value;
+      clearBtnEl.hidden = searchQuery.length === 0;
+      void loadTabItems();
+    }
+  };
+
+  const onRootKeyDown = (ev: KeyboardEvent): void => {
+    if (!ev.key) return;
+    if (ev.key === 'F5' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      void loadTabItems();
+      return;
+    }
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'f') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      searchInputEl.focus();
+      searchInputEl.select();
+    }
+  };
+
+  const onScrollKeyDown = (ev: KeyboardEvent): void => {
+    if (!ev.key) return;
+    const target = asElement(ev.target);
+    const activeEl = target?.closest<HTMLElement>('[data-tb-idx]');
+    if (!activeEl || target !== activeEl) return;
+
+    if (ev.key === 'ContextMenu' || (ev.key === 'F10' && ev.shiftKey)) {
+      const assetId = Number(activeEl.dataset.tbAssetId || 0);
+      const idx = Number(activeEl.dataset.tbIdx || -1);
+      const item =
+        (assetId > 0 ? items.find((it) => it.assetId === assetId) : undefined) ||
+        (idx >= 0 ? items[idx] : undefined);
+      if (item) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const rect = activeEl.getBoundingClientRect();
+        openItemContextMenu(
+          item,
+          activeEl,
+          Math.round(rect.left + Math.min(rect.width * 0.5, 48)),
+          Math.round(rect.top + Math.min(rect.height * 0.5, 24)),
+        );
+      }
+      return;
+    }
+
+    if (
+      ev.key !== 'ArrowRight' &&
+      ev.key !== 'ArrowLeft' &&
+      ev.key !== 'ArrowDown' &&
+      ev.key !== 'ArrowUp' &&
+      ev.key !== 'Home' &&
+      ev.key !== 'End'
+    ) {
+      return;
+    }
+    const cards = Array.from(scrollEl.querySelectorAll<HTMLElement>('[data-tb-idx]'));
+    const curIdx = cards.indexOf(activeEl);
+    if (curIdx < 0 || cards.length <= 1) return;
+
+    const isList = activeEl.classList.contains('st-tb-audio-row');
+    let cols = 1;
+    if (!isList && cards.length > 1) {
+      const top0 = cards[0].offsetTop;
+      cols = 1;
+      while (cols < cards.length && Math.abs(cards[cols].offsetTop - top0) <= 4) {
+        cols++;
+      }
+    }
+
+    let nextIdx = curIdx;
+    if (ev.key === 'ArrowRight') nextIdx = Math.min(cards.length - 1, curIdx + 1);
+    else if (ev.key === 'ArrowLeft') nextIdx = Math.max(0, curIdx - 1);
+    else if (ev.key === 'ArrowDown') nextIdx = Math.min(cards.length - 1, curIdx + cols);
+    else if (ev.key === 'ArrowUp') nextIdx = Math.max(0, curIdx - cols);
+    else if (ev.key === 'Home') nextIdx = 0;
+    else if (ev.key === 'End') nextIdx = cards.length - 1;
+
+    if (nextIdx !== curIdx) {
+      ev.preventDefault();
+      cards[nextIdx]?.focus();
+    }
+  };
 
   const onHoverDismissKeyDown = (ev: KeyboardEvent): void => {
     if (ev.key === 'Escape') hideHoverPreview();
+  };
+
+  const onStorageSync = (ev: StorageEvent): void => {
+    if (destroyed) return;
+    if (ev.key === TOOLBOX_RECENT_KEY) {
+      recentItems = readStoredItems(TOOLBOX_RECENT_KEY);
+      if (activeTab === 'recent') {
+        items = filterItems(recentItems, searchQuery, { verifiedOnly, endorsedOnly, creatorFilter });
+        source = 'recent';
+        renderItems();
+        emitChange();
+      }
+    } else if (ev.key === TOOLBOX_CREATIONS_KEY && activeTab === 'creations') {
+      void loadTabItems();
+    } else if (ev.key === TOOLBOX_AUDIO_VOL_KEY) {
+      audioVolume = readStoredAudioVolume();
+      if (audioEl) audioEl.volume = audioVolume;
+      syncAudioBarUi();
+    }
+  };
+
+  const onVerifiedToggleClick = (): void => {
+    verifiedOnly = !verifiedOnly;
+    void loadTabItems();
+  };
+
+  const onEndorsedToggleClick = (): void => {
+    endorsedOnly = !endorsedOnly;
+    void loadTabItems();
+  };
+
+  const onCreatorChipClick = (): void => {
+    if (!creatorFilter) return;
+    creatorFilter = '';
+    void loadTabItems();
+  };
+
+  const onAudioScrubStart = (): void => {
+    audioScrubbing = true;
+  };
+
+  const onAudioScrubEnd = (): void => {
+    audioScrubbing = false;
+  };
+
+  const onAudioScrubInput = (): void => {
+    if (!audioEl || !Number.isFinite(audioEl.duration) || audioEl.duration <= 0) return;
+    const ratio = Math.max(0, Math.min(1, Number(audioScrubEl.value) / 1000));
+    audioEl.currentTime = ratio * audioEl.duration;
+    audioBarTimeEl.textContent = `${formatPlaybackClock(audioEl.currentTime)} / ${formatPlaybackClock(audioEl.duration)}`;
+  };
+
+  const onAudioVolInput = (): void => {
+    const nextVol = Math.max(0, Math.min(1, Number(audioVolEl.value) / 100));
+    audioVolume = nextVol;
+    audioVolEl.title = `Preview volume: ${Math.round(nextVol * 100)}%`;
+    if (audioEl) audioEl.volume = nextVol;
+  };
+
+  const onAudioVolChange = (): void => {
+    writeStoredAudioVolume(audioVolume);
+  };
+
+  const onAudioBarToggleClick = (): void => {
+    if (!audioEl || playingAssetId === null) return;
+    if (audioEl.paused) {
+      void audioEl.play().catch(() => {
+        stopAudioPreview();
+      });
+    } else {
+      audioEl.pause();
+    }
+    syncAudioBarUi();
+  };
+
+  const onAudioStopClick = (): void => {
+    stopAudioPreview();
+  };
+
+  const onAudioBarKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key === 'Escape' && playingAssetId !== null) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      stopAudioPreview();
+    }
   };
 
   scrollEl.addEventListener('error', onThumbError, true);
   scrollEl.addEventListener('mouseleave', hideHoverPreview);
   scrollEl.addEventListener('pointerdown', hideHoverPreview);
   scrollEl.addEventListener('mousedown', hideHoverPreview);
+  scrollEl.addEventListener('keydown', onScrollKeyDown);
   root.addEventListener('contextmenu', onContextMenu);
   root.addEventListener('mouseleave', hideHoverPreview);
+  root.addEventListener('keydown', onRootKeyDown);
   tabBarEl.addEventListener('click', onTabClick);
+  tabBarEl.addEventListener('keydown', onTabKeyDown);
   catSelectEl.addEventListener('change', onCatChange);
   sortSelectEl.addEventListener('change', onSortChange);
+  verifiedToggleEl.addEventListener('click', onVerifiedToggleClick);
+  endorsedToggleEl.addEventListener('click', onEndorsedToggleClick);
+  creatorChipEl.addEventListener('click', onCreatorChipClick);
+  audioBarToggleEl.addEventListener('click', onAudioBarToggleClick);
+  audioScrubEl.addEventListener('pointerdown', onAudioScrubStart);
+  audioScrubEl.addEventListener('pointerup', onAudioScrubEnd);
+  audioScrubEl.addEventListener('pointercancel', onAudioScrubEnd);
+  audioScrubEl.addEventListener('change', onAudioScrubEnd);
+  audioScrubEl.addEventListener('input', onAudioScrubInput);
+  audioVolEl.addEventListener('input', onAudioVolInput);
+  audioVolEl.addEventListener('change', onAudioVolChange);
+  audioStopEl.addEventListener('click', onAudioStopClick);
+  audioBarEl.addEventListener('keydown', onAudioBarKeyDown);
   scrollEl.addEventListener('scroll', onScroll, { passive: true });
   searchInputEl.addEventListener('input', onSearchInput);
+  searchInputEl.addEventListener('keydown', onSearchKeyDown);
   clearBtnEl.addEventListener('click', onClearClick);
-  window.addEventListener('pointerdown', hideHoverPreview, true);
-  window.addEventListener('mousedown', hideHoverPreview, true);
-  window.addEventListener('keydown', onHoverDismissKeyDown, true);
-  window.addEventListener('blur', hideHoverPreview);
+  win.addEventListener('pointerdown', hideHoverPreview, true);
+  win.addEventListener('mousedown', hideHoverPreview, true);
+  win.addEventListener('keydown', onHoverDismissKeyDown, true);
+  win.addEventListener('blur', hideHoverPreview);
+  win.addEventListener('resize', hideHoverPreview);
+  win.addEventListener('storage', onStorageSync);
 
   // Auto-load immediately on mount so Toolbox is populated right away
   void loadTabItems();
@@ -2759,29 +4551,48 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
     refresh: () => loadTabItems(),
     recordRecent,
     setTab(tab: ToolboxTab) {
-      if (tab === activeTab) return;
+      if (destroyed || tab === activeTab) return;
       activeTab = tab;
       items = [];
       void loadTabItems();
     },
     setCategory(cat: ToolboxCategory) {
-      if (!CATEGORY_ORDER.includes(cat) || cat === activeCategory) return;
+      if (destroyed || !CATEGORY_ORDER.includes(cat) || cat === activeCategory) return;
       activeCategory = cat;
       items = [];
       void loadTabItems();
     },
     setSort(sort: ToolboxSort) {
-      if (!SORT_ORDER.includes(sort) || sort === activeSort) return;
+      if (destroyed || !SORT_ORDER.includes(sort) || sort === activeSort) return;
       activeSort = sort;
       void loadTabItems();
     },
     setQuery(query: string) {
+      if (destroyed) return;
       searchQuery = query;
       searchInputEl.value = query;
       clearBtnEl.hidden = query.length === 0;
       void loadTabItems();
     },
+    setVerifiedOnly(enabled: boolean) {
+      if (destroyed || verifiedOnly === Boolean(enabled)) return;
+      verifiedOnly = Boolean(enabled);
+      void loadTabItems();
+    },
+    setEndorsedOnly(enabled: boolean) {
+      if (destroyed || endorsedOnly === Boolean(enabled)) return;
+      endorsedOnly = Boolean(enabled);
+      void loadTabItems();
+    },
+    setCreatorFilter(name: string) {
+      if (destroyed) return;
+      const clean = String(name || '').trim();
+      if (creatorFilter === clean) return;
+      creatorFilter = clean;
+      void loadTabItems();
+    },
     focusSearch() {
+      if (destroyed) return;
       searchInputEl.focus();
     },
     getState(): StudioToolboxState {
@@ -2790,6 +4601,9 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
         category: activeCategory,
         sort: activeSort,
         query: searchQuery,
+        verifiedOnly,
+        endorsedOnly,
+        creatorFilter,
         itemCount: items.length,
         source,
       };
@@ -2807,25 +4621,49 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
         activeGhostEl.remove();
         activeGhostEl = null;
       }
-      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      if (cleanupActivePointerDrag) {
+        cleanupActivePointerDrag();
+        cleanupActivePointerDrag = null;
+      }
+      if (debounceTimer !== null) win.clearTimeout(debounceTimer);
       if (liveAbort) liveAbort.abort();
+      if (loadMoreAbort) loadMoreAbort.abort();
       themeObserver?.disconnect();
       scrollEl.removeEventListener('error', onThumbError, true);
       scrollEl.removeEventListener('mouseleave', hideHoverPreview);
       scrollEl.removeEventListener('pointerdown', hideHoverPreview);
       scrollEl.removeEventListener('mousedown', hideHoverPreview);
+      scrollEl.removeEventListener('keydown', onScrollKeyDown);
       root.removeEventListener('contextmenu', onContextMenu);
       root.removeEventListener('mouseleave', hideHoverPreview);
+      root.removeEventListener('keydown', onRootKeyDown);
       tabBarEl.removeEventListener('click', onTabClick);
+      tabBarEl.removeEventListener('keydown', onTabKeyDown);
       catSelectEl.removeEventListener('change', onCatChange);
       sortSelectEl.removeEventListener('change', onSortChange);
+      verifiedToggleEl.removeEventListener('click', onVerifiedToggleClick);
+      endorsedToggleEl.removeEventListener('click', onEndorsedToggleClick);
+      creatorChipEl.removeEventListener('click', onCreatorChipClick);
+      audioBarToggleEl.removeEventListener('click', onAudioBarToggleClick);
+      audioScrubEl.removeEventListener('pointerdown', onAudioScrubStart);
+      audioScrubEl.removeEventListener('pointerup', onAudioScrubEnd);
+      audioScrubEl.removeEventListener('pointercancel', onAudioScrubEnd);
+      audioScrubEl.removeEventListener('change', onAudioScrubEnd);
+      audioScrubEl.removeEventListener('input', onAudioScrubInput);
+      audioVolEl.removeEventListener('input', onAudioVolInput);
+      audioVolEl.removeEventListener('change', onAudioVolChange);
+      audioStopEl.removeEventListener('click', onAudioStopClick);
+      audioBarEl.removeEventListener('keydown', onAudioBarKeyDown);
       scrollEl.removeEventListener('scroll', onScroll);
       searchInputEl.removeEventListener('input', onSearchInput);
+      searchInputEl.removeEventListener('keydown', onSearchKeyDown);
       clearBtnEl.removeEventListener('click', onClearClick);
-      window.removeEventListener('pointerdown', hideHoverPreview, true);
-      window.removeEventListener('mousedown', hideHoverPreview, true);
-      window.removeEventListener('keydown', onHoverDismissKeyDown, true);
-      window.removeEventListener('blur', hideHoverPreview);
+      win.removeEventListener('pointerdown', hideHoverPreview, true);
+      win.removeEventListener('mousedown', hideHoverPreview, true);
+      win.removeEventListener('keydown', onHoverDismissKeyDown, true);
+      win.removeEventListener('blur', hideHoverPreview);
+      win.removeEventListener('resize', hideHoverPreview);
+      win.removeEventListener('storage', onStorageSync);
       root.remove();
     },
   };

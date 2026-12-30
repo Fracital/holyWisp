@@ -1,14 +1,16 @@
 ---
-// Standalone zero-vibeOS C11/WASM Roblox Studio 0.578 page on https://roblox.int.eli.gift/studio.
-// Driven 100% by /studio-wasm/studio_decomp.wasm.
+// Standalone zero-vibeOS C11/WASM Roblox Studio 0.578/0.751 shell on https://roblox.int.eli.gift/studio.
+// Driven by /studio-wasm/studio_decomp.wasm and /studio-wasm/studio_luau.wasm.
 // The legacy vibeOS Windows HLE runner lives at /studiowin.
 import '../lib/studio-ui-shell.css';
 ---
 <!doctype html>
-<html lang="en">
+<html lang="en" data-studio-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#262629" />
+    <link rel="icon" href="/icons/roblox/official/favicon.ico" sizes="any" />
     <title>Roblox Studio</title>
     <script is:inline>
       (function () {
@@ -16,33 +18,139 @@ import '../lib/studio-ui-shell.css';
           try {
             var s = (
               window.localStorage.getItem('rbx-theme') ||
-              window.localStorage.getItem('theme') ||
               ''
             ).trim().toLowerCase();
-            if (s === 'dark' || s === 'light') return s;
+            if (s === 'light') return 'light';
           } catch (_) {}
-          return 'light';
+          return 'dark';
         }
-        var t = resolveTheme();
-        document.documentElement.dataset.studioTheme = t;
-        document.documentElement.style.colorScheme = t;
-        document.addEventListener('DOMContentLoaded', function () {
+        function applyTheme(t) {
+          document.documentElement.dataset.studioTheme = t;
+          document.documentElement.style.colorScheme = t;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', t === 'light' ? '#ffffff' : '#262629');
           var caret = document.querySelector('#studio-loader .st-caret-img');
           if (caret) caret.setAttribute('src', '/studio-icons/dropdown_arrow_' + t + '.png');
+        }
+        var t = resolveTheme();
+        applyTheme(t);
+        document.addEventListener('DOMContentLoaded', function () {
+          applyTheme(document.documentElement.dataset.studioTheme || resolveTheme());
         });
       })();
     </script>
     <link rel="preload" href="/studio-wasm/studio_decomp.wasm" as="fetch" crossorigin />
+    <link rel="preload" href="/studio-wasm/studio_luau.wasm" as="fetch" crossorigin />
+    <link rel="preload" href="/studio-wasm/studio_luau.js" as="script" />
     <link rel="preload" href="/studio-loader/header_background.webp" as="image" />
+    <link rel="preload" href="/studio-loader/header_glow.png" as="image" />
     <link rel="preload" href="/studio-loader/roblox_studio_letterfrom_logo.png" as="image" />
+    <link rel="preload" href="/studio-loader/ThreeBoxLoadingAnimation.gif" as="image" />
+    <style is:inline>
+      .stl-retry-btn {
+        margin-top: 4px;
+        padding: 6px 14px;
+        border: 1px solid #3a75d7;
+        border-radius: 4px;
+        background: #335fff;
+        color: #ffffff;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .stl-retry-btn:hover {
+        background: #274fd8;
+      }
+      .stl-retry-btn[hidden] {
+        display: none !important;
+      }
+      .stl-status-text.is-error {
+        color: #c62828;
+      }
+      html[data-studio-theme="dark"] .stl-status-text.is-error {
+        color: #ff8a80;
+      }
+      #studio-boot-error {
+        position: fixed;
+        right: 12px;
+        bottom: 12px;
+        z-index: 9500;
+        max-width: min(460px, calc(100vw - 24px));
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        padding: 10px 12px;
+        border: 1px solid rgba(198, 40, 40, 0.45);
+        border-radius: 6px;
+        background: #fff5f5;
+        color: #7f1d1d;
+        font-family: 'Segoe UI', Arial, sans-serif;
+        font-size: 12px;
+        line-height: 1.4;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+      }
+      html[data-studio-theme="dark"] #studio-boot-error {
+        background: #2f1f22;
+        color: #fecaca;
+        border-color: rgba(248, 113, 113, 0.45);
+      }
+      #studio-boot-error[hidden] {
+        display: none !important;
+      }
+      #studio-boot-error-msg {
+        flex: 1 1 auto;
+        word-break: break-word;
+      }
+      #studio-boot-error-close {
+        flex: 0 0 auto;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        font-size: 16px;
+        line-height: 1;
+        padding: 0 2px;
+        cursor: pointer;
+        opacity: 0.75;
+      }
+      #studio-boot-error-close:hover {
+        opacity: 1;
+      }
+      .stl-noscript {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: #262629;
+        color: #e5e5e7;
+        font-family: 'Segoe UI', Arial, sans-serif;
+        font-size: 14px;
+        text-align: center;
+      }
+    </style>
   </head>
   <body>
-    <div id="studio-loader" aria-live="polite" aria-label="Loading Roblox Studio">
+    <noscript>
+      <div class="stl-noscript">
+        Roblox Studio requires JavaScript and WebAssembly enabled in your browser.
+      </div>
+    </noscript>
+
+    <div
+      id="studio-loader"
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+      aria-label="Loading Roblox Studio"
+    >
       <div class="stl-topbar">
         <div class="stl-file-btn">FILE</div>
         <div class="stl-account-btn">
           <span>Roblox</span>
-          <img class="st-caret-img" src="/studio-icons/dropdown_arrow_light.png" alt="" width="10" height="10" />
+          <img class="st-caret-img" src="/studio-icons/dropdown_arrow_dark.png" alt="" width="10" height="10" />
         </div>
       </div>
       <div class="stl-banner">
@@ -69,6 +177,9 @@ import '../lib/studio-ui-shell.css';
           height="24"
         />
         <div class="stl-status-text" id="stl-status-text">Loading Roblox Studio...</div>
+        <button type="button" class="stl-retry-btn" id="studio-loader-retry" hidden>
+          Retry
+        </button>
       </div>
       <div class="stl-footer">
         Roblox Studio Version 0.578.0.5780566 https://roblox.int.eli.gift
@@ -77,15 +188,254 @@ import '../lib/studio-ui-shell.css';
 
     <div id="studio-app"></div>
 
+    <div id="studio-boot-error" role="alert" hidden>
+      <span id="studio-boot-error-msg"></span>
+      <button type="button" id="studio-boot-error-close" aria-label="Dismiss error">&times;</button>
+    </div>
+
     <script>
       import { bootStudioWasmUi } from '../lib/studio-wasm-ui';
       import { bootLuauVmBridge } from '../lib/luau-vm-bridge';
       import { bootStudioIntegrator } from '../lib/studio-integrator';
       import { bootStudioRouter } from '../lib/studio-router';
-      bootStudioWasmUi();
-      bootStudioRouter();
-      void bootLuauVmBridge();
-      void bootStudioIntegrator();
+
+      type BootStatus = {
+        state: 'booting' | 'ready' | 'error';
+        subsystems: {
+          wasmUi: boolean;
+          router: boolean;
+          luauVm: boolean;
+          integrator: boolean;
+        };
+        errors: string[];
+        startedAt: number;
+        readyAt: number | null;
+      };
+
+      const bootStatus: BootStatus = {
+        state: 'booting',
+        subsystems: {
+          wasmUi: false,
+          router: false,
+          luauVm: false,
+          integrator: false,
+        },
+        errors: [],
+        startedAt: Date.now(),
+        readyAt: null,
+      };
+      (window as unknown as { __STUDIO_BOOT__?: BootStatus }).__STUDIO_BOOT__ = bootStatus;
+
+      const loaderEl = document.getElementById('studio-loader');
+      const loaderStatusEl = document.getElementById('stl-status-text');
+      const loaderRetryEl = document.getElementById('studio-loader-retry') as HTMLButtonElement | null;
+      const errBannerEl = document.getElementById('studio-boot-error');
+      const errMsgEl = document.getElementById('studio-boot-error-msg');
+      const errCloseEl = document.getElementById('studio-boot-error-close');
+
+      const syncThemeChrome = (): 'light' | 'dark' => {
+        const t = document.documentElement.dataset.studioTheme === 'light' ? 'light' : 'dark';
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', t === 'light' ? '#ffffff' : '#262629');
+        return t;
+      };
+
+      const showBootError = (source: string, err: unknown): void => {
+        const msg = err instanceof Error ? err.message : String(err || 'Unknown error');
+        if (/^ResizeObserver loop (?:completed|limit exceeded)/i.test(msg)) return;
+        const full = `${source}: ${msg}`;
+        if (bootStatus.errors.length < 32) {
+          bootStatus.errors.push(full);
+        }
+        if (loaderEl && !loaderEl.hasAttribute('hidden') && source === 'studio-wasm-ui') {
+          bootStatus.state = 'error';
+          loaderEl.setAttribute('role', 'alert');
+          loaderEl.setAttribute('aria-busy', 'false');
+          if (loaderStatusEl) {
+            loaderStatusEl.textContent = `Failed to load Roblox Studio: ${msg}`;
+            loaderStatusEl.classList.add('is-error');
+          }
+          if (loaderRetryEl) loaderRetryEl.hidden = false;
+          return;
+        }
+        if (errMsgEl && errBannerEl) {
+          errMsgEl.textContent = full;
+          errBannerEl.hidden = false;
+        }
+      };
+
+      const onWindowError = (ev: ErrorEvent): void => {
+        if (!ev.error && !ev.message) return;
+        const msg = ev.error instanceof Error ? ev.error.message : String(ev.message || '');
+        if (/^ResizeObserver loop (?:completed|limit exceeded)/i.test(msg)) return;
+        // Surface only same-origin script / WASM traps in the Studio error banner.
+        if (ev.filename && !ev.filename.startsWith(window.location.origin)) return;
+        showBootError('runtime', ev.error || msg);
+      };
+
+      const onUnhandledRejection = (ev: PromiseRejectionEvent): void => {
+        showBootError('async', ev.reason);
+      };
+
+      const onBannerEscape = (ev: KeyboardEvent): void => {
+        if (ev.key === 'Escape' && errBannerEl && !errBannerEl.hidden) {
+          errBannerEl.hidden = true;
+        }
+      };
+
+      const onPageShow = (ev: PageTransitionEvent): void => {
+        if (ev.persisted) {
+          window.location.reload();
+        }
+      };
+
+      window.addEventListener('error', onWindowError);
+      window.addEventListener('unhandledrejection', onUnhandledRejection);
+      window.addEventListener('pageshow', onPageShow);
+      document.addEventListener('keydown', onBannerEscape);
+
+      if (loaderRetryEl) {
+        loaderRetryEl.addEventListener('click', () => {
+          window.location.reload();
+        });
+      }
+      if (errCloseEl && errBannerEl) {
+        errCloseEl.addEventListener('click', () => {
+          errBannerEl.hidden = true;
+        });
+      }
+
+      // Keep meta[name="theme-color"] synchronized across runtime theme toggles.
+      const themeObserver = new MutationObserver(() => {
+        const t = syncThemeChrome();
+        if (loaderEl && !loaderEl.hasAttribute('hidden') && !loaderEl.classList.contains('is-hidden')) {
+          const caret = loaderEl.querySelector('.st-caret-img');
+          if (caret) {
+            const want = `/studio-icons/dropdown_arrow_${t}.png`;
+            if (caret.getAttribute('src') !== want) caret.setAttribute('src', want);
+          }
+        }
+      });
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-studio-theme'],
+      });
+      syncThemeChrome();
+
+      let slowBootTimer: number | null = null;
+      const clearSlowBootTimer = (): void => {
+        if (slowBootTimer !== null) {
+          window.clearTimeout(slowBootTimer);
+          slowBootTimer = null;
+        }
+      };
+      if (loaderEl && !loaderEl.hasAttribute('hidden') && !loaderEl.classList.contains('is-hidden')) {
+        slowBootTimer = window.setTimeout(() => {
+          slowBootTimer = null;
+          if (!loaderEl || loaderEl.hasAttribute('hidden') || loaderEl.classList.contains('is-hidden')) return;
+          if (bootStatus.state !== 'booting') return;
+          if (loaderStatusEl && !loaderStatusEl.classList.contains('is-error')) {
+            loaderStatusEl.textContent = 'Still loading Roblox Studio...';
+          }
+          if (loaderRetryEl) loaderRetryEl.hidden = false;
+        }, 20000);
+      }
+
+      // Observe #studio-loader until hidden, then disconnect to avoid steady-state overhead.
+      const loaderObserver = new MutationObserver(() => {
+        if (!loaderEl) return;
+        if (loaderEl.hasAttribute('hidden') || loaderEl.classList.contains('is-hidden')) {
+          clearSlowBootTimer();
+          if (bootStatus.state === 'booting') {
+            bootStatus.state = 'ready';
+            bootStatus.readyAt = Date.now();
+          }
+          loaderEl.setAttribute('aria-busy', 'false');
+          loaderEl.setAttribute('aria-hidden', 'true');
+          loaderObserver.disconnect();
+          return;
+        }
+        if (loaderStatusEl && /^Failed to load Roblox Studio:/i.test(loaderStatusEl.textContent || '')) {
+          clearSlowBootTimer();
+          bootStatus.state = 'error';
+          loaderEl.setAttribute('role', 'alert');
+          loaderEl.setAttribute('aria-busy', 'false');
+          loaderStatusEl.classList.add('is-error');
+          if (loaderRetryEl) loaderRetryEl.hidden = false;
+        }
+      });
+
+      if (loaderEl) {
+        loaderObserver.observe(loaderEl, {
+          attributes: true,
+          attributeFilter: ['hidden', 'class'],
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
+      }
+
+      let pageTornDown = false;
+      let routerHandle: { destroy?: () => void } | null = null;
+      let integratorHandle: { destroy?: () => void } | null = null;
+
+      try {
+        bootStudioWasmUi();
+        bootStatus.subsystems.wasmUi = true;
+      } catch (err) {
+        showBootError('studio-wasm-ui', err);
+      }
+
+      try {
+        routerHandle = bootStudioRouter();
+        bootStatus.subsystems.router = true;
+      } catch (err) {
+        showBootError('studio-router', err);
+      }
+
+      void bootLuauVmBridge()
+        .then(() => {
+          bootStatus.subsystems.luauVm = true;
+        })
+        .catch((err) => {
+          showBootError('luau-vm-bridge', err);
+        });
+
+      void bootStudioIntegrator()
+        .then((handle) => {
+          if (pageTornDown) {
+            try {
+              handle?.destroy?.();
+            } catch {}
+            return;
+          }
+          integratorHandle = handle;
+          bootStatus.subsystems.integrator = true;
+        })
+        .catch((err) => {
+          showBootError('studio-integrator', err);
+        });
+
+      window.addEventListener(
+        'pagehide',
+        () => {
+          pageTornDown = true;
+          clearSlowBootTimer();
+          loaderObserver.disconnect();
+          themeObserver.disconnect();
+          window.removeEventListener('error', onWindowError);
+          window.removeEventListener('unhandledrejection', onUnhandledRejection);
+          window.removeEventListener('pageshow', onPageShow);
+          document.removeEventListener('keydown', onBannerEscape);
+          try {
+            integratorHandle?.destroy?.();
+          } catch {}
+          try {
+            routerHandle?.destroy?.();
+          } catch {}
+        },
+        { once: true },
+      );
     </script>
   </body>
 </html>

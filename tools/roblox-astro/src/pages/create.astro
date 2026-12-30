@@ -233,7 +233,10 @@ import OfficialIcon from '../components/OfficialIcon.astro';
           <div class="ch-panel" id="ch-config-exp-panel">
             <div class="ch-panel-head">
               <h2 class="ch-panel-title">Configure Experience</h2>
-              <span class="ch-muted-sm" id="cfg-selected-label">Select an experience below or enter Place ID</span>
+              <div class="ch-actions-cell">
+                <span class="ch-muted-sm" id="cfg-selected-label">Select an experience below or enter Place ID</span>
+                <a href="/studio" class="rbx-btn rbx-btn-ghost rbx-btn-sm" id="cfg-open-studio-link" hidden>Open in Studio</a>
+              </div>
             </div>
             <form id="ch-config-exp-form">
               <div class="ch-form-row-2">
@@ -282,8 +285,16 @@ import OfficialIcon from '../components/OfficialIcon.astro';
               </label>
               <div class="ch-form-actions">
                 <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Save Configuration</button>
+                <button type="button" class="rbx-btn rbx-btn-sm" id="cfg-toggle-active-btn" hidden>Set Private</button>
+                <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm ch-text-danger" id="cfg-archive-exp-btn" hidden>Archive</button>
               </div>
             </form>
+            <div id="cfg-meta-strip" class="ch-meta-strip" hidden>
+              <span class="rbx-pill" id="cfg-meta-privacy">Public</span>
+              <span class="rbx-pill" id="cfg-meta-avatar">MorphToR6</span>
+              <span class="rbx-pill" id="cfg-meta-apis">Studio APIs: On</span>
+              <span class="ch-muted-sm" id="cfg-meta-devices"></span>
+            </div>
           </div>
 
           <div class="ch-panel" id="ch-upload-exp-panel">
@@ -311,6 +322,105 @@ import OfficialIcon from '../components/OfficialIcon.astro';
               </div>
             </form>
           </div>
+
+          <div class="ch-panel" id="ch-versions-panel">
+            <div class="ch-panel-head">
+              <h2 class="ch-panel-title">Place Version History</h2>
+              <span class="ch-muted-sm" id="ver-selected-label">Select an experience to inspect versions</span>
+            </div>
+            <div class="ch-form-row-2" style="margin-bottom:10px">
+              <div class="rbx-field" style="margin-bottom:0">
+                <label class="rbx-label" for="ver-place-id">Place ID</label>
+                <input id="ver-place-id" type="number" min="1" class="rbx-input" placeholder="e.g. 1818" />
+              </div>
+              <div class="ch-form-actions" style="align-self:flex-end;margin-top:0">
+                <button type="button" class="rbx-btn rbx-btn-sm" id="ver-load-btn">Load Versions</button>
+              </div>
+            </div>
+            <form id="ch-version-upload-form" style="margin-bottom:12px">
+              <div class="rbx-field">
+                <label class="rbx-label" for="ver-file">New Version Place File (.rbxl / .rbxlx)</label>
+                <input id="ver-file" name="place" type="file" accept=".rbxl,.rbxlx" class="rbx-input ch-file-input" />
+              </div>
+              <div class="ch-form-actions">
+                <button type="submit" class="rbx-btn rbx-btn-sm" data-ver-mode="save">Save Version</button>
+                <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-ver-mode="publish">Publish Version</button>
+              </div>
+            </form>
+            <div class="rbx-table-wrap">
+              <table class="rbx-table">
+                <thead>
+                  <tr>
+                    <th>Version</th>
+                    <th>File</th>
+                    <th>Size</th>
+                    <th>State</th>
+                    <th>Created</th>
+                  </tr>
+                </thead>
+                <tbody id="ver-table-body">
+                  <tr>
+                    <td colspan="5" class="ch-empty-cell">No place selected.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="ch-panel" id="ch-teamcreate-panel">
+            <div class="ch-panel-head">
+              <h2 class="ch-panel-title">Team Create &amp; Collaborators</h2>
+              <span class="ch-muted-sm" id="tc-selected-label">Select an experience to manage access</span>
+            </div>
+            <div class="ch-form-row-2" style="margin-bottom:10px">
+              <div class="rbx-field" style="margin-bottom:0">
+                <label class="rbx-label" for="tc-universe-id">Universe / Place ID</label>
+                <input id="tc-universe-id" type="number" min="1" class="rbx-input" placeholder="e.g. 1818" />
+              </div>
+              <div class="ch-form-actions" style="align-self:flex-end;margin-top:0">
+                <button type="button" class="rbx-btn rbx-btn-sm" id="tc-load-btn">Load Team Create</button>
+              </div>
+            </div>
+            <label class="ch-checkbox-row">
+              <input id="tc-enabled-toggle" type="checkbox" />
+              <span>Enable Team Create for collaborative editing in Studio</span>
+            </label>
+            <form id="ch-tc-add-form" style="margin-bottom:12px">
+              <div class="ch-form-row-2">
+                <div class="rbx-field">
+                  <label class="rbx-label" for="tc-username">Username</label>
+                  <input id="tc-username" name="username" class="rbx-input" placeholder="e.g. BuilderBob" required maxlength="63" />
+                </div>
+                <div class="rbx-field">
+                  <label class="rbx-label" for="tc-action">Permission</label>
+                  <select id="tc-action" name="action" class="rbx-select">
+                    <option value="Edit">Edit</option>
+                    <option value="Play">Play</option>
+                  </select>
+                </div>
+              </div>
+              <div class="ch-form-actions">
+                <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Add Collaborator</button>
+              </div>
+            </form>
+            <div class="rbx-table-wrap">
+              <table class="rbx-table">
+                <thead>
+                  <tr>
+                    <th>User</th>
+                    <th>User ID</th>
+                    <th>Permission</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="tc-collab-body">
+                  <tr>
+                    <td colspan="4" class="ch-empty-cell">No experience selected.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -336,6 +446,33 @@ import OfficialIcon from '../components/OfficialIcon.astro';
             <tbody id="exp-table-body">
               <tr>
                 <td colspan="7" class="ch-empty-cell">Loading experiences...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Universe Places -->
+      <div class="ch-section-block" id="ch-universe-places-block" hidden>
+        <div class="ch-section-head">
+          <h2 class="ch-section-title" id="ch-univ-title">Universe Places</h2>
+          <span class="ch-muted-sm" id="ch-univ-subtitle"></span>
+        </div>
+        <div class="rbx-table-wrap">
+          <table class="rbx-table">
+            <thead>
+              <tr>
+                <th>Place</th>
+                <th>Place ID</th>
+                <th>File</th>
+                <th>Active / Max</th>
+                <th>State</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="univ-places-body">
+              <tr>
+                <td colspan="6" class="ch-empty-cell">Select an experience to inspect its universe places.</td>
               </tr>
             </tbody>
           </table>
@@ -593,6 +730,7 @@ import OfficialIcon from '../components/OfficialIcon.astro';
         <div class="ch-panel ch-panel--flush">
           <div class="ch-panel-head ch-panel-head--padded">
             <h2 class="ch-panel-title" id="mon-list-title">Game Passes</h2>
+            <span class="ch-muted-sm" id="mon-market-sync"></span>
           </div>
           <div class="rbx-table-wrap ch-table-borderless">
             <table class="rbx-table">
@@ -698,6 +836,31 @@ import OfficialIcon from '../components/OfficialIcon.astro';
 
       <div class="ch-section-block">
         <div class="ch-section-head">
+          <h2 class="ch-section-title">Market Ledger (Balances &amp; Payouts)</h2>
+          <a href="/transactions" class="rbx-see-all">Full Transaction Ledger</a>
+        </div>
+        <div class="rbx-table-wrap">
+          <table class="rbx-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Entry Type</th>
+                <th>Delta (R$)</th>
+                <th>Balance After</th>
+                <th>Reference</th>
+              </tr>
+            </thead>
+            <tbody id="an-ledger-body">
+              <tr>
+                <td colspan="5" class="ch-empty-cell">No ledger entries loaded yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="ch-section-block">
+        <div class="ch-section-head">
           <h2 class="ch-section-title">Recent Sales</h2>
           <a href="/transactions" class="rbx-see-all">Full Transaction Ledger</a>
         </div>
@@ -750,9 +913,12 @@ import OfficialIcon from '../components/OfficialIcon.astro';
             <label class="rbx-label" for="ea-price">Price (Robux)</label>
             <input id="ea-price" name="priceUnits" type="number" min="0" value="0" class="rbx-input" />
           </div>
-          <div class="ch-form-actions" style="justify-content:flex-end">
-            <button type="button" class="rbx-btn rbx-btn-sm" id="ch-edit-asset-cancel">Cancel</button>
-            <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Save Changes</button>
+          <div class="ch-form-actions" style="justify-content:space-between">
+            <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm ch-text-danger" id="ch-edit-asset-archive">Archive Asset</button>
+            <div class="ch-actions-cell">
+              <button type="button" class="rbx-btn rbx-btn-sm" id="ch-edit-asset-cancel">Cancel</button>
+              <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Save Changes</button>
+            </div>
           </div>
         </form>
       </div>
@@ -909,7 +1075,9 @@ import OfficialIcon from '../components/OfficialIcon.astro';
                 <td>${formatCompact(exp.visits)}</td>
                 <td>${exp.maxPlayers}</td>
                 <td class="ch-actions-cell">
+                  <a href="/studio?placeId=${exp.placeId}" class="rbx-btn rbx-btn-primary rbx-btn-sm">Studio</a>
                   <button type="button" class="rbx-btn rbx-btn-sm" data-exp-configure="${exp.placeId}">Configure</button>
+                  <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm" data-exp-versions="${exp.placeId}">Versions</button>
                   <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm" data-exp-monetize="${exp.placeId}">Passes</button>
                   <a href="/games/${exp.placeId}" class="rbx-btn rbx-btn-ghost rbx-btn-sm">View</a>
                 </td>
@@ -973,9 +1141,12 @@ import OfficialIcon from '../components/OfficialIcon.astro';
             <td>${exp.privateServerPrice > 0 ? `${ROBUX_MINI} ${exp.privateServerPrice}` : 'Free'}</td>
             <td>${formatCompact(exp.visits)}</td>
             <td class="ch-actions-cell">
+              <a href="/studio?placeId=${exp.placeId}" class="rbx-btn rbx-btn-primary rbx-btn-sm">Studio</a>
               <button type="button" class="rbx-btn rbx-btn-sm" data-exp-configure="${exp.placeId}">Configure</button>
               <button type="button" class="rbx-btn rbx-btn-sm" data-exp-upload="${exp.placeId}">Upload</button>
+              <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm" data-exp-versions="${exp.placeId}">Versions</button>
               <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm" data-exp-monetize="${exp.placeId}">Passes</button>
+              <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm" data-exp-toggle="${exp.placeId}" data-exp-active="${exp.isPublic ? '1' : '0'}">${exp.isPublic ? 'Deactivate' : 'Activate'}</button>
               <a href="/games/${exp.placeId}" class="rbx-btn rbx-btn-ghost rbx-btn-sm">Play</a>
             </td>
           </tr>`,
@@ -1151,9 +1322,293 @@ import OfficialIcon from '../components/OfficialIcon.astro';
       setVal('cfg-genre', exp.genre || 'all');
       setVal('cfg-max-players', String(exp.maxPlayers));
       setVal('cfg-priv-price', String(exp.privateServerPrice));
+      setVal('ver-place-id', String(exp.placeId));
       const pubEl = document.getElementById('cfg-public') as HTMLInputElement | null;
       if (pubEl) pubEl.checked = exp.isPublic;
       setText('cfg-selected-label', `Editing #${exp.placeId} (${exp.title})`);
+      const studioLink = document.getElementById('cfg-open-studio-link') as HTMLAnchorElement | null;
+      if (studioLink) {
+        studioLink.href = `/studio?placeId=${encodeURIComponent(String(exp.placeId))}`;
+        studioLink.hidden = false;
+      }
+      const toggleBtn = document.getElementById('cfg-toggle-active-btn') as HTMLButtonElement | null;
+      if (toggleBtn) {
+        toggleBtn.hidden = false;
+        toggleBtn.dataset.placeId = String(exp.placeId);
+        toggleBtn.dataset.active = exp.isPublic ? '1' : '0';
+        toggleBtn.textContent = exp.isPublic ? 'Deactivate' : 'Activate';
+      }
+      const archiveBtn = document.getElementById('cfg-archive-exp-btn') as HTMLButtonElement | null;
+      if (archiveBtn) {
+        archiveBtn.hidden = false;
+        archiveBtn.dataset.placeId = String(exp.placeId);
+      }
+      void loadExperienceConfig(exp.placeId);
+      void loadUniversePlaces(exp.placeId);
+      void loadTeamCreate(exp.placeId);
+    }
+
+    async function loadTeamCreate(universeId: number): Promise<void> {
+      const tbody = document.getElementById('tc-collab-body');
+      const label = document.getElementById('tc-selected-label');
+      const inp = document.getElementById('tc-universe-id') as HTMLInputElement | null;
+      const toggle = document.getElementById('tc-enabled-toggle') as HTMLInputElement | null;
+      if (!universeId || universeId <= 0) return;
+      if (inp) inp.value = String(universeId);
+      if (label) label.textContent = `Universe #${universeId}`;
+      if (tbody) tbody.innerHTML = `<tr><td colspan="4" class="ch-empty-cell">Loading collaborators...</td></tr>`;
+      try {
+        const [setRes, colRes] = await Promise.all([
+          fetch(`/team-create-api/v1/universes/${encodeURIComponent(String(universeId))}/settings`, {
+            credentials: 'same-origin',
+          }),
+          fetch(`/team-create-api/v1/universes/${encodeURIComponent(String(universeId))}/collaborators`, {
+            credentials: 'same-origin',
+          }),
+        ]);
+        if (setRes.ok && toggle) {
+          const sdata = (await setRes.json().catch(() => ({}))) as { isEnabled?: boolean };
+          toggle.checked = Boolean(sdata.isEnabled);
+        }
+        if (!tbody) return;
+        if (!colRes.ok) {
+          tbody.innerHTML = `<tr><td colspan="4" class="ch-empty-cell">Team Create API unavailable (HTTP ${colRes.status}).</td></tr>`;
+          return;
+        }
+        const cdata = (await colRes.json().catch(() => ({}))) as {
+          data?: Array<{ subjectId: number; username: string; action: string }>;
+        };
+        const rows = Array.isArray(cdata.data) ? cdata.data : [];
+        if (!rows.length) {
+          tbody.innerHTML = `<tr><td colspan="4" class="ch-empty-cell">No collaborators added yet.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = rows
+          .map(
+            (r) => `
+            <tr>
+              <td><strong>${escapeHtml(r.username)}</strong></td>
+              <td><code>#${r.subjectId}</code></td>
+              <td><span class="rbx-pill">${escapeHtml(r.action)}</span></td>
+              <td>
+                <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm ch-text-danger" data-tc-remove="${r.subjectId}" data-tc-uid="${universeId}">Remove</button>
+              </td>
+            </tr>`,
+          )
+          .join('');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to load Team Create';
+        if (tbody) tbody.innerHTML = `<tr><td colspan="4" class="ch-empty-cell">${escapeHtml(msg)}</td></tr>`;
+      }
+    }
+
+    async function loadExperienceConfig(placeId: number): Promise<void> {
+      const strip = document.getElementById('cfg-meta-strip');
+      if (!strip || !placeId || placeId <= 0) return;
+      try {
+        const res = await fetch(`/roblox/creator/experiences/${encodeURIComponent(String(placeId))}/configuration`, {
+          credentials: 'same-origin',
+        });
+        if (!res.ok) {
+          strip.hidden = true;
+          return;
+        }
+        const cfg = (await res.json()) as {
+          privacyType?: string;
+          universeAvatarType?: string;
+          isStudioAccessToApisAllowed?: boolean;
+          playableDevices?: string[];
+          maxPlayers?: number;
+          privateServerPrice?: number;
+        };
+        setText('cfg-meta-privacy', cfg.privacyType || 'Public');
+        setText('cfg-meta-avatar', cfg.universeAvatarType || 'MorphToR6');
+        setText('cfg-meta-apis', `Studio APIs: ${cfg.isStudioAccessToApisAllowed === false ? 'Off' : 'On'}`);
+        setText(
+          'cfg-meta-devices',
+          Array.isArray(cfg.playableDevices) && cfg.playableDevices.length ? cfg.playableDevices.join(', ') : '',
+        );
+        strip.hidden = false;
+      } catch {
+        strip.hidden = true;
+      }
+    }
+
+    async function loadUniversePlaces(universeId: number): Promise<void> {
+      const block = document.getElementById('ch-universe-places-block');
+      const tbody = document.getElementById('univ-places-body');
+      const sub = document.getElementById('ch-univ-subtitle');
+      if (!block || !tbody || !universeId || universeId <= 0) return;
+      block.hidden = false;
+      if (sub) sub.textContent = `Universe #${universeId}`;
+      tbody.innerHTML = `<tr><td colspan="6" class="ch-empty-cell">Loading universe places...</td></tr>`;
+      try {
+        const res = await fetch(`/roblox/creator/universes/${encodeURIComponent(String(universeId))}/places`, {
+          credentials: 'same-origin',
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          places?: Array<Record<string, unknown>>;
+          error?: string;
+        };
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        const places = Array.isArray(data.places) ? data.places : [];
+        if (!places.length) {
+          tbody.innerHTML = `<tr><td colspan="6" class="ch-empty-cell">No places in universe #${universeId}.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = places
+          .map((raw) => {
+            const pid = Number(raw.placeId ?? raw.place_id ?? universeId);
+            const title = String(raw.title ?? raw.name ?? `Place #${pid}`);
+            const pfile = String(raw.placeFile ?? raw.place_file ?? 'baseplate');
+            const active = Number(raw.activePlayers ?? raw.active_players ?? 0) || 0;
+            const maxP = Number(raw.maxPlayers ?? raw.max_players ?? 12) || 12;
+            const isPub = Boolean(raw.public ?? raw.isPublic ?? raw.isPublished ?? true);
+            return `
+              <tr>
+                <td><strong>${escapeHtml(title)}</strong></td>
+                <td><code>#${pid}</code></td>
+                <td><code>${escapeHtml(pfile)}</code></td>
+                <td>${active} / ${maxP}</td>
+                <td>${renderStatusBadge(isPub, 'Public', 'Private')}</td>
+                <td class="ch-actions-cell">
+                  <a href="/studio?placeId=${pid}" class="rbx-btn rbx-btn-primary rbx-btn-sm">Studio</a>
+                  <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm" data-exp-versions="${pid}">Versions</button>
+                  <a href="/games/${pid}" class="rbx-btn rbx-btn-ghost rbx-btn-sm">Play</a>
+                </td>
+              </tr>`;
+          })
+          .join('');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to load universe places';
+        tbody.innerHTML = `<tr><td colspan="6" class="ch-empty-cell">${escapeHtml(msg)}</td></tr>`;
+      }
+    }
+
+    async function loadMarketBalanceAndLedger(): Promise<void> {
+      const ledgerBody = document.getElementById('an-ledger-body');
+      try {
+        const res = await fetch('/roblox/market/balances/me?limit=15', { credentials: 'same-origin' });
+        if (!res.ok) {
+          if (ledgerBody) ledgerBody.innerHTML = `<tr><td colspan="5" class="ch-empty-cell">Sign in to view market ledger.</td></tr>`;
+          return;
+        }
+        const data = (await res.json()) as {
+          balanceUnits?: number;
+          ledger?: Array<{
+            ledgerId: number;
+            tradeId: number | null;
+            entryType: string;
+            deltaUnits: number;
+            balanceAfterUnits: number;
+            createdAt: string;
+          }>;
+        };
+        if (typeof data.balanceUnits === 'number' && Number.isFinite(data.balanceUnits)) {
+          setText('an-balance', `R$ ${formatCompact(data.balanceUnits)}`);
+        }
+        if (!ledgerBody) return;
+        const rows = Array.isArray(data.ledger) ? data.ledger : [];
+        if (!rows.length) {
+          ledgerBody.innerHTML = `<tr><td colspan="5" class="ch-empty-cell">No ledger entries recorded yet.</td></tr>`;
+          return;
+        }
+        ledgerBody.innerHTML = rows
+          .map((row) => {
+            const delta = Number(row.deltaUnits || 0);
+            const cls = delta > 0 ? 'ch-num-pos' : delta < 0 ? 'ch-text-danger' : '';
+            const sign = delta > 0 ? '+' : '';
+            return `
+              <tr>
+                <td>${escapeHtml(formatDateShort(row.createdAt))}</td>
+                <td><span class="rbx-pill">${escapeHtml(row.entryType)}</span></td>
+                <td class="${cls}">${sign}${delta}</td>
+                <td>R$ ${formatCompact(Number(row.balanceAfterUnits || 0))}</td>
+                <td><code>${row.tradeId ? `trade #${row.tradeId}` : `#${row.ledgerId}`}</code></td>
+              </tr>`;
+          })
+          .join('');
+      } catch {
+        if (ledgerBody) ledgerBody.innerHTML = `<tr><td colspan="5" class="ch-empty-cell">Market ledger unavailable.</td></tr>`;
+      }
+    }
+
+    interface PlaceVersionRow {
+      versionNumber: number;
+      placeId: number;
+      fileName: string;
+      size: number;
+      isPublished: boolean;
+      created: string;
+    }
+
+    async function loadPlaceVersions(placeId: number): Promise<void> {
+      const tbody = document.getElementById('ver-table-body');
+      const label = document.getElementById('ver-selected-label');
+      if (!placeId || placeId <= 0) {
+        if (tbody) tbody.innerHTML = `<tr><td colspan="5" class="ch-empty-cell">Enter a valid Place ID.</td></tr>`;
+        return;
+      }
+      const inp = document.getElementById('ver-place-id') as HTMLInputElement | null;
+      if (inp) inp.value = String(placeId);
+      if (label) label.textContent = `Place #${placeId}`;
+      if (tbody) tbody.innerHTML = `<tr><td colspan="5" class="ch-empty-cell">Loading version history...</td></tr>`;
+      try {
+        const res = await fetch(`/roblox/creator/experiences/${encodeURIComponent(String(placeId))}/versions`, {
+          credentials: 'same-origin',
+        });
+        const data = (await res.json()) as { versions?: PlaceVersionRow[]; error?: string };
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        const versions = Array.isArray(data.versions) ? data.versions : [];
+        if (!tbody) return;
+        if (!versions.length) {
+          tbody.innerHTML = `<tr><td colspan="5" class="ch-empty-cell">No saved versions for place #${placeId} yet.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = versions
+          .map(
+            (v) => `
+            <tr>
+              <td><code>v${v.versionNumber}</code></td>
+              <td><code>${escapeHtml(v.fileName)}</code></td>
+              <td>${escapeHtml(formatBytes(v.size))}</td>
+              <td>${renderStatusBadge(Boolean(v.isPublished), 'Published', 'Saved')}</td>
+              <td>${escapeHtml(formatDateShort(v.created))}</td>
+            </tr>`,
+          )
+          .join('');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to load version history';
+        if (tbody) tbody.innerHTML = `<tr><td colspan="5" class="ch-empty-cell">${escapeHtml(msg)}</td></tr>`;
+      }
+    }
+
+    async function setExperienceActive(placeId: number, active: boolean): Promise<void> {
+      const action = active ? 'activate' : 'deactivate';
+      const res = await fetch(`/roblox/creator/experiences/${encodeURIComponent(String(placeId))}/${action}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    }
+
+    async function archiveExperience(placeId: number): Promise<void> {
+      const res = await fetch(`/roblox/creator/experiences/${encodeURIComponent(String(placeId))}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    }
+
+    async function archiveAsset(assetId: number): Promise<void> {
+      const res = await fetch(`/roblox/creator/assets/${encodeURIComponent(String(assetId))}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     }
 
     async function loadDashboard(): Promise<void> {
@@ -1196,7 +1651,8 @@ import OfficialIcon from '../components/OfficialIcon.astro';
                   <td><strong>${escapeHtml(p.name)}</strong></td>
                   <td><code>${escapeHtml(p.file)}</code></td>
                   <td>${p.size ? escapeHtml(formatBytes(p.size)) : '—'}</td>
-                  <td>
+                  <td class="ch-actions-cell">
+                    <a href="/studio?place=${encodeURIComponent(p.name)}" class="rbx-btn rbx-btn-sm">Studio</a>
                     <button type="button" class="rbx-btn rbx-btn-play rbx-btn-sm" data-launch-place="${escapeHtml(p.name)}">
                       Start Room
                     </button>
@@ -1332,9 +1788,35 @@ import OfficialIcon from '../components/OfficialIcon.astro';
       if (!placeId || placeId <= 0) return;
       monState.placeId = placeId;
       const bodyEl = document.getElementById('mon-table-body');
+      const syncEl = document.getElementById('mon-market-sync');
       if (bodyEl) bodyEl.innerHTML = `<tr><td colspan="4" class="ch-empty-cell">Loading items for #${placeId}...</td></tr>`;
-      const data = await CreatorApi.listMonetization(placeId);
+      const [data, mktPassesRes, mktDevRes] = await Promise.all([
+        CreatorApi.listMonetization(placeId),
+        fetch(`/roblox/market/game-passes?placeId=${encodeURIComponent(String(placeId))}&limit=50`, {
+          credentials: 'same-origin',
+        }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(`/roblox/market/developer-products?placeId=${encodeURIComponent(String(placeId))}&limit=50`, {
+          credentials: 'same-origin',
+        }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ]);
       monState = { placeId, ...data };
+      if (syncEl) {
+        const gpCount = Array.isArray(mktPassesRes?.data)
+          ? mktPassesRes.data.length
+          : Array.isArray(mktPassesRes?.gamePasses)
+            ? mktPassesRes.gamePasses.length
+            : Array.isArray(mktPassesRes?.listings)
+              ? mktPassesRes.listings.length
+              : 0;
+        const dpCount = Array.isArray(mktDevRes?.data)
+          ? mktDevRes.data.length
+          : Array.isArray(mktDevRes?.developerProducts)
+            ? mktDevRes.developerProducts.length
+            : Array.isArray(mktDevRes?.listings)
+              ? mktDevRes.listings.length
+              : 0;
+        syncEl.textContent = `Market live: ${gpCount} pass(es), ${dpCount} dev product(s)`;
+      }
       renderMonTable();
     }
 
@@ -1667,7 +2149,193 @@ import OfficialIcon from '../components/OfficialIcon.astro';
       }
     });
 
+    /* Team Create load, toggle, add collaborator */
+    document.getElementById('tc-load-btn')?.addEventListener('click', () => {
+      const uid = Number((document.getElementById('tc-universe-id') as HTMLInputElement | null)?.value || 0);
+      if (!uid) {
+        window.rbxToast?.('Enter a Universe / Place ID', 'error');
+        return;
+      }
+      void loadTeamCreate(uid);
+    });
+
+    document.getElementById('tc-enabled-toggle')?.addEventListener('change', async (e) => {
+      const toggle = e.currentTarget as HTMLInputElement;
+      if (!requireTransactAccount('update Team Create settings')) {
+        toggle.checked = !toggle.checked;
+        return;
+      }
+      const uid = Number((document.getElementById('tc-universe-id') as HTMLInputElement | null)?.value || 0);
+      if (!uid) {
+        window.rbxToast?.('Enter a Universe / Place ID first', 'error');
+        toggle.checked = !toggle.checked;
+        return;
+      }
+      const isEnabled = toggle.checked;
+      try {
+        const res = await fetch(`/team-create-api/v1/universes/${encodeURIComponent(String(uid))}/settings`, {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ isEnabled }),
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        window.rbxToast?.(`Team Create ${isEnabled ? 'enabled' : 'disabled'} for #${uid}`, 'success');
+      } catch (err) {
+        toggle.checked = !isEnabled;
+        if (handleTransactionError(err, 'update Team Create settings')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Failed to update Team Create', 'error');
+      }
+    });
+
+    document.getElementById('ch-tc-add-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!requireTransactAccount('add Team Create collaborators')) return;
+      const form = e.currentTarget as HTMLFormElement;
+      const uid = Number((document.getElementById('tc-universe-id') as HTMLInputElement | null)?.value || 0);
+      const username = (document.getElementById('tc-username') as HTMLInputElement | null)?.value.trim() || '';
+      const action = (document.getElementById('tc-action') as HTMLSelectElement | null)?.value || 'Edit';
+      if (!uid || !username) {
+        window.rbxToast?.('Enter a Universe / Place ID and username', 'error');
+        return;
+      }
+      try {
+        const res = await fetch(`/team-create-api/v1/universes/${encodeURIComponent(String(uid))}/collaborators`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, action }),
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        form.reset();
+        window.rbxToast?.(`Added ${username} (${action}) to #${uid}`, 'success');
+        await loadTeamCreate(uid);
+      } catch (err) {
+        if (handleTransactionError(err, 'add Team Create collaborators')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Failed to add collaborator', 'error');
+      }
+    });
+
+    /* Sync Place ID change across Configure, Versions, and Team Create panels */
+    document.getElementById('cfg-place-id')?.addEventListener('change', (e) => {
+      const pid = Number((e.currentTarget as HTMLInputElement).value || 0);
+      if (pid <= 0) return;
+      const studioLink = document.getElementById('cfg-open-studio-link') as HTMLAnchorElement | null;
+      if (studioLink) {
+        studioLink.href = `/studio?placeId=${encodeURIComponent(String(pid))}`;
+        studioLink.hidden = false;
+      }
+      const verInp = document.getElementById('ver-place-id') as HTMLInputElement | null;
+      if (verInp && !verInp.value) verInp.value = String(pid);
+      const tcInp = document.getElementById('tc-universe-id') as HTMLInputElement | null;
+      if (tcInp && !tcInp.value) tcInp.value = String(pid);
+      void loadExperienceConfig(pid);
+      void loadUniversePlaces(pid);
+    });
+
+    /* Version History load & upload */
+    document.getElementById('ver-load-btn')?.addEventListener('click', () => {
+      const pid = Number((document.getElementById('ver-place-id') as HTMLInputElement | null)?.value || 0);
+      if (!pid) {
+        window.rbxToast?.('Enter a Place ID to load versions', 'error');
+        return;
+      }
+      void loadPlaceVersions(pid);
+    });
+
+    document.getElementById('ch-version-upload-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!requireTransactAccount('save or publish place versions')) return;
+      const pid = Number((document.getElementById('ver-place-id') as HTMLInputElement | null)?.value || 0);
+      const file = (document.getElementById('ver-file') as HTMLInputElement | null)?.files?.[0] ?? null;
+      if (!pid) {
+        window.rbxToast?.('Enter a Place ID first', 'error');
+        return;
+      }
+      if (!file) {
+        window.rbxToast?.('Choose a .rbxl or .rbxlx file', 'error');
+        return;
+      }
+      const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
+      const isPublish = submitter?.dataset.verMode === 'publish';
+      const fd = new FormData();
+      fd.append('place', file, file.name);
+      const endpoint = isPublish
+        ? `/roblox/creator/experiences/${encodeURIComponent(String(pid))}/publish`
+        : `/roblox/creator/experiences/${encodeURIComponent(String(pid))}/versions?versionType=Saved`;
+      try {
+        const res = await fetch(endpoint, { method: 'POST', credentials: 'same-origin', body: fd });
+        const data = (await res.json().catch(() => ({}))) as { versionNumber?: number; error?: string };
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        (e.currentTarget as HTMLFormElement).reset();
+        window.rbxToast?.(
+          `${isPublish ? 'Published' : 'Saved'} version v${data.versionNumber ?? '?'} for place #${pid}`,
+          'success',
+        );
+        await Promise.all([loadPlaceVersions(pid), loadRccPlaces()]);
+      } catch (err) {
+        if (handleTransactionError(err, 'save or publish place versions')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Version upload failed', 'error');
+      }
+    });
+
+    /* Configure panel Activate/Deactivate & Archive */
+    document.getElementById('cfg-toggle-active-btn')?.addEventListener('click', async (e) => {
+      if (!requireTransactAccount('change experience visibility')) return;
+      const btn = e.currentTarget as HTMLButtonElement;
+      const pid = Number(btn.dataset.placeId || 0);
+      const nextActive = btn.dataset.active !== '1';
+      if (!pid) return;
+      try {
+        await setExperienceActive(pid, nextActive);
+        window.rbxToast?.(`Place #${pid} is now ${nextActive ? 'Public' : 'Private'}`, 'success');
+        await loadDashboard();
+        const updated = dashboard?.experiences.find((x) => x.placeId === pid);
+        if (updated) fillConfigExperienceForm(updated);
+      } catch (err) {
+        if (handleTransactionError(err, 'change experience visibility')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Visibility update failed', 'error');
+      }
+    });
+
+    document.getElementById('cfg-archive-exp-btn')?.addEventListener('click', async (e) => {
+      if (!requireTransactAccount('archive an experience')) return;
+      const pid = Number((e.currentTarget as HTMLButtonElement).dataset.placeId || 0);
+      if (!pid) return;
+      try {
+        await archiveExperience(pid);
+        window.rbxToast?.(`Archived place #${pid}`, 'info');
+        await loadDashboard();
+        const updated = dashboard?.experiences.find((x) => x.placeId === pid);
+        if (updated) fillConfigExperienceForm(updated);
+      } catch (err) {
+        if (handleTransactionError(err, 'archive an experience')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Archive failed', 'error');
+      }
+    });
+
     /* Edit Asset Modal Submit */
+    document.getElementById('ch-edit-asset-archive')?.addEventListener('click', async () => {
+      if (!requireTransactAccount('archive assets')) return;
+      const id = Number((document.getElementById('ea-id') as HTMLInputElement).value);
+      if (!id) return;
+      try {
+        await archiveAsset(id);
+        closeEditAssetModal();
+        window.rbxToast?.(`Archived asset #${id}`, 'info');
+        await loadDashboard();
+      } catch (err) {
+        if (handleTransactionError(err, 'archive assets')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Archive failed', 'error');
+      }
+    });
+
     document.getElementById('ch-edit-asset-close')?.addEventListener('click', closeEditAssetModal);
     document.getElementById('ch-edit-asset-cancel')?.addEventListener('click', closeEditAssetModal);
     document.getElementById('ch-edit-asset-modal')?.addEventListener('click', (e) => {
@@ -1783,6 +2451,29 @@ import OfficialIcon from '../components/OfficialIcon.astro';
         return;
       }
 
+      if (btn.dataset.expVersions) {
+        const pid = Number(btn.dataset.expVersions);
+        switchView('experiences');
+        void loadPlaceVersions(pid);
+        document.getElementById('ch-versions-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
+
+      if (btn.dataset.expToggle) {
+        if (!requireTransactAccount('change experience visibility')) return;
+        const pid = Number(btn.dataset.expToggle);
+        const nextActive = btn.dataset.expActive !== '1';
+        try {
+          await setExperienceActive(pid, nextActive);
+          window.rbxToast?.(`Place #${pid} is now ${nextActive ? 'Public' : 'Private'}`, 'success');
+          await loadDashboard();
+        } catch (err) {
+          if (handleTransactionError(err, 'change experience visibility')) return;
+          window.rbxToast?.(err instanceof Error ? err.message : 'Visibility update failed', 'error');
+        }
+        return;
+      }
+
       if (btn.dataset.expMonetize) {
         const pid = Number(btn.dataset.expMonetize);
         switchView('monetization');
@@ -1865,6 +2556,31 @@ import OfficialIcon from '../components/OfficialIcon.astro';
         return;
       }
 
+      if (btn.dataset.tcRemove) {
+        if (!requireTransactAccount('remove Team Create collaborators')) return;
+        const subId = Number(btn.dataset.tcRemove);
+        const uid = Number(btn.dataset.tcUid || 0);
+        if (!uid || !subId) return;
+        try {
+          const res = await fetch(`/team-create-api/v1/universes/${encodeURIComponent(String(uid))}/collaborators`, {
+            method: 'DELETE',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ subjectId: subId }),
+          });
+          if (!res.ok) {
+            const data = (await res.json().catch(() => ({}))) as { error?: string };
+            throw new Error(data.error || `HTTP ${res.status}`);
+          }
+          window.rbxToast?.(`Removed collaborator #${subId}`, 'info');
+          await loadTeamCreate(uid);
+        } catch (err) {
+          if (handleTransactionError(err, 'remove Team Create collaborators')) return;
+          window.rbxToast?.(err instanceof Error ? err.message : 'Remove failed', 'error');
+        }
+        return;
+      }
+
       if (btn.dataset.monDel) {
         if (!requireTransactAccount('delete monetization items')) return;
         const [kind, idStr] = btn.dataset.monDel.split(':');
@@ -1884,9 +2600,17 @@ import OfficialIcon from '../components/OfficialIcon.astro';
     });
 
     /* Initial Boot */
+    const qs = new URLSearchParams(window.location.search);
+    const qsView = qs.get('view') as ViewKey | null;
+    const qsPlaceId = Number(qs.get('placeId') || 0);
     const hashView = window.location.hash.replace('#', '') as ViewKey;
-    if (['overview', 'experiences', 'avatar-items', 'dev-items', 'monetization', 'analytics'].includes(hashView)) {
+    const validViews: ViewKey[] = ['overview', 'experiences', 'avatar-items', 'dev-items', 'monetization', 'analytics'];
+    if (qsView && validViews.includes(qsView)) {
+      switchView(qsView);
+    } else if (validViews.includes(hashView)) {
       switchView(hashView);
+    } else if (qsPlaceId > 0) {
+      switchView('experiences');
     }
 
     onGuestStateChange(() => {
@@ -1900,7 +2624,21 @@ import OfficialIcon from '../components/OfficialIcon.astro';
 
     void fetchAccountMe().then(() => {
       syncGuestBanner();
-      return Promise.all([loadDashboard(), loadRccPlaces()]);
+      return Promise.all([loadDashboard(), loadRccPlaces(), loadMarketBalanceAndLedger()]);
+    }).then(() => {
+      if (qsPlaceId > 0) {
+        const exp = dashboard?.experiences.find((x) => x.placeId === qsPlaceId);
+        if (exp) fillConfigExperienceForm(exp);
+        else {
+          const inp = document.getElementById('cfg-place-id') as HTMLInputElement | null;
+          if (inp) inp.value = String(qsPlaceId);
+          void loadExperienceConfig(qsPlaceId);
+          void loadUniversePlaces(qsPlaceId);
+          void loadTeamCreate(qsPlaceId);
+        }
+        void loadPlaceVersions(qsPlaceId);
+        void loadMonetization(qsPlaceId);
+      }
     });
   </script>
 
@@ -2297,6 +3035,16 @@ import OfficialIcon from '../components/OfficialIcon.astro';
     .ch-muted-sm {
       font-size: 12px;
       color: var(--rbx-text-muted);
+    }
+
+    .ch-meta-strip {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--rbx-border);
     }
 
     .ch-num-pos {

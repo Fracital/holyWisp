@@ -45,6 +45,7 @@ import '../styles/upstream/loading-overlay.css';
         width: 100%;
         height: 100%;
         overflow: hidden;
+        overscroll-behavior: none;
         background: #0a0c10;
         color: #f7f7f8;
       }
@@ -53,7 +54,10 @@ import '../styles/upstream/loading-overlay.css';
         position: relative;
         width: 100vw;
         height: 100vh;
+        height: 100dvh;
         overflow: hidden;
+        user-select: none;
+        -webkit-user-select: none;
         background: #0a0c10;
       }
 
@@ -912,6 +916,8 @@ import '../styles/upstream/loading-overlay.css';
         }
 
         function showRecoveryFallback(title, message, reasonCode) {
+          const wasmOverlay = document.getElementById('loading-overlay');
+          if (wasmOverlay) wasmOverlay.hidden = true;
           if (playLoadingOverlay) playLoadingOverlay.hidden = false;
           if (playLoadingTitle) playLoadingTitle.textContent = title || 'Connection interrupted';
           if (playLoadingStatus) {
@@ -1022,10 +1028,10 @@ import '../styles/upstream/loading-overlay.css';
           const msg = String(ev.message || ev.detail || ev.code || '');
           if (
             ev.kind === 'failure' ||
-            /\b(277|274|261|260)\b/.test(msg) ||
+            /(?:Error Code:\s*|error\s*)(277|274|261|260)\b/i.test(msg) ||
             /Failed to start network client|relay connection closed|Error while streaming data/i.test(msg)
           ) {
-            void triggerAutoRejoin('Server restarting, reconnecting...');
+            void triggerAutoRejoin('Server restarting, reconnecting...', 'disconnect');
           }
         };
 
@@ -1035,7 +1041,7 @@ import '../styles/upstream/loading-overlay.css';
           if (exited || autoRejoinInFlight) return;
           const joined = args.map((a) => String(a ?? '')).join(' ');
           if (/Failed to start network client|Error Code:\s*(277|274|261|260)|relay connection closed|Error while streaming data/i.test(joined)) {
-            void triggerAutoRejoin('Server restarting, reconnecting...');
+            void triggerAutoRejoin('Server restarting, reconnecting...', 'disconnect');
           }
         };
 
@@ -1051,7 +1057,13 @@ import '../styles/upstream/loading-overlay.css';
         function notifyParentExit(reason, detail) {
           if (exited) return;
           exited = true;
+          stopLiveTelemetryPump();
           postStudioStage('exit', { reason: reason || 'exit' });
+          try {
+            if (typeof detachParentListeners === 'function') detachParentListeners();
+          } catch {
+            // ignore
+          }
           try {
             if (document.pointerLockElement) document.exitPointerLock?.();
           } catch {
@@ -1445,14 +1457,16 @@ import '../styles/upstream/loading-overlay.css';
         document.addEventListener('pointerlockchange', syncPointerLockState);
         document.addEventListener('pointerlockerror', syncPointerLockState);
 
-        // Focus canvas cleanly on pointer interaction, without stealing focus back from hidden chat text inputs.
-        playCanvas?.addEventListener('mousedown', () => {
+        // Focus canvas cleanly on pointer/touch interaction, without stealing focus back from hidden chat text inputs.
+        const focusCanvasIfIdle = () => {
           const active = document.activeElement;
           if (active && (active.id === 'input-textarea' || active.id === 'input-input')) return;
           if (active !== playCanvas) {
             playCanvas.focus({ preventScroll: true });
           }
-        });
+        };
+        playCanvas?.addEventListener('mousedown', focusCanvasIfIdle);
+        playCanvas?.addEventListener('touchstart', focusCanvasIfIdle, { passive: true });
 
         // Browser chord preservation + Alt menu-bar focus prevention
         const isBrowserChord = (e) => {
@@ -1489,7 +1503,7 @@ import '../styles/upstream/loading-overlay.css';
               e.code === 'ArrowRight')
           ) {
             const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
-            if (tag !== 'input' && tag !== 'textarea') {
+            if (tag !== 'input' && tag !== 'textarea' && !(e.target && e.target.isContentEditable)) {
               e.preventDefault();
             }
           }
@@ -1628,7 +1642,6 @@ import '../styles/upstream/loading-overlay.css';
           const uname = activeUser.username && activeUser.username !== 'Guest' ? activeUser.username : `Guest ${Math.abs(uid)}`;
           const dname = activeUser.displayName && activeUser.displayName !== 'Guest' ? activeUser.displayName : uname;
           const charApp = `${window.location.origin}/v1/avatar-fetch/?placeId=${reqPlaceId}&userId=${uid}`;
-          const host = window.location.host || 'roblox.int.eli.gift';
           const hostname = window.location.hostname || 'roblox.int.eli.gift';
           const payload = {
             jobId: reqJobId,
@@ -1943,17 +1956,48 @@ import '../styles/upstream/loading-overlay.css';
               username: activeUser.username || 'Guest',
             });
           };
+          const updateRelayUrls = (nextRoomId, nextTicket) => {
+            roomIdStr = String(nextRoomId);
+            if (nextTicket !== undefined) ticketStr = String(nextTicket);
+            defaultWsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws?ticket=${encodeURIComponent(ticketStr)}`;
+            defaultWtUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}&ticket=${encodeURIComponent(ticketStr)}`;
+            wsRelayUrl = qs.get('wsRelayUrl') || defaultWsUrl;
+            wtRelayUrl = qs.get('wtRelayUrl') || defaultWtUrl;
+          };
+          const applyJoinedRoom = (joined, fallbackRoomId) => {
+            updateRelayUrls(joined.roomId || fallbackRoomId, joined.ticket);
+            if (joined.username) {
+              activeUser = {
+                userId: Number(joined.userId || activeUser.userId || 0) || 0,
+                username: String(joined.username),
+                displayName: String(joined.displayName || joined.username),
+              };
+            }
+            try {
+              const joinUidNum = Number(joined.userId);
+              const parts = [
+                `roomId=${encodeURIComponent(roomIdStr)}`,
+                `ticket=${encodeURIComponent(ticketStr)}`,
+              ];
+              if (Number.isFinite(joinUidNum) && joinUidNum !== 0) {
+                parts.push(`userId=${encodeURIComponent(String(Math.trunc(joinUidNum)))}`);
+              }
+              if (joined.username) {
+                parts.push(`username=${encodeURIComponent(String(joined.username))}`);
+              }
+              document.cookie = `rbx_play_join=${parts.join('&')}; path=/; SameSite=Lax`;
+            } catch {}
+            broadcastRoom();
+          };
           if (!needsRoomBootstrap) {
             broadcastRoom();
             return true;
           }
-          const hasRealRoomId = /^[0-9a-f]{16}$/i.test(roomIdStr);
-          if (hasRealRoomId) {
+          const isResumeAttempt = qs.get('resume') === '1';
+          let tryExistingRoom = /^[0-9a-f]{16}$/i.test(roomIdStr);
+          if (tryExistingRoom) {
             if (studioMode === 'run') {
-              defaultWsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws?ticket=${encodeURIComponent(ticketStr)}`;
-              defaultWtUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}&ticket=${encodeURIComponent(ticketStr)}`;
-              wsRelayUrl = qs.get('wsRelayUrl') || defaultWsUrl;
-              wtRelayUrl = qs.get('wtRelayUrl') || defaultWtUrl;
+              updateRelayUrls(roomIdStr);
               broadcastRoom();
               return true;
             }
@@ -1968,41 +2012,20 @@ import '../styles/upstream/loading-overlay.css';
                 body: JSON.stringify(joinPayload),
               });
               if (joinRes.status === 404) {
-                showRecoveryFallback('Room not found', 'This Team Test room has ended.', 'room_not_found');
-                return false;
-              }
-              if (!joinRes.ok) return false;
-              const joined = await joinRes.json();
-              if (!joined?.ticket) return false;
-              roomIdStr = String(joined.roomId || roomIdStr);
-              ticketStr = String(joined.ticket);
-              defaultWsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws?ticket=${encodeURIComponent(ticketStr)}`;
-              defaultWtUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}&ticket=${encodeURIComponent(ticketStr)}`;
-              wsRelayUrl = qs.get('wsRelayUrl') || defaultWsUrl;
-              wtRelayUrl = qs.get('wtRelayUrl') || defaultWtUrl;
-              if (joined.username) {
-                activeUser = {
-                  userId: Number(joined.userId || activeUser.userId || 0) || 0,
-                  username: String(joined.username),
-                  displayName: String(joined.displayName || joined.username),
-                };
-              }
-              try {
-                const joinUidNum = Number(joined.userId);
-                const parts = [
-                  `roomId=${encodeURIComponent(roomIdStr)}`,
-                  `ticket=${encodeURIComponent(ticketStr)}`,
-                ];
-                if (Number.isFinite(joinUidNum) && joinUidNum !== 0) {
-                  parts.push(`userId=${encodeURIComponent(String(Math.trunc(joinUidNum)))}`);
+                if (isResumeAttempt) {
+                  // Stale room id after a server restart or manual reconnect: create a fresh room below.
+                  tryExistingRoom = false;
+                } else {
+                  showRecoveryFallback('Room not found', 'This Team Test room has ended.', 'room_not_found');
+                  return false;
                 }
-                if (joined.username) {
-                  parts.push(`username=${encodeURIComponent(String(joined.username))}`);
-                }
-                document.cookie = `rbx_play_join=${parts.join('&')}; path=/; SameSite=Lax`;
-              } catch {}
-              broadcastRoom();
-              return true;
+              } else {
+                if (!joinRes.ok) return false;
+                const joined = await joinRes.json();
+                if (!joined?.ticket) return false;
+                applyJoinedRoom(joined, roomIdStr);
+                return true;
+              }
             } catch {
               return false;
             }
@@ -2081,11 +2104,7 @@ import '../styles/upstream/loading-overlay.css';
             const room = await createRes.json();
             if (!room?.id) return false;
             if (studioMode === 'run') {
-              roomIdStr = String(room.id);
-              defaultWsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws?ticket=${encodeURIComponent(ticketStr)}`;
-              defaultWtUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}&ticket=${encodeURIComponent(ticketStr)}`;
-              wsRelayUrl = qs.get('wsRelayUrl') || defaultWsUrl;
-              wtRelayUrl = qs.get('wtRelayUrl') || defaultWtUrl;
+              updateRelayUrls(room.id);
               broadcastRoom();
               return true;
             }
@@ -2098,43 +2117,77 @@ import '../styles/upstream/loading-overlay.css';
             if (!joinRes.ok) return false;
             const joined = await joinRes.json();
             if (!joined?.ticket) return false;
-            roomIdStr = String(joined.roomId || room.id);
-            ticketStr = String(joined.ticket);
-            defaultWsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws?ticket=${encodeURIComponent(ticketStr)}`;
-            defaultWtUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}&ticket=${encodeURIComponent(ticketStr)}`;
-            wsRelayUrl = qs.get('wsRelayUrl') || defaultWsUrl;
-            wtRelayUrl = qs.get('wtRelayUrl') || defaultWtUrl;
-            if (joined.username) {
-              activeUser = {
-                userId: Number(joined.userId || activeUser.userId || 0) || 0,
-                username: String(joined.username),
-                displayName: String(joined.displayName || joined.username),
-              };
-            }
-            try {
-              const joinUidNum = Number(joined.userId);
-              const parts = [
-                `roomId=${encodeURIComponent(roomIdStr)}`,
-                `ticket=${encodeURIComponent(ticketStr)}`,
-              ];
-              if (Number.isFinite(joinUidNum) && joinUidNum !== 0) {
-                parts.push(`userId=${encodeURIComponent(String(Math.trunc(joinUidNum)))}`);
-              }
-              if (joined.username) {
-                parts.push(`username=${encodeURIComponent(String(joined.username))}`);
-              }
-              document.cookie = `rbx_play_join=${parts.join('&')}; path=/; SameSite=Lax`;
-            } catch {}
-            broadcastRoom();
+            applyJoinedRoom(joined, room.id);
             return true;
           } catch {
             return false;
           }
         }
 
+        // Unlock WebAudio contexts on first user gesture (required by browser autoplay policies).
+        const trackedAudioContexts = new Set();
+        const wrapAudioContextCtor = (key) => {
+          const Orig = window[key];
+          if (typeof Orig !== 'function' || Orig.__rbxTracked) return;
+          const Wrapped = function (...args) {
+            const ctx = new Orig(...args);
+            try {
+              trackedAudioContexts.add(ctx);
+              ctx.addEventListener?.('statechange', () => {
+                if (ctx.state === 'closed') trackedAudioContexts.delete(ctx);
+              });
+            } catch {}
+            return ctx;
+          };
+          Wrapped.prototype = Orig.prototype;
+          Object.setPrototypeOf(Wrapped, Orig);
+          Wrapped.__rbxTracked = true;
+          window[key] = Wrapped;
+        };
+        wrapAudioContextCtor('AudioContext');
+        wrapAudioContextCtor('webkitAudioContext');
+        const unlockAudio = () => {
+          for (const ctx of trackedAudioContexts) {
+            if (!ctx || ctx.state === 'closed') {
+              trackedAudioContexts.delete(ctx);
+              continue;
+            }
+            if (ctx.state === 'suspended') {
+              try {
+                Promise.resolve(ctx.resume?.()).catch(() => {});
+              } catch {}
+            }
+          }
+          try {
+            const sink = document.getElementById('rbx-vc-audio-sink');
+            sink?.querySelectorAll('audio').forEach((el) => {
+              if (el.paused && el.srcObject) {
+                Promise.resolve(el.play?.()).catch(() => {});
+              }
+            });
+          } catch {}
+        };
+        window.__rbxUnlockAudio = unlockAudio;
+        window.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
+        window.addEventListener('keydown', unlockAudio, { capture: true, passive: true });
+        window.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
+
         (async () => {
+          setProgress(18, 'Connecting to game server...');
           // Refresh account session in parallel with script loading and room bootstrap.
-          await Promise.all([refreshSignedInUser(), ensureRealRoomAndTicket()]);
+          const [, roomOk] = await Promise.all([refreshSignedInUser(), ensureRealRoomAndTicket()]);
+          if (exited) return;
+          if (!roomOk) {
+            if (playLoadingOverlay && playLoadingOverlay.hidden) {
+              showRecoveryFallback(
+                'Unable to join room',
+                'Could not create or join a game server room. Click Reconnect to try again.',
+                'room_bootstrap_failed',
+              );
+            }
+            return;
+          }
+          setProgress(45, 'Starting engine...');
 
           window.robloxWasmHostConfig = {
             server: 'prod',
@@ -2179,16 +2232,16 @@ import '../styles/upstream/loading-overlay.css';
           };
           let lastBridgeSnapshotSeq = 0;
           const emitRoomSnapshot = async () => {
-            if (!/^[0-9a-f]{16}$/i.test(roomIdStr)) return;
+            if (exited || !/^[0-9a-f]{16}$/i.test(roomIdStr)) return;
             const snapSeq = ++lastBridgeSnapshotSeq;
             try {
               const resp = await origFetch(`/rcc/rooms/${encodeURIComponent(roomIdStr)}`, {
                 credentials: 'include',
                 headers: { Accept: 'application/json' },
               });
-              if (!resp.ok || snapSeq !== lastBridgeSnapshotSeq) return;
+              if (exited || !resp.ok || snapSeq !== lastBridgeSnapshotSeq) return;
               const data = await resp.json();
-              if (snapSeq !== lastBridgeSnapshotSeq) return;
+              if (exited || snapSeq !== lastBridgeSnapshotSeq) return;
               const players = Array.isArray(data?.players) ? data.players : [];
               const dynParts = Array.isArray(data?.dynParts) ? data.dynParts : [];
               pruneDepartedPeers(players);
@@ -2262,6 +2315,10 @@ import '../styles/upstream/loading-overlay.css';
             }
             const type = typeof msg.type === 'string' ? msg.type : '';
             if (type === 'tool_equip' || type === 'tool_activate' || type === 'cmd') {
+              if (type === 'tool_equip' && Number.isFinite(Number(msg.slot))) {
+                const nextSlot = Math.max(0, Math.min(9, Math.trunc(Number(msg.slot))));
+                activeToolSlot = nextSlot;
+              }
               postWtCmd(msg);
               return;
             }
@@ -2752,7 +2809,7 @@ import '../styles/upstream/loading-overlay.css';
           let activeToolSlot = 0;
           // Keep CSS cursor: none on #canvas so the engine renders a single native cursor with no duplicate OS cursor.
           window.addEventListener('keydown', (ev) => {
-            if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+            if (exited || ev.repeat || ev.ctrlKey || ev.altKey || ev.metaKey) return;
             const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
             if (tag === 'input' || tag === 'textarea' || (ev.target && ev.target.isContentEditable)) return;
             const prevSlot = activeToolSlot;
@@ -2767,10 +2824,11 @@ import '../styles/upstream/loading-overlay.css';
             }
           }, { capture: true });
           const sendToolActivate = (ev) => {
-            if (ev.button !== 0 || !wtCmdChan) return;
+            if (exited || ev.button !== 0 || !wtCmdChan || isLoadingOverlayVisible()) return;
             const tgt = ev.target;
             if (tgt && tgt.tagName && /^(input|textarea|button|a|select)$/i.test(tgt.tagName)) return;
             const rect = playCanvas ? playCanvas.getBoundingClientRect() : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight, width: window.innerWidth, height: window.innerHeight };
+            if (rect.width < 1 || rect.height < 1) return;
             // Ignore clicks inside the bottom Backpack/Hotbar UI band and top CoreGui bar so switching tools never fires the previous tool.
             if (ev.clientY >= rect.bottom - 96 || ev.clientY <= rect.top + 56) return;
             const aimX = Math.max(-127, Math.min(127, Math.round(((ev.clientX - rect.left) / (rect.width || 1) - 0.5) * 254)));
@@ -2785,6 +2843,9 @@ import '../styles/upstream/loading-overlay.css';
             }
             window.removeEventListener('resize', scheduleCanvasBackingStoreSync);
             window.removeEventListener('message', onStudioWindowMessage);
+            window.removeEventListener('pointerdown', sendToolActivate, { capture: true });
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+            document.removeEventListener('fullscreenchange', onFullscreenChange);
             try { canvasResizeObserver?.disconnect(); } catch {}
             try { canvasAttrObserver?.disconnect(); } catch {}
             stopLiveTelemetryPump();
@@ -2804,9 +2865,11 @@ import '../styles/upstream/loading-overlay.css';
           }
 
           postStudioStage('loading_engine');
+          setProgress(70, 'Loading engine...');
           syncCanvasBackingStore();
           await Promise.all([rewriteReady, loadScript('/rbx/cdn/WasmLoader.js?v=10', true)]);
           syncCanvasBackingStore();
+          setProgress(100, 'Ready');
           postStudioStage('ready');
           playCanvas?.focus({ preventScroll: true });
 
@@ -2894,9 +2957,7 @@ import '../styles/upstream/loading-overlay.css';
           forwardPeerTransform(d.peerId, d.x, d.y, d.z, d.yaw, d.pose);
         }
       };
-      window.addEventListener('rbx-voice-position', onLocalPos);
-      window.addEventListener('rbx-voice-peer-position', onPeerPos);
-      window.addEventListener('message', (ev) => {
+      const onVoiceMessage = (ev: MessageEvent) => {
         if (ev.origin !== window.location.origin) return;
         const m = ev.data;
         if (!m || typeof m !== 'object') return;
@@ -2920,7 +2981,10 @@ import '../styles/upstream/loading-overlay.css';
           voice.setPeerPosition(m.peerId, m.x, m.y, m.z);
           forwardPeerTransform(m.peerId, m.x, m.y, m.z, m.yaw, m.pose);
         }
-      });
+      };
+      window.addEventListener('rbx-voice-position', onLocalPos);
+      window.addEventListener('rbx-voice-peer-position', onPeerPos);
+      window.addEventListener('message', onVoiceMessage);
 
       const winAny = window as unknown as {
         __robloxVoice?: typeof voice;
@@ -2937,12 +3001,14 @@ import '../styles/upstream/loading-overlay.css';
 
       const pendingCfg = winAny.__robloxVoiceConfig;
       if (pendingCfg) {
+        delete winAny.__robloxVoiceConfig;
         void voice.join({ ...pendingCfg, muted: true });
       }
 
       window.addEventListener('pagehide', () => {
         window.removeEventListener('rbx-voice-position', onLocalPos);
         window.removeEventListener('rbx-voice-peer-position', onPeerPos);
+        window.removeEventListener('message', onVoiceMessage);
         void voice.leave();
       });
     </script>

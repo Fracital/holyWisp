@@ -1,5 +1,6 @@
-/* Roblox Studio 0.578 Declarative Ribbon Registry & Parity Audit Helper
- * Grounded in docs/studio-0578-ida-ui-spec.json and src/studio_decomp/wasm_ui_driver.c.
+/* Roblox Studio 0.751 Declarative Ribbon Registry & Parity Audit Helper
+ * Grounded in staged SystemMenu.xml, StartPageSystemMenu.xml,
+ * docs/studio-0578-ida-ui-spec.json, and src/studio_decomp/wasm_ui_driver.c.
  *
  * Every action delegates strictly to the existing rbx_studio_wasm_ui_event
  * dispatchEvent(kind, id, arg) pipeline - no parallel event bus is created.
@@ -43,14 +44,21 @@ export const STUDIO_EVENT_IDS = {
   SET_GIZMO_TOOL: 25,
   MARK_SAVED: 26,
   LOG_OUTPUT: 27,
+  UNDO_BATCH: 28,
 } as const;
 
+export const STUDIO_EVENT_NAMES: Readonly<Record<number, string>> = Object.freeze(
+  Object.fromEntries(Object.entries(STUDIO_EVENT_IDS).map(([name, id]) => [id, name]))
+);
+
 export const STUDIO_VERB_IDS = {
+  COPY: 1,
   COPY_OR_PASTE: 1,
   CUT: 2,
   INSERT_PART: 3,
   CYCLE_COLOR: 4,
   GROUP: 5,
+  UNGROUP: 6,
   COLLISIONS: 7,
   JOIN_SURFACES: 8,
   TOOL_GENERIC: 9,
@@ -65,7 +73,89 @@ export const STUDIO_VERB_IDS = {
   DUPLICATE_SELECTED: 27,
   UNDO: 28,
   REDO: 29,
+  PASTE: 30,
+  PASTE_INTO: 31,
+  GROUP_AS_FOLDER: 32,
+  SELECT_CHILDREN: 33,
+  TOGGLE_LOCK: 34,
+  TOGGLE_ANCHOR: 35,
+  SELECT_ALL: 36,
+  PASTE_AT_ORIGINAL_LOCATION: 37,
+  PASTE_INTO_AT_ORIGINAL_LOCATION: 38,
+  UNLOCK_ALL: 39,
+  PAUSE_SIMULATION: 40,
+  RESUME_SIMULATION: 41,
+  INVERT_SELECTION: 42,
+  DESELECT_ALL: 43,
+  TOGGLE_SHOW_WELDS: 44,
+  TOGGLE_SHOW_CONSTRAINT_DETAILS: 45,
+  TOGGLE_SHOW_GRID: 46,
+  TOGGLE_SNAP_TO_GRID: 47,
+  GRID_SIZE_2: 48,
+  GRID_SIZE_4: 49,
+  GRID_SIZE_16: 50,
+  TOGGLE_WIREFRAME_RENDERING: 51,
+  TOGGLE_UI_VISIBILITY: 52,
+  TOGGLE_GRID_MATERIAL: 53,
+  TOGGLE_BOUNDING_BOXES: 54,
+  TOGGLE_SNAP_ROTATE: 55,
+  ROTATE_PART_CW_90: 56,
+  ROTATE_PART_CCW_90: 57,
+  TILT_PART_CW_90: 58,
+  TILT_PART_CCW_90: 59,
+  INSERT_SPAWN_LOCATION: 60,
+  INSERT_MODEL: 61,
+  OPEN_GAME_SETTINGS: 62,
+  OPEN_MANAGE_PLUGINS: 63,
+  OPEN_INSERT_SERVICE: 64,
+  OPEN_RIG_BUILDER: 65,
+  OPEN_COLLISION_GROUPS: 66,
+  OPEN_ALIGN_TOOL: 67,
+  OPEN_ASSET_IMPORTER: 68,
+  CLEAR_OUTPUT: 69,
+  SELECT_PARENT: 70,
+  OPEN_MATERIAL_MANAGER: 71,
+  OPEN_MATERIAL_GENERATOR: 72,
+  OPEN_TERRAIN_EDITOR: 73,
+  EXECUTE_SCRIPT: 74,
+  FOCUS_CAMERA: 75,
+  RESET_CAMERA: 76,
+  TOGGLE_SHOW_PIVOT_INDICATOR: 77,
+  CLEAR_PIVOT_OFFSET: 78,
+  GET_BOUNDING_BOX: 79,
+  TOGGLE_CONSTRAINT_DRAW_ON_TOP: 80,
+  TOGGLE_AUDIO_MUTE: 81,
+  TOGGLE_VIEW_SELECTOR: 82,
+  TOGGLE_EDIT_PIVOT: 83,
+  UNION_SELECTED: 84,
+  INTERSECT_SELECTED: 85,
+  NEGATE_SELECTED: 86,
+  SEPARATE_SELECTED: 87,
+  CYCLE_ROTATE_INCREMENT: 88,
+  CYCLE_MOVE_INCREMENT: 89,
+  CREATE_WELD_CONSTRAINT: 90,
+  INSERT_PARTICLE_EMITTER: 91,
+  CYCLE_CONSTRAINT_GIZMO_SCALE: 92,
+  INSERT_ACCESSORY: 93,
+  INSERT_SCREEN_GUI: 94,
+  TOGGLE_DEVICE_EMULATOR: 95,
+  TOGGLE_PLAYER_EMULATOR: 96,
+  TOGGLE_SHOW_GLOBAL_WIND: 97,
+  OPEN_TOOLBOX: 98,
+  OPEN_ASSET_MANAGER: 99,
+  START_LOCAL_SERVER: 100,
+  START_PLAYERS_TEST: 101,
+  TOGGLE_FULL_SCREEN: 102,
+  TAKE_SCREENSHOT: 103,
 } as const;
+
+export const STUDIO_VERB_NAMES: Readonly<Record<number, string>> = Object.freeze(
+  Object.fromEntries(
+    Object.entries(STUDIO_VERB_IDS)
+      .filter(([name]) => name !== 'COPY_OR_PASTE')
+      .map(([name, id]) => [id, name])
+  )
+);
 
 export type StudioRibbonStatus = 'WORKING' | 'DEAD' | 'MISSING' | 'CAPABILITY-GATED';
 
@@ -194,31 +284,6 @@ function emitLog(ctx: StudioRibbonDispatchContext, message: string): void {
   }
 }
 
-function capabilityGatedAction(
-  label: string,
-  requiredCapability: string,
-  reason: string
-): (ctx: unknown) => void {
-  const message = `[CAPABILITY-GATED] ${label}: requires "${requiredCapability}" - ${reason}`;
-  return (raw) => {
-    const ctx = asCtx(raw);
-    if (!ctx) return;
-    emitLog(ctx, message);
-  };
-}
-
-function statusNoticeAction(
-  status: 'DEAD' | 'MISSING',
-  message: string
-): (ctx: unknown) => void {
-  const formatted = `[${status}] ${message}`;
-  return (raw) => {
-    const ctx = asCtx(raw);
-    if (!ctx) return;
-    emitLog(ctx, formatted);
-  };
-}
-
 function clientUiAction(actionId: string, fallbackMessage: string): (ctx: unknown) => void {
   return (raw) => {
     const ctx = asCtx(raw);
@@ -228,6 +293,18 @@ function clientUiAction(actionId: string, fallbackMessage: string): (ctx: unknow
       return;
     }
     emitLog(ctx, fallbackMessage);
+  };
+}
+
+function clientUiOrVerbAction(actionId: string, verb: number, arg?: string): (ctx: unknown) => void {
+  return (raw) => {
+    const ctx = asCtx(raw);
+    if (!ctx) return;
+    if (ctx.invokeUiAction) {
+      ctx.invokeUiAction(actionId);
+      return;
+    }
+    ctx.dispatchEvent(STUDIO_EVENT_IDS.INVOKE_VERB, verb, arg);
   };
 }
 
@@ -265,8 +342,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     enabled: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
-    eventId: STUDIO_VERB_IDS.COPY_OR_PASTE,
-    action: verbAction(STUDIO_VERB_IDS.COPY_OR_PASTE),
+    eventId: STUDIO_VERB_IDS.PASTE,
+    action: verbAction(STUDIO_VERB_IDS.PASTE),
   },
   {
     id: 'copyAction',
@@ -281,8 +358,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     requiresSelection: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
-    eventId: STUDIO_VERB_IDS.COPY_OR_PASTE,
-    action: verbAction(STUDIO_VERB_IDS.COPY_OR_PASTE),
+    eventId: STUDIO_VERB_IDS.COPY,
+    action: verbAction(STUDIO_VERB_IDS.COPY),
   },
   {
     id: 'cutAction',
@@ -467,6 +544,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
       if (!ctx) return;
       if (ctx.toggleToolbox) ctx.toggleToolbox();
       else if (ctx.openView) ctx.openView('toolbox');
+      else ctx.dispatchEvent(STUDIO_EVENT_IDS.LOG_OUTPUT, 0, 'Toggled Toolbox');
     },
   },
   {
@@ -583,8 +661,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     enabledWhen: 'hasPartSelection',
     requiresSelection: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('lockAction', 'Toggled Lock mode'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_LOCK,
+    action: clientUiOrVerbAction('lockAction', STUDIO_VERB_IDS.TOGGLE_LOCK),
   },
   {
     id: 'anchorAction',
@@ -599,13 +678,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     enabledWhen: 'hasPartSelection',
     requiresSelection: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.SET_PART_PROP,
-    eventArg: 'anchored=1',
-    action: (raw) => {
-      const ctx = asCtx(raw);
-      if (!ctx || !ctx.selectedId || ctx.selectedId < 100) return;
-      ctx.dispatchEvent(STUDIO_EVENT_IDS.SET_PART_PROP, ctx.selectedId, 'anchored=1');
-    },
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_ANCHOR,
+    action: clientUiOrVerbAction('anchorAction', STUDIO_VERB_IDS.TOGGLE_ANCHOR),
   },
   {
     id: 'playGameActionGroup',
@@ -655,13 +730,13 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'HOME',
     group: 'Test',
     extraTabs: [{ tab: 'TEST', group: 'Simulation' }],
-    icon: 'simulationResumeActionV2',
+    icon: '/studio-icons/ribbon_resume_32.png',
     shortcut: 'F5',
     enabled: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
-    eventId: STUDIO_VERB_IDS.PLAY_TOGGLE,
-    action: verbAction(STUDIO_VERB_IDS.PLAY_TOGGLE),
+    eventId: STUDIO_VERB_IDS.RESUME_SIMULATION,
+    action: verbAction(STUDIO_VERB_IDS.RESUME_SIMULATION),
   },
   {
     id: 'simulationResetAction',
@@ -747,8 +822,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     enabled: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.SET_GIZMO_TOOL,
-    eventId: 1,
-    action: gizmoAction(1),
+    eventId: 4,
+    action: gizmoAction(4),
   },
   {
     id: 'toggleRotateGridAction',
@@ -761,8 +836,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     enabled: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
-    eventId: 0,
-    action: verbAction(0, '1'),
+    eventId: STUDIO_VERB_IDS.TOGGLE_SNAP_ROTATE,
+    action: clientUiOrVerbAction('toggleRotateGridAction', STUDIO_VERB_IDS.TOGGLE_SNAP_ROTATE),
   },
   {
     id: 'toggleDragGridAction',
@@ -775,8 +850,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     enabled: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
-    eventId: 0,
-    action: verbAction(0, '1'),
+    eventId: STUDIO_VERB_IDS.TOGGLE_SNAP_TO_GRID,
+    action: clientUiOrVerbAction('toggleDragGridAction', STUDIO_VERB_IDS.TOGGLE_SNAP_TO_GRID),
   },
   {
     id: 'setRotateIncrementAction',
@@ -785,11 +860,12 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'MODEL',
     group: 'Snap to Grid',
     extraTabs: [{ tab: 'AVATAR', group: 'Snap to Grid' }],
-    icon: 'setRotateIncrementAction',
+    icon: '/studio-icons/ribbon_snap_rotate_16.png',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('setRotateIncrementAction', 'Updated Rotate snap increment'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.CYCLE_ROTATE_INCREMENT,
+    action: clientUiOrVerbAction('setRotateIncrementAction', STUDIO_VERB_IDS.CYCLE_ROTATE_INCREMENT),
   },
   {
     id: 'setDragGridIncrementAction',
@@ -798,11 +874,12 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'MODEL',
     group: 'Snap to Grid',
     extraTabs: [{ tab: 'AVATAR', group: 'Snap to Grid' }],
-    icon: 'setDragGridIncrementAction',
+    icon: '/studio-icons/ribbon_snap_move_16.png',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('setDragGridIncrementAction', 'Updated Move snap increment'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.CYCLE_MOVE_INCREMENT,
+    action: clientUiOrVerbAction('setDragGridIncrementAction', STUDIO_VERB_IDS.CYCLE_MOVE_INCREMENT),
   },
   {
     id: 'editPivotAction',
@@ -812,9 +889,12 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     group: 'Pivot',
     icon: 'editPivotAction',
     enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('editPivotAction', 'Toggled Edit Pivot'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_EDIT_PIVOT,
+    action: clientUiOrVerbAction('editPivotAction', STUDIO_VERB_IDS.TOGGLE_EDIT_PIVOT),
   },
   {
     id: 'togglePivotSnapAction',
@@ -838,9 +918,12 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     size: 'small',
     icon: 'clearPivotAction',
     enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('clearPivotAction', 'Reset pivot offset'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.CLEAR_PIVOT_OFFSET,
+    action: clientUiOrVerbAction('clearPivotAction', STUDIO_VERB_IDS.CLEAR_PIVOT_OFFSET),
   },
   {
     id: 'alignToolAction',
@@ -863,7 +946,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'UI Editor',
     tab: 'MODEL',
     group: 'UI',
-    icon: 'RobloxUIEditor',
+    icon: '/studio-icons/ribbon_ui_32.png',
     enabled: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INSERT_OBJECT,
@@ -882,8 +965,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     enabledWhen: 'multiPartSelection',
     requiresSelection: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('unionSelectionAction', 'Union selected parts'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.UNION_SELECTED,
+    action: clientUiOrVerbAction('unionSelectionAction', STUDIO_VERB_IDS.UNION_SELECTED),
   },
   {
     id: 'intersectSelectionAction',
@@ -896,8 +980,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     enabledWhen: 'multiPartSelection',
     requiresSelection: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('intersectSelectionAction', 'Intersect selected parts'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.INTERSECT_SELECTED,
+    action: clientUiOrVerbAction('intersectSelectionAction', STUDIO_VERB_IDS.INTERSECT_SELECTED),
   },
   {
     id: 'negateSelectionAction',
@@ -911,8 +996,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     enabledWhen: 'hasPartSelection',
     requiresSelection: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('negateSelectionAction', 'Negate selected part'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.NEGATE_SELECTED,
+    action: clientUiOrVerbAction('negateSelectionAction', STUDIO_VERB_IDS.NEGATE_SELECTED),
   },
   {
     id: 'separateSelectionAction',
@@ -926,8 +1012,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     enabledWhen: 'hasUnionSelection',
     requiresSelection: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('separateSelectionAction', 'Separate UnionOperation'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.SEPARATE_SELECTED,
+    action: clientUiOrVerbAction('separateSelectionAction', STUDIO_VERB_IDS.SEPARATE_SELECTED),
   },
   {
     id: 'createConstraintAction',
@@ -952,8 +1039,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'showWeldsAction',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('showWeldsAction', 'Toggled Show Welds'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_SHOW_WELDS,
+    action: clientUiOrVerbAction('showWeldsAction', STUDIO_VERB_IDS.TOGGLE_SHOW_WELDS),
   },
   {
     id: 'showConstraintDetailsAction',
@@ -966,8 +1054,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     shortcut: 'Alt+D',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('showConstraintDetailsAction', 'Toggled Constraint Details'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_SHOW_CONSTRAINT_DETAILS,
+    action: clientUiOrVerbAction('showConstraintDetailsAction', STUDIO_VERB_IDS.TOGGLE_SHOW_CONSTRAINT_DETAILS),
   },
   {
     id: 'constraintDrawOnTopAction',
@@ -976,11 +1065,12 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'MODEL',
     group: 'Constraints',
     size: 'small',
-    icon: 'constraintDrawOnTopAction',
+    icon: '/studio-icons/ribbon_drawontop_32.png',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('constraintDrawOnTopAction', 'Toggled Constraint Draw On Top'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_CONSTRAINT_DRAW_ON_TOP,
+    action: clientUiOrVerbAction('constraintDrawOnTopAction', STUDIO_VERB_IDS.TOGGLE_CONSTRAINT_DRAW_ON_TOP),
   },
   {
     id: 'constraintGizmoScaleAction',
@@ -989,11 +1079,12 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'MODEL',
     group: 'Constraints',
     size: 'small',
-    icon: 'constraintGizmoScaleAction',
+    icon: '/studio-icons/ribbon_constraintdetails_32.png',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('constraintGizmoScaleAction', 'Cycled Constraint Gizmo Scale'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.CYCLE_CONSTRAINT_GIZMO_SCALE,
+    action: clientUiOrVerbAction('constraintGizmoScaleAction', STUDIO_VERB_IDS.CYCLE_CONSTRAINT_GIZMO_SCALE),
   },
   {
     id: 'actionParticleEffects',
@@ -1014,7 +1105,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Spawn',
     tab: 'MODEL',
     group: 'Gameplay',
-    icon: 'startLocationAction',
+    icon: '/studio-icons/ribbon_spawn_32.png',
     enabled: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INSERT_OBJECT,
@@ -1083,8 +1174,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'executeScriptAction',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('executeScriptAction', 'Run Script triggered'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.EXECUTE_SCRIPT,
+    action: clientUiOrVerbAction('executeScriptAction', STUDIO_VERB_IDS.EXECUTE_SCRIPT),
   },
 
   /* ======================= AVATAR TAB ======================= */
@@ -1174,8 +1266,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     enabled: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
-    eventId: STUDIO_VERB_IDS.PLAY_TOGGLE,
-    action: verbAction(STUDIO_VERB_IDS.PLAY_TOGGLE),
+    eventId: STUDIO_VERB_IDS.PAUSE_SIMULATION,
+    action: verbAction(STUDIO_VERB_IDS.PAUSE_SIMULATION),
   },
   {
     id: 'startServerAndPlayersAction',
@@ -1249,8 +1341,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'deviceEmulatorToggleAction',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('deviceEmulatorToggleAction', 'Cycled Device Emulator preset'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_DEVICE_EMULATOR,
+    action: clientUiOrVerbAction('deviceEmulatorToggleAction', STUDIO_VERB_IDS.TOGGLE_DEVICE_EMULATOR),
   },
   {
     id: 'playerEmulatorToggleAction',
@@ -1261,8 +1354,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'playerEmulatorToggleAction',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('playerEmulatorToggleAction', 'Toggled Player Emulator'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_PLAYER_EMULATOR,
+    action: clientUiOrVerbAction('playerEmulatorToggleAction', STUDIO_VERB_IDS.TOGGLE_PLAYER_EMULATOR),
   },
   {
     id: 'audioToggleAction',
@@ -1270,11 +1364,12 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Mute',
     tab: 'TEST',
     group: 'Audio',
-    icon: 'audioToggleAction',
+    icon: '/studio-icons/ribbon_mute_32.png',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('audioToggleAction', 'Toggled Audio Mute'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_AUDIO_MUTE,
+    action: clientUiOrVerbAction('audioToggleAction', STUDIO_VERB_IDS.TOGGLE_AUDIO_MUTE),
   },
 
   /* ======================= VIEW TAB ======================= */
@@ -1523,7 +1618,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Call Stack',
     tab: 'VIEW',
     group: 'Show',
-    icon: 'callStackDockWidgetActionV2',
+    icon: '/studio-icons/ribbon_callstack_32.png',
     enabled: true,
     status: 'WORKING',
     viewId: 'call_stack',
@@ -1535,7 +1630,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Breakpoints',
     tab: 'VIEW',
     group: 'Show',
-    icon: 'breakpointsDockWidgetActionV2',
+    icon: '/studio-icons/ribbon_breakpoints_32.png',
     enabled: true,
     status: 'WORKING',
     viewId: 'breakpoints',
@@ -1547,7 +1642,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Watch',
     tab: 'VIEW',
     group: 'Show',
-    icon: 'watchDockWidgetActionV2',
+    icon: '/studio-icons/ribbon_watch_32.png',
     enabled: true,
     status: 'WORKING',
     viewId: 'watch',
@@ -1586,8 +1681,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'viewSelectorAction',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('viewSelectorAction', 'Toggled View Selector'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_VIEW_SELECTOR,
+    action: clientUiOrVerbAction('viewSelectorAction', STUDIO_VERB_IDS.TOGGLE_VIEW_SELECTOR),
   },
   {
     id: 'toggleGlobalWindControlDockAction',
@@ -1607,12 +1703,13 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Full Screen',
     tab: 'VIEW',
     group: 'Actions',
-    icon: 'actionFullScreen',
+    icon: '/studio-icons/ribbon_fullscreen_32.png',
     shortcut: 'F11',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('actionFullScreen', 'Toggled Full Screen'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_FULL_SCREEN,
+    action: clientUiOrVerbAction('actionFullScreen', STUDIO_VERB_IDS.TOGGLE_FULL_SCREEN),
   },
   {
     id: 'screenShotAction',
@@ -1620,11 +1717,12 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Screen Shot',
     tab: 'VIEW',
     group: 'Actions',
-    icon: 'screenShotAction',
+    icon: '/studio-icons/ribbon_screenshot_32.png',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('screenShotAction', 'Captured viewport screenshot'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TAKE_SCREENSHOT,
+    action: clientUiOrVerbAction('screenShotAction', STUDIO_VERB_IDS.TAKE_SCREENSHOT),
   },
   {
     id: 'toggleVideoRecordAction',
@@ -1632,7 +1730,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Record Video',
     tab: 'VIEW',
     group: 'Actions',
-    icon: 'toggleVideoRecordAction',
+    icon: '/studio-icons/ribbon_videorecord_32.png',
     shortcut: 'F12',
     enabled: true,
     status: 'WORKING',
@@ -1648,8 +1746,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'gridSizeToTwoAction',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('gridSizeToTwoAction', 'Grid size set to 2 studs'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.GRID_SIZE_2,
+    action: clientUiOrVerbAction('gridSizeToTwoAction', STUDIO_VERB_IDS.GRID_SIZE_2),
   },
   {
     id: 'gridSizeToFourAction',
@@ -1660,8 +1759,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'gridSizeToFourAction',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('gridSizeToFourAction', 'Grid size set to 4 studs'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.GRID_SIZE_4,
+    action: clientUiOrVerbAction('gridSizeToFourAction', STUDIO_VERB_IDS.GRID_SIZE_4),
   },
   {
     id: 'gridSizeToSixteenAction',
@@ -1672,8 +1772,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'gridSizeToSixteenAction',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('gridSizeToSixteenAction', 'Grid size set to 16 studs'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.GRID_SIZE_16,
+    action: clientUiOrVerbAction('gridSizeToSixteenAction', STUDIO_VERB_IDS.GRID_SIZE_16),
   },
   {
     id: 'toggle3DGridAction',
@@ -1684,8 +1785,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'toggle3DGridAction',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('toggle3DGridAction', 'Toggled Show Grid'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_SHOW_GRID,
+    action: clientUiOrVerbAction('toggle3DGridAction', STUDIO_VERB_IDS.TOGGLE_SHOW_GRID),
   },
   {
     id: 'toggleGridMaterialAction',
@@ -1696,8 +1798,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'toggleGridMaterialAction',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('toggleGridMaterialAction', 'Toggled Grid Material'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_GRID_MATERIAL,
+    action: clientUiOrVerbAction('toggleGridMaterialAction', STUDIO_VERB_IDS.TOGGLE_GRID_MATERIAL),
   },
   {
     id: 'toggleWireframeRenderingAction',
@@ -1708,8 +1811,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'toggleWireframeRenderingAction',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('toggleWireframeRenderingAction', 'Toggled Wireframe Rendering'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_WIREFRAME_RENDERING,
+    action: clientUiOrVerbAction('toggleWireframeRenderingAction', STUDIO_VERB_IDS.TOGGLE_WIREFRAME_RENDERING),
   },
   {
     id: 'toggleUIVisibilityAction',
@@ -1720,8 +1824,9 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     icon: 'toggleUIVisibilityAction',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('toggleUIVisibilityAction', 'Toggled UI Visibility'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_UI_VISIBILITY,
+    action: clientUiOrVerbAction('toggleUIVisibilityAction', STUDIO_VERB_IDS.TOGGLE_UI_VISIBILITY),
   },
   {
     id: 'switchWindowsMenu',
@@ -1729,7 +1834,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Switch Windows',
     tab: 'VIEW',
     group: 'Settings',
-    icon: 'switchWindowsMenu',
+    icon: '/studio-icons/ribbon_switchwindows_32.png',
     shortcut: 'Ctrl+Tab',
     enabled: true,
     status: 'WORKING',
@@ -1742,11 +1847,12 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     realStudioLabel: 'Bounding Boxes',
     tab: 'VIEW',
     group: 'Settings',
-    icon: 'DEPRECATED_toggleBoundingBoxVisibilityAction',
+    icon: '/studio-icons/ribbon_showboundingboxes_32.png',
     enabled: true,
     status: 'WORKING',
-    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
-    action: clientUiAction('DEPRECATED_toggleBoundingBoxVisibilityAction', 'Toggled Bounding Boxes'),
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_BOUNDING_BOXES,
+    action: clientUiOrVerbAction('DEPRECATED_toggleBoundingBoxVisibilityAction', STUDIO_VERB_IDS.TOGGLE_BOUNDING_BOXES),
   },
   {
     id: 'selectionRenderModeGroup',
@@ -1819,7 +1925,7 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     tab: 'VIEW',
     group: 'Stats',
     icon: 'testSummaryStatsAction',
-    shortcut: 'Shift+F5',
+    shortcut: 'Ctrl+Shift+F5',
     enabled: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
@@ -1891,7 +1997,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     enabled: true,
     status: 'WORKING',
     viewId: 'game_settings',
-    eventArg: 'game_settings:security',
+    eventKind: STUDIO_EVENT_IDS.SET_MODAL,
+    eventArg: 'game_settings',
     action: modalAction('game_settings'),
   },
   {
@@ -1981,8 +2088,8 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
     enabled: true,
     status: 'WORKING',
     eventKind: STUDIO_EVENT_IDS.SET_MODAL,
-    eventArg: 'publish_to_roblox',
-    action: modalAction('publish_to_roblox'),
+    eventArg: 'save_to_roblox',
+    action: modalAction('save_to_roblox'),
   },
   {
     id: 'filePublishToRobloxAsAction',
@@ -2034,6 +2141,1230 @@ export const STUDIO_RIBBON_ITEMS: StudioRibbonItem[] = [
       if (!ctx) return;
       ctx.dispatchEvent(STUDIO_EVENT_IDS.CLOSE_PLACE, 0);
     },
+  },
+
+  /* ======================= STUDIO 0.751 SYSTEM MENU (SystemMenu.xml / StartPageSystemMenu.xml) ======================= */
+  {
+    id: 'fileNewAction',
+    label: 'New',
+    realStudioLabel: 'New (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'File',
+    icon: '/studio-icons/file_new.png',
+    shortcut: 'Ctrl+N',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('fileNewAction', 'Created new place'),
+  },
+  {
+    id: 'fileOpenAction',
+    label: 'Open from File...',
+    realStudioLabel: 'Open from File... (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'File',
+    icon: '/studio-icons/file_openfile.png',
+    shortcut: 'Ctrl+O',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('fileOpenAction', 'Open place from file'),
+  },
+  {
+    id: 'fileOpenRecentAction',
+    label: 'Open Recent',
+    realStudioLabel: 'Open Recent (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'File',
+    icon: '/studio-icons/file_openrecent.png',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('fileOpenRecentAction', 'Opened recent places list'),
+  },
+  {
+    id: 'placeCloseAction',
+    label: 'Close Place',
+    realStudioLabel: 'Close Place (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'File',
+    icon: '/studio-icons/file_close.png',
+    shortcut: 'Ctrl+W',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'fileClosePlaceAction',
+    eventKind: STUDIO_EVENT_IDS.CLOSE_PLACE,
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      ctx.dispatchEvent(STUDIO_EVENT_IDS.CLOSE_PLACE, 0);
+    },
+  },
+  {
+    id: 'exportPlaceAction',
+    label: 'Export as .obj...',
+    realStudioLabel: 'Export Place... (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'Import / Export',
+    icon: '/studio-icons/file_downloadcopy.png',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.SET_MODAL,
+    eventArg: 'export_place',
+    action: modalAction('export_place'),
+  },
+  {
+    id: 'fileSaveAction',
+    label: 'Save to File',
+    realStudioLabel: 'Save to File (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'Save',
+    icon: '/studio-icons/file_save.png',
+    shortcut: 'Ctrl+S',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.MARK_SAVED,
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      if (ctx.invokeUiAction) {
+        ctx.invokeUiAction('fileSaveAction');
+        return;
+      }
+      ctx.dispatchEvent(STUDIO_EVENT_IDS.MARK_SAVED, 0, 'Saved place to file');
+    },
+  },
+  {
+    id: 'fileSaveAsAction',
+    label: 'Save to File As...',
+    realStudioLabel: 'Save to File As... (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'Save',
+    icon: '/studio-icons/file_saveas.png',
+    shortcut: 'Ctrl+Shift+S',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.MARK_SAVED,
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      if (ctx.invokeUiAction) {
+        ctx.invokeUiAction('fileSaveAsAction');
+        return;
+      }
+      ctx.dispatchEvent(STUDIO_EVENT_IDS.MARK_SAVED, 0, 'Saved place copy to file');
+    },
+  },
+  {
+    id: 'savePlaceToRobloxAction',
+    label: 'Save to Roblox',
+    realStudioLabel: 'Save to Roblox (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'Save',
+    icon: '/studio-icons/file_save.png',
+    shortcut: 'Alt+Shift+S',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'fileSaveToRobloxAction',
+    eventKind: STUDIO_EVENT_IDS.SET_MODAL,
+    eventArg: 'save_to_roblox',
+    action: modalAction('save_to_roblox'),
+  },
+  {
+    id: 'savePlaceToRobloxAsAction',
+    label: 'Save to Roblox As...',
+    realStudioLabel: 'Save to Roblox As... (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'Save',
+    icon: '/studio-icons/file_saveas.png',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.SET_MODAL,
+    eventArg: 'save_to_roblox',
+    action: modalAction('save_to_roblox'),
+  },
+  {
+    id: 'publishToRobloxAction',
+    label: 'Publish to Roblox',
+    realStudioLabel: 'Publish to Roblox (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'Publish',
+    icon: '/studio-icons/file_publish.png',
+    shortcut: 'Alt+P',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.SET_MODAL,
+    eventArg: 'publish_to_roblox',
+    action: modalAction('publish_to_roblox'),
+  },
+  {
+    id: 'publishToRobloxAsAction',
+    label: 'Publish to Roblox As...',
+    realStudioLabel: 'Publish to Roblox As... (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'Publish',
+    icon: '/studio-icons/file_publishas.png',
+    shortcut: 'Alt+Shift+P',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'filePublishToRobloxAsAction',
+    eventKind: STUDIO_EVENT_IDS.SET_MODAL,
+    eventArg: 'publish_to_roblox',
+    action: modalAction('publish_to_roblox'),
+  },
+  {
+    id: 'downloadPlaceCopyAction',
+    label: 'Download a Copy',
+    realStudioLabel: 'Download a Copy (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'Save',
+    icon: '/studio-icons/file_downloadcopy.png',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'fileDownloadCopyAction',
+    eventKind: STUDIO_EVENT_IDS.MARK_SAVED,
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      if (ctx.downloadPlaceCopy) {
+        ctx.downloadPlaceCopy();
+        return;
+      }
+      ctx.dispatchEvent(STUDIO_EVENT_IDS.MARK_SAVED, 0, 'Downloaded local .rbxl copy');
+    },
+  },
+  {
+    id: 'gameSettingsAction',
+    label: 'Game Settings',
+    realStudioLabel: 'Game Settings (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'Settings',
+    icon: '/studio-icons/file_gamesettings.png',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'luaGameSettingsAction',
+    eventKind: STUDIO_EVENT_IDS.SET_MODAL,
+    eventArg: 'game_settings',
+    viewId: 'game_settings',
+    action: modalAction('game_settings'),
+  },
+  {
+    id: 'settingsAction',
+    label: 'Studio Settings',
+    realStudioLabel: 'Studio Settings (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'Settings',
+    icon: '/studio-icons/file_studiosettings.png',
+    shortcut: 'Alt+S',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.SET_MODAL,
+    eventArg: 'studio_settings',
+    action: modalAction('studio_settings'),
+  },
+  {
+    id: 'flagEditorAction',
+    label: 'Fast Flag Editor',
+    realStudioLabel: 'Fast Flag Editor (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'Settings',
+    icon: '/studio-icons/ctx_settings.png',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.SET_MODAL,
+    eventArg: 'fast_flags',
+    action: modalAction('fast_flags'),
+  },
+  {
+    id: 'shortcutHelpAction',
+    label: 'Customize Shortcuts...',
+    realStudioLabel: 'Customize Shortcuts... (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'Settings',
+    icon: '/studio-icons/file_shortcuts.png',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.SET_MODAL,
+    eventArg: 'customize_shortcuts',
+    action: modalAction('customize_shortcuts'),
+  },
+  {
+    id: 'fileOpenAutoSavesAction',
+    label: 'Open Auto-Saves',
+    realStudioLabel: 'Open Auto-Saves (File SystemMenu.xml)',
+    tab: 'FILE',
+    group: 'File',
+    icon: '/studio-icons/file_openrecent.png',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('fileOpenAutoSavesAction', 'Opened Auto-Saves folder'),
+  },
+  {
+    id: 'undoAction',
+    label: 'Undo',
+    realStudioLabel: 'Undo (Edit SystemMenu.xml)',
+    tab: 'EDIT',
+    group: 'History',
+    icon: '/studio-icons/qab_undo.png',
+    shortcut: 'Ctrl+Z',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.UNDO,
+    action: verbAction(STUDIO_VERB_IDS.UNDO),
+  },
+  {
+    id: 'redoAction',
+    label: 'Redo',
+    realStudioLabel: 'Redo (Edit SystemMenu.xml)',
+    tab: 'EDIT',
+    group: 'History',
+    icon: '/studio-icons/qab_redo.png',
+    shortcut: 'Ctrl+Y',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.REDO,
+    action: verbAction(STUDIO_VERB_IDS.REDO),
+  },
+  {
+    id: 'pasteAtOriginalLocationAction',
+    label: 'Paste at Original Location',
+    realStudioLabel: 'Paste at Original Location (Edit SystemMenu.xml)',
+    tab: 'EDIT',
+    group: 'Clipboard',
+    icon: 'pasteAction',
+    shortcut: 'Ctrl+Alt+V',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.PASTE_AT_ORIGINAL_LOCATION,
+    action: verbAction(STUDIO_VERB_IDS.PASTE_AT_ORIGINAL_LOCATION),
+  },
+  {
+    id: 'pasteIntoAtOriginalLocationAction',
+    label: 'Paste Into at Original Location',
+    realStudioLabel: 'Paste Into at Original Location (Edit SystemMenu.xml)',
+    tab: 'EDIT',
+    group: 'Clipboard',
+    icon: 'pasteAction',
+    shortcut: 'Ctrl+Shift+Alt+V',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.PASTE_INTO_AT_ORIGINAL_LOCATION,
+    action: verbAction(STUDIO_VERB_IDS.PASTE_INTO_AT_ORIGINAL_LOCATION),
+  },
+  {
+    id: 'deleteSelectedAction',
+    label: 'Delete',
+    realStudioLabel: 'Delete (Edit SystemMenu.xml)',
+    tab: 'EDIT',
+    group: 'Clipboard',
+    icon: '/studio-icons/ctx_delete.png',
+    shortcut: 'Del',
+    enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.DELETE_SELECTED,
+    action: verbAction(STUDIO_VERB_IDS.DELETE_SELECTED),
+  },
+  {
+    id: 'groupSelectionFolderAction',
+    label: 'Group as a Folder',
+    realStudioLabel: 'Group as a Folder (Edit SystemMenu.xml)',
+    tab: 'EDIT',
+    group: 'Group',
+    icon: 'groupSelectionAction',
+    shortcut: 'Ctrl+Alt+G',
+    enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.GROUP_AS_FOLDER,
+    action: verbAction(STUDIO_VERB_IDS.GROUP_AS_FOLDER),
+  },
+  {
+    id: 'ungroupSelectionAction',
+    label: 'Ungroup',
+    realStudioLabel: 'Ungroup (Edit SystemMenu.xml)',
+    tab: 'EDIT',
+    group: 'Group',
+    icon: 'groupSelectionAction',
+    shortcut: 'Ctrl+U',
+    enabled: true,
+    enabledWhen: 'hasGroupSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.UNGROUP,
+    action: verbAction(STUDIO_VERB_IDS.UNGROUP),
+  },
+  {
+    id: 'lockToolAction',
+    label: 'Lock Tool',
+    realStudioLabel: 'Lock Tool (Edit SystemMenu.xml)',
+    tab: 'EDIT',
+    group: 'Lock',
+    icon: 'lockAction',
+    enabled: true,
+    enabledWhen: 'hasPartSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    aliasOf: 'lockAction',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_LOCK,
+    action: clientUiOrVerbAction('lockToolAction', STUDIO_VERB_IDS.TOGGLE_LOCK),
+  },
+  {
+    id: 'unlockAllAction',
+    label: 'Unlock All',
+    realStudioLabel: 'Unlock All (Edit SystemMenu.xml)',
+    tab: 'EDIT',
+    group: 'Lock',
+    icon: '/studio-icons/ctx_unlock.png',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.UNLOCK_ALL,
+    action: verbAction(STUDIO_VERB_IDS.UNLOCK_ALL),
+  },
+  {
+    id: 'simulationPlayAction',
+    label: 'Play',
+    realStudioLabel: 'Play (Test SystemMenu.xml)',
+    tab: 'TEST_MENU',
+    group: 'StartTestSession',
+    icon: 'simulationPlayAction',
+    shortcut: 'F5',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'playGameActionGroup',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.PLAY_TOGGLE,
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      if (ctx.launchPlayMode) ctx.launchPlayMode('play');
+      else ctx.dispatchEvent(STUDIO_EVENT_IDS.INVOKE_VERB, STUDIO_VERB_IDS.PLAY_TOGGLE);
+    },
+  },
+  {
+    id: 'simulationPlayFromCameraAction',
+    label: 'Play Here',
+    realStudioLabel: 'Play Here (Test SystemMenu.xml)',
+    tab: 'TEST_MENU',
+    group: 'StartTestSession',
+    icon: 'simulationPlayAction',
+    shortcut: 'Ctrl+F5',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.PLAY_TOGGLE,
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      if (ctx.launchPlayMode) ctx.launchPlayMode('playHere');
+      else ctx.dispatchEvent(STUDIO_EVENT_IDS.INVOKE_VERB, STUDIO_VERB_IDS.PLAY_TOGGLE);
+    },
+  },
+  {
+    id: 'simulationRunAction',
+    label: 'Run',
+    realStudioLabel: 'Run (Test SystemMenu.xml)',
+    tab: 'TEST_MENU',
+    group: 'StartTestSession',
+    icon: 'simulationPlayAction',
+    shortcut: 'F8',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.PLAY_TOGGLE,
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      if (ctx.launchPlayMode) ctx.launchPlayMode('run');
+      else ctx.dispatchEvent(STUDIO_EVENT_IDS.INVOKE_VERB, STUDIO_VERB_IDS.PLAY_TOGGLE);
+    },
+  },
+  {
+    id: 'simulationResumeAllAction',
+    label: 'Resume All',
+    realStudioLabel: 'Resume All (Test SystemMenu.xml)',
+    tab: 'TEST_MENU',
+    group: 'Simulation',
+    icon: '/studio-icons/ribbon_resume_32.png',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'simulationResumeActionV2',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.RESUME_SIMULATION,
+    action: verbAction(STUDIO_VERB_IDS.RESUME_SIMULATION),
+  },
+  {
+    id: 'resetViewAction',
+    label: 'Reset View',
+    realStudioLabel: 'Reset View (Window SystemMenu.xml)',
+    tab: 'WINDOW',
+    group: 'Layouts',
+    icon: 'layoutMenu',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('resetViewAction', 'Reset Studio view layout'),
+  },
+
+  /* ======================= STUDIO 0.751 NEXT GEN RIBBON ACTIONS ======================= */
+  {
+    id: 'insertScriptAction',
+    label: 'Script',
+    realStudioLabel: 'Script (Next Gen Ribbon)',
+    tab: 'NEXTGEN',
+    group: 'Insert',
+    icon: 'Script',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INSERT_OBJECT,
+    eventArg: 'Script',
+    action: insertAction('Script'),
+  },
+  {
+    id: 'toggleExplorerAction',
+    label: 'Explorer',
+    realStudioLabel: 'Explorer (Next Gen Ribbon)',
+    tab: 'NEXTGEN',
+    group: 'Show',
+    icon: 'Explorer',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'toggleObjectExplorerDockAction',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_EXPLORER,
+    viewId: 'explorer',
+    action: verbAction(STUDIO_VERB_IDS.TOGGLE_EXPLORER),
+  },
+  {
+    id: 'togglePropertiesAction',
+    label: 'Properties',
+    realStudioLabel: 'Properties (Next Gen Ribbon)',
+    tab: 'NEXTGEN',
+    group: 'Show',
+    icon: 'Properties',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'togglePropertiesDockAction',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_PROPERTIES,
+    viewId: 'properties',
+    action: verbAction(STUDIO_VERB_IDS.TOGGLE_PROPERTIES),
+  },
+  {
+    id: 'toggleAssetManagerAction',
+    label: 'Asset Manager',
+    realStudioLabel: 'Asset Manager (Next Gen Ribbon)',
+    tab: 'NEXTGEN',
+    group: 'Show',
+    icon: 'AssetManager',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'toggleAssetManagerDockAction',
+    viewId: 'asset_manager',
+    action: viewAction('asset_manager', 'Toggled Asset Manager'),
+  },
+  {
+    id: 'resetPivotAction',
+    label: 'Reset Pivot',
+    realStudioLabel: 'Reset Pivot (Next Gen Ribbon)',
+    tab: 'NEXTGEN',
+    group: 'Pivot',
+    icon: 'ResetPivot',
+    enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    aliasOf: 'clearPivotAction',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.CLEAR_PIVOT_OFFSET,
+    action: clientUiOrVerbAction('resetPivotAction', STUDIO_VERB_IDS.CLEAR_PIVOT_OFFSET),
+  },
+  {
+    id: 'insertEffectAction',
+    label: 'Effect',
+    realStudioLabel: 'Effect (Next Gen Ribbon)',
+    tab: 'NEXTGEN',
+    group: 'Insert',
+    icon: 'Effect',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'actionParticleEffects',
+    eventKind: STUDIO_EVENT_IDS.INSERT_OBJECT,
+    eventArg: 'ParticleEmitter',
+    action: insertAction('ParticleEmitter'),
+  },
+  {
+    id: 'createAttachmentAction',
+    label: 'Attachment',
+    realStudioLabel: 'Attachment (Next Gen Ribbon)',
+    tab: 'NEXTGEN',
+    group: 'Constraints',
+    icon: 'Attachment',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INSERT_OBJECT,
+    eventArg: 'Attachment',
+    action: insertAction('Attachment'),
+  },
+  {
+    id: 'createWeldAction',
+    label: 'Weld',
+    realStudioLabel: 'Weld (Next Gen Ribbon)',
+    tab: 'NEXTGEN',
+    group: 'Constraints',
+    icon: 'Weld',
+    enabled: true,
+    enabledWhen: 'multiPartSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INSERT_OBJECT,
+    eventArg: 'WeldConstraint',
+    action: insertAction('WeldConstraint'),
+  },
+  {
+    id: 'avatarSetupAction',
+    label: 'Setup',
+    realStudioLabel: 'Avatar Setup (Next Gen Ribbon)',
+    tab: 'NEXTGEN',
+    group: 'Avatar',
+    icon: 'Setup',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'robloxClassicAction',
+    viewId: 'avatar_setup',
+    action: viewAction('avatar_setup', 'Opened Avatar Setup view'),
+  },
+  {
+    id: 'adaptiveAnimationSupportAction',
+    label: 'Adaptive Animation',
+    realStudioLabel: 'Adaptive Animation (Next Gen Ribbon)',
+    tab: 'NEXTGEN',
+    group: 'Avatar',
+    icon: 'AdaptiveAnimationSupport',
+    enabled: true,
+    status: 'WORKING',
+    viewId: 'animation_editor',
+    action: viewAction('animation_editor', 'Opened Adaptive Animation editor'),
+  },
+  {
+    id: 'animationGraphEditorAction',
+    label: 'Animation Graph',
+    realStudioLabel: 'Animation Graph Editor (Next Gen Ribbon)',
+    tab: 'NEXTGEN',
+    group: 'Avatar',
+    icon: 'AnimationGraphEditor',
+    enabled: true,
+    status: 'WORKING',
+    viewId: 'animation_editor',
+    action: viewAction('animation_editor', 'Opened Animation Graph Editor'),
+  },
+  {
+    id: 'insertFrameAction',
+    label: 'Frame',
+    realStudioLabel: 'Frame (UI Tab)',
+    tab: 'UI',
+    group: 'Insert',
+    icon: 'Frame',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INSERT_OBJECT,
+    eventArg: 'Frame',
+    action: insertAction('Frame'),
+  },
+  {
+    id: 'insertTextLabelAction',
+    label: 'Label',
+    realStudioLabel: 'TextLabel (UI Tab)',
+    tab: 'UI',
+    group: 'Insert',
+    icon: 'Label',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INSERT_OBJECT,
+    eventArg: 'TextLabel',
+    action: insertAction('TextLabel'),
+  },
+  {
+    id: 'insertTextButtonAction',
+    label: 'Input',
+    realStudioLabel: 'TextButton (UI Tab)',
+    tab: 'UI',
+    group: 'Insert',
+    icon: 'Input',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INSERT_OBJECT,
+    eventArg: 'TextButton',
+    action: insertAction('TextButton'),
+  },
+  {
+    id: 'insertUiAppearanceAction',
+    label: 'Appearance',
+    realStudioLabel: 'UI Appearance (UI Tab)',
+    tab: 'UI',
+    group: 'Insert',
+    icon: 'Appearance',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INSERT_OBJECT,
+    eventArg: 'UICorner',
+    action: insertAction('UICorner'),
+  },
+  {
+    id: 'insertUiLayoutAction',
+    label: 'Layout',
+    realStudioLabel: 'UI Layout (UI Tab)',
+    tab: 'UI',
+    group: 'Insert',
+    icon: 'Layout',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INSERT_OBJECT,
+    eventArg: 'UIListLayout',
+    action: insertAction('UIListLayout'),
+  },
+  {
+    id: 'insertUiConstraintAction',
+    label: 'Constraint',
+    realStudioLabel: 'UI Constraint (UI Tab)',
+    tab: 'UI',
+    group: 'Insert',
+    icon: 'Constraint',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.INSERT_OBJECT,
+    eventArg: 'UIAspectRatioConstraint',
+    action: insertAction('UIAspectRatioConstraint'),
+  },
+  {
+    id: 'styleEditorAction',
+    label: 'Style Editor',
+    realStudioLabel: 'Style Editor (UI Tab)',
+    tab: 'UI',
+    group: 'Tools',
+    icon: 'StyleEditor',
+    enabled: true,
+    status: 'WORKING',
+    viewId: 'style_editor',
+    action: viewAction('style_editor', 'Opened Style Editor'),
+  },
+  {
+    id: 'animatedImageImporterAction',
+    label: 'Animated Image',
+    realStudioLabel: 'Animated Image Importer (UI Tab)',
+    tab: 'UI',
+    group: 'Tools',
+    icon: 'AnimatedImageImporter',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.SET_MODAL,
+    eventArg: 'asset_importer',
+    action: modalAction('asset_importer'),
+  },
+  {
+    id: 'scriptNavigateBackAction',
+    label: 'Back',
+    realStudioLabel: 'Navigate Back (Script Tab)',
+    tab: 'SCRIPT',
+    group: 'Navigate',
+    icon: 'Back',
+    shortcut: 'Alt+Left',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('scriptNavigateBackAction', 'Navigated back in script history'),
+  },
+  {
+    id: 'scriptNavigateForwardAction',
+    label: 'Forward',
+    realStudioLabel: 'Navigate Forward (Script Tab)',
+    tab: 'SCRIPT',
+    group: 'Navigate',
+    icon: 'Forward',
+    shortcut: 'Alt+Right',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('scriptNavigateForwardAction', 'Navigated forward in script history'),
+  },
+  {
+    id: 'formatDocumentAction',
+    label: 'Format',
+    realStudioLabel: 'Format Document (Script Tab)',
+    tab: 'SCRIPT',
+    group: 'Edit',
+    icon: 'Format',
+    shortcut: 'Alt+Shift+F',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'scriptMenuFormatDocumentAction',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      if (ctx.scriptFormatDocument) {
+        ctx.scriptFormatDocument();
+        return;
+      }
+      ctx.dispatchEvent(STUDIO_EVENT_IDS.LOG_OUTPUT, 0, 'Format Document requested');
+    },
+  },
+  {
+    id: 'findInScriptsAction',
+    label: 'Find',
+    realStudioLabel: 'Find All / Replace All (Script Tab)',
+    tab: 'SCRIPT',
+    group: 'Find',
+    icon: 'Find',
+    shortcut: 'Ctrl+Shift+F',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'toggleFindReplaceWidgetAction',
+    viewId: 'find_replace',
+    action: viewAction('find_replace', 'Opened Find All / Replace All'),
+  },
+  {
+    id: 'goToLineAction',
+    label: 'Go to Line',
+    realStudioLabel: 'Go to Line (Script Tab)',
+    tab: 'SCRIPT',
+    group: 'Find',
+    icon: 'Line',
+    shortcut: 'Ctrl+G',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'scriptMenuGoToLineAction',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: (raw) => {
+      const ctx = asCtx(raw);
+      if (!ctx) return;
+      if (ctx.scriptGoToLine) {
+        ctx.scriptGoToLine();
+        return;
+      }
+      ctx.dispatchEvent(STUDIO_EVENT_IDS.LOG_OUTPUT, 0, 'Go to Line requested');
+    },
+  },
+  {
+    id: 'toggleCommandBarAction',
+    label: 'Command',
+    realStudioLabel: 'Command Bar (Next Gen Ribbon)',
+    tab: 'NEXTGEN',
+    group: 'Show',
+    icon: 'CommandBar',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'viewCommandBarAction',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_COMMAND_BAR,
+    viewId: 'command_bar',
+    action: verbAction(STUDIO_VERB_IDS.TOGGLE_COMMAND_BAR),
+  },
+  {
+    id: 'toggleOutputAction',
+    label: 'Output',
+    realStudioLabel: 'Output (Next Gen Ribbon)',
+    tab: 'NEXTGEN',
+    group: 'Show',
+    icon: 'Output',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'toggleOutputWindowDockAction',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_OUTPUT,
+    viewId: 'output',
+    action: verbAction(STUDIO_VERB_IDS.TOGGLE_OUTPUT),
+  },
+  {
+    id: 'toggleScriptAnalysisAction',
+    label: 'Analysis',
+    realStudioLabel: 'Script Analysis (Script Tab)',
+    tab: 'SCRIPT',
+    group: 'Debug',
+    icon: 'Analysis',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'toggleScriptAnalysisDockAction',
+    viewId: 'script_analysis',
+    action: viewAction('script_analysis', 'Toggled Script Analysis'),
+  },
+  {
+    id: 'togglePerformanceAction',
+    label: 'Performance',
+    realStudioLabel: 'Script Performance (Script Tab)',
+    tab: 'SCRIPT',
+    group: 'Debug',
+    icon: 'Performance',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'toggleScriptPerformanceDockAction',
+    viewId: 'script_performance',
+    action: viewAction('script_performance', 'Toggled Script Performance'),
+  },
+  {
+    id: 'pluginsSlotAction',
+    label: 'Installed Plugins',
+    realStudioLabel: 'Installed Plugins (Plugins Tab)',
+    tab: 'NEXTGEN',
+    group: 'Plugins',
+    icon: 'Plugins',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.SET_MODAL,
+    eventArg: 'manage_plugins',
+    viewId: 'plugins',
+    action: modalAction('manage_plugins'),
+  },
+
+  /* ======================= CONTEXTUAL TABS (UI / SCRIPT / DIFF) ======================= */
+  {
+    id: 'uiAlignLeftAction',
+    label: 'Align Left',
+    realStudioLabel: 'Align Left (UI Contextual Tab)',
+    tab: 'UI',
+    group: 'Layout',
+    icon: 'Align',
+    enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('uiAlignLeftAction', 'Aligned selected UI elements left'),
+  },
+  {
+    id: 'uiAlignCenterAction',
+    label: 'Align Center',
+    realStudioLabel: 'Align Center (UI Contextual Tab)',
+    tab: 'UI',
+    group: 'Layout',
+    icon: 'Align',
+    enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('uiAlignCenterAction', 'Centered selected UI elements horizontally'),
+  },
+  {
+    id: 'uiAlignRightAction',
+    label: 'Align Right',
+    realStudioLabel: 'Align Right (UI Contextual Tab)',
+    tab: 'UI',
+    group: 'Layout',
+    icon: 'Align',
+    enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('uiAlignRightAction', 'Aligned selected UI elements right'),
+  },
+  {
+    id: 'uiAlignTopAction',
+    label: 'Align Top',
+    realStudioLabel: 'Align Top (UI Contextual Tab)',
+    tab: 'UI',
+    group: 'Layout',
+    icon: 'Align',
+    enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('uiAlignTopAction', 'Aligned selected UI elements top'),
+  },
+  {
+    id: 'uiAlignMiddleAction',
+    label: 'Align Middle',
+    realStudioLabel: 'Align Middle (UI Contextual Tab)',
+    tab: 'UI',
+    group: 'Layout',
+    icon: 'Align',
+    enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('uiAlignMiddleAction', 'Centered selected UI elements vertically'),
+  },
+  {
+    id: 'uiAlignBottomAction',
+    label: 'Align Bottom',
+    realStudioLabel: 'Align Bottom (UI Contextual Tab)',
+    tab: 'UI',
+    group: 'Layout',
+    icon: 'Align',
+    enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('uiAlignBottomAction', 'Aligned selected UI elements bottom'),
+  },
+  {
+    id: 'uiDistributeHorizontalAction',
+    label: 'Distribute H',
+    realStudioLabel: 'Distribute Horizontally (UI Contextual Tab)',
+    tab: 'UI',
+    group: 'Layout',
+    icon: 'Layout',
+    enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('uiDistributeHorizontalAction', 'Distributed selected UI elements horizontally'),
+  },
+  {
+    id: 'uiDistributeVerticalAction',
+    label: 'Distribute V',
+    realStudioLabel: 'Distribute Vertically (UI Contextual Tab)',
+    tab: 'UI',
+    group: 'Layout',
+    icon: 'Layout',
+    enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('uiDistributeVerticalAction', 'Distributed selected UI elements vertically'),
+  },
+  {
+    id: 'uiSizeToFitAction',
+    label: 'Size to Fit',
+    realStudioLabel: 'Size to Fit (UI Contextual Tab)',
+    tab: 'UI',
+    group: 'Layout',
+    icon: 'Scale',
+    enabled: true,
+    enabledWhen: 'hasSelection',
+    requiresSelection: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('uiSizeToFitAction', 'Sized UI element to fit content'),
+  },
+  {
+    id: 'uiToggleVisibilityAction',
+    label: 'Visible',
+    realStudioLabel: 'Toggle UI Visibility (UI Contextual Tab)',
+    tab: 'UI',
+    group: 'Display',
+    icon: 'toggleUIVisibilityAction',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'toggleUIVisibilityAction',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_UI_VISIBILITY,
+    action: clientUiOrVerbAction('uiToggleVisibilityAction', STUDIO_VERB_IDS.TOGGLE_UI_VISIBILITY),
+  },
+  {
+    id: 'uiToggleGridAction',
+    label: 'UI Grid',
+    realStudioLabel: 'Toggle UI Grid (UI Contextual Tab)',
+    tab: 'UI',
+    group: 'Display',
+    icon: 'toggle3DGridAction',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'toggle3DGridAction',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_SHOW_GRID,
+    action: clientUiOrVerbAction('uiToggleGridAction', STUDIO_VERB_IDS.TOGGLE_SHOW_GRID),
+  },
+  {
+    id: 'uiDeviceEmulatorAction',
+    label: 'Device Emulator',
+    realStudioLabel: 'Device Emulator (UI Contextual Tab)',
+    tab: 'UI',
+    group: 'Display',
+    icon: 'deviceEmulatorToggleAction',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'deviceEmulatorToggleAction',
+    eventKind: STUDIO_EVENT_IDS.INVOKE_VERB,
+    eventId: STUDIO_VERB_IDS.TOGGLE_DEVICE_EMULATOR,
+    action: clientUiOrVerbAction('uiDeviceEmulatorAction', STUDIO_VERB_IDS.TOGGLE_DEVICE_EMULATOR),
+  },
+  {
+    id: 'scriptMenuReplaceAction',
+    label: 'Replace',
+    realStudioLabel: 'Replace (SCRIPT Contextual Tab)',
+    tab: 'SCRIPT',
+    group: 'Find',
+    icon: '/studio-icons/ctx_replace.png',
+    shortcut: 'Ctrl+H',
+    enabled: true,
+    status: 'WORKING',
+    viewId: 'find_replace',
+    action: viewAction('find_replace', 'Opened Find and Replace'),
+  },
+  {
+    id: 'scriptMenuIndentSelectionAction',
+    label: 'Indent',
+    realStudioLabel: 'Indent Selection (SCRIPT Contextual Tab)',
+    tab: 'SCRIPT',
+    group: 'Edit',
+    icon: '/studio-icons/ctx_formatselection.png',
+    shortcut: 'Tab',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('scriptMenuIndentSelectionAction', 'Indented script selection'),
+  },
+  {
+    id: 'scriptMenuOutdentSelectionAction',
+    label: 'Outdent',
+    realStudioLabel: 'Outdent Selection (SCRIPT Contextual Tab)',
+    tab: 'SCRIPT',
+    group: 'Edit',
+    icon: '/studio-icons/ctx_formatselection.png',
+    shortcut: 'Shift+Tab',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('scriptMenuOutdentSelectionAction', 'Outdented script selection'),
+  },
+  {
+    id: 'scriptMenuToggleBreakpointAction',
+    label: 'Toggle Breakpoint',
+    realStudioLabel: 'Toggle Breakpoint (SCRIPT Contextual Tab)',
+    tab: 'SCRIPT',
+    group: 'Debug',
+    icon: '/studio-icons/ctx_breakpoint.png',
+    shortcut: 'F9',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('scriptMenuToggleBreakpointAction', 'Toggled script breakpoint'),
+  },
+  {
+    id: 'diffMenuPrevChangeAction',
+    label: 'Previous Change',
+    realStudioLabel: 'Previous Change (DIFF Contextual Tab)',
+    tab: 'DIFF',
+    group: 'Navigate',
+    icon: 'Back',
+    shortcut: 'Shift+F7',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('diffMenuPrevChangeAction', 'Jumped to previous diff hunk'),
+  },
+  {
+    id: 'diffMenuNextChangeAction',
+    label: 'Next Change',
+    realStudioLabel: 'Next Change (DIFF Contextual Tab)',
+    tab: 'DIFF',
+    group: 'Navigate',
+    icon: 'Forward',
+    shortcut: 'F7',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('diffMenuNextChangeAction', 'Jumped to next diff hunk'),
+  },
+  {
+    id: 'diffMenuToggleSideBySideAction',
+    label: 'Side-by-Side',
+    realStudioLabel: 'Side-by-Side Diff (DIFF Contextual Tab)',
+    tab: 'DIFF',
+    group: 'View',
+    icon: 'layoutMenu',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('diffMenuToggleSideBySideAction', 'Toggled side-by-side diff layout'),
+  },
+  {
+    id: 'diffMenuToggleWhitespaceAction',
+    label: 'Ignore Whitespace',
+    realStudioLabel: 'Ignore Whitespace (DIFF Contextual Tab)',
+    tab: 'DIFF',
+    group: 'View',
+    icon: '/studio-icons/ctx_filter.png',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('diffMenuToggleWhitespaceAction', 'Toggled diff ignore whitespace'),
+  },
+  {
+    id: 'diffMenuToggleWordWrapAction',
+    label: 'Word Wrap',
+    realStudioLabel: 'Word Wrap (DIFF Contextual Tab)',
+    tab: 'DIFF',
+    group: 'View',
+    icon: 'Format',
+    shortcut: 'Alt+Z',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('diffMenuToggleWordWrapAction', 'Toggled diff word wrap'),
+  },
+  {
+    id: 'diffMenuCloseDiffAction',
+    label: 'Close Diff',
+    realStudioLabel: 'Close Diff (DIFF Contextual Tab)',
+    tab: 'DIFF',
+    group: 'Actions',
+    icon: '/studio-icons/ctx_close.png',
+    enabled: true,
+    status: 'WORKING',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('diffMenuCloseDiffAction', 'Closed diff comparison view'),
+  },
+  {
+    id: 'ViewResetLayout',
+    label: 'Reset Layout',
+    realStudioLabel: 'Reset Layout (View Ribbon Alias)',
+    tab: 'WINDOW',
+    group: 'Layouts',
+    icon: 'layoutMenu',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'resetViewAction',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('ViewResetLayout', 'Reset Studio view layout'),
+  },
+  {
+    id: 'SettingsOpenSecurity',
+    label: 'Security',
+    realStudioLabel: 'Game Settings > Security (Ribbon Alias)',
+    tab: 'HOME_ALIASES',
+    group: 'Settings',
+    icon: 'luaGameSettingsAction',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'gameSecuritySettingsAction',
+    viewId: 'game_settings',
+    eventKind: STUDIO_EVENT_IDS.SET_MODAL,
+    eventArg: 'game_settings',
+    action: modalAction('game_settings'),
+  },
+  {
+    id: 'toggleBreakpointAction',
+    label: 'Toggle Breakpoint',
+    realStudioLabel: 'Toggle Breakpoint (Script Ribbon Alias)',
+    tab: 'SCRIPT',
+    group: 'Debug',
+    icon: '/studio-icons/ctx_breakpoint.png',
+    shortcut: 'F9',
+    enabled: true,
+    status: 'WORKING',
+    aliasOf: 'scriptMenuToggleBreakpointAction',
+    eventKind: STUDIO_EVENT_IDS.LOG_OUTPUT,
+    action: clientUiAction('toggleBreakpointAction', 'Toggled script breakpoint'),
   },
 ];
 
@@ -2170,10 +3501,141 @@ export function getRibbonSpecDelta(spec: StudioRibbonSpecInput): StudioRibbonSpe
   };
 }
 
+let ribbonItemByIdCache: Map<string, StudioRibbonItem> | null = null;
+let ribbonItemByLabelCache: Map<string, StudioRibbonItem> | null = null;
+let ribbonItemByLowerIdCache: Map<string, StudioRibbonItem> | null = null;
+
+function ensureRibbonItemCaches(): void {
+  if (ribbonItemByIdCache) return;
+  ribbonItemByIdCache = new Map<string, StudioRibbonItem>();
+  ribbonItemByLabelCache = new Map<string, StudioRibbonItem>();
+  ribbonItemByLowerIdCache = new Map<string, StudioRibbonItem>();
+  for (const item of STUDIO_RIBBON_ITEMS) {
+    if (!ribbonItemByIdCache.has(item.id)) ribbonItemByIdCache.set(item.id, item);
+    if (!ribbonItemByLabelCache.has(item.label)) ribbonItemByLabelCache.set(item.label, item);
+    const low = item.id.toLowerCase();
+    if (!ribbonItemByLowerIdCache.has(low)) ribbonItemByLowerIdCache.set(low, item);
+  }
+}
+
 export function findRibbonItem(idOrAction: string): StudioRibbonItem | undefined {
   const key = idOrAction.trim();
   if (!key) return undefined;
-  return STUDIO_RIBBON_ITEMS.find((item) => item.id === key || item.label === key);
+  ensureRibbonItemCaches();
+  return (
+    ribbonItemByIdCache!.get(key) ??
+    ribbonItemByLabelCache!.get(key) ??
+    ribbonItemByLowerIdCache!.get(key.toLowerCase())
+  );
+}
+
+/** Resolves an alias chain (via `aliasOf`) to the canonical StudioRibbonItem, with cycle protection. */
+export function resolveRibbonAlias(idOrAction: string): StudioRibbonItem | undefined {
+  let cur = findRibbonItem(idOrAction);
+  const visited = new Set<string>();
+  while (cur?.aliasOf && !visited.has(cur.id)) {
+    visited.add(cur.id);
+    const next = findRibbonItem(cur.aliasOf);
+    if (!next) break;
+    cur = next;
+  }
+  return cur;
+}
+
+/** Returns all registry items whose primary dispatch is INVOKE_VERB with the given verb id. */
+export function getRibbonItemsByVerb(verbId: number): StudioRibbonItem[] {
+  return STUDIO_RIBBON_ITEMS.filter(
+    (item) => item.eventKind === STUDIO_EVENT_IDS.INVOKE_VERB && item.eventId === verbId
+  );
+}
+
+/** Returns all registry items mapped to the given studio-views.ts viewId. */
+export function getRibbonItemsByViewId(viewId: string): StudioRibbonItem[] {
+  const key = viewId.trim();
+  if (!key) return [];
+  return STUDIO_RIBBON_ITEMS.filter((item) => item.viewId === key);
+}
+
+function normalizeShortcutCombo(shortcut: string): string {
+  const parts = shortcut
+    .split('+')
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
+  if (parts.length <= 1) return parts[0] ?? '';
+  const mods: string[] = [];
+  const rest: string[] = [];
+  for (const p of parts) {
+    if (p === 'ctrl' || p === 'control' || p === 'cmd' || p === 'meta' || p === 'alt' || p === 'option' || p === 'shift') {
+      const norm = p === 'control' ? 'ctrl' : p === 'option' ? 'alt' : p;
+      if (!mods.includes(norm)) mods.push(norm);
+    } else {
+      rest.push(p);
+    }
+  }
+  const modOrder: Record<string, number> = { ctrl: 0, meta: 1, cmd: 1, alt: 2, shift: 3 };
+  mods.sort((a, b) => (modOrder[a] ?? 9) - (modOrder[b] ?? 9));
+  return [...mods, ...rest].join('+');
+}
+
+/** Returns all registry items bound to the given normalized shortcut string (case- and modifier-order-insensitive). */
+export function getRibbonItemsByShortcut(shortcut: string): StudioRibbonItem[] {
+  const needle = normalizeShortcutCombo(shortcut);
+  if (!needle) return [];
+  return STUDIO_RIBBON_ITEMS.filter(
+    (item) => item.shortcut !== undefined && normalizeShortcutCombo(item.shortcut) === needle
+  );
+}
+
+/**
+ * Returns the canonical (non-alias) registry items bound to the given shortcut.
+ * Useful when looking up a unique command for a keybinding without duplicate alias hits.
+ */
+export function getCanonicalRibbonItemsByShortcut(shortcut: string): StudioRibbonItem[] {
+  const matches = getRibbonItemsByShortcut(shortcut);
+  const seen = new Set<string>();
+  const out: StudioRibbonItem[] = [];
+  for (const item of matches) {
+    const canonical = resolveRibbonAlias(item.id) ?? item;
+    if (!seen.has(canonical.id)) {
+      seen.add(canonical.id);
+      out.push(canonical);
+    }
+  }
+  return out;
+}
+
+/**
+ * Evaluates whether a ribbon item should be enabled for the given selection snapshot.
+ * Matches Roblox Studio 0.751 enablement rules (`always`, `hasSelection`, `hasPartSelection`,
+ * `multiPartSelection`, `hasGroupSelection`, `hasUnionSelection`).
+ */
+export interface StudioRibbonSelectionState {
+  selectionCount: number;
+  partCount: number;
+  hasGroup?: boolean;
+  hasUnion?: boolean;
+}
+
+export function isRibbonItemEnabled(
+  item: Pick<StudioRibbonItem, 'enabled' | 'enabledWhen'>,
+  selection: StudioRibbonSelectionState
+): boolean {
+  if (item.enabled === false) return false;
+  switch (item.enabledWhen) {
+    case undefined:
+    case 'always':
+      return true;
+    case 'hasSelection':
+      return selection.selectionCount > 0;
+    case 'hasPartSelection':
+      return selection.partCount > 0;
+    case 'multiPartSelection':
+      return selection.partCount >= 2;
+    case 'hasGroupSelection':
+      return Boolean(selection.hasGroup);
+    case 'hasUnionSelection':
+      return Boolean(selection.hasUnion);
+  }
 }
 
 export interface StudioRibbonGroupBtn {
@@ -2294,17 +3756,18 @@ export interface NextGenRibbonControl {
   iconKey: string;
   kind: 'button' | 'split' | 'toggle' | 'separator' | 'grid-controls';
   action?: string;
+  shortcut?: string;
   enabledWhen?: StudioRibbonEnabledWhen;
   menuKey?: string;
 }
 
 export const NEXTGEN_RIBBON_TABS: Record<NextGenTabName, ReadonlyArray<NextGenRibbonControl>> = {
   Home: [
-    { id: 'ng-home-select', label: 'Select', iconKey: 'Select', kind: 'button', action: 'advArrowToolAction' },
-    { id: 'ng-home-move', label: 'Move', iconKey: 'Move', kind: 'button', action: 'advTranslateAction' },
-    { id: 'ng-home-scale', label: 'Scale', iconKey: 'Scale', kind: 'button', action: 'resizeAction' },
-    { id: 'ng-home-rotate', label: 'Rotate', iconKey: 'Rotate', kind: 'button', action: 'advRotateAction' },
-    { id: 'ng-home-transform', label: 'Transform', iconKey: 'Transform', kind: 'button', action: 'Transform' },
+    { id: 'ng-home-select', label: 'Select', iconKey: 'Select', kind: 'button', action: 'advArrowToolAction', shortcut: 'Ctrl+1' },
+    { id: 'ng-home-move', label: 'Move', iconKey: 'Move', kind: 'button', action: 'advTranslateAction', shortcut: 'Ctrl+2' },
+    { id: 'ng-home-scale', label: 'Scale', iconKey: 'Scale', kind: 'button', action: 'resizeAction', shortcut: 'Ctrl+3' },
+    { id: 'ng-home-rotate', label: 'Rotate', iconKey: 'Rotate', kind: 'button', action: 'advRotateAction', shortcut: 'Ctrl+4' },
+    { id: 'ng-home-transform', label: 'Transform', iconKey: 'Transform', kind: 'button', action: 'Transform', shortcut: 'Ctrl+5' },
     { id: 'ng-home-sep-1', label: '', iconKey: '', kind: 'separator' },
     { id: 'ng-home-dragger-mode', label: 'Dragger Mode', iconKey: 'DraggerMode', kind: 'split', action: 'draggerMode', menuKey: 'draggerMode' },
     { id: 'ng-home-grid', label: 'Snap to Grid', iconKey: 'SnapToGrid', kind: 'grid-controls' },
@@ -2313,14 +3776,14 @@ export const NEXTGEN_RIBBON_TABS: Record<NextGenTabName, ReadonlyArray<NextGenRi
     { id: 'ng-home-terrain', label: 'Terrain', iconKey: 'Terrain', kind: 'button', action: 'toggleTerrainToolsDockAction' },
     { id: 'ng-home-character', label: 'Character', iconKey: 'Character', kind: 'button', action: 'rigBuilderAction' },
     { id: 'ng-home-gui', label: 'GUI', iconKey: 'GUI', kind: 'split', action: 'toggleUIMenuAction', menuKey: 'gui' },
-    { id: 'ng-home-script', label: 'Script', iconKey: 'Script', kind: 'button', action: 'insertScriptAction' },
+    { id: 'ng-home-script', label: 'Script', iconKey: 'Script', kind: 'split', action: 'insertScriptAction', menuKey: 'script' },
     { id: 'ng-home-mesh-importer', label: 'Import 3D', iconKey: 'MeshImporter', kind: 'button', action: 'meshImporterAction' },
     { id: 'ng-home-sep-3', label: '', iconKey: '', kind: 'separator' },
     { id: 'ng-home-material', label: 'Material', iconKey: 'Material', kind: 'split', action: 'materialManagerAction', enabledWhen: 'hasSelection', menuKey: 'material' },
-    { id: 'ng-home-color', label: 'Color', iconKey: 'Color', kind: 'button', action: 'actionColorSelector', enabledWhen: 'hasPartSelection' },
-    { id: 'ng-home-group', label: 'Group', iconKey: 'Group', kind: 'split', action: 'groupSelectionAction', enabledWhen: 'hasSelection', menuKey: 'group' },
-    { id: 'ng-home-lock', label: 'Lock', iconKey: 'Lock', kind: 'split', action: 'lockAction', enabledWhen: 'hasPartSelection', menuKey: 'lock' },
-    { id: 'ng-home-anchor', label: 'Anchor', iconKey: 'Anchor', kind: 'button', action: 'anchorAction', enabledWhen: 'hasPartSelection' },
+    { id: 'ng-home-color', label: 'Color', iconKey: 'Color', kind: 'split', action: 'actionColorSelector', enabledWhen: 'hasPartSelection', menuKey: 'color' },
+    { id: 'ng-home-group', label: 'Group', iconKey: 'Group', kind: 'split', action: 'groupSelectionAction', shortcut: 'Ctrl+G', enabledWhen: 'hasSelection', menuKey: 'group' },
+    { id: 'ng-home-lock', label: 'Lock', iconKey: 'Lock', kind: 'split', action: 'lockAction', shortcut: 'Alt+L', enabledWhen: 'hasPartSelection', menuKey: 'lock' },
+    { id: 'ng-home-anchor', label: 'Anchor', iconKey: 'Anchor', kind: 'split', action: 'anchorAction', shortcut: 'Alt+A', enabledWhen: 'hasPartSelection', menuKey: 'anchor' },
     { id: 'ng-home-sep-4', label: '', iconKey: '', kind: 'separator' },
     { id: 'ng-home-explorer', label: 'Explorer', iconKey: 'Explorer', kind: 'toggle', action: 'toggleExplorerAction' },
     { id: 'ng-home-properties', label: 'Properties', iconKey: 'Properties', kind: 'toggle', action: 'togglePropertiesAction' },
@@ -2328,44 +3791,44 @@ export const NEXTGEN_RIBBON_TABS: Record<NextGenTabName, ReadonlyArray<NextGenRi
     { id: 'ng-home-asset-manager', label: 'Asset Manager', iconKey: 'AssetManager', kind: 'toggle', action: 'toggleAssetManagerAction' },
   ],
   Model: [
-    { id: 'ng-model-select', label: 'Select', iconKey: 'Select', kind: 'button', action: 'advArrowToolAction' },
-    { id: 'ng-model-move', label: 'Move', iconKey: 'Move', kind: 'button', action: 'advTranslateAction' },
-    { id: 'ng-model-scale', label: 'Scale', iconKey: 'Scale', kind: 'button', action: 'resizeAction' },
-    { id: 'ng-model-rotate', label: 'Rotate', iconKey: 'Rotate', kind: 'button', action: 'advRotateAction' },
-    { id: 'ng-model-transform', label: 'Transform', iconKey: 'Transform', kind: 'button', action: 'Transform' },
+    { id: 'ng-model-select', label: 'Select', iconKey: 'Select', kind: 'button', action: 'advArrowToolAction', shortcut: 'Ctrl+1' },
+    { id: 'ng-model-move', label: 'Move', iconKey: 'Move', kind: 'button', action: 'advTranslateAction', shortcut: 'Ctrl+2' },
+    { id: 'ng-model-scale', label: 'Scale', iconKey: 'Scale', kind: 'button', action: 'resizeAction', shortcut: 'Ctrl+3' },
+    { id: 'ng-model-rotate', label: 'Rotate', iconKey: 'Rotate', kind: 'button', action: 'advRotateAction', shortcut: 'Ctrl+4' },
+    { id: 'ng-model-transform', label: 'Transform', iconKey: 'Transform', kind: 'button', action: 'Transform', shortcut: 'Ctrl+5' },
     { id: 'ng-model-sep-1', label: '', iconKey: '', kind: 'separator' },
     { id: 'ng-model-dragger-mode', label: 'Dragger Mode', iconKey: 'DraggerMode', kind: 'split', action: 'draggerMode', menuKey: 'draggerMode' },
     { id: 'ng-model-grid', label: 'Snap to Grid', iconKey: 'SnapToGrid', kind: 'grid-controls' },
     { id: 'ng-model-sep-2', label: '', iconKey: '', kind: 'separator' },
-    { id: 'ng-model-pivot', label: 'Pivot', iconKey: 'Pivot', kind: 'button', action: 'editPivotAction', enabledWhen: 'hasSelection' },
+    { id: 'ng-model-pivot', label: 'Pivot', iconKey: 'Pivot', kind: 'split', action: 'editPivotAction', enabledWhen: 'hasSelection', menuKey: 'pivot' },
     { id: 'ng-model-reset-pivot', label: 'Reset Pivot', iconKey: 'ResetPivot', kind: 'button', action: 'resetPivotAction', enabledWhen: 'hasSelection' },
     { id: 'ng-model-sep-3', label: '', iconKey: '', kind: 'separator' },
     { id: 'ng-model-part', label: 'Part', iconKey: 'Part', kind: 'split', action: 'placePartAction', menuKey: 'part' },
     { id: 'ng-model-effect', label: 'Effect', iconKey: 'Effect', kind: 'split', action: 'insertEffectAction', menuKey: 'effect' },
     { id: 'ng-model-sep-4', label: '', iconKey: '', kind: 'separator' },
-    { id: 'ng-model-attachment', label: 'Attachment', iconKey: 'Attachment', kind: 'button', action: 'createAttachmentAction' },
+    { id: 'ng-model-attachment', label: 'Attachment', iconKey: 'Attachment', kind: 'split', action: 'createAttachmentAction', menuKey: 'attachment' },
     { id: 'ng-model-constraint', label: 'Constraint', iconKey: 'Constraint', kind: 'split', action: 'createConstraintAction', menuKey: 'constraint' },
-    { id: 'ng-model-weld', label: 'Weld', iconKey: 'Weld', kind: 'button', action: 'createWeldAction', enabledWhen: 'multiPartSelection' },
+    { id: 'ng-model-weld', label: 'Weld', iconKey: 'Weld', kind: 'split', action: 'createWeldAction', enabledWhen: 'multiPartSelection', menuKey: 'weld' },
     { id: 'ng-model-sep-5', label: '', iconKey: '', kind: 'separator' },
     { id: 'ng-model-material', label: 'Material', iconKey: 'Material', kind: 'split', action: 'materialManagerAction', enabledWhen: 'hasSelection', menuKey: 'material' },
-    { id: 'ng-model-color', label: 'Color', iconKey: 'Color', kind: 'button', action: 'actionColorSelector', enabledWhen: 'hasPartSelection' },
-    { id: 'ng-model-group', label: 'Group', iconKey: 'Group', kind: 'split', action: 'groupSelectionAction', enabledWhen: 'hasSelection', menuKey: 'group' },
-    { id: 'ng-model-lock', label: 'Lock', iconKey: 'Lock', kind: 'split', action: 'lockAction', enabledWhen: 'hasPartSelection', menuKey: 'lock' },
-    { id: 'ng-model-anchor', label: 'Anchor', iconKey: 'Anchor', kind: 'button', action: 'anchorAction', enabledWhen: 'hasPartSelection' },
+    { id: 'ng-model-color', label: 'Color', iconKey: 'Color', kind: 'split', action: 'actionColorSelector', enabledWhen: 'hasPartSelection', menuKey: 'color' },
+    { id: 'ng-model-group', label: 'Group', iconKey: 'Group', kind: 'split', action: 'groupSelectionAction', shortcut: 'Ctrl+G', enabledWhen: 'hasSelection', menuKey: 'group' },
+    { id: 'ng-model-lock', label: 'Lock', iconKey: 'Lock', kind: 'split', action: 'lockAction', shortcut: 'Alt+L', enabledWhen: 'hasPartSelection', menuKey: 'lock' },
+    { id: 'ng-model-anchor', label: 'Anchor', iconKey: 'Anchor', kind: 'split', action: 'anchorAction', shortcut: 'Alt+A', enabledWhen: 'hasPartSelection', menuKey: 'anchor' },
     { id: 'ng-model-sep-6', label: '', iconKey: '', kind: 'separator' },
-    { id: 'ng-model-align', label: 'Align', iconKey: 'Align', kind: 'button', action: 'alignToolAction', enabledWhen: 'multiPartSelection' },
+    { id: 'ng-model-align', label: 'Align', iconKey: 'Align', kind: 'button', action: 'alignToolAction', enabledWhen: 'hasPartSelection' },
     { id: 'ng-model-sep-7', label: '', iconKey: '', kind: 'separator' },
-    { id: 'ng-model-union', label: 'Union', iconKey: 'Union', kind: 'button', action: 'unionSelectionAction', enabledWhen: 'multiPartSelection' },
+    { id: 'ng-model-union', label: 'Union', iconKey: 'Union', kind: 'button', action: 'unionSelectionAction', shortcut: 'Ctrl+Shift+G', enabledWhen: 'multiPartSelection' },
     { id: 'ng-model-intersect', label: 'Intersect', iconKey: 'Intersect', kind: 'button', action: 'intersectSelectionAction', enabledWhen: 'multiPartSelection' },
-    { id: 'ng-model-negate', label: 'Negate', iconKey: 'Negate', kind: 'button', action: 'negateSelectionAction', enabledWhen: 'hasPartSelection' },
-    { id: 'ng-model-separate', label: 'Separate', iconKey: 'Separate', kind: 'button', action: 'separateSelectionAction', enabledWhen: 'hasUnionSelection' },
+    { id: 'ng-model-negate', label: 'Negate', iconKey: 'Negate', kind: 'button', action: 'negateSelectionAction', shortcut: 'Ctrl+Shift+N', enabledWhen: 'hasPartSelection' },
+    { id: 'ng-model-separate', label: 'Separate', iconKey: 'Separate', kind: 'button', action: 'separateSelectionAction', shortcut: 'Ctrl+Shift+U', enabledWhen: 'hasUnionSelection' },
   ],
   Avatar: [
-    { id: 'ng-avatar-select', label: 'Select', iconKey: 'Select', kind: 'button', action: 'advArrowToolAction' },
-    { id: 'ng-avatar-move', label: 'Move', iconKey: 'Move', kind: 'button', action: 'advTranslateAction' },
-    { id: 'ng-avatar-scale', label: 'Scale', iconKey: 'Scale', kind: 'button', action: 'resizeAction' },
-    { id: 'ng-avatar-rotate', label: 'Rotate', iconKey: 'Rotate', kind: 'button', action: 'advRotateAction' },
-    { id: 'ng-avatar-transform', label: 'Transform', iconKey: 'Transform', kind: 'button', action: 'Transform' },
+    { id: 'ng-avatar-select', label: 'Select', iconKey: 'Select', kind: 'button', action: 'advArrowToolAction', shortcut: 'Ctrl+1' },
+    { id: 'ng-avatar-move', label: 'Move', iconKey: 'Move', kind: 'button', action: 'advTranslateAction', shortcut: 'Ctrl+2' },
+    { id: 'ng-avatar-scale', label: 'Scale', iconKey: 'Scale', kind: 'button', action: 'resizeAction', shortcut: 'Ctrl+3' },
+    { id: 'ng-avatar-rotate', label: 'Rotate', iconKey: 'Rotate', kind: 'button', action: 'advRotateAction', shortcut: 'Ctrl+4' },
+    { id: 'ng-avatar-transform', label: 'Transform', iconKey: 'Transform', kind: 'button', action: 'Transform', shortcut: 'Ctrl+5' },
     { id: 'ng-avatar-sep-1', label: '', iconKey: '', kind: 'separator' },
     { id: 'ng-avatar-dragger-mode', label: 'Dragger Mode', iconKey: 'DraggerMode', kind: 'split', action: 'draggerMode', menuKey: 'draggerMode' },
     { id: 'ng-avatar-grid', label: 'Snap to Grid', iconKey: 'SnapToGrid', kind: 'grid-controls' },
@@ -2382,32 +3845,32 @@ export const NEXTGEN_RIBBON_TABS: Record<NextGenTabName, ReadonlyArray<NextGenRi
   ],
   UI: [
     { id: 'ng-ui-gui', label: 'GUI', iconKey: 'GUI', kind: 'split', action: 'toggleUIMenuAction', menuKey: 'gui' },
-    { id: 'ng-ui-frame', label: 'Frame', iconKey: 'Frame', kind: 'button', action: 'insertFrameAction' },
-    { id: 'ng-ui-label', label: 'Label', iconKey: 'Label', kind: 'button', action: 'insertTextLabelAction' },
-    { id: 'ng-ui-input', label: 'Input', iconKey: 'Input', kind: 'button', action: 'insertTextButtonAction' },
-    { id: 'ng-ui-appearance', label: 'Appearance', iconKey: 'Appearance', kind: 'button', action: 'insertUiAppearanceAction' },
-    { id: 'ng-ui-layout', label: 'Layout', iconKey: 'Layout', kind: 'button', action: 'insertUiLayoutAction' },
-    { id: 'ng-ui-constraint', label: 'Constraint', iconKey: 'Constraint', kind: 'button', action: 'insertUiConstraintAction' },
+    { id: 'ng-ui-frame', label: 'Frame', iconKey: 'Frame', kind: 'split', action: 'insertFrameAction', menuKey: 'uiFrame' },
+    { id: 'ng-ui-label', label: 'Label', iconKey: 'Label', kind: 'split', action: 'insertTextLabelAction', menuKey: 'uiLabel' },
+    { id: 'ng-ui-input', label: 'Input', iconKey: 'Input', kind: 'split', action: 'insertTextButtonAction', menuKey: 'uiInput' },
+    { id: 'ng-ui-appearance', label: 'Appearance', iconKey: 'Appearance', kind: 'split', action: 'insertUiAppearanceAction', menuKey: 'uiAppearance' },
+    { id: 'ng-ui-layout', label: 'Layout', iconKey: 'Layout', kind: 'split', action: 'insertUiLayoutAction', menuKey: 'uiLayout' },
+    { id: 'ng-ui-constraint', label: 'Constraint', iconKey: 'Constraint', kind: 'split', action: 'insertUiConstraintAction', menuKey: 'uiConstraint' },
     { id: 'ng-ui-sep-1', label: '', iconKey: '', kind: 'separator' },
     { id: 'ng-ui-style-editor', label: 'Style Editor', iconKey: 'StyleEditor', kind: 'toggle', action: 'styleEditorAction' },
     { id: 'ng-ui-animated-image', label: 'Animated Image', iconKey: 'AnimatedImageImporter', kind: 'button', action: 'animatedImageImporterAction' },
   ],
   Script: [
-    { id: 'ng-script-back', label: 'Back', iconKey: 'Back', kind: 'button', action: 'scriptNavigateBackAction' },
-    { id: 'ng-script-forward', label: 'Forward', iconKey: 'Forward', kind: 'button', action: 'scriptNavigateForwardAction' },
+    { id: 'ng-script-back', label: 'Back', iconKey: 'Back', kind: 'button', action: 'scriptNavigateBackAction', shortcut: 'Alt+Left' },
+    { id: 'ng-script-forward', label: 'Forward', iconKey: 'Forward', kind: 'button', action: 'scriptNavigateForwardAction', shortcut: 'Alt+Right' },
     { id: 'ng-script-sep-1', label: '', iconKey: '', kind: 'separator' },
-    { id: 'ng-script-script', label: 'Script', iconKey: 'Script', kind: 'button', action: 'insertScriptAction' },
+    { id: 'ng-script-script', label: 'Script', iconKey: 'Script', kind: 'split', action: 'insertScriptAction', menuKey: 'script' },
     { id: 'ng-script-sep-2', label: '', iconKey: '', kind: 'separator' },
-    { id: 'ng-script-format', label: 'Format', iconKey: 'Format', kind: 'button', action: 'formatDocumentAction' },
-    { id: 'ng-script-find', label: 'Find', iconKey: 'Find', kind: 'button', action: 'findInScriptsAction' },
-    { id: 'ng-script-line', label: 'Go to Line', iconKey: 'Line', kind: 'button', action: 'goToLineAction' },
+    { id: 'ng-script-format', label: 'Format', iconKey: 'Format', kind: 'button', action: 'formatDocumentAction', shortcut: 'Alt+Shift+F' },
+    { id: 'ng-script-find', label: 'Find', iconKey: 'Find', kind: 'button', action: 'findInScriptsAction', shortcut: 'Ctrl+Shift+F' },
+    { id: 'ng-script-line', label: 'Go to Line', iconKey: 'Line', kind: 'button', action: 'goToLineAction', shortcut: 'Ctrl+G' },
     { id: 'ng-script-sep-3', label: '', iconKey: '', kind: 'separator' },
     { id: 'ng-script-command-bar', label: 'Command', iconKey: 'CommandBar', kind: 'toggle', action: 'toggleCommandBarAction' },
     { id: 'ng-script-output', label: 'Output', iconKey: 'Output', kind: 'toggle', action: 'toggleOutputAction' },
     { id: 'ng-script-sep-4', label: '', iconKey: '', kind: 'separator' },
-    { id: 'ng-script-breakpoints', label: 'Breakpoints', iconKey: 'Breakpoints', kind: 'toggle', action: 'toggleBreakpointsAction' },
-    { id: 'ng-script-call-stack', label: 'Call Stack', iconKey: 'CallStack', kind: 'toggle', action: 'toggleCallStackAction' },
-    { id: 'ng-script-watch', label: 'Watch', iconKey: 'Watch', kind: 'toggle', action: 'toggleWatchAction' },
+    { id: 'ng-script-breakpoints', label: 'Breakpoints', iconKey: 'Breakpoints', kind: 'toggle', action: 'breakpointsDockWidgetActionV2' },
+    { id: 'ng-script-call-stack', label: 'Call Stack', iconKey: 'CallStack', kind: 'toggle', action: 'callStackDockWidgetActionV2' },
+    { id: 'ng-script-watch', label: 'Watch', iconKey: 'Watch', kind: 'toggle', action: 'watchDockWidgetActionV2' },
     { id: 'ng-script-sep-5', label: '', iconKey: '', kind: 'separator' },
     { id: 'ng-script-analysis', label: 'Analysis', iconKey: 'Analysis', kind: 'toggle', action: 'toggleScriptAnalysisAction' },
     { id: 'ng-script-performance', label: 'Performance', iconKey: 'Performance', kind: 'toggle', action: 'togglePerformanceAction' },
@@ -2423,3 +3886,265 @@ export const NEXTGEN_RIBBON_TABS: Record<NextGenTabName, ReadonlyArray<NextGenRi
     { id: 'ng-plugins-rig-builder', label: 'Generate Rig', iconKey: 'Character', kind: 'button', action: 'rigBuilderAction' },
   ],
 };
+
+/* ======================= 0.751 SYSTEM MENU SPECS (SystemMenu.xml / StartPageSystemMenu.xml) ======================= */
+
+export const STUDIO_SYSTEM_MENU_SPEC: Readonly<Record<string, ReadonlyArray<string>>> = {
+  File: [
+    'fileNewAction',
+    'fileOpenAction',
+    'fileOpenRecentAction',
+    'placeCloseAction',
+    'meshImporterAction',
+    'insertIntoFileAction',
+    'exportPlaceAction',
+    'exportPlaceAsGltfAction',
+    'fileSaveAction',
+    'fileSaveAsAction',
+    'savePlaceToRobloxAction',
+    'savePlaceToRobloxWithNotesAction',
+    'savePlaceToRobloxAsAction',
+    'publishToRobloxAction',
+    'publishToRobloxWithNotesAction',
+    'publishToRobloxAsAction',
+    'publishAction',
+    'downloadPlaceCopyAction',
+    'gameSettingsAction',
+    'avatarSettingsAction',
+    'creatorConfigAction',
+    'settingsAction',
+    'betaFeaturesAction',
+    'flagEditorAction',
+    'shortcutHelpAction',
+    'fileOpenAutoSavesAction',
+    'aboutRobloxAction',
+    'fileExitAction',
+  ],
+  Edit: [
+    'undoAction',
+    'redoAction',
+    'cutAction',
+    'copyAction',
+    'pasteAction',
+    'pasteIntoAction',
+    'pasteAtOriginalLocationAction',
+    'pasteIntoAtOriginalLocationAction',
+    'duplicateSelectionAction',
+    'deleteSelectedAction',
+    'groupSelectionAction',
+    'groupSelectionFolderAction',
+    'ungroupSelectionAction',
+    'lockAction',
+    'lockToolAction',
+    'unlockAllAction',
+    'anchorAction',
+    'anchorToolAction',
+    'selectAllAction',
+    'convertToPackageAction',
+    'updateToLatestPackageAction',
+    'saveAsDefaultInstanceAction',
+    'resetDefaultInstanceAction',
+    'FORMATALL_ScriptingCmd',
+    'FORMATSEL_ScriptingCmd',
+    'INDENT_ScriptingCmd',
+    'UNINDENT_ScriptingCmd',
+  ],
+  View: [
+    'zoomInAction',
+    'zoomOutAction',
+    'actionFullScreen',
+    'viewSelectorAction',
+    'toggleGlobalWindControlDockAction',
+    'toggle3DGridAction',
+    'gridSizeToTwoAction',
+    'gridSizeToFourAction',
+    'gridSizeToSixteenAction',
+    'toggleGridMaterialAction',
+    'toggleWireframeRenderingAction',
+    'toggleUIVisibilityAction',
+    'showWeldsAction',
+    'showConstraintDetailsAction',
+    'UNFOLDALL_ScriptingCmd',
+    'FOLDALL_ScriptingCmd',
+    'TOGGLECOMMENT_ScriptingCmd',
+    'screenShotAction',
+    'audioToggleAction',
+  ],
+  Plugins: [
+    'managePluginsAction',
+    'openPluginsFolderAction',
+    'selectionSaveAsPluginAction',
+    'publishAsPluginAction',
+  ],
+  Test: [
+    'simulationPlayAction',
+    'simulationPlayFromCameraAction',
+    'simulationRunAction',
+    'startTeamTestAction',
+    'startServerAction',
+    'deviceEmulatorToggleAction',
+    'deviceEmulatorToggleControlsWidgetAction',
+    'playerEmulatorToggleAction',
+    'neverBreakOnScriptErrorsAction',
+    'breakOnAllScriptErrorsAction',
+    'breakOnUnhandledScriptErrorsAction',
+    'RELOADSCRIPT_ScriptingCmd',
+    'stepIntoActionV2',
+    'stepOutActionV2',
+    'stepOverActionV2',
+    'simulationToggleAccuratePlaySoloAction',
+    'toggleClientViewportAction',
+    'toggleServerViewportAction',
+    'addClientsAction',
+    'simulationPauseAllAction',
+    'simulationPauseActionV3',
+    'simulationResumeAllAction',
+    'simulationResumeActionV2',
+    'simulationResumeActionV3',
+    'simulationStepForwardAllAction',
+    'simulationStepForwardAction',
+    'simulationResetAction',
+    'cleanupServersAndPlayersAction',
+    'cleanupTeamTestAction',
+    'exitClientAction',
+  ],
+  Window: [
+    'luaToolboxAction',
+    'togglePropertiesDockAction',
+    'toggleObjectExplorerDockAction',
+    'toggleOutputWindowDockAction',
+    'togglePlaceVersionHistoryAction',
+    'toggleAssistantDockAction',
+    'toggleStudioActivityFeedAction',
+    'toggleAssetManagerDockAction',
+    'toggleBasicObjectsDockAction',
+    'alignToolAction',
+    'collisionGroupsEditorAction',
+    'materialManagerAction',
+    'materialGeneratorAction',
+    'toggleTerrainToolsDockAction',
+    'terrainPaletteEditorAction',
+    'textureGeneratorAction',
+    'toggleAudioActivityMonitorAction',
+    'animationEditorAction',
+    'layeredClothingEditorAction',
+    'avatarPreviewerAction',
+    'toggleStudioAnnotationsAction',
+    'toggleLiveCollaboratorsAction',
+    'openManageCollaborators',
+    'breakpointsDockWidgetActionV2',
+    'callStackDockWidgetActionV2',
+    'watchDockWidgetActionV2',
+    'toggleStudioInternalDebuggerDockAction',
+    'toggleInputActionManagerDockAction',
+    'toggleLocalizationToolsAction',
+    'toggleDiagnosticsDockAction',
+    'MicroprofilerToggleAction',
+    'testNetworkStatsAction',
+    'testSummaryStatsAction',
+    'testPhysicsStatsAction',
+    'testRenderStatsAction',
+    'testStatsAction',
+    'toggleSceneAnalysisAction',
+    'toggleCollectionDebugger',
+    'viewCommandBarAction',
+    'toggleDraftsDockAction',
+    'toggleFindReplaceAllWidgetAction',
+    'objectBrowserAction',
+    'toggleScriptAnalysisDockAction',
+    'toggleScriptPerformanceDockAction',
+    'executeScriptAction',
+    'toggleTagEditorDockAction',
+    'toggleTaskSchedulerDockAction',
+    'toggleInspectorAction',
+    'toggleStorybookAction',
+    'toggleUserInputPlaybackAction',
+    'resetViewAction',
+  ],
+  Help: [
+    'openDocumentationUrl',
+    'openTutorialsUrl',
+    'openDeveloperForumUrl',
+    'startStudioTour',
+    'reportIllegalContentAction',
+    'openLogsFolderAction',
+  ],
+};
+
+export const STUDIO_START_PAGE_SYSTEM_MENU_SPEC: Readonly<Record<string, ReadonlyArray<string>>> = {
+  File: [
+    'fileNewAction',
+    'fileOpenAction',
+    'fileOpenRecentAction',
+    'settingsAction',
+    'betaFeaturesAction',
+    'flagEditorAction',
+    'shortcutHelpAction',
+    'fileOpenAutoSavesAction',
+    'aboutRobloxAction',
+    'fileExitAction',
+  ],
+  Plugins: ['managePluginsAction', 'openPluginsFolderAction'],
+  Help: [
+    'openDocumentationUrl',
+    'openTutorialsUrl',
+    'openDeveloperForumUrl',
+    'startStudioTour',
+    'reportIllegalContentAction',
+    'openLogsFolderAction',
+  ],
+};
+
+export interface StudioSystemMenuParityReport {
+  scope: 'place' | 'startPage';
+  totalUnique: number;
+  registeredCount: number;
+  missingCount: number;
+  coveragePct: number;
+  registered: string[];
+  missing: string[];
+  byMenu: Record<string, { total: number; registered: number; missing: number }>;
+}
+
+/**
+ * Audits STUDIO_RIBBON_ITEMS coverage against the staged Roblox Studio 0.751
+ * SystemMenu.xml ('place') or StartPageSystemMenu.xml ('startPage') action catalog.
+ */
+export function getSystemMenuParityReport(
+  scope: 'place' | 'startPage' = 'place'
+): StudioSystemMenuParityReport {
+  const spec = scope === 'startPage' ? STUDIO_START_PAGE_SYSTEM_MENU_SPEC : STUDIO_SYSTEM_MENU_SPEC;
+  const seen = new Set<string>();
+  const registered: string[] = [];
+  const missing: string[] = [];
+  const byMenu: Record<string, { total: number; registered: number; missing: number }> = {};
+
+  for (const [menuName, actions] of Object.entries(spec)) {
+    let menuReg = 0;
+    let menuMiss = 0;
+    for (const act of actions) {
+      const present = Boolean(findRibbonItem(act));
+      if (present) menuReg++;
+      else menuMiss++;
+      if (!seen.has(act)) {
+        seen.add(act);
+        if (present) registered.push(act);
+        else missing.push(act);
+      }
+    }
+    byMenu[menuName] = { total: actions.length, registered: menuReg, missing: menuMiss };
+  }
+
+  const totalUnique = seen.size;
+  const coveragePct = totalUnique > 0 ? Math.round((registered.length / totalUnique) * 1000) / 10 : 100;
+  return {
+    scope,
+    totalUnique,
+    registeredCount: registered.length,
+    missingCount: missing.length,
+    coveragePct,
+    registered,
+    missing,
+    byMenu,
+  };
+}

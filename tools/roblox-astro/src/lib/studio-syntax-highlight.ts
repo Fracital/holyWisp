@@ -27,7 +27,6 @@ const IDENT_CLS: Record<string, string> = Object.assign(Object.create(null), {
   // Keywords
   and: 'tok-kw',
   break: 'tok-kw',
-  continue: 'tok-kw',
   do: 'tok-kw',
   else: 'tok-kw',
   elseif: 'tok-kw',
@@ -43,6 +42,7 @@ const IDENT_CLS: Record<string, string> = Object.assign(Object.create(null), {
   or: 'tok-kw',
   repeat: 'tok-kw',
   return: 'tok-kw',
+  self: 'tok-kw',
   then: 'tok-kw',
   true: 'tok-kw',
   until: 'tok-kw',
@@ -52,60 +52,83 @@ const IDENT_CLS: Record<string, string> = Object.assign(Object.create(null), {
   assert: 'tok-builtin',
   collectgarbage: 'tok-builtin',
   delay: 'tok-builtin',
+  elapsedTime: 'tok-builtin',
   error: 'tok-builtin',
   gcinfo: 'tok-builtin',
+  getfenv: 'tok-builtin',
   getmetatable: 'tok-builtin',
   ipairs: 'tok-builtin',
+  LoadLibrary: 'tok-builtin',
   loadstring: 'tok-builtin',
   newproxy: 'tok-builtin',
   next: 'tok-builtin',
   pairs: 'tok-builtin',
   pcall: 'tok-builtin',
   print: 'tok-builtin',
+  printidentity: 'tok-builtin',
   rawequal: 'tok-builtin',
   rawget: 'tok-builtin',
   rawlen: 'tok-builtin',
   rawset: 'tok-builtin',
   require: 'tok-builtin',
   select: 'tok-builtin',
+  setfenv: 'tok-builtin',
   setmetatable: 'tok-builtin',
+  settings: 'tok-builtin',
   spawn: 'tok-builtin',
+  stats: 'tok-builtin',
+  Stats: 'tok-builtin',
   tick: 'tok-builtin',
+  time: 'tok-builtin',
   tonumber: 'tok-builtin',
   tostring: 'tok-builtin',
   type: 'tok-builtin',
   typeof: 'tok-builtin',
   unpack: 'tok-builtin',
+  UserSettings: 'tok-builtin',
+  version: 'tok-builtin',
   wait: 'tok-builtin',
   warn: 'tok-builtin',
   xpcall: 'tok-builtin',
+  ypcall: 'tok-builtin',
 
-  // Roblox globals, services & standard libraries
+  // Roblox globals, datatypes & standard libraries (Studio 0.751)
   _G: 'tok-global',
   _VERSION: 'tok-global',
   Axes: 'tok-global',
   BrickColor: 'tok-global',
+  CatalogSearchParams: 'tok-global',
   CFrame: 'tok-global',
   Color3: 'tok-global',
   ColorSequence: 'tok-global',
   ColorSequenceKeypoint: 'tok-global',
+  Content: 'tok-global',
   DateTime: 'tok-global',
+  DockWidgetPluginGuiInfo: 'tok-global',
   Enum: 'tok-global',
   Faces: 'tok-global',
+  FloatCurveKey: 'tok-global',
   Font: 'tok-global',
   Instance: 'tok-global',
   NumberRange: 'tok-global',
   NumberSequence: 'tok-global',
   NumberSequenceKeypoint: 'tok-global',
   OverlapParams: 'tok-global',
+  Path2DControlPoint: 'tok-global',
   PathWaypoint: 'tok-global',
   PhysicalProperties: 'tok-global',
   Random: 'tok-global',
   Ray: 'tok-global',
   RaycastParams: 'tok-global',
+  RaycastResult: 'tok-global',
+  RBXScriptConnection: 'tok-global',
+  RBXScriptSignal: 'tok-global',
   Rect: 'tok-global',
   Region3: 'tok-global',
   Region3int16: 'tok-global',
+  RotationCurveKey: 'tok-global',
+  Secret: 'tok-global',
+  SecurityCapabilities: 'tok-global',
   SharedTable: 'tok-global',
   TweenInfo: 'tok-global',
   UDim: 'tok-global',
@@ -128,7 +151,9 @@ const IDENT_CLS: Record<string, string> = Object.assign(Object.create(null), {
   string: 'tok-global',
   table: 'tok-global',
   task: 'tok-global',
+  types: 'tok-global',
   utf8: 'tok-global',
+  vector: 'tok-global',
   workspace: 'tok-global',
 });
 
@@ -142,7 +167,9 @@ const LIBRARY_NAMES: Record<string, true> = Object.assign(Object.create(null), {
   string: true,
   table: true,
   task: true,
+  types: true,
   utf8: true,
+  vector: true,
 });
 
 const GAME_METHODS: Record<string, true> = Object.assign(Object.create(null), {
@@ -238,8 +265,34 @@ function scanInterpStringSegment(
     const c = code.charCodeAt(i);
     if (c === 92) {
       if (i + 1 < len) {
-        if (code.charCodeAt(i + 1) === 13 && i + 2 < len && code.charCodeAt(i + 2) === 10) {
+        const esc = code.charCodeAt(i + 1);
+        if (esc === 13 && i + 2 < len && code.charCodeAt(i + 2) === 10) {
           i += 3;
+        } else if (esc === 117 && i + 2 < len && code.charCodeAt(i + 2) === 123) {
+          // Luau \u{XXXX} Unicode escape: consume hex digits and optional closing `}`
+          // so `{` is never mistaken for a backtick interpolation opener, while
+          // malformed `\u{1F {x}` stops before `{x}` instead of swallowing it.
+          i += 3;
+          while (i < len) {
+            const uc = code.charCodeAt(i);
+            if (uc === 125) {
+              i++;
+              break;
+            }
+            if (uc < 128 && (CHAR_CLASS[uc] & CC_HEX)) {
+              i++;
+            } else {
+              break;
+            }
+          }
+        } else if (esc === 122) {
+          // Luau \z skips following whitespace including newlines
+          i += 2;
+          while (i < len) {
+            const wc = code.charCodeAt(i);
+            if (wc < 128 && (CHAR_CLASS[wc] & CC_WS)) i++;
+            else break;
+          }
         } else {
           i += 2;
         }
@@ -269,6 +322,117 @@ function scanInterpStringSegment(
 }
 
 /**
+ * Skips ASCII horizontal whitespace (space, tab) from `pos` and returns the
+ * index of the first non-horizontal-whitespace character.
+ */
+function skipHorizWs(code: string, pos: number): number {
+  const len = code.length;
+  let j = pos;
+  while (j < len) {
+    const c = code.charCodeAt(j);
+    if (c === 32 || c === 9) j++;
+    else break;
+  }
+  return j;
+}
+
+/**
+ * Peeks the next identifier after horizontal whitespace at `pos`, returning
+ * `{ word, end }` or `null` if no identifier starts there.
+ */
+function peekNextIdent(code: string, pos: number): { word: string; end: number } | null {
+  const len = code.length;
+  const start = skipHorizWs(code, pos);
+  if (start >= len) return null;
+  const c0 = code.charCodeAt(start);
+  if (c0 >= 128 || !(CHAR_CLASS[c0] & CC_IDENT_START)) return null;
+  let end = start + 1;
+  while (end < len) {
+    const c = code.charCodeAt(end);
+    if (c >= 128 || !(CHAR_CLASS[c] & CC_IDENT_PART)) break;
+    end++;
+  }
+  return { word: code.slice(start, end), end };
+}
+
+/**
+ * Returns true if `pos` (right after `type <Ident>`) is followed on the same
+ * line by `=` or `<...>=` (inline `type Name = ...` / `type Name<T> = ...`).
+ */
+function isInlineTypeAliasAssign(code: string, pos: number): boolean {
+  const len = code.length;
+  const limit = Math.min(len, pos + 256);
+  let j = skipHorizWs(code, pos);
+  if (j >= limit) return false;
+  if (code.charCodeAt(j) === 60) {
+    // Skip generic parameter list `<...>` on the same line (bounded for O(N) worst-case)
+    let depth = 1;
+    j++;
+    while (j < limit && depth > 0) {
+      const c = code.charCodeAt(j);
+      if (c === 10 || c === 13) return false;
+      if (c === 60) depth++;
+      else if (c === 62) depth--;
+      j++;
+    }
+    if (depth !== 0) return false;
+    j = skipHorizWs(code, j);
+  }
+  return (
+    j < len &&
+    code.charCodeAt(j) === 61 &&
+    !(j + 1 < len && code.charCodeAt(j + 1) === 61)
+  );
+}
+
+/**
+ * Returns true if `pos` starts a table indexer `[...]:` on the same line
+ * (used to disambiguate Luau `read [K]: V` / `write [K]: V` modifiers from
+ * `read[i]` table indexing expressions).
+ */
+function isIndexerTypeModifierFollow(code: string, pos: number): boolean {
+  const len = code.length;
+  const start = skipHorizWs(code, pos);
+  if (start >= len || code.charCodeAt(start) !== 91) return false; // '['
+  const limit = Math.min(len, start + 256);
+  let depth = 1;
+  let j = start + 1;
+  while (j < limit && depth > 0) {
+    const c = code.charCodeAt(j);
+    if (c === 10 || c === 13) return false;
+    if (c === 91) depth++;
+    else if (c === 93) depth--;
+    j++;
+  }
+  if (depth !== 0) return false;
+  const after = skipHorizWs(code, j);
+  return (
+    after < len &&
+    code.charCodeAt(after) === 58 &&
+    !(after + 1 < len && code.charCodeAt(after + 1) === 58)
+  );
+}
+
+/**
+ * Returns true if the next non-whitespace token at `pos` can begin a Luau
+ * method call argument list: `(`, `{`, `"`, `'`, `` ` ``, or `[=*[`.
+ */
+function isMethodCallFollow(code: string, pos: number): boolean {
+  const len = code.length;
+  let j = pos;
+  while (j < len) {
+    const c = code.charCodeAt(j);
+    if (c < 128 && (CHAR_CLASS[c] & CC_WS)) j++;
+    else break;
+  }
+  if (j >= len) return false;
+  const c = code.charCodeAt(j);
+  if (c === 40 || c === 123 || c === 34 || c === 39 || c === 96) return true;
+  if (c === 91) return matchLongBracketOpen(code, j) >= 0;
+  return false;
+}
+
+/**
  * Tokenizes Luau source code in a single linear pass.
  * The concatenation of all returned token `text` fields equals `code` exactly.
  */
@@ -277,27 +441,111 @@ export function luauTokens(code: string): LuauToken[] {
   const interpStack: number[] = [];
   const len = code.length;
   let i = 0;
-  let prevIdent = '';
+  let prevGlobal = '';
+  let prevWasReceiver = false;
   let prevSep = '';
+  let prevKw = '';
+  let atStmtStart = true;
+  let inTypeDeclHeader = false;
+  // Generalized attribute syntax `@[attr1, attr2 { ... }]`:
+  // attrBracketDepth > 0 while inside `@[...]`, attrInnerDepth tracks nested
+  // `(...)` / `{...}` / `[...]` inside `@[...]`.
+  let attrBracketDepth = 0;
+  let attrInnerDepth = 0;
+  let attrExpectName = false;
 
   while (i < len) {
     const ch = code.charCodeAt(i);
     const cc = ch < 128 ? CHAR_CLASS[ch] : 0;
 
+    // 0a. Optional UTF-8 BOM at index 0 (preserve exact text without breaking statement start)
+    if (i === 0 && ch === 0xfeff) {
+      tokens.push({ text: '\uFEFF', cls: '' });
+      i = 1;
+      continue;
+    }
+
+    // 0b. Optional Unix shebang on line 1 (`#!/usr/bin/env luau`), including after UTF-8 BOM
+    if (
+      (i === 0 || (i === 1 && code.charCodeAt(0) === 0xfeff)) &&
+      ch === 35 &&
+      i + 1 < len &&
+      code.charCodeAt(i + 1) === 33
+    ) {
+      const start = i;
+      let end = i + 2;
+      while (end < len) {
+        const c = code.charCodeAt(end);
+        if (c === 10 || c === 13) break;
+        end++;
+      }
+      tokens.push({ text: code.slice(start, end), cls: 'tok-com' });
+      i = end;
+      continue;
+    }
+
     // 1. Whitespace (rendered as plain text nodes, preserves exact formatting)
     if (cc & CC_WS) {
       const start = i;
+      let sawNewline = ch === 10 || ch === 13;
       i++;
       while (i < len) {
         const c = code.charCodeAt(i);
         if (c >= 128 || !(CHAR_CLASS[c] & CC_WS)) break;
+        if (c === 10 || c === 13) sawNewline = true;
         i++;
+      }
+      if (sawNewline) {
+        atStmtStart = true;
+        inTypeDeclHeader = false;
       }
       tokens.push({ text: code.slice(start, i), cls: '' });
       continue;
     }
 
-    // 2. Identifiers, keywords, builtins, globals (most frequent token class)
+    // 2. Luau attributes: `@native`, `@checked`, `@deprecated`, `@<ident>`, `@[...]`
+    if (ch === 64) {
+      const next = i + 1 < len ? code.charCodeAt(i + 1) : 0;
+      if (next > 0 && next < 128 && (CHAR_CLASS[next] & CC_IDENT_START)) {
+        const start = i;
+        i += 2;
+        while (i < len) {
+          const c = code.charCodeAt(i);
+          if (c >= 128 || !(CHAR_CLASS[c] & CC_IDENT_PART)) break;
+          i++;
+        }
+        tokens.push({ text: code.slice(start, i), cls: 'tok-kw' });
+        prevGlobal = '';
+        prevWasReceiver = false;
+        prevSep = '';
+        prevKw = '';
+        atStmtStart = true;
+        continue;
+      }
+      if (next === 91) {
+        tokens.push({ text: '@', cls: 'tok-kw' });
+        tokens.push({ text: '[', cls: 'tok-op' });
+        i += 2;
+        attrBracketDepth = 1;
+        attrInnerDepth = 0;
+        attrExpectName = true;
+        prevGlobal = '';
+        prevWasReceiver = false;
+        prevSep = '';
+        prevKw = '';
+        continue;
+      }
+      tokens.push({ text: '@', cls: 'tok-op' });
+      i++;
+      prevGlobal = '';
+      prevWasReceiver = false;
+      prevSep = '';
+      prevKw = '';
+      atStmtStart = false;
+      continue;
+    }
+
+    // 3. Identifiers, keywords, builtins, globals (most frequent token class)
     if (cc & CC_IDENT_START) {
       const start = i;
       i++;
@@ -309,21 +557,204 @@ export function luauTokens(code: string): LuauToken[] {
       const word = code.slice(start, i);
       let cls: string;
 
-      if (prevSep === '.') {
-        cls = LIBRARY_NAMES[prevIdent] ? 'tok-builtin' : 'tok-ident';
+      if (
+        attrBracketDepth > 0 &&
+        attrInnerDepth === 0 &&
+        word !== 'self' &&
+        IDENT_CLS[word] === 'tok-kw'
+      ) {
+        // Reserved Luau keyword at top level of `@[...]` means `@[` was unclosed;
+        // recover so subsequent lines are not corrupted.
+        attrBracketDepth = 0;
+        attrExpectName = false;
+      }
+
+      if (attrBracketDepth > 0 && attrInnerDepth === 0 && attrExpectName) {
+        cls = 'tok-kw';
+        attrExpectName = false;
+      } else if (prevSep === '.') {
+        cls = LIBRARY_NAMES[prevGlobal] ? 'tok-builtin' : 'tok-ident';
       } else if (prevSep === ':') {
-        cls = prevIdent === 'game' && GAME_METHODS[word] ? 'tok-global' : 'tok-ident';
+        if (prevGlobal === 'game' && GAME_METHODS[word]) {
+          cls = 'tok-global';
+        } else if (word === 'typeof') {
+          // Luau `typeof(...)` type operator in annotations (`local a: typeof(x)`, `): typeof(y)`)
+          cls = 'tok-builtin';
+        } else if (
+          prevWasReceiver &&
+          (word === 'self' || IDENT_CLS[word] !== 'tok-kw') &&
+          isMethodCallFollow(code, i)
+        ) {
+          cls = 'tok-ident';
+        } else {
+          // Type annotation after `:` (e.g. `x: Enum.AssetType`, `): Instance`, `): nil`)
+          cls = IDENT_CLS[word] ?? 'tok-ident';
+        }
+      } else if (word === 'continue') {
+        if (atStmtStart) {
+          const afterWs = skipHorizWs(code, i);
+          const afterCh = afterWs < len ? code.charCodeAt(afterWs) : 0;
+          const isCommentFollow =
+            afterCh === 45 && afterWs + 1 < len && code.charCodeAt(afterWs + 1) === 45;
+          let isIdentUse =
+            afterCh === 61 || // =
+            afterCh === 40 || // (
+            afterCh === 46 || // .
+            afterCh === 58 || // :
+            afterCh === 91 || // [
+            afterCh === 123 || // {
+            afterCh === 34 || // "
+            afterCh === 39 || // '
+            afterCh === 96 || // `
+            afterCh === 44 || // ,
+            afterCh === 43 || // +
+            afterCh === 42 || // *
+            afterCh === 47 || // /
+            afterCh === 37 || // %
+            afterCh === 94 || // ^
+            afterCh === 41 || // )
+            afterCh === 93 || // ]
+            afterCh === 125 || // }
+            (afterCh === 45 && !isCommentFollow); // - (not -- comment)
+          if (!isIdentUse && (afterCh === 10 || afterCh === 13)) {
+            let j = afterWs + 1;
+            while (j < len) {
+              const c = code.charCodeAt(j);
+              if (c < 128 && (CHAR_CLASS[c] & CC_WS)) j++;
+              else break;
+            }
+            if (j < len) {
+              const nc = code.charCodeAt(j);
+              if (nc === 41 || nc === 93 || nc === 125) isIdentUse = true;
+            }
+          }
+          cls = isIdentUse ? 'tok-ident' : 'tok-kw';
+        } else {
+          cls = 'tok-ident';
+        }
+      } else if (word === 'export') {
+        const nxt = peekNextIdent(code, i);
+        cls = nxt && (nxt.word === 'type' || nxt.word === 'extern') ? 'tok-kw' : 'tok-ident';
+      } else if (word === 'declare' && atStmtStart) {
+        const nxt = peekNextIdent(code, i);
+        if (
+          nxt &&
+          (nxt.word === 'extern' ||
+            nxt.word === 'class' ||
+            nxt.word === 'function' ||
+            nxt.word === 'type')
+        ) {
+          cls = 'tok-kw';
+          if (nxt.word === 'class' || nxt.word === 'extern') {
+            inTypeDeclHeader = true;
+          }
+        } else if (nxt && IDENT_CLS[nxt.word] !== 'tok-kw') {
+          const afterNxt = skipHorizWs(code, nxt.end);
+          cls =
+            afterNxt < len &&
+            code.charCodeAt(afterNxt) === 58 &&
+            !(afterNxt + 1 < len && code.charCodeAt(afterNxt + 1) === 58)
+              ? 'tok-kw'
+              : 'tok-ident';
+        } else {
+          cls = 'tok-ident';
+        }
+      } else if (word === 'class' && prevKw === 'declare') {
+        cls = 'tok-kw';
+        inTypeDeclHeader = true;
+      } else if (word === 'extern' && (prevKw === 'declare' || prevKw === 'export')) {
+        const nxt = peekNextIdent(code, i);
+        cls = nxt && nxt.word === 'type' ? 'tok-kw' : 'tok-ident';
+        if (cls === 'tok-kw') inTypeDeclHeader = true;
+      } else if (word === 'type') {
+        const afterWs = skipHorizWs(code, i);
+        const afterCh = afterWs < len ? code.charCodeAt(afterWs) : 0;
+        if (prevKw === 'export' || prevKw === 'extern') {
+          cls = 'tok-kw';
+        } else if (
+          afterCh === 58 &&
+          !(afterWs + 1 < len && code.charCodeAt(afterWs + 1) === 58)
+        ) {
+          // Table/type field named `type: ...` (but not `type::any` cast)
+          cls = 'tok-ident';
+        } else {
+          const nxt = peekNextIdent(code, i);
+          if (
+            nxt &&
+            (nxt.word === 'function' ||
+              (IDENT_CLS[nxt.word] !== 'tok-kw' &&
+                (atStmtStart || isInlineTypeAliasAssign(code, nxt.end))))
+          ) {
+            cls = 'tok-kw';
+          } else {
+            cls = 'tok-builtin';
+          }
+        }
+      } else if ((word === 'with' || word === 'extends') && inTypeDeclHeader) {
+        cls = 'tok-kw';
+        if (word === 'with') inTypeDeclHeader = false;
+      } else if (word === 'read' || word === 'write') {
+        const nxt = peekNextIdent(code, i);
+        if (nxt) {
+          const afterNxt = skipHorizWs(code, nxt.end);
+          const isFieldDecl =
+            afterNxt < len &&
+            code.charCodeAt(afterNxt) === 58 &&
+            !(afterNxt + 1 < len && code.charCodeAt(afterNxt + 1) === 58);
+          cls = isFieldDecl ? 'tok-kw' : 'tok-ident';
+        } else if (isIndexerTypeModifierFollow(code, i)) {
+          cls = 'tok-kw';
+        } else {
+          cls = 'tok-ident';
+        }
       } else {
-        cls = IDENT_CLS[word] ?? 'tok-ident';
+        const mapped = IDENT_CLS[word];
+        if (mapped === 'tok-builtin') {
+          // A builtin name immediately followed by a single `:` (not `::`) is a
+          // typed parameter or table field (e.g. `settings: {}`, `time: number`),
+          // never a builtin function call.
+          const afterWs = skipHorizWs(code, i);
+          const isTypedName =
+            afterWs < len &&
+            code.charCodeAt(afterWs) === 58 &&
+            !(afterWs + 1 < len && code.charCodeAt(afterWs + 1) === 58);
+          cls = isTypedName ? 'tok-ident' : 'tok-builtin';
+        } else if (mapped === 'tok-global') {
+          // A global/library name immediately followed by a single `:` that is NOT
+          // a method call (e.g. `os: Enum.Platform`, `buffer: buffer`, `os: typeof(x)`)
+          // is a typed parameter or table field name rather than a global reference.
+          const afterWs = skipHorizWs(code, i);
+          if (
+            afterWs < len &&
+            code.charCodeAt(afterWs) === 58 &&
+            !(afterWs + 1 < len && code.charCodeAt(afterWs + 1) === 58)
+          ) {
+            const methodIdent = peekNextIdent(code, afterWs + 1);
+            const isMethodCall =
+              methodIdent !== null &&
+              methodIdent.word !== 'typeof' &&
+              isMethodCallFollow(code, methodIdent.end);
+            cls = isMethodCall ? 'tok-global' : 'tok-ident';
+          } else {
+            cls = 'tok-global';
+          }
+        } else {
+          cls = mapped ?? 'tok-ident';
+        }
       }
 
       tokens.push({ text: word, cls });
-      prevIdent = word;
+      prevGlobal = prevSep === '' ? word : '';
+      prevWasReceiver = cls !== 'tok-kw' || word === 'self';
       prevSep = '';
+      prevKw = cls === 'tok-kw' ? word : '';
+      atStmtStart =
+        cls === 'tok-kw' &&
+        (word === 'do' || word === 'then' || word === 'else' || word === 'repeat' || word === 'end');
       continue;
     }
 
-    // 3. Comments: single-line `--...` and block `--[=*[...]=*]`
+    // 4. Comments: single-line `--...` and block `--[=*[...]=*]`
     if (ch === 45 && i + 1 < len && code.charCodeAt(i + 1) === 45) {
       const start = i;
       const eqCount = matchLongBracketOpen(code, i + 2);
@@ -341,28 +772,34 @@ export function luauTokens(code: string): LuauToken[] {
       continue;
     }
 
-    // 4. Long bracket strings: `[[...]]`, `[=[...]=]`
+    // 5. Long bracket strings: `[[...]]`, `[=[...]=]`
     if (ch === 91) {
       const eqCount = matchLongBracketOpen(code, i);
       if (eqCount >= 0) {
         const start = i;
         i = scanLongBracketClose(code, i + 2 + eqCount, eqCount);
         tokens.push({ text: code.slice(start, i), cls: 'tok-str' });
-        prevIdent = '';
+        prevGlobal = '';
+        prevWasReceiver = false;
         prevSep = '';
+        prevKw = '';
+        atStmtStart = false;
         continue;
       }
     }
 
-    // 5. Quoted strings (`"..."`, `'...'`) and interpolated strings (`` `...{expr}...` ``)
+    // 6. Quoted strings (`"..."`, `'...'`) and interpolated strings (`` `...{expr}...` ``)
     if (ch === 96) {
       const seg = scanInterpStringSegment(code, i, true, tokens);
       i = seg.nextPos;
       if (seg.enteredInterp) {
         interpStack.push(0);
       }
-      prevIdent = '';
+      prevGlobal = '';
+      prevWasReceiver = false;
       prevSep = '';
+      prevKw = '';
+      atStmtStart = false;
       continue;
     }
 
@@ -374,8 +811,17 @@ export function luauTokens(code: string): LuauToken[] {
         const c = code.charCodeAt(i);
         if (c === 92) {
           if (i + 1 < len) {
-            if (code.charCodeAt(i + 1) === 13 && i + 2 < len && code.charCodeAt(i + 2) === 10) {
+            const esc = code.charCodeAt(i + 1);
+            if (esc === 13 && i + 2 < len && code.charCodeAt(i + 2) === 10) {
               i += 3;
+            } else if (esc === 122) {
+              // Luau \z skips following whitespace including newlines
+              i += 2;
+              while (i < len) {
+                const wc = code.charCodeAt(i);
+                if (wc < 128 && (CHAR_CLASS[wc] & CC_WS)) i++;
+                else break;
+              }
             } else {
               i += 2;
             }
@@ -392,8 +838,11 @@ export function luauTokens(code: string): LuauToken[] {
         }
       }
       tokens.push({ text: code.slice(start, i), cls: 'tok-str' });
-      prevIdent = '';
+      prevGlobal = '';
+      prevWasReceiver = false;
       prevSep = '';
+      prevKw = '';
+      atStmtStart = false;
       continue;
     }
 
@@ -485,8 +934,11 @@ export function luauTokens(code: string): LuauToken[] {
       }
 
       tokens.push({ text: code.slice(start, i), cls: 'tok-num' });
-      prevIdent = '';
+      prevGlobal = '';
+      prevWasReceiver = false;
       prevSep = '';
+      prevKw = '';
+      atStmtStart = false;
       continue;
     }
 
@@ -530,23 +982,55 @@ export function luauTokens(code: string): LuauToken[] {
           if (interpStack[topIdx] > 0) {
             interpStack[topIdx]--;
           } else {
+            // Closing `{` of a backtick interpolation (which did not increment
+            // attrInnerDepth), so resume the string without altering attr state.
             interpStack.pop();
             const resumed = scanInterpStringSegment(code, i, false, tokens);
             i = resumed.nextPos;
             if (resumed.enteredInterp) {
               interpStack.push(0);
             }
-            prevIdent = '';
+            prevGlobal = '';
+            prevWasReceiver = false;
             prevSep = '';
+            prevKw = '';
+            atStmtStart = false;
             continue;
           }
         }
       }
+      if (attrBracketDepth > 0) {
+        if (op === '(' || op === '{' || op === '[') {
+          attrInnerDepth++;
+        } else if (op === ')' || op === '}') {
+          if (attrInnerDepth > 0) attrInnerDepth--;
+        } else if (op === ']') {
+          if (attrInnerDepth > 0) {
+            attrInnerDepth--;
+          } else {
+            attrBracketDepth = 0;
+            attrExpectName = false;
+            atStmtStart = true;
+          }
+        } else if (op === ',' && attrInnerDepth === 0) {
+          attrExpectName = true;
+        }
+      }
       if (op === '.' || op === ':') {
         prevSep = op;
+        prevKw = '';
+        atStmtStart = false;
       } else {
-        prevIdent = '';
+        prevGlobal = '';
+        prevWasReceiver = op === ')' || op === ']';
         prevSep = '';
+        prevKw = '';
+        if (op === ';') {
+          atStmtStart = true;
+          inTypeDeclHeader = false;
+        } else if (op !== ']' || attrBracketDepth > 0) {
+          atStmtStart = false;
+        }
       }
       continue;
     }
@@ -556,14 +1040,17 @@ export function luauTokens(code: string): LuauToken[] {
     i++;
     while (i < len) {
       const c = code.charCodeAt(i);
-      if (c < 128 && (CHAR_CLASS[c] !== 0 || c === 34 || c === 39 || c === 96)) {
+      if (c < 128 && (CHAR_CLASS[c] !== 0 || c === 34 || c === 39 || c === 96 || c === 64)) {
         break;
       }
       i++;
     }
     tokens.push({ text: code.slice(start, i), cls: 'tok-ident' });
-    prevIdent = '';
+    prevGlobal = '';
+    prevWasReceiver = false;
     prevSep = '';
+    prevKw = '';
+    atStmtStart = false;
   }
 
   return tokens;
@@ -575,32 +1062,124 @@ function diagnosticClassForSeverity(severity: LuauDiagnostic['severity']): strin
   return 'st-luau-diag-info';
 }
 
+const HTML_ESCAPE_MAP: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
 function escapeDiagHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  if (!/[&<>"']/.test(text)) return text;
+  return text.replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch]);
 }
 
-function findOverlappingDiagnostic(
-  start: number,
-  end: number,
+function severityRank(severity: LuauDiagnostic['severity']): number {
+  if (severity === 'error') return 3;
+  if (severity === 'warning') return 2;
+  return 1;
+}
+
+interface NormalizedDiag {
+  start: number;
+  end: number;
+  rank: number;
+  severity: LuauDiagnostic['severity'];
+  message: string;
+}
+
+function normalizeDiagnostics(
+  len: number,
   diagnostics: readonly LuauDiagnostic[],
-): LuauDiagnostic | null {
-  let best: LuauDiagnostic | null = null;
+): NormalizedDiag[] {
+  const out: NormalizedDiag[] = [];
   for (let i = 0; i < diagnostics.length; i++) {
     const d = diagnostics[i];
-    if (d.end <= start || d.start >= end) continue;
-    if (!best) {
-      best = d;
-    } else if (d.severity === 'error' && best.severity !== 'error') {
-      best = d;
-    } else if (d.severity === 'warning' && best.severity === 'info') {
-      best = d;
+    const rawStart = Number.isFinite(d.start) ? Math.floor(d.start) : 0;
+    const rawEnd = Number.isFinite(d.end) ? Math.floor(d.end) : rawStart;
+    if (rawStart < 0 && rawEnd <= 0) continue;
+    const s = Math.max(0, Math.min(len, rawStart));
+    if (s >= len) continue;
+    const e = Math.min(len, Math.max(s + 1, rawEnd));
+    out.push({
+      start: s,
+      end: e,
+      rank: severityRank(d.severity),
+      severity: d.severity,
+      message: d.message ?? '',
+    });
+  }
+  out.sort((a, b) => a.start - b.start || b.rank - a.rank);
+  return out;
+}
+
+interface DiagSegment {
+  start: number;
+  end: number;
+  rank: number;
+  message: string | null;
+}
+
+/**
+ * Computes non-overlapping, coalesced diagnostic segments over `[0, len)` in
+ * O(D log D) time and O(D) memory (no O(code.length) allocations).
+ */
+function buildDiagnosticSegments(
+  len: number,
+  diagnostics: readonly LuauDiagnostic[],
+): DiagSegment[] {
+  const norm = normalizeDiagnostics(len, diagnostics);
+  if (norm.length === 0) return [];
+
+  const boundsSet = new Set<number>();
+  boundsSet.add(0);
+  boundsSet.add(len);
+  for (let i = 0; i < norm.length; i++) {
+    boundsSet.add(norm[i].start);
+    boundsSet.add(norm[i].end);
+  }
+  const bounds = Array.from(boundsSet).sort((a, b) => a - b);
+
+  const segments: DiagSegment[] = [];
+  let scanIdx = 0;
+  const active: NormalizedDiag[] = [];
+
+  for (let b = 0; b + 1 < bounds.length; b++) {
+    const segStart = bounds[b];
+    const segEnd = bounds[b + 1];
+    if (segStart >= segEnd) continue;
+
+    while (scanIdx < norm.length && norm[scanIdx].start <= segStart) {
+      if (norm[scanIdx].end > segStart) {
+        active.push(norm[scanIdx]);
+      }
+      scanIdx++;
+    }
+
+    let bestRank = 0;
+    let bestMsg: string | null = null;
+    let write = 0;
+    for (let k = 0; k < active.length; k++) {
+      const d = active[k];
+      if (d.end <= segStart) continue;
+      active[write++] = d;
+      if (d.rank > bestRank || (d.rank === bestRank && !bestMsg && d.message)) {
+        bestRank = d.rank;
+        bestMsg = d.message;
+      }
+    }
+    active.length = write;
+
+    const prev = segments.length > 0 ? segments[segments.length - 1] : null;
+    if (prev && prev.rank === bestRank && prev.message === bestMsg) {
+      prev.end = segEnd;
+    } else {
+      segments.push({ start: segStart, end: segEnd, rank: bestRank, message: bestMsg });
     }
   }
-  return best;
+
+  return segments;
 }
 
 /**
@@ -615,41 +1194,29 @@ export function luauDiagnosticOverlayHtml(
     return escapeDiagHtml(code);
   }
 
-  const len = code.length;
-  const severityArr = new Uint8Array(len); // 0 none, 1 info, 2 warn, 3 error
-  const msgArr: (string | null)[] = new Array(len).fill(null);
-
-  for (let i = 0; i < diagnostics.length; i++) {
-    const d = diagnostics[i];
-    const rank = d.severity === 'error' ? 3 : d.severity === 'warning' ? 2 : 1;
-    const s = Math.max(0, Math.min(len, d.start));
-    const e = Math.max(s + 1, Math.min(len, d.end));
-    for (let p = s; p < e; p++) {
-      if (rank > severityArr[p]) {
-        severityArr[p] = rank;
-        msgArr[p] = d.message;
-      }
-    }
+  const segments = buildDiagnosticSegments(code.length, diagnostics);
+  if (segments.length === 0) {
+    return escapeDiagHtml(code);
   }
 
-  let html = '';
-  let i = 0;
-  while (i < len) {
-    const rank = severityArr[i];
-    const msg = msgArr[i];
-    let j = i + 1;
-    while (j < len && severityArr[j] === rank && msgArr[j] === msg) j++;
-    const chunk = escapeDiagHtml(code.slice(i, j));
-    if (rank === 0) {
-      html += chunk;
+  const parts: string[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const chunk = escapeDiagHtml(code.slice(seg.start, seg.end));
+    if (seg.rank === 0) {
+      parts.push(chunk);
     } else {
-      const cls = rank === 3 ? 'st-luau-diag-error' : rank === 2 ? 'st-luau-diag-warn' : 'st-luau-diag-info';
-      const titleAttr = msg ? ` title="${escapeDiagHtml(msg)}"` : '';
-      html += `<span class="${cls}"${titleAttr}>${chunk}</span>`;
+      const cls =
+        seg.rank === 3
+          ? 'st-luau-diag-error'
+          : seg.rank === 2
+            ? 'st-luau-diag-warn'
+            : 'st-luau-diag-info';
+      const titleAttr = seg.message ? ` title="${escapeDiagHtml(seg.message)}"` : '';
+      parts.push(`<span class="${cls}"${titleAttr}>${chunk}</span>`);
     }
-    i = j;
   }
-  return html;
+  return parts.join('');
 }
 
 /**
@@ -670,44 +1237,62 @@ export function applyLuauDiagnostics(
     return;
   }
 
-  const len = code.length;
-  const severityArr = new Uint8Array(len);
-  const msgArr: (string | null)[] = new Array(len).fill(null);
-
-  for (let i = 0; i < diagnostics.length; i++) {
-    const d = diagnostics[i];
-    const rank = d.severity === 'error' ? 3 : d.severity === 'warning' ? 2 : 1;
-    const s = Math.max(0, Math.min(len, d.start));
-    const e = Math.max(s + 1, Math.min(len, d.end));
-    for (let p = s; p < e; p++) {
-      if (rank > severityArr[p]) {
-        severityArr[p] = rank;
-        msgArr[p] = d.message;
-      }
-    }
+  const segments = buildDiagnosticSegments(code.length, diagnostics);
+  if (segments.length === 0) {
+    frag.appendChild(doc.createTextNode(code));
+    container.textContent = '';
+    container.appendChild(frag);
+    return;
   }
 
-  let i = 0;
-  while (i < len) {
-    const rank = severityArr[i];
-    const msg = msgArr[i];
-    let j = i + 1;
-    while (j < len && severityArr[j] === rank && msgArr[j] === msg) j++;
-    const slice = code.slice(i, j);
-    if (rank === 0) {
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const slice = code.slice(seg.start, seg.end);
+    if (seg.rank === 0) {
       frag.appendChild(doc.createTextNode(slice));
     } else {
       const span = doc.createElement('span');
-      span.className = rank === 3 ? 'st-luau-diag-error' : rank === 2 ? 'st-luau-diag-warn' : 'st-luau-diag-info';
-      if (msg) span.title = msg;
+      span.className =
+        seg.rank === 3
+          ? 'st-luau-diag-error'
+          : seg.rank === 2
+            ? 'st-luau-diag-warn'
+            : 'st-luau-diag-info';
+      if (seg.message) span.title = seg.message;
       span.textContent = slice;
       frag.appendChild(span);
     }
-    i = j;
   }
 
   container.textContent = '';
   container.appendChild(frag);
+}
+
+const TOK_CLASS_ATTR: Record<string, string> = Object.assign(Object.create(null), {
+  'tok-kw': 'tok tok-kw',
+  'tok-str': 'tok tok-str',
+  'tok-num': 'tok tok-num',
+  'tok-com': 'tok tok-com',
+  'tok-builtin': 'tok tok-builtin',
+  'tok-global': 'tok tok-global',
+  'tok-op': 'tok tok-op',
+  'tok-ident': 'tok tok-ident',
+});
+
+const MAX_CACHED_HL_LEN = 512 * 1024;
+let lastHlCode = '';
+let lastHlTokens: readonly LuauToken[] = [];
+
+function getCachedHighlightTokens(code: string): readonly LuauToken[] {
+  if (code === lastHlCode) {
+    return lastHlTokens;
+  }
+  const tokens = luauTokens(code);
+  if (code.length <= MAX_CACHED_HL_LEN) {
+    lastHlCode = code;
+    lastHlTokens = tokens;
+  }
+  return tokens;
 }
 
 /**
@@ -722,31 +1307,83 @@ export function applyLuauHighlight(
 ): void {
   const doc = container.ownerDocument ?? document;
   const frag = doc.createDocumentFragment();
-  const tokens = luauTokens(code);
-  const hasDiags = diagnostics !== undefined && diagnostics.length > 0;
+  const tokens = getCachedHighlightTokens(code);
+  const normDiags =
+    diagnostics !== undefined && diagnostics.length > 0
+      ? normalizeDiagnostics(code.length, diagnostics)
+      : null;
+  const active: NormalizedDiag[] = [];
+  let diagIdx = 0;
   let offset = 0;
+
+  let runCls = '';
+  let runTitle = '';
+  let runText = '';
+  let hasRun = false;
+
+  const flushRun = (): void => {
+    if (!hasRun) return;
+    if (runCls === '') {
+      frag.appendChild(doc.createTextNode(runText));
+    } else {
+      const span = doc.createElement('span');
+      span.className = runCls;
+      if (runTitle !== '') span.title = runTitle;
+      span.textContent = runText;
+      frag.appendChild(span);
+    }
+    hasRun = false;
+    runText = '';
+  };
 
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     const start = offset;
     const end = offset + tok.text.length;
     offset = end;
-    const diag = hasDiags ? findOverlappingDiagnostic(start, end, diagnostics) : null;
 
-    if (tok.cls === '' && !diag) {
-      frag.appendChild(doc.createTextNode(tok.text));
-    } else {
-      const span = doc.createElement('span');
-      let cls = tok.cls === '' ? '' : 'tok ' + tok.cls;
-      if (diag) {
-        cls = cls ? cls + ' ' + diagnosticClassForSeverity(diag.severity) : diagnosticClassForSeverity(diag.severity);
-        span.title = diag.message;
+    let diag: NormalizedDiag | null = null;
+    if (normDiags !== null) {
+      while (diagIdx < normDiags.length && normDiags[diagIdx].start < end) {
+        if (normDiags[diagIdx].end > start) {
+          active.push(normDiags[diagIdx]);
+        }
+        diagIdx++;
       }
-      span.className = cls;
-      span.textContent = tok.text;
-      frag.appendChild(span);
+      let write = 0;
+      for (let k = 0; k < active.length; k++) {
+        const d = active[k];
+        if (d.end <= start) continue;
+        active[write++] = d;
+        if (
+          d.start < end &&
+          (!diag || d.rank > diag.rank || (d.rank === diag.rank && !diag.message && d.message))
+        ) {
+          diag = d;
+        }
+      }
+      active.length = write;
+    }
+
+    let cls = tok.cls === '' ? '' : (TOK_CLASS_ATTR[tok.cls] ?? 'tok ' + tok.cls);
+    let title = '';
+    if (diag) {
+      const diagCls = diagnosticClassForSeverity(diag.severity);
+      cls = cls ? cls + ' ' + diagCls : diagCls;
+      title = diag.message;
+    }
+
+    if (hasRun && cls === runCls && title === runTitle) {
+      runText += tok.text;
+    } else {
+      flushRun();
+      runCls = cls;
+      runTitle = title;
+      runText = tok.text;
+      hasRun = true;
     }
   }
+  flushRun();
 
   container.textContent = '';
   container.appendChild(frag);
@@ -790,27 +1427,69 @@ function buildBaseCompletions(): readonly LuauCompletionItem[] {
     }
   }
 
+  for (const name of [
+    'continue',
+    'export',
+    'declare',
+    'extern',
+    '@native',
+    '@checked',
+    '@deprecated',
+  ]) {
+    if (!seen.has(name)) {
+      seen.add(name);
+      items.push({ label: name, kind: 'keyword', detail: 'keyword' });
+    }
+  }
+
   return items;
 }
 
 const BASE_COMPLETIONS: readonly LuauCompletionItem[] = buildBaseCompletions();
+const BASE_COMPLETION_LOWER: readonly string[] = BASE_COMPLETIONS.map((item) =>
+  item.label.toLowerCase(),
+);
 const BASE_COMPLETION_LABELS: ReadonlySet<string> = new Set(
   BASE_COMPLETIONS.map((item) => item.label),
 );
 
-function compareLabels(a: string, b: string): number {
-  const al = a.toLowerCase();
-  const bl = b.toLowerCase();
-  if (al < bl) return -1;
-  if (al > bl) return 1;
-  if (a < b) return -1;
-  if (a > b) return 1;
-  return 0;
+interface CachedDocIdent {
+  readonly label: string;
+  readonly lower: string;
+}
+
+const MAX_CACHED_DOC_LEN = 512 * 1024;
+let lastCompDocText = '';
+let lastCompDocIdents: readonly CachedDocIdent[] = [];
+
+function extractDocIdentifiers(docText: string): readonly CachedDocIdent[] {
+  if (docText === lastCompDocText) {
+    return lastCompDocIdents;
+  }
+  const seenDoc = new Set<string>();
+  const out: CachedDocIdent[] = [];
+  const tokens = luauTokens(docText);
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.cls !== 'tok-ident') continue;
+    const label = tok.text;
+    if (seenDoc.has(label)) continue;
+    seenDoc.add(label);
+    const c0 = label.charCodeAt(0);
+    if (c0 >= 128 || !(CHAR_CLASS[c0] & CC_IDENT_START)) continue;
+    if (BASE_COMPLETION_LABELS.has(label)) continue;
+    out.push({ label, lower: label.toLowerCase() });
+  }
+  if (docText.length <= MAX_CACHED_DOC_LEN) {
+    lastCompDocText = docText;
+    lastCompDocIdents = out;
+  }
+  return out;
 }
 
 /**
  * Returns ranked, deduplicated Luau autocomplete suggestions matching `prefix`.
- * Reuses the lexer's keyword/builtin/global tables, core Roblox Studio 0.578
+ * Reuses the lexer's keyword/builtin/global tables, core Roblox Studio 0.751
  * services, and unique identifier tokens extracted from `docText` when provided.
  */
 export function getLuauCompletions(
@@ -818,18 +1497,27 @@ export function getLuauCompletions(
   docText?: string,
   limit = 20,
 ): LuauCompletionItem[] {
-  const maxItems = Math.max(0, Math.floor(limit));
+  const maxItems = Number.isFinite(limit)
+    ? Math.max(0, Math.floor(limit))
+    : limit === Infinity
+      ? Infinity
+      : 0;
   if (maxItems === 0) return [];
 
   const q = prefix.toLowerCase();
-  const seen = new Set<string>();
-  const scored: { item: LuauCompletionItem; matchRank: number; kindRank: number }[] = [];
+  const hasQuery = q.length > 0;
+  const scored: {
+    item: LuauCompletionItem;
+    lower: string;
+    matchRank: number;
+    kindRank: number;
+  }[] = [];
 
-  const consider = (item: LuauCompletionItem): void => {
-    if (seen.has(item.label)) return;
+  for (let i = 0; i < BASE_COMPLETIONS.length; i++) {
+    const item = BASE_COMPLETIONS[i];
+    const lower = BASE_COMPLETION_LOWER[i];
     let matchRank = 0;
-    if (q.length > 0) {
-      const lower = item.label.toLowerCase();
+    if (hasQuery) {
       if (item.label.startsWith(prefix)) {
         matchRank = 0;
       } else if (lower.startsWith(q)) {
@@ -837,42 +1525,59 @@ export function getLuauCompletions(
       } else if (lower.includes(q)) {
         matchRank = 2;
       } else {
-        return;
+        continue;
       }
     }
-    seen.add(item.label);
     scored.push({
       item,
+      lower,
       matchRank,
       kindRank: COMPLETION_KIND_RANK[item.kind],
     });
-  };
-
-  for (let i = 0; i < BASE_COMPLETIONS.length; i++) {
-    consider(BASE_COMPLETIONS[i]);
   }
 
   if (docText && docText.length > 0) {
-    const tokens = luauTokens(docText);
-    for (let i = 0; i < tokens.length; i++) {
-      const tok = tokens[i];
-      if (tok.cls !== 'tok-ident') continue;
-      const c0 = tok.text.charCodeAt(0);
-      if (c0 >= 128 || !(CHAR_CLASS[c0] & CC_IDENT_START)) continue;
-      if (BASE_COMPLETION_LABELS.has(tok.text)) continue;
-      consider({ label: tok.text, kind: 'ident', detail: 'document' });
+    const docIdents = extractDocIdentifiers(docText);
+    for (let i = 0; i < docIdents.length; i++) {
+      const { label, lower } = docIdents[i];
+      let matchRank = 0;
+      if (hasQuery) {
+        if (label.startsWith(prefix)) {
+          matchRank = 0;
+        } else if (lower.startsWith(q)) {
+          matchRank = 1;
+        } else if (lower.includes(q)) {
+          matchRank = 2;
+        } else {
+          continue;
+        }
+      }
+      scored.push({
+        item: { label, kind: 'ident', detail: 'document' },
+        lower,
+        matchRank,
+        kindRank: COMPLETION_KIND_RANK.ident,
+      });
     }
   }
 
   scored.sort((a, b) => {
     if (a.matchRank !== b.matchRank) return a.matchRank - b.matchRank;
     if (a.kindRank !== b.kindRank) return a.kindRank - b.kindRank;
-    return compareLabels(a.item.label, b.item.label);
+    if (a.lower < b.lower) return -1;
+    if (a.lower > b.lower) return 1;
+    if (a.item.label < b.item.label) return -1;
+    if (a.item.label > b.item.label) return 1;
+    return 0;
   });
 
   if (scored.length > maxItems) {
     scored.length = maxItems;
   }
 
-  return scored.map((entry) => entry.item);
+  return scored.map((entry) => ({
+    label: entry.item.label,
+    kind: entry.item.kind,
+    detail: entry.item.detail,
+  }));
 }
