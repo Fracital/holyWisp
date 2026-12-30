@@ -6,6 +6,7 @@ interface Props {
   closeLabel?: string;
   loading?: 'lazy' | 'eager';
   showFallback?: boolean;
+  fallbackText?: string;
   id?: string;
   class?: string;
 }
@@ -17,6 +18,7 @@ const {
   closeLabel = 'Hide advertisement',
   loading = 'lazy',
   showFallback = false,
+  fallbackText = 'Ad space unavailable',
   id,
   class: extraClass,
 } = Astro.props;
@@ -49,9 +51,9 @@ const wrapClasses = [
     data-loading={loading}
   ></div>
   {(hasFallbackSlot || showFallback) && (
-    <div class="rbx-ad-fallback" data-rbx-ad-fallback>
+    <div class="rbx-ad-fallback" data-rbx-ad-fallback role="status" aria-live="polite">
       <slot name="fallback">
-        <span class="rbx-ad-fallback-text">Ad space unavailable</span>
+        <span class="rbx-ad-fallback-text">{fallbackText}</span>
       </slot>
     </div>
   )}
@@ -62,6 +64,7 @@ const wrapClasses = [
       class="rbx-ad-close"
       data-rbx-ad-close
       aria-label={closeLabel}
+      aria-controls={id}
       title={closeLabel}
     >
       Close
@@ -89,7 +92,9 @@ const wrapClasses = [
   }
 
   .rbx-ad-wrap.is-fallback-enabled.is-empty:not(.is-hidden):not(.is-paused),
-  .rbx-ad-wrap.is-fallback-enabled.is-blocked:not(.is-hidden):not(.is-paused) {
+  .rbx-ad-wrap.is-fallback-enabled.is-blocked:not(.is-hidden):not(.is-paused),
+  .rbx-ad-wrap.is-fallback-enabled[data-rbx-ad-state="empty"]:not(.is-hidden):not(.is-paused),
+  .rbx-ad-wrap.is-fallback-enabled[data-rbx-ad-state="blocked"]:not(.is-hidden):not(.is-paused) {
     display: flex;
   }
 
@@ -177,6 +182,8 @@ const wrapClasses = [
     max-width: 100%;
     overflow: hidden;
     border-radius: 6px;
+    color: inherit;
+    text-decoration: none;
   }
 
   .rbx-ad-stage :global(.rbx-ad-ugc-link:focus-visible) {
@@ -194,10 +201,11 @@ const wrapClasses = [
     border: 0;
   }
 
+  /* Avoid clipping ad copy or CTAs when responsive containers differ in ratio. */
   .rbx-ad-stage :global(img) {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
+    width: auto;
+    height: auto;
+    object-fit: contain;
   }
 
   .rbx-ad-fallback {
@@ -215,29 +223,43 @@ const wrapClasses = [
     text-align: center;
   }
 
+  .rbx-ad-wrap.is-filled .rbx-ad-fallback {
+    display: none !important;
+  }
+
   .rbx-ad-wrap.is-fallback-enabled.is-empty .rbx-ad-fallback,
-  .rbx-ad-wrap.is-fallback-enabled.is-blocked .rbx-ad-fallback {
+  .rbx-ad-wrap.is-fallback-enabled.is-blocked .rbx-ad-fallback,
+  .rbx-ad-wrap.is-fallback-enabled[data-rbx-ad-state="empty"] .rbx-ad-fallback,
+  .rbx-ad-wrap.is-fallback-enabled[data-rbx-ad-state="blocked"] .rbx-ad-fallback {
     display: flex;
   }
 
   .rbx-ad-leaderboard.is-fallback-enabled.is-empty .rbx-ad-fallback,
-  .rbx-ad-leaderboard.is-fallback-enabled.is-blocked .rbx-ad-fallback {
+  .rbx-ad-leaderboard.is-fallback-enabled.is-blocked .rbx-ad-fallback,
+  .rbx-ad-leaderboard.is-fallback-enabled[data-rbx-ad-state="empty"] .rbx-ad-fallback,
+  .rbx-ad-leaderboard.is-fallback-enabled[data-rbx-ad-state="blocked"] .rbx-ad-fallback {
     aspect-ratio: 728 / 90;
   }
 
   .rbx-ad-rectangle.is-fallback-enabled.is-empty .rbx-ad-fallback,
-  .rbx-ad-rectangle.is-fallback-enabled.is-blocked .rbx-ad-fallback {
+  .rbx-ad-rectangle.is-fallback-enabled.is-blocked .rbx-ad-fallback,
+  .rbx-ad-rectangle.is-fallback-enabled[data-rbx-ad-state="empty"] .rbx-ad-fallback,
+  .rbx-ad-rectangle.is-fallback-enabled[data-rbx-ad-state="blocked"] .rbx-ad-fallback {
     aspect-ratio: 300 / 250;
   }
 
   .rbx-ad-skyscraper.is-fallback-enabled.is-empty .rbx-ad-fallback,
-  .rbx-ad-skyscraper.is-fallback-enabled.is-blocked .rbx-ad-fallback {
+  .rbx-ad-skyscraper.is-fallback-enabled.is-blocked .rbx-ad-fallback,
+  .rbx-ad-skyscraper.is-fallback-enabled[data-rbx-ad-state="empty"] .rbx-ad-fallback,
+  .rbx-ad-skyscraper.is-fallback-enabled[data-rbx-ad-state="blocked"] .rbx-ad-fallback {
     aspect-ratio: 160 / 600;
   }
 
   @media (max-width: 759px) {
     .rbx-ad-leaderboard.is-fallback-enabled.is-empty .rbx-ad-fallback,
-    .rbx-ad-leaderboard.is-fallback-enabled.is-blocked .rbx-ad-fallback {
+    .rbx-ad-leaderboard.is-fallback-enabled.is-blocked .rbx-ad-fallback,
+    .rbx-ad-leaderboard.is-fallback-enabled[data-rbx-ad-state="empty"] .rbx-ad-fallback,
+    .rbx-ad-leaderboard.is-fallback-enabled[data-rbx-ad-state="blocked"] .rbx-ad-fallback {
       aspect-ratio: 320 / 50;
     }
   }
@@ -251,8 +273,10 @@ const wrapClasses = [
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: nowrap;
     gap: 8px;
     width: 100%;
+    min-width: 0;
     font-size: 11px;
     line-height: 1.2;
     color: var(--rbx-text-secondary, #494d5a);
@@ -262,6 +286,10 @@ const wrapClasses = [
   .ad-identification-text {
     color: var(--rbx-text-muted, #606162);
     letter-spacing: 0.01em;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     user-select: none;
   }
 
@@ -272,6 +300,7 @@ const wrapClasses = [
     color: var(--rbx-text-secondary, #494d5a);
     font: inherit;
     cursor: pointer;
+    flex: 0 0 auto;
     min-width: 24px;
     min-height: 24px;
     padding: 2px 6px;
@@ -320,6 +349,31 @@ const wrapClasses = [
 
   :global(:root[data-theme='dark']) .rbx-ad-close:active {
     background: var(--color-state-press, rgba(255, 255, 255, 0.14));
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme='light'])) .rbx-ad-fallback {
+      background: var(--rbx-surface, #232527);
+      border-color: var(--rbx-border-strong, #53565a);
+      color: var(--rbx-text-muted, #bdbebe);
+    }
+
+    :global(:root:not([data-theme='light'])) .ad-annotations,
+    :global(:root:not([data-theme='light'])) .rbx-ad-close {
+      color: var(--rbx-text-secondary, #d5d7dd);
+    }
+
+    :global(:root:not([data-theme='light'])) .ad-identification-text {
+      color: var(--rbx-text-muted, #bdbebe);
+    }
+
+    :global(:root:not([data-theme='light'])) .rbx-ad-close:hover {
+      background: var(--color-state-hover, rgba(255, 255, 255, 0.08));
+    }
+
+    :global(:root:not([data-theme='light'])) .rbx-ad-close:active {
+      background: var(--color-state-press, rgba(255, 255, 255, 0.14));
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {

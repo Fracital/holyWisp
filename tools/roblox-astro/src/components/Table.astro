@@ -19,6 +19,7 @@ interface Props {
   hoverable?: boolean;
   compact?: boolean;
   stickyHeader?: boolean;
+  maxHeight?: string;
   sortable?: boolean;
   clientSort?: boolean;
   loading?: boolean;
@@ -39,6 +40,7 @@ const {
   hoverable = true,
   compact = false,
   stickyHeader = false,
+  maxHeight,
   sortable = false,
   clientSort = false,
   loading = false,
@@ -65,21 +67,32 @@ const tableClasses = [
   .filter(Boolean)
   .join(' ');
 
-const wrapClasses = ['rbx-table-wrap', loading ? 'rbx-table-wrap-loading' : '']
+const hasSortable = normalizedHeaders.some((h) => Boolean(h.sortable ?? sortable));
+
+const wrapClasses = [
+  'rbx-table-wrap',
+  loading ? 'rbx-table-wrap-loading' : '',
+  maxHeight ? 'rbx-table-wrap-scrollable' : '',
+]
   .filter(Boolean)
   .join(' ');
 
 const regionLabel = ariaLabel || caption || undefined;
+const hasRegionName = Boolean(regionLabel || ariaLabelledBy);
 ---
 <div
   class={wrapClasses}
-  role="region"
+  role={hasRegionName ? 'region' : undefined}
   tabindex="0"
   aria-label={regionLabel}
   aria-labelledby={!regionLabel ? ariaLabelledBy : undefined}
   data-loading={loading ? 'true' : undefined}
   data-empty={!loading && empty ? 'true' : undefined}
+  style={maxHeight ? `max-height: ${maxHeight}` : undefined}
 >
+  {hasSortable && (
+    <div class="rbx-table-sr" role="status" aria-live="polite" data-table-sort-status></div>
+  )}
   <table
     id={id}
     class={tableClasses}
@@ -89,7 +102,7 @@ const regionLabel = ariaLabel || caption || undefined;
     data-client-sort={clientSort ? 'true' : undefined}
   >
     {caption && (
-      <caption class={captionHidden ? 'rbx-table-caption-sr' : 'rbx-table-caption'}>
+      <caption class={captionHidden ? 'rbx-table-sr' : 'rbx-table-caption'}>
         {caption}
       </caption>
     )}
@@ -158,19 +171,31 @@ const regionLabel = ariaLabel || caption || undefined;
 
 <script is:inline>
   (() => {
+    const isEmptyValue = (text) => {
+      const t = (text || '').trim();
+      return t === '' || t === '-' || t === '--' || t === '\u2014' || t.toUpperCase() === 'N/A';
+    };
+
     const parseComparable = (raw) => {
       const text = (raw || '').trim();
+      if (isEmptyValue(text)) {
+        return { empty: true, num: null, text };
+      }
       const cleaned = text.replace(/[$,\s%]/g, '');
       if (cleaned !== '' && /^[-+]?\d+(\.\d+)?$/.test(cleaned)) {
-        return { num: Number(cleaned), text };
+        return { empty: false, num: Number(cleaned), text };
       }
-      return { num: null, text };
+      return { empty: false, num: null, text };
     };
 
     const sortBodyRows = (table, colIndex, direction) => {
       const tbody = table.tBodies && table.tBodies[0];
       if (!tbody) return;
-      const rows = Array.from(tbody.rows).filter((r) => !r.hasAttribute('data-table-state-row'));
+      const rows = Array.from(tbody.rows).filter((r) => {
+        if (r.hasAttribute('data-table-state-row')) return false;
+        if (r.cells.length === 1 && r.cells[0].colSpan > 1) return false;
+        return true;
+      });
       if (rows.length <= 1) return;
       const factor = direction === 'descending' ? -1 : 1;
       rows.sort((a, b) => {
@@ -178,6 +203,9 @@ const regionLabel = ariaLabel || caption || undefined;
         const bCell = b.cells[colIndex];
         const aVal = parseComparable(aCell ? aCell.getAttribute('data-sort-value') ?? aCell.textContent : '');
         const bVal = parseComparable(bCell ? bCell.getAttribute('data-sort-value') ?? bCell.textContent : '');
+        if (aVal.empty && bVal.empty) return 0;
+        if (aVal.empty) return 1;
+        if (bVal.empty) return -1;
         if (aVal.num !== null && bVal.num !== null) {
           return (aVal.num - bVal.num) * factor;
         }
@@ -228,6 +256,14 @@ const regionLabel = ariaLabel || caption || undefined;
         if (table.getAttribute('data-client-sort') === 'true') {
           sortBodyRows(table, colIndex, next);
         }
+
+        const wrap = table.closest('.rbx-table-wrap');
+        const statusEl = wrap ? wrap.querySelector('[data-table-sort-status]') : null;
+        if (statusEl) {
+          const labelEl = target.querySelector('.rbx-table-sort-label');
+          const label = (labelEl ? labelEl.textContent : target.textContent || '').trim();
+          statusEl.textContent = label ? `Sorted by ${label}, ${next}.` : `Sorted ${next}.`;
+        }
       });
     };
 
@@ -253,7 +289,21 @@ const regionLabel = ariaLabel || caption || undefined;
     overscroll-behavior-x: contain;
     border: 1px solid var(--rbx-border, #d5d7dd);
     border-radius: var(--rbx-radius-md, 8px);
-    background: var(--rbx-surface-raised, #ffffff);
+    background-color: var(--rbx-surface-raised, #ffffff);
+    background-image:
+      linear-gradient(to right, var(--rbx-surface-raised, #ffffff) 30%, rgba(255, 255, 255, 0)),
+      linear-gradient(to left, var(--rbx-surface-raised, #ffffff) 30%, rgba(255, 255, 255, 0)),
+      radial-gradient(farthest-side at 0 50%, rgba(18, 18, 21, 0.14), rgba(18, 18, 21, 0)),
+      radial-gradient(farthest-side at 100% 50%, rgba(18, 18, 21, 0.14), rgba(18, 18, 21, 0));
+    background-position: 0 0, 100% 0, 0 0, 100% 0;
+    background-repeat: no-repeat;
+    background-size: 28px 100%, 28px 100%, 10px 100%, 10px 100%;
+    background-attachment: local, local, scroll, scroll;
+  }
+
+  .rbx-table-wrap-scrollable {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
   }
 
   .rbx-table-wrap:focus-visible {
@@ -283,7 +333,7 @@ const regionLabel = ariaLabel || caption || undefined;
     border-bottom: 1px solid var(--rbx-border, #d5d7dd);
   }
 
-  .rbx-table-caption-sr {
+  .rbx-table-sr {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -476,12 +526,17 @@ const regionLabel = ariaLabel || caption || undefined;
 
   :is(.dark-theme, [data-theme='dark']) .rbx-table-wrap {
     border-color: var(--rbx-border, #393b3d);
-    background: var(--rbx-surface-raised, #232527);
+    background-color: var(--rbx-surface-raised, #2b2d30);
+    background-image:
+      linear-gradient(to right, var(--rbx-surface-raised, #2b2d30) 30%, rgba(43, 45, 48, 0)),
+      linear-gradient(to left, var(--rbx-surface-raised, #2b2d30) 30%, rgba(43, 45, 48, 0)),
+      radial-gradient(farthest-side at 0 50%, rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0)),
+      radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0));
   }
 
   :is(.dark-theme, [data-theme='dark']) .rbx-table-wrap:focus-visible,
   :is(.dark-theme, [data-theme='dark']) .rbx-table-sort-btn:focus-visible {
-    outline-color: var(--rbx-accent, #5c82ff);
+    outline-color: var(--rbx-accent, #6699ff);
   }
 
   :is(.dark-theme, [data-theme='dark']) .rbx-table,
@@ -492,7 +547,7 @@ const regionLabel = ariaLabel || caption || undefined;
 
   :is(.dark-theme, [data-theme='dark']) .rbx-table-caption,
   :is(.dark-theme, [data-theme='dark']) .rbx-table thead th {
-    background: var(--rbx-surface, #191b1d);
+    background: var(--rbx-surface, #232527);
     border-bottom-color: var(--rbx-border, #393b3d);
   }
 
@@ -515,23 +570,28 @@ const regionLabel = ariaLabel || caption || undefined;
   }
 
   :is(.dark-theme, [data-theme='dark']) .rbx-table-state-cell {
-    background: var(--rbx-surface-raised, #232527);
+    background: var(--rbx-surface-raised, #2b2d30);
   }
 
   :is(.dark-theme, [data-theme='dark']) .rbx-table-spinner {
     border-color: var(--rbx-border-strong, #53565a);
-    border-top-color: var(--rbx-accent, #5c82ff);
+    border-top-color: var(--rbx-accent, #6699ff);
   }
 
   @media (prefers-color-scheme: dark) {
     :root:not(.light-theme):not([data-theme='light']) .rbx-table-wrap {
       border-color: var(--rbx-border, #393b3d);
-      background: var(--rbx-surface-raised, #232527);
+      background-color: var(--rbx-surface-raised, #2b2d30);
+      background-image:
+        linear-gradient(to right, var(--rbx-surface-raised, #2b2d30) 30%, rgba(43, 45, 48, 0)),
+        linear-gradient(to left, var(--rbx-surface-raised, #2b2d30) 30%, rgba(43, 45, 48, 0)),
+        radial-gradient(farthest-side at 0 50%, rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0)),
+        radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0));
     }
 
     :root:not(.light-theme):not([data-theme='light']) .rbx-table-wrap:focus-visible,
     :root:not(.light-theme):not([data-theme='light']) .rbx-table-sort-btn:focus-visible {
-      outline-color: var(--rbx-accent, #5c82ff);
+      outline-color: var(--rbx-accent, #6699ff);
     }
 
     :root:not(.light-theme):not([data-theme='light']) .rbx-table,
@@ -542,7 +602,7 @@ const regionLabel = ariaLabel || caption || undefined;
 
     :root:not(.light-theme):not([data-theme='light']) .rbx-table-caption,
     :root:not(.light-theme):not([data-theme='light']) .rbx-table thead th {
-      background: var(--rbx-surface, #191b1d);
+      background: var(--rbx-surface, #232527);
       border-bottom-color: var(--rbx-border, #393b3d);
     }
 
@@ -565,12 +625,12 @@ const regionLabel = ariaLabel || caption || undefined;
     }
 
     :root:not(.light-theme):not([data-theme='light']) .rbx-table-state-cell {
-      background: var(--rbx-surface-raised, #232527);
+      background: var(--rbx-surface-raised, #2b2d30);
     }
 
     :root:not(.light-theme):not([data-theme='light']) .rbx-table-spinner {
       border-color: var(--rbx-border-strong, #53565a);
-      border-top-color: var(--rbx-accent, #5c82ff);
+      border-top-color: var(--rbx-accent, #6699ff);
     }
   }
 
@@ -584,6 +644,37 @@ const regionLabel = ariaLabel || caption || undefined;
 
     .rbx-table-spinner {
       animation: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .rbx-table th[aria-sort='ascending'] .rbx-table-sort-icon::before,
+    .rbx-table th[aria-sort='descending'] .rbx-table-sort-icon::after {
+      opacity: 1;
+      border-bottom-color: Highlight;
+      border-top-color: Highlight;
+    }
+
+    .rbx-table-wrap:focus-visible,
+    .rbx-table-sort-btn:focus-visible {
+      outline-color: Highlight;
+    }
+  }
+
+  @media print {
+    .rbx-table-wrap {
+      overflow: visible;
+      max-height: none !important;
+      background-image: none;
+    }
+
+    .rbx-table-sticky thead th {
+      position: static;
+    }
+
+    .rbx-table-spinner {
+      animation: none;
+      display: none;
     }
   }
 </style>

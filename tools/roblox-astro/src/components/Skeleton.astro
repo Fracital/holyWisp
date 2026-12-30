@@ -90,6 +90,8 @@ const itemClasses = [
           <div
             class={`rbx-skel-card${!animated ? ' rbx-skel--static' : ''}${className ? ` ${className}` : ''}`}
             style={cardStyle}
+            data-variant="card"
+            data-animated={animated ? 'true' : 'false'}
             aria-hidden="true"
           >
             <span class="rbx-skeleton rbx-skel rbx-skel-card__thumb"></span>
@@ -118,6 +120,8 @@ const itemClasses = [
               ? `${cardStyle};margin-bottom:${resolvedGap}`
               : cardStyle
           }
+          data-variant="card"
+          data-animated={animated ? 'true' : 'false'}
           aria-hidden="true"
         >
           <span class="rbx-skeleton rbx-skel rbx-skel-card__thumb"></span>
@@ -160,6 +164,8 @@ const itemClasses = [
   .rbx-skel {
     position: relative;
     display: block;
+    max-width: 100%;
+    box-sizing: border-box;
     overflow: hidden;
     background: var(--rbx-surface, #e3e5e8);
     border-radius: var(--rbx-radius-md, 8px);
@@ -230,7 +236,9 @@ const itemClasses = [
   }
 
   .rbx-skel--static::after,
-  .rbx-skel--static .rbx-skel::after {
+  .rbx-skel--static .rbx-skel::after,
+  :root[data-theme='dark'] .rbx-skel--static::after,
+  :root[data-theme='dark'] .rbx-skel--static .rbx-skel::after {
     animation: none;
     background: none;
     will-change: auto;
@@ -268,6 +276,13 @@ const itemClasses = [
       );
     }
 
+    :root:not([data-theme='light']) .rbx-skel--static::after,
+    :root:not([data-theme='light']) .rbx-skel--static .rbx-skel::after {
+      animation: none;
+      background: none;
+      will-change: auto;
+    }
+
     :root:not([data-theme='light']) .rbx-skel-card {
       border-color: var(--rbx-border, rgba(255, 255, 255, 0.1));
       background: var(--rbx-card-bg, var(--rbx-bg-elevated, #1e1f22));
@@ -275,6 +290,30 @@ const itemClasses = [
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .rbx-skel::after,
+    :root[data-theme='dark'] .rbx-skel::after,
+    :root:not([data-theme='light']) .rbx-skel::after {
+      animation: none;
+      background: none;
+      will-change: auto;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .rbx-skel,
+    .rbx-skel-card {
+      border: 1px solid GrayText;
+      forced-color-adjust: auto;
+    }
+
+    .rbx-skel::after {
+      animation: none;
+      background: none;
+      will-change: auto;
+    }
+  }
+
+  @media print {
     .rbx-skel::after {
       animation: none;
       background: none;
