@@ -2527,6 +2527,46 @@ do
             end
           end
         end
+        if inst:IsA('Attachment') then
+          if rawget(inst, 'CFrame') == nil and CFrame then rawset(inst, 'CFrame', CFrame.new()) end
+          if rawget(inst, 'Position') == nil and Vector3 then rawset(inst, 'Position', Vector3.zero) end
+          if rawget(inst, 'Orientation') == nil and Vector3 then rawset(inst, 'Orientation', Vector3.zero) end
+          if rawget(inst, 'Visible') == nil then rawset(inst, 'Visible', false) end
+        end
+        if inst:IsA('WeldConstraint') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Active') == nil then rawset(inst, 'Active', false) end
+        end
+        if inst:IsA('Fire') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Heat') == nil then rawset(inst, 'Heat', 9) end
+          if rawget(inst, 'Size') == nil then rawset(inst, 'Size', 5) end
+        end
+        if inst:IsA('Smoke') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Opacity') == nil then rawset(inst, 'Opacity', 0.5) end
+          if rawget(inst, 'RiseVelocity') == nil then rawset(inst, 'RiseVelocity', 1) end
+          if rawget(inst, 'Size') == nil then rawset(inst, 'Size', 1) end
+        end
+        if inst:IsA('Sparkles') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+        end
+        if inst:IsA('ParticleEmitter') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Rate') == nil then rawset(inst, 'Rate', 20) end
+          if rawget(inst, 'Lifetime') == nil and NumberRange then
+            rawset(inst, 'Lifetime', NumberRange.new(5, 10))
+          end
+        end
+        if inst:IsA('Beam') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Width0') == nil then rawset(inst, 'Width0', 1) end
+          if rawget(inst, 'Width1') == nil then rawset(inst, 'Width1', 1) end
+        end
+        if inst:IsA('Trail') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Lifetime') == nil then rawset(inst, 'Lifetime', 2) end
+        end
         if inst:IsA('Decal') or inst:IsA('Texture') then
           if rawget(inst, 'Transparency') == nil then rawset(inst, 'Transparency', 0) end
           if rawget(inst, 'Face') == nil and Enum and Enum.NormalId then
@@ -2536,6 +2576,18 @@ do
           if inst:IsA('Texture') then
             if rawget(inst, 'StudsPerTileU') == nil then rawset(inst, 'StudsPerTileU', 2) end
             if rawget(inst, 'StudsPerTileV') == nil then rawset(inst, 'StudsPerTileV', 2) end
+          end
+        end
+        if inst:IsA('Frame') or inst:IsA('TextLabel') or inst:IsA('TextButton') or inst:IsA('ImageLabel') or inst:IsA('ImageButton') or inst:IsA('ScrollingFrame') or inst:IsA('TextBox') then
+          if rawget(inst, 'Visible') == nil then rawset(inst, 'Visible', true) end
+          if rawget(inst, 'BackgroundTransparency') == nil then rawset(inst, 'BackgroundTransparency', 0) end
+          if rawget(inst, 'BorderSizePixel') == nil then rawset(inst, 'BorderSizePixel', 1) end
+          if rawget(inst, 'ZIndex') == nil then rawset(inst, 'ZIndex', 1) end
+          if rawget(inst, 'AnchorPoint') == nil and Vector2 then rawset(inst, 'AnchorPoint', Vector2.zero) end
+          if rawget(inst, 'ClipsDescendants') == nil then rawset(inst, 'ClipsDescendants', false) end
+          if rawget(inst, 'Active') == nil then
+            local isInteractive = inst:IsA('GuiButton') or inst:IsA('TextBox')
+            rawset(inst, 'Active', isInteractive)
           end
         end
         if inst:IsA('ScreenGui') then

@@ -5,6 +5,7 @@ import RobloxIcon from './RobloxIcon.astro';
 interface Props {
   href: string;
   title: string;
+  placeId?: number | string;
   creator?: string;
   thumbnail?: string;
   upvotes?: number;
@@ -19,6 +20,7 @@ interface Props {
 const {
   href,
   title,
+  placeId,
   creator = '',
   thumbnail = '',
   upvotes = 0,
@@ -30,53 +32,241 @@ const {
   verified = false,
 } = Astro.props;
 
-const totalVotes = upvotes + downvotes;
-const hasVotes = typeof ratingPercent === 'number' || totalVotes > 0;
+function getSafeHref(raw: string): string {
+  const value = String(raw || '').trim();
+  if (!value) return '#';
+  if ((value.startsWith('/') && !value.startsWith('//')) || value.startsWith('#')) {
+    return value;
+  }
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return '#';
+  }
+  return '#';
+}
+
+function getSafeImgSrc(raw: string): string {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  if (value.startsWith('/') && !value.startsWith('//')) return value;
+  if (value.startsWith('data:image/')) return value;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function extractPlaceId(rawHref: string, explicitId?: number | string): string {
+  if (explicitId !== undefined && explicitId !== null && String(explicitId).trim() !== '') {
+    if (typeof explicitId === 'number' && (!Number.isFinite(explicitId) || explicitId <= 0)) {
+      return '';
+    }
+    const clean = String(explicitId).trim();
+    if (/^\d+$/.test(clean) && Number(clean) <= 0) return '';
+    if (/^[A-Za-z0-9_-]+$/.test(clean)) return clean;
+  }
+  const match = /^\/games\/([^/?#]+)/.exec(rawHref);
+  if (match && match[1]) {
+    try {
+      const decoded = decodeURIComponent(match[1]);
+      if (/^\d+$/.test(decoded) && Number(decoded) <= 0) return '';
+      if (/^[A-Za-z0-9_-]+$/.test(decoded)) return decoded;
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+const FALLBACK_GRADIENTS = [
+  'linear-gradient(135deg, #1d4ed8 0%, #3b82f6 52%, #06b6d4 100%)',
+  'linear-gradient(135deg, #047857 0%, #10b981 52%, #34d399 100%)',
+  'linear-gradient(135deg, #6d28d9 0%, #8b5cf6 52%, #ec4899 100%)',
+  'linear-gradient(135deg, #b45309 0%, #f59e0b 52%, #fb7185 100%)',
+  'linear-gradient(135deg, #be123c 0%, #e11d48 52%, #f97316 100%)',
+  'linear-gradient(135deg, #0f766e 0%, #14b8a6 52%, #3b82f6 100%)',
+  'linear-gradient(135deg, #334155 0%, #475569 52%, #64748b 100%)',
+  'linear-gradient(135deg, #4338ca 0%, #6366f1 52%, #a855f7 100%)',
+];
+
+function hashSeed(input: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function makeMonogram(name: string): string {
+  const cleaned = String(name || '').trim();
+  if (!cleaned) return 'GM';
+  const asciiWords = cleaned.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  if (asciiWords.length >= 2) {
+    return `${asciiWords[0][0]}${asciiWords[1][0]}`.toUpperCase();
+  }
+  if (asciiWords.length === 1) {
+    return asciiWords[0].slice(0, 2).toUpperCase();
+  }
+  const unicodeChars = Array.from(cleaned.replace(/\s+/g, ''));
+  return unicodeChars.slice(0, 2).join('').toUpperCase() || 'GM';
+}
+
+const safeHref = getSafeHref(href);
+const safeThumb = getSafeImgSrc(thumbnail);
+const resolvedPlaceId = extractPlaceId(safeHref, placeId);
+const playHref = resolvedPlaceId ? `/games/${encodeURIComponent(resolvedPlaceId)}?autoPlay=1` : '';
+
+const safeUp = Number.isFinite(upvotes) && upvotes > 0 ? Math.floor(upvotes) : 0;
+const safeDown = Number.isFinite(downvotes) && downvotes > 0 ? Math.floor(downvotes) : 0;
+const totalVotes = safeUp + safeDown;
+const hasVotes =
+  (typeof ratingPercent === 'number' && Number.isFinite(ratingPercent)) || totalVotes > 0;
 const pct =
-  typeof ratingPercent === 'number'
+  typeof ratingPercent === 'number' && Number.isFinite(ratingPercent)
     ? Math.max(0, Math.min(100, Math.round(ratingPercent)))
     : totalVotes > 0
-      ? Math.round((upvotes / totalVotes) * 100)
+      ? Math.round((safeUp / totalVotes) * 100)
       : 0;
+const ratingTier = !hasVotes ? 'none' : pct >= 70 ? 'good' : pct >= 40 ? 'mid' : 'low';
+const ratingTitle = hasVotes
+  ? totalVotes > 0
+    ? `${pct}% Rating (${safeUp.toLocaleString()} likes, ${safeDown.toLocaleString()} dislikes)`
+    : `${pct}% Rating`
+  : 'No ratings yet';
+
+const safePlayers =
+  Number.isFinite(activePlayers) && activePlayers > 0 ? Math.floor(activePlayers) : 0;
+const compactPlayers = formatCompact(safePlayers);
+const fallbackGradient = FALLBACK_GRADIENTS[hashSeed(`${title}|${safeHref}`) % FALLBACK_GRADIENTS.length];
+const monogram = makeMonogram(title);
 ---
-<a href={href} class={`rbx-game-card rbx-gc${wide ? ' rbx-gc--wide' : ''}`}>
+<article
+  class={`rbx-game-card rbx-gc${wide ? ' rbx-gc--wide' : ''}${safeThumb ? '' : ' is-thumb-fallback'}`}
+  data-rbx-game-card
+  data-place-id={resolvedPlaceId || undefined}
+  data-active-players={safePlayers}
+  data-rating-pct={hasVotes ? pct : undefined}
+>
   <div class={`rbx-game-thumb-wrap rbx-gc-thumb-wrap${wide ? ' rbx-game-thumb-wrap--wide' : ''}`}>
-    {thumbnail ? (
-      <img src={thumbnail} alt={title} class="rbx-game-thumb rbx-gc-thumb" loading="lazy" />
-    ) : (
-      <div class="rbx-game-thumb-fallback" aria-hidden="true"></div>
+    <div
+      class="rbx-game-thumb-fallback rbx-gc-fallback"
+      style={`background:${fallbackGradient}`}
+      aria-hidden="true"
+    >
+      <span class="rbx-gc-monogram">{monogram}</span>
+    </div>
+    {safeThumb && (
+      <img
+        src={safeThumb}
+        alt={title}
+        class="rbx-game-thumb rbx-gc-thumb"
+        loading="lazy"
+        decoding="async"
+        data-gc-thumb
+      />
     )}
     {badge && <span class="rbx-gc-badge">{badge}</span>}
-    {href.startsWith('/games/') && (
-      <span class="rbx-gc-play-pill" aria-hidden="true">
-        <RobloxIcon name="play" size={14} />
+    {safePlayers > 0 && (
+      <span class="rbx-gc-live" title={`${safePlayers.toLocaleString()} playing now`}>
+        <span class="rbx-gc-live-dot" aria-hidden="true"></span>
+        <span>{compactPlayers}</span>
+        <span class="rbx-gc-sr-only"> playing now</span>
       </span>
     )}
+    {playHref && (
+      <a
+        href={playHref}
+        class="rbx-gc-play-pill"
+        aria-label={`Play ${title}`}
+        title={`Play ${title}`}
+      >
+        <RobloxIcon name="play" size={14} />
+      </a>
+    )}
   </div>
-  <h3 class="rbx-game-title rbx-gc-title">{title}</h3>
+  <h3 class="rbx-game-title rbx-gc-title">
+    <a href={safeHref} class="rbx-gc-main-link">{title}</a>
+  </h3>
   {creator && (
-    <div class="rbx-game-creator" style="display:inline-flex;align-items:center;gap:4px">
-      <span>By {creator}</span>
+    <div class="rbx-game-creator rbx-gc-creator">
+      <span class="rbx-gc-creator-name">By {creator}</span>
       {verified && <RobloxIcon name="verified" size={13} label="Verified creator" />}
     </div>
   )}
   <div class="rbx-game-meta rbx-gc-meta">
-    <span class="rbx-gc-stat" title={hasVotes ? `${pct}% Rating` : 'No ratings yet'}>
+    <span class="rbx-gc-stat" title={ratingTitle}>
       <RobloxIcon name="thumb-up" size={14} />
       <span>{hasVotes ? `${pct}%` : '--'}</span>
     </span>
-    <span class="rbx-gc-stat" title={`${activePlayers.toLocaleString()} Playing`}>
+    <span class="rbx-gc-stat" title={`${safePlayers.toLocaleString()} Playing`}>
       <RobloxIcon name="playing" size={14} />
-      <span>{formatCompact(activePlayers)}</span>
+      <span>{compactPlayers}</span>
     </span>
   </div>
-</a>
+  <div
+    class={`rbx-gc-votebar rbx-gc-votebar--${ratingTier}`}
+    role="img"
+    aria-label={ratingTitle}
+    title={ratingTitle}
+  >
+    <div class="rbx-gc-votebar-fill" style={`width:${hasVotes ? pct : 0}%`}></div>
+  </div>
+</article>
+
+<script>
+  function markBrokenThumb(img: HTMLImageElement): void {
+    const card = img.closest('[data-rbx-game-card]');
+    if (!card) return;
+    card.classList.add('is-thumb-fallback');
+    img.hidden = true;
+    img.setAttribute('aria-hidden', 'true');
+  }
+
+  function restoreLoadedThumb(img: HTMLImageElement): void {
+    if (img.naturalWidth <= 0) return;
+    const card = img.closest('[data-rbx-game-card]');
+    if (!card) return;
+    card.classList.remove('is-thumb-fallback');
+    img.hidden = false;
+    img.removeAttribute('aria-hidden');
+  }
+
+  function bindGameCardThumbs(root: ParentNode = document): void {
+    const thumbs = root.querySelectorAll<HTMLImageElement>('img[data-gc-thumb]');
+    for (const img of thumbs) {
+      if (img.dataset.gcThumbBound === '1') continue;
+      img.dataset.gcThumbBound = '1';
+      img.addEventListener('error', () => markBrokenThumb(img));
+      img.addEventListener('load', () => restoreLoadedThumb(img));
+      if (img.complete) {
+        if (img.naturalWidth === 0) {
+          markBrokenThumb(img);
+        } else {
+          restoreLoadedThumb(img);
+        }
+      }
+    }
+  }
+
+  bindGameCardThumbs();
+  document.addEventListener('astro:page-load', () => bindGameCardThumbs());
+</script>
 
 <style>
   .rbx-gc {
+    position: relative;
     height: auto;
     gap: 5px;
-    text-decoration: none;
     transition: transform 0.14s ease;
   }
 
@@ -89,28 +279,87 @@ const pct =
     transform: translateY(-2px);
   }
 
-  .rbx-gc-thumb-wrap {
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-    transition: box-shadow 0.14s ease;
+  .rbx-gc:focus-within {
+    transform: translateY(-2px);
   }
 
-  .rbx-gc:hover .rbx-gc-thumb-wrap {
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  .rbx-gc-main-link {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .rbx-gc-main-link::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    border-radius: var(--rbx-radius-md, 8px);
+  }
+
+  .rbx-gc-main-link:focus-visible {
+    outline: none;
+  }
+
+  .rbx-gc-main-link:focus-visible::after {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px rgba(51, 95, 255, 0.2);
+  }
+
+  .rbx-gc-thumb-wrap {
+    position: relative;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    transition: box-shadow 0.14s ease, border-color 0.14s ease;
+  }
+
+  .rbx-gc:hover .rbx-gc-thumb-wrap,
+  .rbx-gc:focus-within .rbx-gc-thumb-wrap {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+  }
+
+  .rbx-gc-fallback {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: #ffffff;
+    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    user-select: none;
+  }
+
+  .rbx-gc-monogram {
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    line-height: 1;
+  }
+
+  .rbx-gc--wide .rbx-gc-monogram {
+    font-size: 36px;
   }
 
   .rbx-gc-thumb {
+    position: relative;
+    z-index: 0;
     transition: transform 0.18s ease, filter 0.14s ease;
   }
 
-  .rbx-gc:hover .rbx-gc-thumb {
+  .rbx-gc.is-thumb-fallback .rbx-gc-thumb {
+    display: none;
+  }
+
+  .rbx-gc:hover .rbx-gc-thumb,
+  .rbx-gc:focus-within .rbx-gc-thumb {
     transform: scale(1.03);
-    filter: brightness(0.97);
+    filter: brightness(0.96);
   }
 
   .rbx-gc-badge {
     position: absolute;
     top: 6px;
     left: 6px;
+    z-index: 1;
+    max-width: calc(100% - 12px);
     padding: 2px 6px;
     border-radius: 4px;
     background: rgba(25, 27, 29, 0.84);
@@ -118,12 +367,76 @@ const pct =
     font-size: 11px;
     font-weight: 700;
     line-height: 1.2;
+    letter-spacing: 0.01em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .rbx-gc-live {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    z-index: 1;
+    max-width: calc(100% - 50px);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: rgba(25, 27, 29, 0.82);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    backdrop-filter: blur(4px);
+    pointer-events: none;
+  }
+
+  .rbx-gc-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #00d084;
+    box-shadow: 0 0 0 2px rgba(0, 208, 132, 0.28);
+    animation: rbx-gc-pulse 2s ease-in-out infinite;
+  }
+
+  @keyframes rbx-gc-pulse {
+    0%,
+    100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.65;
+      transform: scale(0.88);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-gc,
+    .rbx-gc-thumb-wrap,
+    .rbx-gc-thumb,
+    .rbx-gc-play-pill {
+      transition: none;
+    }
+
+    .rbx-gc-live-dot {
+      animation: none;
+    }
   }
 
   .rbx-gc-play-pill {
     position: absolute;
     right: 8px;
     bottom: 8px;
+    z-index: 3;
     width: 30px;
     height: 30px;
     border-radius: 999px;
@@ -135,16 +448,49 @@ const pct =
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
     opacity: 0;
     transform: translateY(4px) scale(0.92);
-    transition: opacity 140ms ease, transform 140ms ease;
+    text-decoration: none;
+    transition: opacity 140ms ease, transform 140ms ease, background-color 140ms ease;
   }
 
-  .rbx-gc:hover .rbx-gc-play-pill {
+  .rbx-gc-play-pill:hover {
+    background: #009c62;
+  }
+
+  .rbx-gc:hover .rbx-gc-play-pill,
+  .rbx-gc:focus-within .rbx-gc-play-pill,
+  .rbx-gc-play-pill:focus-visible {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
 
+  .rbx-gc-play-pill:focus-visible {
+    outline: 2px solid #ffffff;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px rgba(51, 95, 255, 0.75);
+  }
+
+  @media (hover: none) {
+    .rbx-gc-play-pill {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
   .rbx-gc-title {
     min-height: 36px;
+  }
+
+  .rbx-gc-creator {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .rbx-gc-creator-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .rbx-gc-meta {
@@ -158,6 +504,83 @@ const pct =
     gap: 4px;
     font-size: 12px;
     font-weight: 500;
+    font-variant-numeric: tabular-nums;
     color: var(--rbx-text-muted);
+  }
+
+  .rbx-gc-votebar {
+    height: 4px;
+    width: 100%;
+    border-radius: 999px;
+    background: rgba(57, 59, 61, 0.14);
+    overflow: hidden;
+    margin-top: 2px;
+  }
+
+  .rbx-gc-votebar-fill {
+    height: 100%;
+    border-radius: inherit;
+    background: #8a8f98;
+    transition: width 180ms ease;
+  }
+
+  .rbx-gc-votebar--good .rbx-gc-votebar-fill {
+    background: #00b06f;
+  }
+
+  .rbx-gc-votebar--mid .rbx-gc-votebar-fill {
+    background: #f5a623;
+  }
+
+  .rbx-gc-votebar--low .rbx-gc-votebar-fill {
+    background: #e2231a;
+  }
+
+  .rbx-gc-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  :global(:root[data-theme='dark']) .rbx-gc-thumb-wrap {
+    border-color: var(--rbx-border, #393b3d);
+    background: var(--rbx-surface, #232527);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  }
+
+  :global(:root[data-theme='dark']) .rbx-gc:hover .rbx-gc-thumb-wrap,
+  :global(:root[data-theme='dark']) .rbx-gc:focus-within .rbx-gc-thumb-wrap {
+    border-color: var(--rbx-border-strong, #53565a);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.48);
+  }
+
+  :global(:root[data-theme='dark']) .rbx-gc-title {
+    color: var(--rbx-text-primary, #f7f7f8);
+  }
+
+  :global(:root[data-theme='dark']) .rbx-gc-creator,
+  :global(:root[data-theme='dark']) .rbx-gc-stat {
+    color: var(--rbx-text-muted, #bdbebe);
+  }
+
+  :global(:root[data-theme='dark']) .rbx-gc-badge,
+  :global(:root[data-theme='dark']) .rbx-gc-live {
+    background: rgba(15, 17, 19, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  :global(:root[data-theme='dark']) .rbx-gc-votebar {
+    background: rgba(255, 255, 255, 0.14);
+  }
+
+  :global(:root[data-theme='dark']) .rbx-gc-main-link:focus-visible::after {
+    outline-color: #6699ff;
+    box-shadow: 0 0 0 4px rgba(102, 153, 255, 0.25);
   }
 </style>

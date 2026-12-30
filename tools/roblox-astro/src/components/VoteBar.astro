@@ -1,22 +1,1023 @@
 ---
 interface Props {
-  upvotes: number;
-  downvotes: number;
+  upvotes?: number;
+  downvotes?: number;
   showCounts?: boolean;
+  interactive?: boolean;
+  kind?: 'game' | 'asset';
+  placeId?: number | string;
+  universeId?: number | string;
+  assetId?: number | string;
+  myVote?: -1 | 0 | 1;
+  hydrate?: boolean;
+  compact?: boolean;
+  disabled?: boolean;
+  class?: string;
 }
 
-const { upvotes = 0, downvotes = 0, showCounts = false } = Astro.props;
-const total = upvotes + downvotes;
-const pct = total > 0 ? Math.round((upvotes / total) * 100) : 0;
+const {
+  upvotes = 0,
+  downvotes = 0,
+  showCounts = false,
+  interactive,
+  kind,
+  placeId,
+  universeId,
+  assetId,
+  myVote = 0,
+  hydrate = false,
+  compact = false,
+  disabled = false,
+  class: extraClass = '',
+} = Astro.props;
+
+const safeCount = (v: unknown): number => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.floor(n);
+};
+
+const safeVote = (v: unknown): -1 | 0 | 1 => {
+  const n = Number(v);
+  if (n === 1) return 1;
+  if (n === -1) return -1;
+  return 0;
+};
+
+const formatCompact = (n: number): string => {
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(n);
+};
+
+const up = safeCount(upvotes);
+const down = safeCount(downvotes);
+const total = up + down;
+const pct = total > 0 ? Math.round((up / total) * 100) : 0;
+const initialVote = safeVote(myVote);
+
+const resolvedKind: 'game' | 'asset' =
+  kind ?? (assetId !== undefined && assetId !== '' && (placeId === undefined || placeId === '') ? 'asset' : 'game');
+const resolvedId =
+  resolvedKind === 'asset'
+    ? assetId !== undefined && assetId !== ''
+      ? String(assetId)
+      : ''
+    : placeId !== undefined && placeId !== ''
+      ? String(placeId)
+      : '';
+const resolvedUniverseId = universeId !== undefined && universeId !== '' ? String(universeId) : '';
+const hasTarget = resolvedId.length > 0 || (resolvedKind === 'game' && resolvedUniverseId.length > 0);
+const isInteractive = Boolean(interactive ?? resolvedId.length > 0);
+
+const barAriaLabel =
+  total > 0
+    ? `Rating ${pct}% (${up.toLocaleString('en-US')} upvotes, ${down.toLocaleString('en-US')} downvotes)`
+    : 'No votes yet';
+
+const upAriaLabel =
+  initialVote === 1
+    ? `Remove upvote (${up.toLocaleString('en-US')} upvotes)`
+    : `Upvote (${up.toLocaleString('en-US')} upvotes)`;
+
+const downAriaLabel =
+  initialVote === -1
+    ? `Remove downvote (${down.toLocaleString('en-US')} downvotes)`
+    : `Downvote (${down.toLocaleString('en-US')} downvotes)`;
+
+const rootClasses = [
+  'rbx-votebar',
+  isInteractive ? 'is-interactive' : '',
+  compact ? 'is-compact' : '',
+  disabled ? 'is-disabled' : '',
+  extraClass,
+]
+  .filter(Boolean)
+  .join(' ');
 ---
-<div class="rbx-votebar" aria-label={`Rating ${pct}%`}>
-  <div class="rbx-votebar-track">
-    <div class="rbx-votebar-fill" style={`width:${pct}%`}></div>
-  </div>
-  {showCounts && (
-    <div class="rbx-votebar-labels">
-      <span>{pct}% Like ({upvotes})</span>
-      <span>{downvotes} Dislike</span>
+
+<div
+  class={rootClasses}
+  data-votebar-root={isInteractive || hydrate ? 'true' : undefined}
+  data-vote-kind={resolvedKind}
+  data-vote-id={resolvedId || undefined}
+  data-vote-universe-id={resolvedUniverseId || undefined}
+  data-vote-up={String(up)}
+  data-vote-down={String(down)}
+  data-vote-mine={String(initialVote)}
+  data-vote-has-votes={total > 0 ? 'true' : 'false'}
+  data-vote-has-down={down > 0 ? 'true' : 'false'}
+  data-vote-hydrate={hydrate && hasTarget ? 'true' : undefined}
+  data-vote-disabled={disabled ? 'true' : undefined}
+  aria-label={barAriaLabel}
+>
+  {isInteractive && (
+    <div class="rbx-votebar-controls" role="group" aria-label={resolvedKind === 'asset' ? 'Asset vote' : 'Game vote'}>
+      <button
+        type="button"
+        class="rbx-votebar-btn rbx-votebar-btn-up"
+        data-vote-btn="1"
+        aria-pressed={initialVote === 1 ? 'true' : 'false'}
+        aria-label={upAriaLabel}
+        title={initialVote === 1 ? 'Remove upvote' : 'Upvote'}
+        disabled={disabled || !resolvedId}
+      >
+        <svg class="rbx-votebar-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" />
+        </svg>
+        <span class="rbx-votebar-count" data-vote-up-count title={up.toLocaleString('en-US')}>
+          {formatCompact(up)}
+        </span>
+      </button>
+
+      <div
+        class="rbx-votebar-track"
+        role="meter"
+        aria-label="Upvote percentage"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow={total > 0 ? String(pct) : undefined}
+        aria-valuetext={total > 0 ? `${pct}% positive (${up.toLocaleString('en-US')} up, ${down.toLocaleString('en-US')} down)` : 'No votes yet'}
+      >
+        <div class="rbx-votebar-fill" data-vote-fill style={`width:${pct}%`}></div>
+      </div>
+
+      <button
+        type="button"
+        class="rbx-votebar-btn rbx-votebar-btn-down"
+        data-vote-btn="-1"
+        aria-pressed={initialVote === -1 ? 'true' : 'false'}
+        aria-label={downAriaLabel}
+        title={initialVote === -1 ? 'Remove downvote' : 'Downvote'}
+        disabled={disabled || !resolvedId}
+      >
+        <svg class="rbx-votebar-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17" />
+        </svg>
+        <span class="rbx-votebar-count" data-vote-down-count title={down.toLocaleString('en-US')}>
+          {formatCompact(down)}
+        </span>
+      </button>
     </div>
   )}
+
+  {!isInteractive && (
+    <div
+      class="rbx-votebar-track"
+      role="meter"
+      aria-label="Upvote percentage"
+      aria-valuemin="0"
+      aria-valuemax="100"
+      aria-valuenow={total > 0 ? String(pct) : undefined}
+      aria-valuetext={total > 0 ? `${pct}% positive (${up.toLocaleString('en-US')} up, ${down.toLocaleString('en-US')} down)` : 'No votes yet'}
+    >
+      <div class="rbx-votebar-fill" data-vote-fill style={`width:${pct}%`}></div>
+    </div>
+  )}
+
+  {showCounts && (
+    <div class="rbx-votebar-labels" data-vote-labels>
+      <span data-vote-pct-label title={total > 0 ? `${up.toLocaleString('en-US')} upvotes` : 'No votes yet'}>
+        {total > 0 ? `${pct}% Like (${formatCompact(up)})` : 'No votes yet'}
+      </span>
+      <span data-vote-down-label title={`${down.toLocaleString('en-US')} downvotes`}>
+        {formatCompact(down)} Dislike
+      </span>
+    </div>
+  )}
+
+  {isInteractive && (
+    <div class="rbx-votebar-status" data-vote-status role="status" aria-live="polite" hidden></div>
+  )}
 </div>
+
+<script>
+  type VoteVal = -1 | 0 | 1;
+
+  interface VoteState {
+    up: number;
+    down: number;
+    mine: VoteVal;
+    pending: boolean;
+    rateLimitTimer: number | null;
+    rateLimitUntil: number;
+    hydrated: boolean;
+    seq: number;
+    canVote: boolean;
+  }
+
+  const VOTE_STATE_MAP = new WeakMap<HTMLElement, VoteState>();
+
+  function clampCount(v: unknown, fallback: number): number {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) return fallback;
+    return Math.floor(n);
+  }
+
+  function clampVote(v: unknown, fallback: VoteVal = 0): VoteVal {
+    const n = Number(v);
+    if (n === 1) return 1;
+    if (n === -1) return -1;
+    if (n === 0) return 0;
+    return fallback;
+  }
+
+  function formatCompact(n: number): string {
+    if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+    if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+    return String(n);
+  }
+
+  function parseRetryAfterSec(resp: Response, payload: Record<string, unknown> | null): number {
+    const header = resp.headers.get('Retry-After');
+    if (header) {
+      const trimmed = header.trim();
+      if (/^\d+$/.test(trimmed)) {
+        const secs = parseInt(trimmed, 10);
+        if (secs > 0) return Math.min(secs, 3600);
+      } else {
+        const parsedMs = Date.parse(trimmed);
+        if (Number.isFinite(parsedMs)) {
+          const delta = Math.ceil((parsedMs - Date.now()) / 1000);
+          if (delta > 0) return Math.min(delta, 3600);
+        }
+      }
+    }
+    const bodySec = Number(payload?.retryAfterSec ?? payload?.retryAfter ?? 0);
+    if (Number.isFinite(bodySec) && bodySec > 0) {
+      return Math.min(Math.ceil(bodySec), 3600);
+    }
+    return 30;
+  }
+
+  function extractErrorMsg(payload: Record<string, unknown> | null, fallback: string): string {
+    const raw = payload?.error ?? payload?.message ?? payload?.detail;
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      return raw.trim();
+    }
+    return fallback;
+  }
+
+  async function readJsonSafe(resp: Response): Promise<Record<string, unknown> | null> {
+    try {
+      const data = await resp.json();
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        return data as Record<string, unknown>;
+      }
+    } catch {
+      // Ignore empty or non-JSON bodies
+    }
+    return null;
+  }
+
+  function getSafeReturnUrl(): string {
+    const path = `${window.location.pathname}${window.location.search}`;
+    if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\')) return '/';
+    return path;
+  }
+
+  function renderVoteStatus(
+    root: HTMLElement,
+    text: string,
+    tone: 'error' | 'warn' | 'info' | '' = '',
+    link?: { href: string; label: string },
+    dismissible = false,
+  ): void {
+    const el = root.querySelector<HTMLElement>('[data-vote-status]');
+    if (!el) return;
+    if (!text && !link) {
+      el.hidden = true;
+      el.textContent = '';
+      el.removeAttribute('data-tone');
+      return;
+    }
+    el.hidden = false;
+    el.textContent = '';
+    if (tone) {
+      el.setAttribute('data-tone', tone);
+    } else {
+      el.removeAttribute('data-tone');
+    }
+    if (text) {
+      el.appendChild(document.createTextNode(text));
+    }
+    if (link) {
+      if (text) el.appendChild(document.createTextNode(' '));
+      const a = document.createElement('a');
+      a.className = 'rbx-votebar-status-link';
+      a.href = link.href;
+      a.textContent = link.label;
+      el.appendChild(a);
+    }
+    if (dismissible) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'rbx-votebar-status-dismiss';
+      btn.setAttribute('aria-label', 'Dismiss message');
+      btn.textContent = '×';
+      btn.addEventListener('click', () => {
+        renderVoteStatus(root, '');
+      });
+      el.appendChild(btn);
+    }
+  }
+
+  function clearRateLimitTimer(state: VoteState): void {
+    if (state.rateLimitTimer !== null) {
+      window.clearInterval(state.rateLimitTimer);
+      state.rateLimitTimer = null;
+    }
+    state.rateLimitUntil = 0;
+  }
+
+  function syncButtonsDisabled(root: HTMLElement, state: VoteState): void {
+    const baseDisabled = root.getAttribute('data-vote-disabled') === 'true';
+    const hasId = (root.getAttribute('data-vote-id') || '').length > 0;
+    const rateLimited = state.rateLimitUntil > Date.now();
+    const disabled = baseDisabled || !hasId || !state.canVote || state.pending || rateLimited;
+    const buttons = root.querySelectorAll<HTMLButtonElement>('[data-vote-btn]');
+    buttons.forEach((btn) => {
+      btn.disabled = disabled;
+      if (state.pending) {
+        btn.setAttribute('aria-busy', 'true');
+      } else {
+        btn.removeAttribute('aria-busy');
+      }
+    });
+    if (rateLimited) {
+      root.setAttribute('data-vote-rate-limited', 'true');
+    } else {
+      root.removeAttribute('data-vote-rate-limited');
+    }
+  }
+
+  function applyVoteRender(root: HTMLElement, state: VoteState): void {
+    const total = state.up + state.down;
+    const pct = total > 0 ? Math.round((state.up / total) * 100) : 0;
+    const hasVotes = total > 0;
+
+    root.setAttribute('data-vote-up', String(state.up));
+    root.setAttribute('data-vote-down', String(state.down));
+    root.setAttribute('data-vote-mine', String(state.mine));
+    root.setAttribute('data-vote-has-votes', hasVotes ? 'true' : 'false');
+    root.setAttribute('data-vote-has-down', state.down > 0 ? 'true' : 'false');
+    root.setAttribute(
+      'aria-label',
+      hasVotes
+        ? `Rating ${pct}% (${state.up.toLocaleString('en-US')} upvotes, ${state.down.toLocaleString('en-US')} downvotes)`
+        : 'No votes yet',
+    );
+
+    const fill = root.querySelector<HTMLElement>('[data-vote-fill]');
+    if (fill) {
+      fill.style.width = `${pct}%`;
+    }
+
+    const meter = root.querySelector<HTMLElement>('.rbx-votebar-track[role="meter"]');
+    if (meter) {
+      if (hasVotes) {
+        meter.setAttribute('aria-valuenow', String(pct));
+        meter.setAttribute(
+          'aria-valuetext',
+          `${pct}% positive (${state.up.toLocaleString('en-US')} up, ${state.down.toLocaleString('en-US')} down)`,
+        );
+      } else {
+        meter.removeAttribute('aria-valuenow');
+        meter.setAttribute('aria-valuetext', 'No votes yet');
+      }
+    }
+
+    const upBtn = root.querySelector<HTMLButtonElement>('[data-vote-btn="1"]');
+    if (upBtn) {
+      const pressed = state.mine === 1;
+      upBtn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+      upBtn.setAttribute(
+        'aria-label',
+        pressed
+          ? `Remove upvote (${state.up.toLocaleString('en-US')} upvotes)`
+          : `Upvote (${state.up.toLocaleString('en-US')} upvotes)`,
+      );
+      upBtn.title = pressed ? 'Remove upvote' : 'Upvote';
+    }
+
+    const downBtn = root.querySelector<HTMLButtonElement>('[data-vote-btn="-1"]');
+    if (downBtn) {
+      const pressed = state.mine === -1;
+      downBtn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+      downBtn.setAttribute(
+        'aria-label',
+        pressed
+          ? `Remove downvote (${state.down.toLocaleString('en-US')} downvotes)`
+          : `Downvote (${state.down.toLocaleString('en-US')} downvotes)`,
+      );
+      downBtn.title = pressed ? 'Remove downvote' : 'Downvote';
+    }
+
+    const upCount = root.querySelector<HTMLElement>('[data-vote-up-count]');
+    if (upCount) {
+      upCount.textContent = formatCompact(state.up);
+      upCount.title = state.up.toLocaleString('en-US');
+    }
+
+    const downCount = root.querySelector<HTMLElement>('[data-vote-down-count]');
+    if (downCount) {
+      downCount.textContent = formatCompact(state.down);
+      downCount.title = state.down.toLocaleString('en-US');
+    }
+
+    const pctLabel = root.querySelector<HTMLElement>('[data-vote-pct-label]');
+    if (pctLabel) {
+      pctLabel.textContent = hasVotes ? `${pct}% Like (${formatCompact(state.up)})` : 'No votes yet';
+      pctLabel.title = hasVotes ? `${state.up.toLocaleString('en-US')} upvotes` : 'No votes yet';
+    }
+
+    const downLabel = root.querySelector<HTMLElement>('[data-vote-down-label]');
+    if (downLabel) {
+      downLabel.textContent = `${formatCompact(state.down)} Dislike`;
+      downLabel.title = `${state.down.toLocaleString('en-US')} downvotes`;
+    }
+
+    syncButtonsDisabled(root, state);
+  }
+
+  function syncRateLimitTick(root: HTMLElement, state: VoteState): void {
+    if (state.rateLimitUntil <= 0) return;
+    const left = Math.ceil((state.rateLimitUntil - Date.now()) / 1000);
+    if (left <= 0) {
+      clearRateLimitTimer(state);
+      renderVoteStatus(root, '');
+      syncButtonsDisabled(root, state);
+      return;
+    }
+    renderVoteStatus(root, `Rate limited. Try again in ${left}s.`, 'warn');
+    syncButtonsDisabled(root, state);
+  }
+
+  function startRateLimitCountdown(root: HTMLElement, state: VoteState, seconds: number): void {
+    clearRateLimitTimer(state);
+    state.rateLimitUntil = Date.now() + seconds * 1000;
+    syncRateLimitTick(root, state);
+    state.rateLimitTimer = window.setInterval(() => syncRateLimitTick(root, state), 1000);
+  }
+
+  async function hydrateVoteBar(root: HTMLElement, state: VoteState): Promise<void> {
+    if (state.hydrated || state.pending) return;
+    state.hydrated = true;
+    const seq = ++state.seq;
+
+    const kind = root.getAttribute('data-vote-kind') === 'asset' ? 'asset' : 'game';
+    const id = root.getAttribute('data-vote-id') || '';
+    const universeId = root.getAttribute('data-vote-universe-id') || '';
+
+    let url = '';
+    if (kind === 'asset' && id) {
+      url = `/toolbox-service/v1/voting/assets/${encodeURIComponent(id)}/votes`;
+    } else if (kind === 'game' && id) {
+      url = `/roblox/catalog/entries/${encodeURIComponent(id)}`;
+    } else if (kind === 'game' && universeId) {
+      url = `/v1/games/votes?universeIds=${encodeURIComponent(universeId)}`;
+    }
+    if (!url) return;
+
+    try {
+      const resp = await fetch(url, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      if (!resp.ok || seq !== state.seq || state.pending) return;
+      const data = await readJsonSafe(resp);
+      if (!data || seq !== state.seq || state.pending) return;
+
+      if (kind === 'asset') {
+        state.up = clampCount(data.upVotes ?? data.upvotes, state.up);
+        state.down = clampCount(data.downVotes ?? data.downvotes, state.down);
+        if (data.userVote === true) state.mine = 1;
+        else if (data.userVote === false) state.mine = -1;
+        else if (data.userVote === null) state.mine = 0;
+        if (data.canVote === false) {
+          state.canVote = false;
+        }
+        if (data.showVotes === false) {
+          root.setAttribute('data-vote-hidden', 'true');
+        } else {
+          root.removeAttribute('data-vote-hidden');
+        }
+        applyVoteRender(root, state);
+      } else if (Array.isArray(data.data) && data.data.length > 0) {
+        const first = data.data[0] as Record<string, unknown>;
+        state.up = clampCount(first.upVotes ?? first.upvotes, state.up);
+        state.down = clampCount(first.downVotes ?? first.downvotes, state.down);
+        applyVoteRender(root, state);
+      } else {
+        const entry =
+          data.entry && typeof data.entry === 'object' ? (data.entry as Record<string, unknown>) : data;
+        state.up = clampCount(entry.upvotes ?? entry.upVotes, state.up);
+        state.down = clampCount(entry.downvotes ?? entry.downVotes, state.down);
+        if (entry.localUpvotes !== undefined) {
+          root.setAttribute('data-vote-local-up', String(clampCount(entry.localUpvotes, 0)));
+        }
+        if (entry.localDownvotes !== undefined) {
+          root.setAttribute('data-vote-local-down', String(clampCount(entry.localDownvotes, 0)));
+        }
+        if (entry.myVote !== undefined) {
+          state.mine = clampVote(entry.myVote, state.mine);
+        } else if (entry.vote !== undefined) {
+          state.mine = clampVote(entry.vote, state.mine);
+        }
+        applyVoteRender(root, state);
+      }
+    } catch {
+      // Keep SSR values when hydration fails offline or on transient errors
+    }
+  }
+
+  async function submitVote(root: HTMLElement, state: VoteState, dir: -1 | 1): Promise<void> {
+    const kind = root.getAttribute('data-vote-kind') === 'asset' ? 'asset' : 'game';
+    const id = root.getAttribute('data-vote-id') || '';
+    if (!id || state.pending || state.rateLimitUntil > Date.now()) return;
+
+    const prevUp = state.up;
+    const prevDown = state.down;
+    const prevMine = state.mine;
+    const nextVote: VoteVal = prevMine === dir ? 0 : dir;
+
+    const upDelta = (nextVote === 1 ? 1 : 0) - (prevMine === 1 ? 1 : 0);
+    const downDelta = (nextVote === -1 ? 1 : 0) - (prevMine === -1 ? 1 : 0);
+    state.up = Math.max(0, prevUp + upDelta);
+    state.down = Math.max(0, prevDown + downDelta);
+    state.mine = nextVote;
+    state.pending = true;
+    state.seq += 1;
+    renderVoteStatus(root, '');
+    applyVoteRender(root, state);
+
+    const revert = (): void => {
+      state.up = prevUp;
+      state.down = prevDown;
+      state.mine = prevMine;
+    };
+
+    try {
+      let resp: Response;
+      if (kind === 'asset') {
+        const endpoint = `/toolbox-service/v1/voting/assets/${encodeURIComponent(id)}/vote`;
+        if (nextVote === 0) {
+          resp = await fetch(endpoint, {
+            method: 'DELETE',
+            credentials: 'same-origin',
+            headers: { Accept: 'application/json' },
+          });
+        } else {
+          resp = await fetch(endpoint, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ vote: nextVote === 1 }),
+          });
+        }
+      } else {
+        resp = await fetch(`/roblox/catalog/entries/${encodeURIComponent(id)}/vote`, {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ vote: nextVote }),
+        });
+      }
+
+      const payload = await readJsonSafe(resp);
+
+      if (resp.status === 401) {
+        revert();
+        const nextUrl = encodeURIComponent(getSafeReturnUrl());
+        renderVoteStatus(
+          root,
+          'Sign in to vote.',
+          'error',
+          {
+            href: `/login?next=${nextUrl}`,
+            label: 'Sign in',
+          },
+          true,
+        );
+        root.dispatchEvent(
+          new CustomEvent('rbx:auth-required', {
+            bubbles: true,
+            detail: { action: 'vote', kind, id },
+          }),
+        );
+        return;
+      }
+
+      if (resp.status === 403) {
+        revert();
+        const msg = extractErrorMsg(payload, 'Your account cannot vote on this item.');
+        const lower = msg.toLowerCase();
+        if (lower.includes('claim') || lower.includes('guest')) {
+          const nextUrl = encodeURIComponent(getSafeReturnUrl());
+          renderVoteStatus(
+            root,
+            msg,
+            'error',
+            {
+              href: `/signup?next=${nextUrl}`,
+              label: 'Claim account',
+            },
+            true,
+          );
+        } else {
+          renderVoteStatus(root, msg, 'error', undefined, true);
+        }
+        return;
+      }
+
+      if (resp.status === 429) {
+        revert();
+        const waitSec = parseRetryAfterSec(resp, payload);
+        startRateLimitCountdown(root, state, waitSec);
+        return;
+      }
+
+      if (!resp.ok) {
+        revert();
+        renderVoteStatus(root, extractErrorMsg(payload, 'Vote failed. Please try again.'), 'error', undefined, true);
+        return;
+      }
+
+      if (payload) {
+        if (payload.upvotes !== undefined || payload.upVotes !== undefined) {
+          state.up = clampCount(payload.upvotes ?? payload.upVotes, state.up);
+        }
+        if (payload.downvotes !== undefined || payload.downVotes !== undefined) {
+          state.down = clampCount(payload.downvotes ?? payload.downVotes, state.down);
+        }
+        if (payload.localUpvotes !== undefined) {
+          root.setAttribute('data-vote-local-up', String(clampCount(payload.localUpvotes, 0)));
+        }
+        if (payload.localDownvotes !== undefined) {
+          root.setAttribute('data-vote-local-down', String(clampCount(payload.localDownvotes, 0)));
+        }
+        if (payload.myVote !== undefined) {
+          state.mine = clampVote(payload.myVote, state.mine);
+        } else if (payload.vote !== undefined && typeof payload.vote === 'number') {
+          state.mine = clampVote(payload.vote, state.mine);
+        }
+      }
+
+      const total = state.up + state.down;
+      const pct = total > 0 ? Math.round((state.up / total) * 100) : 0;
+      root.dispatchEvent(
+        new CustomEvent('rbx:vote-changed', {
+          bubbles: true,
+          detail: {
+            kind,
+            id,
+            vote: state.mine,
+            upvotes: state.up,
+            downvotes: state.down,
+            pct,
+          },
+        }),
+      );
+    } catch {
+      revert();
+      renderVoteStatus(root, 'Network error. Please try again.', 'error', undefined, true);
+    } finally {
+      state.pending = false;
+      applyVoteRender(root, state);
+    }
+  }
+
+  function initVoteBar(root: HTMLElement): void {
+    if (VOTE_STATE_MAP.has(root)) return;
+
+    const state: VoteState = {
+      up: clampCount(root.getAttribute('data-vote-up'), 0),
+      down: clampCount(root.getAttribute('data-vote-down'), 0),
+      mine: clampVote(root.getAttribute('data-vote-mine'), 0),
+      pending: false,
+      rateLimitTimer: null,
+      rateLimitUntil: 0,
+      hydrated: false,
+      seq: 0,
+      canVote: true,
+    };
+    VOTE_STATE_MAP.set(root, state);
+
+    const buttons = root.querySelectorAll<HTMLButtonElement>('[data-vote-btn]');
+    buttons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const raw = btn.getAttribute('data-vote-btn');
+        const dir: -1 | 1 = raw === '-1' ? -1 : 1;
+        void submitVote(root, state, dir);
+      });
+    });
+
+    root.addEventListener('keydown', (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && state.rateLimitUntil <= Date.now()) {
+        renderVoteStatus(root, '');
+      }
+    });
+
+    if (root.getAttribute('data-vote-hydrate') === 'true') {
+      void hydrateVoteBar(root, state);
+    }
+
+    const onVoteChanged = (ev: Event): void => {
+      if (ev.target === root) return;
+      const detail = (ev as CustomEvent<Record<string, unknown>>).detail;
+      if (!detail) return;
+      const myKind = root.getAttribute('data-vote-kind') === 'asset' ? 'asset' : 'game';
+      const myId = root.getAttribute('data-vote-id') || '';
+      if (!myId || detail.kind !== myKind || String(detail.id ?? '') !== myId) return;
+      if (state.pending) return;
+      state.seq += 1;
+      state.up = clampCount(detail.upvotes, state.up);
+      state.down = clampCount(detail.downvotes, state.down);
+      state.mine = clampVote(detail.vote, state.mine);
+      applyVoteRender(root, state);
+    };
+
+    const onAccountClaimed = (): void => {
+      if (state.rateLimitUntil <= Date.now()) {
+        renderVoteStatus(root, '');
+      }
+      state.canVote = true;
+      state.hydrated = false;
+      void hydrateVoteBar(root, state);
+      syncButtonsDisabled(root, state);
+    };
+
+    const onVisibilityChange = (): void => {
+      if (!document.hidden && state.rateLimitUntil > 0) {
+        syncRateLimitTick(root, state);
+      }
+    };
+
+    window.addEventListener('rbx:vote-changed', onVoteChanged);
+    window.addEventListener('rbx:account-claimed', onAccountClaimed);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const cleanup = (): void => {
+      clearRateLimitTimer(state);
+      window.removeEventListener('rbx:vote-changed', onVoteChanged);
+      window.removeEventListener('rbx:account-claimed', onAccountClaimed);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+    window.addEventListener('pagehide', cleanup, { once: true });
+  }
+
+  function initAllVoteBars(): void {
+    document.querySelectorAll<HTMLElement>('[data-votebar-root="true"]').forEach(initVoteBar);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initAllVoteBars, { once: true });
+  } else {
+    initAllVoteBars();
+  }
+  document.addEventListener('astro:page-load', initAllVoteBars);
+</script>
+
+<style is:global>
+  .rbx-votebar {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .rbx-votebar-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .rbx-votebar-controls .rbx-votebar-track {
+    flex: 1 1 auto;
+    min-width: 48px;
+    height: 6px;
+  }
+
+  .rbx-votebar.is-compact .rbx-votebar-controls {
+    gap: 6px;
+  }
+
+  .rbx-votebar.is-compact .rbx-votebar-btn {
+    padding: 3px 6px;
+    font-size: 11px;
+  }
+
+  .rbx-votebar-track {
+    height: 4px;
+    border-radius: var(--rbx-radius-pill, 9999px);
+    background: var(--rbx-border, #d8d9dd);
+    overflow: hidden;
+  }
+
+  .rbx-votebar[data-vote-has-down='true'] .rbx-votebar-track {
+    background: #d9534f;
+  }
+
+  .rbx-votebar-fill {
+    height: 100%;
+    background: var(--rbx-online, #00b06f);
+    border-radius: var(--rbx-radius-pill, 9999px);
+    transition: width 180ms ease-out;
+  }
+
+  .rbx-votebar-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border: 1px solid var(--rbx-border, #d8d9dd);
+    border-radius: 6px;
+    background: var(--rbx-surface, #ffffff);
+    color: var(--rbx-text-muted, #606162);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+      color 140ms ease,
+      border-color 140ms ease,
+      background-color 140ms ease;
+  }
+
+  .rbx-votebar-btn:hover:not(:disabled) {
+    color: var(--rbx-text, #191b1d);
+    border-color: var(--rbx-border-strong, #b8babe);
+    background: var(--rbx-surface-hover, #f2f4f5);
+  }
+
+  .rbx-votebar-btn:focus-visible {
+    outline: 2px solid var(--rbx-focus, #00a2ff);
+    outline-offset: 2px;
+  }
+
+  .rbx-votebar-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .rbx-votebar-btn-up[aria-pressed='true'] {
+    color: #008454;
+    border-color: #00b06f;
+    background: rgba(0, 176, 111, 0.12);
+  }
+
+  .rbx-votebar-btn-down[aria-pressed='true'] {
+    color: #c9302c;
+    border-color: #d9534f;
+    background: rgba(217, 83, 79, 0.12);
+  }
+
+  .rbx-votebar-icon {
+    flex: 0 0 auto;
+    width: 15px;
+    height: 15px;
+  }
+
+  .rbx-votebar-count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .rbx-votebar-labels {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--rbx-text-muted, #606162);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .rbx-votebar-status {
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--rbx-text-muted, #606162);
+  }
+
+  .rbx-votebar-status[data-tone='error'] {
+    color: #c9302c;
+  }
+
+  .rbx-votebar-status[data-tone='warn'] {
+    color: #9a6700;
+  }
+
+  .rbx-votebar-status-link {
+    color: #0066cc;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .rbx-votebar-status-link:focus-visible,
+  .rbx-votebar-status-dismiss:focus-visible {
+    outline: 2px solid var(--rbx-focus, #00a2ff);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+
+  .rbx-votebar-status-dismiss {
+    margin-left: 6px;
+    padding: 0 4px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0.75;
+    vertical-align: middle;
+  }
+
+  .rbx-votebar-status-dismiss:hover {
+    opacity: 1;
+  }
+
+  .rbx-votebar[data-vote-hidden='true'] .rbx-votebar-track,
+  .rbx-votebar[data-vote-hidden='true'] .rbx-votebar-labels {
+    display: none;
+  }
+
+  .rbx-votebar[data-vote-rate-limited='true'] .rbx-votebar-btn {
+    border-style: dashed;
+  }
+
+  :root[data-theme='dark'] .rbx-votebar-track {
+    background: rgba(255, 255, 255, 0.14);
+  }
+
+  :root[data-theme='dark'] .rbx-votebar[data-vote-has-down='true'] .rbx-votebar-track {
+    background: rgba(235, 87, 87, 0.65);
+  }
+
+  :root[data-theme='dark'] .rbx-votebar-fill {
+    background: #20c988;
+  }
+
+  :root[data-theme='dark'] .rbx-votebar-btn {
+    background: #232527;
+    border-color: rgba(255, 255, 255, 0.16);
+    color: #bdbebe;
+  }
+
+  :root[data-theme='dark'] .rbx-votebar-btn:hover:not(:disabled) {
+    background: #2e3134;
+    border-color: rgba(255, 255, 255, 0.28);
+    color: #f7f7f8;
+  }
+
+  :root[data-theme='dark'] .rbx-votebar-btn-up[aria-pressed='true'] {
+    color: #3fe0a1;
+    border-color: #20c988;
+    background: rgba(32, 201, 136, 0.18);
+  }
+
+  :root[data-theme='dark'] .rbx-votebar-btn-down[aria-pressed='true'] {
+    color: #ff8a86;
+    border-color: #eb5757;
+    background: rgba(235, 87, 87, 0.18);
+  }
+
+  :root[data-theme='dark'] .rbx-votebar-labels {
+    color: #bdbebe;
+  }
+
+  :root[data-theme='dark'] .rbx-votebar-status {
+    color: #bdbebe;
+  }
+
+  :root[data-theme='dark'] .rbx-votebar-status[data-tone='error'] {
+    color: #ff8a86;
+  }
+
+  :root[data-theme='dark'] .rbx-votebar-status[data-tone='warn'] {
+    color: #f2c94c;
+  }
+
+  :root[data-theme='dark'] .rbx-votebar-status-link {
+    color: #5bb0ff;
+  }
+
+  :root[data-theme='dark'] .rbx-votebar-btn[aria-busy='true'] {
+    opacity: 0.72;
+  }
+
+  :root[data-theme='dark'] .rbx-votebar[data-vote-rate-limited='true'] .rbx-votebar-btn {
+    border-color: rgba(242, 201, 76, 0.45);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-votebar-fill,
+    .rbx-votebar-btn {
+      transition: none;
+    }
+  }
+</style>

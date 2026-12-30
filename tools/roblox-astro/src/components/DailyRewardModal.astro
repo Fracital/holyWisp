@@ -2,35 +2,64 @@
 /**
  * DailyRewardModal.astro - 10-day Roblox login streak reward calendar modal.
  *
- * Fetches `GET /roblox/tix/daily/status` and claims via `POST /roblox/tix/daily`.
+ * Fetches `GET /roblox/tix/daily/status` and claims via `POST /roblox/tix/daily`
+ * (backed by `src/apps/roblox_tix.c`).
  * Listens for `rbx:open-daily-reward` to open on demand and auto-opens once per UTC day
  * for signed-in non-guest accounts when `canClaimToday === true`.
  */
 ---
-<div id="rbx-daily-modal" class="rbx-dr-backdrop" role="dialog" aria-modal="true" aria-labelledby="rbx-dr-title" hidden>
+<div
+  id="rbx-daily-modal"
+  class="rbx-dr-backdrop"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="rbx-dr-title"
+  aria-describedby="rbx-dr-streak-label"
+  hidden
+>
   <div class="rbx-dr-card">
     <div class="rbx-dr-head">
       <div class="rbx-dr-title-wrap">
         <img src="/icons/roblox/tix.png" alt="" width="20" height="20" aria-hidden="true" class="rbx-dr-title-icon" />
         <h2 id="rbx-dr-title" class="rbx-dr-title">Daily Rewards</h2>
-        <span id="rbx-dr-subtitle" class="rbx-dr-subtitle">10 days</span>
-        <span id="rbx-dr-weekend-banner" class="rbx-dr-weekend" hidden>2X</span>
+        <span id="rbx-dr-subtitle" class="rbx-dr-subtitle">10-day streak</span>
+        <span id="rbx-dr-weekend-banner" class="rbx-dr-weekend" hidden>2X WEEKEND</span>
       </div>
-      <button id="rbx-dr-close" type="button" class="rbx-dr-close" aria-label="Close">
+      <button id="rbx-dr-close" type="button" class="rbx-dr-close" aria-label="Close daily rewards">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
           <path d="M18 6L6 18M6 6l12 12" />
         </svg>
       </button>
     </div>
 
-    <div id="rbx-dr-grid" class="rbx-dr-grid" aria-live="polite">
-      <div class="rbx-dr-loading">Loading...</div>
+    <div class="rbx-dr-progress-row">
+      <div
+        id="rbx-dr-progressbar"
+        class="rbx-dr-progress-bar"
+        role="progressbar"
+        aria-label="Daily reward streak progress"
+        aria-valuemin="0"
+        aria-valuemax="10"
+        aria-valuenow="0"
+      >
+        <div id="rbx-dr-progress-fill" class="rbx-dr-progress-fill" style="width: 0%;"></div>
+      </div>
+      <span id="rbx-dr-streak-label" class="rbx-dr-streak-label">0 / 10 days</span>
+    </div>
+
+    <div id="rbx-dr-grid" class="rbx-dr-grid" aria-live="polite" aria-busy="false">
+      <div class="rbx-dr-loading">Loading rewards...</div>
+    </div>
+
+    <div id="rbx-dr-alert" class="rbx-dr-alert" role="alert" hidden>
+      <span id="rbx-dr-alert-text" class="rbx-dr-alert-text"></span>
+      <button id="rbx-dr-alert-retry" type="button" class="rbx-dr-alert-retry" hidden>Retry</button>
     </div>
 
     <div class="rbx-dr-foot">
       <div class="rbx-dr-meta">
         <span id="rbx-dr-streak" class="rbx-dr-streak">0 / 10</span>
-        <span id="rbx-dr-countdown" class="rbx-dr-countdown">--:--:--</span>
+        <span id="rbx-dr-countdown" class="rbx-dr-countdown" title="Next UTC reset">--:--:--</span>
       </div>
       <div class="rbx-dr-actions">
         <span id="rbx-dr-status" class="rbx-dr-status" role="status" aria-live="polite" hidden></span>
@@ -42,9 +71,16 @@
   </div>
 </div>
 
-<div id="rbx-daily-claimed-modal" class="rbx-dr-backdrop" role="dialog" aria-modal="true" aria-labelledby="rbx-drc-title" hidden>
+<div
+  id="rbx-daily-claimed-modal"
+  class="rbx-dr-backdrop"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="rbx-drc-title"
+  hidden
+>
   <div class="rbx-drc-card">
-    <button id="rbx-drc-close" type="button" class="rbx-dr-close rbx-drc-close" aria-label="Close">
+    <button id="rbx-drc-close" type="button" class="rbx-dr-close rbx-drc-close" aria-label="Close reward claimed dialog">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
         <path d="M18 6L6 18M6 6l12 12" />
       </svg>
@@ -55,16 +91,21 @@
       </svg>
     </div>
     <h2 id="rbx-drc-title" class="rbx-drc-title">Reward Claimed</h2>
+    <div id="rbx-drc-day" class="rbx-drc-day" hidden></div>
     <div class="rbx-drc-showcase">
       <img id="rbx-drc-icon" src="/icons/roblox/tix.png" alt="" width="48" height="48" class="rbx-drc-icon" />
       <div id="rbx-drc-amount" class="rbx-drc-amount">0 Tix</div>
-      <div id="rbx-drc-bonus" class="rbx-drc-bonus" hidden></div>
+      <div class="rbx-drc-badges">
+        <span id="rbx-drc-weekend" class="rbx-drc-weekend" hidden>2X Weekend</span>
+        <span id="rbx-drc-bonus" class="rbx-drc-bonus" hidden></span>
+      </div>
     </div>
+    <div id="rbx-drc-totals" class="rbx-drc-totals" hidden></div>
     <button id="rbx-drc-done" type="button" class="rbx-dr-claim-btn rbx-drc-done">Done</button>
   </div>
 </div>
 
-<style is:inline>
+<style is:global>
   .rbx-dr-backdrop {
     position: fixed;
     inset: 0;
@@ -73,7 +114,7 @@
     align-items: center;
     justify-content: center;
     padding: 16px;
-    background: rgba(8, 10, 13, 0.78);
+    background: rgba(15, 18, 22, 0.58);
     backdrop-filter: blur(5px);
   }
 
@@ -83,18 +124,18 @@
 
   .rbx-dr-card {
     width: 100%;
-    max-width: 560px;
+    max-width: 580px;
     max-height: 90vh;
     overflow-y: auto;
     border-radius: 12px;
-    background: #1c1e21;
-    border: 1px solid #31343a;
-    color: #f4f5f6;
-    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.62);
-    padding: 14px;
+    background: #ffffff;
+    border: 1px solid #d9dde2;
+    color: #232527;
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.24);
+    padding: 16px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
     box-sizing: border-box;
     font-family: 'Builder Sans', 'HCo Gotham SSm', system-ui, -apple-system, sans-serif;
   }
@@ -117,6 +158,7 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+    flex-wrap: wrap;
   }
 
   .rbx-dr-title-icon {
@@ -131,19 +173,19 @@
     font-size: 16px;
     font-weight: 800;
     line-height: 1.2;
-    color: #ffffff;
+    color: #191b1d;
     white-space: nowrap;
   }
 
   .rbx-dr-subtitle {
     margin: 0;
-    padding: 1px 6px;
+    padding: 2px 7px;
     border-radius: 999px;
-    background: #272a2f;
-    border: 1px solid #363a41;
+    background: #f2f4f5;
+    border: 1px solid #dfe3e7;
     font-size: 11px;
     font-weight: 700;
-    color: #a9adb5;
+    color: #565b63;
     white-space: nowrap;
   }
 
@@ -151,14 +193,15 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 2px 7px;
+    padding: 2px 8px;
     border-radius: 999px;
-    background: #f5b82e;
+    background: linear-gradient(90deg, #f5b82e, #f59e0b);
     color: #16181a;
     font-size: 10px;
     font-weight: 900;
     letter-spacing: 0.04em;
     white-space: nowrap;
+    box-shadow: 0 1px 4px rgba(245, 158, 11, 0.35);
   }
 
   .rbx-dr-weekend[hidden] {
@@ -166,30 +209,73 @@
   }
 
   .rbx-dr-close {
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
     padding: 0;
     border-radius: 7px;
-    border: 1px solid #31343a;
-    background: #25282c;
-    color: #c8cbd1;
+    border: 1px solid #d9dde2;
+    background: #f4f6f8;
+    color: #4b5058;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    flex: 0 0 28px;
-    transition: background 0.12s ease, color 0.12s ease;
+    flex: 0 0 30px;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
   }
 
   .rbx-dr-close:hover {
-    background: #353940;
-    color: #ffffff;
+    background: #e7ebef;
+    color: #191b1d;
+  }
+
+  .rbx-dr-close:focus-visible,
+  .rbx-dr-claim-btn:focus-visible,
+  .rbx-dr-alert-retry:focus-visible,
+  .rbx-dr-cta-link:focus-visible,
+  .rbx-dr-tile[data-status='claimable']:focus-visible {
+    outline: 2px solid #00a2ff;
+    outline-offset: 2px;
+  }
+
+  .rbx-dr-progress-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .rbx-dr-progress-bar {
+    flex: 1;
+    height: 8px;
+    border-radius: 999px;
+    background: #ebeff2;
+    overflow: hidden;
+  }
+
+  .rbx-dr-progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #00b06f, #10b981);
+    transition: width 0.25s ease;
+  }
+
+  .rbx-dr-streak-label {
+    font-size: 11px;
+    font-weight: 700;
+    color: #565b63;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
 
   .rbx-dr-grid {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 8px;
+  }
+
+  .rbx-dr-grid[aria-busy='true'] {
+    opacity: 0.72;
+    pointer-events: none;
   }
 
   @media (max-width: 520px) {
@@ -201,69 +287,103 @@
   .rbx-dr-loading {
     grid-column: 1 / -1;
     text-align: center;
-    padding: 24px 8px;
-    color: #9ea3ab;
+    padding: 24px 12px;
+    color: #5e636b;
     font-size: 13px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .rbx-dr-cta-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 14px;
+    border-radius: 7px;
+    background: #00b06f;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 800;
+    text-decoration: none;
+    transition: background 0.12s ease;
+  }
+
+  .rbx-dr-cta-link:hover {
+    background: #00995f;
+    color: #ffffff;
   }
 
   .rbx-dr-tile {
     position: relative;
     overflow: hidden;
     border-radius: 8px;
-    background: #141618;
-    border: 1px solid #2b2e33;
-    padding: 8px 6px;
+    background: #f5f7f9;
+    border: 1px solid #dfe3e7;
+    padding: 10px 6px 8px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     gap: 4px;
-    min-height: 92px;
+    min-height: 96px;
     text-align: center;
-    transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+    transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, transform 0.12s ease;
   }
 
   .rbx-dr-tile[data-status='claimable'] {
     border-color: #00b06f;
-    box-shadow: 0 0 0 1px #00b06f, 0 0 16px rgba(0, 176, 111, 0.28);
-    background: linear-gradient(180deg, #162a22 0%, #12201a 100%);
+    box-shadow: 0 0 0 1px #00b06f, 0 4px 14px rgba(0, 176, 111, 0.2);
+    background: linear-gradient(180deg, #ebfaf3 0%, #ddf5e9 100%);
     cursor: pointer;
   }
 
+  .rbx-dr-tile[data-status='claimable']:hover {
+    transform: translateY(-1px);
+  }
+
+  .rbx-dr-tile[data-status='claimable'][aria-disabled='true'] {
+    cursor: not-allowed;
+    transform: none;
+    opacity: 0.7;
+  }
+
   .rbx-dr-tile[data-status='claimed'] {
-    border-color: #264d3e;
-    background: #141d19;
+    border-color: #9ad8bf;
+    background: #f0f9f5;
   }
 
   .rbx-dr-tile[data-status='locked'] {
     pointer-events: none;
     user-select: none;
-    border-color: #222529;
-    background: #101214;
+    border-color: #e2e6ea;
+    background: #f2f4f6;
   }
 
   .rbx-dr-tile[data-status='locked'] .rbx-dr-day-label,
   .rbx-dr-tile[data-status='locked'] .rbx-dr-icon-wrap,
   .rbx-dr-tile[data-status='locked'] .rbx-dr-val,
+  .rbx-dr-tile[data-status='locked'] .rbx-dr-base-val,
   .rbx-dr-tile[data-status='locked'] .rbx-dr-robux-badge,
   .rbx-dr-tile[data-status='locked'] .rbx-dr-2x-tag {
-    filter: grayscale(1) brightness(0.42);
-    opacity: 0.42;
+    filter: grayscale(1);
+    opacity: 0.48;
   }
 
   .rbx-dr-tile[data-finale='true'] {
-    border-color: #8c6a1f;
-    background: linear-gradient(165deg, #2b220d 0%, #16140d 100%);
+    border-color: #d9a026;
+    background: linear-gradient(165deg, #fff8e6 0%, #fef3d4 100%);
   }
 
   .rbx-dr-tile[data-finale='true'][data-status='locked'] {
-    border-color: #3d331d;
-    background: #13110d;
+    border-color: #e4d4ad;
+    background: #f7f3e8;
   }
 
   .rbx-dr-tile[data-finale='true'][data-status='claimable'] {
-    border-color: #f5b82e;
-    box-shadow: 0 0 0 1px #f5b82e, 0 0 18px rgba(245, 184, 46, 0.34);
+    border-color: #d99b18;
+    box-shadow: 0 0 0 1px #f5b82e, 0 4px 16px rgba(245, 184, 46, 0.34);
   }
 
   .rbx-dr-day-label {
@@ -271,16 +391,16 @@
     font-weight: 800;
     letter-spacing: 0.04em;
     text-transform: uppercase;
-    color: #9da2aa;
+    color: #5e636b;
     line-height: 1.1;
   }
 
   .rbx-dr-tile[data-status='claimable'] .rbx-dr-day-label {
-    color: #6ee7b7;
+    color: #007d4e;
   }
 
   .rbx-dr-tile[data-finale='true'] .rbx-dr-day-label {
-    color: #fcd34d;
+    color: #9a6700;
   }
 
   .rbx-dr-icon-wrap {
@@ -301,8 +421,17 @@
   .rbx-dr-val {
     font-size: 12px;
     font-weight: 800;
-    color: #f4f5f6;
+    color: #191b1d;
     line-height: 1.15;
+    white-space: nowrap;
+  }
+
+  .rbx-dr-base-val {
+    font-size: 9px;
+    font-weight: 600;
+    color: #6b7280;
+    text-decoration: line-through;
+    line-height: 1;
     white-space: nowrap;
   }
 
@@ -310,7 +439,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 1px 5px;
+    padding: 1px 6px;
     border-radius: 999px;
     background: linear-gradient(90deg, #f5b82e, #f59e0b);
     color: #16181a;
@@ -340,9 +469,9 @@
     width: 16px;
     height: 16px;
     border-radius: 999px;
-    background: rgba(0, 176, 111, 0.22);
-    border: 1px solid rgba(74, 222, 128, 0.45);
-    color: #4ade80;
+    background: rgba(0, 176, 111, 0.16);
+    border: 1px solid rgba(0, 176, 111, 0.45);
+    color: #008252;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -350,18 +479,18 @@
 
   .rbx-dr-today-dot {
     position: absolute;
-    top: 5px;
-    right: 5px;
+    top: 6px;
+    right: 6px;
     width: 7px;
     height: 7px;
     border-radius: 999px;
     background: #00b06f;
-    box-shadow: 0 0 0 2px rgba(0, 176, 111, 0.35);
+    box-shadow: 0 0 0 2px rgba(0, 176, 111, 0.3);
   }
 
   .rbx-dr-tile[data-finale='true'] .rbx-dr-today-dot {
-    background: #f5b82e;
-    box-shadow: 0 0 0 2px rgba(245, 184, 46, 0.38);
+    background: #d99b18;
+    box-shadow: 0 0 0 2px rgba(245, 184, 46, 0.42);
   }
 
   .rbx-dr-lock-overlay {
@@ -370,7 +499,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(8, 10, 12, 0.56);
+    background: rgba(245, 247, 249, 0.34);
     pointer-events: none;
   }
 
@@ -378,13 +507,64 @@
     width: 24px;
     height: 24px;
     border-radius: 999px;
-    background: rgba(18, 20, 24, 0.88);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    color: #9ea3ab;
+    background: rgba(255, 255, 255, 0.9);
+    border: 1px solid #d5dae0;
+    color: #6b7280;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  }
+
+  .rbx-dr-alert {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid #fecaca;
+    background: #fef2f2;
+    color: #991b1b;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .rbx-dr-alert[data-tone='warn'] {
+    border-color: #fde68a;
+    background: #fffbeb;
+    color: #92400e;
+  }
+
+  .rbx-dr-alert[data-tone='info'] {
+    border-color: #bfdbfe;
+    background: #eff6ff;
+    color: #1e40af;
+  }
+
+  .rbx-dr-alert[hidden] {
+    display: none !important;
+  }
+
+  .rbx-dr-alert-text {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .rbx-dr-alert-retry {
+    border: 1px solid currentColor;
+    background: transparent;
+    color: inherit;
+    border-radius: 6px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .rbx-dr-alert-retry[hidden] {
+    display: none !important;
   }
 
   .rbx-dr-foot {
@@ -393,8 +573,8 @@
     justify-content: space-between;
     gap: 10px;
     flex-wrap: wrap;
-    padding-top: 8px;
-    border-top: 1px solid #2b2e33;
+    padding-top: 10px;
+    border-top: 1px solid #e2e6ea;
   }
 
   .rbx-dr-meta {
@@ -407,13 +587,13 @@
   .rbx-dr-streak {
     font-size: 12px;
     font-weight: 700;
-    color: #e4e6e9;
+    color: #232527;
     white-space: nowrap;
   }
 
   .rbx-dr-countdown {
     font-size: 11px;
-    color: #8f959e;
+    color: #5e636b;
     font-family: inherit;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -432,11 +612,15 @@
   }
 
   .rbx-dr-status[data-tone='success'] {
-    color: #4ade80;
+    color: #047857;
   }
 
   .rbx-dr-status[data-tone='error'] {
-    color: #f87171;
+    color: #b91c1c;
+  }
+
+  .rbx-dr-status[data-tone='warn'] {
+    color: #b45309;
   }
 
   .rbx-dr-claim-btn {
@@ -458,25 +642,25 @@
   }
 
   .rbx-dr-claim-btn:disabled {
-    background: #2c2f35;
-    color: #7c828b;
+    background: #dde2e7;
+    color: #6b7280;
     cursor: not-allowed;
   }
 
   .rbx-drc-card {
     position: relative;
     width: 100%;
-    max-width: 320px;
+    max-width: 340px;
     border-radius: 12px;
-    background: #1c1e21;
-    border: 1px solid #31343a;
-    color: #f4f5f6;
-    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.68);
+    background: #ffffff;
+    border: 1px solid #d9dde2;
+    color: #232527;
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.28);
     padding: 20px 18px 18px;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     text-align: center;
     box-sizing: border-box;
     font-family: 'Builder Sans', 'HCo Gotham SSm', system-ui, -apple-system, sans-serif;
@@ -495,12 +679,12 @@
   }
 
   .rbx-drc-badge {
-    width: 36px;
-    height: 36px;
+    width: 38px;
+    height: 38px;
     border-radius: 999px;
-    background: rgba(0, 176, 111, 0.18);
-    border: 1px solid rgba(74, 222, 128, 0.5);
-    color: #4ade80;
+    background: rgba(0, 176, 111, 0.14);
+    border: 1px solid rgba(0, 176, 111, 0.42);
+    color: #008252;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -508,17 +692,27 @@
 
   .rbx-drc-title {
     margin: 0;
-    font-size: 16px;
+    font-size: 17px;
     font-weight: 800;
     line-height: 1.2;
-    color: #ffffff;
+    color: #191b1d;
+  }
+
+  .rbx-drc-day {
+    font-size: 12px;
+    font-weight: 700;
+    color: #5e636b;
+  }
+
+  .rbx-drc-day[hidden] {
+    display: none !important;
   }
 
   .rbx-drc-showcase {
     width: 100%;
     border-radius: 10px;
-    background: #141618;
-    border: 1px solid #2b2e33;
+    background: #f5f7f9;
+    border: 1px solid #dfe3e7;
     padding: 16px 12px;
     display: flex;
     flex-direction: column;
@@ -534,32 +728,265 @@
   }
 
   .rbx-drc-amount {
-    font-size: 18px;
+    font-size: 20px;
     font-weight: 800;
-    color: #ffffff;
+    color: #191b1d;
     line-height: 1.2;
   }
 
+  .rbx-drc-badges {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .rbx-drc-weekend,
   .rbx-drc-bonus {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     padding: 2px 10px;
     border-radius: 999px;
-    background: linear-gradient(90deg, #f5b82e, #f59e0b);
-    color: #16181a;
-    font-size: 12px;
+    font-size: 11px;
     font-weight: 900;
     line-height: 1.3;
   }
 
+  .rbx-drc-weekend {
+    background: #fff3c4;
+    border: 1px solid #f5b82e;
+    color: #7c4d00;
+  }
+
+  .rbx-drc-bonus {
+    background: linear-gradient(90deg, #f5b82e, #f59e0b);
+    color: #16181a;
+  }
+
+  .rbx-drc-weekend[hidden],
   .rbx-drc-bonus[hidden] {
+    display: none !important;
+  }
+
+  .rbx-drc-totals {
+    font-size: 12px;
+    font-weight: 600;
+    color: #4b5058;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .rbx-drc-totals[hidden] {
     display: none !important;
   }
 
   .rbx-drc-done {
     width: 100%;
     padding: 9px 16px;
+  }
+
+  /* Dark theme overrides */
+  :root[data-theme='dark'] .rbx-dr-backdrop {
+    background: rgba(8, 10, 13, 0.78);
+  }
+
+  :root[data-theme='dark'] .rbx-dr-card,
+  :root[data-theme='dark'] .rbx-drc-card {
+    background: #1c1e21;
+    border-color: #31343a;
+    color: #f4f5f6;
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.66);
+  }
+
+  :root[data-theme='dark'] .rbx-dr-title,
+  :root[data-theme='dark'] .rbx-drc-title,
+  :root[data-theme='dark'] .rbx-drc-amount {
+    color: #ffffff;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-subtitle {
+    background: #272a2f;
+    border-color: #363a41;
+    color: #a9adb5;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-close {
+    border-color: #31343a;
+    background: #25282c;
+    color: #c8cbd1;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-close:hover {
+    background: #353940;
+    color: #ffffff;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-progress-bar {
+    background: #2b2e33;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-streak-label,
+  :root[data-theme='dark'] .rbx-dr-loading,
+  :root[data-theme='dark'] .rbx-drc-day,
+  :root[data-theme='dark'] .rbx-drc-totals {
+    color: #9ea3ab;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-tile {
+    background: #141618;
+    border-color: #2b2e33;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-tile[data-status='claimable'] {
+    border-color: #00b06f;
+    box-shadow: 0 0 0 1px #00b06f, 0 0 16px rgba(0, 176, 111, 0.28);
+    background: linear-gradient(180deg, #162a22 0%, #12201a 100%);
+  }
+
+  :root[data-theme='dark'] .rbx-dr-tile[data-status='claimed'] {
+    border-color: #264d3e;
+    background: #141d19;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-tile[data-status='locked'] {
+    border-color: #222529;
+    background: #101214;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-tile[data-status='locked'] .rbx-dr-day-label,
+  :root[data-theme='dark'] .rbx-dr-tile[data-status='locked'] .rbx-dr-icon-wrap,
+  :root[data-theme='dark'] .rbx-dr-tile[data-status='locked'] .rbx-dr-val,
+  :root[data-theme='dark'] .rbx-dr-tile[data-status='locked'] .rbx-dr-base-val,
+  :root[data-theme='dark'] .rbx-dr-tile[data-status='locked'] .rbx-dr-robux-badge,
+  :root[data-theme='dark'] .rbx-dr-tile[data-status='locked'] .rbx-dr-2x-tag {
+    filter: grayscale(1) brightness(0.42);
+    opacity: 0.42;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-tile[data-finale='true'] {
+    border-color: #8c6a1f;
+    background: linear-gradient(165deg, #2b220d 0%, #16140d 100%);
+  }
+
+  :root[data-theme='dark'] .rbx-dr-tile[data-finale='true'][data-status='locked'] {
+    border-color: #3d331d;
+    background: #13110d;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-tile[data-finale='true'][data-status='claimable'] {
+    border-color: #f5b82e;
+    box-shadow: 0 0 0 1px #f5b82e, 0 0 18px rgba(245, 184, 46, 0.34);
+  }
+
+  :root[data-theme='dark'] .rbx-dr-day-label {
+    color: #9da2aa;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-tile[data-status='claimable'] .rbx-dr-day-label {
+    color: #6ee7b7;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-tile[data-finale='true'] .rbx-dr-day-label {
+    color: #fcd34d;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-val {
+    color: #f4f5f6;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-base-val {
+    color: #8b929c;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-check-badge {
+    background: rgba(0, 176, 111, 0.22);
+    border-color: rgba(74, 222, 128, 0.45);
+    color: #4ade80;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-lock-overlay {
+    background: rgba(8, 10, 12, 0.56);
+  }
+
+  :root[data-theme='dark'] .rbx-dr-lock-badge {
+    background: rgba(18, 20, 24, 0.88);
+    border-color: rgba(255, 255, 255, 0.14);
+    color: #9ea3ab;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+  }
+
+  :root[data-theme='dark'] .rbx-dr-alert {
+    border-color: rgba(248, 113, 113, 0.38);
+    background: rgba(127, 29, 29, 0.28);
+    color: #fca5a5;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-alert[data-tone='warn'] {
+    border-color: rgba(251, 191, 36, 0.4);
+    background: rgba(120, 53, 15, 0.32);
+    color: #fcd34d;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-alert[data-tone='info'] {
+    border-color: rgba(96, 165, 250, 0.38);
+    background: rgba(30, 58, 138, 0.3);
+    color: #93c5fd;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-foot {
+    border-top-color: #2b2e33;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-streak {
+    color: #e4e6e9;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-countdown {
+    color: #8f959e;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-status[data-tone='success'] {
+    color: #4ade80;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-status[data-tone='error'] {
+    color: #f87171;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-status[data-tone='warn'] {
+    color: #fbbf24;
+  }
+
+  :root[data-theme='dark'] .rbx-dr-claim-btn:disabled {
+    background: #2c2f35;
+    color: #7c828b;
+  }
+
+  :root[data-theme='dark'] .rbx-drc-badge {
+    background: rgba(0, 176, 111, 0.18);
+    border-color: rgba(74, 222, 128, 0.5);
+    color: #4ade80;
+  }
+
+  :root[data-theme='dark'] .rbx-drc-showcase {
+    background: #141618;
+    border-color: #2b2e33;
+  }
+
+  :root[data-theme='dark'] .rbx-drc-weekend {
+    background: rgba(245, 184, 46, 0.16);
+    border-color: rgba(245, 184, 46, 0.5);
+    color: #fcd34d;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-dr-tile,
+    .rbx-dr-progress-fill,
+    .rbx-dr-close,
+    .rbx-dr-claim-btn {
+      transition: none !important;
+    }
   }
 </style>
 
@@ -591,38 +1018,96 @@
   }
 
   interface DailyClaimResponse extends DailyStatusResponse {
+    accountId?: number;
     tixUnits: number;
+    tix?: number;
     robuxUnits: number;
     grantedTix: number;
+    grantedTixUnits?: number;
     grantedRobux: number;
+    dailyAvailable?: boolean;
   }
+
+  type StatusFetchResult =
+    | { ok: true; data: DailyStatusResponse }
+    | { ok: false; status: number; error: string; retryAfterSec: number };
 
   const modal = document.getElementById('rbx-daily-modal');
   const closeBtn = document.getElementById('rbx-dr-close');
+  const subtitleEl = document.getElementById('rbx-dr-subtitle');
   const weekendBanner = document.getElementById('rbx-dr-weekend-banner');
+  const progressBar = document.getElementById('rbx-dr-progressbar');
+  const progressFill = document.getElementById('rbx-dr-progress-fill');
+  const streakLabelEl = document.getElementById('rbx-dr-streak-label');
   const gridEl = document.getElementById('rbx-dr-grid');
+  const alertEl = document.getElementById('rbx-dr-alert');
+  const alertTextEl = document.getElementById('rbx-dr-alert-text');
+  const alertRetryBtn = document.getElementById('rbx-dr-alert-retry') as HTMLButtonElement | null;
   const streakEl = document.getElementById('rbx-dr-streak');
   const countdownEl = document.getElementById('rbx-dr-countdown');
   const statusEl = document.getElementById('rbx-dr-status');
   const claimBtn = document.getElementById('rbx-dr-claim-btn') as HTMLButtonElement | null;
+
   const claimedModal = document.getElementById('rbx-daily-claimed-modal');
   const claimedCloseBtn = document.getElementById('rbx-drc-close');
   const claimedDoneBtn = document.getElementById('rbx-drc-done') as HTMLButtonElement | null;
+  const claimedDayEl = document.getElementById('rbx-drc-day');
   const claimedAmountEl = document.getElementById('rbx-drc-amount');
+  const claimedWeekendEl = document.getElementById('rbx-drc-weekend');
   const claimedBonusEl = document.getElementById('rbx-drc-bonus');
+  const claimedTotalsEl = document.getElementById('rbx-drc-totals');
 
   let currentStatus: DailyStatusResponse | null = null;
   let countdownTimer: number | null = null;
+  let rateLimitTimer: number | null = null;
+  let rateLimitUntilMs = 0;
+  let claimInFlight = false;
+  let statusSeq = 0;
+  let suppressExternalSync = false;
+  let midnightRefreshedFor = '';
+  let lastFocusedEl: HTMLElement | null = null;
+  let currentAccountId: number | null = null;
+
+  function escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
 
   function utcDateKey(): string {
     return new Date().toISOString().slice(0, 10);
   }
 
   function seenStorageKey(): string {
-    return `rbx-daily-modal-seen:${utcDateKey()}`;
+    const scope = currentAccountId && currentAccountId > 0 ? `u${currentAccountId}` : 'anon';
+    return `rbx-daily-modal-seen:${scope}:${utcDateKey()}`;
   }
 
-  function setStatusMsg(msg: string, tone: 'success' | 'error' | '' = ''): void {
+  function parseRetryAfterSec(res: Response, json: Record<string, unknown> | null): number {
+    const hdr = res.headers.get('Retry-After');
+    if (hdr) {
+      const numeric = Number(hdr.trim());
+      if (Number.isFinite(numeric) && numeric > 0) {
+        return Math.min(3600, Math.max(1, Math.ceil(numeric)));
+      }
+      const dateMs = Date.parse(hdr);
+      if (Number.isFinite(dateMs)) {
+        const diffSec = Math.ceil((dateMs - Date.now()) / 1000);
+        if (diffSec > 0) return Math.min(3600, diffSec);
+      }
+    }
+    if (json) {
+      const raw = json.retryAfterSec ?? json.retryAfter;
+      const n = Number(raw);
+      if (Number.isFinite(n) && n > 0) return Math.min(3600, Math.max(1, Math.ceil(n)));
+    }
+    return 10;
+  }
+
+  function setStatusMsg(msg: string, tone: 'success' | 'error' | 'warn' | '' = ''): void {
     if (!statusEl) return;
     if (!msg) {
       statusEl.hidden = true;
@@ -632,7 +1117,103 @@
     }
     statusEl.textContent = msg;
     if (tone) statusEl.dataset.tone = tone;
+    else statusEl.removeAttribute('data-tone');
     statusEl.hidden = false;
+  }
+
+  function setAlert(msg: string, tone: 'error' | 'warn' | 'info' = 'error', showRetry = false): void {
+    if (!alertEl || !alertTextEl) return;
+    if (!msg) {
+      alertEl.hidden = true;
+      alertTextEl.textContent = '';
+      alertEl.removeAttribute('data-tone');
+      if (alertRetryBtn) alertRetryBtn.hidden = true;
+      return;
+    }
+    alertEl.dataset.tone = tone;
+    alertTextEl.textContent = msg;
+    if (alertRetryBtn) alertRetryBtn.hidden = !showRetry;
+    alertEl.hidden = false;
+  }
+
+  function isRateLimited(): boolean {
+    return rateLimitUntilMs > Date.now();
+  }
+
+  function syncClaimButton(): void {
+    if (!claimBtn) return;
+    const data = currentStatus;
+    if (claimInFlight) {
+      claimBtn.disabled = true;
+      claimBtn.setAttribute('aria-busy', 'true');
+      claimBtn.textContent = 'Claiming...';
+      claimBtn.title = 'Claiming your daily reward';
+      return;
+    }
+    claimBtn.setAttribute('aria-busy', 'false');
+    if (isRateLimited()) {
+      const rem = Math.max(1, Math.ceil((rateLimitUntilMs - Date.now()) / 1000));
+      claimBtn.disabled = true;
+      claimBtn.textContent = `Wait ${rem}s`;
+      claimBtn.title = `Rate limited. Try again in ${rem}s.`;
+      return;
+    }
+    if (!data) {
+      claimBtn.disabled = true;
+      claimBtn.textContent = 'Claim';
+      claimBtn.title = 'Sign in to claim daily rewards';
+      return;
+    }
+    if (data.canClaimToday) {
+      claimBtn.disabled = false;
+      const robuxText = data.todayRewardRobux > 0 ? ` + ${data.todayRewardRobux.toLocaleString()} R$` : '';
+      claimBtn.textContent = `Claim ${data.todayRewardTix.toLocaleString()} Tix${robuxText}`;
+      claimBtn.title = `Claim Day ${data.currentDay} reward`;
+    } else {
+      claimBtn.disabled = true;
+      claimBtn.textContent = 'Claimed';
+      claimBtn.title = data.nextClaimUtc ? `Next claim at ${data.nextClaimUtc}` : 'Already claimed today (UTC)';
+    }
+  }
+
+  function syncClaimableTileState(): void {
+    if (!gridEl) return;
+    const disabled = claimInFlight || isRateLimited();
+    const tiles = gridEl.querySelectorAll<HTMLElement>('.rbx-dr-tile[data-status="claimable"]');
+    tiles.forEach((tile) => {
+      tile.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+      tile.tabIndex = disabled ? -1 : 0;
+    });
+  }
+
+  function stopRateLimit(): void {
+    if (rateLimitTimer !== null) {
+      window.clearInterval(rateLimitTimer);
+      rateLimitTimer = null;
+    }
+    rateLimitUntilMs = 0;
+  }
+
+  function startRateLimit(seconds: number): void {
+    stopRateLimit();
+    const safeSec = Math.min(3600, Math.max(1, Math.ceil(seconds)));
+    rateLimitUntilMs = Date.now() + safeSec * 1000;
+    const tick = () => {
+      const rem = Math.ceil((rateLimitUntilMs - Date.now()) / 1000);
+      if (rem <= 0) {
+        stopRateLimit();
+        setAlert('');
+        setStatusMsg('');
+        syncClaimButton();
+        syncClaimableTileState();
+        return;
+      }
+      setAlert(`Rate limited. Please wait ${rem}s before trying again.`, 'warn', false);
+      syncClaimButton();
+      syncClaimableTileState();
+    };
+    tick();
+    rateLimitTimer = window.setInterval(tick, 1000);
   }
 
   function formatCountdown(ms: number): string {
@@ -644,55 +1225,90 @@
     return `${pad(h)}:${pad(m)}:${pad(s)}`;
   }
 
+  function updateCountdownTick(): void {
+    if (!countdownEl || !currentStatus) return;
+    const nextClaimUtc = currentStatus.nextClaimUtc;
+    const targetMs = Date.parse(nextClaimUtc);
+    if (!Number.isFinite(targetMs)) {
+      countdownEl.textContent = '00:00:00 UTC';
+      countdownEl.title = 'Next UTC reset';
+      return;
+    }
+    countdownEl.title = `Next UTC reset: ${nextClaimUtc}`;
+    const rem = targetMs - Date.now();
+    if (rem <= 0) {
+      countdownEl.textContent = 'Ready!';
+      if (countdownTimer !== null) {
+        window.clearInterval(countdownTimer);
+        countdownTimer = null;
+      }
+      if (modal && !modal.hidden && !currentStatus.canClaimToday && midnightRefreshedFor !== nextClaimUtc) {
+        midnightRefreshedFor = nextClaimUtc;
+        void loadAndMaybeOpen(true);
+      }
+      return;
+    }
+    countdownEl.textContent = `Next: ${formatCountdown(rem)}`;
+  }
+
   function startCountdown(nextClaimUtc: string): void {
     if (countdownTimer !== null) {
       window.clearInterval(countdownTimer);
       countdownTimer = null;
     }
-    const tick = () => {
-      if (!countdownEl) return;
-      const targetMs = Date.parse(nextClaimUtc);
-      if (!Number.isFinite(targetMs)) {
-        countdownEl.textContent = '00:00 UTC';
-        return;
-      }
-      const rem = targetMs - Date.now();
-      if (rem <= 0) {
-        countdownEl.textContent = 'Ready';
-        if (countdownTimer !== null) {
-          window.clearInterval(countdownTimer);
-          countdownTimer = null;
-        }
-        return;
-      }
-      countdownEl.textContent = formatCountdown(rem);
-    };
-    tick();
-    countdownTimer = window.setInterval(tick, 1000);
+    if (currentStatus) currentStatus.nextClaimUtc = nextClaimUtc;
+    updateCountdownTick();
+    const targetMs = Date.parse(nextClaimUtc);
+    if (Number.isFinite(targetMs) && targetMs > Date.now()) {
+      countdownTimer = window.setInterval(updateCountdownTick, 1000);
+    }
   }
 
   function renderCalendar(data: DailyStatusResponse): void {
     currentStatus = data;
-    if (weekendBanner) weekendBanner.hidden = !data.isWeekend;
-    if (streakEl) {
-      const cycle = data.cycleDays || 10;
-      streakEl.textContent = `${data.streak} / ${cycle}`;
-    }
-    startCountdown(data.nextClaimUtc);
+    const cycle = data.cycleDays > 0 ? data.cycleDays : 10;
+    const clampedStreak = Math.max(0, Math.min(cycle, data.streak || 0));
+    const pct = Math.round((clampedStreak / cycle) * 100);
 
-    if (claimBtn) {
-      if (data.canClaimToday) {
-        claimBtn.disabled = false;
-        const robuxText = data.todayRewardRobux > 0 ? ` + ${data.todayRewardRobux.toLocaleString()} R$` : '';
-        claimBtn.textContent = `Claim ${data.todayRewardTix.toLocaleString()} Tix${robuxText}`;
+    if (subtitleEl) {
+      subtitleEl.textContent = `${cycle}-day streak`;
+    }
+    if (weekendBanner) {
+      if (data.isWeekend) {
+        const mult = data.multiplier > 1 ? data.multiplier : 2;
+        weekendBanner.textContent = `${mult}X WEEKEND`;
+        weekendBanner.title = `Saturday and Sunday (UTC) award ${mult}x Tix`;
+        weekendBanner.hidden = false;
       } else {
-        claimBtn.disabled = true;
-        claimBtn.textContent = 'Claimed';
+        weekendBanner.hidden = true;
       }
     }
+    if (progressBar) {
+      progressBar.setAttribute('aria-valuemax', String(cycle));
+      progressBar.setAttribute('aria-valuenow', String(clampedStreak));
+    }
+    if (progressFill) {
+      progressFill.style.width = `${pct}%`;
+    }
+    if (streakLabelEl) {
+      streakLabelEl.textContent = data.canClaimToday
+        ? `Day ${data.currentDay} of ${cycle}`
+        : `${data.streak} / ${cycle} days`;
+    }
+    if (streakEl) {
+      streakEl.textContent = `${data.streak} / ${cycle}`;
+      streakEl.setAttribute('aria-label', `Current streak: ${data.streak} of ${cycle} days`);
+    }
+
+    startCountdown(data.nextClaimUtc);
+    syncClaimButton();
 
     if (!gridEl) return;
     const days = Array.isArray(data.days) ? data.days : [];
+    if (days.length === 0) {
+      gridEl.innerHTML = '<div class="rbx-dr-loading"><span>No daily reward schedule available right now.</span></div>';
+      return;
+    }
     const checkSvg =
       '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>';
     const lockSvg =
@@ -700,26 +1316,49 @@
 
     gridEl.innerHTML = days
       .map((d) => {
-        const isFinale = d.day === 10 || d.robuxBonus > 0;
+        const isFinale = d.day === cycle || d.robuxBonus > 0;
+        const isClaimable = d.status === 'claimable';
+        const isLocked = d.status === 'locked';
+        const disabled = claimInFlight || isRateLimited();
+        const mult = data.multiplier > 1 ? data.multiplier : 2;
+        const statusAttr = escapeHtml(d.status);
+
         const stateOverlay =
           d.status === 'claimed'
             ? `<span class="rbx-dr-check-badge" aria-label="Claimed">${checkSvg}</span>`
-            : d.status === 'claimable'
-              ? '<span class="rbx-dr-today-dot" aria-label="Ready"></span>'
+            : isClaimable
+              ? '<span class="rbx-dr-today-dot" aria-label="Ready to claim"></span>'
               : `<div class="rbx-dr-lock-overlay" aria-hidden="true"><span class="rbx-dr-lock-badge">${lockSvg}</span></div>`;
-        const twoX = d.weekendBonus ? '<span class="rbx-dr-2x-tag">2X</span>' : '';
+
+        const twoX = d.weekendBonus ? `<span class="rbx-dr-2x-tag">${mult}X</span>` : '';
+        const baseStrike =
+          d.weekendBonus && d.baseTix > 0 && d.effectiveTix > d.baseTix
+            ? `<span class="rbx-dr-base-val">${d.baseTix.toLocaleString()}</span>`
+            : '';
         const robuxTag =
           d.robuxBonus > 0
             ? `<span class="rbx-dr-robux-badge">+${d.robuxBonus.toLocaleString()} R$</span>`
             : '';
+
+        const rewardDesc = `${d.effectiveTix.toLocaleString()} Tix${d.robuxBonus > 0 ? ` and ${d.robuxBonus.toLocaleString()} Robux` : ''}`;
+        const a11yAttrs = isClaimable
+          ? ` role="button" tabindex="${disabled ? -1 : 0}" aria-disabled="${disabled ? 'true' : 'false'}" aria-label="${escapeHtml(`Claim Day ${d.day}: ${rewardDesc}${d.weekendBonus ? ` (${mult}x weekend bonus)` : ''}`)}"`
+          : isLocked
+            ? ' aria-disabled="true"'
+            : ` aria-label="${escapeHtml(`Day ${d.day} claimed: ${rewardDesc}`)}"`;
+        const titleText = d.weekendBonus && d.baseTix > 0
+          ? `Base ${d.baseTix.toLocaleString()} Tix x${mult} weekend bonus = ${d.effectiveTix.toLocaleString()} Tix`
+          : `Day ${d.day}: ${rewardDesc}`;
+
         return `
-          <div class="rbx-dr-tile" data-status="${d.status}" data-finale="${isFinale ? 'true' : 'false'}"${d.status === 'locked' ? ' aria-disabled="true"' : ''}>
+          <div class="rbx-dr-tile" data-day="${Number(d.day)}" data-status="${statusAttr}" data-finale="${isFinale ? 'true' : 'false'}" title="${escapeHtml(titleText)}"${a11yAttrs}>
             ${twoX}
-            <span class="rbx-dr-day-label">Day ${d.day}</span>
+            <span class="rbx-dr-day-label">Day ${Number(d.day)}</span>
             <div class="rbx-dr-icon-wrap">
               <img src="/icons/roblox/tix.png" alt="" width="26" height="26" />
             </div>
             <span class="rbx-dr-val">${d.effectiveTix.toLocaleString()} Tix</span>
+            ${baseStrike}
             ${robuxTag}
             ${stateOverlay}
           </div>`;
@@ -727,35 +1366,90 @@
       .join('');
   }
 
-  gridEl?.addEventListener('click', (ev) => {
-    const target = ev.target as HTMLElement | null;
-    const tile = target?.closest('.rbx-dr-tile[data-status="claimable"]');
-    if (tile && claimBtn && !claimBtn.disabled) {
-      claimBtn.click();
+  function renderAuthMessage(mode: 'signin' | 'guest'): void {
+    currentStatus = null;
+    if (countdownTimer !== null) {
+      window.clearInterval(countdownTimer);
+      countdownTimer = null;
     }
-  });
+    if (weekendBanner) weekendBanner.hidden = true;
+    if (claimBtn) {
+      claimBtn.disabled = true;
+      claimBtn.textContent = 'Claim';
+    }
+    if (countdownEl) countdownEl.textContent = '--:--:--';
+    setAlert('');
+    if (!gridEl) return;
+    if (mode === 'guest') {
+      gridEl.innerHTML =
+        '<div class="rbx-dr-loading"><span>Create a free account to claim your 10-day Tix &amp; Robux streak rewards.</span><a class="rbx-dr-cta-link" href="/signup?claim=1">Save Guest Account</a></div>';
+    } else {
+      const next = encodeURIComponent(window.location.pathname + window.location.search);
+      gridEl.innerHTML = `<div class="rbx-dr-loading"><span>Sign in to view and claim your daily streak rewards.</span><a class="rbx-dr-cta-link" href="/login?next=${escapeHtml(next)}">Sign In</a></div>`;
+    }
+  }
 
-  async function fetchDailyStatus(): Promise<DailyStatusResponse | null> {
+  function renderLoadError(message: string): void {
+    if (!gridEl) return;
+    gridEl.innerHTML = `<div class="rbx-dr-loading"><span>${escapeHtml(message)}</span></div>`;
+  }
+
+  async function fetchDailyStatus(): Promise<StatusFetchResult> {
     try {
       const res = await fetch('/roblox/tix/daily/status', {
         credentials: 'include',
         headers: { Accept: 'application/json' },
       });
-      if (!res.ok) return null;
-      return (await res.json()) as DailyStatusResponse;
+      let json: Record<string, unknown> | null = null;
+      try {
+        json = (await res.json()) as Record<string, unknown>;
+      } catch {
+        json = null;
+      }
+      if (!res.ok) {
+        const err = typeof json?.error === 'string' && json.error ? json.error : `Failed to load rewards (HTTP ${res.status}).`;
+        return {
+          ok: false,
+          status: res.status,
+          error: err,
+          retryAfterSec: res.status === 429 ? parseRetryAfterSec(res, json) : 0,
+        };
+      }
+      return { ok: true, data: json as unknown as DailyStatusResponse };
     } catch {
-      return null;
+      return { ok: false, status: 0, error: 'Network error loading daily rewards.', retryAfterSec: 0 };
     }
   }
 
   function openModal(): void {
     if (!modal) return;
+    if (modal.hidden) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement) lastFocusedEl = active;
+    }
     modal.hidden = false;
     setStatusMsg('');
     try {
       localStorage.setItem(seenStorageKey(), '1');
     } catch {
       // Ignore storage failures.
+    }
+    window.setTimeout(() => {
+      if (!modal.hidden) {
+        if (claimBtn && !claimBtn.disabled) claimBtn.focus();
+        else closeBtn?.focus();
+      }
+    }, 0);
+  }
+
+  function restoreFocus(): void {
+    if (lastFocusedEl && typeof lastFocusedEl.focus === 'function') {
+      try {
+        lastFocusedEl.focus();
+      } catch {
+        // Ignore detached focus targets.
+      }
+      lastFocusedEl = null;
     }
   }
 
@@ -767,20 +1461,67 @@
     } catch {
       // Ignore storage failures.
     }
+    if (!claimedModal || claimedModal.hidden) {
+      restoreFocus();
+    }
   }
 
-  function openClaimedModal(grantedTix: number, grantedRobux: number): void {
+  function openClaimedModal(payload: {
+    grantedTix: number;
+    grantedRobux: number;
+    day?: number;
+    cycleDays?: number;
+    isWeekend?: boolean;
+    multiplier?: number;
+    tixUnits?: number;
+    robuxUnits?: number;
+  }): void {
     closeModal();
+    if (claimedDayEl) {
+      if (payload.day && payload.day > 0) {
+        const cycle = payload.cycleDays && payload.cycleDays > 0 ? payload.cycleDays : 10;
+        claimedDayEl.textContent = `Day ${payload.day} of ${cycle} claimed`;
+        claimedDayEl.hidden = false;
+      } else {
+        claimedDayEl.textContent = '';
+        claimedDayEl.hidden = true;
+      }
+    }
     if (claimedAmountEl) {
-      claimedAmountEl.textContent = `${grantedTix.toLocaleString()} Tix`;
+      claimedAmountEl.textContent = `${payload.grantedTix.toLocaleString()} Tix`;
+    }
+    if (claimedWeekendEl) {
+      if (payload.isWeekend) {
+        const mult = payload.multiplier && payload.multiplier > 1 ? payload.multiplier : 2;
+        claimedWeekendEl.textContent = `${mult}X Weekend`;
+        claimedWeekendEl.hidden = false;
+      } else {
+        claimedWeekendEl.hidden = true;
+      }
     }
     if (claimedBonusEl) {
-      if (grantedRobux > 0) {
-        claimedBonusEl.textContent = `+${grantedRobux.toLocaleString()} R$`;
+      if (payload.grantedRobux > 0) {
+        claimedBonusEl.textContent = `+${payload.grantedRobux.toLocaleString()} R$`;
         claimedBonusEl.hidden = false;
       } else {
         claimedBonusEl.textContent = '';
         claimedBonusEl.hidden = true;
+      }
+    }
+    if (claimedTotalsEl) {
+      const parts: string[] = [];
+      if (typeof payload.tixUnits === 'number' && Number.isFinite(payload.tixUnits)) {
+        parts.push(`${payload.tixUnits.toLocaleString()} Tix`);
+      }
+      if (typeof payload.robuxUnits === 'number' && Number.isFinite(payload.robuxUnits)) {
+        parts.push(`${payload.robuxUnits.toLocaleString()} R$`);
+      }
+      if (parts.length > 0) {
+        claimedTotalsEl.textContent = `New balance: ${parts.join(' \u00b7 ')}`;
+        claimedTotalsEl.hidden = false;
+      } else {
+        claimedTotalsEl.textContent = '';
+        claimedTotalsEl.hidden = true;
       }
     }
     if (claimedModal) {
@@ -792,20 +1533,44 @@
   function closeClaimedModal(): void {
     if (!claimedModal) return;
     claimedModal.hidden = true;
+    restoreFocus();
   }
 
   async function loadAndMaybeOpen(forceOpen: boolean): Promise<void> {
-    if (forceOpen) openModal();
-    const data = await fetchDailyStatus();
-    if (!data) {
-      if (forceOpen && gridEl) {
-        gridEl.innerHTML = '<div class="rbx-dr-loading">Sign in to view rewards.</div>';
+    const seq = ++statusSeq;
+    if (forceOpen) {
+      openModal();
+      setAlert('');
+    }
+    if (gridEl) gridEl.setAttribute('aria-busy', 'true');
+
+    const result = await fetchDailyStatus();
+    if (seq !== statusSeq) return;
+    if (gridEl) gridEl.setAttribute('aria-busy', 'false');
+
+    if (!result.ok) {
+      if (result.status === 401 || result.status === 403) {
+        if (forceOpen) renderAuthMessage('signin');
+        return;
+      }
+      if (result.status === 429) {
+        startRateLimit(result.retryAfterSec);
+        if (forceOpen && !currentStatus) {
+          renderLoadError('Too many requests. Please wait for the cooldown to finish.');
+        }
+        return;
+      }
+      if (forceOpen) {
+        setAlert(result.error, 'error', true);
+        if (!currentStatus) renderLoadError(result.error);
       }
       return;
     }
-    renderCalendar(data);
+
+    if (!isRateLimited()) setAlert('');
+    renderCalendar(result.data);
     if (forceOpen) return;
-    if (!data.canClaimToday) return;
+    if (!result.data.canClaimToday) return;
     try {
       if (localStorage.getItem(seenStorageKey()) === '1') return;
     } catch {
@@ -814,6 +1579,300 @@
     openModal();
   }
 
+  async function submitClaim(): Promise<void> {
+    if (!claimBtn || claimInFlight || isRateLimited()) return;
+    if (currentStatus && !currentStatus.canClaimToday) return;
+
+    claimInFlight = true;
+    setStatusMsg('');
+    if (!isRateLimited()) setAlert('');
+    syncClaimButton();
+    syncClaimableTileState();
+
+    try {
+      const res = await fetch('/roblox/tix/daily', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      let json: (Partial<DailyClaimResponse> & Record<string, unknown>) | null = null;
+      try {
+        json = (await res.json()) as Partial<DailyClaimResponse> & Record<string, unknown>;
+      } catch {
+        json = null;
+      }
+
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          renderAuthMessage('signin');
+          return;
+        }
+        if (res.status === 429) {
+          startRateLimit(parseRetryAfterSec(res, json));
+          return;
+        }
+        if (res.status === 409) {
+          const errCode = typeof json?.error === 'string' ? json.error : '';
+          if (errCode === 'already_claimed') {
+            const refreshed = await fetchDailyStatus();
+            if (refreshed.ok) {
+              renderCalendar(refreshed.data);
+            } else if (refreshed.status === 429) {
+              startRateLimit(refreshed.retryAfterSec);
+              return;
+            } else if (typeof json?.nextClaimUtc === 'string' && currentStatus) {
+              renderCalendar({
+                ...currentStatus,
+                canClaimToday: false,
+                nextClaimUtc: json.nextClaimUtc,
+              });
+            }
+            setStatusMsg('Already claimed today (UTC).', 'warn');
+            return;
+          }
+          const msg = errCode || 'Unable to claim reward right now.';
+          setAlert(msg, 'error', false);
+          return;
+        }
+        const errMsg = typeof json?.error === 'string' && json.error ? json.error : `Claim failed (HTTP ${res.status}).`;
+        setAlert(errMsg, 'error', true);
+        return;
+      }
+
+      const data = (json ?? {}) as Partial<DailyClaimResponse>;
+      if (typeof data.accountId === 'number' && Number.isFinite(data.accountId) && data.accountId > 0) {
+        currentAccountId = data.accountId;
+        try {
+          localStorage.setItem(seenStorageKey(), '1');
+        } catch {
+          // Ignore storage failures.
+        }
+      }
+      const grantedTix = typeof data.grantedTix === 'number' ? data.grantedTix : 0;
+      const grantedRobux = typeof data.grantedRobux === 'number' ? data.grantedRobux : 0;
+      const nextStreak = data.streak ?? (currentStatus?.streak ?? 0) + 1;
+      const nextDay = data.currentDay ?? currentStatus?.currentDay ?? 1;
+      const cycleDays = data.cycleDays ?? currentStatus?.cycleDays ?? 10;
+      const isWeekend = Boolean(data.isWeekend);
+      const multiplier = data.multiplier ?? (isWeekend ? 2 : 1);
+      const nextClaimUtc = data.nextClaimUtc ?? currentStatus?.nextClaimUtc ?? '';
+
+      if (Array.isArray(data.days)) {
+        renderCalendar({
+          ok: true,
+          canClaimToday: false,
+          streak: nextStreak,
+          currentDay: nextDay,
+          cycleDays,
+          isWeekend,
+          multiplier,
+          todayBaseTix: currentStatus?.todayBaseTix ?? 0,
+          todayRewardTix: grantedTix,
+          todayRewardRobux: grantedRobux,
+          nextClaimUtc,
+          days: data.days,
+        });
+      } else if (currentStatus) {
+        renderCalendar({
+          ...currentStatus,
+          canClaimToday: false,
+          streak: nextStreak,
+          currentDay: nextDay,
+          nextClaimUtc,
+        });
+      }
+
+      claimInFlight = false;
+      syncClaimButton();
+      syncClaimableTileState();
+
+      openClaimedModal({
+        grantedTix,
+        grantedRobux,
+        day: nextDay,
+        cycleDays,
+        isWeekend,
+        multiplier,
+        tixUnits: typeof data.tixUnits === 'number' ? data.tixUnits : undefined,
+        robuxUnits: typeof data.robuxUnits === 'number' ? data.robuxUnits : undefined,
+      });
+
+      suppressExternalSync = true;
+      try {
+        window.dispatchEvent(
+          new CustomEvent('rbx:tix-updated', {
+            detail: {
+              tixUnits: data.tixUnits,
+              robuxUnits: data.robuxUnits,
+              dailyAvailable: false,
+              nextClaimUtc,
+            },
+          }),
+        );
+        window.dispatchEvent(
+          new CustomEvent('rbx:balances-updated', {
+            detail: {
+              tixUnits: data.tixUnits,
+              robuxUnits: data.robuxUnits,
+            },
+          }),
+        );
+        if (typeof data.robuxUnits === 'number' && Number.isFinite(data.robuxUnits)) {
+          window.dispatchEvent(
+            new CustomEvent('rbx:robux-updated', {
+              detail: { balanceUnits: data.robuxUnits },
+            }),
+          );
+        }
+        window.dispatchEvent(new CustomEvent('rbx:daily-reward-claimed', { detail: data }));
+      } finally {
+        window.setTimeout(() => {
+          suppressExternalSync = false;
+        }, 0);
+      }
+      return;
+    } catch {
+      setAlert('Network error while claiming. Please try again.', 'error', true);
+    } finally {
+      if (claimInFlight) {
+        claimInFlight = false;
+        syncClaimButton();
+        syncClaimableTileState();
+      }
+    }
+  }
+
+  function trapFocus(dialog: HTMLElement, ev: KeyboardEvent): void {
+    if (ev.key !== 'Tab') return;
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'a[href], button:not(:disabled), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => el.offsetParent !== null);
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (ev.shiftKey && document.activeElement === first) {
+      ev.preventDefault();
+      last.focus();
+    } else if (!ev.shiftKey && document.activeElement === last) {
+      ev.preventDefault();
+      first.focus();
+    }
+  }
+
+  function onGridClick(ev: Event): void {
+    const target = ev.target as HTMLElement | null;
+    const tile = target?.closest('.rbx-dr-tile[data-status="claimable"]');
+    if (tile && !claimInFlight && !isRateLimited()) {
+      void submitClaim();
+    }
+  }
+
+  function onGridKeydown(ev: KeyboardEvent): void {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    const target = ev.target as HTMLElement | null;
+    const tile = target?.closest('.rbx-dr-tile[data-status="claimable"]');
+    if (tile && !claimInFlight && !isRateLimited()) {
+      ev.preventDefault();
+      void submitClaim();
+    }
+  }
+
+  function onWindowKeydown(ev: KeyboardEvent): void {
+    if (ev.key === 'Escape') {
+      if (claimedModal && !claimedModal.hidden) {
+        closeClaimedModal();
+      } else if (modal && !modal.hidden) {
+        closeModal();
+      }
+      return;
+    }
+    if (claimedModal && !claimedModal.hidden) {
+      trapFocus(claimedModal, ev);
+    } else if (modal && !modal.hidden) {
+      trapFocus(modal, ev);
+    }
+  }
+
+  function onVisibilityChange(): void {
+    if (!document.hidden && currentStatus) {
+      updateCountdownTick();
+    }
+  }
+
+  function onOpenEvent(): void {
+    void (async () => {
+      try {
+        const me = await fetchAccountMe();
+        if (!me.authenticated) {
+          openModal();
+          renderAuthMessage('signin');
+          return;
+        }
+        if (me.isGuest) {
+          openModal();
+          renderAuthMessage('guest');
+          return;
+        }
+      } catch {
+        // Fall through to status fetch which reports 401/5xx accurately.
+      }
+      await loadAndMaybeOpen(true);
+    })();
+  }
+
+  function onAccountClaimed(): void {
+    void loadAndMaybeOpen(false);
+  }
+
+  function onExternalDailyClaimed(): void {
+    if (suppressExternalSync) return;
+    void loadAndMaybeOpen(false);
+  }
+
+  function onExternalTixUpdated(ev: Event): void {
+    if (suppressExternalSync) return;
+    const detail = (ev as CustomEvent<{ dailyAvailable?: boolean; nextClaimUtc?: string }>).detail;
+    if (detail && detail.dailyAvailable === false && currentStatus?.canClaimToday) {
+      renderCalendar({
+        ...currentStatus,
+        canClaimToday: false,
+        nextClaimUtc: typeof detail.nextClaimUtc === 'string' && detail.nextClaimUtc
+          ? detail.nextClaimUtc
+          : currentStatus.nextClaimUtc,
+      });
+    }
+  }
+
+  function onGuestChanged(ev: Event): void {
+    const detail = (ev as CustomEvent<{ authenticated?: boolean; isGuest?: boolean }>).detail;
+    if (detail && (!detail.authenticated || detail.isGuest)) {
+      currentAccountId = null;
+      currentStatus = null;
+      if (modal && !modal.hidden) {
+        renderAuthMessage(detail.isGuest ? 'guest' : 'signin');
+      }
+    }
+  }
+
+  function onPageHide(): void {
+    if (countdownTimer !== null) {
+      window.clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+    stopRateLimit();
+    window.removeEventListener('keydown', onWindowKeydown);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('rbx:open-daily-reward', onOpenEvent);
+    window.removeEventListener('rbx:account-claimed', onAccountClaimed);
+    window.removeEventListener('rbx:daily-reward-claimed', onExternalDailyClaimed);
+    window.removeEventListener('rbx:tix-updated', onExternalTixUpdated);
+    window.removeEventListener('rbx:guest-changed', onGuestChanged);
+  }
+
+  gridEl?.addEventListener('click', onGridClick);
+  gridEl?.addEventListener('keydown', onGridKeydown);
   closeBtn?.addEventListener('click', closeModal);
   modal?.addEventListener('click', (ev) => {
     if (ev.target === modal) closeModal();
@@ -823,82 +1882,21 @@
   claimedModal?.addEventListener('click', (ev) => {
     if (ev.target === claimedModal) closeClaimedModal();
   });
-  window.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') {
-      if (claimedModal && !claimedModal.hidden) {
-        closeClaimedModal();
-      } else if (modal && !modal.hidden) {
-        closeModal();
-      }
-    }
+  claimBtn?.addEventListener('click', () => {
+    void submitClaim();
   });
-
-  claimBtn?.addEventListener('click', async () => {
-    if (!claimBtn) return;
-    setStatusMsg('');
-    claimBtn.disabled = true;
-    try {
-      const res = await fetch('/roblox/tix/daily', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { Accept: 'application/json' },
-      });
-      const json = (await res.json()) as Partial<DailyClaimResponse> & { error?: string; nextClaimUtc?: string };
-      if (!res.ok) {
-        if (res.status === 409) {
-          const refreshed = await fetchDailyStatus();
-          if (refreshed) renderCalendar(refreshed);
-          setStatusMsg('Already claimed.', 'error');
-          return;
-        }
-        claimBtn.disabled = false;
-        setStatusMsg(json.error || 'Claim failed.', 'error');
-        return;
-      }
-
-      if (json.days) {
-        renderCalendar({
-          ok: true,
-          canClaimToday: false,
-          streak: json.streak ?? (currentStatus?.streak ?? 0) + 1,
-          currentDay: json.currentDay ?? currentStatus?.currentDay ?? 1,
-          cycleDays: json.cycleDays ?? 10,
-          isWeekend: Boolean(json.isWeekend),
-          multiplier: json.multiplier ?? 1,
-          todayBaseTix: currentStatus?.todayBaseTix ?? 0,
-          todayRewardTix: json.grantedTix ?? 0,
-          todayRewardRobux: json.grantedRobux ?? 0,
-          nextClaimUtc: json.nextClaimUtc ?? currentStatus?.nextClaimUtc ?? '',
-          days: json.days,
-        });
-      }
-
-      const grantedTix = json.grantedTix ?? 0;
-      const grantedRobux = json.grantedRobux ?? 0;
-      openClaimedModal(grantedTix, grantedRobux);
-
-      window.dispatchEvent(
-        new CustomEvent('rbx:tix-updated', {
-          detail: {
-            tixUnits: json.tixUnits,
-            robuxUnits: json.robuxUnits,
-          },
-        }),
-      );
-      window.dispatchEvent(new CustomEvent('rbx:daily-reward-claimed', { detail: json }));
-    } catch {
-      claimBtn.disabled = false;
-      setStatusMsg('Network error.', 'error');
-    }
-  });
-
-  window.addEventListener('rbx:open-daily-reward', () => {
+  alertRetryBtn?.addEventListener('click', () => {
     void loadAndMaybeOpen(true);
   });
 
-  window.addEventListener('rbx:account-claimed', () => {
-    void loadAndMaybeOpen(false);
-  });
+  window.addEventListener('keydown', onWindowKeydown);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('rbx:open-daily-reward', onOpenEvent);
+  window.addEventListener('rbx:account-claimed', onAccountClaimed);
+  window.addEventListener('rbx:daily-reward-claimed', onExternalDailyClaimed);
+  window.addEventListener('rbx:tix-updated', onExternalTixUpdated);
+  window.addEventListener('rbx:guest-changed', onGuestChanged);
+  window.addEventListener('pagehide', onPageHide, { once: true });
 
   async function initAutoOpen(): Promise<void> {
     try {

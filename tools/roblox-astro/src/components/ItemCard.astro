@@ -8,11 +8,18 @@ interface Props {
   creator?: string;
   thumbnail?: string;
   price?: number | null;
+  originalPrice?: number | null;
+  lowestPrice?: number | null;
   isFree?: boolean;
+  isOffsale?: boolean;
   isLimited?: boolean;
   isLimitedUnique?: boolean;
+  isOwned?: boolean;
+  isWearing?: boolean;
+  isNew?: boolean;
   badge?: string;
   verified?: boolean;
+  currency?: 'robux' | 'tix';
 }
 
 const {
@@ -21,41 +28,173 @@ const {
   creator = 'Roblox',
   thumbnail = '',
   price = null,
+  originalPrice = null,
+  lowestPrice = null,
   isFree = false,
+  isOffsale = false,
   isLimited = false,
   isLimitedUnique = false,
+  isOwned = false,
+  isWearing = false,
+  isNew = false,
   badge = '',
   verified = false,
+  currency = 'robux',
 } = Astro.props;
 
-const limitedTag = isLimitedUnique ? 'LIMITED U' : isLimited ? 'LIMITED' : badge;
-const showRobuxPrice = !isFree && typeof price === 'number' && price > 0;
+function safeHref(raw: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '/catalog';
+  if (s.startsWith('/') && !s.startsWith('//')) return s;
+  if (s.startsWith('https://') || s.startsWith('http://')) return s;
+  return '/catalog';
+}
+
+function safeThumbnail(raw: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  if (s.startsWith('/') && !s.startsWith('//')) return s;
+  if (s.startsWith('https://') || s.startsWith('http://') || s.startsWith('data:image/')) {
+    return s;
+  }
+  return '';
+}
+
+const resolvedHref = safeHref(href);
+const resolvedThumb = safeThumbnail(thumbnail);
+const normalizedPrice = typeof price === 'number' && Number.isFinite(price) ? Math.max(0, price) : null;
+const normalizedOriginal =
+  typeof originalPrice === 'number' && Number.isFinite(originalPrice) && originalPrice > 0
+    ? originalPrice
+    : null;
+const normalizedLowest =
+  typeof lowestPrice === 'number' && Number.isFinite(lowestPrice) && lowestPrice > 0
+    ? lowestPrice
+    : null;
+
+const isFreeItem = !isOffsale && (isFree || normalizedPrice === 0);
+const showUnitPrice = !isOffsale && !isFreeItem && normalizedPrice !== null && normalizedPrice > 0;
+const showLowestResale = !isOffsale && !isFreeItem && !showUnitPrice && normalizedLowest !== null;
+const showDiscount =
+  showUnitPrice && normalizedOriginal !== null && normalizedOriginal > normalizedPrice;
+
+const limitedTag = isLimitedUnique ? 'LIMITED U' : isLimited ? 'LIMITED' : badge.trim();
+const statusTag = isWearing ? 'Wearing' : isOwned ? 'Owned' : '';
+const currencyLabel = currency === 'tix' ? 'Tickets' : 'Robux';
+
+// Deterministic subtle swatch index so missing/broken thumbnails stay visually distinct.
+let titleHash = 2166136261;
+for (let i = 0; i < title.length; i += 1) {
+  titleHash ^= title.charCodeAt(i);
+  titleHash = Math.imul(titleHash, 16777619);
+}
+const fallbackTone = Math.abs(titleHash >>> 0) % 4;
+const initials = title
+  .trim()
+  .split(/\s+/)
+  .filter(Boolean)
+  .slice(0, 2)
+  .map((part) => part[0]?.toUpperCase() ?? '')
+  .join('');
+
+const exactPriceText = isFreeItem
+  ? 'Free'
+  : showUnitPrice
+    ? showDiscount
+      ? `${Math.round(normalizedPrice).toLocaleString('en-US')} ${currencyLabel} (was ${Math.round(normalizedOriginal).toLocaleString('en-US')} ${currencyLabel})`
+      : `${Math.round(normalizedPrice).toLocaleString('en-US')} ${currencyLabel}`
+    : showLowestResale
+      ? `From ${Math.round(normalizedLowest).toLocaleString('en-US')} ${currencyLabel}`
+      : 'Offsale';
+
+const ariaParts = [title];
+if (creator) ariaParts.push(verified ? `by ${creator} (verified creator)` : `by ${creator}`);
+if (isNew) ariaParts.push('New');
+if (isLimitedUnique) ariaParts.push('Limited Unique');
+else if (isLimited) ariaParts.push('Limited');
+else if (badge.trim()) ariaParts.push(badge.trim());
+if (isWearing) ariaParts.push('Wearing');
+else if (isOwned) ariaParts.push('Owned');
+ariaParts.push(exactPriceText);
+const cardAriaLabel = ariaParts.join(', ');
 ---
-<a href={href} class="rbx-ic">
-  <div class="rbx-ic-thumb-wrap">
-    {thumbnail ? (
-      <img src={thumbnail} alt={title} class="rbx-ic-thumb" loading="lazy" />
-    ) : (
-      <div class="rbx-game-thumb-fallback" aria-hidden="true"></div>
+<a
+  href={resolvedHref}
+  class={`rbx-ic${isWearing ? ' rbx-ic--wearing' : isOwned ? ' rbx-ic--owned' : ''}`}
+  aria-label={cardAriaLabel}
+  data-limited={isLimitedUnique ? 'unique' : isLimited ? 'true' : undefined}
+  data-owned={isOwned || isWearing ? 'true' : undefined}
+  data-wearing={isWearing ? 'true' : undefined}
+>
+  <div class={`rbx-ic-thumb-wrap${resolvedThumb ? '' : ' is-fallback'}`}>
+    {resolvedThumb && (
+      <img
+        src={resolvedThumb}
+        alt=""
+        class="rbx-ic-thumb"
+        loading="lazy"
+        decoding="async"
+        data-rbx-ic-img
+      />
+    )}
+    <div class={`rbx-ic-thumb-fallback rbx-ic-thumb-fallback--t${fallbackTone}`} aria-hidden="true">
+      {initials ? (
+        <span class="rbx-ic-fallback-monogram">{initials}</span>
+      ) : (
+        <RobloxIcon name="marketplace" size={28} />
+      )}
+    </div>
+    {(isNew || statusTag) && (
+      <div class="rbx-ic-top-badges">
+        {isNew ? <span class="rbx-ic-tag-new">NEW</span> : <span></span>}
+        {statusTag && (
+          <span class={`rbx-ic-status${isWearing ? ' rbx-ic-status--wearing' : ' rbx-ic-status--owned'}`}>
+            {statusTag}
+          </span>
+        )}
+      </div>
     )}
     {limitedTag && (
-      <span class={`rbx-ic-limited${isLimitedUnique ? ' rbx-ic-limited--u' : ''}`}>
+      <span
+        class={`rbx-ic-limited${isLimitedUnique ? ' rbx-ic-limited--u' : !isLimited && badge ? ' rbx-ic-limited--custom' : ''}`}
+      >
         {limitedTag}
       </span>
     )}
   </div>
-  <h3 class="rbx-ic-title">{title}</h3>
-  <div class="rbx-ic-creator" style="display:inline-flex;align-items:center;gap:4px">
-    <span>By {creator}</span>
+  <h3 class="rbx-ic-title" title={title}>{title}</h3>
+  <div class="rbx-ic-creator" title={`By ${creator}`}>
+    <span class="rbx-ic-creator-name">By {creator}</span>
     {verified && <RobloxIcon name="verified" size={13} label="Verified creator" />}
   </div>
-  <div class="rbx-ic-price">
-    {isFree || price === 0 ? (
+  <div class="rbx-ic-price" title={exactPriceText}>
+    {isFreeItem ? (
       <span class="rbx-ic-free">Free</span>
-    ) : showRobuxPrice ? (
-      <span class="rbx-ic-robux">
-        <RobloxIcon name="robux" size={15} />
-        <span>{formatCompact(price)}</span>
+    ) : showUnitPrice ? (
+      <span class="rbx-ic-price-row">
+        <span class={`rbx-ic-robux${currency === 'tix' ? ' rbx-ic-tix' : ''}`}>
+          {currency === 'tix' ? (
+            <span class="rbx-ic-tix-badge" aria-hidden="true">T</span>
+          ) : (
+            <RobloxIcon name="robux" size={15} />
+          )}
+          <span>{formatCompact(normalizedPrice)}</span>
+        </span>
+        {showDiscount && (
+          <s class="rbx-ic-original">{formatCompact(normalizedOriginal)}</s>
+        )}
+      </span>
+    ) : showLowestResale ? (
+      <span class="rbx-ic-resale">
+        <span class="rbx-ic-from">From</span>
+        <span class={`rbx-ic-robux${currency === 'tix' ? ' rbx-ic-tix' : ''}`}>
+          {currency === 'tix' ? (
+            <span class="rbx-ic-tix-badge" aria-hidden="true">T</span>
+          ) : (
+            <RobloxIcon name="robux" size={14} />
+          )}
+          <span>{formatCompact(normalizedLowest)}</span>
+        </span>
       </span>
     ) : (
       <span class="rbx-ic-offsale">Offsale</span>
@@ -63,7 +202,43 @@ const showRobuxPrice = !isFree && typeof price === 'number' && price > 0;
   </div>
 </a>
 
-<style>
+<script>
+  function markItemCardFallback(img: HTMLImageElement): void {
+    img.hidden = true;
+    img.closest('.rbx-ic-thumb-wrap')?.classList.add('is-fallback');
+  }
+
+  function initItemCardFallbacks(): void {
+    document.querySelectorAll<HTMLImageElement>('img[data-rbx-ic-img]').forEach((img) => {
+      if (img.complete && img.naturalWidth === 0) {
+        markItemCardFallback(img);
+      }
+    });
+  }
+
+  const w = window as unknown as { __rbxIcFallbackBound?: boolean };
+  if (!w.__rbxIcFallbackBound) {
+    w.__rbxIcFallbackBound = true;
+    document.addEventListener(
+      'error',
+      (event) => {
+        const target = event.target;
+        if (target instanceof HTMLImageElement && target.hasAttribute('data-rbx-ic-img')) {
+          markItemCardFallback(target);
+        }
+      },
+      true,
+    );
+    document.addEventListener('astro:page-load', initItemCardFallbacks);
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initItemCardFallbacks, { once: true });
+    } else {
+      initItemCardFallbacks();
+    }
+  }
+</script>
+
+<style is:global>
   .rbx-ic {
     display: flex;
     flex-direction: column;
@@ -73,13 +248,31 @@ const showRobuxPrice = !isFree && typeof price === 'number' && price > 0;
     border: 1px solid var(--rbx-border);
     border-radius: var(--rbx-radius-md);
     background: var(--rbx-surface-raised);
+    color: var(--rbx-text-primary);
     text-decoration: none;
-    transition: transform 0.14s ease, box-shadow 0.14s ease;
+    transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
   }
 
   .rbx-ic:hover {
     transform: translateY(-2px);
     box-shadow: var(--rbx-shadow-sm);
+    border-color: var(--rbx-border-strong);
+  }
+
+  .rbx-ic:focus-visible {
+    outline: 2px solid var(--rbx-accent);
+    outline-offset: 2px;
+    border-color: var(--rbx-accent);
+    box-shadow: var(--rbx-shadow-sm);
+    transform: translateY(-1px);
+  }
+
+  .rbx-ic:active {
+    transform: translateY(0);
+  }
+
+  .rbx-ic--wearing {
+    border-color: rgba(51, 95, 255, 0.45);
   }
 
   .rbx-ic-thumb-wrap {
@@ -96,25 +289,87 @@ const showRobuxPrice = !isFree && typeof price === 'number' && price > 0;
     width: 100%;
     height: 100%;
     object-fit: cover;
+    display: block;
     transition: transform 0.18s ease;
   }
 
-  .rbx-ic:hover .rbx-ic-thumb {
+  .rbx-ic-thumb[hidden] {
+    display: none;
+  }
+
+  .rbx-ic:hover .rbx-ic-thumb,
+  .rbx-ic:focus-visible .rbx-ic-thumb {
     transform: scale(1.03);
+  }
+
+  .rbx-ic-thumb-fallback {
+    display: none;
+    position: absolute;
+    inset: 0;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(135deg, #f0f1f3 0%, #e1e3e6 100%);
+    color: var(--rbx-text-muted);
+    pointer-events: none;
+  }
+
+  .rbx-ic-thumb-fallback--t1 {
+    background: linear-gradient(135deg, #eef2ff 0%, #dfe7ff 100%);
+  }
+
+  .rbx-ic-thumb-fallback--t2 {
+    background: linear-gradient(135deg, #eafaf1 0%, #d4f3e2 100%);
+  }
+
+  .rbx-ic-thumb-fallback--t3 {
+    background: linear-gradient(135deg, #fff6e5 0%, #ffe9c2 100%);
+  }
+
+  .rbx-ic-fallback-monogram {
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    opacity: 0.72;
+  }
+
+  .rbx-ic-thumb-wrap.is-fallback .rbx-ic-thumb-fallback {
+    display: flex;
+  }
+
+  .rbx-ic-top-badges {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    right: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    pointer-events: none;
+  }
+
+  .rbx-ic-limited,
+  .rbx-ic-status,
+  .rbx-ic-tag-new {
+    padding: 2px 6px;
+    border-radius: 3px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    line-height: 1.25;
+    pointer-events: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .rbx-ic-limited {
     position: absolute;
     bottom: 6px;
     left: 6px;
-    padding: 2px 6px;
-    border-radius: 3px;
+    max-width: calc(100% - 12px);
     background: #02b757;
     color: #ffffff;
-    font-size: 10px;
-    font-weight: 800;
-    letter-spacing: 0.03em;
-    line-height: 1.2;
   }
 
   .rbx-ic-limited--u {
@@ -122,11 +377,43 @@ const showRobuxPrice = !isFree && typeof price === 'number' && price > 0;
     color: #191b1d;
   }
 
+  .rbx-ic-limited--custom {
+    background: rgba(25, 27, 29, 0.86);
+    color: #ffffff;
+  }
+
+  .rbx-ic-tag-new {
+    background: var(--rbx-accent);
+    color: #ffffff;
+    flex-shrink: 0;
+  }
+
+  .rbx-ic-status {
+    min-width: 0;
+    border-radius: 999px;
+    padding: 2px 7px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  }
+
+  .rbx-ic-status--owned {
+    background: #191b1d;
+    color: #ffffff;
+  }
+
+  .rbx-ic-status--wearing {
+    background: #02b757;
+    color: #ffffff;
+  }
+
   .rbx-ic-title {
     margin: 2px 0 0;
     font-size: 14px;
     font-weight: 700;
     line-height: 18px;
+    min-height: 36px;
     color: var(--rbx-text-primary);
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -135,12 +422,20 @@ const showRobuxPrice = !isFree && typeof price === 'number' && price > 0;
   }
 
   .rbx-ic-creator {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
     font-size: 12px;
     line-height: 16px;
     color: var(--rbx-text-muted);
-    white-space: nowrap;
+  }
+
+  .rbx-ic-creator-name {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .rbx-ic-price {
@@ -148,6 +443,28 @@ const showRobuxPrice = !isFree && typeof price === 'number' && price > 0;
     padding-top: 2px;
     font-size: 13px;
     font-weight: 700;
+    line-height: 18px;
+  }
+
+  .rbx-ic-price-row,
+  .rbx-ic-resale {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .rbx-ic-original {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--rbx-text-muted);
+    text-decoration: line-through;
+  }
+
+  .rbx-ic-from {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--rbx-text-muted);
   }
 
   .rbx-ic-robux {
@@ -157,6 +474,24 @@ const showRobuxPrice = !isFree && typeof price === 'number' && price > 0;
     color: var(--rbx-robux);
   }
 
+  .rbx-ic-tix {
+    color: #b46900;
+  }
+
+  .rbx-ic-tix-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    background: #f5b400;
+    color: #191b1d;
+    font-size: 10px;
+    font-weight: 800;
+    line-height: 1;
+  }
+
   .rbx-ic-free {
     color: var(--rbx-online);
   }
@@ -164,5 +499,93 @@ const showRobuxPrice = !isFree && typeof price === 'number' && price > 0;
   .rbx-ic-offsale {
     color: var(--rbx-text-muted);
     font-weight: 500;
+  }
+
+  :root[data-theme='dark'] .rbx-ic {
+    background: var(--rbx-surface-raised);
+    border-color: var(--rbx-border);
+    color: var(--rbx-text-primary);
+  }
+
+  :root[data-theme='dark'] .rbx-ic:hover {
+    border-color: var(--rbx-border-strong);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+  }
+
+  :root[data-theme='dark'] .rbx-ic:focus-visible {
+    outline-color: #6b8cff;
+    border-color: #6b8cff;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  }
+
+  :root[data-theme='dark'] .rbx-ic--wearing {
+    border-color: rgba(57, 197, 130, 0.65);
+  }
+
+  :root[data-theme='dark'] .rbx-ic-thumb-wrap {
+    background: #1d1f21;
+    border-color: var(--rbx-border);
+  }
+
+  :root[data-theme='dark'] .rbx-ic-thumb-fallback {
+    background: linear-gradient(135deg, #272930 0%, #393b3d 100%);
+    color: #bdbebe;
+  }
+
+  :root[data-theme='dark'] .rbx-ic-thumb-fallback--t1 {
+    background: linear-gradient(135deg, #252b3b 0%, #303a52 100%);
+  }
+
+  :root[data-theme='dark'] .rbx-ic-thumb-fallback--t2 {
+    background: linear-gradient(135deg, #1f3329 0%, #284536 100%);
+  }
+
+  :root[data-theme='dark'] .rbx-ic-thumb-fallback--t3 {
+    background: linear-gradient(135deg, #362e20 0%, #4a3d24 100%);
+  }
+
+  :root[data-theme='dark'] .rbx-ic-status--owned {
+    background: #4b4e52;
+    color: #f7f7f8;
+  }
+
+  :root[data-theme='dark'] .rbx-ic-status--wearing {
+    background: #02b757;
+    color: #ffffff;
+  }
+
+  :root[data-theme='dark'] .rbx-ic-limited--custom {
+    background: rgba(247, 247, 248, 0.9);
+    color: #191b1d;
+  }
+
+  :root[data-theme='dark'] .rbx-ic-robux {
+    color: #f7f7f8;
+  }
+
+  :root[data-theme='dark'] .rbx-ic-tix {
+    color: #ffd166;
+  }
+
+  :root[data-theme='dark'] .rbx-ic-free {
+    color: #39c582;
+  }
+
+  :root[data-theme='dark'] .rbx-ic-offsale {
+    color: #bdbebe;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-ic,
+    .rbx-ic-thumb {
+      transition: none;
+    }
+
+    .rbx-ic:hover,
+    .rbx-ic:focus-visible,
+    .rbx-ic:hover .rbx-ic-thumb,
+    .rbx-ic:focus-visible .rbx-ic-thumb {
+      transform: none;
+    }
   }
 </style>

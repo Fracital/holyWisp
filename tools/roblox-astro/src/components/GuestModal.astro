@@ -19,7 +19,7 @@ const girlAlt = getGuestAvatarAlt('girl');
   aria-labelledby="rbx-guest-picker-title"
   hidden
 >
-  <div class="rbx-modal rbx-guest-modal rbx-guest-modal--picker">
+  <div class="rbx-modal rbx-guest-modal rbx-guest-modal--picker" tabindex="-1">
     <div class="rbx-modal-header rbx-guest-header">
       <div>
         <div class="rbx-guest-kicker">Instant Play</div>
@@ -35,7 +35,16 @@ const girlAlt = getGuestAvatarAlt('girl');
         Pick a classic Guest avatar to jump straight into the experience.
       </p>
 
-      <div id="rbx-guest-picker-error" class="rbx-alert rbx-alert-error" hidden></div>
+      <div id="rbx-guest-picker-preview" class="rbx-guest-preview-bar" aria-live="polite">
+        <span class="rbx-guest-preview-dot" aria-hidden="true"></span>
+        <span class="rbx-guest-preview-text">
+          Previewing <strong id="rbx-guest-preview-name">Guest</strong>
+          <span class="rbx-guest-dot" aria-hidden="true">·</span>
+          <span id="rbx-guest-preview-gender">Classic (2011 Original)</span>
+        </span>
+      </div>
+
+      <div id="rbx-guest-picker-error" class="rbx-alert rbx-alert-error" role="alert" aria-live="polite" hidden></div>
 
       <div class="rbx-guest-grid" role="radiogroup" aria-label="Choose your Guest avatar">
         <button
@@ -97,6 +106,8 @@ const girlAlt = getGuestAvatarAlt('girl');
         <div class="rbx-guest-footer-links">
           <button type="button" class="rbx-guest-link-btn" data-guest-open-auth="signup">Sign Up</button>
           <span class="rbx-guest-dot" aria-hidden="true">·</span>
+          <a id="rbx-guest-picker-signup-link" href="/signup" class="rbx-guest-link-btn">Full Sign Up</a>
+          <span class="rbx-guest-dot" aria-hidden="true">·</span>
           <button type="button" class="rbx-guest-link-btn" data-guest-open-auth="signin">Log In</button>
         </div>
       </div>
@@ -113,7 +124,7 @@ const girlAlt = getGuestAvatarAlt('girl');
   aria-labelledby="rbx-guest-claim-title"
   hidden
 >
-  <div class="rbx-modal rbx-guest-modal">
+  <div class="rbx-modal rbx-guest-modal" tabindex="-1">
     <div class="rbx-modal-header rbx-guest-header">
       <div>
         <div class="rbx-guest-kicker">Upgrade Guest Account</div>
@@ -133,6 +144,7 @@ const girlAlt = getGuestAvatarAlt('girl');
           <div class="rbx-guest-identity-row">
             <strong id="rbx-guest-claim-name">Guest</strong>
             <span class="rbx-guest-pill">Unclaimed Guest</span>
+            <span id="rbx-guest-claim-gender-pill" class="rbx-guest-pill rbx-guest-pill--subtle">Classic</span>
           </div>
           <p id="rbx-guest-claim-reason" class="rbx-guest-claim-reason">
             Sign up now to claim your Guest account and unlock Marketplace purchases, Trading, Robux, and Creator uploads.
@@ -140,9 +152,20 @@ const girlAlt = getGuestAvatarAlt('girl');
         </div>
       </div>
 
-      <div id="rbx-guest-claim-error" class="rbx-alert rbx-alert-error" hidden></div>
+      <div id="rbx-guest-preserve-notice" class="rbx-guest-preserve-notice" role="note">
+        <div class="rbx-guest-preserve-title">Everything you earned stays with you</div>
+        <p class="rbx-guest-preserve-copy">
+          Claiming upgrades this exact Guest account ID. Your avatar, inventory, Robux, Tix, and game progress are preserved.
+        </p>
+        <div id="rbx-guest-preserve-balances" class="rbx-guest-preserve-balances" hidden>
+          <span class="rbx-guest-bal-chip" id="rbx-guest-preserve-robux" hidden></span>
+          <span class="rbx-guest-bal-chip rbx-guest-bal-chip--tix" id="rbx-guest-preserve-tix" hidden></span>
+        </div>
+      </div>
 
-      <form id="rbx-guest-claim-form">
+      <div id="rbx-guest-claim-error" class="rbx-alert rbx-alert-error" role="alert" aria-live="polite" hidden></div>
+
+      <form id="rbx-guest-claim-form" novalidate>
         <div class="rbx-field">
           <label class="rbx-label" for="rbx-claim-username">Username</label>
           <input
@@ -154,7 +177,11 @@ const girlAlt = getGuestAvatarAlt('girl');
             maxlength="20"
             required
             autocomplete="username"
+            aria-describedby="rbx-claim-username-hint"
           />
+          <p id="rbx-claim-username-hint" class="rbx-guest-hint">
+            3 to 20 characters. Letters, numbers, and at most one underscore (not at the start or end).
+          </p>
         </div>
 
         <div class="rbx-field">
@@ -164,28 +191,48 @@ const girlAlt = getGuestAvatarAlt('girl');
             name="displayName"
             class="rbx-input"
             placeholder="How other players see you"
-            maxlength="32"
+            maxlength="63"
             autocomplete="nickname"
           />
         </div>
 
         <div class="rbx-field">
           <label class="rbx-label" for="rbx-claim-password">Password</label>
-          <input
-            id="rbx-claim-password"
-            name="password"
-            type="password"
-            class="rbx-input"
-            placeholder="At least 8 characters"
-            minlength="8"
-            required
-            autocomplete="new-password"
-          />
+          <div class="rbx-guest-pw-wrap">
+            <input
+              id="rbx-claim-password"
+              name="password"
+              type="password"
+              class="rbx-input rbx-guest-pw-input"
+              placeholder="At least 8 characters"
+              minlength="8"
+              maxlength="255"
+              required
+              autocomplete="new-password"
+              aria-describedby="rbx-claim-password-hint"
+            />
+            <button
+              id="rbx-claim-pw-toggle"
+              type="button"
+              class="rbx-guest-pw-toggle"
+              aria-label="Show password"
+              aria-pressed="false"
+            >
+              Show
+            </button>
+          </div>
+          <p id="rbx-claim-password-hint" class="rbx-guest-hint">
+            At least 8 characters, not your username or a common password.
+          </p>
         </div>
 
         <button id="rbx-guest-claim-submit" type="submit" class="rbx-btn rbx-guest-play-cta">
           Claim Account &amp; Sign Up
         </button>
+
+        <a id="rbx-guest-claim-signup-link" href="/signup?claim=1" class="rbx-guest-signup-cta">
+          Claim on Full Sign Up Page
+        </a>
       </form>
 
       <div class="rbx-guest-footer">
@@ -196,11 +243,617 @@ const girlAlt = getGuestAvatarAlt('girl');
   </div>
 </div>
 
-<style>
+<script>
+  (() => {
+    const GENDER_META: Record<string, { label: string; desc: string }> = {
+      classic: { label: 'Classic', desc: 'Classic (2011 Original)' },
+      boy: { label: 'Boy Guest', desc: 'Boy Guest (Cap & Classic Tee)' },
+      girl: { label: 'Girl Guest', desc: 'Girl Guest (Pink Hair & Classic Tee)' },
+    };
+
+    const WEAK_PASSWORDS = new Set([
+      'password',
+      'password1',
+      '12345678',
+      '123456789',
+      '1234567890',
+      'qwertyui',
+      'roblox123',
+      'abcdefgh',
+    ]);
+
+    const AUTH_LOOP_PATHS = new Set(['/login', '/signup', '/logout']);
+
+    const pickerModal = document.getElementById('rbx-guest-picker-modal');
+    const claimModal = document.getElementById('rbx-guest-claim-modal');
+    if (!pickerModal && !claimModal) return;
+
+    const previewNameEl = document.getElementById('rbx-guest-preview-name');
+    const previewGenderEl = document.getElementById('rbx-guest-preview-gender');
+    const genderCards = Array.from(
+      pickerModal?.querySelectorAll<HTMLButtonElement>('[data-guest-gender]') ?? [],
+    );
+    const pickerSignupLink = document.getElementById(
+      'rbx-guest-picker-signup-link',
+    ) as HTMLAnchorElement | null;
+
+    const claimGenderPill = document.getElementById('rbx-guest-claim-gender-pill');
+    const claimNameEl = document.getElementById('rbx-guest-claim-name');
+    const previewBarEl = document.getElementById('rbx-guest-picker-preview');
+    const claimSignupLink = document.getElementById(
+      'rbx-guest-claim-signup-link',
+    ) as HTMLAnchorElement | null;
+    const preserveBalances = document.getElementById('rbx-guest-preserve-balances');
+    const preserveRobux = document.getElementById('rbx-guest-preserve-robux');
+    const preserveTix = document.getElementById('rbx-guest-preserve-tix');
+
+    const claimForm = document.getElementById('rbx-guest-claim-form') as HTMLFormElement | null;
+    const claimErrEl = document.getElementById('rbx-guest-claim-error');
+    const usernameInput = document.getElementById('rbx-claim-username') as HTMLInputElement | null;
+    const usernameHint = document.getElementById('rbx-claim-username-hint');
+    const passwordInput = document.getElementById('rbx-claim-password') as HTMLInputElement | null;
+    const passwordHint = document.getElementById('rbx-claim-password-hint');
+    const pwToggleBtn = document.getElementById('rbx-claim-pw-toggle') as HTMLButtonElement | null;
+
+    let lastOutsideFocus: HTMLElement | null = null;
+    let pickerOpener: HTMLElement | null = null;
+    let claimOpener: HTMLElement | null = null;
+    let pickerWasOpen = Boolean(pickerModal && !pickerModal.hidden);
+    let claimWasOpen = Boolean(claimModal && !claimModal.hidden);
+    let balanceFetchSeq = 0;
+
+    function normGender(raw: unknown): string {
+      if (raw === 1 || raw === '1') return 'boy';
+      if (raw === 2 || raw === '2') return 'girl';
+      if (typeof raw === 'string') {
+        const s = raw.trim().toLowerCase();
+        if (s === 'boy' || s === 'male') return 'boy';
+        if (s === 'girl' || s === 'female') return 'girl';
+      }
+      return 'classic';
+    }
+
+    function getActiveGuestState(): { id: number; isGuest: boolean; username: string; gender: string } {
+      const state = (window as unknown as {
+        __RBX_GUEST_STATE__?: {
+          isGuest?: boolean;
+          guest?: { id?: number; username?: string; gender?: unknown } | null;
+        };
+      }).__RBX_GUEST_STATE__;
+
+      let savedGender = 'classic';
+      try {
+        savedGender = normGender(localStorage.getItem('rbx-guest-gender'));
+      } catch {
+        // ignore storage errors
+      }
+
+      if (state?.isGuest && state.guest) {
+        return {
+          id: Number(state.guest.id ?? 0) || 0,
+          isGuest: true,
+          username: state.guest.username?.trim() || 'Guest',
+          gender: normGender(state.guest.gender ?? savedGender),
+        };
+      }
+      return {
+        id: 0,
+        isGuest: false,
+        username: 'Guest',
+        gender: savedGender,
+      };
+    }
+
+    function getSelectedPickerGender(): string {
+      const selected = genderCards.find((c) => c.dataset.selected === 'true');
+      return normGender(selected?.dataset.guestGender ?? getActiveGuestState().gender);
+    }
+
+    function syncSignupLinks(): void {
+      const path = window.location.pathname || '/';
+      const safePath = AUTH_LOOP_PATHS.has(path) ? '' : `${path}${window.location.search || ''}`;
+      if (pickerSignupLink) {
+        pickerSignupLink.href = safePath
+          ? `/signup?next=${encodeURIComponent(safePath)}`
+          : '/signup';
+      }
+      if (claimSignupLink) {
+        claimSignupLink.href = safePath
+          ? `/signup?claim=1&next=${encodeURIComponent(safePath)}`
+          : '/signup?claim=1';
+      }
+    }
+
+    function syncPreview(): void {
+      const st = getActiveGuestState();
+      const pickerGender = getSelectedPickerGender();
+      const pickerMeta = GENDER_META[pickerGender] || GENDER_META.classic;
+      if (previewNameEl) {
+        previewNameEl.textContent = st.isGuest ? st.username : 'Guest';
+      }
+      if (previewBarEl) {
+        if (st.isGuest && st.id > 0) {
+          previewBarEl.title = `Guest Account ID #${st.id}`;
+        } else {
+          previewBarEl.removeAttribute('title');
+        }
+      }
+      if (claimNameEl) {
+        if (st.isGuest && st.id > 0) {
+          claimNameEl.title = `Guest Account ID #${st.id}`;
+        } else {
+          claimNameEl.removeAttribute('title');
+        }
+      }
+      if (previewGenderEl) {
+        previewGenderEl.textContent = pickerMeta.desc;
+      }
+      if (claimGenderPill) {
+        const claimMeta = GENDER_META[st.gender] || GENDER_META.classic;
+        claimGenderPill.textContent = claimMeta.label;
+      }
+    }
+
+    function validateUsername(raw: string): string | null {
+      const s = raw.trim();
+      if (s.length < 3 || s.length > 20) {
+        return 'Must be 3 to 20 characters long.';
+      }
+      if (s.startsWith('_') || s.endsWith('_')) {
+        return 'Cannot start or end with _';
+      }
+      let underscores = 0;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (ch === '_') {
+          underscores += 1;
+          if (underscores > 1) return 'Can have at most one _';
+        } else if (!/[A-Za-z0-9]/.test(ch)) {
+          return 'Only contains letters, numbers, and _';
+        }
+      }
+      return null;
+    }
+
+    function validatePassword(username: string, pw: string): string | null {
+      if (pw.length < 8) return 'Must be at least 8 characters.';
+      if (pw.length > 255) return 'Must be 255 characters or fewer.';
+      const u = username.trim();
+      if (u && u.toLowerCase() === pw.toLowerCase()) {
+        return 'Password cannot be the same as your username.';
+      }
+      let allSame = true;
+      for (let i = 1; i < pw.length; i++) {
+        if (pw[i] !== pw[0]) {
+          allSame = false;
+          break;
+        }
+      }
+      if (allSame || WEAK_PASSWORDS.has(pw.toLowerCase())) {
+        return 'Please create a more complex password.';
+      }
+      return null;
+    }
+
+    function updateUsernameFeedback(showEmpty = false): string | null {
+      if (!usernameInput || !usernameHint) return null;
+      const val = usernameInput.value;
+      if (!val.trim() && !showEmpty) {
+        usernameInput.removeAttribute('aria-invalid');
+        usernameHint.textContent =
+          '3 to 20 characters. Letters, numbers, and at most one underscore (not at the start or end).';
+        usernameHint.className = 'rbx-guest-hint';
+        return null;
+      }
+      const err = validateUsername(val);
+      if (err) {
+        usernameInput.setAttribute('aria-invalid', 'true');
+        usernameHint.textContent = err;
+        usernameHint.className = 'rbx-guest-hint is-invalid';
+        return err;
+      }
+      usernameInput.setAttribute('aria-invalid', 'false');
+      usernameHint.textContent = 'Valid username format.';
+      usernameHint.className = 'rbx-guest-hint is-valid';
+      return null;
+    }
+
+    function updatePasswordFeedback(showEmpty = false): string | null {
+      if (!passwordInput || !passwordHint) return null;
+      const val = passwordInput.value;
+      if (!val && !showEmpty) {
+        passwordInput.removeAttribute('aria-invalid');
+        passwordHint.textContent = 'At least 8 characters, not your username or a common password.';
+        passwordHint.className = 'rbx-guest-hint';
+        return null;
+      }
+      const err = validatePassword(usernameInput?.value || '', val);
+      if (err) {
+        passwordInput.setAttribute('aria-invalid', 'true');
+        passwordHint.textContent = err;
+        passwordHint.className = 'rbx-guest-hint is-invalid';
+        return err;
+      }
+      passwordInput.setAttribute('aria-invalid', 'false');
+      passwordHint.textContent = 'Password meets requirements.';
+      passwordHint.className = 'rbx-guest-hint is-valid';
+      return null;
+    }
+
+    function resetPasswordVisibility(): void {
+      if (!passwordInput || !pwToggleBtn) return;
+      passwordInput.type = 'password';
+      pwToggleBtn.setAttribute('aria-pressed', 'false');
+      pwToggleBtn.setAttribute('aria-label', 'Show password');
+      pwToggleBtn.textContent = 'Show';
+    }
+
+    function resetClaimValidationUi(): void {
+      usernameInput?.removeAttribute('aria-invalid');
+      passwordInput?.removeAttribute('aria-invalid');
+      if (usernameHint) {
+        usernameHint.textContent =
+          '3 to 20 characters. Letters, numbers, and at most one underscore (not at the start or end).';
+        usernameHint.className = 'rbx-guest-hint';
+      }
+      if (passwordHint) {
+        passwordHint.textContent = 'At least 8 characters, not your username or a common password.';
+        passwordHint.className = 'rbx-guest-hint';
+      }
+      resetPasswordVisibility();
+    }
+
+    async function hydrateGuestBalances(): Promise<void> {
+      if (!preserveBalances || !preserveRobux || !preserveTix) return;
+      const seq = ++balanceFetchSeq;
+      preserveBalances.hidden = true;
+      preserveRobux.hidden = true;
+      preserveTix.hidden = true;
+
+      if (!getActiveGuestState().isGuest) return;
+
+      const [robuxRes, tixRes] = await Promise.allSettled([
+        fetch('/roblox/market/balances/me', {
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        }),
+        fetch('/roblox/tix/balance', {
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        }),
+      ]);
+
+      if (seq !== balanceFetchSeq) return;
+
+      let shown = false;
+      if (robuxRes.status === 'fulfilled' && robuxRes.value.ok) {
+        try {
+          const data = (await robuxRes.value.json()) as {
+            robux?: number;
+            balance?: number;
+          };
+          const amount = Number(data.robux ?? data.balance);
+          if (Number.isFinite(amount)) {
+            preserveRobux.textContent = `${amount.toLocaleString()} Robux preserved`;
+            preserveRobux.hidden = false;
+            shown = true;
+          }
+        } catch {
+          // ignore malformed JSON
+        }
+      }
+      if (tixRes.status === 'fulfilled' && tixRes.value.ok) {
+        try {
+          const data = (await tixRes.value.json()) as {
+            tix?: number;
+            balance?: number;
+          };
+          const amount = Number(data.tix ?? data.balance);
+          if (Number.isFinite(amount)) {
+            preserveTix.textContent = `${amount.toLocaleString()} Tix preserved`;
+            preserveTix.hidden = false;
+            shown = true;
+          }
+        } catch {
+          // ignore malformed JSON
+        }
+      }
+      preserveBalances.hidden = !shown;
+    }
+
+    function isInsideModals(node: EventTarget | null): boolean {
+      if (!(node instanceof Node)) return false;
+      return Boolean(pickerModal?.contains(node) || claimModal?.contains(node));
+    }
+
+    function captureOutsideFocus(): void {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body && !isInsideModals(active)) {
+        lastOutsideFocus = active;
+      }
+    }
+
+    function restoreFocus(el: HTMLElement | null): void {
+      if (!el || !el.isConnected) return;
+      requestAnimationFrame(() => {
+        try {
+          if (
+            el.isConnected &&
+            (!pickerModal || pickerModal.hidden) &&
+            (!claimModal || claimModal.hidden)
+          ) {
+            el.focus({ preventScroll: true });
+          }
+        } catch {
+          // ignore non-focusable element errors
+        }
+      });
+    }
+
+    function getFocusable(root: HTMLElement): HTMLElement[] {
+      const sel = [
+        'a[href]',
+        'button:not([disabled])',
+        'input:not([disabled]):not([type="hidden"])',
+        'select:not([disabled])',
+        'textarea:not([disabled])',
+        '[tabindex]:not([tabindex="-1"])',
+      ].join(',');
+      return Array.from(root.querySelectorAll<HTMLElement>(sel)).filter(
+        (el) => !el.hidden && el.offsetParent !== null,
+      );
+    }
+
+    function onVisibilityChange(): void {
+      const pickerOpen = Boolean(pickerModal && !pickerModal.hidden);
+      const claimOpen = Boolean(claimModal && !claimModal.hidden);
+
+      if (pickerOpen && !pickerWasOpen) {
+        pickerOpener = lastOutsideFocus;
+        syncSignupLinks();
+        syncPreview();
+      } else if (!pickerOpen && pickerWasOpen) {
+        const toRestore = pickerOpener;
+        pickerOpener = null;
+        if (!claimOpen) restoreFocus(toRestore);
+      }
+
+      if (claimOpen && !claimWasOpen) {
+        claimOpener = lastOutsideFocus;
+        syncSignupLinks();
+        syncPreview();
+        void hydrateGuestBalances();
+      } else if (!claimOpen && claimWasOpen) {
+        const toRestore = claimOpener;
+        claimOpener = null;
+        balanceFetchSeq += 1;
+        resetClaimValidationUi();
+        if (!pickerOpen) restoreFocus(toRestore);
+      }
+
+      pickerWasOpen = pickerOpen;
+      claimWasOpen = claimOpen;
+    }
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (!isInsideModals(e.target)) {
+        const target = e.target instanceof HTMLElement ? e.target.closest<HTMLElement>('a,button,[tabindex]') : null;
+        if (target && !isInsideModals(target)) {
+          lastOutsideFocus = target;
+        } else {
+          captureOutsideFocus();
+        }
+      }
+    };
+
+    const onFocusIn = (e: FocusEvent) => {
+      if (e.target instanceof HTMLElement && e.target !== document.body && !isInsideModals(e.target)) {
+        lastOutsideFocus = e.target;
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Tab') {
+        const activeModal = claimModal && !claimModal.hidden
+          ? claimModal
+          : pickerModal && !pickerModal.hidden
+            ? pickerModal
+            : null;
+        if (activeModal) {
+          const items = getFocusable(activeModal);
+          if (items.length > 0) {
+            const first = items[0];
+            const last = items[items.length - 1];
+            const cur = document.activeElement;
+            if (e.shiftKey) {
+              if (cur === first || !activeModal.contains(cur)) {
+                e.preventDefault();
+                last.focus();
+              }
+            } else if (cur === last || !activeModal.contains(cur)) {
+              e.preventDefault();
+              first.focus();
+            }
+          }
+        }
+        return;
+      }
+
+      if (pickerModal && !pickerModal.hidden && genderCards.length > 0) {
+        const idx = genderCards.findIndex((c) => c === document.activeElement);
+        if (idx >= 0) {
+          let nextIdx = -1;
+          if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+            nextIdx = (idx + 1) % genderCards.length;
+          } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+            nextIdx = (idx - 1 + genderCards.length) % genderCards.length;
+          } else if (e.key === 'Home') {
+            nextIdx = 0;
+          } else if (e.key === 'End') {
+            nextIdx = genderCards.length - 1;
+          }
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            genderCards[nextIdx].click();
+            genderCards[nextIdx].focus();
+            syncPreview();
+          }
+        }
+      }
+    };
+
+    const onCardClick = () => {
+      queueMicrotask(syncPreview);
+    };
+
+    const onGuestChanged = () => {
+      syncPreview();
+    };
+
+    const onUsernameInput = () => {
+      updateUsernameFeedback(false);
+      if (passwordInput?.value) {
+        updatePasswordFeedback(false);
+      }
+    };
+
+    const onPasswordInput = () => {
+      updatePasswordFeedback(false);
+    };
+
+    const onPwToggleClick = () => {
+      if (!passwordInput || !pwToggleBtn) return;
+      const show = passwordInput.type === 'password';
+      passwordInput.type = show ? 'text' : 'password';
+      pwToggleBtn.setAttribute('aria-pressed', show ? 'true' : 'false');
+      pwToggleBtn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      pwToggleBtn.textContent = show ? 'Hide' : 'Show';
+      passwordInput.focus();
+    };
+
+    const onClaimSubmitCapture = (e: Event) => {
+      const uErr = updateUsernameFeedback(true);
+      if (uErr) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (claimErrEl) {
+          claimErrEl.textContent = uErr;
+          claimErrEl.hidden = false;
+        }
+        usernameInput?.focus();
+        return;
+      }
+      const pErr = updatePasswordFeedback(true);
+      if (pErr) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (claimErrEl) {
+          claimErrEl.textContent = pErr;
+          claimErrEl.hidden = false;
+        }
+        passwordInput?.focus();
+        return;
+      }
+      resetPasswordVisibility();
+    };
+
+    const onBalanceUpdated = () => {
+      if (claimModal && !claimModal.hidden && getActiveGuestState().isGuest) {
+        void hydrateGuestBalances();
+      }
+    };
+
+    const onAccountClaimed = () => {
+      balanceFetchSeq += 1;
+      if (preserveBalances) preserveBalances.hidden = true;
+      if (preserveRobux) preserveRobux.hidden = true;
+      if (preserveTix) preserveTix.hidden = true;
+      syncPreview();
+    };
+
+    const syncClaimServerError = () => {
+      if (!claimErrEl || claimErrEl.hidden) return;
+      const msg = (claimErrEl.textContent || '').trim().toLowerCase();
+      if (!msg) return;
+      if (msg.includes('username') || msg.includes('already in use')) {
+        usernameInput?.setAttribute('aria-invalid', 'true');
+        if (usernameHint) {
+          usernameHint.textContent = claimErrEl.textContent?.trim() || 'Username error.';
+          usernameHint.className = 'rbx-guest-hint is-invalid';
+        }
+        usernameInput?.focus();
+      } else if (msg.includes('password')) {
+        passwordInput?.setAttribute('aria-invalid', 'true');
+        if (passwordHint) {
+          passwordHint.textContent = claimErrEl.textContent?.trim() || 'Password error.';
+          passwordHint.className = 'rbx-guest-hint is-invalid';
+        }
+        passwordInput?.focus();
+      }
+    };
+
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('rbx:guest-changed', onGuestChanged);
+    window.addEventListener('rbx:account-claimed', onAccountClaimed);
+    window.addEventListener('rbx:robux-updated', onBalanceUpdated);
+    window.addEventListener('rbx:tix-updated', onBalanceUpdated);
+    window.addEventListener('rbx:balances-updated', onBalanceUpdated);
+    genderCards.forEach((card) => card.addEventListener('click', onCardClick));
+    usernameInput?.addEventListener('input', onUsernameInput);
+    passwordInput?.addEventListener('input', onPasswordInput);
+    pwToggleBtn?.addEventListener('click', onPwToggleClick);
+    claimForm?.addEventListener('submit', onClaimSubmitCapture, true);
+
+    const observer = new MutationObserver(onVisibilityChange);
+    if (pickerModal) observer.observe(pickerModal, { attributes: true, attributeFilter: ['hidden'] });
+    if (claimModal) observer.observe(claimModal, { attributes: true, attributeFilter: ['hidden'] });
+
+    const errObserver = new MutationObserver(syncClaimServerError);
+    if (claimErrEl) {
+      errObserver.observe(claimErrEl, {
+        attributes: true,
+        attributeFilter: ['hidden'],
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+    }
+
+    syncSignupLinks();
+    syncPreview();
+
+    window.addEventListener(
+      'pagehide',
+      () => {
+        observer.disconnect();
+        errObserver.disconnect();
+        document.removeEventListener('pointerdown', onPointerDown, true);
+        document.removeEventListener('focusin', onFocusIn, true);
+        document.removeEventListener('keydown', onKeyDown, true);
+        window.removeEventListener('rbx:guest-changed', onGuestChanged);
+        window.removeEventListener('rbx:account-claimed', onAccountClaimed);
+        window.removeEventListener('rbx:robux-updated', onBalanceUpdated);
+        window.removeEventListener('rbx:tix-updated', onBalanceUpdated);
+        window.removeEventListener('rbx:balances-updated', onBalanceUpdated);
+        genderCards.forEach((card) => card.removeEventListener('click', onCardClick));
+        usernameInput?.removeEventListener('input', onUsernameInput);
+        passwordInput?.removeEventListener('input', onPasswordInput);
+        pwToggleBtn?.removeEventListener('click', onPwToggleClick);
+        claimForm?.removeEventListener('submit', onClaimSubmitCapture, true);
+      },
+      { once: true },
+    );
+  })();
+</script>
+
+<style is:global>
   .rbx-guest-backdrop {
     z-index: calc(var(--rbx-z-modal, 1080) + 25);
     backdrop-filter: blur(4px);
     -webkit-backdrop-filter: blur(4px);
+    overscroll-behavior: contain;
   }
 
   .rbx-guest-backdrop--claim {
@@ -208,11 +861,13 @@ const girlAlt = getGuestAvatarAlt('girl');
   }
 
   .rbx-guest-modal {
-    max-width: 460px;
+    max-width: 472px;
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
   }
 
   .rbx-guest-modal--picker {
-    max-width: 560px;
+    max-width: 568px;
   }
 
   .rbx-guest-header {
@@ -233,10 +888,35 @@ const girlAlt = getGuestAvatarAlt('girl');
   }
 
   .rbx-guest-subtitle {
-    margin: 0 0 16px;
+    margin: 0 0 12px;
     font-size: 14px;
     color: var(--rbx-text-secondary);
     line-height: 1.45;
+  }
+
+  .rbx-guest-preview-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    margin-bottom: 14px;
+    border-radius: 10px;
+    border: 1px solid var(--rbx-border);
+    background: var(--rbx-surface);
+    font-size: 13px;
+    color: var(--rbx-text-secondary);
+  }
+
+  .rbx-guest-preview-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: #00b06f;
+    flex: 0 0 8px;
+  }
+
+  .rbx-guest-preview-text strong {
+    color: var(--rbx-text-primary);
   }
 
   .rbx-guest-grid {
@@ -270,6 +950,15 @@ const girlAlt = getGuestAvatarAlt('girl');
     border-color: var(--rbx-border-strong);
     transform: translateY(-2px);
     box-shadow: var(--rbx-shadow-sm);
+  }
+
+  .rbx-guest-card:focus-visible,
+  .rbx-guest-play-cta:focus-visible,
+  .rbx-guest-signup-cta:focus-visible,
+  .rbx-guest-link-btn:focus-visible,
+  .rbx-guest-pw-toggle:focus-visible {
+    outline: 2px solid #00b06f;
+    outline-offset: 2px;
   }
 
   .rbx-guest-card[data-selected='true'] {
@@ -314,7 +1003,8 @@ const girlAlt = getGuestAvatarAlt('girl');
     overflow: hidden;
   }
 
-  .rbx-guest-avatar-wrap :global(img) {
+  .rbx-guest-avatar-wrap img,
+  .rbx-guest-claim-avatar img {
     width: 100%;
     height: 100%;
     object-fit: contain;
@@ -364,6 +1054,29 @@ const girlAlt = getGuestAvatarAlt('girl');
     cursor: wait;
   }
 
+  .rbx-guest-signup-cta {
+    margin-top: 8px;
+    width: 100%;
+    height: 38px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--rbx-radius-md, 8px);
+    border: 1px solid var(--rbx-border-strong, var(--rbx-border));
+    background: transparent;
+    color: var(--rbx-text-primary);
+    font-size: 13px;
+    font-weight: 700;
+    text-decoration: none;
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+
+  .rbx-guest-signup-cta:hover {
+    background: var(--rbx-surface);
+    border-color: #00b06f;
+    text-decoration: none;
+  }
+
   .rbx-guest-footer {
     margin-top: 16px;
     padding-top: 14px;
@@ -380,6 +1093,8 @@ const girlAlt = getGuestAvatarAlt('girl');
   .rbx-guest-footer-links {
     display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
+    justify-content: center;
     gap: 8px;
   }
 
@@ -391,6 +1106,7 @@ const girlAlt = getGuestAvatarAlt('girl');
     font-size: 13px;
     font-weight: 700;
     cursor: pointer;
+    text-decoration: none;
   }
 
   .rbx-guest-link-btn:hover {
@@ -409,7 +1125,7 @@ const girlAlt = getGuestAvatarAlt('girl');
     border-radius: 12px;
     background: var(--rbx-surface);
     border: 1px solid var(--rbx-border);
-    margin-bottom: 16px;
+    margin-bottom: 12px;
   }
 
   .rbx-guest-claim-avatar {
@@ -422,13 +1138,6 @@ const girlAlt = getGuestAvatarAlt('girl');
     overflow: hidden;
   }
 
-  .rbx-guest-claim-avatar :global(img) {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    display: block;
-  }
-
   .rbx-guest-identity-copy {
     min-width: 0;
     flex: 1 1 auto;
@@ -437,7 +1146,7 @@ const girlAlt = getGuestAvatarAlt('girl');
   .rbx-guest-identity-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     flex-wrap: wrap;
     margin-bottom: 4px;
   }
@@ -448,9 +1157,14 @@ const girlAlt = getGuestAvatarAlt('girl');
     padding: 2px 8px;
     border-radius: 999px;
     background: rgba(0, 176, 111, 0.14);
-    color: #00b06f;
+    color: #008a57;
     font-size: 11px;
     font-weight: 700;
+  }
+
+  .rbx-guest-pill--subtle {
+    background: rgba(100, 116, 139, 0.14);
+    color: var(--rbx-text-secondary);
   }
 
   .rbx-guest-claim-reason {
@@ -458,6 +1172,236 @@ const girlAlt = getGuestAvatarAlt('girl');
     font-size: 12px;
     color: var(--rbx-text-secondary);
     line-height: 1.4;
+  }
+
+  .rbx-guest-preserve-notice {
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(0, 176, 111, 0.35);
+    background: rgba(0, 176, 111, 0.08);
+    margin-bottom: 14px;
+  }
+
+  .rbx-guest-preserve-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #007a4d;
+    margin-bottom: 2px;
+  }
+
+  .rbx-guest-preserve-copy {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--rbx-text-secondary);
+  }
+
+  .rbx-guest-preserve-balances {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+  }
+
+  .rbx-guest-bal-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: rgba(0, 176, 111, 0.16);
+    color: #007a4d;
+  }
+
+  .rbx-guest-bal-chip--tix {
+    background: rgba(217, 119, 6, 0.14);
+    color: #b45309;
+  }
+
+  .rbx-guest-hint {
+    margin: 4px 0 0;
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--rbx-text-muted);
+  }
+
+  .rbx-guest-hint.is-valid {
+    color: #008a57;
+  }
+
+  .rbx-guest-hint.is-invalid {
+    color: #d92d20;
+  }
+
+  .rbx-guest-pw-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .rbx-guest-pw-input {
+    padding-right: 60px;
+  }
+
+  .rbx-guest-pw-toggle {
+    position: absolute;
+    right: 8px;
+    border: 0;
+    background: transparent;
+    color: var(--rbx-text-secondary);
+    font-size: 12px;
+    font-weight: 700;
+    padding: 4px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .rbx-guest-pw-toggle:hover {
+    background: var(--rbx-surface);
+    color: var(--rbx-text-primary);
+  }
+
+  #rbx-guest-claim-form .rbx-input[aria-invalid='true'] {
+    border-color: #d92d20;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-modal,
+  html[data-theme='dark'] .rbx-guest-modal {
+    background: #1b1d22;
+    border-color: #2f333c;
+    color: #f2f4f7;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-header,
+  html[data-theme='dark'] .rbx-guest-header {
+    border-bottom-color: #2f333c;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-kicker,
+  html[data-theme='dark'] .rbx-guest-kicker {
+    color: #34d399;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-preview-bar,
+  html[data-theme='dark'] .rbx-guest-preview-bar,
+  :root[data-theme='dark'] .rbx-guest-identity-banner,
+  html[data-theme='dark'] .rbx-guest-identity-banner {
+    background: #23262d;
+    border-color: #323640;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-card,
+  html[data-theme='dark'] .rbx-guest-card {
+    background: #23262d;
+    border-color: #353944;
+    color: #f2f4f7;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-card:hover,
+  html[data-theme='dark'] .rbx-guest-card:hover {
+    border-color: #4b5263;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-card[data-selected='true'],
+  html[data-theme='dark'] .rbx-guest-card[data-selected='true'] {
+    background: #262e31;
+    border-color: #00b06f;
+    box-shadow: 0 0 0 3px rgba(0, 176, 111, 0.28);
+  }
+
+  :root[data-theme='dark'] .rbx-guest-avatar-wrap,
+  html[data-theme='dark'] .rbx-guest-avatar-wrap,
+  :root[data-theme='dark'] .rbx-guest-claim-avatar,
+  html[data-theme='dark'] .rbx-guest-claim-avatar {
+    background: radial-gradient(circle at 50% 42%, rgba(71, 85, 105, 0.9), rgba(30, 41, 59, 0.95));
+  }
+
+  :root[data-theme='dark'] .rbx-guest-pill,
+  html[data-theme='dark'] .rbx-guest-pill {
+    background: rgba(16, 185, 129, 0.2);
+    color: #6ee7b7;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-pill--subtle,
+  html[data-theme='dark'] .rbx-guest-pill--subtle {
+    background: rgba(148, 163, 184, 0.18);
+    color: #cbd5e1;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-preserve-notice,
+  html[data-theme='dark'] .rbx-guest-preserve-notice {
+    background: rgba(16, 185, 129, 0.11);
+    border-color: rgba(52, 211, 153, 0.35);
+  }
+
+  :root[data-theme='dark'] .rbx-guest-preserve-title,
+  html[data-theme='dark'] .rbx-guest-preserve-title {
+    color: #6ee7b7;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-bal-chip,
+  html[data-theme='dark'] .rbx-guest-bal-chip {
+    background: rgba(16, 185, 129, 0.22);
+    color: #6ee7b7;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-bal-chip--tix,
+  html[data-theme='dark'] .rbx-guest-bal-chip--tix {
+    background: rgba(245, 158, 11, 0.2);
+    color: #fcd34d;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-hint.is-valid,
+  html[data-theme='dark'] .rbx-guest-hint.is-valid {
+    color: #6ee7b7;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-hint.is-invalid,
+  html[data-theme='dark'] .rbx-guest-hint.is-invalid {
+    color: #fca5a5;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-signup-cta,
+  html[data-theme='dark'] .rbx-guest-signup-cta {
+    border-color: #3d424e;
+    color: #f2f4f7;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-signup-cta:hover,
+  html[data-theme='dark'] .rbx-guest-signup-cta:hover {
+    background: #282c34;
+    border-color: #34d399;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-pw-toggle:hover,
+  html[data-theme='dark'] .rbx-guest-pw-toggle:hover {
+    background: #2f333c;
+    color: #f2f4f7;
+  }
+
+  :root[data-theme='dark'] #rbx-guest-claim-form .rbx-input[aria-invalid='true'],
+  html[data-theme='dark'] #rbx-guest-claim-form .rbx-input[aria-invalid='true'] {
+    border-color: #f87171;
+  }
+
+  :root[data-theme='dark'] .rbx-guest-footer,
+  html[data-theme='dark'] .rbx-guest-footer {
+    border-top-color: #2f333c;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-guest-card,
+    .rbx-guest-check,
+    .rbx-guest-play-cta,
+    .rbx-guest-signup-cta {
+      transition: none;
+    }
+
+    .rbx-guest-card:hover,
+    .rbx-guest-play-cta:active {
+      transform: none;
+    }
   }
 
   @media (max-width: 520px) {
@@ -476,11 +1420,6 @@ const girlAlt = getGuestAvatarAlt('girl');
       width: 60px;
       height: 60px;
       flex: 0 0 60px;
-    }
-
-    .rbx-guest-avatar-wrap :global(img) {
-      width: 100%;
-      height: 100%;
     }
   }
 </style>
