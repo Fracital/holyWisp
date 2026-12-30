@@ -55,7 +55,7 @@
 #define RA_LOCKOUT_MAX_SEC       3600
 #define RA_MAX_COOKIE_BYTES      4096
 #define RA_MAX_CURL_RESP         (256u * 1024u)
-#define RA_SCHEMA_VERSION        7
+#define RA_SCHEMA_VERSION        8
 #define RA_TOKEN_BYTES           32
 #define RA_SESSION_ID_BYTES      16
 #define RA_SALT_BYTES            16
@@ -254,6 +254,17 @@ static int ci_contains_mem(const char *hay, size_t hay_len, const char *needle) 
 	return 0;
 }
 
+static int parse_positive_i64(const char *s, int64_t *out) {
+	if (!s || !s[0] || !out) return 0;
+	if (!isdigit((unsigned char)s[0])) return 0;
+	errno = 0;
+	char *eptr = NULL;
+	long long v = strtoll(s, &eptr, 10);
+	if (eptr == s || *eptr != '\0' || errno == ERANGE || v <= 0) return 0;
+	*out = (int64_t)v;
+	return 1;
+}
+
 static int valid_account_name(const char *s) {
 	if (!s || !s[0]) return 0;
 	size_t len = strlen(s);
@@ -261,6 +272,40 @@ static int valid_account_name(const char *s) {
 	for (size_t i = 0; i < len; i++) {
 		unsigned char c = (unsigned char)s[i];
 		if (!isalnum(c) && c != '_' && c != '-' && c != '.') return 0;
+	}
+	return 1;
+}
+
+static int ra_valid_email(const char *s) {
+	if (!s || !s[0]) return 0;
+	size_t len = strlen(s);
+	if (len < 6 || len > 254) return 0;
+	const char *at = strchr(s, '@');
+	if (!at || at == s || strchr(at + 1, '@') != NULL) return 0;
+	size_t local_len = (size_t)(at - s);
+	if (local_len == 0 || local_len > 64) return 0;
+	for (size_t i = 0; i < local_len; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (!isalnum(c) && c != '.' && c != '_' && c != '%' && c != '+' && c != '-') return 0;
+	}
+	const char *dom = at + 1;
+	size_t dom_len = strlen(dom);
+	if (dom_len < 4 || dom[0] == '.' || dom[dom_len - 1] == '.') return 0;
+	const char *last_dot = NULL;
+	for (size_t i = 0; i < dom_len; i++) {
+		unsigned char c = (unsigned char)dom[i];
+		if (c == '.') {
+			if (i > 0 && dom[i - 1] == '.') return 0;
+			last_dot = dom + i;
+		} else if (!isalnum(c) && c != '-') {
+			return 0;
+		}
+	}
+	if (!last_dot) return 0;
+	size_t tld_len = strlen(last_dot + 1);
+	if (tld_len < 2) return 0;
+	for (size_t i = 0; i < tld_len; i++) {
+		if (!isalpha((unsigned char)last_dot[1 + i])) return 0;
 	}
 	return 1;
 }
@@ -378,12 +423,17 @@ static int extract_cookie(const hw_app_http_req *req, const char *name, char *ou
 	size_t nlen = strlen(name);
 	const char *p = cookie;
 	while (*p) {
-		while (*p == ' ' || *p == ';') p++;
+		while (*p == ' ' || *p == '\t' || *p == ';') p++;
 		if (strncmp(p, name, nlen) == 0 && p[nlen] == '=') {
 			p += nlen + 1;
+			while (*p == ' ' || *p == '\t') p++;
 			const char *end = strchr(p, ';');
 			size_t len = end ? (size_t)(end - p) : strlen(p);
 			while (len > 0 && (p[len - 1] == ' ' || p[len - 1] == '\t')) len--;
+			if (len >= 2 && p[0] == '"' && p[len - 1] == '"') {
+				p++;
+				len -= 2;
+			}
 			if (len > 0 && len < out_cap) {
 				memcpy(out, p, len);
 				out[len] = '\0';
@@ -449,24 +499,112 @@ static int json_append_str(hw_buf *b, const char *s) {
 	return hw_buf_append(b, "\"", 1);
 }
 
+// Scan JSON text for object key `"key":`, skipping string values so keys inside string payloads cannot spoof fields.
+static const char *json_find_value(const char *body, const char *key) {
+	if (!body || !key || !key[0]) return NULL;
+	size_t klen = strlen(key);
+	const char *p = body;
+	while (*p) {
+		if (*p != '"') {
+			p++;
+			continue;
+		}
+		p++; // opening quote
+		const char *sstart = p;
+		int has_esc = 0;
+		while (*p && *p != '"') {
+			if (*p == '\\' && p[1]) {
+				has_esc = 1;
+				p += 2;
+				continue;
+			}
+			p++;
+		}
+		if (*p != '"') return NULL;
+		size_t slen = (size_t)(p - sstart);
+		p++; // closing quote
+		const char *q = p;
+		while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+		if (*q == ':' && !has_esc && slen == klen && memcmp(sstart, key, klen) == 0) {
+			q++;
+			while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+			return q;
+		}
+	}
+	return NULL;
+}
+
 static int json_get_str(const char *body, const char *key, char *out, size_t cap) {
 	if (!body || !key || !out || cap == 0) return -1;
-	char pat[64];
-	int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
-	if (pn <= 0 || (size_t)pn >= sizeof(pat)) return -1;
-	const char *p = strstr(body, pat);
-	if (!p) return -1;
-	p += pn;
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-	if (*p != ':') return -1;
-	p++;
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-	if (*p != '"') return -1;
+	const char *p = json_find_value(body, key);
+	if (!p || *p != '"') return -1;
 	p++;
 	size_t n = 0;
-	while (*p && *p != '"' && n + 1 < cap) {
-		if (*p == '\\' && p[1]) p++;
-		out[n++] = *p++;
+	while (*p && *p != '"') {
+		if (*p == '\\') {
+			p++;
+			if (!*p) return -1;
+			char c = *p++;
+			switch (c) {
+			case '"':
+			case '\\':
+			case '/':
+				if (n + 1 >= cap) return -1;
+				out[n++] = c;
+				break;
+			case 'b':
+				if (n + 1 >= cap) return -1;
+				out[n++] = '\b';
+				break;
+			case 'f':
+				if (n + 1 >= cap) return -1;
+				out[n++] = '\f';
+				break;
+			case 'n':
+				if (n + 1 >= cap) return -1;
+				out[n++] = '\n';
+				break;
+			case 'r':
+				if (n + 1 >= cap) return -1;
+				out[n++] = '\r';
+				break;
+			case 't':
+				if (n + 1 >= cap) return -1;
+				out[n++] = '\t';
+				break;
+			case 'u': {
+				int d0 = hex_nibble(p[0]);
+				int d1 = p[0] ? hex_nibble(p[1]) : -1;
+				int d2 = (p[0] && p[1]) ? hex_nibble(p[2]) : -1;
+				int d3 = (p[0] && p[1] && p[2]) ? hex_nibble(p[3]) : -1;
+				if (d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0) return -1;
+				p += 4;
+				unsigned cp = (unsigned)((d0 << 12) | (d1 << 8) | (d2 << 4) | d3);
+				if (cp == 0) return -1; // reject embedded NUL
+				if (cp < 0x80u) {
+					if (n + 1 >= cap) return -1;
+					out[n++] = (char)cp;
+				} else if (cp < 0x800u) {
+					if (n + 2 >= cap) return -1;
+					out[n++] = (char)(0xC0u | (cp >> 6));
+					out[n++] = (char)(0x80u | (cp & 0x3Fu));
+				} else {
+					if (n + 3 >= cap) return -1;
+					out[n++] = (char)(0xE0u | (cp >> 12));
+					out[n++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+					out[n++] = (char)(0x80u | (cp & 0x3Fu));
+				}
+				break;
+			}
+			default:
+				if (n + 1 >= cap) return -1;
+				out[n++] = c;
+				break;
+			}
+		} else {
+			if (n + 1 >= cap) return -1;
+			out[n++] = *p++;
+		}
 	}
 	if (*p != '"') return -1;
 	out[n] = '\0';
@@ -475,21 +613,139 @@ static int json_get_str(const char *body, const char *key, char *out, size_t cap
 
 static int json_get_i64(const char *body, const char *key, int64_t *out) {
 	if (!body || !key || !out) return -1;
-	char pat[64];
-	int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
-	if (pn <= 0 || (size_t)pn >= sizeof(pat)) return -1;
-	const char *p = strstr(body, pat);
+	const char *p = json_find_value(body, key);
 	if (!p) return -1;
-	p += pn;
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-	if (*p != ':') return -1;
-	p++;
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	errno = 0;
 	char *end = NULL;
 	long long v = strtoll(p, &end, 10);
-	if (end == p) return -1;
+	if (end == p || errno == ERANGE) return -1;
 	*out = (int64_t)v;
 	return 0;
+}
+
+static int json_get_bool(const char *body, const char *key, int *out) {
+	if (!body || !key || !out) return -1;
+	const char *p = json_find_value(body, key);
+	if (!p) return -1;
+	if (strncmp(p, "true", 4) == 0 && !isalnum((unsigned char)p[4]) && p[4] != '_') {
+		*out = 1;
+		return 0;
+	}
+	if (strncmp(p, "false", 5) == 0 && !isalnum((unsigned char)p[5]) && p[5] != '_') {
+		*out = 0;
+		return 0;
+	}
+	return -1;
+}
+
+// Strict RFC 8259 JSON validator used before persisting raw JSON containers into Postgres.
+static const char *ra_json_skip_ws(const char *p) {
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	return p;
+}
+
+static const char *ra_json_scan_str(const char *p) {
+	if (*p != '"') return NULL;
+	p++;
+	while (*p && *p != '"') {
+		unsigned char c = (unsigned char)*p;
+		if (c < 0x20u) return NULL;
+		if (c == '\\') {
+			p++;
+			switch (*p) {
+			case '"':
+			case '\\':
+			case '/':
+			case 'b':
+			case 'f':
+			case 'n':
+			case 'r':
+			case 't':
+				p++;
+				break;
+			case 'u':
+				p++;
+				for (int i = 0; i < 4; i++) {
+					if (hex_nibble(p[i]) < 0) return NULL;
+				}
+				p += 4;
+				break;
+			default:
+				return NULL;
+			}
+		} else {
+			p++;
+		}
+	}
+	return (*p == '"') ? (p + 1) : NULL;
+}
+
+static const char *ra_json_scan_value(const char *p, int depth) {
+	if (!p || depth > 16) return NULL;
+	p = ra_json_skip_ws(p);
+	if (*p == '"') return ra_json_scan_str(p);
+	if (*p == '{') {
+		p = ra_json_skip_ws(p + 1);
+		if (*p == '}') return p + 1;
+		for (;;) {
+			p = ra_json_scan_str(p);
+			if (!p) return NULL;
+			p = ra_json_skip_ws(p);
+			if (*p != ':') return NULL;
+			p = ra_json_scan_value(p + 1, depth + 1);
+			if (!p) return NULL;
+			p = ra_json_skip_ws(p);
+			if (*p == '}') return p + 1;
+			if (*p != ',') return NULL;
+			p = ra_json_skip_ws(p + 1);
+		}
+	}
+	if (*p == '[') {
+		p = ra_json_skip_ws(p + 1);
+		if (*p == ']') return p + 1;
+		for (;;) {
+			p = ra_json_scan_value(p, depth + 1);
+			if (!p) return NULL;
+			p = ra_json_skip_ws(p);
+			if (*p == ']') return p + 1;
+			if (*p != ',') return NULL;
+			p = ra_json_skip_ws(p + 1);
+		}
+	}
+	if (strncmp(p, "true", 4) == 0) return p + 4;
+	if (strncmp(p, "false", 5) == 0) return p + 5;
+	if (strncmp(p, "null", 4) == 0) return p + 4;
+	if (*p == '-' || isdigit((unsigned char)*p)) {
+		if (*p == '-') p++;
+		if (*p == '0') {
+			p++;
+		} else if (*p >= '1' && *p <= '9') {
+			while (isdigit((unsigned char)*p)) p++;
+		} else {
+			return NULL;
+		}
+		if (*p == '.') {
+			p++;
+			if (!isdigit((unsigned char)*p)) return NULL;
+			while (isdigit((unsigned char)*p)) p++;
+		}
+		if (*p == 'e' || *p == 'E') {
+			p++;
+			if (*p == '+' || *p == '-') p++;
+			if (!isdigit((unsigned char)*p)) return NULL;
+			while (isdigit((unsigned char)*p)) p++;
+		}
+		return p;
+	}
+	return NULL;
+}
+
+static int ra_valid_json_text(const char *s) {
+	if (!s || !s[0]) return 0;
+	const char *end = ra_json_scan_value(s, 0);
+	if (!end) return 0;
+	end = ra_json_skip_ws(end);
+	return *end == '\0';
 }
 
 static int query_get_param(const char *query, const char *key, char *out, size_t cap) {
@@ -500,13 +756,30 @@ static int query_get_param(const char *query, const char *key, char *out, size_t
 		if (strncmp(p, key, klen) == 0 && p[klen] == '=') {
 			p += klen + 1;
 			const char *amp = strchr(p, '&');
-			size_t len = amp ? (size_t)(amp - p) : strlen(p);
-			if (len > 0 && len < cap) {
-				memcpy(out, p, len);
-				out[len] = '\0';
-				return 1;
+			size_t raw_len = amp ? (size_t)(amp - p) : strlen(p);
+			if (raw_len == 0) return 0;
+			size_t n = 0;
+			for (size_t i = 0; i < raw_len; i++) {
+				if (n + 1 >= cap) return 0;
+				if (p[i] == '+') {
+					out[n++] = ' ';
+				} else if (p[i] == '%' && i + 2 < raw_len) {
+					int hi = hex_nibble(p[i + 1]);
+					int lo = hex_nibble(p[i + 2]);
+					if (hi < 0 || lo < 0) {
+						out[n++] = p[i];
+					} else {
+						unsigned char ch = (unsigned char)((hi << 4) | lo);
+						if (ch == '\0') return 0;
+						out[n++] = (char)ch;
+						i += 2;
+					}
+				} else {
+					out[n++] = p[i];
+				}
 			}
-			return 0;
+			out[n] = '\0';
+			return n > 0 ? 1 : 0;
 		}
 		const char *amp = strchr(p, '&');
 		if (!amp) break;
@@ -877,6 +1150,8 @@ static int ra_db_migrate(ra_state *st, char *err, size_t err_cap) {
 	    "  wearing_json = REPLACE(wearing_json, 'Lavender/Pink Shirt', 'Jean Jacket with White Trim'), "
 	    "  updated_at = EXTRACT(EPOCH FROM NOW())::bigint "
 	    "WHERE account_id = 16 AND wearing_json LIKE '%Lavender/Pink Shirt%'",
+	    // Migration v8: persisted equipped emotes on roblox_avatars.
+	    "ALTER TABLE roblox_avatars ADD COLUMN IF NOT EXISTS emotes_json TEXT NOT NULL DEFAULT '[]'",
 	};
 
 	hw_app_pg_pool *pg = st->pg;
@@ -959,6 +1234,7 @@ static int ra_bootstrap_default_account(ra_state *st, const char *credential, ch
 	}
 	char salt_hex[RA_SALT_BYTES * 2 + 1];
 	hex_encode_lower(salt_raw, sizeof(salt_raw), salt_hex);
+	ra_secure_zero(salt_raw, sizeof(salt_raw));
 
 	uint8_t hash_raw[HW_SHA256_LEN];
 	compute_cred_hash(st->cred_pepper, salt_hex, credential, strlen(credential), hash_raw);
@@ -978,6 +1254,8 @@ static int ra_bootstrap_default_account(ra_state *st, const char *credential, ch
 	                 "cred_salt = EXCLUDED.cred_salt, cred_hash = EXCLUDED.cred_hash, "
 	                 "updated_at = EXCLUDED.updated_at",
 	                 5, params, &res);
+	ra_secure_zero(salt_hex, sizeof(salt_hex));
+	ra_secure_zero(hash_hex, sizeof(hash_hex));
 	if (rc != 0) {
 		if (err && err_cap) snprintf(err, err_cap, "bootstrap default account failed: %s", res.err);
 		pg_result_free(&res);
@@ -1027,11 +1305,32 @@ static int ra_read_cookie_file(const char *path, char *out, size_t out_cap, size
 	       (out[total - 1] == '\n' || out[total - 1] == '\r' || out[total - 1] == ' ' || out[total - 1] == '\t')) {
 		out[--total] = '\0';
 	}
+	size_t lead = 0;
+	while (lead < total && (out[lead] == ' ' || out[lead] == '\t' || out[lead] == '\r' || out[lead] == '\n')) lead++;
+	if (lead > 0) {
+		total -= lead;
+		memmove(out, out + lead, total);
+		ra_secure_zero(out + total, lead);
+	}
+	static const char k_pfx[] = ".ROBLOSECURITY=";
+	if (total >= sizeof(k_pfx) - 1 && strncasecmp(out, k_pfx, sizeof(k_pfx) - 1) == 0) {
+		total -= sizeof(k_pfx) - 1;
+		memmove(out, out + sizeof(k_pfx) - 1, total);
+		ra_secure_zero(out + total, sizeof(k_pfx) - 1);
+	}
 	out[total] = '\0';
 	if (total == 0) {
 		ra_secure_zero(out, out_cap);
 		if (err && err_cap) snprintf(err, err_cap, "cookie file %s is empty", path);
 		return -1;
+	}
+	for (size_t i = 0; i < total; i++) {
+		unsigned char c = (unsigned char)out[i];
+		if (c == '\r' || c == '\n' || c == '\0') {
+			ra_secure_zero(out, out_cap);
+			if (err && err_cap) snprintf(err, err_cap, "cookie file %s contains invalid control characters", path);
+			return -1;
+		}
 	}
 	*out_len = total;
 	return 0;
@@ -1286,8 +1585,8 @@ static int ra_default_fetch_profile(const char *cookie, size_t cookie_len, hw_ro
 	}
 
 	const char *ubody = (const char *)hw_buf_head(&user_buf);
-	if (json_get_i64(ubody, "id", &out->user_id) != 0 ||
-	    json_get_str(ubody, "name", out->username, sizeof(out->username)) != 0) {
+	if (json_get_i64(ubody, "id", &out->user_id) != 0 || out->user_id <= 0 ||
+	    json_get_str(ubody, "name", out->username, sizeof(out->username)) != 0 || !out->username[0]) {
 		if (err && err_cap) snprintf(err, err_cap, "unexpected response from users.roblox.com");
 		hw_buf_free(&user_buf);
 		hw_sys_dlclose(c.dl);
@@ -1516,10 +1815,14 @@ static int ra_valid_thumbnail_data_url(const char *s, size_t len) {
 	} else {
 		return 0;
 	}
-	if (len <= prefix_len) return 0;
+	if (len <= prefix_len || (len - prefix_len) % 4 != 0) return 0;
 	for (size_t i = prefix_len; i < len; i++) {
 		unsigned char c = (unsigned char)s[i];
-		if (!isalnum(c) && c != '+' && c != '/' && c != '=') return 0;
+		if (c == '=') {
+			if (i < len - 2) return 0;
+			continue;
+		}
+		if (!isalnum(c) && c != '+' && c != '/') return 0;
 	}
 	return 1;
 }
@@ -1595,7 +1898,7 @@ static int handle_login(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	memcpy(body, req->body, req->body_len);
 	body[req->body_len] = '\0';
 
-	char account_name[64] = "default";
+	char account_name[256] = "default";
 	char credential[256] = "";
 	if (json_get_str(body, "account", account_name, sizeof(account_name)) != 0 &&
 	    json_get_str(body, "username", account_name, sizeof(account_name)) != 0) {
@@ -1610,7 +1913,7 @@ static int handle_login(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	}
 	ra_secure_zero(body, sizeof(body));
 
-	if (!valid_account_name(account_name) || !credential[0]) {
+	if ((!valid_account_name(account_name) && !ra_valid_email(account_name)) || !credential[0]) {
 		ra_secure_zero(credential, sizeof(credential));
 		ra_audit(st, "denied", "denied", 0, NULL, ip, "invalid_login_payload");
 		resp_auth_error(resp, 400, 2, "invalid account or credential", NULL, "Username and password required");
@@ -1618,7 +1921,15 @@ static int handle_login(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	}
 
 	char acct_key[128];
-	snprintf(acct_key, sizeof(acct_key), "acct:%.120s", account_name);
+	{
+		char lower_acct[120];
+		size_t li = 0;
+		for (; account_name[li] && li + 1 < sizeof(lower_acct); li++) {
+			lower_acct[li] = (char)tolower((unsigned char)account_name[li]);
+		}
+		lower_acct[li] = '\0';
+		snprintf(acct_key, sizeof(acct_key), "acct:%s", lower_acct);
+	}
 	if (ra_rl_is_locked(st, acct_key, &retry_after)) {
 		ra_secure_zero(credential, sizeof(credential));
 		ra_audit(st, "denied", "denied", 0, NULL, ip, "account_locked_out");
@@ -1630,8 +1941,11 @@ static int handle_login(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	hw_app_pg_result res = {0};
 	if (pg_exec(st->pg,
 	            "SELECT account_id, cred_salt, cred_hash, cookie_path, is_admin, enabled, "
-	            "       is_local, display_name, avatar_url, COALESCE(is_guest, FALSE) "
-	            "FROM roblox_accounts WHERE account_name = $1 LIMIT 1",
+	            "       is_local, display_name, avatar_url, COALESCE(is_guest, FALSE), account_name "
+	            "FROM roblox_accounts "
+	            "WHERE LOWER(account_name) = LOWER($1) "
+	            "   OR (email IS NOT NULL AND email_verified = TRUE AND LOWER(email) = LOWER($1)) "
+	            "LIMIT 1",
 	            1, params, &res) != 0) {
 		ra_secure_zero(credential, sizeof(credential));
 		pg_result_free(&res);
@@ -1652,6 +1966,7 @@ static int handle_login(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	int is_guest = 0;
 	int64_t account_id = 0;
 	char cookie_path_override[512] = "";
+	char local_name[64] = "";
 	char local_display[64] = "";
 	char local_avatar[512] = "";
 	const char *salt_hex = k_dummy_salt;
@@ -1667,16 +1982,19 @@ static int handle_login(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 		if (res.rows[0].cols[3] && res.rows[0].cols[3][0]) {
 			snprintf(cookie_path_override, sizeof(cookie_path_override), "%s", res.rows[0].cols[3]);
 		}
-		is_admin = (res.rows[0].cols[4] && res.rows[0].cols[4][0] == 't') ? 1 : 0;
-		enabled = (res.rows[0].cols[5] && res.rows[0].cols[5][0] == 't') ? 1 : 0;
-		is_local = (res.rows[0].cols[6] && res.rows[0].cols[6][0] == 't') ? 1 : 0;
+		is_admin = (res.rows[0].cols[4] && (res.rows[0].cols[4][0] == 't' || res.rows[0].cols[4][0] == '1')) ? 1 : 0;
+		enabled = (res.rows[0].cols[5] && (res.rows[0].cols[5][0] == 't' || res.rows[0].cols[5][0] == '1')) ? 1 : 0;
+		is_local = (res.rows[0].cols[6] && (res.rows[0].cols[6][0] == 't' || res.rows[0].cols[6][0] == '1')) ? 1 : 0;
 		if (res.rows[0].cols[7] && res.rows[0].cols[7][0]) {
 			snprintf(local_display, sizeof(local_display), "%s", res.rows[0].cols[7]);
 		}
 		if (res.rows[0].cols[8] && res.rows[0].cols[8][0]) {
 			snprintf(local_avatar, sizeof(local_avatar), "%s", res.rows[0].cols[8]);
 		}
-		is_guest = (res.rows[0].cols[9] && res.rows[0].cols[9][0] == 't') ? 1 : 0;
+		is_guest = (res.rows[0].cols[9] && (res.rows[0].cols[9][0] == 't' || res.rows[0].cols[9][0] == '1')) ? 1 : 0;
+		if (res.rows[0].col_count >= 11 && res.rows[0].cols[10] && res.rows[0].cols[10][0]) {
+			snprintf(local_name, sizeof(local_name), "%s", res.rows[0].cols[10]);
+		}
 	}
 
 	uint8_t got_hash[HW_SHA256_LEN];
@@ -1707,9 +2025,10 @@ static int handle_login(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	hw_roblox_profile prof;
 	memset(&prof, 0, sizeof(prof));
 	if (is_local) {
+		const char *canon_name = local_name[0] ? local_name : account_name;
 		prof.user_id = account_id;
-		snprintf(prof.username, sizeof(prof.username), "%s", account_name);
-		snprintf(prof.display_name, sizeof(prof.display_name), "%s", local_display[0] ? local_display : account_name);
+		snprintf(prof.username, sizeof(prof.username), "%.63s", canon_name);
+		snprintf(prof.display_name, sizeof(prof.display_name), "%.63s", local_display[0] ? local_display : canon_name);
 		snprintf(prof.avatar_url, sizeof(prof.avatar_url), "%s", local_avatar);
 	} else {
 		// Load operator .ROBLOSECURITY server-side and fetch authenticated Roblox profile.
@@ -1749,6 +2068,7 @@ static int handle_login(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	hex_encode_lower(tok_raw, sizeof(tok_raw), token_hex);
 	hex_encode_lower(sid_raw, sizeof(sid_raw), session_id);
 	ra_secure_zero(tok_raw, sizeof(tok_raw));
+	ra_secure_zero(sid_raw, sizeof(sid_raw));
 	sha256_hex(token_hex, strlen(token_hex), token_hash);
 
 	char ua_hash[17];
@@ -1769,13 +2089,15 @@ static int handle_login(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	    ua_hash,         ip,     now_s,         exp_s,
 	};
 	hw_app_pg_result ires = {0};
-	if (pg_exec(st->pg,
-	            "INSERT INTO roblox_sessions "
-	            "(session_id, account_id, username, display_name, avatar_url, roblox_user_id, "
-	            " token_hash, is_admin, ua_hash, client_ip, created_at, last_refreshed_at, expires_at) "
-	            "VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint, $7, $8::boolean, $9, $10, "
-	            " $11::bigint, $11::bigint, $12::bigint)",
-	            12, iparams, &ires) != 0) {
+	int irc = pg_exec(st->pg,
+	                  "INSERT INTO roblox_sessions "
+	                  "(session_id, account_id, username, display_name, avatar_url, roblox_user_id, "
+	                  " token_hash, is_admin, ua_hash, client_ip, created_at, last_refreshed_at, expires_at) "
+	                  "VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint, $7, $8::boolean, $9, $10, "
+	                  " $11::bigint, $11::bigint, $12::bigint)",
+	                  12, iparams, &ires);
+	ra_secure_zero(token_hash, sizeof(token_hash));
+	if (irc != 0) {
 		ra_secure_zero(token_hex, sizeof(token_hex));
 		pg_result_free(&ires);
 		ra_audit(st, "login", "error", account_id, session_id, ip, "session_insert_failed");
@@ -1791,8 +2113,8 @@ static int handle_login(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	ra_secure_zero(token_hex, sizeof(token_hex));
 
 	ra_audit(st, "login", "ok", account_id, session_id, ip, "session_created");
-	if (resp_session_json(resp, 200, account_id, session_id, prof.user_id, prof.username, prof.display_name,
-	                      prof.avatar_url, expires_at, now) != 0) {
+	if (resp_session_json_ex(resp, 200, account_id, session_id, prof.user_id, prof.username, prof.display_name,
+	                         prof.avatar_url, expires_at, now, is_admin) != 0) {
 		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
 	}
 	return 1;
@@ -1815,15 +2137,18 @@ static int handle_get_session(ra_state *st, const hw_app_http_req *req, hw_app_h
 	snprintf(now_s, sizeof(now_s), "%" PRId64, now);
 	const char *params[2] = {token_hash, now_s};
 	hw_app_pg_result res = {0};
-	if (pg_exec(st->pg,
-	            "SELECT s.session_id, s.account_id, s.roblox_user_id, s.username, s.display_name, s.avatar_url, "
-	            "       s.expires_at, s.last_refreshed_at, s.ua_hash, "
-	            "       COALESCE(a.is_guest, FALSE), COALESCE(a.guest_gender, 0), "
-	            "       COALESCE(a.is_admin, s.is_admin, FALSE) "
-	            "FROM roblox_sessions s "
-	            "LEFT JOIN roblox_accounts a ON a.account_id = s.account_id "
-	            "WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > $2::bigint LIMIT 1",
-	            2, params, &res) != 0) {
+	int qrc = pg_exec(st->pg,
+	                  "SELECT s.session_id, s.account_id, s.roblox_user_id, s.username, s.display_name, s.avatar_url, "
+	                  "       s.expires_at, s.last_refreshed_at, s.ua_hash, "
+	                  "       COALESCE(a.is_guest, FALSE), COALESCE(a.guest_gender, 0), "
+	                  "       COALESCE(a.is_admin, s.is_admin, FALSE) "
+	                  "FROM roblox_sessions s "
+	                  "LEFT JOIN roblox_accounts a ON a.account_id = s.account_id "
+	                  "WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > $2::bigint "
+	                  "  AND COALESCE(a.enabled, TRUE) = TRUE LIMIT 1",
+	                  2, params, &res);
+	ra_secure_zero(token_hash, sizeof(token_hash));
+	if (qrc != 0) {
 		ra_secure_zero(token, sizeof(token));
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
@@ -1858,9 +2183,8 @@ static int handle_get_session(ra_state *st, const hw_app_http_req *req, hw_app_h
 		(void)query_get_param(req->query, "accountId", req_acct, sizeof(req_acct));
 	}
 	if (req_acct[0]) {
-		char *eptr = NULL;
-		long long target_id = strtoll(req_acct, &eptr, 10);
-		if (eptr == req_acct || *eptr != '\0' || (int64_t)target_id != account_id) {
+		int64_t target_id = 0;
+		if (!parse_positive_i64(req_acct, &target_id) || target_id != account_id) {
 			ra_secure_zero(token, sizeof(token));
 			ra_audit(st, "denied", "denied", account_id, session_id, ip, "cross_account_read_denied");
 			pg_result_free(&res);
@@ -1952,14 +2276,12 @@ static int handle_refresh(ra_state *st, const hw_app_http_req *req, hw_app_http_
 	char session_id[128];
 	snprintf(session_id, sizeof(session_id), "%s", res.rows[0].cols[0] ? res.rows[0].cols[0] : "");
 	int64_t account_id = res.rows[0].cols[1] ? strtoll(res.rows[0].cols[1], NULL, 10) : 0;
-	char stored_ua[32];
-	snprintf(stored_ua, sizeof(stored_ua), "%s", res.rows[0].cols[2] ? res.rows[0].cols[2] : "");
 	char cookie_override[512] = "";
 	if (res.rows[0].cols[3] && res.rows[0].cols[3][0]) {
 		snprintf(cookie_override, sizeof(cookie_override), "%s", res.rows[0].cols[3]);
 	}
-	int enabled = (res.rows[0].cols[4] && res.rows[0].cols[4][0] == 't') ? 1 : 0;
-	int is_local = (res.rows[0].cols[5] && res.rows[0].cols[5][0] == 't') ? 1 : 0;
+	int enabled = (res.rows[0].cols[4] && (res.rows[0].cols[4][0] == 't' || res.rows[0].cols[4][0] == '1')) ? 1 : 0;
+	int is_local = (res.rows[0].cols[5] && (res.rows[0].cols[5][0] == 't' || res.rows[0].cols[5][0] == '1')) ? 1 : 0;
 	char local_name[64] = "";
 	char local_display[64] = "";
 	char local_avatar[512] = "";
@@ -2026,17 +2348,23 @@ static int handle_refresh(ra_state *st, const hw_app_http_req *req, hw_app_http_
 	snprintf(ruid_s, sizeof(ruid_s), "%" PRId64, prof.user_id);
 	snprintf(exp_s, sizeof(exp_s), "%" PRId64, new_exp);
 
-	const char *uparams[10] = {
-	    new_hash, prof.username, prof.display_name, prof.avatar_url, ruid_s, now_s, exp_s, session_id, aid_s, old_hash,
+	const char *uparams[11] = {
+	    new_hash, prof.username, prof.display_name, prof.avatar_url, ruid_s,
+	    now_s,    exp_s,         session_id,        aid_s,           old_hash,
+	    is_admin ? "true" : "false",
 	};
 	hw_app_pg_result ures = {0};
-	if (pg_exec(st->pg,
-	            "UPDATE roblox_sessions "
-	            "SET token_hash = $1, username = $2, display_name = $3, avatar_url = $4, "
-	            "    roblox_user_id = $5::bigint, last_refreshed_at = $6::bigint, expires_at = $7::bigint "
-	            "WHERE session_id = $8 AND account_id = $9::bigint AND token_hash = $10 AND revoked_at IS NULL "
-	            "RETURNING session_id",
-	            10, uparams, &ures) != 0) {
+	int urc = pg_exec(st->pg,
+	                  "UPDATE roblox_sessions "
+	                  "SET token_hash = $1, username = $2, display_name = $3, avatar_url = $4, "
+	                  "    roblox_user_id = $5::bigint, last_refreshed_at = $6::bigint, expires_at = $7::bigint, "
+	                  "    is_admin = $11::boolean "
+	                  "WHERE session_id = $8 AND account_id = $9::bigint AND token_hash = $10 AND revoked_at IS NULL "
+	                  "RETURNING session_id",
+	                  11, uparams, &ures);
+	ra_secure_zero(new_hash, sizeof(new_hash));
+	ra_secure_zero(old_hash, sizeof(old_hash));
+	if (urc != 0) {
 		ra_secure_zero(new_token, sizeof(new_token));
 		pg_result_free(&ures);
 		ra_audit(st, "refresh", "error", account_id, session_id, ip, "rotation_update_failed");
@@ -2092,6 +2420,7 @@ static int handle_logout(ra_state *st, const hw_app_http_req *req, hw_app_http_r
 			account_id = res.rows[0].cols[0] ? strtoll(res.rows[0].cols[0], NULL, 10) : 0;
 			if (res.rows[0].cols[1]) snprintf(session_id, sizeof(session_id), "%s", res.rows[0].cols[1]);
 		}
+		ra_secure_zero(token_hash, sizeof(token_hash));
 		pg_result_free(&res);
 	}
 
@@ -2104,16 +2433,6 @@ static int handle_logout(ra_state *st, const hw_app_http_req *req, hw_app_http_r
 }
 
 // ---- Wave-1 W1-ACCT-1: signup, public profile, settings, password rotation, sessions ----------
-
-static int parse_positive_i64(const char *s, int64_t *out) {
-	if (!s || !s[0] || !out) return 0;
-	if (!isdigit((unsigned char)s[0])) return 0;
-	char *eptr = NULL;
-	long long v = strtoll(s, &eptr, 10);
-	if (eptr == s || *eptr != '\0' || v <= 0) return 0;
-	*out = (int64_t)v;
-	return 1;
-}
 
 static int valid_session_id_str(const char *s) {
 	if (!s || !s[0]) return 0;
@@ -2173,6 +2492,7 @@ static int create_session_and_respond(ra_state *st, const hw_app_http_req *req, 
 	hex_encode_lower(tok_raw, sizeof(tok_raw), token_hex);
 	hex_encode_lower(sid_raw, sizeof(sid_raw), session_id);
 	ra_secure_zero(tok_raw, sizeof(tok_raw));
+	ra_secure_zero(sid_raw, sizeof(sid_raw));
 	sha256_hex(token_hex, strlen(token_hex), token_hash);
 
 	char ua_hash[17];
@@ -2193,13 +2513,15 @@ static int create_session_and_respond(ra_state *st, const hw_app_http_req *req, 
 	    ua_hash,          ip,     now_s,          exp_s,
 	};
 	hw_app_pg_result ires = {0};
-	if (pg_exec(st->pg,
-	            "INSERT INTO roblox_sessions "
-	            "(session_id, account_id, username, display_name, avatar_url, roblox_user_id, "
-	            " token_hash, is_admin, ua_hash, client_ip, created_at, last_refreshed_at, expires_at) "
-	            "VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint, $7, $8::boolean, $9, $10, "
-	            " $11::bigint, $11::bigint, $12::bigint)",
-	            12, iparams, &ires) != 0) {
+	int irc = pg_exec(st->pg,
+	                  "INSERT INTO roblox_sessions "
+	                  "(session_id, account_id, username, display_name, avatar_url, roblox_user_id, "
+	                  " token_hash, is_admin, ua_hash, client_ip, created_at, last_refreshed_at, expires_at) "
+	                  "VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint, $7, $8::boolean, $9, $10, "
+	                  " $11::bigint, $11::bigint, $12::bigint)",
+	                  12, iparams, &ires);
+	ra_secure_zero(token_hash, sizeof(token_hash));
+	if (irc != 0) {
 		ra_secure_zero(token_hex, sizeof(token_hex));
 		pg_result_free(&ires);
 		ra_audit(st, audit_action, "error", account_id, session_id, ip, "session_insert_failed");
@@ -2212,8 +2534,8 @@ static int create_session_and_respond(ra_state *st, const hw_app_http_req *req, 
 	ra_secure_zero(token_hex, sizeof(token_hex));
 
 	ra_audit(st, audit_action, "ok", account_id, session_id, ip, "session_created");
-	if (resp_session_json(resp, status, account_id, session_id, prof->user_id, prof->username, prof->display_name,
-	                      prof->avatar_url, expires_at, now) != 0) {
+	if (resp_session_json_ex(resp, status, account_id, session_id, prof->user_id, prof->username, prof->display_name,
+	                         prof->avatar_url, expires_at, now, is_admin) != 0) {
 		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
 	}
 	return 1;
@@ -2333,6 +2655,15 @@ static void ra_trim_ascii(char *s) {
 	while (len > 0 && isspace((unsigned char)s[len - 1])) s[--len] = '\0';
 }
 
+static int ra_has_ctrl_chars(const char *s) {
+	if (!s) return 0;
+	for (size_t i = 0; s[i]; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (c < 0x20u || c == 0x7fu) return 1;
+	}
+	return 0;
+}
+
 // POST /roblox/account/otp/send (alias POST /otp-service/v1/sendCodeForUser)
 static int handle_otp_send(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	const char *ip = req_client_ip(req);
@@ -2353,25 +2684,28 @@ static int handle_otp_send(ra_state *st, const hw_app_http_req *req, hw_app_http
 	memcpy(body_str, req->body, req->body_len);
 	body_str[req->body_len] = '\0';
 
-	char identifier[128] = "";
+	char identifier[256] = "";
 	if (json_get_str(body_str, "contactValue", identifier, sizeof(identifier)) != 0 &&
 	    json_get_str(body_str, "email", identifier, sizeof(identifier)) != 0 &&
 	    json_get_str(body_str, "username", identifier, sizeof(identifier)) != 0) {
 		(void)json_get_str(body_str, "cvalue", identifier, sizeof(identifier));
 	}
 	ra_trim_ascii(identifier);
-	if (!identifier[0] || strlen(identifier) > 64) {
+	if (!identifier[0] || (!ra_valid_email(identifier) && strlen(identifier) > 64)) {
 		resp_auth_error(resp, 400, 0, "InvalidRequest", "INVALID_REQUEST", "Enter a valid username or email.");
 		return 1;
 	}
 
-	// Look up account by username (same SELECT column layout as handle_login).
+	// Look up account by username or verified email (same SELECT column layout as handle_login).
 	const char *params[1] = {identifier};
 	hw_app_pg_result res = {0};
 	if (pg_exec(st->pg,
 	            "SELECT account_id, cred_salt, cred_hash, cookie_path, is_admin, enabled, "
-	            "       is_local, display_name, avatar_url, COALESCE(is_guest, FALSE) "
-	            "FROM roblox_accounts WHERE account_name = $1 LIMIT 1",
+	            "       is_local, display_name, avatar_url, COALESCE(is_guest, FALSE), account_name "
+	            "FROM roblox_accounts "
+	            "WHERE LOWER(account_name) = LOWER($1) "
+	            "   OR (email IS NOT NULL AND email_verified = TRUE AND LOWER(email) = LOWER($1)) "
+	            "LIMIT 1",
 	            1, params, &res) != 0) {
 		pg_result_free(&res);
 		ra_audit(st, "otp_send", "error", 0, NULL, ip, "db_query_failed");
@@ -2384,19 +2718,23 @@ static int handle_otp_send(ra_state *st, const hw_app_http_req *req, hw_app_http
 	int is_admin = 0;
 	int enabled = 0;
 	int is_guest = 0;
+	char canon_user[64] = "";
 	char display_name[64] = "";
 	char avatar_url[512] = "";
 	if (found) {
 		account_id = strtoll(res.rows[0].cols[0], NULL, 10);
-		is_admin = (res.rows[0].cols[4] && res.rows[0].cols[4][0] == 't') ? 1 : 0;
-		enabled = (res.rows[0].cols[5] && res.rows[0].cols[5][0] == 't') ? 1 : 0;
+		is_admin = (res.rows[0].cols[4] && (res.rows[0].cols[4][0] == 't' || res.rows[0].cols[4][0] == '1')) ? 1 : 0;
+		enabled = (res.rows[0].cols[5] && (res.rows[0].cols[5][0] == 't' || res.rows[0].cols[5][0] == '1')) ? 1 : 0;
 		if (res.rows[0].cols[7] && res.rows[0].cols[7][0]) {
 			snprintf(display_name, sizeof(display_name), "%s", res.rows[0].cols[7]);
 		}
 		if (res.rows[0].cols[8] && res.rows[0].cols[8][0]) {
 			snprintf(avatar_url, sizeof(avatar_url), "%s", res.rows[0].cols[8]);
 		}
-		is_guest = (res.rows[0].cols[9] && res.rows[0].cols[9][0] == 't') ? 1 : 0;
+		is_guest = (res.rows[0].cols[9] && (res.rows[0].cols[9][0] == 't' || res.rows[0].cols[9][0] == '1')) ? 1 : 0;
+		if (res.rows[0].col_count >= 11 && res.rows[0].cols[10] && res.rows[0].cols[10][0]) {
+			snprintf(canon_user, sizeof(canon_user), "%s", res.rows[0].cols[10]);
+		}
 	}
 	pg_result_free(&res);
 
@@ -2439,8 +2777,9 @@ static int handle_otp_send(ra_state *st, const hw_app_http_req *req, hw_app_http
 	slot->created_at = now;
 	slot->expires_at = now + RA_OTP_TTL_SEC;
 	slot->account_id = account_id;
-	snprintf(slot->username, sizeof(slot->username), "%.63s", identifier);
-	snprintf(slot->display_name, sizeof(slot->display_name), "%.63s", display_name[0] ? display_name : identifier);
+	const char *slot_uname = canon_user[0] ? canon_user : identifier;
+	snprintf(slot->username, sizeof(slot->username), "%.63s", slot_uname);
+	snprintf(slot->display_name, sizeof(slot->display_name), "%.63s", display_name[0] ? display_name : slot_uname);
 	snprintf(slot->avatar_url, sizeof(slot->avatar_url), "%s", avatar_url);
 	slot->is_admin = is_admin;
 	pthread_mutex_unlock(&st->otp_mu);
@@ -2651,6 +2990,7 @@ static int handle_otp_validate(ra_state *st, const hw_app_http_req *req, hw_app_
 	hex_encode_lower(tok_raw, sizeof(tok_raw), token_hex);
 	hex_encode_lower(sid_raw, sizeof(sid_raw), session_id);
 	ra_secure_zero(tok_raw, sizeof(tok_raw));
+	ra_secure_zero(sid_raw, sizeof(sid_raw));
 	sha256_hex(token_hex, strlen(token_hex), token_hash);
 
 	char ua_hash[17];
@@ -2667,13 +3007,15 @@ static int handle_otp_validate(ra_state *st, const hw_app_http_req *req, hw_app_
 	    ua_hash,    ip,    now_s,    exp_s,
 	};
 	hw_app_pg_result ires = {0};
-	if (pg_exec(st->pg,
-	            "INSERT INTO roblox_sessions "
-	            "(session_id, account_id, username, display_name, avatar_url, roblox_user_id, "
-	            " token_hash, is_admin, ua_hash, client_ip, created_at, last_refreshed_at, expires_at) "
-	            "VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint, $7, $8::boolean, $9, $10, "
-	            " $11::bigint, $11::bigint, $12::bigint)",
-	            12, iparams, &ires) != 0) {
+	int irc = pg_exec(st->pg,
+	                  "INSERT INTO roblox_sessions "
+	                  "(session_id, account_id, username, display_name, avatar_url, roblox_user_id, "
+	                  " token_hash, is_admin, ua_hash, client_ip, created_at, last_refreshed_at, expires_at) "
+	                  "VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint, $7, $8::boolean, $9, $10, "
+	                  " $11::bigint, $11::bigint, $12::bigint)",
+	                  12, iparams, &ires);
+	ra_secure_zero(token_hash, sizeof(token_hash));
+	if (irc != 0) {
 		ra_secure_zero(token_hex, sizeof(token_hex));
 		pg_result_free(&ires);
 		ra_audit(st, "otp_validate", "error", account_id, session_id, ip, "session_insert_failed");
@@ -2689,15 +3031,21 @@ static int handle_otp_validate(ra_state *st, const hw_app_http_req *req, hw_app_
 
 	hw_buf b;
 	hw_buf_init(&b);
-	int ok = (hw_buf_append(&b, "{\"ok\":true,\"authenticated\":true,\"sessionId\":", 44) == 0 &&
+	char utail[128];
+	int utn = snprintf(utail, sizeof(utail),
+	                   ",\"isGuest\":false,\"isAdmin\":%s,\"authenticated\":true},\"expiresAt\":%" PRId64 "}\n",
+	                   is_admin ? "true" : "false", expires_at);
+	int ok = (utn > 0 && (size_t)utn < sizeof(utail) &&
+	          hw_buf_append(&b, "{\"ok\":true,\"authenticated\":true,\"sessionId\":", 44) == 0 &&
 	          json_append_str(&b, session_id) == 0 && hw_buf_append(&b, ",\"user\":{\"id\":", 14) == 0 &&
 	          json_append_str(&b, aid_s) == 0 && hw_buf_append(&b, ",\"userId\":", 10) == 0 &&
 	          json_append_str(&b, aid_s) == 0 && hw_buf_append(&b, ",\"username\":", 12) == 0 &&
 	          json_append_str(&b, username) == 0 && hw_buf_append(&b, ",\"displayName\":", 15) == 0 &&
 	          json_append_str(&b, display_name[0] ? display_name : username) == 0 &&
 	          hw_buf_append(&b, ",\"avatarUrl\":", 13) == 0 && json_append_str(&b, avatar_url) == 0 &&
-	          hw_buf_append(&b, ",\"isGuest\":false,\"authenticated\":true}}\n", 40) == 0);
+	          hw_buf_append(&b, utail, (size_t)utn) == 0);
 	if (!ok) {
+		if (b.data) ra_secure_zero(b.data, b.cap);
 		hw_buf_free(&b);
 		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
 		return 1;
@@ -2789,6 +3137,7 @@ static int handle_quick_create(ra_state *st, const hw_app_http_req *req, hw_app_
 	         code, display_code, private_key, exp_iso, RA_QUICK_TTL_SEC);
 	ra_secure_zero(private_key, sizeof(private_key));
 	hw_app_http_resp_set_json(resp, 200, body);
+	ra_secure_zero(body, sizeof(body));
 	return 1;
 }
 
@@ -2896,6 +3245,15 @@ static int handle_quick_cancel(ra_state *st, const hw_app_http_req *req, hw_app_
 static int handle_quick_approve(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
 	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	const char *ip = req_client_ip(req);
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "ql_app:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, ip, "quick_login_approve_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 
 	char body_str[1024];
 	if (!req->body || req->body_len == 0 || req->body_len >= sizeof(body_str)) {
@@ -2937,7 +3295,6 @@ static int handle_quick_approve(ra_state *st, const hw_app_http_req *req, hw_app
 	}
 	pthread_mutex_unlock(&st->quick_mu);
 
-	const char *ip = req_client_ip(req);
 	if (result_code == 1) {
 		resp_auth_error(resp, 404, 0, "CodeInvalid", "CodeInvalid", "Quick Sign-in code not found or already used.");
 		return 1;
@@ -3056,6 +3413,7 @@ static int handle_quick_redeem(ra_state *st, const hw_app_http_req *req, hw_app_
 	hex_encode_lower(tok_raw, sizeof(tok_raw), token_hex);
 	hex_encode_lower(sid_raw, sizeof(sid_raw), session_id);
 	ra_secure_zero(tok_raw, sizeof(tok_raw));
+	ra_secure_zero(sid_raw, sizeof(sid_raw));
 	sha256_hex(token_hex, strlen(token_hex), token_hash);
 
 	char ua_hash[17];
@@ -3072,13 +3430,15 @@ static int handle_quick_redeem(ra_state *st, const hw_app_http_req *req, hw_app_
 	    ua_hash,    ip,    now_s,    exp_s,
 	};
 	hw_app_pg_result ires = {0};
-	if (pg_exec(st->pg,
-	            "INSERT INTO roblox_sessions "
-	            "(session_id, account_id, username, display_name, avatar_url, roblox_user_id, "
-	            " token_hash, is_admin, ua_hash, client_ip, created_at, last_refreshed_at, expires_at) "
-	            "VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint, $7, $8::boolean, $9, $10, "
-	            " $11::bigint, $11::bigint, $12::bigint)",
-	            12, iparams, &ires) != 0) {
+	int irc = pg_exec(st->pg,
+	                  "INSERT INTO roblox_sessions "
+	                  "(session_id, account_id, username, display_name, avatar_url, roblox_user_id, "
+	                  " token_hash, is_admin, ua_hash, client_ip, created_at, last_refreshed_at, expires_at) "
+	                  "VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint, $7, $8::boolean, $9, $10, "
+	                  " $11::bigint, $11::bigint, $12::bigint)",
+	                  12, iparams, &ires);
+	ra_secure_zero(token_hash, sizeof(token_hash));
+	if (irc != 0) {
 		ra_secure_zero(token_hex, sizeof(token_hex));
 		pg_result_free(&ires);
 		ra_audit(st, "quick_login_redeem", "error", account_id, session_id, ip, "session_insert_failed");
@@ -3094,15 +3454,21 @@ static int handle_quick_redeem(ra_state *st, const hw_app_http_req *req, hw_app_
 
 	hw_buf b;
 	hw_buf_init(&b);
-	int ok = (hw_buf_append(&b, "{\"ok\":true,\"authenticated\":true,\"sessionId\":", 44) == 0 &&
+	char utail[128];
+	int utn = snprintf(utail, sizeof(utail),
+	                   ",\"isGuest\":false,\"isAdmin\":%s,\"authenticated\":true},\"expiresAt\":%" PRId64 "}\n",
+	                   is_admin ? "true" : "false", expires_at);
+	int ok = (utn > 0 && (size_t)utn < sizeof(utail) &&
+	          hw_buf_append(&b, "{\"ok\":true,\"authenticated\":true,\"sessionId\":", 44) == 0 &&
 	          json_append_str(&b, session_id) == 0 && hw_buf_append(&b, ",\"user\":{\"id\":", 14) == 0 &&
 	          json_append_str(&b, aid_s) == 0 && hw_buf_append(&b, ",\"userId\":", 10) == 0 &&
 	          json_append_str(&b, aid_s) == 0 && hw_buf_append(&b, ",\"username\":", 12) == 0 &&
 	          json_append_str(&b, username) == 0 && hw_buf_append(&b, ",\"displayName\":", 15) == 0 &&
 	          json_append_str(&b, display_name[0] ? display_name : username) == 0 &&
 	          hw_buf_append(&b, ",\"avatarUrl\":", 13) == 0 && json_append_str(&b, avatar_url) == 0 &&
-	          hw_buf_append(&b, ",\"isGuest\":false,\"authenticated\":true}}\n", 40) == 0);
+	          hw_buf_append(&b, utail, (size_t)utn) == 0);
 	if (!ok) {
+		if (b.data) ra_secure_zero(b.data, b.cap);
 		hw_buf_free(&b);
 		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
 		return 1;
@@ -3167,7 +3533,37 @@ static int handle_signup(ra_state *st, const hw_app_http_req *req, hw_app_http_r
 		return 1;
 	}
 	size_t cred_len = strlen(credential);
-	if (!display_name[0]) snprintf(display_name, sizeof(display_name), "%s", account_name);
+	ra_trim_ascii(display_name);
+	if (!display_name[0]) {
+		snprintf(display_name, sizeof(display_name), "%s", account_name);
+	} else if (ra_has_ctrl_chars(display_name)) {
+		ra_secure_zero(credential, sizeof(credential));
+		resp_auth_error(resp, 400, 4, "Invalid characters in displayName.", "INVALID_DISPLAY_NAME",
+		                "Invalid characters in displayName.");
+		return 1;
+	}
+
+	// Case-insensitive username uniqueness pre-check (Roblox usernames are case-insensitive unique).
+	{
+		const char *chk_p[1] = {account_name};
+		hw_app_pg_result cres = {0};
+		if (pg_exec(st->pg, "SELECT 1 FROM roblox_accounts WHERE LOWER(account_name) = LOWER($1) LIMIT 1", 1, chk_p,
+		            &cres) != 0) {
+			pg_result_free(&cres);
+			ra_secure_zero(credential, sizeof(credential));
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		if (cres.row_count > 0) {
+			pg_result_free(&cres);
+			ra_secure_zero(credential, sizeof(credential));
+			ra_audit(st, "denied", "denied", 0, NULL, ip, "account_already_exists");
+			resp_auth_error(resp, 409, 5, "This username is already in use.", "USERNAME_TAKEN",
+			                "This username is already in use.");
+			return 1;
+		}
+		pg_result_free(&cres);
+	}
 
 	uint8_t salt_raw[RA_SALT_BYTES];
 	if (hw_sys_random(salt_raw, sizeof(salt_raw)) != 0) {
@@ -3177,6 +3573,7 @@ static int handle_signup(ra_state *st, const hw_app_http_req *req, hw_app_http_r
 	}
 	char salt_hex[RA_SALT_BYTES * 2 + 1];
 	hex_encode_lower(salt_raw, sizeof(salt_raw), salt_hex);
+	ra_secure_zero(salt_raw, sizeof(salt_raw));
 
 	uint8_t hash_raw[HW_SHA256_LEN];
 	compute_cred_hash(st->cred_pepper, salt_hex, credential, cred_len, hash_raw);
@@ -3191,14 +3588,18 @@ static int handle_signup(ra_state *st, const hw_app_http_req *req, hw_app_http_r
 	snprintf(g_s, sizeof(g_s), "%d", gender);
 	const char *params[6] = {account_name, salt_hex, hash_hex, display_name, g_s, now_s};
 	hw_app_pg_result res = {0};
-	if (pg_exec(
-	        st->pg,
-	        "INSERT INTO roblox_accounts "
-	        "(account_name, cred_salt, cred_hash, display_name, guest_gender, is_admin, enabled, is_local, created_at, updated_at) "
-	        "VALUES ($1, $2, $3, $4, $5::smallint, FALSE, TRUE, TRUE, $6::bigint, $6::bigint) "
-	        "ON CONFLICT (account_name) DO NOTHING "
-	        "RETURNING account_id",
-	        6, params, &res) != 0) {
+	int rc_ins = pg_exec(
+	    st->pg,
+	    "INSERT INTO roblox_accounts "
+	    "(account_name, cred_salt, cred_hash, display_name, guest_gender, is_admin, enabled, is_local, created_at, "
+	    "updated_at) "
+	    "VALUES ($1, $2, $3, $4, $5::smallint, FALSE, TRUE, TRUE, $6::bigint, $6::bigint) "
+	    "ON CONFLICT (account_name) DO NOTHING "
+	    "RETURNING account_id",
+	    6, params, &res);
+	ra_secure_zero(salt_hex, sizeof(salt_hex));
+	ra_secure_zero(hash_hex, sizeof(hash_hex));
+	if (rc_ins != 0) {
 		pg_result_free(&res);
 		ra_audit(st, "signup", "error", 0, NULL, ip, "db_insert_failed");
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
@@ -3307,6 +3708,7 @@ static int handle_guest(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	char salt_hex[RA_SALT_BYTES * 2 + 1];
 	char secret_hex[RA_TOKEN_BYTES * 2 + 1];
 	hex_encode_lower(salt_raw, sizeof(salt_raw), salt_hex);
+	ra_secure_zero(salt_raw, sizeof(salt_raw));
 	hex_encode_lower(secret_raw, sizeof(secret_raw), secret_hex);
 	ra_secure_zero(secret_raw, sizeof(secret_raw));
 
@@ -3348,6 +3750,8 @@ static int handle_guest(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 		            "RETURNING account_id",
 		            6, params, &res) != 0) {
 			pg_result_free(&res);
+			ra_secure_zero(salt_hex, sizeof(salt_hex));
+			ra_secure_zero(hash_hex, sizeof(hash_hex));
 			ra_audit(st, "guest_create", "error", 0, NULL, ip, "db_insert_failed");
 			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 			return 1;
@@ -3359,11 +3763,14 @@ static int handle_guest(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 		}
 		pg_result_free(&res);
 	}
+	ra_secure_zero(salt_hex, sizeof(salt_hex));
+	ra_secure_zero(hash_hex, sizeof(hash_hex));
 	if (account_id <= 0) {
 		ra_audit(st, "guest_create", "error", 0, NULL, ip, "guest_name_exhausted");
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"could not allocate guest account\"}\n");
 		return 1;
 	}
+	ra_seed_avatar_for_gender(st, account_id, gender, now);
 
 	uint8_t tok_raw[RA_TOKEN_BYTES];
 	uint8_t sid_raw[RA_SESSION_ID_BYTES];
@@ -3379,6 +3786,7 @@ static int handle_guest(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	hex_encode_lower(tok_raw, sizeof(tok_raw), token_hex);
 	hex_encode_lower(sid_raw, sizeof(sid_raw), session_id);
 	ra_secure_zero(tok_raw, sizeof(tok_raw));
+	ra_secure_zero(sid_raw, sizeof(sid_raw));
 	sha256_hex(token_hex, strlen(token_hex), token_hash);
 
 	char ua_hash[17];
@@ -3393,13 +3801,15 @@ static int handle_guest(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	    session_id, aid_s, guest_name, guest_name, "", aid_s, token_hash, "false", ua_hash, ip, now_s, exp_s,
 	};
 	hw_app_pg_result ires = {0};
-	if (pg_exec(st->pg,
-	            "INSERT INTO roblox_sessions "
-	            "(session_id, account_id, username, display_name, avatar_url, roblox_user_id, "
-	            " token_hash, is_admin, ua_hash, client_ip, created_at, last_refreshed_at, expires_at) "
-	            "VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint, $7, $8::boolean, $9, $10, "
-	            " $11::bigint, $11::bigint, $12::bigint)",
-	            12, iparams, &ires) != 0) {
+	int irc = pg_exec(st->pg,
+	                  "INSERT INTO roblox_sessions "
+	                  "(session_id, account_id, username, display_name, avatar_url, roblox_user_id, "
+	                  " token_hash, is_admin, ua_hash, client_ip, created_at, last_refreshed_at, expires_at) "
+	                  "VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint, $7, $8::boolean, $9, $10, "
+	                  " $11::bigint, $11::bigint, $12::bigint)",
+	                  12, iparams, &ires);
+	ra_secure_zero(token_hash, sizeof(token_hash));
+	if (irc != 0) {
 		ra_secure_zero(token_hex, sizeof(token_hex));
 		pg_result_free(&ires);
 		ra_audit(st, "guest_create", "error", account_id, session_id, ip, "session_insert_failed");
@@ -3472,7 +3882,37 @@ static int handle_claim(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 		return 1;
 	}
 	size_t cred_len = strlen(credential);
-	if (!display_name[0]) snprintf(display_name, sizeof(display_name), "%s", account_name);
+	ra_trim_ascii(display_name);
+	if (!display_name[0]) {
+		snprintf(display_name, sizeof(display_name), "%s", account_name);
+	} else if (ra_has_ctrl_chars(display_name)) {
+		ra_secure_zero(credential, sizeof(credential));
+		resp_auth_error(resp, 400, 4, "Invalid characters in displayName.", "INVALID_DISPLAY_NAME",
+		                "Invalid characters in displayName.");
+		return 1;
+	}
+
+	// Case-insensitive username uniqueness pre-check (Roblox usernames are case-insensitive unique).
+	{
+		const char *chk_p[1] = {account_name};
+		hw_app_pg_result cres = {0};
+		if (pg_exec(st->pg, "SELECT 1 FROM roblox_accounts WHERE LOWER(account_name) = LOWER($1) LIMIT 1", 1, chk_p,
+		            &cres) != 0) {
+			pg_result_free(&cres);
+			ra_secure_zero(credential, sizeof(credential));
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		if (cres.row_count > 0) {
+			pg_result_free(&cres);
+			ra_secure_zero(credential, sizeof(credential));
+			ra_audit(st, "denied", "denied", 0, NULL, ip, "account_already_exists");
+			resp_auth_error(resp, 409, 5, "This username is already in use.", "USERNAME_TAKEN",
+			                "This username is already in use.");
+			return 1;
+		}
+		pg_result_free(&cres);
+	}
 
 	uint8_t salt_raw[RA_SALT_BYTES];
 	if (hw_sys_random(salt_raw, sizeof(salt_raw)) != 0) {
@@ -3482,6 +3922,7 @@ static int handle_claim(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	}
 	char salt_hex[RA_SALT_BYTES * 2 + 1];
 	hex_encode_lower(salt_raw, sizeof(salt_raw), salt_hex);
+	ra_secure_zero(salt_raw, sizeof(salt_raw));
 
 	uint8_t hash_raw[HW_SHA256_LEN];
 	compute_cred_hash(st->cred_pepper, salt_hex, credential, cred_len, hash_raw);
@@ -3551,6 +3992,8 @@ static int handle_claim(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	                   "RETURNING account_id";
 	int urc = conn ? pg->ops->exec_params_conn(pg->impl, conn, usql, 6, uparams, &res)
 	               : pg_exec(pg, usql, 6, uparams, &res);
+	ra_secure_zero(salt_hex, sizeof(salt_hex));
+	ra_secure_zero(hash_hex, sizeof(hash_hex));
 	if (urc != 0) {
 		int is_dup = (ci_contains_mem(res.err, strlen(res.err), "unique") ||
 		              ci_contains_mem(res.err, strlen(res.err), "duplicate"));
@@ -3561,7 +4004,8 @@ static int handle_claim(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 			pg->ops->release_conn(pg->impl, conn);
 		}
 		if (is_dup) {
-			hw_app_http_resp_set_json(resp, 409, "{\"error\":\"account already exists\"}\n");
+			resp_auth_error(resp, 409, 5, "This username is already in use.", "USERNAME_TAKEN",
+			                "This username is already in use.");
 		} else {
 			ra_audit(st, "guest_claim", "error", sess.account_id, sess.session_id, ip, "db_update_failed");
 			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
@@ -3619,6 +4063,205 @@ static int handle_claim(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 	return 1;
 }
 
+// GET /roblox/account/users/<account_id>/badges (matches badges.roblox.com/v1/users/{id}/badges)
+static int handle_user_badges(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, const char *id_str) {
+	int64_t target_id = 0;
+	if (!parse_positive_i64(id_str, &target_id)) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
+		return 1;
+	}
+	int64_t limit = 25;
+	char lim_q[16] = "";
+	if (req->query && query_get_param(req->query, "limit", lim_q, sizeof(lim_q))) {
+		int64_t v = 0;
+		if (parse_positive_i64(lim_q, &v)) {
+			if (v > 100) v = 100;
+			limit = v;
+		}
+	}
+
+	hw_app_pg_result tbl = {0};
+	int has_tbl = (pg_exec(st->pg,
+	                       "SELECT to_regclass('public.roblox_catalog_badge_awards')::text, "
+	                       "       to_regclass('public.roblox_catalog_badges')::text",
+	                       0, NULL, &tbl) == 0 &&
+	               tbl.row_count == 1 && tbl.rows[0].col_count >= 2 && tbl.rows[0].cols[0] &&
+	               tbl.rows[0].cols[0][0] && tbl.rows[0].cols[1] && tbl.rows[0].cols[1][0]);
+	pg_result_free(&tbl);
+	if (!has_tbl) {
+		hw_app_http_resp_set_json(resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}\n");
+		return 1;
+	}
+
+	char tid_s[32], lim_s[16];
+	snprintf(tid_s, sizeof(tid_s), "%" PRId64, target_id);
+	snprintf(lim_s, sizeof(lim_s), "%" PRId64, limit);
+	const char *params[2] = {tid_s, lim_s};
+	hw_app_pg_result res = {0};
+	if (pg_exec(st->pg,
+	            "SELECT b.badge_id, b.place_id, b.name, b.description, b.icon_url, b.enabled, "
+	            "       b.awarded_count, EXTRACT(EPOCH FROM a.awarded_at)::bigint "
+	            "FROM roblox_catalog_badge_awards a "
+	            "JOIN roblox_catalog_badges b ON b.badge_id = a.badge_id "
+	            "WHERE a.account_id = $1::bigint "
+	            "ORDER BY a.awarded_at DESC LIMIT $2::int",
+	            2, params, &res) != 0) {
+		pg_result_free(&res);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	if (hw_buf_append(&b, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[", 57) != 0) goto enc_fail;
+	size_t emitted = 0;
+	for (size_t i = 0; i < res.row_count; i++) {
+		if (res.rows[i].col_count < 8) continue;
+		if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+		emitted++;
+		int64_t bid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
+		int64_t pid = res.rows[i].cols[1] ? strtoll(res.rows[i].cols[1], NULL, 10) : 0;
+		const char *bname = res.rows[i].cols[2] ? res.rows[i].cols[2] : "";
+		const char *bdesc = res.rows[i].cols[3] ? res.rows[i].cols[3] : "";
+		const char *bicon = res.rows[i].cols[4] ? res.rows[i].cols[4] : "";
+		int enabled = (res.rows[i].cols[5] && (res.rows[i].cols[5][0] == 't' || res.rows[i].cols[5][0] == '1'));
+		int64_t acnt = res.rows[i].cols[6] ? strtoll(res.rows[i].cols[6], NULL, 10) : 0;
+		int64_t aw_at = res.rows[i].cols[7] ? strtoll(res.rows[i].cols[7], NULL, 10) : 0;
+		char aw_iso[32];
+		ra_quick_format_iso(aw_at, aw_iso);
+
+		char head[64];
+		int hn = snprintf(head, sizeof(head), "{\"id\":%" PRId64 ",\"name\":", bid);
+		if (hn <= 0 || hw_buf_append(&b, head, (size_t)hn) != 0 || json_append_str(&b, bname) != 0 ||
+		    hw_buf_append(&b, ",\"description\":", 15) != 0 || json_append_str(&b, bdesc) != 0 ||
+		    hw_buf_append(&b, ",\"displayName\":", 15) != 0 || json_append_str(&b, bname) != 0 ||
+		    hw_buf_append(&b, ",\"displayDescription\":", 22) != 0 || json_append_str(&b, bdesc) != 0 ||
+		    hw_buf_append(&b, ",\"iconUrl\":", 11) != 0 || json_append_str(&b, bicon) != 0) {
+			goto enc_fail;
+		}
+		char tail[256];
+		int tn = snprintf(tail, sizeof(tail),
+		                  ",\"enabled\":%s,\"iconImageId\":0,\"awardedDate\":\"%s\","
+		                  "\"awarder\":{\"id\":%" PRId64 ",\"type\":\"Place\"},"
+		                  "\"statistics\":{\"awardedCount\":%" PRId64 "}}",
+		                  enabled ? "true" : "false", aw_iso, pid, acnt);
+		if (tn <= 0 || hw_buf_append(&b, tail, (size_t)tn) != 0) goto enc_fail;
+	}
+	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+	pg_result_free(&res);
+	return 1;
+enc_fail:
+	hw_buf_free(&b);
+	pg_result_free(&res);
+	hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
+	return 1;
+}
+
+// GET /roblox/account/users/<account_id>/badges/awarded-dates?badgeIds=1,2,3
+static int handle_user_badges_awarded_dates(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                            const char *id_str) {
+	int64_t target_id = 0;
+	if (!parse_positive_i64(id_str, &target_id)) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
+		return 1;
+	}
+	char raw_ids[1024] = "";
+	if (!req->query || !query_get_param(req->query, "badgeIds", raw_ids, sizeof(raw_ids)) || !raw_ids[0]) {
+		hw_app_http_resp_set_json(resp, 200, "{\"data\":[]}\n");
+		return 1;
+	}
+	int64_t badge_ids[100];
+	size_t badge_count = 0;
+	const char *p = raw_ids;
+	while (*p && badge_count < 100) {
+		while (*p == ',' || *p == ' ' || *p == '\t') p++;
+		if (!*p) break;
+		const char *comma = strchr(p, ',');
+		size_t tok_len = comma ? (size_t)(comma - p) : strlen(p);
+		if (tok_len > 0 && tok_len < 32) {
+			char tok[32];
+			memcpy(tok, p, tok_len);
+			tok[tok_len] = '\0';
+			int64_t bid = 0;
+			if (parse_positive_i64(tok, &bid)) {
+				int dup = 0;
+				for (size_t j = 0; j < badge_count; j++) {
+					if (badge_ids[j] == bid) {
+						dup = 1;
+						break;
+					}
+				}
+				if (!dup) badge_ids[badge_count++] = bid;
+			}
+		}
+		if (!comma) break;
+		p = comma + 1;
+	}
+	if (badge_count == 0) {
+		hw_app_http_resp_set_json(resp, 200, "{\"data\":[]}\n");
+		return 1;
+	}
+
+	hw_app_pg_result tbl = {0};
+	int has_tbl = (pg_exec(st->pg, "SELECT to_regclass('public.roblox_catalog_badge_awards')::text", 0, NULL, &tbl) ==
+	                   0 &&
+	               tbl.row_count == 1 && tbl.rows[0].cols[0] && tbl.rows[0].cols[0][0]);
+	pg_result_free(&tbl);
+	if (!has_tbl) {
+		hw_app_http_resp_set_json(resp, 200, "{\"data\":[]}\n");
+		return 1;
+	}
+
+	char tid_s[32];
+	snprintf(tid_s, sizeof(tid_s), "%" PRId64, target_id);
+	hw_buf b;
+	hw_buf_init(&b);
+	if (hw_buf_append(&b, "{\"data\":[", 9) != 0) goto enc_fail;
+	size_t emitted = 0;
+	for (size_t i = 0; i < badge_count; i++) {
+		char bid_s[32];
+		snprintf(bid_s, sizeof(bid_s), "%" PRId64, badge_ids[i]);
+		const char *params[2] = {tid_s, bid_s};
+		hw_app_pg_result res = {0};
+		if (pg_exec(st->pg,
+		            "SELECT EXTRACT(EPOCH FROM awarded_at)::bigint FROM roblox_catalog_badge_awards "
+		            "WHERE account_id = $1::bigint AND badge_id = $2::bigint LIMIT 1",
+		            2, params, &res) == 0 &&
+		    res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
+			if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) {
+				pg_result_free(&res);
+				goto enc_fail;
+			}
+			emitted++;
+			int64_t aw_at = strtoll(res.rows[0].cols[0], NULL, 10);
+			char aw_iso[32];
+			ra_quick_format_iso(aw_at, aw_iso);
+			char item[96];
+			int n = snprintf(item, sizeof(item), "{\"badgeId\":%" PRId64 ",\"awardedDate\":\"%s\"}", badge_ids[i],
+			                 aw_iso);
+			if (n <= 0 || hw_buf_append(&b, item, (size_t)n) != 0) {
+				pg_result_free(&res);
+				goto enc_fail;
+			}
+		}
+		pg_result_free(&res);
+	}
+	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+	return 1;
+enc_fail:
+	hw_buf_free(&b);
+	hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
+	return 1;
+}
+
 // GET /roblox/account/users/<account_id>
 static int handle_public_profile(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, const char *id_str) {
 	(void)req;
@@ -3651,8 +4294,8 @@ static int handle_public_profile(ra_state *st, const hw_app_http_req *req, hw_ap
 	const char *bio = res.rows[0].cols[3] ? res.rows[0].cols[3] : "";
 	const char *avatar = res.rows[0].cols[4] ? res.rows[0].cols[4] : "";
 	int64_t created_at = res.rows[0].cols[5] ? strtoll(res.rows[0].cols[5], NULL, 10) : 0;
-	int enabled = (res.rows[0].cols[6] && res.rows[0].cols[6][0] == 't') ? 1 : 0;
-	int is_admin = (res.rows[0].cols[7] && res.rows[0].cols[7][0] == 't') ? 1 : 0;
+	int enabled = (res.rows[0].cols[6] && (res.rows[0].cols[6][0] == 't' || res.rows[0].cols[6][0] == '1')) ? 1 : 0;
+	int is_admin = (res.rows[0].cols[7] && (res.rows[0].cols[7][0] == 't' || res.rows[0].cols[7][0] == '1')) ? 1 : 0;
 
 	hw_buf b;
 	hw_buf_init(&b);
@@ -3668,10 +4311,14 @@ static int handle_public_profile(ra_state *st, const hw_app_http_req *req, hw_ap
 		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
 		return 1;
 	}
-	char tail[160];
-	int tn = snprintf(tail, sizeof(tail),
-	                  ",\"createdAt\":%" PRId64 ",\"isBanned\":%s,\"isAdmin\":%s,\"hasVerifiedBadge\":%s}\n",
-	                  created_at, enabled ? "false" : "true", is_admin ? "true" : "false", is_admin ? "true" : "false");
+	char created_iso[32];
+	ra_quick_format_iso(created_at, created_iso);
+	char tail[256];
+	int tn = snprintf(
+	    tail, sizeof(tail),
+	    ",\"created\":\"%s\",\"createdAt\":%" PRId64
+	    ",\"isBanned\":%s,\"externalAppDisplayName\":null,\"isAdmin\":%s,\"hasVerifiedBadge\":%s}\n",
+	    created_iso, created_at, enabled ? "false" : "true", is_admin ? "true" : "false", is_admin ? "true" : "false");
 	if (tn <= 0 || hw_buf_append(&b, tail, (size_t)tn) != 0) {
 		hw_buf_free(&b);
 		pg_result_free(&res);
@@ -3690,6 +4337,15 @@ static int handle_public_profile(ra_state *st, const hw_app_http_req *req, hw_ap
 static int handle_patch_me(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
 	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "patch_me:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "patch_me_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing update payload\"}\n");
 		return 1;
@@ -3703,11 +4359,23 @@ static int handle_patch_me(ra_state *st, const hw_app_http_req *req, hw_app_http
 	char bio[256] = "";
 	char theme[16] = "";
 	int has_display = (json_get_str(body, "displayName", display_name, sizeof(display_name)) == 0);
-	int has_bio = (json_get_str(body, "bio", bio, sizeof(bio)) == 0);
+	int has_bio = (json_get_str(body, "bio", bio, sizeof(bio)) == 0 ||
+	               json_get_str(body, "description", bio, sizeof(bio)) == 0);
 	int has_theme = (json_get_str(body, "theme", theme, sizeof(theme)) == 0);
 	if (!has_display && !has_bio && !has_theme) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"no updatable fields provided\"}\n");
 		return 1;
+	}
+	if (has_display) {
+		ra_trim_ascii(display_name);
+		if (!display_name[0]) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"displayName cannot be empty\"}\n");
+			return 1;
+		}
+		if (ra_has_ctrl_chars(display_name)) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid characters in displayName\"}\n");
+			return 1;
+		}
 	}
 	if (has_theme && strcmp(theme, "light") != 0 && strcmp(theme, "dark") != 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"theme must be light or dark\"}\n");
@@ -3757,6 +4425,8 @@ static int handle_patch_me(ra_state *st, const hw_app_http_req *req, hw_app_http
 	    json_append_str(&b, res.rows[0].cols[1] ? res.rows[0].cols[1] : "") != 0 ||
 	    hw_buf_append(&b, ",\"bio\":", 7) != 0 ||
 	    json_append_str(&b, res.rows[0].cols[2] ? res.rows[0].cols[2] : "") != 0 ||
+	    hw_buf_append(&b, ",\"description\":", 15) != 0 ||
+	    json_append_str(&b, res.rows[0].cols[2] ? res.rows[0].cols[2] : "") != 0 ||
 	    hw_buf_append(&b, ",\"theme\":", 9) != 0 ||
 	    json_append_str(&b, res.rows[0].cols[3] ? res.rows[0].cols[3] : "light") != 0 ||
 	    hw_buf_append(&b, ",\"thumbnail\":", 13) != 0 ||
@@ -3784,6 +4454,15 @@ static int handle_password_rotate(ra_state *st, const hw_app_http_req *req, hw_a
 		return 1;
 	}
 
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "pw_rot:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after) || ra_rl_is_locked(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, ip, "password_rotate_locked");
+		resp_rate_limited(resp, retry_after, "locked_out");
+		return 1;
+	}
+
 	char body[HW_ROBLOX_MAX_BODY_BYTES + 1];
 	memcpy(body, req->body, req->body_len);
 	body[req->body_len] = '\0';
@@ -3798,14 +4477,21 @@ static int handle_password_rotate(ra_state *st, const hw_app_http_req *req, hw_a
 	}
 	ra_secure_zero(body, sizeof(body));
 
-	size_t new_len = strlen(new_cred);
-	if (!current_cred[0] || new_len < RA_MIN_CRED_LEN) {
+	const char *pw_msg = NULL;
+	if (!current_cred[0]) {
 		ra_secure_zero(current_cred, sizeof(current_cred));
 		ra_secure_zero(new_cred, sizeof(new_cred));
-		hw_app_http_resp_set_json(resp, 400,
-		                          "{\"error\":\"currentCredential and newCredential (>=8 chars) required\"}\n");
+		resp_auth_error(resp, 400, 2, "currentCredential required", "INVALID_PASSWORD",
+		                "Current password is required.");
 		return 1;
 	}
+	if (!validate_signup_password(sess.username, new_cred, &pw_msg)) {
+		ra_secure_zero(current_cred, sizeof(current_cred));
+		ra_secure_zero(new_cred, sizeof(new_cred));
+		resp_auth_error(resp, 400, 7, pw_msg, "INVALID_PASSWORD", pw_msg);
+		return 1;
+	}
+	size_t new_len = strlen(new_cred);
 
 	char aid_s[32];
 	snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
@@ -3833,10 +4519,17 @@ static int handle_password_rotate(ra_state *st, const hw_app_http_req *req, hw_a
 	ra_secure_zero(want_hash, sizeof(want_hash));
 	if (!eq) {
 		ra_secure_zero(new_cred, sizeof(new_cred));
+		int lock_s = 0;
+		if (ra_rl_record_fail(st, rl_key, &lock_s)) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, ip, "password_rotate_lockout");
+			resp_rate_limited(resp, lock_s, "locked_out");
+			return 1;
+		}
 		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, ip, "password_mismatch");
 		hw_app_http_resp_set_json(resp, 401, "{\"error\":\"current credential invalid\"}\n");
 		return 1;
 	}
+	ra_rl_clear_fail(st, rl_key);
 
 	uint8_t salt_raw[RA_SALT_BYTES];
 	if (hw_sys_random(salt_raw, sizeof(salt_raw)) != 0) {
@@ -3846,6 +4539,7 @@ static int handle_password_rotate(ra_state *st, const hw_app_http_req *req, hw_a
 	}
 	char salt_hex[RA_SALT_BYTES * 2 + 1];
 	hex_encode_lower(salt_raw, sizeof(salt_raw), salt_hex);
+	ra_secure_zero(salt_raw, sizeof(salt_raw));
 	uint8_t new_hash[HW_SHA256_LEN];
 	compute_cred_hash(st->cred_pepper, salt_hex, new_cred, new_len, new_hash);
 	ra_secure_zero(new_cred, sizeof(new_cred));
@@ -3861,14 +4555,29 @@ static int handle_password_rotate(ra_state *st, const hw_app_http_req *req, hw_a
 	            "UPDATE roblox_accounts SET cred_salt = $1, cred_hash = $2, updated_at = $3::bigint "
 	            "WHERE account_id = $4::bigint",
 	            4, uparams, &ures) != 0) {
+		ra_secure_zero(salt_hex, sizeof(salt_hex));
+		ra_secure_zero(hash_hex, sizeof(hash_hex));
 		pg_result_free(&ures);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"password update failed\"}\n");
 		return 1;
 	}
+	ra_secure_zero(salt_hex, sizeof(salt_hex));
+	ra_secure_zero(hash_hex, sizeof(hash_hex));
 	pg_result_free(&ures);
 
+	// Revoke all other active sessions on password change.
+	const char *rparams[3] = {now_s, aid_s, sess.session_id};
+	hw_app_pg_result rres = {0};
+	int revoked_others = (pg_exec(st->pg,
+	                              "UPDATE roblox_sessions SET revoked_at = $1::bigint "
+	                              "WHERE account_id = $2::bigint AND session_id <> $3 AND revoked_at IS NULL",
+	                              3, rparams, &rres) == 0);
+	pg_result_free(&rres);
+
 	ra_audit(st, "password_rotate", "ok", sess.account_id, sess.session_id, ip, "credential_rotated");
-	hw_app_http_resp_set_json(resp, 200, "{\"ok\":true}\n");
+	hw_app_http_resp_set_json(resp, 200,
+	                          revoked_others ? "{\"ok\":true,\"otherSessionsRevoked\":true}\n"
+	                                         : "{\"ok\":true,\"otherSessionsRevoked\":false}\n");
 	return 1;
 }
 
@@ -3949,9 +4658,11 @@ static int handle_list_sessions(ra_state *st, const hw_app_http_req *req, hw_app
 	hw_buf b;
 	hw_buf_init(&b);
 	if (hw_buf_append(&b, "{\"sessions\":[", 13) != 0) goto encode_err;
+	size_t emitted = 0;
 	for (size_t i = 0; i < res.row_count; i++) {
 		if (res.rows[i].col_count < 5) continue;
-		if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto encode_err;
+		if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto encode_err;
+		emitted++;
 		const char *sid = res.rows[i].cols[0] ? res.rows[i].cols[0] : "";
 		const char *cip = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
 		int64_t created = res.rows[i].cols[2] ? strtoll(res.rows[i].cols[2], NULL, 10) : 0;
@@ -4009,6 +4720,15 @@ encode_err:
 static int handle_revoke_session(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, const char *sid) {
 	hw_roblox_account_session sess;
 	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "rev_sid:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "session_revoke_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!valid_session_id_str(sid)) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid session id\"}\n");
 		return 1;
@@ -4077,7 +4797,8 @@ static int handle_friends_list(ra_state *st, const hw_app_http_req *req, hw_app_
 	                  "  CASE WHEN f.requester_id = $1::bigint THEN f.addressee_id ELSE f.requester_id END "
 	                  "JOIN roblox_presence p ON p.account_id = a.account_id "
 	                  "WHERE (f.requester_id = $1::bigint OR f.addressee_id = $1::bigint) "
-	                  "  AND f.status = 'accepted' AND p.status <> 'offline' AND p.updated_at >= $2::bigint "
+	                  "  AND f.status = 'accepted' AND a.enabled = TRUE "
+	                  "  AND p.status <> 'offline' AND p.updated_at >= $2::bigint "
 	                  "ORDER BY p.updated_at DESC LIMIT 200"
 	                : "SELECT a.account_id, a.account_name, a.display_name, a.avatar_url, "
 	                  "       CASE WHEN p.updated_at >= $2::bigint THEN p.status ELSE 'offline' END, "
@@ -4086,7 +4807,8 @@ static int handle_friends_list(ra_state *st, const hw_app_http_req *req, hw_app_
 	                  "JOIN roblox_accounts a ON a.account_id = "
 	                  "  CASE WHEN f.requester_id = $1::bigint THEN f.addressee_id ELSE f.requester_id END "
 	                  "LEFT JOIN roblox_presence p ON p.account_id = a.account_id "
-	                  "WHERE (f.requester_id = $1::bigint OR f.addressee_id = $1::bigint) AND f.status = 'accepted' "
+	                  "WHERE (f.requester_id = $1::bigint OR f.addressee_id = $1::bigint) "
+	                  "  AND f.status = 'accepted' AND a.enabled = TRUE "
 	                  "ORDER BY a.account_name ASC LIMIT 200";
 
 	const char *params[2] = {aid_s, cutoff_s};
@@ -4100,9 +4822,11 @@ static int handle_friends_list(ra_state *st, const hw_app_http_req *req, hw_app_
 	hw_buf b;
 	hw_buf_init(&b);
 	if (hw_buf_append(&b, "{\"data\":[", 9) != 0) goto enc_fail;
+	size_t emitted = 0;
 	for (size_t i = 0; i < res.row_count; i++) {
 		if (res.rows[i].col_count < 8) continue;
-		if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+		if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+		emitted++;
 		int64_t fid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 		const char *fname = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
 		const char *fdname = (res.rows[i].cols[2] && res.rows[i].cols[2][0]) ? res.rows[i].cols[2] : fname;
@@ -4143,6 +4867,89 @@ enc_fail:
 	return 1;
 }
 
+// GET /roblox/social/friends/statuses?userIds=1,2,3 (matches friends.roblox.com/v1/users/{id}/friends/statuses)
+static int handle_friends_statuses(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	hw_roblox_account_session sess;
+	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+
+	char raw_ids[1024] = "";
+	if (!req->query || !query_get_param(req->query, "userIds", raw_ids, sizeof(raw_ids)) || !raw_ids[0]) {
+		hw_app_http_resp_set_json(resp, 200, "{\"data\":[]}\n");
+		return 1;
+	}
+	int64_t ids[RA_MAX_PRESENCE_IDS];
+	size_t id_count = 0;
+	const char *p = raw_ids;
+	while (*p && id_count < RA_MAX_PRESENCE_IDS) {
+		while (*p == ',' || *p == ' ' || *p == '\t') p++;
+		if (!*p) break;
+		const char *comma = strchr(p, ',');
+		size_t tok_len = comma ? (size_t)(comma - p) : strlen(p);
+		if (tok_len > 0 && tok_len < 32) {
+			char tok[32];
+			memcpy(tok, p, tok_len);
+			tok[tok_len] = '\0';
+			int64_t uid = 0;
+			if (parse_positive_i64(tok, &uid)) {
+				int dup = 0;
+				for (size_t j = 0; j < id_count; j++) {
+					if (ids[j] == uid) {
+						dup = 1;
+						break;
+					}
+				}
+				if (!dup) ids[id_count++] = uid;
+			}
+		}
+		if (!comma) break;
+		p = comma + 1;
+	}
+
+	char aid_s[32];
+	snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
+	hw_buf b;
+	hw_buf_init(&b);
+	if (hw_buf_append(&b, "{\"data\":[", 9) != 0) goto enc_fail;
+	for (size_t i = 0; i < id_count; i++) {
+		if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+		const char *status_s = "NotFriends";
+		if (ids[i] != sess.account_id) {
+			char tid_s[32];
+			snprintf(tid_s, sizeof(tid_s), "%" PRId64, ids[i]);
+			const char *params[2] = {aid_s, tid_s};
+			hw_app_pg_result res = {0};
+			if (pg_exec(st->pg,
+			            "SELECT requester_id, status FROM roblox_friendships "
+			            "WHERE (requester_id = $1::bigint AND addressee_id = $2::bigint) "
+			            "   OR (requester_id = $2::bigint AND addressee_id = $1::bigint) "
+			            "ORDER BY CASE WHEN status = 'accepted' THEN 0 ELSE 1 END LIMIT 1",
+			            2, params, &res) == 0 &&
+			    res.row_count == 1 && res.rows[0].col_count >= 2 && res.rows[0].cols[1]) {
+				if (strcmp(res.rows[0].cols[1], "accepted") == 0) {
+					status_s = "Friends";
+				} else if (strcmp(res.rows[0].cols[1], "pending") == 0) {
+					int64_t req_id = res.rows[0].cols[0] ? strtoll(res.rows[0].cols[0], NULL, 10) : 0;
+					status_s = (req_id == sess.account_id) ? "RequestSent" : "RequestReceived";
+				}
+			}
+			pg_result_free(&res);
+		}
+		char item[96];
+		int n = snprintf(item, sizeof(item), "{\"id\":%" PRId64 ",\"status\":\"%s\"}", ids[i], status_s);
+		if (n <= 0 || hw_buf_append(&b, item, (size_t)n) != 0) goto enc_fail;
+	}
+	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+	return 1;
+enc_fail:
+	hw_buf_free(&b);
+	hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
+	return 1;
+}
+
 // GET /roblox/social/friends/count
 static int handle_friends_count(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
@@ -4153,8 +4960,11 @@ static int handle_friends_count(ra_state *st, const hw_app_http_req *req, hw_app
 	const char *params[1] = {aid_s};
 	hw_app_pg_result res = {0};
 	if (pg_exec(st->pg,
-	            "SELECT COUNT(*) FROM roblox_friendships "
-	            "WHERE (requester_id = $1::bigint OR addressee_id = $1::bigint) AND status = 'accepted'",
+	            "SELECT COUNT(*) FROM roblox_friendships f "
+	            "JOIN roblox_accounts a ON a.account_id = "
+	            "  CASE WHEN f.requester_id = $1::bigint THEN f.addressee_id ELSE f.requester_id END "
+	            "WHERE (f.requester_id = $1::bigint OR f.addressee_id = $1::bigint) "
+	            "  AND f.status = 'accepted' AND a.enabled = TRUE",
 	            1, params, &res) != 0) {
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
@@ -4183,7 +4993,7 @@ static int handle_friend_requests_list(ra_state *st, const hw_app_http_req *req,
 	            "SELECT a.account_id, a.account_name, a.display_name, a.avatar_url, f.created_at "
 	            "FROM roblox_friendships f "
 	            "JOIN roblox_accounts a ON a.account_id = f.requester_id "
-	            "WHERE f.addressee_id = $1::bigint AND f.status = 'pending' "
+	            "WHERE f.addressee_id = $1::bigint AND f.status = 'pending' AND a.enabled = TRUE "
 	            "ORDER BY f.created_at DESC LIMIT 100",
 	            1, params, &res) != 0) {
 		pg_result_free(&res);
@@ -4194,9 +5004,11 @@ static int handle_friend_requests_list(ra_state *st, const hw_app_http_req *req,
 	hw_buf b;
 	hw_buf_init(&b);
 	if (hw_buf_append(&b, "{\"data\":[", 9) != 0) goto enc_fail;
+	size_t emitted = 0;
 	for (size_t i = 0; i < res.row_count; i++) {
 		if (res.rows[i].col_count < 5) continue;
-		if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+		if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+		emitted++;
 		int64_t rid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 		const char *rname = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
 		const char *rdname = (res.rows[i].cols[2] && res.rows[i].cols[2][0]) ? res.rows[i].cols[2] : rname;
@@ -4231,7 +5043,16 @@ enc_fail:
 // POST /roblox/social/friends/request (body: {"targetUserId": N} or {"accountId": N})
 static int handle_friend_request_send(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "fr_req:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "friend_request_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing targetUserId\"}\n");
 		return 1;
@@ -4255,6 +5076,26 @@ static int handle_friend_request_send(ra_state *st, const hw_app_http_req *req, 
 	snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
 	snprintf(tid_s, sizeof(tid_s), "%" PRId64, target_id);
 	snprintf(now_s, sizeof(now_s), "%" PRId64, ra_now_sec(st));
+
+	// Reject friend requests to missing, disabled, or unclaimed guest accounts.
+	{
+		const char *chk_p[1] = {tid_s};
+		hw_app_pg_result chk_r = {0};
+		if (pg_exec(st->pg,
+		            "SELECT 1 FROM roblox_accounts "
+		            "WHERE account_id = $1::bigint AND enabled = TRUE AND COALESCE(is_guest, FALSE) = FALSE LIMIT 1",
+		            1, chk_p, &chk_r) != 0) {
+			pg_result_free(&chk_r);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		int t_exists = (chk_r.row_count == 1);
+		pg_result_free(&chk_r);
+		if (!t_exists) {
+			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"target user not found or unavailable\"}\n");
+			return 1;
+		}
+	}
 
 	// Check if reverse pending request exists; if so, accept it automatically.
 	const char *rev_params[3] = {now_s, tid_s, aid_s};
@@ -4283,7 +5124,7 @@ static int handle_friend_request_send(ra_state *st, const hw_app_http_req *req, 
 	            "RETURNING status",
 	            3, params, &res) != 0) {
 		pg_result_free(&res);
-		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"target user not found or unavailable\"}\n");
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
 	}
 	const char *st_str = (res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) ? res.rows[0].cols[0]
@@ -4300,7 +5141,16 @@ static int handle_friend_request_send(ra_state *st, const hw_app_http_req *req, 
 static int handle_friend_respond(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, const char *id_str,
                                  int accept) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "fr_rsp:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "friend_respond_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	int64_t requester_id = 0;
 	if (!parse_positive_i64(id_str, &requester_id)) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
@@ -4340,7 +5190,16 @@ static int handle_friend_respond(ra_state *st, const hw_app_http_req *req, hw_ap
 // DELETE /roblox/social/friends/<id>
 static int handle_unfriend(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, const char *id_str) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "unfr:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "unfriend_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	int64_t other_id = 0;
 	if (!parse_positive_i64(id_str, &other_id)) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
@@ -4384,8 +5243,12 @@ static int handle_follow(ra_state *st, const hw_app_http_req *req, hw_app_http_r
 		hw_app_pg_result res = {0};
 		if (pg_exec(st->pg,
 		            "SELECT "
-		            "  (SELECT COUNT(*) FROM roblox_follows WHERE followee_id = $1::bigint), "
-		            "  (SELECT COUNT(*) FROM roblox_follows WHERE follower_id = $1::bigint)",
+		            "  (SELECT COUNT(*) FROM roblox_follows f "
+		            "   JOIN roblox_accounts a ON a.account_id = f.follower_id "
+		            "   WHERE f.followee_id = $1::bigint AND a.enabled = TRUE), "
+		            "  (SELECT COUNT(*) FROM roblox_follows f "
+		            "   JOIN roblox_accounts a ON a.account_id = f.followee_id "
+		            "   WHERE f.follower_id = $1::bigint AND a.enabled = TRUE)",
 		            1, params, &res) != 0 ||
 		    res.row_count != 1 || res.rows[0].col_count < 2) {
 			pg_result_free(&res);
@@ -4403,7 +5266,7 @@ static int handle_follow(ra_state *st, const hw_app_http_req *req, hw_app_http_r
 	}
 
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
 	if (target_id == sess.account_id) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"cannot follow self\"}\n");
 		return 1;
@@ -4413,6 +5276,31 @@ static int handle_follow(ra_state *st, const hw_app_http_req *req, hw_app_http_r
 	snprintf(now_s, sizeof(now_s), "%" PRId64, ra_now_sec(st));
 
 	if (strcmp(req->method, "POST") == 0) {
+		char rl_key[64];
+		snprintf(rl_key, sizeof(rl_key), "follow:%" PRId64, sess.account_id);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "follow_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
+			return 1;
+		}
+		const char *chk_p[1] = {tid_s};
+		hw_app_pg_result chk_r = {0};
+		if (pg_exec(st->pg,
+		            "SELECT 1 FROM roblox_accounts "
+		            "WHERE account_id = $1::bigint AND enabled = TRUE AND COALESCE(is_guest, FALSE) = FALSE LIMIT 1",
+		            1, chk_p, &chk_r) != 0) {
+			pg_result_free(&chk_r);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		int t_exists = (chk_r.row_count == 1);
+		pg_result_free(&chk_r);
+		if (!t_exists) {
+			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"target user not found\"}\n");
+			return 1;
+		}
 		const char *params[3] = {aid_s, tid_s, now_s};
 		hw_app_pg_result res = {0};
 		if (pg_exec(st->pg,
@@ -4420,7 +5308,7 @@ static int handle_follow(ra_state *st, const hw_app_http_req *req, hw_app_http_r
 		            "VALUES ($1::bigint, $2::bigint, $3::bigint) ON CONFLICT DO NOTHING",
 		            3, params, &res) != 0) {
 			pg_result_free(&res);
-			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"target user not found\"}\n");
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 			return 1;
 		}
 		pg_result_free(&res);
@@ -4467,6 +5355,12 @@ static int handle_presence_heartbeat(ra_state *st, const hw_app_http_req *req, h
 		(void)json_get_str(body, "roomId", room_id, sizeof(room_id));
 		(void)json_get_str(body, "lastLocation", last_loc, sizeof(last_loc));
 	}
+	ra_trim_ascii(room_id);
+	ra_trim_ascii(last_loc);
+	if (ra_has_ctrl_chars(room_id) || ra_has_ctrl_chars(last_loc)) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid presence field\"}\n");
+		return 1;
+	}
 	if (strcmp(status, "offline") != 0 && strcmp(status, "online") != 0 && strcmp(status, "in_game") != 0 &&
 	    strcmp(status, "in_studio") != 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid presence status\"}\n");
@@ -4474,7 +5368,14 @@ static int handle_presence_heartbeat(ra_state *st, const hw_app_http_req *req, h
 	}
 	if (place_id < 0) place_id = 0;
 	if (!last_loc[0]) {
-		snprintf(last_loc, sizeof(last_loc), "%s", strcmp(status, "in_game") == 0 ? "In Game" : "Website");
+		const char *def_loc = "Website";
+		if (strcmp(status, "in_game") == 0)
+			def_loc = "In Game";
+		else if (strcmp(status, "in_studio") == 0)
+			def_loc = "Roblox Studio";
+		else if (strcmp(status, "offline") == 0)
+			def_loc = "Offline";
+		snprintf(last_loc, sizeof(last_loc), "%s", def_loc);
 	}
 
 	int64_t now = ra_now_sec(st);
@@ -4521,9 +5422,8 @@ static int handle_presence_users(ra_state *st, const hw_app_http_req *req, hw_ap
 	// Parse integer array from "userIds":[1,2,3]
 	int64_t ids[RA_MAX_PRESENCE_IDS];
 	size_t id_count = 0;
-	const char *p = strstr(body, "\"userIds\"");
-	if (p) p = strchr(p, '[');
-	if (!p) {
+	const char *p = json_find_value(body, "userIds");
+	if (!p || *p != '[') {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"userIds array required\"}\n");
 		return 1;
 	}
@@ -4531,10 +5431,20 @@ static int handle_presence_users(ra_state *st, const hw_app_http_req *req, hw_ap
 	while (*p && *p != ']' && id_count < RA_MAX_PRESENCE_IDS) {
 		while (*p && (*p == ' ' || *p == '\t' || *p == ',' || *p == '\r' || *p == '\n')) p++;
 		if (*p == ']') break;
+		errno = 0;
 		char *eptr = NULL;
 		long long v = strtoll(p, &eptr, 10);
-		if (eptr == p) break;
-		if (v > 0) ids[id_count++] = (int64_t)v;
+		if (eptr == p || errno == ERANGE) break;
+		if (v > 0) {
+			int dup = 0;
+			for (size_t j = 0; j < id_count; j++) {
+				if (ids[j] == (int64_t)v) {
+					dup = 1;
+					break;
+				}
+			}
+			if (!dup) ids[id_count++] = (int64_t)v;
+		}
 		p = eptr;
 	}
 
@@ -4578,10 +5488,21 @@ static int handle_presence_users(ra_state *st, const hw_app_http_req *req, hw_ap
 			pg_result_free(&res);
 			goto enc_fail;
 		}
-		char tail[128];
-		int tn = snprintf(tail, sizeof(tail),
-		                  ",\"placeId\":%" PRId64 ",\"userId\":%" PRId64 ",\"updatedAt\":%" PRId64 "}", place_id,
-		                  ids[i], updated_at);
+		char last_online_iso[32] = "";
+		if (updated_at > 0) ra_quick_format_iso(updated_at, last_online_iso);
+		char tail[224];
+		int tn;
+		if (place_id > 0) {
+			tn = snprintf(tail, sizeof(tail),
+			              ",\"placeId\":%" PRId64 ",\"rootPlaceId\":%" PRId64 ",\"userId\":%" PRId64
+			              ",\"lastOnline\":\"%s\",\"updatedAt\":%" PRId64 "}",
+			              place_id, place_id, ids[i], last_online_iso, updated_at);
+		} else {
+			tn = snprintf(tail, sizeof(tail),
+			              ",\"placeId\":0,\"rootPlaceId\":null,\"userId\":%" PRId64
+			              ",\"lastOnline\":\"%s\",\"updatedAt\":%" PRId64 "}",
+			              ids[i], last_online_iso, updated_at);
+		}
 		pg_result_free(&res);
 		if (tn <= 0 || hw_buf_append(&b, tail, (size_t)tn) != 0) goto enc_fail;
 	}
@@ -4614,9 +5535,15 @@ static int handle_unread_count(ra_state *st, const hw_app_http_req *req, hw_app_
 		if (pg_exec(
 		        st->pg,
 		        "SELECT (SELECT COUNT(*) FROM roblox_notifications WHERE account_id = $1::bigint AND is_read = FALSE) + "
-		        "       (SELECT COUNT(*) FROM roblox_friendships WHERE addressee_id = $1::bigint AND status = 'pending')",
-		        1, params, &res) == 0 &&
-		    res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
+		        "       (SELECT COUNT(*) FROM roblox_friendships f "
+		        "        JOIN roblox_accounts a ON a.account_id = f.requester_id "
+		        "        WHERE f.addressee_id = $1::bigint AND f.status = 'pending' AND a.enabled = TRUE)",
+		        1, params, &res) != 0) {
+			pg_result_free(&res);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		if (res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
 			count = strtoll(res.rows[0].cols[0], NULL, 10);
 		}
 		pg_result_free(&res);
@@ -4628,8 +5555,12 @@ static int handle_unread_count(ra_state *st, const hw_app_http_req *req, hw_app_
 	if (pg_exec(st->pg,
 	            "SELECT COUNT(*) FROM roblox_private_messages "
 	            "WHERE recipient_id = $1::bigint AND is_read = FALSE AND archived_by_recipient = FALSE",
-	            1, params, &res) == 0 &&
-	    res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
+	            1, params, &res) != 0) {
+		pg_result_free(&res);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
 		count = strtoll(res.rows[0].cols[0], NULL, 10);
 	}
 	pg_result_free(&res);
@@ -4645,17 +5576,8 @@ static int handle_unread_count(ra_state *st, const hw_app_http_req *req, hw_app_
 static int json_get_raw_container(const char *body, const char *key, char open_ch, char close_ch, char *out,
                                   size_t cap) {
 	if (!body || !key || !out || cap < 3) return -1;
-	char pat[64];
-	int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
-	if (pn <= 0 || (size_t)pn >= sizeof(pat)) return -1;
-	const char *p = strstr(body, pat);
-	if (!p) return -1;
-	p += pn;
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-	if (*p != ':') return -1;
-	p++;
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-	if (*p != open_ch) return -1;
+	const char *p = json_find_value(body, key);
+	if (!p || *p != open_ch) return -1;
 	const char *start = p;
 	int depth = 0;
 	int in_str = 0;
@@ -4701,7 +5623,7 @@ static int handle_avatar_rules(hw_app_http_resp *resp) {
 	    "\"bodyType\":{\"min\":0.0,\"max\":1.0,\"increment\":0.01}},"
 	    "\"wearableAssetTypes\":[\"Hat\",\"HairAccessory\",\"FaceAccessory\",\"NeckAccessory\","
 	    "\"ShoulderAccessory\",\"FrontAccessory\",\"BackAccessory\",\"WaistAccessory\","
-	    "\"Shirt\",\"Pants\",\"TShirt\",\"Face\",\"Gear\",\"Bundle\"],"
+	    "\"Shirt\",\"Pants\",\"TShirt\",\"Face\",\"Gear\",\"Bundle\",\"EmoteAnimation\"],"
 	    "\"bodyColorsPalette\":["
 	    "{\"brickColorId\":1,\"hexColor\":\"#F2F3F3\",\"name\":\"White\"},"
 	    "{\"brickColorId\":23,\"hexColor\":\"#0D69AC\",\"name\":\"Bright blue\"},"
@@ -4711,7 +5633,7 @@ static int handle_avatar_rules(hw_app_http_resp *resp) {
 	    "{\"brickColorId\":119,\"hexColor\":\"#A4BD47\",\"name\":\"Br. yellowish green\"},"
 	    "{\"brickColorId\":199,\"hexColor\":\"#635F62\",\"name\":\"Dark stone grey\"},"
 	    "{\"brickColorId\":1001,\"hexColor\":\"#F8F8F8\",\"name\":\"Institutional white\"}"
-	    "],\"maxOutfits\":50}\n";
+	    "],\"bundlesEnabledForUser\":true,\"emotesEnabledForUser\":true,\"maxOutfits\":50}\n";
 	hw_app_http_resp_set_json(resp, 200, k_rules);
 	return 1;
 }
@@ -4727,10 +5649,12 @@ static int respond_avatar_state(ra_state *st, int64_t account_id, hw_app_http_re
 	const char *scales =
 	    "{\"height\":1.0,\"width\":1.0,\"head\":1.0,\"depth\":1.0,\"proportion\":0.0,\"bodyType\":0.0}";
 	const char *wearing = "[]";
+	const char *emotes = "[]";
 	int64_t updated_at = 0;
 
 	if (pg_exec(st->pg,
-	            "SELECT rig_type, body_colors_json, scales_json, wearing_json, updated_at "
+	            "SELECT rig_type, body_colors_json, scales_json, wearing_json, updated_at, "
+	            "       COALESCE(emotes_json, '[]') "
 	            "FROM roblox_avatars WHERE account_id = $1::bigint LIMIT 1",
 	            1, params, &res) == 0 &&
 	    res.row_count == 1 && res.rows[0].col_count >= 5) {
@@ -4739,6 +5663,9 @@ static int respond_avatar_state(ra_state *st, int64_t account_id, hw_app_http_re
 		if (res.rows[0].cols[2]) scales = res.rows[0].cols[2];
 		if (res.rows[0].cols[3]) wearing = res.rows[0].cols[3];
 		if (res.rows[0].cols[4]) updated_at = strtoll(res.rows[0].cols[4], NULL, 10);
+		if (res.rows[0].col_count >= 6 && res.rows[0].cols[5] && res.rows[0].cols[5][0]) {
+			emotes = res.rows[0].cols[5];
+		}
 	}
 
 	hw_app_pg_result ares = {0};
@@ -4759,7 +5686,9 @@ static int respond_avatar_state(ra_state *st, int64_t account_id, hw_app_http_re
 	    hw_buf_append(&b, ",\"scales\":", 10) != 0 || hw_buf_append(&b, scales, strlen(scales)) != 0 ||
 	    hw_buf_append(&b, ",\"assets\":", 10) != 0 || hw_buf_append(&b, wearing, strlen(wearing)) != 0 ||
 	    hw_buf_append(&b, ",\"wearing\":", 11) != 0 || hw_buf_append(&b, wearing, strlen(wearing)) != 0 ||
-	    hw_buf_append(&b, ",\"thumbnail\":", 13) != 0 || json_append_str(&b, thumb_url) != 0) {
+	    hw_buf_append(&b, ",\"emotes\":", 10) != 0 || hw_buf_append(&b, emotes, strlen(emotes)) != 0 ||
+	    hw_buf_append(&b, ",\"defaultShirtApplied\":false,\"defaultPantsApplied\":false,\"thumbnail\":", 70) != 0 ||
+	    json_append_str(&b, thumb_url) != 0) {
 		hw_buf_free(&b);
 		pg_result_free(&ares);
 		pg_result_free(&res);
@@ -4781,6 +5710,104 @@ static int respond_avatar_state(ra_state *st, int64_t account_id, hw_app_http_re
 	hw_buf_free(&b);
 	pg_result_free(&ares);
 	pg_result_free(&res);
+	return 1;
+}
+
+// GET /roblox/avatar/users/<id>/currently-wearing (matches avatar.roblox.com/v1/users/{id}/currently-wearing)
+static int handle_avatar_currently_wearing(ra_state *st, hw_app_http_resp *resp, const char *id_str) {
+	int64_t target_id = 0;
+	if (!parse_positive_i64(id_str, &target_id)) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
+		return 1;
+	}
+	char aid_s[32];
+	snprintf(aid_s, sizeof(aid_s), "%" PRId64, target_id);
+	const char *params[1] = {aid_s};
+	hw_app_pg_result res = {0};
+	const char *wearing = "[]";
+	if (pg_exec(st->pg, "SELECT COALESCE(wearing_json, '[]') FROM roblox_avatars WHERE account_id = $1::bigint LIMIT 1",
+	            1, params, &res) == 0 &&
+	    res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
+		wearing = res.rows[0].cols[0];
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	if (hw_buf_append(&b, "{\"assetIds\":[", 13) != 0) goto enc_fail;
+	size_t emitted = 0;
+	if (wearing[0] == '[') {
+		const char *wp = wearing + 1;
+		while (*wp && *wp != ']') {
+			while (*wp && (*wp == ' ' || *wp == '\t' || *wp == ',' || *wp == '\r' || *wp == '\n')) wp++;
+			if (!*wp || *wp == ']') break;
+			int64_t aid = 0;
+			if (*wp == '{') {
+				const char *os = wp;
+				int d = 0, ins = 0;
+				while (*wp) {
+					if (ins) {
+						if (*wp == '\\' && wp[1]) {
+							wp += 2;
+							continue;
+						}
+						if (*wp == '"') ins = 0;
+					} else {
+						if (*wp == '"')
+							ins = 1;
+						else if (*wp == '{')
+							d++;
+						else if (*wp == '}') {
+							d--;
+							if (d == 0) {
+								wp++;
+								break;
+							}
+						}
+					}
+					wp++;
+				}
+				size_t olen = (size_t)(wp - os);
+				if (olen > 0 && olen < 512) {
+					char obj[512];
+					memcpy(obj, os, olen);
+					obj[olen] = '\0';
+					if (json_get_i64(obj, "id", &aid) != 0) (void)json_get_i64(obj, "assetId", &aid);
+				}
+			} else if (*wp == '"') {
+				wp++;
+				while (*wp && *wp != '"') {
+					if (*wp == '\\' && wp[1]) wp++;
+					wp++;
+				}
+				if (*wp == '"') wp++;
+			} else {
+				errno = 0;
+				char *ep = NULL;
+				long long v = strtoll(wp, &ep, 10);
+				if (ep == wp) break;
+				if (errno != ERANGE && v > 0) aid = (int64_t)v;
+				wp = ep;
+			}
+			if (aid > 0) {
+				if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+				char num[32];
+				int n = snprintf(num, sizeof(num), "%" PRId64, aid);
+				if (n <= 0 || hw_buf_append(&b, num, (size_t)n) != 0) goto enc_fail;
+				emitted++;
+			}
+		}
+	}
+	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+	pg_result_free(&res);
+	return 1;
+enc_fail:
+	hw_buf_free(&b);
+	pg_result_free(&res);
+	hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
 	return 1;
 }
 
@@ -4836,10 +5863,12 @@ static int handle_avatar_update(ra_state *st, const hw_app_http_req *req, hw_app
 	char colors[512] = "";
 	char scales[512] = "";
 	char wearing[2048] = "";
+	char emotes[2048] = "";
 	int has_colors = (json_get_raw_container(body, "bodyColors", '{', '}', colors, sizeof(colors)) == 0);
 	int has_scales = (json_get_raw_container(body, "scales", '{', '}', scales, sizeof(scales)) == 0);
 	int has_wearing = (json_get_raw_container(body, "assets", '[', ']', wearing, sizeof(wearing)) == 0 ||
 	                   json_get_raw_container(body, "wearing", '[', ']', wearing, sizeof(wearing)) == 0);
+	int has_emotes = (json_get_raw_container(body, "emotes", '[', ']', emotes, sizeof(emotes)) == 0);
 	int has_thumb = 0;
 	if (json_get_str(body, "thumbnailDataUrl", thumb_data_url, RA_MAX_THUMB_DATA_URL + 1) == 0 && thumb_data_url[0]) {
 		size_t tlen = strlen(thumb_data_url);
@@ -4852,9 +5881,15 @@ static int handle_avatar_update(ra_state *st, const hw_app_http_req *req, hw_app
 		has_thumb = 1;
 	}
 	free(body);
-	if (!has_rig && !has_colors && !has_scales && !has_wearing && !has_thumb) {
+	if (!has_rig && !has_colors && !has_scales && !has_wearing && !has_emotes && !has_thumb) {
 		free(thumb_data_url);
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"no avatar fields provided\"}\n");
+		return 1;
+	}
+	if ((has_colors && !ra_valid_json_text(colors)) || (has_scales && !ra_valid_json_text(scales)) ||
+	    (has_wearing && !ra_valid_json_text(wearing)) || (has_emotes && !ra_valid_json_text(emotes))) {
+		free(thumb_data_url);
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid json in avatar field\"}\n");
 		return 1;
 	}
 
@@ -4881,8 +5916,13 @@ static int handle_avatar_update(ra_state *st, const hw_app_http_req *req, hw_app
 				if (*wp == '"') {
 					wp++;
 					size_t n = 0;
-					while (*wp && *wp != '"' && n + 1 < sizeof(item_key)) {
+					while (*wp && *wp != '"') {
 						if (*wp == '\\' && wp[1]) wp++;
+						if (n + 1 >= sizeof(item_key)) {
+							free(thumb_data_url);
+							hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid wearing item\"}\n");
+							return 1;
+						}
 						item_key[n++] = *wp++;
 					}
 					item_key[n] = '\0';
@@ -4913,36 +5953,56 @@ static int handle_avatar_update(ra_state *st, const hw_app_http_req *req, hw_app
 						wp++;
 					}
 					size_t olen = (size_t)(wp - obj_s);
-					if (olen < 512) {
-						char obj[512];
-						memcpy(obj, obj_s, olen);
-						obj[olen] = '\0';
-						if (json_get_str(obj, "itemKey", item_key, sizeof(item_key)) != 0) {
-							(void)json_get_i64(obj, "id", &item_num);
+					if (olen == 0 || olen >= 512) {
+						free(thumb_data_url);
+						hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid wearing item\"}\n");
+						return 1;
+					}
+					char obj[512];
+					memcpy(obj, obj_s, olen);
+					obj[olen] = '\0';
+					if (json_get_str(obj, "itemKey", item_key, sizeof(item_key)) != 0 || !item_key[0]) {
+						item_key[0] = '\0';
+						if (json_get_i64(obj, "id", &item_num) != 0) {
+							(void)json_get_i64(obj, "assetId", &item_num);
 						}
 					}
 				} else {
+					errno = 0;
 					char *eptr = NULL;
 					long long v = strtoll(wp, &eptr, 10);
-					if (eptr == wp) break;
+					if (eptr == wp || errno == ERANGE) {
+						free(thumb_data_url);
+						hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid wearing item\"}\n");
+						return 1;
+					}
 					item_num = (int64_t)v;
 					wp = eptr;
 				}
 
-				if (item_key[0] || item_num > 0) {
+				if (!item_key[0] && item_num <= 0) {
+					free(thumb_data_url);
+					hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid wearing item\"}\n");
+					return 1;
+				}
+				{
 					char num_s[32];
 					snprintf(num_s, sizeof(num_s), "%" PRId64, item_num);
 					const char *op[3] = {aid_s, item_key, num_s};
 					hw_app_pg_result ores = {0};
-					int owned =
-					    (pg_exec(
-					         st->pg,
-					         "SELECT 1 FROM roblox_market_ownership "
-					         "WHERE account_id = $1::bigint AND quantity > 0 "
-					         "  AND (($2 <> '' AND item_key = $2) OR ($3::bigint > 0 AND (place_id = $3::bigint OR item_key = $3))) "
-					         "LIMIT 1",
-					         3, op, &ores) == 0 &&
-					     ores.row_count == 1);
+					if (pg_exec(st->pg,
+					            "SELECT 1 FROM roblox_market_ownership "
+					            "WHERE account_id = $1::bigint AND quantity > 0 "
+					            "  AND (($2 <> '' AND item_key = $2) OR "
+					            "       ($3::bigint > 0 AND (place_id = $3::bigint OR item_key = $3))) "
+					            "LIMIT 1",
+					            3, op, &ores) != 0) {
+						pg_result_free(&ores);
+						free(thumb_data_url);
+						hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+						return 1;
+					}
+					int owned = (ores.row_count == 1);
 					pg_result_free(&ores);
 					if (!owned) {
 						free(thumb_data_url);
@@ -4970,13 +6030,14 @@ static int handle_avatar_update(ra_state *st, const hw_app_http_req *req, hw_app
 	}
 	pg_result_free(&ires);
 
-	const char *uparams[6] = {
+	const char *uparams[7] = {
 	    has_rig ? rig : NULL,
 	    has_colors ? colors : NULL,
 	    has_scales ? scales : NULL,
 	    has_wearing ? wearing : NULL,
 	    now_s,
 	    aid_s,
+	    has_emotes ? emotes : NULL,
 	};
 	hw_app_pg_result ures = {0};
 	if (pg_exec(st->pg,
@@ -4985,9 +6046,10 @@ static int handle_avatar_update(ra_state *st, const hw_app_http_req *req, hw_app
 	            "  body_colors_json = COALESCE($2, body_colors_json), "
 	            "  scales_json = COALESCE($3, scales_json), "
 	            "  wearing_json = COALESCE($4, wearing_json), "
+	            "  emotes_json = COALESCE($7, emotes_json), "
 	            "  updated_at = $5::bigint "
 	            "WHERE account_id = $6::bigint",
-	            6, uparams, &ures) != 0) {
+	            7, uparams, &ures) != 0) {
 		pg_result_free(&ures);
 		free(thumb_data_url);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"avatar update failed\"}\n");
@@ -5063,7 +6125,6 @@ static int handle_avatar_headshot_upload(ra_state *st, const hw_app_http_req *re
 	free(body);
 	size_t tlen = ok_parse ? strlen(thumb_data_url) : 0;
 	if (!ok_parse || tlen <= sizeof(k_png_prefix) - 1 || tlen > k_max_headshot_len ||
-	    strncmp(thumb_data_url, k_png_prefix, sizeof(k_png_prefix) - 1) != 0 ||
 	    !ra_valid_thumbnail_data_url(thumb_data_url, tlen)) {
 		free(thumb_data_url);
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid thumbnailDataUrl\"}\n");
@@ -5119,9 +6180,11 @@ static int handle_avatar_outfits(ra_state *st, const hw_app_http_req *req, hw_ap
 		hw_buf b;
 		hw_buf_init(&b);
 		if (hw_buf_append(&b, "{\"data\":[", 9) != 0) goto enc_err;
+		size_t emitted = 0;
 		for (size_t i = 0; i < res.row_count; i++) {
 			if (res.rows[i].col_count < 7) continue;
-			if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_err;
+			if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_err;
+			emitted++;
 			int64_t oid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 			const char *name = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
 			const char *rig = res.rows[i].cols[2] ? res.rows[i].cols[2] : "R15";
@@ -5157,6 +6220,13 @@ static int handle_avatar_outfits(ra_state *st, const hw_app_http_req *req, hw_ap
 	}
 
 	if (strcmp(req->method, "POST") == 0) {
+		if (sess.is_guest) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "guest_claim_required");
+			resp_auth_error(resp, 403, 403, "claim_required", "GUEST_ACCOUNT_UNCLAIMED",
+			                "Claim your Guest account to perform this action.");
+			return 1;
+		}
 		if (!req->body || req->body_len == 0) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing outfit payload\"}\n");
 			return 1;
@@ -5165,8 +6235,13 @@ static int handle_avatar_outfits(ra_state *st, const hw_app_http_req *req, hw_ap
 		memcpy(body, req->body, req->body_len);
 		body[req->body_len] = '\0';
 		char name[64] = "";
-		if (json_get_str(body, "name", name, sizeof(name)) != 0 || !name[0]) {
+		if (json_get_str(body, "name", name, sizeof(name)) != 0) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"outfit name required\"}\n");
+			return 1;
+		}
+		ra_trim_ascii(name);
+		if (!name[0] || ra_has_ctrl_chars(name)) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid outfit name\"}\n");
 			return 1;
 		}
 		char now_s[32];
@@ -5176,8 +6251,12 @@ static int handle_avatar_outfits(ra_state *st, const hw_app_http_req *req, hw_ap
 		const char *cparams[1] = {aid_s};
 		hw_app_pg_result cres = {0};
 		if (pg_exec(st->pg, "SELECT COUNT(*) FROM roblox_avatar_outfits WHERE account_id = $1::bigint", 1, cparams,
-		            &cres) == 0 &&
-		    cres.row_count == 1 && cres.rows[0].cols[0] && strtoll(cres.rows[0].cols[0], NULL, 10) >= RA_MAX_OUTFITS) {
+		            &cres) != 0) {
+			pg_result_free(&cres);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		if (cres.row_count == 1 && cres.rows[0].cols[0] && strtoll(cres.rows[0].cols[0], NULL, 10) >= RA_MAX_OUTFITS) {
 			pg_result_free(&cres);
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"outfit limit reached\"}\n");
 			return 1;
@@ -5222,7 +6301,16 @@ static int handle_avatar_outfits(ra_state *st, const hw_app_http_req *req, hw_ap
 static int handle_avatar_outfit_item(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
                                      const char *id_str, int wear) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "av_outf:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "avatar_outfit_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	int64_t oid = 0;
 	if (!parse_positive_i64(id_str, &oid)) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid outfit id\"}\n");
@@ -5257,6 +6345,18 @@ static int handle_avatar_outfit_item(ra_state *st, const hw_app_http_req *req, h
 			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"outfit not found\"}\n");
 			return 1;
 		}
+		// Clear stale headshot URL when switching to a saved outfit.
+		const char *ap[2] = {now_s, aid_s};
+		hw_app_pg_result ares = {0};
+		(void)pg_exec(st->pg,
+		              "UPDATE roblox_accounts SET avatar_url = '', updated_at = $1::bigint "
+		              "WHERE account_id = $2::bigint",
+		              2, ap, &ares);
+		pg_result_free(&ares);
+		const char *sp[1] = {aid_s};
+		hw_app_pg_result sres = {0};
+		(void)pg_exec(st->pg, "UPDATE roblox_sessions SET avatar_url = '' WHERE account_id = $1::bigint", 1, sp, &sres);
+		pg_result_free(&sres);
 		return respond_avatar_state(st, sess.account_id, resp);
 	}
 
@@ -5289,18 +6389,25 @@ static int handle_groups_collection(ra_state *st, const hw_app_http_req *req, hw
 	if (strcmp(req->method, "GET") == 0) {
 		char q[64] = "";
 		int has_q = query_get_param(req->query, "q", q, sizeof(q));
-		char pattern[80] = "";
+		char pattern[160] = "";
 		const char *params[1] = {pattern};
 		hw_app_pg_result res = {0};
 		int rc;
 		if (has_q && q[0]) {
-			snprintf(pattern, sizeof(pattern), "%%%s%%", q);
+			size_t pn = 0;
+			pattern[pn++] = '%';
+			for (size_t qi = 0; q[qi] && pn + 3 < sizeof(pattern); qi++) {
+				if (q[qi] == '%' || q[qi] == '_' || q[qi] == '\\') pattern[pn++] = '\\';
+				pattern[pn++] = q[qi];
+			}
+			pattern[pn++] = '%';
+			pattern[pn] = '\0';
 			rc = pg_exec(st->pg,
 			             "SELECT g.group_id, g.name, g.description, g.owner_id, a.account_name, g.emblem_url, "
 			             "       g.shout_body, g.public_entry, "
 			             "       (SELECT COUNT(*) FROM roblox_group_members m WHERE m.group_id = g.group_id) "
 			             "FROM roblox_groups g JOIN roblox_accounts a ON a.account_id = g.owner_id "
-			             "WHERE g.name ILIKE $1 ORDER BY g.group_id DESC LIMIT 50",
+			             "WHERE g.name ILIKE $1 ESCAPE '\\' ORDER BY g.group_id DESC LIMIT 50",
 			             1, params, &res);
 		} else {
 			rc = pg_exec(st->pg,
@@ -5319,9 +6426,11 @@ static int handle_groups_collection(ra_state *st, const hw_app_http_req *req, hw
 		hw_buf b;
 		hw_buf_init(&b);
 		if (hw_buf_append(&b, "{\"data\":[", 9) != 0) goto enc_fail;
+		size_t emitted = 0;
 		for (size_t i = 0; i < res.row_count; i++) {
 			if (res.rows[i].col_count < 9) continue;
-			if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+			if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+			emitted++;
 			int64_t gid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 			const char *gname = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
 			const char *gdesc = res.rows[i].cols[2] ? res.rows[i].cols[2] : "";
@@ -5329,7 +6438,7 @@ static int handle_groups_collection(ra_state *st, const hw_app_http_req *req, hw
 			const char *oname = res.rows[i].cols[4] ? res.rows[i].cols[4] : "";
 			const char *emblem = res.rows[i].cols[5] ? res.rows[i].cols[5] : "";
 			const char *shout = res.rows[i].cols[6] ? res.rows[i].cols[6] : "";
-			int pub = (res.rows[i].cols[7] && res.rows[i].cols[7][0] == 't') ? 1 : 0;
+			int pub = (res.rows[i].cols[7] && (res.rows[i].cols[7][0] == 't' || res.rows[i].cols[7][0] == '1')) ? 1 : 0;
 			int64_t mcnt = res.rows[i].cols[8] ? strtoll(res.rows[i].cols[8], NULL, 10) : 0;
 			char head[64];
 			int hn = snprintf(head, sizeof(head), "{\"id\":%" PRId64 ",\"name\":", gid);
@@ -5366,7 +6475,16 @@ static int handle_groups_collection(ra_state *st, const hw_app_http_req *req, hw
 
 	if (strcmp(req->method, "POST") == 0) {
 		hw_roblox_account_session sess;
-		if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+		if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+		char rl_key[64];
+		snprintf(rl_key, sizeof(rl_key), "grp_crt:%" PRId64, sess.account_id);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "group_create_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
+			return 1;
+		}
 		if (!req->body || req->body_len == 0) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing group payload\"}\n");
 			return 1;
@@ -5378,12 +6496,32 @@ static int handle_groups_collection(ra_state *st, const hw_app_http_req *req, hw
 		char name[64] = "";
 		char desc[512] = "";
 		char emblem[256] = "";
-		if (json_get_str(body, "name", name, sizeof(name)) != 0 || strlen(name) < 3) {
+		if (json_get_str(body, "name", name, sizeof(name)) != 0) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"group name (>=3 chars) required\"}\n");
 			return 1;
 		}
-		(void)json_get_str(body, "description", desc, sizeof(desc));
-		(void)json_get_str(body, "emblemUrl", emblem, sizeof(emblem));
+		ra_trim_ascii(name);
+		if (strlen(name) < 3 || ra_has_ctrl_chars(name)) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"group name (>=3 chars) required\"}\n");
+			return 1;
+		}
+		if (json_get_str(body, "description", desc, sizeof(desc)) == 0) {
+			ra_trim_ascii(desc);
+			if (ra_has_ctrl_chars(desc)) {
+				hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid characters in description\"}\n");
+				return 1;
+			}
+		}
+		if (json_get_str(body, "emblemUrl", emblem, sizeof(emblem)) == 0) {
+			ra_trim_ascii(emblem);
+		}
+		if (emblem[0] &&
+		    (ra_has_ctrl_chars(emblem) || strncmp(emblem, "//", 2) == 0 ||
+		     (strncmp(emblem, "/", 1) != 0 && strncasecmp(emblem, "https://", 8) != 0 &&
+		      strncasecmp(emblem, "http://", 7) != 0))) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid emblemUrl scheme\"}\n");
+			return 1;
+		}
 
 		char aid_s[32], now_s[32];
 		snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
@@ -5457,7 +6595,8 @@ static int handle_group_detail(ra_state *st, hw_app_http_resp *resp, int64_t gid
 	if (pg_exec(st->pg,
 	            "SELECT g.group_id, g.name, g.description, g.owner_id, a.account_name, g.emblem_url, "
 	            "       g.shout_body, g.shout_updated_at, g.public_entry, g.created_at, "
-	            "       (SELECT COUNT(*) FROM roblox_group_members m WHERE m.group_id = g.group_id) "
+	            "       (SELECT COUNT(*) FROM roblox_group_members m WHERE m.group_id = g.group_id), "
+	            "       a.display_name, COALESCE(a.is_admin, FALSE)::text "
 	            "FROM roblox_groups g JOIN roblox_accounts a ON a.account_id = g.owner_id "
 	            "WHERE g.group_id = $1::bigint LIMIT 1",
 	            1, params, &res) != 0) {
@@ -5465,7 +6604,7 @@ static int handle_group_detail(ra_state *st, hw_app_http_resp *resp, int64_t gid
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
 	}
-	if (res.row_count != 1 || res.rows[0].col_count < 11) {
+	if (res.row_count != 1 || res.rows[0].col_count < 13) {
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"group not found\"}\n");
 		return 1;
@@ -5477,9 +6616,11 @@ static int handle_group_detail(ra_state *st, hw_app_http_resp *resp, int64_t gid
 	const char *emblem = res.rows[0].cols[5] ? res.rows[0].cols[5] : "";
 	const char *shout = res.rows[0].cols[6] ? res.rows[0].cols[6] : "";
 	int64_t shout_at = res.rows[0].cols[7] ? strtoll(res.rows[0].cols[7], NULL, 10) : 0;
-	int pub = (res.rows[0].cols[8] && res.rows[0].cols[8][0] == 't') ? 1 : 0;
+	int pub = (res.rows[0].cols[8] && (res.rows[0].cols[8][0] == 't' || res.rows[0].cols[8][0] == '1')) ? 1 : 0;
 	int64_t created = res.rows[0].cols[9] ? strtoll(res.rows[0].cols[9], NULL, 10) : 0;
 	int64_t mcnt = res.rows[0].cols[10] ? strtoll(res.rows[0].cols[10], NULL, 10) : 0;
+	const char *odname = (res.rows[0].cols[11] && res.rows[0].cols[11][0]) ? res.rows[0].cols[11] : oname;
+	int o_verified = (res.rows[0].cols[12] && (res.rows[0].cols[12][0] == 't' || res.rows[0].cols[12][0] == '1')) ? 1 : 0;
 
 	hw_buf b;
 	hw_buf_init(&b);
@@ -5494,11 +6635,15 @@ static int handle_group_detail(ra_state *st, hw_app_http_resp *resp, int64_t gid
 	char mid[96];
 	int mn = snprintf(mid, sizeof(mid),
 	                  ",\"updated\":%" PRId64 "},\"owner\":{\"userId\":%" PRId64 ",\"username\":", shout_at, owner_id);
-	if (mn <= 0 || hw_buf_append(&b, mid, (size_t)mn) != 0 || json_append_str(&b, oname) != 0) goto enc_fail;
-	char tail[128];
+	if (mn <= 0 || hw_buf_append(&b, mid, (size_t)mn) != 0 || json_append_str(&b, oname) != 0 ||
+	    hw_buf_append(&b, ",\"displayName\":", 15) != 0 || json_append_str(&b, odname) != 0) {
+		goto enc_fail;
+	}
+	char tail[192];
 	int tn = snprintf(tail, sizeof(tail),
-	                  "},\"memberCount\":%" PRId64 ",\"publicEntryAllowed\":%s,\"createdAt\":%" PRId64 "}\n", mcnt,
-	                  pub ? "true" : "false", created);
+	                  ",\"hasVerifiedBadge\":%s},\"memberCount\":%" PRId64
+	                  ",\"publicEntryAllowed\":%s,\"createdAt\":%" PRId64 "}\n",
+	                  o_verified ? "true" : "false", mcnt, pub ? "true" : "false", created);
 	if (tn <= 0 || hw_buf_append(&b, tail, (size_t)tn) != 0) goto enc_fail;
 	resp->status = 200;
 	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
@@ -5550,7 +6695,16 @@ static int group_get_actor_rank(ra_state *st, int64_t gid, int64_t uid, int *out
 static int handle_group_membership(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid,
                                    int joining) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "grp_mem:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "group_membership_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	char gid_s[32], aid_s[32], now_s[32];
 	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
 	snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
@@ -5577,6 +6731,10 @@ static int handle_group_membership(ra_state *st, const hw_app_http_req *req, hw_
 		if (!inserted) {
 			int arank = -1, is_owner = 0;
 			int grc = group_get_actor_rank(st, gid, sess.account_id, &arank, &is_owner);
+			if (grc < 0) {
+				hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+				return 1;
+			}
 			if (grc == 1) {
 				hw_app_http_resp_set_json(resp, 404, "{\"error\":\"group not found\"}\n");
 				return 1;
@@ -5620,8 +6778,29 @@ static int handle_group_membership(ra_state *st, const hw_app_http_req *req, hw_
 	return 1;
 }
 
+// Verify group exists; returns 1 if found, 0 if response was written (404 or 503).
+static int group_exists_check(ra_state *st, int64_t gid, hw_app_http_resp *resp) {
+	char gid_s[32];
+	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
+	const char *params[1] = {gid_s};
+	hw_app_pg_result chk = {0};
+	if (pg_exec(st->pg, "SELECT 1 FROM roblox_groups WHERE group_id = $1::bigint LIMIT 1", 1, params, &chk) != 0) {
+		pg_result_free(&chk);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 0;
+	}
+	int exists = (chk.row_count == 1);
+	pg_result_free(&chk);
+	if (!exists) {
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"group not found\"}\n");
+		return 0;
+	}
+	return 1;
+}
+
 // GET /roblox/groups/<id>/roles
 static int handle_group_roles(ra_state *st, hw_app_http_resp *resp, int64_t gid) {
+	if (!group_exists_check(st, gid, resp)) return 1;
 	char gid_s[32];
 	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
 	const char *params[1] = {gid_s};
@@ -5640,9 +6819,11 @@ static int handle_group_roles(ra_state *st, hw_app_http_resp *resp, int64_t gid)
 	char head[64];
 	int hn = snprintf(head, sizeof(head), "{\"groupId\":%" PRId64 ",\"roles\":[", gid);
 	if (hn <= 0 || hw_buf_append(&b, head, (size_t)hn) != 0) goto enc_fail;
+	size_t emitted = 0;
 	for (size_t i = 0; i < res.row_count; i++) {
 		if (res.rows[i].col_count < 5) continue;
-		if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+		if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+		emitted++;
 		int64_t rid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 		const char *rname = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
 		int rank = res.rows[i].cols[2] ? atoi(res.rows[i].cols[2]) : 0;
@@ -5675,7 +6856,16 @@ enc_fail:
 // POST /roblox/groups/<id>/roles
 static int handle_group_roles_create(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "grp_rol:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "group_role_create_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing role payload\"}\n");
 		return 1;
@@ -5687,15 +6877,26 @@ static int handle_group_roles_create(ra_state *st, const hw_app_http_req *req, h
 	char name[64] = "";
 	char desc[256] = "";
 	int64_t rank_i = 0;
-	if (json_get_str(body, "name", name, sizeof(name)) != 0 || !name[0]) {
+	if (json_get_str(body, "name", name, sizeof(name)) != 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"role name required\"}\n");
+		return 1;
+	}
+	ra_trim_ascii(name);
+	if (!name[0] || ra_has_ctrl_chars(name)) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid role name\"}\n");
 		return 1;
 	}
 	if (json_get_i64(body, "rank", &rank_i) != 0 || rank_i < 1 || rank_i > 254) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"rank must be between 1 and 254\"}\n");
 		return 1;
 	}
-	(void)json_get_str(body, "description", desc, sizeof(desc));
+	if (json_get_str(body, "description", desc, sizeof(desc)) == 0) {
+		ra_trim_ascii(desc);
+		if (ra_has_ctrl_chars(desc)) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid characters in role description\"}\n");
+			return 1;
+		}
+	}
 
 	int actor_rank = -1, is_owner = 0;
 	int grc = group_get_actor_rank(st, gid, sess.account_id, &actor_rank, &is_owner);
@@ -5762,7 +6963,16 @@ static int handle_group_roles_create(ra_state *st, const hw_app_http_req *req, h
 static int handle_group_role_update(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid,
                                     int64_t role_id) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "grp_ru:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "group_role_update_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing role payload\"}\n");
 		return 1;
@@ -5819,14 +7029,20 @@ static int handle_group_role_update(ra_state *st, const hw_app_http_req *req, hw
 
 	char tmp_name[64] = "";
 	if (json_get_str(body, "name", tmp_name, sizeof(tmp_name)) == 0) {
-		if (!tmp_name[0]) {
-			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"role name cannot be empty\"}\n");
+		ra_trim_ascii(tmp_name);
+		if (!tmp_name[0] || ra_has_ctrl_chars(tmp_name)) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid role name\"}\n");
 			return 1;
 		}
 		snprintf(new_name, sizeof(new_name), "%s", tmp_name);
 	}
 	char tmp_desc[256] = "";
 	if (json_get_str(body, "description", tmp_desc, sizeof(tmp_desc)) == 0) {
+		ra_trim_ascii(tmp_desc);
+		if (ra_has_ctrl_chars(tmp_desc)) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid characters in role description\"}\n");
+			return 1;
+		}
 		snprintf(new_desc, sizeof(new_desc), "%s", tmp_desc);
 	}
 	int64_t parsed_rank = 0;
@@ -5927,7 +7143,16 @@ static int handle_group_role_update(ra_state *st, const hw_app_http_req *req, hw
 static int handle_group_role_delete(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid,
                                     int64_t role_id) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "grp_rd:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "group_role_delete_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 
 	int actor_rank = -1, is_owner = 0;
 	int grc = group_get_actor_rank(st, gid, sess.account_id, &actor_rank, &is_owner);
@@ -6022,6 +7247,7 @@ static int handle_group_wall(ra_state *st, const hw_app_http_req *req, hw_app_ht
 	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
 
 	if (strcmp(req->method, "GET") == 0) {
+		if (!group_exists_check(st, gid, resp)) return 1;
 		const char *params[1] = {gid_s};
 		hw_app_pg_result res = {0};
 		if (pg_exec(st->pg,
@@ -6036,9 +7262,11 @@ static int handle_group_wall(ra_state *st, const hw_app_http_req *req, hw_app_ht
 		hw_buf b;
 		hw_buf_init(&b);
 		if (hw_buf_append(&b, "{\"data\":[", 9) != 0) goto enc_fail;
+		size_t emitted = 0;
 		for (size_t i = 0; i < res.row_count; i++) {
 			if (res.rows[i].col_count < 6) continue;
-			if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+			if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+			emitted++;
 			int64_t pid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 			int64_t uid = res.rows[i].cols[1] ? strtoll(res.rows[i].cols[1], NULL, 10) : 0;
 			const char *uname = res.rows[i].cols[2] ? res.rows[i].cols[2] : "";
@@ -6073,7 +7301,16 @@ static int handle_group_wall(ra_state *st, const hw_app_http_req *req, hw_app_ht
 
 	if (strcmp(req->method, "POST") == 0) {
 		hw_roblox_account_session sess;
-		if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+		if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+		char rl_key[64];
+		snprintf(rl_key, sizeof(rl_key), "grp_wall:%" PRId64, sess.account_id);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "group_wall_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
+			return 1;
+		}
 		if (!req->body || req->body_len == 0) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing wall post body\"}\n");
 			return 1;
@@ -6082,7 +7319,12 @@ static int handle_group_wall(ra_state *st, const hw_app_http_req *req, hw_app_ht
 		memcpy(body, req->body, req->body_len);
 		body[req->body_len] = '\0';
 		char text[512] = "";
-		if (json_get_str(body, "body", text, sizeof(text)) != 0 || !text[0]) {
+		if (json_get_str(body, "body", text, sizeof(text)) != 0) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"body required\"}\n");
+			return 1;
+		}
+		ra_trim_ascii(text);
+		if (!text[0]) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"body required\"}\n");
 			return 1;
 		}
@@ -6096,13 +7338,17 @@ static int handle_group_wall(ra_state *st, const hw_app_http_req *req, hw_app_ht
 		hw_app_pg_result mres = {0};
 		if (pg_exec(st->pg,
 		            "SELECT 1 FROM roblox_group_members WHERE group_id = $1::bigint AND account_id = $2::bigint", 2,
-		            mcheck, &mres) != 0 ||
-		    mres.row_count != 1) {
+		            mcheck, &mres) != 0) {
 			pg_result_free(&mres);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		int is_member = (mres.row_count == 1);
+		pg_result_free(&mres);
+		if (!is_member) {
 			hw_app_http_resp_set_json(resp, 403, "{\"error\":\"group membership required\"}\n");
 			return 1;
 		}
-		pg_result_free(&mres);
 
 		const char *params[4] = {gid_s, aid_s, text, now_s};
 		hw_app_pg_result res = {0};
@@ -6129,7 +7375,16 @@ static int handle_group_wall(ra_state *st, const hw_app_http_req *req, hw_app_ht
 // PATCH / PUT /roblox/groups/<id>/shout (owner or rank >= 200)
 static int handle_group_shout(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "grp_sht:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "group_shout_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing shout payload\"}\n");
 		return 1;
@@ -6140,6 +7395,26 @@ static int handle_group_shout(ra_state *st, const hw_app_http_req *req, hw_app_h
 	char msg[256] = "";
 	if (json_get_str(body, "message", msg, sizeof(msg)) != 0 && json_get_str(body, "body", msg, sizeof(msg)) != 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"message required\"}\n");
+		return 1;
+	}
+	ra_trim_ascii(msg);
+	if (ra_has_ctrl_chars(msg)) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid characters in shout message\"}\n");
+		return 1;
+	}
+
+	int actor_rank = -1, is_owner = 0;
+	int grc = group_get_actor_rank(st, gid, sess.account_id, &actor_rank, &is_owner);
+	if (grc < 0) {
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (grc == 1) {
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"group not found\"}\n");
+		return 1;
+	}
+	if (!is_owner && actor_rank < 200) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"insufficient group permissions\"}\n");
 		return 1;
 	}
 
@@ -6203,9 +7478,11 @@ static int handle_chat_conversations(ra_state *st, const hw_app_http_req *req, h
 		hw_buf b;
 		hw_buf_init(&b);
 		if (hw_buf_append(&b, "{\"conversations\":[", 18) != 0) goto enc_fail;
+		size_t emitted = 0;
 		for (size_t i = 0; i < res.row_count; i++) {
 			if (res.rows[i].col_count < 5) continue;
-			if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+			if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+			emitted++;
 			int64_t cid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 			const char *title = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
 			const char *ctype = res.rows[i].cols[2] ? res.rows[i].cols[2] : "one_to_one";
@@ -6237,6 +7514,13 @@ static int handle_chat_conversations(ra_state *st, const hw_app_http_req *req, h
 	}
 
 	if (strcmp(req->method, "POST") == 0) {
+		if (sess.is_guest) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "guest_claim_required");
+			resp_auth_error(resp, 403, 403, "claim_required", "GUEST_ACCOUNT_UNCLAIMED",
+			                "Claim your Guest account to perform this action.");
+			return 1;
+		}
 		if (!req->body || req->body_len == 0) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing conversation payload\"}\n");
 			return 1;
@@ -6247,6 +7531,11 @@ static int handle_chat_conversations(ra_state *st, const hw_app_http_req *req, h
 
 		char title[64] = "";
 		(void)json_get_str(body, "title", title, sizeof(title));
+		ra_trim_ascii(title);
+		if (ra_has_ctrl_chars(title)) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid characters in title\"}\n");
+			return 1;
+		}
 		int64_t participant_id = 0;
 		(void)json_get_i64(body, "participantUserId", &participant_id);
 		if (participant_id <= 0) (void)json_get_i64(body, "targetUserId", &participant_id);
@@ -6258,6 +7547,22 @@ static int handle_chat_conversations(ra_state *st, const hw_app_http_req *req, h
 		char pid_s[32], now_s[32];
 		snprintf(pid_s, sizeof(pid_s), "%" PRId64, participant_id);
 		snprintf(now_s, sizeof(now_s), "%" PRId64, ra_now_sec(st));
+
+		// Verify target participant exists and is enabled before creating the conversation row.
+		const char *chk_p[1] = {pid_s};
+		hw_app_pg_result chk_r = {0};
+		if (pg_exec(st->pg, "SELECT 1 FROM roblox_accounts WHERE account_id = $1::bigint AND enabled = TRUE LIMIT 1",
+		            1, chk_p, &chk_r) != 0) {
+			pg_result_free(&chk_r);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		int p_exists = (chk_r.row_count == 1);
+		pg_result_free(&chk_r);
+		if (!p_exists) {
+			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"participant user not found\"}\n");
+			return 1;
+		}
 
 		const char *cparams[3] = {title, aid_s, now_s};
 		hw_app_pg_result cres = {0};
@@ -6288,7 +7593,7 @@ static int handle_chat_conversations(ra_state *st, const hw_app_http_req *req, h
 		            "VALUES ($1::bigint, $2::bigint, $3::bigint) ON CONFLICT DO NOTHING",
 		            3, p2, &pres) != 0) {
 			pg_result_free(&pres);
-			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"participant user not found\"}\n");
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 			return 1;
 		}
 		pg_result_free(&pres);
@@ -6372,13 +7677,17 @@ static int handle_chat_messages(ra_state *st, const hw_app_http_req *req, hw_app
 	hw_app_pg_result pres = {0};
 	if (pg_exec(st->pg,
 	            "SELECT 1 FROM roblox_chat_participants WHERE conversation_id = $1::bigint AND account_id = $2::bigint",
-	            2, pcheck, &pres) != 0 ||
-	    pres.row_count != 1) {
+	            2, pcheck, &pres) != 0) {
 		pg_result_free(&pres);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	int is_member = (pres.row_count == 1);
+	pg_result_free(&pres);
+	if (!is_member) {
 		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"not a conversation participant\"}\n");
 		return 1;
 	}
-	pg_result_free(&pres);
 
 	if (strcmp(req->method, "GET") == 0) {
 		const char *params[1] = {cid_s};
@@ -6395,9 +7704,11 @@ static int handle_chat_messages(ra_state *st, const hw_app_http_req *req, hw_app
 		hw_buf b;
 		hw_buf_init(&b);
 		if (hw_buf_append(&b, "{\"messages\":[", 13) != 0) goto enc_fail;
+		size_t emitted = 0;
 		for (size_t i = 0; i < res.row_count; i++) {
 			if (res.rows[i].col_count < 5) continue;
-			if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+			if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+			emitted++;
 			int64_t mid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 			int64_t sid = res.rows[i].cols[1] ? strtoll(res.rows[i].cols[1], NULL, 10) : 0;
 			const char *sname = res.rows[i].cols[2] ? res.rows[i].cols[2] : "";
@@ -6429,6 +7740,22 @@ static int handle_chat_messages(ra_state *st, const hw_app_http_req *req, hw_app
 	}
 
 	if (strcmp(req->method, "POST") == 0) {
+		if (sess.is_guest) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "guest_claim_required");
+			resp_auth_error(resp, 403, 403, "claim_required", "GUEST_ACCOUNT_UNCLAIMED",
+			                "Claim your Guest account to perform this action.");
+			return 1;
+		}
+		char rl_key[64];
+		snprintf(rl_key, sizeof(rl_key), "chat_msg:%" PRId64, sess.account_id);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "chat_message_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
+			return 1;
+		}
 		if (!req->body || req->body_len == 0) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing message content\"}\n");
 			return 1;
@@ -6442,6 +7769,7 @@ static int handle_chat_messages(ra_state *st, const hw_app_http_req *req, hw_app
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"content required\"}\n");
 			return 1;
 		}
+		ra_trim_ascii(content);
 		if (!content[0]) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"empty message\"}\n");
 			return 1;
@@ -6522,9 +7850,11 @@ static int handle_private_messages(ra_state *st, const hw_app_http_req *req, hw_
 		hw_buf b;
 		hw_buf_init(&b);
 		if (hw_buf_append(&b, "{\"collection\":[", 15) != 0) goto enc_fail;
+		size_t emitted = 0;
 		for (size_t i = 0; i < res.row_count; i++) {
 			if (res.rows[i].col_count < 9) continue;
-			if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+			if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+			emitted++;
 			int64_t mid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 			int64_t sid = res.rows[i].cols[1] ? strtoll(res.rows[i].cols[1], NULL, 10) : 0;
 			const char *sname = res.rows[i].cols[2] ? res.rows[i].cols[2] : "";
@@ -6532,7 +7862,7 @@ static int handle_private_messages(ra_state *st, const hw_app_http_req *req, hw_
 			const char *rname = res.rows[i].cols[4] ? res.rows[i].cols[4] : "";
 			const char *subj = res.rows[i].cols[5] ? res.rows[i].cols[5] : "";
 			const char *mbody = res.rows[i].cols[6] ? res.rows[i].cols[6] : "";
-			int is_read = (res.rows[i].cols[7] && res.rows[i].cols[7][0] == 't') ? 1 : 0;
+			int is_read = (res.rows[i].cols[7] && (res.rows[i].cols[7][0] == 't' || res.rows[i].cols[7][0] == '1')) ? 1 : 0;
 			int64_t created = res.rows[i].cols[8] ? strtoll(res.rows[i].cols[8], NULL, 10) : 0;
 			char mh[96];
 			int mhn = snprintf(mh, sizeof(mh), "{\"id\":%" PRId64 ",\"sender\":{\"id\":%" PRId64 ",\"name\":", mid,
@@ -6565,6 +7895,22 @@ static int handle_private_messages(ra_state *st, const hw_app_http_req *req, hw_
 	}
 
 	if (strcmp(req->method, "POST") == 0) {
+		if (sess.is_guest) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "guest_claim_required");
+			resp_auth_error(resp, 403, 403, "claim_required", "GUEST_ACCOUNT_UNCLAIMED",
+			                "Claim your Guest account to perform this action.");
+			return 1;
+		}
+		char rl_key[64];
+		snprintf(rl_key, sizeof(rl_key), "pm_send:%" PRId64, sess.account_id);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "pm_send_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
+			return 1;
+		}
 		if (!req->body || req->body_len == 0) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing message payload\"}\n");
 			return 1;
@@ -6578,13 +7924,35 @@ static int handle_private_messages(ra_state *st, const hw_app_http_req *req, hw_
 		char mbody[1024] = "";
 		(void)json_get_str(body, "subject", subject, sizeof(subject));
 		(void)json_get_str(body, "body", mbody, sizeof(mbody));
+		ra_trim_ascii(subject);
+		ra_trim_ascii(mbody);
 		if (recipient_id <= 0 || recipient_id == sess.account_id || !subject[0] || !mbody[0]) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"recipientId, subject, and body required\"}\n");
+			return 1;
+		}
+		if (ra_has_ctrl_chars(subject)) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid characters in subject\"}\n");
 			return 1;
 		}
 		char rid_s[32], now_s[32];
 		snprintf(rid_s, sizeof(rid_s), "%" PRId64, recipient_id);
 		snprintf(now_s, sizeof(now_s), "%" PRId64, ra_now_sec(st));
+		const char *chk_p[1] = {rid_s};
+		hw_app_pg_result chk = {0};
+		if (pg_exec(st->pg,
+		            "SELECT 1 FROM roblox_accounts "
+		            "WHERE account_id = $1::bigint AND COALESCE(enabled, TRUE) = TRUE LIMIT 1",
+		            1, chk_p, &chk) != 0) {
+			pg_result_free(&chk);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		int r_exists = (chk.row_count == 1);
+		pg_result_free(&chk);
+		if (!r_exists) {
+			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"recipient not found\"}\n");
+			return 1;
+		}
 		const char *params[5] = {aid_s, rid_s, subject, mbody, now_s};
 		hw_app_pg_result res = {0};
 		if (pg_exec(st->pg,
@@ -6593,7 +7961,7 @@ static int handle_private_messages(ra_state *st, const hw_app_http_req *req, hw_
 		            5, params, &res) != 0 ||
 		    res.row_count != 1 || !res.rows[0].cols[0]) {
 			pg_result_free(&res);
-			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"recipient not found\"}\n");
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 			return 1;
 		}
 		int64_t mid = strtoll(res.rows[0].cols[0], NULL, 10);
@@ -6638,6 +8006,193 @@ static int handle_pm_action(ra_state *st, const hw_app_http_req *req, hw_app_htt
 
 // ---- Wave-3: batch users, followers/following lists, notifications, group members/wall-delete, chat WS ----
 
+// GET /roblox/account/users/search?keyword=...&limit=... (matches users.roblox.com/v1/users/search)
+static int handle_users_search(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	char kw[64] = "";
+	if (!req->query ||
+	    (!query_get_param(req->query, "keyword", kw, sizeof(kw)) && !query_get_param(req->query, "q", kw, sizeof(kw)))) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"keyword required\"}\n");
+		return 1;
+	}
+	ra_trim_ascii(kw);
+	if (strlen(kw) < 2 || ra_has_ctrl_chars(kw)) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"keyword must be at least 2 characters\"}\n");
+		return 1;
+	}
+	int64_t limit = 25;
+	char lim_q[16] = "";
+	if (query_get_param(req->query, "limit", lim_q, sizeof(lim_q))) {
+		int64_t v = 0;
+		if (parse_positive_i64(lim_q, &v)) {
+			if (v > 100) v = 100;
+			limit = v;
+		}
+	}
+
+	char pattern[160];
+	size_t pn = 0;
+	pattern[pn++] = '%';
+	for (size_t i = 0; kw[i] && pn + 3 < sizeof(pattern); i++) {
+		if (kw[i] == '%' || kw[i] == '_' || kw[i] == '\\') pattern[pn++] = '\\';
+		pattern[pn++] = kw[i];
+	}
+	pattern[pn++] = '%';
+	pattern[pn] = '\0';
+
+	char lim_s[16];
+	snprintf(lim_s, sizeof(lim_s), "%" PRId64, limit);
+	const char *params[2] = {pattern, lim_s};
+	hw_app_pg_result res = {0};
+	if (pg_exec(st->pg,
+	            "SELECT account_id, account_name, display_name, avatar_url, COALESCE(is_admin, FALSE)::text "
+	            "FROM roblox_accounts "
+	            "WHERE enabled = TRUE AND COALESCE(is_guest, FALSE) = FALSE "
+	            "  AND (account_name ILIKE $1 ESCAPE '\\' OR display_name ILIKE $1 ESCAPE '\\') "
+	            "ORDER BY account_id ASC LIMIT $2::int",
+	            2, params, &res) != 0) {
+		pg_result_free(&res);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	if (hw_buf_append(&b, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[", 57) != 0) goto enc_fail;
+	size_t emitted = 0;
+	for (size_t i = 0; i < res.row_count; i++) {
+		if (res.rows[i].col_count < 5) continue;
+		if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+		emitted++;
+		int64_t uid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
+		const char *uname = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
+		const char *dname = (res.rows[i].cols[2] && res.rows[i].cols[2][0]) ? res.rows[i].cols[2] : uname;
+		const char *avatar = res.rows[i].cols[3] ? res.rows[i].cols[3] : "";
+		int is_admin = (res.rows[i].cols[4] && (res.rows[i].cols[4][0] == 't' || res.rows[i].cols[4][0] == '1'));
+		char head[64];
+		int hn = snprintf(head, sizeof(head), "{\"id\":%" PRId64 ",\"name\":", uid);
+		if (hn <= 0 || hw_buf_append(&b, head, (size_t)hn) != 0 || json_append_str(&b, uname) != 0 ||
+		    hw_buf_append(&b, ",\"displayName\":", 15) != 0 || json_append_str(&b, dname) != 0 ||
+		    hw_buf_append(&b, ",\"thumbnail\":", 13) != 0 || json_append_str(&b, avatar) != 0) {
+			goto enc_fail;
+		}
+		char tail[96];
+		int tn = snprintf(tail, sizeof(tail), ",\"previousUsernames\":[],\"hasVerifiedBadge\":%s}",
+		                  is_admin ? "true" : "false");
+		if (tn <= 0 || hw_buf_append(&b, tail, (size_t)tn) != 0) goto enc_fail;
+	}
+	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+	pg_result_free(&res);
+	return 1;
+enc_fail:
+	hw_buf_free(&b);
+	pg_result_free(&res);
+	hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
+	return 1;
+}
+
+// POST /roblox/account/users/by-usernames (matches users.roblox.com/v1/usernames/users)
+static int handle_users_by_usernames(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	if (!req->body || req->body_len == 0) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"usernames array required\"}\n");
+		return 1;
+	}
+	char body[HW_ROBLOX_MAX_BODY_BYTES + 1];
+	memcpy(body, req->body, req->body_len);
+	body[req->body_len] = '\0';
+
+	int exclude_banned = 0;
+	(void)json_get_bool(body, "excludeBannedUsers", &exclude_banned);
+
+	const char *p = json_find_value(body, "usernames");
+	if (!p || *p != '[') {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"usernames array required\"}\n");
+		return 1;
+	}
+	p++;
+	char names[RA_MAX_PRESENCE_IDS][64];
+	size_t name_count = 0;
+	while (*p && *p != ']' && name_count < RA_MAX_PRESENCE_IDS) {
+		while (*p && (*p == ' ' || *p == '\t' || *p == ',' || *p == '\r' || *p == '\n')) p++;
+		if (*p == ']') break;
+		if (*p != '"') break;
+		p++;
+		char tmp[64];
+		size_t n = 0;
+		while (*p && *p != '"') {
+			if (*p == '\\' && p[1]) p++;
+			if (n + 1 < sizeof(tmp)) tmp[n++] = *p;
+			p++;
+		}
+		if (*p != '"') break;
+		p++;
+		tmp[n] = '\0';
+		ra_trim_ascii(tmp);
+		if (!tmp[0] || ra_has_ctrl_chars(tmp)) continue;
+		int dup = 0;
+		for (size_t j = 0; j < name_count; j++) {
+			if (strcasecmp(names[j], tmp) == 0) {
+				dup = 1;
+				break;
+			}
+		}
+		if (!dup) snprintf(names[name_count++], sizeof(names[0]), "%s", tmp);
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	if (hw_buf_append(&b, "{\"data\":[", 9) != 0) goto enc_fail;
+	size_t emitted = 0;
+	for (size_t i = 0; i < name_count; i++) {
+		const char *params[1] = {names[i]};
+		hw_app_pg_result res = {0};
+		if (pg_exec(st->pg,
+		            "SELECT account_id, account_name, display_name, enabled, COALESCE(is_admin, FALSE)::text "
+		            "FROM roblox_accounts WHERE LOWER(account_name) = LOWER($1) LIMIT 1",
+		            1, params, &res) == 0 &&
+		    res.row_count == 1 && res.rows[0].col_count >= 5) {
+			int enabled = (res.rows[0].cols[3] && (res.rows[0].cols[3][0] == 't' || res.rows[0].cols[3][0] == '1'));
+			if (exclude_banned && !enabled) {
+				pg_result_free(&res);
+				continue;
+			}
+			if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) {
+				pg_result_free(&res);
+				goto enc_fail;
+			}
+			int64_t uid = res.rows[0].cols[0] ? strtoll(res.rows[0].cols[0], NULL, 10) : 0;
+			const char *uname = res.rows[0].cols[1] ? res.rows[0].cols[1] : "";
+			const char *dname = (res.rows[0].cols[2] && res.rows[0].cols[2][0]) ? res.rows[0].cols[2] : uname;
+			int is_admin = (res.rows[0].cols[4] && (res.rows[0].cols[4][0] == 't' || res.rows[0].cols[4][0] == '1'));
+			char mid[96];
+			int mn = snprintf(mid, sizeof(mid), ",\"hasVerifiedBadge\":%s,\"id\":%" PRId64 ",\"name\":",
+			                  is_admin ? "true" : "false", uid);
+			if (hw_buf_append(&b, "{\"requestedUsername\":", 21) != 0 || json_append_str(&b, names[i]) != 0 ||
+			    mn <= 0 || hw_buf_append(&b, mid, (size_t)mn) != 0 || json_append_str(&b, uname) != 0 ||
+			    hw_buf_append(&b, ",\"displayName\":", 15) != 0 || json_append_str(&b, dname) != 0 ||
+			    hw_buf_append(&b, "}", 1) != 0) {
+				pg_result_free(&res);
+				goto enc_fail;
+			}
+			emitted++;
+		}
+		pg_result_free(&res);
+	}
+	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+	return 1;
+enc_fail:
+	hw_buf_free(&b);
+	hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
+	return 1;
+}
+
 // POST /roblox/account/users/batch (body: {"userIds":[1,2,3]})
 static int handle_users_batch(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	if (!req->body || req->body_len == 0) {
@@ -6648,11 +8203,13 @@ static int handle_users_batch(ra_state *st, const hw_app_http_req *req, hw_app_h
 	memcpy(body, req->body, req->body_len);
 	body[req->body_len] = '\0';
 
+	int exclude_banned = 0;
+	(void)json_get_bool(body, "excludeBannedUsers", &exclude_banned);
+
 	int64_t ids[RA_MAX_PRESENCE_IDS];
 	size_t id_count = 0;
-	const char *p = strstr(body, "\"userIds\"");
-	if (p) p = strchr(p, '[');
-	if (!p) {
+	const char *p = json_find_value(body, "userIds");
+	if (!p || *p != '[') {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"userIds array required\"}\n");
 		return 1;
 	}
@@ -6660,10 +8217,20 @@ static int handle_users_batch(ra_state *st, const hw_app_http_req *req, hw_app_h
 	while (*p && *p != ']' && id_count < RA_MAX_PRESENCE_IDS) {
 		while (*p && (*p == ' ' || *p == '\t' || *p == ',' || *p == '\r' || *p == '\n')) p++;
 		if (*p == ']') break;
+		errno = 0;
 		char *eptr = NULL;
 		long long v = strtoll(p, &eptr, 10);
-		if (eptr == p) break;
-		if (v > 0) ids[id_count++] = (int64_t)v;
+		if (eptr == p || errno == ERANGE) break;
+		if (v > 0) {
+			int dup = 0;
+			for (size_t j = 0; j < id_count; j++) {
+				if (ids[j] == (int64_t)v) {
+					dup = 1;
+					break;
+				}
+			}
+			if (!dup) ids[id_count++] = (int64_t)v;
+		}
 		p = eptr;
 	}
 
@@ -6677,10 +8244,16 @@ static int handle_users_batch(ra_state *st, const hw_app_http_req *req, hw_app_h
 		const char *params[1] = {id_s};
 		hw_app_pg_result res = {0};
 		if (pg_exec(st->pg,
-		            "SELECT account_id, account_name, display_name, bio, avatar_url, created_at, enabled "
+		            "SELECT account_id, account_name, display_name, bio, avatar_url, created_at, enabled, "
+		            "       COALESCE(is_admin, FALSE)::text "
 		            "FROM roblox_accounts WHERE account_id = $1::bigint LIMIT 1",
 		            1, params, &res) == 0 &&
-		    res.row_count == 1 && res.rows[0].col_count >= 7) {
+		    res.row_count == 1 && res.rows[0].col_count >= 8) {
+			int enabled = (res.rows[0].cols[6] && (res.rows[0].cols[6][0] == 't' || res.rows[0].cols[6][0] == '1'));
+			if (exclude_banned && !enabled) {
+				pg_result_free(&res);
+				continue;
+			}
 			if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) {
 				pg_result_free(&res);
 				goto enc_fail;
@@ -6690,7 +8263,7 @@ static int handle_users_batch(ra_state *st, const hw_app_http_req *req, hw_app_h
 			const char *bio = res.rows[0].cols[3] ? res.rows[0].cols[3] : "";
 			const char *avatar = res.rows[0].cols[4] ? res.rows[0].cols[4] : "";
 			int64_t created = res.rows[0].cols[5] ? strtoll(res.rows[0].cols[5], NULL, 10) : 0;
-			int enabled = (res.rows[0].cols[6] && res.rows[0].cols[6][0] == 't') ? 1 : 0;
+			int is_admin = (res.rows[0].cols[7] && (res.rows[0].cols[7][0] == 't' || res.rows[0].cols[7][0] == '1'));
 			char head[64];
 			int hn = snprintf(head, sizeof(head), "{\"id\":%" PRId64 ",\"name\":", ids[i]);
 			if (hn <= 0 || hw_buf_append(&b, head, (size_t)hn) != 0 || json_append_str(&b, uname) != 0 ||
@@ -6700,9 +8273,14 @@ static int handle_users_batch(ra_state *st, const hw_app_http_req *req, hw_app_h
 				pg_result_free(&res);
 				goto enc_fail;
 			}
-			char tail[96];
-			int tn = snprintf(tail, sizeof(tail), ",\"createdAt\":%" PRId64 ",\"isBanned\":%s}", created,
-			                  enabled ? "false" : "true");
+			char created_iso[32];
+			ra_quick_format_iso(created, created_iso);
+			char tail[224];
+			int tn = snprintf(tail, sizeof(tail),
+			                  ",\"created\":\"%s\",\"createdAt\":%" PRId64
+			                  ",\"isBanned\":%s,\"isAdmin\":%s,\"hasVerifiedBadge\":%s}",
+			                  created_iso, created, enabled ? "false" : "true", is_admin ? "true" : "false",
+			                  is_admin ? "true" : "false");
 			if (tn <= 0 || hw_buf_append(&b, tail, (size_t)tn) != 0) {
 				pg_result_free(&res);
 				goto enc_fail;
@@ -6723,6 +8301,38 @@ enc_fail:
 	return 1;
 }
 
+// GET /roblox/social/followers/<id>/count & GET /roblox/social/following/<id>/count
+static int handle_follow_count(ra_state *st, hw_app_http_resp *resp, const char *id_str, int count_followers) {
+	int64_t target_id = 0;
+	if (!parse_positive_i64(id_str, &target_id)) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
+		return 1;
+	}
+	char tid_s[32];
+	snprintf(tid_s, sizeof(tid_s), "%" PRId64, target_id);
+	const char *params[1] = {tid_s};
+	const char *sql = count_followers ? "SELECT COUNT(*) FROM roblox_follows f "
+	                                    "JOIN roblox_accounts a ON a.account_id = f.follower_id "
+	                                    "WHERE f.followee_id = $1::bigint AND a.enabled = TRUE"
+	                                  : "SELECT COUNT(*) FROM roblox_follows f "
+	                                    "JOIN roblox_accounts a ON a.account_id = f.followee_id "
+	                                    "WHERE f.follower_id = $1::bigint AND a.enabled = TRUE";
+	hw_app_pg_result res = {0};
+	if (pg_exec(st->pg, sql, 1, params, &res) != 0) {
+		pg_result_free(&res);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	int64_t count = (res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0])
+	                    ? strtoll(res.rows[0].cols[0], NULL, 10)
+	                    : 0;
+	pg_result_free(&res);
+	char out[64];
+	snprintf(out, sizeof(out), "{\"count\":%" PRId64 "}\n", count);
+	hw_app_http_resp_set_json(resp, 200, out);
+	return 1;
+}
+
 // GET /roblox/social/followers/<id> & GET /roblox/social/following/<id>
 static int handle_follow_list(ra_state *st, hw_app_http_resp *resp, const char *id_str, int list_followers) {
 	int64_t target_id = 0;
@@ -6736,10 +8346,12 @@ static int handle_follow_list(ra_state *st, hw_app_http_resp *resp, const char *
 	const char *sql = list_followers
 	                      ? "SELECT a.account_id, a.account_name, a.display_name, a.avatar_url, f.created_at "
 	                        "FROM roblox_follows f JOIN roblox_accounts a ON a.account_id = f.follower_id "
-	                        "WHERE f.followee_id = $1::bigint ORDER BY f.created_at DESC LIMIT 100"
+	                        "WHERE f.followee_id = $1::bigint AND a.enabled = TRUE "
+	                        "ORDER BY f.created_at DESC LIMIT 100"
 	                      : "SELECT a.account_id, a.account_name, a.display_name, a.avatar_url, f.created_at "
 	                        "FROM roblox_follows f JOIN roblox_accounts a ON a.account_id = f.followee_id "
-	                        "WHERE f.follower_id = $1::bigint ORDER BY f.created_at DESC LIMIT 100";
+	                        "WHERE f.follower_id = $1::bigint AND a.enabled = TRUE "
+	                        "ORDER BY f.created_at DESC LIMIT 100";
 	hw_app_pg_result res = {0};
 	if (pg_exec(st->pg, sql, 1, params, &res) != 0) {
 		pg_result_free(&res);
@@ -6749,9 +8361,11 @@ static int handle_follow_list(ra_state *st, hw_app_http_resp *resp, const char *
 	hw_buf b;
 	hw_buf_init(&b);
 	if (hw_buf_append(&b, "{\"data\":[", 9) != 0) goto enc_fail;
+	size_t emitted = 0;
 	for (size_t i = 0; i < res.row_count; i++) {
 		if (res.rows[i].col_count < 5) continue;
-		if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+		if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+		emitted++;
 		int64_t uid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 		const char *uname = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
 		const char *dname = (res.rows[i].cols[2] && res.rows[i].cols[2][0]) ? res.rows[i].cols[2] : uname;
@@ -6801,15 +8415,17 @@ static int handle_notifications_list(ra_state *st, const hw_app_http_req *req, h
 	hw_buf b;
 	hw_buf_init(&b);
 	if (hw_buf_append(&b, "{\"data\":[", 9) != 0) goto enc_fail;
+	size_t emitted = 0;
 	for (size_t i = 0; i < res.row_count; i++) {
 		if (res.rows[i].col_count < 7) continue;
-		if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+		if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+		emitted++;
 		int64_t nid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 		const char *kind = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
 		const char *title = res.rows[i].cols[2] ? res.rows[i].cols[2] : "";
 		const char *nbody = res.rows[i].cols[3] ? res.rows[i].cols[3] : "";
 		int64_t actor = res.rows[i].cols[4] ? strtoll(res.rows[i].cols[4], NULL, 10) : 0;
-		int is_read = (res.rows[i].cols[5] && res.rows[i].cols[5][0] == 't') ? 1 : 0;
+		int is_read = (res.rows[i].cols[5] && (res.rows[i].cols[5][0] == 't' || res.rows[i].cols[5][0] == '1')) ? 1 : 0;
 		int64_t created = res.rows[i].cols[6] ? strtoll(res.rows[i].cols[6], NULL, 10) : 0;
 		char nh[64];
 		int nhn = snprintf(nh, sizeof(nh), "{\"id\":%" PRId64 ",\"kind\":", nid);
@@ -6834,6 +8450,27 @@ enc_fail:
 	hw_buf_free(&b);
 	pg_result_free(&res);
 	hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
+	return 1;
+}
+
+// POST /roblox/social/notifications/read-all
+static int handle_notifications_read_all(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	hw_roblox_account_session sess;
+	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	char aid_s[32];
+	snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
+	const char *params[1] = {aid_s};
+	hw_app_pg_result res = {0};
+	if (pg_exec(st->pg,
+	            "UPDATE roblox_notifications SET is_read = TRUE "
+	            "WHERE account_id = $1::bigint AND is_read = FALSE",
+	            1, params, &res) != 0) {
+		pg_result_free(&res);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	pg_result_free(&res);
+	hw_app_http_resp_set_json(resp, 200, "{\"ok\":true}\n");
 	return 1;
 }
 
@@ -6874,7 +8511,16 @@ static int handle_notification_read(ra_state *st, const hw_app_http_req *req, hw
 static int group_assign_member_role(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid,
                                     int64_t target_uid, int64_t role_id) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "grp_ar:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "group_role_assign_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (target_uid <= 0 || role_id <= 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"userId and roleId required\"}\n");
 		return 1;
@@ -6993,7 +8639,16 @@ static int handle_group_member_item(ra_state *st, const hw_app_http_req *req, hw
 
 	if (strcmp(req->method, "DELETE") == 0) {
 		hw_roblox_account_session sess;
-		if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+		if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+		char rl_key[64];
+		snprintf(rl_key, sizeof(rl_key), "grp_ex:%" PRId64, sess.account_id);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "group_exile_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
+			return 1;
+		}
 		int actor_rank = -1, is_owner = 0;
 		int grc = group_get_actor_rank(st, gid, sess.account_id, &actor_rank, &is_owner);
 		if (grc < 0) {
@@ -7070,6 +8725,7 @@ static int handle_group_members(ra_state *st, const hw_app_http_req *req, hw_app
 	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
 
 	if (strcmp(req->method, "GET") == 0) {
+		if (!group_exists_check(st, gid, resp)) return 1;
 		char role_param[32] = "";
 		int64_t filter_role_id = 0;
 		if (query_get_param(req->query, "roleId", role_param, sizeof(role_param)) && role_param[0]) {
@@ -7114,9 +8770,11 @@ static int handle_group_members(ra_state *st, const hw_app_http_req *req, hw_app
 		hw_buf b;
 		hw_buf_init(&b);
 		if (hw_buf_append(&b, "{\"data\":[", 9) != 0) goto enc_fail;
+		size_t emitted = 0;
 		for (size_t i = 0; i < res.row_count; i++) {
 			if (res.rows[i].col_count < 8) continue;
-			if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+			if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
+			emitted++;
 			int64_t uid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 			const char *uname = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
 			const char *dname = (res.rows[i].cols[2] && res.rows[i].cols[2][0]) ? res.rows[i].cols[2] : uname;
@@ -7152,7 +8810,7 @@ static int handle_group_members(ra_state *st, const hw_app_http_req *req, hw_app
 		return 1;
 	}
 
-	if (strcmp(req->method, "PATCH") == 0) {
+	if (strcmp(req->method, "PATCH") == 0 || strcmp(req->method, "PUT") == 0) {
 		if (!req->body || req->body_len == 0) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing member role payload\"}\n");
 			return 1;
@@ -7174,7 +8832,16 @@ static int handle_group_members(ra_state *st, const hw_app_http_req *req, hw_app
 static int handle_group_wall_delete(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid,
                                     int64_t post_id) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "grp_wd:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "group_wall_delete_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	char gid_s[32], pid_s[32], aid_s[32];
 	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
 	snprintf(pid_s, sizeof(pid_s), "%" PRId64, post_id);
@@ -7211,6 +8878,15 @@ static int handle_group_wall_delete(ra_state *st, const hw_app_http_req *req, hw
 static int handle_chat_ws_ticket(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
 	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "ws_ticket:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "ws_ticket_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	uint8_t raw[RA_WS_TICKET_BYTES];
 	if (hw_sys_random(raw, sizeof(raw)) != 0) {
 		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"internal error\"}\n");
@@ -7246,6 +8922,7 @@ static int handle_chat_ws_ticket(ra_state *st, const hw_app_http_req *req, hw_ap
 	         RA_WS_TICKET_TTL_SEC, ticket);
 	ra_secure_zero(ticket, sizeof(ticket));
 	hw_app_http_resp_set_json(resp, 200, out);
+	ra_secure_zero(out, sizeof(out));
 	return 1;
 }
 
@@ -7256,10 +8933,9 @@ static int64_t ra_consume_ws_ticket(ra_state *st, const char *ticket) {
 	pthread_mutex_lock(&st->chat_ws_mu);
 	for (size_t i = 0; i < RA_MAX_WS_TICKETS; i++) {
 		if (st->ws_tickets[i].ticket[0] && st->ws_tickets[i].expires_at > now &&
-		    strcmp(st->ws_tickets[i].ticket, ticket) == 0) {
+		    ra_quick_const_eq(st->ws_tickets[i].ticket, ticket)) {
 			found = st->ws_tickets[i].account_id;
 			ra_secure_zero(&st->ws_tickets[i], sizeof(st->ws_tickets[i]));
-			break;
 		}
 	}
 	pthread_mutex_unlock(&st->chat_ws_mu);
@@ -7296,12 +8972,15 @@ static int ra_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *fr
 				const char *params[2] = {token_hash, now_s};
 				hw_app_pg_result res = {0};
 				if (pg_exec(st->pg,
-				            "SELECT account_id FROM roblox_sessions "
-				            "WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > $2::bigint LIMIT 1",
+				            "SELECT s.account_id FROM roblox_sessions s "
+				            "LEFT JOIN roblox_accounts a ON a.account_id = s.account_id "
+				            "WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > $2::bigint "
+				            "  AND COALESCE(a.enabled, TRUE) = TRUE LIMIT 1",
 				            2, params, &res) == 0 &&
-				    res.row_count == 1 && res.rows[0].cols[0]) {
+				    res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
 					account_id = strtoll(res.rows[0].cols[0], NULL, 10);
 				}
+				ra_secure_zero(token_hash, sizeof(token_hash));
 				pg_result_free(&res);
 			}
 		}
@@ -7312,8 +8991,11 @@ static int ra_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *fr
 
 		int64_t conv_filter = 0;
 		char cid_q[32] = "";
-		if (conn->query && query_get_param(conn->query, "conversationId", cid_q, sizeof(cid_q))) {
-			(void)parse_positive_i64(cid_q, &conv_filter);
+		if (conn->query && query_get_param(conn->query, "conversationId", cid_q, sizeof(cid_q)) && cid_q[0]) {
+			if (!parse_positive_i64(cid_q, &conv_filter)) {
+				if (conn->close) conn->close(conn, 4400, "invalid conversationId");
+				return 1;
+			}
 		}
 
 		int placed = 0;
@@ -7383,8 +9065,8 @@ static void parse_arg_options(ra_state *st, const char *arg) {
 			char tmp[16];
 			memcpy(tmp, val, vlen);
 			tmp[vlen] = '\0';
-			int v = atoi(tmp);
-			if (v >= 60 && v <= 31536000) st->session_ttl_s = v;
+			int64_t v = 0;
+			if (parse_positive_i64(tmp, &v) && v >= 60 && v <= 31536000) st->session_ttl_s = (int)v;
 		}
 		p = end;
 	}
@@ -7461,8 +9143,8 @@ static void *ra_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 
 	const char *env_ttl = getenv("ROBLOX_ACCOUNTS_SESSION_TTL");
 	if (env_ttl && env_ttl[0]) {
-		int v = atoi(env_ttl);
-		if (v >= 60 && v <= 31536000) st->session_ttl_s = v;
+		int64_t v = 0;
+		if (parse_positive_i64(env_ttl, &v) && v >= 60 && v <= 31536000) st->session_ttl_s = (int)v;
 	}
 
 	parse_arg_options(st, host->arg);
@@ -7491,63 +9173,6 @@ fail:
 }
 
 // ---- Account Security (email, TOTP, backup codes, passkeys, sessions) & Fracital SSO -----------
-
-static int json_get_bool(const char *body, const char *key, int *out) {
-	if (!body || !key || !out) return -1;
-	char pat[64];
-	int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
-	if (pn <= 0 || (size_t)pn >= sizeof(pat)) return -1;
-	const char *p = strstr(body, pat);
-	if (!p) return -1;
-	p += pn;
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-	if (*p != ':') return -1;
-	p++;
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-	if (strncmp(p, "true", 4) == 0) {
-		*out = 1;
-		return 0;
-	}
-	if (strncmp(p, "false", 5) == 0) {
-		*out = 0;
-		return 0;
-	}
-	return -1;
-}
-
-static int ra_valid_email(const char *s) {
-	if (!s || !s[0]) return 0;
-	size_t len = strlen(s);
-	if (len < 6 || len > 254) return 0;
-	const char *at = strchr(s, '@');
-	if (!at || at == s || strchr(at + 1, '@') != NULL) return 0;
-	size_t local_len = (size_t)(at - s);
-	if (local_len == 0 || local_len > 64) return 0;
-	for (size_t i = 0; i < local_len; i++) {
-		unsigned char c = (unsigned char)s[i];
-		if (!isalnum(c) && c != '.' && c != '_' && c != '%' && c != '+' && c != '-') return 0;
-	}
-	const char *dom = at + 1;
-	size_t dom_len = strlen(dom);
-	if (dom_len < 4 || dom[0] == '.' || dom[dom_len - 1] == '.') return 0;
-	const char *last_dot = NULL;
-	for (size_t i = 0; i < dom_len; i++) {
-		unsigned char c = (unsigned char)dom[i];
-		if (c == '.') {
-			if (i > 0 && dom[i - 1] == '.') return 0;
-			last_dot = dom + i;
-		} else if (!isalnum(c) && c != '-') {
-			return 0;
-		}
-	}
-	if (!last_dot) return 0;
-	size_t tld_len = strlen(last_dot + 1);
-	if (tld_len < 2) return 0;
-	for (size_t i = 0; i < tld_len; i++) {
-		if (!isalpha((unsigned char)last_dot[1 + i])) return 0;
-	}
-	return 1;
-}
 
 static int ra_base32_encode(const uint8_t *in, size_t len, char *out, size_t out_cap) {
 	static const char k_b32[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -7683,6 +9308,7 @@ static int ra_smtp_expect(int fd, int want_prefix) {
 	for (;;) {
 		if (used >= sizeof(buf) - 1) return -1;
 		ssize_t r = recv(fd, buf + used, sizeof(buf) - 1 - used, 0);
+		if (r < 0 && errno == EINTR) continue;
 		if (r <= 0) return -1;
 		used += (size_t)r;
 		buf[used] = '\0';
@@ -7692,6 +9318,10 @@ static int ra_smtp_expect(int fd, int want_prefix) {
 			char *nl = strchr(line, '\n');
 			if (!nl) break;
 			if (nl - line >= 4 && line[3] == ' ') {
+				if (!isdigit((unsigned char)line[0]) || !isdigit((unsigned char)line[1]) ||
+				    !isdigit((unsigned char)line[2])) {
+					return -1;
+				}
 				int code = (line[0] - '0') * 100 + (line[1] - '0') * 10 + (line[2] - '0');
 				return (code / 100 == want_prefix) ? 0 : -1;
 			}
@@ -7704,6 +9334,7 @@ static int ra_smtp_send_all(int fd, const char *s, size_t len) {
 	size_t off = 0;
 	while (off < len) {
 		ssize_t w = send(fd, s + off, len - off, 0);
+		if (w < 0 && errno == EINTR) continue;
 		if (w <= 0) return -1;
 		off += (size_t)w;
 	}
@@ -7843,6 +9474,7 @@ typedef struct ra_smtp_upload_ctx {
 static size_t ra_smtp_read_cb(char *dst, size_t size, size_t nmemb, void *ud) {
 	ra_smtp_upload_ctx *ctx = ud;
 	if (!ctx || !ctx->data) return 0;
+	if (nmemb > 0 && size > SIZE_MAX / nmemb) return 0;
 	size_t max_bytes = size * nmemb;
 	size_t rem = ctx->len - ctx->off;
 	if (rem == 0 || max_bytes == 0) return 0;
@@ -7902,8 +9534,8 @@ static int ra_send_email_curl_smtp(const char *to_email, const char *msg, size_t
 	const char *pass = getenv("SMTP_PASS");
 	const char *mail_from = getenv("MAIL_FROM");
 	if (!host || !host[0]) return -1;
-	int port = (port_s && port_s[0]) ? atoi(port_s) : 465;
-	if (port <= 0 || port > 65535) port = 465;
+	int64_t port64 = 0;
+	int port = (port_s && port_s[0] && parse_positive_i64(port_s, &port64) && port64 <= 65535) ? (int)port64 : 465;
 	int is_smtps = (port == 465) || (secure_s && (strcasecmp(secure_s, "true") == 0 || strcmp(secure_s, "1") == 0));
 	char url[320];
 	int un = snprintf(url, sizeof(url), "%s://%s:%d", is_smtps ? "smtps" : "smtp", host, port);
@@ -8210,8 +9842,13 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 	char display_name[64] = "";
 	char raw_username[64] = "";
 
-	if (json_get_str(ubody, "id", fracital_uid, sizeof(fracital_uid)) != 0) {
-		(void)json_get_str(ubody, "userId", fracital_uid, sizeof(fracital_uid));
+	if (json_get_str(ubody, "id", fracital_uid, sizeof(fracital_uid)) != 0 &&
+	    json_get_str(ubody, "userId", fracital_uid, sizeof(fracital_uid)) != 0) {
+		int64_t fid_num = 0;
+		if ((json_get_i64(ubody, "id", &fid_num) == 0 || json_get_i64(ubody, "userId", &fid_num) == 0) &&
+		    fid_num > 0) {
+			snprintf(fracital_uid, sizeof(fracital_uid), "%" PRId64, fid_num);
+		}
 	}
 	(void)json_get_str(ubody, "discordId", discord_uid, sizeof(discord_uid));
 	if (!discord_uid[0]) (void)json_get_str(ubody, "discord_id", discord_uid, sizeof(discord_uid));
@@ -8258,8 +9895,8 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 		snprintf(prof.display_name, sizeof(prof.display_name), "%s",
 		         (fres.rows[0].cols[2] && fres.rows[0].cols[2][0]) ? fres.rows[0].cols[2] : prof.username);
 		snprintf(prof.avatar_url, sizeof(prof.avatar_url), "%s", fres.rows[0].cols[3] ? fres.rows[0].cols[3] : "");
-		is_admin = (fres.rows[0].cols[4] && fres.rows[0].cols[4][0] == 't');
-		int enabled = (fres.rows[0].cols[5] && fres.rows[0].cols[5][0] == 't');
+		is_admin = (fres.rows[0].cols[4] && (fres.rows[0].cols[4][0] == 't' || fres.rows[0].cols[4][0] == '1'));
+		int enabled = (fres.rows[0].cols[5] && (fres.rows[0].cols[5][0] == 't' || fres.rows[0].cols[5][0] == '1'));
 		pg_result_free(&fres);
 		if (!enabled) {
 			ra_audit(st, "fracital_sso", "denied", account_id, NULL, req_client_ip(req), "account_disabled");
@@ -8320,11 +9957,11 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 			if (pg_exec(
 			        st->pg,
 			        "SELECT account_id::text, account_name, display_name, avatar_url, is_admin::text, enabled::text "
-			        "FROM roblox_accounts WHERE email IS NOT NULL AND LOWER(email) = LOWER($1) "
-			        "AND fracital_user_id IS NULL LIMIT 1",
+			        "FROM roblox_accounts WHERE email IS NOT NULL AND email_verified = TRUE "
+			        "AND LOWER(email) = LOWER($1) AND fracital_user_id IS NULL LIMIT 1",
 			        1, ep, &eres) == 0 &&
 			    eres.row_count > 0 && eres.rows[0].cols[0]) {
-				int enabled = (eres.rows[0].cols[5] && eres.rows[0].cols[5][0] == 't');
+				int enabled = (eres.rows[0].cols[5] && (eres.rows[0].cols[5][0] == 't' || eres.rows[0].cols[5][0] == '1'));
 				if (enabled) {
 					account_id = strtoll(eres.rows[0].cols[0], NULL, 10);
 					prof.user_id = account_id;
@@ -8334,7 +9971,7 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 					         (eres.rows[0].cols[2] && eres.rows[0].cols[2][0]) ? eres.rows[0].cols[2] : prof.username);
 					snprintf(prof.avatar_url, sizeof(prof.avatar_url), "%s",
 					         eres.rows[0].cols[3] ? eres.rows[0].cols[3] : "");
-					is_admin = (eres.rows[0].cols[4] && eres.rows[0].cols[4][0] == 't');
+					is_admin = (eres.rows[0].cols[4] && (eres.rows[0].cols[4][0] == 't' || eres.rows[0].cols[4][0] == '1'));
 					char aid_s[32], now_s[32];
 					snprintf(aid_s, sizeof(aid_s), "%" PRId64, account_id);
 					snprintf(now_s, sizeof(now_s), "%" PRId64, ra_now_sec(st));
@@ -8371,6 +10008,7 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 		char salt_hex[RA_SALT_BYTES * 2 + 1];
 		char pw_hex[49];
 		hex_encode_lower(salt_raw, sizeof(salt_raw), salt_hex);
+		ra_secure_zero(salt_raw, sizeof(salt_raw));
 		hex_encode_lower(pw_raw, sizeof(pw_raw), pw_hex);
 		uint8_t cred_digest[HW_SHA256_LEN];
 		compute_cred_hash(st->cred_pepper, salt_hex, pw_hex, strlen(pw_hex), cred_digest);
@@ -8414,6 +10052,8 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 			}
 			pg_result_free(&ires);
 		}
+		ra_secure_zero(salt_hex, sizeof(salt_hex));
+		ra_secure_zero(hash_hex, sizeof(hash_hex));
 		if (account_id == 0) {
 			char det[320];
 			if (last_err[0]) {
@@ -8430,6 +10070,7 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 		snprintf(prof.display_name, sizeof(prof.display_name), "%s", disp);
 		prof.avatar_url[0] = '\0';
 
+		ra_seed_avatar_for_gender(st, account_id, 0, ra_now_sec(st));
 		ra_award_signup_tix(st, account_id, 500);
 	}
 
@@ -8459,11 +10100,11 @@ static int handle_security_get(ra_state *st, const hw_app_http_req *req, hw_app_
 	}
 
 	const char *email = res.rows[0].cols[0] ? res.rows[0].cols[0] : "";
-	int email_verified = (res.rows[0].cols[1] && res.rows[0].cols[1][0] == 't');
-	int email_2fa = (res.rows[0].cols[2] && res.rows[0].cols[2][0] == 't');
-	int totp_enabled = (res.rows[0].cols[3] && res.rows[0].cols[3][0] == 't');
-	int fracital_linked = (res.rows[0].cols[4] && res.rows[0].cols[4][0] == 't');
-	int discord_linked = (res.rows[0].cols[5] && res.rows[0].cols[5][0] == 't');
+	int email_verified = (res.rows[0].cols[1] && (res.rows[0].cols[1][0] == 't' || res.rows[0].cols[1][0] == '1'));
+	int email_2fa = (res.rows[0].cols[2] && (res.rows[0].cols[2][0] == 't' || res.rows[0].cols[2][0] == '1'));
+	int totp_enabled = (res.rows[0].cols[3] && (res.rows[0].cols[3][0] == 't' || res.rows[0].cols[3][0] == '1'));
+	int fracital_linked = (res.rows[0].cols[4] && (res.rows[0].cols[4][0] == 't' || res.rows[0].cols[4][0] == '1'));
+	int discord_linked = (res.rows[0].cols[5] && (res.rows[0].cols[5][0] == 't' || res.rows[0].cols[5][0] == '1'));
 	const char *discord_uid = res.rows[0].cols[6] ? res.rows[0].cols[6] : "";
 	int64_t backup_rem = res.rows[0].cols[7] ? strtoll(res.rows[0].cols[7], NULL, 10) : 0;
 	int64_t passkey_cnt = res.rows[0].cols[8] ? strtoll(res.rows[0].cols[8], NULL, 10) : 0;
@@ -8483,6 +10124,7 @@ static int handle_security_get(ra_state *st, const hw_app_http_req *req, hw_app_
 	          hw_buf_append(&b, "}\n", 2) == 0);
 	pg_result_free(&res);
 	if (!ok) {
+		if (b.data) ra_secure_zero(b.data, b.cap);
 		hw_buf_free(&b);
 		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
 		return 1;
@@ -8509,6 +10151,7 @@ static int handle_provider_unlink(ra_state *st, const hw_app_http_req *req, hw_a
 	char provider[24] = "fracital";
 	char cred[256] = "";
 	(void)json_get_str(body, "provider", provider, sizeof(provider));
+	ra_trim_ascii(provider);
 	if (json_get_str(body, "currentCredential", cred, sizeof(cred)) != 0) {
 		(void)json_get_str(body, "currentPassword", cred, sizeof(cred));
 	}
@@ -8526,6 +10169,15 @@ static int handle_provider_unlink(ra_state *st, const hw_app_http_req *req, hw_a
 	}
 	if (!cred[0]) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"currentCredential required\"}\n");
+		return 1;
+	}
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "unlink:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after) || ra_rl_is_locked(st, rl_key, &retry_after)) {
+		ra_secure_zero(cred, sizeof(cred));
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, ip, "provider_unlink_locked");
+		resp_rate_limited(resp, retry_after, "locked_out");
 		return 1;
 	}
 	char aid_s[32];
@@ -8550,10 +10202,17 @@ static int handle_provider_unlink(ra_state *st, const hw_app_http_req *req, hw_a
 	ra_secure_zero(got_hash, sizeof(got_hash));
 	ra_secure_zero(want_hash, sizeof(want_hash));
 	if (!eq) {
+		int lock_s = 0;
+		if (ra_rl_record_fail(st, rl_key, &lock_s)) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, ip, "provider_unlink_lockout");
+			resp_rate_limited(resp, lock_s, "locked_out");
+			return 1;
+		}
 		ra_audit(st, "provider_unlink", "denied", sess.account_id, sess.session_id, ip, "credential_mismatch");
 		hw_app_http_resp_set_json(resp, 401, "{\"error\":\"current credential invalid\"}\n");
 		return 1;
 	}
+	ra_rl_clear_fail(st, rl_key);
 	char now_s[32];
 	snprintf(now_s, sizeof(now_s), "%" PRId64, ra_now_sec(st));
 	const char *uparams[2] = {now_s, aid_s};
@@ -8574,7 +10233,17 @@ static int handle_provider_unlink(ra_state *st, const hw_app_http_req *req, hw_a
 
 static int handle_email_send_code(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "email_send:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "email_send_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 
 	char email[256] = "";
 	char purpose[32] = "verify";
@@ -8588,8 +10257,10 @@ static int handle_email_send_code(ra_state *st, const hw_app_http_req *req, hw_a
 		body[req->body_len] = '\0';
 		(void)json_get_str(body, "email", email, sizeof(email));
 		(void)json_get_str(body, "purpose", purpose, sizeof(purpose));
+		ra_secure_zero(body, req->body_len);
 		free(body);
 	}
+	ra_trim_ascii(email);
 	if (!email[0]) {
 		char aid_s[32];
 		snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
@@ -8606,20 +10277,18 @@ static int handle_email_send_code(ra_state *st, const hw_app_http_req *req, hw_a
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid email address\"}\n");
 		return 1;
 	}
+	ra_trim_ascii(purpose);
 	if (strcmp(purpose, "2fa") != 0 && strcmp(purpose, "verify") != 0) {
 		snprintf(purpose, sizeof(purpose), "verify");
 	}
 
-	uint8_t rnd[4];
-	if (hw_sys_random(rnd, sizeof(rnd)) != 0) {
+	char code[RA_OTP_CODE_LEN + 1];
+	if (ra_otp_gen_code(code) != 0) {
 		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"internal error\"}\n");
 		return 1;
 	}
-	uint32_t val = ((uint32_t)rnd[0] << 24) | ((uint32_t)rnd[1] << 16) | ((uint32_t)rnd[2] << 8) | rnd[3];
-	char code[7];
-	snprintf(code, sizeof(code), "%06" PRIu32, val % 1000000u);
 	char code_hash[65];
-	sha256_hex(code, 6, code_hash);
+	sha256_hex(code, RA_OTP_CODE_LEN, code_hash);
 
 	int64_t now = ra_now_sec(st);
 	int64_t expires_at = now + 600;
@@ -8635,11 +10304,13 @@ static int handle_email_send_code(ra_state *st, const hw_app_http_req *req, hw_a
 	            "VALUES ($1::bigint, $2, $3, $4, $5::bigint, FALSE, $6::bigint)",
 	            6, p_ins, &ires) != 0) {
 		ra_secure_zero(code, sizeof(code));
+		ra_secure_zero(code_hash, sizeof(code_hash));
 		pg_result_free(&ires);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
 	}
 	pg_result_free(&ires);
+	ra_secure_zero(code_hash, sizeof(code_hash));
 
 	int sent = (ra_send_email_code(email, code, purpose) == 0);
 	ra_secure_zero(code, sizeof(code));
@@ -8649,13 +10320,32 @@ static int handle_email_send_code(ra_state *st, const hw_app_http_req *req, hw_a
 		hw_app_http_resp_set_json(resp, 502, "{\"error\":\"failed to send email\"}\n");
 		return 1;
 	}
-	hw_app_http_resp_set_json(resp, 200, "{\"ok\":true,\"sent\":true,\"from\":\"2fa@roblox.int.eli.gift\"}\n");
+	hw_buf ob;
+	hw_buf_init(&ob);
+	if (hw_buf_append(&ob, "{\"ok\":true,\"sent\":true,\"from\":", 30) != 0 ||
+	    json_append_str(&ob, ra_mail_from_addr()) != 0 || hw_buf_append(&ob, "}\n", 2) != 0) {
+		hw_buf_free(&ob);
+		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
+		return 1;
+	}
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&ob), hw_buf_avail(&ob));
+	hw_buf_free(&ob);
 	return 1;
 }
 
 static int handle_email_verify(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "email_val:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after) || ra_rl_is_locked(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req), "email_verify_locked");
+		resp_rate_limited(resp, retry_after, "locked_out");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing request body\"}\n");
 		return 1;
@@ -8671,7 +10361,9 @@ static int handle_email_verify(ra_state *st, const hw_app_http_req *req, hw_app_
 	int enable_2fa = 0;
 	(void)json_get_str(body, "code", code, sizeof(code));
 	(void)json_get_bool(body, "enable2fa", &enable_2fa);
+	ra_secure_zero(body, req->body_len);
 	free(body);
+	ra_trim_ascii(code);
 
 	if (strlen(code) != 6) {
 		ra_secure_zero(code, sizeof(code));
@@ -8689,23 +10381,33 @@ static int handle_email_verify(ra_state *st, const hw_app_http_req *req, hw_app_
 
 	const char *p_chk[3] = {aid_s, code_hash, now_s};
 	hw_app_pg_result res = {0};
-	if (pg_exec(st->pg,
-	            "UPDATE roblox_email_codes SET used = TRUE "
-	            "WHERE ctid = ("
-	            "  SELECT ctid FROM roblox_email_codes "
-	            "  WHERE account_id = $1::bigint AND code_hash = $2 AND NOT used AND expires_at >= $3::bigint "
-	            "  ORDER BY created_at DESC LIMIT 1"
-	            ") RETURNING email",
-	            3, p_chk, &res) != 0) {
+	int qrc = pg_exec(st->pg,
+	                  "UPDATE roblox_email_codes SET used = TRUE "
+	                  "WHERE ctid = ("
+	                  "  SELECT ctid FROM roblox_email_codes "
+	                  "  WHERE account_id = $1::bigint AND code_hash = $2 AND NOT used AND expires_at >= $3::bigint "
+	                  "  ORDER BY created_at DESC LIMIT 1"
+	                  ") RETURNING email",
+	                  3, p_chk, &res);
+	ra_secure_zero(code_hash, sizeof(code_hash));
+	if (qrc != 0) {
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
 	}
-	if (res.row_count == 0 || !res.rows[0].cols[0]) {
+	if (res.row_count == 0 || res.rows[0].col_count < 1 || !res.rows[0].cols[0]) {
 		pg_result_free(&res);
+		int lock_s = 0;
+		if (ra_rl_record_fail(st, rl_key, &lock_s)) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "email_verify_lockout");
+			resp_rate_limited(resp, lock_s, "locked_out");
+			return 1;
+		}
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid or expired code\"}\n");
 		return 1;
 	}
+	ra_rl_clear_fail(st, rl_key);
 	char email[256];
 	snprintf(email, sizeof(email), "%s", res.rows[0].cols[0]);
 	pg_result_free(&res);
@@ -8732,7 +10434,16 @@ static int handle_email_verify(ra_state *st, const hw_app_http_req *req, hw_app_
 
 static int handle_totp_setup(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "totp_set:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "totp_setup_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 
 	uint8_t raw[20];
 	if (hw_sys_random(raw, sizeof(raw)) != 0) {
@@ -8777,6 +10488,7 @@ static int handle_totp_setup(ra_state *st, const hw_app_http_req *req, hw_app_ht
 	ra_secure_zero(secret_b32, sizeof(secret_b32));
 	ra_secure_zero(otpauth, sizeof(otpauth));
 	if (!ok) {
+		if (b.data) ra_secure_zero(b.data, b.cap);
 		hw_buf_free(&b);
 		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
 		return 1;
@@ -8791,7 +10503,15 @@ static int handle_totp_setup(ra_state *st, const hw_app_http_req *req, hw_app_ht
 
 static int handle_totp_verify(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "totp_val:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after) || ra_rl_is_locked(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req), "totp_verify_locked");
+		resp_rate_limited(resp, retry_after, "locked_out");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing request body\"}\n");
 		return 1;
@@ -8805,7 +10525,9 @@ static int handle_totp_verify(ra_state *st, const hw_app_http_req *req, hw_app_h
 	body[req->body_len] = '\0';
 	char code[32] = "";
 	(void)json_get_str(body, "code", code, sizeof(code));
+	ra_secure_zero(body, req->body_len);
 	free(body);
+	ra_trim_ascii(code);
 
 	char aid_s[32];
 	snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
@@ -8813,7 +10535,7 @@ static int handle_totp_verify(ra_state *st, const hw_app_http_req *req, hw_app_h
 	hw_app_pg_result res = {0};
 	if (pg_exec(st->pg, "SELECT COALESCE(totp_secret, '') FROM roblox_accounts WHERE account_id = $1::bigint", 1, p1,
 	            &res) != 0 ||
-	    res.row_count == 0) {
+	    res.row_count == 0 || res.rows[0].col_count < 1) {
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
@@ -8830,9 +10552,17 @@ static int handle_totp_verify(ra_state *st, const hw_app_http_req *req, hw_app_h
 	ra_secure_zero(secret, sizeof(secret));
 	ra_secure_zero(code, sizeof(code));
 	if (!ok) {
+		int lock_s = 0;
+		if (ra_rl_record_fail(st, rl_key, &lock_s)) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "totp_verify_lockout");
+			resp_rate_limited(resp, lock_s, "locked_out");
+			return 1;
+		}
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid totp code\"}\n");
 		return 1;
 	}
+	ra_rl_clear_fail(st, rl_key);
 
 	char now_s[32];
 	snprintf(now_s, sizeof(now_s), "%" PRId64, ra_now_sec(st));
@@ -8854,7 +10584,16 @@ static int handle_totp_verify(ra_state *st, const hw_app_http_req *req, hw_app_h
 
 static int handle_totp_disable(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "totp_dis:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "totp_disable_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	char aid_s[32], now_s[32];
 	snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
 	snprintf(now_s, sizeof(now_s), "%" PRId64, ra_now_sec(st));
@@ -8876,17 +10615,35 @@ static int handle_totp_disable(ra_state *st, const hw_app_http_req *req, hw_app_
 
 static int handle_backup_codes(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "bk_codes:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "backup_codes_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 
 	char action[32] = "generate";
 	if (req->body && req->body_len > 0) {
 		char *body = malloc(req->body_len + 1);
-		if (body) {
-			memcpy(body, req->body, req->body_len);
-			body[req->body_len] = '\0';
-			(void)json_get_str(body, "action", action, sizeof(action));
-			free(body);
+		if (!body) {
+			hw_app_http_resp_set_json(resp, 500, "{\"error\":\"internal error\"}\n");
+			return 1;
 		}
+		memcpy(body, req->body, req->body_len);
+		body[req->body_len] = '\0';
+		(void)json_get_str(body, "action", action, sizeof(action));
+		ra_secure_zero(body, req->body_len);
+		free(body);
+	}
+	ra_trim_ascii(action);
+
+	if (strcmp(action, "delete") != 0 && strcmp(action, "generate") != 0) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid backup codes action\"}\n");
+		return 1;
 	}
 
 	char aid_s[32];
@@ -8926,10 +10683,12 @@ static int handle_backup_codes(ra_state *st, const hw_app_http_req *req, hw_app_
 
 		const char *p_ins[3] = {aid_s, hash, now_s};
 		hw_app_pg_result ires = {0};
-		if (pg_exec(st->pg,
-		            "INSERT INTO roblox_backup_codes (account_id, code_hash, used, created_at) "
-		            "VALUES ($1::bigint, $2, FALSE, $3::bigint)",
-		            3, p_ins, &ires) != 0) {
+		int irc = pg_exec(st->pg,
+		                  "INSERT INTO roblox_backup_codes (account_id, code_hash, used, created_at) "
+		                  "VALUES ($1::bigint, $2, FALSE, $3::bigint)",
+		                  3, p_ins, &ires);
+		ra_secure_zero(hash, sizeof(hash));
+		if (irc != 0) {
 			pg_result_free(&ires);
 			ra_secure_zero(code_hex, sizeof(code_hex));
 			ok = 0;
@@ -8976,11 +10735,14 @@ static int handle_passkeys_list(ra_state *st, const hw_app_http_req *req, hw_app
 	hw_buf b;
 	hw_buf_init(&b);
 	int ok = (hw_buf_append(&b, "{\"passkeys\":[", 13) == 0);
+	size_t emitted = 0;
 	for (size_t i = 0; i < res.row_count && ok; i++) {
+		if (res.rows[i].col_count < 3) continue;
 		const char *id_s = res.rows[i].cols[0] ? res.rows[i].cols[0] : "0";
 		const char *name = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
 		const char *cat_s = res.rows[i].cols[2] ? res.rows[i].cols[2] : "0";
-		if (i > 0 && hw_buf_append(&b, ",", 1) != 0) ok = 0;
+		if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) ok = 0;
+		emitted++;
 		if (ok) {
 			ok = (hw_buf_append(&b, "{\"id\":", 6) == 0 && hw_buf_append(&b, id_s, strlen(id_s)) == 0 &&
 			      hw_buf_append(&b, ",\"name\":", 8) == 0 && json_append_str(&b, name) == 0 &&
@@ -8991,6 +10753,7 @@ static int handle_passkeys_list(ra_state *st, const hw_app_http_req *req, hw_app
 	pg_result_free(&res);
 	if (ok) ok = (hw_buf_append(&b, "]}\n", 3) == 0);
 	if (!ok) {
+		if (b.data) ra_secure_zero(b.data, b.cap);
 		hw_buf_free(&b);
 		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
 		return 1;
@@ -9004,7 +10767,16 @@ static int handle_passkeys_list(ra_state *st, const hw_app_http_req *req, hw_app
 
 static int handle_passkey_register_options(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "pk_opt:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "passkey_options_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 
 	uint8_t chal_raw[32];
 	if (hw_sys_random(chal_raw, sizeof(chal_raw)) != 0) {
@@ -9012,13 +10784,19 @@ static int handle_passkey_register_options(ra_state *st, const hw_app_http_req *
 		return 1;
 	}
 	char chal_b64[64];
-	ra_base64url_encode(chal_raw, sizeof(chal_raw), chal_b64, sizeof(chal_b64));
+	int clen = ra_base64url_encode(chal_raw, sizeof(chal_raw), chal_b64, sizeof(chal_b64));
 	ra_secure_zero(chal_raw, sizeof(chal_raw));
 
 	char uid_raw[32];
 	int uid_len = snprintf(uid_raw, sizeof(uid_raw), "%" PRId64, sess.account_id);
 	char uid_b64[64];
-	ra_base64url_encode((const uint8_t *)uid_raw, (size_t)uid_len, uid_b64, sizeof(uid_b64));
+	int ulen = (uid_len > 0 && (size_t)uid_len < sizeof(uid_raw))
+	               ? ra_base64url_encode((const uint8_t *)uid_raw, (size_t)uid_len, uid_b64, sizeof(uid_b64))
+	               : -1;
+	if (clen <= 0 || ulen <= 0) {
+		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"internal error\"}\n");
+		return 1;
+	}
 
 	hw_buf b;
 	hw_buf_init(&b);
@@ -9033,6 +10811,7 @@ static int handle_passkey_register_options(ra_state *st, const hw_app_http_req *
 	          json_append_str(&b, sess.username) == 0 && hw_buf_append(&b, ",\"displayName\":", 15) == 0 &&
 	          json_append_str(&b, sess.display_name) == 0 && hw_buf_append(&b, k_tail, sizeof(k_tail) - 1) == 0);
 	if (!ok) {
+		if (b.data) ra_secure_zero(b.data, b.cap);
 		hw_buf_free(&b);
 		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
 		return 1;
@@ -9046,7 +10825,16 @@ static int handle_passkey_register_options(ra_state *st, const hw_app_http_req *
 
 static int handle_passkey_register_verify(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "pk_reg:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "passkey_register_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing request body\"}\n");
 		return 1;
@@ -9067,13 +10855,25 @@ static int handle_passkey_register_verify(ra_state *st, const hw_app_http_req *r
 		(void)json_get_str(body, "id", cred_id, sizeof(cred_id));
 	}
 	(void)json_get_str(body, "publicKey", pub_key, sizeof(pub_key));
+	ra_secure_zero(body, req->body_len);
 	free(body);
 
-	if (!cred_id[0]) {
-		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing credentialId\"}\n");
+	ra_trim_ascii(name);
+	ra_trim_ascii(cred_id);
+	ra_trim_ascii(pub_key);
+	if (!cred_id[0] || ra_has_ctrl_chars(cred_id)) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing or invalid credentialId\"}\n");
 		return 1;
 	}
 	if (!name[0]) snprintf(name, sizeof(name), "Passkey");
+	if (ra_has_ctrl_chars(name)) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid passkey name\"}\n");
+		return 1;
+	}
+	if (ra_has_ctrl_chars(pub_key)) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid publicKey\"}\n");
+		return 1;
+	}
 
 	char aid_s[32], now_s[32];
 	snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
@@ -9084,7 +10884,7 @@ static int handle_passkey_register_verify(ra_state *st, const hw_app_http_req *r
 	            "INSERT INTO roblox_passkeys (account_id, name, credential_id, public_key, sign_count, created_at) "
 	            "VALUES ($1::bigint, $2, $3, $4, 0, $5::bigint) RETURNING id::text",
 	            5, p_ins, &res) != 0 ||
-	    res.row_count == 0 || !res.rows[0].cols[0]) {
+	    res.row_count == 0 || res.rows[0].col_count < 1 || !res.rows[0].cols[0]) {
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 409, "{\"error\":\"could not register passkey\"}\n");
 		return 1;
@@ -9101,6 +10901,7 @@ static int handle_passkey_register_verify(ra_state *st, const hw_app_http_req *r
 	          hw_buf_append(&b, ",\"credentialId\":", 16) == 0 && json_append_str(&b, cred_id) == 0 &&
 	          hw_buf_append(&b, "}\n", 2) == 0);
 	if (!ok) {
+		if (b.data) ra_secure_zero(b.data, b.cap);
 		hw_buf_free(&b);
 		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
 		return 1;
@@ -9114,20 +10915,24 @@ static int handle_passkey_register_verify(ra_state *st, const hw_app_http_req *r
 
 static int handle_passkey_delete(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, const char *id_str) {
 	hw_roblox_account_session sess;
-	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
-	if (!id_str || !id_str[0]) {
-		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid passkey id\"}\n");
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "pk_del:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "passkey_delete_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
 		return 1;
 	}
-	char *end = NULL;
-	long long pid = strtoll(id_str, &end, 10);
-	if (end == id_str || *end != '\0' || pid <= 0) {
+	int64_t pid = 0;
+	if (!parse_positive_i64(id_str, &pid)) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid passkey id\"}\n");
 		return 1;
 	}
 	char aid_s[32], pid_s[32];
 	snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
-	snprintf(pid_s, sizeof(pid_s), "%lld", pid);
+	snprintf(pid_s, sizeof(pid_s), "%" PRId64, pid);
 	const char *p_del[2] = {pid_s, aid_s};
 	hw_app_pg_result res = {0};
 	if (pg_exec(st->pg,
@@ -9151,6 +10956,15 @@ static int handle_passkey_delete(ra_state *st, const hw_app_http_req *req, hw_ap
 static int handle_revoke_other_sessions(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
 	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "rev_oth:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "sessions_revoke_others_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	char aid_s[32], now_s[32];
 	snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
 	snprintf(now_s, sizeof(now_s), "%" PRId64, ra_now_sec(st));
@@ -9434,10 +11248,40 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 			return 1;
 		}
-		if (strncmp(p, "/roblox/account/users/", 22) == 0 && p[22] && !strchr(p + 22, '/')) {
-			if (strcmp(m, "GET") == 0) return handle_public_profile(st, req, resp, p + 22);
+		if (strcmp(p, "/roblox/account/users/by-usernames") == 0) {
+			if (strcmp(m, "POST") == 0) return handle_users_by_usernames(st, req, resp);
 			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 			return 1;
+		}
+		if (strcmp(p, "/roblox/account/users/search") == 0) {
+			if (strcmp(m, "GET") == 0) return handle_users_search(st, req, resp);
+			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
+		if (strncmp(p, "/roblox/account/users/", 22) == 0 && p[22]) {
+			const char *rest = p + 22;
+			const char *slash = strchr(rest, '/');
+			if (!slash) {
+				if (strcmp(m, "GET") == 0) return handle_public_profile(st, req, resp, rest);
+				hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+				return 1;
+			}
+			size_t id_len = (size_t)(slash - rest);
+			if (id_len > 0 && id_len < 32) {
+				char id_buf[32];
+				memcpy(id_buf, rest, id_len);
+				id_buf[id_len] = '\0';
+				if (strcmp(slash, "/badges") == 0) {
+					if (strcmp(m, "GET") == 0) return handle_user_badges(st, req, resp, id_buf);
+					hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+					return 1;
+				}
+				if (strcmp(slash, "/badges/awarded-dates") == 0) {
+					if (strcmp(m, "GET") == 0) return handle_user_badges_awarded_dates(st, req, resp, id_buf);
+					hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+					return 1;
+				}
+			}
 		}
 		return 0;
 	}
@@ -9455,6 +11299,11 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	}
 	if (strcmp(p, "/roblox/social/friends/count") == 0) {
 		if (strcmp(m, "GET") == 0) return handle_friends_count(st, req, resp);
+		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+		return 1;
+	}
+	if (strcmp(p, "/roblox/social/friends/statuses") == 0) {
+		if (strcmp(m, "GET") == 0) return handle_friends_statuses(st, req, resp);
 		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 		return 1;
 	}
@@ -9497,18 +11346,49 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	if (strncmp(p, "/roblox/social/follow/", 22) == 0 && p[22] && !strchr(p + 22, '/')) {
 		return handle_follow(st, req, resp, p + 22);
 	}
-	if (strncmp(p, "/roblox/social/followers/", 25) == 0 && p[25] && !strchr(p + 25, '/')) {
-		if (strcmp(m, "GET") == 0) return handle_follow_list(st, resp, p + 25, 1);
-		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
-		return 1;
+	if (strncmp(p, "/roblox/social/followers/", 25) == 0 && p[25]) {
+		const char *rest = p + 25;
+		const char *slash = strchr(rest, '/');
+		if (!slash) {
+			if (strcmp(m, "GET") == 0) return handle_follow_list(st, resp, rest, 1);
+			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
+		size_t id_len = (size_t)(slash - rest);
+		if (id_len > 0 && id_len < 32 && strcmp(slash, "/count") == 0) {
+			char id_buf[32];
+			memcpy(id_buf, rest, id_len);
+			id_buf[id_len] = '\0';
+			if (strcmp(m, "GET") == 0) return handle_follow_count(st, resp, id_buf, 1);
+			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
 	}
-	if (strncmp(p, "/roblox/social/following/", 25) == 0 && p[25] && !strchr(p + 25, '/')) {
-		if (strcmp(m, "GET") == 0) return handle_follow_list(st, resp, p + 25, 0);
-		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
-		return 1;
+	if (strncmp(p, "/roblox/social/following/", 25) == 0 && p[25]) {
+		const char *rest = p + 25;
+		const char *slash = strchr(rest, '/');
+		if (!slash) {
+			if (strcmp(m, "GET") == 0) return handle_follow_list(st, resp, rest, 0);
+			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
+		size_t id_len = (size_t)(slash - rest);
+		if (id_len > 0 && id_len < 32 && strcmp(slash, "/count") == 0) {
+			char id_buf[32];
+			memcpy(id_buf, rest, id_len);
+			id_buf[id_len] = '\0';
+			if (strcmp(m, "GET") == 0) return handle_follow_count(st, resp, id_buf, 0);
+			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
 	}
 	if (strcmp(p, "/roblox/social/notifications") == 0) {
 		if (strcmp(m, "GET") == 0) return handle_notifications_list(st, req, resp);
+		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+		return 1;
+	}
+	if (strcmp(p, "/roblox/social/notifications/read-all") == 0) {
+		if (strcmp(m, "POST") == 0) return handle_notifications_read_all(st, req, resp);
 		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 		return 1;
 	}
@@ -9567,10 +11447,23 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 			return 1;
 		}
-		if (strncmp(p, "/roblox/avatar/users/", 21) == 0 && p[21] && !strchr(p + 21, '/')) {
-			if (strcmp(m, "GET") == 0) return handle_avatar_get(st, req, resp, p + 21);
-			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
-			return 1;
+		if (strncmp(p, "/roblox/avatar/users/", 21) == 0 && p[21]) {
+			const char *rest = p + 21;
+			const char *slash = strchr(rest, '/');
+			if (!slash) {
+				if (strcmp(m, "GET") == 0) return handle_avatar_get(st, req, resp, rest);
+				hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+				return 1;
+			}
+			size_t id_len = (size_t)(slash - rest);
+			if (id_len > 0 && id_len < 32 && strcmp(slash, "/currently-wearing") == 0) {
+				char id_buf[32];
+				memcpy(id_buf, rest, id_len);
+				id_buf[id_len] = '\0';
+				if (strcmp(m, "GET") == 0) return handle_avatar_currently_wearing(st, resp, id_buf);
+				hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+				return 1;
+			}
 		}
 		if (strcmp(p, "/roblox/avatar/outfits") == 0) {
 			return handle_avatar_outfits(st, req, resp);
@@ -9776,6 +11669,10 @@ static void ra_destroy(void *state) {
 	ra_secure_zero(st->roblosecurity, sizeof(st->roblosecurity));
 	st->roblosecurity_len = 0;
 	pthread_mutex_unlock(&st->cookie_mu);
+	pthread_mutex_lock(&st->chat_ws_mu);
+	ra_secure_zero(st->ws_tickets, sizeof(st->ws_tickets));
+	memset(st->chat_ws, 0, sizeof(st->chat_ws));
+	pthread_mutex_unlock(&st->chat_ws_mu);
 	pthread_mutex_lock(&st->quick_mu);
 	ra_secure_zero(st->quick_slots, sizeof(st->quick_slots));
 	pthread_mutex_unlock(&st->quick_mu);
@@ -9812,15 +11709,18 @@ int hw_roblox_accounts_lookup_session(const hw_app_http_req *req, hw_app_pg_pool
 	snprintf(now_s, sizeof(now_s), "%" PRId64, (int64_t)time(NULL));
 	const char *params[2] = {token_hash, now_s};
 	hw_app_pg_result res = {0};
-	if (pg_exec(pg,
-	            "SELECT s.session_id, s.account_id, s.username, s.display_name, s.avatar_url, "
-	            "       s.created_at, s.expires_at, s.is_admin, s.ua_hash, "
-	            "       COALESCE(a.is_guest, FALSE), COALESCE(a.guest_gender, 0), "
-	            "       COALESCE(a.is_admin, s.is_admin, FALSE) "
-	            "FROM roblox_sessions s "
-	            "LEFT JOIN roblox_accounts a ON a.account_id = s.account_id "
-	            "WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > $2::bigint LIMIT 1",
-	            2, params, &res) != 0) {
+	int qrc = pg_exec(pg,
+	                  "SELECT s.session_id, s.account_id, s.username, s.display_name, s.avatar_url, "
+	                  "       s.created_at, s.expires_at, s.is_admin, s.ua_hash, "
+	                  "       COALESCE(a.is_guest, FALSE), COALESCE(a.guest_gender, 0), "
+	                  "       COALESCE(a.is_admin, s.is_admin, FALSE) "
+	                  "FROM roblox_sessions s "
+	                  "LEFT JOIN roblox_accounts a ON a.account_id = s.account_id "
+	                  "WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > $2::bigint "
+	                  "  AND COALESCE(a.enabled, TRUE) = TRUE LIMIT 1",
+	                  2, params, &res);
+	ra_secure_zero(token_hash, sizeof(token_hash));
+	if (qrc != 0) {
 		if (err && err_cap) snprintf(err, err_cap, "session lookup failed: %s", res.err);
 		pg_result_free(&res);
 		return -1;
@@ -9837,7 +11737,8 @@ int hw_roblox_accounts_lookup_session(const hw_app_http_req *req, hw_app_pg_pool
 	if (res.rows[0].cols[4]) snprintf(out->thumbnail, sizeof(out->thumbnail), "%s", res.rows[0].cols[4]);
 	out->created_at = res.rows[0].cols[5] ? strtoll(res.rows[0].cols[5], NULL, 10) : 0;
 	out->expires_at = res.rows[0].cols[6] ? strtoll(res.rows[0].cols[6], NULL, 10) : 0;
-	out->is_admin = (res.rows[0].cols[7] && res.rows[0].cols[7][0] == 't') ? 1 : 0;
+	const char *admin_col = (res.rows[0].cols[11] && res.rows[0].cols[11][0]) ? res.rows[0].cols[11] : res.rows[0].cols[7];
+	out->is_admin = (admin_col && (admin_col[0] == 't' || admin_col[0] == '1')) ? 1 : 0;
 	out->is_guest = (res.rows[0].cols[9] && (res.rows[0].cols[9][0] == 't' || res.rows[0].cols[9][0] == '1')) ? 1 : 0;
 	out->guest_gender = res.rows[0].cols[10] ? (int)strtol(res.rows[0].cols[10], NULL, 10) : 0;
 	pg_result_free(&res);

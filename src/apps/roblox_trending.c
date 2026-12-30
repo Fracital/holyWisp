@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define TRENDING_MAX_FILE_BYTES (16u * 1024u * 1024u)
 #define TRENDING_MAX_DEPTH      32
@@ -138,15 +139,18 @@ static void item_clear(trending_item *it) {
 	memset(it, 0, sizeof(*it));
 }
 
+static void era_chart_clear(trending_era_chart *c) {
+	if (!c) return;
+	for (size_t i = 0; i < c->item_count; i++) item_clear(&c->items[i]);
+	free(c->items);
+	for (int s = 0; s < SORT_COUNT; s++) free(c->rankings[s].indices);
+	memset(c, 0, sizeof(*c));
+}
+
 static void dataset_free(trending_dataset *ds) {
 	if (!ds) return;
 	free(ds->generated_at);
-	for (int e = 0; e < ERA_COUNT; e++) {
-		trending_era_chart *c = &ds->eras[e];
-		for (size_t i = 0; i < c->item_count; i++) item_clear(&c->items[i]);
-		free(c->items);
-		for (int s = 0; s < SORT_COUNT; s++) free(c->rankings[s].indices);
-	}
+	for (int e = 0; e < ERA_COUNT; e++) era_chart_clear(&ds->eras[e]);
 	free(ds);
 }
 
@@ -276,6 +280,8 @@ static int json_parse_string(json_cursor *c, char **out) {
 					cp = 0x10000u + (((cp - 0xd800u) << 10) | (low - 0xdc00u));
 				}
 			}
+			// Avoid embedded NUL (would truncate C strings) and lone UTF-16 surrogates (invalid UTF-8).
+			if (cp == 0u || (cp >= 0xd800u && cp <= 0xdfffu)) cp = 0xfffdu;
 			if (append_utf8(&b, cp) != 0) goto fail;
 			break;
 		}
@@ -336,7 +342,15 @@ static int json_parse_i64(json_cursor *c, int64_t *out) {
 		errno = EINVAL;
 		return -1;
 	}
-	while (c->p < c->end && *c->p >= '0' && *c->p <= '9') c->p++;
+	if (*c->p == '0') {
+		c->p++;
+		if (c->p < c->end && *c->p >= '0' && *c->p <= '9') {
+			errno = EINVAL;
+			return -1;
+		}
+	} else {
+		while (c->p < c->end && *c->p >= '0' && *c->p <= '9') c->p++;
+	}
 	n = (size_t)(c->p - start);
 	if (n == 0 || n >= sizeof(tmp)) {
 		errno = EINVAL;
@@ -390,15 +404,33 @@ static int json_parse_nullable_double(json_cursor *c, double *out, bool *has_out
 		errno = EINVAL;
 		return -1;
 	}
-	while (c->p < c->end && *c->p >= '0' && *c->p <= '9') c->p++;
+	if (*c->p == '0') {
+		c->p++;
+		if (c->p < c->end && *c->p >= '0' && *c->p <= '9') {
+			errno = EINVAL;
+			return -1;
+		}
+	} else {
+		while (c->p < c->end && *c->p >= '0' && *c->p <= '9') c->p++;
+	}
 	if (c->p < c->end && *c->p == '.') {
 		c->p++;
+		const char *frac_start = c->p;
 		while (c->p < c->end && *c->p >= '0' && *c->p <= '9') c->p++;
+		if (c->p == frac_start) {
+			errno = EINVAL;
+			return -1;
+		}
 	}
 	if (c->p < c->end && (*c->p == 'e' || *c->p == 'E')) {
 		c->p++;
 		if (c->p < c->end && (*c->p == '+' || *c->p == '-')) c->p++;
+		const char *exp_start = c->p;
 		while (c->p < c->end && *c->p >= '0' && *c->p <= '9') c->p++;
+		if (c->p == exp_start) {
+			errno = EINVAL;
+			return -1;
+		}
 	}
 	size_t n = (size_t)(c->p - start);
 	char tmp[64];
@@ -430,8 +462,12 @@ static int json_skip_string(json_cursor *c) {
 	}
 	c->p++;
 	while (c->p < c->end) {
-		char ch = *c->p++;
+		unsigned char ch = (unsigned char)*c->p++;
 		if (ch == '"') return 0;
+		if (ch < 0x20u) {
+			errno = EINVAL;
+			return -1;
+		}
 		if (ch == '\\') {
 			if (c->p >= c->end) {
 				errno = EINVAL;
@@ -522,15 +558,52 @@ static int json_skip_value(json_cursor *c) {
 			return -1;
 		}
 	}
-	// Primitive (number, true, false, null)
-	const char *start = c->p;
-	while (c->p < c->end && *c->p != ',' && *c->p != '}' && *c->p != ']' && *c->p != ' ' && *c->p != '\t' &&
-	       *c->p != '\r' && *c->p != '\n') {
-		c->p++;
+	// Primitive (true, false, null, or RFC 8259 number)
+	size_t rem = (size_t)(c->end - c->p);
+	if (rem >= 4 && memcmp(c->p, "true", 4) == 0) {
+		c->p += 4;
+		return 0;
 	}
-	if (c->p == start) {
+	if (rem >= 5 && memcmp(c->p, "false", 5) == 0) {
+		c->p += 5;
+		return 0;
+	}
+	if (rem >= 4 && memcmp(c->p, "null", 4) == 0) {
+		c->p += 4;
+		return 0;
+	}
+	if (*c->p == '-') c->p++;
+	if (c->p >= c->end || *c->p < '0' || *c->p > '9') {
 		errno = EINVAL;
 		return -1;
+	}
+	if (*c->p == '0') {
+		c->p++;
+		if (c->p < c->end && *c->p >= '0' && *c->p <= '9') {
+			errno = EINVAL;
+			return -1;
+		}
+	} else {
+		while (c->p < c->end && *c->p >= '0' && *c->p <= '9') c->p++;
+	}
+	if (c->p < c->end && *c->p == '.') {
+		c->p++;
+		const char *frac_start = c->p;
+		while (c->p < c->end && *c->p >= '0' && *c->p <= '9') c->p++;
+		if (c->p == frac_start) {
+			errno = EINVAL;
+			return -1;
+		}
+	}
+	if (c->p < c->end && (*c->p == 'e' || *c->p == 'E')) {
+		c->p++;
+		if (c->p < c->end && (*c->p == '+' || *c->p == '-')) c->p++;
+		const char *exp_start = c->p;
+		while (c->p < c->end && *c->p >= '0' && *c->p <= '9') c->p++;
+		if (c->p == exp_start) {
+			errno = EINVAL;
+			return -1;
+		}
 	}
 	return 0;
 }
@@ -604,7 +677,14 @@ static int parse_item_obj(json_cursor *c, trending_item *it) {
 		} else if (strcmp(key, "variantCount") == 0) {
 			int64_t v = 0;
 			rc = json_parse_i64(c, &v);
-			if (rc == 0) it->variant_count = (int)v;
+			if (rc == 0) {
+				if (v < INT32_MIN || v > INT32_MAX) {
+					errno = EINVAL;
+					rc = -1;
+				} else {
+					it->variant_count = (int)v;
+				}
+			}
 		} else if (strcmp(key, "hasUncopylocked") == 0) {
 			rc = json_parse_bool(c, &it->has_uncopylocked);
 		} else if (strcmp(key, "source") == 0) {
@@ -650,6 +730,10 @@ static int parse_items_array(json_cursor *c, trending_era_chart *chart) {
 	if (!chart->items) return -1;
 	for (;;) {
 		if (chart->item_count == cap) {
+			if (cap > SIZE_MAX / 2 / sizeof(*chart->items)) {
+				errno = ENOMEM;
+				return -1;
+			}
 			size_t ncap = cap * 2;
 			trending_item *ni = realloc(chart->items, ncap * sizeof(*ni));
 			if (!ni) return -1;
@@ -693,6 +777,10 @@ static int parse_ranking_array(json_cursor *c, trending_ranking *rk) {
 			return -1;
 		}
 		if (rk->count == cap) {
+			if (cap > SIZE_MAX / 2 / sizeof(*rk->indices)) {
+				errno = ENOMEM;
+				return -1;
+			}
 			size_t ncap = cap * 2;
 			size_t *ni = realloc(rk->indices, ncap * sizeof(*ni));
 			if (!ni) return -1;
@@ -778,6 +866,10 @@ static int parse_era_chart_obj(json_cursor *c, trending_era_chart *chart) {
 		}
 		int rc = 0;
 		if (strcmp(key, "items") == 0) {
+			for (size_t i = 0; i < chart->item_count; i++) item_clear(&chart->items[i]);
+			free(chart->items);
+			chart->items = NULL;
+			chart->item_count = 0;
 			rc = parse_items_array(c, chart);
 		} else if (strcmp(key, "rankings") == 0) {
 			rc = parse_rankings_obj(c, chart);
@@ -832,6 +924,7 @@ static int parse_charts_obj(json_cursor *c, trending_dataset *ds) {
 		free(key);
 		int rc = 0;
 		if (eidx >= 0) {
+			era_chart_clear(&ds->eras[eidx]);
 			rc = parse_era_chart_obj(c, &ds->eras[eidx]);
 		} else {
 			rc = json_skip_value(c);
@@ -971,8 +1064,12 @@ static int buf_json_opt_int(hw_buf *b, int v, bool has_v) {
 
 static int buf_json_opt_ratio(hw_buf *b, double v, bool has_v) {
 	if (!has_v || isnan(v) || isinf(v)) return buf_puts(b, "null");
-	char tmp[32];
-	snprintf(tmp, sizeof(tmp), "%.4f", v);
+	char tmp[64];
+	int n = snprintf(tmp, sizeof(tmp), "%.4f", v);
+	if (n < 0 || (size_t)n >= sizeof(tmp)) {
+		n = snprintf(tmp, sizeof(tmp), "%.6g", v);
+		if (n < 0 || (size_t)n >= sizeof(tmp)) return -1;
+	}
 	return buf_puts(b, tmp);
 }
 
@@ -1003,7 +1100,8 @@ static int append_item_json(hw_buf *b, const trending_item *it, size_t rank) {
 	    buf_puts(b, ",\"iconUrl\":") != 0 || buf_json_str(b, it->icon_url) != 0 ||
 	    buf_puts(b, ",\"thumbnailUrl\":") != 0 || buf_json_str(b, it->thumbnail_url) != 0 ||
 	    buf_puts(b, ",\"variantCount\":") != 0 || buf_puts(b, var_s) != 0 ||
-	    buf_puts(b, ",\"hasUncopylocked\":true") != 0 || buf_puts(b, ",\"source\":") != 0 ||
+	    buf_puts(b, ",\"hasUncopylocked\":") != 0 || buf_puts(b, it->has_uncopylocked ? "true" : "false") != 0 ||
+	    buf_puts(b, ",\"source\":") != 0 ||
 	    buf_json_str(b, it->source ? it->source : "") != 0 || buf_puts(b, ",\"captureTimestamp\":") != 0 ||
 	    buf_json_str(b, it->capture_timestamp) != 0 || hw_buf_append_u8(b, '}') != 0) {
 		return -1;
@@ -1036,15 +1134,18 @@ int hw_roblox_trending_load(const char *path) {
 	trending_dataset *ds = NULL;
 	int rc = -1;
 
-	if (fseek(fp, 0, SEEK_END) != 0) goto fail;
-	long fsz = ftell(fp);
-	if (fsz <= 0 || (uint64_t)fsz > TRENDING_MAX_FILE_BYTES) {
+	struct stat st;
+	if (fstat(fileno(fp), &st) != 0 || !S_ISREG(st.st_mode)) {
+		errno = EINVAL;
+		goto fail;
+	}
+	if (st.st_size <= 0 || (uint64_t)st.st_size > TRENDING_MAX_FILE_BYTES) {
 		errno = EINVAL;
 		goto fail;
 	}
 	if (fseek(fp, 0, SEEK_SET) != 0) goto fail;
 
-	size_t len = (size_t)fsz;
+	size_t len = (size_t)st.st_size;
 	raw = malloc(len + 1);
 	if (!raw) goto fail;
 	if (fread(raw, 1, len, fp) != len) {
@@ -1058,6 +1159,11 @@ int hw_roblox_trending_load(const char *path) {
 
 	json_cursor cur = {.p = raw, .end = raw + len, .depth = 0};
 	if (parse_root_obj(&cur, ds) != 0) goto fail;
+	json_skip_ws(&cur);
+	if (cur.p != cur.end) {
+		errno = EINVAL;
+		goto fail;
+	}
 
 	pthread_rwlock_wrlock(&g_trending_lock);
 	trending_dataset *old = g_trending_data;
@@ -1125,16 +1231,25 @@ int hw_roblox_trending_query_json(const char *era, const char *sort, int page, i
 	const trending_era_chart *chart = &g_trending_data->eras[eidx];
 	const trending_ranking *rk = &chart->rankings[sidx];
 	size_t total = rk->count;
-	size_t offset = (size_t)(page - 1) * (size_t)limit;
-	size_t end = offset + (size_t)limit;
-	if (offset > total) offset = total;
-	if (end > total) end = total;
+	size_t offset = total;
+	if ((size_t)(page - 1) <= total / (size_t)limit) {
+		size_t calc = (size_t)(page - 1) * (size_t)limit;
+		if (calc < total) offset = calc;
+	}
+	size_t rem = total - offset;
+	size_t take = (size_t)limit < rem ? (size_t)limit : rem;
+	size_t end = offset + take;
 	bool has_more = (end < total);
 
 	char head[256];
-	snprintf(head, sizeof(head),
-	         "{\"era\":\"%s\",\"sort\":\"%s\",\"page\":%d,\"limit\":%d,\"total\":%zu,\"hasMore\":%s", ERA_NAMES[eidx],
-	         SORT_NAMES[sidx], page, limit, total, has_more ? "true" : "false");
+	int hn = snprintf(head, sizeof(head),
+	                  "{\"era\":\"%s\",\"sort\":\"%s\",\"page\":%d,\"limit\":%d,\"total\":%zu,\"hasMore\":%s",
+	                  ERA_NAMES[eidx], SORT_NAMES[sidx], page, limit, total, has_more ? "true" : "false");
+	if (hn < 0 || (size_t)hn >= sizeof(head)) {
+		pthread_rwlock_unlock(&g_trending_lock);
+		errno = EOVERFLOW;
+		return -1;
+	}
 
 	int rc = 0;
 	if (buf_puts(out_buf, head) != 0 || buf_puts(out_buf, ",\"generatedAt\":") != 0 ||

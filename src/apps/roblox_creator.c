@@ -18,10 +18,12 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <sys/stat.h>
@@ -34,11 +36,74 @@ void hw_roblox_creator_set_session_lookup(hw_roblox_session_lookup_fn fn) {
 	g_creator_session_lookup = fn;
 }
 
+#define OC_MAX_DS_VERSIONS 16
+#define OC_MAX_DS_VALUE_BYTES (256u * 1024u)
+#define OC_MAX_MSG_BYTES 1024u
+#define OC_MSG_RING_CAP 64u
+
+typedef struct oc_ds_version {
+	char version[40];
+	char created_at[32];
+	char *value;
+	size_t value_len;
+	int deleted;
+} oc_ds_version;
+
+typedef struct oc_std_entry {
+	int64_t universe_id;
+	char datastore[64];
+	char scope[64];
+	char key[64];
+	int64_t next_ver;
+	size_t ver_count;
+	oc_ds_version versions[OC_MAX_DS_VERSIONS];
+} oc_std_entry;
+
+typedef struct oc_ord_entry {
+	int64_t universe_id;
+	char datastore[64];
+	char scope[64];
+	char id[64];
+	int64_t value;
+	char updated_at[32];
+} oc_ord_entry;
+
+typedef struct oc_msg_item {
+	int64_t universe_id;
+	char topic[84];
+	char message[OC_MAX_MSG_BYTES + 1];
+	char published_at[32];
+} oc_msg_item;
+
+typedef struct oc_place_ver {
+	int64_t place_id;
+	int64_t version_number;
+	char file_name[128];
+	size_t file_size;
+	int is_published;
+	char created_at[32];
+} oc_place_ver;
+
 typedef struct creator_state {
 	hw_app_pg_pool *pg;
 	char uploads_dir[PATH_MAX];
 	char places_dir[PATH_MAX];
 	int schema_ready;
+
+	pthread_mutex_t oc_mu;
+	int oc_mu_ready;
+	oc_std_entry *std_entries;
+	size_t std_count;
+	size_t std_cap;
+	oc_ord_entry *ord_entries;
+	size_t ord_count;
+	size_t ord_cap;
+	oc_msg_item msgs[OC_MSG_RING_CAP];
+	size_t msg_head;
+	size_t msg_count;
+	oc_place_ver *place_vers;
+	size_t place_ver_count;
+	size_t place_ver_cap;
 } creator_state;
 
 // ---- Postgres helpers -------------------------------------------------------------------------
@@ -157,15 +222,27 @@ static int resp_json_buf(hw_app_http_resp *resp, int status, const hw_buf *b) {
 }
 
 static int resp_err(hw_app_http_resp *resp, int status, const char *msg) {
+	const char *m = msg ? msg : "error";
 	hw_buf b;
 	hw_buf_init(&b);
-	if (buf_puts(&b, "{\"error\":") != 0 || buf_json_str(&b, msg ? msg : "error") != 0 || buf_puts(&b, "}\n") != 0) {
+	if (buf_puts(&b, "{\"error\":") != 0 || buf_json_str(&b, m) != 0 || buf_puts(&b, ",\"message\":") != 0 ||
+	    buf_json_str(&b, m) != 0 || buf_puts(&b, ",\"errors\":[{\"code\":0,\"message\":") != 0 ||
+	    buf_json_str(&b, m) != 0 || buf_puts(&b, "}]}\n") != 0) {
 		hw_buf_free(&b);
 		return -1;
 	}
 	int rc = resp_json_buf(resp, status, &b);
 	hw_buf_free(&b);
 	return rc;
+}
+
+static int resp_405(hw_app_http_resp *resp, const char *allow) {
+	if (allow && allow[0]) {
+		char hdr[128];
+		snprintf(hdr, sizeof(hdr), "Allow: %s", allow);
+		resp_add_header(resp, hdr);
+	}
+	return resp_err(resp, 405, "method not allowed");
 }
 
 static const char *req_header(const hw_app_http_req *req, const char *name) {
@@ -195,7 +272,9 @@ static int query_param(const char *query, const char *key, char *out, size_t out
 				} else if (val[i] == '%' && i + 2 < vlen && isxdigit((unsigned char)val[i + 1]) &&
 				           isxdigit((unsigned char)val[i + 2])) {
 					char hx[3] = {val[i + 1], val[i + 2], '\0'};
-					out[n++] = (char)strtol(hx, NULL, 16);
+					long decoded = strtol(hx, NULL, 16);
+					if (decoded == 0) return 0; // reject NUL-byte smuggling
+					out[n++] = (char)decoded;
 					i += 2;
 				} else {
 					out[n++] = val[i];
@@ -225,6 +304,7 @@ static const char *json_find_key(const char *json, size_t len, const char *key) 
 		}
 		if (*p == '}' || *p == ']') {
 			depth--;
+			if (depth < 0) return NULL;
 			p++;
 			continue;
 		}
@@ -252,19 +332,76 @@ static const char *json_find_key(const char *json, size_t len, const char *key) 
 	return NULL;
 }
 
-// Returns 1 if found and parsed, 0 if absent, -1 if wrong type or truncated.
+static int json_hex4(const char *p, uint32_t *out) {
+	uint32_t v = 0;
+	for (int i = 0; i < 4; i++) {
+		unsigned char c = (unsigned char)p[i];
+		v <<= 4;
+		if (c >= '0' && c <= '9') {
+			v |= (uint32_t)(c - '0');
+		} else if (c >= 'a' && c <= 'f') {
+			v |= (uint32_t)(c - 'a' + 10);
+		} else if (c >= 'A' && c <= 'F') {
+			v |= (uint32_t)(c - 'A' + 10);
+		} else {
+			return -1;
+		}
+	}
+	*out = v;
+	return 0;
+}
+
+static size_t utf8_encode(uint32_t cp, char out[4]) {
+	if (cp <= 0x7Fu) {
+		out[0] = (char)cp;
+		return 1;
+	}
+	if (cp <= 0x7FFu) {
+		out[0] = (char)(0xC0u | (cp >> 6));
+		out[1] = (char)(0x80u | (cp & 0x3Fu));
+		return 2;
+	}
+	if (cp <= 0xFFFFu) {
+		out[0] = (char)(0xE0u | (cp >> 12));
+		out[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+		out[2] = (char)(0x80u | (cp & 0x3Fu));
+		return 3;
+	}
+	if (cp <= 0x10FFFFu) {
+		out[0] = (char)(0xF0u | (cp >> 18));
+		out[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+		out[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+		out[3] = (char)(0x80u | (cp & 0x3Fu));
+		return 4;
+	}
+	return 0;
+}
+
+static int json_is_delim(char c) {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ',' || c == '}' || c == ']';
+}
+
+static int json_is_null(const char *v, const char *end) {
+	size_t rem = (size_t)(end - v);
+	return rem >= 4 && memcmp(v, "null", 4) == 0 && (rem == 4 || json_is_delim(v[4]));
+}
+
+// Returns 1 if found and parsed, 0 if absent or null, -1 if wrong type or truncated.
 static int json_get_str(const char *json, size_t len, const char *key, char *out, size_t out_cap) {
 	const char *v = json_find_key(json, len, key);
 	if (!v) return 0;
 	const char *end = json + len;
+	if (json_is_null(v, end)) return 0;
 	if (v >= end || *v != '"') return -1;
 	v++;
 	size_t n = 0;
 	while (v < end && *v != '"') {
 		char ch = *v++;
+		if (ch == '\0') return -1;
 		if (ch == '\\') {
 			if (v >= end) return -1;
 			char esc = *v++;
+			if (esc == '\0') return -1;
 			switch (esc) {
 			case '"':
 				ch = '"';
@@ -275,6 +412,12 @@ static int json_get_str(const char *json, size_t len, const char *key, char *out
 			case '/':
 				ch = '/';
 				break;
+			case 'b':
+				ch = '\b';
+				break;
+			case 'f':
+				ch = '\f';
+				break;
 			case 'n':
 				ch = '\n';
 				break;
@@ -284,6 +427,29 @@ static int json_get_str(const char *json, size_t len, const char *key, char *out
 			case 't':
 				ch = '\t';
 				break;
+			case 'u': {
+				if (v + 4 > end) return -1;
+				uint32_t cp = 0;
+				if (json_hex4(v, &cp) != 0) return -1;
+				v += 4;
+				if (cp >= 0xD800u && cp <= 0xDBFFu && v + 6 <= end && v[0] == '\\' && v[1] == 'u') {
+					uint32_t lo = 0;
+					if (json_hex4(v + 2, &lo) == 0 && lo >= 0xDC00u && lo <= 0xDFFFu) {
+						cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+						v += 6;
+					} else {
+						return -1;
+					}
+				} else if (cp == 0 || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+					return -1;
+				}
+				char u8[4];
+				size_t ulen = utf8_encode(cp, u8);
+				if (ulen == 0 || n + ulen >= out_cap) return -1;
+				memcpy(out + n, u8, ulen);
+				n += ulen;
+				continue;
+			}
 			default:
 				ch = esc;
 				break;
@@ -304,6 +470,7 @@ static int json_get_str_alloc(const char *json, size_t len, const char *key, cha
 	const char *v = json_find_key(json, len, key);
 	if (!v) return 0;
 	const char *end = json + len;
+	if (json_is_null(v, end)) return 0;
 	if (v >= end || *v != '"') return -1;
 	v++;
 	const char *start = v;
@@ -318,8 +485,16 @@ static int json_get_str_alloc(const char *json, size_t len, const char *key, cha
 	size_t n = 0;
 	for (const char *p = start; p < v; p++) {
 		char ch = *p;
+		if (ch == '\0') {
+			free(buf);
+			return -1;
+		}
 		if (ch == '\\' && p + 1 < v) {
 			p++;
+			if (*p == '\0') {
+				free(buf);
+				return -1;
+			}
 			switch (*p) {
 			case '"':
 				ch = '"';
@@ -330,6 +505,12 @@ static int json_get_str_alloc(const char *json, size_t len, const char *key, cha
 			case '/':
 				ch = '/';
 				break;
+			case 'b':
+				ch = '\b';
+				break;
+			case 'f':
+				ch = '\f';
+				break;
 			case 'n':
 				ch = '\n';
 				break;
@@ -339,6 +520,40 @@ static int json_get_str_alloc(const char *json, size_t len, const char *key, cha
 			case 't':
 				ch = '\t';
 				break;
+			case 'u': {
+				if (p + 5 > v) {
+					free(buf);
+					return -1;
+				}
+				uint32_t cp = 0;
+				if (json_hex4(p + 1, &cp) != 0) {
+					free(buf);
+					return -1;
+				}
+				p += 4;
+				if (cp >= 0xD800u && cp <= 0xDBFFu && p + 6 < v && p[1] == '\\' && p[2] == 'u') {
+					uint32_t lo = 0;
+					if (json_hex4(p + 3, &lo) == 0 && lo >= 0xDC00u && lo <= 0xDFFFu) {
+						cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+						p += 6;
+					} else {
+						free(buf);
+						return -1;
+					}
+				} else if (cp == 0 || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+					free(buf);
+					return -1;
+				}
+				char u8[4];
+				size_t ulen = utf8_encode(cp, u8);
+				if (ulen == 0 || n + ulen > raw_len) {
+					free(buf);
+					return -1;
+				}
+				memcpy(buf + n, u8, ulen);
+				n += ulen;
+				continue;
+			}
 			default:
 				ch = *p;
 				break;
@@ -357,12 +572,16 @@ static int json_get_i64(const char *json, size_t len, const char *key, int64_t *
 	if (!v) return 0;
 	const char *end = json + len;
 	if (v >= end) return -1;
+	if (json_is_null(v, end)) return 0;
 	if (*v != '-' && !isdigit((unsigned char)*v)) return -1;
 	char tmp[32];
 	size_t n = 0;
-	while (v < end && n + 1 < sizeof(tmp) && (*v == '-' || isdigit((unsigned char)*v))) {
+	if (*v == '-') tmp[n++] = *v++;
+	if (v >= end || !isdigit((unsigned char)*v)) return -1;
+	while (v < end && n + 1 < sizeof(tmp) && isdigit((unsigned char)*v)) {
 		tmp[n++] = *v++;
 	}
+	if (v < end && !json_is_delim(*v)) return -1;
 	tmp[n] = '\0';
 	char *ep = NULL;
 	errno = 0;
@@ -375,12 +594,14 @@ static int json_get_i64(const char *json, size_t len, const char *key, int64_t *
 static int json_get_bool(const char *json, size_t len, const char *key, int *out) {
 	const char *v = json_find_key(json, len, key);
 	if (!v) return 0;
-	size_t rem = (size_t)((json + len) - v);
-	if (rem >= 4 && memcmp(v, "true", 4) == 0) {
+	const char *end = json + len;
+	if (json_is_null(v, end)) return 0;
+	size_t rem = (size_t)(end - v);
+	if (rem >= 4 && memcmp(v, "true", 4) == 0 && (rem == 4 || json_is_delim(v[4]))) {
 		*out = 1;
 		return 1;
 	}
-	if (rem >= 5 && memcmp(v, "false", 5) == 0) {
+	if (rem >= 5 && memcmp(v, "false", 5) == 0 && (rem == 5 || json_is_delim(v[5]))) {
 		*out = 0;
 		return 1;
 	}
@@ -419,7 +640,16 @@ static int b64_decode_alloc(const char *in, size_t in_len, size_t max_out, uint8
 	for (size_t i = 0; i < in_len; i++) {
 		unsigned char c = (unsigned char)in[i];
 		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
-		if (c == '=') break;
+		if (c == '=') {
+			for (size_t j = i + 1; j < in_len; j++) {
+				unsigned char tc = (unsigned char)in[j];
+				if (tc != '=' && tc != ' ' && tc != '\t' && tc != '\r' && tc != '\n') {
+					free(buf);
+					return -1;
+				}
+			}
+			break;
+		}
 		int v = b64_val(c);
 		if (v < 0) {
 			free(buf);
@@ -450,9 +680,13 @@ typedef struct mp_part {
 
 static int parse_multipart_boundary(const char *ct, char *boundary, size_t cap) {
 	if (!ct || strncasecmp(ct, "multipart/form-data", 19) != 0) return 0;
-	const char *b = strcasestr(ct, "boundary=");
+	const char *b = strcasestr(ct, "boundary");
 	if (!b) return 0;
-	b += 9;
+	b += 8;
+	while (*b == ' ' || *b == '\t') b++;
+	if (*b != '=') return 0;
+	b++;
+	while (*b == ' ' || *b == '\t') b++;
 	int quoted = 0;
 	if (*b == '"') {
 		quoted = 1;
@@ -478,11 +712,33 @@ static const uint8_t *mem_find(const uint8_t *hay, size_t hlen, const uint8_t *n
 
 static void extract_disp_attr(const char *hdr, size_t hlen, const char *attr, char *out, size_t cap) {
 	out[0] = '\0';
+	// Scope attribute lookup to the Content-Disposition header line so Content-Type parameters cannot shadow it.
+	const char *line = hdr;
+	const char *hdr_end = hdr + hlen;
+	const char *disp = NULL;
+	size_t disp_len = 0;
+	while (line < hdr_end) {
+		const char *nl = memchr(line, '\n', (size_t)(hdr_end - line));
+		size_t llen = nl ? (size_t)(nl - line) : (size_t)(hdr_end - line);
+		if (llen > 20 && strncasecmp(line, "Content-Disposition:", 20) == 0) {
+			disp = line + 20;
+			disp_len = llen - 20;
+			break;
+		}
+		if (!nl) break;
+		line = nl + 1;
+	}
+	if (!disp) return;
+
 	size_t alen = strlen(attr);
-	for (size_t i = 0; i + alen + 2 <= hlen; i++) {
-		if (strncasecmp(hdr + i, attr, alen) == 0 && hdr[i + alen] == '=') {
-			const char *p = hdr + i + alen + 1;
-			const char *end = hdr + hlen;
+	for (size_t i = 0; i + alen + 2 <= disp_len; i++) {
+		if (i > 0) {
+			unsigned char prev = (unsigned char)disp[i - 1];
+			if (isalnum(prev) || prev == '-' || prev == '_') continue;
+		}
+		if (strncasecmp(disp + i, attr, alen) == 0 && disp[i + alen] == '=') {
+			const char *p = disp + i + alen + 1;
+			const char *end = disp + disp_len;
 			int q = 0;
 			if (p < end && *p == '"') {
 				q = 1;
@@ -594,8 +850,11 @@ static int is_ogg(const uint8_t *d, size_t n) {
 static int is_mp3(const uint8_t *d, size_t n) {
 	if (n < 3) return 0;
 	if (memcmp(d, "ID3", 3) == 0) return 1;
-	// MPEG-1/2 Layer III frame sync: 11 set bits + non-zero layer.
-	if (d[0] == 0xFF && (d[1] & 0xE0u) == 0xE0u && (d[1] & 0x06u) != 0) return 1;
+	// MPEG-1/2/2.5 frame sync: 11 set bits, non-reserved version/layer/bitrate/sample-rate.
+	if (d[0] == 0xFF && (d[1] & 0xE0u) == 0xE0u && (d[1] & 0x18u) != 0x08u && (d[1] & 0x06u) != 0 &&
+	    (d[2] & 0xF0u) != 0xF0u && (d[2] & 0x0Cu) != 0x0Cu) {
+		return 1;
+	}
 	return 0;
 }
 
@@ -607,9 +866,16 @@ static int is_roblox_xml(const uint8_t *d, size_t n) {
 	size_t off = 0;
 	if (n >= 3 && d[0] == 0xEF && d[1] == 0xBB && d[2] == 0xBF) off = 3;
 	while (off < n && (d[off] == ' ' || d[off] == '\t' || d[off] == '\r' || d[off] == '\n')) off++;
+	// Allow standard XML declaration prolog (<?xml version="1.0" ...?>) exported by Studio 0.751.
+	if (off + 5 <= n && memcmp(d + off, "<?xml", 5) == 0) {
+		const uint8_t *end_decl = mem_find(d + off + 5, n - off - 5, (const uint8_t *)"?>", 2);
+		if (!end_decl || (size_t)(end_decl - (d + off)) > 256u) return 0;
+		off = (size_t)((end_decl + 2) - d);
+		while (off < n && (d[off] == ' ' || d[off] == '\t' || d[off] == '\r' || d[off] == '\n')) off++;
+	}
 	if (off + 7 > n) return 0;
 	if (memcmp(d + off, "<roblox", 7) != 0) return 0;
-	if (d[off + 7 - 1] == '!') return 0; // handled by binary check
+	if (off + 7 < n && d[off + 7] == '!') return 0; // handled by binary check
 	if (off + 7 < n && d[off + 7] != ' ' && d[off + 7] != '>' && d[off + 7] != '\r' && d[off + 7] != '\n' &&
 	    d[off + 7] != '\t') {
 		return 0;
@@ -915,11 +1181,118 @@ static int valid_text_field(const char *s, size_t min_len, size_t max_len) {
 	return 1;
 }
 
+static int64_t asset_type_to_roblox_id(const char *asset_type) {
+	if (!asset_type) return 0;
+	if (strcmp(asset_type, "tshirt") == 0) return 2;
+	if (strcmp(asset_type, "audio") == 0) return 3;
+	if (strcmp(asset_type, "mesh") == 0) return 4;
+	if (strcmp(asset_type, "hat") == 0) return 8;
+	if (strcmp(asset_type, "model") == 0) return 10;
+	if (strcmp(asset_type, "shirt") == 0) return 11;
+	if (strcmp(asset_type, "pants") == 0) return 12;
+	if (strcmp(asset_type, "decal") == 0) return 13;
+	if (strcmp(asset_type, "face") == 0) return 18;
+	if (strcmp(asset_type, "gear") == 0) return 19;
+	if (strcmp(asset_type, "bundle") == 0) return 32;
+	if (strcmp(asset_type, "accessory") == 0) return 41;
+	return 0;
+}
+
+static const char *normalize_asset_type(const char *raw, int64_t type_id) {
+	if (raw && raw[0]) {
+		if (strcasecmp(raw, "shirt") == 0) return "shirt";
+		if (strcasecmp(raw, "tshirt") == 0 || strcasecmp(raw, "t-shirt") == 0) return "tshirt";
+		if (strcasecmp(raw, "pants") == 0) return "pants";
+		if (strcasecmp(raw, "accessory") == 0) return "accessory";
+		if (strcasecmp(raw, "hat") == 0) return "hat";
+		if (strcasecmp(raw, "face") == 0) return "face";
+		if (strcasecmp(raw, "gear") == 0) return "gear";
+		if (strcasecmp(raw, "bundle") == 0) return "bundle";
+		if (strcasecmp(raw, "decal") == 0 || strcasecmp(raw, "image") == 0) return "decal";
+		if (strcasecmp(raw, "audio") == 0) return "audio";
+		if (strcasecmp(raw, "model") == 0) return "model";
+		if (strcasecmp(raw, "mesh") == 0 || strcasecmp(raw, "meshpart") == 0) return "mesh";
+		return NULL;
+	}
+	switch (type_id) {
+	case 1:
+	case 13:
+		return "decal";
+	case 2:
+		return "tshirt";
+	case 3:
+		return "audio";
+	case 4:
+	case 40:
+		return "mesh";
+	case 8:
+		return "hat";
+	case 10:
+		return "model";
+	case 11:
+		return "shirt";
+	case 12:
+		return "pants";
+	case 18:
+		return "face";
+	case 19:
+		return "gear";
+	case 32:
+		return "bundle";
+	case 41:
+	case 42:
+	case 43:
+	case 44:
+	case 45:
+	case 46:
+	case 47:
+		return "accessory";
+	default:
+		return NULL;
+	}
+}
+
+static int valid_genre(const char *s) {
+	if (!s || !s[0]) return 0;
+	size_t n = strlen(s);
+	if (n == 0 || n > 32) return 0;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (!(isalnum(c) || c == '-' || c == '_' || c == ' ')) return 0;
+	}
+	return 1;
+}
+
+static int valid_place_file(const char *s) {
+	if (!s || !s[0]) return 0;
+	size_t n = strlen(s);
+	if (n == 0 || n > 128) return 0;
+	if (s[0] == '.' || strstr(s, "..") != NULL) return 0;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (!(isalnum(c) || c == '.' || c == '-' || c == '_')) return 0;
+	}
+	return 1;
+}
+
+static int valid_slug(const char *s) {
+	if (!s || !s[0]) return 0;
+	size_t n = strlen(s);
+	if (n == 0 || n > 96) return 0;
+	if (s[0] == '-' || s[n - 1] == '-') return 0;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (!(islower(c) || isdigit(c) || c == '-')) return 0;
+	}
+	return 1;
+}
+
 static int valid_icon_or_thumb_url(const char *s) {
 	if (!s || !s[0]) return 1;
 	size_t n = strlen(s);
 	if (n > 512) return 0;
-	if (strstr(s, "..") || strchr(s, '\\') || strstr(s, "//") || ci_mem_contains((const uint8_t *)s, n, "%2e")) {
+	if (strstr(s, "..") || strchr(s, '\\') || strstr(s, "//") || ci_mem_contains((const uint8_t *)s, n, "%2e") ||
+	    ci_mem_contains((const uint8_t *)s, n, "%2f") || ci_mem_contains((const uint8_t *)s, n, "%5c")) {
 		return 0;
 	}
 	for (size_t i = 0; i < n; i++) {
@@ -936,7 +1309,7 @@ static int valid_icon_or_thumb_url(const char *s) {
 static void make_slug(const char *title, int64_t place_id, char *out, size_t cap) {
 	size_t n = 0;
 	int prev_dash = 1;
-	for (const char *p = title; *p && n + 20 < cap; p++) {
+	for (const char *p = title; *p && n + 22 < cap; p++) {
 		unsigned char c = (unsigned char)*p;
 		if (isalnum(c)) {
 			out[n++] = (char)tolower(c);
@@ -969,22 +1342,67 @@ static int parse_i64_segment(const char *s, int64_t *out) {
 
 // ---- Session resolution & guest gate ----------------------------------------------------------
 
+static int pg_available(const creator_state *st) {
+	return st && st->pg && st->pg->ops && st->pg->ops->exec_params ? 1 : 0;
+}
+
+static int resp_unauth(hw_app_http_resp *resp) {
+	hw_app_http_resp_set_json(
+	    resp, 401,
+	    "{\"error\":\"unauthorized\",\"message\":\"Authentication required\","
+	    "\"errors\":[{\"code\":0,\"message\":\"Authorization has been denied for this request.\"}]}\n");
+	resp_add_header(resp, "Cache-Control: no-store");
+	resp_add_header(resp, "X-Content-Type-Options: nosniff");
+	return 1;
+}
+
+static int resp_db_unavail(hw_app_http_resp *resp) {
+	hw_app_http_resp_set_json(
+	    resp, 503,
+	    "{\"error\":\"database_unavailable\",\"message\":\"Creator database is unavailable\","
+	    "\"errors\":[{\"code\":0,\"message\":\"Service temporarily unavailable.\"}]}\n");
+	resp_add_header(resp, "Cache-Control: no-store");
+	resp_add_header(resp, "X-Content-Type-Options: nosniff");
+	return 1;
+}
+
+static int req_has_session_cred(const hw_app_http_req *req) {
+	const char *cookie = req_header(req, "Cookie");
+	if (cookie && (strstr(cookie, HW_ROBLOX_MARKET_SESSION_COOKIE "=") != NULL ||
+	               strstr(cookie, ".ROBLOSECURITY=") != NULL)) {
+		return 1;
+	}
+	const char *auth = req_header(req, "Authorization");
+	if (auth && strncasecmp(auth, "Bearer ", 7) == 0 && auth[7] != '\0') return 1;
+	return 0;
+}
+
+// Returns 1 if authenticated, 0 if unauthenticated, -2 if DB unavailable, -1 on error.
 static int lookup_session(const creator_state *st, const hw_app_http_req *req, hw_roblox_account_session *out,
                           char *err, size_t err_cap) {
-	hw_roblox_session_lookup_fn fn = g_creator_session_lookup ? g_creator_session_lookup
-	                                                          : hw_roblox_market_default_session_lookup;
-	return fn(req, st->pg, out, err, err_cap);
+	if (g_creator_session_lookup) {
+		return g_creator_session_lookup(req, st->pg, out, err, err_cap);
+	}
+	if (!pg_available(st)) {
+		memset(out, 0, sizeof(*out));
+		if (!req_has_session_cred(req)) return 0;
+		if (err && err_cap) snprintf(err, err_cap, "postgres pool unavailable");
+		return -2;
+	}
+	return hw_roblox_market_default_session_lookup(req, st->pg, out, err, err_cap);
 }
 
 static int resolve_claimed_session(const creator_state *st, const hw_app_http_req *req, hw_roblox_account_session *out,
                                    hw_app_http_resp *resp) {
 	char err[256] = "";
 	int rc = lookup_session(st, req, out, err, sizeof(err));
+	if (rc == -2) return resp_db_unavail(resp);
 	if (rc < 0) {
 		HW_WARN("roblox_creator", "session lookup failed: %s", err);
 		return resp_err(resp, 500, "session lookup failed");
 	}
-	if (rc == 0 || out->is_guest) {
+	if (rc == 0) return resp_unauth(resp);
+	if (out->is_guest) {
 		hw_app_http_resp_set_json(
 		    resp, 403,
 		    "{\"error\":\"claim_required\",\"code\":\"GUEST_ACCOUNT_UNCLAIMED\","
@@ -993,6 +1411,7 @@ static int resolve_claimed_session(const creator_state *st, const hw_app_http_re
 		resp_add_header(resp, "X-Content-Type-Options: nosniff");
 		return 1;
 	}
+	if (!pg_available(st)) return resp_db_unavail(resp);
 	return 0;
 }
 
@@ -1067,19 +1486,27 @@ static int creator_init_schema(creator_state *st, char *err, size_t err_cap) {
 // 7:mime_type 8:file_url 9:file_size 10:on_sale 11:price_units 12:listing_id 13:status
 // 14:created_at 15:updated_at 16:sales_count (optional) 17:robux_earned (optional)
 static int serialize_asset_row(hw_buf *b, const hw_app_pg_row *r) {
+	int64_t aid = row_i64(r, 0);
+	const char *atype = row_str(r, 5);
 	if (buf_putc(b, '{') != 0) return -1;
-	if (buf_kv_i64(b, 1, "assetId", row_i64(r, 0)) != 0) return -1;
+	if (buf_kv_i64(b, 1, "assetId", aid) != 0) return -1;
+	if (buf_kv_i64(b, 0, "id", aid) != 0) return -1;
 	if (buf_kv_i64(b, 0, "creatorAccountId", row_i64(r, 1)) != 0) return -1;
 	if (buf_kv_str(b, 0, "creatorUsername", row_str(r, 2)) != 0) return -1;
 	if (buf_kv_str(b, 0, "name", row_str(r, 3)) != 0) return -1;
 	if (buf_kv_str(b, 0, "description", row_str(r, 4)) != 0) return -1;
-	if (buf_kv_str(b, 0, "assetType", row_str(r, 5)) != 0) return -1;
+	if (buf_kv_str(b, 0, "assetType", atype) != 0) return -1;
+	if (buf_kv_i64(b, 0, "assetTypeId", asset_type_to_roblox_id(atype)) != 0) return -1;
 	if (buf_kv_str(b, 0, "category", row_str(r, 6)) != 0) return -1;
 	if (buf_kv_str(b, 0, "mimeType", row_str(r, 7)) != 0) return -1;
 	if (buf_kv_str(b, 0, "fileUrl", row_str(r, 8)) != 0) return -1;
 	if (buf_kv_i64(b, 0, "fileSize", row_i64(r, 9)) != 0) return -1;
-	if (buf_kv_bool(b, 0, "onSale", row_bool(r, 10)) != 0) return -1;
-	if (buf_kv_i64(b, 0, "priceUnits", row_i64(r, 11)) != 0) return -1;
+	int on_sale = row_bool(r, 10);
+	int64_t price = row_i64(r, 11);
+	if (buf_kv_bool(b, 0, "onSale", on_sale) != 0) return -1;
+	if (buf_kv_bool(b, 0, "isForSale", on_sale) != 0) return -1;
+	if (buf_kv_i64(b, 0, "priceUnits", price) != 0) return -1;
+	if (buf_kv_i64(b, 0, "priceInRobux", price) != 0) return -1;
 	if (buf_kv_i64(b, 0, "listingId", row_i64(r, 12)) != 0) return -1;
 	if (buf_kv_str(b, 0, "status", row_str(r, 13)) != 0) return -1;
 	if (buf_kv_str(b, 0, "createdAt", row_str(r, 14)) != 0) return -1;
@@ -1096,11 +1523,22 @@ static int serialize_asset_row(hw_buf *b, const hw_app_pg_row *r) {
 // 8:is_published 9:private_server_price 10:visits 11:upvotes 12:downvotes 13:favorites_count
 // 14:active_players 15:created_at 16:updated_at 17:author_username
 static int serialize_experience_row(hw_buf *b, const hw_app_pg_row *r) {
+	int64_t pid = row_i64(r, 0);
+	const char *title = row_str(r, 3);
+	const char *author = row_str(r, 17);
+	int64_t favs = row_i64(r, 13);
+	int64_t active = row_i64(r, 14);
+	const char *created = row_str(r, 15);
+	const char *updated = row_str(r, 16);
 	if (buf_putc(b, '{') != 0) return -1;
-	if (buf_kv_i64(b, 1, "placeId", row_i64(r, 0)) != 0) return -1;
+	if (buf_kv_i64(b, 1, "placeId", pid) != 0) return -1;
+	if (buf_kv_i64(b, 0, "id", pid) != 0) return -1;
+	if (buf_kv_i64(b, 0, "universeId", pid) != 0) return -1;
+	if (buf_kv_i64(b, 0, "rootPlaceId", pid) != 0) return -1;
 	if (buf_kv_str(b, 0, "slug", row_str(r, 1)) != 0) return -1;
 	if (buf_kv_str(b, 0, "placeFile", row_str(r, 2)) != 0) return -1;
-	if (buf_kv_str(b, 0, "title", row_str(r, 3)) != 0) return -1;
+	if (buf_kv_str(b, 0, "title", title) != 0) return -1;
+	if (buf_kv_str(b, 0, "name", title) != 0) return -1;
 	if (buf_kv_str(b, 0, "description", row_str(r, 4)) != 0) return -1;
 	if (buf_kv_str(b, 0, "thumbnailUrl", row_str(r, 5)) != 0) return -1;
 	if (buf_kv_str(b, 0, "genre", row_str(r, 6)) != 0) return -1;
@@ -1108,15 +1546,23 @@ static int serialize_experience_row(hw_buf *b, const hw_app_pg_row *r) {
 	int pub = row_bool(r, 8);
 	if (buf_kv_bool(b, 0, "isPublished", pub) != 0) return -1;
 	if (buf_kv_bool(b, 0, "public", pub) != 0) return -1;
+	if (buf_kv_bool(b, 0, "isActive", pub) != 0) return -1;
+	if (buf_kv_str(b, 0, "privacyType", pub ? "Public" : "Private") != 0) return -1;
 	if (buf_kv_i64(b, 0, "privateServerPrice", row_i64(r, 9)) != 0) return -1;
 	if (buf_kv_i64(b, 0, "visits", row_i64(r, 10)) != 0) return -1;
 	if (buf_kv_i64(b, 0, "upvotes", row_i64(r, 11)) != 0) return -1;
 	if (buf_kv_i64(b, 0, "downvotes", row_i64(r, 12)) != 0) return -1;
-	if (buf_kv_i64(b, 0, "favoritesCount", row_i64(r, 13)) != 0) return -1;
-	if (buf_kv_i64(b, 0, "activePlayers", row_i64(r, 14)) != 0) return -1;
-	if (buf_kv_str(b, 0, "createdAt", row_str(r, 15)) != 0) return -1;
-	if (buf_kv_str(b, 0, "updatedAt", row_str(r, 16)) != 0) return -1;
-	if (buf_kv_str(b, 0, "authorUsername", row_str(r, 17)) != 0) return -1;
+	if (buf_kv_i64(b, 0, "favoritesCount", favs) != 0) return -1;
+	if (buf_kv_i64(b, 0, "favoritedCount", favs) != 0) return -1;
+	if (buf_kv_i64(b, 0, "activePlayers", active) != 0) return -1;
+	if (buf_kv_i64(b, 0, "playing", active) != 0) return -1;
+	if (buf_kv_str(b, 0, "createdAt", created) != 0) return -1;
+	if (buf_kv_str(b, 0, "created", created) != 0) return -1;
+	if (buf_kv_str(b, 0, "updatedAt", updated) != 0) return -1;
+	if (buf_kv_str(b, 0, "updated", updated) != 0) return -1;
+	if (buf_kv_str(b, 0, "authorUsername", author) != 0) return -1;
+	if (buf_kv_str(b, 0, "creatorName", author) != 0) return -1;
+	if (buf_kv_str(b, 0, "creatorType", "User") != 0) return -1;
 	return buf_putc(b, '}');
 }
 
@@ -1216,9 +1662,9 @@ static int sync_asset_market_listing(const creator_state *st, int64_t asset_id, 
 static int handle_serve_upload(const creator_state *st, const hw_app_http_req *req, const char *filename,
                                hw_app_http_resp *resp) {
 	if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) {
-		return resp_err(resp, 405, "method not allowed");
+		return resp_405(resp, "GET, HEAD");
 	}
-	if (!filename || !filename[0] || strlen(filename) >= 128) {
+	if (!filename || !filename[0] || filename[0] == '.' || filename[0] == '-' || strlen(filename) >= 128) {
 		return resp_err(resp, 400, "invalid asset filename");
 	}
 	for (const char *p = filename; *p; p++) {
@@ -1260,9 +1706,12 @@ static int handle_serve_upload(const creator_state *st, const hw_app_http_req *r
 		return resp_err(resp, 404, "asset not found");
 	}
 
-	// Defense-in-depth: re-verify magic bytes for images/audio before serving.
-	uint8_t head[16];
-	ssize_t nr = read(fd, head, sizeof(head));
+	// Defense-in-depth: re-verify magic bytes (512 B covers XML prologs) before serving.
+	uint8_t head[512];
+	ssize_t nr;
+	do {
+		nr = read(fd, head, sizeof(head));
+	} while (nr < 0 && errno == EINTR);
 	if (nr <= 0 || lseek(fd, 0, SEEK_SET) != 0) {
 		close(fd);
 		return resp_err(resp, 404, "asset unreadable");
@@ -1270,14 +1719,48 @@ static int handle_serve_upload(const creator_state *st, const hw_app_http_req *r
 	if ((strcmp(ext, "png") == 0 && !is_png(head, (size_t)nr)) ||
 	    (strcmp(ext, "jpg") == 0 && !is_jpeg(head, (size_t)nr)) ||
 	    (strcmp(ext, "ogg") == 0 && !is_ogg(head, (size_t)nr)) ||
-	    (strcmp(ext, "mp3") == 0 && !is_mp3(head, (size_t)nr))) {
+	    (strcmp(ext, "mp3") == 0 && !is_mp3(head, (size_t)nr)) ||
+	    (strcmp(ext, "rbxm") == 0 && !is_roblox_binary(head, (size_t)nr) && !is_roblox_xml(head, (size_t)nr)) ||
+	    (strcmp(ext, "obj") == 0 &&
+	     (ci_mem_contains(head, (size_t)nr, "<html") || ci_mem_contains(head, (size_t)nr, "<script") ||
+	      ci_mem_contains(head, (size_t)nr, "<svg")))) {
 		close(fd);
 		return resp_err(resp, 403, "asset integrity mismatch");
 	}
 
+	char etag_hdr[160];
+	char quoted_fn[140];
+	snprintf(etag_hdr, sizeof(etag_hdr), "ETag: \"%s\"", filename);
+	snprintf(quoted_fn, sizeof(quoted_fn), "\"%s\"", filename);
+	const char *inm = req_header(req, "If-None-Match");
+	if (inm) {
+		while (*inm == ' ' || *inm == '\t') inm++;
+		size_t ilen = strlen(inm);
+		while (ilen > 0 && (inm[ilen - 1] == ' ' || inm[ilen - 1] == '\t')) ilen--;
+		if ((ilen == 1 && inm[0] == '*') || strstr(inm, quoted_fn) != NULL) {
+			close(fd);
+			resp->status = 304;
+			resp->file_fd = -1;
+			resp->file_size = 0;
+			resp_add_header(resp, etag_hdr);
+			resp_add_header(resp, "X-Content-Type-Options: nosniff");
+			resp_add_header(resp, "Cache-Control: public, max-age=31536000, immutable");
+			return 1;
+		}
+	}
+
 	resp->status = 200;
 	snprintf(resp->content_type, sizeof(resp->content_type), "%s", mime);
+	resp_add_header(resp, etag_hdr);
+	struct tm gmt;
+	if (gmtime_r(&sb.st_mtime, &gmt) != NULL) {
+		char lm_hdr[96];
+		if (strftime(lm_hdr, sizeof(lm_hdr), "Last-Modified: %a, %d %b %Y %H:%M:%S GMT", &gmt) > 0) {
+			resp_add_header(resp, lm_hdr);
+		}
+	}
 	resp_add_header(resp, "X-Content-Type-Options: nosniff");
+	resp_add_header(resp, "Accept-Ranges: none");
 	resp_add_header(resp, "Content-Security-Policy: default-src 'none'; sandbox");
 	resp_add_header(resp, "Cross-Origin-Resource-Policy: same-origin");
 	resp_add_header(resp, "Cache-Control: public, max-age=31536000, immutable");
@@ -1285,6 +1768,9 @@ static int handle_serve_upload(const creator_state *st, const hw_app_http_req *r
 		resp_add_header(resp, "Content-Disposition: attachment");
 	}
 	if (strcmp(req->method, "HEAD") == 0) {
+		char cl_hdr[64];
+		snprintf(cl_hdr, sizeof(cl_hdr), "Content-Length: %" PRIu64, (uint64_t)sb.st_size);
+		resp_add_header(resp, cl_hdr);
 		close(fd);
 		resp->file_fd = -1;
 		resp->file_size = 0;
@@ -1302,6 +1788,7 @@ static int handle_dashboard(const creator_state *st, const hw_app_http_req *req,
 	memset(&sess, 0, sizeof(sess));
 	char serr[256] = "";
 	int s_rc = lookup_session(st, req, &sess, serr, sizeof(serr));
+	if (s_rc == -2) return resp_db_unavail(resp);
 	if (s_rc < 0) return resp_err(resp, 500, "session lookup failed");
 
 	hw_buf b;
@@ -1323,6 +1810,11 @@ static int handle_dashboard(const creator_state *st, const hw_app_http_req *req,
 		return rc;
 	}
 
+	if (!pg_available(st)) {
+		hw_buf_free(&b);
+		return resp_db_unavail(resp);
+	}
+
 	char acc_s[32];
 	snprintf(acc_s, sizeof(acc_s), "%" PRId64, sess.account_id);
 	const char *p1[1] = {acc_s};
@@ -1330,44 +1822,51 @@ static int handle_dashboard(const creator_state *st, const hw_app_http_req *req,
 	// Fetch experiences.
 	hw_app_pg_result exp_res;
 	memset(&exp_res, 0, sizeof(exp_res));
-	(void)pg_exec(st->pg,
-	              "SELECT place_id::text, slug, place_file, title, description, thumbnail_url, genre, "
-	              "       max_players::text, is_published::text, COALESCE(private_server_price, 0)::text, "
-	              "       visits::text, upvotes::text, downvotes::text, favorites_count::text, "
-	              "       active_players::text, created_at::text, updated_at::text, author_username "
-	              "FROM roblox_catalog_entries "
-	              "WHERE author_account_id = $1::bigint "
-	              "ORDER BY updated_at DESC, place_id DESC LIMIT 100",
-	              1, p1, &exp_res);
+	if (pg_exec(st->pg,
+	            "SELECT place_id::text, slug, place_file, title, description, thumbnail_url, genre, "
+	            "       max_players::text, is_published::text, COALESCE(private_server_price, 0)::text, "
+	            "       visits::text, upvotes::text, downvotes::text, favorites_count::text, "
+	            "       active_players::text, created_at::text, updated_at::text, author_username "
+	            "FROM roblox_catalog_entries "
+	            "WHERE author_account_id = $1::bigint "
+	            "ORDER BY updated_at DESC, place_id DESC LIMIT 100",
+	            1, p1, &exp_res) != 0) {
+		HW_WARN("roblox_creator", "dashboard experiences query failed: %s", exp_res.err);
+	}
 
 	// Fetch assets with per-asset sales totals from roblox_market_trades.
 	hw_app_pg_result asset_res;
 	memset(&asset_res, 0, sizeof(asset_res));
-	(void)pg_exec(
-	    st->pg,
-	    "SELECT a.asset_id::text, a.creator_account_id::text, a.creator_username, a.name, a.description, "
-	    "       a.asset_type, a.category, a.mime_type, a.file_url, a.file_size::text, "
-	    "       a.on_sale::text, a.price_units::text, COALESCE(a.listing_id, 0)::text, a.status, "
-	    "       a.created_at::text, a.updated_at::text, "
-	    "       COALESCE((SELECT COUNT(*) FROM roblox_market_trades t WHERE t.listing_id = a.listing_id), 0)::text, "
-	    "       COALESCE((SELECT SUM(t.total_price_units) FROM roblox_market_trades t WHERE t.listing_id = a.listing_id), 0)::text "
-	    "FROM roblox_creator_assets a "
-	    "WHERE a.creator_account_id = $1::bigint "
-	    "ORDER BY a.created_at DESC, a.asset_id DESC LIMIT 100",
-	    1, p1, &asset_res);
+	if (pg_exec(
+	        st->pg,
+	        "SELECT a.asset_id::text, a.creator_account_id::text, a.creator_username, a.name, a.description, "
+	        "       a.asset_type, a.category, a.mime_type, a.file_url, a.file_size::text, "
+	        "       a.on_sale::text, a.price_units::text, COALESCE(a.listing_id, 0)::text, a.status, "
+	        "       a.created_at::text, a.updated_at::text, "
+	        "       COALESCE((SELECT COUNT(*) FROM roblox_market_trades t WHERE t.listing_id = a.listing_id), 0)::text, "
+	        "       COALESCE((SELECT SUM(t.total_price_units) "
+	        "                 FROM roblox_market_trades t WHERE t.listing_id = a.listing_id), 0)::text "
+	        "FROM roblox_creator_assets a "
+	        "WHERE a.creator_account_id = $1::bigint "
+	        "ORDER BY a.created_at DESC, a.asset_id DESC LIMIT 100",
+	        1, p1, &asset_res) != 0) {
+		HW_WARN("roblox_creator", "dashboard assets query failed: %s", asset_res.err);
+	}
 
 	// Fetch recent sales & balance.
 	hw_app_pg_result sales_res;
 	memset(&sales_res, 0, sizeof(sales_res));
-	(void)pg_exec(st->pg,
-	              "SELECT t.trade_id::text, t.listing_id::text, COALESCE(l.title, t.item_key), "
-	              "       t.item_type, t.quantity::text, t.total_price_units::text, "
-	              "       t.buyer_account_id::text, t.created_at::text "
-	              "FROM roblox_market_trades t "
-	              "LEFT JOIN roblox_market_listings l ON l.listing_id = t.listing_id "
-	              "WHERE t.seller_account_id = $1::bigint "
-	              "ORDER BY t.created_at DESC, t.trade_id DESC LIMIT 25",
-	              1, p1, &sales_res);
+	if (pg_exec(st->pg,
+	            "SELECT t.trade_id::text, t.listing_id::text, COALESCE(l.title, t.item_key), "
+	            "       t.item_type, t.quantity::text, t.total_price_units::text, "
+	            "       t.buyer_account_id::text, t.created_at::text "
+	            "FROM roblox_market_trades t "
+	            "LEFT JOIN roblox_market_listings l ON l.listing_id = t.listing_id "
+	            "WHERE t.seller_account_id = $1::bigint "
+	            "ORDER BY t.created_at DESC, t.trade_id DESC LIMIT 25",
+	            1, p1, &sales_res) != 0) {
+		HW_WARN("roblox_creator", "dashboard sales query failed: %s", sales_res.err);
+	}
 
 	int64_t balance_units = 0;
 	hw_app_pg_result bal_res;
@@ -1451,48 +1950,131 @@ fail:
 
 // ---- Assets endpoints (GET / POST / PATCH /roblox/creator/assets) -----------------------------
 
+static void parse_page_params(const char *query, int64_t *limit_out, int64_t *offset_out) {
+	int64_t lim = 100;
+	int64_t off = 0;
+	char buf[32] = "";
+	if (query_param(query, "limit", buf, sizeof(buf)) && buf[0]) {
+		char *ep = NULL;
+		errno = 0;
+		long long v = strtoll(buf, &ep, 10);
+		if (errno == 0 && ep && *ep == '\0') {
+			if (v < 1) v = 1;
+			if (v > 100) v = 100;
+			lim = (int64_t)v;
+		}
+	}
+	buf[0] = '\0';
+	if ((query_param(query, "offset", buf, sizeof(buf)) && buf[0]) ||
+	    (query_param(query, "cursor", buf, sizeof(buf)) && buf[0])) {
+		char *ep = NULL;
+		errno = 0;
+		long long v = strtoll(buf, &ep, 10);
+		if (errno == 0 && ep && *ep == '\0' && v >= 0 && v <= 1000000) {
+			off = (int64_t)v;
+		}
+	}
+	*limit_out = lim;
+	*offset_out = off;
+}
+
 static int handle_list_assets(const creator_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	char type_q[32] = "";
+	char tid_q[16] = "";
 	char cat_q[16] = "";
+	char status_q[16] = "";
+	char search_q[128] = "";
+	char sort_q[16] = "";
 	char all_q[8] = "";
 	(void)query_param(req->query, "type", type_q, sizeof(type_q));
+	(void)query_param(req->query, "assetTypeId", tid_q, sizeof(tid_q));
 	(void)query_param(req->query, "category", cat_q, sizeof(cat_q));
+	(void)query_param(req->query, "status", status_q, sizeof(status_q));
+	if (!query_param(req->query, "q", search_q, sizeof(search_q))) {
+		(void)query_param(req->query, "keyword", search_q, sizeof(search_q));
+	}
+	(void)query_param(req->query, "sortOrder", sort_q, sizeof(sort_q));
 	(void)query_param(req->query, "all", all_q, sizeof(all_q));
 	int show_all = (all_q[0] == '1' || strcasecmp(all_q, "true") == 0);
+	int sort_asc = (strcasecmp(sort_q, "asc") == 0);
+
+	if (type_q[0] || tid_q[0]) {
+		int64_t tid = 0;
+		if (tid_q[0]) {
+			char *ep = NULL;
+			errno = 0;
+			long long v = strtoll(tid_q, &ep, 10);
+			if (errno != 0 || !ep || *ep != '\0' || v <= 0) {
+				return resp_err(resp, 400, "invalid assetTypeId filter");
+			}
+			tid = (int64_t)v;
+		}
+		const char *nt = normalize_asset_type(type_q, tid);
+		if (nt) {
+			snprintf(type_q, sizeof(type_q), "%s", nt);
+		} else if (!type_q[0]) {
+			return resp_err(resp, 400, "unsupported assetTypeId filter");
+		}
+	}
+	if (status_q[0] && strcmp(status_q, "published") != 0 && strcmp(status_q, "archived") != 0) {
+		return resp_err(resp, 400, "invalid status filter");
+	}
+	int64_t limit = 100, offset = 0;
+	parse_page_params(req->query, &limit, &offset);
 
 	hw_roblox_account_session sess;
 	memset(&sess, 0, sizeof(sess));
 	char serr[256] = "";
 	int s_rc = lookup_session(st, req, &sess, serr, sizeof(serr));
+	if (s_rc == -2) return resp_db_unavail(resp);
 	if (s_rc < 0) return resp_err(resp, 500, "session lookup failed");
+
+	if (!show_all && s_rc == 0) return resp_unauth(resp);
+	if (!pg_available(st)) return resp_db_unavail(resp);
 
 	hw_app_pg_result res;
 	memset(&res, 0, sizeof(res));
 
-	if (!show_all && s_rc == 0) {
-		hw_app_http_resp_set_json(resp, 200, "{\"assets\":[],\"total\":0}\n");
-		resp_add_header(resp, "Cache-Control: no-store");
-		return 1;
-	}
-
-	char acc_s[32];
+	char acc_s[32], lim_s[16], off_s[16];
 	snprintf(acc_s, sizeof(acc_s), "%" PRId64, sess.account_id);
-	const char *params[3] = {show_all ? "0" : acc_s, type_q, cat_q};
+	snprintf(lim_s, sizeof(lim_s), "%" PRId64, limit);
+	snprintf(off_s, sizeof(off_s), "%" PRId64, offset);
+	const char *params[7] = {
+	    show_all ? "0" : acc_s, type_q, cat_q, show_all ? "" : status_q, search_q, lim_s, off_s};
+	const char *sql =
+	    sort_asc
+	        ? "SELECT a.asset_id::text, a.creator_account_id::text, a.creator_username, a.name, a.description, "
+	          "       a.asset_type, a.category, a.mime_type, a.file_url, a.file_size::text, "
+	          "       a.on_sale::text, a.price_units::text, COALESCE(a.listing_id, 0)::text, a.status, "
+	          "       a.created_at::text, a.updated_at::text, "
+	          "       COALESCE((SELECT COUNT(*) FROM roblox_market_trades t "
+	          "                 WHERE t.listing_id = a.listing_id), 0)::text, "
+	          "       COALESCE((SELECT SUM(t.total_price_units) FROM roblox_market_trades t "
+	          "                 WHERE t.listing_id = a.listing_id), 0)::text "
+	          "FROM roblox_creator_assets a "
+	          "WHERE ($1::bigint = 0 AND a.status = 'published' OR a.creator_account_id = $1::bigint) "
+	          "  AND ($2 = '' OR a.asset_type = $2) "
+	          "  AND ($3 = '' OR lower(a.category) = lower($3)) "
+	          "  AND ($4 = '' OR a.status = $4) "
+	          "  AND ($5 = '' OR strpos(lower(a.name), lower($5)) > 0) "
+	          "ORDER BY a.created_at ASC, a.asset_id ASC LIMIT $6::integer OFFSET $7::integer"
+	        : "SELECT a.asset_id::text, a.creator_account_id::text, a.creator_username, a.name, a.description, "
+	          "       a.asset_type, a.category, a.mime_type, a.file_url, a.file_size::text, "
+	          "       a.on_sale::text, a.price_units::text, COALESCE(a.listing_id, 0)::text, a.status, "
+	          "       a.created_at::text, a.updated_at::text, "
+	          "       COALESCE((SELECT COUNT(*) FROM roblox_market_trades t "
+	          "                 WHERE t.listing_id = a.listing_id), 0)::text, "
+	          "       COALESCE((SELECT SUM(t.total_price_units) FROM roblox_market_trades t "
+	          "                 WHERE t.listing_id = a.listing_id), 0)::text "
+	          "FROM roblox_creator_assets a "
+	          "WHERE ($1::bigint = 0 AND a.status = 'published' OR a.creator_account_id = $1::bigint) "
+	          "  AND ($2 = '' OR a.asset_type = $2) "
+	          "  AND ($3 = '' OR lower(a.category) = lower($3)) "
+	          "  AND ($4 = '' OR a.status = $4) "
+	          "  AND ($5 = '' OR strpos(lower(a.name), lower($5)) > 0) "
+	          "ORDER BY a.created_at DESC, a.asset_id DESC LIMIT $6::integer OFFSET $7::integer";
 
-	if (pg_exec(
-	        st->pg,
-	        "SELECT a.asset_id::text, a.creator_account_id::text, a.creator_username, a.name, a.description, "
-	        "       a.asset_type, a.category, a.mime_type, a.file_url, a.file_size::text, "
-	        "       a.on_sale::text, a.price_units::text, COALESCE(a.listing_id, 0)::text, a.status, "
-	        "       a.created_at::text, a.updated_at::text, "
-	        "       COALESCE((SELECT COUNT(*) FROM roblox_market_trades t WHERE t.listing_id = a.listing_id), 0)::text, "
-	        "       COALESCE((SELECT SUM(t.total_price_units) FROM roblox_market_trades t WHERE t.listing_id = a.listing_id), 0)::text "
-	        "FROM roblox_creator_assets a "
-	        "WHERE ($1::bigint = 0 AND a.status = 'published' OR a.creator_account_id = $1::bigint) "
-	        "  AND ($2 = '' OR a.asset_type = $2) "
-	        "  AND ($3 = '' OR a.category = $3) "
-	        "ORDER BY a.created_at DESC, a.asset_id DESC LIMIT 100",
-	        3, params, &res) != 0) {
+	if (pg_exec(st->pg, sql, 7, params, &res) != 0) {
 		HW_WARN("roblox_creator", "list assets failed: %s", res.err);
 		pg_result_free(&res);
 		return resp_err(resp, 500, "failed to load assets");
@@ -1505,8 +2087,21 @@ static int handle_list_assets(const creator_state *st, const hw_app_http_req *re
 		if (i > 0 && buf_putc(&b, ',') != 0) goto fail;
 		if (serialize_asset_row(&b, &res.rows[i]) != 0) goto fail;
 	}
-	char tail[64];
-	snprintf(tail, sizeof(tail), "],\"total\":%zu}\n", res.row_count);
+	char tail[192];
+	char prev_s[48];
+	if (offset > 0) {
+		int64_t prev_off = offset > limit ? offset - limit : 0;
+		snprintf(prev_s, sizeof(prev_s), "\"%" PRId64 "\"", prev_off);
+	} else {
+		snprintf(prev_s, sizeof(prev_s), "null");
+	}
+	if ((int64_t)res.row_count == limit) {
+		snprintf(tail, sizeof(tail), "],\"total\":%zu,\"previousPageCursor\":%s,\"nextPageCursor\":\"%" PRId64 "\"}\n",
+		         res.row_count, prev_s, offset + limit);
+	} else {
+		snprintf(tail, sizeof(tail), "],\"total\":%zu,\"previousPageCursor\":%s,\"nextPageCursor\":null}\n",
+		         res.row_count, prev_s);
+	}
 	if (buf_puts(&b, tail) != 0) goto fail;
 
 	pg_result_free(&res);
@@ -1518,6 +2113,12 @@ fail:
 	pg_result_free(&res);
 	hw_buf_free(&b);
 	return -1;
+}
+
+static int body_looks_like_json(const uint8_t *body, size_t len) {
+	size_t i = 0;
+	while (i < len && (body[i] == ' ' || body[i] == '\t' || body[i] == '\r' || body[i] == '\n')) i++;
+	return i < len && body[i] == '{';
 }
 
 static int handle_create_asset(const creator_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
@@ -1533,6 +2134,7 @@ static int handle_create_asset(const creator_state *st, const hw_app_http_req *r
 	char name[128] = "";
 	char desc[2048] = "";
 	char asset_type[32] = "";
+	int64_t asset_type_id = 0;
 	int on_sale = 0;
 	int64_t price_units = 0;
 	const uint8_t *file_data = NULL;
@@ -1547,47 +2149,108 @@ static int handle_create_asset(const creator_state *st, const hw_app_http_req *r
 		const mp_part *p_name = find_mp_part(parts, nparts, "name");
 		const mp_part *p_desc = find_mp_part(parts, nparts, "description");
 		const mp_part *p_type = find_mp_part(parts, nparts, "assetType");
+		const mp_part *p_tid = find_mp_part(parts, nparts, "assetTypeId");
 		const mp_part *p_sale = find_mp_part(parts, nparts, "onSale");
+		if (!p_sale) p_sale = find_mp_part(parts, nparts, "isForSale");
 		const mp_part *p_price = find_mp_part(parts, nparts, "priceUnits");
+		if (!p_price) p_price = find_mp_part(parts, nparts, "priceInRobux");
 		const mp_part *p_file = find_mp_part(parts, nparts, "file");
-		if (p_name && p_name->len < sizeof(name)) {
+		if (!p_file) p_file = find_mp_part(parts, nparts, "fileContent");
+		if (!p_file) p_file = find_mp_part(parts, nparts, "content");
+		if (!p_file) p_file = find_mp_part(parts, nparts, "asset");
+		if (p_name) {
+			if (p_name->len >= sizeof(name) || memchr(p_name->data, '\0', p_name->len) != NULL) {
+				return resp_err(resp, 400, "name must be 1..100 printable characters");
+			}
 			memcpy(name, p_name->data, p_name->len);
 			name[p_name->len] = '\0';
 		}
-		if (p_desc && p_desc->len < sizeof(desc)) {
+		if (p_desc) {
+			if (p_desc->len >= sizeof(desc) || memchr(p_desc->data, '\0', p_desc->len) != NULL) {
+				return resp_err(resp, 400, "description exceeds 2000 characters");
+			}
 			memcpy(desc, p_desc->data, p_desc->len);
 			desc[p_desc->len] = '\0';
 		}
-		if (p_type && p_type->len < sizeof(asset_type)) {
+		if (p_type) {
+			if (p_type->len >= sizeof(asset_type) || memchr(p_type->data, '\0', p_type->len) != NULL) {
+				return resp_err(resp, 400, "invalid assetType");
+			}
 			memcpy(asset_type, p_type->data, p_type->len);
 			asset_type[p_type->len] = '\0';
 		}
+		if (p_tid && p_tid->len > 0) {
+			if (p_tid->len >= 24 || memchr(p_tid->data, '\0', p_tid->len) != NULL) {
+				return resp_err(resp, 400, "invalid assetTypeId");
+			}
+			char tmp[24];
+			memcpy(tmp, p_tid->data, p_tid->len);
+			tmp[p_tid->len] = '\0';
+			char *ep = NULL;
+			errno = 0;
+			long long parsed = strtoll(tmp, &ep, 10);
+			if (errno != 0 || !ep || *ep != '\0') return resp_err(resp, 400, "invalid assetTypeId");
+			asset_type_id = (int64_t)parsed;
+		}
 		if (p_sale && p_sale->len > 0) {
+			if (memchr(p_sale->data, '\0', p_sale->len) != NULL) {
+				return resp_err(resp, 400, "invalid onSale");
+			}
 			if ((p_sale->len == 4 && strncasecmp((const char *)p_sale->data, "true", 4) == 0) ||
 			    (p_sale->len == 1 && p_sale->data[0] == '1')) {
 				on_sale = 1;
+			} else if (!((p_sale->len == 5 && strncasecmp((const char *)p_sale->data, "false", 5) == 0) ||
+			             (p_sale->len == 1 && p_sale->data[0] == '0'))) {
+				return resp_err(resp, 400, "invalid onSale");
 			}
 		}
-		if (p_price && p_price->len > 0 && p_price->len < 24) {
+		if (p_price && p_price->len > 0) {
+			if (p_price->len >= 24 || memchr(p_price->data, '\0', p_price->len) != NULL) {
+				return resp_err(resp, 400, "priceUnits out of range");
+			}
 			char tmp[24];
 			memcpy(tmp, p_price->data, p_price->len);
 			tmp[p_price->len] = '\0';
-			price_units = strtoll(tmp, NULL, 10);
+			char *ep = NULL;
+			errno = 0;
+			long long parsed = strtoll(tmp, &ep, 10);
+			if (errno != 0 || !ep || *ep != '\0') return resp_err(resp, 400, "invalid priceUnits");
+			price_units = (int64_t)parsed;
 		}
 		if (p_file) {
 			file_data = p_file->data;
 			file_len = p_file->len;
 		}
-	} else {
+	} else if ((ct && strcasestr(ct, "application/json") != NULL) ||
+	           body_looks_like_json(req->body, req->body_len)) {
 		const char *body = (const char *)req->body;
-		(void)json_get_str(body, req->body_len, "name", name, sizeof(name));
-		(void)json_get_str(body, req->body_len, "description", desc, sizeof(desc));
-		(void)json_get_str(body, req->body_len, "assetType", asset_type, sizeof(asset_type));
-		(void)json_get_bool(body, req->body_len, "onSale", &on_sale);
-		(void)json_get_i64(body, req->body_len, "priceUnits", &price_units);
+		if (json_get_str(body, req->body_len, "name", name, sizeof(name)) < 0) {
+			return resp_err(resp, 400, "invalid name");
+		}
+		if (json_get_str(body, req->body_len, "description", desc, sizeof(desc)) < 0) {
+			return resp_err(resp, 400, "invalid description");
+		}
+		if (json_get_str(body, req->body_len, "assetType", asset_type, sizeof(asset_type)) < 0) {
+			return resp_err(resp, 400, "invalid assetType");
+		}
+		if (json_get_i64(body, req->body_len, "assetTypeId", &asset_type_id) < 0) {
+			return resp_err(resp, 400, "invalid assetTypeId");
+		}
+		int r_sale = json_get_bool(body, req->body_len, "onSale", &on_sale);
+		if (r_sale == 0) r_sale = json_get_bool(body, req->body_len, "isForSale", &on_sale);
+		if (r_sale < 0) return resp_err(resp, 400, "invalid onSale");
+		int r_price = json_get_i64(body, req->body_len, "priceUnits", &price_units);
+		if (r_price == 0) r_price = json_get_i64(body, req->body_len, "priceInRobux", &price_units);
+		if (r_price < 0) return resp_err(resp, 400, "invalid priceUnits");
 		char *b64 = NULL;
 		size_t b64_len = 0;
-		if (json_get_str_alloc(body, req->body_len, "fileBase64", &b64, &b64_len) == 1 && b64_len > 0) {
+		int b64_rc = json_get_str_alloc(body, req->body_len, "fileBase64", &b64, &b64_len);
+		if (b64_rc == 0) b64_rc = json_get_str_alloc(body, req->body_len, "contentBase64", &b64, &b64_len);
+		if (b64_rc < 0) {
+			free(b64);
+			return resp_err(resp, 400, "invalid fileBase64 payload");
+		}
+		if (b64_rc == 1 && b64_len > 0) {
 			if (b64_decode_alloc(b64, b64_len, HW_ROBLOX_CREATOR_MAX_ASSET_BYTES, &decoded_file, &file_len) != 0) {
 				free(b64);
 				return resp_err(resp, 400, "invalid fileBase64 payload");
@@ -1597,7 +2260,45 @@ static int handle_create_asset(const creator_state *st, const hw_app_http_req *r
 		} else {
 			free(b64);
 		}
+	} else {
+		// Raw binary asset upload with metadata in query string (Studio/Open Cloud style).
+		(void)query_param(req->query, "name", name, sizeof(name));
+		(void)query_param(req->query, "description", desc, sizeof(desc));
+		if (!query_param(req->query, "assetType", asset_type, sizeof(asset_type))) {
+			(void)query_param(req->query, "type", asset_type, sizeof(asset_type));
+		}
+		char tid_s[24] = "", sale_s[16] = "", price_s[24] = "";
+		if (query_param(req->query, "assetTypeId", tid_s, sizeof(tid_s)) && tid_s[0]) {
+			char *ep = NULL;
+			errno = 0;
+			long long v = strtoll(tid_s, &ep, 10);
+			if (errno != 0 || !ep || *ep != '\0') return resp_err(resp, 400, "invalid assetTypeId");
+			asset_type_id = (int64_t)v;
+		}
+		if ((query_param(req->query, "onSale", sale_s, sizeof(sale_s)) ||
+		     query_param(req->query, "isForSale", sale_s, sizeof(sale_s))) &&
+		    sale_s[0]) {
+			if (strcasecmp(sale_s, "true") == 0 || strcmp(sale_s, "1") == 0) {
+				on_sale = 1;
+			} else if (strcasecmp(sale_s, "false") != 0 && strcmp(sale_s, "0") != 0) {
+				return resp_err(resp, 400, "invalid onSale");
+			}
+		}
+		if ((query_param(req->query, "priceUnits", price_s, sizeof(price_s)) ||
+		     query_param(req->query, "priceInRobux", price_s, sizeof(price_s))) &&
+		    price_s[0]) {
+			char *ep = NULL;
+			errno = 0;
+			long long v = strtoll(price_s, &ep, 10);
+			if (errno != 0 || !ep || *ep != '\0') return resp_err(resp, 400, "invalid priceUnits");
+			price_units = (int64_t)v;
+		}
+		file_data = req->body;
+		file_len = req->body_len;
 	}
+
+	const char *norm_type = normalize_asset_type(asset_type, asset_type_id);
+	if (norm_type) snprintf(asset_type, sizeof(asset_type), "%s", norm_type);
 
 	if (!valid_text_field(name, 1, 100)) {
 		free(decoded_file);
@@ -1684,7 +2385,8 @@ static int handle_create_asset(const creator_state *st, const hw_app_http_req *r
 		HW_WARN("roblox_creator", "insert asset failed: %s", res.err);
 		pg_result_free(&res);
 		char orphan[PATH_MAX];
-		if (snprintf(orphan, sizeof(orphan), "%s/%s", st->uploads_dir, file_name) > 0) {
+		int on = snprintf(orphan, sizeof(orphan), "%s/%s", st->uploads_dir, file_name);
+		if (on > 0 && (size_t)on < sizeof(orphan)) {
 			(void)unlink(orphan);
 		}
 		return resp_err(resp, 500, "failed to save asset metadata");
@@ -1699,8 +2401,11 @@ static int handle_create_asset(const creator_state *st, const hw_app_http_req *r
 	if (listing_id > 0 && res.rows[0].col_count > 12) {
 		char lid_s[32];
 		snprintf(lid_s, sizeof(lid_s), "%" PRId64, listing_id);
-		free(res.rows[0].cols[12]);
-		res.rows[0].cols[12] = strdup(lid_s);
+		char *dup = strdup(lid_s);
+		if (dup) {
+			free(res.rows[0].cols[12]);
+			res.rows[0].cols[12] = dup;
+		}
 	}
 
 	hw_buf b;
@@ -1714,6 +2419,125 @@ static int handle_create_asset(const creator_state *st, const hw_app_http_req *r
 	int rc = resp_json_buf(resp, 201, &b);
 	hw_buf_free(&b);
 	return rc;
+}
+
+static int handle_get_asset(const creator_state *st, const hw_app_http_req *req, int64_t asset_id,
+                            hw_app_http_resp *resp) {
+	hw_roblox_account_session sess;
+	memset(&sess, 0, sizeof(sess));
+	char serr[256] = "";
+	int s_rc = lookup_session(st, req, &sess, serr, sizeof(serr));
+	if (s_rc == -2) return resp_db_unavail(resp);
+	if (s_rc < 0) return resp_err(resp, 500, "session lookup failed");
+	if (!pg_available(st)) return resp_db_unavail(resp);
+
+	char id_s[32];
+	snprintf(id_s, sizeof(id_s), "%" PRId64, asset_id);
+	const char *p1[1] = {id_s};
+	hw_app_pg_result res;
+	memset(&res, 0, sizeof(res));
+	if (pg_exec(
+	        st->pg,
+	        "SELECT a.asset_id::text, a.creator_account_id::text, a.creator_username, a.name, a.description, "
+	        "       a.asset_type, a.category, a.mime_type, a.file_url, a.file_size::text, "
+	        "       a.on_sale::text, a.price_units::text, COALESCE(a.listing_id, 0)::text, a.status, "
+	        "       a.created_at::text, a.updated_at::text, "
+	        "       COALESCE((SELECT COUNT(*) FROM roblox_market_trades t "
+	        "                 WHERE t.listing_id = a.listing_id), 0)::text, "
+	        "       COALESCE((SELECT SUM(t.total_price_units) FROM roblox_market_trades t "
+	        "                 WHERE t.listing_id = a.listing_id), 0)::text "
+	        "FROM roblox_creator_assets a WHERE a.asset_id = $1::bigint",
+	        1, p1, &res) != 0) {
+		pg_result_free(&res);
+		return resp_err(resp, 500, "database error");
+	}
+	if (res.row_count == 0) {
+		pg_result_free(&res);
+		return resp_err(resp, 404, "asset not found");
+	}
+	int64_t owner_id = row_i64(&res.rows[0], 1);
+	const char *status = row_str(&res.rows[0], 13);
+	if (strcmp(status, "published") != 0 && (s_rc == 0 || (owner_id != sess.account_id && !sess.is_admin))) {
+		pg_result_free(&res);
+		return resp_err(resp, 404, "asset not found");
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	if (buf_puts(&b, "{\"asset\":") != 0 || serialize_asset_row(&b, &res.rows[0]) != 0 || buf_puts(&b, "}\n") != 0) {
+		pg_result_free(&res);
+		hw_buf_free(&b);
+		return -1;
+	}
+	pg_result_free(&res);
+	int rc = resp_json_buf(resp, 200, &b);
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_delete_asset(const creator_state *st, const hw_app_http_req *req, int64_t asset_id,
+                               hw_app_http_resp *resp) {
+	hw_roblox_account_session sess;
+	memset(&sess, 0, sizeof(sess));
+	int auth_rc = resolve_claimed_session(st, req, &sess, resp);
+	if (auth_rc != 0) return auth_rc;
+
+	char id_s[32];
+	snprintf(id_s, sizeof(id_s), "%" PRId64, asset_id);
+	const char *p1[1] = {id_s};
+	hw_app_pg_result cur;
+	memset(&cur, 0, sizeof(cur));
+	if (pg_exec(st->pg,
+	            "SELECT creator_account_id::text, asset_type, name, description, file_url, "
+	            "       COALESCE(listing_id, 0)::text "
+	            "FROM roblox_creator_assets WHERE asset_id = $1::bigint",
+	            1, p1, &cur) != 0) {
+		pg_result_free(&cur);
+		return resp_err(resp, 500, "database error");
+	}
+	if (cur.row_count == 0) {
+		pg_result_free(&cur);
+		return resp_err(resp, 404, "asset not found");
+	}
+	int64_t owner_id = row_i64(&cur.rows[0], 0);
+	if (owner_id != sess.account_id && !sess.is_admin) {
+		pg_result_free(&cur);
+		return resp_err(resp, 403, "not asset owner");
+	}
+	char asset_type[32], name[128], desc[2048], file_url[160];
+	snprintf(asset_type, sizeof(asset_type), "%s", row_str(&cur.rows[0], 1));
+	snprintf(name, sizeof(name), "%s", row_str(&cur.rows[0], 2));
+	snprintf(desc, sizeof(desc), "%s", row_str(&cur.rows[0], 3));
+	snprintf(file_url, sizeof(file_url), "%s", row_str(&cur.rows[0], 4));
+	int64_t listing_id = row_i64(&cur.rows[0], 5);
+	pg_result_free(&cur);
+
+	hw_app_pg_result up;
+	memset(&up, 0, sizeof(up));
+	if (pg_exec(st->pg,
+	            "UPDATE roblox_creator_assets "
+	            "SET status = 'archived', on_sale = FALSE, updated_at = NOW() "
+	            "WHERE asset_id = $1::bigint RETURNING asset_id::text",
+	            1, p1, &up) != 0 ||
+	    up.row_count == 0) {
+		pg_result_free(&up);
+		return resp_err(resp, 500, "failed to archive asset");
+	}
+	pg_result_free(&up);
+
+	int64_t new_lid = listing_id;
+	(void)sync_asset_market_listing(st, asset_id, owner_id, asset_type, name, desc, file_url, 0, 0, "archived",
+	                                listing_id, &new_lid);
+
+	char out[160];
+	snprintf(out, sizeof(out),
+	         "{\"deleted\":true,\"id\":%" PRId64 ",\"assetId\":%" PRId64
+	         ",\"status\":\"archived\",\"onSale\":false,\"isForSale\":false}\n",
+	         asset_id, asset_id);
+	hw_app_http_resp_set_json(resp, 200, out);
+	resp_add_header(resp, "Cache-Control: no-store");
+	resp_add_header(resp, "X-Content-Type-Options: nosniff");
+	return 1;
 }
 
 static int handle_patch_asset(const creator_state *st, const hw_app_http_req *req, int64_t asset_id,
@@ -1766,12 +2590,21 @@ static int handle_patch_asset(const creator_state *st, const hw_app_http_req *re
 	if (r_name < 0 || !valid_text_field(name, 1, 100)) return resp_err(resp, 400, "invalid name");
 	int r_desc = json_get_str(body, req->body_len, "description", desc, sizeof(desc));
 	if (r_desc < 0 || !valid_text_field(desc, 0, 2000)) return resp_err(resp, 400, "invalid description");
-	if (json_get_bool(body, req->body_len, "onSale", &on_sale) < 0) return resp_err(resp, 400, "invalid onSale");
-	if (json_get_i64(body, req->body_len, "priceUnits", &price_units) < 0 || price_units < 0 ||
-	    price_units > 1000000000LL) {
+	int r_sale = json_get_bool(body, req->body_len, "onSale", &on_sale);
+	if (r_sale == 0) r_sale = json_get_bool(body, req->body_len, "isForSale", &on_sale);
+	if (r_sale < 0) return resp_err(resp, 400, "invalid onSale");
+	int r_price = json_get_i64(body, req->body_len, "priceUnits", &price_units);
+	if (r_price == 0) r_price = json_get_i64(body, req->body_len, "priceInRobux", &price_units);
+	if (r_price < 0 || price_units < 0 || price_units > 1000000000LL) {
 		return resp_err(resp, 400, "invalid priceUnits");
 	}
 	int r_st = json_get_str(body, req->body_len, "status", status, sizeof(status));
+	if (r_st == 0) {
+		int is_arch = 0;
+		int r_arch = json_get_bool(body, req->body_len, "isArchived", &is_arch);
+		if (r_arch < 0) return resp_err(resp, 400, "invalid isArchived");
+		if (r_arch == 1) snprintf(status, sizeof(status), "%s", is_arch ? "archived" : "published");
+	}
 	if (r_st < 0 || (strcmp(status, "published") != 0 && strcmp(status, "archived") != 0)) {
 		return resp_err(resp, 400, "status must be 'published' or 'archived'");
 	}
@@ -1809,8 +2642,11 @@ static int handle_patch_asset(const creator_state *st, const hw_app_http_req *re
 	if (new_lid != listing_id && res.rows[0].col_count > 12) {
 		char lid_s[32];
 		snprintf(lid_s, sizeof(lid_s), "%" PRId64, new_lid);
-		free(res.rows[0].cols[12]);
-		res.rows[0].cols[12] = strdup(lid_s);
+		char *dup = strdup(lid_s);
+		if (dup) {
+			free(res.rows[0].cols[12]);
+			res.rows[0].cols[12] = dup;
+		}
 	}
 
 	hw_buf b;
@@ -1828,43 +2664,97 @@ static int handle_patch_asset(const creator_state *st, const hw_app_http_req *re
 
 // ---- Experience endpoints ---------------------------------------------------------------------
 
-static int handle_list_experiences(const creator_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+static int handle_list_experiences_kind(const creator_state *st, const hw_app_http_req *req, const char *list_key,
+                                        int include_data_alias, hw_app_http_resp *resp) {
+	char all_q[8] = "";
+	char search_q[128] = "";
+	char genre_q[40] = "";
+	char sort_q[16] = "";
+	(void)query_param(req->query, "all", all_q, sizeof(all_q));
+	if (!query_param(req->query, "q", search_q, sizeof(search_q))) {
+		(void)query_param(req->query, "keyword", search_q, sizeof(search_q));
+	}
+	(void)query_param(req->query, "genre", genre_q, sizeof(genre_q));
+	(void)query_param(req->query, "sortOrder", sort_q, sizeof(sort_q));
+	int show_all = (all_q[0] == '1' || strcasecmp(all_q, "true") == 0);
+	int sort_asc = (strcasecmp(sort_q, "asc") == 0);
+
 	hw_roblox_account_session sess;
 	memset(&sess, 0, sizeof(sess));
 	char serr[256] = "";
 	int s_rc = lookup_session(st, req, &sess, serr, sizeof(serr));
+	if (s_rc == -2) return resp_db_unavail(resp);
 	if (s_rc < 0) return resp_err(resp, 500, "session lookup failed");
-	if (s_rc == 0) {
-		hw_app_http_resp_set_json(resp, 200, "{\"experiences\":[]}\n");
-		resp_add_header(resp, "Cache-Control: no-store");
-		return 1;
-	}
+	if (!show_all && s_rc == 0) return resp_unauth(resp);
+	if (!pg_available(st)) return resp_db_unavail(resp);
 
-	char acc_s[32];
-	snprintf(acc_s, sizeof(acc_s), "%" PRId64, sess.account_id);
-	const char *p1[1] = {acc_s};
+	int64_t limit = 100, offset = 0;
+	parse_page_params(req->query, &limit, &offset);
+	char acc_s[32], lim_s[16], off_s[16];
+	snprintf(acc_s, sizeof(acc_s), "%" PRId64, show_all ? (int64_t)0 : sess.account_id);
+	snprintf(lim_s, sizeof(lim_s), "%" PRId64, limit);
+	snprintf(off_s, sizeof(off_s), "%" PRId64, offset);
+	const char *p5[5] = {acc_s, search_q, genre_q, lim_s, off_s};
+	const char *sql =
+	    sort_asc
+	        ? "SELECT place_id::text, slug, place_file, title, description, thumbnail_url, genre, "
+	          "       max_players::text, is_published::text, COALESCE(private_server_price, 0)::text, "
+	          "       visits::text, upvotes::text, downvotes::text, favorites_count::text, "
+	          "       active_players::text, created_at::text, updated_at::text, author_username "
+	          "FROM roblox_catalog_entries "
+	          "WHERE ($1::bigint = 0 AND is_published = TRUE OR author_account_id = $1::bigint) "
+	          "  AND ($2 = '' OR strpos(lower(title), lower($2)) > 0) "
+	          "  AND ($3 = '' OR lower(genre) = lower($3)) "
+	          "ORDER BY updated_at ASC, place_id ASC LIMIT $4::integer OFFSET $5::integer"
+	        : "SELECT place_id::text, slug, place_file, title, description, thumbnail_url, genre, "
+	          "       max_players::text, is_published::text, COALESCE(private_server_price, 0)::text, "
+	          "       visits::text, upvotes::text, downvotes::text, favorites_count::text, "
+	          "       active_players::text, created_at::text, updated_at::text, author_username "
+	          "FROM roblox_catalog_entries "
+	          "WHERE ($1::bigint = 0 AND is_published = TRUE OR author_account_id = $1::bigint) "
+	          "  AND ($2 = '' OR strpos(lower(title), lower($2)) > 0) "
+	          "  AND ($3 = '' OR lower(genre) = lower($3)) "
+	          "ORDER BY updated_at DESC, place_id DESC LIMIT $4::integer OFFSET $5::integer";
 	hw_app_pg_result res;
 	memset(&res, 0, sizeof(res));
-	if (pg_exec(st->pg,
-	            "SELECT place_id::text, slug, place_file, title, description, thumbnail_url, genre, "
-	            "       max_players::text, is_published::text, COALESCE(private_server_price, 0)::text, "
-	            "       visits::text, upvotes::text, downvotes::text, favorites_count::text, "
-	            "       active_players::text, created_at::text, updated_at::text, author_username "
-	            "FROM roblox_catalog_entries WHERE author_account_id = $1::bigint "
-	            "ORDER BY updated_at DESC, place_id DESC LIMIT 100",
-	            1, p1, &res) != 0) {
+	if (pg_exec(st->pg, sql, 5, p5, &res) != 0) {
 		pg_result_free(&res);
 		return resp_err(resp, 500, "failed to load experiences");
 	}
 
 	hw_buf b;
 	hw_buf_init(&b);
-	if (buf_puts(&b, "{\"experiences\":[") != 0) goto fail;
+	if (buf_putc(&b, '{') != 0 || buf_json_str(&b, list_key) != 0 || buf_puts(&b, ":[") != 0) goto fail;
 	for (size_t i = 0; i < res.row_count; i++) {
 		if (i > 0 && buf_putc(&b, ',') != 0) goto fail;
 		if (serialize_experience_row(&b, &res.rows[i]) != 0) goto fail;
 	}
-	if (buf_puts(&b, "]}\n") != 0) goto fail;
+	if (buf_putc(&b, ']') != 0) goto fail;
+	if (include_data_alias) {
+		if (buf_puts(&b, ",\"data\":[") != 0) goto fail;
+		for (size_t i = 0; i < res.row_count; i++) {
+			if (i > 0 && buf_putc(&b, ',') != 0) goto fail;
+			if (serialize_experience_row(&b, &res.rows[i]) != 0) goto fail;
+		}
+		if (buf_putc(&b, ']') != 0) goto fail;
+	}
+	char curs[128];
+	if (offset > 0) {
+		int64_t prev_off = offset > limit ? offset - limit : 0;
+		snprintf(curs, sizeof(curs), ",\"previousPageCursor\":\"%" PRId64 "\"", prev_off);
+	} else {
+		snprintf(curs, sizeof(curs), ",\"previousPageCursor\":null");
+	}
+	if (buf_puts(&b, curs) != 0) goto fail;
+	if ((int64_t)res.row_count == limit) {
+		snprintf(curs, sizeof(curs), ",\"nextPageCursor\":\"%" PRId64 "\"", offset + limit);
+	} else {
+		snprintf(curs, sizeof(curs), ",\"nextPageCursor\":null");
+	}
+	if (buf_puts(&b, curs) != 0) goto fail;
+	char tail[48];
+	snprintf(tail, sizeof(tail), ",\"total\":%zu}\n", res.row_count);
+	if (buf_puts(&b, tail) != 0) goto fail;
 	pg_result_free(&res);
 	int rc = resp_json_buf(resp, 200, &b);
 	hw_buf_free(&b);
@@ -1874,6 +2764,113 @@ fail:
 	pg_result_free(&res);
 	hw_buf_free(&b);
 	return -1;
+}
+
+static int handle_list_experiences(const creator_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	return handle_list_experiences_kind(st, req, "experiences", 0, resp);
+}
+
+static int handle_universe_places(const creator_state *st, const hw_app_http_req *req, int64_t universe_id,
+                                  hw_app_http_resp *resp) {
+	hw_roblox_account_session sess;
+	memset(&sess, 0, sizeof(sess));
+	char serr[256] = "";
+	int s_rc = lookup_session(st, req, &sess, serr, sizeof(serr));
+	if (s_rc == -2) return resp_db_unavail(resp);
+	if (s_rc < 0) return resp_err(resp, 500, "session lookup failed");
+	if (!pg_available(st)) return resp_db_unavail(resp);
+
+	char pid_s[32];
+	snprintf(pid_s, sizeof(pid_s), "%" PRId64, universe_id);
+	const char *p1[1] = {pid_s};
+	hw_app_pg_result res;
+	memset(&res, 0, sizeof(res));
+	if (pg_exec(st->pg,
+	            "SELECT place_id::text, slug, place_file, title, description, thumbnail_url, genre, "
+	            "       max_players::text, is_published::text, COALESCE(private_server_price, 0)::text, "
+	            "       visits::text, upvotes::text, downvotes::text, favorites_count::text, "
+	            "       active_players::text, created_at::text, updated_at::text, author_username, "
+	            "       author_account_id::text "
+	            "FROM roblox_catalog_entries WHERE place_id = $1::bigint",
+	            1, p1, &res) != 0) {
+		pg_result_free(&res);
+		return resp_err(resp, 500, "database error");
+	}
+	if (res.row_count == 0) {
+		pg_result_free(&res);
+		return resp_err(resp, 404, "universe not found");
+	}
+	int is_pub = row_bool(&res.rows[0], 8);
+	int64_t author_id = row_i64(&res.rows[0], 18);
+	if (!is_pub && (s_rc == 0 || (author_id != sess.account_id && !sess.is_admin))) {
+		pg_result_free(&res);
+		return resp_err(resp, 404, "universe not found");
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	if (buf_puts(&b, "{\"places\":[") != 0 || serialize_experience_row(&b, &res.rows[0]) != 0 ||
+	    buf_puts(&b, "],\"data\":[") != 0 || serialize_experience_row(&b, &res.rows[0]) != 0 ||
+	    buf_puts(&b, "],\"previousPageCursor\":null,\"nextPageCursor\":null,\"total\":1}\n") != 0) {
+		pg_result_free(&res);
+		hw_buf_free(&b);
+		return -1;
+	}
+	pg_result_free(&res);
+	int rc = resp_json_buf(resp, 200, &b);
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_get_experience(const creator_state *st, const hw_app_http_req *req, int64_t place_id,
+                                 hw_app_http_resp *resp) {
+	hw_roblox_account_session sess;
+	memset(&sess, 0, sizeof(sess));
+	char serr[256] = "";
+	int s_rc = lookup_session(st, req, &sess, serr, sizeof(serr));
+	if (s_rc == -2) return resp_db_unavail(resp);
+	if (s_rc < 0) return resp_err(resp, 500, "session lookup failed");
+	if (!pg_available(st)) return resp_db_unavail(resp);
+
+	char pid_s[32];
+	snprintf(pid_s, sizeof(pid_s), "%" PRId64, place_id);
+	const char *p1[1] = {pid_s};
+	hw_app_pg_result res;
+	memset(&res, 0, sizeof(res));
+	if (pg_exec(st->pg,
+	            "SELECT place_id::text, slug, place_file, title, description, thumbnail_url, genre, "
+	            "       max_players::text, is_published::text, COALESCE(private_server_price, 0)::text, "
+	            "       visits::text, upvotes::text, downvotes::text, favorites_count::text, "
+	            "       active_players::text, created_at::text, updated_at::text, author_username, "
+	            "       author_account_id::text "
+	            "FROM roblox_catalog_entries WHERE place_id = $1::bigint",
+	            1, p1, &res) != 0) {
+		pg_result_free(&res);
+		return resp_err(resp, 500, "database error");
+	}
+	if (res.row_count == 0) {
+		pg_result_free(&res);
+		return resp_err(resp, 404, "experience not found");
+	}
+	int is_pub = row_bool(&res.rows[0], 8);
+	int64_t author_id = row_i64(&res.rows[0], 18);
+	if (!is_pub && (s_rc == 0 || (author_id != sess.account_id && !sess.is_admin))) {
+		pg_result_free(&res);
+		return resp_err(resp, 404, "experience not found");
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	if (buf_puts(&b, "{\"experience\":") != 0 || serialize_experience_row(&b, &res.rows[0]) != 0 ||
+	    buf_puts(&b, "}\n") != 0) {
+		pg_result_free(&res);
+		hw_buf_free(&b);
+		return -1;
+	}
+	pg_result_free(&res);
+	int rc = resp_json_buf(resp, 200, &b);
+	hw_buf_free(&b);
+	return rc;
 }
 
 static int handle_create_experience(const creator_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
@@ -1898,41 +2895,82 @@ static int handle_create_experience(const creator_state *st, const hw_app_http_r
 	int64_t priv_price = 0;
 	int is_pub = 1;
 
-	if (json_get_str(body, req->body_len, "title", title, sizeof(title)) != 1 || !valid_text_field(title, 1, 100)) {
+	int r_title = json_get_str(body, req->body_len, "title", title, sizeof(title));
+	if (r_title == 0) r_title = json_get_str(body, req->body_len, "name", title, sizeof(title));
+	if (r_title != 1 || !valid_text_field(title, 1, 100)) {
 		return resp_err(resp, 400, "title must be 1..100 characters");
 	}
 	if (json_get_str(body, req->body_len, "description", desc, sizeof(desc)) < 0 || !valid_text_field(desc, 0, 2000)) {
 		return resp_err(resp, 400, "invalid description");
 	}
-	if (json_get_str(body, req->body_len, "genre", genre, sizeof(genre)) < 0 || !valid_text_field(genre, 1, 32)) {
+	if (json_get_str(body, req->body_len, "genre", genre, sizeof(genre)) < 0 || !valid_genre(genre)) {
 		return resp_err(resp, 400, "invalid genre");
 	}
 	if (json_get_str(body, req->body_len, "placeFile", place_file, sizeof(place_file)) < 0 ||
-	    !valid_text_field(place_file, 1, 128)) {
+	    !valid_place_file(place_file)) {
 		return resp_err(resp, 400, "invalid placeFile");
 	}
-	if (json_get_str(body, req->body_len, "thumbnailUrl", thumb, sizeof(thumb)) < 0 ||
-	    !valid_icon_or_thumb_url(thumb)) {
+	int r_thumb = json_get_str(body, req->body_len, "thumbnailUrl", thumb, sizeof(thumb));
+	if (r_thumb == 0) r_thumb = json_get_str(body, req->body_len, "iconUrl", thumb, sizeof(thumb));
+	if (r_thumb < 0 || !valid_icon_or_thumb_url(thumb)) {
 		return resp_err(resp, 400, "invalid thumbnailUrl");
 	}
-	(void)json_get_i64(body, req->body_len, "placeId", &place_id);
-	if (json_get_i64(body, req->body_len, "maxPlayers", &max_players) < 0 || max_players < 1 || max_players > 100) {
+	int r_pid = json_get_i64(body, req->body_len, "placeId", &place_id);
+	if (r_pid == 0) r_pid = json_get_i64(body, req->body_len, "universeId", &place_id);
+	if (r_pid < 0 || (r_pid == 1 && place_id < 0)) {
+		return resp_err(resp, 400, "invalid placeId");
+	}
+	int r_mp = json_get_i64(body, req->body_len, "maxPlayers", &max_players);
+	if (r_mp == 0) r_mp = json_get_i64(body, req->body_len, "maxPlayerCount", &max_players);
+	if (r_mp < 0 || max_players < 1 || max_players > 100) {
 		return resp_err(resp, 400, "maxPlayers must be 1..100");
 	}
 	if (json_get_i64(body, req->body_len, "privateServerPrice", &priv_price) < 0 || priv_price < 0 ||
 	    priv_price > 1000000000LL) {
 		return resp_err(resp, 400, "privateServerPrice out of range");
 	}
-	if (json_get_bool(body, req->body_len, "isPublished", &is_pub) == 0) {
-		(void)json_get_bool(body, req->body_len, "public", &is_pub);
+	int r_pub = json_get_bool(body, req->body_len, "isPublished", &is_pub);
+	if (r_pub < 0) return resp_err(resp, 400, "invalid isPublished");
+	if (r_pub == 0) {
+		r_pub = json_get_bool(body, req->body_len, "public", &is_pub);
+		if (r_pub < 0) return resp_err(resp, 400, "invalid public");
+	}
+	if (r_pub == 0) {
+		r_pub = json_get_bool(body, req->body_len, "isActive", &is_pub);
+		if (r_pub < 0) return resp_err(resp, 400, "invalid isActive");
+	}
+	if (r_pub == 0) {
+		char ptype[24] = "";
+		int r_pt = json_get_str(body, req->body_len, "privacyType", ptype, sizeof(ptype));
+		if (r_pt < 0) return resp_err(resp, 400, "invalid privacyType");
+		if (r_pt == 1) {
+			if (strcasecmp(ptype, "Public") == 0) {
+				is_pub = 1;
+			} else if (strcasecmp(ptype, "Private") == 0) {
+				is_pub = 0;
+			} else {
+				return resp_err(resp, 400, "privacyType must be 'Public' or 'Private'");
+			}
+		} else {
+			int is_arch = 0;
+			int r_arch = json_get_bool(body, req->body_len, "isArchived", &is_arch);
+			if (r_arch < 0) return resp_err(resp, 400, "invalid isArchived");
+			if (r_arch == 1) is_pub = !is_arch;
+		}
 	}
 
 	if (place_id <= 0) {
 		uint32_t rnd = 0;
-		(void)hw_sys_random(&rnd, sizeof(rnd));
+		if (hw_sys_random(&rnd, sizeof(rnd)) != 0) {
+			return resp_err(resp, 500, "random id generation failed");
+		}
 		place_id = 100000000LL + (int64_t)(rnd % 899999999u);
 	}
-	if (json_get_str(body, req->body_len, "slug", slug, sizeof(slug)) != 1 || !slug[0]) {
+	int r_slug = json_get_str(body, req->body_len, "slug", slug, sizeof(slug));
+	if (r_slug < 0) return resp_err(resp, 400, "invalid slug");
+	if (r_slug == 1 && slug[0]) {
+		if (!valid_slug(slug)) return resp_err(resp, 400, "invalid slug");
+	} else {
 		make_slug(title, place_id, slug, sizeof(slug));
 	}
 
@@ -2003,6 +3041,147 @@ static int check_experience_owner(const creator_state *st, int64_t place_id, con
 	return 0;
 }
 
+static int handle_experience_set_active(const creator_state *st, const hw_app_http_req *req, int64_t place_id,
+                                        int active, hw_app_http_resp *resp) {
+	hw_roblox_account_session sess;
+	memset(&sess, 0, sizeof(sess));
+	int auth_rc = resolve_claimed_session(st, req, &sess, resp);
+	if (auth_rc != 0) return auth_rc;
+
+	int own_rc = check_experience_owner(st, place_id, &sess, resp);
+	if (own_rc != 0) return own_rc;
+
+	char pid_s[32];
+	snprintf(pid_s, sizeof(pid_s), "%" PRId64, place_id);
+	const char *p2[2] = {pid_s, active ? "true" : "false"};
+	hw_app_pg_result res;
+	memset(&res, 0, sizeof(res));
+	if (pg_exec(st->pg,
+	            "UPDATE roblox_catalog_entries SET is_published = $2::boolean, updated_at = NOW() "
+	            "WHERE place_id = $1::bigint RETURNING place_id::text",
+	            2, p2, &res) != 0 ||
+	    res.row_count == 0) {
+		pg_result_free(&res);
+		return resp_err(resp, 500, active ? "failed to activate experience" : "failed to deactivate experience");
+	}
+	pg_result_free(&res);
+
+	char out[224];
+	snprintf(out, sizeof(out),
+	         "{\"id\":%" PRId64 ",\"universeId\":%" PRId64 ",\"placeId\":%" PRId64 ",\"isPublished\":%s,"
+	         "\"public\":%s,\"isActive\":%s,\"privacyType\":\"%s\"}\n",
+	         place_id, place_id, place_id, active ? "true" : "false", active ? "true" : "false",
+	         active ? "true" : "false", active ? "Public" : "Private");
+	hw_app_http_resp_set_json(resp, 200, out);
+	resp_add_header(resp, "Cache-Control: no-store");
+	resp_add_header(resp, "X-Content-Type-Options: nosniff");
+	return 1;
+}
+
+static int handle_get_experience_config(const creator_state *st, const hw_app_http_req *req, int64_t place_id,
+                                        hw_app_http_resp *resp) {
+	hw_roblox_account_session sess;
+	memset(&sess, 0, sizeof(sess));
+	char serr[256] = "";
+	int s_rc = lookup_session(st, req, &sess, serr, sizeof(serr));
+	if (s_rc == -2) return resp_db_unavail(resp);
+	if (s_rc < 0) return resp_err(resp, 500, "session lookup failed");
+	if (!pg_available(st)) return resp_db_unavail(resp);
+
+	char pid_s[32];
+	snprintf(pid_s, sizeof(pid_s), "%" PRId64, place_id);
+	const char *p1[1] = {pid_s};
+	hw_app_pg_result res;
+	memset(&res, 0, sizeof(res));
+	if (pg_exec(st->pg,
+	            "SELECT place_id::text, title, description, genre, max_players::text, is_published::text, "
+	            "       COALESCE(private_server_price, 0)::text, author_account_id::text "
+	            "FROM roblox_catalog_entries WHERE place_id = $1::bigint",
+	            1, p1, &res) != 0) {
+		pg_result_free(&res);
+		return resp_err(resp, 500, "database error");
+	}
+	if (res.row_count == 0) {
+		pg_result_free(&res);
+		return resp_err(resp, 404, "experience not found");
+	}
+	int is_pub = row_bool(&res.rows[0], 5);
+	int64_t author_id = row_i64(&res.rows[0], 7);
+	if (!is_pub && (s_rc == 0 || (author_id != sess.account_id && !sess.is_admin))) {
+		pg_result_free(&res);
+		return resp_err(resp, 404, "experience not found");
+	}
+
+	int64_t pid = row_i64(&res.rows[0], 0);
+	int64_t max_p = row_i64(&res.rows[0], 4);
+	int64_t priv_price = row_i64(&res.rows[0], 6);
+
+	hw_buf b;
+	hw_buf_init(&b);
+	if (buf_putc(&b, '{') != 0 || buf_kv_i64(&b, 1, "id", pid) != 0 || buf_kv_i64(&b, 0, "universeId", pid) != 0 ||
+	    buf_kv_i64(&b, 0, "placeId", pid) != 0 || buf_kv_str(&b, 0, "name", row_str(&res.rows[0], 1)) != 0 ||
+	    buf_kv_str(&b, 0, "description", row_str(&res.rows[0], 2)) != 0 ||
+	    buf_kv_str(&b, 0, "genre", row_str(&res.rows[0], 3)) != 0 || buf_kv_i64(&b, 0, "maxPlayerCount", max_p) != 0 ||
+	    buf_kv_i64(&b, 0, "maxPlayers", max_p) != 0 ||
+	    buf_kv_str(&b, 0, "privacyType", is_pub ? "Public" : "Private") != 0 ||
+	    buf_kv_bool(&b, 0, "isActive", is_pub) != 0 || buf_kv_bool(&b, 0, "isPublished", is_pub) != 0 ||
+	    buf_kv_bool(&b, 0, "isArchived", !is_pub) != 0 || buf_kv_bool(&b, 0, "isFriendsOnly", 0) != 0 ||
+	    buf_kv_bool(&b, 0, "allowPrivateServers", 1) != 0 ||
+	    buf_kv_i64(&b, 0, "privateServerPrice", priv_price) != 0 ||
+	    buf_kv_bool(&b, 0, "isStudioAccessToApisAllowed", 1) != 0 ||
+	    buf_kv_str(&b, 0, "universeAvatarType", "MorphToR6") != 0 ||
+	    buf_kv_str(&b, 0, "universeScaleType", "AllScales") != 0 ||
+	    buf_kv_str(&b, 0, "universeAnimationType", "PlayerChoice") != 0 ||
+	    buf_kv_str(&b, 0, "universeCollisionType", "OuterBox") != 0 ||
+	    buf_kv_str(&b, 0, "universeBodyType", "Standard") != 0 ||
+	    buf_kv_str(&b, 0, "universeJointPositioningType", "ArtistIntent") != 0 ||
+	    buf_puts(&b, ",\"playableDevices\":[\"Computer\",\"Phone\",\"Tablet\",\"Console\"]}\n") != 0) {
+		pg_result_free(&res);
+		hw_buf_free(&b);
+		return -1;
+	}
+	pg_result_free(&res);
+	int rc = resp_json_buf(resp, 200, &b);
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_delete_experience(const creator_state *st, const hw_app_http_req *req, int64_t place_id,
+                                    hw_app_http_resp *resp) {
+	hw_roblox_account_session sess;
+	memset(&sess, 0, sizeof(sess));
+	int auth_rc = resolve_claimed_session(st, req, &sess, resp);
+	if (auth_rc != 0) return auth_rc;
+
+	int own_rc = check_experience_owner(st, place_id, &sess, resp);
+	if (own_rc != 0) return own_rc;
+
+	char pid_s[32];
+	snprintf(pid_s, sizeof(pid_s), "%" PRId64, place_id);
+	const char *p1[1] = {pid_s};
+	hw_app_pg_result res;
+	memset(&res, 0, sizeof(res));
+	if (pg_exec(st->pg,
+	            "UPDATE roblox_catalog_entries SET is_published = FALSE, updated_at = NOW() "
+	            "WHERE place_id = $1::bigint RETURNING place_id::text",
+	            1, p1, &res) != 0 ||
+	    res.row_count == 0) {
+		pg_result_free(&res);
+		return resp_err(resp, 500, "failed to archive experience");
+	}
+	pg_result_free(&res);
+
+	char out[224];
+	snprintf(out, sizeof(out),
+	         "{\"deleted\":true,\"id\":%" PRId64 ",\"placeId\":%" PRId64 ",\"universeId\":%" PRId64 ","
+	         "\"isPublished\":false,\"isActive\":false,\"privacyType\":\"Private\"}\n",
+	         place_id, place_id, place_id);
+	hw_app_http_resp_set_json(resp, 200, out);
+	resp_add_header(resp, "Cache-Control: no-store");
+	resp_add_header(resp, "X-Content-Type-Options: nosniff");
+	return 1;
+}
+
 static int handle_patch_experience(const creator_state *st, const hw_app_http_req *req, int64_t place_id,
                                    hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
@@ -2049,33 +3228,62 @@ static int handle_patch_experience(const creator_state *st, const hw_app_http_re
 	pg_result_free(&cur);
 
 	const char *body = (const char *)req->body;
-	if (json_get_str(body, req->body_len, "title", title, sizeof(title)) < 0 || !valid_text_field(title, 1, 100)) {
+	int r_title = json_get_str(body, req->body_len, "title", title, sizeof(title));
+	if (r_title == 0) r_title = json_get_str(body, req->body_len, "name", title, sizeof(title));
+	if (r_title < 0 || !valid_text_field(title, 1, 100)) {
 		return resp_err(resp, 400, "invalid title");
 	}
 	if (json_get_str(body, req->body_len, "description", desc, sizeof(desc)) < 0 || !valid_text_field(desc, 0, 2000)) {
 		return resp_err(resp, 400, "invalid description");
 	}
-	if (json_get_str(body, req->body_len, "genre", genre, sizeof(genre)) < 0 || !valid_text_field(genre, 1, 32)) {
+	if (json_get_str(body, req->body_len, "genre", genre, sizeof(genre)) < 0 || !valid_genre(genre)) {
 		return resp_err(resp, 400, "invalid genre");
 	}
-	if (json_get_i64(body, req->body_len, "maxPlayers", &max_players) < 0 || max_players < 1 || max_players > 100) {
+	int r_mp = json_get_i64(body, req->body_len, "maxPlayers", &max_players);
+	if (r_mp == 0) r_mp = json_get_i64(body, req->body_len, "maxPlayerCount", &max_players);
+	if (r_mp < 0 || max_players < 1 || max_players > 100) {
 		return resp_err(resp, 400, "maxPlayers must be 1..100");
 	}
 	int r_pub = json_get_bool(body, req->body_len, "isPublished", &is_pub);
 	if (r_pub < 0) return resp_err(resp, 400, "invalid isPublished");
 	if (r_pub == 0) {
-		if (json_get_bool(body, req->body_len, "public", &is_pub) < 0) return resp_err(resp, 400, "invalid public");
+		r_pub = json_get_bool(body, req->body_len, "public", &is_pub);
+		if (r_pub < 0) return resp_err(resp, 400, "invalid public");
+	}
+	if (r_pub == 0) {
+		r_pub = json_get_bool(body, req->body_len, "isActive", &is_pub);
+		if (r_pub < 0) return resp_err(resp, 400, "invalid isActive");
+	}
+	if (r_pub == 0) {
+		char ptype[24] = "";
+		int r_pt = json_get_str(body, req->body_len, "privacyType", ptype, sizeof(ptype));
+		if (r_pt < 0) return resp_err(resp, 400, "invalid privacyType");
+		if (r_pt == 1) {
+			if (strcasecmp(ptype, "Public") == 0) {
+				is_pub = 1;
+			} else if (strcasecmp(ptype, "Private") == 0) {
+				is_pub = 0;
+			} else {
+				return resp_err(resp, 400, "privacyType must be 'Public' or 'Private'");
+			}
+		} else {
+			int is_arch = 0;
+			int r_arch = json_get_bool(body, req->body_len, "isArchived", &is_arch);
+			if (r_arch < 0) return resp_err(resp, 400, "invalid isArchived");
+			if (r_arch == 1) is_pub = !is_arch;
+		}
 	}
 	if (json_get_i64(body, req->body_len, "privateServerPrice", &priv_price) < 0 || priv_price < 0 ||
 	    priv_price > 1000000000LL) {
 		return resp_err(resp, 400, "invalid privateServerPrice");
 	}
 	if (json_get_str(body, req->body_len, "placeFile", place_file, sizeof(place_file)) < 0 ||
-	    !valid_text_field(place_file, 1, 128)) {
+	    !valid_place_file(place_file)) {
 		return resp_err(resp, 400, "invalid placeFile");
 	}
-	if (json_get_str(body, req->body_len, "thumbnailUrl", thumb, sizeof(thumb)) < 0 ||
-	    !valid_icon_or_thumb_url(thumb)) {
+	int r_thumb = json_get_str(body, req->body_len, "thumbnailUrl", thumb, sizeof(thumb));
+	if (r_thumb == 0) r_thumb = json_get_str(body, req->body_len, "iconUrl", thumb, sizeof(thumb));
+	if (r_thumb < 0 || !valid_icon_or_thumb_url(thumb)) {
 		return resp_err(resp, 400, "invalid thumbnailUrl");
 	}
 
@@ -2115,7 +3323,10 @@ static int handle_patch_experience(const creator_state *st, const hw_app_http_re
 	return rc;
 }
 
-static int handle_upload_experience(const creator_state *st, const hw_app_http_req *req, int64_t place_id,
+static void oc_record_place_ver(creator_state *st, int64_t place_id, const char *file_name, size_t file_size,
+                                int is_published);
+
+static int handle_upload_experience(creator_state *st, const hw_app_http_req *req, int64_t place_id,
                                     hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
 	memset(&sess, 0, sizeof(sess));
@@ -2143,7 +3354,10 @@ static int handle_upload_experience(const creator_state *st, const hw_app_http_r
 		size_t nparts = parse_multipart_parts(req->body, req->body_len, boundary, parts, 12);
 		const mp_part *pp = find_mp_part(parts, nparts, "place");
 		if (!pp) pp = find_mp_part(parts, nparts, "file");
+		if (!pp) pp = find_mp_part(parts, nparts, "placeFile");
+		if (!pp) pp = find_mp_part(parts, nparts, "content");
 		const mp_part *pt = find_mp_part(parts, nparts, "thumbnail");
+		if (!pt) pt = find_mp_part(parts, nparts, "icon");
 		if (pp && pp->len > 0) {
 			place_data = pp->data;
 			place_len = pp->len;
@@ -2152,11 +3366,17 @@ static int handle_upload_experience(const creator_state *st, const hw_app_http_r
 			thumb_data = pt->data;
 			thumb_len = pt->len;
 		}
-	} else if (ct && strcasestr(ct, "application/json") != NULL) {
+	} else if ((ct && strcasestr(ct, "application/json") != NULL) ||
+	           body_looks_like_json(req->body, req->body_len)) {
 		const char *body = (const char *)req->body;
 		char *pb64 = NULL;
 		size_t pb64_len = 0;
-		if (json_get_str_alloc(body, req->body_len, "placeBase64", &pb64, &pb64_len) == 1 && pb64_len > 0) {
+		int prc = json_get_str_alloc(body, req->body_len, "placeBase64", &pb64, &pb64_len);
+		if (prc < 0) {
+			free(pb64);
+			return resp_err(resp, 400, "invalid placeBase64");
+		}
+		if (prc == 1 && pb64_len > 0) {
 			if (b64_decode_alloc(pb64, pb64_len, HW_ROBLOX_CREATOR_MAX_PLACE_BYTES, &dec_place, &place_len) != 0) {
 				free(pb64);
 				return resp_err(resp, 400, "invalid placeBase64");
@@ -2166,7 +3386,13 @@ static int handle_upload_experience(const creator_state *st, const hw_app_http_r
 		free(pb64);
 		char *tb64 = NULL;
 		size_t tb64_len = 0;
-		if (json_get_str_alloc(body, req->body_len, "thumbnailBase64", &tb64, &tb64_len) == 1 && tb64_len > 0) {
+		int trc = json_get_str_alloc(body, req->body_len, "thumbnailBase64", &tb64, &tb64_len);
+		if (trc < 0) {
+			free(tb64);
+			free(dec_place);
+			return resp_err(resp, 400, "invalid thumbnailBase64");
+		}
+		if (trc == 1 && tb64_len > 0) {
 			if (b64_decode_alloc(tb64, tb64_len, HW_ROBLOX_CREATOR_MAX_IMAGE_BYTES, &dec_thumb, &thumb_len) != 0) {
 				free(tb64);
 				free(dec_place);
@@ -2177,8 +3403,9 @@ static int handle_upload_experience(const creator_state *st, const hw_app_http_r
 		free(tb64);
 	} else {
 		char kind[16] = "place";
-		(void)query_param(req->query, "kind", kind, sizeof(kind));
-		if (strcmp(kind, "thumbnail") == 0) {
+		int has_kind = query_param(req->query, "kind", kind, sizeof(kind));
+		if (strcmp(kind, "thumbnail") == 0 ||
+		    (!has_kind && ct && (strncasecmp(ct, "image/png", 9) == 0 || strncasecmp(ct, "image/jpeg", 10) == 0))) {
 			thumb_data = req->body;
 			thumb_len = req->body_len;
 		} else {
@@ -2195,26 +3422,20 @@ static int handle_upload_experience(const creator_state *st, const hw_app_http_r
 
 	char new_place_file[128] = "";
 	char new_thumb_url[160] = "";
+	char saved_thumb_file[96] = "";
+	char pext[16] = "";
+	char text[16] = "";
 
+	// Validate both payloads before writing either file to disk.
 	if (place_data) {
-		char pext[16] = "";
 		char perr[160] = "";
 		if (hw_roblox_creator_validate_place(place_data, place_len, pext, sizeof(pext), perr, sizeof(perr)) != 0) {
 			free(dec_place);
 			free(dec_thumb);
 			return resp_err(resp, 400, perr[0] ? perr : "invalid place file");
 		}
-		snprintf(new_place_file, sizeof(new_place_file), "place-%" PRId64 ".%s", place_id, pext);
-		char werr[160] = "";
-		if (write_file_atomic(st->places_dir, new_place_file, place_data, place_len, werr, sizeof(werr)) != 0) {
-			free(dec_place);
-			free(dec_thumb);
-			return resp_err(resp, 500, werr[0] ? werr : "failed to save place file");
-		}
 	}
-
 	if (thumb_data) {
-		char text[16] = "";
 		char tmime[64] = "";
 		char terr[160] = "";
 		if (hw_roblox_creator_validate_asset("decal", thumb_data, thumb_len, text, sizeof(text), tmime, sizeof(tmime),
@@ -2223,6 +3444,20 @@ static int handle_upload_experience(const creator_state *st, const hw_app_http_r
 			free(dec_thumb);
 			return resp_err(resp, 400, terr[0] ? terr : "thumbnail must be PNG or JPEG");
 		}
+	}
+
+	if (place_data) {
+		snprintf(new_place_file, sizeof(new_place_file), "place-%" PRId64 ".%s", place_id, pext);
+		char werr[160] = "";
+		if (write_file_atomic(st->places_dir, new_place_file, place_data, place_len, werr, sizeof(werr)) != 0) {
+			free(dec_place);
+			free(dec_thumb);
+			return resp_err(resp, 500, werr[0] ? werr : "failed to save place file");
+		}
+		oc_record_place_ver(st, place_id, new_place_file, place_len, 1);
+	}
+
+	if (thumb_data) {
 		char rhex[17];
 		if (random_hex(rhex, 8) != 0) {
 			free(dec_place);
@@ -2237,6 +3472,7 @@ static int handle_upload_experience(const creator_state *st, const hw_app_http_r
 			free(dec_thumb);
 			return resp_err(resp, 500, werr[0] ? werr : "failed to save thumbnail");
 		}
+		snprintf(saved_thumb_file, sizeof(saved_thumb_file), "%s", tfile);
 		snprintf(new_thumb_url, sizeof(new_thumb_url), "/uploads/assets/%s", tfile);
 	}
 
@@ -2261,6 +3497,13 @@ static int handle_upload_experience(const creator_state *st, const hw_app_http_r
 	            3, params, &res) != 0 ||
 	    res.row_count == 0) {
 		pg_result_free(&res);
+		if (saved_thumb_file[0]) {
+			char orphan[PATH_MAX];
+			int on = snprintf(orphan, sizeof(orphan), "%s/%s", st->uploads_dir, saved_thumb_file);
+			if (on > 0 && (size_t)on < sizeof(orphan)) {
+				(void)unlink(orphan);
+			}
+		}
 		return resp_err(resp, 500, "failed to update experience upload metadata");
 	}
 
@@ -2283,8 +3526,8 @@ static int handle_upload_experience(const creator_state *st, const hw_app_http_r
 
 static int handle_experience_monetize(const creator_state *st, const hw_app_http_req *req, int64_t place_id,
                                       const char *kind, int64_t item_id, hw_app_http_resp *resp) {
-	int is_pass = (strcmp(kind, "passes") == 0);
-	int is_prod = (strcmp(kind, "dev-products") == 0);
+	int is_pass = (strcmp(kind, "passes") == 0 || strcmp(kind, "game-passes") == 0);
+	int is_prod = (strcmp(kind, "dev-products") == 0 || strcmp(kind, "developer-products") == 0);
 	int is_badge = (strcmp(kind, "badges") == 0);
 	if (!is_pass && !is_prod && !is_badge) return 0;
 
@@ -2292,20 +3535,29 @@ static int handle_experience_monetize(const creator_state *st, const hw_app_http
 	snprintf(pid_s, sizeof(pid_s), "%" PRId64, place_id);
 
 	if (strcmp(req->method, "GET") == 0 && item_id == 0) {
-		const char *p1[1] = {pid_s};
+		if (!pg_available(st)) return resp_db_unavail(resp);
+		int64_t limit = 100, offset = 0;
+		parse_page_params(req->query, &limit, &offset);
+		char lim_s[16], off_s[16];
+		snprintf(lim_s, sizeof(lim_s), "%" PRId64, limit);
+		snprintf(off_s, sizeof(off_s), "%" PRId64, offset);
+		const char *p3[3] = {pid_s, lim_s, off_s};
 		hw_app_pg_result res;
 		memset(&res, 0, sizeof(res));
 		const char *sql =
 		    is_pass   ? "SELECT pass_id::text, place_id::text, name, description, icon_url, price_units::text, "
 		                "       is_for_sale::text, created_at::text, updated_at::text "
-		                "FROM roblox_catalog_passes WHERE place_id = $1::bigint ORDER BY pass_id ASC LIMIT 100"
+		                "FROM roblox_catalog_passes WHERE place_id = $1::bigint "
+		                "ORDER BY pass_id ASC LIMIT $2::integer OFFSET $3::integer"
 		    : is_prod ? "SELECT product_id::text, place_id::text, name, description, icon_url, price_units::text, "
 		                "       is_for_sale::text, created_at::text, updated_at::text "
-		                "FROM roblox_catalog_dev_products WHERE place_id = $1::bigint ORDER BY product_id ASC LIMIT 100"
+		                "FROM roblox_catalog_dev_products WHERE place_id = $1::bigint "
+		                "ORDER BY product_id ASC LIMIT $2::integer OFFSET $3::integer"
 		              : "SELECT badge_id::text, place_id::text, name, description, icon_url, awarded_count::text, "
 		                "       enabled::text, created_at::text, updated_at::text "
-		                "FROM roblox_catalog_badges WHERE place_id = $1::bigint ORDER BY badge_id ASC LIMIT 100";
-		if (pg_exec(st->pg, sql, 1, p1, &res) != 0) {
+		                "FROM roblox_catalog_badges WHERE place_id = $1::bigint "
+		                "ORDER BY badge_id ASC LIMIT $2::integer OFFSET $3::integer";
+		if (pg_exec(st->pg, sql, 3, p3, &res) != 0) {
 			pg_result_free(&res);
 			return resp_err(resp, 500, "database error");
 		}
@@ -2322,19 +3574,24 @@ static int handle_experience_monetize(const creator_state *st, const hw_app_http
 			if (i > 0 && buf_putc(&b, ',') != 0) goto list_fail;
 			if (buf_putc(&b, '{') != 0 ||
 			    buf_kv_i64(&b, 1, is_pass ? "passId" : (is_prod ? "productId" : "badgeId"), row_i64(r, 0)) != 0 ||
+			    buf_kv_i64(&b, 0, "id", row_i64(r, 0)) != 0 ||
 			    buf_kv_i64(&b, 0, "placeId", row_i64(r, 1)) != 0 || buf_kv_str(&b, 0, "name", row_str(r, 2)) != 0 ||
+			    buf_kv_str(&b, 0, "displayName", row_str(r, 2)) != 0 ||
 			    buf_kv_str(&b, 0, "description", row_str(r, 3)) != 0 ||
 			    buf_kv_str(&b, 0, "iconUrl", row_str(r, 4)) != 0) {
 				goto list_fail;
 			}
 			if (is_badge) {
 				if (buf_kv_i64(&b, 0, "awardedCount", row_i64(r, 5)) != 0 ||
-				    buf_kv_bool(&b, 0, "enabled", row_bool(r, 6)) != 0) {
+				    buf_kv_bool(&b, 0, "enabled", row_bool(r, 6)) != 0 ||
+				    buf_kv_bool(&b, 0, "isActive", row_bool(r, 6)) != 0) {
 					goto list_fail;
 				}
 			} else {
 				if (buf_kv_i64(&b, 0, "priceUnits", row_i64(r, 5)) != 0 ||
-				    buf_kv_bool(&b, 0, "isForSale", row_bool(r, 6)) != 0) {
+				    buf_kv_i64(&b, 0, "priceInRobux", row_i64(r, 5)) != 0 ||
+				    buf_kv_bool(&b, 0, "isForSale", row_bool(r, 6)) != 0 ||
+				    buf_kv_bool(&b, 0, "onSale", row_bool(r, 6)) != 0) {
 					goto list_fail;
 				}
 			}
@@ -2343,7 +3600,23 @@ static int handle_experience_monetize(const creator_state *st, const hw_app_http
 				goto list_fail;
 			}
 		}
-		if (buf_puts(&b, "]}\n") != 0) goto list_fail;
+		char tail[192];
+		char prev_s[48];
+		if (offset > 0) {
+			int64_t prev_off = offset > limit ? offset - limit : 0;
+			snprintf(prev_s, sizeof(prev_s), "\"%" PRId64 "\"", prev_off);
+		} else {
+			snprintf(prev_s, sizeof(prev_s), "null");
+		}
+		if ((int64_t)res.row_count == limit) {
+			snprintf(tail, sizeof(tail),
+			         "],\"total\":%zu,\"previousPageCursor\":%s,\"nextPageCursor\":\"%" PRId64 "\"}\n",
+			         res.row_count, prev_s, offset + limit);
+		} else {
+			snprintf(tail, sizeof(tail), "],\"total\":%zu,\"previousPageCursor\":%s,\"nextPageCursor\":null}\n",
+			         res.row_count, prev_s);
+		}
+		if (buf_puts(&b, tail) != 0) goto list_fail;
 		pg_result_free(&res);
 		int rc = resp_json_buf(resp, 200, &b);
 		hw_buf_free(&b);
@@ -2352,6 +3625,61 @@ static int handle_experience_monetize(const creator_state *st, const hw_app_http
 		pg_result_free(&res);
 		hw_buf_free(&b);
 		return -1;
+	}
+
+	if (strcmp(req->method, "GET") == 0 && item_id > 0) {
+		if (!pg_available(st)) return resp_db_unavail(resp);
+		char iid_s[32];
+		snprintf(iid_s, sizeof(iid_s), "%" PRId64, item_id);
+		const char *p2[2] = {iid_s, pid_s};
+		hw_app_pg_result res;
+		memset(&res, 0, sizeof(res));
+		const char *sql =
+		    is_pass   ? "SELECT pass_id::text, place_id::text, name, description, icon_url, price_units::text, "
+		                "       is_for_sale::text, created_at::text, updated_at::text "
+		                "FROM roblox_catalog_passes WHERE pass_id = $1::bigint AND place_id = $2::bigint"
+		    : is_prod ? "SELECT product_id::text, place_id::text, name, description, icon_url, price_units::text, "
+		                "       is_for_sale::text, created_at::text, updated_at::text "
+		                "FROM roblox_catalog_dev_products WHERE product_id = $1::bigint AND place_id = $2::bigint"
+		              : "SELECT badge_id::text, place_id::text, name, description, icon_url, awarded_count::text, "
+		                "       enabled::text, created_at::text, updated_at::text "
+		                "FROM roblox_catalog_badges WHERE badge_id = $1::bigint AND place_id = $2::bigint";
+		if (pg_exec(st->pg, sql, 2, p2, &res) != 0) {
+			pg_result_free(&res);
+			return resp_err(resp, 500, "database error");
+		}
+		if (res.row_count == 0) {
+			pg_result_free(&res);
+			return resp_err(resp, 404, "item not found");
+		}
+		hw_buf b;
+		hw_buf_init(&b);
+		const char *obj_key = is_pass ? "pass" : (is_prod ? "devProduct" : "badge");
+		const hw_app_pg_row *row = &res.rows[0];
+		if (buf_putc(&b, '{') != 0 || buf_json_str(&b, obj_key) != 0 || buf_puts(&b, ":{") != 0 ||
+		    buf_kv_i64(&b, 1, is_pass ? "passId" : (is_prod ? "productId" : "badgeId"), row_i64(row, 0)) != 0 ||
+		    buf_kv_i64(&b, 0, "id", row_i64(row, 0)) != 0 ||
+		    buf_kv_i64(&b, 0, "placeId", row_i64(row, 1)) != 0 || buf_kv_str(&b, 0, "name", row_str(row, 2)) != 0 ||
+		    buf_kv_str(&b, 0, "displayName", row_str(row, 2)) != 0 ||
+		    buf_kv_str(&b, 0, "description", row_str(row, 3)) != 0 ||
+		    buf_kv_str(&b, 0, "iconUrl", row_str(row, 4)) != 0 ||
+		    (is_badge ? (buf_kv_i64(&b, 0, "awardedCount", row_i64(row, 5)) != 0 ||
+		                 buf_kv_bool(&b, 0, "enabled", row_bool(row, 6)) != 0 ||
+		                 buf_kv_bool(&b, 0, "isActive", row_bool(row, 6)) != 0)
+		              : (buf_kv_i64(&b, 0, "priceUnits", row_i64(row, 5)) != 0 ||
+		                 buf_kv_i64(&b, 0, "priceInRobux", row_i64(row, 5)) != 0 ||
+		                 buf_kv_bool(&b, 0, "isForSale", row_bool(row, 6)) != 0 ||
+		                 buf_kv_bool(&b, 0, "onSale", row_bool(row, 6)) != 0)) ||
+		    buf_kv_str(&b, 0, "createdAt", row_str(row, 7)) != 0 ||
+		    buf_kv_str(&b, 0, "updatedAt", row_str(row, 8)) != 0 || buf_puts(&b, "}}\n") != 0) {
+			pg_result_free(&res);
+			hw_buf_free(&b);
+			return -1;
+		}
+		pg_result_free(&res);
+		int rc = resp_json_buf(resp, 200, &b);
+		hw_buf_free(&b);
+		return rc;
 	}
 
 	// All write operations require a claimed account + ownership of the experience.
@@ -2367,12 +3695,12 @@ static int handle_experience_monetize(const creator_state *st, const hw_app_http
 		char iid_s[32];
 		snprintf(iid_s, sizeof(iid_s), "%" PRId64, item_id);
 		const char *p2[2] = {iid_s, pid_s};
-		const char *dsql =
-		    is_pass
-		        ? "DELETE FROM roblox_catalog_passes WHERE pass_id = $1::bigint AND place_id = $2::bigint RETURNING pass_id::text"
-		    : is_prod
-		        ? "DELETE FROM roblox_catalog_dev_products WHERE product_id = $1::bigint AND place_id = $2::bigint RETURNING product_id::text"
-		        : "DELETE FROM roblox_catalog_badges WHERE badge_id = $1::bigint AND place_id = $2::bigint RETURNING badge_id::text";
+		const char *dsql = is_pass ? "DELETE FROM roblox_catalog_passes "
+		                             "WHERE pass_id = $1::bigint AND place_id = $2::bigint RETURNING pass_id::text"
+		                 : is_prod ? "DELETE FROM roblox_catalog_dev_products "
+		                             "WHERE product_id = $1::bigint AND place_id = $2::bigint RETURNING product_id::text"
+		                           : "DELETE FROM roblox_catalog_badges "
+		                             "WHERE badge_id = $1::bigint AND place_id = $2::bigint RETURNING badge_id::text";
 		hw_app_pg_result dr;
 		memset(&dr, 0, sizeof(dr));
 		if (pg_exec(st->pg, dsql, 2, p2, &dr) != 0) {
@@ -2384,10 +3712,12 @@ static int handle_experience_monetize(const creator_state *st, const hw_app_http
 			return resp_err(resp, 404, "item not found");
 		}
 		pg_result_free(&dr);
-		char out[96];
-		snprintf(out, sizeof(out), "{\"deleted\":true,\"%s\":%" PRId64 "}\n",
+		char out[128];
+		snprintf(out, sizeof(out), "{\"deleted\":true,\"id\":%" PRId64 ",\"%s\":%" PRId64 "}\n", item_id,
 		         is_pass ? "passId" : (is_prod ? "productId" : "badgeId"), item_id);
 		hw_app_http_resp_set_json(resp, 200, out);
+		resp_add_header(resp, "Cache-Control: no-store");
+		resp_add_header(resp, "X-Content-Type-Options: nosniff");
 		return 1;
 	}
 
@@ -2403,24 +3733,38 @@ static int handle_experience_monetize(const creator_state *st, const hw_app_http
 	int flag = 1; // isForSale or enabled
 
 	if (strcmp(req->method, "POST") == 0 && item_id == 0) {
-		if (json_get_str(body, req->body_len, "name", name, sizeof(name)) != 1 || !valid_text_field(name, 1, 100)) {
+		int r_name = json_get_str(body, req->body_len, "name", name, sizeof(name));
+		if (r_name == 0) r_name = json_get_str(body, req->body_len, "displayName", name, sizeof(name));
+		if (r_name != 1 || !valid_text_field(name, 1, 100)) {
 			return resp_err(resp, 400, "name must be 1..100 characters");
 		}
 		if (json_get_str(body, req->body_len, "description", desc, sizeof(desc)) < 0 ||
 		    !valid_text_field(desc, 0, 1000)) {
 			return resp_err(resp, 400, "invalid description");
 		}
-		if (json_get_str(body, req->body_len, "iconUrl", icon, sizeof(icon)) < 0 || !valid_icon_or_thumb_url(icon)) {
+		int r_icon = json_get_str(body, req->body_len, "iconUrl", icon, sizeof(icon));
+		if (r_icon == 0) r_icon = json_get_str(body, req->body_len, "thumbnailUrl", icon, sizeof(icon));
+		if (r_icon < 0 || !valid_icon_or_thumb_url(icon)) {
 			return resp_err(resp, 400, "invalid iconUrl");
 		}
 		if (!is_badge) {
-			if (json_get_i64(body, req->body_len, "priceUnits", &price_units) < 0 || price_units < (is_prod ? 1 : 0) ||
-			    price_units > 1000000000LL) {
+			int r_price = json_get_i64(body, req->body_len, "priceUnits", &price_units);
+			if (r_price == 0) r_price = json_get_i64(body, req->body_len, "priceInRobux", &price_units);
+			if (r_price == 0) r_price = json_get_i64(body, req->body_len, "price", &price_units);
+			if (r_price < 0 || price_units < (is_prod ? 1 : 0) || price_units > 1000000000LL) {
 				return resp_err(resp, 400, is_prod ? "priceUnits must be >= 1" : "priceUnits must be >= 0");
 			}
-			(void)json_get_bool(body, req->body_len, "isForSale", &flag);
+			int r_flag = json_get_bool(body, req->body_len, "isForSale", &flag);
+			if (r_flag == 0) r_flag = json_get_bool(body, req->body_len, "onSale", &flag);
+			if (r_flag < 0) {
+				return resp_err(resp, 400, "invalid isForSale");
+			}
 		} else {
-			(void)json_get_bool(body, req->body_len, "enabled", &flag);
+			int r_flag = json_get_bool(body, req->body_len, "enabled", &flag);
+			if (r_flag == 0) r_flag = json_get_bool(body, req->body_len, "isActive", &flag);
+			if (r_flag < 0) {
+				return resp_err(resp, 400, "invalid enabled");
+			}
 		}
 
 		char acc_s[32], price_s[32];
@@ -2469,13 +3813,18 @@ static int handle_experience_monetize(const creator_state *st, const hw_app_http
 		const hw_app_pg_row *row = &r.rows[0];
 		if (buf_putc(&b, '{') != 0 || buf_json_str(&b, obj_key) != 0 || buf_puts(&b, ":{") != 0 ||
 		    buf_kv_i64(&b, 1, is_pass ? "passId" : (is_prod ? "productId" : "badgeId"), row_i64(row, 0)) != 0 ||
+		    buf_kv_i64(&b, 0, "id", row_i64(row, 0)) != 0 ||
 		    buf_kv_i64(&b, 0, "placeId", row_i64(row, 1)) != 0 || buf_kv_str(&b, 0, "name", row_str(row, 2)) != 0 ||
+		    buf_kv_str(&b, 0, "displayName", row_str(row, 2)) != 0 ||
 		    buf_kv_str(&b, 0, "description", row_str(row, 3)) != 0 ||
 		    buf_kv_str(&b, 0, "iconUrl", row_str(row, 4)) != 0 ||
 		    (is_badge ? (buf_kv_i64(&b, 0, "awardedCount", row_i64(row, 5)) != 0 ||
-		                 buf_kv_bool(&b, 0, "enabled", row_bool(row, 6)) != 0)
+		                 buf_kv_bool(&b, 0, "enabled", row_bool(row, 6)) != 0 ||
+		                 buf_kv_bool(&b, 0, "isActive", row_bool(row, 6)) != 0)
 		              : (buf_kv_i64(&b, 0, "priceUnits", row_i64(row, 5)) != 0 ||
-		                 buf_kv_bool(&b, 0, "isForSale", row_bool(row, 6)) != 0)) ||
+		                 buf_kv_i64(&b, 0, "priceInRobux", row_i64(row, 5)) != 0 ||
+		                 buf_kv_bool(&b, 0, "isForSale", row_bool(row, 6)) != 0 ||
+		                 buf_kv_bool(&b, 0, "onSale", row_bool(row, 6)) != 0)) ||
 		    buf_kv_str(&b, 0, "createdAt", row_str(row, 7)) != 0 ||
 		    buf_kv_str(&b, 0, "updatedAt", row_str(row, 8)) != 0 || buf_puts(&b, "}}\n") != 0) {
 			pg_result_free(&r);
@@ -2488,26 +3837,42 @@ static int handle_experience_monetize(const creator_state *st, const hw_app_http
 		return rc;
 	}
 
-	if (strcmp(req->method, "PATCH") == 0 && item_id > 0) {
+	if ((strcmp(req->method, "PATCH") == 0 || strcmp(req->method, "PUT") == 0) && item_id > 0) {
 		char iid_s[32];
 		snprintf(iid_s, sizeof(iid_s), "%" PRId64, item_id);
-		int has_name = (json_get_str(body, req->body_len, "name", name, sizeof(name)) == 1);
-		int has_desc = (json_get_str(body, req->body_len, "description", desc, sizeof(desc)) == 1);
-		int has_icon = (json_get_str(body, req->body_len, "iconUrl", icon, sizeof(icon)) == 1);
-		if (has_name && !valid_text_field(name, 1, 100)) return resp_err(resp, 400, "invalid name");
-		if (has_desc && !valid_text_field(desc, 0, 1000)) return resp_err(resp, 400, "invalid description");
-		if (has_icon && !valid_icon_or_thumb_url(icon)) return resp_err(resp, 400, "invalid iconUrl");
+		int r_name = json_get_str(body, req->body_len, "name", name, sizeof(name));
+		if (r_name == 0) r_name = json_get_str(body, req->body_len, "displayName", name, sizeof(name));
+		int r_desc = json_get_str(body, req->body_len, "description", desc, sizeof(desc));
+		int r_icon = json_get_str(body, req->body_len, "iconUrl", icon, sizeof(icon));
+		if (r_icon == 0) r_icon = json_get_str(body, req->body_len, "thumbnailUrl", icon, sizeof(icon));
+		if (r_name < 0 || (r_name == 1 && !valid_text_field(name, 1, 100))) return resp_err(resp, 400, "invalid name");
+		if (r_desc < 0 || (r_desc == 1 && !valid_text_field(desc, 0, 1000))) {
+			return resp_err(resp, 400, "invalid description");
+		}
+		if (r_icon < 0 || (r_icon == 1 && !valid_icon_or_thumb_url(icon))) return resp_err(resp, 400, "invalid iconUrl");
+		int has_name = (r_name == 1);
+		int has_desc = (r_desc == 1);
+		int has_icon = (r_icon == 1);
 
 		int has_price = 0;
 		int has_flag = 0;
 		if (!is_badge) {
-			has_price = (json_get_i64(body, req->body_len, "priceUnits", &price_units) == 1);
-			if (has_price && (price_units < (is_prod ? 1 : 0) || price_units > 1000000000LL)) {
+			int r_price = json_get_i64(body, req->body_len, "priceUnits", &price_units);
+			if (r_price == 0) r_price = json_get_i64(body, req->body_len, "priceInRobux", &price_units);
+			if (r_price == 0) r_price = json_get_i64(body, req->body_len, "price", &price_units);
+			if (r_price < 0 || (r_price == 1 && (price_units < (is_prod ? 1 : 0) || price_units > 1000000000LL))) {
 				return resp_err(resp, 400, "invalid priceUnits");
 			}
-			has_flag = (json_get_bool(body, req->body_len, "isForSale", &flag) == 1);
+			has_price = (r_price == 1);
+			int r_flag = json_get_bool(body, req->body_len, "isForSale", &flag);
+			if (r_flag == 0) r_flag = json_get_bool(body, req->body_len, "onSale", &flag);
+			if (r_flag < 0) return resp_err(resp, 400, "invalid isForSale");
+			has_flag = (r_flag == 1);
 		} else {
-			has_flag = (json_get_bool(body, req->body_len, "enabled", &flag) == 1);
+			int r_flag = json_get_bool(body, req->body_len, "enabled", &flag);
+			if (r_flag == 0) r_flag = json_get_bool(body, req->body_len, "isActive", &flag);
+			if (r_flag < 0) return resp_err(resp, 400, "invalid enabled");
+			has_flag = (r_flag == 1);
 		}
 
 		char price_s[32];
@@ -2581,13 +3946,18 @@ static int handle_experience_monetize(const creator_state *st, const hw_app_http
 		const hw_app_pg_row *row = &r.rows[0];
 		if (buf_putc(&b, '{') != 0 || buf_json_str(&b, obj_key) != 0 || buf_puts(&b, ":{") != 0 ||
 		    buf_kv_i64(&b, 1, is_pass ? "passId" : (is_prod ? "productId" : "badgeId"), row_i64(row, 0)) != 0 ||
+		    buf_kv_i64(&b, 0, "id", row_i64(row, 0)) != 0 ||
 		    buf_kv_i64(&b, 0, "placeId", row_i64(row, 1)) != 0 || buf_kv_str(&b, 0, "name", row_str(row, 2)) != 0 ||
+		    buf_kv_str(&b, 0, "displayName", row_str(row, 2)) != 0 ||
 		    buf_kv_str(&b, 0, "description", row_str(row, 3)) != 0 ||
 		    buf_kv_str(&b, 0, "iconUrl", row_str(row, 4)) != 0 ||
 		    (is_badge ? (buf_kv_i64(&b, 0, "awardedCount", row_i64(row, 5)) != 0 ||
-		                 buf_kv_bool(&b, 0, "enabled", row_bool(row, 6)) != 0)
+		                 buf_kv_bool(&b, 0, "enabled", row_bool(row, 6)) != 0 ||
+		                 buf_kv_bool(&b, 0, "isActive", row_bool(row, 6)) != 0)
 		              : (buf_kv_i64(&b, 0, "priceUnits", row_i64(row, 5)) != 0 ||
-		                 buf_kv_bool(&b, 0, "isForSale", row_bool(row, 6)) != 0)) ||
+		                 buf_kv_i64(&b, 0, "priceInRobux", row_i64(row, 5)) != 0 ||
+		                 buf_kv_bool(&b, 0, "isForSale", row_bool(row, 6)) != 0 ||
+		                 buf_kv_bool(&b, 0, "onSale", row_bool(row, 6)) != 0)) ||
 		    buf_kv_str(&b, 0, "createdAt", row_str(row, 7)) != 0 ||
 		    buf_kv_str(&b, 0, "updatedAt", row_str(row, 8)) != 0 || buf_puts(&b, "}}\n") != 0) {
 			pg_result_free(&r);
@@ -2600,7 +3970,929 @@ static int handle_experience_monetize(const creator_state *st, const hw_app_http
 		return rc;
 	}
 
-	return resp_err(resp, 405, "method not allowed");
+	return resp_405(resp, item_id > 0 ? "GET, PATCH, PUT, DELETE" : "GET, POST");
+}
+
+// ---- Open Cloud DataStores, OrderedDataStores, MessagingService & Place Versions --------------
+
+static void oc_now_iso(char out[32]) {
+	time_t now = time(NULL);
+	struct tm gmt;
+	if (gmtime_r(&now, &gmt) != NULL) {
+		strftime(out, 32, "%Y-%m-%dT%H:%M:%SZ", &gmt);
+	} else {
+		snprintf(out, 32, "2026-12-30T00:00:00Z");
+	}
+}
+
+static void oc_record_place_ver(creator_state *st, int64_t place_id, const char *file_name, size_t file_size,
+                                int is_published) {
+	if (!st || !st->oc_mu_ready) return;
+	pthread_mutex_lock(&st->oc_mu);
+	int64_t next_v = 1;
+	for (size_t i = 0; i < st->place_ver_count; i++) {
+		if (st->place_vers[i].place_id == place_id && st->place_vers[i].version_number >= next_v) {
+			next_v = st->place_vers[i].version_number + 1;
+		}
+	}
+	if (st->place_ver_count == st->place_ver_cap) {
+		size_t ncap = st->place_ver_cap ? st->place_ver_cap * 2 : 16;
+		oc_place_ver *nv = realloc(st->place_vers, ncap * sizeof(*nv));
+		if (!nv) {
+			pthread_mutex_unlock(&st->oc_mu);
+			return;
+		}
+		st->place_vers = nv;
+		st->place_ver_cap = ncap;
+	}
+	oc_place_ver *v = &st->place_vers[st->place_ver_count++];
+	memset(v, 0, sizeof(*v));
+	v->place_id = place_id;
+	v->version_number = next_v;
+	snprintf(v->file_name, sizeof(v->file_name), "%s", file_name ? file_name : "");
+	v->file_size = file_size;
+	v->is_published = is_published ? 1 : 0;
+	oc_now_iso(v->created_at);
+	pthread_mutex_unlock(&st->oc_mu);
+}
+
+static oc_std_entry *oc_find_std(creator_state *st, int64_t uid, const char *ds, const char *scope, const char *key,
+                                 int create) {
+	for (size_t i = 0; i < st->std_count; i++) {
+		oc_std_entry *e = &st->std_entries[i];
+		if (e->universe_id == uid && strcmp(e->datastore, ds) == 0 && strcmp(e->scope, scope) == 0 &&
+		    strcmp(e->key, key) == 0) {
+			return e;
+		}
+	}
+	if (!create) return NULL;
+	if (st->std_count == st->std_cap) {
+		size_t ncap = st->std_cap ? st->std_cap * 2 : 32;
+		oc_std_entry *ne = realloc(st->std_entries, ncap * sizeof(*ne));
+		if (!ne) return NULL;
+		st->std_entries = ne;
+		st->std_cap = ncap;
+	}
+	oc_std_entry *e = &st->std_entries[st->std_count++];
+	memset(e, 0, sizeof(*e));
+	e->universe_id = uid;
+	snprintf(e->datastore, sizeof(e->datastore), "%s", ds);
+	snprintf(e->scope, sizeof(e->scope), "%s", scope);
+	snprintf(e->key, sizeof(e->key), "%s", key);
+	e->next_ver = 1;
+	return e;
+}
+
+static int oc_std_append_ver(oc_std_entry *e, const char *val, size_t val_len, int deleted,
+                             oc_ds_version **out_ver) {
+	char *copy = NULL;
+	if (!deleted) {
+		copy = malloc(val_len + 1);
+		if (!copy) return -1;
+		if (val_len > 0) memcpy(copy, val, val_len);
+		copy[val_len] = '\0';
+	}
+	if (e->ver_count == OC_MAX_DS_VERSIONS) {
+		free(e->versions[0].value);
+		memmove(&e->versions[0], &e->versions[1], (OC_MAX_DS_VERSIONS - 1) * sizeof(e->versions[0]));
+		e->ver_count--;
+	}
+	oc_ds_version *v = &e->versions[e->ver_count++];
+	memset(v, 0, sizeof(*v));
+	snprintf(v->version, sizeof(v->version), "08DC%" PRId64 ".00000001", e->next_ver++);
+	oc_now_iso(v->created_at);
+	v->value = copy;
+	v->value_len = deleted ? 0 : val_len;
+	v->deleted = deleted ? 1 : 0;
+	if (out_ver) *out_ver = v;
+	return 0;
+}
+
+static int valid_oc_name(const char *s, size_t max_len) {
+	if (!s || !s[0]) return 0;
+	size_t n = strlen(s);
+	if (n == 0 || n > max_len) return 0;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (c < 0x20u || c == 0x7fu) return 0;
+	}
+	return 1;
+}
+
+static int oc_resp_std_ver(hw_app_http_resp *resp, const oc_ds_version *v, int as_entry_info) {
+	if (!v) return resp_err(resp, 404, "entry not found");
+	if (v->deleted && !as_entry_info) return resp_err(resp, 404, "entry not found");
+	char hdr[160];
+	snprintf(hdr, sizeof(hdr), "roblox-entry-version: %s", v->version);
+	resp_add_header(resp, hdr);
+	snprintf(hdr, sizeof(hdr), "roblox-entry-created-time: %s", v->created_at);
+	resp_add_header(resp, hdr);
+	snprintf(hdr, sizeof(hdr), "roblox-entry-version-created-time: %s", v->created_at);
+	resp_add_header(resp, hdr);
+	resp_add_header(resp, "roblox-entry-attributes: {}");
+	resp_add_header(resp, "roblox-entry-userids: []");
+	snprintf(hdr, sizeof(hdr), "ETag: \"%s\"", v->version);
+	resp_add_header(resp, hdr);
+	if (as_entry_info) {
+		hw_buf b;
+		hw_buf_init(&b);
+		if (buf_putc(&b, '{') != 0 || buf_kv_str(&b, 1, "version", v->version) != 0 ||
+		    buf_kv_bool(&b, 0, "deleted", v->deleted) != 0 ||
+		    buf_kv_i64(&b, 0, "contentLength", (int64_t)v->value_len) != 0 ||
+		    buf_kv_str(&b, 0, "createdTime", v->created_at) != 0 ||
+		    buf_kv_str(&b, 0, "objectCreatedTime", v->created_at) != 0 || buf_puts(&b, "}\n") != 0) {
+			hw_buf_free(&b);
+			return -1;
+		}
+		int rc = resp_json_buf(resp, 200, &b);
+		hw_buf_free(&b);
+		return rc;
+	}
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	resp_add_header(resp, "Cache-Control: no-store");
+	resp_add_header(resp, "X-Content-Type-Options: nosniff");
+	if (v->value && v->value_len > 0) {
+		if (hw_app_http_resp_set_body(resp, (const uint8_t *)v->value, v->value_len) != 0) return -1;
+	}
+	return 1;
+}
+
+static int handle_oc_std_datastores(creator_state *st, const hw_app_http_req *req, int64_t uid, const char *sub,
+                                    hw_app_http_resp *resp) {
+	if (!st->oc_mu_ready) return resp_err(resp, 503, "datastore service unavailable");
+	if (strcmp(sub, "/standard-datastores") == 0) {
+		if (strcmp(req->method, "GET") != 0) return resp_405(resp, "GET");
+		char prefix[64] = "";
+		(void)query_param(req->query, "prefix", prefix, sizeof(prefix));
+		size_t plen = strlen(prefix);
+		int64_t limit = 100, offset = 0;
+		parse_page_params(req->query, &limit, &offset);
+		pthread_mutex_lock(&st->oc_mu);
+		hw_buf b;
+		hw_buf_init(&b);
+		if (buf_puts(&b, "{\"datastores\":[") != 0) {
+			pthread_mutex_unlock(&st->oc_mu);
+			hw_buf_free(&b);
+			return -1;
+		}
+		int64_t seen = 0, emitted = 0;
+		int has_more = 0;
+		for (size_t i = 0; i < st->std_count; i++) {
+			const oc_std_entry *e = &st->std_entries[i];
+			if (e->universe_id != uid) continue;
+			if (plen > 0 && strncmp(e->datastore, prefix, plen) != 0) continue;
+			int dup = 0;
+			for (size_t j = 0; j < i; j++) {
+				if (st->std_entries[j].universe_id == uid && strcmp(st->std_entries[j].datastore, e->datastore) == 0) {
+					dup = 1;
+					break;
+				}
+			}
+			if (dup) continue;
+			if (seen++ < offset) continue;
+			if (emitted >= limit) {
+				has_more = 1;
+				break;
+			}
+			const char *ts = e->ver_count > 0 ? e->versions[0].created_at : "";
+			if (emitted > 0 && buf_putc(&b, ',') != 0) break;
+			if (buf_putc(&b, '{') != 0 || buf_kv_str(&b, 1, "name", e->datastore) != 0 ||
+			    buf_kv_str(&b, 0, "createdTime", ts) != 0 || buf_putc(&b, '}') != 0) {
+				break;
+			}
+			emitted++;
+		}
+		pthread_mutex_unlock(&st->oc_mu);
+		char tail[96];
+		if (has_more) {
+			snprintf(tail, sizeof(tail), "],\"nextPageCursor\":\"%" PRId64 "\"}\n", offset + limit);
+		} else {
+			snprintf(tail, sizeof(tail), "],\"nextPageCursor\":null}\n");
+		}
+		if (buf_puts(&b, tail) != 0) {
+			hw_buf_free(&b);
+			return -1;
+		}
+		int rc = resp_json_buf(resp, 200, &b);
+		hw_buf_free(&b);
+		return rc;
+	}
+
+	char ds[64] = "";
+	char scope[64] = "global";
+	char key[64] = "";
+	if (!query_param(req->query, "datastoreName", ds, sizeof(ds)) || !valid_oc_name(ds, 50)) {
+		return resp_err(resp, 400, "valid datastoreName is required");
+	}
+	if (!query_param(req->query, "scope", scope, sizeof(scope)) || !scope[0]) {
+		snprintf(scope, sizeof(scope), "global");
+	} else if (!valid_oc_name(scope, 50)) {
+		return resp_err(resp, 400, "invalid scope");
+	}
+
+	if (strcmp(sub, "/standard-datastores/datastore/entries") == 0) {
+		if (strcmp(req->method, "GET") != 0) return resp_405(resp, "GET");
+		char prefix[64] = "";
+		(void)query_param(req->query, "prefix", prefix, sizeof(prefix));
+		size_t plen = strlen(prefix);
+		int64_t limit = 100, offset = 0;
+		parse_page_params(req->query, &limit, &offset);
+
+		pthread_mutex_lock(&st->oc_mu);
+		hw_buf b;
+		hw_buf_init(&b);
+		if (buf_puts(&b, "{\"keys\":[") != 0) {
+			pthread_mutex_unlock(&st->oc_mu);
+			hw_buf_free(&b);
+			return -1;
+		}
+		int64_t seen = 0, emitted = 0;
+		int has_more = 0;
+		for (size_t i = 0; i < st->std_count; i++) {
+			const oc_std_entry *e = &st->std_entries[i];
+			if (e->universe_id != uid || strcmp(e->datastore, ds) != 0 || strcmp(e->scope, scope) != 0) continue;
+			if (e->ver_count == 0 || e->versions[e->ver_count - 1].deleted) continue;
+			if (plen > 0 && strncmp(e->key, prefix, plen) != 0) continue;
+			if (seen++ < offset) continue;
+			if (emitted >= limit) {
+				has_more = 1;
+				break;
+			}
+			if (emitted > 0 && buf_putc(&b, ',') != 0) break;
+			if (buf_putc(&b, '{') != 0 || buf_kv_str(&b, 1, "key", e->key) != 0 ||
+			    buf_kv_str(&b, 0, "scope", e->scope) != 0 || buf_putc(&b, '}') != 0) {
+				break;
+			}
+			emitted++;
+		}
+		pthread_mutex_unlock(&st->oc_mu);
+		char tail[96];
+		if (has_more) {
+			snprintf(tail, sizeof(tail), "],\"nextPageCursor\":\"%" PRId64 "\"}\n", offset + limit);
+		} else {
+			snprintf(tail, sizeof(tail), "],\"nextPageCursor\":null}\n");
+		}
+		if (buf_puts(&b, tail) != 0) {
+			hw_buf_free(&b);
+			return -1;
+		}
+		int rc = resp_json_buf(resp, 200, &b);
+		hw_buf_free(&b);
+		return rc;
+	}
+
+	if (!query_param(req->query, "entryKey", key, sizeof(key)) || !valid_oc_name(key, 50)) {
+		return resp_err(resp, 400, "valid entryKey is required");
+	}
+
+	if (strcmp(sub, "/standard-datastores/datastore/entries/entry") == 0) {
+		if (strcmp(req->method, "GET") == 0) {
+			pthread_mutex_lock(&st->oc_mu);
+			oc_std_entry *e = oc_find_std(st, uid, ds, scope, key, 0);
+			const oc_ds_version *v = (e && e->ver_count > 0) ? &e->versions[e->ver_count - 1] : NULL;
+			int rc = oc_resp_std_ver(resp, v, 0);
+			pthread_mutex_unlock(&st->oc_mu);
+			return rc;
+		}
+		if (strcmp(req->method, "POST") == 0) {
+			if (!req->body || req->body_len == 0 || req->body_len > OC_MAX_DS_VALUE_BYTES) {
+				return resp_err(resp, 400, "entry body required (max 256 KiB)");
+			}
+			pthread_mutex_lock(&st->oc_mu);
+			oc_std_entry *e = oc_find_std(st, uid, ds, scope, key, 1);
+			oc_ds_version *v = NULL;
+			if (!e || oc_std_append_ver(e, (const char *)req->body, req->body_len, 0, &v) != 0) {
+				pthread_mutex_unlock(&st->oc_mu);
+				return resp_err(resp, 500, "failed to store datastore entry");
+			}
+			int rc = oc_resp_std_ver(resp, v, 1);
+			pthread_mutex_unlock(&st->oc_mu);
+			return rc;
+		}
+		if (strcmp(req->method, "DELETE") == 0) {
+			pthread_mutex_lock(&st->oc_mu);
+			oc_std_entry *e = oc_find_std(st, uid, ds, scope, key, 0);
+			if (!e || e->ver_count == 0 || e->versions[e->ver_count - 1].deleted) {
+				pthread_mutex_unlock(&st->oc_mu);
+				return resp_err(resp, 404, "entry not found");
+			}
+			oc_ds_version *v = NULL;
+			if (oc_std_append_ver(e, "", 0, 1, &v) != 0) {
+				pthread_mutex_unlock(&st->oc_mu);
+				return resp_err(resp, 500, "failed to delete datastore entry");
+			}
+			pthread_mutex_unlock(&st->oc_mu);
+			resp->status = 204;
+			resp_add_header(resp, "Cache-Control: no-store");
+			return 1;
+		}
+		return resp_405(resp, "GET, POST, DELETE");
+	}
+
+	if (strcmp(sub, "/standard-datastores/datastore/entries/entry/increment") == 0) {
+		if (strcmp(req->method, "POST") != 0) return resp_405(resp, "POST");
+		char inc_s[32] = "";
+		if (!query_param(req->query, "incrementBy", inc_s, sizeof(inc_s)) || !inc_s[0]) {
+			return resp_err(resp, 400, "incrementBy is required");
+		}
+		char *ep = NULL;
+		errno = 0;
+		long long delta = strtoll(inc_s, &ep, 10);
+		if (errno != 0 || !ep || *ep != '\0') return resp_err(resp, 400, "invalid incrementBy");
+		pthread_mutex_lock(&st->oc_mu);
+		oc_std_entry *e = oc_find_std(st, uid, ds, scope, key, 1);
+		if (!e) {
+			pthread_mutex_unlock(&st->oc_mu);
+			return resp_err(resp, 500, "failed to allocate datastore entry");
+		}
+		int64_t cur_val = 0;
+		if (e->ver_count > 0 && !e->versions[e->ver_count - 1].deleted && e->versions[e->ver_count - 1].value) {
+			char *vep = NULL;
+			errno = 0;
+			long long parsed = strtoll(e->versions[e->ver_count - 1].value, &vep, 10);
+			if (errno != 0 || !vep || (*vep != '\0' && *vep != '\n' && *vep != '\r' && *vep != ' ')) {
+				pthread_mutex_unlock(&st->oc_mu);
+				return resp_err(resp, 409, "existing entry is not an integer");
+			}
+			cur_val = (int64_t)parsed;
+		}
+		int64_t next_val = 0;
+		if ((delta > 0 && cur_val > INT64_MAX - (int64_t)delta) ||
+		    (delta < 0 && cur_val < INT64_MIN - (int64_t)delta)) {
+			pthread_mutex_unlock(&st->oc_mu);
+			return resp_err(resp, 409, "integer overflow");
+		}
+		next_val = cur_val + (int64_t)delta;
+		char vbuf[32];
+		int vlen = snprintf(vbuf, sizeof(vbuf), "%" PRId64, next_val);
+		oc_ds_version *v = NULL;
+		if (vlen <= 0 || oc_std_append_ver(e, vbuf, (size_t)vlen, 0, &v) != 0) {
+			pthread_mutex_unlock(&st->oc_mu);
+			return resp_err(resp, 500, "failed to increment datastore entry");
+		}
+		int rc = oc_resp_std_ver(resp, v, 0);
+		pthread_mutex_unlock(&st->oc_mu);
+		return rc;
+	}
+
+	if (strcmp(sub, "/standard-datastores/datastore/entries/entry/versions") == 0) {
+		if (strcmp(req->method, "GET") != 0) return resp_405(resp, "GET");
+		pthread_mutex_lock(&st->oc_mu);
+		oc_std_entry *e = oc_find_std(st, uid, ds, scope, key, 0);
+		hw_buf b;
+		hw_buf_init(&b);
+		if (buf_puts(&b, "{\"versions\":[") != 0) {
+			pthread_mutex_unlock(&st->oc_mu);
+			hw_buf_free(&b);
+			return -1;
+		}
+		if (e) {
+			for (size_t i = e->ver_count; i > 0; i--) {
+				const oc_ds_version *v = &e->versions[i - 1];
+				if (i < e->ver_count && buf_putc(&b, ',') != 0) break;
+				if (buf_putc(&b, '{') != 0 || buf_kv_str(&b, 1, "version", v->version) != 0 ||
+				    buf_kv_bool(&b, 0, "deleted", v->deleted) != 0 ||
+				    buf_kv_i64(&b, 0, "contentLength", (int64_t)v->value_len) != 0 ||
+				    buf_kv_str(&b, 0, "createdTime", v->created_at) != 0 ||
+				    buf_kv_str(&b, 0, "objectCreatedTime", v->created_at) != 0 || buf_putc(&b, '}') != 0) {
+					break;
+				}
+			}
+		}
+		pthread_mutex_unlock(&st->oc_mu);
+		if (buf_puts(&b, "],\"nextPageCursor\":null}\n") != 0) {
+			hw_buf_free(&b);
+			return -1;
+		}
+		int rc = resp_json_buf(resp, 200, &b);
+		hw_buf_free(&b);
+		return rc;
+	}
+
+	if (strcmp(sub, "/standard-datastores/datastore/entries/entry/versions/version") == 0) {
+		if (strcmp(req->method, "GET") != 0) return resp_405(resp, "GET");
+		char ver_id[48] = "";
+		if (!query_param(req->query, "versionId", ver_id, sizeof(ver_id)) || !ver_id[0]) {
+			return resp_err(resp, 400, "versionId is required");
+		}
+		pthread_mutex_lock(&st->oc_mu);
+		oc_std_entry *e = oc_find_std(st, uid, ds, scope, key, 0);
+		const oc_ds_version *found = NULL;
+		if (e) {
+			for (size_t i = 0; i < e->ver_count; i++) {
+				if (strcmp(e->versions[i].version, ver_id) == 0) {
+					found = &e->versions[i];
+					break;
+				}
+			}
+		}
+		int rc = oc_resp_std_ver(resp, found, 0);
+		pthread_mutex_unlock(&st->oc_mu);
+		return rc;
+	}
+
+	return resp_err(resp, 404, "not found");
+}
+
+static oc_ord_entry *oc_find_ord(creator_state *st, int64_t uid, const char *ds, const char *scope, const char *id,
+                                 int create) {
+	for (size_t i = 0; i < st->ord_count; i++) {
+		oc_ord_entry *e = &st->ord_entries[i];
+		if (e->universe_id == uid && strcmp(e->datastore, ds) == 0 && strcmp(e->scope, scope) == 0 &&
+		    strcmp(e->id, id) == 0) {
+			return e;
+		}
+	}
+	if (!create) return NULL;
+	if (st->ord_count == st->ord_cap) {
+		size_t ncap = st->ord_cap ? st->ord_cap * 2 : 32;
+		oc_ord_entry *ne = realloc(st->ord_entries, ncap * sizeof(*ne));
+		if (!ne) return NULL;
+		st->ord_entries = ne;
+		st->ord_cap = ncap;
+	}
+	oc_ord_entry *e = &st->ord_entries[st->ord_count++];
+	memset(e, 0, sizeof(*e));
+	e->universe_id = uid;
+	snprintf(e->datastore, sizeof(e->datastore), "%s", ds);
+	snprintf(e->scope, sizeof(e->scope), "%s", scope);
+	snprintf(e->id, sizeof(e->id), "%s", id);
+	oc_now_iso(e->updated_at);
+	return e;
+}
+
+static int oc_ord_cmp_desc(const void *a, const void *b) {
+	const oc_ord_entry *ea = *(const oc_ord_entry *const *)a;
+	const oc_ord_entry *eb = *(const oc_ord_entry *const *)b;
+	if (ea->value != eb->value) return (ea->value > eb->value) ? -1 : 1;
+	return strcmp(ea->id, eb->id);
+}
+
+static int oc_ord_cmp_asc(const void *a, const void *b) {
+	const oc_ord_entry *ea = *(const oc_ord_entry *const *)a;
+	const oc_ord_entry *eb = *(const oc_ord_entry *const *)b;
+	if (ea->value != eb->value) return (ea->value < eb->value) ? -1 : 1;
+	return strcmp(ea->id, eb->id);
+}
+
+static int oc_resp_ord_entry(hw_buf *b, const oc_ord_entry *e) {
+	char path_buf[256];
+	snprintf(path_buf, sizeof(path_buf), "universes/%" PRId64 "/ordered-data-stores/%s/scopes/%s/entries/%s",
+	         e->universe_id, e->datastore, e->scope, e->id);
+	return buf_putc(b, '{') == 0 && buf_kv_str(b, 1, "path", path_buf) == 0 && buf_kv_str(b, 0, "id", e->id) == 0 &&
+	               buf_kv_i64(b, 0, "value", e->value) == 0 && buf_putc(b, '}') == 0
+	           ? 0
+	           : -1;
+}
+
+// Handles /ordered-datastores/:ds/scopes/:scope/entries[/:id[:increment]]
+static int handle_oc_ord_datastores(creator_state *st, const hw_app_http_req *req, int64_t uid, const char *sub,
+                                    hw_app_http_resp *resp) {
+	if (!st->oc_mu_ready) return resp_err(resp, 503, "ordered datastore service unavailable");
+	const char *p = sub + 20; // after "/ordered-datastores/"
+	const char *scopes = strstr(p, "/scopes/");
+	if (!scopes || scopes == p) return resp_err(resp, 404, "not found");
+	char ds[64];
+	size_t dslen = (size_t)(scopes - p);
+	if (dslen == 0 || dslen >= sizeof(ds)) return resp_err(resp, 400, "invalid ordered datastore name");
+	memcpy(ds, p, dslen);
+	ds[dslen] = '\0';
+	if (!valid_oc_name(ds, 50) || strstr(ds, "..") != NULL || strchr(ds, '/') != NULL) {
+		return resp_err(resp, 400, "invalid ordered datastore name");
+	}
+
+	const char *sp = scopes + 8;
+	const char *entries = strstr(sp, "/entries");
+	if (!entries || entries == sp) return resp_err(resp, 404, "not found");
+	char scope[64];
+	size_t splen = (size_t)(entries - sp);
+	if (splen == 0 || splen >= sizeof(scope)) return resp_err(resp, 400, "invalid scope");
+	memcpy(scope, sp, splen);
+	scope[splen] = '\0';
+	if (!valid_oc_name(scope, 50) || strstr(scope, "..") != NULL || strchr(scope, '/') != NULL) {
+		return resp_err(resp, 400, "invalid scope");
+	}
+
+	const char *after = entries + 8;
+	if (after[0] == '\0') {
+		if (strcmp(req->method, "GET") == 0) {
+			char order_q[32] = "";
+			char limit_q[16] = "";
+			char tok_q[24] = "";
+			(void)query_param(req->query, "order_by", order_q, sizeof(order_q));
+			int asc = (strcasestr(order_q, "asc") != NULL);
+			int64_t limit = 50;
+			int64_t offset = 0;
+			if (query_param(req->query, "max_page_size", limit_q, sizeof(limit_q)) && limit_q[0]) {
+				char *ep = NULL;
+				errno = 0;
+				long long v = strtoll(limit_q, &ep, 10);
+				if (errno == 0 && ep && *ep == '\0' && v >= 1 && v <= 100) limit = (int64_t)v;
+			}
+			if (query_param(req->query, "page_token", tok_q, sizeof(tok_q)) && tok_q[0]) {
+				char *ep = NULL;
+				errno = 0;
+				long long v = strtoll(tok_q, &ep, 10);
+				if (errno == 0 && ep && *ep == '\0' && v >= 0 && v <= 1000000) offset = (int64_t)v;
+			}
+			pthread_mutex_lock(&st->oc_mu);
+			const oc_ord_entry **list = NULL;
+			size_t lcnt = 0;
+			if (st->ord_count > 0) {
+				list = malloc(st->ord_count * sizeof(*list));
+				if (list) {
+					for (size_t i = 0; i < st->ord_count; i++) {
+						const oc_ord_entry *e = &st->ord_entries[i];
+						if (e->universe_id == uid && strcmp(e->datastore, ds) == 0 && strcmp(e->scope, scope) == 0) {
+							list[lcnt++] = e;
+						}
+					}
+					if (lcnt > 1) qsort(list, lcnt, sizeof(*list), asc ? oc_ord_cmp_asc : oc_ord_cmp_desc);
+				}
+			}
+			hw_buf b;
+			hw_buf_init(&b);
+			int ok = (buf_puts(&b, "{\"entries\":[") == 0);
+			size_t start = (size_t)offset < lcnt ? (size_t)offset : lcnt;
+			size_t end = start + (size_t)limit < lcnt ? start + (size_t)limit : lcnt;
+			for (size_t i = start; ok && i < end; i++) {
+				if (i > start && buf_putc(&b, ',') != 0) ok = 0;
+				if (ok && oc_resp_ord_entry(&b, list[i]) != 0) ok = 0;
+			}
+			int has_more = (end < lcnt);
+			free(list);
+			pthread_mutex_unlock(&st->oc_mu);
+			char tail[96];
+			if (has_more) {
+				snprintf(tail, sizeof(tail), "],\"nextPageToken\":\"%zu\"}\n", end);
+			} else {
+				snprintf(tail, sizeof(tail), "],\"nextPageToken\":null}\n");
+			}
+			if (!ok || buf_puts(&b, tail) != 0) {
+				hw_buf_free(&b);
+				return -1;
+			}
+			int rc = resp_json_buf(resp, 200, &b);
+			hw_buf_free(&b);
+			return rc;
+		}
+		if (strcmp(req->method, "POST") == 0) {
+			char id[64] = "";
+			if (!query_param(req->query, "id", id, sizeof(id)) || !id[0]) {
+				return resp_err(resp, 400, "id query parameter is required");
+			}
+			int64_t val = 0;
+			if (!req->body || json_get_i64((const char *)req->body, req->body_len, "value", &val) != 1) {
+				return resp_err(resp, 400, "integer value is required");
+			}
+			pthread_mutex_lock(&st->oc_mu);
+			oc_ord_entry *e = oc_find_ord(st, uid, ds, scope, id, 1);
+			if (!e) {
+				pthread_mutex_unlock(&st->oc_mu);
+				return resp_err(resp, 500, "failed to store ordered entry");
+			}
+			e->value = val;
+			oc_now_iso(e->updated_at);
+			hw_buf b;
+			hw_buf_init(&b);
+			int ok = (oc_resp_ord_entry(&b, e) == 0 && buf_putc(&b, '\n') == 0);
+			pthread_mutex_unlock(&st->oc_mu);
+			if (!ok) {
+				hw_buf_free(&b);
+				return -1;
+			}
+			int rc = resp_json_buf(resp, 200, &b);
+			hw_buf_free(&b);
+			return rc;
+		}
+		return resp_405(resp, "GET, POST");
+	}
+
+	if (after[0] != '/') return resp_err(resp, 404, "not found");
+	const char *id_seg = after + 1;
+	int is_inc = 0;
+	char id[64];
+	const char *colon = strstr(id_seg, ":increment");
+	if (colon && colon[10] == '\0') {
+		is_inc = 1;
+		size_t ilen = (size_t)(colon - id_seg);
+		if (ilen == 0 || ilen >= sizeof(id)) return resp_err(resp, 400, "invalid entry id");
+		memcpy(id, id_seg, ilen);
+		id[ilen] = '\0';
+	} else {
+		if (!id_seg[0] || strlen(id_seg) >= sizeof(id)) return resp_err(resp, 400, "invalid entry id");
+		snprintf(id, sizeof(id), "%s", id_seg);
+	}
+	if (!valid_oc_name(id, 50) || strstr(id, "..") != NULL || strchr(id, '/') != NULL) {
+		return resp_err(resp, 400, "invalid entry id");
+	}
+
+	if (is_inc) {
+		if (strcmp(req->method, "POST") != 0) return resp_405(resp, "POST");
+		int64_t amt = 0;
+		if (!req->body || json_get_i64((const char *)req->body, req->body_len, "amount", &amt) != 1) {
+			return resp_err(resp, 400, "integer amount is required");
+		}
+		pthread_mutex_lock(&st->oc_mu);
+		oc_ord_entry *e = oc_find_ord(st, uid, ds, scope, id, 1);
+		if (!e) {
+			pthread_mutex_unlock(&st->oc_mu);
+			return resp_err(resp, 500, "failed to increment ordered entry");
+		}
+		if ((amt > 0 && e->value > INT64_MAX - amt) || (amt < 0 && e->value < INT64_MIN - amt)) {
+			pthread_mutex_unlock(&st->oc_mu);
+			return resp_err(resp, 409, "integer overflow");
+		}
+		e->value += amt;
+		oc_now_iso(e->updated_at);
+		hw_buf b;
+		hw_buf_init(&b);
+		int ok = (oc_resp_ord_entry(&b, e) == 0 && buf_putc(&b, '\n') == 0);
+		pthread_mutex_unlock(&st->oc_mu);
+		if (!ok) {
+			hw_buf_free(&b);
+			return -1;
+		}
+		int rc = resp_json_buf(resp, 200, &b);
+		hw_buf_free(&b);
+		return rc;
+	}
+
+	if (strcmp(req->method, "GET") == 0) {
+		pthread_mutex_lock(&st->oc_mu);
+		oc_ord_entry *e = oc_find_ord(st, uid, ds, scope, id, 0);
+		if (!e) {
+			pthread_mutex_unlock(&st->oc_mu);
+			return resp_err(resp, 404, "entry not found");
+		}
+		hw_buf b;
+		hw_buf_init(&b);
+		int ok = (oc_resp_ord_entry(&b, e) == 0 && buf_putc(&b, '\n') == 0);
+		pthread_mutex_unlock(&st->oc_mu);
+		if (!ok) {
+			hw_buf_free(&b);
+			return -1;
+		}
+		int rc = resp_json_buf(resp, 200, &b);
+		hw_buf_free(&b);
+		return rc;
+	}
+	if (strcmp(req->method, "PATCH") == 0 || strcmp(req->method, "PUT") == 0) {
+		int64_t val = 0;
+		if (!req->body || json_get_i64((const char *)req->body, req->body_len, "value", &val) != 1) {
+			return resp_err(resp, 400, "integer value is required");
+		}
+		pthread_mutex_lock(&st->oc_mu);
+		oc_ord_entry *e = oc_find_ord(st, uid, ds, scope, id, 1);
+		if (!e) {
+			pthread_mutex_unlock(&st->oc_mu);
+			return resp_err(resp, 500, "failed to update ordered entry");
+		}
+		e->value = val;
+		oc_now_iso(e->updated_at);
+		hw_buf b;
+		hw_buf_init(&b);
+		int ok = (oc_resp_ord_entry(&b, e) == 0 && buf_putc(&b, '\n') == 0);
+		pthread_mutex_unlock(&st->oc_mu);
+		if (!ok) {
+			hw_buf_free(&b);
+			return -1;
+		}
+		int rc = resp_json_buf(resp, 200, &b);
+		hw_buf_free(&b);
+		return rc;
+	}
+	if (strcmp(req->method, "DELETE") == 0) {
+		pthread_mutex_lock(&st->oc_mu);
+		for (size_t i = 0; i < st->ord_count; i++) {
+			oc_ord_entry *e = &st->ord_entries[i];
+			if (e->universe_id == uid && strcmp(e->datastore, ds) == 0 && strcmp(e->scope, scope) == 0 &&
+			    strcmp(e->id, id) == 0) {
+				st->ord_entries[i] = st->ord_entries[--st->ord_count];
+				pthread_mutex_unlock(&st->oc_mu);
+				resp->status = 200;
+				hw_app_http_resp_set_json(resp, 200, "{}\n");
+				return 1;
+			}
+		}
+		pthread_mutex_unlock(&st->oc_mu);
+		return resp_err(resp, 404, "entry not found");
+	}
+	return resp_405(resp, "GET, PATCH, PUT, DELETE");
+}
+
+static int handle_oc_messaging(creator_state *st, const hw_app_http_req *req, int64_t uid, const char *topic,
+                               hw_app_http_resp *resp) {
+	if (!st->oc_mu_ready) return resp_err(resp, 503, "messaging service unavailable");
+	if (!valid_oc_name(topic, 80)) {
+		return resp_err(resp, 400, "topic must be 1..80 printable characters");
+	}
+	if (strcmp(req->method, "POST") == 0) {
+		char msg[OC_MAX_MSG_BYTES + 1] = "";
+		if (!req->body || req->body_len == 0 ||
+		    json_get_str((const char *)req->body, req->body_len, "message", msg, sizeof(msg)) != 1) {
+			return resp_err(resp, 400, "message string (max 1024 bytes) is required");
+		}
+		pthread_mutex_lock(&st->oc_mu);
+		size_t idx = st->msg_head;
+		st->msg_head = (st->msg_head + 1) % OC_MSG_RING_CAP;
+		if (st->msg_count < OC_MSG_RING_CAP) st->msg_count++;
+		oc_msg_item *it = &st->msgs[idx];
+		it->universe_id = uid;
+		snprintf(it->topic, sizeof(it->topic), "%s", topic);
+		snprintf(it->message, sizeof(it->message), "%s", msg);
+		oc_now_iso(it->published_at);
+		pthread_mutex_unlock(&st->oc_mu);
+		hw_app_http_resp_set_json(resp, 200, "{}\n");
+		resp_add_header(resp, "Cache-Control: no-store");
+		resp_add_header(resp, "X-Content-Type-Options: nosniff");
+		return 1;
+	}
+	if (strcmp(req->method, "GET") == 0) {
+		pthread_mutex_lock(&st->oc_mu);
+		hw_buf b;
+		hw_buf_init(&b);
+		if (buf_puts(&b, "{\"messages\":[") != 0) {
+			pthread_mutex_unlock(&st->oc_mu);
+			hw_buf_free(&b);
+			return -1;
+		}
+		size_t emitted = 0;
+		for (size_t i = 0; i < st->msg_count; i++) {
+			size_t idx = (st->msg_head + OC_MSG_RING_CAP - 1 - i) % OC_MSG_RING_CAP;
+			const oc_msg_item *it = &st->msgs[idx];
+			if (it->universe_id != uid || strcmp(it->topic, topic) != 0) continue;
+			if (emitted > 0 && buf_putc(&b, ',') != 0) break;
+			if (buf_putc(&b, '{') != 0 || buf_kv_str(&b, 1, "topic", it->topic) != 0 ||
+			    buf_kv_str(&b, 0, "message", it->message) != 0 ||
+			    buf_kv_str(&b, 0, "publishedAt", it->published_at) != 0 || buf_putc(&b, '}') != 0) {
+				break;
+			}
+			emitted++;
+		}
+		pthread_mutex_unlock(&st->oc_mu);
+		if (buf_puts(&b, "]}\n") != 0) {
+			hw_buf_free(&b);
+			return -1;
+		}
+		int rc = resp_json_buf(resp, 200, &b);
+		hw_buf_free(&b);
+		return rc;
+	}
+	return resp_405(resp, "GET, POST");
+}
+
+static int handle_oc_place_versions(creator_state *st, const hw_app_http_req *req, int64_t place_id, int is_publish,
+                                    hw_app_http_resp *resp) {
+	if (!st->oc_mu_ready) return resp_err(resp, 503, "version history unavailable");
+	if (strcmp(req->method, "GET") == 0 && !is_publish) {
+		pthread_mutex_lock(&st->oc_mu);
+		hw_buf b;
+		hw_buf_init(&b);
+		if (buf_puts(&b, "{\"versions\":[") != 0) {
+			pthread_mutex_unlock(&st->oc_mu);
+			hw_buf_free(&b);
+			return -1;
+		}
+		size_t emitted = 0;
+		for (size_t i = st->place_ver_count; i > 0; i--) {
+			const oc_place_ver *v = &st->place_vers[i - 1];
+			if (v->place_id != place_id) continue;
+			if (emitted > 0 && buf_putc(&b, ',') != 0) break;
+			if (buf_putc(&b, '{') != 0 || buf_kv_i64(&b, 1, "versionNumber", v->version_number) != 0 ||
+			    buf_kv_i64(&b, 0, "placeId", v->place_id) != 0 ||
+			    buf_kv_i64(&b, 0, "assetId", v->place_id) != 0 ||
+			    buf_kv_str(&b, 0, "fileName", v->file_name) != 0 ||
+			    buf_kv_i64(&b, 0, "size", (int64_t)v->file_size) != 0 ||
+			    buf_kv_bool(&b, 0, "isPublished", v->is_published) != 0 ||
+			    buf_kv_str(&b, 0, "created", v->created_at) != 0 || buf_putc(&b, '}') != 0) {
+				break;
+			}
+			emitted++;
+		}
+		pthread_mutex_unlock(&st->oc_mu);
+		if (buf_puts(&b, "]}\n") != 0) {
+			hw_buf_free(&b);
+			return -1;
+		}
+		int rc = resp_json_buf(resp, 200, &b);
+		hw_buf_free(&b);
+		return rc;
+	}
+	if (strcmp(req->method, "POST") == 0) {
+		char vt[24] = "Saved";
+		if (is_publish) {
+			snprintf(vt, sizeof(vt), "Published");
+		} else {
+			(void)query_param(req->query, "versionType", vt, sizeof(vt));
+		}
+		int pub = (strcasecmp(vt, "Published") == 0);
+		if (!req->body || req->body_len == 0) {
+			return resp_err(resp, 400, "place file body is required");
+		}
+		const uint8_t *place_data = req->body;
+		size_t place_len = req->body_len;
+		uint8_t *dec_place = NULL;
+		const char *ct = req_header(req, "Content-Type");
+		char boundary[128] = "";
+		if (parse_multipart_boundary(ct, boundary, sizeof(boundary))) {
+			mp_part parts[8];
+			size_t nparts = parse_multipart_parts(req->body, req->body_len, boundary, parts, 8);
+			const mp_part *pp = find_mp_part(parts, nparts, "place");
+			if (!pp) pp = find_mp_part(parts, nparts, "file");
+			if (!pp) pp = find_mp_part(parts, nparts, "placeFile");
+			if (!pp) pp = find_mp_part(parts, nparts, "content");
+			if (!pp || pp->len == 0) return resp_err(resp, 400, "place file part is required");
+			place_data = pp->data;
+			place_len = pp->len;
+		} else if ((ct && strcasestr(ct, "application/json") != NULL) ||
+		           body_looks_like_json(req->body, req->body_len)) {
+			const char *body = (const char *)req->body;
+			if (!is_publish) {
+				(void)json_get_str(body, req->body_len, "versionType", vt, sizeof(vt));
+				pub = (strcasecmp(vt, "Published") == 0);
+			}
+			char *pb64 = NULL;
+			size_t pb64_len = 0;
+			int prc = json_get_str_alloc(body, req->body_len, "placeBase64", &pb64, &pb64_len);
+			if (prc != 1 || pb64_len == 0 ||
+			    b64_decode_alloc(pb64, pb64_len, HW_ROBLOX_CREATOR_MAX_PLACE_BYTES, &dec_place, &place_len) != 0) {
+				free(pb64);
+				return resp_err(resp, 400, "valid placeBase64 is required");
+			}
+			free(pb64);
+			place_data = dec_place;
+		}
+		char pext[16] = "";
+		char perr[160] = "";
+		if (hw_roblox_creator_validate_place(place_data, place_len, pext, sizeof(pext), perr, sizeof(perr)) != 0) {
+			free(dec_place);
+			return resp_err(resp, 400, perr[0] ? perr : "invalid place file");
+		}
+		char pfile[128];
+		snprintf(pfile, sizeof(pfile), "place-%" PRId64 ".%s", place_id, pext);
+		char werr[160] = "";
+		if (write_file_atomic(st->places_dir, pfile, place_data, place_len, werr, sizeof(werr)) != 0) {
+			free(dec_place);
+			return resp_err(resp, 500, werr[0] ? werr : "failed to save place version");
+		}
+		free(dec_place);
+		oc_record_place_ver(st, place_id, pfile, place_len, pub);
+		int64_t latest_ver = 1;
+		pthread_mutex_lock(&st->oc_mu);
+		for (size_t i = st->place_ver_count; i > 0; i--) {
+			if (st->place_vers[i - 1].place_id == place_id) {
+				latest_ver = st->place_vers[i - 1].version_number;
+				break;
+			}
+		}
+		pthread_mutex_unlock(&st->oc_mu);
+		hw_buf b;
+		hw_buf_init(&b);
+		if (buf_putc(&b, '{') != 0 || buf_kv_i64(&b, 1, "versionNumber", latest_ver) != 0 ||
+		    buf_kv_i64(&b, 0, "placeId", place_id) != 0 || buf_kv_str(&b, 0, "fileName", pfile) != 0 ||
+		    buf_kv_bool(&b, 0, "isPublished", pub) != 0 || buf_kv_i64(&b, 0, "size", (int64_t)place_len) != 0 ||
+		    buf_puts(&b, "}\n") != 0) {
+			hw_buf_free(&b);
+			return -1;
+		}
+		int rc = resp_json_buf(resp, 200, &b);
+		hw_buf_free(&b);
+		return rc;
+	}
+	return resp_405(resp, is_publish ? "POST" : "GET, POST");
+}
+
+static int handle_oc_place_ver_get(creator_state *st, const hw_app_http_req *req, int64_t place_id, int64_t ver_num,
+                                 hw_app_http_resp *resp) {
+	if (!st->oc_mu_ready) return resp_err(resp, 503, "version history unavailable");
+	if (strcmp(req->method, "GET") != 0) return resp_405(resp, "GET");
+	pthread_mutex_lock(&st->oc_mu);
+	for (size_t i = 0; i < st->place_ver_count; i++) {
+		const oc_place_ver *v = &st->place_vers[i];
+		if (v->place_id == place_id && v->version_number == ver_num) {
+			hw_buf b;
+			hw_buf_init(&b);
+			int ok = (buf_putc(&b, '{') == 0 && buf_kv_i64(&b, 1, "versionNumber", v->version_number) == 0 &&
+			          buf_kv_i64(&b, 0, "placeId", v->place_id) == 0 &&
+			          buf_kv_i64(&b, 0, "assetId", v->place_id) == 0 &&
+			          buf_kv_str(&b, 0, "fileName", v->file_name) == 0 &&
+			          buf_kv_i64(&b, 0, "size", (int64_t)v->file_size) == 0 &&
+			          buf_kv_bool(&b, 0, "isPublished", v->is_published) == 0 &&
+			          buf_kv_str(&b, 0, "created", v->created_at) == 0 && buf_puts(&b, "}\n") == 0);
+			pthread_mutex_unlock(&st->oc_mu);
+			if (!ok) {
+				hw_buf_free(&b);
+				return -1;
+			}
+			int rc = resp_json_buf(resp, 200, &b);
+			hw_buf_free(&b);
+			return rc;
+		}
+	}
+	pthread_mutex_unlock(&st->oc_mu);
+	return resp_err(resp, 404, "place version not found");
 }
 
 // ---- HTTP router ------------------------------------------------------------------------------
@@ -2617,43 +4909,90 @@ static int creator_on_http(void *state, const hw_app_http_req *req, hw_app_http_
 	}
 
 	if (strncmp(path, "/roblox/creator", 15) != 0) return 0;
-	const char *sub = path + 15;
+	const char *raw_sub = path + 15;
+	char sub_buf[256];
+	size_t slen = strlen(raw_sub);
+	if (slen >= sizeof(sub_buf)) return resp_err(resp, 404, "not found");
+	memcpy(sub_buf, raw_sub, slen + 1);
+	while (slen > 1 && sub_buf[slen - 1] == '/') {
+		sub_buf[--slen] = '\0';
+	}
+	const char *sub = sub_buf;
+
+	if (sub[0] == '\0' || strcmp(sub, "/") == 0) {
+		if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) {
+			return resp_405(resp, "GET, HEAD");
+		}
+		char out[384];
+		snprintf(out, sizeof(out),
+		         "{\"ok\":true,\"module\":\"roblox_creator\",\"schemaReady\":%s,"
+		         "\"endpoints\":[\"/roblox/creator/health\",\"/roblox/creator/dashboard\","
+		         "\"/roblox/creator/assets\",\"/roblox/creator/experiences\","
+		         "\"/roblox/creator/universes\",\"/roblox/creator/places\"]}\n",
+		         st->schema_ready ? "true" : "false");
+		hw_app_http_resp_set_json(resp, 200, out);
+		resp_add_header(resp, "Cache-Control: no-store");
+		resp_add_header(resp, "X-Content-Type-Options: nosniff");
+		return 1;
+	}
 
 	if (strcmp(sub, "/health") == 0) {
+		if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) {
+			return resp_405(resp, "GET, HEAD");
+		}
 		char out[256];
 		snprintf(out, sizeof(out), "{\"ok\":true,\"module\":\"roblox_creator\",\"schemaReady\":%s}\n",
 		         st->schema_ready ? "true" : "false");
 		hw_app_http_resp_set_json(resp, 200, out);
 		resp_add_header(resp, "Cache-Control: no-store");
+		resp_add_header(resp, "X-Content-Type-Options: nosniff");
 		return 1;
 	}
 
 	if (strcmp(sub, "/dashboard") == 0) {
-		if (strcmp(req->method, "GET") != 0) return resp_err(resp, 405, "method not allowed");
+		if (strcmp(req->method, "GET") != 0) return resp_405(resp, "GET");
 		return handle_dashboard(st, req, resp);
 	}
 
 	if (strcmp(sub, "/assets") == 0) {
 		if (strcmp(req->method, "GET") == 0) return handle_list_assets(st, req, resp);
 		if (strcmp(req->method, "POST") == 0) return handle_create_asset(st, req, resp);
-		return resp_err(resp, 405, "method not allowed");
+		return resp_405(resp, "GET, POST");
 	}
 
 	if (strncmp(sub, "/assets/", 8) == 0) {
 		int64_t asset_id = 0;
 		if (!parse_i64_segment(sub + 8, &asset_id)) return resp_err(resp, 400, "invalid asset id");
-		if (strcmp(req->method, "PATCH") == 0) return handle_patch_asset(st, req, asset_id, resp);
-		return resp_err(resp, 405, "method not allowed");
+		if (strcmp(req->method, "GET") == 0) return handle_get_asset(st, req, asset_id, resp);
+		if (strcmp(req->method, "PATCH") == 0 || strcmp(req->method, "PUT") == 0) {
+			return handle_patch_asset(st, req, asset_id, resp);
+		}
+		if (strcmp(req->method, "DELETE") == 0) return handle_delete_asset(st, req, asset_id, resp);
+		return resp_405(resp, "GET, PATCH, PUT, DELETE");
 	}
 
 	if (strcmp(sub, "/experiences") == 0) {
 		if (strcmp(req->method, "GET") == 0) return handle_list_experiences(st, req, resp);
 		if (strcmp(req->method, "POST") == 0) return handle_create_experience(st, req, resp);
-		return resp_err(resp, 405, "method not allowed");
+		return resp_405(resp, "GET, POST");
 	}
 
-	if (strncmp(sub, "/experiences/", 13) == 0) {
-		const char *rest = sub + 13;
+	if (strcmp(sub, "/universes") == 0) {
+		if (strcmp(req->method, "GET") == 0) return handle_list_experiences_kind(st, req, "universes", 1, resp);
+		if (strcmp(req->method, "POST") == 0) return handle_create_experience(st, req, resp);
+		return resp_405(resp, "GET, POST");
+	}
+
+	if (strcmp(sub, "/places") == 0) {
+		if (strcmp(req->method, "GET") == 0) return handle_list_experiences_kind(st, req, "places", 1, resp);
+		if (strcmp(req->method, "POST") == 0) return handle_create_experience(st, req, resp);
+		return resp_405(resp, "GET, POST");
+	}
+
+	if (strncmp(sub, "/universes/", 11) == 0 || strncmp(sub, "/places/", 8) == 0 ||
+	    strncmp(sub, "/experiences/", 13) == 0) {
+		int is_univ = (strncmp(sub, "/universes/", 11) == 0);
+		const char *rest = is_univ ? (sub + 11) : (strncmp(sub, "/places/", 8) == 0 ? (sub + 8) : (sub + 13));
 		const char *slash = strchr(rest, '/');
 		char pid_buf[32];
 		size_t pid_len = slash ? (size_t)(slash - rest) : strlen(rest);
@@ -2664,12 +5003,107 @@ static int creator_on_http(void *state, const hw_app_http_req *req, hw_app_http_
 		if (!parse_i64_segment(pid_buf, &place_id)) return resp_err(resp, 400, "invalid placeId");
 
 		if (!slash) {
-			if (strcmp(req->method, "PATCH") == 0) return handle_patch_experience(st, req, place_id, resp);
-			return resp_err(resp, 405, "method not allowed");
+			if (strcmp(req->method, "GET") == 0) return handle_get_experience(st, req, place_id, resp);
+			if (strcmp(req->method, "PATCH") == 0 || strcmp(req->method, "PUT") == 0) {
+				return handle_patch_experience(st, req, place_id, resp);
+			}
+			if (strcmp(req->method, "DELETE") == 0) return handle_delete_experience(st, req, place_id, resp);
+			return resp_405(resp, "GET, PATCH, PUT, DELETE");
+		}
+		if (is_univ &&
+		    (strcmp(slash, "/standard-datastores") == 0 ||
+		     strncmp(slash, "/standard-datastores/", 21) == 0)) {
+			return handle_oc_std_datastores(st, req, place_id, slash, resp);
+		}
+		if (is_univ && strncmp(slash, "/ordered-datastores/", 20) == 0) {
+			return handle_oc_ord_datastores(st, req, place_id, slash, resp);
+		}
+		if (is_univ && strncmp(slash, "/messaging-service/topics/", 26) == 0) {
+			return handle_oc_messaging(st, req, place_id, slash + 26, resp);
+		}
+		if (strcmp(slash, "/versions") == 0) {
+			return handle_oc_place_versions(st, req, place_id, 0, resp);
+		}
+		if (strncmp(slash, "/versions/", 10) == 0) {
+			int64_t ver_num = 0;
+			if (!parse_i64_segment(slash + 10, &ver_num)) return resp_err(resp, 400, "invalid versionNumber");
+			return handle_oc_place_ver_get(st, req, place_id, ver_num, resp);
+		}
+		if (strcmp(slash, "/publish") == 0) {
+			return handle_oc_place_versions(st, req, place_id, 1, resp);
+		}
+		if (is_univ && strcmp(slash, "/places") == 0) {
+			if (strcmp(req->method, "GET") == 0) return handle_universe_places(st, req, place_id, resp);
+			return resp_405(resp, "GET");
+		}
+		if (is_univ && strncmp(slash, "/places/", 8) == 0) {
+			const char *prest = slash + 8;
+			const char *pslash = strchr(prest, '/');
+			char sub_pid_buf[32];
+			size_t sub_pid_len = pslash ? (size_t)(pslash - prest) : strlen(prest);
+			if (sub_pid_len == 0 || sub_pid_len >= sizeof(sub_pid_buf)) return resp_err(resp, 400, "invalid placeId");
+			memcpy(sub_pid_buf, prest, sub_pid_len);
+			sub_pid_buf[sub_pid_len] = '\0';
+			int64_t sub_place_id = 0;
+			if (!parse_i64_segment(sub_pid_buf, &sub_place_id)) return resp_err(resp, 400, "invalid placeId");
+			if (!pslash) {
+				if (strcmp(req->method, "GET") == 0) return handle_get_experience(st, req, sub_place_id, resp);
+				if (strcmp(req->method, "PATCH") == 0 || strcmp(req->method, "PUT") == 0) {
+					return handle_patch_experience(st, req, sub_place_id, resp);
+				}
+				if (strcmp(req->method, "DELETE") == 0) {
+					return handle_delete_experience(st, req, sub_place_id, resp);
+				}
+				return resp_405(resp, "GET, PATCH, PUT, DELETE");
+			}
+			if (strcmp(pslash, "/upload") == 0) {
+				if (strcmp(req->method, "POST") == 0 || strcmp(req->method, "PUT") == 0) {
+					return handle_upload_experience(st, req, sub_place_id, resp);
+				}
+				return resp_405(resp, "POST, PUT");
+			}
+			if (strcmp(pslash, "/versions") == 0) {
+				return handle_oc_place_versions(st, req, sub_place_id, 0, resp);
+			}
+			if (strncmp(pslash, "/versions/", 10) == 0) {
+				int64_t ver_num = 0;
+				if (!parse_i64_segment(pslash + 10, &ver_num)) return resp_err(resp, 400, "invalid versionNumber");
+				return handle_oc_place_ver_get(st, req, sub_place_id, ver_num, resp);
+			}
+			if (strcmp(pslash, "/publish") == 0) {
+				return handle_oc_place_versions(st, req, sub_place_id, 1, resp);
+			}
+			if (strcmp(pslash, "/configuration") == 0) {
+				if (strcmp(req->method, "GET") == 0) {
+					return handle_get_experience_config(st, req, sub_place_id, resp);
+				}
+				if (strcmp(req->method, "PATCH") == 0 || strcmp(req->method, "PUT") == 0) {
+					return handle_patch_experience(st, req, sub_place_id, resp);
+				}
+				return resp_405(resp, "GET, PATCH, PUT");
+			}
+			return resp_err(resp, 404, "not found");
+		}
+		if (strcmp(slash, "/configuration") == 0) {
+			if (strcmp(req->method, "GET") == 0) return handle_get_experience_config(st, req, place_id, resp);
+			if (strcmp(req->method, "PATCH") == 0 || strcmp(req->method, "PUT") == 0) {
+				return handle_patch_experience(st, req, place_id, resp);
+			}
+			return resp_405(resp, "GET, PATCH, PUT");
+		}
+		if (strcmp(slash, "/activate") == 0) {
+			if (strcmp(req->method, "POST") == 0) return handle_experience_set_active(st, req, place_id, 1, resp);
+			return resp_405(resp, "POST");
+		}
+		if (strcmp(slash, "/deactivate") == 0) {
+			if (strcmp(req->method, "POST") == 0) return handle_experience_set_active(st, req, place_id, 0, resp);
+			return resp_405(resp, "POST");
 		}
 		if (strcmp(slash, "/upload") == 0) {
-			if (strcmp(req->method, "POST") == 0) return handle_upload_experience(st, req, place_id, resp);
-			return resp_err(resp, 405, "method not allowed");
+			if (strcmp(req->method, "POST") == 0 || strcmp(req->method, "PUT") == 0) {
+				return handle_upload_experience(st, req, place_id, resp);
+			}
+			return resp_405(resp, "POST, PUT");
 		}
 
 		// Sub-resources: /passes[/:id], /dev-products[/:id], /badges[/:id]
@@ -2685,7 +5119,9 @@ static int creator_on_http(void *state, const hw_app_http_req *req, hw_app_http_
 		if (slash2) {
 			if (!parse_i64_segment(slash2 + 1, &item_id)) return resp_err(resp, 400, "invalid item id");
 		}
-		return handle_experience_monetize(st, req, place_id, kind, item_id, resp);
+		int m_rc = handle_experience_monetize(st, req, place_id, kind, item_id, resp);
+		if (m_rc == 0) return resp_err(resp, 404, "not found");
+		return m_rc;
 	}
 
 	return resp_err(resp, 404, "not found");
@@ -2733,6 +5169,14 @@ static void *creator_init(const hw_app_host_ctx *host, char *err, size_t err_cap
 	if (env_p && env_p[0]) snprintf(st->places_dir, sizeof(st->places_dir), "%s", env_p);
 	if (host && host->arg) parse_arg_kv(host->arg, st);
 
+	size_t ulen = strlen(st->uploads_dir);
+	while (ulen > 1 && st->uploads_dir[ulen - 1] == '/') st->uploads_dir[--ulen] = '\0';
+	size_t plen = strlen(st->places_dir);
+	while (plen > 1 && st->places_dir[plen - 1] == '/') st->places_dir[--plen] = '\0';
+
+	if (pthread_mutex_init(&st->oc_mu, NULL) == 0) {
+		st->oc_mu_ready = 1;
+	}
 	if (st->pg) {
 		char serr[256] = "";
 		if (creator_init_schema(st, serr, sizeof(serr)) != 0) {
@@ -2743,7 +5187,21 @@ static void *creator_init(const hw_app_host_ctx *host, char *err, size_t err_cap
 }
 
 static void creator_destroy(void *state) {
-	free(state);
+	creator_state *st = (creator_state *)state;
+	if (!st) return;
+	if (st->oc_mu_ready) {
+		pthread_mutex_destroy(&st->oc_mu);
+		st->oc_mu_ready = 0;
+	}
+	for (size_t i = 0; i < st->std_count; i++) {
+		for (size_t v = 0; v < st->std_entries[i].ver_count; v++) {
+			free(st->std_entries[i].versions[v].value);
+		}
+	}
+	free(st->std_entries);
+	free(st->ord_entries);
+	free(st->place_vers);
+	free(st);
 }
 
 static const hw_app_module ROBLOX_CREATOR_MODULE = {

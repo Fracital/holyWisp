@@ -2,11 +2,14 @@
  * apps/roblox_hwpk_serve.h - First-party HWPK pack & place serving app (`roblox_hwpk`).
  *
  * Mounts under `/roblox/hwpk` (ready for `wisp.baby` exposure) and serves:
- *   GET /roblox/hwpk/health           - JSON health, mounted packs, and NVMe LRU cache metrics
- *   GET /roblox/hwpk/index            - JSON catalog of mounted packs, places, and assets
- *   GET /roblox/hwpk/place/<id>       - Extracts & streams a single place (mmap OR HTTP Range)
- *   GET /roblox/hwpk/asset/<sha256>   - Extracts & streams a single asset or CAS blob by SHA-256
- *   GET /roblox/hwpk/pack/<name>      - Serves raw `.hwpk` pack with HTTP Range support
+ *   GET /roblox/hwpk/health              - JSON health, mounted packs, and NVMe LRU cache metrics
+ *   GET /roblox/hwpk/index               - JSON catalog of mounted packs and places
+ *   GET /roblox/hwpk/assets              - Paginated JSON catalog of packed assets
+ *   GET /roblox/hwpk/place/<id>          - Extracts & streams a single place (mmap OR HTTP Range)
+ *   GET /roblox/hwpk/place/<id>/manifest - JSON manifest of referenced asset IDs & pack coverage
+ *   GET /roblox/hwpk/asset/<sha256>      - Extracts & streams a single asset or CAS blob by SHA-256
+ *   GET /roblox/hwpk/asset-id/<id>       - Extracts & streams a packed asset by numeric Roblox ID
+ *   GET /roblox/hwpk/pack/<name>         - Serves raw `.hwpk` pack with HTTP Range support
  *
  * Configuration (via `roblox_hwpk on <kv-args>;` / `use roblox_hwpk <kv-args>;` or env vars):
  *   dir=<path>           (or HW_HWPK_DIR)           Local directory of `.hwpk` packs (mmap)

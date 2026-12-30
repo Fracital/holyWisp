@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +49,16 @@ void hw_roblox_tix_set_session_lookup(hw_roblox_session_lookup_fn fn) {
 	g_tix_session_lookup = fn;
 }
 
+#define TIX_RATE_BUCKETS       128u
+#define TIX_RATE_WINDOW_SEC    10
+#define TIX_RATE_MAX_MUTATIONS 20
+
+typedef struct tix_rate_bucket {
+	int64_t account_id;
+	int64_t window_start;
+	uint32_t count;
+} tix_rate_bucket;
+
 typedef struct tix_state {
 	hw_app_pg_pool *pg;
 	int64_t (*wall_sec)(void *clock_ud);
@@ -57,6 +68,8 @@ typedef struct tix_state {
 	int64_t daily_grant_tix;
 	int64_t tix_per_robux;
 	int64_t min_exchange_tix;
+	pthread_mutex_t rate_mu;
+	tix_rate_bucket rate_buckets[TIX_RATE_BUCKETS];
 } tix_state;
 
 // ---- Pure economy & time helpers --------------------------------------------------------------
@@ -132,8 +145,10 @@ int64_t hw_roblox_tix_day_robux_bonus(int day) {
 int hw_roblox_tix_next_claim_utc(int64_t now_sec, char *out, size_t out_cap) {
 	if (!out || out_cap < 21) return -1;
 	if (now_sec < 0) now_sec = 0;
-	// Advance to the start of the next 86400-second UTC day.
-	int64_t next_day = ((now_sec / 86400) + 1) * 86400;
+	// Guard signed overflow before advancing to the next 86400-second UTC day.
+	int64_t day_idx = now_sec / 86400;
+	if (day_idx >= INT64_MAX / 86400) return -1;
+	int64_t next_day = (day_idx + 1) * 86400;
 	time_t t = (time_t)next_day;
 	struct tm utc_tm;
 	if (!gmtime_r(&t, &utc_tm)) return -1;
@@ -150,6 +165,31 @@ static int64_t tix_wall_sec(const tix_state *st) {
 static uint64_t tix_now_ms(const tix_state *st) {
 	if (st && st->now_ms) return st->now_ms(st->clock_ud);
 	return (uint64_t)time(NULL) * 1000u;
+}
+
+// Per-account sliding-window rate limit for mutating endpoints (daily claim & exchange).
+// Returns 0 if allowed, or retry-after seconds (> 0) when limited.
+static int tix_rate_check(tix_state *st, int64_t account_id) {
+	if (!st || account_id <= 0) return 0;
+	int64_t now = tix_wall_sec(st);
+	if (now < 0) now = 0;
+	size_t idx = ((uint64_t)account_id * 11400714819323198485ULL) % TIX_RATE_BUCKETS;
+	int retry_after = 0;
+
+	pthread_mutex_lock(&st->rate_mu);
+	tix_rate_bucket *b = &st->rate_buckets[idx];
+	if (b->account_id != account_id || now < b->window_start || now - b->window_start >= TIX_RATE_WINDOW_SEC) {
+		b->account_id = account_id;
+		b->window_start = now;
+		b->count = 1;
+	} else if (b->count >= TIX_RATE_MAX_MUTATIONS) {
+		int64_t rem = TIX_RATE_WINDOW_SEC - (now - b->window_start);
+		retry_after = (rem > 0) ? (int)rem : 1;
+	} else {
+		b->count++;
+	}
+	pthread_mutex_unlock(&st->rate_mu);
+	return retry_after;
 }
 
 // ---- Small buffer / JSON / HTTP / PG helpers --------------------------------------------------
@@ -361,7 +401,7 @@ static int resolve_session(const tix_state *st, const hw_app_http_req *req, hw_r
 	int rc = fn(req, st->pg, out, err, sizeof(err));
 	if (rc < 0) {
 		HW_WARN("roblox_tix", "session lookup failed: %s", err);
-		return resp_err(resp, 500, "session lookup failed");
+		return resp_err(resp, 503, "session lookup unavailable");
 	}
 	if (rc == 0) {
 		return resp_err(resp, 401, "not signed in");
@@ -381,8 +421,8 @@ static const char *skip_json_string(const char *p, const char *end) {
 	p++;
 	while (p < end) {
 		if (*p == '\\') {
+			if (end - p < 2) return NULL;
 			p += 2;
-			if (p > end) return NULL;
 			continue;
 		}
 		if (*p == '"') return p + 1;
@@ -426,10 +466,14 @@ static int json_find_field(const char *body, size_t body_len, const char *key, c
 	if (p >= end || *p != '{') return -1;
 	p++;
 	size_t klen = strlen(key);
+	int found = 0;
 	for (;;) {
 		p = skip_ws(p, end);
 		if (p >= end) return -1;
-		if (*p == '}') return 0;
+		if (*p == '}') {
+			p = skip_ws(p + 1, end);
+			return (p == end) ? found : -1;
+		}
 		if (*p != '"') return -1;
 		const char *ks = p + 1;
 		const char *ke = skip_json_string(p, end);
@@ -442,9 +486,10 @@ static int json_find_field(const char *body, size_t body_len, const char *key, c
 		const char *ve = skip_json_value(p, end);
 		if (!ve) return -1;
 		if (cur_klen == klen && memcmp(ks, key, klen) == 0) {
+			if (found) return -1;
 			*val_out = vs;
 			*val_end_out = ve;
-			return 1;
+			found = 1;
 		}
 		p = skip_ws(ve, end);
 		if (p >= end) return -1;
@@ -452,7 +497,10 @@ static int json_find_field(const char *body, size_t body_len, const char *key, c
 			p++;
 			continue;
 		}
-		if (*p == '}') return 0;
+		if (*p == '}') {
+			p = skip_ws(p + 1, end);
+			return (p == end) ? found : -1;
+		}
 		return -1;
 	}
 }
@@ -610,12 +658,29 @@ static int64_t days_from_civil(int y, unsigned m, unsigned d) {
 	return era * 146097 + (int64_t)doe - 719468;
 }
 
+static unsigned days_in_month(int y, unsigned m) {
+	static const unsigned DAYS[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+	if (m < 1 || m > 12) return 0;
+	if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0))) return 29;
+	return DAYS[m - 1];
+}
+
 static int parse_iso_date_day(const char *s, int64_t *day_out) {
-	if (!s || !day_out || strlen(s) < 10) return -1;
-	int y = 0;
-	unsigned m = 0, d = 0;
-	if (sscanf(s, "%4d-%2u-%2u", &y, &m, &d) != 3) return -1;
-	if (m < 1 || m > 12 || d < 1 || d > 31) return -1;
+	if (!s || !day_out) return -1;
+	for (size_t i = 0; i < 10; i++) {
+		if (i == 4 || i == 7) {
+			if (s[i] != '-') return -1;
+		} else if (!isdigit((unsigned char)s[i])) {
+			return -1;
+		}
+	}
+	if (s[10] != '\0') return -1;
+	int y = (s[0] - '0') * 1000 + (s[1] - '0') * 100 + (s[2] - '0') * 10 + (s[3] - '0');
+	unsigned m = (unsigned)((s[5] - '0') * 10 + (s[6] - '0'));
+	unsigned d = (unsigned)((s[8] - '0') * 10 + (s[9] - '0'));
+	if (y < 1970 || y > 9999 || m < 1 || m > 12) return -1;
+	unsigned max_d = days_in_month(y, m);
+	if (d < 1 || d > max_d) return -1;
 	*day_out = days_from_civil(y, m, d);
 	return 0;
 }
@@ -744,7 +809,7 @@ static int handle_daily_status(const tix_state *st, const hw_app_http_req *req, 
 	            "WHERE account_id = $1::bigint ORDER BY claim_date DESC LIMIT 60",
 	            1, p1, &dres) != 0) {
 		pg_result_free(&dres);
-		return resp_err(resp, 500, "daily claim status query failed");
+		return resp_err(resp, 503, "daily claim status unavailable");
 	}
 
 	int64_t now_sec = tix_wall_sec(st);
@@ -802,10 +867,13 @@ static int handle_balance(const tix_state *st, const hw_app_http_req *req, hw_ap
 	if (pg_exec(st->pg, "SELECT tix_units::text FROM roblox_tix_wallets WHERE account_id = $1::bigint", 1, p1, &tres) !=
 	    0) {
 		pg_result_free(&tres);
-		return resp_err(resp, 500, "tix wallet query failed");
+		return resp_err(resp, 503, "tix wallet unavailable");
 	}
-	if (tres.row_count > 0 && tres.rows[0].col_count >= 1 && tres.rows[0].cols[0]) {
-		(void)parse_i64(tres.rows[0].cols[0], &tix_units);
+	if (tres.row_count > 0 && tres.rows[0].col_count >= 1) {
+		if (!tres.rows[0].cols[0] || parse_i64(tres.rows[0].cols[0], &tix_units) != 0 || tix_units < 0) {
+			pg_result_free(&tres);
+			return resp_err(resp, 500, "corrupt tix wallet balance");
+		}
 	}
 	pg_result_free(&tres);
 
@@ -815,10 +883,13 @@ static int handle_balance(const tix_state *st, const hw_app_http_req *req, hw_ap
 	if (pg_exec(st->pg, "SELECT balance_units::text FROM roblox_market_balances WHERE account_id = $1::bigint", 1, p1,
 	            &rres) != 0) {
 		pg_result_free(&rres);
-		return resp_err(resp, 500, "robux balance query failed");
+		return resp_err(resp, 503, "robux balance unavailable");
 	}
-	if (rres.row_count > 0 && rres.rows[0].col_count >= 1 && rres.rows[0].cols[0]) {
-		(void)parse_i64(rres.rows[0].cols[0], &robux_units);
+	if (rres.row_count > 0 && rres.rows[0].col_count >= 1) {
+		if (!rres.rows[0].cols[0] || parse_i64(rres.rows[0].cols[0], &robux_units) != 0 || robux_units < 0) {
+			pg_result_free(&rres);
+			return resp_err(resp, 500, "corrupt robux balance");
+		}
 	}
 	pg_result_free(&rres);
 
@@ -830,7 +901,7 @@ static int handle_balance(const tix_state *st, const hw_app_http_req *req, hw_ap
 	            "WHERE account_id = $1::bigint AND claim_date = (NOW() AT TIME ZONE 'UTC')::date LIMIT 1",
 	            1, p1, &dres) != 0) {
 		pg_result_free(&dres);
-		return resp_err(resp, 500, "daily claim status query failed");
+		return resp_err(resp, 503, "daily claim status unavailable");
 	}
 	if (dres.row_count > 0) daily_available = 0;
 	pg_result_free(&dres);
@@ -858,8 +929,21 @@ static int handle_balance(const tix_state *st, const hw_app_http_req *req, hw_ap
 	return rc;
 }
 
+static int resp_rate_limited(hw_app_http_resp *resp, int retry_after) {
+	hw_buf b;
+	hw_buf_init(&b);
+	if (buf_puts(&b, "{\"error\":\"rate_limited\",\"retryAfterSec\":") != 0 || buf_i64(&b, retry_after) != 0 ||
+	    buf_putc(&b, '}') != 0) {
+		hw_buf_free(&b);
+		return -1;
+	}
+	int rc = resp_json_buf(resp, 429, &b);
+	hw_buf_free(&b);
+	return rc;
+}
+
 // POST /roblox/tix/daily (authenticated; idempotent per UTC day, 10-day streak + weekend 2x + Day 10 Robux bonus)
-static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+static int handle_daily(tix_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	if (!st->pg || !st->pg->ops || !st->pg->ops->acquire_conn || !st->pg->ops->exec_params_conn ||
 	    !st->pg->ops->release_conn) {
 		return resp_err(resp, 503, "postgres transactional pool unavailable");
@@ -869,6 +953,9 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	memset(&sess, 0, sizeof(sess));
 	int auth_rc = resolve_session(st, req, &sess, resp);
 	if (auth_rc != 0) return auth_rc;
+
+	int retry_after = tix_rate_check(st, sess.account_id);
+	if (retry_after > 0) return resp_rate_limited(resp, retry_after);
 
 	int64_t now_sec = tix_wall_sec(st);
 	char next_claim[32] = "";
@@ -886,7 +973,7 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	if (pg_exec_conn(st->pg, conn, "BEGIN", 0, NULL, &res) != 0) {
 		pg_result_free(&res);
 		st->pg->ops->release_conn(st->pg->impl, conn);
-		return resp_err(resp, 500, "failed to begin transaction");
+		return resp_err(resp, 503, "failed to begin transaction");
 	}
 	pg_result_free(&res);
 
@@ -901,7 +988,7 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	                 1, p_aid, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to prepare tix wallet");
+		return resp_err(resp, 503, "failed to prepare tix wallet");
 	}
 	pg_result_free(&res);
 
@@ -911,10 +998,14 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	    res.row_count == 0 || res.rows[0].col_count < 1) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to lock tix wallet");
+		return resp_err(resp, 503, "failed to lock tix wallet");
 	}
 	int64_t cur_tix = 0;
-	(void)parse_i64(res.rows[0].cols[0], &cur_tix);
+	if (!res.rows[0].cols[0] || parse_i64(res.rows[0].cols[0], &cur_tix) != 0 || cur_tix < 0) {
+		pg_result_free(&res);
+		tx_rollback_and_release(st->pg, conn);
+		return resp_err(resp, 500, "corrupt tix wallet balance");
+	}
 	pg_result_free(&res);
 
 	// Read recent claim dates to determine the 10-day streak position before inserting today's claim.
@@ -924,7 +1015,7 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	                 1, p_aid, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to read daily claim streak");
+		return resp_err(resp, 503, "failed to read daily claim streak");
 	}
 	tix_streak_info si_before;
 	compute_streak_from_pg_rows(&res, now_sec, &si_before);
@@ -947,7 +1038,7 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	                 2, p_claim, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to record daily claim");
+		return resp_err(resp, 503, "failed to record daily claim");
 	}
 	if (res.row_count == 0) {
 		pg_result_free(&res);
@@ -965,8 +1056,12 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	}
 
 	char claim_day[32] = "";
-	snprintf(claim_day, sizeof(claim_day), "%s",
-	         (res.rows[0].col_count >= 1 && res.rows[0].cols[0]) ? res.rows[0].cols[0] : "utc");
+	if (res.rows[0].col_count < 1 || !res.rows[0].cols[0] || !res.rows[0].cols[0][0]) {
+		pg_result_free(&res);
+		tx_rollback_and_release(st->pg, conn);
+		return resp_err(resp, 500, "missing claim date from database");
+	}
+	snprintf(claim_day, sizeof(claim_day), "%s", res.rows[0].cols[0]);
 	pg_result_free(&res);
 
 	if (cur_tix > INT64_MAX - grant_tix) {
@@ -982,7 +1077,7 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	                 2, p_upd, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to credit tix wallet");
+		return resp_err(resp, 503, "failed to credit tix wallet");
 	}
 	pg_result_free(&res);
 
@@ -997,7 +1092,7 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	                 4, p_led, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to write tix ledger row");
+		return resp_err(resp, 503, "failed to write tix ledger row");
 	}
 	pg_result_free(&res);
 
@@ -1010,7 +1105,7 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 		                 1, p_aid, &res) != 0) {
 			pg_result_free(&res);
 			tx_rollback_and_release(st->pg, conn);
-			return resp_err(resp, 500, "failed to prepare robux balance row");
+			return resp_err(resp, 503, "failed to prepare robux balance row");
 		}
 		pg_result_free(&res);
 
@@ -1021,10 +1116,14 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 		    res.row_count == 0 || res.rows[0].col_count < 1) {
 			pg_result_free(&res);
 			tx_rollback_and_release(st->pg, conn);
-			return resp_err(resp, 500, "failed to lock robux balance");
+			return resp_err(resp, 503, "failed to lock robux balance");
 		}
 		int64_t cur_robux = 0;
-		(void)parse_i64(res.rows[0].cols[0], &cur_robux);
+		if (!res.rows[0].cols[0] || parse_i64(res.rows[0].cols[0], &cur_robux) != 0 || cur_robux < 0) {
+			pg_result_free(&res);
+			tx_rollback_and_release(st->pg, conn);
+			return resp_err(resp, 500, "corrupt robux balance");
+		}
 		pg_result_free(&res);
 
 		if (cur_robux > INT64_MAX - grant_robux) {
@@ -1045,7 +1144,7 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 		                 2, p_rupd, &res) != 0) {
 			pg_result_free(&res);
 			tx_rollback_and_release(st->pg, conn);
-			return resp_err(resp, 500, "failed to credit day 10 robux bonus");
+			return resp_err(resp, 503, "failed to credit day 10 robux bonus");
 		}
 		pg_result_free(&res);
 
@@ -1057,15 +1156,23 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 		                 4, p_mled, &res) != 0) {
 			pg_result_free(&res);
 			tx_rollback_and_release(st->pg, conn);
-			return resp_err(resp, 500, "failed to write day 10 robux ledger row");
+			return resp_err(resp, 503, "failed to write day 10 robux ledger row");
 		}
 		pg_result_free(&res);
 	} else {
 		if (pg_exec_conn(st->pg, conn,
 		                 "SELECT balance_units::text FROM roblox_market_balances WHERE account_id = $1::bigint", 1,
-		                 p_aid, &res) == 0 &&
-		    res.row_count > 0 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
-			(void)parse_i64(res.rows[0].cols[0], &new_robux);
+		                 p_aid, &res) != 0) {
+			pg_result_free(&res);
+			tx_rollback_and_release(st->pg, conn);
+			return resp_err(resp, 503, "failed to read robux balance");
+		}
+		if (res.row_count > 0 && res.rows[0].col_count >= 1) {
+			if (!res.rows[0].cols[0] || parse_i64(res.rows[0].cols[0], &new_robux) != 0 || new_robux < 0) {
+				pg_result_free(&res);
+				tx_rollback_and_release(st->pg, conn);
+				return resp_err(resp, 500, "corrupt robux balance");
+			}
 		}
 		pg_result_free(&res);
 	}
@@ -1073,7 +1180,7 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	if (pg_exec_conn(st->pg, conn, "COMMIT", 0, NULL, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to commit daily claim");
+		return resp_err(resp, 503, "failed to commit daily claim");
 	}
 	pg_result_free(&res);
 	st->pg->ops->release_conn(st->pg->impl, conn);
@@ -1108,7 +1215,7 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 }
 
 // POST /roblox/tix/exchange (authenticated; atomic Tix debit + Robux credit)
-static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+static int handle_exchange(tix_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	if (!req->body || req->body_len == 0 || req->body_len > HW_ROBLOX_TIX_MAX_BODY) {
 		return resp_err(resp, 400, "request body missing or exceeds 16 KiB");
 	}
@@ -1121,6 +1228,9 @@ static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_a
 	memset(&sess, 0, sizeof(sess));
 	int auth_rc = resolve_session(st, req, &sess, resp);
 	if (auth_rc != 0) return auth_rc;
+
+	int retry_after = tix_rate_check(st, sess.account_id);
+	if (retry_after > 0) return resp_rate_limited(resp, retry_after);
 
 	const char *body = (const char *)req->body;
 	int64_t req_tix = 0;
@@ -1135,15 +1245,15 @@ static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_a
 		return resp_err(resp, 400, calc_err[0] ? calc_err : "invalid tixUnits");
 	}
 
-	// Accept caller-supplied Idempotency-Key when present so retries cannot double-credit;
-	// otherwise synthesize a unique key shared between the Tix and Robux ledger rows.
-	char idem_key[HW_ROBLOX_TIX_MAX_IDEMPOTENCY + 2] = "";
+	// Scope caller-supplied Idempotency-Key under `tix_xchg:<account_id>:` so one account
+	// cannot collide with another account or poison `daily:<account_id>:<date>` ledger keys.
+	char idem_key[HW_ROBLOX_TIX_MAX_IDEMPOTENCY + 40] = "";
 	const char *hdr_idem = req_hdr(req, "Idempotency-Key");
 	if (hdr_idem && hdr_idem[0]) {
 		if (!valid_idempotency_key(hdr_idem)) {
 			return resp_err(resp, 400, "invalid Idempotency-Key header");
 		}
-		snprintf(idem_key, sizeof(idem_key), "%s", hdr_idem);
+		snprintf(idem_key, sizeof(idem_key), "tix_xchg:%" PRId64 ":%s", sess.account_id, hdr_idem);
 	} else {
 		char json_idem[HW_ROBLOX_TIX_MAX_IDEMPOTENCY + 2] = "";
 		int jf = json_get_string(body, req->body_len, "idempotencyKey", json_idem, sizeof(json_idem));
@@ -1152,7 +1262,7 @@ static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_a
 			if (!valid_idempotency_key(json_idem)) {
 				return resp_err(resp, 400, "invalid idempotencyKey");
 			}
-			snprintf(idem_key, sizeof(idem_key), "%s", json_idem);
+			snprintf(idem_key, sizeof(idem_key), "tix_xchg:%" PRId64 ":%s", sess.account_id, json_idem);
 		} else {
 			uint64_t seq = atomic_fetch_add_explicit(&g_tix_idem_seq, 1, memory_order_relaxed);
 			snprintf(idem_key, sizeof(idem_key), "tix_xchg:%" PRId64 ":%" PRIu64 ":%" PRIu64, sess.account_id,
@@ -1168,7 +1278,7 @@ static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_a
 	if (pg_exec_conn(st->pg, conn, "BEGIN", 0, NULL, &res) != 0) {
 		pg_result_free(&res);
 		st->pg->ops->release_conn(st->pg->impl, conn);
-		return resp_err(resp, 500, "failed to begin transaction");
+		return resp_err(resp, 503, "failed to begin transaction");
 	}
 	pg_result_free(&res);
 
@@ -1183,7 +1293,7 @@ static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_a
 	                 1, p_aid, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to prepare tix wallet");
+		return resp_err(resp, 503, "failed to prepare tix wallet");
 	}
 	pg_result_free(&res);
 
@@ -1193,7 +1303,7 @@ static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_a
 	                 1, p_aid, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to prepare robux balance row");
+		return resp_err(resp, 503, "failed to prepare robux balance row");
 	}
 	pg_result_free(&res);
 
@@ -1204,10 +1314,14 @@ static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_a
 	    res.row_count == 0 || res.rows[0].col_count < 1) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to lock tix wallet");
+		return resp_err(resp, 503, "failed to lock tix wallet");
 	}
 	int64_t cur_tix = 0;
-	(void)parse_i64(res.rows[0].cols[0], &cur_tix);
+	if (!res.rows[0].cols[0] || parse_i64(res.rows[0].cols[0], &cur_tix) != 0 || cur_tix < 0) {
+		pg_result_free(&res);
+		tx_rollback_and_release(st->pg, conn);
+		return resp_err(resp, 500, "corrupt tix wallet balance");
+	}
 	pg_result_free(&res);
 
 	if (pg_exec_conn(st->pg, conn,
@@ -1216,10 +1330,14 @@ static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_a
 	    res.row_count == 0 || res.rows[0].col_count < 1) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to lock robux balance");
+		return resp_err(resp, 503, "failed to lock robux balance");
 	}
 	int64_t cur_robux = 0;
-	(void)parse_i64(res.rows[0].cols[0], &cur_robux);
+	if (!res.rows[0].cols[0] || parse_i64(res.rows[0].cols[0], &cur_robux) != 0 || cur_robux < 0) {
+		pg_result_free(&res);
+		tx_rollback_and_release(st->pg, conn);
+		return resp_err(resp, 500, "corrupt robux balance");
+	}
 	pg_result_free(&res);
 
 	if (cur_tix < calc.requested_tix) {
@@ -1261,7 +1379,7 @@ static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_a
 	                 4, p_tled, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to write tix ledger row");
+		return resp_err(resp, 503, "failed to write tix ledger row");
 	}
 	if (res.row_count == 0) {
 		pg_result_free(&res);
@@ -1278,7 +1396,7 @@ static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_a
 	                 2, p_tupd, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to debit tix wallet");
+		return resp_err(resp, 503, "failed to debit tix wallet");
 	}
 	pg_result_free(&res);
 
@@ -1289,7 +1407,7 @@ static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_a
 	                 2, p_rupd, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to credit robux balance");
+		return resp_err(resp, 503, "failed to credit robux balance");
 	}
 	pg_result_free(&res);
 
@@ -1302,7 +1420,7 @@ static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_a
 	                 4, p_mled, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to write robux ledger row");
+		return resp_err(resp, 503, "failed to write robux ledger row");
 	}
 	pg_result_free(&res);
 
@@ -1310,16 +1428,19 @@ static int handle_exchange(const tix_state *st, const hw_app_http_req *req, hw_a
 	if (pg_exec_conn(st->pg, conn, "COMMIT", 0, NULL, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
-		return resp_err(resp, 500, "failed to commit exchange");
+		return resp_err(resp, 503, "failed to commit exchange");
 	}
 	pg_result_free(&res);
 	st->pg->ops->release_conn(st->pg->impl, conn);
 
 	hw_buf b;
 	hw_buf_init(&b);
-	if (buf_puts(&b, "{\"tixUnits\":") != 0 || buf_i64(&b, new_tix) != 0 || buf_puts(&b, ",\"robuxUnits\":") != 0 ||
-	    buf_i64(&b, new_robux) != 0 || buf_puts(&b, ",\"creditedRobuxUnits\":") != 0 ||
-	    buf_i64(&b, calc.robux_units) != 0 || buf_putc(&b, '}') != 0) {
+	if (buf_puts(&b, "{\"ok\":true,\"tixUnits\":") != 0 || buf_i64(&b, new_tix) != 0 ||
+	    buf_puts(&b, ",\"robuxUnits\":") != 0 || buf_i64(&b, new_robux) != 0 ||
+	    buf_puts(&b, ",\"creditedRobuxUnits\":") != 0 || buf_i64(&b, calc.robux_units) != 0 ||
+	    buf_puts(&b, ",\"debitedTixUnits\":") != 0 || buf_i64(&b, calc.debited_tix) != 0 ||
+	    buf_puts(&b, ",\"remainderTixUnits\":") != 0 || buf_i64(&b, calc.remainder_tix) != 0 ||
+	    buf_putc(&b, '}') != 0) {
 		hw_buf_free(&b);
 		return -1;
 	}
@@ -1352,7 +1473,7 @@ static int handle_transactions(const tix_state *st, const hw_app_http_req *req, 
 	            "ORDER BY created_at DESC, ledger_id DESC LIMIT $2::int",
 	            2, p_led, &lres) != 0) {
 		pg_result_free(&lres);
-		return resp_err(resp, 500, "tix transactions query failed");
+		return resp_err(resp, 503, "tix transactions unavailable");
 	}
 
 	char next_claim[32] = "";
@@ -1363,14 +1484,24 @@ static int handle_transactions(const tix_state *st, const hw_app_http_req *req, 
 	hw_buf b;
 	hw_buf_init(&b);
 	if (buf_puts(&b, "{\"rows\":[") != 0) goto fail;
+	size_t emitted = 0;
 	for (size_t i = 0; i < lres.row_count; i++) {
 		const hw_app_pg_row *r = &lres.rows[i];
 		if (r->col_count < 5) continue;
-		if (i > 0 && buf_putc(&b, ',') != 0) goto fail;
-		if (buf_puts(&b, "{\"ledgerId\":") != 0 || buf_puts(&b, r->cols[0] ? r->cols[0] : "0") != 0 ||
+		int64_t ledger_id = 0, delta_units = 0, balance_after = 0;
+		if (!r->cols[0] || parse_i64(r->cols[0], &ledger_id) != 0 ||
+		    !r->cols[2] || parse_i64(r->cols[2], &delta_units) != 0 ||
+		    !r->cols[3] || parse_i64(r->cols[3], &balance_after) != 0) {
+			pg_result_free(&lres);
+			hw_buf_free(&b);
+			return resp_err(resp, 500, "corrupt tix ledger row");
+		}
+		if (emitted > 0 && buf_putc(&b, ',') != 0) goto fail;
+		emitted++;
+		if (buf_puts(&b, "{\"ledgerId\":") != 0 || buf_i64(&b, ledger_id) != 0 ||
 		    buf_puts(&b, ",\"entryType\":") != 0 || buf_json_str(&b, r->cols[1] ? r->cols[1] : "") != 0 ||
-		    buf_puts(&b, ",\"deltaUnits\":") != 0 || buf_puts(&b, r->cols[2] ? r->cols[2] : "0") != 0 ||
-		    buf_puts(&b, ",\"balanceAfterUnits\":") != 0 || buf_puts(&b, r->cols[3] ? r->cols[3] : "0") != 0 ||
+		    buf_puts(&b, ",\"deltaUnits\":") != 0 || buf_i64(&b, delta_units) != 0 ||
+		    buf_puts(&b, ",\"balanceAfterUnits\":") != 0 || buf_i64(&b, balance_after) != 0 ||
 		    buf_puts(&b, ",\"createdAt\":") != 0 || buf_json_str(&b, r->cols[4] ? r->cols[4] : "") != 0 ||
 		    buf_putc(&b, '}') != 0) {
 			goto fail;
@@ -1399,10 +1530,14 @@ static void parse_arg_kv(const char *arg, tix_state *st) {
 	while (*p) {
 		while (*p == ' ' || *p == ',' || *p == '\t') p++;
 		if (!*p) break;
-		const char *eq = strchr(p, '=');
-		if (!eq) break;
-		size_t klen = (size_t)(eq - p);
-		const char *val = eq + 1;
+		const char *kend = p;
+		while (*kend && *kend != '=' && *kend != ' ' && *kend != ',' && *kend != '\t') kend++;
+		if (*kend != '=') {
+			p = kend;
+			continue;
+		}
+		size_t klen = (size_t)(kend - p);
+		const char *val = kend + 1;
 		const char *end = val;
 		while (*end && *end != ' ' && *end != ',' && *end != '\t') end++;
 		size_t vlen = (size_t)(end - val);
@@ -1431,6 +1566,11 @@ static void *tix_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 		if (err && err_cap) snprintf(err, err_cap, "out of memory");
 		return NULL;
 	}
+	if (pthread_mutex_init(&st->rate_mu, NULL) != 0) {
+		free(st);
+		if (err && err_cap) snprintf(err, err_cap, "mutex init failed");
+		return NULL;
+	}
 	st->pg = host ? host->pg : NULL;
 	st->wall_sec = host ? host->wall_sec : NULL;
 	st->now_ms = host ? host->now_ms : NULL;
@@ -1451,6 +1591,15 @@ static void *tix_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 	return st;
 }
 
+static int tix_is_get_route(const char *sub) {
+	return strcmp(sub, "/health") == 0 || strcmp(sub, "/config") == 0 || strcmp(sub, "/balance") == 0 ||
+	       strcmp(sub, "/daily/status") == 0 || strcmp(sub, "/transactions") == 0;
+}
+
+static int tix_is_post_route(const char *sub) {
+	return strcmp(sub, "/daily") == 0 || strcmp(sub, "/exchange") == 0;
+}
+
 static int tix_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	tix_state *st = state;
 	if (!st || !req || !req->path || !req->method || !resp) return 0;
@@ -1462,33 +1611,37 @@ static int tix_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp
 	const char *sub = p + pfx_len;
 	if (*sub != '\0' && *sub != '/') return 0;
 
+	int is_get = tix_is_get_route(sub);
+	int is_post = tix_is_post_route(sub);
+	if (!is_get && !is_post) {
+		return resp_err(resp, 404, "not found");
+	}
+
 	if (strcmp(req->method, "GET") == 0) {
+		if (!is_get) return resp_err(resp, 405, "method not allowed");
 		if (strcmp(sub, "/health") == 0) return handle_health(st, resp);
 		if (strcmp(sub, "/config") == 0) return handle_config(st, resp);
-	}
-
-	if (!st->pg) {
-		return resp_err(resp, 503, "postgres pool unavailable");
-	}
-
-	if (strcmp(req->method, "GET") == 0) {
+		if (!st->pg) return resp_err(resp, 503, "postgres pool unavailable");
 		if (strcmp(sub, "/balance") == 0) return handle_balance(st, req, resp);
 		if (strcmp(sub, "/daily/status") == 0) return handle_daily_status(st, req, resp);
-		if (strcmp(sub, "/transactions") == 0) return handle_transactions(st, req, resp);
-		return resp_err(resp, 404, "not found");
+		return handle_transactions(st, req, resp);
 	}
 
 	if (strcmp(req->method, "POST") == 0) {
+		if (!is_post) return resp_err(resp, 405, "method not allowed");
+		if (!st->pg) return resp_err(resp, 503, "postgres pool unavailable");
 		if (strcmp(sub, "/daily") == 0) return handle_daily(st, req, resp);
-		if (strcmp(sub, "/exchange") == 0) return handle_exchange(st, req, resp);
-		return resp_err(resp, 404, "not found");
+		return handle_exchange(st, req, resp);
 	}
 
 	return resp_err(resp, 405, "method not allowed");
 }
 
 static void tix_destroy(void *state) {
-	free(state);
+	tix_state *st = state;
+	if (!st) return;
+	pthread_mutex_destroy(&st->rate_mu);
+	free(st);
 }
 
 static const hw_app_module ROBLOX_TIX_MOD = {

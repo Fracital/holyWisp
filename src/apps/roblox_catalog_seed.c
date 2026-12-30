@@ -135,6 +135,7 @@ static int jp_hex4(const char *s, uint32_t *out) {
 
 static int buf_append_utf8(hw_buf *b, uint32_t cp) {
 	uint8_t u[4];
+	if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) cp = 0xFFFDu;
 	if (cp <= 0x7Fu) {
 		u[0] = (uint8_t)cp;
 		return hw_buf_append(b, u, 1);
@@ -147,14 +148,12 @@ static int buf_append_utf8(hw_buf *b, uint32_t cp) {
 		u[1] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
 		u[2] = (uint8_t)(0x80u | (cp & 0x3Fu));
 		return hw_buf_append(b, u, 3);
-	} else if (cp <= 0x10FFFFu) {
-		u[0] = (uint8_t)(0xF0u | (cp >> 18));
-		u[1] = (uint8_t)(0x80u | ((cp >> 12) & 0x3Fu));
-		u[2] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
-		u[3] = (uint8_t)(0x80u | (cp & 0x3Fu));
-		return hw_buf_append(b, u, 4);
 	}
-	return 0;
+	u[0] = (uint8_t)(0xF0u | (cp >> 18));
+	u[1] = (uint8_t)(0x80u | ((cp >> 12) & 0x3Fu));
+	u[2] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
+	u[3] = (uint8_t)(0x80u | (cp & 0x3Fu));
+	return hw_buf_append(b, u, 4);
 }
 
 static char *jp_parse_raw_string(jparser *p, size_t *out_len) {
@@ -206,13 +205,20 @@ static char *jp_parse_raw_string(jparser *p, size_t *out_len) {
 				uint32_t cp = 0;
 				if (jp_hex4(p->s + p->pos, &cp) != 0) goto fail;
 				p->pos += 4;
-				if (cp >= 0xD800u && cp <= 0xDBFFu && p->pos + 6 <= p->len && p->s[p->pos] == '\\' &&
-				    p->s[p->pos + 1] == 'u') {
-					uint32_t lo = 0;
-					if (jp_hex4(p->s + p->pos + 2, &lo) == 0 && lo >= 0xDC00u && lo <= 0xDFFFu) {
-						cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
-						p->pos += 6;
+				if (cp >= 0xD800u && cp <= 0xDBFFu) {
+					if (p->pos + 6 <= p->len && p->s[p->pos] == '\\' && p->s[p->pos + 1] == 'u') {
+						uint32_t lo = 0;
+						if (jp_hex4(p->s + p->pos + 2, &lo) == 0 && lo >= 0xDC00u && lo <= 0xDFFFu) {
+							cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+							p->pos += 6;
+						} else {
+							cp = 0xFFFDu;
+						}
+					} else {
+						cp = 0xFFFDu;
 					}
+				} else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+					cp = 0xFFFDu;
 				}
 				if (buf_append_utf8(&b, cp) != 0) goto fail;
 				break;
@@ -220,6 +226,8 @@ static char *jp_parse_raw_string(jparser *p, size_t *out_len) {
 			default:
 				goto fail;
 			}
+		} else if ((unsigned char)c < 0x20u) {
+			goto fail;
 		} else {
 			if (hw_buf_append_u8(&b, (uint8_t)c) != 0) goto fail;
 		}
@@ -407,16 +415,24 @@ static jv *jp_parse_val(jparser *p) {
 		size_t start = p->pos;
 		int is_float = 0;
 		if (p->s[p->pos] == '-') p->pos++;
-		while (p->pos < p->len && isdigit((unsigned char)p->s[p->pos])) p->pos++;
+		if (p->pos >= p->len || !isdigit((unsigned char)p->s[p->pos])) return NULL;
+		if (p->s[p->pos] == '0') {
+			p->pos++;
+			if (p->pos < p->len && isdigit((unsigned char)p->s[p->pos])) return NULL;
+		} else {
+			while (p->pos < p->len && isdigit((unsigned char)p->s[p->pos])) p->pos++;
+		}
 		if (p->pos < p->len && p->s[p->pos] == '.') {
 			is_float = 1;
 			p->pos++;
+			if (p->pos >= p->len || !isdigit((unsigned char)p->s[p->pos])) return NULL;
 			while (p->pos < p->len && isdigit((unsigned char)p->s[p->pos])) p->pos++;
 		}
 		if (p->pos < p->len && (p->s[p->pos] == 'e' || p->s[p->pos] == 'E')) {
 			is_float = 1;
 			p->pos++;
 			if (p->pos < p->len && (p->s[p->pos] == '+' || p->s[p->pos] == '-')) p->pos++;
+			if (p->pos >= p->len || !isdigit((unsigned char)p->s[p->pos])) return NULL;
 			while (p->pos < p->len && isdigit((unsigned char)p->s[p->pos])) p->pos++;
 		}
 		size_t nlen = p->pos - start;
@@ -428,12 +444,34 @@ static jv *jp_parse_val(jparser *p) {
 		if (!v) return NULL;
 		v->raw_start = p->s + start;
 		v->raw_len = nlen;
+		errno = 0;
 		if (is_float) {
+			char *endp = NULL;
 			v->type = JV_DOUBLE;
-			v->u.d = strtod(nbuf, NULL);
+			v->u.d = strtod(nbuf, &endp);
+			if (endp != nbuf + nlen || errno == ERANGE) {
+				free(v);
+				return NULL;
+			}
 		} else {
-			v->type = JV_INT;
-			v->u.i = (int64_t)strtoll(nbuf, NULL, 10);
+			char *endp = NULL;
+			long long lv = strtoll(nbuf, &endp, 10);
+			if (endp != nbuf + nlen) {
+				free(v);
+				return NULL;
+			}
+			if (errno == ERANGE) {
+				errno = 0;
+				v->type = JV_DOUBLE;
+				v->u.d = strtod(nbuf, &endp);
+				if (endp != nbuf + nlen) {
+					free(v);
+					return NULL;
+				}
+			} else {
+				v->type = JV_INT;
+				v->u.i = (int64_t)lv;
+			}
 		}
 		return v;
 	}
@@ -441,8 +479,16 @@ static jv *jp_parse_val(jparser *p) {
 }
 
 static jv *jv_parse(const char *src, size_t len) {
+	if (!src) return NULL;
 	jparser p = {.s = src, .len = len, .pos = 0, .depth = 0};
-	return jp_parse_val(&p);
+	jv *v = jp_parse_val(&p);
+	if (!v) return NULL;
+	jp_ws(&p);
+	if (p.pos != p.len) {
+		jv_free(v);
+		return NULL;
+	}
+	return v;
 }
 
 static const jv *jv_get(const jv *obj, const char *key) {
@@ -586,27 +632,34 @@ static int write_file_atomic(const char *path, const void *data, size_t len) {
 }
 
 static char *read_file_all(const char *path, size_t *out_len) {
-	FILE *fp = fopen(path, "rb");
-	if (!fp) return NULL;
-	if (fseek(fp, 0, SEEK_END) != 0) {
-		fclose(fp);
+	int fd = open(path, O_RDONLY | O_NONBLOCK);
+	if (fd < 0) return NULL;
+	struct stat st;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (uint64_t)st.st_size > SEED_MAX_FILE_BYTES) {
+		close(fd);
 		return NULL;
 	}
-	long sz = ftell(fp);
-	if (sz <= 0 || (size_t)sz > SEED_MAX_FILE_BYTES) {
-		fclose(fp);
-		return NULL;
-	}
-	rewind(fp);
-	char *buf = malloc((size_t)sz + 1u);
+	size_t sz = (size_t)st.st_size;
+	char *buf = malloc(sz + 1u);
 	if (!buf) {
-		fclose(fp);
+		close(fd);
 		return NULL;
 	}
-	size_t rd = fread(buf, 1, (size_t)sz, fp);
-	fclose(fp);
-	buf[rd] = '\0';
-	if (out_len) *out_len = rd;
+	size_t off = 0;
+	while (off < sz) {
+		ssize_t rd = read(fd, buf + off, sz - off);
+		if (rd < 0) {
+			if (errno == EINTR) continue;
+			free(buf);
+			close(fd);
+			return NULL;
+		}
+		if (rd == 0) break;
+		off += (size_t)rd;
+	}
+	close(fd);
+	buf[off] = '\0';
+	if (out_len) *out_len = off;
 	return buf;
 }
 
@@ -639,24 +692,64 @@ static int buf_fmt(hw_buf *b, const char *fmt, ...) {
 
 static int buf_json_str(hw_buf *b, const char *s) {
 	if (buf_putc(b, '"') != 0) return -1;
-	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+	const unsigned char *p = (const unsigned char *)(s ? s : "");
+	while (*p) {
 		unsigned char c = *p;
 		char esc[8];
 		if (c == '"' || c == '\\') {
 			esc[0] = '\\';
 			esc[1] = (char)c;
 			if (hw_buf_append(b, esc, 2) != 0) return -1;
+			p++;
+		} else if (c == '\b') {
+			if (hw_buf_append(b, "\\b", 2) != 0) return -1;
+			p++;
+		} else if (c == '\f') {
+			if (hw_buf_append(b, "\\f", 2) != 0) return -1;
+			p++;
 		} else if (c == '\n') {
 			if (hw_buf_append(b, "\\n", 2) != 0) return -1;
+			p++;
 		} else if (c == '\r') {
 			if (hw_buf_append(b, "\\r", 2) != 0) return -1;
+			p++;
 		} else if (c == '\t') {
 			if (hw_buf_append(b, "\\t", 2) != 0) return -1;
-		} else if (c < 0x20) {
+			p++;
+		} else if (c < 0x20u) {
 			int k = snprintf(esc, sizeof(esc), "\\u%04x", (unsigned int)c);
-			if (k < 0 || hw_buf_append(b, esc, (size_t)k) != 0) return -1;
-		} else {
+			if (k < 0 || (size_t)k >= sizeof(esc) || hw_buf_append(b, esc, (size_t)k) != 0) return -1;
+			p++;
+		} else if (c < 0x80u) {
 			if (hw_buf_append_u8(b, c) != 0) return -1;
+			p++;
+		} else if (c >= 0xC2u && c <= 0xDFu && (p[1] & 0xC0u) == 0x80u) {
+			if (hw_buf_append(b, p, 2) != 0) return -1;
+			p += 2;
+		} else if (c >= 0xE0u && c <= 0xEFu && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u) {
+			uint32_t cp = ((uint32_t)(c & 0x0Fu) << 12) | ((uint32_t)(p[1] & 0x3Fu) << 6) | (uint32_t)(p[2] & 0x3Fu);
+			if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+				if (hw_buf_append(b, "\\ufffd", 6) != 0) return -1;
+				p++;
+			} else {
+				if (hw_buf_append(b, p, 3) != 0) return -1;
+				p += 3;
+			}
+		} else if (c >= 0xF0u && c <= 0xF4u && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u &&
+		           (p[3] & 0xC0u) == 0x80u) {
+			uint32_t cp = ((uint32_t)(c & 0x07u) << 18) | ((uint32_t)(p[1] & 0x3Fu) << 12) |
+			              ((uint32_t)(p[2] & 0x3Fu) << 6) | (uint32_t)(p[3] & 0x3Fu);
+			if (cp < 0x10000u || cp > 0x10FFFFu) {
+				if (hw_buf_append(b, "\\ufffd", 6) != 0) return -1;
+				p++;
+			} else {
+				if (hw_buf_append(b, p, 4) != 0) return -1;
+				p += 4;
+			}
+		} else {
+			// Replace invalid UTF-8 lead/continuation byte with U+FFFD so output JSON stays valid UTF-8.
+			if (hw_buf_append(b, "\\ufffd", 6) != 0) return -1;
+			p++;
 		}
 	}
 	return buf_putc(b, '"');
@@ -711,6 +804,9 @@ typedef struct cat_item {
 	int64_t favorite_count;
 	int is_limited;
 	int is_off_sale;
+	int bundle_type;
+	char *bundled_items_json;
+	char item_restrictions_json[256];
 	char year[8];
 	char thumbnail_url[512];
 } cat_item;
@@ -779,7 +875,10 @@ static void store_free(seed_store *s) {
 		free(s->tb[i].raw_json);
 	}
 	free(s->tb);
-	for (size_t i = 0; i < s->cat_len; i++) free(s->cat[i].description);
+	for (size_t i = 0; i < s->cat_len; i++) {
+		free(s->cat[i].description);
+		free(s->cat[i].bundled_items_json);
+	}
 	free(s->cat);
 	for (size_t i = 0; i < s->badge_len; i++) free(s->badges[i].description);
 	free(s->badges);
@@ -854,16 +953,30 @@ static int64_t store_find_place(const seed_store *s, int64_t uid) {
 
 static const char *toolbox_type_name(int type_id) {
 	switch (type_id) {
+	case 1:
+		return "Image";
 	case 3:
 		return "Audio";
+	case 4:
+		return "Mesh";
+	case 5:
+		return "Lua";
+	case 9:
+		return "Place";
 	case 10:
 		return "Model";
 	case 13:
 		return "Decal";
+	case 24:
+		return "Animation";
 	case 38:
 		return "Plugin";
+	case 39:
+		return "SolidModel";
 	case 40:
 		return "MeshPart";
+	case 62:
+		return "Video";
 	default:
 		return "Asset";
 	}
@@ -882,26 +995,88 @@ static void map_catalog_asset_type(int at, const char *item_type, int is_limited
 	} else {
 		switch (at) {
 		case 2:
+			s = "tshirt";
+			l = "T-Shirt";
+			m = "tshirt";
+			c = "clothing";
+			sc = "Classic T-Shirts";
+			break;
 		case 11:
-		case 64:
-		case 65:
-		case 67:
-		case 68:
 			s = "shirt";
-			l = (at == 2) ? "T-Shirt" : "Shirt";
+			l = "Shirt";
 			m = "shirt";
 			c = "clothing";
-			sc = (at == 11) ? "Classic Shirts" : "Tops";
+			sc = "Classic Shirts";
+			break;
+		case 64:
+			s = "tshirt";
+			l = "T-Shirt Accessory";
+			m = "tshirt";
+			c = "clothing";
+			sc = "T-Shirts";
+			break;
+		case 65:
+			s = "shirt";
+			l = "Shirt Accessory";
+			m = "shirt";
+			c = "clothing";
+			sc = "Shirts";
+			break;
+		case 67:
+			s = "shirt";
+			l = "Jacket Accessory";
+			m = "shirt";
+			c = "clothing";
+			sc = "Jackets";
+			break;
+		case 68:
+			s = "shirt";
+			l = "Sweater Accessory";
+			m = "shirt";
+			c = "clothing";
+			sc = "Sweaters";
 			break;
 		case 12:
-		case 66:
-		case 69:
-		case 72:
 			s = "pants";
 			l = "Pants";
 			m = "pants";
 			c = "clothing";
-			sc = (at == 12) ? "Classic Pants" : "Bottoms";
+			sc = "Classic Pants";
+			break;
+		case 66:
+			s = "pants";
+			l = "Pants Accessory";
+			m = "pants";
+			c = "clothing";
+			sc = "Pants";
+			break;
+		case 69:
+			s = "pants";
+			l = "Shorts Accessory";
+			m = "pants";
+			c = "clothing";
+			sc = "Shorts";
+			break;
+		case 72:
+			s = "pants";
+			l = "Dress Skirt Accessory";
+			m = "pants";
+			c = "clothing";
+			sc = "Dresses & Skirts";
+			break;
+		case 70:
+			s = "accessory";
+			l = "Left Shoe Accessory";
+			m = "accessory";
+			c = "clothing";
+			sc = "Shoes";
+			break;
+		case 71:
+			s = "accessory";
+			l = "Right Shoe Accessory";
+			m = "accessory";
+			c = "clothing";
+			sc = "Shoes";
 			break;
 		case 8:
 			s = "hat";
@@ -911,10 +1086,16 @@ static void map_catalog_asset_type(int at, const char *item_type, int is_limited
 			sc = "Head";
 			break;
 		case 17:
+			s = "head";
+			l = "Head";
+			m = "head";
+			c = "heads";
+			sc = "Classic Heads";
+			break;
 		case 79:
 			s = "head";
 			l = "Dynamic Head";
-			m = "face";
+			m = "head";
 			c = "heads";
 			sc = "Dynamic Head";
 			break;
@@ -932,61 +1113,194 @@ static void map_catalog_asset_type(int at, const char *item_type, int is_limited
 			c = "accessories";
 			sc = "Gear";
 			break;
+		case 27:
+			s = "body_part";
+			l = "Torso";
+			m = "accessory";
+			c = "characters";
+			sc = "Body Parts";
+			break;
+		case 28:
+			s = "body_part";
+			l = "Right Arm";
+			m = "accessory";
+			c = "characters";
+			sc = "Body Parts";
+			break;
+		case 29:
+			s = "body_part";
+			l = "Left Arm";
+			m = "accessory";
+			c = "characters";
+			sc = "Body Parts";
+			break;
+		case 30:
+			s = "body_part";
+			l = "Left Leg";
+			m = "accessory";
+			c = "characters";
+			sc = "Body Parts";
+			break;
+		case 31:
+			s = "body_part";
+			l = "Right Leg";
+			m = "accessory";
+			c = "characters";
+			sc = "Body Parts";
+			break;
+		case 32:
+			s = "bundle";
+			l = "Package";
+			m = "bundle";
+			c = "characters";
+			sc = "Packages";
+			break;
 		case 41:
 			s = "accessory";
 			l = "Hair Accessory";
-			m = "hat";
+			m = "accessory";
 			c = "accessories";
-			sc = "Head";
+			sc = "Hair";
 			break;
 		case 42:
 			s = "accessory";
 			l = "Face Accessory";
-			m = "face";
+			m = "accessory";
 			c = "accessories";
 			sc = "Face";
 			break;
 		case 43:
 			s = "accessory";
 			l = "Neck Accessory";
-			m = "hat";
+			m = "accessory";
 			c = "accessories";
 			sc = "Neck";
 			break;
 		case 44:
 			s = "accessory";
 			l = "Shoulder Accessory";
-			m = "hat";
+			m = "accessory";
 			c = "accessories";
 			sc = "Shoulder";
 			break;
 		case 45:
 			s = "accessory";
 			l = "Front Accessory";
-			m = "hat";
+			m = "accessory";
 			c = "accessories";
 			sc = "Front";
 			break;
 		case 46:
 			s = "accessory";
 			l = "Back Accessory";
-			m = "hat";
+			m = "accessory";
 			c = "accessories";
 			sc = "Back";
 			break;
 		case 47:
 			s = "accessory";
 			l = "Waist Accessory";
-			m = "hat";
+			m = "accessory";
 			c = "accessories";
 			sc = "Waist";
+			break;
+		case 76:
+			s = "accessory";
+			l = "Eyebrow Accessory";
+			m = "accessory";
+			c = "heads";
+			sc = "Eyebrows";
+			break;
+		case 77:
+			s = "accessory";
+			l = "Eyelash Accessory";
+			m = "accessory";
+			c = "heads";
+			sc = "Eyelashes";
+			break;
+		case 24:
+			s = "animation";
+			l = "Animation";
+			m = "animation";
+			c = "animations";
+			sc = "Animations";
+			break;
+		case 48:
+			s = "animation";
+			l = "Climb Animation";
+			m = "animation";
+			c = "animations";
+			sc = "Climb";
+			break;
+		case 49:
+			s = "animation";
+			l = "Death Animation";
+			m = "animation";
+			c = "animations";
+			sc = "Death";
+			break;
+		case 50:
+			s = "animation";
+			l = "Fall Animation";
+			m = "animation";
+			c = "animations";
+			sc = "Fall";
+			break;
+		case 51:
+			s = "animation";
+			l = "Idle Animation";
+			m = "animation";
+			c = "animations";
+			sc = "Idle";
+			break;
+		case 52:
+			s = "animation";
+			l = "Jump Animation";
+			m = "animation";
+			c = "animations";
+			sc = "Jump";
+			break;
+		case 53:
+			s = "animation";
+			l = "Run Animation";
+			m = "animation";
+			c = "animations";
+			sc = "Run";
+			break;
+		case 54:
+			s = "animation";
+			l = "Swim Animation";
+			m = "animation";
+			c = "animations";
+			sc = "Swim";
+			break;
+		case 55:
+			s = "animation";
+			l = "Walk Animation";
+			m = "animation";
+			c = "animations";
+			sc = "Walk";
+			break;
+		case 56:
+			s = "animation";
+			l = "Pose Animation";
+			m = "animation";
+			c = "animations";
+			sc = "Pose";
 			break;
 		case 61:
 			s = "animation";
 			l = "Emote Animation";
-			m = "room_item";
+			m = "animation";
 			c = "animations";
-			sc = "Animations";
+			sc = "Emotes";
+			break;
+		case 78:
+			s = "animation";
+			l = "Mood Animation";
+			m = "animation";
+			c = "animations";
+			sc = "Moods";
 			break;
 		default:
 			break;
@@ -1001,6 +1315,10 @@ static void map_catalog_asset_type(int at, const char *item_type, int is_limited
 }
 
 static void build_pg_text_array(const jv *arr1, const jv *arr2, char *out, size_t cap) {
+	if (!out || cap < 3) {
+		if (out && cap > 0) out[0] = '\0';
+		return;
+	}
 	hw_buf b;
 	hw_buf_init(&b);
 	(void)buf_putc(&b, '{');
@@ -1012,31 +1330,65 @@ static void build_pg_text_array(const jv *arr1, const jv *arr2, char *out, size_
 		for (size_t i = 0; i < a->u.a.len && count < 12; i++) {
 			const char *s = jv_str(a->u.a.items[i], NULL);
 			if (!s || !*s) continue;
-			if (count > 0) (void)buf_putc(&b, ',');
-			(void)buf_putc(&b, '"');
-			for (const char *p = s; *p; p++) {
-				if (*p == '"' || *p == '\\') (void)buf_putc(&b, '\\');
-				(void)buf_putc(&b, *p);
+			hw_buf elem;
+			hw_buf_init(&elem);
+			int eok = (buf_putc(&elem, '"') == 0);
+			for (const unsigned char *p = (const unsigned char *)s; eok && *p; p++) {
+				if (*p < 0x20u) continue;
+				if (*p == '"' || *p == '\\') eok = (buf_putc(&elem, '\\') == 0);
+				if (eok) eok = (hw_buf_append_u8(&elem, *p) == 0);
 			}
-			(void)buf_putc(&b, '"');
-			count++;
+			if (eok) eok = (buf_putc(&elem, '"') == 0);
+			size_t need = hw_buf_avail(&elem) + (count > 0 ? 1u : 0u);
+			// Reserve 2 bytes for closing '}' and NUL terminator.
+			if (eok && hw_buf_avail(&b) + need + 2u <= cap) {
+				if (count > 0) (void)buf_putc(&b, ',');
+				if (hw_buf_append(&b, hw_buf_head(&elem), hw_buf_avail(&elem)) == 0) count++;
+			}
+			hw_buf_free(&elem);
 		}
 	}
 	(void)buf_putc(&b, '}');
 	size_t n = hw_buf_avail(&b);
-	if (n >= cap) n = cap - 1u;
-	if (n > 0) memcpy(out, hw_buf_head(&b), n);
-	out[n] = '\0';
+	if (n >= cap) {
+		memcpy(out, "{}", 3);
+	} else {
+		if (n > 0) memcpy(out, hw_buf_head(&b), n);
+		out[n] = '\0';
+	}
 	hw_buf_free(&b);
 }
 
 static void store_upsert_tb(seed_store *s, const tb_item *it) {
-	if (it->asset_id <= 0 || !it->name[0]) return;
+	if (it->asset_id <= 0 || !it->name[0]) {
+		free(it->description);
+		free(it->raw_json);
+		return;
+	}
 	for (size_t i = 0; i < s->tb_len; i++) {
 		if (s->tb[i].asset_id == it->asset_id) {
-			free(s->tb[i].description);
-			free(s->tb[i].raw_json);
-			s->tb[i] = *it;
+			tb_item merged = *it;
+			if ((!merged.description || !merged.description[0]) && s->tb[i].description && s->tb[i].description[0]) {
+				free(merged.description);
+				merged.description = s->tb[i].description;
+			} else {
+				free(s->tb[i].description);
+			}
+			if ((!merged.raw_json || strcmp(merged.raw_json, "{}") == 0) && s->tb[i].raw_json &&
+			    strcmp(s->tb[i].raw_json, "{}") != 0) {
+				free(merged.raw_json);
+				merged.raw_json = s->tb[i].raw_json;
+			} else {
+				free(s->tb[i].raw_json);
+			}
+			if (!merged.thumbnail_url[0] && s->tb[i].thumbnail_url[0]) {
+				snprintf(merged.thumbnail_url, sizeof(merged.thumbnail_url), "%s", s->tb[i].thumbnail_url);
+			}
+			if ((!merged.tags_pg[0] || strcmp(merged.tags_pg, "{}") == 0) && s->tb[i].tags_pg[0] &&
+			    strcmp(s->tb[i].tags_pg, "{}") != 0) {
+				snprintf(merged.tags_pg, sizeof(merged.tags_pg), "%s", s->tb[i].tags_pg);
+			}
+			s->tb[i] = merged;
 			return;
 		}
 	}
@@ -1055,11 +1407,36 @@ static void store_upsert_tb(seed_store *s, const tb_item *it) {
 }
 
 static void store_upsert_cat(seed_store *s, const cat_item *it) {
-	if (it->id <= 0 || !it->name[0]) return;
+	if (it->id <= 0 || !it->name[0]) {
+		free(it->description);
+		free(it->bundled_items_json);
+		return;
+	}
 	for (size_t i = 0; i < s->cat_len; i++) {
 		if (s->cat[i].id == it->id) {
-			free(s->cat[i].description);
-			s->cat[i] = *it;
+			cat_item merged = *it;
+			if ((!merged.description || !merged.description[0]) && s->cat[i].description && s->cat[i].description[0]) {
+				free(merged.description);
+				merged.description = s->cat[i].description;
+			} else {
+				free(s->cat[i].description);
+			}
+			if (!merged.bundled_items_json && s->cat[i].bundled_items_json) {
+				merged.bundled_items_json = s->cat[i].bundled_items_json;
+			} else {
+				free(s->cat[i].bundled_items_json);
+			}
+			if (merged.bundle_type <= 0 && s->cat[i].bundle_type > 0) merged.bundle_type = s->cat[i].bundle_type;
+			if (!merged.thumbnail_url[0] && s->cat[i].thumbnail_url[0]) {
+				snprintf(merged.thumbnail_url, sizeof(merged.thumbnail_url), "%s", s->cat[i].thumbnail_url);
+			}
+			if (strcmp(merged.item_restrictions_json, "[]") == 0 && s->cat[i].item_restrictions_json[0] &&
+			    strcmp(s->cat[i].item_restrictions_json, "[]") != 0) {
+				snprintf(merged.item_restrictions_json, sizeof(merged.item_restrictions_json), "%s",
+				         s->cat[i].item_restrictions_json);
+				if (s->cat[i].is_limited) merged.is_limited = 1;
+			}
+			s->cat[i] = merged;
 			return;
 		}
 	}
@@ -1068,6 +1445,7 @@ static void store_upsert_cat(seed_store *s, const cat_item *it) {
 		cat_item *nc_arr = realloc(s->cat, nc * sizeof(*nc_arr));
 		if (!nc_arr) {
 			free(it->description);
+			free(it->bundled_items_json);
 			return;
 		}
 		s->cat = nc_arr;
@@ -1077,11 +1455,25 @@ static void store_upsert_cat(seed_store *s, const cat_item *it) {
 }
 
 static void store_upsert_badge(seed_store *s, const badge_item *it) {
-	if (it->badge_id <= 0 || it->place_id <= 0 || !it->name[0]) return;
+	if (it->badge_id <= 0 || it->place_id <= 0 || !it->name[0]) {
+		free(it->description);
+		return;
+	}
 	for (size_t i = 0; i < s->badge_len; i++) {
 		if (s->badges[i].badge_id == it->badge_id) {
-			free(s->badges[i].description);
-			s->badges[i] = *it;
+			badge_item merged = *it;
+			if ((!merged.description || !merged.description[0]) && s->badges[i].description &&
+			    s->badges[i].description[0]) {
+				free(merged.description);
+				merged.description = s->badges[i].description;
+			} else {
+				free(s->badges[i].description);
+			}
+			if (!merged.icon_url[0] && s->badges[i].icon_url[0]) {
+				snprintf(merged.icon_url, sizeof(merged.icon_url), "%s", s->badges[i].icon_url);
+			}
+			if (merged.icon_id <= 0 && s->badges[i].icon_id > 0) merged.icon_id = s->badges[i].icon_id;
+			s->badges[i] = merged;
 			return;
 		}
 	}
@@ -1099,11 +1491,25 @@ static void store_upsert_badge(seed_store *s, const badge_item *it) {
 }
 
 static void store_upsert_pass(seed_store *s, const pass_item *it) {
-	if (it->pass_id <= 0 || it->place_id <= 0 || !it->name[0]) return;
+	if (it->pass_id <= 0 || it->place_id <= 0 || !it->name[0]) {
+		free(it->description);
+		return;
+	}
 	for (size_t i = 0; i < s->pass_len; i++) {
 		if (s->passes[i].pass_id == it->pass_id) {
-			free(s->passes[i].description);
-			s->passes[i] = *it;
+			pass_item merged = *it;
+			if ((!merged.description || !merged.description[0]) && s->passes[i].description &&
+			    s->passes[i].description[0]) {
+				free(merged.description);
+				merged.description = s->passes[i].description;
+			} else {
+				free(s->passes[i].description);
+			}
+			if (!merged.icon_url[0] && s->passes[i].icon_url[0]) {
+				snprintf(merged.icon_url, sizeof(merged.icon_url), "%s", s->passes[i].icon_url);
+			}
+			if (merged.icon_id <= 0 && s->passes[i].icon_id > 0) merged.icon_id = s->passes[i].icon_id;
+			s->passes[i] = merged;
 			return;
 		}
 	}
@@ -1121,11 +1527,25 @@ static void store_upsert_pass(seed_store *s, const pass_item *it) {
 }
 
 static void store_upsert_devprod(seed_store *s, const devprod_item *it) {
-	if (it->product_id <= 0 || it->place_id <= 0 || !it->name[0]) return;
+	if (it->product_id <= 0 || it->place_id <= 0 || !it->name[0]) {
+		free(it->description);
+		return;
+	}
 	for (size_t i = 0; i < s->devprod_len; i++) {
 		if (s->devprods[i].product_id == it->product_id) {
-			free(s->devprods[i].description);
-			s->devprods[i] = *it;
+			devprod_item merged = *it;
+			if ((!merged.description || !merged.description[0]) && s->devprods[i].description &&
+			    s->devprods[i].description[0]) {
+				free(merged.description);
+				merged.description = s->devprods[i].description;
+			} else {
+				free(s->devprods[i].description);
+			}
+			if (!merged.icon_url[0] && s->devprods[i].icon_url[0]) {
+				snprintf(merged.icon_url, sizeof(merged.icon_url), "%s", s->devprods[i].icon_url);
+			}
+			if (merged.icon_id <= 0 && s->devprods[i].icon_id > 0) merged.icon_id = s->devprods[i].icon_id;
+			s->devprods[i] = merged;
 			return;
 		}
 	}
@@ -1144,6 +1564,12 @@ static void store_upsert_devprod(seed_store *s, const devprod_item *it) {
 
 // ---- File ingestion passes --------------------------------------------------------------------
 
+static int is_safe_thumb_url(const char *url) {
+	if (!url || !*url) return 0;
+	if (strncmp(url, "https://", 8) == 0 || strncmp(url, "http://", 7) == 0 || url[0] == '/') return 1;
+	return 0;
+}
+
 static void ingest_thumbnails(seed_store *s, const jv *root) {
 	const jv *data = jv_get(root, "data");
 	if (!data || data->type != JV_ARRAY) return;
@@ -1152,7 +1578,7 @@ static void ingest_thumbnails(seed_store *s, const jv *root) {
 		int64_t tid = jv_i64(jv_get(it, "targetId"), 0);
 		const char *state = jv_str(jv_get(it, "state"), "");
 		const char *url = jv_str(jv_get(it, "imageUrl"), "");
-		if (tid > 0 && strcmp(state, "Completed") == 0 && url[0]) {
+		if (tid > 0 && strcmp(state, "Completed") == 0 && is_safe_thumb_url(url)) {
 			store_add_thumb(s, tid, url);
 		}
 	}
@@ -1214,23 +1640,80 @@ static void ingest_catalog_one(seed_store *s, const jv *it) {
 	rec.asset_type_id = (int)jv_i64(jv_get(it, "assetType"), 0);
 	snprintf(rec.name, sizeof(rec.name), "%s", name);
 	rec.description = xstrdup(jv_str(jv_get(it, "description"), ""));
-	rec.creator_id = jv_i64(jv_get(it, "creatorTargetId"), 1);
+	const jv *creator_obj = jv_get(it, "creator");
+	rec.creator_id = jv_i64(jv_get(it, "creatorTargetId"), jv_i64(jv_get(creator_obj, "id"), 1));
 	if (rec.creator_id <= 0) rec.creator_id = 1;
-	snprintf(rec.creator_name, sizeof(rec.creator_name), "%s", jv_str(jv_get(it, "creatorName"), "Roblox"));
-	rec.creator_verified = jv_bool(jv_get(it, "creatorHasVerifiedBadge"), 0);
+	const char *cname = jv_str(jv_get(it, "creatorName"), "");
+	if (!cname[0]) cname = jv_str(jv_get(creator_obj, "name"), "Roblox");
+	snprintf(rec.creator_name, sizeof(rec.creator_name), "%s", cname);
+	rec.creator_verified =
+	    jv_bool(jv_get(it, "creatorHasVerifiedBadge"), jv_bool(jv_get(creator_obj, "hasVerifiedBadge"), 0));
 	rec.price = jv_i64(jv_get(it, "price"), 0);
+	if (rec.price < 0) rec.price = 0;
 	rec.lowest_price = jv_i64(jv_get(it, "lowestPrice"), rec.price);
 	if (rec.lowest_price <= 0) rec.lowest_price = jv_i64(jv_get(it, "lowestResalePrice"), rec.price);
+	if (rec.lowest_price < 0) rec.lowest_price = 0;
 	rec.favorite_count = jv_i64(jv_get(it, "favoriteCount"), 0);
+	if (rec.favorite_count < 0) rec.favorite_count = 0;
 	rec.is_off_sale = jv_bool(jv_get(it, "isOffSale"), 0);
+	const char *pstatus = jv_str(jv_get(it, "priceStatus"), "");
+	if (!rec.is_off_sale && rec.price == 0 && strcasecmp(pstatus, "Off Sale") == 0) {
+		rec.is_off_sale = 1;
+	}
 
+	snprintf(rec.item_restrictions_json, sizeof(rec.item_restrictions_json), "[]");
 	const jv *restr = jv_get(it, "itemRestrictions");
 	if (restr && restr->type == JV_ARRAY) {
+		hw_buf rb;
+		hw_buf_init(&rb);
+		int rok = (buf_putc(&rb, '[') == 0);
+		int rcount = 0;
 		for (size_t i = 0; i < restr->u.a.len; i++) {
 			const char *r = jv_str(restr->u.a.items[i], "");
+			if (!r[0]) continue;
 			if (strcasestr(r, "Limited") != NULL || strcasestr(r, "Collectible") != NULL) {
 				rec.is_limited = 1;
-				break;
+			}
+			hw_buf elem;
+			hw_buf_init(&elem);
+			int eok = (buf_json_str(&elem, r) == 0);
+			size_t need = hw_buf_avail(&elem) + (rcount > 0 ? 1u : 0u);
+			if (rok && eok && hw_buf_avail(&rb) + need + 2u <= sizeof(rec.item_restrictions_json)) {
+				if (rcount > 0) rok = (buf_putc(&rb, ',') == 0);
+				if (rok) rok = (hw_buf_append(&rb, hw_buf_head(&elem), hw_buf_avail(&elem)) == 0);
+				if (rok) rcount++;
+			}
+			hw_buf_free(&elem);
+		}
+		if (rok && buf_putc(&rb, ']') == 0 && hw_buf_avail(&rb) < sizeof(rec.item_restrictions_json)) {
+			memcpy(rec.item_restrictions_json, hw_buf_head(&rb), hw_buf_avail(&rb));
+			rec.item_restrictions_json[hw_buf_avail(&rb)] = '\0';
+		}
+		hw_buf_free(&rb);
+	}
+
+	if (strcasecmp(rec.item_type, "Bundle") == 0) {
+		const jv *bt = jv_get(it, "bundleType");
+		if (bt && bt->type == JV_STRING) {
+			const char *bts = jv_str(bt, "");
+			if (strcasecmp(bts, "BodyParts") == 0)
+				rec.bundle_type = 1;
+			else if (strcasecmp(bts, "AvatarAnimations") == 0)
+				rec.bundle_type = 2;
+			else if (strcasecmp(bts, "Shoes") == 0)
+				rec.bundle_type = 3;
+			else if (strcasecmp(bts, "DynamicHead") == 0)
+				rec.bundle_type = 4;
+		} else {
+			rec.bundle_type = (int)jv_i64(bt, 0);
+		}
+		const jv *bi = jv_get(it, "bundledItems");
+		if (!bi) bi = jv_get(it, "items");
+		if (bi && bi->type == JV_ARRAY && bi->raw_start && bi->raw_len > 0) {
+			rec.bundled_items_json = malloc(bi->raw_len + 1u);
+			if (rec.bundled_items_json) {
+				memcpy(rec.bundled_items_json, bi->raw_start, bi->raw_len);
+				rec.bundled_items_json[bi->raw_len] = '\0';
 			}
 		}
 	}
@@ -1347,7 +1830,11 @@ static int cmp_strptr(const void *a, const void *b) {
 
 static int load_harvest_dir(const char *in_dir, seed_store *s) {
 	char raw_dir[PATH_MAX];
-	snprintf(raw_dir, sizeof(raw_dir), "%s/raw", in_dir);
+	int rdn = snprintf(raw_dir, sizeof(raw_dir), "%s/raw", in_dir);
+	if (rdn < 0 || (size_t)rdn >= sizeof(raw_dir)) {
+		fprintf(stderr, "roblox-seed: input path too long: '%s'\n", in_dir);
+		return -1;
+	}
 	DIR *dir = opendir(raw_dir);
 	if (!dir) {
 		fprintf(stderr, "roblox-seed: failed to open '%s': %s\n", raw_dir, strerror(errno));
@@ -1407,7 +1894,8 @@ static int load_harvest_dir(const char *in_dir, seed_store *s) {
 		const char *fn = files[i];
 		int is_tb = (strncmp(fn, "toolbox_details_", 16) == 0 || strncmp(fn, "toolbox_items_details_", 22) == 0);
 		int is_cat = (strncmp(fn, "catalog_cat_", 12) == 0 || strncmp(fn, "catalog_sub_", 12) == 0 ||
-		              strncmp(fn, "catalog_search_", 15) == 0 || strncmp(fn, "catalog_item_", 13) == 0);
+		              strncmp(fn, "catalog_search_", 15) == 0 || strncmp(fn, "catalog_item_", 13) == 0 ||
+		              strncmp(fn, "bundle_", 7) == 0 || strncmp(fn, "bundles_", 8) == 0);
 		int is_badge = (strncmp(fn, "badges_universe_", 16) == 0);
 		int is_pass = (strncmp(fn, "game_passes_universe_", 21) == 0);
 		int is_devp = (strncmp(fn, "devproducts_universe_", 21) == 0);
@@ -1523,7 +2011,10 @@ static int seed_postgres(const char *dsn, const seed_store *s) {
 	    "        $11::bigint, $12::bigint, $13, $14::text[], $15::jsonb, NOW()) "
 	    "ON CONFLICT (asset_id) DO UPDATE SET "
 	    "asset_type_id = EXCLUDED.asset_type_id, asset_type = EXCLUDED.asset_type, "
-	    "name = EXCLUDED.name, description = EXCLUDED.description, creator_id = EXCLUDED.creator_id, "
+	    "name = EXCLUDED.name, "
+	    "description = CASE WHEN EXCLUDED.description <> '' THEN EXCLUDED.description "
+	    "                   ELSE roblox_toolbox_items.description END, "
+	    "creator_id = EXCLUDED.creator_id, "
 	    "creator_name = EXCLUDED.creator_name, creator_type = EXCLUDED.creator_type, "
 	    "creator_verified = EXCLUDED.creator_verified, is_endorsed = EXCLUDED.is_endorsed, "
 	    "vote_up = EXCLUDED.vote_up, vote_down = EXCLUDED.vote_down, "
@@ -1568,7 +2059,9 @@ static int seed_postgres(const char *dsn, const seed_store *s) {
 	    "VALUES ($1::bigint, $2, '', $3, $4, $5, $5, $6::bigint, $7, $7, $1::bigint, $8, $9, "
 	    "        'roblox-catalog', $10, $11::bigint, TRUE) "
 	    "ON CONFLICT (place_id) DO UPDATE SET "
-	    "title = EXCLUDED.title, description = EXCLUDED.description, "
+	    "title = EXCLUDED.title, "
+	    "description = CASE WHEN EXCLUDED.description <> '' THEN EXCLUDED.description "
+	    "                   ELSE roblox_catalog_entries.description END, "
 	    "thumbnail_url = CASE WHEN EXCLUDED.thumbnail_url <> '' THEN EXCLUDED.thumbnail_url "
 	    "                     ELSE roblox_catalog_entries.thumbnail_url END, "
 	    "thumbnail_asset_url = CASE WHEN EXCLUDED.thumbnail_asset_url <> '' THEN EXCLUDED.thumbnail_asset_url "
@@ -1577,11 +2070,13 @@ static int seed_postgres(const char *dsn, const seed_store *s) {
 	    "favorites_count = EXCLUDED.favorites_count, updated_at = NOW() "
 	    "WHERE roblox_catalog_entries.asset_type <> 'place';";
 
-	static const char *const SQL_MKT_UPD = "UPDATE roblox_market_listings SET "
-	                                       "title = $2, category = $3, subcategory = $4, description = $5, "
-	                                       "thumbnail_url = CASE WHEN $6 <> '' THEN $6 ELSE thumbnail_url END, "
-	                                       "is_limited = $7::bool, price_units = $8::bigint, updated_at = NOW() "
-	                                       "WHERE item_key = $1 RETURNING listing_id;";
+	static const char *const SQL_MKT_UPD =
+	    "UPDATE roblox_market_listings SET "
+	    "item_type = $9, title = $2, category = $3, subcategory = $4, "
+	    "description = CASE WHEN $5 <> '' THEN $5 ELSE description END, "
+	    "thumbnail_url = CASE WHEN $6 <> '' THEN $6 ELSE thumbnail_url END, "
+	    "is_limited = $7::bool, price_units = $8::bigint, updated_at = NOW() "
+	    "WHERE item_key = $1 RETURNING listing_id;";
 
 	static const char *const SQL_MKT_INS =
 	    "INSERT INTO roblox_market_listings "
@@ -1616,7 +2111,7 @@ static int seed_postgres(const char *dsn, const seed_store *s) {
 		snprintf(item_key, sizeof(item_key), "asset_%" PRId64, it->id);
 		int64_t p = it->price > 0 ? it->price : (it->lowest_price > 0 ? it->lowest_price : 1);
 		snprintf(price_s, sizeof(price_s), "%" PRId64, p);
-		const char *uparams[8] = {
+		const char *uparams[9] = {
 		    item_key,
 		    it->name,
 		    it->category,
@@ -1625,8 +2120,9 @@ static int seed_postgres(const char *dsn, const seed_store *s) {
 		    it->thumbnail_url,
 		    it->is_limited ? "true" : "false",
 		    price_s,
+		    it->market_item_type,
 		};
-		pq_res *ures = pq.exec_params(conn, SQL_MKT_UPD, 8, NULL, uparams, NULL, NULL, 0);
+		pq_res *ures = pq.exec_params(conn, SQL_MKT_UPD, 9, NULL, uparams, NULL, NULL, 0);
 		int updated = (ures && pq.result_status(ures) == 2 && pq.ntuples(ures) > 0);
 		if (ures) pq.clear(ures);
 		if (updated) {
@@ -1739,52 +2235,65 @@ static int seed_postgres(const char *dsn, const seed_store *s) {
 
 static int export_static_json(const char *out_dir, const seed_store *s) {
 	char tb_dir[PATH_MAX];
-	snprintf(tb_dir, sizeof(tb_dir), "%s/toolbox", out_dir);
-	if (mkdir_p(tb_dir) != 0) {
-		fprintf(stderr, "roblox-seed: failed to create '%s': %s\n", tb_dir, strerror(errno));
+	int tbn = snprintf(tb_dir, sizeof(tb_dir), "%s/toolbox", out_dir);
+	if (tbn < 0 || (size_t)tbn >= sizeof(tb_dir) || mkdir_p(tb_dir) != 0) {
+		fprintf(stderr, "roblox-seed: failed to create '%s/toolbox': %s\n", out_dir, strerror(errno));
 		return -1;
 	}
 
 	// 1. marketplace-featured.json
 	hw_buf mf;
 	hw_buf_init(&mf);
-	(void)buf_puts(&mf, "[\n");
-	for (size_t i = 0; i < s->cat_len; i++) {
+	int ok = (buf_puts(&mf, "[\n") == 0);
+	for (size_t i = 0; ok && i < s->cat_len; i++) {
 		const cat_item *it = &s->cat[i];
-		if (i > 0) (void)buf_puts(&mf, ",\n");
-		(void)buf_fmt(&mf, "  {\"id\":%" PRId64 ",\"itemType\":", it->id);
-		(void)buf_json_str(&mf, it->item_type);
-		(void)buf_puts(&mf, ",\"name\":");
-		(void)buf_json_str(&mf, it->name);
-		(void)buf_puts(&mf, ",\"creatorName\":");
-		(void)buf_json_str(&mf, it->creator_name);
-		(void)buf_fmt(&mf, ",\"creatorHasVerifiedBadge\":%s,\"price\":%" PRId64 ",\"lowestPrice\":%" PRId64,
-		              it->creator_verified ? "true" : "false", it->price, it->lowest_price);
-		(void)buf_puts(&mf, ",\"category\":");
-		(void)buf_json_str(&mf, it->category);
-		(void)buf_puts(&mf, ",\"subcategory\":");
-		(void)buf_json_str(&mf, it->subcategory);
-		(void)buf_puts(&mf, ",\"categories\":[\"featured\",");
-		(void)buf_json_str(&mf, it->category);
-		(void)buf_puts(&mf, "],\"assetType\":");
-		(void)buf_json_str(&mf, it->asset_type_label);
+		if (i > 0) ok = ok && (buf_puts(&mf, ",\n") == 0);
+		ok = ok && (buf_fmt(&mf, "  {\"id\":%" PRId64 ",\"itemType\":", it->id) == 0);
+		ok = ok && (buf_json_str(&mf, it->item_type) == 0);
+		ok = ok && (buf_puts(&mf, ",\"name\":") == 0);
+		ok = ok && (buf_json_str(&mf, it->name) == 0);
+		ok = ok && (buf_puts(&mf, ",\"creatorName\":") == 0);
+		ok = ok && (buf_json_str(&mf, it->creator_name) == 0);
+		ok = ok && (buf_fmt(&mf, ",\"creatorHasVerifiedBadge\":%s,\"price\":%" PRId64 ",\"lowestPrice\":%" PRId64,
+		                    it->creator_verified ? "true" : "false", it->price, it->lowest_price) == 0);
+		ok = ok && (buf_puts(&mf, ",\"category\":") == 0);
+		ok = ok && (buf_json_str(&mf, it->category) == 0);
+		ok = ok && (buf_puts(&mf, ",\"subcategory\":") == 0);
+		ok = ok && (buf_json_str(&mf, it->subcategory) == 0);
+		ok = ok && (buf_puts(&mf, ",\"categories\":[\"featured\",") == 0);
+		ok = ok && (buf_json_str(&mf, it->category) == 0);
+		ok = ok && (buf_puts(&mf, "],\"assetType\":") == 0);
+		ok = ok && (buf_json_str(&mf, it->asset_type_label) == 0);
 		if (it->asset_type_id > 0)
-			(void)buf_fmt(&mf, ",\"assetTypeId\":%d", it->asset_type_id);
+			ok = ok && (buf_fmt(&mf, ",\"assetTypeId\":%d", it->asset_type_id) == 0);
 		else
-			(void)buf_puts(&mf, ",\"assetTypeId\":null");
-		(void)buf_puts(&mf, ",\"description\":");
-		(void)buf_json_str(&mf, it->description ? it->description : "");
-		(void)buf_fmt(&mf, ",\"favoriteCount\":%" PRId64 ",\"isLimited\":%s,\"isOffSale\":%s,\"itemRestrictions\":%s",
+			ok = ok && (buf_puts(&mf, ",\"assetTypeId\":null") == 0);
+		ok = ok && (buf_puts(&mf, ",\"description\":") == 0);
+		ok = ok && (buf_json_str(&mf, it->description ? it->description : "") == 0);
+		ok = ok &&
+		     (buf_fmt(&mf, ",\"favoriteCount\":%" PRId64 ",\"isLimited\":%s,\"isOffSale\":%s,\"itemRestrictions\":%s",
 		              it->favorite_count, it->is_limited ? "true" : "false", it->is_off_sale ? "true" : "false",
-		              it->is_limited ? "[\"Limited\"]" : "[]");
-		(void)buf_puts(&mf, ",\"thumbUrl\":");
-		(void)buf_json_str(&mf, it->thumbnail_url);
-		(void)buf_putc(&mf, '}');
+		              it->item_restrictions_json[0] ? it->item_restrictions_json : "[]") == 0);
+		if (it->bundle_type > 0) {
+			ok = ok && (buf_fmt(&mf, ",\"bundleType\":%d", it->bundle_type) == 0);
+		}
+		if (it->bundled_items_json && it->bundled_items_json[0]) {
+			ok = ok && (buf_puts(&mf, ",\"bundledItems\":") == 0);
+			ok = ok && (buf_puts(&mf, it->bundled_items_json) == 0);
+		}
+		ok = ok && (buf_puts(&mf, ",\"thumbUrl\":") == 0);
+		ok = ok && (buf_json_str(&mf, it->thumbnail_url) == 0);
+		ok = ok && (buf_putc(&mf, '}') == 0);
 	}
-	(void)buf_puts(&mf, "\n]\n");
+	ok = ok && (buf_puts(&mf, "\n]\n") == 0);
 
 	char mf_path[PATH_MAX];
-	snprintf(mf_path, sizeof(mf_path), "%s/marketplace-featured.json", out_dir);
+	int mfn = snprintf(mf_path, sizeof(mf_path), "%s/marketplace-featured.json", out_dir);
+	if (!ok || mfn < 0 || (size_t)mfn >= sizeof(mf_path)) {
+		hw_buf_free(&mf);
+		fprintf(stderr, "roblox-seed: failed to build '%s/marketplace-featured.json'\n", out_dir);
+		return -1;
+	}
 	int rc = write_file_atomic(mf_path, hw_buf_head(&mf), hw_buf_avail(&mf));
 	hw_buf_free(&mf);
 	if (rc != 0) {
@@ -1810,40 +2319,40 @@ static int export_static_json(const char *out_dir, const seed_store *s) {
 		}
 		hw_buf tb;
 		hw_buf_init(&tb);
-		(void)buf_fmt(&tb, "{\"assetTypeId\":%d,\"assetType\":", TB_FILES[fi].type_id);
-		(void)buf_json_str(&tb, TB_FILES[fi].label);
-		(void)buf_fmt(&tb, ",\"totalResults\":%zu,\"data\":[\n", count);
+		int tok = (buf_fmt(&tb, "{\"assetTypeId\":%d,\"assetType\":", TB_FILES[fi].type_id) == 0);
+		tok = tok && (buf_json_str(&tb, TB_FILES[fi].label) == 0);
+		tok = tok && (buf_fmt(&tb, ",\"totalResults\":%zu,\"data\":[\n", count) == 0);
 		size_t emitted = 0;
-		for (size_t i = 0; i < s->tb_len; i++) {
+		for (size_t i = 0; tok && i < s->tb_len; i++) {
 			const tb_item *it = &s->tb[i];
 			if (it->asset_type_id != TB_FILES[fi].type_id) continue;
-			if (emitted > 0) (void)buf_puts(&tb, ",\n");
-			(void)buf_fmt(&tb, "  {\"assetId\":%" PRId64 ",\"assetTypeId\":%d,\"assetType\":", it->asset_id,
-			              it->asset_type_id);
-			(void)buf_json_str(&tb, it->asset_type);
-			(void)buf_puts(&tb, ",\"name\":");
-			(void)buf_json_str(&tb, it->name);
-			(void)buf_puts(&tb, ",\"description\":");
-			(void)buf_json_str(&tb, it->description ? it->description : "");
-			(void)buf_fmt(&tb, ",\"creatorId\":%" PRId64 ",\"creatorName\":", it->creator_id);
-			(void)buf_json_str(&tb, it->creator_name);
-			(void)buf_puts(&tb, ",\"creatorType\":");
-			(void)buf_json_str(&tb, it->creator_type);
-			(void)buf_fmt(&tb,
-			              ",\"creatorVerified\":%s,\"isEndorsed\":%s,\"voteUp\":%" PRId64 ",\"voteDown\":%" PRId64
-			              ",\"thumbnailUrl\":",
-			              it->creator_verified ? "true" : "false", it->is_endorsed ? "true" : "false", it->vote_up,
-			              it->vote_down);
-			(void)buf_json_str(&tb, it->thumbnail_url);
-			(void)buf_putc(&tb, '}');
+			if (emitted > 0) tok = tok && (buf_puts(&tb, ",\n") == 0);
+			tok = tok && (buf_fmt(&tb, "  {\"assetId\":%" PRId64 ",\"assetTypeId\":%d,\"assetType\":", it->asset_id,
+			                      it->asset_type_id) == 0);
+			tok = tok && (buf_json_str(&tb, it->asset_type) == 0);
+			tok = tok && (buf_puts(&tb, ",\"name\":") == 0);
+			tok = tok && (buf_json_str(&tb, it->name) == 0);
+			tok = tok && (buf_puts(&tb, ",\"description\":") == 0);
+			tok = tok && (buf_json_str(&tb, it->description ? it->description : "") == 0);
+			tok = tok && (buf_fmt(&tb, ",\"creatorId\":%" PRId64 ",\"creatorName\":", it->creator_id) == 0);
+			tok = tok && (buf_json_str(&tb, it->creator_name) == 0);
+			tok = tok && (buf_puts(&tb, ",\"creatorType\":") == 0);
+			tok = tok && (buf_json_str(&tb, it->creator_type) == 0);
+			tok = tok && (buf_fmt(&tb,
+			                      ",\"creatorVerified\":%s,\"isEndorsed\":%s,\"voteUp\":%" PRId64
+			                      ",\"voteDown\":%" PRId64 ",\"thumbnailUrl\":",
+			                      it->creator_verified ? "true" : "false", it->is_endorsed ? "true" : "false",
+			                      it->vote_up, it->vote_down) == 0);
+			tok = tok && (buf_json_str(&tb, it->thumbnail_url) == 0);
+			tok = tok && (buf_putc(&tb, '}') == 0);
 			emitted++;
 		}
-		(void)buf_puts(&tb, "\n]}\n");
+		tok = tok && (buf_puts(&tb, "\n]}\n") == 0);
 
 		char p[PATH_MAX];
 		int pn = snprintf(p, sizeof(p), "%s/%s", tb_dir, TB_FILES[fi].file);
-		if (pn < 0 || (size_t)pn >= sizeof(p)) {
-			fprintf(stderr, "roblox-seed: path too long: '%s/%s'\n", tb_dir, TB_FILES[fi].file);
+		if (!tok || pn < 0 || (size_t)pn >= sizeof(p)) {
+			fprintf(stderr, "roblox-seed: failed to build '%s/%s'\n", tb_dir, TB_FILES[fi].file);
 			hw_buf_free(&tb);
 			return -1;
 		}

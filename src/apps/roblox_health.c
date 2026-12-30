@@ -106,9 +106,13 @@ static int buf_appendf(hw_buf *b, const char *fmt, ...) {
 	char *dyn = malloc(need);
 	if (!dyn) return -1;
 	va_start(ap, fmt);
-	vsnprintf(dyn, need, fmt, ap);
+	int n2 = vsnprintf(dyn, need, fmt, ap);
 	va_end(ap);
-	int rc = hw_buf_append(b, dyn, (size_t)n);
+	if (n2 < 0 || (size_t)n2 >= need) {
+		free(dyn);
+		return -1;
+	}
+	int rc = hw_buf_append(b, dyn, (size_t)n2);
 	free(dyn);
 	return rc;
 }
@@ -128,7 +132,7 @@ static void pg_result_clear(hw_app_pg_result *res) {
 }
 
 static int parse_u64_strict(const char *s, uint64_t *out) {
-	if (!s || !*s) return -1;
+	if (!s || !isdigit((unsigned char)*s)) return -1;
 	errno = 0;
 	char *end = NULL;
 	unsigned long long v = strtoull(s, &end, 10);
@@ -152,31 +156,68 @@ static void parse_arg_kv(health_state *st, const char *arg) {
 		const char *val = eq + 1;
 		size_t vlen = tok_len - klen - 1u;
 
-		char vbuf[HEALTH_PATH_CAP];
-		if (vlen >= sizeof(vbuf)) vlen = sizeof(vbuf) - 1u;
-		memcpy(vbuf, val, vlen);
-		vbuf[vlen] = '\0';
-
 		if (klen == 9 && memcmp(tok, "max_rooms", 9) == 0) {
-			uint64_t v = 0;
-			if (parse_u64_strict(vbuf, &v) == 0) {
-				st->max_rooms = v;
-				st->arg_has_max_rooms = 1;
+			if (vlen > 0 && vlen < 32u) {
+				char vbuf[32];
+				memcpy(vbuf, val, vlen);
+				vbuf[vlen] = '\0';
+				uint64_t v = 0;
+				if (parse_u64_strict(vbuf, &v) == 0) {
+					st->max_rooms = v;
+					st->arg_has_max_rooms = 1;
+				}
 			}
 		} else if (klen == 9 && memcmp(tok, "wasm_path", 9) == 0) {
-			snprintf(st->arg_wasm_path, sizeof(st->arg_wasm_path), "%s", vbuf);
+			if (vlen < sizeof(st->arg_wasm_path)) {
+				memcpy(st->arg_wasm_path, val, vlen);
+				st->arg_wasm_path[vlen] = '\0';
+			} else {
+				st->arg_wasm_path[0] = '\0';
+			}
 		} else if (klen == 7 && memcmp(tok, "cdn_dir", 7) == 0) {
-			snprintf(st->arg_cdn_dir, sizeof(st->arg_cdn_dir), "%s", vbuf);
+			if (vlen < sizeof(st->arg_cdn_dir)) {
+				memcpy(st->arg_cdn_dir, val, vlen);
+				st->arg_cdn_dir[vlen] = '\0';
+			} else {
+				st->arg_cdn_dir[0] = '\0';
+			}
 		} else if (klen == 13 && memcmp(tok, "archive_games", 13) == 0) {
-			snprintf(st->arg_archive_games, sizeof(st->arg_archive_games), "%s", vbuf);
+			if (vlen < sizeof(st->arg_archive_games)) {
+				memcpy(st->arg_archive_games, val, vlen);
+				st->arg_archive_games[vlen] = '\0';
+			} else {
+				st->arg_archive_games[0] = '\0';
+			}
 		} else if (klen == 16 && memcmp(tok, "archive_manifest", 16) == 0) {
-			snprintf(st->arg_archive_manifest, sizeof(st->arg_archive_manifest), "%s", vbuf);
+			if (vlen < sizeof(st->arg_archive_manifest)) {
+				memcpy(st->arg_archive_manifest, val, vlen);
+				st->arg_archive_manifest[vlen] = '\0';
+			} else {
+				st->arg_archive_manifest[0] = '\0';
+			}
 		} else if (klen == 11 && memcmp(tok, "hwpk_remote", 11) == 0) {
-			size_t ulen = vlen < sizeof(st->arg_hwpk_remote) - 1u ? vlen : sizeof(st->arg_hwpk_remote) - 1u;
-			memcpy(st->arg_hwpk_remote, vbuf, ulen);
-			st->arg_hwpk_remote[ulen] = '\0';
+			if (vlen < sizeof(st->arg_hwpk_remote)) {
+				memcpy(st->arg_hwpk_remote, val, vlen);
+				st->arg_hwpk_remote[vlen] = '\0';
+			} else {
+				st->arg_hwpk_remote[0] = '\0';
+			}
 		}
 	}
+}
+
+static void copy_no_trunc(char *dst, size_t cap, const char *src) {
+	if (!dst || cap == 0) return;
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t len = strlen(src);
+	if (len >= cap) {
+		dst[0] = '\0';
+		return;
+	}
+	memcpy(dst, src, len + 1u);
 }
 
 static void resolve_config_locked(health_state *st) {
@@ -191,45 +232,43 @@ static void resolve_config_locked(health_state *st) {
 	}
 
 	if (st->arg_wasm_path[0]) {
-		snprintf(st->wasm_path, sizeof(st->wasm_path), "%s", st->arg_wasm_path);
+		copy_no_trunc(st->wasm_path, sizeof(st->wasm_path), st->arg_wasm_path);
 	} else {
 		const char *env_wasm = getenv(HW_ROBLOX_HEALTH_ENV_WASM_PATH);
 		const char *cdn = st->arg_cdn_dir[0] ? st->arg_cdn_dir : getenv(HW_ROBLOX_HEALTH_ENV_CDN_DIR);
 		if (env_wasm && *env_wasm) {
-			snprintf(st->wasm_path, sizeof(st->wasm_path), "%s", env_wasm);
+			copy_no_trunc(st->wasm_path, sizeof(st->wasm_path), env_wasm);
 		} else if (cdn && *cdn) {
 			size_t clen = strlen(cdn);
-			if (clen > 0 && cdn[clen - 1] == '/') {
-				snprintf(st->wasm_path, sizeof(st->wasm_path), "%sWebClient.wasm", cdn);
-			} else {
-				snprintf(st->wasm_path, sizeof(st->wasm_path), "%s/WebClient.wasm", cdn);
-			}
+			const char *fmt = (clen > 0 && cdn[clen - 1] == '/') ? "%sWebClient.wasm" : "%s/WebClient.wasm";
+			int n = snprintf(st->wasm_path, sizeof(st->wasm_path), fmt, cdn);
+			if (n < 0 || (size_t)n >= sizeof(st->wasm_path)) st->wasm_path[0] = '\0';
 		} else {
-			snprintf(st->wasm_path, sizeof(st->wasm_path), "WebClient.wasm");
+			copy_no_trunc(st->wasm_path, sizeof(st->wasm_path), "WebClient.wasm");
 		}
 	}
 
 	if (st->arg_archive_games[0]) {
-		snprintf(st->archive_games_path, sizeof(st->archive_games_path), "%s", st->arg_archive_games);
+		copy_no_trunc(st->archive_games_path, sizeof(st->archive_games_path), st->arg_archive_games);
 	} else {
 		const char *env = getenv(HW_ROBLOX_HEALTH_ENV_ARCHIVE_GAMES);
-		snprintf(st->archive_games_path, sizeof(st->archive_games_path), "%s",
-		         (env && *env) ? env : "tools/rbx-archive/games.json");
+		copy_no_trunc(st->archive_games_path, sizeof(st->archive_games_path),
+		              (env && *env) ? env : "tools/rbx-archive/games.json");
 	}
 
 	if (st->arg_archive_manifest[0]) {
-		snprintf(st->archive_manifest_path, sizeof(st->archive_manifest_path), "%s", st->arg_archive_manifest);
+		copy_no_trunc(st->archive_manifest_path, sizeof(st->archive_manifest_path), st->arg_archive_manifest);
 	} else {
 		const char *env = getenv(HW_ROBLOX_HEALTH_ENV_ARCHIVE_MANIFEST);
-		snprintf(st->archive_manifest_path, sizeof(st->archive_manifest_path), "%s",
-		         (env && *env) ? env : "tools/rbx-archive/manifest.jsonl");
+		copy_no_trunc(st->archive_manifest_path, sizeof(st->archive_manifest_path),
+		              (env && *env) ? env : "tools/rbx-archive/manifest.jsonl");
 	}
 
 	if (st->arg_hwpk_remote[0]) {
-		snprintf(st->hwpk_remote, sizeof(st->hwpk_remote), "%s", st->arg_hwpk_remote);
+		copy_no_trunc(st->hwpk_remote, sizeof(st->hwpk_remote), st->arg_hwpk_remote);
 	} else {
 		const char *env = getenv(HW_ROBLOX_HEALTH_ENV_HWPK_REMOTE);
-		snprintf(st->hwpk_remote, sizeof(st->hwpk_remote), "%s", (env && *env) ? env : "");
+		copy_no_trunc(st->hwpk_remote, sizeof(st->hwpk_remote), (env && *env) ? env : "");
 	}
 }
 
@@ -396,15 +435,39 @@ static void probe_webclient_wasm(const char *wasm_path, wasm_probe_res *out) {
 		return;
 	}
 
-	int fd = open(wasm_path, O_RDONLY);
+	int fd = open(wasm_path, O_RDONLY | O_NONBLOCK);
 	if (fd < 0) {
 		out->reason = "unreadable";
 		return;
 	}
+	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode)) {
+		close(fd);
+		out->present = 0;
+		out->size_bytes = 0;
+		out->reason = "missing";
+		return;
+	}
+	out->size_bytes = (uint64_t)sb.st_size;
+	if (out->size_bytes < HEALTH_WASM_MIN) {
+		close(fd);
+		out->reason = "invalid_wasm";
+		return;
+	}
 	uint8_t magic[4] = {0, 0, 0, 0};
-	ssize_t n = read(fd, magic, sizeof(magic));
+	size_t got = 0;
+	while (got < sizeof(magic)) {
+		ssize_t n = read(fd, magic + got, sizeof(magic) - got);
+		if (n < 0) {
+			if (errno == EINTR) continue;
+			close(fd);
+			out->reason = "unreadable";
+			return;
+		}
+		if (n == 0) break;
+		got += (size_t)n;
+	}
 	close(fd);
-	if (n != 4 || magic[0] != 0x00u || magic[1] != 'a' || magic[2] != 's' || magic[3] != 'm') {
+	if (got != 4 || magic[0] != 0x00u || magic[1] != 'a' || magic[2] != 's' || magic[3] != 'm') {
 		out->reason = "invalid_wasm";
 		return;
 	}
@@ -438,14 +501,72 @@ static void probe_hwpk_remote(const char *remote_url, hwpk_probe_res *out) {
 		out->reason = "invalid_url";
 		return;
 	}
-	if (!*rest || *rest == '/') {
+	if (!*rest || *rest == '/' || *rest == '?' || *rest == '#') {
 		out->scheme = "none";
 		out->reason = "invalid_url";
 		return;
 	}
+	const char *auth_end = rest;
 	for (const char *p = rest; *p; p++) {
 		unsigned char c = (unsigned char)*p;
 		if (c <= 0x20u || c == 0x7fu) {
+			out->scheme = "none";
+			out->reason = "invalid_url";
+			return;
+		}
+		if (auth_end == rest && (*p == '/' || *p == '?' || *p == '#')) auth_end = p;
+	}
+	if (auth_end == rest) auth_end = rest + strlen(rest);
+	const char *host = rest;
+	for (const char *p = rest; p < auth_end; p++) {
+		if (*p == '@') host = p + 1;
+	}
+	if (host >= auth_end || *host == ':') {
+		out->scheme = "none";
+		out->reason = "invalid_url";
+		return;
+	}
+	const char *port_sep = NULL;
+	if (*host == '[') {
+		const char *rb = memchr(host + 1, ']', (size_t)(auth_end - (host + 1)));
+		if (!rb || rb == host + 1) {
+			out->scheme = "none";
+			out->reason = "invalid_url";
+			return;
+		}
+		if (rb + 1 < auth_end) {
+			if (rb[1] != ':') {
+				out->scheme = "none";
+				out->reason = "invalid_url";
+				return;
+			}
+			port_sep = rb + 1;
+		}
+	} else {
+		port_sep = memchr(host, ':', (size_t)(auth_end - host));
+	}
+	if (port_sep) {
+		const char *pp = port_sep + 1;
+		if (pp >= auth_end) {
+			out->scheme = "none";
+			out->reason = "invalid_url";
+			return;
+		}
+		uint64_t port = 0;
+		for (const char *p = pp; p < auth_end; p++) {
+			if (!isdigit((unsigned char)*p)) {
+				out->scheme = "none";
+				out->reason = "invalid_url";
+				return;
+			}
+			port = port * 10u + (uint64_t)(*p - '0');
+			if (port > 65535u) {
+				out->scheme = "none";
+				out->reason = "invalid_url";
+				return;
+			}
+		}
+		if (port == 0) {
 			out->scheme = "none";
 			out->reason = "invalid_url";
 			return;

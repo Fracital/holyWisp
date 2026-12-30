@@ -42,6 +42,9 @@
 #define BLK_DEFAULT_BUNDLE_DIR "/home/dev/src/xnu-metal-unkernel/work/os-bundle"
 #define BLK_DEFAULT_MOUNT_PATH "/macos-studio/blk"
 #define BLK_MAX_MANIFEST_BYTES (64L * 1024L * 1024L)
+#define BLK_MAX_CHUNK_BYTES    (64u * 1024u * 1024u)
+#define BLK_MAX_BLOCKS         (4u * 1024u * 1024u)
+#define BLK_HASH_MAX_LEN       64u
 #define BLK_Z_OK               0
 #define BLK_Z_STREAM_END       1
 #define BLK_Z_BEST_SPEED       1
@@ -176,7 +179,7 @@ typedef struct blk_conn_ctx {
 } blk_conn_ctx;
 
 static int is_valid_hex_hash(const char *s, size_t len) {
-	if (len == 0 || len > 128) return 0;
+	if (len == 0 || len > BLK_HASH_MAX_LEN) return 0;
 	for (size_t i = 0; i < len; i++) {
 		unsigned char c = (unsigned char)s[i];
 		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return 0;
@@ -184,18 +187,79 @@ static int is_valid_hex_hash(const char *s, size_t len) {
 	return 1;
 }
 
+static int is_json_delim(unsigned char c) {
+	return c == '\0' || isspace(c) || c == ',' || c == '}' || c == ']';
+}
+
+static int parse_json_u64(const char *p, uint64_t *out) {
+	if (!p || !isdigit((unsigned char)*p)) return -1;
+	errno = 0;
+	char *end = NULL;
+	unsigned long long v = strtoull(p, &end, 10);
+	if (errno == ERANGE || !end || end == p || !is_json_delim((unsigned char)*end)) return -1;
+	*out = (uint64_t)v;
+	return 0;
+}
+
 static const char *find_json_key(const char *s, const char *key) {
-	char needle[128];
-	int n = snprintf(needle, sizeof(needle), "\"%s\"", key);
-	if (n <= 0 || (size_t)n >= sizeof(needle)) return NULL;
-	const char *p = strstr(s, needle);
-	if (!p) return NULL;
-	p += (size_t)n;
-	while (*p && isspace((unsigned char)*p)) p++;
-	if (*p != ':') return NULL;
-	p++;
-	while (*p && isspace((unsigned char)*p)) p++;
-	return p;
+	size_t klen = strlen(key);
+	const char *p = s;
+	int depth = 0;
+	int in_str = 0;
+	while (*p) {
+		char c = *p;
+		if (in_str) {
+			if (c == '\\' && p[1]) {
+				p += 2;
+				continue;
+			}
+			if (c == '"') in_str = 0;
+			p++;
+			continue;
+		}
+		if (c == '{' || c == '[') {
+			depth++;
+			p++;
+			continue;
+		}
+		if (c == '}' || c == ']') {
+			if (depth > 0) depth--;
+			p++;
+			continue;
+		}
+		if (c == '"') {
+			if (depth == 1) {
+				const char *start = p + 1;
+				const char *q = start;
+				while (*q && *q != '"') {
+					if (*q == '\\' && q[1]) {
+						q += 2;
+						continue;
+					}
+					q++;
+				}
+				if (*q == '"') {
+					size_t slen = (size_t)(q - start);
+					if (slen == klen && memcmp(start, key, klen) == 0) {
+						const char *after = q + 1;
+						while (*after && isspace((unsigned char)*after)) after++;
+						if (*after == ':') {
+							after++;
+							while (*after && isspace((unsigned char)*after)) after++;
+							return after;
+						}
+					}
+					p = q + 1;
+					continue;
+				}
+			}
+			in_str = 1;
+			p++;
+			continue;
+		}
+		p++;
+	}
+	return NULL;
 }
 
 static void free_hashes(blk_state *st) {
@@ -216,6 +280,12 @@ static int load_manifest(blk_state *st, char *err, size_t err_cap) {
 	FILE *fp = fopen(man_path, "rb");
 	if (!fp) {
 		if (err && err_cap) snprintf(err, err_cap, "open %s: %s", man_path, strerror(errno));
+		return -1;
+	}
+	struct stat mst;
+	if (fstat(fileno(fp), &mst) != 0 || !S_ISREG(mst.st_mode)) {
+		fclose(fp);
+		if (err && err_cap) snprintf(err, err_cap, "manifest %s is not a regular file", man_path);
 		return -1;
 	}
 	if (fseek(fp, 0, SEEK_END) != 0) {
@@ -245,28 +315,53 @@ static int load_manifest(blk_state *st, char *err, size_t err_cap) {
 	fclose(fp);
 
 	snprintf(st->chunk_dir, sizeof(st->chunk_dir), "chunks");
+	uint64_t vs = 0;
+	uint64_t cs = 0;
 	const char *p = find_json_key(buf, "virtualSize");
-	if (p) st->virtual_size = strtoull(p, NULL, 10);
+	if (!p || parse_json_u64(p, &vs) != 0 || vs == 0) {
+		free(buf);
+		if (err && err_cap) snprintf(err, err_cap, "manifest missing or invalid virtualSize");
+		return -1;
+	}
 	p = find_json_key(buf, "chunkSize");
-	if (p) st->chunk_size = (uint32_t)strtoul(p, NULL, 10);
+	if (!p || parse_json_u64(p, &cs) != 0 || cs == 0 || cs > BLK_MAX_CHUNK_BYTES) {
+		free(buf);
+		if (err && err_cap) snprintf(err, err_cap, "manifest missing or invalid chunkSize");
+		return -1;
+	}
+	st->virtual_size = vs;
+	st->chunk_size = (uint32_t)cs;
+
 	p = find_json_key(buf, "chunkDir");
-	if (p && *p == '"') {
+	if (p) {
+		if (*p != '"') {
+			free(buf);
+			if (err && err_cap) snprintf(err, err_cap, "invalid chunkDir type in manifest");
+			return -1;
+		}
 		p++;
 		size_t i = 0;
-		while (*p && *p != '"' && i + 1 < sizeof(st->chunk_dir)) {
-			if (*p == '/' || *p == '\\') {
+		while (*p && *p != '"') {
+			unsigned char c = (unsigned char)*p;
+			if (c < 0x20u || c == 0x7fu || c == '/' || c == '\\' || i + 1 >= sizeof(st->chunk_dir)) {
 				free(buf);
 				if (err && err_cap) snprintf(err, err_cap, "invalid chunkDir in manifest");
 				return -1;
 			}
-			st->chunk_dir[i++] = *p++;
+			st->chunk_dir[i++] = (char)c;
+			p++;
+		}
+		if (*p != '"' || i == 0) {
+			free(buf);
+			if (err && err_cap) snprintf(err, err_cap, "unterminated or empty chunkDir in manifest");
+			return -1;
 		}
 		st->chunk_dir[i] = '\0';
-	}
-	if (st->chunk_size == 0 || st->virtual_size == 0) {
-		free(buf);
-		if (err && err_cap) snprintf(err, err_cap, "manifest missing virtualSize or chunkSize");
-		return -1;
+		if (strcmp(st->chunk_dir, ".") == 0 || strcmp(st->chunk_dir, "..") == 0) {
+			free(buf);
+			if (err && err_cap) snprintf(err, err_cap, "invalid chunkDir traversal in manifest");
+			return -1;
+		}
 	}
 
 	p = find_json_key(buf, "blocks");
@@ -277,7 +372,14 @@ static int load_manifest(blk_state *st, char *err, size_t err_cap) {
 	}
 	p++;
 
-	size_t cap = (size_t)((st->virtual_size + st->chunk_size - 1) / st->chunk_size) + 16;
+	uint64_t est = (st->virtual_size / st->chunk_size) + ((st->virtual_size % st->chunk_size) ? 1u : 0u);
+	if (est > BLK_MAX_BLOCKS) {
+		free(buf);
+		if (err && err_cap) snprintf(err, err_cap, "manifest block count exceeds limit");
+		return -1;
+	}
+	size_t cap = (size_t)est + 16u;
+	if (cap > BLK_MAX_BLOCKS) cap = BLK_MAX_BLOCKS;
 	st->hashes = calloc(cap, sizeof(char *));
 	if (!st->hashes) {
 		free(buf);
@@ -286,19 +388,48 @@ static int load_manifest(blk_state *st, char *err, size_t err_cap) {
 	}
 
 	uint32_t count = 0;
+	int closed = 0;
 	while (*p) {
 		while (*p && (isspace((unsigned char)*p) || *p == ',')) p++;
-		if (*p == ']' || *p == '\0') break;
-		if (count >= cap) break;
-		if (strncmp(p, "null", 4) == 0) {
+		if (*p == ']') {
+			closed = 1;
+			break;
+		}
+		if (*p == '\0') break;
+		if (count >= cap) {
+			if (cap >= BLK_MAX_BLOCKS) {
+				free_hashes(st);
+				free(buf);
+				if (err && err_cap) snprintf(err, err_cap, "manifest blocks array exceeds limit");
+				return -1;
+			}
+			size_t new_cap = cap > BLK_MAX_BLOCKS / 2u ? BLK_MAX_BLOCKS : cap * 2u;
+			char **grown = realloc(st->hashes, new_cap * sizeof(char *));
+			if (!grown) {
+				free_hashes(st);
+				free(buf);
+				if (err && err_cap) snprintf(err, err_cap, "out of memory growing block table");
+				return -1;
+			}
+			memset(grown + cap, 0, (new_cap - cap) * sizeof(char *));
+			st->hashes = grown;
+			cap = new_cap;
+		}
+		if (strncmp(p, "null", 4) == 0 && is_json_delim((unsigned char)p[4])) {
 			st->hashes[count++] = NULL;
 			p += 4;
 		} else if (*p == '"') {
 			p++;
 			const char *start = p;
 			while (*p && *p != '"') p++;
+			if (*p != '"') {
+				free_hashes(st);
+				free(buf);
+				if (err && err_cap) snprintf(err, err_cap, "unterminated hash in manifest at block %u", count);
+				return -1;
+			}
 			size_t hlen = (size_t)(p - start);
-			if (*p == '"') p++;
+			p++;
 			if (!is_valid_hex_hash(start, hlen)) {
 				free_hashes(st);
 				free(buf);
@@ -321,6 +452,13 @@ static int load_manifest(blk_state *st, char *err, size_t err_cap) {
 			if (err && err_cap) snprintf(err, err_cap, "unexpected token in blocks array at %u", count);
 			return -1;
 		}
+		st->total_blocks = count;
+	}
+	if (!closed) {
+		free_hashes(st);
+		free(buf);
+		if (err && err_cap) snprintf(err, err_cap, "unterminated blocks array in manifest");
+		return -1;
 	}
 	st->total_blocks = count;
 	free(buf);
@@ -345,16 +483,23 @@ static void parse_arg(blk_state *st, const char *arg) {
 				memcpy(st->bundle_dir, val, vlen);
 				st->bundle_dir[vlen] = '\0';
 			} else if (klen == 4 && strncmp(p, "path", 4) == 0 && vlen > 0 && vlen < sizeof(st->mount_path)) {
-				memcpy(st->mount_path, val, vlen);
-				st->mount_path[vlen] = '\0';
+				if (val[0] == '/') {
+					memcpy(st->mount_path, val, vlen);
+					st->mount_path[vlen] = '\0';
+				} else {
+					HW_WARN("blkstream", "ignoring path without leading '/': %.*s", (int)vlen, val);
+				}
 			} else if (klen == 8 && strncmp(p, "cache_mb", 8) == 0 && vlen > 0 && vlen < 16) {
 				char mb_buf[16];
 				memcpy(mb_buf, val, vlen);
 				mb_buf[vlen] = '\0';
-				char *ep = NULL;
-				unsigned long mb = strtoul(mb_buf, &ep, 10);
-				if (ep && *ep == '\0' && mb <= BLK_MAX_CACHE_MB) {
-					st->cache_max_bytes = (size_t)mb * 1024u * 1024u;
+				if (isdigit((unsigned char)mb_buf[0])) {
+					char *ep = NULL;
+					errno = 0;
+					unsigned long mb = strtoul(mb_buf, &ep, 10);
+					if (errno != ERANGE && ep && *ep == '\0' && mb <= BLK_MAX_CACHE_MB) {
+						st->cache_max_bytes = (size_t)mb * 1024u * 1024u;
+					}
 				}
 			}
 			p = end;
@@ -435,8 +580,14 @@ static void lru_clear(blk_state *st) {
 	blk_lru_entry *e = st->lru_head;
 	while (e) {
 		blk_lru_entry *next = e->next;
-		free(e->payload);
-		free(e);
+		e->evicted = 1;
+		e->hnext = NULL;
+		e->prev = NULL;
+		e->next = NULL;
+		if (e->refs == 0) {
+			free(e->payload);
+			free(e);
+		}
 		e = next;
 	}
 	memset(st->buckets, 0, sizeof(st->buckets));
@@ -521,7 +672,7 @@ static void lru_put(blk_state *st, const char *hash, uint8_t want_deflate, uint8
 		}
 	}
 	blk_lru_entry *cand = st->lru_tail;
-	while (cand && st->cache_bytes + len > st->cache_max_bytes) {
+	while (cand && (st->cache_bytes > st->cache_max_bytes || len > st->cache_max_bytes - st->cache_bytes)) {
 		blk_lru_entry *prev = cand->prev;
 		if (cand->refs == 0) {
 			lru_unlink(st, cand);
@@ -533,6 +684,12 @@ static void lru_put(blk_state *st, const char *hash, uint8_t want_deflate, uint8
 		}
 		cand = prev;
 	}
+	if (st->cache_bytes > st->cache_max_bytes || len > st->cache_max_bytes - st->cache_bytes) {
+		pthread_mutex_unlock(&st->cache_mu);
+		free(copy);
+		free(e);
+		return;
+	}
 	e->hnext = st->buckets[b];
 	st->buckets[b] = e;
 	lru_push_front(st, e);
@@ -540,30 +697,68 @@ static void lru_put(blk_state *st, const char *hash, uint8_t want_deflate, uint8
 	pthread_mutex_unlock(&st->cache_mu);
 }
 
-static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, uint32_t raw_req) {
+static int blk_conn_ensure_cap(blk_conn_ctx *ctx, uint32_t chunk_size) {
+	if (!ctx || chunk_size == 0 || chunk_size > BLK_MAX_CHUNK_BYTES) return -1;
+	size_t need_br = (size_t)chunk_size + 65536u;
+	size_t need_raw = BLK_HDR_LEN + (size_t)chunk_size;
+	size_t need_def = BLK_HDR_LEN + (size_t)chunk_size + 65536u;
+	if (ctx->br_cap >= need_br && ctx->raw_cap >= need_raw && ctx->def_cap >= need_def) return 0;
+
+	uint8_t *new_br = ctx->br_buf;
+	uint8_t *new_raw = ctx->raw_buf;
+	uint8_t *new_def = ctx->def_buf;
+	if (ctx->br_cap < need_br) {
+		new_br = realloc(ctx->br_buf, need_br);
+		if (!new_br) return -1;
+		ctx->br_buf = new_br;
+		ctx->br_cap = need_br;
+	}
+	if (ctx->raw_cap < need_raw) {
+		new_raw = realloc(ctx->raw_buf, need_raw);
+		if (!new_raw) return -1;
+		ctx->raw_buf = new_raw;
+		ctx->raw_cap = need_raw;
+	}
+	if (ctx->def_cap < need_def) {
+		new_def = realloc(ctx->def_buf, need_def);
+		if (!new_def) return -1;
+		ctx->def_buf = new_def;
+		ctx->def_cap = need_def;
+	}
+	return 0;
+}
+
+static int send_zero_block(hw_app_ws_conn *conn, uint32_t idx) {
+	uint8_t zero_hdr[BLK_HDR_LEN];
+	write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
+	return conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN) < 0 ? -1 : 0;
+}
+
+static int serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, uint32_t raw_req) {
+	if (!conn->send) return -1;
 	int want_deflate = (raw_req & BLK_WANT_DEFLATE) != 0;
 	uint32_t idx = raw_req & BLK_IDX_MASK;
-	uint8_t zero_hdr[BLK_HDR_LEN];
-	char hash[65];
+	char hash[BLK_HASH_MAX_LEN + 1];
 	char path[PATH_MAX + 256];
 	uint32_t chunk_size = 0;
 
 	pthread_rwlock_rdlock(&st->lock);
 	if (idx >= st->total_blocks || !st->hashes[idx]) {
 		pthread_rwlock_unlock(&st->lock);
-		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
-		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
-		return;
+		return send_zero_block(conn, idx);
 	}
 	snprintf(hash, sizeof(hash), "%s", st->hashes[idx]);
 	int pn = snprintf(path, sizeof(path), "%s/%s/%s.bin.br", st->bundle_dir, st->chunk_dir, hash);
 	chunk_size = st->chunk_size;
 	pthread_rwlock_unlock(&st->lock);
 
-	if (pn <= 0 || (size_t)pn >= sizeof(path) || ctx->raw_cap < BLK_HDR_LEN + (size_t)chunk_size) {
-		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
-		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
-		return;
+	if (pn <= 0 || (size_t)pn >= sizeof(path)) {
+		HW_WARN("blkstream", "block %u path truncated for hash %s", idx, hash);
+		return send_zero_block(conn, idx);
+	}
+	if (blk_conn_ensure_cap(ctx, chunk_size) != 0) {
+		HW_WARN("blkstream", "block %u scratch realloc failed (chunk=%u)", idx, chunk_size);
+		return send_zero_block(conn, idx);
 	}
 
 	uint8_t hit_flags = 0;
@@ -571,38 +766,34 @@ static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, 
 	if (lru_get_copy(st, hash, (uint8_t)(want_deflate ? 1 : 0), &hit_flags, ctx->def_buf + BLK_HDR_LEN,
 	                 ctx->def_cap - BLK_HDR_LEN, &hit_len)) {
 		write_hdr(ctx->def_buf, idx, hit_flags);
-		(void)conn->send(conn, HW_APP_WS_BINARY, ctx->def_buf, BLK_HDR_LEN + hit_len);
-		return;
+		return conn->send(conn, HW_APP_WS_BINARY, ctx->def_buf, BLK_HDR_LEN + hit_len) < 0 ? -1 : 0;
 	}
 
 	int cfd = open(path, O_RDONLY | O_CLOEXEC);
 	if (cfd < 0) {
-		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
-		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
-		return;
+		HW_WARN("blkstream", "block %u open %s failed: %s", idx, path, strerror(errno));
+		return send_zero_block(conn, idx);
 	}
 	struct stat fst;
-	if (fstat(cfd, &fst) != 0 || fst.st_size <= 0 || (size_t)fst.st_size > ctx->br_cap) {
+	if (fstat(cfd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_size <= 0 ||
+	    (uint64_t)fst.st_size > (uint64_t)ctx->br_cap) {
+		HW_WARN("blkstream", "block %u invalid chunk file %s (size=%lld)", idx, path, (long long)fst.st_size);
 		close(cfd);
-		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
-		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
-		return;
+		return send_zero_block(conn, idx);
 	}
 	size_t br_len = (size_t)fst.st_size;
 	if (read_exact_fd(cfd, ctx->br_buf, br_len) != 0) {
+		HW_WARN("blkstream", "block %u short/failed read on %s", idx, path);
 		close(cfd);
-		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
-		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
-		return;
+		return send_zero_block(conn, idx);
 	}
 	close(cfd);
 
 	size_t dec_len = chunk_size;
 	int brc = g_codec.brotli_decompress(br_len, ctx->br_buf, &dec_len, ctx->raw_buf + BLK_HDR_LEN);
 	if (brc != 1) {
-		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
-		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
-		return;
+		HW_WARN("blkstream", "block %u brotli decode failed for %s (brc=%d, br_len=%zu)", idx, hash, brc, br_len);
+		return send_zero_block(conn, idx);
 	}
 
 	if (want_deflate && g_codec.zlib_ready && dec_len <= UINT_MAX) {
@@ -611,13 +802,16 @@ static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, 
 			if (!ctx->z_inited) {
 				memset(&ctx->z_strm, 0, sizeof(ctx->z_strm));
 				const char *zver = g_codec.zlib_version();
-				if (g_codec.deflate_init2(&ctx->z_strm, BLK_Z_BEST_SPEED, BLK_Z_DEFLATED, -15, 8,
-				                          BLK_Z_DEFAULT_STRATEGY, zver, (int)sizeof(ctx->z_strm)) == BLK_Z_OK) {
+				if (zver && g_codec.deflate_init2(&ctx->z_strm, BLK_Z_BEST_SPEED, BLK_Z_DEFLATED, -15, 8,
+				                                  BLK_Z_DEFAULT_STRATEGY, zver, (int)sizeof(ctx->z_strm)) == BLK_Z_OK) {
 					ctx->z_inited = 1;
 					z_ready = 1;
 				}
 			} else if (g_codec.deflate_reset(&ctx->z_strm) == BLK_Z_OK) {
 				z_ready = 1;
+			} else if (g_codec.deflate_end) {
+				(void)g_codec.deflate_end(&ctx->z_strm);
+				ctx->z_inited = 0;
 			}
 			if (z_ready) {
 				ctx->z_strm.next_in = ctx->raw_buf + BLK_HDR_LEN;
@@ -629,16 +823,15 @@ static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, 
 				if (drc == BLK_Z_STREAM_END && out_len < dec_len) {
 					lru_put(st, hash, 1, BLK_FLAG_DEFLATE, ctx->def_buf + BLK_HDR_LEN, out_len);
 					write_hdr(ctx->def_buf, idx, BLK_FLAG_DEFLATE);
-					(void)conn->send(conn, HW_APP_WS_BINARY, ctx->def_buf, BLK_HDR_LEN + out_len);
-					return;
+					return conn->send(conn, HW_APP_WS_BINARY, ctx->def_buf, BLK_HDR_LEN + out_len) < 0 ? -1 : 0;
 				}
 			}
 		} else {
 			blk_z_stream zs;
 			memset(&zs, 0, sizeof(zs));
 			const char *zver = g_codec.zlib_version();
-			if (g_codec.deflate_init2(&zs, BLK_Z_BEST_SPEED, BLK_Z_DEFLATED, -15, 8, BLK_Z_DEFAULT_STRATEGY, zver,
-			                          (int)sizeof(zs)) == BLK_Z_OK) {
+			if (zver && g_codec.deflate_init2(&zs, BLK_Z_BEST_SPEED, BLK_Z_DEFLATED, -15, 8, BLK_Z_DEFAULT_STRATEGY,
+			                                  zver, (int)sizeof(zs)) == BLK_Z_OK) {
 				zs.next_in = ctx->raw_buf + BLK_HDR_LEN;
 				zs.avail_in = (unsigned int)dec_len;
 				zs.next_out = ctx->def_buf + BLK_HDR_LEN;
@@ -649,8 +842,7 @@ static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, 
 				if (drc == BLK_Z_STREAM_END && out_len < dec_len) {
 					lru_put(st, hash, 1, BLK_FLAG_DEFLATE, ctx->def_buf + BLK_HDR_LEN, out_len);
 					write_hdr(ctx->def_buf, idx, BLK_FLAG_DEFLATE);
-					(void)conn->send(conn, HW_APP_WS_BINARY, ctx->def_buf, BLK_HDR_LEN + out_len);
-					return;
+					return conn->send(conn, HW_APP_WS_BINARY, ctx->def_buf, BLK_HDR_LEN + out_len) < 0 ? -1 : 0;
 				}
 			}
 		}
@@ -658,7 +850,7 @@ static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, 
 
 	lru_put(st, hash, (uint8_t)(want_deflate ? 1 : 0), BLK_FLAG_RAW, ctx->raw_buf + BLK_HDR_LEN, dec_len);
 	write_hdr(ctx->raw_buf, idx, BLK_FLAG_RAW);
-	(void)conn->send(conn, HW_APP_WS_BINARY, ctx->raw_buf, BLK_HDR_LEN + dec_len);
+	return conn->send(conn, HW_APP_WS_BINARY, ctx->raw_buf, BLK_HDR_LEN + dec_len) < 0 ? -1 : 0;
 }
 
 static void blk_conn_free(blk_conn_ctx *ctx) {
@@ -746,9 +938,10 @@ static int blk_on_reload(void *state, char *err, size_t err_cap) {
 	}
 
 	pthread_rwlock_wrlock(&st->lock);
-	blk_state old;
+	blk_state old = {0};
 	old.hashes = st->hashes;
 	old.total_blocks = st->total_blocks;
+	int chunk_changed = (st->chunk_size != tmp.chunk_size);
 	st->hashes = tmp.hashes;
 	st->total_blocks = tmp.total_blocks;
 	st->chunk_size = tmp.chunk_size;
@@ -756,6 +949,7 @@ static int blk_on_reload(void *state, char *err, size_t err_cap) {
 	snprintf(st->chunk_dir, sizeof(st->chunk_dir), "%s", tmp.chunk_dir);
 	pthread_rwlock_unlock(&st->lock);
 
+	if (chunk_changed) lru_clear(st);
 	free_hashes(&old);
 	HW_INFO("blkstream", "reloaded %u blocks (chunk=%u B, virtual=%llu B) from %s", tmp.total_blocks, tmp.chunk_size,
 	        (unsigned long long)tmp.virtual_size, tmp.bundle_dir);
@@ -768,6 +962,10 @@ static int blk_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *f
 	if (!conn->path || strcmp(conn->path, st->mount_path) != 0) return 0;
 
 	if (frame->opcode == HW_APP_WS_OPEN) {
+		if (conn->app_ud) {
+			blk_conn_free((blk_conn_ctx *)conn->app_ud);
+			conn->app_ud = NULL;
+		}
 		pthread_rwlock_rdlock(&st->lock);
 		uint32_t cs = st->chunk_size;
 		pthread_rwlock_unlock(&st->lock);
@@ -790,10 +988,15 @@ static int blk_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *f
 	blk_conn_ctx *ctx = (blk_conn_ctx *)conn->app_ud;
 	if (!ctx || !frame->data || frame->len < 4) return 1;
 
-	for (size_t off = 0; off + 4 <= frame->len; off += 4) {
+	if ((frame->len & 3u) != 0) {
+		HW_WARN("blkstream", "ignoring %zu trailing byte(s) in binary frame (len=%zu)", frame->len & 3u, frame->len);
+	}
+	size_t req_count = frame->len / 4u;
+	for (size_t i = 0; i < req_count; i++) {
+		size_t off = i * 4u;
 		uint32_t req = (uint32_t)frame->data[off] | ((uint32_t)frame->data[off + 1] << 8) |
 		               ((uint32_t)frame->data[off + 2] << 16) | ((uint32_t)frame->data[off + 3] << 24);
-		serve_block(st, ctx, conn, req);
+		if (serve_block(st, ctx, conn, req) != 0) break;
 	}
 	return 1;
 }

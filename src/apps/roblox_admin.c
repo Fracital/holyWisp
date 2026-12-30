@@ -330,10 +330,20 @@ static int resp_json_buf(hw_app_http_resp *resp, int status, const hw_buf *b) {
 	return hw_app_http_resp_set_body(resp, hw_buf_head(b), hw_buf_avail(b));
 }
 
+static int buf_append_str(hw_buf *b, const char *s);
+static int buf_append_json_str(hw_buf *b, const char *s);
+
 static int resp_err(hw_app_http_resp *resp, int status, const char *msg) {
-	char buf[384];
-	snprintf(buf, sizeof(buf), "{\"error\":\"%s\"}", msg ? msg : "error");
-	return resp_json(resp, status, buf);
+	hw_buf b;
+	hw_buf_init(&b);
+	if (buf_append_str(&b, "{\"error\":") != 0 || buf_append_json_str(&b, msg ? msg : "error") != 0 ||
+	    buf_append_str(&b, "}") != 0) {
+		hw_buf_free(&b);
+		return resp_json(resp, status, "{\"error\":\"error\"}");
+	}
+	int rc = resp_json_buf(resp, status, &b);
+	hw_buf_free(&b);
+	return rc;
 }
 
 static int buf_append_str(hw_buf *b, const char *s) {
@@ -439,7 +449,12 @@ static int query_get_param(const char *query, const char *key, char *out, size_t
 					p++;
 				} else if (*p == '%' && isxdigit((unsigned char)p[1]) && isxdigit((unsigned char)p[2])) {
 					char hx[3] = {p[1], p[2], '\0'};
-					out[i++] = (char)strtol(hx, NULL, 16);
+					long ch = strtol(hx, NULL, 16);
+					if (ch == 0) {
+						out[0] = '\0';
+						return 0;
+					}
+					out[i++] = (char)ch;
 					p += 3;
 				} else {
 					out[i++] = *p++;
@@ -523,6 +538,48 @@ static int json_get_str(const char *body, size_t len, const char *key, char *out
 			case 't':
 				c = '\t';
 				break;
+			case 'u': {
+				if (end - p < 4) {
+					out[0] = '\0';
+					return 0;
+				}
+				unsigned int cp = 0;
+				for (int k = 0; k < 4; k++) {
+					unsigned char h = (unsigned char)p[k];
+					unsigned int d;
+					if (h >= '0' && h <= '9') {
+						d = (unsigned int)(h - '0');
+					} else if (h >= 'a' && h <= 'f') {
+						d = (unsigned int)(h - 'a' + 10);
+					} else if (h >= 'A' && h <= 'F') {
+						d = (unsigned int)(h - 'A' + 10);
+					} else {
+						out[0] = '\0';
+						return 0;
+					}
+					cp = (cp << 4) | d;
+				}
+				p += 4;
+				if (cp == 0 || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+					out[0] = '\0';
+					return 0;
+				}
+				if (cp < 0x80u) {
+					if (i + 1 < out_cap) out[i++] = (char)cp;
+				} else if (cp < 0x800u) {
+					if (i + 2 < out_cap) {
+						out[i++] = (char)(0xC0u | (cp >> 6));
+						out[i++] = (char)(0x80u | (cp & 0x3Fu));
+					}
+				} else {
+					if (i + 3 < out_cap) {
+						out[i++] = (char)(0xE0u | (cp >> 12));
+						out[i++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+						out[i++] = (char)(0x80u | (cp & 0x3Fu));
+					}
+				}
+				continue;
+			}
 			default:
 				c = e;
 				break;
@@ -532,6 +589,10 @@ static int json_get_str(const char *body, size_t len, const char *key, char *out
 	}
 	out[i] = '\0';
 	return (p < end && *p == '"');
+}
+
+static int is_json_delim(unsigned char c) {
+	return c == ',' || c == '}' || c == ']' || isspace(c);
 }
 
 static int json_get_i64(const char *body, size_t len, const char *key, int64_t *out) {
@@ -547,8 +608,9 @@ static int json_get_i64(const char *body, size_t len, const char *key, int64_t *
 		tmp[i++] = *p++;
 	}
 	if (i == 0 || (i == 1 && tmp[0] == '-')) return 0;
-	// Reject floating-point or trailing alphanumeric tokens so bounds are strictly integer.
-	if (p < end && (*p == '.' || *p == 'e' || *p == 'E')) return 0;
+	if ((i > 1 && tmp[0] == '0') || (i > 2 && tmp[0] == '-' && tmp[1] == '0')) return 0;
+	// Require a valid JSON delimiter after the integer token.
+	if (p < end && !is_json_delim((unsigned char)*p)) return 0;
 	tmp[i] = '\0';
 	errno = 0;
 	char *endp = NULL;
@@ -563,11 +625,11 @@ static int json_get_bool(const char *body, size_t len, const char *key, int *out
 	const char *end = body + len;
 	if (!p || p >= end) return 0;
 	size_t rem = (size_t)(end - p);
-	if (rem >= 4 && memcmp(p, "true", 4) == 0) {
+	if (rem >= 4 && memcmp(p, "true", 4) == 0 && (rem == 4 || is_json_delim((unsigned char)p[4]))) {
 		*out = 1;
 		return 1;
 	}
-	if (rem >= 5 && memcmp(p, "false", 5) == 0) {
+	if (rem >= 5 && memcmp(p, "false", 5) == 0 && (rem == 5 || is_json_delim((unsigned char)p[5]))) {
 		*out = 0;
 		return 1;
 	}
@@ -644,19 +706,26 @@ static void audit_record_locked(roblox_admin_state *st, const char *actor, const
 // ---- Security: RBAC + CSRF/Same-Origin --------------------------------------------------------
 
 static int extract_bearer_token(const hw_app_http_req *req, char *out, size_t out_cap) {
+	const char *val = NULL;
 	const char *hdr = find_header(req, "X-Admin-Token");
 	if (hdr && hdr[0]) {
-		copy_str(out, out_cap, hdr);
-		trim_inplace(out);
-		return out[0] != '\0';
+		val = hdr;
+	} else {
+		const char *auth = find_header(req, "Authorization");
+		if (auth && strlen(auth) >= 7U && strncasecmp(auth, "Bearer ", 7) == 0) {
+			val = auth + 7;
+		}
 	}
-	const char *auth = find_header(req, "Authorization");
-	if (auth && strlen(auth) >= 7U && strncasecmp(auth, "Bearer ", 7) == 0) {
-		copy_str(out, out_cap, auth + 7);
-		trim_inplace(out);
-		return out[0] != '\0';
-	}
-	return 0;
+	if (!val) return 0;
+	while (*val && isspace((unsigned char)*val)) val++;
+	size_t len = strlen(val);
+	while (len > 0 && isspace((unsigned char)val[len - 1])) len--;
+	if (len == 0) return 0;
+	// Reject oversized tokens rather than truncating to out_cap - 1 before comparison.
+	if (len >= out_cap) return -1;
+	memcpy(out, val, len);
+	out[len] = '\0';
+	return 1;
 }
 
 static int check_admin_auth(roblox_admin_state *st, const hw_app_http_req *req, admin_auth_ctx *out,
@@ -664,7 +733,11 @@ static int check_admin_auth(roblox_admin_state *st, const hw_app_http_req *req, 
 	memset(out, 0, sizeof(*out));
 	char tok[256];
 	int has_tok = extract_bearer_token(req, tok, sizeof(tok));
-	if (has_tok) {
+	if (has_tok < 0) {
+		resp_err(resp, 401, "invalid admin token");
+		return 0;
+	}
+	if (has_tok > 0) {
 		char expected[256];
 		pthread_mutex_lock(&st->mu);
 		copy_str(expected, sizeof(expected), st->admin_token);
@@ -690,6 +763,10 @@ static int check_admin_auth(roblox_admin_state *st, const hw_app_http_req *req, 
 		memset(&sess, 0, sizeof(sess));
 		char err[128] = {0};
 		int rc = lookup(req, st->host ? st->host->pg : NULL, &sess, err, sizeof(err));
+		if (rc < 0) {
+			resp_err(resp, 503, "session service unavailable");
+			return 0;
+		}
 		if (rc == 1) {
 			if (!sess.is_admin) {
 				resp_err(resp, 403, "admin role required");
@@ -756,12 +833,18 @@ static int check_csrf_same_origin(const hw_app_http_req *req, const admin_auth_c
 	return 1;
 }
 
-static void derive_csrf_token(const roblox_admin_state *st, const admin_auth_ctx *auth, char out[33]) {
-	char material[320];
-	snprintf(material, sizeof(material), "hw-roblox-admin-csrf:%s:%s:%" PRId64, auth->actor, auth->method,
-	         st->admin_token[0] ? (int64_t)strlen(st->admin_token) : (int64_t)1);
+static void derive_csrf_token(roblox_admin_state *st, const admin_auth_ctx *auth, char out[33]) {
+	char tok[256];
+	pthread_mutex_lock(&st->mu);
+	copy_str(tok, sizeof(tok), st->admin_token);
+	pthread_mutex_unlock(&st->mu);
+
+	char material[512];
+	int n = snprintf(material, sizeof(material), "hw-roblox-admin-csrf:%s:%s:%s", auth->actor, auth->method,
+	                 tok[0] ? tok : "session");
+	size_t mlen = (n > 0 && (size_t)n < sizeof(material)) ? (size_t)n : strlen(material);
 	uint8_t digest[HW_SHA256_LEN];
-	hw_sha256(material, strlen(material), digest);
+	hw_sha256(material, mlen, digest);
 	static const char HEX[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
 	for (size_t i = 0; i < 16; i++) {
 		out[i * 2] = HEX[(digest[i] >> 4) & 0x0Fu];
@@ -1062,7 +1145,11 @@ static int handle_overview(roblox_admin_state *st, hw_app_http_resp *resp) {
 	int64_t pending_assets_pg = 0;
 	int used_pg = 0;
 
-	if (pg && admin_ensure_pg_schema(st) == 0) {
+	if (pg) {
+		if (admin_ensure_pg_schema(st) != 0) {
+			hw_buf_free(&b);
+			return resp_err(resp, 503, "database unavailable");
+		}
 		used_pg = 1;
 		hw_app_pg_result res;
 		if (admin_pg_exec(pg,
@@ -1072,8 +1159,12 @@ static int handle_overview(roblox_admin_state *st, hw_app_http_resp *resp) {
 		                  " COUNT(*) FILTER (WHERE is_admin)::text,"
 		                  " COUNT(*) FILTER (WHERE is_guest)::text"
 		                  " FROM roblox_accounts",
-		                  0, NULL, &res) == 0 &&
-		    res.row_count > 0) {
+		                  0, NULL, &res) != 0) {
+			admin_pg_free(&res);
+			hw_buf_free(&b);
+			return resp_err(resp, 503, "database unavailable");
+		}
+		if (res.row_count > 0) {
 			total_users = pg_col_i64(&res, 0, 0);
 			banned = pg_col_i64(&res, 0, 1);
 			poisoned = pg_col_i64(&res, 0, 2);
@@ -1235,6 +1326,18 @@ static int append_pg_user_row(hw_buf *b, const hw_app_pg_result *res, size_t r) 
 	           : -1;
 }
 
+static void build_ilike_pattern(const char *q, char *out, size_t out_cap) {
+	if (!out || out_cap < 3) return;
+	size_t pos = 0;
+	out[pos++] = '%';
+	for (const char *p = q ? q : ""; *p && pos + 3 < out_cap; p++) {
+		if (*p == '\\' || *p == '%' || *p == '_') out[pos++] = '\\';
+		out[pos++] = *p;
+	}
+	out[pos++] = '%';
+	out[pos] = '\0';
+}
+
 static int handle_users_search(roblox_admin_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	char q[128];
 	char lim_s[16];
@@ -1249,12 +1352,15 @@ static int handle_users_search(roblox_admin_state *st, const hw_app_http_req *re
 	int is_id = parse_i64_strict(q, &q_id);
 
 	hw_app_pg_pool *pg = admin_pg(st);
-	if (pg && admin_ensure_pg_schema(st) == 0) {
+	if (pg) {
+		if (admin_ensure_pg_schema(st) != 0) {
+			return resp_err(resp, 503, "database unavailable");
+		}
 		char lim_param[16];
-		char like_param[140];
+		char like_param[260];
 		char id_param[32];
 		snprintf(lim_param, sizeof(lim_param), "%d", limit);
-		snprintf(like_param, sizeof(like_param), "%%%s%%", q);
+		build_ilike_pattern(q, like_param, sizeof(like_param));
 		snprintf(id_param, sizeof(id_param), "%" PRId64, q_id);
 
 		static const char *const SQL_ALL =
@@ -1284,7 +1390,8 @@ static int handle_users_search(roblox_admin_state *st, const hw_app_http_req *re
 		    " LEFT JOIN roblox_market_balances mb ON mb.account_id = a.account_id"
 		    " LEFT JOIN roblox_tix_wallets tw ON tw.account_id = a.account_id"
 		    " WHERE ($1::bigint > 0 AND a.account_id = $1::bigint)"
-		    " OR a.account_name ILIKE $2 OR a.display_name ILIKE $2 OR COALESCE(a.email,'') ILIKE $2"
+		    " OR a.account_name ILIKE $2 ESCAPE '\\' OR a.display_name ILIKE $2 ESCAPE '\\'"
+		    " OR COALESCE(a.email,'') ILIKE $2 ESCAPE '\\'"
 		    " ORDER BY a.is_admin DESC, a.updated_at DESC, a.account_id DESC LIMIT $3::int";
 
 		hw_app_pg_result res;
@@ -1298,7 +1405,7 @@ static int handle_users_search(roblox_admin_state *st, const hw_app_http_req *re
 		}
 		if (qrc != 0) {
 			admin_pg_free(&res);
-			return resp_err(resp, 500, "user search failed");
+			return resp_err(resp, 503, "user search unavailable");
 		}
 		hw_buf b;
 		hw_buf_init(&b);
@@ -1375,7 +1482,7 @@ static int handle_pg_user_detail(roblox_admin_state *st, hw_app_pg_pool *pg, int
 	                  " WHERE a.account_id = $1::bigint",
 	                  1, p1, &ures) != 0) {
 		admin_pg_free(&ures);
-		return resp_err(resp, 500, "user query failed");
+		return resp_err(resp, 503, "user query unavailable");
 	}
 	if (ures.row_count == 0) {
 		admin_pg_free(&ures);
@@ -1389,10 +1496,15 @@ static int handle_pg_user_detail(roblox_admin_state *st, hw_app_pg_pool *pg, int
 
 	ok = ok && buf_append_str(&b, ",\"notes\":[") == 0;
 	hw_app_pg_result nres;
-	if (ok && admin_pg_exec(pg,
-	                        "SELECT created_at::text, author, text FROM roblox_admin_mod_notes"
-	                        " WHERE account_id = $1::bigint ORDER BY created_at DESC, id DESC LIMIT 50",
-	                        1, p1, &nres) == 0) {
+	if (ok) {
+		if (admin_pg_exec(pg,
+		                  "SELECT created_at::text, author, text FROM roblox_admin_mod_notes"
+		                  " WHERE account_id = $1::bigint ORDER BY created_at DESC, id DESC LIMIT 50",
+		                  1, p1, &nres) != 0) {
+			admin_pg_free(&nres);
+			hw_buf_free(&b);
+			return resp_err(resp, 503, "moderation notes unavailable");
+		}
 		for (size_t i = 0; i < nres.row_count && ok; i++) {
 			if (i > 0 && hw_buf_append_u8(&b, ',') != 0) {
 				ok = 0;
@@ -1403,16 +1515,21 @@ static int handle_pg_user_detail(roblox_admin_state *st, hw_app_pg_pool *pg, int
 			      buf_append_str(&b, ",\"text\":") == 0 && buf_append_json_str(&b, pg_col_str(&nres, i, 2)) == 0 &&
 			      buf_append_str(&b, "}") == 0);
 		}
+		admin_pg_free(&nres);
 	}
-	admin_pg_free(&nres);
 
 	ok = ok && buf_append_str(&b, "],\"history\":[") == 0;
 	hw_app_pg_result hres;
-	if (ok && admin_pg_exec(pg,
-	                        "SELECT created_at::text, action, actor, reason, expires_at::text"
-	                        " FROM roblox_admin_mod_actions"
-	                        " WHERE account_id = $1::bigint ORDER BY created_at DESC, id DESC LIMIT 50",
-	                        1, p1, &hres) == 0) {
+	if (ok) {
+		if (admin_pg_exec(pg,
+		                  "SELECT created_at::text, action, actor, reason, expires_at::text"
+		                  " FROM roblox_admin_mod_actions"
+		                  " WHERE account_id = $1::bigint ORDER BY created_at DESC, id DESC LIMIT 50",
+		                  1, p1, &hres) != 0) {
+			admin_pg_free(&hres);
+			hw_buf_free(&b);
+			return resp_err(resp, 503, "moderation history unavailable");
+		}
 		for (size_t i = 0; i < hres.row_count && ok; i++) {
 			if (i > 0 && hw_buf_append_u8(&b, ',') != 0) {
 				ok = 0;
@@ -1425,8 +1542,8 @@ static int handle_pg_user_detail(roblox_admin_state *st, hw_app_pg_pool *pg, int
 			      buf_append_str(&b, ",\"expiresAt\":") == 0 && buf_append_i64(&b, pg_col_i64(&hres, i, 4)) == 0 &&
 			      buf_append_str(&b, "}") == 0);
 		}
+		admin_pg_free(&hres);
 	}
-	admin_pg_free(&hres);
 
 	int64_t active_sess = 0;
 	const char *p2[2] = {id_s, now_s};
@@ -1434,10 +1551,12 @@ static int handle_pg_user_detail(roblox_admin_state *st, hw_app_pg_pool *pg, int
 	if (admin_pg_exec(pg,
 	                  "SELECT COUNT(*)::text FROM roblox_sessions"
 	                  " WHERE account_id = $1::bigint AND revoked_at IS NULL AND expires_at > $2::bigint",
-	                  2, p2, &sres) == 0 &&
-	    sres.row_count > 0) {
-		active_sess = pg_col_i64(&sres, 0, 0);
+	                  2, p2, &sres) != 0) {
+		admin_pg_free(&sres);
+		hw_buf_free(&b);
+		return resp_err(resp, 503, "session count unavailable");
 	}
+	if (sres.row_count > 0) active_sess = pg_col_i64(&sres, 0, 0);
 	admin_pg_free(&sres);
 
 	ok = ok && buf_append_str(&b, "],\"activeSessions\":") == 0 && buf_append_i64(&b, active_sess) == 0 &&
@@ -1453,7 +1572,10 @@ static int handle_pg_user_detail(roblox_admin_state *st, hw_app_pg_pool *pg, int
 
 static int handle_user_detail(roblox_admin_state *st, int64_t user_id, hw_app_http_resp *resp) {
 	hw_app_pg_pool *pg = admin_pg(st);
-	if (pg && admin_ensure_pg_schema(st) == 0) {
+	if (pg) {
+		if (admin_ensure_pg_schema(st) != 0) {
+			return resp_err(resp, 503, "database unavailable");
+		}
 		return handle_pg_user_detail(st, pg, user_id, resp);
 	}
 	hw_buf b;
@@ -1532,7 +1654,10 @@ static int handle_user_moderate(roblox_admin_state *st, const admin_auth_ctx *au
 	}
 
 	hw_app_pg_pool *pg = admin_pg(st);
-	if (pg && admin_ensure_pg_schema(st) == 0) {
+	if (pg) {
+		if (admin_ensure_pg_schema(st) != 0) {
+			return resp_err(resp, 503, "database unavailable");
+		}
 		int64_t now = now_sec(st);
 		int64_t expires_at = ban_days > 0 ? now + ban_days * 86400LL : 0;
 		char id_s[32], now_s[32], exp_s[32];
@@ -1545,7 +1670,7 @@ static int handle_user_moderate(roblox_admin_state *st, const admin_auth_ctx *au
 		if (admin_pg_exec(pg, "SELECT account_name FROM roblox_accounts WHERE account_id = $1::bigint", 1, pchk,
 		                  &chk) != 0) {
 			admin_pg_free(&chk);
-			return resp_err(resp, 500, "account lookup failed");
+			return resp_err(resp, 503, "account lookup unavailable");
 		}
 		if (chk.row_count == 0) {
 			admin_pg_free(&chk);
@@ -1556,83 +1681,95 @@ static int handle_user_moderate(roblox_admin_state *st, const admin_auth_ctx *au
 		admin_pg_free(&chk);
 
 		hw_app_pg_result res;
+		int qrc = 0;
 		if (is_warn) {
 			const char *p[2] = {now_s, id_s};
-			(void)admin_pg_exec(
+			qrc = admin_pg_exec(
 			    pg,
 			    "UPDATE roblox_accounts SET mod_status='warned', ban_expires_at=0, updated_at=$1::bigint"
 			    " WHERE account_id=$2::bigint",
 			    2, p, &res);
 			admin_pg_free(&res);
+			if (qrc != 0) return resp_err(resp, 503, "moderation update unavailable");
 		} else if (ban_days > 0) {
 			const char *p[3] = {exp_s, now_s, id_s};
-			(void)admin_pg_exec(pg,
+			qrc = admin_pg_exec(pg,
 			                    "UPDATE roblox_accounts SET mod_status='banned', is_poisoned=FALSE,"
 			                    " ban_expires_at=$1::bigint, updated_at=$2::bigint WHERE account_id=$3::bigint",
 			                    3, p, &res);
 			admin_pg_free(&res);
+			if (qrc != 0) return resp_err(resp, 503, "moderation update unavailable");
 			const char *pl[2] = {now_s, id_s};
-			(void)admin_pg_exec(
+			qrc = admin_pg_exec(
 			    pg,
 			    "UPDATE roblox_sessions SET revoked_at=$1::bigint WHERE account_id=$2::bigint AND revoked_at IS NULL",
 			    2, pl, &res);
 			admin_pg_free(&res);
+			if (qrc != 0) return resp_err(resp, 503, "session revoke unavailable");
 		} else if (is_poison) {
 			const char *p[2] = {now_s, id_s};
-			(void)admin_pg_exec(pg,
+			qrc = admin_pg_exec(pg,
 			                    "UPDATE roblox_accounts SET mod_status='terminated', is_poisoned=TRUE,"
 			                    " ban_expires_at=0, enabled=FALSE, updated_at=$1::bigint WHERE account_id=$2::bigint",
 			                    2, p, &res);
 			admin_pg_free(&res);
-			(void)admin_pg_exec(
+			if (qrc != 0) return resp_err(resp, 503, "moderation update unavailable");
+			qrc = admin_pg_exec(
 			    pg,
 			    "UPDATE roblox_sessions SET revoked_at=$1::bigint WHERE account_id=$2::bigint AND revoked_at IS NULL",
 			    2, p, &res);
 			admin_pg_free(&res);
+			if (qrc != 0) return resp_err(resp, 503, "session revoke unavailable");
 		} else if (is_unban) {
 			const char *p[2] = {now_s, id_s};
-			(void)admin_pg_exec(pg,
+			qrc = admin_pg_exec(pg,
 			                    "UPDATE roblox_accounts SET mod_status='active', is_poisoned=FALSE,"
 			                    " ban_expires_at=0, enabled=TRUE, updated_at=$1::bigint WHERE account_id=$2::bigint",
 			                    2, p, &res);
 			admin_pg_free(&res);
+			if (qrc != 0) return resp_err(resp, 503, "moderation update unavailable");
 		} else if (is_force_logout) {
 			const char *p[2] = {now_s, id_s};
-			(void)admin_pg_exec(
+			qrc = admin_pg_exec(
 			    pg,
 			    "UPDATE roblox_sessions SET revoked_at=$1::bigint WHERE account_id=$2::bigint AND revoked_at IS NULL",
 			    2, p, &res);
 			admin_pg_free(&res);
+			if (qrc != 0) return resp_err(resp, 503, "session revoke unavailable");
 		} else if (is_grant_admin || is_revoke_admin) {
 			const char *flag = is_grant_admin ? "true" : "false";
 			const char *p[3] = {flag, now_s, id_s};
-			(void)admin_pg_exec(
+			qrc = admin_pg_exec(
 			    pg,
 			    "UPDATE roblox_accounts SET is_admin=$1::boolean, updated_at=$2::bigint WHERE account_id=$3::bigint", 3,
 			    p, &res);
 			admin_pg_free(&res);
+			if (qrc != 0) return resp_err(resp, 503, "role update unavailable");
 			const char *ps[2] = {flag, id_s};
-			(void)admin_pg_exec(pg, "UPDATE roblox_sessions SET is_admin=$1::boolean WHERE account_id=$2::bigint", 2,
+			qrc = admin_pg_exec(pg, "UPDATE roblox_sessions SET is_admin=$1::boolean WHERE account_id=$2::bigint", 2,
 			                    ps, &res);
 			admin_pg_free(&res);
+			if (qrc != 0) return resp_err(resp, 503, "session role sync unavailable");
 		}
 
 		if (is_note || note[0]) {
 			const char *nt = note[0] ? note : effective_reason;
 			const char *pn[4] = {id_s, auth->actor, nt, now_s};
-			(void)admin_pg_exec(pg,
+			qrc = admin_pg_exec(pg,
 			                    "INSERT INTO roblox_admin_mod_notes (account_id, author, text, created_at)"
 			                    " VALUES ($1::bigint, $2, $3, $4::bigint)",
 			                    4, pn, &res);
 			admin_pg_free(&res);
+			if (qrc != 0) return resp_err(resp, 503, "moderation note write unavailable");
 		}
 		const char *ph[6] = {id_s, action, auth->actor, effective_reason, exp_s, now_s};
-		(void)admin_pg_exec(
+		qrc = admin_pg_exec(
 		    pg,
 		    "INSERT INTO roblox_admin_mod_actions (account_id, action, actor, reason, expires_at, created_at)"
 		    " VALUES ($1::bigint, $2, $3, $4, $5::bigint, $6::bigint)",
 		    6, ph, &res);
 		admin_pg_free(&res);
+		if (qrc != 0) return resp_err(resp, 503, "moderation action log unavailable");
 
 		char target[96], audit_action[48], detail[192];
 		snprintf(target, sizeof(target), "user:%" PRId64 ":%s", user_id, uname);
@@ -1643,6 +1780,10 @@ static int handle_user_moderate(roblox_admin_state *st, const admin_auth_ctx *au
 		pthread_mutex_unlock(&st->mu);
 
 		return handle_pg_user_detail(st, pg, user_id, resp);
+	}
+
+	if (is_force_logout || is_grant_admin || is_revoke_admin) {
+		return resp_err(resp, 501, "action requires database");
 	}
 
 	hw_buf b;
@@ -1747,7 +1888,10 @@ static int handle_assets_list(roblox_admin_state *st, const hw_app_http_req *req
 	trim_inplace(status_filter);
 
 	hw_app_pg_pool *pg = admin_pg(st);
-	if (pg && admin_ensure_pg_schema(st) == 0) {
+	if (pg) {
+		if (admin_ensure_pg_schema(st) != 0) {
+			return resp_err(resp, 503, "database unavailable");
+		}
 		hw_app_pg_result res;
 		int qrc = -1;
 		static const char *const SQL_ALL =
@@ -1802,7 +1946,7 @@ static int handle_assets_list(roblox_admin_state *st, const hw_app_http_req *req
 		}
 		if (qrc != 0) {
 			admin_pg_free(&res);
-			return resp_json(resp, 200, "{\"assets\":[]}");
+			return resp_err(resp, 503, "asset queue unavailable");
 		}
 		hw_buf b;
 		hw_buf_init(&b);
@@ -1896,7 +2040,10 @@ static int handle_asset_review(roblox_admin_state *st, const admin_auth_ctx *aut
 	}
 
 	hw_app_pg_pool *pg = admin_pg(st);
-	if (pg && admin_ensure_pg_schema(st) == 0) {
+	if (pg) {
+		if (admin_ensure_pg_schema(st) != 0) {
+			return resp_err(resp, 503, "database unavailable");
+		}
 		int64_t now = now_sec(st);
 		char id_s[32], now_s[32];
 		snprintf(id_s, sizeof(id_s), "%" PRId64, asset_id);
@@ -1934,7 +2081,7 @@ static int handle_asset_review(roblox_admin_state *st, const admin_auth_ctx *aut
 		hw_app_pg_result res;
 		if (admin_pg_exec(pg, sql, 5, p, &res) != 0) {
 			admin_pg_free(&res);
-			return resp_err(resp, 500, "asset review update failed");
+			return resp_err(resp, 503, "asset review unavailable");
 		}
 		if (res.row_count == 0) {
 			admin_pg_free(&res);
@@ -2097,9 +2244,18 @@ static int handle_room_kick(roblox_admin_state *st, const admin_auth_ctx *auth, 
 
 	if (kick_fn) (void)kick_fn(room_id, user_id, reason, hook_ud);
 
-	char out[256];
-	snprintf(out, sizeof(out), "{\"ok\":true,\"roomId\":\"%s\",\"kickedUserId\":%" PRId64 "}", room_id, user_id);
-	return resp_json(resp, 200, out);
+	hw_buf b;
+	hw_buf_init(&b);
+	int ok = (buf_append_str(&b, "{\"ok\":true,\"roomId\":") == 0 && buf_append_json_str(&b, room_id) == 0 &&
+	          buf_append_str(&b, ",\"kickedUserId\":") == 0 && buf_append_i64(&b, user_id) == 0 &&
+	          buf_append_str(&b, "}") == 0);
+	if (!ok) {
+		hw_buf_free(&b);
+		return resp_err(resp, 500, "out of memory");
+	}
+	int rc = resp_json_buf(resp, 200, &b);
+	hw_buf_free(&b);
+	return rc;
 }
 
 static int handle_room_shutdown(roblox_admin_state *st, const admin_auth_ctx *auth, const hw_app_http_req *req,
@@ -2140,10 +2296,18 @@ static int handle_room_shutdown(roblox_admin_state *st, const admin_auth_ctx *au
 
 	if (shutdown_fn) (void)shutdown_fn(room_id, reason, hook_ud);
 
-	char out[256];
-	snprintf(out, sizeof(out), "{\"ok\":true,\"roomId\":\"%s\",\"status\":\"shutdown\",\"evictedPlayers\":%zu}",
-	         room_id, evicted);
-	return resp_json(resp, 200, out);
+	hw_buf b;
+	hw_buf_init(&b);
+	int ok = (buf_append_str(&b, "{\"ok\":true,\"roomId\":") == 0 && buf_append_json_str(&b, room_id) == 0 &&
+	          buf_append_str(&b, ",\"status\":\"shutdown\",\"evictedPlayers\":") == 0 &&
+	          buf_append_u64(&b, (uint64_t)evicted) == 0 && buf_append_str(&b, "}") == 0);
+	if (!ok) {
+		hw_buf_free(&b);
+		return resp_err(resp, 500, "out of memory");
+	}
+	int rc = resp_json_buf(resp, 200, &b);
+	hw_buf_free(&b);
+	return rc;
 }
 
 static int handle_economy_adjust(roblox_admin_state *st, const admin_auth_ctx *auth, const hw_app_http_req *req,
@@ -2181,7 +2345,10 @@ static int handle_economy_adjust(roblox_admin_state *st, const admin_auth_ctx *a
 	}
 
 	hw_app_pg_pool *pg = admin_pg(st);
-	if (pg && admin_ensure_pg_schema(st) == 0) {
+	if (pg) {
+		if (admin_ensure_pg_schema(st) != 0) {
+			return resp_err(resp, 503, "database unavailable");
+		}
 		char id_s[32], delta_s[32], bal_s[32], idem_key[128];
 		snprintf(id_s, sizeof(id_s), "%" PRId64, user_id);
 		snprintf(delta_s, sizeof(delta_s), "%" PRId64, delta);
@@ -2191,7 +2358,7 @@ static int handle_economy_adjust(roblox_admin_state *st, const admin_auth_ctx *a
 		if (admin_pg_exec(pg, "SELECT account_name FROM roblox_accounts WHERE account_id = $1::bigint", 1, pchk,
 		                  &chk) != 0) {
 			admin_pg_free(&chk);
-			return resp_err(resp, 500, "account lookup failed");
+			return resp_err(resp, 503, "account lookup unavailable");
 		}
 		if (chk.row_count == 0) {
 			admin_pg_free(&chk);
@@ -2205,40 +2372,54 @@ static int handle_economy_adjust(roblox_admin_state *st, const admin_auth_ctx *a
 		hw_app_pg_result wres;
 		if (is_tix) {
 			const char *pw[1] = {id_s};
-			(void)admin_pg_exec(
-			    pg,
-			    "INSERT INTO roblox_tix_wallets (account_id, tix_units) VALUES ($1::bigint, 0) ON CONFLICT (account_id) DO NOTHING",
-			    1, pw, &wres);
+			if (admin_pg_exec(
+			        pg,
+			        "INSERT INTO roblox_tix_wallets (account_id, tix_units) VALUES ($1::bigint, 0)"
+			        " ON CONFLICT (account_id) DO NOTHING",
+			        1, pw, &wres) != 0) {
+				admin_pg_free(&wres);
+				return resp_err(resp, 503, "tix wallet init unavailable");
+			}
 			admin_pg_free(&wres);
 			const char *pu[2] = {delta_s, id_s};
 			if (admin_pg_exec(
 			        pg,
 			        "UPDATE roblox_tix_wallets SET tix_units = tix_units + $1::bigint, updated_at = NOW()"
-			        " WHERE account_id = $2::bigint AND (tix_units + $1::bigint) >= 0 RETURNING tix_units::text",
+			        " WHERE account_id = $2::bigint AND"
+			        " (CASE WHEN $1::bigint < 0 THEN tix_units >= -$1::bigint"
+			        "  ELSE tix_units <= 9223372036854775807 - $1::bigint END)"
+			        " RETURNING tix_units::text",
 			        2, pu, &wres) != 0) {
 				admin_pg_free(&wres);
-				return resp_err(resp, 500, "tix wallet update failed");
+				return resp_err(resp, 503, "tix wallet update unavailable");
 			}
 		} else {
 			const char *pw[1] = {id_s};
-			(void)admin_pg_exec(
-			    pg,
-			    "INSERT INTO roblox_market_balances (account_id, balance_units) VALUES ($1::bigint, 0) ON CONFLICT (account_id) DO NOTHING",
-			    1, pw, &wres);
+			if (admin_pg_exec(
+			        pg,
+			        "INSERT INTO roblox_market_balances (account_id, balance_units) VALUES ($1::bigint, 0)"
+			        " ON CONFLICT (account_id) DO NOTHING",
+			        1, pw, &wres) != 0) {
+				admin_pg_free(&wres);
+				return resp_err(resp, 503, "robux wallet init unavailable");
+			}
 			admin_pg_free(&wres);
 			const char *pu[2] = {delta_s, id_s};
 			if (admin_pg_exec(
 			        pg,
 			        "UPDATE roblox_market_balances SET balance_units = balance_units + $1::bigint, updated_at = NOW()"
-			        " WHERE account_id = $2::bigint AND (balance_units + $1::bigint) >= 0 RETURNING balance_units::text",
+			        " WHERE account_id = $2::bigint AND"
+			        " (CASE WHEN $1::bigint < 0 THEN balance_units >= -$1::bigint"
+			        "  ELSE balance_units <= 9223372036854775807 - $1::bigint END)"
+			        " RETURNING balance_units::text",
 			        2, pu, &wres) != 0) {
 				admin_pg_free(&wres);
-				return resp_err(resp, 500, "robux balance update failed");
+				return resp_err(resp, 503, "robux balance update unavailable");
 			}
 		}
 		if (wres.row_count == 0) {
 			admin_pg_free(&wres);
-			return resp_err(resp, 400, "deduction exceeds user balance");
+			return resp_err(resp, 400, delta > 0 ? "balance overflow" : "deduction exceeds user balance");
 		}
 		bal_after = pg_col_i64(&wres, 0, 0);
 		admin_pg_free(&wres);
@@ -2253,18 +2434,25 @@ static int handle_economy_adjust(roblox_admin_state *st, const admin_auth_ctx *a
 		         user_id, now_sec(st), seq_id);
 		const char *pl[4] = {id_s, delta_s, bal_s, idem_key};
 		hw_app_pg_result lres;
+		int lrc = 0;
 		if (is_tix) {
-			(void)admin_pg_exec(
+			lrc = admin_pg_exec(
 			    pg,
-			    "INSERT INTO roblox_tix_ledger (account_id, entry_type, delta_units, balance_after_units, idempotency_key)"
-			    " VALUES ($1::bigint, 'admin_grant', $2::bigint, $3::bigint, $4) RETURNING ledger_id::text",
+			    "INSERT INTO roblox_tix_ledger (account_id, entry_type, delta_units, balance_after_units,"
+			    " idempotency_key) VALUES ($1::bigint, 'admin_grant', $2::bigint, $3::bigint, $4)"
+			    " RETURNING ledger_id::text",
 			    4, pl, &lres);
 		} else {
-			(void)admin_pg_exec(
+			lrc = admin_pg_exec(
 			    pg,
-			    "INSERT INTO roblox_market_ledger (trade_id, account_id, entry_type, delta_units, balance_after_units, idempotency_key)"
+			    "INSERT INTO roblox_market_ledger (trade_id, account_id, entry_type, delta_units,"
+			    " balance_after_units, idempotency_key)"
 			    " VALUES (NULL, $1::bigint, 'grant', $2::bigint, $3::bigint, $4) RETURNING ledger_id::text",
 			    4, pl, &lres);
+		}
+		if (lrc != 0) {
+			admin_pg_free(&lres);
+			return resp_err(resp, 503, "economy ledger write unavailable");
 		}
 		if (lres.row_count > 0) seq_id = (uint64_t)pg_col_i64(&lres, 0, 0);
 		admin_pg_free(&lres);
@@ -2292,7 +2480,11 @@ static int handle_economy_adjust(roblox_admin_state *st, const admin_auth_ctx *a
 		pthread_mutex_unlock(&st->mu);
 		return resp_err(resp, 404, "user not found");
 	}
-	if (delta < 0 && u->robux_balance + delta < 0) {
+	if (delta > 0 && u->robux_balance > INT64_MAX - delta) {
+		pthread_mutex_unlock(&st->mu);
+		return resp_err(resp, 400, "balance overflow");
+	}
+	if (delta < 0 && (delta == INT64_MIN || u->robux_balance < -delta)) {
 		pthread_mutex_unlock(&st->mu);
 		return resp_err(resp, 400, "deduction exceeds user balance");
 	}
@@ -2341,7 +2533,10 @@ static int handle_economy_ledger(roblox_admin_state *st, const hw_app_http_req *
 	}
 
 	hw_app_pg_pool *pg = admin_pg(st);
-	if (pg && admin_ensure_pg_schema(st) == 0) {
+	if (pg) {
+		if (admin_ensure_pg_schema(st) != 0) {
+			return resp_err(resp, 503, "database unavailable");
+		}
 		char lim_p[16], uid_p[32];
 		snprintf(lim_p, sizeof(lim_p), "%d", limit);
 		snprintf(uid_p, sizeof(uid_p), "%" PRId64, filter_uid);
@@ -2360,7 +2555,7 @@ static int handle_economy_ledger(roblox_admin_state *st, const hw_app_http_req *
 		hw_app_pg_result res;
 		if (admin_pg_exec(pg, SQL, 2, params, &res) != 0) {
 			admin_pg_free(&res);
-			return resp_err(resp, 500, "ledger query failed");
+			return resp_err(resp, 503, "ledger unavailable");
 		}
 		hw_buf b;
 		hw_buf_init(&b);
@@ -2438,7 +2633,7 @@ static int handle_giveaways_list(roblox_admin_state *st, hw_app_http_resp *resp)
 	                  " FROM roblox_giveaways g ORDER BY g.id DESC LIMIT 50",
 	                  0, NULL, &res) != 0) {
 		admin_pg_free(&res);
-		return resp_json(resp, 200, "{\"giveaways\":[]}");
+		return resp_err(resp, 503, "giveaways unavailable");
 	}
 	hw_buf b;
 	hw_buf_init(&b);
@@ -2484,7 +2679,7 @@ static int handle_vip_servers_list(roblox_admin_state *st, hw_app_http_resp *res
 	                  " FROM roblox_vip_servers s ORDER BY s.id DESC LIMIT 100",
 	                  0, NULL, &res) != 0) {
 		admin_pg_free(&res);
-		return resp_json(resp, 200, "{\"servers\":[]}");
+		return resp_err(resp, 503, "vip servers unavailable");
 	}
 	hw_buf b;
 	hw_buf_init(&b);
@@ -2554,6 +2749,9 @@ static int handle_site_banner(roblox_admin_state *st, const admin_auth_ctx *auth
 	if (strcmp(level, "none") != 0 && strcmp(level, "info") != 0 && strcmp(level, "warning") != 0 &&
 	    strcmp(level, "critical") != 0) {
 		return resp_err(resp, 400, "level must be none, info, warning, or critical");
+	}
+	if (strcmp(level, "none") != 0 && !text[0]) {
+		return resp_err(resp, 400, "banner text required for active level");
 	}
 
 	hw_buf b;
@@ -2744,7 +2942,9 @@ static int parse_id_action_path(const char *sub, const char *prefix, int64_t *id
 	if (!parse_i64_strict(id_buf, id_out)) return 0;
 	if (action_out && action_cap > 0) {
 		if (slash) {
-			copy_str(action_out, action_cap, slash + 1);
+			size_t alen = strlen(slash + 1);
+			if (alen >= action_cap) return 0;
+			memcpy(action_out, slash + 1, alen + 1);
 		} else {
 			action_out[0] = '\0';
 		}
@@ -2762,9 +2962,16 @@ static int parse_room_action_path(const char *sub, char *room_out, size_t room_c
 	if (!slash) return 0;
 	size_t rlen = (size_t)(slash - rest);
 	if (rlen == 0 || rlen >= room_cap) return 0;
+	for (size_t i = 0; i < rlen; i++) {
+		unsigned char c = (unsigned char)rest[i];
+		if (c < 0x20u || c == 0x7fu || c == '\\') return 0;
+	}
+	if (strstr(rest, "..") != NULL && (size_t)(strstr(rest, "..") - rest) < rlen) return 0;
 	memcpy(room_out, rest, rlen);
 	room_out[rlen] = '\0';
-	copy_str(action_out, action_cap, slash + 1);
+	size_t alen = strlen(slash + 1);
+	if (alen >= action_cap) return 0;
+	memcpy(action_out, slash + 1, alen + 1);
 	return 1;
 }
 

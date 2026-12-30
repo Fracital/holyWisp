@@ -34,10 +34,17 @@
 #define COMPAT_MAX_GAMES           64u
 #define COMPAT_MAX_USER_ADS        64u
 #define COMPAT_MAX_OAUTH_CODES     64u
+#define COMPAT_MAX_REVOKED_TOKENS  64u
 #define COMPAT_MAX_STUDIO_SESSIONS 64u
 #define COMPAT_MAX_EMOTE_SLOTS     8u
 #define COMPAT_MAX_USER_EMOTES     64u
 #define COMPAT_MAX_USER_SETTINGS   64u
+#define COMPAT_MAX_UNIVERSE_CFGS   64u
+#define COMPAT_MAX_COLLABORATORS   64u
+#define COMPAT_MAX_DEV_PRODUCTS    64u
+#define COMPAT_MAX_DS_ENTRIES      64u
+#define COMPAT_MAX_SECRETS         32u
+#define COMPAT_MAX_BADGE_AWARDS    128u
 #define COMPAT_STUDIO_TOKEN_BYTES  32u
 #define COMPAT_STUDIO_COOKIE_TTL_S 2592000
 #define COMPAT_MAX_BATCH_IDS       64u
@@ -115,6 +122,7 @@ typedef struct compat_user_ad {
 typedef struct compat_oauth_code {
 	char code[96];
 	char code_challenge[128];
+	int64_t user_id;
 	int64_t created_at;
 } compat_oauth_code;
 
@@ -144,6 +152,58 @@ typedef struct compat_user_settings {
 	int voice_enabled;
 } compat_user_settings;
 
+typedef struct compat_universe_cfg {
+	int64_t id;
+	char name[128];
+	char description[256];
+	char genre[48];
+	char privacy_type[32];
+	char avatar_type[32];
+	int is_for_sale;
+	int studio_access_to_apis;
+	int allow_private_servers;
+	int allow_copying;
+	int team_create_enabled;
+	int max_player_count;
+	int is_active;
+} compat_universe_cfg;
+
+typedef struct compat_collaborator {
+	int64_t universe_id;
+	int64_t user_id;
+	char username[64];
+	char action[24];
+} compat_collaborator;
+
+typedef struct compat_dev_product {
+	int64_t id;
+	int64_t universe_id;
+	char name[96];
+	char description[256];
+	int64_t price;
+} compat_dev_product;
+
+typedef struct compat_ds_entry {
+	int64_t universe_id;
+	char store[64];
+	char scope[32];
+	char key[96];
+	char value[512];
+	int64_t version;
+} compat_ds_entry;
+
+typedef struct compat_secret {
+	int64_t universe_id;
+	char key[64];
+	char domain[128];
+} compat_secret;
+
+typedef struct compat_badge_award {
+	int64_t user_id;
+	int64_t badge_id;
+	int64_t awarded_at;
+} compat_badge_award;
+
 typedef struct compat_state {
 	pthread_rwlock_t lock;
 	hw_app_pg_pool *pg;
@@ -162,12 +222,28 @@ typedef struct compat_state {
 	compat_oauth_code oauth_codes[COMPAT_MAX_OAUTH_CODES];
 	size_t oauth_code_head;
 	_Atomic uint64_t oauth_code_seq;
+	char revoked_oauth_tokens[COMPAT_MAX_REVOKED_TOKENS][128];
+	size_t revoked_oauth_head;
 	compat_studio_session studio_sessions[COMPAT_MAX_STUDIO_SESSIONS];
 	size_t studio_session_head;
 	compat_user_emotes user_emotes[COMPAT_MAX_USER_EMOTES];
 	size_t user_emotes_count;
 	compat_user_settings user_settings[COMPAT_MAX_USER_SETTINGS];
 	size_t user_settings_count;
+	compat_universe_cfg universe_cfgs[COMPAT_MAX_UNIVERSE_CFGS];
+	size_t universe_cfg_count;
+	compat_collaborator collaborators[COMPAT_MAX_COLLABORATORS];
+	size_t collaborator_count;
+	compat_dev_product dev_products[COMPAT_MAX_DEV_PRODUCTS];
+	size_t dev_product_count;
+	int64_t next_dev_product_id;
+	compat_ds_entry ds_entries[COMPAT_MAX_DS_ENTRIES];
+	size_t ds_entry_count;
+	compat_secret secrets[COMPAT_MAX_SECRETS];
+	size_t secret_count;
+	compat_badge_award badge_awards[COMPAT_MAX_BADGE_AWARDS];
+	size_t badge_award_count;
+	_Atomic uint64_t reserve_seq;
 	uint8_t oauth_ec_priv[HW_P256_PRIV_LEN];
 	uint8_t oauth_ec_pub[HW_P256_PUB_LEN];
 	int oauth_ec_ready;
@@ -453,6 +529,24 @@ static int resp_send_options(hw_app_http_resp *resp) {
 	return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
 }
 
+static const char *compat_req_scheme(const hw_app_http_req *req) {
+	const char *proto = compat_req_hdr(req, "X-Forwarded-Proto");
+	if (proto && strcasecmp(proto, "http") == 0) return "http";
+	return "https";
+}
+
+static const char *compat_req_host(const hw_app_http_req *req) {
+	const char *host = (req && req->host && req->host[0]) ? req->host : "roblox.int.eli.gift";
+	for (const char *p = host; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+		      c == ':')) {
+			return "roblox.int.eli.gift";
+		}
+	}
+	return host;
+}
+
 static void compat_abs_thumb_url(const hw_app_http_req *req, const char *raw, char *out, size_t cap) {
 	if (!out || cap == 0) return;
 	out[0] = '\0';
@@ -461,16 +555,7 @@ static void compat_abs_thumb_url(const hw_app_http_req *req, const char *raw, ch
 		snprintf(out, cap, "%s", raw);
 		return;
 	}
-	const char *host = (req && req->host && req->host[0]) ? req->host : "roblox.int.eli.gift";
-	for (const char *p = host; *p; p++) {
-		unsigned char c = (unsigned char)*p;
-		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ||
-		      c == ':')) {
-			host = "roblox.int.eli.gift";
-			break;
-		}
-	}
-	snprintf(out, cap, "https://%s%s", host, raw);
+	snprintf(out, cap, "https://%s%s", compat_req_host(req), raw);
 }
 
 // ---- String, query, and minimal JSON request parsing helpers ----------------------------------
@@ -2844,8 +2929,18 @@ static int handle_group_by_id(const compat_state *st, int64_t gid, hw_app_http_r
 }
 
 static int handle_group_roles_v1(const compat_state *st, int64_t gid, hw_app_http_resp *resp, int is_head) {
-	if (!st || !st->pg || gid <= 0) {
+	if (gid <= 0) {
 		return resp_send_roblox_error(resp, 404, 1, "Group is invalid or does not exist.", 0, 0, NULL, is_head);
+	}
+	if (!st || !st->pg) {
+		char json[384];
+		snprintf(json, sizeof(json),
+		         "{\"groupId\":%" PRId64 ",\"roles\":["
+		         "{\"id\":0,\"name\":\"Guest\",\"description\":\"\",\"rank\":0,\"memberCount\":0},"
+		         "{\"id\":1,\"name\":\"Member\",\"description\":\"\",\"rank\":1,\"memberCount\":0},"
+		         "{\"id\":255,\"name\":\"Owner\",\"description\":\"\",\"rank\":255,\"memberCount\":1}]}",
+		         gid);
+		return resp_send_static_json(resp, 200, json, is_head);
 	}
 	char gid_s[32];
 	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
@@ -3467,8 +3562,12 @@ static int handle_join_private_or_reserved_game(compat_state *st, const hw_app_h
 			if (!json_extract_str((const char *)req->body, req->body_len, "linkCode", access_code,
 			                      sizeof(access_code)) ||
 			    !access_code[0]) {
-				(void)json_extract_str((const char *)req->body, req->body_len, "privateServerLinkCode", access_code,
-				                       sizeof(access_code));
+				if (!json_extract_str((const char *)req->body, req->body_len, "privateServerLinkCode", access_code,
+				                      sizeof(access_code)) ||
+				    !access_code[0]) {
+					(void)json_extract_str((const char *)req->body, req->body_len, "reservedServerAccessCode",
+					                       access_code, sizeof(access_code));
+				}
 			}
 		}
 	}
@@ -3481,7 +3580,10 @@ static int handle_join_private_or_reserved_game(compat_state *st, const hw_app_h
 	if (!access_code[0]) {
 		if (!query_get_param(req->query, "accessCode", access_code, sizeof(access_code)) || !access_code[0]) {
 			if (!query_get_param(req->query, "linkCode", access_code, sizeof(access_code)) || !access_code[0]) {
-				(void)query_get_param(req->query, "privateServerLinkCode", access_code, sizeof(access_code));
+				if (!query_get_param(req->query, "privateServerLinkCode", access_code, sizeof(access_code)) ||
+				    !access_code[0]) {
+					(void)query_get_param(req->query, "reservedServerAccessCode", access_code, sizeof(access_code));
+				}
 			}
 		}
 	}
@@ -3860,7 +3962,182 @@ static int handle_user_badge_awarded_dates(compat_state *st, int64_t uid, const 
 			compat_pg_result_free(&res);
 		}
 	}
+	if (st && uid > 0 && req && req->query) {
+		char csv[1024] = {0};
+		int64_t badge_ids[COMPAT_MAX_BATCH_IDS];
+		size_t bcount = 0;
+		if (query_get_param(req->query, "badgeIds", csv, sizeof(csv)) && csv[0]) {
+			bcount = parse_id_csv(csv, badge_ids, COMPAT_MAX_BATCH_IDS);
+		}
+		if (bcount > 0) {
+			hw_buf b;
+			hw_buf_init(&b);
+			int ok = (buf_puts(&b, "{\"data\":[") == 0);
+			int first = 1;
+			pthread_rwlock_rdlock(&st->lock);
+			for (size_t bi = 0; ok && bi < bcount; bi++) {
+				for (size_t ai = 0; ai < st->badge_award_count; ai++) {
+					if (st->badge_awards[ai].user_id == uid && st->badge_awards[ai].badge_id == badge_ids[bi]) {
+						char dt[32];
+						format_iso_sec(st->badge_awards[ai].awarded_at, dt, sizeof(dt));
+						if (!first && hw_buf_append_u8(&b, ',') != 0) {
+							ok = 0;
+							break;
+						}
+						first = 0;
+						ok = (buf_printf(&b, "{\"badgeId\":%" PRId64 ",\"awardedDate\":", badge_ids[bi]) == 0 &&
+						      buf_json_str_empty(&b, dt) == 0 && hw_buf_append_u8(&b, '}') == 0);
+						break;
+					}
+				}
+			}
+			pthread_rwlock_unlock(&st->lock);
+			if (ok) ok = (buf_puts(&b, "]}") == 0);
+			int rc = ok ? resp_send_json(resp, 200, &b, is_head) : -1;
+			hw_buf_free(&b);
+			return rc;
+		}
+	}
 	return resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
+}
+
+static int handle_badge_award(compat_state *st, int64_t uid, int64_t badge_id, const hw_app_http_req *req,
+                              hw_app_http_resp *resp, int is_head) {
+	if (!req->method || strcasecmp(req->method, "POST") != 0) {
+		return resp_send_roblox_error(resp, 405, 0, "Method not allowed.", 0, 0, NULL, is_head);
+	}
+	if (uid <= 0) {
+		compat_user me;
+		resolve_authenticated_user(st, req, &me);
+		uid = me.id > 0 ? me.id : 1;
+	}
+	if (badge_id <= 0) {
+		return resp_send_roblox_error(resp, 400, 1, "Invalid badgeId.", 0, 0, NULL, is_head);
+	}
+	int64_t now = compat_now_sec(st);
+	pthread_rwlock_wrlock(&st->lock);
+	compat_badge_award *slot = NULL;
+	for (size_t i = 0; i < st->badge_award_count; i++) {
+		if (st->badge_awards[i].user_id == uid && st->badge_awards[i].badge_id == badge_id) {
+			slot = &st->badge_awards[i];
+			break;
+		}
+	}
+	if (!slot && st->badge_award_count < COMPAT_MAX_BADGE_AWARDS) {
+		slot = &st->badge_awards[st->badge_award_count++];
+		slot->user_id = uid;
+		slot->badge_id = badge_id;
+		slot->awarded_at = now;
+	} else if (slot) {
+		now = slot->awarded_at;
+	}
+	pthread_rwlock_unlock(&st->lock);
+	char dt[32];
+	format_iso_sec(now, dt, sizeof(dt));
+	char json[160];
+	snprintf(json, sizeof(json),
+	         "{\"success\":true,\"userId\":%" PRId64 ",\"badgeId\":%" PRId64 ",\"awardedDate\":\"%s\"}", uid, badge_id,
+	         dt);
+	return resp_send_static_json(resp, 200, json, is_head);
+}
+
+static int handle_user_badge_awarded_date(compat_state *st, int64_t uid, int64_t badge_id, hw_app_http_resp *resp,
+                                          int is_head) {
+	int64_t awarded_at = 0;
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; i < st->badge_award_count; i++) {
+		if (st->badge_awards[i].user_id == uid && st->badge_awards[i].badge_id == badge_id) {
+			awarded_at = st->badge_awards[i].awarded_at;
+			break;
+		}
+	}
+	pthread_rwlock_unlock(&st->lock);
+	if (awarded_at <= 0) {
+		return resp_send_roblox_error(resp, 404, 1, "Badge not awarded.", 0, 0, NULL, is_head);
+	}
+	char dt[32];
+	format_iso_sec(awarded_at, dt, sizeof(dt));
+	char json[128];
+	snprintf(json, sizeof(json), "{\"badgeId\":%" PRId64 ",\"awardedDate\":\"%s\"}", badge_id, dt);
+	return resp_send_static_json(resp, 200, json, is_head);
+}
+
+static int handle_user_badges_list(compat_state *st, int64_t uid, hw_app_http_resp *resp, int is_head) {
+	hw_buf b;
+	hw_buf_init(&b);
+	int ok = (buf_puts(&b, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[") == 0);
+	int first = 1;
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; ok && i < st->badge_award_count; i++) {
+		if (st->badge_awards[i].user_id != uid) continue;
+		int64_t bid = st->badge_awards[i].badge_id;
+		char dt[32];
+		format_iso_sec(st->badge_awards[i].awarded_at, dt, sizeof(dt));
+		if (!first) ok = (hw_buf_append_u8(&b, ',') == 0);
+		first = 0;
+		if (ok) {
+			ok = (buf_printf(&b,
+			                 "{\"id\":%" PRId64 ",\"name\":\"Badge %" PRId64 "\",\"description\":\"\","
+			                 "\"displayName\":\"Badge %" PRId64 "\",\"displayDescription\":\"\","
+			                 "\"enabled\":true,\"iconImageId\":%" PRId64 ",\"displayIconImageId\":%" PRId64 ","
+			                 "\"created\":\"%s\",\"updated\":\"%s\"}",
+			                 bid, bid, bid, bid, bid, dt, dt) == 0);
+		}
+	}
+	pthread_rwlock_unlock(&st->lock);
+	if (ok) ok = (buf_puts(&b, "]}") == 0);
+	int rc = ok ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_reserve_server(compat_state *st, int64_t place_id, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                 int is_head) {
+	if (!req->method || strcasecmp(req->method, "POST") != 0) {
+		return resp_send_roblox_error(resp, 405, 0, "Method not allowed.", 0, 0, NULL, is_head);
+	}
+	if (place_id <= 0 && req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		if (!json_extract_i64((const char *)req->body, req->body_len, "placeId", &place_id)) {
+			(void)json_extract_i64((const char *)req->body, req->body_len, "PlaceId", &place_id);
+		}
+	}
+	if (place_id <= 0) {
+		return resp_send_roblox_error(resp, 400, 1, "placeId is required.", 0, 0, NULL, is_head);
+	}
+	uint64_t seq = atomic_fetch_add_explicit(&st->reserve_seq, 1, memory_order_relaxed) + 1u;
+	int64_t now = compat_now_sec(st);
+	char code[64];
+	snprintf(code, sizeof(code), "res_%" PRId64 "_%" PRId64 "_%" PRIu64, place_id, now, seq);
+	char json[256];
+	snprintf(json, sizeof(json),
+	         "{\"reservedServerAccessCode\":\"%s\",\"accessCode\":\"%s\","
+	         "\"privateServerId\":\"%" PRIu64 "\",\"placeId\":%" PRId64 "}",
+	         code, code, seq, place_id);
+	return resp_send_static_json(resp, 200, json, is_head);
+}
+
+static int handle_text_filter_v2(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	char text[512] = "";
+	if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		if (!json_extract_str((const char *)req->body, req->body_len, "text", text, sizeof(text))) {
+			(void)json_extract_str((const char *)req->body, req->body_len, "inputText", text, sizeof(text));
+		}
+	}
+	if (!text[0] && req->query) {
+		(void)query_get_param(req->query, "text", text, sizeof(text));
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"data\":{\"AgeUnder13\":");
+	rc |= buf_json_str_empty(&b, text);
+	rc |= buf_puts(&b, ",\"Age13OrOver\":");
+	rc |= buf_json_str_empty(&b, text);
+	rc |= buf_puts(&b, "},\"filteredText\":");
+	rc |= buf_json_str_empty(&b, text);
+	rc |= buf_puts(&b, ",\"isFiltered\":false}");
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return out;
 }
 
 static int handle_virtual_events(int64_t universe_id, hw_app_http_resp *resp, int is_head) {
@@ -4998,7 +5275,29 @@ static const char COMPAT_POLICY_SAFE_JSON[] =
     "\"DisableRatings\":false,\"HideNonRelevanceSorts\":false,\"HideVerifiedCreatorBadges\":false,"
     "\"DisableAutocomplete\":false,\"MaxAudioLength\":420,\"ShowRobloxCreatedAssets\":false}}";
 
-static int handle_guac_bundle(const char *bundle, hw_app_http_resp *resp, int is_head) {
+static int handle_guac_bundle(const char *bundle, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	if (strcmp(bundle, "studio") == 0) {
+		const char *scheme = compat_req_scheme(req);
+		const char *host = compat_req_host(req);
+		hw_buf b;
+		hw_buf_init(&b);
+		int rc = buf_printf(
+		    &b,
+		    "{\"isSubjectToChinaPolicies\":false,\"IsSubjectToChinaPolicies\":false,"
+		    "\"ArePaidRandomItemsRestricted\":false,\"IsPaidItemTradingAllowed\":true,"
+		    "\"IsContentSharingAllowed\":true,\"IsEligibleToPurchaseSubscription\":true,"
+		    "\"MarketplaceDisabledCategories\":\"\","
+		    "\"LoginManager\":{\"UserFacingWebsite\":\"%s://%s\"},"
+		    "\"WhatsNewWindow\":{\"Enabled\":false},"
+		    "\"Toolbox\":{\"Enabled\":true,\"DisableMarketplaceAndRecents\":false,"
+		    "\"MarketplaceDisabledCategories\":\"\",\"MarketplaceShouldUsePluginCreatorWhitelist\":false,"
+		    "\"DisableRatings\":false,\"HideNonRelevanceSorts\":false,\"HideVerifiedCreatorBadges\":false,"
+		    "\"DisableAutocomplete\":false,\"MaxAudioLength\":420,\"ShowRobloxCreatedAssets\":false}}",
+		    scheme, host);
+		int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+		hw_buf_free(&b);
+		return out;
+	}
 	if (strcmp(bundle, "app-policy") == 0 || strcmp(bundle, "in-experience") == 0 ||
 	    strcmp(bundle, "core-scripts") == 0 || strcmp(bundle, "player-policy") == 0) {
 		static const char JSON[] =
@@ -5108,10 +5407,10 @@ static int handle_pep_layer(const char *layer, hw_app_http_resp *resp, int is_he
 	return resp_send_static_json(resp, 200, "{}", is_head);
 }
 
-static int handle_pep_values(int64_t project_id, hw_app_http_resp *resp, int is_head) {
+static int handle_pep_values(int64_t project_id, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
 	hw_buf b;
 	hw_buf_init(&b);
-	int rc = buf_printf(
+	int rc = buf_puts(
 	    &b,
 	    "{\"layers\":{\"AccountManagement.VerifiedParentalConsent.ChildExperience\":{\"experimentName\":null,"
 	    "\"experimentVariant\":\"default\",\"holdoutGroupExperimentName\":null,\"isAudienceMember\":null,"
@@ -5123,10 +5422,83 @@ static int handle_pep_values(int64_t project_id, hw_app_http_resp *resp, int is_
 	    "\"IsLoginWithOtpEnabled\":false,\"LandingBackgroundClass\":\"default\",\"LoginBackgroundClass\":\"default\","
 	    "\"generatedExperimentVariantDistributionVariable\":0,\"loginSilentUpgradeBrowserCheck\":0,"
 	    "\"shouldDisplayBrazilAgeRating\":false,\"variant\":0},\"primaryUnit\":\"BrowserTrackerId\","
-	    "\"primaryUnitValue\":1,\"reassignedExperimentVariant\":null,\"segment\":0}},"
-	    "\"platformType\":\"Web\",\"platformTypeId\":1,\"projectId\":%" PRId64 ",\"publishedAt\":1770000000,"
-	    "\"userAgent\":\"holyWisp\",\"version\":1}",
-	    project_id);
+	    "\"primaryUnitValue\":1,\"reassignedExperimentVariant\":null,\"segment\":0}");
+
+	// Dynamically echo every requested layer key from {"layers":{"LayerName":{...},...}}
+	if (rc == 0 && req && req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		const char *layers_val = NULL;
+		const char *body = (const char *)req->body;
+		const char *end = body + req->body_len;
+		if (json_find_key_val(body, req->body_len, "layers", &layers_val) && layers_val < end && *layers_val == '{') {
+			const char *p = layers_val + 1;
+			int emitted = 0;
+			while (p < end && emitted < 32 && rc == 0) {
+				while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ',')) p++;
+				if (p >= end || *p == '}') break;
+				if (*p == '"') {
+					char lname[128] = "";
+					if (!json_parse_quoted(p, end, lname, sizeof(lname))) break;
+					p++;
+					while (p < end && *p != '"') {
+						if (*p == '\\' && p + 1 < end)
+							p += 2;
+						else
+							p++;
+					}
+					if (p < end) p++;
+					while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+					if (p < end && *p == ':') {
+						p++;
+						if (lname[0] &&
+						    strcmp(lname, "AccountManagement.VerifiedParentalConsent.ChildExperience") != 0 &&
+						    strcmp(lname, "Website.Login") != 0) {
+							rc |= hw_buf_append_u8(&b, ',');
+							rc |= buf_json_str_empty(&b, lname);
+							rc |= buf_puts(
+							    &b,
+							    ":{\"experimentName\":null,\"experimentVariant\":\"default\","
+							    "\"holdoutGroupExperimentName\":null,\"isAudienceMember\":false,"
+							    "\"isAudienceSpecified\":false,\"parameters\":{},\"primaryUnit\":\"MachineId\","
+							    "\"primaryUnitValue\":null,\"reassignedExperimentVariant\":null,\"segment\":0}");
+							emitted++;
+						}
+						while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+						if (p < end && *p == '{') {
+							int vdepth = 0;
+							int in_str = 0;
+							while (p < end) {
+								if (*p == '"' && *(p - 1) != '\\')
+									in_str = !in_str;
+								else if (!in_str) {
+									if (*p == '{')
+										vdepth++;
+									else if (*p == '}') {
+										vdepth--;
+										if (vdepth == 0) {
+											p++;
+											break;
+										}
+									}
+								}
+								p++;
+							}
+						} else {
+							while (p < end && *p != ',' && *p != '}') p++;
+						}
+					}
+				} else {
+					p++;
+				}
+			}
+		}
+	}
+
+	if (rc == 0) {
+		rc = buf_printf(&b,
+		                "},\"platformType\":\"Web\",\"platformTypeId\":1,\"projectId\":%" PRId64
+		                ",\"publishedAt\":1770000000,\"userAgent\":\"holyWisp\",\"version\":1}",
+		                project_id);
+	}
 	if (rc == 0)
 		rc = resp_send_json(resp, 200, &b, is_head);
 	else
@@ -5171,23 +5543,60 @@ static int buf_append_url_encoded(hw_buf *b, const char *s) {
 	return 0;
 }
 
-static int handle_oidc_config(hw_app_http_resp *resp, int is_head) {
-	static const char JSON[] =
-	    "{\"issuer\":\"https://roblox.int.eli.gift/oauth/\",\"authorization_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/authorize\","
-	    "\"token_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/token\","
-	    "\"introspection_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/token/introspect\","
-	    "\"revocation_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/token/revoke\","
-	    "\"resources_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/token/resources\","
-	    "\"userinfo_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/userinfo\","
-	    "\"jwks_uri\":\"https://roblox.int.eli.gift/oauth/v1/certs\","
-	    "\"registration_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/register\","
-	    "\"service_documentation\":\"https://roblox.int.eli.gift/docs\","
-	    "\"scopes_supported\":[\"openid\",\"profile\"],\"response_types_supported\":[\"code\"],"
-	    "\"subject_types_supported\":[\"public\"],\"id_token_signing_alg_values_supported\":[\"ES256\"],"
-	    "\"claims_supported\":[\"sub\",\"name\",\"nickname\",\"preferred_username\",\"created_at\",\"profile\"],"
-	    "\"token_endpoint_auth_methods_supported\":[\"client_secret_basic\",\"client_secret_post\"],"
-	    "\"code_challenge_methods_supported\":[\"S256\"]}";
-	return resp_send_static_json(resp, 200, JSON, is_head);
+static int handle_oidc_config(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	const char *scheme = compat_req_scheme(req);
+	const char *host = compat_req_host(req);
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_printf(&b,
+	               "{\"issuer\":\"%s://%s/oauth/\","
+	               "\"authorization_endpoint\":\"%s://%s/oauth/v1/authorize\","
+	               "\"token_endpoint\":\"%s://%s/oauth/v1/token\","
+	               "\"introspection_endpoint\":\"%s://%s/oauth/v1/token/introspect\","
+	               "\"revocation_endpoint\":\"%s://%s/oauth/v1/token/revoke\","
+	               "\"resources_endpoint\":\"%s://%s/oauth/v1/token/resources\","
+	               "\"userinfo_endpoint\":\"%s://%s/oauth/v1/userinfo\","
+	               "\"jwks_uri\":\"%s://%s/oauth/v1/certs\","
+	               "\"registration_endpoint\":\"%s://%s/oauth/v1/register\","
+	               "\"service_documentation\":\"%s://%s/docs\","
+	               "\"scopes_supported\":[\"openid\",\"profile\"],\"response_types_supported\":[\"code\"],"
+	               "\"subject_types_supported\":[\"public\"],\"id_token_signing_alg_values_supported\":[\"ES256\"],"
+	               "\"claims_supported\":[\"sub\",\"name\",\"nickname\",\"preferred_username\","
+	               "\"created_at\",\"profile\"],"
+	               "\"token_endpoint_auth_methods_supported\":[\"client_secret_basic\",\"client_secret_post\"],"
+	               "\"code_challenge_methods_supported\":[\"S256\"]}",
+	               scheme, host, scheme, host, scheme, host, scheme, host, scheme, host, scheme, host, scheme, host,
+	               scheme, host, scheme, host, scheme, host) != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int compat_is_oauth_token_revoked(compat_state *st, const char *tok) {
+	if (!st || !tok || !tok[0]) return 0;
+	int revoked = 0;
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; i < COMPAT_MAX_REVOKED_TOKENS; i++) {
+		if (st->revoked_oauth_tokens[i][0] && strcmp(st->revoked_oauth_tokens[i], tok) == 0) {
+			revoked = 1;
+			break;
+		}
+	}
+	pthread_rwlock_unlock(&st->lock);
+	return revoked;
+}
+
+static void compat_revoke_oauth_token(compat_state *st, const char *tok) {
+	if (!st || !tok || !tok[0]) return;
+	pthread_rwlock_wrlock(&st->lock);
+	size_t slot = st->revoked_oauth_head % COMPAT_MAX_REVOKED_TOKENS;
+	st->revoked_oauth_head = (st->revoked_oauth_head + 1u) % COMPAT_MAX_REVOKED_TOKENS;
+	snprintf(st->revoked_oauth_tokens[slot], sizeof(st->revoked_oauth_tokens[slot]), "%s", tok);
+	pthread_rwlock_unlock(&st->lock);
 }
 
 // Resolves only an authenticated session (session lookup callback or valid .ROBLOSECURITY
@@ -5237,7 +5646,7 @@ static int resolve_strict_session_user(compat_state *st, const hw_app_http_req *
 	if (auth_hdr && strncasecmp(auth_hdr, "Bearer ", 7) == 0) {
 		const char *tok = auth_hdr + 7;
 		while (*tok == ' ' || *tok == '\t') tok++;
-		if (strncmp(tok, "hw_at_", 6) == 0) {
+		if (strncmp(tok, "hw_at_", 6) == 0 && !compat_is_oauth_token_revoked(st, tok)) {
 			char *endp = NULL;
 			long long parsed_uid = strtoll(tok + 6, &endp, 10);
 			if (parsed_uid > 0 && endp && *endp == '_') {
@@ -5267,8 +5676,16 @@ static int handle_oauth_userinfo(compat_state *st, const hw_app_http_req *req, h
 	int64_t now = compat_now_sec(st);
 	int64_t exp = now + 86400;
 
-	char email_buf[128];
-	snprintf(email_buf, sizeof(email_buf), "%s@roblox.int.eli.gift", u.name[0] ? u.name : "player");
+	const char *scheme = compat_req_scheme(req);
+	const char *host = compat_req_host(req);
+	char email_host[128];
+	snprintf(email_host, sizeof(email_host), "%s", host);
+	char *colon = strchr(email_host, ':');
+	if (colon) *colon = '\0';
+	if (!email_host[0]) snprintf(email_host, sizeof(email_host), "roblox.int.eli.gift");
+
+	char email_buf[192];
+	snprintf(email_buf, sizeof(email_buf), "%s@%s", u.name[0] ? u.name : "player", email_host);
 
 	hw_buf b;
 	hw_buf_init(&b);
@@ -5280,8 +5697,8 @@ static int handle_oauth_userinfo(compat_state *st, const hw_app_http_req *req, h
 	    buf_puts(&b, ",\"preferred_username\":") != 0 || buf_json_str_empty(&b, u.name[0] ? u.name : "Player") != 0 ||
 	    buf_printf(&b,
 	               ",\"created_at\":1325376000,\"exp\":%" PRId64
-	               ",\"profile\":\"https://roblox.int.eli.gift/users/%" PRId64 "/profile\",\"email\":",
-	               exp, u.id) != 0 ||
+	               ",\"profile\":\"%s://%s/users/%" PRId64 "/profile\",\"email\":",
+	               exp, scheme, host, u.id) != 0 ||
 	    buf_json_str_empty(&b, email_buf) != 0 ||
 	    buf_puts(&b, ",\"email_verified\":true,\"verified\":true,\"age_bracket\":\"Age13OrOver\","
 	                 "\"premium\":false,\"roles\":[],\"internal_user\":false}") != 0) {
@@ -5297,11 +5714,53 @@ static int handle_oauth_userinfo(compat_state *st, const hw_app_http_req *req, h
 // root.user.{UserId, Username, AgeBracket, Roles, Email.{value, isVerified}, IsBanned}.
 static int handle_studio_login(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
 	compat_user u;
-	resolve_authenticated_user(st, req, &u);
+	char req_user[64] = "";
+	if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		if (!json_extract_str((const char *)req->body, req->body_len, "username", req_user, sizeof(req_user))) {
+			(void)json_extract_str((const char *)req->body, req->body_len, "cvalue", req_user, sizeof(req_user));
+		}
+	}
+	if (req_user[0]) {
+		pthread_rwlock_wrlock(&st->lock);
+		compat_user *found = NULL;
+		for (size_t i = 0; i < st->user_count; i++) {
+			if (strcasecmp(st->users[i].name, req_user) == 0) {
+				found = &st->users[i];
+				break;
+			}
+		}
+		if (!found && st->user_count < COMPAT_MAX_USERS) {
+			found = &st->users[st->user_count++];
+			memset(found, 0, sizeof(*found));
+			found->id = st->next_user_id++;
+			snprintf(found->name, sizeof(found->name), "%s", req_user);
+			snprintf(found->display_name, sizeof(found->display_name), "%s", req_user);
+			snprintf(found->description, sizeof(found->description), "Studio user on holyWisp.");
+			found->robux = COMPAT_DEFAULT_ROBUX;
+			found->is_online = 1;
+		}
+		if (found) {
+			found->is_online = 1;
+			st->active_user_id = found->id;
+			u = *found;
+		} else {
+			resolve_user_locked(st, st->active_user_id, &u);
+		}
+		pthread_rwlock_unlock(&st->lock);
+	} else {
+		resolve_authenticated_user(st, req, &u);
+	}
 	if (u.id <= 0) u.id = 1;
 
-	char email_buf[128];
-	snprintf(email_buf, sizeof(email_buf), "%s@roblox.int.eli.gift", u.name[0] ? u.name : "player");
+	const char *host = compat_req_host(req);
+	char email_host[128];
+	snprintf(email_host, sizeof(email_host), "%s", host);
+	char *colon = strchr(email_host, ':');
+	if (colon) *colon = '\0';
+	if (!email_host[0]) snprintf(email_host, sizeof(email_host), "roblox.int.eli.gift");
+
+	char email_buf[192];
+	snprintf(email_buf, sizeof(email_buf), "%s@%s", u.name[0] ? u.name : "player", email_host);
 
 	char tok[COMPAT_STUDIO_TOKEN_BYTES * 2u + 1u];
 	if (compat_issue_studio_session(st, u.id, tok, sizeof(tok)) != 0) {
@@ -5309,10 +5768,16 @@ static int handle_studio_login(compat_state *st, const hw_app_http_req *req, hw_
 		                              is_head);
 	}
 	char cookie_hdr[256];
-	snprintf(
-	    cookie_hdr, sizeof(cookie_hdr),
-	    "Set-Cookie: .ROBLOSECURITY=%s; Domain=.roblox.int.eli.gift; Path=/; Max-Age=%d; Secure; HttpOnly; SameSite=Lax",
-	    tok, COMPAT_STUDIO_COOKIE_TTL_S);
+	if (strcmp(host, "roblox.int.eli.gift") == 0 || strstr(host, ".roblox.int.eli.gift") != NULL) {
+		snprintf(cookie_hdr, sizeof(cookie_hdr),
+		         "Set-Cookie: .ROBLOSECURITY=%s; Domain=.roblox.int.eli.gift; Path=/; Max-Age=%d; Secure; "
+		         "HttpOnly; SameSite=Lax",
+		         tok, COMPAT_STUDIO_COOKIE_TTL_S);
+	} else {
+		snprintf(cookie_hdr, sizeof(cookie_hdr),
+		         "Set-Cookie: .ROBLOSECURITY=%s; Path=/; Max-Age=%d; Secure; HttpOnly; SameSite=Lax", tok,
+		         COMPAT_STUDIO_COOKIE_TTL_S);
+	}
 
 	hw_buf b;
 	hw_buf_init(&b);
@@ -5340,6 +5805,7 @@ static void compat_issue_oauth_code(compat_state *st, int64_t uid, int64_t now, 
 	st->oauth_code_head = (st->oauth_code_head + 1u) % COMPAT_MAX_OAUTH_CODES;
 	snprintf(slot->code, sizeof(slot->code), "%s", code_out);
 	snprintf(slot->code_challenge, sizeof(slot->code_challenge), "%s", code_challenge ? code_challenge : "");
+	slot->user_id = uid;
 	slot->created_at = now;
 	pthread_rwlock_unlock(&st->lock);
 }
@@ -5533,15 +5999,34 @@ static int handle_oauth_certs(compat_state *st, hw_app_http_resp *resp, int is_h
 	return rc;
 }
 
-static int compat_lookup_oauth_challenge(compat_state *st, const char *code, char *challenge_out,
-                                         size_t challenge_cap) {
-	if (!st || !code || !code[0] || !challenge_out || challenge_cap == 0) return 0;
-	challenge_out[0] = '\0';
+static int compat_parse_oauth_token_uid_iat(const char *tok, const char *prefix, int64_t *uid_out, int64_t *iat_out) {
+	if (!tok || !prefix) return 0;
+	size_t plen = strlen(prefix);
+	if (strncmp(tok, prefix, plen) != 0) return 0;
+	char *end1 = NULL;
+	long long uid = strtoll(tok + plen, &end1, 10);
+	if (uid <= 0 || !end1 || *end1 != '_') return 0;
+	char *end2 = NULL;
+	long long iat = strtoll(end1 + 1, &end2, 10);
+	if (iat <= 0 || !end2 || (*end2 != '\0' && *end2 != '_')) return 0;
+	if (uid_out) *uid_out = (int64_t)uid;
+	if (iat_out) *iat_out = (int64_t)iat;
+	return 1;
+}
+
+static int compat_lookup_oauth_code(compat_state *st, const char *code, char *challenge_out, size_t challenge_cap,
+                                    int64_t *uid_out) {
+	if (!st || !code || !code[0]) return 0;
+	if (challenge_out && challenge_cap > 0) challenge_out[0] = '\0';
+	if (uid_out) *uid_out = 0;
 	int found = 0;
 	pthread_rwlock_rdlock(&st->lock);
 	for (size_t i = 0; i < COMPAT_MAX_OAUTH_CODES; i++) {
 		if (st->oauth_codes[i].code[0] && strcmp(st->oauth_codes[i].code, code) == 0) {
-			snprintf(challenge_out, challenge_cap, "%s", st->oauth_codes[i].code_challenge);
+			if (challenge_out && challenge_cap > 0) {
+				snprintf(challenge_out, challenge_cap, "%s", st->oauth_codes[i].code_challenge);
+			}
+			if (uid_out) *uid_out = st->oauth_codes[i].user_id;
 			found = 1;
 			break;
 		}
@@ -5550,56 +6035,91 @@ static int compat_lookup_oauth_challenge(compat_state *st, const char *code, cha
 	return found;
 }
 
+static void compat_oauth_extract_param(const hw_app_http_req *req, const char *body_str, const char *key, char *out,
+                                       size_t cap) {
+	if (!out || cap == 0) return;
+	out[0] = '\0';
+	if (body_str && body_str[0]) {
+		if (body_str[0] == '{') {
+			(void)json_extract_str(body_str, strlen(body_str), key, out, cap);
+		} else {
+			(void)query_get_param(body_str, key, out, cap);
+		}
+	}
+	if (!out[0] && req && req->query) {
+		(void)query_get_param(req->query, key, out, cap);
+	}
+}
+
 // Matches RobloxStudioBeta.exe AuthTokenManager token parser (0x210690..0x210720):
-// returns access_token, refresh_token, id_token (JWT with sub claim), token_type, expires_in.
+// returns access_token, refresh_token, id_token (JWT with sub claim), token_type, expires_in, scope.
 static int handle_oauth_token(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
-	compat_user u;
-	resolve_authenticated_user(st, req, &u);
-	if (u.id <= 0) u.id = 1;
 	int64_t now = compat_now_sec(st);
 	int64_t exp = now + 3600;
 
-	char code_val[128] = "";
-	char verifier_val[256] = "";
-	char client_id_val[128] = "";
+	char body_str[2048] = "";
 	if (req->body && req->body_len > 0) {
-		char body_str[2048];
 		size_t blen = req->body_len < sizeof(body_str) - 1 ? req->body_len : sizeof(body_str) - 1;
 		memcpy(body_str, req->body, blen);
 		body_str[blen] = '\0';
-		(void)query_get_param(body_str, "code", code_val, sizeof(code_val));
-		(void)query_get_param(body_str, "code_verifier", verifier_val, sizeof(verifier_val));
-		(void)query_get_param(body_str, "client_id", client_id_val, sizeof(client_id_val));
 	}
-	if (!code_val[0] && req->query) (void)query_get_param(req->query, "code", code_val, sizeof(code_val));
-	if (!verifier_val[0] && req->query)
-		(void)query_get_param(req->query, "code_verifier", verifier_val, sizeof(verifier_val));
-	if (!client_id_val[0] && req->query)
-		(void)query_get_param(req->query, "client_id", client_id_val, sizeof(client_id_val));
+	char grant_type[64] = "";
+	char code_val[128] = "";
+	char refresh_val[128] = "";
+	char verifier_val[256] = "";
+	char client_id_val[128] = "";
+	char scope_val[128] = "";
+	compat_oauth_extract_param(req, body_str, "grant_type", grant_type, sizeof(grant_type));
+	compat_oauth_extract_param(req, body_str, "code", code_val, sizeof(code_val));
+	compat_oauth_extract_param(req, body_str, "refresh_token", refresh_val, sizeof(refresh_val));
+	compat_oauth_extract_param(req, body_str, "code_verifier", verifier_val, sizeof(verifier_val));
+	compat_oauth_extract_param(req, body_str, "client_id", client_id_val, sizeof(client_id_val));
+	compat_oauth_extract_param(req, body_str, "scope", scope_val, sizeof(scope_val));
 
+	int64_t bound_uid = 0;
 	if (code_val[0]) {
 		char stored_challenge[128] = "";
-		if (compat_lookup_oauth_challenge(st, code_val, stored_challenge, sizeof(stored_challenge)) &&
-		    stored_challenge[0]) {
-			int pkce_ok = 0;
-			if (verifier_val[0]) {
-				uint8_t vhash[HW_SHA256_LEN];
-				hw_sha256(verifier_val, strlen(verifier_val), vhash);
-				char calc_challenge[64];
-				if (compat_b64url_encode(vhash, sizeof(vhash), calc_challenge, sizeof(calc_challenge)) > 0 &&
-				    strcmp(calc_challenge, stored_challenge) == 0) {
-					pkce_ok = 1;
+		int64_t code_uid = 0;
+		if (compat_lookup_oauth_code(st, code_val, stored_challenge, sizeof(stored_challenge), &code_uid)) {
+			if (code_uid > 0) bound_uid = code_uid;
+			if (stored_challenge[0]) {
+				int pkce_ok = 0;
+				if (verifier_val[0]) {
+					uint8_t vhash[HW_SHA256_LEN];
+					hw_sha256(verifier_val, strlen(verifier_val), vhash);
+					char calc_challenge[64];
+					if (compat_b64url_encode(vhash, sizeof(vhash), calc_challenge, sizeof(calc_challenge)) > 0 &&
+					    strcmp(calc_challenge, stored_challenge) == 0) {
+						pkce_ok = 1;
+					}
+				}
+				if (!pkce_ok) {
+					return resp_send_static_json(
+					    resp, 400,
+					    "{\"error\":\"invalid_grant\",\"error_description\":\"PKCE code_verifier mismatch\"}", is_head);
 				}
 			}
-			if (!pkce_ok) {
-				return resp_send_static_json(
-				    resp, 400, "{\"error\":\"invalid_grant\",\"error_description\":\"PKCE code_verifier mismatch\"}",
-				    is_head);
-			}
+		} else {
+			(void)compat_parse_oauth_token_uid_iat(code_val, "hw_code_", &bound_uid, NULL);
 		}
+	} else if (strcmp(grant_type, "refresh_token") == 0 && refresh_val[0]) {
+		(void)compat_parse_oauth_token_uid_iat(refresh_val, "hw_rt_", &bound_uid, NULL);
 	}
 
+	compat_user u;
+	if (bound_uid > 0) {
+		pthread_rwlock_rdlock(&st->lock);
+		resolve_user_locked(st, bound_uid, &u);
+		pthread_rwlock_unlock(&st->lock);
+	} else {
+		resolve_authenticated_user(st, req, &u);
+	}
+	if (u.id <= 0) u.id = 1;
+
 	const char *aud_val = client_id_val[0] ? client_id_val : "7968549422692352298";
+	const char *scope_out = scope_val[0] ? scope_val : "openid profile";
+	const char *scheme = compat_req_scheme(req);
+	const char *host = compat_req_host(req);
 	static const char JWT_HDR_ES256[] = "{\"alg\":\"ES256\",\"typ\":\"JWT\",\"kid\":\"hw-roblox-1\"}";
 	static const char JWT_HDR_NONE[] = "{\"alg\":\"none\",\"typ\":\"JWT\"}";
 	const char *jwt_hdr = (st && st->oauth_ec_ready) ? JWT_HDR_ES256 : JWT_HDR_NONE;
@@ -5607,8 +6127,7 @@ static int handle_oauth_token(compat_state *st, const hw_app_http_req *req, hw_a
 
 	hw_buf pay_buf;
 	hw_buf_init(&pay_buf);
-	if (buf_printf(&pay_buf,
-	               "{\"sub\":\"%" PRId64 "\",\"iss\":\"https://roblox.int.eli.gift/oauth/\",\"aud\":", u.id) != 0 ||
+	if (buf_printf(&pay_buf, "{\"sub\":\"%" PRId64 "\",\"iss\":\"%s://%s/oauth/\",\"aud\":", u.id, scheme, host) != 0 ||
 	    buf_json_str_empty(&pay_buf, aud_val) != 0 ||
 	    buf_printf(&pay_buf, ",\"iat\":%" PRId64 ",\"exp\":%" PRId64 ",\"nonce\":\"id-roblox\"}", now, exp) != 0) {
 		hw_buf_free(&pay_buf);
@@ -5645,8 +6164,117 @@ static int handle_oauth_token(compat_state *st, const hw_app_http_req *req, hw_a
 	               "{\"access_token\":\"hw_at_%" PRId64 "_%" PRId64 "\","
 	               "\"refresh_token\":\"hw_rt_%" PRId64 "_%" PRId64 "\","
 	               "\"id_token\":\"%s.%s.%s\","
-	               "\"token_type\":\"Bearer\",\"expires_in\":3600}",
-	               u.id, now, u.id, now, hdr_b64, pay_b64, sig_b64) != 0) {
+	               "\"token_type\":\"Bearer\",\"expires_in\":3600,\"scope\":",
+	               u.id, now, u.id, now, hdr_b64, pay_b64, sig_b64) != 0 ||
+	    buf_json_str_empty(&b, scope_out) != 0 || hw_buf_append_u8(&b, '}') != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_oauth_introspect(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	char body_str[2048] = "";
+	if (req->body && req->body_len > 0) {
+		size_t blen = req->body_len < sizeof(body_str) - 1 ? req->body_len : sizeof(body_str) - 1;
+		memcpy(body_str, req->body, blen);
+		body_str[blen] = '\0';
+	}
+	char tok[256] = "";
+	char client_id[128] = "";
+	compat_oauth_extract_param(req, body_str, "token", tok, sizeof(tok));
+	compat_oauth_extract_param(req, body_str, "client_id", client_id, sizeof(client_id));
+	if (!tok[0]) {
+		const char *auth_hdr = compat_req_hdr(req, "Authorization");
+		if (auth_hdr && strncasecmp(auth_hdr, "Bearer ", 7) == 0) {
+			const char *p = auth_hdr + 7;
+			while (*p == ' ' || *p == '\t') p++;
+			snprintf(tok, sizeof(tok), "%s", p);
+		}
+	}
+
+	int64_t uid = 0;
+	int64_t iat = 0;
+	int valid = !compat_is_oauth_token_revoked(st, tok) &&
+	            (compat_parse_oauth_token_uid_iat(tok, "hw_at_", &uid, &iat) ||
+	             compat_parse_oauth_token_uid_iat(tok, "hw_rt_", &uid, &iat));
+	if (!valid || uid <= 0) {
+		return resp_send_static_json(resp, 200, "{\"active\":false}", is_head);
+	}
+	int64_t now = compat_now_sec(st);
+	if (iat <= 0) iat = now;
+	int64_t exp = iat + 3600;
+	const char *cid = client_id[0] ? client_id : "7968549422692352298";
+
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_puts(&b, "{\"active\":true,\"client_id\":") != 0 || buf_json_str_empty(&b, cid) != 0 ||
+	    buf_printf(&b,
+	               ",\"sub\":\"%" PRId64 "\",\"token_type\":\"Bearer\",\"scope\":\"openid profile\","
+	               "\"iat\":%" PRId64 ",\"exp\":%" PRId64 "}",
+	               uid, iat, exp) != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_oauth_revoke(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	char body_str[2048] = "";
+	if (req->body && req->body_len > 0) {
+		size_t blen = req->body_len < sizeof(body_str) - 1 ? req->body_len : sizeof(body_str) - 1;
+		memcpy(body_str, req->body, blen);
+		body_str[blen] = '\0';
+	}
+	char tok[256] = "";
+	compat_oauth_extract_param(req, body_str, "token", tok, sizeof(tok));
+	if (!tok[0]) {
+		const char *auth_hdr = compat_req_hdr(req, "Authorization");
+		if (auth_hdr && strncasecmp(auth_hdr, "Bearer ", 7) == 0) {
+			const char *p = auth_hdr + 7;
+			while (*p == ' ' || *p == '\t') p++;
+			snprintf(tok, sizeof(tok), "%s", p);
+		}
+	}
+	if (tok[0]) compat_revoke_oauth_token(st, tok);
+	return resp_send_static_json(resp, 200, "{}", is_head);
+}
+
+static int handle_oauth_resources(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	char body_str[2048] = "";
+	if (req->body && req->body_len > 0) {
+		size_t blen = req->body_len < sizeof(body_str) - 1 ? req->body_len : sizeof(body_str) - 1;
+		memcpy(body_str, req->body, blen);
+		body_str[blen] = '\0';
+	}
+	char tok[256] = "";
+	compat_oauth_extract_param(req, body_str, "token", tok, sizeof(tok));
+	int64_t uid = 0;
+	if (tok[0]) {
+		(void)compat_parse_oauth_token_uid_iat(tok, "hw_at_", &uid, NULL);
+		if (uid <= 0) (void)compat_parse_oauth_token_uid_iat(tok, "hw_rt_", &uid, NULL);
+	}
+	if (uid <= 0) {
+		compat_user u;
+		if (resolve_strict_session_user(st, req, &u) && u.id > 0) uid = u.id;
+	}
+	if (uid <= 0) {
+		return resp_send_static_json(
+		    resp, 401, "{\"errors\":[{\"code\":0,\"message\":\"Authorization has been denied for this request.\"}]}",
+		    is_head);
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_printf(&b,
+	               "{\"resource_infos\":[{\"owner\":{\"id\":\"%" PRId64
+	               "\",\"type\":\"User\"},\"resources\":{\"creator\":{\"ids\":[\"%" PRId64 "\"]}}}]}",
+	               uid, uid) != 0) {
 		rc = -1;
 	} else {
 		rc = resp_send_json(resp, 200, &b, is_head);
@@ -5656,8 +6284,8 @@ static int handle_oauth_token(compat_state *st, const hw_app_http_req *req, hw_a
 }
 
 static int handle_client_version_windows(hw_app_http_resp *resp, int is_head) {
-	static const char JSON[] = "{\"version\":\"0.654.0.6540474\",\"clientVersionUpload\":\"version-d9ee426f8fd444d9\","
-	                           "\"bootstrapperVersion\":\"1, 6, 0, 6540474\"}";
+	static const char JSON[] = "{\"version\":\"0.751.0.7511605\",\"clientVersionUpload\":\"version-d9ee426f8fd444d9\","
+	                           "\"bootstrapperVersion\":\"1, 6, 0, 7511605\"}";
 	return resp_send_static_json(resp, 200, JSON, is_head);
 }
 
@@ -5769,9 +6397,9 @@ static int handle_client_settings_pc(hw_app_http_resp *resp, int is_head) {
 static int handle_client_settings_studio(hw_app_http_resp *resp, int is_head) {
 	static const char JSON[] = "{\"applicationSettings\":{"
 	                           "\"AllowVideoPreRoll\":\"False\","
-	                           "\"FFlagDebugGraphicsDisableDirect3D11\":\"True\","
-	                           "\"FFlagDebugGraphicsDisableOpenGL\":\"True\","
-	                           "\"FFlagDebugGraphicsDisableVulkan\":\"True\","
+	                           "\"FFlagDebugGraphicsDisableDirect3D11\":\"False\","
+	                           "\"FFlagDebugGraphicsDisableOpenGL\":\"False\","
+	                           "\"FFlagDebugGraphicsDisableVulkan\":\"False\","
 	                           "\"FFlagDebugGraphicsPreferVulkan\":\"False\","
 	                           "\"FFlagWebClientWasmEnabled\":\"True\","
 	                           "\"FFlagStudioEnableOAuth2Login\":\"True\","
@@ -5781,7 +6409,7 @@ static int handle_client_settings_studio(hw_app_http_resp *resp, int is_head) {
 
 static int handle_client_settings_app(const char *app_suffix, hw_app_http_resp *resp, int is_head) {
 	if (app_suffix && (strncmp(app_suffix, "PCStudioApp", 11) == 0 || strncmp(app_suffix, "StudioApp", 9) == 0 ||
-	                   strncmp(app_suffix, "WindowsStudio", 13) == 0)) {
+	                   strncmp(app_suffix, "WindowsStudio", 13) == 0 || strncmp(app_suffix, "MacStudio", 9) == 0)) {
 		return handle_client_settings_studio(resp, is_head);
 	}
 	return handle_client_settings_pc(resp, is_head);
@@ -5868,11 +6496,1535 @@ static int compat_is_local_stomp_rule(const char *rule) {
 	    "trades",
 	    "tracing",
 	    "voice",
+	    "assetdelivery",
+	    "gamejoin",
+	    "bundles",
 	};
 	for (size_t i = 0; i < sizeof(k_local) / sizeof(k_local[0]); i++) {
 		if (strcmp(rule, k_local[i]) == 0) return 1;
 	}
 	return 0;
+}
+
+static int match_id_version_path(const char *path, const char *prefix, int64_t *id_out, int64_t *ver_out) {
+	if (!path || !prefix || !id_out || !ver_out) return 0;
+	size_t plen = strlen(prefix);
+	if (strncmp(path, prefix, plen) != 0) return 0;
+	const char *p = path + plen;
+	const char *vseg = strstr(p, "/version/");
+	if (!vseg || vseg == p) return 0;
+	int64_t aid = 0;
+	if (parse_i64_slice(p, (size_t)(vseg - p), &aid) != 0 || aid <= 0) return 0;
+	const char *vstart = vseg + 9;
+	if (!vstart[0] || strchr(vstart, '/') != NULL) return 0;
+	int64_t ver = 0;
+	if (parse_i64_slice(vstart, strlen(vstart), &ver) != 0 || ver <= 0) return 0;
+	*id_out = aid;
+	*ver_out = ver;
+	return 1;
+}
+
+static int handle_asset_delivery_single(const hw_app_http_req *req, int64_t asset_id, int64_t version,
+                                        hw_app_http_resp *resp, int is_head) {
+	const char *scheme = compat_req_scheme(req);
+	const char *host = compat_req_host(req);
+	char url[320];
+	if (version > 0) {
+		snprintf(url, sizeof(url), "%s://%s/v1/asset/?id=%" PRId64 "&version=%" PRId64, scheme, host, asset_id,
+		         version);
+	} else {
+		snprintf(url, sizeof(url), "%s://%s/v1/asset/?id=%" PRId64, scheme, host, asset_id);
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_puts(&b, "{\"location\":") != 0 || buf_json_str_empty(&b, url) != 0 ||
+	    buf_puts(&b, ",\"locations\":[{\"assetFormat\":\"source\",\"location\":") != 0 ||
+	    buf_json_str_empty(&b, url) != 0 ||
+	    buf_printf(&b, "}],\"requestId\":\"%" PRId64 "\",\"isArchived\":false,\"isRecordable\":true}", asset_id) != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_asset_delivery_batch(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	if (!req->method || strcasecmp(req->method, "POST") != 0) {
+		return resp_send_roblox_error(resp, 405, 0, "Method not allowed.", 0, 0, NULL, is_head);
+	}
+	const char *scheme = compat_req_scheme(req);
+	const char *host = compat_req_host(req);
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = hw_buf_append_u8(&b, '[');
+	if (rc == 0 && req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		const char *p = (const char *)req->body;
+		const char *end = p + req->body_len;
+		size_t count = 0;
+		while (p < end && count < COMPAT_MAX_BATCH_REQ && rc == 0) {
+			while (p < end && *p != '{') p++;
+			if (p >= end) break;
+			const char *start = p;
+			int depth = 0;
+			int in_str = 0;
+			while (p < end) {
+				if (*p == '"' && (p == start || *(p - 1) != '\\')) {
+					in_str = !in_str;
+				} else if (!in_str) {
+					if (*p == '{') {
+						depth++;
+					} else if (*p == '}') {
+						depth--;
+						if (depth == 0) {
+							p++;
+							break;
+						}
+					}
+				}
+				p++;
+			}
+			if (depth != 0) break;
+			size_t olen = (size_t)(p - start);
+			char req_id[128] = "";
+			int64_t aid = 0;
+			int64_t ver = 0;
+			(void)json_extract_str(start, olen, "requestId", req_id, sizeof(req_id));
+			if (!json_extract_i64(start, olen, "assetId", &aid)) {
+				(void)json_extract_i64(start, olen, "id", &aid);
+			}
+			(void)json_extract_i64(start, olen, "version", &ver);
+			if (!req_id[0]) snprintf(req_id, sizeof(req_id), "%zu", count);
+			if (count > 0 && hw_buf_append_u8(&b, ',') != 0) {
+				rc = -1;
+				break;
+			}
+			if (aid <= 0) {
+				if (buf_puts(&b, "{\"requestId\":") != 0 || buf_json_str_empty(&b, req_id) != 0 ||
+				    buf_puts(&b, ",\"errors\":[{\"code\":400,\"message\":\"Invalid assetId\"}]}") != 0) {
+					rc = -1;
+				}
+			} else {
+				char url[320];
+				if (ver > 0) {
+					snprintf(url, sizeof(url), "%s://%s/v1/asset/?id=%" PRId64 "&version=%" PRId64, scheme, host, aid,
+					         ver);
+				} else {
+					snprintf(url, sizeof(url), "%s://%s/v1/asset/?id=%" PRId64, scheme, host, aid);
+				}
+				if (buf_puts(&b, "{\"requestId\":") != 0 || buf_json_str_empty(&b, req_id) != 0 ||
+				    buf_puts(&b, ",\"location\":") != 0 || buf_json_str_empty(&b, url) != 0 ||
+				    buf_puts(&b, ",\"locations\":[{\"assetFormat\":\"source\",\"location\":") != 0 ||
+				    buf_json_str_empty(&b, url) != 0 ||
+				    buf_puts(&b, "}],\"isArchived\":false,\"isRecordable\":true}") != 0) {
+					rc = -1;
+				}
+			}
+			count++;
+		}
+	}
+	if (rc == 0 && hw_buf_append_u8(&b, ']') == 0) {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	} else {
+		rc = -1;
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static const char *compat_template_name(int64_t place_id) {
+	switch (place_id) {
+	case 95206881LL:
+		return "Baseplate";
+	case 6560363541LL:
+		return "Classic Baseplate";
+	case 95206192LL:
+		return "Flat Terrain";
+	case 520390648LL:
+		return "Village";
+	case 203810088LL:
+		return "Castle";
+	case 366130569LL:
+		return "Suburban";
+	case 264719325LL:
+		return "Pirate Island";
+	case 13165709401LL:
+		return "Modern City";
+	case 203812057LL:
+		return "Classic Obby";
+	case 16078915506LL:
+		return "Racing";
+	case 17823017290LL:
+		return "FPS System";
+	case 17823019220LL:
+		return "Laser Tag";
+	case 18636963376LL:
+		return "Platformer";
+	default:
+		break;
+	}
+	for (size_t i = 0; i < sizeof(FALLBACK_GAMES) / sizeof(FALLBACK_GAMES[0]); i++) {
+		if (FALLBACK_GAMES[i].place_id == place_id || FALLBACK_GAMES[i].universe_id == place_id) {
+			return FALLBACK_GAMES[i].title;
+		}
+	}
+	return "Studio Place";
+}
+
+static void compat_universe_cfg_default(int64_t id, compat_universe_cfg *out) {
+	memset(out, 0, sizeof(*out));
+	out->id = id;
+	snprintf(out->name, sizeof(out->name), "%s", compat_template_name(id));
+	out->description[0] = '\0';
+	snprintf(out->genre, sizeof(out->genre), "All");
+	snprintf(out->privacy_type, sizeof(out->privacy_type), "Public");
+	snprintf(out->avatar_type, sizeof(out->avatar_type), "MorphToR6");
+	out->is_for_sale = 0;
+	out->studio_access_to_apis = 1;
+	out->allow_private_servers = 0;
+	out->allow_copying = 1;
+	out->team_create_enabled = 0;
+	out->max_player_count = 30;
+	out->is_active = 1;
+}
+
+static compat_universe_cfg *compat_universe_cfg_get_or_create_locked(compat_state *st, int64_t id) {
+	for (size_t i = 0; i < st->universe_cfg_count; i++) {
+		if (st->universe_cfgs[i].id == id) return &st->universe_cfgs[i];
+	}
+	size_t idx = st->universe_cfg_count < COMPAT_MAX_UNIVERSE_CFGS ? st->universe_cfg_count++
+	                                                               : (size_t)(id % COMPAT_MAX_UNIVERSE_CFGS);
+	compat_universe_cfg_default(id, &st->universe_cfgs[idx]);
+	return &st->universe_cfgs[idx];
+}
+
+static int handle_universe_configuration(compat_state *st, int64_t uid, const hw_app_http_req *req,
+                                         hw_app_http_resp *resp, int is_head) {
+	compat_universe_cfg cfg;
+	int is_mut = (req->method && (strcasecmp(req->method, "PATCH") == 0 || strcasecmp(req->method, "POST") == 0));
+	if (is_mut) {
+		pthread_rwlock_wrlock(&st->lock);
+		compat_universe_cfg *c = compat_universe_cfg_get_or_create_locked(st, uid);
+		if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+			const char *js = (const char *)req->body;
+			char tmp[256];
+			int bval = 0;
+			if (json_extract_str(js, req->body_len, "name", tmp, sizeof(tmp)) && tmp[0]) {
+				snprintf(c->name, sizeof(c->name), "%s", tmp);
+			}
+			if (json_extract_str(js, req->body_len, "description", tmp, sizeof(tmp))) {
+				snprintf(c->description, sizeof(c->description), "%s", tmp);
+			}
+			if (json_extract_str(js, req->body_len, "genre", tmp, sizeof(tmp)) && tmp[0]) {
+				snprintf(c->genre, sizeof(c->genre), "%s", tmp);
+			}
+			if (json_extract_str(js, req->body_len, "privacyType", tmp, sizeof(tmp)) && tmp[0]) {
+				snprintf(c->privacy_type, sizeof(c->privacy_type), "%s", tmp);
+				c->is_active = (strcasecmp(tmp, "Private") != 0);
+			}
+			if (json_extract_str(js, req->body_len, "universeAvatarType", tmp, sizeof(tmp)) && tmp[0]) {
+				snprintf(c->avatar_type, sizeof(c->avatar_type), "%s", tmp);
+			}
+			if (compat_json_extract_bool(js, req->body_len, "isForSale", &bval)) c->is_for_sale = bval;
+			if (compat_json_extract_bool(js, req->body_len, "studioAccessToApisAllowed", &bval))
+				c->studio_access_to_apis = bval;
+			if (compat_json_extract_bool(js, req->body_len, "allowPrivateServers", &bval))
+				c->allow_private_servers = bval;
+			if (compat_json_extract_bool(js, req->body_len, "isCopyingAllowed", &bval)) c->allow_copying = bval;
+		}
+		cfg = *c;
+		pthread_rwlock_unlock(&st->lock);
+	} else {
+		pthread_rwlock_rdlock(&st->lock);
+		int found = 0;
+		for (size_t i = 0; i < st->universe_cfg_count; i++) {
+			if (st->universe_cfgs[i].id == uid) {
+				cfg = st->universe_cfgs[i];
+				found = 1;
+				break;
+			}
+		}
+		pthread_rwlock_unlock(&st->lock);
+		if (!found) compat_universe_cfg_default(uid, &cfg);
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_printf(&b, "{\"id\":%" PRId64 ",\"name\":", cfg.id) != 0 || buf_json_str_empty(&b, cfg.name) != 0 ||
+	    buf_puts(&b, ",\"description\":") != 0 || buf_json_str_empty(&b, cfg.description) != 0 ||
+	    buf_puts(&b, ",\"genre\":") != 0 || buf_json_str_empty(&b, cfg.genre) != 0 ||
+	    buf_puts(&b, ",\"privacyType\":") != 0 || buf_json_str_empty(&b, cfg.privacy_type) != 0 ||
+	    buf_puts(&b, ",\"universeAvatarType\":") != 0 || buf_json_str_empty(&b, cfg.avatar_type) != 0 ||
+	    buf_printf(&b,
+	               ",\"isForSale\":%s,\"studioAccessToApisAllowed\":%s,\"allowPrivateServers\":%s,"
+	               "\"isCopyingAllowed\":%s,\"isActive\":%s,\"playableDevices\":[\"Computer\",\"Phone\",\"Tablet\","
+	               "\"Console\",\"VR\"]}",
+	               cfg.is_for_sale ? "true" : "false", cfg.studio_access_to_apis ? "true" : "false",
+	               cfg.allow_private_servers ? "true" : "false", cfg.allow_copying ? "true" : "false",
+	               cfg.is_active ? "true" : "false") != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_place_v1_v2(compat_state *st, int64_t place_id, const hw_app_http_req *req, hw_app_http_resp *resp,
+                              int is_head) {
+	compat_universe_cfg cfg;
+	int is_mut = (req->method && (strcasecmp(req->method, "PATCH") == 0 || strcasecmp(req->method, "POST") == 0));
+	if (is_mut) {
+		pthread_rwlock_wrlock(&st->lock);
+		compat_universe_cfg *c = compat_universe_cfg_get_or_create_locked(st, place_id);
+		if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+			const char *js = (const char *)req->body;
+			char tmp[256];
+			int64_t mp = 0;
+			int bval = 0;
+			if (json_extract_str(js, req->body_len, "name", tmp, sizeof(tmp)) && tmp[0]) {
+				snprintf(c->name, sizeof(c->name), "%s", tmp);
+			}
+			if (json_extract_str(js, req->body_len, "description", tmp, sizeof(tmp))) {
+				snprintf(c->description, sizeof(c->description), "%s", tmp);
+			}
+			if (json_extract_i64(js, req->body_len, "maxPlayerCount", &mp) && mp >= 1 && mp <= 700) {
+				c->max_player_count = (int)mp;
+			}
+			if (compat_json_extract_bool(js, req->body_len, "allowCopying", &bval)) c->allow_copying = bval;
+			if (compat_json_extract_bool(js, req->body_len, "allowPrivateServers", &bval))
+				c->allow_private_servers = bval;
+		}
+		cfg = *c;
+		pthread_rwlock_unlock(&st->lock);
+	} else {
+		pthread_rwlock_rdlock(&st->lock);
+		int found = 0;
+		for (size_t i = 0; i < st->universe_cfg_count; i++) {
+			if (st->universe_cfgs[i].id == place_id) {
+				cfg = st->universe_cfgs[i];
+				found = 1;
+				break;
+			}
+		}
+		pthread_rwlock_unlock(&st->lock);
+		if (!found) compat_universe_cfg_default(place_id, &cfg);
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_printf(&b, "{\"id\":%" PRId64 ",\"universeId\":%" PRId64 ",\"name\":", cfg.id, cfg.id) != 0 ||
+	    buf_json_str_empty(&b, cfg.name) != 0 || buf_puts(&b, ",\"description\":") != 0 ||
+	    buf_json_str_empty(&b, cfg.description) != 0 ||
+	    buf_printf(&b,
+	               ",\"maxPlayerCount\":%d,\"allowPrivateServers\":%s,\"allowCopying\":%s,"
+	               "\"isRootPlace\":true,\"currentSavedVersion\":1}",
+	               cfg.max_player_count, cfg.allow_private_servers ? "true" : "false",
+	               cfg.allow_copying ? "true" : "false") != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_cloud_v2_place(compat_state *st, int64_t uid, int64_t pid, const hw_app_http_req *req,
+                                 hw_app_http_resp *resp, int is_head) {
+	compat_universe_cfg cfg;
+	int is_mut = (req->method && (strcasecmp(req->method, "PATCH") == 0 || strcasecmp(req->method, "POST") == 0));
+	if (is_mut) {
+		pthread_rwlock_wrlock(&st->lock);
+		compat_universe_cfg *c = compat_universe_cfg_get_or_create_locked(st, pid);
+		if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+			const char *js = (const char *)req->body;
+			char tmp[256];
+			int64_t sz = 0;
+			if (json_extract_str(js, req->body_len, "displayName", tmp, sizeof(tmp)) && tmp[0]) {
+				snprintf(c->name, sizeof(c->name), "%s", tmp);
+			}
+			if (json_extract_str(js, req->body_len, "description", tmp, sizeof(tmp))) {
+				snprintf(c->description, sizeof(c->description), "%s", tmp);
+			}
+			if (json_extract_i64(js, req->body_len, "serverSize", &sz) && sz >= 1 && sz <= 700) {
+				c->max_player_count = (int)sz;
+			}
+		}
+		cfg = *c;
+		pthread_rwlock_unlock(&st->lock);
+	} else {
+		pthread_rwlock_rdlock(&st->lock);
+		int found = 0;
+		for (size_t i = 0; i < st->universe_cfg_count; i++) {
+			if (st->universe_cfgs[i].id == pid) {
+				cfg = st->universe_cfgs[i];
+				found = 1;
+				break;
+			}
+		}
+		pthread_rwlock_unlock(&st->lock);
+		if (!found) compat_universe_cfg_default(pid, &cfg);
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_printf(&b,
+	               "{\"path\":\"universes/%" PRId64 "/places/%" PRId64 "\",\"createTime\":\"2006-05-01T00:00:00Z\","
+	               "\"updateTime\":\"2026-12-29T00:00:00Z\",\"displayName\":",
+	               uid, pid) != 0 ||
+	    buf_json_str_empty(&b, cfg.name) != 0 || buf_puts(&b, ",\"description\":") != 0 ||
+	    buf_json_str_empty(&b, cfg.description) != 0 ||
+	    buf_printf(&b, ",\"serverSize\":%d}", cfg.max_player_count) != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_cloud_v2_universe(compat_state *st, int64_t uid, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                    int is_head) {
+	compat_universe_cfg cfg;
+	int is_mut = (req->method && (strcasecmp(req->method, "PATCH") == 0 || strcasecmp(req->method, "POST") == 0));
+	if (is_mut) {
+		pthread_rwlock_wrlock(&st->lock);
+		compat_universe_cfg *c = compat_universe_cfg_get_or_create_locked(st, uid);
+		if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+			const char *js = (const char *)req->body;
+			char tmp[256];
+			if (json_extract_str(js, req->body_len, "displayName", tmp, sizeof(tmp)) && tmp[0]) {
+				snprintf(c->name, sizeof(c->name), "%s", tmp);
+			}
+			if (json_extract_str(js, req->body_len, "description", tmp, sizeof(tmp))) {
+				snprintf(c->description, sizeof(c->description), "%s", tmp);
+			}
+			if (json_extract_str(js, req->body_len, "visibility", tmp, sizeof(tmp)) && tmp[0]) {
+				int is_priv = (strcasecmp(tmp, "PRIVATE") == 0);
+				snprintf(c->privacy_type, sizeof(c->privacy_type), "%s", is_priv ? "Private" : "Public");
+				c->is_active = is_priv ? 0 : 1;
+			}
+		}
+		cfg = *c;
+		pthread_rwlock_unlock(&st->lock);
+	} else {
+		pthread_rwlock_rdlock(&st->lock);
+		int found = 0;
+		for (size_t i = 0; i < st->universe_cfg_count; i++) {
+			if (st->universe_cfgs[i].id == uid) {
+				cfg = st->universe_cfgs[i];
+				found = 1;
+				break;
+			}
+		}
+		pthread_rwlock_unlock(&st->lock);
+		if (!found) compat_universe_cfg_default(uid, &cfg);
+	}
+	const char *vis = (strcasecmp(cfg.privacy_type, "Private") == 0) ? "PRIVATE" : "PUBLIC";
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_printf(&b,
+	               "{\"path\":\"universes/%" PRId64 "\",\"createTime\":\"2006-05-01T00:00:00Z\","
+	               "\"updateTime\":\"2026-12-29T00:00:00Z\",\"displayName\":",
+	               uid) != 0 ||
+	    buf_json_str_empty(&b, cfg.name) != 0 || buf_puts(&b, ",\"description\":") != 0 ||
+	    buf_json_str_empty(&b, cfg.description) != 0 ||
+	    buf_printf(&b,
+	               ",\"user\":\"users/1\",\"visibility\":\"%s\",\"voiceChatEnabled\":true,"
+	               "\"desktopEnabled\":true,\"mobileEnabled\":true,\"tabletEnabled\":true,"
+	               "\"consoleEnabled\":true,\"vrEnabled\":true}",
+	               vis) != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_game_templates(hw_app_http_resp *resp, int is_head) {
+	static const struct {
+		const char *type;
+		int64_t id;
+		const char *name;
+		const char *desc;
+	} K_TEMPLATES[] = {
+	    {"Generic", 95206881LL, "Baseplate", "A flat baseplate template"},
+	    {"Generic", 6560363541LL, "Classic Baseplate", "Classic Roblox baseplate template"},
+	    {"Generic", 95206192LL, "Flat Terrain", "Flat terrain template"},
+	    {"Theme", 520390648LL, "Village", "Medieval village theme template"},
+	    {"Theme", 203810088LL, "Castle", "Castle theme template"},
+	    {"Theme", 366130569LL, "Suburban", "Suburban neighborhood theme template"},
+	    {"Theme", 264719325LL, "Pirate Island", "Pirate island theme template"},
+	    {"Theme", 13165709401LL, "Modern City", "Modern city theme template"},
+	    {"Gameplay", 203812057LL, "Classic Obby", "Classic obstacle course template"},
+	    {"Gameplay", 16078915506LL, "Racing", "Racing gameplay template"},
+	    {"Gameplay", 17823017290LL, "FPS System", "FPS system gameplay template"},
+	    {"Gameplay", 17823019220LL, "Laser Tag", "Laser tag gameplay template"},
+	    {"Gameplay", 18636963376LL, "Platformer", "Platformer gameplay template"},
+	};
+	hw_buf tb;
+	hw_buf_init(&tb);
+	int rc = buf_puts(&tb, "{\"data\":[");
+	for (size_t i = 0; rc == 0 && i < sizeof(K_TEMPLATES) / sizeof(K_TEMPLATES[0]); i++) {
+		if (i > 0 && hw_buf_append_u8(&tb, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc = buf_printf(
+		    &tb,
+		    "{\"gameTemplateType\":\"%s\",\"hasTutorials\":false,\"universe\":{"
+		    "\"id\":%" PRId64 ",\"name\":\"%s\",\"description\":\"%s\","
+		    "\"isArchived\":false,\"rootPlaceId\":%" PRId64 ",\"isActive\":true,\"privacyType\":\"Public\","
+		    "\"creatorType\":\"User\",\"creatorTargetId\":1,\"creatorName\":\"Roblox\","
+		    "\"created\":\"2006-05-01T00:00:00.000Z\",\"updated\":\"2026-12-23T00:00:00.000Z\"}}",
+		    K_TEMPLATES[i].type, K_TEMPLATES[i].id, K_TEMPLATES[i].name, K_TEMPLATES[i].desc, K_TEMPLATES[i].id);
+	}
+	if (rc == 0 && buf_puts(&tb, "]}") == 0)
+		rc = resp_send_json(resp, 200, &tb, is_head);
+	else
+		rc = -1;
+	hw_buf_free(&tb);
+	return rc;
+}
+
+static int handle_join_game(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	if (!req->method || strcasecmp(req->method, "POST") != 0) {
+		return resp_send_roblox_error(resp, 405, 0, "Method not allowed.", 0, 0, NULL, is_head);
+	}
+	int64_t place_id = 0;
+	char game_id[64] = "";
+	if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		(void)json_extract_i64((const char *)req->body, req->body_len, "placeId", &place_id);
+		if (place_id <= 0) (void)json_extract_i64((const char *)req->body, req->body_len, "PlaceId", &place_id);
+		(void)json_extract_str((const char *)req->body, req->body_len, "gameId", game_id, sizeof(game_id));
+	}
+	if (place_id <= 0 && req->query) {
+		char pid_s[32] = "";
+		if (query_get_param(req->query, "placeId", pid_s, sizeof(pid_s)) && pid_s[0]) {
+			(void)parse_i64_slice(pid_s, strlen(pid_s), &place_id);
+		}
+	}
+	if (place_id <= 0) {
+		return resp_send_static_json(
+		    resp, 400,
+		    "{\"jobId\":null,\"status\":4,\"statusData\":null,\"joinScriptUrl\":null,"
+		    "\"authenticationUrl\":null,\"authenticationTicket\":null,"
+		    "\"message\":\"placeId is required.\",\"joinScript\":null,\"queuePosition\":0}",
+		    is_head);
+	}
+	if (!game_id[0]) {
+		snprintf(game_id, sizeof(game_id), "rcc-room-%" PRId64 "-public", place_id);
+	}
+	compat_user me;
+	resolve_authenticated_user(st, req, &me);
+	const char *origin_host = compat_req_host(req);
+
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	rc |= buf_puts(&b, "{\"jobId\":");
+	rc |= buf_json_str_empty(&b, game_id);
+	rc |= buf_printf(&b,
+	                 ",\"status\":2,\"statusData\":null,\"joinScriptUrl\":null,"
+	                 "\"authenticationUrl\":\"https://%s/\",\"authenticationTicket\":\"local-ticket\","
+	                 "\"message\":\"Success\",\"placeId\":%" PRId64 ",\"roomId\":",
+	                 origin_host, place_id);
+	rc |= buf_json_str_empty(&b, game_id);
+	rc |= buf_printf(&b,
+	                 ",\"joinScript\":{\"ClientPort\":0,\"MachineAddress\":\"127.0.0.1\",\"ServerPort\":443,"
+	                 "\"GameFqdn\":\"%s\",\"UserId\":%" PRId64 ",\"UserName\":",
+	                 origin_host, me.id);
+	rc |= buf_json_str_empty(&b, me.name);
+	rc |= buf_puts(&b, ",\"DisplayName\":");
+	rc |= buf_json_str_empty(&b, me.display_name);
+	rc |= buf_puts(&b, ",\"GameId\":");
+	rc |= buf_json_str_empty(&b, game_id);
+	rc |= buf_printf(&b,
+	                 ",\"PlaceId\":%" PRId64 ",\"UniverseId\":%" PRId64
+	                 ",\"IsPrivateServer\":false,\"IsReservedServer\":false,\"BaseUrl\":\"https://%s/\","
+	                 "\"SessionId\":",
+	                 place_id, place_id, origin_host);
+	rc |= buf_json_str_empty(&b, game_id);
+	rc |= buf_printf(&b,
+	                 ",\"WebTransportRelayUrl\":\"wss://%s/wt-relay?room=%s&ticket=local-ticket\","
+	                 "\"UseWebTransport\":true,\"IsLocalJoin\":true},\"queuePosition\":0}",
+	                 origin_host, game_id);
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return out;
+}
+
+static int handle_presence_last_online(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                       int is_head) {
+	int64_t ids[COMPAT_MAX_BATCH_IDS];
+	size_t n = 0;
+	if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		n = json_extract_i64_array((const char *)req->body, req->body_len, "userIds", ids, COMPAT_MAX_BATCH_IDS);
+	}
+	char ts[32];
+	format_iso_sec(compat_now_sec(st), ts, sizeof(ts));
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"lastOnlineTimestamps\":[");
+	for (size_t i = 0; rc == 0 && i < n; i++) {
+		char user_ts[32];
+		snprintf(user_ts, sizeof(user_ts), "%s", ts);
+		compat_presence pr;
+		if (compat_lookup_user_presence(st, ids[i], &pr) && pr.updated_at > 0) {
+			format_iso_sec(pr.updated_at, user_ts, sizeof(user_ts));
+		}
+		if (i > 0 && hw_buf_append_u8(&b, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc = buf_printf(&b, "{\"userId\":%" PRId64 ",\"lastOnline\":\"%s\"}", ids[i], user_ts);
+	}
+	if (rc == 0 && buf_puts(&b, "]}") == 0)
+		rc = resp_send_json(resp, 200, &b, is_head);
+	else
+		rc = -1;
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_voice_user_opt_in(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	if (!req->method || (strcasecmp(req->method, "POST") != 0 && strcasecmp(req->method, "PATCH") != 0)) {
+		return resp_send_roblox_error(resp, 405, 0, "Method not allowed.", 0, 0, NULL, is_head);
+	}
+	compat_user me;
+	resolve_authenticated_user(st, req, &me);
+	int opt_in = 1;
+	if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		int bval = 1;
+		if (compat_json_extract_bool((const char *)req->body, req->body_len, "isUserOptIn", &bval)) {
+			opt_in = bval;
+		} else if (compat_json_extract_bool((const char *)req->body, req->body_len, "isVoiceEnabled", &bval)) {
+			opt_in = bval;
+		}
+	}
+	pthread_rwlock_wrlock(&st->lock);
+	compat_user_settings *us = NULL;
+	for (size_t i = 0; i < st->user_settings_count; i++) {
+		if (st->user_settings[i].user_id == me.id) {
+			us = &st->user_settings[i];
+			break;
+		}
+	}
+	if (!us) {
+		size_t idx = st->user_settings_count < COMPAT_MAX_USER_SETTINGS ? st->user_settings_count++
+		                                                                : (size_t)(me.id % COMPAT_MAX_USER_SETTINGS);
+		us = &st->user_settings[idx];
+		memset(us, 0, sizeof(*us));
+		us->user_id = me.id;
+		snprintf(us->who_can_chat, sizeof(us->who_can_chat), "AllUsers");
+		snprintf(us->who_can_follow, sizeof(us->who_can_follow), "AllUsers");
+		snprintf(us->who_can_invite_party, sizeof(us->who_can_invite_party), "AllUsers");
+	}
+	us->voice_enabled = opt_in ? 1 : 0;
+	pthread_rwlock_unlock(&st->lock);
+	char json[64];
+	snprintf(json, sizeof(json), "{\"isUserOptIn\":%s}", opt_in ? "true" : "false");
+	return resp_send_static_json(resp, 200, json, is_head);
+}
+
+static int handle_voice_user_settings(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                      int is_head) {
+	compat_user me;
+	resolve_authenticated_user(st, req, &me);
+	int voice_on = 1;
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; i < st->user_settings_count; i++) {
+		if (st->user_settings[i].user_id == me.id) {
+			voice_on = st->user_settings[i].voice_enabled;
+			break;
+		}
+	}
+	pthread_rwlock_unlock(&st->lock);
+	char json[384];
+	snprintf(json, sizeof(json),
+	         "{\"isVoiceEnabled\":%s,\"isUserOptIn\":%s,\"isVerifiedForVoice\":true,"
+	         "\"isBanned\":false,\"bannedUntil\":null,\"canVerifyAgeForVoice\":false,"
+	         "\"isUserEligible\":true,\"isOptInDisabled\":false,\"isAvatarVideoOptIn\":false,"
+	         "\"isAvatarVideoOptInDisabled\":true,\"isAvatarVideoEligible\":false}",
+	         voice_on ? "true" : "false", voice_on ? "true" : "false");
+	return resp_send_static_json(resp, 200, json, is_head);
+}
+
+static int handle_following_exists(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	int64_t ids[COMPAT_MAX_BATCH_IDS];
+	size_t n = 0;
+	if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		n = json_extract_i64_array((const char *)req->body, req->body_len, "targetUserIds", ids, COMPAT_MAX_BATCH_IDS);
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"followings\":[");
+	for (size_t i = 0; rc == 0 && i < n; i++) {
+		if (i > 0 && hw_buf_append_u8(&b, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc = buf_printf(&b, "{\"isFollowing\":false,\"isFollowed\":false,\"userId\":%" PRId64 "}", ids[i]);
+	}
+	if (rc == 0 && buf_puts(&b, "]}") == 0)
+		rc = resp_send_json(resp, 200, &b, is_head);
+	else
+		rc = -1;
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_thumbnails_icon_ids(const hw_app_http_req *req, const char *qkey, const char *kind,
+                                      hw_app_http_resp *resp, int is_head) {
+	char csv[512] = "";
+	int64_t ids[COMPAT_MAX_BATCH_IDS];
+	size_t n = 0;
+	if (req->query && query_get_param(req->query, qkey, csv, sizeof(csv)) && csv[0]) {
+		n = parse_id_csv(csv, ids, COMPAT_MAX_BATCH_IDS);
+	}
+	const char *scheme = compat_req_scheme(req);
+	const char *host = compat_req_host(req);
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"data\":[");
+	for (size_t i = 0; rc == 0 && i < n; i++) {
+		char url[320];
+		snprintf(url, sizeof(url), "%s://%s/roblox/thumbnails/%s/%" PRId64 "?size=150x150", scheme, host, kind, ids[i]);
+		if (i > 0 && hw_buf_append_u8(&b, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc |= buf_printf(&b, "{\"targetId\":%" PRId64 ",\"state\":\"Completed\",\"imageUrl\":", ids[i]);
+		rc |= buf_json_str_empty(&b, url);
+		rc |= buf_puts(&b, ",\"version\":\"TN3\"}");
+	}
+	if (rc == 0 && buf_puts(&b, "]}") == 0)
+		rc = resp_send_json(resp, 200, &b, is_head);
+	else
+		rc = -1;
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_private_server_enabled(compat_state *st, int64_t uid, hw_app_http_resp *resp, int is_head) {
+	int allowed = 0;
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; i < st->universe_cfg_count; i++) {
+		if (st->universe_cfgs[i].id == uid) {
+			allowed = st->universe_cfgs[i].allow_private_servers;
+			break;
+		}
+	}
+	pthread_rwlock_unlock(&st->lock);
+	char json[96];
+	snprintf(json, sizeof(json), "{\"privateServersEnabled\":%s,\"price\":0}", allowed ? "true" : "false");
+	return resp_send_static_json(resp, 200, json, is_head);
+}
+
+static int handle_thumbnail_3d(const hw_app_http_req *req, int is_avatar, hw_app_http_resp *resp, int is_head) {
+	int64_t tid = 1;
+	char qid[32] = "";
+	if (req->query && (query_get_param(req->query, is_avatar ? "userId" : "assetId", qid, sizeof(qid)) ||
+	                   query_get_param(req->query, "id", qid, sizeof(qid)))) {
+		int64_t parsed = 0;
+		if (parse_i64_slice(qid, strlen(qid), &parsed) == 0 && parsed > 0) tid = parsed;
+	}
+	const char *scheme = compat_req_scheme(req);
+	const char *host = compat_req_host(req);
+	char url[320];
+	snprintf(url, sizeof(url), "%s://%s/roblox/thumbnails/%s/%" PRId64 "?size=420x420", scheme, host,
+	         is_avatar ? "Avatar" : "Asset", tid);
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_printf(&b, "{\"targetId\":%" PRId64 ",\"state\":\"Completed\",\"imageUrl\":", tid);
+	rc |= buf_json_str_empty(&b, url);
+	rc |= buf_puts(&b, ",\"version\":\"TN3\"}");
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return out;
+}
+
+static int handle_studio_text_filter(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	char text[512] = "";
+	if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+		if (!json_extract_str((const char *)req->body, req->body_len, "text", text, sizeof(text))) {
+			(void)json_extract_str((const char *)req->body, req->body_len, "inputText", text, sizeof(text));
+		}
+	}
+	if (!text[0] && req->query) {
+		(void)query_get_param(req->query, "text", text, sizeof(text));
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"filteredText\":");
+	rc |= buf_json_str_empty(&b, text);
+	rc |= buf_puts(&b, ",\"isFiltered\":false}");
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return out;
+}
+
+static int handle_datastores_list(compat_state *st, int64_t uid, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                  int is_head) {
+	char prefix[64] = "";
+	if (req->query) (void)query_get_param(req->query, "prefix", prefix, sizeof(prefix));
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"datastores\":[");
+	size_t emitted = 0;
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; rc == 0 && i < st->ds_entry_count; i++) {
+		const compat_ds_entry *e = &st->ds_entries[i];
+		if (e->universe_id != uid) continue;
+		if (prefix[0] && strncmp(e->store, prefix, strlen(prefix)) != 0) continue;
+		int dup = 0;
+		for (size_t j = 0; j < i; j++) {
+			if (st->ds_entries[j].universe_id == uid && strcmp(st->ds_entries[j].store, e->store) == 0) {
+				dup = 1;
+				break;
+			}
+		}
+		if (dup) continue;
+		if (emitted > 0 && hw_buf_append_u8(&b, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc |= buf_puts(&b, "{\"name\":");
+		rc |= buf_json_str_empty(&b, e->store);
+		rc |= buf_puts(&b, ",\"createdTime\":\"2026-12-29T00:00:00Z\"}");
+		emitted++;
+	}
+	pthread_rwlock_unlock(&st->lock);
+	rc |= buf_puts(&b, "],\"nextPageCursor\":\"\"}");
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return out;
+}
+
+static int handle_secrets_store(compat_state *st, int64_t uid, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                int is_head) {
+	if (req->method && strcasecmp(req->method, "POST") == 0) {
+		char skey[64] = "";
+		char sdom[128] = "*";
+		if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+			(void)json_extract_str((const char *)req->body, req->body_len, "key", skey, sizeof(skey));
+			if (!json_extract_str((const char *)req->body, req->body_len, "domain", sdom, sizeof(sdom)) || !sdom[0]) {
+				snprintf(sdom, sizeof(sdom), "*");
+			}
+		}
+		if (!skey[0]) {
+			return resp_send_roblox_error(resp, 400, 1, "key is required.", 0, 0, NULL, is_head);
+		}
+		pthread_rwlock_wrlock(&st->lock);
+		compat_secret *slot = NULL;
+		for (size_t i = 0; i < st->secret_count; i++) {
+			if (st->secrets[i].universe_id == uid && strcmp(st->secrets[i].key, skey) == 0) {
+				slot = &st->secrets[i];
+				break;
+			}
+		}
+		if (!slot && st->secret_count < COMPAT_MAX_SECRETS) {
+			slot = &st->secrets[st->secret_count++];
+		}
+		if (slot) {
+			slot->universe_id = uid;
+			snprintf(slot->key, sizeof(slot->key), "%s", skey);
+			snprintf(slot->domain, sizeof(slot->domain), "%s", sdom);
+		}
+		pthread_rwlock_unlock(&st->lock);
+	} else if (req->method && strcasecmp(req->method, "DELETE") == 0) {
+		char skey[64] = "";
+		if (req->query) (void)query_get_param(req->query, "key", skey, sizeof(skey));
+		if (!skey[0] && req->body && req->body_len > 0) {
+			(void)json_extract_str((const char *)req->body, req->body_len, "key", skey, sizeof(skey));
+		}
+		if (skey[0]) {
+			pthread_rwlock_wrlock(&st->lock);
+			for (size_t i = 0; i < st->secret_count; i++) {
+				if (st->secrets[i].universe_id == uid && strcmp(st->secrets[i].key, skey) == 0) {
+					st->secrets[i] = st->secrets[st->secret_count - 1];
+					st->secret_count--;
+					break;
+				}
+			}
+			pthread_rwlock_unlock(&st->lock);
+		}
+		return resp_send_static_json(resp, 200, "{}", is_head);
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"secrets\":[");
+	size_t emitted = 0;
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; rc == 0 && i < st->secret_count; i++) {
+		if (st->secrets[i].universe_id != uid) continue;
+		if (emitted > 0 && hw_buf_append_u8(&b, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc |= buf_puts(&b, "{\"key\":");
+		rc |= buf_json_str_empty(&b, st->secrets[i].key);
+		rc |= buf_puts(&b, ",\"domain\":");
+		rc |= buf_json_str_empty(&b, st->secrets[i].domain);
+		rc |= hw_buf_append_u8(&b, '}');
+		emitted++;
+	}
+	pthread_rwlock_unlock(&st->lock);
+	rc |= buf_puts(&b, "]}");
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return out;
+}
+
+static int handle_datastores_entries(compat_state *st, int64_t uid, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                     int is_head) {
+	char store[64] = "";
+	char scope[32] = "global";
+	char prefix[64] = "";
+	if (req->query) {
+		(void)query_get_param(req->query, "datastoreName", store, sizeof(store));
+		if (!query_get_param(req->query, "scope", scope, sizeof(scope)) || !scope[0]) {
+			snprintf(scope, sizeof(scope), "global");
+		}
+		(void)query_get_param(req->query, "prefix", prefix, sizeof(prefix));
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"keys\":[");
+	size_t emitted = 0;
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; rc == 0 && i < st->ds_entry_count; i++) {
+		const compat_ds_entry *e = &st->ds_entries[i];
+		if (e->universe_id != uid) continue;
+		if (store[0] && strcmp(e->store, store) != 0) continue;
+		if (strcmp(e->scope, scope) != 0) continue;
+		if (prefix[0] && strncmp(e->key, prefix, strlen(prefix)) != 0) continue;
+		if (emitted > 0 && hw_buf_append_u8(&b, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc |= buf_puts(&b, "{\"scope\":");
+		rc |= buf_json_str_empty(&b, e->scope);
+		rc |= buf_puts(&b, ",\"key\":");
+		rc |= buf_json_str_empty(&b, e->key);
+		rc |= hw_buf_append_u8(&b, '}');
+		emitted++;
+	}
+	pthread_rwlock_unlock(&st->lock);
+	rc |= buf_puts(&b, "],\"nextPageCursor\":\"\"}");
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return out;
+}
+
+static int handle_datastores_entry(compat_state *st, int64_t uid, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                   int is_head) {
+	char store[64] = "";
+	char scope[32] = "global";
+	char key[96] = "";
+	if (req->query) {
+		(void)query_get_param(req->query, "datastoreName", store, sizeof(store));
+		if (!query_get_param(req->query, "scope", scope, sizeof(scope)) || !scope[0]) {
+			snprintf(scope, sizeof(scope), "global");
+		}
+		(void)query_get_param(req->query, "entryKey", key, sizeof(key));
+	}
+	if (!store[0] || !key[0]) {
+		return resp_send_roblox_error(resp, 400, 1, "datastoreName and entryKey required.", 0, 0, NULL, is_head);
+	}
+	if (req->method && strcasecmp(req->method, "POST") == 0) {
+		char val[512] = "null";
+		if (req->body && req->body_len > 0) {
+			size_t n = req->body_len < sizeof(val) - 1 ? req->body_len : sizeof(val) - 1;
+			memcpy(val, req->body, n);
+			val[n] = '\0';
+		}
+		int64_t ver = 1;
+		pthread_rwlock_wrlock(&st->lock);
+		compat_ds_entry *slot = NULL;
+		for (size_t i = 0; i < st->ds_entry_count; i++) {
+			compat_ds_entry *e = &st->ds_entries[i];
+			if (e->universe_id == uid && strcmp(e->store, store) == 0 && strcmp(e->scope, scope) == 0 &&
+			    strcmp(e->key, key) == 0) {
+				slot = e;
+				break;
+			}
+		}
+		if (!slot && st->ds_entry_count < COMPAT_MAX_DS_ENTRIES) {
+			slot = &st->ds_entries[st->ds_entry_count++];
+			memset(slot, 0, sizeof(*slot));
+		}
+		if (slot) {
+			slot->universe_id = uid;
+			snprintf(slot->store, sizeof(slot->store), "%s", store);
+			snprintf(slot->scope, sizeof(slot->scope), "%s", scope);
+			snprintf(slot->key, sizeof(slot->key), "%s", key);
+			snprintf(slot->value, sizeof(slot->value), "%s", val);
+			slot->version++;
+			ver = slot->version;
+		}
+		pthread_rwlock_unlock(&st->lock);
+		char json[192];
+		snprintf(json, sizeof(json),
+		         "{\"version\":\"%" PRId64 "\",\"deleted\":false,\"contentLength\":%zu,"
+		         "\"createdTime\":\"2026-12-29T00:00:00Z\",\"objectCreatedTime\":\"2026-12-29T00:00:00Z\"}",
+		         ver, strlen(val));
+		return resp_send_static_json(resp, 200, json, is_head);
+	}
+	if (req->method && strcasecmp(req->method, "DELETE") == 0) {
+		pthread_rwlock_wrlock(&st->lock);
+		for (size_t i = 0; i < st->ds_entry_count; i++) {
+			compat_ds_entry *e = &st->ds_entries[i];
+			if (e->universe_id == uid && strcmp(e->store, store) == 0 && strcmp(e->scope, scope) == 0 &&
+			    strcmp(e->key, key) == 0) {
+				st->ds_entries[i] = st->ds_entries[st->ds_entry_count - 1];
+				st->ds_entry_count--;
+				break;
+			}
+		}
+		pthread_rwlock_unlock(&st->lock);
+		return resp_send_static_json(resp, 200, "{}", is_head);
+	}
+
+	char val[512] = "";
+	int found = 0;
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; i < st->ds_entry_count; i++) {
+		const compat_ds_entry *e = &st->ds_entries[i];
+		if (e->universe_id == uid && strcmp(e->store, store) == 0 && strcmp(e->scope, scope) == 0 &&
+		    strcmp(e->key, key) == 0) {
+			snprintf(val, sizeof(val), "%s", e->value);
+			found = 1;
+			break;
+		}
+	}
+	pthread_rwlock_unlock(&st->lock);
+	if (!found) {
+		return resp_send_roblox_error(resp, 404, 0, "Entry not found.", 0, 0, NULL, is_head);
+	}
+	return resp_send_static_json(resp, 200, val, is_head);
+}
+
+static int handle_teamcreate_collaborators(compat_state *st, int64_t uid, const hw_app_http_req *req,
+                                           hw_app_http_resp *resp, int is_head) {
+	if (req->method && strcasecmp(req->method, "POST") == 0) {
+		int64_t sub_id = 0;
+		char uname[64] = "";
+		char act[24] = "Edit";
+		if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+			const char *js = (const char *)req->body;
+			if (!json_extract_i64(js, req->body_len, "subjectId", &sub_id)) {
+				(void)json_extract_i64(js, req->body_len, "userId", &sub_id);
+			}
+			(void)json_extract_str(js, req->body_len, "username", uname, sizeof(uname));
+			if (!json_extract_str(js, req->body_len, "action", act, sizeof(act))) {
+				(void)json_extract_str(js, req->body_len, "permission", act, sizeof(act));
+			}
+		}
+		if (sub_id <= 0 && !uname[0]) {
+			return resp_send_roblox_error(resp, 400, 1, "subjectId or username required.", 0, 0, NULL, is_head);
+		}
+		if (!act[0]) snprintf(act, sizeof(act), "Edit");
+		pthread_rwlock_wrlock(&st->lock);
+		if (sub_id <= 0) {
+			for (size_t i = 0; i < st->user_count; i++) {
+				if (strcasecmp(st->users[i].name, uname) == 0) {
+					sub_id = st->users[i].id;
+					break;
+				}
+			}
+			if (sub_id <= 0) sub_id = st->next_user_id++;
+		}
+		if (!uname[0]) {
+			compat_user tmpu;
+			resolve_user_locked(st, sub_id, &tmpu);
+			snprintf(uname, sizeof(uname), "%s", tmpu.name[0] ? tmpu.name : "Collaborator");
+		}
+		compat_collaborator *slot = NULL;
+		for (size_t i = 0; i < st->collaborator_count; i++) {
+			if (st->collaborators[i].universe_id == uid && st->collaborators[i].user_id == sub_id) {
+				slot = &st->collaborators[i];
+				break;
+			}
+		}
+		if (!slot && st->collaborator_count < COMPAT_MAX_COLLABORATORS) {
+			slot = &st->collaborators[st->collaborator_count++];
+		}
+		if (slot) {
+			slot->universe_id = uid;
+			slot->user_id = sub_id;
+			snprintf(slot->username, sizeof(slot->username), "%s", uname);
+			snprintf(slot->action, sizeof(slot->action), "%s", act);
+		}
+		pthread_rwlock_unlock(&st->lock);
+	} else if (req->method && strcasecmp(req->method, "DELETE") == 0) {
+		int64_t sub_id = 0;
+		if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+			if (!json_extract_i64((const char *)req->body, req->body_len, "subjectId", &sub_id)) {
+				(void)json_extract_i64((const char *)req->body, req->body_len, "userId", &sub_id);
+			}
+		}
+		if (sub_id <= 0 && req->query) {
+			char qid[32] = "";
+			if (query_get_param(req->query, "subjectId", qid, sizeof(qid)) ||
+			    query_get_param(req->query, "userId", qid, sizeof(qid))) {
+				(void)parse_i64_slice(qid, strlen(qid), &sub_id);
+			}
+		}
+		if (sub_id > 0) {
+			pthread_rwlock_wrlock(&st->lock);
+			for (size_t i = 0; i < st->collaborator_count; i++) {
+				if (st->collaborators[i].universe_id == uid && st->collaborators[i].user_id == sub_id) {
+					st->collaborators[i] = st->collaborators[st->collaborator_count - 1];
+					st->collaborator_count--;
+					break;
+				}
+			}
+			pthread_rwlock_unlock(&st->lock);
+		}
+		return resp_send_static_json(resp, 200, "{}", is_head);
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"data\":[");
+	size_t emitted = 0;
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; rc == 0 && i < st->collaborator_count; i++) {
+		if (st->collaborators[i].universe_id != uid) continue;
+		if (emitted > 0 && hw_buf_append_u8(&b, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc |= buf_printf(&b, "{\"subjectType\":\"User\",\"subjectId\":%" PRId64 ",\"username\":",
+		                 st->collaborators[i].user_id);
+		rc |= buf_json_str_empty(&b, st->collaborators[i].username);
+		rc |= buf_puts(&b, ",\"action\":");
+		rc |= buf_json_str_empty(&b, st->collaborators[i].action);
+		rc |= hw_buf_append_u8(&b, '}');
+		emitted++;
+	}
+	pthread_rwlock_unlock(&st->lock);
+	if (rc == 0 && buf_puts(&b, "]}") == 0)
+		rc = resp_send_json(resp, 200, &b, is_head);
+	else
+		rc = -1;
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_developer_products(compat_state *st, int64_t uid, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                     int is_head) {
+	if (req->method && strcasecmp(req->method, "POST") == 0) {
+		char pname[96] = "Developer Product";
+		char pdesc[256] = "";
+		int64_t price = 0;
+		if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+			const char *js = (const char *)req->body;
+			if (!json_extract_str(js, req->body_len, "name", pname, sizeof(pname))) {
+				(void)json_extract_str(js, req->body_len, "Name", pname, sizeof(pname));
+			}
+			if (!json_extract_str(js, req->body_len, "description", pdesc, sizeof(pdesc))) {
+				(void)json_extract_str(js, req->body_len, "Description", pdesc, sizeof(pdesc));
+			}
+			if (!json_extract_i64(js, req->body_len, "priceInRobux", &price)) {
+				(void)json_extract_i64(js, req->body_len, "PriceInRobux", &price);
+			}
+		}
+		if (!pname[0]) snprintf(pname, sizeof(pname), "Developer Product");
+		if (price < 0) price = 0;
+		compat_dev_product created;
+		memset(&created, 0, sizeof(created));
+		pthread_rwlock_wrlock(&st->lock);
+		if (st->next_dev_product_id <= 0) st->next_dev_product_id = 100001;
+		created.id = st->next_dev_product_id++;
+		created.universe_id = uid;
+		snprintf(created.name, sizeof(created.name), "%s", pname);
+		snprintf(created.description, sizeof(created.description), "%s", pdesc);
+		created.price = price;
+		size_t idx = st->dev_product_count < COMPAT_MAX_DEV_PRODUCTS
+		                 ? st->dev_product_count++
+		                 : (size_t)(created.id % COMPAT_MAX_DEV_PRODUCTS);
+		st->dev_products[idx] = created;
+		pthread_rwlock_unlock(&st->lock);
+
+		hw_buf cb;
+		hw_buf_init(&cb);
+		int rc = buf_printf(&cb, "{\"id\":%" PRId64 ",\"ProductId\":%" PRId64 ",\"DeveloperProductId\":%" PRId64
+		                         ",\"Name\":",
+		                    created.id, created.id, created.id);
+		rc |= buf_json_str_empty(&cb, created.name);
+		rc |= buf_puts(&cb, ",\"Description\":");
+		rc |= buf_json_str_empty(&cb, created.description);
+		rc |= buf_printf(&cb, ",\"PriceInRobux\":%" PRId64 "}", created.price);
+		int out = (rc == 0) ? resp_send_json(resp, 200, &cb, is_head) : -1;
+		hw_buf_free(&cb);
+		return out;
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"DeveloperProducts\":[");
+	size_t count = 0;
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; rc == 0 && i < st->dev_product_count; i++) {
+		if (st->dev_products[i].universe_id != uid) continue;
+		if (count > 0 && hw_buf_append_u8(&b, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc |= buf_printf(&b, "{\"ProductId\":%" PRId64 ",\"DeveloperProductId\":%" PRId64 ",\"Name\":",
+		                 st->dev_products[i].id, st->dev_products[i].id);
+		rc |= buf_json_str_empty(&b, st->dev_products[i].name);
+		rc |= buf_puts(&b, ",\"Description\":");
+		rc |= buf_json_str_empty(&b, st->dev_products[i].description);
+		rc |= buf_printf(&b, ",\"PriceInRobux\":%" PRId64 ",\"IconImageAssetId\":0}", st->dev_products[i].price);
+		count++;
+	}
+	pthread_rwlock_unlock(&st->lock);
+	rc |= buf_printf(&b, "],\"FinalPage\":true,\"PageSize\":50,\"TotalCount\":%zu}", count);
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return out;
+}
+
+static int handle_teamcreate_settings(compat_state *st, int64_t uid, const hw_app_http_req *req,
+                                      hw_app_http_resp *resp, int is_head) {
+	int enabled = 0;
+	int is_mut = (req->method && (strcasecmp(req->method, "PATCH") == 0 || strcasecmp(req->method, "POST") == 0));
+	if (is_mut) {
+		pthread_rwlock_wrlock(&st->lock);
+		compat_universe_cfg *c = compat_universe_cfg_get_or_create_locked(st, uid);
+		if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
+			int bval = 0;
+			if (compat_json_extract_bool((const char *)req->body, req->body_len, "isEnabled", &bval)) {
+				c->team_create_enabled = bval;
+			}
+		}
+		enabled = c->team_create_enabled;
+		pthread_rwlock_unlock(&st->lock);
+	} else {
+		pthread_rwlock_rdlock(&st->lock);
+		for (size_t i = 0; i < st->universe_cfg_count; i++) {
+			if (st->universe_cfgs[i].id == uid) {
+				enabled = st->universe_cfgs[i].team_create_enabled;
+				break;
+			}
+		}
+		pthread_rwlock_unlock(&st->lock);
+	}
+	char json[64];
+	snprintf(json, sizeof(json), "{\"isEnabled\":%s}", enabled ? "true" : "false");
+	return resp_send_static_json(resp, 200, json, is_head);
+}
+
+static int append_creator_store_asset_obj(hw_buf *b, int64_t asset_id) {
+	const char *name = "Roblox Asset";
+	const char *desc = "Creator Store asset served by holyWisp.";
+	const char *creator = "Roblox";
+	int64_t creator_id = 1;
+	int asset_type = 10;
+	int64_t price = 0;
+	for (size_t i = 0; i < sizeof(CATALOG_ITEMS) / sizeof(CATALOG_ITEMS[0]); i++) {
+		if (CATALOG_ITEMS[i].id == asset_id) {
+			name = CATALOG_ITEMS[i].name;
+			desc = CATALOG_ITEMS[i].description;
+			creator = CATALOG_ITEMS[i].creator_name;
+			creator_id = CATALOG_ITEMS[i].creator_id;
+			asset_type = CATALOG_ITEMS[i].asset_type;
+			price = CATALOG_ITEMS[i].price;
+			break;
+		}
+	}
+	for (size_t i = 0; i < sizeof(FALLBACK_GAMES) / sizeof(FALLBACK_GAMES[0]); i++) {
+		if (FALLBACK_GAMES[i].place_id == asset_id) {
+			name = FALLBACK_GAMES[i].title;
+			desc = FALLBACK_GAMES[i].description;
+			creator = FALLBACK_GAMES[i].creator;
+			creator_id = FALLBACK_GAMES[i].creator_id;
+			asset_type = 9;
+			price = 0;
+			break;
+		}
+	}
+	if (buf_printf(b, "{\"asset\":{\"id\":%" PRId64 ",\"name\":", asset_id) != 0 ||
+	    buf_json_str_empty(b, name) != 0 || buf_puts(b, ",\"description\":") != 0 ||
+	    buf_json_str_empty(b, desc) != 0 ||
+	    buf_printf(b,
+	               ",\"assetTypeId\":%d,\"isEndorsed\":false,\"createdUtc\":\"2010-01-01T00:00:00Z\","
+	               "\"updatedUtc\":\"2026-12-29T00:00:00Z\"},\"creator\":{\"id\":%" PRId64 ",\"name\":",
+	               asset_type, creator_id) != 0 ||
+	    buf_json_str_empty(b, creator) != 0 ||
+	    buf_printf(b,
+	               ",\"type\":1,\"isVerifiedCreator\":true},\"voting\":{\"showVotes\":true,"
+	               "\"upVotes\":100,\"downVotes\":0,\"canVote\":true,\"userVote\":null,"
+	               "\"hasVoted\":false,\"voteCount\":100,\"upVotePercent\":100},"
+	               "\"fiatProduct\":{\"purchasable\":%s,\"price\":{\"quantity\":{\"significand\":%" PRId64
+	               ",\"exponent\":0}}}}",
+	               price > 0 ? "true" : "false", price) != 0) {
+		return -1;
+	}
+	return 0;
+}
+
+static int handle_creator_store_asset(int64_t asset_id, hw_app_http_resp *resp, int is_head) {
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = append_creator_store_asset_obj(&b, asset_id);
+	if (rc == 0) rc = resp_send_json(resp, 200, &b, is_head);
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_toolbox_items_details(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	char csv[512] = "";
+	int64_t ids[COMPAT_MAX_BATCH_IDS];
+	size_t n = 0;
+	if (query_get_param(req->query, "assetIds", csv, sizeof(csv)) && csv[0]) {
+		n = parse_id_csv(csv, ids, COMPAT_MAX_BATCH_IDS);
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"data\":[");
+	for (size_t i = 0; rc == 0 && i < n; i++) {
+		if (i > 0 && hw_buf_append_u8(&b, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc = append_creator_store_asset_obj(&b, ids[i]);
+	}
+	if (rc == 0 && buf_puts(&b, "]}") == 0)
+		rc = resp_send_json(resp, 200, &b, is_head);
+	else
+		rc = -1;
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_universe_activate(compat_state *st, int64_t uid, int active, const hw_app_http_req *req,
+                                    hw_app_http_resp *resp, int is_head) {
+	if (!req->method || strcasecmp(req->method, "POST") != 0) {
+		return resp_send_roblox_error(resp, 405, 0, "Method not allowed.", 0, 0, NULL, is_head);
+	}
+	pthread_rwlock_wrlock(&st->lock);
+	compat_universe_cfg *c = compat_universe_cfg_get_or_create_locked(st, uid);
+	c->is_active = active ? 1 : 0;
+	snprintf(c->privacy_type, sizeof(c->privacy_type), "%s", active ? "Public" : "Private");
+	pthread_rwlock_unlock(&st->lock);
+	return resp_send_static_json(resp, 200, "{}", is_head);
+}
+
+static int handle_user_emotes(compat_state *st, int64_t uid, hw_app_http_resp *resp, int is_head) {
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"data\":[");
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; rc == 0 && i < st->user_emotes_count; i++) {
+		if (st->user_emotes[i].user_id == uid) {
+			for (size_t j = 0; rc == 0 && j < st->user_emotes[i].count; j++) {
+				const compat_emote_slot *slot = &st->user_emotes[i].slots[j];
+				if (j > 0 && hw_buf_append_u8(&b, ',') != 0) {
+					rc = -1;
+					break;
+				}
+				rc |= buf_printf(&b, "{\"assetId\":%" PRId64 ",\"assetName\":", slot->asset_id);
+				rc |= buf_json_str_empty(&b, slot->asset_name);
+				rc |= buf_printf(&b, ",\"position\":%d}", slot->position);
+			}
+			break;
+		}
+	}
+	pthread_rwlock_unlock(&st->lock);
+	if (rc == 0 && buf_puts(&b, "]}") == 0)
+		rc = resp_send_json(resp, 200, &b, is_head);
+	else
+		rc = -1;
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_auth_ticket_redeem(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                     int is_head) {
+	compat_user u;
+	resolve_authenticated_user(st, req, &u);
+	if (u.id <= 0) u.id = 1;
+	char tok[COMPAT_STUDIO_TOKEN_BYTES * 2u + 1u];
+	if (compat_issue_studio_session(st, u.id, tok, sizeof(tok)) == 0) {
+		const char *host = compat_req_host(req);
+		char cookie_hdr[256];
+		if (strcmp(host, "roblox.int.eli.gift") == 0 || strstr(host, ".roblox.int.eli.gift") != NULL) {
+			snprintf(cookie_hdr, sizeof(cookie_hdr),
+			         "Set-Cookie: .ROBLOSECURITY=%s; Domain=.roblox.int.eli.gift; Path=/; Max-Age=%d; Secure; "
+			         "HttpOnly; SameSite=Lax",
+			         tok, COMPAT_STUDIO_COOKIE_TTL_S);
+		} else {
+			snprintf(cookie_hdr, sizeof(cookie_hdr),
+			         "Set-Cookie: .ROBLOSECURITY=%s; Path=/; Max-Age=%d; Secure; HttpOnly; SameSite=Lax", tok,
+			         COMPAT_STUDIO_COOKIE_TTL_S);
+		}
+		add_extra_header(resp, cookie_hdr);
+	}
+	return resp_send_static_json(resp, 200, "{}", is_head);
+}
+
+static int handle_universes_multiget(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                     int is_head) {
+	char csv[512] = "";
+	int64_t ids[COMPAT_MAX_BATCH_IDS];
+	size_t n = 0;
+	if (query_get_param(req->query, "ids", csv, sizeof(csv)) && csv[0]) {
+		n = parse_id_csv(csv, ids, COMPAT_MAX_BATCH_IDS);
+	}
+	if (n == 0) {
+		ids[0] = 1818;
+		ids[1] = 189707;
+		n = 2;
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[");
+	for (size_t i = 0; rc == 0 && i < n; i++) {
+		compat_universe_cfg cfg;
+		int found = 0;
+		pthread_rwlock_rdlock(&st->lock);
+		for (size_t j = 0; j < st->universe_cfg_count; j++) {
+			if (st->universe_cfgs[j].id == ids[i]) {
+				cfg = st->universe_cfgs[j];
+				found = 1;
+				break;
+			}
+		}
+		pthread_rwlock_unlock(&st->lock);
+		if (!found) compat_universe_cfg_default(ids[i], &cfg);
+		if (i > 0 && hw_buf_append_u8(&b, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc |= buf_printf(&b, "{\"id\":%" PRId64 ",\"rootPlaceId\":%" PRId64 ",\"name\":", cfg.id, cfg.id);
+		rc |= buf_json_str_empty(&b, cfg.name);
+		rc |= buf_puts(&b, ",\"description\":");
+		rc |= buf_json_str_empty(&b, cfg.description);
+		rc |= buf_puts(&b, ",\"creatorType\":\"User\",\"creatorTargetId\":1,\"creatorName\":\"Roblox\",\"isActive\":");
+		rc |= buf_puts(&b, cfg.is_active ? "true" : "false");
+		rc |= buf_puts(&b, ",\"privacyType\":");
+		rc |= buf_json_str_empty(&b, cfg.privacy_type);
+		rc |= hw_buf_append_u8(&b, '}');
+	}
+	if (rc == 0 && buf_puts(&b, "]}") == 0)
+		rc = resp_send_json(resp, 200, &b, is_head);
+	else
+		rc = -1;
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_universes_multiget_permissions(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	char csv[512] = "";
+	int64_t ids[COMPAT_MAX_BATCH_IDS];
+	size_t n = 0;
+	if (query_get_param(req->query, "ids", csv, sizeof(csv)) && csv[0]) {
+		n = parse_id_csv(csv, ids, COMPAT_MAX_BATCH_IDS);
+	}
+	if (n == 0) {
+		ids[0] = 1818;
+		ids[1] = 189707;
+		n = 2;
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"data\":[");
+	for (size_t i = 0; rc == 0 && i < n; i++) {
+		if (i > 0 && hw_buf_append_u8(&b, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc = buf_printf(&b, "{\"universeId\":%" PRId64 ",\"canManage\":true,\"canCloudEdit\":true}", ids[i]);
+	}
+	if (rc == 0 && buf_puts(&b, "]}") == 0)
+		rc = resp_send_json(resp, 200, &b, is_head);
+	else
+		rc = -1;
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_universes_multiget_teamcreate(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                                int is_head) {
+	char csv[512] = "";
+	int64_t ids[COMPAT_MAX_BATCH_IDS];
+	size_t n = 0;
+	if (query_get_param(req->query, "ids", csv, sizeof(csv)) && csv[0]) {
+		n = parse_id_csv(csv, ids, COMPAT_MAX_BATCH_IDS);
+	}
+	if (n == 0) {
+		ids[0] = 1818;
+		ids[1] = 189707;
+		n = 2;
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"data\":[");
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; rc == 0 && i < n; i++) {
+		int enabled = 0;
+		for (size_t j = 0; j < st->universe_cfg_count; j++) {
+			if (st->universe_cfgs[j].id == ids[i]) {
+				enabled = st->universe_cfgs[j].team_create_enabled;
+				break;
+			}
+		}
+		if (i > 0 && hw_buf_append_u8(&b, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc = buf_printf(&b, "{\"id\":%" PRId64 ",\"isEnabled\":%s}", ids[i], enabled ? "true" : "false");
+	}
+	pthread_rwlock_unlock(&st->lock);
+	if (rc == 0 && buf_puts(&b, "]}") == 0)
+		rc = resp_send_json(resp, 200, &b, is_head);
+	else
+		rc = -1;
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_toolbox_marketplace(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	char kw[128] = "";
+	if (!query_get_param(req->query, "keyword", kw, sizeof(kw)) || !kw[0]) {
+		(void)query_get_param(req->query, "query", kw, sizeof(kw));
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"totalResults\":");
+	size_t matched = 0;
+	for (size_t i = 0; i < sizeof(CATALOG_ITEMS) / sizeof(CATALOG_ITEMS[0]); i++) {
+		if (!kw[0] || str_icontains(CATALOG_ITEMS[i].name, kw) || str_icontains(CATALOG_ITEMS[i].description, kw)) {
+			matched++;
+		}
+	}
+	rc |= buf_printf(&b, "%zu,\"filteredKeyword\":", matched);
+	rc |= buf_json_str_empty(&b, kw);
+	rc |= buf_puts(&b, ",\"nextPageCursor\":null,\"data\":[");
+	size_t emitted = 0;
+	for (size_t i = 0; rc == 0 && i < sizeof(CATALOG_ITEMS) / sizeof(CATALOG_ITEMS[0]); i++) {
+		if (kw[0] && !str_icontains(CATALOG_ITEMS[i].name, kw) && !str_icontains(CATALOG_ITEMS[i].description, kw)) {
+			continue;
+		}
+		if (emitted > 0 && hw_buf_append_u8(&b, ',') != 0) {
+			rc = -1;
+			break;
+		}
+		rc = buf_printf(&b, "{\"id\":%" PRId64 ",\"searchResultSource\":\"Catalog\"}", CATALOG_ITEMS[i].id);
+		emitted++;
+	}
+	rc |= buf_puts(&b, "]}");
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return out;
 }
 
 static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp *resp) {
@@ -5928,6 +8080,12 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (strcmp(path_buf, "/v1/settings/user-settings") == 0) {
 		return is_options ? resp_send_options(resp) : handle_user_settings(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/settings/user") == 0 || strcmp(path_buf, "/voice/v1/settings/user") == 0) {
+		return is_options ? resp_send_options(resp) : handle_voice_user_settings(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/settings/user-opt-in") == 0 || strcmp(path_buf, "/voice/v1/settings/user-opt-in") == 0) {
+		return is_options ? resp_send_options(resp) : handle_voice_user_opt_in(st, req, resp, is_head);
 	}
 	if (strncmp(path_buf, "/v1/settings/universe/", 22) == 0 ||
 	    strncmp(path_buf, "/voice/v1/settings/universe/", 28) == 0 ||
@@ -6008,9 +8166,19 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (strcasecmp(path_buf, "/ide/publish/UploadExistingAsset") == 0 ||
 	    strcasecmp(path_buf, "/ide/publish/uploadnewasset") == 0 ||
-	    strcasecmp(path_buf, "/ide/publish/UploadFromCloudEdit") == 0) {
+	    strcasecmp(path_buf, "/ide/publish/UploadFromCloudEdit") == 0 ||
+	    strcasecmp(path_buf, "/Data/Upload.ashx") == 0) {
 		if (is_options) return resp_send_options(resp);
-		return resp_send_static_json(resp, 200, "1818", is_head);
+		char aid_s[32] = "";
+		int64_t aid = 1818;
+		if (req->query && (query_get_param(req->query, "assetid", aid_s, sizeof(aid_s)) ||
+		                   query_get_param(req->query, "assetId", aid_s, sizeof(aid_s)))) {
+			int64_t parsed = 0;
+			if (parse_i64_slice(aid_s, strlen(aid_s), &parsed) == 0 && parsed > 0) aid = parsed;
+		}
+		char id_json[32];
+		snprintf(id_json, sizeof(id_json), "%" PRId64, aid);
+		return resp_send_static_json(resp, 200, id_json, is_head);
 	}
 	if (strcmp(path_buf, "/v1/authentication-ticket") == 0) {
 		if (is_options) return resp_send_options(resp);
@@ -6018,85 +8186,171 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		return resp_send_static_json(resp, 200, "{}", is_head);
 	}
 	if (strcmp(path_buf, "/v1/authentication-ticket/redeem") == 0) {
-		if (is_options) return resp_send_options(resp);
-		return resp_send_static_json(resp, 200, "{}", is_head);
+		return is_options ? resp_send_options(resp) : handle_auth_ticket_redeem(st, req, resp, is_head);
 	}
 	if (strcmp(path_buf, "/v1/user/universes") == 0 || strcmp(path_buf, "/v1/develop/user/universes") == 0 ||
-	    strcmp(path_buf, "/v1/search/universes") == 0 || strcmp(path_buf, "/v1/universes/multiget") == 0) {
-		if (is_options) return resp_send_options(resp);
-		return resp_send_static_json(
-		    resp, 200,
-		    "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":["
-		    "{\"id\":1818,\"rootPlaceId\":1818,\"name\":\"Crossroads\","
-		    "\"description\":\"The classic Roblox level is back!\",\"creatorType\":\"User\","
-		    "\"creatorTargetId\":1,\"creatorName\":\"Roblox\",\"isActive\":true,\"privacyType\":\"Public\"},"
-		    "{\"id\":189707,\"rootPlaceId\":189707,\"name\":\"Natural Disaster Survival\","
-		    "\"description\":\"Survive natural disasters!\",\"creatorType\":\"User\","
-		    "\"creatorTargetId\":1,\"creatorName\":\"Roblox\",\"isActive\":true,\"privacyType\":\"Public\"}"
-		    "]}",
-		    is_head);
+	    strcmp(path_buf, "/v1/search/universes") == 0 || strcmp(path_buf, "/universes/v1/search") == 0 ||
+	    strcmp(path_buf, "/v1/universes/multiget") == 0 ||
+	    strcmp(path_buf, "/creator-dashboard-api/v1/universes") == 0 ||
+	    strcmp(path_buf, "/creator-home-api/v1/experiences") == 0 ||
+	    strcmp(path_buf, "/studio-widgets-api/v1/recent-places") == 0 ||
+	    strcmp(path_buf, "/studio-widgets-api/v1/places") == 0) {
+		return is_options ? resp_send_options(resp) : handle_universes_multiget(st, req, resp, is_head);
 	}
 	if (strcmp(path_buf, "/v1/universes/multiget/permissions") == 0) {
-		if (is_options) return resp_send_options(resp);
-		return resp_send_static_json(resp, 200,
-		                             "{\"data\":[{\"universeId\":1818,\"canManage\":true,\"canCloudEdit\":true},"
-		                             "{\"universeId\":189707,\"canManage\":true,\"canCloudEdit\":true}]}",
-		                             is_head);
+		return is_options ? resp_send_options(resp) : handle_universes_multiget_permissions(req, resp, is_head);
 	}
 	if (strcmp(path_buf, "/v1/universes/multiget/teamcreate") == 0) {
-		if (is_options) return resp_send_options(resp);
-		return resp_send_static_json(resp, 200,
-		                             "{\"data\":[{\"id\":1818,\"isEnabled\":false},"
-		                             "{\"id\":189707,\"isEnabled\":false}]}",
-		                             is_head);
+		return is_options ? resp_send_options(resp) : handle_universes_multiget_teamcreate(st, req, resp, is_head);
 	}
-	if (strcmp(path_buf, "/v1/gametemplates") == 0) {
+	if (strcmp(path_buf, "/v1/gametemplates") == 0 || strcmp(path_buf, "/studio-widgets-api/v1/templates") == 0) {
+		return is_options ? resp_send_options(resp) : handle_game_templates(resp, is_head);
+	}
+	if (strcmp(path_buf, "/creator-home-api/v1/groups") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(resp, 200, "{\"groups\":[],\"data\":[]}", is_head);
+	}
+	if (strcmp(path_buf, "/studio-plugins-api/v1/plugins") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(resp, 200, "{\"plugins\":[],\"data\":[]}", is_head);
+	}
+	if (strcmp(path_buf, "/asset-permissions-api/v1/rcc/assets/check-permissions") == 0 ||
+	    strcmp(path_buf, "/asset-permissions-api/v1/assets/check-permissions") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(resp, 200, "{\"results\":[],\"data\":[]}", is_head);
+	}
+	if (strcmp(path_buf, "/game-join-api/v1/join-game") == 0 || strcmp(path_buf, "/v1/join-game") == 0 ||
+	    strcmp(path_buf, "/v2/join-game") == 0 || strcmp(path_buf, "/game-join-api/v1/join-game-instance") == 0 ||
+	    strcmp(path_buf, "/v1/join-game-instance") == 0 || strcmp(path_buf, "/game-join-api/v1/teleport") == 0) {
+		return is_options ? resp_send_options(resp) : handle_join_game(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/teleport/reserve-server") == 0 ||
+	    strcmp(path_buf, "/game-join-api/v1/reserve-server") == 0) {
+		return is_options ? resp_send_options(resp) : handle_reserve_server(st, 0, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v2/text/filter") == 0 || strcmp(path_buf, "/v1/text/filter") == 0) {
+		return is_options ? resp_send_options(resp) : handle_text_filter_v2(req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/pe") == 0 || strcmp(path_buf, "/user-heartbeats-api/pulse") == 0 ||
+	    (strcmp(path_buf, "/studio/e.png") == 0 && req->method && strcasecmp(req->method, "POST") == 0)) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{}", is_head);
+	}
+	if (strcmp(path_buf, "/studio-service/v1/studio/info") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(
+		                        resp, 200,
+		                        "{\"version\":\"0.751.0.7511605\",\"studioLocale\":\"en_us\","
+		                        "\"isInternalUser\":false}",
+		                        is_head);
+	}
+	if (strcmp(path_buf, "/marketplace-items/v1/items/details") == 0) {
+		return is_options ? resp_send_options(resp) : handle_catalog_items_details(req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/publish/v1/game-passes") == 0 || strcmp(path_buf, "/publish/v1/badges") == 0) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
+	}
+	if (strcmp(path_buf, "/studio-feedback-api/v1/feedback") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(resp, 200, "{\"feedback\":[],\"data\":[]}", is_head);
+	}
+	if (strcmp(path_buf, "/assets/v1/assets") == 0) {
 		if (is_options) return resp_send_options(resp);
-		static const struct {
-			const char *type;
-			int64_t id;
-			const char *name;
-			const char *desc;
-		} K_TEMPLATES[] = {
-		    {"Generic", 95206881LL, "Baseplate", "A flat baseplate template"},
-		    {"Generic", 6560363541LL, "Classic Baseplate", "Classic Roblox baseplate template"},
-		    {"Generic", 95206192LL, "Flat Terrain", "Flat terrain template"},
-		    {"Theme", 520390648LL, "Village", "Medieval village theme template"},
-		    {"Theme", 203810088LL, "Castle", "Castle theme template"},
-		    {"Theme", 366130569LL, "Suburban", "Suburban neighborhood theme template"},
-		    {"Theme", 264719325LL, "Pirate Island", "Pirate island theme template"},
-		    {"Theme", 13165709401LL, "Modern City", "Modern city theme template"},
-		    {"Gameplay", 203812057LL, "Classic Obby", "Classic obstacle course template"},
-		    {"Gameplay", 16078915506LL, "Racing", "Racing gameplay template"},
-		    {"Gameplay", 17823017290LL, "FPS System", "FPS system gameplay template"},
-		    {"Gameplay", 17823019220LL, "Laser Tag", "Laser tag gameplay template"},
-		    {"Gameplay", 18636963376LL, "Platformer", "Platformer gameplay template"},
-		};
-		hw_buf tb;
-		hw_buf_init(&tb);
-		int rc = buf_puts(&tb, "{\"data\":[");
-		for (size_t i = 0; rc == 0 && i < sizeof(K_TEMPLATES) / sizeof(K_TEMPLATES[0]); i++) {
-			if (i > 0 && hw_buf_append_u8(&tb, ',') != 0) {
-				rc = -1;
-				break;
-			}
-			rc = buf_printf(
-			    &tb,
-			    "{\"gameTemplateType\":\"%s\",\"hasTutorials\":false,\"universe\":{"
-			    "\"id\":%" PRId64 ",\"name\":\"%s\",\"description\":\"%s\","
-			    "\"isArchived\":false,\"rootPlaceId\":%" PRId64 ",\"isActive\":true,\"privacyType\":\"Public\","
-			    "\"creatorType\":\"User\",\"creatorTargetId\":1,\"creatorName\":\"Roblox\","
-			    "\"created\":\"2006-05-01T00:00:00.000Z\",\"updated\":\"2026-12-23T00:00:00.000Z\"}}",
-			    K_TEMPLATES[i].type, K_TEMPLATES[i].id, K_TEMPLATES[i].name, K_TEMPLATES[i].desc, K_TEMPLATES[i].id);
+		if (!req->method || strcasecmp(req->method, "POST") != 0) {
+			return resp_send_roblox_error(resp, 405, 0, "Method not allowed.", 0, 0, NULL, is_head);
 		}
-		if (rc == 0 && buf_puts(&tb, "]}") == 0)
-			rc = resp_send_json(resp, 200, &tb, is_head);
-		else
-			rc = -1;
-		hw_buf_free(&tb);
-		return rc;
+		return resp_send_static_json(
+		    resp, 200,
+		    "{\"path\":\"operations/hw-op-1\",\"done\":true,"
+		    "\"response\":{\"@type\":\"type.googleapis.com/roblox.open_cloud.assets.v1.Asset\","
+		    "\"path\":\"assets/1818\",\"revisionId\":\"1\",\"assetType\":\"Model\","
+		    "\"assetId\":\"1818\",\"displayName\":\"Uploaded Asset\"}}",
+		    is_head);
 	}
-	if (strncmp(path_buf, "/v1/user/", 9) == 0 && strstr(path_buf + 9, "/canmanage/") != NULL) {
+	if (strncmp(path_buf, "/assets/v1/operations/", 22) == 0 && path_buf[22] != '\0') {
+		if (is_options) return resp_send_options(resp);
+		hw_buf ob;
+		hw_buf_init(&ob);
+		int rc = buf_puts(&ob, "{\"path\":");
+		rc |= buf_json_str_empty(&ob, path_buf + 11);
+		rc |= buf_puts(&ob,
+		               ",\"done\":true,\"response\":{\"@type\":\"type.googleapis.com/"
+		               "roblox.open_cloud.assets.v1.Asset\",\"path\":\"assets/1818\","
+		               "\"revisionId\":\"1\",\"assetId\":\"1818\"}}");
+		int out = (rc == 0) ? resp_send_json(resp, 200, &ob, is_head) : -1;
+		hw_buf_free(&ob);
+		return out;
+	}
+	if (strcmp(path_buf, "/studio-moderation/v1/text-filter") == 0) {
+		return is_options ? resp_send_options(resp) : handle_studio_text_filter(req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/party-api/v1/party/current") == 0) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"party\":null}", is_head);
+	}
+	if (strcmp(path_buf, "/matchmaking-api/v1/matchmaking/info") == 0) {
+		return is_options
+		           ? resp_send_options(resp)
+		           : resp_send_static_json(
+		                 resp, 200, "{\"isMatchmakingEnabled\":true,\"region\":\"us-east\",\"latencyMs\":18}", is_head);
+	}
+	if (strcmp(path_buf, "/studio-notifications/v1/notifications") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(resp, 200, "{\"notifications\":[],\"data\":[]}", is_head);
+	}
+	if (strcmp(path_buf, "/studio-user-settings/v1/settings") == 0) {
+		return is_options
+		           ? resp_send_options(resp)
+		           : resp_send_static_json(
+		                 resp, 200,
+		                 "{\"theme\":\"Dark\",\"autoSaveEnabled\":true,\"autoSaveIntervalMinutes\":5}", is_head);
+	}
+	if (strncmp(path_buf, "/toolbox-service/v1/creations/", 30) == 0 && path_buf[30] != '\0') {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(
+		                        resp, 200,
+		                        "{\"totalResults\":0,\"filteredKeyword\":\"\",\"nextPageCursor\":null,\"data\":[]}",
+		                        is_head);
+	}
+	if (strcmp(path_buf, "/toolbox-service/v1/marketplace") == 0 ||
+	    (strncmp(path_buf, "/toolbox-service/v1/marketplace/", 32) == 0 && path_buf[32] != '\0') ||
+	    strcmp(path_buf, "/toolbox-service/v2/assets:search") == 0 ||
+	    strcmp(path_buf, "/creator-store-api/v1/search") == 0) {
+		return is_options ? resp_send_options(resp) : handle_toolbox_marketplace(req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/creator-inventory-api/v1/-/creator-inventory-items") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(resp, 200,
+		                                          "{\"creatorInventoryItems\":[],\"data\":[],\"nextPageToken\":\"\"}",
+		                                          is_head);
+	}
+	if (strcmp(path_buf, "/toolbox-service/v1/items/details") == 0) {
+		return is_options ? resp_send_options(resp) : handle_toolbox_items_details(req, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/toolbox-service/v1/voting/assets/", "/votes", &id) ||
+	    match_id_path(path_buf, "/toolbox-service/v1/voting/assets/", "/vote", &id)) {
+		if (is_options) return resp_send_options(resp);
+		if (req->method && (strcasecmp(req->method, "POST") == 0 || strcasecmp(req->method, "DELETE") == 0 ||
+		                    strcasecmp(req->method, "PATCH") == 0)) {
+			return resp_send_static_json(resp, 200, "{\"success\":true}", is_head);
+		}
+		char vj[256];
+		snprintf(vj, sizeof(vj),
+		         "{\"assetId\":%" PRId64 ",\"upVotes\":10,\"downVotes\":0,\"canVote\":true,\"userVote\":null}", id);
+		return resp_send_static_json(resp, 200, vj, is_head);
+	}
+	if (strcmp(path_buf, "/realtime/v1/signalr/negotiate") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(resp, 200,
+		                                          "{\"Url\":\"/realtime/v1/signalr\","
+		                                          "\"ConnectionToken\":\"vibeos-token\","
+		                                          "\"ConnectionId\":\"00000000-0000-4000-8000-000000000001\","
+		                                          "\"KeepAliveTimeout\":20.0,\"DisconnectTimeout\":30.0,"
+		                                          "\"ConnectionTimeout\":110.0,\"TryWebSockets\":false,"
+		                                          "\"ProtocolVersion\":\"1.4\",\"TransportConnectTimeout\":5.0,"
+		                                          "\"LongPollDelay\":0.0}",
+		                                          is_head);
+	}
+	if ((strncmp(path_buf, "/v1/user/", 9) == 0 && strstr(path_buf + 9, "/canmanage/") != NULL) ||
+	    (strncmp(path_buf, "/v1/users/", 10) == 0 && strstr(path_buf + 10, "/canmanage/") != NULL)) {
 		if (is_options) return resp_send_options(resp);
 		return resp_send_static_json(resp, 200, "{\"Success\":true,\"CanManage\":true}", is_head);
 	}
@@ -6175,15 +8429,28 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 			snprintf(json, sizeof(json), "{\"universeId\":%" PRId64 "}", place_id);
 			return resp_send_static_json(resp, 200, json, is_head);
 		}
+		int64_t asset_ver = 0;
+		if (match_id_version_path(path_buf, "/v1/assetId/", &place_id, &asset_ver) ||
+		    match_id_version_path(path_buf, "/v2/assetId/", &place_id, &asset_ver) ||
+		    match_id_version_path(path_buf, "/assetdelivery/v1/assetId/", &place_id, &asset_ver) ||
+		    match_id_version_path(path_buf, "/assetdelivery/v2/assetId/", &place_id, &asset_ver)) {
+			return is_options ? resp_send_options(resp)
+			                  : handle_asset_delivery_single(req, place_id, asset_ver, resp, is_head);
+		}
 		if (match_id_path(path_buf, "/v1/assetId/", "", &place_id) ||
 		    match_id_path(path_buf, "/v2/assetId/", "", &place_id) ||
 		    match_id_path(path_buf, "/assetdelivery/v1/assetId/", "", &place_id) ||
-		    match_id_path(path_buf, "/assetdelivery/v2/assetId/", "", &place_id)) {
-			if (is_options) return resp_send_options(resp);
-			char json[256];
-			snprintf(json, sizeof(json), "{\"location\":\"https://roblox.int.eli.gift/v1/asset/?id=%" PRId64 "\"}",
-			         place_id);
-			return resp_send_static_json(resp, 200, json, is_head);
+		    match_id_path(path_buf, "/assetdelivery/v2/assetId/", "", &place_id) ||
+		    match_id_path(path_buf, "/asset-delivery-api/v1/assetId/", "", &place_id) ||
+		    match_id_path(path_buf, "/asset-delivery-api/v2/assetId/", "", &place_id)) {
+			return is_options ? resp_send_options(resp) : handle_asset_delivery_single(req, place_id, 0, resp, is_head);
+		}
+		if (strcmp(path_buf, "/v1/assets/batch") == 0 || strcmp(path_buf, "/v2/assets/batch") == 0 ||
+		    strcmp(path_buf, "/assetdelivery/v1/assets/batch") == 0 ||
+		    strcmp(path_buf, "/assetdelivery/v2/assets/batch") == 0 ||
+		    strcmp(path_buf, "/asset-delivery-api/v1/assets/batch") == 0 ||
+		    strcmp(path_buf, "/asset-delivery-api/v2/assets/batch") == 0) {
+			return is_options ? resp_send_options(resp) : handle_asset_delivery_batch(req, resp, is_head);
 		}
 		if (match_id_path(path_buf, "/v1/places/", "/teamcreate/active_session/members", &place_id)) {
 			if (is_options) return resp_send_options(resp);
@@ -6193,113 +8460,248 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 			if (is_options) return resp_send_options(resp);
 			return resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
 		}
+		if (match_id_path(path_buf, "/packages-api/v1/packages/", "", &place_id)) {
+			if (is_options) return resp_send_options(resp);
+			char pjson[160];
+			snprintf(pjson, sizeof(pjson),
+			         "{\"packageId\":%" PRId64 ",\"assetId\":%" PRId64
+			         ",\"assetVersionNumber\":1,\"autoUpdate\":false,\"permission\":\"Own\"}",
+			         place_id, place_id);
+			return resp_send_static_json(resp, 200, pjson, is_head);
+		}
+		if (match_id_path(path_buf, "/asset-manager-api/v1/universes/", "/assets", &place_id)) {
+			return is_options ? resp_send_options(resp)
+			                  : resp_send_static_json(
+			                        resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+			                        is_head);
+		}
+		if (match_id_path(path_buf, "/collaboration-api/v1/universes/", "/sessions", &place_id)) {
+			return is_options ? resp_send_options(resp)
+			                  : resp_send_static_json(resp, 200, "{\"sessions\":[],\"data\":[]}", is_head);
+		}
 		if (match_id_path(path_buf, "/v1/universes/", "/configuration", &place_id) ||
+		    match_id_path(path_buf, "/v2/universes/", "/configuration", &place_id) ||
+		    match_id_path(path_buf, "/develop/v1/universes/", "/configuration", &place_id) ||
+		    match_id_path(path_buf, "/develop/v2/universes/", "/configuration", &place_id) ||
 		    match_id_path(path_buf, "/universes/v1/universes/", "/configuration", &place_id) ||
 		    match_id_path(path_buf, "/universes/v1/", "/configuration", &place_id)) {
-			if (is_options) return resp_send_options(resp);
-			const char *tname = "Studio Place";
-			switch (place_id) {
-			case 95206881LL:
-				tname = "Baseplate";
-				break;
-			case 6560363541LL:
-				tname = "Classic Baseplate";
-				break;
-			case 95206192LL:
-				tname = "Flat Terrain";
-				break;
-			case 520390648LL:
-				tname = "Village";
-				break;
-			case 203810088LL:
-				tname = "Castle";
-				break;
-			case 366130569LL:
-				tname = "Suburban";
-				break;
-			case 264719325LL:
-				tname = "Pirate Island";
-				break;
-			case 13165709401LL:
-				tname = "Modern City";
-				break;
-			case 203812057LL:
-				tname = "Classic Obby";
-				break;
-			case 16078915506LL:
-				tname = "Racing";
-				break;
-			case 17823017290LL:
-				tname = "FPS System";
-				break;
-			case 17823019220LL:
-				tname = "Laser Tag";
-				break;
-			case 18636963376LL:
-				tname = "Platformer";
-				break;
-			default:
-				break;
-			}
-			char json[256];
-			snprintf(json, sizeof(json),
-			         "{\"id\":%" PRId64 ",\"name\":\"%s\",\"privacyType\":\"Public\",\"isForSale\":false,"
-			         "\"studioAccessToApisAllowed\":true,\"allowPrivateServers\":false}",
-			         place_id, tname);
-			return resp_send_static_json(resp, 200, json, is_head);
+			return is_options ? resp_send_options(resp)
+			                  : handle_universe_configuration(st, place_id, req, resp, is_head);
 		}
-		if (match_id_path(path_buf, "/v1/places/", "", &place_id)) {
-			if (is_options) return resp_send_options(resp);
-			const char *tname = "Studio Place";
-			switch (place_id) {
-			case 95206881LL:
-				tname = "Baseplate";
-				break;
-			case 6560363541LL:
-				tname = "Classic Baseplate";
-				break;
-			case 95206192LL:
-				tname = "Flat Terrain";
-				break;
-			case 520390648LL:
-				tname = "Village";
-				break;
-			case 203810088LL:
-				tname = "Castle";
-				break;
-			case 366130569LL:
-				tname = "Suburban";
-				break;
-			case 264719325LL:
-				tname = "Pirate Island";
-				break;
-			case 13165709401LL:
-				tname = "Modern City";
-				break;
-			case 203812057LL:
-				tname = "Classic Obby";
-				break;
-			case 16078915506LL:
-				tname = "Racing";
-				break;
-			case 17823017290LL:
-				tname = "FPS System";
-				break;
-			case 17823019220LL:
-				tname = "Laser Tag";
-				break;
-			case 18636963376LL:
-				tname = "Platformer";
-				break;
-			default:
-				break;
+		if (match_id_path(path_buf, "/v1/universes/", "/permissions", &place_id) ||
+		    match_id_path(path_buf, "/develop/v1/universes/", "/permissions", &place_id)) {
+			return is_options ? resp_send_options(resp)
+			                  : resp_send_static_json(resp, 200, "{\"canManage\":true,\"canCloudEdit\":true}",
+			                                          is_head);
+		}
+		if (match_id_path(path_buf, "/v1/universes/", "/activate", &place_id) ||
+		    match_id_path(path_buf, "/develop/v1/universes/", "/activate", &place_id) ||
+		    match_id_path(path_buf, "/universes/v1/universes/", "/activate", &place_id)) {
+			return is_options ? resp_send_options(resp) : handle_universe_activate(st, place_id, 1, req, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/v1/universes/", "/deactivate", &place_id) ||
+		    match_id_path(path_buf, "/develop/v1/universes/", "/deactivate", &place_id) ||
+		    match_id_path(path_buf, "/universes/v1/universes/", "/deactivate", &place_id)) {
+			return is_options ? resp_send_options(resp) : handle_universe_activate(st, place_id, 0, req, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/universes/v1/universes/", "/places", &place_id) ||
+		    match_id_path(path_buf, "/universes/v2/universes/", "/places", &place_id) ||
+		    match_id_path(path_buf, "/place-publishing-api/v1/universes/", "/places", &place_id)) {
+			return is_options ? resp_send_options(resp) : handle_universe_places(place_id, resp, is_head);
+		}
+		{
+			long long c_uid = 0, c_pid = 0;
+			int c_n = 0;
+			if (sscanf(path_buf, "/cloud/v2/universes/%lld/places/%lld%n", &c_uid, &c_pid, &c_n) == 2 &&
+			    path_buf[c_n] == '\0' && c_uid > 0 && c_pid > 0) {
+				return is_options ? resp_send_options(resp)
+				                  : handle_cloud_v2_place(st, (int64_t)c_uid, (int64_t)c_pid, req, resp, is_head);
 			}
-			char json[256];
-			snprintf(json, sizeof(json),
-			         "{\"id\":%" PRId64 ",\"universeId\":%" PRId64 ",\"name\":\"%s\","
-			         "\"maxPlayerCount\":12,\"allowPrivateServers\":false,\"isRootPlace\":true}",
-			         place_id, place_id, tname);
-			return resp_send_static_json(resp, 200, json, is_head);
+		}
+		if (match_id_path(path_buf, "/game-internationalization/v1/supported-languages/games/", "", &place_id)) {
+			return is_options
+			           ? resp_send_options(resp)
+			           : resp_send_static_json(
+			                 resp, 200,
+			                 "{\"data\":[{\"locale\":{\"id\":1,\"locale\":\"en_us\",\"name\":\"English(US)\","
+			                 "\"nativeName\":\"English\"},\"isEnabledForFullExperience\":true}]}",
+			                 is_head);
+		}
+		if (match_id_path(path_buf, "/economy-creator-stats/v1/universes/", "/stats", &place_id)) {
+			return is_options ? resp_send_options(resp)
+			                  : resp_send_static_json(
+			                        resp, 200, "{\"data\":{\"Revenue\":0,\"Sales\":0,\"ActiveUsers\":0}}", is_head);
+		}
+		if (match_id_path(path_buf, "/localization-tables-api/v1/localization-table/tables/", "", &place_id)) {
+			return is_options ? resp_send_options(resp)
+			                  : resp_send_static_json(resp, 200, "{\"data\":[],\"failedEntryCount\":0}", is_head);
+		}
+		if (match_id_path(path_buf, "/asset-reviews-api/v1/assets/", "/comments", &place_id)) {
+			return is_options
+			           ? resp_send_options(resp)
+			           : resp_send_static_json(
+			                 resp, 200,
+			                 "{\"comments\":[],\"data\":[],\"nextPageCursor\":null,\"previousPageCursor\":null}",
+			                 is_head);
+		}
+		if (match_id_path(path_buf, "/team-create-api/v1/universes/", "/collaborators", &place_id)) {
+			return is_options ? resp_send_options(resp)
+			                  : handle_teamcreate_collaborators(st, place_id, req, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/team-create-api/v1/universes/", "/settings", &place_id) ||
+		    match_id_path(path_buf, "/v1/universes/", "/teamcreate", &place_id) ||
+		    match_id_path(path_buf, "/develop/v1/universes/", "/teamcreate", &place_id)) {
+			return is_options ? resp_send_options(resp)
+			                  : handle_teamcreate_settings(st, place_id, req, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/datastores/v1/universes/", "/standard-datastores", &place_id)) {
+			return is_options ? resp_send_options(resp) : handle_datastores_list(st, place_id, req, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/datastores/v1/universes/", "/standard-datastores/datastore/entries",
+		                  &place_id)) {
+			return is_options ? resp_send_options(resp) : handle_datastores_entries(st, place_id, req, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/datastores/v1/universes/", "/standard-datastores/datastore/entries/entry",
+		                  &place_id)) {
+			return is_options ? resp_send_options(resp) : handle_datastores_entry(st, place_id, req, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/secrets-store/v1/universes/", "/secrets", &place_id)) {
+			return is_options ? resp_send_options(resp) : handle_secrets_store(st, place_id, req, resp, is_head);
+		}
+		if (strncmp(path_buf, "/messaging-service/v1/universes/", 32) == 0 &&
+		    strstr(path_buf + 32, "/topics/") != NULL) {
+			return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{}", is_head);
+		}
+		if (strncmp(path_buf, "/ordered-data-stores/v1/universes/", 34) == 0 &&
+		    strstr(path_buf + 34, "/entries") != NULL) {
+			if (is_options) return resp_send_options(resp);
+			if (req->method && strcasecmp(req->method, "POST") == 0) {
+				int64_t val = 0;
+				if (req->body && req->body_len > 0) {
+					(void)json_extract_i64((const char *)req->body, req->body_len, "value", &val);
+				}
+				char ej[192];
+				snprintf(ej, sizeof(ej), "{\"path\":\"%s\",\"value\":%" PRId64 "}", path_buf + 24, val);
+				return resp_send_static_json(resp, 200, ej, is_head);
+			}
+			return resp_send_static_json(resp, 200, "{\"entries\":[],\"nextPageToken\":\"\"}", is_head);
+		}
+		if (match_id_path(path_buf, "/team-create-api/v1/universes/", "/active-session-members", &place_id)) {
+			return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
+		}
+		if (match_id_path(path_buf, "/creator-store-api/v1/assets/", "", &place_id) ||
+		    match_id_path(path_buf, "/creator-marketplace-api/v1/assets/", "", &place_id)) {
+			return is_options ? resp_send_options(resp) : handle_creator_store_asset(place_id, resp, is_head);
+		}
+		{
+			long long ap_uid = 0, ap_aid = 0;
+			int ap_n = 0;
+			if (sscanf(path_buf, "/asset-permissions-api/v1/universes/%lld/assets/%lld/permissions%n", &ap_uid, &ap_aid,
+			           &ap_n) == 2 &&
+			    path_buf[ap_n] == '\0' && ap_uid > 0 && ap_aid > 0) {
+				return is_options
+				           ? resp_send_options(resp)
+				           : resp_send_static_json(
+				                 resp, 200,
+				                 "{\"results\":[{\"subjectId\":\"1\",\"subjectType\":\"User\","
+				                 "\"action\":\"Edit\",\"granted\":true}],\"data\":[]}",
+				                 is_head);
+			}
+		}
+		if (match_id_path(path_buf, "/develop/v1/universes/", "", &place_id)) {
+			return is_options ? resp_send_options(resp) : handle_universe_by_id(place_id, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/game-passes/v1/universes/", "/game-passes", &place_id)) {
+			if (is_options) return resp_send_options(resp);
+			if (req->method && strcasecmp(req->method, "POST") == 0) {
+				char gname[96] = "Game Pass";
+				if (req->body && req->body_len > 0) {
+					(void)json_extract_str((const char *)req->body, req->body_len, "name", gname, sizeof(gname));
+				}
+				hw_buf gb;
+				hw_buf_init(&gb);
+				int rc = buf_printf(&gb, "{\"gamePassId\":%" PRId64 ",\"name\":", place_id * 100 + 1);
+				rc |= buf_json_str_empty(&gb, gname);
+				rc |= hw_buf_append_u8(&gb, '}');
+				int out = (rc == 0) ? resp_send_json(resp, 200, &gb, is_head) : -1;
+				hw_buf_free(&gb);
+				return out;
+			}
+			return handle_game_passes(st, req, place_id, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/developer-products/v1/universes/", "/developerproducts", &place_id) ||
+		    match_id_path(path_buf, "/v1/universes/", "/developerproducts", &place_id) ||
+		    match_id_path(path_buf, "/develop/v1/universes/", "/developerproducts", &place_id)) {
+			return is_options ? resp_send_options(resp) : handle_developer_products(st, place_id, req, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/v1/universes/", "/symbolic-links", &place_id) ||
+		    match_id_path(path_buf, "/develop/v1/universes/", "/symbolic-links", &place_id)) {
+			return is_options ? resp_send_options(resp)
+			                  : resp_send_static_json(
+			                        resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+			                        is_head);
+		}
+		if (match_id_path(path_buf, "/private-servers/v1/universes/", "/private-servers", &place_id)) {
+			if (is_options) return resp_send_options(resp);
+			if (st->pg) return handle_game_servers_vip(st, place_id, req, resp, is_head);
+			return resp_send_static_json(resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+			                             is_head);
+		}
+		if (match_id_path(path_buf, "/badges/v1/universes/", "/badges", &place_id)) {
+			if (is_options) return resp_send_options(resp);
+			if (req->method && strcasecmp(req->method, "POST") == 0) {
+				char bname[96] = "Badge";
+				if (req->body && req->body_len > 0) {
+					(void)json_extract_str((const char *)req->body, req->body_len, "name", bname, sizeof(bname));
+				}
+				hw_buf bb;
+				hw_buf_init(&bb);
+				int rc = buf_printf(&bb, "{\"id\":%" PRId64 ",\"name\":", 2124000000LL + place_id);
+				rc |= buf_json_str_empty(&bb, bname);
+				rc |= buf_puts(&bb, ",\"enabled\":true}");
+				int out = (rc == 0) ? resp_send_json(resp, 200, &bb, is_head) : -1;
+				hw_buf_free(&bb);
+				return out;
+			}
+			return handle_game_badges(place_id, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/localization-tables-api/v1/auto-localization-table/games/",
+		                  "/auto-localization-table", &place_id)) {
+			return is_options
+			           ? resp_send_options(resp)
+			           : resp_send_static_json(
+			                 resp, 200,
+			                 "{\"isAutoLocalizationTableEnabled\":false,\"autoLocalizationTableId\":null,"
+			                 "\"shouldUseCloudTable\":false}",
+			                 is_head);
+		}
+		if (match_id_path(path_buf, "/cloud/v2/universes/", "", &place_id)) {
+			return is_options ? resp_send_options(resp) : handle_cloud_v2_universe(st, place_id, req, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/v1/universes/", "/configuration/vip-servers", &place_id) ||
+		    match_id_path(path_buf, "/develop/v1/universes/", "/configuration/vip-servers", &place_id)) {
+			if (is_options) return resp_send_options(resp);
+			int allowed = 0;
+			pthread_rwlock_rdlock(&st->lock);
+			for (size_t i = 0; i < st->universe_cfg_count; i++) {
+				if (st->universe_cfgs[i].id == place_id) {
+					allowed = st->universe_cfgs[i].allow_private_servers;
+					break;
+				}
+			}
+			pthread_rwlock_unlock(&st->lock);
+			char vj[160];
+			snprintf(vj, sizeof(vj),
+			         "{\"isEnabled\":%s,\"price\":0,\"activeServersCount\":0,\"activeSubscriptionsCount\":0}",
+			         allowed ? "true" : "false");
+			return resp_send_static_json(resp, 200, vj, is_head);
+		}
+		if (match_id_path(path_buf, "/v1/places/", "", &place_id) ||
+		    match_id_path(path_buf, "/v2/places/", "", &place_id) ||
+		    match_id_path(path_buf, "/v1/places/", "/settings", &place_id) ||
+		    match_id_path(path_buf, "/develop/v1/places/", "", &place_id) ||
+		    match_id_path(path_buf, "/develop/v2/places/", "", &place_id)) {
+			return is_options ? resp_send_options(resp) : handle_place_v1_v2(st, place_id, req, resp, is_head);
 		}
 	}
 	if (strcmp(path_buf, "/v1/assets/check-permissions") == 0 || strcmp(path_buf, "/v1/assets/check-actions") == 0) {
@@ -6335,6 +8737,42 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (strcmp(path_buf, "/v1/users/authenticated") == 0) {
 		return is_options ? resp_send_options(resp) : handle_users_authenticated(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/users/authenticated/age-bracket") == 0) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"ageBracket\":0}", is_head);
+	}
+	if (strcmp(path_buf, "/v1/users/authenticated/country-code") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(resp, 200, "{\"countryCode\":\"US\"}", is_head);
+	}
+	if (strcmp(path_buf, "/v1/users/authenticated/roles") == 0) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"roles\":[]}", is_head);
+	}
+	if (strcmp(path_buf, "/v1/users/authenticated/birthdate") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(resp, 200, "{\"birthMonth\":1,\"birthDay\":1,\"birthYear\":2000}",
+		                                          is_head);
+	}
+	if (strcmp(path_buf, "/v1/users/authenticated/gender") == 0) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"gender\":1}", is_head);
+	}
+	if (strcmp(path_buf, "/v1/user/following-exists") == 0) {
+		return is_options ? resp_send_options(resp) : handle_following_exists(req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/user/currency") == 0) {
+		if (is_options) return resp_send_options(resp);
+		compat_user me;
+		resolve_authenticated_user(st, req, &me);
+		return handle_user_count_or_currency(st, me.id, 3, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/users/authenticated/app-launch-info") == 0) {
+		if (is_options) return resp_send_options(resp);
+		compat_user me;
+		resolve_authenticated_user(st, req, &me);
+		char aj[128];
+		snprintf(aj, sizeof(aj), "{\"id\":%" PRId64 ",\"isStudioEnabled\":true,\"hasVerifiedBadge\":%s}", me.id,
+		         me.has_verified_badge ? "true" : "false");
+		return resp_send_static_json(resp, 200, aj, is_head);
 	}
 	if (strcmp(path_buf, "/users/account-info") == 0) {
 		return is_options ? resp_send_options(resp) : handle_users_account_info(st, req, resp, is_head);
@@ -6383,8 +8821,26 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	    match_signed_id_path(path_buf, "/v2/users/", "/groups/roles", &id)) {
 		return is_options ? resp_send_options(resp) : handle_user_groups_roles(st, id, resp, is_head);
 	}
-	if (match_id_path(path_buf, "/v1/users/", "/friends", &id)) {
+	if (match_id_path(path_buf, "/v1/places/", "/reserve-server", &id)) {
+		return is_options ? resp_send_options(resp) : handle_reserve_server(st, id, req, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v1/users/", "/friends", &id) ||
+	    match_id_path(path_buf, "/v1/users/", "/friends/list", &id) ||
+	    match_id_path(path_buf, "/v1/users/", "/friends/find", &id) ||
+	    match_id_path(path_buf, "/v1/users/", "/friends/search", &id)) {
 		return is_options ? resp_send_options(resp) : handle_user_friends(st, id, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v1/users/", "/friends/online", &id)) {
+		return is_options ? resp_send_options(resp) : handle_user_friends(st, id, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v1/users/", "/status", &id)) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"status\":\"\"}", is_head);
+	}
+	if (match_id_path(path_buf, "/v1/users/", "/username-history", &id)) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(
+		                        resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+		                        is_head);
 	}
 	if (match_id_path(path_buf, "/v1/users/", "/friends/count", &id)) {
 		return is_options ? resp_send_options(resp) : handle_user_count_or_currency(st, id, 0, resp, is_head);
@@ -6392,6 +8848,14 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (match_id_path(path_buf, "/v1/users/", "/request-friendship", &id)) {
 		if (is_options) return resp_send_options(resp);
 		return resp_send_static_json(resp, 200, "{\"success\":true,\"isCaptchaRequired\":false}", is_head);
+	}
+	if (match_id_path(path_buf, "/v1/users/", "/follow", &id)) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{\"success\":true,\"isCaptchaRequired\":false}", is_head);
+	}
+	if (match_id_path(path_buf, "/v1/users/", "/unfollow", &id)) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{}", is_head);
 	}
 	if (match_id_path(path_buf, "/v1/users/", "/accept-friend-request", &id) ||
 	    match_id_path(path_buf, "/v1/users/", "/decline-friend-request", &id) ||
@@ -6423,8 +8887,24 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		return resp_send_static_json(resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
 		                             is_head);
 	}
+	if (strcmp(path_buf, "/v1/my/friends/requests/count") == 0) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"count\":0}", is_head);
+	}
+	if (strcmp(path_buf, "/v1/my/friends/count") == 0) {
+		if (is_options) return resp_send_options(resp);
+		compat_user me;
+		resolve_authenticated_user(st, req, &me);
+		return handle_user_count_or_currency(st, me.id, 0, resp, is_head);
+	}
 	if (match_id_path(path_buf, "/v1/users/", "/followers/count", &id)) {
 		return is_options ? resp_send_options(resp) : handle_user_count_or_currency(st, id, 1, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v1/users/", "/followers", &id) ||
+	    match_id_path(path_buf, "/v1/users/", "/followings", &id)) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(
+		                        resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+		                        is_head);
 	}
 	if (match_id_path(path_buf, "/v1/users/", "/followings/count", &id)) {
 		return is_options ? resp_send_options(resp) : handle_user_count_or_currency(st, id, 2, resp, is_head);
@@ -6452,11 +8932,53 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (strcmp(path_buf, "/v1/games/report-event") == 0) {
 		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{}", is_head);
 	}
-	if (match_id_path(path_buf, "/v1/games/", "/servers/Public", &id)) {
+	if (match_id_path(path_buf, "/v1/games/", "/user-votes", &id)) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{}", is_head);
+	}
+	if (match_id_path(path_buf, "/v1/games/", "/votes/user", &id)) {
+		return is_options
+		           ? resp_send_options(resp)
+		           : resp_send_static_json(resp, 200,
+		                                   "{\"canVote\":true,\"userVote\":null,\"reasonForNotVoteable\":null}",
+		                                   is_head);
+	}
+	if (match_id_path(path_buf, "/v1/games/", "/favorites", &id)) {
+		if (is_options) return resp_send_options(resp);
+		if (req->method && strcasecmp(req->method, "POST") == 0) {
+			return resp_send_static_json(resp, 200, "{}", is_head);
+		}
+		return resp_send_static_json(resp, 200, "{\"isFavorited\":false}", is_head);
+	}
+	if (match_id_path(path_buf, "/v1/games/", "/favorites/count", &id)) {
+		if (is_options) return resp_send_options(resp);
+		compat_game *games = calloc(COMPAT_MAX_GAMES, sizeof(*games));
+		if (!games) return -1;
+		size_t gcount = load_games_snapshot(games, COMPAT_MAX_GAMES);
+		compat_game g;
+		find_or_synth_game(games, gcount, id, &g);
+		free(games);
+		char fj[64];
+		snprintf(fj, sizeof(fj), "{\"favoritesCount\":%" PRId64 "}", g.favorites);
+		return resp_send_static_json(resp, 200, fj, is_head);
+	}
+	if (match_id_path(path_buf, "/v1/games/", "/social-links/list", &id)) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
+	}
+	if (match_id_path(path_buf, "/v1/games/", "/servers/Public", &id) ||
+	    match_id_path(path_buf, "/v1/games/", "/servers/0", &id)) {
 		return is_options ? resp_send_options(resp) : handle_game_servers_public(id, req, resp, is_head);
 	}
-	if (match_id_path(path_buf, "/v1/games/", "/servers/VIP", &id)) {
+	if (match_id_path(path_buf, "/v1/games/", "/servers/VIP", &id) ||
+	    match_id_path(path_buf, "/v1/games/", "/servers/PrivateServers", &id) ||
+	    match_id_path(path_buf, "/v1/games/", "/servers/2", &id)) {
 		return is_options ? resp_send_options(resp) : handle_game_servers_vip(st, id, req, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v1/games/", "/servers/Friend", &id) ||
+	    match_id_path(path_buf, "/v1/games/", "/servers/1", &id)) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(
+		                        resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+		                        is_head);
 	}
 	if (match_id_path(path_buf, "/v1/games/vip-servers/", "", &id)) {
 		if (is_options) return resp_send_options(resp);
@@ -6489,6 +9011,9 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (match_id_path(path_buf, "/v1/vip-server/can-invite/", "", &id)) {
 		return is_options ? resp_send_options(resp) : handle_vip_server_can_invite(id, resp, is_head);
 	}
+	if (match_id_path(path_buf, "/v1/private-servers/enabled-in-universe/", "", &id)) {
+		return is_options ? resp_send_options(resp) : handle_private_server_enabled(st, id, resp, is_head);
+	}
 	if (strcmp(path_buf, "/v1/game-instances/shutdown") == 0) {
 		if (is_options) return resp_send_options(resp);
 		return handle_game_instance_shutdown(st, req, resp, is_head);
@@ -6518,7 +9043,8 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (strcmp(path_buf, "/roblox/rewards/signup-bonus") == 0) {
 		return is_options ? resp_send_options(resp) : handle_rewards_signup_bonus(resp, is_head);
 	}
-	if (match_id_path(path_buf, "/v1/games/", "/game-passes", &id)) {
+	if (match_id_path(path_buf, "/v1/games/", "/game-passes", &id) ||
+	    match_id_path(path_buf, "/v1/universes/", "/game-passes", &id)) {
 		return is_options ? resp_send_options(resp) : handle_game_passes(st, req, id, resp, is_head);
 	}
 	{
@@ -6544,8 +9070,77 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 			return is_options ? resp_send_options(resp)
 			                  : handle_user_badge_awarded_dates(st, id, req, resp, is_head);
 		}
-		if (match_id_path(path_buf, "/v1/groups/", "/roles", &id)) {
+		{
+			long long b_uid = 0, b_bid = 0;
+			int b_n = 0;
+			if (sscanf(path_buf, "/v1/users/%lld/badges/%lld/awarded-date%n", &b_uid, &b_bid, &b_n) == 2 &&
+			    path_buf[b_n] == '\0' && b_uid > 0 && b_bid > 0) {
+				return is_options ? resp_send_options(resp)
+				                  : handle_user_badge_awarded_date(st, (int64_t)b_uid, (int64_t)b_bid, resp, is_head);
+			}
+			if (sscanf(path_buf, "/v1/users/%lld/badges/%lld/award%n", &b_uid, &b_bid, &b_n) == 2 &&
+			    path_buf[b_n] == '\0' && b_uid > 0 && b_bid > 0) {
+				return is_options ? resp_send_options(resp)
+				                  : handle_badge_award(st, (int64_t)b_uid, (int64_t)b_bid, req, resp, is_head);
+			}
+			long long g_gid = 0, g_rid = 0;
+			int g_n = 0;
+			if (sscanf(path_buf, "/v1/groups/%lld/roles/%lld/users%n", &g_gid, &g_rid, &g_n) == 2 &&
+			    path_buf[g_n] == '\0' && g_gid > 0 && g_rid >= 0) {
+				return is_options ? resp_send_options(resp)
+				                  : resp_send_static_json(
+				                        resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+				                        is_head);
+			}
+		}
+		if (match_id_path(path_buf, "/v1/users/", "/badges", &id)) {
+			return is_options ? resp_send_options(resp) : handle_user_badges_list(st, id, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/v1/users/", "/can-view-inventory", &id)) {
+			return is_options ? resp_send_options(resp)
+			                  : resp_send_static_json(resp, 200, "{\"canView\":true}", is_head);
+		}
+		{
+			long long inv_uid = 0, inv_type = 0;
+			int inv_n = 0;
+			if (sscanf(path_buf, "/v2/users/%lld/inventory/%lld%n", &inv_uid, &inv_type, &inv_n) == 2 &&
+			    path_buf[inv_n] == '\0' && inv_uid > 0 && inv_type >= 0) {
+				return is_options ? resp_send_options(resp)
+				                  : resp_send_static_json(
+				                        resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+				                        is_head);
+			}
+		}
+		if (match_id_path(path_buf, "/v1/assets/", "/saved-versions", &id) ||
+		    match_id_path(path_buf, "/develop/v1/assets/", "/saved-versions", &id) ||
+		    match_id_path(path_buf, "/v2/assets/", "/versions", &id)) {
+			if (is_options) return resp_send_options(resp);
+			char vj[320];
+			snprintf(vj, sizeof(vj),
+			         "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[{\"assetId\":%" PRId64
+			         ",\"assetVersionNumber\":1,\"creatorType\":\"User\",\"creatorTargetId\":1,"
+			         "\"creatingUniverseId\":%" PRId64 ",\"isEqualToCurrentPublishedVersion\":true,"
+			         "\"isPublished\":true,\"created\":\"2026-12-29T00:00:00Z\"}]}",
+			         id, id);
+			return resp_send_static_json(resp, 200, vj, is_head);
+		}
+		if (match_id_path(path_buf, "/v1/universes/", "/free-badges-quota", &id) ||
+		    match_id_path(path_buf, "/badges/v1/universes/", "/free-badges-quota", &id)) {
+			return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "5", is_head);
+		}
+		if (match_id_path(path_buf, "/v1/groups/", "/roles", &id) ||
+		    match_id_path(path_buf, "/v1/groups/", "/rolesets", &id)) {
 			return is_options ? resp_send_options(resp) : handle_group_roles_v1(st, id, resp, is_head);
+		}
+		if (match_id_path(path_buf, "/v1/groups/", "/membership", &id)) {
+			if (is_options) return resp_send_options(resp);
+			char mj[256];
+			snprintf(mj, sizeof(mj),
+			         "{\"groupId\":%" PRId64 ",\"isPrimary\":false,\"isPendingJoin\":false,"
+			         "\"userRole\":{\"role\":{\"id\":0,\"name\":\"Guest\",\"rank\":0}},"
+			         "\"permissions\":{\"groupPostsPermissions\":{\"viewWall\":true}}}",
+			         id);
+			return resp_send_static_json(resp, 200, mj, is_head);
 		}
 		long long gp_buy = 0;
 		int gp_m = 0;
@@ -6565,11 +9160,28 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (match_id_path(path_buf, "/v1/games/recommendations/game/", "", &id)) {
 		return is_options ? resp_send_options(resp) : handle_game_recommendations(id, req, resp, is_head);
 	}
+	if (strncmp(path_buf, "/v1/games/recommendations/algorithm/", 36) == 0 && path_buf[36] != '\0') {
+		return is_options ? resp_send_options(resp) : handle_game_recommendations(1818, req, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v1/games/", "/playability-status", &id)) {
+		if (is_options) return resp_send_options(resp);
+		char pj[128];
+		snprintf(pj, sizeof(pj),
+		         "{\"playabilityStatus\":\"Playable\",\"isPlayable\":true,\"universeId\":%" PRId64 "}", id);
+		return resp_send_static_json(resp, 200, pj, is_head);
+	}
 	if (strcmp(path_buf, "/v1/omni-recommendations") == 0) {
 		return is_options ? resp_send_options(resp) : handle_omni_recommendations(resp, is_head);
 	}
-	if (match_id_path(path_buf, "/v1/universes/", "/places", &id)) {
-		return is_options ? resp_send_options(resp) : handle_universe_places(id, resp, is_head);
+	if (match_id_path(path_buf, "/v1/universes/", "/places", &id) ||
+	    match_id_path(path_buf, "/develop/v1/universes/", "/places", &id)) {
+		if (is_options) return resp_send_options(resp);
+		if (req->method && strcasecmp(req->method, "POST") == 0) {
+			char pj[64];
+			snprintf(pj, sizeof(pj), "{\"placeId\":%" PRId64 "}", id * 10 + 1);
+			return resp_send_static_json(resp, 200, pj, is_head);
+		}
+		return handle_universe_places(id, resp, is_head);
 	}
 	if (match_id_path(path_buf, "/v1/universes/", "", &id)) {
 		return is_options ? resp_send_options(resp) : handle_universe_by_id(id, resp, is_head);
@@ -6589,6 +9201,42 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (strcmp(path_buf, "/v1/avatar/avatar-rules") == 0) {
 		return is_options ? resp_send_options(resp) : handle_avatar_rules(resp, is_head);
 	}
+	if (strcmp(path_buf, "/v1/avatar/metadata") == 0) {
+		return is_options
+		           ? resp_send_options(resp)
+		           : resp_send_static_json(
+		                 resp, 200,
+		                 "{\"enableDefaultClothingMessage\":false,\"isAvatarScaleEmbeddedInTab\":true,"
+		                 "\"isBodyTypeScaleOutOfTab\":true,\"scaleHeightIncrement\":0.05,\"scaleWidthIncrement\":0.05,"
+		                 "\"scaleHeadIncrement\":0.05,\"universeAvatarCollisionType\":\"OuterBox\","
+		                 "\"universeAvatarBodyType\":\"Standard\",\"backgroundRefreshEnabled\":false,"
+		                 "\"isItemTagsFeatureEnabled\":true,\"catalogShopLinkEnabled\":true}",
+		                 is_head);
+	}
+	if (strcmp(path_buf, "/v1/avatar/set-player-avatar-type") == 0 ||
+	    strcmp(path_buf, "/v1/avatar/set-wearing-assets") == 0 ||
+	    strcmp(path_buf, "/v1/avatar/set-body-colors") == 0 || strcmp(path_buf, "/v1/avatar/set-scales") == 0) {
+		if (is_options) return resp_send_options(resp);
+		if (!req->method || strcasecmp(req->method, "POST") != 0) {
+			return resp_send_roblox_error(resp, 405, 0, "Method not allowed.", 0, 0, NULL, is_head);
+		}
+		return resp_send_static_json(resp, 200, "{\"success\":true}", is_head);
+	}
+	if (match_id_path(path_buf, "/v1/users/", "/outfits", &id) ||
+	    match_id_path(path_buf, "/v2/users/", "/outfits", &id)) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(resp, 200, "{\"filteredCount\":0,\"data\":[],\"total\":0}",
+		                                          is_head);
+	}
+	if (match_id_path(path_buf, "/v1/users/", "/emotes", &id)) {
+		return is_options ? resp_send_options(resp) : handle_user_emotes(st, id, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v1/users/", "/bundles", &id)) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(
+		                        resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+		                        is_head);
+	}
 	if (strcmp(path_buf, "/v1/emotes/set-all-emotes") == 0) {
 		if (is_options) return resp_send_options(resp);
 		if (!req->method || strcasecmp(req->method, "POST") != 0) {
@@ -6596,8 +9244,69 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		}
 		return handle_emotes_set_all(st, req, resp, is_head);
 	}
-	if (match_id_path(path_buf, "/v1/users/", "/avatar", &id)) {
+	if (match_id_path(path_buf, "/v1/users/", "/avatar", &id) ||
+	    match_id_path(path_buf, "/v2/avatar/users/", "/avatar", &id)) {
 		return is_options ? resp_send_options(resp) : handle_user_avatar(st, id, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v1/avatar/assets/", "/metadata", &id)) {
+		if (is_options) return resp_send_options(resp);
+		char am[160];
+		snprintf(am, sizeof(am),
+		         "{\"assetId\":%" PRId64 ",\"isInMarketplace\":true,\"isEligibleForAvatarShop\":true,"
+		         "\"supportsLayeredClothing\":false}",
+		         id);
+		return resp_send_static_json(resp, 200, am, is_head);
+	}
+	if (strcmp(path_buf, "/v1/bundles/details") == 0) {
+		if (is_options) return resp_send_options(resp);
+		char csv[512] = "";
+		int64_t ids[COMPAT_MAX_BATCH_IDS];
+		size_t n = 0;
+		if (req->query && query_get_param(req->query, "bundleIds", csv, sizeof(csv)) && csv[0]) {
+			n = parse_id_csv(csv, ids, COMPAT_MAX_BATCH_IDS);
+		}
+		hw_buf b;
+		hw_buf_init(&b);
+		int rc = hw_buf_append_u8(&b, '[');
+		for (size_t i = 0; rc == 0 && i < n; i++) {
+			if (i > 0 && hw_buf_append_u8(&b, ',') != 0) {
+				rc = -1;
+				break;
+			}
+			rc = buf_printf(&b,
+			                "{\"id\":%" PRId64 ",\"name\":\"Classic Bundle\","
+			                "\"description\":\"Bundle served by holyWisp.\","
+			                "\"bundleType\":\"BodyParts\",\"items\":[],"
+			                "\"creator\":{\"id\":1,\"name\":\"Roblox\",\"type\":\"User\",\"hasVerifiedBadge\":true},"
+			                "\"product\":{\"id\":%" PRId64 ",\"isForSale\":false,\"priceInRobux\":null}}",
+			                ids[i], ids[i]);
+		}
+		if (rc == 0 && hw_buf_append_u8(&b, ']') == 0)
+			rc = resp_send_json(resp, 200, &b, is_head);
+		else
+			rc = -1;
+		hw_buf_free(&b);
+		return rc;
+	}
+	if (match_id_path(path_buf, "/v1/bundles/", "/recommendations", &id)) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
+	}
+	if (match_id_path(path_buf, "/v1/assets/", "/bundles", &id)) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(
+		                        resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+		                        is_head);
+	}
+	if (match_id_path(path_buf, "/v1/bundles/", "/details", &id)) {
+		if (is_options) return resp_send_options(resp);
+		char bd[256];
+		snprintf(bd, sizeof(bd),
+		         "{\"id\":%" PRId64 ",\"name\":\"Classic Bundle\",\"description\":\"Bundle served by holyWisp.\","
+		         "\"bundleType\":\"BodyParts\",\"items\":[],\"creator\":{\"id\":1,\"name\":\"Roblox\","
+		         "\"type\":\"User\",\"hasVerifiedBadge\":true},\"product\":{\"id\":%" PRId64
+		         ",\"isForSale\":false,\"priceInRobux\":null}}",
+		         id, id);
+		return resp_send_static_json(resp, 200, bd, is_head);
 	}
 	if (match_id_path(path_buf, "/v1/users/", "/currently-wearing", &id)) {
 		return is_options ? resp_send_options(resp) : handle_user_currently_wearing(st, id, resp, is_head);
@@ -6607,8 +9316,31 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (strcmp(path_buf, "/v1/catalog/metadata") == 0) {
 		return is_options ? resp_send_options(resp) : handle_catalog_metadata(resp, is_head);
 	}
+	if (strcmp(path_buf, "/v1/categories") == 0 || strcmp(path_buf, "/v1/catalog/categories") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(
+		                        resp, 200,
+		                        "{\"Featured\":0,\"All\":1,\"Collectibles\":2,\"Clothing\":3,\"BodyParts\":4,"
+		                        "\"Gear\":5,\"Accessories\":11,\"AvatarAnimations\":12,\"CommunityCreations\":13}",
+		                        is_head);
+	}
+	if (strcmp(path_buf, "/v1/subcategories") == 0 || strcmp(path_buf, "/v1/catalog/subcategories") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(
+		                        resp, 200,
+		                        "{\"Featured\":0,\"All\":1,\"Collectibles\":2,\"Clothing\":3,\"BodyParts\":4,"
+		                        "\"Gear\":5,\"Models\":6,\"Plugins\":7,\"Decals\":8,\"Hats\":9,\"Faces\":10,"
+		                        "\"Packages\":11,\"Shirts\":12,\"TShirts\":13,\"Pants\":14,\"Heads\":15,"
+		                        "\"Audio\":16,\"HairAccessories\":20,\"FaceAccessories\":21,\"NeckAccessories\":22,"
+		                        "\"ShoulderAccessories\":23,\"FrontAccessories\":24,\"BackAccessories\":25,"
+		                        "\"WaistAccessories\":26,\"EmoteAnimations\":39,\"Meshes\":40}",
+		                        is_head);
+	}
 	if (strcmp(path_buf, "/v1/catalog/items/details") == 0) {
 		return is_options ? resp_send_options(resp) : handle_catalog_items_details(req, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v1/catalog/items/", "/details", &id)) {
+		return is_options ? resp_send_options(resp) : handle_economy_asset_details_v2(st, id, resp, is_head);
 	}
 	if (strcmp(path_buf, "/v1/search/items") == 0) {
 		return is_options ? resp_send_options(resp) : handle_search_items(req, resp, is_head);
@@ -6660,8 +9392,15 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (strcmp(path_buf, "/v2/groups") == 0 || strcmp(path_buf, "/v2/groups/") == 0) {
 		return is_options ? resp_send_options(resp) : handle_groups_v2_batch(st, req, resp, is_head);
 	}
-	if (match_id_path(path_buf, "/v2/groups/", "/users", &id)) {
+	if (match_id_path(path_buf, "/v2/groups/", "/users", &id) ||
+	    match_id_path(path_buf, "/v1/groups/", "/users", &id)) {
 		return is_options ? resp_send_options(resp) : handle_group_users_v2(st, id, req, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v1/groups/", "/wall/posts", &id)) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(
+		                        resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+		                        is_head);
 	}
 	if (match_id_path(path_buf, "/v2/groups/", "/games", &id) ||
 	    match_id_path(path_buf, "/v1/groups/", "/games", &id)) {
@@ -6686,6 +9425,21 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (strcmp(path_buf, "/v1/presence/users") == 0) {
 		return is_options ? resp_send_options(resp) : handle_presence_users(st, req, resp, is_head);
 	}
+	if (match_id_path(path_buf, "/v1/presence/user/", "", &id)) {
+		if (is_options) return resp_send_options(resp);
+		char pbody[64];
+		snprintf(pbody, sizeof(pbody), "{\"userIds\":[%" PRId64 "]}", id);
+		hw_app_http_req preq = *req;
+		preq.body = (const uint8_t *)pbody;
+		preq.body_len = strlen(pbody);
+		return handle_presence_users(st, &preq, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/presence/last-online") == 0) {
+		return is_options ? resp_send_options(resp) : handle_presence_last_online(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/presence/register-app-presence") == 0) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{}", is_head);
+	}
 	if (strcmp(path_buf, "/v1/play-with-user") == 0 || strcmp(path_buf, "/v2/play-with-user") == 0) {
 		return is_options ? resp_send_options(resp) : handle_play_with_user(st, req, resp, is_head);
 	}
@@ -6701,6 +9455,12 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	    strcmp(path_buf, "/v1/users/avatar") == 0) {
 		return is_options ? resp_send_options(resp) : handle_thumbnails_user_avatars(st, req, resp, is_head);
 	}
+	if (strcmp(path_buf, "/v1/users/avatar-3d") == 0) {
+		return is_options ? resp_send_options(resp) : handle_thumbnail_3d(req, 1, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/assets-thumbnail-3d") == 0) {
+		return is_options ? resp_send_options(resp) : handle_thumbnail_3d(req, 0, resp, is_head);
+	}
 	if (strcmp(path_buf, "/v1/thumbnails/batch") == 0 || strcmp(path_buf, "/v1/batch") == 0) {
 		return is_options ? resp_send_options(resp) : handle_thumbnails_batch(st, req, resp, is_head);
 	}
@@ -6713,6 +9473,22 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (strcmp(path_buf, "/v1/places/gameicons") == 0 || strcmp(path_buf, "/v1/games/icons") == 0 ||
 	    strcmp(path_buf, "/v1/assets") == 0) {
 		return is_options ? resp_send_options(resp) : handle_thumbnails_place_gameicons(req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/badges/icons") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : handle_thumbnails_icon_ids(req, "badgeIds", "BadgeIcon", resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/game-passes") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : handle_thumbnails_icon_ids(req, "gamePassIds", "GamePass", resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/bundles/thumbnails") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : handle_thumbnails_icon_ids(req, "bundleIds", "BundleThumbnail", resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/developer-products/icons") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : handle_thumbnails_icon_ids(req, "developerProductIds", "DeveloperProduct", resp, is_head);
 	}
 	if (strcmp(path_buf, "/asset-thumbnail/image") == 0) {
 		if (is_options) return resp_send_options(resp);
@@ -6735,7 +9511,18 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		add_extra_header(resp, loc);
 		return 1;
 	}
-	if (match_id_path(path_buf, "/v1/badges/", "", &id)) {
+	if (strcmp(path_buf, "/v1/badges/metadata") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(
+		                        resp, 200,
+		                        "{\"badgeCreationPrice\":0,\"maxBadgeNameLength\":50,"
+		                        "\"maxBadgeDescriptionLength\":1000}",
+		                        is_head);
+	}
+	if (match_id_path(path_buf, "/v1/badges/", "/award", &id)) {
+		return is_options ? resp_send_options(resp) : handle_badge_award(st, 0, id, req, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v1/badges/", "", &id) || match_id_path(path_buf, "/v1/badges/", "/info", &id)) {
 		return is_options ? resp_send_options(resp) : handle_badge_by_id(st, id, resp, is_head);
 	}
 	if (match_id_path(path_buf, "/v1/virtual-events/universes/", "", &id)) {
@@ -6776,7 +9563,8 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (strcmp(path_buf, "/v2/mark-as-read") == 0) {
 		return is_options ? resp_send_options(resp) : handle_chat_v2_mark_read(st, req, resp, is_head);
 	}
-	if (strcmp(path_buf, "/v1/notifications/unread-count") == 0) {
+	if (strcmp(path_buf, "/v1/notifications/unread-count") == 0 ||
+	    strcmp(path_buf, "/v2/stream-notifications/unread-count") == 0) {
 		return is_options ? resp_send_options(resp) : handle_notifications_unread_count(st, req, resp, is_head);
 	}
 	if (strcmp(path_buf, "/notifications/negotiate") == 0) {
@@ -6804,8 +9592,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		return is_options ? resp_send_options(resp)
 		                  : resp_send_static_json(resp, 200, "{\"partialSuccess\":{}}", is_head);
 	}
-	if (match_id_path(path_buf, "/v1/settings/universe/", "", &id) || strcmp(path_buf, "/v1/account/pin") == 0 ||
-	    strcmp(path_buf, "/v2/passwords/current-status") == 0) {
+	if (strcmp(path_buf, "/v1/account/pin") == 0 || strcmp(path_buf, "/v2/passwords/current-status") == 0) {
 		return is_options ? resp_send_options(resp)
 		                  : resp_send_roblox_error(resp, 401, 0, "Authorization has been denied for this request.", 1,
 		                                           0, NULL, is_head);
@@ -6816,14 +9603,21 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		           : resp_send_static_json(
 		                 resp, 200, "{\"authenticationOptions\":\"{}\",\"sessionId\":\"hw-passkey-session\"}", is_head);
 	}
-	if (strcmp(path_buf, "/v2/client-version/WindowsPlayer") == 0 ||
-	    strcmp(path_buf, "/v2/client-version/WindowsStudio64") == 0 ||
-	    strcmp(path_buf, "/v2/client-version/WindowsStudio") == 0 ||
-	    strcmp(path_buf, "/v2/client-version/MacStudio") == 0) {
-		return is_options ? resp_send_options(resp) : handle_client_version_windows(resp, is_head);
+	if (strncmp(path_buf, "/v2/client-version/", 19) == 0 && path_buf[19] != '\0') {
+		const char *cv = path_buf + 19;
+		if (strcmp(cv, "WindowsPlayer") == 0 || strncmp(cv, "WindowsPlayer/channel/", 22) == 0 ||
+		    strcmp(cv, "WindowsStudio64") == 0 || strncmp(cv, "WindowsStudio64/channel/", 24) == 0 ||
+		    strcmp(cv, "WindowsStudio") == 0 || strncmp(cv, "WindowsStudio/channel/", 22) == 0 ||
+		    strcmp(cv, "MacStudio") == 0 || strncmp(cv, "MacStudio/channel/", 18) == 0 ||
+		    strcmp(cv, "MacPlayer") == 0 || strncmp(cv, "MacPlayer/channel/", 18) == 0) {
+			return is_options ? resp_send_options(resp) : handle_client_version_windows(resp, is_head);
+		}
 	}
 	if (strncmp(path_buf, "/v2/settings/application/", 25) == 0 && path_buf[25] != '\0') {
 		return is_options ? resp_send_options(resp) : handle_client_settings_app(path_buf + 25, resp, is_head);
+	}
+	if (strncmp(path_buf, "/v2/settings-compressed/application/", 36) == 0 && path_buf[36] != '\0') {
+		return is_options ? resp_send_options(resp) : handle_client_settings_app(path_buf + 36, resp, is_head);
 	}
 	if (strcmp(path_buf, "/v2/client-settings.json") == 0 || strcmp(path_buf, "/v2/client-version.json") == 0) {
 		return is_options ? resp_send_options(resp)
@@ -6849,14 +9643,15 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (strcmp(path_buf, "/search-api/omni-search") == 0) {
 		return is_options ? resp_send_options(resp) : handle_omni_search(req, resp, is_head);
 	}
-	if (strcmp(path_buf, "/experience-guidelines-api/experience-guidelines/get-age-recommendation") == 0) {
+	if (strcmp(path_buf, "/experience-guidelines-api/experience-guidelines/get-age-recommendation") == 0 ||
+	    strcmp(path_buf, "/experience-guidelines-service/v1beta1/age-recommendation") == 0) {
 		return is_options ? resp_send_options(resp) : handle_experience_guidelines(resp, is_head);
 	}
 	if (strncmp(path_buf, "/guac-v2/v1/bundles/", 20) == 0 && path_buf[20] != '\0') {
-		return is_options ? resp_send_options(resp) : handle_guac_bundle(path_buf + 20, resp, is_head);
+		return is_options ? resp_send_options(resp) : handle_guac_bundle(path_buf + 20, req, resp, is_head);
 	}
 	if (strncmp(path_buf, "/apis/guac-v2/v1/bundles/", 25) == 0 && path_buf[25] != '\0') {
-		return is_options ? resp_send_options(resp) : handle_guac_bundle(path_buf + 25, resp, is_head);
+		return is_options ? resp_send_options(resp) : handle_guac_bundle(path_buf + 25, req, resp, is_head);
 	}
 	if (strcmp(path_buf, "/auth-token-service/v1/login/metadata") == 0) {
 		static const char JSON[] = "{\"IsCodeValidationDisplayed\":false,\"IsLoginCodeButtonDisplayed\":false,"
@@ -6912,7 +9707,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		const char *slash = strchr(rest, '/');
 		if (slash && parse_i64_slice(rest, (size_t)(slash - rest), &id) == 0 && id > 0) {
 			if (strcmp(slash, "/values") == 0) {
-				return is_options ? resp_send_options(resp) : handle_pep_values(id, resp, is_head);
+				return is_options ? resp_send_options(resp) : handle_pep_values(id, req, resp, is_head);
 			}
 			if (strncmp(slash, "/layers/", 8) == 0) {
 				const char *lname = slash + 8;
@@ -6927,25 +9722,33 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 			}
 		}
 	}
-	if (strcmp(path_buf, "/oauth/.well-known/openid-configuration") == 0) {
-		return is_options ? resp_send_options(resp) : handle_oidc_config(resp, is_head);
+	if (strcmp(path_buf, "/oauth/.well-known/openid-configuration") == 0 ||
+	    strcmp(path_buf, "/apis/oauth/.well-known/openid-configuration") == 0) {
+		return is_options ? resp_send_options(resp) : handle_oidc_config(req, resp, is_head);
 	}
-	if (strcmp(path_buf, "/oauth/v1/userinfo") == 0) {
+	if (strcmp(path_buf, "/oauth/v1/userinfo") == 0 || strcmp(path_buf, "/apis/oauth/v1/userinfo") == 0) {
 		return is_options ? resp_send_options(resp) : handle_oauth_userinfo(st, req, resp, is_head);
 	}
-	if (strcmp(path_buf, "/oauth/v1/authorize") == 0) {
+	if (strcmp(path_buf, "/oauth/v1/authorize") == 0 || strcmp(path_buf, "/apis/oauth/v1/authorize") == 0) {
 		return is_options ? resp_send_options(resp) : handle_oauth_authorize(st, req, resp, is_head);
 	}
-	if (strcmp(path_buf, "/oauth/v1/authorizations") == 0) {
+	if (strcmp(path_buf, "/oauth/v1/authorizations") == 0 || strcmp(path_buf, "/apis/oauth/v1/authorizations") == 0) {
 		return is_options ? resp_send_options(resp) : handle_oauth_authorizations(st, req, resp, is_head);
 	}
-	if (strcmp(path_buf, "/oauth/v1/token") == 0) {
+	if (strcmp(path_buf, "/oauth/v1/token") == 0 || strcmp(path_buf, "/apis/oauth/v1/token") == 0) {
 		return is_options ? resp_send_options(resp) : handle_oauth_token(st, req, resp, is_head);
 	}
-	if (strcmp(path_buf, "/oauth/v1/token/revoke") == 0) {
-		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{}", is_head);
+	if (strcmp(path_buf, "/oauth/v1/token/introspect") == 0 ||
+	    strcmp(path_buf, "/apis/oauth/v1/token/introspect") == 0) {
+		return is_options ? resp_send_options(resp) : handle_oauth_introspect(st, req, resp, is_head);
 	}
-	if (strcmp(path_buf, "/oauth/v1/certs") == 0) {
+	if (strcmp(path_buf, "/oauth/v1/token/resources") == 0 || strcmp(path_buf, "/apis/oauth/v1/token/resources") == 0) {
+		return is_options ? resp_send_options(resp) : handle_oauth_resources(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/oauth/v1/token/revoke") == 0 || strcmp(path_buf, "/apis/oauth/v1/token/revoke") == 0) {
+		return is_options ? resp_send_options(resp) : handle_oauth_revoke(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/oauth/v1/certs") == 0 || strcmp(path_buf, "/apis/oauth/v1/certs") == 0) {
 		return is_options ? resp_send_options(resp) : handle_oauth_certs(st, resp, is_head);
 	}
 	if (strcmp(path_buf, "/studio-login/v1/login") == 0) {

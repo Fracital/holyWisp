@@ -356,11 +356,30 @@ static void test_studio_auth_and_place_endpoints(void) {
 	    reg, "POST", "/oauth/v1/authorizations", NULL,
 	    "{\"clientId\":\"7968549422692352298\",\"state\":\"abc123\",\"redirectUri\":\"roblox-studio-auth:/\"}",
 	    "\"location\":\"roblox-studio-auth:/?code=hw_code_424242_1770000000_1&state=abc123\"");
-	// Supporting OAuth token endpoint
+	// Supporting OAuth token endpoint (preserves code/refresh_token subject even without session cookie)
 	expect_json_200(reg, "POST", "/oauth/v1/token", NULL,
 	                "grant_type=authorization_code&code=hw_code_424242_1770000000", "\"expires_in\":3600");
 	expect_json_200(reg, "POST", "/oauth/v1/token", NULL,
+	                "grant_type=authorization_code&code=hw_code_424242_1770000000", "\"scope\":\"openid profile\"");
+	expect_json_200(reg, "POST", "/oauth/v1/token", NULL,
 	                "grant_type=authorization_code&code=hw_code_424242_1770000000", "\"id_token\":\"");
+	hw_roblox_api_compat_set_session_lookup(NULL);
+	expect_json_200(reg, "POST", "/oauth/v1/token", NULL,
+	                "grant_type=authorization_code&code=hw_code_424242_1770000000_1",
+	                "\"access_token\":\"hw_at_424242_1770000000\"");
+	expect_json_200(reg, "POST", "/apis/oauth/v1/token", NULL,
+	                "grant_type=refresh_token&refresh_token=hw_rt_424242_1770000000",
+	                "\"access_token\":\"hw_at_424242_1770000000\"");
+	expect_json_200(reg, "POST", "/oauth/v1/token/introspect", NULL, "token=hw_at_424242_1770000000",
+	                "\"active\":true");
+	expect_json_200(reg, "POST", "/oauth/v1/token/introspect", NULL, "token=hw_at_424242_1770000000",
+	                "\"sub\":\"424242\"");
+	expect_json_200(reg, "POST", "/oauth/v1/token/introspect", NULL, "token=invalid_tok", "\"active\":false");
+	expect_json_200(reg, "POST", "/oauth/v1/token/resources", NULL, "token=hw_at_424242_1770000000",
+	                "\"owner\":{\"id\":\"424242\",\"type\":\"User\"}");
+	expect_json_200(reg, "GET", "/apis/oauth/.well-known/openid-configuration", NULL, NULL,
+	                "\"introspection_endpoint\":\"https://roblox.int.eli.gift/oauth/v1/token/introspect\"");
+	hw_roblox_api_compat_set_session_lookup(mock_session_lookup);
 
 	// 5. GET /v2/assets/1818/details -> Crossroads Place (AssetTypeId 9)
 	expect_json_200(reg, "GET", "/v2/assets/1818/details", NULL, NULL, "\"Name\":\"Crossroads\"");
@@ -376,8 +395,28 @@ static void test_studio_auth_and_place_endpoints(void) {
 	                "\"studioAccessToApisAllowed\":true");
 	expect_json_200(reg, "GET", "/assetdelivery/v1/assetId/1818", NULL, NULL,
 	                "\"location\":\"https://roblox.int.eli.gift/v1/asset/?id=1818\"");
-	expect_json_200(reg, "GET", "/assetdelivery/v2/assetId/1818", NULL, NULL,
+	expect_json_200(
+	    reg, "GET", "/assetdelivery/v2/assetId/1818", NULL, NULL,
+	    "\"locations\":[{\"assetFormat\":\"source\",\"location\":\"https://roblox.int.eli.gift/v1/asset/?id=1818\"}]");
+	expect_json_200(reg, "GET", "/assetdelivery/v2/assetId/1818/version/3", NULL, NULL,
+	                "\"location\":\"https://roblox.int.eli.gift/v1/asset/?id=1818&version=3\"");
+	expect_json_200(reg, "GET", "/stomp/up/assetdelivery/v1/assetId/1818", NULL, NULL,
 	                "\"location\":\"https://roblox.int.eli.gift/v1/asset/?id=1818\"");
+	expect_json_200(
+	    reg, "POST", "/v2/assets/batch", NULL,
+	    "[{\"requestId\":\"a1\",\"assetId\":1818},{\"requestId\":\"a2\",\"assetId\":1028606,\"version\":2},"
+	    "{\"requestId\":\"bad\",\"assetId\":0}]",
+	    "\"requestId\":\"a2\",\"location\":\"https://roblox.int.eli.gift/v1/asset/?id=1028606&version=2\"");
+	expect_json_200(
+	    reg, "POST", "/assetdelivery/v1/assets/batch", NULL,
+	    "[{\"requestId\":\"bad\",\"assetId\":0}]",
+	    "\"errors\":[{\"code\":400,\"message\":\"Invalid assetId\"}]");
+	{
+		hw_app_http_resp bad_ad;
+		CHECK_EQ(dispatch_req(reg, "GET", "/v1/assets/batch", NULL, NULL, &bad_ad), 1);
+		CHECK_EQ(bad_ad.status, 405);
+		hw_app_http_resp_free(&bad_ad);
+	}
 
 	// 8. Studio GUAC / PluginPolicy endpoints must include non-nil MarketplaceDisabledCategories
 	// at top level and inside the nested Toolbox group queried by PluginPolicyService.
@@ -393,6 +432,130 @@ static void test_studio_auth_and_place_endpoints(void) {
 	                "\"MarketplaceDisabledCategories\":\"\"");
 	expect_json_200(reg, "GET", "/apis/guac-v2/v1/bundles/toolbox", NULL, NULL,
 	                "\"MarketplaceDisabledCategories\":\"\"");
+
+	// 9. Vinegar / Studio 0.751 probe #1 parity: client settings, compressed settings,
+	// channel client-version, game-join, develop/cloud/start-page/voice/plugin endpoints.
+	expect_json_200(reg, "GET", "/v2/settings/application/PCStudioApp", NULL, NULL,
+	                "\"FFlagDebugGraphicsDisableDirect3D11\":\"False\"");
+	expect_json_200(reg, "GET", "/v2/settings/application/PCStudioApp", NULL, NULL,
+	                "\"FFlagDebugGraphicsDisableVulkan\":\"False\"");
+	expect_json_200(reg, "GET", "/v2/settings-compressed/application/PCStudioApp", NULL, NULL,
+	                "\"FFlagStudioEnableOAuth2Login\":\"True\"");
+	expect_json_200(reg, "GET", "/v2/settings/application/MacStudioApp", NULL, NULL,
+	                "\"FFlagStudioEnableOAuth2Login\":\"True\"");
+	expect_json_200(reg, "GET", "/v2/client-version/WindowsStudio64/channel/LIVE", NULL, NULL,
+	                "\"version\":\"0.751.0.7511605\"");
+	expect_json_200(reg, "POST", "/game-join-api/v1/join-game", NULL, "{\"placeId\":1818}", "\"status\":2");
+	expect_json_200(reg, "POST", "/game-join-api/v1/join-game", NULL, "{\"placeId\":1818}", "\"PlaceId\":1818");
+	expect_json_200(reg, "GET", "/v2/universes/1818/configuration", NULL, NULL, "\"Classic: Crossroads\"");
+	expect_json_200(reg, "PATCH", "/v2/universes/1818/configuration", NULL,
+	                "{\"name\":\"Crossroads Remix\",\"allowPrivateServers\":true}", "\"Crossroads Remix\"");
+	expect_json_200(reg, "GET", "/v2/universes/1818/configuration", NULL, NULL, "\"allowPrivateServers\":true");
+	expect_json_200(reg, "PATCH", "/v2/places/1818", NULL, "{\"maxPlayerCount\":48}", "\"maxPlayerCount\":48");
+	expect_json_200(reg, "GET", "/v1/universes/1/permissions", NULL, NULL, "\"canManage\":true");
+	expect_json_200(reg, "GET", "/universes/v1/search", NULL, NULL, "\"rootPlaceId\":1818");
+	expect_json_200(reg, "GET", "/cloud/v2/universes/1818", NULL, NULL, "\"displayName\":\"Crossroads Remix\"");
+	expect_json_200(reg, "GET", "/studio-widgets-api/v1/templates", NULL, NULL, "\"Baseplate\"");
+	expect_json_200(reg, "GET", "/creator-home-api/v1/groups", NULL, NULL, "\"groups\":[]");
+	expect_json_200(reg, "GET", "/studio-plugins-api/v1/plugins", NULL, NULL, "\"plugins\":[]");
+	expect_json_200(reg, "GET", "/asset-permissions-api/v1/rcc/assets/check-permissions", NULL, NULL,
+	                "\"results\":[]");
+	expect_json_200(reg, "GET", "/v1/settings/user", NULL, NULL, "\"isVoiceEnabled\":true");
+
+	// 10. Vinegar / Studio 0.751 probe #2 parity: telemetry, TeamCreate, DataStores,
+	// Studio notifications/settings, Creator Store/Toolbox, Monetization, SignalR, Localization.
+	expect_json_200(reg, "POST", "/pe", NULL, "[]", "{}");
+	expect_json_200(reg, "POST", "/studio/e.png", NULL, "evt=1", "{}");
+	expect_json_200(reg, "GET", "/team-create-api/v1/universes/1818/collaborators", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/team-create-api/v1/universes/1818/settings", NULL, NULL, "\"isEnabled\":false");
+	expect_json_200(reg, "PATCH", "/team-create-api/v1/universes/1818/settings", NULL, "{\"isEnabled\":true}",
+	                "\"isEnabled\":true");
+	expect_json_200(reg, "GET", "/v1/universes/1818/teamcreate", NULL, NULL, "\"isEnabled\":true");
+	expect_json_200(reg, "GET", "/datastores/v1/universes/1818/standard-datastores", NULL, NULL, "\"datastores\":[]");
+	expect_json_200(reg, "GET", "/studio-notifications/v1/notifications", NULL, NULL, "\"notifications\":[]");
+	expect_json_200(reg, "GET", "/studio-user-settings/v1/settings", NULL, NULL, "\"theme\":\"Dark\"");
+	expect_json_200(reg, "GET", "/creator-store-api/v1/assets/1818", NULL, NULL, "\"Classic: Crossroads\"");
+	expect_json_200(reg, "GET", "/toolbox-service/v1/creations/10", NULL, NULL, "\"totalResults\":0");
+	expect_json_200(reg, "GET", "/toolbox-service/v1/marketplace/10", "keyword=Fedora", NULL, "\"id\":1029025");
+	expect_json_200(reg, "GET", "/toolbox-service/v1/marketplace", "query=Fedora", NULL, "\"id\":1029025");
+	expect_json_200(reg, "GET", "/toolbox-service/v2/assets:search", "query=Fedora", NULL, "\"id\":1029025");
+	expect_json_200(reg, "GET", "/creator-inventory-api/v1/-/creator-inventory-items", "filter=assetTypes=Model", NULL,
+	                "\"creatorInventoryItems\":[]");
+	expect_json_200(reg, "GET", "/develop/v1/universes/1818", NULL, NULL, "\"Classic: Crossroads\"");
+	expect_json_200(reg, "GET", "/develop/v1/places/1818", NULL, NULL, "\"maxPlayerCount\":48");
+	expect_json_200(reg, "PATCH", "/develop/v2/universes/1/configuration", NULL, "{\"privacyType\":\"Private\"}",
+	                "\"privacyType\":\"Private\"");
+	expect_json_200(reg, "GET", "/game-passes/v1/universes/1818/game-passes", NULL, NULL, "\"data\":[");
+	expect_json_200(reg, "GET", "/developer-products/v1/universes/1818/developerproducts", NULL, NULL,
+	                "\"DeveloperProducts\":[]");
+	expect_json_200(reg, "GET", "/private-servers/v1/universes/1818/private-servers", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/badges/v1/universes/1818/badges", NULL, NULL, "\"awardingUniverse\"");
+	expect_json_200(reg, "GET", "/realtime/v1/signalr/negotiate", NULL, NULL, "\"ProtocolVersion\":\"1.4\"");
+	expect_json_200(reg, "POST",
+	                "/localization-tables-api/v1/auto-localization-table/games/1818/auto-localization-table", NULL,
+	                "{}", "\"isAutoLocalizationTableEnabled\":false");
+
+	// 11. Live Studio 0.751 trace parity (#144): X-Forwarded-Proto + Host in OIDC/GUAC,
+	// dynamic PEP requested layer echo (Creator.Studio.UserMachine), Toolbox items/details,
+	// live universe multiget teamcreate, and universe activate/deactivate.
+	{
+		hw_app_header xfh[1] = {{"X-Forwarded-Proto", "https"}};
+		hw_app_http_req hreq;
+		memset(&hreq, 0, sizeof(hreq));
+		hreq.method = "GET";
+		hreq.path = "/oauth/.well-known/openid-configuration";
+		hreq.host = "127.0.0.1:18882";
+		hreq.headers = xfh;
+		hreq.header_count = 1;
+		hw_app_http_resp hresp;
+		hw_app_http_resp_init(&hresp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &hreq, &hresp), 1);
+		CHECK_EQ(hresp.status, 200);
+		CHECK(hresp.body && strstr((const char *)hresp.body,
+		                           "\"authorization_endpoint\":\"https://127.0.0.1:18882/oauth/v1/authorize\"") != NULL,
+		      "OIDC discovery must honor Host+X-Forwarded-Proto");
+		hw_app_http_resp_free(&hresp);
+
+		hreq.path = "/guac-v2/v1/bundles/studio";
+		hw_app_http_resp_init(&hresp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &hreq, &hresp), 1);
+		CHECK_EQ(hresp.status, 200);
+		CHECK(hresp.body && strstr((const char *)hresp.body,
+		                           "\"UserFacingWebsite\":\"https://127.0.0.1:18882\"") != NULL,
+		      "GUAC studio bundle must honor Host+X-Forwarded-Proto");
+		hw_app_http_resp_free(&hresp);
+	}
+	expect_json_200(
+	    reg, "POST", "/product-experimentation-platform/v1/projects/1/values", NULL,
+	    "{\"layers\":{\"Creator.Studio.UserMachine\":{\"MachineId\":\"-8683127951976686408\"}}}",
+	    "\"Creator.Studio.UserMachine\":{\"experimentName\":null");
+	expect_json_200(reg, "GET", "/toolbox-service/v1/items/details", "assetIds=1028606,1818", NULL,
+	                "\"Red Baseball Cap\"");
+	expect_json_200(reg, "GET", "/v1/universes/multiget/teamcreate", "ids=1818,189707", NULL,
+	                "{\"id\":1818,\"isEnabled\":true}");
+	expect_json_200(reg, "POST", "/develop/v1/universes/1818/deactivate", NULL, NULL, "{}");
+	expect_json_200(reg, "GET", "/v2/universes/1818/configuration", NULL, NULL, "\"isActive\":false");
+	expect_json_200(reg, "POST", "/develop/v1/universes/1818/activate", NULL, NULL, "{}");
+	expect_json_200(reg, "GET", "/v2/universes/1818/configuration", NULL, NULL, "\"isActive\":true");
+	expect_json_200(reg, "GET", "/v1/universes/multiget", "ids=1818,95206881", NULL, "\"name\":\"Baseplate\"");
+	expect_json_200(reg, "GET", "/v1/universes/multiget/permissions", "ids=95206881", NULL,
+	                "{\"universeId\":95206881,\"canManage\":true,\"canCloudEdit\":true}");
+	{
+		hw_app_http_resp tredeem;
+		CHECK_EQ(dispatch_req(reg, "POST", "/v1/authentication-ticket/redeem", NULL, "{\"authenticationTicket\":\"t\"}",
+		                      &tredeem),
+		         1);
+		CHECK_EQ(tredeem.status, 200);
+		int has_cookie = 0;
+		for (size_t i = 0; i < tredeem.extra_header_count; i++) {
+			if (strncmp(tredeem.extra_headers[i], "Set-Cookie: .ROBLOSECURITY=", 27) == 0) {
+				has_cookie = 1;
+				break;
+			}
+		}
+		CHECK(has_cookie, "POST /v1/authentication-ticket/redeem must emit .ROBLOSECURITY Set-Cookie");
+		hw_app_http_resp_free(&tredeem);
+	}
 
 	hw_roblox_api_compat_set_session_lookup(NULL);
 	hw_app_registry_free(reg);
@@ -664,6 +827,292 @@ static void test_emotes_and_privacy_settings(void) {
 	expect_json_200(reg, "GET", "/v1/settings/user-settings", NULL, NULL, "\"isVoiceEnabled\":true");
 	expect_json_200(reg, "GET", "/v2/chat-settings", NULL, NULL,
 	                "\"chatEnabled\":false,\"isActiveChatUser\":false,\"whoCanChatWithMeInApp\":\"NoOne\"");
+
+	// 7. Voice opt-in toggle syncs with GET /v1/settings/user
+	expect_json_200(reg, "POST", "/v1/settings/user-opt-in", NULL, "{\"isUserOptIn\":false}", "\"isUserOptIn\":false");
+	expect_json_200(reg, "GET", "/v1/settings/user", NULL, NULL, "\"isVoiceEnabled\":false,\"isUserOptIn\":false");
+	expect_json_200(reg, "POST", "/voice/v1/settings/user-opt-in", NULL, "{\"isUserOptIn\":true}",
+	                "\"isUserOptIn\":true");
+	expect_json_200(reg, "GET", "/v1/settings/user", NULL, NULL, "\"isVoiceEnabled\":true,\"isUserOptIn\":true");
+
+	// 8. Presence last-online/register-app-presence, Badges user/quota, Avatar metadata/outfits/type
+	expect_json_200(reg, "POST", "/v1/presence/last-online", NULL, "{\"userIds\":[1,156]}",
+	                "\"lastOnlineTimestamps\":[{\"userId\":1");
+	expect_json_200(reg, "POST", "/v1/presence/register-app-presence", NULL, "{\"location\":\"Studio\"}", "{}");
+	expect_json_200(reg, "GET", "/v1/users/156/badges", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/v1/universes/1818/free-badges-quota", NULL, NULL, "5");
+	expect_json_200(reg, "GET", "/v1/avatar/metadata", NULL, NULL, "\"isItemTagsFeatureEnabled\":true");
+	expect_json_200(reg, "POST", "/v1/avatar/set-player-avatar-type", NULL, "{\"playerAvatarType\":\"R15\"}",
+	                "\"success\":true");
+	expect_json_200(reg, "GET", "/v1/users/156/outfits", NULL, NULL, "\"filteredCount\":0");
+
+	// 9. Vinegar Probe #3C (#271) parity: Data/Upload.ashx, user-heartbeats, universes prefix,
+	// user emotes, my/friends/count, stream-notifications, catalog categories, asset reviews, studio info.
+	expect_json_200(reg, "POST", "/Data/Upload.ashx", "assetid=1818&type=Place", "<roblox/>", "1818");
+	expect_json_200(reg, "POST", "/user-heartbeats-api/pulse", NULL, "{\"surface\":\"Studio\"}", "{}");
+	expect_json_200(reg, "GET", "/universes/v1/universes/1818/places", "limit=10", NULL, "\"universeId\":1818");
+	expect_json_200(reg, "POST", "/universes/v1/universes/1818/deactivate", NULL, NULL, "{}");
+	expect_json_200(reg, "POST", "/universes/v1/universes/1818/activate", NULL, NULL, "{}");
+	expect_json_200(reg, "GET", "/v1/users/424242/emotes", NULL, NULL, "\"assetId\":3360692915");
+	expect_json_200(reg, "GET", "/v1/my/friends/count", NULL, NULL, "\"count\":");
+	expect_json_200(reg, "GET", "/v2/stream-notifications/unread-count", NULL, NULL, "\"unreadNotifications\":0");
+	expect_json_200(reg, "GET", "/v1/categories", NULL, NULL, "\"Accessories\":11");
+	expect_json_200(reg, "GET", "/asset-reviews-api/v1/assets/1818/comments", NULL, NULL, "\"comments\":[]");
+	expect_json_200(reg, "GET", "/studio-service/v1/studio/info", NULL, NULL, "\"version\":\"0.751.0.7511605\"");
+
+	// 10. Vinegar Probe #4D (#306) parity: studio-login username/email + 9 apis.roblox.com routes.
+	expect_json_200(reg, "POST", "/studio-login/v1/login", NULL, "{\"username\":\"StudioDev\",\"password\":\"dev\"}",
+	                "\"Username\":\"StudioDev\"");
+	expect_json_200(reg, "GET", "/universes/v2/universes/1818/places", "limit=10", NULL, "\"universeId\":1818");
+	expect_json_200(reg, "POST", "/marketplace-items/v1/items/details", NULL,
+	                "{\"items\":[{\"itemType\":\"Asset\",\"id\":1028606}]}", "\"Red Baseball Cap\"");
+	expect_json_200(reg, "GET", "/cloud/v2/universes/1/places/1818", NULL, NULL,
+	                "\"path\":\"universes/1/places/1818\"");
+	expect_json_200(reg, "GET", "/asset-delivery-api/v1/assetId/1818", NULL, NULL,
+	                "\"location\":\"https://roblox.int.eli.gift/v1/asset/?id=1818\"");
+	expect_json_200(reg, "GET", "/game-internationalization/v1/supported-languages/games/1", NULL, NULL,
+	                "\"locale\":\"en_us\"");
+	expect_json_200(reg, "GET", "/economy-creator-stats/v1/universes/1/stats", NULL, NULL, "\"ActiveUsers\":0");
+	expect_json_200(reg, "POST", "/localization-tables-api/v1/localization-table/tables/1", NULL, "{}",
+	                "\"failedEntryCount\":0");
+	expect_json_200(reg, "GET", "/publish/v1/game-passes", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/studio-moderation/v1/text-filter", NULL, NULL, "\"isFiltered\":false");
+
+	// 11. TeamCreate Collaborators & Developer Products CRUD persistence
+	expect_json_200(reg, "POST", "/team-create-api/v1/universes/1818/collaborators", NULL,
+	                "{\"subjectId\":156,\"username\":\"Builderman\",\"action\":\"Edit\"}",
+	                "\"username\":\"Builderman\"");
+	expect_json_200(reg, "GET", "/team-create-api/v1/universes/1818/collaborators", NULL, NULL, "\"subjectId\":156");
+	expect_json_200(reg, "DELETE", "/team-create-api/v1/universes/1818/collaborators", "subjectId=156", NULL, "{}");
+	expect_json_200(reg, "GET", "/team-create-api/v1/universes/1818/collaborators", NULL, NULL, "{\"data\":[]}");
+
+	expect_json_200(reg, "POST", "/developer-products/v1/universes/1818/developerproducts", NULL,
+	                "{\"name\":\"100 Coins\",\"description\":\"Coin pack\",\"priceInRobux\":25}",
+	                "\"Name\":\"100 Coins\"");
+	expect_json_200(reg, "GET", "/developer-products/v1/universes/1818/developerproducts", NULL, NULL,
+	                "\"TotalCount\":1");
+
+	// 12. DataStores v1 entries CRUD, Secrets Store, MessagingService
+	expect_json_200(reg, "POST", "/datastores/v1/universes/1818/standard-datastores/datastore/entries/entry",
+	                "datastoreName=PlayerData&scope=global&entryKey=u_1", "{\"coins\":500}", "\"version\":\"1\"");
+	expect_json_200(reg, "GET", "/datastores/v1/universes/1818/standard-datastores/datastore/entries/entry",
+	                "datastoreName=PlayerData&scope=global&entryKey=u_1", NULL, "\"coins\":500");
+	expect_json_200(reg, "GET", "/datastores/v1/universes/1818/standard-datastores/datastore/entries",
+	                "datastoreName=PlayerData&scope=global&prefix=u_", NULL, "\"key\":\"u_1\"");
+	expect_json_200(reg, "GET", "/datastores/v1/universes/1818/standard-datastores", "prefix=Player", NULL,
+	                "\"name\":\"PlayerData\"");
+	expect_json_200(reg, "DELETE", "/datastores/v1/universes/1818/standard-datastores/datastore/entries/entry",
+	                "datastoreName=PlayerData&scope=global&entryKey=u_1", NULL, "{}");
+	expect_json_200(reg, "POST", "/secrets-store/v1/universes/1818/secrets", NULL,
+	                "{\"key\":\"API_KEY\",\"domain\":\"*.example.com\"}", "\"key\":\"API_KEY\"");
+	expect_json_200(reg, "GET", "/secrets-store/v1/universes/1818/secrets", NULL, NULL, "\"domain\":\"*.example.com\"");
+	expect_json_200(reg, "DELETE", "/secrets-store/v1/universes/1818/secrets", "key=API_KEY", NULL, "{}");
+	expect_json_200(reg, "GET", "/secrets-store/v1/universes/1818/secrets", NULL, NULL, "{\"secrets\":[]}");
+	expect_json_200(reg, "PATCH", "/v1/games/1818/user-votes", NULL, "{\"vote\":true}", "{}");
+	expect_json_200(reg, "GET", "/v1/games/1818/favorites", NULL, NULL, "\"isFavorited\":false");
+	expect_json_200(reg, "POST", "/v1/games/1818/favorites", NULL, "{\"isFavorited\":true}", "{}");
+	expect_json_200(reg, "POST", "/messaging-service/v1/universes/1818/topics/announcements", NULL,
+	                "{\"message\":\"hello\"}", "{}");
+
+	// 13. Vinegar #531 Creator Hub, Asset Manager, Packages, Place Publishing & Collaboration
+	expect_json_200(reg, "GET", "/creator-dashboard-api/v1/universes", NULL, NULL, "\"rootPlaceId\":1818");
+	expect_json_200(reg, "GET", "/creator-home-api/v1/experiences", NULL, NULL, "\"rootPlaceId\":1818");
+	expect_json_200(reg, "GET", "/creator-store-api/v1/search", "query=Fedora", NULL, "\"id\":1029025");
+	expect_json_200(reg, "GET", "/asset-manager-api/v1/universes/1/assets", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/packages-api/v1/packages/1", NULL, NULL, "\"packageId\":1");
+	expect_json_200(reg, "GET", "/place-publishing-api/v1/universes/1818/places", NULL, NULL, "\"universeId\":1818");
+	expect_json_200(reg, "GET", "/collaboration-api/v1/universes/1/sessions", NULL, NULL, "\"sessions\":[]");
+
+	// 14. Open Cloud v2 Universe/Place PATCH + Open Cloud Assets v1 upload & operations
+	expect_json_200(reg, "PATCH", "/cloud/v2/universes/1818", NULL,
+	                "{\"displayName\":\"Crossroads Cloud\",\"visibility\":\"PRIVATE\"}", "\"visibility\":\"PRIVATE\"");
+	expect_json_200(reg, "GET", "/cloud/v2/universes/1818", NULL, NULL, "\"displayName\":\"Crossroads Cloud\"");
+	expect_json_200(reg, "PATCH", "/cloud/v2/universes/1818/places/1818", NULL, "{\"serverSize\":64}",
+	                "\"serverSize\":64");
+	expect_json_200(reg, "POST", "/assets/v1/assets", NULL, "{\"displayName\":\"Crate\"}", "\"done\":true");
+	expect_json_200(reg, "GET", "/assets/v1/operations/hw-op-1", NULL, NULL, "\"path\":\"operations/hw-op-1\"");
+
+	// 15. Text-filter echo, OrderedDataStores v1, GamePass/Badge POST creation, Avatar set-* endpoints
+	expect_json_200(reg, "POST", "/studio-moderation/v1/text-filter", NULL, "{\"text\":\"Crossroads Arena\"}",
+	                "\"filteredText\":\"Crossroads Arena\"");
+	expect_json_200(reg, "GET",
+	                "/ordered-data-stores/v1/universes/1818/orderedDataStores/LB/scopes/global/entries", NULL, NULL,
+	                "\"entries\":[]");
+	expect_json_200(reg, "POST",
+	                "/ordered-data-stores/v1/universes/1818/orderedDataStores/LB/scopes/global/entries", NULL,
+	                "{\"value\":42}", "\"value\":42");
+	expect_json_200(reg, "POST", "/game-passes/v1/universes/1818/game-passes", NULL, "{\"name\":\"VIP Pass\"}",
+	                "\"name\":\"VIP Pass\"");
+	expect_json_200(reg, "POST", "/badges/v1/universes/1818/badges", NULL, "{\"name\":\"First Win\"}",
+	                "\"name\":\"First Win\"");
+	expect_json_200(reg, "POST", "/v1/avatar/set-wearing-assets", NULL, "{\"assetIds\":[1028606]}", "\"success\":true");
+	expect_json_200(reg, "POST", "/v1/avatar/set-body-colors", NULL, "{}", "\"success\":true");
+	expect_json_200(reg, "POST", "/v1/avatar/set-scales", NULL, "{\"height\":1}", "\"success\":true");
+
+	// 16. Vinegar Probe #8B (#895): subcategories, party/current, matchmaking/info
+	expect_json_200(reg, "GET", "/v1/subcategories", NULL, NULL, "\"Hats\":9");
+	expect_json_200(reg, "GET", "/party-api/v1/party/current", NULL, NULL, "\"party\":null");
+	expect_json_200(reg, "GET", "/matchmaking-api/v1/matchmaking/info", NULL, NULL, "\"isMatchmakingEnabled\":true");
+
+	// 17. Inventory v2, Asset/Place saved-versions, Game social-links & favorites/count
+	expect_json_200(reg, "GET", "/v1/users/156/can-view-inventory", NULL, NULL, "\"canView\":true");
+	expect_json_200(reg, "GET", "/v2/users/156/inventory/8", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/v1/assets/1818/saved-versions", NULL, NULL, "\"assetVersionNumber\":1");
+	expect_json_200(reg, "GET", "/v2/assets/1818/versions", NULL, NULL, "\"assetId\":1818");
+	expect_json_200(reg, "GET", "/v1/games/1818/favorites/count", NULL, NULL, "\"favoritesCount\":610000");
+	expect_json_200(reg, "GET", "/v1/games/1818/social-links/list", NULL, NULL, "\"data\":[]");
+
+	// 18. Authenticated user metadata, friends/online & requests/count, status/history, develop aliases
+	expect_json_200(reg, "GET", "/v1/users/authenticated/age-bracket", NULL, NULL, "\"ageBracket\":0");
+	expect_json_200(reg, "GET", "/v1/users/authenticated/country-code", NULL, NULL, "\"countryCode\":\"US\"");
+	expect_json_200(reg, "GET", "/v1/users/authenticated/roles", NULL, NULL, "\"roles\":[]");
+	expect_json_200(reg, "GET", "/v1/users/1/friends/online", NULL, NULL, "\"Builderman\"");
+	expect_json_200(reg, "GET", "/v1/my/friends/requests/count", NULL, NULL, "\"count\":0");
+	expect_json_200(reg, "GET", "/v1/users/156/status", NULL, NULL, "\"status\":\"\"");
+	expect_json_200(reg, "GET", "/v1/users/156/username-history", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/v1/universes/1818/developerproducts", NULL, NULL, "\"TotalCount\":1");
+	expect_json_200(reg, "GET", "/v1/universes/1818/symbolic-links", NULL, NULL, "\"data\":[]");
+
+	// 19. Followers/followings, badges metadata, private-servers/enabled-in-universe, add place, 3D thumbnails
+	expect_json_200(reg, "GET", "/v1/users/156/followers", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/v1/users/156/followings", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/v1/badges/metadata", NULL, NULL, "\"badgeCreationPrice\":0");
+	expect_json_200(reg, "GET", "/v1/private-servers/enabled-in-universe/1818", NULL, NULL,
+	                "\"privateServersEnabled\":");
+	expect_json_200(reg, "POST", "/develop/v1/universes/1818/places", NULL, "{\"name\":\"SubPlace\"}",
+	                "\"placeId\":18181");
+	expect_json_200(reg, "GET", "/v1/users/avatar-3d", "userId=156", NULL, "\"targetId\":156");
+	expect_json_200(reg, "GET", "/v1/assets-thumbnail-3d", "assetId=1028606", NULL, "\"targetId\":1028606");
+
+	// 20. Game votes/user, universe VIP-server config, place settings alias, universe game-passes, plural canmanage
+	expect_json_200(reg, "GET", "/v1/games/1818/votes/user", NULL, NULL, "\"canVote\":true");
+	expect_json_200(reg, "GET", "/v1/universes/1818/configuration/vip-servers", NULL, NULL, "\"isEnabled\":");
+	expect_json_200(reg, "GET", "/v1/places/1818/settings", NULL, NULL, "\"maxPlayerCount\":64");
+	expect_json_200(reg, "GET", "/v1/universes/1818/game-passes", NULL, NULL, "\"data\":[");
+	expect_json_200(reg, "GET", "/v1/users/1/canmanage/1818", NULL, NULL, "\"CanManage\":true");
+
+	// 21. Friends servers, badge/game-pass icon thumbnails, following-exists, accountsettings, user bundles
+	expect_json_200(reg, "GET", "/v1/games/1818/servers/Friend", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/v1/badges/icons", "badgeIds=5001", NULL, "\"targetId\":5001");
+	expect_json_200(reg, "GET", "/v1/game-passes", "gamePassIds=90832", NULL, "\"targetId\":90832");
+	expect_json_200(reg, "POST", "/v1/user/following-exists", NULL, "{\"targetUserIds\":[1,156]}", "\"userId\":156");
+	expect_json_200(reg, "GET", "/v1/users/authenticated/birthdate", NULL, NULL, "\"birthYear\":2000");
+	expect_json_200(reg, "GET", "/v1/users/authenticated/gender", NULL, NULL, "\"gender\":1");
+	expect_json_200(reg, "GET", "/v1/users/156/bundles", NULL, NULL, "\"data\":[]");
+
+	// 22. Vinegar #1139 + #1322: OAuth token revocation -> introspect active:false, host-derived
+	// userinfo email, studio-widgets places, team-create active-session-members, asset-delivery-api
+	// batch, experience-guidelines v1beta1, asset-permissions, creator-marketplace, publish/badges, feedback.
+	expect_json_200(reg, "POST", "/oauth/v1/token/introspect", NULL, "token=hw_at_424242_1770000000",
+	                "\"active\":true");
+	expect_json_200(reg, "POST", "/oauth/v1/token/revoke", NULL, "token=hw_at_424242_1770000000", "{}");
+	expect_json_200(reg, "POST", "/oauth/v1/token/introspect", NULL, "token=hw_at_424242_1770000000",
+	                "\"active\":false");
+	{
+		hw_app_http_req ureq;
+		memset(&ureq, 0, sizeof(ureq));
+		ureq.method = "GET";
+		ureq.path = "/oauth/v1/userinfo";
+		ureq.host = "127.0.0.1:18882";
+		hw_app_http_resp uresp;
+		hw_app_http_resp_init(&uresp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &ureq, &uresp), 1);
+		CHECK_EQ(uresp.status, 200);
+		CHECK(uresp.body && strstr((const char *)uresp.body, "\"email\":\"SessionTester@127.0.0.1\"") != NULL,
+		      "userinfo email must use request host");
+		hw_app_http_resp_free(&uresp);
+	}
+	expect_json_200(reg, "GET", "/studio-widgets-api/v1/recent-places", NULL, NULL, "\"rootPlaceId\":1818");
+	expect_json_200(reg, "GET", "/studio-widgets-api/v1/places", NULL, NULL, "\"rootPlaceId\":1818");
+	expect_json_200(reg, "GET", "/team-create-api/v1/universes/1/active-session-members", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "POST", "/asset-delivery-api/v1/assets/batch", NULL,
+	                "[{\"requestId\":\"r1\",\"assetId\":1818}]", "\"requestId\":\"r1\"");
+	expect_json_200(reg, "POST", "/experience-guidelines-service/v1beta1/age-recommendation", NULL,
+	                "{\"universeId\":1818}", "\"ageRecommendationDetails\":");
+	expect_json_200(reg, "GET", "/asset-permissions-api/v1/universes/1/assets/1818/permissions", NULL, NULL,
+	                "\"granted\":true");
+	expect_json_200(reg, "GET", "/creator-marketplace-api/v1/assets/1818", NULL, NULL, "\"Classic: Crossroads\"");
+	expect_json_200(reg, "GET", "/publish/v1/badges", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/studio-feedback-api/v1/feedback", NULL, NULL, "\"feedback\":[]");
+
+	// 23. Auth currency/app-launch-info, follow/unfollow, playability-status, algo recs, group membership
+	expect_json_200(reg, "GET", "/v1/user/currency", NULL, NULL, "\"robux\":");
+	expect_json_200(reg, "GET", "/v1/users/authenticated/app-launch-info", NULL, NULL, "\"id\":424242");
+	expect_json_200(reg, "POST", "/v1/users/156/follow", NULL, NULL, "\"success\":true");
+	expect_json_200(reg, "POST", "/v1/users/156/unfollow", NULL, NULL, "{}");
+	expect_json_200(reg, "GET", "/v1/games/1818/playability-status", NULL, NULL, "\"universeId\":1818");
+	expect_json_200(reg, "GET", "/v1/games/recommendations/algorithm/curatedHomeSort", "maxRows=4", NULL,
+	                "\"games\":[");
+	expect_json_200(reg, "GET", "/v1/groups/1200769/membership", NULL, NULL, "\"groupId\":1200769");
+
+	// 24. Vinegar #1494 404s: avatar v2, avatar asset metadata, bundle details, PrivateServers
+	expect_json_200(reg, "GET", "/v2/avatar/users/1/avatar", NULL, NULL, "\"bodyColors\":");
+	expect_json_200(reg, "GET", "/v1/avatar/assets/1028606/metadata", NULL, NULL, "\"assetId\":1028606");
+	expect_json_200(reg, "GET", "/v1/bundles/1/details", NULL, NULL, "\"bundleType\":\"BodyParts\"");
+	expect_json_200(reg, "GET", "/v1/games/1818/servers/PrivateServers", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/stomp/up/bundles/v1/bundles/1/details", NULL, NULL, "\"bundleType\":\"BodyParts\"");
+	expect_json_200(reg, "GET", "/v1/catalog/items/1818/details", NULL, NULL, "\"Name\":\"Crossroads\"");
+
+	// 26. Batch bundles, bundle/devproduct thumbnails, catalog aliases, group users v1 & wall posts
+	expect_json_200(reg, "GET", "/v1/bundles/details", "bundleIds=1,2", NULL, "\"id\":2");
+	expect_json_200(reg, "GET", "/v1/bundles/thumbnails", "bundleIds=1", NULL, "\"targetId\":1");
+	expect_json_200(reg, "GET", "/v1/developer-products/icons", "developerProductIds=100001", NULL,
+	                "\"targetId\":100001");
+	expect_json_200(reg, "GET", "/v1/catalog/categories", NULL, NULL, "\"Accessories\":11");
+	expect_json_200(reg, "GET", "/v1/catalog/subcategories", NULL, NULL, "\"Hats\":9");
+	expect_json_200(reg, "GET", "/v1/groups/4358041/users", "userIds=290", NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/v1/groups/4358041/wall/posts", NULL, NULL, "\"data\":[]");
+
+	// 27. Numeric server types (/servers/0,1,2), friends/find & search, bundles/recommendations & assets/bundles
+	expect_json_200(reg, "GET", "/v1/games/1818/servers/0", NULL, NULL, "\"maxPlayers\":");
+	expect_json_200(reg, "GET", "/v1/games/1818/servers/1", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/v1/games/1818/servers/2", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/v1/users/1/friends/find", NULL, NULL, "\"Builderman\"");
+	expect_json_200(reg, "GET", "/v1/users/1/friends/search", NULL, NULL, "\"Builderman\"");
+	expect_json_200(reg, "GET", "/v1/bundles/1/recommendations", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/v1/assets/1028606/bundles", NULL, NULL, "\"data\":[]");
+
+	// 30. Wave 4: TeleportService reserve/teleport, BadgeService award/awarded-date/info,
+	// TextService v2/text/filter, Groups rolesets/role users, Friends list, Presence single user.
+	expect_json_200(reg, "POST", "/v1/teleport/reserve-server", NULL, "{\"placeId\":1818}",
+	                "\"reservedServerAccessCode\":\"res_1818_");
+	expect_json_200(reg, "POST", "/v1/places/1818/reserve-server", NULL, "{}", "\"placeId\":1818");
+	expect_json_200(reg, "POST", "/game-join-api/v1/teleport", NULL, "{\"placeId\":1818}", "\"status\":2");
+	expect_json_200(reg, "POST", "/v1/users/156/badges/7777/award", NULL, "{}", "\"success\":true");
+	expect_json_200(reg, "GET", "/v1/users/156/badges/7777/awarded-date", NULL, NULL, "\"badgeId\":7777");
+	expect_json_200(reg, "GET", "/v1/users/156/badges/awarded-dates", "badgeIds=7777", NULL, "\"badgeId\":7777");
+	expect_json_200(reg, "GET", "/v1/badges/2124001818/info", NULL, NULL, "\"id\":2124001818");
+	expect_json_200(reg, "POST", "/v2/text/filter", NULL, "{\"text\":\"GG WP\"}",
+	                "\"AgeUnder13\":\"GG WP\",\"Age13OrOver\":\"GG WP\"");
+	expect_json_200(reg, "GET", "/v1/groups/1200769/rolesets", NULL, NULL, "\"roles\":[");
+	expect_json_200(reg, "GET", "/v1/groups/1200769/roles/1/users", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/v1/users/1/friends/list", NULL, NULL, "\"Builderman\"");
+	expect_json_200(reg, "GET", "/v1/presence/user/156", NULL, NULL, "\"userPresences\":[");
+
+	// 31. Wave 4: awarded badge reflected in GET /v1/users/{id}/badges, 404 before award,
+	// reservedServerAccessCode accepted by POST /v1/join-reserved-game, TextService escaped echo.
+	expect_json_200(reg, "GET", "/v1/users/156/badges", NULL, NULL, "\"id\":7777");
+	{
+		hw_app_http_req breq;
+		memset(&breq, 0, sizeof(breq));
+		breq.method = "GET";
+		breq.path = "/v1/users/156/badges/9999/awarded-date";
+		hw_app_http_resp bresp;
+		hw_app_http_resp_init(&bresp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &breq, &bresp), 1);
+		CHECK_EQ(bresp.status, 404);
+		hw_app_http_resp_free(&bresp);
+	}
+	expect_json_200(reg, "POST", "/v1/join-reserved-game", NULL,
+	                "{\"placeId\":1818,\"reservedServerAccessCode\":\"res_1818_1_1\"}", "\"status\":2");
+	expect_json_200(reg, "POST", "/v2/text/filter", NULL, "{\"text\":\"Hi \\\"ok\\\"\"}",
+	                "\"filteredText\":\"Hi \\\"ok\\\"\"");
+
+	// 33. Vinegar Probe #17 (#2479): toolbox-service voting GET/POST/DELETE.
+	expect_json_200(reg, "GET", "/toolbox-service/v1/voting/assets/1818/votes", NULL, NULL, "\"assetId\":1818");
+	expect_json_200(reg, "POST", "/toolbox-service/v1/voting/assets/1818/votes", NULL, "{\"vote\":true}",
+	                "\"success\":true");
+	expect_json_200(reg, "DELETE", "/toolbox-service/v1/voting/assets/1818/vote", NULL, NULL, "\"success\":true");
 
 	hw_roblox_api_compat_set_session_lookup(NULL);
 	hw_app_registry_free(reg);

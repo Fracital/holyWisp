@@ -554,28 +554,35 @@ static int http_fetch(const hwpk_remote_cfg *rc, const char *method, const char 
 		snprintf(full_path, sizeof(full_path), "%s/%s", rc->base_path, rel_path[0] == '/' ? rel_path + 1 : rel_path);
 	}
 
+	char host_hdr[80];
+	if (strchr(rc->host, ':') != NULL) {
+		snprintf(host_hdr, sizeof(host_hdr), "[%s]:%u", rc->host, (unsigned)rc->port);
+	} else {
+		snprintf(host_hdr, sizeof(host_hdr), "%s:%u", rc->host, (unsigned)rc->port);
+	}
+
 	char req_buf[1536];
 	int req_len = 0;
 	if (has_range) {
 		req_len = snprintf(req_buf, sizeof(req_buf),
 		                   "%s %s HTTP/1.1\r\n"
-		                   "Host: %s:%u\r\n"
+		                   "Host: %s\r\n"
 		                   "Connection: close\r\n"
 		                   "Range: bytes=%" PRIu64 "-%" PRIu64 "\r\n"
 		                   "%s%s%s"
 		                   "\r\n",
-		                   method, full_path, rc->host, (unsigned)rc->port, range_start, range_end,
+		                   method, full_path, host_hdr, range_start, range_end,
 		                   rc->auth_header[0] ? "Authorization: " : "", rc->auth_header,
 		                   rc->auth_header[0] ? "\r\n" : "");
 	} else {
 		req_len = snprintf(req_buf, sizeof(req_buf),
 		                   "%s %s HTTP/1.1\r\n"
-		                   "Host: %s:%u\r\n"
+		                   "Host: %s\r\n"
 		                   "Connection: close\r\n"
 		                   "%s%s%s"
 		                   "\r\n",
-		                   method, full_path, rc->host, (unsigned)rc->port, rc->auth_header[0] ? "Authorization: " : "",
-		                   rc->auth_header, rc->auth_header[0] ? "\r\n" : "");
+		                   method, full_path, host_hdr, rc->auth_header[0] ? "Authorization: " : "", rc->auth_header,
+		                   rc->auth_header[0] ? "\r\n" : "");
 	}
 	if (req_len <= 0 || (size_t)req_len >= sizeof(req_buf)) {
 		close(fd);
@@ -642,12 +649,11 @@ static int http_fetch(const hwpk_remote_cfg *rc, const char *method, const char 
 	}
 
 	// Parse status line: HTTP/1.x NNN ...
+	size_t sl_end = 0;
+	while (sl_end + 1 < hdr_end && !(buf[sl_end] == '\r' && buf[sl_end + 1] == '\n')) sl_end++;
 	char status_line[128];
-	size_t slen = 0;
-	while (slen < hdr_end && slen + 1 < sizeof(status_line) && buf[slen] != '\r' && buf[slen] != '\n') {
-		status_line[slen] = (char)buf[slen];
-		slen++;
-	}
+	size_t slen = sl_end < sizeof(status_line) - 1 ? sl_end : sizeof(status_line) - 1;
+	memcpy(status_line, buf, slen);
 	status_line[slen] = '\0';
 	const char *sp = strchr(status_line, ' ');
 	if (!sp) {
@@ -657,7 +663,7 @@ static int http_fetch(const hwpk_remote_cfg *rc, const char *method, const char 
 	out->status = atoi(sp + 1);
 
 	int is_chunked = 0;
-	size_t line_start = slen + 2;
+	size_t line_start = sl_end + 2;
 	while (line_start < hdr_end - 2) {
 		size_t le = line_start;
 		while (le + 1 < hdr_end && !(buf[le] == '\r' && buf[le + 1] == '\n')) le++;
@@ -673,7 +679,13 @@ static int http_fetch(const hwpk_remote_cfg *rc, const char *method, const char 
 			const char *slash = strchr(hline + 14, '/');
 			if (slash && slash[1] != '*') out->total_size = strtoull(slash + 1, NULL, 10);
 		} else if (strncasecmp(hline, "Transfer-Encoding:", 18) == 0) {
-			if (strstr(hline + 18, "chunked") || strstr(hline + 18, "CHUNKED")) is_chunked = 1;
+			const char *tv = hline + 18;
+			for (size_t k = 0; tv[k]; k++) {
+				if (strncasecmp(tv + k, "chunked", 7) == 0) {
+					is_chunked = 1;
+					break;
+				}
+			}
 		}
 		line_start = le + 2;
 	}
@@ -785,11 +797,22 @@ static void nvme_cache_init(nvme_cache *c, const char *dir, uint64_t max_bytes) 
 	snprintf(c->dir, sizeof(c->dir), "%s", dir);
 	c->enabled = 1;
 
-	// Adopt existing valid <64-hex>.bin files so restarts respect the NVMe budget.
+	// Adopt existing valid <64-hex>.bin files so restarts respect the NVMe budget,
+	// and reap orphaned .tmp.* files left behind by crashed runs.
 	DIR *d = opendir(c->dir);
 	if (!d) return;
+	time_t now = time(NULL);
 	struct dirent *de;
 	while ((de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, ".tmp.", 5) == 0) {
+			char tmp_full[1024];
+			snprintf(tmp_full, sizeof(tmp_full), "%s/%s", c->dir, de->d_name);
+			struct stat tst;
+			if (stat(tmp_full, &tst) == 0 && S_ISREG(tst.st_mode) && now > tst.st_mtime && (now - tst.st_mtime) > 300) {
+				unlink(tmp_full);
+			}
+			continue;
+		}
 		size_t nl = strlen(de->d_name);
 		if (nl != 68 || strcmp(de->d_name + 64, ".bin") != 0) continue;
 		char key[65];
@@ -856,6 +879,11 @@ static int nvme_cache_get(nvme_cache *c, const char key[65], const uint8_t expec
 	struct stat st;
 	if (fstat(fd, &st) != 0 || st.st_size < 0 || (uint64_t)st.st_size > HWPK_MAX_PAYLOAD_LEN) {
 		close(fd);
+		unlink(p);
+		lru_detach(c, n);
+		if (c->used_bytes >= n->size) c->used_bytes -= n->size;
+		if (c->entry_count > 0) c->entry_count--;
+		free(n);
 		c->misses++;
 		pthread_mutex_unlock(&c->mu);
 		return -1;
@@ -874,6 +902,11 @@ static int nvme_cache_get(nvme_cache *c, const char key[65], const uint8_t expec
 		if (r <= 0) {
 			free(buf);
 			close(fd);
+			unlink(p);
+			lru_detach(c, n);
+			if (c->used_bytes >= n->size) c->used_bytes -= n->size;
+			if (c->entry_count > 0) c->entry_count--;
+			free(n);
 			c->misses++;
 			pthread_mutex_unlock(&c->mu);
 			return -1;
@@ -989,6 +1022,7 @@ typedef struct hwpk_pack {
 
 	size_t place_count;
 	size_t asset_count;
+	char index_sha_hex[65];
 } hwpk_pack;
 
 typedef struct hwpk_serve_state {
@@ -1155,6 +1189,7 @@ static int pack_populate_tables(hwpk_pack *p, const uint8_t hdr_raw[HWPK_HEADER_
 		return -1;
 	}
 	if (verify_pack_metadata(hdr_raw, cas_raw, cas_bytes, toc_raw, toc_bytes, ftr) != 0) return -1;
+	hex_encode(ftr->index_sha256, HW_SHA256_LEN, p->index_sha_hex);
 
 	if (p->hdr.cas_count > 0) {
 		p->cas = calloc(p->hdr.cas_count, sizeof(*p->cas));
@@ -1506,7 +1541,7 @@ static void state_reload_packs(hwpk_serve_state *st) {
 static int fetch_pack_slice(const hwpk_serve_state *st, const hwpk_pack *p, uint64_t offset, uint32_t comp_len,
                             uint8_t **buf_out) {
 	if (!hwpk_bounds_ok(offset, comp_len, p->file_size)) return -1;
-	if (!p->is_remote) {
+	if (!p->is_remote || comp_len == 0) {
 		uint8_t *b = malloc(comp_len > 0 ? comp_len : 1);
 		if (!b) return -1;
 		if (comp_len > 0) memcpy(b, p->map + offset, comp_len);
@@ -1606,6 +1641,104 @@ static void resp_add_hdr(hw_app_http_resp *resp, const char *fmt, ...) {
 	resp->extra_header_count++;
 }
 
+static void resp_add_cors(hw_app_http_resp *resp) {
+	resp_add_hdr(resp, "Access-Control-Allow-Origin: *");
+	resp_add_hdr(resp,
+	             "Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, ETag, "
+	             "X-HWPK-Pack, X-HWPK-Cache");
+	resp_add_hdr(resp, "X-Content-Type-Options: nosniff");
+}
+
+static int req_is_head(const hw_app_http_req *req) {
+	return req && req->method && strcmp(req->method, "HEAD") == 0;
+}
+
+static int resp_set_json_for_req(const hw_app_http_req *req, hw_app_http_resp *resp, int status, const char *json) {
+	resp_add_cors(resp);
+	if (req_is_head(req)) {
+		size_t len = json ? strlen(json) : 0;
+		resp->status = status;
+		snprintf(resp->content_type, sizeof(resp->content_type), "application/json");
+		resp->has_head_len = 1;
+		resp->head_content_length = (uint64_t)len;
+		return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
+	}
+	return hw_app_http_resp_set_json(resp, status, json) == 0 ? 1 : -1;
+}
+
+static int etag_matches_if_none_match(const char *hdr, const char *etag_hex) {
+	if (!hdr || !hdr[0] || !etag_hex || !etag_hex[0]) return 0;
+	size_t elen = strlen(etag_hex);
+	const char *p = hdr;
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == ',') p++;
+		if (!*p) break;
+		if (*p == '*') {
+			const char *q = p + 1;
+			while (*q == ' ' || *q == '\t') q++;
+			if (*q == '\0' || *q == ',') return 1;
+		}
+		if ((p[0] == 'W' || p[0] == 'w') && p[1] == '/') p += 2;
+		int quoted = (*p == '"');
+		if (quoted) p++;
+		if (strncasecmp(p, etag_hex, elen) == 0) {
+			const char *after = p + elen;
+			if (quoted && *after == '"') {
+				after++;
+				while (*after == ' ' || *after == '\t') after++;
+				if (*after == '\0' || *after == ',') return 1;
+			} else if (!quoted) {
+				while (*after == ' ' || *after == '\t') after++;
+				if (*after == '\0' || *after == ',') return 1;
+			}
+		}
+		while (*p && *p != ',') p++;
+	}
+	return 0;
+}
+
+static const char *sniff_content_type(const uint8_t *data, size_t len, int is_place) {
+	if (len >= 8 && memcmp(data, "<roblox!", 8) == 0) return "application/octet-stream";
+	if (len >= 7 && memcmp(data, "<roblox", 7) == 0) return "application/xml";
+	if (len >= 5 && memcmp(data, "<?xml", 5) == 0) return "application/xml";
+	if (is_place) return "application/octet-stream";
+
+	if (len >= 8 && memcmp(data, "\x89PNG\r\n\x1a\n", 8) == 0) return "image/png";
+	if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) return "image/jpeg";
+	if (len >= 6 && (memcmp(data, "GIF87a", 6) == 0 || memcmp(data, "GIF89a", 6) == 0)) return "image/gif";
+	if (len >= 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0) return "image/webp";
+	if (len >= 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WAVE", 4) == 0) return "audio/wav";
+	if (len >= 4 && memcmp(data, "OggS", 4) == 0) return "audio/ogg";
+	if (len >= 4 && memcmp(data, "fLaC", 4) == 0) return "audio/flac";
+	if (len >= 3 && memcmp(data, "ID3", 3) == 0) return "audio/mpeg";
+	if (len >= 2 && data[0] == 0xFF && (data[1] & 0xE0u) == 0xE0u) return "audio/mpeg";
+	if (len >= 2 && data[0] == 'B' && data[1] == 'M') return "image/bmp";
+	if (len >= 2 && data[0] == 0x1F && data[1] == 0x8Bu) return "application/gzip";
+	if (len >= 4 && memcmp(data, "<svg", 4) == 0) return "image/svg+xml";
+	if (len >= 1 && (data[0] == '{' || data[0] == '[')) return "application/json";
+	return "application/octet-stream";
+}
+
+static int has_encoded_traversal(const char *s) {
+	if (!s) return 0;
+	for (const char *p = s; *p; p++) {
+		if (*p != '%') continue;
+		if (!p[1] || !p[2]) continue;
+		int hi = hex_val(p[1]);
+		int lo = hex_val(p[2]);
+		if (hi < 0 || lo < 0) continue;
+		int byte = (hi << 4) | lo;
+		if (byte == 0 || byte == '/' || byte == '\\') return 1;
+		if (byte == '.' && p[3] == '.' && p[4] != '\0') return 1;
+		if (byte == '.' && p[3] == '%' && p[4] && p[5]) {
+			int hi2 = hex_val(p[4]);
+			int lo2 = hex_val(p[5]);
+			if (hi2 >= 0 && lo2 >= 0 && ((hi2 << 4) | lo2) == '.') return 1;
+		}
+	}
+	return 0;
+}
+
 static const char *req_get_hdr(const hw_app_http_req *req, const char *name) {
 	for (size_t i = 0; i < req->header_count; i++) {
 		if (req->headers[i].name && strcasecmp(req->headers[i].name, name) == 0) return req->headers[i].value;
@@ -1692,14 +1825,22 @@ static int check_pack_auth(const hwpk_serve_state *st, const hw_app_http_req *re
 static int parse_byte_range(const char *hdr, uint64_t total, uint64_t *start_out, uint64_t *end_out) {
 	if (!hdr || strncmp(hdr, "bytes=", 6) != 0 || total == 0) return -1;
 	const char *p = hdr + 6;
+	// Strip optional leading/trailing HTTP OWS around the Range value.
+	while (*p == ' ' || *p == '\t') p++;
 	if (strchr(p, ',') != NULL) return -1; // Single range only.
 	const char *dash = strchr(p, '-');
 	if (!dash) return -1;
 
 	if (dash == p) {
 		// Suffix range: bytes=-N
+		char ebuf[32];
+		size_t elen = strlen(dash + 1);
+		while (elen > 0 && (dash[1 + elen - 1] == ' ' || dash[1 + elen - 1] == '\t')) elen--;
+		if (elen == 0 || elen >= sizeof(ebuf)) return -1;
+		memcpy(ebuf, dash + 1, elen);
+		ebuf[elen] = '\0';
 		uint64_t suffix = 0;
-		if (parse_u64_strict(dash + 1, &suffix) != 0 || suffix == 0) return -1;
+		if (parse_u64_strict(ebuf, &suffix) != 0 || suffix == 0) return -1;
 		if (suffix >= total) {
 			*start_out = 0;
 		} else {
@@ -1711,6 +1852,7 @@ static int parse_byte_range(const char *hdr, uint64_t total, uint64_t *start_out
 
 	char sbuf[32];
 	size_t slen = (size_t)(dash - p);
+	while (slen > 0 && (p[slen - 1] == ' ' || p[slen - 1] == '\t')) slen--;
 	if (slen == 0 || slen >= sizeof(sbuf)) return -1;
 	memcpy(sbuf, p, slen);
 	sbuf[slen] = '\0';
@@ -1719,8 +1861,16 @@ static int parse_byte_range(const char *hdr, uint64_t total, uint64_t *start_out
 	if (parse_u64_strict(sbuf, &start) != 0 || start >= total) return -1;
 
 	uint64_t end = total - 1;
-	if (dash[1] != '\0') {
-		if (parse_u64_strict(dash + 1, &end) != 0) return -1;
+	const char *ep = dash + 1;
+	while (*ep == ' ' || *ep == '\t') ep++;
+	if (*ep != '\0') {
+		char ebuf[32];
+		size_t elen = strlen(ep);
+		while (elen > 0 && (ep[elen - 1] == ' ' || ep[elen - 1] == '\t')) elen--;
+		if (elen == 0 || elen >= sizeof(ebuf)) return -1;
+		memcpy(ebuf, ep, elen);
+		ebuf[elen] = '\0';
+		if (parse_u64_strict(ebuf, &end) != 0) return -1;
 		if (end < start) return -1;
 		if (end >= total) end = total - 1;
 	}
@@ -1783,7 +1933,67 @@ static void jb_str(jbuf *j, const char *s) {
 
 // ---- HTTP Endpoint Handlers -------------------------------------------------------------------
 
-static int handle_health(hwpk_serve_state *st, hw_app_http_resp *resp) {
+static int send_ranged_payload(const hw_app_http_req *req, hw_app_http_resp *resp, const uint8_t *payload,
+                               size_t payload_len, const char *content_type, const char *etag_hex,
+                               const char *pack_name, int cache_hit, const char *cache_control) {
+	const char *range_hdr = req_get_hdr(req, "Range");
+	uint64_t rstart = 0;
+	uint64_t rend = 0;
+	int is_range = 0;
+	uint64_t total = (uint64_t)payload_len;
+
+	resp_add_cors(resp);
+	resp_add_hdr(resp, "ETag: \"%s\"", etag_hex);
+	resp_add_hdr(resp, "X-HWPK-Pack: %s", pack_name);
+	resp_add_hdr(resp, "X-HWPK-Cache: %s", cache_hit ? "HIT" : "MISS");
+	resp_add_hdr(resp, "Cache-Control: %s", cache_control);
+	resp_add_hdr(resp, "Accept-Ranges: bytes");
+
+	if (range_hdr && range_hdr[0]) {
+		if (parse_byte_range(range_hdr, total, &rstart, &rend) != 0) {
+			resp->status = 416;
+			snprintf(resp->content_type, sizeof(resp->content_type), "application/json");
+			resp_add_hdr(resp, "Content-Range: bytes */%" PRIu64, total);
+			if (req_is_head(req)) {
+				resp->has_head_len = 1;
+				resp->head_content_length = 33;
+				return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
+			}
+			return hw_app_http_resp_set_body(resp, "{\"error\":\"range not satisfiable\"}", 33) == 0 ? 1 : -1;
+		}
+		is_range = 1;
+	} else {
+		rstart = 0;
+		rend = total > 0 ? total - 1 : 0;
+	}
+
+	size_t slice_len = (total > 0) ? (size_t)(rend - rstart + 1) : 0;
+	resp->status = is_range ? 206 : 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "%s", content_type);
+	if (is_range) {
+		resp_add_hdr(resp, "Content-Range: bytes %" PRIu64 "-%" PRIu64 "/%" PRIu64, rstart, rend, total);
+	}
+	if (req_is_head(req)) {
+		resp->has_head_len = 1;
+		resp->head_content_length = (uint64_t)slice_len;
+		return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
+	}
+	const uint8_t *src = (slice_len > 0 && payload) ? (payload + rstart) : (const uint8_t *)"";
+	return hw_app_http_resp_set_body(resp, src, slice_len) == 0 ? 1 : -1;
+}
+
+static int resp_set_not_modified(hw_app_http_resp *resp, const char *etag_hex, const char *pack_name,
+                                 const char *cache_control) {
+	resp->status = 304;
+	resp->content_type[0] = '\0';
+	resp_add_cors(resp);
+	resp_add_hdr(resp, "ETag: \"%s\"", etag_hex);
+	if (pack_name && pack_name[0]) resp_add_hdr(resp, "X-HWPK-Pack: %s", pack_name);
+	if (cache_control && cache_control[0]) resp_add_hdr(resp, "Cache-Control: %s", cache_control);
+	return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_health(hwpk_serve_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	pthread_rwlock_rdlock(&st->rw);
 	size_t packs = st->pack_count;
 	size_t places = st->total_places;
@@ -1813,7 +2023,7 @@ static int handle_health(hwpk_serve_state *st, hw_app_http_resp *resp) {
 	         packs, places, assets, cas, z->available ? "true" : "false", has_local ? "true" : "false",
 	         has_remote ? "true" : "false", cache_on ? "true" : "false", c_used, c_max, c_entries, c_hits, c_misses,
 	         c_evictions);
-	return hw_app_http_resp_set_json(resp, 200, buf) == 0 ? 1 : -1;
+	return resp_set_json_for_req(req, resp, 200, buf);
 }
 
 static int handle_index(hwpk_serve_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
@@ -1871,50 +2081,277 @@ static int handle_index(hwpk_serve_state *st, const hw_app_http_req *req, hw_app
 
 	if (jb.oom || !jb.data) {
 		free(jb.data);
-		return hw_app_http_resp_set_json(resp, 500, "{\"error\":\"oom\"}") == 0 ? 1 : -1;
+		return resp_set_json_for_req(req, resp, 500, "{\"error\":\"oom\"}");
 	}
-	int rc = hw_app_http_resp_set_json(resp, 200, jb.data);
+	int rc = resp_set_json_for_req(req, resp, 200, jb.data);
 	free(jb.data);
-	return rc == 0 ? 1 : -1;
+	return rc;
 }
 
-static const hwpk_toc_rec *find_place_in_pack(const hwpk_pack *p, uint64_t place_id) {
+static const hwpk_toc_rec *find_toc_by_id_kind(const hwpk_pack *p, uint64_t id, uint8_t kind) {
 	if (p->hdr.toc_count == 0) return NULL;
 	if (p->hdr.flags & HWPK_FLAG_TOC_SORTED_ID) {
 		size_t lo = 0;
 		size_t hi = p->hdr.toc_count;
 		while (lo < hi) {
 			size_t mid = lo + (hi - lo) / 2;
-			if (p->toc[mid].place_id < place_id) {
+			if (p->toc[mid].place_id < id) {
 				lo = mid + 1;
 			} else {
 				hi = mid;
 			}
 		}
-		while (lo < p->hdr.toc_count && p->toc[lo].place_id == place_id) {
-			if (p->toc[lo].kind == HWPK_ENTRY_PLACE) return &p->toc[lo];
+		while (lo < p->hdr.toc_count && p->toc[lo].place_id == id) {
+			if (p->toc[lo].kind == kind) return &p->toc[lo];
 			lo++;
 		}
 		return NULL;
 	}
 	for (uint32_t i = 0; i < p->hdr.toc_count; i++) {
-		if (p->toc[i].kind == HWPK_ENTRY_PLACE && p->toc[i].place_id == place_id) return &p->toc[i];
+		if (p->toc[i].kind == kind && p->toc[i].place_id == id) return &p->toc[i];
 	}
 	return NULL;
 }
 
-static int handle_place(hwpk_serve_state *st, const char *id_str, hw_app_http_resp *resp) {
-	uint64_t place_id = 0;
-	if (parse_u64_strict(id_str, &place_id) != 0) {
-		return hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid place id\"}") == 0 ? 1 : -1;
+static const hwpk_toc_rec *find_place_in_pack(const hwpk_pack *p, uint64_t place_id) {
+	return find_toc_by_id_kind(p, place_id, HWPK_ENTRY_PLACE);
+}
+
+static const hwpk_toc_rec *find_asset_in_pack(const hwpk_pack *p, uint64_t asset_id) {
+	return find_toc_by_id_kind(p, asset_id, HWPK_ENTRY_ASSET);
+}
+
+static int handle_asset_by_id(hwpk_serve_state *st, const hw_app_http_req *req, const char *id_str,
+                              hw_app_http_resp *resp) {
+	uint64_t asset_id = 0;
+	if (parse_u64_strict(id_str, &asset_id) != 0 || asset_id == 0) {
+		return resp_set_json_for_req(req, resp, 400, "{\"error\":\"invalid asset id\"}");
 	}
 
+	const char *inm = req_get_hdr(req, "If-None-Match");
 	uint8_t *payload = NULL;
 	size_t payload_len = 0;
 	int cache_hit = 0;
 	char sha_hex[65] = "";
 	char pack_name[128] = "";
 	int found = 0;
+	int not_modified = 0;
+
+	pthread_rwlock_rdlock(&st->rw);
+	for (size_t i = 0; i < st->pack_count; i++) {
+		const hwpk_toc_rec *e = find_asset_in_pack(&st->packs[i], asset_id);
+		if (!e) continue;
+		found = 1;
+		hex_encode(e->content_sha256, HW_SHA256_LEN, sha_hex);
+		snprintf(pack_name, sizeof(pack_name), "%s", st->packs[i].name);
+		if (inm && etag_matches_if_none_match(inm, sha_hex)) {
+			not_modified = 1;
+			break;
+		}
+		if (extract_toc_payload(st, &st->packs[i], e, &payload, &payload_len, &cache_hit) != 0) {
+			pthread_rwlock_unlock(&st->rw);
+			return resp_set_json_for_req(req, resp, 502, "{\"error\":\"failed to extract or verify asset\"}");
+		}
+		break;
+	}
+	pthread_rwlock_unlock(&st->rw);
+
+	if (!found) {
+		return resp_set_json_for_req(req, resp, 404, "{\"error\":\"asset not found\"}");
+	}
+	if (not_modified) {
+		return resp_set_not_modified(resp, sha_hex, pack_name, "public, max-age=31536000, immutable");
+	}
+
+	const char *ctype = sniff_content_type(payload, payload_len, 0);
+	int rc = send_ranged_payload(req, resp, payload, payload_len, ctype, sha_hex, pack_name, cache_hit,
+	                             "public, max-age=31536000, immutable");
+	free(payload);
+	return rc;
+}
+
+static int handle_assets_list(hwpk_serve_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	uint64_t limit = 200;
+	uint64_t offset = 0;
+	char qbuf[32];
+	if (query_get_param(req->query, "limit", qbuf, sizeof(qbuf)) == 0) {
+		uint64_t v = 0;
+		if (parse_u64_strict(qbuf, &v) == 0 && v > 0) limit = v > 2000 ? 2000 : v;
+	}
+	if (query_get_param(req->query, "offset", qbuf, sizeof(qbuf)) == 0) {
+		uint64_t v = 0;
+		if (parse_u64_strict(qbuf, &v) == 0) offset = v;
+	}
+
+	jbuf jb = {0};
+	pthread_rwlock_rdlock(&st->rw);
+	jb_fmt(&jb, "{\"asset_count\":%zu,\"offset\":%" PRIu64 ",\"limit\":%" PRIu64 ",\"assets\":[", st->total_assets,
+	       offset, limit);
+
+	uint64_t seen = 0;
+	uint64_t emitted = 0;
+	for (size_t i = 0; i < st->pack_count && emitted < limit; i++) {
+		const hwpk_pack *p = &st->packs[i];
+		for (uint32_t j = 0; j < p->hdr.toc_count && emitted < limit; j++) {
+			const hwpk_toc_rec *e = &p->toc[j];
+			if (e->kind != HWPK_ENTRY_ASSET) continue;
+			if (seen++ < offset) continue;
+			if (emitted > 0) jb_append(&jb, ",", 1);
+
+			char sha_hex[65];
+			hex_encode(e->content_sha256, HW_SHA256_LEN, sha_hex);
+			const char *ename = (e->name_str_id < p->string_count) ? p->strings[e->name_str_id] : "";
+
+			jb_fmt(&jb, "{\"asset_id\":%" PRIu64 ",\"pack\":", e->place_id);
+			jb_str(&jb, p->name);
+			jb_append(&jb, ",\"name\":", 8);
+			jb_str(&jb, ename);
+			jb_fmt(&jb, ",\"raw_len\":%" PRIu32 ",\"comp_len\":%" PRIu32 ",\"codec\":%u,\"sha256\":\"%s\"}", e->raw_len,
+			       e->comp_len, (unsigned)e->codec, sha_hex);
+			emitted++;
+		}
+	}
+	pthread_rwlock_unlock(&st->rw);
+	jb_append(&jb, "]}", 2);
+
+	if (jb.oom || !jb.data) {
+		free(jb.data);
+		return resp_set_json_for_req(req, resp, 500, "{\"error\":\"oom\"}");
+	}
+	int rc = resp_set_json_for_req(req, resp, 200, jb.data);
+	free(jb.data);
+	return rc;
+}
+
+// ---- Place asset-reference manifest scanner (XML + binary .rbxl/.rbxm) ------------------------
+
+#define HWPK_MAX_MANIFEST_ASSETS 4096u
+
+typedef struct id_set {
+	uint64_t *ids;
+	size_t count;
+	size_t cap;
+} id_set;
+
+static void id_set_add(id_set *s, uint64_t id) {
+	if (id == 0 || s->count >= HWPK_MAX_MANIFEST_ASSETS) return;
+	for (size_t i = 0; i < s->count; i++) {
+		if (s->ids[i] == id) return;
+	}
+	if (s->count == s->cap) {
+		size_t ncap = s->cap ? s->cap * 2u : 64u;
+		if (ncap > HWPK_MAX_MANIFEST_ASSETS) ncap = HWPK_MAX_MANIFEST_ASSETS;
+		uint64_t *ni = realloc(s->ids, ncap * sizeof(*ni));
+		if (!ni) return;
+		s->ids = ni;
+		s->cap = ncap;
+	}
+	s->ids[s->count++] = id;
+}
+
+static uint64_t scan_ascii_digits(const uint8_t *buf, size_t len, size_t pos, size_t *end_out) {
+	uint64_t v = 0;
+	size_t start = pos;
+	while (pos < len && buf[pos] >= '0' && buf[pos] <= '9') {
+		uint64_t d = (uint64_t)(buf[pos] - '0');
+		if (v > (UINT64_MAX - d) / 10u) return 0;
+		v = v * 10u + d;
+		pos++;
+	}
+	*end_out = pos;
+	return (pos > start) ? v : 0;
+}
+
+static int buf_contains_ascii(const uint8_t *buf, size_t len, const char *needle) {
+	size_t nlen = strlen(needle);
+	if (nlen == 0 || len < nlen) return 0;
+	for (size_t i = 0; i + nlen <= len; i++) {
+		if (buf[i] == (uint8_t)needle[0] && memcmp(buf + i, needle, nlen) == 0) return 1;
+	}
+	return 0;
+}
+
+static void scan_place_asset_refs(const uint8_t *buf, size_t len, id_set *out) {
+	// Scan for both `rbxassetid://<id>` and `id=<id>` (from roblox.com/asset/?id=<id>).
+	// Works across XML (.rbxlx) and uncompressed string segments of binary (.rbxl/.rbxm).
+	static const char P_RBXASSET[] = "rbxassetid://";
+	static const size_t L_RBXASSET = sizeof(P_RBXASSET) - 1;
+	static const char P_ASSETQ[] = "/asset/?id=";
+	static const size_t L_ASSETQ = sizeof(P_ASSETQ) - 1;
+	static const char P_ASSETQ_AMP[] = "asset/?id=";
+	static const size_t L_ASSETQ_AMP = sizeof(P_ASSETQ_AMP) - 1;
+	static const char P_AMP_ID[] = "&amp;id=";
+	static const size_t L_AMP_ID = sizeof(P_AMP_ID) - 1;
+	static const char P_RAW_AMP_ID[] = "&id=";
+	static const size_t L_RAW_AMP_ID = sizeof(P_RAW_AMP_ID) - 1;
+
+	size_t i = 0;
+	while (i < len) {
+		if (i + L_RBXASSET < len && (buf[i] == 'r' || buf[i] == 'R') &&
+		    strncasecmp((const char *)(buf + i), P_RBXASSET, L_RBXASSET) == 0) {
+			size_t end = i + L_RBXASSET;
+			uint64_t id = scan_ascii_digits(buf, len, i + L_RBXASSET, &end);
+			id_set_add(out, id);
+			i = end;
+			continue;
+		}
+		if (i + L_ASSETQ < len && buf[i] == '/' && strncasecmp((const char *)(buf + i), P_ASSETQ, L_ASSETQ) == 0) {
+			size_t end = i + L_ASSETQ;
+			uint64_t id = scan_ascii_digits(buf, len, i + L_ASSETQ, &end);
+			id_set_add(out, id);
+			i = end;
+			continue;
+		}
+		if (i + L_ASSETQ_AMP < len && (buf[i] == 'a' || buf[i] == 'A') &&
+		    strncasecmp((const char *)(buf + i), P_ASSETQ_AMP, L_ASSETQ_AMP) == 0) {
+			size_t end = i + L_ASSETQ_AMP;
+			uint64_t id = scan_ascii_digits(buf, len, i + L_ASSETQ_AMP, &end);
+			id_set_add(out, id);
+			i = end;
+			continue;
+		}
+		if (i + L_AMP_ID < len && buf[i] == '&' && strncasecmp((const char *)(buf + i), P_AMP_ID, L_AMP_ID) == 0) {
+			size_t back = (i > 48) ? (i - 48) : 0;
+			if (buf_contains_ascii(buf + back, i - back, "asset") ||
+			    buf_contains_ascii(buf + back, i - back, "rbxthumb")) {
+				size_t end = i + L_AMP_ID;
+				uint64_t id = scan_ascii_digits(buf, len, i + L_AMP_ID, &end);
+				id_set_add(out, id);
+				i = end;
+				continue;
+			}
+		}
+		if (i + L_RAW_AMP_ID < len && buf[i] == '&' &&
+		    strncasecmp((const char *)(buf + i), P_RAW_AMP_ID, L_RAW_AMP_ID) == 0) {
+			size_t back = (i > 48) ? (i - 48) : 0;
+			if (buf_contains_ascii(buf + back, i - back, "asset") ||
+			    buf_contains_ascii(buf + back, i - back, "rbxthumb")) {
+				size_t end = i + L_RAW_AMP_ID;
+				uint64_t id = scan_ascii_digits(buf, len, i + L_RAW_AMP_ID, &end);
+				id_set_add(out, id);
+				i = end;
+				continue;
+			}
+		}
+		i++;
+	}
+}
+
+static int handle_place_manifest(hwpk_serve_state *st, const hw_app_http_req *req, const char *id_str,
+                                 hw_app_http_resp *resp) {
+	uint64_t place_id = 0;
+	if (parse_u64_strict(id_str, &place_id) != 0) {
+		return resp_set_json_for_req(req, resp, 400, "{\"error\":\"invalid place id\"}");
+	}
+
+	const char *inm = req_get_hdr(req, "If-None-Match");
+	uint8_t *payload = NULL;
+	size_t payload_len = 0;
+	int cache_hit = 0;
+	char sha_hex[65] = "";
+	char pack_name[128] = "";
+	int found = 0;
+	int not_modified = 0;
 
 	pthread_rwlock_rdlock(&st->rw);
 	for (size_t i = 0; i < st->pack_count; i++) {
@@ -1923,46 +2360,161 @@ static int handle_place(hwpk_serve_state *st, const char *id_str, hw_app_http_re
 		found = 1;
 		hex_encode(e->content_sha256, HW_SHA256_LEN, sha_hex);
 		snprintf(pack_name, sizeof(pack_name), "%s", st->packs[i].name);
+		if (inm && etag_matches_if_none_match(inm, sha_hex)) {
+			not_modified = 1;
+			break;
+		}
 		if (extract_toc_payload(st, &st->packs[i], e, &payload, &payload_len, &cache_hit) != 0) {
 			pthread_rwlock_unlock(&st->rw);
-			return hw_app_http_resp_set_json(resp, 502, "{\"error\":\"failed to extract or verify place\"}") == 0 ? 1
-			                                                                                                      : -1;
+			return resp_set_json_for_req(req, resp, 502, "{\"error\":\"failed to extract or verify place\"}");
 		}
 		break;
 	}
 	pthread_rwlock_unlock(&st->rw);
 
 	if (!found) {
-		return hw_app_http_resp_set_json(resp, 404, "{\"error\":\"place not found\"}") == 0 ? 1 : -1;
+		return resp_set_json_for_req(req, resp, 404, "{\"error\":\"place not found\"}");
+	}
+	if (not_modified) {
+		return resp_set_not_modified(resp, sha_hex, pack_name, "public, max-age=3600");
 	}
 
-	resp->status = 200;
-	if (payload_len >= 7 && memcmp(payload, "<roblox", 7) == 0) {
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/xml");
-	} else {
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+	id_set refs = {0};
+	scan_place_asset_refs(payload, payload_len, &refs);
+
+	const char *fmt = "unknown";
+	if (payload_len >= 8 && memcmp(payload, "<roblox!", 8) == 0) {
+		fmt = "rbxl";
+	} else if (payload_len >= 7 && (memcmp(payload, "<roblox", 7) == 0 || memcmp(payload, "<?xml", 5) == 0)) {
+		fmt = "rbxlx";
+	}
+	int has_terrain = buf_contains_ascii(payload, payload_len, "SmoothGrid");
+	int has_meshpart = buf_contains_ascii(payload, payload_len, "MeshPart");
+	int has_union = buf_contains_ascii(payload, payload_len, "UnionOperation");
+	free(payload);
+
+	jbuf jb = {0};
+	size_t avail = 0;
+	size_t missing = 0;
+
+	// Build asset entries while holding rwlock to match mounted packs.
+	jbuf items = {0};
+	pthread_rwlock_rdlock(&st->rw);
+	for (size_t k = 0; k < refs.count; k++) {
+		uint64_t aid = refs.ids[k];
+		const hwpk_toc_rec *hit = NULL;
+		const char *hit_pack = NULL;
+		for (size_t i = 0; i < st->pack_count; i++) {
+			hit = find_asset_in_pack(&st->packs[i], aid);
+			if (hit) {
+				hit_pack = st->packs[i].name;
+				break;
+			}
+		}
+		if (k > 0) jb_append(&items, ",", 1);
+		if (hit) {
+			avail++;
+			char asha[65];
+			hex_encode(hit->content_sha256, HW_SHA256_LEN, asha);
+			jb_fmt(&items, "{\"id\":%" PRIu64 ",\"in_pack\":true,\"pack\":", aid);
+			jb_str(&items, hit_pack);
+			jb_fmt(&items, ",\"sha256\":\"%s\",\"raw_len\":%" PRIu32 "}", asha, hit->raw_len);
+		} else {
+			missing++;
+			jb_fmt(&items, "{\"id\":%" PRIu64 ",\"in_pack\":false}", aid);
+		}
+	}
+	pthread_rwlock_unlock(&st->rw);
+	free(refs.ids);
+
+	jb_fmt(&jb, "{\"place_id\":%" PRIu64 ",\"pack\":", place_id);
+	jb_str(&jb, pack_name);
+	jb_fmt(&jb,
+	       ",\"place_sha256\":\"%s\",\"format\":\"%s\",\"has_terrain\":%s,\"has_meshpart\":%s,"
+	       "\"has_union\":%s,\"asset_count\":%zu,\"available_count\":%zu,\"missing_count\":%zu,\"assets\":[",
+	       sha_hex, fmt, has_terrain ? "true" : "false", has_meshpart ? "true" : "false",
+	       has_union ? "true" : "false", avail + missing, avail, missing);
+	if (items.data && items.len > 0) jb_append(&jb, items.data, items.len);
+	jb_append(&jb, "]}", 2);
+	free(items.data);
+
+	if (jb.oom || !jb.data) {
+		free(jb.data);
+		return resp_set_json_for_req(req, resp, 500, "{\"error\":\"oom\"}");
 	}
 	resp_add_hdr(resp, "ETag: \"%s\"", sha_hex);
 	resp_add_hdr(resp, "X-HWPK-Pack: %s", pack_name);
 	resp_add_hdr(resp, "X-HWPK-Cache: %s", cache_hit ? "HIT" : "MISS");
-	resp_add_hdr(resp, "Cache-Control: public, max-age=86400");
-
-	int rc = hw_app_http_resp_set_body(resp, payload, payload_len);
-	free(payload);
-	return rc == 0 ? 1 : -1;
+	resp_add_hdr(resp, "Cache-Control: public, max-age=3600");
+	int rc = resp_set_json_for_req(req, resp, 200, jb.data);
+	free(jb.data);
+	return rc;
 }
 
-static int handle_asset(hwpk_serve_state *st, const char *sha_str, hw_app_http_resp *resp) {
+static int handle_place(hwpk_serve_state *st, const hw_app_http_req *req, const char *id_str, hw_app_http_resp *resp) {
+	uint64_t place_id = 0;
+	if (parse_u64_strict(id_str, &place_id) != 0) {
+		return resp_set_json_for_req(req, resp, 400, "{\"error\":\"invalid place id\"}");
+	}
+
+	const char *inm = req_get_hdr(req, "If-None-Match");
+	uint8_t *payload = NULL;
+	size_t payload_len = 0;
+	int cache_hit = 0;
+	char sha_hex[65] = "";
+	char pack_name[128] = "";
+	int found = 0;
+	int not_modified = 0;
+
+	pthread_rwlock_rdlock(&st->rw);
+	for (size_t i = 0; i < st->pack_count; i++) {
+		const hwpk_toc_rec *e = find_place_in_pack(&st->packs[i], place_id);
+		if (!e) continue;
+		found = 1;
+		hex_encode(e->content_sha256, HW_SHA256_LEN, sha_hex);
+		snprintf(pack_name, sizeof(pack_name), "%s", st->packs[i].name);
+		if (inm && etag_matches_if_none_match(inm, sha_hex)) {
+			not_modified = 1;
+			break;
+		}
+		if (extract_toc_payload(st, &st->packs[i], e, &payload, &payload_len, &cache_hit) != 0) {
+			pthread_rwlock_unlock(&st->rw);
+			return resp_set_json_for_req(req, resp, 502, "{\"error\":\"failed to extract or verify place\"}");
+		}
+		break;
+	}
+	pthread_rwlock_unlock(&st->rw);
+
+	if (!found) {
+		return resp_set_json_for_req(req, resp, 404, "{\"error\":\"place not found\"}");
+	}
+	if (not_modified) {
+		return resp_set_not_modified(resp, sha_hex, pack_name, "public, max-age=86400");
+	}
+
+	const char *ctype = sniff_content_type(payload, payload_len, 1);
+	int rc = send_ranged_payload(req, resp, payload, payload_len, ctype, sha_hex, pack_name, cache_hit,
+	                             "public, max-age=86400");
+	free(payload);
+	return rc;
+}
+
+static int handle_asset(hwpk_serve_state *st, const hw_app_http_req *req, const char *sha_str, hw_app_http_resp *resp) {
 	uint8_t target_sha[HW_SHA256_LEN];
 	if (hex_decode_sha256(sha_str, target_sha) != 0) {
-		return hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid sha256\"}") == 0 ? 1 : -1;
+		return resp_set_json_for_req(req, resp, 400, "{\"error\":\"invalid sha256\"}");
 	}
+
+	char sha_hex[65];
+	hex_encode(target_sha, HW_SHA256_LEN, sha_hex);
+	const char *inm = req_get_hdr(req, "If-None-Match");
 
 	uint8_t *payload = NULL;
 	size_t payload_len = 0;
 	int cache_hit = 0;
 	char pack_name[128] = "";
 	int found = 0;
+	int not_modified = 0;
 
 	pthread_rwlock_rdlock(&st->rw);
 	for (size_t i = 0; i < st->pack_count && !found; i++) {
@@ -1971,10 +2523,13 @@ static int handle_asset(hwpk_serve_state *st, const char *sha_str, hw_app_http_r
 			if (p->toc[j].kind == HWPK_ENTRY_ASSET && ct_memeq(p->toc[j].content_sha256, target_sha, HW_SHA256_LEN)) {
 				found = 1;
 				snprintf(pack_name, sizeof(pack_name), "%s", p->name);
+				if (inm && etag_matches_if_none_match(inm, sha_hex)) {
+					not_modified = 1;
+					break;
+				}
 				if (extract_toc_payload(st, p, &p->toc[j], &payload, &payload_len, &cache_hit) != 0) {
 					pthread_rwlock_unlock(&st->rw);
-					return hw_app_http_resp_set_json(resp, 502, "{\"error\":\"failed to extract asset\"}") == 0 ? 1
-					                                                                                            : -1;
+					return resp_set_json_for_req(req, resp, 502, "{\"error\":\"failed to extract asset\"}");
 				}
 				break;
 			}
@@ -1984,10 +2539,13 @@ static int handle_asset(hwpk_serve_state *st, const char *sha_str, hw_app_http_r
 			if (ct_memeq(p->cas[j].sha256, target_sha, HW_SHA256_LEN)) {
 				found = 1;
 				snprintf(pack_name, sizeof(pack_name), "%s", p->name);
+				if (inm && etag_matches_if_none_match(inm, sha_hex)) {
+					not_modified = 1;
+					break;
+				}
 				if (extract_cas_payload(st, p, &p->cas[j], &payload, &payload_len, &cache_hit) != 0) {
 					pthread_rwlock_unlock(&st->rw);
-					return hw_app_http_resp_set_json(resp, 502, "{\"error\":\"failed to extract cas blob\"}") == 0 ? 1
-					                                                                                               : -1;
+					return resp_set_json_for_req(req, resp, 502, "{\"error\":\"failed to extract cas blob\"}");
 				}
 				break;
 			}
@@ -1996,30 +2554,25 @@ static int handle_asset(hwpk_serve_state *st, const char *sha_str, hw_app_http_r
 	pthread_rwlock_unlock(&st->rw);
 
 	if (!found) {
-		return hw_app_http_resp_set_json(resp, 404, "{\"error\":\"asset not found\"}") == 0 ? 1 : -1;
+		return resp_set_json_for_req(req, resp, 404, "{\"error\":\"asset not found\"}");
+	}
+	if (not_modified) {
+		return resp_set_not_modified(resp, sha_hex, pack_name, "public, max-age=31536000, immutable");
 	}
 
-	char sha_hex[65];
-	hex_encode(target_sha, HW_SHA256_LEN, sha_hex);
-
-	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
-	resp_add_hdr(resp, "ETag: \"%s\"", sha_hex);
-	resp_add_hdr(resp, "X-HWPK-Pack: %s", pack_name);
-	resp_add_hdr(resp, "X-HWPK-Cache: %s", cache_hit ? "HIT" : "MISS");
-	resp_add_hdr(resp, "Cache-Control: public, max-age=31536000, immutable");
-
-	int rc = hw_app_http_resp_set_body(resp, payload, payload_len);
+	const char *ctype = sniff_content_type(payload, payload_len, 0);
+	int rc = send_ranged_payload(req, resp, payload, payload_len, ctype, sha_hex, pack_name, cache_hit,
+	                             "public, max-age=31536000, immutable");
 	free(payload);
-	return rc == 0 ? 1 : -1;
+	return rc;
 }
 
 static int handle_pack(hwpk_serve_state *st, const hw_app_http_req *req, const char *name, hw_app_http_resp *resp) {
 	if (!valid_pack_name(name)) {
-		return hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid pack name\"}") == 0 ? 1 : -1;
+		return resp_set_json_for_req(req, resp, 400, "{\"error\":\"invalid pack name\"}");
 	}
 	if (!check_pack_auth(st, req, name)) {
-		return hw_app_http_resp_set_json(resp, 403, "{\"error\":\"forbidden\"}") == 0 ? 1 : -1;
+		return resp_set_json_for_req(req, resp, 403, "{\"error\":\"forbidden\"}");
 	}
 
 	const char *range_hdr = req_get_hdr(req, "Range");
@@ -2037,16 +2590,29 @@ static int handle_pack(hwpk_serve_state *st, const hw_app_http_req *req, const c
 	}
 	if (!p) {
 		pthread_rwlock_unlock(&st->rw);
-		return hw_app_http_resp_set_json(resp, 404, "{\"error\":\"pack not found\"}") == 0 ? 1 : -1;
+		return resp_set_json_for_req(req, resp, 404, "{\"error\":\"pack not found\"}");
 	}
 
 	uint64_t total = p->file_size;
+	const char *inm = req_get_hdr(req, "If-None-Match");
+	if (inm && p->index_sha_hex[0] && etag_matches_if_none_match(inm, p->index_sha_hex)) {
+		char etag_copy[65];
+		memcpy(etag_copy, p->index_sha_hex, sizeof(etag_copy));
+		pthread_rwlock_unlock(&st->rw);
+		return resp_set_not_modified(resp, etag_copy, name, "public, max-age=3600");
+	}
 	if (range_hdr && range_hdr[0]) {
 		if (parse_byte_range(range_hdr, total, &rstart, &rend) != 0) {
 			pthread_rwlock_unlock(&st->rw);
 			resp->status = 416;
 			snprintf(resp->content_type, sizeof(resp->content_type), "application/json");
+			resp_add_cors(resp);
 			resp_add_hdr(resp, "Content-Range: bytes */%" PRIu64, total);
+			if (req_is_head(req)) {
+				resp->has_head_len = 1;
+				resp->head_content_length = 33;
+				return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
+			}
 			return hw_app_http_resp_set_body(resp, "{\"error\":\"range not satisfiable\"}", 33) == 0 ? 1 : -1;
 		}
 		is_range = 1;
@@ -2058,24 +2624,33 @@ static int handle_pack(hwpk_serve_state *st, const hw_app_http_req *req, const c
 	uint64_t slice_len = (total > 0) ? (rend - rstart + 1) : 0;
 	if (slice_len > HWPK_MAX_PACK_SLICE) {
 		pthread_rwlock_unlock(&st->rw);
-		return hw_app_http_resp_set_json(resp, 413, "{\"error\":\"requested pack slice too large; use Range\"}") == 0
-		           ? 1
-		           : -1;
+		return resp_set_json_for_req(req, resp, 413, "{\"error\":\"requested pack slice too large; use Range\"}");
+	}
+
+	resp_add_cors(resp);
+	if (p->index_sha_hex[0]) resp_add_hdr(resp, "ETag: \"%s\"", p->index_sha_hex);
+	resp_add_hdr(resp, "Accept-Ranges: bytes");
+	if (is_range) {
+		resp_add_hdr(resp, "Content-Range: bytes %" PRIu64 "-%" PRIu64 "/%" PRIu64, rstart, rend, total);
+	}
+	resp->status = is_range ? 206 : 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+
+	if (req_is_head(req)) {
+		pthread_rwlock_unlock(&st->rw);
+		resp->has_head_len = 1;
+		resp->head_content_length = slice_len;
+		return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
 	}
 
 	uint8_t *buf = NULL;
 	if (slice_len > 0 && fetch_pack_slice(st, p, rstart, (uint32_t)slice_len, &buf) != 0) {
 		pthread_rwlock_unlock(&st->rw);
-		return hw_app_http_resp_set_json(resp, 502, "{\"error\":\"upstream pack read failed\"}") == 0 ? 1 : -1;
+		resp->extra_header_count = 0;
+		return resp_set_json_for_req(req, resp, 502, "{\"error\":\"upstream pack read failed\"}");
 	}
 	pthread_rwlock_unlock(&st->rw);
 
-	resp->status = is_range ? 206 : 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
-	resp_add_hdr(resp, "Accept-Ranges: bytes");
-	if (is_range) {
-		resp_add_hdr(resp, "Content-Range: bytes %" PRIu64 "-%" PRIu64 "/%" PRIu64, rstart, rend, total);
-	}
 	int rc = hw_app_http_resp_set_body(resp, buf ? buf : (const uint8_t *)"", (size_t)slice_len);
 	free(buf);
 	return rc == 0 ? 1 : -1;
@@ -2201,7 +2776,9 @@ static void *hwpk_serve_init(const hw_app_host_ctx *host, char *err, size_t err_
 		}
 	}
 
-	nvme_cache_init(&st->cache, cache_dir, cache_mb * 1024ULL * 1024ULL);
+	uint64_t max_mb = UINT64_MAX / (1024ULL * 1024ULL);
+	uint64_t cache_max_bytes = (cache_mb > max_mb) ? UINT64_MAX : (cache_mb * 1024ULL * 1024ULL);
+	nvme_cache_init(&st->cache, cache_dir, cache_max_bytes);
 	state_reload_packs(st);
 	return st;
 }
@@ -2216,24 +2793,51 @@ static int hwpk_serve_on_http(void *state, const hw_app_http_req *req, hw_app_ht
 	const char *sub = req->path + plen;
 	if (sub[0] != '\0' && sub[0] != '/') return 0;
 
+	// Reject any raw or percent-encoded path traversal attempt early (before OPTIONS too).
+	if (strstr(sub, "..") != NULL || strchr(sub, '\\') != NULL || has_encoded_traversal(sub)) {
+		return resp_set_json_for_req(req, resp, 400, "{\"error\":\"invalid path\"}");
+	}
+
+	if (req->method && strcmp(req->method, "OPTIONS") == 0) {
+		resp->status = 204;
+		resp->content_type[0] = '\0';
+		resp_add_cors(resp);
+		resp_add_hdr(resp, "Access-Control-Allow-Methods: GET, HEAD, OPTIONS");
+		resp_add_hdr(resp, "Access-Control-Allow-Headers: Range, If-None-Match, X-HWPK-Token, X-HWPK-Exp");
+		resp_add_hdr(resp, "Access-Control-Max-Age: 86400");
+		return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
+	}
+
 	if (!req->method || (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0)) {
-		return hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}") == 0 ? 1 : -1;
+		resp_add_hdr(resp, "Allow: GET, HEAD, OPTIONS");
+		return resp_set_json_for_req(req, resp, 405, "{\"error\":\"method not allowed\"}");
 	}
 
-	// Reject any path traversal attempt early.
-	if (strstr(sub, "..") != NULL || strchr(sub, '\\') != NULL) {
-		return hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid path\"}") == 0 ? 1 : -1;
-	}
-
-	if (strcmp(sub, "/health") == 0) return handle_health(st, resp);
+	if (strcmp(sub, "/health") == 0) return handle_health(st, req, resp);
 	if (strcmp(sub, "/index") == 0 || strcmp(sub, "") == 0 || strcmp(sub, "/") == 0) {
 		return handle_index(st, req, resp);
 	}
-	if (strncmp(sub, "/place/", 7) == 0) return handle_place(st, sub + 7, resp);
-	if (strncmp(sub, "/asset/", 7) == 0) return handle_asset(st, sub + 7, resp);
+	if (strcmp(sub, "/assets") == 0) return handle_assets_list(st, req, resp);
+	if (strncmp(sub, "/place/", 7) == 0) {
+		const char *rest = sub + 7;
+		const char *slash = strchr(rest, '/');
+		if (slash && strcmp(slash, "/manifest") == 0) {
+			char id_buf[32];
+			size_t ilen = (size_t)(slash - rest);
+			if (ilen == 0 || ilen >= sizeof(id_buf)) {
+				return resp_set_json_for_req(req, resp, 400, "{\"error\":\"invalid place id\"}");
+			}
+			memcpy(id_buf, rest, ilen);
+			id_buf[ilen] = '\0';
+			return handle_place_manifest(st, req, id_buf, resp);
+		}
+		return handle_place(st, req, rest, resp);
+	}
+	if (strncmp(sub, "/asset-id/", 10) == 0) return handle_asset_by_id(st, req, sub + 10, resp);
+	if (strncmp(sub, "/asset/", 7) == 0) return handle_asset(st, req, sub + 7, resp);
 	if (strncmp(sub, "/pack/", 6) == 0) return handle_pack(st, req, sub + 6, resp);
 
-	return hw_app_http_resp_set_json(resp, 404, "{\"error\":\"not found\"}") == 0 ? 1 : -1;
+	return resp_set_json_for_req(req, resp, 404, "{\"error\":\"not found\"}");
 }
 
 static int hwpk_serve_on_reload(void *state, char *err, size_t err_cap) {

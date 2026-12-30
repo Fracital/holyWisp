@@ -276,8 +276,10 @@ static const char *slugify_title(str_arena *arena, const char *title, size_t fal
 // ---- Zero-extra-allocation HTTP response writer -----------------------------------------------
 
 static int resp_reserve(hw_app_http_resp *resp, size_t extra) {
-	if (resp->body_len + extra <= resp->body_cap) return 0;
+	if (extra > SIZE_MAX - resp->body_len) return -1;
 	size_t need = resp->body_len + extra;
+	if (need == SIZE_MAX) return -1;
+	if (need <= resp->body_cap) return 0;
 	size_t new_cap = resp->body_cap > 0 ? resp->body_cap * 2u : 1024u;
 	if (new_cap < 1024u) new_cap = 1024u;
 	while (new_cap < need) {
@@ -759,6 +761,7 @@ static int json_parse_bool(const char *p, const char *end, int *out, const char 
 // ---- Open-addressed index table helpers -------------------------------------------------------
 
 static int table_init(idx_table *t, size_t count) {
+	if (count > SIZE_MAX / 4u) return -1;
 	size_t cap = 16;
 	while (cap < count * 2u + 8u) cap <<= 1;
 	t->slots = calloc(cap, sizeof(*t->slots));
@@ -905,7 +908,12 @@ static char *read_whole_file(const char *path, size_t *out_len) {
 		return NULL;
 	}
 	size_t rd = fread(buf, 1, n, fp);
+	int read_err = ferror(fp);
 	fclose(fp);
+	if (read_err) {
+		free(buf);
+		return NULL;
+	}
 	buf[rd] = '\0';
 	*out_len = rd;
 	return buf;
@@ -1012,6 +1020,30 @@ static void enrich_place_from_manifest(archive_place *v, const archive_index *id
 	if (v->sha256[0] == '\0') v->sha256 = m->sha256;
 }
 
+static int is_place_variant(const archive_place *pl);
+
+static void table_insert_u64_place(idx_table *t, uint64_t key, uint32_t value, const archive_place *places) {
+	if (!t->slots || key == 0) return;
+	uint64_t h = hash_u64(key);
+	size_t pos = (size_t)h & t->mask;
+	for (size_t i = 0; i < t->cap; i++) {
+		if (!t->slots[pos].used) {
+			t->slots[pos].hash = key;
+			t->slots[pos].value = value;
+			t->slots[pos].used = 1;
+			return;
+		}
+		if (t->slots[pos].hash == key) {
+			// Prefer .rbxl/.rbxlx place files over non-place entries (e.g. .rbxm) sharing the same place_id.
+			if (!is_place_variant(&places[t->slots[pos].value]) && is_place_variant(&places[value])) {
+				t->slots[pos].value = value;
+			}
+			return;
+		}
+		pos = (pos + 1u) & t->mask;
+	}
+}
+
 static void parse_manifest_jsonl(archive_index *idx, const char *path) {
 	size_t len = 0;
 	char *data = read_whole_file(path, &len);
@@ -1052,7 +1084,8 @@ static void parse_manifest_jsonl(archive_index *idx, const char *path) {
 	    table_init(&idx->place_by_path, idx->place_count) == 0) {
 		for (size_t i = 0; i < idx->place_count; i++) {
 			if (idx->places[i].place_id_guess > 0) {
-				table_insert_u64(&idx->place_by_id, (uint64_t)idx->places[i].place_id_guess, (uint32_t)i);
+				table_insert_u64_place(&idx->place_by_id, (uint64_t)idx->places[i].place_id_guess, (uint32_t)i,
+				                       idx->places);
 			}
 			if (idx->places[i].sha256[0] != '\0') {
 				table_insert_str(&idx->place_by_sha, idx->places[i].sha256, (uint32_t)i, key_place_sha, idx);
@@ -1084,12 +1117,12 @@ static int parse_game_object(archive_index *idx, const char *p, const char *end,
 	for (;;) {
 		char key[64];
 		const char *after_key = NULL;
-		if (json_parse_str_buf(p, end, key, sizeof(key), &after_key) != 0) return -1;
+		if (json_parse_str_buf(p, end, key, sizeof(key), &after_key) != 0) goto fail;
 		p = json_skip_ws(after_key, end);
-		if (p >= end || *p != ':') return -1;
+		if (p >= end || *p != ':') goto fail;
 		p = json_skip_ws(p + 1, end);
 		const char *val_end = json_skip_value(p, end);
-		if (!val_end) return -1;
+		if (!val_end) goto fail;
 
 		if (*p != 'n') {
 			const char *ign = NULL;
@@ -1104,7 +1137,8 @@ static int parse_game_object(archive_index *idx, const char *p, const char *end,
 					const char *s = json_parse_str_arena(&idx->arena, p, val_end, &ign);
 					if (s) out->era = s;
 				} else {
-					out->era = arena_strdup_n(&idx->arena, p, (size_t)(val_end - p));
+					const char *s = arena_strdup_n(&idx->arena, p, (size_t)(val_end - p));
+					if (s) out->era = s;
 				}
 			} else if (strcmp(key, "year") == 0) {
 				int64_t v = 0;
@@ -1189,7 +1223,7 @@ static int parse_game_object(archive_index *idx, const char *p, const char *end,
 		}
 
 		p = json_skip_ws(val_end, end);
-		if (p >= end) return -1;
+		if (p >= end) goto fail;
 		if (*p == ',') {
 			p++;
 			continue;
@@ -1198,7 +1232,7 @@ static int parse_game_object(archive_index *idx, const char *p, const char *end,
 			*next = p + 1;
 			break;
 		}
-		return -1;
+		goto fail;
 	}
 
 	if (out->canonical_id[0] == '\0') {
@@ -1217,6 +1251,15 @@ static int parse_game_object(archive_index *idx, const char *p, const char *end,
 		out->reported_variant_count = out->variant_count;
 	}
 	return 0;
+
+fail:
+	free(out->place_ids);
+	out->place_ids = NULL;
+	out->place_id_count = 0;
+	free(out->variants);
+	out->variants = NULL;
+	out->variant_count = 0;
+	return -1;
 }
 
 static void parse_games_array(archive_index *idx, const char *p, const char *end) {
@@ -1380,7 +1423,8 @@ static int parse_meta_object(str_arena *arena, const char *p, const char *end, a
 					const char *s = json_parse_str_arena(arena, p, ve, &ign);
 					if (s) out->epoch = s;
 				} else {
-					out->epoch = arena_strdup_n(arena, p, (size_t)(ve - p));
+					const char *s = arena_strdup_n(arena, p, (size_t)(ve - p));
+					if (s) out->epoch = s;
 				}
 			} else if (strcmp(key, "capture_timestamp") == 0 && *p == '"') {
 				const char *s = json_parse_str_arena(arena, p, ve, &ign);
@@ -1651,7 +1695,9 @@ static archive_index *archive_index_build(const char *manifest_path, const char 
 
 	// Build game lookup tables.
 	size_t total_pids = 0;
-	for (size_t i = 0; i < idx->game_count; i++) total_pids += idx->games[i].place_id_count;
+	for (size_t i = 0; i < idx->game_count; i++) {
+		total_pids += idx->games[i].place_id_count + idx->games[i].variant_count;
+	}
 
 	if (table_init(&idx->game_by_id, idx->game_count) != 0 || table_init(&idx->game_by_title, idx->game_count) != 0 ||
 	    table_init(&idx->game_by_place_id, total_pids) != 0) {
@@ -1665,6 +1711,15 @@ static archive_index *archive_index_build(const char *manifest_path, const char 
 		table_insert_str(&idx->game_by_title, g->canonical_title, (uint32_t)i, key_game_title, idx);
 		for (size_t j = 0; j < g->place_id_count; j++) {
 			table_insert_u64(&idx->game_by_place_id, (uint64_t)g->place_ids[j], (uint32_t)i);
+		}
+	}
+	// Index variant place_id_guess values after explicit place_ids so explicit mappings keep priority.
+	for (size_t i = 0; i < idx->game_count; i++) {
+		archive_game *g = &idx->games[i];
+		for (size_t j = 0; j < g->variant_count; j++) {
+			if (g->variants[j].place_id_guess > 0) {
+				table_insert_u64(&idx->game_by_place_id, (uint64_t)g->variants[j].place_id_guess, (uint32_t)i);
+			}
 		}
 	}
 
@@ -1787,11 +1842,41 @@ static void archive_maybe_reload(archive_state *st, int force) {
 
 // ---- JSON emitters (write directly into hw_app_http_resp) -------------------------------------
 
-static int emit_place(hw_app_http_resp *resp, const archive_place *pl, int include_place_id) {
+static int has_path_traversal(const char *s) {
+	if (!s || !*s) return 0;
+	if (s[0] == '/' || strchr(s, '\\') != NULL) return 1;
+	const char *p = s;
+	while (*p) {
+		if (p[0] == '.' && p[1] == '.' && (p[2] == '\0' || p[2] == '/')) return 1;
+		const char *slash = strchr(p, '/');
+		if (!slash) break;
+		p = slash + 1;
+	}
+	return 0;
+}
+
+static int str_ends_with_ci(const char *s, const char *suffix) {
+	if (!s || !suffix) return 0;
+	size_t slen = strlen(s);
+	size_t suflen = strlen(suffix);
+	if (slen < suflen) return 0;
+	return strcasecmp(s + slen - suflen, suffix) == 0;
+}
+
+static int is_place_variant(const archive_place *pl) {
+	if (!pl) return 0;
+	if (pl->kind && pl->kind[0] != '\0') {
+		if (strcasecmp(pl->kind, "rbxl") == 0 || strcasecmp(pl->kind, "rbxlx") == 0) return 1;
+	}
+	return str_ends_with_ci(pl->name, ".rbxl") || str_ends_with_ci(pl->name, ".rbxlx") ||
+	       str_ends_with_ci(pl->item_path, ".rbxl") || str_ends_with_ci(pl->item_path, ".rbxlx");
+}
+
+static int emit_place_ex(hw_app_http_resp *resp, const archive_place *pl, int include_place_id, int64_t pid_override) {
 	if (resp_putc(resp, '{') != 0) return -1;
 	if (include_place_id) {
-		if (resp_puts(resp, "\"place_id\":") != 0 || resp_i64(resp, pl->place_id_guess) != 0 ||
-		    resp_putc(resp, ',') != 0) {
+		int64_t pid = pl->place_id_guess > 0 ? pl->place_id_guess : pid_override;
+		if (resp_puts(resp, "\"place_id\":") != 0 || resp_i64(resp, pid) != 0 || resp_putc(resp, ',') != 0) {
 			return -1;
 		}
 	}
@@ -1807,6 +1892,10 @@ static int emit_place(hw_app_http_resp *resp, const archive_place *pl, int inclu
 		return -1;
 	}
 	return 0;
+}
+
+static int emit_place(hw_app_http_resp *resp, const archive_place *pl, int include_place_id) {
+	return emit_place_ex(resp, pl, include_place_id, 0);
 }
 
 static int emit_meta_epoch(hw_app_http_resp *resp, const archive_meta_epoch *m) {
@@ -1878,7 +1967,10 @@ static int game_matches_filter(const archive_game *g, const char *era, int era_y
 
 static const archive_game *find_game_by_param(const archive_index *idx, const char *raw_id) {
 	char decoded[256];
-	if (pct_decode(raw_id, strlen(raw_id), 0, decoded, sizeof(decoded)) != 0 || decoded[0] == '\0') return NULL;
+	if (pct_decode(raw_id, strlen(raw_id), 0, decoded, sizeof(decoded)) != 0 || decoded[0] == '\0' ||
+	    has_path_traversal(decoded)) {
+		return NULL;
+	}
 	int32_t gi = table_find_str(&idx->game_by_id, decoded, key_game_id, idx);
 	if (gi < 0) gi = table_find_str(&idx->game_by_title, decoded, key_game_title, idx);
 	if (gi < 0) {
@@ -1986,7 +2078,8 @@ static int file_handle_list_games(archive_state *st, const hw_app_http_req *req,
 	}
 
 	size_t total_pages = total > 0 ? (total + (size_t)limit - 1u) / (size_t)limit : 0;
-	size_t offset = (size_t)(page - 1) * (size_t)limit;
+	int page_in_range = (total > 0 && (uint64_t)(page - 1) < (uint64_t)total_pages);
+	size_t offset = page_in_range ? (size_t)(page - 1) * (size_t)limit : 0;
 
 	resp_begin_json(resp, 200);
 	int err = 0;
@@ -2000,7 +2093,7 @@ static int file_handle_list_games(archive_state *st, const hw_app_http_req *req,
 	}
 
 	// Pass 2: emit the requested page directly into resp->body.
-	if (!err && idx && order && offset < total) {
+	if (!err && idx && order && page_in_range && offset < total) {
 		size_t matched = 0;
 		size_t emitted = 0;
 		for (size_t i = 0; i < idx->game_count && emitted < (size_t)limit; i++) {
@@ -2146,30 +2239,63 @@ static int file_handle_game_variants(archive_state *st, const char *raw_id, hw_a
 }
 
 static int file_handle_place_detail(archive_state *st, const char *raw_id, hw_app_http_resp *resp) {
-	char decoded[128];
-	if (pct_decode(raw_id, strlen(raw_id), 0, decoded, sizeof(decoded)) != 0 || decoded[0] == '\0') {
+	char decoded[ARCHIVE_PATH_CAP];
+	if (pct_decode(raw_id, strlen(raw_id), 0, decoded, sizeof(decoded)) != 0 || decoded[0] == '\0' ||
+	    has_path_traversal(decoded)) {
 		return resp_err(resp, 400, "invalid place id");
 	}
 
 	archive_maybe_reload(st, 0);
 	pthread_rwlock_rdlock(&st->lock);
 	const archive_index *idx = st->idx;
-	int32_t pi = -1;
+	const archive_place *found = NULL;
+	int64_t pid = 0;
 	if (idx) {
-		int64_t pid = 0;
+		int32_t pi = -1;
 		if (parse_i64_strict(decoded, &pid) == 0 && pid > 0) {
 			pi = table_find_u64(&idx->place_by_id, (uint64_t)pid);
 		}
 		if (pi < 0) pi = table_find_str(&idx->place_by_sha, decoded, key_place_sha, idx);
 		if (pi < 0) pi = table_find_str(&idx->place_by_path, decoded, key_place_path, idx);
+		if (pi >= 0) {
+			found = &idx->places[pi];
+		} else if (pid > 0) {
+			int32_t gi = table_find_u64(&idx->game_by_place_id, (uint64_t)pid);
+			if (gi >= 0 && idx->games[gi].variant_count > 0) {
+				const archive_game *g = &idx->games[gi];
+				const archive_place *place_fallback = NULL;
+				for (size_t i = 0; i < g->variant_count; i++) {
+					const archive_place *v = &g->variants[i];
+					if (v->place_id_guess == pid) {
+						found = v;
+						break;
+					}
+					if (!place_fallback && is_place_variant(v)) place_fallback = v;
+				}
+				if (!found) found = place_fallback ? place_fallback : &g->variants[0];
+			}
+		}
+		if (!found) {
+			for (size_t gi = 0; !found && gi < idx->game_count; gi++) {
+				const archive_game *g = &idx->games[gi];
+				for (size_t vi = 0; vi < g->variant_count; vi++) {
+					const archive_place *v = &g->variants[vi];
+					if ((v->sha256[0] != '\0' && strcasecmp(v->sha256, decoded) == 0) ||
+					    (v->item_path[0] != '\0' && strcasecmp(v->item_path, decoded) == 0)) {
+						found = v;
+						break;
+					}
+				}
+			}
+		}
 	}
-	if (pi < 0) {
+	if (!found) {
 		pthread_rwlock_unlock(&st->lock);
 		return resp_err(resp, 404, "place not found");
 	}
 
 	resp_begin_json(resp, 200);
-	int err = emit_place(resp, &idx->places[pi], 1);
+	int err = emit_place_ex(resp, found, 1, pid);
 	pthread_rwlock_unlock(&st->lock);
 	return err == 0 ? 1 : -1;
 }
@@ -2201,8 +2327,23 @@ static const char *pg_col(const hw_app_pg_row *row, size_t idx, const char *fall
 	return row->cols[idx];
 }
 
+static const char *pg_col_nonempty(const hw_app_pg_row *row, size_t idx, const char *fallback) {
+	const char *s = pg_col(row, idx, fallback);
+	return (s && s[0] != '\0') ? s : fallback;
+}
+
 static void pg_ensure_schema(archive_state *st) {
-	if (!st->pg || st->pg_schema_ready) return;
+	if (!st->pg) return;
+	pthread_rwlock_rdlock(&st->lock);
+	int ready = st->pg_schema_ready;
+	pthread_rwlock_unlock(&st->lock);
+	if (ready) return;
+
+	pthread_rwlock_wrlock(&st->lock);
+	if (st->pg_schema_ready) {
+		pthread_rwlock_unlock(&st->lock);
+		return;
+	}
 	static const char ddl_games[] =
 	    "CREATE TABLE IF NOT EXISTS roblox_archive_games ("
 	    "canonical_id TEXT PRIMARY KEY, canonical_title TEXT NOT NULL, era TEXT NOT NULL DEFAULT '', "
@@ -2228,11 +2369,13 @@ static void pg_ensure_schema(archive_state *st) {
 		hw_app_pg_result r;
 		if (pg_exec(st->pg, ddl[i], 0, NULL, &r) != 0) {
 			pg_result_free(&r);
+			pthread_rwlock_unlock(&st->lock);
 			return;
 		}
 		pg_result_free(&r);
 	}
 	st->pg_schema_ready = 1;
+	pthread_rwlock_unlock(&st->lock);
 }
 
 static int file_has_games(archive_state *st);
@@ -2295,10 +2438,15 @@ static int pg_handle_list_games(archive_state *st, const hw_app_http_req *req, h
 		order_sql = "ORDER BY g.variant_count DESC, lower(g.canonical_title) ASC";
 	}
 
+	int64_t offset = INT64_MAX;
+	if ((uint64_t)(page - 1) <= (uint64_t)INT64_MAX / (uint64_t)limit) {
+		offset = (page - 1) * limit;
+	}
+
 	char lim_str[32];
 	char off_str[32];
 	snprintf(lim_str, sizeof(lim_str), "%" PRId64, limit);
-	snprintf(off_str, sizeof(off_str), "%" PRId64, (page - 1) * limit);
+	snprintf(off_str, sizeof(off_str), "%" PRId64, offset);
 
 	char sql[1024];
 	snprintf(sql, sizeof(sql),
@@ -2353,11 +2501,11 @@ static int pg_handle_list_games(archive_state *st, const hw_app_http_req *req, h
 		if (resp_puts(resp, "{\"canonical_id\":") != 0 || resp_json_str(resp, pg_col(r, 0, "")) != 0 ||
 		    resp_puts(resp, ",\"canonical_title\":") != 0 || resp_json_str(resp, pg_col(r, 1, "")) != 0 ||
 		    resp_puts(resp, ",\"era\":") != 0 || resp_json_str(resp, pg_col(r, 2, "")) != 0 ||
-		    resp_puts(resp, ",\"year\":") != 0 || resp_puts(resp, pg_col(r, 3, "0")) != 0 ||
-		    resp_puts(resp, ",\"place_ids\":") != 0 || resp_puts(resp, pg_col(r, 4, "[]")) != 0 ||
+		    resp_puts(resp, ",\"year\":") != 0 || resp_puts(resp, pg_col_nonempty(r, 3, "0")) != 0 ||
+		    resp_puts(resp, ",\"place_ids\":") != 0 || resp_puts(resp, pg_col_nonempty(r, 4, "[]")) != 0 ||
 		    resp_puts(resp, ",\"has_uncopylocked\":") != 0 || resp_puts(resp, is_uncopy ? "true" : "false") != 0 ||
-		    resp_puts(resp, ",\"variant_count\":") != 0 || resp_puts(resp, pg_col(r, 6, "0")) != 0 ||
-		    resp_puts(resp, ",\"primary\":") != 0 || resp_puts(resp, pg_col(r, 7, "null")) != 0 ||
+		    resp_puts(resp, ",\"variant_count\":") != 0 || resp_puts(resp, pg_col_nonempty(r, 6, "0")) != 0 ||
+		    resp_puts(resp, ",\"primary\":") != 0 || resp_puts(resp, pg_col_nonempty(r, 7, "null")) != 0 ||
 		    resp_puts(resp, ",\"has_modern\":") != 0 || resp_puts(resp, mod_s[0] ? "true" : "false") != 0) {
 			err = -1;
 			break;
@@ -2382,7 +2530,8 @@ static int pg_handle_game_detail(archive_state *st, const hw_app_http_req *req, 
 		return resp_err(resp, 400, "invalid view parameter");
 	}
 	char decoded[256];
-	if (pct_decode(raw_id, strlen(raw_id), 0, decoded, sizeof(decoded)) != 0 || decoded[0] == '\0') {
+	if (pct_decode(raw_id, strlen(raw_id), 0, decoded, sizeof(decoded)) != 0 || decoded[0] == '\0' ||
+	    has_path_traversal(decoded)) {
 		return resp_err(resp, 400, "invalid game id");
 	}
 
@@ -2396,12 +2545,16 @@ static int pg_handle_game_detail(archive_state *st, const hw_app_http_req *req, 
 	            "OR lower(canonical_title) = lower($1) LIMIT 1",
 	            1, params, &gr) != 0) {
 		pg_result_free(&gr);
+		if (file_has_games(st)) {
+			return variants_only ? file_handle_game_variants(st, raw_id, resp)
+			                     : file_handle_game_detail(st, req, raw_id, resp);
+		}
 		return resp_err(resp, 503, "database query failed");
 	}
 	if (gr.row_count == 0) {
 		pg_result_free(&gr);
 		if (!pg_has_games(st) && file_has_games(st)) {
-			return variants_only ? file_handle_game_variants(st, decoded, resp)
+			return variants_only ? file_handle_game_variants(st, raw_id, resp)
 			                     : file_handle_game_detail(st, req, raw_id, resp);
 		}
 		return resp_err(resp, 404, "game not found");
@@ -2414,8 +2567,8 @@ static int pg_handle_game_detail(archive_state *st, const hw_app_http_req *req, 
 		int err = 0;
 		if (resp_puts(resp, "{\"canonical_id\":") != 0 || resp_json_str(resp, cid) != 0 ||
 		    resp_puts(resp, ",\"canonical_title\":") != 0 || resp_json_str(resp, pg_col(g, 1, "")) != 0 ||
-		    resp_puts(resp, ",\"variant_count\":") != 0 || resp_puts(resp, pg_col(g, 6, "0")) != 0 ||
-		    resp_puts(resp, ",\"variants\":") != 0 || resp_puts(resp, pg_col(g, 8, "[]")) != 0 ||
+		    resp_puts(resp, ",\"variant_count\":") != 0 || resp_puts(resp, pg_col_nonempty(g, 6, "0")) != 0 ||
+		    resp_puts(resp, ",\"variants\":") != 0 || resp_puts(resp, pg_col_nonempty(g, 8, "[]")) != 0 ||
 		    resp_putc(resp, '}') != 0) {
 			err = -1;
 		}
@@ -2439,19 +2592,19 @@ static int pg_handle_game_detail(archive_state *st, const hw_app_http_req *req, 
 
 	const char *uncopy_s = pg_col(g, 5, "f");
 	int is_uncopy = (uncopy_s[0] == 't' || uncopy_s[0] == '1');
-	const char *era_fields = mr.row_count > 0 ? pg_col(&mr.rows[0], 4, "null") : "null";
+	const char *era_fields = mr.row_count > 0 ? pg_col_nonempty(&mr.rows[0], 4, "null") : "null";
 
 	resp_begin_json(resp, 200);
 	int err = 0;
 	if (resp_puts(resp, "{\"canonical_id\":") != 0 || resp_json_str(resp, cid) != 0 ||
 	    resp_puts(resp, ",\"canonical_title\":") != 0 || resp_json_str(resp, pg_col(g, 1, "")) != 0 ||
 	    resp_puts(resp, ",\"era\":") != 0 || resp_json_str(resp, pg_col(g, 2, "")) != 0 ||
-	    resp_puts(resp, ",\"year\":") != 0 || resp_puts(resp, pg_col(g, 3, "0")) != 0 ||
+	    resp_puts(resp, ",\"year\":") != 0 || resp_puts(resp, pg_col_nonempty(g, 3, "0")) != 0 ||
 	    resp_puts(resp, ",\"view\":") != 0 || resp_json_str(resp, view_modern ? "modern" : "era") != 0 ||
-	    resp_puts(resp, ",\"place_ids\":") != 0 || resp_puts(resp, pg_col(g, 4, "[]")) != 0 ||
+	    resp_puts(resp, ",\"place_ids\":") != 0 || resp_puts(resp, pg_col_nonempty(g, 4, "[]")) != 0 ||
 	    resp_puts(resp, ",\"has_uncopylocked\":") != 0 || resp_puts(resp, is_uncopy ? "true" : "false") != 0 ||
-	    resp_puts(resp, ",\"variant_count\":") != 0 || resp_puts(resp, pg_col(g, 6, "0")) != 0 ||
-	    resp_puts(resp, ",\"primary\":") != 0 || resp_puts(resp, pg_col(g, 7, "null")) != 0 ||
+	    resp_puts(resp, ",\"variant_count\":") != 0 || resp_puts(resp, pg_col_nonempty(g, 6, "0")) != 0 ||
+	    resp_puts(resp, ",\"primary\":") != 0 || resp_puts(resp, pg_col_nonempty(g, 7, "null")) != 0 ||
 	    resp_puts(resp, ",\"metadata\":") != 0) {
 		err = -1;
 	}
@@ -2461,8 +2614,8 @@ static int pg_handle_game_detail(archive_state *st, const hw_app_http_req *req, 
 			if (resp_puts(resp, "{\"epoch\":") != 0 || resp_json_str(resp, pg_col(m0, 0, "")) != 0 ||
 			    resp_puts(resp, ",\"capture_timestamp\":") != 0 || resp_json_str(resp, pg_col(m0, 1, "")) != 0 ||
 			    resp_puts(resp, ",\"url\":") != 0 || resp_json_str(resp, pg_col(m0, 2, "")) != 0 ||
-			    resp_puts(resp, ",\"place_id\":") != 0 || resp_puts(resp, pg_col(m0, 3, "0")) != 0 ||
-			    resp_puts(resp, ",\"fields\":") != 0 || resp_puts(resp, pg_col(m0, 4, "{}")) != 0 ||
+			    resp_puts(resp, ",\"place_id\":") != 0 || resp_puts(resp, pg_col_nonempty(m0, 3, "0")) != 0 ||
+			    resp_puts(resp, ",\"fields\":") != 0 || resp_puts(resp, pg_col_nonempty(m0, 4, "{}")) != 0 ||
 			    resp_putc(resp, '}') != 0) {
 				err = -1;
 			}
@@ -2471,12 +2624,12 @@ static int pg_handle_game_detail(archive_state *st, const hw_app_http_req *req, 
 		}
 	}
 	if (!err && (resp_puts(resp, ",\"era_screenshots\":") != 0 ||
-	             resp_puts(resp, mr.row_count > 0 ? pg_col(&mr.rows[0], 5, "[]") : "[]") != 0 ||
-	             resp_puts(resp, ",\"variants\":") != 0 || resp_puts(resp, pg_col(g, 8, "[]")) != 0)) {
+	             resp_puts(resp, mr.row_count > 0 ? pg_col_nonempty(&mr.rows[0], 5, "[]") : "[]") != 0 ||
+	             resp_puts(resp, ",\"variants\":") != 0 || resp_puts(resp, pg_col_nonempty(g, 8, "[]")) != 0)) {
 		err = -1;
 	}
 	if (!err && view_modern) {
-		const char *mod_json = modr.row_count > 0 ? pg_col(&modr.rows[0], 0, "null") : "null";
+		const char *mod_json = modr.row_count > 0 ? pg_col_nonempty(&modr.rows[0], 0, "null") : "null";
 		if (resp_puts(resp, ",\"modern\":") != 0 || resp_puts(resp, mod_json) != 0 ||
 		    resp_puts(resp, ",\"modern_diff\":{\"era\":") != 0 || resp_puts(resp, era_fields) != 0 ||
 		    resp_puts(resp, ",\"modern\":") != 0 || resp_puts(resp, mod_json) != 0 || resp_putc(resp, '}') != 0) {
@@ -2493,7 +2646,12 @@ static int pg_handle_game_detail(archive_state *st, const hw_app_http_req *req, 
 
 static int pg_handle_place_detail(archive_state *st, const char *raw_id, hw_app_http_resp *resp) {
 	int64_t pid = 0;
-	if (parse_i64_strict(raw_id, &pid) != 0 || pid <= 0) return resp_err(resp, 400, "invalid place id");
+	if (parse_i64_strict(raw_id, &pid) != 0 || pid <= 0) {
+		if (file_has_games(st)) {
+			return file_handle_place_detail(st, raw_id, resp);
+		}
+		return resp_err(resp, 400, "invalid place id");
+	}
 
 	pg_ensure_schema(st);
 	const char *params[1] = {raw_id};
@@ -2503,6 +2661,9 @@ static int pg_handle_place_detail(archive_state *st, const char *raw_id, hw_app_
 	            "FROM roblox_archive_places WHERE place_id = $1::bigint LIMIT 1",
 	            1, params, &r) != 0) {
 		pg_result_free(&r);
+		if (file_has_games(st)) {
+			return file_handle_place_detail(st, raw_id, resp);
+		}
 		return resp_err(resp, 503, "database query failed");
 	}
 	if (r.row_count == 0) {
@@ -2516,16 +2677,16 @@ static int pg_handle_place_detail(archive_state *st, const char *raw_id, hw_app_
 	const hw_app_pg_row *row = &r.rows[0];
 	resp_begin_json(resp, 200);
 	int err = 0;
-	if (resp_puts(resp, "{\"place_id\":") != 0 || resp_puts(resp, pg_col(row, 0, "0")) != 0 ||
+	if (resp_puts(resp, "{\"place_id\":") != 0 || resp_puts(resp, pg_col_nonempty(row, 0, "0")) != 0 ||
 	    resp_puts(resp, ",\"name\":") != 0 || resp_json_str(resp, pg_col(row, 1, "")) != 0 ||
-	    resp_puts(resp, ",\"bytes\":") != 0 || resp_puts(resp, pg_col(row, 2, "0")) != 0 ||
+	    resp_puts(resp, ",\"bytes\":") != 0 || resp_puts(resp, pg_col_nonempty(row, 2, "0")) != 0 ||
 	    resp_puts(resp, ",\"item\":") != 0 || resp_json_str(resp, pg_col(row, 3, "")) != 0 ||
 	    resp_puts(resp, ",\"item_path\":") != 0 || resp_json_str(resp, pg_col(row, 4, "")) != 0 ||
 	    resp_puts(resp, ",\"sha256\":") != 0 || resp_json_str(resp, pg_col(row, 5, "")) != 0 ||
-	    resp_puts(resp, ",\"year\":") != 0 || resp_puts(resp, pg_col(row, 6, "0")) != 0 ||
+	    resp_puts(resp, ",\"year\":") != 0 || resp_puts(resp, pg_col_nonempty(row, 6, "0")) != 0 ||
 	    resp_puts(resp, ",\"version_tag\":") != 0 || resp_json_str(resp, pg_col(row, 7, "")) != 0 ||
 	    resp_puts(resp, ",\"kind\":") != 0 || resp_json_str(resp, pg_col(row, 8, "")) != 0 ||
-	    resp_puts(resp, ",\"place_id_guess\":") != 0 || resp_puts(resp, pg_col(row, 0, "0")) != 0 ||
+	    resp_puts(resp, ",\"place_id_guess\":") != 0 || resp_puts(resp, pg_col_nonempty(row, 0, "0")) != 0 ||
 	    resp_puts(resp, ",\"url\":") != 0 || resp_json_str(resp, pg_col(row, 9, "")) != 0 ||
 	    resp_putc(resp, '}') != 0) {
 		err = -1;
@@ -2590,17 +2751,21 @@ static int handle_health(archive_state *st, hw_app_http_resp *resp) {
 }
 
 static void resolve_env_path(const char *env_key, const char *def_path, const char *sys_path, char *out, size_t cap) {
+	if (!out || cap == 0) return;
 	const char *v = getenv(env_key);
 	if (v && *v) {
-		snprintf(out, cap, "%s", v);
+		int n = snprintf(out, cap, "%s", v);
+		if (n < 0 || (size_t)n >= cap) out[0] = '\0';
 		return;
 	}
 	struct stat sb;
-	if (sys_path && stat(sys_path, &sb) == 0) {
-		snprintf(out, cap, "%s", sys_path);
+	if (sys_path && stat(sys_path, &sb) == 0 && S_ISREG(sb.st_mode)) {
+		int n = snprintf(out, cap, "%s", sys_path);
+		if (n < 0 || (size_t)n >= cap) out[0] = '\0';
 		return;
 	}
-	snprintf(out, cap, "%s", def_path);
+	int n = snprintf(out, cap, "%s", def_path);
+	if (n < 0 || (size_t)n >= cap) out[0] = '\0';
 }
 
 static void *archive_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
