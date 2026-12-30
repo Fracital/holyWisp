@@ -19,6 +19,7 @@
 #include "physics.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -3679,6 +3680,95 @@ static int dss_get_ordered_datastore_fn(hw_luau_vm *vm, const hw_luau_val *a, in
 	return 0;
 }
 
+static int dss_list_datastores_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	roblox_ctx *rc = get_ctx(vm);
+	const char *prefix = (n >= 2 && a[1].type == HW_LUAU_STR) ? hw_luau_str_data(a[1].as.s) : "";
+	size_t plen = strlen(prefix);
+	hw_luau_table *items = hw_luau_table_new(vm);
+	hw_luau_table *seen = hw_luau_table_new(vm);
+	int64_t idx = 1;
+	if (rc && rc->datastores) {
+		size_t cur = 0;
+		hw_luau_val k, v;
+		while (hw_luau_table_next(vm, rc->datastores, &cur, &k, &v)) {
+			if (v.type != HW_LUAU_TABLE || !v.as.t) continue;
+			hw_luau_val nm = hw_luau_table_get_str(v.as.t, "Name");
+			if (nm.type != HW_LUAU_STR) continue;
+			const char *ns = hw_luau_str_data(nm.as.s);
+			if (plen > 0 && strncmp(ns, prefix, plen) != 0) continue;
+			if (hw_luau_table_get_str(seen, ns).type != HW_LUAU_NIL) continue;
+			hw_luau_table_set_str(vm, seen, ns, hw_luau_bool(1));
+			hw_luau_table *row = hw_luau_table_new(vm);
+			hw_luau_table_set_str(vm, row, "Name", nm);
+			hw_luau_table_set_idx(vm, items, idx++, hw_luau_table_val(row));
+		}
+	}
+	if (rc) {
+		char dir[256];
+		snprintf(dir, sizeof(dir), "/tmp/holywisp-datastores/%" PRIu64, rc->place_id);
+		DIR *d = opendir(dir);
+		if (d) {
+			struct dirent *de;
+			while ((de = readdir(d)) != NULL) {
+				size_t dlen = strlen(de->d_name);
+				if (dlen <= 5 || strcmp(de->d_name + dlen - 5, ".json") != 0) continue;
+				char name_buf[256];
+				size_t clen = dlen - 5;
+				if (clen >= sizeof(name_buf)) clen = sizeof(name_buf) - 1;
+				memcpy(name_buf, de->d_name, clen);
+				name_buf[clen] = '\0';
+				if (plen > 0 && strncmp(name_buf, prefix, plen) != 0) continue;
+				if (hw_luau_table_get_str(seen, name_buf).type != HW_LUAU_NIL) continue;
+				hw_luau_table_set_str(vm, seen, name_buf, hw_luau_bool(1));
+				hw_luau_table *row = hw_luau_table_new(vm);
+				hw_luau_table_set_str(vm, row, "Name", str_val(vm, name_buf));
+				hw_luau_table_set_idx(vm, items, idx++, hw_luau_table_val(row));
+			}
+			closedir(d);
+		}
+	}
+	hw_luau_table *pages = hw_luau_table_new(vm);
+	hw_luau_table_set_str(vm, pages, "_items", hw_luau_table_val(items));
+	hw_luau_table_set_str(vm, pages, "_page_size", hw_luau_num(50.0));
+	hw_luau_table_set_str(vm, pages, "_page_idx", hw_luau_num(1.0));
+	hw_luau_table_set_str(vm, pages, "IsFinished", hw_luau_bool(idx - 1 <= 50));
+	hw_luau_table_set_str(vm, pages, "GetCurrentPage", hw_luau_cfunc_val(ds_pages_get_current_fn));
+	hw_luau_table_set_str(vm, pages, "AdvanceToNextPageAsync", hw_luau_cfunc_val(ds_pages_advance_fn));
+	*out = hw_luau_table_val(pages);
+	return 0;
+}
+
+static int ds_list_keys_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	const char *prefix = (n >= 2 && a[1].type == HW_LUAU_STR) ? hw_luau_str_data(a[1].as.s) : "";
+	size_t plen = strlen(prefix);
+	hw_luau_table *items = hw_luau_table_new(vm);
+	int64_t idx = 1;
+	if (n >= 1 && a[0].type == HW_LUAU_TABLE && a[0].as.t) {
+		hw_luau_val data = hw_luau_table_get_str(a[0].as.t, "_data");
+		if (data.type == HW_LUAU_TABLE && data.as.t) {
+			size_t cur = 0;
+			hw_luau_val k, v;
+			while (hw_luau_table_next(vm, data.as.t, &cur, &k, &v)) {
+				if (k.type != HW_LUAU_STR) continue;
+				const char *ks = hw_luau_str_data(k.as.s);
+				if (plen > 0 && strncmp(ks, prefix, plen) != 0) continue;
+				hw_luau_table *row = hw_luau_table_new(vm);
+				hw_luau_table_set_str(vm, row, "KeyName", k);
+				hw_luau_table_set_idx(vm, items, idx++, hw_luau_table_val(row));
+			}
+		}
+	}
+	hw_luau_table *pages = hw_luau_table_new(vm);
+	hw_luau_table_set_str(vm, pages, "_items", hw_luau_table_val(items));
+	hw_luau_table_set_str(vm, pages, "_page_size", hw_luau_num(50.0));
+	hw_luau_table_set_str(vm, pages, "_page_idx", hw_luau_num(1.0));
+	hw_luau_table_set_str(vm, pages, "IsFinished", hw_luau_bool(idx - 1 <= 50));
+	hw_luau_table_set_str(vm, pages, "GetCurrentPage", hw_luau_cfunc_val(ds_pages_get_current_fn));
+	hw_luau_table_set_str(vm, pages, "AdvanceToNextPageAsync", hw_luau_cfunc_val(ds_pages_advance_fn));
+	*out = hw_luau_table_val(pages);
+	return 0;
+}
+
 // ---- MemoryStoreService -----------------------------------------------------------------------
 
 static int mem_map_set_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
@@ -5328,6 +5418,13 @@ static uint32_t fnv1a_31(const char *s) {
 	return h == 0 ? 1u : h;
 }
 
+static int players_get_player_by_uid_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 2 || a[1].type != HW_LUAU_NUM || a[1].as.n < 0.0) return 0;
+	*out = hw_luau_roblox_find_player(vm, (uint64_t)a[1].as.n);
+	return 0;
+}
+
 static int players_get_uid_from_name_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
 	*out = hw_luau_num(0.0);
 	if (n < 2 || a[1].type != HW_LUAU_STR) return 0;
@@ -5436,6 +5533,8 @@ static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
 		hw_luau_table_set_str(vm, sp, "GetChildren", hw_luau_cfunc_val(players_get_players_fn));
 		hw_luau_table_set_str(vm, sp, "GetPlayerFromCharacter",
 		                      hw_luau_cfunc_val(players_get_player_from_char_fn));
+		hw_luau_table_set_str(vm, sp, "GetPlayerByUserId",
+		                      hw_luau_cfunc_val(players_get_player_by_uid_fn));
 		hw_luau_table_set_str(vm, sp, "GetUserIdFromNameAsync",
 		                      hw_luau_cfunc_val(players_get_uid_from_name_fn));
 		hw_luau_table_set_str(vm, sp, "GetNameFromUserIdAsync",
@@ -5472,6 +5571,7 @@ static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
 		hw_luau_table_set_str(vm, sp, "GetDataStore", hw_luau_cfunc_val(dss_get_datastore_fn));
 		hw_luau_table_set_str(vm, sp, "GetOrderedDataStore", hw_luau_cfunc_val(dss_get_ordered_datastore_fn));
 		hw_luau_table_set_str(vm, sp, "GetGlobalDataStore", hw_luau_cfunc_val(dss_get_datastore_fn));
+		hw_luau_table_set_str(vm, sp, "ListDataStoresAsync", hw_luau_cfunc_val(dss_list_datastores_fn));
 	} else if (strcmp(sname, "MemoryStoreService") == 0) {
 		hw_luau_table_set_str(vm, sp, "GetSortedMap", hw_luau_cfunc_val(mss_get_sorted_map_fn));
 		hw_luau_table_set_str(vm, sp, "GetQueue", hw_luau_cfunc_val(mss_get_queue_fn));
@@ -6386,6 +6486,7 @@ int hw_luau_roblox_register(hw_luau_vm *vm) {
 	hw_luau_table_set_str(vm, ds_methods, "UpdateAsync", hw_luau_cfunc_val(ds_update_async_fn));
 	hw_luau_table_set_str(vm, ds_methods, "IncrementAsync", hw_luau_cfunc_val(ds_increment_async_fn));
 	hw_luau_table_set_str(vm, ds_methods, "RemoveAsync", hw_luau_cfunc_val(ds_remove_async_fn));
+	hw_luau_table_set_str(vm, ds_methods, "ListKeysAsync", hw_luau_cfunc_val(ds_list_keys_fn));
 	rc->datastore_mt = make_type_mt(vm, "GlobalDataStore");
 	hw_luau_table_set_str(vm, rc->datastore_mt, "__index", hw_luau_table_val(ds_methods));
 
@@ -6471,6 +6572,7 @@ int hw_luau_roblox_register(hw_luau_vm *vm) {
 	rc->game = make_instance(vm, "DataModel", "game");
 	rc->workspace = make_instance(vm, "Workspace", "Workspace");
 	inst_set_prop(vm, rc->workspace, "Gravity", hw_luau_num(196.2));
+	inst_set_prop(vm, rc->workspace, "FallenPartsDestroyHeight", hw_luau_num(-500.0));
 	hw_luau_table *terrain = make_instance(vm, "Terrain", "Terrain");
 	inst_set_prop(vm, terrain, "Clear", hw_luau_cfunc_val(noop_fn));
 	inst_set_prop(vm, terrain, "FillBlock", hw_luau_cfunc_val(noop_fn));
@@ -6673,6 +6775,51 @@ hw_luau_err hw_luau_roblox_tick(hw_luau_vm *vm, uint64_t tick, double dt) {
 	if (hw_luau_vm_status(vm) != HW_LUAU_OK) return hw_luau_vm_status(vm);
 	step_player_touches(vm, rc);
 	if (hw_luau_vm_status(vm) != HW_LUAU_OK) return hw_luau_vm_status(vm);
+
+	// Void kill: bypasses ForceField when HumanoidRootPart drops below FallenPartsDestroyHeight.
+	hw_luau_val fpdh_v = inst_get_prop(rc->workspace, "FallenPartsDestroyHeight");
+	double fpdh = (fpdh_v.type == HW_LUAU_NUM) ? fpdh_v.as.n : -500.0;
+	hw_luau_val pv = get_or_create_service(vm, "Players");
+	if (pv.type == HW_LUAU_TABLE && pv.as.t) {
+		hw_luau_val chv = hw_luau_table_get_str(pv.as.t, "_children");
+		if (chv.type == HW_LUAU_TABLE && chv.as.t) {
+			size_t len = hw_luau_table_len(chv.as.t);
+			for (size_t i = 1; i <= len; i++) {
+				hw_luau_val plr = hw_luau_table_get_idx(chv.as.t, (int64_t)i);
+				if (plr.type != HW_LUAU_TABLE || !plr.as.t) continue;
+				hw_luau_val chr = inst_get_prop(plr.as.t, "Character");
+				if (chr.type != HW_LUAU_TABLE || !chr.as.t) continue;
+				hw_luau_val hrp = inst_get_prop(chr.as.t, "HumanoidRootPart");
+				if (hrp.type != HW_LUAU_TABLE || !hrp.as.t) continue;
+				hw_luau_val pos_v = inst_get_prop(hrp.as.t, "Position");
+				if (!is_type(pos_v, "Vector3")) continue;
+				if (tbl_num(pos_v.as.t, "Y", 0.0) >= fpdh) continue;
+				hw_luau_val hum = find_which_isa(chr, "Humanoid", 0, 0);
+				if (hum.type != HW_LUAU_TABLE || !hum.as.t) continue;
+				hw_luau_val cur_hp = inst_get_prop(hum.as.t, "Health");
+				if (cur_hp.type == HW_LUAU_NUM && cur_hp.as.n <= 0.0) continue;
+				hw_luau_val zero = hw_luau_num(0.0);
+				inst_set_prop(vm, hum.as.t, "Health", zero);
+				emit_mut(rc, HW_LUAU_MUT_PROP, hum, "Health", zero, NULL, 0);
+				hw_luau_val hc = inst_get_prop(hum.as.t, "HealthChanged");
+				if (hc.type == HW_LUAU_TABLE) (void)signal_fire(vm, hc, &zero, 1);
+				hw_luau_val died = inst_get_prop(hum.as.t, "Died");
+				if (died.type == HW_LUAU_TABLE) (void)signal_fire(vm, died, NULL, 0);
+				hw_luau_val auto_loads = inst_get_prop(pv.as.t, "CharacterAutoLoads");
+				if (auto_loads.type != HW_LUAU_BOOL || auto_loads.as.b) {
+					hw_luau_val uid_v = inst_get_prop(plr.as.t, "UserId");
+					if (uid_v.type == HW_LUAU_NUM && uid_v.as.n >= 0.0) {
+						hw_luau_val rt_v = inst_get_prop(pv.as.t, "RespawnTime");
+						double delay_s = (rt_v.type == HW_LUAU_NUM && rt_v.as.n >= 0.0)
+						                     ? rt_v.as.n
+						                     : 5.0;
+						(void)enqueue_task(vm, delay_s, hw_luau_cfunc_val(auto_respawn_cb),
+						                   &uid_v, 1);
+					}
+				}
+			}
+		}
+	}
 
 	// 3. Fire RunService.Stepped(sim_time, dt) and RunService.Heartbeat(dt).
 	hw_luau_val stepped_args[2] = {hw_luau_num(now), hw_luau_num(hw_luau_vm_dt(vm))};

@@ -1795,6 +1795,69 @@ static void test_wave21_gameplay(void) {
 	fflush(stdout);
 }
 
+static void test_wave22_gameplay(void) {
+	(void)remove("/tmp/holywisp-datastores/99922/W22Store.json");
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+	hw_luau_roblox_set_place_id(vm, 99922);
+
+	hw_luau_val plr = hw_luau_roblox_add_player(vm, 2222, "W22");
+	CHECK_EQ(plr.type, HW_LUAU_TABLE);
+
+	const char *src = "local p = game.Players:GetPlayerByUserId(2222)\n"
+	                  "BY_UID_OK = (p ~= nil and p.Name == 'W22')\n"
+	                  "BY_CHR_OK = (game.Players:GetPlayerFromCharacter(p.Character) == p)\n"
+	                  "FPDH = workspace.FallenPartsDestroyHeight\n"
+	                  "Instance.new('ForceField', p.Character)\n"
+	                  "DIED_CNT = 0\n"
+	                  "p.Character:FindFirstChildOfClass('Humanoid').Died:Connect(function() "
+	                  "DIED_CNT = DIED_CNT + 1 end)\n"
+	                  "p.Character.HumanoidRootPart.Position = Vector3.new(0, -600, 0)\n"
+	                  "local dss = game:GetService('DataStoreService')\n"
+	                  "local st = dss:GetDataStore('W22Store')\n"
+	                  "st:SetAsync('alpha', 1)\n"
+	                  "st:SetAsync('beta', 2)\n"
+	                  "local ds_page = dss:ListDataStoresAsync('W22'):GetCurrentPage()\n"
+	                  "DS_CNT = #ds_page\n"
+	                  "DS_NAME = ds_page[1] and ds_page[1].Name or ''\n"
+	                  "local k_page = st:ListKeysAsync('a'):GetCurrentPage()\n"
+	                  "KEY_CNT = #k_page\n"
+	                  "KEY_NAME = k_page[1] and k_page[1].KeyName or ''\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm, src, strlen(src));
+	CHECK(rc == HW_LUAU_OK, "w22 exec failed: %s", hw_luau_vm_last_error(vm));
+	CHECK_EQ(hw_luau_vm_get_global(vm, "BY_UID_OK").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "BY_CHR_OK").as.b, 1);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "FPDH").as.n, -500.0, 1e-9), "FallenPartsDestroyHeight == -500");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "DS_CNT").as.n, 1.0, 1e-9), "ListDataStoresAsync == 1");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm, "DS_NAME").as.s), "W22Store") == 0,
+	      "ListDataStoresAsync name");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "KEY_CNT").as.n, 1.0, 1e-9), "ListKeysAsync('a') == 1");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm, "KEY_NAME").as.s), "alpha") == 0,
+	      "ListKeysAsync name");
+
+	// Tick triggers void kill even with ForceField.
+	CHECK_EQ(hw_luau_roblox_tick(vm, 1, 0.05), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "DIED_CNT").as.n, 1.0, 1e-9), "void kill fired Died");
+
+	// LoadCharacter replaces character with full health.
+	const char *lchk = "local p = game.Players:GetPlayerByUserId(2222)\n"
+	                   "REM_CNT = 0; ADD_CNT = 0\n"
+	                   "p.CharacterRemoving:Connect(function() REM_CNT = REM_CNT + 1 end)\n"
+	                   "p.CharacterAdded:Connect(function() ADD_CNT = ADD_CNT + 1 end)\n"
+	                   "p:LoadCharacter()\n"
+	                   "NEW_HP = p.Character:FindFirstChildOfClass('Humanoid').Health\n";
+	CHECK_EQ(hw_luau_vm_exec(vm, lchk, strlen(lchk)), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "REM_CNT").as.n, 1.0, 1e-9), "LoadCharacter fired CharacterRemoving");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "ADD_CNT").as.n, 1.0, 1e-9), "LoadCharacter fired CharacterAdded");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "NEW_HP").as.n, 100.0, 1e-9), "LoadCharacter restored Health=100");
+
+	hw_luau_vm_free(vm);
+	(void)remove("/tmp/holywisp-datastores/99922/W22Store.json");
+	printf("ok wave22_gameplay\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -1822,6 +1885,7 @@ int main(void) {
 	test_wave19_gameplay();
 	test_wave20_gameplay();
 	test_wave21_gameplay();
+	test_wave22_gameplay();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;
