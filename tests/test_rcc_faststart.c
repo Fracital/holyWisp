@@ -4149,8 +4149,33 @@ static void test_wave23_remote_invoke_ws(const char *base_dir) {
 	CHECK(cap.got_ok_42, "expected remote_result ok:true result:42; last=%s", cap.last_txt);
 	CHECK(cap.got_err, "expected remote_result ok:false for missing RF; last=%s", cap.last_txt);
 
+	// Register game:BindToClose() flushing DataStoreService, delete Room 1, then verify in Room 2.
+	unlink("/tmp/holywisp-datastores/100002/W23BClose.json");
+	static const char k_btc[] =
+	    "{\"code\":\""
+	    "local ds = game:GetService('DataStoreService'):GetDataStore('W23BClose'); "
+	    "game:BindToClose(function() ds:SetAsync('status', 'closed_ok') end);"
+	    "\"}";
+	CHECK_EQ(http_studio_req(mod, st, "POST", exec_path, NULL, k_btc, 1, exec_resp, sizeof(exec_resp)), 200);
+
 	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
 	CHECK_EQ(mod->on_ws(st, &ws, &f_close), 1);
+	CHECK_EQ(http_delete_room(mod, st, room_id), 200);
+
+	char room2_id[64] = "", exec2_path[160], exec2_resp[512] = "";
+	CHECK_EQ(http_create_room(mod, st, "100002", room2_id, sizeof(room2_id), NULL, NULL), 201);
+	snprintf(exec2_path, sizeof(exec2_path), "/rcc/rooms/%s/exec", room2_id);
+	static const char k_chk[] =
+	    "{\"code\":\""
+	    "local ds = game:GetService('DataStoreService'):GetDataStore('W23BClose'); "
+	    "print('btc=' .. tostring(ds:GetAsync('status')));"
+	    "\"}";
+	CHECK_EQ(http_studio_req(mod, st, "POST", exec2_path, NULL, k_chk, 1, exec2_resp, sizeof(exec2_resp)), 200);
+	CHECK(strstr(exec2_resp, "btc=closed_ok") != NULL, "expected BindToClose DataStore flush in Room 2: %s",
+	      exec2_resp);
+	CHECK_EQ(http_delete_room(mod, st, room2_id), 200);
+	unlink("/tmp/holywisp-datastores/100002/W23BClose.json");
+
 	mod->destroy(st);
 	pthread_mutex_destroy(&pg_impl.mu);
 	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);

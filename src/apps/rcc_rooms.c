@@ -4299,17 +4299,17 @@ static void room_slot_free_locked(rcc_rooms_state *st, rcc_room *r) {
 
 static void engine_detach_room(rcc_rooms_state *st, uint64_t lobby_id) {
 	if (!st || !lobby_id) return;
-	int cancelled = 0;
 	pthread_mutex_lock(&st->engine_q_mu);
 	for (size_t i = 0; i < st->engine_attach_count; i++) {
 		size_t idx = (st->engine_attach_head + i) % HW_ARRAY_LEN(st->engine_attach_q);
 		if (st->engine_attach_q[idx].lobby_id == lobby_id) {
 			st->engine_attach_q[idx].lobby_id = 0;
-			cancelled = 1;
 		}
 	}
 	pthread_mutex_unlock(&st->engine_q_mu);
-	if (cancelled) return;
+	// Always destroy under engine_mu even if a queued attach entry was cancelled:
+	// handle_exec_room() may have already called engine_attach_room_sync() for this lobby_id,
+	// and returning early would leak the lobby and skip game:BindToClose() flushes.
 	pthread_mutex_lock(&st->engine_mu);
 	if (st->engine_ready) {
 		(void)hw_lobby_orch_destroy_lobby(&st->orch, lobby_id);
@@ -12316,6 +12316,14 @@ static void engine_attach_room_sync(rcc_rooms_state *st, uint64_t lobby_id, cons
 		}
 	}
 	if (!game_id) game_id = lobby_id;
+	pthread_mutex_lock(&st->engine_q_mu);
+	for (size_t i = 0; i < st->engine_attach_count; i++) {
+		size_t idx = (st->engine_attach_head + i) % HW_ARRAY_LEN(st->engine_attach_q);
+		if (st->engine_attach_q[idx].lobby_id == lobby_id) {
+			st->engine_attach_q[idx].lobby_id = 0;
+		}
+	}
+	pthread_mutex_unlock(&st->engine_q_mu);
 	pthread_mutex_lock(&st->engine_mu);
 	if (!hw_lobby_orch_find(&st->orch, lobby_id)) {
 		char lerr[128] = "";
