@@ -46,6 +46,7 @@ const { id } = Astro.params;
           </select>
           <button id="bundle-autorotate-btn" type="button" class="rbx-btn rbx-btn-sm rbx-btn-primary" aria-pressed="true">Auto-Rotate</button>
           <button id="bundle-reset-cam" type="button" class="rbx-btn rbx-btn-sm">Reset View</button>
+          <button id="bundle-snapshot-btn" type="button" class="rbx-btn rbx-btn-sm" title="Download PNG snapshot of this bundle">Snapshot</button>
         </div>
 
         <div id="bundle-palette-strip" class="rbx-bd-palette" aria-label="Bundle body color palette"></div>
@@ -157,7 +158,7 @@ const { id } = Astro.params;
           <button type="button" class="rbx-bd-chip" data-part-filter="accessory" aria-pressed="false">Accessories</button>
         </div>
       </div>
-      <div id="bundle-included-grid" class="rbx-bd-parts-grid"></div>
+      <div id="bundle-included-grid" class="rbx-bd-parts-grid" aria-busy="true"></div>
     </section>
 
     <section id="bundle-resellers-section" class="rbx-bd-card rbx-bd-section" aria-labelledby="bundle-resellers-heading" hidden>
@@ -165,7 +166,7 @@ const { id } = Astro.params;
         <h2 id="bundle-resellers-heading" class="rbx-section-title">Resellers</h2>
         <span id="bundle-reseller-count" class="rbx-bd-section-sub">0 active listings</span>
       </div>
-      <div id="bundle-resellers-list" class="rbx-bd-resellers"></div>
+      <div id="bundle-resellers-list" class="rbx-bd-resellers" aria-busy="false"></div>
     </section>
 
     <section class="rbx-bd-card rbx-bd-section" aria-labelledby="bundle-related-heading">
@@ -173,7 +174,7 @@ const { id } = Astro.params;
         <h2 id="bundle-related-heading" class="rbx-section-title">More Bundles</h2>
         <a href="/catalog?category=bundles" class="rbx-bd-inline-link">Browse All &rarr;</a>
       </div>
-      <div id="bundle-related-grid" class="rbx-bd-related-grid"></div>
+      <div id="bundle-related-grid" class="rbx-bd-related-grid" aria-busy="true"></div>
     </section>
 
     <div id="bundle-buy-modal" class="rbx-bd-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="bundle-buy-modal-title" hidden>
@@ -1198,6 +1199,7 @@ const { id } = Astro.params;
     const poseSelect = document.getElementById('bundle-pose-select') as HTMLSelectElement | null;
     const autoRotateBtn = document.getElementById('bundle-autorotate-btn') as HTMLButtonElement | null;
     const resetBtn = document.getElementById('bundle-reset-cam') as HTMLButtonElement | null;
+    const snapshotBtn = document.getElementById('bundle-snapshot-btn') as HTMLButtonElement | null;
 
     const favBtn = document.getElementById('bundle-fav-btn') as HTMLButtonElement | null;
     const favIconEl = document.getElementById('bundle-fav-icon');
@@ -1484,6 +1486,31 @@ const { id } = Astro.params;
 
     function applyBundleToPreview(rig: 'R6' | 'R15' = activeRig): void {
       activeRig = rig;
+      r15Btn?.classList.toggle('rbx-btn-primary', rig === 'R15');
+      r15Btn?.setAttribute('aria-pressed', rig === 'R15' ? 'true' : 'false');
+      r6Btn?.classList.toggle('rbx-btn-primary', rig === 'R6');
+      r6Btn?.setAttribute('aria-pressed', rig === 'R6' ? 'true' : 'false');
+      if (isTryingOn) {
+        const mergedWearing = Array.from(
+          new Set([
+            ...((userAvatar?.wearing || [])
+              .map((w) => (typeof w === 'string' ? w : w.name || w.itemKey || ''))
+              .filter(Boolean)),
+            ...preset.wearing,
+          ]),
+        );
+        avatarHandle?.update({
+          rigType: rig,
+          headColor: preset.headColor,
+          torsoColor: preset.torsoColor,
+          leftArmColor: preset.leftArmColor,
+          rightArmColor: preset.rightArmColor,
+          leftLegColor: preset.leftLegColor,
+          rightLegColor: preset.rightLegColor,
+          wearing: mergedWearing,
+        });
+        return;
+      }
       avatarHandle?.update({
         rigType: rig,
         headColor: preset.headColor,
@@ -1494,10 +1521,6 @@ const { id } = Astro.params;
         rightLegColor: preset.rightLegColor,
         wearing: preset.wearing,
       });
-      r15Btn?.classList.toggle('rbx-btn-primary', rig === 'R15');
-      r15Btn?.setAttribute('aria-pressed', rig === 'R15' ? 'true' : 'false');
-      r6Btn?.classList.toggle('rbx-btn-primary', rig === 'R6');
-      r6Btn?.setAttribute('aria-pressed', rig === 'R6' ? 'true' : 'false');
     }
 
     function applyTryOnPreview(enabled: boolean): void {
@@ -1578,11 +1601,25 @@ const { id } = Astro.params;
           leftLegColor: preset.leftLegColor,
           rightLegColor: preset.rightLegColor,
         };
-        const updated = await AvatarApi.updateMe({
-          rigType: activeRig,
-          bodyColors: nextColors,
-          wearing: preset.wearing,
-        });
+        let updated: AvatarState;
+        const wearingPayload = isOwned && activeListing ? [activeItemKey] : preset.wearing;
+        try {
+          updated = await AvatarApi.updateMe({
+            rigType: activeRig,
+            bodyColors: nextColors,
+            wearing: wearingPayload,
+          });
+        } catch (innerErr) {
+          if (innerErr instanceof ApiError && (innerErr.status === 400 || innerErr.status === 403)) {
+            // roblox_accounts.c enforces ownership per wearing key; fall back to rig + bodyColors.
+            updated = await AvatarApi.updateMe({
+              rigType: activeRig,
+              bodyColors: nextColors,
+            });
+          } else {
+            throw innerErr;
+          }
+        }
         userAvatar = updated;
         showToast(`Equipped "${activeTitle}" on your avatar!`, 'success');
         if (tryOnBannerEl) {
@@ -1590,13 +1627,27 @@ const { id } = Astro.params;
           tryOnBannerEl.hidden = false;
         }
       } catch (err) {
+        if (err instanceof ApiError && err.status === 429) {
+          startRateLimitCooldown(null);
+          return;
+        }
         if (handleTransactionError(err, `equip "${activeTitle}"`)) return;
         showToast(err instanceof Error ? err.message : 'Failed to equip bundle', 'error');
       }
     }
 
+    async function purchaseListingWithCooldown(listingId: number): Promise<{ ok: boolean; status: number; error?: string }> {
+      const idemKey = `buy-${listingId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      return bundleFetchJson<Record<string, unknown>>('/roblox/market/trades', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idemKey },
+        body: JSON.stringify({ listingId, quantity: 1 }),
+      });
+    }
+
     async function loadResellers(itemKey: string): Promise<void> {
       if (!resellersSectionEl || !resellersListEl) return;
+      resellersListEl.setAttribute('aria-busy', 'true');
       try {
         const res = await Wave2MarketApi.resellers(itemKey, 20);
         const rows = res.listings || res.resellers || [];
@@ -1626,23 +1677,23 @@ const { id } = Astro.params;
           .join('');
         resellersListEl.querySelectorAll<HTMLButtonElement>('[data-buy-reseller]').forEach((btn) => {
           btn.addEventListener('click', async () => {
+            if (retrySecondsLeft > 0) return;
             if (!requireTransactAccount(`buy "${activeTitle}" from a reseller`)) return;
             const lid = Number(btn.dataset.buyReseller);
             if (!Number.isFinite(lid) || lid <= 0) return;
             btn.disabled = true;
             try {
-              await MarketApi.buyListing(lid, 1);
+              const res = await purchaseListingWithCooldown(lid);
+              if (!res.ok) {
+                if (res.status === 429) return;
+                if (handleTransactionError(new ApiError(res.status, res.error || 'Purchase failed'), `buy "${activeTitle}" from a reseller`)) return;
+                showToast(res.error || 'Purchase failed', 'error');
+                return;
+              }
               isOwned = true;
               renderOwnershipUi();
               showToast('Purchased bundle from reseller!', 'success');
               await Promise.allSettled([loadResellers(itemKey), refreshBalance()]);
-            } catch (err) {
-              if (err instanceof ApiError && err.status === 429) {
-                startRateLimitCooldown(null);
-                return;
-              }
-              if (handleTransactionError(err, `buy "${activeTitle}" from a reseller`)) return;
-              showToast(err instanceof Error ? err.message : 'Purchase failed', 'error');
             } finally {
               if (retrySecondsLeft <= 0) btn.disabled = false;
             }
@@ -1650,6 +1701,8 @@ const { id } = Astro.params;
         });
       } catch {
         resellersSectionEl.hidden = true;
+      } finally {
+        resellersListEl.setAttribute('aria-busy', 'false');
       }
     }
 
@@ -1778,6 +1831,18 @@ const { id } = Astro.params;
       autoRotateBtn.setAttribute('aria-pressed', autoRotate ? 'true' : 'false');
     });
     resetBtn?.addEventListener('click', () => avatarHandle?.resetCamera());
+    snapshotBtn?.addEventListener('click', () => {
+      const dataUrl = avatarHandle?.captureFullBodyDataUrl(512);
+      if (!dataUrl) {
+        showToast('3D snapshot is unavailable in this browser.', 'error');
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `${activeItemKey || 'bundle'}-preview.png`;
+      a.click();
+      showToast('Bundle snapshot downloaded!', 'success');
+    });
 
     document.querySelectorAll<HTMLButtonElement>('[data-part-filter]').forEach((chip) => {
       chip.addEventListener('click', () => {
@@ -1851,7 +1916,19 @@ const { id } = Astro.params;
       modalConfirmBtn.disabled = true;
       const shouldEquip = Boolean(modalEquipAfterCb?.checked);
       try {
-        await MarketApi.buyListing(activeListing.listingId, 1);
+        const res = await purchaseListingWithCooldown(activeListing.listingId);
+        if (!res.ok) {
+          if (res.status === 429) {
+            closeBuyModal();
+            return;
+          }
+          if (handleTransactionError(new ApiError(res.status, res.error || 'Purchase failed'), `buy "${activeTitle}"`)) {
+            closeBuyModal();
+            return;
+          }
+          showToast(res.error || 'Purchase failed', 'error');
+          return;
+        }
         isOwned = true;
         closeBuyModal();
         renderOwnershipUi();
@@ -1860,20 +1937,13 @@ const { id } = Astro.params;
         if (shouldEquip) {
           await equipBundleOnAvatar();
         }
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 429) {
-          closeBuyModal();
-          startRateLimitCooldown(null);
-          return;
-        }
-        if (handleTransactionError(err, `buy "${activeTitle}"`)) {
-          closeBuyModal();
-          return;
-        }
-        showToast(err instanceof Error ? err.message : 'Purchase failed', 'error');
       } finally {
         modalConfirmBtn.disabled = false;
       }
+    });
+
+    window.addEventListener('rbx:account-claimed', () => {
+      void hydrate();
     });
 
     copyLinkBtn?.addEventListener('click', async () => {
@@ -1993,6 +2063,8 @@ const { id } = Astro.params;
 
       renderParts();
       renderRelatedBundles(combinedListings);
+      gridEl?.setAttribute('aria-busy', 'false');
+      relatedGridEl?.setAttribute('aria-busy', 'false');
 
       if (currentAccountId !== null) {
         await refreshBalance();

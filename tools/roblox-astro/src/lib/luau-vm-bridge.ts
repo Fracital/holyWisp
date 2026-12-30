@@ -2398,6 +2398,12 @@ do
           if rawget(inst, 'IsPlaying') == nil then
             rawset(inst, 'IsPlaying', rawget(inst, 'Playing') == true)
           end
+          if rawget(inst, 'RollOffMaxDistance') == nil then
+            rawset(inst, 'RollOffMaxDistance', 10000)
+          end
+          if rawget(inst, 'RollOffMinDistance') == nil then
+            rawset(inst, 'RollOffMinDistance', 10)
+          end
           local origPlay = inst.Play
           local origStop = inst.Stop
           local origPause = inst.Pause
@@ -2505,6 +2511,21 @@ do
             local sig = rawget(self, 'Activated')
             if sig ~= nil then _fireSignal(sig) end
           end)
+        end
+        if inst:IsA('PointLight') or inst:IsA('SpotLight') or inst:IsA('SurfaceLight') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Brightness') == nil then rawset(inst, 'Brightness', 1) end
+          if rawget(inst, 'Range') == nil then
+            rawset(inst, 'Range', inst:IsA('PointLight') and 8 or 16)
+          end
+          if rawget(inst, 'Shadows') == nil then rawset(inst, 'Shadows', false) end
+          if rawget(inst, 'Color') == nil and Color3 then rawset(inst, 'Color', Color3.new(1, 1, 1)) end
+          if inst:IsA('SpotLight') or inst:IsA('SurfaceLight') then
+            if rawget(inst, 'Angle') == nil then rawset(inst, 'Angle', 90) end
+            if rawget(inst, 'Face') == nil and Enum and Enum.NormalId then
+              rawset(inst, 'Face', Enum.NormalId.Front)
+            end
+          end
         end
         if inst:IsA('SpawnLocation') then
           if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end

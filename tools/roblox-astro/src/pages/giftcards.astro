@@ -1,99 +1,873 @@
 ---
 import Shell from '../layouts/Shell.astro';
+import OfficialIcon from '../components/OfficialIcon.astro';
 
-const cardTiers = [
-  { value: '$10', robux: '800 Robux', bonus: 'Classic Fedora Virtual Item', grad: 'linear-gradient(135deg,#1d2b64 0%,#335fff 100%)' },
-  { value: '$25', robux: '2,000 Robux', bonus: 'Cosmic Visor Virtual Item', grad: 'linear-gradient(135deg,#0f766e 0%,#14b8a6 100%)' },
-  { value: '$50', robux: '4,500 Robux', bonus: 'Emerald Crown Virtual Item', grad: 'linear-gradient(135deg,#4c1d95 0%,#8b5cf6 100%)' },
-  { value: '$100', robux: '10,000 Robux', bonus: 'Valkyrie Wings Virtual Item', grad: 'linear-gradient(135deg,#9a3412 0%,#f59e0b 100%)' },
+interface CardTier {
+  id: string;
+  amountUsd: number;
+  value: string;
+  robux: number;
+  robuxLabel: string;
+  premiumRobux: number;
+  bonus: string;
+  bonusDesc: string;
+  badge?: string;
+  themeId: string;
+  grad: string;
+}
+
+interface CardTheme {
+  id: string;
+  label: string;
+  grad: string;
+}
+
+const cardThemes: CardTheme[] = [
+  { id: 'cobalt', label: 'Cobalt', grad: 'linear-gradient(135deg,#1d2b64 0%,#335fff 100%)' },
+  { id: 'emerald', label: 'Emerald', grad: 'linear-gradient(135deg,#0f766e 0%,#14b8a6 100%)' },
+  { id: 'amethyst', label: 'Amethyst', grad: 'linear-gradient(135deg,#4c1d95 0%,#8b5cf6 100%)' },
+  { id: 'sunset', label: 'Sunset', grad: 'linear-gradient(135deg,#9a3412 0%,#f59e0b 100%)' },
+  { id: 'obsidian', label: 'Obsidian', grad: 'linear-gradient(135deg,#111827 0%,#374151 100%)' },
+];
+
+const cardTiers: CardTier[] = [
+  {
+    id: 'gc-10',
+    amountUsd: 10,
+    value: '$10',
+    robux: 800,
+    robuxLabel: '800 Robux',
+    premiumRobux: 880,
+    bonus: 'Classic Fedora',
+    bonusDesc: 'Classic Fedora Virtual Item',
+    themeId: 'cobalt',
+    grad: 'linear-gradient(135deg,#1d2b64 0%,#335fff 100%)',
+  },
+  {
+    id: 'gc-25',
+    amountUsd: 25,
+    value: '$25',
+    robux: 2000,
+    robuxLabel: '2,000 Robux',
+    premiumRobux: 2200,
+    bonus: 'Cosmic Visor',
+    bonusDesc: 'Cosmic Visor Virtual Item',
+    badge: 'Popular',
+    themeId: 'emerald',
+    grad: 'linear-gradient(135deg,#0f766e 0%,#14b8a6 100%)',
+  },
+  {
+    id: 'gc-50',
+    amountUsd: 50,
+    value: '$50',
+    robux: 4500,
+    robuxLabel: '4,500 Robux',
+    premiumRobux: 4950,
+    bonus: 'Emerald Crown',
+    bonusDesc: 'Emerald Crown Virtual Item',
+    badge: 'Best Value',
+    themeId: 'amethyst',
+    grad: 'linear-gradient(135deg,#4c1d95 0%,#8b5cf6 100%)',
+  },
+  {
+    id: 'gc-100',
+    amountUsd: 100,
+    value: '$100',
+    robux: 10000,
+    robuxLabel: '10,000 Robux',
+    premiumRobux: 11000,
+    bonus: 'Valkyrie Wings',
+    bonusDesc: 'Valkyrie Wings Virtual Item',
+    themeId: 'sunset',
+    grad: 'linear-gradient(135deg,#9a3412 0%,#f59e0b 100%)',
+  },
+];
+
+const steps = [
+  {
+    num: '1',
+    title: 'Choose a tier & design',
+    body: 'Compare $10, $25, $50, and $100 cards, then preview the style and bonus virtual item below.',
+  },
+  {
+    num: '2',
+    title: 'Personalize the preview',
+    body: 'Toggle Digital or Physical format and add a recipient, sender, and short note to preview your card.',
+  },
+  {
+    num: '3',
+    title: 'Redeem your code',
+    body: 'Have a gift card PIN or promo code? Head to the Redeem page to apply it and check your Robux balance.',
+  },
 ];
 
 const faqs = [
   {
     q: 'What can Roblox Gift Cards be used for?',
-    a: 'Gift Card credit can be redeemed for Robux or a Roblox Premium subscription, and each card includes a bonus virtual item for your avatar.',
+    a: 'Gift Card credit can be redeemed for Robux or a Roblox Premium subscription, and each tier previews a bonus virtual item for your avatar.',
   },
   {
     q: 'How do I redeem my Gift Card code?',
-    a: 'Visit the Redeem page, sign in to your Roblox account, enter the PIN code, and your Robux balance updates immediately.',
+    a: 'Visit the Redeem page (/redeem), sign in to your account, enter the PIN code, and submit. Your Robux balance updates on the account bar immediately once applied.',
   },
   {
     q: 'Do Gift Cards expire?',
     a: 'No. Gift Card balances remain on your account until you convert them into Robux or spend them in the Marketplace.',
   },
+  {
+    q: 'How does the Premium bonus estimate work?',
+    a: 'Active Roblox Premium members receive 10% more Robux on eligible package conversions, reflected in the tier comparison table above.',
+  },
+  {
+    q: 'Where can I check my current Robux balance?',
+    a: 'Your live Robux balance is shown in the balance bar at the top of this page as well as on the Redeem, Robux, and Transactions pages.',
+  },
 ];
 ---
 <Shell title="Gift Cards" activePath="/giftcards">
   <section class="rbx-gc-hero">
-    <div style="max-width:560px">
-      <span class="rbx-pill" style="background:rgba(255,255,255,0.16);color:#fff;margin-bottom:10px;display:inline-block">
-        Digital &amp; Physical Gift Cards
-      </span>
-      <h1 class="rbx-page-title" style="color:#fff;font-size:30px;margin-bottom:10px">
-        Give the Gift of Roblox
-      </h1>
-      <p style="margin:0 0 18px;color:rgba(255,255,255,0.88);font-size:15px">
-        Redeem for Robux, unlock exclusive monthly virtual items, and customize your avatar across every experience.
+    <div class="rbx-gc-hero-content">
+      <span class="rbx-pill rbx-gc-hero-pill">Digital &amp; Physical Gift Cards</span>
+      <h1 class="rbx-page-title rbx-gc-hero-title">Give the Gift of Roblox</h1>
+      <p class="rbx-gc-hero-desc">
+        Preview card tiers and bonus virtual items, check your live Robux balance, or jump straight to redeeming a code.
       </p>
-      <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <div class="rbx-gc-hero-actions">
         <a href="/redeem" class="rbx-btn rbx-btn-primary">Redeem a Gift Card</a>
-        <a href="/robux" class="rbx-btn" style="background:rgba(255,255,255,0.14);color:#fff;border-color:rgba(255,255,255,0.3)">
-          View Robux Packages
+        <a href="#gc-preview-section" class="rbx-btn rbx-gc-hero-ghost">Customize Preview</a>
+        <a href="/robux" class="rbx-btn rbx-gc-hero-ghost">View Robux Packages</a>
+      </div>
+    </div>
+
+    <div class="rbx-gc-hero-balance" aria-live="polite">
+      <div class="rbx-gc-balance-head">
+        <span class="rbx-gc-balance-label">Your Robux Balance</span>
+        <OfficialIcon name="robux-gold" size={18} />
+      </div>
+      <div id="gc-hero-balance-val" class="rbx-gc-balance-val">— R$</div>
+      <div id="gc-hero-balance-meta" class="rbx-gc-balance-meta">Checking account session…</div>
+      <div class="rbx-gc-balance-actions">
+        <button type="button" id="gc-balance-refresh" class="rbx-btn rbx-btn-sm rbx-gc-hero-ghost">
+          Refresh Balance
+        </button>
+        <a id="gc-signin-link" href="/login?next=/giftcards" class="rbx-btn rbx-btn-primary rbx-btn-sm" hidden>
+          Sign In
         </a>
       </div>
     </div>
   </section>
 
-  <section class="rbx-section">
+  <section class="rbx-gc-quickbar" aria-label="Economy shortcuts">
+    <a href="/redeem" class="rbx-gc-quick-link">
+      <strong>Redeem Code</strong>
+      <span>Enter a PIN at /redeem</span>
+    </a>
+    <a href="/robux" class="rbx-gc-quick-link">
+      <strong>Robux &amp; Economy</strong>
+      <span>Packages, ledger &amp; payouts</span>
+    </a>
+    <a href="/tix" class="rbx-gc-quick-link">
+      <strong>Tickets (Tix)</strong>
+      <span>Daily claim &amp; exchange</span>
+    </a>
+    <a href="/transactions" class="rbx-gc-quick-link">
+      <strong>Transactions</strong>
+      <span>Full balance history</span>
+    </a>
+    <a href="/inventory" class="rbx-gc-quick-link">
+      <strong>Inventory</strong>
+      <span>View owned items</span>
+    </a>
+  </section>
+
+  <section class="rbx-section" aria-labelledby="gc-tiers-heading">
     <div class="rbx-section-head">
-      <h2 class="rbx-section-title">Choose a Gift Card Amount</h2>
+      <h2 id="gc-tiers-heading" class="rbx-section-title">Choose a Gift Card Tier</h2>
       <a href="/redeem" class="rbx-see-all">Already have a code? Redeem &rarr;</a>
     </div>
-    <div class="rbx-gc-grid">
-      {cardTiers.map((card) => (
-        <article class="rbx-gc-card">
+    <div class="rbx-gc-grid" id="gc-tier-grid">
+      {cardTiers.map((card, index) => (
+        <article
+          class={`rbx-gc-card${index === 1 ? ' is-selected' : ''}`}
+          data-tier-card={card.id}
+        >
           <div class="rbx-gc-art" style={`background:${card.grad}`}>
-            <span class="rbx-gc-brand">ROBLOX</span>
-            <strong class="rbx-gc-val">{card.value}</strong>
+            <div class="rbx-gc-art-top">
+              <span class="rbx-gc-brand">ROBLOX</span>
+              {card.badge && <span class="rbx-gc-tier-badge">{card.badge}</span>}
+            </div>
+            <div class="rbx-gc-art-bottom">
+              <strong class="rbx-gc-val">{card.value}</strong>
+              <span class="rbx-gc-art-sub">{card.robuxLabel}</span>
+            </div>
           </div>
           <div class="rbx-gc-body">
-            <h3 style="margin:0 0 4px;font-size:17px">{card.value} Gift Card</h3>
-            <div style="font-size:13px;font-weight:600;color:var(--rbx-text-secondary)">Up to {card.robux}</div>
-            <div style="font-size:12px;color:var(--rbx-text-muted);margin:6px 0 14px">
-              Includes: {card.bonus}
+            <h3 class="rbx-gc-card-title">{card.value} Gift Card</h3>
+            <div class="rbx-gc-card-robux">
+              <OfficialIcon name="robux-gold" size={14} />
+              <span>Up to {card.robuxLabel}</span>
             </div>
-            <a href="/redeem" class="rbx-btn rbx-btn-primary rbx-btn-sm" style="width:100%">
-              Redeem / Preview
-            </a>
+            <div class="rbx-gc-card-bonus-row">
+              <span class="rbx-gc-bonus-tag">Bonus Item</span>
+              <span class="rbx-gc-bonus-name">{card.bonus}</span>
+            </div>
+            <div class="rbx-gc-card-prem">
+              Premium est.: <strong>{card.premiumRobux.toLocaleString()} R$</strong>
+            </div>
+            <div class="rbx-gc-card-actions">
+              <button
+                type="button"
+                class={`rbx-btn rbx-btn-sm rbx-gc-preview-btn${index === 1 ? ' rbx-btn-primary' : ''}`}
+                data-select-tier={card.id}
+                aria-pressed={index === 1 ? 'true' : 'false'}
+              >
+                {index === 1 ? 'Previewing' : 'Preview'}
+              </button>
+              <a href="/redeem" class="rbx-btn rbx-btn-sm rbx-gc-redeem-btn">Redeem</a>
+            </div>
           </div>
         </article>
       ))}
     </div>
   </section>
 
-  <section class="rbx-section">
-    <h2 class="rbx-section-title" style="margin-bottom:12px">Frequently Asked Questions</h2>
-    <div style="display:flex;flex-direction:column;gap:10px">
+  <section id="gc-preview-section" class="rbx-section" aria-labelledby="gc-preview-heading">
+    <div class="rbx-section-head">
+      <div>
+        <h2 id="gc-preview-heading" class="rbx-section-title">Interactive Gift Card Preview</h2>
+        <p class="rbx-gc-section-sub">Customize how your card looks before heading to Redeem.</p>
+      </div>
+      <div class="rbx-gc-format-toggle" role="group" aria-label="Gift card format">
+        <button type="button" class="rbx-gc-pill is-active" data-format-btn="digital" aria-pressed="true">
+          Digital
+        </button>
+        <button type="button" class="rbx-gc-pill" data-format-btn="physical" aria-pressed="false">
+          Physical
+        </button>
+      </div>
+    </div>
+
+    <div class="rbx-gc-preview-layout">
+      <div class="rbx-gc-preview-stage">
+        <div
+          id="gc-live-card"
+          class="rbx-gc-live-card is-digital"
+          style={`background:${cardTiers[1].grad}`}
+        >
+          <div class="rbx-gc-live-shine" aria-hidden="true"></div>
+          <div class="rbx-gc-live-top">
+            <div>
+              <div class="rbx-gc-brand">ROBLOX</div>
+              <div id="gc-live-format" class="rbx-gc-live-format">Digital eGift Card</div>
+            </div>
+            <strong id="gc-live-value" class="rbx-gc-live-val">$25</strong>
+          </div>
+
+          <div class="rbx-gc-live-mid">
+            <div id="gc-live-recipient" class="rbx-gc-live-recipient">For: A Roblox Player</div>
+            <p id="gc-live-message" class="rbx-gc-live-message">
+              Enjoy Robux and an exclusive virtual item for your avatar!
+            </p>
+          </div>
+
+          <div class="rbx-gc-live-bottom">
+            <div class="rbx-gc-live-meta-group">
+              <span id="gc-live-sender" class="rbx-gc-live-sender">From: You</span>
+              <span id="gc-live-bonus" class="rbx-gc-live-bonus">Includes: Cosmic Visor</span>
+            </div>
+            <div class="rbx-gc-live-robux-chip">
+              <OfficialIcon name="robux-gold" size={14} />
+              <span id="gc-live-robux">2,000 R$</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="rbx-gc-preview-summary">
+          <div class="rbx-gc-summary-item">
+            <span class="rbx-gc-summary-label">Selected Tier</span>
+            <strong id="gc-sum-tier">$25 Gift Card</strong>
+          </div>
+          <div class="rbx-gc-summary-item">
+            <span class="rbx-gc-summary-label">Standard / Premium</span>
+            <strong id="gc-sum-robux">2,000 / 2,200 R$</strong>
+          </div>
+          <div class="rbx-gc-summary-item">
+            <span class="rbx-gc-summary-label">Bonus Virtual Item</span>
+            <strong id="gc-sum-bonus">Cosmic Visor</strong>
+          </div>
+          <div class="rbx-gc-summary-item">
+            <span class="rbx-gc-summary-label">Redeem Route</span>
+            <a href="/redeem" class="rbx-gc-inline-link">/redeem &rarr;</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="rbx-gc-controls rbx-panel">
+        <div class="rbx-gc-ctrl-group">
+          <span class="rbx-gc-ctrl-label">Amount</span>
+          <div class="rbx-gc-tier-pills" role="group" aria-label="Select card amount">
+            {cardTiers.map((card, index) => (
+              <button
+                type="button"
+                class={`rbx-gc-pill${index === 1 ? ' is-active' : ''}`}
+                data-preview-tier={card.id}
+                aria-pressed={index === 1 ? 'true' : 'false'}
+              >
+                {card.value}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div class="rbx-gc-ctrl-group">
+          <span class="rbx-gc-ctrl-label">Card Design</span>
+          <div class="rbx-gc-swatches" role="group" aria-label="Select card design">
+            {cardThemes.map((theme) => (
+              <button
+                type="button"
+                class={`rbx-gc-swatch${theme.id === 'emerald' ? ' is-active' : ''}`}
+                data-theme-swatch={theme.id}
+                data-theme-grad={theme.grad}
+                aria-label={`${theme.label} theme`}
+                aria-pressed={theme.id === 'emerald' ? 'true' : 'false'}
+                title={theme.label}
+                style={`background:${theme.grad}`}
+              />
+            ))}
+          </div>
+        </div>
+
+        <div class="rbx-gc-form-row">
+          <div class="rbx-field">
+            <label class="rbx-label" for="gc-input-to">Recipient name</label>
+            <input
+              id="gc-input-to"
+              class="rbx-input"
+              type="text"
+              maxlength="40"
+              placeholder="A Roblox Player"
+              autocomplete="off"
+            />
+          </div>
+          <div class="rbx-field">
+            <label class="rbx-label" for="gc-input-from">From</label>
+            <input
+              id="gc-input-from"
+              class="rbx-input"
+              type="text"
+              maxlength="40"
+              placeholder="You"
+              autocomplete="off"
+            />
+          </div>
+        </div>
+
+        <div class="rbx-field">
+          <div class="rbx-gc-msg-head">
+            <label class="rbx-label" for="gc-input-msg">Personal message</label>
+            <span id="gc-msg-count" class="rbx-gc-msg-count">0 / 140</span>
+          </div>
+          <textarea
+            id="gc-input-msg"
+            class="rbx-input rbx-gc-textarea"
+            rows="3"
+            maxlength="140"
+            placeholder="Enjoy Robux and an exclusive virtual item for your avatar!"
+          ></textarea>
+        </div>
+
+        <div class="rbx-gc-ctrl-note">
+          External gift card purchasing is disabled on this self-hosted instance. Use the preview to plan tiers, then redeem valid codes at <a href="/redeem" class="rbx-gc-inline-link">/redeem</a>.
+        </div>
+
+        <div class="rbx-gc-ctrl-actions">
+          <a href="/redeem" class="rbx-btn rbx-btn-primary">Go to Redeem</a>
+          <button type="button" id="gc-copy-btn" class="rbx-btn">Copy Summary</button>
+          <button type="button" id="gc-reset-btn" class="rbx-btn">Reset</button>
+        </div>
+        <div id="gc-copy-status" class="rbx-gc-copy-status" aria-live="polite" hidden></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="rbx-section" aria-labelledby="gc-compare-heading">
+    <div class="rbx-section-head">
+      <h2 id="gc-compare-heading" class="rbx-section-title">Tier Comparison</h2>
+    </div>
+    <div class="rbx-gc-table-wrap">
+      <table class="rbx-gc-table">
+        <thead>
+          <tr>
+            <th>Tier</th>
+            <th class="is-num">Standard Robux</th>
+            <th class="is-num">Premium (+10%)</th>
+            <th>Bonus Virtual Item</th>
+            <th>Format</th>
+            <th class="is-num">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {cardTiers.map((card) => (
+            <tr>
+              <td>
+                <strong>{card.value}</strong>
+                {card.badge && <span class="rbx-gc-table-badge">{card.badge}</span>}
+              </td>
+              <td class="is-num">{card.robux.toLocaleString()} R$</td>
+              <td class="is-num">{card.premiumRobux.toLocaleString()} R$</td>
+              <td>{card.bonusDesc}</td>
+              <td>Digital &amp; Physical</td>
+              <td class="is-num">
+                <a href="/redeem" class="rbx-gc-inline-link">Redeem &rarr;</a>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="rbx-section" aria-labelledby="gc-steps-heading">
+    <h2 id="gc-steps-heading" class="rbx-section-title" style="margin-bottom:12px">How Gift Cards Work</h2>
+    <div class="rbx-gc-steps-grid">
+      {steps.map((step) => (
+        <article class="rbx-gc-step-card">
+          <span class="rbx-gc-step-num" aria-hidden="true">{step.num}</span>
+          <h3 class="rbx-gc-step-title">{step.title}</h3>
+          <p class="rbx-gc-step-body">{step.body}</p>
+        </article>
+      ))}
+    </div>
+  </section>
+
+  <section class="rbx-section" aria-labelledby="gc-faq-heading">
+    <h2 id="gc-faq-heading" class="rbx-section-title" style="margin-bottom:12px">Frequently Asked Questions</h2>
+    <div class="rbx-gc-faq-list">
       {faqs.map((item) => (
-        <details class="rbx-panel" style="cursor:pointer">
-          <summary style="font-weight:700;font-size:14px">{item.q}</summary>
-          <p style="margin:10px 0 0;color:var(--rbx-text-secondary);font-size:13px">{item.a}</p>
+        <details class="rbx-panel rbx-gc-faq-item">
+          <summary class="rbx-gc-faq-summary">{item.q}</summary>
+          <p class="rbx-gc-faq-answer">{item.a}</p>
         </details>
       ))}
     </div>
   </section>
 
-  <style>
+  <script id="gc-tiers-data" type="application/json" set:html={JSON.stringify(cardTiers)} />
+  <script id="gc-themes-data" type="application/json" set:html={JSON.stringify(cardThemes)} />
+
+  <script>
+    import { MarketApi } from '../lib/api';
+
+    interface CardTier {
+      id: string;
+      amountUsd: number;
+      value: string;
+      robux: number;
+      robuxLabel: string;
+      premiumRobux: number;
+      bonus: string;
+      bonusDesc: string;
+      themeId: string;
+      grad: string;
+    }
+
+    interface CardTheme {
+      id: string;
+      label: string;
+      grad: string;
+    }
+
+    const tiersEl = document.getElementById('gc-tiers-data');
+    const themesEl = document.getElementById('gc-themes-data');
+    const tiers: CardTier[] = tiersEl?.textContent ? JSON.parse(tiersEl.textContent) : [];
+    const themes: CardTheme[] = themesEl?.textContent ? JSON.parse(themesEl.textContent) : [];
+
+    const DEFAULT_RECIPIENT = 'A Roblox Player';
+    const DEFAULT_SENDER = 'You';
+    const DEFAULT_MESSAGE = 'Enjoy Robux and an exclusive virtual item for your avatar!';
+
+    let selectedTier = tiers[1] ?? tiers[0];
+    let selectedFormat: 'digital' | 'physical' = 'digital';
+    let selectedThemeId = selectedTier?.themeId ?? 'emerald';
+    let balanceReqSeq = 0;
+
+    const liveCard = document.getElementById('gc-live-card');
+    const liveFormat = document.getElementById('gc-live-format');
+    const liveValue = document.getElementById('gc-live-value');
+    const liveRecipient = document.getElementById('gc-live-recipient');
+    const liveMessage = document.getElementById('gc-live-message');
+    const liveSender = document.getElementById('gc-live-sender');
+    const liveBonus = document.getElementById('gc-live-bonus');
+    const liveRobux = document.getElementById('gc-live-robux');
+
+    const sumTier = document.getElementById('gc-sum-tier');
+    const sumRobux = document.getElementById('gc-sum-robux');
+    const sumBonus = document.getElementById('gc-sum-bonus');
+
+    const inputTo = document.getElementById('gc-input-to') as HTMLInputElement | null;
+    const inputFrom = document.getElementById('gc-input-from') as HTMLInputElement | null;
+    const inputMsg = document.getElementById('gc-input-msg') as HTMLTextAreaElement | null;
+    const msgCount = document.getElementById('gc-msg-count');
+
+    const copyBtn = document.getElementById('gc-copy-btn') as HTMLButtonElement | null;
+    const resetBtn = document.getElementById('gc-reset-btn') as HTMLButtonElement | null;
+    const copyStatus = document.getElementById('gc-copy-status');
+
+    const balVal = document.getElementById('gc-hero-balance-val');
+    const balMeta = document.getElementById('gc-hero-balance-meta');
+    const balRefresh = document.getElementById('gc-balance-refresh') as HTMLButtonElement | null;
+    const signInLink = document.getElementById('gc-signin-link');
+
+    function getThemeGrad(themeId: string): string {
+      return themes.find((t) => t.id === themeId)?.grad ?? selectedTier?.grad ?? '';
+    }
+
+    function renderPreview() {
+      if (!selectedTier) return;
+      const recipient = (inputTo?.value || '').trim() || DEFAULT_RECIPIENT;
+      const sender = (inputFrom?.value || '').trim() || DEFAULT_SENDER;
+      const message = (inputMsg?.value || '').trim() || DEFAULT_MESSAGE;
+      const grad = getThemeGrad(selectedThemeId);
+
+      if (liveCard) {
+        liveCard.style.background = grad;
+        liveCard.classList.toggle('is-digital', selectedFormat === 'digital');
+        liveCard.classList.toggle('is-physical', selectedFormat === 'physical');
+      }
+      if (liveFormat) {
+        liveFormat.textContent = selectedFormat === 'digital' ? 'Digital eGift Card' : 'Physical Gift Card';
+      }
+      if (liveValue) liveValue.textContent = selectedTier.value;
+      if (liveRecipient) liveRecipient.textContent = `For: ${recipient}`;
+      if (liveMessage) liveMessage.textContent = message;
+      if (liveSender) liveSender.textContent = `From: ${sender}`;
+      if (liveBonus) liveBonus.textContent = `Includes: ${selectedTier.bonus}`;
+      if (liveRobux) liveRobux.textContent = `${selectedTier.robux.toLocaleString()} R$`;
+
+      if (sumTier) sumTier.textContent = `${selectedTier.value} Gift Card`;
+      if (sumRobux) {
+        sumRobux.textContent = `${selectedTier.robux.toLocaleString()} / ${selectedTier.premiumRobux.toLocaleString()} R$`;
+      }
+      if (sumBonus) sumBonus.textContent = selectedTier.bonus;
+      if (msgCount && inputMsg) msgCount.textContent = `${inputMsg.value.length} / 140`;
+
+      document.querySelectorAll<HTMLElement>('[data-tier-card]').forEach((cardEl) => {
+        const active = cardEl.dataset.tierCard === selectedTier.id;
+        cardEl.classList.toggle('is-selected', active);
+      });
+
+      document.querySelectorAll<HTMLButtonElement>('[data-select-tier]').forEach((btn) => {
+        const active = btn.dataset.selectTier === selectedTier.id;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.classList.toggle('rbx-btn-primary', active);
+        btn.textContent = active ? 'Previewing' : 'Preview';
+      });
+
+      document.querySelectorAll<HTMLButtonElement>('[data-preview-tier]').forEach((btn) => {
+        const active = btn.dataset.previewTier === selectedTier.id;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.classList.toggle('is-active', active);
+      });
+
+      document.querySelectorAll<HTMLButtonElement>('[data-theme-swatch]').forEach((btn) => {
+        const active = btn.dataset.themeSwatch === selectedThemeId;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.classList.toggle('is-active', active);
+      });
+
+      document.querySelectorAll<HTMLButtonElement>('[data-format-btn]').forEach((btn) => {
+        const active = btn.dataset.formatBtn === selectedFormat;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.classList.toggle('is-active', active);
+      });
+    }
+
+    function selectTierById(tierId: string, scrollToPreview = false) {
+      const found = tiers.find((t) => t.id === tierId);
+      if (!found) return;
+      selectedTier = found;
+      selectedThemeId = found.themeId;
+      renderPreview();
+      if (scrollToPreview) {
+        document.getElementById('gc-preview-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+
+    async function loadBalance() {
+      const seq = ++balanceReqSeq;
+      if (balRefresh) balRefresh.disabled = true;
+      try {
+        const res = await MarketApi.balanceMe(1);
+        if (seq !== balanceReqSeq) return;
+        const formatted = `${res.balanceUnits.toLocaleString()} R$`;
+        if (balVal) balVal.textContent = formatted;
+        if (balMeta) {
+          const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          balMeta.textContent = `Synced live at ${ts}`;
+        }
+        if (signInLink) signInLink.hidden = true;
+      } catch {
+        if (seq !== balanceReqSeq) return;
+        if (balVal) balVal.textContent = 'Sign in required';
+        if (balMeta) balMeta.textContent = 'Sign in to check your live Robux balance.';
+        if (signInLink) signInLink.hidden = false;
+      } finally {
+        if (seq === balanceReqSeq && balRefresh) balRefresh.disabled = false;
+      }
+    }
+
+    document.querySelectorAll<HTMLButtonElement>('[data-select-tier]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.selectTier;
+        if (id) selectTierById(id, true);
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-preview-tier]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.previewTier;
+        if (id) selectTierById(id, false);
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-theme-swatch]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.themeSwatch;
+        if (!id) return;
+        selectedThemeId = id;
+        renderPreview();
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-format-btn]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const fmt = btn.dataset.formatBtn;
+        if (fmt !== 'digital' && fmt !== 'physical') return;
+        selectedFormat = fmt;
+        renderPreview();
+      });
+    });
+
+    inputTo?.addEventListener('input', renderPreview);
+    inputFrom?.addEventListener('input', renderPreview);
+    inputMsg?.addEventListener('input', renderPreview);
+
+    copyBtn?.addEventListener('click', async () => {
+      if (!selectedTier) return;
+      const recipient = (inputTo?.value || '').trim() || DEFAULT_RECIPIENT;
+      const sender = (inputFrom?.value || '').trim() || DEFAULT_SENDER;
+      const message = (inputMsg?.value || '').trim() || DEFAULT_MESSAGE;
+      const fmtLabel = selectedFormat === 'digital' ? 'Digital eGift Card' : 'Physical Gift Card';
+      const summary = [
+        `Roblox ${selectedTier.value} ${fmtLabel}`,
+        `Robux: ${selectedTier.robux.toLocaleString()} R$ (Premium est.: ${selectedTier.premiumRobux.toLocaleString()} R$)`,
+        `Bonus item: ${selectedTier.bonusDesc}`,
+        `For: ${recipient} | From: ${sender}`,
+        `Message: ${message}`,
+        'Redeem at: /redeem',
+      ].join('\n');
+
+      try {
+        await navigator.clipboard.writeText(summary);
+        if (copyStatus) {
+          copyStatus.textContent = 'Preview summary copied to clipboard.';
+          copyStatus.hidden = false;
+        }
+      } catch {
+        if (copyStatus) {
+          copyStatus.textContent = 'Clipboard permission unavailable. Copy the tier details manually.';
+          copyStatus.hidden = false;
+        }
+      }
+    });
+
+    resetBtn?.addEventListener('click', () => {
+      selectedTier = tiers[1] ?? tiers[0];
+      selectedFormat = 'digital';
+      selectedThemeId = selectedTier?.themeId ?? 'emerald';
+      if (inputTo) inputTo.value = '';
+      if (inputFrom) inputFrom.value = '';
+      if (inputMsg) inputMsg.value = '';
+      if (copyStatus) copyStatus.hidden = true;
+      renderPreview();
+    });
+
+    balRefresh?.addEventListener('click', () => {
+      void loadBalance();
+    });
+
+    const onBalanceEvent = () => {
+      void loadBalance();
+    };
+    window.addEventListener('rbx:robux-updated', onBalanceEvent);
+    window.addEventListener('rbx:balances-updated', onBalanceEvent);
+    window.addEventListener('rbx:account-claimed', onBalanceEvent);
+
+    const authObserver = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (m.type === 'attributes' && m.attributeName === 'data-auth') {
+          void loadBalance();
+        }
+      }
+    });
+    authObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-auth'] });
+
+    window.addEventListener(
+      'pagehide',
+      () => {
+        authObserver.disconnect();
+        window.removeEventListener('rbx:robux-updated', onBalanceEvent);
+        window.removeEventListener('rbx:balances-updated', onBalanceEvent);
+        window.removeEventListener('rbx:account-claimed', onBalanceEvent);
+      },
+      { once: true },
+    );
+
+    renderPreview();
+    void loadBalance();
+  </script>
+
+  <style is:global>
     .rbx-gc-hero {
-      padding: 32px 28px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.6fr) minmax(240px, 0.8fr);
+      gap: 20px;
+      align-items: center;
+      padding: 28px;
       border-radius: var(--rbx-radius-lg);
       background: linear-gradient(135deg, #111827 0%, #1e3a8a 58%, #335fff 100%);
+      color: #ffffff;
+      margin-bottom: 18px;
+    }
+
+    .rbx-gc-hero-pill {
+      display: inline-block;
+      margin-bottom: 10px;
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+    }
+
+    .rbx-gc-hero-title {
+      color: #ffffff;
+      font-size: 30px;
+      margin: 0 0 10px;
+    }
+
+    .rbx-gc-hero-desc {
+      margin: 0 0 18px;
+      color: rgba(255, 255, 255, 0.88);
+      font-size: 15px;
+      line-height: 1.45;
+      max-width: 560px;
+    }
+
+    .rbx-gc-hero-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-gc-hero-ghost {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+      border-color: rgba(255, 255, 255, 0.3);
+    }
+
+    .rbx-gc-hero-ghost:hover {
+      background: rgba(255, 255, 255, 0.24);
+      color: #ffffff;
+      border-color: rgba(255, 255, 255, 0.48);
+    }
+
+    .rbx-gc-hero-balance {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 18px;
+      border-radius: var(--rbx-radius-lg);
+      background: rgba(15, 23, 42, 0.56);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      backdrop-filter: blur(8px);
+    }
+
+    .rbx-gc-balance-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .rbx-gc-balance-label {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: rgba(255, 255, 255, 0.78);
+    }
+
+    .rbx-gc-balance-val {
+      font-size: 26px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      color: #ffffff;
+    }
+
+    .rbx-gc-balance-meta {
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.78);
+    }
+
+    .rbx-gc-balance-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 4px;
+    }
+
+    .rbx-gc-quickbar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
       margin-bottom: 24px;
+    }
+
+    .rbx-gc-quick-link {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 12px 14px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-md, 8px);
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text);
+      text-decoration: none;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+
+    .rbx-gc-quick-link strong {
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .rbx-gc-quick-link span {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-gc-quick-link:hover {
+      border-color: var(--rbx-accent);
+      transform: translateY(-1px);
+    }
+
+    .rbx-gc-section-sub {
+      margin: 2px 0 0;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
     }
 
     .rbx-gc-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
       gap: 16px;
     }
 
@@ -104,10 +878,21 @@ const faqs = [
       background: var(--rbx-surface-raised);
       display: flex;
       flex-direction: column;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+    }
+
+    .rbx-gc-card:hover {
+      border-color: var(--rbx-border-strong, var(--rbx-accent));
+      transform: translateY(-1px);
+    }
+
+    .rbx-gc-card.is-selected {
+      border-color: var(--rbx-accent);
+      box-shadow: 0 0 0 2px rgba(51, 95, 255, 0.22);
     }
 
     .rbx-gc-art {
-      height: 126px;
+      height: 128px;
       padding: 16px;
       display: flex;
       flex-direction: column;
@@ -115,23 +900,584 @@ const faqs = [
       color: #ffffff;
     }
 
+    .rbx-gc-art-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .rbx-gc-tier-badge {
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.22);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .rbx-gc-art-bottom {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
     .rbx-gc-brand {
       font-size: 12px;
-      font-weight: 700;
-      letter-spacing: 0.12em;
-      opacity: 0.9;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      opacity: 0.92;
     }
 
     .rbx-gc-val {
       font-size: 30px;
-      font-weight: 700;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rbx-gc-art-sub {
+      font-size: 12px;
+      font-weight: 600;
+      opacity: 0.92;
     }
 
     .rbx-gc-body {
       padding: 16px;
       display: flex;
       flex-direction: column;
+      gap: 6px;
       flex: 1;
+    }
+
+    .rbx-gc-card-title {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--rbx-text);
+    }
+
+    .rbx-gc-card-robux {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-gc-card-bonus-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      margin-top: 2px;
+    }
+
+    .rbx-gc-bonus-tag {
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: rgba(51, 95, 255, 0.12);
+      color: var(--color-content-link, #2563eb);
+      font-weight: 700;
+    }
+
+    .rbx-gc-bonus-name {
+      color: var(--rbx-text-secondary);
+      font-weight: 600;
+    }
+
+    .rbx-gc-card-prem {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      margin-bottom: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rbx-gc-card-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: auto;
+    }
+
+    .rbx-gc-preview-btn,
+    .rbx-gc-redeem-btn {
+      width: 100%;
+      justify-content: center;
+    }
+
+    .rbx-gc-format-toggle {
+      display: inline-flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-gc-pill {
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text-secondary);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .rbx-gc-pill:hover {
+      border-color: var(--rbx-accent);
+      color: var(--rbx-text);
+    }
+
+    .rbx-gc-pill.is-active {
+      background: var(--rbx-accent);
+      border-color: var(--rbx-accent);
+      color: #ffffff;
+    }
+
+    .rbx-gc-preview-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    .rbx-gc-preview-stage {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .rbx-gc-live-card {
+      position: relative;
+      overflow: hidden;
+      min-height: 230px;
+      padding: 24px;
+      border-radius: 18px;
+      color: #ffffff;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 16px;
+      box-shadow: 0 14px 32px rgba(15, 23, 42, 0.24);
+      transition: background 0.25s ease, transform 0.2s ease, border-radius 0.2s ease;
+    }
+
+    .rbx-gc-live-card.is-physical {
+      border-radius: 12px;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      box-shadow: 0 18px 36px rgba(15, 23, 42, 0.32);
+    }
+
+    .rbx-gc-live-shine {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(120deg, rgba(255, 255, 255, 0.18) 0%, transparent 46%, rgba(255, 255, 255, 0.08) 100%);
+      pointer-events: none;
+    }
+
+    .rbx-gc-live-top,
+    .rbx-gc-live-mid,
+    .rbx-gc-live-bottom {
+      position: relative;
+      z-index: 1;
+    }
+
+    .rbx-gc-live-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .rbx-gc-live-format {
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.85);
+      margin-top: 2px;
+    }
+
+    .rbx-gc-live-val {
+      font-size: 38px;
+      font-weight: 800;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rbx-gc-live-recipient {
+      font-size: 16px;
+      font-weight: 700;
+      margin-bottom: 6px;
+      word-break: break-word;
+    }
+
+    .rbx-gc-live-message {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.45;
+      color: rgba(255, 255, 255, 0.9);
+      word-break: break-word;
+    }
+
+    .rbx-gc-live-bottom {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-gc-live-meta-group {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.9);
+    }
+
+    .rbx-gc-live-sender {
+      font-weight: 700;
+    }
+
+    .rbx-gc-live-robux-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.42);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      font-size: 13px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rbx-gc-preview-summary {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      padding: 14px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-lg);
+      background: var(--rbx-surface-raised);
+    }
+
+    .rbx-gc-summary-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 13px;
+    }
+
+    .rbx-gc-summary-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-gc-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .rbx-gc-ctrl-group {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .rbx-gc-ctrl-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-gc-tier-pills {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-gc-swatches {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-gc-swatch {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      cursor: pointer;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+    }
+
+    .rbx-gc-swatch.is-active {
+      border-color: var(--rbx-text);
+      transform: scale(1.08);
+    }
+
+    .rbx-gc-swatch:focus-visible,
+    .rbx-gc-pill:focus-visible,
+    .rbx-gc-quick-link:focus-visible {
+      outline: 2px solid var(--rbx-accent);
+      outline-offset: 2px;
+    }
+
+    .rbx-gc-form-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .rbx-gc-msg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .rbx-gc-msg-count {
+      font-size: 11px;
+      color: var(--rbx-text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rbx-gc-textarea {
+      resize: vertical;
+      min-height: 76px;
+    }
+
+    .rbx-gc-ctrl-note {
+      padding: 10px 12px;
+      border-radius: var(--rbx-radius-md, 8px);
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      font-size: 12px;
+      color: var(--rbx-text-secondary);
+      line-height: 1.4;
+    }
+
+    .rbx-gc-ctrl-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-gc-copy-status {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-gc-inline-link {
+      color: var(--color-content-link);
+      font-weight: 700;
+      text-decoration: none;
+    }
+
+    .rbx-gc-inline-link:hover {
+      text-decoration: underline;
+    }
+
+    .rbx-gc-table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-lg);
+      background: var(--rbx-surface-raised);
+    }
+
+    .rbx-gc-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    .rbx-gc-table th {
+      text-align: left;
+      padding: 11px 14px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--rbx-text-muted);
+      background: var(--rbx-surface);
+      border-bottom: 1px solid var(--rbx-border);
+      white-space: nowrap;
+    }
+
+    .rbx-gc-table td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--rbx-border);
+      color: var(--rbx-text);
+      vertical-align: middle;
+    }
+
+    .rbx-gc-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .rbx-gc-table .is-num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .rbx-gc-table-badge {
+      display: inline-block;
+      margin-left: 8px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--rbx-accent);
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 700;
+    }
+
+    .rbx-gc-steps-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+
+    .rbx-gc-step-card {
+      padding: 16px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-lg);
+      background: var(--rbx-surface-raised);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .rbx-gc-step-num {
+      display: inline-grid;
+      place-items: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: var(--rbx-accent);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 800;
+    }
+
+    .rbx-gc-step-title {
+      margin: 2px 0 0;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--rbx-text);
+    }
+
+    .rbx-gc-step-body {
+      margin: 0;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+      line-height: 1.45;
+    }
+
+    .rbx-gc-faq-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .rbx-gc-faq-item {
+      cursor: pointer;
+    }
+
+    .rbx-gc-faq-summary {
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--rbx-text);
+    }
+
+    .rbx-gc-faq-answer {
+      margin: 10px 0 0;
+      color: var(--rbx-text-secondary);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    /* Dark mode parity */
+    :root[data-theme='dark'] .rbx-gc-quick-link,
+    :root[data-theme='dark'] .rbx-gc-card,
+    :root[data-theme='dark'] .rbx-gc-preview-summary,
+    :root[data-theme='dark'] .rbx-gc-table-wrap,
+    :root[data-theme='dark'] .rbx-gc-step-card,
+    :root[data-theme='dark'] .rbx-gc-faq-item {
+      background: var(--rbx-surface-raised);
+      border-color: var(--rbx-border);
+      color: var(--rbx-text);
+    }
+
+    :root[data-theme='dark'] .rbx-gc-quick-link:hover,
+    :root[data-theme='dark'] .rbx-gc-card:hover {
+      background: var(--rbx-surface);
+      border-color: var(--rbx-accent);
+    }
+
+    :root[data-theme='dark'] .rbx-gc-card.is-selected {
+      border-color: var(--rbx-accent);
+      box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.28);
+    }
+
+    :root[data-theme='dark'] .rbx-gc-bonus-tag {
+      background: rgba(96, 165, 250, 0.2);
+      color: #93c5fd;
+    }
+
+    :root[data-theme='dark'] .rbx-gc-pill {
+      background: var(--rbx-surface);
+      border-color: var(--rbx-border);
+      color: var(--rbx-text-secondary);
+    }
+
+    :root[data-theme='dark'] .rbx-gc-pill.is-active {
+      background: var(--rbx-accent);
+      border-color: var(--rbx-accent);
+      color: #ffffff;
+    }
+
+    :root[data-theme='dark'] .rbx-gc-swatch.is-active {
+      border-color: #ffffff;
+    }
+
+    :root[data-theme='dark'] .rbx-gc-ctrl-note {
+      background: var(--rbx-surface);
+      border-color: var(--rbx-border);
+      color: var(--rbx-text-secondary);
+    }
+
+    :root[data-theme='dark'] .rbx-gc-table th {
+      background: var(--rbx-surface);
+      color: var(--rbx-text-muted);
+      border-bottom-color: var(--rbx-border);
+    }
+
+    :root[data-theme='dark'] .rbx-gc-table td {
+      color: var(--rbx-text);
+      border-bottom-color: var(--rbx-border);
+    }
+
+    :root[data-theme='dark'] .rbx-gc-hero-balance {
+      background: rgba(2, 6, 23, 0.68);
+      border-color: rgba(255, 255, 255, 0.22);
+    }
+
+    @media (max-width: 900px) {
+      .rbx-gc-hero,
+      .rbx-gc-preview-layout {
+        grid-template-columns: 1fr;
+      }
+
+      .rbx-gc-form-row {
+        grid-template-columns: 1fr;
+      }
     }
   </style>
 </Shell>

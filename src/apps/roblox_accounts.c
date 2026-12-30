@@ -3220,6 +3220,15 @@ static int handle_quick_status(ra_state *st, const hw_app_http_req *req, hw_app_
 
 // POST /roblox/account/quick-login/cancel (alias POST /v1/login/cancel)
 static int handle_quick_cancel(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "ql_ccl_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "quick_login_cancel_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	char body_str[1024];
 	if (!req->body || req->body_len == 0 || req->body_len >= sizeof(body_str)) {
 		hw_app_http_resp_set_json(resp, 200, "{\"status\":\"CodeInvalid\"}\n");
@@ -3343,6 +3352,14 @@ static int handle_quick_approve(ra_state *st, const hw_app_http_req *req, hw_app
 // POST /roblox/account/quick-login/redeem (alias POST /v1/login/redeem)
 static int handle_quick_redeem(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "ql_rdm_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "quick_login_redeem_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	char body_str[1024];
 	if (!req->body || req->body_len == 0 || req->body_len >= sizeof(body_str)) {
 		resp_auth_error(resp, 400, 0, "CodeInvalid", "CodeInvalid", "Invalid Quick Sign-in credentials.");

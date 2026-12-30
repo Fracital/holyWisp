@@ -37,6 +37,7 @@ import Shell from '../layouts/Shell.astro';
 
       <div class="adm-topbar-right">
         <div class="adm-flag-strip" id="adm-flag-strip"></div>
+        <span class="adm-csrf-pill" id="adm-csrf-badge" title="CSRF token status" hidden>CSRF</span>
         <button type="button" class="adm-btn adm-btn--sm" id="adm-token-btn">API Token</button>
         <button type="button" class="adm-btn adm-btn--sm" id="adm-refresh-btn">Refresh</button>
       </div>
@@ -134,7 +135,10 @@ import Shell from '../layouts/Shell.astro';
 
         <!-- Content Area -->
         <main class="adm-main">
-          <div id="adm-feedback" class="adm-feedback" role="status" hidden></div>
+          <div id="adm-feedback" class="adm-feedback" role="status" aria-live="polite" hidden>
+            <span id="adm-feedback-text"></span>
+            <button type="button" class="adm-feedback-close" id="adm-feedback-close" aria-label="Dismiss message">&times;</button>
+          </div>
 
           <!-- TAB: Users & Moderation -->
           <section class="adm-panel" data-panel="users">
@@ -272,8 +276,13 @@ import Shell from '../layouts/Shell.astro';
             </div>
 
             <div class="adm-card adm-table-card">
-              <div style="padding:14px 16px;border-bottom:1px solid var(--adm-border)">
+              <div class="adm-card-head-row">
                 <h3 style="margin:0">Recent Ledger Entries</h3>
+                <form id="adm-ledger-filter-form" class="adm-inline-form">
+                  <input id="adm-ledger-uid" class="adm-input" type="number" min="1" step="1" placeholder="Filter Account ID" style="width:160px;height:32px" />
+                  <button type="submit" class="adm-btn adm-btn--sm">Filter</button>
+                  <button type="button" class="adm-btn adm-btn--sm" id="adm-ledger-clear">All</button>
+                </form>
               </div>
               <table class="adm-table">
                 <thead>
@@ -354,8 +363,12 @@ import Shell from '../layouts/Shell.astro';
                     <span>Reason</span>
                     <input id="adm-banner-reason" class="adm-input" type="text" placeholder="Incident reference" />
                   </label>
-                  <button type="submit" class="adm-btn adm-btn--primary">Publish Banner</button>
+                  <div class="adm-inline-form">
+                    <button type="submit" class="adm-btn adm-btn--primary">Publish Banner</button>
+                    <button type="button" class="adm-btn" id="adm-banner-clear">Clear Banner</button>
+                  </div>
                 </form>
+                <div id="adm-banner-live-preview" class="adm-site-banner" style="margin-top:12px;margin-bottom:0" hidden></div>
               </div>
 
               <div class="adm-card">
@@ -403,13 +416,14 @@ import Shell from '../layouts/Shell.astro';
           <section class="adm-panel" data-panel="audit" hidden>
             <div class="adm-panel-head">
               <div>
-                <h2>Audit Log</h2>
+                <h2>Audit Log <span class="adm-badge adm-badge--ok" id="adm-audit-immutable" hidden>Immutable</span></h2>
                 <p class="adm-muted">Append-only record of all operator mutations. PUT, PATCH, and DELETE are blocked server-side.</p>
               </div>
               <form id="adm-audit-filter-form" class="adm-inline-form">
                 <input id="adm-audit-action" class="adm-input" type="text" placeholder="Filter action" />
                 <input id="adm-audit-actor" class="adm-input" type="text" placeholder="Filter actor" />
                 <button type="submit" class="adm-btn">Filter</button>
+                <button type="button" class="adm-btn" id="adm-audit-reload">Reload</button>
               </form>
             </div>
             <div class="adm-card adm-table-card">
@@ -436,18 +450,59 @@ import Shell from '../layouts/Shell.astro';
     </div>
   </div>
 
-  <style>
+  <style is:global>
     :root {
       --adm-bg: #f7f7f8;
       --adm-surface: #ffffff;
+      --adm-surface-subtle: #fafafa;
+      --adm-surface-hover: #fafbff;
+      --adm-surface-selected: #eef2ff;
       --adm-border: rgba(32, 34, 39, 0.12);
+      --adm-border-strong: rgba(32, 34, 39, 0.22);
       --adm-ink: #202227;
       --adm-muted: #60646c;
       --adm-blue: #335fff;
       --adm-blue-hover: #254de0;
+      --adm-blue-soft: #eef2ff;
       --adm-green: #0a7a42;
+      --adm-green-soft: #e8f5ee;
+      --adm-green-border: #9dd4b5;
       --adm-amber: #a15c00;
+      --adm-amber-soft: #fff4e0;
+      --adm-amber-border: #f3c878;
       --adm-red: #c92a2a;
+      --adm-red-soft: #fdecec;
+      --adm-red-border: #f3b5b5;
+      --adm-neutral-soft: #eceef2;
+      --adm-type-bg: #f0f2f5;
+      --adm-type-ink: #40444d;
+    }
+
+    [data-theme="dark"] {
+      --adm-bg: #111317;
+      --adm-surface: #1a1d24;
+      --adm-surface-subtle: #15181e;
+      --adm-surface-hover: #20242d;
+      --adm-surface-selected: rgba(76, 118, 255, 0.16);
+      --adm-border: rgba(255, 255, 255, 0.11);
+      --adm-border-strong: rgba(255, 255, 255, 0.22);
+      --adm-ink: #f1f3f5;
+      --adm-muted: #a1a8b3;
+      --adm-blue: #6b8cff;
+      --adm-blue-hover: #839fff;
+      --adm-blue-soft: rgba(76, 118, 255, 0.18);
+      --adm-green: #4fd18b;
+      --adm-green-soft: rgba(34, 197, 94, 0.15);
+      --adm-green-border: rgba(79, 209, 139, 0.35);
+      --adm-amber: #f5b942;
+      --adm-amber-soft: rgba(245, 185, 66, 0.15);
+      --adm-amber-border: rgba(245, 185, 66, 0.35);
+      --adm-red: #ff6b6b;
+      --adm-red-soft: rgba(255, 107, 107, 0.15);
+      --adm-red-border: rgba(255, 107, 107, 0.35);
+      --adm-neutral-soft: rgba(255, 255, 255, 0.08);
+      --adm-type-bg: rgba(255, 255, 255, 0.09);
+      --adm-type-ink: #d5dae2;
     }
 
     .adm-root,
@@ -487,7 +542,8 @@ import Shell from '../layouts/Shell.astro';
     }
     .adm-topbar-title { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 16px; letter-spacing: -0.01em; line-height: 1.2; }
     .adm-topbar-sub { font-size: 12px; color: var(--adm-muted); margin-top: 2px; line-height: 1.2; }
-    .adm-env-pill { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: #e8f5ee; color: var(--adm-green); letter-spacing: 0.04em; line-height: 1.4; }
+    .adm-env-pill { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--adm-green-soft); color: var(--adm-green); letter-spacing: 0.04em; line-height: 1.4; }
+    .adm-csrf-pill { font-size: 10px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: var(--adm-blue-soft); color: var(--adm-blue); letter-spacing: 0.03em; line-height: 1.2; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
     .adm-search-bar {
       display: flex; align-items: center; gap: 8px; flex: 1; max-width: 440px; min-width: 240px;
@@ -512,13 +568,16 @@ import Shell from '../layouts/Shell.astro';
       font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 999px;
       text-transform: uppercase; letter-spacing: 0.03em; line-height: 1;
     }
-    .adm-flag-pill--on { background: #e8f5ee; color: var(--adm-green); }
-    .adm-flag-pill--off { background: #fdecec; color: var(--adm-red); }
+    .adm-flag-pill--on { background: var(--adm-green-soft); color: var(--adm-green); }
+    .adm-flag-pill--off { background: var(--adm-red-soft); color: var(--adm-red); }
 
     .adm-site-banner { padding: 10px 14px; border-radius: 10px; margin-bottom: 12px; font-weight: 600; font-size: 13px; }
     .adm-site-banner--info { background: #ebf2ff; border: 1px solid #b8d0ff; color: #1540a8; }
     .adm-site-banner--warning { background: #fff6e5; border: 1px solid #f7cf7d; color: #7a4600; }
     .adm-site-banner--critical { background: #fdecec; border: 1px solid #f5b5b5; color: #8c1717; }
+    [data-theme="dark"] .adm-site-banner--info { background: rgba(51, 95, 255, 0.16); border-color: rgba(107, 140, 255, 0.4); color: #a9c0ff; }
+    [data-theme="dark"] .adm-site-banner--warning { background: rgba(245, 185, 66, 0.14); border-color: rgba(245, 185, 66, 0.38); color: #ffd47a; }
+    [data-theme="dark"] .adm-site-banner--critical { background: rgba(255, 107, 107, 0.16); border-color: rgba(255, 107, 107, 0.4); color: #ffa3a3; }
 
     .adm-auth-gate { max-width: 520px; margin: 40px auto; padding: 24px; }
     .adm-auth-gate h2 { margin: 0 0 8px 0; font-size: 20px; }
@@ -567,16 +626,23 @@ import Shell from '../layouts/Shell.astro';
       transition: background 0.14s ease, color 0.14s ease;
     }
     .adm-nav-item:hover { background: var(--adm-bg); }
-    .adm-nav-item.is-active { background: #eef2ff; color: var(--adm-blue); }
+    .adm-nav-item.is-active { background: var(--adm-blue-soft); color: var(--adm-blue); }
     .adm-nav-item.is-active::before {
       content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--adm-blue);
+    }
+    .adm-nav-item:focus-visible,
+    .adm-btn:focus-visible,
+    .adm-input:focus-visible,
+    .adm-select:focus-visible {
+      outline: 2px solid var(--adm-blue);
+      outline-offset: 2px;
     }
     .adm-nav-count {
       display: inline-flex; align-items: center; justify-content: center;
       min-width: 22px; height: 20px; font-size: 11px; font-weight: 700; padding: 0 6px;
-      border-radius: 999px; background: #eceef2; color: var(--adm-ink); line-height: 1;
+      border-radius: 999px; background: var(--adm-neutral-soft); color: var(--adm-ink); line-height: 1;
     }
-    .adm-nav-count--warn { background: #fff0d4; color: var(--adm-amber); }
+    .adm-nav-count--warn { background: var(--adm-amber-soft); color: var(--adm-amber); }
 
     .adm-main { min-width: 0; }
     .adm-panel-head {
@@ -599,11 +665,17 @@ import Shell from '../layouts/Shell.astro';
     .adm-table-card { padding: 0; overflow-x: auto; }
     .adm-card h3 { margin: 0 0 10px 0; font-size: 15px; font-weight: 700; line-height: 1.25; }
 
+    .adm-card-head-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 14px 16px; border-bottom: 1px solid var(--adm-border);
+    }
+
     .adm-table { width: 100%; border-collapse: collapse; font-size: 13px; }
     .adm-table th, .adm-table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--adm-border); vertical-align: middle; }
-    .adm-table th { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--adm-muted); background: #fafafa; white-space: nowrap; }
+    .adm-table th { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--adm-muted); background: var(--adm-surface-subtle); white-space: nowrap; }
     .adm-table tbody tr:last-child td { border-bottom: 0; }
-    .adm-table tbody tr:hover td { background: #fafbff; }
+    .adm-table tbody tr:hover td { background: var(--adm-surface-hover); }
+    .adm-table tbody tr.is-selected td { background: var(--adm-surface-selected); }
 
     .adm-input, .adm-select {
       height: 36px; padding: 0 11px; border: 1px solid var(--adm-border); border-radius: 8px;
@@ -622,29 +694,30 @@ import Shell from '../layouts/Shell.astro';
       transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
     }
     .adm-btn:hover { background: var(--adm-bg); }
+    .adm-btn:disabled { opacity: 0.55; cursor: not-allowed; }
     .adm-btn--sm { height: 32px; padding: 0 11px; font-size: 12px; border-radius: 8px; }
     .adm-btn--primary { background: var(--adm-blue); border-color: var(--adm-blue); color: #fff; }
     .adm-btn--primary:hover { background: var(--adm-blue-hover); border-color: var(--adm-blue-hover); }
-    .adm-btn--warn { background: #fff4e0; border-color: #f3c878; color: var(--adm-amber); }
-    .adm-btn--warn:hover { background: #ffebc4; border-color: #ebb75a; }
-    .adm-btn--danger { background: #fdecec; border-color: #f3b5b5; color: var(--adm-red); }
-    .adm-btn--danger:hover { background: #fbd8d8; border-color: #eb9c9c; }
+    .adm-btn--warn { background: var(--adm-amber-soft); border-color: var(--adm-amber-border); color: var(--adm-amber); }
+    .adm-btn--warn:hover { filter: brightness(0.96); }
+    .adm-btn--danger { background: var(--adm-red-soft); border-color: var(--adm-red-border); color: var(--adm-red); }
+    .adm-btn--danger:hover { filter: brightness(0.96); }
     .adm-btn--poison { background: #260808; border-color: #260808; color: #ffd8d8; }
     .adm-btn--poison:hover { background: #3b0d0d; border-color: #3b0d0d; }
-    .adm-btn--ok { background: #e8f5ee; border-color: #9dd4b5; color: var(--adm-green); }
-    .adm-btn--ok:hover { background: #d6ede0; border-color: #82c49f; }
+    .adm-btn--ok { background: var(--adm-green-soft); border-color: var(--adm-green-border); color: var(--adm-green); }
+    .adm-btn--ok:hover { filter: brightness(0.96); }
 
     .adm-badge {
       display: inline-flex; align-items: center; height: 22px; font-size: 10.5px; font-weight: 700;
       padding: 0 8px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.03em;
-      background: #eceef2; color: var(--adm-ink); white-space: nowrap; line-height: 1;
+      background: var(--adm-neutral-soft); color: var(--adm-ink); white-space: nowrap; line-height: 1;
     }
-    .adm-badge--active, .adm-badge--approved, .adm-badge--ok { background: #e8f5ee; color: var(--adm-green); }
-    .adm-badge--warned, .adm-badge--pending { background: #fff4e0; color: var(--adm-amber); }
-    .adm-badge--banned, .adm-badge--flagged, .adm-badge--rejected { background: #fdecec; color: var(--adm-red); }
+    .adm-badge--active, .adm-badge--approved, .adm-badge--ok { background: var(--adm-green-soft); color: var(--adm-green); }
+    .adm-badge--warned, .adm-badge--pending { background: var(--adm-amber-soft); color: var(--adm-amber); }
+    .adm-badge--banned, .adm-badge--flagged, .adm-badge--rejected { background: var(--adm-red-soft); color: var(--adm-red); }
     .adm-badge--terminated, .adm-badge--deleted, .adm-badge--poison { background: #260808; color: #ffd8d8; }
-    .adm-badge--admin { background: #eef2ff; color: var(--adm-blue); }
-    .adm-badge--type { background: #f0f2f5; color: #40444d; }
+    .adm-badge--admin { background: var(--adm-blue-soft); color: var(--adm-blue); }
+    .adm-badge--type { background: var(--adm-type-bg); color: var(--adm-type-ink); }
 
     /* Asset Moderation Queue Card List */
     .adm-asset-queue {
@@ -664,8 +737,8 @@ import Shell from '../layouts/Shell.astro';
       transition: border-color 0.14s ease, box-shadow 0.14s ease;
     }
     .adm-asset-card:hover {
-      border-color: rgba(32, 34, 39, 0.22);
-      box-shadow: 0 2px 8px rgba(16, 18, 22, 0.04);
+      border-color: var(--adm-border-strong);
+      box-shadow: 0 2px 8px rgba(16, 18, 22, 0.08);
     }
     .adm-asset-thumb {
       width: 48px;
@@ -675,9 +748,9 @@ import Shell from '../layouts/Shell.astro';
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      background: #eef2ff;
+      background: var(--adm-blue-soft);
       color: var(--adm-blue);
-      border: 1px solid rgba(51, 95, 255, 0.16);
+      border: 1px solid rgba(51, 95, 255, 0.22);
       font-size: 11px;
       font-weight: 800;
       letter-spacing: 0.04em;
@@ -688,15 +761,19 @@ import Shell from '../layouts/Shell.astro';
     .adm-asset-thumb--shirt,
     .adm-asset-thumb--tshirt,
     .adm-asset-thumb--pants,
-    .adm-asset-thumb--face { background: #eef2ff; color: #254de0; border-color: rgba(51, 95, 255, 0.18); }
+    .adm-asset-thumb--face { background: var(--adm-blue-soft); color: var(--adm-blue); border-color: rgba(51, 95, 255, 0.22); }
     .adm-asset-thumb--hat,
     .adm-asset-thumb--accessory,
     .adm-asset-thumb--gear,
-    .adm-asset-thumb--bundle { background: #f3efff; color: #5b2fc9; border-color: rgba(91, 47, 201, 0.18); }
-    .adm-asset-thumb--audio { background: #fff4e0; color: var(--adm-amber); border-color: rgba(161, 92, 0, 0.2); }
+    .adm-asset-thumb--bundle { background: rgba(124, 58, 237, 0.14); color: #6d28d9; border-color: rgba(124, 58, 237, 0.24); }
+    [data-theme="dark"] .adm-asset-thumb--hat,
+    [data-theme="dark"] .adm-asset-thumb--accessory,
+    [data-theme="dark"] .adm-asset-thumb--gear,
+    [data-theme="dark"] .adm-asset-thumb--bundle { color: #c4b5fd; }
+    .adm-asset-thumb--audio { background: var(--adm-amber-soft); color: var(--adm-amber); border-color: var(--adm-amber-border); }
     .adm-asset-thumb--place,
     .adm-asset-thumb--model,
-    .adm-asset-thumb--mesh { background: #e8f5ee; color: var(--adm-green); border-color: rgba(10, 122, 66, 0.18); }
+    .adm-asset-thumb--mesh { background: var(--adm-green-soft); color: var(--adm-green); border-color: var(--adm-green-border); }
     .adm-asset-thumb-img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
     .adm-asset-meta {
@@ -738,8 +815,8 @@ import Shell from '../layouts/Shell.astro';
     .adm-asset-prevnote {
       font-size: 12px;
       color: var(--adm-muted);
-      background: #f7f7f8;
-      border: 1px solid rgba(32, 34, 39, 0.08);
+      background: var(--adm-surface-subtle);
+      border: 1px solid var(--adm-border);
       border-radius: 6px;
       padding: 4px 8px;
       overflow-wrap: anywhere;
@@ -780,7 +857,7 @@ import Shell from '../layouts/Shell.astro';
 
     .adm-empty-card {
       background: var(--adm-surface);
-      border: 1px dashed rgba(32, 34, 39, 0.2);
+      border: 1px dashed var(--adm-border-strong);
       border-radius: 12px;
       padding: 36px 20px;
       text-align: center;
@@ -797,22 +874,33 @@ import Shell from '../layouts/Shell.astro';
       margin: 0;
     }
 
-    .adm-feedback { padding: 10px 14px; border-radius: 10px; margin-bottom: 12px; font-size: 13px; font-weight: 600; }
-    .adm-feedback--ok { background: #e8f5ee; color: var(--adm-green); border: 1px solid #a8d9be; }
-    .adm-feedback--err { background: #fdecec; color: var(--adm-red); border: 1px solid #f5b5b5; }
+    .adm-feedback {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 14px; border-radius: 10px; margin-bottom: 12px; font-size: 13px; font-weight: 600;
+    }
+    .adm-feedback-close {
+      border: 0; background: transparent; color: inherit; font-size: 18px; line-height: 1;
+      cursor: pointer; padding: 0 4px; opacity: 0.75;
+    }
+    .adm-feedback-close:hover { opacity: 1; }
+    .adm-feedback--ok { background: var(--adm-green-soft); color: var(--adm-green); border: 1px solid var(--adm-green-border); }
+    .adm-feedback--warn { background: var(--adm-amber-soft); color: var(--adm-amber); border: 1px solid var(--adm-amber-border); }
+    .adm-feedback--err { background: var(--adm-red-soft); color: var(--adm-red); border: 1px solid var(--adm-red-border); }
 
     .adm-inline-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
     .adm-stack-form { display: flex; flex-direction: column; gap: 10px; }
     .adm-stack-form label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 600; }
     .adm-switch-row {
       flex-direction: row !important; align-items: center; justify-content: space-between;
-      padding: 10px 12px; border: 1px solid var(--adm-border); border-radius: 10px; background: #fafafa;
+      padding: 10px 12px; border: 1px solid var(--adm-border); border-radius: 10px; background: var(--adm-surface-subtle);
       gap: 12px;
     }
     .adm-switch-input { width: 18px; height: 18px; accent-color: var(--adm-blue); cursor: pointer; flex-shrink: 0; }
     .adm-econ-form { display: grid; grid-template-columns: 140px 110px 130px minmax(0, 1fr) auto; gap: 8px; align-items: end; }
     .adm-econ-form label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; min-width: 0; }
     .adm-rooms-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+    .adm-room-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+    .adm-room-actions .adm-input { flex: 1; min-width: 140px; height: 32px; font-size: 12px; }
     .adm-action-grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
@@ -821,7 +909,7 @@ import Shell from '../layouts/Shell.astro';
     }
     .adm-action-grid .adm-btn { width: 100%; height: 32px; padding: 0 8px; }
     .adm-posture-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px; }
-    .adm-dossier-item { padding: 8px 10px; border: 1px solid var(--adm-border); border-radius: 8px; background: #fafafa; font-size: 12.5px; margin-bottom: 6px; overflow-wrap: anywhere; }
+    .adm-dossier-item { padding: 8px 10px; border: 1px solid var(--adm-border); border-radius: 8px; background: var(--adm-surface-subtle); font-size: 12.5px; margin-bottom: 6px; overflow-wrap: anywhere; }
     .adm-muted { color: var(--adm-muted); font-size: 12.5px; }
 
     @media (max-width: 1180px) {
@@ -852,7 +940,7 @@ import Shell from '../layouts/Shell.astro';
   </style>
 
   <script>
-    import { escapeHtml } from '../lib/api';
+    import { ApiError, apiFetch, escapeHtml } from '../lib/api';
     import {
       AdminApi,
       MOD_NOTE_TEMPLATES,
@@ -860,10 +948,13 @@ import Shell from '../layouts/Shell.astro';
       formatUnixTs,
       getStoredAdminToken,
       setStoredAdminToken,
+      type AdminUserDetail,
+      type AdminAsset,
       type AssetDecision,
       type BannerLevel,
       type EconomyCurrency,
       type ModerationAction,
+      type SiteState,
     } from '../lib/admin';
 
     const authGate = document.getElementById('adm-auth-gate');
@@ -871,23 +962,99 @@ import Shell from '../layouts/Shell.astro';
     const shell = document.getElementById('adm-shell');
     const operatorLabel = document.getElementById('adm-operator-label');
     const dbBadge = document.getElementById('adm-db-badge');
+    const csrfBadge = document.getElementById('adm-csrf-badge');
     const feedbackEl = document.getElementById('adm-feedback');
+    const feedbackText = document.getElementById('adm-feedback-text');
     const bannerPreview = document.getElementById('adm-banner-preview');
     const flagStrip = document.getElementById('adm-flag-strip');
 
     let activeTab = 'users';
     let selectedUserId: number | null = null;
+    let currentCsrfToken = '';
+    let isPgBacked = false;
 
     function badge(label: string, variant = ''): string {
       const cls = variant || label.toLowerCase().replace(/[^a-z0-9_-]/g, '');
       return `<span class="adm-badge adm-badge--${escapeHtml(cls)}">${escapeHtml(label)}</span>`;
     }
 
-    function showFeedback(msg: string, ok = true): void {
+    type FeedbackKind = 'ok' | 'warn' | 'err';
+
+    function showFeedback(msg: string, kind: boolean | FeedbackKind = true): void {
       if (!feedbackEl) return;
-      feedbackEl.textContent = msg;
-      feedbackEl.className = `adm-feedback ${ok ? 'adm-feedback--ok' : 'adm-feedback--err'}`;
+      const mode: FeedbackKind = kind === true ? 'ok' : kind === false ? 'err' : kind;
+      if (feedbackText) feedbackText.textContent = msg;
+      else feedbackEl.textContent = msg;
+      feedbackEl.className = `adm-feedback adm-feedback--${mode}`;
       feedbackEl.hidden = false;
+    }
+
+    function hideFeedback(): void {
+      if (feedbackEl) feedbackEl.hidden = true;
+    }
+
+    function classifyHttpError(err: unknown, fallback: string): { msg: string; kind: FeedbackKind } {
+      if (err instanceof ApiError) {
+        if (err.status === 429) {
+          return {
+            msg: `Rate limited (HTTP 429). Please wait before retrying. ${err.message !== 'HTTP 429' ? `(${err.message})` : ''}`.trim(),
+            kind: 'warn',
+          };
+        }
+        if (err.status === 501) {
+          return {
+            msg: `Not supported in current mode (HTTP 501): ${err.message || 'action requires PostgreSQL database.'}`,
+            kind: 'warn',
+          };
+        }
+        if (err.status === 503) {
+          return {
+            msg: `Service unavailable (HTTP 503): ${err.message || 'database or backend temporarily unavailable. Retry shortly.'}`,
+            kind: 'warn',
+          };
+        }
+        if (err.status === 401 || err.status === 403) {
+          return {
+            msg: `Access denied (HTTP ${err.status}): ${err.message || 'verify admin session, CSRF token, or X-Admin-Token.'}`,
+            kind: 'err',
+          };
+        }
+        return { msg: `HTTP ${err.status}: ${err.message || fallback}`, kind: 'err' };
+      }
+      return { msg: err instanceof Error ? err.message : fallback, kind: 'err' };
+    }
+
+    function showErrorFeedback(err: unknown, fallback: string): void {
+      const { msg, kind } = classifyHttpError(err, fallback);
+      showFeedback(msg, kind);
+    }
+
+    function adminMutate<T>(path: string, payload: unknown): Promise<T> {
+      const headers: Record<string, string> = {
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      const tok = getStoredAdminToken();
+      if (tok) headers['X-Admin-Token'] = tok;
+      if (currentCsrfToken) headers['X-CSRF-Token'] = currentCsrfToken;
+      return apiFetch<T>(path, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+    }
+
+    function updateLiveBannerFormPreview(): void {
+      const el = document.getElementById('adm-banner-live-preview');
+      const level = (document.getElementById('adm-banner-level') as HTMLSelectElement | null)?.value || 'none';
+      const text = (document.getElementById('adm-banner-text') as HTMLInputElement | null)?.value.trim() || '';
+      if (!el) return;
+      if (level !== 'none' && text) {
+        el.textContent = `Preview: [${level.toUpperCase()}] ${text}`;
+        el.className = `adm-site-banner adm-site-banner--${level}`;
+        el.hidden = false;
+      } else {
+        el.hidden = true;
+      }
     }
 
     function renderSiteBannerAndStrip(site: {
@@ -928,7 +1095,10 @@ import Shell from '../layouts/Shell.astro';
     function switchTab(tab: string): void {
       activeTab = tab;
       document.querySelectorAll<HTMLButtonElement>('.adm-nav-item').forEach((btn) => {
-        btn.classList.toggle('is-active', btn.dataset.tab === tab);
+        const active = btn.dataset.tab === tab;
+        btn.classList.toggle('is-active', active);
+        if (active) btn.setAttribute('aria-current', 'page');
+        else btn.removeAttribute('aria-current');
       });
       document.querySelectorAll<HTMLElement>('.adm-panel').forEach((panel) => {
         panel.hidden = panel.dataset.panel !== tab;
@@ -944,6 +1114,7 @@ import Shell from '../layouts/Shell.astro';
 
     async function loadOverview(): Promise<void> {
       const ov = await AdminApi.overview();
+      isPgBacked = Boolean(ov.pgBacked);
       setText('kpi-users', Number(ov.users).toLocaleString('en-US'));
       setText('kpi-users-sub', `${ov.activeSessions ?? 0} active sessions · ${ov.adminUsers ?? 0} admins`);
       setText('kpi-banned', Number(ov.bannedUsers).toLocaleString('en-US'));
@@ -984,8 +1155,9 @@ import Shell from '../layouts/Shell.astro';
             if (u.email2faEnabled || u.totpEnabled) flags.push(badge('2FA', 'ok'));
             if (u.fracitalLinked) flags.push(badge('Fracital', 'admin'));
             if (u.discordLinked) flags.push(badge('Discord', 'ok'));
+            const isSelected = selectedUserId === u.userId;
             return `
-              <tr>
+              <tr class="${isSelected ? 'is-selected' : ''}" data-user-row="${escapeHtml(String(u.userId))}">
                 <td>
                   <strong>${escapeHtml(u.username)}</strong>
                   <div class="adm-muted">#${escapeHtml(String(u.userId))}${u.email ? ' · ' + escapeHtml(u.email) : ''}</div>
@@ -1001,10 +1173,18 @@ import Shell from '../layouts/Shell.astro';
           })
           .join('');
         tbody.querySelectorAll<HTMLButtonElement>('[data-inspect-uid]').forEach((btn) => {
-          btn.addEventListener('click', () => void loadUserDossier(Number(btn.dataset.inspectUid)));
+          btn.addEventListener('click', () => {
+            const uid = Number(btn.dataset.inspectUid);
+            tbody.querySelectorAll<HTMLTableRowElement>('[data-user-row]').forEach((tr) => {
+              tr.classList.toggle('is-selected', Number(tr.dataset.userRow) === uid);
+            });
+            void loadUserDossier(uid);
+          });
         });
       } catch (err) {
-        tbody.innerHTML = `<tr><td colspan="5" class="adm-muted">${escapeHtml(err instanceof Error ? err.message : 'Failed to load accounts')}</td></tr>`;
+        const info = classifyHttpError(err, 'Failed to load accounts');
+        tbody.innerHTML = `<tr><td colspan="5" class="adm-muted">${escapeHtml(info.msg)}</td></tr>`;
+        showFeedback(info.msg, info.kind);
       }
     }
 
@@ -1055,6 +1235,10 @@ import Shell from '../layouts/Shell.astro';
             <span><strong>${escapeHtml(formatRobux(u.robuxBalance))}</strong> · ${escapeHtml(Number(u.tixBalance ?? 0).toLocaleString('en-US'))} Tix</span>
             <span class="adm-muted">Joined ${escapeHtml(formatUnixTs(u.createdAt))}</span>
           </div>
+          <div class="adm-dossier-item" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <span class="adm-muted">Last IP: <code>${escapeHtml(u.lastIp || '-')}</code></span>
+            <span class="adm-muted">${u.banExpiresAt > 0 ? `Ban expires: ${escapeHtml(formatUnixTs(u.banExpiresAt))}` : `Last seen: ${escapeHtml(formatUnixTs(u.lastSeenAt))}`}</span>
+          </div>
 
           <h3 style="margin-top:14px">Moderation &amp; Session Controls</h3>
           <div class="adm-stack-form">
@@ -1073,13 +1257,14 @@ import Shell from '../layouts/Shell.astro';
             <button type="button" class="adm-btn adm-btn--sm adm-btn--poison" data-mod="poison">Poison / Terminate</button>
             <button type="button" class="adm-btn adm-btn--sm adm-btn--ok" data-mod="unban">Unban</button>
             <button type="button" class="adm-btn adm-btn--sm" data-mod="mod_note">Add Note</button>
-            <button type="button" class="adm-btn adm-btn--sm" data-mod="force_logout">Force Sign Out</button>
+            <button type="button" class="adm-btn adm-btn--sm" data-mod="force_logout" ${!isPgBacked ? 'title="Requires PostgreSQL database mode (returns HTTP 501 in memory mode)"' : ''}>Force Sign Out</button>
             ${
               u.isAdmin
-                ? '<button type="button" class="adm-btn adm-btn--sm adm-btn--warn" data-mod="revoke_admin">Revoke Admin</button>'
-                : '<button type="button" class="adm-btn adm-btn--sm" data-mod="grant_admin">Grant Admin</button>'
+                ? `<button type="button" class="adm-btn adm-btn--sm adm-btn--warn" data-mod="revoke_admin" ${!isPgBacked ? 'title="Requires PostgreSQL database mode (returns HTTP 501 in memory mode)"' : ''}>Revoke Admin</button>`
+                : `<button type="button" class="adm-btn adm-btn--sm" data-mod="grant_admin" ${!isPgBacked ? 'title="Requires PostgreSQL database mode (returns HTTP 501 in memory mode)"' : ''}>Grant Admin</button>`
             }
           </div>
+          ${!isPgBacked ? '<p class="adm-muted" style="margin:0 0 8px 0">Memory mode active: Force Sign Out, Grant Admin, and Revoke Admin require PostgreSQL (HTTP 501).</p>' : ''}
 
           <h3 style="margin-top:14px">Internal Notes (${d.notes.length})</h3>
           ${notesHtml}
@@ -1098,24 +1283,32 @@ import Shell from '../layouts/Shell.astro';
             const action = btn.dataset.mod as ModerationAction;
             const reason = reasonInp?.value.trim() || '';
             if (!reason) {
-              showFeedback('Enter a reason or moderation note first.', false);
+              showFeedback('Enter a reason or moderation note first.', 'warn');
               return;
             }
+            btn.disabled = true;
             try {
-              await AdminApi.moderateUser(u.userId, {
-                action,
-                reason,
-                note: action === 'mod_note' ? reason : undefined,
-              });
-              showFeedback(`Applied ${action} to ${u.username} (#${u.userId}).`, true);
+              await adminMutate<AdminUserDetail>(
+                `/roblox/admin/users/${encodeURIComponent(String(u.userId))}/moderate`,
+                {
+                  action,
+                  reason,
+                  note: action === 'mod_note' ? reason : undefined,
+                },
+              );
+              showFeedback(`Applied ${action} to ${u.username} (#${u.userId}).`, 'ok');
               await Promise.all([loadUserDossier(u.userId), loadUsers(), loadOverview()]);
             } catch (err) {
-              showFeedback(err instanceof Error ? err.message : 'Moderation failed', false);
+              showErrorFeedback(err, 'Moderation failed');
+            } finally {
+              btn.disabled = false;
             }
           });
         });
       } catch (err) {
-        box.innerHTML = `<p class="adm-muted">${escapeHtml(err instanceof Error ? err.message : 'Failed to load dossier')}</p>`;
+        const info = classifyHttpError(err, 'Failed to load dossier');
+        box.innerHTML = `<p class="adm-muted">${escapeHtml(info.msg)}</p>`;
+        showFeedback(info.msg, info.kind);
       }
     }
 
@@ -1214,21 +1407,29 @@ import Shell from '../layouts/Shell.astro';
             const decision = btn.dataset.assetAct as AssetDecision;
             const noteInp = list.querySelector<HTMLInputElement>(`[data-note-for="${assetId}"]`);
             const note = noteInp?.value.trim() || '';
+            btn.disabled = true;
             try {
-              await AdminApi.reviewAsset(assetId, { decision, note });
-              showFeedback(`Asset #${assetId} marked ${decision}.`, true);
+              await adminMutate<{ asset: AdminAsset }>(
+                `/roblox/admin/assets/${encodeURIComponent(String(assetId))}/review`,
+                { decision, note },
+              );
+              showFeedback(`Asset #${assetId} marked ${decision}.`, 'ok');
               await Promise.all([loadAssets(), loadOverview()]);
             } catch (err) {
-              showFeedback(err instanceof Error ? err.message : 'Asset review failed', false);
+              showErrorFeedback(err, 'Asset review failed');
+            } finally {
+              btn.disabled = false;
             }
           });
         });
       } catch (err) {
+        const info = classifyHttpError(err, 'Unknown error');
         list.innerHTML = `
           <div class="adm-empty-card">
             <div class="adm-empty-title">Failed to load assets</div>
-            <p class="adm-empty-sub">${escapeHtml(err instanceof Error ? err.message : 'Unknown error')}</p>
+            <p class="adm-empty-sub">${escapeHtml(info.msg)}</p>
           </div>`;
+        showFeedback(info.msg, info.kind);
       }
     }
 
@@ -1255,11 +1456,11 @@ import Shell from '../layouts/Shell.astro';
                   .join('')
               : '<tr><td colspan="2" class="adm-muted">No connected players.</td></tr>';
             return `
-              <div class="adm-card">
+              <div class="adm-card" data-room-card="${escapeHtml(r.roomId)}">
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:10px">
                   <div>
                     <strong>${escapeHtml(r.placeTitle)}</strong>
-                    <div class="adm-muted"><code>${escapeHtml(r.roomId)}</code> · ${escapeHtml(r.region)} · Place #${escapeHtml(String(r.placeId))}</div>
+                    <div class="adm-muted"><code>${escapeHtml(r.roomId)}</code> · ${escapeHtml(r.region)} · Place #${escapeHtml(String(r.placeId))} · ${escapeHtml(String(r.playerCount))} player(s)</div>
                   </div>
                   ${badge(r.status)}
                 </div>
@@ -1267,7 +1468,10 @@ import Shell from '../layouts/Shell.astro';
                   <thead><tr><th>Player</th><th></th></tr></thead>
                   <tbody>${playersHtml}</tbody>
                 </table>
-                ${r.status === 'active' ? `<button type="button" class="adm-btn adm-btn--sm adm-btn--danger" data-shutdown-room="${escapeHtml(r.roomId)}">Shutdown Room</button>` : ''}
+                <div class="adm-room-actions">
+                  <input type="text" class="adm-input" data-room-reason="${escapeHtml(r.roomId)}" placeholder="Reason (kick / shutdown)" value="Moderation action" aria-label="Reason for room ${escapeHtml(r.roomId)}" />
+                  ${r.status === 'active' ? `<button type="button" class="adm-btn adm-btn--sm adm-btn--danger" data-shutdown-room="${escapeHtml(r.roomId)}">Shutdown Room</button>` : ''}
+                </div>
               </div>`;
           })
           .join('');
@@ -1275,33 +1479,47 @@ import Shell from '../layouts/Shell.astro';
           btn.addEventListener('click', async () => {
             const roomId = btn.dataset.kickRoom || '';
             const userId = Number(btn.dataset.kickUid);
-            const reason = window.prompt(`Reason for kicking #${userId} from ${roomId}:`, 'Moderation action');
-            if (!reason) return;
+            const reasonInp = container.querySelector<HTMLInputElement>(`[data-room-reason="${roomId}"]`);
+            const reason = reasonInp?.value.trim() || 'Moderation action';
+            btn.disabled = true;
             try {
-              await AdminApi.kickPlayer(roomId, { userId, reason });
-              showFeedback(`Kicked #${userId} from ${roomId}.`, true);
+              await adminMutate<{ ok: boolean; roomId: string; kickedUserId: number }>(
+                `/roblox/admin/rooms/${encodeURIComponent(roomId)}/kick`,
+                { userId, reason },
+              );
+              showFeedback(`Kicked #${userId} from ${roomId}.`, 'ok');
               await Promise.all([loadRooms(), loadOverview()]);
             } catch (err) {
-              showFeedback(err instanceof Error ? err.message : 'Kick failed', false);
+              showErrorFeedback(err, 'Kick failed');
+            } finally {
+              btn.disabled = false;
             }
           });
         });
         container.querySelectorAll<HTMLButtonElement>('[data-shutdown-room]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             const roomId = btn.dataset.shutdownRoom || '';
-            const reason = window.prompt(`Reason to shutdown ${roomId}:`, 'Maintenance');
-            if (!reason) return;
+            const reasonInp = container.querySelector<HTMLInputElement>(`[data-room-reason="${roomId}"]`);
+            const reason = reasonInp?.value.trim() || 'Maintenance';
+            btn.disabled = true;
             try {
-              await AdminApi.shutdownRoom(roomId, reason);
-              showFeedback(`Shut down room ${roomId}.`, true);
+              const res = await adminMutate<{ ok: boolean; roomId: string; status: string; evictedPlayers: number }>(
+                `/roblox/admin/rooms/${encodeURIComponent(roomId)}/shutdown`,
+                { reason },
+              );
+              showFeedback(`Shut down room ${roomId} (${res.evictedPlayers} evicted).`, 'ok');
               await Promise.all([loadRooms(), loadOverview()]);
             } catch (err) {
-              showFeedback(err instanceof Error ? err.message : 'Shutdown failed', false);
+              showErrorFeedback(err, 'Shutdown failed');
+            } finally {
+              btn.disabled = false;
             }
           });
         });
       } catch (err) {
-        container.innerHTML = `<p class="adm-muted">${escapeHtml(err instanceof Error ? err.message : 'Failed to load rooms')}</p>`;
+        const info = classifyHttpError(err, 'Failed to load rooms');
+        container.innerHTML = `<p class="adm-muted">${escapeHtml(info.msg)}</p>`;
+        showFeedback(info.msg, info.kind);
       }
     }
 
@@ -1336,8 +1554,10 @@ import Shell from '../layouts/Shell.astro';
     async function loadLedger(): Promise<void> {
       const tbody = document.getElementById('adm-ledger-tbody');
       if (!tbody) return;
+      const uidRaw = (document.getElementById('adm-ledger-uid') as HTMLInputElement | null)?.value.trim() || '';
+      const filterUid = /^\d+$/.test(uidRaw) && Number(uidRaw) > 0 ? Number(uidRaw) : undefined;
       try {
-        const res = await AdminApi.economyLedger();
+        const res = await AdminApi.economyLedger(filterUid);
         if (!res.entries.length) {
           tbody.innerHTML = '<tr><td colspan="8" class="adm-muted">No ledger entries recorded.</td></tr>';
           return;
@@ -1359,7 +1579,9 @@ import Shell from '../layouts/Shell.astro';
           })
           .join('');
       } catch (err) {
-        tbody.innerHTML = `<tr><td colspan="8" class="adm-muted">${escapeHtml(err instanceof Error ? err.message : 'Failed to load ledger')}</td></tr>`;
+        const info = classifyHttpError(err, 'Failed to load ledger');
+        tbody.innerHTML = `<tr><td colspan="8" class="adm-muted">${escapeHtml(info.msg)}</td></tr>`;
+        showFeedback(info.msg, info.kind);
       }
     }
 
@@ -1409,15 +1631,22 @@ import Shell from '../layouts/Shell.astro';
       setChk('adm-flag-uploads', site.uploads_enabled);
       setChk('adm-flag-market', site.market_enabled);
       setChk('adm-flag-play', site.play_enabled);
+      updateLiveBannerFormPreview();
     }
 
     async function loadAudit(): Promise<void> {
       const tbody = document.getElementById('adm-audit-tbody');
+      const immBadge = document.getElementById('adm-audit-immutable');
       if (!tbody) return;
       const action = (document.getElementById('adm-audit-action') as HTMLInputElement | null)?.value.trim() || '';
       const actor = (document.getElementById('adm-audit-actor') as HTMLInputElement | null)?.value.trim() || '';
       try {
         const res = await AdminApi.getAudit({ limit: 150, action, actor });
+        if (immBadge) immBadge.hidden = !res.immutable;
+        if (!res.entries.length) {
+          tbody.innerHTML = '<tr><td colspan="7" class="adm-muted">No matching audit entries.</td></tr>';
+          return;
+        }
         tbody.innerHTML = res.entries
           .map(
             (e) => `
@@ -1433,13 +1662,25 @@ import Shell from '../layouts/Shell.astro';
           )
           .join('');
       } catch (err) {
-        tbody.innerHTML = `<tr><td colspan="7" class="adm-muted">${escapeHtml(err instanceof Error ? err.message : 'Failed to load audit log')}</td></tr>`;
+        const info = classifyHttpError(err, 'Failed to load audit log');
+        tbody.innerHTML = `<tr><td colspan="7" class="adm-muted">${escapeHtml(info.msg)}</td></tr>`;
+        showFeedback(info.msg, info.kind);
       }
     }
 
     async function bootstrap(): Promise<void> {
       try {
         const me = await AdminApi.me();
+        currentCsrfToken = me.csrfToken || '';
+        if (csrfBadge) {
+          if (currentCsrfToken) {
+            csrfBadge.textContent = `CSRF ${currentCsrfToken.slice(0, 6)}`;
+            csrfBadge.title = `CSRF protection active (token prefix: ${currentCsrfToken.slice(0, 8)})`;
+            csrfBadge.hidden = false;
+          } else {
+            csrfBadge.hidden = true;
+          }
+        }
         if (operatorLabel) operatorLabel.textContent = `@${me.actor} · ${me.method} auth`;
         if (authGate) authGate.hidden = true;
         if (shell) shell.hidden = false;
@@ -1447,14 +1688,52 @@ import Shell from '../layouts/Shell.astro';
         switchTab(activeTab);
         if (selectedUserId) await loadUserDossier(selectedUserId);
       } catch (err) {
+        currentCsrfToken = '';
+        if (csrfBadge) csrfBadge.hidden = true;
         if (shell) shell.hidden = true;
         if (authGate) authGate.hidden = false;
         if (operatorLabel) operatorLabel.textContent = 'Not authorized';
         if (authMsg) {
-          authMsg.textContent = err instanceof Error ? err.message : 'Administrator authorization required.';
+          authMsg.textContent = classifyHttpError(err, 'Administrator authorization required.').msg;
         }
       }
     }
+
+    document.getElementById('adm-feedback-close')?.addEventListener('click', hideFeedback);
+    document.getElementById('adm-banner-level')?.addEventListener('change', updateLiveBannerFormPreview);
+    document.getElementById('adm-banner-text')?.addEventListener('input', updateLiveBannerFormPreview);
+    document.getElementById('adm-banner-clear')?.addEventListener('click', () => {
+      const level = document.getElementById('adm-banner-level') as HTMLSelectElement | null;
+      const text = document.getElementById('adm-banner-text') as HTMLInputElement | null;
+      if (level) level.value = 'none';
+      if (text) text.value = '';
+      updateLiveBannerFormPreview();
+    });
+
+    document.getElementById('adm-ledger-filter-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void loadLedger();
+    });
+    document.getElementById('adm-ledger-clear')?.addEventListener('click', () => {
+      const inp = document.getElementById('adm-ledger-uid') as HTMLInputElement | null;
+      if (inp) inp.value = '';
+      void loadLedger();
+    });
+    document.getElementById('adm-audit-reload')?.addEventListener('click', () => void loadAudit());
+
+    document.addEventListener('keydown', (e) => {
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      if (e.key === 'Escape') {
+        hideFeedback();
+      } else if (e.key === '/' && tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+        const inp = document.getElementById('adm-quick-jump-input') as HTMLInputElement | null;
+        if (inp) {
+          e.preventDefault();
+          inp.focus();
+          inp.select();
+        }
+      }
+    });
 
     document.querySelectorAll<HTMLButtonElement>('.adm-nav-item').forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.dataset.tab || 'users'));
@@ -1507,13 +1786,20 @@ import Shell from '../layouts/Shell.astro';
       const delta = Number((document.getElementById('adm-econ-delta') as HTMLInputElement).value);
       const reason = (document.getElementById('adm-econ-reason') as HTMLInputElement).value.trim();
       try {
-        const res = await AdminApi.adjustEconomy({ currency, userId, delta, reason });
+        const res = await adminMutate<{
+          ok: boolean;
+          entryId: number;
+          userId: number;
+          currency?: string;
+          delta: number;
+          balanceAfter: number;
+        }>('/roblox/admin/economy/adjust', { currency, userId, delta, reason });
         const fmt = currency === 'tix' ? `${res.balanceAfter.toLocaleString('en-US')} Tix` : formatRobux(res.balanceAfter);
-        showFeedback(`Adjustment #${res.entryId} applied. New balance: ${fmt}.`, true);
+        showFeedback(`Adjustment #${res.entryId} applied. New balance: ${fmt}.`, 'ok');
         (document.getElementById('adm-econ-reason') as HTMLInputElement).value = '';
         await Promise.all([loadLedger(), loadOverview()]);
       } catch (err) {
-        showFeedback(err instanceof Error ? err.message : 'Economy adjustment failed', false);
+        showErrorFeedback(err, 'Economy adjustment failed');
       }
     });
 
@@ -1523,12 +1809,13 @@ import Shell from '../layouts/Shell.astro';
       const text = (document.getElementById('adm-banner-text') as HTMLInputElement).value.trim();
       const reason = (document.getElementById('adm-banner-reason') as HTMLInputElement).value.trim();
       try {
-        const site = await AdminApi.updateBanner({ level, text, reason });
+        const site = await adminMutate<SiteState>('/roblox/admin/site/banner', { level, text, reason });
         renderSiteBannerAndStrip(site);
-        showFeedback(`Banner published (${level}).`, true);
+        updateLiveBannerFormPreview();
+        showFeedback(`Banner published (${level}).`, 'ok');
         await loadOverview();
       } catch (err) {
-        showFeedback(err instanceof Error ? err.message : 'Banner update failed', false);
+        showErrorFeedback(err, 'Banner update failed');
       }
     });
 
@@ -1537,7 +1824,7 @@ import Shell from '../layouts/Shell.astro';
       const chk = (id: string) => Boolean((document.getElementById(id) as HTMLInputElement | null)?.checked);
       const reason = (document.getElementById('adm-flags-reason') as HTMLInputElement).value.trim();
       try {
-        const site = await AdminApi.updateFlags({
+        const site = await adminMutate<SiteState>('/roblox/admin/site/flags', {
           signups_enabled: chk('adm-flag-signups'),
           uploads_enabled: chk('adm-flag-uploads'),
           market_enabled: chk('adm-flag-market'),
@@ -1545,10 +1832,10 @@ import Shell from '../layouts/Shell.astro';
           reason,
         });
         renderSiteBannerAndStrip(site);
-        showFeedback('Operational flags saved.', true);
+        showFeedback('Operational flags saved.', 'ok');
         await loadOverview();
       } catch (err) {
-        showFeedback(err instanceof Error ? err.message : 'Flag update failed', false);
+        showErrorFeedback(err, 'Flag update failed');
       }
     });
 

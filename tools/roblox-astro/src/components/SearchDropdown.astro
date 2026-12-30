@@ -265,6 +265,30 @@
     color: var(--rbx-text-primary);
   }
 
+  .rbx-search-recent-query mark {
+    background: rgba(51, 95, 255, 0.16);
+    color: inherit;
+    border-radius: 2px;
+    padding: 0 1px;
+    font-weight: 700;
+  }
+
+  .rbx-search-scope-item[data-current-scope='true'] .rbx-search-scope-tag {
+    background: rgba(51, 95, 255, 0.14);
+    color: var(--rbx-accent, #335fff);
+  }
+
+  .rbx-search-scope-item[data-current-scope='true'] .rbx-search-scope-tag::after {
+    content: ' \21b5';
+    font-weight: 700;
+  }
+
+  .rbx-search-recent-count {
+    font-weight: 600;
+    opacity: 0.8;
+    margin-left: 4px;
+  }
+
   .rbx-search-recent-meta {
     display: inline-flex;
     align-items: center;
@@ -349,6 +373,15 @@
   :root[data-theme='dark'] .rbx-search-hint kbd {
     background: rgba(255, 255, 255, 0.06);
     border-color: rgba(255, 255, 255, 0.16);
+  }
+
+  :root[data-theme='dark'] .rbx-search-recent-query mark {
+    background: rgba(96, 140, 255, 0.28);
+  }
+
+  :root[data-theme='dark'] .rbx-search-scope-item[data-current-scope='true'] .rbx-search-scope-tag {
+    background: rgba(96, 140, 255, 0.22);
+    color: #9bb8ff;
   }
 
   @media (max-width: 640px) {
@@ -459,6 +492,47 @@
     saveRecentSearches(filtered);
   }
 
+  function formatRelativeTime(ts: number): string {
+    if (!ts || !Number.isFinite(ts)) return '';
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return 'just now';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h ago`;
+    const diffDay = Math.floor(diffHr / 24);
+    return `${diffDay}d ago`;
+  }
+
+  function appendHighlightedText(container: HTMLElement, text: string, query: string): void {
+    const cleanQ = query.trim();
+    if (!cleanQ) {
+      container.textContent = text;
+      return;
+    }
+    const lowerText = text.toLowerCase();
+    const lowerQ = cleanQ.toLowerCase();
+    let cursor = 0;
+    let matchIdx = lowerText.indexOf(lowerQ, cursor);
+    if (matchIdx === -1) {
+      container.textContent = text;
+      return;
+    }
+    while (matchIdx !== -1) {
+      if (matchIdx > cursor) {
+        container.appendChild(document.createTextNode(text.slice(cursor, matchIdx)));
+      }
+      const mark = document.createElement('mark');
+      mark.textContent = text.slice(matchIdx, matchIdx + cleanQ.length);
+      container.appendChild(mark);
+      cursor = matchIdx + cleanQ.length;
+      matchIdx = lowerText.indexOf(lowerQ, cursor);
+    }
+    if (cursor < text.length) {
+      container.appendChild(document.createTextNode(text.slice(cursor)));
+    }
+  }
+
   function clearAllRecentSearches(): void {
     try {
       window.localStorage.removeItem(STORAGE_KEY);
@@ -478,6 +552,15 @@
     const recentSection = document.getElementById('rbx-search-recent-section');
     const recentList = document.getElementById('rbx-search-recent-list');
     const clearBtn = document.getElementById('rbx-search-recent-clear');
+    const defaultScope = detectCurrentScope();
+
+    dropdown.querySelectorAll<HTMLButtonElement>('[data-search-scope]').forEach((btn) => {
+      if (btn.dataset.searchScope === defaultScope) {
+        btn.dataset.currentScope = 'true';
+      } else {
+        delete btn.dataset.currentScope;
+      }
+    });
 
     input.setAttribute('role', 'combobox');
     input.setAttribute('aria-autocomplete', 'list');
@@ -535,7 +618,12 @@
 
     const renderRecentSearches = (): number => {
       if (!recentSection || !recentList) return 0;
-      const entries = loadRecentSearches();
+      const allEntries = loadRecentSearches();
+      const filterQ = normalizeQuery(input.value);
+      const filterLower = filterQ.toLowerCase();
+      const entries = filterLower
+        ? allEntries.filter((e) => e.q.toLowerCase().includes(filterLower))
+        : allEntries;
       if (entries.length === 0) {
         recentSection.hidden = true;
         recentList.replaceChildren();
@@ -553,6 +641,10 @@
         row.dataset.active = 'false';
         row.dataset.recentQuery = entry.q;
         row.dataset.recentScope = entry.scope;
+        const ago = formatRelativeTime(entry.ts);
+        if (ago) {
+          row.title = `Searched ${ago} in ${SCOPE_META[entry.scope].label}`;
+        }
 
         const main = document.createElement('span');
         main.className = 'rbx-search-recent-main';
@@ -561,7 +653,7 @@
 
         const querySpan = document.createElement('span');
         querySpan.className = 'rbx-search-recent-query';
-        querySpan.textContent = entry.q;
+        appendHighlightedText(querySpan, entry.q, filterQ);
         main.appendChild(querySpan);
 
         const meta = document.createElement('span');
@@ -582,6 +674,12 @@
 
         row.appendChild(main);
         row.appendChild(meta);
+
+        row.addEventListener('pointerenter', () => {
+          const opts = getOptions();
+          const hoverIdx = opts.indexOf(row);
+          if (hoverIdx >= 0) setActiveOption(hoverIdx);
+        });
 
         row.addEventListener('click', (e) => {
           const target = e.target as HTMLElement | null;
@@ -659,10 +757,20 @@
       queueMicrotask(syncDropdown);
     });
 
+    // Keep keyboard highlight synced with pointer hover over static scope options
+    dropdown.querySelectorAll<HTMLButtonElement>('[data-search-scope]').forEach((btn) => {
+      btn.addEventListener('pointerenter', () => {
+        const opts = getOptions();
+        const hoverIdx = opts.indexOf(btn);
+        if (hoverIdx >= 0) setActiveOption(hoverIdx);
+      });
+    });
+
     // Capture keydown on input before shell.ts Enter redirect & dropdown.ts roving handlers
     input.addEventListener(
       'keydown',
       (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
         const isOpen = dropdown.dataset.open === 'true';
         if (e.key === 'ArrowDown') {
           e.preventDefault();
@@ -775,8 +883,16 @@
       }
     });
 
-    // Hydrate recent searches immediately so first focus is instant
-    renderRecentSearches();
+    // Hydrate echoes & recent searches immediately (and after TopNav pre-fills ?q=)
+    const initialEcho = () => {
+      const q = normalizeQuery(input.value);
+      queryEchoes.forEach((span) => {
+        span.textContent = q || 'all';
+      });
+      renderRecentSearches();
+    };
+    initialEcho();
+    queueMicrotask(initialEcho);
   }
 
   initSearchDropdown();

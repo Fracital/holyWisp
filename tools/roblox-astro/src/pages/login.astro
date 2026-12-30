@@ -13,44 +13,54 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
 
         <div id="login-error" class="rbx-alert rbx-alert-error" role="alert" aria-live="polite" hidden></div>
         <div id="login-info" class="rbx-alert rbx-alert-info" role="status" aria-live="polite" hidden></div>
+        <div id="login-rate-limit" class="rbx-alert rbx-alert-warning" role="alert" aria-live="polite" hidden></div>
 
         <form id="login-form" class="rbx-login-form" novalidate>
           <div class="rbx-field">
-            <label class="sr-only" for="login-username">Username/Email/Phone</label>
+            <label class="sr-only" for="login-username">Username or Email</label>
             <input
               id="login-username"
               name="account"
               type="text"
               class="rbx-input rbx-login-input"
-              placeholder="Username/Email/Phone"
+              placeholder="Username or Email"
               required
               autocomplete="username webauthn"
             />
           </div>
-          <div class="rbx-field">
+          <div class="rbx-field rbx-pw-field">
             <label class="sr-only" for="login-password">Password</label>
             <input
               id="login-password"
               name="credential"
               type="password"
-              class="rbx-input rbx-login-input"
+              class="rbx-input rbx-login-input rbx-pw-input"
               placeholder="Password"
               required
               autocomplete="current-password"
             />
+            <button
+              id="login-pw-toggle"
+              type="button"
+              class="rbx-pw-toggle"
+              aria-label="Show password"
+              aria-pressed="false"
+            >
+              Show
+            </button>
           </div>
           <button id="login-button" type="submit" class="rbx-btn rbx-login-submit">
             Log In
           </button>
         </form>
 
-        <div class="rbx-login-forgot">
+        <div class="rbx-login-forgot" data-login-chrome>
           <a href="/support" class="rbx-login-link">Forgot Password or Username?</a>
         </div>
 
-        <div class="rbx-login-divider" aria-hidden="true"></div>
+        <div class="rbx-login-divider" data-login-chrome aria-hidden="true"></div>
 
-        <div class="rbx-login-alt-actions">
+        <div class="rbx-login-alt-actions" data-login-chrome>
           <button id="otp-login-button" type="button" class="rbx-btn rbx-login-alt-btn">
             Email Me a One-Time Code
           </button>
@@ -59,22 +69,22 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
           </button>
         </div>
 
-        <div class="rbx-login-divider" aria-hidden="true"></div>
-        <div class="rbx-login-alt-actions" id="fracital-sso-actions" aria-label="Sign in with Fracital">
+        <div class="rbx-login-divider" data-login-chrome aria-hidden="true"></div>
+        <div class="rbx-login-alt-actions" id="fracital-sso-actions" data-login-chrome aria-label="Sign in with Fracital">
           <button type="button" class="rbx-btn rbx-login-alt-btn" data-fracital-provider="fracital">
             Continue with Fracital
           </button>
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
-            <button type="button" class="rbx-btn rbx-login-alt-btn" data-fracital-provider="google" style="margin:0;padding:0 8px">Google</button>
-            <button type="button" class="rbx-btn rbx-login-alt-btn" data-fracital-provider="discord" style="margin:0;padding:0 8px">Discord</button>
-            <button type="button" class="rbx-btn rbx-login-alt-btn" data-fracital-provider="github" style="margin:0;padding:0 8px">GitHub</button>
+          <div class="rbx-sso-provider-grid">
+            <button type="button" class="rbx-btn rbx-login-alt-btn rbx-sso-sub-btn" data-fracital-provider="google">Google</button>
+            <button type="button" class="rbx-btn rbx-login-alt-btn rbx-sso-sub-btn" data-fracital-provider="discord">Discord</button>
+            <button type="button" class="rbx-btn rbx-login-alt-btn rbx-sso-sub-btn" data-fracital-provider="github">GitHub</button>
           </div>
         </div>
 
         <section id="login-otp-panel" class="rbx-quick-panel" hidden aria-live="polite">
           <div class="rbx-quick-title">One-Time Code Sign-in</div>
           <form id="otp-send-form" class="rbx-login-form" novalidate>
-            <p class="rbx-quick-desc">Enter your username or email to receive a 6-digit one-time code.</p>
+            <p class="rbx-quick-desc">Enter your username or verified email to receive a 6-digit one-time code.</p>
             <div class="rbx-field">
               <label class="sr-only" for="otp-identifier">Username or Email</label>
               <input
@@ -87,14 +97,14 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
                 autocomplete="username"
               />
             </div>
-            <button id="otp-send-btn" type="submit" class="rbx-btn rbx-login-submit" style="margin:0 0 8px">
+            <button id="otp-send-btn" type="submit" class="rbx-btn rbx-login-submit rbx-panel-primary-btn">
               Send Code
             </button>
           </form>
 
           <form id="otp-verify-form" class="rbx-login-form" hidden novalidate>
             <p class="rbx-quick-desc">Enter the 6-digit code to finish logging in.</p>
-            <div id="otp-local-notice" class="rbx-alert rbx-alert-info" hidden style="margin-bottom:10px;text-align:center"></div>
+            <div id="otp-local-notice" class="rbx-alert rbx-alert-info rbx-otp-notice" hidden></div>
             <div class="rbx-field">
               <label class="sr-only" for="otp-code-input">6-digit code</label>
               <input
@@ -110,11 +120,18 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
                 autocomplete="one-time-code"
               />
             </div>
+            <div class="rbx-otp-meta">
+              <span id="otp-countdown">Expires in 5:00</span>
+              <span id="otp-status-text"></span>
+            </div>
             <button id="otp-verify-btn" type="submit" class="rbx-btn rbx-btn-primary rbx-quick-link-btn">
               Verify &amp; Log In
             </button>
-            <button id="otp-resend-btn" type="button" class="rbx-btn rbx-login-alt-btn" style="margin-bottom:8px">
+            <button id="otp-resend-btn" type="button" class="rbx-btn rbx-login-alt-btn rbx-panel-gap-btn">
               Resend Code
+            </button>
+            <button id="otp-change-account-btn" type="button" class="rbx-btn rbx-login-link-btn">
+              Use a different username or email
             </button>
           </form>
 
@@ -129,7 +146,12 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
             Open your signed-in device and enter this code in
             <a href="/my/account" class="rbx-login-link">Account Settings</a>:
           </p>
-          <div id="quick-code-display" class="rbx-quick-code">--- ---</div>
+          <div class="rbx-quick-code-wrap">
+            <div id="quick-code-display" class="rbx-quick-code" role="status">--- ---</div>
+            <button id="quick-copy-btn" type="button" class="rbx-btn rbx-quick-copy-btn" disabled>
+              Copy Code
+            </button>
+          </div>
           <div class="rbx-quick-meta">
             <span id="quick-countdown">Expires in 5:00</span>
             <span id="quick-status-text">Waiting for approval...</span>
@@ -141,7 +163,7 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
             <button id="quick-new-btn" type="button" class="rbx-btn rbx-login-alt-btn">
               Generate New Code
             </button>
-            <button id="quick-cancel-btn" type="button" class="rbx-btn rbx-login-submit" style="margin:0">
+            <button id="quick-cancel-btn" type="button" class="rbx-btn rbx-login-submit rbx-panel-cancel-btn">
               Cancel
             </button>
           </div>
@@ -149,7 +171,7 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
 
         <p class="rbx-login-footer">
           Don't have an account?{' '}
-          <a href="/signup" class="rbx-login-link rbx-signup-link">Sign Up</a>
+          <a id="login-signup-link" href="/signup" class="rbx-login-link rbx-signup-link">Sign Up</a>
         </p>
       </div>
     </div>
@@ -160,50 +182,18 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     import { completeFracitalSsoCallback, startFracitalSignIn } from '../lib/fracital_auth';
     import type { FracitalProvider } from '../lib/fracital_auth';
 
-    document.querySelectorAll<HTMLButtonElement>('[data-fracital-provider]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const provider = (btn.dataset.fracitalProvider || 'fracital') as FracitalProvider;
-        void startFracitalSignIn(provider);
-      });
-    });
-
-    void (async () => {
-      try {
-        const sp = new URLSearchParams(window.location.search);
-        const sso = await completeFracitalSsoCallback();
-        if (sso?.ok) {
-          const next = sp.get('next');
-          window.location.replace(next && next.startsWith('/') && !next.startsWith('//') ? next : '/home');
-          return;
-        }
-        if (sso && !sso.ok && sso.error) {
-          const el = document.getElementById('login-error');
-          if (el) {
-            el.textContent = sso.error;
-            el.hidden = false;
-          }
-          return;
-        }
-        // If already signed into a non-guest account and not completing an OAuth callback, go to /home.
-        if (!sp.get('fracital_sso') && !sp.get('code') && !sp.get('error') && !sp.get('fracital_token')) {
-          const sess = await AccountApi.getSession().catch(() => null);
-          if (sess?.authenticated && !sess?.isGuest) {
-            const next = sp.get('next') || sp.get('ReturnUrl');
-            window.location.replace(next && next.startsWith('/') && !next.startsWith('//') ? next : '/home');
-          }
-        }
-      } catch {
-        // leave normal login form interactive
-      }
-    })();
-
     const form = document.getElementById('login-form') as HTMLFormElement | null;
     const userInput = document.getElementById('login-username') as HTMLInputElement | null;
     const passInput = document.getElementById('login-password') as HTMLInputElement | null;
+    const pwToggleBtn = document.getElementById('login-pw-toggle') as HTMLButtonElement | null;
     const submitBtn = document.getElementById('login-button') as HTMLButtonElement | null;
     const errEl = document.getElementById('login-error');
     const infoEl = document.getElementById('login-info');
-    const otcBtn = document.getElementById('otp-login-button');
+    const rateLimitEl = document.getElementById('login-rate-limit');
+    const signupLink = document.getElementById('login-signup-link') as HTMLAnchorElement | null;
+    const chromeEls = Array.from(document.querySelectorAll<HTMLElement>('[data-login-chrome]'));
+
+    const otcBtn = document.getElementById('otp-login-button') as HTMLButtonElement | null;
     const otpPanel = document.getElementById('login-otp-panel');
     const otpSendForm = document.getElementById('otp-send-form') as HTMLFormElement | null;
     const otpIdentifierInput = document.getElementById('otp-identifier') as HTMLInputElement | null;
@@ -211,167 +201,103 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     const otpVerifyForm = document.getElementById('otp-verify-form') as HTMLFormElement | null;
     const otpLocalNotice = document.getElementById('otp-local-notice');
     const otpCodeInput = document.getElementById('otp-code-input') as HTMLInputElement | null;
+    const otpCountdownEl = document.getElementById('otp-countdown');
+    const otpStatusEl = document.getElementById('otp-status-text');
     const otpVerifyBtn = document.getElementById('otp-verify-btn') as HTMLButtonElement | null;
     const otpResendBtn = document.getElementById('otp-resend-btn') as HTMLButtonElement | null;
+    const otpChangeAcctBtn = document.getElementById('otp-change-account-btn') as HTMLButtonElement | null;
     const otpBackBtn = document.getElementById('otp-back-btn') as HTMLButtonElement | null;
-    const quickBtn = document.getElementById('cross-device-login-button');
+
+    const quickBtn = document.getElementById('cross-device-login-button') as HTMLButtonElement | null;
     const quickPanel = document.getElementById('login-quick-panel');
     const quickCodeEl = document.getElementById('quick-code-display');
+    const quickCopyBtn = document.getElementById('quick-copy-btn') as HTMLButtonElement | null;
     const quickCountdownEl = document.getElementById('quick-countdown');
     const quickStatusEl = document.getElementById('quick-status-text');
     const quickApproveLink = document.getElementById('quick-approve-link') as HTMLAnchorElement | null;
     const quickNewBtn = document.getElementById('quick-new-btn') as HTMLButtonElement | null;
     const quickCancelBtn = document.getElementById('quick-cancel-btn') as HTMLButtonElement | null;
-    const altActions = document.querySelector('.rbx-login-alt-actions') as HTMLElement | null;
-    const forgotRow = document.querySelector('.rbx-login-forgot') as HTMLElement | null;
-    const dividerEl = document.querySelector('.rbx-login-divider') as HTMLElement | null;
 
-    let quickState: { code: string; privateKey: string; expiresAtMs: number } | null = null;
+    let panelMode: 'password' | 'otp' | 'quick' = 'password';
+    let quickState: { code: string; displayCode: string; privateKey: string; expiresAtMs: number } | null = null;
     let quickPollTimer: number | null = null;
     let quickTickTimer: number | null = null;
+    let quickPollInFlight = false;
+    let quickCopyResetTimer: number | null = null;
+
     let otpSessionToken = '';
+    let otpExpiresAtMs = 0;
+    let otpTickTimer: number | null = null;
+    let otpResendUntilMs = 0;
+    let otpResendTimer: number | null = null;
+
+    let rateLimitUntilMs = 0;
+    let rateLimitTimer: number | null = null;
 
     function getSafeNext(): string {
-      const rawNext = new URLSearchParams(window.location.search).get('ReturnUrl') || '/home';
-      return rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/home';
-    }
-
-    function stopQuickTimers() {
-      if (quickPollTimer !== null) {
-        window.clearInterval(quickPollTimer);
-        quickPollTimer = null;
+      const sp = new URLSearchParams(window.location.search);
+      const raw = (sp.get('next') || sp.get('ReturnUrl') || '').trim();
+      if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) {
+        return '/home';
       }
-      if (quickTickTimer !== null) {
-        window.clearInterval(quickTickTimer);
-        quickTickTimer = null;
+      for (let i = 0; i < raw.length; i += 1) {
+        const code = raw.charCodeAt(i);
+        if (code < 0x20 || code === 0x7f) return '/home';
+      }
+      try {
+        const parsed = new URL(raw, window.location.origin);
+        if (parsed.origin !== window.location.origin) return '/home';
+        return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+      } catch {
+        return '/home';
       }
     }
 
-    function formatCountdown(msLeft: number): string {
-      const total = Math.max(0, Math.ceil(msLeft / 1000));
-      const m = Math.floor(total / 60);
-      const s = total % 60;
-      return `Expires in ${m}:${String(s).padStart(2, '0')}`;
+    function syncSignupLink() {
+      if (!signupLink) return;
+      const next = getSafeNext();
+      if (next !== '/home') {
+        signupLink.href = `/signup?next=${encodeURIComponent(next)}`;
+      }
     }
 
-    function setQuickVisible(visible: boolean) {
-      if (form) form.hidden = visible;
-      if (forgotRow) forgotRow.hidden = visible;
-      if (dividerEl) dividerEl.hidden = visible;
-      if (altActions) altActions.hidden = visible;
-      if (quickPanel) quickPanel.hidden = !visible;
-    }
-
-    async function cancelQuickCode(sendRemote: boolean) {
-      const current = quickState;
-      stopQuickTimers();
-      quickState = null;
-      if (sendRemote && current) {
-        try {
-          await fetch('/roblox/account/quick-login/cancel', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'same-origin',
-            body: JSON.stringify({ code: current.code, privateKey: current.privateKey }),
-          });
-        } catch {
-          // ignore network error on cancel
+    function extractErrorMessage(data: Record<string, unknown> | null, fallback: string): string {
+      if (!data) return fallback;
+      if (typeof data.message === 'string' && data.message.trim()) return data.message.trim();
+      if (Array.isArray(data.errors) && data.errors.length > 0) {
+        const first = data.errors[0] as { message?: unknown } | undefined;
+        if (first && typeof first.message === 'string' && first.message.trim()) {
+          return first.message.trim();
         }
       }
-      setQuickVisible(false);
+      if (typeof data.error === 'string' && data.error.trim()) {
+        if (data.error === 'rate_limited') return 'Too many requests. Please wait before trying again.';
+        if (data.error === 'locked_out') return 'Too many failed attempts. Please wait before trying again.';
+        return data.error.trim();
+      }
+      return fallback;
     }
 
-    async function startQuickSignIn() {
+    function parseRetryAfterSeconds(res: Response, data: Record<string, unknown> | null): number {
+      const hdr = res.headers.get('Retry-After');
+      if (hdr) {
+        const asInt = Number.parseInt(hdr.trim(), 10);
+        if (Number.isFinite(asInt) && asInt > 0) return Math.min(asInt, 3600);
+        const asDate = Date.parse(hdr);
+        if (Number.isFinite(asDate)) {
+          const diff = Math.ceil((asDate - Date.now()) / 1000);
+          if (diff > 0) return Math.min(diff, 3600);
+        }
+      }
+      if (data && typeof data.retryAfter === 'number' && Number.isFinite(data.retryAfter) && data.retryAfter > 0) {
+        return Math.min(Math.ceil(data.retryAfter), 3600);
+      }
+      return 60;
+    }
+
+    function clearAlerts() {
       if (errEl) errEl.hidden = true;
       if (infoEl) infoEl.hidden = true;
-      stopQuickTimers();
-      setQuickVisible(true);
-      if (quickCodeEl) quickCodeEl.textContent = '...';
-      if (quickStatusEl) quickStatusEl.textContent = 'Generating code...';
-      if (quickCountdownEl) quickCountdownEl.textContent = '';
-      if (quickApproveLink) quickApproveLink.hidden = true;
-      if (quickNewBtn) quickNewBtn.disabled = true;
-
-      try {
-        const res = await fetch('/roblox/account/quick-login/create', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-        });
-        if (!res.ok) throw new Error('Could not generate Quick Sign-in code.');
-        const data = await res.json();
-        const code = String(data.code || '');
-        const displayCode = String(data.displayCode || code);
-        const privateKey = String(data.privateKey || '');
-        const ttlSec = Number(data.ttlSeconds || 300);
-        const expiresAtMs = Date.now() + ttlSec * 1000;
-
-        quickState = { code, privateKey, expiresAtMs };
-        if (quickCodeEl) quickCodeEl.textContent = displayCode;
-        if (quickStatusEl) quickStatusEl.textContent = 'Waiting for approval...';
-        if (quickCountdownEl) quickCountdownEl.textContent = formatCountdown(ttlSec * 1000);
-        if (quickApproveLink) {
-          quickApproveLink.href = `/my/account?quickCode=${encodeURIComponent(code)}`;
-          quickApproveLink.hidden = false;
-        }
-
-        quickTickTimer = window.setInterval(() => {
-          if (!quickState) return;
-          const left = quickState.expiresAtMs - Date.now();
-          if (quickCountdownEl) quickCountdownEl.textContent = formatCountdown(left);
-          if (left <= 0) {
-            stopQuickTimers();
-            if (quickStatusEl) quickStatusEl.textContent = 'Code expired. Generate a new code.';
-          }
-        }, 1000);
-
-        quickPollTimer = window.setInterval(async () => {
-          if (!quickState) return;
-          const active = quickState;
-          try {
-            const sRes = await fetch('/roblox/account/quick-login/status', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              credentials: 'same-origin',
-              body: JSON.stringify({ code: active.code, privateKey: active.privateKey }),
-            });
-            if (!sRes.ok || !quickState || quickState.code !== active.code) return;
-            const sData = await sRes.json();
-            const status = String(sData.status || '');
-            if (status === 'Validated') {
-              stopQuickTimers();
-              if (quickStatusEl) quickStatusEl.textContent = 'Approved! Signing you in...';
-              const rRes = await fetch('/roblox/account/quick-login/redeem', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                credentials: 'same-origin',
-                body: JSON.stringify({ code: active.code, privateKey: active.privateKey }),
-              });
-              if (!rRes.ok) {
-                const rErr = await rRes.json().catch(() => ({}));
-                throw new Error(rErr.message || 'Could not complete Quick Sign-in.');
-              }
-              quickState = null;
-              window.location.href = getSafeNext();
-            } else if (status === 'CodeExpired') {
-              stopQuickTimers();
-              if (quickStatusEl) quickStatusEl.textContent = 'Code expired. Generate a new code.';
-            } else if (status === 'Cancelled' || status === 'CodeInvalid') {
-              stopQuickTimers();
-              if (quickStatusEl) quickStatusEl.textContent = 'Code is no longer valid. Generate a new code.';
-            }
-          } catch (pollErr) {
-            stopQuickTimers();
-            showError(pollErr instanceof Error ? pollErr.message : 'Quick Sign-in failed.');
-          }
-        }, 2000);
-      } catch (err) {
-        if (quickCodeEl) quickCodeEl.textContent = '--- ---';
-        if (quickStatusEl) quickStatusEl.textContent = 'Failed to create code.';
-        showError(err instanceof Error ? err.message : 'Quick Sign-in unavailable.');
-      } finally {
-        if (quickNewBtn) quickNewBtn.disabled = false;
-      }
     }
 
     function showError(msg: string) {
@@ -390,15 +316,165 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
       }
     }
 
-    function setOtpVisible(visible: boolean) {
-      if (form) form.hidden = visible;
-      if (forgotRow) forgotRow.hidden = visible;
-      if (dividerEl) dividerEl.hidden = visible;
-      if (altActions) altActions.hidden = visible;
-      if (quickPanel) quickPanel.hidden = true;
-      if (otpPanel) otpPanel.hidden = !visible;
-      if (visible) {
+    function isRateLimited(): boolean {
+      return rateLimitUntilMs > Date.now();
+    }
+
+    function applyRateLimitDisabled(locked: boolean) {
+      if (submitBtn) submitBtn.disabled = locked;
+      if (otpSendBtn) otpSendBtn.disabled = locked;
+      if (otpVerifyBtn) otpVerifyBtn.disabled = locked;
+      if (quickNewBtn) quickNewBtn.disabled = locked;
+      updateOtpResendButton();
+    }
+
+    function stopRateLimitTimer() {
+      if (rateLimitTimer !== null) {
+        window.clearInterval(rateLimitTimer);
+        rateLimitTimer = null;
+      }
+    }
+
+    function startRateLimitCountdown(seconds: number, reasonText?: string) {
+      stopRateLimitTimer();
+      rateLimitUntilMs = Date.now() + Math.max(1, seconds) * 1000;
+      const base = reasonText && reasonText.trim() ? reasonText.trim() : 'Too many attempts.';
+      const render = () => {
+        const left = Math.ceil((rateLimitUntilMs - Date.now()) / 1000);
+        if (left <= 0) {
+          stopRateLimitTimer();
+          rateLimitUntilMs = 0;
+          if (rateLimitEl) {
+            rateLimitEl.hidden = true;
+            rateLimitEl.textContent = '';
+          }
+          applyRateLimitDisabled(false);
+          return;
+        }
+        if (rateLimitEl) {
+          rateLimitEl.textContent = `${base} Try again in ${left}s.`;
+          rateLimitEl.hidden = false;
+        }
+        applyRateLimitDisabled(true);
+      };
+      if (errEl) errEl.hidden = true;
+      render();
+      rateLimitTimer = window.setInterval(render, 1000);
+    }
+
+    function formatCountdown(msLeft: number): string {
+      const total = Math.max(0, Math.ceil(msLeft / 1000));
+      const m = Math.floor(total / 60);
+      const s = total % 60;
+      return `Expires in ${m}:${String(s).padStart(2, '0')}`;
+    }
+
+    function stopQuickTimers() {
+      if (quickPollTimer !== null) {
+        window.clearInterval(quickPollTimer);
+        quickPollTimer = null;
+      }
+      if (quickTickTimer !== null) {
+        window.clearInterval(quickTickTimer);
+        quickTickTimer = null;
+      }
+      quickPollInFlight = false;
+    }
+
+    function stopOtpTimers() {
+      if (otpTickTimer !== null) {
+        window.clearInterval(otpTickTimer);
+        otpTickTimer = null;
+      }
+      if (otpResendTimer !== null) {
+        window.clearInterval(otpResendTimer);
+        otpResendTimer = null;
+      }
+    }
+
+    function stopAllTimers() {
+      stopQuickTimers();
+      stopOtpTimers();
+      stopRateLimitTimer();
+      if (quickCopyResetTimer !== null) {
+        window.clearTimeout(quickCopyResetTimer);
+        quickCopyResetTimer = null;
+      }
+    }
+
+    function updateOtpResendButton() {
+      if (!otpResendBtn) return;
+      const cooldownLeft = Math.ceil((otpResendUntilMs - Date.now()) / 1000);
+      if (isRateLimited()) {
+        otpResendBtn.disabled = true;
+        otpResendBtn.textContent = 'Resend Code';
+        return;
+      }
+      if (cooldownLeft > 0) {
+        otpResendBtn.disabled = true;
+        otpResendBtn.textContent = `Resend Code (${cooldownLeft}s)`;
+      } else {
+        otpResendBtn.disabled = false;
+        otpResendBtn.textContent = 'Resend Code';
+      }
+    }
+
+    function startOtpResendCooldown(seconds: number) {
+      if (otpResendTimer !== null) {
+        window.clearInterval(otpResendTimer);
+        otpResendTimer = null;
+      }
+      otpResendUntilMs = Date.now() + Math.max(1, seconds) * 1000;
+      updateOtpResendButton();
+      otpResendTimer = window.setInterval(() => {
+        if (otpResendUntilMs <= Date.now()) {
+          if (otpResendTimer !== null) {
+            window.clearInterval(otpResendTimer);
+            otpResendTimer = null;
+          }
+          otpResendUntilMs = 0;
+        }
+        updateOtpResendButton();
+      }, 1000);
+    }
+
+    function startOtpCountdown(ttlSeconds: number) {
+      if (otpTickTimer !== null) {
+        window.clearInterval(otpTickTimer);
+        otpTickTimer = null;
+      }
+      otpExpiresAtMs = Date.now() + Math.max(1, ttlSeconds) * 1000;
+      const render = () => {
+        const left = otpExpiresAtMs - Date.now();
+        if (otpCountdownEl) otpCountdownEl.textContent = formatCountdown(left);
+        if (left <= 0) {
+          if (otpTickTimer !== null) {
+            window.clearInterval(otpTickTimer);
+            otpTickTimer = null;
+          }
+          if (otpStatusEl) otpStatusEl.textContent = 'Code expired. Resend or request a new code.';
+          if (otpVerifyBtn) otpVerifyBtn.disabled = true;
+        }
+      };
+      if (otpStatusEl) otpStatusEl.textContent = '';
+      if (otpVerifyBtn && !isRateLimited()) otpVerifyBtn.disabled = false;
+      render();
+      otpTickTimer = window.setInterval(render, 1000);
+    }
+
+    function setPanelMode(mode: 'password' | 'otp' | 'quick') {
+      panelMode = mode;
+      const showPassword = mode === 'password';
+      if (form) form.hidden = !showPassword;
+      chromeEls.forEach((el) => {
+        el.hidden = !showPassword;
+      });
+      if (otpPanel) otpPanel.hidden = mode !== 'otp';
+      if (quickPanel) quickPanel.hidden = mode !== 'quick';
+
+      if (mode === 'otp') {
         otpSessionToken = '';
+        stopOtpTimers();
         if (otpSendForm) otpSendForm.hidden = false;
         if (otpVerifyForm) otpVerifyForm.hidden = true;
         if (otpLocalNotice) {
@@ -406,30 +482,227 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
           otpLocalNotice.textContent = '';
         }
         if (otpCodeInput) otpCodeInput.value = '';
+        if (otpStatusEl) otpStatusEl.textContent = '';
         if (otpIdentifierInput && userInput?.value.trim()) {
           otpIdentifierInput.value = userInput.value.trim();
         }
         otpIdentifierInput?.focus();
+      } else if (mode === 'password') {
+        stopOtpTimers();
+        otpSessionToken = '';
+        userInput?.focus();
       }
     }
 
+    async function cancelQuickCode(sendRemote: boolean) {
+      const current = quickState;
+      stopQuickTimers();
+      quickState = null;
+      if (quickCopyBtn) quickCopyBtn.disabled = true;
+      if (sendRemote && current) {
+        try {
+          await fetch('/roblox/account/quick-login/cancel', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ code: current.code, privateKey: current.privateKey }),
+          });
+        } catch {
+          // ignore network error on cancel
+        }
+      }
+      setPanelMode('password');
+    }
+
+    async function startQuickSignIn() {
+      clearAlerts();
+      stopQuickTimers();
+      setPanelMode('quick');
+      if (quickCodeEl) quickCodeEl.textContent = '...';
+      if (quickCopyBtn) quickCopyBtn.disabled = true;
+      if (quickStatusEl) quickStatusEl.textContent = 'Generating code...';
+      if (quickCountdownEl) quickCountdownEl.textContent = '';
+      if (quickApproveLink) quickApproveLink.hidden = true;
+      if (quickNewBtn) quickNewBtn.disabled = true;
+
+      try {
+        const res = await fetch('/roblox/account/quick-login/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+        });
+        const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+        if (res.status === 429) {
+          const retrySec = parseRetryAfterSeconds(res, data);
+          if (quickCodeEl) quickCodeEl.textContent = '--- ---';
+          if (quickStatusEl) quickStatusEl.textContent = 'Rate limited. Please wait.';
+          startRateLimitCountdown(retrySec, 'Too many Quick Sign-in requests.');
+          return;
+        }
+        if (!res.ok || !data) {
+          throw new Error(extractErrorMessage(data, 'Could not generate Quick Sign-in code.'));
+        }
+        const code = String(data.code || '');
+        const displayCode = String(data.displayCode || code);
+        const privateKey = String(data.privateKey || '');
+        const ttlSec = Number(data.ttlSeconds || 300);
+        const expiresAtMs = Date.now() + ttlSec * 1000;
+
+        quickState = { code, displayCode, privateKey, expiresAtMs };
+        if (quickCodeEl) quickCodeEl.textContent = displayCode;
+        if (quickCopyBtn) quickCopyBtn.disabled = false;
+        if (quickStatusEl) quickStatusEl.textContent = 'Waiting for approval...';
+        if (quickCountdownEl) quickCountdownEl.textContent = formatCountdown(ttlSec * 1000);
+        if (quickApproveLink) {
+          quickApproveLink.href = `/my/account?quickCode=${encodeURIComponent(code)}`;
+          quickApproveLink.hidden = false;
+        }
+
+        quickTickTimer = window.setInterval(() => {
+          if (!quickState) return;
+          const left = quickState.expiresAtMs - Date.now();
+          if (quickCountdownEl) quickCountdownEl.textContent = formatCountdown(left);
+          if (left <= 0) {
+            stopQuickTimers();
+            if (quickCopyBtn) quickCopyBtn.disabled = true;
+            if (quickApproveLink) quickApproveLink.hidden = true;
+            if (quickStatusEl) quickStatusEl.textContent = 'Code expired. Generate a new code.';
+          }
+        }, 1000);
+
+        quickPollTimer = window.setInterval(async () => {
+          if (!quickState || quickPollInFlight) return;
+          quickPollInFlight = true;
+          const active = quickState;
+          try {
+            const sRes = await fetch('/roblox/account/quick-login/status', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              credentials: 'same-origin',
+              body: JSON.stringify({ code: active.code, privateKey: active.privateKey }),
+            });
+            if (!sRes.ok || !quickState || quickState.code !== active.code) return;
+            const sData = (await sRes.json().catch(() => ({}))) as Record<string, unknown>;
+            const status = String(sData.status || '');
+            if (status === 'Validated') {
+              stopQuickTimers();
+              if (quickStatusEl) quickStatusEl.textContent = 'Approved! Signing you in...';
+              const rRes = await fetch('/roblox/account/quick-login/redeem', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'same-origin',
+                body: JSON.stringify({ code: active.code, privateKey: active.privateKey }),
+              });
+              const rData = (await rRes.json().catch(() => null)) as Record<string, unknown> | null;
+              if (!rRes.ok) {
+                throw new Error(extractErrorMessage(rData, 'Could not complete Quick Sign-in.'));
+              }
+              quickState = null;
+              window.location.href = getSafeNext();
+            } else if (status === 'CodeExpired') {
+              stopQuickTimers();
+              if (quickCopyBtn) quickCopyBtn.disabled = true;
+              if (quickApproveLink) quickApproveLink.hidden = true;
+              if (quickStatusEl) quickStatusEl.textContent = 'Code expired. Generate a new code.';
+            } else if (status === 'Cancelled' || status === 'CodeInvalid') {
+              stopQuickTimers();
+              if (quickCopyBtn) quickCopyBtn.disabled = true;
+              if (quickApproveLink) quickApproveLink.hidden = true;
+              if (quickStatusEl) quickStatusEl.textContent = 'Code is no longer valid. Generate a new code.';
+            }
+          } catch (pollErr) {
+            stopQuickTimers();
+            showError(pollErr instanceof Error ? pollErr.message : 'Quick Sign-in failed.');
+          } finally {
+            quickPollInFlight = false;
+          }
+        }, 2000);
+      } catch (err) {
+        if (quickCodeEl) quickCodeEl.textContent = '--- ---';
+        if (quickStatusEl) quickStatusEl.textContent = 'Failed to create code.';
+        showError(err instanceof Error ? err.message : 'Quick Sign-in unavailable.');
+      } finally {
+        if (quickNewBtn && !isRateLimited()) quickNewBtn.disabled = false;
+      }
+    }
+
+    syncSignupLink();
+
+    document.querySelectorAll<HTMLButtonElement>('[data-fracital-provider]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const provider = (btn.dataset.fracitalProvider || 'fracital') as FracitalProvider;
+        void startFracitalSignIn(provider);
+      });
+    });
+
+    void (async () => {
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        const sso = await completeFracitalSsoCallback();
+        if (sso?.ok) {
+          window.location.replace(getSafeNext());
+          return;
+        }
+        if (sso && !sso.ok && sso.error) {
+          showError(sso.error);
+          return;
+        }
+        if (!sp.get('fracital_sso') && !sp.get('code') && !sp.get('error') && !sp.get('fracital_token')) {
+          const sess = await AccountApi.getSession().catch(() => null);
+          if (sess?.authenticated && !sess?.isGuest) {
+            window.location.replace(getSafeNext());
+          }
+        }
+      } catch {
+        // leave normal login form interactive
+      }
+    })();
+
+    pwToggleBtn?.addEventListener('click', () => {
+      if (!passInput || !pwToggleBtn) return;
+      const showing = passInput.type === 'text';
+      passInput.type = showing ? 'password' : 'text';
+      pwToggleBtn.textContent = showing ? 'Show' : 'Hide';
+      pwToggleBtn.setAttribute('aria-pressed', showing ? 'false' : 'true');
+      pwToggleBtn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+      passInput.focus();
+    });
+
     otcBtn?.addEventListener('click', () => {
-      if (errEl) errEl.hidden = true;
-      if (infoEl) infoEl.hidden = true;
-      setOtpVisible(true);
+      clearAlerts();
+      setPanelMode('otp');
     });
 
     otpBackBtn?.addEventListener('click', () => {
-      if (errEl) errEl.hidden = true;
-      if (infoEl) infoEl.hidden = true;
+      clearAlerts();
+      setPanelMode('password');
+    });
+
+    otpChangeAcctBtn?.addEventListener('click', () => {
+      clearAlerts();
+      stopOtpTimers();
       otpSessionToken = '';
-      setOtpVisible(false);
+      if (otpVerifyForm) otpVerifyForm.hidden = true;
+      if (otpSendForm) otpSendForm.hidden = false;
+      if (otpLocalNotice) {
+        otpLocalNotice.hidden = true;
+        otpLocalNotice.textContent = '';
+      }
+      if (otpCodeInput) otpCodeInput.value = '';
+      if (otpStatusEl) otpStatusEl.textContent = '';
+      otpIdentifierInput?.focus();
+    });
+
+    otpCodeInput?.addEventListener('input', () => {
+      if (!otpCodeInput) return;
+      const digits = otpCodeInput.value.replace(/\D+/g, '').slice(0, 6);
+      if (otpCodeInput.value !== digits) otpCodeInput.value = digits;
     });
 
     otpSendForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (errEl) errEl.hidden = true;
-      if (infoEl) infoEl.hidden = true;
+      if (isRateLimited()) return;
+      clearAlerts();
       const contactValue = (otpIdentifierInput?.value || '').trim();
       if (!contactValue) {
         showError('Enter your username or email.');
@@ -446,9 +719,13 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
           credentials: 'same-origin',
           body: JSON.stringify({ contactValue }),
         });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.otpSessionToken) {
-          throw new Error(data.message || data.error || 'Could not send one-time code.');
+        const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+        if (res.status === 429) {
+          startRateLimitCountdown(parseRetryAfterSeconds(res, data), 'Too many code requests.');
+          return;
+        }
+        if (!res.ok || !data || !data.otpSessionToken) {
+          throw new Error(extractErrorMessage(data, 'Could not send one-time code.'));
         }
         otpSessionToken = String(data.otpSessionToken);
         if (otpSendForm) otpSendForm.hidden = true;
@@ -461,20 +738,22 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
             otpLocalNotice.hidden = true;
           }
         }
+        startOtpCountdown(Number(data.ttlSeconds || 300));
+        startOtpResendCooldown(30);
         otpCodeInput?.focus();
       } catch (err) {
         showError(err instanceof Error ? err.message : 'Could not send one-time code.');
       } finally {
         if (otpSendBtn) {
-          otpSendBtn.disabled = false;
+          otpSendBtn.disabled = isRateLimited();
           otpSendBtn.textContent = 'Send Code';
         }
       }
     });
 
     otpResendBtn?.addEventListener('click', async () => {
-      if (!otpSessionToken) return;
-      if (errEl) errEl.hidden = true;
+      if (!otpSessionToken || isRateLimited()) return;
+      clearAlerts();
       if (otpResendBtn) {
         otpResendBtn.disabled = true;
         otpResendBtn.textContent = 'Resending...';
@@ -486,9 +765,19 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
           credentials: 'same-origin',
           body: JSON.stringify({ otpSessionToken }),
         });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(data.message || data.error || 'Could not resend code.');
+        const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+        if (res.status === 429) {
+          startRateLimitCountdown(parseRetryAfterSeconds(res, data), 'Too many resend requests.');
+          return;
+        }
+        if (res.status === 410 || res.status === 404) {
+          otpSessionToken = '';
+          if (otpVerifyForm) otpVerifyForm.hidden = true;
+          if (otpSendForm) otpSendForm.hidden = false;
+          throw new Error(extractErrorMessage(data, 'One-time code expired. Request a new code.'));
+        }
+        if (!res.ok || !data) {
+          throw new Error(extractErrorMessage(data, 'Could not resend code.'));
         }
         if (otpLocalNotice && data.delivery === 'local' && data.code) {
           otpLocalNotice.textContent = `Local delivery code (no external SMTP configured): ${String(data.code)}`;
@@ -500,22 +789,22 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
           otpCodeInput.value = '';
           otpCodeInput.focus();
         }
+        startOtpCountdown(Number(data.ttlSeconds || 300));
+        startOtpResendCooldown(30);
       } catch (err) {
         showError(err instanceof Error ? err.message : 'Could not resend code.');
       } finally {
-        if (otpResendBtn) {
-          otpResendBtn.disabled = false;
-          otpResendBtn.textContent = 'Resend Code';
-        }
+        updateOtpResendButton();
       }
     });
 
     otpVerifyForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (errEl) errEl.hidden = true;
-      if (infoEl) infoEl.hidden = true;
-      const passCode = (otpCodeInput?.value || '').trim();
-      if (!otpSessionToken || !passCode) {
+      if (isRateLimited()) return;
+      clearAlerts();
+      const passCode = (otpCodeInput?.value || '').replace(/\D+/g, '').slice(0, 6);
+      if (otpCodeInput) otpCodeInput.value = passCode;
+      if (!otpSessionToken || passCode.length !== 6) {
         showError('Enter the 6-digit one-time code.');
         return;
       }
@@ -530,17 +819,38 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
           credentials: 'same-origin',
           body: JSON.stringify({ otpSessionToken, passCode }),
         });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(data.message || data.error || 'Invalid one-time code.');
+        const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+        if (res.status === 429) {
+          const code = data && typeof data.code === 'string' ? data.code : '';
+          if (code === 'OTP_LOCKED') {
+            otpSessionToken = '';
+            stopOtpTimers();
+            if (otpVerifyForm) otpVerifyForm.hidden = true;
+            if (otpSendForm) otpSendForm.hidden = false;
+            showError(extractErrorMessage(data, 'Too many incorrect attempts. Request a new code.'));
+          } else {
+            startRateLimitCountdown(parseRetryAfterSeconds(res, data), 'Too many verification attempts.');
+          }
+          return;
         }
+        if (res.status === 410) {
+          stopOtpTimers();
+          if (otpStatusEl) otpStatusEl.textContent = 'Code expired. Request a new code.';
+          showError(extractErrorMessage(data, 'One-time code expired. Request a new code.'));
+          return;
+        }
+        if (!res.ok) {
+          throw new Error(extractErrorMessage(data, 'Invalid one-time code.'));
+        }
+        stopAllTimers();
         otpSessionToken = '';
         window.location.href = getSafeNext();
       } catch (err) {
         showError(err instanceof Error ? err.message : 'Invalid one-time code.');
       } finally {
         if (otpVerifyBtn) {
-          otpVerifyBtn.disabled = false;
+          const expired = otpExpiresAtMs > 0 && otpExpiresAtMs <= Date.now();
+          otpVerifyBtn.disabled = isRateLimited() || expired;
           otpVerifyBtn.textContent = 'Verify & Log In';
         }
       }
@@ -551,6 +861,7 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     });
 
     quickNewBtn?.addEventListener('click', () => {
+      if (isRateLimited()) return;
       void startQuickSignIn();
     });
 
@@ -558,12 +869,37 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
       void cancelQuickCode(true);
     });
 
-    window.addEventListener('beforeunload', stopQuickTimers);
+    quickCopyBtn?.addEventListener('click', async () => {
+      if (!quickState || !quickCopyBtn) return;
+      try {
+        await navigator.clipboard.writeText(quickState.displayCode);
+        quickCopyBtn.textContent = 'Copied!';
+        if (quickCopyResetTimer !== null) window.clearTimeout(quickCopyResetTimer);
+        quickCopyResetTimer = window.setTimeout(() => {
+          if (quickCopyBtn) quickCopyBtn.textContent = 'Copy Code';
+        }, 1800);
+      } catch {
+        showInfo(`Code: ${quickState.displayCode}`);
+      }
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (panelMode === 'quick') {
+        void cancelQuickCode(true);
+      } else if (panelMode === 'otp') {
+        clearAlerts();
+        setPanelMode('password');
+      }
+    });
+
+    window.addEventListener('beforeunload', stopAllTimers);
+    window.addEventListener('pagehide', stopAllTimers);
 
     form?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (errEl) errEl.hidden = true;
-      if (infoEl) infoEl.hidden = true;
+      if (isRateLimited()) return;
+      clearAlerts();
 
       const account = (userInput?.value || '').trim();
       const credential = passInput?.value || '';
@@ -572,22 +908,46 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
         return;
       }
 
+      if (passInput && passInput.type === 'text') {
+        passInput.type = 'password';
+        if (pwToggleBtn) {
+          pwToggleBtn.textContent = 'Show';
+          pwToggleBtn.setAttribute('aria-pressed', 'false');
+          pwToggleBtn.setAttribute('aria-label', 'Show password');
+        }
+      }
+
       if (submitBtn) {
         submitBtn.disabled = true;
         submitBtn.textContent = 'Logging in...';
       }
 
       try {
-        await AccountApi.login(account, credential);
-        const rawNext = new URLSearchParams(window.location.search).get('ReturnUrl') || '/home';
-        const safeNext = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/home';
-        window.location.href = safeNext;
+        const res = await fetch('/roblox/account/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ account, credential }),
+        });
+        const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+        if (res.status === 429) {
+          const reason = data?.error === 'locked_out'
+            ? 'Account or IP temporarily locked.'
+            : 'Too many login attempts.';
+          startRateLimitCountdown(parseRetryAfterSeconds(res, data), reason);
+          return;
+        }
+        if (!res.ok) {
+          throw new Error(extractErrorMessage(data, 'Incorrect username or password. Please try again.'));
+        }
+        stopAllTimers();
+        window.location.href = getSafeNext();
       } catch (err) {
         const rawMsg = err instanceof Error ? err.message : '';
         showError(rawMsg || 'Incorrect username or password. Please try again.');
       } finally {
         if (submitBtn) {
-          submitBtn.disabled = false;
+          submitBtn.disabled = isRateLimited();
           submitBtn.textContent = 'Log In';
         }
       }
@@ -595,32 +955,32 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
   </script>
 </Shell>
 
-<style>
+<style is:global>
   .rbx-login-page {
     display: flex;
     justify-content: center;
     padding: 36px 12px 48px;
   }
 
-  .rbx-login-base-container {
+  .rbx-login-page .rbx-login-base-container {
     width: 100%;
     max-width: 362px;
   }
 
-  .rbx-login-section {
+  .rbx-login-page .rbx-login-section {
     max-width: 362px;
     margin: 0 auto 18px;
     padding: 15px;
-    border-radius: 0;
+    border-radius: 8px;
   }
 
-  .rbx-login-brand {
+  .rbx-login-page .rbx-login-brand {
     display: flex;
     justify-content: center;
     margin: 4px 0 8px;
   }
 
-  .rbx-login-header {
+  .rbx-login-page .rbx-login-header {
     margin: 0 0 14px;
     padding: 5px 0;
     text-align: center;
@@ -629,19 +989,59 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     line-height: 1.25;
   }
 
-  .rbx-login-form .rbx-field {
+  .rbx-login-page .rbx-alert-warning {
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #92400e;
+    padding: 9px 12px;
+    border-radius: 8px;
+    font-size: 13px;
     margin-bottom: 12px;
   }
 
-  .rbx-login-input {
+  .rbx-login-page .rbx-login-form .rbx-field {
+    margin-bottom: 12px;
+  }
+
+  .rbx-login-page .rbx-pw-field {
+    position: relative;
+  }
+
+  .rbx-login-page .rbx-login-input {
     width: 100%;
     height: 38px;
     padding: 5px 12px;
     font-size: 16px;
     border-radius: 8px;
+    box-sizing: border-box;
   }
 
-  .rbx-login-submit {
+  .rbx-login-page .rbx-pw-input {
+    padding-right: 58px;
+  }
+
+  .rbx-login-page .rbx-pw-toggle {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    height: 26px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--rbx-text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .rbx-login-page .rbx-pw-toggle:hover {
+    background: var(--rbx-pill-hover);
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-login-page .rbx-login-submit {
     width: 100%;
     height: 36px;
     margin: 6px 0 12px;
@@ -653,38 +1053,84 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     color: var(--rbx-text-primary);
   }
 
-  .rbx-login-submit:hover:not(:disabled) {
+  .rbx-login-page .rbx-login-submit:hover:not(:disabled) {
     background: var(--rbx-pill-hover);
   }
 
-  .rbx-login-forgot {
+  .rbx-login-page .rbx-login-submit:disabled,
+  .rbx-login-page .rbx-login-alt-btn:disabled,
+  .rbx-login-page .rbx-quick-copy-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .rbx-login-page .rbx-panel-primary-btn {
+    margin: 0 0 8px;
+  }
+
+  .rbx-login-page .rbx-panel-gap-btn {
+    margin-bottom: 8px;
+  }
+
+  .rbx-login-page .rbx-panel-cancel-btn {
+    margin: 0;
+  }
+
+  .rbx-login-page .rbx-login-link-btn {
+    width: 100%;
+    background: transparent;
+    border: 0;
+    color: var(--rbx-text-secondary);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 4px 0 10px;
+    cursor: pointer;
+  }
+
+  .rbx-login-page .rbx-login-link-btn:hover {
+    text-decoration: underline;
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-login-page .rbx-login-forgot {
     text-align: center;
     margin: 8px 0 14px;
   }
 
-  .rbx-login-link {
+  .rbx-login-page .rbx-login-link {
     font-size: 14px;
     font-weight: 600;
     color: var(--color-content-link, var(--rbx-text-secondary));
     text-decoration: none;
   }
 
-  .rbx-login-link:hover {
+  .rbx-login-page .rbx-login-link:hover {
     text-decoration: underline;
   }
 
-  .rbx-login-divider {
+  .rbx-login-page .rbx-login-divider {
     border-top: 1px solid var(--rbx-border);
     margin: 12px 0;
   }
 
-  .rbx-login-alt-actions {
+  .rbx-login-page .rbx-login-alt-actions {
     display: flex;
     flex-direction: column;
     gap: 8px;
   }
 
-  .rbx-login-alt-btn {
+  .rbx-login-page .rbx-sso-provider-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+  }
+
+  .rbx-login-page .rbx-sso-sub-btn {
+    margin: 0;
+    padding: 0 8px;
+  }
+
+  .rbx-login-page .rbx-login-alt-btn {
     width: 100%;
     height: 36px;
     font-size: 16px;
@@ -695,18 +1141,18 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     color: var(--rbx-text-primary);
   }
 
-  .rbx-login-alt-btn:hover {
+  .rbx-login-page .rbx-login-alt-btn:hover:not(:disabled) {
     background: var(--rbx-pill-hover);
   }
 
-  .rbx-login-footer {
+  .rbx-login-page .rbx-login-footer {
     margin: 18px 0 6px;
     text-align: center;
     font-size: 14px;
     color: var(--rbx-text-secondary);
   }
 
-  .rbx-quick-panel {
+  .rbx-login-page .rbx-quick-panel {
     margin-top: 8px;
     padding: 14px;
     border: 1px solid var(--rbx-border);
@@ -714,20 +1160,26 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     text-align: center;
   }
 
-  .rbx-quick-title {
+  .rbx-login-page .rbx-quick-title {
     font-size: 18px;
     font-weight: 700;
     margin-bottom: 6px;
   }
 
-  .rbx-quick-desc {
+  .rbx-login-page .rbx-quick-desc {
     margin: 0 0 12px;
     font-size: 13px;
     color: var(--rbx-text-secondary);
     line-height: 1.4;
   }
 
-  .rbx-quick-code {
+  .rbx-login-page .rbx-quick-code-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .rbx-login-page .rbx-quick-code {
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-size: 30px;
     font-weight: 800;
@@ -739,7 +1191,22 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     user-select: all;
   }
 
-  .rbx-quick-meta {
+  .rbx-login-page .rbx-quick-copy-btn {
+    height: 32px;
+    font-size: 13px;
+    font-weight: 600;
+    border-radius: 8px;
+    background: transparent;
+    border: 1px solid var(--rbx-border);
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-login-page .rbx-quick-copy-btn:hover:not(:disabled) {
+    background: var(--rbx-pill-hover);
+  }
+
+  .rbx-login-page .rbx-quick-meta,
+  .rbx-login-page .rbx-otp-meta {
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -748,7 +1215,12 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     color: var(--rbx-text-muted);
   }
 
-  .rbx-quick-link-btn {
+  .rbx-login-page .rbx-otp-notice {
+    margin-bottom: 10px;
+    text-align: center;
+  }
+
+  .rbx-login-page .rbx-quick-link-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -759,13 +1231,13 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     box-sizing: border-box;
   }
 
-  .rbx-quick-actions {
+  .rbx-login-page .rbx-quick-actions {
     display: flex;
     flex-direction: column;
     gap: 8px;
   }
 
-  .rbx-otp-code-input {
+  .rbx-login-page .rbx-otp-code-input {
     text-align: center;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-size: 20px;
@@ -773,7 +1245,7 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     letter-spacing: 0.22em;
   }
 
-  .sr-only {
+  .rbx-login-page .sr-only {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -783,5 +1255,59 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
     border: 0;
+  }
+
+  :root[data-theme='dark'] .rbx-login-page .rbx-login-section {
+    background: var(--rbx-surface, #232527);
+    border-color: var(--rbx-border, rgba(255, 255, 255, 0.14));
+  }
+
+  :root[data-theme='dark'] .rbx-login-page .rbx-login-input {
+    background: var(--rbx-input-bg, #191b1d);
+    border-color: var(--rbx-border, rgba(255, 255, 255, 0.18));
+    color: var(--rbx-text-primary, #f2f4f5);
+  }
+
+  :root[data-theme='dark'] .rbx-login-page .rbx-login-input:focus {
+    border-color: var(--rbx-border-strong, rgba(255, 255, 255, 0.45));
+  }
+
+  :root[data-theme='dark'] .rbx-login-page .rbx-quick-panel {
+    background: rgba(255, 255, 255, 0.03);
+    border-color: var(--rbx-border, rgba(255, 255, 255, 0.14));
+  }
+
+  :root[data-theme='dark'] .rbx-login-page .rbx-quick-code {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--rbx-text-primary, #f2f4f5);
+  }
+
+  :root[data-theme='dark'] .rbx-login-page .rbx-login-alt-btn {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--rbx-text-primary, #f2f4f5);
+  }
+
+  :root[data-theme='dark'] .rbx-login-page .rbx-login-alt-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.15);
+  }
+
+  :root[data-theme='dark'] .rbx-login-page .rbx-login-submit {
+    border-color: var(--rbx-border-strong, rgba(255, 255, 255, 0.35));
+    color: var(--rbx-text-primary, #f2f4f5);
+  }
+
+  :root[data-theme='dark'] .rbx-login-page .rbx-alert-warning {
+    background: rgba(245, 158, 11, 0.18);
+    border-color: rgba(251, 191, 36, 0.45);
+    color: #fde68a;
+  }
+
+  :root[data-theme='dark'] .rbx-login-page .rbx-pw-toggle {
+    color: var(--rbx-text-secondary, #bdbebe);
+  }
+
+  :root[data-theme='dark'] .rbx-login-page .rbx-pw-toggle:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--rbx-text-primary, #f2f4f5);
   }
 </style>

@@ -308,15 +308,44 @@ const isActive = (prefix: string) => activePath === prefix || activePath.startsW
     const el = document.getElementById(id);
     if (!el) return;
     const safeCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    const parent = el.closest('a, button');
     if (safeCount <= 0) {
       el.hidden = true;
       el.textContent = '0';
       el.removeAttribute('title');
+      if (id === 'rbx-notif-badge' && parent) {
+        parent.setAttribute('aria-label', 'Notifications');
+      } else if (id === 'rbx-topnav-msg-badge' && parent) {
+        parent.setAttribute('aria-label', 'Messages');
+      } else if (id === 'rbx-topnav-chat-badge' && parent) {
+        parent.setAttribute('aria-label', 'Toggle chat drawer');
+      }
       return;
     }
     el.textContent = formatBadgeText(safeCount);
     el.title = `${safeCount} unread ${label}`;
     el.hidden = false;
+    if (id === 'rbx-notif-badge' && parent) {
+      parent.setAttribute('aria-label', `Notifications (${safeCount} unread)`);
+    } else if (id === 'rbx-topnav-msg-badge' && parent) {
+      parent.setAttribute('aria-label', `Messages (${safeCount} unread)`);
+    } else if (id === 'rbx-topnav-chat-badge' && parent) {
+      parent.setAttribute('aria-label', `Toggle chat drawer (${safeCount} unread)`);
+    }
+  }
+
+  function resetAuthedStateUI(): void {
+    rateLimitUntilMs = 0;
+    lastSyncMs = 0;
+    setRobuxBalanceUI(0);
+    setTixBalanceUI(0, false);
+    setBadgeElement('rbx-notif-badge', 0, 'notifications');
+    setBadgeElement('rbx-topnav-msg-badge', 0, 'messages');
+    setBadgeElement('rbx-msg-badge', 0, 'messages');
+    setBadgeElement('rbx-menu-msg-pill', 0, 'messages');
+    setBadgeElement('rbx-topnav-chat-badge', 0, 'chats');
+    setBadgeElement('rbx-trade-badge', 0, 'trade offers');
+    setBadgeElement('rbx-menu-trade-pill', 0, 'trade offers');
   }
 
   function setRobuxBalanceUI(units: number): void {
@@ -607,23 +636,37 @@ const isActive = (prefix: string) => activePath === prefix || activePath.startsW
         const res = await Wave3Api.listNotifications();
         const items = res.data || res.notifications || [];
         const unread = items.filter((n) => !n.isRead && !n.read && typeof n.id === 'number');
+        let succeeded = 0;
+        let failed = 0;
         if (unread.length > 0) {
-          await Promise.allSettled(unread.map((n) => Wave3Api.markNotificationRead(n.id)));
+          const results = await Promise.allSettled(unread.map((n) => Wave3Api.markNotificationRead(n.id)));
+          for (const r of results) {
+            if (r.status === 'fulfilled') succeeded += 1;
+            else failed += 1;
+          }
         }
-        setBadgeElement('rbx-notif-badge', 0, 'notifications');
+        const remaining = unread.length - succeeded;
+        setBadgeElement('rbx-notif-badge', remaining, 'notifications');
         const listEl = document.getElementById('rbx-notif-list');
-        if (listEl) {
+        if (listEl && remaining === 0) {
           listEl.textContent = '';
           const empty = document.createElement('div');
           empty.style.padding = '8px';
           empty.textContent = 'You are all caught up!';
           listEl.appendChild(empty);
         }
-        window.dispatchEvent(new CustomEvent('rbx:notifications-updated', { detail: { count: 0 } }));
-        window.rbxToast?.(
-          unread.length > 0 ? `Marked ${unread.length} notification${unread.length === 1 ? '' : 's'} as read.` : 'No unread notifications.',
-          'success',
-        );
+        window.dispatchEvent(new CustomEvent('rbx:notifications-updated', { detail: { count: remaining } }));
+        if (failed > 0) {
+          window.rbxToast?.(
+            `Marked ${succeeded} read; ${failed} failed to update.`,
+            'error',
+          );
+        } else {
+          window.rbxToast?.(
+            unread.length > 0 ? `Marked ${succeeded} notification${succeeded === 1 ? '' : 's'} as read.` : 'No unread notifications.',
+            'success',
+          );
+        }
       } catch (err) {
         window.rbxToast?.(err instanceof Error ? err.message : 'Unable to mark notifications read', 'error');
       } finally {
@@ -734,6 +777,8 @@ const isActive = (prefix: string) => activePath === prefix || activePath.startsW
         hydrateAccountMenuHeader();
         if (document.documentElement.dataset.auth === 'authed') {
           void syncBalancesAndBadges(true);
+        } else {
+          resetAuthedStateUI();
         }
       });
       authObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-auth'] });

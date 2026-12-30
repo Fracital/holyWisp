@@ -15,6 +15,7 @@ const { id } = Astro.params;
       <span id="item-crumb-cat">Catalog</span>
       <span class="rbx-item-crumb-sep" aria-hidden="true">/</span>
       <span id="item-crumb-name">Item #{id}</span>
+      <button id="item-copy-link-btn" type="button" class="rbx-btn rbx-btn-sm rbx-item-copy-btn">Copy Link</button>
     </nav>
 
     <div id="item-rate-banner" class="rbx-alert rbx-alert-warn rbx-item-banner" role="status" aria-live="polite" hidden></div>
@@ -77,6 +78,7 @@ const { id } = Astro.params;
               Buy Now
             </button>
           </div>
+          <div id="item-balance-line" class="rbx-item-muted-sm" hidden></div>
           <div class="rbx-item-secondary-actions">
             <button id="item-equip-btn" type="button" class="rbx-btn" hidden>Equip</button>
             <button id="item-fav-btn" type="button" class="rbx-btn" aria-pressed="false">Favorite</button>
@@ -179,6 +181,26 @@ const { id } = Astro.params;
       </div>
       <div id="item-recs-grid" class="rbx-item-recs-grid" aria-busy="true">Loading recommendations...</div>
     </section>
+
+    <div id="item-buy-modal" class="rbx-item-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="item-buy-modal-title" hidden>
+      <div class="rbx-panel rbx-item-modal">
+        <div class="rbx-section-head" style="margin-bottom:4px">
+          <h2 id="item-buy-modal-title" class="rbx-section-title">Confirm Purchase</h2>
+          <button id="item-buy-modal-close" type="button" class="rbx-btn rbx-btn-sm" aria-label="Close purchase confirmation">Close</button>
+        </div>
+        <p id="item-buy-modal-desc" class="rbx-item-desc"></p>
+        <dl class="rbx-item-modal-summary">
+          <div><dt>Quantity</dt><dd id="item-modal-qty">1</dd></div>
+          <div><dt>Unit Price</dt><dd id="item-modal-unit">0 R$</dd></div>
+          <div><dt>Total</dt><dd id="item-modal-total">0 R$</dd></div>
+          <div><dt>Balance After</dt><dd id="item-modal-after">—</dd></div>
+        </dl>
+        <div class="rbx-item-modal-actions">
+          <button id="item-buy-modal-cancel" type="button" class="rbx-btn">Cancel</button>
+          <button id="item-buy-modal-confirm" type="button" class="rbx-btn rbx-btn-primary">Confirm Buy</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <style is:global>
@@ -195,6 +217,64 @@ const { id } = Astro.params;
       flex-wrap: wrap;
       font-size: 13px;
       color: var(--rbx-text-muted);
+    }
+
+    .rbx-item-copy-btn {
+      margin-left: auto;
+    }
+
+    .rbx-item-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 900;
+      background: rgba(15, 17, 21, 0.62);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .rbx-item-modal-backdrop[hidden] {
+      display: none;
+    }
+
+    .rbx-item-modal {
+      width: min(440px, 100%);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+    }
+
+    .rbx-item-modal-summary {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: var(--rbx-radius-md);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+    }
+
+    .rbx-item-modal-summary dt {
+      font-size: 11px;
+      color: var(--rbx-text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .rbx-item-modal-summary dd {
+      margin: 2px 0 0;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-item-modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
     }
 
     .rbx-item-crumb-sep {
@@ -627,7 +707,8 @@ const { id } = Astro.params;
     :root[data-theme='dark'] .rbx-item-rap-summary > div,
     :root[data-theme='dark'] .rbx-item-chart-wrap,
     :root[data-theme='dark'] .rbx-item-reseller-row,
-    :root[data-theme='dark'] .rbx-item-rec-card {
+    :root[data-theme='dark'] .rbx-item-rec-card,
+    :root[data-theme='dark'] .rbx-item-modal-summary {
       background: var(--rbx-surface, #1f2226);
       border-color: var(--rbx-border, #343941);
     }
@@ -887,6 +968,17 @@ const { id } = Astro.params;
     const resellersRetryBtn = document.getElementById('item-resellers-retry') as HTMLButtonElement | null;
     const recsGrid = document.getElementById('item-recs-grid');
     const recsRetryBtn = document.getElementById('item-recs-retry') as HTMLButtonElement | null;
+    const copyLinkBtn = document.getElementById('item-copy-link-btn') as HTMLButtonElement | null;
+    const balanceLineEl = document.getElementById('item-balance-line');
+    const buyModal = document.getElementById('item-buy-modal');
+    const buyModalCloseBtn = document.getElementById('item-buy-modal-close') as HTMLButtonElement | null;
+    const buyModalCancelBtn = document.getElementById('item-buy-modal-cancel') as HTMLButtonElement | null;
+    const buyModalConfirmBtn = document.getElementById('item-buy-modal-confirm') as HTMLButtonElement | null;
+    const buyModalDescEl = document.getElementById('item-buy-modal-desc');
+    const modalQtyEl = document.getElementById('item-modal-qty');
+    const modalUnitEl = document.getElementById('item-modal-unit');
+    const modalTotalEl = document.getElementById('item-modal-total');
+    const modalAfterEl = document.getElementById('item-modal-after');
 
     const pathMatch = /\/catalog\/([^/?#]+)/.exec(window.location.pathname);
     const queryId = new URLSearchParams(window.location.search).get('id');
@@ -906,6 +998,9 @@ const { id } = Astro.params;
     let cachedAvatar: AvatarState | null = null;
     let rateLimitTimer: number | null = null;
     let rateLimitUntil = 0;
+    let currentBalance: number | null = null;
+    let pendingPurchase: { listingId: number; title: string; unitPrice: number; qty: number; source: 'primary' | 'reseller' } | null = null;
+    let lastModalTrigger: HTMLElement | null = null;
     let resellerReqSeq = 0;
     let chartReqSeq = 0;
     let recsReqSeq = 0;
@@ -1164,8 +1259,9 @@ const { id } = Astro.params;
         return;
       }
       resellersList.innerHTML = rows
-        .map(
-          (r) => `
+        .map((r) => {
+          const isMine = currentUserId > 0 && r.sellerAccountId === currentUserId;
+          return `
           <div class="rbx-item-reseller-row">
             <div>
               <a href="/users/${encodeURIComponent(String(r.sellerAccountId))}/profile" style="font-weight:700;color:var(--rbx-text-primary);text-decoration:none">
@@ -1177,35 +1273,28 @@ const { id } = Astro.params;
             </div>
             <div class="rbx-item-reseller-right">
               <strong>${r.priceUnits.toLocaleString()} R$</strong>
-              <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-buy-reseller="${escapeHtml(String(r.listingId))}">Buy</button>
+              <button type="button" class="rbx-btn ${isMine ? '' : 'rbx-btn-primary'} rbx-btn-sm" data-buy-reseller="${escapeHtml(String(r.listingId))}" data-reseller-price="${escapeHtml(String(r.priceUnits))}" ${isMine ? 'disabled' : ''}>${isMine ? 'Yours' : 'Buy'}</button>
             </div>
           </div>
-        `,
-        )
+        `;
+        })
         .join('');
       resellersList.querySelectorAll<HTMLButtonElement>('[data-buy-reseller]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
+        btn.addEventListener('click', () => {
+          if (btn.disabled) return;
           if (!requireTransactAccount('buy from a reseller')) return;
           const lid = Number(btn.dataset.buyReseller);
-          btn.disabled = true;
-          try {
-            await itemFetch('/roblox/market/trades', {
-              method: 'POST',
-              headers: {
-                'Idempotency-Key': `buy-${lid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-              },
-              body: JSON.stringify({ listingId: lid, quantity: 1 }),
-            });
-            showToast('Purchased from reseller!', 'success');
-            if (activeItem) {
-              await Promise.all([loadResellers(activeItem.itemKey), loadRapAndChart(activeItem.itemKey)]);
-            }
-          } catch (err) {
-            if (handleTransactionError(err, 'buy from a reseller')) return;
-            showToast(err instanceof Error ? err.message : 'Purchase failed', 'error');
-          } finally {
-            btn.disabled = Date.now() < rateLimitUntil;
-          }
+          const unitPrice = Number(btn.dataset.resellerPrice) || 0;
+          openBuyModal(
+            {
+              listingId: lid,
+              title: activeItem?.title || `Listing #${lid}`,
+              unitPrice,
+              qty: 1,
+              source: 'reseller',
+            },
+            btn,
+          );
         });
       });
     }
@@ -1415,6 +1504,74 @@ const { id } = Astro.params;
       return null;
     }
 
+    function syncBalanceLine(): void {
+      if (!balanceLineEl) return;
+      if (currentBalance === null || !activeItem) {
+        balanceLineEl.hidden = true;
+        return;
+      }
+      const qty = Math.max(1, Math.min(activeItem.quantityRemaining || 1, Number(buyQtyInput?.value || 1) || 1));
+      const total = (activeItem.priceUnits || 0) * qty;
+      const after = currentBalance - total;
+      balanceLineEl.hidden = false;
+      balanceLineEl.textContent =
+        activeItem.priceUnits > 0 && activeItem.status === 'active'
+          ? `Your balance: ${currentBalance.toLocaleString()} R$ · After purchase: ${after.toLocaleString()} R$`
+          : `Your balance: ${currentBalance.toLocaleString()} R$`;
+    }
+
+    function openBuyModal(
+      req: { listingId: number; title: string; unitPrice: number; qty: number; source: 'primary' | 'reseller' },
+      trigger: HTMLElement | null,
+    ): void {
+      pendingPurchase = req;
+      lastModalTrigger = trigger;
+      const total = req.unitPrice * req.qty;
+      if (buyModalDescEl) {
+        buyModalDescEl.textContent =
+          req.source === 'reseller'
+            ? `Buy "${req.title}" from reseller listing #${req.listingId}?`
+            : `Buy ${req.qty}x "${req.title}"?`;
+      }
+      if (modalQtyEl) modalQtyEl.textContent = req.qty.toLocaleString();
+      if (modalUnitEl) modalUnitEl.textContent = `${req.unitPrice.toLocaleString()} R$`;
+      if (modalTotalEl) modalTotalEl.textContent = `${total.toLocaleString()} R$`;
+      if (modalAfterEl) {
+        modalAfterEl.textContent =
+          currentBalance !== null ? `${(currentBalance - total).toLocaleString()} R$` : '—';
+      }
+      if (buyModalConfirmBtn) {
+        buyModalConfirmBtn.disabled = Date.now() < rateLimitUntil;
+        buyModalConfirmBtn.textContent = 'Confirm Buy';
+      }
+      if (buyModal) {
+        buyModal.hidden = false;
+        buyModalConfirmBtn?.focus();
+      }
+    }
+
+    function closeBuyModal(): void {
+      if (buyModal) buyModal.hidden = true;
+      pendingPurchase = null;
+      lastModalTrigger?.focus();
+      lastModalTrigger = null;
+    }
+
+    async function refreshBalance(): Promise<void> {
+      if (currentUserId <= 0) {
+        currentBalance = null;
+        syncBalanceLine();
+        return;
+      }
+      try {
+        const b = await itemFetch<{ balanceUnits?: number }>('/roblox/market/balances/me?limit=1');
+        currentBalance = typeof b.balanceUnits === 'number' ? b.balanceUnits : null;
+      } catch {
+        currentBalance = null;
+      }
+      syncBalanceLine();
+    }
+
     async function hydrate(): Promise<void> {
       try {
         const sess = await AccountApi.getSession();
@@ -1424,11 +1581,16 @@ const { id } = Astro.params;
       }
 
       if (currentUserId > 0) {
-        try {
-          cachedAvatar = await AvatarApi.getMe();
-        } catch {
-          cachedAvatar = null;
-        }
+        await Promise.all([
+          AvatarApi.getMe().then((av) => {
+            cachedAvatar = av;
+          }).catch(() => {
+            cachedAvatar = null;
+          }),
+          refreshBalance(),
+        ]);
+      } else {
+        currentBalance = null;
       }
 
       activeItem = await resolveItem();
@@ -1519,6 +1681,7 @@ const { id } = Astro.params;
       });
 
       const targetAssetId = item.assetId || item.placeId || (item.listingId > 0 ? item.listingId : 0);
+      syncBalanceLine();
       await Promise.all([
         loadRapAndChart(item.itemKey),
         loadResellers(item.itemKey),
@@ -1542,33 +1705,75 @@ const { id } = Astro.params;
       true,
     );
 
-    buyBtn?.addEventListener('click', async () => {
+    buyQtyInput?.addEventListener('input', () => syncBalanceLine());
+
+    buyBtn?.addEventListener('click', () => {
       if (!activeItem || activeItem.listingId <= 0) return;
       if (!requireTransactAccount(`buy "${activeItem.title}"`)) return;
       const qty = Math.max(1, Math.min(activeItem.quantityRemaining || 1, Number(buyQtyInput?.value || 1) || 1));
-      buyBtn.disabled = true;
-      buyBtn.textContent = 'Buying...';
+      openBuyModal(
+        {
+          listingId: activeItem.listingId,
+          title: activeItem.title,
+          unitPrice: activeItem.priceUnits,
+          qty,
+          source: 'primary',
+        },
+        buyBtn,
+      );
+    });
+
+    buyModalCloseBtn?.addEventListener('click', () => closeBuyModal());
+    buyModalCancelBtn?.addEventListener('click', () => closeBuyModal());
+    buyModal?.addEventListener('click', (ev) => {
+      if (ev.target === buyModal) closeBuyModal();
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && buyModal && !buyModal.hidden) {
+        closeBuyModal();
+      }
+    });
+
+    buyModalConfirmBtn?.addEventListener('click', async () => {
+      if (!pendingPurchase) return;
+      const p = pendingPurchase;
+      buyModalConfirmBtn.disabled = true;
+      buyModalConfirmBtn.textContent = 'Buying...';
       try {
         await itemFetch('/roblox/market/trades', {
           method: 'POST',
           headers: {
-            'Idempotency-Key': `buy-${activeItem.listingId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            'Idempotency-Key': `buy-${p.listingId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           },
-          body: JSON.stringify({ listingId: activeItem.listingId, quantity: qty }),
+          body: JSON.stringify({ listingId: p.listingId, quantity: p.qty }),
         });
-        showToast(`Purchased ${qty}x "${activeItem.title}"!`, 'success');
+        closeBuyModal();
+        showToast(
+          p.source === 'reseller' ? `Purchased "${p.title}" from reseller!` : `Purchased ${p.qty}x "${p.title}"!`,
+          'success',
+        );
+        window.dispatchEvent(new CustomEvent('rbx:balances-updated'));
+        window.dispatchEvent(new CustomEvent('rbx:robux-updated'));
         await hydrate();
       } catch (err) {
-        if (handleTransactionError(err, `buy "${activeItem.title}"`)) return;
+        closeBuyModal();
+        if (handleTransactionError(err, `buy "${p.title}"`)) return;
         showStatus(err instanceof Error ? err.message : 'Purchase failed', true);
         showToast(err instanceof Error ? err.message : 'Purchase failed', 'error');
-      } finally {
-        if (buyBtn) {
-          const canBuy = Boolean(activeItem && activeItem.listingId > 0 && activeItem.quantityRemaining > 0 && activeItem.status === 'active');
-          buyBtn.disabled = !canBuy || Date.now() < rateLimitUntil;
-          buyBtn.textContent = canBuy ? 'Buy Now' : 'Off Sale';
-        }
       }
+    });
+
+    copyLinkBtn?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        showToast('Item link copied!', 'success');
+      } catch {
+        showToast(window.location.href, 'info');
+      }
+    });
+
+    window.addEventListener('rbx:account-claimed', () => {
+      void hydrate();
     });
 
     equipBtn?.addEventListener('click', async () => {
@@ -1637,7 +1842,12 @@ const { id } = Astro.params;
         await loadFavoritesState(favAssetId);
       } catch (err) {
         if (handleTransactionError(err, 'favorite this item')) return;
-        showToast(err instanceof Error ? err.message : 'Favorite update failed', 'error');
+        const status = err && typeof err === 'object' && 'status' in err ? Number((err as { status?: unknown }).status) : 0;
+        if (status === 404) {
+          showToast('Favorites require a published catalog asset.', 'error');
+        } else {
+          showToast(err instanceof Error ? err.message : 'Favorite update failed', 'error');
+        }
       } finally {
         favBtn.disabled = favAssetId <= 0 || Date.now() < rateLimitUntil;
       }

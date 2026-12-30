@@ -685,6 +685,8 @@ const groupTabs = [
     let cachedDetail: GroupDetail | null = null;
     let cachedRoles: RoleRow[] = [];
     let cachedMembers: MemberRow[] = [];
+    let myMemberRow: MemberRow | null = null;
+    let myMemberLoaded = false;
     let selectedRoleFilter = '';
     let memberSearchQuery = '';
     let configMemberSearchQuery = '';
@@ -703,6 +705,7 @@ const groupTabs = [
     let wallSeq = 0;
     let storeSeq = 0;
     let gamesSeq = 0;
+    let configureSeq = 0;
 
     function safeImgSrc(raw?: string): string {
       const s = (raw || '').trim();
@@ -881,6 +884,27 @@ const groupTabs = [
         .join('');
     }
 
+    function renderRetryHtml(section: string, title: string, message: string): string {
+      return `${renderEmptyState(title, message)}
+        <div style="text-align:center;margin-top:10px">
+          <button type="button" class="rbx-btn rbx-btn-sm" data-retry-section="${escapeHtml(section)}">Retry</button>
+        </div>`;
+    }
+
+    function bindRetryButtons(container: HTMLElement): void {
+      container.querySelectorAll<HTMLButtonElement>('[data-retry-section]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const sec = btn.dataset.retrySection || '';
+          if (sec === 'members') void loadMembers(true);
+          if (sec === 'roles') void loadRoles();
+          if (sec === 'wall') void loadWall();
+          if (sec === 'store') void loadGroupStore();
+          if (sec === 'games') void loadGroupGames();
+          if (sec === 'configure') void loadConfigure();
+        });
+      });
+    }
+
     function updateMembershipControls(): void {
       const joinBtn = document.getElementById('comm-join-btn') as HTMLButtonElement | null;
       const leaveBtn = document.getElementById('comm-leave-btn') as HTMLButtonElement | null;
@@ -892,8 +916,8 @@ const groupTabs = [
       isOwner = !!(sessionClaimed && sessionUserId > 0 && cachedDetail?.owner?.userId === sessionUserId);
       const myRow =
         sessionClaimed && sessionUserId > 0
-          ? cachedMembers.find((m) => memberId(m) === sessionUserId)
-          : undefined;
+          ? myMemberRow || cachedMembers.find((m) => memberId(m) === sessionUserId) || null
+          : null;
       myRoleRank = isOwner ? 255 : myRow ? memberRoleRank(myRow) : -1;
       const myRoleLabel = isOwner ? 'Owner' : myRow ? memberRoleName(myRow) : '';
 
@@ -941,6 +965,12 @@ const groupTabs = [
           ? 'You can update or clear the community shout.'
           : 'Group owner and admins (rank 200+) can update or clear the community shout.';
       }
+      const shoutInput = document.getElementById('comm-shout-input') as HTMLInputElement | null;
+      const shoutClearBtn = document.getElementById('comm-shout-clear-btn') as HTMLButtonElement | null;
+      const shoutSubmitBtn = document.querySelector('#comm-shout-form button[type="submit"]') as HTMLButtonElement | null;
+      if (shoutInput) shoutInput.title = canManage() ? '' : 'Requires owner or rank 200+';
+      if (shoutSubmitBtn && !rateLimited) shoutSubmitBtn.disabled = myMemberLoaded && !canManage();
+      if (shoutClearBtn && !rateLimited) shoutClearBtn.disabled = myMemberLoaded && !canManage();
     }
 
     function updateCharCount(inputId: string, countId: string, max: number): void {
@@ -1101,7 +1131,8 @@ const groupTabs = [
           });
         });
       } catch (err) {
-        el.innerHTML = renderEmptyState('Roles unavailable', err instanceof Error ? err.message : 'Error');
+        el.innerHTML = renderRetryHtml('roles', 'Roles unavailable', err instanceof Error ? err.message : 'Error');
+        bindRetryButtons(el);
       } finally {
         setSectionBusy('comm-tab-roles', false);
       }
@@ -1251,17 +1282,27 @@ const groupTabs = [
       try {
         await fetchRoles();
         const qs = selectedRoleFilter ? `?roleId=${encodeURIComponent(selectedRoleFilter)}` : '';
-        const res = await commFetch<{ data?: MemberRow[]; members?: MemberRow[] }>(
+        const mRes = await commFetch<{ data?: MemberRow[]; members?: MemberRow[] }>(
           `/roblox/groups/${encodeURIComponent(groupId)}/members${qs}`,
         );
         if (seq !== membersSeq) return;
-        cachedMembers = res.data || res.members || [];
+        const rows = mRes.data || mRes.members || [];
+        cachedMembers = rows;
+        if (!selectedRoleFilter) {
+          myMemberLoaded = true;
+          myMemberRow =
+            sessionClaimed && sessionUserId > 0
+              ? rows.find((m) => memberId(m) === sessionUserId) || null
+              : null;
+        }
         updateMembershipControls();
-        if (!preserveSearch && !memberSearchQuery) renderMembersList();
-        else renderMembersList();
+        renderMembersList();
       } catch (err) {
         if (seq !== membersSeq) return;
-        if (el) el.innerHTML = renderEmptyState('Members unavailable', err instanceof Error ? err.message : 'Error');
+        if (el) {
+          el.innerHTML = renderRetryHtml('members', 'Members unavailable', err instanceof Error ? err.message : 'Error');
+          bindRetryButtons(el);
+        }
       } finally {
         setSectionBusy('comm-tab-members', false);
       }
@@ -1306,12 +1347,14 @@ const groupTabs = [
     }
 
     async function loadConfigure(): Promise<void> {
+      const seq = ++configureSeq;
       const rolesEl = document.getElementById('comm-config-roles-list');
       const membersEl = document.getElementById('comm-config-members-list');
       if (!rolesEl || !membersEl) return;
       setSectionBusy('comm-tab-configure', true);
       try {
         const roles = await fetchRoles();
+        if (seq !== configureSeq) return;
         rolesEl.innerHTML = roles.length
           ? roles
               .map((r) => {
@@ -1390,14 +1433,22 @@ const groupTabs = [
         const mRes = await commFetch<{ data?: MemberRow[]; members?: MemberRow[] }>(
           `/roblox/groups/${encodeURIComponent(groupId)}/members`,
         );
+        if (seq !== configureSeq) return;
         cachedMembers = mRes.data || mRes.members || [];
+        myMemberLoaded = true;
+        myMemberRow =
+          sessionClaimed && sessionUserId > 0
+            ? cachedMembers.find((m) => memberId(m) === sessionUserId) || null
+            : null;
         updateMembershipControls();
         renderConfigMembers();
       } catch (err) {
-        rolesEl.innerHTML = renderEmptyState('Configure unavailable', err instanceof Error ? err.message : 'Error');
+        if (seq !== configureSeq) return;
+        rolesEl.innerHTML = renderRetryHtml('configure', 'Configure unavailable', err instanceof Error ? err.message : 'Error');
+        bindRetryButtons(rolesEl);
         membersEl.innerHTML = '';
       } finally {
-        setSectionBusy('comm-tab-configure', false);
+        if (seq === configureSeq) setSectionBusy('comm-tab-configure', false);
       }
     }
 
@@ -1459,7 +1510,8 @@ const groupTabs = [
         });
       } catch (err) {
         if (seq !== wallSeq) return;
-        el.innerHTML = renderEmptyState('Wall unavailable', err instanceof Error ? err.message : 'Error');
+        el.innerHTML = renderRetryHtml('wall', 'Wall unavailable', err instanceof Error ? err.message : 'Error');
+        bindRetryButtons(el);
       } finally {
         setSectionBusy('comm-tab-wall', false);
       }
@@ -1496,7 +1548,8 @@ const groupTabs = [
           : `<div style="grid-column:1/-1">${renderEmptyState('No community store items', 'Publish items in Creator Hub.')}</div>`;
       } catch (err) {
         if (seq !== storeSeq) return;
-        el.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Store unavailable', err instanceof Error ? err.message : 'Could not fetch listings.')}</div>`;
+        el.innerHTML = `<div style="grid-column:1/-1">${renderRetryHtml('store', 'Store unavailable', err instanceof Error ? err.message : 'Could not fetch listings.')}</div>`;
+        bindRetryButtons(el);
       } finally {
         setSectionBusy('comm-tab-store', false);
       }
@@ -1521,7 +1574,8 @@ const groupTabs = [
           : `<div style="grid-column:1/-1">${renderEmptyState('No community experiences', 'Publish an experience on /create.')}</div>`;
       } catch (err) {
         if (seq !== gamesSeq) return;
-        el.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Experiences unavailable', err instanceof Error ? err.message : 'Could not load catalog.')}</div>`;
+        el.innerHTML = `<div style="grid-column:1/-1">${renderRetryHtml('games', 'Experiences unavailable', err instanceof Error ? err.message : 'Could not load catalog.')}</div>`;
+        bindRetryButtons(el);
       } finally {
         setSectionBusy('comm-tab-games', false);
       }
@@ -1666,8 +1720,10 @@ const groupTabs = [
     document.getElementById('comm-wall-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const input = document.getElementById('comm-wall-input') as HTMLInputElement | null;
+      const submitBtn = document.querySelector('#comm-wall-form button[type="submit"]') as HTMLButtonElement | null;
       const body = (input?.value || '').trim();
       if (!body) return;
+      if (submitBtn) submitBtn.disabled = true;
       try {
         await commFetch(`/roblox/groups/${encodeURIComponent(groupId)}/wall`, {
           method: 'POST',
@@ -1679,6 +1735,8 @@ const groupTabs = [
         await loadWall();
       } catch (err) {
         notifyError(err, 'Wall post failed');
+      } finally {
+        if (submitBtn && Date.now() >= rateLimitUntil) submitBtn.disabled = false;
       }
     });
 
@@ -1712,10 +1770,20 @@ const groupTabs = [
       const nameEl = document.getElementById('new-role-name') as HTMLInputElement | null;
       const rankEl = document.getElementById('new-role-rank') as HTMLInputElement | null;
       const descEl = document.getElementById('new-role-desc') as HTMLInputElement | null;
+      const submitBtn = document.querySelector('#comm-role-create-form button[type="submit"]') as HTMLButtonElement | null;
       const name = (nameEl?.value || '').trim();
       const rank = Number(rankEl?.value || 0);
       const description = (descEl?.value || '').trim();
       if (!name) return;
+      if (rank < 2 || rank > 254 || !Number.isInteger(rank)) {
+        showStatusBanner('Role rank must be a whole number between 2 and 254.', 'warn');
+        return;
+      }
+      if (cachedRoles.some((r) => r.rank === rank)) {
+        showStatusBanner(`A role with rank ${rank} already exists. Pick a different rank.`, 'warn');
+        return;
+      }
+      if (submitBtn) submitBtn.disabled = true;
       try {
         await commFetch(`/roblox/groups/${encodeURIComponent(groupId)}/roles`, {
           method: 'POST',
@@ -1725,13 +1793,34 @@ const groupTabs = [
         if (descEl) descEl.value = '';
         window.rbxToast?.('Role created!', 'success');
         await loadConfigure();
+        if (rankEl) {
+          const used = new Set(cachedRoles.map((r) => r.rank));
+          const maxRank = isOwner ? 254 : Math.max(2, myRoleRank - 1);
+          for (let candidate = Math.min(rank + 1, maxRank); candidate >= 2; candidate--) {
+            if (!used.has(candidate)) {
+              rankEl.value = String(candidate);
+              break;
+            }
+          }
+        }
       } catch (err) {
         notifyError(err, 'Create role failed');
+      } finally {
+        if (submitBtn && Date.now() >= rateLimitUntil) submitBtn.disabled = false;
       }
     });
 
     document.querySelectorAll<HTMLButtonElement>('#group-tabs [data-tab-id]').forEach((btn) => {
       btn.addEventListener('click', () => activateTab(btn.dataset.tabId || 'about'));
+    });
+
+    document.addEventListener('keydown', (evt) => {
+      if (evt.key !== 'Escape') return;
+      root?.querySelectorAll<HTMLButtonElement>('[data-armed="1"]').forEach((btn) => {
+        btn.dataset.armed = '0';
+        if (btn.hasAttribute('data-exile-member')) btn.textContent = 'Exile';
+        else if (btn.hasAttribute('data-del-role') || btn.hasAttribute('data-del-wall')) btn.textContent = 'Delete';
+      });
     });
 
     window.addEventListener('rbx:account-claimed', () => {

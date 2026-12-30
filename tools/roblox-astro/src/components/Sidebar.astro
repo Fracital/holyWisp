@@ -23,7 +23,7 @@ const matchesPrefix = (href: string) => {
 const isRouteActive = (key: string) => {
   switch (key) {
     case 'charts':
-      return matchesPrefix('/charts') || matchesPrefix('/games') || matchesPrefix('/search/experiences');
+      return matchesPrefix('/charts') || matchesPrefix('/games') || matchesPrefix('/search/experiences') || matchesPrefix('/search/games');
     case 'catalog':
       return matchesPrefix('/catalog') || matchesPrefix('/bundles') || matchesPrefix('/search/catalog');
     case 'create':
@@ -620,7 +620,7 @@ const isRouteActive = (key: string) => {
     const path = normalizePath(window.location.pathname);
     const hasPrefix = (prefix) => path === prefix || path.startsWith(`${prefix}/`);
     const routeMatchers = {
-      charts: () => hasPrefix('/charts') || hasPrefix('/games') || hasPrefix('/search/experiences'),
+      charts: () => hasPrefix('/charts') || hasPrefix('/games') || hasPrefix('/search/experiences') || hasPrefix('/search/games'),
       catalog: () => hasPrefix('/catalog') || hasPrefix('/bundles') || hasPrefix('/search/catalog'),
       create: () => hasPrefix('/create') || hasPrefix('/studio') || hasPrefix('/studioc') || hasPrefix('/studiomac') || hasPrefix('/studiowin'),
       home: () => path === '/home' || path === '/',
@@ -663,24 +663,32 @@ const isRouteActive = (key: string) => {
       const num = Number(count) || 0;
       if (num > 0) {
         el.textContent = num > 99 ? '99+' : String(num);
-        el.setAttribute('aria-label', `${num} ${singularLabel}${num === 1 ? '' : 's'}`);
+        const label = `${num.toLocaleString()} ${singularLabel}${num === 1 ? '' : 's'}`;
+        el.setAttribute('aria-label', label);
+        el.setAttribute('title', label);
         el.hidden = false;
       } else {
         el.textContent = '0';
         el.removeAttribute('aria-label');
+        el.removeAttribute('title');
         el.hidden = true;
       }
     };
 
-    const setTixBadge = (dailyAvailable) => {
+    const setTixBadge = (dailyAvailable, nextClaimUtc) => {
       const el = document.getElementById('rbx-tix-badge');
       if (!el) return;
       if (dailyAvailable) {
         el.textContent = 'Daily';
+        const tip = nextClaimUtc
+          ? `Daily Tix reward ready (next: ${nextClaimUtc})`
+          : 'Daily Tix reward ready';
         el.setAttribute('aria-label', 'Daily Tix reward ready');
+        el.setAttribute('title', tip);
         el.hidden = false;
       } else {
         el.removeAttribute('aria-label');
+        el.removeAttribute('title');
         el.hidden = true;
       }
     };
@@ -690,11 +698,15 @@ const isRouteActive = (key: string) => {
       if (!el) return;
       const num = Number(units);
       if (!Number.isFinite(num) || num < 0) {
+        el.removeAttribute('aria-label');
+        el.removeAttribute('title');
         el.hidden = true;
         return;
       }
       el.textContent = formatCompact(num);
-      el.setAttribute('aria-label', `${num.toLocaleString()} Robux balance`);
+      const label = `${num.toLocaleString()} Robux`;
+      el.setAttribute('aria-label', `${label} balance`);
+      el.setAttribute('title', `${label} balance`);
       el.hidden = false;
     };
 
@@ -757,7 +769,7 @@ const isRouteActive = (key: string) => {
           setCountBadge('rbx-friends-badge', items.length, 'pending friend request');
         }
         if (tixRes.status === 'fulfilled' && tixRes.value) {
-          setTixBadge(Boolean(tixRes.value.dailyAvailable));
+          setTixBadge(Boolean(tixRes.value.dailyAvailable), tixRes.value.nextClaimUtc);
         }
         if (balRes.status === 'fulfilled' && balRes.value && typeof balRes.value.balanceUnits === 'number') {
           setRobuxBadge(balRes.value.balanceUnits);
@@ -777,21 +789,52 @@ const isRouteActive = (key: string) => {
       void refreshSidebarBadges();
     };
 
+    const onBalanceEvent = () => {
+      void refreshSidebarBadges();
+    };
+
+    const onStorage = (ev) => {
+      if (ev.key === STORAGE_KEY) {
+        applyCollapsed(ev.newValue === 'true');
+      }
+    };
+
+    let lastAuthState = root.dataset.auth || '';
+    const authObserver = new MutationObserver(() => {
+      const nextAuth = root.dataset.auth || '';
+      if (nextAuth === lastAuthState) return;
+      lastAuthState = nextAuth;
+      if (nextAuth === 'authed') {
+        void refreshSidebarBadges();
+      } else {
+        clearLiveBadges();
+      }
+    });
+    authObserver.observe(root, { attributes: true, attributeFilter: ['data-auth'] });
+
     const pollTimer = window.setInterval(() => {
       void refreshSidebarBadges();
     }, 60000);
 
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('rbx:account-claimed', onAccountClaimed);
+    window.addEventListener('rbx:tix-updated', onBalanceEvent);
+    window.addEventListener('rbx:robux-updated', onBalanceEvent);
+    window.addEventListener('rbx:balances-updated', onBalanceEvent);
+    window.addEventListener('storage', onStorage);
     window.addEventListener('pagehide', () => {
       window.clearInterval(pollTimer);
+      authObserver.disconnect();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('rbx:account-claimed', onAccountClaimed);
+      window.removeEventListener('rbx:tix-updated', onBalanceEvent);
+      window.removeEventListener('rbx:robux-updated', onBalanceEvent);
+      window.removeEventListener('rbx:balances-updated', onBalanceEvent);
+      window.removeEventListener('storage', onStorage);
     });
 
-    // Delay initial badge pass slightly so shell.ts can apply auth state first
-    window.setTimeout(() => {
+    if (isAuthed()) {
       void refreshSidebarBadges();
-    }, 400);
+    }
   })();
 </script>

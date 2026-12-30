@@ -5,15 +5,17 @@ import Shell from '../layouts/Shell.astro';
   <div class="rbx-gw-root">
     <section class="rbx-gw-hero">
       <div class="rbx-gw-hero-copy">
-        <div class="rbx-gw-badge">Fracital Services Discord Exclusive</div>
+        <div class="rbx-gw-badge">
+          <span id="gw-guild-badge">Fracital Services</span> Discord Exclusive
+        </div>
         <h1 class="rbx-gw-title">Robux, Tix &amp; Item Giveaways</h1>
         <p class="rbx-gw-subtitle">
-          Link your Discord account, stay in <strong>Fracital Services</strong>, and enter active giveaways in one click.
+          Link your Discord account, stay in <strong id="gw-guild-name">Fracital Services</strong>, and enter active giveaways in one click.
           New accounts also unlock a Tix signup bonus and progressive daily streak rewards.
         </p>
         <div class="rbx-gw-hero-actions">
           <a href="/signup" class="rbx-btn rbx-btn-primary">Create Free Account</a>
-          <a href="/my/account" class="rbx-btn">Link Discord Account</a>
+          <a href="/my/account" class="rbx-btn rbx-gw-hero-btn-alt">Link Discord Account</a>
         </div>
       </div>
       <div class="rbx-gw-bonus-card">
@@ -27,15 +29,51 @@ import Shell from '../layouts/Shell.astro';
       Arrived from Discord! Sign in and click <strong>Enter Giveaway</strong> below to lock in your spot.
     </div>
 
+    <div id="gw-rate-limit-banner" class="rbx-panel rbx-gw-alert rbx-gw-alert--warn" role="alert" aria-live="assertive" hidden></div>
     <div id="gw-alert" class="rbx-panel rbx-gw-alert" role="status" aria-live="polite" hidden></div>
 
     <section class="rbx-section">
-      <div class="rbx-section-head">
-        <h2 class="rbx-section-title">Active &amp; Recent Giveaways</h2>
+      <div class="rbx-gw-stats" aria-label="Giveaway summary">
+        <div class="rbx-panel rbx-gw-stat">
+          <span class="rbx-gw-stat-label">Active</span>
+          <span id="gw-stat-active" class="rbx-gw-stat-value">-</span>
+        </div>
+        <div class="rbx-panel rbx-gw-stat">
+          <span class="rbx-gw-stat-label">Ended</span>
+          <span id="gw-stat-ended" class="rbx-gw-stat-value">-</span>
+        </div>
+        <div class="rbx-panel rbx-gw-stat">
+          <span class="rbx-gw-stat-label">Total Entries</span>
+          <span id="gw-stat-entries" class="rbx-gw-stat-value">-</span>
+        </div>
+        <div class="rbx-panel rbx-gw-stat">
+          <span class="rbx-gw-stat-label">Entered</span>
+          <span id="gw-stat-entered" class="rbx-gw-stat-value">-</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="rbx-section">
+      <div class="rbx-section-head rbx-gw-section-head">
+        <div class="rbx-gw-head-left">
+          <h2 class="rbx-section-title">Giveaways</h2>
+          <div class="rbx-gw-tabs" role="tablist" aria-label="Filter giveaways">
+            <button type="button" role="tab" class="rbx-gw-tab is-active" data-gw-filter="all" aria-selected="true">
+              All <span class="rbx-gw-tab-count" id="gw-count-all">0</span>
+            </button>
+            <button type="button" role="tab" class="rbx-gw-tab" data-gw-filter="active" aria-selected="false">
+              Active <span class="rbx-gw-tab-count" id="gw-count-active">0</span>
+            </button>
+            <button type="button" role="tab" class="rbx-gw-tab" data-gw-filter="ended" aria-selected="false">
+              Ended <span class="rbx-gw-tab-count" id="gw-count-ended">0</span>
+            </button>
+          </div>
+          <a id="gw-clear-focus" href="/giveaways" class="rbx-btn rbx-btn-sm" hidden>Show all</a>
+        </div>
         <button id="gw-refresh-btn" type="button" class="rbx-btn rbx-btn-sm">Refresh</button>
       </div>
-      <div id="gw-list" class="rbx-gw-grid">
-        <div class="rbx-panel" style="padding:20px;color:var(--rbx-text-muted)">Loading giveaways...</div>
+      <div id="gw-list" class="rbx-gw-grid" aria-busy="true">
+        <div class="rbx-panel rbx-gw-empty">Loading giveaways...</div>
       </div>
     </section>
 
@@ -47,7 +85,7 @@ import Shell from '../layouts/Shell.astro';
     </section>
   </div>
 
-  <style>
+  <style is:global>
     .rbx-gw-root {
       max-width: 970px;
       margin: 0 auto;
@@ -72,6 +110,7 @@ import Shell from '../layouts/Shell.astro';
     .rbx-gw-badge {
       display: inline-flex;
       align-items: center;
+      gap: 4px;
       padding: 4px 10px;
       border-radius: 999px;
       background: rgba(88, 101, 242, 0.35);
@@ -96,6 +135,15 @@ import Shell from '../layouts/Shell.astro';
       display: flex;
       gap: 10px;
       flex-wrap: wrap;
+    }
+    .rbx-gw-hero-btn-alt {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(255, 255, 255, 0.28);
+      color: #ffffff;
+    }
+    .rbx-gw-hero-btn-alt:hover {
+      background: rgba(255, 255, 255, 0.22);
+      color: #ffffff;
     }
     .rbx-gw-bonus-card {
       flex: 0 0 210px;
@@ -129,23 +177,155 @@ import Shell from '../layouts/Shell.astro';
       font-size: 14px;
     }
     .rbx-gw-alert {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
       padding: 12px 16px;
       margin-bottom: 14px;
       font-size: 14px;
+      border-left: 4px solid var(--rbx-border, #c3c7cb);
+    }
+    .rbx-gw-alert[hidden] {
+      display: none;
+    }
+    .rbx-gw-alert--error {
+      border-left-color: #d93829;
+      background: #fff5f4;
+      color: #7e1b12;
+    }
+    .rbx-gw-alert--warn {
+      border-left-color: #d98a00;
+      background: #fff9eb;
+      color: #6b4200;
+    }
+    .rbx-gw-alert--success {
+      border-left-color: #008a58;
+      background: #effaf5;
+      color: #005737;
+    }
+    .rbx-gw-alert-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .rbx-gw-stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 4px;
+    }
+    .rbx-gw-stat {
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .rbx-gw-stat-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--rbx-text-muted);
+    }
+    .rbx-gw-stat-value {
+      font-size: 20px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      color: var(--rbx-text);
+    }
+    .rbx-gw-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .rbx-gw-head-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .rbx-gw-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px;
+      border-radius: 9px;
+      background: var(--rbx-surface-2, #f2f4f5);
+      border: 1px solid var(--rbx-border);
+    }
+    .rbx-gw-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 0;
+      background: transparent;
+      color: var(--rbx-text-muted);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .rbx-gw-tab:hover {
+      color: var(--rbx-text);
+    }
+    .rbx-gw-tab:focus-visible {
+      outline: 2px solid #5865f2;
+      outline-offset: 1px;
+    }
+    .rbx-gw-tab.is-active {
+      background: var(--rbx-surface, #ffffff);
+      color: var(--rbx-text);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+    .rbx-gw-tab-count {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      padding: 1px 5px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      background: rgba(0, 0, 0, 0.07);
+    }
+    .rbx-gw-tab.is-active .rbx-gw-tab-count {
+      background: rgba(88, 101, 242, 0.14);
+      color: #404eed;
     }
     .rbx-gw-grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
       gap: 14px;
     }
+    .rbx-gw-empty {
+      grid-column: 1 / -1;
+      padding: 22px;
+      color: var(--rbx-text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
     .rbx-gw-card {
       padding: 18px;
       display: flex;
       flex-direction: column;
       gap: 10px;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
     .rbx-gw-card-highlight {
       border: 2px solid #5865f2;
+      box-shadow: 0 0 0 3px rgba(88, 101, 242, 0.16);
+    }
+    .rbx-gw-card--ended {
+      opacity: 0.9;
     }
     .rbx-gw-card-top {
       display: flex;
@@ -160,20 +340,50 @@ import Shell from '../layouts/Shell.astro';
       border-radius: 999px;
       font-size: 12px;
       font-weight: 700;
+      text-decoration: none;
+    }
+    .rbx-gw-prize--robux {
       background: #e9f8f2;
       color: #007a4d;
     }
+    .rbx-gw-prize--tix {
+      background: #fff6e0;
+      color: #9e6200;
+    }
+    .rbx-gw-prize--item {
+      background: #eef0ff;
+      color: #3f4cd1;
+    }
     .rbx-gw-status {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
       font-size: 11px;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.04em;
+      background: var(--rbx-surface-2, #f2f4f5);
       color: var(--rbx-text-muted);
+    }
+    .rbx-gw-status--active {
+      background: #e8f7ef;
+      color: #007a4d;
+    }
+    .rbx-gw-status--drawn {
+      background: #eef0ff;
+      color: #3f4cd1;
+    }
+    .rbx-gw-status--cancelled,
+    .rbx-gw-status--ended {
+      background: #f3f4f6;
+      color: #5b6370;
     }
     .rbx-gw-card-title {
       margin: 0;
       font-size: 17px;
       font-weight: 700;
+      color: var(--rbx-text);
     }
     .rbx-gw-card-desc {
       margin: 0;
@@ -181,6 +391,46 @@ import Shell from '../layouts/Shell.astro';
       color: var(--rbx-text-muted);
       line-height: 1.45;
       flex: 1;
+    }
+    .rbx-gw-req-pill {
+      display: inline-flex;
+      align-items: center;
+      align-self: flex-start;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #404eed;
+      background: rgba(88, 101, 242, 0.1);
+    }
+    .rbx-gw-card-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .rbx-gw-card-actions .rbx-gw-enter-btn,
+    .rbx-gw-card-actions .rbx-gw-entered-btn {
+      flex: 1;
+      min-width: 0;
+    }
+    .rbx-gw-entered-btn {
+      background: #e9f8f2;
+      border-color: #9ddbc2;
+      color: #006640;
+      font-weight: 700;
+    }
+    .rbx-gw-winner {
+      flex: 1;
+      min-width: 0;
+      padding: 7px 10px;
+      border-radius: 7px;
+      font-size: 13px;
+      font-weight: 700;
+      background: #eef0ff;
+      color: #2f3bb3;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .rbx-gw-meta {
       display: flex;
@@ -191,6 +441,11 @@ import Shell from '../layouts/Shell.astro';
       color: var(--rbx-text-muted);
       padding-top: 8px;
       border-top: 1px solid var(--rbx-border);
+      font-variant-numeric: tabular-nums;
+    }
+    .rbx-gw-countdown--soon {
+      color: #c93b2b;
+      font-weight: 700;
     }
     .rbx-gw-tiers-grid {
       display: grid;
@@ -211,11 +466,131 @@ import Shell from '../layouts/Shell.astro';
       font-size: 14px;
       font-weight: 700;
       margin: 4px 0;
+      color: var(--rbx-text);
     }
     .rbx-gw-tier-range {
       font-size: 15px;
       font-weight: 800;
       color: #d98a00;
+    }
+
+    @media (max-width: 680px) {
+      .rbx-gw-stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .rbx-gw-bonus-card {
+        flex: 1 1 100%;
+      }
+    }
+
+    /* Dark mode */
+    :root[data-theme='dark'] .rbx-gw-hero {
+      background: linear-gradient(135deg, #111622 0%, #1d253d 100%);
+      border: 1px solid #2b344d;
+    }
+    :root[data-theme='dark'] .rbx-gw-badge {
+      background: rgba(88, 101, 242, 0.28);
+      border-color: rgba(138, 148, 255, 0.42);
+      color: #e2e6ff;
+    }
+    :root[data-theme='dark'] .rbx-gw-bonus-card {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: rgba(255, 255, 255, 0.12);
+    }
+    :root[data-theme='dark'] .rbx-gw-ref-banner {
+      border-left-color: #7983f5;
+      background: #1b2033;
+      color: #d9deff;
+    }
+    :root[data-theme='dark'] .rbx-gw-alert--error {
+      background: #2c1718;
+      border-left-color: #f06558;
+      color: #ffd0cb;
+    }
+    :root[data-theme='dark'] .rbx-gw-alert--warn {
+      background: #2b2212;
+      border-left-color: #f0b441;
+      color: #ffe3a8;
+    }
+    :root[data-theme='dark'] .rbx-gw-alert--success {
+      background: #132820;
+      border-left-color: #34c78e;
+      color: #b8f5dc;
+    }
+    :root[data-theme='dark'] .rbx-gw-tabs {
+      background: #191d24;
+      border-color: #2f3640;
+    }
+    :root[data-theme='dark'] .rbx-gw-tab {
+      color: #9ba3b0;
+    }
+    :root[data-theme='dark'] .rbx-gw-tab:hover {
+      color: #f1f3f5;
+    }
+    :root[data-theme='dark'] .rbx-gw-tab.is-active {
+      background: #272d38;
+      color: #f5f7fa;
+      box-shadow: none;
+    }
+    :root[data-theme='dark'] .rbx-gw-tab-count {
+      background: rgba(255, 255, 255, 0.1);
+      color: #cfd5df;
+    }
+    :root[data-theme='dark'] .rbx-gw-tab.is-active .rbx-gw-tab-count {
+      background: rgba(121, 131, 245, 0.24);
+      color: #c7ccff;
+    }
+    :root[data-theme='dark'] .rbx-gw-card-highlight {
+      border-color: #7983f5;
+      box-shadow: 0 0 0 3px rgba(121, 131, 245, 0.22);
+    }
+    :root[data-theme='dark'] .rbx-gw-prize--robux {
+      background: #132e24;
+      color: #5ee6ae;
+    }
+    :root[data-theme='dark'] .rbx-gw-prize--tix {
+      background: #33270d;
+      color: #ffd166;
+    }
+    :root[data-theme='dark'] .rbx-gw-prize--item {
+      background: #1e2340;
+      color: #adb6ff;
+    }
+    :root[data-theme='dark'] .rbx-gw-status {
+      background: #262b33;
+      color: #b4bcc8;
+    }
+    :root[data-theme='dark'] .rbx-gw-status--active {
+      background: #132e24;
+      color: #5ee6ae;
+    }
+    :root[data-theme='dark'] .rbx-gw-status--drawn {
+      background: #1e2340;
+      color: #adb6ff;
+    }
+    :root[data-theme='dark'] .rbx-gw-status--cancelled,
+    :root[data-theme='dark'] .rbx-gw-status--ended {
+      background: #272b33;
+      color: #9ba3b0;
+    }
+    :root[data-theme='dark'] .rbx-gw-req-pill {
+      background: rgba(121, 131, 245, 0.18);
+      color: #c2c8ff;
+    }
+    :root[data-theme='dark'] .rbx-gw-entered-btn {
+      background: #132e24;
+      border-color: #21664c;
+      color: #72ebb8;
+    }
+    :root[data-theme='dark'] .rbx-gw-winner {
+      background: #1e2340;
+      color: #c7ccff;
+    }
+    :root[data-theme='dark'] .rbx-gw-countdown--soon {
+      color: #ff8577;
+    }
+    :root[data-theme='dark'] .rbx-gw-tier-range {
+      color: #ffd166;
     }
   </style>
 
@@ -245,13 +620,29 @@ import Shell from '../layouts/Shell.astro';
       label: string;
     }
 
+    type FilterMode = 'all' | 'active' | 'ended';
+
     const params = new URLSearchParams(window.location.search);
-    const focusId = Number(params.get('id') || '0');
+    const focusIdRaw = Number(params.get('id') || '0');
+    const focusId = Number.isFinite(focusIdRaw) && focusIdRaw > 0 ? focusIdRaw : 0;
     const ref = params.get('ref') || '';
+
+    let allGiveaways: GiveawayItem[] = [];
+    let activeFilter: FilterMode = 'all';
+    let loadSeq = 0;
+    let rateLimitUntilMs = 0;
+    let rateLimitTimerId: number | null = null;
+    let countdownTimerId: number | null = null;
+    let hasScrolledToFocus = false;
+    const pendingEnterIds = new Set<number>();
 
     if (ref === 'discord') {
       const b = document.getElementById('gw-ref-banner');
       if (b) b.hidden = false;
+    }
+    if (focusId > 0) {
+      const clearLink = document.getElementById('gw-clear-focus');
+      if (clearLink) clearLink.hidden = false;
     }
 
     function escapeHtml(s: string): string {
@@ -264,15 +655,161 @@ import Shell from '../layouts/Shell.astro';
       });
     }
 
-    function setAlert(msg: string, actionHref?: string, actionLabel?: string): void {
+    function parseRetryAfterMs(headerVal: string | null): number {
+      if (!headerVal) return 30_000;
+      const trimmed = headerVal.trim();
+      const secs = Number(trimmed);
+      if (Number.isFinite(secs) && secs >= 0) {
+        return Math.max(1_000, Math.min(300_000, Math.ceil(secs * 1000)));
+      }
+      const dateMs = Date.parse(trimmed);
+      if (Number.isFinite(dateMs)) {
+        const diff = dateMs - Date.now();
+        return Math.max(1_000, Math.min(300_000, diff));
+      }
+      return 30_000;
+    }
+
+    function isRateLimited(): boolean {
+      return Date.now() < rateLimitUntilMs;
+    }
+
+    function syncActionDisabledState(): void {
+      const limited = isRateLimited();
+      const refreshBtn = document.getElementById('gw-refresh-btn') as HTMLButtonElement | null;
+      if (refreshBtn) refreshBtn.disabled = limited;
+      document.querySelectorAll<HTMLButtonElement>('[data-enter-gw]').forEach((btn) => {
+        const gid = Number(btn.dataset.enterGw || '0');
+        const g = allGiveaways.find((item) => item.id === gid);
+        const ended = g ? isGiveawayEnded(g) : true;
+        btn.disabled = limited || ended || pendingEnterIds.has(gid) || Boolean(g?.entered);
+      });
+    }
+
+    function startRateLimitCooldown(retryAfterHeader: string | null, context?: string): void {
+      const waitMs = parseRetryAfterMs(retryAfterHeader);
+      rateLimitUntilMs = Math.max(rateLimitUntilMs, Date.now() + waitMs);
+      const banner = document.getElementById('gw-rate-limit-banner');
+
+      const tick = (): void => {
+        const remMs = rateLimitUntilMs - Date.now();
+        if (remMs <= 0) {
+          rateLimitUntilMs = 0;
+          if (rateLimitTimerId !== null) {
+            window.clearInterval(rateLimitTimerId);
+            rateLimitTimerId = null;
+          }
+          if (banner) {
+            banner.hidden = true;
+            banner.textContent = '';
+          }
+          syncActionDisabledState();
+          return;
+        }
+        const remSec = Math.ceil(remMs / 1000);
+        if (banner) {
+          banner.hidden = false;
+          banner.textContent = `${context ? `${context}: ` : ''}Too many requests (HTTP 429). Please wait ${remSec}s before trying again.`;
+        }
+        syncActionDisabledState();
+      };
+
+      tick();
+      if (rateLimitTimerId === null) {
+        rateLimitTimerId = window.setInterval(tick, 1000);
+      }
+    }
+
+    function clearAlert(): void {
       const el = document.getElementById('gw-alert');
       if (!el) return;
+      el.hidden = true;
+      el.innerHTML = '';
+      el.className = 'rbx-panel rbx-gw-alert';
+    }
+
+    function setAlert(
+      msg: string,
+      opts?: {
+        tone?: 'info' | 'error' | 'warn' | 'success';
+        actionHref?: string;
+        actionLabel?: string;
+        retryId?: number;
+      },
+    ): void {
+      const el = document.getElementById('gw-alert');
+      if (!el) return;
+      const tone = opts?.tone || 'info';
+      el.className = `rbx-panel rbx-gw-alert rbx-gw-alert--${tone}`;
       el.hidden = false;
+      const actions: string[] = [];
+      if (opts?.actionHref && opts?.actionLabel) {
+        actions.push(
+          `<a href="${escapeHtml(opts.actionHref)}" class="rbx-btn rbx-btn-sm">${escapeHtml(opts.actionLabel)}</a>`,
+        );
+      }
+      if (opts?.retryId && opts.retryId > 0) {
+        actions.push(
+          `<button type="button" class="rbx-btn rbx-btn-sm" data-alert-retry="${opts.retryId}">Try Again</button>`,
+        );
+      }
       el.innerHTML =
         `<span>${escapeHtml(msg)}</span>` +
-        (actionHref && actionLabel
-          ? ` <a href="${escapeHtml(actionHref)}" class="rbx-btn rbx-btn-sm" style="margin-left:10px">${escapeHtml(actionLabel)}</a>`
-          : '');
+        (actions.length ? `<span class="rbx-gw-alert-actions">${actions.join('')}</span>` : '');
+      const retryBtn = el.querySelector<HTMLButtonElement>('[data-alert-retry]');
+      if (retryBtn && opts?.retryId) {
+        const gid = opts.retryId;
+        retryBtn.addEventListener('click', () => {
+          void enterGiveaway(gid);
+        });
+      }
+    }
+
+    function isGiveawayEnded(g: GiveawayItem, nowMs = Date.now()): boolean {
+      if (g.status !== 'active') return true;
+      if (!g.endsAt) return false;
+      const endMs = Date.parse(g.endsAt);
+      return Number.isFinite(endMs) && endMs <= nowMs;
+    }
+
+    function effectiveStatusLabel(g: GiveawayItem, nowMs = Date.now()): { label: string; cls: string } {
+      if (g.status === 'drawn') return { label: 'drawn', cls: 'rbx-gw-status--drawn' };
+      if (g.status === 'cancelled') return { label: 'cancelled', cls: 'rbx-gw-status--cancelled' };
+      if (isGiveawayEnded(g, nowMs)) return { label: 'ended', cls: 'rbx-gw-status--ended' };
+      return { label: 'active', cls: 'rbx-gw-status--active' };
+    }
+
+    function formatCountdown(endsAt: string | null, status: GiveawayItem['status'], nowMs = Date.now()): { text: string; soon: boolean; endedNow: boolean; title: string } {
+      if (status !== 'active') {
+        if (!endsAt) return { text: status === 'drawn' ? 'Draw complete' : 'Closed', soon: false, endedNow: false, title: '' };
+        const endMs = Date.parse(endsAt);
+        const full = Number.isFinite(endMs) ? new Date(endMs).toLocaleString() : endsAt;
+        return { text: `Ended ${Number.isFinite(endMs) ? new Date(endMs).toLocaleDateString() : ''}`.trim(), soon: false, endedNow: false, title: full };
+      }
+      if (!endsAt) {
+        return { text: 'Open until drawn', soon: false, endedNow: false, title: 'No fixed end time' };
+      }
+      const endMs = Date.parse(endsAt);
+      if (!Number.isFinite(endMs)) {
+        return { text: 'Open until drawn', soon: false, endedNow: false, title: endsAt };
+      }
+      const full = new Date(endMs).toLocaleString();
+      const diffSec = Math.floor((endMs - nowMs) / 1000);
+      if (diffSec <= 0) {
+        return { text: 'Ended - awaiting draw', soon: false, endedNow: true, title: full };
+      }
+      const days = Math.floor(diffSec / 86400);
+      const hrs = Math.floor((diffSec % 86400) / 3600);
+      const mins = Math.floor((diffSec % 3600) / 60);
+      const secs = diffSec % 60;
+      const pad = (n: number) => String(n).padStart(2, '0');
+      if (days > 0) {
+        return { text: `Ends in ${days}d ${pad(hrs)}h ${pad(mins)}m`, soon: false, endedNow: false, title: full };
+      }
+      if (hrs > 0) {
+        return { text: `Ends in ${hrs}h ${pad(mins)}m ${pad(secs)}s`, soon: hrs < 1, endedNow: false, title: full };
+      }
+      return { text: `Ends in ${pad(mins)}:${pad(secs)}`, soon: true, endedNow: false, title: full };
     }
 
     function formatPrize(g: GiveawayItem): string {
@@ -281,23 +818,295 @@ import Shell from '../layouts/Shell.astro';
       return g.rewardItemName || `Item #${g.rewardItemId || 0}`;
     }
 
+    function updateStatsAndTabCounts(): void {
+      const nowMs = Date.now();
+      let activeCount = 0;
+      let endedCount = 0;
+      let totalEntries = 0;
+      let enteredCount = 0;
+      for (const g of allGiveaways) {
+        if (isGiveawayEnded(g, nowMs)) endedCount++;
+        else activeCount++;
+        totalEntries += Math.max(0, Number(g.entryCount) || 0);
+        if (g.entered) enteredCount++;
+      }
+
+      const setTxt = (id: string, val: string) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = val;
+      };
+      setTxt('gw-stat-active', activeCount.toLocaleString());
+      setTxt('gw-stat-ended', endedCount.toLocaleString());
+      setTxt('gw-stat-entries', totalEntries.toLocaleString());
+      setTxt('gw-stat-entered', enteredCount.toLocaleString());
+      setTxt('gw-count-all', allGiveaways.length.toLocaleString());
+      setTxt('gw-count-active', activeCount.toLocaleString());
+      setTxt('gw-count-ended', endedCount.toLocaleString());
+    }
+
+    function renderGiveaways(): void {
+      const listEl = document.getElementById('gw-list');
+      if (!listEl) return;
+
+      const nowMs = Date.now();
+      updateStatsAndTabCounts();
+
+      const filtered = allGiveaways.filter((g) => {
+        if (activeFilter === 'active') return !isGiveawayEnded(g, nowMs);
+        if (activeFilter === 'ended') return isGiveawayEnded(g, nowMs);
+        return true;
+      });
+
+      if (!filtered.length) {
+        const msg =
+          activeFilter === 'active'
+            ? 'No active giveaways right now. Check back soon or switch to Ended to view past winners.'
+            : activeFilter === 'ended'
+              ? 'No ended giveaways recorded yet.'
+              : 'No giveaways posted right now. Check back soon or watch Fracital Services on Discord.';
+        const resetBtn =
+          activeFilter !== 'all'
+            ? '<button type="button" class="rbx-btn rbx-btn-sm" id="gw-empty-show-all">Show All</button>'
+            : focusId > 0
+              ? '<a href="/giveaways" class="rbx-btn rbx-btn-sm">Show All Giveaways</a>'
+              : '';
+        listEl.innerHTML = `<div class="rbx-panel rbx-gw-empty"><span>${escapeHtml(msg)}</span>${resetBtn}</div>`;
+        document.getElementById('gw-empty-show-all')?.addEventListener('click', () => setFilter('all'));
+        return;
+      }
+
+      const limited = isRateLimited();
+      listEl.innerHTML = filtered
+        .map((g) => {
+          const highlighted = focusId > 0 && g.id === focusId ? ' rbx-gw-card-highlight' : '';
+          const ended = isGiveawayEnded(g, nowMs);
+          const statusInfo = effectiveStatusLabel(g, nowMs);
+          const countdown = formatCountdown(g.endsAt, g.status, nowMs);
+          const prizeLabel = formatPrize(g);
+          const prizeCls =
+            g.rewardType === 'tix'
+              ? 'rbx-gw-prize--tix'
+              : g.rewardType === 'item'
+                ? 'rbx-gw-prize--item'
+                : 'rbx-gw-prize--robux';
+          const prizeHtml =
+            g.rewardType === 'item' && g.rewardItemId && g.rewardItemId > 0
+              ? `<a href="/catalog/${g.rewardItemId}" class="rbx-gw-prize ${prizeCls}">${escapeHtml(prizeLabel)}</a>`
+              : `<span class="rbx-gw-prize ${prizeCls}">${escapeHtml(prizeLabel)}</span>`;
+
+          const actionHtml = !ended
+            ? g.entered
+              ? `<button type="button" class="rbx-btn rbx-gw-entered-btn" data-gw-action="${g.id}" disabled>Entered</button>`
+              : `<button type="button" class="rbx-btn rbx-btn-primary rbx-gw-enter-btn" data-enter-gw="${g.id}" data-gw-action="${g.id}" ${limited || pendingEnterIds.has(g.id) ? 'disabled' : ''}>${pendingEnterIds.has(g.id) ? 'Entering...' : 'Enter Giveaway'}</button>`
+            : g.winner
+              ? `<div class="rbx-gw-winner" title="Winner: ${escapeHtml(g.winner.username || `#${g.winner.accountId}`)}">Winner: ${escapeHtml(g.winner.username || `#${g.winner.accountId}`)}</div>`
+              : `<button type="button" class="rbx-btn rbx-gw-enter-btn" disabled>${statusInfo.label === 'cancelled' ? 'Cancelled' : 'Ended'}</button>`;
+
+          const shareBtn = `<button type="button" class="rbx-btn rbx-btn-sm" data-copy-gw="${g.id}" title="Copy direct link to this giveaway" aria-label="Copy link to ${escapeHtml(g.title)}">Link</button>`;
+
+          return `
+            <article class="rbx-panel rbx-gw-card${ended ? ' rbx-gw-card--ended' : ''}${highlighted}" data-gw-card="${g.id}">
+              <div class="rbx-gw-card-top">
+                ${prizeHtml}
+                <span class="rbx-gw-status ${statusInfo.cls}" data-gw-status="${g.id}">${escapeHtml(statusInfo.label)}</span>
+              </div>
+              <h3 class="rbx-gw-card-title">${escapeHtml(g.title)}</h3>
+              <p class="rbx-gw-card-desc">${escapeHtml(g.description || 'Enter for a chance to win!')}</p>
+              ${
+                g.requireDiscordGuild
+                  ? `<div class="rbx-gw-req-pill" title="Membership in ${escapeHtml(g.discordGuildName || 'Fracital Services')} is verified on entry">Requires ${escapeHtml(g.discordGuildName || 'Fracital Services')} Discord</div>`
+                  : ''
+              }
+              <div class="rbx-gw-card-actions">
+                ${actionHtml}
+                ${shareBtn}
+              </div>
+              <div class="rbx-gw-meta">
+                <span data-gw-count="${g.id}">${g.entryCount.toLocaleString()} ${g.entryCount === 1 ? 'entry' : 'entries'}</span>
+                <span data-gw-countdown="${g.id}" class="${countdown.soon ? 'rbx-gw-countdown--soon' : ''}" title="${escapeHtml(countdown.title)}">${escapeHtml(countdown.text)}</span>
+              </div>
+            </article>`;
+        })
+        .join('');
+
+      listEl.querySelectorAll<HTMLButtonElement>('[data-enter-gw]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const gid = Number(btn.dataset.enterGw || '0');
+          if (gid > 0) void enterGiveaway(gid);
+        });
+      });
+
+      listEl.querySelectorAll<HTMLButtonElement>('[data-copy-gw]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const gid = btn.dataset.copyGw || '';
+          const url = `${window.location.origin}/giveaways?id=${encodeURIComponent(gid)}`;
+          try {
+            await navigator.clipboard.writeText(url);
+            window.rbxToast?.('Giveaway link copied!', 'success');
+          } catch {
+            window.rbxToast?.(url, 'info');
+          }
+        });
+      });
+
+      if (focusId > 0 && !hasScrolledToFocus) {
+        const card = listEl.querySelector<HTMLElement>(`[data-gw-card="${focusId}"]`);
+        if (card) {
+          hasScrolledToFocus = true;
+          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }
+
+      ensureCountdownTimer();
+    }
+
+    function tickCountdowns(): void {
+      const nowMs = Date.now();
+      let transitioned = false;
+      for (const g of allGiveaways) {
+        const cdEl = document.querySelector<HTMLElement>(`[data-gw-countdown="${g.id}"]`);
+        const cd = formatCountdown(g.endsAt, g.status, nowMs);
+        if (cdEl) {
+          cdEl.textContent = cd.text;
+          cdEl.classList.toggle('rbx-gw-countdown--soon', cd.soon);
+          if (cd.title) cdEl.title = cd.title;
+        }
+        if (cd.endedNow) {
+          const statusEl = document.querySelector<HTMLElement>(`[data-gw-status="${g.id}"]`);
+          if (statusEl && statusEl.textContent !== 'ended') {
+            statusEl.textContent = 'ended';
+            statusEl.className = 'rbx-gw-status rbx-gw-status--ended';
+            transitioned = true;
+          }
+          const cardEl = document.querySelector<HTMLElement>(`[data-gw-card="${g.id}"]`);
+          if (cardEl) cardEl.classList.add('rbx-gw-card--ended');
+          const enterBtn = document.querySelector<HTMLButtonElement>(`[data-enter-gw="${g.id}"]`);
+          if (enterBtn) {
+            enterBtn.disabled = true;
+            enterBtn.textContent = 'Ended';
+          }
+        }
+      }
+      if (transitioned) updateStatsAndTabCounts();
+    }
+
+    function ensureCountdownTimer(): void {
+      if (countdownTimerId !== null) return;
+      countdownTimerId = window.setInterval(tickCountdowns, 1000);
+    }
+
+    function setFilter(mode: FilterMode): void {
+      activeFilter = mode;
+      document.querySelectorAll<HTMLButtonElement>('[data-gw-filter]').forEach((tab) => {
+        const isActive = tab.dataset.gwFilter === mode;
+        tab.classList.toggle('is-active', isActive);
+        tab.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      });
+      renderGiveaways();
+    }
+
+    async function enterGiveaway(gid: number): Promise<void> {
+      if (isRateLimited() || pendingEnterIds.has(gid)) return;
+      pendingEnterIds.add(gid);
+      const btn = document.querySelector<HTMLButtonElement>(`[data-enter-gw="${gid}"]`);
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Entering...';
+      }
+      try {
+        const res = await fetch(`/roblox/giveaways/${encodeURIComponent(String(gid))}/enter`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+        });
+        if (res.status === 429) {
+          startRateLimitCooldown(res.headers.get('Retry-After'), 'Entry throttled');
+          window.rbxToast?.('Too many requests. Please wait before trying again.', 'error');
+          if (btn) btn.textContent = 'Enter Giveaway';
+          return;
+        }
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const code = String(body.code || '');
+          const msg = String(body.message || `Could not enter giveaway (${res.status}).`);
+          if (code === 'AUTH_REQUIRED' || res.status === 401) {
+            setAlert(msg, { tone: 'warn', actionHref: '/login?next=/giveaways', actionLabel: 'Log In' });
+          } else if (code === 'GUEST_ACCOUNT_UNCLAIMED') {
+            setAlert(msg, { tone: 'warn', actionHref: '/signup', actionLabel: 'Claim Account' });
+          } else if (code === 'DISCORD_NOT_LINKED') {
+            setAlert(msg, { tone: 'warn', actionHref: '/my/account', actionLabel: 'Link Discord' });
+          } else if (code === 'DISCORD_NOT_IN_GUILD') {
+            setAlert(msg, { tone: 'warn', retryId: gid });
+          } else if (code === 'GIVEAWAY_CLOSED') {
+            setAlert(msg, { tone: 'info' });
+            void loadGiveaways();
+          } else if (code === 'DISCORD_CHECK_FAILED' || res.status === 502) {
+            setAlert(msg, { tone: 'error', retryId: gid });
+          } else {
+            setAlert(msg, { tone: 'error' });
+          }
+          window.rbxToast?.(msg, 'error');
+          if (btn && code !== 'GIVEAWAY_CLOSED') {
+            btn.disabled = isRateLimited();
+            btn.textContent = 'Enter Giveaway';
+          }
+          return;
+        }
+
+        clearAlert();
+        const target = allGiveaways.find((g) => g.id === gid);
+        if (target) {
+          target.entered = true;
+          if (typeof body.entryCount === 'number') {
+            target.entryCount = body.entryCount;
+          }
+        }
+        renderGiveaways();
+        const toastMsg = body.alreadyEntered ? 'You are already entered!' : 'Entered giveaway!';
+        setAlert(toastMsg, { tone: 'success' });
+        window.rbxToast?.(toastMsg, 'success');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Network error';
+        setAlert(msg, { tone: 'error', retryId: gid });
+        window.rbxToast?.(msg, 'error');
+        if (btn) {
+          btn.disabled = isRateLimited();
+          btn.textContent = 'Enter Giveaway';
+        }
+      } finally {
+        pendingEnterIds.delete(gid);
+        syncActionDisabledState();
+      }
+    }
+
     async function loadRewards(): Promise<void> {
       try {
         const res = await fetch('/roblox/rewards/signup-bonus', { credentials: 'include' });
+        if (res.status === 429) {
+          startRateLimitCooldown(res.headers.get('Retry-After'), 'Rewards info throttled');
+          return;
+        }
+        if (!res.ok) return;
         const data = await res.json();
         const b = document.getElementById('gw-signup-bonus');
         const d = document.getElementById('gw-daily-grant');
+        const gb = document.getElementById('gw-guild-badge');
+        const gn = document.getElementById('gw-guild-name');
         if (b && typeof data.signupBonusTix === 'number') b.textContent = `${data.signupBonusTix} Tix`;
         if (d && typeof data.dailyGrantTix === 'number') d.textContent = `+ ${data.dailyGrantTix} Tix daily base grant`;
+        if (typeof data.discordGuildName === 'string' && data.discordGuildName) {
+          if (gb) gb.textContent = data.discordGuildName;
+          if (gn) gn.textContent = data.discordGuildName;
+        }
         const tiersEl = document.getElementById('gw-tiers');
         if (tiersEl && Array.isArray(data.tiers)) {
           tiersEl.innerHTML = (data.tiers as RewardTier[])
             .map(
               (t) => `
               <div class="rbx-panel rbx-gw-tier">
-                <div class="rbx-gw-tier-day">Day ${t.day}</div>
+                <div class="rbx-gw-tier-day">Day ${Number(t.day) || 0}</div>
                 <div class="rbx-gw-tier-label">${escapeHtml(t.label)}</div>
-                <div class="rbx-gw-tier-range">${t.minTix} - ${t.maxTix} Tix</div>
+                <div class="rbx-gw-tier-range">${Number(t.minTix) || 0} - ${Number(t.maxTix) || 0} Tix</div>
               </div>`,
             )
             .join('');
@@ -308,97 +1117,67 @@ import Shell from '../layouts/Shell.astro';
     }
 
     async function loadGiveaways(): Promise<void> {
+      if (isRateLimited()) return;
       const listEl = document.getElementById('gw-list');
       if (!listEl) return;
+      const seq = ++loadSeq;
+      listEl.setAttribute('aria-busy', 'true');
       try {
-        const res = await fetch('/roblox/giveaways', { credentials: 'include' });
-        const data = await res.json();
-        const items: GiveawayItem[] = data.giveaways || [];
-        if (!items.length) {
-          listEl.innerHTML =
-            '<div class="rbx-panel" style="padding:22px;color:var(--rbx-text-muted)">No giveaways posted right now. Check back soon or watch Fracital Services on Discord.</div>';
+        const url = focusId > 0 ? `/roblox/giveaways?id=${encodeURIComponent(String(focusId))}` : '/roblox/giveaways';
+        const res = await fetch(url, { credentials: 'include' });
+        if (seq !== loadSeq) return;
+        if (res.status === 429) {
+          startRateLimitCooldown(res.headers.get('Retry-After'), 'Giveaways refresh throttled');
+          if (!allGiveaways.length) {
+            listEl.innerHTML = '<div class="rbx-panel rbx-gw-empty"><span>Rate limited (HTTP 429). Please wait for the countdown to finish.</span></div>';
+          }
           return;
         }
-        listEl.innerHTML = items
-          .map((g) => {
-            const highlighted = focusId > 0 && g.id === focusId ? ' rbx-gw-card-highlight' : '';
-            const endsTxt = g.endsAt ? `Ends ${new Date(g.endsAt).toLocaleString()}` : 'Open until drawn';
-            const btnHtml =
-              g.status === 'active'
-                ? g.entered
-                  ? `<button type="button" class="rbx-btn" disabled>Entered</button>`
-                  : `<button type="button" class="rbx-btn rbx-btn-primary" data-enter-gw="${g.id}">Enter Giveaway</button>`
-                : g.winner
-                  ? `<div style="font-size:13px;font-weight:700">Winner: ${escapeHtml(g.winner.username || `#${g.winner.accountId}`)}</div>`
-                  : `<button type="button" class="rbx-btn" disabled>Closed</button>`;
-            return `
-              <article class="rbx-panel rbx-gw-card${highlighted}">
-                <div class="rbx-gw-card-top">
-                  <span class="rbx-gw-prize">${escapeHtml(formatPrize(g))}</span>
-                  <span class="rbx-gw-status">${escapeHtml(g.status)}</span>
-                </div>
-                <h3 class="rbx-gw-card-title">${escapeHtml(g.title)}</h3>
-                <p class="rbx-gw-card-desc">${escapeHtml(g.description || 'Enter for a chance to win!')}</p>
-                ${
-                  g.requireDiscordGuild
-                    ? '<div style="font-size:12px;color:#5865f2;font-weight:600">Requires Fracital Services Discord</div>'
-                    : ''
-                }
-                ${btnHtml}
-                <div class="rbx-gw-meta">
-                  <span data-gw-count="${g.id}">${g.entryCount} ${g.entryCount === 1 ? 'entry' : 'entries'}</span>
-                  <span>${escapeHtml(endsTxt)}</span>
-                </div>
-              </article>`;
-          })
-          .join('');
-
-        listEl.querySelectorAll<HTMLButtonElement>('[data-enter-gw]').forEach((btn) => {
-          btn.addEventListener('click', async () => {
-            const gid = btn.dataset.enterGw || '';
-            btn.disabled = true;
-            try {
-              const res = await fetch(`/roblox/giveaways/${encodeURIComponent(gid)}/enter`, {
-                method: 'POST',
-                credentials: 'include',
-                headers: { 'Content-Type': 'application/json' },
-              });
-              const body = await res.json().catch(() => ({}));
-              if (!res.ok) {
-                btn.disabled = false;
-                if (body.code === 'AUTH_REQUIRED') {
-                  setAlert(body.message || 'Sign in to enter this giveaway.', '/login', 'Log In');
-                } else if (body.code === 'DISCORD_NOT_LINKED') {
-                  setAlert(body.message || 'Link your Discord account first.', '/my/account', 'Link Discord');
-                } else {
-                  setAlert(body.message || `Could not enter giveaway (${res.status}).`);
-                }
-                window.rbxToast?.(body.message || 'Entry failed', 'error');
-                return;
-              }
-              btn.textContent = 'Entered';
-              const cntEl = document.querySelector(`[data-gw-count="${gid}"]`);
-              if (cntEl && typeof body.entryCount === 'number') {
-                cntEl.textContent = `${body.entryCount} ${body.entryCount === 1 ? 'entry' : 'entries'}`;
-              }
-              window.rbxToast?.(
-                body.alreadyEntered ? 'You are already entered!' : 'Entered giveaway!',
-                'success',
-              );
-            } catch (err) {
-              btn.disabled = false;
-              window.rbxToast?.(err instanceof Error ? err.message : 'Network error', 'error');
-            }
-          });
-        });
+        if (!res.ok) {
+          throw new Error(`Failed to load giveaways (HTTP ${res.status})`);
+        }
+        const data = await res.json();
+        if (seq !== loadSeq) return;
+        if (typeof data.discordGuildName === 'string' && data.discordGuildName) {
+          const gb = document.getElementById('gw-guild-badge');
+          const gn = document.getElementById('gw-guild-name');
+          if (gb) gb.textContent = data.discordGuildName;
+          if (gn) gn.textContent = data.discordGuildName;
+        }
+        allGiveaways = Array.isArray(data.giveaways) ? (data.giveaways as GiveawayItem[]) : [];
+        renderGiveaways();
       } catch (err) {
-        listEl.innerHTML = `<div class="rbx-panel" style="padding:20px;color:var(--rbx-text-muted)">${escapeHtml(
-          err instanceof Error ? err.message : 'Failed to load giveaways',
-        )}</div>`;
+        if (seq !== loadSeq) return;
+        const msg = err instanceof Error ? err.message : 'Failed to load giveaways';
+        listEl.innerHTML = `<div class="rbx-panel rbx-gw-empty"><span>${escapeHtml(msg)}</span><button type="button" class="rbx-btn rbx-btn-sm" id="gw-load-retry">Retry</button></div>`;
+        document.getElementById('gw-load-retry')?.addEventListener('click', () => void loadGiveaways());
+      } finally {
+        if (seq === loadSeq) listEl.setAttribute('aria-busy', 'false');
       }
     }
 
+    document.querySelectorAll<HTMLButtonElement>('[data-gw-filter]').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const mode = tab.dataset.gwFilter as FilterMode | undefined;
+        if (mode === 'all' || mode === 'active' || mode === 'ended') {
+          setFilter(mode);
+        }
+      });
+    });
+
     document.getElementById('gw-refresh-btn')?.addEventListener('click', () => void loadGiveaways());
+    window.addEventListener('rbx:account-claimed', () => void loadGiveaways());
+    window.addEventListener('pagehide', () => {
+      if (countdownTimerId !== null) {
+        window.clearInterval(countdownTimerId);
+        countdownTimerId = null;
+      }
+      if (rateLimitTimerId !== null) {
+        window.clearInterval(rateLimitTimerId);
+        rateLimitTimerId = null;
+      }
+    });
+
     void loadRewards();
     void loadGiveaways();
   </script>
