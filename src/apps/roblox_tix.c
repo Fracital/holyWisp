@@ -100,6 +100,10 @@ int hw_roblox_tix_calc_exchange(int64_t tix_units, int64_t tix_per_robux, int64_
 		if (err && err_cap) snprintf(err, err_cap, "tixUnits is too small to yield at least 1 Robux");
 		return -1;
 	}
+	if (robux > INT64_MAX / tix_per_robux) {
+		if (err && err_cap) snprintf(err, err_cap, "exchange calculation overflow");
+		return -1;
+	}
 	int64_t debited = robux * tix_per_robux;
 	out->requested_tix = tix_units;
 	out->debited_tix = debited;
@@ -870,7 +874,8 @@ static int handle_balance(const tix_state *st, const hw_app_http_req *req, hw_ap
 		return resp_err(resp, 503, "tix wallet unavailable");
 	}
 	if (tres.row_count > 0 && tres.rows[0].col_count >= 1) {
-		if (!tres.rows[0].cols[0] || parse_i64(tres.rows[0].cols[0], &tix_units) != 0 || tix_units < 0) {
+		if (!tres.rows || !tres.rows[0].cols || !tres.rows[0].cols[0] ||
+		    parse_i64(tres.rows[0].cols[0], &tix_units) != 0 || tix_units < 0) {
 			pg_result_free(&tres);
 			return resp_err(resp, 500, "corrupt tix wallet balance");
 		}
@@ -886,7 +891,8 @@ static int handle_balance(const tix_state *st, const hw_app_http_req *req, hw_ap
 		return resp_err(resp, 503, "robux balance unavailable");
 	}
 	if (rres.row_count > 0 && rres.rows[0].col_count >= 1) {
-		if (!rres.rows[0].cols[0] || parse_i64(rres.rows[0].cols[0], &robux_units) != 0 || robux_units < 0) {
+		if (!rres.rows || !rres.rows[0].cols || !rres.rows[0].cols[0] ||
+		    parse_i64(rres.rows[0].cols[0], &robux_units) != 0 || robux_units < 0) {
 			pg_result_free(&rres);
 			return resp_err(resp, 500, "corrupt robux balance");
 		}
@@ -1023,12 +1029,15 @@ static int handle_daily(tix_state *st, const hw_app_http_req *req, hw_app_http_r
 
 	int claim_day_num = si_before.current_day;
 	int64_t base_tix = hw_roblox_tix_day_base_tix(claim_day_num);
+	// Primary key (account_id, claim_date) guarantees at most one grant per UTC day.
+	if (base_tix <= 0 || multiplier <= 0 || base_tix > INT64_MAX / (int64_t)multiplier) {
+		tx_rollback_and_release(st->pg, conn);
+		return resp_err(resp, 500, "daily reward configuration overflow");
+	}
 	int64_t grant_tix = base_tix * (int64_t)multiplier;
 	int64_t grant_robux = hw_roblox_tix_day_robux_bonus(claim_day_num);
 	char grant_str[32];
 	snprintf(grant_str, sizeof(grant_str), "%" PRId64, grant_tix);
-
-	// Primary key (account_id, claim_date) guarantees at most one grant per UTC day.
 	const char *p_claim[2] = {aid_str, grant_str};
 	if (pg_exec_conn(st->pg, conn,
 	                 "INSERT INTO roblox_tix_daily_claims (account_id, claim_date, tix_units) "
@@ -1056,12 +1065,18 @@ static int handle_daily(tix_state *st, const hw_app_http_req *req, hw_app_http_r
 	}
 
 	char claim_day[32] = "";
-	if (res.rows[0].col_count < 1 || !res.rows[0].cols[0] || !res.rows[0].cols[0][0]) {
+	if (res.rows[0].col_count < 1 || !res.rows[0].cols || !res.rows[0].cols[0] || !res.rows[0].cols[0][0]) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
 		return resp_err(resp, 500, "missing claim date from database");
 	}
 	snprintf(claim_day, sizeof(claim_day), "%s", res.rows[0].cols[0]);
+	int64_t claim_day_idx = 0;
+	if (parse_iso_date_day(claim_day, &claim_day_idx) != 0) {
+		pg_result_free(&res);
+		tx_rollback_and_release(st->pg, conn);
+		return resp_err(resp, 500, "invalid claim date from database");
+	}
 	pg_result_free(&res);
 
 	if (cur_tix > INT64_MAX - grant_tix) {

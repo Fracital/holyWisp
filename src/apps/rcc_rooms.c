@@ -11874,6 +11874,39 @@ static void engine_mutation_cb(void *ctx, uint64_t lobby_id, const char *kind, i
 		return;
 	}
 
+	if (strcmp(kind, "explosion") == 0 && value_str && value_str[0]) {
+		float ex = 0.0f, ey = 0.0f, ez = 0.0f, er = 4.0f;
+		if (sscanf(value_str, "%f , %f , %f , %f", &ex, &ey, &ez, &er) >= 3 && isfinite(ex) && isfinite(ey) &&
+		    isfinite(ez) && isfinite(er)) {
+			er = clamp_f32(er, 0.0f, 512.0f, 4.0f);
+			rcc_session *epeers[RCC_PEER_MAX_BCAST];
+			size_t n_epeers = 0;
+			pthread_mutex_lock(&st->mu);
+			if (target_room->used && target_room->lobby_id == lobby_id) {
+				for (uint32_t ci = 0; ci < target_room->slab.max_chunks && n_epeers < RCC_PEER_MAX_BCAST; ci++) {
+					if (!target_room->slab.chunks[ci]) continue;
+					for (uint32_t bi = 0; bi < 64u && n_epeers < RCC_PEER_MAX_BCAST; bi++) {
+						if (!(target_room->slab.avail_bits[ci] & (1ULL << bi))) {
+							rcc_session *ss = &target_room->slab.chunks[ci][bi];
+							if (ss->ws && ss->ready) epeers[n_epeers++] = ss;
+						}
+					}
+				}
+			}
+			pthread_mutex_unlock(&st->mu);
+			if (n_epeers > 0) {
+				char emsg[160];
+				snprintf(emsg, sizeof(emsg), "{\"t\":\"explosion\",\"pos\":[%.3f,%.3f,%.3f],\"radius\":%.3f}",
+				         (double)safe_json_f32(ex), (double)safe_json_f32(ey), (double)safe_json_f32(ez),
+				         (double)safe_json_f32(er));
+				for (size_t ei = 0; ei < n_epeers; ei++) {
+					session_send_control(epeers[ei], emsg);
+				}
+			}
+		}
+		return;
+	}
+
 	if (instance_ref <= 0) return;
 
 	if (strcmp(kind, "prop") == 0 && name && strcmp(name, "HumanoidRootPart") == 0 && prop_name &&

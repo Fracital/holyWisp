@@ -711,7 +711,9 @@ static int rp_resolve_caller(const hw_app_http_req *req, rp_caller *out) {
 		int64_t uid = 0;
 		char dname[HW_ROBLOX_PARTY_NAME_LEN];
 		memset(dname, 0, sizeof(dname));
-		if (fn(ud, req, &uid, dname, sizeof(dname)) == 1 && uid > 0) {
+		int fn_rc = fn(ud, req, &uid, dname, sizeof(dname));
+		if (fn_rc < 0) return -1;
+		if (fn_rc == 1 && uid > 0) {
 			out->user_id = uid;
 			rp_copy_str(out->display_name, sizeof(out->display_name), dname);
 			rp_sanitize_label(out->display_name);
@@ -898,6 +900,12 @@ static int rp_has_free_party_slot_for_user_locked(int64_t user_id) {
 		if (cur && rp_count_members_locked(cur) == 1) return 1;
 	}
 	return 0;
+}
+
+static int64_t rp_invite_expires_at(int64_t created_at) {
+	if (created_at <= 0) return 0;
+	if (created_at > INT64_MAX - RP_INVITE_TTL_SEC) return INT64_MAX;
+	return created_at + RP_INVITE_TTL_SEC;
 }
 
 static int rp_invite_expired(const rp_invite *inv, int64_t now) {
@@ -1110,7 +1118,7 @@ static int rp_append_party_json_locked(hw_buf *b, const rp_party *p) {
 		rc |= rp_buf_printf(b,
 		                    "{\"userId\":%" PRId64 ",\"invitedBy\":%" PRId64 ",\"createdAt\":%" PRId64
 		                    ",\"expiresAt\":%" PRId64 "}",
-		                    inv->user_id, inv->invited_by, inv->created_at, inv->created_at + RP_INVITE_TTL_SEC);
+		                    inv->user_id, inv->invited_by, inv->created_at, rp_invite_expires_at(inv->created_at));
 	}
 	rc |= hw_buf_append(b, "]}", 2);
 	return (rc == 0) ? 0 : -1;
@@ -1197,7 +1205,11 @@ static int rp_handle_create(const hw_app_http_req *req, hw_app_http_resp *resp, 
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -1340,7 +1352,11 @@ static int rp_handle_create(const hw_app_http_req *req, hw_app_http_resp *resp, 
 
 static int rp_handle_invites(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -1370,7 +1386,7 @@ static int rp_handle_invites(const hw_app_http_req *req, hw_app_http_resp *resp,
 		                    ",\"voiceActive\":%s,\"createdAt\":%" PRId64 ",\"expiresAt\":%" PRId64 "}",
 		                    p->leader_user_id, inv->invited_by, rp_count_members_locked(p), rp_party_max_members(p),
 		                    p->place_id, p->voice_active ? "true" : "false", inv->created_at,
-		                    inv->created_at + RP_INVITE_TTL_SEC);
+		                    rp_invite_expires_at(inv->created_at));
 	}
 	pthread_mutex_unlock(&g_rp_mu);
 
@@ -1382,7 +1398,11 @@ static int rp_handle_invites(const hw_app_http_req *req, hw_app_http_resp *resp,
 
 static int rp_handle_me(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -1460,7 +1480,11 @@ static int rp_handle_members(const char *party_id, const hw_app_http_req *req, h
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_party_id\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -1534,7 +1558,11 @@ static int rp_handle_get(const char *party_id, const hw_app_http_req *req, hw_ap
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_party_id\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -1583,7 +1611,11 @@ static int rp_do_invite(const char *party_id, const hw_app_http_req *req, hw_app
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 	const char *body = (const char *)req->body;
@@ -1705,7 +1737,11 @@ static int rp_do_join(const char *party_id, const hw_app_http_req *req, hw_app_h
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -1789,7 +1825,11 @@ static int rp_do_leave(const char *party_id, const hw_app_http_req *req, hw_app_
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -1864,7 +1904,11 @@ static int rp_do_kick(const char *party_id, const hw_app_http_req *req, hw_app_h
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 	int64_t target_uid = 0;
@@ -1958,7 +2002,11 @@ static int rp_do_transfer(const char *party_id, const hw_app_http_req *req, hw_a
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 	int64_t new_leader = 0;
@@ -2045,7 +2093,11 @@ static int rp_do_decline(const char *party_id, const hw_app_http_req *req, hw_ap
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -2116,7 +2168,11 @@ static int rp_do_disband(const char *party_id, const hw_app_http_req *req, hw_ap
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -2168,7 +2224,11 @@ static int rp_do_update(const char *party_id, const hw_app_http_req *req, hw_app
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -2285,7 +2345,11 @@ static int rp_do_launch(const char *party_id, const hw_app_http_req *req, hw_app
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -2437,7 +2501,11 @@ static int rp_handle_voice_status(const char *party_id, const hw_app_http_req *r
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_party_id\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -2523,7 +2591,11 @@ static int rp_do_reserve_server(const char *party_id, const hw_app_http_req *req
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -2610,7 +2682,11 @@ static int rp_handle_play_with_user(const hw_app_http_req *req, hw_app_http_resp
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -2789,7 +2865,11 @@ static int rp_handle_voice_start(const char *party_id, const hw_app_http_req *re
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -2869,7 +2949,11 @@ static int rp_handle_voice_leave(const char *party_id, const hw_app_http_req *re
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -2943,7 +3027,11 @@ static int rp_handle_voice_mute(const char *party_id, const hw_app_http_req *req
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -3030,7 +3118,11 @@ static int rp_handle_voice_kick(const char *party_id, const hw_app_http_req *req
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 
@@ -3114,7 +3206,11 @@ static int rp_handle_squad_create_or_get(const hw_app_http_req *req, hw_app_http
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 	const char *body = (const char *)req->body;
@@ -3276,7 +3372,11 @@ static int rp_handle_squad_from_channel(const hw_app_http_req *req, hw_app_http_
 		return rp_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_body\"}", is_head);
 	}
 	rp_caller caller;
-	if (!rp_resolve_caller(req, &caller)) {
+	int auth_rc = rp_resolve_caller(req, &caller);
+	if (auth_rc < 0) {
+		return rp_send_static_json(resp, 503, "{\"ok\":false,\"error\":\"auth_unavailable\"}", is_head);
+	}
+	if (auth_rc == 0) {
 		return rp_send_static_json(resp, 401, "{\"ok\":false,\"error\":\"auth_required\"}", is_head);
 	}
 	char target[HW_ROBLOX_PARTY_ID_LEN];

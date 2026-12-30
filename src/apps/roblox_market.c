@@ -1660,7 +1660,8 @@ static int tx_grant_ownership(hw_app_pg_pool *pg, void *conn, const char *accoun
 		return -1;
 	}
 	int64_t cur_qty = 0;
-	if (res.row_count > 0 && res.rows[0].cols[0] && parse_i64(res.rows[0].cols[0], &cur_qty) == 0) {
+	if (res.row_count > 0 && res.rows[0].col_count > 0 && res.rows[0].cols[0] &&
+	    parse_i64(res.rows[0].cols[0], &cur_qty) == 0) {
 		if (cur_qty > (int64_t)INT32_MAX - add_qty) {
 			pg_result_free(&res);
 			return 1;
@@ -2534,7 +2535,9 @@ static int handle_create_trade_offer(const market_state *st, const hw_app_http_r
 			return resp_err(resp, 500, "balance check failed");
 		}
 		int64_t cur_bal = 0;
-		if (bchk.row_count > 0 && bchk.rows[0].cols[0]) (void)parse_i64(bchk.rows[0].cols[0], &cur_bal);
+		if (bchk.row_count > 0 && bchk.rows[0].col_count > 0 && bchk.rows[0].cols[0]) {
+			(void)parse_i64(bchk.rows[0].cols[0], &cur_bal);
+		}
 		pg_result_free(&bchk);
 		if (cur_bal < net_needed) {
 			return resp_err(resp, 402, "proposer has insufficient balance for offered Robux");
@@ -2829,7 +2832,8 @@ static int tx_transfer_ownership(hw_app_pg_pool *pg, void *conn, int64_t from_id
 		return -1;
 	}
 	int64_t cur_qty = 0;
-	if (res.row_count == 0 || !res.rows[0].cols[0] || parse_i64(res.rows[0].cols[0], &cur_qty) != 0 || cur_qty < qty) {
+	if (res.row_count == 0 || res.rows[0].col_count == 0 || !res.rows[0].cols[0] ||
+	    parse_i64(res.rows[0].cols[0], &cur_qty) != 0 || cur_qty < qty) {
 		pg_result_free(&res);
 		return 1; // insufficient ownership
 	}
@@ -3563,7 +3567,9 @@ static int handle_create_reseller_listing(const market_state *st, const hw_app_h
 		return resp_err(resp, 500, "active listings check failed");
 	}
 	int64_t already_listed = 0;
-	if (listed.row_count > 0 && listed.rows[0].cols[0]) (void)parse_i64(listed.rows[0].cols[0], &already_listed);
+	if (listed.row_count > 0 && listed.rows[0].col_count > 0 && listed.rows[0].cols[0]) {
+		(void)parse_i64(listed.rows[0].cols[0], &already_listed);
+	}
 	pg_result_free(&listed);
 
 	if (owned_qty < quantity || already_listed > owned_qty - quantity) {
@@ -3964,18 +3970,18 @@ static int handle_item_try_on(const market_state *st, const hw_app_http_req *req
 		pg_result_free(&res);
 		return resp_err(resp, 500, "try-on lookup failed");
 	}
-	if (res.row_count == 0) {
+	if (res.row_count == 0 || res.rows[0].col_count < 7) {
 		pg_result_free(&res);
 		return resp_err(resp, 404, "item not found");
 	}
 
-	const char *itype = res.rows[0].cols[0] ? res.rows[0].cols[0] : "hat";
-	const char *title = res.rows[0].cols[1] ? res.rows[0].cols[1] : item_key;
-	const char *cat = res.rows[0].cols[2] ? res.rows[0].cols[2] : "general";
+	const char *itype = col_or(&res.rows[0], 0, "hat");
+	const char *title = col_or(&res.rows[0], 1, item_key);
+	const char *cat = col_or(&res.rows[0], 2, "general");
 	const char *subcat = res.rows[0].cols[3] ? res.rows[0].cols[3] : "";
 	const char *thumb = res.rows[0].cols[4] ? res.rows[0].cols[4] : "";
-	const char *price = res.rows[0].cols[5] ? res.rows[0].cols[5] : "0";
-	const char *lid = res.rows[0].cols[6] ? res.rows[0].cols[6] : "0";
+	const char *price = col_or(&res.rows[0], 5, "0");
+	const char *lid = col_or(&res.rows[0], 6, "0");
 
 	const char *slot = "accessory";
 	if (strcmp(itype, "hat") == 0)
@@ -4181,7 +4187,9 @@ static int handle_check_ownership(const market_state *st, const hw_app_http_req 
 	hw_buf_free(&sql);
 
 	int64_t qty = 0;
-	if (res.row_count > 0 && res.rows[0].cols[0]) (void)parse_i64(res.rows[0].cols[0], &qty);
+	if (res.row_count > 0 && res.rows[0].col_count > 0 && res.rows[0].cols[0]) {
+		(void)parse_i64(res.rows[0].cols[0], &qty);
+	}
 	pg_result_free(&res);
 
 	char out[128];
@@ -5498,6 +5506,11 @@ static int market_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 
 	int is_head = (strcmp(req->method, "HEAD") == 0);
 	int is_get = (strcmp(req->method, "GET") == 0 || is_head);
+
+	if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0 && strcmp(req->method, "POST") != 0 &&
+	    strcmp(req->method, "PATCH") != 0 && strcmp(req->method, "DELETE") != 0) {
+		return resp_err(resp, 405, "method not allowed");
+	}
 
 	if (is_get) {
 		int rc = 0;

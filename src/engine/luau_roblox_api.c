@@ -237,6 +237,9 @@ static hw_luau_val make_signal(hw_luau_vm *vm);
 static hw_luau_err signal_fire(hw_luau_vm *vm, hw_luau_val sig, const hw_luau_val *args, int nargs);
 static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const char *name);
 static void set_instance_parent(hw_luau_vm *vm, hw_luau_table *child, hw_luau_val new_parent);
+static void trigger_explosion(hw_luau_vm *vm, roblox_ctx *rc, hw_luau_table *exp);
+static int part_apply_impulse_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out);
+static int part_apply_angular_impulse_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out);
 static int enqueue_task(hw_luau_vm *vm, double delay_sec, hw_luau_val fn, const hw_luau_val *args, int nargs);
 static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname);
 static hw_luau_val find_which_isa(hw_luau_val parent, const char *want, int recursive, int depth);
@@ -1527,6 +1530,185 @@ static void set_instance_parent(hw_luau_vm *vm, hw_luau_table *child, hw_luau_va
 		hw_luau_val eq_sig = inst_get_prop(child, "Equipped");
 		if (eq_sig.type == HW_LUAU_TABLE) (void)signal_fire(vm, eq_sig, NULL, 0);
 	}
+	roblox_ctx *rc = get_ctx(vm);
+	if (rc && !rc->hydrating && cn.type == HW_LUAU_STR && strcmp(hw_luau_str_data(cn.as.s), "Explosion") == 0 &&
+	    new_parent.type == HW_LUAU_TABLE && new_parent.as.t == rc->workspace) {
+		trigger_explosion(vm, rc, child);
+	}
+}
+
+typedef struct exp_hum_hit {
+	hw_luau_table *hum;
+	double min_dist;
+} exp_hum_hit;
+
+typedef struct exp_collect_state {
+	double pos[3];
+	double radius;
+	hw_luau_table *parts[64];
+	double part_dists[64];
+	int part_count;
+	exp_hum_hit hums[32];
+	int hum_count;
+} exp_collect_state;
+
+static void explosion_collect_walk(hw_luau_table *node, exp_collect_state *st, int depth) {
+	if (!node || depth > 32) return;
+	hw_luau_val chv = hw_luau_table_get_str(node, "_children");
+	if (chv.type != HW_LUAU_TABLE || !chv.as.t) return;
+	size_t len = hw_luau_table_len(chv.as.t);
+	for (size_t i = 1; i <= len; i++) {
+		hw_luau_val cv = hw_luau_table_get_idx(chv.as.t, (int64_t)i);
+		if (cv.type != HW_LUAU_TABLE || !cv.as.t) continue;
+		hw_luau_val cn = hw_luau_table_get_str(cv.as.t, "ClassName");
+		const char *cls = cn.type == HW_LUAU_STR ? hw_luau_str_data(cn.as.s) : "";
+		if (class_is_a(cls, "BasePart")) {
+			hw_luau_val pv = inst_get_prop(cv.as.t, "Position");
+			if (is_type(pv, "Vector3")) {
+				double dx = tbl_num(pv.as.t, "X", 0.0) - st->pos[0];
+				double dy = tbl_num(pv.as.t, "Y", 0.0) - st->pos[1];
+				double dz = tbl_num(pv.as.t, "Z", 0.0) - st->pos[2];
+				double d = hw_luau_sqrt(dx * dx + dy * dy + dz * dz);
+				if (d <= st->radius) {
+					if (st->part_count < 64) {
+						st->parts[st->part_count] = cv.as.t;
+						st->part_dists[st->part_count] = d;
+						st->part_count++;
+					}
+					hw_luau_val par = hw_luau_table_get_str(cv.as.t, "_parent");
+					if (par.type == HW_LUAU_TABLE && par.as.t) {
+						hw_luau_val hv = find_which_isa(par, "Humanoid", 0, 0);
+						if (hv.type == HW_LUAU_TABLE && hv.as.t) {
+							int found = 0;
+							for (int k = 0; k < st->hum_count; k++) {
+								if (st->hums[k].hum == hv.as.t) {
+									if (d < st->hums[k].min_dist) st->hums[k].min_dist = d;
+									found = 1;
+									break;
+								}
+							}
+							if (!found && st->hum_count < 32) {
+								st->hums[st->hum_count].hum = hv.as.t;
+								st->hums[st->hum_count].min_dist = d;
+								st->hum_count++;
+							}
+						}
+					}
+				}
+			}
+		}
+		explosion_collect_walk(cv.as.t, st, depth + 1);
+	}
+}
+
+static int humanoid_take_damage_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out);
+
+static void trigger_explosion(hw_luau_vm *vm, roblox_ctx *rc, hw_luau_table *exp) {
+	if (!vm || !rc || !exp) return;
+	hw_luau_val done = hw_luau_table_get_str(exp, "_exploded");
+	if (done.type == HW_LUAU_BOOL && done.as.b) return;
+	hw_luau_table_set_str(vm, exp, "_exploded", hw_luau_bool(1));
+
+	hw_luau_val pv = inst_get_prop(exp, "Position");
+	double px = is_type(pv, "Vector3") ? tbl_num(pv.as.t, "X", 0.0) : 0.0;
+	double py = is_type(pv, "Vector3") ? tbl_num(pv.as.t, "Y", 0.0) : 0.0;
+	double pz = is_type(pv, "Vector3") ? tbl_num(pv.as.t, "Z", 0.0) : 0.0;
+	hw_luau_val rv = inst_get_prop(exp, "BlastRadius");
+	double radius = (rv.type == HW_LUAU_NUM && rv.as.n >= 0.0) ? rv.as.n : 4.0;
+	hw_luau_val prv = inst_get_prop(exp, "BlastPressure");
+	double pressure = (prv.type == HW_LUAU_NUM) ? prv.as.n : 500000.0;
+
+	if (rc->phys_world) {
+		hw_vec3 center = {(float)px, (float)py, (float)pz};
+		(void)hw_physics_world_explosion(rc->phys_world, center, (float)radius, (float)pressure);
+	}
+
+	char buf[128];
+	snprintf(buf, sizeof(buf), "%.3f,%.3f,%.3f,%.3f", px, py, pz, radius);
+	emit_mut(rc, HW_LUAU_MUT_PROP, hw_luau_table_val(exp), "explosion", str_val(vm, buf), NULL, 0);
+
+	exp_collect_state st;
+	memset(&st, 0, sizeof(st));
+	st.pos[0] = px;
+	st.pos[1] = py;
+	st.pos[2] = pz;
+	st.radius = radius;
+	explosion_collect_walk(rc->workspace, &st, 0);
+
+	hw_luau_val hit_sig = inst_get_prop(exp, "Hit");
+	if (hit_sig.type == HW_LUAU_TABLE) {
+		for (int i = 0; i < st.part_count; i++) {
+			hw_luau_val args[2] = {hw_luau_table_val(st.parts[i]), hw_luau_num(st.part_dists[i])};
+			(void)signal_fire(vm, hit_sig, args, 2);
+		}
+	}
+
+	if (pressure > 0.0) {
+		for (int i = 0; i < st.hum_count; i++) {
+			double frac = (radius > 1e-6) ? (1.0 - st.hums[i].min_dist / radius) : 1.0;
+			if (frac < 0.0) frac = 0.0;
+			double dmg = 100.0 * frac;
+			if (dmg > 0.0) {
+				hw_luau_val tmp = hw_luau_nil();
+				hw_luau_val dargs[2] = {hw_luau_table_val(st.hums[i].hum), hw_luau_num(dmg)};
+				(void)humanoid_take_damage_fn(vm, dargs, 2, &tmp);
+			}
+		}
+	}
+}
+
+static int part_apply_impulse_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 2 || a[0].type != HW_LUAU_TABLE || !a[0].as.t || !is_type(a[1], "Vector3")) return 0;
+	double ix = tbl_num(a[1].as.t, "X", 0.0);
+	double iy = tbl_num(a[1].as.t, "Y", 0.0);
+	double iz = tbl_num(a[1].as.t, "Z", 0.0);
+	roblox_ctx *rc = get_ctx(vm);
+	if (rc && rc->phys_world) {
+		hw_luau_val ref_v = hw_luau_table_get_str(a[0].as.t, "_ref");
+		if (ref_v.type == HW_LUAU_NUM && ref_v.as.n > 0.0) {
+			uint32_t bid = hw_physics_world_find_by_ref(rc->phys_world, (int64_t)ref_v.as.n);
+			if (bid != HW_PHYSICS_BODY_NONE) {
+				hw_vec3 imp = {(float)ix, (float)iy, (float)iz};
+				(void)hw_physics_body_apply_impulse(rc->phys_world, bid, imp);
+			}
+		}
+	}
+	hw_luau_val vv = inst_get_prop(a[0].as.t, "Velocity");
+	double vx = is_type(vv, "Vector3") ? tbl_num(vv.as.t, "X", 0.0) : 0.0;
+	double vy = is_type(vv, "Vector3") ? tbl_num(vv.as.t, "Y", 0.0) : 0.0;
+	double vz = is_type(vv, "Vector3") ? tbl_num(vv.as.t, "Z", 0.0) : 0.0;
+	inst_set_prop(vm, a[0].as.t, "Velocity", make_vec3(vm, vx + ix, vy + iy, vz + iz));
+	return 0;
+}
+
+static int part_apply_angular_impulse_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 2 || a[0].type != HW_LUAU_TABLE || !a[0].as.t || !is_type(a[1], "Vector3")) return 0;
+	double ax = tbl_num(a[1].as.t, "X", 0.0);
+	double ay = tbl_num(a[1].as.t, "Y", 0.0);
+	double az = tbl_num(a[1].as.t, "Z", 0.0);
+	roblox_ctx *rc = get_ctx(vm);
+	if (rc && rc->phys_world) {
+		hw_luau_val ref_v = hw_luau_table_get_str(a[0].as.t, "_ref");
+		if (ref_v.type == HW_LUAU_NUM && ref_v.as.n > 0.0) {
+			uint32_t bid = hw_physics_world_find_by_ref(rc->phys_world, (int64_t)ref_v.as.n);
+			if (bid != HW_PHYSICS_BODY_NONE) {
+				hw_physics_body *b = hw_physics_world_get_body(rc->phys_world, bid);
+				if (b) {
+					hw_vec3 nang = {b->ang_vel.x + (float)ax, b->ang_vel.y + (float)ay,
+					                b->ang_vel.z + (float)az};
+					(void)hw_physics_world_set_velocity(rc->phys_world, bid, b->vel, nang);
+				}
+			}
+		}
+	}
+	hw_luau_val rv = inst_get_prop(a[0].as.t, "AssemblyAngularVelocity");
+	double rx = is_type(rv, "Vector3") ? tbl_num(rv.as.t, "X", 0.0) : 0.0;
+	double ry = is_type(rv, "Vector3") ? tbl_num(rv.as.t, "Y", 0.0) : 0.0;
+	double rz = is_type(rv, "Vector3") ? tbl_num(rv.as.t, "Z", 0.0) : 0.0;
+	inst_set_prop(vm, a[0].as.t, "AssemblyAngularVelocity", make_vec3(vm, rx + ax, ry + ay, rz + az));
+	return 0;
 }
 
 static int auto_respawn_cb(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
@@ -1910,7 +2092,8 @@ static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const 
 		hw_luau_table_set_str(vm, props, "Touched", make_signal(vm));
 		hw_luau_table_set_str(vm, props, "TouchEnded", make_signal(vm));
 		hw_luau_table_set_str(vm, props, "GetTouchingParts", hw_luau_cfunc_val(part_get_touching_fn));
-		hw_luau_table_set_str(vm, props, "ApplyImpulse", hw_luau_cfunc_val(noop_fn));
+		hw_luau_table_set_str(vm, props, "ApplyImpulse", hw_luau_cfunc_val(part_apply_impulse_fn));
+		hw_luau_table_set_str(vm, props, "ApplyAngularImpulse", hw_luau_cfunc_val(part_apply_angular_impulse_fn));
 		hw_luau_table_set_str(vm, props, "SetNetworkOwner", hw_luau_cfunc_val(noop_fn));
 		hw_luau_table_set_str(vm, props, "GetNetworkOwner", hw_luau_cfunc_val(noop_fn));
 		if (strcmp(cls_name, "Seat") == 0 || strcmp(cls_name, "VehicleSeat") == 0) {
@@ -2011,6 +2194,13 @@ static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const 
 		hw_luau_table_set_str(vm, props, "Stop", hw_luau_cfunc_val(sound_stop_fn));
 		hw_luau_table_set_str(vm, props, "Pause", hw_luau_cfunc_val(sound_stop_fn));
 		hw_luau_table_set_str(vm, props, "Resume", hw_luau_cfunc_val(sound_play_fn));
+	} else if (strcmp(cls_name, "Explosion") == 0) {
+		hw_luau_table_set_str(vm, props, "Position", make_vec3(vm, 0.0, 0.0, 0.0));
+		hw_luau_table_set_str(vm, props, "BlastRadius", hw_luau_num(4.0));
+		hw_luau_table_set_str(vm, props, "BlastPressure", hw_luau_num(500000.0));
+		hw_luau_table_set_str(vm, props, "DestroyJointRadiusPercent", hw_luau_num(1.0));
+		hw_luau_table_set_str(vm, props, "Visible", hw_luau_bool(1));
+		hw_luau_table_set_str(vm, props, "Hit", make_signal(vm));
 	}
 	hw_luau_table_set_metatable(inst, rc->inst_mt);
 	return inst;
@@ -2234,6 +2424,8 @@ static int inst_set_attr_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau
 	if (n < 3 || a[0].type != HW_LUAU_TABLE || a[1].type != HW_LUAU_STR) return 0;
 	hw_luau_val av = hw_luau_table_get_str(a[0].as.t, "_attrs");
 	if (av.type == HW_LUAU_TABLE && av.as.t) {
+		hw_luau_val prev = hw_luau_table_get(av.as.t, a[1]);
+		if (hw_luau_val_equal(vm, prev, a[2])) return 0;
 		hw_luau_table_set(vm, av.as.t, a[1], a[2]);
 		hw_luau_val ac_sig = hw_luau_table_get_str(a[0].as.t, "_attr_changed");
 		if (ac_sig.type == HW_LUAU_TABLE) (void)signal_fire(vm, ac_sig, &a[1], 1);

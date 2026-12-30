@@ -1087,8 +1087,12 @@ static void lobby_mut_forward_cb(void *ctx, hw_luau_mut_kind kind, hw_luau_val i
 	} else if (val.type == HW_LUAU_TABLE && val.as.t) {
 		format_table_val_str(val.as.t, val_buf, sizeof(val_buf));
 	}
-	const char *mut_kind = (prop_name && strcmp(prop_name, "teleport_place") == 0) ? "teleport_place"
-	                                                                                : mut_kind_str(kind);
+	const char *mut_kind = mut_kind_str(kind);
+	if (prop_name && strcmp(prop_name, "teleport_place") == 0) {
+		mut_kind = "teleport_place";
+	} else if (prop_name && strcmp(prop_name, "explosion") == 0) {
+		mut_kind = "explosion";
+	}
 	st->mutation_cb(st->mutation_ctx, st->lobby_id, mut_kind, ref, cls_name, inst_name,
 	                prop_name ? prop_name : "", val_buf);
 }

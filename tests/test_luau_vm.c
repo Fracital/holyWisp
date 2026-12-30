@@ -5,6 +5,7 @@
 #include "apps/rcc_rooms.h"
 #include "engine/luau_roblox_api.h"
 #include "engine/luau_vm.h"
+#include "engine/physics.h"
 #include "test.h"
 
 #include <stdlib.h>
@@ -1235,6 +1236,114 @@ static void test_wave15_gameplay(void) {
 	fflush(stdout);
 }
 
+typedef struct wave16_mut_log {
+	int exp_count;
+	char exp_val[128];
+} wave16_mut_log;
+
+static void wave16_on_mut(void *ctx, hw_luau_mut_kind kind, hw_luau_val inst, const char *prop_name, hw_luau_val val,
+                          const hw_luau_val *args, int nargs) {
+	(void)inst;
+	(void)args;
+	(void)nargs;
+	if (kind != HW_LUAU_MUT_PROP || !prop_name) return;
+	wave16_mut_log *wl = (wave16_mut_log *)ctx;
+	if (strcmp(prop_name, "explosion") == 0 && val.type == HW_LUAU_STR) {
+		wl->exp_count++;
+		snprintf(wl->exp_val, sizeof(wl->exp_val), "%s", hw_luau_str_data(val.as.s));
+	}
+}
+
+static void test_wave16_gameplay(void) {
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+	wave16_mut_log wl;
+	memset(&wl, 0, sizeof(wl));
+	hw_luau_roblox_set_mutation_cb(vm, wave16_on_mut, &wl);
+
+	hw_physics_config pcfg;
+	hw_physics_config_default(&pcfg);
+	hw_physics_world pw;
+	memset(&pw, 0, sizeof(pw));
+	CHECK_EQ(hw_physics_world_init(&pw, &pcfg), 0);
+	hw_luau_roblox_set_physics_world(vm, &pw);
+
+	const char *src = "local p1 = Instance.new('Part', workspace)\n"
+	                  "p1.Name = 'A'\n"
+	                  "p1.Position = Vector3.new(0, 5, 0)\n"
+	                  "p1.Size = Vector3.new(2, 2, 2)\n"
+	                  "local p2 = Instance.new('Part', workspace)\n"
+	                  "p2.Name = 'B'\n"
+	                  "p2.Position = Vector3.new(1, 5, 0)\n"
+	                  "p2.Size = Vector3.new(2, 2, 2)\n"
+	                  "ATTR_FIRES = 0\n"
+	                  "p1:GetAttributeChangedSignal('Score'):Connect(function() ATTR_FIRES = ATTR_FIRES + 1 end)\n"
+	                  "p1:SetAttribute('Score', 10)\n"
+	                  "p1:SetAttribute('Score', 10)\n"
+	                  "ATTR_GET = p1:GetAttribute('Score')\n"
+	                  "ATTR_CNT1 = 0\n"
+	                  "for _ in pairs(p1:GetAttributes()) do ATTR_CNT1 = ATTR_CNT1 + 1 end\n"
+	                  "p1:SetAttribute('Score', nil)\n"
+	                  "ATTR_NIL = (p1:GetAttribute('Score') == nil)\n"
+	                  "ATTR_CNT2 = 0\n"
+	                  "for _ in pairs(p1:GetAttributes()) do ATTR_CNT2 = ATTR_CNT2 + 1 end\n"
+	                  "local op_ex = OverlapParams.new()\n"
+	                  "op_ex.FilterType = Enum.RaycastFilterType.Exclude\n"
+	                  "op_ex.FilterDescendantsInstances = {p2}\n"
+	                  "local op_in = OverlapParams.new()\n"
+	                  "op_in.FilterType = Enum.RaycastFilterType.Include\n"
+	                  "op_in.FilterDescendantsInstances = {p2}\n"
+	                  "BOX_EX = #workspace:GetPartBoundsInBox(CFrame.new(0, 5, 0), Vector3.new(6, 6, 6), op_ex)\n"
+	                  "BOX_IN = #workspace:GetPartBoundsInBox(CFrame.new(0, 5, 0), Vector3.new(6, 6, 6), op_in)\n"
+	                  "RAD_EX = #workspace:GetPartBoundsInRadius(Vector3.new(0, 5, 0), 5, op_ex)\n"
+	                  "RAD_IN = #workspace:GetPartBoundsInRadius(Vector3.new(0, 5, 0), 5, op_in)\n"
+	                  "p1:ApplyImpulse(Vector3.new(3, 4, 5))\n"
+	                  "p1:ApplyAngularImpulse(Vector3.new(1, 2, 3))\n"
+	                  "IMP_X = p1.Velocity.X\n"
+	                  "ANG_Y = p1.AssemblyAngularVelocity.Y\n"
+	                  "local m1 = Instance.new('Model', workspace)\n"
+	                  "local h1 = Instance.new('Humanoid', m1)\n"
+	                  "local bp1 = Instance.new('Part', m1); bp1.Position = Vector3.new(0, 5, 0)\n"
+	                  "local m2 = Instance.new('Model', workspace)\n"
+	                  "local h2 = Instance.new('Humanoid', m2)\n"
+	                  "local bp2 = Instance.new('Part', m2); bp2.Position = Vector3.new(0, 5, 0)\n"
+	                  "Instance.new('ForceField', m2)\n"
+	                  "EXP_HITS = 0\n"
+	                  "local e = Instance.new('Explosion')\n"
+	                  "e.Position = Vector3.new(0, 5, 0)\n"
+	                  "e.BlastRadius = 10\n"
+	                  "e.BlastPressure = 500000\n"
+	                  "e.Hit:Connect(function() EXP_HITS = EXP_HITS + 1 end)\n"
+	                  "e.Parent = workspace\n"
+	                  "H1_HP = h1.Health\n"
+	                  "H2_HP = h2.Health\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm, src, strlen(src));
+	CHECK(rc == HW_LUAU_OK, "w16 exec failed: %s", hw_luau_vm_last_error(vm));
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "ATTR_FIRES").as.n, 2.0, 1e-9), "SetAttribute no-op on same val");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "ATTR_GET").as.n, 10.0, 1e-9), "GetAttribute == 10");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "ATTR_CNT1").as.n, 1.0, 1e-9), "GetAttributes count 1");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "ATTR_NIL").as.b, 1);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "ATTR_CNT2").as.n, 0.0, 1e-9), "GetAttributes count 0 after nil");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "BOX_EX").as.n, 1.0, 1e-9), "Box Exclude == 1");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "BOX_IN").as.n, 1.0, 1e-9), "Box Include == 1");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "RAD_EX").as.n, 1.0, 1e-9), "Radius Exclude == 1");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "RAD_IN").as.n, 1.0, 1e-9), "Radius Include == 1");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "IMP_X").as.n, 3.0, 1e-9), "ApplyImpulse Velocity.X == 3");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "ANG_Y").as.n, 2.0, 1e-9), "ApplyAngularImpulse AngVel.Y == 2");
+	CHECK(hw_luau_vm_get_global(vm, "EXP_HITS").as.n >= 4.0, "Explosion.Hit fired on parts");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "H1_HP").as.n, 0.0, 1e-9), "unprotected Humanoid damaged");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "H2_HP").as.n, 100.0, 1e-9), "ForceField Humanoid spared");
+	CHECK_EQ(wl.exp_count, 1);
+	CHECK(strcmp(wl.exp_val, "0.000,5.000,0.000,10.000") == 0, "explosion mut val: %s", wl.exp_val);
+
+	hw_luau_roblox_set_physics_world(vm, NULL);
+	hw_physics_world_free(&pw);
+	hw_luau_vm_free(vm);
+	printf("ok wave16_gameplay\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -1256,6 +1365,7 @@ int main(void) {
 	test_wave13_features();
 	test_wave14_cs_tween_debris();
 	test_wave15_gameplay();
+	test_wave16_gameplay();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;
