@@ -1,90 +1,466 @@
 ---
 import Shell from '../layouts/Shell.astro';
 
-const helpTopics = [
+interface HelpLink {
+  label: string;
+  href: string;
+}
+
+interface HelpTopic {
+  id: string;
+  category: string;
+  title: string;
+  summary: string;
+  keywords: string;
+  links: HelpLink[];
+}
+
+interface FaqItem {
+  id: string;
+  category: string;
+  categoryLabel: string;
+  question: string;
+  answer: string;
+  steps?: string[];
+  link?: HelpLink;
+}
+
+const filterCategories = [
+  { id: 'all', label: 'All Topics' },
+  { id: 'account', label: 'Account & Login' },
+  { id: 'security', label: '2FA & Security' },
+  { id: 'billing', label: 'Robux & Billing' },
+  { id: 'studio', label: 'Studio & Creator' },
+  { id: 'technical', label: 'Technical & Linux' },
+  { id: 'safety', label: 'Safety & Moderation' },
+];
+
+const helpTopics: HelpTopic[] = [
   {
     id: 'account',
+    category: 'account',
     title: 'Account & Login',
-    summary: 'Password resets, session revocation, display names, and theme preferences.',
+    summary: 'Password resets, guest account claiming, display names, theme preferences, and active sessions.',
+    keywords: 'login signin signup password username reset display name session logout guest claim theme dark mode',
     links: [
       { label: 'Manage Account Settings', href: '/my/account' },
       { label: 'Sign In / Create Account', href: '/login' },
+      { label: 'Create New Account', href: '/signup' },
+    ],
+  },
+  {
+    id: 'security',
+    category: 'security',
+    title: '2FA & Account Security',
+    summary: 'Two-step verification setup, recovery codes, suspicious login cleanup, and phishing protection.',
+    keywords: '2fa two factor authenticator totp otp backup recovery code hacked phishing scam cookie security password',
+    links: [
+      { label: 'Security & Sessions', href: '/my/account' },
+      { label: 'Privacy Policy', href: '/info/privacy' },
+      { label: 'Sign Out Everywhere', href: '/logout' },
     ],
   },
   {
     id: 'billing',
-    title: 'Robux & Gift Cards',
-    summary: 'Understanding your local Robux balance, transaction ledger, and Gift Card codes.',
+    category: 'billing',
+    title: 'Robux, Tix & Gift Cards',
+    summary: 'Balances, daily rewards, gift card redemption, transaction ledger, and purchase troubleshooting.',
+    keywords: 'robux tix gift card redeem code billing charge refund purchase pending balance transaction',
     links: [
       { label: 'Robux Packages', href: '/robux' },
       { label: 'Redeem a Code', href: '/redeem' },
       { label: 'Transaction History', href: '/transactions' },
+      { label: 'Daily Tix Rewards', href: '/tix' },
     ],
   },
   {
-    id: 'safety',
-    title: 'Safety & Moderation',
-    summary: 'Community Standards, parent controls, and reporting inappropriate behavior.',
+    id: 'studio',
+    category: 'studio',
+    title: 'Studio & Creator',
+    summary: 'Launching Roblox Studio, uploading .rbxl places, Luau debugging, passes, badges, and group assets.',
+    keywords: 'studio rbxl rbxlx luau script publish upload creator hub experience pass badge datamodel plugin',
     links: [
-      { label: 'Community Standards', href: '/info/community-guidelines' },
-      { label: 'Information for Parents', href: '/info/parents' },
+      { label: 'Launch Web Studio', href: '/studio' },
+      { label: 'Creator Hub', href: '/create' },
+      { label: 'Download Studio', href: '/download' },
     ],
   },
   {
     id: 'technical',
-    title: 'Technical & Linux / PWA',
-    summary: 'Installing the PWA, launching the Linux desktop client, and WebGL troubleshooting.',
+    category: 'technical',
+    title: 'Technical, Linux & PWA',
+    summary: 'Installing the desktop client or PWA, WebGL/WASM runtime diagnostics, and connection lag fixes.',
+    keywords: 'linux windows macos vinegar pwa install wasm webgl gpu lag crash disconnect error cache service worker',
     links: [
       { label: 'Download & Install Guide', href: '/download' },
       { label: 'Explore Live Experiences', href: '/charts' },
+      { label: 'Go to Home', href: '/home' },
     ],
   },
   {
-    id: 'creator',
-    title: 'Creator & Experiences',
-    summary: 'Uploading `.rbxl` places, publishing catalog entries, passes, and badges.',
+    id: 'safety',
+    category: 'safety',
+    title: 'Safety & Moderation',
+    summary: 'Community Standards, parent controls, Terms of Use, and reporting inappropriate behavior.',
+    keywords: 'safety moderation ban report abuse harassment parent privacy terms guidelines rules',
     links: [
-      { label: 'Creator Hub', href: '/create' },
-      { label: 'Communities & Groups', href: '/communities' },
+      { label: 'Community Standards', href: '/info/community-guidelines' },
+      { label: 'Information for Parents', href: '/info/parents' },
+      { label: 'Terms of Use', href: '/info/terms' },
     ],
   },
   {
     id: 'market',
+    category: 'billing',
     title: 'Marketplace & Trading',
-    summary: 'Buying limited items, checking RAP history, and sending trade offers.',
+    summary: 'Buying limited items, checking inventory tabs, RAP history, and reviewing trade offers.',
+    keywords: 'marketplace catalog limited rap trade offer inventory avatar accessories bundle',
     links: [
       { label: 'Browse Marketplace', href: '/catalog' },
       { label: 'Trade Center', href: '/trades' },
+      { label: 'My Inventory', href: '/inventory' },
     ],
+  },
+  {
+    id: 'social',
+    category: 'account',
+    title: 'Friends, Party & Voice',
+    summary: 'Managing friend requests, direct messages, communities, party lobbies, and voice chat calls.',
+    keywords: 'friends party voice call chat messages community group mute mic audio',
+    links: [
+      { label: 'Friends & Requests', href: '/users/friends' },
+      { label: 'Messages Inbox', href: '/my/messages' },
+      { label: 'Party Lobby', href: '/party' },
+    ],
+  },
+];
+
+const faqItems: FaqItem[] = [
+  {
+    id: 'reset-password',
+    category: 'account',
+    categoryLabel: 'Account & Login',
+    question: 'I forgot my password or username. How do I regain access?',
+    answer:
+      'Use your current signed-in session to rotate your password from Account Settings, or submit a recovery request below with your username and last known email.',
+    steps: [
+      'If another device is still signed in, open /my/account and update your password immediately.',
+      'Check whether you previously created the account as a Guest session and have not claimed it yet.',
+      'If locked out on every device, submit the Contact Support form below with category "Account & Login".',
+    ],
+    link: { label: 'Open Account Settings', href: '/my/account' },
+  },
+  {
+    id: 'claim-guest',
+    category: 'account',
+    categoryLabel: 'Account & Login',
+    question: 'How do I keep progress from a Guest session?',
+    answer:
+      'Guest sessions are temporary and use a negative user ID. Claiming a Guest session promotes it to a permanent account with a username and password.',
+    steps: [
+      'Click Sign Up or the Claim prompt from the navigation bar while in your Guest session.',
+      'Choose an available username and a strong unique password.',
+      'After claiming, your profile link changes from Guest to /users/{id}/profile and persists across browsers.',
+    ],
+    link: { label: 'Go to Sign Up', href: '/signup' },
+  },
+  {
+    id: 'revoke-sessions',
+    category: 'account',
+    categoryLabel: 'Account & Login',
+    question: 'How do I sign out of all active devices and browsers?',
+    answer:
+      'Session cookies are tracked per login. Use /logout to clear the current browser session or review and revoke active sessions inside Account Settings.',
+    steps: [
+      'Open /my/account to inspect active session records.',
+      'Revoke any unrecognized browser or device sessions.',
+      'Visit /logout to end the current session and clear cached profile badges.',
+    ],
+    link: { label: 'Sign Out Now', href: '/logout' },
+  },
+  {
+    id: 'two-factor-setup',
+    category: 'security',
+    categoryLabel: '2FA & Security',
+    question: 'How do I set up or troubleshoot 2-Step Verification (2FA)?',
+    answer:
+      'Two-step verification protects your account even if your password is exposed. If a 6-digit authenticator code is rejected, clock drift is the most common cause.',
+    steps: [
+      'Enable automatic date and time sync (NTP) on both your phone and computer.',
+      'Wait for the next 30-second code window and enter the fresh code with no spaces.',
+      'If you lost your authenticator device, use a saved recovery code or open a security support ticket below.',
+    ],
+    link: { label: 'Review Account Security', href: '/my/account' },
+  },
+  {
+    id: 'account-compromised',
+    category: 'security',
+    categoryLabel: '2FA & Security',
+    question: 'What should I do if I suspect someone accessed my account?',
+    answer:
+      'Act quickly to lock out unauthorized sessions, verify recent trades and Robux transactions, and rotate your password.',
+    steps: [
+      'Change your password to a unique passphrase you do not use anywhere else.',
+      'Check /transactions and /trades for any unauthorized transfers or listings.',
+      'Never paste browser cookies, session tokens, or password hashes into any script or chat message.',
+      'Revoke unknown sessions and sign out from /logout.',
+    ],
+    link: { label: 'Check Transaction History', href: '/transactions' },
+  },
+  {
+    id: 'phishing-privacy',
+    category: 'security',
+    categoryLabel: '2FA & Security',
+    question: 'How does this portal protect my privacy and block phishing?',
+    answer:
+      'All assets, fonts, thumbnails, and 3D renderers are served same-origin with zero third-party ad trackers or analytics scripts.',
+    steps: [
+      'Always verify the browser address bar before entering credentials.',
+      'Ignore free Robux links, external token grabbers, and unsolicited Discord or chat prompts.',
+      'Read the full privacy details at /info/privacy.',
+    ],
+    link: { label: 'Read Privacy Policy', href: '/info/privacy' },
+  },
+  {
+    id: 'redeem-gift-card',
+    category: 'billing',
+    categoryLabel: 'Robux & Billing',
+    question: 'My gift card or promo code will not redeem.',
+    answer:
+      'Codes are sensitive to typos, extra whitespace, and character substitutions such as 0 vs O or 1 vs I. Each code can only be redeemed once.',
+    steps: [
+      'Paste or re-type the code carefully on /redeem without leading or trailing spaces.',
+      'Confirm the code has not already been redeemed by checking /transactions.',
+      'If a valid code still fails, include the masked code prefix and exact error message in a Billing ticket below.',
+    ],
+    link: { label: 'Redeem a Code', href: '/redeem' },
+  },
+  {
+    id: 'robux-tix-missing',
+    category: 'billing',
+    categoryLabel: 'Robux & Billing',
+    question: 'Why did my Robux or Tix balance not update after a purchase or trade?',
+    answer:
+      'Balances in the top navigation bar cache briefly across pages. Refreshing the page or opening the transaction ledger fetches the latest settled balance.',
+    steps: [
+      'Hard-refresh the page (Ctrl+Shift+R on Linux/Windows or Cmd+Shift+R on macOS).',
+      'Inspect /transactions to verify whether the entry settled, failed, or is pending.',
+      'Check /tix for daily reward eligibility if you expected a Tix payout.',
+    ],
+    link: { label: 'Open Transaction Ledger', href: '/transactions' },
+  },
+  {
+    id: 'studio-launch-trouble',
+    category: 'studio',
+    categoryLabel: 'Studio & Creator',
+    question: 'Roblox Studio will not open or my place fails to publish.',
+    answer:
+      'You can build directly in the browser at /studio or download the native/Linux Studio build from /download. Publishing failures are usually caused by invalid XML/binary place data or missing permissions.',
+    steps: [
+      'Check the Service Status panel above to verify roblox_archive and rcc_rooms are Ready.',
+      'Confirm your file uses a valid .rbxl or .rbxlx extension before uploading in /create.',
+      'Open browser DevTools (F12) Console and Network tabs to capture any HTTP 4xx/5xx error when saving or publishing.',
+      'If a group place fails to save, verify your role in /communities has edit permissions.',
+    ],
+    link: { label: 'Launch Web Studio', href: '/studio' },
+  },
+  {
+    id: 'luau-script-debug',
+    category: 'studio',
+    categoryLabel: 'Studio & Creator',
+    question: 'My Luau scripts or UI objects behave unexpectedly in Studio.',
+    answer:
+      'Verify service paths, instance parent hierarchy, and client vs server script context. LocalScripts do not run under ServerScriptService.',
+    steps: [
+      'Check Output logs in /studio for nil index errors or missing child warnings.',
+      'Confirm Script objects live in ServerScriptService/Workspace and LocalScripts in StarterPlayerScripts/StarterGui.',
+      'Test with a minimal reproduction place before deploying complex plugins.',
+    ],
+    link: { label: 'Open Creator Hub', href: '/create' },
+  },
+  {
+    id: 'webclient-wasm-error',
+    category: 'technical',
+    categoryLabel: 'Technical & Linux',
+    question: 'Experiences stay stuck loading or show a WebGL / WASM error.',
+    answer:
+      'The browser client requires hardware-accelerated WebGL and a healthy webclient_wasm subsystem. Stale service worker caches can also interrupt loading.',
+    steps: [
+      'Check the webclient_wasm row in the live Service Status indicator at the top of this page.',
+      'Confirm WebGL acceleration is enabled in your browser settings.',
+      'Clear site storage / unregister the service worker in DevTools Application tab, then reload.',
+      'On Linux, try the desktop client instructions at /download if browser GPU drivers are restricted.',
+    ],
+    link: { label: 'Download & Linux Guide', href: '/download' },
+  },
+  {
+    id: 'high-latency-disconnect',
+    category: 'technical',
+    categoryLabel: 'Technical & Linux',
+    question: 'How do I fix high latency, rubber-banding, or frequent disconnects?',
+    answer:
+      'Connection drops happen when the relay or room host hits capacity, or when local packet loss interrupts the WebSocket/WebTransport session.',
+    steps: [
+      'Check rcc_rooms capacity and hwpk_remote status in the Service Status panel above.',
+      'Close heavy background downloads or VPN hops that add jitter.',
+      'Rejoin from /charts to connect to an available room.',
+    ],
+    link: { label: 'Browse Live Charts', href: '/charts' },
+  },
+  {
+    id: 'report-safety',
+    category: 'safety',
+    categoryLabel: 'Safety & Moderation',
+    question: 'How do I report harassment, exploits, or unsafe content?',
+    answer:
+      'Include the username, place ID, approximate timestamp, and a clear description of the violation so moderators can review the incident accurately.',
+    steps: [
+      'Review what violates platform rules on /info/community-guidelines.',
+      'Record the offending username and place ID if the issue occurred in an experience.',
+      'Submit the Contact Support form below with category "Safety & Moderation".',
+    ],
+    link: { label: 'Community Standards', href: '/info/community-guidelines' },
+  },
+  {
+    id: 'parent-controls',
+    category: 'safety',
+    categoryLabel: 'Safety & Moderation',
+    question: 'Where can parents and guardians review privacy and safety settings?',
+    answer:
+      'Parents can review account activity, active login sessions, display name, and privacy practices directly inside the account portal.',
+    steps: [
+      'Read /info/parents for an overview of family safety practices.',
+      'Open /my/account to review sessions, password, and theme preferences.',
+      'Review /info/terms for full platform rules.',
+    ],
+    link: { label: 'Information for Parents', href: '/info/parents' },
   },
 ];
 ---
 <Shell title="Roblox Support" activePath="/support">
-  <div class="rbx-page-header">
-    <div>
-      <h1 class="rbx-page-title">Roblox Support</h1>
-      <p style="margin:4px 0 0;color:var(--rbx-text-muted);font-size:14px">
-        Search help topics or submit a support inquiry for your Roblox account.
+  <section class="rbx-sup-hero" aria-label="Help Center search">
+    <div class="rbx-sup-hero-inner">
+      <div class="rbx-sup-eyebrow">Roblox Help Center</div>
+      <h1 class="rbx-sup-hero-title">How can we help you?</h1>
+      <p class="rbx-sup-hero-subtitle">
+        Search troubleshooting guides, inspect live service status, or log a support reference ticket.
       </p>
-    </div>
-    <input
-      id="support-filter"
-      type="search"
-      class="rbx-input"
-      placeholder="Filter help topics..."
-      style="width:260px"
-    />
-  </div>
 
-  <section class="rbx-section">
+      <div class="rbx-sup-search-wrap">
+        <input
+          id="support-filter"
+          type="search"
+          class="rbx-input rbx-sup-search-input"
+          placeholder="Search help articles, 2FA, Robux, Studio, WASM errors... (press /)"
+          aria-label="Search help topics and FAQ"
+          autocomplete="off"
+        />
+        <button id="support-filter-clear" type="button" class="rbx-sup-search-clear" hidden aria-label="Clear search">
+          Clear
+        </button>
+      </div>
+
+      <div class="rbx-sup-chips" role="group" aria-label="Filter by category">
+        {filterCategories.map((cat) => (
+          <button
+            type="button"
+            class="rbx-sup-chip"
+            data-filter-cat={cat.id}
+            aria-pressed={cat.id === 'all' ? 'true' : 'false'}
+          >
+            {cat.label}
+          </button>
+        ))}
+      </div>
+      <p id="support-match-count" class="rbx-sup-match-count" aria-live="polite"></p>
+    </div>
+  </section>
+
+  <section class="rbx-panel rbx-sup-status-panel" aria-labelledby="sup-status-heading">
+    <div class="rbx-sup-status-top">
+      <div class="rbx-sup-status-summary">
+        <span id="sup-status-dot" class="rbx-sup-dot rbx-sup-dot--loading" aria-hidden="true"></span>
+        <div>
+          <h2 id="sup-status-heading" class="rbx-sup-status-title">System Status</h2>
+          <p id="sup-status-detail" class="rbx-sup-status-detail" aria-live="polite">
+            Checking /roblox/healthz...
+          </p>
+        </div>
+      </div>
+      <div class="rbx-sup-status-actions">
+        <span id="sup-status-uptime" class="rbx-sup-uptime" hidden></span>
+        <span id="sup-status-checked" class="rbx-sup-checked"></span>
+        <button id="sup-status-refresh" type="button" class="rbx-btn rbx-btn-secondary rbx-sup-btn-sm">
+          Refresh
+        </button>
+        <button
+          id="sup-status-toggle"
+          type="button"
+          class="rbx-btn rbx-btn-secondary rbx-sup-btn-sm"
+          aria-expanded="false"
+          aria-controls="sup-subsystems-grid"
+        >
+          Details
+        </button>
+      </div>
+    </div>
+
+    <div id="sup-subsystems-grid" class="rbx-sup-subsystems" hidden>
+      <div class="rbx-sup-sub-card" data-sub="postgres">
+        <div class="rbx-sup-sub-head">
+          <span class="rbx-sup-sub-name">Database &amp; Sessions</span>
+          <span class="rbx-sup-sub-badge">Checking</span>
+        </div>
+        <div class="rbx-sup-sub-meta">postgres</div>
+      </div>
+      <div class="rbx-sup-sub-card" data-sub="rcc_rooms">
+        <div class="rbx-sup-sub-head">
+          <span class="rbx-sup-sub-name">Game Servers (RCC)</span>
+          <span class="rbx-sup-sub-badge">Checking</span>
+        </div>
+        <div class="rbx-sup-sub-meta">rcc_rooms</div>
+      </div>
+      <div class="rbx-sup-sub-card" data-sub="roblox_archive">
+        <div class="rbx-sup-sub-head">
+          <span class="rbx-sup-sub-name">Experience Archive</span>
+          <span class="rbx-sup-sub-badge">Checking</span>
+        </div>
+        <div class="rbx-sup-sub-meta">roblox_archive</div>
+      </div>
+      <div class="rbx-sup-sub-card" data-sub="webclient_wasm">
+        <div class="rbx-sup-sub-head">
+          <span class="rbx-sup-sub-name">Web Client (WASM)</span>
+          <span class="rbx-sup-sub-badge">Checking</span>
+        </div>
+        <div class="rbx-sup-sub-meta">webclient_wasm</div>
+      </div>
+      <div class="rbx-sup-sub-card" data-sub="hwpk_remote">
+        <div class="rbx-sup-sub-head">
+          <span class="rbx-sup-sub-name">Relay Remote (HWPK)</span>
+          <span class="rbx-sup-sub-badge">Checking</span>
+        </div>
+        <div class="rbx-sup-sub-meta">hwpk_remote</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="rbx-section" aria-labelledby="sup-topics-heading">
+    <div class="rbx-section-head">
+      <h2 id="sup-topics-heading" class="rbx-section-title">Browse by Category</h2>
+      <a href="#contact-support" class="rbx-see-all">Contact Support &darr;</a>
+    </div>
     <div id="support-topics-grid" class="rbx-support-grid">
       {helpTopics.map((topic) => (
-        <article class="rbx-panel rbx-support-card" data-topic-text={`${topic.title} ${topic.summary}`.toLowerCase()}>
-          <h2 style="margin:0 0 6px;font-size:17px">{topic.title}</h2>
-          <p style="margin:0 0 12px;font-size:13px;color:var(--rbx-text-secondary)">{topic.summary}</p>
-          <div style="display:flex;flex-direction:column;gap:6px;margin-top:auto">
+        <article
+          class="rbx-panel rbx-support-card"
+          data-cat={topic.category}
+          data-search-text={`${topic.title} ${topic.summary} ${topic.keywords}`.toLowerCase()}
+        >
+          <h3 class="rbx-support-card-title">{topic.title}</h3>
+          <p class="rbx-support-card-summary">{topic.summary}</p>
+          <div class="rbx-support-card-links">
             {topic.links.map((l) => (
-              <a href={l.href} style="font-size:13px;font-weight:600;color:var(--color-content-link)">
+              <a href={l.href} class="rbx-support-card-link">
                 {l.label} &rarr;
               </a>
             ))}
@@ -94,103 +470,1323 @@ const helpTopics = [
     </div>
   </section>
 
-  <section class="rbx-panel" style="max-width:680px">
-    <h2 style="margin:0 0 6px;font-size:19px">Contact Support</h2>
-    <p style="margin:0 0 16px;font-size:13px;color:var(--rbx-text-muted)">
-      Need help with a specific issue? Fill out the form below to generate a support reference ticket.
-    </p>
-
-    <div id="support-ticket-result" class="rbx-alert rbx-alert-info" hidden></div>
-
-    <form id="support-ticket-form">
-      <div class="rbx-two-col" style="gap:12px">
-        <div class="rbx-field">
-          <label class="rbx-label" for="sup-user">Username</label>
-          <input id="sup-user" name="username" class="rbx-input" placeholder="Your Roblox username" required />
-        </div>
-        <div class="rbx-field">
-          <label class="rbx-label" for="sup-email">Email Address</label>
-          <input id="sup-email" name="email" type="email" class="rbx-input" placeholder="you@example.com" required />
-        </div>
+  <section class="rbx-section" aria-labelledby="sup-faq-heading">
+    <div class="rbx-section-head">
+      <h2 id="sup-faq-heading" class="rbx-section-title">Frequently Asked Questions &amp; Guides</h2>
+      <div class="rbx-sup-faq-tools">
+        <button id="sup-expand-all" type="button" class="rbx-sup-text-btn">Expand all</button>
+        <button id="sup-collapse-all" type="button" class="rbx-sup-text-btn">Collapse all</button>
       </div>
+    </div>
 
-      <div class="rbx-two-col" style="gap:12px">
-        <div class="rbx-field">
-          <label class="rbx-label" for="sup-cat">Help Category</label>
-          <select id="sup-cat" name="category" class="rbx-select">
-            <option value="account">Account &amp; Login</option>
-            <option value="billing">Robux &amp; Marketplace</option>
-            <option value="technical">Technical / WASM / Linux App</option>
-            <option value="moderation">Safety &amp; Moderation</option>
-            <option value="creator">Creator &amp; Places</option>
-          </select>
-        </div>
-        <div class="rbx-field">
-          <label class="rbx-label" for="sup-dev">Device / Platform</label>
-          <select id="sup-dev" name="device" class="rbx-select">
-            <option value="linux">Linux Desktop App</option>
-            <option value="web">Web Browser (Desktop)</option>
-            <option value="pwa">Installed PWA</option>
-            <option value="mobile">Mobile Browser</option>
-          </select>
-        </div>
-      </div>
+    <div id="support-faq-list" class="rbx-sup-faq-list">
+      {faqItems.map((item) => (
+        <details
+          id={`faq-${item.id}`}
+          class="rbx-panel rbx-sup-faq-item"
+          data-cat={item.category}
+          data-faq-id={item.id}
+          data-search-text={`${item.categoryLabel} ${item.question} ${item.answer} ${(item.steps || []).join(' ')}`.toLowerCase()}
+        >
+          <summary class="rbx-sup-faq-summary">
+            <span class="rbx-sup-faq-q">{item.question}</span>
+            <span class="rbx-sup-faq-tag">{item.categoryLabel}</span>
+          </summary>
+          <div class="rbx-sup-faq-body">
+            <p class="rbx-sup-faq-answer">{item.answer}</p>
+            {item.steps && item.steps.length > 0 && (
+              <ol class="rbx-sup-faq-steps">
+                {item.steps.map((step) => (
+                  <li>{step}</li>
+                ))}
+              </ol>
+            )}
+            <div class="rbx-sup-faq-footer">
+              <div class="rbx-sup-faq-helpful" data-helpful-for={item.id}>
+                <span>Was this helpful?</span>
+                <button type="button" class="rbx-sup-helpful-btn" data-vote="yes" aria-pressed="false">Yes</button>
+                <button type="button" class="rbx-sup-helpful-btn" data-vote="no" aria-pressed="false">No</button>
+                <span class="rbx-sup-helpful-msg" aria-live="polite"></span>
+              </div>
+              <div class="rbx-sup-faq-actions">
+                {item.link && (
+                  <a href={item.link.href} class="rbx-support-card-link">
+                    {item.link.label} &rarr;
+                  </a>
+                )}
+                <button type="button" class="rbx-sup-copy-btn" data-copy-anchor={`faq-${item.id}`}>
+                  Copy link
+                </button>
+              </div>
+            </div>
+          </div>
+        </details>
+      ))}
+    </div>
 
-      <div class="rbx-field">
-        <label class="rbx-label" for="sup-desc">Description of Issue</label>
-        <textarea
-          id="sup-desc"
-          name="description"
-          class="rbx-textarea"
-          rows="4"
-          placeholder="Describe what happened, including any place ID or error message..."
-          required
-        ></textarea>
-      </div>
-
-      <button type="submit" class="rbx-btn rbx-btn-primary">Submit Support Request</button>
-    </form>
+    <div id="support-empty-state" class="rbx-panel rbx-sup-empty" hidden>
+      <p style="margin:0 0 10px;font-weight:700">No help topics or guides matched your search.</p>
+      <p style="margin:0 0 14px;color:var(--rbx-text-muted);font-size:13px">
+        Try a shorter keyword or submit a support request below with the error details.
+      </p>
+      <button id="support-reset-btn" type="button" class="rbx-btn rbx-btn-secondary">Reset Filters</button>
+    </div>
   </section>
 
-  <style>
+  <section id="contact-support" class="rbx-sup-contact-grid" aria-labelledby="sup-contact-heading">
+    <div class="rbx-panel rbx-sup-form-panel">
+      <h2 id="sup-contact-heading" class="rbx-sup-form-title">Contact Support</h2>
+      <p class="rbx-sup-form-sub">
+        Need help with a specific issue? Fill out the form below to generate a local support reference ticket.
+      </p>
+
+      <div id="support-ticket-result" class="rbx-alert rbx-alert-info" role="status" hidden></div>
+      <div id="support-ticket-error" class="rbx-alert rbx-alert-error" role="alert" hidden></div>
+
+      <form id="support-ticket-form" novalidate>
+        <div class="rbx-two-col" style="gap:12px">
+          <div class="rbx-field">
+            <label class="rbx-label" for="sup-user">Username</label>
+            <input id="sup-user" name="username" class="rbx-input" placeholder="Your Roblox username" required />
+          </div>
+          <div class="rbx-field">
+            <label class="rbx-label" for="sup-email">Email Address</label>
+            <input id="sup-email" name="email" type="email" class="rbx-input" placeholder="you@example.com" required />
+          </div>
+        </div>
+
+        <div class="rbx-two-col" style="gap:12px">
+          <div class="rbx-field">
+            <label class="rbx-label" for="sup-cat">Help Category</label>
+            <select id="sup-cat" name="category" class="rbx-select">
+              <option value="account">Account &amp; Login</option>
+              <option value="security">2FA &amp; Account Security</option>
+              <option value="billing">Robux, Tix &amp; Marketplace</option>
+              <option value="studio">Studio &amp; Creator</option>
+              <option value="technical">Technical / WASM / Linux App</option>
+              <option value="safety">Safety &amp; Moderation</option>
+            </select>
+          </div>
+          <div class="rbx-field">
+            <label class="rbx-label" for="sup-dev">Device / Platform</label>
+            <select id="sup-dev" name="device" class="rbx-select">
+              <option value="linux">Linux Desktop App</option>
+              <option value="web">Web Browser (Desktop)</option>
+              <option value="pwa">Installed PWA</option>
+              <option value="windows">Windows Client / Studio</option>
+              <option value="macos">macOS Client / Studio</option>
+              <option value="mobile">Mobile Browser</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="rbx-two-col" style="gap:12px">
+          <div class="rbx-field">
+            <label class="rbx-label" for="sup-subject">Subject</label>
+            <input id="sup-subject" name="subject" class="rbx-input" placeholder="Brief summary of the issue" required />
+          </div>
+          <div class="rbx-field">
+            <label class="rbx-label" for="sup-place">Place ID or Error Code (optional)</label>
+            <input id="sup-place" name="placeId" class="rbx-input" placeholder="e.g. 1818 or HTTP 503" />
+          </div>
+        </div>
+
+        <div class="rbx-field">
+          <label class="rbx-label" for="sup-desc">Description of Issue</label>
+          <textarea
+            id="sup-desc"
+            name="description"
+            class="rbx-textarea"
+            rows="4"
+            placeholder="Describe what happened, what you expected, and steps to reproduce..."
+            required
+          ></textarea>
+        </div>
+
+        <button type="submit" class="rbx-btn rbx-btn-primary">Submit Support Request</button>
+      </form>
+    </div>
+
+    <aside class="rbx-panel rbx-sup-side-panel">
+      <h3 class="rbx-sup-side-title">Recent Reference Tickets</h3>
+      <p class="rbx-sup-side-sub">Saved locally in this browser so you can copy your ticket IDs anytime.</p>
+      <div id="support-ticket-history" class="rbx-sup-history">
+        <p class="rbx-sup-history-empty">No tickets logged in this browser yet.</p>
+      </div>
+      <button id="support-history-clear" type="button" class="rbx-sup-text-btn" hidden>Clear local history</button>
+
+      <div class="rbx-sup-quick-links">
+        <h3 class="rbx-sup-side-title">Quick Resources</h3>
+        <a href="/info/community-guidelines" class="rbx-support-card-link">Community Standards &rarr;</a>
+        <a href="/info/parents" class="rbx-support-card-link">Information for Parents &rarr;</a>
+        <a href="/info/privacy" class="rbx-support-card-link">Privacy Policy &rarr;</a>
+        <a href="/info/terms" class="rbx-support-card-link">Terms of Use &rarr;</a>
+        <a href="/download" class="rbx-support-card-link">Download &amp; Linux Setup &rarr;</a>
+      </div>
+    </aside>
+  </section>
+
+  <style is:global>
+    .rbx-sup-hero {
+      margin-bottom: 18px;
+      padding: 28px 24px;
+      border-radius: var(--rbx-radius-lg, 12px);
+      border: 1px solid var(--rbx-border);
+      background: linear-gradient(135deg, var(--rbx-surface) 0%, var(--rbx-surface-raised, var(--rbx-bg)) 100%);
+    }
+
+    :root[data-theme='dark'] .rbx-sup-hero {
+      background: linear-gradient(135deg, #232527 0%, #1d1f23 100%);
+      border-color: #393b3d;
+    }
+
+    .rbx-sup-hero-inner {
+      max-width: 760px;
+      margin: 0 auto;
+      text-align: center;
+    }
+
+    .rbx-sup-eyebrow {
+      display: inline-block;
+      margin-bottom: 8px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--color-content-link, #335fff);
+      background: rgba(51, 95, 255, 0.1);
+    }
+
+    :root[data-theme='dark'] .rbx-sup-eyebrow {
+      color: #8ab4ff;
+      background: rgba(102, 153, 255, 0.16);
+    }
+
+    .rbx-sup-hero-title {
+      margin: 0 0 8px;
+      font-size: 30px;
+      font-weight: 800;
+      line-height: 1.15;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-sup-hero-subtitle {
+      margin: 0 auto 18px;
+      max-width: 560px;
+      font-size: 14px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-sup-search-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      max-width: 620px;
+      margin: 0 auto 14px;
+    }
+
+    .rbx-sup-search-input {
+      width: 100%;
+      height: 44px;
+      padding: 0 72px 0 14px;
+      font-size: 14px;
+      border-radius: 10px;
+      background: var(--rbx-bg);
+      color: var(--rbx-text-primary);
+      border: 1px solid var(--rbx-border-strong, var(--rbx-border));
+    }
+
+    :root[data-theme='dark'] .rbx-sup-search-input {
+      background: #141618;
+      border-color: #4b4e52;
+      color: #f7f7f8;
+    }
+
+    .rbx-sup-search-clear {
+      position: absolute;
+      right: 8px;
+      height: 28px;
+      padding: 0 10px;
+      border: 1px solid var(--rbx-border);
+      border-radius: 6px;
+      background: var(--rbx-surface);
+      color: var(--rbx-text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .rbx-sup-chips {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    .rbx-sup-chip {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      color: var(--rbx-text-secondary);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .rbx-sup-chip:hover {
+      border-color: var(--rbx-border-strong, var(--rbx-text-muted));
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-sup-chip[aria-pressed='true'] {
+      background: #272930;
+      border-color: #272930;
+      color: #ffffff;
+    }
+
+    :root[data-theme='dark'] .rbx-sup-chip {
+      background: #2b2d30;
+      border-color: #3f4246;
+      color: #d5d7dd;
+    }
+
+    :root[data-theme='dark'] .rbx-sup-chip[aria-pressed='true'] {
+      background: #f7f7f8;
+      border-color: #f7f7f8;
+      color: #191b1d;
+    }
+
+    .rbx-sup-match-count {
+      margin: 10px 0 0;
+      min-height: 18px;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    /* Live Status Banner */
+    .rbx-sup-status-panel {
+      margin-bottom: 24px;
+      padding: 14px 18px;
+    }
+
+    .rbx-sup-status-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .rbx-sup-status-summary {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .rbx-sup-dot {
+      width: 12px;
+      height: 12px;
+      flex: 0 0 12px;
+      border-radius: 50%;
+      background: #8a8d91;
+    }
+
+    .rbx-sup-dot--ready {
+      background: #00b06f;
+      box-shadow: 0 0 0 4px rgba(0, 176, 111, 0.2);
+    }
+
+    .rbx-sup-dot--degraded {
+      background: #f68802;
+      box-shadow: 0 0 0 4px rgba(246, 136, 2, 0.22);
+    }
+
+    .rbx-sup-dot--offline {
+      background: #e2231a;
+      box-shadow: 0 0 0 4px rgba(226, 35, 26, 0.2);
+    }
+
+    .rbx-sup-status-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-sup-status-detail {
+      margin: 2px 0 0;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-sup-status-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .rbx-sup-uptime,
+    .rbx-sup-checked {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      white-space: nowrap;
+    }
+
+    .rbx-sup-btn-sm {
+      height: 30px;
+      padding: 0 12px;
+      font-size: 12px;
+    }
+
+    .rbx-sup-subsystems {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--rbx-border);
+    }
+
+    .rbx-sup-sub-card {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-bg);
+    }
+
+    :root[data-theme='dark'] .rbx-sup-sub-card {
+      background: #1a1c1f;
+      border-color: #393b3d;
+    }
+
+    .rbx-sup-sub-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+
+    .rbx-sup-sub-name {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-sup-sub-badge {
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: rgba(138, 141, 145, 0.2);
+      color: var(--rbx-text-secondary);
+      white-space: nowrap;
+    }
+
+    .rbx-sup-sub-badge--ok {
+      background: rgba(0, 176, 111, 0.16);
+      color: #008a56;
+    }
+
+    :root[data-theme='dark'] .rbx-sup-sub-badge--ok {
+      color: #4ce0a3;
+    }
+
+    .rbx-sup-sub-badge--fail {
+      background: rgba(226, 35, 26, 0.16);
+      color: #c81e16;
+    }
+
+    :root[data-theme='dark'] .rbx-sup-sub-badge--fail {
+      color: #ff7b74;
+    }
+
+    .rbx-sup-sub-meta {
+      font-size: 11px;
+      color: var(--rbx-text-muted);
+      word-break: break-word;
+    }
+
+    /* Category Cards */
     .rbx-support-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-      gap: 16px;
+      grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+      gap: 14px;
     }
 
     .rbx-support-card {
       display: flex;
       flex-direction: column;
+      padding: 16px;
+    }
+
+    .rbx-support-card-title {
+      margin: 0 0 6px;
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-support-card-summary {
+      margin: 0 0 12px;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-support-card-links {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: auto;
+    }
+
+    .rbx-support-card-link {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--color-content-link, #335fff);
+    }
+
+    .rbx-support-card-link:hover {
+      text-decoration: underline;
+    }
+
+    /* FAQ Accordion */
+    .rbx-sup-faq-tools {
+      display: flex;
+      gap: 12px;
+    }
+
+    .rbx-sup-text-btn {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--color-content-link, #335fff);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .rbx-sup-text-btn:hover {
+      text-decoration: underline;
+    }
+
+    .rbx-sup-faq-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .rbx-sup-faq-item {
+      padding: 0;
+      overflow: hidden;
+    }
+
+    .rbx-sup-faq-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 16px;
+      list-style: none;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .rbx-sup-faq-summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .rbx-sup-faq-summary:hover {
+      background: var(--color-state-hover, rgba(0, 0, 0, 0.04));
+    }
+
+    .rbx-sup-faq-q {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-sup-faq-tag {
+      flex: 0 0 auto;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--rbx-border);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--rbx-text-muted);
+      white-space: nowrap;
+    }
+
+    .rbx-sup-faq-body {
+      padding: 0 16px 14px;
+      border-top: 1px solid var(--rbx-border);
+    }
+
+    .rbx-sup-faq-answer {
+      margin: 12px 0 10px;
+      font-size: 14px;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-sup-faq-steps {
+      margin: 0 0 12px;
+      padding-left: 20px;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+      line-height: 1.55;
+    }
+
+    .rbx-sup-faq-steps li + li {
+      margin-top: 4px;
+    }
+
+    .rbx-sup-faq-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 8px;
+    }
+
+    .rbx-sup-faq-helpful {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-sup-helpful-btn,
+    .rbx-sup-copy-btn {
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 6px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-bg);
+      color: var(--rbx-text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .rbx-sup-helpful-btn[aria-pressed='true'] {
+      border-color: #00b06f;
+      background: rgba(0, 176, 111, 0.14);
+      color: #008a56;
+    }
+
+    :root[data-theme='dark'] .rbx-sup-helpful-btn[aria-pressed='true'] {
+      color: #4ce0a3;
+    }
+
+    .rbx-sup-helpful-msg {
+      color: var(--rbx-text-muted);
+      font-size: 12px;
+    }
+
+    .rbx-sup-faq-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .rbx-sup-empty {
+      margin-top: 12px;
+      text-align: center;
+      padding: 28px 16px;
+    }
+
+    /* Contact & History */
+    .rbx-sup-contact-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.8fr) minmax(260px, 1fr);
+      gap: 16px;
+      align-items: start;
+      margin-bottom: 24px;
+    }
+
+    .rbx-sup-form-panel,
+    .rbx-sup-side-panel {
+      padding: 20px;
+    }
+
+    .rbx-sup-form-title {
+      margin: 0 0 6px;
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-sup-form-sub,
+    .rbx-sup-side-sub {
+      margin: 0 0 14px;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-sup-side-title {
+      margin: 0 0 6px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-sup-history {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .rbx-sup-history-empty {
+      margin: 0;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-sup-ticket-item {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-bg);
+      font-size: 12px;
+    }
+
+    :root[data-theme='dark'] .rbx-sup-ticket-item {
+      background: #1a1c1f;
+      border-color: #393b3d;
+    }
+
+    .rbx-sup-ticket-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .rbx-sup-ticket-id {
+      font-family: var(--rbx-font-mono);
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-sup-ticket-copy {
+      height: 22px;
+      padding: 0 7px;
+      border-radius: 5px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      color: var(--rbx-text-secondary);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .rbx-sup-ticket-copy:hover {
+      color: var(--rbx-text-primary);
+      border-color: var(--rbx-border-strong, var(--rbx-text-muted));
+    }
+
+    :root[data-theme='dark'] .rbx-sup-form-panel .rbx-alert-error {
+      color: #ff9a94;
+    }
+
+    .rbx-sup-ticket-subj {
+      margin: 3px 0 2px;
+      color: var(--rbx-text-secondary);
+      font-weight: 600;
+    }
+
+    .rbx-sup-ticket-meta {
+      color: var(--rbx-text-muted);
+      font-size: 11px;
+    }
+
+    .rbx-sup-quick-links {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--rbx-border);
+    }
+
+    :root[data-theme='dark'] .rbx-sup-form-panel .rbx-input,
+    :root[data-theme='dark'] .rbx-sup-form-panel .rbx-select,
+    :root[data-theme='dark'] .rbx-sup-form-panel .rbx-textarea {
+      background: #141618;
+      border-color: #4b4e52;
+      color: #f7f7f8;
+    }
+
+    .rbx-sup-chip:focus-visible,
+    .rbx-sup-faq-summary:focus-visible,
+    .rbx-sup-helpful-btn:focus-visible,
+    .rbx-sup-copy-btn:focus-visible,
+    .rbx-sup-search-clear:focus-visible {
+      outline: 2px solid var(--color-content-link, #335fff);
+      outline-offset: 2px;
+    }
+
+    @media (max-width: 820px) {
+      .rbx-sup-contact-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .rbx-sup-hero {
+        padding: 20px 14px;
+      }
+
+      .rbx-sup-hero-title {
+        font-size: 24px;
+      }
+
+      .rbx-sup-faq-summary {
+        flex-direction: column;
+        align-items: flex-start;
+      }
     }
   </style>
 
   <script>
-    const filterInput = document.getElementById('support-filter') as HTMLInputElement | null;
-    const cards = Array.from(document.querySelectorAll<HTMLElement>('.rbx-support-card'));
+    interface HealthSubsystem {
+      ok?: boolean;
+      reason?: string;
+      pool_active?: number;
+      pool_max?: number;
+      active?: number;
+      capacity?: number;
+      players?: number;
+      games?: number;
+      size_bytes?: number;
+      present?: boolean;
+      valid_magic?: boolean;
+      configured?: boolean;
+      scheme?: string;
+    }
 
-    filterInput?.addEventListener('input', () => {
-      const q = filterInput.value.trim().toLowerCase();
-      cards.forEach((card) => {
-        const text = card.dataset.topicText || '';
-        card.hidden = q.length > 0 && !text.includes(q);
+    interface HealthPayload {
+      status?: string;
+      ready?: boolean;
+      uptime_seconds?: number;
+      failing?: string[];
+      subsystems?: Record<string, HealthSubsystem>;
+    }
+
+    interface SavedTicket {
+      refId: string;
+      username: string;
+      category: string;
+      device?: string;
+      placeId?: string;
+      subject: string;
+      createdAt: string;
+    }
+
+    const TICKETS_KEY = 'rbx-support-tickets';
+    const HELPFUL_KEY = 'rbx-support-helpful';
+
+    // --- Live /roblox/healthz status ---
+    const statusDot = document.getElementById('sup-status-dot');
+    const statusTitle = document.getElementById('sup-status-heading');
+    const statusDetail = document.getElementById('sup-status-detail');
+    const statusUptime = document.getElementById('sup-status-uptime');
+    const statusChecked = document.getElementById('sup-status-checked');
+    const statusRefreshBtn = document.getElementById('sup-status-refresh') as HTMLButtonElement | null;
+    const statusToggleBtn = document.getElementById('sup-status-toggle') as HTMLButtonElement | null;
+    const subsystemsGrid = document.getElementById('sup-subsystems-grid');
+
+    function formatUptime(seconds: number): string {
+      if (!Number.isFinite(seconds) || seconds < 0) return '';
+      const s = Math.floor(seconds);
+      if (s < 60) return `Uptime ${s}s`;
+      const m = Math.floor(s / 60);
+      if (m < 60) return `Uptime ${m}m`;
+      const h = Math.floor(m / 60);
+      if (h < 24) return `Uptime ${h}h ${m % 60}m`;
+      const d = Math.floor(h / 24);
+      return `Uptime ${d}d ${h % 24}h`;
+    }
+
+    function describeSubsystem(name: string, sub: HealthSubsystem): string {
+      const parts: string[] = [];
+      if (name === 'postgres' && typeof sub.pool_active === 'number' && typeof sub.pool_max === 'number') {
+        parts.push(`pool ${sub.pool_active}/${sub.pool_max}`);
+      } else if (name === 'rcc_rooms') {
+        if (typeof sub.active === 'number' && typeof sub.capacity === 'number') {
+          parts.push(`rooms ${sub.active}/${sub.capacity}`);
+        }
+        if (typeof sub.players === 'number') parts.push(`${sub.players} players`);
+      } else if (name === 'roblox_archive' && typeof sub.games === 'number') {
+        parts.push(`${sub.games} games`);
+      } else if (name === 'webclient_wasm' && typeof sub.size_bytes === 'number' && sub.size_bytes > 0) {
+        parts.push(`${(sub.size_bytes / (1024 * 1024)).toFixed(1)} MB`);
+      } else if (name === 'hwpk_remote' && sub.scheme) {
+        parts.push(sub.configured ? `scheme: ${sub.scheme}` : 'not configured');
+      }
+      if (sub.reason) parts.push(sub.reason);
+      return parts.length > 0 ? parts.join(' - ') : name;
+    }
+
+    async function checkHealth(): Promise<void> {
+      if (statusRefreshBtn) statusRefreshBtn.disabled = true;
+      try {
+        const res = await fetch('/roblox/healthz', { cache: 'no-store' });
+        let data: HealthPayload | null = null;
+        try {
+          data = (await res.json()) as HealthPayload;
+        } catch {
+          data = null;
+        }
+
+        const now = new Date();
+        if (statusChecked) {
+          statusChecked.textContent = `Checked ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+        }
+
+        if (!data || typeof data !== 'object') {
+          if (res.status === 401 || res.status === 403) {
+            if (statusDot) statusDot.className = 'rbx-sup-dot rbx-sup-dot--degraded';
+            if (statusTitle) statusTitle.textContent = 'Status Restricted';
+            if (statusDetail) {
+              statusDetail.textContent =
+                'Detailed /roblox/healthz metrics are restricted to internal probes on this host.';
+            }
+          } else {
+            if (statusDot) statusDot.className = 'rbx-sup-dot rbx-sup-dot--offline';
+            if (statusTitle) statusTitle.textContent = 'Status Unavailable';
+            if (statusDetail) statusDetail.textContent = `Health probe returned HTTP ${res.status}.`;
+          }
+          if (statusUptime) statusUptime.hidden = true;
+          return;
+        }
+
+        const ready = Boolean(data.ready) && res.ok;
+        const failing = Array.isArray(data.failing) ? data.failing : [];
+        if (statusDot) {
+          statusDot.className = `rbx-sup-dot ${ready ? 'rbx-sup-dot--ready' : 'rbx-sup-dot--degraded'}`;
+        }
+        if (statusTitle) {
+          statusTitle.textContent = ready ? 'All Systems Operational' : 'Degraded Service Detected';
+        }
+        if (statusDetail) {
+          statusDetail.textContent = ready
+            ? 'Database, game servers, archive, WASM client, and relay are ready.'
+            : failing.length > 0
+              ? `Degraded subsystems: ${failing.join(', ')}`
+              : `Readiness check returned HTTP ${res.status}.`;
+        }
+        if (statusUptime) {
+          const up = typeof data.uptime_seconds === 'number' ? formatUptime(data.uptime_seconds) : '';
+          statusUptime.textContent = up;
+          statusUptime.hidden = !up;
+        }
+
+        const subs = data.subsystems || {};
+        document.querySelectorAll<HTMLElement>('.rbx-sup-sub-card').forEach((card) => {
+          const key = card.dataset.sub || '';
+          const sub = subs[key];
+          const badge = card.querySelector<HTMLElement>('.rbx-sup-sub-badge');
+          const meta = card.querySelector<HTMLElement>('.rbx-sup-sub-meta');
+          if (!sub) return;
+          const ok = Boolean(sub.ok);
+          if (badge) {
+            badge.textContent = ok ? 'Ready' : 'Degraded';
+            badge.className = `rbx-sup-sub-badge ${ok ? 'rbx-sup-sub-badge--ok' : 'rbx-sup-sub-badge--fail'}`;
+          }
+          if (meta) {
+            meta.textContent = describeSubsystem(key, sub);
+          }
+        });
+      } catch {
+        if (statusDot) statusDot.className = 'rbx-sup-dot rbx-sup-dot--offline';
+        if (statusTitle) statusTitle.textContent = 'Health Check Unreachable';
+        if (statusDetail) statusDetail.textContent = 'Could not reach /roblox/healthz from this browser.';
+        if (statusUptime) statusUptime.hidden = true;
+      } finally {
+        if (statusRefreshBtn) statusRefreshBtn.disabled = false;
+      }
+    }
+
+    statusRefreshBtn?.addEventListener('click', () => {
+      void checkHealth();
+    });
+
+    statusToggleBtn?.addEventListener('click', () => {
+      if (!subsystemsGrid || !statusToggleBtn) return;
+      const open = subsystemsGrid.hidden;
+      subsystemsGrid.hidden = !open;
+      statusToggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      statusToggleBtn.textContent = open ? 'Hide Details' : 'Details';
+    });
+
+    void checkHealth();
+    window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void checkHealth();
+      }
+    }, 60000);
+
+    // --- Search & Category Filter ---
+    const filterInput = document.getElementById('support-filter') as HTMLInputElement | null;
+    const clearBtn = document.getElementById('support-filter-clear') as HTMLButtonElement | null;
+    const resetBtn = document.getElementById('support-reset-btn') as HTMLButtonElement | null;
+    const matchCountEl = document.getElementById('support-match-count');
+    const emptyState = document.getElementById('support-empty-state');
+    const chipBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.rbx-sup-chip'));
+    const topicCards = Array.from(document.querySelectorAll<HTMLElement>('.rbx-support-card'));
+    const faqEls = Array.from(document.querySelectorAll<HTMLDetailsElement>('.rbx-sup-faq-item'));
+    const catSelect = document.getElementById('sup-cat') as HTMLSelectElement | null;
+
+    let activeCat = 'all';
+
+    function applyFilter(): void {
+      const q = (filterInput?.value || '').trim().toLowerCase();
+      if (clearBtn) clearBtn.hidden = q.length === 0;
+
+      let shownTopics = 0;
+      topicCards.forEach((card) => {
+        const catOk = activeCat === 'all' || card.dataset.cat === activeCat;
+        const text = card.dataset.searchText || '';
+        const qOk = q.length === 0 || text.includes(q);
+        const show = catOk && qOk;
+        card.hidden = !show;
+        if (show) shownTopics += 1;
+      });
+
+      let shownFaqs = 0;
+      faqEls.forEach((el) => {
+        const catOk = activeCat === 'all' || el.dataset.cat === activeCat;
+        const text = el.dataset.searchText || '';
+        const qOk = q.length === 0 || text.includes(q);
+        const show = catOk && qOk;
+        el.hidden = !show;
+        if (show) {
+          shownFaqs += 1;
+          if (q.length >= 2) el.open = true;
+        }
+      });
+
+      const total = shownTopics + shownFaqs;
+      if (emptyState) emptyState.hidden = total > 0;
+      if (matchCountEl) {
+        if (q.length > 0 || activeCat !== 'all') {
+          matchCountEl.textContent = `Showing ${shownTopics} topic${shownTopics === 1 ? '' : 's'} and ${shownFaqs} guide${shownFaqs === 1 ? '' : 's'}.`;
+        } else {
+          matchCountEl.textContent = '';
+        }
+      }
+    }
+
+    function setCategory(cat: string): void {
+      activeCat = cat;
+      chipBtns.forEach((btn) => {
+        btn.setAttribute('aria-pressed', btn.dataset.filterCat === cat ? 'true' : 'false');
+      });
+      if (catSelect && cat !== 'all') {
+        const opt = Array.from(catSelect.options).find((o) => o.value === cat);
+        if (opt) catSelect.value = cat;
+      }
+      applyFilter();
+    }
+
+    chipBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setCategory(btn.dataset.filterCat || 'all');
       });
     });
 
+    filterInput?.addEventListener('input', applyFilter);
+    clearBtn?.addEventListener('click', () => {
+      if (filterInput) filterInput.value = '';
+      applyFilter();
+      filterInput?.focus();
+    });
+    resetBtn?.addEventListener('click', () => {
+      if (filterInput) filterInput.value = '';
+      setCategory('all');
+    });
+
+    document.getElementById('sup-expand-all')?.addEventListener('click', () => {
+      faqEls.forEach((el) => {
+        if (!el.hidden) el.open = true;
+      });
+    });
+    document.getElementById('sup-collapse-all')?.addEventListener('click', () => {
+      faqEls.forEach((el) => {
+        el.open = false;
+      });
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      e.preventDefault();
+      filterInput?.focus();
+    });
+
+    // Hydrate query params and hash anchor
+    const params = new URLSearchParams(window.location.search);
+    const paramQ = params.get('q');
+    const paramCat = params.get('category');
+    if (paramQ && filterInput) filterInput.value = paramQ;
+    if (paramCat && chipBtns.some((b) => b.dataset.filterCat === paramCat)) {
+      setCategory(paramCat);
+    } else if (paramQ) {
+      applyFilter();
+    }
+
+    function openHashFaq(): void {
+      const id = window.location.hash.replace(/^#/, '');
+      if (!id.startsWith('faq-')) return;
+      const el = document.getElementById(id) as HTMLDetailsElement | null;
+      if (el) {
+        el.hidden = false;
+        el.open = true;
+        const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
+      }
+    }
+    openHashFaq();
+    window.addEventListener('hashchange', openHashFaq);
+
+    // --- Copy anchor link & helpful feedback ---
+    document.querySelectorAll<HTMLButtonElement>('.rbx-sup-copy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const anchor = btn.dataset.copyAnchor || '';
+        const url = `${window.location.origin}${window.location.pathname}#${anchor}`;
+        try {
+          await navigator.clipboard.writeText(url);
+          btn.textContent = 'Copied';
+        } catch {
+          btn.textContent = 'Unavailable';
+        }
+        window.setTimeout(() => {
+          btn.textContent = 'Copy link';
+        }, 1600);
+      });
+    });
+
+    function loadHelpful(): Record<string, string> {
+      try {
+        const raw = localStorage.getItem(HELPFUL_KEY);
+        return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+      } catch {
+        return {};
+      }
+    }
+
+    const helpfulState = loadHelpful();
+    document.querySelectorAll<HTMLElement>('[data-helpful-for]').forEach((wrap) => {
+      const faqId = wrap.dataset.helpfulFor || '';
+      const msg = wrap.querySelector<HTMLElement>('.rbx-sup-helpful-msg');
+      const btns = Array.from(wrap.querySelectorAll<HTMLButtonElement>('.rbx-sup-helpful-btn'));
+
+      const renderVote = (vote: string) => {
+        btns.forEach((b) => b.setAttribute('aria-pressed', b.dataset.vote === vote ? 'true' : 'false'));
+        if (msg) {
+          msg.textContent = vote === 'yes' ? 'Thanks for the feedback.' : vote === 'no' ? 'Try the ticket form below for more help.' : '';
+        }
+      };
+
+      if (helpfulState[faqId]) renderVote(helpfulState[faqId]);
+
+      btns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const vote = btn.dataset.vote || '';
+          helpfulState[faqId] = vote;
+          try {
+            localStorage.setItem(HELPFUL_KEY, JSON.stringify(helpfulState));
+          } catch {
+            // ignore storage errors
+          }
+          renderVote(vote);
+        });
+      });
+    });
+
+    // --- Support Ticket Form & Local History ---
     const form = document.getElementById('support-ticket-form') as HTMLFormElement | null;
     const resultEl = document.getElementById('support-ticket-result');
+    const errorEl = document.getElementById('support-ticket-error');
+    const userInput = document.getElementById('sup-user') as HTMLInputElement | null;
+    const deviceSelect = document.getElementById('sup-dev') as HTMLSelectElement | null;
+    const historyEl = document.getElementById('support-ticket-history');
+    const clearHistoryBtn = document.getElementById('support-history-clear') as HTMLButtonElement | null;
+
+    let signedInUsername = '';
+
+    function detectDevice(): string {
+      if (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) {
+        return 'pwa';
+      }
+      const ua = navigator.userAgent.toLowerCase();
+      if (/android|iphone|ipad|ipod/.test(ua)) return 'mobile';
+      if (ua.includes('windows')) return 'windows';
+      if (ua.includes('mac os x') || ua.includes('macintosh')) return 'macos';
+      if (ua.includes('linux')) return 'linux';
+      return 'web';
+    }
+
+    const detectedDevice = detectDevice();
+    if (deviceSelect && Array.from(deviceSelect.options).some((o) => o.value === detectedDevice)) {
+      deviceSelect.value = detectedDevice;
+    }
+
+    function loadTickets(): SavedTicket[] {
+      try {
+        const raw = localStorage.getItem(TICKETS_KEY);
+        const parsed = raw ? (JSON.parse(raw) as SavedTicket[]) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function renderTicketHistory(): void {
+      if (!historyEl) return;
+      const tickets = loadTickets();
+      historyEl.textContent = '';
+      if (tickets.length === 0) {
+        const p = document.createElement('p');
+        p.className = 'rbx-sup-history-empty';
+        p.textContent = 'No tickets logged in this browser yet.';
+        historyEl.appendChild(p);
+        if (clearHistoryBtn) clearHistoryBtn.hidden = true;
+        return;
+      }
+      tickets.slice(0, 6).forEach((t) => {
+        const card = document.createElement('div');
+        card.className = 'rbx-sup-ticket-item';
+
+        const headLine = document.createElement('div');
+        headLine.className = 'rbx-sup-ticket-head';
+
+        const idSpan = document.createElement('span');
+        idSpan.className = 'rbx-sup-ticket-id';
+        idSpan.textContent = t.refId;
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'rbx-sup-ticket-copy';
+        copyBtn.textContent = 'Copy';
+        copyBtn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(t.refId);
+            copyBtn.textContent = 'Copied';
+          } catch {
+            copyBtn.textContent = 'Unavailable';
+          }
+          window.setTimeout(() => {
+            copyBtn.textContent = 'Copy';
+          }, 1500);
+        });
+
+        headLine.append(idSpan, copyBtn);
+
+        const subjLine = document.createElement('div');
+        subjLine.className = 'rbx-sup-ticket-subj';
+        subjLine.textContent = t.subject;
+
+        const metaParts = [`@${t.username}`, t.category];
+        if (t.device) metaParts.push(t.device);
+        if (t.placeId) metaParts.push(`ref:${t.placeId}`);
+        metaParts.push(t.createdAt);
+
+        const metaLine = document.createElement('div');
+        metaLine.className = 'rbx-sup-ticket-meta';
+        metaLine.textContent = metaParts.join(' | ');
+
+        card.append(headLine, subjLine, metaLine);
+        historyEl.appendChild(card);
+      });
+      if (clearHistoryBtn) clearHistoryBtn.hidden = false;
+    }
+
+    renderTicketHistory();
+
+    clearHistoryBtn?.addEventListener('click', () => {
+      try {
+        localStorage.removeItem(TICKETS_KEY);
+      } catch {
+        // ignore
+      }
+      renderTicketHistory();
+    });
+
+    // Prefill username when signed in
+    fetch('/roblox/account/me', { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((me: { authenticated?: boolean; username?: string } | null) => {
+        if (me?.authenticated && me.username) {
+          signedInUsername = me.username;
+          if (userInput && !userInput.value) userInput.value = signedInUsername;
+        }
+      })
+      .catch(() => {});
 
     form?.addEventListener('submit', (e) => {
       e.preventDefault();
+      if (errorEl) errorEl.hidden = true;
+      if (resultEl) resultEl.hidden = true;
+
       const fd = new FormData(form);
       const user = String(fd.get('username') || '').trim();
+      const email = String(fd.get('email') || '').trim();
       const cat = String(fd.get('category') || 'account');
+      const device = String(fd.get('device') || detectedDevice).trim();
+      const placeId = String(fd.get('placeId') || '').trim();
+      const subject = String(fd.get('subject') || '').trim();
+      const desc = String(fd.get('description') || '').trim();
+
+      if (!user || !email || !email.includes('@') || !subject || desc.length < 10) {
+        if (errorEl) {
+          errorEl.textContent =
+            'Please provide a username, valid email address, subject, and at least 10 characters in the description.';
+          errorEl.hidden = false;
+        }
+        return;
+      }
+
       const refId = `HW-${Math.floor(100000 + Math.random() * 900000)}`;
+      const entry: SavedTicket = {
+        refId,
+        username: user,
+        category: cat,
+        device: device || undefined,
+        placeId: placeId || undefined,
+        subject,
+        createdAt: new Date().toISOString().slice(0, 10),
+      };
+
+      try {
+        const next = [entry, ...loadTickets()].slice(0, 20);
+        localStorage.setItem(TICKETS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+
       if (resultEl) {
-        resultEl.textContent = `Support ticket ${refId} logged for @${user} (${cat}). Check your account notifications or Community Standards for next steps.`;
+        resultEl.textContent = `Support reference ${refId} logged for @${user} (${cat}). Save this reference ID for follow-up.`;
         resultEl.hidden = false;
       }
+      renderTicketHistory();
       form.reset();
+      if (signedInUsername && userInput) userInput.value = signedInUsername;
+      if (deviceSelect && Array.from(deviceSelect.options).some((o) => o.value === detectedDevice)) {
+        deviceSelect.value = detectedDevice;
+      }
     });
   </script>
 </Shell>

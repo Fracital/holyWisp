@@ -2578,6 +2578,45 @@ do
             if rawget(inst, 'StudsPerTileV') == nil then rawset(inst, 'StudsPerTileV', 2) end
           end
         end
+        if inst:IsA('UIListLayout') then
+          if rawget(inst, 'Padding') == nil and UDim then rawset(inst, 'Padding', UDim.new(0, 0)) end
+          if rawget(inst, 'SortOrder') == nil and Enum and Enum.SortOrder then
+            rawset(inst, 'SortOrder', Enum.SortOrder.LayoutOrder)
+          end
+          if rawget(inst, 'FillDirection') == nil and Enum and Enum.FillDirection then
+            rawset(inst, 'FillDirection', Enum.FillDirection.Vertical)
+          end
+        end
+        if inst:IsA('UIGridLayout') then
+          if rawget(inst, 'CellSize') == nil and UDim2 then rawset(inst, 'CellSize', UDim2.new(0, 100, 0, 100)) end
+          if rawget(inst, 'CellPadding') == nil and UDim2 then rawset(inst, 'CellPadding', UDim2.new(0, 5, 0, 5)) end
+          if rawget(inst, 'SortOrder') == nil and Enum and Enum.SortOrder then
+            rawset(inst, 'SortOrder', Enum.SortOrder.LayoutOrder)
+          end
+        end
+        if inst:IsA('UICorner') then
+          if rawget(inst, 'CornerRadius') == nil and UDim then rawset(inst, 'CornerRadius', UDim.new(0, 8)) end
+        end
+        if inst:IsA('UIStroke') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Thickness') == nil then rawset(inst, 'Thickness', 1) end
+          if rawget(inst, 'Transparency') == nil then rawset(inst, 'Transparency', 0) end
+          if rawget(inst, 'Color') == nil and Color3 then rawset(inst, 'Color', Color3.new(0, 0, 0)) end
+        end
+        if inst:IsA('UIPadding') then
+          if UDim then
+            if rawget(inst, 'PaddingTop') == nil then rawset(inst, 'PaddingTop', UDim.new(0, 0)) end
+            if rawget(inst, 'PaddingBottom') == nil then rawset(inst, 'PaddingBottom', UDim.new(0, 0)) end
+            if rawget(inst, 'PaddingLeft') == nil then rawset(inst, 'PaddingLeft', UDim.new(0, 0)) end
+            if rawget(inst, 'PaddingRight') == nil then rawset(inst, 'PaddingRight', UDim.new(0, 0)) end
+          end
+        end
+        if inst:IsA('UIScale') then
+          if rawget(inst, 'Scale') == nil then rawset(inst, 'Scale', 1) end
+        end
+        if inst:IsA('UIAspectRatioConstraint') then
+          if rawget(inst, 'AspectRatio') == nil then rawset(inst, 'AspectRatio', 1) end
+        end
         if inst:IsA('Frame') or inst:IsA('TextLabel') or inst:IsA('TextButton') or inst:IsA('ImageLabel') or inst:IsA('ImageButton') or inst:IsA('ScrollingFrame') or inst:IsA('TextBox') then
           if rawget(inst, 'Visible') == nil then rawset(inst, 'Visible', true) end
           if rawget(inst, 'BackgroundTransparency') == nil then rawset(inst, 'BackgroundTransparency', 0) end
@@ -2588,6 +2627,17 @@ do
           if rawget(inst, 'Active') == nil then
             local isInteractive = inst:IsA('GuiButton') or inst:IsA('TextBox')
             rawset(inst, 'Active', isInteractive)
+          end
+          if inst:IsA('TextLabel') or inst:IsA('TextButton') or inst:IsA('TextBox') then
+            if rawget(inst, 'TextSize') == nil then rawset(inst, 'TextSize', 14) end
+            if rawget(inst, 'Font') == nil and Enum and Enum.Font then
+              rawset(inst, 'Font', Enum.Font.Legacy)
+            end
+            if rawget(inst, 'TextWrapped') == nil then rawset(inst, 'TextWrapped', false) end
+            if rawget(inst, 'TextScaled') == nil then rawset(inst, 'TextScaled', false) end
+            if rawget(inst, 'TextColor3') == nil and Color3 then
+              rawset(inst, 'TextColor3', Color3.new(0, 0, 0))
+            end
           end
         end
         if inst:IsA('ScreenGui') then

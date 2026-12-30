@@ -1,4 +1,700 @@
 ---
-import UserProfileView from '../../../components/UserProfileView.astro';
+import Shell from '../../../layouts/Shell.astro';
 ---
-<UserProfileView defaultUserId="me" activePath="/users/me/profile" title="Profile" />
+<Shell title="My Profile" activePath="/users/me/profile">
+  <script is:inline>
+    (function () {
+      try {
+        var s = window.__RBX_SSR_SESSION__;
+        if (!s || s.isGuest) return;
+        var raw = s.accountId || s.userId || s.id;
+        var id = Number(raw);
+        if (Number.isFinite(id) && id > 0) {
+          var suffix = window.location.search + window.location.hash;
+          window.location.replace('/users/' + encodeURIComponent(String(id)) + '/profile' + suffix);
+        }
+      } catch (_) {}
+    })();
+  </script>
+
+  <main id="me-profile-root" class="rbx-me-profile-page">
+    <section
+      id="me-prof-loading"
+      class="rbx-me-prof-card rbx-me-prof-loading"
+      role="status"
+      aria-live="polite"
+    >
+      <div class="rbx-me-prof-spinner" aria-hidden="true"></div>
+      <h1 class="rbx-me-prof-title">Opening your profile</h1>
+      <p id="me-prof-loading-text" class="rbx-me-prof-subtitle">
+        Checking your active Roblox session...
+      </p>
+      <div class="rbx-me-prof-loading-links">
+        <a href="/home" class="rbx-me-prof-inline-link">Back to Home</a>
+      </div>
+    </section>
+
+    <section
+      id="me-prof-guest"
+      class="rbx-me-prof-card rbx-me-prof-prompt"
+      aria-labelledby="me-prof-prompt-title"
+      hidden
+    >
+      <div class="rbx-me-prof-avatar-frame">
+        <img
+          id="me-prof-avatar-img"
+          src="/thumbs/guest-classic.png"
+          alt="Roblox avatar preview"
+          width="112"
+          height="112"
+          class="rbx-me-prof-avatar-img"
+        />
+        <span id="me-prof-session-badge" class="rbx-me-prof-badge" hidden>Guest Session</span>
+      </div>
+
+      <h1 id="me-prof-prompt-title" class="rbx-me-prof-title">
+        Sign in to view your profile
+      </h1>
+      <p id="me-prof-prompt-desc" class="rbx-me-prof-subtitle">
+        Your personal profile page lives at <code>/users/&lt;id&gt;/profile</code>. Sign in or create an account to save your avatar, favorites, creations, and friends.
+      </p>
+
+      <div id="me-prof-guest-handle" class="rbx-me-prof-guest-handle" hidden>
+        <span class="rbx-me-prof-handle-label">Currently playing as</span>
+        <strong id="me-prof-guest-name" class="rbx-me-prof-handle-name">Guest</strong>
+      </div>
+
+      <div class="rbx-me-prof-actions">
+        <button
+          id="me-prof-primary-btn"
+          type="button"
+          class="rbx-btn rbx-btn-primary rbx-me-prof-btn-lg"
+        >
+          Sign In
+        </button>
+        <button
+          id="me-prof-secondary-btn"
+          type="button"
+          class="rbx-btn rbx-me-prof-btn-lg"
+        >
+          Create Account
+        </button>
+        <button
+          id="me-prof-guest-btn"
+          type="button"
+          class="rbx-btn rbx-me-prof-btn-ghost"
+        >
+          Play as a Guest
+        </button>
+      </div>
+
+      <div class="rbx-me-prof-perks" aria-label="Account profile features">
+        <div class="rbx-me-prof-perk">
+          <span class="rbx-me-prof-perk-dot" aria-hidden="true"></span>
+          <span>3D Avatar Showcase</span>
+        </div>
+        <div class="rbx-me-prof-perk">
+          <span class="rbx-me-prof-perk-dot" aria-hidden="true"></span>
+          <span>Creations &amp; Favorites</span>
+        </div>
+        <div class="rbx-me-prof-perk">
+          <span class="rbx-me-prof-perk-dot" aria-hidden="true"></span>
+          <span>Friends, Groups &amp; Badges</span>
+        </div>
+      </div>
+
+      <div class="rbx-me-prof-footer-links">
+        <a id="me-prof-login-link" href="/login?next=%2Fusers%2Fme%2Fprofile" class="rbx-me-prof-inline-link">Open Sign In Page</a>
+        <span aria-hidden="true">&middot;</span>
+        <a id="me-prof-signup-link" href="/signup?next=%2Fusers%2Fme%2Fprofile" class="rbx-me-prof-inline-link">Sign Up</a>
+        <span aria-hidden="true">&middot;</span>
+        <a href="/my/avatar" class="rbx-me-prof-inline-link">Avatar Editor</a>
+        <span aria-hidden="true">&middot;</span>
+        <a href="/home" class="rbx-me-prof-inline-link">Browse Games</a>
+      </div>
+    </section>
+
+    <section
+      id="me-prof-error"
+      class="rbx-me-prof-card rbx-me-prof-error"
+      role="alert"
+      hidden
+    >
+      <div class="rbx-me-prof-error-icon" aria-hidden="true">!</div>
+      <h1 class="rbx-me-prof-title">Could not load your profile</h1>
+      <p id="me-prof-error-text" class="rbx-me-prof-subtitle">
+        The account service did not respond. Please try again.
+      </p>
+      <div class="rbx-me-prof-actions">
+        <button id="me-prof-retry-btn" type="button" class="rbx-btn rbx-btn-primary rbx-me-prof-btn-lg">
+          Retry
+        </button>
+        <a href="/login?next=%2Fusers%2Fme%2Fprofile" class="rbx-btn rbx-me-prof-btn-lg">
+          Sign In
+        </a>
+      </div>
+      <div class="rbx-me-prof-footer-links">
+        <a href="/home" class="rbx-me-prof-inline-link">Back to Home</a>
+      </div>
+    </section>
+  </main>
+
+  <style is:global>
+    .rbx-me-profile-page {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: calc(100vh - 180px);
+      padding: 28px 16px 48px;
+    }
+
+    .rbx-me-prof-card {
+      width: 100%;
+      max-width: 520px;
+      padding: 32px 28px;
+      border-radius: 12px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      box-shadow: var(--rbx-shadow-sm, 0 2px 10px rgba(0, 0, 0, 0.06));
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .rbx-me-prof-card[hidden],
+    #me-profile-root [hidden] {
+      display: none !important;
+    }
+
+    .rbx-me-prof-spinner {
+      width: 40px;
+      height: 40px;
+      border-radius: 999px;
+      border: 3px solid var(--rbx-border);
+      border-top-color: var(--rbx-accent, #0074e0);
+      animation: rbx-me-prof-spin 0.8s linear infinite;
+    }
+
+    @keyframes rbx-me-prof-spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .rbx-me-prof-spinner {
+        animation: none;
+        border-top-color: var(--rbx-text-secondary);
+      }
+    }
+
+    .rbx-me-prof-avatar-frame {
+      position: relative;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 2px;
+    }
+
+    .rbx-me-prof-avatar-img {
+      width: 112px;
+      height: 112px;
+      border-radius: 999px;
+      object-fit: cover;
+      border: 3px solid var(--rbx-border-strong, var(--rbx-border));
+      background: var(--rbx-surface);
+    }
+
+    .rbx-me-prof-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      background: rgba(246, 136, 2, 0.14);
+      border: 1px solid rgba(246, 136, 2, 0.45);
+      color: #b45309;
+    }
+
+    .rbx-me-prof-title {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 700;
+      line-height: 1.2;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-me-prof-subtitle {
+      margin: 0;
+      max-width: 420px;
+      font-size: 14px;
+      line-height: 1.5;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-me-prof-subtitle code {
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 12.5px;
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-me-prof-guest-handle {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      font-size: 13px;
+    }
+
+    .rbx-me-prof-handle-label {
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-me-prof-handle-name {
+      color: var(--rbx-text-primary);
+      font-weight: 700;
+    }
+
+    .rbx-me-prof-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      margin-top: 6px;
+    }
+
+    .rbx-me-prof-btn-lg {
+      min-width: 142px;
+      padding: 10px 18px;
+      font-weight: 700;
+      font-size: 14px;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .rbx-me-prof-btn-ghost {
+      width: 100%;
+      max-width: 294px;
+      background: transparent;
+      border: 1px solid var(--rbx-border);
+      color: var(--rbx-text-secondary);
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .rbx-me-prof-btn-ghost:hover {
+      background: var(--rbx-pill-hover);
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-me-prof-perks {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .rbx-me-prof-perk {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      color: var(--rbx-text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .rbx-me-prof-perk-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: #02b757;
+      flex-shrink: 0;
+    }
+
+    .rbx-me-prof-error-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+      font-weight: 800;
+      color: #fff;
+      background: var(--rbx-danger, #d32f2f);
+    }
+
+    .rbx-me-prof-footer-links,
+    .rbx-me-prof-loading-links {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      gap: 8px;
+      margin-top: 6px;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-me-prof-inline-link {
+      color: var(--rbx-accent, #0074e0);
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    .rbx-me-prof-inline-link:hover {
+      text-decoration: underline;
+    }
+
+    .rbx-me-prof-btn-lg:focus-visible,
+    .rbx-me-prof-btn-ghost:focus-visible,
+    .rbx-me-prof-inline-link:focus-visible {
+      outline: 2px solid var(--rbx-accent, #0074e0);
+      outline-offset: 2px;
+    }
+
+    /* Dark mode contrast tuning */
+    :root[data-theme='dark'] .rbx-me-prof-card {
+      background: #232527;
+      border-color: #393b3d;
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.38);
+    }
+
+    :root[data-theme='dark'] .rbx-me-prof-avatar-img {
+      background: #191b1d;
+      border-color: #4a4d50;
+    }
+
+    :root[data-theme='dark'] .rbx-me-prof-spinner {
+      border-color: #393b3d;
+      border-top-color: #339cff;
+    }
+
+    :root[data-theme='dark'] .rbx-me-prof-badge {
+      background: rgba(246, 136, 2, 0.18);
+      border-color: rgba(246, 136, 2, 0.55);
+      color: #ffb84d;
+    }
+
+    :root[data-theme='dark'] .rbx-me-prof-subtitle code,
+    :root[data-theme='dark'] .rbx-me-prof-guest-handle,
+    :root[data-theme='dark'] .rbx-me-prof-perk {
+      background: #191b1d;
+      border-color: #393b3d;
+      color: #d5d7da;
+    }
+
+    :root[data-theme='dark'] .rbx-me-prof-handle-name {
+      color: #ffffff;
+    }
+
+    :root[data-theme='dark'] .rbx-me-prof-btn-ghost {
+      border-color: #4a4d50;
+      color: #d5d7da;
+    }
+
+    :root[data-theme='dark'] .rbx-me-prof-btn-ghost:hover {
+      background: #313437;
+      color: #ffffff;
+    }
+
+    :root[data-theme='dark'] .rbx-me-prof-inline-link {
+      color: #4da6ff;
+    }
+
+    @media (max-width: 520px) {
+      .rbx-me-prof-card {
+        padding: 24px 18px;
+      }
+
+      .rbx-me-prof-actions {
+        flex-direction: column;
+      }
+
+      .rbx-me-prof-btn-lg,
+      .rbx-me-prof-btn-ghost {
+        width: 100%;
+        max-width: none;
+      }
+    }
+  </style>
+
+  <script>
+    type AccountMePayload = {
+      authenticated?: boolean;
+      isGuest?: boolean;
+      accountId?: number | string;
+      userId?: number | string;
+      id?: number | string;
+      username?: string;
+      displayName?: string;
+      thumbnail?: string;
+      guestGender?: number | string;
+      guest?: {
+        id?: number | string;
+        username?: string;
+        gender?: number | string;
+      } | null;
+    };
+
+    type WindowWithAuth = Window & {
+      __RBX_SSR_SESSION__?: AccountMePayload;
+      rbxOpenAuthModal?: (tab?: 'signin' | 'signup') => void;
+      rbxOpenClaimModal?: (opts?: { reason?: string } | string) => void;
+      rbxOpenGuestPicker?: () => Promise<unknown>;
+    };
+
+    const win = window as WindowWithAuth;
+
+    const loadingEl = document.getElementById('me-prof-loading');
+    const loadingTextEl = document.getElementById('me-prof-loading-text');
+    const guestEl = document.getElementById('me-prof-guest');
+    const errorEl = document.getElementById('me-prof-error');
+    const errorTextEl = document.getElementById('me-prof-error-text');
+
+    const avatarImg = document.getElementById('me-prof-avatar-img') as HTMLImageElement | null;
+    const badgeEl = document.getElementById('me-prof-session-badge');
+    const titleEl = document.getElementById('me-prof-prompt-title');
+    const descEl = document.getElementById('me-prof-prompt-desc');
+    const guestHandleEl = document.getElementById('me-prof-guest-handle');
+    const guestNameEl = document.getElementById('me-prof-guest-name');
+
+    const primaryBtn = document.getElementById('me-prof-primary-btn') as HTMLButtonElement | null;
+    const secondaryBtn = document.getElementById('me-prof-secondary-btn') as HTMLButtonElement | null;
+    const guestBtn = document.getElementById('me-prof-guest-btn') as HTMLButtonElement | null;
+    const retryBtn = document.getElementById('me-prof-retry-btn') as HTMLButtonElement | null;
+
+    let isGuestMode = false;
+    let resolving = false;
+
+    function showSection(which: 'loading' | 'guest' | 'error'): void {
+      if (loadingEl) loadingEl.hidden = which !== 'loading';
+      if (guestEl) guestEl.hidden = which !== 'guest';
+      if (errorEl) errorEl.hidden = which !== 'error';
+    }
+
+    function guestAvatarForGender(raw: number | string | undefined): string {
+      const g = Number(raw);
+      if (g === 1 || raw === 'boy') return '/thumbs/guest-boy.png';
+      if (g === 2 || raw === 'girl') return '/thumbs/guest-girl.png';
+      return '/thumbs/guest-classic.png';
+    }
+
+    function extractAccountId(data: AccountMePayload | null | undefined): number {
+      if (!data) return 0;
+      const raw = data.accountId ?? data.userId ?? data.id ?? 0;
+      const n = Number(raw);
+      return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+    }
+
+    function isGuestPayload(data: AccountMePayload | null | undefined): boolean {
+      if (!data) return false;
+      if (data.isGuest === true) return true;
+      if (data.authenticated === false && Boolean(data.guest)) return true;
+      const raw = Number(data.userId ?? data.accountId ?? data.id ?? 0);
+      return Number.isFinite(raw) && raw < 0;
+    }
+
+    function redirectToProfile(id: number): void {
+      if (loadingTextEl) {
+        loadingTextEl.textContent = `Redirecting to /users/${id}/profile...`;
+      }
+      showSection('loading');
+      const suffix = window.location.search + window.location.hash;
+      window.location.replace(`/users/${encodeURIComponent(String(id))}/profile${suffix}`);
+    }
+
+    function renderGuestPrompt(data: AccountMePayload | null): void {
+      const activeGuest = isGuestPayload(data);
+      isGuestMode = activeGuest;
+
+      if (activeGuest) {
+        const guestName =
+          data?.guest?.username?.trim() ||
+          data?.displayName?.trim() ||
+          data?.username?.trim() ||
+          'Guest';
+        const gender = data?.guest?.gender ?? data?.guestGender;
+        const avatarSrc = guestAvatarForGender(gender);
+
+        if (avatarImg) {
+          avatarImg.src = avatarSrc;
+          avatarImg.alt = `${guestName} avatar`;
+        }
+        if (badgeEl) badgeEl.hidden = false;
+        if (titleEl) titleEl.textContent = 'Claim your account to get a profile';
+        if (descEl) {
+          descEl.textContent =
+            'Guest sessions do not have a permanent profile URL yet. Claim this account to keep your avatar, save favorites, publish creations, and add friends.';
+        }
+        if (guestHandleEl) guestHandleEl.hidden = false;
+        if (guestNameEl) guestNameEl.textContent = guestName;
+        if (primaryBtn) primaryBtn.textContent = 'Claim Account';
+        if (secondaryBtn) secondaryBtn.textContent = 'Sign In';
+        if (guestBtn) guestBtn.hidden = true;
+      } else {
+        if (avatarImg) {
+          avatarImg.src = '/thumbs/guest-classic.png';
+          avatarImg.alt = 'Roblox avatar preview';
+        }
+        if (badgeEl) badgeEl.hidden = true;
+        if (titleEl) titleEl.textContent = 'Sign in to view your profile';
+        if (descEl) {
+          descEl.innerHTML =
+            'Your personal profile page lives at <code>/users/&lt;id&gt;/profile</code>. Sign in or create an account to save your avatar, favorites, creations, and friends.';
+        }
+        if (guestHandleEl) guestHandleEl.hidden = true;
+        if (primaryBtn) primaryBtn.textContent = 'Sign In';
+        if (secondaryBtn) secondaryBtn.textContent = 'Create Account';
+        if (guestBtn) guestBtn.hidden = false;
+      }
+
+      showSection('guest');
+    }
+
+    function renderError(message: string): void {
+      if (errorTextEl) errorTextEl.textContent = message;
+      showSection('error');
+    }
+
+    async function resolveMyProfile(): Promise<void> {
+      if (resolving) return;
+      resolving = true;
+      showSection('loading');
+      if (loadingTextEl) loadingTextEl.textContent = 'Checking your active Roblox session...';
+
+      try {
+        const res = await fetch('/roblox/account/me', {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+        });
+
+        if (res.status === 401) {
+          renderGuestPrompt(null);
+          return;
+        }
+
+        if (res.status === 429) {
+          renderError('Too many requests while checking your session. Wait a moment and retry.');
+          return;
+        }
+
+        if (!res.ok) {
+          renderError(`Could not check your session (HTTP ${res.status}).`);
+          return;
+        }
+
+        const data = (await res.json()) as AccountMePayload;
+        if (isGuestPayload(data)) {
+          renderGuestPrompt(data);
+          return;
+        }
+
+        const id = extractAccountId(data);
+        if (data.authenticated !== false && id > 0) {
+          win.__RBX_SSR_SESSION__ = { ...data, authenticated: true, isGuest: false };
+          redirectToProfile(id);
+          return;
+        }
+
+        renderGuestPrompt(data);
+      } catch {
+        const fallback = win.__RBX_SSR_SESSION__;
+        if (fallback && !isGuestPayload(fallback)) {
+          const id = extractAccountId(fallback);
+          if (id > 0) {
+            redirectToProfile(id);
+            return;
+          }
+        }
+        renderError('Network error while contacting /roblox/account/me. Check your connection and retry.');
+      } finally {
+        resolving = false;
+      }
+    }
+
+    primaryBtn?.addEventListener('click', () => {
+      if (isGuestMode) {
+        if (typeof win.rbxOpenClaimModal === 'function') {
+          win.rbxOpenClaimModal({ reason: 'claim your permanent profile page' });
+          return;
+        }
+        if (typeof win.rbxOpenAuthModal === 'function') {
+          win.rbxOpenAuthModal('signup');
+          return;
+        }
+        window.location.href = '/signup?next=%2Fusers%2Fme%2Fprofile';
+        return;
+      }
+      if (typeof win.rbxOpenAuthModal === 'function') {
+        win.rbxOpenAuthModal('signin');
+        return;
+      }
+      window.location.href = '/login?next=%2Fusers%2Fme%2Fprofile';
+    });
+
+    secondaryBtn?.addEventListener('click', () => {
+      if (isGuestMode) {
+        if (typeof win.rbxOpenAuthModal === 'function') {
+          win.rbxOpenAuthModal('signin');
+          return;
+        }
+        window.location.href = '/login?next=%2Fusers%2Fme%2Fprofile';
+        return;
+      }
+      if (typeof win.rbxOpenAuthModal === 'function') {
+        win.rbxOpenAuthModal('signup');
+        return;
+      }
+      window.location.href = '/signup?next=%2Fusers%2Fme%2Fprofile';
+    });
+
+    guestBtn?.addEventListener('click', async () => {
+      if (typeof win.rbxOpenGuestPicker === 'function') {
+        await win.rbxOpenGuestPicker();
+        void resolveMyProfile();
+        return;
+      }
+      window.location.href = '/home';
+    });
+
+    retryBtn?.addEventListener('click', () => {
+      void resolveMyProfile();
+    });
+
+    window.addEventListener('rbx:account-claimed', () => {
+      void resolveMyProfile();
+    });
+
+    window.addEventListener('rbx:guest-changed', (ev: Event) => {
+      const detail = (ev as CustomEvent<{ authenticated?: boolean; isGuest?: boolean }>).detail;
+      if (detail?.authenticated && !detail.isGuest) {
+        void resolveMyProfile();
+      }
+    });
+
+    void resolveMyProfile();
+  </script>
+</Shell>

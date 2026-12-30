@@ -2,121 +2,1256 @@
 import Shell from '../layouts/Shell.astro';
 ---
 <Shell title="Download Roblox" activePath="/download">
-  <div class="rbx-dl-hero">
-    <div style="max-width:600px">
-      <span class="rbx-pill" style="background:rgba(51,95,255,0.28);color:#c7d7ff;margin-bottom:10px;display:inline-block">
-        Web App &amp; PWA
-      </span>
-      <h1 class="rbx-page-title" style="color:#fff;font-size:30px;margin-bottom:8px">
-        Play Roblox Anywhere
-      </h1>
-      <p style="margin:0 0 18px;color:rgba(255,255,255,0.86);font-size:15px">
-        Play Roblox instantly in your browser or install the Progressive Web App (PWA) for a dedicated, hardware-accelerated WebGL &amp; WASM experience on any device.
-      </p>
-      <div style="display:flex;gap:10px;flex-wrap:wrap">
-        <button id="dl-pwa-btn" type="button" class="rbx-btn rbx-btn-primary">Install Web App (PWA)</button>
-        <a href="/home" class="rbx-btn" style="background:rgba(255,255,255,0.14);color:#fff;border-color:rgba(255,255,255,0.3)">
-          Play in Browser &rarr;
+  <div class="rbx-dl-page">
+    <section class="rbx-dl-hero" aria-label="Download Roblox Player and Studio">
+      <div class="rbx-dl-hero-content">
+        <div class="rbx-dl-hero-badges">
+          <span class="rbx-dl-badge rbx-dl-badge-primary">Roblox Player &amp; Studio</span>
+          <span id="dl-os-badge" class="rbx-dl-badge rbx-dl-badge-os">Detecting platform...</span>
+          <span id="dl-pwa-state" class="rbx-dl-badge rbx-dl-badge-subtle" hidden>PWA Installed</span>
+        </div>
+
+        <h1 class="rbx-dl-hero-title">Play &amp; Create Anywhere</h1>
+        <p id="dl-hero-subtitle" class="rbx-dl-hero-subtitle">
+          Launch Roblox Player instantly in your browser, open Roblox Studio 0.751 in WebAssembly, or grab native launchers for Linux (Vinegar), Windows, and macOS.
+        </p>
+
+        <div class="rbx-dl-hero-actions">
+          <a id="dl-primary-cta" href="/home" class="rbx-btn rbx-btn-primary rbx-dl-cta-lg">
+            Play in Browser
+          </a>
+          <a id="dl-studio-cta" href="/studio" class="rbx-btn rbx-dl-btn-glass rbx-dl-cta-lg">
+            Launch Studio 0.751
+          </a>
+          <button id="dl-pwa-btn" type="button" class="rbx-btn rbx-dl-btn-glass rbx-dl-cta-lg">
+            Install Web App (PWA)
+          </button>
+        </div>
+
+        <div class="rbx-dl-hero-meta">
+          <span id="dl-detected-summary">Checking browser, WebGL, and WebAssembly support...</span>
+          <span class="rbx-dl-meta-sep" aria-hidden="true">|</span>
+          <a href="/create" class="rbx-dl-meta-link">Creator Hub</a>
+          <span class="rbx-dl-meta-sep" aria-hidden="true">|</span>
+          <a href="/support" class="rbx-dl-meta-link">Install Help</a>
+        </div>
+        <div id="dl-pwa-note" class="rbx-dl-note" role="status" aria-live="polite"></div>
+      </div>
+
+      <div class="rbx-dl-hero-card" aria-label="Quick launch targets">
+        <div class="rbx-dl-quick-title">Direct Launch</div>
+        <a href="/home" class="rbx-dl-quick-row">
+          <div>
+            <div class="rbx-dl-quick-name">Web Client (Player)</div>
+            <div class="rbx-dl-quick-sub">Zero-install WebGL &amp; WASM</div>
+          </div>
+          <span class="rbx-dl-quick-path">/home &rarr;</span>
+        </a>
+        <a href="/studio" class="rbx-dl-quick-row">
+          <div>
+            <div class="rbx-dl-quick-name">Studio 0.751 (WASM)</div>
+            <div class="rbx-dl-quick-sub">C11/WASM browser runtime</div>
+          </div>
+          <span class="rbx-dl-quick-path">/studio &rarr;</span>
+        </a>
+        <a href="/studiowin" class="rbx-dl-quick-row">
+          <div>
+            <div class="rbx-dl-quick-name">Studio Windows Runner</div>
+            <div class="rbx-dl-quick-sub">PE32 0.578 compatibility</div>
+          </div>
+          <span class="rbx-dl-quick-path">/studiowin &rarr;</span>
+        </a>
+        <a href="/studiomac" class="rbx-dl-quick-row">
+          <div>
+            <div class="rbx-dl-quick-name">Studio macOS Runner</div>
+            <div class="rbx-dl-quick-sub">Metal browser shell</div>
+          </div>
+          <span class="rbx-dl-quick-path">/studiomac &rarr;</span>
+        </a>
+        <a href="/studioc" class="rbx-dl-quick-row">
+          <div>
+            <div class="rbx-dl-quick-name">Studio C Core</div>
+            <div class="rbx-dl-quick-sub">kiemfp_core.wasm build</div>
+          </div>
+          <span class="rbx-dl-quick-path">/studioc &rarr;</span>
         </a>
       </div>
-      <div id="dl-pwa-note" style="margin-top:10px;font-size:12px;color:rgba(255,255,255,0.75)"></div>
-    </div>
-  </div>
+    </section>
 
-  <div class="rbx-two-col" style="margin-bottom:24px">
-    <section class="rbx-panel">
-      <h2 style="margin:0 0 8px;font-size:19px">Progressive Web App (PWA)</h2>
-      <p style="margin:0 0 12px;color:var(--rbx-text-secondary);font-size:14px">
-        Zero-download install on Chrome, Edge, Brave, Safari (iOS/macOS), and Android. Launches in a dedicated borderless app window with fast offline asset caching.
-      </p>
-      <ul style="margin:0 0 14px;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--rbx-text-secondary)">
-        <li><strong>Desktop Chrome / Edge / Brave:</strong> Click the install icon in the address bar or press <em>Install Web App</em> above.</li>
-        <li><strong>iOS / iPadOS Safari:</strong> Tap Share &rarr; <em>Add to Home Screen</em>.</li>
-        <li><strong>Android Chrome:</strong> Tap Menu &rarr; <em>Install App</em>.</li>
-      </ul>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <a href="/manifest.webmanifest" class="rbx-btn rbx-btn-sm">Inspect manifest.webmanifest</a>
-        <a href="/home" class="rbx-btn rbx-btn-primary rbx-btn-sm">Launch Web Portal</a>
+    <section class="rbx-dl-os-bar" aria-label="Choose your platform">
+      <div class="rbx-dl-tabs" role="tablist" aria-label="Operating system downloads">
+        <button type="button" class="rbx-dl-tab is-active" role="tab" id="tab-all" aria-selected="true" aria-controls="panel-platforms" data-os="all">
+          All Platforms
+        </button>
+        <button type="button" class="rbx-dl-tab" role="tab" id="tab-linux" aria-selected="false" aria-controls="panel-platforms" data-os="linux">
+          Linux (Vinegar)
+        </button>
+        <button type="button" class="rbx-dl-tab" role="tab" id="tab-windows" aria-selected="false" aria-controls="panel-platforms" data-os="windows">
+          Windows
+        </button>
+        <button type="button" class="rbx-dl-tab" role="tab" id="tab-macos" aria-selected="false" aria-controls="panel-platforms" data-os="macos">
+          macOS
+        </button>
+        <button type="button" class="rbx-dl-tab" role="tab" id="tab-mobile" aria-selected="false" aria-controls="panel-platforms" data-os="mobile">
+          iOS &amp; Android
+        </button>
+      </div>
+      <div id="dl-os-hint" class="rbx-dl-os-hint">Showing all supported Player and Studio builds.</div>
+    </section>
+
+    <section id="panel-platforms" class="rbx-dl-grid" role="tabpanel" aria-labelledby="tab-all">
+      <article class="rbx-panel rbx-dl-card" data-platform="all linux windows macos mobile">
+        <div class="rbx-dl-card-head">
+          <div>
+            <span class="rbx-dl-tag rbx-dl-tag-accent">Recommended</span>
+            <h2 class="rbx-dl-card-title">Web Client &amp; PWA</h2>
+          </div>
+          <span class="rbx-dl-version">Live</span>
+        </div>
+        <p class="rbx-dl-card-desc">
+          Play Roblox directly in any modern browser or install the Progressive Web App for a borderless app window and fast cached assets.
+        </p>
+        <ul class="rbx-dl-list">
+          <li><strong>No installer required:</strong> Hardware-accelerated WebGL and WebAssembly runtime.</li>
+          <li><strong>Desktop browsers:</strong> Chrome, Edge, Brave, Firefox, and Safari.</li>
+          <li><strong>Instant launch:</strong> Opens directly to your experiences and charts.</li>
+        </ul>
+        <div class="rbx-dl-card-actions">
+          <a href="/home" class="rbx-btn rbx-btn-primary rbx-btn-sm">Play in Browser</a>
+          <a href="/charts" class="rbx-btn rbx-btn-sm">Browse Charts</a>
+          <a href="/manifest.webmanifest" class="rbx-btn rbx-btn-sm">Manifest</a>
+        </div>
+      </article>
+
+      <article class="rbx-panel rbx-dl-card" data-platform="all linux windows macos">
+        <div class="rbx-dl-card-head">
+          <div>
+            <span class="rbx-dl-tag rbx-dl-tag-teal">Studio 0.751</span>
+            <h2 class="rbx-dl-card-title">Roblox Studio 0.751 (Web)</h2>
+          </div>
+          <span class="rbx-dl-version">0.751 / 0.578</span>
+        </div>
+        <p class="rbx-dl-card-desc">
+          Open Roblox Studio directly in your browser with the C11/WASM runtime. Edit places, test scripts, and launch straight into Play mode with zero desktop setup.
+        </p>
+        <ul class="rbx-dl-list">
+          <li><strong>Primary shell:</strong> Zero-vibeOS C11/WASM Studio at <code>/studio</code>.</li>
+          <li><strong>C Core variant:</strong> Compiled <code>kiemfp_core.wasm</code> shell at <code>/studioc</code>.</li>
+          <li><strong>Creator workflows:</strong> Manage published places from <code>/create</code>.</li>
+        </ul>
+        <div class="rbx-dl-card-actions">
+          <a href="/studio" class="rbx-btn rbx-btn-primary rbx-btn-sm">Launch /studio</a>
+          <a href="/studioc" class="rbx-btn rbx-btn-sm">Open /studioc</a>
+          <a href="/create" class="rbx-btn rbx-btn-sm">Creator Hub</a>
+        </div>
+      </article>
+
+      <article class="rbx-panel rbx-dl-card" data-platform="linux">
+        <div class="rbx-dl-card-head">
+          <div>
+            <span class="rbx-dl-tag rbx-dl-tag-linux">Linux</span>
+            <h2 class="rbx-dl-card-title">Linux via Vinegar &amp; WebClient</h2>
+          </div>
+          <span class="rbx-dl-version">Flatpak</span>
+        </div>
+        <p class="rbx-dl-card-desc">
+          Run desktop Roblox Studio on Linux using Vinegar (open-source Wine wrapper on Flathub), or use the browser WebClient and Studio 0.751 WASM with no Wine setup.
+        </p>
+        <div class="rbx-dl-cmd-wrap">
+          <code id="dl-cmd-vinegar" class="rbx-dl-cmd">flatpak install flathub org.vinegarhq.Vinegar</code>
+          <button type="button" class="rbx-btn rbx-btn-sm rbx-dl-copy-btn" data-copy-target="dl-cmd-vinegar">Copy</button>
+        </div>
+        <div class="rbx-dl-cmd-wrap">
+          <code id="dl-cmd-vinegar-run" class="rbx-dl-cmd">flatpak run org.vinegarhq.Vinegar</code>
+          <button type="button" class="rbx-btn rbx-btn-sm rbx-dl-copy-btn" data-copy-target="dl-cmd-vinegar-run">Copy</button>
+        </div>
+        <ul class="rbx-dl-list">
+          <li><strong>Studio (native-like):</strong> Install Vinegar from Flathub or your distro package manager.</li>
+          <li><strong>Player (browser):</strong> Instant play at <code>/home</code> with zero Wine overhead.</li>
+          <li><strong>Studio (browser):</strong> Launch Studio 0.751 at <code>/studio</code>.</li>
+        </ul>
+        <div class="rbx-dl-card-actions">
+          <a href="https://flathub.org/apps/org.vinegarhq.Vinegar" target="_blank" rel="noopener noreferrer" class="rbx-btn rbx-btn-primary rbx-btn-sm">Vinegar on Flathub</a>
+          <a href="https://github.com/vinegarhq/vinegar" target="_blank" rel="noopener noreferrer" class="rbx-btn rbx-btn-sm">Vinegar Source</a>
+          <a href="/studio" class="rbx-btn rbx-btn-sm">Open /studio</a>
+        </div>
+      </article>
+
+      <article class="rbx-panel rbx-dl-card" data-platform="windows">
+        <div class="rbx-dl-card-head">
+          <div>
+            <span class="rbx-dl-tag rbx-dl-tag-win">Windows</span>
+            <h2 class="rbx-dl-card-title">Windows Player &amp; Studio</h2>
+          </div>
+          <span class="rbx-dl-version">Win 10 / 11</span>
+        </div>
+        <p class="rbx-dl-card-desc">
+          Launch the desktop Windows Roblox Player or Studio installer, trigger registered protocol handlers, or run Studio in the browser with <code>/studiowin</code>.
+        </p>
+        <ul class="rbx-dl-list">
+          <li><strong>Browser Studio (PE32):</strong> Runs <code>RobloxStudioBeta.exe</code> compatibility shell at <code>/studiowin</code>.</li>
+          <li><strong>Studio 0.751 (WASM):</strong> Faster startup in browser at <code>/studio</code>.</li>
+          <li><strong>Protocol handlers:</strong> Launch already-installed apps with <code>roblox-player:</code> or <code>roblox-studio:</code>.</li>
+        </ul>
+        <div class="rbx-dl-card-actions">
+          <a href="/studiowin" class="rbx-btn rbx-btn-primary rbx-btn-sm">Open /studiowin</a>
+          <a href="https://www.roblox.com/download/client" target="_blank" rel="noopener noreferrer" class="rbx-btn rbx-btn-sm">Player Installer</a>
+          <a href="https://www.roblox.com/download/studio" target="_blank" rel="noopener noreferrer" class="rbx-btn rbx-btn-sm">Studio Installer</a>
+        </div>
+        <div class="rbx-dl-proto-row">
+          <a href="roblox-player:1+launchmode:app" class="rbx-dl-proto-link" data-proto="Roblox Player">Trigger roblox-player:</a>
+          <a href="roblox-studio:1+launchmode:edit" class="rbx-dl-proto-link" data-proto="Roblox Studio">Trigger roblox-studio:</a>
+        </div>
+      </article>
+
+      <article class="rbx-panel rbx-dl-card" data-platform="macos">
+        <div class="rbx-dl-card-head">
+          <div>
+            <span class="rbx-dl-tag rbx-dl-tag-mac">macOS</span>
+            <h2 class="rbx-dl-card-title">macOS Player &amp; Studio</h2>
+          </div>
+          <span class="rbx-dl-version">Apple Silicon / Intel</span>
+        </div>
+        <p class="rbx-dl-card-desc">
+          Run Roblox Player and Studio natively on macOS 12+, install the PWA via Safari or Chrome, or test the browser macOS Studio runner at <code>/studiomac</code>.
+        </p>
+        <ul class="rbx-dl-list">
+          <li><strong>Browser Studio (macOS):</strong> Metal browser shell at <code>/studiomac</code>.</li>
+          <li><strong>Studio 0.751 (WASM):</strong> Universal browser editor at <code>/studio</code>.</li>
+          <li><strong>Safari PWA:</strong> File &rarr; <em>Add to Dock</em> for a standalone app icon.</li>
+        </ul>
+        <div class="rbx-dl-card-actions">
+          <a href="/studiomac" class="rbx-btn rbx-btn-primary rbx-btn-sm">Open /studiomac</a>
+          <a href="https://www.roblox.com/download/client?os=mac" target="_blank" rel="noopener noreferrer" class="rbx-btn rbx-btn-sm">macOS Player</a>
+          <a href="https://www.roblox.com/download/studio?os=mac" target="_blank" rel="noopener noreferrer" class="rbx-btn rbx-btn-sm">macOS Studio</a>
+        </div>
+      </article>
+
+      <article class="rbx-panel rbx-dl-card" data-platform="mobile">
+        <div class="rbx-dl-card-head">
+          <div>
+            <span class="rbx-dl-tag rbx-dl-tag-mobile">Mobile</span>
+            <h2 class="rbx-dl-card-title">iOS, iPadOS &amp; Android</h2>
+          </div>
+          <span class="rbx-dl-version">PWA / Web</span>
+        </div>
+        <p class="rbx-dl-card-desc">
+          Add the Roblox Web App to your home screen for fullscreen touch play with fast asset caching and no app store download required.
+        </p>
+        <ul class="rbx-dl-list">
+          <li><strong>iOS / iPadOS Safari:</strong> Tap Share &rarr; <em>Add to Home Screen</em>.</li>
+          <li><strong>Android Chrome:</strong> Tap Menu &rarr; <em>Install App</em>.</li>
+          <li><strong>Touch-ready portal:</strong> Launch straight into <code>/home</code>.</li>
+        </ul>
+        <div class="rbx-dl-card-actions">
+          <a href="/home" class="rbx-btn rbx-btn-primary rbx-btn-sm">Open Mobile Web</a>
+          <a href="/charts" class="rbx-btn rbx-btn-sm">Top Experiences</a>
+        </div>
+      </article>
+    </section>
+
+    <div id="dl-proto-status" class="rbx-dl-proto-status" role="status" aria-live="polite" hidden></div>
+
+    <section class="rbx-panel rbx-dl-section">
+      <div class="rbx-dl-section-head">
+        <h2 class="rbx-dl-section-title">Studio &amp; Client Launch Matrix</h2>
+        <span class="rbx-dl-section-sub">Pick the fastest build for your hardware</span>
+      </div>
+      <div class="rbx-dl-table-wrap">
+        <table class="rbx-dl-table">
+          <thead>
+            <tr>
+              <th>Target</th>
+              <th>Version</th>
+              <th>Best For</th>
+              <th>Platform</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>WebClient Player</strong></td>
+              <td>Live</td>
+              <td>Instant multiplayer play in browser</td>
+              <td>All OS + Mobile</td>
+              <td><a href="/home" class="rbx-dl-table-link">Launch /home</a></td>
+            </tr>
+            <tr>
+              <td><strong>Studio 0.751 (WASM)</strong></td>
+              <td>0.751 / 0.578</td>
+              <td>Zero-install C11/WASM editing &amp; playtest</td>
+              <td>Linux, Windows, macOS</td>
+              <td><a href="/studio" class="rbx-dl-table-link">Launch /studio</a></td>
+            </tr>
+            <tr>
+              <td><strong>Studio C Core</strong></td>
+              <td>WASM Core</td>
+              <td>Direct <code>kiemfp_core.wasm</code> shell</td>
+              <td>Modern Desktop</td>
+              <td><a href="/studioc" class="rbx-dl-table-link">Launch /studioc</a></td>
+            </tr>
+            <tr>
+              <td><strong>Studio Windows Runner</strong></td>
+              <td>0.578 PE32</td>
+              <td>Windows PE32 browser compatibility</td>
+              <td>Windows / Browser</td>
+              <td><a href="/studiowin" class="rbx-dl-table-link">Launch /studiowin</a></td>
+            </tr>
+            <tr>
+              <td><strong>Studio macOS Runner</strong></td>
+              <td>macOS Shell</td>
+              <td>xnu-metal-unkernel browser session</td>
+              <td>macOS / Browser</td>
+              <td><a href="/studiomac" class="rbx-dl-table-link">Launch /studiomac</a></td>
+            </tr>
+            <tr>
+              <td><strong>Vinegar (Flatpak)</strong></td>
+              <td>Flathub</td>
+              <td>Desktop Studio on Linux via Wine</td>
+              <td>Linux x86_64</td>
+              <td><a href="https://flathub.org/apps/org.vinegarhq.Vinegar" target="_blank" rel="noopener noreferrer" class="rbx-dl-table-link">Flathub &nearr;</a></td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
-    <section class="rbx-panel">
-      <h2 style="margin:0 0 8px;font-size:19px">Instant Browser Play</h2>
-      <p style="margin:0 0 12px;color:var(--rbx-text-secondary);font-size:14px">
-        No installers or desktop binaries required. Jump straight into live multiplayer experiences from any modern desktop or mobile browser with WebGL and WebAssembly.
-      </p>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;font-size:13px">
-        <div class="rbx-summary-card" style="padding:10px 12px">
-          <div class="rbx-summary-card-label">Browsers</div>
-          <div style="font-weight:700;margin-top:2px">Chrome, Edge, Firefox, Safari</div>
+    <section class="rbx-panel rbx-dl-section">
+      <div class="rbx-dl-section-head">
+        <h2 class="rbx-dl-section-title">System Requirements &amp; Capability Check</h2>
+        <span id="dl-cap-badge" class="rbx-dl-cap-badge">Checking browser...</span>
+      </div>
+      <div class="rbx-stat-grid rbx-dl-req-grid">
+        <div class="rbx-stat-item">
+          <span class="rbx-stat-label">Graphics</span>
+          <span id="dl-cap-webgl" class="rbx-stat-val rbx-dl-req-val">WebGL 1.0 / 2.0</span>
         </div>
-        <div class="rbx-summary-card" style="padding:10px 12px">
-          <div class="rbx-summary-card-label">Platforms</div>
-          <div style="font-weight:700;margin-top:2px">Desktop, iOS &amp; Android</div>
+        <div class="rbx-stat-item">
+          <span class="rbx-stat-label">Runtime</span>
+          <span id="dl-cap-wasm" class="rbx-stat-val rbx-dl-req-val">WebAssembly (WASM)</span>
+        </div>
+        <div class="rbx-stat-item">
+          <span class="rbx-stat-label">Network</span>
+          <span id="dl-cap-net" class="rbx-stat-val rbx-dl-req-val">WebSocket / WebTransport</span>
+        </div>
+        <div class="rbx-stat-item">
+          <span class="rbx-stat-label">Storage</span>
+          <span class="rbx-stat-val rbx-dl-req-val">&lt; 50 MB Cached</span>
         </div>
       </div>
-      <div style="margin-top:14px">
-        <a href="/charts" class="rbx-btn rbx-btn-sm">Explore Charts</a>
+    </section>
+
+    <section class="rbx-panel rbx-dl-section">
+      <div class="rbx-dl-section-head">
+        <h2 class="rbx-dl-section-title">Install FAQ</h2>
+        <a href="/support" class="rbx-dl-table-link">Full Support Center &rarr;</a>
+      </div>
+      <div class="rbx-dl-faq">
+        <details class="rbx-dl-faq-item">
+          <summary>Which download should I pick on Linux?</summary>
+          <p>
+            For instant play with zero setup, use the WebClient at <a href="/home">/home</a> and Studio 0.751 at <a href="/studio">/studio</a>.
+            For desktop Roblox Studio via Wine, install Vinegar using <code>flatpak install flathub org.vinegarhq.Vinegar</code>.
+          </p>
+        </details>
+        <details class="rbx-dl-faq-item">
+          <summary>What is the difference between /studio, /studiowin, /studiomac, and /studioc?</summary>
+          <p>
+            <code>/studio</code> is the default zero-vibeOS C11/WASM Roblox Studio 0.751 shell.
+            <code>/studioc</code> loads the compiled <code>kiemfp_core.wasm</code> core directly.
+            <code>/studiowin</code> runs the Windows PE32 0.578 compatibility layer, and <code>/studiomac</code> runs the macOS browser shell.
+          </p>
+        </details>
+        <details class="rbx-dl-faq-item">
+          <summary>Why is the PWA Install button showing manual instructions?</summary>
+          <p>
+            Some browsers (such as Safari and Firefox) do not expose the <code>beforeinstallprompt</code> API.
+            On Safari use <em>File &rarr; Add to Dock</em> (macOS) or <em>Share &rarr; Add to Home Screen</em> (iOS). On Chrome, Edge, or Brave click the install icon in the address bar.
+          </p>
+        </details>
       </div>
     </section>
   </div>
 
-  <section class="rbx-panel">
-    <h2 style="margin:0 0 10px;font-size:17px">System Requirements</h2>
-    <div class="rbx-stat-grid" style="margin:0;border-bottom:0;padding-bottom:0">
-      <div class="rbx-stat-item">
-        <span class="rbx-stat-label">Graphics</span>
-        <span class="rbx-stat-val" style="font-size:14px">WebGL 1.0 / 2.0</span>
-      </div>
-      <div class="rbx-stat-item">
-        <span class="rbx-stat-label">Runtime</span>
-        <span class="rbx-stat-val" style="font-size:14px">WebAssembly (WASM)</span>
-      </div>
-      <div class="rbx-stat-item">
-        <span class="rbx-stat-label">Network</span>
-        <span class="rbx-stat-val" style="font-size:14px">WebSocket / WebTransport</span>
-      </div>
-      <div class="rbx-stat-item">
-        <span class="rbx-stat-label">Storage</span>
-        <span class="rbx-stat-val" style="font-size:14px">&lt; 50 MB Cached</span>
-      </div>
-    </div>
-  </section>
-
-  <style>
-    .rbx-dl-hero {
-      padding: 32px 28px;
-      border-radius: var(--rbx-radius-lg);
-      background: linear-gradient(135deg, #10131a 0%, #1d2b64 55%, #0f766e 100%);
-      margin-bottom: 24px;
+  <style is:global>
+    .rbx-dl-page {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      padding-bottom: 24px;
     }
 
-    .rbx-code-block {
-      padding: 12px 14px;
+    .rbx-dl-hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1.45fr) minmax(260px, 0.85fr);
+      gap: 24px;
+      align-items: stretch;
+      padding: 28px;
+      border-radius: var(--rbx-radius-lg);
+      background: linear-gradient(135deg, #0d121d 0%, #192a56 52%, #0f766e 100%);
+      color: #f7f7f8;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: var(--rbx-shadow-md);
+    }
+
+    .rbx-dl-hero-content {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      min-width: 0;
+    }
+
+    .rbx-dl-hero-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .rbx-dl-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: var(--rbx-radius-pill);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+    }
+
+    .rbx-dl-badge-primary {
+      background: rgba(51, 95, 255, 0.34);
+      color: #dce6ff;
+      border: 1px solid rgba(147, 179, 255, 0.35);
+    }
+
+    .rbx-dl-badge-os {
+      background: rgba(57, 197, 130, 0.2);
+      color: #b7f5d5;
+      border: 1px solid rgba(57, 197, 130, 0.35);
+    }
+
+    .rbx-dl-badge-subtle {
+      background: rgba(255, 255, 255, 0.14);
+      color: #f7f7f8;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+    }
+
+    .rbx-dl-hero-title {
+      margin: 0 0 10px;
+      font-size: 32px;
+      line-height: 1.15;
+      font-weight: 800;
+      color: #ffffff;
+    }
+
+    .rbx-dl-hero-subtitle {
+      margin: 0 0 18px;
+      max-width: 60ch;
+      font-size: 15px;
+      line-height: 1.5;
+      color: rgba(247, 247, 248, 0.88);
+    }
+
+    .rbx-dl-hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .rbx-dl-cta-lg {
+      min-height: 40px;
+      padding: 0 16px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .rbx-dl-btn-glass {
+      background: rgba(255, 255, 255, 0.13);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+    }
+
+    .rbx-dl-btn-glass:hover {
+      background: rgba(255, 255, 255, 0.22);
+      border-color: rgba(255, 255, 255, 0.44);
+      color: #ffffff;
+    }
+
+    .rbx-dl-hero-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 14px;
+      font-size: 12px;
+      color: rgba(247, 247, 248, 0.78);
+    }
+
+    .rbx-dl-meta-sep {
+      opacity: 0.45;
+    }
+
+    .rbx-dl-meta-link {
+      color: #c7d7ff;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    .rbx-dl-meta-link:hover {
+      color: #ffffff;
+    }
+
+    .rbx-dl-note {
+      margin-top: 10px;
+      min-height: 18px;
+      font-size: 12px;
+      color: #d6f5e6;
+    }
+
+    .rbx-dl-hero-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 16px;
       border-radius: var(--rbx-radius-md);
-      background: #14161a;
-      color: #e5e7eb;
+      background: rgba(15, 19, 28, 0.62);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      backdrop-filter: blur(8px);
+    }
+
+    .rbx-dl-quick-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: rgba(247, 247, 248, 0.72);
+      margin-bottom: 2px;
+    }
+
+    .rbx-dl-quick-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: var(--rbx-radius-sm);
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: #ffffff;
+      text-decoration: none;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+
+    .rbx-dl-quick-row:hover {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(255, 255, 255, 0.28);
+    }
+
+    .rbx-dl-quick-name {
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.25;
+    }
+
+    .rbx-dl-quick-sub {
+      font-size: 11px;
+      color: rgba(247, 247, 248, 0.72);
+      line-height: 1.25;
+    }
+
+    .rbx-dl-quick-path {
+      font-family: var(--rbx-font-mono);
+      font-size: 11px;
+      color: #93b4ff;
+      white-space: nowrap;
+    }
+
+    .rbx-dl-os-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .rbx-dl-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .rbx-dl-tab {
+      min-height: 34px;
+      padding: 0 14px;
+      border-radius: var(--rbx-radius-pill);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text-secondary);
+      font-size: 13px;
+      font-weight: 600;
+      transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+    }
+
+    .rbx-dl-tab:hover {
+      background: var(--rbx-pill-hover);
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-dl-tab.is-active {
+      background: var(--rbx-accent);
+      border-color: var(--rbx-accent);
+      color: #ffffff;
+    }
+
+    .rbx-dl-os-hint {
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-dl-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .rbx-dl-card {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin: 0;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      transition: border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+
+    .rbx-dl-card.is-highlighted {
+      border-color: var(--rbx-accent);
+      box-shadow: 0 0 0 2px rgba(51, 95, 255, 0.2);
+    }
+
+    .rbx-dl-card[hidden] {
+      display: none !important;
+    }
+
+    .rbx-dl-card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .rbx-dl-tag {
+      display: inline-block;
+      margin-bottom: 6px;
+      padding: 2px 8px;
+      border-radius: var(--rbx-radius-pill);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .rbx-dl-tag-accent {
+      background: rgba(51, 95, 255, 0.14);
+      color: var(--rbx-accent);
+    }
+
+    .rbx-dl-tag-teal {
+      background: rgba(15, 118, 110, 0.14);
+      color: #0f766e;
+    }
+
+    .rbx-dl-tag-linux {
+      background: rgba(234, 88, 12, 0.14);
+      color: #c2410c;
+    }
+
+    .rbx-dl-tag-win {
+      background: rgba(2, 132, 199, 0.14);
+      color: #0369a1;
+    }
+
+    .rbx-dl-tag-mac {
+      background: rgba(71, 85, 105, 0.16);
+      color: #334155;
+    }
+
+    .rbx-dl-tag-mobile {
+      background: rgba(57, 197, 130, 0.16);
+      color: #047857;
+    }
+
+    .rbx-dl-version {
+      font-family: var(--rbx-font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: var(--rbx-radius-xs);
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      color: var(--rbx-text-secondary);
+      white-space: nowrap;
+    }
+
+    .rbx-dl-card-title {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-dl-card-desc {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.48;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-dl-card-desc code,
+    .rbx-dl-list code,
+    .rbx-dl-table code,
+    .rbx-dl-faq-item code {
       font-family: var(--rbx-font-mono);
       font-size: 12px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-dl-list {
+      margin: 0;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-dl-cmd-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px 6px 12px;
+      border-radius: var(--rbx-radius-sm);
+      background: #14161a;
+      border: 1px solid #2b2f38;
+    }
+
+    .rbx-dl-cmd {
+      flex: 1;
+      min-width: 0;
       overflow-x: auto;
+      white-space: nowrap;
+      font-family: var(--rbx-font-mono);
+      font-size: 12px;
+      color: #e5e7eb;
+    }
+
+    .rbx-dl-copy-btn {
+      flex-shrink: 0;
+      background: #262a33;
+      border-color: #3f4654;
+      color: #f3f4f6;
+    }
+
+    .rbx-dl-copy-btn:hover {
+      background: #333845;
+      color: #ffffff;
+    }
+
+    .rbx-dl-card-actions {
+      margin-top: auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 4px;
+    }
+
+    .rbx-dl-proto-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 12px;
+    }
+
+    .rbx-dl-proto-link {
+      color: var(--color-content-link);
+      font-family: var(--rbx-font-mono);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    .rbx-dl-proto-status {
+      padding: 10px 14px;
+      border-radius: var(--rbx-radius-sm);
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-dl-section {
+      margin: 0;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+    }
+
+    .rbx-dl-section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .rbx-dl-section-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-dl-section-sub {
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-dl-table-wrap {
+      overflow-x: auto;
+    }
+
+    .rbx-dl-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    .rbx-dl-table th,
+    .rbx-dl-table td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--rbx-border);
+      vertical-align: middle;
+    }
+
+    .rbx-dl-table th {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--rbx-text-muted);
+      background: var(--rbx-surface);
+    }
+
+    .rbx-dl-table tbody tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .rbx-dl-table-link {
+      color: var(--color-content-link);
+      font-weight: 600;
+      white-space: nowrap;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    .rbx-dl-cap-badge {
+      padding: 3px 9px;
+      border-radius: var(--rbx-radius-pill);
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-dl-cap-badge.is-ok {
+      background: rgba(57, 197, 130, 0.16);
+      border-color: rgba(57, 197, 130, 0.4);
+      color: #047857;
+    }
+
+    .rbx-dl-cap-badge.is-warn {
+      background: rgba(246, 136, 2, 0.16);
+      border-color: rgba(246, 136, 2, 0.4);
+      color: #b45309;
+    }
+
+    .rbx-dl-req-grid {
+      margin: 0;
+      border-bottom: 0;
+      padding-bottom: 0;
+    }
+
+    .rbx-dl-req-val {
+      font-size: 14px;
+    }
+
+    .rbx-dl-faq {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .rbx-dl-faq-item {
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-sm);
+      background: var(--rbx-surface);
+      padding: 10px 14px;
+    }
+
+    .rbx-dl-faq-item summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-dl-faq-item p {
+      margin: 8px 0 0;
+      font-size: 13px;
       line-height: 1.5;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-dl-faq-item a {
+      color: var(--color-content-link);
+      text-decoration: underline;
+    }
+
+    /* Dark theme overrides */
+    :root[data-theme='dark'] .rbx-dl-hero {
+      background: linear-gradient(135deg, #090c12 0%, #162244 52%, #0b4f4a 100%);
+      border-color: #393b3d;
+    }
+
+    :root[data-theme='dark'] .rbx-dl-card,
+    :root[data-theme='dark'] .rbx-dl-section {
+      background: var(--rbx-surface);
+      border-color: var(--rbx-border);
+    }
+
+    :root[data-theme='dark'] .rbx-dl-tab {
+      background: var(--rbx-surface);
+      border-color: var(--rbx-border);
+      color: var(--rbx-text-secondary);
+    }
+
+    :root[data-theme='dark'] .rbx-dl-tab:hover {
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text-primary);
+    }
+
+    :root[data-theme='dark'] .rbx-dl-tab.is-active {
+      background: var(--rbx-accent);
+      border-color: var(--rbx-accent);
+      color: #ffffff;
+    }
+
+    :root[data-theme='dark'] .rbx-dl-tag-accent {
+      background: rgba(102, 153, 255, 0.2);
+      color: #93b8ff;
+    }
+
+    :root[data-theme='dark'] .rbx-dl-tag-teal {
+      background: rgba(45, 212, 191, 0.18);
+      color: #5eead4;
+    }
+
+    :root[data-theme='dark'] .rbx-dl-tag-linux {
+      background: rgba(251, 146, 60, 0.2);
+      color: #fdba74;
+    }
+
+    :root[data-theme='dark'] .rbx-dl-tag-win {
+      background: rgba(56, 189, 248, 0.2);
+      color: #7dd3fc;
+    }
+
+    :root[data-theme='dark'] .rbx-dl-tag-mac {
+      background: rgba(148, 163, 184, 0.22);
+      color: #e2e8f0;
+    }
+
+    :root[data-theme='dark'] .rbx-dl-tag-mobile {
+      background: rgba(57, 197, 130, 0.2);
+      color: #6ee7b7;
+    }
+
+    :root[data-theme='dark'] .rbx-dl-cap-badge.is-ok {
+      color: #6ee7b7;
+    }
+
+    :root[data-theme='dark'] .rbx-dl-cap-badge.is-warn {
+      color: #fdba74;
+    }
+
+    :root[data-theme='dark'] .rbx-dl-card-desc code,
+    :root[data-theme='dark'] .rbx-dl-list code,
+    :root[data-theme='dark'] .rbx-dl-table code,
+    :root[data-theme='dark'] .rbx-dl-faq-item code,
+    :root[data-theme='dark'] .rbx-dl-version,
+    :root[data-theme='dark'] .rbx-dl-table th,
+    :root[data-theme='dark'] .rbx-dl-faq-item,
+    :root[data-theme='dark'] .rbx-dl-proto-status {
+      background: var(--rbx-surface-raised);
+      border-color: var(--rbx-border-strong);
+      color: var(--rbx-text-primary);
+    }
+
+    :root[data-theme='dark'] .rbx-dl-table th {
+      color: var(--rbx-text-secondary);
+    }
+
+    :root[data-theme='dark'] .rbx-dl-cmd-wrap {
+      background: #111317;
+      border-color: #393b3d;
+    }
+
+    @media (max-width: 900px) {
+      .rbx-dl-hero {
+        grid-template-columns: 1fr;
+        padding: 22px;
+      }
+
+      .rbx-dl-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .rbx-dl-hero-title {
+        font-size: 26px;
+      }
     }
   </style>
 
   <script>
+    type OsKey = 'all' | 'linux' | 'windows' | 'macos' | 'mobile';
+
     interface BeforeInstallPromptEvent extends Event {
       prompt(): Promise<void>;
       userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
     }
 
+    function detectOs(): { key: Exclude<OsKey, 'all'>; label: string; arch: string } {
+      const nav = navigator as Navigator & {
+        userAgentData?: { platform?: string; mobile?: boolean; architecture?: string };
+      };
+      const ua = nav.userAgent || '';
+      const rawPlatform = nav.userAgentData?.platform || nav.platform || '';
+      const plat = rawPlatform.toLowerCase();
+      const uaLower = ua.toLowerCase();
+
+      if (/iphone|ipad|ipod/.test(uaLower) || (plat.includes('mac') && nav.maxTouchPoints > 1)) {
+        return { key: 'mobile', label: 'iOS / iPadOS', arch: 'ARM64' };
+      }
+      if (/android/.test(uaLower) || plat.includes('android')) {
+        return { key: 'mobile', label: 'Android', arch: 'Mobile' };
+      }
+      if (plat.includes('win') || uaLower.includes('windows')) {
+        const isArm = /arm64|aarch64/.test(uaLower);
+        return { key: 'windows', label: 'Windows', arch: isArm ? 'ARM64' : 'x64' };
+      }
+      if (plat.includes('mac') || uaLower.includes('mac os x') || uaLower.includes('macintosh')) {
+        return { key: 'macos', label: 'macOS', arch: 'Universal' };
+      }
+      return { key: 'linux', label: 'Linux', arch: /aarch64|arm64/.test(uaLower) ? 'ARM64' : 'x86_64' };
+    }
+
+    function detectWebGl(): string {
+      try {
+        const canvas = document.createElement('canvas');
+        if (canvas.getContext('webgl2')) return 'WebGL 2.0 Ready';
+        if (canvas.getContext('webgl') || canvas.getContext('experimental-webgl')) return 'WebGL 1.0 Ready';
+      } catch {
+        // Ignore blocked canvas context probes.
+      }
+      return 'WebGL Unavailable';
+    }
+
+    const osInfo = detectOs();
+    const osBadge = document.getElementById('dl-os-badge');
+    const osHint = document.getElementById('dl-os-hint');
+    const primaryCta = document.getElementById('dl-primary-cta') as HTMLAnchorElement | null;
+    const studioCta = document.getElementById('dl-studio-cta') as HTMLAnchorElement | null;
+    const heroSubtitle = document.getElementById('dl-hero-subtitle');
+    const detectedSummary = document.getElementById('dl-detected-summary');
+    const capWebGl = document.getElementById('dl-cap-webgl');
+    const capWasm = document.getElementById('dl-cap-wasm');
+    const capNet = document.getElementById('dl-cap-net');
+    const capBadge = document.getElementById('dl-cap-badge');
+    const pwaState = document.getElementById('dl-pwa-state');
+    const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.rbx-dl-tab'));
+    const cards = Array.from(document.querySelectorAll<HTMLElement>('.rbx-dl-card'));
+    const panel = document.getElementById('panel-platforms');
+    const protoStatus = document.getElementById('dl-proto-status');
+
+    if (osBadge) {
+      osBadge.textContent = `Detected: ${osInfo.label} (${osInfo.arch})`;
+    }
+
+    if (primaryCta && studioCta && heroSubtitle) {
+      if (osInfo.key === 'linux') {
+        primaryCta.textContent = 'Play in Browser (/home)';
+        primaryCta.href = '/home';
+        studioCta.textContent = 'Launch Studio 0.751';
+        studioCta.href = '/studio';
+        heroSubtitle.textContent =
+          'Detected Linux. Play instantly in the browser at /home, launch Studio 0.751 WASM at /studio, or install Vinegar from Flathub for desktop Studio.';
+      } else if (osInfo.key === 'windows') {
+        primaryCta.textContent = 'Play in Browser (/home)';
+        primaryCta.href = '/home';
+        studioCta.textContent = 'Launch Studio (/studiowin)';
+        studioCta.href = '/studiowin';
+        heroSubtitle.textContent =
+          'Detected Windows. Launch Roblox Player in browser at /home, open Studio 0.751 (/studio) or Windows PE32 Studio (/studiowin), or grab the native installers.';
+      } else if (osInfo.key === 'macos') {
+        primaryCta.textContent = 'Play in Browser (/home)';
+        primaryCta.href = '/home';
+        studioCta.textContent = 'Launch Studio (/studiomac)';
+        studioCta.href = '/studiomac';
+        heroSubtitle.textContent =
+          'Detected macOS. Play instantly at /home, open Studio 0.751 (/studio) or macOS Studio (/studiomac), or download the macOS client.';
+      } else {
+        primaryCta.textContent = 'Play on Mobile Web';
+        primaryCta.href = '/home';
+        studioCta.textContent = 'Open Charts';
+        studioCta.href = '/charts';
+        heroSubtitle.textContent =
+          'Detected mobile device. Add the Roblox Web App to your home screen for fullscreen touch play with zero app store download.';
+      }
+    }
+
+    const webglText = detectWebGl();
+    const hasWasm = typeof WebAssembly === 'object' && typeof WebAssembly.compile === 'function';
+    const hasWs = typeof WebSocket === 'function';
+    const hasWt = typeof (window as unknown as { WebTransport?: unknown }).WebTransport === 'function';
+
+    if (capWebGl) capWebGl.textContent = webglText;
+    if (capWasm) capWasm.textContent = hasWasm ? 'WASM Ready' : 'WASM Missing';
+    if (capNet) capNet.textContent = hasWt ? 'WebTransport + WebSocket' : hasWs ? 'WebSocket Ready' : 'Offline';
+    if (detectedSummary) {
+      detectedSummary.textContent = `${osInfo.label} - ${webglText} - ${hasWasm ? 'WASM Ready' : 'WASM Missing'}`;
+    }
+    if (capBadge) {
+      const ok = !webglText.includes('Unavailable') && hasWasm && hasWs;
+      capBadge.textContent = ok ? 'Browser Ready' : 'Limited Support';
+      capBadge.classList.add(ok ? 'is-ok' : 'is-warn');
+    }
+
+    const OS_HINTS: Record<OsKey, string> = {
+      all: 'Showing all supported Player and Studio builds.',
+      linux: 'Filtered for Linux: WebClient, Studio 0.751 WASM, and Vinegar (Flathub).',
+      windows: 'Filtered for Windows: WebClient, Studio 0.751 WASM, /studiowin, and native installers.',
+      macos: 'Filtered for macOS: WebClient, Studio 0.751 WASM, /studiomac, and native installers.',
+      mobile: 'Filtered for iOS, iPadOS, and Android PWA and WebClient.',
+    };
+
+    function selectOsTab(target: OsKey): void {
+      tabs.forEach((btn) => {
+        const active = btn.dataset.os === target;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        if (active && panel) {
+          panel.setAttribute('aria-labelledby', btn.id);
+        }
+      });
+
+      cards.forEach((card) => {
+        const list = (card.dataset.platform || '').split(/\s+/).filter(Boolean);
+        const visible = target === 'all' || list.includes(target);
+        card.hidden = !visible;
+        const isDetectedCard = list.includes(osInfo.key) && !list.includes('all');
+        card.classList.toggle('is-highlighted', isDetectedCard);
+      });
+
+      if (osHint) osHint.textContent = OS_HINTS[target];
+    }
+
+    tabs.forEach((btn, idx) => {
+      btn.addEventListener('click', () => {
+        const key = (btn.dataset.os || 'all') as OsKey;
+        selectOsTab(key);
+      });
+      btn.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+        e.preventDefault();
+        const dir = e.key === 'ArrowRight' ? 1 : -1;
+        const next = tabs[(idx + dir + tabs.length) % tabs.length];
+        next.focus();
+        selectOsTab(((next.dataset.os || 'all') as OsKey));
+      });
+    });
+
+    // Deep-link support (?os=linux|windows|macos|mobile|all), otherwise show all with detected OS highlighted.
+    const urlOs = new URLSearchParams(window.location.search).get('os')?.toLowerCase() || '';
+    const initialTab: OsKey =
+      urlOs === 'linux' || urlOs === 'windows' || urlOs === 'macos' || urlOs === 'mobile' || urlOs === 'all'
+        ? urlOs
+        : 'all';
+    selectOsTab(initialTab);
+
+    // Copy buttons for Flatpak / CLI commands.
+    document.querySelectorAll<HTMLButtonElement>('.rbx-dl-copy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const targetId = btn.dataset.copyTarget;
+        const el = targetId ? document.getElementById(targetId) : null;
+        const text = el?.textContent?.trim() || '';
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          const prev = btn.textContent;
+          btn.textContent = 'Copied';
+          setTimeout(() => {
+            btn.textContent = prev || 'Copy';
+          }, 1500);
+        } catch {
+          const noteEl = document.getElementById('dl-pwa-note');
+          if (noteEl) noteEl.textContent = `Copy manually: ${text}`;
+        }
+      });
+    });
+
+    // Protocol handler feedback.
+    document.querySelectorAll<HTMLAnchorElement>('.rbx-dl-proto-link').forEach((link) => {
+      link.addEventListener('click', () => {
+        if (!protoStatus) return;
+        const label = link.dataset.proto || 'Roblox';
+        protoStatus.hidden = false;
+        protoStatus.textContent =
+          `Requested ${label} via desktop protocol handler. If nothing opened, use /home or /studio in your browser or run the native installer above.`;
+      });
+    });
+
+    // PWA install handling.
     let deferredPrompt: BeforeInstallPromptEvent | null = null;
     const installBtn = document.getElementById('dl-pwa-btn') as HTMLButtonElement | null;
     const noteEl = document.getElementById('dl-pwa-note');
 
+    const isStandalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone === true;
+
+    if (isStandalone && pwaState) {
+      pwaState.hidden = false;
+    }
+
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
       deferredPrompt = e as BeforeInstallPromptEvent;
-      if (noteEl) noteEl.textContent = 'Ready to install on this browser!';
+      if (noteEl) noteEl.textContent = 'PWA install prompt is ready for this browser.';
+    });
+
+    window.addEventListener('appinstalled', () => {
+      deferredPrompt = null;
+      if (pwaState) pwaState.hidden = false;
+      if (noteEl) noteEl.textContent = 'Roblox Web App installed.';
     });
 
     installBtn?.addEventListener('click', async () => {
@@ -126,13 +1261,17 @@ import Shell from '../layouts/Shell.astro';
         if (noteEl) {
           noteEl.textContent =
             choice.outcome === 'accepted'
-              ? 'Roblox Web App installed!'
+              ? 'Roblox Web App installed.'
               : 'Install prompt dismissed. You can install anytime from your browser menu.';
         }
         deferredPrompt = null;
       } else if (noteEl) {
         noteEl.textContent =
-          'Use your browser address bar "Install App" button or Share -> Add to Home Screen to install the PWA.';
+          osInfo.key === 'macos'
+            ? 'On Safari use File -> Add to Dock. On Chrome, Edge, or Brave click the Install icon in the address bar.'
+            : osInfo.key === 'mobile'
+              ? 'On iOS Safari tap Share -> Add to Home Screen. On Android Chrome tap Menu -> Install App.'
+              : 'Use your browser address bar "Install App" button or launch directly via /home and /studio.';
       }
     });
   </script>

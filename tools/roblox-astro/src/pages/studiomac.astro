@@ -14,6 +14,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0d0f14" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="Roblox Studio for macOS via XNU-WASM with WebGPU Metal acceleration, native DMG download, and WASM Studio launch." />
+    <link rel="icon" href="/icons/roblox/official/favicon.ico" sizes="any" />
     <title>Roblox Studio (macOS)</title>
     <link rel="modulepreload" href="/macos-studio/web/main.mjs" />
     <link rel="modulepreload" href="/macos-studio/web/hotloader.mjs" />
@@ -21,14 +25,35 @@
     <link rel="modulepreload" href="/macos-studio/web/keymap.mjs" />
     <link rel="modulepreload" href="/macos-studio/web/planes.mjs" />
     <style is:global>
+      :root,
+      html[data-studio-theme="dark"] {
+        --sm-bg: #0d0f14;
+        --sm-bg-radial: #1d222c;
+        --sm-surface: rgba(255, 255, 255, 0.06);
+        --sm-surface-hover: rgba(255, 255, 255, 0.12);
+        --sm-border: rgba(255, 255, 255, 0.12);
+        --sm-border-subtle: rgba(255, 255, 255, 0.08);
+        --sm-fg: #f2f3f5;
+        --sm-fg-secondary: #c9d1d9;
+        --sm-muted: #8b949e;
+        --sm-accent: #00a2ff;
+        --sm-accent-hover: #29b3ff;
+        --sm-link: #58b8ff;
+        --sm-danger: #f85149;
+      }
+      *, *::before, *::after {
+        box-sizing: border-box;
+      }
       html, body {
         margin: 0;
         padding: 0;
-        width: 100vw;
+        width: 100%;
         height: 100vh;
+        height: 100dvh;
         overflow: hidden;
-        background: #0d0f14;
-        color: #f2f3f5;
+        background: var(--sm-bg);
+        color: var(--sm-fg);
+        color-scheme: dark;
         font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       }
       #studio-stage {
@@ -37,13 +62,14 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        background: #0d0f14;
+        background: var(--sm-bg);
         overflow: hidden;
       }
       #studio-viewport {
         position: relative;
         width: 100vw;
         height: 100vh;
+        height: 100dvh;
         flex: 0 0 auto;
       }
       #screen, #gpuscreen {
@@ -52,7 +78,7 @@
         display: block;
         width: 100%;
         height: 100%;
-        background: #0d0f14;
+        background: var(--sm-bg);
         touch-action: none;
         user-select: none;
         -webkit-user-select: none;
@@ -74,43 +100,80 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 14px;
-        background: radial-gradient(circle at 50% 42%, #1d222c 0%, #0d0f14 72%);
+        gap: clamp(10px, 2vh, 14px);
+        background: radial-gradient(circle at 50% 42%, var(--sm-bg-radial) 0%, var(--sm-bg) 72%);
         z-index: 20;
-        padding: 24px;
-        box-sizing: border-box;
+        padding: clamp(16px, 4vw, 28px);
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
       }
       #studio-hud[hidden] {
         display: none !important;
+      }
+      .studio-hud-inner {
+        width: 100%;
+        max-width: 820px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: clamp(10px, 2vh, 14px);
+        margin: auto 0;
       }
       .st-spinner {
         width: 34px;
         height: 34px;
         border: 3px solid rgba(255, 255, 255, 0.16);
-        border-top-color: #00a2ff;
+        border-top-color: var(--sm-accent);
         border-radius: 50%;
         animation: st-spin 0.85s linear infinite;
+        flex: 0 0 auto;
       }
       @keyframes st-spin {
         to { transform: rotate(360deg); }
       }
       #studio-title {
         margin: 0;
-        font-size: 20px;
+        font-size: clamp(18px, 3vw, 22px);
         font-weight: 700;
         letter-spacing: -0.01em;
+        text-align: center;
+      }
+      .studio-badges {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+      .studio-badge {
+        display: inline-flex;
+        align-items: center;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1;
+        padding: 4px 9px;
+        border-radius: 999px;
+        color: var(--sm-fg-secondary);
+        background: var(--sm-surface);
+        border: 1px solid var(--sm-border);
+        white-space: nowrap;
+      }
+      .studio-badge-accent {
+        color: #9ad8ff;
+        background: rgba(0, 162, 255, 0.14);
+        border-color: rgba(0, 162, 255, 0.35);
       }
       #studio-status {
         font-size: 13px;
-        color: #c9d1d9;
+        color: var(--sm-fg-secondary);
         text-align: center;
         max-width: 720px;
         line-height: 1.5;
       }
       #studio-progress-track {
-        width: 320px;
+        width: 360px;
         max-width: 90vw;
-        height: 4px;
+        height: 5px;
         border-radius: 999px;
         background: rgba(255, 255, 255, 0.12);
         overflow: hidden;
@@ -118,90 +181,238 @@
       #studio-progress-fill {
         width: 6%;
         height: 100%;
-        background: #00a2ff;
+        background: var(--sm-accent);
         transition: width 160ms ease;
       }
+      .studio-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        width: 100%;
+      }
+      .studio-cta-primary,
+      .studio-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 12px;
+        font-weight: 600;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        border-radius: 6px;
+        padding: 7px 14px;
+        cursor: pointer;
+        text-decoration: none;
+        line-height: 1.2;
+        transition: background 140ms ease, border-color 140ms ease;
+      }
+      .studio-cta-primary {
+        color: #08121a;
+        background: var(--sm-accent);
+        border: 1px solid var(--sm-accent);
+      }
+      .studio-cta-primary:hover {
+        background: var(--sm-accent-hover);
+        border-color: var(--sm-accent-hover);
+      }
+      .studio-btn {
+        color: var(--sm-fg-secondary);
+        background: var(--sm-surface);
+        border: 1px solid var(--sm-border);
+      }
+      .studio-btn:hover {
+        background: var(--sm-surface-hover);
+        color: var(--sm-fg);
+      }
+      .studio-btn[hidden] {
+        display: none !important;
+      }
       #studio-meta {
+        margin: 0;
         font-size: 11px;
-        color: #8b949e;
+        color: var(--sm-muted);
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         text-align: left;
         white-space: pre-wrap;
         word-break: break-word;
         max-width: 820px;
-        max-height: 48vh;
+        max-height: 36vh;
         overflow-y: auto;
         user-select: text;
         -webkit-user-select: text;
         width: 100%;
         background: rgba(0, 0, 0, 0.35);
-        border: 1px solid rgba(255, 255, 255, 0.08);
+        border: 1px solid var(--sm-border-subtle);
         border-radius: 6px;
         padding: 10px 12px;
-        box-sizing: border-box;
-      }
-      #studio-copy-log {
-        font-size: 11px;
-        font-family: system-ui, -apple-system, sans-serif;
-        color: #c9d1d9;
-        background: rgba(255, 255, 255, 0.08);
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        border-radius: 5px;
-        padding: 5px 12px;
-        cursor: pointer;
-      }
-      #studio-copy-log:hover {
-        background: rgba(255, 255, 255, 0.14);
       }
       .studio-platform-links {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
-        gap: 10px;
+        justify-content: center;
+        gap: 6px 12px;
         font-size: 12px;
-        color: #8b949e;
+        color: var(--sm-muted);
+        text-align: center;
       }
       .studio-platform-links a {
-        color: #58b8ff;
+        color: var(--sm-link);
         text-decoration: none;
       }
       .studio-platform-links a:hover {
         text-decoration: underline;
       }
+      .studio-link-sep {
+        color: rgba(255, 255, 255, 0.22);
+      }
+      .studio-cta-primary:focus-visible,
+      .studio-btn:focus-visible,
+      .studio-platform-links a:focus-visible {
+        outline: 2px solid var(--sm-accent);
+        outline-offset: 2px;
+      }
+      .studio-noscript {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        padding: 24px;
+        background: var(--sm-bg);
+        color: var(--sm-fg);
+        text-align: center;
+      }
+      .studio-noscript p {
+        margin: 0;
+        max-width: 520px;
+        font-size: 14px;
+        color: var(--sm-fg-secondary);
+        line-height: 1.5;
+      }
+      @media (max-width: 640px) {
+        .studio-actions {
+          flex-direction: column;
+          align-items: stretch;
+          max-width: 320px;
+        }
+        .studio-cta-primary,
+        .studio-btn {
+          width: 100%;
+          padding: 9px 14px;
+        }
+        .studio-link-sep {
+          display: none;
+        }
+        .studio-platform-links {
+          gap: 8px 14px;
+        }
+        #studio-meta {
+          max-height: 30vh;
+          font-size: 10px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .st-spinner {
+          animation-duration: 2.5s;
+        }
+        #studio-progress-fill,
+        .studio-cta-primary,
+        .studio-btn {
+          transition: none;
+        }
+      }
     </style>
   </head>
   <body>
+    <noscript>
+      <div class="studio-noscript">
+        <h1>Roblox Studio (macOS / XNU-WASM)</h1>
+        <p>This browser runtime requires JavaScript, WebAssembly, and cross-origin isolation. You can also download the native macOS DMG or use Vinegar on Linux.</p>
+        <div class="studio-actions">
+          <a class="studio-cta-primary" href="/studio">Open WASM Studio</a>
+          <a class="studio-btn" href="https://www.roblox.com/download/studio?os=mac" target="_blank" rel="noopener noreferrer">Download macOS DMG</a>
+          <a class="studio-btn" href="https://flathub.org/apps/org.vinegarhq.Vinegar" target="_blank" rel="noopener noreferrer">Linux (Vinegar)</a>
+        </div>
+      </div>
+    </noscript>
     <div id="studio-stage" data-studio-platform="macos">
       <div id="studio-viewport">
         <canvas id="screen" width="1024" height="768" tabindex="0"></canvas>
       </div>
     </div>
     <div id="studio-hud" role="status" aria-live="polite">
-      <div class="st-spinner" id="studio-spinner" aria-hidden="true"></div>
-      <h1 id="studio-title">Roblox Studio (macOS / XNU-WASM)</h1>
-      <div id="studio-status">Checking cross-origin isolation and WebGPU...</div>
-      <div id="studio-progress-track">
-        <div id="studio-progress-fill"></div>
+      <div class="studio-hud-inner">
+        <div class="st-spinner" id="studio-spinner" aria-hidden="true"></div>
+        <h1 id="studio-title">Roblox Studio (macOS / XNU-WASM)</h1>
+        <div class="studio-badges" aria-label="Runtime details">
+          <span class="studio-badge studio-badge-accent">macOS / XNU-WASM</span>
+          <span class="studio-badge" id="studio-version-badge">Bundle loading...</span>
+          <span class="studio-badge" id="studio-gpu-badge">Checking GPU...</span>
+          <span class="studio-badge" id="studio-scale-badge">fit-aspect</span>
+        </div>
+        <div id="studio-status">Checking cross-origin isolation and WebGPU...</div>
+        <div
+          id="studio-progress-track"
+          role="progressbar"
+          aria-label="Boot progress"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="6"
+        >
+          <div id="studio-progress-fill"></div>
+        </div>
+        <div class="studio-actions">
+          <a class="studio-cta-primary" href="/studio">Launch Studio (WASM)</a>
+          <a
+            class="studio-btn"
+            href="https://www.roblox.com/download/studio?os=mac"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Download macOS DMG</a>
+          <button id="studio-retry-btn" class="studio-btn" type="button" hidden>Retry boot</button>
+          <button id="studio-copy-log" class="studio-btn" type="button">Copy log</button>
+        </div>
+        <pre id="studio-meta" aria-label="Boot diagnostic log"></pre>
+        <nav class="studio-platform-links" aria-label="Studio editions and native downloads">
+          <a href="/studio">WASM Studio</a>
+          <span class="studio-link-sep" aria-hidden="true">/</span>
+          <a href="/studiowin">Windows Studio</a>
+          <span class="studio-link-sep" aria-hidden="true">/</span>
+          <a href="/download">All Downloads</a>
+          <span class="studio-link-sep" aria-hidden="true">/</span>
+          <a href="https://www.roblox.com/download/studio?os=mac" target="_blank" rel="noopener noreferrer">macOS DMG</a>
+          <span class="studio-link-sep" aria-hidden="true">/</span>
+          <a href="https://flathub.org/apps/org.vinegarhq.Vinegar" target="_blank" rel="noopener noreferrer">Vinegar (Linux)</a>
+          <span class="studio-link-sep" aria-hidden="true">/</span>
+          <a href="https://github.com/vinegarhq/vinegar" target="_blank" rel="noopener noreferrer">Vinegar Source</a>
+        </nav>
       </div>
-      <pre id="studio-meta"></pre>
-      <button id="studio-copy-log" type="button">Copy log</button>
-      <nav class="studio-platform-links" aria-label="Studio platform editions">
-        <a href="/studio">WASM Studio</a>
-        <span aria-hidden="true">/</span>
-        <a href="/studiowin">Windows Studio</a>
-      </nav>
     </div>
 
     <script is:inline type="module">
       const statusEl = document.getElementById('studio-status');
+      const progressTrackEl = document.getElementById('studio-progress-track');
       const fillEl = document.getElementById('studio-progress-fill');
       const metaEl = document.getElementById('studio-meta');
       const hudEl = document.getElementById('studio-hud');
       const spinnerEl = document.getElementById('studio-spinner');
       const copyBtn = document.getElementById('studio-copy-log');
+      const retryBtn = document.getElementById('studio-retry-btn');
+      const versionBadgeEl = document.getElementById('studio-version-badge');
+      const gpuBadgeEl = document.getElementById('studio-gpu-badge');
+      const scaleBadgeEl = document.getElementById('studio-scale-badge');
       const stageEl = document.getElementById('studio-stage');
       const viewportEl = document.getElementById('studio-viewport');
       const screen = document.getElementById('screen');
       let hudForceShown = false;
+      let copyResetTimer = 0;
+      let blkBcRef = null;
+      let hudTimerRef = 0;
 
       const BASE = '/macos-studio';
       const q = new URLSearchParams(location.search);
@@ -209,6 +420,7 @@
       let parityMod = null;
       const SCALE_MODES = ['fit-aspect', 'exact-1to1', 'integer-fit'];
       let scaleMode = SCALE_MODES.includes(q.get('scale')) ? q.get('scale') : 'fit-aspect';
+      if (scaleBadgeEl) scaleBadgeEl.textContent = scaleMode;
       let guestMode = { width: 1024, height: 768 };
 
       const fallbackParityLayout = ({ guestW, guestH, viewportCssW, viewportCssH, dpr, fullscreen }) => {
@@ -301,13 +513,16 @@
         }
       };
 
+      const onViewportResize = () => fitViewport();
       fitViewport(guestMode.width, guestMode.height);
-      window.addEventListener('resize', () => fitViewport());
-      window.visualViewport?.addEventListener('resize', () => fitViewport());
+      window.addEventListener('resize', onViewportResize);
+      window.visualViewport?.addEventListener('resize', onViewportResize);
+      let stageResizeObserver = null;
       if (typeof ResizeObserver === 'function' && stageEl) {
-        new ResizeObserver(() => fitViewport()).observe(stageEl);
+        stageResizeObserver = new ResizeObserver(onViewportResize);
+        stageResizeObserver.observe(stageEl);
       }
-      document.addEventListener('fullscreenchange', () => fitViewport());
+      document.addEventListener('fullscreenchange', onViewportResize);
       // Recompute exact physical pixels when window moves between HiDPI/1x monitors.
       let dprMql = null;
       const watchDpr = () => {
@@ -321,13 +536,44 @@
       };
       watchDpr();
 
+      const cleanupListeners = () => {
+        window.removeEventListener('resize', onViewportResize);
+        window.visualViewport?.removeEventListener('resize', onViewportResize);
+        document.removeEventListener('fullscreenchange', onViewportResize);
+        stageResizeObserver?.disconnect();
+        stageResizeObserver = null;
+        dprMql?.removeEventListener?.('change', onDprChange);
+        dprMql = null;
+        if (copyResetTimer) { clearTimeout(copyResetTimer); copyResetTimer = 0; }
+        if (hudTimerRef) { clearInterval(hudTimerRef); hudTimerRef = 0; }
+        try { blkBcRef?.close(); } catch {}
+        blkBcRef = null;
+      };
+      window.addEventListener('pagehide', cleanupListeners);
+
+      retryBtn?.addEventListener('click', () => {
+        location.reload();
+      });
+
       copyBtn?.addEventListener('click', () => {
         const text = metaEl?.textContent || '';
         if (!text) return;
-        navigator.clipboard?.writeText(text).then(() => {
-          copyBtn.textContent = 'Copied!';
-          setTimeout(() => { copyBtn.textContent = 'Copy log'; }, 1200);
-        }).catch(() => {});
+        const setCopyLabel = (label) => {
+          if (!copyBtn) return;
+          copyBtn.textContent = label;
+          if (copyResetTimer) clearTimeout(copyResetTimer);
+          copyResetTimer = setTimeout(() => {
+            if (copyBtn) copyBtn.textContent = 'Copy log';
+            copyResetTimer = 0;
+          }, 1200);
+        };
+        if (!navigator.clipboard?.writeText) {
+          setCopyLabel('Clipboard unavailable');
+          return;
+        }
+        navigator.clipboard.writeText(text)
+          .then(() => setCopyLabel('Copied!'))
+          .catch(() => setCopyLabel('Copy failed'));
       });
       const wispUrl = q.get('wisp') || `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/wisp/`;
       const manifestUrl = q.get('manifest') || `${BASE}/os-bundle/manifest.json`;
@@ -354,12 +600,17 @@
       window.__RBX_MACOS_STUDIO__ = diag;
 
       const setStatus = (pct, msg, err = false) => {
+        const clamped = Math.max(4, Math.min(100, Math.round(pct)));
         if (fillEl) {
-          fillEl.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+          fillEl.style.width = `${clamped}%`;
           fillEl.style.background = err ? '#f85149' : '#00a2ff';
+        }
+        if (progressTrackEl) {
+          progressTrackEl.setAttribute('aria-valuenow', String(clamped));
         }
         if (statusEl) statusEl.textContent = msg;
         if (err && spinnerEl) spinnerEl.style.display = 'none';
+        if (err && retryBtn) retryBtn.hidden = false;
         if (metaEl && (diag.stage === 'init' || diag.stage === 'isolation_error')) {
           const lines = [
             `isolated=${diag.crossOriginIsolated} sab=${diag.hasSharedArrayBuffer} webgpu=${diag.hasWebGPU}`,
@@ -371,6 +622,7 @@
 
       (async () => {
         if (!diag.crossOriginIsolated || !diag.hasSharedArrayBuffer) {
+          if (gpuBadgeEl) gpuBadgeEl.textContent = diag.hasWebGPU ? 'WebGPU ready' : 'Software FB';
           diag.stage = 'isolation_error';
           diag.error = 'Missing COOP/COEP cross-origin isolation or SharedArrayBuffer.';
           setStatus(100, diag.error, true);
@@ -379,6 +631,9 @@
 
         try {
           const useGpu = diag.hasWebGPU && q.get('gpu') !== '0';
+          if (gpuBadgeEl) {
+            gpuBadgeEl.textContent = useGpu ? 'WebGPU Metal' : 'Software FB';
+          }
           if (useGpu && screen) {
             // Keep #screen invisible so XNUWasmDisplay.cpp color bars never bleed
             // behind #gpuscreen while keeping pointer-events: auto for HID input.
@@ -456,6 +711,9 @@
             .then((r) => (r.ok ? r.json() : null))
             .then((osMan) => {
               if (!osMan) return;
+              if (versionBadgeEl && (osMan.version || osMan.id)) {
+                versionBadgeEl.textContent = osMan.version ? `OS ${osMan.version}` : `Bundle ${osMan.id}`;
+              }
               diag.manifests = {
                 ...(diag.manifests || {}),
                 os: {
@@ -467,7 +725,9 @@
                 },
               };
             })
-            .catch(() => {});
+            .catch(() => {
+              if (versionBadgeEl) versionBadgeEl.textContent = 'XNU-WASM';
+            });
 
           const [{ startXnu }, loadedParity] = await Promise.all([
             mainPromise,
@@ -516,6 +776,7 @@
           try {
             if (typeof BroadcastChannel === 'function') {
               blkBc = new BroadcastChannel('xnu-blk-stats');
+              blkBcRef = blkBc;
               blkBc.onmessage = (ev) => {
                 if (ev.data?.type === 'blkStats') {
                   blkStats = ev.data;
@@ -542,7 +803,7 @@
           const hideHud = () => {
             if (hudForceShown) return;
             hudEl.hidden = true;
-            if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
+            if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; hudTimerRef = 0; }
           };
           const renderBootMeta = (force = false) => {
             if (hudEl.hidden || !metaEl) return;
@@ -609,7 +870,7 @@
                 if (useResume && !allowColdFallback) {
                   diag.stage = 'resume_error';
                   diag.error = `Snapshot resume failed: ${reason}. Refusing silent cold Darwin bootstrap.`;
-                  if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
+                  if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; hudTimerRef = 0; }
                   hudForceShown = true;
                   if (hudEl) hudEl.hidden = false;
                   setStatus(100, diag.error, true);
@@ -651,7 +912,7 @@
                   renderBootMeta(true);
                 }
               } else if (kind === 'state' && (data?.state === 'done' || data?.state === 'error')) {
-                if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
+                if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; hudTimerRef = 0; }
                 if (spinnerEl) spinnerEl.style.display = 'none';
                 if (data?.state === 'error') {
                   diag.stage = 'boot_error';
@@ -667,6 +928,7 @@
             },
           });
           hudTimer = setInterval(renderBootMeta, 500);
+          hudTimerRef = hudTimer;
 
           diag.stage = 'booting';
           diag.selected = {

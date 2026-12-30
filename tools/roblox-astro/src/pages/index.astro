@@ -1,5 +1,4 @@
 ---
-import RobloxIcon from '../components/RobloxIcon.astro';
 import OfficialAsset from '../components/OfficialAsset.astro';
 import OfficialWordmark from '../components/OfficialWordmark.astro';
 import type { OfficialAssetId } from '../components/officialAssets';
@@ -82,7 +81,8 @@ const months = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 const days = Array.from({ length: 31 }, (_, i) => i + 1);
-const years = Array.from({ length: 100 }, (_, i) => 2026 - i);
+const currentYear = new Date().getFullYear();
+const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
 ---
 <!doctype html>
 <html lang="en" data-theme="dark">
@@ -90,6 +90,7 @@ const years = Array.from({ length: 100 }, (_, i) => 2026 - i);
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0b0d12" />
+    <meta name="color-scheme" content="dark" />
     <meta name="description" content="Roblox is a global platform that brings people together through play. Sign up and start having fun." />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icons/roblox/official/favicon.ico" sizes="any" />
@@ -97,6 +98,34 @@ const years = Array.from({ length: 100 }, (_, i) => 2026 - i);
     <link rel="apple-touch-icon" href="/icons/roblox/official/favicon-apple-touch-icon.png" />
     <link rel="canonical" href="https://roblox.int.eli.gift/" />
     <title>Roblox</title>
+    <script is:inline>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var stayOnLander = params.has('stay') || params.has('noredirect');
+        var promise = fetch('/roblox/account/me', {
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        })
+          .then(function (res) {
+            if (!res.ok) return null;
+            return res.json().catch(function () { return null; });
+          })
+          .then(function (me) {
+            if (
+              !stayOnLander &&
+              me &&
+              me.authenticated !== false &&
+              !me.isGuest &&
+              (me.userId || me.username || me.accountId || me.id)
+            ) {
+              window.location.replace('/home');
+            }
+            return me;
+          })
+          .catch(function () { return null; });
+        window.__RBX_INITIAL_ME_PROMISE__ = promise;
+      })();
+    </script>
   </head>
   <body class="rbx-lander-body">
     <div class="rbx-lander-stage">
@@ -128,7 +157,15 @@ const years = Array.from({ length: 100 }, (_, i) => 2026 - i);
         <a href="/home" class="rbx-lander-top-brand" aria-label="Explore Roblox Experiences">
           <OfficialAsset id="roblox-logo-white" width={24} height={24} loading="eager" alt="" />
         </a>
+        <nav class="rbx-lander-top-nav" aria-label="Quick navigation">
+          <a href="/home" class="rbx-lander-top-link">Explore</a>
+          <a href="/charts" class="rbx-lander-top-link">Charts</a>
+          <a href="/studio" class="rbx-lander-top-link">Studio</a>
+        </nav>
         <div class="rbx-lander-top-actions">
+          <button id="lander-top-guest" type="button" class="rbx-lander-top-guest">
+            Play as Guest
+          </button>
           <a href="/login" class="rbx-lander-top-login">Log In</a>
         </div>
       </header>
@@ -142,7 +179,15 @@ const years = Array.from({ length: 100 }, (_, i) => 2026 - i);
         <section class="rbx-signup-card" aria-labelledby="lander-signup-heading">
           <h1 id="lander-signup-heading" class="rbx-signup-heading">SIGN UP AND START HAVING FUN!</h1>
 
-          <div id="lander-error" class="rbx-lander-error" role="alert" hidden></div>
+          <div id="lander-guest-banner" class="rbx-lander-guest-banner" role="status" aria-live="polite" hidden>
+            <div class="rbx-lander-guest-banner-copy">
+              <strong id="lander-guest-banner-name">Playing as Guest</strong>
+              <span>Claim your account below to save friends and progress.</span>
+            </div>
+            <a href="/home" class="rbx-lander-guest-continue">Continue</a>
+          </div>
+
+          <div id="lander-error" class="rbx-lander-error" role="alert" aria-live="polite" hidden></div>
 
           <form id="lander-signup-form" novalidate>
             <div class="rbx-lander-field">
@@ -201,6 +246,7 @@ const years = Array.from({ length: 100 }, (_, i) => 2026 - i);
                   id="lander-pass-toggle"
                   type="button"
                   class="rbx-lander-pass-toggle"
+                  aria-pressed="false"
                   aria-label="Show password"
                 >
                   Show
@@ -230,10 +276,63 @@ const years = Array.from({ length: 100 }, (_, i) => 2026 - i);
               Sign Up
             </button>
             <a href="/login" class="rbx-lander-login-btn">Log In</a>
+
+            <div class="rbx-lander-divider" role="presentation">
+              <span>or jump right in</span>
+            </div>
+
+            <div class="rbx-lander-cta-row">
+              <button id="lander-guest-btn" type="button" class="rbx-lander-cta-btn rbx-lander-cta-btn--guest">
+                Play as Guest
+              </button>
+              <a href="/studio" class="rbx-lander-cta-btn">Open Studio</a>
+              <a href="/home" class="rbx-lander-cta-btn">Browse</a>
+            </div>
           </form>
         </section>
       </main>
     </div>
+
+    <!-- Live Featured Experiences Strip -->
+    <section id="lander-featured" class="rbx-lander-featured" aria-labelledby="lander-featured-heading">
+      <div class="rbx-lander-featured-inner">
+        <div class="rbx-lander-featured-head">
+          <div class="rbx-lander-featured-title-wrap">
+            <h2 id="lander-featured-heading" class="rbx-lander-featured-heading">Featured Experiences</h2>
+            <span id="lander-live-pill" class="rbx-lander-live-pill" hidden></span>
+          </div>
+          <div class="rbx-lander-featured-controls">
+            <div class="rbx-lander-sort-pills" role="tablist" aria-label="Sort featured experiences">
+              <button type="button" class="rbx-lander-sort-pill" data-sort="trending" role="tab" aria-selected="true">Trending</button>
+              <button type="button" class="rbx-lander-sort-pill" data-sort="most_playing" role="tab" aria-selected="false">Most Playing</button>
+              <button type="button" class="rbx-lander-sort-pill" data-sort="top_rated" role="tab" aria-selected="false">Top Rated</button>
+            </div>
+            <a id="lander-featured-see-all" href="/charts?tab=trending" class="rbx-lander-featured-see-all">See All</a>
+          </div>
+        </div>
+
+        <div id="lander-featured-grid" class="rbx-lander-featured-grid">
+          {Array.from({ length: 8 }).map(() => (
+            <div class="rbx-lander-exp-skel" aria-hidden="true">
+              <div class="rbx-lander-exp-skel-thumb"></div>
+              <div class="rbx-lander-exp-skel-line"></div>
+              <div class="rbx-lander-exp-skel-line rbx-lander-exp-skel-line--short"></div>
+            </div>
+          ))}
+        </div>
+
+        <div class="rbx-lander-studio-strip">
+          <div class="rbx-lander-studio-copy">
+            <h3>Build your own experience</h3>
+            <p>Launch Roblox Studio directly in your browser to create, script, and publish worlds.</p>
+          </div>
+          <div class="rbx-lander-studio-actions">
+            <a href="/studio" class="rbx-lander-studio-btn rbx-lander-studio-btn--primary">Launch Studio</a>
+            <a href="/create" class="rbx-lander-studio-btn">Creator Hub</a>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <!-- Complete Roblox Footer -->
     <footer class="rbx-lander-footer">
@@ -273,29 +372,105 @@ const years = Array.from({ length: 100 }, (_, i) => 2026 - i);
     </footer>
 
     <script>
-      import { AccountApi } from '../lib/api';
+      import { AccountApi, CatalogApi } from '../lib/api';
+      import type { CatalogEntry } from '../lib/api';
+      import {
+        claimGuestAccount,
+        createOrUpdateGuest,
+        getPreferredGuestGender,
+        setPreferredGuestGender,
+      } from '../lib/guest';
+      import type { GuestAccountMeResponse, GuestGender } from '../lib/guest';
 
-      /* 1. If already signed in, smoothly redirect to /home */
+      declare global {
+        interface Window {
+          __RBX_INITIAL_ME_PROMISE__?: Promise<GuestAccountMeResponse | null>;
+        }
+      }
+
+      const params = new URLSearchParams(window.location.search);
+      const stayOnLander = params.has('stay') || params.has('noredirect');
+      let isActiveGuest = false;
+      let selectedGuestGender: GuestGender = getPreferredGuestGender();
+
+      const errEl = document.getElementById('lander-error');
+      const submitBtn = document.getElementById('lander-submit-btn') as HTMLButtonElement | null;
+      const guestBanner = document.getElementById('lander-guest-banner');
+      const guestBannerName = document.getElementById('lander-guest-banner-name');
+      const headingEl = document.getElementById('lander-signup-heading');
+
+      function showError(msg: string): void {
+        if (!errEl) return;
+        errEl.textContent = msg;
+        errEl.hidden = false;
+      }
+
+      function clearError(): void {
+        if (!errEl) return;
+        errEl.hidden = true;
+        errEl.textContent = '';
+      }
+
+      function formatCompact(n: number): string {
+        if (!Number.isFinite(n) || n <= 0) return '0';
+        if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+        if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+        return String(Math.round(n));
+      }
+
+      function calcRatingPct(entry: CatalogEntry): number | null {
+        const up = Number(entry.upvotes ?? entry.localUpvotes ?? 0);
+        const down = Number(entry.downvotes ?? entry.localDownvotes ?? 0);
+        const total = up + down;
+        if (total <= 0) return null;
+        return Math.round((up / total) * 100);
+      }
+
+      function applyMeState(me: GuestAccountMeResponse | null): void {
+        if (!me || typeof me !== 'object') return;
+        if (me.isGuest === true || (me.authenticated === false && me.guest)) {
+          isActiveGuest = true;
+          const guestName =
+            (typeof me.guest?.username === 'string' && me.guest.username.trim()) ||
+            (typeof me.username === 'string' && me.username.trim()) ||
+            'Guest';
+          if (guestBanner && guestBannerName) {
+            guestBannerName.textContent = `Signed in as ${guestName}`;
+            guestBanner.hidden = false;
+          }
+          if (headingEl) {
+            headingEl.textContent = 'CLAIM YOUR ACCOUNT';
+          }
+          if (submitBtn) {
+            submitBtn.textContent = 'Claim Account';
+          }
+          return;
+        }
+        if (
+          !stayOnLander &&
+          me.authenticated !== false &&
+          (me.userId || me.username || me.accountId || me.id)
+        ) {
+          window.location.replace('/home');
+        }
+      }
+
+      /* 1. Reuse the head auth check (zero duplicate fetch) */
       (async () => {
         try {
+          const initial = window.__RBX_INITIAL_ME_PROMISE__;
+          if (initial) {
+            const me = await initial;
+            applyMeState(me);
+            return;
+          }
           const res = await fetch('/roblox/account/me', {
             credentials: 'include',
             headers: { Accept: 'application/json' },
           });
-          if (res.ok) {
-            const me = (await res.json().catch(() => null)) as {
-              authenticated?: boolean;
-              isGuest?: boolean;
-              userId?: string | number;
-              username?: string;
-              accountId?: number;
-              id?: number;
-            } | null;
-            if (me && me.authenticated !== false && !me.isGuest && (me.userId || me.username || me.accountId || me.id)) {
-              window.location.replace('/home');
-              return;
-            }
-          }
+          if (!res.ok) return;
+          const me = (await res.json().catch(() => null)) as GuestAccountMeResponse | null;
+          applyMeState(me);
         } catch {
           // Guest or offline - stay on lander
         }
@@ -316,20 +491,36 @@ const years = Array.from({ length: 100 }, (_, i) => 2026 - i);
         const showing = passInput.type === 'text';
         passInput.type = showing ? 'password' : 'text';
         passToggle.textContent = showing ? 'Show' : 'Hide';
+        passToggle.setAttribute('aria-pressed', showing ? 'false' : 'true');
         passToggle.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
       });
 
-      /* 5. Optional Gender toggle buttons */
+      /* 4. Optional Gender toggle buttons (sync saved preference) */
       const genderBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.rbx-gender-btn'));
+      function syncGenderButtons(): void {
+        const expected = selectedGuestGender === 'boy' ? 'male' : selectedGuestGender === 'girl' ? 'female' : '';
+        genderBtns.forEach((b) => {
+          b.setAttribute('aria-pressed', expected && b.dataset.gender === expected ? 'true' : 'false');
+        });
+      }
+      syncGenderButtons();
       genderBtns.forEach((btn) => {
         btn.addEventListener('click', () => {
           const wasPressed = btn.getAttribute('aria-pressed') === 'true';
           genderBtns.forEach((b) => b.setAttribute('aria-pressed', 'false'));
-          if (!wasPressed) btn.setAttribute('aria-pressed', 'true');
+          if (!wasPressed) {
+            btn.setAttribute('aria-pressed', 'true');
+            const val = btn.dataset.gender;
+            selectedGuestGender = val === 'male' ? 'boy' : val === 'female' ? 'girl' : 'classic';
+            setPreferredGuestGender(selectedGuestGender);
+          } else {
+            selectedGuestGender = 'classic';
+            setPreferredGuestGender('classic');
+          }
         });
       });
 
-      /* 6. Language persistence */
+      /* 5. Language persistence */
       const langSelect = document.getElementById('lander-lang') as HTMLSelectElement | null;
       if (langSelect) {
         try {
@@ -347,20 +538,43 @@ const years = Array.from({ length: 100 }, (_, i) => 2026 - i);
         });
       }
 
-      /* 7. Sign Up form submission -> /home */
-      const form = document.getElementById('lander-signup-form') as HTMLFormElement | null;
-      const errEl = document.getElementById('lander-error');
-      const submitBtn = document.getElementById('lander-submit-btn') as HTMLButtonElement | null;
+      /* 6. Instant Guest Play CTAs */
+      const guestButtons = [
+        document.getElementById('lander-guest-btn') as HTMLButtonElement | null,
+        document.getElementById('lander-top-guest') as HTMLButtonElement | null,
+      ].filter((el): el is HTMLButtonElement => el !== null);
 
-      function showError(msg: string): void {
-        if (!errEl) return;
-        errEl.textContent = msg;
-        errEl.hidden = false;
+      async function handleGuestPlay(triggerBtn: HTMLButtonElement): Promise<void> {
+        clearError();
+        if (isActiveGuest) {
+          window.location.href = '/home';
+          return;
+        }
+        const prevText = triggerBtn.textContent || 'Play as Guest';
+        guestButtons.forEach((b) => { b.disabled = true; });
+        triggerBtn.textContent = 'Starting...';
+        try {
+          await createOrUpdateGuest(selectedGuestGender);
+          window.location.href = '/home';
+        } catch (err) {
+          showError(err instanceof Error ? err.message : 'Unable to start a guest session right now.');
+          guestButtons.forEach((b) => { b.disabled = false; });
+          triggerBtn.textContent = prevText;
+        }
       }
+
+      guestButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          void handleGuestPlay(btn);
+        });
+      });
+
+      /* 7. Sign Up / Claim form submission -> /home */
+      const form = document.getElementById('lander-signup-form') as HTMLFormElement | null;
 
       form?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        if (errEl) errEl.hidden = true;
+        clearError();
         const fd = new FormData(form);
         const username = String(fd.get('username') || '').trim();
         const password = String(fd.get('password') || '');
@@ -374,22 +588,192 @@ const years = Array.from({ length: 100 }, (_, i) => 2026 - i);
           return;
         }
 
+        const idleLabel = isActiveGuest ? 'Claim Account' : 'Sign Up';
         if (submitBtn) {
           submitBtn.disabled = true;
-          submitBtn.textContent = 'Creating Account...';
+          submitBtn.textContent = isActiveGuest ? 'Claiming Account...' : 'Creating Account...';
         }
 
         try {
-          await AccountApi.signup(username, username, password);
+          if (isActiveGuest) {
+            await claimGuestAccount({ username, displayName: username, password });
+          } else {
+            await AccountApi.signup(username, username, password);
+          }
           window.location.href = '/home';
         } catch (err) {
           showError(err instanceof Error ? err.message : 'Sign up failed. Please try again.');
           if (submitBtn) {
             submitBtn.disabled = false;
-            submitBtn.textContent = 'Sign Up';
+            submitBtn.textContent = idleLabel;
           }
         }
       });
+
+      /* 8. Live Featured Experiences from /roblox/catalog/entries */
+      function isSafeImageUrl(raw: string): boolean {
+        const trimmed = raw.trim();
+        return trimmed.startsWith('/') || trimmed.startsWith('https://') || trimmed.startsWith('http://');
+      }
+
+      function renderFeaturedCard(entry: CatalogEntry): HTMLElement {
+        const card = document.createElement('article');
+        card.className = 'rbx-lander-exp-card';
+
+        const link = document.createElement('a');
+        link.className = 'rbx-lander-exp-link';
+        link.href = `/games/${encodeURIComponent(String(entry.placeId))}`;
+
+        const thumbWrap = document.createElement('div');
+        thumbWrap.className = 'rbx-lander-exp-thumb-wrap';
+
+        if (entry.thumbnail && isSafeImageUrl(entry.thumbnail)) {
+          const img = document.createElement('img');
+          img.className = 'rbx-lander-exp-thumb';
+          img.src = entry.thumbnail;
+          img.alt = '';
+          img.loading = 'lazy';
+          img.decoding = 'async';
+          img.addEventListener('error', () => {
+            img.remove();
+            thumbWrap.classList.add('rbx-lander-exp-thumb-wrap--fallback');
+          });
+          thumbWrap.appendChild(img);
+        } else {
+          thumbWrap.classList.add('rbx-lander-exp-thumb-wrap--fallback');
+        }
+
+        if (entry.genre) {
+          const genre = document.createElement('span');
+          genre.className = 'rbx-lander-exp-genre';
+          genre.textContent = entry.genre;
+          thumbWrap.appendChild(genre);
+        }
+
+        const title = document.createElement('h3');
+        title.className = 'rbx-lander-exp-title';
+        title.textContent = entry.title || `Place ${entry.placeId}`;
+
+        const meta = document.createElement('div');
+        meta.className = 'rbx-lander-exp-meta';
+
+        const stats = document.createElement('span');
+        stats.className = 'rbx-lander-exp-stats';
+        const active = Number(entry.activePlayers ?? 0);
+        const pct = calcRatingPct(entry);
+        const parts: string[] = [];
+        if (active > 0) {
+          parts.push(`${formatCompact(active)} playing`);
+        } else if (Number(entry.visits ?? 0) > 0) {
+          parts.push(`${formatCompact(Number(entry.visits))} visits`);
+        }
+        if (pct !== null) {
+          parts.push(`${pct}% rating`);
+        }
+        stats.textContent = parts.length > 0 ? parts.join(' \u00b7 ') : 'Ready to play';
+
+        link.appendChild(thumbWrap);
+        link.appendChild(title);
+        meta.appendChild(stats);
+        link.appendChild(meta);
+
+        const playBtn = document.createElement('a');
+        playBtn.className = 'rbx-lander-exp-play';
+        playBtn.href = `/games/${encodeURIComponent(String(entry.placeId))}?autoplay=1`;
+        playBtn.textContent = 'Play';
+        playBtn.setAttribute('aria-label', `Play ${entry.title || `Place ${entry.placeId}`}`);
+
+        card.appendChild(link);
+        card.appendChild(playBtn);
+        return card;
+      }
+
+      function syncMosaicLabels(entries: CatalogEntry[]): void {
+        if (!entries.length) return;
+        const labels = Array.from(document.querySelectorAll<HTMLElement>('.rbx-mosaic-label'));
+        const tags = Array.from(document.querySelectorAll<HTMLElement>('.rbx-mosaic-tag'));
+        labels.forEach((labelEl, idx) => {
+          const entry = entries[idx % entries.length];
+          if (entry?.title) labelEl.dataset.label = entry.title;
+        });
+        tags.forEach((tagEl, idx) => {
+          const entry = entries[idx % entries.length];
+          if (entry?.genre) tagEl.dataset.tag = entry.genre;
+        });
+      }
+
+      const featuredGrid = document.getElementById('lander-featured-grid');
+      const featuredSection = document.getElementById('lander-featured');
+      const livePill = document.getElementById('lander-live-pill');
+      const seeAllLink = document.getElementById('lander-featured-see-all') as HTMLAnchorElement | null;
+      const sortPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.rbx-lander-sort-pill'));
+      const featuredCache = new Map<string, CatalogEntry[]>();
+      let activeSort = 'trending';
+
+      function renderFeaturedEntries(entries: CatalogEntry[]): void {
+        if (!featuredGrid || !featuredSection) return;
+        if (!entries.length) {
+          featuredSection.hidden = true;
+          return;
+        }
+        featuredSection.hidden = false;
+        const totalActive = entries.reduce((sum, item) => sum + Number(item.activePlayers ?? 0), 0);
+        if (livePill) {
+          if (totalActive > 0) {
+            livePill.textContent = `${formatCompact(totalActive)} playing now`;
+            livePill.hidden = false;
+          } else {
+            livePill.hidden = true;
+          }
+        }
+        const frag = document.createDocumentFragment();
+        entries.slice(0, 8).forEach((entry) => frag.appendChild(renderFeaturedCard(entry)));
+        featuredGrid.replaceChildren(frag);
+      }
+
+      async function loadFeatured(sort: string, initial = false): Promise<void> {
+        if (!featuredGrid || !featuredSection) return;
+        activeSort = sort;
+        sortPills.forEach((btn) => {
+          btn.setAttribute('aria-selected', btn.dataset.sort === sort ? 'true' : 'false');
+        });
+        if (seeAllLink) {
+          seeAllLink.href = `/charts?tab=${encodeURIComponent(sort)}`;
+        }
+        const cached = featuredCache.get(sort);
+        if (cached) {
+          renderFeaturedEntries(cached);
+          return;
+        }
+        featuredGrid.setAttribute('aria-busy', 'true');
+        try {
+          const resp = await CatalogApi.listEntries({ sort, limit: 8 });
+          const raw = Array.isArray(resp?.entries) ? resp.entries : [];
+          const entries = raw.filter((item) => item && item.placeId !== undefined && item.placeId !== null && String(item.placeId).length > 0);
+          if (activeSort !== sort) return;
+          featuredCache.set(sort, entries);
+          renderFeaturedEntries(entries);
+          if (initial && entries.length) {
+            syncMosaicLabels(entries);
+          }
+        } catch {
+          if (initial) {
+            featuredSection.hidden = true;
+          }
+        } finally {
+          featuredGrid.removeAttribute('aria-busy');
+        }
+      }
+
+      sortPills.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const sort = btn.dataset.sort || 'trending';
+          if (sort === activeSort && featuredCache.has(sort)) return;
+          void loadFeatured(sort, false);
+        });
+      });
+
+      void loadFeatured('trending', true);
     </script>
   </body>
 </html>
@@ -469,5 +853,523 @@ const years = Array.from({ length: 100 }, (_, i) => 2026 - i);
   .rbx-gender-btn:hover .rbx-sprite-female,
   .rbx-gender-btn[aria-pressed='true'] .rbx-sprite-female {
     background-position: -28px -168px;
+  }
+</style>
+
+<style is:global>
+  html[data-theme="dark"] {
+    color-scheme: dark;
+  }
+
+  .rbx-lander-top-nav {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 12px;
+    margin-right: auto;
+  }
+
+  .rbx-lander-top-link {
+    display: inline-flex;
+    align-items: center;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.88);
+    text-decoration: none;
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+
+  .rbx-lander-top-link:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+  }
+
+  .rbx-lander-top-guest {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    background: rgba(13, 15, 19, 0.65);
+    color: #f7f7f8;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+
+  .rbx-lander-top-guest:hover {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.5);
+  }
+
+  .rbx-lander-top-guest:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  .rbx-lander-guest-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 14px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: rgba(51, 95, 255, 0.18);
+    border: 1px solid rgba(102, 153, 255, 0.45);
+    color: #eef2ff;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+
+  .rbx-lander-guest-banner-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .rbx-lander-guest-banner-copy strong {
+    font-size: 13px;
+    color: #ffffff;
+  }
+
+  .rbx-lander-guest-continue {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 6px;
+    background: #335fff;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
+    text-decoration: none;
+  }
+
+  .rbx-lander-guest-continue:hover {
+    background: #476fff;
+  }
+
+  .rbx-lander-divider {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 12px 0 10px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #8c919b;
+  }
+
+  .rbx-lander-divider::before,
+  .rbx-lander-divider::after {
+    content: '';
+    flex: 1 1 auto;
+    height: 1px;
+    background: rgba(255, 255, 255, 0.14);
+  }
+
+  .rbx-lander-cta-row {
+    display: grid;
+    grid-template-columns: 1.25fr 1fr 0.85fr;
+    gap: 8px;
+  }
+
+  .rbx-lander-cta-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 34px;
+    padding: 0 8px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 8px;
+    background: rgba(13, 15, 19, 0.72);
+    color: #e6e7eb;
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  .rbx-lander-cta-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.42);
+    color: #ffffff;
+  }
+
+  .rbx-lander-cta-btn--guest {
+    border-color: rgba(0, 176, 111, 0.5);
+    color: #a9f5d2;
+  }
+
+  .rbx-lander-cta-btn--guest:hover {
+    background: rgba(0, 176, 111, 0.2);
+    border-color: #00b06f;
+    color: #ffffff;
+  }
+
+  .rbx-lander-cta-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  /* ---- Live Featured Experiences Strip ---- */
+  .rbx-lander-featured {
+    position: relative;
+    z-index: 2;
+    background: #0d1016;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    padding: 36px 20px 32px;
+  }
+
+  .rbx-lander-featured-inner {
+    max-width: 1120px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .rbx-lander-featured-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .rbx-lander-featured-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .rbx-lander-featured-heading {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 700;
+    color: #f7f7f8;
+  }
+
+  .rbx-lander-live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(0, 176, 111, 0.16);
+    border: 1px solid rgba(0, 176, 111, 0.45);
+    color: #6df0b9;
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .rbx-lander-featured-see-all {
+    font-size: 14px;
+    font-weight: 600;
+    color: #8ab4ff;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .rbx-lander-featured-see-all:hover {
+    text-decoration: underline;
+  }
+
+  .rbx-lander-featured-controls {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .rbx-lander-sort-pills {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 999px;
+    background: #161920;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .rbx-lander-sort-pill {
+    height: 28px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: #b7bcc7;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+
+  .rbx-lander-sort-pill:hover {
+    color: #ffffff;
+  }
+
+  .rbx-lander-sort-pill[aria-selected='true'] {
+    background: #335fff;
+    color: #ffffff;
+  }
+
+  .rbx-lander-top-link:focus-visible,
+  .rbx-lander-top-guest:focus-visible,
+  .rbx-lander-cta-btn:focus-visible,
+  .rbx-lander-sort-pill:focus-visible,
+  .rbx-lander-exp-link:focus-visible,
+  .rbx-lander-exp-play:focus-visible,
+  .rbx-lander-studio-btn:focus-visible,
+  .rbx-lander-guest-continue:focus-visible {
+    outline: 2px solid #6699ff;
+    outline-offset: 2px;
+  }
+
+  .rbx-lander-featured-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .rbx-lander-exp-card {
+    display: flex;
+    flex-direction: column;
+    border-radius: 10px;
+    background: #161920;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+    transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+  }
+
+  .rbx-lander-exp-card:hover {
+    transform: translateY(-2px);
+    border-color: rgba(255, 255, 255, 0.28);
+    background: #1c2029;
+  }
+
+  .rbx-lander-exp-link {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .rbx-lander-exp-thumb-wrap {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    background: linear-gradient(135deg, #1b2436 0%, #0f172a 100%);
+    overflow: hidden;
+  }
+
+  .rbx-lander-exp-thumb-wrap--fallback {
+    background: linear-gradient(135deg, #1e3a5f 0%, #335fff 100%);
+  }
+
+  .rbx-lander-exp-thumb {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .rbx-lander-exp-genre {
+    position: absolute;
+    left: 8px;
+    top: 8px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(11, 13, 18, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: #f7f7f8;
+  }
+
+  .rbx-lander-exp-title {
+    margin: 10px 12px 4px;
+    font-size: 14px;
+    font-weight: 700;
+    color: #f7f7f8;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .rbx-lander-exp-meta {
+    padding: 0 12px 8px;
+    font-size: 12px;
+    color: #a9adb7;
+  }
+
+  .rbx-lander-exp-play {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0 12px 12px;
+    height: 32px;
+    border-radius: 7px;
+    background: #00b06f;
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 700;
+    text-decoration: none;
+    transition: background-color 0.12s ease;
+  }
+
+  .rbx-lander-exp-play:hover {
+    background: #00c47c;
+  }
+
+  .rbx-lander-exp-skel {
+    border-radius: 10px;
+    background: #161920;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    padding-bottom: 12px;
+    overflow: hidden;
+  }
+
+  .rbx-lander-exp-skel-thumb {
+    aspect-ratio: 16 / 9;
+    background: linear-gradient(90deg, #1b1f27 25%, #252b36 50%, #1b1f27 75%);
+    background-size: 200% 100%;
+    animation: rbx-lander-shimmer 1.4s ease-in-out infinite;
+  }
+
+  .rbx-lander-exp-skel-line {
+    height: 12px;
+    margin: 10px 12px 0;
+    border-radius: 6px;
+    background: #232833;
+  }
+
+  .rbx-lander-exp-skel-line--short {
+    width: 58%;
+    height: 10px;
+    margin-top: 8px;
+  }
+
+  @keyframes rbx-lander-shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+
+  .rbx-lander-studio-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+    padding: 20px 22px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, rgba(51, 95, 255, 0.16) 0%, rgba(18, 22, 31, 0.96) 65%);
+    border: 1px solid rgba(102, 153, 255, 0.28);
+  }
+
+  .rbx-lander-studio-copy h3 {
+    margin: 0 0 4px;
+    font-size: 17px;
+    font-weight: 700;
+    color: #ffffff;
+  }
+
+  .rbx-lander-studio-copy p {
+    margin: 0;
+    font-size: 13px;
+    color: #c2c6d0;
+  }
+
+  .rbx-lander-studio-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .rbx-lander-studio-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 36px;
+    padding: 0 16px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.26);
+    color: #f7f7f8;
+    font-size: 13px;
+    font-weight: 700;
+    text-decoration: none;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+
+  .rbx-lander-studio-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.5);
+  }
+
+  .rbx-lander-studio-btn--primary {
+    border: 0;
+    background: #335fff;
+    color: #ffffff;
+  }
+
+  .rbx-lander-studio-btn--primary:hover {
+    background: #476fff;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-lander-exp-skel-thumb {
+      animation: none;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .rbx-lander-featured-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 620px) {
+    .rbx-lander-top-nav {
+      display: none;
+    }
+
+    .rbx-lander-top-guest {
+      padding: 0 10px;
+      font-size: 12px;
+    }
+
+    .rbx-lander-cta-row {
+      grid-template-columns: 1fr 1fr;
+    }
+
+    .rbx-lander-cta-row .rbx-lander-cta-btn--guest {
+      grid-column: 1 / -1;
+    }
+
+    .rbx-lander-featured {
+      padding: 28px 14px 24px;
+    }
+
+    .rbx-lander-featured-grid {
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
   }
 </style>

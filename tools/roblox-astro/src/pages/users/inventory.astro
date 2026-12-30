@@ -4,14 +4,245 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="refresh" content="0;url=/inventory" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#191b1d" />
+    <meta name="robots" content="noindex, follow" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/svg+xml" href="/icons/roblox/favicon.svg" />
     <link rel="canonical" href="/inventory" />
     <title>Inventory - Roblox</title>
-    <script>
-      window.location.replace('/inventory' + window.location.hash);
+    <noscript>
+      <meta http-equiv="refresh" content="0;url=/inventory" />
+    </noscript>
+    <script is:inline>
+      (function () {
+        var root = document.documentElement;
+        try {
+          var saved = localStorage.getItem('rbx-theme');
+          if (saved === 'dark' || saved === 'light') {
+            root.dataset.theme = saved;
+          } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            root.dataset.theme = 'dark';
+          }
+        } catch (_) {}
+
+        var rawSearch = window.location.search || '';
+        var hash = window.location.hash || '';
+        var out = new URLSearchParams();
+        if (rawSearch) {
+          try {
+            var incoming = new URLSearchParams(rawSearch);
+            var validTabs = { all: 1, catalog_place: 1, room_item: 1, game_passes: 1, badges: 1, outfits: 1 };
+            var validSorts = { newest: 1, oldest: 1, name_asc: 1, name_desc: 1, qty_desc: 1, qty_asc: 1 };
+            var tabAliases = {
+              places: 'catalog_place',
+              place: 'catalog_place',
+              accessories: 'room_item',
+              gear: 'room_item',
+              items: 'room_item',
+              passes: 'game_passes',
+              pass: 'game_passes',
+              gamepasses: 'game_passes',
+              badge: 'badges',
+              outfit: 'outfits'
+            };
+            incoming.forEach(function (value, key) {
+              var cleanKey = key.trim();
+              if (!cleanKey) return;
+              var lowerKey = cleanKey.toLowerCase();
+              if (lowerKey === 'userid' || lowerKey === 'user') {
+                var uid = value.trim();
+                if (/^\d+$/.test(uid) && Number(uid) > 0) out.set('userId', uid);
+                return;
+              }
+              if (lowerKey === 'tab' || lowerKey === 'category') {
+                var tv = value.trim().toLowerCase();
+                var mapped = validTabs[tv] ? tv : (tabAliases[tv] || '');
+                if (mapped && mapped !== 'all') out.set('tab', mapped);
+                return;
+              }
+              if (lowerKey === 'q' || lowerKey === 'search' || lowerKey === 'keyword') {
+                var qv = value.trim();
+                if (qv) out.set('q', qv);
+                return;
+              }
+              if (lowerKey === 'sort') {
+                var sv = value.trim().toLowerCase();
+                if (validSorts[sv] && sv !== 'newest') out.set('sort', sv);
+                return;
+              }
+              if (lowerKey === 'equipped') {
+                var ev = value.trim().toLowerCase();
+                if (ev === '1' || ev === 'true') out.set('equipped', '1');
+                return;
+              }
+              if (lowerKey === 'page') {
+                var pv = parseInt(value.trim(), 10);
+                if (isFinite(pv) && pv > 1) out.set('page', String(pv));
+                return;
+              }
+              out.append(cleanKey, value);
+            });
+          } catch (_) {}
+        }
+
+        var qs = out.toString();
+        var target = '/inventory' + (qs ? '?' + qs : '') + hash;
+        try {
+          window.__rbxInvRedirectTarget = target;
+          window.location.replace(target);
+        } catch (_) {}
+      })();
     </script>
   </head>
   <body>
-    <p>Redirecting to <a href="/inventory">/inventory</a>...</p>
+    <main class="rbx-alias-shell" role="status" aria-live="polite">
+      <div class="rbx-alias-card">
+        <span class="rbx-alias-spinner" aria-hidden="true"></span>
+        <h1 class="rbx-alias-title">Opening Inventory</h1>
+        <p class="rbx-alias-sub">
+          Redirecting to <a id="rbx-alias-link" href="/inventory">/inventory</a>...
+        </p>
+      </div>
+    </main>
+    <script is:inline>
+      (function () {
+        var link = document.getElementById('rbx-alias-link');
+        var target = window.__rbxInvRedirectTarget;
+        if (link && typeof target === 'string' && target.charAt(0) === '/' && target.charAt(1) !== '/') {
+          link.setAttribute('href', target);
+          link.textContent = target;
+        }
+      })();
+    </script>
   </body>
 </html>
+
+<style is:global>
+  :root {
+    --alias-bg: #ffffff;
+    --alias-surface: #f7f7f8;
+    --alias-border: #e3e5e8;
+    --alias-text: #191b1d;
+    --alias-muted: #606162;
+    --alias-link: #1446ff;
+    --alias-accent: #335fff;
+    --alias-track: rgba(27, 37, 75, 0.14);
+    color-scheme: light;
+  }
+
+  :root[data-theme='dark'] {
+    --alias-bg: #191b1d;
+    --alias-surface: #232527;
+    --alias-border: #393b3d;
+    --alias-text: #f7f7f8;
+    --alias-muted: #bdbebe;
+    --alias-link: #6699ff;
+    --alias-accent: #6699ff;
+    --alias-track: rgba(255, 255, 255, 0.18);
+    color-scheme: dark;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) {
+      --alias-bg: #191b1d;
+      --alias-surface: #232527;
+      --alias-border: #393b3d;
+      --alias-text: #f7f7f8;
+      --alias-muted: #bdbebe;
+      --alias-link: #6699ff;
+      --alias-accent: #6699ff;
+      --alias-track: rgba(255, 255, 255, 0.18);
+      color-scheme: dark;
+    }
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+    background: var(--alias-bg);
+    color: var(--alias-text);
+    font-family: 'Builder Sans', 'Source Sans Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .rbx-alias-shell {
+    min-height: 100vh;
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+  }
+
+  .rbx-alias-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    max-width: 340px;
+    padding: 24px 20px;
+    border: 1px solid var(--alias-border);
+    border-radius: 8px;
+    background: var(--alias-surface);
+    text-align: center;
+  }
+
+  .rbx-alias-spinner {
+    width: 24px;
+    height: 24px;
+    border: 2.5px solid var(--alias-track);
+    border-top-color: var(--alias-accent);
+    border-radius: 9999px;
+    animation: rbx-alias-spin 0.8s linear infinite;
+  }
+
+  .rbx-alias-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+
+  .rbx-alias-sub {
+    margin: 0;
+    color: var(--alias-muted);
+    font-size: 14px;
+    word-break: break-word;
+  }
+
+  .rbx-alias-sub a {
+    color: var(--alias-link);
+    text-decoration: none;
+    font-weight: 600;
+  }
+
+  .rbx-alias-sub a:hover,
+  .rbx-alias-sub a:focus-visible {
+    text-decoration: underline;
+    outline: none;
+  }
+
+  @keyframes rbx-alias-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-alias-spinner {
+      animation: none;
+    }
+  }
+</style>

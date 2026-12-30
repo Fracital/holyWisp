@@ -2,60 +2,517 @@
 import Shell from '../layouts/Shell.astro';
 ---
 <Shell title="Log Out" activePath="/logout">
-  <div class="rbx-auth-card rbx-logout-card">
-    <h1 class="rbx-logout-heading">Logging out of Roblox...</h1>
-    <p id="logout-status" class="rbx-logout-sub" role="status" aria-live="polite">
-      Ending your current session and clearing your session cookie.
-    </p>
-    <div id="logout-actions" class="rbx-logout-actions" hidden>
-      <a href="/login" class="rbx-btn rbx-btn-primary">Log In Again</a>
-      <a href="/" class="rbx-btn">Return to Home</a>
-    </div>
+  <div class="rbx-logout-page">
+    <section
+      id="logout-card"
+      class="rbx-auth-card rbx-logout-card"
+      data-state="working"
+      aria-busy="true"
+    >
+      <div class="rbx-logout-icon-wrap" aria-hidden="true">
+        <span class="rbx-logout-spinner" id="logout-spinner"></span>
+        <svg
+          id="logout-icon-ok"
+          class="rbx-logout-icon rbx-logout-icon-ok"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          hidden
+        >
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+        <svg
+          id="logout-icon-err"
+          class="rbx-logout-icon rbx-logout-icon-err"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          hidden
+        >
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" y1="8" x2="12" y2="12" />
+          <line x1="12" y1="16" x2="12.01" y2="16" />
+        </svg>
+      </div>
+
+      <h1 id="logout-heading" class="rbx-logout-heading">Logging out of Roblox...</h1>
+      <p id="logout-status" class="rbx-logout-sub" role="status" aria-live="polite">
+        Ending your current session and clearing cached data.
+      </p>
+
+      <div id="logout-error" class="rbx-logout-error" role="alert" hidden></div>
+
+      <div id="logout-meta" class="rbx-logout-meta" hidden></div>
+
+      <div id="logout-actions" class="rbx-logout-actions" hidden>
+        <button id="logout-retry" type="button" class="rbx-btn rbx-btn-primary" hidden>
+          Retry Log Out
+        </button>
+        <a id="logout-continue" href="/login" class="rbx-btn rbx-btn-primary" hidden>
+          Continue
+        </a>
+        <a id="logout-login-link" href="/login" class="rbx-btn">Log In Again</a>
+        <a href="/" class="rbx-btn">Return to Home</a>
+      </div>
+
+      <noscript>
+        <p class="rbx-logout-noscript">
+          JavaScript is required to send the logout request.
+          <a href="/login">Go to Log In</a> or <a href="/">Return to Home</a>.
+        </p>
+      </noscript>
+    </section>
   </div>
 
   <script>
     import { AccountApi } from '../lib/api';
+    import { clearOmniBundleCache } from '../lib/omni_bundle';
 
+    type LogoutState = 'working' | 'success' | 'error';
+
+    const DEFAULT_REDIRECT = '/login';
+    const REDIRECT_DELAY_MS = 350;
+
+    const LOCAL_KEYS_TO_CLEAR = ['rbx-chat-read-v1'];
+    const SESSION_KEYS_TO_CLEAR = [
+      'hw_rbx_admin_token',
+      'hw_roblox_omni_bundle_v2',
+      'rbx-fracital-pkce-verifier',
+      'rbx-fracital-pkce-state',
+      'rbx-fracital-pkce-provider',
+    ];
+    const PREFIXES_TO_CLEAR = ['rbx-avatar-headshot:'];
+
+    const BADGE_ELEMENT_IDS = [
+      'rbx-notif-badge',
+      'rbx-msg-badge',
+      'rbx-trade-badge',
+      'rbx-menu-msg-pill',
+      'rbx-menu-trade-pill',
+      'rbx-cd-unread-total',
+      'rbx-cd-tab-unread',
+    ];
+
+    const BALANCE_ELEMENT_IDS = [
+      'rbx-robux-balance',
+      'rbx-tix-balance',
+      'rbx-menu-robux-balance',
+      'rbx-menu-tix-balance',
+    ];
+
+    const cardEl = document.getElementById('logout-card');
+    const spinnerEl = document.getElementById('logout-spinner');
+    const iconOkEl = document.getElementById('logout-icon-ok');
+    const iconErrEl = document.getElementById('logout-icon-err');
+    const headingEl = document.getElementById('logout-heading');
     const statusEl = document.getElementById('logout-status');
+    const errorEl = document.getElementById('logout-error');
+    const metaEl = document.getElementById('logout-meta');
     const actionsEl = document.getElementById('logout-actions');
+    const retryBtn = document.getElementById('logout-retry') as HTMLButtonElement | null;
+    const continueLink = document.getElementById('logout-continue') as HTMLAnchorElement | null;
+    const loginLink = document.getElementById('logout-login-link') as HTMLAnchorElement | null;
 
-    (async () => {
+    let redirectTimer: number | null = null;
+    let inFlight = false;
+
+    function resolveSafeNext(): string {
+      const params = new URLSearchParams(window.location.search);
+      const raw = params.get('next') ?? params.get('ReturnUrl') ?? params.get('returnUrl');
+      if (!raw) return DEFAULT_REDIRECT;
+
+      const trimmed = raw.trim();
+      if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return DEFAULT_REDIRECT;
+      if (trimmed.includes('\\')) return DEFAULT_REDIRECT;
+      for (let i = 0; i < trimmed.length; i++) {
+        const code = trimmed.charCodeAt(i);
+        if (code < 0x20 || code === 0x7f) return DEFAULT_REDIRECT;
+      }
+
+      // Reject encoded slashes/backslashes right after the leading slash (e.g. /%2f or /%5c).
+      const afterSlash = trimmed.slice(1, 4).toLowerCase();
+      if (afterSlash.startsWith('%2f') || afterSlash.startsWith('%5c')) {
+        return DEFAULT_REDIRECT;
+      }
+
+      try {
+        const parsed = new URL(trimmed, window.location.origin);
+        if (parsed.origin !== window.location.origin) return DEFAULT_REDIRECT;
+        if (parsed.pathname === '/logout' || parsed.pathname === '/logout/') {
+          return DEFAULT_REDIRECT;
+        }
+        return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+      } catch {
+        return DEFAULT_REDIRECT;
+      }
+    }
+
+    function clearStorageEntries(store: Storage | undefined, exactKeys: string[]): void {
+      if (!store) return;
+      for (const key of exactKeys) {
+        try {
+          store.removeItem(key);
+        } catch {
+          // Ignore quota/privacy-mode storage failures.
+        }
+      }
+      try {
+        const toRemove: string[] = [];
+        for (let i = 0; i < store.length; i++) {
+          const key = store.key(i);
+          if (!key) continue;
+          if (PREFIXES_TO_CLEAR.some((prefix) => key.startsWith(prefix))) {
+            toRemove.push(key);
+          }
+        }
+        for (const key of toRemove) {
+          store.removeItem(key);
+        }
+      } catch {
+        // Ignore storage iteration failures.
+      }
+    }
+
+    function clearCachedClientState(): void {
+      clearOmniBundleCache();
+      try {
+        clearStorageEntries(window.localStorage, LOCAL_KEYS_TO_CLEAR);
+      } catch {
+        // Ignore unavailable localStorage.
+      }
+      try {
+        clearStorageEntries(window.sessionStorage, SESSION_KEYS_TO_CLEAR);
+      } catch {
+        // Ignore unavailable sessionStorage.
+      }
+
+      for (const id of BADGE_ELEMENT_IDS) {
+        const el = document.getElementById(id);
+        if (!el) continue;
+        el.textContent = '0';
+        el.hidden = true;
+      }
+      for (const id of BALANCE_ELEMENT_IDS) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = '0';
+      }
+
+      const userMenuWrap = document.getElementById('rbx-user-menu-wrap');
+      if (userMenuWrap) userMenuWrap.hidden = true;
+      const authActions = document.getElementById('rbx-auth-actions');
+      if (authActions) authActions.hidden = false;
+      const navUsername = document.getElementById('rbx-nav-username');
+      if (navUsername) navUsername.textContent = 'Account';
+      const navAvatar = document.getElementById('rbx-nav-avatar');
+      if (navAvatar) navAvatar.textContent = '';
+
+      try {
+        document.body.dataset.auth = 'guest';
+      } catch {
+        // Ignore missing body.
+      }
+
+      try {
+        window.dispatchEvent(new CustomEvent('rbx:logout'));
+      } catch {
+        // Ignore CustomEvent failure.
+      }
+
+      try {
+        if (typeof BroadcastChannel === 'function') {
+          const ch = new BroadcastChannel('rbx-auth');
+          ch.postMessage({ type: 'logout', ts: Date.now() });
+          ch.close();
+        }
+      } catch {
+        // Ignore BroadcastChannel unavailability.
+      }
+    }
+
+    function setVisualState(state: LogoutState): void {
+      if (cardEl) {
+        cardEl.dataset.state = state;
+        cardEl.setAttribute('aria-busy', state === 'working' ? 'true' : 'false');
+      }
+      if (spinnerEl) spinnerEl.hidden = state !== 'working';
+      if (iconOkEl) iconOkEl.hidden = state !== 'success';
+      if (iconErrEl) iconErrEl.hidden = state !== 'error';
+    }
+
+    const safeNext = resolveSafeNext();
+    if (continueLink) continueLink.href = safeNext;
+    if (loginLink) {
+      loginLink.href =
+        safeNext !== DEFAULT_REDIRECT
+          ? `/login?next=${encodeURIComponent(safeNext)}`
+          : '/login';
+    }
+
+    async function performLogout(isRetry: boolean): Promise<void> {
+      if (inFlight) return;
+      inFlight = true;
+
+      if (redirectTimer !== null) {
+        window.clearTimeout(redirectTimer);
+        redirectTimer = null;
+      }
+
+      setVisualState('working');
+      if (headingEl) {
+        headingEl.textContent = isRetry ? 'Retrying logout...' : 'Logging out of Roblox...';
+      }
+      if (statusEl) {
+        statusEl.textContent = 'Ending your current session and clearing cached data.';
+      }
+      if (errorEl) {
+        errorEl.textContent = '';
+        errorEl.hidden = true;
+      }
+      if (metaEl) {
+        metaEl.textContent = '';
+        metaEl.hidden = true;
+      }
+      if (actionsEl) actionsEl.hidden = true;
+      if (retryBtn) {
+        retryBtn.hidden = true;
+        retryBtn.disabled = true;
+        retryBtn.textContent = 'Retry Log Out';
+      }
+      if (continueLink) continueLink.hidden = true;
+
       try {
         await AccountApi.logout();
-        if (statusEl) statusEl.textContent = 'You have been logged out.';
-        const rawNext = new URLSearchParams(window.location.search).get('ReturnUrl');
-        const next = rawNext && rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/login';
-        window.location.replace(next);
-      } catch {
-        if (statusEl) statusEl.textContent = 'Your session has been cleared.';
+        clearCachedClientState();
+
+        setVisualState('success');
+        if (headingEl) headingEl.textContent = 'Logged out';
+        if (statusEl) statusEl.textContent = 'Your session has ended and local cache has been cleared.';
+        if (metaEl) {
+          metaEl.textContent = `Redirecting to ${safeNext}...`;
+          metaEl.hidden = false;
+        }
+        if (continueLink) continueLink.hidden = false;
         if (actionsEl) actionsEl.hidden = false;
+
+        redirectTimer = window.setTimeout(() => {
+          window.location.replace(safeNext);
+        }, REDIRECT_DELAY_MS);
+      } catch (err) {
+        clearCachedClientState();
+
+        const message =
+          err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : 'Unable to reach the server to revoke your session.';
+
+        setVisualState('error');
+        if (headingEl) headingEl.textContent = 'Could not finish logging out';
+        if (statusEl) {
+          statusEl.textContent =
+            'Local cached badges and tokens were cleared, but server session revocation failed.';
+        }
+        if (errorEl) {
+          errorEl.textContent = message;
+          errorEl.hidden = false;
+        }
+        if (retryBtn) {
+          retryBtn.hidden = false;
+          retryBtn.disabled = false;
+        }
+        if (actionsEl) actionsEl.hidden = false;
+      } finally {
+        inFlight = false;
       }
-    })();
+    }
+
+    retryBtn?.addEventListener('click', () => {
+      void performLogout(true);
+    });
+
+    void performLogout(false);
   </script>
 </Shell>
 
-<style>
-  .rbx-logout-card {
-    max-width: 380px;
-    text-align: center;
-    padding: 28px 24px;
+<style is:global>
+  .rbx-logout-page {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: calc(100vh - 180px);
+    padding: 24px 16px;
   }
 
-  .rbx-logout-heading {
-    margin: 0 0 10px;
+  .rbx-logout-page .rbx-logout-card {
+    width: 100%;
+    max-width: 420px;
+    text-align: center;
+    padding: 32px 26px;
+    border-radius: 10px;
+    border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.12));
+    background: var(--rbx-surface, #ffffff);
+    color: var(--rbx-text-primary, #191b1d);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.08);
+  }
+
+  .rbx-logout-page .rbx-logout-icon-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 48px;
+    height: 48px;
+    margin: 0 auto 14px;
+    border-radius: 999px;
+    background: var(--rbx-pill-bg, rgba(0, 0, 0, 0.05));
+  }
+
+  .rbx-logout-page .rbx-logout-card[data-state='success'] .rbx-logout-icon-wrap {
+    background: rgba(0, 176, 111, 0.14);
+    color: #008f5a;
+  }
+
+  .rbx-logout-page .rbx-logout-card[data-state='error'] .rbx-logout-icon-wrap {
+    background: rgba(216, 48, 48, 0.14);
+    color: #c62828;
+  }
+
+  .rbx-logout-page .rbx-logout-spinner {
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    border: 3px solid var(--rbx-border, rgba(0, 0, 0, 0.16));
+    border-top-color: var(--rbx-accent, #0074e0);
+    animation: rbx-logout-spin 0.8s linear infinite;
+  }
+
+  .rbx-logout-page .rbx-logout-icon {
+    width: 24px;
+    height: 24px;
+  }
+
+  .rbx-logout-page .rbx-logout-heading {
+    margin: 0 0 8px;
     font-size: 22px;
     font-weight: 700;
+    line-height: 1.25;
   }
 
-  .rbx-logout-sub {
-    margin: 0 0 18px;
+  .rbx-logout-page .rbx-logout-sub {
+    margin: 0 0 14px;
     font-size: 14px;
-    color: var(--rbx-text-secondary);
+    line-height: 1.45;
+    color: var(--rbx-text-secondary, #606162);
   }
 
-  .rbx-logout-actions {
+  .rbx-logout-page .rbx-logout-error {
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid rgba(216, 48, 48, 0.35);
+    background: rgba(216, 48, 48, 0.08);
+    color: #b71c1c;
+    font-size: 13px;
+    line-height: 1.4;
+    word-break: break-word;
+  }
+
+  .rbx-logout-page .rbx-logout-meta {
+    margin: 0 0 16px;
+    font-size: 12px;
+    color: var(--rbx-text-muted, #767676);
+  }
+
+  .rbx-logout-page .rbx-logout-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 10px;
     justify-content: center;
+    margin-top: 6px;
+  }
+
+  .rbx-logout-page .rbx-logout-noscript {
+    margin: 14px 0 0;
+    font-size: 13px;
+    color: var(--rbx-text-secondary, #606162);
+  }
+
+  .rbx-logout-page .rbx-logout-noscript a {
+    color: var(--rbx-link, #0066cc);
+    text-decoration: underline;
+  }
+
+  .rbx-logout-page [hidden] {
+    display: none !important;
+  }
+
+  :root[data-theme='dark'] .rbx-logout-page .rbx-logout-card {
+    background: var(--rbx-surface, #232527);
+    border-color: var(--rbx-border, rgba(255, 255, 255, 0.14));
+    color: var(--rbx-text-primary, #f2f4f5);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+  }
+
+  :root[data-theme='dark'] .rbx-logout-page .rbx-logout-icon-wrap {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  :root[data-theme='dark'] .rbx-logout-page .rbx-logout-card[data-state='success'] .rbx-logout-icon-wrap {
+    background: rgba(0, 176, 111, 0.22);
+    color: #34d399;
+  }
+
+  :root[data-theme='dark'] .rbx-logout-page .rbx-logout-card[data-state='error'] .rbx-logout-icon-wrap {
+    background: rgba(239, 68, 68, 0.22);
+    color: #f87171;
+  }
+
+  :root[data-theme='dark'] .rbx-logout-page .rbx-logout-spinner {
+    border-color: rgba(255, 255, 255, 0.18);
+    border-top-color: #60a5fa;
+  }
+
+  :root[data-theme='dark'] .rbx-logout-page .rbx-logout-sub {
+    color: var(--rbx-text-secondary, #bdbebe);
+  }
+
+  :root[data-theme='dark'] .rbx-logout-page .rbx-logout-meta {
+    color: var(--rbx-text-muted, #9a9da0);
+  }
+
+  :root[data-theme='dark'] .rbx-logout-page .rbx-logout-error {
+    border-color: rgba(248, 113, 113, 0.4);
+    background: rgba(239, 68, 68, 0.14);
+    color: #fca5a5;
+  }
+
+  :root[data-theme='dark'] .rbx-logout-page .rbx-logout-noscript {
+    color: var(--rbx-text-secondary, #bdbebe);
+  }
+
+  :root[data-theme='dark'] .rbx-logout-page .rbx-logout-noscript a {
+    color: #60a5fa;
+  }
+
+  @keyframes rbx-logout-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-logout-page .rbx-logout-spinner {
+      animation: none;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .rbx-logout-page .rbx-logout-card {
+      padding: 24px 18px;
+    }
   }
 </style>
