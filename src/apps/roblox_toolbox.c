@@ -790,7 +790,7 @@ static int json_object_is_balanced(const char *s, size_t len) {
 }
 
 static int append_toolbox_item_json(hw_buf *b, const hw_app_pg_row *row) {
-	if (!row || row->col_count < 14) return -1;
+	if (!row || !row->cols || row->col_count < 14) return -1;
 	const char *asset_id = row->cols[0] ? row->cols[0] : "0";
 	const char *type_id = row->cols[1] ? row->cols[1] : "10";
 	const char *asset_type = row->cols[2] ? row->cols[2] : "Model";
@@ -1133,7 +1133,8 @@ static int handle_marketplace(const toolbox_state *st, int asset_type_id, int is
 	}
 	hw_buf_free(&cnt_sql);
 	int64_t total_results = 0;
-	if (cnt_res.row_count > 0 && cnt_res.rows[0].col_count > 0 && cnt_res.rows[0].cols[0]) {
+	if (cnt_res.row_count > 0 && cnt_res.rows && cnt_res.rows[0].cols && cnt_res.rows[0].col_count > 0 &&
+	    cnt_res.rows[0].cols[0]) {
 		(void)parse_i64(cnt_res.rows[0].cols[0], &total_results);
 	}
 	pg_result_clear(&cnt_res);
@@ -1305,7 +1306,7 @@ static int handle_items_details(const toolbox_state *st, const hw_app_http_req *
 		int found = 0;
 		for (size_t r = 0; r < res.row_count; r++) {
 			int64_t row_id = 0;
-			if (res.rows[r].col_count > 0 && res.rows[r].cols[0] &&
+			if (res.rows && res.rows[r].cols && res.rows[r].col_count > 0 && res.rows[r].cols[0] &&
 			    parse_i64(res.rows[r].cols[0], &row_id) == 0 && row_id == ids[i]) {
 				if (emitted > 0 && buf_putc(&b, ',') != 0) goto fail;
 				if (append_toolbox_item_json(&b, &res.rows[r]) != 0) goto fail;
@@ -1688,7 +1689,8 @@ static int handle_search_common(const toolbox_state *st, int forced_asset_type_i
 	}
 	hw_buf_free(&cnt_sql);
 	int64_t total_results = 0;
-	if (cnt_res.row_count > 0 && cnt_res.rows[0].col_count > 0 && cnt_res.rows[0].cols[0]) {
+	if (cnt_res.row_count > 0 && cnt_res.rows && cnt_res.rows[0].cols && cnt_res.rows[0].col_count > 0 &&
+	    cnt_res.rows[0].cols[0]) {
 		(void)parse_i64(cnt_res.rows[0].cols[0], &total_results);
 	}
 	pg_result_clear(&cnt_res);
@@ -1887,7 +1889,8 @@ static int handle_client_toolbox_html(const toolbox_state *st, const hw_app_http
 	            0, NULL, &tab_res) == 0) {
 		for (size_t i = 0; i < tab_res.row_count; i++) {
 			int64_t tid = 0, cnt = 0;
-			if (tab_res.rows[i].col_count >= 2) {
+			if (tab_res.rows && tab_res.rows[i].cols && tab_res.rows[i].col_count >= 2 &&
+			    tab_res.rows[i].cols[0] && tab_res.rows[i].cols[1]) {
 				(void)parse_i64(tab_res.rows[i].cols[0], &tid);
 				(void)parse_i64(tab_res.rows[i].cols[1], &cnt);
 				c_all += cnt;
@@ -1907,6 +1910,8 @@ static int handle_client_toolbox_html(const toolbox_state *st, const hw_app_http
 					c_73 = cnt;
 			}
 		}
+	} else {
+		HW_WARN("roblox_toolbox", "tab count query failed: %s", tab_res.err);
 	}
 	pg_result_clear(&tab_res);
 	if (c_all == 0) {
@@ -2322,10 +2327,14 @@ static int handle_asset_votes(const toolbox_state *st, int64_t asset_id, hw_app_
 	hw_app_pg_result res;
 	memset(&res, 0, sizeof(res));
 	if (pg_exec(st->pg, "SELECT vote_up::text, vote_down::text FROM roblox_toolbox_items WHERE asset_id = $1::bigint",
-	            1, params, &res) == 0 &&
-	    res.row_count > 0 && res.rows[0].col_count >= 2) {
-		(void)parse_i64(res.rows[0].cols[0], &up);
-		(void)parse_i64(res.rows[0].cols[1], &down);
+	            1, params, &res) != 0) {
+		HW_WARN("roblox_toolbox", "votes query failed for asset %" PRId64 ": %s", asset_id, res.err);
+		pg_result_clear(&res);
+		return send_json_err(resp, 500, "toolbox votes query failed");
+	}
+	if (res.row_count > 0 && res.rows && res.rows[0].cols && res.rows[0].col_count >= 2) {
+		if (res.rows[0].cols[0]) (void)parse_i64(res.rows[0].cols[0], &up);
+		if (res.rows[0].cols[1]) (void)parse_i64(res.rows[0].cols[1], &down);
 		found = 1;
 	}
 	pg_result_clear(&res);
@@ -2423,7 +2432,11 @@ static int handle_asset_vote_mutate(const toolbox_state *st, int64_t asset_id, c
 		                      : "UPDATE roblox_toolbox_items SET vote_down = vote_down + 1 WHERE asset_id = $1::bigint";
 		hw_app_pg_result ures;
 		memset(&ures, 0, sizeof(ures));
-		(void)pg_exec(st->pg, upd, 1, params, &ures);
+		if (pg_exec(st->pg, upd, 1, params, &ures) != 0) {
+			HW_WARN("roblox_toolbox", "vote update failed for asset %" PRId64 ": %s", asset_id, ures.err);
+			pg_result_clear(&ures);
+			return send_json_err(resp, 500, "toolbox vote update failed");
+		}
 		pg_result_clear(&ures);
 	}
 
@@ -2432,10 +2445,14 @@ static int handle_asset_vote_mutate(const toolbox_state *st, int64_t asset_id, c
 	hw_app_pg_result res;
 	memset(&res, 0, sizeof(res));
 	if (pg_exec(st->pg, "SELECT vote_up::text, vote_down::text FROM roblox_toolbox_items WHERE asset_id = $1::bigint",
-	            1, params, &res) == 0 &&
-	    res.row_count > 0 && res.rows[0].col_count >= 2) {
-		(void)parse_i64(res.rows[0].cols[0], &up);
-		(void)parse_i64(res.rows[0].cols[1], &down);
+	            1, params, &res) != 0) {
+		HW_WARN("roblox_toolbox", "vote readback failed for asset %" PRId64 ": %s", asset_id, res.err);
+		pg_result_clear(&res);
+		return send_json_err(resp, 500, "toolbox vote readback failed");
+	}
+	if (res.row_count > 0 && res.rows && res.rows[0].cols && res.rows[0].col_count >= 2) {
+		if (res.rows[0].cols[0]) (void)parse_i64(res.rows[0].cols[0], &up);
+		if (res.rows[0].cols[1]) (void)parse_i64(res.rows[0].cols[1], &down);
 		found = 1;
 	}
 	pg_result_clear(&res);
@@ -2533,8 +2550,13 @@ static int handle_item_preview(const toolbox_state *st, int64_t asset_id, hw_app
 		hw_app_pg_result res;
 		memset(&res, 0, sizeof(res));
 		if (pg_exec(st->pg, "SELECT thumbnail_url FROM roblox_toolbox_items WHERE asset_id = $1::bigint", 1, params,
-		            &res) == 0 &&
-		    res.row_count > 0 && res.rows[0].col_count > 0 && res.rows[0].cols[0] && res.rows[0].cols[0][0]) {
+		            &res) != 0) {
+			HW_WARN("roblox_toolbox", "preview query failed for asset %" PRId64 ": %s", asset_id, res.err);
+			pg_result_clear(&res);
+			return send_json_err(resp, 500, "toolbox preview query failed");
+		}
+		if (res.row_count > 0 && res.rows && res.rows[0].cols && res.rows[0].col_count > 0 &&
+		    res.rows[0].cols[0] && res.rows[0].cols[0][0]) {
 			snprintf(thumb, sizeof(thumb), "%s", res.rows[0].cols[0]);
 		}
 		pg_result_clear(&res);

@@ -127,6 +127,13 @@ typedef struct roblox_ctx {
 	hw_luau_table *datastores;   // store_key -> { k = v }
 	hw_luau_table *awarded_badges; // "uid:badgeId" -> true
 	hw_luau_table *owned_passes;   // "uid:passId" -> true
+	hw_luau_table *mem_maps;       // name -> MemoryStoreSortedMap
+	hw_luau_table *mem_queues;     // name -> MemoryStoreQueue
+	uint64_t mem_queue_seq;
+	double sim_time;
+	char col_groups[32][64];
+	int col_group_count;
+	uint8_t col_matrix[32][32];
 	hw_luau_table *enum_cache;   // enum_type_name -> enum_type table
 	hw_luau_table *by_ref;       // .rbxl ref (int) -> Instance table
 	hw_luau_table *players_by_id; // str(user_id) -> Player Instance table
@@ -2093,6 +2100,7 @@ static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const 
 		                      make_brickcolor(vm, 194, "Medium stone grey", 0.639, 0.635, 0.647));
 		hw_luau_table_set_str(vm, props, "Anchored", hw_luau_bool(0));
 		hw_luau_table_set_str(vm, props, "CanCollide", hw_luau_bool(1));
+		hw_luau_table_set_str(vm, props, "CollisionGroup", str_val(vm, "Default"));
 		hw_luau_table_set_str(vm, props, "Transparency", hw_luau_num(0.0));
 		hw_luau_table_set_str(vm, props, "Reflectance", hw_luau_num(0.0));
 		hw_luau_table_set_str(vm, props, "Touched", make_signal(vm));
@@ -3166,6 +3174,438 @@ static int dss_get_datastore_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_
 	hw_luau_table_set_metatable(ds, rc->datastore_mt);
 	hw_luau_table_set_str(vm, rc->datastores, key, hw_luau_table_val(ds));
 	*out = hw_luau_table_val(ds);
+	return 0;
+}
+
+// ---- OrderedDataStore -------------------------------------------------------------------------
+
+typedef struct ods_entry {
+	const char *key;
+	double value;
+} ods_entry;
+
+static int ods_cmp_asc(const void *a, const void *b) {
+	const ods_entry *ea = (const ods_entry *)a;
+	const ods_entry *eb = (const ods_entry *)b;
+	if (ea->value < eb->value) return -1;
+	if (ea->value > eb->value) return 1;
+	return strcmp(ea->key, eb->key);
+}
+
+static int ods_cmp_desc(const void *a, const void *b) {
+	const ods_entry *ea = (const ods_entry *)a;
+	const ods_entry *eb = (const ods_entry *)b;
+	if (ea->value > eb->value) return -1;
+	if (ea->value < eb->value) return 1;
+	return strcmp(ea->key, eb->key);
+}
+
+static int ds_pages_get_current_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	hw_luau_table *page = hw_luau_table_new(vm);
+	*out = hw_luau_table_val(page);
+	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
+	hw_luau_val items_v = hw_luau_table_get_str(a[0].as.t, "_items");
+	if (items_v.type != HW_LUAU_TABLE || !items_v.as.t) return 0;
+	int psize = (int)tbl_num(a[0].as.t, "_page_size", 50.0);
+	int pidx = (int)tbl_num(a[0].as.t, "_page_idx", 1.0);
+	if (psize < 1) psize = 1;
+	if (pidx < 1) pidx = 1;
+	int total = (int)hw_luau_table_len(items_v.as.t);
+	int start = (pidx - 1) * psize + 1;
+	int end = start + psize - 1;
+	if (end > total) end = total;
+	int64_t oi = 1;
+	for (int i = start; i <= end; i++) {
+		hw_luau_table_set_idx(vm, page, oi++, hw_luau_table_get_idx(items_v.as.t, (int64_t)i));
+	}
+	return 0;
+}
+
+static int ds_pages_advance_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
+	hw_luau_val items_v = hw_luau_table_get_str(a[0].as.t, "_items");
+	if (items_v.type != HW_LUAU_TABLE || !items_v.as.t) return 0;
+	int total = (int)hw_luau_table_len(items_v.as.t);
+	int psize = (int)tbl_num(a[0].as.t, "_page_size", 50.0);
+	int pidx = (int)tbl_num(a[0].as.t, "_page_idx", 1.0);
+	if (psize < 1) psize = 1;
+	if (pidx * psize < total) {
+		pidx++;
+		hw_luau_table_set_str(vm, a[0].as.t, "_page_idx", hw_luau_num((double)pidx));
+	}
+	hw_luau_table_set_str(vm, a[0].as.t, "IsFinished", hw_luau_bool(pidx * psize >= total));
+	return 0;
+}
+
+static int ods_get_sorted_async_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	int asc = bool_arg(a, n, 1, 1);
+	int psize = (int)num_arg(a, n, 2, 50.0);
+	if (psize < 1) psize = 1;
+	int has_min = (n >= 4 && a[3].type == HW_LUAU_NUM);
+	int has_max = (n >= 5 && a[4].type == HW_LUAU_NUM);
+	double min_v = has_min ? a[3].as.n : 0.0;
+	double max_v = has_max ? a[4].as.n : 0.0;
+
+	hw_luau_table *items = hw_luau_table_new(vm);
+	ods_entry entries[1024];
+	int count = 0;
+	if (n >= 1 && a[0].type == HW_LUAU_TABLE && a[0].as.t) {
+		hw_luau_val data = hw_luau_table_get_str(a[0].as.t, "_data");
+		if (data.type == HW_LUAU_TABLE && data.as.t) {
+			size_t cur = 0;
+			hw_luau_val k, v;
+			while (count < 1024 && hw_luau_table_next(vm, data.as.t, &cur, &k, &v)) {
+				if (k.type != HW_LUAU_STR || v.type != HW_LUAU_NUM) continue;
+				if (has_min && v.as.n < min_v) continue;
+				if (has_max && v.as.n > max_v) continue;
+				entries[count].key = hw_luau_str_data(k.as.s);
+				entries[count].value = v.as.n;
+				count++;
+			}
+		}
+	}
+	if (count > 1) qsort(entries, (size_t)count, sizeof(ods_entry), asc ? ods_cmp_asc : ods_cmp_desc);
+	for (int i = 0; i < count; i++) {
+		hw_luau_table *row = hw_luau_table_new(vm);
+		hw_luau_table_set_str(vm, row, "key", str_val(vm, entries[i].key));
+		hw_luau_table_set_str(vm, row, "value", hw_luau_num(entries[i].value));
+		hw_luau_table_set_idx(vm, items, (int64_t)(i + 1), hw_luau_table_val(row));
+	}
+	hw_luau_table *pages = hw_luau_table_new(vm);
+	hw_luau_table_set_str(vm, pages, "_items", hw_luau_table_val(items));
+	hw_luau_table_set_str(vm, pages, "_page_size", hw_luau_num((double)psize));
+	hw_luau_table_set_str(vm, pages, "_page_idx", hw_luau_num(1.0));
+	hw_luau_table_set_str(vm, pages, "IsFinished", hw_luau_bool(count <= psize));
+	hw_luau_table_set_str(vm, pages, "GetCurrentPage", hw_luau_cfunc_val(ds_pages_get_current_fn));
+	hw_luau_table_set_str(vm, pages, "AdvanceToNextPageAsync", hw_luau_cfunc_val(ds_pages_advance_fn));
+	*out = hw_luau_table_val(pages);
+	return 0;
+}
+
+static int dss_get_ordered_datastore_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	roblox_ctx *rc = get_ctx(vm);
+	const char *name = str_arg(a, n, 1, "global");
+	const char *scope = str_arg(a, n, 2, "global");
+	char oname[200];
+	snprintf(oname, sizeof(oname), "ordered_%s", name);
+	char key[256];
+	snprintf(key, sizeof(key), "%s::%s", oname, scope);
+	hw_luau_val existing = hw_luau_table_get_str(rc->datastores, key);
+	if (existing.type == HW_LUAU_TABLE) {
+		*out = existing;
+		return 0;
+	}
+	hw_luau_table *ds = hw_luau_table_new(vm);
+	hw_luau_table *data = hw_luau_table_new(vm);
+	char dir[256], path[512];
+	ds_build_path(rc, oname, scope, dir, sizeof(dir), path, sizeof(path));
+	ds_load_from_disk(vm, path, data);
+	hw_luau_table_set_str(vm, ds, "Name", str_val(vm, name));
+	hw_luau_table_set_str(vm, ds, "_dir", str_val(vm, dir));
+	hw_luau_table_set_str(vm, ds, "_path", str_val(vm, path));
+	hw_luau_table_set_str(vm, ds, "_data", hw_luau_table_val(data));
+	hw_luau_table_set_str(vm, ds, "GetSortedAsync", hw_luau_cfunc_val(ods_get_sorted_async_fn));
+	hw_luau_table_set_metatable(ds, rc->datastore_mt);
+	hw_luau_table_set_str(vm, rc->datastores, key, hw_luau_table_val(ds));
+	*out = hw_luau_table_val(ds);
+	return 0;
+}
+
+// ---- MemoryStoreService -----------------------------------------------------------------------
+
+static int mem_map_set_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 3 || a[0].type != HW_LUAU_TABLE || !a[0].as.t || a[1].type != HW_LUAU_STR) return 0;
+	roblox_ctx *rc = get_ctx(vm);
+	double exp = num_arg(a, n, 3, 3600.0);
+	if (exp <= 0.0) exp = 3600.0;
+	hw_luau_val entries = hw_luau_table_get_str(a[0].as.t, "_entries");
+	if (entries.type != HW_LUAU_TABLE || !entries.as.t) return 0;
+	hw_luau_table *e = hw_luau_table_new(vm);
+	hw_luau_table_set_str(vm, e, "value", a[2]);
+	hw_luau_table_set_str(vm, e, "expires_at", hw_luau_num((rc ? rc->sim_time : 0.0) + exp));
+	hw_luau_table_set(vm, entries.as.t, a[1], hw_luau_table_val(e));
+	return 0;
+}
+
+static int mem_map_get_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 2 || a[0].type != HW_LUAU_TABLE || !a[0].as.t || a[1].type != HW_LUAU_STR) return 0;
+	roblox_ctx *rc = get_ctx(vm);
+	hw_luau_val entries = hw_luau_table_get_str(a[0].as.t, "_entries");
+	if (entries.type != HW_LUAU_TABLE || !entries.as.t) return 0;
+	hw_luau_val e = hw_luau_table_get(entries.as.t, a[1]);
+	if (e.type != HW_LUAU_TABLE || !e.as.t) return 0;
+	double exp_at = tbl_num(e.as.t, "expires_at", 0.0);
+	if (rc && rc->sim_time >= exp_at) {
+		hw_luau_table_set(vm, entries.as.t, a[1], hw_luau_nil());
+		return 0;
+	}
+	*out = hw_luau_table_get_str(e.as.t, "value");
+	return 0;
+}
+
+static int mem_map_remove_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 2 || a[0].type != HW_LUAU_TABLE || !a[0].as.t || a[1].type != HW_LUAU_STR) return 0;
+	hw_luau_val entries = hw_luau_table_get_str(a[0].as.t, "_entries");
+	if (entries.type == HW_LUAU_TABLE && entries.as.t) {
+		hw_luau_table_set(vm, entries.as.t, a[1], hw_luau_nil());
+	}
+	return 0;
+}
+
+typedef struct mem_range_item {
+	const char *key;
+	hw_luau_val val;
+} mem_range_item;
+
+static int mem_cmp_key_asc(const void *a, const void *b) {
+	return strcmp(((const mem_range_item *)a)->key, ((const mem_range_item *)b)->key);
+}
+
+static int mem_cmp_key_desc(const void *a, const void *b) {
+	return strcmp(((const mem_range_item *)b)->key, ((const mem_range_item *)a)->key);
+}
+
+static int mem_map_get_range_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	hw_luau_table *res = hw_luau_table_new(vm);
+	*out = hw_luau_table_val(res);
+	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
+	roblox_ctx *rc = get_ctx(vm);
+	double now = rc ? rc->sim_time : 0.0;
+	int desc = 0;
+	if (n >= 2 && a[1].type == HW_LUAU_TABLE && a[1].as.t) {
+		hw_luau_val nm = hw_luau_table_get_str(a[1].as.t, "Name");
+		if (nm.type == HW_LUAU_STR && strcmp(hw_luau_str_data(nm.as.s), "Descending") == 0) desc = 1;
+	} else if (n >= 2 && a[1].type == HW_LUAU_NUM && a[1].as.n == 1.0) {
+		desc = 1;
+	}
+	int max_cnt = (int)num_arg(a, n, 2, 100.0);
+	if (max_cnt < 1) max_cnt = 1;
+
+	hw_luau_val entries = hw_luau_table_get_str(a[0].as.t, "_entries");
+	if (entries.type != HW_LUAU_TABLE || !entries.as.t) return 0;
+	mem_range_item items[512];
+	int count = 0;
+	size_t cur = 0;
+	hw_luau_val k, v;
+	while (count < 512 && hw_luau_table_next(vm, entries.as.t, &cur, &k, &v)) {
+		if (k.type != HW_LUAU_STR || v.type != HW_LUAU_TABLE || !v.as.t) continue;
+		if (now >= tbl_num(v.as.t, "expires_at", 0.0)) continue;
+		items[count].key = hw_luau_str_data(k.as.s);
+		items[count].val = hw_luau_table_get_str(v.as.t, "value");
+		count++;
+	}
+	if (count > 1) qsort(items, (size_t)count, sizeof(mem_range_item), desc ? mem_cmp_key_desc : mem_cmp_key_asc);
+	if (count > max_cnt) count = max_cnt;
+	for (int i = 0; i < count; i++) {
+		hw_luau_table *row = hw_luau_table_new(vm);
+		hw_luau_table_set_str(vm, row, "key", str_val(vm, items[i].key));
+		hw_luau_table_set_str(vm, row, "value", items[i].val);
+		hw_luau_table_set_idx(vm, res, (int64_t)(i + 1), hw_luau_table_val(row));
+	}
+	return 0;
+}
+
+static int mss_get_sorted_map_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	roblox_ctx *rc = get_ctx(vm);
+	const char *name = str_arg(a, n, 1, "default");
+	if (!rc->mem_maps) rc->mem_maps = hw_luau_table_new(vm);
+	hw_luau_val ex = hw_luau_table_get_str(rc->mem_maps, name);
+	if (ex.type == HW_LUAU_TABLE) {
+		*out = ex;
+		return 0;
+	}
+	hw_luau_table *m = hw_luau_table_new(vm);
+	hw_luau_table_set_str(vm, m, "_entries", hw_luau_table_val(hw_luau_table_new(vm)));
+	hw_luau_table_set_str(vm, m, "SetAsync", hw_luau_cfunc_val(mem_map_set_fn));
+	hw_luau_table_set_str(vm, m, "GetAsync", hw_luau_cfunc_val(mem_map_get_fn));
+	hw_luau_table_set_str(vm, m, "RemoveAsync", hw_luau_cfunc_val(mem_map_remove_fn));
+	hw_luau_table_set_str(vm, m, "GetRangeAsync", hw_luau_cfunc_val(mem_map_get_range_fn));
+	hw_luau_table_set_str(vm, rc->mem_maps, name, hw_luau_table_val(m));
+	*out = hw_luau_table_val(m);
+	return 0;
+}
+
+static int mem_q_add_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 2 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
+	roblox_ctx *rc = get_ctx(vm);
+	double exp = num_arg(a, n, 2, 3600.0);
+	if (exp <= 0.0) exp = 3600.0;
+	hw_luau_val iv = hw_luau_table_get_str(a[0].as.t, "_items");
+	if (iv.type != HW_LUAU_TABLE || !iv.as.t) return 0;
+	char id_buf[32];
+	snprintf(id_buf, sizeof(id_buf), "q%" PRIu64, ++rc->mem_queue_seq);
+	hw_luau_table *item = hw_luau_table_new(vm);
+	hw_luau_table_set_str(vm, item, "id", str_val(vm, id_buf));
+	hw_luau_table_set_str(vm, item, "value", a[1]);
+	hw_luau_table_set_str(vm, item, "expires_at", hw_luau_num(rc->sim_time + exp));
+	size_t len = hw_luau_table_len(iv.as.t);
+	hw_luau_table_set_idx(vm, iv.as.t, (int64_t)(len + 1), hw_luau_table_val(item));
+	*out = str_val(vm, id_buf);
+	return 0;
+}
+
+static int mem_q_read_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	hw_luau_table *res = hw_luau_table_new(vm);
+	*out = hw_luau_table_val(res);
+	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
+	roblox_ctx *rc = get_ctx(vm);
+	double now = rc ? rc->sim_time : 0.0;
+	int want = (int)num_arg(a, n, 1, 1.0);
+	if (want < 1) want = 1;
+	hw_luau_val iv = hw_luau_table_get_str(a[0].as.t, "_items");
+	if (iv.type != HW_LUAU_TABLE || !iv.as.t) return 0;
+	size_t len = hw_luau_table_len(iv.as.t);
+	int64_t oi = 1;
+	for (size_t i = 1; i <= len && oi <= (int64_t)want; i++) {
+		hw_luau_val item = hw_luau_table_get_idx(iv.as.t, (int64_t)i);
+		if (item.type != HW_LUAU_TABLE || !item.as.t) continue;
+		if (now >= tbl_num(item.as.t, "expires_at", 0.0)) continue;
+		hw_luau_table_set_idx(vm, res, oi++, hw_luau_table_get_str(item.as.t, "value"));
+	}
+	return 0;
+}
+
+static int mem_q_remove_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 2 || a[0].type != HW_LUAU_TABLE || !a[0].as.t || a[1].type != HW_LUAU_STR) return 0;
+	const char *want_id = hw_luau_str_data(a[1].as.s);
+	hw_luau_val iv = hw_luau_table_get_str(a[0].as.t, "_items");
+	if (iv.type != HW_LUAU_TABLE || !iv.as.t) return 0;
+	hw_luau_table *kept = hw_luau_table_new(vm);
+	size_t len = hw_luau_table_len(iv.as.t);
+	int64_t ki = 1;
+	for (size_t i = 1; i <= len; i++) {
+		hw_luau_val item = hw_luau_table_get_idx(iv.as.t, (int64_t)i);
+		if (item.type != HW_LUAU_TABLE || !item.as.t) continue;
+		hw_luau_val id_v = hw_luau_table_get_str(item.as.t, "id");
+		if (id_v.type == HW_LUAU_STR && strcmp(hw_luau_str_data(id_v.as.s), want_id) == 0) continue;
+		hw_luau_table_set_idx(vm, kept, ki++, item);
+	}
+	hw_luau_table_set_str(vm, a[0].as.t, "_items", hw_luau_table_val(kept));
+	return 0;
+}
+
+static int mss_get_queue_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	roblox_ctx *rc = get_ctx(vm);
+	const char *name = str_arg(a, n, 1, "default");
+	if (!rc->mem_queues) rc->mem_queues = hw_luau_table_new(vm);
+	hw_luau_val ex = hw_luau_table_get_str(rc->mem_queues, name);
+	if (ex.type == HW_LUAU_TABLE) {
+		*out = ex;
+		return 0;
+	}
+	hw_luau_table *q = hw_luau_table_new(vm);
+	hw_luau_table_set_str(vm, q, "_items", hw_luau_table_val(hw_luau_table_new(vm)));
+	hw_luau_table_set_str(vm, q, "AddAsync", hw_luau_cfunc_val(mem_q_add_fn));
+	hw_luau_table_set_str(vm, q, "ReadAsync", hw_luau_cfunc_val(mem_q_read_fn));
+	hw_luau_table_set_str(vm, q, "RemoveAsync", hw_luau_cfunc_val(mem_q_remove_fn));
+	hw_luau_table_set_str(vm, rc->mem_queues, name, hw_luau_table_val(q));
+	*out = hw_luau_table_val(q);
+	return 0;
+}
+
+// ---- PhysicsService CollisionGroups -----------------------------------------------------------
+
+static int ps_find_group(const roblox_ctx *rc, const char *name) {
+	if (!rc || !name) return -1;
+	for (int i = 0; i < rc->col_group_count; i++) {
+		if (strcmp(rc->col_groups[i], name) == 0) return i;
+	}
+	return -1;
+}
+
+static int ps_register_group_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	roblox_ctx *rc = get_ctx(vm);
+	if (!rc || n < 2 || a[1].type != HW_LUAU_STR) return 0;
+	const char *name = hw_luau_str_data(a[1].as.s);
+	if (ps_find_group(rc, name) >= 0 || rc->col_group_count >= 32) return 0;
+	int idx = rc->col_group_count++;
+	snprintf(rc->col_groups[idx], sizeof(rc->col_groups[idx]), "%s", name);
+	for (int j = 0; j < 32; j++) {
+		rc->col_matrix[idx][j] = 1;
+		rc->col_matrix[j][idx] = 1;
+	}
+	return 0;
+}
+
+static int ps_unregister_group_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	roblox_ctx *rc = get_ctx(vm);
+	if (!rc || n < 2 || a[1].type != HW_LUAU_STR) return 0;
+	const char *name = hw_luau_str_data(a[1].as.s);
+	if (strcmp(name, "Default") == 0) return 0;
+	int idx = ps_find_group(rc, name);
+	if (idx < 0) return 0;
+	int last = --rc->col_group_count;
+	if (idx != last) {
+		memcpy(rc->col_groups[idx], rc->col_groups[last], sizeof(rc->col_groups[idx]));
+		for (int j = 0; j < 32; j++) {
+			rc->col_matrix[idx][j] = rc->col_matrix[last][j];
+			rc->col_matrix[j][idx] = rc->col_matrix[j][last];
+		}
+	}
+	return 0;
+}
+
+static int ps_is_registered_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	roblox_ctx *rc = get_ctx(vm);
+	if (!rc || n < 2 || a[1].type != HW_LUAU_STR) {
+		*out = hw_luau_bool(0);
+		return 0;
+	}
+	*out = hw_luau_bool(ps_find_group(rc, hw_luau_str_data(a[1].as.s)) >= 0);
+	return 0;
+}
+
+static int ps_get_groups_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)a;
+	(void)n;
+	roblox_ctx *rc = get_ctx(vm);
+	hw_luau_table *res = hw_luau_table_new(vm);
+	if (rc) {
+		for (int i = 0; i < rc->col_group_count; i++) {
+			hw_luau_table *g = hw_luau_table_new(vm);
+			hw_luau_table_set_str(vm, g, "name", str_val(vm, rc->col_groups[i]));
+			hw_luau_table_set_str(vm, g, "mask", hw_luau_num((double)(1u << (unsigned)i)));
+			hw_luau_table_set_idx(vm, res, (int64_t)(i + 1), hw_luau_table_val(g));
+		}
+	}
+	*out = hw_luau_table_val(res);
+	return 0;
+}
+
+static int ps_set_collidable_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	roblox_ctx *rc = get_ctx(vm);
+	if (!rc || n < 4 || a[1].type != HW_LUAU_STR || a[2].type != HW_LUAU_STR) return 0;
+	int i1 = ps_find_group(rc, hw_luau_str_data(a[1].as.s));
+	int i2 = ps_find_group(rc, hw_luau_str_data(a[2].as.s));
+	if (i1 < 0 || i2 < 0) return 0;
+	uint8_t c = (uint8_t)bool_arg(a, n, 3, 1);
+	rc->col_matrix[i1][i2] = c;
+	rc->col_matrix[i2][i1] = c;
+	return 0;
+}
+
+static int ps_are_collidable_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	roblox_ctx *rc = get_ctx(vm);
+	if (!rc || n < 3 || a[1].type != HW_LUAU_STR || a[2].type != HW_LUAU_STR) {
+		*out = hw_luau_bool(1);
+		return 0;
+	}
+	int i1 = ps_find_group(rc, hw_luau_str_data(a[1].as.s));
+	int i2 = ps_find_group(rc, hw_luau_str_data(a[2].as.s));
+	if (i1 < 0 || i2 < 0) {
+		*out = hw_luau_bool(1);
+		return 0;
+	}
+	*out = hw_luau_bool(rc->col_matrix[i1][i2] != 0);
 	return 0;
 }
 
@@ -4630,8 +5070,11 @@ static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
 		hw_luau_table_set_str(vm, sp, "GetInstanceRemovedSignal", hw_luau_cfunc_val(cs_get_inst_removed_sig_fn));
 	} else if (strcmp(sname, "DataStoreService") == 0) {
 		hw_luau_table_set_str(vm, sp, "GetDataStore", hw_luau_cfunc_val(dss_get_datastore_fn));
-		hw_luau_table_set_str(vm, sp, "GetOrderedDataStore", hw_luau_cfunc_val(dss_get_datastore_fn));
+		hw_luau_table_set_str(vm, sp, "GetOrderedDataStore", hw_luau_cfunc_val(dss_get_ordered_datastore_fn));
 		hw_luau_table_set_str(vm, sp, "GetGlobalDataStore", hw_luau_cfunc_val(dss_get_datastore_fn));
+	} else if (strcmp(sname, "MemoryStoreService") == 0) {
+		hw_luau_table_set_str(vm, sp, "GetSortedMap", hw_luau_cfunc_val(mss_get_sorted_map_fn));
+		hw_luau_table_set_str(vm, sp, "GetQueue", hw_luau_cfunc_val(mss_get_queue_fn));
 	} else if (strcmp(sname, "HttpService") == 0) {
 		hw_luau_table_set_str(vm, sp, "HttpEnabled", hw_luau_bool(0));
 		hw_luau_table_set_str(vm, sp, "JSONEncode", hw_luau_cfunc_val(http_json_encode_fn));
@@ -4641,10 +5084,13 @@ static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
 		hw_luau_table_set_str(vm, sp, "PostAsync", hw_luau_cfunc_val(http_blocked_fn));
 		hw_luau_table_set_str(vm, sp, "RequestAsync", hw_luau_cfunc_val(http_blocked_fn));
 	} else if (strcmp(sname, "PhysicsService") == 0) {
-		hw_luau_table_set_str(vm, sp, "RegisterCollisionGroup", hw_luau_cfunc_val(noop_fn));
-		hw_luau_table_set_str(vm, sp, "CreateCollisionGroup", hw_luau_cfunc_val(noop_fn));
-		hw_luau_table_set_str(vm, sp, "CollisionGroupSetCollidable", hw_luau_cfunc_val(noop_fn));
-		hw_luau_table_set_str(vm, sp, "CollisionGroupsAreCollidable", hw_luau_cfunc_val(return_true_fn));
+		hw_luau_table_set_str(vm, sp, "RegisterCollisionGroup", hw_luau_cfunc_val(ps_register_group_fn));
+		hw_luau_table_set_str(vm, sp, "CreateCollisionGroup", hw_luau_cfunc_val(ps_register_group_fn));
+		hw_luau_table_set_str(vm, sp, "UnregisterCollisionGroup", hw_luau_cfunc_val(ps_unregister_group_fn));
+		hw_luau_table_set_str(vm, sp, "IsCollisionGroupRegistered", hw_luau_cfunc_val(ps_is_registered_fn));
+		hw_luau_table_set_str(vm, sp, "GetRegisteredCollisionGroups", hw_luau_cfunc_val(ps_get_groups_fn));
+		hw_luau_table_set_str(vm, sp, "CollisionGroupSetCollidable", hw_luau_cfunc_val(ps_set_collidable_fn));
+		hw_luau_table_set_str(vm, sp, "CollisionGroupsAreCollidable", hw_luau_cfunc_val(ps_are_collidable_fn));
 	} else if (strcmp(sname, "MarketplaceService") == 0) {
 		hw_luau_table_set_str(vm, sp, "UserOwnsGamePassAsync", hw_luau_cfunc_val(mp_user_owns_pass_fn));
 		hw_luau_table_set_str(vm, sp, "PlayerOwnsAsset", hw_luau_cfunc_val(return_false_fn));
@@ -5702,6 +6148,9 @@ int hw_luau_roblox_register(hw_luau_vm *vm) {
 
 	// Default to modern era until the host calls hw_luau_roblox_set_era().
 	hw_luau_roblox_set_era(vm, HW_LUAU_ERA_MODERN);
+	rc->col_group_count = 1;
+	snprintf(rc->col_groups[0], sizeof(rc->col_groups[0]), "Default");
+	memset(rc->col_matrix, 1, sizeof(rc->col_matrix));
 
 	return hw_luau_vm_status(vm) == HW_LUAU_OK ? 0 : -1;
 }
@@ -5779,6 +6228,7 @@ hw_luau_err hw_luau_roblox_tick(hw_luau_vm *vm, uint64_t tick, double dt) {
 	if (!rc) return HW_LUAU_ERR_INVALID;
 
 	hw_luau_vm_set_tick(vm, tick, dt);
+	rc->sim_time += dt;
 	hw_luau_vm_reset_budget(vm);
 
 	double now = hw_luau_vm_sim_time(vm);
@@ -5934,7 +6384,7 @@ static int is_top_level_service_name(const char *s) {
 	                                     "DataStoreService", "PhysicsService",   "UserInputService",
 	                                     "ContextActionService", "GuiService",   "Stats",
 	                                     "PathfindingService", "MarketplaceService", "BadgeService",
-	                                     "TeleportService",  "MessagingService", NULL};
+	                                     "TeleportService",  "MessagingService", "MemoryStoreService", NULL};
 	for (int i = 0; k_svcs[i]; i++) {
 		if (strcmp(s, k_svcs[i]) == 0) return 1;
 	}

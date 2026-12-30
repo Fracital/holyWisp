@@ -627,7 +627,7 @@ static int serve_contained_file(roblox_portal_state *portal, const char *root_di
 static void apply_kv(roblox_portal_state *st, const char *k, const char *v) {
 	if (!k || !v || !*k) return;
 	if (strcmp(k, "static_dir") == 0) {
-		if (*v) snprintf(st->static_dir, sizeof(st->static_dir), "%s", v);
+		if (*v && strlen(v) < sizeof(st->static_dir)) snprintf(st->static_dir, sizeof(st->static_dir), "%s", v);
 	} else if (strcmp(k, "private_url") == 0) {
 		if (valid_prefix(v)) {
 			snprintf(st->private_url, sizeof(st->private_url), "%s", v);
@@ -638,7 +638,7 @@ static void apply_kv(roblox_portal_state *st, const char *k, const char *v) {
 	} else if (strcmp(k, "enforce_host") == 0) {
 		st->enforce_host = (strcmp(v, "1") == 0 || strcasecmp(v, "true") == 0 || strcasecmp(v, "on") == 0) ? 1 : 0;
 	} else if (strcmp(k, "cdn_dir") == 0) {
-		snprintf(st->cdn_dir, sizeof(st->cdn_dir), "%s", v);
+		if (strlen(v) < sizeof(st->cdn_dir)) snprintf(st->cdn_dir, sizeof(st->cdn_dir), "%s", v);
 	} else if (strcmp(k, "rooms_api") == 0) {
 		if (valid_prefix(v)) snprintf(st->rooms_api, sizeof(st->rooms_api), "%s", v);
 	} else if (strcmp(k, "accounts_api") == 0) {
@@ -646,7 +646,9 @@ static void apply_kv(roblox_portal_state *st, const char *k, const char *v) {
 	} else if (strcmp(k, "stomp_url") == 0) {
 		if (valid_prefix(v)) snprintf(st->stomp_url, sizeof(st->stomp_url), "%s", v);
 	} else if (strcmp(k, "trending_path") == 0) {
-		if (*v) snprintf(st->trending_path, sizeof(st->trending_path), "%s", v);
+		if (*v && strlen(v) < sizeof(st->trending_path)) {
+			snprintf(st->trending_path, sizeof(st->trending_path), "%s", v);
+		}
 	}
 }
 
@@ -738,7 +740,11 @@ static int serve_config_json(const roblox_portal_state *st, const hw_app_http_re
 	    "\"cdnReady\":%s,\"staticReady\":%s}}\n",
 	    esc_dir, esc_priv, esc_host, st->enforce_host ? "true" : "false", esc_rooms, esc_accts, esc_stomp,
 	    st->cdn_dir[0] ? "true" : "false", dir_has_index(st->static_dir) ? "true" : "false");
-	size_t len = (n > 0 && (size_t)n < sizeof(buf)) ? (size_t)n : strlen(buf);
+	if (n < 0 || (size_t)n >= sizeof(buf)) {
+		hw_app_http_resp_set_json(resp, 500, "{\"ok\":false,\"error\":\"config response overflow\"}\n");
+		return 1;
+	}
+	size_t len = (size_t)n;
 	if (req && strcmp(req->method, "HEAD") == 0) {
 		resp->status = 200;
 		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
@@ -765,7 +771,11 @@ static int serve_health_json(const roblox_portal_state *st, const hw_app_http_re
 	                 (unsigned long long)atomic_load(&st->not_modified),
 	                 (unsigned long long)atomic_load(&st->errors),
 	                 dir_has_index(st->static_dir) ? "true" : "false");
-	size_t len = (n > 0 && (size_t)n < sizeof(json)) ? (size_t)n : strlen(json);
+	if (n < 0 || (size_t)n >= sizeof(json)) {
+		hw_app_http_resp_set_json(resp, 500, "{\"ok\":false,\"error\":\"health response overflow\"}\n");
+		return 1;
+	}
+	size_t len = (size_t)n;
 	if (req && strcmp(req->method, "HEAD") == 0) {
 		resp->status = 200;
 		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");

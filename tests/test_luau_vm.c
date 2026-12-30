@@ -1423,6 +1423,107 @@ static void test_wave17_gameplay(void) {
 	fflush(stdout);
 }
 
+static void test_wave18_gameplay(void) {
+	(void)remove("/tmp/holywisp-datastores/99918/ordered_W18LB__global.json");
+	(void)remove("/tmp/holywisp-datastores/99918/ordered_W18LB.json");
+	hw_luau_vm *vm1 = hw_luau_vm_new(NULL);
+	CHECK(vm1 != NULL, "vm1 created");
+	CHECK_EQ(hw_luau_roblox_register(vm1), 0);
+	hw_luau_roblox_set_place_id(vm1, 99918);
+
+	const char *s1 = "local dss = game:GetService('DataStoreService')\n"
+	                 "local lb = dss:GetOrderedDataStore('W18LB')\n"
+	                 "lb:SetAsync('alice', 50)\n"
+	                 "lb:SetAsync('bob', 120)\n"
+	                 "lb:SetAsync('carol', 80)\n"
+	                 "local pages = lb:GetSortedAsync(false, 2)\n"
+	                 "local p1 = pages:GetCurrentPage()\n"
+	                 "P1_LEN = #p1\n"
+	                 "P1_1K = p1[1].key\n"
+	                 "P1_1V = p1[1].value\n"
+	                 "P1_2K = p1[2].key\n"
+	                 "P1_DONE1 = pages.IsFinished\n"
+	                 "pages:AdvanceToNextPageAsync()\n"
+	                 "local p2 = pages:GetCurrentPage()\n"
+	                 "P2_LEN = #p2\n"
+	                 "P2_1K = p2[1].key\n"
+	                 "P2_DONE2 = pages.IsFinished\n"
+	                 "local mss = game:GetService('MemoryStoreService')\n"
+	                 "SMAP = mss:GetSortedMap('W18Match')\n"
+	                 "SMAP:SetAsync('k1', 'v1', 10)\n"
+	                 "SMAP:SetAsync('k2', 'v2', 2)\n"
+	                 "SMAP_G1 = SMAP:GetAsync('k1')\n"
+	                 "SMAP_R1 = #SMAP:GetRangeAsync(Enum.SortDirection.Ascending, 10)\n"
+	                 "SMAP:RemoveAsync('k1')\n"
+	                 "SMAP_G1_AFTER = (SMAP:GetAsync('k1') == nil)\n"
+	                 "local q = mss:GetQueue('W18Q')\n"
+	                 "local qid = q:AddAsync('jobA', 10)\n"
+	                 "Q_READ1 = q:ReadAsync(1)[1]\n"
+	                 "q:RemoveAsync(qid)\n"
+	                 "Q_READ2 = #q:ReadAsync(1)\n"
+	                 "local ps = game:GetService('PhysicsService')\n"
+	                 "local pt = Instance.new('Part', workspace)\n"
+	                 "PART_CG = pt.CollisionGroup\n"
+	                 "ps:RegisterCollisionGroup('Players')\n"
+	                 "PS_REG = ps:IsCollisionGroupRegistered('Players')\n"
+	                 "PS_CNT = #ps:GetRegisteredCollisionGroups()\n"
+	                 "ps:CollisionGroupSetCollidable('Players', 'Players', false)\n"
+	                 "PS_COL_PP = ps:CollisionGroupsAreCollidable('Players', 'Players')\n"
+	                 "PS_COL_PD = ps:CollisionGroupsAreCollidable('Players', 'Default')\n"
+	                 "ps:UnregisterCollisionGroup('Players')\n"
+	                 "PS_UNREG = ps:IsCollisionGroupRegistered('Players')\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm1, s1, strlen(s1));
+	CHECK(rc == HW_LUAU_OK, "w18 vm1 exec failed: %s", hw_luau_vm_last_error(vm1));
+	CHECK(approx_eq(hw_luau_vm_get_global(vm1, "P1_LEN").as.n, 2.0, 1e-9), "page 1 len == 2");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm1, "P1_1K").as.s), "bob") == 0, "top1 == bob");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm1, "P1_1V").as.n, 120.0, 1e-9), "top1 val == 120");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm1, "P1_2K").as.s), "carol") == 0, "top2 == carol");
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "P1_DONE1").as.b, 0);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm1, "P2_LEN").as.n, 1.0, 1e-9), "page 2 len == 1");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm1, "P2_1K").as.s), "alice") == 0, "top3 == alice");
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "P2_DONE2").as.b, 1);
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm1, "SMAP_G1").as.s), "v1") == 0, "sortedmap get k1");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm1, "SMAP_R1").as.n, 2.0, 1e-9), "sortedmap range == 2");
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "SMAP_G1_AFTER").as.b, 1);
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm1, "Q_READ1").as.s), "jobA") == 0, "queue read jobA");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm1, "Q_READ2").as.n, 0.0, 1e-9), "queue empty after remove");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm1, "PART_CG").as.s), "Default") == 0,
+	      "BasePart.CollisionGroup == Default");
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "PS_REG").as.b, 1);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm1, "PS_CNT").as.n, 2.0, 1e-9), "2 collision groups registered");
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "PS_COL_PP").as.b, 0);
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "PS_COL_PD").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "PS_UNREG").as.b, 0);
+
+	// Advance sim time past k2's 2s TTL and confirm expiry.
+	CHECK_EQ(hw_luau_roblox_tick(vm1, 1, 2.5), HW_LUAU_OK);
+	const char *exp_chk = "SMAP_K2_EXP = (SMAP:GetAsync('k2') == nil)\n";
+	CHECK_EQ(hw_luau_vm_exec(vm1, exp_chk, strlen(exp_chk)), HW_LUAU_OK);
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "SMAP_K2_EXP").as.b, 1);
+	hw_luau_vm_free(vm1);
+
+	// Confirm OrderedDataStore survives VM restart.
+	hw_luau_vm *vm2 = hw_luau_vm_new(NULL);
+	CHECK(vm2 != NULL, "vm2 created");
+	CHECK_EQ(hw_luau_roblox_register(vm2), 0);
+	hw_luau_roblox_set_place_id(vm2, 99918);
+	const char *rchk = "local lb = game:GetService('DataStoreService'):GetOrderedDataStore('W18LB')\n"
+	                   "local p = lb:GetSortedAsync(false, 1):GetCurrentPage()\n"
+	                   "PERSIST_KEY = p[1].key\n"
+	                   "PERSIST_VAL = p[1].value\n";
+	CHECK_EQ(hw_luau_vm_exec(vm2, rchk, strlen(rchk)), HW_LUAU_OK);
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm2, "PERSIST_KEY").as.s), "bob") == 0,
+	      "OrderedDataStore persisted bob");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm2, "PERSIST_VAL").as.n, 120.0, 1e-9),
+	      "OrderedDataStore persisted 120");
+	hw_luau_vm_free(vm2);
+
+	(void)remove("/tmp/holywisp-datastores/99918/ordered_W18LB__global.json");
+	(void)remove("/tmp/holywisp-datastores/99918/ordered_W18LB.json");
+	printf("ok wave18_gameplay\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -1446,6 +1547,7 @@ int main(void) {
 	test_wave15_gameplay();
 	test_wave16_gameplay();
 	test_wave17_gameplay();
+	test_wave18_gameplay();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;

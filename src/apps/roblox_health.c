@@ -595,10 +595,10 @@ static int handle_healthz(health_state *st, const hw_app_http_req *req, hw_app_h
 
 	pthread_rwlock_rdlock(&st->lock);
 	max_rooms = st->max_rooms;
-	snprintf(wasm_path, sizeof(wasm_path), "%s", st->wasm_path);
-	snprintf(archive_games, sizeof(archive_games), "%s", st->archive_games_path);
-	snprintf(archive_manifest, sizeof(archive_manifest), "%s", st->archive_manifest_path);
-	snprintf(hwpk_remote, sizeof(hwpk_remote), "%s", st->hwpk_remote);
+	copy_no_trunc(wasm_path, sizeof(wasm_path), st->wasm_path);
+	copy_no_trunc(archive_games, sizeof(archive_games), st->archive_games_path);
+	copy_no_trunc(archive_manifest, sizeof(archive_manifest), st->archive_manifest_path);
+	copy_no_trunc(hwpk_remote, sizeof(hwpk_remote), st->hwpk_remote);
 	pthread_rwlock_unlock(&st->lock);
 
 	pg_probe_res pg;

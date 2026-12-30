@@ -1145,6 +1145,10 @@ int hw_roblox_trending_load(const char *path) {
 	}
 	if (fseek(fp, 0, SEEK_SET) != 0) goto fail;
 
+	if ((uint64_t)st.st_size > SIZE_MAX - 1) {
+		errno = EINVAL;
+		goto fail;
+	}
 	size_t len = (size_t)st.st_size;
 	raw = malloc(len + 1);
 	if (!raw) goto fail;
@@ -1197,7 +1201,12 @@ int hw_roblox_trending_era_count(const char *era) {
 	pthread_rwlock_rdlock(&g_trending_lock);
 	int count = -1;
 	if (g_trending_data) {
-		count = (int)g_trending_data->eras[eidx].item_count;
+		size_t n = g_trending_data->eras[eidx].item_count;
+		if (n > (size_t)INT32_MAX) {
+			errno = EOVERFLOW;
+		} else {
+			count = (int)n;
+		}
 	} else {
 		errno = ENOENT;
 	}
