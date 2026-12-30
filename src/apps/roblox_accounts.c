@@ -7192,7 +7192,7 @@ static int handle_group_roles_create(ra_state *st, const hw_app_http_req *req, h
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
 	}
-	if (res.row_count != 1 || !res.rows[0].cols[0]) {
+	if (res.row_count != 1 || res.rows[0].col_count < 1 || !res.rows[0].cols[0]) {
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 409, "{\"error\":\"a role with that rank already exists\"}\n");
 		return 1;
@@ -7446,7 +7446,7 @@ static int handle_group_role_delete(ra_state *st, const hw_app_http_req *req, hw
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
 	}
-	if (lres.row_count != 1 || !lres.rows[0].cols[0]) {
+	if (lres.row_count != 1 || lres.rows[0].col_count < 1 || !lres.rows[0].cols[0]) {
 		pg_result_free(&lres);
 		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"role not found\"}\n");
 		return 1;
@@ -7467,7 +7467,7 @@ static int handle_group_role_delete(ra_state *st, const hw_app_http_req *req, hw
 	hw_app_pg_result mres = {0};
 	if (pg_exec(st->pg, "SELECT role_id FROM roblox_group_roles WHERE group_id = $1::bigint AND rank = 1 LIMIT 1", 1,
 	            mparams, &mres) != 0 ||
-	    mres.row_count != 1 || !mres.rows[0].cols[0]) {
+	    mres.row_count != 1 || mres.rows[0].col_count < 1 || !mres.rows[0].cols[0]) {
 		pg_result_free(&mres);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"default Member role missing\"}\n");
 		return 1;
@@ -8955,7 +8955,7 @@ static int group_assign_member_role(ra_state *st, const hw_app_http_req *req, hw
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
 	}
-	if (rres.row_count != 1 || !rres.rows[0].cols[0]) {
+	if (rres.row_count != 1 || rres.rows[0].col_count < 1 || !rres.rows[0].cols[0]) {
 		pg_result_free(&rres);
 		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"role not found in this group\"}\n");
 		return 1;
@@ -11897,7 +11897,11 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 
 	// Groups routes (/roblox/groups/*)
 	if (is_groups) {
-		if (strcmp(p, "/roblox/groups") == 0) return handle_groups_collection(st, req, resp);
+		if (strcmp(p, "/roblox/groups") == 0) {
+			if (strcmp(m, "GET") == 0 || strcmp(m, "POST") == 0) return handle_groups_collection(st, req, resp);
+			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
 		if (strncmp(p, "/roblox/groups/", 15) == 0 && p[15]) {
 			const char *rest = p + 15;
 			const char *slash = strchr(rest, '/');
@@ -11960,7 +11964,11 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 					hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
 					return 1;
 				}
-				return handle_group_member_item(st, req, resp, gid, member_uid);
+				if (strcmp(m, "PATCH") == 0 || strcmp(m, "PUT") == 0 || strcmp(m, "DELETE") == 0) {
+					return handle_group_member_item(st, req, resp, gid, member_uid);
+				}
+				hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+				return 1;
 			}
 			if (strcmp(slash, "/wall") == 0) {
 				if (strcmp(m, "GET") == 0 || strcmp(m, "POST") == 0) return handle_group_wall(st, req, resp, gid);
@@ -12014,7 +12022,11 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 						hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid conversation id\"}\n");
 						return 1;
 					}
+				if (strcmp(m, "GET") == 0 || strcmp(m, "POST") == 0) {
 					return handle_chat_messages(st, req, resp, cid);
+				}
+				hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+				return 1;
 				}
 			}
 		}
