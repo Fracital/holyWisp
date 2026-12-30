@@ -19,16 +19,41 @@ const {
 
 const dialogStyle = maxWidth ? `max-width:${maxWidth}` : undefined;
 ---
-<div id={id} class="rbx-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} hidden>
-  <div class={`rbx-modal${hideHeader ? ' rbx-modal-compact' : ''}${className ? ` ${className}` : ''}`} style={dialogStyle}>
+<div
+  id={id}
+  class="rbx-modal-backdrop"
+  data-rbx-modal="true"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby={hideHeader ? undefined : `${id}-title`}
+  aria-label={hideHeader ? title : undefined}
+  hidden
+>
+  <div
+    class={`rbx-modal${hideHeader ? ' rbx-modal-compact' : ''}${className ? ` ${className}` : ''}`}
+    style={dialogStyle}
+    tabindex="-1"
+  >
     {hideHeader ? (
-      <button id={`${id}-close`} type="button" class="rbx-icon-btn rbx-modal-float-close" aria-label="Close">
+      <button
+        id={`${id}-close`}
+        type="button"
+        class="rbx-icon-btn rbx-modal-float-close"
+        data-modal-close
+        aria-label="Close"
+      >
         <RobloxIcon name="close" size={18} />
       </button>
     ) : (
       <div class="rbx-modal-header">
         <h2 id={`${id}-title`} class="rbx-modal-title">{title}</h2>
-        <button id={`${id}-close`} type="button" class="rbx-icon-btn" aria-label="Close">
+        <button
+          id={`${id}-close`}
+          type="button"
+          class="rbx-icon-btn"
+          data-modal-close
+          aria-label="Close"
+        >
           <RobloxIcon name="close" size={18} />
         </button>
       </div>
@@ -39,12 +64,127 @@ const dialogStyle = maxWidth ? `max-width:${maxWidth}` : undefined;
   </div>
 </div>
 
+<script>
+  import { createFocusTrap, type FocusTrapHandle } from '../lib/interactions/focus-trap';
+
+  function initModals(): void {
+    const backdrops = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-rbx-modal="true"]'),
+    );
+    if (backdrops.length === 0) return;
+
+    const cleanups: Array<() => void> = [];
+
+    for (const backdrop of backdrops) {
+      if (backdrop.dataset.rbxModalBound === '1') continue;
+      backdrop.dataset.rbxModalBound = '1';
+
+      const dialog = backdrop.querySelector<HTMLElement>('.rbx-modal') ?? backdrop;
+      const requestClose = (): void => {
+        if (backdrop.hidden || backdrop.dataset.state === 'closing') return;
+        const closeBtn = backdrop.querySelector<HTMLElement>(
+          '[data-modal-close], [id$="-close"], .rbx-modal-close',
+        );
+        if (closeBtn) {
+          closeBtn.click();
+        } else {
+          backdrop.hidden = true;
+        }
+      };
+
+      const trap: FocusTrapHandle = createFocusTrap(dialog, {
+        lockScroll: true,
+        onEscape: requestClose,
+      });
+
+      const syncState = (): void => {
+        const isOpen = !backdrop.hidden && backdrop.dataset.state !== 'closing';
+        if (isOpen && !trap.isActive()) {
+          trap.activate();
+        } else if (!isOpen && trap.isActive()) {
+          trap.deactivate();
+        }
+      };
+
+      const onBackdropClick = (e: MouseEvent): void => {
+        if (e.target === backdrop) {
+          requestClose();
+        }
+      };
+
+      const observer = new MutationObserver(syncState);
+      observer.observe(backdrop, {
+        attributes: true,
+        attributeFilter: ['hidden', 'data-state'],
+      });
+      backdrop.addEventListener('click', onBackdropClick);
+      syncState();
+
+      cleanups.push(() => {
+        observer.disconnect();
+        backdrop.removeEventListener('click', onBackdropClick);
+        trap.deactivate();
+        delete backdrop.dataset.rbxModalBound;
+      });
+    }
+
+    if (cleanups.length === 0) return;
+
+    const onPageHide = (): void => {
+      window.removeEventListener('pagehide', onPageHide);
+      for (const fn of cleanups) {
+        fn();
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+  }
+
+  initModals();
+</script>
+
 <style is:global>
+  .rbx-modal-backdrop[data-rbx-modal='true'] .rbx-modal {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+  }
+
+  .rbx-modal-backdrop[data-rbx-modal='true'] .rbx-modal:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: 2px;
+  }
+
+  .rbx-modal-backdrop[data-rbx-modal='true'] .rbx-modal-header {
+    flex: 0 0 auto;
+  }
+
+  .rbx-modal-backdrop[data-rbx-modal='true'] .rbx-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
   .rbx-modal.rbx-modal-compact {
     max-width: 400px;
     border-radius: 8px;
     background: #ffffff;
     border: 1px solid #d9d9d9;
+  }
+
+  html[data-theme='dark'] .rbx-modal-backdrop[data-rbx-modal='true'] .rbx-modal {
+    background: #232527;
+    border-color: rgba(255, 255, 255, 0.14);
+    color: var(--rbx-text-primary, #f2f4f5);
+  }
+
+  html[data-theme='dark'] .rbx-modal-backdrop[data-rbx-modal='true'] .rbx-modal-header {
+    border-bottom-color: rgba(255, 255, 255, 0.14);
+  }
+
+  html[data-theme='dark'] .rbx-modal-backdrop[data-rbx-modal='true'] .rbx-modal-title {
+    color: var(--rbx-text-primary, #f2f4f5);
   }
 
   html[data-theme='dark'] .rbx-modal.rbx-modal-compact {
@@ -68,7 +208,22 @@ const dialogStyle = maxWidth ? `max-width:${maxWidth}` : undefined;
     color: var(--rbx-text-primary);
   }
 
+  .rbx-modal-float-close:focus-visible,
+  .rbx-modal-backdrop[data-rbx-modal='true'] .rbx-modal-header .rbx-icon-btn:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: 2px;
+  }
+
   .rbx-modal-body.rbx-modal-body-compact {
     padding: 24px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-modal-backdrop[data-rbx-modal='true'],
+    .rbx-modal-backdrop[data-rbx-modal='true'] .rbx-modal,
+    .rbx-modal-backdrop[data-rbx-modal='true'] .rbx-modal-float-close {
+      animation: none !important;
+      transition: none !important;
+    }
   }
 </style>

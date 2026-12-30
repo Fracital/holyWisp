@@ -2003,6 +2003,12 @@ do
                 end
               end
               _pruneNonArchivable(inst, cloned)
+              if type(inst) == 'table' and inst:IsA('Sound') then
+                for _, fk in ipairs({ 'RollOffMinDistance', 'RollOffMaxDistance' }) do
+                  local fv = rawget(inst, fk)
+                  if fv ~= nil then rawset(cloned, fk, fv) end
+                end
+              end
               if type(inst) == 'table' and inst:IsA('BasePart') then
                 local pos = rawget(inst, 'Position')
                 if pos ~= nil then
@@ -2364,6 +2370,20 @@ do
           end
           _firePropChanged(self, k)
           return
+        elseif k == 'Health' and type(self) == 'table' and type(self.IsA) == 'function' and self:IsA('Humanoid') then
+          local prev = tonumber(rawget(self, 'Health')) or 0
+          local nextHp = tonumber(v) or prev
+          origInstNewIndex(self, k, nextHp)
+          if nextHp ~= prev then
+            local hcSig = rawget(self, 'HealthChanged')
+            if hcSig ~= nil then _fireSignal(hcSig, nextHp) end
+          end
+          if prev > 0 and nextHp <= 0 then
+            local diedSig = rawget(self, 'Died')
+            if diedSig ~= nil then _fireSignal(diedSig) end
+          end
+          _firePropChanged(self, k)
+          return
         end
         origInstNewIndex(self, k, v)
         _firePropChanged(self, k)
@@ -2375,6 +2395,45 @@ do
         if type(inst) ~= 'table' or type(inst.IsA) ~= 'function' then return end
         if rawget(inst, 'Archivable') == nil then
           rawset(inst, 'Archivable', true)
+        end
+        if inst:IsA('ImageButton') or inst:IsA('TextButton') then
+          if rawget(inst, 'AutoButtonColor') == nil then rawset(inst, 'AutoButtonColor', true) end
+        end
+        if inst:IsA('TextLabel') or inst:IsA('TextButton') then
+          if rawget(inst, 'Text') == nil then rawset(inst, 'Text', inst:IsA('TextButton') and 'Button' or 'Label') end
+          if rawget(inst, 'RichText') == nil then rawset(inst, 'RichText', false) end
+        end
+        if inst:IsA('TextBox') then
+          if rawget(inst, 'ClearTextOnFocus') == nil then rawset(inst, 'ClearTextOnFocus', true) end
+          if rawget(inst, 'MultiLine') == nil then rawset(inst, 'MultiLine', false) end
+          if rawget(inst, 'PlaceholderText') == nil then rawset(inst, 'PlaceholderText', '') end
+          if rawget(inst, 'TextEditable') == nil then rawset(inst, 'TextEditable', true) end
+        end
+        if inst:IsA('ScrollingFrame') then
+          if rawget(inst, 'CanvasPosition') == nil and Vector2 then rawset(inst, 'CanvasPosition', Vector2.new(0, 0)) end
+        end
+        if inst:IsA('GuiObject') then
+          if rawget(inst, 'LayoutOrder') == nil then rawset(inst, 'LayoutOrder', 0) end
+          if rawget(inst, 'Rotation') == nil then rawset(inst, 'Rotation', 0) end
+          if rawget(inst, 'Selectable') == nil then rawset(inst, 'Selectable', false) end
+          if rawget(inst, 'SizeConstraint') == nil and Enum and Enum.SizeConstraint then
+            rawset(inst, 'SizeConstraint', Enum.SizeConstraint.RelativeXY)
+          end
+        end
+        if inst:IsA('RemoteEvent') then
+          rawset(inst, 'FireServer', function(self, ...)
+            local sig = rawget(self, 'OnServerEvent')
+            if sig ~= nil then
+              local plrs = game and game:GetService('Players')
+              local player = (plrs and plrs.LocalPlayer) or { Name = 'LocalPlayer', UserId = 1 }
+              _fireSignal(sig, player, ...)
+            end
+          end)
+        end
+        if inst:IsA('HingeConstraint') or inst:IsA('SpringConstraint') or inst:IsA('RopeConstraint')
+          or inst:IsA('RodConstraint') or inst:IsA('PrismaticConstraint') or inst:IsA('BallSocketConstraint') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Visible') == nil then rawset(inst, 'Visible', false) end
         end
         if inst:IsA('RemoteFunction') then
           rawset(inst, 'InvokeServer', function(self, ...)
@@ -2394,7 +2453,97 @@ do
             return nil
           end)
         end
+        if inst:IsA('ClickDetector') then
+          if rawget(inst, 'CursorIcon') == nil then
+            rawset(inst, 'CursorIcon', '')
+          end
+        end
+        if inst:IsA('Player') then
+          if rawget(inst, 'DisplayName') == nil then
+            rawset(inst, 'DisplayName', rawget(inst, 'Name') or 'Player')
+          end
+          if rawget(inst, 'UserId') == nil then rawset(inst, 'UserId', 0) end
+          if rawget(inst, 'AccountAge') == nil then rawset(inst, 'AccountAge', 0) end
+          if rawget(inst, 'Neutral') == nil then rawset(inst, 'Neutral', true) end
+        end
+        if inst:IsA('BillboardGui') then
+          if rawget(inst, 'MaxDistance') == nil then rawset(inst, 'MaxDistance', math.huge) end
+        end
+        if inst:IsA('SurfaceGui') then
+          if rawget(inst, 'Face') == nil and Enum and Enum.NormalId then
+            rawset(inst, 'Face', Enum.NormalId.Front)
+          end
+        end
+        if inst:IsA('ProximityPrompt') then
+          if rawget(inst, 'RequiresLineOfSight') == nil then
+            rawset(inst, 'RequiresLineOfSight', true)
+          end
+          if rawget(inst, 'ClickablePrompt') == nil then
+            rawset(inst, 'ClickablePrompt', true)
+          end
+          if rawget(inst, 'KeyboardKeyCode') == nil and Enum and Enum.KeyCode then
+            rawset(inst, 'KeyboardKeyCode', Enum.KeyCode.E)
+          end
+          if rawget(inst, 'PromptShown') == nil then
+            rawset(inst, 'PromptShown', { _listeners = {}, Connect = function(s, fn)
+              local c = { Connected = true, connected = true, _fn = fn, fn = fn }
+              c.Disconnect = function() c.Connected = false; c.connected = false end
+              c.disconnect = c.Disconnect
+              s._listeners[#s._listeners + 1] = c
+              return c
+            end, Once = function(s, fn)
+              local c
+              c = s:Connect(function(...) if c then c:Disconnect() end fn(...) end)
+              return c
+            end })
+          end
+        end
+        if inst:IsA('MeshPart') then
+          if rawget(inst, 'TextureID') == nil then rawset(inst, 'TextureID', '') end
+          if rawget(inst, 'MeshId') == nil then rawset(inst, 'MeshId', '') end
+        end
+        if inst:IsA('Atmosphere') then
+          if rawget(inst, 'Density') == nil then rawset(inst, 'Density', 0.395) end
+          if rawget(inst, 'Offset') == nil then rawset(inst, 'Offset', 0) end
+          if rawget(inst, 'Haze') == nil then rawset(inst, 'Haze', 0) end
+          if rawget(inst, 'Glare') == nil then rawset(inst, 'Glare', 0) end
+          if rawget(inst, 'Color') == nil and Color3 then rawset(inst, 'Color', Color3.fromRGB(199, 170, 107)) end
+          if rawget(inst, 'Decay') == nil and Color3 then rawset(inst, 'Decay', Color3.fromRGB(92, 60, 13)) end
+        end
+        if inst:IsA('BloomEffect') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Intensity') == nil then rawset(inst, 'Intensity', 1) end
+          if rawget(inst, 'Size') == nil then rawset(inst, 'Size', 24) end
+          if rawget(inst, 'Threshold') == nil then rawset(inst, 'Threshold', 2) end
+        end
+        if inst:IsA('BlurEffect') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Size') == nil then rawset(inst, 'Size', 24) end
+        end
+        if inst:IsA('ColorCorrectionEffect') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Brightness') == nil then rawset(inst, 'Brightness', 0) end
+          if rawget(inst, 'Contrast') == nil then rawset(inst, 'Contrast', 0) end
+          if rawget(inst, 'Saturation') == nil then rawset(inst, 'Saturation', 0) end
+          if rawget(inst, 'TintColor') == nil and Color3 then rawset(inst, 'TintColor', Color3.new(1, 1, 1)) end
+        end
+        if inst:IsA('Weld') or inst:IsA('Motor6D') or inst:IsA('Snap') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'C0') == nil and CFrame then rawset(inst, 'C0', CFrame.new()) end
+          if rawget(inst, 'C1') == nil and CFrame then rawset(inst, 'C1', CFrame.new()) end
+        end
+        if inst:IsA('Team') then
+          if rawget(inst, 'AutoAssignable') == nil then
+            rawset(inst, 'AutoAssignable', true)
+          end
+          if rawget(inst, 'TeamColor') == nil and BrickColor and type(BrickColor.new) == 'function' then
+            rawset(inst, 'TeamColor', BrickColor.new('White'))
+          end
+        end
         if inst:IsA('Sound') then
+          if rawget(inst, 'TimePosition') == nil then
+            rawset(inst, 'TimePosition', 0)
+          end
           if rawget(inst, 'IsPlaying') == nil then
             rawset(inst, 'IsPlaying', rawget(inst, 'Playing') == true)
           end
@@ -2506,6 +2655,8 @@ do
               local c = ch[i]
               if type(c) == 'table' and type(c.IsA) == 'function' and c:IsA('Tool') then
                 c.Parent = bp
+                local uneqSig = rawget(c, 'Unequipped')
+                if uneqSig ~= nil then _fireSignal(uneqSig) end
               end
             end
           end)
@@ -2516,6 +2667,8 @@ do
             end
             self:UnequipTools()
             tool.Parent = char
+            local eqSig = rawget(tool, 'Equipped')
+            if eqSig ~= nil then _fireSignal(eqSig) end
           end)
         end
         if inst:IsA('Tool') then
@@ -3407,6 +3560,18 @@ do
           return nil
         end
       end
+    end
+
+    local tcs = game:GetService('TextChatService')
+    if tcs then
+      if tcs.ChatVersion == nil and Enum and Enum.ChatVersion then
+        tcs.ChatVersion = Enum.ChatVersion.TextChatService
+      end
+    end
+    local chatSvc = game:GetService('Chat')
+    if chatSvc then
+      if chatSvc.BubbleChatEnabled == nil then chatSvc.BubbleChatEnabled = true end
+      if chatSvc.LoadDefaultChat == nil then chatSvc.LoadDefaultChat = true end
     end
 
     local lighting = game:GetService('Lighting')

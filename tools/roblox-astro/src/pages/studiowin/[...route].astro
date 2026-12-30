@@ -1,7 +1,9 @@
 ---
 // Static deep-link sub-routes under /studiowin/* (e.g. /studiowin/play, /studiowin/toolbox,
-// /studiowin/baseplate, /studiowin/95206881, /studiowin/place/95206881, /studiowin/view/home).
-// Renders the exact same Windows HLE Studio shell as /studiowin so direct navigation lands on
+// /studiowin/baseplate, /studiowin/boneheads, /studiowin/95206881, /studiowin/place/95206881,
+// /studiowin/view/home, /studiowin/home).
+// Renders the exact same Windows HLE Studio shell as /studiowin (flash-free dark mode theme
+// init, query/hash/route preservation, and noscript fallback) so direct navigation lands on
 // the target place or view without a redirect or blank flash.
 import StudioWinPage from '../studiowin.astro';
 import { STUDIO_PLACE_TEMPLATES } from '../../lib/studio-router';
@@ -16,6 +18,15 @@ export function getStaticPaths() {
     'output',
     'debugger',
     'scripts',
+    'script',
+    'place',
+    'home',
+    'model',
+    'avatar',
+    'test',
+    'view',
+    'plugins',
+    'ui',
     'view/home',
     'view/model',
     'view/avatar',
@@ -25,9 +36,16 @@ export function getStaticPaths() {
     'view/ui',
     '1818',
     'place/1818',
-    ...STUDIO_PLACE_TEMPLATES.flatMap((t) => [t.placeId, t.slug, `place/${t.placeId}`, `place/${t.slug}`]),
+    ...STUDIO_PLACE_TEMPLATES.flatMap((t) => [
+      t.placeId,
+      t.slug,
+      `place/${t.placeId}`,
+      `place/${t.slug}`,
+      ...(t.aliases ?? []).flatMap((a) => [a, `place/${a}`]),
+    ]),
   ];
-  return routes.map((route) => ({ params: { route } }));
+  const unique = Array.from(new Set(routes.filter(Boolean)));
+  return unique.map((route) => ({ params: { route } }));
 }
 ---
 <StudioWinPage />

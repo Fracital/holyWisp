@@ -3,25 +3,378 @@ export interface TabItem {
   id: string;
   label: string;
   active?: boolean;
+  controls?: string;
+  disabled?: boolean;
 }
 
 interface Props {
   id?: string;
   tabs: TabItem[];
+  ariaLabel?: string;
+  ariaLabelledBy?: string;
+  orientation?: 'horizontal' | 'vertical';
+  syncQuery?: string;
+  syncHash?: boolean;
+  hashPrefix?: string;
 }
 
-const { id = 'rbx-tabs', tabs = [] } = Astro.props;
+const {
+  id = 'rbx-tabs',
+  tabs = [],
+  ariaLabel,
+  ariaLabelledBy,
+  orientation = 'horizontal',
+  syncQuery,
+  syncHash = false,
+  hashPrefix = '',
+} = Astro.props;
+
+const firstEnabledIndex = tabs.findIndex((t) => !t.disabled);
+const explicitActiveIndex = tabs.findIndex((t) => t.active && !t.disabled);
+const resolvedActiveIndex = explicitActiveIndex >= 0 ? explicitActiveIndex : firstEnabledIndex;
 ---
-<div id={id} class="rbx-tabs" role="tablist">
-  {tabs.map((t, idx) => (
-    <button
-      type="button"
-      class="rbx-tab"
-      role="tab"
-      data-tab-id={t.id}
-      aria-selected={t.active ?? idx === 0 ? 'true' : 'false'}
-    >
-      {t.label}
-    </button>
-  ))}
+<div
+  id={id}
+  class={`rbx-tabs${orientation === 'vertical' ? ' rbx-tabs-vertical' : ''}`}
+  role="tablist"
+  aria-orientation={orientation}
+  aria-label={ariaLabel}
+  aria-labelledby={ariaLabelledBy}
+  data-sync-query={syncQuery || undefined}
+  data-sync-hash={syncHash ? 'true' : undefined}
+  data-hash-prefix={syncHash && hashPrefix ? hashPrefix : undefined}
+>
+  {tabs.map((t, idx) => {
+    const isActive = idx === resolvedActiveIndex;
+    const isDisabled = Boolean(t.disabled);
+    return (
+      <button
+        id={`${id}-tab-${t.id}`}
+        type="button"
+        class="rbx-tab"
+        role="tab"
+        data-tab-id={t.id}
+        aria-selected={isActive ? 'true' : 'false'}
+        aria-controls={t.controls || undefined}
+        aria-disabled={isDisabled ? 'true' : undefined}
+        disabled={isDisabled || undefined}
+        tabindex={isActive ? '0' : '-1'}
+      >
+        {t.label}
+      </button>
+    );
+  })}
 </div>
+
+<script is:inline>
+  (() => {
+    const getTabs = (tablist) =>
+      Array.from(tablist.querySelectorAll('[role="tab"]')).filter(
+        (el) => !el.disabled && el.getAttribute('aria-disabled') !== 'true' && !el.hidden,
+      );
+
+    const syncTabindex = (tablist) => {
+      const all = Array.from(tablist.querySelectorAll('[role="tab"]'));
+      const enabled = all.filter(
+        (el) => !el.disabled && el.getAttribute('aria-disabled') !== 'true' && !el.hidden,
+      );
+      let active = enabled.find((el) => el.getAttribute('aria-selected') === 'true');
+      if (!active && enabled.length > 0) active = enabled[0];
+      for (const el of all) {
+        el.setAttribute('tabindex', el === active ? '0' : '-1');
+      }
+    };
+
+    const readUrlTab = (tablist) => {
+      const queryKey = tablist.getAttribute('data-sync-query');
+      if (queryKey) {
+        const val = new URLSearchParams(window.location.search).get(queryKey);
+        if (val) return val;
+      }
+      if (tablist.getAttribute('data-sync-hash') === 'true') {
+        const prefix = tablist.getAttribute('data-hash-prefix') || '';
+        const raw = window.location.hash ? decodeURIComponent(window.location.hash.slice(1)) : '';
+        if (raw && (!prefix || raw.startsWith(prefix))) {
+          return prefix ? raw.slice(prefix.length) : raw;
+        }
+      }
+      return '';
+    };
+
+    const writeUrlTab = (tablist, tabId) => {
+      if (!tabId) return;
+      const queryKey = tablist.getAttribute('data-sync-query');
+      const syncHash = tablist.getAttribute('data-sync-hash') === 'true';
+      if (!queryKey && !syncHash) return;
+      try {
+        const url = new URL(window.location.href);
+        if (queryKey) {
+          url.searchParams.set(queryKey, tabId);
+        }
+        if (syncHash) {
+          const prefix = tablist.getAttribute('data-hash-prefix') || '';
+          url.hash = encodeURIComponent(prefix + tabId);
+        }
+        const next = url.pathname + url.search + url.hash;
+        const curr = window.location.pathname + window.location.search + window.location.hash;
+        if (next !== curr) {
+          window.history.replaceState(window.history.state, '', next);
+        }
+      } catch {
+        // Ignore History API errors on restricted origins.
+      }
+    };
+
+    const activateFromUrl = (tablist) => {
+      const targetId = readUrlTab(tablist);
+      if (!targetId) return;
+      const match = getTabs(tablist).find((el) => el.getAttribute('data-tab-id') === targetId);
+      if (match && match.getAttribute('aria-selected') !== 'true') {
+        match.click();
+      }
+    };
+
+    const scrollTabIntoView = (tab) => {
+      if (typeof tab.scrollIntoView !== 'function') return;
+      const reduced =
+        window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      tab.scrollIntoView({
+        block: 'nearest',
+        inline: 'nearest',
+        behavior: reduced ? 'auto' : 'smooth',
+      });
+    };
+
+    const initTabBar = (tablist) => {
+      if (tablist.getAttribute('data-rbx-tabbar-init') === '1') return;
+      tablist.setAttribute('data-rbx-tabbar-init', '1');
+      syncTabindex(tablist);
+
+      const hasUrlSync =
+        Boolean(tablist.getAttribute('data-sync-query')) ||
+        tablist.getAttribute('data-sync-hash') === 'true';
+
+      tablist.addEventListener('click', (e) => {
+        const tab = e.target instanceof Element ? e.target.closest('[role="tab"]') : null;
+        if (!tab || !tablist.contains(tab)) return;
+        if (tab.disabled || tab.getAttribute('aria-disabled') === 'true') {
+          e.preventDefault();
+          return;
+        }
+        const tabId = tab.getAttribute('data-tab-id') || '';
+        const all = Array.from(tablist.querySelectorAll('[role="tab"]'));
+        for (const el of all) {
+          const selected = el === tab;
+          el.setAttribute('aria-selected', selected ? 'true' : 'false');
+          el.setAttribute('tabindex', selected ? '0' : '-1');
+        }
+        scrollTabIntoView(tab);
+        if (hasUrlSync && tabId) {
+          writeUrlTab(tablist, tabId);
+        }
+        tablist.dispatchEvent(
+          new CustomEvent('rbx-tab-change', {
+            bubbles: true,
+            detail: { tabId, tab },
+          }),
+        );
+      });
+
+      tablist.addEventListener('keydown', (e) => {
+        if (e.defaultPrevented) return;
+        const target = e.target instanceof HTMLElement ? e.target.closest('[role="tab"]') : null;
+        if (!target || !tablist.contains(target)) return;
+
+        const tabs = getTabs(tablist);
+        if (tabs.length < 2) return;
+        const currentIdx = tabs.indexOf(target);
+        if (currentIdx === -1) return;
+
+        const isVertical = tablist.getAttribute('aria-orientation') === 'vertical';
+        let nextIdx = -1;
+        if ((!isVertical && e.key === 'ArrowRight') || (isVertical && e.key === 'ArrowDown')) {
+          nextIdx = (currentIdx + 1) % tabs.length;
+        } else if ((!isVertical && e.key === 'ArrowLeft') || (isVertical && e.key === 'ArrowUp')) {
+          nextIdx = (currentIdx - 1 + tabs.length) % tabs.length;
+        } else if (e.key === 'Home') {
+          nextIdx = 0;
+        } else if (e.key === 'End') {
+          nextIdx = tabs.length - 1;
+        }
+
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          const nextTab = tabs[nextIdx];
+          nextTab.focus({ preventScroll: true });
+          scrollTabIntoView(nextTab);
+          nextTab.click();
+        }
+      });
+
+      if (typeof MutationObserver === 'function') {
+        const observer = new MutationObserver(() => syncTabindex(tablist));
+        observer.observe(tablist, {
+          attributes: true,
+          attributeFilter: ['aria-selected', 'aria-disabled', 'disabled', 'hidden'],
+          subtree: true,
+        });
+      }
+
+      if (hasUrlSync) {
+        const onUrlChange = () => activateFromUrl(tablist);
+        window.addEventListener('popstate', onUrlChange);
+        window.addEventListener('hashchange', onUrlChange);
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', onUrlChange, { once: true });
+        } else {
+          queueMicrotask(onUrlChange);
+        }
+      }
+    };
+
+    const boot = () => {
+      document.querySelectorAll('.rbx-tabs[role="tablist"]').forEach(initTabBar);
+    };
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', boot, { once: true });
+    } else {
+      boot();
+    }
+  })();
+</script>
+
+<style is:global>
+  .rbx-tabs {
+    border-bottom-color: var(--rbx-border, rgba(18, 18, 21, 0.12));
+  }
+
+  .rbx-tabs-vertical {
+    flex-direction: column;
+    align-items: stretch;
+    border-bottom: 0;
+    border-right: 1px solid var(--rbx-border, rgba(18, 18, 21, 0.12));
+    margin-bottom: 0;
+    overflow-x: visible;
+    overflow-y: auto;
+  }
+
+  .rbx-tab {
+    cursor: pointer;
+    user-select: none;
+    border-radius: 4px 4px 0 0;
+  }
+
+  .rbx-tabs-vertical .rbx-tab {
+    justify-content: flex-start;
+    border-radius: 4px 0 0 4px;
+  }
+
+  .rbx-tab:hover:not(:disabled):not([aria-disabled='true']) {
+    color: var(--rbx-text-primary, #121215);
+    background-color: var(--rbx-pill-hover, rgba(18, 18, 21, 0.05));
+  }
+
+  .rbx-tab[aria-selected='true'] {
+    color: var(--rbx-text-primary, #121215);
+    font-weight: 700;
+  }
+
+  .rbx-tab[aria-selected='true']::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background-color: var(--rbx-text-primary, #121215);
+    pointer-events: none;
+  }
+
+  .rbx-tabs-vertical .rbx-tab[aria-selected='true']::after {
+    left: auto;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 2px;
+    height: auto;
+  }
+
+  .rbx-tab:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: -2px;
+  }
+
+  .rbx-tab:disabled,
+  .rbx-tab[aria-disabled='true'] {
+    opacity: 0.45;
+    cursor: not-allowed;
+    pointer-events: none;
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-tabs {
+    border-bottom-color: var(--rbx-border, rgba(255, 255, 255, 0.14));
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-tabs-vertical {
+    border-right-color: var(--rbx-border, rgba(255, 255, 255, 0.14));
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-tab {
+    color: var(--rbx-text-muted, rgba(255, 255, 255, 0.72));
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-tab:hover:not(:disabled):not([aria-disabled='true']) {
+    color: var(--rbx-text-primary, #f7f7f8);
+    background-color: var(--rbx-pill-hover, rgba(255, 255, 255, 0.08));
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-tab[aria-selected='true'] {
+    color: var(--rbx-text-primary, #f7f7f8);
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-tab[aria-selected='true']::after {
+    background-color: var(--rbx-text-primary, #f7f7f8);
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-tab:focus-visible {
+    outline-color: var(--rbx-accent, #5c82ff);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not(.light-theme):not([data-theme='light']) .rbx-tabs {
+      border-bottom-color: var(--rbx-border, rgba(255, 255, 255, 0.14));
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-tabs-vertical {
+      border-right-color: var(--rbx-border, rgba(255, 255, 255, 0.14));
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-tab {
+      color: var(--rbx-text-muted, rgba(255, 255, 255, 0.72));
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-tab:hover:not(:disabled):not([aria-disabled='true']) {
+      color: var(--rbx-text-primary, #f7f7f8);
+      background-color: var(--rbx-pill-hover, rgba(255, 255, 255, 0.08));
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-tab[aria-selected='true'] {
+      color: var(--rbx-text-primary, #f7f7f8);
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-tab[aria-selected='true']::after {
+      background-color: var(--rbx-text-primary, #f7f7f8);
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-tab:focus-visible {
+      outline-color: var(--rbx-accent, #5c82ff);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-tab {
+      transition: none;
+    }
+  }
+</style>

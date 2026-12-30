@@ -17,33 +17,81 @@ interface Props {
   title: string;
   activePath?: string;
   hideSidebar?: boolean;
+  description?: string;
+  image?: string;
+  ogType?: 'website' | 'article' | 'profile';
+  noIndex?: boolean;
+  canonicalPath?: string;
 }
 
-const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.props;
+const {
+  title,
+  activePath = Astro.url.pathname,
+  hideSidebar = false,
+  description = 'Roblox is the ultimate virtual universe that lets you create, share experiences with friends, and be anything you can imagine.',
+  image = '/icons/icon-512.png',
+  ogType = 'website',
+  noIndex = false,
+  canonicalPath = Astro.url.pathname,
+} = Astro.props;
+
+const fullTitle = `${title} - Roblox`;
+const canonicalUrl = Astro.site ? new URL(canonicalPath, Astro.site).toString() : canonicalPath;
+const ogImageUrl = Astro.site ? new URL(image, Astro.site).toString() : image;
 ---
 <!doctype html>
 <html lang="en" data-theme="light" data-auth="guest">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#191b1d" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="description" content={description} />
+    {noIndex && <meta name="robots" content="noindex, nofollow" />}
+    <link rel="canonical" href={canonicalUrl} />
+    <meta property="og:site_name" content="Roblox" />
+    <meta property="og:type" content={ogType} />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta property="og:image" content={ogImageUrl} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={fullTitle} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImageUrl} />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="icon" type="image/svg+xml" href="/icons/roblox/favicon.svg" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
-    <title>{title} - Roblox</title>
+    <title>{fullTitle}</title>
     <script is:inline>
       (function () {
+        function resolveTheme(pref) {
+          if (pref === 'dark' || pref === 'light') return pref;
+          try {
+            if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+              return 'dark';
+            }
+          } catch (_) {}
+          return 'light';
+        }
+        function applyTheme(theme) {
+          var root = document.documentElement;
+          root.dataset.theme = theme;
+          root.style.colorScheme = theme;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', theme === 'dark' ? '#191b1d' : '#ffffff');
+        }
+        var pref = null;
         try {
-          var t = localStorage.getItem('rbx-theme');
-          if (t === 'dark' || t === 'light') {
-            document.documentElement.dataset.theme = t;
-          }
+          pref = localStorage.getItem('rbx-theme');
         } catch (_) {}
+        applyTheme(resolveTheme(pref));
       })();
     </script>
   </head>
   <body>
+    <a href="#container-main" class="rbx-skip-link">Skip to main content</a>
     <TopNav activePath={activePath} />
     <script is:inline define:vars={{ activePath }}>
       (function () {
@@ -75,6 +123,7 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
           tixPill.href = '/tix';
           tixPill.className = 'rbx-robux-pill rbx-tix-pill';
           tixPill.title = 'Tix Balance';
+          tixPill.setAttribute('aria-label', 'Tix Balance');
           tixPill.innerHTML =
             '<img class="rbx-tix-icon" src="/icons/roblox/tix.png" alt="" width="18" height="18" aria-hidden="true" />' +
             '<span id="rbx-tix-balance">0</span>';
@@ -130,6 +179,10 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
           var ni = document.createElement('img');
           ni.src = avSrc;
           ni.alt = label;
+          ni.onerror = function () {
+            this.onerror = null;
+            this.src = '/thumbs/guest-classic.png';
+          };
           navAv.appendChild(ni);
         }
         var href = '/users/' + encodeURIComponent(String(s.userId)) + '/profile';
@@ -147,6 +200,7 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
     <main
       id="container-main"
       class="rbx-shell-main"
+      tabindex="-1"
       style={hideSidebar ? 'margin-left:0' : undefined}
     >
       <div class="rbx-container">
@@ -159,7 +213,7 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
     {!hideSidebar && <ChatDrawer />}
     <aside id="rbx-floating-call-bar" class="rbx-floating-call-bar" role="region" aria-label="Active voice call" hidden>
       <span id="rbx-floating-call-dot" class="rbx-floating-call-dot" aria-hidden="true"></span>
-      <span id="rbx-floating-call-status" class="rbx-floating-call-status">Voice Call</span>
+      <span id="rbx-floating-call-status" class="rbx-floating-call-status" aria-live="polite">Voice Call</span>
       <span class="rbx-floating-call-actions">
         <button id="rbx-floating-call-accept" type="button" class="rbx-floating-call-btn rbx-floating-call-accept" hidden>Accept</button>
         <button id="rbx-floating-call-decline" type="button" class="rbx-floating-call-btn rbx-floating-call-hangup" hidden>Decline</button>
@@ -185,6 +239,122 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
       initGuestModals();
       initExperimentalBanner();
       initRobloxAdSlots();
+
+      function applyShellTheme(theme: 'dark' | 'light'): void {
+        const root = document.documentElement;
+        root.dataset.theme = theme;
+        root.style.colorScheme = theme;
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', theme === 'dark' ? '#191b1d' : '#ffffff');
+      }
+
+      function resolveStoredTheme(): 'dark' | 'light' {
+        try {
+          const pref = localStorage.getItem('rbx-theme');
+          if (pref === 'dark' || pref === 'light') return pref;
+        } catch {
+          // ignore storage errors
+        }
+        try {
+          if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            return 'dark';
+          }
+        } catch {
+          // ignore matchMedia errors
+        }
+        return 'light';
+      }
+
+      applyShellTheme(resolveStoredTheme());
+
+      if (window.matchMedia) {
+        const darkMql = window.matchMedia('(prefers-color-scheme: dark)');
+        const onSchemeChange = () => {
+          try {
+            const pref = localStorage.getItem('rbx-theme');
+            if (pref !== 'dark' && pref !== 'light') {
+              applyShellTheme(darkMql.matches ? 'dark' : 'light');
+            }
+          } catch {
+            applyShellTheme(darkMql.matches ? 'dark' : 'light');
+          }
+        };
+        if (typeof darkMql.addEventListener === 'function') {
+          darkMql.addEventListener('change', onSchemeChange);
+        }
+      }
+
+      window.addEventListener('storage', (ev) => {
+        if (ev.key !== 'rbx-theme') return;
+        applyShellTheme(resolveStoredTheme());
+      });
+
+      window.addEventListener('rbx:theme-change', (ev) => {
+        const detail = (ev as CustomEvent<{ theme?: string }>).detail;
+        if (detail?.theme === 'dark' || detail?.theme === 'light') {
+          applyShellTheme(detail.theme);
+        } else {
+          applyShellTheme(resolveStoredTheme());
+        }
+      });
+
+      const globalWin = window as unknown as {
+        rbxToast?: (message: string, tone?: 'info' | 'success' | 'error') => void;
+        rbxOpenAuthModal?: (tab?: 'signin' | 'signup') => void;
+        rbxOpenDailyReward?: () => void;
+        rbxSetTheme?: (theme: 'dark' | 'light' | 'system') => void;
+      };
+
+      globalWin.rbxOpenDailyReward = () => {
+        window.dispatchEvent(new CustomEvent('rbx:open-daily-reward'));
+      };
+      globalWin.rbxSetTheme = (theme) => {
+        try {
+          if (theme === 'system') {
+            localStorage.removeItem('rbx-theme');
+          } else {
+            localStorage.setItem('rbx-theme', theme);
+          }
+        } catch {
+          // ignore storage errors
+        }
+        applyShellTheme(resolveStoredTheme());
+      };
+
+      window.addEventListener('rbx:toast', (ev) => {
+        const detail = (ev as CustomEvent<{ message?: string; tone?: 'info' | 'success' | 'error' }>).detail;
+        if (detail?.message && typeof globalWin.rbxToast === 'function') {
+          globalWin.rbxToast(detail.message, detail.tone || 'info');
+        }
+      });
+
+      window.addEventListener('rbx:open-auth-modal', (ev) => {
+        const detail = (ev as CustomEvent<{ tab?: 'signin' | 'signup' }>).detail;
+        if (typeof globalWin.rbxOpenAuthModal === 'function') {
+          globalWin.rbxOpenAuthModal(detail?.tab === 'signup' ? 'signup' : 'signin');
+        }
+      });
+
+      document.addEventListener('keydown', (ev) => {
+        if (ev.defaultPrevented) return;
+        const target = ev.target as HTMLElement | null;
+        const tag = target?.tagName || '';
+        const isEditable =
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          Boolean(target?.isContentEditable);
+        const isCmdK = (ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'k';
+        const isSlash = !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.key === '/' && !isEditable;
+        if (isCmdK || isSlash) {
+          const searchInput = document.getElementById('rbx-global-search') as HTMLInputElement | null;
+          if (searchInput) {
+            ev.preventDefault();
+            searchInput.focus();
+            searchInput.select();
+          }
+        }
+      });
 
       const floatingCallBar = document.getElementById('rbx-floating-call-bar');
       const floatingCallStatus = document.getElementById('rbx-floating-call-status');
@@ -281,6 +451,32 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
       }
     </script>
     <style is:global>
+      .rbx-skip-link {
+        position: fixed;
+        top: -100px;
+        left: 12px;
+        z-index: 2000;
+        padding: 8px 14px;
+        border-radius: 8px;
+        border: 2px solid var(--rbx-accent, #335fff);
+        background: var(--rbx-surface-raised, #ffffff);
+        color: var(--rbx-text-primary, #191b1d);
+        font-size: 13px;
+        font-weight: 700;
+        text-decoration: none;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
+      }
+
+      .rbx-skip-link:focus,
+      .rbx-skip-link:focus-visible {
+        top: 12px;
+        outline: none;
+      }
+
+      .rbx-shell-main:focus {
+        outline: none;
+      }
+
       .rbx-tix-pill {
         color: var(--rbx-text-primary);
       }
@@ -373,7 +569,7 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
         padding: 8px 12px;
         border-radius: 999px;
         border: 1px solid var(--rbx-border);
-        background: var(--rbx-surface, #1f2226);
+        background: var(--rbx-surface-raised, #ffffff);
         color: var(--rbx-text-primary);
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
         font-size: 13px;
@@ -446,6 +642,35 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
         background: #d32f2f;
         border-color: #d32f2f;
         color: #ffffff;
+      }
+
+      :root[data-theme='dark'] .rbx-floating-call-bar {
+        background: var(--rbx-surface-raised, #2b2d30);
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+      }
+
+      :root[data-theme='dark'] .rbx-skip-link {
+        background: var(--rbx-surface-raised, #2b2d30);
+        color: var(--rbx-text-primary, #f7f7f8);
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+      }
+
+      .rbx-chat-action-btn:focus-visible,
+      .rbx-floating-call-btn:focus-visible,
+      .rbx-tix-pill:focus-visible {
+        outline: 2px solid var(--rbx-accent, #335fff);
+        outline-offset: 2px;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .rbx-skip-link,
+        .rbx-floating-call-bar,
+        .rbx-floating-call-dot,
+        .rbx-floating-call-btn,
+        .rbx-chat-action-btn {
+          transition: none !important;
+          animation: none !important;
+        }
       }
     </style>
   </body>

@@ -1,3 +1,353 @@
 ---
 ---
-<div id="rbx-toast-stack" class="rbx-toast-stack" aria-live="polite"></div>
+<div
+  id="rbx-toast-stack"
+  class="rbx-toast-stack"
+  role="region"
+  aria-label="Notifications"
+  aria-live="polite"
+  aria-atomic="false"
+  aria-relevant="additions text"
+></div>
+
+<style is:global>
+  .rbx-toast-stack {
+    position: fixed;
+    right: 16px;
+    bottom: 52px;
+    z-index: var(--rbx-z-toast, 1100);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+    width: auto;
+    max-width: min(380px, calc(100vw - 32px));
+    pointer-events: none;
+  }
+
+  .rbx-toast {
+    --rbx-toast-accent: var(--rbx-accent, #335fff);
+    --rbx-toast-bg: #191b1d;
+    --rbx-toast-fg: #ffffff;
+    --rbx-toast-border: rgba(255, 255, 255, 0.12);
+    --rbx-toast-muted: rgba(255, 255, 255, 0.74);
+    --rbx-toast-close-hover: rgba(255, 255, 255, 0.16);
+    --rbx-toast-duration: 3600ms;
+
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    min-width: min(260px, calc(100vw - 32px));
+    max-width: 380px;
+    padding: 11px 10px 13px 14px;
+    overflow: hidden;
+    border: 1px solid var(--rbx-toast-border);
+    border-left: 4px solid var(--rbx-toast-accent);
+    border-radius: var(--rbx-radius-md, 8px);
+    background: var(--rbx-toast-bg);
+    color: var(--rbx-toast-fg);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.4;
+    box-shadow: var(--rbx-shadow-lg, 0 8px 24px rgba(0, 0, 0, 0.24));
+    pointer-events: auto;
+    opacity: 1;
+    transform: translateY(0);
+    transition:
+      opacity var(--time-200, 0.2s) ease-in-out,
+      transform var(--time-400, 0.4s) var(--ease-standard-out, ease);
+    will-change: transform, opacity;
+  }
+
+  .rbx-toast::before {
+    content: '';
+    flex: 0 0 auto;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--rbx-toast-accent);
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
+  }
+
+  .rbx-toast::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: var(--rbx-toast-accent);
+    opacity: 0.72;
+    transform-origin: left center;
+    transform: scaleX(1);
+    pointer-events: none;
+  }
+
+  .rbx-toast[data-state='entering'] {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+
+  .rbx-toast[data-state='open'] {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .rbx-toast[data-state='open']::after {
+    animation: rbx-toast-progress var(--rbx-toast-duration) linear forwards;
+  }
+
+  .rbx-toast[data-paused='true']::after,
+  .rbx-toast:hover::after,
+  .rbx-toast:focus-within::after {
+    animation-play-state: paused;
+  }
+
+  .rbx-toast[data-state='closing'] {
+    opacity: 0;
+    transform: translateY(8px);
+    transition:
+      opacity var(--time-200, 0.2s) var(--ease-standard-in, ease-in),
+      transform var(--time-200, 0.2s) var(--ease-standard-in, ease-in);
+  }
+
+  .rbx-toast[data-tone='info'] {
+    --rbx-toast-accent: var(--rbx-accent, #335fff);
+  }
+
+  .rbx-toast[data-tone='success'] {
+    --rbx-toast-accent: var(--rbx-online, #39c582);
+  }
+
+  .rbx-toast[data-tone='warning'] {
+    --rbx-toast-accent: var(--rbx-warning, #f68802);
+  }
+
+  .rbx-toast[data-tone='error'] {
+    --rbx-toast-accent: var(--rbx-danger, #e2231a);
+  }
+
+  :root[data-theme='dark'] .rbx-toast {
+    --rbx-toast-bg: var(--rbx-surface-raised, #2b2d30);
+    --rbx-toast-fg: var(--rbx-text-primary, #f7f7f8);
+    --rbx-toast-border: var(--rbx-border-strong, #53565a);
+    --rbx-toast-muted: rgba(247, 247, 248, 0.72);
+    --rbx-toast-close-hover: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  }
+
+  .rbx-toast-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+
+  .rbx-toast-close {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--rbx-radius-xs, 4px);
+    background: transparent;
+    color: var(--rbx-toast-muted);
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+    transition:
+      color var(--time-100, 0.1s) var(--ease-linear, linear),
+      background-color var(--time-100, 0.1s) var(--ease-linear, linear);
+  }
+
+  .rbx-toast-close:hover {
+    color: var(--rbx-toast-fg);
+    background: var(--rbx-toast-close-hover);
+  }
+
+  .rbx-toast-close:active {
+    opacity: 0.85;
+  }
+
+  .rbx-toast-close:focus-visible {
+    outline: 2px solid var(--rbx-toast-accent);
+    outline-offset: 2px;
+    color: var(--rbx-toast-fg);
+  }
+
+  @keyframes rbx-toast-progress {
+    from {
+      transform: scaleX(1);
+    }
+    to {
+      transform: scaleX(0);
+    }
+  }
+
+  @media (max-width: 520px) {
+    .rbx-toast-stack {
+      left: 12px;
+      right: 12px;
+      bottom: 16px;
+      align-items: stretch;
+      max-width: none;
+    }
+
+    .rbx-toast {
+      min-width: 0;
+      max-width: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-toast,
+    .rbx-toast[data-state='entering'],
+    .rbx-toast[data-state='open'],
+    .rbx-toast[data-state='closing'],
+    .rbx-toast-close {
+      transition: none !important;
+      transform: none !important;
+    }
+
+    .rbx-toast::after {
+      animation: none !important;
+      display: none;
+    }
+  }
+</style>
+
+<script is:inline>
+  (() => {
+    const stack = document.getElementById('rbx-toast-stack');
+    if (!stack || stack.dataset.toastEnhanced === '1') return;
+    stack.dataset.toastEnhanced = '1';
+
+    const MAX_VISIBLE_TOASTS = 4;
+    const RESUME_DELAY_MS = 1200;
+
+    const enhanceToast = (el) => {
+      if (!(el instanceof HTMLElement) || !el.classList.contains('rbx-toast')) return;
+      if (el.dataset.toastEnhanced === '1') return;
+      el.dataset.toastEnhanced = '1';
+
+      let hovered = false;
+      let focused = false;
+      let resumeTimer = null;
+
+      const origRemove = el.remove.bind(el);
+
+      const clearResumeTimer = () => {
+        if (resumeTimer !== null) {
+          window.clearTimeout(resumeTimer);
+          resumeTimer = null;
+        }
+      };
+
+      const finishPendingDismiss = () => {
+        clearResumeTimer();
+        if (!el.isConnected || el.dataset.pendingDismiss !== 'true') return;
+        el.dataset.pendingDismiss = 'false';
+        el.dataset.forceDismiss = 'true';
+        el.dataset.state = 'closing';
+        const reduced =
+          window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (reduced) {
+          origRemove();
+          return;
+        }
+        window.setTimeout(origRemove, 200);
+      };
+
+      const syncPaused = () => {
+        const paused = hovered || focused;
+        el.dataset.paused = paused ? 'true' : 'false';
+        if (paused) {
+          clearResumeTimer();
+        } else if (el.dataset.pendingDismiss === 'true') {
+          clearResumeTimer();
+          resumeTimer = window.setTimeout(finishPendingDismiss, RESUME_DELAY_MS);
+        }
+      };
+
+      // Defer auto-dismiss removal while user hovers or focuses the toast,
+      // while allowing explicit close clicks, Escape, and stack overflow eviction.
+      el.remove = () => {
+        const force =
+          el.dataset.forceDismiss === 'true' || stack.children.length >= MAX_VISIBLE_TOASTS;
+        if (el.dataset.paused === 'true' && !force) {
+          el.dataset.pendingDismiss = 'true';
+          el.dataset.state = 'open';
+          return;
+        }
+        clearResumeTimer();
+        origRemove();
+      };
+
+      const closeBtn = el.querySelector('.rbx-toast-close');
+      if (closeBtn instanceof HTMLElement) {
+        closeBtn.addEventListener(
+          'click',
+          () => {
+            el.dataset.forceDismiss = 'true';
+            el.dataset.pendingDismiss = 'false';
+            clearResumeTimer();
+          },
+          true,
+        );
+      }
+
+      el.addEventListener('pointerenter', () => {
+        hovered = true;
+        syncPaused();
+      });
+
+      el.addEventListener('pointerleave', () => {
+        hovered = false;
+        syncPaused();
+      });
+
+      el.addEventListener('focusin', () => {
+        focused = true;
+        syncPaused();
+      });
+
+      el.addEventListener('focusout', (event) => {
+        const next = event.relatedTarget;
+        focused = next instanceof Node ? el.contains(next) : false;
+        syncPaused();
+      });
+
+      el.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        event.stopPropagation();
+        el.dataset.forceDismiss = 'true';
+        el.dataset.pendingDismiss = 'false';
+        clearResumeTimer();
+        if (closeBtn instanceof HTMLElement) {
+          closeBtn.click();
+        } else {
+          origRemove();
+        }
+      });
+    };
+
+    for (const child of stack.children) {
+      enhanceToast(child);
+    }
+
+    const observer = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          enhanceToast(node);
+        }
+      }
+    });
+    observer.observe(stack, { childList: true });
+  })();
+</script>

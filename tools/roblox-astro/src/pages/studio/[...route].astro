@@ -1,33 +1,44 @@
 ---
 // Static deep-link sub-routes under /studio/* (e.g. /studio/play, /studio/toolbox,
-// /studio/explorer, /studio/properties, /studio/view/home, /studio/scripts).
-// Renders the exact same Studio shell as /studio so direct navigation lands on
-// the target view without a redirect or blank flash.
+// /studio/explorer, /studio/properties, /studio/view/home, /studio/scripts,
+// /studio/place/95206881, /studio/edit/baseplate, /studio/template/0).
+// Renders the exact same Studio shell as /studio (flash-free dark mode inline
+// theme boot, noscript fallback, root-absolute assets) so direct navigation
+// preserves pathname, query string, and hash fragment without a redirect flash.
 import StudioPage from '../studio.astro';
 import { STUDIO_PLACE_TEMPLATES } from '../../lib/studio-router';
 
 export function getStaticPaths() {
-  const routes = [
+  const RIBBON_TABS = ['home', 'model', 'avatar', 'test', 'view', 'plugins', 'ui'] as const;
+  const PLAY_SUBMODES = ['play', 'playhere', 'run', 'teamtest'] as const;
+  const routes = new Set<string>([
     'start',
     'play',
+    'teamtest',
     'toolbox',
     'explorer',
     'properties',
     'output',
     'debugger',
     'scripts',
-    'view/home',
-    'view/model',
-    'view/avatar',
-    'view/test',
-    'view/view',
-    'view/plugins',
-    'view/ui',
+    'script',
+    ...PLAY_SUBMODES.map((m) => `play/${m}`),
+    ...RIBBON_TABS.flatMap((tab) => [`view/${tab}`, tab]),
     '1818',
     'place/1818',
-    ...STUDIO_PLACE_TEMPLATES.flatMap((t) => [t.placeId, t.slug, `place/${t.placeId}`, `place/${t.slug}`]),
-  ];
-  return routes.map((route) => ({ params: { route } }));
+    'edit/1818',
+    ...STUDIO_PLACE_TEMPLATES.flatMap((t) => {
+      const slugs = [t.slug, ...(t.aliases ?? [])];
+      return [
+        t.placeId,
+        `place/${t.placeId}`,
+        `edit/${t.placeId}`,
+        `template/${t.templateId}`,
+        ...slugs.flatMap((s) => [s, `place/${s}`, `edit/${s}`]),
+      ];
+    }),
+  ]);
+  return Array.from(routes, (route) => ({ params: { route } }));
 }
 ---
 <StudioPage />
