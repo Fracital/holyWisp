@@ -256,6 +256,7 @@ struct hw_luau_table {
 	size_t count;
 	size_t cap;
 	hw_luau_table *mt;
+	int frozen;
 };
 
 typedef struct env_slot {
@@ -278,12 +279,26 @@ struct hw_luau_func {
 	luau_obj hdr;
 	const ast_node *fn_node;
 	luau_env *closure;
+	hw_luau_table *fenv;
+	int owns_node;
 };
 
 typedef struct owned_prog {
 	hw_luau_program *prog;
 	struct owned_prog *next;
 } owned_prog;
+
+#define HW_LUAU_MAX_YIELDED_THREADS 256
+
+typedef struct delayed_thread {
+	uint64_t id;
+	double wake_time;
+	hw_luau_val fn;
+	hw_luau_val args[MAX_CALL_ARGS];
+	int nargs;
+	int cancelled;
+	struct delayed_thread *next;
+} delayed_thread;
 
 struct hw_luau_vm {
 	uint64_t step_budget;
@@ -297,6 +312,8 @@ struct hw_luau_vm {
 	double sim_time;
 
 	int call_depth;
+	int resume_depth;
+	uint64_t next_thread_id;
 	hw_luau_err status;
 	char err[256];
 
@@ -308,7 +325,10 @@ struct hw_luau_vm {
 
 	luau_obj *objs;
 	hw_luau_table *globals;
+	hw_luau_table *active_fenv;
 	owned_prog *owned_progs;
+	delayed_thread *delayed_head;
+	size_t delayed_count;
 
 	void *host_ctx;
 	void (*host_free)(hw_luau_vm *vm, void *ctx);
@@ -318,10 +338,10 @@ struct hw_luau_vm {
 
 void *hw_luau_alloc(hw_luau_vm *vm, size_t size) {
 	if (!vm || size == 0) return NULL;
-	if (vm->mem_used + size > vm->mem_limit) {
+	if (size > vm->mem_limit || vm->mem_used > vm->mem_limit - size) {
 		if (vm->status == HW_LUAU_OK) {
-			hw_luau_vm_set_error(vm, HW_LUAU_ERR_OOM, "memory limit exceeded (%zu / %zu bytes)", vm->mem_used + size,
-			                     vm->mem_limit);
+			hw_luau_vm_set_error(vm, HW_LUAU_ERR_OOM, "memory limit exceeded (%zu limit, +%zu bytes)", vm->mem_limit,
+			                     size);
 		}
 		return NULL;
 	}
@@ -342,10 +362,10 @@ void *hw_luau_realloc(hw_luau_vm *vm, void *ptr, size_t old_size, size_t new_siz
 	}
 	if (new_size > old_size) {
 		size_t delta = new_size - old_size;
-		if (vm->mem_used + delta > vm->mem_limit) {
+		if (delta > vm->mem_limit || vm->mem_used > vm->mem_limit - delta) {
 			if (vm->status == HW_LUAU_OK) {
-				hw_luau_vm_set_error(vm, HW_LUAU_ERR_OOM, "memory limit exceeded (%zu / %zu bytes)",
-				                     vm->mem_used + delta, vm->mem_limit);
+				hw_luau_vm_set_error(vm, HW_LUAU_ERR_OOM, "memory limit exceeded (%zu limit, +%zu bytes)",
+				                     vm->mem_limit, delta);
 			}
 			return NULL;
 		}
@@ -387,6 +407,10 @@ static uint64_t fnv1a_hash(const char *s, size_t len) {
 
 hw_luau_str *hw_luau_str_new(hw_luau_vm *vm, const char *data, size_t len) {
 	if (!vm) return NULL;
+	if (len > SIZE_MAX - sizeof(hw_luau_str)) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_OOM, "string length overflow");
+		return NULL;
+	}
 	size_t sz = sizeof(hw_luau_str) + len;
 	hw_luau_str *s = hw_luau_alloc(vm, sz);
 	if (!s) return NULL;
@@ -447,8 +471,10 @@ static int raw_equal(hw_luau_val a, hw_luau_val b) {
 
 int hw_luau_val_equal(hw_luau_vm *vm, hw_luau_val a, hw_luau_val b) {
 	if (raw_equal(a, b)) return 1;
-	if (vm && a.type == HW_LUAU_TABLE && b.type == HW_LUAU_TABLE && a.as.t && a.as.t->mt) {
-		hw_luau_val mm = hw_luau_table_get_str(a.as.t->mt, "__eq");
+	if (vm && a.type == HW_LUAU_TABLE && b.type == HW_LUAU_TABLE && a.as.t && b.as.t) {
+		hw_luau_val mm = hw_luau_nil();
+		if (a.as.t->mt) mm = hw_luau_table_get_str(a.as.t->mt, "__eq");
+		if (mm.type == HW_LUAU_NIL && b.as.t->mt) mm = hw_luau_table_get_str(b.as.t->mt, "__eq");
 		if (mm.type == HW_LUAU_FUNC || mm.type == HW_LUAU_CFUNC) {
 			hw_luau_val args[2] = {a, b};
 			hw_luau_val out = hw_luau_nil();
@@ -478,6 +504,14 @@ hw_luau_table *hw_luau_table_get_metatable(const hw_luau_table *t) {
 
 int hw_luau_table_set(hw_luau_vm *vm, hw_luau_table *t, hw_luau_val key, hw_luau_val val) {
 	if (!vm || !t || key.type == HW_LUAU_NIL) return -1;
+	if (t->frozen) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "attempt to modify a readonly table");
+		return -1;
+	}
+	if (key.type == HW_LUAU_NUM && is_nan_d(key.as.n)) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "table index is NaN");
+		return -1;
+	}
 	for (size_t i = 0; i < t->count; i++) {
 		if (raw_equal(t->entries[i].key, key)) {
 			if (val.type == HW_LUAU_NIL) {
@@ -506,6 +540,10 @@ int hw_luau_table_set(hw_luau_vm *vm, hw_luau_table *t, hw_luau_val key, hw_luau
 
 int hw_luau_table_set_str(hw_luau_vm *vm, hw_luau_table *t, const char *key, hw_luau_val val) {
 	if (!vm || !t || !key) return -1;
+	if (t->frozen) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "attempt to modify a readonly table");
+		return -1;
+	}
 	size_t klen = strlen(key);
 	uint64_t h = fnv1a_hash(key, klen);
 	for (size_t i = 0; i < t->count; i++) {
@@ -532,6 +570,7 @@ int hw_luau_table_set_idx(hw_luau_vm *vm, hw_luau_table *t, int64_t idx, hw_luau
 
 hw_luau_val hw_luau_table_get(const hw_luau_table *t, hw_luau_val key) {
 	if (!t || key.type == HW_LUAU_NIL) return hw_luau_nil();
+	if (key.type == HW_LUAU_NUM && is_nan_d(key.as.n)) return hw_luau_nil();
 	for (size_t i = 0; i < t->count; i++) {
 		if (raw_equal(t->entries[i].key, key)) return t->entries[i].val;
 	}
@@ -2188,6 +2227,11 @@ static luau_ret eval_expr_multi(hw_luau_vm *vm, luau_env *env, const ast_node *n
 static flow_kind eval_block(hw_luau_vm *vm, luau_env *env, const ast_node *blk, luau_ret *ret);
 
 static hw_luau_val table_index_get(hw_luau_vm *vm, hw_luau_val obj, hw_luau_val key) {
+	if (vm_step(vm) != 0) return hw_luau_nil();
+	if (vm->call_depth >= MAX_CALL_DEPTH) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_DEPTH, "__index chain too deep (depth %d)", MAX_CALL_DEPTH);
+		return hw_luau_nil();
+	}
 	if (obj.type == HW_LUAU_STR && obj.as.s) {
 		// Allow s:upper(), s:sub(...) via global string table.
 		hw_luau_val st = hw_luau_table_get_str(vm->globals, "string");
@@ -2202,7 +2246,12 @@ static hw_luau_val table_index_get(hw_luau_vm *vm, hw_luau_val obj, hw_luau_val 
 	if (v.type != HW_LUAU_NIL) return v;
 	if (obj.as.t->mt) {
 		hw_luau_val idx = hw_luau_table_get_str(obj.as.t->mt, "__index");
-		if (idx.type == HW_LUAU_TABLE && idx.as.t) return table_index_get(vm, idx, key);
+		if (idx.type == HW_LUAU_TABLE && idx.as.t) {
+			vm->call_depth++;
+			hw_luau_val r = table_index_get(vm, idx, key);
+			vm->call_depth--;
+			return r;
+		}
 		if (idx.type == HW_LUAU_FUNC || idx.type == HW_LUAU_CFUNC) {
 			hw_luau_val args[2] = {obj, key};
 			hw_luau_val out = hw_luau_nil();
@@ -2214,21 +2263,43 @@ static hw_luau_val table_index_get(hw_luau_vm *vm, hw_luau_val obj, hw_luau_val 
 }
 
 static void table_index_set(hw_luau_vm *vm, hw_luau_val obj, hw_luau_val key, hw_luau_val val) {
+	if (vm_step(vm) != 0) return;
+	if (vm->call_depth >= MAX_CALL_DEPTH) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_DEPTH, "__newindex chain too deep (depth %d)", MAX_CALL_DEPTH);
+		return;
+	}
 	if (obj.type != HW_LUAU_TABLE || !obj.as.t) {
 		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "attempt to assign field on a non-table value");
 		return;
 	}
 	if (obj.as.t->mt) {
-		hw_luau_val nidx = hw_luau_table_get_str(obj.as.t->mt, "__newindex");
-		if (nidx.type == HW_LUAU_FUNC || nidx.type == HW_LUAU_CFUNC) {
-			hw_luau_val args[3] = {obj, key, val};
-			hw_luau_val out = hw_luau_nil();
-			hw_luau_vm_call(vm, nidx, args, 3, &out);
-			return;
+		hw_luau_val existing = hw_luau_table_get(obj.as.t, key);
+		if (existing.type == HW_LUAU_NIL) {
+			hw_luau_val nidx = hw_luau_table_get_str(obj.as.t->mt, "__newindex");
+			if (nidx.type == HW_LUAU_TABLE && nidx.as.t) {
+				vm->call_depth++;
+				table_index_set(vm, nidx, key, val);
+				vm->call_depth--;
+				return;
+			}
+			if (nidx.type == HW_LUAU_FUNC || nidx.type == HW_LUAU_CFUNC) {
+				hw_luau_val args[3] = {obj, key, val};
+				hw_luau_val out = hw_luau_nil();
+				hw_luau_vm_call(vm, nidx, args, 3, &out);
+				return;
+			}
 		}
 	}
 	hw_luau_table_set(vm, obj.as.t, key, val);
 }
+
+static int std_pcall(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_luau_val *out);
+static int std_xpcall(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_luau_val *out);
+static int std_next(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_luau_val *out);
+static int std_select(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_luau_val *out);
+static int tbl_unpack_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out);
+static int math_modf_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out);
+static int str_find_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out);
 
 static luau_ret vm_call_multi(hw_luau_vm *vm, hw_luau_val fn, const hw_luau_val *args, int nargs) {
 	luau_ret r;
@@ -2239,6 +2310,158 @@ static luau_ret vm_call_multi(hw_luau_vm *vm, hw_luau_val fn, const hw_luau_val 
 		return r;
 	}
 	vm->call_depth++;
+	if (fn.type == HW_LUAU_CFUNC && fn.as.cf == str_find_fn) {
+		if (nargs >= 2 && args[0].type == HW_LUAU_STR && args[1].type == HW_LUAU_STR && args[0].as.s && args[1].as.s) {
+			int64_t len = (int64_t)args[0].as.s->len;
+			int64_t init = (nargs >= 3 && args[2].type == HW_LUAU_NUM) ? (int64_t)args[2].as.n : 1;
+			if (init < 0) init = len + init + 1;
+			if (init < 1) init = 1;
+			if (init <= len + 1) {
+				const char *hay = args[0].as.s->data + (init - 1);
+				const char *found = strstr(hay, args[1].as.s->data);
+				if (found) {
+					int64_t s_idx = (found - args[0].as.s->data) + 1;
+					int64_t e_idx = s_idx + (int64_t)args[1].as.s->len - 1;
+					r.vals[0] = hw_luau_num((double)s_idx);
+					r.vals[1] = hw_luau_num((double)e_idx);
+					r.count = 2;
+					vm->call_depth--;
+					return r;
+				}
+			}
+		}
+		r.vals[0] = hw_luau_nil();
+		r.count = 1;
+		vm->call_depth--;
+		return r;
+	}
+	if (fn.type == HW_LUAU_CFUNC && fn.as.cf == math_modf_fn) {
+		double x = (nargs >= 1 && args[0].type == HW_LUAU_NUM) ? args[0].as.n : 0.0;
+		double ip = x >= 0.0 ? hw_luau_floor(x) : hw_luau_ceil(x);
+		double fp = (is_inf_d(x) || is_nan_d(x)) ? (is_inf_d(x) ? 0.0 : x) : (x - ip);
+		r.vals[0] = hw_luau_num(ip);
+		r.vals[1] = hw_luau_num(fp);
+		r.count = 2;
+		vm->call_depth--;
+		return r;
+	}
+	if (fn.type == HW_LUAU_CFUNC && fn.as.cf == tbl_unpack_fn) {
+		if (nargs >= 1 && args[0].type == HW_LUAU_TABLE && args[0].as.t) {
+			size_t len = hw_luau_table_len(args[0].as.t);
+			int64_t i = (nargs >= 2 && args[1].type == HW_LUAU_NUM) ? (int64_t)args[1].as.n : 1;
+			int64_t j = (nargs >= 3 && args[2].type == HW_LUAU_NUM) ? (int64_t)args[2].as.n : (int64_t)len;
+			for (int64_t k = i; k <= j && r.count < MAX_RET_VALS; k++) {
+				r.vals[r.count++] = hw_luau_table_get_idx(args[0].as.t, k);
+			}
+		}
+		vm->call_depth--;
+		return r;
+	}
+	if (fn.type == HW_LUAU_CFUNC && fn.as.cf == std_xpcall) {
+		if (nargs < 2) {
+			r.vals[0] = hw_luau_bool(0);
+			r.vals[1] = hw_luau_str_val(hw_luau_str_from_cstr(vm, "bad arguments to 'xpcall'"));
+			r.count = 2;
+		} else {
+			vm->call_depth--;
+			luau_ret inner = vm_call_multi(vm, args[0], args + 2, nargs - 2);
+			vm->call_depth++;
+			if (vm->status == HW_LUAU_ERR_STEP_BUDGET || vm->status == HW_LUAU_ERR_OOM) {
+				vm->call_depth--;
+				return r;
+			}
+			if (vm->status != HW_LUAU_OK) {
+				hw_luau_str *emsg = hw_luau_str_from_cstr(vm, vm->err);
+				hw_luau_vm_clear_error(vm);
+				hw_luau_val harg = emsg ? hw_luau_str_val(emsg) : hw_luau_nil();
+				hw_luau_val hres = hw_luau_nil();
+				vm->call_depth--;
+				hw_luau_err hrc = hw_luau_vm_call(vm, args[1], &harg, 1, &hres);
+				vm->call_depth++;
+				r.vals[0] = hw_luau_bool(0);
+				r.vals[1] = (hrc == HW_LUAU_OK) ? hres : harg;
+				r.count = 2;
+			} else {
+				r.vals[0] = hw_luau_bool(1);
+				r.count = 1;
+				for (int i = 0; i < inner.count && r.count < MAX_RET_VALS; i++) {
+					r.vals[r.count++] = inner.vals[i];
+				}
+			}
+		}
+		vm->call_depth--;
+		return r;
+	}
+	if (fn.type == HW_LUAU_CFUNC && fn.as.cf == std_next) {
+		if (nargs >= 1 && args[0].type == HW_LUAU_TABLE && args[0].as.t) {
+			hw_luau_table *t = args[0].as.t;
+			size_t idx = 0;
+			if (nargs >= 2 && args[1].type != HW_LUAU_NIL) {
+				idx = t->count;
+				for (size_t i = 0; i < t->count; i++) {
+					if (raw_equal(t->entries[i].key, args[1])) {
+						idx = i + 1;
+						break;
+					}
+				}
+			}
+			if (idx < t->count) {
+				r.vals[0] = t->entries[idx].key;
+				r.vals[1] = t->entries[idx].val;
+				r.count = 2;
+			} else {
+				r.vals[0] = hw_luau_nil();
+				r.count = 1;
+			}
+		} else {
+			hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "bad argument #1 to 'next' (table expected)");
+		}
+		vm->call_depth--;
+		return r;
+	}
+	if (fn.type == HW_LUAU_CFUNC && fn.as.cf == std_select) {
+		if (nargs >= 1 && args[0].type == HW_LUAU_STR && args[0].as.s && strcmp(args[0].as.s->data, "#") == 0) {
+			r.vals[0] = hw_luau_num((double)(nargs - 1));
+			r.count = 1;
+		} else if (nargs >= 1 && args[0].type == HW_LUAU_NUM) {
+			int start = (int)args[0].as.n;
+			if (start < 0) start = nargs + start;
+			if (start < 1) start = 1;
+			for (int i = start; i < nargs && r.count < MAX_RET_VALS; i++) r.vals[r.count++] = args[i];
+		}
+		vm->call_depth--;
+		return r;
+	}
+	if (fn.type == HW_LUAU_CFUNC && fn.as.cf == std_pcall) {
+		if (nargs < 1) {
+			r.vals[0] = hw_luau_bool(0);
+			r.vals[1] = hw_luau_str_val(hw_luau_str_from_cstr(vm, "bad argument #1 to 'pcall'"));
+			r.count = 2;
+		} else {
+			vm->call_depth--;
+			luau_ret inner = vm_call_multi(vm, args[0], args + 1, nargs - 1);
+			vm->call_depth++;
+			if (vm->status == HW_LUAU_ERR_STEP_BUDGET || vm->status == HW_LUAU_ERR_OOM) {
+				vm->call_depth--;
+				return r;
+			}
+			if (vm->status != HW_LUAU_OK) {
+				hw_luau_str *emsg = hw_luau_str_from_cstr(vm, vm->err);
+				hw_luau_vm_clear_error(vm);
+				r.vals[0] = hw_luau_bool(0);
+				r.vals[1] = emsg ? hw_luau_str_val(emsg) : hw_luau_nil();
+				r.count = 2;
+			} else {
+				r.vals[0] = hw_luau_bool(1);
+				r.count = 1;
+				for (int i = 0; i < inner.count && r.count < MAX_RET_VALS; i++) {
+					r.vals[r.count++] = inner.vals[i];
+				}
+			}
+		}
+		vm->call_depth--;
+		return r;
+	}
 	if (fn.type == HW_LUAU_CFUNC && fn.as.cf) {
 		hw_luau_val out = hw_luau_nil();
 		int rc = fn.as.cf(vm, args, nargs, &out);
@@ -2248,6 +2471,8 @@ static luau_ret vm_call_multi(hw_luau_vm *vm, hw_luau_val fn, const hw_luau_val 
 		}
 	} else if (fn.type == HW_LUAU_FUNC && fn.as.f) {
 		const ast_node *fnode = fn.as.f->fn_node;
+		hw_luau_table *prev_fenv = vm->active_fenv;
+		if (fn.as.f->fenv) vm->active_fenv = fn.as.f->fenv;
 		luau_env *fenv = env_new(vm, fn.as.f->closure);
 		if (fenv) {
 			for (size_t i = 0; i < fnode->u.fn.params.count; i++) {
@@ -2257,6 +2482,7 @@ static luau_ret vm_call_multi(hw_luau_vm *vm, hw_luau_val fn, const hw_luau_val 
 			flow_kind fk = eval_block(vm, fenv, fnode->u.fn.body, &r);
 			if (fk != FLOW_RETURN) r.count = 0;
 		}
+		vm->active_fenv = prev_fenv;
 	} else if (fn.type == HW_LUAU_TABLE && fn.as.t && fn.as.t->mt) {
 		hw_luau_val mm = hw_luau_table_get_str(fn.as.t->mt, "__call");
 		if (mm.type == HW_LUAU_FUNC || mm.type == HW_LUAU_CFUNC) {
@@ -2293,6 +2519,8 @@ static hw_luau_val eval_binop(hw_luau_vm *vm, tok_kind op, hw_luau_val a, hw_lua
 	if (op == TOK_EQEQ) return hw_luau_bool(hw_luau_val_equal(vm, a, b));
 	if (op == TOK_TILDEEQ) return hw_luau_bool(!hw_luau_val_equal(vm, a, b));
 	if (op == TOK_DOTDOT) {
+		hw_luau_val mm_out = hw_luau_nil();
+		if (try_metamethod_binop(vm, "__concat", a, b, &mm_out)) return mm_out;
 		hw_luau_str *sa = hw_luau_val_tostring(vm, a);
 		hw_luau_str *sb = hw_luau_val_tostring(vm, b);
 		if (!sa || !sb) return hw_luau_nil();
@@ -2335,6 +2563,21 @@ static hw_luau_val eval_binop(hw_luau_vm *vm, tok_kind op, hw_luau_val a, hw_lua
 				break;
 			}
 		}
+		{
+			hw_luau_val mm_out = hw_luau_nil();
+			if (op == TOK_LT && try_metamethod_binop(vm, "__lt", a, b, &mm_out)) {
+				return hw_luau_bool(hw_luau_val_truthy(mm_out));
+			}
+			if (op == TOK_LE && try_metamethod_binop(vm, "__le", a, b, &mm_out)) {
+				return hw_luau_bool(hw_luau_val_truthy(mm_out));
+			}
+			if (op == TOK_GT && try_metamethod_binop(vm, "__lt", b, a, &mm_out)) {
+				return hw_luau_bool(hw_luau_val_truthy(mm_out));
+			}
+			if (op == TOK_GE && try_metamethod_binop(vm, "__le", b, a, &mm_out)) {
+				return hw_luau_bool(hw_luau_val_truthy(mm_out));
+			}
+		}
 		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "invalid comparison operands");
 		return hw_luau_nil();
 	}
@@ -2371,6 +2614,15 @@ static hw_luau_val eval_binop(hw_luau_vm *vm, tok_kind op, hw_luau_val a, hw_lua
 		break;
 	case TOK_SLASH:
 		mm_name = "__div";
+		break;
+	case TOK_SLASHSLASH:
+		mm_name = "__idiv";
+		break;
+	case TOK_PERCENT:
+		mm_name = "__mod";
+		break;
+	case TOK_CARET:
+		mm_name = "__pow";
 		break;
 	default:
 		break;
@@ -2435,6 +2687,11 @@ static hw_luau_val eval_expr(hw_luau_vm *vm, luau_env *env, const ast_node *n) {
 	case AST_VAR: {
 		hw_luau_val v = hw_luau_nil();
 		if (env_get(env, n->u.var.name, n->u.var.len, &v)) return v;
+		if (vm->active_fenv) {
+			hw_luau_str *k = hw_luau_str_new(vm, n->u.var.name, n->u.var.len);
+			if (!k) return hw_luau_nil();
+			return table_index_get(vm, hw_luau_table_val(vm->active_fenv), hw_luau_str_val(k));
+		}
 		return hw_luau_table_get_str(vm->globals, n->u.var.name);
 	}
 	case AST_UNOP: {
@@ -2456,7 +2713,17 @@ static hw_luau_val eval_expr(hw_luau_vm *vm, luau_env *env, const ast_node *n) {
 		}
 		if (n->u.unop.op == TOK_HASH) {
 			if (v.type == HW_LUAU_STR && v.as.s) return hw_luau_num((double)v.as.s->len);
-			if (v.type == HW_LUAU_TABLE && v.as.t) return hw_luau_num((double)hw_luau_table_len(v.as.t));
+			if (v.type == HW_LUAU_TABLE && v.as.t) {
+				if (v.as.t->mt) {
+					hw_luau_val mm = hw_luau_table_get_str(v.as.t->mt, "__len");
+					if (mm.type == HW_LUAU_FUNC || mm.type == HW_LUAU_CFUNC) {
+						hw_luau_val out = hw_luau_nil();
+						hw_luau_vm_call(vm, mm, &v, 1, &out);
+						return out;
+					}
+				}
+				return hw_luau_num((double)hw_luau_table_len(v.as.t));
+			}
 			hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "attempt to get length of invalid type");
 			return hw_luau_nil();
 		}
@@ -2517,6 +2784,7 @@ static hw_luau_val eval_expr(hw_luau_vm *vm, luau_env *env, const ast_node *n) {
 		vm->objs = &f->hdr;
 		f->fn_node = n;
 		f->closure = env;
+		f->fenv = vm->active_fenv;
 		hw_luau_val v;
 		v.type = HW_LUAU_FUNC;
 		v.as.f = f;
@@ -2536,7 +2804,8 @@ static hw_luau_val eval_expr(hw_luau_vm *vm, luau_env *env, const ast_node *n) {
 static void assign_target(hw_luau_vm *vm, luau_env *env, const ast_node *lhs, hw_luau_val val) {
 	if (lhs->kind == AST_VAR) {
 		if (!env_set_existing(env, lhs->u.var.name, lhs->u.var.len, val)) {
-			hw_luau_table_set_str(vm, vm->globals, lhs->u.var.name, val);
+			hw_luau_table *gt = vm->active_fenv ? vm->active_fenv : vm->globals;
+			hw_luau_table_set_str(vm, gt, lhs->u.var.name, val);
 		}
 	} else if (lhs->kind == AST_INDEX) {
 		hw_luau_val obj = eval_expr(vm, env, lhs->u.idx.obj);
@@ -2830,16 +3099,41 @@ static int std_tonumber(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_l
 		*out = hw_luau_nil();
 		return 0;
 	}
+	if (nargs >= 2 && args[1].type == HW_LUAU_NUM) {
+		int base = (int)args[1].as.n;
+		if (base < 2 || base > 36 || args[0].type != HW_LUAU_STR || !args[0].as.s) {
+			*out = hw_luau_nil();
+			return 0;
+		}
+		const char *s = args[0].as.s->data;
+		while (isspace((unsigned char)*s)) s++;
+		char *end = NULL;
+		long long iv = strtoll(s, &end, base);
+		if (end && end != s) {
+			while (isspace((unsigned char)*end)) end++;
+			if (*end == '\0') {
+				*out = hw_luau_num((double)iv);
+				return 0;
+			}
+		}
+		*out = hw_luau_nil();
+		return 0;
+	}
 	if (args[0].type == HW_LUAU_NUM) {
 		*out = args[0];
 		return 0;
 	}
 	if (args[0].type == HW_LUAU_STR && args[0].as.s) {
+		const char *s = args[0].as.s->data;
+		while (isspace((unsigned char)*s)) s++;
 		char *end = NULL;
-		double d = strtod(args[0].as.s->data, &end);
-		if (end && end != args[0].as.s->data) {
-			*out = hw_luau_num(d);
-			return 0;
+		double d = strtod(s, &end);
+		if (end && end != s) {
+			while (isspace((unsigned char)*end)) end++;
+			if (*end == '\0') {
+				*out = hw_luau_num(d);
+				return 0;
+			}
 		}
 	}
 	*out = hw_luau_nil();
@@ -2910,6 +3204,17 @@ static int std_setmetatable(hw_luau_vm *vm, const hw_luau_val *args, int nargs, 
 		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "setmetatable expects (table, table|nil)");
 		return -1;
 	}
+	if (args[0].as.t->frozen) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "cannot modify a readonly table");
+		return -1;
+	}
+	if (args[0].as.t->mt) {
+		hw_luau_val prot = hw_luau_table_get_str(args[0].as.t->mt, "__metatable");
+		if (prot.type != HW_LUAU_NIL) {
+			hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "cannot change a protected metatable");
+			return -1;
+		}
+	}
 	hw_luau_table_set_metatable(args[0].as.t, args[1].type == HW_LUAU_TABLE ? args[1].as.t : NULL);
 	*out = args[0];
 	return 0;
@@ -2918,11 +3223,57 @@ static int std_setmetatable(hw_luau_vm *vm, const hw_luau_val *args, int nargs, 
 static int std_getmetatable(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_luau_val *out) {
 	(void)vm;
 	if (nargs > 0 && args[0].type == HW_LUAU_TABLE && args[0].as.t && args[0].as.t->mt) {
+		hw_luau_val prot = hw_luau_table_get_str(args[0].as.t->mt, "__metatable");
+		if (prot.type != HW_LUAU_NIL) {
+			*out = prot;
+			return 0;
+		}
 		*out = hw_luau_table_val(args[0].as.t->mt);
 		return 0;
 	}
 	*out = hw_luau_nil();
 	return 0;
+}
+
+static int std_rawget(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_luau_val *out) {
+	(void)vm;
+	if (nargs < 2 || args[0].type != HW_LUAU_TABLE || !args[0].as.t) {
+		*out = hw_luau_nil();
+		return 0;
+	}
+	*out = hw_luau_table_get(args[0].as.t, args[1]);
+	return 0;
+}
+
+static int std_rawset(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_luau_val *out) {
+	if (nargs < 3 || args[0].type != HW_LUAU_TABLE || !args[0].as.t) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "rawset expects (table, key, value)");
+		return -1;
+	}
+	if (hw_luau_table_set(vm, args[0].as.t, args[1], args[2]) != 0) return -1;
+	*out = args[0];
+	return 0;
+}
+
+static int std_rawequal(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_luau_val *out) {
+	(void)vm;
+	hw_luau_val a = nargs > 0 ? args[0] : hw_luau_nil();
+	hw_luau_val b = nargs > 1 ? args[1] : hw_luau_nil();
+	*out = hw_luau_bool(raw_equal(a, b));
+	return 0;
+}
+
+static int std_rawlen(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_luau_val *out) {
+	if (nargs > 0 && args[0].type == HW_LUAU_STR && args[0].as.s) {
+		*out = hw_luau_num((double)args[0].as.s->len);
+		return 0;
+	}
+	if (nargs > 0 && args[0].type == HW_LUAU_TABLE && args[0].as.t) {
+		*out = hw_luau_num((double)hw_luau_table_len(args[0].as.t));
+		return 0;
+	}
+	hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "rawlen expects string or table");
+	return -1;
 }
 
 static int std_pairs(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_luau_val *out) {
@@ -3022,6 +3373,77 @@ static int math_tan_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val 
 static int math_atan2_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
 	(void)vm;
 	*out = hw_luau_num(hw_luau_atan2(arg_num(a, n, 0, 0.0), arg_num(a, n, 1, 1.0)));
+	return 0;
+}
+
+static int math_atan_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	*out = hw_luau_num(atan_d(arg_num(a, n, 0, 0.0)));
+	return 0;
+}
+
+static int math_asin_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	double x = arg_num(a, n, 0, 0.0);
+	if (x < -1.0 || x > 1.0 || is_nan_d(x)) {
+		*out = hw_luau_num(0.0 / 0.0);
+	} else {
+		*out = hw_luau_num(hw_luau_atan2(x, hw_luau_sqrt(1.0 - x * x)));
+	}
+	return 0;
+}
+
+static int math_acos_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	double x = arg_num(a, n, 0, 1.0);
+	if (x < -1.0 || x > 1.0 || is_nan_d(x)) {
+		*out = hw_luau_num(0.0 / 0.0);
+	} else {
+		*out = hw_luau_num(hw_luau_atan2(hw_luau_sqrt(1.0 - x * x), x));
+	}
+	return 0;
+}
+
+static int math_modf_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	double x = arg_num(a, n, 0, 0.0);
+	*out = hw_luau_num(x >= 0.0 ? hw_luau_floor(x) : hw_luau_ceil(x));
+	return 0;
+}
+
+static int math_lerp_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	double x = arg_num(a, n, 0, 0.0);
+	double y = arg_num(a, n, 1, 0.0);
+	double t = arg_num(a, n, 2, 0.0);
+	*out = hw_luau_num(x + (y - x) * t);
+	return 0;
+}
+
+static int math_map_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	double x = arg_num(a, n, 0, 0.0);
+	double in_min = arg_num(a, n, 1, 0.0);
+	double in_max = arg_num(a, n, 2, 1.0);
+	double out_min = arg_num(a, n, 3, 0.0);
+	double out_max = arg_num(a, n, 4, 1.0);
+	if (in_max == in_min) {
+		*out = hw_luau_num(out_min);
+		return 0;
+	}
+	*out = hw_luau_num(out_min + (x - in_min) * (out_max - out_min) / (in_max - in_min));
+	return 0;
+}
+
+static int math_isnan_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	*out = hw_luau_bool(n >= 1 && a[0].type == HW_LUAU_NUM && is_nan_d(a[0].as.n));
+	return 0;
+}
+
+static int math_isinf_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	*out = hw_luau_bool(n >= 1 && a[0].type == HW_LUAU_NUM && is_inf_d(a[0].as.n));
 	return 0;
 }
 
@@ -3237,7 +3659,18 @@ static int str_format_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_va
 			buf[pos++] = '%';
 			continue;
 		}
-		// Optional precision like %.2f
+		// Optional flags/width/precision like %02d or %.2f
+		int zero_pad = 0;
+		int width = 0;
+		if (fmt[i] == '0') {
+			zero_pad = 1;
+			i++;
+		}
+		while (isdigit((unsigned char)fmt[i])) {
+			width = width * 10 + (fmt[i] - '0');
+			i++;
+		}
+		if (width > 64) width = 64;
 		int prec = -1;
 		if (fmt[i] == '.') {
 			i++;
@@ -3261,12 +3694,53 @@ static int str_format_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_va
 				pos += cp;
 			}
 			continue;
+		} else if (spec == 'q') {
+			hw_luau_str *s = hw_luau_val_tostring(vm, av);
+			if (pos + 1 < sizeof(buf)) buf[pos++] = '"';
+			if (s) {
+				for (size_t k = 0; k < s->len && pos + 2 < sizeof(buf); k++) {
+					char ch = s->data[k];
+					if (ch == '"' || ch == '\\') {
+						buf[pos++] = '\\';
+						buf[pos++] = ch;
+					} else if (ch == '\n') {
+						buf[pos++] = '\\';
+						buf[pos++] = 'n';
+					} else {
+						buf[pos++] = ch;
+					}
+				}
+			}
+			if (pos + 1 < sizeof(buf)) buf[pos++] = '"';
+			continue;
+		} else if (spec == 'c') {
+			tmp[0] = (char)(unsigned char)(int)(av.type == HW_LUAU_NUM ? av.as.n : 0.0);
+			w = 1;
 		} else if (spec == 'd' || spec == 'i') {
-			w = snprintf(tmp, sizeof(tmp), "%lld", (long long)(av.type == HW_LUAU_NUM ? av.as.n : 0.0));
+			long long iv = (long long)(av.type == HW_LUAU_NUM ? av.as.n : 0.0);
+			if (zero_pad && width > 0) {
+				w = snprintf(tmp, sizeof(tmp), "%0*lld", width, iv);
+			} else if (width > 0) {
+				w = snprintf(tmp, sizeof(tmp), "%*lld", width, iv);
+			} else {
+				w = snprintf(tmp, sizeof(tmp), "%lld", iv);
+			}
+		} else if (spec == 'u') {
+			unsigned long long uv = (unsigned long long)(av.type == HW_LUAU_NUM ? av.as.n : 0.0);
+			w = zero_pad && width > 0 ? snprintf(tmp, sizeof(tmp), "%0*llu", width, uv)
+			                          : snprintf(tmp, sizeof(tmp), "%llu", uv);
 		} else if (spec == 'x') {
-			w = snprintf(tmp, sizeof(tmp), "%llx", (unsigned long long)(av.type == HW_LUAU_NUM ? av.as.n : 0.0));
+			unsigned long long uv = (unsigned long long)(av.type == HW_LUAU_NUM ? av.as.n : 0.0);
+			w = zero_pad && width > 0 ? snprintf(tmp, sizeof(tmp), "%0*llx", width, uv)
+			                          : snprintf(tmp, sizeof(tmp), "%llx", uv);
 		} else if (spec == 'X') {
-			w = snprintf(tmp, sizeof(tmp), "%llX", (unsigned long long)(av.type == HW_LUAU_NUM ? av.as.n : 0.0));
+			unsigned long long uv = (unsigned long long)(av.type == HW_LUAU_NUM ? av.as.n : 0.0);
+			w = zero_pad && width > 0 ? snprintf(tmp, sizeof(tmp), "%0*llX", width, uv)
+			                          : snprintf(tmp, sizeof(tmp), "%llX", uv);
+		} else if (spec == 'g') {
+			double d = av.type == HW_LUAU_NUM ? av.as.n : 0.0;
+			w = (prec >= 0 && prec <= 15) ? snprintf(tmp, sizeof(tmp), "%.*g", prec, d)
+			                              : snprintf(tmp, sizeof(tmp), "%.14g", d);
 		} else if (spec == 'f') {
 			double d = av.type == HW_LUAU_NUM ? av.as.n : 0.0;
 			if (prec >= 0 && prec <= 12) {
@@ -3331,33 +3805,110 @@ static int tbl_insert_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_va
 	*out = hw_luau_nil();
 	if (n < 2 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
 	hw_luau_table *t = a[0].as.t;
+	if (t->frozen) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "attempt to modify a readonly table");
+		return -1;
+	}
 	size_t len = hw_luau_table_len(t);
 	if (n == 2) {
-		hw_luau_table_set_idx(vm, t, (int64_t)(len + 1), a[1]);
-	} else {
-		int64_t pos = (int64_t)arg_num(a, n, 1, (double)(len + 1));
-		if (pos < 1) pos = 1;
-		for (int64_t i = (int64_t)len; i >= pos; i--) {
-			hw_luau_table_set_idx(vm, t, i + 1, hw_luau_table_get_idx(t, i));
-		}
-		hw_luau_table_set_idx(vm, t, pos, a[2]);
+		return hw_luau_table_set_idx(vm, t, (int64_t)(len + 1), a[1]);
 	}
-	return 0;
+	int64_t pos = (int64_t)arg_num(a, n, 1, (double)(len + 1));
+	if (pos < 1) pos = 1;
+	for (int64_t i = (int64_t)len; i >= pos; i--) {
+		if (hw_luau_table_set_idx(vm, t, i + 1, hw_luau_table_get_idx(t, i)) != 0) return -1;
+	}
+	return hw_luau_table_set_idx(vm, t, pos, a[2]);
 }
 
 static int tbl_remove_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
 	*out = hw_luau_nil();
 	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
 	hw_luau_table *t = a[0].as.t;
+	if (t->frozen) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "attempt to modify a readonly table");
+		return -1;
+	}
 	size_t len = hw_luau_table_len(t);
 	if (len == 0) return 0;
 	int64_t pos = (n >= 2) ? (int64_t)arg_num(a, n, 1, (double)len) : (int64_t)len;
 	if (pos < 1 || pos > (int64_t)len) return 0;
 	*out = hw_luau_table_get_idx(t, pos);
 	for (int64_t i = pos; i < (int64_t)len; i++) {
-		hw_luau_table_set_idx(vm, t, i, hw_luau_table_get_idx(t, i + 1));
+		if (hw_luau_table_set_idx(vm, t, i, hw_luau_table_get_idx(t, i + 1)) != 0) return -1;
 	}
-	hw_luau_table_set_idx(vm, t, (int64_t)len, hw_luau_nil());
+	return hw_luau_table_set_idx(vm, t, (int64_t)len, hw_luau_nil());
+}
+
+static int tbl_create_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	int64_t count = (n >= 1) ? (int64_t)arg_num(a, n, 0, 0.0) : 0;
+	if (count > 1048576) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_OOM, "table.create count exceeds limit");
+		return -1;
+	}
+	hw_luau_table *t = hw_luau_table_new(vm);
+	if (!t) return -1;
+	if (count > 0 && n >= 2 && a[1].type != HW_LUAU_NIL) {
+		for (int64_t i = 1; i <= count; i++) {
+			if (vm_step(vm) != 0) return -1;
+			if (hw_luau_table_set_idx(vm, t, i, a[1]) != 0) return -1;
+		}
+	}
+	*out = hw_luau_table_val(t);
+	return 0;
+}
+
+static int tbl_move_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 4 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "table.move expects (a1, f, e, t, [a2])");
+		return -1;
+	}
+	hw_luau_table *src = a[0].as.t;
+	hw_luau_table *dst = (n >= 5 && a[4].type == HW_LUAU_TABLE && a[4].as.t) ? a[4].as.t : src;
+	if (dst->frozen) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "attempt to modify a readonly table");
+		return -1;
+	}
+	int64_t f = (int64_t)arg_num(a, n, 1, 1.0);
+	int64_t e = (int64_t)arg_num(a, n, 2, 0.0);
+	int64_t t = (int64_t)arg_num(a, n, 3, 1.0);
+	if (e >= f) {
+		int64_t count = e - f + 1;
+		if (t > f && dst == src) {
+			for (int64_t i = count - 1; i >= 0; i--) {
+				if (vm_step(vm) != 0) return -1;
+				if (hw_luau_table_set_idx(vm, dst, t + i, hw_luau_table_get_idx(src, f + i)) != 0) return -1;
+			}
+		} else {
+			for (int64_t i = 0; i < count; i++) {
+				if (vm_step(vm) != 0) return -1;
+				if (hw_luau_table_set_idx(vm, dst, t + i, hw_luau_table_get_idx(src, f + i)) != 0) return -1;
+			}
+		}
+	}
+	*out = hw_luau_table_val(dst);
+	return 0;
+}
+
+static int tbl_pack_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	hw_luau_table *t = hw_luau_table_new(vm);
+	if (!t) return -1;
+	for (int i = 0; i < n; i++) {
+		if (a[i].type != HW_LUAU_NIL) {
+			if (hw_luau_table_set_idx(vm, t, (int64_t)(i + 1), a[i]) != 0) return -1;
+		}
+	}
+	if (hw_luau_table_set_str(vm, t, "n", hw_luau_num((double)n)) != 0) return -1;
+	*out = hw_luau_table_val(t);
+	return 0;
+}
+
+static int tbl_unpack_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	(void)a;
+	(void)n;
+	*out = hw_luau_nil();
 	return 0;
 }
 
@@ -3367,18 +3918,20 @@ static int tbl_concat_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_va
 		return 0;
 	}
 	const char *sep = (n >= 2 && a[1].type == HW_LUAU_STR && a[1].as.s) ? a[1].as.s->data : "";
-	size_t sep_len = strlen(sep);
+	size_t sep_len = (n >= 2 && a[1].type == HW_LUAU_STR && a[1].as.s) ? a[1].as.s->len : 0;
 	size_t len = hw_luau_table_len(a[0].as.t);
+	int64_t start_i = (n >= 3) ? (int64_t)arg_num(a, n, 2, 1.0) : 1;
+	int64_t end_i = (n >= 4) ? (int64_t)arg_num(a, n, 3, (double)len) : (int64_t)len;
 	char buf[1024];
 	size_t pos = 0;
-	for (size_t i = 1; i <= len && pos + 1 < sizeof(buf); i++) {
-		if (i > 1 && sep_len > 0) {
+	for (int64_t i = start_i; i <= end_i && pos + 1 < sizeof(buf); i++) {
+		if (i > start_i && sep_len > 0) {
 			size_t avail = sizeof(buf) - 1 - pos;
 			size_t cp = sep_len < avail ? sep_len : avail;
 			memcpy(buf + pos, sep, cp);
 			pos += cp;
 		}
-		hw_luau_str *s = hw_luau_val_tostring(vm, hw_luau_table_get_idx(a[0].as.t, (int64_t)i));
+		hw_luau_str *s = hw_luau_val_tostring(vm, hw_luau_table_get_idx(a[0].as.t, i));
 		if (s) {
 			size_t avail = sizeof(buf) - 1 - pos;
 			size_t cp = s->len < avail ? s->len : avail;
@@ -3407,10 +3960,177 @@ static int tbl_find_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val 
 	return 0;
 }
 
-static int tbl_clear_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+static int std_next(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_luau_val *out) {
+	(void)vm;
+	(void)args;
+	(void)nargs;
+	*out = hw_luau_nil();
+	return 0;
+}
+
+static int std_xpcall(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_luau_val *out) {
+	(void)vm;
+	(void)args;
+	(void)nargs;
+	*out = hw_luau_bool(0);
+	return 0;
+}
+
+static int std_select(hw_luau_vm *vm, const hw_luau_val *args, int nargs, hw_luau_val *out) {
+	(void)vm;
+	(void)args;
+	(void)nargs;
+	*out = hw_luau_nil();
+	return 0;
+}
+
+static int str_byte_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
 	(void)vm;
 	*out = hw_luau_nil();
-	if (n >= 1 && a[0].type == HW_LUAU_TABLE && a[0].as.t) a[0].as.t->count = 0;
+	if (n < 1 || a[0].type != HW_LUAU_STR || !a[0].as.s) return 0;
+	int64_t len = (int64_t)a[0].as.s->len;
+	int64_t idx = (n >= 2) ? (int64_t)arg_num(a, n, 1, 1.0) : 1;
+	if (idx < 0) idx = len + idx + 1;
+	if (idx < 1 || idx > len) return 0;
+	*out = hw_luau_num((double)(unsigned char)a[0].as.s->data[idx - 1]);
+	return 0;
+}
+
+static int str_char_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	char buf[MAX_CALL_ARGS + 1];
+	int count = n > MAX_CALL_ARGS ? MAX_CALL_ARGS : n;
+	for (int i = 0; i < count; i++) {
+		int v = (int)arg_num(a, n, i, 0.0);
+		if (v < 0 || v > 255) {
+			hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "bad argument to 'string.char' (value out of range)");
+			return -1;
+		}
+		buf[i] = (char)(unsigned char)v;
+	}
+	hw_luau_str *res = hw_luau_str_new(vm, buf, (size_t)count);
+	*out = res ? hw_luau_str_val(res) : hw_luau_nil();
+	return res ? 0 : -1;
+}
+
+static int str_rep_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	if (n < 2 || a[0].type != HW_LUAU_STR || !a[0].as.s) {
+		*out = hw_luau_str_val(hw_luau_str_from_cstr(vm, ""));
+		return 0;
+	}
+	int64_t count = (int64_t)arg_num(a, n, 1, 0.0);
+	if (count <= 0) {
+		*out = hw_luau_str_val(hw_luau_str_from_cstr(vm, ""));
+		return 0;
+	}
+	const char *sep = (n >= 3 && a[2].type == HW_LUAU_STR && a[2].as.s) ? a[2].as.s->data : "";
+	size_t sep_len = (n >= 3 && a[2].type == HW_LUAU_STR && a[2].as.s) ? a[2].as.s->len : 0;
+	size_t slen = a[0].as.s->len;
+	size_t max_len = MAX_OUT_BUF;
+	if ((size_t)count > max_len / (slen + sep_len + 1)) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_OOM, "string.rep result exceeds limit");
+		return -1;
+	}
+	size_t total = (size_t)count * slen + (size_t)(count - 1) * sep_len;
+	hw_luau_str *res = hw_luau_str_new(vm, NULL, total);
+	if (!res) return -1;
+	size_t pos = 0;
+	for (int64_t i = 0; i < count; i++) {
+		if (i > 0 && sep_len > 0) {
+			memcpy(res->data + pos, sep, sep_len);
+			pos += sep_len;
+		}
+		if (slen > 0) {
+			memcpy(res->data + pos, a[0].as.s->data, slen);
+			pos += slen;
+		}
+	}
+	res->data[total] = '\0';
+	res->hash = fnv1a_hash(res->data, total);
+	*out = hw_luau_str_val(res);
+	return 0;
+}
+
+static int str_reverse_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	if (n < 1 || a[0].type != HW_LUAU_STR || !a[0].as.s) {
+		*out = hw_luau_str_val(hw_luau_str_from_cstr(vm, ""));
+		return 0;
+	}
+	size_t len = a[0].as.s->len;
+	hw_luau_str *res = hw_luau_str_new(vm, NULL, len);
+	if (!res) return -1;
+	for (size_t i = 0; i < len; i++) res->data[i] = a[0].as.s->data[len - 1 - i];
+	res->data[len] = '\0';
+	res->hash = fnv1a_hash(res->data, len);
+	*out = hw_luau_str_val(res);
+	return 0;
+}
+
+static int tbl_clear_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n >= 1 && a[0].type == HW_LUAU_TABLE && a[0].as.t) {
+		if (a[0].as.t->frozen) {
+			hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "attempt to modify a readonly table");
+			return -1;
+		}
+		a[0].as.t->count = 0;
+	}
+	return 0;
+}
+
+static int tbl_freeze_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "table.freeze expects a table");
+		return -1;
+	}
+	a[0].as.t->frozen = 1;
+	*out = a[0];
+	return 0;
+}
+
+static int tbl_isfrozen_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	int fr = (n >= 1 && a[0].type == HW_LUAU_TABLE && a[0].as.t) ? a[0].as.t->frozen : 0;
+	*out = hw_luau_bool(fr);
+	return 0;
+}
+
+static int tbl_sort_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
+	hw_luau_table *t = a[0].as.t;
+	if (t->frozen) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "attempt to modify a readonly table");
+		return -1;
+	}
+	size_t len = hw_luau_table_len(t);
+	if (len <= 1) return 0;
+	int has_cmp = (n >= 2 && (a[1].type == HW_LUAU_FUNC || a[1].type == HW_LUAU_CFUNC));
+	for (size_t i = 2; i <= len; i++) {
+		hw_luau_val key = hw_luau_table_get_idx(t, (int64_t)i);
+		size_t j = i;
+		while (j > 1) {
+			if (vm_step(vm) != 0) return -1;
+			hw_luau_val prev = hw_luau_table_get_idx(t, (int64_t)(j - 1));
+			int less = 0;
+			if (has_cmp) {
+				hw_luau_val cargs[2] = {key, prev};
+				hw_luau_val cres = hw_luau_nil();
+				if (hw_luau_vm_call(vm, a[1], cargs, 2, &cres) != HW_LUAU_OK) return -1;
+				less = hw_luau_val_truthy(cres);
+			} else if (key.type == HW_LUAU_NUM && prev.type == HW_LUAU_NUM) {
+				less = key.as.n < prev.as.n;
+			} else if (key.type == HW_LUAU_STR && prev.type == HW_LUAU_STR && key.as.s && prev.as.s) {
+				less = strcmp(key.as.s->data, prev.as.s->data) < 0;
+			} else {
+				hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "invalid order comparison in table.sort");
+				return -1;
+			}
+			if (!less) break;
+			if (hw_luau_table_set_idx(vm, t, (int64_t)j, prev) != 0) return -1;
+			j--;
+		}
+		if (hw_luau_table_set_idx(vm, t, (int64_t)j, key) != 0) return -1;
+	}
 	return 0;
 }
 
@@ -3430,6 +4150,95 @@ static int tbl_clone_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val
 	return 0;
 }
 
+static uint32_t to_u32(double d) {
+	if (is_nan_d(d) || is_inf_d(d)) return 0u;
+	return (uint32_t)(int64_t)d;
+}
+
+static int bit32_band_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	uint32_t r = 0xFFFFFFFFu;
+	for (int i = 0; i < n; i++) r &= to_u32(arg_num(a, n, i, 0.0));
+	*out = hw_luau_num((double)r);
+	return 0;
+}
+
+static int bit32_bor_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	uint32_t r = 0u;
+	for (int i = 0; i < n; i++) r |= to_u32(arg_num(a, n, i, 0.0));
+	*out = hw_luau_num((double)r);
+	return 0;
+}
+
+static int bit32_bxor_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	uint32_t r = 0u;
+	for (int i = 0; i < n; i++) r ^= to_u32(arg_num(a, n, i, 0.0));
+	*out = hw_luau_num((double)r);
+	return 0;
+}
+
+static int bit32_bnot_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	*out = hw_luau_num((double)(~to_u32(arg_num(a, n, 0, 0.0))));
+	return 0;
+}
+
+static int bit32_lshift_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	uint32_t x = to_u32(arg_num(a, n, 0, 0.0));
+	int disp = (int)arg_num(a, n, 1, 0.0);
+	if (disp >= 32 || disp <= -32) {
+		*out = hw_luau_num(0.0);
+	} else if (disp >= 0) {
+		*out = hw_luau_num((double)(x << disp));
+	} else {
+		*out = hw_luau_num((double)(x >> (-disp)));
+	}
+	return 0;
+}
+
+static int bit32_rshift_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	uint32_t x = to_u32(arg_num(a, n, 0, 0.0));
+	int disp = (int)arg_num(a, n, 1, 0.0);
+	if (disp >= 32 || disp <= -32) {
+		*out = hw_luau_num(0.0);
+	} else if (disp >= 0) {
+		*out = hw_luau_num((double)(x >> disp));
+	} else {
+		*out = hw_luau_num((double)(x << (-disp)));
+	}
+	return 0;
+}
+
+static int bit32_arshift_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	int32_t x = (int32_t)to_u32(arg_num(a, n, 0, 0.0));
+	int disp = (int)arg_num(a, n, 1, 0.0);
+	if (disp >= 32) {
+		*out = hw_luau_num((double)(x < 0 ? 0xFFFFFFFFu : 0u));
+	} else if (disp <= -32) {
+		*out = hw_luau_num(0.0);
+	} else if (disp >= 0) {
+		uint32_t ux = (uint32_t)x;
+		uint32_t r = (ux >> disp) | (x < 0 && disp > 0 ? (0xFFFFFFFFu << (32 - disp)) : 0u);
+		*out = hw_luau_num((double)r);
+	} else {
+		*out = hw_luau_num((double)(((uint32_t)x) << (-disp)));
+	}
+	return 0;
+}
+
+static int bit32_btest_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	uint32_t r = 0xFFFFFFFFu;
+	for (int i = 0; i < n; i++) r &= to_u32(arg_num(a, n, i, 0.0));
+	*out = hw_luau_bool(r != 0u);
+	return 0;
+}
+
 static void register_stdlib(hw_luau_vm *vm) {
 	hw_luau_vm_set_global(vm, "print", hw_luau_cfunc_val(std_print));
 	hw_luau_vm_set_global(vm, "warn", hw_luau_cfunc_val(std_warn));
@@ -3440,10 +4249,18 @@ static void register_stdlib(hw_luau_vm *vm) {
 	hw_luau_vm_set_global(vm, "error", hw_luau_cfunc_val(std_error));
 	hw_luau_vm_set_global(vm, "assert", hw_luau_cfunc_val(std_assert));
 	hw_luau_vm_set_global(vm, "pcall", hw_luau_cfunc_val(std_pcall));
+	hw_luau_vm_set_global(vm, "xpcall", hw_luau_cfunc_val(std_xpcall));
+	hw_luau_vm_set_global(vm, "unpack", hw_luau_cfunc_val(tbl_unpack_fn));
 	hw_luau_vm_set_global(vm, "pairs", hw_luau_cfunc_val(std_pairs));
 	hw_luau_vm_set_global(vm, "ipairs", hw_luau_cfunc_val(std_ipairs));
 	hw_luau_vm_set_global(vm, "setmetatable", hw_luau_cfunc_val(std_setmetatable));
 	hw_luau_vm_set_global(vm, "getmetatable", hw_luau_cfunc_val(std_getmetatable));
+	hw_luau_vm_set_global(vm, "rawget", hw_luau_cfunc_val(std_rawget));
+	hw_luau_vm_set_global(vm, "rawset", hw_luau_cfunc_val(std_rawset));
+	hw_luau_vm_set_global(vm, "rawequal", hw_luau_cfunc_val(std_rawequal));
+	hw_luau_vm_set_global(vm, "rawlen", hw_luau_cfunc_val(std_rawlen));
+	hw_luau_vm_set_global(vm, "next", hw_luau_cfunc_val(std_next));
+	hw_luau_vm_set_global(vm, "select", hw_luau_cfunc_val(std_select));
 
 	// math
 	hw_luau_table *mt = hw_luau_table_new(vm);
@@ -3456,6 +4273,14 @@ static void register_stdlib(hw_luau_vm *vm) {
 		hw_luau_table_set_str(vm, mt, "cos", hw_luau_cfunc_val(math_cos_fn));
 		hw_luau_table_set_str(vm, mt, "tan", hw_luau_cfunc_val(math_tan_fn));
 		hw_luau_table_set_str(vm, mt, "atan2", hw_luau_cfunc_val(math_atan2_fn));
+		hw_luau_table_set_str(vm, mt, "atan", hw_luau_cfunc_val(math_atan_fn));
+		hw_luau_table_set_str(vm, mt, "asin", hw_luau_cfunc_val(math_asin_fn));
+		hw_luau_table_set_str(vm, mt, "acos", hw_luau_cfunc_val(math_acos_fn));
+		hw_luau_table_set_str(vm, mt, "modf", hw_luau_cfunc_val(math_modf_fn));
+		hw_luau_table_set_str(vm, mt, "lerp", hw_luau_cfunc_val(math_lerp_fn));
+		hw_luau_table_set_str(vm, mt, "map", hw_luau_cfunc_val(math_map_fn));
+		hw_luau_table_set_str(vm, mt, "isnan", hw_luau_cfunc_val(math_isnan_fn));
+		hw_luau_table_set_str(vm, mt, "isinf", hw_luau_cfunc_val(math_isinf_fn));
 		hw_luau_table_set_str(vm, mt, "pow", hw_luau_cfunc_val(math_pow_fn));
 		hw_luau_table_set_str(vm, mt, "exp", hw_luau_cfunc_val(math_exp_fn));
 		hw_luau_table_set_str(vm, mt, "log", hw_luau_cfunc_val(math_log_fn));
@@ -3484,6 +4309,10 @@ static void register_stdlib(hw_luau_vm *vm) {
 		hw_luau_table_set_str(vm, st, "find", hw_luau_cfunc_val(str_find_fn));
 		hw_luau_table_set_str(vm, st, "format", hw_luau_cfunc_val(str_format_fn));
 		hw_luau_table_set_str(vm, st, "split", hw_luau_cfunc_val(str_split_fn));
+		hw_luau_table_set_str(vm, st, "byte", hw_luau_cfunc_val(str_byte_fn));
+		hw_luau_table_set_str(vm, st, "char", hw_luau_cfunc_val(str_char_fn));
+		hw_luau_table_set_str(vm, st, "rep", hw_luau_cfunc_val(str_rep_fn));
+		hw_luau_table_set_str(vm, st, "reverse", hw_luau_cfunc_val(str_reverse_fn));
 		hw_luau_vm_set_global(vm, "string", hw_luau_table_val(st));
 	}
 
@@ -3496,7 +4325,28 @@ static void register_stdlib(hw_luau_vm *vm) {
 		hw_luau_table_set_str(vm, tt, "find", hw_luau_cfunc_val(tbl_find_fn));
 		hw_luau_table_set_str(vm, tt, "clear", hw_luau_cfunc_val(tbl_clear_fn));
 		hw_luau_table_set_str(vm, tt, "clone", hw_luau_cfunc_val(tbl_clone_fn));
+		hw_luau_table_set_str(vm, tt, "freeze", hw_luau_cfunc_val(tbl_freeze_fn));
+		hw_luau_table_set_str(vm, tt, "isfrozen", hw_luau_cfunc_val(tbl_isfrozen_fn));
+		hw_luau_table_set_str(vm, tt, "sort", hw_luau_cfunc_val(tbl_sort_fn));
+		hw_luau_table_set_str(vm, tt, "create", hw_luau_cfunc_val(tbl_create_fn));
+		hw_luau_table_set_str(vm, tt, "move", hw_luau_cfunc_val(tbl_move_fn));
+		hw_luau_table_set_str(vm, tt, "pack", hw_luau_cfunc_val(tbl_pack_fn));
+		hw_luau_table_set_str(vm, tt, "unpack", hw_luau_cfunc_val(tbl_unpack_fn));
 		hw_luau_vm_set_global(vm, "table", hw_luau_table_val(tt));
+	}
+
+	// bit32
+	hw_luau_table *bt = hw_luau_table_new(vm);
+	if (bt) {
+		hw_luau_table_set_str(vm, bt, "band", hw_luau_cfunc_val(bit32_band_fn));
+		hw_luau_table_set_str(vm, bt, "bor", hw_luau_cfunc_val(bit32_bor_fn));
+		hw_luau_table_set_str(vm, bt, "bxor", hw_luau_cfunc_val(bit32_bxor_fn));
+		hw_luau_table_set_str(vm, bt, "bnot", hw_luau_cfunc_val(bit32_bnot_fn));
+		hw_luau_table_set_str(vm, bt, "lshift", hw_luau_cfunc_val(bit32_lshift_fn));
+		hw_luau_table_set_str(vm, bt, "rshift", hw_luau_cfunc_val(bit32_rshift_fn));
+		hw_luau_table_set_str(vm, bt, "arshift", hw_luau_cfunc_val(bit32_arshift_fn));
+		hw_luau_table_set_str(vm, bt, "btest", hw_luau_cfunc_val(bit32_btest_fn));
+		hw_luau_vm_set_global(vm, "bit32", hw_luau_table_val(bt));
 	}
 	// Sandbox invariant: os, io, require, dofile, loadfile, debug, package are NEVER registered.
 }
@@ -3542,9 +4392,12 @@ void hw_luau_vm_free(hw_luau_vm *vm) {
 			free(t);
 			break;
 		}
-		case OBJ_FUNC:
-			free(o);
+		case OBJ_FUNC: {
+			hw_luau_func *f = (hw_luau_func *)o;
+			if (f->owns_node && f->fn_node) free((void *)f->fn_node);
+			free(f);
 			break;
+		}
 		case OBJ_ENV: {
 			luau_env *e = (luau_env *)o;
 			for (size_t i = 0; i < e->count; i++) free(e->slots[i].name);
@@ -3561,6 +4414,12 @@ void hw_luau_vm_free(hw_luau_vm *vm) {
 		hw_luau_program_free(op->prog);
 		free(op);
 		op = next;
+	}
+	delayed_thread *dt = vm->delayed_head;
+	while (dt) {
+		delayed_thread *next = dt->next;
+		free(dt);
+		dt = next;
 	}
 	free(vm->output);
 	free(vm);
@@ -3607,16 +4466,211 @@ double hw_luau_vm_dt(const hw_luau_vm *vm) {
 	return vm ? vm->dt : 0.0;
 }
 
-hw_luau_err hw_luau_vm_exec_program(hw_luau_vm *vm, const hw_luau_program *prog) {
+static void ensure_env_fallback(hw_luau_vm *vm, hw_luau_table *env) {
+	if (!vm || !env || env->mt) return;
+	hw_luau_table *mt = hw_luau_table_new(vm);
+	if (!mt) return;
+	hw_luau_table_set_str(vm, mt, "__index", hw_luau_table_val(vm->globals));
+	hw_luau_table_set_metatable(env, mt);
+}
+
+hw_luau_err hw_luau_vm_load_program(hw_luau_vm *vm, const hw_luau_program *prog, const char *chunkname,
+                                    hw_luau_table *env, hw_luau_val *out_fn) {
+	(void)chunkname;
+	if (!vm || !prog || !prog->root || !out_fn) return HW_LUAU_ERR_INVALID;
+	*out_fn = hw_luau_nil();
+	if (env) ensure_env_fallback(vm, env);
+	ast_node *fn_node = hw_luau_alloc(vm, sizeof(*fn_node));
+	if (!fn_node) return vm->status != HW_LUAU_OK ? vm->status : HW_LUAU_ERR_OOM;
+	fn_node->kind = AST_FUNC;
+	fn_node->line = 1;
+	fn_node->u.fn.body = prog->root;
+	hw_luau_func *f = hw_luau_alloc(vm, sizeof(*f));
+	if (!f) {
+		hw_luau_free(vm, fn_node, sizeof(*fn_node));
+		return vm->status != HW_LUAU_OK ? vm->status : HW_LUAU_ERR_OOM;
+	}
+	f->hdr.kind = OBJ_FUNC;
+	f->hdr.next = vm->objs;
+	vm->objs = &f->hdr;
+	f->fn_node = fn_node;
+	f->closure = NULL;
+	f->fenv = env;
+	f->owns_node = 1;
+	out_fn->type = HW_LUAU_FUNC;
+	out_fn->as.f = f;
+	return HW_LUAU_OK;
+}
+
+hw_luau_err hw_luau_vm_exec_program_env(hw_luau_vm *vm, const hw_luau_program *prog, const char *chunkname,
+                                        hw_luau_table *env, hw_luau_val *out) {
+	(void)chunkname;
 	if (!vm || !prog || !prog->root) return HW_LUAU_ERR_INVALID;
+	if (out) *out = hw_luau_nil();
 	hw_luau_vm_clear_error(vm);
 	vm->steps_used = 0;
+	if (env) ensure_env_fallback(vm, env);
 	luau_env *root_env = env_new(vm, NULL);
 	if (!root_env) return vm->status;
+	hw_luau_table *prev_fenv = vm->active_fenv;
+	if (env) vm->active_fenv = env;
 	luau_ret ret;
 	memset(&ret, 0, sizeof(ret));
-	(void)eval_block(vm, root_env, prog->root, &ret);
+	flow_kind fk = eval_block(vm, root_env, prog->root, &ret);
+	vm->active_fenv = prev_fenv;
+	if (out && fk == FLOW_RETURN && ret.count > 0) *out = ret.vals[0];
 	return vm->status;
+}
+
+hw_luau_err hw_luau_vm_exec_program_env_async(hw_luau_vm *vm, const hw_luau_program *prog, const char *chunkname,
+                                              hw_luau_table *env) {
+	return hw_luau_vm_exec_program_env(vm, prog, chunkname, env, NULL);
+}
+
+hw_luau_err hw_luau_vm_exec_program_async(hw_luau_vm *vm, const hw_luau_program *prog) {
+	return hw_luau_vm_exec_program_env(vm, prog, "script", NULL, NULL);
+}
+
+hw_luau_err hw_luau_vm_exec_program(hw_luau_vm *vm, const hw_luau_program *prog) {
+	return hw_luau_vm_exec_program_env(vm, prog, "script", NULL, NULL);
+}
+
+int hw_luau_vm_is_yieldable(const hw_luau_vm *vm) {
+	(void)vm;
+	return 0;
+}
+
+int hw_luau_vm_yield_wait(hw_luau_vm *vm, double duration_sec) {
+	(void)vm;
+	(void)duration_sec;
+	return 0;
+}
+
+int hw_luau_vm_yield_signal(hw_luau_vm *vm, hw_luau_val sig) {
+	(void)vm;
+	(void)sig;
+	return 0;
+}
+
+hw_luau_err hw_luau_vm_spawn_thread(hw_luau_vm *vm, hw_luau_val fn, const hw_luau_val *args, int nargs,
+                                    hw_luau_val *out) {
+	return hw_luau_vm_call(vm, fn, args, nargs, out);
+}
+
+uint64_t hw_luau_vm_spawn_thread_id(hw_luau_vm *vm, hw_luau_val fn, const hw_luau_val *args, int nargs,
+                                    hw_luau_err *out_err) {
+	hw_luau_err rc = hw_luau_vm_call(vm, fn, args, nargs, NULL);
+	if (out_err) *out_err = rc;
+	return 0;
+}
+
+uint64_t hw_luau_vm_delay_thread(hw_luau_vm *vm, double delay_sec, hw_luau_val fn, const hw_luau_val *args, int nargs) {
+	if (!vm || (fn.type != HW_LUAU_FUNC && fn.type != HW_LUAU_CFUNC)) return 0;
+	if (vm->delayed_count >= HW_LUAU_MAX_YIELDED_THREADS) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_RUNTIME, "yielded thread limit exceeded (%u)",
+		                     (unsigned)HW_LUAU_MAX_YIELDED_THREADS);
+		return 0;
+	}
+	delayed_thread *dt = calloc(1, sizeof(*dt));
+	if (!dt) {
+		hw_luau_vm_set_error(vm, HW_LUAU_ERR_OOM, "failed to allocate delayed thread");
+		return 0;
+	}
+	double dur = (!is_nan_d(delay_sec) && !is_inf_d(delay_sec) && delay_sec > 0.0) ? delay_sec : 0.0;
+	dt->id = ++vm->next_thread_id;
+	dt->wake_time = vm->sim_time + dur;
+	dt->fn = fn;
+	dt->nargs = (nargs > 0 && args) ? (nargs > MAX_CALL_ARGS ? MAX_CALL_ARGS : nargs) : 0;
+	for (int i = 0; i < dt->nargs; i++) dt->args[i] = args[i];
+	dt->next = NULL;
+	if (!vm->delayed_head) {
+		vm->delayed_head = dt;
+	} else {
+		delayed_thread *tail = vm->delayed_head;
+		while (tail->next) tail = tail->next;
+		tail->next = dt;
+	}
+	vm->delayed_count++;
+	return dt->id;
+}
+
+int hw_luau_vm_cancel_thread(hw_luau_vm *vm, uint64_t thread_id) {
+	if (!vm || thread_id == 0) return 0;
+	delayed_thread **pp = &vm->delayed_head;
+	while (*pp) {
+		delayed_thread *cur = *pp;
+		if (cur->id == thread_id) {
+			if (vm->resume_depth > 0) {
+				cur->cancelled = 1;
+				return 1;
+			}
+			*pp = cur->next;
+			if (vm->delayed_count > 0) vm->delayed_count--;
+			free(cur);
+			return 1;
+		}
+		pp = &cur->next;
+	}
+	return 0;
+}
+
+hw_luau_err hw_luau_vm_resume_due_threads(hw_luau_vm *vm, double sim_time, double dt) {
+	if (!vm) return HW_LUAU_ERR_INVALID;
+	vm->sim_time = sim_time;
+	if (dt > 0.0) vm->dt = dt;
+	if (!vm->delayed_head) return HW_LUAU_OK;
+
+	delayed_thread *due_head = NULL;
+	delayed_thread **due_tail = &due_head;
+	delayed_thread *keep_head = NULL;
+	delayed_thread **keep_tail = &keep_head;
+	size_t keep_count = 0;
+
+	delayed_thread *cur = vm->delayed_head;
+	while (cur) {
+		delayed_thread *next = cur->next;
+		cur->next = NULL;
+		if (cur->cancelled) {
+			free(cur);
+		} else if (cur->wake_time <= sim_time + 1e-12) {
+			*due_tail = cur;
+			due_tail = &cur->next;
+		} else {
+			*keep_tail = cur;
+			keep_tail = &cur->next;
+			keep_count++;
+		}
+		cur = next;
+	}
+	vm->delayed_head = keep_head;
+	vm->delayed_count = keep_count;
+
+	vm->resume_depth++;
+	hw_luau_err first_err = HW_LUAU_OK;
+	cur = due_head;
+	while (cur) {
+		delayed_thread *next = cur->next;
+		if (!cur->cancelled) {
+			hw_luau_err rc = hw_luau_vm_call(vm, cur->fn, cur->args, cur->nargs, NULL);
+			if (rc < 0 && first_err == HW_LUAU_OK) first_err = rc;
+		}
+		free(cur);
+		cur = next;
+	}
+	vm->resume_depth--;
+	return first_err;
+}
+
+hw_luau_err hw_luau_vm_resume_signal_waiters(hw_luau_vm *vm, hw_luau_val sig, const hw_luau_val *args, int nargs) {
+	(void)sig;
+	(void)args;
+	(void)nargs;
+	if (!vm) return HW_LUAU_ERR_INVALID;
+	return HW_LUAU_OK;
+}
+
+size_t hw_luau_vm_yielded_thread_count(const hw_luau_vm *vm) {
+	return vm ? vm->delayed_count : 0;
 }
 
 hw_luau_err hw_luau_vm_exec(hw_luau_vm *vm, const char *src, size_t len) {
@@ -3754,14 +4808,15 @@ hw_luau_script *hw_luau_load_source(hw_luau_vm *vm, const char *name, const char
 	return s;
 }
 
-hw_luau_err hw_luau_step(hw_luau_vm *vm, hw_luau_script *script, uint64_t step_budget) {
+hw_luau_err hw_luau_step_env(hw_luau_vm *vm, hw_luau_script *script, uint64_t step_budget, hw_luau_table *env) {
 	if (!vm || !script) return HW_LUAU_ERR_INVALID;
 	if (script->failed) return script->status;
 	if (step_budget > 0) hw_luau_vm_set_step_budget(vm, step_budget);
 	hw_luau_vm_reset_budget(vm);
 	if (!script->started) {
 		script->started = 1;
-		hw_luau_err rc = hw_luau_vm_exec_program(vm, script->prog);
+		hw_luau_err rc = env ? hw_luau_vm_exec_program_env_async(vm, script->prog, script->name, env)
+		                     : hw_luau_vm_exec_program_env_async(vm, script->prog, script->name, NULL);
 		script->status = rc;
 		if (rc != HW_LUAU_OK) {
 			script->failed = 1;
@@ -3770,6 +4825,10 @@ hw_luau_err hw_luau_step(hw_luau_vm *vm, hw_luau_script *script, uint64_t step_b
 		return rc;
 	}
 	return HW_LUAU_OK;
+}
+
+hw_luau_err hw_luau_step(hw_luau_vm *vm, hw_luau_script *script, uint64_t step_budget) {
+	return hw_luau_step_env(vm, script, step_budget, NULL);
 }
 
 hw_luau_err hw_luau_script_status(const hw_luau_script *script) {

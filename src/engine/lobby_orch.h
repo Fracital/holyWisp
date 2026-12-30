@@ -76,7 +76,11 @@ typedef struct hw_lobby_script_blob {
 	char *name;
 	uint8_t *bytecode;
 	size_t len;
+	int32_t instance_ref;
+	int32_t parent_ref;
 	uint8_t kind;
+	uint8_t disabled;
+	uint8_t auto_run;
 } hw_lobby_script_blob;
 
 // Immutable after load; refcount is guarded by the owning hw_lobby_template_cache mutex.
@@ -327,6 +331,32 @@ int hw_lobby_orch_destroy_lobby(hw_lobby_orch *orch, uint64_t lobby_id);
 // with hw_lobby_orch_tick(). Returns 0 on success, -1 on error.
 int hw_lobby_orch_exec_lua(hw_lobby_orch *orch, uint64_t lobby_id, const char *code, size_t code_len, char *out,
                            size_t out_cap, char *err, size_t err_cap);
+
+// Optional callback invoked when a lobby's server Luau VM emits a replication mutation or
+// RemoteEvent FireClient/FireAllClients call.
+typedef void (*hw_lobby_mutation_fn)(void *ctx, uint64_t lobby_id, const char *kind, int32_t instance_ref,
+                                     const char *class_name, const char *name, const char *prop_name,
+                                     const char *value_str);
+
+// Gameplay hooks for rcc_rooms.c to forward player lifecycle, movement, remote events, and tool
+// activation into a lobby's live server Luau VM. Caller must serialize access with
+// hw_lobby_orch_tick(). All return 0 on success, -1 on error.
+int hw_lobby_orch_player_join(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, const char *name);
+int hw_lobby_orch_player_leave(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id);
+int hw_lobby_orch_player_respawn(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id);
+int hw_lobby_orch_player_move(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, float x, float y, float z,
+                              float yaw);
+int hw_lobby_orch_fire_remote(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t remote_ref,
+                              const char *remote_name, const char *args_json);
+int hw_lobby_orch_invoke_remote_func(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t remote_ref,
+                                     const char *remote_name, const char *args_json, char *out_json, size_t out_cap);
+int hw_lobby_orch_fire_tool_activated(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t tool_ref,
+                                      const char *tool_name);
+int hw_lobby_orch_fire_click_detector(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t detector_ref,
+                                      const char *detector_name);
+int hw_lobby_orch_fire_proximity_prompt(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t prompt_ref,
+                                        const char *prompt_name);
+int hw_lobby_orch_set_mutation_cb(hw_lobby_orch *orch, uint64_t lobby_id, hw_lobby_mutation_fn cb, void *ctx);
 
 // O(1) lookup by lobby_id. Returns NULL if not found.
 hw_lobby *hw_lobby_orch_find(hw_lobby_orch *orch, uint64_t lobby_id);

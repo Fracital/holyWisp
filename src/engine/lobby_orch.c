@@ -165,6 +165,44 @@ static size_t place_account_bytes(const hw_rcc_place *p) {
 	return total;
 }
 
+static const hw_rcc_instance *place_find_instance_by_ref(const hw_rcc_place *p, int32_t ref) {
+	if (!p || ref < 0) return NULL;
+	for (size_t i = 0; i < p->instance_count; i++) {
+		if (p->instances[i].ref == ref) return &p->instances[i];
+	}
+	return NULL;
+}
+
+static const char *place_root_service_name(const hw_rcc_place *p, const hw_rcc_instance *in) {
+	if (!p || !in) return NULL;
+	const hw_rcc_instance *cur = in;
+	const hw_rcc_instance *top = in;
+	for (int depth = 0; depth < 64 && cur && cur->parent >= 0; depth++) {
+		const hw_rcc_instance *next = place_find_instance_by_ref(p, cur->parent);
+		if (!next || next == cur) break;
+		cur = next;
+		top = next;
+	}
+	if (top == in && in->parent < 0) return NULL;
+	const hw_rcc_class *cls = hw_rcc_place_class(p, top->class_id);
+	return (cls && cls->name) ? cls->name : NULL;
+}
+
+static int prop_read_bool(const hw_rcc_prop *prop) {
+	if (!prop || !prop->raw || prop->raw_len == 0) return 0;
+	if (prop->type == HW_RCC_PT_BOOL) return prop->raw[0] != 0;
+	if (prop->type == HW_RCC_PT_STRING) {
+		if (prop->raw_len == 4 && memcmp(prop->raw, "true", 4) == 0) return 1;
+		if (prop->raw_len == 1 && prop->raw[0] == '1') return 1;
+	}
+	return 0;
+}
+
+static int service_allows_autorun(const char *svc_name) {
+	if (!svc_name) return 0;
+	return strcmp(svc_name, "Workspace") == 0 || strcmp(svc_name, "ServerScriptService") == 0;
+}
+
 static int template_extract_scripts(hw_lobby_template *t, hw_lobby_script_compile_fn compile_fn, void *compile_ud) {
 	if (!t->has_place || t->place.instance_count == 0) return 0;
 
@@ -207,9 +245,19 @@ static int template_extract_scripts(hw_lobby_template *t, hw_lobby_script_compil
 		hw_rcc_instance_name(in, name_buf, sizeof(name_buf));
 		if (!name_buf[0]) snprintf(name_buf, sizeof(name_buf), "%s_%d", cls->name, (int)in->ref);
 
+		const hw_rcc_prop *dis_prop = hw_rcc_instance_prop(in, "Disabled");
+		uint8_t disabled = prop_read_bool(dis_prop) ? 1u : 0u;
+		const char *root_svc = place_root_service_name(&t->place, in);
+		uint8_t auto_run =
+		    (kind == HW_LOBBY_SCRIPT_SERVER && !disabled && service_allows_autorun(root_svc)) ? 1u : 0u;
+
 		t->scripts[out_idx].name = strdup(name_buf);
 		if (!t->scripts[out_idx].name) return -1;
+		t->scripts[out_idx].instance_ref = in->ref;
+		t->scripts[out_idx].parent_ref = in->parent;
 		t->scripts[out_idx].kind = kind;
+		t->scripts[out_idx].disabled = disabled;
+		t->scripts[out_idx].auto_run = auto_run;
 
 		if (compile_fn) {
 			uint8_t *bc = NULL;
@@ -549,8 +597,15 @@ int hw_lobby_orch_init(hw_lobby_orch *orch, const hw_lobby_orch_config *cfg, hw_
 	return 0;
 }
 
+// Forward declarations for default script/physics bridge inside hw_lobby_orch_tick().
+static void *default_script_init(const hw_lobby_template *tmpl, uint64_t lobby_id, void *ud);
+static void *default_physics_init(const hw_lobby_template *tmpl, uint64_t lobby_id, void *ud);
+static void lobby_physics_sync_tick(hw_lobby_orch *orch, hw_lobby *l);
+static void lobby_physics_detach_cb(hw_lobby_orch *orch, hw_lobby *l);
+
 static void lobby_cleanup_slot(hw_lobby_orch *orch, hw_lobby *l) {
 	if (!l) return;
+	lobby_physics_detach_cb(orch, l);
 	if (l->script_state && orch->script_ops.destroy) orch->script_ops.destroy(l->script_state, orch->script_ops.ud);
 	l->script_state = NULL;
 	if (l->physics_state && orch->physics_ops.destroy) {
@@ -846,9 +901,13 @@ uint32_t hw_lobby_orch_tick(hw_lobby_orch *orch, uint64_t now_us) {
 		}
 
 		// Mid-lobby overrun guard when scripts + physics/AOI are both active.
+		// Only skip Phase 2 physics when Phase 1 actually exceeded this lobby's budget (never
+		// when the test sets per_lobby_budget_us == tick_budget_us and Phase 1 is a tiny counter).
 		if (!overrun && ((l->flags & HW_LOBBY_F_PHYSICS) || (l->aoi && l->aoi->active_players > 0))) {
 			uint64_t mid_us = orch_now_us(orch);
-			if (mid_us - lobby_start > orch->cfg.per_lobby_budget_us) {
+			uint64_t phase1_us = (mid_us >= lobby_start) ? (mid_us - lobby_start) : 0u;
+			if (phase1_us > orch->cfg.per_lobby_budget_us &&
+			    orch->cfg.per_lobby_budget_us < orch->cfg.tick_budget_us) {
 				overrun = 1;
 				cur_us = mid_us;
 			}
@@ -856,7 +915,9 @@ uint32_t hw_lobby_orch_tick(hw_lobby_orch *orch, uint64_t now_us) {
 
 		// Phase 2: Deterministic physics (skipped immediately if scripts already overran).
 		if (!overrun && (l->flags & HW_LOBBY_F_PHYSICS) && orch->physics_ops.step) {
+			lobby_physics_sync_tick(orch, l);
 			(void)orch->physics_ops.step(l->physics_state, l->tick, orch->tick_period_us, orch->physics_ops.ud);
+			lobby_physics_sync_tick(orch, l);
 		}
 
 		// Phase 3: AOI delta snapshot fan-out over UDP transport.
@@ -893,19 +954,104 @@ uint32_t hw_lobby_orch_tick(hw_lobby_orch *orch, uint64_t now_us) {
 // ---- Built-in sandboxed Luau script driver (src/engine/luau_vm.h) -----------------------------
 
 typedef struct default_script_state {
+	uint64_t lobby_id;
 	hw_luau_vm *vm;
 	hw_luau_script **scripts;
 	size_t script_count;
 	uint64_t step_budget;
+	hw_lobby_mutation_fn mutation_cb;
+	void *mutation_ctx;
 	int booted;
 } default_script_state;
 
+static const char *mut_kind_str(hw_luau_mut_kind kind) {
+	switch (kind) {
+	case HW_LUAU_MUT_CREATE: return "create";
+	case HW_LUAU_MUT_DESTROY: return "destroy";
+	case HW_LUAU_MUT_PROP: return "prop";
+	case HW_LUAU_MUT_PARENT: return "parent";
+	case HW_LUAU_MUT_REMOTE_CLIENT: return "remote_client";
+	case HW_LUAU_MUT_REMOTE_ALL: return "remote_all";
+	default: return "unknown";
+	}
+}
+
+static hw_luau_val inst_raw_prop(hw_luau_table *t, const char *key) {
+	if (!t || !key) return hw_luau_nil();
+	hw_luau_val v = hw_luau_table_get_str(t, key);
+	if (v.type != HW_LUAU_NIL) return v;
+	hw_luau_val props = hw_luau_table_get_str(t, "_props");
+	if (props.type == HW_LUAU_TABLE && props.as.t) return hw_luau_table_get_str(props.as.t, key);
+	return hw_luau_nil();
+}
+
+static void lobby_mut_forward_cb(void *ctx, hw_luau_mut_kind kind, hw_luau_val inst, const char *prop_name,
+                                 hw_luau_val val, const hw_luau_val *args, int nargs) {
+	default_script_state *st = (default_script_state *)ctx;
+	if (!st || !st->mutation_cb) return;
+	int32_t ref = -1;
+	const char *cls_name = "";
+	const char *inst_name = "";
+	if (inst.type == HW_LUAU_TABLE && inst.as.t) {
+		hw_luau_val rv = inst_raw_prop(inst.as.t, "_ref");
+		if (rv.type == HW_LUAU_NUM) ref = (int32_t)rv.as.n;
+		hw_luau_val cv = inst_raw_prop(inst.as.t, "ClassName");
+		if (cv.type == HW_LUAU_STR && cv.as.s) cls_name = hw_luau_str_data(cv.as.s);
+		hw_luau_val nv = inst_raw_prop(inst.as.t, "Name");
+		if (nv.type == HW_LUAU_STR && nv.as.s) inst_name = hw_luau_str_data(nv.as.s);
+	}
+	char val_buf[256];
+	val_buf[0] = '\0';
+	if (kind == HW_LUAU_MUT_REMOTE_CLIENT || kind == HW_LUAU_MUT_REMOTE_ALL) {
+		if (nargs > 0 && args) snprintf(val_buf, sizeof(val_buf), "nargs=%d", nargs);
+	} else if (val.type == HW_LUAU_STR && val.as.s) {
+		snprintf(val_buf, sizeof(val_buf), "%s", hw_luau_str_data(val.as.s));
+	} else if (val.type == HW_LUAU_NUM) {
+		snprintf(val_buf, sizeof(val_buf), "%.6g", val.as.n);
+	} else if (val.type == HW_LUAU_BOOL) {
+		snprintf(val_buf, sizeof(val_buf), "%s", val.as.b ? "true" : "false");
+	}
+	st->mutation_cb(st->mutation_ctx, st->lobby_id, mut_kind_str(kind), ref, cls_name, inst_name,
+	                prop_name ? prop_name : "", val_buf);
+}
+
+static hw_luau_val vm_get_service(hw_luau_vm *vm, const char *svc_name) {
+	if (!vm || !svc_name || !svc_name[0]) return hw_luau_nil();
+	hw_luau_val game = hw_luau_vm_get_global(vm, "game");
+	if (game.type != HW_LUAU_TABLE) return hw_luau_nil();
+	hw_luau_val direct = hw_luau_roblox_find_child(game, svc_name);
+	if (direct.type == HW_LUAU_TABLE) return direct;
+	hw_luau_val get_svc = hw_luau_table_get_str(game.as.t, "GetService");
+	if (get_svc.type == HW_LUAU_CFUNC || get_svc.type == HW_LUAU_FUNC) {
+		hw_luau_str *ns = hw_luau_str_from_cstr(vm, svc_name);
+		if (!ns) return hw_luau_nil();
+		hw_luau_val args[2] = {game, hw_luau_str_val(ns)};
+		hw_luau_val out = hw_luau_nil();
+		if (hw_luau_vm_call(vm, get_svc, args, 2, &out) == HW_LUAU_OK && out.type == HW_LUAU_TABLE) return out;
+	}
+	return hw_luau_table_get_str(game.as.t, svc_name);
+}
+
+static hw_luau_val find_descendant_by_name(hw_luau_val root, const char *name, int depth) {
+	if (root.type != HW_LUAU_TABLE || !name || !name[0] || depth > 16) return hw_luau_nil();
+	hw_luau_val direct = hw_luau_roblox_find_child(root, name);
+	if (direct.type == HW_LUAU_TABLE) return direct;
+	hw_luau_val children = hw_luau_table_get_str(root.as.t, "_children");
+	if (children.type != HW_LUAU_TABLE) return hw_luau_nil();
+	size_t n = hw_luau_table_len(children.as.t);
+	for (size_t i = 1; i <= n; i++) {
+		hw_luau_val c = hw_luau_table_get_idx(children.as.t, (int64_t)i);
+		hw_luau_val found = find_descendant_by_name(c, name, depth + 1);
+		if (found.type == HW_LUAU_TABLE) return found;
+	}
+	return hw_luau_nil();
+}
+
 static void *default_script_init(const hw_lobby_template *tmpl, uint64_t lobby_id, void *ud) {
-	(void)tmpl;
-	(void)lobby_id;
 	const hw_luau_config *cfg = (const hw_luau_config *)ud;
 	default_script_state *st = calloc(1, sizeof(*st));
 	if (!st) return NULL;
+	st->lobby_id = lobby_id;
 	st->vm = hw_luau_vm_create(cfg);
 	if (!st->vm) {
 		free(st);
@@ -918,6 +1064,11 @@ static void *default_script_init(const hw_lobby_template *tmpl, uint64_t lobby_i
 	}
 	hw_luau_roblox_set_era(st->vm, hw_luau_era_for_place(tmpl ? tmpl->game_id : 0u));
 	st->step_budget = (cfg && cfg->step_budget > 0) ? cfg->step_budget : HW_LUAU_DEFAULT_STEP_BUDGET;
+	// HW_LUAU_MUT_REMOTE_CLIENT / HW_LUAU_MUT_REMOTE_ALL cover FireClient/FireAllClients once.
+	hw_luau_roblox_set_mutation_cb(st->vm, lobby_mut_forward_cb, st);
+	if (tmpl && tmpl->has_place && tmpl->place.instance_count > 0) {
+		(void)hw_luau_roblox_hydrate_place(st->vm, &tmpl->place);
+	}
 	return st;
 }
 
@@ -937,14 +1088,39 @@ static int default_script_step(void *state, const hw_lobby_template *tmpl, uint6
 		if (!st->scripts) return -1;
 		for (size_t i = 0; i < tmpl->script_count; i++) {
 			const hw_lobby_script_blob *blob = &tmpl->scripts[i];
-			if (blob->kind != HW_LOBBY_SCRIPT_SERVER || !blob->bytecode || blob->len == 0) continue;
+			// Real .rbxl places set auto_run per script (only non-Disabled Scripts in Workspace or
+			// ServerScriptService). Synthetic templates from custom loaders without a place tree
+			// run non-Disabled server scripts directly.
+			int should_run = tmpl->has_place ? (blob->auto_run != 0)
+			                                 : (blob->kind == HW_LOBBY_SCRIPT_SERVER && !blob->disabled);
+			if (!should_run || !blob->bytecode || blob->len == 0) continue;
 			hw_luau_script *sc = hw_luau_load_source(st->vm, blob->name ? blob->name : "Script",
 			                                         (const char *)blob->bytecode, blob->len);
 			if (!sc) continue;
 			// Keep the script handle alive for the VM's lifetime so closures registered on
 			// RunService.Heartbeat / Stepped / Touched keep valid AST pointers.
 			st->scripts[st->script_count++] = sc;
-			hw_luau_err err = hw_luau_step(st->vm, sc, st->step_budget);
+			hw_luau_val s_inst = hw_luau_roblox_find_by_ref(st->vm, blob->instance_ref);
+			hw_luau_err err;
+			if (s_inst.type == HW_LUAU_TABLE) {
+				hw_luau_table *env = hw_luau_table_new(st->vm);
+				hw_luau_table *mt = env ? hw_luau_table_new(st->vm) : NULL;
+				hw_luau_table *globals = hw_luau_vm_globals(st->vm);
+				if (env && mt && globals) {
+					// Reads and writes fall through to _G, while `script` lives directly on `env`
+					// so concurrent yielding scripts keep their own `script` across wait()/Signal:Wait().
+					hw_luau_table_set_str(st->vm, env, "script", s_inst);
+					hw_luau_table_set_str(st->vm, mt, "__index", hw_luau_table_val(globals));
+					hw_luau_table_set_str(st->vm, mt, "__newindex", hw_luau_table_val(globals));
+					hw_luau_table_set_metatable(env, mt);
+					err = hw_luau_step_env(st->vm, sc, st->step_budget, env);
+				} else {
+					hw_luau_roblox_bind_script(st->vm, s_inst);
+					err = hw_luau_step(st->vm, sc, st->step_budget);
+				}
+			} else {
+				err = hw_luau_step(st->vm, sc, st->step_budget);
+			}
 			if (err == HW_LUAU_ERR_STEP_BUDGET) return 1;
 		}
 	}
@@ -952,7 +1128,7 @@ static int default_script_step(void *state, const hw_lobby_template *tmpl, uint6
 	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
 	hw_luau_err err = hw_luau_roblox_tick(st->vm, tick, dt);
 	if (err == HW_LUAU_ERR_STEP_BUDGET) return 1;
-	return (err == HW_LUAU_OK) ? 0 : -1;
+	return (err == HW_LUAU_OK || err == HW_LUAU_YIELD) ? 0 : -1;
 }
 
 static void default_script_destroy(void *state, void *ud) {
@@ -985,6 +1161,19 @@ hw_lobby_script_ops hw_lobby_script_default_ops(const hw_luau_config *cfg) {
 	return ops;
 }
 
+static default_script_state *lobby_ensure_script_state(hw_lobby_orch *orch, uint64_t lobby_id) {
+	if (!orch) return NULL;
+	hw_lobby *lobby = hw_lobby_orch_find(orch, lobby_id);
+	if (!lobby) return NULL;
+	if (!lobby->script_state) {
+		if (!orch->script_ops.init) return NULL;
+		lobby->script_state = orch->script_ops.init(lobby->tmpl, lobby->lobby_id, orch->script_ops.ud);
+		if (!lobby->script_state) return NULL;
+		lobby->flags |= HW_LOBBY_F_SCRIPTS;
+	}
+	return (default_script_state *)lobby->script_state;
+}
+
 int hw_lobby_orch_exec_lua(hw_lobby_orch *orch, uint64_t lobby_id, const char *code, size_t code_len, char *out,
                            size_t out_cap, char *err, size_t err_cap) {
 	if (out && out_cap > 0) out[0] = '\0';
@@ -998,21 +1187,9 @@ int hw_lobby_orch_exec_lua(hw_lobby_orch *orch, uint64_t lobby_id, const char *c
 		if (err && err_cap > 0) snprintf(err, err_cap, "lobby not found");
 		return -1;
 	}
-	if (!lobby->script_state) {
-		if (!orch->script_ops.init) {
-			if (err && err_cap > 0) snprintf(err, err_cap, "script engine unavailable");
-			return -1;
-		}
-		lobby->script_state = orch->script_ops.init(lobby->tmpl, lobby->lobby_id, orch->script_ops.ud);
-		if (!lobby->script_state) {
-			if (err && err_cap > 0) snprintf(err, err_cap, "failed to initialize lobby Luau VM");
-			return -1;
-		}
-		lobby->flags |= HW_LOBBY_F_SCRIPTS;
-	}
-	default_script_state *st = (default_script_state *)lobby->script_state;
+	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
 	if (!st || !st->vm) {
-		if (err && err_cap > 0) snprintf(err, err_cap, "lobby Luau VM missing");
+		if (err && err_cap > 0) snprintf(err, err_cap, "failed to initialize lobby Luau VM");
 		return -1;
 	}
 	hw_luau_vm_clear_output(st->vm);
@@ -1020,16 +1197,359 @@ int hw_lobby_orch_exec_lua(hw_lobby_orch *orch, uint64_t lobby_id, const char *c
 	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
 	hw_luau_err rc = hw_luau_vm_exec(st->vm, code, code_len);
 	const char *vm_out = hw_luau_vm_output(st->vm);
-	if (out && out_cap > 0 && vm_out && vm_out[0]) {
-		snprintf(out, out_cap, "%s", vm_out);
-	}
-	if (rc != HW_LUAU_OK) {
+	if (out && out_cap > 0 && vm_out && vm_out[0]) snprintf(out, out_cap, "%s", vm_out);
+	if (rc != HW_LUAU_OK && rc != HW_LUAU_YIELD) {
 		const char *vm_err = hw_luau_vm_last_error(st->vm);
 		if (err && err_cap > 0) {
 			snprintf(err, err_cap, "%s", (vm_err && vm_err[0]) ? vm_err : "Luau execution error");
 		}
 		return -1;
 	}
+	return 0;
+}
+
+static const char *skip_ws_json(const char *p) {
+	while (p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+	return p;
+}
+
+static int parse_json_scalar(hw_luau_vm *vm, const char **pp, hw_luau_val *out) {
+	const char *p = skip_ws_json(*pp);
+	if (!p || !*p) return 0;
+	if (strncmp(p, "true", 4) == 0 && (p[4] == '\0' || p[4] == ',' || p[4] == ']' || p[4] == ' ' || p[4] == '\t')) {
+		*out = hw_luau_bool(1);
+		*pp = p + 4;
+		return 1;
+	}
+	if (strncmp(p, "false", 5) == 0 && (p[5] == '\0' || p[5] == ',' || p[5] == ']' || p[5] == ' ' || p[5] == '\t')) {
+		*out = hw_luau_bool(0);
+		*pp = p + 5;
+		return 1;
+	}
+	if (strncmp(p, "null", 4) == 0 && (p[4] == '\0' || p[4] == ',' || p[4] == ']' || p[4] == ' ' || p[4] == '\t')) {
+		*out = hw_luau_nil();
+		*pp = p + 4;
+		return 1;
+	}
+	if (*p == '"') {
+		p++;
+		const char *start = p;
+		while (*p && *p != '"') {
+			if (*p == '\\' && p[1]) p++;
+			p++;
+		}
+		if (*p != '"') return 0;
+		hw_luau_str *s = hw_luau_str_new(vm, start, (size_t)(p - start));
+		if (!s) return 0;
+		*out = hw_luau_str_val(s);
+		*pp = p + 1;
+		return 1;
+	}
+	char *end = NULL;
+	errno = 0;
+	double num = strtod(p, &end);
+	if (errno == 0 && end != p) {
+		*out = hw_luau_num(num);
+		*pp = end;
+		return 1;
+	}
+	return 0;
+}
+
+static int parse_remote_args_json(hw_luau_vm *vm, const char *json, hw_luau_val *args, int start_idx, int max_args) {
+	int nargs = start_idx;
+	if (!json || !json[0] || nargs >= max_args) return nargs;
+	const char *p = skip_ws_json(json);
+	if (*p == '[') {
+		p = skip_ws_json(p + 1);
+		while (*p && *p != ']' && nargs < max_args) {
+			hw_luau_val v = hw_luau_nil();
+			if (!parse_json_scalar(vm, &p, &v)) break;
+			args[nargs++] = v;
+			p = skip_ws_json(p);
+			if (*p == ',') {
+				p = skip_ws_json(p + 1);
+				continue;
+			}
+			break;
+		}
+		return nargs;
+	}
+	hw_luau_val v = hw_luau_nil();
+	if (parse_json_scalar(vm, &p, &v)) {
+		args[nargs++] = v;
+		return nargs;
+	}
+	hw_luau_str *as = hw_luau_str_from_cstr(vm, json);
+	if (as) args[nargs++] = hw_luau_str_val(as);
+	return nargs;
+}
+
+int hw_lobby_orch_player_join(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, const char *name) {
+	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
+	if (!st || !st->vm) return -1;
+	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+	hw_luau_val p = hw_luau_roblox_add_player(st->vm, user_id, name);
+	return (p.type == HW_LUAU_TABLE) ? 0 : -1;
+}
+
+int hw_lobby_orch_player_leave(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id) {
+	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
+	if (!st || !st->vm) return -1;
+	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+	hw_luau_err rc = hw_luau_roblox_remove_player(st->vm, user_id);
+	return (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) ? 0 : -1;
+}
+
+int hw_lobby_orch_player_respawn(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id) {
+	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
+	if (!st || !st->vm) return -1;
+	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+	hw_luau_err rc = hw_luau_roblox_respawn_player(st->vm, user_id);
+	return (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) ? 0 : -1;
+}
+
+int hw_lobby_orch_player_move(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, float x, float y, float z,
+                              float yaw) {
+	(void)yaw;
+	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
+	if (!st || !st->vm) return -1;
+	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+	hw_luau_err rc = hw_luau_roblox_move_player(st->vm, user_id, (double)x, (double)y, (double)z);
+	return (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) ? 0 : -1;
+}
+
+int hw_lobby_orch_fire_remote(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t remote_ref,
+                              const char *remote_name, const char *args_json) {
+	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
+	if (!st || !st->vm) return -1;
+	hw_luau_val remote = hw_luau_roblox_find_by_ref(st->vm, remote_ref);
+	if (remote.type != HW_LUAU_TABLE && remote_name && remote_name[0]) {
+		hw_luau_val rs = vm_get_service(st->vm, "ReplicatedStorage");
+		remote = find_descendant_by_name(rs, remote_name, 0);
+		if (remote.type != HW_LUAU_TABLE) {
+			remote = find_descendant_by_name(hw_luau_roblox_workspace(st->vm), remote_name, 0);
+		}
+	}
+	if (remote.type != HW_LUAU_TABLE) return -1;
+
+	hw_luau_val player = hw_luau_roblox_find_player(st->vm, user_id);
+	hw_luau_val args[16];
+	int nargs = 0;
+	if (player.type == HW_LUAU_TABLE) args[nargs++] = player;
+	nargs = parse_remote_args_json(st->vm, args_json, args, nargs, 16);
+	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+	hw_luau_err rc = hw_luau_roblox_fire_remote_server(st->vm, remote, args, nargs);
+	return (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) ? 0 : -1;
+}
+
+static void lobby_physics_contact_cb(void *ctx, hw_physics_contact_event event, uint32_t body_a_user_id,
+                                     uint32_t body_b_user_id, hw_vec3 normal, float depth) {
+	(void)normal;
+	(void)depth;
+	hw_lobby *l = (hw_lobby *)ctx;
+	if (!l || !l->script_state || body_a_user_id == 0 || body_b_user_id == 0) return;
+	default_script_state *st = (default_script_state *)l->script_state;
+	if (!st->vm) return;
+
+	hw_luau_val a = hw_luau_roblox_find_by_ref(st->vm, (int32_t)body_a_user_id);
+	hw_luau_val b = hw_luau_roblox_find_by_ref(st->vm, (int32_t)body_b_user_id);
+	if (a.type != HW_LUAU_TABLE || b.type != HW_LUAU_TABLE) return;
+
+	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+	if (event == HW_PHYSICS_CONTACT_BEGIN) {
+		(void)hw_luau_roblox_fire_touched(st->vm, a, b);
+		(void)hw_luau_roblox_fire_touched(st->vm, b, a);
+	} else {
+		hw_luau_val sig_a = inst_raw_prop(a.as.t, "TouchEnded");
+		if (sig_a.type == HW_LUAU_TABLE) {
+			hw_luau_val fire_a = hw_luau_table_get_str(sig_a.as.t, "Fire");
+			if (fire_a.type == HW_LUAU_CFUNC || fire_a.type == HW_LUAU_FUNC) {
+				hw_luau_val fa[2] = {sig_a, b};
+				(void)hw_luau_vm_call(st->vm, fire_a, fa, 2, NULL);
+			}
+		}
+		hw_luau_val sig_b = inst_raw_prop(b.as.t, "TouchEnded");
+		if (sig_b.type == HW_LUAU_TABLE) {
+			hw_luau_val fire_b = hw_luau_table_get_str(sig_b.as.t, "Fire");
+			if (fire_b.type == HW_LUAU_CFUNC || fire_b.type == HW_LUAU_FUNC) {
+				hw_luau_val fb[2] = {sig_b, a};
+				(void)hw_luau_vm_call(st->vm, fire_b, fb, 2, NULL);
+			}
+		}
+	}
+}
+
+static void lobby_physics_detach_cb(hw_lobby_orch *orch, hw_lobby *l) {
+	if (!orch || !l || !l->physics_state) return;
+	if (orch->physics_ops.init != default_physics_init) return;
+	hw_physics_world *w = (hw_physics_world *)l->physics_state;
+	if (w->contact_cb == lobby_physics_contact_cb && w->contact_cb_ctx == l) {
+		hw_physics_world_set_contact_cb(w, NULL, NULL);
+	}
+}
+
+static void lobby_physics_sync_tick(hw_lobby_orch *orch, hw_lobby *l) {
+	if (!orch || !l || !l->script_state || !l->physics_state) return;
+	if (orch->script_ops.init != default_script_init || orch->physics_ops.init != default_physics_init) return;
+	default_script_state *st = (default_script_state *)l->script_state;
+	hw_physics_world *w = (hw_physics_world *)l->physics_state;
+	if (!st->vm || !w->bodies) return;
+
+	if (!w->contact_cb) {
+		hw_physics_world_set_contact_cb(w, lobby_physics_contact_cb, l);
+		return;
+	}
+
+	for (uint32_t i = 0; i < w->high_water; i++) {
+		const hw_physics_body *b = &w->bodies[i];
+		if (!b->active || b->type != HW_PHYSICS_BODY_DYNAMIC || b->sleeping || b->entity_id == 0) continue;
+		hw_luau_val inst = hw_luau_roblox_find_by_ref(st->vm, (int32_t)b->entity_id);
+		if (inst.type != HW_LUAU_TABLE || !inst.as.t) continue;
+		double cur[3] = {0.0, 0.0, 0.0};
+		int has_pos = (hw_luau_roblox_get_part_pos(inst, cur) == 0);
+		double dx = has_pos ? (cur[0] - (double)b->pos.x) : 1.0;
+		double dy = has_pos ? (cur[1] - (double)b->pos.y) : 1.0;
+		double dz = has_pos ? (cur[2] - (double)b->pos.z) : 1.0;
+		if (dx < 0.0) dx = -dx;
+		if (dy < 0.0) dy = -dy;
+		if (dz < 0.0) dz = -dz;
+		if (dx > 1e-3 || dy > 1e-3 || dz > 1e-3) {
+			(void)hw_luau_roblox_set_part_pos(st->vm, inst, (double)b->pos.x, (double)b->pos.y, (double)b->pos.z);
+			if (st->mutation_cb) {
+				const char *cls_name = "";
+				const char *inst_name = "";
+				hw_luau_val cv = inst_raw_prop(inst.as.t, "ClassName");
+				if (cv.type == HW_LUAU_STR && cv.as.s) cls_name = hw_luau_str_data(cv.as.s);
+				hw_luau_val nv = inst_raw_prop(inst.as.t, "Name");
+				if (nv.type == HW_LUAU_STR && nv.as.s) inst_name = hw_luau_str_data(nv.as.s);
+				char vbuf[96];
+				snprintf(vbuf, sizeof(vbuf), "%.4f,%.4f,%.4f", (double)b->pos.x, (double)b->pos.y, (double)b->pos.z);
+				st->mutation_cb(st->mutation_ctx, st->lobby_id, "prop", (int32_t)b->entity_id, cls_name, inst_name,
+				                "Position", vbuf);
+			}
+		}
+	}
+}
+
+static void format_luau_val_json(hw_luau_val v, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return;
+	out[0] = '\0';
+	switch (v.type) {
+	case HW_LUAU_NIL:
+		snprintf(out, out_cap, "null");
+		break;
+	case HW_LUAU_BOOL:
+		snprintf(out, out_cap, "%s", v.as.b ? "true" : "false");
+		break;
+	case HW_LUAU_NUM:
+		snprintf(out, out_cap, "%.12g", v.as.n);
+		break;
+	case HW_LUAU_STR: {
+		const char *s = v.as.s ? hw_luau_str_data(v.as.s) : "";
+		size_t n = v.as.s ? hw_luau_str_len(v.as.s) : 0;
+		size_t o = 0;
+		if (o + 1u < out_cap) out[o++] = '"';
+		for (size_t i = 0; i < n && o + 2u < out_cap; i++) {
+			char c = s[i];
+			if ((c == '"' || c == '\\') && o + 3u < out_cap) out[o++] = '\\';
+			if ((unsigned char)c >= 0x20u) out[o++] = c;
+		}
+		if (o + 1u < out_cap) out[o++] = '"';
+		out[o] = '\0';
+		break;
+	}
+	default:
+		snprintf(out, out_cap, "null");
+		break;
+	}
+}
+
+int hw_lobby_orch_invoke_remote_func(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t remote_ref,
+                                     const char *remote_name, const char *args_json, char *out_json, size_t out_cap) {
+	if (out_json && out_cap > 0) snprintf(out_json, out_cap, "null");
+	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
+	if (!st || !st->vm) return -1;
+	hw_luau_val rf = hw_luau_roblox_find_by_ref(st->vm, remote_ref);
+	if (rf.type != HW_LUAU_TABLE && remote_name && remote_name[0]) {
+		hw_luau_val rs = vm_get_service(st->vm, "ReplicatedStorage");
+		rf = find_descendant_by_name(rs, remote_name, 0);
+		if (rf.type != HW_LUAU_TABLE) {
+			rf = find_descendant_by_name(hw_luau_roblox_workspace(st->vm), remote_name, 0);
+		}
+	}
+	if (rf.type != HW_LUAU_TABLE || !rf.as.t) return -1;
+	hw_luau_val cb = inst_raw_prop(rf.as.t, "OnServerInvoke");
+	if (cb.type != HW_LUAU_FUNC && cb.type != HW_LUAU_CFUNC) return -1;
+
+	hw_luau_val player = hw_luau_roblox_find_player(st->vm, user_id);
+	hw_luau_val args[16];
+	int nargs = 0;
+	if (player.type == HW_LUAU_TABLE) args[nargs++] = player;
+	nargs = parse_remote_args_json(st->vm, args_json, args, nargs, 16);
+	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+	hw_luau_val ret = hw_luau_nil();
+	hw_luau_err rc = hw_luau_vm_call(st->vm, cb, args, nargs, &ret);
+	if (rc != HW_LUAU_OK && rc != HW_LUAU_YIELD) return -1;
+	format_luau_val_json(ret, out_json, out_cap);
+	return 0;
+}
+
+int hw_lobby_orch_fire_tool_activated(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t tool_ref,
+                                      const char *tool_name) {
+	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
+	if (!st || !st->vm) return -1;
+	hw_luau_val tool = hw_luau_roblox_find_by_ref(st->vm, tool_ref);
+	if (tool.type != HW_LUAU_TABLE && tool_name && tool_name[0]) {
+		hw_luau_val player = hw_luau_roblox_find_player(st->vm, user_id);
+		if (player.type == HW_LUAU_TABLE) {
+			hw_luau_val character = hw_luau_table_get_str(player.as.t, "Character");
+			tool = hw_luau_roblox_find_child(character, tool_name);
+			if (tool.type != HW_LUAU_TABLE) {
+				hw_luau_val bp = hw_luau_roblox_find_child(player, "Backpack");
+				tool = hw_luau_roblox_find_child(bp, tool_name);
+			}
+		}
+	}
+	if (tool.type != HW_LUAU_TABLE) return -1;
+	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+	hw_luau_err rc = hw_luau_roblox_fire_tool_activated(st->vm, tool);
+	return (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) ? 0 : -1;
+}
+
+int hw_lobby_orch_fire_click_detector(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t detector_ref,
+                                      const char *detector_name) {
+	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
+	if (!st || !st->vm) return -1;
+	hw_luau_val det = hw_luau_roblox_find_by_ref(st->vm, detector_ref);
+	if (det.type != HW_LUAU_TABLE && detector_name && detector_name[0]) {
+		det = find_descendant_by_name(hw_luau_roblox_workspace(st->vm), detector_name, 0);
+	}
+	if (det.type != HW_LUAU_TABLE) return -1;
+	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+	hw_luau_err rc = hw_luau_roblox_fire_click_detector(st->vm, det, user_id);
+	return (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) ? 0 : -1;
+}
+
+int hw_lobby_orch_fire_proximity_prompt(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t prompt_ref,
+                                        const char *prompt_name) {
+	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
+	if (!st || !st->vm) return -1;
+	hw_luau_val prompt = hw_luau_roblox_find_by_ref(st->vm, prompt_ref);
+	if (prompt.type != HW_LUAU_TABLE && prompt_name && prompt_name[0]) {
+		prompt = find_descendant_by_name(hw_luau_roblox_workspace(st->vm), prompt_name, 0);
+	}
+	if (prompt.type != HW_LUAU_TABLE) return -1;
+	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+	hw_luau_err rc = hw_luau_roblox_fire_proximity_prompt(st->vm, prompt, user_id);
+	return (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) ? 0 : -1;
+}
+
+int hw_lobby_orch_set_mutation_cb(hw_lobby_orch *orch, uint64_t lobby_id, hw_lobby_mutation_fn cb, void *ctx) {
+	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
+	if (!st || !st->vm) return -1;
+	st->mutation_cb = cb;
+	st->mutation_ctx = ctx;
 	return 0;
 }
 

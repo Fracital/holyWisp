@@ -223,6 +223,22 @@ int hw_hwpk_unpack_cas(hw_hwpk_reader *r, uint32_t cas_id, uint8_t **data_out, s
 // Returns 1 if libzstd was loaded via dlopen, 0 if running in uncompressed fallback mode.
 int hw_hwpk_zstd_available(void);
 
+// ---- Referenced asset-ID manifest extractor ---------------------------------------------------
+
+typedef struct hw_hwpk_asset_refs {
+	uint64_t *ids;
+	size_t count;
+	size_t cap;
+} hw_hwpk_asset_refs;
+
+void hw_hwpk_asset_refs_free(hw_hwpk_asset_refs *refs);
+
+// Scan a loaded place for unique positive Roblox asset IDs referenced in MeshPart,
+// UnionOperation, Sound, Animation, Decal, Texture, Sky, Shirt, Pants, Accessory, and UI
+// properties (rbxassetid://, rbxthumb://, and roblox.com/asset/?id= URIs).
+// Output IDs are sorted ascending and deduplicated. Returns 0 on success, -1 on error.
+int hw_hwpk_extract_asset_refs(const hw_rcc_place *place, hw_hwpk_asset_refs *out);
+
 #ifdef __cplusplus
 }
 #endif

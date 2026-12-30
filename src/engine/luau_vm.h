@@ -26,7 +26,8 @@ typedef enum hw_luau_err {
 	HW_LUAU_ERR_STEP_BUDGET = -3,
 	HW_LUAU_ERR_OOM = -4,
 	HW_LUAU_ERR_DEPTH = -5,
-	HW_LUAU_ERR_INVALID = -6
+	HW_LUAU_ERR_INVALID = -6,
+	HW_LUAU_YIELD = 1
 } hw_luau_err;
 
 typedef enum hw_luau_type {
@@ -126,6 +127,7 @@ void hw_luau_vm_destroy(hw_luau_vm *vm);
 // Per-script handle API (for lobby orchestrator / place script loading).
 hw_luau_script *hw_luau_load_source(hw_luau_vm *vm, const char *name, const char *src, size_t len);
 hw_luau_err hw_luau_step(hw_luau_vm *vm, hw_luau_script *script, uint64_t step_budget);
+hw_luau_err hw_luau_step_env(hw_luau_vm *vm, hw_luau_script *script, uint64_t step_budget, hw_luau_table *env);
 hw_luau_err hw_luau_script_status(const hw_luau_script *script);
 const char *hw_luau_script_error(const hw_luau_script *script);
 const char *hw_luau_script_name(const hw_luau_script *script);
@@ -146,8 +148,32 @@ double hw_luau_vm_dt(const hw_luau_vm *vm);
 
 // Execution.
 hw_luau_err hw_luau_vm_exec_program(hw_luau_vm *vm, const hw_luau_program *prog);
+hw_luau_err hw_luau_vm_exec_program_async(hw_luau_vm *vm, const hw_luau_program *prog);
+hw_luau_err hw_luau_vm_exec_program_env_async(hw_luau_vm *vm, const hw_luau_program *prog, const char *chunkname,
+                                              hw_luau_table *env);
+hw_luau_err hw_luau_vm_exec_program_env(hw_luau_vm *vm, const hw_luau_program *prog, const char *chunkname,
+                                        hw_luau_table *env, hw_luau_val *out);
+hw_luau_err hw_luau_vm_load_program(hw_luau_vm *vm, const hw_luau_program *prog, const char *chunkname,
+                                    hw_luau_table *env, hw_luau_val *out_fn);
 hw_luau_err hw_luau_vm_exec(hw_luau_vm *vm, const char *src, size_t len);
 hw_luau_err hw_luau_vm_call(hw_luau_vm *vm, hw_luau_val fn, const hw_luau_val *args, int nargs, hw_luau_val *out);
+
+// Coroutine thread execution & yielding (wait / task.wait / Signal:Wait).
+// hw_luau_vm_yield_wait / hw_luau_vm_yield_signal return 1 if the active coroutine was marked to
+// yield (the C function should return immediately so the bridge suspends it with lua_yield), or
+// 0 when called outside a yieldable coroutine thread.
+int hw_luau_vm_is_yieldable(const hw_luau_vm *vm);
+int hw_luau_vm_yield_wait(hw_luau_vm *vm, double duration_sec);
+int hw_luau_vm_yield_signal(hw_luau_vm *vm, hw_luau_val sig);
+hw_luau_err hw_luau_vm_resume_due_threads(hw_luau_vm *vm, double sim_time, double dt);
+hw_luau_err hw_luau_vm_resume_signal_waiters(hw_luau_vm *vm, hw_luau_val sig, const hw_luau_val *args, int nargs);
+hw_luau_err hw_luau_vm_spawn_thread(hw_luau_vm *vm, hw_luau_val fn, const hw_luau_val *args, int nargs,
+                                    hw_luau_val *out);
+uint64_t hw_luau_vm_spawn_thread_id(hw_luau_vm *vm, hw_luau_val fn, const hw_luau_val *args, int nargs,
+                                    hw_luau_err *out_err);
+uint64_t hw_luau_vm_delay_thread(hw_luau_vm *vm, double delay_sec, hw_luau_val fn, const hw_luau_val *args, int nargs);
+int hw_luau_vm_cancel_thread(hw_luau_vm *vm, uint64_t thread_id);
+size_t hw_luau_vm_yielded_thread_count(const hw_luau_vm *vm);
 
 // Error and output inspection.
 hw_luau_err hw_luau_vm_status(const hw_luau_vm *vm);

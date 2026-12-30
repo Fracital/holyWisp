@@ -10,7 +10,21 @@
 
 #include <stdint.h>
 
+struct hw_rcc_place;
+
 typedef void (*hw_luau_remote_fn)(void *ctx, const char *event_name, const hw_luau_val *args, int nargs);
+
+typedef enum hw_luau_mut_kind {
+	HW_LUAU_MUT_CREATE = 1,
+	HW_LUAU_MUT_DESTROY = 2,
+	HW_LUAU_MUT_PROP = 3,
+	HW_LUAU_MUT_PARENT = 4,
+	HW_LUAU_MUT_REMOTE_CLIENT = 5,
+	HW_LUAU_MUT_REMOTE_ALL = 6
+} hw_luau_mut_kind;
+
+typedef void (*hw_luau_mut_fn)(void *ctx, hw_luau_mut_kind kind, hw_luau_val inst, const char *prop_name,
+                               hw_luau_val val, const hw_luau_val *args, int nargs);
 
 typedef enum hw_luau_era {
 	HW_LUAU_ERA_CLASSIC = 0, // 2006-2012: LoadLibrary, FilteringEnabled=false, 1/30s wait(), Tool/HopperBin
@@ -36,16 +50,47 @@ hw_luau_err hw_luau_roblox_tick(hw_luau_vm *vm, uint64_t tick, double dt);
 // Optional host callback invoked when a script calls RemoteEvent:FireClient / FireAllClients / FireServer.
 void hw_luau_roblox_set_remote_cb(hw_luau_vm *vm, hw_luau_remote_fn cb, void *ctx);
 
+// Optional host callback invoked on server->client DataModel mutations and RemoteEvent sends.
+void hw_luau_roblox_set_mutation_cb(hw_luau_vm *vm, hw_luau_mut_fn cb, void *ctx);
+
+// Populate the VM's DataModel from a parsed .rbxl place. Returns hydrated instance count or -1.
+int hw_luau_roblox_hydrate_place(hw_luau_vm *vm, const struct hw_rcc_place *place);
+
+// Look up a hydrated instance by its .rbxl ref ID, or nil if not found.
+hw_luau_val hw_luau_roblox_find_by_ref(hw_luau_vm *vm, int32_t ref);
+
+// Bind the global `script` variable to the given Script/ModuleScript instance.
+void hw_luau_roblox_bind_script(hw_luau_vm *vm, hw_luau_val script_inst);
+
 // Host helpers to interact with the workspace / instances.
 hw_luau_val hw_luau_roblox_workspace(hw_luau_vm *vm);
 hw_luau_val hw_luau_roblox_create_part(hw_luau_vm *vm, const char *name);
 hw_luau_val hw_luau_roblox_find_child(hw_luau_val parent, const char *name);
+
+// Player lifecycle helpers (fire Players.PlayerAdded / CharacterAdded / PlayerRemoving).
+hw_luau_val hw_luau_roblox_add_player(hw_luau_vm *vm, uint64_t user_id, const char *name);
+hw_luau_err hw_luau_roblox_respawn_player(hw_luau_vm *vm, uint64_t user_id);
+hw_luau_err hw_luau_roblox_remove_player(hw_luau_vm *vm, uint64_t user_id);
+hw_luau_val hw_luau_roblox_find_player(hw_luau_vm *vm, uint64_t user_id);
+
+// Update a player's Character HumanoidRootPart position and check Workspace BasePart overlaps
+// to fire BasePart.Touched(hrp) / BasePart.TouchEnded(hrp) deterministically.
+hw_luau_err hw_luau_roblox_move_player(hw_luau_vm *vm, uint64_t user_id, double x, double y, double z);
+
+// Interactive object signal triggers.
+hw_luau_err hw_luau_roblox_fire_click_detector(hw_luau_vm *vm, hw_luau_val detector, uint64_t user_id);
+hw_luau_err hw_luau_roblox_fire_proximity_prompt(hw_luau_vm *vm, hw_luau_val prompt, uint64_t user_id);
+hw_luau_err hw_luau_roblox_fire_tool_activated(hw_luau_vm *vm, hw_luau_val tool);
 
 // Fire part.Touched(other) signal listeners.
 hw_luau_err hw_luau_roblox_fire_touched(hw_luau_vm *vm, hw_luau_val part, hw_luau_val other);
 
 // Fire RemoteEvent.OnServerEvent(args...) listeners.
 hw_luau_err hw_luau_roblox_fire_remote_server(hw_luau_vm *vm, hw_luau_val remote, const hw_luau_val *args, int nargs);
+
+// Invoke RemoteFunction.OnServerInvoke(args...) callback and write return value to *out.
+hw_luau_err hw_luau_roblox_invoke_remote_func(hw_luau_vm *vm, hw_luau_val remote, const hw_luau_val *args, int nargs,
+                                              hw_luau_val *out);
 
 // Read/write a Part's Position Vector3 from host C code.
 int hw_luau_roblox_get_part_pos(hw_luau_val part, double out_xyz[3]);

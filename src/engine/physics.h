@@ -33,7 +33,16 @@ extern "C" {
 #define HW_PHYSICS_DEFAULT_CELL_SIZE         4.0f
 #define HW_PHYSICS_DEFAULT_FIXED_DT          (1.0f / 60.0f)
 #define HW_PHYSICS_DEFAULT_GRAVITY_Y         (-9.81f)
+#define HW_PHYSICS_ROBLOX_GRAVITY_Y          (-196.2f)
 #define HW_PHYSICS_DEFAULT_SOLVER_ITERATIONS 8u
+
+// Body behavior flags (bitmask on hw_physics_body_desc.flags / hw_physics_body.flags).
+#define HW_PHYSICS_FLAG_TRIGGER  (1u << 0) // CanCollide=false, CanTouch=true sensor body.
+#define HW_PHYSICS_FLAG_NO_TOUCH (1u << 1) // CanTouch=false; suppresses contact begin/end events.
+#define HW_PHYSICS_FLAG_NO_QUERY (1u << 2) // CanQuery=false; skipped by raycasts.
+
+// Raycast filter flags for hw_physics_world_raycast_ex().
+#define HW_PHYSICS_RAY_IGNORE_TRIGGERS (1u << 0) // Skip HW_PHYSICS_FLAG_TRIGGER bodies.
 
 typedef struct hw_vec3 {
 	float x;
@@ -79,6 +88,7 @@ typedef struct hw_physics_config {
 
 typedef struct hw_physics_body_desc {
 	uint32_t entity_id;
+	int64_t instance_ref; // Optional Roblox instance ref (0 = unset); indexed in O(1).
 	void *user_data;
 	hw_physics_body_type type;
 	hw_physics_shape_kind shape;
@@ -94,11 +104,13 @@ typedef struct hw_physics_body_desc {
 	float linear_damping; // Linear velocity damping per second (>= 0).
 	float angular_damping;
 	float gravity_scale; // Multiplier on world gravity (default 1.0f).
+	uint32_t flags;      // Bitmask of HW_PHYSICS_FLAG_*.
 } hw_physics_body_desc;
 
 typedef struct hw_physics_body {
 	uint32_t id;
 	uint32_t entity_id;
+	int64_t instance_ref;
 	void *user_data;
 	hw_physics_body_type type;
 	hw_physics_shape_kind shape;
@@ -120,11 +132,41 @@ typedef struct hw_physics_body {
 	float angular_damping;
 	float gravity_scale;
 	hw_aabb aabb;
+	uint32_t flags;
+	uint32_t gen; // Incremented on each slot reuse so stale overlaps never alias.
 	uint32_t settle_ticks;
 	uint8_t active;
 	uint8_t sleeping;
 	uint8_t grounded;
 } hw_physics_body;
+
+typedef enum hw_physics_contact_event {
+	HW_PHYSICS_CONTACT_BEGIN = 0,
+	HW_PHYSICS_CONTACT_END = 1,
+} hw_physics_contact_event;
+
+typedef void (*hw_physics_contact_cb)(void *ctx, hw_physics_contact_event event, uint32_t body_a_user_id,
+                                      uint32_t body_b_user_id, hw_vec3 normal, float depth);
+
+typedef struct hw_physics_overlap_entry {
+	uint32_t a;
+	uint32_t b;
+	uint32_t a_entity_id;
+	uint32_t b_entity_id;
+	uint32_t a_gen;
+	uint32_t b_gen;
+	hw_vec3 normal;
+	float depth;
+	uint8_t matched;
+} hw_physics_overlap_entry;
+
+typedef struct hw_physics_raycast_hit {
+	uint32_t body_id;
+	uint32_t entity_id;
+	hw_vec3 pos;
+	hw_vec3 normal;
+	float dist;
+} hw_physics_raycast_hit;
 
 typedef struct hw_physics_step_stats {
 	uint64_t tick;
@@ -202,11 +244,32 @@ typedef struct hw_physics_world {
 	hw_physics_contact *contacts;
 	uint32_t contact_count;
 
+	// Pre-allocated O(1) open-addressed table mapping non-zero instance_ref -> body slot + 1.
+	uint32_t *ref_ht_slots;
+	uint32_t ref_ht_cap;
+	uint32_t ref_ht_mask;
+
+	// Pre-allocated overlap tracking for deterministic contact begin/end callbacks.
+	hw_physics_overlap_entry *prev_overlaps;
+	uint32_t prev_overlap_count;
+	hw_physics_overlap_entry *curr_overlaps;
+	uint32_t curr_overlap_count;
+	int32_t *overlap_heads;
+	uint32_t *overlap_stamps;
+	int32_t *overlap_next;
+	uint32_t overlap_stamp;
+
+	hw_physics_contact_cb contact_cb;
+	void *contact_cb_ctx;
+
 	hw_physics_step_stats last_stats;
 } hw_physics_world;
 
 // Fill cfg with deterministic defaults (1/60 s step, 1024 bodies, 4096 hash buckets).
 void hw_physics_config_default(hw_physics_config *cfg);
+
+// Fill cfg with Roblox-authentic defaults (same as default except gravity.y = -196.2 studs/s^2).
+void hw_physics_config_roblox(hw_physics_config *cfg);
 
 // Fill desc with sensible dynamic AABB defaults (unit box, mass 1, identity rotation).
 void hw_physics_body_desc_default(hw_physics_body_desc *desc);
@@ -235,6 +298,70 @@ int hw_physics_world_apply_impulse(hw_physics_world *world, uint32_t body_id, hw
 
 // Directly set linear and angular velocity (wakes dynamic bodies).
 int hw_physics_world_set_velocity(hw_physics_world *world, uint32_t body_id, hw_vec3 vel, hw_vec3 ang_vel);
+
+// Body-prefixed aliases for Roblox BodyVelocity / LinearVelocity / impulse / CFrame helpers.
+int hw_physics_body_set_velocity(hw_physics_world *world, uint32_t body_id, hw_vec3 vel, hw_vec3 ang_vel);
+int hw_physics_body_apply_impulse(hw_physics_world *world, uint32_t body_id, hw_vec3 impulse);
+int hw_physics_body_set_cframe(hw_physics_world *world, uint32_t body_id, hw_vec3 pos, hw_quat rot);
+
+// O(1) Roblox instance_ref / user_data association helpers.
+int hw_physics_body_set_instance_ref(hw_physics_world *world, uint32_t body_id, int64_t instance_ref);
+int64_t hw_physics_body_get_instance_ref(const hw_physics_world *world, uint32_t body_id);
+int hw_physics_body_set_user_data(hw_physics_world *world, uint32_t body_id, void *user_data);
+void *hw_physics_body_get_user_data(const hw_physics_world *world, uint32_t body_id);
+uint32_t hw_physics_world_find_by_ref(const hw_physics_world *world, int64_t instance_ref);
+
+// Sync position and linear velocity of a body (e.g. kinematic player character). Wakes dynamic bodies.
+int hw_physics_body_set_pos_vel(hw_physics_world *world, uint32_t body_id, hw_vec3 pos, hw_vec3 vel);
+
+// Teleport/sync position and orientation without changing linear velocity. Wakes dynamic bodies.
+int hw_physics_body_set_pos_rot(hw_physics_world *world, uint32_t body_id, hw_vec3 pos, hw_quat rot);
+
+// Update a body's HW_PHYSICS_FLAG_* bitmask at runtime (e.g. CanCollide/CanTouch/CanQuery toggle).
+int hw_physics_body_set_flags(hw_physics_world *world, uint32_t body_id, uint32_t flags);
+
+// Resize a body at runtime (updates half_extents for AABB or radius for SPHERE, inertia, and AABB).
+int hw_physics_body_set_size(hw_physics_world *world, uint32_t body_id, hw_vec3 half_extents, float radius);
+
+// Switch a body's type at runtime (e.g. BasePart.Anchored true/false).
+// For DYNAMIC, uses `mass` if > 0, else falls back to the body's previous mass. Returns -1 on error.
+int hw_physics_body_set_type(hw_physics_world *world, uint32_t body_id, hw_physics_body_type type, float mass);
+
+// Read a body's position, linear velocity, and orientation (any out pointer may be NULL).
+int hw_physics_body_get_state(const hw_physics_world *world, uint32_t body_id, hw_vec3 *out_pos, hw_vec3 *out_vel,
+                              hw_quat *out_rot);
+
+// Register (or clear with NULL) the deterministic begin/end overlap callback fired at end of step.
+void hw_physics_world_set_contact_cb(hw_physics_world *world, hw_physics_contact_cb cb, void *ctx);
+
+// Return entity_ids of all bodies currently overlapping `body_id` (BasePart:GetTouchingParts).
+// Writes up to `max_out` entries to `out_entity_ids` and returns the total touching count.
+size_t hw_physics_world_get_touching(const hw_physics_world *world, uint32_t body_id, uint32_t *out_entity_ids,
+                                     size_t max_out);
+
+// Query all active bodies intersecting the sphere `(center, radius)` via the spatial hash grid.
+// Skips `ignore_user_id` (when non-zero) and bodies with HW_PHYSICS_FLAG_NO_QUERY. Zero allocations.
+size_t hw_physics_world_overlap_sphere(hw_physics_world *world, hw_vec3 center, float radius, uint32_t ignore_user_id,
+                                       uint32_t *out_ids, size_t max_out);
+
+// Query all active bodies overlapping the axis-aligned box `(center, half_extents)` via the spatial hash grid.
+// Skips `ignore_user_id` (when non-zero) and bodies with HW_PHYSICS_FLAG_NO_QUERY. Zero allocations.
+size_t hw_physics_world_overlap_box(hw_physics_world *world, hw_vec3 center, hw_vec3 half_extents,
+                                    uint32_t ignore_user_id, uint32_t *out_ids, size_t max_out);
+
+// Cast a ray from `origin` along `dir` up to `max_dist`, skipping bodies matching `ignore_user_id`
+// (when non-zero) or carrying HW_PHYSICS_FLAG_NO_QUERY. Returns 1 on hit, 0 on miss, -1 on error.
+int hw_physics_world_raycast(hw_physics_world *world, hw_vec3 origin, hw_vec3 dir, float max_dist,
+                             uint32_t ignore_user_id, hw_physics_raycast_hit *hit_out);
+
+// Extended raycast accepting HW_PHYSICS_RAY_* filter flags (e.g. HW_PHYSICS_RAY_IGNORE_TRIGGERS).
+int hw_physics_world_raycast_ex(hw_physics_world *world, hw_vec3 origin, hw_vec3 dir, float max_dist,
+                                uint32_t ignore_user_id, uint32_t ray_flags, hw_physics_raycast_hit *hit_out);
+
+// Sweep a sphere of `radius` from `origin` along `dir` up to `max_dist` (Workspace:Spherecast).
+// Returns 1 on hit (hit_out->dist is sweep travel, hit_out->pos is surface point), 0 on miss, -1 on error.
+int hw_physics_world_sweep_sphere(hw_physics_world *world, hw_vec3 origin, float radius, hw_vec3 dir, float max_dist,
+                                  uint32_t ignore_user_id, uint32_t ray_flags, hw_physics_raycast_hit *hit_out);
 
 // Advance the simulation by exactly one fixed timestep (`fixed_dt`) at integer `tick`.
 // Simulation time is derived solely from `tick * fixed_dt` (never wall clock). Zero allocations.

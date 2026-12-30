@@ -162,7 +162,7 @@ static int copy_dir_recursive(const char *src_dir, const char *dst_dir, int dept
 				break;
 			}
 		} else if (S_ISREG(st.st_mode)) {
-			mode_t mode = (st.st_mode & 0100) ? 0700 : 0600;
+			mode_t mode = (st.st_mode & 0111) ? 0700 : 0600;
 			if (copy_file_mode(src_path, dst_path, mode) != 0) {
 				rc = -1;
 				break;
@@ -201,7 +201,8 @@ static int rm_rf_sandbox_inner(const char *path, int depth) {
 static int rm_rf_sandbox(const char *sandbox_path) {
 	// Hard safety guard: never delete outside /tmp/holywisp-legacy-*.
 	size_t plen = strlen(HW_LEGACY_SANDBOX_PREFIX);
-	if (!sandbox_path || strncmp(sandbox_path, HW_LEGACY_SANDBOX_PREFIX, plen) != 0) {
+	if (!sandbox_path || strncmp(sandbox_path, HW_LEGACY_SANDBOX_PREFIX, plen) != 0 ||
+	    sandbox_path[plen] == '\0' || strchr(sandbox_path + plen, '/') != NULL) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -334,14 +335,14 @@ int hw_legacy_version_cmp(const hw_legacy_version *a, const hw_legacy_version *b
 	if (!a || !a->valid) return (b && b->valid) ? 1 : 0;
 	if (!b || !b->valid) return -1;
 
+	if (a->year != b->year) return a->year < b->year ? -1 : 1;
+	if (a->has_tuple != b->has_tuple) return a->has_tuple ? -1 : 1;
 	if (a->has_tuple && b->has_tuple) {
 		if (a->major != b->major) return a->major < b->major ? -1 : 1;
 		if (a->minor != b->minor) return a->minor < b->minor ? -1 : 1;
 		if (a->patch != b->patch) return a->patch < b->patch ? -1 : 1;
 		if (a->build != b->build) return a->build < b->build ? -1 : 1;
 	}
-	if (a->year != b->year) return a->year < b->year ? -1 : 1;
-	if (a->has_tuple != b->has_tuple) return a->has_tuple ? -1 : 1;
 	return 0;
 }
 
@@ -379,6 +380,7 @@ static int prop_read_string(const hw_rcc_place *place, const hw_rcc_prop *prop, 
                             size_t *len_out) {
 	if (!prop) return -1;
 	if (prop->type == HW_RCC_PT_STRING || prop->type == HW_RCC_PT_CONTENT) {
+		if (prop->raw_len > 0 && !prop->raw) return -1;
 		*data_out = prop->raw ? (const char *)prop->raw : "";
 		*len_out = prop->raw_len;
 		return 0;
@@ -387,6 +389,7 @@ static int prop_read_string(const hw_rcc_place *place, const hw_rcc_prop *prop, 
 		uint32_t idx = 0;
 		memcpy(&idx, prop->raw, 4);
 		if (idx < place->shared_string_count && place->shared_strings && place->shared_string_lens) {
+			if (place->shared_string_lens[idx] > 0 && !place->shared_strings[idx]) return -1;
 			*data_out = place->shared_strings[idx] ? place->shared_strings[idx] : "";
 			*len_out = place->shared_string_lens[idx];
 			return 0;
@@ -463,8 +466,10 @@ int hw_legacy_client_validate_place_obj(const hw_rcc_place *place, const char *p
 				out->place_info.has_classic_classes = 1;
 			}
 			if (strcmp(cn, "ModuleScript") == 0 || strcmp(cn, "RemoteEvent") == 0 ||
-			    strcmp(cn, "RemoteFunction") == 0 || strcmp(cn, "ReplicatedStorage") == 0 ||
-			    strcmp(cn, "MeshPart") == 0 || strcmp(cn, "StarterPlayer") == 0) {
+			    strcmp(cn, "RemoteFunction") == 0 || strcmp(cn, "UnreliableRemoteEvent") == 0 ||
+			    strcmp(cn, "ReplicatedStorage") == 0 || strcmp(cn, "MeshPart") == 0 ||
+			    strcmp(cn, "StarterPlayer") == 0 || strcmp(cn, "TextChatService") == 0 ||
+			    strcmp(cn, "ProximityPrompt") == 0) {
 				out->place_info.has_modern_classes = 1;
 			}
 		}
@@ -474,16 +479,20 @@ int hw_legacy_client_validate_place_obj(const hw_rcc_place *place, const char *p
 			if (inst->ref < 0) continue;
 
 			const hw_rcc_prop *pv = hw_rcc_instance_prop(inst, "PlaceVersion");
-			if (pv && out->place_info.place_version < 0) {
+			if (pv && out->place_info.place_version <= 0) {
 				int64_t v = -1;
-				if (prop_read_i64(pv, &v) == 0) out->place_info.place_version = v;
+				if (prop_read_i64(pv, &v) == 0 && (out->place_info.place_version < 0 || v > 0)) {
+					out->place_info.place_version = v;
+				}
 			}
 
 			const hw_rcc_prop *pid = hw_rcc_instance_prop(inst, "RobloxPlaceId");
 			if (!pid) pid = hw_rcc_instance_prop(inst, "PlaceId");
-			if (pid && out->place_info.roblox_place_id < 0) {
+			if (pid && out->place_info.roblox_place_id <= 0) {
 				int64_t v = -1;
-				if (prop_read_i64(pid, &v) == 0) out->place_info.roblox_place_id = v;
+				if (prop_read_i64(pid, &v) == 0 && (out->place_info.roblox_place_id < 0 || v > 0)) {
+					out->place_info.roblox_place_id = v;
+				}
 			}
 
 			const hw_rcc_class *cls = hw_rcc_place_class(place, inst->class_id);
@@ -495,7 +504,10 @@ int hw_legacy_client_validate_place_obj(const hw_rcc_place *place, const char *p
 					out->place_info.script_count++;
 					out->place_info.source_bytes += slen;
 					if (mem_contains_ci(sdata, slen, "RemoteEvent") ||
+					    mem_contains_ci(sdata, slen, "RemoteFunction") ||
+					    mem_contains_ci(sdata, slen, "UnreliableRemoteEvent") ||
 					    mem_contains_ci(sdata, slen, "ReplicatedStorage") ||
+					    mem_contains_ci(sdata, slen, "TextChatService") ||
 					    mem_contains_ci(sdata, slen, "UserInputService") ||
 					    mem_contains_ci(sdata, slen, "TweenService") || mem_contains_ci(sdata, slen, "task.wait")) {
 						modern_source = 1;
@@ -684,7 +696,11 @@ const hw_legacy_asset *hw_legacy_asset_index_find(const hw_legacy_asset_index *i
 	while (lo < hi) {
 		size_t mid = lo + (hi - lo) / 2;
 		int c = strcasecmp(idx->items[mid].name, name);
-		if (c == 0) return &idx->items[mid];
+		if (c == 0) {
+			// Walk back so duplicate basenames return the lexicographically first rel_path.
+			while (mid > 0 && strcasecmp(idx->items[mid - 1].name, name) == 0) mid--;
+			return &idx->items[mid];
+		}
 		if (c < 0) {
 			lo = mid + 1;
 		} else {
@@ -724,7 +740,9 @@ static int dir_looks_like_client_build(const char *dir_path) {
 		if (strcasecmp(ent->d_name, "AppSettings.xml") == 0 || strcasecmp(ent->d_name, "RobloxPlayer.exe") == 0 ||
 		    strcasecmp(ent->d_name, "RobloxPlayerBeta.exe") == 0 || strcasecmp(ent->d_name, "Roblox.exe") == 0 ||
 		    strcasecmp(ent->d_name, "RobloxApp.exe") == 0 || strcasecmp(ent->d_name, "RobloxStudio.exe") == 0 ||
-		    strcasecmp(ent->d_name, "roblox-client") == 0 || has_suffix_ci(ent->d_name, ".dll")) {
+		    strcasecmp(ent->d_name, "RobloxStudioBeta.exe") == 0 || strcasecmp(ent->d_name, "RobloxPlayer") == 0 ||
+		    strcasecmp(ent->d_name, "RobloxStudio") == 0 || strcasecmp(ent->d_name, "roblox-client") == 0 ||
+		    has_suffix_ci(ent->d_name, ".dll")) {
 			found = 1;
 			break;
 		}
@@ -865,6 +883,7 @@ static int script_list_push(hw_legacy_script_list *list, const char *name, const
 		list->scripts = ns;
 		list->cap = ncap;
 	}
+	if (src_len == SIZE_MAX) return -1;
 	hw_legacy_script *s = &list->scripts[list->count];
 	s->name = strdup(name ? name : "Script");
 	s->source = malloc(src_len + 1);
@@ -905,10 +924,26 @@ int hw_legacy_client_extract_scripts(const hw_rcc_place *place, hw_legacy_script
 		hw_rcc_instance_name(inst, name_buf, sizeof(name_buf));
 		if (!name_buf[0]) snprintf(name_buf, sizeof(name_buf), "%s", cls->name);
 
+		if (kind == HW_LEGACY_SCRIPT_SERVER) {
+			// Modern Script with RunContext = Client (2) runs as a client script.
+			const hw_rcc_prop *rc_prop = hw_rcc_instance_prop(inst, "RunContext");
+			if (rc_prop && rc_prop->type == HW_RCC_PT_ENUM && rc_prop->raw && rc_prop->raw_len >= 4) {
+				uint32_t rc_val = 0;
+				memcpy(&rc_val, rc_prop->raw, 4);
+				if (rc_val == 2u) kind = HW_LEGACY_SCRIPT_LOCAL;
+			}
+		}
+
 		int disabled = 0;
 		const hw_rcc_prop *dis_prop = hw_rcc_instance_prop(inst, "Disabled");
 		if (dis_prop && dis_prop->type == HW_RCC_PT_BOOL && dis_prop->raw && dis_prop->raw_len >= 1) {
 			disabled = dis_prop->raw[0] != 0;
+		} else {
+			// Post-2022 .rbxl places store Enabled instead of Disabled.
+			const hw_rcc_prop *en_prop = hw_rcc_instance_prop(inst, "Enabled");
+			if (en_prop && en_prop->type == HW_RCC_PT_BOOL && en_prop->raw && en_prop->raw_len >= 1) {
+				disabled = en_prop->raw[0] == 0;
+			}
 		}
 
 		if (script_list_push(out, name_buf, sdata, slen, kind, inst->ref, inst->parent, disabled) != 0) {
@@ -987,12 +1022,16 @@ void hw_legacy_launch_opts_default(hw_legacy_launch_opts *opts) {
 static int file_is_xml_place(const char *path) {
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0) return 0;
-	char head[16];
+	char head[64];
 	ssize_t n = read(fd, head, sizeof(head) - 1);
 	close(fd);
 	if (n <= 0) return 0;
 	head[n] = '\0';
-	return strncmp(head, "<roblox", 7) == 0 || strncmp(head, "<?xml", 5) == 0;
+	const char *p = head;
+	// Skip optional UTF-8 BOM and leading whitespace in classic XML .rbxl/.rbxm files.
+	if (n >= 3 && (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) p += 3;
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	return strncmp(p, "<roblox", 7) == 0 || strncmp(p, "<?xml", 5) == 0;
 }
 
 int hw_legacy_client_init(hw_legacy_client *c, const char *place_path, const char *client_dir, char *err,
@@ -1008,13 +1047,18 @@ int hw_legacy_client_init(hw_legacy_client *c, const char *place_path, const cha
 		set_err(err, err_cap, "client build directory not found");
 		return -1;
 	}
-	if (snprintf(c->client_dir, sizeof(c->client_dir), "%s", client_dir) >= (int)sizeof(c->client_dir)) {
+	int len = snprintf(c->client_dir, sizeof(c->client_dir), "%s", client_dir);
+	if (len < 0 || (size_t)len >= sizeof(c->client_dir)) {
 		set_err(err, err_cap, "client_dir path too long");
 		return -1;
 	}
+	// Strip trailing slashes so path_basename() reads the build directory name, not "".
+	while (len > 1 && c->client_dir[len - 1] == '/') {
+		c->client_dir[--len] = '\0';
+	}
 
-	(void)hw_legacy_version_parse(path_basename(client_dir), &c->client_ver);
-	if (!c->client_ver.valid) (void)hw_legacy_version_parse(client_dir, &c->client_ver);
+	(void)hw_legacy_version_parse(path_basename(c->client_dir), &c->client_ver);
+	if (!c->client_ver.valid) (void)hw_legacy_version_parse(c->client_dir, &c->client_ver);
 	c->client_era = hw_legacy_era_from_version(&c->client_ver);
 
 	if (place_path && *place_path) {
@@ -1022,7 +1066,8 @@ int hw_legacy_client_init(hw_legacy_client *c, const char *place_path, const cha
 			set_err(err, err_cap, "place file not found");
 			return -1;
 		}
-		if (snprintf(c->place_path, sizeof(c->place_path), "%s", place_path) >= (int)sizeof(c->place_path)) {
+		int plen = snprintf(c->place_path, sizeof(c->place_path), "%s", place_path);
+		if (plen < 0 || (size_t)plen >= sizeof(c->place_path)) {
 			set_err(err, err_cap, "place_path too long");
 			return -1;
 		}
@@ -1085,12 +1130,27 @@ static int logs_have_join_marker(const char *logs_dir) {
 		int fd = open(p, O_RDONLY | O_CLOEXEC);
 		if (fd < 0) continue;
 		char buf[4096];
-		ssize_t r = read(fd, buf, sizeof(buf) - 1);
-		close(fd);
-		if (r > 0) {
-			buf[r] = '\0';
-			if (text_has_join_marker(buf)) found = 1;
+		size_t carry = 0;
+		size_t total = 0;
+		const size_t max_scan = 1024u * 1024u;
+		while (!found && total < max_scan) {
+			ssize_t r = read(fd, buf + carry, sizeof(buf) - 1 - carry);
+			if (r < 0) {
+				if (errno == EINTR) continue;
+				break;
+			}
+			if (r == 0) break;
+			size_t avail = carry + (size_t)r;
+			buf[avail] = '\0';
+			total += (size_t)r;
+			if (text_has_join_marker(buf)) {
+				found = 1;
+				break;
+			}
+			carry = avail > 63u ? 63u : avail;
+			memmove(buf, buf + (avail - carry), carry);
 		}
+		close(fd);
 	}
 	closedir(d);
 	return found;
@@ -1099,7 +1159,7 @@ static int logs_have_join_marker(const char *logs_dir) {
 static int find_executable_in_dir(const char *dir, char *out, size_t cap, int *is_windows_exe) {
 	static const char *native_candidates[] = {"roblox-client", "RobloxPlayer", "RobloxStudio"};
 	static const char *win_candidates[] = {"RobloxPlayerBeta.exe", "RobloxPlayer.exe", "RobloxApp.exe", "Roblox.exe",
-	                                       "RobloxStudio.exe"};
+	                                       "RobloxStudioBeta.exe", "RobloxStudio.exe"};
 	for (size_t i = 0; i < HW_ARRAY_LEN(native_candidates); i++) {
 		char p[HW_LEGACY_PATH_MAX];
 		int n = snprintf(p, sizeof(p), "%s/%s", dir, native_candidates[i]);
@@ -1268,7 +1328,21 @@ int hw_legacy_client_launch(hw_legacy_client *c, const hw_legacy_launch_opts *op
 			set_err(out->error, sizeof(out->error), "executable path overflow");
 			goto cleanup;
 		}
-		if (access(exec_path, X_OK) != 0) {
+		if (has_suffix_ci(exec_path, ".exe")) {
+			if (access(exec_path, F_OK) != 0) {
+				out->fallback_recommended = 1;
+				set_err(out->error, sizeof(out->error), "executable not found: %s", exec_path);
+				goto cleanup;
+			}
+			if (find_in_path("wine", wine_path, sizeof(wine_path)) != 0) {
+				out->fallback_recommended = 1;
+				set_err(out->error, sizeof(out->error),
+				        "Windows client executable requires wine; use Luau + physics fallback");
+				goto cleanup;
+			}
+			is_win_exe = 1;
+			use_wine = 1;
+		} else if (access(exec_path, X_OK) != 0) {
 			out->fallback_recommended = 1;
 			set_err(out->error, sizeof(out->error), "executable not runnable: %s", exec_path);
 			goto cleanup;
@@ -1305,6 +1379,10 @@ int hw_legacy_client_launch(hw_legacy_client *c, const hw_legacy_launch_opts *op
 		if (meta_pipe[1] >= 0) close(meta_pipe[1]);
 		goto cleanup;
 	}
+	(void)hw_set_cloexec(out_pipe[0]);
+	(void)hw_set_cloexec(out_pipe[1]);
+	(void)hw_set_cloexec(err_pipe[0]);
+	(void)hw_set_cloexec(err_pipe[1]);
 	(void)hw_set_cloexec(meta_pipe[0]);
 	(void)hw_set_cloexec(meta_pipe[1]);
 
@@ -1406,7 +1484,11 @@ int hw_legacy_client_launch(hw_legacy_client *c, const hw_legacy_launch_opts *op
 	close(meta_pipe[1]);
 
 	uint8_t netns_ok = 0;
-	if (read(meta_pipe[0], &netns_ok, 1) == 1) out->used_netns = netns_ok ? 1 : 0;
+	ssize_t mr;
+	do {
+		mr = read(meta_pipe[0], &netns_ok, 1);
+	} while (mr < 0 && errno == EINTR);
+	if (mr == 1) out->used_netns = netns_ok ? 1 : 0;
 	close(meta_pipe[0]);
 
 	(void)hw_set_nonblock(out_pipe[0]);
@@ -1422,7 +1504,7 @@ int hw_legacy_client_launch(hw_legacy_client *c, const hw_legacy_launch_opts *op
 		int wait_ms = 0;
 		if (now >= deadline) {
 			out->timed_out = 1;
-			(void)kill(pid, SIGKILL);
+			if (kill(-pid, SIGKILL) != 0) (void)kill(pid, SIGKILL);
 			break;
 		}
 		uint64_t rem = deadline - now;

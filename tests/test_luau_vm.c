@@ -2,10 +2,12 @@
  * tests/test_luau_vm.c - unit and integration tests for the sandboxed Luau-subset runtime
  * and Roblox API surface.
  */
+#include "apps/rcc_rooms.h"
 #include "engine/luau_roblox_api.h"
 #include "engine/luau_vm.h"
 #include "test.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static int approx_eq(double a, double b, double eps) {
@@ -127,13 +129,14 @@ static void test_sandbox_absent_globals(void) {
 	CHECK(rc == HW_LUAU_OK, "exec failed: %s", hw_luau_vm_last_error(vm));
 	CHECK_EQ(hw_luau_vm_get_global(vm, "HAS_OS").as.b, 0);
 	CHECK_EQ(hw_luau_vm_get_global(vm, "HAS_IO").as.b, 0);
-	CHECK_EQ(hw_luau_vm_get_global(vm, "HAS_REQUIRE").as.b, 0);
+	// Roblox require(ModuleScript) is available while string-path require remains blocked.
+	CHECK_EQ(hw_luau_vm_get_global(vm, "HAS_REQUIRE").as.b, 1);
 	CHECK_EQ(hw_luau_vm_get_global(vm, "HAS_DOFILE").as.b, 0);
 	CHECK_EQ(hw_luau_vm_get_global(vm, "HAS_LOADFILE").as.b, 0);
 	CHECK_EQ(hw_luau_vm_get_global(vm, "HAS_DEBUG").as.b, 0);
 	CHECK_EQ(hw_luau_vm_get_global(vm, "HAS_PACKAGE").as.b, 0);
 
-	// Calling require must error safely.
+	// Calling require with a string path must error safely.
 	const char *req_src = "require('os')";
 	rc = hw_luau_vm_exec(vm, req_src, strlen(req_src));
 	CHECK_EQ(rc, HW_LUAU_ERR_RUNTIME);
@@ -556,6 +559,277 @@ static void test_modern_services_and_datatypes(void) {
 	fflush(stdout);
 }
 
+static void test_add_rcc_prop(hw_rcc_instance *in, const char *name, uint8_t type, const void *raw, size_t len) {
+	in->props = (hw_rcc_prop *)realloc(in->props, (in->prop_count + 1) * sizeof(hw_rcc_prop));
+	CHECK(in->props != NULL, "realloc props");
+	hw_rcc_prop *p = &in->props[in->prop_count++];
+	p->name = (char *)malloc(strlen(name) + 1);
+	CHECK(p->name != NULL, "malloc prop name");
+	memcpy(p->name, name, strlen(name) + 1);
+	p->type = type;
+	p->raw = (uint8_t *)malloc(len ? len : 1);
+	CHECK(p->raw != NULL, "malloc prop raw");
+	if (len) memcpy(p->raw, raw, len);
+	p->raw_len = len;
+}
+
+static void test_require_yield_and_hydrate(void) {
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+
+	// 1. Hydrate a minimal .rbxl place with a Part, ModuleScript, and ObjectValue ref.
+	hw_rcc_class classes[5] = {
+	    {0, (char *)"Workspace", 1, 1},
+	    {1, (char *)"ReplicatedStorage", 1, 1},
+	    {2, (char *)"Part", 0, 1},
+	    {3, (char *)"ModuleScript", 0, 1},
+	    {4, (char *)"ObjectValue", 0, 1},
+	};
+	hw_rcc_instance insts[5];
+	memset(insts, 0, sizeof(insts));
+	insts[0].ref = 1;
+	insts[0].parent = -1;
+	insts[0].class_id = 0;
+	test_add_rcc_prop(&insts[0], "Name", HW_RCC_PT_STRING, "Workspace", 9);
+
+	insts[1].ref = 2;
+	insts[1].parent = -1;
+	insts[1].class_id = 1;
+	test_add_rcc_prop(&insts[1], "Name", HW_RCC_PT_STRING, "ReplicatedStorage", 17);
+
+	insts[2].ref = 3;
+	insts[2].parent = 1;
+	insts[2].class_id = 2;
+	float cf[12] = {0.0f, 5.0f, 20.0f, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+	float sz[3] = {10.0f, 10.0f, 2.0f};
+	uint8_t anch = 1;
+	test_add_rcc_prop(&insts[2], "Name", HW_RCC_PT_STRING, "Wall", 4);
+	test_add_rcc_prop(&insts[2], "CFrame", HW_RCC_PT_CFRAME, cf, sizeof(cf));
+	test_add_rcc_prop(&insts[2], "Size", HW_RCC_PT_VECTOR3, sz, sizeof(sz));
+	test_add_rcc_prop(&insts[2], "Anchored", HW_RCC_PT_BOOL, &anch, 1);
+
+	insts[3].ref = 4;
+	insts[3].parent = 2;
+	insts[3].class_id = 3;
+	const char *msrc = "local cnt = game.ReplicatedStorage:FindFirstChild('LoadCount')\n"
+	                   "if not cnt then cnt = Instance.new('NumberValue', game.ReplicatedStorage); "
+	                   "cnt.Name = 'LoadCount' end\n"
+	                   "cnt.Value = cnt.Value + 1\n"
+	                   "return { val = 41, name = script.Name }";
+	test_add_rcc_prop(&insts[3], "Name", HW_RCC_PT_STRING, "Cfg", 3);
+	test_add_rcc_prop(&insts[3], "Source", HW_RCC_PT_STRING, msrc, strlen(msrc));
+
+	insts[4].ref = 5;
+	insts[4].parent = 1;
+	insts[4].class_id = 4;
+	int32_t wall_ref = 3;
+	test_add_rcc_prop(&insts[4], "Name", HW_RCC_PT_STRING, "WallRef", 7);
+	test_add_rcc_prop(&insts[4], "Value", HW_RCC_PT_REF, &wall_ref, 4);
+
+	hw_rcc_place place;
+	memset(&place, 0, sizeof(place));
+	place.classes = classes;
+	place.class_count = 5;
+	place.instances = insts;
+	place.instance_count = 5;
+
+	CHECK_EQ(hw_luau_roblox_hydrate_place(vm, &place), 5);
+	CHECK_EQ(hw_luau_roblox_find_by_ref(vm, 3).type, HW_LUAU_TABLE);
+
+	// 2. Verify require(ModuleScript) caching, script binding, Raycast, and yielding wait() loop.
+	const char *src = "local c1 = require(game.ReplicatedStorage.Cfg)\n"
+	                  "local c2 = require(game.ReplicatedStorage.Cfg)\n"
+	                  "MOD_VAL = c1.val + (c2 == c1 and 1 or 0)\n"
+	                  "MOD_NAME = c1.name\n"
+	                  "MOD_LOADS = game.ReplicatedStorage.LoadCount.Value\n"
+	                  "REF_NAME = workspace.WallRef.Value.Name\n"
+	                  "local hit = workspace:Raycast(Vector3.new(0, 5, 0), Vector3.new(0, 0, 50))\n"
+	                  "RAY_HIT = hit and hit.Instance.Name or 'MISS'\n"
+	                  "LOOP_COUNT = 0\n"
+	                  "task.spawn(function()\n"
+	                  "  while LOOP_COUNT < 3 do\n"
+	                  "    wait(0.05)\n"
+	                  "    LOOP_COUNT = LOOP_COUNT + 1\n"
+	                  "  end\n"
+	                  "end)\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm, src, strlen(src));
+	CHECK(rc == HW_LUAU_OK, "require/yield exec failed: %s", hw_luau_vm_last_error(vm));
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "MOD_VAL").as.n, 42.0, 1e-9), "module cached value");
+	CHECK_STR(hw_luau_str_data(hw_luau_vm_get_global(vm, "MOD_NAME").as.s), "Cfg");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "MOD_LOADS").as.n, 1.0, 1e-9), "module ran once");
+	CHECK_STR(hw_luau_str_data(hw_luau_vm_get_global(vm, "REF_NAME").as.s), "Wall");
+	CHECK_STR(hw_luau_str_data(hw_luau_vm_get_global(vm, "RAY_HIT").as.s), "Wall");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "LOOP_COUNT").as.n, 0.0, 1e-9), "yielded before first tick");
+
+	CHECK_EQ(hw_luau_roblox_tick(vm, 1, 0.05), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "LOOP_COUNT").as.n, 1.0, 1e-9), "tick 1");
+	CHECK_EQ(hw_luau_roblox_tick(vm, 2, 0.05), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "LOOP_COUNT").as.n, 2.0, 1e-9), "tick 2");
+	CHECK_EQ(hw_luau_roblox_tick(vm, 3, 0.05), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "LOOP_COUNT").as.n, 3.0, 1e-9), "tick 3");
+
+	for (size_t i = 0; i < 5; i++) {
+		for (size_t j = 0; j < insts[i].prop_count; j++) {
+			free(insts[i].props[j].name);
+			free(insts[i].props[j].raw);
+		}
+		free(insts[i].props);
+	}
+	hw_luau_vm_free(vm);
+	printf("ok require_yield_and_hydrate\n");
+	fflush(stdout);
+}
+
+typedef struct layer3_mut_log {
+	int name_writes;
+	int pos_writes;
+	int health_writes;
+	int32_t create_ref;
+	int32_t name_ref;
+	int32_t destroy_ref;
+} layer3_mut_log;
+
+static void layer3_on_mut(void *ctx, hw_luau_mut_kind kind, hw_luau_val inst, const char *prop_name, hw_luau_val val,
+                          const hw_luau_val *args, int nargs) {
+	(void)val;
+	(void)args;
+	(void)nargs;
+	layer3_mut_log *ml = (layer3_mut_log *)ctx;
+	int32_t ref = -1;
+	if (inst.type == HW_LUAU_TABLE && inst.as.t) {
+		hw_luau_val rv = hw_luau_table_get_str(inst.as.t, "_ref");
+		if (rv.type == HW_LUAU_NUM) ref = (int32_t)rv.as.n;
+	}
+	if (kind == HW_LUAU_MUT_CREATE && ml->create_ref == 0) ml->create_ref = ref;
+	if (kind == HW_LUAU_MUT_DESTROY && ml->destroy_ref == 0) ml->destroy_ref = ref;
+	if (kind != HW_LUAU_MUT_PROP || !prop_name) return;
+	if (strcmp(prop_name, "Name") == 0) {
+		ml->name_writes++;
+		ml->name_ref = ref;
+	}
+	if (strcmp(prop_name, "Position") == 0) ml->pos_writes++;
+	if (strcmp(prop_name, "Health") == 0) ml->health_writes++;
+}
+
+static void test_props_backing_damage_and_invoke(void) {
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+
+	layer3_mut_log ml;
+	memset(&ml, 0, sizeof(ml));
+	hw_luau_roblox_set_mutation_cb(vm, layer3_on_mut, &ml);
+
+	const char *src = "local p = Instance.new('Part', workspace)\n"
+	                  "p.Name = 'RenamedPart'\n"
+	                  "p.Position = Vector3.new(3, 4, 5)\n"
+	                  "CF_X = p.CFrame.Position.X\n"
+	                  "p:Destroy()\n"
+	                  "local h = Instance.new('Humanoid', workspace)\n"
+	                  "DIED = false\n"
+	                  "h.Died:Connect(function() DIED = true end)\n"
+	                  "h:TakeDamage(100)\n"
+	                  "RF = Instance.new('RemoteFunction', game.ReplicatedStorage)\n"
+	                  "RF.OnServerInvoke = function(x, y) return x + y end\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm, src, strlen(src));
+	CHECK(rc == HW_LUAU_OK, "layer3 exec failed: %s", hw_luau_vm_last_error(vm));
+	CHECK(ml.create_ref > 0, "Instance.new assigns positive _ref");
+	CHECK_EQ(ml.name_ref, ml.create_ref);
+	CHECK_EQ(ml.destroy_ref, ml.create_ref);
+	CHECK(hw_luau_roblox_find_by_ref(vm, ml.create_ref).type == HW_LUAU_TABLE, "dynamic _ref in by_ref");
+	CHECK_EQ(ml.name_writes, 1);
+	CHECK_EQ(ml.pos_writes, 1);
+	CHECK_EQ(ml.health_writes, 1);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "CF_X").as.n, 3.0, 1e-9), "CFrame synced from Position");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "DIED").as.b, 1);
+
+	hw_luau_val args[2] = {hw_luau_num(19.0), hw_luau_num(23.0)};
+	hw_luau_val out = hw_luau_nil();
+	CHECK_EQ(hw_luau_roblox_invoke_remote_func(vm, hw_luau_vm_get_global(vm, "RF"), args, 2, &out), HW_LUAU_OK);
+	CHECK(approx_eq(out.as.n, 42.0, 1e-9), "RemoteFunction.OnServerInvoke returned 42");
+
+	hw_luau_vm_free(vm);
+	printf("ok props_backing_damage_and_invoke\n");
+	fflush(stdout);
+}
+
+static void test_wave4_gameplay_apis(void) {
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+
+	const char *setup = "local sp = game:GetService('StarterPack')\n"
+	                    "local sw = Instance.new('Tool', sp); sw.Name = 'Sword'\n"
+	                    "local sg = game:GetService('StarterGui')\n"
+	                    "local hud = Instance.new('ScreenGui', sg); hud.Name = 'HUD'\n"
+	                    "local spawn = Instance.new('SpawnLocation', workspace)\n"
+	                    "spawn.Position = Vector3.new(20, 1, 30)\n"
+	                    "local b1 = Instance.new('Part', workspace); b1.Name = 'BoxHit'\n"
+	                    "b1.Position = Vector3.new(5, 5, 5); b1.Size = Vector3.new(4, 4, 4)\n"
+	                    "local b2 = Instance.new('Part', workspace); b2.Name = 'BoxFar'\n"
+	                    "b2.Position = Vector3.new(100, 5, 100); b2.Size = Vector3.new(2, 2, 2)\n"
+	                    "local hits = workspace:GetPartBoundsInBox(CFrame.new(5, 5, 5), Vector3.new(6, 6, 6))\n"
+	                    "BOX_HITS = #hits\n"
+	                    "local rhits = workspace:GetPartBoundsInRadius(Vector3.new(5, 5, 5), 5)\n"
+	                    "RAD_HITS = #rhits\n"
+	                    "b1:AddTag('Hazard')\n"
+	                    "HAS_TAG = b1:HasTag('Hazard')\n"
+	                    "TAG_COUNT = #b1:GetTags()\n"
+	                    "CS_TAG_COUNT = #game:GetService('CollectionService'):GetTags(b1)\n"
+	                    "b1:RemoveTag('Hazard')\n"
+	                    "REM_TAG = b1:HasTag('Hazard')\n"
+	                    "ATTR_SIG = 0\n"
+	                    "b1:GetAttributeChangedSignal('Score'):Connect(function() ATTR_SIG = ATTR_SIG + 1 end)\n"
+	                    "b1:SetAttribute('Score', 99)\n"
+	                    "local bs = game:GetService('BadgeService')\n"
+	                    "BADGE_BEFORE = bs:UserHasBadgeAsync(42, 777)\n"
+	                    "bs:AwardBadge(42, 777)\n"
+	                    "BADGE_AFTER = bs:UserHasBadgeAsync(42, 777)\n"
+	                    "RED_TEAM = Instance.new('Team', game:GetService('Teams'))\n"
+	                    "RED_TEAM.Name = 'Red'\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm, setup, strlen(setup));
+	CHECK(rc == HW_LUAU_OK, "wave4 setup failed: %s", hw_luau_vm_last_error(vm));
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "BOX_HITS").as.n, 1.0, 1e-9), "GetPartBoundsInBox hit 1");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "RAD_HITS").as.n, 1.0, 1e-9), "GetPartBoundsInRadius hit 1");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "HAS_TAG").as.b, 1);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "TAG_COUNT").as.n, 1.0, 1e-9), "Instance:GetTags == 1");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "CS_TAG_COUNT").as.n, 1.0, 1e-9), "CollectionService:GetTags == 1");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "REM_TAG").as.b, 0);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "ATTR_SIG").as.n, 1.0, 1e-9), "GetAttributeChangedSignal fired");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "BADGE_BEFORE").as.b, 0);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "BADGE_AFTER").as.b, 1);
+
+	// Player join clones StarterPack + StarterGui and sets spawn at SpawnLocation.
+	hw_luau_val plr = hw_luau_roblox_add_player(vm, 42, "Zed");
+	CHECK_EQ(plr.type, HW_LUAU_TABLE);
+	const char *chk = "local z = game.Players:FindFirstChild('Zed')\n"
+	                  "HAS_SW = (z.Backpack:FindFirstChild('Sword') ~= nil)\n"
+	                  "HAS_HUD = (z.PlayerGui:FindFirstChild('HUD') ~= nil)\n"
+	                  "SPAWN_X = z.Character.HumanoidRootPart.Position.X\n"
+	                  "z.Team = RED_TEAM\n"
+	                  "TEAM_CNT = #RED_TEAM:GetPlayers()\n"
+	                  "RESP_ADDED = 0\n"
+	                  "RESP_REM = 0\n"
+	                  "z.CharacterAdded:Connect(function() RESP_ADDED = RESP_ADDED + 1 end)\n"
+	                  "z.CharacterRemoving:Connect(function() RESP_REM = RESP_REM + 1 end)\n";
+	rc = hw_luau_vm_exec(vm, chk, strlen(chk));
+	CHECK(rc == HW_LUAU_OK, "wave4 player check failed: %s", hw_luau_vm_last_error(vm));
+	CHECK_EQ(hw_luau_vm_get_global(vm, "HAS_SW").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "HAS_HUD").as.b, 1);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "SPAWN_X").as.n, 20.0, 1e-9), "spawned at SpawnLocation X=20");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "TEAM_CNT").as.n, 1.0, 1e-9), "Team:GetPlayers == 1");
+
+	// Respawn fires CharacterRemoving + CharacterAdded and re-clones StarterPack/StarterGui.
+	CHECK_EQ(hw_luau_roblox_respawn_player(vm, 42), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "RESP_REM").as.n, 1.0, 1e-9), "CharacterRemoving fired");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "RESP_ADDED").as.n, 1.0, 1e-9), "CharacterAdded fired");
+
+	hw_luau_vm_free(vm);
+	printf("ok wave4_gameplay_apis\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -569,6 +843,9 @@ int main(void) {
 	test_upstream_luau_features();
 	test_legacy_2006_2017_roblox_api();
 	test_modern_services_and_datatypes();
+	test_require_yield_and_hydrate();
+	test_props_backing_damage_and_invoke();
+	test_wave4_gameplay_apis();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;

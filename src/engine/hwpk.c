@@ -568,7 +568,8 @@ static int decode_float_col(const uint8_t *p, size_t len, size_t *pos, float *va
 		for (size_t i = 0; i < m; i++) {
 			uint64_t zz = 0;
 			if (varint_get(p, len, pos, &zz) != 0) return -1;
-			int64_t q = prev + zigzag_dec(zz);
+			// Unsigned addition avoids signed-overflow UB on crafted archives.
+			int64_t q = (int64_t)((uint64_t)prev + (uint64_t)zigzag_dec(zz));
 			vals[i] = (float)q * 0.0625f;
 			prev = q;
 		}
@@ -835,14 +836,28 @@ typedef struct prop_col_build {
 	uint32_t class_idx;
 	uint32_t name_str_id;
 	uint8_t prop_type;
-	uint8_t is_script_prop;
+	uint8_t cas_kind;
+	uint8_t force_cas;
 	const hw_rcc_prop **vals; // length = class_inst_count, NULL if absent on that instance
 	size_t slot_count;
 	size_t present_count;
 } prop_col_build;
 
-static int is_script_prop_name(const char *name) {
-	return strcmp(name, "Source") == 0 || strcmp(name, "LinkedSource") == 0;
+static uint8_t classify_prop_cas_kind(const char *name, uint8_t *force_cas_out) {
+	if (force_cas_out) *force_cas_out = 0;
+	if (!name) return HW_HWPK_CAS_BINARY_STRING;
+	if (strcmp(name, "Source") == 0 || strcmp(name, "LinkedSource") == 0) {
+		if (force_cas_out) *force_cas_out = 1;
+		return HW_HWPK_CAS_SCRIPT;
+	}
+	if (strcmp(name, "MeshData") == 0 || strcmp(name, "PhysicalConfigData") == 0 || strcmp(name, "ChildData") == 0 ||
+	    strcmp(name, "SolidMeshHolder") == 0 || strcmp(name, "PhysicsGrid") == 0 || strcmp(name, "SmoothGrid") == 0) {
+		return HW_HWPK_CAS_MESH;
+	}
+	if (strcmp(name, "TextureData") == 0 || strcmp(name, "MaterialColors") == 0 || strcmp(name, "ImageData") == 0) {
+		return HW_HWPK_CAS_TEXTURE;
+	}
+	return HW_HWPK_CAS_BINARY_STRING;
 }
 
 static int encode_palette_col(hw_buf *out, const hw_rcc_prop *const *vals, size_t m, size_t elem_size) {
@@ -969,11 +984,10 @@ static int encode_column(hw_hwpk_writer *w, hw_buf *out, const prop_col_build *c
 		rc |= buf_put_u8(out, ENC_STR_MIXED);
 		if (all_same && m > 0) {
 			rc |= buf_put_u8(out, 1);
-			int use_cas = (col->is_script_prop || len0 >= 64);
+			int use_cas = (col->force_cas || len0 >= 64);
 			uint32_t id = 0;
 			if (use_cas) {
-				uint8_t ckind = col->is_script_prop ? HW_HWPK_CAS_SCRIPT : HW_HWPK_CAS_BINARY_STRING;
-				rc |= cas_intern(w, pv[0]->raw ? pv[0]->raw : (const uint8_t *)"", len0, ckind, &id);
+				rc |= cas_intern(w, pv[0]->raw ? pv[0]->raw : (const uint8_t *)"", len0, col->cas_kind, &id);
 				*used_cas = 1;
 			} else {
 				rc |= strtab_intern(w, pv[0]->raw ? (const char *)pv[0]->raw : "", len0, &id);
@@ -992,11 +1006,11 @@ static int encode_column(hw_hwpk_writer *w, hw_buf *out, const prop_col_build *c
 				return -1;
 			}
 			for (size_t i = 0; i < m && rc == 0; i++) {
-				int use_cas = (col->is_script_prop || pv[i]->raw_len >= 64);
+				int use_cas = (col->force_cas || pv[i]->raw_len >= 64);
 				if (use_cas) {
 					is_cas[i >> 3] |= (uint8_t)(1u << (i & 7));
-					uint8_t ckind = col->is_script_prop ? HW_HWPK_CAS_SCRIPT : HW_HWPK_CAS_BINARY_STRING;
-					rc |= cas_intern(w, pv[i]->raw ? pv[i]->raw : (const uint8_t *)"", pv[i]->raw_len, ckind, &ids[i]);
+					rc |= cas_intern(w, pv[i]->raw ? pv[i]->raw : (const uint8_t *)"", pv[i]->raw_len, col->cas_kind,
+					                 &ids[i]);
 					*used_cas = 1;
 				} else {
 					rc |= strtab_intern(w, pv[i]->raw ? (const char *)pv[i]->raw : "", pv[i]->raw_len, &ids[i]);
@@ -1011,8 +1025,14 @@ static int encode_column(hw_hwpk_writer *w, hw_buf *out, const prop_col_build *c
 		return rc;
 	}
 
-	// Constant shortcut for all other types
-	if (all_same && m > 0) {
+	// Constant shortcut for all other types (and empty columns)
+	if (m == 0) {
+		rc |= buf_put_u8(out, ENC_CONST_RAW);
+		rc |= varint_put(out, 0);
+		free(pv);
+		return rc;
+	}
+	if (all_same) {
 		rc |= buf_put_u8(out, ENC_CONST_RAW);
 		rc |= varint_put(out, len0);
 		if (len0 > 0) rc |= hw_buf_append(out, pv[0]->raw, len0);
@@ -1151,7 +1171,11 @@ static int encode_column(hw_hwpk_writer *w, hw_buf *out, const prop_col_build *c
 	}
 
 	// Fixed-size numeric/struct types: byte-transposed planes
-	if (fixed_len && len0 > 0 && len0 <= 255) {
+	if (fixed_len && m > 0 && len0 > 0 && len0 <= 255) {
+		if (m > SIZE_MAX / len0) {
+			free(pv);
+			return -1;
+		}
 		rc |= buf_put_u8(out, ENC_TRANSPOSED);
 		rc |= buf_put_u8(out, (uint8_t)len0);
 		uint8_t *flat = malloc(m * len0);
@@ -1183,6 +1207,13 @@ static int encode_column(hw_hwpk_writer *w, hw_buf *out, const prop_col_build *c
 
 int hw_hwpk_pack_place(hw_hwpk_writer *w, uint64_t place_id, const char *name, const hw_rcc_place *place) {
 	if (!w || !place) return -1;
+	if (place->class_count > UINT32_MAX || place->instance_count > UINT32_MAX ||
+	    place->shared_string_count > UINT32_MAX) {
+		return -1;
+	}
+	if (place->shared_string_count > 0 && (!place->shared_strings || !place->shared_string_lens)) return -1;
+	if (place->class_count > 0 && !place->classes) return -1;
+	if (place->instance_count > 0 && !place->instances) return -1;
 
 	uint32_t name_str_id = HW_HWPK_STR_NONE;
 	if (name && name[0]) {
@@ -1255,11 +1286,21 @@ int hw_hwpk_pack_place(hw_hwpk_writer *w, uint64_t place_id, const char *name, c
 		}
 		if (ref >= 0) {
 			uint32_t cidx = 0;
+			int found_cls = 0;
 			for (size_t c = 0; c < n_cls; c++) {
 				if (place->classes[c].id == place->instances[i].class_id) {
 					cidx = (uint32_t)c;
+					found_cls = 1;
 					break;
 				}
+			}
+			if (!found_cls) {
+				free(cls_inst_counts);
+				free(inst_cls_idx);
+				free(inst_cls_slot);
+				free(std_bm);
+				hw_buf_free(&payload);
+				return -1;
 			}
 			inst_cls_idx[i] = cidx;
 			inst_cls_slot[i] = n_cls ? cls_inst_counts[cidx]++ : 0;
@@ -1365,7 +1406,7 @@ int hw_hwpk_pack_place(hw_hwpk_writer *w, uint64_t place_id, const char *name, c
 				cols[col_count].class_idx = cidx;
 				cols[col_count].name_str_id = pname_id;
 				cols[col_count].prop_type = pr->type;
-				cols[col_count].is_script_prop = (uint8_t)is_script_prop_name(pname);
+				cols[col_count].cas_kind = classify_prop_cas_kind(pname, &cols[col_count].force_cas);
 				cols[col_count].vals = v;
 				cols[col_count].slot_count = sc;
 				cols[col_count].present_count = 0;
@@ -1424,7 +1465,7 @@ int hw_hwpk_pack_place(hw_hwpk_writer *w, uint64_t place_id, const char *name, c
 
 int hw_hwpk_pack_asset(hw_hwpk_writer *w, uint64_t asset_id, const char *name, const char *mime, uint8_t cas_kind,
                        const void *data, size_t len) {
-	if (!w || (!data && len > 0)) return -1;
+	if (!w || (!data && len > 0) || len > UINT32_MAX) return -1;
 
 	uint32_t name_str_id = HW_HWPK_STR_NONE;
 	if (name && name[0]) {
@@ -1566,10 +1607,12 @@ int hw_hwpk_writer_finish_buf(hw_hwpk_writer *w, hw_buf *out) {
 		if (varint_put(&strtab_raw, w->strs[i].len) != 0) goto fail;
 		if (w->strs[i].len > 0 && hw_buf_append(&strtab_raw, w->strs[i].data, w->strs[i].len) != 0) goto fail;
 	}
+	if (strtab_raw.len > UINT32_MAX || w->str_count > UINT32_MAX) goto fail;
 	if (zstd_compress_block(cctx, NULL, strtab_raw.data, strtab_raw.len, w->opts.compression_level, 0, 0,
 	                        w->opts.force_raw, &strtab_comp, &strtab_comp_len, &strtab_codec) != 0) {
 		goto fail;
 	}
+	if (strtab_comp_len > UINT32_MAX) goto fail;
 
 	// 2. Optional Zstd dictionary training
 	if (train_zstd_dict(w, &dict_buf, &dict_len) != 0) goto fail;
@@ -1613,13 +1656,19 @@ int hw_hwpk_writer_finish_buf(hw_hwpk_writer *w, hw_buf *out) {
 	}
 
 	// 6. Write Global CAS blobs
+	if (w->cas_count > UINT32_MAX || w->entry_count > UINT32_MAX) goto fail;
 	w->stats.cas_comp_bytes = 0;
 	for (size_t i = 0; i < w->cas_count; i++) {
+		if (w->cas[i].raw_len > UINT32_MAX) goto fail;
 		uint8_t *cbuf = NULL;
 		size_t clen = 0;
 		uint8_t codec = HW_HWPK_CODEC_RAW;
 		if (zstd_compress_block(cctx, cdict, w->cas[i].raw, w->cas[i].raw_len, w->opts.compression_level,
 		                        w->opts.enable_ldm, w->opts.window_log, w->opts.force_raw, &cbuf, &clen, &codec) != 0) {
+			goto fail;
+		}
+		if (clen > UINT32_MAX) {
+			free(cbuf);
 			goto fail;
 		}
 		w->cas[i].offset = (uint64_t)(out->len - start_off);
@@ -1656,12 +1705,17 @@ int hw_hwpk_writer_finish_buf(hw_hwpk_writer *w, hw_buf *out) {
 			memcpy(toc[i].block_sha256, w->cas[cid].block_sha256, HW_SHA256_LEN);
 			memcpy(toc[i].content_sha256, w->cas[cid].sha256, HW_SHA256_LEN);
 		} else {
+			if (pe->payload_len > UINT32_MAX) goto fail;
 			uint8_t *cbuf = NULL;
 			size_t clen = 0;
 			uint8_t codec = HW_HWPK_CODEC_RAW;
 			if (zstd_compress_block(cctx, cdict, pe->payload, pe->payload_len, w->opts.compression_level,
 			                        w->opts.enable_ldm, w->opts.window_log, w->opts.force_raw, &cbuf, &clen,
 			                        &codec) != 0) {
+				goto fail;
+			}
+			if (clen > UINT32_MAX) {
+				free(cbuf);
 				goto fail;
 			}
 			toc[i].offset = (uint64_t)(out->len - start_off);
@@ -1824,7 +1878,11 @@ static int reader_pread(const hw_hwpk_reader *r, uint64_t off, void *dst, size_t
 
 static size_t next_pow2(size_t n) {
 	size_t p = 16;
-	while (p < n) p <<= 1;
+	size_t max_p = (size_t)1u << (sizeof(size_t) * 8 - 1);
+	while (p < n) {
+		if (p >= max_p) return 0;
+		p <<= 1;
+	}
 	return p;
 }
 
@@ -1852,12 +1910,27 @@ static int reader_init_common(hw_hwpk_reader *r, uint64_t total_size, char *err,
 	}
 	if (r->hdr.file_size != total_size || r->hdr.toc_offset != r->ftr.toc_offset ||
 	    r->hdr.toc_count != r->ftr.toc_count || r->hdr.cas_index_offset != r->ftr.cas_index_offset ||
-	    r->hdr.cas_count != r->ftr.cas_count) {
+	    r->hdr.cas_count != r->ftr.cas_count || r->hdr.strtab_offset != r->ftr.strtab_offset ||
+	    r->hdr.strtab_comp_len != r->ftr.strtab_comp_len || r->hdr.strtab_raw_len != r->ftr.strtab_raw_len) {
 		set_err(err, err_cap, "HWPK header/footer mismatch");
+		return -1;
+	}
+	if ((r->hdr.strtab_comp_len > 0 && r->hdr.strtab_offset < HW_HWPK_HEADER_SIZE) ||
+	    (r->hdr.dict_len > 0 && r->hdr.dict_offset < HW_HWPK_HEADER_SIZE)) {
+		set_err(err, err_cap, "HWPK section offset overlaps header");
 		return -1;
 	}
 
 	// Read CAS index + Entry TOC and verify index_sha256
+	if ((uint64_t)r->hdr.cas_count > total_size / HW_HWPK_CAS_RECORD_SIZE ||
+	    (uint64_t)r->hdr.toc_count > total_size / HW_HWPK_TOC_RECORD_SIZE) {
+		set_err(err, err_cap, "HWPK index table size exceeds archive");
+		return -1;
+	}
+	if (r->hdr.strtab_comp_len == 0 && (r->hdr.strtab_raw_len > 0 || r->hdr.strtab_count > 0)) {
+		set_err(err, err_cap, "HWPK string table metadata inconsistent");
+		return -1;
+	}
 	size_t cas_bytes = (size_t)r->hdr.cas_count * HW_HWPK_CAS_RECORD_SIZE;
 	size_t toc_bytes = (size_t)r->hdr.toc_count * HW_HWPK_TOC_RECORD_SIZE;
 	uint8_t *cas_raw = malloc(cas_bytes ? cas_bytes : 1);
@@ -1892,9 +1965,15 @@ static int reader_init_common(hw_hwpk_reader *r, uint64_t total_size, char *err,
 
 	// Decode CAS index & build O(1) CAS hash table
 	r->cas_count = r->hdr.cas_count;
+	if (r->cas_count > (SIZE_MAX - 16) / 2) {
+		free(cas_raw);
+		free(toc_raw);
+		set_err(err, err_cap, "HWPK CAS count overflow");
+		return -1;
+	}
 	r->cas = calloc(r->cas_count ? r->cas_count : 1, sizeof(*r->cas));
 	r->cas_ht_cap = next_pow2(r->cas_count * 2 + 16);
-	r->cas_ht = calloc(r->cas_ht_cap, sizeof(uint32_t));
+	r->cas_ht = r->cas_ht_cap ? calloc(r->cas_ht_cap, sizeof(uint32_t)) : NULL;
 	if (!r->cas || !r->cas_ht) {
 		free(cas_raw);
 		free(toc_raw);
@@ -1912,11 +1991,16 @@ static int reader_init_common(hw_hwpk_reader *r, uint64_t total_size, char *err,
 
 	// Decode Entry TOC & build O(1) place_id + content_sha256 hash tables
 	r->toc_count = r->hdr.toc_count;
+	if (r->toc_count > (SIZE_MAX - 16) / 2) {
+		free(toc_raw);
+		set_err(err, err_cap, "HWPK TOC count overflow");
+		return -1;
+	}
 	r->toc = calloc(r->toc_count ? r->toc_count : 1, sizeof(*r->toc));
 	r->place_ht_cap = next_pow2(r->toc_count * 2 + 16);
-	r->place_ht = calloc(r->place_ht_cap, sizeof(uint32_t));
+	r->place_ht = r->place_ht_cap ? calloc(r->place_ht_cap, sizeof(uint32_t)) : NULL;
 	r->sha_ht_cap = next_pow2(r->toc_count * 2 + 16);
-	r->sha_ht = calloc(r->sha_ht_cap, sizeof(uint32_t));
+	r->sha_ht = r->sha_ht_cap ? calloc(r->sha_ht_cap, sizeof(uint32_t)) : NULL;
 	if (!r->toc || !r->place_ht || !r->sha_ht) {
 		free(toc_raw);
 		set_err(err, err_cap, "out of memory");
@@ -1966,18 +2050,19 @@ static int reader_init_common(hw_hwpk_reader *r, uint64_t total_size, char *err,
 
 		size_t pos = 0;
 		uint64_t scount = 0;
-		if (varint_get(sraw, r->hdr.strtab_raw_len, &pos, &scount) != 0 || scount != r->hdr.strtab_count) {
+		if (varint_get(sraw, r->hdr.strtab_raw_len, &pos, &scount) != 0 || scount != r->hdr.strtab_count ||
+		    scount > r->hdr.strtab_raw_len) {
 			free(sraw);
 			set_err(err, err_cap, "corrupt HWPK string table");
 			return -1;
 		}
-		r->str_count = (size_t)scount;
-		r->strs = calloc(r->str_count ? r->str_count : 1, sizeof(*r->strs));
+		r->strs = calloc(scount ? (size_t)scount : 1, sizeof(*r->strs));
 		if (!r->strs) {
 			free(sraw);
 			set_err(err, err_cap, "out of memory");
 			return -1;
 		}
+		r->str_count = (size_t)scount;
 		for (size_t i = 0; i < r->str_count; i++) {
 			uint64_t sl = 0;
 			if (varint_get(sraw, r->hdr.strtab_raw_len, &pos, &sl) != 0 || sl > r->hdr.strtab_raw_len - pos) {
@@ -2054,8 +2139,10 @@ hw_hwpk_reader *hw_hwpk_reader_open_mem(const uint8_t *data, size_t len, char *e
 void hw_hwpk_reader_close(hw_hwpk_reader *r) {
 	if (!r) return;
 	if (r->fd >= 0) close(r->fd);
-	for (size_t i = 0; i < r->str_count; i++) free(r->strs[i].data);
-	free(r->strs);
+	if (r->strs) {
+		for (size_t i = 0; i < r->str_count; i++) free(r->strs[i].data);
+		free(r->strs);
+	}
 	const hwpk_zstd_api *z = hwpk_zstd();
 	if (r->ddict && z && z->free_ddict) z->free_ddict(r->ddict);
 	if (r->dctx && z && z->free_dctx) z->free_dctx(r->dctx);
@@ -2301,7 +2388,7 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 
 	// 1. SharedStrings
 	uint64_t ss_count = 0;
-	if (varint_get(p, plen, &pos, &ss_count) != 0) goto fail;
+	if (varint_get(p, plen, &pos, &ss_count) != 0 || ss_count > plen) goto fail;
 	if (ss_count > 0) {
 		out->shared_strings = calloc((size_t)ss_count, sizeof(char *));
 		out->shared_string_lens = calloc((size_t)ss_count, sizeof(size_t));
@@ -2309,7 +2396,7 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 		out->shared_string_count = (size_t)ss_count;
 		for (size_t i = 0; i < (size_t)ss_count; i++) {
 			uint64_t cid = 0;
-			if (varint_get(p, plen, &pos, &cid) != 0) goto fail;
+			if (varint_get(p, plen, &pos, &cid) != 0 || cid >= r->cas_count || cid > UINT32_MAX) goto fail;
 			uint8_t *blob = NULL;
 			size_t blen = 0;
 			if (hw_hwpk_unpack_cas(r, (uint32_t)cid, &blob, &blen, err, err_cap) != 0) goto fail;
@@ -2320,7 +2407,7 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 
 	// 2. Classes
 	uint64_t cls_u64 = 0;
-	if (varint_get(p, plen, &pos, &cls_u64) != 0) goto fail;
+	if (varint_get(p, plen, &pos, &cls_u64) != 0 || cls_u64 > plen) goto fail;
 	n_cls = (size_t)cls_u64;
 	if (n_cls > 0) {
 		out->classes = calloc(n_cls, sizeof(*out->classes));
@@ -2329,7 +2416,8 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 		for (size_t i = 0; i < n_cls; i++) {
 			uint64_t cid = 0, name_id = 0, icnt = 0;
 			if (varint_get(p, plen, &pos, &cid) != 0 || varint_get(p, plen, &pos, &name_id) != 0 ||
-			    varint_get(p, plen, &pos, &icnt) != 0) {
+			    varint_get(p, plen, &pos, &icnt) != 0 || cid > UINT32_MAX || name_id >= r->str_count ||
+			    name_id > UINT32_MAX) {
 				goto fail;
 			}
 			size_t nlen = 0;
@@ -2351,10 +2439,10 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 
 	// 3. Instances
 	uint64_t n_inst_u64 = 0;
-	if (varint_get(p, plen, &pos, &n_inst_u64) != 0) goto fail;
+	if (varint_get(p, plen, &pos, &n_inst_u64) != 0 || n_inst_u64 > plen) goto fail;
 	size_t n_inst = (size_t)n_inst_u64;
 	size_t std_bm_bytes = (n_inst + 7) / 8;
-	if (pos + std_bm_bytes > plen) goto fail;
+	if (std_bm_bytes > plen - pos) goto fail;
 	if (n_inst > 0) {
 		out->instances = calloc(n_inst, sizeof(*out->instances));
 		if (!out->instances) goto fail;
@@ -2371,7 +2459,7 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 	pos += std_bm_bytes;
 
 	uint64_t special_count = 0;
-	if (varint_get(p, plen, &pos, &special_count) != 0) goto fail;
+	if (varint_get(p, plen, &pos, &special_count) != 0 || special_count > n_inst) goto fail;
 	for (size_t i = 0; i < (size_t)special_count; i++) {
 		uint64_t idx = 0, zz = 0;
 		if (varint_get(p, plen, &pos, &idx) != 0 || varint_get(p, plen, &pos, &zz) != 0 || idx >= n_inst) goto fail;
@@ -2379,7 +2467,7 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 	}
 
 	uint64_t active_u64 = 0;
-	if (varint_get(p, plen, &pos, &active_u64) != 0) goto fail;
+	if (varint_get(p, plen, &pos, &active_u64) != 0 || active_u64 > n_inst) goto fail;
 	size_t active_count = (size_t)active_u64;
 
 	cls_insts = calloc(n_cls ? n_cls : 1, sizeof(size_t *));
@@ -2395,7 +2483,8 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 	size_t decoded_active = 0;
 	while (decoded_active < active_count) {
 		uint64_t cidx = 0, rlen = 0;
-		if (varint_get(p, plen, &pos, &cidx) != 0 || varint_get(p, plen, &pos, &rlen) != 0) {
+		if (varint_get(p, plen, &pos, &cidx) != 0 || varint_get(p, plen, &pos, &rlen) != 0 || rlen == 0 ||
+		    rlen > active_count - decoded_active) {
 			free(cls_caps);
 			goto fail;
 		}
@@ -2435,17 +2524,18 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 		if (out->instances[i].ref < 0) continue;
 		uint64_t zz = 0;
 		if (varint_get(p, plen, &pos, &zz) != 0) goto fail;
-		prev_parent += zigzag_dec(zz);
+		prev_parent = (int64_t)((uint64_t)prev_parent + (uint64_t)zigzag_dec(zz));
 		out->instances[i].parent = (int32_t)prev_parent;
 	}
 
 	// 4. Decode Property Columns
 	uint64_t col_count = 0;
-	if (varint_get(p, plen, &pos, &col_count) != 0) goto fail;
+	if (varint_get(p, plen, &pos, &col_count) != 0 || col_count > plen) goto fail;
 
 	for (size_t ci = 0; ci < (size_t)col_count; ci++) {
 		uint64_t cidx = 0, name_id = 0;
-		if (varint_get(p, plen, &pos, &cidx) != 0 || varint_get(p, plen, &pos, &name_id) != 0 || pos + 2 > plen) {
+		if (varint_get(p, plen, &pos, &cidx) != 0 || varint_get(p, plen, &pos, &name_id) != 0 || pos + 2 > plen ||
+		    name_id >= r->str_count || name_id > UINT32_MAX) {
 			goto fail;
 		}
 		uint8_t ptype = p[pos++];
@@ -2519,7 +2609,7 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 			const uint8_t *obits = p + pos;
 			pos += obytes;
 			uint64_t custom_count = 0;
-			if (varint_get(p, plen, &pos, &custom_count) != 0 || custom_count > m || custom_count * 36 > plen - pos) {
+			if (varint_get(p, plen, &pos, &custom_count) != 0 || custom_count > m || custom_count > (plen - pos) / 36) {
 				free(targets);
 				goto fail;
 			}
@@ -2579,7 +2669,7 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 				goto fail;
 			}
 			uint8_t comps = p[pos++];
-			if (comps < 1 || comps > 4) {
+			if (comps < 1 || comps > 4 || m > (SIZE_MAX / sizeof(float) - 1) / comps) {
 				free(targets);
 				goto fail;
 			}
@@ -2612,7 +2702,7 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 			}
 			uint8_t esz = p[pos++];
 			uint64_t pal_len = 0;
-			if (varint_get(p, plen, &pos, &pal_len) != 0 || pal_len == 0 || pal_len > 256 ||
+			if (esz == 0 || varint_get(p, plen, &pos, &pal_len) != 0 || pal_len == 0 || pal_len > 256 ||
 			    pal_len * esz > plen - pos) {
 				free(targets);
 				goto fail;
@@ -2631,7 +2721,7 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 			} else {
 				idx_bytes = m;
 			}
-			if (pos + idx_bytes > plen) {
+			if (idx_bytes > plen - pos) {
 				free(targets);
 				goto fail;
 			}
@@ -2664,7 +2754,8 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 					free(targets);
 					goto fail;
 				}
-				prev = (int32_t)((int64_t)prev + zigzag_dec(zz));
+				// Unsigned addition avoids signed-overflow UB on crafted archives.
+				prev = (int32_t)((uint32_t)prev + (uint32_t)zigzag_dec(zz));
 				if (inst_append_prop(&out->instances[targets[i]], pname, nlen, ptype, &prev, 4) != 0) {
 					free(targets);
 					goto fail;
@@ -2709,7 +2800,7 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 				}
 				uint8_t use_cas = p[pos++];
 				uint64_t id = 0;
-				if (varint_get(p, plen, &pos, &id) != 0) {
+				if (use_cas > 1 || varint_get(p, plen, &pos, &id) != 0 || id > UINT32_MAX) {
 					free(targets);
 					goto fail;
 				}
@@ -2717,12 +2808,17 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 				const void *sptr = NULL;
 				size_t slen = 0;
 				if (use_cas) {
-					if (hw_hwpk_unpack_cas(r, (uint32_t)id, &cas_blob, &slen, err, err_cap) != 0) {
+					if (id >= r->cas_count ||
+					    hw_hwpk_unpack_cas(r, (uint32_t)id, &cas_blob, &slen, err, err_cap) != 0) {
 						free(targets);
 						goto fail;
 					}
 					sptr = cas_blob;
 				} else {
+					if (id >= r->str_count) {
+						free(targets);
+						goto fail;
+					}
 					sptr = hw_hwpk_reader_string(r, (uint32_t)id, &slen);
 					if (!sptr) {
 						free(targets);
@@ -2748,14 +2844,15 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 				pos += nb;
 				for (size_t i = 0; i < m; i++) {
 					uint64_t id = 0;
-					if (varint_get(p, plen, &pos, &id) != 0) {
+					if (varint_get(p, plen, &pos, &id) != 0 || id > UINT32_MAX) {
 						free(targets);
 						goto fail;
 					}
 					if ((is_cas[i >> 3] >> (i & 7)) & 1u) {
 						uint8_t *cas_blob = NULL;
 						size_t blen = 0;
-						if (hw_hwpk_unpack_cas(r, (uint32_t)id, &cas_blob, &blen, err, err_cap) != 0) {
+						if (id >= r->cas_count ||
+						    hw_hwpk_unpack_cas(r, (uint32_t)id, &cas_blob, &blen, err, err_cap) != 0) {
 							free(targets);
 							goto fail;
 						}
@@ -2767,7 +2864,7 @@ int hw_hwpk_unpack_place(hw_hwpk_reader *r, size_t toc_index, hw_rcc_place *out,
 						}
 					} else {
 						size_t slen = 0;
-						const char *s = hw_hwpk_reader_string(r, (uint32_t)id, &slen);
+						const char *s = id < r->str_count ? hw_hwpk_reader_string(r, (uint32_t)id, &slen) : NULL;
 						if (!s || inst_append_prop(&out->instances[targets[i]], pname, nlen, ptype, s, slen) != 0) {
 							free(targets);
 							goto fail;
@@ -2823,4 +2920,166 @@ int hw_hwpk_unpack_place_by_id(hw_hwpk_reader *r, uint64_t place_id, hw_rcc_plac
 		return -1;
 	}
 	return hw_hwpk_unpack_place(r, idx, out, err, err_cap);
+}
+
+// ---- Referenced asset-ID manifest extractor ---------------------------------------------------
+
+static int is_ascii_digit(unsigned char c) {
+	return c >= '0' && c <= '9';
+}
+
+static unsigned char ascii_lower(unsigned char c) {
+	return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+
+static int mem_ieq(const uint8_t *a, const char *lit, size_t len) {
+	for (size_t i = 0; i < len; i++) {
+		if (ascii_lower(a[i]) != ascii_lower((unsigned char)lit[i])) return 0;
+	}
+	return 1;
+}
+
+static int parse_u64_digits(const uint8_t *p, size_t len, size_t pos, uint64_t *id_out, size_t *end_out) {
+	size_t start = pos;
+	uint64_t val = 0;
+	while (pos < len && is_ascii_digit(p[pos])) {
+		uint64_t d = (uint64_t)(p[pos] - '0');
+		if (val > (UINT64_MAX - d) / 10u) return -1;
+		val = val * 10u + d;
+		pos++;
+	}
+	if (pos == start || val == 0) return -1;
+	*id_out = val;
+	if (end_out) *end_out = pos;
+	return 0;
+}
+
+static int is_asset_ref_prop(const char *name) {
+	static const char *const k_props[] = {
+	    "MeshId",       "MeshContent",         "TextureID",        "TextureId",       "Texture",
+	    "TextureContent", "AssetId",           "AssetID",          "SoundId",         "AnimationId",
+	    "SkyboxBk",     "SkyboxDn",            "SkyboxFt",         "SkyboxLf",        "SkyboxRt",
+	    "SkyboxUp",     "ShirtTemplate",       "PantsTemplate",    "Graphic",         "BaseTextureId",
+	    "OverlayTextureId", "Image",           "HoverImage",       "PressedImage",    "CursorIcon",
+	    "Icon",         "TopImage",            "MidImage",         "BottomImage",     "ColorMap",
+	    "MetalnessMap", "NormalMap",           "RoughnessMap",     "EmissiveMaskContent",
+	    "StudsTexture", "InletTexture",        "WeldTexture",      "GlueTexture",
+	};
+	if (!name || !name[0]) return 0;
+	for (size_t i = 0; i < sizeof(k_props) / sizeof(k_props[0]); i++) {
+		if (strcmp(name, k_props[i]) == 0) return 1;
+	}
+	return 0;
+}
+
+static int asset_refs_push(hw_hwpk_asset_refs *refs, uint64_t id) {
+	if (id == 0) return 0;
+	if (refs->count == refs->cap) {
+		size_t ncap = refs->cap ? refs->cap * 2 : 64;
+		if (ncap < refs->cap || ncap > SIZE_MAX / sizeof(uint64_t)) return -1;
+		uint64_t *nids = realloc(refs->ids, ncap * sizeof(uint64_t));
+		if (!nids) return -1;
+		refs->ids = nids;
+		refs->cap = ncap;
+	}
+	refs->ids[refs->count++] = id;
+	return 0;
+}
+
+static int scan_asset_ids_in_bytes(const uint8_t *p, size_t len, hw_hwpk_asset_refs *out) {
+	const char *const k_pfx_asset = "rbxassetid://";
+	const size_t k_pfx_asset_len = 13u;
+	const char *const k_pfx_id = "id=";
+	const size_t k_pfx_id_len = 3u;
+	const char *const k_pfx_thumb = "rbxthumb://";
+	const size_t k_pfx_thumb_len = 11u;
+
+	// Support bare positive numeric IDs (e.g. legacy MeshId/SoundId/TextureID = "123456").
+	if (len > 0) {
+		size_t start = 0;
+		size_t end = len;
+		while (start < end && (p[start] == ' ' || p[start] == '\t' || p[start] == '\r' || p[start] == '\n')) start++;
+		while (end > start && (p[end - 1] == ' ' || p[end - 1] == '\t' || p[end - 1] == '\r' || p[end - 1] == '\n')) {
+			end--;
+		}
+		if (start < end && is_ascii_digit(p[start])) {
+			uint64_t id = 0;
+			size_t parsed_end = start;
+			if (parse_u64_digits(p, end, start, &id, &parsed_end) == 0 && parsed_end == end) {
+				return asset_refs_push(out, id);
+			}
+		}
+	}
+
+	for (size_t i = 0; i < len; i++) {
+		if (i + k_pfx_asset_len < len && mem_ieq(p + i, k_pfx_asset, k_pfx_asset_len)) {
+			uint64_t id = 0;
+			size_t end = i + k_pfx_asset_len;
+			if (parse_u64_digits(p, len, end, &id, &end) == 0) {
+				if (asset_refs_push(out, id) != 0) return -1;
+				i = end - 1;
+			}
+			continue;
+		}
+		// Match ?id=<n> or &id=<n> (covers roblox.com/asset/?id=... and rbxthumb://...&id=...)
+		if (i + 1 + k_pfx_id_len < len && (p[i] == '?' || p[i] == '&') && mem_ieq(p + i + 1, k_pfx_id, k_pfx_id_len)) {
+			uint64_t id = 0;
+			size_t end = i + 1 + k_pfx_id_len;
+			if (parse_u64_digits(p, len, end, &id, &end) == 0) {
+				if (asset_refs_push(out, id) != 0) return -1;
+				i = end - 1;
+			}
+			continue;
+		}
+		// Skip past rbxthumb:// prefix so its &id= param is scanned directly.
+		if (i + k_pfx_thumb_len < len && mem_ieq(p + i, k_pfx_thumb, k_pfx_thumb_len)) {
+			i += k_pfx_thumb_len - 1;
+		}
+	}
+	return 0;
+}
+
+static int cmp_u64_asc(const void *a, const void *b) {
+	uint64_t va = *(const uint64_t *)a;
+	uint64_t vb = *(const uint64_t *)b;
+	return (va > vb) - (va < vb);
+}
+
+void hw_hwpk_asset_refs_free(hw_hwpk_asset_refs *refs) {
+	if (!refs) return;
+	free(refs->ids);
+	refs->ids = NULL;
+	refs->count = 0;
+	refs->cap = 0;
+}
+
+int hw_hwpk_extract_asset_refs(const hw_rcc_place *place, hw_hwpk_asset_refs *out) {
+	if (!place || !out) return -1;
+	memset(out, 0, sizeof(*out));
+	if (place->instance_count > 0 && !place->instances) return -1;
+
+	for (size_t i = 0; i < place->instance_count; i++) {
+		const hw_rcc_instance *in = &place->instances[i];
+		if (in->ref < 0) continue;
+		for (size_t p = 0; p < in->prop_count; p++) {
+			const hw_rcc_prop *pr = &in->props[p];
+			if (!pr->raw || pr->raw_len == 0) continue;
+			if (pr->type != HW_RCC_PT_CONTENT && pr->type != HW_RCC_PT_STRING) continue;
+			if (!is_asset_ref_prop(pr->name)) continue;
+			if (scan_asset_ids_in_bytes(pr->raw, pr->raw_len, out) != 0) {
+				hw_hwpk_asset_refs_free(out);
+				return -1;
+			}
+		}
+	}
+
+	if (out->count > 1) {
+		qsort(out->ids, out->count, sizeof(uint64_t), cmp_u64_asc);
+		size_t w = 1;
+		for (size_t r = 1; r < out->count; r++) {
+			if (out->ids[r] != out->ids[w - 1]) out->ids[w++] = out->ids[r];
+		}
+		out->count = w;
+	}
+	return 0;
 }

@@ -14,6 +14,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct hw_luau_program {
@@ -45,8 +46,30 @@ struct hw_luau_func {
 	int ref; // LUA_REGISTRYINDEX ref
 };
 
+struct hw_luau_vm;
+
+enum hw_yield_kind {
+	HW_YIELD_NONE = 0,
+	HW_YIELD_WAIT = 1,
+	HW_YIELD_SIGNAL = 2
+};
+
+struct hw_yielded_thread {
+	uint64_t id;
+	lua_State *co;
+	int thread_ref;
+	hw_yield_kind kind;
+	bool started;
+	int initial_nargs;
+	double wait_start;
+	double wake_time;
+	const void *sig_ptr;
+	int sig_ref;
+};
+
 struct hw_luau_vm {
 	lua_State *L;
+	lua_State *active_L;
 
 	uint64_t step_budget;
 	uint64_t steps_used;
@@ -57,6 +80,18 @@ struct hw_luau_vm {
 	bool ready;
 	bool budget_exceeded;
 	bool oom_triggered;
+
+	bool yield_pending;
+	hw_yield_kind pending_kind;
+	double pending_wait_start;
+	double pending_wake_time;
+	const void *pending_sig_ptr;
+	int pending_sig_ref;
+	uint64_t next_thread_id;
+	int resume_depth;
+	std::unordered_set<uint64_t> cancelled_in_flight;
+	std::vector<hw_yielded_thread> wait_threads;
+	std::vector<hw_yielded_thread> signal_threads;
 
 	uint64_t rng_state;
 	uint64_t tick_count;
@@ -76,10 +111,15 @@ struct hw_luau_vm {
 	hw_luau_table globals_handle;
 	std::unordered_map<const void *, hw_luau_table *> table_cache;
 	std::unordered_map<const void *, hw_luau_func *> func_cache;
+	std::unordered_map<std::string, hw_luau_str *> str_intern;
 	std::vector<hw_luau_table *> owned_tables;
 	std::vector<hw_luau_func *> owned_funcs;
 	std::vector<hw_luau_str *> owned_strs;
 };
+
+static const size_t HW_LUAU_MAX_YIELDED_THREADS = 4096;
+static const size_t HW_LUAU_MAX_INTERN_LEN = 128;
+static const size_t HW_LUAU_MAX_INTERN_ENTRIES = 4096;
 
 static inline hw_luau_vm *vm_from_L(lua_State *L) {
 	return static_cast<hw_luau_vm *>(lua_callbacks(L)->userdata);
@@ -162,6 +202,11 @@ static void bridge_interrupt(lua_State *L, int gc) {
 // ---- Value conversion helpers -----------------------------------------------------------------
 
 static hw_luau_str *make_str_handle(hw_luau_vm *vm, const char *data, size_t len) {
+	if (len <= HW_LUAU_MAX_INTERN_LEN) {
+		std::string key(len > 0 && data ? data : "", len);
+		auto it = vm->str_intern.find(key);
+		if (it != vm->str_intern.end()) return it->second;
+	}
 	hw_luau_str *s = static_cast<hw_luau_str *>(std::malloc(sizeof(hw_luau_str)));
 	if (!s) return nullptr;
 	char *buf = static_cast<char *>(std::malloc(len + 1));
@@ -175,11 +220,13 @@ static hw_luau_str *make_str_handle(hw_luau_vm *vm, const char *data, size_t len
 	s->len = len;
 	s->data = buf;
 	vm->owned_strs.push_back(s);
+	if (len <= HW_LUAU_MAX_INTERN_LEN && vm->str_intern.size() < HW_LUAU_MAX_INTERN_ENTRIES) {
+		vm->str_intern.emplace(std::string(buf, len), s);
+	}
 	return s;
 }
 
-static hw_luau_table *wrap_table_at(hw_luau_vm *vm, int idx) {
-	lua_State *L = vm->L;
+static hw_luau_table *wrap_table_at(hw_luau_vm *vm, lua_State *L, int idx) {
 	const void *ptr = lua_topointer(L, idx);
 	auto it = vm->table_cache.find(ptr);
 	if (it != vm->table_cache.end()) return it->second;
@@ -193,8 +240,7 @@ static hw_luau_table *wrap_table_at(hw_luau_vm *vm, int idx) {
 	return t;
 }
 
-static hw_luau_func *wrap_func_at(hw_luau_vm *vm, int idx) {
-	lua_State *L = vm->L;
+static hw_luau_func *wrap_func_at(hw_luau_vm *vm, lua_State *L, int idx) {
 	const void *ptr = lua_topointer(L, idx);
 	auto it = vm->func_cache.find(ptr);
 	if (it != vm->func_cache.end()) return it->second;
@@ -209,6 +255,7 @@ static hw_luau_func *wrap_func_at(hw_luau_vm *vm, int idx) {
 }
 
 static int bridge_cfunc_trampoline(lua_State *L);
+static void clear_pending_yield(hw_luau_vm *vm);
 
 static void push_table_handle(lua_State *L, const hw_luau_table *t) {
 	if (!t) {
@@ -259,8 +306,7 @@ static void push_val(lua_State *L, hw_luau_val v) {
 	}
 }
 
-static hw_luau_val lua_to_val(hw_luau_vm *vm, int idx) {
-	lua_State *L = vm->L;
+static hw_luau_val lua_to_val(hw_luau_vm *vm, lua_State *L, int idx) {
 	int t = lua_type(L, idx);
 	switch (t) {
 	case LUA_TBOOLEAN:
@@ -274,11 +320,11 @@ static hw_luau_val lua_to_val(hw_luau_vm *vm, int idx) {
 		return hs ? hw_luau_str_val(hs) : hw_luau_nil();
 	}
 	case LUA_TTABLE: {
-		hw_luau_table *ht = wrap_table_at(vm, idx);
+		hw_luau_table *ht = wrap_table_at(vm, L, idx);
 		return ht ? hw_luau_table_val(ht) : hw_luau_nil();
 	}
 	case LUA_TFUNCTION: {
-		hw_luau_func *hf = wrap_func_at(vm, idx);
+		hw_luau_func *hf = wrap_func_at(vm, L, idx);
 		if (!hf) return hw_luau_nil();
 		hw_luau_val v;
 		v.type = HW_LUAU_FUNC;
@@ -304,18 +350,27 @@ static int bridge_cfunc_trampoline(lua_State *L) {
 		args = heap_args.data();
 	}
 	for (int i = 0; i < nargs; i++) {
-		args[i] = lua_to_val(vm, i + 1);
+		args[i] = lua_to_val(vm, L, i + 1);
 	}
 
+	lua_State *prev_L = vm->active_L;
+	vm->active_L = L;
 	hw_luau_val out = hw_luau_nil();
 	int rc = fn(vm, args, nargs, &out);
+	vm->active_L = prev_L;
+
 	if (vm->budget_exceeded) {
+		if (vm->yield_pending) clear_pending_yield(vm);
 		luaL_error(L, "CPU step budget exceeded");
 	}
 	if (vm->oom_triggered) {
+		if (vm->yield_pending) clear_pending_yield(vm);
 		luaL_error(L, "memory limit exceeded");
 	}
-	if (rc != 0) {
+	if (vm->yield_pending) {
+		return lua_yield(L, 0);
+	}
+	if (rc != 0 && rc != HW_LUAU_YIELD) {
 		luaL_error(L, "%s", vm->last_error[0] ? vm->last_error : "C function error");
 	}
 	push_val(L, out);
@@ -357,16 +412,14 @@ static int bridge_typeof(lua_State *L) {
 	return 1;
 }
 
-static int bridge_pcall(lua_State *L) {
+static int bridge_pcall_cont(lua_State *L, int status) {
 	hw_luau_vm *vm = vm_from_L(L);
-	luaL_checkany(L, 1);
-	int nargs = lua_gettop(L) - 1;
-	int st = lua_pcall(L, nargs, LUA_MULTRET, 0);
-	if (vm && (vm->budget_exceeded || vm->oom_triggered || st == LUA_ERRMEM)) {
-		if (st == LUA_ERRMEM) vm->oom_triggered = true;
+	if (status != LUA_OK && vm && (vm->budget_exceeded || vm->oom_triggered || status == LUA_ERRMEM)) {
+		if (status == LUA_ERRMEM) vm->oom_triggered = true;
 		lua_error(L);
 	}
-	if (st == LUA_OK) {
+	lua_checkstack(L, 1);
+	if (status == LUA_OK) {
 		lua_pushboolean(L, 1);
 		lua_insert(L, 1);
 		return lua_gettop(L);
@@ -376,29 +429,37 @@ static int bridge_pcall(lua_State *L) {
 	return 2;
 }
 
-static int bridge_xpcall(lua_State *L) {
-	hw_luau_vm *vm = vm_from_L(L);
+static int bridge_pcall(lua_State *L) {
 	luaL_checkany(L, 1);
-	luaL_checktype(L, 2, LUA_TFUNCTION);
-	// Swap err handler to slot 1 so lua_pcall errfunc=1 works.
-	lua_pushvalue(L, 1);
-	lua_pushvalue(L, 2);
-	lua_replace(L, 1);
-	lua_replace(L, 2);
-	int nargs = lua_gettop(L) - 2;
-	int st = lua_pcall(L, nargs, LUA_MULTRET, 1);
-	if (vm && (vm->budget_exceeded || vm->oom_triggered || st == LUA_ERRMEM)) {
-		if (st == LUA_ERRMEM) vm->oom_triggered = true;
+	return lua_pcallyieldable(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
+}
+
+static int bridge_xpcall_cont(lua_State *L, int status) {
+	hw_luau_vm *vm = vm_from_L(L);
+	if (status != LUA_OK && vm && (vm->budget_exceeded || vm->oom_triggered || status == LUA_ERRMEM)) {
+		if (status == LUA_ERRMEM) vm->oom_triggered = true;
 		lua_error(L);
 	}
-	if (st == LUA_OK) {
+	if (status == LUA_OK) {
 		lua_pushboolean(L, 1);
 		lua_replace(L, 1);
 		return lua_gettop(L);
 	}
+	lua_checkstack(L, 1);
 	lua_pushboolean(L, 0);
 	lua_insert(L, -2);
 	return 2;
+}
+
+static int bridge_xpcall(lua_State *L) {
+	luaL_checkany(L, 1);
+	luaL_checktype(L, 2, LUA_TFUNCTION);
+	// Swap err handler to slot 1 so lua_pcallyieldable errfunc=1 works.
+	lua_pushvalue(L, 1);
+	lua_pushvalue(L, 2);
+	lua_replace(L, 1);
+	lua_replace(L, 2);
+	return lua_pcallyieldable(L, lua_gettop(L) - 2, LUA_MULTRET, 1);
 }
 
 static int bridge_math_random(lua_State *L) {
@@ -419,7 +480,7 @@ static int bridge_math_random(lua_State *L) {
 	int64_t lo = static_cast<int64_t>(luaL_checknumber(L, 1));
 	int64_t hi = static_cast<int64_t>(luaL_checknumber(L, 2));
 	if (lo > hi) luaL_argerror(L, 2, "interval is empty");
-	double span = static_cast<double>(hi - lo + 1);
+	double span = static_cast<double>(hi) - static_cast<double>(lo) + 1.0;
 	lua_pushnumber(L, static_cast<double>(lo + static_cast<int64_t>(u * span)));
 	return 1;
 }
@@ -432,8 +493,7 @@ static int bridge_math_randomseed(lua_State *L) {
 	return 0;
 }
 
-static hw_luau_err classify_pcall_error(hw_luau_vm *vm, int st) {
-	lua_State *L = vm->L;
+static hw_luau_err classify_state_error(hw_luau_vm *vm, lua_State *L, int st) {
 	const char *msg = lua_tostring(L, -1);
 	if (msg) {
 		std::snprintf(vm->last_error, sizeof(vm->last_error), "%s", msg);
@@ -456,6 +516,89 @@ static hw_luau_err classify_pcall_error(hw_luau_vm *vm, int st) {
 	}
 	vm->status = HW_LUAU_ERR_RUNTIME;
 	return HW_LUAU_ERR_RUNTIME;
+}
+
+static hw_luau_err classify_pcall_error(hw_luau_vm *vm, int st) {
+	return classify_state_error(vm, vm->L, st);
+}
+
+static void clear_pending_yield(hw_luau_vm *vm) {
+	if (vm->pending_kind == HW_YIELD_SIGNAL && vm->pending_sig_ref != LUA_NOREF && vm->L) {
+		lua_unref(vm->L, vm->pending_sig_ref);
+	}
+	vm->yield_pending = false;
+	vm->pending_kind = HW_YIELD_NONE;
+	vm->pending_wait_start = 0.0;
+	vm->pending_wake_time = 0.0;
+	vm->pending_sig_ptr = nullptr;
+	vm->pending_sig_ref = LUA_NOREF;
+	vm->next_thread_id = 0;
+	vm->resume_depth = 0;
+}
+
+static hw_luau_err resume_thread_locked(hw_luau_vm *vm, lua_State *co, int thread_ref, int narg, hw_luau_val *out,
+                                        uint64_t thread_id = 0) {
+	lua_State *prev_L = vm->active_L;
+	vm->active_L = co;
+	int st = lua_resume(co, vm->L, narg);
+	vm->active_L = prev_L;
+
+	if (st == LUA_YIELD) {
+		if (vm->yield_pending) {
+			size_t total_yielded = vm->wait_threads.size() + vm->signal_threads.size();
+			if (total_yielded >= HW_LUAU_MAX_YIELDED_THREADS) {
+				clear_pending_yield(vm);
+				lua_unref(vm->L, thread_ref);
+				vm->status = HW_LUAU_ERR_RUNTIME;
+				std::snprintf(vm->last_error, sizeof(vm->last_error), "yielded thread limit exceeded (%zu)",
+				              HW_LUAU_MAX_YIELDED_THREADS);
+				return HW_LUAU_ERR_RUNTIME;
+			}
+			hw_yielded_thread entry;
+			entry.id = thread_id ? thread_id : (++vm->next_thread_id);
+			entry.co = co;
+			entry.thread_ref = thread_ref;
+			entry.kind = vm->pending_kind;
+			entry.started = true;
+			entry.initial_nargs = 0;
+			entry.wait_start = vm->pending_wait_start;
+			entry.wake_time = vm->pending_wake_time;
+			entry.sig_ptr = vm->pending_sig_ptr;
+			entry.sig_ref = vm->pending_sig_ref;
+			vm->yield_pending = false;
+			vm->pending_kind = HW_YIELD_NONE;
+			vm->pending_sig_ptr = nullptr;
+			vm->pending_sig_ref = LUA_NOREF;
+	vm->next_thread_id = 0;
+	vm->resume_depth = 0;
+			if (entry.kind == HW_YIELD_WAIT) {
+				vm->wait_threads.push_back(entry);
+			} else if (entry.kind == HW_YIELD_SIGNAL) {
+				vm->signal_threads.push_back(entry);
+			} else {
+				lua_unref(vm->L, thread_ref);
+			}
+		} else {
+			// Direct coroutine.yield() without our wait/signal hooks: unref since host won't resume.
+			lua_unref(vm->L, thread_ref);
+		}
+		return HW_LUAU_YIELD;
+	}
+
+	if (vm->yield_pending) clear_pending_yield(vm);
+
+	if (st != LUA_OK) {
+		hw_luau_err err = classify_state_error(vm, co, st);
+		lua_unref(vm->L, thread_ref);
+		return err;
+	}
+
+	if (out && lua_gettop(co) >= 1) {
+		*out = lua_to_val(vm, co, -1);
+	}
+	lua_settop(co, 0);
+	lua_unref(vm->L, thread_ref);
+	return HW_LUAU_OK;
 }
 
 // ---- Public extern "C" API --------------------------------------------------------------------
@@ -499,6 +642,7 @@ void hw_luau_program_free(hw_luau_program *prog) {
 hw_luau_vm *hw_luau_vm_new(const hw_luau_config *cfg) {
 	hw_luau_vm *vm = new hw_luau_vm();
 	vm->L = nullptr;
+	vm->active_L = nullptr;
 	vm->step_budget = (cfg && cfg->step_budget > 0) ? cfg->step_budget : HW_LUAU_DEFAULT_STEP_BUDGET;
 	vm->steps_used = 0;
 	vm->mem_limit = (cfg && cfg->mem_limit > 0) ? cfg->mem_limit : HW_LUAU_DEFAULT_MEM_LIMIT;
@@ -508,6 +652,14 @@ hw_luau_vm *hw_luau_vm_new(const hw_luau_config *cfg) {
 	vm->ready = false;
 	vm->budget_exceeded = false;
 	vm->oom_triggered = false;
+	vm->yield_pending = false;
+	vm->pending_kind = HW_YIELD_NONE;
+	vm->pending_wait_start = 0.0;
+	vm->pending_wake_time = 0.0;
+	vm->pending_sig_ptr = nullptr;
+	vm->pending_sig_ref = LUA_NOREF;
+	vm->next_thread_id = 0;
+	vm->resume_depth = 0;
 	vm->rng_state = (cfg && cfg->rng_seed != 0) ? cfg->rng_seed : HW_LUAU_DEFAULT_SEED;
 	vm->tick_count = 0;
 	vm->sim_time = 0.0;
@@ -575,11 +727,11 @@ hw_luau_vm *hw_luau_vm_new(const hw_luau_config *cfg) {
 	lua_setglobal(L, "warn");
 	lua_pushcfunction(L, bridge_typeof, "typeof");
 	lua_setglobal(L, "typeof");
-	lua_pushcfunction(L, bridge_pcall, "pcall");
+	lua_pushcclosurek(L, bridge_pcall, "pcall", 0, bridge_pcall_cont);
 	lua_setglobal(L, "pcall");
-	lua_pushcfunction(L, bridge_pcall, "ypcall");
+	lua_pushcclosurek(L, bridge_pcall, "ypcall", 0, bridge_pcall_cont);
 	lua_setglobal(L, "ypcall");
-	lua_pushcfunction(L, bridge_xpcall, "xpcall");
+	lua_pushcclosurek(L, bridge_xpcall, "xpcall", 0, bridge_xpcall_cont);
 	lua_setglobal(L, "xpcall");
 
 	// Sandbox builtin libraries as read-only, then give this thread a writable global overlay.
@@ -596,6 +748,19 @@ hw_luau_vm *hw_luau_vm_new(const hw_luau_config *cfg) {
 
 void hw_luau_vm_free(hw_luau_vm *vm) {
 	if (!vm) return;
+	if (vm->L) {
+		clear_pending_yield(vm);
+		for (const hw_yielded_thread &e : vm->wait_threads) {
+			if (e.thread_ref != LUA_NOREF) lua_unref(vm->L, e.thread_ref);
+		}
+		for (const hw_yielded_thread &e : vm->signal_threads) {
+			if (e.sig_ref != LUA_NOREF) lua_unref(vm->L, e.sig_ref);
+			if (e.thread_ref != LUA_NOREF) lua_unref(vm->L, e.thread_ref);
+		}
+	}
+	vm->wait_threads.clear();
+	vm->signal_threads.clear();
+	vm->cancelled_in_flight.clear();
 	if (vm->host_ctx && vm->host_free) {
 		vm->host_free(vm, vm->host_ctx);
 		vm->host_ctx = nullptr;
@@ -635,22 +800,29 @@ hw_luau_script *hw_luau_load_source(hw_luau_vm *vm, const char *name, const char
 	return s;
 }
 
-hw_luau_err hw_luau_step(hw_luau_vm *vm, hw_luau_script *script, uint64_t step_budget) {
+static hw_luau_err exec_program_named_async(hw_luau_vm *vm, const hw_luau_program *prog, const char *chunkname);
+
+hw_luau_err hw_luau_step_env(hw_luau_vm *vm, hw_luau_script *script, uint64_t step_budget, hw_luau_table *env) {
 	if (!vm || !script) return HW_LUAU_ERR_INVALID;
 	if (script->failed) return script->status;
 	if (step_budget > 0) hw_luau_vm_set_step_budget(vm, step_budget);
 	hw_luau_vm_reset_budget(vm);
 	if (!script->started) {
 		script->started = 1;
-		hw_luau_err rc = hw_luau_vm_exec_program(vm, script->prog);
+		hw_luau_err rc = env ? hw_luau_vm_exec_program_env_async(vm, script->prog, script->name, env)
+		                     : exec_program_named_async(vm, script->prog, script->name);
 		script->status = rc;
-		if (rc != HW_LUAU_OK) {
+		if (rc < 0) {
 			script->failed = 1;
 			std::snprintf(script->err, sizeof(script->err), "%s", hw_luau_vm_last_error(vm));
 		}
 		return rc;
 	}
 	return HW_LUAU_OK;
+}
+
+hw_luau_err hw_luau_step(hw_luau_vm *vm, hw_luau_script *script, uint64_t step_budget) {
+	return hw_luau_step_env(vm, script, step_budget, nullptr);
 }
 
 hw_luau_err hw_luau_script_status(const hw_luau_script *script) {
@@ -717,6 +889,113 @@ double hw_luau_vm_dt(const hw_luau_vm *vm) {
 	return vm ? vm->dt : (1.0 / 60.0);
 }
 
+hw_luau_err hw_luau_vm_exec_program_env_async(hw_luau_vm *vm, const hw_luau_program *prog, const char *chunkname,
+                                              hw_luau_table *env) {
+	if (!vm || !vm->L || !prog) return HW_LUAU_ERR_INVALID;
+	hw_luau_vm_reset_budget(vm);
+	lua_State *L = vm->L;
+	int top = lua_gettop(L);
+
+	lua_State *co = lua_newthread(L);
+	if (!co) {
+		lua_settop(L, top);
+		vm->status = HW_LUAU_ERR_OOM;
+		return HW_LUAU_ERR_OOM;
+	}
+	int thread_ref = lua_ref(L, -1);
+	lua_settop(L, top);
+
+	int env_idx = 0;
+	if (env) {
+		push_table_handle(co, env);
+		env_idx = lua_gettop(co);
+		if (!lua_getmetatable(co, env_idx)) {
+			lua_newtable(co);
+			lua_pushvalue(co, LUA_GLOBALSINDEX);
+			lua_setfield(co, -2, "__index");
+			lua_setmetatable(co, env_idx);
+		} else {
+			lua_pop(co, 1);
+		}
+	}
+
+	char cname[160];
+	if (chunkname && chunkname[0]) {
+		std::snprintf(cname, sizeof(cname), "=%s", chunkname);
+	} else {
+		std::snprintf(cname, sizeof(cname), "=script");
+	}
+	int lrc = luau_load(co, cname, prog->bytecode.data(), prog->bytecode.size(), env_idx);
+	if (lrc != 0) {
+		const char *msg = lua_tostring(co, -1);
+		std::snprintf(vm->last_error, sizeof(vm->last_error), "%s", msg ? msg : "load error");
+		lua_unref(L, thread_ref);
+		vm->status = HW_LUAU_ERR_SYNTAX;
+		return HW_LUAU_ERR_SYNTAX;
+	}
+
+	return resume_thread_locked(vm, co, thread_ref, 0, nullptr);
+}
+
+static hw_luau_err exec_program_named_async(hw_luau_vm *vm, const hw_luau_program *prog, const char *chunkname) {
+	return hw_luau_vm_exec_program_env_async(vm, prog, chunkname, nullptr);
+}
+
+hw_luau_err hw_luau_vm_exec_program_async(hw_luau_vm *vm, const hw_luau_program *prog) {
+	return exec_program_named_async(vm, prog, "script");
+}
+
+hw_luau_err hw_luau_vm_load_program(hw_luau_vm *vm, const hw_luau_program *prog, const char *chunkname,
+                                    hw_luau_table *env, hw_luau_val *out_fn) {
+	if (!vm || !vm->L || !prog || !out_fn) return HW_LUAU_ERR_INVALID;
+	*out_fn = hw_luau_nil();
+	lua_State *L = vm->L;
+	int top = lua_gettop(L);
+
+	int env_idx = 0;
+	if (env) {
+		push_table_handle(L, env);
+		env_idx = lua_gettop(L);
+		if (!lua_getmetatable(L, env_idx)) {
+			lua_newtable(L);
+			lua_pushvalue(L, LUA_GLOBALSINDEX);
+			lua_setfield(L, -2, "__index");
+			lua_setmetatable(L, env_idx);
+		} else {
+			lua_pop(L, 1);
+		}
+	}
+
+	char cname[160];
+	if (chunkname && chunkname[0]) {
+		std::snprintf(cname, sizeof(cname), "=%s", chunkname);
+	} else {
+		std::snprintf(cname, sizeof(cname), "=script");
+	}
+	int lrc = luau_load(L, cname, prog->bytecode.data(), prog->bytecode.size(), env_idx);
+	if (lrc != 0) {
+		const char *msg = lua_tostring(L, -1);
+		std::snprintf(vm->last_error, sizeof(vm->last_error), "%s", msg ? msg : "load error");
+		lua_settop(L, top);
+		vm->status = HW_LUAU_ERR_SYNTAX;
+		return HW_LUAU_ERR_SYNTAX;
+	}
+
+	*out_fn = lua_to_val(vm, L, -1);
+	lua_settop(L, top);
+	return (out_fn->type == HW_LUAU_FUNC) ? HW_LUAU_OK : HW_LUAU_ERR_OOM;
+}
+
+hw_luau_err hw_luau_vm_exec_program_env(hw_luau_vm *vm, const hw_luau_program *prog, const char *chunkname,
+                                        hw_luau_table *env, hw_luau_val *out) {
+	if (!vm || !vm->L || !prog) return HW_LUAU_ERR_INVALID;
+	if (out) *out = hw_luau_nil();
+	hw_luau_val fn = hw_luau_nil();
+	hw_luau_err lrc = hw_luau_vm_load_program(vm, prog, chunkname, env, &fn);
+	if (lrc != HW_LUAU_OK) return lrc;
+	return hw_luau_vm_call(vm, fn, nullptr, 0, out);
+}
+
 hw_luau_err hw_luau_vm_exec_program(hw_luau_vm *vm, const hw_luau_program *prog) {
 	if (!vm || !vm->L || !prog) return HW_LUAU_ERR_INVALID;
 	hw_luau_vm_reset_budget(vm);
@@ -732,7 +1011,10 @@ hw_luau_err hw_luau_vm_exec_program(hw_luau_vm *vm, const hw_luau_program *prog)
 		return HW_LUAU_ERR_SYNTAX;
 	}
 
+	lua_State *prev_L = vm->active_L;
+	vm->active_L = L;
 	int st = lua_pcall(L, 0, 0, 0);
+	vm->active_L = prev_L;
 	if (st != LUA_OK) {
 		hw_luau_err err = classify_pcall_error(vm, st);
 		lua_settop(L, top);
@@ -774,15 +1056,304 @@ hw_luau_err hw_luau_vm_call(hw_luau_vm *vm, hw_luau_val fn, const hw_luau_val *a
 	for (int i = 0; i < nargs; i++) {
 		push_val(L, args[i]);
 	}
+	lua_State *prev_L = vm->active_L;
+	vm->active_L = L;
 	int st = lua_pcall(L, nargs, 1, 0);
+	vm->active_L = prev_L;
 	if (st != LUA_OK) {
 		hw_luau_err err = classify_pcall_error(vm, st);
 		lua_settop(L, top);
 		return err;
 	}
-	if (out) *out = lua_to_val(vm, -1);
+	if (out) *out = lua_to_val(vm, L, -1);
 	lua_settop(L, top);
 	return HW_LUAU_OK;
+}
+
+int hw_luau_vm_is_yieldable(const hw_luau_vm *vm) {
+	if (!vm || !vm->L || !vm->active_L) return 0;
+	if (vm->active_L == vm->L) return 0;
+	return lua_isyieldable(vm->active_L) ? 1 : 0;
+}
+
+int hw_luau_vm_yield_wait(hw_luau_vm *vm, double duration_sec) {
+	if (!hw_luau_vm_is_yieldable(vm) || vm->yield_pending) return 0;
+	double dur = (std::isfinite(duration_sec) && duration_sec > 0.0) ? duration_sec : 0.0;
+	vm->yield_pending = true;
+	vm->pending_kind = HW_YIELD_WAIT;
+	vm->pending_wait_start = vm->sim_time;
+	vm->pending_wake_time = vm->sim_time + dur;
+	vm->pending_sig_ptr = nullptr;
+	vm->pending_sig_ref = LUA_NOREF;
+	vm->next_thread_id = 0;
+	vm->resume_depth = 0;
+	return 1;
+}
+
+int hw_luau_vm_yield_signal(hw_luau_vm *vm, hw_luau_val sig) {
+	if (!hw_luau_vm_is_yieldable(vm) || vm->yield_pending) return 0;
+	if (sig.type != HW_LUAU_TABLE || !sig.as.t) return 0;
+
+	lua_State *L = vm->L;
+	int top = lua_gettop(L);
+	push_table_handle(L, sig.as.t);
+	const void *ptr = lua_topointer(L, -1);
+	int sig_ref = lua_ref(L, -1);
+	lua_settop(L, top);
+	if (!ptr || sig_ref == LUA_NOREF) return 0;
+
+	vm->yield_pending = true;
+	vm->pending_kind = HW_YIELD_SIGNAL;
+	vm->pending_wait_start = vm->sim_time;
+	vm->pending_wake_time = 0.0;
+	vm->pending_sig_ptr = ptr;
+	vm->pending_sig_ref = sig_ref;
+	return 1;
+}
+
+hw_luau_err hw_luau_vm_spawn_thread(hw_luau_vm *vm, hw_luau_val fn, const hw_luau_val *args, int nargs,
+                                    hw_luau_val *out) {
+	if (!vm || !vm->L) return HW_LUAU_ERR_INVALID;
+	if (out) *out = hw_luau_nil();
+	if (fn.type == HW_LUAU_CFUNC && fn.as.cf) {
+		hw_luau_val tmp = hw_luau_nil();
+		int rc = fn.as.cf(vm, args, nargs, out ? out : &tmp);
+		return rc == 0 ? HW_LUAU_OK : (vm->status != HW_LUAU_OK ? vm->status : HW_LUAU_ERR_RUNTIME);
+	}
+	if (fn.type != HW_LUAU_FUNC || !fn.as.f) return HW_LUAU_ERR_INVALID;
+
+	lua_State *L = vm->L;
+	int top = lua_gettop(L);
+	lua_State *co = lua_newthread(L);
+	if (!co) {
+		lua_settop(L, top);
+		vm->status = HW_LUAU_ERR_OOM;
+		return HW_LUAU_ERR_OOM;
+	}
+	int thread_ref = lua_ref(L, -1);
+	lua_settop(L, top);
+
+	if (!lua_checkstack(co, nargs + 2)) {
+		lua_unref(L, thread_ref);
+		vm->status = HW_LUAU_ERR_DEPTH;
+		return HW_LUAU_ERR_DEPTH;
+	}
+	lua_getref(co, fn.as.f->ref);
+	for (int i = 0; i < nargs; i++) {
+		push_val(co, args[i]);
+	}
+	return resume_thread_locked(vm, co, thread_ref, nargs, out);
+}
+
+uint64_t hw_luau_vm_spawn_thread_id(hw_luau_vm *vm, hw_luau_val fn, const hw_luau_val *args, int nargs,
+                                    hw_luau_err *out_err) {
+	if (out_err) *out_err = HW_LUAU_ERR_INVALID;
+	if (!vm || !vm->L) return 0;
+	if (fn.type == HW_LUAU_CFUNC && fn.as.cf) {
+		hw_luau_val tmp = hw_luau_nil();
+		int rc = fn.as.cf(vm, args, nargs, &tmp);
+		hw_luau_err err = rc == 0 ? HW_LUAU_OK : (vm->status != HW_LUAU_OK ? vm->status : HW_LUAU_ERR_RUNTIME);
+		if (out_err) *out_err = err;
+		return 0;
+	}
+	if (fn.type != HW_LUAU_FUNC || !fn.as.f) return 0;
+
+	lua_State *L = vm->L;
+	int top = lua_gettop(L);
+	lua_State *co = lua_newthread(L);
+	if (!co) {
+		lua_settop(L, top);
+		vm->status = HW_LUAU_ERR_OOM;
+		if (out_err) *out_err = HW_LUAU_ERR_OOM;
+		return 0;
+	}
+	int thread_ref = lua_ref(L, -1);
+	lua_settop(L, top);
+
+	if (!lua_checkstack(co, nargs + 2)) {
+		lua_unref(L, thread_ref);
+		vm->status = HW_LUAU_ERR_DEPTH;
+		if (out_err) *out_err = HW_LUAU_ERR_DEPTH;
+		return 0;
+	}
+	lua_getref(co, fn.as.f->ref);
+	for (int i = 0; i < nargs; i++) {
+		push_val(co, args[i]);
+	}
+	uint64_t tid = ++vm->next_thread_id;
+	hw_luau_err err = resume_thread_locked(vm, co, thread_ref, nargs, nullptr, tid);
+	if (out_err) *out_err = err;
+	return (err == HW_LUAU_YIELD) ? tid : 0;
+}
+
+uint64_t hw_luau_vm_delay_thread(hw_luau_vm *vm, double delay_sec, hw_luau_val fn, const hw_luau_val *args, int nargs) {
+	if (!vm || !vm->L || fn.type != HW_LUAU_FUNC || !fn.as.f) return 0;
+	size_t total_yielded = vm->wait_threads.size() + vm->signal_threads.size();
+	if (total_yielded >= HW_LUAU_MAX_YIELDED_THREADS) {
+		vm->status = HW_LUAU_ERR_RUNTIME;
+		std::snprintf(vm->last_error, sizeof(vm->last_error), "yielded thread limit exceeded (%zu)",
+		              HW_LUAU_MAX_YIELDED_THREADS);
+		return 0;
+	}
+
+	lua_State *L = vm->L;
+	int top = lua_gettop(L);
+	lua_State *co = lua_newthread(L);
+	if (!co) {
+		lua_settop(L, top);
+		vm->status = HW_LUAU_ERR_OOM;
+		return 0;
+	}
+	int thread_ref = lua_ref(L, -1);
+	lua_settop(L, top);
+
+	if (!lua_checkstack(co, nargs + 2)) {
+		lua_unref(L, thread_ref);
+		vm->status = HW_LUAU_ERR_DEPTH;
+		return 0;
+	}
+	lua_getref(co, fn.as.f->ref);
+	for (int i = 0; i < nargs; i++) {
+		push_val(co, args[i]);
+	}
+	double dur = (std::isfinite(delay_sec) && delay_sec > 0.0) ? delay_sec : 0.0;
+	hw_yielded_thread entry;
+	entry.id = ++vm->next_thread_id;
+	entry.co = co;
+	entry.thread_ref = thread_ref;
+	entry.kind = HW_YIELD_WAIT;
+	entry.started = false;
+	entry.initial_nargs = nargs;
+	entry.wait_start = vm->sim_time;
+	entry.wake_time = vm->sim_time + dur;
+	entry.sig_ptr = nullptr;
+	entry.sig_ref = LUA_NOREF;
+	vm->wait_threads.push_back(entry);
+	return entry.id;
+}
+
+int hw_luau_vm_cancel_thread(hw_luau_vm *vm, uint64_t thread_id) {
+	if (!vm || !vm->L || thread_id == 0) return 0;
+	for (size_t i = 0; i < vm->wait_threads.size(); i++) {
+		if (vm->wait_threads[i].id == thread_id) {
+			if (vm->wait_threads[i].thread_ref != LUA_NOREF) lua_unref(vm->L, vm->wait_threads[i].thread_ref);
+			vm->wait_threads.erase(vm->wait_threads.begin() + static_cast<ptrdiff_t>(i));
+			return 1;
+		}
+	}
+	for (size_t i = 0; i < vm->signal_threads.size(); i++) {
+		if (vm->signal_threads[i].id == thread_id) {
+			if (vm->signal_threads[i].sig_ref != LUA_NOREF) lua_unref(vm->L, vm->signal_threads[i].sig_ref);
+			if (vm->signal_threads[i].thread_ref != LUA_NOREF) lua_unref(vm->L, vm->signal_threads[i].thread_ref);
+			vm->signal_threads.erase(vm->signal_threads.begin() + static_cast<ptrdiff_t>(i));
+			return 1;
+		}
+	}
+	if (vm->resume_depth > 0) {
+		vm->cancelled_in_flight.insert(thread_id);
+		return 1;
+	}
+	return 0;
+}
+
+hw_luau_err hw_luau_vm_resume_due_threads(hw_luau_vm *vm, double sim_time, double dt) {
+	if (!vm || !vm->L) return HW_LUAU_ERR_INVALID;
+	vm->sim_time = sim_time;
+	if (dt > 0.0) vm->dt = dt;
+	if (vm->wait_threads.empty()) return HW_LUAU_OK;
+
+	std::vector<hw_yielded_thread> due;
+	std::vector<hw_yielded_thread> keep;
+	keep.reserve(vm->wait_threads.size());
+	for (const hw_yielded_thread &e : vm->wait_threads) {
+		if (e.wake_time <= sim_time + 1e-12) {
+			due.push_back(e);
+		} else {
+			keep.push_back(e);
+		}
+	}
+	vm->wait_threads.swap(keep);
+
+	vm->resume_depth++;
+	hw_luau_err first_err = HW_LUAU_OK;
+	for (const hw_yielded_thread &e : due) {
+		if (!vm->cancelled_in_flight.empty() && vm->cancelled_in_flight.erase(e.id) > 0) {
+			if (e.thread_ref != LUA_NOREF) lua_unref(vm->L, e.thread_ref);
+			continue;
+		}
+		hw_luau_err rc = HW_LUAU_OK;
+		if (!e.started) {
+			rc = resume_thread_locked(vm, e.co, e.thread_ref, e.initial_nargs, nullptr, e.id);
+		} else {
+			double elapsed = sim_time - e.wait_start;
+			if (elapsed < 0.0) elapsed = 0.0;
+			if (!lua_checkstack(e.co, 2)) {
+				lua_unref(vm->L, e.thread_ref);
+				if (first_err == HW_LUAU_OK) first_err = HW_LUAU_ERR_DEPTH;
+				continue;
+			}
+			lua_pushnumber(e.co, elapsed);
+			lua_pushnumber(e.co, sim_time);
+			rc = resume_thread_locked(vm, e.co, e.thread_ref, 2, nullptr, e.id);
+		}
+		if (rc < 0 && first_err == HW_LUAU_OK) first_err = rc;
+	}
+	vm->resume_depth--;
+	if (vm->resume_depth == 0) vm->cancelled_in_flight.clear();
+	return first_err;
+}
+
+hw_luau_err hw_luau_vm_resume_signal_waiters(hw_luau_vm *vm, hw_luau_val sig, const hw_luau_val *args, int nargs) {
+	if (!vm || !vm->L || sig.type != HW_LUAU_TABLE || !sig.as.t) return HW_LUAU_OK;
+	if (vm->signal_threads.empty()) return HW_LUAU_OK;
+
+	lua_State *L = vm->L;
+	int top = lua_gettop(L);
+	push_table_handle(L, sig.as.t);
+	const void *target = lua_topointer(L, -1);
+	lua_settop(L, top);
+	if (!target) return HW_LUAU_OK;
+
+	std::vector<hw_yielded_thread> woken;
+	std::vector<hw_yielded_thread> keep;
+	keep.reserve(vm->signal_threads.size());
+	for (const hw_yielded_thread &e : vm->signal_threads) {
+		if (e.sig_ptr == target) {
+			woken.push_back(e);
+		} else {
+			keep.push_back(e);
+		}
+	}
+	vm->signal_threads.swap(keep);
+
+	vm->resume_depth++;
+	hw_luau_err first_err = HW_LUAU_OK;
+	for (const hw_yielded_thread &e : woken) {
+		if (!vm->cancelled_in_flight.empty() && vm->cancelled_in_flight.erase(e.id) > 0) {
+			if (e.sig_ref != LUA_NOREF) lua_unref(L, e.sig_ref);
+			if (e.thread_ref != LUA_NOREF) lua_unref(L, e.thread_ref);
+			continue;
+		}
+		if (e.sig_ref != LUA_NOREF) lua_unref(L, e.sig_ref);
+		if (!lua_checkstack(e.co, nargs + 1)) {
+			lua_unref(L, e.thread_ref);
+			if (first_err == HW_LUAU_OK) first_err = HW_LUAU_ERR_DEPTH;
+			continue;
+		}
+		for (int i = 0; i < nargs; i++) {
+			push_val(e.co, args[i]);
+		}
+		hw_luau_err rc = resume_thread_locked(vm, e.co, e.thread_ref, nargs, nullptr, e.id);
+		if (rc < 0 && first_err == HW_LUAU_OK) first_err = rc;
+	}
+	vm->resume_depth--;
+	if (vm->resume_depth == 0) vm->cancelled_in_flight.clear();
+	return first_err;
+}
+
+size_t hw_luau_vm_yielded_thread_count(const hw_luau_vm *vm) {
+	if (!vm) return 0;
+	return vm->wait_threads.size() + vm->signal_threads.size();
 }
 
 hw_luau_err hw_luau_vm_status(const hw_luau_vm *vm) {
@@ -920,7 +1491,7 @@ hw_luau_table *hw_luau_table_new(hw_luau_vm *vm) {
 	lua_State *L = vm->L;
 	int top = lua_gettop(L);
 	lua_newtable(L);
-	hw_luau_table *t = wrap_table_at(vm, -1);
+	hw_luau_table *t = wrap_table_at(vm, L, -1);
 	lua_settop(L, top);
 	return t;
 }
@@ -968,7 +1539,7 @@ hw_luau_val hw_luau_table_get(const hw_luau_table *t, hw_luau_val key) {
 	push_table_handle(L, t);
 	push_val(L, key);
 	lua_rawget(L, -2);
-	hw_luau_val res = lua_to_val(vm, -1);
+	hw_luau_val res = lua_to_val(vm, L, -1);
 	lua_settop(L, top);
 	return res;
 }
@@ -981,7 +1552,7 @@ hw_luau_val hw_luau_table_get_str(const hw_luau_table *t, const char *key) {
 	push_table_handle(L, t);
 	lua_pushstring(L, key);
 	lua_rawget(L, -2);
-	hw_luau_val res = lua_to_val(vm, -1);
+	hw_luau_val res = lua_to_val(vm, L, -1);
 	lua_settop(L, top);
 	return res;
 }
@@ -993,7 +1564,7 @@ hw_luau_val hw_luau_table_get_idx(const hw_luau_table *t, int64_t idx) {
 	int top = lua_gettop(L);
 	push_table_handle(L, t);
 	lua_rawgeti(L, -1, static_cast<int>(idx));
-	hw_luau_val res = lua_to_val(vm, -1);
+	hw_luau_val res = lua_to_val(vm, L, -1);
 	lua_settop(L, top);
 	return res;
 }
@@ -1031,7 +1602,7 @@ hw_luau_table *hw_luau_table_get_metatable(const hw_luau_table *t) {
 		lua_settop(L, top);
 		return nullptr;
 	}
-	hw_luau_table *mt = wrap_table_at(vm, -1);
+	hw_luau_table *mt = wrap_table_at(vm, L, -1);
 	lua_settop(L, top);
 	return mt;
 }
@@ -1056,7 +1627,7 @@ hw_luau_val hw_luau_vm_get_global(const hw_luau_vm *cvm, const char *name) {
 	lua_State *L = vm->L;
 	int top = lua_gettop(L);
 	lua_getglobal(L, name);
-	hw_luau_val res = lua_to_val(vm, -1);
+	hw_luau_val res = lua_to_val(vm, L, -1);
 	lua_settop(L, top);
 	return res;
 }
@@ -1150,8 +1721,8 @@ int hw_luau_table_next(hw_luau_vm *vm, const hw_luau_table *t, size_t *cursor, h
 	size_t idx = 0;
 	while (lua_next(L, tbl_idx) != 0) {
 		if (idx == *cursor) {
-			if (out_k) *out_k = lua_to_val(vm, -2);
-			if (out_v) *out_v = lua_to_val(vm, -1);
+			if (out_k) *out_k = lua_to_val(vm, L, -2);
+			if (out_v) *out_v = lua_to_val(vm, L, -1);
 			(*cursor)++;
 			lua_settop(L, top);
 			return 1;

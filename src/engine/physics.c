@@ -168,6 +168,72 @@ static int is_power_of_two(uint32_t v) {
 }
 
 // ---------------------------------------------------------------------------
+// O(1) instance_ref -> body_id open-addressed hash table (zero allocations).
+// ---------------------------------------------------------------------------
+
+#define PHYS_REF_HT_EMPTY 0u
+#define PHYS_REF_HT_TOMB  0xffffffffu
+
+static uint32_t next_pow2_u32(uint32_t v) {
+	if (v < 8u) return 8u;
+	v--;
+	v |= v >> 1;
+	v |= v >> 2;
+	v |= v >> 4;
+	v |= v >> 8;
+	v |= v >> 16;
+	return v + 1u;
+}
+
+static uint32_t ref_hash(const hw_physics_world *w, int64_t ref) {
+	uint64_t x = (uint64_t)ref;
+	x ^= x >> 33;
+	x *= 0xff51afd7ed558ccdull;
+	x ^= x >> 33;
+	x *= 0xc4ceb9fe1a85ec53ull;
+	x ^= x >> 33;
+	return (uint32_t)x & w->ref_ht_mask;
+}
+
+static void ref_ht_remove(hw_physics_world *w, int64_t ref, uint32_t body_id) {
+	if (!w->ref_ht_slots || ref == 0) return;
+	uint32_t idx = ref_hash(w, ref);
+	for (uint32_t step = 0; step < w->ref_ht_cap; step++) {
+		uint32_t entry = w->ref_ht_slots[idx];
+		if (entry == PHYS_REF_HT_EMPTY) return;
+		if (entry == body_id) {
+			w->ref_ht_slots[idx] = PHYS_REF_HT_TOMB;
+			return;
+		}
+		idx = (idx + 1u) & w->ref_ht_mask;
+	}
+}
+
+static void ref_ht_insert(hw_physics_world *w, int64_t ref, uint32_t body_id) {
+	if (!w->ref_ht_slots || ref == 0) return;
+	uint32_t idx = ref_hash(w, ref);
+	uint32_t first_tomb = PHYS_REF_HT_TOMB;
+	for (uint32_t step = 0; step < w->ref_ht_cap; step++) {
+		uint32_t entry = w->ref_ht_slots[idx];
+		if (entry == PHYS_REF_HT_EMPTY) {
+			w->ref_ht_slots[(first_tomb != PHYS_REF_HT_TOMB) ? first_tomb : idx] = body_id;
+			return;
+		}
+		if (entry == PHYS_REF_HT_TOMB) {
+			if (first_tomb == PHYS_REF_HT_TOMB) first_tomb = idx;
+		} else {
+			const hw_physics_body *b = &w->bodies[entry - 1u];
+			if (b->active && b->instance_ref == ref) {
+				w->ref_ht_slots[idx] = body_id;
+				return;
+			}
+		}
+		idx = (idx + 1u) & w->ref_ht_mask;
+	}
+	if (first_tomb != PHYS_REF_HT_TOMB) w->ref_ht_slots[first_tomb] = body_id;
+}
+
+// ---------------------------------------------------------------------------
 // Spatial hash grid (zero per-tick allocations).
 // ---------------------------------------------------------------------------
 
@@ -258,6 +324,51 @@ static void grid_rebuild(hw_physics_world *w) {
 	w->grid_dirty = 0;
 }
 
+// Track active overlap pairs deterministically using pre-allocated buffers.
+static uint32_t pair_hash(const hw_physics_world *w, uint32_t a, uint32_t b) {
+	uint32_t h = (a * 73856093u) ^ (b * 19349663u);
+	return h & w->hash_mask;
+}
+
+static void overlap_prev_index_rebuild(hw_physics_world *w) {
+	w->overlap_stamp++;
+	if (w->overlap_stamp == 0u) {
+		memset(w->overlap_stamps, 0, (size_t)w->hash_buckets * sizeof(*w->overlap_stamps));
+		w->overlap_stamp = 1u;
+	}
+	for (uint32_t i = 0; i < w->prev_overlap_count; i++) {
+		uint32_t bucket = pair_hash(w, w->prev_overlaps[i].a, w->prev_overlaps[i].b);
+		int32_t prev_head = (w->overlap_stamps[bucket] == w->overlap_stamp) ? w->overlap_heads[bucket] : -1;
+		w->overlap_next[i] = prev_head;
+		w->overlap_heads[bucket] = (int32_t)i;
+		w->overlap_stamps[bucket] = w->overlap_stamp;
+	}
+}
+
+static int32_t overlap_prev_find(const hw_physics_world *w, uint32_t a, uint32_t b, uint32_t a_gen, uint32_t b_gen) {
+	uint32_t bucket = pair_hash(w, a, b);
+	if (w->overlap_stamps[bucket] != w->overlap_stamp) return -1;
+	for (int32_t idx = w->overlap_heads[bucket]; idx >= 0; idx = w->overlap_next[idx]) {
+		const hw_physics_overlap_entry *e = &w->prev_overlaps[idx];
+		if (e->a == a && e->b == b && e->a_gen == a_gen && e->b_gen == b_gen) return idx;
+	}
+	return -1;
+}
+
+static int pair_needs_check(const hw_physics_body *ba, const hw_physics_body *bb) {
+	int a_dyn = (ba->type == HW_PHYSICS_BODY_DYNAMIC && !ba->sleeping);
+	int b_dyn = (bb->type == HW_PHYSICS_BODY_DYNAMIC && !bb->sleeping);
+	int a_kin = (ba->type == HW_PHYSICS_BODY_KINEMATIC);
+	int b_kin = (bb->type == HW_PHYSICS_BODY_KINEMATIC);
+	if (!a_dyn && !b_dyn && !a_kin && !b_kin) return 0;
+	int a_trig = (ba->flags & HW_PHYSICS_FLAG_TRIGGER) != 0u;
+	int b_trig = (bb->flags & HW_PHYSICS_FLAG_TRIGGER) != 0u;
+	int touch_ok = ((ba->flags & HW_PHYSICS_FLAG_NO_TOUCH) == 0u) && ((bb->flags & HW_PHYSICS_FLAG_NO_TOUCH) == 0u);
+	if (!a_dyn && !b_dyn && !touch_ok) return 0;
+	if ((a_trig || b_trig) && !touch_ok) return 0;
+	return 1;
+}
+
 static void broadphase_check_bucket(hw_physics_world *w, uint32_t i, uint32_t bucket, uint32_t gen) {
 	if (w->cell_stamps[bucket] != w->grid_stamp) return;
 	const hw_physics_body *ba = &w->bodies[i];
@@ -267,12 +378,7 @@ static void broadphase_check_bucket(hw_physics_world *w, uint32_t i, uint32_t bu
 		if (w->seen_stamp[j] == gen) continue;
 		w->seen_stamp[j] = gen;
 		const hw_physics_body *bb = &w->bodies[j];
-		if (ba->inv_mass == 0.0f && bb->inv_mass == 0.0f) continue;
-		if ((ba->type != HW_PHYSICS_BODY_DYNAMIC || ba->sleeping) &&
-		    (bb->type != HW_PHYSICS_BODY_DYNAMIC || bb->sleeping)) {
-			// Skip static/sleeping pairs unless a kinematic body is moving.
-			if (ba->type != HW_PHYSICS_BODY_KINEMATIC && bb->type != HW_PHYSICS_BODY_KINEMATIC) continue;
-		}
+		if (!pair_needs_check(ba, bb)) continue;
 		if (!aabb_overlaps(ba->aabb, bb->aabb)) continue;
 		if (w->pair_count < w->max_pairs) {
 			w->pairs[w->pair_count].a = i;
@@ -296,11 +402,7 @@ static void broadphase_collect_pairs(hw_physics_world *w) {
 			for (uint32_t j = i + 1u; j < w->high_water; j++) {
 				const hw_physics_body *bb = &w->bodies[j];
 				if (!bb->active) continue;
-				if (ba->inv_mass == 0.0f && bb->inv_mass == 0.0f) continue;
-				if ((ba->type != HW_PHYSICS_BODY_DYNAMIC || ba->sleeping) &&
-				    (bb->type != HW_PHYSICS_BODY_DYNAMIC || bb->sleeping)) {
-					if (ba->type != HW_PHYSICS_BODY_KINEMATIC && bb->type != HW_PHYSICS_BODY_KINEMATIC) continue;
-				}
+				if (!pair_needs_check(ba, bb)) continue;
 				if (!aabb_overlaps(ba->aabb, bb->aabb)) continue;
 				if (w->pair_count < w->max_pairs) {
 					w->pairs[w->pair_count].a = i;
@@ -424,8 +526,8 @@ static int narrowphase_aabb_sphere(const hw_physics_body *box, const hw_physics_
 
 static void narrowphase_build_contacts(hw_physics_world *w) {
 	w->contact_count = 0;
+	w->curr_overlap_count = 0;
 	for (uint32_t p = 0; p < w->pair_count; p++) {
-		if (w->contact_count >= w->max_contacts) break;
 		uint32_t ia = w->pairs[p].a;
 		uint32_t ib = w->pairs[p].b;
 		hw_physics_body *ba = &w->bodies[ia];
@@ -448,6 +550,29 @@ static void narrowphase_build_contacts(hw_physics_world *w) {
 			if (hit) c.normal = vec3_scale(c.normal, -1.0f);
 		}
 		if (!hit) continue;
+
+		int a_trig = (ba->flags & HW_PHYSICS_FLAG_TRIGGER) != 0u;
+		int b_trig = (bb->flags & HW_PHYSICS_FLAG_TRIGGER) != 0u;
+		int is_trigger = a_trig || b_trig;
+		int touch_ok = ((ba->flags & HW_PHYSICS_FLAG_NO_TOUCH) == 0u) && ((bb->flags & HW_PHYSICS_FLAG_NO_TOUCH) == 0u);
+
+		// Record overlap for deterministic begin/end notifications (CanTouch=true on both).
+		if (touch_ok && w->curr_overlap_count < w->max_contacts) {
+			hw_physics_overlap_entry *oe = &w->curr_overlaps[w->curr_overlap_count++];
+			oe->a = ia;
+			oe->b = ib;
+			oe->a_entity_id = ba->entity_id;
+			oe->b_entity_id = bb->entity_id;
+			oe->a_gen = ba->gen;
+			oe->b_gen = bb->gen;
+			oe->normal = c.normal;
+			oe->depth = c.penetration;
+			oe->matched = 0;
+		}
+
+		// Trigger (CanCollide=false) and zero-inverse-mass pairs never generate solver impulses.
+		if (is_trigger || (ba->inv_mass == 0.0f && bb->inv_mass == 0.0f)) continue;
+		if (w->contact_count >= w->max_contacts) continue;
 
 		// Wake sleeping bodies when struck by an awake moving body.
 		hw_vec3 rel_v = vec3_sub(bb->vel, ba->vel);
@@ -482,6 +607,55 @@ static void narrowphase_build_contacts(hw_physics_world *w) {
 
 		w->contacts[w->contact_count++] = c;
 	}
+}
+
+static void dispatch_overlap_events(hw_physics_world *w) {
+	overlap_prev_index_rebuild(w);
+
+	// 1) Mark continuing overlaps and emit BEGIN for newly formed pairs.
+	for (uint32_t i = 0; i < w->curr_overlap_count; i++) {
+		hw_physics_overlap_entry *ce = &w->curr_overlaps[i];
+		int32_t prev_idx = overlap_prev_find(w, ce->a, ce->b, ce->a_gen, ce->b_gen);
+		if (prev_idx >= 0) {
+			w->prev_overlaps[prev_idx].matched = 1;
+		} else if (w->contact_cb) {
+			w->contact_cb(w->contact_cb_ctx, HW_PHYSICS_CONTACT_BEGIN, ce->a_entity_id, ce->b_entity_id, ce->normal,
+			              ce->depth);
+		}
+	}
+
+	// 2) For previous overlaps not seen this tick: keep alive if both bodies are still
+	//    active and resting/sleeping together; otherwise emit END.
+	for (uint32_t i = 0; i < w->prev_overlap_count; i++) {
+		hw_physics_overlap_entry *pe = &w->prev_overlaps[i];
+		if (pe->matched) continue;
+		const hw_physics_body *ba = &w->bodies[pe->a];
+		const hw_physics_body *bb = &w->bodies[pe->b];
+		int still_sleeping_pair = 0;
+		if (ba->active && bb->active && ba->gen == pe->a_gen && bb->gen == pe->b_gen) {
+			int touch_ok =
+			    ((ba->flags & HW_PHYSICS_FLAG_NO_TOUCH) == 0u) && ((bb->flags & HW_PHYSICS_FLAG_NO_TOUCH) == 0u);
+			int a_awake = (ba->type == HW_PHYSICS_BODY_DYNAMIC && !ba->sleeping) || (ba->type == HW_PHYSICS_BODY_KINEMATIC);
+			int b_awake = (bb->type == HW_PHYSICS_BODY_DYNAMIC && !bb->sleeping) || (bb->type == HW_PHYSICS_BODY_KINEMATIC);
+			if (touch_ok && !a_awake && !b_awake && aabb_overlaps(ba->aabb, bb->aabb)) {
+				still_sleeping_pair = 1;
+			}
+		}
+		if (still_sleeping_pair && w->curr_overlap_count < w->max_contacts) {
+			pe->matched = 0;
+			w->curr_overlaps[w->curr_overlap_count++] = *pe;
+		} else if (w->contact_cb) {
+			w->contact_cb(w->contact_cb_ctx, HW_PHYSICS_CONTACT_END, pe->a_entity_id, pe->b_entity_id, pe->normal,
+			              pe->depth);
+		}
+	}
+
+	// 3) Swap overlap buffers for next tick.
+	hw_physics_overlap_entry *tmp = w->prev_overlaps;
+	w->prev_overlaps = w->curr_overlaps;
+	w->curr_overlaps = tmp;
+	w->prev_overlap_count = w->curr_overlap_count;
+	w->curr_overlap_count = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -641,6 +815,12 @@ void hw_physics_config_default(hw_physics_config *cfg) {
 	cfg->rest_vel_threshold = 0.0f;
 }
 
+void hw_physics_config_roblox(hw_physics_config *cfg) {
+	if (!cfg) return;
+	hw_physics_config_default(cfg);
+	cfg->gravity.y = HW_PHYSICS_ROBLOX_GRAVITY_Y;
+}
+
 void hw_physics_body_desc_default(hw_physics_body_desc *desc) {
 	if (!desc) return;
 	memset(desc, 0, sizeof(*desc));
@@ -701,9 +881,18 @@ int hw_physics_world_init(hw_physics_world *world, const hw_physics_config *cfg)
 	world->seen_stamp = calloc(world->max_bodies, sizeof(*world->seen_stamp));
 	world->pairs = malloc((size_t)world->max_pairs * sizeof(*world->pairs));
 	world->contacts = malloc((size_t)world->max_contacts * sizeof(*world->contacts));
+	world->prev_overlaps = calloc(world->max_contacts, sizeof(*world->prev_overlaps));
+	world->curr_overlaps = calloc(world->max_contacts, sizeof(*world->curr_overlaps));
+	world->overlap_heads = malloc((size_t)world->hash_buckets * sizeof(*world->overlap_heads));
+	world->overlap_stamps = calloc(world->hash_buckets, sizeof(*world->overlap_stamps));
+	world->overlap_next = malloc((size_t)world->max_contacts * sizeof(*world->overlap_next));
+	world->ref_ht_cap = next_pow2_u32(world->max_bodies * 2u);
+	world->ref_ht_mask = world->ref_ht_cap - 1u;
+	world->ref_ht_slots = calloc(world->ref_ht_cap, sizeof(*world->ref_ht_slots));
 
 	if (!world->bodies || !world->free_stack || !world->cell_heads || !world->cell_stamps || !world->grid_nodes ||
-	    !world->seen_stamp || !world->pairs || !world->contacts) {
+	    !world->seen_stamp || !world->pairs || !world->contacts || !world->prev_overlaps || !world->curr_overlaps ||
+	    !world->overlap_heads || !world->overlap_stamps || !world->overlap_next || !world->ref_ht_slots) {
 		hw_physics_world_free(world);
 		return -1;
 	}
@@ -727,6 +916,12 @@ void hw_physics_world_free(hw_physics_world *world) {
 	free(world->seen_stamp);
 	free(world->pairs);
 	free(world->contacts);
+	free(world->prev_overlaps);
+	free(world->curr_overlaps);
+	free(world->overlap_heads);
+	free(world->overlap_stamps);
+	free(world->overlap_next);
+	free(world->ref_ht_slots);
 	memset(world, 0, sizeof(*world));
 }
 
@@ -744,10 +939,14 @@ int hw_physics_world_add_body(hw_physics_world *world, const hw_physics_body_des
 
 	uint32_t slot = world->free_stack[--world->free_top];
 	hw_physics_body *b = &world->bodies[slot];
+	uint32_t next_gen = b->gen + 1u;
+	if (next_gen == 0u) next_gen = 1u;
 	memset(b, 0, sizeof(*b));
 
 	b->id = slot + 1u;
+	b->gen = next_gen;
 	b->entity_id = desc->entity_id;
+	b->instance_ref = desc->instance_ref;
 	b->user_data = desc->user_data;
 	b->type = desc->type;
 	b->shape = desc->shape;
@@ -762,6 +961,7 @@ int hw_physics_world_add_body(hw_physics_world *world, const hw_physics_body_des
 	b->linear_damping = phys_maxf(desc->linear_damping, 0.0f);
 	b->angular_damping = phys_maxf(desc->angular_damping, 0.0f);
 	b->gravity_scale = desc->gravity_scale;
+	b->flags = desc->flags;
 
 	if (desc->type == HW_PHYSICS_BODY_DYNAMIC) {
 		b->mass = desc->mass;
@@ -787,6 +987,7 @@ int hw_physics_world_add_body(hw_physics_world *world, const hw_physics_body_des
 
 	b->active = 1;
 	body_update_aabb(b);
+	if (b->instance_ref != 0) ref_ht_insert(world, b->instance_ref, b->id);
 
 	world->active_bodies++;
 	if (slot + 1u > world->high_water) world->high_water = slot + 1u;
@@ -800,6 +1001,9 @@ int hw_physics_world_remove_body(hw_physics_world *world, uint32_t body_id) {
 	uint32_t slot = body_id - 1u;
 	if (slot >= world->max_bodies || !world->bodies[slot].active) return -1;
 
+	if (world->bodies[slot].instance_ref != 0) {
+		ref_ht_remove(world, world->bodies[slot].instance_ref, body_id);
+	}
 	world->bodies[slot].active = 0;
 	world->free_stack[world->free_top++] = slot;
 	world->active_bodies--;
@@ -859,6 +1063,561 @@ int hw_physics_world_set_velocity(hw_physics_world *world, uint32_t body_id, hw_
 	return 0;
 }
 
+int hw_physics_body_set_velocity(hw_physics_world *world, uint32_t body_id, hw_vec3 vel, hw_vec3 ang_vel) {
+	return hw_physics_world_set_velocity(world, body_id, vel, ang_vel);
+}
+
+int hw_physics_body_apply_impulse(hw_physics_world *world, uint32_t body_id, hw_vec3 impulse) {
+	return hw_physics_world_apply_impulse(world, body_id, impulse);
+}
+
+int hw_physics_body_set_cframe(hw_physics_world *world, uint32_t body_id, hw_vec3 pos, hw_quat rot) {
+	return hw_physics_body_set_pos_rot(world, body_id, pos, rot);
+}
+
+int hw_physics_body_set_instance_ref(hw_physics_world *world, uint32_t body_id, int64_t instance_ref) {
+	hw_physics_body *b = hw_physics_world_get_body(world, body_id);
+	if (!b) return -1;
+	if (b->instance_ref == instance_ref) return 0;
+	if (b->instance_ref != 0) ref_ht_remove(world, b->instance_ref, b->id);
+	b->instance_ref = instance_ref;
+	if (instance_ref != 0) ref_ht_insert(world, instance_ref, b->id);
+	return 0;
+}
+
+int64_t hw_physics_body_get_instance_ref(const hw_physics_world *world, uint32_t body_id) {
+	const hw_physics_body *b = hw_physics_world_get_body_const(world, body_id);
+	return b ? b->instance_ref : 0;
+}
+
+int hw_physics_body_set_user_data(hw_physics_world *world, uint32_t body_id, void *user_data) {
+	hw_physics_body *b = hw_physics_world_get_body(world, body_id);
+	if (!b) return -1;
+	b->user_data = user_data;
+	return 0;
+}
+
+void *hw_physics_body_get_user_data(const hw_physics_world *world, uint32_t body_id) {
+	const hw_physics_body *b = hw_physics_world_get_body_const(world, body_id);
+	return b ? b->user_data : NULL;
+}
+
+uint32_t hw_physics_world_find_by_ref(const hw_physics_world *world, int64_t instance_ref) {
+	if (!world || !world->ref_ht_slots || instance_ref == 0) return HW_PHYSICS_BODY_NONE;
+	uint32_t idx = ref_hash(world, instance_ref);
+	for (uint32_t step = 0; step < world->ref_ht_cap; step++) {
+		uint32_t entry = world->ref_ht_slots[idx];
+		if (entry == PHYS_REF_HT_EMPTY) return HW_PHYSICS_BODY_NONE;
+		if (entry != PHYS_REF_HT_TOMB) {
+			const hw_physics_body *b = &world->bodies[entry - 1u];
+			if (b->active && b->instance_ref == instance_ref) return entry;
+		}
+		idx = (idx + 1u) & world->ref_ht_mask;
+	}
+	return HW_PHYSICS_BODY_NONE;
+}
+
+int hw_physics_body_set_pos_vel(hw_physics_world *world, uint32_t body_id, hw_vec3 pos, hw_vec3 vel) {
+	hw_physics_body *b = hw_physics_world_get_body(world, body_id);
+	if (!b) return -1;
+	b->pos = pos;
+	if (b->type != HW_PHYSICS_BODY_STATIC) {
+		b->vel = vel;
+	} else {
+		b->vel.x = 0.0f;
+		b->vel.y = 0.0f;
+		b->vel.z = 0.0f;
+	}
+	body_update_aabb(b);
+	body_wake(b);
+	world->grid_dirty = 1;
+	return 0;
+}
+
+int hw_physics_body_set_pos_rot(hw_physics_world *world, uint32_t body_id, hw_vec3 pos, hw_quat rot) {
+	hw_physics_body *b = hw_physics_world_get_body(world, body_id);
+	if (!b) return -1;
+	b->pos = pos;
+	b->rot = quat_normalize(rot);
+	body_update_aabb(b);
+	body_wake(b);
+	world->grid_dirty = 1;
+	return 0;
+}
+
+int hw_physics_body_set_flags(hw_physics_world *world, uint32_t body_id, uint32_t flags) {
+	hw_physics_body *b = hw_physics_world_get_body(world, body_id);
+	if (!b) return -1;
+	b->flags = flags;
+	body_wake(b);
+	return 0;
+}
+
+int hw_physics_body_set_size(hw_physics_world *world, uint32_t body_id, hw_vec3 half_extents, float radius) {
+	hw_physics_body *b = hw_physics_world_get_body(world, body_id);
+	if (!b) return -1;
+	if (b->shape == HW_PHYSICS_SHAPE_SPHERE) {
+		if (radius <= 0.0f) return -1;
+		b->radius = radius;
+		if (b->type == HW_PHYSICS_BODY_DYNAMIC && b->mass > 0.0f) {
+			float I = 0.4f * b->mass * radius * radius;
+			b->inertia.x = I;
+			b->inertia.y = I;
+			b->inertia.z = I;
+			b->inv_inertia.x = 1.0f / I;
+			b->inv_inertia.y = 1.0f / I;
+			b->inv_inertia.z = 1.0f / I;
+		}
+	} else {
+		if (half_extents.x <= 0.0f || half_extents.y <= 0.0f || half_extents.z <= 0.0f) return -1;
+		b->half_extents = half_extents;
+		if (b->type == HW_PHYSICS_BODY_DYNAMIC && b->mass > 0.0f) {
+			float sx = 2.0f * half_extents.x;
+			float sy = 2.0f * half_extents.y;
+			float sz = 2.0f * half_extents.z;
+			float c = b->mass / 12.0f;
+			b->inertia.x = c * (sy * sy + sz * sz);
+			b->inertia.y = c * (sx * sx + sz * sz);
+			b->inertia.z = c * (sx * sx + sy * sy);
+			b->inv_inertia.x = (b->inertia.x > 0.0f) ? (1.0f / b->inertia.x) : 0.0f;
+			b->inv_inertia.y = (b->inertia.y > 0.0f) ? (1.0f / b->inertia.y) : 0.0f;
+			b->inv_inertia.z = (b->inertia.z > 0.0f) ? (1.0f / b->inertia.z) : 0.0f;
+		}
+	}
+	body_update_aabb(b);
+	body_wake(b);
+	world->grid_dirty = 1;
+	return 0;
+}
+
+static void body_compute_inertia(hw_physics_body *b) {
+	if (b->type != HW_PHYSICS_BODY_DYNAMIC || b->mass <= 0.0f) {
+		b->inv_mass = 0.0f;
+		b->inertia = (hw_vec3){0.0f, 0.0f, 0.0f};
+		b->inv_inertia = (hw_vec3){0.0f, 0.0f, 0.0f};
+		return;
+	}
+	b->inv_mass = 1.0f / b->mass;
+	if (b->shape == HW_PHYSICS_SHAPE_SPHERE) {
+		float I = 0.4f * b->mass * b->radius * b->radius;
+		b->inertia.x = I;
+		b->inertia.y = I;
+		b->inertia.z = I;
+	} else {
+		float sx = 2.0f * b->half_extents.x;
+		float sy = 2.0f * b->half_extents.y;
+		float sz = 2.0f * b->half_extents.z;
+		float c = b->mass / 12.0f;
+		b->inertia.x = c * (sy * sy + sz * sz);
+		b->inertia.y = c * (sx * sx + sz * sz);
+		b->inertia.z = c * (sx * sx + sy * sy);
+	}
+	b->inv_inertia.x = (b->inertia.x > 0.0f) ? (1.0f / b->inertia.x) : 0.0f;
+	b->inv_inertia.y = (b->inertia.y > 0.0f) ? (1.0f / b->inertia.y) : 0.0f;
+	b->inv_inertia.z = (b->inertia.z > 0.0f) ? (1.0f / b->inertia.z) : 0.0f;
+}
+
+int hw_physics_body_set_type(hw_physics_world *world, uint32_t body_id, hw_physics_body_type type, float mass) {
+	hw_physics_body *b = hw_physics_world_get_body(world, body_id);
+	if (!b) return -1;
+	if (type != HW_PHYSICS_BODY_STATIC && type != HW_PHYSICS_BODY_DYNAMIC && type != HW_PHYSICS_BODY_KINEMATIC) {
+		return -1;
+	}
+	if (type == HW_PHYSICS_BODY_DYNAMIC) {
+		float m = (mass > 0.0f) ? mass : b->mass;
+		if (m <= 0.0f) return -1;
+		b->mass = m;
+		b->type = type;
+		body_compute_inertia(b);
+		body_wake(b);
+	} else {
+		b->type = type;
+		b->inv_mass = 0.0f;
+		b->inertia = (hw_vec3){0.0f, 0.0f, 0.0f};
+		b->inv_inertia = (hw_vec3){0.0f, 0.0f, 0.0f};
+		b->force = (hw_vec3){0.0f, 0.0f, 0.0f};
+		b->torque = (hw_vec3){0.0f, 0.0f, 0.0f};
+		b->sleeping = 0;
+		b->grounded = 0;
+		b->settle_ticks = 0;
+		if (type == HW_PHYSICS_BODY_STATIC) {
+			b->vel = (hw_vec3){0.0f, 0.0f, 0.0f};
+			b->ang_vel = (hw_vec3){0.0f, 0.0f, 0.0f};
+		}
+	}
+	/* Wake neighbors in case a supporting platform just became unanchored. */
+	if (type == HW_PHYSICS_BODY_DYNAMIC) {
+		for (uint32_t i = 0; i < world->high_water; i++) {
+			if (world->bodies[i].active && world->bodies[i].sleeping) body_wake(&world->bodies[i]);
+		}
+	}
+	return 0;
+}
+
+int hw_physics_body_get_state(const hw_physics_world *world, uint32_t body_id, hw_vec3 *out_pos, hw_vec3 *out_vel,
+                              hw_quat *out_rot) {
+	const hw_physics_body *b = hw_physics_world_get_body_const(world, body_id);
+	if (!b) return -1;
+	if (out_pos) *out_pos = b->pos;
+	if (out_vel) *out_vel = b->vel;
+	if (out_rot) *out_rot = b->rot;
+	return 0;
+}
+
+size_t hw_physics_world_get_touching(const hw_physics_world *world, uint32_t body_id, uint32_t *out_entity_ids,
+                                     size_t max_out) {
+	if (!world || !world->bodies || body_id == HW_PHYSICS_BODY_NONE) return 0u;
+	uint32_t slot = body_id - 1u;
+	if (slot >= world->max_bodies || !world->bodies[slot].active) return 0u;
+	uint32_t gen = world->bodies[slot].gen;
+	size_t count = 0;
+	for (uint32_t i = 0; i < world->prev_overlap_count; i++) {
+		const hw_physics_overlap_entry *e = &world->prev_overlaps[i];
+		uint32_t other_ent = 0u;
+		if (e->a == slot && e->a_gen == gen) {
+			other_ent = e->b_entity_id;
+		} else if (e->b == slot && e->b_gen == gen) {
+			other_ent = e->a_entity_id;
+		} else {
+			continue;
+		}
+		if (out_entity_ids && count < max_out) out_entity_ids[count] = other_ent;
+		count++;
+	}
+	return count;
+}
+
+static int body_intersects_sphere(const hw_physics_body *b, hw_vec3 center, float radius) {
+	if (b->shape == HW_PHYSICS_SHAPE_SPHERE) {
+		hw_vec3 d = vec3_sub(b->pos, center);
+		float rsum = b->radius + radius;
+		return vec3_len_sq(d) <= rsum * rsum;
+	}
+	hw_vec3 closest = {
+	    phys_clampf(center.x, b->aabb.min.x, b->aabb.max.x),
+	    phys_clampf(center.y, b->aabb.min.y, b->aabb.max.y),
+	    phys_clampf(center.z, b->aabb.min.z, b->aabb.max.z),
+	};
+	hw_vec3 d = vec3_sub(center, closest);
+	return vec3_len_sq(d) <= radius * radius;
+}
+
+size_t hw_physics_world_overlap_sphere(hw_physics_world *world, hw_vec3 center, float radius, uint32_t ignore_user_id,
+                                       uint32_t *out_ids, size_t max_out) {
+	if (!world || !world->bodies || radius < 0.0f) return 0u;
+	hw_aabb region = {
+	    {center.x - radius, center.y - radius, center.z - radius},
+	    {center.x + radius, center.y + radius, center.z + radius},
+	};
+	if (world->grid_dirty) grid_rebuild(world);
+
+	int32_t x0, y0, z0, x1, y1, z1;
+	grid_cell_bounds(world, region, &x0, &y0, &z0, &x1, &y1, &z1);
+	uint64_t span = grid_span_count(x0, y0, z0, x1, y1, z1);
+	size_t count = 0;
+
+	if (span > PHYS_LARGE_CELL_LIMIT && span > (uint64_t)world->active_bodies) {
+		for (uint32_t i = 0; i < world->high_water; i++) {
+			const hw_physics_body *b = &world->bodies[i];
+			if (!b->active || (b->flags & HW_PHYSICS_FLAG_NO_QUERY) != 0u) continue;
+			if (ignore_user_id != 0u && b->entity_id == ignore_user_id) continue;
+			if (!aabb_overlaps(b->aabb, region) || !body_intersects_sphere(b, center, radius)) continue;
+			if (out_ids && count < max_out) out_ids[count] = b->id;
+			count++;
+		}
+		return count;
+	}
+
+	uint32_t gen = world_next_seen_gen(world);
+	for (int32_t cz = z0; cz <= z1; cz++) {
+		for (int32_t cy = y0; cy <= y1; cy++) {
+			for (int32_t cx = x0; cx <= x1; cx++) {
+				uint32_t bucket = grid_hash(world, cx, cy, cz);
+				if (world->cell_stamps[bucket] != world->grid_stamp) continue;
+				for (int32_t node = world->cell_heads[bucket]; node >= 0; node = world->grid_nodes[node].next) {
+					uint32_t idx = world->grid_nodes[node].body_idx;
+					if (world->seen_stamp[idx] == gen) continue;
+					world->seen_stamp[idx] = gen;
+					const hw_physics_body *b = &world->bodies[idx];
+					if (!b->active || (b->flags & HW_PHYSICS_FLAG_NO_QUERY) != 0u) continue;
+					if (ignore_user_id != 0u && b->entity_id == ignore_user_id) continue;
+					if (!aabb_overlaps(b->aabb, region) || !body_intersects_sphere(b, center, radius)) continue;
+					if (out_ids && count < max_out) out_ids[count] = b->id;
+					count++;
+				}
+			}
+		}
+	}
+	uint32_t large = world->hash_buckets;
+	if (world->cell_stamps[large] == world->grid_stamp) {
+		for (int32_t node = world->cell_heads[large]; node >= 0; node = world->grid_nodes[node].next) {
+			uint32_t idx = world->grid_nodes[node].body_idx;
+			if (world->seen_stamp[idx] == gen) continue;
+			world->seen_stamp[idx] = gen;
+			const hw_physics_body *b = &world->bodies[idx];
+			if (!b->active || (b->flags & HW_PHYSICS_FLAG_NO_QUERY) != 0u) continue;
+			if (ignore_user_id != 0u && b->entity_id == ignore_user_id) continue;
+			if (!aabb_overlaps(b->aabb, region) || !body_intersects_sphere(b, center, radius)) continue;
+			if (out_ids && count < max_out) out_ids[count] = b->id;
+			count++;
+		}
+	}
+	return count;
+}
+
+size_t hw_physics_world_overlap_box(hw_physics_world *world, hw_vec3 center, hw_vec3 half_extents,
+                                    uint32_t ignore_user_id, uint32_t *out_ids, size_t max_out) {
+	if (!world || !world->bodies) return 0u;
+	if (half_extents.x < 0.0f || half_extents.y < 0.0f || half_extents.z < 0.0f) return 0u;
+	hw_aabb region = {vec3_sub(center, half_extents), vec3_add(center, half_extents)};
+	if (world->grid_dirty) grid_rebuild(world);
+
+	int32_t x0, y0, z0, x1, y1, z1;
+	grid_cell_bounds(world, region, &x0, &y0, &z0, &x1, &y1, &z1);
+	uint64_t span = grid_span_count(x0, y0, z0, x1, y1, z1);
+	size_t count = 0;
+
+	if (span > PHYS_LARGE_CELL_LIMIT && span > (uint64_t)world->active_bodies) {
+		for (uint32_t i = 0; i < world->high_water; i++) {
+			const hw_physics_body *b = &world->bodies[i];
+			if (!b->active || (b->flags & HW_PHYSICS_FLAG_NO_QUERY) != 0u) continue;
+			if (ignore_user_id != 0u && b->entity_id == ignore_user_id) continue;
+			if (!aabb_overlaps(b->aabb, region)) continue;
+			if (out_ids && count < max_out) out_ids[count] = b->id;
+			count++;
+		}
+		return count;
+	}
+
+	uint32_t gen = world_next_seen_gen(world);
+	for (int32_t cz = z0; cz <= z1; cz++) {
+		for (int32_t cy = y0; cy <= y1; cy++) {
+			for (int32_t cx = x0; cx <= x1; cx++) {
+				uint32_t bucket = grid_hash(world, cx, cy, cz);
+				if (world->cell_stamps[bucket] != world->grid_stamp) continue;
+				for (int32_t node = world->cell_heads[bucket]; node >= 0; node = world->grid_nodes[node].next) {
+					uint32_t idx = world->grid_nodes[node].body_idx;
+					if (world->seen_stamp[idx] == gen) continue;
+					world->seen_stamp[idx] = gen;
+					const hw_physics_body *b = &world->bodies[idx];
+					if (!b->active || (b->flags & HW_PHYSICS_FLAG_NO_QUERY) != 0u) continue;
+					if (ignore_user_id != 0u && b->entity_id == ignore_user_id) continue;
+					if (!aabb_overlaps(b->aabb, region)) continue;
+					if (out_ids && count < max_out) out_ids[count] = b->id;
+					count++;
+				}
+			}
+		}
+	}
+	uint32_t large = world->hash_buckets;
+	if (world->cell_stamps[large] == world->grid_stamp) {
+		for (int32_t node = world->cell_heads[large]; node >= 0; node = world->grid_nodes[node].next) {
+			uint32_t idx = world->grid_nodes[node].body_idx;
+			if (world->seen_stamp[idx] == gen) continue;
+			world->seen_stamp[idx] = gen;
+			const hw_physics_body *b = &world->bodies[idx];
+			if (!b->active || (b->flags & HW_PHYSICS_FLAG_NO_QUERY) != 0u) continue;
+			if (ignore_user_id != 0u && b->entity_id == ignore_user_id) continue;
+			if (!aabb_overlaps(b->aabb, region)) continue;
+			if (out_ids && count < max_out) out_ids[count] = b->id;
+			count++;
+		}
+	}
+	return count;
+}
+
+void hw_physics_world_set_contact_cb(hw_physics_world *world, hw_physics_contact_cb cb, void *ctx) {
+	if (!world) return;
+	world->contact_cb = cb;
+	world->contact_cb_ctx = ctx;
+}
+
+static int ray_intersect_aabb(hw_vec3 origin, hw_vec3 dir, hw_aabb box, float max_dist, float *out_t, hw_vec3 *out_n) {
+	float tmin = 0.0f;
+	float tmax = max_dist;
+	hw_vec3 n = {0.0f, 0.0f, 0.0f};
+
+	float o[3] = {origin.x, origin.y, origin.z};
+	float d[3] = {dir.x, dir.y, dir.z};
+	float bmin[3] = {box.min.x, box.min.y, box.min.z};
+	float bmax[3] = {box.max.x, box.max.y, box.max.z};
+
+	for (int axis = 0; axis < 3; axis++) {
+		if (phys_fabsf(d[axis]) <= 1.0e-8f) {
+			if (o[axis] < bmin[axis] || o[axis] > bmax[axis]) return 0;
+			continue;
+		}
+		float inv_d = 1.0f / d[axis];
+		float t1 = (bmin[axis] - o[axis]) * inv_d;
+		float t2 = (bmax[axis] - o[axis]) * inv_d;
+		float sign = -1.0f;
+		if (t1 > t2) {
+			float tmp = t1;
+			t1 = t2;
+			t2 = tmp;
+			sign = 1.0f;
+		}
+		if (t1 > tmin) {
+			tmin = t1;
+			n.x = 0.0f;
+			n.y = 0.0f;
+			n.z = 0.0f;
+			if (axis == 0) n.x = sign;
+			else if (axis == 1) n.y = sign;
+			else n.z = sign;
+		}
+		if (t2 < tmax) tmax = t2;
+		if (tmin > tmax) return 0;
+	}
+	if (tmin < 0.0f || tmin > max_dist) return 0;
+	if (n.x == 0.0f && n.y == 0.0f && n.z == 0.0f) {
+		/* Origin started inside the AABB: return outward normal of nearest face. */
+		float dx0 = phys_fabsf(origin.x - box.min.x);
+		float dx1 = phys_fabsf(box.max.x - origin.x);
+		float dy0 = phys_fabsf(origin.y - box.min.y);
+		float dy1 = phys_fabsf(box.max.y - origin.y);
+		float dz0 = phys_fabsf(origin.z - box.min.z);
+		float dz1 = phys_fabsf(box.max.z - origin.z);
+		float best = dx0;
+		n.x = -1.0f;
+		if (dx1 < best) { best = dx1; n = (hw_vec3){1.0f, 0.0f, 0.0f}; }
+		if (dy0 < best) { best = dy0; n = (hw_vec3){0.0f, -1.0f, 0.0f}; }
+		if (dy1 < best) { best = dy1; n = (hw_vec3){0.0f, 1.0f, 0.0f}; }
+		if (dz0 < best) { best = dz0; n = (hw_vec3){0.0f, 0.0f, -1.0f}; }
+		if (dz1 < best) { n = (hw_vec3){0.0f, 0.0f, 1.0f}; }
+	}
+	*out_t = tmin;
+	*out_n = n;
+	return 1;
+}
+
+static int ray_intersect_sphere(hw_vec3 origin, hw_vec3 dir, hw_vec3 center, float radius, float max_dist, float *out_t,
+                                hw_vec3 *out_n) {
+	hw_vec3 oc = vec3_sub(origin, center);
+	float b = vec3_dot(oc, dir);
+	float c = vec3_dot(oc, oc) - radius * radius;
+	float disc = b * b - c;
+	if (disc < 0.0f) return 0;
+	float sq = phys_sqrtf(disc);
+	float t = -b - sq;
+	if (t < 0.0f) t = -b + sq;
+	if (t < 0.0f || t > max_dist) return 0;
+	hw_vec3 hit = vec3_add(origin, vec3_scale(dir, t));
+	hw_vec3 n = vec3_sub(hit, center);
+	float nlen = vec3_len(n);
+	if (nlen > 1.0e-8f) {
+		n = vec3_scale(n, 1.0f / nlen);
+	} else {
+		n = (hw_vec3){0.0f, 1.0f, 0.0f};
+	}
+	*out_t = t;
+	*out_n = n;
+	return 1;
+}
+
+int hw_physics_world_raycast_ex(hw_physics_world *world, hw_vec3 origin, hw_vec3 dir, float max_dist,
+                                uint32_t ignore_user_id, uint32_t ray_flags, hw_physics_raycast_hit *hit_out) {
+	if (!world || !world->bodies || max_dist <= 0.0f) return -1;
+	float dlen = vec3_len(dir);
+	if (dlen <= 1.0e-8f) return 0;
+	hw_vec3 ndir = vec3_scale(dir, 1.0f / dlen);
+
+	int found = 0;
+	float best_t = max_dist;
+	hw_vec3 best_n = {0.0f, 0.0f, 0.0f};
+	const hw_physics_body *best_body = NULL;
+
+	for (uint32_t i = 0; i < world->high_water; i++) {
+		const hw_physics_body *b = &world->bodies[i];
+		if (!b->active) continue;
+		if ((b->flags & HW_PHYSICS_FLAG_NO_QUERY) != 0u) continue;
+		if ((ray_flags & HW_PHYSICS_RAY_IGNORE_TRIGGERS) != 0u && (b->flags & HW_PHYSICS_FLAG_TRIGGER) != 0u) continue;
+		if (ignore_user_id != 0u && b->entity_id == ignore_user_id) continue;
+
+		float t = 0.0f;
+		hw_vec3 n = {0.0f, 0.0f, 0.0f};
+		int hit = 0;
+		if (b->shape == HW_PHYSICS_SHAPE_SPHERE) {
+			hit = ray_intersect_sphere(origin, ndir, b->pos, b->radius, best_t, &t, &n);
+		} else {
+			hit = ray_intersect_aabb(origin, ndir, b->aabb, best_t, &t, &n);
+		}
+		if (hit && (!found || t < best_t)) {
+			found = 1;
+			best_t = t;
+			best_n = n;
+			best_body = b;
+		}
+	}
+
+	if (!found) return 0;
+	if (hit_out) {
+		hit_out->body_id = best_body->id;
+		hit_out->entity_id = best_body->entity_id;
+		hit_out->pos = vec3_add(origin, vec3_scale(ndir, best_t));
+		hit_out->normal = best_n;
+		hit_out->dist = best_t;
+	}
+	return 1;
+}
+
+int hw_physics_world_raycast(hw_physics_world *world, hw_vec3 origin, hw_vec3 dir, float max_dist,
+                             uint32_t ignore_user_id, hw_physics_raycast_hit *hit_out) {
+	return hw_physics_world_raycast_ex(world, origin, dir, max_dist, ignore_user_id, 0u, hit_out);
+}
+
+int hw_physics_world_sweep_sphere(hw_physics_world *world, hw_vec3 origin, float radius, hw_vec3 dir, float max_dist,
+                                  uint32_t ignore_user_id, uint32_t ray_flags, hw_physics_raycast_hit *hit_out) {
+	if (!world || !world->bodies || radius < 0.0f || max_dist <= 0.0f) return -1;
+	if (radius == 0.0f) {
+		return hw_physics_world_raycast_ex(world, origin, dir, max_dist, ignore_user_id, ray_flags, hit_out);
+	}
+	float dlen = vec3_len(dir);
+	if (dlen <= 1.0e-8f) return 0;
+	hw_vec3 ndir = vec3_scale(dir, 1.0f / dlen);
+
+	int found = 0;
+	float best_t = max_dist;
+	hw_vec3 best_n = {0.0f, 0.0f, 0.0f};
+	const hw_physics_body *best_body = NULL;
+	hw_vec3 rvec = {radius, radius, radius};
+
+	for (uint32_t i = 0; i < world->high_water; i++) {
+		const hw_physics_body *b = &world->bodies[i];
+		if (!b->active) continue;
+		if ((b->flags & HW_PHYSICS_FLAG_NO_QUERY) != 0u) continue;
+		if ((ray_flags & HW_PHYSICS_RAY_IGNORE_TRIGGERS) != 0u && (b->flags & HW_PHYSICS_FLAG_TRIGGER) != 0u) continue;
+		if (ignore_user_id != 0u && b->entity_id == ignore_user_id) continue;
+
+		float t = 0.0f;
+		hw_vec3 n = {0.0f, 0.0f, 0.0f};
+		int hit = 0;
+		if (b->shape == HW_PHYSICS_SHAPE_SPHERE) {
+			hit = ray_intersect_sphere(origin, ndir, b->pos, b->radius + radius, best_t, &t, &n);
+		} else {
+			hw_aabb expanded = {vec3_sub(b->aabb.min, rvec), vec3_add(b->aabb.max, rvec)};
+			hit = ray_intersect_aabb(origin, ndir, expanded, best_t, &t, &n);
+		}
+		if (hit && (!found || t < best_t)) {
+			found = 1;
+			best_t = t;
+			best_n = n;
+			best_body = b;
+		}
+	}
+
+	if (!found) return 0;
+	if (hit_out) {
+		hw_vec3 center_at_hit = vec3_add(origin, vec3_scale(ndir, best_t));
+		hit_out->body_id = best_body->id;
+		hit_out->entity_id = best_body->entity_id;
+		hit_out->pos = vec3_sub(center_at_hit, vec3_scale(best_n, radius));
+		hit_out->normal = best_n;
+		hit_out->dist = best_t;
+	}
+	return 1;
+}
+
 int hw_physics_world_step(hw_physics_world *world, uint64_t tick) {
 	if (!world || !world->bodies) return -1;
 	const float dt = world->fixed_dt;
@@ -906,7 +1665,10 @@ int hw_physics_world_step(hw_physics_world *world, uint64_t tick) {
 	uint32_t sleeping = 0;
 	update_resting_sleep(world, &sleeping);
 
-	// 5) Advance deterministic simulation clock strictly from integer tick counter.
+	// 5) Emit deterministic begin/end overlap callbacks (after solver/sleep so state is coherent).
+	dispatch_overlap_events(world);
+
+	// 6) Advance deterministic simulation clock strictly from integer tick counter.
 	world->tick = tick;
 	world->sim_time = (double)tick * world->fixed_dt_d;
 
