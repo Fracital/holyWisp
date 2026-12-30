@@ -33,6 +33,7 @@
 #include "tls_edge_bridge.h"
 #include "tls_tcp.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #ifdef __GLIBC__
@@ -1723,6 +1724,60 @@ static void sites_swap_task(hw_loop *loop, void *ud) {
 	free(m);
 }
 
+static void edge_tls_load_nginx_sni(hw_tls_tcp_ctx *tls_ctx, const hw_nginx_config *nc) {
+	if (!tls_ctx || !nc) return;
+	int loaded = 0;
+	int failed = 0;
+	for (int si = 0; si < nc->server_count; si++) {
+		const hw_nginx_server *srv = &nc->servers[si];
+		if (!srv->ssl_certificate[0] || !srv->ssl_certificate_key[0]) continue;
+		for (int ni = 0; ni < srv->name_count; ni++) {
+			const hw_nginx_server_name *sn = &srv->names[ni];
+			if (sn->kind != HW_SNAME_EXACT || !sn->raw[0]) continue;
+			if (hw_tls_tcp_ctx_add_sni_cert_file(tls_ctx, sn->raw, srv->ssl_certificate, srv->ssl_certificate_key) ==
+			    0) {
+				loaded++;
+			} else {
+				failed++;
+			}
+		}
+	}
+	if (loaded > 0 || failed > 0) {
+		HW_INFO("edge", "loaded %d static TLS SNI cert%s from nginx-config (%d failed)", loaded,
+		        loaded == 1 ? "" : "s", failed);
+	}
+}
+
+static void edge_tls_load_wt_cert_dir(hw_tls_tcp_ctx *tls_ctx, const char *dir) {
+	if (!tls_ctx || !dir || !dir[0]) return;
+	DIR *d = opendir(dir);
+	if (!d) return;
+	int loaded = 0;
+	struct dirent *e;
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.') continue;
+		size_t n = strlen(e->d_name);
+		if (n <= 4 || strcmp(e->d_name + n - 4, ".pem") != 0) continue;
+		size_t hlen = n - 4;
+		if (hlen == 0 || hlen >= 254) continue;
+		char host[256];
+		memcpy(host, e->d_name, hlen);
+		host[hlen] = '\0';
+		char path[1024];
+		if (snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >= (int)sizeof(path)) continue;
+		struct stat sb;
+		if (stat(path, &sb) != 0 || !S_ISREG(sb.st_mode)) continue;
+		if (hw_tls_tcp_ctx_add_sni_cert_file(tls_ctx, host, path, path) == 0) {
+			loaded++;
+		}
+	}
+	closedir(d);
+	if (loaded > 0) {
+		HW_INFO("edge", "loaded %d static TLS SNI cert%s from webtransport-cert-dir %s", loaded,
+		        loaded == 1 ? "" : "s", dir);
+	}
+}
+
 static void server_reload_tick(hw_server *s) {
 	if (!atomic_exchange(&s->reload_req, 0)) return;
 	uint64_t t0_us = hw_now_us();
@@ -1797,6 +1852,7 @@ static void server_reload_tick(hw_server *s) {
 		if (nc->upstreams) {
 			next_ups = hw_upstream_table_ref(nc->upstreams);
 		}
+		if (s->edge_tls_ctx) edge_tls_load_nginx_sni(s->edge_tls_ctx, nc);
 		hw_nginx_config_free(nc);
 		s->config_seen = cur_cfg;
 	} else if (s->cfg.site_config_count > 0 || s->cfg.site_dir[0]) {
@@ -2125,6 +2181,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	int acme_enabled = 0;
 	char acme_dir[256] = {0};
 	char acme_email[128] = {0};
+	hw_nginx_config *startup_nc = NULL;
 	if (cfg->nginx_config[0]) {
 		s->config_seen = policy_file_id(cfg->nginx_config);
 		char nerr[512];
@@ -2134,6 +2191,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			errno = EINVAL;
 			goto fail;
 		}
+		startup_nc = nc;
 		if (nc->sites && nc->sites->count > 0) {
 			atomic_fetch_add(&nc->sites->refs, 1);
 			hw_site_table_unref(s->sites_cur);
@@ -2192,7 +2250,6 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 				snprintf(acme_email, sizeof(acme_email), "%s", rssl->acme_email);
 			}
 		}
-		hw_nginx_config_free(nc);
 	}
 	if (cfg->site_config_count > 0 || cfg->site_dir[0]) {
 		char serr[512];
@@ -2284,6 +2341,12 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			errno = EINVAL;
 			goto fail;
 		}
+		if (startup_nc) edge_tls_load_nginx_sni(s->edge_tls_ctx, startup_nc);
+		if (cfg->webtransport_cert_dir[0]) edge_tls_load_wt_cert_dir(s->edge_tls_ctx, cfg->webtransport_cert_dir);
+	}
+	if (startup_nc) {
+		hw_nginx_config_free(startup_nc);
+		startup_nc = NULL;
 	}
 
 	s->port = cfg->port;
@@ -2380,6 +2443,9 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			bc.tls_ctx = s->edge_tls_ctx;
 			bc.disp = s->edge_disp;
 			bc.dos = s->edge_dos;
+			for (int i = 0; i < cfg->self_ip_count && bc.self_ip_count < 16; i++) {
+				snprintf(bc.self_ips[bc.self_ip_count++], sizeof(bc.self_ips[0]), "%s", cfg->self_ips[i]);
+			}
 			s->edge_bridge = hw_tls_edge_bridge_start(&bc);
 			if (!s->edge_bridge) {
 				HW_ERROR("edge", "failed to start TCP HTTP/80 edge bridge");
@@ -2461,6 +2527,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	return s;
 fail: {
 	int saved = errno;
+	hw_nginx_config_free(startup_nc);
 	hw_resolver_free(s->resolver);
 	auth_free(s->auth);
 	thttp_free(s->thttp);

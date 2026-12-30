@@ -28,6 +28,7 @@ int hw_rbx_docs_dispatch(int argc, char **argv);
 int hw_rbx_fetch_dispatch(int argc, char **argv);
 int hw_rbx_seed_dispatch(int argc, char **argv);
 int hw_mcp_run_stdio(FILE *in, FILE *out);
+int hw_ops_top(int argc, char **argv);
 int hw_hnpm_self_update_cli(int argc, char **argv);
 void hw_hnpm_maybe_auto_update(const char *subcmd);
 
@@ -227,6 +228,10 @@ static int handle_subcommand(int argc, char **argv) {
 		// Pure C11 development environment runtime CLI (`holywisp env ...`).
 		int env_rc = hw_env_cli_dispatch(argc, argv);
 		if (env_rc >= 0) return env_rc;
+		// Pure C11 btop-inspired live monitor (`holywisp top` / `holywisp live`).
+		if (strcmp(argv[1], "top") == 0 || strcmp(argv[1], "live") == 0) {
+			return hw_ops_top(argc - 1, argv + 1);
+		}
 		// Pure C11 JSON-RPC 2.0 MCP server (zero Node.js startup).
 		if (strcmp(argv[1], "mcp") == 0) {
 			return hw_mcp_run_stdio(stdin, stdout);

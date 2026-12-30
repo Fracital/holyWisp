@@ -31,6 +31,8 @@ typedef struct hw_tls_edge_bridge_config {
 	int handshake_timeout_ms;  // 0 = default (10000 ms) for TLS handshake / HTTP-80 head
 	int half_close_timeout_ms; // 0 = default (10000 ms) max CLOSE-WAIT / half-closed drain
 	int idle_timeout_ms;       // 0 = default (180000 ms) for non-upgraded connections
+	char self_ips[16][64];     // local host IPs permitted to reach :80 /speedtest/ directly
+	int self_ip_count;
 } hw_tls_edge_bridge_config;
 
 hw_tls_edge_bridge *hw_tls_edge_bridge_start(const hw_tls_edge_bridge_config *cfg);

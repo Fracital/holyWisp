@@ -219,6 +219,7 @@ static int is_safe_link_target(const char *member_path, const char *target, int 
 
 static const char *normalize_tar_path(const char *raw, const char *strip_prefix, char *out, size_t out_cap) {
 	if (!raw || !out || out_cap == 0) return NULL;
+	if (raw[0] == '/') return NULL;
 	const char *p = raw;
 	while (strncmp(p, "./", 2) == 0) p += 2;
 	if (strip_prefix && strip_prefix[0]) {
@@ -227,12 +228,37 @@ static const char *normalize_tar_path(const char *raw, const char *strip_prefix,
 	} else if (strncmp(p, "package/", 8) == 0) {
 		p += 8;
 	}
-	while (*p == '/' && raw[0] != '/') p++;
+	while (*p == '/') p++;
 	size_t n = strlen(p);
 	while (n > 0 && p[n - 1] == '/') n--;
-	if (n == 0 || n >= out_cap) return NULL;
-	memcpy(out, p, n);
-	out[n] = '\0';
+	if (n == 0) return NULL;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)p[i];
+		if (c < 0x20 || c == '\\') return NULL;
+	}
+	/* Copy segments while skipping interior "." segments (e.g. a/./b -> a/b). */
+	size_t out_len = 0;
+	size_t pos = 0;
+	while (pos < n) {
+		const char *seg = p + pos;
+		const char *slash = memchr(seg, '/', n - pos);
+		size_t slen = slash ? (size_t)(slash - seg) : (n - pos);
+		if (slen == 0) return NULL; /* reject empty segments ("//") */
+		if (slen == 2 && seg[0] == '.' && seg[1] == '.') return NULL;
+		if (!(slen == 1 && seg[0] == '.')) {
+			if (out_len > 0) {
+				if (out_len + 1 >= out_cap) return NULL;
+				out[out_len++] = '/';
+			}
+			if (out_len + slen >= out_cap) return NULL;
+			memcpy(out + out_len, seg, slen);
+			out_len += slen;
+		}
+		if (!slash) break;
+		pos += slen + 1;
+	}
+	if (out_len == 0) return NULL;
+	out[out_len] = '\0';
 	if (!is_safe_rel_path(out)) return NULL;
 	return out;
 }
@@ -293,7 +319,7 @@ static void seen_free(seen_set *s) {
 
 static int seen_add_unique(seen_set *s, const char *path) {
 	for (size_t i = 0; i < s->count; i++) {
-		if (strcmp(s->items[i], path) == 0) return -1; /* duplicate member */
+		if (strcmp(s->items[i], path) == 0) return 1; /* duplicate member */
 	}
 	if (s->count == s->cap) {
 		size_t ncap = s->cap ? s->cap * 2 : 64;
@@ -547,7 +573,42 @@ int hw_hnpm_extract_tar_gz(const uint8_t *gz, size_t gz_len, const char *dest_di
 			goto done;
 		}
 
-		if (seen_add_unique(&seen, norm) != 0) goto done;
+		int seen_rc = seen_add_unique(&seen, norm);
+		if (seen_rc < 0) goto done;
+		if (seen_rc > 0) {
+			/* Reject conflicting duplicates; allow byte-identical regular files
+			 * and repeated directory entries (e.g. package/./foo and package/foo). */
+			if (type == '5') {
+				struct stat st;
+				if (fstatat(root_fd, norm, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode)) {
+					goto done;
+				}
+				continue;
+			}
+			if (type == '\0' || type == '0') {
+				int efd = openat(root_fd, norm, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+				if (efd < 0) goto done;
+				struct stat st;
+				int match = (fstat(efd, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size == size);
+				uint64_t rem = size;
+				const uint8_t *pp = payload;
+				uint8_t cmpbuf[4096];
+				while (match && rem > 0) {
+					size_t want = rem < sizeof(cmpbuf) ? (size_t)rem : sizeof(cmpbuf);
+					ssize_t nr = read(efd, cmpbuf, want);
+					if (nr <= 0 || memcmp(cmpbuf, pp, (size_t)nr) != 0) {
+						match = 0;
+						break;
+					}
+					pp += (size_t)nr;
+					rem -= (uint64_t)nr;
+				}
+				close(efd);
+				if (!match) goto done;
+				continue;
+			}
+			goto done;
+		}
 
 		char *slash = strrchr(norm, '/');
 		if (slash) {

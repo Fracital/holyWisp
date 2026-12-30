@@ -401,6 +401,120 @@ static void test_tls_tcp_dynamic_sni_switch(void) {
 	hw_tls_tcp_ctx_free(ctx);
 }
 
+static void write_text_file(const char *path, const char *data) {
+	FILE *f = fopen(path, "w");
+	CHECK(f != NULL, "fopen %s failed", path);
+	size_t n = strlen(data);
+	CHECK_EQ(fwrite(data, 1, n, f), n);
+	int rc = fclose(f);
+	CHECK_EQ(rc, 0);
+}
+
+static void test_tls_tcp_add_sni_cert_file(void) {
+	char dir_tmpl[128];
+	hw_test_tmp(dir_tmpl, sizeof(dir_tmpl), "hw-sni-file");
+	CHECK(mkdtemp(dir_tmpl) != NULL, "mkdtemp");
+
+	char def_cert[256], def_key[256], sni_cert[256], sni_key[256];
+	snprintf(def_cert, sizeof(def_cert), "%s/default.crt", dir_tmpl);
+	snprintf(def_key, sizeof(def_key), "%s/default.key", dir_tmpl);
+	snprintf(sni_cert, sizeof(sni_cert), "%s/wispbaby.crt", dir_tmpl);
+	snprintf(sni_key, sizeof(sni_key), "%s/wispbaby.key", dir_tmpl);
+
+	char cert_pem[4096], key_pem[4096];
+	make_pem_selfsigned("default.example.test", cert_pem, sizeof(cert_pem), key_pem, sizeof(key_pem));
+	write_text_file(def_cert, cert_pem);
+	write_text_file(def_key, key_pem);
+
+	make_pem_selfsigned("wispbaby.fracit.al", cert_pem, sizeof(cert_pem), key_pem, sizeof(key_pem));
+	write_text_file(sni_cert, cert_pem);
+	write_text_file(sni_key, key_pem);
+
+	hw_tls_tcp_config cfg;
+	hw_tls_tcp_config_defaults(&cfg);
+	cfg.cert_file = def_cert;
+	cfg.key_file = def_key;
+	cfg.redis = NULL;
+	cfg.cert_cache = NULL;
+	cfg.acme = NULL;
+	cfg.client_verify = 0;
+
+	hw_tls_tcp_ctx *ctx = hw_tls_tcp_ctx_new(&cfg);
+	CHECK(ctx != NULL, "ctx_new failed");
+
+	// Error cases: missing file, mismatched key, invalid SNI.
+	CHECK_EQ(hw_tls_tcp_ctx_add_sni_cert_file(ctx, "wispbaby.fracit.al", "/nonexistent/cert.pem", sni_key), -1);
+	CHECK_EQ(hw_tls_tcp_ctx_add_sni_cert_file(ctx, "wispbaby.fracit.al", sni_cert, def_key), -1);
+	CHECK_EQ(hw_tls_tcp_ctx_add_sni_cert_file(ctx, "*.fracit.al", sni_cert, sni_key), -1);
+
+	// Register static SNI cert with redis=NULL, cert_cache=NULL, acme=NULL.
+	CHECK_EQ(hw_tls_tcp_ctx_add_sni_cert_file(ctx, "WispBaby.Fracit.Al.", sni_cert, sni_key), 0);
+
+	// Helper check via OpenSSL client so we can inspect the exact peer certificate CN.
+	const char *cases[2][2] = {
+	    {"wispbaby.fracit.al", "wispbaby.fracit.al"},
+	    {"other.example.test", "default.example.test"},
+	};
+	for (int ci = 0; ci < 2; ci++) {
+		int fds[2];
+		CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "socketpair");
+		set_nonblock_fd(fds[0]);
+		set_nonblock_fd(fds[1]);
+
+		hw_tls_tcp_conn *srv = hw_tls_tcp_conn_new(ctx, fds[0]);
+		SSL_CTX *cctx = SSL_CTX_new(TLS_client_method());
+		CHECK(cctx != NULL, "SSL_CTX_new");
+		SSL_CTX_set_verify(cctx, SSL_VERIFY_NONE, NULL);
+		SSL *cli = SSL_new(cctx);
+		CHECK(cli != NULL, "SSL_new");
+		CHECK(SSL_set_fd(cli, fds[1]) == 1, "SSL_set_fd");
+		CHECK(SSL_set_tlsext_host_name(cli, cases[ci][0]) == 1, "set SNI");
+		SSL_set_connect_state(cli);
+
+		int s_done = 0, c_done = 0;
+		for (int iter = 0; iter < 500 && (!s_done || !c_done); iter++) {
+			if (!c_done) {
+				int rc = SSL_do_handshake(cli);
+				if (rc == 1) {
+					c_done = 1;
+				} else {
+					int err = SSL_get_error(cli, rc);
+					CHECK(err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE, "cli hs err %d", err);
+				}
+			}
+			if (!s_done) {
+				int rc = hw_tls_tcp_handshake(srv);
+				CHECK(rc >= 0, "srv hs err");
+				if (rc == 1) s_done = 1;
+			}
+			if (!s_done || !c_done) usleep(1000);
+		}
+		CHECK_EQ(s_done, 1);
+		CHECK_EQ(c_done, 1);
+
+		X509 *peer = SSL_get_peer_certificate(cli);
+		CHECK(peer != NULL, "peer cert missing");
+		char cn[256] = {0};
+		CHECK(X509_NAME_get_text_by_NID(X509_get_subject_name(peer), NID_commonName, cn, sizeof(cn)) > 0,
+		      "CN missing");
+		CHECK_STR(cn, cases[ci][1]);
+		X509_free(peer);
+
+		SSL_free(cli);
+		SSL_CTX_free(cctx);
+		hw_tls_tcp_free(srv);
+		close(fds[0]);
+		close(fds[1]);
+	}
+
+	hw_tls_tcp_ctx_free(ctx);
+	unlink(def_cert);
+	unlink(def_key);
+	unlink(sni_cert);
+	unlink(sni_key);
+	rmdir(dir_tmpl);
+}
+
 // ---- Test 4: stream_sni live TCP passthrough splitter ----------------------------------------
 
 #ifdef __linux__
@@ -824,6 +938,7 @@ int main(void) {
 	RUN(test_sni_parser_missing_and_malformed);
 	RUN(test_tls_tcp_loopback_handshake);
 	RUN(test_tls_tcp_dynamic_sni_switch);
+	RUN(test_tls_tcp_add_sni_cert_file);
 #ifdef __linux__
 	RUN(test_stream_sni_passthrough_routing);
 	RUN(test_tls_large_https_put);

@@ -305,6 +305,39 @@ static void test_materialize_hardening(void) {
 	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), -1);
 	free(gz);
 
+	/* Reject tar-slip hidden after interior ./ segment */
+	CHECK_EQ(build_single_tar_gz("package/./../evil.txt", '0', 0644, "pwn", NULL, &gz, &gz_len), 0);
+	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), -1);
+	free(gz);
+
+	/* Allow and normalize interior ./ segments (e.g. package/./dist/cjs/index.js) */
+	CHECK_EQ(build_single_tar_gz("package/./dist/cjs/index.js", '0', 0644, "ok\n", NULL, &gz, &gz_len), 0);
+	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), 0);
+	free(gz);
+	char dot_norm_path[256];
+	snprintf(dot_norm_path, sizeof(dot_norm_path), "%s/dist/cjs/index.js", dir_tmpl);
+	struct stat dot_st;
+	CHECK_EQ(stat(dot_norm_path, &dot_st), 0);
+
+	CHECK_EQ(build_single_tar_gz("package/a/././b.txt", '0', 0644, "ok\n", NULL, &gz, &gz_len), 0);
+	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), 0);
+	free(gz);
+	char dot_norm_path2[256];
+	snprintf(dot_norm_path2, sizeof(dot_norm_path2), "%s/a/b.txt", dir_tmpl);
+	CHECK_EQ(stat(dot_norm_path2, &dot_st), 0);
+
+	chmod(dot_norm_path, 0644);
+	unlink(dot_norm_path);
+	chmod(dot_norm_path2, 0644);
+	unlink(dot_norm_path2);
+	char sub1[256], sub2[256];
+	snprintf(sub1, sizeof(sub1), "%s/dist/cjs", dir_tmpl);
+	rmdir(sub1);
+	snprintf(sub1, sizeof(sub1), "%s/dist", dir_tmpl);
+	rmdir(sub1);
+	snprintf(sub2, sizeof(sub2), "%s/a", dir_tmpl);
+	rmdir(sub2);
+
 	/* Reject leading / */
 	CHECK_EQ(build_single_tar_gz("/etc/passwd", '0', 0644, "pwn", NULL, &gz, &gz_len), 0);
 	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), -1);

@@ -255,7 +255,41 @@ static int eb_set_nonblock(int fd) {
 }
 
 static int eb_listen_tcp(const char *host, uint16_t port, uint16_t *out_port) {
-	int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	int want_v6 = (host && (strcmp(host, "::") == 0 || strchr(host, ':') != NULL));
+	int fd = -1;
+	if (want_v6) {
+		fd = socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+		if (fd >= 0) {
+			int one = 1;
+			int zero = 0;
+			(void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+			(void)setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
+			if (strcmp(host, "::") == 0) {
+				(void)setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof(zero));
+			}
+			struct sockaddr_in6 sin6;
+			memset(&sin6, 0, sizeof(sin6));
+			sin6.sin6_family = AF_INET6;
+			sin6.sin6_port = htons(port);
+			if (strcmp(host, "::") != 0 && inet_pton(AF_INET6, host, &sin6.sin6_addr) != 1) {
+				sin6.sin6_addr = in6addr_any;
+			} else if (strcmp(host, "::") == 0) {
+				sin6.sin6_addr = in6addr_any;
+			}
+			if (bind(fd, (struct sockaddr *)&sin6, sizeof(sin6)) == 0 && listen(fd, 512) == 0) {
+				if (out_port) {
+					socklen_t sl = sizeof(sin6);
+					if (getsockname(fd, (struct sockaddr *)&sin6, &sl) == 0) {
+						*out_port = ntohs(sin6.sin6_port);
+					}
+				}
+				return fd;
+			}
+			close(fd);
+			fd = -1;
+		}
+	}
+	fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
 	if (fd < 0) return -1;
 	int one = 1;
 	(void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
@@ -264,7 +298,7 @@ static int eb_listen_tcp(const char *host, uint16_t port, uint16_t *out_port) {
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
 	sin.sin_port = htons(port);
-	if (host && *host && strcmp(host, "0.0.0.0") != 0 && strcmp(host, "::") != 0) {
+	if (host && *host && strcmp(host, "0.0.0.0") != 0 && strcmp(host, "::") != 0 && strchr(host, ':') == NULL) {
 		if (inet_pton(AF_INET, host, &sin.sin_addr) != 1) {
 			sin.sin_addr.s_addr = htonl(INADDR_ANY);
 		}
@@ -786,6 +820,72 @@ static void eb_set_http80_bad_request(eb_conn *c) {
 	c->http_resp_off = 0;
 }
 
+static void eb_set_http80_forbidden(eb_conn *c) {
+	static const char forbidden[] = "HTTP/1.1 403 Forbidden\r\n"
+	                                "Content-Type: text/plain\r\n"
+	                                "X-Content-Type-Options: nosniff\r\n"
+	                                "Content-Length: 9\r\n"
+	                                "Connection: close\r\n"
+	                                "\r\n"
+	                                "Forbidden";
+	size_t flen = sizeof(forbidden) - 1;
+	memcpy(c->io.http80.resp, forbidden, flen);
+	c->http_resp_len = flen;
+	c->http_resp_off = 0;
+}
+
+static const char *eb_strip_v4_mapped(const char *ip) {
+	if (ip && strncmp(ip, "::ffff:", 7) == 0 && strchr(ip + 7, '.') != NULL) return ip + 7;
+	return ip;
+}
+
+static int eb_ip_equal(const char *a, const char *b) {
+	if (!a || !b || !a[0] || !b[0]) return 0;
+	const char *na = eb_strip_v4_mapped(a);
+	const char *nb = eb_strip_v4_mapped(b);
+	if (strcmp(na, nb) == 0) return 1;
+	struct in_addr a4, b4;
+	if (inet_pton(AF_INET, na, &a4) == 1 && inet_pton(AF_INET, nb, &b4) == 1) {
+		return a4.s_addr == b4.s_addr;
+	}
+	struct in6_addr a6, b6;
+	if (inet_pton(AF_INET6, na, &a6) == 1 && inet_pton(AF_INET6, nb, &b6) == 1) {
+		return memcmp(&a6, &b6, sizeof(a6)) == 0;
+	}
+	return 0;
+}
+
+static int eb_speedtest_peer_allowed(const hw_tls_edge_bridge *b, const eb_conn *c) {
+	if (!c) return 0;
+	if (c->is_loopback) return 1;
+	if (!c->peer_ip[0]) return 0;
+	if (b) {
+		int n = b->cfg.self_ip_count;
+		if (n > 16) n = 16;
+		for (int i = 0; i < n; i++) {
+			if (eb_ip_equal(c->peer_ip, b->cfg.self_ips[i])) return 1;
+		}
+	}
+	struct sockaddr_storage ss = {0};
+	socklen_t sl = sizeof(ss);
+	if (c->client_fd >= 0 && getsockname(c->client_fd, (struct sockaddr *)&ss, &sl) == 0) {
+		char local_ip[64] = "";
+		if (ss.ss_family == AF_INET) {
+			const struct sockaddr_in *s4 = (const struct sockaddr_in *)&ss;
+			if (s4->sin_addr.s_addr != htonl(INADDR_ANY)) {
+				(void)inet_ntop(AF_INET, &s4->sin_addr, local_ip, sizeof(local_ip));
+			}
+		} else if (ss.ss_family == AF_INET6) {
+			const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&ss;
+			if (!IN6_IS_ADDR_UNSPECIFIED(&s6->sin6_addr)) {
+				(void)inet_ntop(AF_INET6, &s6->sin6_addr, local_ip, sizeof(local_ip));
+			}
+		}
+		if (local_ip[0] && eb_ip_equal(c->peer_ip, local_ip)) return 1;
+	}
+	return 0;
+}
+
 static int eb_http80_strip_hdr(const char *line, size_t len) {
 	if (eb_hdr_is_ip_spoof(line, len, 0)) return 1;
 	if (len >= 11 && strncasecmp(line, "Connection:", 11) == 0) return 1;
@@ -832,10 +932,14 @@ static void eb_drive_http80(eb_conn *c) {
 
 		// Plain HTTP /speedtest/ requests (wisp.baby gcore speedtest dials http://<ip>:80/speedtest/range/...)
 		// bridge directly to the local holywisp backend with Host rewritten to wisp.baby, Connection: close,
-		// and verified peer IP stamped.
+		// and verified peer IP stamped. Only loopback and the box's own self-IPs may use it.
 		if (strncmp(path, "/speedtest/", 11) == 0 && b->cfg.backend_port > 0) {
 			if (eb_path_has_traversal(path)) {
 				eb_set_http80_bad_request(c);
+				goto send_resp;
+			}
+			if (!eb_speedtest_peer_allowed(b, c)) {
+				eb_set_http80_forbidden(c);
 				goto send_resp;
 			}
 			int in_prog = 0;

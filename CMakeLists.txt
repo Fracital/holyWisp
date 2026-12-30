@@ -470,6 +470,7 @@ add_library(holywisp-server STATIC
   src/mcp/hw_ops_service.c
   src/mcp/hw_ops_test.c
   src/mcp/hw_ops_worktree.c
+  src/ops/hw_top.c
   src/mcp/hw_roblox_docs.c
   ${HW_PLATFORM_SERVER_SOURCES}
   ${HW_WEBCLIENT_HDR}
@@ -519,6 +520,9 @@ target_include_directories(holywisp-server PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/g
 add_executable(holywisp-bin src/server/main.c)
 set_target_properties(holywisp-bin PROPERTIES OUTPUT_NAME holywisp ENABLE_EXPORTS ON)
 target_link_libraries(holywisp-bin PRIVATE holywisp-server)
+if(UNIX AND NOT APPLE)
+  target_link_libraries(holywisp-bin PRIVATE m)
+endif()
 # Force all hw_shm_arena_* symbols into holywisp-bin's dynamic symbol table so RTLD_LOCAL
 # modules (libhw_holt.so, libhw_js2wasm.so) can resolve them via dlsym(RTLD_DEFAULT, ...).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -780,6 +784,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_limits)
   hw_test(test_filter)
   hw_test(test_dns)
+  hw_test(test_hw_top)
   hw_test(test_localhost_dns)
   hw_test(test_reputation)
   hw_test(test_crypt_runtime)

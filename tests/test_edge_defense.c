@@ -277,7 +277,29 @@ static void test_tls_edge_bridge_http80_hardening(void) {
 	close(fd);
 	CHECK(strstr(resp, "HTTP/1.1 400 Bad Request\r\n") == resp, "bare LF yields 400");
 
-	// 3. /speedtest/ strips client-supplied X-Real-IP and injects peer IP (127.0.0.1).
+	// 3. Non-loopback peer (127.0.0.2, not in self_ips) -> 403 Forbidden without hitting backend.
+	fd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(fd >= 0, "socket 127.0.0.2");
+	struct sockaddr_in bind_addr;
+	memset(&bind_addr, 0, sizeof(bind_addr));
+	bind_addr.sin_family = AF_INET;
+	CHECK_EQ(inet_pton(AF_INET, "127.0.0.2", &bind_addr.sin_addr), 1);
+	if (bind(fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) == 0) {
+		struct sockaddr_in dst;
+		memset(&dst, 0, sizeof(dst));
+		dst.sin_family = AF_INET;
+		dst.sin_port = htons(http_port);
+		dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		CHECK_EQ(connect(fd, (struct sockaddr *)&dst, sizeof(dst)), 0);
+		const char ext_req[] = "GET /speedtest/range/0-1 HTTP/1.1\r\nHost: wisp.baby\r\n\r\n";
+		CHECK_EQ(send(fd, ext_req, sizeof(ext_req) - 1, MSG_NOSIGNAL), (ssize_t)(sizeof(ext_req) - 1));
+		tcp_read_all(fd, resp, sizeof(resp));
+		CHECK(strstr(resp, "HTTP/1.1 403 Forbidden\r\n") == resp, "external /speedtest/ yields 403");
+		CHECK(strstr(resp, "X-Content-Type-Options: nosniff\r\n") != NULL, "403 has nosniff");
+	}
+	close(fd);
+
+	// 4. /speedtest/ from 127.0.0.1 strips client-supplied X-Real-IP and injects peer IP (127.0.0.1).
 	fd = tcp_connect_loopback(http_port);
 	CHECK(fd >= 0, "connect http80 speedtest");
 	const char st_req[] = "GET /speedtest/range/1 HTTP/1.1\r\n"
@@ -294,6 +316,46 @@ static void test_tls_edge_bridge_http80_hardening(void) {
 	CHECK(strstr(mb.req_buf, "X-Real-IP: 127.0.0.1\r\n") != NULL, "peer X-Real-IP injected");
 	CHECK(strstr(mb.req_buf, "Host: wisp.baby\r\n") != NULL, "Host rewritten to wisp.baby");
 
+	hw_tls_edge_bridge_stop(b);
+
+	// 5. Configured self_ips allows 127.0.0.2 to reach :80 /speedtest/.
+	mock_backend mb2;
+	mock_backend_start(&mb2, NULL);
+	memset(&cfg, 0, sizeof(cfg));
+	snprintf(cfg.bind_host, sizeof(cfg.bind_host), "127.0.0.1");
+	probe = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(probe >= 0, "probe socket 2");
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK_EQ(bind(probe, (struct sockaddr *)&sin, sizeof(sin)), 0);
+	sl = sizeof(sin);
+	CHECK_EQ(getsockname(probe, (struct sockaddr *)&sin, &sl), 0);
+	http_port = ntohs(sin.sin_port);
+	close(probe);
+	cfg.http_port = http_port;
+	cfg.backend_port = mb2.port;
+	cfg.disp = &disp;
+	snprintf(cfg.self_ips[0], sizeof(cfg.self_ips[0]), "127.0.0.2");
+	cfg.self_ip_count = 1;
+	b = hw_tls_edge_bridge_start(&cfg);
+	CHECK(b != NULL, "bridge start 2");
+	fd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(fd >= 0, "socket 127.0.0.2 allowed");
+	if (bind(fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) == 0) {
+		struct sockaddr_in dst;
+		memset(&dst, 0, sizeof(dst));
+		dst.sin_family = AF_INET;
+		dst.sin_port = htons(http_port);
+		dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		CHECK_EQ(connect(fd, (struct sockaddr *)&dst, sizeof(dst)), 0);
+		const char st_self[] = "GET /speedtest/range/1 HTTP/1.1\r\nHost: wisp.baby\r\n\r\n";
+		CHECK_EQ(send(fd, st_self, sizeof(st_self) - 1, MSG_NOSIGNAL), (ssize_t)(sizeof(st_self) - 1));
+		tcp_read_all(fd, resp, sizeof(resp));
+		CHECK(strstr(resp, "HTTP/1.1 200 OK\r\n") == resp, "self-ip /speedtest/ yields 200");
+	}
+	close(fd);
+	mock_backend_stop(&mb2);
 	hw_tls_edge_bridge_stop(b);
 }
 #endif

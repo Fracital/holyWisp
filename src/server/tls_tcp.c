@@ -671,6 +671,16 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 	hw_tls_tcp_sni_seed_cb seed_cb = ctx->on_sni_seed;
 	void *seed_ud = ctx->on_sni_seed_ud;
 	sni_ctx_entry *e = sni_entry_find_locked(ctx, norm);
+	if (!e) {
+		const char *dot = strchr(norm, '.');
+		if (dot && dot != norm && strchr(dot + 1, '.') != NULL) {
+			char wild[260];
+			int wn = snprintf(wild, sizeof(wild), "*%s", dot);
+			if (wn > 0 && (size_t)wn < sizeof(wild)) {
+				e = sni_entry_find_locked(ctx, wild);
+			}
+		}
+	}
 	if (e) {
 		if (e->expires_at_ms == 0 || now < e->expires_at_ms) {
 			sni_lru_unlink(ctx, e);
@@ -923,6 +933,34 @@ int hw_tls_tcp_ctx_add_sni_pem(hw_tls_tcp_ctx *ctx, const char *sni, const char 
 
 	pthread_mutex_lock(&ctx->mu);
 	// expires_at_ms == 0 marks a pinned static/injected SNI entry that does not expire on TTL.
+	sni_cache_put_locked(ctx, norm, sctx, NULL, 0);
+	pthread_mutex_unlock(&ctx->mu);
+	return 0;
+}
+
+int hw_tls_tcp_ctx_add_sni_cert_file(hw_tls_tcp_ctx *ctx, const char *sni, const char *cert_path,
+                                     const char *key_path) {
+	if (!ctx || !sni || !cert_path || !cert_path[0] || !key_path || !key_path[0]) return -1;
+	char norm[256];
+	if (normalize_sni(sni, norm) != 0) return -1;
+
+	SSL_CTX *sctx = SSL_CTX_new(TLS_server_method());
+	if (!sctx) return -1;
+	if (configure_server_ssl_ctx(ctx, sctx) != 0) {
+		SSL_CTX_free(sctx);
+		return -1;
+	}
+	if (SSL_CTX_use_certificate_chain_file(sctx, cert_path) != 1 ||
+	    SSL_CTX_use_PrivateKey_file(sctx, key_path, SSL_FILETYPE_PEM) != 1 || SSL_CTX_check_private_key(sctx) != 1) {
+		HW_WARN(TLS_TCP_TAG, "failed to load SNI cert/key for %s (%s, %s)", norm, cert_path, key_path);
+		ERR_clear_error();
+		SSL_CTX_free(sctx);
+		return -1;
+	}
+	ERR_clear_error();
+
+	pthread_mutex_lock(&ctx->mu);
+	// expires_at_ms == 0 marks a pinned static SNI entry that does not expire on TTL.
 	sni_cache_put_locked(ctx, norm, sctx, NULL, 0);
 	pthread_mutex_unlock(&ctx->mu);
 	return 0;
@@ -1338,6 +1376,16 @@ int hw_tls_tcp_ctx_add_sni_pem(hw_tls_tcp_ctx *ctx, const char *sni, const char 
 	(void)cert_len;
 	(void)key_pem;
 	(void)key_len;
+	errno = ENOSYS;
+	return -1;
+}
+
+int hw_tls_tcp_ctx_add_sni_cert_file(hw_tls_tcp_ctx *ctx, const char *sni, const char *cert_path,
+                                     const char *key_path) {
+	(void)ctx;
+	(void)sni;
+	(void)cert_path;
+	(void)key_path;
 	errno = ENOSYS;
 	return -1;
 }

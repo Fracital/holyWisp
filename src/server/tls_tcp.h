@@ -53,6 +53,10 @@ void hw_tls_tcp_ctx_free(hw_tls_tcp_ctx *ctx);
 int hw_tls_tcp_ctx_add_sni_pem(hw_tls_tcp_ctx *ctx, const char *sni, const char *cert_pem, size_t cert_len,
                                const char *key_pem, size_t key_len);
 
+// Load a per-SNI certificate fullchain + private key from PEM files and pin it in the cache
+// (non-expiring). Returns 0 on success, -1 on invalid SNI, unreadable files, or mismatched key.
+int hw_tls_tcp_ctx_add_sni_cert_file(hw_tls_tcp_ctx *ctx, const char *sni, const char *cert_path, const char *key_path);
+
 // Invalidate a cached SNI entry (or all entries if `sni` is NULL or "*").
 void hw_tls_tcp_ctx_invalidate_sni(hw_tls_tcp_ctx *ctx, const char *sni);
 
