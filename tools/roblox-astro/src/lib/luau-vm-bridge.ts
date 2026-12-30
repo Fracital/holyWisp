@@ -2397,6 +2397,20 @@ do
         if rawget(inst, 'Archivable') == nil then
           rawset(inst, 'Archivable', true)
         end
+        if inst:IsA('HumanoidDescription') then
+          if Color3 then
+            for _, ck in ipairs({ 'HeadColor', 'TorsoColor', 'LeftArmColor', 'RightArmColor', 'LeftLegColor', 'RightLegColor' }) do
+              if rawget(inst, ck) == nil then rawset(inst, ck, Color3.new(1, 1, 1)) end
+            end
+          end
+          for _, sk in ipairs({ 'HeightScale', 'WidthScale', 'DepthScale', 'HeadScale' }) do
+            if rawget(inst, sk) == nil then rawset(inst, sk, 1) end
+          end
+          for _, ik in ipairs({ 'Shirt', 'Pants', 'Face' }) do
+            if rawget(inst, ik) == nil then rawset(inst, ik, 0) end
+          end
+          if rawget(inst, 'HatAccessory') == nil then rawset(inst, 'HatAccessory', '') end
+        end
         if inst:IsA('Sky') then
           if rawget(inst, 'CelestialBodiesShown') == nil then rawset(inst, 'CelestialBodiesShown', true) end
           if rawget(inst, 'StarCount') == nil then rawset(inst, 'StarCount', 3000) end
@@ -2704,6 +2718,36 @@ do
             tool.Parent = char
             local eqSig = rawget(tool, 'Equipped')
             if eqSig ~= nil then _fireSignal(eqSig) end
+          end)
+          local _hdKeys = {
+            'HeadColor', 'TorsoColor', 'LeftArmColor', 'RightArmColor', 'LeftLegColor', 'RightLegColor',
+            'HeightScale', 'WidthScale', 'DepthScale', 'HeadScale',
+            'Shirt', 'Pants', 'Face', 'HatAccessory',
+          }
+          rawset(inst, 'ApplyDescription', function(self, desc)
+            if type(desc) ~= 'table' then return end
+            local stored = rawget(self, '_appliedDescription')
+            if type(stored) ~= 'table' then
+              stored = Instance.new('HumanoidDescription')
+              rawset(self, '_appliedDescription', stored)
+            end
+            for i = 1, #_hdKeys do
+              local key = _hdKeys[i]
+              local val = desc[key]
+              if val ~= nil then rawset(stored, key, val) end
+            end
+          end)
+          rawset(inst, 'GetAppliedDescription', function(self)
+            local clone = Instance.new('HumanoidDescription')
+            local stored = rawget(self, '_appliedDescription')
+            if type(stored) == 'table' then
+              for i = 1, #_hdKeys do
+                local key = _hdKeys[i]
+                local val = stored[key]
+                if val ~= nil then rawset(clone, key, val) end
+              end
+            end
+            return clone
           end)
         end
         if inst:IsA('Tool') then
@@ -3565,6 +3609,8 @@ do
       if sp.CharacterWalkSpeed == nil then sp.CharacterWalkSpeed = 16 end
       if sp.CharacterJumpPower == nil then sp.CharacterJumpPower = 50 end
       if sp.CharacterJumpHeight == nil then sp.CharacterJumpHeight = 7.2 end
+      if sp.CharacterUseJumpPower == nil then sp.CharacterUseJumpPower = true end
+      if sp.AutoJumpEnabled == nil then sp.AutoJumpEnabled = true end
       if sp.CameraMaxZoomDistance == nil then sp.CameraMaxZoomDistance = 400 end
       if sp.CameraMinZoomDistance == nil then sp.CameraMinZoomDistance = 0.5 end
     end
