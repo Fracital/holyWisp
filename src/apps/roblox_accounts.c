@@ -4474,9 +4474,12 @@ static int handle_patch_me(ra_state *st, const hw_app_http_req *req, hw_app_http
 			return 1;
 		}
 	}
-	if (has_theme && strcmp(theme, "light") != 0 && strcmp(theme, "dark") != 0) {
-		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"theme must be light or dark\"}\n");
-		return 1;
+	if (has_theme) {
+		ra_trim_ascii(theme);
+		if (strcmp(theme, "light") != 0 && strcmp(theme, "dark") != 0) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"theme must be light or dark\"}\n");
+			return 1;
+		}
 	}
 
 	char aid_s[32], now_s[32];
@@ -5879,7 +5882,17 @@ static int respond_avatar_state(ra_state *st, int64_t account_id, hw_app_http_re
 }
 
 // GET /roblox/avatar/users/<id>/currently-wearing (matches avatar.roblox.com/v1/users/{id}/currently-wearing)
-static int handle_avatar_currently_wearing(ra_state *st, hw_app_http_resp *resp, const char *id_str) {
+static int handle_avatar_currently_wearing(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                           const char *id_str) {
+	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "av_wear_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "avatar_wearing_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	int64_t target_id = 0;
 	if (!parse_positive_i64(id_str, &target_id)) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
@@ -5984,6 +5997,15 @@ enc_fail:
 static int handle_avatar_get(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, const char *id_str) {
 	int64_t target_id = 0;
 	if (id_str) {
+		const char *ip = req_client_ip(req);
+		char ip_key[128];
+		snprintf(ip_key, sizeof(ip_key), "av_get_ip:%.110s", ip);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", 0, NULL, ip, "avatar_get_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
+			return 1;
+		}
 		if (!parse_positive_i64(id_str, &target_id)) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
 			return 1;
@@ -6452,7 +6474,8 @@ static int handle_avatar_outfits(ra_state *st, const hw_app_http_req *req, hw_ap
 			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 			return 1;
 		}
-		if (cres.row_count == 1 && cres.rows[0].cols[0] && strtoll(cres.rows[0].cols[0], NULL, 10) >= RA_MAX_OUTFITS) {
+		if (cres.row_count == 1 && cres.rows[0].col_count >= 1 && cres.rows[0].cols[0] &&
+		    strtoll(cres.rows[0].cols[0], NULL, 10) >= RA_MAX_OUTFITS) {
 			pg_result_free(&cres);
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"outfit limit reached\"}\n");
 			return 1;
@@ -6462,10 +6485,14 @@ static int handle_avatar_outfits(ra_state *st, const hw_app_http_req *req, hw_ap
 		// Snapshot current avatar state (or defaults if none saved yet).
 		const char *init_p[2] = {aid_s, now_s};
 		hw_app_pg_result init_r = {0};
-		(void)pg_exec(st->pg,
-		              "INSERT INTO roblox_avatars (account_id, updated_at) VALUES ($1::bigint, $2::bigint) "
-		              "ON CONFLICT (account_id) DO NOTHING",
-		              2, init_p, &init_r);
+		if (pg_exec(st->pg,
+		            "INSERT INTO roblox_avatars (account_id, updated_at) VALUES ($1::bigint, $2::bigint) "
+		            "ON CONFLICT (account_id) DO NOTHING",
+		            2, init_p, &init_r) != 0) {
+			pg_result_free(&init_r);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
 		pg_result_free(&init_r);
 
 		const char *iparams[3] = {aid_s, name, now_s};
@@ -6477,7 +6504,7 @@ static int handle_avatar_outfits(ra_state *st, const hw_app_http_req *req, hw_ap
 		            "FROM roblox_avatars WHERE account_id = $1::bigint "
 		            "RETURNING outfit_id",
 		            3, iparams, &res) != 0 ||
-		    res.row_count != 1 || !res.rows[0].cols[0]) {
+		    res.row_count != 1 || res.rows[0].col_count < 1 || !res.rows[0].cols[0]) {
 			pg_result_free(&res);
 			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"failed to save outfit\"}\n");
 			return 1;
@@ -6750,7 +6777,7 @@ static int handle_groups_collection(ra_state *st, const hw_app_http_req *req, hw
 			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 			return 1;
 		}
-		if (gres.row_count != 1 || !gres.rows[0].cols[0]) {
+		if (gres.row_count != 1 || gres.rows[0].col_count < 1 || !gres.rows[0].cols[0]) {
 			pg_result_free(&gres);
 			hw_app_http_resp_set_json(resp, 409, "{\"error\":\"group name already exists\"}\n");
 			return 1;
@@ -6799,7 +6826,16 @@ static int handle_groups_collection(ra_state *st, const hw_app_http_req *req, hw
 }
 
 // GET /roblox/groups/<id>
-static int handle_group_detail(ra_state *st, hw_app_http_resp *resp, int64_t gid) {
+static int handle_group_detail(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid) {
+	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "grp_dtl_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "group_detail_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	char gid_s[32];
 	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
 	const char *params[1] = {gid_s};
@@ -7011,7 +7047,16 @@ static int group_exists_check(ra_state *st, int64_t gid, hw_app_http_resp *resp)
 }
 
 // GET /roblox/groups/<id>/roles
-static int handle_group_roles(ra_state *st, hw_app_http_resp *resp, int64_t gid) {
+static int handle_group_roles(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid) {
+	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "grp_rlg_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "group_roles_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!group_exists_check(st, gid, resp)) return 1;
 	char gid_s[32];
 	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
@@ -7577,7 +7622,7 @@ static int handle_group_wall(ra_state *st, const hw_app_http_req *req, hw_app_ht
 		            "INSERT INTO roblox_group_wall (group_id, author_id, body, created_at) "
 		            "VALUES ($1::bigint, $2::bigint, $3, $4::bigint) RETURNING post_id",
 		            4, params, &res) != 0 ||
-		    res.row_count != 1 || !res.rows[0].cols[0]) {
+		    res.row_count != 1 || res.rows[0].col_count < 1 || !res.rows[0].cols[0]) {
 			pg_result_free(&res);
 			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"failed to post\"}\n");
 			return 1;
@@ -8578,7 +8623,17 @@ enc_fail:
 }
 
 // GET /roblox/social/followers/<id>/count & GET /roblox/social/following/<id>/count
-static int handle_follow_count(ra_state *st, hw_app_http_resp *resp, const char *id_str, int count_followers) {
+static int handle_follow_count(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, const char *id_str,
+                               int count_followers) {
+	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "flw_cng_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "follow_count_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	int64_t target_id = 0;
 	if (!parse_positive_i64(id_str, &target_id)) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
@@ -8610,7 +8665,17 @@ static int handle_follow_count(ra_state *st, hw_app_http_resp *resp, const char 
 }
 
 // GET /roblox/social/followers/<id> & GET /roblox/social/following/<id>
-static int handle_follow_list(ra_state *st, hw_app_http_resp *resp, const char *id_str, int list_followers) {
+static int handle_follow_list(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, const char *id_str,
+                              int list_followers) {
+	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "flw_lst_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "follow_list_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	int64_t target_id = 0;
 	if (!parse_positive_i64(id_str, &target_id)) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
@@ -11678,7 +11743,7 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		const char *rest = p + 25;
 		const char *slash = strchr(rest, '/');
 		if (!slash) {
-			if (strcmp(m, "GET") == 0) return handle_follow_list(st, resp, rest, 1);
+			if (strcmp(m, "GET") == 0) return handle_follow_list(st, req, resp, rest, 1);
 			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 			return 1;
 		}
@@ -11687,7 +11752,7 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 			char id_buf[32];
 			memcpy(id_buf, rest, id_len);
 			id_buf[id_len] = '\0';
-			if (strcmp(m, "GET") == 0) return handle_follow_count(st, resp, id_buf, 1);
+			if (strcmp(m, "GET") == 0) return handle_follow_count(st, req, resp, id_buf, 1);
 			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 			return 1;
 		}
@@ -11696,7 +11761,7 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		const char *rest = p + 25;
 		const char *slash = strchr(rest, '/');
 		if (!slash) {
-			if (strcmp(m, "GET") == 0) return handle_follow_list(st, resp, rest, 0);
+			if (strcmp(m, "GET") == 0) return handle_follow_list(st, req, resp, rest, 0);
 			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 			return 1;
 		}
@@ -11705,7 +11770,7 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 			char id_buf[32];
 			memcpy(id_buf, rest, id_len);
 			id_buf[id_len] = '\0';
-			if (strcmp(m, "GET") == 0) return handle_follow_count(st, resp, id_buf, 0);
+			if (strcmp(m, "GET") == 0) return handle_follow_count(st, req, resp, id_buf, 0);
 			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 			return 1;
 		}
@@ -11788,7 +11853,7 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 				char id_buf[32];
 				memcpy(id_buf, rest, id_len);
 				id_buf[id_len] = '\0';
-				if (strcmp(m, "GET") == 0) return handle_avatar_currently_wearing(st, resp, id_buf);
+				if (strcmp(m, "GET") == 0) return handle_avatar_currently_wearing(st, req, resp, id_buf);
 				hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 				return 1;
 			}
@@ -11834,7 +11899,7 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 				return 1;
 			}
 			if (!slash) {
-				if (strcmp(m, "GET") == 0) return handle_group_detail(st, resp, gid);
+				if (strcmp(m, "GET") == 0) return handle_group_detail(st, req, resp, gid);
 				hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 				return 1;
 			}
@@ -11851,7 +11916,7 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 				return 1;
 			}
 			if (strcmp(slash, "/roles") == 0) {
-				if (strcmp(m, "GET") == 0) return handle_group_roles(st, resp, gid);
+				if (strcmp(m, "GET") == 0) return handle_group_roles(st, req, resp, gid);
 				if (strcmp(m, "POST") == 0) return handle_group_roles_create(st, req, resp, gid);
 				hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 				return 1;
