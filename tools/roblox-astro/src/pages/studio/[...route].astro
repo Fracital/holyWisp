@@ -10,7 +10,7 @@ import { STUDIO_PLACE_TEMPLATES } from '../../lib/studio-router';
 
 export function getStaticPaths() {
   const RIBBON_TABS = ['home', 'model', 'avatar', 'test', 'view', 'plugins', 'ui'] as const;
-  const PLAY_SUBMODES = ['play', 'playhere', 'run', 'teamtest'] as const;
+  const PLAY_SUBMODES = ['play', 'playhere', 'run', 'teamtest', 'team', 'server'] as const;
   const routes = new Set<string>([
     'start',
     'play',
@@ -22,6 +22,7 @@ export function getStaticPaths() {
     'debugger',
     'scripts',
     'script',
+    'place/local-file',
     ...PLAY_SUBMODES.map((m) => `play/${m}`),
     ...RIBBON_TABS.flatMap((tab) => [`view/${tab}`, tab]),
     '1818',
@@ -34,7 +35,8 @@ export function getStaticPaths() {
         `place/${t.placeId}`,
         `edit/${t.placeId}`,
         `template/${t.templateId}`,
-        ...slugs.flatMap((s) => [s, `place/${s}`, `edit/${s}`]),
+        `template/${t.placeId}`,
+        ...slugs.flatMap((s) => [s, `place/${s}`, `edit/${s}`, `template/${s}`]),
       ];
     }),
   ]);

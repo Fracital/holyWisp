@@ -93,7 +93,14 @@ const resolvedActiveIndex = explicitActiveIndex >= 0 ? explicitActiveIndex : fir
       }
       if (tablist.getAttribute('data-sync-hash') === 'true') {
         const prefix = tablist.getAttribute('data-hash-prefix') || '';
-        const raw = window.location.hash ? decodeURIComponent(window.location.hash.slice(1)) : '';
+        let raw = '';
+        if (window.location.hash) {
+          try {
+            raw = decodeURIComponent(window.location.hash.slice(1));
+          } catch {
+            raw = window.location.hash.slice(1);
+          }
+        }
         if (raw && (!prefix || raw.startsWith(prefix))) {
           return prefix ? raw.slice(prefix.length) : raw;
         }
@@ -125,12 +132,19 @@ const resolvedActiveIndex = explicitActiveIndex >= 0 ? explicitActiveIndex : fir
       }
     };
 
+    let syncingFromUrl = false;
+
     const activateFromUrl = (tablist) => {
       const targetId = readUrlTab(tablist);
       if (!targetId) return;
       const match = getTabs(tablist).find((el) => el.getAttribute('data-tab-id') === targetId);
       if (match && match.getAttribute('aria-selected') !== 'true') {
-        match.click();
+        syncingFromUrl = true;
+        try {
+          match.click();
+        } finally {
+          syncingFromUrl = false;
+        }
       }
     };
 
@@ -169,7 +183,7 @@ const resolvedActiveIndex = explicitActiveIndex >= 0 ? explicitActiveIndex : fir
           el.setAttribute('tabindex', selected ? '0' : '-1');
         }
         scrollTabIntoView(tab);
-        if (hasUrlSync && tabId) {
+        if (hasUrlSync && tabId && !syncingFromUrl) {
           writeUrlTab(tablist, tabId);
         }
         tablist.dispatchEvent(
@@ -204,6 +218,8 @@ const resolvedActiveIndex = explicitActiveIndex >= 0 ? explicitActiveIndex : fir
 
         if (nextIdx >= 0) {
           e.preventDefault();
+          // Prevent document-level listeners (e.g. lib/interactions/tabs.ts) from double-stepping.
+          e.stopPropagation();
           const nextTab = tabs[nextIdx];
           nextTab.focus({ preventScroll: true });
           scrollTabIntoView(nextTab);

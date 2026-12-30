@@ -2396,6 +2396,40 @@ do
         if rawget(inst, 'Archivable') == nil then
           rawset(inst, 'Archivable', true)
         end
+        if inst:IsA('Sky') then
+          if rawget(inst, 'CelestialBodiesShown') == nil then rawset(inst, 'CelestialBodiesShown', true) end
+          if rawget(inst, 'StarCount') == nil then rawset(inst, 'StarCount', 3000) end
+          if rawget(inst, 'SunAngularSize') == nil then rawset(inst, 'SunAngularSize', 21) end
+          if rawget(inst, 'MoonAngularSize') == nil then rawset(inst, 'MoonAngularSize', 11) end
+        end
+        if inst:IsA('Decal') then
+          if rawget(inst, 'Texture') == nil then rawset(inst, 'Texture', '') end
+        end
+        if inst:IsA('Texture') then
+          if rawget(inst, 'Texture') == nil then rawset(inst, 'Texture', '') end
+          if rawget(inst, 'OffsetStudsU') == nil then rawset(inst, 'OffsetStudsU', 0) end
+          if rawget(inst, 'OffsetStudsV') == nil then rawset(inst, 'OffsetStudsV', 0) end
+        end
+        if inst:IsA('Script') or inst:IsA('LocalScript') then
+          if rawget(inst, 'Disabled') == nil then rawset(inst, 'Disabled', false) end
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Source') == nil then rawset(inst, 'Source', '') end
+        end
+        if inst:IsA('ModuleScript') then
+          if rawget(inst, 'Source') == nil then rawset(inst, 'Source', '') end
+        end
+        if inst:IsA('Sparkles') then
+          if rawget(inst, 'SparkleColor') == nil and Color3 then
+            rawset(inst, 'SparkleColor', Color3.fromRGB(144, 25, 255))
+          end
+        end
+        if inst:IsA('SelectionBox') then
+          if rawget(inst, 'Visible') == nil then rawset(inst, 'Visible', true) end
+          if rawget(inst, 'LineThickness') == nil then rawset(inst, 'LineThickness', 0.15) end
+          if rawget(inst, 'Color3') == nil and Color3 then
+            rawset(inst, 'Color3', Color3.fromRGB(25, 153, 255))
+          end
+        end
         if inst:IsA('ImageButton') or inst:IsA('TextButton') then
           if rawget(inst, 'AutoButtonColor') == nil then rawset(inst, 'AutoButtonColor', true) end
         end
