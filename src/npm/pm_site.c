@@ -37,6 +37,82 @@ extern void hw_blake3_hex32(const uint8_t *data, size_t len, char out_hex[33]);
 int hw_hnpm_pm_build_cli(int argc, char **argv);
 int hw_hnpm_pm_verify_cli(int argc, char **argv);
 int hw_hnpm_pm_deploy_cli(int argc, char **argv);
+int hw_hnpm_pm_publish_static(const char *name, const char *ver, const char *tag, int is_public, const uint8_t *tgz,
+                              size_t tgz_len, const char *sri, const char *sha1_hex, int dry_run);
+
+typedef struct {
+	int active;
+	const char *name;
+	const char *ver;
+	const char *tag;
+	int is_public;
+	const uint8_t *tgz;
+	size_t tgz_len;
+	const char *sri;
+	const char *sha1_hex;
+	char sha512_hex[129];
+} pm_publish_overlay;
+
+static pm_publish_overlay g_overlay;
+
+static const char *pm_resolve_src_path(const char *path, char *out, size_t cap) {
+	if (!path || !out || cap == 0) return path;
+	if (access(path, R_OK) == 0 || strncmp(path, "/home/dev/src/", 14) != 0) {
+		snprintf(out, cap, "%s", path);
+		return out;
+	}
+	const char *home = getenv("HOME");
+	if (!home || !home[0]) {
+		snprintf(out, cap, "%s", path);
+		return out;
+	}
+	const char *rel = path + 14;
+	snprintf(out, cap, "%s/src/%s", home, rel);
+	if (access(out, R_OK) == 0) return out;
+	if (strncmp(rel, "powermouse/", 11) == 0) {
+		snprintf(out, cap, "%s/src/powerMouse/%s", home, rel + 11);
+		if (access(out, R_OK) == 0) return out;
+	}
+	snprintf(out, cap, "%s/src/%s", home, rel);
+	return out;
+}
+
+static int pm_b64_val(unsigned char c) {
+	if (c >= 'A' && c <= 'Z') return c - 'A';
+	if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+	if (c >= '0' && c <= '9') return c - '0' + 52;
+	if (c == '+') return 62;
+	if (c == '/') return 63;
+	return -1;
+}
+
+static int pm_sri_sha512_to_hex(const char *sri, char out_hex[129]) {
+	if (!sri || strncmp(sri, "sha512-", 7) != 0) return -1;
+	const char *b64 = sri + 7;
+	uint8_t raw[64];
+	size_t out_n = 0;
+	unsigned int acc = 0;
+	int bits = 0;
+	for (size_t i = 0; b64[i] && b64[i] != '='; i++) {
+		int v = pm_b64_val((unsigned char)b64[i]);
+		if (v < 0) return -1;
+		acc = (acc << 6) | (unsigned int)v;
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			if (out_n >= sizeof(raw)) return -1;
+			raw[out_n++] = (uint8_t)((acc >> bits) & 0xffu);
+		}
+	}
+	if (out_n != 64) return -1;
+	static const char HEX[] = "0123456789abcdef";
+	for (size_t i = 0; i < 64; i++) {
+		out_hex[i * 2] = HEX[(raw[i] >> 4) & 0x0f];
+		out_hex[i * 2 + 1] = HEX[raw[i] & 0x0f];
+	}
+	out_hex[128] = '\0';
+	return 0;
+}
 
 #define PM_DEFAULT_ORIGIN "https://pm.int.eli.gift"
 #define PM_DEFAULT_PUBLIC "https://pm.eli.gift"
@@ -1670,25 +1746,30 @@ static const pm_pkg_meta *find_meta(const char *name) {
 }
 
 const char *hw_pm_site_default_favicon_src(void) {
-	return PM_HOLYWISP_ICON_SRC;
+	static char buf[PATH_MAX];
+	return pm_resolve_src_path(PM_HOLYWISP_ICON_SRC, buf, sizeof(buf));
 }
 
 const char *hw_pm_site_resolve_icon_src(const char *pkg_name) {
+	static char buf[PATH_MAX];
 	if (!pkg_name || !pkg_name[0]) return NULL;
+	const char *raw = NULL;
 	/* holywisp uses the rounded holyWisp logo. */
-	if (strcmp(pkg_name, "holywisp") == 0) return PM_HOLYWISP_ICON_SRC;
+	if (strcmp(pkg_name, "holywisp") == 0) raw = PM_HOLYWISP_ICON_SRC;
 	/* estrogen has its own mark (a syringe); it must not take the shared SystemYA icon. */
-	if (strcmp(pkg_name, "@sysce/estrogen") == 0) return PM_ESTROGEN_ICON_SRC;
+	else if (strcmp(pkg_name, "@sysce/estrogen") == 0) raw = PM_ESTROGEN_ICON_SRC;
 	/* js2wasm has its own mark, scoped or not. */
-	if (strcmp(pkg_name, "@sysce/js2wasm") == 0) return PM_JS2WASM_ICON_SRC;
+	else if (strcmp(pkg_name, "@sysce/js2wasm") == 0) raw = PM_JS2WASM_ICON_SRC;
 	/* All @sysce/ packages share the original blue SystemYA mark so no entry regresses to a dimmed icon. */
-	if (strncmp(pkg_name, "@sysce/", 7) == 0) return PM_SYSCE_ICON_SRC;
-	if (strncmp(pkg_name, "@mercuryworkshop/", 17) == 0) return PM_MW_ICON_SRC;
-	if (strcmp(pkg_name, "vibedos") == 0 || strcmp(pkg_name, "vibeos") == 0 || strcmp(pkg_name, "vibebox") == 0) {
-		return PM_VIBEOS_ICON_SRC;
+	else if (strncmp(pkg_name, "@sysce/", 7) == 0) raw = PM_SYSCE_ICON_SRC;
+	else if (strncmp(pkg_name, "@mercuryworkshop/", 17) == 0) raw = PM_MW_ICON_SRC;
+	else if (strcmp(pkg_name, "vibedos") == 0 || strcmp(pkg_name, "vibeos") == 0 || strcmp(pkg_name, "vibebox") == 0) {
+		raw = PM_VIBEOS_ICON_SRC;
+	} else {
+		const pm_pkg_meta *meta = find_meta(pkg_name);
+		raw = meta ? meta->icon_src : NULL;
 	}
-	const pm_pkg_meta *meta = find_meta(pkg_name);
-	return meta ? meta->icon_src : NULL;
+	return raw ? pm_resolve_src_path(raw, buf, sizeof(buf)) : NULL;
 }
 
 int hw_pm_site_icon_has_white_bg(const char *pkg_name) {
@@ -2830,8 +2911,10 @@ static time_t site_inputs_newest_mtime(void) {
 	};
 	time_t best = 0;
 	for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+		char rpath[PATH_MAX];
+		pm_resolve_src_path(inputs[i], rpath, sizeof(rpath));
 		struct stat st;
-		if (stat(inputs[i], &st) == 0 && st.st_mtime > best) best = st.st_mtime;
+		if (stat(rpath, &st) == 0 && st.st_mtime > best) best = st.st_mtime;
 	}
 	if (best == 0) best = 1700000000;
 	return best;
@@ -2892,8 +2975,11 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	char css_name[64] = "style.css";
 	char js_name[64] = "app.js";
 	{
+		char css_src[PATH_MAX], js_src[PATH_MAX];
+		pm_resolve_src_path("/home/dev/src/holyWisp/tools/pm-site/style.css", css_src, sizeof(css_src));
+		pm_resolve_src_path("/home/dev/src/holyWisp/tools/pm-site/app.js", js_src, sizeof(js_src));
 		size_t slen = 0;
-		uint8_t *sraw = read_file_bytes("/home/dev/src/holyWisp/tools/pm-site/style.css", 4u * 1024u * 1024u, &slen);
+		uint8_t *sraw = read_file_bytes(css_src, 4u * 1024u * 1024u, &slen);
 		if (sraw) {
 			const char *extra_css = hw_pm_site_icon_css_override();
 			size_t elen = strlen(extra_css);
@@ -2911,10 +2997,10 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			free(sraw);
 		} else {
 			snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, css_name);
-			copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/style.css", pbuf);
+			copy_file_simple(css_src, pbuf);
 		}
 		size_t jlen = 0;
-		uint8_t *jraw = read_file_bytes("/home/dev/src/holyWisp/tools/pm-site/app.js", 4u * 1024u * 1024u, &jlen);
+		uint8_t *jraw = read_file_bytes(js_src, 4u * 1024u * 1024u, &jlen);
 		if (jraw) {
 			char hhex[33];
 			hw_blake3_hex32(jraw, jlen, hhex);
@@ -2924,7 +3010,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			free(jraw);
 		} else {
 			snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, js_name);
-			copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/app.js", pbuf);
+			copy_file_simple(js_src, pbuf);
 		}
 	}
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/poster.png", out_dir);
@@ -2948,20 +3034,21 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 
 	/* Mirror /e9x profile assets locally into /assets/e9x/ (monochrome banner + transparent dance.gif). */
 	char e9x_avatar_rel[256] = "", e9x_banner_rel[256] = "", e9x_dance_rel[256] = "", e9x_wasm_rel[256] = "";
-	copy_hashed_brand_asset("/home/dev/src/holyWisp/tools/pm-site/brand/e9x-avatar.png", out_dir, "e9x", "avatar",
+	char bsrc[PATH_MAX];
+	copy_hashed_brand_asset(pm_resolve_src_path("/home/dev/src/holyWisp/tools/pm-site/brand/e9x-avatar.png", bsrc, sizeof(bsrc)), out_dir, "e9x", "avatar",
 	                        e9x_avatar_rel, sizeof(e9x_avatar_rel));
-	copy_hashed_brand_asset("/home/dev/src/holyWisp/tools/pm-site/e9x/banner-bg.png", out_dir, "e9x", "banner-bw",
+	copy_hashed_brand_asset(pm_resolve_src_path("/home/dev/src/holyWisp/tools/pm-site/e9x/banner-bg.png", bsrc, sizeof(bsrc)), out_dir, "e9x", "banner-bw",
 	                        e9x_banner_rel, sizeof(e9x_banner_rel));
 	if (!e9x_banner_rel[0]) {
-		copy_hashed_brand_asset("/home/dev/src/holyWisp/tools/pm-site/brand/e9x-banner.png", out_dir, "e9x", "banner",
+		copy_hashed_brand_asset(pm_resolve_src_path("/home/dev/src/holyWisp/tools/pm-site/brand/e9x-banner.png", bsrc, sizeof(bsrc)), out_dir, "e9x", "banner",
 		                        e9x_banner_rel, sizeof(e9x_banner_rel));
 	}
-	copy_hashed_brand_asset("/home/dev/src/holyWisp/tools/pm-site/e9x/dance-transparent.gif", out_dir, "e9x", "dance",
+	copy_hashed_brand_asset(pm_resolve_src_path("/home/dev/src/holyWisp/tools/pm-site/e9x/dance-transparent.gif", bsrc, sizeof(bsrc)), out_dir, "e9x", "dance",
 	                        e9x_dance_rel, sizeof(e9x_dance_rel));
-	copy_hashed_brand_asset("/home/dev/src/holyWisp/tools/pm-site/brand/e9x-wasm-badge.png", out_dir, "e9x", "wasm",
+	copy_hashed_brand_asset(pm_resolve_src_path("/home/dev/src/holyWisp/tools/pm-site/brand/e9x-wasm-badge.png", bsrc, sizeof(bsrc)), out_dir, "e9x", "wasm",
 	                        e9x_wasm_rel, sizeof(e9x_wasm_rel));
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/e9x/poster.png", out_dir);
-	if (copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/e9x/poster.png", pbuf) != 0) {
+	if (copy_file_simple(pm_resolve_src_path("/home/dev/src/holyWisp/tools/pm-site/e9x/poster.png", bsrc, sizeof(bsrc)), pbuf) != 0) {
 		write_poster_png(pbuf, "vida / e9x", "maintainer", "Holy Unblocker, holyWisp, STomp, Estrogen",
 		                 "https://pm.eli.gift/e9x", 18, 18, 22);
 	}
@@ -2996,8 +3083,9 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/rt", out_dir);
 	mkdir_p(pbuf);
 	for (size_t ri = 0; ri < sizeof(rt_assets) / sizeof(rt_assets[0]); ri++) {
-		char rsrc[PATH_MAX], rdst[PATH_MAX];
-		snprintf(rsrc, sizeof(rsrc), "/home/dev/src/powermouse/dist/%s", rt_assets[ri][0]);
+		char rraw[PATH_MAX], rsrc[PATH_MAX], rdst[PATH_MAX];
+		snprintf(rraw, sizeof(rraw), "/home/dev/src/powermouse/dist/%s", rt_assets[ri][0]);
+		pm_resolve_src_path(rraw, rsrc, sizeof(rsrc));
 		snprintf(rdst, sizeof(rdst), "%s/assets/rt/%s", out_dir, rt_assets[ri][1]);
 		if (access(rsrc, R_OK) == 0) {
 			copy_file_simple(rsrc, rdst);
@@ -3006,16 +3094,39 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		}
 	}
 
-	/* Fetch live catalog from origin. */
+	/* Fetch live catalog from origin; fall back to public pm.eli.gift when internal origin is unreachable. */
 	char cat_url[512];
 	snprintf(cat_url, sizeof(cat_url), "%s/-/v1/catalog", origin);
 	uint8_t *cat_raw = NULL;
 	size_t cat_len = 0;
 	long cat_st = 0;
 	if (hw_hnpm_http_get_accept(cat_url, "application/json", NULL, &cat_raw, &cat_len, &cat_st) != 0 || cat_st != 200) {
-		fprintf(stderr, "holywisp pm-build: failed to fetch %s (HTTP %ld)\n", cat_url, cat_st);
-		free(cat_raw);
-		return 1;
+		const char *orig_env = getenv("PM_ORIGIN_URL");
+		if ((!orig_env || !orig_env[0]) && strcmp(origin, pub) != 0) {
+			free(cat_raw);
+			cat_raw = NULL;
+			cat_len = 0;
+			cat_st = 0;
+			origin = pub;
+			snprintf(cat_url, sizeof(cat_url), "%s/-/v1/catalog", origin);
+			if (hw_hnpm_http_get_accept(cat_url, "application/json", NULL, &cat_raw, &cat_len, &cat_st) != 0 ||
+			    cat_st != 200) {
+				fprintf(stderr, "holywisp pm-build: failed to fetch %s (HTTP %ld)\n", cat_url, cat_st);
+				free(cat_raw);
+				return 1;
+			}
+		} else {
+			fprintf(stderr, "holywisp pm-build: failed to fetch %s (HTTP %ld)\n", cat_url, cat_st);
+			free(cat_raw);
+			return 1;
+		}
+	}
+	if (g_overlay.active && g_overlay.is_public && g_overlay.tgz && g_overlay.tgz_len > 0 && g_overlay.sha512_hex[0]) {
+		snprintf(pbuf, sizeof(pbuf), "%s/sha512/%.2s/%.2s", out_dir, g_overlay.sha512_hex, g_overlay.sha512_hex + 2);
+		mkdir_p(pbuf);
+		snprintf(pbuf, sizeof(pbuf), "%s/sha512/%.2s/%.2s/%s.tgz", out_dir, g_overlay.sha512_hex,
+		         g_overlay.sha512_hex + 2, g_overlay.sha512_hex);
+		write_file_bytes(pbuf, g_overlay.tgz, g_overlay.tgz_len);
 	}
 	snprintf(pbuf, sizeof(pbuf), "%s/-/v1/catalog", out_dir);
 	write_file_bytes(pbuf, cat_raw, cat_len);
@@ -3107,7 +3218,12 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		if (strcmp(vis, "public") != 0) continue;
 
 		const pm_pkg_meta *meta = find_meta(name);
-		const char *repo_dir = (meta && meta->repo_dir && access(meta->repo_dir, R_OK) == 0) ? meta->repo_dir : NULL;
+		char repo_dir_buf[PATH_MAX];
+		const char *repo_dir = NULL;
+		if (meta && meta->repo_dir) {
+			const char *resolved_repo = pm_resolve_src_path(meta->repo_dir, repo_dir_buf, sizeof(repo_dir_buf));
+			if (resolved_repo && access(resolved_repo, R_OK) == 0) repo_dir = resolved_repo;
+		}
 		const char *desc = meta ? meta->desc : "";
 		char slug[160], enc[200];
 		make_slug(name, slug, sizeof(slug));
@@ -3130,6 +3246,80 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		snprintf(rep_p, sizeof(rep_p), "%s/sha512/", pub);
 		str_replace_all(&rewritten, (const char *)mraw, find_p, rep_p);
 		free(mraw);
+		if (g_overlay.active && g_overlay.is_public && strcmp(name, g_overlay.name) == 0 && g_overlay.sha512_hex[0]) {
+			/* Merge the published version into dist-tags, time, and versions inside the packument JSON. */
+			long long now_sec = (long long)time(NULL);
+			char turl_new[512];
+			snprintf(turl_new, sizeof(turl_new), "%s/sha512/%.2s/%.2s/%s.tgz", pub, g_overlay.sha512_hex,
+			         g_overlay.sha512_hex + 2, g_overlay.sha512_hex);
+			sb vobj;
+			sb_init(&vobj);
+			sb_puts(&vobj, "{\"name\":\"");
+			sb_esc(&vobj, name);
+			sb_puts(&vobj, "\",\"version\":\"");
+			sb_esc(&vobj, g_overlay.ver);
+			sb_puts(&vobj, "\",\"dist\":{\"shasum\":\"");
+			sb_esc(&vobj, g_overlay.sha1_hex ? g_overlay.sha1_hex : "");
+			sb_puts(&vobj, "\",\"integrity\":\"");
+			sb_esc(&vobj, g_overlay.sri ? g_overlay.sri : "");
+			sb_puts(&vobj, "\",\"tarball\":\"");
+			sb_esc(&vobj, turl_new);
+			sb_puts(&vobj, "\"}}");
+			const char *tag_name = (g_overlay.tag && g_overlay.tag[0]) ? g_overlay.tag : "latest";
+			/* Patch dist-tags by inserting/replacing the tag right after "dist-tags":{ */
+			const char *dt_pos = strstr(rewritten.data, "\"dist-tags\":{");
+			if (dt_pos) {
+				sb next_doc;
+				sb_init(&next_doc);
+				size_t prefix_len = (size_t)((dt_pos + 13) - rewritten.data);
+				sb_append_n(&next_doc, rewritten.data, prefix_len);
+				sb_puts(&next_doc, "\"");
+				sb_esc(&next_doc, tag_name);
+				sb_puts(&next_doc, "\":\"");
+				sb_esc(&next_doc, g_overlay.ver);
+				sb_puts(&next_doc, "\"");
+				if (dt_pos[13] != '}') sb_puts(&next_doc, ",");
+				sb_puts(&next_doc, dt_pos + 13);
+				sb_free(&rewritten);
+				rewritten = next_doc;
+			}
+			const char *tm_pos = strstr(rewritten.data, "\"time\":{");
+			if (tm_pos) {
+				sb next_doc;
+				sb_init(&next_doc);
+				size_t prefix_len = (size_t)((tm_pos + 8) - rewritten.data);
+				sb_append_n(&next_doc, rewritten.data, prefix_len);
+				char tbuf[64];
+				snprintf(tbuf, sizeof(tbuf), "%lld", now_sec);
+				sb_puts(&next_doc, "\"");
+				sb_esc(&next_doc, g_overlay.ver);
+				sb_puts(&next_doc, "\":");
+				sb_puts(&next_doc, tbuf);
+				if (tm_pos[8] != '}') sb_puts(&next_doc, ",");
+				sb_puts(&next_doc, tm_pos + 8);
+				sb_free(&rewritten);
+				rewritten = next_doc;
+			}
+			const char *vs_pos = strstr(rewritten.data, "\"versions\":{");
+			if (vs_pos) {
+				sb next_doc;
+				sb_init(&next_doc);
+				size_t prefix_len = (size_t)((vs_pos + 12) - rewritten.data);
+				sb_append_n(&next_doc, rewritten.data, prefix_len);
+				sb_puts(&next_doc, "\"");
+				sb_esc(&next_doc, g_overlay.ver);
+				sb_puts(&next_doc, "\":");
+				sb_append_n(&next_doc, vobj.data, vobj.len);
+				if (vs_pos[12] != '}') sb_puts(&next_doc, ",");
+				sb_puts(&next_doc, vs_pos + 12);
+				sb_free(&rewritten);
+				rewritten = next_doc;
+			}
+			sb_free(&vobj);
+			if (strcmp(tag_name, "latest") == 0) {
+				snprintf(latest, sizeof(latest), "%s", g_overlay.ver);
+			}
+		}
 		snprintf(pbuf, sizeof(pbuf), "%s/%s", out_dir, name);
 		write_file_bytes(pbuf, rewritten.data, rewritten.len);
 
@@ -3324,9 +3514,10 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		char galts[8][256];
 		size_t gcount = 0;
 		if (strcmp(name, "@sysce/stomp") == 0) {
+			char rbsrc[PATH_MAX];
 			int pn = snprintf(pbuf, sizeof(pbuf), "%s/banner.png", asset_dir);
 			if (pn > 0 && (size_t)pn < sizeof(pbuf) &&
-			    copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/brand/ribbon-banner.png", pbuf) == 0) {
+			    copy_file_simple(pm_resolve_src_path("/home/dev/src/holyWisp/tools/pm-site/brand/ribbon-banner.png", rbsrc, sizeof(rbsrc)), pbuf) == 0) {
 				snprintf(gsrcs[gcount], 256, "/assets/%s/banner.png", slug);
 				snprintf(galts[gcount], 256, "%s brand banner", name);
 				gcount++;
@@ -4339,6 +4530,39 @@ int hw_hnpm_pm_deploy_cli(int argc, char **argv) {
 	int rc = hw_hnpm_cf_pages_deploy(out_dir, "pm-eli-gift", "pm.eli.gift", "b8f73a75c87e179944b503ca5450860c", "main",
 	                                 dry_run);
 	/* No separate pm-deploy ping: cf_pages sends the one per-deploy event (deduped, never for a no-op). */
+	char cmd_rm[PATH_MAX + 32];
+	snprintf(cmd_rm, sizeof(cmd_rm), "rm -rf '%s'", out_dir);
+	int rm_rc = system(cmd_rm);
+	(void)rm_rc;
+	return rc;
+}
+
+int hw_hnpm_pm_publish_static(const char *name, const char *ver, const char *tag, int is_public, const uint8_t *tgz,
+                              size_t tgz_len, const char *sri, const char *sha1_hex, int dry_run) {
+	if (!name || !name[0] || !ver || !ver[0] || !tgz || tgz_len == 0 || !sri || !sri[0]) return 1;
+	memset(&g_overlay, 0, sizeof(g_overlay));
+	if (pm_sri_sha512_to_hex(sri, g_overlay.sha512_hex) != 0) return 1;
+	g_overlay.active = 1;
+	g_overlay.name = name;
+	g_overlay.ver = ver;
+	g_overlay.tag = (tag && tag[0]) ? tag : "latest";
+	g_overlay.is_public = is_public;
+	g_overlay.tgz = tgz;
+	g_overlay.tgz_len = tgz_len;
+	g_overlay.sri = sri;
+	g_overlay.sha1_hex = sha1_hex;
+	const char *out_dir = PM_DEFAULT_OUT;
+	char *b_argv[2] = {(char *)"pm-build", (char *)out_dir};
+	int rc = hw_hnpm_pm_build_cli(2, b_argv);
+	if (rc == 0) {
+		char *v_argv[2] = {(char *)"pm-verify", (char *)out_dir};
+		rc = hw_hnpm_pm_verify_cli(2, v_argv);
+	}
+	if (rc == 0) {
+		rc = hw_hnpm_cf_pages_deploy(out_dir, "pm-eli-gift", "pm.eli.gift", "b8f73a75c87e179944b503ca5450860c", "main",
+		                             dry_run);
+	}
+	memset(&g_overlay, 0, sizeof(g_overlay));
 	char cmd_rm[PATH_MAX + 32];
 	snprintf(cmd_rm, sizeof(cmd_rm), "rm -rf '%s'", out_dir);
 	int rm_rc = system(cmd_rm);

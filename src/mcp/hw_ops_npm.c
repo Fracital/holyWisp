@@ -51,6 +51,20 @@ static const char *const DEFAULT_CONSUMER_ROOTS[] = {
     "/home/dev/src/estrogen",   "/home/dev/src/kewl",
 };
 
+static const char *resolve_consumer_root(const char *path, char *buf, size_t cap) {
+	if (!path || !buf || cap == 0) return path;
+	if (access(path, R_OK) == 0 || strncmp(path, "/home/dev/src/", 14) != 0) return path;
+	const char *home = getenv("HOME");
+	if (!home || !home[0]) return path;
+	snprintf(buf, cap, "%s/src/%s", home, path + 14);
+	if (access(buf, R_OK) == 0) return buf;
+	if (strcmp(path + 14, "powermouse") == 0) {
+		snprintf(buf, cap, "%s/src/powerMouse", home);
+		if (access(buf, R_OK) == 0) return buf;
+	}
+	return path;
+}
+
 // ---- Minimal JSON helpers --------------------------------------------------------------------
 
 static void buf_puts(hw_buf *b, const char *s) {
@@ -612,7 +626,10 @@ int hw_ops_npm_sync(const char *args_json, hw_buf *out, int *is_error) {
 	buf_puts(&projects_json, "[");
 
 	for (size_t ri = 0; ri < total_roots; ri++) {
-		const char *root_dir = root_count > 0 ? custom_roots[ri] : DEFAULT_CONSUMER_ROOTS[ri];
+		char root_buf[512];
+		const char *root_dir =
+		    root_count > 0 ? custom_roots[ri]
+		                   : resolve_consumer_root(DEFAULT_CONSUMER_ROOTS[ri], root_buf, sizeof(root_buf));
 		if (ri > 0) buf_puts(&projects_json, ",");
 		char pkg_path[768];
 		snprintf(pkg_path, sizeof(pkg_path), "%.750s/package.json", root_dir);

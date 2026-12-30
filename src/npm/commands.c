@@ -38,6 +38,10 @@
 #define PATH_MAX 4096
 #endif
 
+extern int hw_hnpm_pm_publish_static(const char *name, const char *ver, const char *tag, int is_public,
+                                     const uint8_t *tgz, size_t tgz_len, const char *sri, const char *sha1_hex,
+                                     int dry_run);
+
 #define HW_NPM_DEFAULT_REGISTRY  "https://pm.eli.gift/"
 #define HW_NPM_UPSTREAM_REGISTRY "https://registry.npmjs.org/"
 
@@ -2196,6 +2200,22 @@ static int cmd_publish(int argc, char **argv) {
 		}
 
 		if (!auth.header_value[0]) {
+			if (!for_npmjs && is_public &&
+			    hw_hnpm_pm_publish_static(name, ver, tag, is_public, pm_tgz, pm_tgz_len, pm_sri, pm_sha1, 0) == 0) {
+				if (as_json) {
+					char row[1024];
+					int rn = snprintf(row, sizeof(row),
+					                  "%s{\"ok\":true,\"registry\":\"%s\",\"url\":\"%s\",\"authType\":\"cf-pages\","
+					                  "\"authSource\":\"direct-pages\",\"status\":200}",
+					                  i > 0 ? "," : "", treg, url);
+					if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
+				} else {
+					char ok_s[704];
+					snprintf(ok_s, sizeof(ok_s), "%s (direct Cloudflare Pages deploy)", url);
+					hw_tui_kv(&tui, "published", ok_s);
+				}
+				continue;
+			}
 			all_ok = 0;
 			const char *hint_env = for_npmjs ? "NPM_TOKEN" : "HW_NPM_TOKEN";
 			char emsg[384];
@@ -2248,6 +2268,23 @@ static int cmd_publish(int argc, char **argv) {
 		free(body);
 
 		if (hrc != 0 || status < 200 || status >= 300) {
+			if (!for_npmjs && is_public && (hrc != 0 || status == 0 || status == 405 || status == 502 || status == 503) &&
+			    hw_hnpm_pm_publish_static(name, ver, tag, is_public, pm_tgz, pm_tgz_len, pm_sri, pm_sha1, 0) == 0) {
+				if (as_json) {
+					char row[1024];
+					int rn = snprintf(row, sizeof(row),
+					                  "%s{\"ok\":true,\"registry\":\"%s\",\"url\":\"%s\",\"authType\":\"cf-pages\","
+					                  "\"authSource\":\"direct-pages\",\"status\":200}",
+					                  i > 0 ? "," : "", treg, url);
+					if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
+				} else {
+					char ok_s[704];
+					snprintf(ok_s, sizeof(ok_s), "%s (direct Cloudflare Pages deploy)", url);
+					hw_tui_kv(&tui, "published", ok_s);
+				}
+				free(resp);
+				continue;
+			}
 			all_ok = 0;
 			char snippet[257] = "";
 			if (resp && resp_len > 0) {
