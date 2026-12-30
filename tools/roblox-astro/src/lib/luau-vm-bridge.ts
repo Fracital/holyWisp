@@ -2557,6 +2557,24 @@ do
           if rawget(inst, 'BottomSurface') == nil and Enum and Enum.SurfaceType then
             rawset(inst, 'BottomSurface', Enum.SurfaceType.Smooth)
           end
+          if rawget(inst, 'FrontSurface') == nil and Enum and Enum.SurfaceType then
+            rawset(inst, 'FrontSurface', Enum.SurfaceType.Smooth)
+          end
+          if rawget(inst, 'BackSurface') == nil and Enum and Enum.SurfaceType then
+            rawset(inst, 'BackSurface', Enum.SurfaceType.Smooth)
+          end
+          if rawget(inst, 'LeftSurface') == nil and Enum and Enum.SurfaceType then
+            rawset(inst, 'LeftSurface', Enum.SurfaceType.Smooth)
+          end
+          if rawget(inst, 'RightSurface') == nil and Enum and Enum.SurfaceType then
+            rawset(inst, 'RightSurface', Enum.SurfaceType.Smooth)
+          end
+          if rawget(inst, 'CollisionGroup') == nil then
+            rawset(inst, 'CollisionGroup', 'Default')
+          end
+          if rawget(inst, 'MaterialVariant') == nil then
+            rawset(inst, 'MaterialVariant', '')
+          end
           if rawget(inst, 'CastShadow') == nil then
             rawset(inst, 'CastShadow', true)
           end
@@ -2587,7 +2605,7 @@ do
       _wrapInstProps = _wrapBasePartProps
       __hwNormalizeSyncedParts = function()
         if not workspace then return end
-        local list = workspace:GetChildren()
+        local list = workspace:GetDescendants()
         for i = 1, #list do
           _wrapBasePartProps(list[i])
         end
@@ -3195,6 +3213,11 @@ do
 
     local lighting = game:GetService('Lighting')
     if lighting then
+      if lighting.GeographicLatitude == nil then lighting.GeographicLatitude = 0 end
+      if lighting.ExposureCompensation == nil then lighting.ExposureCompensation = 0 end
+      if lighting.ShadowSoftness == nil then lighting.ShadowSoftness = 0.2 end
+      if lighting.EnvironmentDiffuseScale == nil then lighting.EnvironmentDiffuseScale = 1 end
+      if lighting.EnvironmentSpecularScale == nil then lighting.EnvironmentSpecularScale = 1 end
       if lighting.GetMinutesAfterMidnight == nil then
         lighting.GetMinutesAfterMidnight = function(self)
           return (tonumber(self.ClockTime) or 14) * 60

@@ -1049,6 +1049,8 @@ const premiumTiers = [
     let currentListingsSort: 'newest' | 'price_asc' | 'price_desc' = 'newest';
     let lastPendingUnits = 0;
     let lastTriggerBtn: HTMLButtonElement | null = null;
+    let ledgerReqSeq = 0;
+    let listingsReqSeq = 0;
 
     function fmtNum(n: unknown): string {
       const v = Number(n);
@@ -1203,9 +1205,12 @@ const premiumTiers = [
 
     async function loadLedger(type: string): Promise<void> {
       if (!ledgerBodyEl) return;
+      const reqId = ++ledgerReqSeq;
+      ledgerBodyEl.setAttribute('aria-busy', 'true');
       ledgerBodyEl.innerHTML = '<tr><td colspan="5" class="rbx-eco-empty">Loading ledger entries…</td></tr>';
       try {
         const res = await MarketApi.transactions(type, 8);
+        if (reqId !== ledgerReqSeq) return;
         if (res.summary) {
           if (kpiFlowNetEl) {
             kpiFlowNetEl.textContent = `+${fmtNum(res.summary.incomingUnits)} / -${fmtNum(res.summary.outgoingUnits)}`;
@@ -1218,6 +1223,7 @@ const premiumTiers = [
         }
         renderLedgerRows(res.transactions || [], type);
       } catch (err) {
+        if (reqId !== ledgerReqSeq) return;
         const is401 = err instanceof ApiError && err.status === 401;
         const is429 = err instanceof ApiError && err.status === 429;
         if (is401) {
@@ -1236,16 +1242,22 @@ const premiumTiers = [
             void loadLedger(currentLedgerType);
           });
         }
+      } finally {
+        if (reqId === ledgerReqSeq) ledgerBodyEl.setAttribute('aria-busy', 'false');
       }
     }
 
     async function loadListings(): Promise<void> {
       if (!listingsEl) return;
+      const reqId = ++listingsReqSeq;
+      listingsEl.setAttribute('aria-busy', 'true');
       listingsEl.innerHTML = '<div class="rbx-eco-empty">Loading active listings…</div>';
       try {
         const res = await MarketApi.listListings({ sort: currentListingsSort, limit: 6 });
+        if (reqId !== listingsReqSeq) return;
         renderListings(res.listings || []);
       } catch (err) {
+        if (reqId !== listingsReqSeq) return;
         const msg =
           err instanceof ApiError && err.status === 429
             ? 'Rate limited. Please wait a moment and retry.'
@@ -1255,6 +1267,8 @@ const premiumTiers = [
         document.getElementById('robux-listings-retry')?.addEventListener('click', () => {
           void loadListings();
         });
+      } finally {
+        if (reqId === listingsReqSeq) listingsEl.setAttribute('aria-busy', 'false');
       }
     }
 
@@ -1338,6 +1352,13 @@ const premiumTiers = [
       }
 
       await loadLedger(currentLedgerType);
+
+      if (pendingRes.status === 'rejected' && pendingRes.reason instanceof ApiError && pendingRes.reason.status === 401) {
+        sawAuthError = true;
+      }
+      if (inboundRes.status === 'rejected' && inboundRes.reason instanceof ApiError && inboundRes.reason.status === 401) {
+        sawAuthError = true;
+      }
 
       const pendingReceipts =
         pendingRes.status === 'fulfilled' && Array.isArray(pendingRes.value.receipts)

@@ -2822,7 +2822,10 @@ static int handle_otp_resend(ra_state *st, const hw_app_http_req *req, hw_app_ht
 	body_str[req->body_len] = '\0';
 
 	char otp_token[128] = "";
-	if (json_get_str(body_str, "otpSessionToken", otp_token, sizeof(otp_token)) != 0 || !otp_token[0]) {
+	int parsed = (json_get_str(body_str, "otpSessionToken", otp_token, sizeof(otp_token)) == 0 && otp_token[0]);
+	ra_secure_zero(body_str, sizeof(body_str));
+	if (!parsed) {
+		ra_secure_zero(otp_token, sizeof(otp_token));
 		resp_auth_error(resp, 400, 0, "InvalidRequest", "INVALID_REQUEST", "Missing OTP session token.");
 		return 1;
 	}
@@ -2901,12 +2904,15 @@ static int handle_otp_validate(ra_state *st, const hw_app_http_req *req, hw_app_
 
 	char otp_token[128] = "";
 	char pass_code[32] = "";
-	if (json_get_str(body_str, "otpSessionToken", otp_token, sizeof(otp_token)) != 0 || !otp_token[0]) {
+	int has_tok = (json_get_str(body_str, "otpSessionToken", otp_token, sizeof(otp_token)) == 0 && otp_token[0]);
+	if (has_tok && json_get_str(body_str, "passCode", pass_code, sizeof(pass_code)) != 0) {
+		(void)json_get_str(body_str, "code", pass_code, sizeof(pass_code));
+	}
+	ra_secure_zero(body_str, sizeof(body_str));
+	if (!has_tok) {
+		ra_secure_zero(otp_token, sizeof(otp_token));
 		resp_auth_error(resp, 400, 0, "InvalidRequest", "INVALID_REQUEST", "Missing OTP session token.");
 		return 1;
-	}
-	if (json_get_str(body_str, "passCode", pass_code, sizeof(pass_code)) != 0) {
-		(void)json_get_str(body_str, "code", pass_code, sizeof(pass_code));
 	}
 	ra_trim_ascii(pass_code);
 	if (!pass_code[0]) {

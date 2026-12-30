@@ -451,24 +451,6 @@ const scopePlaceholders: Record<SearchScope, string> = {
       gap: 12px;
     }
 
-    .rbx-search-person-card {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      padding: 12px 14px;
-      border-radius: var(--rbx-radius-md, 8px);
-      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
-      background: var(--rbx-surface, #ffffff);
-      color: inherit;
-      text-decoration: none;
-      transition: transform 0.12s ease, border-color 0.12s ease;
-    }
-
-    .rbx-search-person-card:hover {
-      transform: translateY(-1px);
-      border-color: rgba(51, 95, 255, 0.45);
-    }
-
     .rbx-search-avatar {
       width: 56px;
       height: 56px;
@@ -767,8 +749,6 @@ const scopePlaceholders: Record<SearchScope, string> = {
     .dark-theme .rbx-search-exp-card,
     html[data-theme='dark'] .rbx-search-item-card,
     .dark-theme .rbx-search-item-card,
-    html[data-theme='dark'] .rbx-search-person-card,
-    .dark-theme .rbx-search-person-card,
     html[data-theme='dark'] .rbx-search-person-card-wrap,
     .dark-theme .rbx-search-person-card-wrap,
     html[data-theme='dark'] .rbx-search-live-room-card,
@@ -875,8 +855,8 @@ const scopePlaceholders: Record<SearchScope, string> = {
     .dark-theme .rbx-search-exp-card:hover,
     html[data-theme='dark'] .rbx-search-item-card:hover,
     .dark-theme .rbx-search-item-card:hover,
-    html[data-theme='dark'] .rbx-search-person-card:hover,
-    .dark-theme .rbx-search-person-card:hover,
+    html[data-theme='dark'] .rbx-search-person-card-wrap:hover,
+    .dark-theme .rbx-search-person-card-wrap:hover,
     html[data-theme='dark'] .rbx-search-group-card:hover,
     .dark-theme .rbx-search-group-card:hover {
       border-color: #60a5fa;
@@ -1194,14 +1174,28 @@ const scopePlaceholders: Record<SearchScope, string> = {
               <option value="price_asc" ${currentSort === 'price_asc' ? 'selected' : ''}>Price: Low to High</option>
               <option value="price_desc" ${currentSort === 'price_desc' ? 'selected' : ''}>Price: High to Low</option>
             </select>
+            ${
+              state.category || state.itemType || state.minPrice || state.maxPrice || state.limited
+                ? '<button type="button" id="search-clear-filters" class="rbx-btn rbx-btn-sm">Clear filters</button>'
+                : ''
+            }
           </div>
         `;
         const resetMarketCursorAndRun = () => {
           state.cursor = '';
           state.cursorStack = [];
           syncUrl();
+          renderControls();
           void runSearch();
         };
+        document.getElementById('search-clear-filters')?.addEventListener('click', () => {
+          state.category = '';
+          state.itemType = '';
+          state.minPrice = '';
+          state.maxPrice = '';
+          state.limited = false;
+          resetMarketCursorAndRun();
+        });
         const catSel = document.getElementById('search-cat-select') as HTMLSelectElement | null;
         catSel?.addEventListener('change', () => {
           state.category = catSel.value;
@@ -1858,6 +1852,27 @@ const scopePlaceholders: Record<SearchScope, string> = {
       syncUrl();
       void runSearch();
     });
+
+    resultsEl?.addEventListener(
+      'error',
+      (e) => {
+        const target = e.target;
+        if (!(target instanceof HTMLImageElement)) return;
+        const parent = target.parentElement;
+        if (!parent) return;
+        if (parent.classList.contains('rbx-search-avatar') || parent.classList.contains('rbx-search-group-emblem')) {
+          const fallback = (target.alt || '?').trim().slice(0, 1).toUpperCase() || '?';
+          target.remove();
+          if (!parent.textContent?.trim()) parent.textContent = fallback;
+        } else {
+          const fb = document.createElement('div');
+          fb.className = 'rbx-game-thumb-fallback';
+          fb.setAttribute('aria-hidden', 'true');
+          target.replaceWith(fb);
+        }
+      },
+      true,
+    );
 
     refreshLiveBtn?.addEventListener('click', () => {
       void runSearch();

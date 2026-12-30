@@ -567,6 +567,42 @@
     opacity: 0.65;
   }
 
+  .rbx-cd-msg[data-failed='true'] .rbx-cd-msg-bubble {
+    border-color: #d92d20;
+    background: #fef3f2;
+    color: #b42318;
+  }
+
+  :root[data-theme='dark'] .rbx-cd-msg[data-failed='true'] .rbx-cd-msg-bubble {
+    border-color: #ef4444;
+    background: #450a0a;
+    color: #fda29b;
+  }
+
+  .rbx-cd-msg-retry {
+    border: 0;
+    background: transparent;
+    color: #d92d20;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 0;
+    cursor: pointer;
+    text-decoration: underline;
+  }
+
+  :root[data-theme='dark'] .rbx-cd-msg-retry {
+    color: #fca5a5;
+  }
+
+  .rbx-cd-row:focus-visible,
+  .rbx-cd-tab:focus-visible,
+  .rbx-cd-send-btn:focus-visible,
+  .rbx-cd-modal-close:focus-visible,
+  .rbx-cd-msg-retry:focus-visible {
+    outline: 2px solid #0074e0;
+    outline-offset: 1px;
+  }
+
   .rbx-cd-msg-meta {
     font-size: 10.5px;
     color: var(--rbx-text-muted);
@@ -806,6 +842,7 @@
     content: string;
     sent: number;
     pending?: boolean;
+    failed?: boolean;
   }
 
   interface FriendEntry {
@@ -1172,9 +1209,24 @@
     const src = safeImgSrc(thumbnail);
     const initial = escapeHtml((name || '?').trim().charAt(0).toUpperCase() || '?');
     const imgPart = src
-      ? `<img class="rbx-cd-avatar-img" src="${escapeHtml(src)}" alt="" loading="lazy" />`
+      ? `<img class="rbx-cd-avatar-img" src="${escapeHtml(src)}" alt="" loading="lazy" data-initial="${initial}" />`
       : `<span>${initial}</span>`;
     return `<span class="rbx-cd-avatar-wrap">${imgPart}<span class="rbx-cd-avatar-dot" data-presence="${escapeHtml(presence)}"></span></span>`;
+  }
+
+  function bindAvatarFallbacks(root: ParentNode | null): void {
+    if (!root) return;
+    root.querySelectorAll<HTMLImageElement>('img.rbx-cd-avatar-img').forEach((img) => {
+      img.addEventListener(
+        'error',
+        () => {
+          const span = document.createElement('span');
+          span.textContent = img.dataset.initial || '?';
+          img.replaceWith(span);
+        },
+        { once: true },
+      );
+    });
   }
 
   function renderList(): void {
@@ -1235,6 +1287,7 @@
           if (cid > 0) void openConversation(cid);
         });
       });
+      bindAvatarFallbacks(listEl);
       return;
     }
 
@@ -1291,6 +1344,7 @@
         if (f) void openChatWithFriend(f);
       });
     });
+    bindAvatarFallbacks(listEl);
   }
 
   function renderThreadHeader(): void {
@@ -1343,17 +1397,31 @@
         const isSelf =
           (myId > 0 && Number(m.senderUserId || 0) === myId) ||
           (myName !== '' && (m.senderName || '').toLowerCase() === myName);
-        const time = m.pending ? 'Sending...' : formatShortTime(m.sent);
+        const time = m.failed ? 'Failed' : m.pending ? 'Sending...' : formatShortTime(m.sent);
+        const retryBtn = m.failed
+          ? ` <button type="button" class="rbx-cd-msg-retry" data-retry-id="${m.id}">Retry</button>`
+          : '';
         return `
-          <div class="rbx-cd-msg" data-self="${isSelf ? 'true' : 'false'}" data-pending="${m.pending ? 'true' : 'false'}">
+          <div class="rbx-cd-msg" data-self="${isSelf ? 'true' : 'false'}" data-pending="${m.pending ? 'true' : 'false'}" data-failed="${m.failed ? 'true' : 'false'}">
             <div class="rbx-cd-msg-meta">
               <span>${escapeHtml(m.senderName || 'User')}</span>
-              ${time ? `<span>${escapeHtml(time)}</span>` : ''}
+              ${time ? `<span>${escapeHtml(time)}</span>` : ''}${retryBtn}
             </div>
             <div class="rbx-cd-msg-bubble">${escapeHtml(m.content)}</div>
           </div>`;
       })
       .join('');
+
+    messagesEl.querySelectorAll<HTMLButtonElement>('[data-retry-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const retryId = Number(btn.dataset.retryId || 0);
+        const target = messages.find((m) => m.id === retryId && m.failed);
+        if (!target || !activeConvId || isRateLimited()) return;
+        const retryContent = target.content;
+        messages = messages.filter((m) => m.id !== retryId);
+        void sendMessageText(activeConvId, retryContent);
+      });
+    });
 
     if (nearBottom) {
       messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -1590,6 +1658,13 @@
               void loadConversations();
             }
 
+            const mySess = getSession();
+            const myId = Number(mySess?.userId || 0);
+            const myName = (mySess?.username || '').toLowerCase();
+            const isSelfMsg =
+              (myId > 0 && Number(msg.senderUserId || 0) === myId) ||
+              (myName !== '' && senderName.toLowerCase() === myName);
+
             if (activeConvId === cid) {
               const exists = messages.some(
                 (m) =>
@@ -1611,7 +1686,7 @@
                     : m,
                 );
               }
-              if (isDrawerOpen() && document.visibilityState === 'visible') {
+              if (isSelfMsg || (isDrawerOpen() && document.visibilityState === 'visible')) {
                 markConversationRead(cid, sent);
                 renderMessages(true);
               } else {
@@ -1619,7 +1694,7 @@
                 updateUnreadBadges();
                 renderMessages(false);
               }
-            } else {
+            } else if (!isSelfMsg) {
               unreadMap[cid] = (unreadMap[cid] || 0) + 1;
               updateUnreadBadges();
               window.rbxToast?.(`${senderName}: ${content}`, 'info');
@@ -1693,7 +1768,10 @@
         void openChatWithFriend(f);
       });
     });
+    bindAvatarFallbacks(modalFriendsEl);
   }
+
+  let modalReturnFocus: HTMLElement | null = null;
 
   function openModal(): void {
     if (!isAuthed()) {
@@ -1701,6 +1779,7 @@
       return;
     }
     if (!modalEl) return;
+    modalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : newBtn;
     if (modalErrEl) modalErrEl.hidden = true;
     modalFilterQuery = '';
     if (modalSearchEl) modalSearchEl.value = '';
@@ -1713,6 +1792,8 @@
   function closeModal(): void {
     if (!modalEl) return;
     modalEl.hidden = true;
+    modalReturnFocus?.focus();
+    modalReturnFocus = null;
   }
 
   async function ensureLoaded(): Promise<void> {
@@ -1870,18 +1951,10 @@
     renderList();
   });
 
-  formEl?.addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    if (!activeConvId || !inputEl) return;
-    if (isRateLimited()) return;
-    const content = inputEl.value.trim();
-    if (!content) return;
-    const cid = activeConvId;
-    inputEl.value = '';
-
+  async function sendMessageText(cid: number, content: string): Promise<void> {
     const sess = getSession();
     const myName = sess?.username || sess?.displayName || 'You';
-    const tempId = -Date.now();
+    const tempId = -Date.now() - Math.floor(Math.random() * 1000);
     const nowSec = Math.floor(Date.now() / 1000);
     messages.push({
       id: tempId,
@@ -1898,7 +1971,9 @@
       body: JSON.stringify({ content }),
     });
     if (!res.ok) {
-      messages = messages.filter((m) => m.id !== tempId);
+      messages = messages.map((m) =>
+        m.id === tempId ? { ...m, pending: false, failed: true } : m,
+      );
       renderMessages(false);
       if (res.code === 'GUEST_ACCOUNT_UNCLAIMED') {
         window.rbxToast?.('Claim your Guest account to send messages.', 'error');
@@ -1910,7 +1985,7 @@
 
     const serverId = Number(res.data?.id || 0);
     messages = messages.map((m) =>
-      m.id === tempId ? { ...m, id: serverId || tempId, pending: false } : m,
+      m.id === tempId ? { ...m, id: serverId || tempId, pending: false, failed: false } : m,
     );
     const idx = conversations.findIndex((c) => c.id === cid);
     if (idx >= 0) {
@@ -1921,6 +1996,16 @@
     markConversationRead(cid, nowSec);
     renderList();
     renderMessages(true);
+  }
+
+  formEl?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    if (!activeConvId || !inputEl) return;
+    if (isRateLimited()) return;
+    const content = inputEl.value.trim();
+    if (!content) return;
+    inputEl.value = '';
+    void sendMessageText(activeConvId, content);
   });
 
   modalCloseBtn?.addEventListener('click', closeModal);
@@ -1931,6 +2016,13 @@
   modalSearchEl?.addEventListener('input', () => {
     modalFilterQuery = modalSearchEl.value;
     renderModalFriends();
+  });
+  modalSearchEl?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      const firstBtn = modalFriendsEl?.querySelector<HTMLButtonElement>('[data-modal-friend-id]');
+      firstBtn?.click();
+    }
   });
   modalFormEl?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -2016,6 +2108,11 @@
         if (activeConvId) void loadMessages(activeConvId);
       }
     }
+  });
+
+  window.addEventListener('rbx:account-claimed', () => {
+    dataLoaded = false;
+    void ensureLoaded();
   });
 
   window.addEventListener('online', () => {

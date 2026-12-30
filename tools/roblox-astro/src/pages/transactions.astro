@@ -18,7 +18,7 @@ import Table from '../components/Table.astro';
       </div>
     </div>
 
-    <div id="tx-banner" class="tx-banner" hidden></div>
+    <div id="tx-banner" class="tx-banner" role="status" aria-live="polite" hidden></div>
 
     <div class="rbx-summary-cards tx-summary-grid">
       <div class="rbx-summary-card tx-summary-card">
@@ -435,6 +435,52 @@ import Table from '../components/Table.astro';
     const modalTitleEl = document.getElementById('tx-modal-title');
     const modalBodyEl = document.getElementById('tx-modal-body');
     const modalCloseBtn = document.getElementById('tx-modal-close');
+    let modalTriggerEl: HTMLElement | null = null;
+    let nextClaimTimer: number | null = null;
+
+    function setPanelBusy(tab: TabId, busy: boolean): void {
+      const panel = document.getElementById(`tx-panel-${tab}`);
+      if (panel) panel.setAttribute('aria-busy', busy ? 'true' : 'false');
+    }
+
+    function stopNextClaimTimer(): void {
+      if (nextClaimTimer !== null) {
+        window.clearInterval(nextClaimTimer);
+        nextClaimTimer = null;
+      }
+    }
+
+    function updateNextClaimCountdown(): void {
+      const nextEl = document.getElementById('tx-tix-next-claim');
+      if (!nextEl) return;
+      if (!state.tixNextClaim) {
+        nextEl.textContent = '--';
+        return;
+      }
+      const targetMs = new Date(state.tixNextClaim).getTime();
+      if (Number.isNaN(targetMs)) {
+        nextEl.textContent = state.tixNextClaim;
+        return;
+      }
+      const diffSec = Math.max(0, Math.floor((targetMs - Date.now()) / 1000));
+      if (diffSec === 0) {
+        nextEl.textContent = 'Ready now';
+        return;
+      }
+      const h = String(Math.floor(diffSec / 3600)).padStart(2, '0');
+      const m = String(Math.floor((diffSec % 3600) / 60)).padStart(2, '0');
+      const s = String(diffSec % 60).padStart(2, '0');
+      nextEl.textContent = `${h}:${m}:${s}`;
+      nextEl.title = `Next claim: ${fmtDate(state.tixNextClaim)} UTC`;
+    }
+
+    function startNextClaimTimer(): void {
+      stopNextClaimTimer();
+      updateNextClaimCountdown();
+      if (state.tixNextClaim) {
+        nextClaimTimer = window.setInterval(updateNextClaimCountdown, 1000);
+      }
+    }
 
     function fmtNum(n: number): string {
       return Number.isFinite(n) ? Math.round(n).toLocaleString('en-US') : '0';
@@ -893,7 +939,7 @@ import Table from '../components/Table.astro';
 
       if (balEl) balEl.textContent = state.tixBalance !== null ? `${fmtNum(state.tixBalance)} Tix` : '-- Tix';
       if (rateEl) rateEl.textContent = state.tixPerRobux ? `${fmtNum(state.tixPerRobux)} Tix = 1 R$` : '-- Tix = 1 R$';
-      if (nextEl) nextEl.textContent = state.tixNextClaim ? fmtDate(state.tixNextClaim) : '--';
+      if (nextEl) startNextClaimTimer();
 
       const filtered = state.tixRows.filter((row) => {
         if (state.tixType !== 'all' && row.entryType !== state.tixType) return false;
@@ -977,6 +1023,7 @@ import Table from '../components/Table.astro';
       const tbody = document.querySelector('#tx-table tbody');
       if (state.loading.has('ledger')) return;
       state.loading.add('ledger');
+      setPanelBusy('ledger', true);
       if (!append && tbody) {
         tbody.innerHTML = `<tr><td colspan="6" class="tx-empty-cell">Loading ledger...</td></tr>`;
       }
@@ -998,15 +1045,18 @@ import Table from '../components/Table.astro';
         }
       } finally {
         state.loading.delete('ledger');
+        setPanelBusy('ledger', false);
         renderLedger();
       }
     }
 
     async function loadTrades(role: 'buyer' | 'seller', append = false): Promise<void> {
+      const tabId: TabId = role === 'buyer' ? 'purchases' : 'sales';
       const tableId = role === 'buyer' ? '#tx-purchases-table' : '#tx-sales-table';
       const tbody = document.querySelector(`${tableId} tbody`);
       if (state.loading.has(role)) return;
       state.loading.add(role);
+      setPanelBusy(tabId, true);
       if (!append && tbody) {
         tbody.innerHTML = `<tr><td colspan="8" class="tx-empty-cell">Loading ${role === 'buyer' ? 'purchases' : 'sales'}...</td></tr>`;
       }
@@ -1036,6 +1086,7 @@ import Table from '../components/Table.astro';
         }
       } finally {
         state.loading.delete(role);
+        setPanelBusy(tabId, false);
         renderTrades(role);
       }
     }
@@ -1044,6 +1095,7 @@ import Table from '../components/Table.astro';
       const tbody = document.querySelector('#tx-receipts-table tbody');
       if (state.loading.has('receipts')) return;
       state.loading.add('receipts');
+      setPanelBusy('receipts', true);
       if (tbody) {
         tbody.innerHTML = `<tr><td colspan="7" class="tx-empty-cell">Loading pending receipts...</td></tr>`;
       }
@@ -1062,6 +1114,7 @@ import Table from '../components/Table.astro';
         }
       } finally {
         state.loading.delete('receipts');
+        setPanelBusy('receipts', false);
         renderReceipts();
       }
     }
@@ -1070,6 +1123,7 @@ import Table from '../components/Table.astro';
       const tbody = document.querySelector('#tx-tix-table tbody');
       if (state.loading.has('tix')) return;
       state.loading.add('tix');
+      setPanelBusy('tix', true);
       if (tbody) {
         tbody.innerHTML = `<tr><td colspan="5" class="tx-empty-cell">Loading Tix ledger...</td></tr>`;
       }
@@ -1095,6 +1149,7 @@ import Table from '../components/Table.astro';
         }
       } finally {
         state.loading.delete('tix');
+        setPanelBusy('tix', false);
         renderTix();
       }
     }
@@ -1120,13 +1175,19 @@ import Table from '../components/Table.astro';
 
     function closeModal(): void {
       if (modalEl) modalEl.hidden = true;
+      if (modalTriggerEl) {
+        modalTriggerEl.focus();
+        modalTriggerEl = null;
+      }
     }
 
     async function openTradeModal(tradeId: number): Promise<void> {
       if (!modalEl || !modalBodyEl || !modalTitleEl) return;
+      modalTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       modalTitleEl.textContent = `Trade Receipt #${tradeId}`;
       modalBodyEl.innerHTML = `<div class="tx-empty-cell">Loading receipt details...</div>`;
       modalEl.hidden = false;
+      (modalCloseBtn as HTMLElement | null)?.focus();
 
       try {
         const detail = await txFetch<TradeDetailResponse>(`/roblox/market/trades/${tradeId}`);
@@ -1441,6 +1502,7 @@ import Table from '../components/Table.astro';
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && modalEl && !modalEl.hidden) closeModal();
     });
+    window.addEventListener('pagehide', stopNextClaimTimer);
 
     // Initial boot
     readUrlParams();
@@ -1914,6 +1976,16 @@ import Table from '../components/Table.astro';
   :root[data-theme='dark'] .tx-range-pill.is-active {
     background: var(--rbx-accent);
     color: #fff;
+  }
+
+  .tx-range-pill:focus-visible,
+  .tx-link-btn:focus-visible,
+  .tx-inline-link:focus-visible,
+  .tx-copy-btn:focus-visible,
+  .tx-row-btn:focus-visible,
+  .tx-modal-close:focus-visible {
+    outline: 2px solid var(--rbx-accent);
+    outline-offset: 2px;
   }
 
   @media (max-width: 720px) {
