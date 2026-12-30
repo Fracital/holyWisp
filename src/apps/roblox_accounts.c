@@ -5340,6 +5340,15 @@ static int handle_follow(ra_state *st, const hw_app_http_req *req, hw_app_http_r
 static int handle_presence_heartbeat(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
 	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "pres_hb:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "presence_heartbeat_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 
 	char status[32] = "online";
 	int64_t place_id = 0;
@@ -5831,6 +5840,15 @@ static int handle_avatar_get(ra_state *st, const hw_app_http_req *req, hw_app_ht
 static int handle_avatar_update(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
 	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "av_upd:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "avatar_update_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing avatar payload\"}\n");
 		return 1;
@@ -6101,6 +6119,15 @@ static int handle_avatar_headshot_upload(ra_state *st, const hw_app_http_req *re
 	static const size_t k_max_headshot_len = 128u * 1024u;
 	hw_roblox_account_session sess;
 	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "av_head:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "avatar_headshot_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing headshot payload\"}\n");
 		return 1;
@@ -6225,6 +6252,15 @@ static int handle_avatar_outfits(ra_state *st, const hw_app_http_req *req, hw_ap
 			         "guest_claim_required");
 			resp_auth_error(resp, 403, 403, "claim_required", "GUEST_ACCOUNT_UNCLAIMED",
 			                "Claim your Guest account to perform this action.");
+			return 1;
+		}
+		char rl_key[64];
+		snprintf(rl_key, sizeof(rl_key), "av_ocr:%" PRId64, sess.account_id);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "outfit_create_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
 			return 1;
 		}
 		if (!req->body || req->body_len == 0) {
@@ -7521,6 +7557,15 @@ static int handle_chat_conversations(ra_state *st, const hw_app_http_req *req, h
 			                "Claim your Guest account to perform this action.");
 			return 1;
 		}
+		char rl_key[64];
+		snprintf(rl_key, sizeof(rl_key), "chat_cv:%" PRId64, sess.account_id);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "chat_conv_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
+			return 1;
+		}
 		if (!req->body || req->body_len == 0) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing conversation payload\"}\n");
 			return 1;
@@ -7980,6 +8025,15 @@ static int handle_pm_action(ra_state *st, const hw_app_http_req *req, hw_app_htt
                             int archive) {
 	hw_roblox_account_session sess;
 	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "pm_act:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "pm_action_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	char mid_s[32], aid_s[32];
 	snprintf(mid_s, sizeof(mid_s), "%" PRId64, mid);
 	snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
@@ -8457,6 +8511,15 @@ enc_fail:
 static int handle_notifications_read_all(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
 	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "ntf_ra:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "notifications_read_all_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	char aid_s[32];
 	snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
 	const char *params[1] = {aid_s};
@@ -8479,6 +8542,15 @@ static int handle_notification_read(ra_state *st, const hw_app_http_req *req, hw
                                     const char *id_str) {
 	hw_roblox_account_session sess;
 	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "ntf_rd:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "notification_read_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	int64_t nid = 0;
 	if (!parse_positive_i64(id_str, &nid)) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid notification id\"}\n");

@@ -1378,7 +1378,21 @@ static void detach_from_parent(hw_luau_vm *vm, hw_luau_table *child) {
 	}
 }
 
+static int is_character_model(hw_luau_table *t) {
+	if (!t) return 0;
+	hw_luau_val cn = hw_luau_table_get_str(t, "ClassName");
+	if (cn.type != HW_LUAU_STR || strcmp(hw_luau_str_data(cn.as.s), "Model") != 0) return 0;
+	hw_luau_val hum = inst_get_prop(t, "Humanoid");
+	return (hum.type == HW_LUAU_TABLE && hum.as.t != NULL);
+}
+
 static void set_instance_parent(hw_luau_vm *vm, hw_luau_table *child, hw_luau_val new_parent) {
+	hw_luau_val old_parent = hw_luau_table_get_str(child, "_parent");
+	hw_luau_val cn = hw_luau_table_get_str(child, "ClassName");
+	int is_tool = (cn.type == HW_LUAU_STR && strcmp(hw_luau_str_data(cn.as.s), "Tool") == 0);
+	int was_char = (is_tool && old_parent.type == HW_LUAU_TABLE && is_character_model(old_parent.as.t));
+	int now_char = (is_tool && new_parent.type == HW_LUAU_TABLE && is_character_model(new_parent.as.t));
+
 	detach_from_parent(vm, child);
 	hw_luau_table_set_str(vm, child, "_parent", new_parent);
 	if (new_parent.type == HW_LUAU_TABLE && new_parent.as.t) {
@@ -1393,6 +1407,79 @@ static void set_instance_parent(hw_luau_vm *vm, hw_luau_table *child, hw_luau_va
 			}
 		}
 	}
+	if (was_char && !now_char) {
+		hw_luau_val un_sig = inst_get_prop(child, "Unequipped");
+		if (un_sig.type == HW_LUAU_TABLE) (void)signal_fire(vm, un_sig, NULL, 0);
+	} else if (!was_char && now_char) {
+		hw_luau_val eq_sig = inst_get_prop(child, "Equipped");
+		if (eq_sig.type == HW_LUAU_TABLE) (void)signal_fire(vm, eq_sig, NULL, 0);
+	}
+}
+
+static int auto_respawn_cb(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 1 || a[0].type != HW_LUAU_NUM || a[0].as.n < 0.0) return 0;
+	hw_luau_err err = hw_luau_roblox_respawn_player(vm, (uint64_t)a[0].as.n);
+	return (err == HW_LUAU_OK || err == HW_LUAU_YIELD || err == HW_LUAU_ERR_INVALID) ? 0 : -1;
+}
+
+static int player_load_character_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
+	hw_luau_val uid_v = inst_get_prop(a[0].as.t, "UserId");
+	if (uid_v.type != HW_LUAU_NUM || uid_v.as.n < 0.0) return 0;
+	hw_luau_err err = hw_luau_roblox_respawn_player(vm, (uint64_t)uid_v.as.n);
+	return (err == HW_LUAU_OK || err == HW_LUAU_YIELD) ? 0 : -1;
+}
+
+static int player_kick_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
+	roblox_ctx *rc = get_ctx(vm);
+	hw_luau_val reason = (n >= 2 && a[1].type == HW_LUAU_STR) ? a[1] : str_val(vm, "Kicked");
+	emit_mut(rc, HW_LUAU_MUT_PROP, a[0], "Kick", reason, NULL, 0);
+	return 0;
+}
+
+static int tool_activate_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
+	hw_luau_err err = hw_luau_roblox_fire_tool_activated(vm, a[0]);
+	return (err == HW_LUAU_OK || err == HW_LUAU_YIELD) ? 0 : -1;
+}
+
+static int seat_sit_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 2 || a[0].type != HW_LUAU_TABLE || !a[0].as.t || a[1].type != HW_LUAU_TABLE || !a[1].as.t) return 0;
+	roblox_ctx *rc = get_ctx(vm);
+	inst_set_prop(vm, a[0].as.t, "Occupant", a[1]);
+	emit_mut(rc, HW_LUAU_MUT_PROP, a[0], "Occupant", a[1], NULL, 0);
+	hw_luau_val tval = hw_luau_bool(1);
+	inst_set_prop(vm, a[1].as.t, "Sit", tval);
+	emit_mut(rc, HW_LUAU_MUT_PROP, a[1], "Sit", tval, NULL, 0);
+	return 0;
+}
+
+static int find_owner_user_id_for_char(hw_luau_vm *vm, hw_luau_table *chr, uint64_t *out_uid) {
+	if (!vm || !chr || !out_uid) return 0;
+	hw_luau_val pv = get_or_create_service(vm, "Players");
+	if (pv.type != HW_LUAU_TABLE || !pv.as.t) return 0;
+	hw_luau_val chv = hw_luau_table_get_str(pv.as.t, "_children");
+	if (chv.type != HW_LUAU_TABLE || !chv.as.t) return 0;
+	size_t len = hw_luau_table_len(chv.as.t);
+	for (size_t i = 1; i <= len; i++) {
+		hw_luau_val pl = hw_luau_table_get_idx(chv.as.t, (int64_t)i);
+		if (pl.type != HW_LUAU_TABLE || !pl.as.t) continue;
+		hw_luau_val pchr = inst_get_prop(pl.as.t, "Character");
+		if (pchr.type == HW_LUAU_TABLE && pchr.as.t == chr) {
+			hw_luau_val uid_v = inst_get_prop(pl.as.t, "UserId");
+			if (uid_v.type == HW_LUAU_NUM && uid_v.as.n >= 0.0) {
+				*out_uid = (uint64_t)uid_v.as.n;
+				return 1;
+			}
+		}
+	}
+	return 0;
 }
 
 static int humanoid_take_damage_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
@@ -1401,16 +1488,31 @@ static int humanoid_take_damage_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, 
 	roblox_ctx *rc = get_ctx(vm);
 	double amt = num_arg(a, n, 1, 0.0);
 	hw_luau_val cur_hp = inst_get_prop(a[0].as.t, "Health");
-	double hp = (cur_hp.type == HW_LUAU_NUM ? cur_hp.as.n : 100.0) - amt;
+	double prev_hp = (cur_hp.type == HW_LUAU_NUM ? cur_hp.as.n : 100.0);
+	double hp = prev_hp - amt;
 	if (hp < 0.0) hp = 0.0;
 	hw_luau_val hpv = hw_luau_num(hp);
 	inst_set_prop(vm, a[0].as.t, "Health", hpv);
 	emit_mut(rc, HW_LUAU_MUT_PROP, a[0], "Health", hpv, NULL, 0);
 	hw_luau_val hc = inst_get_prop(a[0].as.t, "HealthChanged");
 	if (hc.type == HW_LUAU_TABLE) (void)signal_fire(vm, hc, &hpv, 1);
-	if (hp <= 0.0) {
+	if (prev_hp > 0.0 && hp <= 0.0) {
 		hw_luau_val died = inst_get_prop(a[0].as.t, "Died");
 		if (died.type == HW_LUAU_TABLE) (void)signal_fire(vm, died, NULL, 0);
+		hw_luau_val players_v = get_or_create_service(vm, "Players");
+		if (players_v.type == HW_LUAU_TABLE && players_v.as.t) {
+			hw_luau_val auto_loads = inst_get_prop(players_v.as.t, "CharacterAutoLoads");
+			if (auto_loads.type != HW_LUAU_BOOL || auto_loads.as.b) {
+				hw_luau_val parent_v = hw_luau_table_get_str(a[0].as.t, "_parent");
+				uint64_t uid = 0;
+				if (parent_v.type == HW_LUAU_TABLE && find_owner_user_id_for_char(vm, parent_v.as.t, &uid)) {
+					hw_luau_val rt_v = inst_get_prop(players_v.as.t, "RespawnTime");
+					double delay_s = (rt_v.type == HW_LUAU_NUM && rt_v.as.n >= 0.0) ? rt_v.as.n : 5.0;
+					hw_luau_val uid_arg = hw_luau_num((double)uid);
+					(void)enqueue_task(vm, delay_s, hw_luau_cfunc_val(auto_respawn_cb), &uid_arg, 1);
+				}
+			}
+		}
 	}
 	return 0;
 }
@@ -1529,6 +1631,7 @@ static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const 
 			hw_luau_table_set_str(vm, props, "MaxSpeed", hw_luau_num(25.0));
 			hw_luau_table_set_str(vm, props, "Torque", hw_luau_num(10.0));
 			hw_luau_table_set_str(vm, props, "TurnSpeed", hw_luau_num(1.0));
+			hw_luau_table_set_str(vm, props, "Sit", hw_luau_cfunc_val(seat_sit_fn));
 		}
 	} else if (strcmp(cls_name, "Humanoid") == 0) {
 		hw_luau_table_set_str(vm, props, "Health", hw_luau_num(100.0));
@@ -1574,6 +1677,9 @@ static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const 
 		hw_luau_table_set_str(vm, props, "Deactivated", make_signal(vm));
 		hw_luau_table_set_str(vm, props, "Selected", make_signal(vm));
 		hw_luau_table_set_str(vm, props, "Deselected", make_signal(vm));
+		if (strcmp(cls_name, "Tool") == 0) {
+			hw_luau_table_set_str(vm, props, "Activate", hw_luau_cfunc_val(tool_activate_fn));
+		}
 		if (strcmp(cls_name, "HopperBin") == 0) {
 			hw_luau_table_set_str(vm, props, "ToggleSelect", hw_luau_cfunc_val(hopperbin_toggle_select_fn));
 		}
@@ -3082,12 +3188,20 @@ static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
 
 	if (strcmp(sname, "Players") == 0) {
 		hw_luau_table_set_str(vm, sp, "MaxPlayers", hw_luau_num(50.0));
+		hw_luau_table_set_str(vm, sp, "RespawnTime", hw_luau_num(5.0));
+		hw_luau_table_set_str(vm, sp, "CharacterAutoLoads", hw_luau_bool(1));
 		hw_luau_table_set_str(vm, sp, "GetPlayers", hw_luau_cfunc_val(players_get_players_fn));
 		hw_luau_table_set_str(vm, sp, "GetChildren", hw_luau_cfunc_val(players_get_players_fn));
 		hw_luau_table_set_str(vm, sp, "GetPlayerFromCharacter",
 		                      hw_luau_cfunc_val(players_get_player_from_char_fn));
 		hw_luau_table_set_str(vm, sp, "PlayerAdded", make_signal(vm));
 		hw_luau_table_set_str(vm, sp, "PlayerRemoving", make_signal(vm));
+	} else if (strcmp(sname, "StarterPlayer") == 0) {
+		hw_luau_table_set_str(vm, sp, "CharacterWalkSpeed", hw_luau_num(16.0));
+		hw_luau_table_set_str(vm, sp, "CharacterJumpPower", hw_luau_num(50.0));
+		hw_luau_table_set_str(vm, sp, "CharacterJumpHeight", hw_luau_num(7.2));
+		hw_luau_table_set_str(vm, sp, "CameraMaxZoomDistance", hw_luau_num(400.0));
+		hw_luau_table_set_str(vm, sp, "CameraMinZoomDistance", hw_luau_num(0.5));
 	} else if (strcmp(sname, "Lighting") == 0) {
 		hw_luau_table_set_str(vm, sp, "ClockTime", hw_luau_num(14.0));
 		hw_luau_table_set_str(vm, sp, "TimeOfDay", str_val(vm, "14:00:00"));
@@ -4586,7 +4700,8 @@ hw_luau_val hw_luau_roblox_add_player(hw_luau_vm *vm, uint64_t user_id, const ch
 	inst_set_prop(vm, plr, "CharacterAdded", make_signal(vm));
 	inst_set_prop(vm, plr, "CharacterRemoving", make_signal(vm));
 	inst_set_prop(vm, plr, "Chatted", make_signal(vm));
-	inst_set_prop(vm, plr, "Kick", hw_luau_cfunc_val(noop_fn));
+	inst_set_prop(vm, plr, "LoadCharacter", hw_luau_cfunc_val(player_load_character_fn));
+	inst_set_prop(vm, plr, "Kick", hw_luau_cfunc_val(player_kick_fn));
 
 	hw_luau_table *backpack = make_instance(vm, "Folder", "Backpack");
 	hw_luau_table *pgui = make_instance(vm, "Folder", "PlayerGui");

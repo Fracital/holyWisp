@@ -830,6 +830,94 @@ static void test_wave4_gameplay_apis(void) {
 	fflush(stdout);
 }
 
+typedef struct wave6_mut_log {
+	int kick_count;
+	int clock_count;
+	int coins_count;
+	int occ_count;
+	int sit_count;
+} wave6_mut_log;
+
+static void wave6_on_mut(void *ctx, hw_luau_mut_kind kind, hw_luau_val inst, const char *prop_name, hw_luau_val val,
+                         const hw_luau_val *args, int nargs) {
+	(void)inst;
+	(void)val;
+	(void)args;
+	(void)nargs;
+	if (kind != HW_LUAU_MUT_PROP || !prop_name) return;
+	wave6_mut_log *wl = (wave6_mut_log *)ctx;
+	if (strcmp(prop_name, "Kick") == 0) wl->kick_count++;
+	if (strcmp(prop_name, "ClockTime") == 0) wl->clock_count++;
+	if (strcmp(prop_name, "Value") == 0) wl->coins_count++;
+	if (strcmp(prop_name, "Occupant") == 0) wl->occ_count++;
+	if (strcmp(prop_name, "Sit") == 0) wl->sit_count++;
+}
+
+static void test_wave6_gameplay_apis(void) {
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+
+	wave6_mut_log wl;
+	memset(&wl, 0, sizeof(wl));
+	hw_luau_roblox_set_mutation_cb(vm, wave6_on_mut, &wl);
+
+	hw_luau_val plr = hw_luau_roblox_add_player(vm, 77, "Neo");
+	CHECK_EQ(plr.type, HW_LUAU_TABLE);
+
+	const char *src = "game.Players.RespawnTime = 0.2\n"
+	                  "local p = game.Players:FindFirstChild('Neo')\n"
+	                  "DIED_CNT = 0\n"
+	                  "RESPAWN_CNT = 0\n"
+	                  "p.CharacterAdded:Connect(function() RESPAWN_CNT = RESPAWN_CNT + 1 end)\n"
+	                  "local ls = Instance.new('Folder', p); ls.Name = 'leaderstats'\n"
+	                  "local coins = Instance.new('IntValue', ls); coins.Name = 'Coins'\n"
+	                  "coins.Value = coins.Value + 10\n"
+	                  "game.Lighting.ClockTime = 20\n"
+	                  "local seat = Instance.new('Seat', workspace)\n"
+	                  "seat:Sit(p.Character.Humanoid)\n"
+	                  "SEATED = p.Character.Humanoid.Sit\n"
+	                  "local tool = Instance.new('Tool', p.Backpack)\n"
+	                  "EQ = 0; UNEQ = 0; ACT = 0\n"
+	                  "tool.Equipped:Connect(function() EQ = EQ + 1 end)\n"
+	                  "tool.Unequipped:Connect(function() UNEQ = UNEQ + 1 end)\n"
+	                  "tool.Activated:Connect(function() ACT = ACT + 1 end)\n"
+	                  "tool.Parent = p.Character\n"
+	                  "tool:Activate()\n"
+	                  "tool.Parent = p.Backpack\n"
+	                  "p:Kick('bye')\n"
+	                  "p.Character.Humanoid.Died:Connect(function() DIED_CNT = DIED_CNT + 1 end)\n"
+	                  "p.Character.Humanoid:TakeDamage(100)\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm, src, strlen(src));
+	CHECK(rc == HW_LUAU_OK, "wave6 exec failed: %s", hw_luau_vm_last_error(vm));
+	CHECK_EQ(hw_luau_vm_get_global(vm, "SEATED").as.b, 1);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "EQ").as.n, 1.0, 1e-9), "Tool.Equipped fired");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "UNEQ").as.n, 1.0, 1e-9), "Tool.Unequipped fired");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "ACT").as.n, 1.0, 1e-9), "Tool:Activate fired");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "DIED_CNT").as.n, 1.0, 1e-9), "Humanoid.Died fired");
+	CHECK_EQ(wl.kick_count, 1);
+	CHECK_EQ(wl.clock_count, 1);
+	CHECK_EQ(wl.coins_count, 1);
+	CHECK_EQ(wl.occ_count, 1);
+	CHECK_EQ(wl.sit_count, 1);
+
+	// Tick before RespawnTime (0.2s): not respawned yet.
+	CHECK_EQ(hw_luau_roblox_tick(vm, 1, 0.1), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "RESPAWN_CNT").as.n, 0.0, 1e-9), "not respawned at 0.1s");
+	// Tick at RespawnTime (0.2s): auto-respawn fires CharacterAdded.
+	CHECK_EQ(hw_luau_roblox_tick(vm, 2, 0.1), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "RESPAWN_CNT").as.n, 1.0, 1e-9), "auto-respawned at 0.2s");
+
+	// Explicit Player:LoadCharacter().
+	const char *lc = "game.Players:FindFirstChild('Neo'):LoadCharacter()\n";
+	CHECK_EQ(hw_luau_vm_exec(vm, lc, strlen(lc)), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "RESPAWN_CNT").as.n, 2.0, 1e-9), "LoadCharacter respawned");
+
+	hw_luau_vm_free(vm);
+	printf("ok wave6_gameplay_apis\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -846,6 +934,7 @@ int main(void) {
 	test_require_yield_and_hydrate();
 	test_props_backing_damage_and_invoke();
 	test_wave4_gameplay_apis();
+	test_wave6_gameplay_apis();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;

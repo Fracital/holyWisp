@@ -10718,6 +10718,23 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 				        s->last_pos[1], s->last_pos[2], s->last_yaw);
 				session_activate_tool(s, tool_kind, aim_yaw_off, aim_pitch);
 			}
+		} else if ((strcmp(kind, "click_detector") == 0 || strcmp(kind, "proximity_prompt") == 0) && s->room) {
+			int64_t oid = 0;
+			char tname[64] = "";
+			(void)j_object_get_i64((const char *)data, len, "oid", &oid);
+			(void)j_object_get_str((const char *)data, len, "name", tname, sizeof(tname));
+			if ((oid > 0 && oid <= 0x7fffffffLL) || tname[0]) {
+				uint8_t ekind = (strcmp(kind, "click_detector") == 0) ? 7u : 8u;
+				int32_t iref = (oid > 0 && oid <= 0x7fffffffLL) ? (int32_t)oid : -1;
+				pthread_mutex_lock(&s->st->mu);
+				uint64_t lid = s->room ? s->room->lobby_id : 0;
+				uint64_t uid = (uint64_t)s->account_id;
+				pthread_mutex_unlock(&s->st->mu);
+				if (s->st->engine_ready && lid && uid != 0) {
+					engine_enqueue_evt(s->st, ekind, lid, uid, iref, 0.0f, 0.0f, 0.0f, 0.0f,
+					                   tname[0] ? tname : NULL);
+				}
+			}
 		}
 	}
 }
@@ -11512,6 +11529,9 @@ static void engine_enqueue_evt(rcc_rooms_state *st, uint8_t kind, uint64_t lobby
 	engine_enqueue_evt_full(st, kind, lobby_id, user_id, inst_ref, 0u, 0u, x, y, z, yaw, name);
 }
 
+static float clamp_f32(double v, float lo, float hi, float fallback);
+static float safe_json_f32(float v);
+
 static void engine_mutation_cb(void *ctx, uint64_t lobby_id, const char *kind, int32_t instance_ref,
                                const char *class_name, const char *name, const char *prop_name,
                                const char *value_str);
@@ -11605,6 +11625,10 @@ static void *engine_worker_main(void *arg) {
 				(void)hw_lobby_orch_fire_remote(&st->orch, lid, uid, iref, NULL, NULL);
 			} else if (kind == 5u) {
 				(void)hw_lobby_orch_fire_tool_activated(&st->orch, lid, uid, iref, NULL);
+			} else if (kind == 7u) {
+				(void)hw_lobby_orch_fire_click_detector(&st->orch, lid, uid, iref, name[0] ? name : NULL);
+			} else if (kind == 8u) {
+				(void)hw_lobby_orch_fire_proximity_prompt(&st->orch, lid, uid, iref, name[0] ? name : NULL);
 			} else if (kind == 6u) {
 				(void)hw_lobby_orch_invoke_remote_func(&st->orch, lid, uid, iref, NULL, NULL, reply_json,
 				                                       sizeof(reply_json));
@@ -11669,6 +11693,9 @@ static void *engine_worker_main(void *arg) {
 	return NULL;
 }
 
+static float clamp_f32(double v, float lo, float hi, float fallback);
+static float safe_json_f32(float v);
+
 static void engine_mutation_cb(void *ctx, uint64_t lobby_id, const char *kind, int32_t instance_ref,
                                const char *class_name, const char *name, const char *prop_name,
                                const char *value_str) {
@@ -11689,6 +11716,45 @@ static void engine_mutation_cb(void *ctx, uint64_t lobby_id, const char *kind, i
 	}
 	pthread_mutex_unlock(&st->mu);
 	if (!target_room || !has_players || instance_ref <= 0) return;
+
+	if (strcmp(kind, "prop") == 0 && name && strcmp(name, "HumanoidRootPart") == 0 && prop_name &&
+	    (strcmp(prop_name, "CFrame") == 0 || strcmp(prop_name, "Position") == 0) && value_str && value_str[0]) {
+		float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+		if (sscanf(value_str, "%f , %f , %f", &tx, &ty, &tz) == 3 && isfinite(tx) && isfinite(ty) && isfinite(tz)) {
+			rcc_session *tpeers[RCC_PEER_MAX_BCAST];
+			size_t n_tpeers = 0;
+			pthread_mutex_lock(&st->mu);
+			if (target_room->used && target_room->lobby_id == lobby_id) {
+				for (uint32_t ci = 0; ci < target_room->slab.max_chunks && n_tpeers < RCC_PEER_MAX_BCAST; ci++) {
+					if (!target_room->slab.chunks[ci]) continue;
+					for (uint32_t bi = 0; bi < 64u && n_tpeers < RCC_PEER_MAX_BCAST; bi++) {
+						if (!(target_room->slab.avail_bits[ci] & (1ULL << bi))) {
+							rcc_session *ss = &target_room->slab.chunks[ci][bi];
+							if (!ss->ws) continue;
+							if (n_tpeers == 0) {
+								ss->last_pos[0] = clamp_f32(tx, -2048.0f, 2048.0f, ss->last_pos[0]);
+								ss->last_pos[1] = clamp_f32(ty, -512.0f, 2048.0f, ss->last_pos[1]);
+								ss->last_pos[2] = clamp_f32(tz, -2048.0f, 2048.0f, ss->last_pos[2]);
+								ss->has_pos = 1;
+								ss->pos_dirty = 1;
+							}
+							if (ss->ready) tpeers[n_tpeers++] = ss;
+						}
+					}
+				}
+			}
+			pthread_mutex_unlock(&st->mu);
+			if (n_tpeers > 0) {
+				char tp_msg[160];
+				snprintf(tp_msg, sizeof(tp_msg), "{\"t\":\"teleport\",\"oid\":%d,\"pos\":[%.3f,%.3f,%.3f]}",
+				         (int)instance_ref, (double)safe_json_f32(tx), (double)safe_json_f32(ty),
+				         (double)safe_json_f32(tz));
+				for (size_t ti = 0; ti < n_tpeers; ti++) {
+					session_send_control(tpeers[ti], tp_msg);
+				}
+			}
+		}
+	}
 
 	uint32_t oid = (uint32_t)instance_ref;
 	hw_buf pkt = {0};

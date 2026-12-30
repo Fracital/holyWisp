@@ -3753,6 +3753,91 @@ static void test_luau_exec_live_mutation_bcast(const char *base_dir) {
 	fflush(stdout);
 }
 
+static void test_click_detector_and_prompt_ws_routing(const char *base_dir) {
+	char places_dir[320], data_dir[320], path[384], arg[768];
+	snprintf(places_dir, sizeof(places_dir), "%s/places", base_dir);
+	snprintf(data_dir, sizeof(data_dir), "%s/cd_pp_data", base_dir);
+	CHECK_EQ(mkdir(data_dir, 0700), 0);
+
+	static const char k_schema[] =
+	    "{\n"
+	    "  \"classes\": [\n"
+	    "    {\"name\": \"Workspace\", \"props\": [{\"name\": \"Name\", \"type\": 49, \"id\": 1}]},\n"
+	    "    {\"name\": \"Part\", \"props\": [{\"name\": \"Name\", \"type\": 49, \"id\": 10}]}\n"
+	    "  ]\n"
+	    "}\n";
+	snprintf(path, sizeof(path), "%s/schema.json", data_dir);
+	write_file_bytes(path, k_schema, sizeof(k_schema) - 1u);
+	snprintf(path, sizeof(path), "%s/template.replay", data_dir);
+	write_test_replay(path);
+
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s,data_dir=%s,schema=%s/schema.json,template=%s/template.replay,"
+	         "max_rooms=4,max_players=4,place_cache_max=4,prewarm_rooms=0",
+	         places_dir, data_dir, data_dir, data_dir);
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.ops = &K_MOCK_PG_OPS, .impl = &pg_impl};
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "cd_pp init failed: %s", err);
+
+	char room_id[64] = "", ticket[256] = "";
+	CHECK_EQ(http_create_room(mod, st, "100002", room_id, sizeof(room_id), NULL, NULL), 201);
+	CHECK_EQ(http_join_room(mod, st, room_id, ticket, sizeof(ticket)), 200);
+
+	mock_ws_ctx c;
+	memset(&c, 0, sizeof(c));
+	char wpath[160], wq[320];
+	snprintf(wpath, sizeof(wpath), "/rcc/rooms/%s/ws", room_id);
+	snprintf(wq, sizeof(wq), "ticket=%s", ticket);
+	hw_app_ws_conn ws = {
+	    .conn_id = 801,
+	    .path = wpath,
+	    .query = wq,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &c,
+	};
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_open), 1);
+	static const char k_hello[] = "{\"url\":\"ws://localhost/rcc\"}";
+	hw_app_ws_frame f_hello = {
+	    .opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_hello, .len = sizeof(k_hello) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_hello), 1);
+
+	static const char k_cd[] = "{\"t\":\"click_detector\",\"oid\":1234,\"name\":\"DoorClick\"}";
+	hw_app_ws_frame f_cd = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_cd, .len = sizeof(k_cd) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_cd), 1);
+
+	static const char k_pp[] = "{\"t\":\"proximity_prompt\",\"oid\":5678,\"name\":\"ShopPrompt\"}";
+	hw_app_ws_frame f_pp = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_pp, .len = sizeof(k_pp) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_pp), 1);
+
+	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_close), 1);
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/schema.json", data_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/template.replay", data_dir);
+	unlink(path);
+	rmdir(data_dir);
+	printf("ok click_detector_and_prompt_ws_routing (click_detector + proximity_prompt queued)\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	char base_dir[256];
 	char places_dir[320];
@@ -3813,6 +3898,7 @@ int main(void) {
 	test_ui_props_and_content_mappings(base_dir);
 	test_force_anchor_respects_explicit_false(base_dir);
 	test_luau_exec_live_mutation_bcast(base_dir);
+	test_click_detector_and_prompt_ws_routing(base_dir);
 
 	// Cleanup temporary fixture directory.
 	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);

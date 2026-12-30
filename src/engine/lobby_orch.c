@@ -1072,6 +1072,8 @@ static void *default_script_init(const hw_lobby_template *tmpl, uint64_t lobby_i
 	return st;
 }
 
+static void tick_pending_auto_respawns(default_script_state *st);
+
 static int default_script_step(void *state, const hw_lobby_template *tmpl, uint64_t tick, uint64_t dt_us,
                                uint64_t budget_us, void *ud) {
 	(void)budget_us;
@@ -1128,6 +1130,7 @@ static int default_script_step(void *state, const hw_lobby_template *tmpl, uint6
 	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
 	hw_luau_err err = hw_luau_roblox_tick(st->vm, tick, dt);
 	if (err == HW_LUAU_ERR_STEP_BUDGET) return 1;
+	tick_pending_auto_respawns(st);
 	return (err == HW_LUAU_OK || err == HW_LUAU_YIELD) ? 0 : -1;
 }
 
@@ -1517,6 +1520,52 @@ int hw_lobby_orch_fire_tool_activated(hw_lobby_orch *orch, uint64_t lobby_id, ui
 	return (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) ? 0 : -1;
 }
 
+static int check_interaction_distance(hw_luau_vm *vm, hw_luau_val target, uint64_t user_id, double default_max_dist) {
+	if (!vm || user_id == 0 || target.type != HW_LUAU_TABLE || !target.as.t) return 1;
+	hw_luau_val player = hw_luau_roblox_find_player(vm, user_id);
+	if (player.type != HW_LUAU_TABLE || !player.as.t) return 1;
+	hw_luau_val ch = inst_raw_prop(player.as.t, "Character");
+	if (ch.type != HW_LUAU_TABLE || !ch.as.t) return 1;
+	hw_luau_val hrp = hw_luau_roblox_find_child(ch, "HumanoidRootPart");
+	if (hrp.type != HW_LUAU_TABLE) return 1;
+	hw_luau_val parent = inst_raw_prop(target.as.t, "Parent");
+	if (parent.type != HW_LUAU_TABLE) return 1;
+	double ppos[3] = {0.0, 0.0, 0.0};
+	double tpos[3] = {0.0, 0.0, 0.0};
+	if (hw_luau_roblox_get_part_pos(hrp, ppos) != 0 || hw_luau_roblox_get_part_pos(parent, tpos) != 0) return 1;
+	double max_d = default_max_dist;
+	hw_luau_val md = inst_raw_prop(target.as.t, "MaxActivationDistance");
+	if (md.type == HW_LUAU_NUM && md.as.n > 0.0) max_d = md.as.n;
+	double dx = ppos[0] - tpos[0];
+	double dy = ppos[1] - tpos[1];
+	double dz = ppos[2] - tpos[2];
+	return (dx * dx + dy * dy + dz * dz) <= (max_d * max_d);
+}
+
+static void tick_pending_auto_respawns(default_script_state *st) {
+	if (!st || !st->vm) return;
+	hw_luau_val players = vm_get_service(st->vm, "Players");
+	if (players.type != HW_LUAU_TABLE || !players.as.t) return;
+	hw_luau_val auto_loads = inst_raw_prop(players.as.t, "CharacterAutoLoads");
+	if (auto_loads.type == HW_LUAU_BOOL && !auto_loads.as.b) return;
+	hw_luau_val children = hw_luau_table_get_str(players.as.t, "_children");
+	if (children.type != HW_LUAU_TABLE || !children.as.t) return;
+	double now = hw_luau_vm_sim_time(st->vm);
+	size_t n = hw_luau_table_len(children.as.t);
+	for (size_t i = 1; i <= n; i++) {
+		hw_luau_val p = hw_luau_table_get_idx(children.as.t, (int64_t)i);
+		if (p.type != HW_LUAU_TABLE || !p.as.t) continue;
+		hw_luau_val wake = hw_luau_table_get_str(p.as.t, "_respawn_at");
+		if (wake.type != HW_LUAU_NUM || wake.as.n <= 0.0 || now < wake.as.n) continue;
+		hw_luau_table_set_str(st->vm, p.as.t, "_respawn_at", hw_luau_nil());
+		hw_luau_val uid = inst_raw_prop(p.as.t, "UserId");
+		if (uid.type == HW_LUAU_NUM && uid.as.n > 0.0) {
+			hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+			(void)hw_luau_roblox_respawn_player(st->vm, (uint64_t)uid.as.n);
+		}
+	}
+}
+
 int hw_lobby_orch_fire_click_detector(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t detector_ref,
                                       const char *detector_name) {
 	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
@@ -1526,6 +1575,7 @@ int hw_lobby_orch_fire_click_detector(hw_lobby_orch *orch, uint64_t lobby_id, ui
 		det = find_descendant_by_name(hw_luau_roblox_workspace(st->vm), detector_name, 0);
 	}
 	if (det.type != HW_LUAU_TABLE) return -1;
+	if (!check_interaction_distance(st->vm, det, user_id, 32.0)) return -1;
 	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
 	hw_luau_err rc = hw_luau_roblox_fire_click_detector(st->vm, det, user_id);
 	return (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) ? 0 : -1;
@@ -1540,6 +1590,7 @@ int hw_lobby_orch_fire_proximity_prompt(hw_lobby_orch *orch, uint64_t lobby_id, 
 		prompt = find_descendant_by_name(hw_luau_roblox_workspace(st->vm), prompt_name, 0);
 	}
 	if (prompt.type != HW_LUAU_TABLE) return -1;
+	if (!check_interaction_distance(st->vm, prompt, user_id, 10.0)) return -1;
 	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
 	hw_luau_err rc = hw_luau_roblox_fire_proximity_prompt(st->vm, prompt, user_id);
 	return (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) ? 0 : -1;
