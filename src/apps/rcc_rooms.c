@@ -11907,6 +11907,61 @@ static void engine_mutation_cb(void *ctx, uint64_t lobby_id, const char *kind, i
 		return;
 	}
 
+	if (strcmp(kind, "kick_player") == 0) {
+		const char *reason = (value_str && value_str[0]) ? value_str : "Kicked";
+		uint64_t target_uid = 0;
+		if (name && name[0]) {
+			char *uend = NULL;
+			errno = 0;
+			unsigned long long uv = strtoull(name, &uend, 10);
+			if (errno == 0 && uend != name && *uend == '\0' && uv > 0) target_uid = (uint64_t)uv;
+		}
+		if (!target_uid && instance_ref > 0) target_uid = (uint64_t)instance_ref;
+		rcc_session *kpeers[RCC_PEER_MAX_BCAST];
+		size_t n_kpeers = 0;
+		pthread_mutex_lock(&st->mu);
+		if (target_room->used && target_room->lobby_id == lobby_id) {
+			if (target_uid) {
+				for (uint32_t ci = 0; ci < target_room->slab.max_chunks && n_kpeers == 0; ci++) {
+					if (!target_room->slab.chunks[ci]) continue;
+					for (uint32_t bi = 0; bi < 64u && n_kpeers == 0; bi++) {
+						if (!(target_room->slab.avail_bits[ci] & (1ULL << bi))) {
+							rcc_session *ss = &target_room->slab.chunks[ci][bi];
+							if (ss->ws && ss->ready && (uint64_t)ss->account_id == target_uid) {
+								kpeers[n_kpeers++] = ss;
+							}
+						}
+					}
+				}
+			}
+			if (n_kpeers == 0) {
+				for (uint32_t ci = 0; ci < target_room->slab.max_chunks && n_kpeers < RCC_PEER_MAX_BCAST; ci++) {
+					if (!target_room->slab.chunks[ci]) continue;
+					for (uint32_t bi = 0; bi < 64u && n_kpeers < RCC_PEER_MAX_BCAST; bi++) {
+						if (!(target_room->slab.avail_bits[ci] & (1ULL << bi))) {
+							rcc_session *ss = &target_room->slab.chunks[ci][bi];
+							if (ss->ws && ss->ready) kpeers[n_kpeers++] = ss;
+						}
+					}
+				}
+			}
+		}
+		pthread_mutex_unlock(&st->mu);
+		if (n_kpeers > 0) {
+			hw_buf km = {0};
+			(void)json_append(&km, "{\"t\":\"kick\",\"reason\":");
+			(void)json_append_escaped(&km, reason);
+			(void)put_u8(&km, '}');
+			(void)put_u8(&km, '\0');
+			const char *kmsg = (const char *)hw_buf_head(&km);
+			for (size_t ki = 0; ki < n_kpeers; ki++) {
+				session_send_control(kpeers[ki], kmsg);
+			}
+			hw_buf_free(&km);
+		}
+		return;
+	}
+
 	if (instance_ref <= 0) return;
 
 	if (strcmp(kind, "prop") == 0 && name && strcmp(name, "HumanoidRootPart") == 0 && prop_name &&

@@ -1618,6 +1618,94 @@ static void test_wave19_gameplay(void) {
 	fflush(stdout);
 }
 
+typedef struct wave20_mut_log {
+	int kick_count;
+	char kick_reason[64];
+} wave20_mut_log;
+
+static void wave20_on_mut(void *ctx, hw_luau_mut_kind kind, hw_luau_val inst, const char *prop_name, hw_luau_val val,
+                          const hw_luau_val *args, int nargs) {
+	(void)inst;
+	(void)args;
+	(void)nargs;
+	if (kind != HW_LUAU_MUT_PROP || !prop_name) return;
+	wave20_mut_log *wl = (wave20_mut_log *)ctx;
+	if (strcmp(prop_name, "kick_player") == 0 && val.type == HW_LUAU_STR) {
+		wl->kick_count++;
+		snprintf(wl->kick_reason, sizeof(wl->kick_reason), "%s", hw_luau_str_data(val.as.s));
+	}
+}
+
+static void test_wave20_gameplay(void) {
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+	wave20_mut_log wl;
+	memset(&wl, 0, sizeof(wl));
+	hw_luau_roblox_set_mutation_cb(vm, wave20_on_mut, &wl);
+
+	hw_luau_val plr = hw_luau_roblox_add_player(vm, 2020, "W20");
+	CHECK_EQ(plr.type, HW_LUAU_TABLE);
+
+	const char *src = "local s = Instance.new('Sound', workspace)\n"
+	                  "s.SoundId = 'rbxassetid://999'\n"
+	                  "s.TimeLength = 0.08\n"
+	                  "s.Looped = true\n"
+	                  "LOOPS = 0\n"
+	                  "LAST_LOOP = 0\n"
+	                  "s.DidLoop:Connect(function(_, cnt) LOOPS = LOOPS + 1; LAST_LOOP = cnt end)\n"
+	                  "SND = s\n"
+	                  "s:Play()\n"
+	                  "local loc = game:GetService('LocalizationService')\n"
+	                  "SYS_LOC = loc.SystemLocaleId\n"
+	                  "local tr = loc:GetTranslatorForLocaleAsync('fr-fr')\n"
+	                  "TR_LOC = tr.LocaleId\n"
+	                  "TR_TXT = tr:Translate(workspace, 'Hello')\n"
+	                  "TR_KEY = tr:FormatByKey('UI_OK')\n"
+	                  "REM_FIRED = false\n"
+	                  "game.Players.PlayerRemoving:Connect(function() REM_FIRED = true end)\n"
+	                  "local p = game.Players:FindFirstChild('W20')\n"
+	                  "p:Kick('bye w20')\n"
+	                  "local pp = Instance.new('ProximityPrompt', workspace)\n"
+	                  "pp.HoldDuration = 0.1\n"
+	                  "HB_CNT = 0; HE_CNT = 0; TR_CNT = 0\n"
+	                  "pp.PromptButtonHoldBegan:Connect(function() HB_CNT = HB_CNT + 1 end)\n"
+	                  "pp.PromptButtonHoldEnded:Connect(function() HE_CNT = HE_CNT + 1 end)\n"
+	                  "pp.Triggered:Connect(function() TR_CNT = TR_CNT + 1 end)\n"
+	                  "pp:InputHoldBegin(p)\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm, src, strlen(src));
+	CHECK(rc == HW_LUAU_OK, "w20 exec failed: %s", hw_luau_vm_last_error(vm));
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm, "SYS_LOC").as.s), "en-us") == 0, "SystemLocaleId");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm, "TR_LOC").as.s), "fr-fr") == 0, "Translator LocaleId");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm, "TR_TXT").as.s), "Hello") == 0, "Translate passthrough");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm, "TR_KEY").as.s), "UI_OK") == 0, "FormatByKey");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "REM_FIRED").as.b, 1);
+	CHECK_EQ(wl.kick_count, 1);
+	CHECK(strcmp(wl.kick_reason, "bye w20") == 0, "kick_player reason");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "HB_CNT").as.n, 1.0, 1e-9), "HoldBegan fired");
+
+	for (uint64_t t = 1; t <= 4; t++) {
+		CHECK_EQ(hw_luau_roblox_tick(vm, t, 0.05), HW_LUAU_OK);
+	}
+	CHECK(hw_luau_vm_get_global(vm, "LOOPS").as.n >= 2.0, "Sound.DidLoop fired >= 2");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "LAST_LOOP").as.n, hw_luau_vm_get_global(vm, "LOOPS").as.n, 1e-9),
+	      "loopCount increments");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "HE_CNT").as.n, 1.0, 1e-9), "HoldEnded fired");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "TR_CNT").as.n, 1.0, 1e-9), "Triggered fired after hold");
+
+	const char *stop_s = "SND:Stop()\nPREV_LOOPS = LOOPS\n";
+	CHECK_EQ(hw_luau_vm_exec(vm, stop_s, strlen(stop_s)), HW_LUAU_OK);
+	for (uint64_t t = 5; t <= 8; t++) {
+		CHECK_EQ(hw_luau_roblox_tick(vm, t, 0.05), HW_LUAU_OK);
+	}
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "LOOPS").as.n, hw_luau_vm_get_global(vm, "PREV_LOOPS").as.n, 1e-9),
+	      "Stop() ended looping");
+
+	hw_luau_vm_free(vm);
+	printf("ok wave20_gameplay\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -1643,6 +1731,7 @@ int main(void) {
 	test_wave17_gameplay();
 	test_wave18_gameplay();
 	test_wave19_gameplay();
+	test_wave20_gameplay();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;

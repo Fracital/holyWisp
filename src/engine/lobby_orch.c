@@ -1092,6 +1092,8 @@ static void lobby_mut_forward_cb(void *ctx, hw_luau_mut_kind kind, hw_luau_val i
 		mut_kind = "teleport_place";
 	} else if (prop_name && strcmp(prop_name, "explosion") == 0) {
 		mut_kind = "explosion";
+	} else if (prop_name && strcmp(prop_name, "kick_player") == 0) {
+		mut_kind = "kick_player";
 	}
 	st->mutation_cb(st->mutation_ctx, st->lobby_id, mut_kind, ref, cls_name, inst_name,
 	                prop_name ? prop_name : "", val_buf);

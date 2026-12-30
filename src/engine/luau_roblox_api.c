@@ -34,13 +34,24 @@
 #define MAX_DEBRIS_ITEMS  256
 #define MAX_MOVETOS       64
 #define MAX_SOUND_TIMERS  64
+#define MAX_PROMPT_HOLDS  32
 
 typedef struct sound_timer {
 	int active;
 	int paused;
+	int looped;
+	int loop_count;
+	double length;
 	hw_luau_table *sound;
 	double remaining;
 } sound_timer;
+
+typedef struct prompt_hold {
+	int active;
+	hw_luau_table *prompt;
+	hw_luau_val plr;
+	double remaining;
+} prompt_hold;
 
 typedef struct moveto_req {
 	hw_luau_table *hum;
@@ -162,6 +173,7 @@ typedef struct roblox_ctx {
 
 	moveto_req movetos[MAX_MOVETOS];
 	sound_timer sounds[MAX_SOUND_TIMERS];
+	prompt_hold holds[MAX_PROMPT_HOLDS];
 	struct hw_physics_world *phys_world;
 
 	hw_luau_remote_fn remote_cb;
@@ -1754,7 +1766,13 @@ static int player_kick_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_v
 	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
 	roblox_ctx *rc = get_ctx(vm);
 	hw_luau_val reason = (n >= 2 && a[1].type == HW_LUAU_STR) ? a[1] : str_val(vm, "Kicked");
+	hw_luau_val players_v = get_or_create_service(vm, "Players");
+	if (players_v.type == HW_LUAU_TABLE && players_v.as.t) {
+		hw_luau_val rem_sig = inst_get_prop(players_v.as.t, "PlayerRemoving");
+		if (rem_sig.type == HW_LUAU_TABLE) (void)signal_fire(vm, rem_sig, &a[0], 1);
+	}
 	emit_mut(rc, HW_LUAU_MUT_PROP, a[0], "Kick", reason, NULL, 0);
+	emit_mut(rc, HW_LUAU_MUT_PROP, a[0], "kick_player", reason, NULL, 0);
 	return 0;
 }
 
@@ -1851,7 +1869,7 @@ static int sound_play_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_va
 			int looped = (loop_v.type == HW_LUAU_BOOL && loop_v.as.b);
 			hw_luau_val tl_v = inst_get_prop(a[0].as.t, "TimeLength");
 			double tl = (tl_v.type == HW_LUAU_NUM && tl_v.as.n > 0.0) ? tl_v.as.n : 0.0;
-			if (!looped && tl > 0.0) {
+			if (tl > 0.0) {
 				sound_timer *slot = NULL;
 				for (size_t i = 0; i < MAX_SOUND_TIMERS; i++) {
 					if (rc->sounds[i].active && rc->sounds[i].sound == a[0].as.t) {
@@ -1866,6 +1884,9 @@ static int sound_play_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_va
 					} else {
 						slot->active = 1;
 						slot->paused = 0;
+						slot->looped = looped;
+						slot->loop_count = 0;
+						slot->length = tl;
 						slot->sound = a[0].as.t;
 						slot->remaining = tl;
 					}
@@ -1924,18 +1945,109 @@ static void step_sound_timers(hw_luau_vm *vm, roblox_ctx *rc, double dt) {
 		st->remaining -= dt;
 		if (st->remaining <= 0.0) {
 			hw_luau_table *snd = st->sound;
-			st->active = 0;
-			st->paused = 0;
-			st->sound = NULL;
-			hw_luau_val fval = hw_luau_bool(0);
-			inst_set_prop(vm, snd, "Playing", fval);
-			inst_set_prop(vm, snd, "IsPlaying", fval);
-			emit_mut(rc, HW_LUAU_MUT_PROP, hw_luau_table_val(snd), "Playing", fval, NULL, 0);
-			hw_luau_val ended = inst_get_prop(snd, "Ended");
-			if (ended.type == HW_LUAU_TABLE) {
-				hw_luau_val sid = inst_get_prop(snd, "SoundId");
-				(void)signal_fire(vm, ended, &sid, 1);
+			hw_luau_val loop_v = inst_get_prop(snd, "Looped");
+			int is_looped = (loop_v.type == HW_LUAU_BOOL && loop_v.as.b) || st->looped;
+			if (is_looped && st->length > 0.0) {
+				st->loop_count++;
+				st->remaining += st->length;
+				if (st->remaining <= 0.0) st->remaining = st->length;
+				hw_luau_val dl = inst_get_prop(snd, "DidLoop");
+				if (dl.type == HW_LUAU_TABLE) {
+					hw_luau_val args[2] = {inst_get_prop(snd, "SoundId"),
+					                        hw_luau_num((double)st->loop_count)};
+					(void)signal_fire(vm, dl, args, 2);
+				}
+			} else {
+				st->active = 0;
+				st->paused = 0;
+				st->sound = NULL;
+				hw_luau_val fval = hw_luau_bool(0);
+				inst_set_prop(vm, snd, "Playing", fval);
+				inst_set_prop(vm, snd, "IsPlaying", fval);
+				emit_mut(rc, HW_LUAU_MUT_PROP, hw_luau_table_val(snd), "Playing", fval, NULL, 0);
+				hw_luau_val ended = inst_get_prop(snd, "Ended");
+				if (ended.type == HW_LUAU_TABLE) {
+					hw_luau_val sid = inst_get_prop(snd, "SoundId");
+					(void)signal_fire(vm, ended, &sid, 1);
+				}
 			}
+		}
+	}
+}
+
+static int prompt_input_hold_begin_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
+	roblox_ctx *rc = get_ctx(vm);
+	hw_luau_val en = inst_get_prop(a[0].as.t, "Enabled");
+	if (en.type == HW_LUAU_BOOL && !en.as.b) return 0;
+	hw_luau_val plr = (n >= 2) ? a[1] : hw_luau_nil();
+	hw_luau_val hb = inst_get_prop(a[0].as.t, "PromptButtonHoldBegan");
+	if (hb.type == HW_LUAU_TABLE) (void)signal_fire(vm, hb, &plr, 1);
+	hw_luau_val hd_v = inst_get_prop(a[0].as.t, "HoldDuration");
+	double hd = (hd_v.type == HW_LUAU_NUM && hd_v.as.n > 0.0) ? hd_v.as.n : 0.0;
+	if (hd <= 0.0) {
+		hw_luau_val trig = inst_get_prop(a[0].as.t, "Triggered");
+		if (trig.type == HW_LUAU_TABLE) (void)signal_fire(vm, trig, &plr, 1);
+		return 0;
+	}
+	if (!rc) return 0;
+	prompt_hold *slot = NULL;
+	for (size_t i = 0; i < MAX_PROMPT_HOLDS; i++) {
+		if (rc->holds[i].active && rc->holds[i].prompt == a[0].as.t) {
+			slot = &rc->holds[i];
+			break;
+		}
+		if (!slot && !rc->holds[i].active) slot = &rc->holds[i];
+	}
+	if (slot) {
+		slot->active = 1;
+		slot->prompt = a[0].as.t;
+		slot->plr = plr;
+		slot->remaining = hd;
+	}
+	return 0;
+}
+
+static int prompt_input_hold_end_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
+	roblox_ctx *rc = get_ctx(vm);
+	int had = 0;
+	hw_luau_val plr = hw_luau_nil();
+	if (rc) {
+		for (size_t i = 0; i < MAX_PROMPT_HOLDS; i++) {
+			if (rc->holds[i].active && rc->holds[i].prompt == a[0].as.t) {
+				plr = rc->holds[i].plr;
+				rc->holds[i].active = 0;
+				rc->holds[i].prompt = NULL;
+				had = 1;
+				break;
+			}
+		}
+	}
+	if (had) {
+		hw_luau_val he = inst_get_prop(a[0].as.t, "PromptButtonHoldEnded");
+		if (he.type == HW_LUAU_TABLE) (void)signal_fire(vm, he, &plr, 1);
+	}
+	return 0;
+}
+
+static void step_prompt_holds(hw_luau_vm *vm, roblox_ctx *rc, double dt) {
+	if (!vm || !rc || dt <= 0.0) return;
+	for (size_t i = 0; i < MAX_PROMPT_HOLDS; i++) {
+		prompt_hold *ph = &rc->holds[i];
+		if (!ph->active || !ph->prompt) continue;
+		ph->remaining -= dt;
+		if (ph->remaining <= 0.0) {
+			hw_luau_table *pr = ph->prompt;
+			hw_luau_val plr = ph->plr;
+			ph->active = 0;
+			ph->prompt = NULL;
+			hw_luau_val he = inst_get_prop(pr, "PromptButtonHoldEnded");
+			if (he.type == HW_LUAU_TABLE) (void)signal_fire(vm, he, &plr, 1);
+			hw_luau_val trig = inst_get_prop(pr, "Triggered");
+			if (trig.type == HW_LUAU_TABLE) (void)signal_fire(vm, trig, &plr, 1);
 		}
 	}
 }
@@ -2239,6 +2351,10 @@ static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const 
 		hw_luau_table_set_str(vm, props, "MaxActivationDistance", hw_luau_num(10.0));
 		hw_luau_table_set_str(vm, props, "Enabled", hw_luau_bool(1));
 		hw_luau_table_set_str(vm, props, "Triggered", make_signal(vm));
+		hw_luau_table_set_str(vm, props, "PromptButtonHoldBegan", make_signal(vm));
+		hw_luau_table_set_str(vm, props, "PromptButtonHoldEnded", make_signal(vm));
+		hw_luau_table_set_str(vm, props, "InputHoldBegin", hw_luau_cfunc_val(prompt_input_hold_begin_fn));
+		hw_luau_table_set_str(vm, props, "InputHoldEnd", hw_luau_cfunc_val(prompt_input_hold_end_fn));
 	} else if (strcmp(cls_name, "Hint") == 0 || strcmp(cls_name, "Message") == 0) {
 		hw_luau_table_set_str(vm, props, "Text", str_val(vm, ""));
 	} else if (strcmp(cls_name, "Tool") == 0 || strcmp(cls_name, "HopperBin") == 0) {
@@ -2293,6 +2409,7 @@ static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const 
 		hw_luau_table_set_str(vm, props, "Playing", hw_luau_bool(0));
 		hw_luau_table_set_str(vm, props, "TimeLength", hw_luau_num(0.0));
 		hw_luau_table_set_str(vm, props, "Ended", make_signal(vm));
+		hw_luau_table_set_str(vm, props, "DidLoop", make_signal(vm));
 		hw_luau_table_set_str(vm, props, "Play", hw_luau_cfunc_val(sound_play_fn));
 		hw_luau_table_set_str(vm, props, "Stop", hw_luau_cfunc_val(sound_stop_fn));
 		hw_luau_table_set_str(vm, props, "Pause", hw_luau_cfunc_val(sound_pause_fn));
@@ -5106,6 +5223,39 @@ static int players_get_name_from_uid_fn(hw_luau_vm *vm, const hw_luau_val *a, in
 	return 0;
 }
 
+static int translator_format_by_key_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	*out = (n >= 2 && a[1].type == HW_LUAU_STR) ? a[1] : str_val(vm, "");
+	return 0;
+}
+
+static int translator_translate_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	*out = (n >= 3 && a[2].type == HW_LUAU_STR) ? a[2] : str_val(vm, "");
+	return 0;
+}
+
+static hw_luau_val make_translator(hw_luau_vm *vm, const char *locale) {
+	hw_luau_table *tr = hw_luau_table_new(vm);
+	hw_luau_table_set_str(vm, tr, "LocaleId", str_val(vm, (locale && locale[0]) ? locale : "en-us"));
+	hw_luau_table_set_str(vm, tr, "FormatByKey", hw_luau_cfunc_val(translator_format_by_key_fn));
+	hw_luau_table_set_str(vm, tr, "Translate", hw_luau_cfunc_val(translator_translate_fn));
+	return hw_luau_table_val(tr);
+}
+
+static int loc_get_translator_for_player_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)a;
+	(void)n;
+	*out = make_translator(vm, "en-us");
+	return 0;
+}
+
+static int loc_get_translator_for_locale_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	const char *loc = (n >= 2 && a[1].type == HW_LUAU_STR) ? hw_luau_str_data(a[1].as.s) : "en-us";
+	*out = make_translator(vm, loc);
+	return 0;
+}
+
 // ---- Service Factory --------------------------------------------------------------------------
 
 static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
@@ -5229,6 +5379,13 @@ static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
 		hw_luau_table_set_str(vm, sp, "DataSendKbps", hw_luau_num(0.0));
 	} else if (strcmp(sname, "SoundService") == 0) {
 		hw_luau_table_set_str(vm, sp, "PlayLocalSound", hw_luau_cfunc_val(noop_fn));
+	} else if (strcmp(sname, "LocalizationService") == 0) {
+		hw_luau_table_set_str(vm, sp, "SystemLocaleId", str_val(vm, "en-us"));
+		hw_luau_table_set_str(vm, sp, "RobloxLocaleId", str_val(vm, "en-us"));
+		hw_luau_table_set_str(vm, sp, "GetTranslatorForPlayerAsync",
+		                      hw_luau_cfunc_val(loc_get_translator_for_player_fn));
+		hw_luau_table_set_str(vm, sp, "GetTranslatorForLocaleAsync",
+		                      hw_luau_cfunc_val(loc_get_translator_for_locale_fn));
 	}
 
 	set_instance_parent(vm, svc, hw_luau_table_val(rc->game));
@@ -6350,6 +6507,8 @@ hw_luau_err hw_luau_roblox_tick(hw_luau_vm *vm, uint64_t tick, double dt) {
 	if (hw_luau_vm_status(vm) != HW_LUAU_OK) return hw_luau_vm_status(vm);
 	step_sound_timers(vm, rc, hw_luau_vm_dt(vm));
 	if (hw_luau_vm_status(vm) != HW_LUAU_OK) return hw_luau_vm_status(vm);
+	step_prompt_holds(vm, rc, hw_luau_vm_dt(vm));
+	if (hw_luau_vm_status(vm) != HW_LUAU_OK) return hw_luau_vm_status(vm);
 
 	// 3. Fire RunService.Stepped(sim_time, dt) and RunService.Heartbeat(dt).
 	hw_luau_val stepped_args[2] = {hw_luau_num(now), hw_luau_num(hw_luau_vm_dt(vm))};
@@ -6475,7 +6634,8 @@ static int is_top_level_service_name(const char *s) {
 	                                     "DataStoreService", "PhysicsService",   "UserInputService",
 	                                     "ContextActionService", "GuiService",   "Stats",
 	                                     "PathfindingService", "MarketplaceService", "BadgeService",
-	                                     "TeleportService",  "MessagingService", "MemoryStoreService", NULL};
+	                                     "TeleportService",  "MessagingService", "MemoryStoreService",
+	                                     "LocalizationService", NULL};
 	for (int i = 0; k_svcs[i]; i++) {
 		if (strcmp(s, k_svcs[i]) == 0) return 1;
 	}
