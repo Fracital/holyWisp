@@ -22,6 +22,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -192,9 +193,12 @@ static roblox_ctx *get_ctx(hw_luau_vm *vm) {
 	return (roblox_ctx *)hw_luau_vm_host_ctx(vm);
 }
 
+static void msg_unsub_vm(hw_luau_vm *vm);
+
 static void roblox_ctx_free(hw_luau_vm *vm, void *p) {
 	roblox_ctx *rc = (roblox_ctx *)p;
 	if (!rc) return;
+	msg_unsub_vm(vm);
 	if (rc->tasks) hw_luau_free(vm, rc->tasks, rc->task_cap * sizeof(sched_task));
 	if (rc->tweens) hw_luau_free(vm, rc->tweens, rc->tween_cap * sizeof(active_tween));
 	if (rc->debris) hw_luau_free(vm, rc->debris, rc->debris_cap * sizeof(debris_item));
@@ -1165,6 +1169,7 @@ static const char *const k_enum_font[] = {"Legacy",         "Arial",       "Aria
 static const char *const k_enum_bintype[] = {"Script", "GameTool", "Grab", "Clone", "Hammer", NULL};
 static const char *const k_enum_chatcolor[] = {"Blue", "Green", "Red", "White", NULL};
 static const char *const k_enum_pathstatus[] = {"Success", "NoPath", "ClosestNoPath", "ClosestOutOfRange", NULL};
+static const char *const k_enum_pathaction[] = {"Walk", "Jump", "Custom", NULL};
 static const char *const k_enum_playback[] = {"Begin", "Delayed", "Playing", "Paused", "Completed", "Cancelled", NULL};
 
 static const enum_def k_enums[] = {
@@ -1184,6 +1189,7 @@ static const enum_def k_enums[] = {
     {"BinType", k_enum_bintype},
     {"ChatColor", k_enum_chatcolor},
     {"PathStatus", k_enum_pathstatus},
+    {"PathWaypointAction", k_enum_pathaction},
     {"PlaybackState", k_enum_playback},
 };
 
@@ -4053,14 +4059,521 @@ static int chat_filter_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_v
 	return 0;
 }
 
+static int path_create_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out);
+
+// ---- PathfindingService (2D A* around Workspace obstacles) ------------------------------------
+
+#define PF_MAX_OBST 64
+#define PF_MAX_GRID 41
+#define PF_MAX_NODE (PF_MAX_GRID * PF_MAX_GRID)
+
+typedef struct pf_box {
+	double min_x, max_x;
+	double min_z, max_z;
+} pf_box;
+
+typedef struct pf_obst_list {
+	pf_box boxes[PF_MAX_OBST];
+	int count;
+	double min_y;
+	double max_y;
+} pf_obst_list;
+
+static void pf_collect_obstacles(hw_luau_table *node, pf_obst_list *ol, int depth) {
+	if (!node || depth > 32 || ol->count >= PF_MAX_OBST) return;
+	hw_luau_val chv = hw_luau_table_get_str(node, "_children");
+	if (chv.type != HW_LUAU_TABLE || !chv.as.t) return;
+	size_t len = hw_luau_table_len(chv.as.t);
+	for (size_t i = 1; i <= len && ol->count < PF_MAX_OBST; i++) {
+		hw_luau_val cv = hw_luau_table_get_idx(chv.as.t, (int64_t)i);
+		if (cv.type != HW_LUAU_TABLE || !cv.as.t) continue;
+		hw_luau_val cn = hw_luau_table_get_str(cv.as.t, "ClassName");
+		const char *cls = cn.type == HW_LUAU_STR ? hw_luau_str_data(cn.as.s) : "";
+		if (class_is_a(cls, "BasePart")) {
+			hw_luau_val anc = inst_get_prop(cv.as.t, "Anchored");
+			hw_luau_val cc = inst_get_prop(cv.as.t, "CanCollide");
+			int is_anc = (anc.type == HW_LUAU_BOOL && anc.as.b);
+			int is_cc = (cc.type != HW_LUAU_BOOL || cc.as.b);
+			if (is_anc && is_cc) {
+				hw_luau_val pv = inst_get_prop(cv.as.t, "Position");
+				hw_luau_val sv = inst_get_prop(cv.as.t, "Size");
+				if (is_type(pv, "Vector3") && is_type(sv, "Vector3")) {
+					double py = tbl_num(pv.as.t, "Y", 0.0);
+					double sy = tbl_num(sv.as.t, "Y", 1.0);
+					if (py + sy * 0.5 > ol->min_y + 0.5 && py - sy * 0.5 < ol->max_y - 0.5) {
+						double px = tbl_num(pv.as.t, "X", 0.0);
+						double pz = tbl_num(pv.as.t, "Z", 0.0);
+						double sx = tbl_num(sv.as.t, "X", 4.0) * 0.5;
+						double sz = tbl_num(sv.as.t, "Z", 2.0) * 0.5;
+						pf_box *b = &ol->boxes[ol->count++];
+						b->min_x = px - sx;
+						b->max_x = px + sx;
+						b->min_z = pz - sz;
+						b->max_z = pz + sz;
+					}
+				}
+			}
+		}
+		pf_collect_obstacles(cv.as.t, ol, depth + 1);
+	}
+}
+
+static int pf_point_blocked(const pf_obst_list *ol, double x, double z, double pad) {
+	for (int i = 0; i < ol->count; i++) {
+		const pf_box *b = &ol->boxes[i];
+		if (x + pad >= b->min_x && x - pad <= b->max_x && z + pad >= b->min_z && z - pad <= b->max_z) return 1;
+	}
+	return 0;
+}
+
+static int pf_segment_blocked(const pf_obst_list *ol, double x0, double z0, double x1, double z1, double pad) {
+	double dx = x1 - x0;
+	double dz = z1 - z0;
+	double len = hw_luau_sqrt(dx * dx + dz * dz);
+	int steps = (int)(len / 1.0) + 1;
+	if (steps < 2) steps = 2;
+	if (steps > 256) steps = 256;
+	for (int i = 0; i <= steps; i++) {
+		double t = (double)i / (double)steps;
+		if (pf_point_blocked(ol, x0 + dx * t, z0 + dz * t, pad)) return 1;
+	}
+	return 0;
+}
+
+static hw_luau_val get_enum_item(hw_luau_vm *vm, const char *etype, const char *ename) {
+	hw_luau_val root = hw_luau_vm_get_global(vm, "Enum");
+	if (root.type != HW_LUAU_TABLE) return hw_luau_nil();
+	hw_luau_val ea[2] = {root, str_val(vm, etype)};
+	hw_luau_val et = hw_luau_nil();
+	(void)enum_root_index_fn(vm, ea, 2, &et);
+	if (et.type != HW_LUAU_TABLE || !et.as.t) return hw_luau_nil();
+	hw_luau_val direct = hw_luau_table_get_str(et.as.t, ename);
+	if (direct.type == HW_LUAU_TABLE) return direct;
+	hw_luau_val ia[2] = {et, str_val(vm, ename)};
+	hw_luau_val item = hw_luau_nil();
+	(void)enum_type_index_fn(vm, ia, 2, &item);
+	return item;
+}
+
+static hw_luau_val make_waypoint(hw_luau_vm *vm, double x, double y, double z, const char *action) {
+	hw_luau_table *wp = hw_luau_table_new(vm);
+	hw_luau_table_set_str(vm, wp, "Position", make_vec3(vm, x, y, z));
+	hw_luau_table_set_str(vm, wp, "Action", get_enum_item(vm, "PathWaypointAction", action));
+	hw_luau_table_set_str(vm, wp, "Label", str_val(vm, ""));
+	return hw_luau_table_val(wp);
+}
+
+static int path_compute_async_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 3 || a[0].type != HW_LUAU_TABLE || !a[0].as.t || !is_type(a[1], "Vector3") ||
+	    !is_type(a[2], "Vector3")) {
+		return 0;
+	}
+	roblox_ctx *rc = get_ctx(vm);
+	hw_luau_table *path = a[0].as.t;
+	hw_luau_table *wps = hw_luau_table_new(vm);
+	hw_luau_table_set_str(vm, path, "_waypoints", hw_luau_table_val(wps));
+	if (!rc || !rc->workspace) {
+		hw_luau_table_set_str(vm, path, "Status", get_enum_item(vm, "PathStatus", "NoPath"));
+		return 0;
+	}
+	double sx = tbl_num(a[1].as.t, "X", 0.0);
+	double sy = tbl_num(a[1].as.t, "Y", 0.0);
+	double sz = tbl_num(a[1].as.t, "Z", 0.0);
+	double ex = tbl_num(a[2].as.t, "X", 0.0);
+	double ey = tbl_num(a[2].as.t, "Y", 0.0);
+	double ez = tbl_num(a[2].as.t, "Z", 0.0);
+	hw_luau_val rad_v = hw_luau_table_get_str(path, "AgentRadius");
+	hw_luau_val h_v = hw_luau_table_get_str(path, "AgentHeight");
+	double pad = (rad_v.type == HW_LUAU_NUM && rad_v.as.n > 0.0) ? rad_v.as.n * 0.5 : 1.0;
+	double agent_h = (h_v.type == HW_LUAU_NUM && h_v.as.n > 0.0) ? h_v.as.n : 5.0;
+
+	pf_obst_list ol;
+	memset(&ol, 0, sizeof(ol));
+	ol.min_y = sy < ey ? sy : ey;
+	ol.max_y = (sy > ey ? sy : ey) + agent_h;
+	pf_collect_obstacles(rc->workspace, &ol, 0);
+
+	// Fast path: clear line of sight.
+	if (!pf_segment_blocked(&ol, sx, sz, ex, ez, pad)) {
+		hw_luau_table_set_idx(vm, wps, 1, make_waypoint(vm, sx, sy, sz, "Walk"));
+		hw_luau_table_set_idx(vm, wps, 2, make_waypoint(vm, ex, ey, ez, "Walk"));
+		hw_luau_table_set_str(vm, path, "Status", get_enum_item(vm, "PathStatus", "Success"));
+		return 0;
+	}
+
+	// Build centered 2D XZ grid sized to contain start, goal, and margin around obstacles.
+	double span_x = ex - sx;
+	if (span_x < 0.0) span_x = -span_x;
+	double span_z = ez - sz;
+	if (span_z < 0.0) span_z = -span_z;
+	double span = span_x > span_z ? span_x : span_z;
+	double step = 4.0;
+	double need = span + 64.0;
+	if (need / step > (double)(PF_MAX_GRID - 1)) step = need / (double)(PF_MAX_GRID - 1);
+	double cx = (sx + ex) * 0.5;
+	double cz = (sz + ez) * 0.5;
+	int half = PF_MAX_GRID / 2;
+	double ox = cx - (double)half * step;
+	double oz = cz - (double)half * step;
+
+	int sgx = (int)((sx - ox) / step + 0.5);
+	int sgz = (int)((sz - oz) / step + 0.5);
+	int egx = (int)((ex - ox) / step + 0.5);
+	int egz = (int)((ez - oz) / step + 0.5);
+	if (sgx < 0) sgx = 0;
+	if (sgx >= PF_MAX_GRID) sgx = PF_MAX_GRID - 1;
+	if (sgz < 0) sgz = 0;
+	if (sgz >= PF_MAX_GRID) sgz = PF_MAX_GRID - 1;
+	if (egx < 0) egx = 0;
+	if (egx >= PF_MAX_GRID) egx = PF_MAX_GRID - 1;
+	if (egz < 0) egz = 0;
+	if (egz >= PF_MAX_GRID) egz = PF_MAX_GRID - 1;
+
+	static const int dx8[8] = {1, -1, 0, 0, 1, 1, -1, -1};
+	static const int dz8[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+	static const double dc8[8] = {1.0, 1.0, 1.0, 1.0, 1.41421356, 1.41421356, 1.41421356, 1.41421356};
+
+	uint8_t blocked[PF_MAX_NODE];
+	uint8_t state[PF_MAX_NODE]; // 0=unvisited, 1=open, 2=closed
+	double gscore[PF_MAX_NODE];
+	double fscore[PF_MAX_NODE];
+	int parent[PF_MAX_NODE];
+	for (int gz = 0; gz < PF_MAX_GRID; gz++) {
+		double wz = oz + (double)gz * step;
+		for (int gx = 0; gx < PF_MAX_GRID; gx++) {
+			int idx = gz * PF_MAX_GRID + gx;
+			double wx = ox + (double)gx * step;
+			blocked[idx] = (uint8_t)pf_point_blocked(&ol, wx, wz, pad);
+			state[idx] = 0;
+			gscore[idx] = 1e18;
+			fscore[idx] = 1e18;
+			parent[idx] = -1;
+		}
+	}
+	int start_i = sgz * PF_MAX_GRID + sgx;
+	int goal_i = egz * PF_MAX_GRID + egx;
+	blocked[start_i] = 0;
+	blocked[goal_i] = 0;
+	state[start_i] = 1;
+	gscore[start_i] = 0.0;
+	double hdx0 = (double)(egx - sgx);
+	double hdz0 = (double)(egz - sgz);
+	fscore[start_i] = hw_luau_sqrt(hdx0 * hdx0 + hdz0 * hdz0);
+
+	int found = 0;
+	for (int iter = 0; iter < PF_MAX_NODE; iter++) {
+		int cur = -1;
+		double best_f = 1e18;
+		for (int i = 0; i < PF_MAX_NODE; i++) {
+			if (state[i] == 1 && fscore[i] < best_f) {
+				best_f = fscore[i];
+				cur = i;
+			}
+		}
+		if (cur < 0) break;
+		if (cur == goal_i) {
+			found = 1;
+			break;
+		}
+		state[cur] = 2;
+		int cgx = cur % PF_MAX_GRID;
+		int cgz = cur / PF_MAX_GRID;
+		for (int d = 0; d < 8; d++) {
+			int ngx = cgx + dx8[d];
+			int ngz = cgz + dz8[d];
+			if (ngx < 0 || ngx >= PF_MAX_GRID || ngz < 0 || ngz >= PF_MAX_GRID) continue;
+			int nidx = ngz * PF_MAX_GRID + ngx;
+			if (blocked[nidx] || state[nidx] == 2) continue;
+			if (d >= 4) {
+				if (blocked[cgz * PF_MAX_GRID + ngx] || blocked[ngz * PF_MAX_GRID + cgx]) continue;
+			}
+			double tg = gscore[cur] + dc8[d];
+			if (tg < gscore[nidx]) {
+				parent[nidx] = cur;
+				gscore[nidx] = tg;
+				double hdx = (double)(egx - ngx);
+				double hdz = (double)(egz - ngz);
+				fscore[nidx] = tg + hw_luau_sqrt(hdx * hdx + hdz * hdz);
+				state[nidx] = 1;
+			}
+		}
+	}
+
+	if (!found) {
+		hw_luau_table_set_str(vm, path, "Status", get_enum_item(vm, "PathStatus", "NoPath"));
+		return 0;
+	}
+
+	int rev[PF_MAX_NODE];
+	int rlen = 0;
+	for (int cur = goal_i; cur >= 0 && rlen < PF_MAX_NODE; cur = parent[cur]) {
+		rev[rlen++] = cur;
+	}
+	int64_t wi = 1;
+	hw_luau_table_set_idx(vm, wps, wi++, make_waypoint(vm, sx, sy, sz, "Walk"));
+	for (int i = rlen - 2; i >= 1; i--) {
+		int gx = rev[i] % PF_MAX_GRID;
+		int gz = rev[i] / PF_MAX_GRID;
+		double wx = ox + (double)gx * step;
+		double wz = oz + (double)gz * step;
+		hw_luau_table_set_idx(vm, wps, wi++, make_waypoint(vm, wx, sy, wz, "Walk"));
+	}
+	hw_luau_table_set_idx(vm, wps, wi++, make_waypoint(vm, ex, ey, ez, "Walk"));
+	hw_luau_table_set_str(vm, path, "Status", get_enum_item(vm, "PathStatus", "Success"));
+	return 0;
+}
+
+static int path_get_waypoints_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	if (n >= 1 && a[0].type == HW_LUAU_TABLE && a[0].as.t) {
+		hw_luau_val wps = hw_luau_table_get_str(a[0].as.t, "_waypoints");
+		if (wps.type == HW_LUAU_TABLE) {
+			*out = wps;
+			return 0;
+		}
+	}
+	*out = hw_luau_table_val(hw_luau_table_new(vm));
+	return 0;
+}
+
 static int path_create_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
-	(void)a;
-	(void)n;
+	double radius = 2.0;
+	double height = 5.0;
+	int can_jump = 1;
+	if (n >= 2 && a[1].type == HW_LUAU_TABLE && a[1].as.t) {
+		radius = tbl_num(a[1].as.t, "AgentRadius", radius);
+		height = tbl_num(a[1].as.t, "AgentHeight", height);
+		hw_luau_val cj = hw_luau_table_get_str(a[1].as.t, "AgentCanJump");
+		if (cj.type == HW_LUAU_BOOL) can_jump = cj.as.b;
+	}
 	hw_luau_table *p = hw_luau_table_new(vm);
-	hw_luau_table_set_str(vm, p, "ComputeAsync", hw_luau_cfunc_val(noop_fn));
-	hw_luau_table_set_str(vm, p, "GetWaypoints", hw_luau_cfunc_val(return_empty_table_fn));
+	hw_luau_table_set_str(vm, p, "AgentRadius", hw_luau_num(radius));
+	hw_luau_table_set_str(vm, p, "AgentHeight", hw_luau_num(height));
+	hw_luau_table_set_str(vm, p, "AgentCanJump", hw_luau_bool(can_jump));
+	hw_luau_table_set_str(vm, p, "Status", get_enum_item(vm, "PathStatus", "NoPath"));
+	hw_luau_table_set_str(vm, p, "_waypoints", hw_luau_table_val(hw_luau_table_new(vm)));
+	hw_luau_table_set_str(vm, p, "ComputeAsync", hw_luau_cfunc_val(path_compute_async_fn));
+	hw_luau_table_set_str(vm, p, "GetWaypoints", hw_luau_cfunc_val(path_get_waypoints_fn));
 	hw_luau_table_set_str(vm, p, "Blocked", make_signal(vm));
 	*out = hw_luau_table_val(p);
+	return 0;
+}
+
+// ---- MessagingService (in-process cross-VM pub/sub bus) ---------------------------------------
+
+#define MAX_MSG_SUBS  128
+#define MAX_MSG_TOPIC 64
+
+typedef struct msg_sub {
+	int active;
+	hw_luau_vm *vm;
+	uint64_t id;
+	char topic[MAX_MSG_TOPIC];
+	hw_luau_val cb;
+} msg_sub;
+
+static pthread_mutex_t g_msg_mu = PTHREAD_MUTEX_INITIALIZER;
+static msg_sub g_msg_subs[MAX_MSG_SUBS];
+static uint64_t g_msg_next_id = 1;
+
+static void msg_unsub_vm(hw_luau_vm *vm) {
+	if (!vm) return;
+	pthread_mutex_lock(&g_msg_mu);
+	for (int i = 0; i < MAX_MSG_SUBS; i++) {
+		if (g_msg_subs[i].active && g_msg_subs[i].vm == vm) g_msg_subs[i].active = 0;
+	}
+	pthread_mutex_unlock(&g_msg_mu);
+}
+
+static int msg_conn_disconnect_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	*out = hw_luau_nil();
+	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
+	hw_luau_val id_v = hw_luau_table_get_str(a[0].as.t, "_sub_id");
+	if (id_v.type != HW_LUAU_NUM) return 0;
+	uint64_t id = (uint64_t)id_v.as.n;
+	pthread_mutex_lock(&g_msg_mu);
+	for (int i = 0; i < MAX_MSG_SUBS; i++) {
+		if (g_msg_subs[i].active && g_msg_subs[i].id == id) {
+			g_msg_subs[i].active = 0;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_msg_mu);
+	hw_luau_table_set_str(vm, a[0].as.t, "Connected", hw_luau_bool(0));
+	return 0;
+}
+
+static int msg_subscribe_async_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 3 || a[1].type != HW_LUAU_STR ||
+	    (a[2].type != HW_LUAU_CFUNC && a[2].type != HW_LUAU_FUNC)) {
+		return 0;
+	}
+	const char *topic = hw_luau_str_data(a[1].as.s);
+	uint64_t id = 0;
+	pthread_mutex_lock(&g_msg_mu);
+	for (int i = 0; i < MAX_MSG_SUBS; i++) {
+		if (!g_msg_subs[i].active) {
+			g_msg_subs[i].active = 1;
+			g_msg_subs[i].vm = vm;
+			g_msg_subs[i].id = g_msg_next_id++;
+			snprintf(g_msg_subs[i].topic, sizeof(g_msg_subs[i].topic), "%s", topic);
+			g_msg_subs[i].cb = a[2];
+			id = g_msg_subs[i].id;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_msg_mu);
+	hw_luau_table *conn = hw_luau_table_new(vm);
+	hw_luau_table_set_str(vm, conn, "_sub_id", hw_luau_num((double)id));
+	hw_luau_table_set_str(vm, conn, "Connected", hw_luau_bool(id != 0));
+	hw_luau_table_set_str(vm, conn, "Disconnect", hw_luau_cfunc_val(msg_conn_disconnect_fn));
+	*out = hw_luau_table_val(conn);
+	return 0;
+}
+
+int hw_luau_messaging_publish(const char *topic, const char *data_json) {
+	if (!topic || !topic[0]) return 0;
+	msg_sub snap[MAX_MSG_SUBS];
+	int count = 0;
+	pthread_mutex_lock(&g_msg_mu);
+	for (int i = 0; i < MAX_MSG_SUBS; i++) {
+		if (g_msg_subs[i].active && strcmp(g_msg_subs[i].topic, topic) == 0) {
+			snap[count++] = g_msg_subs[i];
+		}
+	}
+	pthread_mutex_unlock(&g_msg_mu);
+
+	const char *json = data_json ? data_json : "null";
+	int delivered = 0;
+	for (int i = 0; i < count; i++) {
+		hw_luau_vm *tvm = snap[i].vm;
+		if (!tvm) continue;
+		const char *p = json;
+		hw_luau_val data = json_parse_val(tvm, &p, 0);
+		hw_luau_table *msg = hw_luau_table_new(tvm);
+		hw_luau_table_set_str(tvm, msg, "Data", data);
+		hw_luau_table_set_str(tvm, msg, "Sent", hw_luau_num(0.0));
+		hw_luau_val arg = hw_luau_table_val(msg);
+		hw_luau_val tmp = hw_luau_nil();
+		(void)hw_luau_vm_call(tvm, snap[i].cb, &arg, 1, &tmp);
+		delivered++;
+	}
+	return delivered;
+}
+
+static int msg_publish_async_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 3 || a[1].type != HW_LUAU_STR) return 0;
+	const char *topic = hw_luau_str_data(a[1].as.s);
+	jbuf b = {0};
+	json_encode_val(vm, a[2], &b, 0);
+	(void)hw_luau_messaging_publish(topic, b.data ? b.data : "null");
+	free(b.data);
+	return 0;
+}
+
+// ---- TextService ------------------------------------------------------------------------------
+
+static int text_filter_get_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	if (n >= 1 && a[0].type == HW_LUAU_TABLE && a[0].as.t) {
+		*out = hw_luau_table_get_str(a[0].as.t, "_filtered");
+		return 0;
+	}
+	*out = str_val(vm, "");
+	return 0;
+}
+
+static int text_filter_string_async_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	char buf[201];
+	size_t w = 0;
+	if (n >= 2 && a[1].type == HW_LUAU_STR) {
+		const char *s = hw_luau_str_data(a[1].as.s);
+		size_t slen = hw_luau_str_len(a[1].as.s);
+		for (size_t i = 0; i < slen && w < 200; i++) {
+			unsigned char c = (unsigned char)s[i];
+			if ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7f) continue;
+			buf[w++] = (char)c;
+		}
+	}
+	buf[w] = '\0';
+	hw_luau_table *res = hw_luau_table_new(vm);
+	hw_luau_table_set_str(vm, res, "_filtered", str_val(vm, buf));
+	hw_luau_table_set_str(vm, res, "GetNonChatStringForBroadcastAsync",
+	                      hw_luau_cfunc_val(text_filter_get_fn));
+	hw_luau_table_set_str(vm, res, "GetNonChatStringForUserAsync",
+	                      hw_luau_cfunc_val(text_filter_get_fn));
+	hw_luau_table_set_str(vm, res, "GetChatForUserAsync", hw_luau_cfunc_val(text_filter_get_fn));
+	*out = hw_luau_table_val(res);
+	return 0;
+}
+
+// ---- Players name/UserId lookups --------------------------------------------------------------
+
+static uint32_t fnv1a_31(const char *s) {
+	uint32_t h = 2166136261u;
+	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+		h ^= (uint32_t)tolower(*p);
+		h *= 16777619u;
+	}
+	h &= 0x7fffffffu;
+	return h == 0 ? 1u : h;
+}
+
+static int players_get_uid_from_name_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_num(0.0);
+	if (n < 2 || a[1].type != HW_LUAU_STR) return 0;
+	const char *want = hw_luau_str_data(a[1].as.s);
+	hw_luau_val pv = get_or_create_service(vm, "Players");
+	if (pv.type == HW_LUAU_TABLE && pv.as.t) {
+		hw_luau_val chv = hw_luau_table_get_str(pv.as.t, "_children");
+		if (chv.type == HW_LUAU_TABLE && chv.as.t) {
+			size_t len = hw_luau_table_len(chv.as.t);
+			for (size_t i = 1; i <= len; i++) {
+				hw_luau_val pl = hw_luau_table_get_idx(chv.as.t, (int64_t)i);
+				if (pl.type != HW_LUAU_TABLE || !pl.as.t) continue;
+				hw_luau_val nm = inst_get_prop(pl.as.t, "Name");
+				if (nm.type == HW_LUAU_STR && strcmp(hw_luau_str_data(nm.as.s), want) == 0) {
+					hw_luau_val uid = inst_get_prop(pl.as.t, "UserId");
+					if (uid.type == HW_LUAU_NUM) {
+						*out = uid;
+						return 0;
+					}
+				}
+			}
+		}
+	}
+	*out = hw_luau_num((double)fnv1a_31(want));
+	return 0;
+}
+
+static int players_get_name_from_uid_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = str_val(vm, "");
+	if (n < 2 || a[1].type != HW_LUAU_NUM) return 0;
+	int64_t want = (int64_t)a[1].as.n;
+	hw_luau_val pv = get_or_create_service(vm, "Players");
+	if (pv.type == HW_LUAU_TABLE && pv.as.t) {
+		hw_luau_val chv = hw_luau_table_get_str(pv.as.t, "_children");
+		if (chv.type == HW_LUAU_TABLE && chv.as.t) {
+			size_t len = hw_luau_table_len(chv.as.t);
+			for (size_t i = 1; i <= len; i++) {
+				hw_luau_val pl = hw_luau_table_get_idx(chv.as.t, (int64_t)i);
+				if (pl.type != HW_LUAU_TABLE || !pl.as.t) continue;
+				hw_luau_val uid = inst_get_prop(pl.as.t, "UserId");
+				if (uid.type == HW_LUAU_NUM && (int64_t)uid.as.n == want) {
+					hw_luau_val nm = inst_get_prop(pl.as.t, "Name");
+					if (nm.type == HW_LUAU_STR) {
+						*out = nm;
+						return 0;
+					}
+				}
+			}
+		}
+	}
+	char buf[64];
+	snprintf(buf, sizeof(buf), "Player_%" PRId64, want);
+	*out = str_val(vm, buf);
 	return 0;
 }
 
@@ -4083,6 +4596,10 @@ static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
 		hw_luau_table_set_str(vm, sp, "GetChildren", hw_luau_cfunc_val(players_get_players_fn));
 		hw_luau_table_set_str(vm, sp, "GetPlayerFromCharacter",
 		                      hw_luau_cfunc_val(players_get_player_from_char_fn));
+		hw_luau_table_set_str(vm, sp, "GetUserIdFromNameAsync",
+		                      hw_luau_cfunc_val(players_get_uid_from_name_fn));
+		hw_luau_table_set_str(vm, sp, "GetNameFromUserIdAsync",
+		                      hw_luau_cfunc_val(players_get_name_from_uid_fn));
 		hw_luau_table_set_str(vm, sp, "PlayerAdded", make_signal(vm));
 		hw_luau_table_set_str(vm, sp, "PlayerRemoving", make_signal(vm));
 	} else if (strcmp(sname, "StarterPlayer") == 0) {
@@ -4146,6 +4663,9 @@ static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
 		hw_luau_table_set_str(vm, sp, "TeleportToPlaceInstance", hw_luau_cfunc_val(teleport_fn));
 	} else if (strcmp(sname, "PathfindingService") == 0) {
 		hw_luau_table_set_str(vm, sp, "CreatePath", hw_luau_cfunc_val(path_create_fn));
+	} else if (strcmp(sname, "MessagingService") == 0) {
+		hw_luau_table_set_str(vm, sp, "PublishAsync", hw_luau_cfunc_val(msg_publish_async_fn));
+		hw_luau_table_set_str(vm, sp, "SubscribeAsync", hw_luau_cfunc_val(msg_subscribe_async_fn));
 	} else if (strcmp(sname, "Teams") == 0) {
 		hw_luau_table_set_str(vm, sp, "GetTeams", hw_luau_cfunc_val(inst_get_children_fn));
 	} else if (strcmp(sname, "Chat") == 0) {
@@ -4153,6 +4673,7 @@ static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
 		hw_luau_table_set_str(vm, sp, "FilterStringForBroadcast", hw_luau_cfunc_val(chat_filter_fn));
 	} else if (strcmp(sname, "TextService") == 0) {
 		hw_luau_table_set_str(vm, sp, "GetTextSize", hw_luau_cfunc_val(vec2_new_fn));
+		hw_luau_table_set_str(vm, sp, "FilterStringAsync", hw_luau_cfunc_val(text_filter_string_async_fn));
 	} else if (strcmp(sname, "UserInputService") == 0) {
 		hw_luau_table_set_str(vm, sp, "TouchEnabled", hw_luau_bool(0));
 		hw_luau_table_set_str(vm, sp, "KeyboardEnabled", hw_luau_bool(1));
@@ -5413,7 +5934,7 @@ static int is_top_level_service_name(const char *s) {
 	                                     "DataStoreService", "PhysicsService",   "UserInputService",
 	                                     "ContextActionService", "GuiService",   "Stats",
 	                                     "PathfindingService", "MarketplaceService", "BadgeService",
-	                                     "TeleportService",  NULL};
+	                                     "TeleportService",  "MessagingService", NULL};
 	for (int i = 0; k_svcs[i]; i++) {
 		if (strcmp(s, k_svcs[i]) == 0) return 1;
 	}

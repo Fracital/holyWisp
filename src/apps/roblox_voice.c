@@ -12,6 +12,7 @@
 #include "roblox_party.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <math.h>
 #include <pthread.h>
@@ -423,7 +424,7 @@ static void rv_add_cors_headers(hw_app_http_resp *resp) {
 	if (!resp) return;
 	static const char *const k_hdrs[] = {
 	    "Access-Control-Allow-Origin: *",
-	    "Access-Control-Allow-Methods: GET, HEAD, POST, PUT, OPTIONS",
+	    "Access-Control-Allow-Methods: GET, HEAD, POST, PUT, PATCH, OPTIONS",
 	    "Access-Control-Allow-Headers: Content-Type, Authorization",
 	    "Cache-Control: no-store",
 	};
@@ -740,6 +741,16 @@ static int rv_json_get_double(const char *json, size_t len, const char *key, dou
 	return 1;
 }
 
+static int rv_parse_pos_i64(const char *s, int64_t *out) {
+	if (!s || !s[0]) return 0;
+	char *endp = NULL;
+	errno = 0;
+	long long v = strtoll(s, &endp, 10);
+	if (errno == ERANGE || !endp || endp == s || *endp != '\0' || v <= 0) return 0;
+	if (out) *out = (int64_t)v;
+	return 1;
+}
+
 static int rv_json_get_i64(const char *json, size_t len, const char *key, int64_t *out) {
 	const char *v = NULL;
 	if (!rv_json_find_key(json, len, key, &v)) return 0;
@@ -749,8 +760,9 @@ static int rv_json_get_i64(const char *json, size_t len, const char *key, int64_
 	memcpy(buf, v, rem);
 	buf[rem] = '\0';
 	char *endp = NULL;
+	errno = 0;
 	long long n = strtoll(buf, &endp, 10);
-	if (endp == buf || !rv_json_is_delim(*endp)) return 0;
+	if (errno == ERANGE || endp == buf || !rv_json_is_delim(*endp)) return 0;
 	if (out) *out = (int64_t)n;
 	return 1;
 }
@@ -858,10 +870,9 @@ static int rv_query_get(const char *query, const char *key, char *out, size_t ca
 
 static void rv_normalize_place_room(char *out, size_t cap) {
 	if (!out || !out[0] || cap < 8) return;
-	char *endp = NULL;
-	long long v = strtoll(out, &endp, 10);
-	if (endp && endp != out && *endp == '\0' && v > 0) {
-		snprintf(out, cap, "place-%" PRId64, (int64_t)v);
+	int64_t v = 0;
+	if (rv_parse_pos_i64(out, &v)) {
+		snprintf(out, cap, "place-%" PRId64, v);
 	}
 }
 
@@ -1202,10 +1213,9 @@ static void rv_parse_call_participant_array(const char *arr, size_t arr_len, rv_
 			}
 			if (p < end) p++;
 			num_buf[n] = '\0';
-			char *endp = NULL;
-			long long v = strtoll(num_buf, &endp, 10);
-			if (!bad && endp && endp != num_buf && *endp == '\0' && v > 0) {
-				(void)rv_call_add_participant(c, (int64_t)v, NULL, 0);
+			int64_t v = 0;
+			if (!bad && rv_parse_pos_i64(num_buf, &v)) {
+				(void)rv_call_add_participant(c, v, NULL, 0);
 			}
 		} else if (isdigit((unsigned char)*p) || *p == '-') {
 			char num_buf[32];
@@ -1224,10 +1234,9 @@ static void rv_parse_call_participant_array(const char *arr, size_t arr_len, rv_
 				while (p < end && !rv_json_is_delim(*p)) p++;
 			}
 			num_buf[n] = '\0';
-			char *endp = NULL;
-			long long v = strtoll(num_buf, &endp, 10);
-			if (!bad && endp && endp != num_buf && *endp == '\0' && v > 0) {
-				(void)rv_call_add_participant(c, (int64_t)v, NULL, 0);
+			int64_t v = 0;
+			if (!bad && rv_parse_pos_i64(num_buf, &v)) {
+				(void)rv_call_add_participant(c, v, NULL, 0);
 			}
 		} else {
 			p++;
@@ -1264,12 +1273,8 @@ static int rv_handle_settings(hw_app_http_resp *resp, int is_head) {
 }
 
 static int rv_handle_user_voice_settings(const char *uid_str, hw_app_http_resp *resp, int is_head) {
-	if (!uid_str || !uid_str[0]) {
-		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_user_id\"}", is_head);
-	}
-	char *endp = NULL;
-	long long uid = strtoll(uid_str, &endp, 10);
-	if (!endp || endp == uid_str || *endp != '\0' || uid <= 0) {
+	int64_t uid = 0;
+	if (!rv_parse_pos_i64(uid_str, &uid)) {
 		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_user_id\"}", is_head);
 	}
 	char buf[512];
@@ -1331,9 +1336,7 @@ static int rv_handle_token(const hw_app_http_req *req, hw_app_http_resp *resp, i
 	if (user_id <= 0 && req->query) {
 		char uid_buf[32];
 		if (rv_query_get(req->query, "userId", uid_buf, sizeof(uid_buf))) {
-			char *endp = NULL;
-			long long v = strtoll(uid_buf, &endp, 10);
-			if (endp && endp != uid_buf && *endp == '\0' && v > 0) user_id = (int64_t)v;
+			(void)rv_parse_pos_i64(uid_buf, &user_id);
 		}
 	}
 
@@ -1360,7 +1363,10 @@ static int rv_handle_token(const hw_app_http_req *req, hw_app_http_resp *resp, i
 	uint64_t h2 = rv_fnv1a_update(h1 ^ 0x9E3779B97F4A7C15ULL, room_id);
 
 	char token[192];
-	snprintf(token, sizeof(token), "hwv1.%s.%" PRId64 ".%016" PRIx64 "%016" PRIx64, room_id, expires_at, h1, h2);
+	int tn = snprintf(token, sizeof(token), "hwv1.%s.%" PRId64 ".%016" PRIx64 "%016" PRIx64, room_id, expires_at, h1, h2);
+	if (tn <= 0 || (size_t)tn >= sizeof(token)) {
+		return rv_send_static_json(resp, 500, "{\"ok\":false,\"error\":\"encode_failed\"}", is_head);
+	}
 
 	hw_buf out;
 	hw_buf_init(&out);
@@ -1407,9 +1413,8 @@ static int rv_handle_ice(const hw_app_http_req *req, hw_app_http_resp *resp, int
 	if (req && req->query && req->query[0]) {
 		char ttl_buf[16];
 		if (rv_query_get(req->query, "ttl", ttl_buf, sizeof(ttl_buf))) {
-			char *endp = NULL;
-			long long v = strtoll(ttl_buf, &endp, 10);
-			if (endp && *endp == '\0' && v >= 60 && v <= 86400) {
+			int64_t v = 0;
+			if (rv_parse_pos_i64(ttl_buf, &v) && v >= 60 && v <= 86400) {
 				ttl = (int)v;
 			}
 		}
@@ -2286,9 +2291,7 @@ static int rv_handle_peers(const hw_app_http_req *req, hw_app_http_resp *resp, i
 		char uid_buf[32];
 		int64_t q_uid = 0;
 		if (rv_query_get(req->query, "userId", uid_buf, sizeof(uid_buf))) {
-			char *endp = NULL;
-			long long v = strtoll(uid_buf, &endp, 10);
-			if (endp && *endp == '\0' && v > 0) q_uid = (int64_t)v;
+			(void)rv_parse_pos_i64(uid_buf, &q_uid);
 		}
 		if (!hw_roblox_party_user_can_access_voice_room(room_id, q_uid)) {
 			return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"party_voice_forbidden\"}", is_head);
@@ -2298,9 +2301,7 @@ static int rv_handle_peers(const hw_app_http_req *req, hw_app_http_resp *resp, i
 		char uid_buf[32];
 		int64_t q_uid = 0;
 		if (rv_query_get(req->query, "userId", uid_buf, sizeof(uid_buf))) {
-			char *endp = NULL;
-			long long v = strtoll(uid_buf, &endp, 10);
-			if (endp && *endp == '\0' && v > 0) q_uid = (int64_t)v;
+			(void)rv_parse_pos_i64(uid_buf, &q_uid);
 		}
 		if (!hw_roblox_voice_user_can_access_call_room(room_id, q_uid)) {
 			return rv_send_static_json(resp, 403, "{\"ok\":false,\"error\":\"call_voice_forbidden\"}", is_head);
@@ -2663,9 +2664,7 @@ static int rv_handle_call_active(const hw_app_http_req *req, hw_app_http_resp *r
 	char uid_buf[32];
 	int64_t user_id = 0;
 	if (rv_query_get(req->query, "userId", uid_buf, sizeof(uid_buf))) {
-		char *endp = NULL;
-		long long v = strtoll(uid_buf, &endp, 10);
-		if (endp && *endp == '\0' && v > 0) user_id = (int64_t)v;
+		(void)rv_parse_pos_i64(uid_buf, &user_id);
 	}
 	if (user_id <= 0) {
 		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_user_id\"}", is_head);
@@ -2726,9 +2725,7 @@ static int rv_handle_call_status(const hw_app_http_req *req, hw_app_http_resp *r
 		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_call_id\"}", is_head);
 	}
 	if (rv_query_get(req->query, "userId", uid_buf, sizeof(uid_buf))) {
-		char *endp = NULL;
-		long long v = strtoll(uid_buf, &endp, 10);
-		if (endp && *endp == '\0' && v > 0) user_id = (int64_t)v;
+		(void)rv_parse_pos_i64(uid_buf, &user_id);
 	}
 	if (user_id <= 0) {
 		return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_user_id\"}", is_head);
@@ -2877,9 +2874,8 @@ int hw_roblox_voice_handle_http(const char *path, const hw_app_http_req *req, hw
 		if (!is_get) return rv_send_405(resp, "GET, HEAD, OPTIONS", is_head);
 		const char *id_str =
 		    (strncmp(path, "/v1/voice/settings/universe/", 28) == 0) ? (path + 28) : (path + 25);
-		char *endp = NULL;
-		long long id = strtoll(id_str, &endp, 10);
-		if (!endp || endp == id_str || *endp != '\0' || id <= 0) {
+		int64_t id = 0;
+		if (!rv_parse_pos_i64(id_str, &id)) {
 			return rv_send_static_json(resp, 400, "{\"ok\":false,\"error\":\"invalid_id\"}", is_head);
 		}
 		return rv_handle_settings(resp, is_head);

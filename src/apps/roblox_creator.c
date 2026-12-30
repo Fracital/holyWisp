@@ -38,6 +38,9 @@ void hw_roblox_creator_set_session_lookup(hw_roblox_session_lookup_fn fn) {
 
 #define OC_MAX_DS_VERSIONS 16
 #define OC_MAX_DS_VALUE_BYTES (256u * 1024u)
+#define OC_MAX_STD_ENTRIES 16384u
+#define OC_MAX_ORD_ENTRIES 16384u
+#define OC_MAX_PLACE_VERS 4096u
 #define OC_MAX_MSG_BYTES 1024u
 #define OC_MSG_RING_CAP 64u
 
@@ -1624,20 +1627,26 @@ static int sync_asset_market_listing(const creator_state *st, int64_t asset_id, 
 				snprintf(new_lid_s, sizeof(new_lid_s), "%" PRId64, lid);
 				const char *up[2] = {new_lid_s, id_s};
 				memset(&r, 0, sizeof(r));
-				(void)pg_exec(st->pg,
-				              "UPDATE roblox_creator_assets SET listing_id = $1::bigint WHERE asset_id = $2::bigint", 2,
-				              up, &r);
+				if (pg_exec(st->pg,
+				            "UPDATE roblox_creator_assets SET listing_id = $1::bigint WHERE asset_id = $2::bigint", 2,
+				            up, &r) != 0) {
+					HW_WARN("roblox_creator", "link listing %" PRId64 " to asset %" PRId64 " failed: %s", lid, asset_id,
+					        r.err);
+				}
 				pg_result_free(&r);
 
 				// Grant creator ownership so they can immediately equip their published avatar item.
 				const char *op[3] = {acc_s, m_type, item_key};
 				memset(&r, 0, sizeof(r));
-				(void)pg_exec(st->pg,
-				              "INSERT INTO roblox_market_ownership "
-				              "(account_id, item_type, place_id, item_key, quantity) "
-				              "VALUES ($1::bigint, $2, 1, $3, 1) "
-				              "ON CONFLICT (account_id, item_type, place_id, item_key) DO NOTHING",
-				              3, op, &r);
+				if (pg_exec(st->pg,
+				            "INSERT INTO roblox_market_ownership "
+				            "(account_id, item_type, place_id, item_key, quantity) "
+				            "VALUES ($1::bigint, $2, 1, $3, 1) "
+				            "ON CONFLICT (account_id, item_type, place_id, item_key) DO NOTHING",
+				            3, op, &r) != 0) {
+					HW_WARN("roblox_creator", "grant creator ownership for asset %" PRId64 " failed: %s", asset_id,
+					        r.err);
+				}
 				pg_result_free(&r);
 			} else {
 				HW_WARN("roblox_creator", "auto-list asset %" PRId64 " into market failed: %s", asset_id, r.err);
@@ -1648,10 +1657,12 @@ static int sync_asset_market_listing(const creator_state *st, int64_t asset_id, 
 		const char *params[1] = {lid_s};
 		hw_app_pg_result r;
 		memset(&r, 0, sizeof(r));
-		(void)pg_exec(st->pg,
-		              "UPDATE roblox_market_listings SET status = 'cancelled', updated_at = NOW() "
-		              "WHERE listing_id = $1::bigint",
-		              1, params, &r);
+		if (pg_exec(st->pg,
+		            "UPDATE roblox_market_listings SET status = 'cancelled', updated_at = NOW() "
+		            "WHERE listing_id = $1::bigint",
+		            1, params, &r) != 0) {
+			HW_WARN("roblox_creator", "cancel market listing %" PRId64 " failed: %s", cur_listing_id, r.err);
+		}
 		pg_result_free(&r);
 	}
 	return 0;
@@ -1832,6 +1843,9 @@ static int handle_dashboard(const creator_state *st, const hw_app_http_req *req,
 	            "ORDER BY updated_at DESC, place_id DESC LIMIT 100",
 	            1, p1, &exp_res) != 0) {
 		HW_WARN("roblox_creator", "dashboard experiences query failed: %s", exp_res.err);
+		pg_result_free(&exp_res);
+		hw_buf_free(&b);
+		return resp_err(resp, 500, "failed to load dashboard experiences");
 	}
 
 	// Fetch assets with per-asset sales totals from roblox_market_trades.
@@ -1851,6 +1865,10 @@ static int handle_dashboard(const creator_state *st, const hw_app_http_req *req,
 	        "ORDER BY a.created_at DESC, a.asset_id DESC LIMIT 100",
 	        1, p1, &asset_res) != 0) {
 		HW_WARN("roblox_creator", "dashboard assets query failed: %s", asset_res.err);
+		pg_result_free(&exp_res);
+		pg_result_free(&asset_res);
+		hw_buf_free(&b);
+		return resp_err(resp, 500, "failed to load dashboard assets");
 	}
 
 	// Fetch recent sales & balance.
@@ -1872,8 +1890,9 @@ static int handle_dashboard(const creator_state *st, const hw_app_http_req *req,
 	hw_app_pg_result bal_res;
 	memset(&bal_res, 0, sizeof(bal_res));
 	if (pg_exec(st->pg, "SELECT balance_units::text FROM roblox_market_balances WHERE account_id = $1::bigint", 1, p1,
-	            &bal_res) == 0 &&
-	    bal_res.row_count > 0) {
+	            &bal_res) != 0) {
+		HW_WARN("roblox_creator", "dashboard balance query failed: %s", bal_res.err);
+	} else if (bal_res.row_count > 0) {
 		balance_units = row_i64(&bal_res.rows[0], 0);
 	}
 	pg_result_free(&bal_res);
@@ -3531,6 +3550,18 @@ static int handle_experience_monetize(const creator_state *st, const hw_app_http
 	int is_badge = (strcmp(kind, "badges") == 0);
 	if (!is_pass && !is_prod && !is_badge) return 0;
 
+	// Gate unsupported HTTP methods before auth/DB checks (RFC 9110 405).
+	if (item_id == 0) {
+		if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "POST") != 0) {
+			return resp_405(resp, "GET, POST");
+		}
+	} else {
+		if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "PATCH") != 0 &&
+		    strcmp(req->method, "PUT") != 0 && strcmp(req->method, "DELETE") != 0) {
+			return resp_405(resp, "GET, PATCH, PUT, DELETE");
+		}
+	}
+
 	char pid_s[32];
 	snprintf(pid_s, sizeof(pid_s), "%" PRId64, place_id);
 
@@ -3996,7 +4027,12 @@ static void oc_record_place_ver(creator_state *st, int64_t place_id, const char 
 		}
 	}
 	if (st->place_ver_count == st->place_ver_cap) {
+		if (st->place_ver_cap >= OC_MAX_PLACE_VERS) {
+			pthread_mutex_unlock(&st->oc_mu);
+			return;
+		}
 		size_t ncap = st->place_ver_cap ? st->place_ver_cap * 2 : 16;
+		if (ncap > OC_MAX_PLACE_VERS) ncap = OC_MAX_PLACE_VERS;
 		oc_place_ver *nv = realloc(st->place_vers, ncap * sizeof(*nv));
 		if (!nv) {
 			pthread_mutex_unlock(&st->oc_mu);
@@ -4027,7 +4063,9 @@ static oc_std_entry *oc_find_std(creator_state *st, int64_t uid, const char *ds,
 	}
 	if (!create) return NULL;
 	if (st->std_count == st->std_cap) {
+		if (st->std_cap >= OC_MAX_STD_ENTRIES) return NULL;
 		size_t ncap = st->std_cap ? st->std_cap * 2 : 32;
+		if (ncap > OC_MAX_STD_ENTRIES) ncap = OC_MAX_STD_ENTRIES;
 		oc_std_entry *ne = realloc(st->std_entries, ncap * sizeof(*ne));
 		if (!ne) return NULL;
 		st->std_entries = ne;
@@ -4406,7 +4444,9 @@ static oc_ord_entry *oc_find_ord(creator_state *st, int64_t uid, const char *ds,
 	}
 	if (!create) return NULL;
 	if (st->ord_count == st->ord_cap) {
+		if (st->ord_cap >= OC_MAX_ORD_ENTRIES) return NULL;
 		size_t ncap = st->ord_cap ? st->ord_cap * 2 : 32;
+		if (ncap > OC_MAX_ORD_ENTRIES) ncap = OC_MAX_ORD_ENTRIES;
 		oc_ord_entry *ne = realloc(st->ord_entries, ncap * sizeof(*ne));
 		if (!ne) return NULL;
 		st->ord_entries = ne;
@@ -4501,15 +4541,17 @@ static int handle_oc_ord_datastores(creator_state *st, const hw_app_http_req *re
 			size_t lcnt = 0;
 			if (st->ord_count > 0) {
 				list = malloc(st->ord_count * sizeof(*list));
-				if (list) {
-					for (size_t i = 0; i < st->ord_count; i++) {
-						const oc_ord_entry *e = &st->ord_entries[i];
-						if (e->universe_id == uid && strcmp(e->datastore, ds) == 0 && strcmp(e->scope, scope) == 0) {
-							list[lcnt++] = e;
-						}
-					}
-					if (lcnt > 1) qsort(list, lcnt, sizeof(*list), asc ? oc_ord_cmp_asc : oc_ord_cmp_desc);
+				if (!list) {
+					pthread_mutex_unlock(&st->oc_mu);
+					return resp_err(resp, 500, "out of memory");
 				}
+				for (size_t i = 0; i < st->ord_count; i++) {
+					const oc_ord_entry *e = &st->ord_entries[i];
+					if (e->universe_id == uid && strcmp(e->datastore, ds) == 0 && strcmp(e->scope, scope) == 0) {
+						list[lcnt++] = e;
+					}
+				}
+				if (lcnt > 1) qsort(list, lcnt, sizeof(*list), asc ? oc_ord_cmp_asc : oc_ord_cmp_desc);
 			}
 			hw_buf b;
 			hw_buf_init(&b);

@@ -67,6 +67,15 @@ static void pg_result_free(hw_app_pg_result *res) {
 	res->col_count = 0;
 }
 
+static const char *row_col(const hw_app_pg_row *r, size_t idx, const char *fallback) {
+	if (!r || !r->cols || idx >= r->col_count || !r->cols[idx]) return fallback;
+	return r->cols[idx];
+}
+
+static int pg_is_missing_relation(const char *err) {
+	return err && err[0] != '\0' && (strstr(err, "does not exist") != NULL || strstr(err, "42P01") != NULL);
+}
+
 static int pg_exec(hw_app_pg_pool *pg, const char *sql, int nparams, const char *const *params, hw_app_pg_result *out) {
 	if (!pg || !pg->ops || !pg->ops->exec_params) {
 		if (out) {
@@ -2371,7 +2380,7 @@ static int handle_patch_entry(const catalog_state *st, const hw_app_http_req *re
 			return resp_err(resp, 404, "catalog entry not found");
 		}
 		int64_t owner_id = 0;
-		if (chk.rows[0].cols[0]) (void)parse_i64(chk.rows[0].cols[0], &owner_id);
+		(void)parse_i64(row_col(&chk.rows[0], 0, "0"), &owner_id);
 		pg_result_free(&chk);
 		if (owner_id != sess.account_id && !sess.is_admin) {
 			return resp_err(resp, 403, "not authorized to modify this placeId");
@@ -2511,10 +2520,10 @@ static int handle_vote_entry(const catalog_state *st, const hw_app_http_req *req
 		return resp_err(resp, 404, "catalog entry not found");
 	}
 	int64_t upvotes = 0, downvotes = 0, local_upvotes = 0, local_downvotes = 0;
-	if (res.rows[0].cols[0]) (void)parse_i64(res.rows[0].cols[0], &upvotes);
-	if (res.rows[0].cols[1]) (void)parse_i64(res.rows[0].cols[1], &downvotes);
-	if (res.rows[0].cols[2]) (void)parse_i64(res.rows[0].cols[2], &local_upvotes);
-	if (res.rows[0].cols[3]) (void)parse_i64(res.rows[0].cols[3], &local_downvotes);
+	(void)parse_i64(row_col(&res.rows[0], 0, "0"), &upvotes);
+	(void)parse_i64(row_col(&res.rows[0], 1, "0"), &downvotes);
+	(void)parse_i64(row_col(&res.rows[0], 2, "0"), &local_upvotes);
+	(void)parse_i64(row_col(&res.rows[0], 3, "0"), &local_downvotes);
 	pg_result_free(&res);
 
 	const char *p_pa[2] = {pid_str, aid_str};
@@ -2527,7 +2536,7 @@ static int handle_vote_entry(const catalog_state *st, const hw_app_http_req *req
 		return resp_err(resp, 500, "failed to read previous vote");
 	}
 	int64_t prev_vote = 0;
-	if (res.row_count > 0 && res.rows[0].cols[0]) (void)parse_i64(res.rows[0].cols[0], &prev_vote);
+	if (res.row_count > 0) (void)parse_i64(row_col(&res.rows[0], 0, "0"), &prev_vote);
 	pg_result_free(&res);
 
 	if (prev_vote != vote) {
@@ -2576,10 +2585,10 @@ static int handle_vote_entry(const catalog_state *st, const hw_app_http_req *req
 			tx_rollback_and_release(st->pg, conn);
 			return resp_err(resp, 500, "failed to update vote counters");
 		}
-		if (res.rows[0].cols[0]) (void)parse_i64(res.rows[0].cols[0], &upvotes);
-		if (res.rows[0].cols[1]) (void)parse_i64(res.rows[0].cols[1], &downvotes);
-		if (res.rows[0].cols[2]) (void)parse_i64(res.rows[0].cols[2], &local_upvotes);
-		if (res.rows[0].cols[3]) (void)parse_i64(res.rows[0].cols[3], &local_downvotes);
+		(void)parse_i64(row_col(&res.rows[0], 0, "0"), &upvotes);
+		(void)parse_i64(row_col(&res.rows[0], 1, "0"), &downvotes);
+		(void)parse_i64(row_col(&res.rows[0], 2, "0"), &local_upvotes);
+		(void)parse_i64(row_col(&res.rows[0], 3, "0"), &local_downvotes);
 		pg_result_free(&res);
 	}
 
@@ -2646,8 +2655,8 @@ static int handle_favorite_entry(const catalog_state *st, const hw_app_http_req 
 		return resp_err(resp, 404, "catalog entry not found");
 	}
 	int64_t fav_count = 0, local_favs = 0;
-	if (res.rows[0].cols[0]) (void)parse_i64(res.rows[0].cols[0], &fav_count);
-	if (res.rows[0].cols[1]) (void)parse_i64(res.rows[0].cols[1], &local_favs);
+	(void)parse_i64(row_col(&res.rows[0], 0, "0"), &fav_count);
+	(void)parse_i64(row_col(&res.rows[0], 1, "0"), &local_favs);
 	pg_result_free(&res);
 
 	const char *p_pa[2] = {pid_str, aid_str};
@@ -2692,8 +2701,8 @@ static int handle_favorite_entry(const catalog_state *st, const hw_app_http_req 
 			tx_rollback_and_release(st->pg, conn);
 			return resp_err(resp, 500, "failed to update favorites count");
 		}
-		if (res.rows[0].cols[0]) (void)parse_i64(res.rows[0].cols[0], &fav_count);
-		if (res.rows[0].cols[1]) (void)parse_i64(res.rows[0].cols[1], &local_favs);
+		(void)parse_i64(row_col(&res.rows[0], 0, "0"), &fav_count);
+		(void)parse_i64(row_col(&res.rows[0], 1, "0"), &local_favs);
 		pg_result_free(&res);
 	}
 
@@ -2789,8 +2798,7 @@ static int handle_visit_entry(const catalog_state *st, const char *id_str, hw_ap
 	}
 	char out[192];
 	snprintf(out, sizeof(out), "{\"placeId\":%" PRId64 ",\"visits\":%s,\"popularityScore\":%s,\"localVisits\":%s}",
-	         place_id, res.rows[0].cols[0] ? res.rows[0].cols[0] : "0", res.rows[0].cols[1] ? res.rows[0].cols[1] : "0",
-	         res.rows[0].cols[2] ? res.rows[0].cols[2] : "0");
+	         place_id, row_col(&res.rows[0], 0, "0"), row_col(&res.rows[0], 1, "0"), row_col(&res.rows[0], 2, "0"));
 	pg_result_free(&res);
 	hw_app_http_resp_set_json(resp, 200, out);
 	return 1;
@@ -2830,7 +2838,7 @@ static int check_entry_owner(const catalog_state *st, int64_t place_id, const hw
 		return resp_err(resp, 404, "catalog entry not found");
 	}
 	int64_t owner_id = 0;
-	if (chk.rows[0].cols[0]) (void)parse_i64(chk.rows[0].cols[0], &owner_id);
+	(void)parse_i64(row_col(&chk.rows[0], 0, "0"), &owner_id);
 	pg_result_free(&chk);
 	if (owner_id != sess->account_id && !sess->is_admin) {
 		return resp_err(resp, 403, "not authorized to modify this placeId");
@@ -2864,6 +2872,7 @@ static int handle_list_passes(const catalog_state *st, const char *id_str, hw_ap
 	if (buf_puts(&b, hdr) != 0) goto fail;
 	for (size_t i = 0; i < res.row_count; i++) {
 		const hw_app_pg_row *r = &res.rows[i];
+		if (r->col_count < 9) continue;
 		int fs = (r->cols[7] && (r->cols[7][0] == 't' || r->cols[7][0] == '1'));
 		if (i > 0 && buf_putc(&b, ',') != 0) goto fail;
 		if (buf_puts(&b, "{\"passId\":") != 0 || buf_puts(&b, r->cols[0] ? r->cols[0] : "0") != 0 ||
@@ -2947,13 +2956,13 @@ static int handle_create_pass(const catalog_state *st, const hw_app_http_req *re
 	}
 	hw_buf b;
 	hw_buf_init(&b);
-	if (buf_puts(&b, "{\"passId\":") != 0 || buf_puts(&b, res.rows[0].cols[0] ? res.rows[0].cols[0] : "0") != 0 ||
+	if (buf_puts(&b, "{\"passId\":") != 0 || buf_puts(&b, row_col(&res.rows[0], 0, "0")) != 0 ||
 	    buf_puts(&b, ",\"placeId\":") != 0 || buf_puts(&b, pid_s) != 0 || buf_puts(&b, ",\"name\":") != 0 ||
 	    buf_json_str(&b, name) != 0 || buf_puts(&b, ",\"description\":") != 0 || buf_json_str(&b, desc) != 0 ||
 	    buf_puts(&b, ",\"iconUrl\":") != 0 || buf_json_str(&b, icon) != 0 || buf_puts(&b, ",\"priceUnits\":") != 0 ||
 	    buf_puts(&b, pr_s) != 0 || buf_puts(&b, ",\"isForSale\":") != 0 ||
 	    buf_puts(&b, is_for_sale ? "true" : "false") != 0 || buf_puts(&b, ",\"createdAt\":") != 0 ||
-	    buf_json_str(&b, res.rows[0].cols[1] ? res.rows[0].cols[1] : "") != 0 || buf_putc(&b, '}') != 0) {
+	    buf_json_str(&b, row_col(&res.rows[0], 1, "")) != 0 || buf_putc(&b, '}') != 0) {
 		pg_result_free(&res);
 		hw_buf_free(&b);
 		return -1;
@@ -2990,6 +2999,7 @@ static int handle_list_dev_products(const catalog_state *st, const char *id_str,
 	if (buf_puts(&b, hdr) != 0) goto fail;
 	for (size_t i = 0; i < res.row_count; i++) {
 		const hw_app_pg_row *r = &res.rows[i];
+		if (r->col_count < 9) continue;
 		int fs = (r->cols[7] && (r->cols[7][0] == 't' || r->cols[7][0] == '1'));
 		if (i > 0 && buf_putc(&b, ',') != 0) goto fail;
 		if (buf_puts(&b, "{\"productId\":") != 0 || buf_puts(&b, r->cols[0] ? r->cols[0] : "0") != 0 ||
@@ -3073,13 +3083,13 @@ static int handle_create_dev_product(const catalog_state *st, const hw_app_http_
 	}
 	hw_buf b;
 	hw_buf_init(&b);
-	if (buf_puts(&b, "{\"productId\":") != 0 || buf_puts(&b, res.rows[0].cols[0] ? res.rows[0].cols[0] : "0") != 0 ||
+	if (buf_puts(&b, "{\"productId\":") != 0 || buf_puts(&b, row_col(&res.rows[0], 0, "0")) != 0 ||
 	    buf_puts(&b, ",\"placeId\":") != 0 || buf_puts(&b, pid_s) != 0 || buf_puts(&b, ",\"name\":") != 0 ||
 	    buf_json_str(&b, name) != 0 || buf_puts(&b, ",\"description\":") != 0 || buf_json_str(&b, desc) != 0 ||
 	    buf_puts(&b, ",\"iconUrl\":") != 0 || buf_json_str(&b, icon) != 0 || buf_puts(&b, ",\"priceUnits\":") != 0 ||
 	    buf_puts(&b, pr_s) != 0 || buf_puts(&b, ",\"isForSale\":") != 0 ||
 	    buf_puts(&b, is_for_sale ? "true" : "false") != 0 || buf_puts(&b, ",\"createdAt\":") != 0 ||
-	    buf_json_str(&b, res.rows[0].cols[1] ? res.rows[0].cols[1] : "") != 0 || buf_putc(&b, '}') != 0) {
+	    buf_json_str(&b, row_col(&res.rows[0], 1, "")) != 0 || buf_putc(&b, '}') != 0) {
 		pg_result_free(&res);
 		hw_buf_free(&b);
 		return -1;
@@ -3115,6 +3125,7 @@ static int handle_list_badges(const catalog_state *st, const char *id_str, hw_ap
 	if (buf_puts(&b, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[") != 0) goto fail;
 	for (size_t i = 0; i < res.row_count; i++) {
 		const hw_app_pg_row *r = &res.rows[i];
+		if (r->col_count < 9) continue;
 		int en = (r->cols[5] && (r->cols[5][0] == 't' || r->cols[5][0] == '1'));
 		if (i > 0 && buf_putc(&b, ',') != 0) goto fail;
 		if (buf_puts(&b, "{\"id\":") != 0 || buf_puts(&b, r->cols[0] ? r->cols[0] : "0") != 0 ||
@@ -3192,13 +3203,13 @@ static int handle_create_badge(const catalog_state *st, const hw_app_http_req *r
 	}
 	hw_buf b;
 	hw_buf_init(&b);
-	if (buf_puts(&b, "{\"id\":") != 0 || buf_puts(&b, res.rows[0].cols[0] ? res.rows[0].cols[0] : "0") != 0 ||
+	if (buf_puts(&b, "{\"id\":") != 0 || buf_puts(&b, row_col(&res.rows[0], 0, "0")) != 0 ||
 	    buf_puts(&b, ",\"placeId\":") != 0 || buf_puts(&b, pid_s) != 0 || buf_puts(&b, ",\"name\":") != 0 ||
 	    buf_json_str(&b, name) != 0 || buf_puts(&b, ",\"description\":") != 0 || buf_json_str(&b, desc) != 0 ||
 	    buf_puts(&b, ",\"iconUrl\":") != 0 || buf_json_str(&b, icon) != 0 || buf_puts(&b, ",\"enabled\":") != 0 ||
 	    buf_puts(&b, enabled ? "true" : "false") != 0 ||
 	    buf_puts(&b, ",\"statistics\":{\"awardedCount\":0},\"created\":") != 0 ||
-	    buf_json_str(&b, res.rows[0].cols[1] ? res.rows[0].cols[1] : "") != 0 || buf_putc(&b, '}') != 0) {
+	    buf_json_str(&b, row_col(&res.rows[0], 1, "")) != 0 || buf_putc(&b, '}') != 0) {
 		pg_result_free(&res);
 		hw_buf_free(&b);
 		return -1;
@@ -3263,8 +3274,8 @@ static int handle_award_badge(const catalog_state *st, const hw_app_http_req *re
 		return resp_err(resp, 404, "badge not found");
 	}
 	int64_t author_id = 0, awarded_cnt = 0;
-	if (res.rows[0].cols[0]) (void)parse_i64(res.rows[0].cols[0], &author_id);
-	if (res.rows[0].cols[1]) (void)parse_i64(res.rows[0].cols[1], &awarded_cnt);
+	(void)parse_i64(row_col(&res.rows[0], 0, "0"), &author_id);
+	(void)parse_i64(row_col(&res.rows[0], 1, "0"), &awarded_cnt);
 	pg_result_free(&res);
 
 	if (author_id != sess.account_id && !sess.is_admin) {
@@ -3295,7 +3306,7 @@ static int handle_award_badge(const catalog_state *st, const hw_app_http_req *re
 			tx_rollback_and_release(st->pg, conn);
 			return resp_err(resp, 500, "failed to increment badge count");
 		}
-		if (res.rows[0].cols[0]) (void)parse_i64(res.rows[0].cols[0], &awarded_cnt);
+		(void)parse_i64(row_col(&res.rows[0], 0, "0"), &awarded_cnt);
 		pg_result_free(&res);
 	}
 
@@ -3894,6 +3905,10 @@ static int handle_manage_pass(const catalog_state *st, const hw_app_http_req *re
 		return resp_err(resp, 404, "pass not found or not owned");
 	}
 	const hw_app_pg_row *r = &res.rows[0];
+	if (r->col_count < 7) {
+		pg_result_free(&res);
+		return resp_err(resp, 500, "malformed pass row");
+	}
 	int fs = (r->cols[6] && (r->cols[6][0] == 't' || r->cols[6][0] == '1'));
 	hw_buf b;
 	hw_buf_init(&b);
@@ -4000,6 +4015,10 @@ static int handle_manage_dev_product(const catalog_state *st, const hw_app_http_
 		return resp_err(resp, 404, "dev product not found or not owned");
 	}
 	const hw_app_pg_row *r = &res.rows[0];
+	if (r->col_count < 7) {
+		pg_result_free(&res);
+		return resp_err(resp, 500, "malformed pass row");
+	}
 	int fs = (r->cols[6] && (r->cols[6][0] == 't' || r->cols[6][0] == '1'));
 	hw_buf b;
 	hw_buf_init(&b);
@@ -4100,6 +4119,10 @@ static int handle_manage_badge(const catalog_state *st, const hw_app_http_req *r
 		return resp_err(resp, 404, "badge not found or not owned");
 	}
 	const hw_app_pg_row *r = &res.rows[0];
+	if (r->col_count < 7) {
+		pg_result_free(&res);
+		return resp_err(resp, 500, "malformed badge row");
+	}
 	int en = (r->cols[5] && (r->cols[5][0] == 't' || r->cols[5][0] == '1'));
 	hw_buf b;
 	hw_buf_init(&b);
@@ -4185,7 +4208,7 @@ static int handle_sync_presence(const catalog_state *st, const hw_app_http_req *
 	}
 	char out[128];
 	snprintf(out, sizeof(out), "{\"placeId\":%" PRId64 ",\"activePlayers\":%s,\"activeRooms\":%s}", place_id,
-	         res.rows[0].cols[0] ? res.rows[0].cols[0] : "0", res.rows[0].cols[1] ? res.rows[0].cols[1] : "0");
+	         row_col(&res.rows[0], 0, "0"), row_col(&res.rows[0], 1, "0"));
 	pg_result_free(&res);
 	hw_app_http_resp_set_json(resp, 200, out);
 	return 1;
@@ -4234,8 +4257,8 @@ static int handle_follow_entry(const catalog_state *st, const hw_app_http_req *r
 		return resp_err(resp, 404, "catalog entry not found");
 	}
 	int64_t fcount = 0, local_followers = 0;
-	if (res.rows[0].cols[0]) (void)parse_i64(res.rows[0].cols[0], &fcount);
-	if (res.rows[0].cols[1]) (void)parse_i64(res.rows[0].cols[1], &local_followers);
+	(void)parse_i64(row_col(&res.rows[0], 0, "0"), &fcount);
+	(void)parse_i64(row_col(&res.rows[0], 1, "0"), &local_followers);
 	pg_result_free(&res);
 
 	const char *p_pa[2] = {pid_s, aid_s};
@@ -4280,8 +4303,8 @@ static int handle_follow_entry(const catalog_state *st, const hw_app_http_req *r
 			tx_rollback_and_release(st->pg, conn);
 			return resp_err(resp, 500, "failed to update followers count");
 		}
-		if (res.rows[0].cols[0]) (void)parse_i64(res.rows[0].cols[0], &fcount);
-		if (res.rows[0].cols[1]) (void)parse_i64(res.rows[0].cols[1], &local_followers);
+		(void)parse_i64(row_col(&res.rows[0], 0, "0"), &fcount);
+		(void)parse_i64(row_col(&res.rows[0], 1, "0"), &local_followers);
 		pg_result_free(&res);
 	}
 
@@ -4412,15 +4435,15 @@ static int handle_create_event(const catalog_state *st, const hw_app_http_req *r
 
 	hw_buf b;
 	hw_buf_init(&b);
-	if (buf_puts(&b, "{\"id\":") != 0 || buf_json_str(&b, res.rows[0].cols[0] ? res.rows[0].cols[0] : "0") != 0 ||
+	if (buf_puts(&b, "{\"id\":") != 0 || buf_json_str(&b, row_col(&res.rows[0], 0, "0")) != 0 ||
 	    buf_puts(&b, ",\"placeId\":") != 0 || buf_puts(&b, pid_s) != 0 || buf_puts(&b, ",\"title\":") != 0 ||
 	    buf_json_str(&b, title) != 0 || buf_puts(&b, ",\"subtitle\":") != 0 || buf_json_str(&b, subtitle) != 0 ||
 	    buf_puts(&b, ",\"description\":") != 0 || buf_json_str(&b, desc) != 0 ||
 	    buf_puts(&b, ",\"eventTime\":{\"startUtc\":") != 0 ||
-	    buf_json_str(&b, res.rows[0].cols[1] ? res.rows[0].cols[1] : "") != 0 || buf_puts(&b, ",\"endUtc\":") != 0 ||
-	    buf_json_str(&b, res.rows[0].cols[2] ? res.rows[0].cols[2] : "") != 0 ||
+	    buf_json_str(&b, row_col(&res.rows[0], 1, "")) != 0 || buf_puts(&b, ",\"endUtc\":") != 0 ||
+	    buf_json_str(&b, row_col(&res.rows[0], 2, "")) != 0 ||
 	    buf_puts(&b, "},\"eventStatus\":\"active\",\"createdUtc\":") != 0 ||
-	    buf_json_str(&b, res.rows[0].cols[3] ? res.rows[0].cols[3] : "") != 0 || buf_putc(&b, '}') != 0) {
+	    buf_json_str(&b, row_col(&res.rows[0], 3, "")) != 0 || buf_putc(&b, '}') != 0) {
 		pg_result_free(&res);
 		hw_buf_free(&b);
 		return -1;
@@ -6268,7 +6291,7 @@ static int handle_v1_asset_favorites_count(const catalog_state *st, const char *
 		pg_result_free(&res);
 		return resp_err(resp, 500, "favorites count lookup failed");
 	}
-	const char *cnt = (res.row_count > 0 && res.rows[0].cols[0]) ? res.rows[0].cols[0] : "0";
+	const char *cnt = (res.row_count > 0) ? row_col(&res.rows[0], 0, "0") : "0";
 	hw_buf b;
 	hw_buf_init(&b);
 	if (buf_puts(&b, cnt) != 0) {
@@ -6500,7 +6523,7 @@ static int handle_v1_user_asset_favorite(const catalog_state *st, const char *ui
 	if (res.row_count == 0) {
 		if (buf_puts(&b, "null") != 0) goto fail;
 	} else {
-		const char *created = res.rows[0].cols[0] ? res.rows[0].cols[0] : "";
+		const char *created = row_col(&res.rows[0], 0, "");
 		if (buf_puts(&b, "{\"userId\":") != 0 || buf_puts(&b, uid_s) != 0 || buf_puts(&b, ",\"assetId\":") != 0 ||
 		    buf_puts(&b, aid_s) != 0 || buf_puts(&b, ",\"created\":") != 0 || buf_json_str(&b, created) != 0 ||
 		    buf_putc(&b, '}') != 0) {
@@ -6547,12 +6570,12 @@ static int handle_v1_user_asset_favorite_mutate(const catalog_state *st, const h
 		pg_result_free(&lookup);
 		return resp_err(resp, 500, "catalog asset lookup failed");
 	}
-	if (lookup.row_count == 0 || !lookup.rows[0].cols[0]) {
+	if (lookup.row_count == 0 || row_col(&lookup.rows[0], 0, NULL) == NULL) {
 		pg_result_free(&lookup);
 		return resp_err(resp, 404, "catalog asset not found");
 	}
 	char pid_s[32];
-	snprintf(pid_s, sizeof(pid_s), "%s", lookup.rows[0].cols[0]);
+	snprintf(pid_s, sizeof(pid_s), "%s", row_col(&lookup.rows[0], 0, "0"));
 	pg_result_free(&lookup);
 
 	return handle_favorite_entry(st, req, pid_s, add, resp);
@@ -6664,10 +6687,16 @@ static int handle_v1_user_outfits(const catalog_state *st, const char *id_str, h
 
 	hw_app_pg_result res;
 	memset(&res, 0, sizeof(res));
-	int qok = (pg_exec(st->pg,
-	                   "SELECT outfit_id::text, name FROM roblox_avatar_outfits "
-	                   "WHERE account_id = $1::bigint ORDER BY outfit_id DESC LIMIT 50",
-	                   1, params, &res) == 0);
+	int qrc = pg_exec(st->pg,
+	                  "SELECT outfit_id::text, name FROM roblox_avatar_outfits "
+	                  "WHERE account_id = $1::bigint ORDER BY outfit_id DESC LIMIT 50",
+	                  1, params, &res);
+	int qok = (qrc == 0);
+	if (!qok && !pg_is_missing_relation(res.err)) {
+		HW_WARN("roblox_catalog", "user outfits query failed: %s", res.err);
+		pg_result_free(&res);
+		return resp_err(resp, 500, "outfits query failed");
+	}
 
 	hw_buf b;
 	hw_buf_init(&b);
@@ -6874,8 +6903,10 @@ static int handle_v1_outfit_details(const catalog_state *st, const char *id_str,
 	            "SELECT outfit_id::text, name, rig_type, body_colors_json, scales_json, wearing_json "
 	            "FROM roblox_avatar_outfits WHERE outfit_id = $1::bigint LIMIT 1",
 	            1, params, &res) != 0) {
+		int missing = pg_is_missing_relation(res.err);
+		if (!missing) HW_WARN("roblox_catalog", "outfit details query failed: %s", res.err);
 		pg_result_free(&res);
-		return resp_err(resp, 404, "outfit not found");
+		return resp_err(resp, missing ? 404 : 500, missing ? "outfit not found" : "outfit lookup failed");
 	}
 	if (res.row_count == 0 || res.rows[0].col_count < 6) {
 		pg_result_free(&res);
@@ -7004,10 +7035,19 @@ static int catalog_on_http(void *state, const hw_app_http_req *req, hw_app_http_
 	}
 
 	int is_head = (strcmp(req->method, "HEAD") == 0);
-	if ((strcmp(req->method, "GET") == 0 || is_head) && strcmp(sub, "/health") == 0) {
+	int is_get = (strcmp(req->method, "GET") == 0);
+	int is_post = (strcmp(req->method, "POST") == 0);
+	int is_patch = (strcmp(req->method, "PATCH") == 0);
+	int is_put = (strcmp(req->method, "PUT") == 0);
+	int is_delete = (strcmp(req->method, "DELETE") == 0);
+	if (!is_get && !is_head && !is_post && !is_patch && !is_put && !is_delete) {
+		return resp_err(resp, 405, "method not allowed");
+	}
+
+	if ((is_get || is_head) && strcmp(sub, "/health") == 0) {
 		return finalize_head_resp(resp, handle_health(st, resp), is_head);
 	}
-	if (strcmp(req->method, "GET") == 0 || is_head) {
+	if (is_get || is_head) {
 		if (strcmp(sub, "/v1/categories") == 0 || strcmp(sub, "/categories") == 0) {
 			return handle_v1_categories(resp, is_head);
 		}

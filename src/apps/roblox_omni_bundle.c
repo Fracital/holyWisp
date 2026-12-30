@@ -1254,7 +1254,12 @@ static int ensure_cache_fresh(omni_state *st) {
 // ---- HTTP Handlers ----------------------------------------------------------------------------
 
 static int handle_omni_bundle(omni_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
-	if (ensure_cache_fresh(st) != 0) return -1;
+	if (ensure_cache_fresh(st) != 0) {
+		add_extra_header(resp, "Cache-Control: no-store");
+		add_extra_header(resp, "X-Content-Type-Options: nosniff");
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"bundle cache unavailable\"}");
+		return 1;
+	}
 
 	// Collect optional live rooms and authenticated user summary.
 	hw_roblox_omni_rooms_fn rooms_fn = NULL;
@@ -1276,23 +1281,29 @@ static int handle_omni_bundle(omni_state *st, const hw_app_http_req *req, hw_app
 	hw_roblox_account_session sess;
 	memset(&sess, 0, sizeof(sess));
 	int has_user = 0;
+	int sess_db_err = 0;
 	if (sess_fn) {
 		char serr[128] = {0};
-		if (sess_fn(req, st->pg, &sess, serr, sizeof(serr)) > 0 && sess.account_id > 0) {
+		int s_rc = sess_fn(req, st->pg, &sess, serr, sizeof(serr));
+		if (s_rc > 0 && sess.account_id > 0) {
 			has_user = 1;
+		} else if (s_rc < 0) {
+			// Session store error: never mark response publicly cacheable as anonymous.
+			sess_db_err = 1;
 		}
 	}
 
 	const char *inm = find_req_header(req, "If-None-Match");
 
 	// Fast path: anonymous + no active rooms -> serve pre-cached payload with zero serialization.
-	if (room_count == 0 && !has_user) {
+	if (room_count == 0 && !has_user && !sess_db_err) {
 		for (int attempt = 0; attempt < 2; attempt++) {
 			pthread_rwlock_rdlock(&st->lock);
 			if (!st->anon_json) {
 				pthread_rwlock_unlock(&st->lock);
 				if (attempt == 0 && ensure_cache_fresh(st) == 0) continue;
 				add_extra_header(resp, "Cache-Control: no-store");
+				add_extra_header(resp, "X-Content-Type-Options: nosniff");
 				hw_app_http_resp_set_json(resp, 503, "{\"error\":\"bundle cache unavailable\"}");
 				return 1;
 			}
@@ -1429,8 +1440,9 @@ static int handle_omni_bundle(omni_state *st, const hw_app_http_req *req, hw_app
 	compute_etag((const char *)b.data, b.len, etag);
 	char etag_hdr[96];
 	snprintf(etag_hdr, sizeof(etag_hdr), "ETag: %s", etag);
-	const char *cc = has_user ? "Cache-Control: private, max-age=15, stale-while-revalidate=60"
-	                          : "Cache-Control: public, max-age=15, stale-while-revalidate=60";
+	const char *cc = sess_db_err ? "Cache-Control: no-store"
+	                             : (has_user ? "Cache-Control: private, max-age=15, stale-while-revalidate=60"
+	                                         : "Cache-Control: public, max-age=15, stale-while-revalidate=60");
 
 	if (etag_matches(inm, etag)) {
 		hw_buf_free(&b);
@@ -1505,6 +1517,7 @@ static int handle_perf_collect_device(const hw_app_http_req *req, hw_app_http_re
 	if (strcmp(req->method, "POST") != 0) {
 		add_extra_header(resp, "Allow: POST, OPTIONS");
 		add_extra_header(resp, "Cache-Control: no-store");
+		add_extra_header(resp, "X-Content-Type-Options: nosniff");
 		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}");
 		return 1;
 	}

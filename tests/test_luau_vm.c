@@ -1344,6 +1344,85 @@ static void test_wave16_gameplay(void) {
 	fflush(stdout);
 }
 
+static void test_wave17_gameplay(void) {
+	hw_luau_vm *vm1 = hw_luau_vm_new(NULL);
+	hw_luau_vm *vm2 = hw_luau_vm_new(NULL);
+	CHECK(vm1 != NULL && vm2 != NULL, "vms created");
+	CHECK_EQ(hw_luau_roblox_register(vm1), 0);
+	CHECK_EQ(hw_luau_roblox_register(vm2), 0);
+
+	hw_luau_val plr = hw_luau_roblox_add_player(vm1, 7777, "PathTester");
+	CHECK_EQ(plr.type, HW_LUAU_TABLE);
+
+	const char *s1 = "local wall = Instance.new('Part', workspace)\n"
+	                 "wall.Name = 'Wall'\n"
+	                 "wall.Anchored = true\n"
+	                 "wall.CanCollide = true\n"
+	                 "wall.Position = Vector3.new(0, 5, 0)\n"
+	                 "wall.Size = Vector3.new(2, 10, 16)\n"
+	                 "local pfs = game:GetService('PathfindingService')\n"
+	                 "local path = pfs:CreatePath({AgentRadius = 2, AgentHeight = 5})\n"
+	                 "path:ComputeAsync(Vector3.new(-10, 2, 0), Vector3.new(10, 2, 0))\n"
+	                 "PF_OK = (path.Status == Enum.PathStatus.Success)\n"
+	                 "local wps = path:GetWaypoints()\n"
+	                 "PF_COUNT = #wps\n"
+	                 "PF_AVOID = true\n"
+	                 "for i = 1, #wps do\n"
+	                 "  local pos = wps[i].Position\n"
+	                 "  if pos.X > -0.9 and pos.X < 0.9 and pos.Z > -7.9 and pos.Z < 7.9 then\n"
+	                 "    PF_AVOID = false\n"
+	                 "  end\n"
+	                 "end\n"
+	                 "PF_ACT_OK = (wps[1].Action == Enum.PathWaypointAction.Walk)\n"
+	                 "local ts = game:GetService('TextService')\n"
+	                 "local fr = ts:FilterStringAsync('hi\\x01\\x07there', 7777)\n"
+	                 "TF_OUT = fr:GetNonChatStringForBroadcastAsync()\n"
+	                 "TF_CHAT = fr:GetChatForUserAsync(7777)\n"
+	                 "UID_LIVE = game.Players:GetUserIdFromNameAsync('PathTester')\n"
+	                 "NAME_LIVE = game.Players:GetNameFromUserIdAsync(7777)\n"
+	                 "UID_MISS = game.Players:GetUserIdFromNameAsync('NobodyHere')\n"
+	                 "NAME_MISS = game.Players:GetNameFromUserIdAsync(987654)\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm1, s1, strlen(s1));
+	CHECK(rc == HW_LUAU_OK, "w17 vm1 exec failed: %s", hw_luau_vm_last_error(vm1));
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "PF_OK").as.b, 1);
+	CHECK(hw_luau_vm_get_global(vm1, "PF_COUNT").as.n > 2.0, "path routed around wall");
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "PF_AVOID").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm1, "PF_ACT_OK").as.b, 1);
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm1, "TF_OUT").as.s), "hithere") == 0,
+	      "TextService stripped control chars");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm1, "TF_CHAT").as.s), "hithere") == 0,
+	      "GetChatForUserAsync matched");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm1, "UID_LIVE").as.n, 7777.0, 1e-9), "live UserId lookup");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm1, "NAME_LIVE").as.s), "PathTester") == 0,
+	      "live Name lookup");
+	CHECK(hw_luau_vm_get_global(vm1, "UID_MISS").as.n > 0.0, "fallback UserId > 0");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm1, "NAME_MISS").as.s), "Player_987654") == 0,
+	      "fallback Name format");
+
+	// Cross-VM MessagingService pub/sub + Disconnect.
+	const char *s2 = "MSG_GOT = ''\n"
+	                 "MSG_CNT = 0\n"
+	                 "CONN = game:GetService('MessagingService'):SubscribeAsync('match_evt', function(m)\n"
+	                 "  MSG_GOT = m.Data\n"
+	                 "  MSG_CNT = MSG_CNT + 1\n"
+	                 "end)\n";
+	CHECK_EQ(hw_luau_vm_exec(vm2, s2, strlen(s2)), HW_LUAU_OK);
+	const char *pub = "game:GetService('MessagingService'):PublishAsync('match_evt', 'hello_room2')\n";
+	CHECK_EQ(hw_luau_vm_exec(vm1, pub, strlen(pub)), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm2, "MSG_CNT").as.n, 1.0, 1e-9), "vm2 received message");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm2, "MSG_GOT").as.s), "hello_room2") == 0,
+	      "vm2 message payload matched");
+	const char *disc = "CONN:Disconnect()\n";
+	CHECK_EQ(hw_luau_vm_exec(vm2, disc, strlen(disc)), HW_LUAU_OK);
+	CHECK_EQ(hw_luau_vm_exec(vm1, pub, strlen(pub)), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm2, "MSG_CNT").as.n, 1.0, 1e-9), "disconnected sub skipped");
+
+	hw_luau_vm_free(vm2);
+	hw_luau_vm_free(vm1);
+	printf("ok wave17_gameplay\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -1366,6 +1445,7 @@ int main(void) {
 	test_wave14_cs_tween_debris();
 	test_wave15_gameplay();
 	test_wave16_gameplay();
+	test_wave17_gameplay();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;

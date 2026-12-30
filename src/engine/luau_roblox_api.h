@@ -88,6 +88,10 @@ void hw_luau_roblox_set_place_id(hw_luau_vm *vm, uint64_t place_id);
 // Optionally bind a live hw_physics_world so Workspace:Raycast() queries real physics bodies.
 void hw_luau_roblox_set_physics_world(hw_luau_vm *vm, struct hw_physics_world *world);
 
+// Publish a JSON-encoded message to all in-process MessagingService subscribers for `topic`.
+// Returns the number of subscribers notified.
+int hw_luau_messaging_publish(const char *topic, const char *data_json);
+
 // Interactive object signal triggers.
 hw_luau_err hw_luau_roblox_fire_chatted(hw_luau_vm *vm, uint64_t user_id, const char *msg);
 hw_luau_err hw_luau_roblox_fire_click_detector(hw_luau_vm *vm, hw_luau_val detector, uint64_t user_id);
