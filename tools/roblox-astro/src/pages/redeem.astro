@@ -2,103 +2,1417 @@
 import Shell from '../layouts/Shell.astro';
 ---
 <Shell title="Redeem Roblox Codes" activePath="/redeem">
-  <div class="rbx-page-header">
+  <div class="rbx-redeem-page">
+  <div class="rbx-page-header rbx-redeem-header">
     <div>
       <h1 class="rbx-page-title">Redeem Roblox Codes</h1>
-      <p style="margin:4px 0 0;color:var(--rbx-text-muted);font-size:14px">
-        Enter your Gift Card PIN, virtual item code, or promotional code below.
+      <p class="rbx-redeem-subtitle">
+        Format and check a Gift Card PIN or promo code, claim your real daily Tix reward, and convert Tix to Robux.
       </p>
     </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <div class="rbx-redeem-header-actions">
       <a href="/giftcards" class="rbx-btn rbx-btn-sm">Gift Cards</a>
       <a href="/robux" class="rbx-btn rbx-btn-sm">Buy Robux</a>
+      <a href="/transactions" class="rbx-btn rbx-btn-sm">Transactions</a>
     </div>
   </div>
 
-  <div class="rbx-two-col">
-    <section class="rbx-panel">
-      <h2 style="margin:0 0 12px;font-size:18px">Enter Your Code</h2>
-
-      <div id="redeem-status" class="rbx-alert" hidden></div>
-
-      <form id="redeem-form">
-        <div class="rbx-field">
-          <label class="rbx-label" for="redeem-code-input">Code</label>
-          <input
-            id="redeem-code-input"
-            name="code"
-            class="rbx-input"
-            placeholder="XXXX-XXXX-XXXX"
-            autocomplete="off"
-            spellcheck="false"
-            required
-          />
+  <div class="rbx-redeem-grid">
+    <div class="rbx-redeem-main">
+      <section class="rbx-panel rbx-redeem-card">
+        <div class="rbx-redeem-card-head">
+          <h2 class="rbx-redeem-h2">Enter Your Code</h2>
+          <span id="redeem-code-meta" class="rbx-redeem-meta">0 / 16 chars</span>
         </div>
-        <p style="margin:0 0 14px;font-size:12px;color:var(--rbx-text-muted)">
-          By redeeming your code, you agree to the{' '}
-          <a href="/info/terms" style="color:var(--color-content-link)">Terms of Use</a>.
-        </p>
-        <button type="submit" class="rbx-btn rbx-btn-primary" style="width:100%">Redeem</button>
-      </form>
-    </section>
 
-    <aside style="display:flex;flex-direction:column;gap:16px">
-      <div class="rbx-panel">
-        <h3 style="margin:0 0 8px;font-size:16px">Your Account Balance</h3>
-        <div id="redeem-balance" style="font-size:26px;font-weight:700;margin-bottom:6px">— R$</div>
-        <p style="margin:0 0 12px;font-size:13px;color:var(--rbx-text-muted)">
-          Redeemed items appear directly in your Inventory and Avatar Editor.
+        <div id="redeem-status" class="rbx-alert" role="status" aria-live="polite" hidden></div>
+
+        <form id="redeem-form" novalidate>
+          <div class="rbx-field">
+            <label class="rbx-label" for="redeem-code-input">Gift Card PIN or Promo Code</label>
+            <div class="rbx-redeem-input-row">
+              <input
+                id="redeem-code-input"
+                name="code"
+                class="rbx-input rbx-redeem-code-input"
+                placeholder="XXXX-XXXX-XXXX-XXXX"
+                autocomplete="off"
+                autocapitalize="characters"
+                spellcheck="false"
+                maxlength="19"
+                inputmode="text"
+                required
+              />
+              <button type="button" id="redeem-paste-btn" class="rbx-btn rbx-btn-sm" title="Paste code from clipboard">
+                Paste
+              </button>
+              <button type="button" id="redeem-clear-btn" class="rbx-btn rbx-btn-sm" title="Clear code input" hidden>
+                Clear
+              </button>
+            </div>
+            <div id="redeem-format-hint" class="rbx-redeem-hint">
+              Letters and numbers only. Hyphens are added automatically every 4 characters.
+            </div>
+          </div>
+
+          <p class="rbx-redeem-terms">
+            By redeeming a code or reward, you agree to the{' '}
+            <a href="/info/terms" class="rbx-redeem-link">Terms of Use</a>.
+          </p>
+
+          <button type="submit" id="redeem-submit-btn" class="rbx-btn rbx-btn-primary rbx-redeem-full-btn">
+            Redeem Code
+          </button>
+        </form>
+      </section>
+
+      <section class="rbx-panel rbx-redeem-card">
+        <div class="rbx-redeem-card-head">
+          <div>
+            <h2 class="rbx-redeem-h2">Daily Tix &amp; Instant Exchange</h2>
+            <p class="rbx-redeem-card-sub">
+              Live server rewards backed by <code>roblox_tix.c</code> and <code>roblox_market.c</code>.
+            </p>
+          </div>
+          <span id="redeem-rate-pill" class="rbx-redeem-pill">Rate: —</span>
+        </div>
+
+        <div id="redeem-tix-status" class="rbx-alert" role="status" aria-live="polite" hidden></div>
+
+        <div class="rbx-redeem-tix-grid">
+          <div class="rbx-redeem-subcard">
+            <div class="rbx-redeem-subcard-title">Daily Tix Claim</div>
+            <div id="redeem-daily-info" class="rbx-redeem-subcard-desc">Sign in to check your daily reward status.</div>
+            <button type="button" id="redeem-daily-btn" class="rbx-btn rbx-btn-primary rbx-btn-sm rbx-redeem-full-btn" disabled>
+              Claim Daily Tix
+            </button>
+          </div>
+
+          <form id="redeem-exchange-form" class="rbx-redeem-subcard" novalidate>
+            <div class="rbx-redeem-subcard-title">Convert Tix to Robux</div>
+            <div class="rbx-redeem-exchange-row">
+              <input
+                id="redeem-exchange-input"
+                type="number"
+                min="1"
+                step="1"
+                class="rbx-input rbx-redeem-exchange-input"
+                placeholder="Tix amount"
+                inputmode="numeric"
+              />
+              <button type="button" id="redeem-exchange-max" class="rbx-btn rbx-btn-sm">Max</button>
+            </div>
+            <div id="redeem-exchange-preview" class="rbx-redeem-subcard-desc">
+              Enter Tix to preview Robux payout.
+            </div>
+            <button type="submit" id="redeem-exchange-btn" class="rbx-btn rbx-btn-sm rbx-redeem-full-btn" disabled>
+              Convert to Robux
+            </button>
+          </form>
+        </div>
+      </section>
+
+      <section class="rbx-panel rbx-redeem-card">
+        <div class="rbx-redeem-card-head">
+          <h2 class="rbx-redeem-h2">Recent Redemptions &amp; Credits</h2>
+          <div class="rbx-redeem-tabs" role="tablist" aria-label="Redemption history view">
+            <button
+              type="button"
+              role="tab"
+              id="redeem-tab-ledger"
+              class="rbx-redeem-tab"
+              aria-selected="true"
+              data-tab="ledger"
+            >
+              Credits &amp; Grants
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="redeem-tab-codes"
+              class="rbx-redeem-tab"
+              aria-selected="false"
+              data-tab="codes"
+            >
+              Checked Codes
+            </button>
+          </div>
+        </div>
+
+        <div id="redeem-panel-ledger" role="tabpanel" aria-labelledby="redeem-tab-ledger">
+          <div id="redeem-ledger-list" class="rbx-redeem-list">
+            <div class="rbx-redeem-empty">Loading recent credits...</div>
+          </div>
+        </div>
+
+        <div id="redeem-panel-codes" role="tabpanel" aria-labelledby="redeem-tab-codes" hidden>
+          <div class="rbx-redeem-codes-bar">
+            <span class="rbx-redeem-hint">Saved locally in this browser session history.</span>
+            <button type="button" id="redeem-clear-history" class="rbx-btn rbx-btn-sm">Clear Log</button>
+          </div>
+          <div id="redeem-codes-list" class="rbx-redeem-list">
+            <div class="rbx-redeem-empty">No codes checked yet.</div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <aside class="rbx-redeem-aside">
+      <div class="rbx-panel rbx-redeem-card">
+        <div class="rbx-redeem-card-head">
+          <h3 class="rbx-redeem-h3">Account Balances</h3>
+          <button type="button" id="redeem-refresh-btn" class="rbx-btn rbx-btn-sm">Refresh</button>
+        </div>
+
+        <div id="redeem-balance-error" class="rbx-alert rbx-alert-error" hidden></div>
+
+        <div class="rbx-redeem-bal-stack">
+          <div class="rbx-redeem-bal-box">
+            <span class="rbx-redeem-bal-label">Robux Balance</span>
+            <strong id="redeem-balance" class="rbx-redeem-bal-value">— R$</strong>
+          </div>
+          <div class="rbx-redeem-bal-box">
+            <span class="rbx-redeem-bal-label">Tix Balance</span>
+            <strong id="redeem-tix-balance" class="rbx-redeem-bal-value">— Tix</strong>
+          </div>
+        </div>
+
+        <p class="rbx-redeem-hint" style="margin:10px 0 12px">
+          Redeemed rewards and converted Tix update your Inventory, Avatar Editor, and top navigation bar immediately.
         </p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
+
+        <div class="rbx-redeem-quick-links">
           <a href="/inventory" class="rbx-btn rbx-btn-sm">Inventory</a>
           <a href="/my/avatar" class="rbx-btn rbx-btn-sm">Avatar Editor</a>
           <a href="/transactions" class="rbx-btn rbx-btn-sm">Transactions</a>
         </div>
       </div>
 
-      <div class="rbx-panel">
-        <h3 style="margin:0 0 8px;font-size:16px">How to Redeem</h3>
-        <ol style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--rbx-text-secondary)">
+      <div class="rbx-panel rbx-redeem-card">
+        <h3 class="rbx-redeem-h3" style="margin-bottom:8px">How to Redeem</h3>
+        <ol class="rbx-redeem-steps">
           <li>Sign in to your Roblox account.</li>
-          <li>Enter the code from your gift card or virtual item voucher.</li>
-          <li>Click <strong>Redeem</strong> to apply Robux or items to your account.</li>
+          <li>Enter a Gift Card PIN or promo code; hyphens format automatically.</li>
+          <li>Claim your daily Tix above and convert Tix to Robux directly on this page.</li>
+          <li>Review every credited transaction under <strong>Credits &amp; Grants</strong>.</li>
         </ol>
       </div>
     </aside>
   </div>
+  </div>
 
   <script>
-    import { MarketApi } from '../lib/api';
-    import { requireTransactAccount } from '../lib/guest';
+    import { ApiError, MarketApi, TixApi, escapeHtml } from '../lib/api';
+    import { handleTransactionError, requireTransactAccount } from '../lib/guest';
+
+    interface CheckedCodeEntry {
+      code: string;
+      status: 'unavailable' | 'invalid';
+      message: string;
+      at: string;
+    }
+
+    interface LedgerDisplayRow {
+      currency: 'R$' | 'Tix';
+      entryType: string;
+      delta: number;
+      balanceAfter: number;
+      createdAt: string;
+      ts: number;
+    }
+
+    interface TixDailyExtra {
+      grantedTix?: number;
+      grantedRobux?: number;
+      streak?: number;
+      currentDay?: number;
+      isWeekend?: boolean;
+      multiplier?: number;
+      nextClaimUtc?: string;
+      dailyAvailable?: boolean;
+      tixUnits?: number;
+      robuxUnits?: number;
+    }
+
+    interface TixExchangeExtra {
+      tixUnits?: number;
+      robuxUnits?: number;
+      creditedRobuxUnits?: number;
+      debitedTixUnits?: number;
+      remainderTixUnits?: number;
+    }
+
+    const HISTORY_KEY = 'rbx-redeem-checked-codes';
+    const MAX_HISTORY = 12;
 
     const balEl = document.getElementById('redeem-balance');
+    const tixBalEl = document.getElementById('redeem-tix-balance');
+    const balErrEl = document.getElementById('redeem-balance-error');
+    const refreshBtn = document.getElementById('redeem-refresh-btn') as HTMLButtonElement | null;
+
     const form = document.getElementById('redeem-form') as HTMLFormElement | null;
     const input = document.getElementById('redeem-code-input') as HTMLInputElement | null;
+    const pasteBtn = document.getElementById('redeem-paste-btn') as HTMLButtonElement | null;
+    const clearBtn = document.getElementById('redeem-clear-btn') as HTMLButtonElement | null;
+    const submitBtn = document.getElementById('redeem-submit-btn') as HTMLButtonElement | null;
+    const codeMetaEl = document.getElementById('redeem-code-meta');
+    const formatHintEl = document.getElementById('redeem-format-hint');
     const statusEl = document.getElementById('redeem-status');
 
-    (async () => {
-      try {
-        const res = await MarketApi.balanceMe(1);
-        if (balEl) balEl.textContent = `${res.balanceUnits.toLocaleString()} R$`;
-      } catch {
-        if (balEl) balEl.textContent = 'Sign in required';
+    const tixStatusEl = document.getElementById('redeem-tix-status');
+    const ratePillEl = document.getElementById('redeem-rate-pill');
+    const dailyInfoEl = document.getElementById('redeem-daily-info');
+    const dailyBtn = document.getElementById('redeem-daily-btn') as HTMLButtonElement | null;
+    const exForm = document.getElementById('redeem-exchange-form') as HTMLFormElement | null;
+    const exInput = document.getElementById('redeem-exchange-input') as HTMLInputElement | null;
+    const exMaxBtn = document.getElementById('redeem-exchange-max') as HTMLButtonElement | null;
+    const exPreviewEl = document.getElementById('redeem-exchange-preview');
+    const exBtn = document.getElementById('redeem-exchange-btn') as HTMLButtonElement | null;
+
+    const tabLedgerBtn = document.getElementById('redeem-tab-ledger') as HTMLButtonElement | null;
+    const tabCodesBtn = document.getElementById('redeem-tab-codes') as HTMLButtonElement | null;
+    const panelLedger = document.getElementById('redeem-panel-ledger');
+    const panelCodes = document.getElementById('redeem-panel-codes');
+    const ledgerListEl = document.getElementById('redeem-ledger-list');
+    const codesListEl = document.getElementById('redeem-codes-list');
+    const clearHistoryBtn = document.getElementById('redeem-clear-history') as HTMLButtonElement | null;
+
+    let currentRobux = 0;
+    let currentTix = 0;
+    let tixPerRobux = 10;
+    let minExchangeTix = 10;
+    let dailyAvailable = false;
+    let nextClaimUtc = '';
+    let signedIn = false;
+    let suppressExternalRefresh = false;
+
+    let rateLimitUntilMs = 0;
+    let cooldownTimer: number | null = null;
+    let nextClaimTimer: number | null = null;
+    let isSubmittingDaily = false;
+    let isSubmittingExchange = false;
+    let refreshSeq = 0;
+    let authObserver: MutationObserver | null = null;
+
+    function parseRetryAfterHeader(headerVal: string | null): number {
+      if (!headerVal) return 0;
+      const trimmed = headerVal.trim();
+      const asNum = Number(trimmed);
+      if (Number.isFinite(asNum) && asNum > 0) return Math.ceil(asNum);
+      const asDate = Date.parse(trimmed);
+      if (Number.isFinite(asDate)) {
+        return Math.max(0, Math.ceil((asDate - Date.now()) / 1000));
       }
-    })();
+      return 0;
+    }
+
+    async function redeemTixPost<T>(path: string, body?: Record<string, unknown>): Promise<T> {
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      const res = await fetch(path, {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      const text = await res.text();
+      let parsed: unknown = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = { raw: text };
+        }
+      }
+      if (!res.ok) {
+        const hdrRetry = parseRetryAfterHeader(res.headers.get('Retry-After'));
+        const bodyObj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+        if (hdrRetry > 0 && bodyObj && bodyObj.retryAfterSec === undefined) {
+          bodyObj.retryAfterSec = hdrRetry;
+        }
+        const errMsg =
+          bodyObj && typeof bodyObj.error === 'string' ? bodyObj.error : `HTTP ${res.status}`;
+        throw new ApiError(res.status, errMsg, hdrRetry > 0 && !bodyObj ? { retryAfterSec: hdrRetry } : parsed);
+      }
+      return parsed as T;
+    }
+
+    function formatCode(raw: string): string {
+      const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 16);
+      const groups: string[] = [];
+      for (let i = 0; i < clean.length; i += 4) {
+        groups.push(clean.slice(i, i + 4));
+      }
+      return groups.join('-');
+    }
+
+    function showAlert(
+      el: HTMLElement | null,
+      kind: 'success' | 'error' | 'info' | 'warning',
+      message: string,
+    ): void {
+      if (!el) return;
+      el.className = `rbx-alert rbx-alert-${kind}`;
+      el.textContent = message;
+      el.hidden = false;
+    }
+
+    function hideAlert(el: HTMLElement | null): void {
+      if (!el) return;
+      el.hidden = true;
+      el.textContent = '';
+    }
+
+    function getRetryAfterSec(err: unknown): number {
+      if (!(err instanceof ApiError)) return 0;
+      if (err.status !== 429) return 0;
+      const body = err.body as Record<string, unknown> | null;
+      const raw = body?.retryAfterSec ?? body?.retry_after_sec ?? body?.retryAfter;
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) && parsed > 0 ? Math.ceil(parsed) : 5;
+    }
+
+    function remainingCooldownSec(): number {
+      return Math.max(0, Math.ceil((rateLimitUntilMs - Date.now()) / 1000));
+    }
+
+    function startRateCooldown(seconds: number): void {
+      const clamped = Math.max(1, Math.min(300, Math.ceil(seconds)));
+      rateLimitUntilMs = Math.max(rateLimitUntilMs, Date.now() + clamped * 1000);
+      syncActionButtons();
+      if (cooldownTimer !== null) return;
+      cooldownTimer = window.setInterval(() => {
+        const left = remainingCooldownSec();
+        if (left <= 0) {
+          if (cooldownTimer !== null) {
+            window.clearInterval(cooldownTimer);
+            cooldownTimer = null;
+          }
+          rateLimitUntilMs = 0;
+          syncActionButtons();
+          return;
+        }
+        showAlert(
+          tixStatusEl,
+          'warning',
+          `Rate limited (HTTP 429). Please wait ${left}s before trying again.`,
+        );
+        syncActionButtons();
+      }, 1000);
+    }
+
+    function formatCountdown(isoUtc: string): string {
+      const targetMs = Date.parse(isoUtc);
+      if (!Number.isFinite(targetMs)) return '';
+      const diffSec = Math.max(0, Math.floor((targetMs - Date.now()) / 1000));
+      if (diffSec <= 0) return 'Available now';
+      const hrs = Math.floor(diffSec / 3600);
+      const mins = Math.floor((diffSec % 3600) / 60);
+      const secs = diffSec % 60;
+      return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+
+    function syncDailyCountdown(): void {
+      if (!dailyInfoEl) return;
+      if (!signedIn) {
+        dailyInfoEl.textContent = 'Sign in to check your daily reward status.';
+        return;
+      }
+      if (dailyAvailable) {
+        dailyInfoEl.textContent = 'Your daily Tix bonus is ready to claim now.';
+        return;
+      }
+      const cd = formatCountdown(nextClaimUtc);
+      if (cd === 'Available now') {
+        dailyAvailable = true;
+        dailyInfoEl.textContent = 'Your daily Tix bonus is ready to claim now.';
+        syncActionButtons();
+        return;
+      }
+      dailyInfoEl.textContent = cd ? `Already claimed today. Next claim in ${cd}.` : 'Already claimed today.';
+    }
+
+    function ensureNextClaimTimer(): void {
+      if (nextClaimTimer !== null) {
+        window.clearInterval(nextClaimTimer);
+        nextClaimTimer = null;
+      }
+      if (!signedIn || dailyAvailable || !nextClaimUtc) return;
+      nextClaimTimer = window.setInterval(syncDailyCountdown, 1000);
+    }
+
+    function syncExchangePreview(): void {
+      if (!exPreviewEl || !exInput) return;
+      const val = Math.floor(Number(exInput.value || '0'));
+      if (!Number.isFinite(val) || val <= 0) {
+        exPreviewEl.textContent = `Minimum ${minExchangeTix.toLocaleString()} Tix (${tixPerRobux} Tix = 1 R$).`;
+        return;
+      }
+      if (val < tixPerRobux) {
+        exPreviewEl.textContent = `Need at least ${tixPerRobux.toLocaleString()} Tix for 1 R$.`;
+        return;
+      }
+      const robuxOut = Math.floor(val / tixPerRobux);
+      const rem = val % tixPerRobux;
+      exPreviewEl.textContent =
+        rem > 0
+          ? `Receives ${robuxOut.toLocaleString()} R$ (${rem.toLocaleString()} Tix kept as remainder).`
+          : `Receives ${robuxOut.toLocaleString()} R$.`;
+    }
+
+    function syncActionButtons(): void {
+      const cd = remainingCooldownSec();
+      if (dailyBtn) {
+        if (!signedIn) {
+          dailyBtn.disabled = true;
+          dailyBtn.textContent = 'Sign in to Claim';
+        } else if (isSubmittingDaily) {
+          dailyBtn.disabled = true;
+          dailyBtn.textContent = 'Claiming...';
+        } else if (cd > 0) {
+          dailyBtn.disabled = true;
+          dailyBtn.textContent = `Wait ${cd}s`;
+        } else if (!dailyAvailable) {
+          dailyBtn.disabled = true;
+          dailyBtn.textContent = 'Claimed Today';
+        } else {
+          dailyBtn.disabled = false;
+          dailyBtn.textContent = 'Claim Daily Tix';
+        }
+      }
+      if (exBtn) {
+        const val = Math.floor(Number(exInput?.value || '0'));
+        if (!signedIn) {
+          exBtn.disabled = true;
+          exBtn.textContent = 'Sign in to Convert';
+        } else if (isSubmittingExchange) {
+          exBtn.disabled = true;
+          exBtn.textContent = 'Converting...';
+        } else if (cd > 0) {
+          exBtn.disabled = true;
+          exBtn.textContent = `Wait ${cd}s`;
+        } else if (currentTix < minExchangeTix) {
+          exBtn.disabled = true;
+          exBtn.textContent = `Need ${minExchangeTix} Tix`;
+        } else if (val > currentTix) {
+          exBtn.disabled = true;
+          exBtn.textContent = 'Insufficient Tix';
+        } else {
+          exBtn.disabled = false;
+          exBtn.textContent = 'Convert to Robux';
+        }
+      }
+    }
+
+    function updateCodeMeta(): void {
+      if (!input) return;
+      const rawBefore = input.value;
+      const selPos = input.selectionStart ?? rawBefore.length;
+      const alnumBeforeCursor = rawBefore.slice(0, selPos).replace(/[^A-Za-z0-9]/g, '').length;
+      const formatted = formatCode(rawBefore);
+      if (rawBefore !== formatted) {
+        input.value = formatted;
+        let targetPos = formatted.length;
+        if (alnumBeforeCursor === 0) {
+          targetPos = 0;
+        } else {
+          let seen = 0;
+          for (let i = 0; i < formatted.length; i += 1) {
+            if (formatted[i] !== '-') seen += 1;
+            if (seen === alnumBeforeCursor) {
+              targetPos = i + 1;
+              break;
+            }
+          }
+        }
+        try {
+          input.setSelectionRange(targetPos, targetPos);
+        } catch {
+          // ignore on unsupported inputs
+        }
+      }
+      const rawLen = formatted.replace(/-/g, '').length;
+      if (codeMetaEl) {
+        codeMetaEl.textContent = `${rawLen} / 16 chars`;
+        codeMetaEl.dataset.ready = rawLen >= 6 ? 'true' : 'false';
+      }
+      if (clearBtn) clearBtn.hidden = formatted.length === 0;
+      if (formatHintEl) {
+        if (rawLen === 0) {
+          formatHintEl.textContent = 'Letters and numbers only. Hyphens are added automatically every 4 characters.';
+        } else if (rawLen < 6) {
+          formatHintEl.textContent = `Enter at least ${6 - rawLen} more character${6 - rawLen === 1 ? '' : 's'}.`;
+        } else {
+          formatHintEl.textContent = `Formatted as ${formatted} (${rawLen} characters).`;
+        }
+      }
+    }
+
+    function loadCheckedCodes(): CheckedCodeEntry[] {
+      try {
+        const raw = localStorage.getItem(HISTORY_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(
+          (row): row is CheckedCodeEntry =>
+            Boolean(row) && typeof row.code === 'string' && typeof row.at === 'string',
+        );
+      } catch {
+        return [];
+      }
+    }
+
+    function saveCheckedCode(entry: CheckedCodeEntry): void {
+      const next = [entry, ...loadCheckedCodes().filter((r) => r.code !== entry.code)].slice(0, MAX_HISTORY);
+      try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      renderCheckedCodes(next);
+    }
+
+    function formatTimeLabel(iso: string): string {
+      const ms = Date.parse(iso);
+      if (!Number.isFinite(ms)) return iso;
+      return new Date(ms).toLocaleString();
+    }
+
+    function renderCheckedCodes(rows: CheckedCodeEntry[] = loadCheckedCodes()): void {
+      if (!codesListEl) return;
+      if (rows.length === 0) {
+        codesListEl.innerHTML = '<div class="rbx-redeem-empty">No codes checked yet.</div>';
+        return;
+      }
+      codesListEl.innerHTML = rows
+        .map((row) => {
+          const badgeClass = row.status === 'invalid' ? 'is-error' : 'is-info';
+          const badgeText = row.status === 'invalid' ? 'Invalid' : 'External Disabled';
+          return `<div class="rbx-redeem-row">
+            <div class="rbx-redeem-row-main">
+              <code class="rbx-redeem-row-code">${escapeHtml(row.code)}</code>
+              <span class="rbx-redeem-row-sub">${escapeHtml(formatTimeLabel(row.at))}</span>
+            </div>
+            <span class="rbx-redeem-badge ${badgeClass}">${badgeText}</span>
+          </div>`;
+        })
+        .join('');
+    }
+
+    function labelEntryType(entryType: string, currency: 'R$' | 'Tix'): string {
+      switch (entryType) {
+        case 'grant':
+          return currency === 'R$' ? 'Robux Grant / Exchange' : 'Tix Grant';
+        case 'daily_claim':
+        case 'daily':
+          return 'Daily Tix Reward';
+        case 'exchange_debit':
+        case 'exchange':
+          return 'Tix Exchange';
+        default:
+          return entryType.replace(/_/g, ' ');
+      }
+    }
+
+    function renderLedgerRows(rows: LedgerDisplayRow[]): void {
+      if (!ledgerListEl) return;
+      if (!signedIn) {
+        ledgerListEl.innerHTML =
+          '<div class="rbx-redeem-empty">Sign in to view your recent Robux grants and Tix redemptions.</div>';
+        return;
+      }
+      if (rows.length === 0) {
+        ledgerListEl.innerHTML =
+          '<div class="rbx-redeem-empty">No credits or grants yet. Claim your daily Tix above to get started.</div>';
+        return;
+      }
+      ledgerListEl.innerHTML = rows
+        .map((row) => {
+          const positive = row.delta >= 0;
+          const sign = positive ? '+' : '';
+          const cls = positive ? 'is-pos' : 'is-neg';
+          return `<div class="rbx-redeem-row">
+            <div class="rbx-redeem-row-main">
+              <strong class="rbx-redeem-row-title">${escapeHtml(labelEntryType(row.entryType, row.currency))}</strong>
+              <span class="rbx-redeem-row-sub">${escapeHtml(formatTimeLabel(row.createdAt))} · Balance: ${row.balanceAfter.toLocaleString()} ${row.currency}</span>
+            </div>
+            <span class="rbx-redeem-delta ${cls}">${sign}${row.delta.toLocaleString()} ${row.currency}</span>
+          </div>`;
+        })
+        .join('');
+    }
+
+    function emitBalanceUpdates(): void {
+      suppressExternalRefresh = true;
+      try {
+        window.dispatchEvent(
+          new CustomEvent('rbx:robux-updated', { detail: { balanceUnits: currentRobux } }),
+        );
+        window.dispatchEvent(
+          new CustomEvent('rbx:tix-updated', {
+            detail: { tixUnits: currentTix, robuxUnits: currentRobux, dailyAvailable, nextClaimUtc },
+          }),
+        );
+        window.dispatchEvent(
+          new CustomEvent('rbx:balances-updated', {
+            detail: { robuxUnits: currentRobux, tixUnits: currentTix },
+          }),
+        );
+      } finally {
+        window.setTimeout(() => {
+          suppressExternalRefresh = false;
+        }, 0);
+      }
+    }
+
+    async function refreshAll(broadcast = false): Promise<void> {
+      const seq = ++refreshSeq;
+      hideAlert(balErrEl);
+      if (refreshBtn) refreshBtn.disabled = true;
+      if (ledgerListEl) ledgerListEl.setAttribute('aria-busy', 'true');
+      if (balEl) balEl.setAttribute('aria-busy', 'true');
+
+      try {
+        const cfg = await TixApi.config();
+        if (seq !== refreshSeq) return;
+        tixPerRobux = Math.max(1, Number(cfg.tixPerRobux || 10));
+        minExchangeTix = Math.max(tixPerRobux, Number(cfg.minExchangeTix || tixPerRobux));
+        if (ratePillEl) ratePillEl.textContent = `1 R$ = ${tixPerRobux.toLocaleString()} Tix`;
+      } catch {
+        if (ratePillEl) ratePillEl.textContent = `1 R$ = ${tixPerRobux.toLocaleString()} Tix`;
+      }
+
+      const [balRes, tixRes, mTxRes, tTxRes] = await Promise.allSettled([
+        MarketApi.balanceMe(10),
+        TixApi.balance(),
+        MarketApi.transactions('grant', 15),
+        TixApi.transactions(15),
+      ]);
+      if (seq !== refreshSeq) return;
+
+      const gotMarket = balRes.status === 'fulfilled';
+      const gotTix = tixRes.status === 'fulfilled';
+
+      if (gotMarket || gotTix) {
+        signedIn = true;
+        if (gotMarket) {
+          currentRobux = Number(balRes.value.balanceUnits || 0);
+        } else if (gotTix) {
+          currentRobux = Number(tixRes.value.robuxUnits || 0);
+        }
+        if (balEl) balEl.textContent = `${currentRobux.toLocaleString()} R$`;
+
+        if (gotTix) {
+          currentTix = Number(tixRes.value.tixUnits ?? tixRes.value.tix ?? 0);
+          dailyAvailable = Boolean(tixRes.value.dailyAvailable);
+          nextClaimUtc = String(tixRes.value.nextClaimUtc || '');
+          if (tixRes.value.rate?.tixPerRobux) {
+            tixPerRobux = Math.max(1, Number(tixRes.value.rate.tixPerRobux));
+            if (ratePillEl) ratePillEl.textContent = `1 R$ = ${tixPerRobux.toLocaleString()} Tix`;
+          }
+          if (tixBalEl) tixBalEl.textContent = `${currentTix.toLocaleString()} Tix`;
+        } else if (tixBalEl) {
+          tixBalEl.textContent = 'Unavailable';
+        }
+
+        const merged: LedgerDisplayRow[] = [];
+        if (mTxRes.status === 'fulfilled' && Array.isArray(mTxRes.value.transactions)) {
+          for (const row of mTxRes.value.transactions) {
+            merged.push({
+              currency: 'R$',
+              entryType: String(row.entryType || 'grant'),
+              delta: Number(row.deltaUnits || 0),
+              balanceAfter: Number(row.balanceAfterUnits || 0),
+              createdAt: String(row.createdAt || ''),
+              ts: Date.parse(String(row.createdAt || '')) || 0,
+            });
+          }
+        }
+        if (tTxRes.status === 'fulfilled' && Array.isArray(tTxRes.value.rows)) {
+          for (const row of tTxRes.value.rows) {
+            merged.push({
+              currency: 'Tix',
+              entryType: String(row.entryType || 'tix'),
+              delta: Number(row.deltaUnits || 0),
+              balanceAfter: Number(row.balanceAfterUnits || 0),
+              createdAt: String(row.createdAt || ''),
+              ts: Date.parse(String(row.createdAt || '')) || 0,
+            });
+          }
+        }
+        merged.sort((a, b) => b.ts - a.ts);
+        renderLedgerRows(merged.slice(0, 15));
+
+        if (broadcast) emitBalanceUpdates();
+      } else {
+        const firstErr = balRes.status === 'rejected' ? balRes.reason : tixRes.status === 'rejected' ? tixRes.reason : null;
+        if (firstErr instanceof ApiError && firstErr.status === 429) {
+          const retrySec = getRetryAfterSec(firstErr);
+          showAlert(balErrEl, 'warning', `Too many requests (HTTP 429). Retry in ${retrySec}s.`);
+          startRateCooldown(retrySec);
+        } else if (firstErr instanceof ApiError && (firstErr.status === 401 || firstErr.status === 403)) {
+          signedIn = false;
+          currentRobux = 0;
+          currentTix = 0;
+          dailyAvailable = false;
+          nextClaimUtc = '';
+          if (balEl) balEl.textContent = 'Sign in required';
+          if (tixBalEl) tixBalEl.textContent = 'Sign in required';
+          renderLedgerRows([]);
+        } else {
+          signedIn = false;
+          if (balEl) balEl.textContent = 'Unavailable';
+          if (tixBalEl) tixBalEl.textContent = 'Unavailable';
+          showAlert(
+            balErrEl,
+            'error',
+            firstErr instanceof Error ? firstErr.message : 'Could not load account balances.',
+          );
+          renderLedgerRows([]);
+        }
+      }
+
+      if (balEl) balEl.removeAttribute('aria-busy');
+      if (ledgerListEl) ledgerListEl.removeAttribute('aria-busy');
+      syncDailyCountdown();
+      ensureNextClaimTimer();
+      syncExchangePreview();
+      syncActionButtons();
+      if (refreshBtn) refreshBtn.disabled = false;
+    }
+
+    function setActiveTab(tab: 'ledger' | 'codes'): void {
+      const isLedger = tab === 'ledger';
+      if (tabLedgerBtn) tabLedgerBtn.setAttribute('aria-selected', isLedger ? 'true' : 'false');
+      if (tabCodesBtn) tabCodesBtn.setAttribute('aria-selected', isLedger ? 'false' : 'true');
+      if (panelLedger) panelLedger.hidden = !isLedger;
+      if (panelCodes) panelCodes.hidden = isLedger;
+    }
+
+    input?.addEventListener('input', updateCodeMeta);
+    input?.addEventListener('paste', () => {
+      window.setTimeout(updateCodeMeta, 0);
+    });
+
+    pasteBtn?.addEventListener('click', async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (input && text) {
+          input.value = formatCode(text);
+          updateCodeMeta();
+          input.focus();
+        }
+      } catch {
+        showAlert(statusEl, 'info', 'Clipboard access was blocked. Paste directly into the code box with Ctrl+V.');
+      }
+    });
+
+    clearBtn?.addEventListener('click', () => {
+      if (!input) return;
+      input.value = '';
+      updateCodeMeta();
+      hideAlert(statusEl);
+      input.focus();
+    });
 
     form?.addEventListener('submit', (e) => {
       e.preventDefault();
       if (!requireTransactAccount('redeem a Roblox gift card or promo code')) return;
-      const raw = (input?.value || '').trim().toUpperCase();
-      if (!statusEl) return;
-      if (raw.length < 6) {
-        statusEl.className = 'rbx-alert rbx-alert-error';
-        statusEl.textContent = 'Please enter a valid code (at least 6 characters).';
-        statusEl.hidden = false;
+      const formatted = formatCode(input?.value || '');
+      if (input) input.value = formatted;
+      updateCodeMeta();
+      const rawLen = formatted.replace(/-/g, '').length;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Checking...';
+      }
+      try {
+        if (rawLen < 6) {
+          const msg = 'Please enter a valid code (at least 6 letters or numbers).';
+          showAlert(statusEl, 'error', msg);
+          if (formatted.length > 0) {
+            saveCheckedCode({
+              code: formatted,
+              status: 'invalid',
+              message: msg,
+              at: new Date().toISOString(),
+            });
+          }
+          input?.focus();
+          return;
+        }
+        const msg = `Code "${formatted}" checked: external gift-card redemption is not active on this self-hosted instance. Claim Daily Tix or convert Tix to Robux below for real balance credits.`;
+        showAlert(statusEl, 'info', msg);
+        saveCheckedCode({
+          code: formatted,
+          status: 'unavailable',
+          message: msg,
+          at: new Date().toISOString(),
+        });
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Redeem Code';
+        }
+      }
+    });
+
+    dailyBtn?.addEventListener('click', async () => {
+      if (isSubmittingDaily || remainingCooldownSec() > 0) return;
+      if (!requireTransactAccount('claim your daily Tix reward')) return;
+      isSubmittingDaily = true;
+      hideAlert(tixStatusEl);
+      syncActionButtons();
+      try {
+        const res = await redeemTixPost<TixDailyExtra>('/roblox/tix/daily');
+        const gainedTix = Number(res.grantedTix ?? 0);
+        const gainedRobux = Number(res.grantedRobux ?? 0);
+        const mult = Number(res.multiplier ?? 1);
+        const streak = Number(res.streak ?? 0);
+        const parts: string[] = [];
+        if (gainedTix > 0) parts.push(`+${gainedTix.toLocaleString()} Tix`);
+        if (gainedRobux > 0) parts.push(`+${gainedRobux.toLocaleString()} R$ Day 10 Bonus`);
+        const suffix = [
+          streak > 0 ? `Streak: ${streak}` : '',
+          mult > 1 ? `${mult}x weekend bonus` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        showAlert(
+          tixStatusEl,
+          'success',
+          `Claimed ${parts.join(' & ') || 'your daily reward'}${suffix ? ` (${suffix})` : ''}.`,
+        );
+        await refreshAll(true);
+      } catch (err) {
+        if (handleTransactionError(err, 'claim your daily Tix reward')) return;
+        const retrySec = getRetryAfterSec(err);
+        if (retrySec > 0) {
+          showAlert(tixStatusEl, 'warning', `Rate limited (HTTP 429). Please wait ${retrySec}s before trying again.`);
+          startRateCooldown(retrySec);
+        } else if (err instanceof ApiError && err.status === 409) {
+          showAlert(tixStatusEl, 'info', 'Your daily Tix reward was already claimed today.');
+          await refreshAll(false);
+        } else {
+          showAlert(tixStatusEl, 'error', err instanceof Error ? err.message : 'Could not claim daily Tix.');
+        }
+      } finally {
+        isSubmittingDaily = false;
+        syncActionButtons();
+      }
+    });
+
+    exInput?.addEventListener('input', () => {
+      syncExchangePreview();
+      syncActionButtons();
+    });
+
+    exMaxBtn?.addEventListener('click', () => {
+      if (!exInput) return;
+      const maxWhole = Math.floor(currentTix / tixPerRobux) * tixPerRobux;
+      exInput.value = String(maxWhole > 0 ? maxWhole : currentTix);
+      syncExchangePreview();
+      syncActionButtons();
+    });
+
+    exForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (isSubmittingExchange || remainingCooldownSec() > 0) return;
+      if (!requireTransactAccount('convert Tix to Robux')) return;
+      const amount = Math.floor(Number(exInput?.value || '0'));
+      if (!Number.isFinite(amount) || amount < minExchangeTix) {
+        showAlert(
+          tixStatusEl,
+          'error',
+          `Enter at least ${minExchangeTix.toLocaleString()} Tix to exchange.`,
+        );
         return;
       }
-      statusEl.className = 'rbx-alert rbx-alert-info';
-      statusEl.textContent = `Code "${raw}" checked: external gift-card redemption is not active on this self-hosted instance. Use the local Marketplace & Trading system to earn and spend Robux.`;
-      statusEl.hidden = false;
+      if (amount > currentTix) {
+        showAlert(tixStatusEl, 'error', 'You do not have enough Tix for that exchange.');
+        return;
+      }
+      isSubmittingExchange = true;
+      hideAlert(tixStatusEl);
+      syncActionButtons();
+      try {
+        const res = await redeemTixPost<TixExchangeExtra>('/roblox/tix/exchange', { tixUnits: amount });
+        const credited = Number(res.creditedRobuxUnits ?? Math.floor(amount / tixPerRobux));
+        const debited = Number(res.debitedTixUnits ?? amount);
+        showAlert(
+          tixStatusEl,
+          'success',
+          `Converted ${debited.toLocaleString()} Tix into +${credited.toLocaleString()} R$.`,
+        );
+        if (exInput) exInput.value = '';
+        await refreshAll(true);
+      } catch (err) {
+        if (handleTransactionError(err, 'convert Tix to Robux')) return;
+        const retrySec = getRetryAfterSec(err);
+        if (retrySec > 0) {
+          showAlert(tixStatusEl, 'warning', `Rate limited (HTTP 429). Please wait ${retrySec}s before trying again.`);
+          startRateCooldown(retrySec);
+        } else {
+          showAlert(tixStatusEl, 'error', err instanceof Error ? err.message : 'Tix exchange failed.');
+        }
+      } finally {
+        isSubmittingExchange = false;
+        syncActionButtons();
+      }
     });
+
+    refreshBtn?.addEventListener('click', () => refreshAll(true));
+    tabLedgerBtn?.addEventListener('click', () => setActiveTab('ledger'));
+    tabCodesBtn?.addEventListener('click', () => setActiveTab('codes'));
+    clearHistoryBtn?.addEventListener('click', () => {
+      try {
+        localStorage.removeItem(HISTORY_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      renderCheckedCodes([]);
+    });
+
+    const onExternalBalance = () => {
+      if (suppressExternalRefresh) return;
+      void refreshAll(false);
+    };
+    window.addEventListener('rbx:account-claimed', onExternalBalance);
+    window.addEventListener('rbx:robux-updated', onExternalBalance);
+    window.addEventListener('rbx:tix-updated', onExternalBalance);
+    window.addEventListener('rbx:balances-updated', onExternalBalance);
+
+    if (typeof MutationObserver !== 'undefined') {
+      authObserver = new MutationObserver(() => {
+        if (suppressExternalRefresh) return;
+        void refreshAll(false);
+      });
+      authObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-auth'],
+      });
+    }
+
+    window.addEventListener('pagehide', () => {
+      if (cooldownTimer !== null) window.clearInterval(cooldownTimer);
+      if (nextClaimTimer !== null) window.clearInterval(nextClaimTimer);
+      authObserver?.disconnect();
+    });
+
+    // Prefill from ?code=... if linked from Gift Cards or external voucher links.
+    const urlCode = new URLSearchParams(window.location.search).get('code');
+    if (urlCode && input) {
+      input.value = formatCode(urlCode);
+    }
+
+    updateCodeMeta();
+    renderCheckedCodes();
+    void refreshAll(false);
   </script>
+
+  <style is:global>
+    .rbx-redeem-header {
+      align-items: flex-start;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-redeem-subtitle {
+      margin: 4px 0 0;
+      color: var(--rbx-text-muted);
+      font-size: 14px;
+    }
+
+    .rbx-redeem-header-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-redeem-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.45fr) minmax(260px, 0.9fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    @media (max-width: 860px) {
+      .rbx-redeem-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .rbx-redeem-main,
+    .rbx-redeem-aside {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .rbx-redeem-card {
+      padding: 18px;
+    }
+
+    .rbx-redeem-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-redeem-h2 {
+      margin: 0;
+      font-size: 18px;
+    }
+
+    .rbx-redeem-h3 {
+      margin: 0;
+      font-size: 16px;
+    }
+
+    .rbx-redeem-card-sub {
+      margin: 3px 0 0;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-redeem-meta {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--rbx-text-muted);
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--rbx-surface-muted, rgba(15, 23, 42, 0.06));
+    }
+
+    .rbx-redeem-meta[data-ready='true'] {
+      color: #065f46;
+      background: rgba(16, 185, 129, 0.14);
+    }
+
+    .rbx-redeem-input-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .rbx-redeem-code-input {
+      flex: 1;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .rbx-redeem-hint {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-redeem-terms {
+      margin: 0 0 14px;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-redeem-link {
+      color: var(--color-content-link, #335fff);
+    }
+
+    .rbx-redeem-full-btn {
+      width: 100%;
+    }
+
+    .rbx-redeem-pill {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(51, 95, 255, 0.1);
+      color: #1d4ed8;
+    }
+
+    .rbx-redeem-tix-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    @media (max-width: 600px) {
+      .rbx-redeem-tix-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .rbx-redeem-subcard {
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-md, 10px);
+      padding: 12px;
+      background: var(--rbx-surface, #ffffff);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .rbx-redeem-subcard-title {
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .rbx-redeem-subcard-desc {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      min-height: 32px;
+    }
+
+    .rbx-redeem-exchange-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    .rbx-redeem-exchange-input {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .rbx-redeem-bal-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .rbx-redeem-bal-box {
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-md, 10px);
+      padding: 12px 14px;
+      background: var(--rbx-surface, #ffffff);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .rbx-redeem-bal-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-redeem-bal-value {
+      font-size: 24px;
+      font-weight: 700;
+    }
+
+    .rbx-redeem-quick-links {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-redeem-steps {
+      margin: 0;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-redeem-tabs {
+      display: inline-flex;
+      gap: 4px;
+      padding: 3px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface, #f8fafc);
+    }
+
+    .rbx-redeem-tab {
+      border: 0;
+      background: transparent;
+      color: var(--rbx-text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    .rbx-redeem-tab[aria-selected='true'] {
+      background: var(--rbx-surface-raised, #ffffff);
+      color: var(--rbx-text, #111827);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+
+    .rbx-redeem-codes-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .rbx-redeem-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .rbx-redeem-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-md, 8px);
+      background: var(--rbx-surface, #ffffff);
+    }
+
+    .rbx-redeem-row-main {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .rbx-redeem-row-title {
+      font-size: 13px;
+    }
+
+    .rbx-redeem-row-code {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+    }
+
+    .rbx-redeem-row-sub {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-redeem-delta {
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .rbx-redeem-delta.is-pos {
+      color: #059669;
+    }
+
+    .rbx-redeem-delta.is-neg {
+      color: #dc2626;
+    }
+
+    .rbx-redeem-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .rbx-redeem-badge.is-info {
+      background: rgba(59, 130, 246, 0.14);
+      color: #1d4ed8;
+    }
+
+    .rbx-redeem-badge.is-error {
+      background: rgba(239, 68, 68, 0.14);
+      color: #b91c1c;
+    }
+
+    .rbx-redeem-empty {
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+      padding: 14px;
+      border: 1px dashed var(--rbx-border);
+      border-radius: var(--rbx-radius-md, 8px);
+      text-align: center;
+    }
+
+    .rbx-redeem-page .rbx-alert-success {
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      color: #065f46;
+    }
+
+    .rbx-redeem-page .rbx-alert-warning {
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.38);
+      color: #92400e;
+    }
+
+    :root[data-theme='dark'] .rbx-redeem-subcard,
+    :root[data-theme='dark'] .rbx-redeem-bal-box,
+    :root[data-theme='dark'] .rbx-redeem-row {
+      background: rgba(255, 255, 255, 0.03);
+      border-color: rgba(255, 255, 255, 0.1);
+    }
+
+    :root[data-theme='dark'] .rbx-redeem-tabs {
+      background: rgba(255, 255, 255, 0.04);
+      border-color: rgba(255, 255, 255, 0.12);
+    }
+
+    :root[data-theme='dark'] .rbx-redeem-tab[aria-selected='true'] {
+      background: rgba(255, 255, 255, 0.12);
+      color: #f8fafc;
+    }
+
+    :root[data-theme='dark'] .rbx-redeem-meta {
+      background: rgba(255, 255, 255, 0.08);
+      color: #cbd5e1;
+    }
+
+    :root[data-theme='dark'] .rbx-redeem-meta[data-ready='true'] {
+      background: rgba(16, 185, 129, 0.22);
+      color: #6ee7b7;
+    }
+
+    :root[data-theme='dark'] .rbx-redeem-pill {
+      background: rgba(96, 165, 250, 0.18);
+      color: #93c5fd;
+    }
+
+    :root[data-theme='dark'] .rbx-redeem-delta.is-pos {
+      color: #34d399;
+    }
+
+    :root[data-theme='dark'] .rbx-redeem-delta.is-neg {
+      color: #f87171;
+    }
+
+    :root[data-theme='dark'] .rbx-redeem-badge.is-info {
+      background: rgba(59, 130, 246, 0.22);
+      color: #93c5fd;
+    }
+
+    :root[data-theme='dark'] .rbx-redeem-badge.is-error {
+      background: rgba(239, 68, 68, 0.22);
+      color: #fca5a5;
+    }
+
+    :root[data-theme='dark'] .rbx-redeem-page .rbx-alert-success {
+      background: rgba(16, 185, 129, 0.16);
+      border-color: rgba(52, 211, 153, 0.38);
+      color: #6ee7b7;
+    }
+
+    :root[data-theme='dark'] .rbx-redeem-page .rbx-alert-warning {
+      background: rgba(245, 158, 11, 0.16);
+      border-color: rgba(251, 191, 36, 0.4);
+      color: #fcd34d;
+    }
+
+    :root[data-theme='dark'] .rbx-redeem-empty {
+      border-color: rgba(255, 255, 255, 0.14);
+    }
+  </style>
 </Shell>

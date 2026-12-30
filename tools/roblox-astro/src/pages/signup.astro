@@ -101,6 +101,12 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
           </button>
         </div>
         <p id="signup-password-msg" class="rbx-field-msg" hidden></p>
+        <div id="signup-pw-strength" class="rbx-signup-pw-strength" hidden>
+          <div class="rbx-signup-pw-bar" aria-hidden="true">
+            <span id="signup-pw-bar-fill" class="rbx-signup-pw-bar-fill"></span>
+          </div>
+          <span id="signup-pw-strength-label" class="rbx-signup-pw-strength-label"></span>
+        </div>
       </div>
 
       <div id="signup-gender-field" class="rbx-field">
@@ -138,6 +144,7 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
     const guestBanner = document.getElementById('signup-guest-banner');
     const guestBannerText = document.getElementById('signup-guest-banner-text');
     const guestSummary = document.getElementById('signup-guest-summary');
+    const bdayField = document.getElementById('signup-bday-field');
     const monthEl = document.getElementById('MonthDropdown') as HTMLSelectElement | null;
     const dayEl = document.getElementById('DayDropdown') as HTMLSelectElement | null;
     const yearEl = document.getElementById('YearDropdown') as HTMLSelectElement | null;
@@ -148,6 +155,9 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
     const displayMsg = document.getElementById('signup-display-name-msg');
     const passEl = document.getElementById('signup-password') as HTMLInputElement | null;
     const passMsg = document.getElementById('signup-password-msg');
+    const pwStrengthWrap = document.getElementById('signup-pw-strength');
+    const pwStrengthFill = document.getElementById('signup-pw-bar-fill');
+    const pwStrengthLabel = document.getElementById('signup-pw-strength-label');
     const pwToggleBtn = document.getElementById('signup-pw-toggle') as HTMLButtonElement | null;
     const genderField = document.getElementById('signup-gender-field');
     const genderInput = document.getElementById('su-gender') as HTMLInputElement | null;
@@ -396,6 +406,56 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
       guestSummary.hidden = chips === 0;
     }
 
+    function setBdayError(msg: string): void {
+      [monthEl, dayEl, yearEl].forEach((sel) => {
+        if (!sel) return;
+        if (msg) sel.setAttribute('aria-invalid', 'true');
+        else sel.removeAttribute('aria-invalid');
+      });
+      setFieldMsg(bdayMsg, null, msg, false);
+    }
+
+    function updatePasswordStrength(pw: string, username: string): void {
+      if (!pwStrengthWrap || !pwStrengthFill || !pwStrengthLabel) return;
+      if (!pw) {
+        pwStrengthWrap.hidden = true;
+        pwStrengthFill.dataset.level = '';
+        pwStrengthLabel.textContent = '';
+        return;
+      }
+      pwStrengthWrap.hidden = false;
+      const err = validatePassword(pw, username);
+      if (err) {
+        pwStrengthFill.dataset.level = 'weak';
+        pwStrengthLabel.textContent = 'Weak';
+        return;
+      }
+      let score = 0;
+      if (pw.length >= 10) score++;
+      if (pw.length >= 14) score++;
+      if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score++;
+      if (/\d/.test(pw)) score++;
+      if (/[^A-Za-z0-9]/.test(pw)) score++;
+      if (score >= 4) {
+        pwStrengthFill.dataset.level = 'strong';
+        pwStrengthLabel.textContent = 'Strong';
+      } else if (score >= 2) {
+        pwStrengthFill.dataset.level = 'good';
+        pwStrengthLabel.textContent = 'Good';
+      } else {
+        pwStrengthFill.dataset.level = 'fair';
+        pwStrengthLabel.textContent = 'Fair';
+      }
+    }
+
+    function resetPasswordVisibility(): void {
+      if (!passEl || !pwToggleBtn) return;
+      passEl.type = 'password';
+      pwToggleBtn.setAttribute('aria-pressed', 'false');
+      pwToggleBtn.setAttribute('aria-label', 'Show password');
+      pwToggleBtn.textContent = 'Show';
+    }
+
     function applyGuestClaimMode(guestName: string): void {
       activeGuest = true;
       if (headingEl) headingEl.textContent = 'CLAIM YOUR GUEST ACCOUNT';
@@ -403,6 +463,8 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
       if (submitBtn && rateLimitUntilMs <= Date.now() && !submitting) {
         submitBtn.textContent = baseSubmitLabel();
       }
+      if (bdayField) bdayField.hidden = true;
+      setBdayError('');
       if (genderField) genderField.hidden = true;
       if (guestBanner && guestBannerText) {
         guestBannerText.textContent =
@@ -410,6 +472,22 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
         guestBanner.hidden = false;
       }
       void hydrateGuestSummary();
+    }
+
+    function clearGuestClaimMode(): void {
+      activeGuest = false;
+      if (headingEl) headingEl.textContent = 'SIGN UP AND START HAVING FUN!';
+      if (termsActionEl) termsActionEl.textContent = 'Sign Up';
+      if (submitBtn && rateLimitUntilMs <= Date.now() && !submitting) {
+        submitBtn.textContent = baseSubmitLabel();
+      }
+      if (bdayField) bdayField.hidden = false;
+      if (genderField) genderField.hidden = false;
+      if (guestBanner) guestBanner.hidden = true;
+      if (guestSummary) {
+        guestSummary.hidden = true;
+        guestSummary.textContent = '';
+      }
     }
 
     syncLoginLink();
@@ -420,6 +498,7 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
       if (passEl?.value) {
         const pErr = validatePassword(passEl.value, userEl.value);
         setFieldMsg(passMsg, passEl, pErr, false);
+        updatePasswordStrength(passEl.value, userEl.value);
       }
     });
 
@@ -431,6 +510,7 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
     passEl?.addEventListener('input', () => {
       const err = validatePassword(passEl.value, userEl?.value || '');
       setFieldMsg(passMsg, passEl, err, false);
+      updatePasswordStrength(passEl.value, userEl?.value || '');
     });
 
     pwToggleBtn?.addEventListener('click', () => {
@@ -445,7 +525,9 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
     [monthEl, dayEl, yearEl].forEach((sel) => {
       sel?.addEventListener('change', () => {
         if (monthEl?.value && dayEl?.value && yearEl?.value) {
-          setFieldMsg(bdayMsg, sel, validateBirthday(), false);
+          setBdayError(validateBirthday());
+        } else {
+          setBdayError('');
         }
       });
     });
@@ -463,6 +545,25 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
       });
     });
 
+    const onGuestChanged = (ev: Event): void => {
+      const detail = (ev as CustomEvent<{
+        authenticated?: boolean;
+        isGuest?: boolean;
+        guest?: { username: string } | null;
+      }>).detail;
+      if (!detail) return;
+      if (detail.authenticated && !detail.isGuest) {
+        window.location.replace(getSafeNext());
+        return;
+      }
+      if (detail.isGuest && detail.guest) {
+        applyGuestClaimMode(detail.guest.username);
+      } else if (activeGuest) {
+        clearGuestClaimMode();
+      }
+    };
+    window.addEventListener('rbx:guest-changed', onGuestChanged);
+
     fetchAccountMe().then((st) => {
       if (st.authenticated && !st.isGuest) {
         window.location.replace(getSafeNext());
@@ -475,6 +576,7 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
 
     window.addEventListener('pagehide', () => {
       clearRateLimitTimer();
+      window.removeEventListener('rbx:guest-changed', onGuestChanged);
     });
 
     form?.addEventListener('submit', async (e) => {
@@ -487,11 +589,11 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
 
       setErrorAlert('');
 
-      const bErr = validateBirthday();
+      const bErr = activeGuest ? '' : validateBirthday();
       const uErr = validateUsername(userEl?.value || '');
       const dErr = validateDisplayName(displayEl?.value || '');
       const pErr = validatePassword(passEl?.value || '', userEl?.value || '');
-      setFieldMsg(bdayMsg, monthEl, bErr, false);
+      setBdayError(bErr);
       setFieldMsg(userMsg, userEl, uErr, false);
       setFieldMsg(displayMsg, displayEl, dErr, false);
       setFieldMsg(passMsg, passEl, pErr, false);
@@ -504,6 +606,8 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
         else monthEl?.focus();
         return;
       }
+
+      resetPasswordVisibility();
 
       const username = (userEl?.value || '').trim();
       const displayName = (displayEl?.value || '').trim() || username;
@@ -572,10 +676,12 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
               setFieldMsg(userMsg, userEl, msg, false);
               userEl?.focus();
             } else if (/already claimed/i.test(msg)) {
-              activeGuest = false;
-              if (headingEl) headingEl.textContent = 'SIGN UP AND START HAVING FUN!';
-              if (termsActionEl) termsActionEl.textContent = 'Sign Up';
-              if (genderField) genderField.hidden = false;
+              clearGuestClaimMode();
+              void fetchAccountMe(true).then((st) => {
+                if (st.authenticated && !st.isGuest) {
+                  window.location.replace(getSafeNext());
+                }
+              }).catch(() => {});
             }
           } else if (code === 'INVALID_USERNAME') {
             setFieldMsg(userMsg, userEl, msg, false);
@@ -697,8 +803,60 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
     color: var(--rbx-text);
   }
 
-  .rbx-signup-card .rbx-input[aria-invalid='true'] {
+  .rbx-signup-card .rbx-input[aria-invalid='true'],
+  .rbx-signup-card .rbx-select[aria-invalid='true'] {
     border-color: var(--rbx-danger, #f74b52);
+  }
+
+  .rbx-signup-pw-strength {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+  }
+
+  .rbx-signup-pw-bar {
+    flex: 1;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--rbx-border, #d8dbde);
+    overflow: hidden;
+  }
+
+  .rbx-signup-pw-bar-fill {
+    display: block;
+    height: 100%;
+    width: 0;
+    border-radius: 999px;
+    transition: width 0.16s ease, background-color 0.16s ease;
+  }
+
+  .rbx-signup-pw-bar-fill[data-level='weak'] {
+    width: 25%;
+    background: var(--rbx-danger, #f74b52);
+  }
+
+  .rbx-signup-pw-bar-fill[data-level='fair'] {
+    width: 50%;
+    background: #f59e0b;
+  }
+
+  .rbx-signup-pw-bar-fill[data-level='good'] {
+    width: 75%;
+    background: #3b82f6;
+  }
+
+  .rbx-signup-pw-bar-fill[data-level='strong'] {
+    width: 100%;
+    background: var(--rbx-success, #00b06f);
+  }
+
+  .rbx-signup-pw-strength-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--rbx-text-muted);
+    min-width: 40px;
+    text-align: right;
   }
 
   .rbx-field-msg {
@@ -835,6 +993,11 @@ const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
   :root[data-theme='dark'] .rbx-signup-pw-toggle:hover,
   [data-theme='dark'] .rbx-signup-pw-toggle:hover {
     background: rgba(255, 255, 255, 0.1);
+  }
+
+  :root[data-theme='dark'] .rbx-signup-pw-bar,
+  [data-theme='dark'] .rbx-signup-pw-bar {
+    background: rgba(255, 255, 255, 0.14);
   }
 
   :root[data-theme='dark'] .rbx-gender-group,

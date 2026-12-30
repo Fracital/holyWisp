@@ -2527,6 +2527,37 @@ do
             end
           end
         end
+        if inst:IsA('Decal') or inst:IsA('Texture') then
+          if rawget(inst, 'Transparency') == nil then rawset(inst, 'Transparency', 0) end
+          if rawget(inst, 'Face') == nil and Enum and Enum.NormalId then
+            rawset(inst, 'Face', Enum.NormalId.Front)
+          end
+          if rawget(inst, 'Color3') == nil and Color3 then rawset(inst, 'Color3', Color3.new(1, 1, 1)) end
+          if inst:IsA('Texture') then
+            if rawget(inst, 'StudsPerTileU') == nil then rawset(inst, 'StudsPerTileU', 2) end
+            if rawget(inst, 'StudsPerTileV') == nil then rawset(inst, 'StudsPerTileV', 2) end
+          end
+        end
+        if inst:IsA('ScreenGui') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'ResetOnSpawn') == nil then rawset(inst, 'ResetOnSpawn', true) end
+          if rawget(inst, 'IgnoreGuiInset') == nil then rawset(inst, 'IgnoreGuiInset', false) end
+          if rawget(inst, 'DisplayOrder') == nil then rawset(inst, 'DisplayOrder', 0) end
+        end
+        if inst:IsA('BillboardGui') or inst:IsA('SurfaceGui') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'AlwaysOnTop') == nil then rawset(inst, 'AlwaysOnTop', false) end
+          if rawget(inst, 'LightInfluence') == nil then
+            rawset(inst, 'LightInfluence', inst:IsA('SurfaceGui') and 1 or 0)
+          end
+        end
+        if inst:IsA('Highlight') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'FillColor') == nil and Color3 then rawset(inst, 'FillColor', Color3.new(1, 0, 0)) end
+          if rawget(inst, 'FillTransparency') == nil then rawset(inst, 'FillTransparency', 0.5) end
+          if rawget(inst, 'OutlineColor') == nil and Color3 then rawset(inst, 'OutlineColor', Color3.new(1, 1, 1)) end
+          if rawget(inst, 'OutlineTransparency') == nil then rawset(inst, 'OutlineTransparency', 0) end
+        end
         if inst:IsA('SpawnLocation') then
           if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
           if rawget(inst, 'Neutral') == nil then rawset(inst, 'Neutral', true) end

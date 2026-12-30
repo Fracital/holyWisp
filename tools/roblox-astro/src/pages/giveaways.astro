@@ -72,6 +72,27 @@ import Shell from '../layouts/Shell.astro';
         </div>
         <button id="gw-refresh-btn" type="button" class="rbx-btn rbx-btn-sm">Refresh</button>
       </div>
+      <div class="rbx-gw-toolbar" role="search" aria-label="Search and filter giveaways">
+        <input
+          id="gw-search-input"
+          type="search"
+          class="rbx-gw-search"
+          placeholder="Search giveaways, prizes, or winners... (/)"
+          aria-label="Search giveaways"
+          autocomplete="off"
+        />
+        <select id="gw-reward-filter" class="rbx-gw-select" aria-label="Filter by prize type">
+          <option value="all">All prizes</option>
+          <option value="robux">Robux</option>
+          <option value="tix">Tix</option>
+          <option value="item">Items</option>
+        </select>
+        <select id="gw-sort-select" class="rbx-gw-select" aria-label="Sort giveaways">
+          <option value="default">Default order</option>
+          <option value="ending">Soonest ending</option>
+          <option value="entries">Most entries</option>
+        </select>
+      </div>
       <div id="gw-list" class="rbx-gw-grid" aria-busy="true">
         <div class="rbx-panel rbx-gw-empty">Loading giveaways...</div>
       </div>
@@ -297,6 +318,57 @@ import Shell from '../layouts/Shell.astro';
     .rbx-gw-tab.is-active .rbx-gw-tab-count {
       background: rgba(88, 101, 242, 0.14);
       color: #404eed;
+    }
+    .rbx-gw-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin: 10px 0 12px;
+    }
+    .rbx-gw-search {
+      flex: 1 1 240px;
+      min-width: 180px;
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 7px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface, #ffffff);
+      color: var(--rbx-text);
+      font-size: 13px;
+    }
+    .rbx-gw-select {
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 7px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface, #ffffff);
+      color: var(--rbx-text);
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .rbx-gw-search:focus-visible,
+    .rbx-gw-select:focus-visible {
+      outline: 2px solid #5865f2;
+      outline-offset: 1px;
+    }
+    .rbx-gw-alert-dismiss {
+      background: transparent;
+      border: 0;
+      color: inherit;
+      font-size: 18px;
+      line-height: 1;
+      padding: 0 4px;
+      cursor: pointer;
+      opacity: 0.72;
+    }
+    .rbx-gw-alert-dismiss:hover {
+      opacity: 1;
+    }
+    .rbx-gw-copy-btn.is-copied {
+      border-color: #008a58;
+      color: #006640;
+      background: #e9f8f2;
     }
     .rbx-gw-grid {
       display: grid;
@@ -540,6 +612,20 @@ import Shell from '../layouts/Shell.astro';
       background: rgba(121, 131, 245, 0.24);
       color: #c7ccff;
     }
+    :root[data-theme='dark'] .rbx-gw-search,
+    :root[data-theme='dark'] .rbx-gw-select {
+      background: #1c2128;
+      border-color: #343b46;
+      color: #f0f3f6;
+    }
+    :root[data-theme='dark'] .rbx-gw-search::placeholder {
+      color: #8b949e;
+    }
+    :root[data-theme='dark'] .rbx-gw-copy-btn.is-copied {
+      background: #132e24;
+      border-color: #21664c;
+      color: #72ebb8;
+    }
     :root[data-theme='dark'] .rbx-gw-card-highlight {
       border-color: #7983f5;
       box-shadow: 0 0 0 3px rgba(121, 131, 245, 0.22);
@@ -621,6 +707,8 @@ import Shell from '../layouts/Shell.astro';
     }
 
     type FilterMode = 'all' | 'active' | 'ended';
+    type RewardFilter = 'all' | 'robux' | 'tix' | 'item';
+    type SortMode = 'default' | 'ending' | 'entries';
 
     const params = new URLSearchParams(window.location.search);
     const focusIdRaw = Number(params.get('id') || '0');
@@ -629,10 +717,15 @@ import Shell from '../layouts/Shell.astro';
 
     let allGiveaways: GiveawayItem[] = [];
     let activeFilter: FilterMode = 'all';
+    let activeRewardFilter: RewardFilter = 'all';
+    let activeSort: SortMode = 'default';
+    let searchQuery = '';
     let loadSeq = 0;
     let rateLimitUntilMs = 0;
     let rateLimitTimerId: number | null = null;
     let countdownTimerId: number | null = null;
+    let authObserver: MutationObserver | null = null;
+    let lastAuthState = document.documentElement.getAttribute('data-auth') || '';
     let hasScrolledToFocus = false;
     const pendingEnterIds = new Set<number>();
 
@@ -655,17 +748,21 @@ import Shell from '../layouts/Shell.astro';
       });
     }
 
-    function parseRetryAfterMs(headerVal: string | null): number {
-      if (!headerVal) return 30_000;
-      const trimmed = headerVal.trim();
-      const secs = Number(trimmed);
-      if (Number.isFinite(secs) && secs >= 0) {
-        return Math.max(1_000, Math.min(300_000, Math.ceil(secs * 1000)));
+    function parseRetryAfterMs(headerVal: string | null, bodyFallbackSec?: unknown): number {
+      if (headerVal) {
+        const trimmed = headerVal.trim();
+        const secs = Number(trimmed);
+        if (Number.isFinite(secs) && secs >= 0) {
+          return Math.max(1_000, Math.min(300_000, Math.ceil(secs * 1000)));
+        }
+        const dateMs = Date.parse(trimmed);
+        if (Number.isFinite(dateMs)) {
+          const diff = dateMs - Date.now();
+          return Math.max(1_000, Math.min(300_000, diff));
+        }
       }
-      const dateMs = Date.parse(trimmed);
-      if (Number.isFinite(dateMs)) {
-        const diff = dateMs - Date.now();
-        return Math.max(1_000, Math.min(300_000, diff));
+      if (typeof bodyFallbackSec === 'number' && Number.isFinite(bodyFallbackSec) && bodyFallbackSec > 0) {
+        return Math.max(1_000, Math.min(300_000, Math.ceil(bodyFallbackSec * 1000)));
       }
       return 30_000;
     }
@@ -686,8 +783,8 @@ import Shell from '../layouts/Shell.astro';
       });
     }
 
-    function startRateLimitCooldown(retryAfterHeader: string | null, context?: string): void {
-      const waitMs = parseRetryAfterMs(retryAfterHeader);
+    function startRateLimitCooldown(retryAfterHeader: string | null, context?: string, bodyFallbackSec?: unknown): void {
+      const waitMs = parseRetryAfterMs(retryAfterHeader, bodyFallbackSec);
       rateLimitUntilMs = Math.max(rateLimitUntilMs, Date.now() + waitMs);
       const banner = document.getElementById('gw-rate-limit-banner');
 
@@ -753,9 +850,11 @@ import Shell from '../layouts/Shell.astro';
           `<button type="button" class="rbx-btn rbx-btn-sm" data-alert-retry="${opts.retryId}">Try Again</button>`,
         );
       }
+      actions.push('<button type="button" class="rbx-gw-alert-dismiss" data-alert-dismiss aria-label="Dismiss alert">&times;</button>');
       el.innerHTML =
         `<span>${escapeHtml(msg)}</span>` +
-        (actions.length ? `<span class="rbx-gw-alert-actions">${actions.join('')}</span>` : '');
+        `<span class="rbx-gw-alert-actions">${actions.join('')}</span>`;
+      el.querySelector<HTMLButtonElement>('[data-alert-dismiss]')?.addEventListener('click', () => clearAlert());
       const retryBtn = el.querySelector<HTMLButtonElement>('[data-alert-retry]');
       if (retryBtn && opts?.retryId) {
         const gid = opts.retryId;
@@ -851,27 +950,56 @@ import Shell from '../layouts/Shell.astro';
       const nowMs = Date.now();
       updateStatsAndTabCounts();
 
+      const q = searchQuery.trim().toLowerCase();
       const filtered = allGiveaways.filter((g) => {
-        if (activeFilter === 'active') return !isGiveawayEnded(g, nowMs);
-        if (activeFilter === 'ended') return isGiveawayEnded(g, nowMs);
+        if (activeFilter === 'active' && isGiveawayEnded(g, nowMs)) return false;
+        if (activeFilter === 'ended' && !isGiveawayEnded(g, nowMs)) return false;
+        if (activeRewardFilter !== 'all' && g.rewardType !== activeRewardFilter) return false;
+        if (q) {
+          const haystack = `${g.title} ${g.description} ${g.rewardItemName} ${g.winner?.username || ''} ${g.rewardType}`.toLowerCase();
+          if (!haystack.includes(q)) return false;
+        }
         return true;
       });
 
+      if (activeSort === 'ending') {
+        filtered.sort((a, b) => {
+          const ae = isGiveawayEnded(a, nowMs) ? 1 : 0;
+          const be = isGiveawayEnded(b, nowMs) ? 1 : 0;
+          if (ae !== be) return ae - be;
+          const at = a.endsAt ? Date.parse(a.endsAt) : Number.POSITIVE_INFINITY;
+          const bt = b.endsAt ? Date.parse(b.endsAt) : Number.POSITIVE_INFINITY;
+          return (Number.isFinite(at) ? at : Number.POSITIVE_INFINITY) - (Number.isFinite(bt) ? bt : Number.POSITIVE_INFINITY);
+        });
+      } else if (activeSort === 'entries') {
+        filtered.sort((a, b) => (Number(b.entryCount) || 0) - (Number(a.entryCount) || 0));
+      }
+
       if (!filtered.length) {
-        const msg =
-          activeFilter === 'active'
+        const hasExtraFilter = activeRewardFilter !== 'all' || q.length > 0;
+        const msg = hasExtraFilter
+          ? 'No giveaways match your current filters.'
+          : activeFilter === 'active'
             ? 'No active giveaways right now. Check back soon or switch to Ended to view past winners.'
             : activeFilter === 'ended'
               ? 'No ended giveaways recorded yet.'
               : 'No giveaways posted right now. Check back soon or watch Fracital Services on Discord.';
         const resetBtn =
-          activeFilter !== 'all'
-            ? '<button type="button" class="rbx-btn rbx-btn-sm" id="gw-empty-show-all">Show All</button>'
+          hasExtraFilter || activeFilter !== 'all'
+            ? '<button type="button" class="rbx-btn rbx-btn-sm" id="gw-empty-show-all">Reset Filters</button>'
             : focusId > 0
               ? '<a href="/giveaways" class="rbx-btn rbx-btn-sm">Show All Giveaways</a>'
               : '';
         listEl.innerHTML = `<div class="rbx-panel rbx-gw-empty"><span>${escapeHtml(msg)}</span>${resetBtn}</div>`;
-        document.getElementById('gw-empty-show-all')?.addEventListener('click', () => setFilter('all'));
+        document.getElementById('gw-empty-show-all')?.addEventListener('click', () => {
+          activeRewardFilter = 'all';
+          searchQuery = '';
+          const sInput = document.getElementById('gw-search-input') as HTMLInputElement | null;
+          const rSel = document.getElementById('gw-reward-filter') as HTMLSelectElement | null;
+          if (sInput) sInput.value = '';
+          if (rSel) rSel.value = 'all';
+          setFilter('all');
+        });
         return;
       }
 
@@ -902,7 +1030,7 @@ import Shell from '../layouts/Shell.astro';
               ? `<div class="rbx-gw-winner" title="Winner: ${escapeHtml(g.winner.username || `#${g.winner.accountId}`)}">Winner: ${escapeHtml(g.winner.username || `#${g.winner.accountId}`)}</div>`
               : `<button type="button" class="rbx-btn rbx-gw-enter-btn" disabled>${statusInfo.label === 'cancelled' ? 'Cancelled' : 'Ended'}</button>`;
 
-          const shareBtn = `<button type="button" class="rbx-btn rbx-btn-sm" data-copy-gw="${g.id}" title="Copy direct link to this giveaway" aria-label="Copy link to ${escapeHtml(g.title)}">Link</button>`;
+          const shareBtn = `<button type="button" class="rbx-btn rbx-btn-sm rbx-gw-copy-btn" data-copy-gw="${g.id}" title="Copy direct link to this giveaway" aria-label="Copy link to ${escapeHtml(g.title)}">Link</button>`;
 
           return `
             <article class="rbx-panel rbx-gw-card${ended ? ' rbx-gw-card--ended' : ''}${highlighted}" data-gw-card="${g.id}">
@@ -942,6 +1070,12 @@ import Shell from '../layouts/Shell.astro';
           const url = `${window.location.origin}/giveaways?id=${encodeURIComponent(gid)}`;
           try {
             await navigator.clipboard.writeText(url);
+            btn.classList.add('is-copied');
+            btn.textContent = 'Copied!';
+            window.setTimeout(() => {
+              btn.classList.remove('is-copied');
+              btn.textContent = 'Link';
+            }, 1500);
             window.rbxToast?.('Giveaway link copied!', 'success');
           } catch {
             window.rbxToast?.(url, 'info');
@@ -1020,7 +1154,12 @@ import Shell from '../layouts/Shell.astro';
           headers: { 'Content-Type': 'application/json' },
         });
         if (res.status === 429) {
-          startRateLimitCooldown(res.headers.get('Retry-After'), 'Entry throttled');
+          const errBody = await res.json().catch(() => ({}));
+          startRateLimitCooldown(
+            res.headers.get('Retry-After'),
+            'Entry throttled',
+            errBody.retryAfterSec ?? errBody.retryAfter,
+          );
           window.rbxToast?.('Too many requests. Please wait before trying again.', 'error');
           if (btn) btn.textContent = 'Enter Giveaway';
           return;
@@ -1127,7 +1266,12 @@ import Shell from '../layouts/Shell.astro';
         const res = await fetch(url, { credentials: 'include' });
         if (seq !== loadSeq) return;
         if (res.status === 429) {
-          startRateLimitCooldown(res.headers.get('Retry-After'), 'Giveaways refresh throttled');
+          const errBody = await res.json().catch(() => ({}));
+          startRateLimitCooldown(
+            res.headers.get('Retry-After'),
+            'Giveaways refresh throttled',
+            errBody.retryAfterSec ?? errBody.retryAfter,
+          );
           if (!allGiveaways.length) {
             listEl.innerHTML = '<div class="rbx-panel rbx-gw-empty"><span>Rate limited (HTTP 429). Please wait for the countdown to finish.</span></div>';
           }
@@ -1156,14 +1300,83 @@ import Shell from '../layouts/Shell.astro';
       }
     }
 
-    document.querySelectorAll<HTMLButtonElement>('[data-gw-filter]').forEach((tab) => {
+    const tabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-gw-filter]'));
+    tabButtons.forEach((tab, idx) => {
       tab.addEventListener('click', () => {
         const mode = tab.dataset.gwFilter as FilterMode | undefined;
         if (mode === 'all' || mode === 'active' || mode === 'ended') {
           setFilter(mode);
         }
       });
+      tab.addEventListener('keydown', (e) => {
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabButtons.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = tabButtons.length - 1;
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          const target = tabButtons[nextIdx];
+          target.focus();
+          const mode = target.dataset.gwFilter as FilterMode | undefined;
+          if (mode === 'all' || mode === 'active' || mode === 'ended') {
+            setFilter(mode);
+          }
+        }
+      });
     });
+
+    const searchInput = document.getElementById('gw-search-input') as HTMLInputElement | null;
+    searchInput?.addEventListener('input', () => {
+      searchQuery = searchInput.value;
+      renderGiveaways();
+    });
+    document.getElementById('gw-reward-filter')?.addEventListener('change', (e) => {
+      const val = (e.currentTarget as HTMLSelectElement).value as RewardFilter;
+      activeRewardFilter = val === 'robux' || val === 'tix' || val === 'item' ? val : 'all';
+      renderGiveaways();
+    });
+    document.getElementById('gw-sort-select')?.addEventListener('change', (e) => {
+      const val = (e.currentTarget as HTMLSelectElement).value as SortMode;
+      activeSort = val === 'ending' || val === 'entries' ? val : 'default';
+      renderGiveaways();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        const alertEl = document.getElementById('gw-alert');
+        if (alertEl && !alertEl.hidden) {
+          clearAlert();
+        } else if (document.activeElement === searchInput && searchInput && searchInput.value) {
+          searchInput.value = '';
+          searchQuery = '';
+          renderGiveaways();
+        }
+      } else if (e.key === '/' && searchInput) {
+        const tag = (e.target as HTMLElement | null)?.tagName || '';
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          e.preventDefault();
+          searchInput.focus();
+        }
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        tickCountdowns();
+      }
+    });
+
+    if (typeof MutationObserver !== 'undefined') {
+      authObserver = new MutationObserver(() => {
+        const nextAuth = document.documentElement.getAttribute('data-auth') || '';
+        if (nextAuth !== lastAuthState) {
+          lastAuthState = nextAuth;
+          void loadGiveaways();
+        }
+      });
+      authObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-auth'] });
+    }
 
     document.getElementById('gw-refresh-btn')?.addEventListener('click', () => void loadGiveaways());
     window.addEventListener('rbx:account-claimed', () => void loadGiveaways());
@@ -1175,6 +1388,10 @@ import Shell from '../layouts/Shell.astro';
       if (rateLimitTimerId !== null) {
         window.clearInterval(rateLimitTimerId);
         rateLimitTimerId = null;
+      }
+      if (authObserver) {
+        authObserver.disconnect();
+        authObserver = null;
       }
     });
 

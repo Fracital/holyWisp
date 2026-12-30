@@ -146,6 +146,7 @@ const faqs = [
       </div>
       <div id="gc-hero-balance-val" class="rbx-gc-balance-val">— R$</div>
       <div id="gc-hero-balance-meta" class="rbx-gc-balance-meta">Checking account session…</div>
+      <div id="gc-hero-balance-after" class="rbx-gc-balance-after" hidden></div>
       <div class="rbx-gc-balance-actions">
         <button type="button" id="gc-balance-refresh" class="rbx-btn rbx-btn-sm rbx-gc-hero-ghost">
           Refresh Balance
@@ -194,7 +195,23 @@ const faqs = [
           <div class="rbx-gc-art" style={`background:${card.grad}`}>
             <div class="rbx-gc-art-top">
               <span class="rbx-gc-brand">ROBLOX</span>
-              {card.badge && <span class="rbx-gc-tier-badge">{card.badge}</span>}
+              <span class="rbx-gc-art-top-right">
+                {card.badge && <span class="rbx-gc-tier-badge">{card.badge}</span>}
+                <span class="rbx-gc-art-emblem" data-emblem={card.id} aria-hidden="true">
+                  {card.id === 'gc-10' && (
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 17h20"/><path d="M5 17l2-8h10l2 8"/><path d="M7 12h10"/></svg>
+                  )}
+                  {card.id === 'gc-25' && (
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12c0-4 4-6 9-6s9 2 9 6-4 5-9 5-9-1-9-5z"/><path d="M7 11h10"/></svg>
+                  )}
+                  {card.id === 'gc-50' && (
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18l2-10 5 4 2-6 2 6 5-4 2 10z"/></svg>
+                  )}
+                  {card.id === 'gc-100' && (
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19c-2-5-6-8-10-9 2 6 5 9 10 9z"/><path d="M12 19c2-5 6-8 10-9-2 6-5 9-10 9z"/><path d="M12 5v14"/></svg>
+                  )}
+                </span>
+              </span>
             </div>
             <div class="rbx-gc-art-bottom">
               <strong class="rbx-gc-val">{card.value}</strong>
@@ -244,6 +261,9 @@ const faqs = [
         <button type="button" class="rbx-gc-pill" data-format-btn="physical" aria-pressed="false">
           Physical
         </button>
+        <button type="button" id="gc-flip-btn" class="rbx-gc-pill" aria-pressed="false">
+          Show Back
+        </button>
       </div>
     </div>
 
@@ -280,6 +300,18 @@ const faqs = [
               <span id="gc-live-robux">2,000 R$</span>
             </div>
           </div>
+
+          <div id="gc-live-back" class="rbx-gc-live-back" hidden>
+            <div class="rbx-gc-back-strip" aria-hidden="true"></div>
+            <div class="rbx-gc-back-content">
+              <div class="rbx-gc-back-label">Sample PIN Format (Redeem at /redeem)</div>
+              <div class="rbx-gc-back-pin">XXXX-XXXX-XXXX-XXXX</div>
+              <p class="rbx-gc-back-note">
+                Keep physical PINs private. Sign in and visit <strong>/redeem</strong> to check or redeem valid codes.
+              </p>
+              <a href="/redeem" class="rbx-btn rbx-btn-primary rbx-btn-sm">Open /redeem &rarr;</a>
+            </div>
+          </div>
         </div>
 
         <div class="rbx-gc-preview-summary">
@@ -296,8 +328,8 @@ const faqs = [
             <strong id="gc-sum-bonus">Cosmic Visor</strong>
           </div>
           <div class="rbx-gc-summary-item">
-            <span class="rbx-gc-summary-label">Redeem Route</span>
-            <a href="/redeem" class="rbx-gc-inline-link">/redeem &rarr;</a>
+            <span class="rbx-gc-summary-label">Balance After Est.</span>
+            <strong id="gc-sum-after">Sign in to preview</strong>
           </div>
         </div>
       </div>
@@ -383,6 +415,7 @@ const faqs = [
         <div class="rbx-gc-ctrl-actions">
           <a href="/redeem" class="rbx-btn rbx-btn-primary">Go to Redeem</a>
           <button type="button" id="gc-copy-btn" class="rbx-btn">Copy Summary</button>
+          <button type="button" id="gc-share-btn" class="rbx-btn">Copy Link</button>
           <button type="button" id="gc-reset-btn" class="rbx-btn">Reset</button>
         </div>
         <div id="gc-copy-status" class="rbx-gc-copy-status" aria-live="polite" hidden></div>
@@ -441,8 +474,11 @@ const faqs = [
   </section>
 
   <section class="rbx-section" aria-labelledby="gc-faq-heading">
-    <h2 id="gc-faq-heading" class="rbx-section-title" style="margin-bottom:12px">Frequently Asked Questions</h2>
-    <div class="rbx-gc-faq-list">
+    <div class="rbx-section-head">
+      <h2 id="gc-faq-heading" class="rbx-section-title">Frequently Asked Questions</h2>
+      <button type="button" id="gc-faq-toggle" class="rbx-btn rbx-btn-sm">Expand All</button>
+    </div>
+    <div class="rbx-gc-faq-list" id="gc-faq-list">
       {faqs.map((item) => (
         <details class="rbx-panel rbx-gc-faq-item">
           <summary class="rbx-gc-faq-summary">{item.q}</summary>
@@ -489,9 +525,36 @@ const faqs = [
     let selectedTier = tiers[1] ?? tiers[0];
     let selectedFormat: 'digital' | 'physical' = 'digital';
     let selectedThemeId = selectedTier?.themeId ?? 'emerald';
+    let showBack = false;
+    let currentBalanceUnits: number | null = null;
     let balanceReqSeq = 0;
 
+    // Hydrate initial preview state from safe query parameters
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const qTier = params.get('tier');
+      const qFormat = params.get('format');
+      const qTheme = params.get('theme');
+      if (qTier) {
+        const matchedTier = tiers.find((t) => t.id === qTier || String(t.amountUsd) === qTier);
+        if (matchedTier) {
+          selectedTier = matchedTier;
+          selectedThemeId = matchedTier.themeId;
+        }
+      }
+      if (qFormat === 'digital' || qFormat === 'physical') {
+        selectedFormat = qFormat;
+      }
+      if (qTheme && themes.some((t) => t.id === qTheme)) {
+        selectedThemeId = qTheme;
+      }
+    } catch {
+      // Ignore malformed URLs
+    }
+
     const liveCard = document.getElementById('gc-live-card');
+    const liveBack = document.getElementById('gc-live-back');
+    const flipBtn = document.getElementById('gc-flip-btn') as HTMLButtonElement | null;
     const liveFormat = document.getElementById('gc-live-format');
     const liveValue = document.getElementById('gc-live-value');
     const liveRecipient = document.getElementById('gc-live-recipient');
@@ -503,6 +566,7 @@ const faqs = [
     const sumTier = document.getElementById('gc-sum-tier');
     const sumRobux = document.getElementById('gc-sum-robux');
     const sumBonus = document.getElementById('gc-sum-bonus');
+    const sumAfter = document.getElementById('gc-sum-after');
 
     const inputTo = document.getElementById('gc-input-to') as HTMLInputElement | null;
     const inputFrom = document.getElementById('gc-input-from') as HTMLInputElement | null;
@@ -510,13 +574,46 @@ const faqs = [
     const msgCount = document.getElementById('gc-msg-count');
 
     const copyBtn = document.getElementById('gc-copy-btn') as HTMLButtonElement | null;
+    const shareBtn = document.getElementById('gc-share-btn') as HTMLButtonElement | null;
     const resetBtn = document.getElementById('gc-reset-btn') as HTMLButtonElement | null;
     const copyStatus = document.getElementById('gc-copy-status');
+    const faqToggle = document.getElementById('gc-faq-toggle') as HTMLButtonElement | null;
 
+    const balCard = document.querySelector<HTMLElement>('.rbx-gc-hero-balance');
     const balVal = document.getElementById('gc-hero-balance-val');
     const balMeta = document.getElementById('gc-hero-balance-meta');
+    const balAfter = document.getElementById('gc-hero-balance-after');
     const balRefresh = document.getElementById('gc-balance-refresh') as HTMLButtonElement | null;
     const signInLink = document.getElementById('gc-signin-link');
+
+    function syncUrlParams() {
+      if (!selectedTier) return;
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('tier', String(selectedTier.amountUsd));
+        url.searchParams.set('format', selectedFormat);
+        url.searchParams.set('theme', selectedThemeId);
+        window.history.replaceState(null, '', url.toString());
+      } catch {
+        // Ignore history restriction
+      }
+    }
+
+    function updateBalanceImpact() {
+      if (!selectedTier) return;
+      if (currentBalanceUnits === null) {
+        if (sumAfter) sumAfter.textContent = 'Sign in to preview';
+        if (balAfter) balAfter.hidden = true;
+        return;
+      }
+      const afterStd = currentBalanceUnits + selectedTier.robux;
+      const afterPrem = currentBalanceUnits + selectedTier.premiumRobux;
+      if (sumAfter) sumAfter.textContent = `${afterStd.toLocaleString()} R$ (${afterPrem.toLocaleString()} Prem.)`;
+      if (balAfter) {
+        balAfter.textContent = `With ${selectedTier.value} card: ${afterStd.toLocaleString()} R$`;
+        balAfter.hidden = false;
+      }
+    }
 
     function getThemeGrad(themeId: string): string {
       return themes.find((t) => t.id === themeId)?.grad ?? selectedTier?.grad ?? '';
@@ -533,6 +630,13 @@ const faqs = [
         liveCard.style.background = grad;
         liveCard.classList.toggle('is-digital', selectedFormat === 'digital');
         liveCard.classList.toggle('is-physical', selectedFormat === 'physical');
+        liveCard.classList.toggle('is-flipped', showBack);
+      }
+      if (liveBack) liveBack.hidden = !showBack;
+      if (flipBtn) {
+        flipBtn.setAttribute('aria-pressed', showBack ? 'true' : 'false');
+        flipBtn.classList.toggle('is-active', showBack);
+        flipBtn.textContent = showBack ? 'Show Front' : 'Show Back';
       }
       if (liveFormat) {
         liveFormat.textContent = selectedFormat === 'digital' ? 'Digital eGift Card' : 'Physical Gift Card';
@@ -550,6 +654,7 @@ const faqs = [
       }
       if (sumBonus) sumBonus.textContent = selectedTier.bonus;
       if (msgCount && inputMsg) msgCount.textContent = `${inputMsg.value.length} / 140`;
+      updateBalanceImpact();
 
       document.querySelectorAll<HTMLElement>('[data-tier-card]').forEach((cardEl) => {
         const active = cardEl.dataset.tierCard === selectedTier.id;
@@ -587,6 +692,7 @@ const faqs = [
       if (!found) return;
       selectedTier = found;
       selectedThemeId = found.themeId;
+      syncUrlParams();
       renderPreview();
       if (scrollToPreview) {
         document.getElementById('gc-preview-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -596,9 +702,11 @@ const faqs = [
     async function loadBalance() {
       const seq = ++balanceReqSeq;
       if (balRefresh) balRefresh.disabled = true;
+      if (balCard) balCard.setAttribute('aria-busy', 'true');
       try {
         const res = await MarketApi.balanceMe(1);
         if (seq !== balanceReqSeq) return;
+        currentBalanceUnits = res.balanceUnits;
         const formatted = `${res.balanceUnits.toLocaleString()} R$`;
         if (balVal) balVal.textContent = formatted;
         if (balMeta) {
@@ -606,13 +714,19 @@ const faqs = [
           balMeta.textContent = `Synced live at ${ts}`;
         }
         if (signInLink) signInLink.hidden = true;
+        updateBalanceImpact();
       } catch {
         if (seq !== balanceReqSeq) return;
+        currentBalanceUnits = null;
         if (balVal) balVal.textContent = 'Sign in required';
         if (balMeta) balMeta.textContent = 'Sign in to check your live Robux balance.';
         if (signInLink) signInLink.hidden = false;
+        updateBalanceImpact();
       } finally {
-        if (seq === balanceReqSeq && balRefresh) balRefresh.disabled = false;
+        if (seq === balanceReqSeq) {
+          if (balRefresh) balRefresh.disabled = false;
+          if (balCard) balCard.removeAttribute('aria-busy');
+        }
       }
     }
 
@@ -635,6 +749,7 @@ const faqs = [
         const id = btn.dataset.themeSwatch;
         if (!id) return;
         selectedThemeId = id;
+        syncUrlParams();
         renderPreview();
       });
     });
@@ -644,8 +759,39 @@ const faqs = [
         const fmt = btn.dataset.formatBtn;
         if (fmt !== 'digital' && fmt !== 'physical') return;
         selectedFormat = fmt;
+        syncUrlParams();
         renderPreview();
       });
+    });
+
+    flipBtn?.addEventListener('click', () => {
+      showBack = !showBack;
+      renderPreview();
+    });
+
+    shareBtn?.addEventListener('click', async () => {
+      syncUrlParams();
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        if (copyStatus) {
+          copyStatus.textContent = 'Preview link copied to clipboard.';
+          copyStatus.hidden = false;
+        }
+      } catch {
+        if (copyStatus) {
+          copyStatus.textContent = 'Clipboard permission unavailable. Copy the URL from your address bar.';
+          copyStatus.hidden = false;
+        }
+      }
+    });
+
+    faqToggle?.addEventListener('click', () => {
+      const items = Array.from(document.querySelectorAll<HTMLDetailsElement>('#gc-faq-list details'));
+      const shouldOpen = items.some((d) => !d.open);
+      items.forEach((d) => {
+        d.open = shouldOpen;
+      });
+      faqToggle.textContent = shouldOpen ? 'Collapse All' : 'Expand All';
     });
 
     inputTo?.addEventListener('input', renderPreview);
@@ -685,10 +831,12 @@ const faqs = [
       selectedTier = tiers[1] ?? tiers[0];
       selectedFormat = 'digital';
       selectedThemeId = selectedTier?.themeId ?? 'emerald';
+      showBack = false;
       if (inputTo) inputTo.value = '';
       if (inputFrom) inputFrom.value = '';
       if (inputMsg) inputMsg.value = '';
       if (copyStatus) copyStatus.hidden = true;
+      syncUrlParams();
       renderPreview();
     });
 
@@ -1467,6 +1615,93 @@ const faqs = [
     :root[data-theme='dark'] .rbx-gc-hero-balance {
       background: rgba(2, 6, 23, 0.68);
       border-color: rgba(255, 255, 255, 0.22);
+    }
+
+    .rbx-gc-balance-after {
+      font-size: 12px;
+      font-weight: 700;
+      color: #93c5fd;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rbx-gc-art-top-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .rbx-gc-art-emblem {
+      display: inline-grid;
+      place-items: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.18);
+      color: #ffffff;
+    }
+
+    .rbx-gc-live-card.is-flipped .rbx-gc-live-top,
+    .rbx-gc-live-card.is-flipped .rbx-gc-live-mid,
+    .rbx-gc-live-card.is-flipped .rbx-gc-live-bottom {
+      display: none;
+    }
+
+    .rbx-gc-live-back {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      margin: -4px -4px 0;
+    }
+
+    .rbx-gc-live-back[hidden] {
+      display: none;
+    }
+
+    .rbx-gc-back-strip {
+      height: 36px;
+      margin: 0 -20px;
+      background: rgba(15, 23, 42, 0.72);
+    }
+
+    .rbx-gc-back-content {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+    }
+
+    .rbx-gc-back-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: rgba(255, 255, 255, 0.8);
+    }
+
+    .rbx-gc-back-pin {
+      padding: 8px 14px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.92);
+      color: #0f172a;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+    }
+
+    :root[data-theme='dark'] .rbx-gc-back-pin {
+      background: rgba(15, 23, 42, 0.88);
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+    }
+
+    .rbx-gc-back-note {
+      margin: 0;
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.88);
+      line-height: 1.4;
     }
 
     @media (max-width: 900px) {

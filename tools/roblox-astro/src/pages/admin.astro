@@ -38,6 +38,7 @@ import Shell from '../layouts/Shell.astro';
       <div class="adm-topbar-right">
         <div class="adm-flag-strip" id="adm-flag-strip"></div>
         <span class="adm-csrf-pill" id="adm-csrf-badge" title="CSRF token status" hidden>CSRF</span>
+        <button type="button" class="adm-btn adm-btn--sm" id="adm-auto-refresh-btn" aria-pressed="false" title="Toggle 15s auto-refresh">Auto: Off</button>
         <button type="button" class="adm-btn adm-btn--sm" id="adm-token-btn">API Token</button>
         <button type="button" class="adm-btn adm-btn--sm" id="adm-refresh-btn">Refresh</button>
       </div>
@@ -424,6 +425,7 @@ import Shell from '../layouts/Shell.astro';
                 <input id="adm-audit-actor" class="adm-input" type="text" placeholder="Filter actor" />
                 <button type="submit" class="adm-btn">Filter</button>
                 <button type="button" class="adm-btn" id="adm-audit-reload">Reload</button>
+                <button type="button" class="adm-btn" id="adm-audit-export">Export CSV</button>
               </form>
             </div>
             <div class="adm-card adm-table-card">
@@ -948,6 +950,7 @@ import Shell from '../layouts/Shell.astro';
       formatUnixTs,
       getStoredAdminToken,
       setStoredAdminToken,
+      type AdminAuditEntry,
       type AdminUserDetail,
       type AdminAsset,
       type AssetDecision,
@@ -972,6 +975,35 @@ import Shell from '../layouts/Shell.astro';
     let selectedUserId: number | null = null;
     let currentCsrfToken = '';
     let isPgBacked = false;
+    let autoRefreshTimer: number | null = null;
+    let lastAuditEntries: AdminAuditEntry[] = [];
+    let usersSeq = 0;
+    let dossierSeq = 0;
+    let assetsSeq = 0;
+    let roomsSeq = 0;
+    let vipSeq = 0;
+    let ledgerSeq = 0;
+    let giveawaysSeq = 0;
+    let auditSeq = 0;
+
+    function csvCell(val: unknown): string {
+      const raw = String(val ?? '');
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    }
+
+    function stopAutoRefresh(): void {
+      if (autoRefreshTimer !== null) {
+        window.clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+      }
+      const btn = document.getElementById('adm-auto-refresh-btn');
+      if (btn) {
+        btn.textContent = 'Auto: Off';
+        btn.setAttribute('aria-pressed', 'false');
+        btn.classList.remove('adm-btn--ok');
+      }
+    }
 
     function badge(label: string, variant = ''): string {
       const cls = variant || label.toLowerCase().replace(/[^a-z0-9_-]/g, '');
@@ -1139,10 +1171,12 @@ import Shell from '../layouts/Shell.astro';
     async function loadUsers(overrideQuery?: string): Promise<void> {
       const tbody = document.getElementById('adm-users-tbody');
       if (!tbody) return;
+      const seq = ++usersSeq;
       const input = document.getElementById('adm-user-search-input') as HTMLInputElement | null;
       const q = overrideQuery !== undefined ? overrideQuery : (input?.value.trim() || '');
       try {
         const res = await AdminApi.searchUsers(q);
+        if (seq !== usersSeq) return;
         if (!res.users.length) {
           tbody.innerHTML = '<tr><td colspan="5" class="adm-muted">No matching accounts.</td></tr>';
           return;
@@ -1182,6 +1216,7 @@ import Shell from '../layouts/Shell.astro';
           });
         });
       } catch (err) {
+        if (seq !== usersSeq) return;
         const info = classifyHttpError(err, 'Failed to load accounts');
         tbody.innerHTML = `<tr><td colspan="5" class="adm-muted">${escapeHtml(info.msg)}</td></tr>`;
         showFeedback(info.msg, info.kind);
@@ -1190,11 +1225,13 @@ import Shell from '../layouts/Shell.astro';
 
     async function loadUserDossier(userId: number): Promise<void> {
       selectedUserId = userId;
+      const seq = ++dossierSeq;
       const box = document.getElementById('adm-user-dossier');
       if (!box) return;
       box.innerHTML = '<p class="adm-muted">Loading account dossier...</p>';
       try {
         const d = await AdminApi.getUser(userId);
+        if (seq !== dossierSeq) return;
         const u = d.user;
         const tplOptions = MOD_NOTE_TEMPLATES.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
         const notesHtml = d.notes.length
@@ -1231,9 +1268,12 @@ import Shell from '../layouts/Shell.astro';
             ${badge(u.poisoned ? 'POISONED' : u.status, u.poisoned ? 'poison' : u.status)}
           </div>
           <div class="adm-posture-row">${posture}</div>
-          <div class="adm-dossier-item" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <div class="adm-dossier-item" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center">
             <span><strong>${escapeHtml(formatRobux(u.robuxBalance))}</strong> · ${escapeHtml(Number(u.tixBalance ?? 0).toLocaleString('en-US'))} Tix</span>
-            <span class="adm-muted">Joined ${escapeHtml(formatUnixTs(u.createdAt))}</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="adm-muted">Joined ${escapeHtml(formatUnixTs(u.createdAt))}</span>
+              <button type="button" class="adm-btn adm-btn--sm" id="adm-dossier-ledger-btn" style="height:26px;font-size:11.5px;padding:0 8px">Ledger</button>
+            </div>
           </div>
           <div class="adm-dossier-item" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
             <span class="adm-muted">Last IP: <code>${escapeHtml(u.lastIp || '-')}</code></span>
@@ -1277,6 +1317,13 @@ import Shell from '../layouts/Shell.astro';
         tplSel?.addEventListener('change', () => {
           if (tplSel.value && reasonInp) reasonInp.value = tplSel.value;
         });
+        document.getElementById('adm-dossier-ledger-btn')?.addEventListener('click', () => {
+          const econUid = document.getElementById('adm-econ-uid') as HTMLInputElement | null;
+          const ledgerUid = document.getElementById('adm-ledger-uid') as HTMLInputElement | null;
+          if (econUid) econUid.value = String(u.userId);
+          if (ledgerUid) ledgerUid.value = String(u.userId);
+          switchTab('economy');
+        });
 
         box.querySelectorAll<HTMLButtonElement>('[data-mod]').forEach((btn) => {
           btn.addEventListener('click', async () => {
@@ -1306,6 +1353,7 @@ import Shell from '../layouts/Shell.astro';
           });
         });
       } catch (err) {
+        if (seq !== dossierSeq) return;
         const info = classifyHttpError(err, 'Failed to load dossier');
         box.innerHTML = `<p class="adm-muted">${escapeHtml(info.msg)}</p>`;
         showFeedback(info.msg, info.kind);
@@ -1338,9 +1386,11 @@ import Shell from '../layouts/Shell.astro';
     async function loadAssets(): Promise<void> {
       const list = document.getElementById('adm-assets-list');
       if (!list) return;
+      const seq = ++assetsSeq;
       const filter = (document.getElementById('adm-asset-filter') as HTMLSelectElement | null)?.value || 'queue';
       try {
         const res = await AdminApi.listAssets(filter);
+        if (seq !== assetsSeq) return;
         if (!res.assets.length) {
           list.innerHTML = `
             <div class="adm-empty-card">
@@ -1423,6 +1473,7 @@ import Shell from '../layouts/Shell.astro';
           });
         });
       } catch (err) {
+        if (seq !== assetsSeq) return;
         const info = classifyHttpError(err, 'Unknown error');
         list.innerHTML = `
           <div class="adm-empty-card">
@@ -1436,8 +1487,10 @@ import Shell from '../layouts/Shell.astro';
     async function loadRooms(): Promise<void> {
       const container = document.getElementById('adm-rooms-list');
       if (!container) return;
+      const seq = ++roomsSeq;
       try {
         const res = await AdminApi.listRooms();
+        if (seq !== roomsSeq) return;
         if (!res.rooms.length) {
           container.innerHTML = '<p class="adm-muted">No live RCC rooms active.</p>';
           return;
@@ -1517,6 +1570,7 @@ import Shell from '../layouts/Shell.astro';
           });
         });
       } catch (err) {
+        if (seq !== roomsSeq) return;
         const info = classifyHttpError(err, 'Failed to load rooms');
         container.innerHTML = `<p class="adm-muted">${escapeHtml(info.msg)}</p>`;
         showFeedback(info.msg, info.kind);
@@ -1526,8 +1580,10 @@ import Shell from '../layouts/Shell.astro';
     async function loadVipServers(): Promise<void> {
       const tbody = document.getElementById('adm-vip-tbody');
       if (!tbody) return;
+      const seq = ++vipSeq;
       try {
         const res = await AdminApi.listVipServers();
+        if (seq !== vipSeq) return;
         if (!res.servers.length) {
           tbody.innerHTML = '<tr><td colspan="7" class="adm-muted">No private servers created yet.</td></tr>';
           return;
@@ -1546,18 +1602,22 @@ import Shell from '../layouts/Shell.astro';
             </tr>`,
           )
           .join('');
-      } catch {
-        tbody.innerHTML = '<tr><td colspan="7" class="adm-muted">Failed to load private servers.</td></tr>';
+      } catch (err) {
+        if (seq !== vipSeq) return;
+        const info = classifyHttpError(err, 'Failed to load private servers.');
+        tbody.innerHTML = `<tr><td colspan="7" class="adm-muted">${escapeHtml(info.msg)}</td></tr>`;
       }
     }
 
     async function loadLedger(): Promise<void> {
       const tbody = document.getElementById('adm-ledger-tbody');
       if (!tbody) return;
+      const seq = ++ledgerSeq;
       const uidRaw = (document.getElementById('adm-ledger-uid') as HTMLInputElement | null)?.value.trim() || '';
       const filterUid = /^\d+$/.test(uidRaw) && Number(uidRaw) > 0 ? Number(uidRaw) : undefined;
       try {
         const res = await AdminApi.economyLedger(filterUid);
+        if (seq !== ledgerSeq) return;
         if (!res.entries.length) {
           tbody.innerHTML = '<tr><td colspan="8" class="adm-muted">No ledger entries recorded.</td></tr>';
           return;
@@ -1579,6 +1639,7 @@ import Shell from '../layouts/Shell.astro';
           })
           .join('');
       } catch (err) {
+        if (seq !== ledgerSeq) return;
         const info = classifyHttpError(err, 'Failed to load ledger');
         tbody.innerHTML = `<tr><td colspan="8" class="adm-muted">${escapeHtml(info.msg)}</td></tr>`;
         showFeedback(info.msg, info.kind);
@@ -1588,8 +1649,10 @@ import Shell from '../layouts/Shell.astro';
     async function loadGiveaways(): Promise<void> {
       const tbody = document.getElementById('adm-giveaways-tbody');
       if (!tbody) return;
+      const seq = ++giveawaysSeq;
       try {
         const res = await AdminApi.listGiveaways();
+        if (seq !== giveawaysSeq) return;
         if (!res.giveaways.length) {
           tbody.innerHTML = '<tr><td colspan="7" class="adm-muted">No giveaways configured yet.</td></tr>';
           return;
@@ -1611,8 +1674,10 @@ import Shell from '../layouts/Shell.astro';
               </tr>`;
           })
           .join('');
-      } catch {
-        tbody.innerHTML = '<tr><td colspan="7" class="adm-muted">Failed to load giveaways.</td></tr>';
+      } catch (err) {
+        if (seq !== giveawaysSeq) return;
+        const info = classifyHttpError(err, 'Failed to load giveaways.');
+        tbody.innerHTML = `<tr><td colspan="7" class="adm-muted">${escapeHtml(info.msg)}</td></tr>`;
       }
     }
 
@@ -1638,10 +1703,13 @@ import Shell from '../layouts/Shell.astro';
       const tbody = document.getElementById('adm-audit-tbody');
       const immBadge = document.getElementById('adm-audit-immutable');
       if (!tbody) return;
+      const seq = ++auditSeq;
       const action = (document.getElementById('adm-audit-action') as HTMLInputElement | null)?.value.trim() || '';
       const actor = (document.getElementById('adm-audit-actor') as HTMLInputElement | null)?.value.trim() || '';
       try {
         const res = await AdminApi.getAudit({ limit: 150, action, actor });
+        if (seq !== auditSeq) return;
+        lastAuditEntries = res.entries;
         if (immBadge) immBadge.hidden = !res.immutable;
         if (!res.entries.length) {
           tbody.innerHTML = '<tr><td colspan="7" class="adm-muted">No matching audit entries.</td></tr>';
@@ -1662,6 +1730,7 @@ import Shell from '../layouts/Shell.astro';
           )
           .join('');
       } catch (err) {
+        if (seq !== auditSeq) return;
         const info = classifyHttpError(err, 'Failed to load audit log');
         tbody.innerHTML = `<tr><td colspan="7" class="adm-muted">${escapeHtml(info.msg)}</td></tr>`;
         showFeedback(info.msg, info.kind);
@@ -1720,6 +1789,53 @@ import Shell from '../layouts/Shell.astro';
       void loadLedger();
     });
     document.getElementById('adm-audit-reload')?.addEventListener('click', () => void loadAudit());
+    document.getElementById('adm-audit-export')?.addEventListener('click', () => {
+      if (!lastAuditEntries.length) {
+        showFeedback('No audit entries loaded to export.', 'warn');
+        return;
+      }
+      const header = ['seq', 'timestamp', 'actor', 'action', 'target', 'reason', 'detail', 'ip'];
+      const rows = lastAuditEntries.map((e) =>
+        [e.seq, formatUnixTs(e.ts), e.actor, e.action, e.target, e.reason, e.detail, e.ip]
+          .map(csvCell)
+          .join(','),
+      );
+      const csv = [header.join(','), ...rows].join('\r\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `holywisp-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showFeedback(`Exported ${lastAuditEntries.length} audit row(s) to CSV.`, 'ok');
+    });
+
+    document.getElementById('adm-auto-refresh-btn')?.addEventListener('click', () => {
+      if (autoRefreshTimer !== null) {
+        stopAutoRefresh();
+        return;
+      }
+      const btn = document.getElementById('adm-auto-refresh-btn');
+      if (btn) {
+        btn.textContent = 'Auto: 15s';
+        btn.setAttribute('aria-pressed', 'true');
+        btn.classList.add('adm-btn--ok');
+      }
+      autoRefreshTimer = window.setInterval(() => {
+        if (document.hidden || (shell && shell.hidden)) return;
+        void loadOverview().catch(() => {});
+        if (activeTab === 'users') void loadUsers();
+        else if (activeTab === 'assets') void loadAssets();
+        else if (activeTab === 'servers') void Promise.all([loadRooms(), loadVipServers()]);
+        else if (activeTab === 'economy') void loadLedger();
+        else if (activeTab === 'giveaways') void loadGiveaways();
+        else if (activeTab === 'audit') void loadAudit();
+      }, 15000);
+    });
+    window.addEventListener('pagehide', stopAutoRefresh);
 
     document.addEventListener('keydown', (e) => {
       const tag = (document.activeElement?.tagName || '').toLowerCase();
@@ -1785,6 +1901,16 @@ import Shell from '../layouts/Shell.astro';
       const userId = Number((document.getElementById('adm-econ-uid') as HTMLInputElement).value);
       const delta = Number((document.getElementById('adm-econ-delta') as HTMLInputElement).value);
       const reason = (document.getElementById('adm-econ-reason') as HTMLInputElement).value.trim();
+      if (!Number.isInteger(delta) || delta === 0 || delta < -10000000 || delta > 10000000) {
+        showFeedback('Delta must be a non-zero integer between -10,000,000 and 10,000,000.', 'warn');
+        return;
+      }
+      if (reason.length < 3) {
+        showFeedback('Reason must be at least 3 characters.', 'warn');
+        return;
+      }
+      const submitBtn = (e.currentTarget as HTMLFormElement | null)?.querySelector<HTMLButtonElement>('button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
       try {
         const res = await adminMutate<{
           ok: boolean;
@@ -1800,6 +1926,8 @@ import Shell from '../layouts/Shell.astro';
         await Promise.all([loadLedger(), loadOverview()]);
       } catch (err) {
         showErrorFeedback(err, 'Economy adjustment failed');
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
 

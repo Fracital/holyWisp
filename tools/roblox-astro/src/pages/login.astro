@@ -118,6 +118,7 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
                 placeholder="000000"
                 required
                 autocomplete="one-time-code"
+                aria-describedby="otp-countdown otp-status-text"
               />
             </div>
             <div class="rbx-otp-meta">
@@ -247,6 +248,17 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
       try {
         const parsed = new URL(raw, window.location.origin);
         if (parsed.origin !== window.location.origin) return '/home';
+        const p = parsed.pathname.toLowerCase();
+        if (
+          p === '/login' ||
+          p.startsWith('/login/') ||
+          p === '/signup' ||
+          p.startsWith('/signup/') ||
+          p === '/logout' ||
+          p.startsWith('/logout/')
+        ) {
+          return '/home';
+        }
         return `${parsed.pathname}${parsed.search}${parsed.hash}`;
       } catch {
         return '/home';
@@ -581,6 +593,12 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
               credentials: 'same-origin',
               body: JSON.stringify({ code: active.code, privateKey: active.privateKey }),
             });
+            if (sRes.status === 429) {
+              const sErr = (await sRes.json().catch(() => null)) as Record<string, unknown> | null;
+              stopQuickTimers();
+              startRateLimitCountdown(parseRetryAfterSeconds(sRes, sErr), 'Too many Quick Sign-in checks.');
+              return;
+            }
             if (!sRes.ok || !quickState || quickState.code !== active.code) return;
             const sData = (await sRes.json().catch(() => ({}))) as Record<string, unknown>;
             const status = String(sData.status || '');
@@ -594,10 +612,15 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
                 body: JSON.stringify({ code: active.code, privateKey: active.privateKey }),
               });
               const rData = (await rRes.json().catch(() => null)) as Record<string, unknown> | null;
+              if (rRes.status === 429) {
+                startRateLimitCountdown(parseRetryAfterSeconds(rRes, rData), 'Too many Quick Sign-in attempts.');
+                return;
+              }
               if (!rRes.ok) {
                 throw new Error(extractErrorMessage(rData, 'Could not complete Quick Sign-in.'));
               }
               quickState = null;
+              window.dispatchEvent(new CustomEvent('rbx:account-claimed'));
               window.location.href = getSafeNext();
             } else if (status === 'CodeExpired') {
               stopQuickTimers();
@@ -627,6 +650,12 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     }
 
     syncSignupLink();
+    {
+      const spInit = new URLSearchParams(window.location.search);
+      if (spInit.get('reason') === 'session_expired' || spInit.get('expired') === '1') {
+        showInfo('Your session has expired. Please log in again.');
+      }
+    }
 
     document.querySelectorAll<HTMLButtonElement>('[data-fracital-provider]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -693,8 +722,13 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
       otpIdentifierInput?.focus();
     });
 
+    userInput?.addEventListener('input', () => userInput.removeAttribute('aria-invalid'));
+    passInput?.addEventListener('input', () => passInput.removeAttribute('aria-invalid'));
+    otpIdentifierInput?.addEventListener('input', () => otpIdentifierInput.removeAttribute('aria-invalid'));
+
     otpCodeInput?.addEventListener('input', () => {
       if (!otpCodeInput) return;
+      otpCodeInput.removeAttribute('aria-invalid');
       const digits = otpCodeInput.value.replace(/\D+/g, '').slice(0, 6);
       if (otpCodeInput.value !== digits) otpCodeInput.value = digits;
     });
@@ -705,6 +739,8 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
       clearAlerts();
       const contactValue = (otpIdentifierInput?.value || '').trim();
       if (!contactValue) {
+        otpIdentifierInput?.setAttribute('aria-invalid', 'true');
+        otpIdentifierInput?.focus();
         showError('Enter your username or email.');
         return;
       }
@@ -805,6 +841,8 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
       const passCode = (otpCodeInput?.value || '').replace(/\D+/g, '').slice(0, 6);
       if (otpCodeInput) otpCodeInput.value = passCode;
       if (!otpSessionToken || passCode.length !== 6) {
+        otpCodeInput?.setAttribute('aria-invalid', 'true');
+        otpCodeInput?.focus();
         showError('Enter the 6-digit one-time code.');
         return;
       }
@@ -844,6 +882,7 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
         }
         stopAllTimers();
         otpSessionToken = '';
+        window.dispatchEvent(new CustomEvent('rbx:account-claimed'));
         window.location.href = getSafeNext();
       } catch (err) {
         showError(err instanceof Error ? err.message : 'Invalid one-time code.');
@@ -879,6 +918,13 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
           if (quickCopyBtn) quickCopyBtn.textContent = 'Copy Code';
         }, 1800);
       } catch {
+        if (quickCodeEl) {
+          const range = document.createRange();
+          range.selectNodeContents(quickCodeEl);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        }
         showInfo(`Code: ${quickState.displayCode}`);
       }
     });
@@ -904,6 +950,13 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
       const account = (userInput?.value || '').trim();
       const credential = passInput?.value || '';
       if (!account || !credential) {
+        if (!account) {
+          userInput?.setAttribute('aria-invalid', 'true');
+          userInput?.focus();
+        } else if (!credential) {
+          passInput?.setAttribute('aria-invalid', 'true');
+          passInput?.focus();
+        }
         showError('Username and password required');
         return;
       }
@@ -941,6 +994,7 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
           throw new Error(extractErrorMessage(data, 'Incorrect username or password. Please try again.'));
         }
         stopAllTimers();
+        window.dispatchEvent(new CustomEvent('rbx:account-claimed'));
         window.location.href = getSafeNext();
       } catch (err) {
         const rawMsg = err instanceof Error ? err.message : '';
@@ -1014,6 +1068,10 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     font-size: 16px;
     border-radius: 8px;
     box-sizing: border-box;
+  }
+
+  .rbx-login-page .rbx-login-input[aria-invalid='true'] {
+    border-color: #dc2626;
   }
 
   .rbx-login-page .rbx-pw-input {
@@ -1266,6 +1324,10 @@ import OfficialWordmark from '../components/OfficialWordmark.astro';
     background: var(--rbx-input-bg, #191b1d);
     border-color: var(--rbx-border, rgba(255, 255, 255, 0.18));
     color: var(--rbx-text-primary, #f2f4f5);
+  }
+
+  :root[data-theme='dark'] .rbx-login-page .rbx-login-input[aria-invalid='true'] {
+    border-color: #f87171;
   }
 
   :root[data-theme='dark'] .rbx-login-page .rbx-login-input:focus {
