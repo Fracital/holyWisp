@@ -1,20 +1,589 @@
 ---
-interface Props {
-  id?: string;
-  headers: string[];
+export interface TableHeader {
+  label: string;
+  key?: string;
+  sortable?: boolean;
+  sortDir?: 'none' | 'ascending' | 'descending';
+  align?: 'left' | 'center' | 'right';
+  width?: string;
 }
 
-const { id, headers = [] } = Astro.props;
+interface Props {
+  id?: string;
+  headers: Array<string | TableHeader>;
+  caption?: string;
+  captionHidden?: boolean;
+  ariaLabel?: string;
+  ariaLabelledBy?: string;
+  striped?: boolean;
+  hoverable?: boolean;
+  compact?: boolean;
+  stickyHeader?: boolean;
+  sortable?: boolean;
+  clientSort?: boolean;
+  loading?: boolean;
+  loadingText?: string;
+  empty?: boolean;
+  emptyText?: string;
+  class?: string;
+}
+
+const {
+  id,
+  headers = [],
+  caption,
+  captionHidden = false,
+  ariaLabel,
+  ariaLabelledBy,
+  striped = true,
+  hoverable = true,
+  compact = false,
+  stickyHeader = false,
+  sortable = false,
+  clientSort = false,
+  loading = false,
+  loadingText = 'Loading...',
+  empty = false,
+  emptyText = 'No results found.',
+  class: className = '',
+} = Astro.props;
+
+const normalizedHeaders: TableHeader[] = headers.map((h) =>
+  typeof h === 'string' ? { label: h } : h,
+);
+
+const colCount = Math.max(normalizedHeaders.length, 1);
+
+const tableClasses = [
+  'rbx-table',
+  striped ? 'rbx-table-striped' : '',
+  hoverable ? 'rbx-table-hover' : '',
+  compact ? 'rbx-table-compact' : '',
+  stickyHeader ? 'rbx-table-sticky' : '',
+  className,
+]
+  .filter(Boolean)
+  .join(' ');
+
+const wrapClasses = ['rbx-table-wrap', loading ? 'rbx-table-wrap-loading' : '']
+  .filter(Boolean)
+  .join(' ');
+
+const regionLabel = ariaLabel || caption || undefined;
 ---
-<div class="rbx-table-wrap">
-  <table id={id} class="rbx-table">
-    <thead>
-      <tr>
-        {headers.map((h) => <th>{h}</th>)}
-      </tr>
-    </thead>
+<div
+  class={wrapClasses}
+  role="region"
+  tabindex="0"
+  aria-label={regionLabel}
+  aria-labelledby={!regionLabel ? ariaLabelledBy : undefined}
+  data-loading={loading ? 'true' : undefined}
+  data-empty={!loading && empty ? 'true' : undefined}
+>
+  <table
+    id={id}
+    class={tableClasses}
+    aria-label={ariaLabel}
+    aria-labelledby={ariaLabelledBy}
+    aria-busy={loading ? 'true' : undefined}
+    data-client-sort={clientSort ? 'true' : undefined}
+  >
+    {caption && (
+      <caption class={captionHidden ? 'rbx-table-caption-sr' : 'rbx-table-caption'}>
+        {caption}
+      </caption>
+    )}
+    {normalizedHeaders.length > 0 && (
+      <thead>
+        <tr>
+          {normalizedHeaders.map((h, idx) => {
+            const isSortable = Boolean(h.sortable ?? sortable);
+            const sortKey = h.key || h.label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || String(idx);
+            const sortDir = isSortable ? h.sortDir || 'none' : undefined;
+            const alignClass = h.align ? `rbx-table-align-${h.align}` : '';
+            const thClass = [isSortable ? 'rbx-table-th-sortable' : '', alignClass]
+              .filter(Boolean)
+              .join(' ');
+            return (
+              <th
+                scope="col"
+                class={thClass || undefined}
+                aria-sort={sortDir}
+                data-sort-key={isSortable ? sortKey : undefined}
+                data-col-index={isSortable ? String(idx) : undefined}
+                style={h.width ? `width: ${h.width}` : undefined}
+              >
+                {isSortable ? (
+                  <button
+                    type="button"
+                    class="rbx-table-sort-btn"
+                    data-sort-trigger
+                    data-sort-key={sortKey}
+                    data-col-index={String(idx)}
+                  >
+                    <span class="rbx-table-sort-label">{h.label}</span>
+                    <span class="rbx-table-sort-icon" aria-hidden="true"></span>
+                  </button>
+                ) : (
+                  h.label
+                )}
+              </th>
+            );
+          })}
+        </tr>
+      </thead>
+    )}
     <tbody>
-      <slot />
+      {loading ? (
+        <tr class="rbx-table-state-row" data-table-state-row="loading">
+          <td colspan={colCount} class="rbx-table-state-cell rbx-table-loading-cell">
+            <span class="rbx-table-spinner" aria-hidden="true"></span>
+            <span role="status" aria-live="polite">
+              <slot name="loading">{loadingText}</slot>
+            </span>
+          </td>
+        </tr>
+      ) : empty ? (
+        <tr class="rbx-table-state-row" data-table-state-row="empty">
+          <td colspan={colCount} class="rbx-table-state-cell rbx-table-empty-cell">
+            <slot name="empty">{emptyText}</slot>
+          </td>
+        </tr>
+      ) : (
+        <slot />
+      )}
     </tbody>
   </table>
 </div>
+
+<script is:inline>
+  (() => {
+    const parseComparable = (raw) => {
+      const text = (raw || '').trim();
+      const cleaned = text.replace(/[$,\s%]/g, '');
+      if (cleaned !== '' && /^[-+]?\d+(\.\d+)?$/.test(cleaned)) {
+        return { num: Number(cleaned), text };
+      }
+      return { num: null, text };
+    };
+
+    const sortBodyRows = (table, colIndex, direction) => {
+      const tbody = table.tBodies && table.tBodies[0];
+      if (!tbody) return;
+      const rows = Array.from(tbody.rows).filter((r) => !r.hasAttribute('data-table-state-row'));
+      if (rows.length <= 1) return;
+      const factor = direction === 'descending' ? -1 : 1;
+      rows.sort((a, b) => {
+        const aCell = a.cells[colIndex];
+        const bCell = b.cells[colIndex];
+        const aVal = parseComparable(aCell ? aCell.getAttribute('data-sort-value') ?? aCell.textContent : '');
+        const bVal = parseComparable(bCell ? bCell.getAttribute('data-sort-value') ?? bCell.textContent : '');
+        if (aVal.num !== null && bVal.num !== null) {
+          return (aVal.num - bVal.num) * factor;
+        }
+        return aVal.text.localeCompare(bVal.text, undefined, { numeric: true, sensitivity: 'base' }) * factor;
+      });
+      const frag = document.createDocumentFragment();
+      for (const row of rows) {
+        frag.appendChild(row);
+      }
+      tbody.appendChild(frag);
+    };
+
+    const bindTable = (table) => {
+      if (!table || table.getAttribute('data-table-init') === 'true') return;
+      table.setAttribute('data-table-init', 'true');
+
+      table.addEventListener('click', (event) => {
+        const target = event.target instanceof Element ? event.target.closest('[data-sort-trigger]') : null;
+        if (!target || !table.contains(target)) return;
+        if (table.getAttribute('aria-busy') === 'true') return;
+
+        const th = target.closest('th');
+        if (!th) return;
+
+        const current = th.getAttribute('aria-sort') || 'none';
+        const next = current === 'ascending' ? 'descending' : 'ascending';
+        const sortKey = target.getAttribute('data-sort-key') || th.getAttribute('data-sort-key') || '';
+        const colIndex = Number(target.getAttribute('data-col-index') ?? th.getAttribute('data-col-index') ?? 0);
+
+        const sortEvent = new CustomEvent('rbx-table-sort', {
+          bubbles: true,
+          cancelable: true,
+          detail: {
+            tableId: table.id || null,
+            key: sortKey,
+            colIndex,
+            direction: next,
+          },
+        });
+        const allowed = table.dispatchEvent(sortEvent);
+        if (!allowed) return;
+
+        const siblingHeaders = table.querySelectorAll('thead th[aria-sort]');
+        for (const hdr of siblingHeaders) {
+          hdr.setAttribute('aria-sort', hdr === th ? next : 'none');
+        }
+
+        if (table.getAttribute('data-client-sort') === 'true') {
+          sortBodyRows(table, colIndex, next);
+        }
+      });
+    };
+
+    const initTables = () => {
+      document.querySelectorAll('table.rbx-table').forEach(bindTable);
+    };
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initTables, { once: true });
+    } else {
+      initTables();
+    }
+    document.addEventListener('astro:page-load', initTables);
+  })();
+</script>
+
+<style is:global>
+  .rbx-table-wrap {
+    position: relative;
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    border: 1px solid var(--rbx-border, #d5d7dd);
+    border-radius: var(--rbx-radius-md, 8px);
+    background: var(--rbx-surface-raised, #ffffff);
+  }
+
+  .rbx-table-wrap:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: 2px;
+  }
+
+  .rbx-table-wrap-loading {
+    opacity: 0.92;
+  }
+
+  .rbx-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+    color: var(--rbx-text-primary, #121215);
+  }
+
+  .rbx-table-caption {
+    caption-side: top;
+    text-align: left;
+    padding: 10px 12px 6px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--rbx-text-primary, #121215);
+    background: var(--rbx-surface, #f7f7f8);
+    border-bottom: 1px solid var(--rbx-border, #d5d7dd);
+  }
+
+  .rbx-table-caption-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .rbx-table thead th {
+    text-align: left;
+    padding: 10px 12px;
+    background: var(--rbx-surface, #f7f7f8);
+    border-bottom: 1px solid var(--rbx-border, #d5d7dd);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--rbx-text-muted, #606162);
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+
+  .rbx-table-sticky thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+
+  .rbx-table-compact thead th,
+  .rbx-table-compact tbody td {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .rbx-table-align-center {
+    text-align: center;
+  }
+
+  .rbx-table-align-right {
+    text-align: right;
+  }
+
+  .rbx-table-th-sortable {
+    padding: 0;
+  }
+
+  .rbx-table-sort-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: inherit;
+    gap: 6px;
+    width: 100%;
+    padding: 10px 12px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: inherit;
+    cursor: pointer;
+    transition: color 0.14s ease, background-color 0.14s ease;
+  }
+
+  .rbx-table-compact .rbx-table-sort-btn {
+    padding: 6px 10px;
+  }
+
+  .rbx-table-align-center .rbx-table-sort-btn {
+    justify-content: center;
+  }
+
+  .rbx-table-align-right .rbx-table-sort-btn {
+    justify-content: flex-end;
+  }
+
+  .rbx-table-sort-btn:hover {
+    color: var(--rbx-text-primary, #121215);
+    background: var(--rbx-pill-hover, rgba(18, 18, 21, 0.05));
+  }
+
+  .rbx-table-sort-btn:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: -2px;
+  }
+
+  .rbx-table-sort-icon {
+    position: relative;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 8px;
+    height: 12px;
+    flex: 0 0 8px;
+  }
+
+  .rbx-table-sort-icon::before,
+  .rbx-table-sort-icon::after {
+    content: '';
+    width: 0;
+    height: 0;
+    border-left: 3.5px solid transparent;
+    border-right: 3.5px solid transparent;
+    opacity: 0.35;
+    transition: opacity 0.14s ease, border-color 0.14s ease;
+  }
+
+  .rbx-table-sort-icon::before {
+    border-bottom: 4px solid currentColor;
+    margin-bottom: 2px;
+  }
+
+  .rbx-table-sort-icon::after {
+    border-top: 4px solid currentColor;
+  }
+
+  .rbx-table th[aria-sort='ascending'] .rbx-table-sort-icon::before {
+    opacity: 1;
+    border-bottom-color: var(--rbx-accent, #335fff);
+  }
+
+  .rbx-table th[aria-sort='ascending'] .rbx-table-sort-icon::after {
+    opacity: 0.2;
+  }
+
+  .rbx-table th[aria-sort='descending'] .rbx-table-sort-icon::after {
+    opacity: 1;
+    border-top-color: var(--rbx-accent, #335fff);
+  }
+
+  .rbx-table th[aria-sort='descending'] .rbx-table-sort-icon::before {
+    opacity: 0.2;
+  }
+
+  .rbx-table tbody td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--rbx-border, #d5d7dd);
+    color: var(--rbx-text-primary, #121215);
+    vertical-align: middle;
+  }
+
+  .rbx-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .rbx-table-striped tbody tr:not([data-table-state-row]):nth-child(even) td {
+    background: var(--rbx-surface, rgba(18, 18, 21, 0.025));
+  }
+
+  .rbx-table-hover tbody tr:not([data-table-state-row]) {
+    transition: background-color 0.12s ease;
+  }
+
+  .rbx-table-hover tbody tr:not([data-table-state-row]):hover td {
+    background: var(--rbx-pill-hover, rgba(18, 18, 21, 0.05));
+  }
+
+  .rbx-table-state-cell {
+    padding: 24px 16px;
+    text-align: center;
+    color: var(--rbx-text-muted, #606162);
+    background: var(--rbx-surface-raised, #ffffff);
+  }
+
+  .rbx-table-loading-cell {
+    font-weight: 500;
+  }
+
+  .rbx-table-empty-cell {
+    font-style: normal;
+  }
+
+  .rbx-table-spinner {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    margin-right: 8px;
+    vertical-align: -2px;
+    border: 2px solid var(--rbx-border-strong, #bdbebe);
+    border-top-color: var(--rbx-accent, #335fff);
+    border-radius: 50%;
+    animation: rbx-table-spin 0.8s linear infinite;
+  }
+
+  @keyframes rbx-table-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-table-wrap {
+    border-color: var(--rbx-border, #393b3d);
+    background: var(--rbx-surface-raised, #232527);
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-table-wrap:focus-visible,
+  :is(.dark-theme, [data-theme='dark']) .rbx-table-sort-btn:focus-visible {
+    outline-color: var(--rbx-accent, #5c82ff);
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-table,
+  :is(.dark-theme, [data-theme='dark']) .rbx-table-caption,
+  :is(.dark-theme, [data-theme='dark']) .rbx-table tbody td {
+    color: var(--rbx-text-primary, #f7f7f8);
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-table-caption,
+  :is(.dark-theme, [data-theme='dark']) .rbx-table thead th {
+    background: var(--rbx-surface, #191b1d);
+    border-bottom-color: var(--rbx-border, #393b3d);
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-table thead th,
+  :is(.dark-theme, [data-theme='dark']) .rbx-table-state-cell {
+    color: var(--rbx-text-muted, #bdbebe);
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-table tbody td {
+    border-bottom-color: var(--rbx-border, #393b3d);
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-table-striped tbody tr:not([data-table-state-row]):nth-child(even) td {
+    background: rgba(255, 255, 255, 0.03);
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-table-sort-btn:hover,
+  :is(.dark-theme, [data-theme='dark']) .rbx-table-hover tbody tr:not([data-table-state-row]):hover td {
+    background: var(--rbx-pill-hover, #323539);
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-table-state-cell {
+    background: var(--rbx-surface-raised, #232527);
+  }
+
+  :is(.dark-theme, [data-theme='dark']) .rbx-table-spinner {
+    border-color: var(--rbx-border-strong, #53565a);
+    border-top-color: var(--rbx-accent, #5c82ff);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table-wrap {
+      border-color: var(--rbx-border, #393b3d);
+      background: var(--rbx-surface-raised, #232527);
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table-wrap:focus-visible,
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table-sort-btn:focus-visible {
+      outline-color: var(--rbx-accent, #5c82ff);
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table,
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table-caption,
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table tbody td {
+      color: var(--rbx-text-primary, #f7f7f8);
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table-caption,
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table thead th {
+      background: var(--rbx-surface, #191b1d);
+      border-bottom-color: var(--rbx-border, #393b3d);
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table thead th,
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table-state-cell {
+      color: var(--rbx-text-muted, #bdbebe);
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table tbody td {
+      border-bottom-color: var(--rbx-border, #393b3d);
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table-striped tbody tr:not([data-table-state-row]):nth-child(even) td {
+      background: rgba(255, 255, 255, 0.03);
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table-sort-btn:hover,
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table-hover tbody tr:not([data-table-state-row]):hover td {
+      background: var(--rbx-pill-hover, #323539);
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table-state-cell {
+      background: var(--rbx-surface-raised, #232527);
+    }
+
+    :root:not(.light-theme):not([data-theme='light']) .rbx-table-spinner {
+      border-color: var(--rbx-border-strong, #53565a);
+      border-top-color: var(--rbx-accent, #5c82ff);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-table-sort-btn,
+    .rbx-table-sort-icon::before,
+    .rbx-table-sort-icon::after,
+    .rbx-table-hover tbody tr:not([data-table-state-row]) {
+      transition: none;
+    }
+
+    .rbx-table-spinner {
+      animation: none;
+    }
+  }
+</style>

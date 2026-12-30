@@ -1,13 +1,284 @@
 ---
+type SkeletonVariant = 'text' | 'rect' | 'circle' | 'card';
+
 interface Props {
+  variant?: SkeletonVariant;
   height?: string;
   width?: string;
   count?: number;
+  gap?: string;
+  radius?: string;
+  animated?: boolean;
+  label?: string;
+  class?: string;
 }
 
-const { height = '18px', width = '100%', count = 1 } = Astro.props;
-const items = Array.from({ length: count });
+const {
+  variant = 'text',
+  height,
+  width,
+  count = 1,
+  gap,
+  radius,
+  animated = true,
+  label,
+  class: className = '',
+} = Astro.props;
+
+const safeCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 1;
+const items = Array.from({ length: safeCount });
+const trimmedLabel = typeof label === 'string' ? label.trim() : '';
+const hasStatus = trimmedLabel.length > 0;
+
+const resolvedGap = gap ?? (variant === 'card' ? '12px' : '8px');
+const defaultHeight =
+  variant === 'circle' ? '40px' : variant === 'rect' ? '120px' : '18px';
+const resolvedHeight =
+  height ?? (variant === 'circle' && width ? width : defaultHeight);
+const resolvedWidth =
+  width ?? (variant === 'circle' ? resolvedHeight : '100%');
+
+const buildItemStyle = (index: number): string => {
+  const styles: string[] = [];
+  if (variant === 'text' && !width && safeCount > 1 && index === safeCount - 1) {
+    styles.push('width:72%');
+  } else {
+    styles.push(`width:${resolvedWidth}`);
+  }
+  if (variant !== 'card') {
+    styles.push(`height:${resolvedHeight}`);
+  }
+  if (radius) {
+    styles.push(`border-radius:${radius}`);
+  }
+  if (!hasStatus && safeCount > 1 && index < safeCount - 1) {
+    styles.push(`margin-bottom:${resolvedGap}`);
+  }
+  return styles.join(';');
+};
+
+const cardStyle = [
+  width ? `width:${width}` : 'width:100%',
+  height ? `min-height:${height}` : '',
+  radius ? `border-radius:${radius}` : '',
+]
+  .filter(Boolean)
+  .join(';');
+
+const itemClasses = [
+  'rbx-skeleton',
+  'rbx-skel',
+  `rbx-skel--${variant}`,
+  !animated ? 'rbx-skel--static' : '',
+  className,
+]
+  .filter(Boolean)
+  .join(' ');
 ---
-{items.map(() => (
-  <span class="rbx-skeleton" style={`height:${height};width:${width};margin-bottom:8px`} aria-hidden="true"></span>
-))}
+{safeCount > 0 && (
+  hasStatus ? (
+    <div
+      class={`rbx-skel-group rbx-skel-group--${variant}`}
+      style={`gap:${resolvedGap}`}
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+    >
+      <span class="rbx-skel-sr">{trimmedLabel}</span>
+      {items.map((_, index) =>
+        variant === 'card' ? (
+          <div
+            class={`rbx-skel-card${!animated ? ' rbx-skel--static' : ''}${className ? ` ${className}` : ''}`}
+            style={cardStyle}
+            aria-hidden="true"
+          >
+            <span class="rbx-skeleton rbx-skel rbx-skel-card__thumb"></span>
+            <span class="rbx-skeleton rbx-skel rbx-skel-card__title"></span>
+            <span class="rbx-skeleton rbx-skel rbx-skel-card__meta"></span>
+            <span class="rbx-skeleton rbx-skel rbx-skel-card__bar"></span>
+          </div>
+        ) : (
+          <span
+            class={itemClasses}
+            style={buildItemStyle(index)}
+            data-variant={variant}
+            data-animated={animated ? 'true' : 'false'}
+            aria-hidden="true"
+          ></span>
+        ),
+      )}
+    </div>
+  ) : (
+    items.map((_, index) =>
+      variant === 'card' ? (
+        <div
+          class={`rbx-skel-card${!animated ? ' rbx-skel--static' : ''}${className ? ` ${className}` : ''}`}
+          style={
+            safeCount > 1 && index < safeCount - 1
+              ? `${cardStyle};margin-bottom:${resolvedGap}`
+              : cardStyle
+          }
+          aria-hidden="true"
+        >
+          <span class="rbx-skeleton rbx-skel rbx-skel-card__thumb"></span>
+          <span class="rbx-skeleton rbx-skel rbx-skel-card__title"></span>
+          <span class="rbx-skeleton rbx-skel rbx-skel-card__meta"></span>
+          <span class="rbx-skeleton rbx-skel rbx-skel-card__bar"></span>
+        </div>
+      ) : (
+        <span
+          class={itemClasses}
+          style={buildItemStyle(index)}
+          data-variant={variant}
+          data-animated={animated ? 'true' : 'false'}
+          aria-hidden="true"
+        ></span>
+      ),
+    )
+  )
+)}
+
+<style>
+  .rbx-skel-group {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+  }
+
+  .rbx-skel-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .rbx-skel {
+    position: relative;
+    display: block;
+    overflow: hidden;
+    background: var(--rbx-surface, #e3e5e8);
+    border-radius: var(--rbx-radius-md, 8px);
+  }
+
+  .rbx-skel::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.45) 50%,
+      transparent 100%
+    );
+    animation: foundation-web-skeleton-shimmer 1.5s linear infinite;
+    will-change: transform;
+  }
+
+  .rbx-skel--text {
+    border-radius: var(--rbx-radius-sm, 4px);
+  }
+
+  .rbx-skel--rect {
+    border-radius: var(--rbx-radius-md, 8px);
+  }
+
+  .rbx-skel--circle {
+    border-radius: 9999px;
+    flex-shrink: 0;
+    aspect-ratio: 1 / 1;
+  }
+
+  .rbx-skel-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+    border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.08));
+    border-radius: var(--rbx-radius-lg, 10px);
+    background: var(--rbx-card-bg, var(--rbx-bg, #ffffff));
+    box-sizing: border-box;
+  }
+
+  .rbx-skel-card__thumb {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border-radius: var(--rbx-radius-md, 8px);
+  }
+
+  .rbx-skel-card__title {
+    width: 78%;
+    height: 16px;
+    border-radius: var(--rbx-radius-sm, 4px);
+  }
+
+  .rbx-skel-card__meta {
+    width: 52%;
+    height: 13px;
+    border-radius: var(--rbx-radius-sm, 4px);
+  }
+
+  .rbx-skel-card__bar {
+    width: 100%;
+    height: 28px;
+    margin-top: 2px;
+    border-radius: var(--rbx-radius-md, 8px);
+  }
+
+  .rbx-skel--static::after,
+  .rbx-skel--static .rbx-skel::after {
+    animation: none;
+    background: none;
+    will-change: auto;
+  }
+
+  :root[data-theme='dark'] .rbx-skel {
+    background: var(--rbx-surface, #2b2d31);
+  }
+
+  :root[data-theme='dark'] .rbx-skel::after {
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.1) 50%,
+      transparent 100%
+    );
+  }
+
+  :root[data-theme='dark'] .rbx-skel-card {
+    border-color: var(--rbx-border, rgba(255, 255, 255, 0.1));
+    background: var(--rbx-card-bg, var(--rbx-bg-elevated, #1e1f22));
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) .rbx-skel {
+      background: var(--rbx-surface, #2b2d31);
+    }
+
+    :root:not([data-theme='light']) .rbx-skel::after {
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(255, 255, 255, 0.1) 50%,
+        transparent 100%
+      );
+    }
+
+    :root:not([data-theme='light']) .rbx-skel-card {
+      border-color: var(--rbx-border, rgba(255, 255, 255, 0.1));
+      background: var(--rbx-card-bg, var(--rbx-bg-elevated, #1e1f22));
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-skel::after {
+      animation: none;
+      background: none;
+      will-change: auto;
+    }
+  }
+</style>
