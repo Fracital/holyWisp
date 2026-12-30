@@ -1207,6 +1207,8 @@ static int default_script_step(void *state, const hw_lobby_template *tmpl, uint6
 	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
 	hw_luau_err err = hw_luau_roblox_tick(st->vm, tick, dt);
 	if (err == HW_LUAU_ERR_STEP_BUDGET) return 1;
+	(void)hw_luau_roblox_step_tweens(st->vm, dt);
+	(void)hw_luau_roblox_step_debris(st->vm, dt);
 	tick_pending_auto_respawns(st);
 	return (err == HW_LUAU_OK || err == HW_LUAU_YIELD) ? 0 : -1;
 }

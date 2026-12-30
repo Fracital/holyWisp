@@ -2396,10 +2396,6 @@ static int remote_invoke_client_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, 
 
 // ---- Services: Debris, CollectionService, DataStoreService, HttpService, Players, etc. --------
 
-static int debris_destroy_cb(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
-	return inst_destroy_fn(vm, a, n, out);
-}
-
 static int debris_add_item_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
 	roblox_ctx *rc = get_ctx(vm);
 	*out = hw_luau_nil();
@@ -3887,6 +3883,77 @@ static int tweeninfo_new_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau
 	return 0;
 }
 
+static int parse_easing_style(hw_luau_val v) {
+	if (v.type == HW_LUAU_TABLE && v.as.t) {
+		hw_luau_val nm = hw_luau_table_get_str(v.as.t, "Name");
+		if (nm.type == HW_LUAU_STR && nm.as.s) {
+			const char *s = hw_luau_str_data(nm.as.s);
+			if (strcmp(s, "Linear") == 0) return TW_STYLE_LINEAR;
+			if (strcmp(s, "Sine") == 0) return TW_STYLE_SINE;
+			if (strcmp(s, "Back") == 0) return TW_STYLE_BACK;
+			if (strcmp(s, "Bounce") == 0) return TW_STYLE_BOUNCE;
+			return TW_STYLE_QUAD;
+		}
+	}
+	return TW_STYLE_QUAD;
+}
+
+static int parse_easing_dir(hw_luau_val v) {
+	if (v.type == HW_LUAU_TABLE && v.as.t) {
+		hw_luau_val nm = hw_luau_table_get_str(v.as.t, "Name");
+		if (nm.type == HW_LUAU_STR && nm.as.s) {
+			const char *s = hw_luau_str_data(nm.as.s);
+			if (strcmp(s, "In") == 0) return TW_DIR_IN;
+			if (strcmp(s, "InOut") == 0) return TW_DIR_INOUT;
+			return TW_DIR_OUT;
+		}
+	}
+	return TW_DIR_OUT;
+}
+
+static double bounce_out(double t) {
+	if (t < 1.0 / 2.75) return 7.5625 * t * t;
+	if (t < 2.0 / 2.75) {
+		t -= 1.5 / 2.75;
+		return 7.5625 * t * t + 0.75;
+	}
+	if (t < 2.5 / 2.75) {
+		t -= 2.25 / 2.75;
+		return 7.5625 * t * t + 0.9375;
+	}
+	t -= 2.625 / 2.75;
+	return 7.5625 * t * t + 0.984375;
+}
+
+static double ease_base(double t, int style) {
+	static const double k_pi = 3.14159265358979323846;
+	static const double k_c1 = 1.70158;
+	static const double k_c3 = 2.70158;
+	switch (style) {
+	case TW_STYLE_LINEAR:
+		return t;
+	case TW_STYLE_SINE:
+		return 1.0 - hw_luau_cos((t * k_pi) * 0.5);
+	case TW_STYLE_BACK:
+		return k_c3 * t * t * t - k_c1 * t * t;
+	case TW_STYLE_BOUNCE:
+		return 1.0 - bounce_out(1.0 - t);
+	case TW_STYLE_QUAD:
+	default:
+		return t * t;
+	}
+}
+
+static double tween_ease(double t, int style, int dir) {
+	if (t <= 0.0) return 0.0;
+	if (t >= 1.0) return 1.0;
+	if (style == TW_STYLE_LINEAR) return t;
+	if (dir == TW_DIR_IN) return ease_base(t, style);
+	if (dir == TW_DIR_OUT) return 1.0 - ease_base(1.0 - t, style);
+	if (t < 0.5) return 0.5 * ease_base(t * 2.0, style);
+	return 1.0 - 0.5 * ease_base((1.0 - t) * 2.0, style);
+}
+
 static int tween_play_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
 	roblox_ctx *rc = get_ctx(vm);
 	*out = hw_luau_nil();
@@ -3895,6 +3962,9 @@ static int tween_play_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_va
 		if (rc->tweens[i].tween_obj == a[0].as.t) {
 			active_tween *tw = &rc->tweens[i];
 			tw->elapsed = 0.0;
+			tw->delay_left = tw->delay_time;
+			tw->repeats_done = 0;
+			tw->reversing = 0;
 			tw->active = 1;
 			tw->starts = hw_luau_table_new(vm);
 			if (tw->starts) {
@@ -3949,49 +4019,84 @@ static int tween_service_create_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, 
 	tw->target = a[1].as.t;
 	tw->goals = a[3].as.t;
 	tw->duration = tbl_num(a[2].as.t, "Time", 1.0);
+	tw->delay_time = tbl_num(a[2].as.t, "DelayTime", 0.0);
+	if (tw->delay_time < 0.0) tw->delay_time = 0.0;
+	tw->easing_style = parse_easing_style(hw_luau_table_get_str(a[2].as.t, "EasingStyle"));
+	tw->easing_dir = parse_easing_dir(hw_luau_table_get_str(a[2].as.t, "EasingDirection"));
+	tw->repeat_count = (int)tbl_num(a[2].as.t, "RepeatCount", 0.0);
+	tw->reverses = hw_luau_val_truthy(hw_luau_table_get_str(a[2].as.t, "Reverses"));
 	tw->active = 0;
 	*out = hw_luau_table_val(tw_obj);
 	return 0;
 }
 
 static void step_tweens(hw_luau_vm *vm, roblox_ctx *rc, double dt) {
+	if (dt < 0.0) dt = 0.0;
 	for (size_t i = 0; i < rc->tween_count; i++) {
 		active_tween *tw = &rc->tweens[i];
 		if (!tw->active || !tw->target || !tw->goals || !tw->starts) continue;
+		if (tw->delay_left > 0.0) {
+			tw->delay_left -= dt;
+			if (tw->delay_left > 1e-12) continue;
+			dt = -tw->delay_left;
+			tw->delay_left = 0.0;
+		}
 		tw->elapsed += dt;
-		double alpha = tw->duration > 0.0 ? (tw->elapsed / tw->duration) : 1.0;
-		if (alpha >= 1.0 - 1e-12) alpha = 1.0;
+		double raw = tw->duration > 0.0 ? (tw->elapsed / tw->duration) : 1.0;
+		int phase_done = (raw >= 1.0 - 1e-12);
+		if (raw > 1.0) raw = 1.0;
+		double t = tw->reversing ? (1.0 - raw) : raw;
+		double alpha = tween_ease(t, tw->easing_style, tw->easing_dir);
 		size_t cur = 0;
 		hw_luau_val k, g;
 		while (hw_luau_table_next(vm, tw->goals, &cur, &k, &g)) {
 			if (k.type != HW_LUAU_STR) continue;
 			hw_luau_val s = hw_luau_table_get(tw->starts, k);
+			hw_luau_val out_v = hw_luau_nil();
 			if (g.type == HW_LUAU_NUM && s.type == HW_LUAU_NUM) {
-				hw_luau_table_set(vm, inst_props_tbl(tw->target), k,
-				                  hw_luau_num(s.as.n + (g.as.n - s.as.n) * alpha));
+				out_v = hw_luau_num(s.as.n + (g.as.n - s.as.n) * alpha);
 			} else if (is_type(g, "Vector3") && is_type(s, "Vector3")) {
 				hw_luau_val args[3] = {s, g, hw_luau_num(alpha)};
-				hw_luau_val res = hw_luau_nil();
-				vec3_lerp_fn(vm, args, 3, &res);
-				hw_luau_table_set(vm, inst_props_tbl(tw->target), k, res);
+				vec3_lerp_fn(vm, args, 3, &out_v);
 			} else if (is_type(g, "CFrame") && is_type(s, "CFrame")) {
 				hw_luau_val args[3] = {s, g, hw_luau_num(alpha)};
-				hw_luau_val res = hw_luau_nil();
-				cframe_lerp_fn(vm, args, 3, &res);
-				hw_luau_table_set(vm, inst_props_tbl(tw->target), k, res);
+				cframe_lerp_fn(vm, args, 3, &out_v);
 			} else if (is_type(g, "Color3") && is_type(s, "Color3")) {
 				hw_luau_val args[3] = {s, g, hw_luau_num(alpha)};
-				hw_luau_val res = hw_luau_nil();
-				color3_lerp_fn(vm, args, 3, &res);
-				hw_luau_table_set(vm, inst_props_tbl(tw->target), k, res);
+				color3_lerp_fn(vm, args, 3, &out_v);
+			}
+			if (out_v.type != HW_LUAU_NIL) {
+				hw_luau_table_set(vm, inst_props_tbl(tw->target), k, out_v);
+				emit_mut(rc, HW_LUAU_MUT_PROP, hw_luau_table_val(tw->target), hw_luau_str_data(k.as.s),
+				         out_v, NULL, 0);
 			}
 		}
-		if (alpha >= 1.0) {
+		if (phase_done) {
+			if (tw->reverses && !tw->reversing) {
+				tw->reversing = 1;
+				tw->elapsed = 0.0;
+				continue;
+			}
+			tw->reversing = 0;
+			if (tw->repeat_count < 0 || tw->repeats_done < tw->repeat_count) {
+				tw->repeats_done++;
+				tw->elapsed = 0.0;
+				tw->delay_left = tw->delay_time;
+				continue;
+			}
 			tw->active = 0;
 			hw_luau_val completed = hw_luau_table_get_str(tw->tween_obj, "Completed");
 			(void)signal_fire(vm, completed, NULL, 0);
 		}
 	}
+}
+
+hw_luau_err hw_luau_roblox_step_tweens(hw_luau_vm *vm, double dt) {
+	if (!vm) return HW_LUAU_ERR_INVALID;
+	roblox_ctx *rc = get_ctx(vm);
+	if (!rc) return HW_LUAU_ERR_INVALID;
+	step_tweens(vm, rc, dt);
+	return hw_luau_vm_status(vm);
 }
 
 // ---- Deterministic Time & Task Scheduler ------------------------------------------------------
@@ -4422,6 +4527,8 @@ int hw_luau_roblox_register(hw_luau_vm *vm) {
 	// DataModel (game / Game), Workspace / Terrain, RunService, TweenService
 	rc->services = hw_luau_table_new(vm);
 	rc->tags_by_name = hw_luau_table_new(vm);
+	rc->tag_added_sigs = hw_luau_table_new(vm);
+	rc->tag_removed_sigs = hw_luau_table_new(vm);
 	rc->datastores = hw_luau_table_new(vm);
 	rc->awarded_badges = hw_luau_table_new(vm);
 	rc->by_ref = hw_luau_table_new(vm);
@@ -4614,9 +4721,13 @@ hw_luau_err hw_luau_roblox_tick(hw_luau_vm *vm, uint64_t tick, double dt) {
 		if (err != HW_LUAU_OK && err != HW_LUAU_YIELD) return err;
 	}
 
-	// 2. Step active TweenService tweens.
+	// 2. Step active TweenService tweens and Debris scheduled destructions.
 	step_tweens(vm, rc, hw_luau_vm_dt(vm));
 	if (hw_luau_vm_status(vm) != HW_LUAU_OK) return hw_luau_vm_status(vm);
+	{
+		hw_luau_err err = hw_luau_roblox_step_debris(vm, hw_luau_vm_dt(vm));
+		if (err != HW_LUAU_OK) return err;
+	}
 
 	// 3. Fire RunService.Stepped(sim_time, dt) and RunService.Heartbeat(dt).
 	hw_luau_val stepped_args[2] = {hw_luau_num(now), hw_luau_num(hw_luau_vm_dt(vm))};

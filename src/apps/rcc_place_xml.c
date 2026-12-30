@@ -1112,7 +1112,9 @@ static int parse_property(xml_parser *p, size_t inst_idx, size_t *prop_cap, cons
 		}
 		if (strcmp(tag, "int") == 0 || strcmp(tag, "BrickColor") == 0) {
 			int32_t z = 0;
-			uint8_t pt = strcmp(tag, "BrickColor") == 0 ? HW_RCC_PT_BRICKCOLOR : HW_RCC_PT_INT32;
+			int is_bc = strcmp(tag, "BrickColor") == 0 || strcmp(pname, "TeamColor") == 0 ||
+			            strcmp(pname, "BrickColor") == 0;
+			uint8_t pt = is_bc ? HW_RCC_PT_BRICKCOLOR : HW_RCC_PT_INT32;
 			return inst_push_prop(in, prop_cap, pname, pt, &z, 4, NULL);
 		}
 		if (strcmp(tag, "token") == 0) {
@@ -1234,7 +1236,9 @@ static int parse_property(xml_parser *p, size_t inst_idx, size_t *prop_cap, cons
 		const char *s = trim_text(&p->text, NULL);
 		if (!s) return -1;
 		int32_t v = (int32_t)parse_i64(s);
-		uint8_t pt = strcmp(tag, "BrickColor") == 0 ? HW_RCC_PT_BRICKCOLOR : HW_RCC_PT_INT32;
+		int is_bc = strcmp(tag, "BrickColor") == 0 || strcmp(pname, "TeamColor") == 0 ||
+		            strcmp(pname, "BrickColor") == 0;
+		uint8_t pt = is_bc ? HW_RCC_PT_BRICKCOLOR : HW_RCC_PT_INT32;
 		return inst_push_prop(in, prop_cap, pname, pt, &v, 4, NULL);
 	}
 	if (strcmp(tag, "token") == 0) {

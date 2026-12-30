@@ -3863,6 +3863,10 @@ static void test_click_detector_and_prompt_ws_routing(const char *base_dir) {
 	}
 	CHECK(got_chatted, "expected WS chat message to fire Player.Chatted (w13_chat:ping_live)");
 
+	static const char k_rem[] = "{\"t\":\"remote\",\"name\":\"PingRemote\",\"args\":[\"hi\",42]}";
+	hw_app_ws_frame f_rem = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_rem, .len = sizeof(k_rem) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_rem), 1);
+
 	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
 	CHECK_EQ(mod->on_ws(st, &ws, &f_close), 1);
 	mod->destroy(st);

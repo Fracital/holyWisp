@@ -5354,6 +5354,15 @@ static int handle_follow(ra_state *st, const hw_app_http_req *req, hw_app_http_r
 	snprintf(tid_s, sizeof(tid_s), "%" PRId64, target_id);
 
 	if (strcmp(req->method, "GET") == 0) {
+		const char *ip = req_client_ip(req);
+		char ip_key[128];
+		snprintf(ip_key, sizeof(ip_key), "flw_cnt_ip:%.110s", ip);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", 0, NULL, ip, "follow_count_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
+			return 1;
+		}
 		const char *params[1] = {tid_s};
 		hw_app_pg_result res = {0};
 		if (pg_exec(st->pg,
@@ -5432,6 +5441,15 @@ static int handle_follow(ra_state *st, const hw_app_http_req *req, hw_app_http_r
 		return 1;
 	}
 	if (strcmp(req->method, "DELETE") == 0) {
+		char rl_key[64];
+		snprintf(rl_key, sizeof(rl_key), "unflw:%" PRId64, sess.account_id);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+			         "unfollow_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
+			return 1;
+		}
 		const char *params[2] = {aid_s, tid_s};
 		hw_app_pg_result res = {0};
 		if (pg_exec(st->pg, "DELETE FROM roblox_follows WHERE follower_id = $1::bigint AND followee_id = $2::bigint", 2,
@@ -10388,7 +10406,7 @@ static int handle_security_get(ra_state *st, const hw_app_http_req *req, hw_app_
 	            "(SELECT COUNT(*)::text FROM roblox_passkeys p WHERE p.account_id = a.account_id) "
 	            "FROM roblox_accounts a WHERE a.account_id = $1::bigint",
 	            1, p1, &res) != 0 ||
-	    res.row_count == 0) {
+	    res.row_count == 0 || res.rows[0].col_count < 9) {
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
@@ -10480,11 +10498,16 @@ static int handle_provider_unlink(ra_state *st, const hw_app_http_req *req, hw_a
 	const char *qparams[1] = {aid_s};
 	hw_app_pg_result res = {0};
 	if (pg_exec(st->pg, "SELECT cred_salt, cred_hash FROM roblox_accounts WHERE account_id = $1::bigint LIMIT 1", 1,
-	            qparams, &res) != 0 ||
-	    res.row_count != 1 || res.rows[0].col_count < 2 || !res.rows[0].cols[0] || !res.rows[0].cols[1]) {
+	            qparams, &res) != 0) {
 		ra_secure_zero(cred, sizeof(cred));
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (res.row_count != 1 || res.rows[0].col_count < 2 || !res.rows[0].cols[0] || !res.rows[0].cols[1]) {
+		ra_secure_zero(cred, sizeof(cred));
+		pg_result_free(&res);
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"account not found\"}\n");
 		return 1;
 	}
 	uint8_t want_hash[HW_SHA256_LEN];

@@ -1096,6 +1096,63 @@ static void test_wave13_features(void) {
 	fflush(stdout);
 }
 
+static void test_wave14_cs_tween_debris(void) {
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+
+	const char *src = "local cs = game:GetService('CollectionService')\n"
+	                  "CS_ADD = 0; CS_REM = 0\n"
+	                  "cs:GetInstanceAddedSignal('Coin'):Connect(function() CS_ADD = CS_ADD + 1 end)\n"
+	                  "cs:GetInstanceRemovedSignal('Coin'):Connect(function() CS_REM = CS_REM + 1 end)\n"
+	                  "local p = Instance.new('Part', workspace); p.Name = 'TPart'\n"
+	                  "p.Position = Vector3.new(0, 0, 0)\n"
+	                  "cs:AddTag(p, 'Coin'); cs:AddTag(p, 'Coin'); cs:RemoveTag(p, 'Coin')\n"
+	                  "TW_DONE = 0\n"
+	                  "local ts = game:GetService('TweenService')\n"
+	                  "local ti = TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, 0, true)\n"
+	                  "local tw = ts:Create(p, ti, { Position = Vector3.new(10, 0, 0) })\n"
+	                  "tw.Completed:Connect(function() TW_DONE = TW_DONE + 1 end)\n"
+	                  "tw:Play()\n"
+	                  "local deb = Instance.new('Part', workspace); deb.Name = 'DebrisPart'\n"
+	                  "game:GetService('Debris'):AddItem(deb, 0.15)\n"
+	                  "local be = Instance.new('BindableEvent')\n"
+	                  "BE_GOT = 0\n"
+	                  "be.Event:Connect(function(v) BE_GOT = v end)\n"
+	                  "be:Fire(77)\n"
+	                  "local bf = Instance.new('BindableFunction')\n"
+	                  "bf.OnInvoke = function(x) return x * 3 end\n"
+	                  "BF_GOT = bf:Invoke(14)\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm, src, strlen(src));
+	CHECK(rc == HW_LUAU_OK, "w14 exec failed: %s", hw_luau_vm_last_error(vm));
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "CS_ADD").as.n, 1.0, 1e-9), "CS added fired once");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "CS_REM").as.n, 1.0, 1e-9), "CS removed fired once");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "BE_GOT").as.n, 77.0, 1e-9), "BindableEvent fired");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "BF_GOT").as.n, 42.0, 1e-9), "BindableFunction invoked");
+
+	// Step forward to peak (0.1s), then reverse back to 0 (0.2s) -> Completed fires.
+	hw_luau_val p = hw_luau_roblox_find_child(hw_luau_roblox_workspace(vm), "TPart");
+	double xyz[3] = {0};
+	CHECK_EQ(hw_luau_roblox_step_tweens(vm, 0.1), HW_LUAU_OK);
+	CHECK_EQ(hw_luau_roblox_get_part_pos(p, xyz), 0);
+	CHECK(approx_eq(xyz[0], 10.0, 1e-6), "tween reached peak 10");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "TW_DONE").as.n, 0.0, 1e-9), "not done before reverse");
+	CHECK_EQ(hw_luau_roblox_step_tweens(vm, 0.1), HW_LUAU_OK);
+	CHECK_EQ(hw_luau_roblox_get_part_pos(p, xyz), 0);
+	CHECK(approx_eq(xyz[0], 0.0, 1e-6), "tween reversed back to 0");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "TW_DONE").as.n, 1.0, 1e-9), "Completed fired after reverse");
+
+	// Step debris independently: alive at 0.10s, destroyed at 0.15s.
+	CHECK_EQ(hw_luau_roblox_step_debris(vm, 0.10), HW_LUAU_OK);
+	CHECK_EQ(hw_luau_roblox_find_child(hw_luau_roblox_workspace(vm), "DebrisPart").type, HW_LUAU_TABLE);
+	CHECK_EQ(hw_luau_roblox_step_debris(vm, 0.05), HW_LUAU_OK);
+	CHECK_EQ(hw_luau_roblox_find_child(hw_luau_roblox_workspace(vm), "DebrisPart").type, HW_LUAU_NIL);
+
+	hw_luau_vm_free(vm);
+	printf("ok wave14_cs_tween_debris\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -1115,6 +1172,7 @@ int main(void) {
 	test_wave6_gameplay_apis();
 	test_wave10_waitforchild_and_equip();
 	test_wave13_features();
+	test_wave14_cs_tween_debris();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;
