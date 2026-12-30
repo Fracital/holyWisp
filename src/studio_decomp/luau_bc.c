@@ -220,6 +220,7 @@ static int br_varint(ByteReader *r, uint32_t *out) {
 		if (r->pos >= r->len) return -1;
 		uint8_t b = r->buf[r->pos++];
 		if (shift >= 35) return -1;
+		if (shift == 28 && (b & 0xF0u) != 0) return -1;
 		res |= (uint32_t)(b & 0x7Fu) << shift;
 		if ((b & 0x80u) == 0) {
 			*out = res;
@@ -313,7 +314,7 @@ int luau_bc_parse(const uint8_t *data, size_t len, LuauBytecode *out) {
 		bc_set_err(out, "truncated string table count");
 		return -1;
 	}
-	if (str_count > 1000000u) {
+	if (str_count > 1000000u || str_count > r.len - r.pos) {
 		bc_set_err(out, "string table count exceeds limit");
 		return -1;
 	}
@@ -357,6 +358,11 @@ int luau_bc_parse(const uint8_t *data, size_t len, LuauBytecode *out) {
 				return -1;
 			}
 			if (idx == 0) break;
+			if (out->userdata_count >= 256u) {
+				bc_set_err(out, "userdata type count exceeds limit");
+				luau_bc_free(out);
+				return -1;
+			}
 			uint32_t name_ref = 0;
 			if (br_varint(&r, &name_ref) != 0) {
 				bc_set_err(out, "truncated userdata type name ref");
@@ -445,7 +451,7 @@ int luau_bc_parse(const uint8_t *data, size_t len, LuauBytecode *out) {
 		}
 
 		uint32_t sizek = 0;
-		if (br_varint(&r, &sizek) != 0 || sizek > 1000000u) {
+		if (br_varint(&r, &sizek) != 0 || sizek > 1000000u || sizek > r.len - r.pos) {
 			bc_set_err(out, "invalid constant count");
 			luau_bc_free(out);
 			return -1;
@@ -501,7 +507,7 @@ int luau_bc_parse(const uint8_t *data, size_t len, LuauBytecode *out) {
 					break;
 				case LUAU_CONST_TABLE: {
 					uint32_t klen = 0;
-					if (br_varint(&r, &klen) != 0 || klen > 100000u) {
+					if (br_varint(&r, &klen) != 0 || klen > 100000u || klen > r.len - r.pos) {
 						bc_set_err(out, "invalid table constant length");
 						luau_bc_free(out);
 						return -1;
@@ -541,7 +547,7 @@ int luau_bc_parse(const uint8_t *data, size_t len, LuauBytecode *out) {
 					break;
 				case LUAU_CONST_TABLE_CONST: {
 					uint32_t klen = 0;
-					if (br_varint(&r, &klen) != 0 || klen > 100000u) {
+					if (br_varint(&r, &klen) != 0 || klen > 100000u || klen > (r.len - r.pos) / 5) {
 						bc_set_err(out, "invalid table_const length");
 						luau_bc_free(out);
 						return -1;
@@ -574,7 +580,7 @@ int luau_bc_parse(const uint8_t *data, size_t len, LuauBytecode *out) {
 		}
 
 		uint32_t sizep = 0;
-		if (br_varint(&r, &sizep) != 0 || sizep > 100000u) {
+		if (br_varint(&r, &sizep) != 0 || sizep > 100000u || sizep > r.len - r.pos) {
 			bc_set_err(out, "invalid child proto count");
 			luau_bc_free(out);
 			return -1;
@@ -622,7 +628,8 @@ int luau_bc_parse(const uint8_t *data, size_t len, LuauBytecode *out) {
 				return -1;
 			}
 			size_t intervals = sizecode > 0 ? ((size_t)(sizecode - 1) >> log2) + 1 : 0;
-			if (br_skip(&r, (size_t)sizecode + intervals * 4) != 0) {
+			size_t skip_bytes = (size_t)sizecode;
+			if (intervals > (SIZE_MAX - skip_bytes) / 4 || br_skip(&r, skip_bytes + intervals * 4) != 0) {
 				bc_set_err(out, "truncated lineinfo payload");
 				luau_bc_free(out);
 				return -1;
@@ -637,7 +644,7 @@ int luau_bc_parse(const uint8_t *data, size_t len, LuauBytecode *out) {
 		}
 		if (has_debuginfo) {
 			uint32_t nloc = 0;
-			if (br_varint(&r, &nloc) != 0 || nloc > 100000u) {
+			if (br_varint(&r, &nloc) != 0 || nloc > 100000u || nloc > (r.len - r.pos) / 4) {
 				bc_set_err(out, "invalid locvar count");
 				luau_bc_free(out);
 				return -1;
@@ -660,7 +667,7 @@ int luau_bc_parse(const uint8_t *data, size_t len, LuauBytecode *out) {
 				}
 			}
 			uint32_t nup = 0;
-			if (br_varint(&r, &nup) != 0 || nup > 100000u) {
+			if (br_varint(&r, &nup) != 0 || nup > 100000u || nup > r.len - r.pos) {
 				bc_set_err(out, "invalid upvalname count");
 				luau_bc_free(out);
 				return -1;
@@ -806,18 +813,19 @@ static int lz4_decompress_block(const uint8_t *src, size_t src_len, uint8_t *dst
 		if (lit == 15) {
 			while (si < src_len) {
 				uint8_t b = src[si++];
+				if (lit > dst_len - di || b > dst_len - di - lit) return -1;
 				lit += b;
 				if (b != 255) break;
 			}
 		}
-		if (si + lit > src_len || di + lit > dst_len) return -1;
+		if (lit > src_len - si || lit > dst_len - di) return -1;
 		if (lit > 0) {
 			memcpy(dst + di, src + si, lit);
 			si += lit;
 			di += lit;
 		}
 		if (si >= src_len) break;
-		if (si + 2 > src_len) return -1;
+		if (src_len - si < 2) return -1;
 		size_t off = (size_t)src[si] | ((size_t)src[si + 1] << 8);
 		si += 2;
 		if (off == 0 || off > di) return -1;
@@ -825,11 +833,12 @@ static int lz4_decompress_block(const uint8_t *src, size_t src_len, uint8_t *dst
 		if ((tok & 0x0Fu) == 15) {
 			while (si < src_len) {
 				uint8_t b = src[si++];
+				if (mlen > dst_len - di || b > dst_len - di - mlen) return -1;
 				mlen += b;
 				if (b != 255) break;
 			}
 		}
-		if (di + mlen > dst_len) return -1;
+		if (mlen > dst_len - di) return -1;
 		for (size_t k = 0; k < mlen; k++) {
 			dst[di] = dst[di - off];
 			di++;
@@ -942,18 +951,18 @@ typedef struct {
 static int read_referents(ByteReader *r, uint32_t count, int32_t **out) {
 	*out = NULL;
 	if (count == 0) return 0;
-	if (r->len - r->pos < (size_t)count * 4) return -1;
+	if ((size_t)count > (r->len - r->pos) / 4) return -1;
 	const uint8_t *raw = r->buf + r->pos;
 	r->pos += (size_t)count * 4;
 	int32_t *vals = (int32_t *)malloc((size_t)count * sizeof(int32_t));
 	if (!vals) return -1;
-	int32_t prev = 0;
+	uint32_t prev = 0;
 	for (uint32_t i = 0; i < count; i++) {
 		uint32_t zz = ((uint32_t)raw[i] << 24) | ((uint32_t)raw[count + i] << 16) |
 		              ((uint32_t)raw[2 * count + i] << 8) | (uint32_t)raw[3 * count + i];
-		int32_t delta = (int32_t)((zz >> 1) ^ (uint32_t)(-(int32_t)(zz & 1u)));
+		uint32_t delta = (zz >> 1) ^ (uint32_t)(-(int32_t)(zz & 1u));
 		prev += delta;
-		vals[i] = prev;
+		vals[i] = (int32_t)prev;
 	}
 	*out = vals;
 	return 0;
@@ -1157,12 +1166,22 @@ int luau_rbxm_parse(const uint8_t *data, size_t len, LuauRbxmContainer *out) {
 								out->scripts = ns;
 								cap_scripts = nc;
 							}
+							char *cname = dup_slice((const uint8_t *)te->tname, strlen(te->tname));
+							uint8_t *raw_copy = (uint8_t *)malloc(slen ? slen : 1);
+							if (!cname || !raw_copy) {
+								free(cname);
+								free(raw_copy);
+								break;
+							}
+							if (slen)
+								memcpy(raw_copy, r.buf + r.pos, slen);
+							else
+								raw_copy[0] = 0;
 							LuauRbxmScript *sc = &out->scripts[out->count++];
 							sc->ref = te->refs[i];
-							sc->class_name = dup_slice((const uint8_t *)te->tname, strlen(te->tname));
+							sc->class_name = cname;
 							sc->path = NULL;
-							sc->raw = (uint8_t *)malloc(slen ? slen : 1);
-							if (sc->raw && slen) memcpy(sc->raw, r.buf + r.pos, slen);
+							sc->raw = raw_copy;
 							sc->raw_len = slen;
 							sc->is_bytecode = (ptype == 0x1D);
 							sc->prop_type = ptype;

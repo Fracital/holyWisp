@@ -23,10 +23,20 @@ void luau_sb_free(LuauStrBuf *sb) {
 
 static int sb_reserve(LuauStrBuf *sb, size_t extra) {
 	if (sb->oom) return 0;
+	if (extra >= SIZE_MAX - sb->len) {
+		sb->oom = 1;
+		return 0;
+	}
 	size_t need = sb->len + extra + 1;
 	if (need <= sb->cap) return 1;
-	size_t ncap = sb->cap ? sb->cap * 2 : 512;
-	while (ncap < need) ncap *= 2;
+	size_t ncap = sb->cap ? sb->cap : 512;
+	while (ncap < need) {
+		if (ncap > SIZE_MAX / 2) {
+			ncap = need;
+			break;
+		}
+		ncap *= 2;
+	}
 	char *nd = (char *)realloc(sb->data, ncap);
 	if (!nd) {
 		sb->oom = 1;
@@ -63,9 +73,13 @@ void luau_sb_printf(LuauStrBuf *sb, const char *fmt, ...) {
 		va_end(ap2);
 		return;
 	}
-	vsnprintf(sb->data + sb->len, (size_t)n + 1, fmt, ap2);
+	int n2 = vsnprintf(sb->data + sb->len, (size_t)n + 1, fmt, ap2);
 	va_end(ap2);
-	sb->len += (size_t)n;
+	if (n2 < 0) {
+		sb->data[sb->len] = '\0';
+		return;
+	}
+	sb->len += (size_t)n2 <= (size_t)n ? (size_t)n2 : (size_t)n;
 }
 
 void luau_sb_append_lua_str(LuauStrBuf *sb, const char *s) {
@@ -77,6 +91,14 @@ void luau_sb_append_lua_str(LuauStrBuf *sb, const char *s) {
 			luau_sb_append_len(sb, "\\\\", 2);
 		else if (c == '"')
 			luau_sb_append_len(sb, "\\\"", 2);
+		else if (c == '\a')
+			luau_sb_append_len(sb, "\\a", 2);
+		else if (c == '\b')
+			luau_sb_append_len(sb, "\\b", 2);
+		else if (c == '\f')
+			luau_sb_append_len(sb, "\\f", 2);
+		else if (c == '\v')
+			luau_sb_append_len(sb, "\\v", 2);
 		else if (c == '\n')
 			luau_sb_append_len(sb, "\\n", 2);
 		else if (c == '\r')
@@ -100,6 +122,14 @@ void luau_sb_append_json_str(LuauStrBuf *sb, const char *s) {
 			luau_sb_append_len(sb, "\\\\", 2);
 		else if (c == '"')
 			luau_sb_append_len(sb, "\\\"", 2);
+		else if (c == '\a')
+			luau_sb_append_len(sb, "\\a", 2);
+		else if (c == '\b')
+			luau_sb_append_len(sb, "\\b", 2);
+		else if (c == '\f')
+			luau_sb_append_len(sb, "\\f", 2);
+		else if (c == '\v')
+			luau_sb_append_len(sb, "\\v", 2);
 		else if (c == '\n')
 			luau_sb_append_len(sb, "\\n", 2);
 		else if (c == '\r')
@@ -120,6 +150,56 @@ static void sb_indent(LuauStrBuf *sb, int depth) {
 
 static void print_expr(const LuauExpr *e, int depth, LuauStrBuf *sb);
 static void print_stmt_list(LuauStmt *const *list, size_t count, int depth, LuauStrBuf *sb);
+
+static int expr_needs_postfix_parens(const LuauExpr *e) {
+	if (!e) return 0;
+	switch (e->kind) {
+	case LUAU_EXPR_VAR:
+	case LUAU_EXPR_UPVAL:
+	case LUAU_EXPR_GLOBAL:
+	case LUAU_EXPR_IMPORT:
+	case LUAU_EXPR_FIELD:
+	case LUAU_EXPR_INDEX:
+	case LUAU_EXPR_CALL:
+	case LUAU_EXPR_NAMECALL:
+	case LUAU_EXPR_RAW:
+		return 0;
+	default:
+		return 1;
+	}
+}
+
+static int binop_prec(const char *op, int *right_assoc) {
+	*right_assoc = 0;
+	if (!op) return 0;
+	if (strcmp(op, "or") == 0) return 1;
+	if (strcmp(op, "and") == 0) return 2;
+	if (strcmp(op, "<") == 0 || strcmp(op, "<=") == 0 || strcmp(op, ">") == 0 || strcmp(op, ">=") == 0 ||
+	    strcmp(op, "==") == 0 || strcmp(op, "~=") == 0) {
+		return 3;
+	}
+	if (strcmp(op, "..") == 0) {
+		*right_assoc = 1;
+		return 4;
+	}
+	if (strcmp(op, "+") == 0 || strcmp(op, "-") == 0) return 5;
+	if (strcmp(op, "*") == 0 || strcmp(op, "/") == 0 || strcmp(op, "//") == 0 || strcmp(op, "%") == 0) return 6;
+	if (strcmp(op, "^") == 0) {
+		*right_assoc = 1;
+		return 8;
+	}
+	return 0;
+}
+
+static void print_expr_postfix_base(const LuauExpr *e, int depth, LuauStrBuf *sb) {
+	if (expr_needs_postfix_parens(e)) {
+		luau_sb_append_len(sb, "(", 1);
+		print_expr(e, depth, sb);
+		luau_sb_append_len(sb, ")", 1);
+	} else {
+		print_expr(e, depth, sb);
+	}
+}
 
 static void print_expr(const LuauExpr *e, int depth, LuauStrBuf *sb) {
 	if (!e) {
@@ -187,34 +267,88 @@ static void print_expr(const LuauExpr *e, int depth, LuauStrBuf *sb) {
 		}
 		break;
 	case LUAU_EXPR_FIELD:
-		print_expr(e->u.field.obj, depth, sb);
-		luau_sb_append(sb, ".");
-		luau_sb_append(sb, e->u.field.field ? e->u.field.field : "");
+		print_expr_postfix_base(e->u.field.obj, depth, sb);
+		if (e->u.field.field && luau_is_valid_ident(e->u.field.field)) {
+			luau_sb_append(sb, ".");
+			luau_sb_append(sb, e->u.field.field);
+		} else {
+			luau_sb_append(sb, "[");
+			luau_sb_append_lua_str(sb, e->u.field.field ? e->u.field.field : "");
+			luau_sb_append(sb, "]");
+		}
 		break;
 	case LUAU_EXPR_INDEX:
-		print_expr(e->u.index.obj, depth, sb);
+		print_expr_postfix_base(e->u.index.obj, depth, sb);
 		luau_sb_append(sb, "[");
 		print_expr(e->u.index.key, depth, sb);
 		luau_sb_append(sb, "]");
 		break;
-	case LUAU_EXPR_BINOP:
+	case LUAU_EXPR_BINOP: {
+		const char *op = e->u.binop.op ? e->u.binop.op : "?";
+		int ra = 0;
+		int prec = binop_prec(op, &ra);
+		int l_paren = 0, r_paren = 0;
+		if (e->u.binop.lhs && e->u.binop.lhs->kind == LUAU_EXPR_BINOP) {
+			int lra = 0;
+			int lp = binop_prec(e->u.binop.lhs->u.binop.op, &lra);
+			if (prec > 0 && lp > 0 && (lp < prec || (lp == prec && ra))) l_paren = 1;
+		} else if (e->u.binop.lhs && e->u.binop.lhs->kind == LUAU_EXPR_UNOP && strcmp(op, "^") == 0) {
+			l_paren = 1;
+		}
+		if (e->u.binop.rhs && e->u.binop.rhs->kind == LUAU_EXPR_BINOP) {
+			int rra = 0;
+			int rp = binop_prec(e->u.binop.rhs->u.binop.op, &rra);
+			if (prec > 0 && rp > 0 && (rp < prec || (rp == prec && !ra))) r_paren = 1;
+		}
+		if (l_paren) luau_sb_append_len(sb, "(", 1);
 		print_expr(e->u.binop.lhs, depth, sb);
-		luau_sb_printf(sb, " %s ", e->u.binop.op);
+		if (l_paren) luau_sb_append_len(sb, ")", 1);
+		luau_sb_printf(sb, " %s ", op);
+		if (r_paren) luau_sb_append_len(sb, "(", 1);
 		print_expr(e->u.binop.rhs, depth, sb);
+		if (r_paren) luau_sb_append_len(sb, ")", 1);
 		break;
-	case LUAU_EXPR_UNOP:
-		luau_sb_append(sb, e->u.unop.op);
+	}
+	case LUAU_EXPR_UNOP: {
+		const char *op = e->u.unop.op ? e->u.unop.op : "";
+		int is_minus = strcmp(op, "-") == 0;
+		int is_not = strcmp(op, "not") == 0 || strcmp(op, "not ") == 0;
+		int arg_parens = 0;
+		if (e->u.unop.arg) {
+			if (e->u.unop.arg->kind == LUAU_EXPR_BINOP || e->u.unop.arg->kind == LUAU_EXPR_CONCAT) {
+				arg_parens = 1;
+			} else if (is_minus && e->u.unop.arg->kind == LUAU_EXPR_UNOP && e->u.unop.arg->u.unop.op &&
+			           e->u.unop.arg->u.unop.op[0] == '-') {
+				arg_parens = 1;
+			}
+		}
+		luau_sb_append(sb, is_not ? "not " : op);
+		if (arg_parens) luau_sb_append_len(sb, "(", 1);
 		print_expr(e->u.unop.arg, depth, sb);
+		if (arg_parens) luau_sb_append_len(sb, ")", 1);
 		break;
+	}
 	case LUAU_EXPR_CONCAT:
 		for (size_t i = 0; i < e->u.concat.count; i++) {
 			if (i > 0) luau_sb_append(sb, " .. ");
-			print_expr(e->u.concat.parts[i], depth, sb);
+			const LuauExpr *part = e->u.concat.parts[i];
+			int need_p = 0;
+			if (part && part->kind == LUAU_EXPR_BINOP) {
+				int pra = 0;
+				int pp = binop_prec(part->u.binop.op, &pra);
+				if (pp > 0 && pp < 4) need_p = 1;
+			} else if (part && part->kind == LUAU_EXPR_UNOP && part->u.unop.op &&
+			           (strcmp(part->u.unop.op, "not") == 0 || strcmp(part->u.unop.op, "not ") == 0)) {
+				need_p = 1;
+			}
+			if (need_p) luau_sb_append_len(sb, "(", 1);
+			print_expr(part, depth, sb);
+			if (need_p) luau_sb_append_len(sb, ")", 1);
 		}
 		break;
 	case LUAU_EXPR_CALL:
 	case LUAU_EXPR_NAMECALL:
-		print_expr(e->u.call.func, depth, sb);
+		print_expr_postfix_base(e->u.call.func, depth, sb);
 		if (e->kind == LUAU_EXPR_NAMECALL && e->u.call.method) {
 			luau_sb_append(sb, ":");
 			luau_sb_append(sb, e->u.call.method);
@@ -236,7 +370,7 @@ static void print_expr(const LuauExpr *e, int depth, LuauStrBuf *sb) {
 		if (pl) {
 			for (size_t i = 0; i < pl->param_count; i++) {
 				if (i > 0) luau_sb_append(sb, ", ");
-				luau_sb_append(sb, pl->params[i]);
+				luau_sb_append(sb, pl->params[i] ? pl->params[i] : "_");
 			}
 			if (pl->is_vararg) {
 				if (pl->param_count > 0) luau_sb_append(sb, ", ");
@@ -270,10 +404,12 @@ static void print_stmt(const LuauStmt *s, int depth, LuauStrBuf *sb) {
 			if (i > 0) luau_sb_append(sb, ", ");
 			print_expr(s->u.assign.lhs[i], depth, sb);
 		}
-		luau_sb_append(sb, " = ");
-		for (size_t i = 0; i < s->u.assign.rhs_count; i++) {
-			if (i > 0) luau_sb_append(sb, ", ");
-			print_expr(s->u.assign.rhs[i], depth, sb);
+		if (s->u.assign.rhs_count > 0) {
+			luau_sb_append(sb, " = ");
+			for (size_t i = 0; i < s->u.assign.rhs_count; i++) {
+				if (i > 0) luau_sb_append(sb, ", ");
+				print_expr(s->u.assign.rhs[i], depth, sb);
+			}
 		}
 		if (s->note) luau_sb_printf(sb, " -- LIFT PARTIAL: %s", s->note);
 		luau_sb_append(sb, "\n");
@@ -285,9 +421,13 @@ static void print_stmt(const LuauStmt *s, int depth, LuauStrBuf *sb) {
 			print_expr(s->u.assign.lhs[i], depth, sb);
 		}
 		luau_sb_append(sb, " = ");
-		for (size_t i = 0; i < s->u.assign.rhs_count; i++) {
-			if (i > 0) luau_sb_append(sb, ", ");
-			print_expr(s->u.assign.rhs[i], depth, sb);
+		if (s->u.assign.rhs_count == 0) {
+			luau_sb_append(sb, "nil");
+		} else {
+			for (size_t i = 0; i < s->u.assign.rhs_count; i++) {
+				if (i > 0) luau_sb_append(sb, ", ");
+				print_expr(s->u.assign.rhs[i], depth, sb);
+			}
 		}
 		if (s->note) luau_sb_printf(sb, " -- LIFT PARTIAL: %s", s->note);
 		luau_sb_append(sb, "\n");
@@ -312,6 +452,12 @@ static void print_stmt(const LuauStmt *s, int depth, LuauStrBuf *sb) {
 		luau_sb_append(sb, "\n");
 		break;
 	case LUAU_STMT_IF:
+		if (s->u.if_stmt.branch_count == 0) {
+			if (s->u.if_stmt.else_count > 0) {
+				print_stmt_list(s->u.if_stmt.else_body, s->u.if_stmt.else_count, depth, sb);
+			}
+			break;
+		}
 		for (size_t b = 0; b < s->u.if_stmt.branch_count; b++) {
 			sb_indent(sb, depth);
 			luau_sb_append(sb, b == 0 ? "if " : "elseif ");
@@ -367,7 +513,7 @@ static void print_stmt(const LuauStmt *s, int depth, LuauStrBuf *sb) {
 		luau_sb_append(sb, "for ");
 		for (size_t i = 0; i < s->u.for_gen.var_count; i++) {
 			if (i > 0) luau_sb_append(sb, ", ");
-			luau_sb_append(sb, s->u.for_gen.vars[i]);
+			luau_sb_append(sb, s->u.for_gen.vars[i] ? s->u.for_gen.vars[i] : "_");
 		}
 		luau_sb_append(sb, " in ");
 		print_expr(s->u.for_gen.iter, depth, sb);

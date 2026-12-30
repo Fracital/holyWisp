@@ -45,7 +45,7 @@ extern size_t rbx_zstd_decompress(void *ctx, const uint8_t *src, size_t src_len,
 #define INS_MAX_NODES     16384u
 #define INS_REF_HASH_SIZE 32768u /* power of 2, 2x INS_MAX_NODES */
 #define INS_REF_HASH_MASK (INS_REF_HASH_SIZE - 1u)
-#define INS_MAX_CLASSES   128u
+#define INS_MAX_CLASSES   1024u
 #define INS_NAME_LEN      128u
 #define INS_CLASS_LEN     64u
 #define INS_XML_DEPTH     64u
@@ -69,6 +69,7 @@ typedef struct InsNode {
 	uint8_t anchored;
 	uint8_t can_collide;
 	uint8_t has_pos;
+	uint8_t has_rot;
 	uint8_t has_size;
 	uint8_t has_color;
 } InsNode;
@@ -222,8 +223,32 @@ static uint32_t root_service_parent_for_class(const char *cls) {
 		uint32_t id = rbx_ui_driver_service_id("Lighting");
 		return id ? id : ID_WORKSPACE;
 	}
-	if (strcmp(cls, "ScreenGui") == 0) {
+	if (strcmp(cls, "ScreenGui") == 0 || strcmp(cls, "BillboardGui") == 0 || strcmp(cls, "SurfaceGui") == 0) {
 		uint32_t id = rbx_ui_driver_service_id("StarterGui");
+		return id ? id : ID_WORKSPACE;
+	}
+	if (strcmp(cls, "Tool") == 0 || strcmp(cls, "HopperBin") == 0) {
+		uint32_t id = rbx_ui_driver_service_id("StarterPack");
+		return id ? id : ID_WORKSPACE;
+	}
+	if (strcmp(cls, "Team") == 0) {
+		uint32_t id = rbx_ui_driver_service_id("Teams");
+		return id ? id : ID_WORKSPACE;
+	}
+	if (strcmp(cls, "SoundGroup") == 0) {
+		uint32_t id = rbx_ui_driver_service_id("SoundService");
+		return id ? id : ID_WORKSPACE;
+	}
+	if (strcmp(cls, "MaterialVariant") == 0) {
+		uint32_t id = rbx_ui_driver_service_id("MaterialService");
+		return id ? id : ID_WORKSPACE;
+	}
+	if (strcmp(cls, "TextChannel") == 0 || strcmp(cls, "TextChatCommand") == 0) {
+		uint32_t id = rbx_ui_driver_service_id("TextChatService");
+		return id ? id : ID_WORKSPACE;
+	}
+	if (strcmp(cls, "StarterPlayerScripts") == 0 || strcmp(cls, "StarterCharacterScripts") == 0) {
+		uint32_t id = rbx_ui_driver_service_id("StarterPlayer");
 		return id ? id : ID_WORKSPACE;
 	}
 	return ID_WORKSPACE;
@@ -254,8 +279,15 @@ static void brickcolor_to_rgb(int32_t id, uint8_t *r, uint8_t *g, uint8_t *b) {
 	    {140, 32, 58, 86},     {141, 39, 70, 45},     {143, 207, 226, 247},  {145, 121, 136, 161},
 	    {146, 149, 142, 163},  {147, 147, 135, 103},  {148, 87, 88, 87},     {149, 22, 29, 50},
 	    {150, 171, 173, 172},  {151, 120, 144, 130},  {153, 149, 121, 119},  {154, 123, 46, 47},
-	    {157, 255, 246, 123},  {158, 225, 164, 194},  {192, 105, 64, 40},    {194, 163, 162, 165},
-	    {199, 99, 95, 98},     {208, 229, 228, 223},  {217, 124, 92, 70},    {226, 253, 234, 141},
+	    {157, 255, 246, 123},  {158, 225, 164, 194},  {168, 117, 108, 98},   {176, 151, 105, 91},
+	    {178, 180, 132, 85},   {179, 137, 135, 136},  {180, 215, 169, 75},   {190, 249, 214, 46},
+	    {191, 232, 171, 45},   {192, 105, 64, 40},    {193, 207, 96, 36},    {194, 163, 162, 165},
+	    {195, 70, 103, 164},   {196, 35, 71, 139},    {198, 142, 66, 133},   {199, 99, 95, 98},
+	    {200, 130, 138, 93},   {208, 229, 228, 223},  {209, 176, 142, 68},   {210, 112, 149, 120},
+	    {211, 121, 181, 181},  {212, 159, 195, 233},  {213, 108, 129, 183},  {216, 144, 76, 42},
+	    {217, 124, 92, 70},    {218, 150, 112, 159},  {219, 107, 98, 155},   {220, 167, 169, 206},
+	    {221, 205, 98, 152},   {222, 228, 173, 200},  {223, 220, 144, 149},  {224, 240, 213, 160},
+	    {225, 235, 184, 127},  {226, 253, 234, 141},  {232, 125, 187, 221},  {268, 52, 43, 117},
 	    {301, 80, 109, 84},    {302, 91, 93, 105},    {303, 0, 16, 176},     {304, 44, 101, 29},
 	    {305, 82, 124, 174},   {306, 51, 88, 130},    {307, 16, 42, 220},    {308, 61, 21, 133},
 	    {309, 52, 142, 64},    {310, 91, 154, 76},    {311, 159, 161, 172},  {312, 89, 34, 89},
@@ -282,13 +314,21 @@ static void brickcolor_to_rgb(int32_t id, uint8_t *r, uint8_t *g, uint8_t *b) {
 	    {1029, 255, 255, 204}, {1030, 255, 204, 153}, {1031, 98, 37, 209},   {1032, 255, 0, 191},
 	};
 	const uint32_t count = (uint32_t)(sizeof(k_palette) / sizeof(k_palette[0]));
-	for (uint32_t i = 0u; i < count; ++i) {
-		if ((int32_t)k_palette[i].id == id) {
-			*r = k_palette[i].r;
-			*g = k_palette[i].g;
-			*b = k_palette[i].b;
+	uint32_t lo = 0u;
+	uint32_t hi = count;
+	while (lo < hi) {
+		uint32_t mid = lo + (hi - lo) / 2u;
+		int32_t mid_id = (int32_t)k_palette[mid].id;
+		if (mid_id == id) {
+			*r = k_palette[mid].r;
+			*g = k_palette[mid].g;
+			*b = k_palette[mid].b;
 			return;
 		}
+		if (mid_id < id)
+			lo = mid + 1u;
+		else
+			hi = mid;
 	}
 	*r = 163u;
 	*g = 162u;
@@ -329,13 +369,14 @@ static uint32_t is_part_class(const char *cls) {
 	return (strcmp(cls, "Part") == 0 || strcmp(cls, "WedgePart") == 0 || strcmp(cls, "CornerWedgePart") == 0 ||
 	        strcmp(cls, "TrussPart") == 0 || strcmp(cls, "MeshPart") == 0 || strcmp(cls, "SpawnLocation") == 0 ||
 	        strcmp(cls, "Seat") == 0 || strcmp(cls, "VehicleSeat") == 0 || strcmp(cls, "UnionOperation") == 0 ||
-	        strcmp(cls, "NegateOperation") == 0 || strcmp(cls, "FlagStand") == 0 ||
+	        strcmp(cls, "NegateOperation") == 0 || strcmp(cls, "IntersectOperation") == 0 ||
+	        strcmp(cls, "PartOperation") == 0 || strcmp(cls, "BasePart") == 0 || strcmp(cls, "FlagStand") == 0 ||
 	        strcmp(cls, "SkateboardPlatform") == 0)
 	           ? 1u
 	           : 0u;
 }
 
-/* ---- Roblox Enum.Material numeric ID -> string name ---- */
+/* ---- Roblox Studio 0.751 Enum.Material numeric ID -> string name ---- */
 static const char *material_id_to_name(uint32_t id) {
 	switch (id) {
 	case 256u:
@@ -350,12 +391,20 @@ static const char *material_id_to_name(uint32_t id) {
 		return "WoodPlanks";
 	case 784u:
 		return "Marble";
+	case 788u:
+		return "Basalt";
 	case 800u:
 		return "Slate";
+	case 804u:
+		return "CrackedLava";
 	case 816u:
 		return "Concrete";
+	case 820u:
+		return "Limestone";
 	case 832u:
 		return "Granite";
+	case 836u:
+		return "Pavement";
 	case 848u:
 		return "Brick";
 	case 864u:
@@ -366,10 +415,6 @@ static const char *material_id_to_name(uint32_t id) {
 		return "Rock";
 	case 912u:
 		return "Sandstone";
-	case 928u:
-		return "Basalt";
-	case 944u:
-		return "CrackedLava";
 	case 1040u:
 		return "CorrodedMetal";
 	case 1056u:
@@ -404,9 +449,52 @@ static const char *material_id_to_name(uint32_t id) {
 		return "Glass";
 	case 1584u:
 		return "ForceField";
+	case 1792u:
+		return "Air";
+	case 2048u:
+		return "Water";
+	case 2304u:
+		return "Cardboard";
+	case 2305u:
+		return "Carpet";
+	case 2306u:
+		return "CeramicTiles";
+	case 2307u:
+		return "ClayRoofTiles";
+	case 2308u:
+		return "RoofShingles";
+	case 2309u:
+		return "Leather";
+	case 2310u:
+		return "Plaster";
+	case 2311u:
+		return "Rubber";
 	default:
 		return "Plastic";
 	}
+}
+
+static const char *material_name_canonical(const char *s, size_t len) {
+	static const char *const k_mats[] = {
+	    "Plastic",     "SmoothPlastic", "Neon",          "Wood",        "WoodPlanks",  "Marble",      "Basalt",
+	    "Slate",       "CrackedLava",   "Concrete",      "Limestone",   "Granite",     "Pavement",    "Brick",
+	    "Pebble",      "Cobblestone",   "Rock",          "Sandstone",   "CorrodedMetal", "DiamondPlate", "Foil",
+	    "Metal",       "Grass",         "LeafyGrass",    "Sand",        "Fabric",      "Snow",        "Mud",
+	    "Ground",      "Asphalt",       "Salt",          "Ice",         "Glacier",     "Glass",       "ForceField",
+	    "Air",         "Water",         "Cardboard",     "Carpet",      "CeramicTiles", "ClayRoofTiles", "RoofShingles",
+	    "Leather",     "Plaster",       "Rubber",
+	};
+	while (len > 0u && (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')) {
+		s++;
+		len--;
+	}
+	while (len > 0u && (s[len - 1u] == ' ' || s[len - 1u] == '\t' || s[len - 1u] == '\r' || s[len - 1u] == '\n')) {
+		len--;
+	}
+	for (uint32_t i = 0u; i < (uint32_t)(sizeof(k_mats) / sizeof(k_mats[0])); ++i) {
+		if (ins_eq_ci_n(s, len, k_mats[i])) return k_mats[i];
+	}
+	return NULL;
 }
 
 /* ---- Freestanding math for 3x3 rotation matrix -> YXZ Euler degrees ---- */
@@ -476,6 +564,7 @@ static double ins_asin(double x) {
 
 static float ins_clean_deg(double rad) {
 	static const double k_rad_to_deg = 57.2957795130823208768;
+	if (!(rad == rad)) return 0.0f;
 	double d = rad * k_rad_to_deg;
 	if (ins_fabs(d) < 1e-4) return 0.0f;
 	return (float)d;
@@ -539,9 +628,11 @@ static int orient_id_to_mat3(uint8_t oid, float m[9]) {
 
 static uint32_t is_priority_class(const char *cls) {
 	if (!cls) return 0u;
-	return (is_part_class(cls) || strcmp(cls, "Model") == 0 || strcmp(cls, "Folder") == 0 || strcmp(cls, "Tool") == 0 ||
+	return (is_part_class(cls) || strcmp(cls, "Model") == 0 || strcmp(cls, "WorldModel") == 0 ||
+	        strcmp(cls, "Actor") == 0 || strcmp(cls, "Folder") == 0 || strcmp(cls, "Tool") == 0 ||
 	        strcmp(cls, "Accessory") == 0 || strcmp(cls, "Hat") == 0 || strcmp(cls, "Accoutrement") == 0 ||
-	        strcmp(cls, "BasePart") == 0)
+	        strcmp(cls, "Sky") == 0 || strcmp(cls, "Atmosphere") == 0 || strcmp(cls, "Clouds") == 0 ||
+	        strcmp(cls, "StarterPlayerScripts") == 0 || strcmp(cls, "StarterCharacterScripts") == 0)
 	           ? 1u
 	           : 0u;
 }
@@ -595,24 +686,27 @@ static void init_node_defaults(InsNode *n, int32_t ref, const char *cls, size_t 
 }
 
 static uint8_t clamp_u8_f(float v) {
-	if (v < 0.0f) return 0u;
-	if (v > 1.0f) return 255u;
+	if (!(v == v) || v <= 0.0f) return 0u;
+	if (v >= 1.0f) return 255u;
 	return (uint8_t)(v * 255.0f + 0.5f);
 }
 
 /* ---- Freestanding LZ4 block decompressor ---- */
 size_t rbx_lz4_decompress(void *ctx, const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_len) {
 	(void)ctx;
+	if ((src_len > 0u && !src) || (dst_len > 0u && !dst)) return 0u;
 	size_t sp = 0u;
 	size_t dp = 0u;
 	while (sp < src_len) {
 		uint8_t token = src[sp++];
 		size_t lit_len = (size_t)(token >> 4);
+		if (lit_len > dst_len - dp) return 0u;
 		if (lit_len == 15u) {
 			uint8_t b;
 			do {
 				if (sp >= src_len) return 0u;
 				b = src[sp++];
+				if ((size_t)b > dst_len - dp - lit_len) return 0u;
 				lit_len += (size_t)b;
 			} while (b == 255u);
 		}
@@ -630,11 +724,13 @@ size_t rbx_lz4_decompress(void *ctx, const uint8_t *src, size_t src_len, uint8_t
 		if (offset == 0u || offset > dp) return 0u;
 
 		size_t match_len = (size_t)(token & 0x0Fu) + 4u;
+		if (match_len > dst_len - dp) return 0u;
 		if ((token & 0x0Fu) == 15u) {
 			uint8_t b;
 			do {
 				if (sp >= src_len) return 0u;
 				b = src[sp++];
+				if ((size_t)b > dst_len - dp - match_len) return 0u;
 				match_len += (size_t)b;
 			} while (b == 255u);
 		}
@@ -650,6 +746,13 @@ size_t rbx_lz4_decompress(void *ctx, const uint8_t *src, size_t src_len, uint8_t
 /* ---- Binary RBXM helpers ---- */
 static uint32_t read_u32_le(const uint8_t *p) {
 	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static float read_f32_le(const uint8_t *p) {
+	uint32_t bits = read_u32_le(p);
+	float v;
+	memcpy(&v, &bits, sizeof(v));
+	return v;
 }
 
 static float read_interleaved_f32(const uint8_t *base, uint32_t count, uint32_t i) {
@@ -701,6 +804,9 @@ static void ins_ms_clear(void *ctx) {
 static int quat_to_mat3(float qx, float qy, float qz, float qw, float m[9]);
 
 static InsClassEntry *find_class_entry(InsCtx *ic, uint32_t class_index) {
+	if (class_index < ic->class_count && ic->classes[class_index].class_index == class_index) {
+		return &ic->classes[class_index];
+	}
 	for (uint32_t i = 0u; i < ic->class_count; ++i) {
 		if (ic->classes[i].class_index == class_index) return &ic->classes[i];
 	}
@@ -745,21 +851,28 @@ static InsNode *find_node_by_ref(InsCtx *ic, int32_t ref) {
 }
 
 static void ins_sky_set_url(InsSkyInfo *sky, const char *prop_name, size_t prop_name_len, const char *sv, size_t slen) {
-	if (ins_eq_n(prop_name, prop_name_len, "SkyboxBk")) {
+	if (ins_eq_n(prop_name, prop_name_len, "SkyboxBk") || ins_eq_n(prop_name, prop_name_len, "SkyboxBkContent")) {
 		ins_copy_n(sky->bk, INS_SKY_URL_LEN, sv, slen);
-	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxDn")) {
+	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxDn") ||
+	           ins_eq_n(prop_name, prop_name_len, "SkyboxDnContent")) {
 		ins_copy_n(sky->dn, INS_SKY_URL_LEN, sv, slen);
-	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxFt")) {
+	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxFt") ||
+	           ins_eq_n(prop_name, prop_name_len, "SkyboxFtContent")) {
 		ins_copy_n(sky->ft, INS_SKY_URL_LEN, sv, slen);
-	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxLf")) {
+	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxLf") ||
+	           ins_eq_n(prop_name, prop_name_len, "SkyboxLfContent")) {
 		ins_copy_n(sky->lf, INS_SKY_URL_LEN, sv, slen);
-	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxRt")) {
+	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxRt") ||
+	           ins_eq_n(prop_name, prop_name_len, "SkyboxRtContent")) {
 		ins_copy_n(sky->rt, INS_SKY_URL_LEN, sv, slen);
-	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxUp")) {
+	} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxUp") ||
+	           ins_eq_n(prop_name, prop_name_len, "SkyboxUpContent")) {
 		ins_copy_n(sky->up, INS_SKY_URL_LEN, sv, slen);
-	} else if (ins_eq_n(prop_name, prop_name_len, "SunTextureId")) {
+	} else if (ins_eq_n(prop_name, prop_name_len, "SunTextureId") ||
+	           ins_eq_n(prop_name, prop_name_len, "SunTextureContent")) {
 		ins_copy_n(sky->sun, INS_SKY_URL_LEN, sv, slen);
-	} else if (ins_eq_n(prop_name, prop_name_len, "MoonTextureId")) {
+	} else if (ins_eq_n(prop_name, prop_name_len, "MoonTextureId") ||
+	           ins_eq_n(prop_name, prop_name_len, "MoonTextureContent")) {
 		ins_copy_n(sky->moon, INS_SKY_URL_LEN, sv, slen);
 	}
 }
@@ -771,7 +884,11 @@ static bool ins_on_inst(void *ctx, uint32_t class_index, const char *class_name,
 	(void)is_service;
 	(void)err;
 	InsCtx *ic = (InsCtx *)ctx;
-	if (ic->class_count >= INS_MAX_CLASSES) return true;
+	if (ic->class_count >= INS_MAX_CLASSES) {
+		ic->truncated = 1u;
+		return true;
+	}
+	if (count > 0u && !referents) return true;
 
 	uint32_t start = ic->node_count;
 	uint32_t added = 0u;
@@ -785,7 +902,9 @@ static bool ins_on_inst(void *ctx, uint32_t class_index, const char *class_name,
 		}
 		uint32_t idx = ic->node_count++;
 		init_node_defaults(&ic->nodes[idx], referents[i], class_name, class_name_len);
-		ins_ref_hash_insert(ic, referents[i], idx);
+		if (referents[i] >= 0) {
+			ins_ref_hash_insert(ic, referents[i], idx);
+		}
 		added++;
 	}
 	InsClassEntry *ce = &ic->classes[ic->class_count++];
@@ -847,30 +966,46 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 
 	if (strcmp(ic->nodes[ce->node_start].class_name, "Sky") == 0) {
 		ic->sky.present = 1u;
-		if (ptype == 0x01u && rem >= 4u) {
-			uint32_t slen = read_u32_le(p);
-			if (slen <= rem - 4u) {
-				ins_sky_set_url(&ic->sky, prop_name, prop_name_len, (const char *)(p + 4u), slen);
+		if (ptype == 0x01u) {
+			size_t off = 0u;
+			for (uint32_t i = 0u; i < n; ++i) {
+				if (rem - off < 4u) break;
+				uint32_t slen = read_u32_le(p + off);
+				off += 4u;
+				if (slen > rem - off) break;
+				if (slen > 0u) {
+					ins_sky_set_url(&ic->sky, prop_name, prop_name_len, (const char *)(p + off), slen);
+					break;
+				}
+				off += slen;
 			}
-		} else if (ptype == 0x22u && rem >= (size_t)stride * 4u + 4u) {
+		} else if (ptype == 0x22u && rem >= 4u && stride <= (rem - 4u) / 4u) {
 			/* Modern Roblox binary Content (0x22):
 			 * source_types(interleaved zigzag i32[stride]), uri_cnt(u32 LE),
 			 * uris(u32 len + bytes)[uri_cnt], objects, external_objects.
 			 */
-			int32_t stype0 = read_interleaved_i32_zigzag(p, stride, 0u);
 			size_t off = (size_t)stride * 4u;
 			uint32_t uri_cnt = read_u32_le(p + off);
 			off += 4u;
-			if (stype0 == 1 && uri_cnt > 0u && rem - off >= 4u) {
-				uint32_t slen = read_u32_le(p + off);
-				off += 4u;
-				if (slen <= rem - off) {
-					ins_sky_set_url(&ic->sky, prop_name, prop_name_len, (const char *)(p + off), slen);
+			uint32_t uri_idx = 0u;
+			for (uint32_t i = 0u; i < n && uri_idx < uri_cnt; ++i) {
+				int32_t stype = read_interleaved_i32_zigzag(p, stride, i);
+				if (stype == 1) {
+					if (rem - off < 4u) break;
+					uint32_t slen = read_u32_le(p + off);
+					off += 4u;
+					if (slen > rem - off) break;
+					if (slen > 0u) {
+						ins_sky_set_url(&ic->sky, prop_name, prop_name_len, (const char *)(p + off), slen);
+						break;
+					}
+					off += slen;
+					uri_idx++;
 				}
 			}
 		} else if (ptype == 0x02u && rem >= 1u && ins_eq_n(prop_name, prop_name_len, "CelestialBodiesShown")) {
 			ic->sky.celestial_shown = (p[0] != 0u) ? 1u : 0u;
-		} else if (ptype == 0x03u && rem >= (size_t)stride * 4u && ins_eq_n(prop_name, prop_name_len, "StarCount")) {
+		} else if (ptype == 0x03u && stride <= rem / 4u && ins_eq_n(prop_name, prop_name_len, "StarCount")) {
 			ic->sky.star_count = read_interleaved_i32_zigzag(p, stride, 0u);
 		}
 	}
@@ -885,6 +1020,17 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 			ins_copy_n(ic->nodes[ce->node_start + i].name, INS_NAME_LEN, (const char *)(p + off), slen);
 			off += slen;
 		}
+	} else if (ptype == 0x01u && ins_eq_n(prop_name, prop_name_len, "Material")) {
+		size_t off = 0u;
+		for (uint32_t i = 0u; i < n; ++i) {
+			if (rem - off < 4u) break;
+			uint32_t slen = read_u32_le(p + off);
+			off += 4u;
+			if (slen > rem - off) break;
+			const char *mname = material_name_canonical((const char *)(p + off), slen);
+			if (mname) ic->nodes[ce->node_start + i].material = mname;
+			off += slen;
+		}
 	} else if (ptype == 0x02u) {
 		if (ins_eq_n(prop_name, prop_name_len, "Anchored")) {
 			for (uint32_t i = 0u; i < n && i < rem; ++i) {
@@ -896,7 +1042,7 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 			}
 		}
 	} else if (ptype == 0x03u && ins_eq_ci_n(prop_name, prop_name_len, "brickcolor")) {
-		if (rem >= (size_t)stride * 4u) {
+		if (stride <= rem / 4u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
 				if (!nd->has_color) {
@@ -906,7 +1052,7 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 			}
 		}
 	} else if (ptype == 0x03u && ins_eq_n(prop_name, prop_name_len, "Material")) {
-		if (rem >= (size_t)stride * 4u) {
+		if (stride <= rem / 4u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
 				int32_t mid = read_interleaved_i32_zigzag(p, stride, i);
@@ -914,7 +1060,7 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 			}
 		}
 	} else if (ptype == 0x0Bu && ins_eq_ci_n(prop_name, prop_name_len, "brickcolor")) {
-		if (rem >= (size_t)stride * 4u) {
+		if (stride <= rem / 4u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
 				if (!nd->has_color) {
@@ -924,15 +1070,30 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 			}
 		}
 	} else if (ptype == 0x12u && ins_eq_n(prop_name, prop_name_len, "Material")) {
-		if (rem >= (size_t)stride * 4u) {
+		if (stride <= rem / 4u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
 				uint32_t mid = read_interleaved_u32(p, stride, i);
 				nd->material = material_id_to_name(mid);
 			}
 		}
+	} else if (ptype == 0x05u && ins_eq_n(prop_name, prop_name_len, "Transparency")) {
+		if (stride <= rem / 8u) {
+			for (uint32_t i = 0u; i < n; ++i) {
+				uint64_t bits = 0u;
+				for (uint32_t k = 0u; k < 8u; ++k) {
+					bits |= ((uint64_t)p[(size_t)i * 8u + k]) << (k * 8u);
+				}
+				double dv = 0.0;
+				memcpy(&dv, &bits, sizeof(dv));
+				float tr = (dv == dv) ? (float)dv : 0.0f;
+				if (!(tr == tr) || tr < 0.0f) tr = 0.0f;
+				if (tr > 1.0f) tr = 1.0f;
+				ic->nodes[ce->node_start + i].transparency = tr;
+			}
+		}
 	} else if (ptype == 0x04u && ins_eq_n(prop_name, prop_name_len, "Transparency")) {
-		if (rem >= (size_t)stride * 4u) {
+		if (stride <= rem / 4u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				float tr = read_interleaved_f32(p, stride, i);
 				if (!(tr == tr) || tr < 0.0f) tr = 0.0f;
@@ -942,8 +1103,8 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 		}
 	} else if (ptype == 0x0Cu &&
 	           (ins_eq_ci_n(prop_name, prop_name_len, "color") || ins_eq_n(prop_name, prop_name_len, "Color3"))) {
-		size_t plane = (size_t)stride * 4u;
-		if (rem >= plane * 3u) {
+		if (stride <= rem / 12u) {
+			size_t plane = (size_t)stride * 4u;
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
 				nd->r = clamp_u8_f(read_interleaved_f32(p, stride, i));
@@ -955,18 +1116,18 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 	} else if (ptype == 0x1Au &&
 	           (ins_eq_n(prop_name, prop_name_len, "Color3uint8") || ins_eq_ci_n(prop_name, prop_name_len, "color") ||
 	            ins_eq_n(prop_name, prop_name_len, "Color3"))) {
-		if (rem >= (size_t)stride * 3u) {
+		if (stride <= rem / 3u) {
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
 				nd->r = p[i];
-				nd->g = p[stride + i];
-				nd->b = p[2u * stride + i];
+				nd->g = p[(size_t)stride + i];
+				nd->b = p[2u * (size_t)stride + i];
 				nd->has_color = 1u;
 			}
 		}
 	} else if (ptype == 0x0Eu && ins_eq_ci_n(prop_name, prop_name_len, "size")) {
-		size_t plane = (size_t)stride * 4u;
-		if (rem >= plane * 3u) {
+		if (stride <= rem / 12u) {
+			size_t plane = (size_t)stride * 4u;
 			for (uint32_t i = 0u; i < n; ++i) {
 				InsNode *nd = &ic->nodes[ce->node_start + i];
 				float sx = read_interleaved_f32(p, stride, i);
@@ -978,6 +1139,58 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 					nd->sy = sy;
 					nd->sz = sz;
 					nd->has_size = 1u;
+				}
+			}
+		}
+	} else if (ptype == 0x0Eu && ins_eq_n(prop_name, prop_name_len, "InitialSize")) {
+		if (stride <= rem / 12u) {
+			size_t plane = (size_t)stride * 4u;
+			for (uint32_t i = 0u; i < n; ++i) {
+				InsNode *nd = &ic->nodes[ce->node_start + i];
+				if (nd->has_size) continue;
+				float sx = read_interleaved_f32(p, stride, i);
+				float sy = read_interleaved_f32(p + plane, stride, i);
+				float sz = read_interleaved_f32(p + plane * 2u, stride, i);
+				if (ins_is_sane_float(sx) && ins_is_sane_float(sy) && ins_is_sane_float(sz) && sx > 0.0f && sy > 0.0f &&
+				    sz > 0.0f) {
+					nd->sx = sx;
+					nd->sy = sy;
+					nd->sz = sz;
+					nd->has_size = 1u;
+				}
+			}
+		}
+	} else if (ptype == 0x0Eu && ins_eq_n(prop_name, prop_name_len, "Position")) {
+		if (stride <= rem / 12u) {
+			size_t plane = (size_t)stride * 4u;
+			for (uint32_t i = 0u; i < n; ++i) {
+				InsNode *nd = &ic->nodes[ce->node_start + i];
+				if (nd->has_pos) continue;
+				float px = read_interleaved_f32(p, stride, i);
+				float py = read_interleaved_f32(p + plane, stride, i);
+				float pz = read_interleaved_f32(p + plane * 2u, stride, i);
+				if (ins_is_sane_float(px) && ins_is_sane_float(py) && ins_is_sane_float(pz)) {
+					nd->x = px;
+					nd->y = py;
+					nd->z = pz;
+					nd->has_pos = 1u;
+				}
+			}
+		}
+	} else if (ptype == 0x0Eu && ins_eq_n(prop_name, prop_name_len, "Orientation")) {
+		if (stride <= rem / 12u) {
+			size_t plane = (size_t)stride * 4u;
+			for (uint32_t i = 0u; i < n; ++i) {
+				InsNode *nd = &ic->nodes[ce->node_start + i];
+				if (nd->has_rot) continue;
+				float ox = read_interleaved_f32(p, stride, i);
+				float oy = read_interleaved_f32(p + plane, stride, i);
+				float oz = read_interleaved_f32(p + plane * 2u, stride, i);
+				if (ins_is_sane_float(ox) && ins_is_sane_float(oy) && ins_is_sane_float(oz)) {
+					nd->rx = ox;
+					nd->ry = oy;
+					nd->rz = oz;
+					nd->has_rot = 1u;
 				}
 			}
 		}
@@ -993,7 +1206,7 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 					if (rem - off < 36u) return true;
 					if (i < n) {
 						for (uint32_t k = 0u; k < 9u; ++k) {
-							memcpy(&m[k], p + off + k * 4u, 4u);
+							m[k] = read_f32_le(p + off + k * 4u);
 						}
 						has_mat = 1;
 					}
@@ -1003,7 +1216,7 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 					if (i < n) {
 						float q[4];
 						for (uint32_t k = 0u; k < 4u; ++k) {
-							memcpy(&q[k], p + off + k * 4u, 4u);
+							q[k] = read_f32_le(p + off + k * 4u);
 						}
 						has_mat = quat_to_mat3(q[0], q[1], q[2], q[3], m);
 					}
@@ -1023,11 +1236,12 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 				if (sane) {
 					InsNode *nd = &ic->nodes[ce->node_start + i];
 					mat3_to_yxz_deg(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], &nd->rx, &nd->ry, &nd->rz);
+					nd->has_rot = 1u;
 				}
 			}
 		}
-		size_t plane = (size_t)stride * 4u;
-		if (rem - off >= plane * 3u) {
+		if (stride <= (rem - off) / 12u) {
+			size_t plane = (size_t)stride * 4u;
 			const uint8_t *xyz = p + off;
 			for (uint32_t i = 0u; i < n; ++i) {
 				float px = read_interleaved_f32(xyz, stride, i);
@@ -1042,18 +1256,115 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 				}
 			}
 		}
+	} else if (ptype == 0x1Eu && rem >= 2u && ins_eq_n(prop_name, prop_name_len, "WorldPivotData")) {
+		/* OptionalCoordinateFrame (0x1E): inner_type(0x10|0x11) + CFrame[stride] + 0x02 + present[stride]. */
+		uint8_t inner = p[0];
+		if (inner == 0x10u || inner == 0x11u) {
+			const uint8_t *cf = p + 1u;
+			size_t cf_rem = rem - 1u;
+			size_t off = 0u;
+			size_t rot_bytes = (inner == 0x10u) ? 36u : 16u;
+			/* First pass over rotations to locate XYZ and presence flags. */
+			for (uint32_t i = 0u; i < stride; ++i) {
+				if (off >= cf_rem) return true;
+				uint8_t oid = cf[off++];
+				if (oid == 0u) {
+					if (cf_rem - off < rot_bytes) return true;
+					off += rot_bytes;
+				}
+			}
+			if (stride <= (cf_rem - off) / 12u) {
+				size_t xyz_off = off;
+				size_t plane = (size_t)stride * 4u;
+				size_t after_xyz = xyz_off + plane * 3u;
+				if (after_xyz < cf_rem && cf[after_xyz] == 0x02u && stride <= cf_rem - (after_xyz + 1u)) {
+					const uint8_t *present = cf + after_xyz + 1u;
+					const uint8_t *xyz = cf + xyz_off;
+					size_t roff = 0u;
+					for (uint32_t i = 0u; i < n; ++i) {
+						uint8_t oid = cf[roff++];
+						float m[9];
+						int has_mat = 0;
+						if (oid == 0u) {
+							if (inner == 0x10u) {
+								for (uint32_t k = 0u; k < 9u; ++k) m[k] = read_f32_le(cf + roff + k * 4u);
+								has_mat = 1;
+							} else {
+								float q[4];
+								for (uint32_t k = 0u; k < 4u; ++k) q[k] = read_f32_le(cf + roff + k * 4u);
+								has_mat = quat_to_mat3(q[0], q[1], q[2], q[3], m);
+							}
+							roff += rot_bytes;
+						} else {
+							has_mat = orient_id_to_mat3(oid, m);
+						}
+						if (present[i] == 0u) continue;
+						InsNode *nd = &ic->nodes[ce->node_start + i];
+						if (nd->has_pos) continue;
+						if (has_mat) {
+							int sane = 1;
+							for (uint32_t k = 0u; k < 9u; ++k) {
+								if (!ins_is_sane_float(m[k])) {
+									sane = 0;
+									break;
+								}
+							}
+							if (sane) {
+								mat3_to_yxz_deg(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], &nd->rx, &nd->ry,
+								                &nd->rz);
+								nd->has_rot = 1u;
+							}
+						}
+						float px = read_interleaved_f32(xyz, stride, i);
+						float py = read_interleaved_f32(xyz + plane, stride, i);
+						float pz = read_interleaved_f32(xyz + plane * 2u, stride, i);
+						if (ins_is_sane_float(px) && ins_is_sane_float(py) && ins_is_sane_float(pz)) {
+							nd->x = px;
+							nd->y = py;
+							nd->z = pz;
+							nd->has_pos = 1u;
+						}
+					}
+				}
+			}
+		}
 	}
 	return true;
+}
+
+static void ins_break_parent_cycles(InsCtx *ic) {
+	for (uint32_t i = 0u; i < ic->node_count; ++i) {
+		InsNode *nd = &ic->nodes[i];
+		if (nd->parent_ref < 0) continue;
+		InsNode *slow = nd;
+		InsNode *fast = nd;
+		for (;;) {
+			if (fast->parent_ref < 0) break;
+			fast = find_node_by_ref(ic, fast->parent_ref);
+			if (!fast || fast->parent_ref < 0) break;
+			fast = find_node_by_ref(ic, fast->parent_ref);
+			if (!fast) break;
+			slow = find_node_by_ref(ic, slow->parent_ref);
+			if (!slow) break;
+			if (slow == fast) {
+				fast->parent_ref = -1;
+				break;
+			}
+		}
+	}
 }
 
 static bool ins_on_prnt(void *ctx, uint8_t format, const int32_t *child_ids, const int32_t *parent_ids, uint32_t count,
                         hw_serializer_error_t *err) {
 	(void)format;
 	(void)err;
+	if (!child_ids || !parent_ids) return true;
 	InsCtx *ic = (InsCtx *)ctx;
 	for (uint32_t i = 0u; i < count; ++i) {
 		InsNode *child = find_node_by_ref(ic, child_ids[i]);
-		if (child) child->parent_ref = parent_ids[i];
+		if (child) {
+			child->parent_ref = (child_ids[i] == parent_ids[i]) ? -1 : parent_ids[i];
+		}
 	}
 	return true;
 }
@@ -1121,19 +1432,48 @@ static int xml_parse_float_range(const char *s, size_t len, float *out) {
 			i++;
 		}
 		int exp = 0;
+		int exp_digits = 0;
 		while (i < len && s[i] >= '0' && s[i] <= '9') {
-			if (exp < 38) exp = exp * 10 + (s[i] - '0');
+			if (exp < 308) {
+				exp = exp * 10 + (s[i] - '0');
+				if (exp > 308) exp = 308;
+			}
+			exp_digits = 1;
 			i++;
 		}
-		double factor = 1.0;
-		for (int e = 0; e < exp; ++e) factor *= 10.0;
-		if (esign > 0)
+		if (!exp_digits) return 0;
+		if (esign > 0) {
+			if (exp > 38 && val != 0.0) return 0;
+			double factor = 1.0;
+			for (int e = 0; e < exp; ++e) factor *= 10.0;
 			val *= factor;
-		else
-			val /= factor;
+		} else {
+			if (exp > 308) {
+				val = 0.0;
+			} else {
+				double factor = 1.0;
+				for (int e = 0; e < exp; ++e) factor *= 10.0;
+				val /= factor;
+			}
+		}
 	}
-	*out = (float)(val * (double)sign);
+	while (i < len && xml_is_ws(s[i])) i++;
+	if (i != len) return 0;
+	double res = val * (double)sign;
+	if (!(res == res) || res > 3.4028234e38 || res < -3.4028234e38) return 0;
+	*out = (float)res;
 	return 1;
+}
+
+static uint8_t xml_parse_bool_range(const char *s, size_t len) {
+	size_t i = 0u;
+	while (i < len && xml_is_ws(s[i])) i++;
+	size_t end = len;
+	while (end > i && xml_is_ws(s[end - 1u])) end--;
+	size_t tlen = end - i;
+	if (tlen == 4u && ins_eq_ci_n(s + i, 4u, "true")) return 1u;
+	if (tlen == 1u && s[i] == '1') return 1u;
+	return 0u;
 }
 
 static int xml_parse_u32_range(const char *s, size_t len, uint32_t *out) {
@@ -1153,7 +1493,9 @@ static int xml_parse_u32_range(const char *s, size_t len, uint32_t *out) {
 		i++;
 	}
 	if (!any) return 0;
-	*out = neg ? (uint32_t)(-(int32_t)v) : v;
+	while (i < len && xml_is_ws(s[i])) i++;
+	if (i != len) return 0;
+	*out = neg ? (0u - v) : v;
 	return 1;
 }
 
@@ -1216,6 +1558,7 @@ static size_t xml_append_utf8(char *dst, size_t cap, size_t o, uint32_t cp) {
 }
 
 static size_t xml_unescape(char *dst, size_t cap, const char *src, size_t len) {
+	if (!dst || cap == 0u) return 0u;
 	size_t o = 0u;
 	for (size_t i = 0u; i < len && o + 1u < cap;) {
 		if (src[i] == '&') {
@@ -1290,6 +1633,12 @@ static size_t xml_read_text(const char *s, size_t n, size_t *pos, char *dst, siz
 	size_t o = 0u;
 	while (*pos < n) {
 		if (s[*pos] == '<') {
+			if (n - *pos >= 4u && memcmp(s + *pos, "<!--", 4u) == 0) {
+				*pos += 4u;
+				while (n - *pos >= 3u && memcmp(s + *pos, "-->", 3u) != 0) (*pos)++;
+				*pos = (n - *pos >= 3u) ? *pos + 3u : n;
+				continue;
+			}
 			if (n - *pos >= 9u && memcmp(s + *pos, "<![CDATA[", 9u) == 0) {
 				*pos += 9u;
 				size_t cs = *pos;
@@ -1323,8 +1672,19 @@ static size_t xml_read_text(const char *s, size_t n, size_t *pos, char *dst, siz
 }
 
 static void xml_skip_to_tag_end(const char *s, size_t len, size_t *pos) {
-	while (*pos < len && s[*pos] != '>') (*pos)++;
-	if (*pos < len) (*pos)++;
+	char in_quote = 0;
+	while (*pos < len) {
+		char c = s[*pos];
+		if (in_quote) {
+			if (c == in_quote) in_quote = 0;
+		} else if (c == '"' || c == '\'') {
+			in_quote = c;
+		} else if (c == '>') {
+			(*pos)++;
+			return;
+		}
+		(*pos)++;
+	}
 }
 
 static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
@@ -1334,13 +1694,15 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 
 	int32_t stack[INS_XML_DEPTH];
 	uint32_t depth = 0u;
+	uint32_t overflow_depth = 0u;
 	int32_t next_ref = 1;
 	int in_props = 0;
 
 	/* Current property context inside <Properties> */
-	char prop_tag[24];
-	char prop_name[40];
+	char prop_tag[32];
+	char prop_name[48];
 	int prop_active = 0;
+	int prop_nested_cframe = 0;
 	float vec_x = 0.0f, vec_y = 0.0f, vec_z = 0.0f;
 	float col_r = 0.0f, col_g = 0.0f, col_b = 0.0f;
 	float rot_m[9] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
@@ -1385,7 +1747,18 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 
 		size_t as = pos;
 		int self_close = 0;
-		while (pos < n && s[pos] != '>') pos++;
+		char in_quote = 0;
+		while (pos < n) {
+			char c = s[pos];
+			if (in_quote) {
+				if (c == in_quote) in_quote = 0;
+			} else if (c == '"' || c == '\'') {
+				in_quote = c;
+			} else if (c == '>') {
+				break;
+			}
+			pos++;
+		}
 		size_t ae = pos;
 		if (ae > as && s[ae - 1u] == '/') {
 			self_close = 1;
@@ -1395,34 +1768,77 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 
 		if (is_close) {
 			if (ins_eq_n(tag, tlen, "Item")) {
-				if (depth > 0u) depth--;
+				if (overflow_depth > 0u) {
+					overflow_depth--;
+				} else if (depth > 0u) {
+					depth--;
+				}
 				in_props = 0;
 				prop_active = 0;
 			} else if (ins_eq_n(tag, tlen, "Properties")) {
 				in_props = 0;
 				prop_active = 0;
+				prop_nested_cframe = 0;
+			} else if (in_props && prop_active && prop_nested_cframe && ins_eq_n(tag, tlen, "CFrame")) {
+				prop_nested_cframe = 0;
 			} else if (in_props && prop_active && ins_eq_n(tag, tlen, prop_tag)) {
-				InsNode *cur = (depth > 0u && stack[depth - 1u] >= 0) ? &ic->nodes[stack[depth - 1u]] : NULL;
+				InsNode *cur = (overflow_depth == 0u && depth > 0u && stack[depth - 1u] >= 0)
+				                   ? &ic->nodes[stack[depth - 1u]]
+				                   : NULL;
 				if (cur) {
 					if (ins_eq_n(prop_tag, strlen(prop_tag), "Vector3") &&
-					    ins_eq_ci_n(prop_name, strlen(prop_name), "size") && saw_x && saw_y && saw_z) {
-						if (vec_x > 0.0f && vec_y > 0.0f && vec_z > 0.0f) {
+					    (ins_eq_ci_n(prop_name, strlen(prop_name), "size") ||
+					     (ins_eq_n(prop_name, strlen(prop_name), "InitialSize") && !cur->has_size)) &&
+					    saw_x && saw_y && saw_z) {
+						if (ins_is_sane_float(vec_x) && ins_is_sane_float(vec_y) && ins_is_sane_float(vec_z) &&
+						    vec_x > 0.0f && vec_y > 0.0f && vec_z > 0.0f) {
 							cur->sx = vec_x;
 							cur->sy = vec_y;
 							cur->sz = vec_z;
 							cur->has_size = 1u;
 						}
-					} else if (ins_eq_n(prop_tag, strlen(prop_tag), "CoordinateFrame") &&
-					           ins_eq_n(prop_name, strlen(prop_name), "CFrame")) {
-						if (saw_x && saw_y && saw_z) {
+					} else if (ins_eq_n(prop_tag, strlen(prop_tag), "Vector3") &&
+					           ins_eq_n(prop_name, strlen(prop_name), "Position") && !cur->has_pos && saw_x && saw_y &&
+					           saw_z) {
+						if (ins_is_sane_float(vec_x) && ins_is_sane_float(vec_y) && ins_is_sane_float(vec_z)) {
+							cur->x = vec_x;
+							cur->y = vec_y;
+							cur->z = vec_z;
+							cur->has_pos = 1u;
+						}
+					} else if (ins_eq_n(prop_tag, strlen(prop_tag), "Vector3") &&
+					           ins_eq_n(prop_name, strlen(prop_name), "Orientation") && !cur->has_rot && saw_x &&
+					           saw_y && saw_z) {
+						if (ins_is_sane_float(vec_x) && ins_is_sane_float(vec_y) && ins_is_sane_float(vec_z)) {
+							cur->rx = vec_x;
+							cur->ry = vec_y;
+							cur->rz = vec_z;
+							cur->has_rot = 1u;
+						}
+					} else if ((ins_eq_n(prop_tag, strlen(prop_tag), "CoordinateFrame") &&
+					            ins_eq_n(prop_name, strlen(prop_name), "CFrame")) ||
+					           (ins_eq_n(prop_tag, strlen(prop_tag), "OptionalCoordinateFrame") &&
+					            ins_eq_n(prop_name, strlen(prop_name), "WorldPivotData") && !cur->has_pos)) {
+						if (saw_x && saw_y && saw_z && ins_is_sane_float(vec_x) && ins_is_sane_float(vec_y) &&
+						    ins_is_sane_float(vec_z)) {
 							cur->x = vec_x;
 							cur->y = vec_y;
 							cur->z = vec_z;
 							cur->has_pos = 1u;
 						}
 						if (saw_rot) {
-							mat3_to_yxz_deg(rot_m[0], rot_m[1], rot_m[2], rot_m[3], rot_m[4], rot_m[5], rot_m[6],
-							                rot_m[7], rot_m[8], &cur->rx, &cur->ry, &cur->rz);
+							int sane = 1;
+							for (uint32_t k = 0u; k < 9u; ++k) {
+								if (!ins_is_sane_float(rot_m[k])) {
+									sane = 0;
+									break;
+								}
+							}
+							if (sane) {
+								mat3_to_yxz_deg(rot_m[0], rot_m[1], rot_m[2], rot_m[3], rot_m[4], rot_m[5], rot_m[6],
+								                rot_m[7], rot_m[8], &cur->rx, &cur->ry, &cur->rz);
+								cur->has_rot = 1u;
+							}
 						}
 					} else if (ins_eq_n(prop_tag, strlen(prop_tag), "Color3") &&
 					           (ins_eq_n(prop_name, strlen(prop_name), "Color") ||
@@ -1435,6 +1851,7 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 					}
 				}
 				prop_active = 0;
+				prop_nested_cframe = 0;
 			}
 			continue;
 		}
@@ -1442,6 +1859,11 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 		if (ins_eq_n(tag, tlen, "Item")) {
 			const char *cls = NULL;
 			size_t cls_len = 0u;
+			if (overflow_depth > 0u || depth >= INS_XML_DEPTH) {
+				if (!self_close) overflow_depth++;
+				ic->truncated = 1u;
+				continue;
+			}
 			if (xml_get_attr(s + as, ae - as, "class", &cls, &cls_len)) {
 				int32_t idx = -1;
 				if (ic->class_count == 0u && ic->node_count < INS_MAX_NODES) {
@@ -1458,22 +1880,22 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 				} else {
 					ic->truncated = 1u;
 				}
-				if (!self_close && depth < INS_XML_DEPTH) {
+				if (!self_close) {
 					stack[depth++] = idx;
 				}
-			} else if (!self_close && depth < INS_XML_DEPTH) {
+			} else if (!self_close) {
 				stack[depth++] = -1;
 			}
 			continue;
 		}
 
 		if (ins_eq_n(tag, tlen, "Properties")) {
-			in_props = self_close ? 0 : 1;
+			in_props = (self_close || overflow_depth > 0u) ? 0 : 1;
 			prop_active = 0;
 			continue;
 		}
 
-		if (!in_props || depth == 0u || stack[depth - 1u] < 0) continue;
+		if (!in_props || overflow_depth > 0u || depth == 0u || stack[depth - 1u] < 0) continue;
 		InsNode *cur = &ic->nodes[stack[depth - 1u]];
 
 		if (!prop_active) {
@@ -1482,8 +1904,27 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 			if (!xml_get_attr(s + as, ae - as, "name", &pn, &pn_len)) continue;
 
 			if (ins_eq_n(tag, tlen, "Vector3") || ins_eq_n(tag, tlen, "CoordinateFrame") ||
-			    ins_eq_n(tag, tlen, "Color3") || ins_eq_n(tag, tlen, "Content")) {
+			    ins_eq_n(tag, tlen, "OptionalCoordinateFrame") || ins_eq_n(tag, tlen, "Color3") ||
+			    ins_eq_n(tag, tlen, "Content") || ins_eq_n(tag, tlen, "ContentId")) {
 				if (!self_close) {
+					/* Legacy XML <Color3 name="Color">4288914085</Color3> packed ARGB uint32. */
+					if (ins_eq_n(tag, tlen, "Color3") &&
+					    (ins_eq_n(pn, pn_len, "Color") || ins_eq_n(pn, pn_len, "Color3"))) {
+						size_t peek = pos;
+						while (peek < n && xml_is_ws(s[peek])) peek++;
+						if (peek < n && s[peek] >= '0' && s[peek] <= '9') {
+							char cbuf[32];
+							size_t clen = xml_read_text(s, n, &pos, cbuf, sizeof(cbuf), 1);
+							uint32_t argb = 0u;
+							if (xml_parse_u32_range(cbuf, clen, &argb)) {
+								cur->r = (uint8_t)((argb >> 16) & 0xFFu);
+								cur->g = (uint8_t)((argb >> 8) & 0xFFu);
+								cur->b = (uint8_t)(argb & 0xFFu);
+								cur->has_color = 1u;
+							}
+							continue;
+						}
+					}
 					ins_copy_n(prop_tag, sizeof(prop_tag), tag, tlen);
 					ins_copy_n(prop_name, sizeof(prop_name), pn, pn_len);
 					prop_active = 1;
@@ -1518,7 +1959,7 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 				const char *val = val_buf;
 				if (strcmp(cur->class_name, "Sky") == 0 && ins_eq_n(tag, tlen, "bool") &&
 				    ins_eq_n(pn, pn_len, "CelestialBodiesShown")) {
-					ic->sky.celestial_shown = (vlen >= 4u && memcmp(val, "true", 4u) == 0) ? 1u : 0u;
+					ic->sky.celestial_shown = xml_parse_bool_range(val, vlen);
 				} else if (strcmp(cur->class_name, "Sky") == 0 && ins_eq_n(tag, tlen, "int") &&
 				           ins_eq_n(pn, pn_len, "StarCount")) {
 					uint32_t sc = 0u;
@@ -1526,29 +1967,36 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 						ic->sky.star_count = (int32_t)sc;
 					}
 				} else if (ins_eq_n(tag, tlen, "bool") && ins_eq_n(pn, pn_len, "Anchored")) {
-					cur->anchored = (vlen >= 4u && memcmp(val, "true", 4u) == 0) ? 1u : 0u;
+					cur->anchored = xml_parse_bool_range(val, vlen);
 				} else if (ins_eq_n(tag, tlen, "bool") && ins_eq_n(pn, pn_len, "CanCollide")) {
-					cur->can_collide = (vlen >= 4u && memcmp(val, "true", 4u) == 0) ? 1u : 0u;
-				} else if (ins_eq_n(tag, tlen, "float") && ins_eq_n(pn, pn_len, "Transparency")) {
+					cur->can_collide = xml_parse_bool_range(val, vlen);
+				} else if ((ins_eq_n(tag, tlen, "float") || ins_eq_n(tag, tlen, "double")) &&
+				           ins_eq_n(pn, pn_len, "Transparency")) {
 					float tr = 0.0f;
 					if (xml_parse_float_range(val, vlen, &tr)) {
-						if (tr < 0.0f) tr = 0.0f;
+						if (!(tr == tr) || tr < 0.0f) tr = 0.0f;
 						if (tr > 1.0f) tr = 1.0f;
 						cur->transparency = tr;
 					}
-				} else if ((ins_eq_n(tag, tlen, "token") || ins_eq_n(tag, tlen, "int")) &&
+				} else if ((ins_eq_n(tag, tlen, "token") || ins_eq_n(tag, tlen, "int") ||
+				            ins_eq_n(tag, tlen, "string")) &&
 				           ins_eq_n(pn, pn_len, "Material")) {
 					uint32_t mid = 0u;
 					if (xml_parse_u32_range(val, vlen, &mid)) {
 						cur->material = material_id_to_name(mid);
+					} else {
+						const char *mname = material_name_canonical(val, vlen);
+						if (mname) cur->material = mname;
 					}
-				} else if (ins_eq_n(tag, tlen, "int") && ins_eq_ci_n(pn, pn_len, "brickcolor")) {
+				} else if ((ins_eq_n(tag, tlen, "int") || ins_eq_n(tag, tlen, "BrickColor")) &&
+				           ins_eq_ci_n(pn, pn_len, "brickcolor")) {
 					uint32_t bc = 0u;
 					if (!cur->has_color && xml_parse_u32_range(val, vlen, &bc)) {
 						brickcolor_to_rgb((int32_t)bc, &cur->r, &cur->g, &cur->b);
 					}
 				} else if (ins_eq_n(tag, tlen, "Color3uint8") &&
-				           (ins_eq_n(pn, pn_len, "Color3uint8") || ins_eq_ci_n(pn, pn_len, "color"))) {
+				           (ins_eq_n(pn, pn_len, "Color3uint8") || ins_eq_ci_n(pn, pn_len, "color") ||
+				            ins_eq_n(pn, pn_len, "Color3"))) {
 					uint32_t argb = 0u;
 					if (xml_parse_u32_range(val, vlen, &argb)) {
 						cur->r = (uint8_t)((argb >> 16) & 0xFFu);
@@ -1560,8 +2008,12 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 			}
 		} else {
 			if (self_close) continue;
-			if (strcmp(prop_tag, "Content") == 0) {
-				if (strcmp(cur->class_name, "Sky") == 0 && ins_eq_n(tag, tlen, "url")) {
+			if (strcmp(prop_tag, "OptionalCoordinateFrame") == 0 && ins_eq_n(tag, tlen, "CFrame")) {
+				prop_nested_cframe = 1;
+				continue;
+			}
+			if (strcmp(prop_tag, "Content") == 0 || strcmp(prop_tag, "ContentId") == 0) {
+				if (strcmp(cur->class_name, "Sky") == 0 && (ins_eq_n(tag, tlen, "url") || ins_eq_n(tag, tlen, "uri"))) {
 					char url_buf[INS_SKY_URL_LEN];
 					size_t ulen = xml_read_text(s, n, &pos, url_buf, INS_SKY_URL_LEN, 1);
 					ins_sky_set_url(&ic->sky, prop_name, strlen(prop_name), url_buf, ulen);
@@ -1574,22 +2026,22 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 			size_t vlen = xml_read_text(s, n, &pos, val_buf, sizeof(val_buf), 1);
 			float fv = 0.0f;
 			if (!xml_parse_float_range(val_buf, vlen, &fv)) continue;
-			if (ins_eq_n(tag, tlen, "X")) {
+			if (ins_eq_n(tag, tlen, "X") || ins_eq_n(tag, tlen, "x")) {
 				vec_x = fv;
 				saw_x = 1;
-			} else if (ins_eq_n(tag, tlen, "Y")) {
+			} else if (ins_eq_n(tag, tlen, "Y") || ins_eq_n(tag, tlen, "y")) {
 				vec_y = fv;
 				saw_y = 1;
-			} else if (ins_eq_n(tag, tlen, "Z")) {
+			} else if (ins_eq_n(tag, tlen, "Z") || ins_eq_n(tag, tlen, "z")) {
 				vec_z = fv;
 				saw_z = 1;
-			} else if (ins_eq_n(tag, tlen, "R")) {
+			} else if (ins_eq_n(tag, tlen, "R") || ins_eq_n(tag, tlen, "r")) {
 				col_r = fv;
 				saw_r = 1;
-			} else if (ins_eq_n(tag, tlen, "G")) {
+			} else if (ins_eq_n(tag, tlen, "G") || ins_eq_n(tag, tlen, "g")) {
 				col_g = fv;
 				saw_g = 1;
-			} else if (ins_eq_n(tag, tlen, "B")) {
+			} else if (ins_eq_n(tag, tlen, "B") || ins_eq_n(tag, tlen, "b")) {
 				col_b = fv;
 				saw_b = 1;
 			} else if (ins_eq_n(tag, tlen, "R00")) {
@@ -1682,6 +2134,8 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 		return 0u;
 	}
 
+	ins_break_parent_cycles(&g_ins);
+
 	if (rbx_ui_driver_part_capacity_left() == 0u) {
 		rbx_wasm_host_set_last_error("Scene instance limit reached (4096)");
 		return 0u;
@@ -1717,6 +2171,10 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 			if (rz > max_z) max_z = rz;
 		}
 	}
+
+	if (!ins_is_sane_float(drop_x)) drop_x = 0.0f;
+	if (!ins_is_sane_float(drop_y)) drop_y = 0.0f;
+	if (!ins_is_sane_float(drop_z)) drop_z = 0.0f;
 
 	float off_x = 0.0f, off_y = 0.0f, off_z = 0.0f;
 	if (has_bb) {
@@ -1901,14 +2359,32 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 		return 0u;
 	}
 
+	ins_break_parent_cycles(&g_ins);
 	rbx_ui_driver_clear_scene();
 
-	/* First pass: map top-level DataModel services onto existing IDs and skip internal services. */
+	/* First pass: if the file contains DataModel services, map them onto existing IDs and skip internal services. */
+	uint8_t has_services = 0u;
 	for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
-		InsNode *nd = &g_ins.nodes[i];
-		if (nd->parent_ref < 0) {
-			uint32_t svc_id = rbx_ui_driver_service_id(nd->class_name);
-			nd->inserted_id = (svc_id != 0u) ? svc_id : INS_SKIP_ID;
+		const InsNode *nd = &g_ins.nodes[i];
+		if (nd->parent_ref < 0 && rbx_ui_driver_service_id(nd->class_name) != 0u) {
+			has_services = 1u;
+			break;
+		}
+	}
+	if (has_services) {
+		for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
+			InsNode *nd = &g_ins.nodes[i];
+			if (nd->parent_ref < 0) {
+				uint32_t svc_id = rbx_ui_driver_service_id(nd->class_name);
+				if (svc_id != 0u) {
+					nd->inserted_id = svc_id;
+				} else if (is_priority_class(nd->class_name)) {
+					/* Keep top-level non-service geometry/models/skyboxes if present alongside services. */
+					nd->inserted_id = 0u;
+				} else {
+					nd->inserted_id = INS_SKIP_ID;
+				}
+			}
 		}
 	}
 
@@ -1923,7 +2399,7 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 				if (nd->inserted_id != 0u) continue;
 				if (tier == 0u && !is_priority_class(nd->class_name)) continue;
 
-				uint32_t pid = ID_WORKSPACE;
+				uint32_t pid = (nd->parent_ref < 0) ? root_service_parent_for_class(nd->class_name) : ID_WORKSPACE;
 				if (nd->parent_ref >= 0) {
 					InsNode *par = find_node_by_ref(&g_ins, nd->parent_ref);
 					if (par) {
