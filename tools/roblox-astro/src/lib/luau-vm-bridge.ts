@@ -2476,6 +2476,10 @@ do
           rawset(inst, 'TakeDamage', function(self, amount)
             local dmg = tonumber(amount) or 0
             if dmg <= 0 then return end
+            local parent = rawget(self, '_parent')
+            if type(parent) == 'table' and type(parent.FindFirstChildWhichIsA) == 'function' then
+              if parent:FindFirstChildWhichIsA('ForceField') ~= nil then return end
+            end
             local prev = tonumber(self.Health) or 0
             if prev <= 0 then return end
             local nextHp = math.max(0, prev - dmg)
@@ -2486,6 +2490,32 @@ do
               local diedSig = rawget(self, 'Died')
               if diedSig ~= nil then _fireSignal(diedSig) end
             end
+          end)
+          rawset(inst, 'UnequipTools', function(self)
+            local char = rawget(self, '_parent')
+            if type(char) ~= 'table' or type(char.GetChildren) ~= 'function' then return end
+            local plrs = game and game:GetService('Players')
+            local plr = (plrs and type(plrs.GetPlayerFromCharacter) == 'function')
+              and plrs:GetPlayerFromCharacter(char)
+              or nil
+            local bp = (plr and type(plr.FindFirstChildOfClass) == 'function')
+              and plr:FindFirstChildOfClass('Backpack')
+              or nil
+            local ch = char:GetChildren()
+            for i = 1, #ch do
+              local c = ch[i]
+              if type(c) == 'table' and type(c.IsA) == 'function' and c:IsA('Tool') then
+                c.Parent = bp
+              end
+            end
+          end)
+          rawset(inst, 'EquipTool', function(self, tool)
+            local char = rawget(self, '_parent')
+            if type(char) ~= 'table' or type(tool) ~= 'table' or type(tool.IsA) ~= 'function' or not tool:IsA('Tool') then
+              return
+            end
+            self:UnequipTools()
+            tool.Parent = char
           end)
         end
         if inst:IsA('Tool') then
@@ -2638,6 +2668,20 @@ do
             if rawget(inst, 'TextColor3') == nil and Color3 then
               rawset(inst, 'TextColor3', Color3.new(0, 0, 0))
             end
+          end
+          if inst:IsA('ImageLabel') or inst:IsA('ImageButton') then
+            if rawget(inst, 'Image') == nil then rawset(inst, 'Image', '') end
+            if rawget(inst, 'ImageTransparency') == nil then rawset(inst, 'ImageTransparency', 0) end
+            if rawget(inst, 'ScaleType') == nil and Enum and Enum.ScaleType then
+              rawset(inst, 'ScaleType', Enum.ScaleType.Stretch)
+            end
+          end
+          if inst:IsA('ScrollingFrame') then
+            if rawget(inst, 'CanvasSize') == nil and UDim2 then
+              rawset(inst, 'CanvasSize', UDim2.new(0, 0, 2, 0))
+            end
+            if rawget(inst, 'ScrollBarThickness') == nil then rawset(inst, 'ScrollBarThickness', 12) end
+            if rawget(inst, 'ScrollingEnabled') == nil then rawset(inst, 'ScrollingEnabled', true) end
           end
         end
         if inst:IsA('ScreenGui') then

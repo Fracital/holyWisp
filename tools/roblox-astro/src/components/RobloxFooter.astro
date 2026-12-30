@@ -8,12 +8,26 @@ const footerLinks = [
   { label: 'Jobs', href: '/info/jobs' },
   { label: 'Blog', href: '/info/blog' },
   { label: 'Parents', href: '/info/parents' },
+  { label: 'Safety', href: '/info/safety' },
   { label: 'Gift Cards', href: '/giftcards' },
   { label: 'Help', href: '/support' },
+  { label: 'Download', href: '/download' },
   { label: 'Terms', href: '/info/terms' },
   { label: 'Accessibility', href: '/info/accessibility' },
+  { label: 'Community Standards', href: '/info/community-guidelines' },
   { label: 'Privacy', href: '/info/privacy' },
   { label: 'Your Privacy Choices', href: '/info/privacy#choices' },
+];
+
+const languages = [
+  { code: 'en', label: 'English' },
+  { code: 'es', label: 'Español' },
+  { code: 'fr', label: 'Français' },
+  { code: 'de', label: 'Deutsch' },
+  { code: 'pt', label: 'Português' },
+  { code: 'ja', label: '日本語' },
+  { code: 'ko', label: '한국어' },
+  { code: 'zh-CN', label: '中文 (简体)' },
 ];
 ---
 <footer id="footer-container" class="rbx-footer" role="contentinfo">
@@ -24,25 +38,167 @@ const footerLinks = [
   </nav>
 
   <div class="rbx-footer-bottom">
-    <div class="rbx-footer-lang">
-      <RobloxIcon name="globe" size={16} />
-      <span>English</span>
+    <div class="rbx-footer-controls">
+      <label class="rbx-footer-lang" aria-label="Select language">
+        <RobloxIcon name="globe" size={16} />
+        <select id="rbx-footer-lang-select" class="rbx-footer-lang-select" aria-label="Language">
+          {languages.map((lang) => (
+            <option value={lang.code}>{lang.label}</option>
+          ))}
+        </select>
+        <span class="rbx-footer-lang-caret" aria-hidden="true">▾</span>
+      </label>
+
+      <label class="rbx-footer-theme" aria-label="Select theme">
+        <select id="rbx-footer-theme-select" class="rbx-footer-theme-select" aria-label="Color theme">
+          <option value="light">Light Theme</option>
+          <option value="dark">Dark Theme</option>
+        </select>
+        <span class="rbx-footer-lang-caret" aria-hidden="true">▾</span>
+      </label>
     </div>
+
     <p class="rbx-footer-copy">
       &copy;{year} Roblox Corporation. Roblox, the Roblox logo and Powering Imagination are among our registered and unregistered trademarks in the U.S. and other countries.
     </p>
   </div>
 </footer>
 
+<script>
+  const THEME_KEY = 'rbx-theme';
+  const LANG_KEY = 'rbx-lang';
+
+  function getStored(key: string): string | null {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  function setStored(key: string, value: string): void {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+
+  function getCurrentTheme(): 'light' | 'dark' {
+    return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  }
+
+  function syncThemeSelect(select: HTMLSelectElement | null, theme: 'light' | 'dark'): void {
+    if (select && select.value !== theme) {
+      select.value = theme;
+    }
+  }
+
+  function applyTheme(next: 'light' | 'dark'): void {
+    document.documentElement.dataset.theme = next;
+    setStored(THEME_KEY, next);
+    const isDark = next === 'dark';
+    const topBtn = document.getElementById('rbx-theme-toggle');
+    if (topBtn) {
+      topBtn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+      topBtn.setAttribute('aria-label', isDark ? 'Switch to light theme' : 'Switch to dark theme');
+      topBtn.setAttribute('title', isDark ? 'Light mode' : 'Dark mode');
+    }
+    const menuLabel = document.getElementById('rbx-menu-theme-label');
+    if (menuLabel) menuLabel.textContent = isDark ? 'Dark' : 'Light';
+    window.dispatchEvent(new CustomEvent('rbx:theme-change', { detail: { theme: next } }));
+  }
+
+  function applyLang(select: HTMLSelectElement | null, lang: string, persist = true): void {
+    if (!lang) return;
+    document.documentElement.lang = lang;
+    if (select && select.value !== lang) {
+      const hasOption = Array.from(select.options).some((opt) => opt.value === lang);
+      if (hasOption) select.value = lang;
+    }
+    if (persist) {
+      setStored(LANG_KEY, lang);
+    }
+    window.dispatchEvent(new CustomEvent('rbx:lang-change', { detail: { lang } }));
+  }
+
+  function initFooter(): void {
+    const footer = document.getElementById('footer-container');
+    if (!footer || footer.dataset.rbxFooterBound === '1') return;
+    footer.dataset.rbxFooterBound = '1';
+
+    const langSelect = document.getElementById('rbx-footer-lang-select') as HTMLSelectElement | null;
+    const themeSelect = document.getElementById('rbx-footer-theme-select') as HTMLSelectElement | null;
+
+    const savedLang = getStored(LANG_KEY);
+    if (langSelect) {
+      const initialLang = savedLang || document.documentElement.lang || 'en';
+      const hasOption = Array.from(langSelect.options).some((opt) => opt.value === initialLang);
+      const resolvedLang = hasOption ? initialLang : 'en';
+      document.documentElement.lang = resolvedLang;
+      langSelect.value = resolvedLang;
+
+      langSelect.addEventListener('change', () => {
+        applyLang(langSelect, langSelect.value, true);
+      });
+    }
+
+    if (themeSelect) {
+      syncThemeSelect(themeSelect, getCurrentTheme());
+      themeSelect.addEventListener('change', () => {
+        const next = themeSelect.value === 'dark' ? 'dark' : 'light';
+        applyTheme(next);
+      });
+    }
+
+    window.addEventListener('rbx:theme-change', (ev) => {
+      const detail = (ev as CustomEvent<{ theme?: string }>).detail;
+      const theme = detail?.theme === 'dark' ? 'dark' : detail?.theme === 'light' ? 'light' : getCurrentTheme();
+      syncThemeSelect(themeSelect, theme);
+    });
+
+    window.addEventListener('rbx:lang-change', (ev) => {
+      if (!langSelect) return;
+      const detail = (ev as CustomEvent<{ lang?: string }>).detail;
+      const lang = detail?.lang;
+      if (lang && langSelect.value !== lang) {
+        const hasOption = Array.from(langSelect.options).some((opt) => opt.value === lang);
+        if (hasOption) langSelect.value = lang;
+      }
+    });
+
+    window.addEventListener('storage', (ev) => {
+      if (ev.key === THEME_KEY && (ev.newValue === 'light' || ev.newValue === 'dark')) {
+        document.documentElement.dataset.theme = ev.newValue;
+        syncThemeSelect(themeSelect, ev.newValue);
+      } else if (ev.key === LANG_KEY && ev.newValue && langSelect) {
+        const hasOption = Array.from(langSelect.options).some((opt) => opt.value === ev.newValue);
+        if (hasOption) {
+          document.documentElement.lang = ev.newValue;
+          langSelect.value = ev.newValue;
+        }
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initFooter, { once: true });
+  } else {
+    initFooter();
+  }
+  document.addEventListener('astro:page-load', initFooter);
+</script>
+
 <style>
   .rbx-footer {
     margin: 48px auto 0;
-    padding: 24px 0 32px;
+    padding: 24px 16px 32px;
     max-width: var(--rbx-footer-max-w, 970px);
     min-height: 152px;
     border-top: 1px solid var(--rbx-border);
     color: var(--rbx-text-muted);
     font-size: 12px;
+    box-sizing: border-box;
   }
 
   .rbx-footer-links {
@@ -50,20 +206,30 @@ const footerLinks = [
     flex-wrap: wrap;
     align-items: center;
     justify-content: center;
-    gap: 12px 24px;
-    margin-bottom: 20px;
+    gap: 10px 20px;
+    margin-bottom: 18px;
   }
 
   .rbx-footer-link {
     font-size: 14px;
     font-weight: 500;
+    line-height: 1.4;
     color: var(--rbx-text-secondary);
+    text-decoration: none;
+    white-space: nowrap;
+    border-radius: var(--rbx-radius-xs, 4px);
     transition: color 0.12s ease;
   }
 
   .rbx-footer-link:hover {
     color: var(--rbx-text-primary);
     text-decoration: underline;
+  }
+
+  .rbx-footer-link:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: 2px;
+    color: var(--rbx-text-primary);
   }
 
   .rbx-footer-bottom {
@@ -76,16 +242,82 @@ const footerLinks = [
     border-top: 1px solid var(--rbx-border);
   }
 
-  .rbx-footer-lang {
+  .rbx-footer-controls {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .rbx-footer-lang,
+  .rbx-footer-theme {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 5px 12px;
+    min-height: 32px;
+    padding: 0 26px 0 10px;
+    background: var(--rbx-surface, #f7f7f8);
     border: 1px solid var(--rbx-border-strong);
     border-radius: var(--rbx-radius-md);
     font-size: 12px;
     font-weight: 600;
     color: var(--rbx-text-secondary);
+    cursor: pointer;
+    transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+  }
+
+  .rbx-footer-theme {
+    padding-left: 10px;
+  }
+
+  .rbx-footer-lang:hover,
+  .rbx-footer-theme:hover {
+    border-color: var(--rbx-text-muted);
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-footer-lang:focus-within,
+  .rbx-footer-theme:focus-within {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: 1px;
+    border-color: var(--rbx-accent, #335fff);
+  }
+
+  .rbx-footer-lang-select,
+  .rbx-footer-theme-select {
+    appearance: none;
+    -webkit-appearance: none;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 30px;
+    padding: 0;
+    margin: 0;
+    cursor: pointer;
+    outline: none;
+  }
+
+  .rbx-footer-lang-select option,
+  .rbx-footer-theme-select option {
+    background: var(--rbx-surface-raised, #ffffff);
+    color: var(--rbx-text-primary, #191b1d);
+  }
+
+  .rbx-footer-lang-caret {
+    position: absolute;
+    right: 9px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 10px;
+    line-height: 1;
+    color: var(--rbx-text-muted);
+    pointer-events: none;
   }
 
   .rbx-footer-copy {
@@ -95,5 +327,64 @@ const footerLinks = [
     line-height: 1.5;
     color: var(--rbx-text-muted);
     text-align: center;
+  }
+
+  :root[data-theme='dark'] .rbx-footer {
+    border-top-color: var(--rbx-border, #393b3d);
+    color: var(--rbx-text-muted, #bdbebe);
+  }
+
+  :root[data-theme='dark'] .rbx-footer-link {
+    color: var(--rbx-text-secondary, #d5d7dd);
+  }
+
+  :root[data-theme='dark'] .rbx-footer-link:hover {
+    color: var(--rbx-text-primary, #f7f7f8);
+  }
+
+  :root[data-theme='dark'] .rbx-footer-bottom {
+    border-top-color: var(--rbx-border, #393b3d);
+  }
+
+  :root[data-theme='dark'] .rbx-footer-lang,
+  :root[data-theme='dark'] .rbx-footer-theme {
+    background: var(--rbx-surface, #232527);
+    border-color: var(--rbx-border-strong, #53565a);
+    color: var(--rbx-text-secondary, #d5d7dd);
+  }
+
+  :root[data-theme='dark'] .rbx-footer-lang:hover,
+  :root[data-theme='dark'] .rbx-footer-theme:hover {
+    background: var(--rbx-surface-raised, #2b2d30);
+    border-color: var(--rbx-text-muted, #bdbebe);
+    color: var(--rbx-text-primary, #f7f7f8);
+  }
+
+  :root[data-theme='dark'] .rbx-footer-lang-select option,
+  :root[data-theme='dark'] .rbx-footer-theme-select option {
+    background: var(--rbx-surface-raised, #2b2d30);
+    color: var(--rbx-text-primary, #f7f7f8);
+  }
+
+  @media (max-width: 720px) {
+    .rbx-footer {
+      margin-top: 32px;
+      padding: 20px 12px 24px;
+    }
+
+    .rbx-footer-links {
+      gap: 8px 16px;
+      margin-bottom: 14px;
+    }
+
+    .rbx-footer-link {
+      font-size: 13px;
+    }
+
+    .rbx-footer-bottom {
+      flex-direction: column;
+      gap: 10px;
+      padding-top: 12px;
+    }
   }
 </style>
