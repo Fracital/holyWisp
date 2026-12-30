@@ -1223,7 +1223,11 @@ static void default_script_destroy(void *state, void *ud) {
 	(void)ud;
 	default_script_state *st = (default_script_state *)state;
 	if (!st) return;
-	hw_luau_vm_destroy(st->vm);
+	if (st->vm) {
+		hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+		(void)hw_luau_roblox_run_bind_to_close(st->vm);
+		hw_luau_vm_destroy(st->vm);
+	}
 	if (st->scripts) {
 		for (size_t i = 0; i < st->script_count; i++) hw_luau_script_free(st->scripts[i]);
 		free(st->scripts);
@@ -1676,6 +1680,16 @@ int hw_lobby_orch_invoke_remote_func(hw_lobby_orch *orch, uint64_t lobby_id, uin
 	if (rc != HW_LUAU_OK && rc != HW_LUAU_YIELD) return -1;
 	format_luau_val_json(ret, out_json, out_cap);
 	return 0;
+}
+
+int hw_lobby_orch_invoke_remote(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, const char *remote_name,
+                                const char *args_json, char *out_json, size_t out_cap) {
+	if (out_json && out_cap > 0) snprintf(out_json, out_cap, "null");
+	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
+	if (!st || !st->vm || !remote_name || !remote_name[0]) return -1;
+	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+	hw_luau_err rc = hw_luau_roblox_invoke_remote_server(st->vm, user_id, remote_name, args_json, out_json, out_cap);
+	return (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) ? 0 : -1;
 }
 
 int hw_lobby_orch_fire_tool_activated(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t tool_ref,

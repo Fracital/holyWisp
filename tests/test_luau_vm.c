@@ -1871,6 +1871,94 @@ static void test_wave22_gameplay(void) {
 	fflush(stdout);
 }
 
+typedef struct wave23_mut_log {
+	int proj_muts;
+} wave23_mut_log;
+
+static void wave23_on_mut(void *ctx, hw_luau_mut_kind kind, hw_luau_val inst, const char *prop_name, hw_luau_val val,
+                          const hw_luau_val *args, int nargs) {
+	(void)inst;
+	(void)val;
+	(void)args;
+	(void)nargs;
+	if (kind != HW_LUAU_MUT_PROP || !prop_name) return;
+	wave23_mut_log *wl = (wave23_mut_log *)ctx;
+	if (strcmp(prop_name, "Position") == 0) wl->proj_muts++;
+}
+
+static void test_wave23_gameplay(void) {
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+	wave23_mut_log wl;
+	memset(&wl, 0, sizeof(wl));
+	hw_luau_roblox_set_mutation_cb(vm, wave23_on_mut, &wl);
+
+	hw_luau_val plr = hw_luau_roblox_add_player(vm, 2323, "W23");
+	CHECK_EQ(plr.type, HW_LUAU_TABLE);
+
+	const char *src = "local ms = Instance.new('ModuleScript', game:GetService('ReplicatedStorage'))\n"
+	                  "ms.Name = 'Shared'\n"
+	                  "ms.Source = 'local T = {count = 0}; return T'\n"
+	                  "local a = require(ms); a.count = a.count + 1\n"
+	                  "local b = require(ms); b.count = b.count + 1\n"
+	                  "MOD_SAME = (a == b)\n"
+	                  "MOD_CNT = a.count\n"
+	                  "local rf = Instance.new('RemoteFunction', game:GetService('ReplicatedStorage'))\n"
+	                  "rf.Name = 'DoubleFn'\n"
+	                  "rf.OnServerInvoke = function(p, x) return x * 2 end\n"
+	                  "local light = game:GetService('Lighting')\n"
+	                  "light:SetMinutesAfterMidnight(720)\n"
+	                  "MAM = light:GetMinutesAfterMidnight()\n"
+	                  "STN = workspace:GetServerTimeNow()\n"
+	                  "PRE_CNT = 0; POST_CNT = 0\n"
+	                  "game:GetService('RunService').PreSimulation:Connect(function() PRE_CNT = PRE_CNT + 1 end)\n"
+	                  "game:GetService('RunService').PostSimulation:Connect(function() POST_CNT = POST_CNT + 1 end)\n"
+	                  "local vs = Instance.new('VehicleSeat', workspace)\n"
+	                  "local hum = game.Players:FindFirstChild('W23').Character:FindFirstChildOfClass('Humanoid')\n"
+	                  "vs:Sit(hum)\n"
+	                  "VS_OCC = (vs.Occupant == hum)\n"
+	                  "HUM_SEAT = (hum.SeatPart == vs)\n"
+	                  "PROJ = Instance.new('Part', workspace)\n"
+	                  "PROJ.Anchored = false\n"
+	                  "PROJ.Position = Vector3.new(0, 5, 0)\n"
+	                  "PROJ.AssemblyLinearVelocity = Vector3.new(30, 0, 0)\n"
+	                  "BTC_RAN = false\n"
+	                  "game:BindToClose(function() BTC_RAN = true end)\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm, src, strlen(src));
+	CHECK(rc == HW_LUAU_OK, "w23 exec failed: %s", hw_luau_vm_last_error(vm));
+	CHECK_EQ(hw_luau_vm_get_global(vm, "MOD_SAME").as.b, 1);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "MOD_CNT").as.n, 2.0, 1e-9), "ModuleScript cached shared table");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "MAM").as.n, 720.0, 1e-9), "MinutesAfterMidnight == 720");
+	CHECK(hw_luau_vm_get_global(vm, "STN").as.n > 0.0, "GetServerTimeNow > 0");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "VS_OCC").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "HUM_SEAT").as.b, 1);
+
+	// RemoteFunction server invoke JSON entrypoint.
+	char out_json[128];
+	CHECK_EQ(hw_luau_roblox_invoke_remote_server(vm, 2323, "DoubleFn", "[21]", out_json, sizeof(out_json)), 0);
+	CHECK(strcmp(out_json, "42") == 0, "invoke_remote_server returned 42, got %s", out_json);
+
+	// Step velocity + RunService Pre/PostSimulation + DistributedGameTime.
+	int pre_m = wl.proj_muts;
+	CHECK_EQ(hw_luau_roblox_tick(vm, 1, 0.5), HW_LUAU_OK);
+	CHECK(wl.proj_muts > pre_m, "unanchored projectile emitted Position mut");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "PRE_CNT").as.n, 1.0, 1e-9), "PreSimulation fired");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "POST_CNT").as.n, 1.0, 1e-9), "PostSimulation fired");
+	const char *pchk = "PROJ_X = PROJ.Position.X; DGT = workspace.DistributedGameTime\n";
+	CHECK_EQ(hw_luau_vm_exec(vm, pchk, strlen(pchk)), HW_LUAU_OK);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "PROJ_X").as.n, 15.0, 1e-6), "projectile moved to X=15");
+	CHECK(hw_luau_vm_get_global(vm, "DGT").as.n > 0.0, "DistributedGameTime > 0");
+
+	// BindToClose execution.
+	hw_luau_roblox_run_bind_to_close(vm);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "BTC_RAN").as.b, 1);
+
+	hw_luau_vm_free(vm);
+	printf("ok wave23_gameplay\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -1899,6 +1987,7 @@ int main(void) {
 	test_wave20_gameplay();
 	test_wave21_gameplay();
 	test_wave22_gameplay();
+	test_wave23_gameplay();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;

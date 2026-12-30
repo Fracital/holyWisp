@@ -36,6 +36,7 @@
 #define MAX_MOVETOS       64
 #define MAX_SOUND_TIMERS  64
 #define MAX_PROMPT_HOLDS  32
+#define MAX_BIND_CLOSE    16
 
 typedef struct sound_timer {
 	int active;
@@ -175,6 +176,8 @@ typedef struct roblox_ctx {
 	moveto_req movetos[MAX_MOVETOS];
 	sound_timer sounds[MAX_SOUND_TIMERS];
 	prompt_hold holds[MAX_PROMPT_HOLDS];
+	hw_luau_val bind_close_cbs[MAX_BIND_CLOSE];
+	int bind_close_count;
 	struct hw_physics_world *phys_world;
 
 	hw_luau_remote_fn remote_cb;
@@ -1795,6 +1798,7 @@ static int seat_sit_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val 
 	emit_mut(rc, HW_LUAU_MUT_PROP, a[0], "Occupant", a[1], NULL, 0);
 	hw_luau_val tval = hw_luau_bool(1);
 	inst_set_prop(vm, a[1].as.t, "Sit", tval);
+	inst_set_prop(vm, a[1].as.t, "SeatPart", a[0]);
 	emit_mut(rc, HW_LUAU_MUT_PROP, a[1], "Sit", tval, NULL, 0);
 	return 0;
 }
@@ -2357,6 +2361,9 @@ static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const 
 			hw_luau_table_set_str(vm, props, "MaxSpeed", hw_luau_num(25.0));
 			hw_luau_table_set_str(vm, props, "Torque", hw_luau_num(10.0));
 			hw_luau_table_set_str(vm, props, "TurnSpeed", hw_luau_num(1.0));
+			hw_luau_table_set_str(vm, props, "Throttle", hw_luau_num(0.0));
+			hw_luau_table_set_str(vm, props, "Steer", hw_luau_num(0.0));
+			hw_luau_table_set_str(vm, props, "Occupant", hw_luau_nil());
 			hw_luau_table_set_str(vm, props, "Sit", hw_luau_cfunc_val(seat_sit_fn));
 		}
 	} else if (strcmp(cls_name, "Humanoid") == 0) {
@@ -5535,6 +5542,95 @@ static int loc_get_translator_for_locale_fn(hw_luau_vm *vm, const hw_luau_val *a
 	return 0;
 }
 
+static int lighting_get_mam_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)vm;
+	if (n >= 1 && a[0].type == HW_LUAU_TABLE && a[0].as.t) {
+		hw_luau_val ct = inst_get_prop(a[0].as.t, "ClockTime");
+		if (ct.type == HW_LUAU_NUM) {
+			*out = hw_luau_num(ct.as.n * 60.0);
+			return 0;
+		}
+	}
+	*out = hw_luau_num(840.0);
+	return 0;
+}
+
+static int lighting_set_mam_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 2 || a[0].type != HW_LUAU_TABLE || !a[0].as.t || a[1].type != HW_LUAU_NUM) return 0;
+	double m = a[1].as.n;
+	while (m < 0.0) m += 1440.0;
+	while (m >= 1440.0) m -= 1440.0;
+	double ct = m / 60.0;
+	inst_set_prop(vm, a[0].as.t, "ClockTime", hw_luau_num(ct));
+	int hh = (int)(m / 60.0);
+	int mm = (int)m % 60;
+	char buf[16];
+	snprintf(buf, sizeof(buf), "%02d:%02d:00", hh, mm);
+	inst_set_prop(vm, a[0].as.t, "TimeOfDay", str_val(vm, buf));
+	return 0;
+}
+
+static int ws_get_server_time_now_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	(void)a;
+	(void)n;
+	roblox_ctx *rc = get_ctx(vm);
+	double t = (rc ? rc->sim_time : 0.0);
+	*out = hw_luau_num(t > 0.0 ? t : 1700000000.0);
+	return 0;
+}
+
+static int game_bind_to_close_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	roblox_ctx *rc = get_ctx(vm);
+	if (!rc || n < 2 || (a[1].type != HW_LUAU_FUNC && a[1].type != HW_LUAU_CFUNC)) return 0;
+	if (rc->bind_close_count < MAX_BIND_CLOSE) {
+		rc->bind_close_cbs[rc->bind_close_count++] = a[1];
+	}
+	return 0;
+}
+
+static void step_unanchored_velocities(hw_luau_vm *vm, roblox_ctx *rc, hw_luau_table *node, double dt, int depth) {
+	if (!node || depth > 32 || dt <= 0.0) return;
+	hw_luau_val chv = hw_luau_table_get_str(node, "_children");
+	if (chv.type != HW_LUAU_TABLE || !chv.as.t) return;
+	size_t len = hw_luau_table_len(chv.as.t);
+	for (size_t i = 1; i <= len; i++) {
+		hw_luau_val cv = hw_luau_table_get_idx(chv.as.t, (int64_t)i);
+		if (cv.type != HW_LUAU_TABLE || !cv.as.t) continue;
+		hw_luau_val cn = hw_luau_table_get_str(cv.as.t, "ClassName");
+		const char *cls = cn.type == HW_LUAU_STR ? hw_luau_str_data(cn.as.s) : "";
+		if (class_is_a(cls, "BasePart")) {
+			hw_luau_val anc = inst_get_prop(cv.as.t, "Anchored");
+			int is_anc = (anc.type == HW_LUAU_BOOL && anc.as.b);
+			if (!is_anc) {
+				hw_luau_val vv = inst_get_prop(cv.as.t, "AssemblyLinearVelocity");
+				if (!is_type(vv, "Vector3")) vv = inst_get_prop(cv.as.t, "Velocity");
+				if (is_type(vv, "Vector3")) {
+					double vx = tbl_num(vv.as.t, "X", 0.0);
+					double vy = tbl_num(vv.as.t, "Y", 0.0);
+					double vz = tbl_num(vv.as.t, "Z", 0.0);
+					if (vx * vx + vy * vy + vz * vz > 1e-6) {
+						hw_luau_val pv = inst_get_prop(cv.as.t, "Position");
+						if (is_type(pv, "Vector3")) {
+							double nx = tbl_num(pv.as.t, "X", 0.0) + vx * dt;
+							double ny = tbl_num(pv.as.t, "Y", 0.0) + vy * dt;
+							double nz = tbl_num(pv.as.t, "Z", 0.0) + vz * dt;
+							hw_luau_val np = make_vec3(vm, nx, ny, nz);
+							hw_luau_val ncf = make_cframe(vm, nx, ny, nz, 0.0, 0.0, 0.0);
+							inst_set_prop(vm, cv.as.t, "Position", np);
+							inst_set_prop(vm, cv.as.t, "CFrame", ncf);
+							emit_mut(rc, HW_LUAU_MUT_PROP, cv, "Position", np, NULL, 0);
+							emit_mut(rc, HW_LUAU_MUT_PROP, cv, "CFrame", ncf, NULL, 0);
+						}
+					}
+				}
+			}
+		}
+		step_unanchored_velocities(vm, rc, cv.as.t, dt, depth + 1);
+	}
+}
+
 // ---- Service Factory --------------------------------------------------------------------------
 
 static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
@@ -5577,6 +5673,8 @@ static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
 		hw_luau_table_set_str(vm, sp, "FogStart", hw_luau_num(0.0));
 		hw_luau_table_set_str(vm, sp, "FogEnd", hw_luau_num(100000.0));
 		hw_luau_table_set_str(vm, sp, "FogColor", make_color3(vm, 0.75, 0.75, 0.75));
+		hw_luau_table_set_str(vm, sp, "GetMinutesAfterMidnight", hw_luau_cfunc_val(lighting_get_mam_fn));
+		hw_luau_table_set_str(vm, sp, "SetMinutesAfterMidnight", hw_luau_cfunc_val(lighting_set_mam_fn));
 		hw_luau_table_set_str(vm, sp, "GlobalShadows", hw_luau_bool(1));
 	} else if (strcmp(sname, "Debris") == 0) {
 		hw_luau_table_set_str(vm, sp, "AddItem", hw_luau_cfunc_val(debris_add_item_fn));
@@ -6591,9 +6689,12 @@ int hw_luau_roblox_register(hw_luau_vm *vm) {
 	rc->next_ref = 1000000;
 
 	rc->game = make_instance(vm, "DataModel", "game");
+	inst_set_prop(vm, rc->game, "BindToClose", hw_luau_cfunc_val(game_bind_to_close_fn));
 	rc->workspace = make_instance(vm, "Workspace", "Workspace");
 	inst_set_prop(vm, rc->workspace, "Gravity", hw_luau_num(196.2));
 	inst_set_prop(vm, rc->workspace, "FallenPartsDestroyHeight", hw_luau_num(-500.0));
+	inst_set_prop(vm, rc->workspace, "DistributedGameTime", hw_luau_num(0.0));
+	inst_set_prop(vm, rc->workspace, "GetServerTimeNow", hw_luau_cfunc_val(ws_get_server_time_now_fn));
 	hw_luau_table *terrain = make_instance(vm, "Terrain", "Terrain");
 	inst_set_prop(vm, terrain, "Clear", hw_luau_cfunc_val(noop_fn));
 	inst_set_prop(vm, terrain, "FillBlock", hw_luau_cfunc_val(noop_fn));
@@ -6618,6 +6719,8 @@ int hw_luau_roblox_register(hw_luau_vm *vm) {
 	inst_set_prop(vm, rc->run_service, "Heartbeat", make_signal(vm));
 	inst_set_prop(vm, rc->run_service, "Stepped", make_signal(vm));
 	inst_set_prop(vm, rc->run_service, "RenderStepped", make_signal(vm));
+	inst_set_prop(vm, rc->run_service, "PreSimulation", make_signal(vm));
+	inst_set_prop(vm, rc->run_service, "PostSimulation", make_signal(vm));
 	inst_set_prop(vm, rc->run_service, "IsServer", hw_luau_cfunc_val(runservice_is_server_fn));
 	inst_set_prop(vm, rc->run_service, "IsClient", hw_luau_cfunc_val(runservice_is_client_fn));
 	inst_set_prop(vm, rc->run_service, "IsStudio", hw_luau_cfunc_val(return_false_fn));
@@ -6796,6 +6899,9 @@ hw_luau_err hw_luau_roblox_tick(hw_luau_vm *vm, uint64_t tick, double dt) {
 	if (hw_luau_vm_status(vm) != HW_LUAU_OK) return hw_luau_vm_status(vm);
 	step_player_touches(vm, rc);
 	if (hw_luau_vm_status(vm) != HW_LUAU_OK) return hw_luau_vm_status(vm);
+	step_unanchored_velocities(vm, rc, rc->workspace, hw_luau_vm_dt(vm), 0);
+	if (hw_luau_vm_status(vm) != HW_LUAU_OK) return hw_luau_vm_status(vm);
+	inst_set_prop(vm, rc->workspace, "DistributedGameTime", hw_luau_num(rc->sim_time));
 
 	// Void kill: bypasses ForceField when HumanoidRootPart drops below FallenPartsDestroyHeight.
 	hw_luau_val fpdh_v = inst_get_prop(rc->workspace, "FallenPartsDestroyHeight");
@@ -6842,13 +6948,19 @@ hw_luau_err hw_luau_roblox_tick(hw_luau_vm *vm, uint64_t tick, double dt) {
 		}
 	}
 
-	// 3. Fire RunService.Stepped(sim_time, dt) and RunService.Heartbeat(dt).
-	hw_luau_val stepped_args[2] = {hw_luau_num(now), hw_luau_num(hw_luau_vm_dt(vm))};
-	hw_luau_err err = signal_fire(vm, inst_get_prop(rc->run_service, "Stepped"), stepped_args, 2);
+	// 3. Fire RunService.PreSimulation / Stepped / PostSimulation / Heartbeat.
+	hw_luau_val dt_arg[1] = {hw_luau_num(hw_luau_vm_dt(vm))};
+	hw_luau_err err = signal_fire(vm, inst_get_prop(rc->run_service, "PreSimulation"), dt_arg, 1);
 	if (err != HW_LUAU_OK) return err;
 
-	hw_luau_val hb_args[1] = {hw_luau_num(hw_luau_vm_dt(vm))};
-	return signal_fire(vm, inst_get_prop(rc->run_service, "Heartbeat"), hb_args, 1);
+	hw_luau_val stepped_args[2] = {hw_luau_num(now), hw_luau_num(hw_luau_vm_dt(vm))};
+	err = signal_fire(vm, inst_get_prop(rc->run_service, "Stepped"), stepped_args, 2);
+	if (err != HW_LUAU_OK) return err;
+
+	err = signal_fire(vm, inst_get_prop(rc->run_service, "PostSimulation"), dt_arg, 1);
+	if (err != HW_LUAU_OK) return err;
+
+	return signal_fire(vm, inst_get_prop(rc->run_service, "Heartbeat"), dt_arg, 1);
 }
 
 void hw_luau_roblox_set_remote_cb(hw_luau_vm *vm, hw_luau_remote_fn cb, void *ctx) {
@@ -6906,6 +7018,88 @@ hw_luau_err hw_luau_roblox_invoke_remote_func(hw_luau_vm *vm, hw_luau_val remote
 	hw_luau_val cb = inst_get_prop(remote.as.t, "OnServerInvoke");
 	if (cb.type != HW_LUAU_FUNC && cb.type != HW_LUAU_CFUNC) return HW_LUAU_OK;
 	return hw_luau_vm_call(vm, cb, args, nargs, out);
+}
+
+void hw_luau_roblox_run_bind_to_close(hw_luau_vm *vm) {
+	roblox_ctx *rc = get_ctx(vm);
+	if (!rc) return;
+	for (int i = 0; i < rc->bind_close_count; i++) {
+		hw_luau_val tmp = hw_luau_nil();
+		(void)hw_luau_vm_call(vm, rc->bind_close_cbs[i], NULL, 0, &tmp);
+	}
+	rc->bind_close_count = 0;
+}
+
+static hw_luau_val find_remote_func_by_name(hw_luau_table *node, const char *name, int depth) {
+	if (!node || !name || depth > 16) return hw_luau_nil();
+	hw_luau_val chv = hw_luau_table_get_str(node, "_children");
+	if (chv.type != HW_LUAU_TABLE || !chv.as.t) return hw_luau_nil();
+	size_t len = hw_luau_table_len(chv.as.t);
+	for (size_t i = 1; i <= len; i++) {
+		hw_luau_val cv = hw_luau_table_get_idx(chv.as.t, (int64_t)i);
+		if (cv.type != HW_LUAU_TABLE || !cv.as.t) continue;
+		hw_luau_val cn = hw_luau_table_get_str(cv.as.t, "ClassName");
+		hw_luau_val nm = inst_get_prop(cv.as.t, "Name");
+		if (cn.type == HW_LUAU_STR && strcmp(hw_luau_str_data(cn.as.s), "RemoteFunction") == 0 &&
+		    nm.type == HW_LUAU_STR && strcmp(hw_luau_str_data(nm.as.s), name) == 0) {
+			return cv;
+		}
+		hw_luau_val sub = find_remote_func_by_name(cv.as.t, name, depth + 1);
+		if (sub.type == HW_LUAU_TABLE) return sub;
+	}
+	return hw_luau_nil();
+}
+
+int hw_luau_roblox_invoke_remote_server(hw_luau_vm *vm, uint64_t user_id, const char *remote_name,
+                                        const char *args_json, char *out_json, size_t out_cap) {
+	if (!vm || !remote_name || !out_json || out_cap < 5) return -1;
+	roblox_ctx *rc = get_ctx(vm);
+	if (!rc || !rc->game) return -1;
+	hw_luau_val rf = find_remote_func_by_name(rc->game, remote_name, 0);
+	if (rf.type != HW_LUAU_TABLE) return -1;
+
+	hw_luau_val call_args[16];
+	int nargs = 1;
+	hw_luau_val plr = hw_luau_roblox_find_player(vm, user_id);
+	if (plr.type != HW_LUAU_TABLE) {
+		hw_luau_val pv = get_or_create_service(vm, "Players");
+		if (pv.type == HW_LUAU_TABLE && pv.as.t) {
+			hw_luau_val chv = hw_luau_table_get_str(pv.as.t, "_children");
+			if (chv.type == HW_LUAU_TABLE && chv.as.t && hw_luau_table_len(chv.as.t) > 0) {
+				plr = hw_luau_table_get_idx(chv.as.t, 1);
+			}
+		}
+	}
+	call_args[0] = plr;
+	if (args_json && args_json[0]) {
+		const char *p = args_json;
+		hw_luau_val parsed = json_parse_val(vm, &p, 0);
+		if (parsed.type == HW_LUAU_TABLE && parsed.as.t) {
+			size_t alen = hw_luau_table_len(parsed.as.t);
+			for (size_t i = 1; i <= alen && nargs < 16; i++) {
+				call_args[nargs++] = hw_luau_table_get_idx(parsed.as.t, (int64_t)i);
+			}
+		} else if (parsed.type != HW_LUAU_NIL && nargs < 16) {
+			call_args[nargs++] = parsed;
+		}
+	}
+
+	hw_luau_val res = hw_luau_nil();
+	hw_luau_err err = hw_luau_roblox_invoke_remote_func(vm, rf, call_args, nargs, &res);
+	if (err != HW_LUAU_OK && err != HW_LUAU_YIELD) return -1;
+	jbuf b = {0};
+	json_encode_val(vm, res, &b, 0);
+	if (!b.data) {
+		snprintf(out_json, out_cap, "null");
+		return 0;
+	}
+	if (b.len >= out_cap) {
+		free(b.data);
+		return -1;
+	}
+	memcpy(out_json, b.data, b.len + 1);
+	free(b.data);
+	return 0;
 }
 
 int hw_luau_roblox_get_part_pos(hw_luau_val part, double out_xyz[3]) {

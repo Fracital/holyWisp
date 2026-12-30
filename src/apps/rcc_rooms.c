@@ -3427,7 +3427,7 @@ struct rcc_rooms_state {
 	hw_lobby_template_cache lobby_templates;
 	hw_lobby_orch orch;
 	struct {
-		uint8_t kind; // 1=join, 2=leave, 3=move, 4=remote, 5=tool, 6=remote_func, 7=click, 8=prompt, 9=chat, 10=remote_ws
+		uint8_t kind; // 1=join..6=rf,7=click,8=prompt,9=chat,10=remote_ws,11=remote_invoke
 		uint64_t lobby_id;
 		uint64_t user_id;
 		int32_t inst_ref;
@@ -3435,6 +3435,7 @@ struct rcc_rooms_state {
 		uint32_t caller_slot;
 		float pos[3];
 		float yaw;
+		char req_key[64];
 		char name[256];
 		char payload[512];
 	} engine_evts[128];
@@ -6513,6 +6514,51 @@ static void engine_enqueue_evt(rcc_rooms_state *st, uint8_t kind, uint64_t lobby
                                float x, float y, float z, float yaw, const char *name);
 static void engine_enqueue_remote_evt(rcc_rooms_state *st, uint64_t lobby_id, uint64_t user_id, const char *name,
                                       const char *args_json);
+static void engine_enqueue_remote_invoke_evt(rcc_rooms_state *st, uint64_t lobby_id, uint64_t user_id,
+                                             uint32_t caller_slot, const char *req_key, const char *name,
+                                             const char *args_json);
+
+static void json_extract_args_array(const char *data, size_t len, char *out, size_t cap) {
+	if (!out || cap < 3u) return;
+	out[0] = '[';
+	out[1] = ']';
+	out[2] = '\0';
+	if (!data || len < 8u) return;
+	const char *ap = strstr(data, "\"args\"");
+	if (!ap || (size_t)(ap - data) >= len) return;
+	ap = strchr(ap + 6, ':');
+	if (!ap || (size_t)(ap - data) >= len) return;
+	ap++;
+	while ((size_t)(ap - data) < len && (*ap == ' ' || *ap == '\t')) ap++;
+	if ((size_t)(ap - data) >= len || *ap != '[') return;
+	int depth = 0, in_str = 0, esc = 0;
+	const char *start = ap;
+	while ((size_t)(ap - data) < len) {
+		char ch = *ap++;
+		if (in_str) {
+			if (esc) {
+				esc = 0;
+			} else if (ch == '\\') {
+				esc = 1;
+			} else if (ch == '"') {
+				in_str = 0;
+			}
+		} else if (ch == '"') {
+			in_str = 1;
+		} else if (ch == '[') {
+			depth++;
+		} else if (ch == ']') {
+			if (--depth == 0) {
+				size_t alen = (size_t)(ap - start);
+				if (alen > 0 && alen < cap) {
+					memcpy(out, start, alen);
+					out[alen] = '\0';
+				}
+				return;
+			}
+		}
+	}
+}
 static void engine_enqueue_evt_full(rcc_rooms_state *st, uint8_t kind, uint64_t lobby_id, uint64_t user_id,
                                     int32_t inst_ref, uint32_t req_id, uint32_t caller_slot, float x, float y, float z,
                                     float yaw, const char *name);
@@ -10755,45 +10801,9 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 			}
 		} else if (strcmp(kind, "remote") == 0 && s->room) {
 			char rname[128] = "";
-			char args_raw[512] = "[]";
+			char args_raw[512];
 			(void)j_object_get_str((const char *)data, len, "name", rname, sizeof(rname));
-			const char *ap = strstr((const char *)data, "\"args\"");
-			if (ap && (size_t)(ap - (const char *)data) < len) {
-				ap = strchr(ap + 6, ':');
-				if (ap && (size_t)(ap - (const char *)data) < len) {
-					ap++;
-					while ((size_t)(ap - (const char *)data) < len && (*ap == ' ' || *ap == '\t')) ap++;
-					if ((size_t)(ap - (const char *)data) < len && *ap == '[') {
-						int depth = 0, in_str = 0, esc = 0;
-						const char *start = ap;
-						while ((size_t)(ap - (const char *)data) < len) {
-							char ch = *ap++;
-							if (in_str) {
-								if (esc) {
-									esc = 0;
-								} else if (ch == '\\') {
-									esc = 1;
-								} else if (ch == '"') {
-									in_str = 0;
-								}
-							} else if (ch == '"') {
-								in_str = 1;
-							} else if (ch == '[') {
-								depth++;
-							} else if (ch == ']') {
-								if (--depth == 0) {
-									size_t alen = (size_t)(ap - start);
-									if (alen > 0 && alen < sizeof(args_raw)) {
-										memcpy(args_raw, start, alen);
-										args_raw[alen] = '\0';
-									}
-									break;
-								}
-							}
-						}
-					}
-				}
-			}
+			json_extract_args_array((const char *)data, len, args_raw, sizeof(args_raw));
 			if (rname[0]) {
 				pthread_mutex_lock(&s->st->mu);
 				uint64_t lid = s->room ? s->room->lobby_id : 0;
@@ -10801,6 +10811,28 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 				pthread_mutex_unlock(&s->st->mu);
 				if (s->st->engine_ready && lid && uid != 0) {
 					engine_enqueue_remote_evt(s->st, lid, uid, rname, args_raw);
+				}
+			}
+		} else if (strcmp(kind, "remote_invoke") == 0 && s->room) {
+			char req_key[64] = "";
+			char rname[128] = "";
+			char args_raw[512];
+			if (j_object_get_str((const char *)data, len, "id", req_key, sizeof(req_key)) != 0 || !req_key[0]) {
+				int64_t id_num = 0;
+				if (j_object_get_i64((const char *)data, len, "id", &id_num) == 0) {
+					snprintf(req_key, sizeof(req_key), "%lld", (long long)id_num);
+				}
+			}
+			(void)j_object_get_str((const char *)data, len, "name", rname, sizeof(rname));
+			json_extract_args_array((const char *)data, len, args_raw, sizeof(args_raw));
+			if (rname[0] && req_key[0]) {
+				pthread_mutex_lock(&s->st->mu);
+				uint64_t lid = s->room ? s->room->lobby_id : 0;
+				uint64_t uid = (uint64_t)s->account_id;
+				uint32_t cslot = s->player_slot;
+				pthread_mutex_unlock(&s->st->mu);
+				if (s->st->engine_ready && lid && uid != 0) {
+					engine_enqueue_remote_invoke_evt(s->st, lid, uid, cslot, req_key, rname, args_raw);
 				}
 			}
 		}
@@ -11614,6 +11646,37 @@ static void engine_enqueue_remote_evt(rcc_rooms_state *st, uint64_t lobby_id, ui
 		st->engine_evts[idx].pos[1] = 0.0f;
 		st->engine_evts[idx].pos[2] = 0.0f;
 		st->engine_evts[idx].yaw = 0.0f;
+		st->engine_evts[idx].req_key[0] = '\0';
+		snprintf(st->engine_evts[idx].name, sizeof(st->engine_evts[idx].name), "%s", name);
+		if (args_json && args_json[0]) {
+			snprintf(st->engine_evts[idx].payload, sizeof(st->engine_evts[idx].payload), "%s", args_json);
+		} else {
+			st->engine_evts[idx].payload[0] = '\0';
+		}
+		st->engine_evt_count++;
+		pthread_cond_signal(&st->engine_cv);
+	}
+	pthread_mutex_unlock(&st->engine_q_mu);
+}
+
+static void engine_enqueue_remote_invoke_evt(rcc_rooms_state *st, uint64_t lobby_id, uint64_t user_id,
+                                             uint32_t caller_slot, const char *req_key, const char *name,
+                                             const char *args_json) {
+	if (!st || !st->engine_ready || !lobby_id || !user_id || !name || !name[0] || !req_key || !req_key[0]) return;
+	pthread_mutex_lock(&st->engine_q_mu);
+	if (st->engine_evt_count < HW_ARRAY_LEN(st->engine_evts)) {
+		size_t idx = (st->engine_evt_head + st->engine_evt_count) % HW_ARRAY_LEN(st->engine_evts);
+		st->engine_evts[idx].kind = 11u;
+		st->engine_evts[idx].lobby_id = lobby_id;
+		st->engine_evts[idx].user_id = user_id;
+		st->engine_evts[idx].inst_ref = -1;
+		st->engine_evts[idx].req_id = 0u;
+		st->engine_evts[idx].caller_slot = caller_slot;
+		st->engine_evts[idx].pos[0] = 0.0f;
+		st->engine_evts[idx].pos[1] = 0.0f;
+		st->engine_evts[idx].pos[2] = 0.0f;
+		st->engine_evts[idx].yaw = 0.0f;
+		snprintf(st->engine_evts[idx].req_key, sizeof(st->engine_evts[idx].req_key), "%s", req_key);
 		snprintf(st->engine_evts[idx].name, sizeof(st->engine_evts[idx].name), "%s", name);
 		if (args_json && args_json[0]) {
 			snprintf(st->engine_evts[idx].payload, sizeof(st->engine_evts[idx].payload), "%s", args_json);
@@ -11688,6 +11751,7 @@ static void *engine_worker_main(void *arg) {
 			int32_t iref = 0;
 			uint32_t req_id = 0, caller_slot = 0;
 			float px = 0.0f, py = 0.0f, pz = 0.0f, yaw = 0.0f;
+			char req_key[64];
 			char name[256];
 			char payload[512];
 			pthread_mutex_lock(&st->engine_q_mu);
@@ -11706,6 +11770,7 @@ static void *engine_worker_main(void *arg) {
 			py = st->engine_evts[idx].pos[1];
 			pz = st->engine_evts[idx].pos[2];
 			yaw = st->engine_evts[idx].yaw;
+			memcpy(req_key, st->engine_evts[idx].req_key, sizeof(req_key));
 			memcpy(name, st->engine_evts[idx].name, sizeof(name));
 			memcpy(payload, st->engine_evts[idx].payload, sizeof(payload));
 			st->engine_evt_head = (st->engine_evt_head + 1u) % HW_ARRAY_LEN(st->engine_evts);
@@ -11713,6 +11778,7 @@ static void *engine_worker_main(void *arg) {
 			pthread_mutex_unlock(&st->engine_q_mu);
 
 			char reply_json[1024] = "null";
+			int inv_rc = -1;
 			pthread_mutex_lock(&st->engine_mu);
 			if (kind == 1u) {
 				(void)hw_lobby_orch_player_join(&st->orch, lid, uid, name[0] ? name : NULL);
@@ -11732,11 +11798,41 @@ static void *engine_worker_main(void *arg) {
 				(void)hw_lobby_orch_player_chat(&st->orch, lid, uid, name);
 			} else if (kind == 10u && name[0]) {
 				(void)hw_lobby_orch_remote_event(&st->orch, lid, uid, name, payload[0] ? payload : "[]");
+			} else if (kind == 11u && name[0]) {
+				inv_rc = hw_lobby_orch_invoke_remote(&st->orch, lid, uid, name, payload[0] ? payload : "[]", reply_json,
+				                                     sizeof(reply_json));
 			} else if (kind == 6u) {
 				(void)hw_lobby_orch_invoke_remote_func(&st->orch, lid, uid, iref, NULL, NULL, reply_json,
 				                                       sizeof(reply_json));
 			}
 			pthread_mutex_unlock(&st->engine_mu);
+			if (kind == 11u) {
+				rcc_session *caller = NULL;
+				pthread_mutex_lock(&st->mu);
+				for (size_t ri = 0; ri < st->max_rooms; ri++) {
+					rcc_room *r = &st->rooms[ri];
+					if (!r->used || r->lobby_id != lid) continue;
+					rcc_session *ss = slab_at(&r->slab, caller_slot);
+					if (ss && ss->ws && ss->ready && (uint64_t)ss->account_id == uid) caller = ss;
+					break;
+				}
+				pthread_mutex_unlock(&st->mu);
+				if (caller) {
+					hw_buf rb = {0};
+					(void)json_append(&rb, "{\"t\":\"remote_result\",\"id\":");
+					(void)json_append_escaped(&rb, req_key);
+					if (inv_rc == 0) {
+						(void)json_append(&rb, ",\"ok\":true,\"result\":");
+						(void)json_append(&rb, reply_json[0] ? reply_json : "null");
+					} else {
+						(void)json_append(&rb, ",\"ok\":false,\"error\":\"invoke failed\"");
+					}
+					(void)put_u8(&rb, '}');
+					(void)put_u8(&rb, '\0');
+					session_send_control(caller, (const char *)hw_buf_head(&rb));
+					hw_buf_free(&rb);
+				}
+			}
 			if (kind == 6u) {
 				rcc_session *caller = NULL;
 				pthread_mutex_lock(&st->mu);

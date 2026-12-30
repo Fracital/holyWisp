@@ -4038,6 +4038,132 @@ static void test_wave10_prop_dd_replication(const char *base_dir) {
 	fflush(stdout);
 }
 
+typedef struct wave23_inv_cap {
+	int got_ok_42;
+	int got_err;
+	char last_txt[512];
+} wave23_inv_cap;
+
+static int wave23_inv_ws_send(hw_app_ws_conn *conn, enum hw_app_ws_opcode opcode, const uint8_t *data, size_t len) {
+	wave23_inv_cap *cap = conn->transport_ud;
+	if (opcode == HW_APP_WS_TEXT && cap && data && len > 0) {
+		size_t n = len < sizeof(cap->last_txt) - 1u ? len : sizeof(cap->last_txt) - 1u;
+		memcpy(cap->last_txt, data, n);
+		cap->last_txt[n] = '\0';
+		if (strstr(cap->last_txt, "\"t\":\"remote_result\"") && strstr(cap->last_txt, "\"id\":\"inv1\"") &&
+		    strstr(cap->last_txt, "\"ok\":true") && strstr(cap->last_txt, "\"result\":42")) {
+			cap->got_ok_42 = 1;
+		}
+		if (strstr(cap->last_txt, "\"t\":\"remote_result\"") && strstr(cap->last_txt, "\"id\":\"inv_missing\"") &&
+		    strstr(cap->last_txt, "\"ok\":false")) {
+			cap->got_err = 1;
+		}
+	}
+	return 0;
+}
+
+static void test_wave23_remote_invoke_ws(const char *base_dir) {
+	char places_dir[320], data_dir[320], path[384], arg[768];
+	snprintf(places_dir, sizeof(places_dir), "%s/places", base_dir);
+	snprintf(data_dir, sizeof(data_dir), "%s/wave23_inv_data", base_dir);
+	CHECK_EQ(mkdir(data_dir, 0700), 0);
+
+	static const char k_schema[] =
+	    "{\n"
+	    "  \"classes\": [\n"
+	    "    {\"name\": \"Workspace\", \"props\": [{\"name\": \"Name\", \"type\": 49, \"id\": 1}]},\n"
+	    "    {\"name\": \"Part\", \"props\": [{\"name\": \"Name\", \"type\": 49, \"id\": 10}]}\n"
+	    "  ]\n"
+	    "}\n";
+	snprintf(path, sizeof(path), "%s/schema.json", data_dir);
+	write_file_bytes(path, k_schema, sizeof(k_schema) - 1u);
+	snprintf(path, sizeof(path), "%s/template.replay", data_dir);
+	write_test_replay(path);
+
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s,data_dir=%s,schema=%s/schema.json,template=%s/template.replay,"
+	         "max_rooms=4,max_players=4,place_cache_max=4,prewarm_rooms=0",
+	         places_dir, data_dir, data_dir, data_dir);
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.ops = &K_MOCK_PG_OPS, .impl = &pg_impl};
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "wave23 init failed: %s", err);
+
+	char room_id[64] = "", ticket[256] = "";
+	CHECK_EQ(http_create_room(mod, st, "100002", room_id, sizeof(room_id), NULL, NULL), 201);
+	CHECK_EQ(http_join_room(mod, st, room_id, ticket, sizeof(ticket)), 200);
+
+	wave23_inv_cap cap;
+	memset(&cap, 0, sizeof(cap));
+	char wpath[160], wq[320];
+	snprintf(wpath, sizeof(wpath), "/rcc/rooms/%s/ws", room_id);
+	snprintf(wq, sizeof(wq), "ticket=%s", ticket);
+	hw_app_ws_conn ws = {
+	    .conn_id = 923,
+	    .path = wpath,
+	    .query = wq,
+	    .client_ip = "127.0.0.1",
+	    .send = wave23_inv_ws_send,
+	    .close = luau_mut_ws_close,
+	    .transport_ud = &cap,
+	};
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_open), 1);
+	static const char k_hello[] = "{\"url\":\"ws://localhost/rcc\"}";
+	hw_app_ws_frame f_hello = {
+	    .opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_hello, .len = sizeof(k_hello) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_hello), 1);
+
+	char exec_path[160], exec_resp[512] = "";
+	snprintf(exec_path, sizeof(exec_path), "/rcc/rooms/%s/exec", room_id);
+	static const char k_code[] =
+	    "{\"code\":\""
+	    "local rf = Instance.new('RemoteFunction'); rf.Name = 'DoubleFn'; "
+	    "rf.Parent = game:GetService('ReplicatedStorage'); "
+	    "rf.OnServerInvoke = function(plr, x) return x * 2 end;"
+	    "\"}";
+	CHECK_EQ(http_studio_req(mod, st, "POST", exec_path, NULL, k_code, 1, exec_resp, sizeof(exec_resp)), 200);
+
+	static const char k_inv[] = "{\"t\":\"remote_invoke\",\"id\":\"inv1\",\"name\":\"DoubleFn\",\"args\":[21]}";
+	hw_app_ws_frame f_inv = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_inv, .len = sizeof(k_inv) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_inv), 1);
+
+	static const char k_miss[] = "{\"t\":\"remote_invoke\",\"id\":\"inv_missing\",\"name\":\"NoSuchFn\",\"args\":[]}";
+	hw_app_ws_frame f_miss = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_miss, .len = sizeof(k_miss) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_miss), 1);
+
+	for (int i = 0; i < 60 && (!cap.got_ok_42 || !cap.got_err); i++) {
+		struct timespec req = {.tv_sec = 0, .tv_nsec = 20000000L};
+		nanosleep(&req, NULL);
+	}
+	CHECK(cap.got_ok_42, "expected remote_result ok:true result:42; last=%s", cap.last_txt);
+	CHECK(cap.got_err, "expected remote_result ok:false for missing RF; last=%s", cap.last_txt);
+
+	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_close), 1);
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/schema.json", data_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/template.replay", data_dir);
+	unlink(path);
+	rmdir(data_dir);
+	printf("ok wave23_remote_invoke_ws (remote_invoke DoubleFn(21)->42 + missing ok:false)\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	char base_dir[256];
 	char places_dir[320];
@@ -4100,6 +4226,7 @@ int main(void) {
 	test_luau_exec_live_mutation_bcast(base_dir);
 	test_click_detector_and_prompt_ws_routing(base_dir);
 	test_wave10_prop_dd_replication(base_dir);
+	test_wave23_remote_invoke_ws(base_dir);
 
 	// Cleanup temporary fixture directory.
 	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);

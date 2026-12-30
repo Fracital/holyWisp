@@ -108,6 +108,14 @@ hw_luau_err hw_luau_roblox_fire_remote_server(hw_luau_vm *vm, hw_luau_val remote
 hw_luau_err hw_luau_roblox_invoke_remote_func(hw_luau_vm *vm, hw_luau_val remote, const hw_luau_val *args, int nargs,
                                               hw_luau_val *out);
 
+// Run callbacks registered via game:BindToClose(fn) (e.g. DataStore flush on room shutdown).
+void hw_luau_roblox_run_bind_to_close(hw_luau_vm *vm);
+
+// Locate a RemoteFunction by name, invoke OnServerInvoke(player, args...), and serialize the
+// return value as JSON into out_json. Returns 0 on success, -1 if not found or error.
+int hw_luau_roblox_invoke_remote_server(hw_luau_vm *vm, uint64_t user_id, const char *remote_name,
+                                        const char *args_json, char *out_json, size_t out_cap);
+
 // Read/write a Part's Position Vector3 from host C code.
 int hw_luau_roblox_get_part_pos(hw_luau_val part, double out_xyz[3]);
 int hw_luau_roblox_set_part_pos(hw_luau_vm *vm, hw_luau_val part, double x, double y, double z);

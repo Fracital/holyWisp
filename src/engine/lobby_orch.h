@@ -353,6 +353,8 @@ int hw_lobby_orch_remote_event(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t 
                                const char *args_json);
 int hw_lobby_orch_invoke_remote_func(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t remote_ref,
                                      const char *remote_name, const char *args_json, char *out_json, size_t out_cap);
+int hw_lobby_orch_invoke_remote(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, const char *remote_name,
+                                const char *args_json, char *out_json, size_t out_cap);
 int hw_lobby_orch_fire_tool_activated(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t tool_ref,
                                       const char *tool_name);
 int hw_lobby_orch_fire_click_detector(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t detector_ref,
