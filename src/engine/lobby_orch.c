@@ -1045,6 +1045,8 @@ static void format_table_val_str(hw_luau_table *t, char *out, size_t out_cap) {
 	}
 }
 
+static void format_luau_val_json(hw_luau_val v, char *out, size_t out_cap);
+
 static void lobby_mut_forward_cb(void *ctx, hw_luau_mut_kind kind, hw_luau_val inst, const char *prop_name,
                                  hw_luau_val val, const hw_luau_val *args, int nargs) {
 	default_script_state *st = (default_script_state *)ctx;
@@ -1063,7 +1065,19 @@ static void lobby_mut_forward_cb(void *ctx, hw_luau_mut_kind kind, hw_luau_val i
 	char val_buf[256];
 	val_buf[0] = '\0';
 	if (kind == HW_LUAU_MUT_REMOTE_CLIENT || kind == HW_LUAU_MUT_REMOTE_ALL) {
-		if (nargs > 0 && args) snprintf(val_buf, sizeof(val_buf), "nargs=%d", nargs);
+		size_t o = 0;
+		if (o + 1u < sizeof(val_buf)) val_buf[o++] = '[';
+		for (int i = 0; i < nargs && args && o + 4u < sizeof(val_buf); i++) {
+			if (i > 0) val_buf[o++] = ',';
+			char elem[96];
+			format_luau_val_json(args[i], elem, sizeof(elem));
+			size_t elen = strlen(elem);
+			if (o + elen + 2u >= sizeof(val_buf)) break;
+			memcpy(val_buf + o, elem, elen);
+			o += elen;
+		}
+		if (o + 1u < sizeof(val_buf)) val_buf[o++] = ']';
+		val_buf[o] = '\0';
 	} else if (val.type == HW_LUAU_STR && val.as.s) {
 		snprintf(val_buf, sizeof(val_buf), "%s", hw_luau_str_data(val.as.s));
 	} else if (val.type == HW_LUAU_NUM) {
@@ -1125,6 +1139,7 @@ static void *default_script_init(const hw_lobby_template *tmpl, uint64_t lobby_i
 		return NULL;
 	}
 	hw_luau_roblox_set_era(st->vm, hw_luau_era_for_place(tmpl ? tmpl->game_id : 0u));
+	hw_luau_roblox_set_place_id(st->vm, tmpl ? tmpl->game_id : 0u);
 	st->step_budget = (cfg && cfg->step_budget > 0) ? cfg->step_budget : HW_LUAU_DEFAULT_STEP_BUDGET;
 	// HW_LUAU_MUT_REMOTE_CLIENT / HW_LUAU_MUT_REMOTE_ALL cover FireClient/FireAllClients once.
 	hw_luau_roblox_set_mutation_cb(st->vm, lobby_mut_forward_cb, st);
@@ -1350,12 +1365,85 @@ static int parse_remote_args_json(hw_luau_vm *vm, const char *json, hw_luau_val 
 	return nargs;
 }
 
+static int brickcolor_num(hw_luau_val v, int *out_num) {
+	if (v.type == HW_LUAU_NUM) {
+		*out_num = (int)v.as.n;
+		return 1;
+	}
+	if (v.type == HW_LUAU_TABLE && v.as.t) {
+		hw_luau_val num = hw_luau_table_get_str(v.as.t, "Number");
+		if (num.type == HW_LUAU_NUM) {
+			*out_num = (int)num.as.n;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void find_best_spawn_rec(hw_luau_val node, int has_team_color, int team_color, hw_luau_val *best_match,
+                                hw_luau_val *best_neutral, hw_luau_val *best_any, int depth) {
+	if (node.type != HW_LUAU_TABLE || !node.as.t || depth > 12) return;
+	hw_luau_val cls = inst_raw_prop(node.as.t, "ClassName");
+	if (cls.type == HW_LUAU_STR && cls.as.s && strcmp(hw_luau_str_data(cls.as.s), "SpawnLocation") == 0) {
+		if (best_any->type != HW_LUAU_TABLE) *best_any = node;
+		hw_luau_val neutral = inst_raw_prop(node.as.t, "Neutral");
+		if (neutral.type == HW_LUAU_BOOL && neutral.as.b && best_neutral->type != HW_LUAU_TABLE) *best_neutral = node;
+		if (has_team_color && best_match->type != HW_LUAU_TABLE) {
+			int sp_tc = 0;
+			if (brickcolor_num(inst_raw_prop(node.as.t, "TeamColor"), &sp_tc) && sp_tc == team_color) {
+				*best_match = node;
+			}
+		}
+	}
+	hw_luau_val children = hw_luau_table_get_str(node.as.t, "_children");
+	if (children.type != HW_LUAU_TABLE || !children.as.t) return;
+	size_t n = hw_luau_table_len(children.as.t);
+	for (size_t i = 1; i <= n; i++) {
+		find_best_spawn_rec(hw_luau_table_get_idx(children.as.t, (int64_t)i), has_team_color, team_color, best_match,
+		                    best_neutral, best_any, depth + 1);
+	}
+}
+
+static void place_player_at_team_spawn(hw_luau_vm *vm, uint64_t user_id) {
+	if (!vm) return;
+	hw_luau_val player = hw_luau_roblox_find_player(vm, user_id);
+	if (player.type != HW_LUAU_TABLE || !player.as.t) return;
+	hw_luau_val ch = inst_raw_prop(player.as.t, "Character");
+	if (ch.type != HW_LUAU_TABLE || !ch.as.t) return;
+	hw_luau_val hrp = hw_luau_roblox_find_child(ch, "HumanoidRootPart");
+	if (hrp.type != HW_LUAU_TABLE) return;
+
+	int team_color = 0;
+	int has_tc = brickcolor_num(inst_raw_prop(player.as.t, "TeamColor"), &team_color);
+	if (!has_tc) {
+		hw_luau_val team = inst_raw_prop(player.as.t, "Team");
+		if (team.type == HW_LUAU_TABLE && team.as.t) {
+			has_tc = brickcolor_num(inst_raw_prop(team.as.t, "TeamColor"), &team_color);
+		}
+	}
+
+	hw_luau_val best_match = hw_luau_nil();
+	hw_luau_val best_neutral = hw_luau_nil();
+	hw_luau_val best_any = hw_luau_nil();
+	find_best_spawn_rec(hw_luau_roblox_workspace(vm), has_tc, team_color, &best_match, &best_neutral, &best_any, 0);
+	hw_luau_val chosen = (best_match.type == HW_LUAU_TABLE)     ? best_match
+	                     : (best_neutral.type == HW_LUAU_TABLE) ? best_neutral
+	                                                            : best_any;
+	if (chosen.type != HW_LUAU_TABLE) return;
+	double spos[3] = {0.0, 0.0, 0.0};
+	if (hw_luau_roblox_get_part_pos(chosen, spos) == 0) {
+		(void)hw_luau_roblox_set_part_pos(vm, hrp, spos[0], spos[1] + 3.0, spos[2]);
+	}
+}
+
 int hw_lobby_orch_player_join(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, const char *name) {
 	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
 	if (!st || !st->vm) return -1;
 	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
 	hw_luau_val p = hw_luau_roblox_add_player(st->vm, user_id, name);
-	return (p.type == HW_LUAU_TABLE) ? 0 : -1;
+	if (p.type != HW_LUAU_TABLE) return -1;
+	place_player_at_team_spawn(st->vm, user_id);
+	return 0;
 }
 
 int hw_lobby_orch_player_leave(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id) {
@@ -1371,6 +1459,18 @@ int hw_lobby_orch_player_respawn(hw_lobby_orch *orch, uint64_t lobby_id, uint64_
 	if (!st || !st->vm) return -1;
 	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
 	hw_luau_err rc = hw_luau_roblox_respawn_player(st->vm, user_id);
+	if (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) {
+		place_player_at_team_spawn(st->vm, user_id);
+		return 0;
+	}
+	return -1;
+}
+
+int hw_lobby_orch_player_chat(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, const char *message) {
+	default_script_state *st = lobby_ensure_script_state(orch, lobby_id);
+	if (!st || !st->vm || !message) return -1;
+	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
+	hw_luau_err rc = hw_luau_roblox_fire_chatted(st->vm, user_id, message);
 	return (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) ? 0 : -1;
 }
 
@@ -1406,6 +1506,11 @@ int hw_lobby_orch_fire_remote(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t u
 	hw_luau_vm_set_step_budget(st->vm, st->step_budget);
 	hw_luau_err rc = hw_luau_roblox_fire_remote_server(st->vm, remote, args, nargs);
 	return (rc == HW_LUAU_OK || rc == HW_LUAU_YIELD) ? 0 : -1;
+}
+
+int hw_lobby_orch_remote_event(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, const char *remote_name,
+                               const char *args_json) {
+	return hw_lobby_orch_fire_remote(orch, lobby_id, user_id, -1, remote_name, args_json);
 }
 
 static void lobby_physics_contact_cb(void *ctx, hw_physics_contact_event event, uint32_t body_a_user_id,

@@ -482,6 +482,58 @@ void hw_rcc_char_init(hw_rcc_char_phys *c, const float spawn_pos[3], float yaw) 
 	c->seat_max_speed = HW_RCC_CHAR_VEHICLE_MAX_SPD;
 	c->seat_turn_speed = HW_RCC_CHAR_VEHICLE_TURN_SPD;
 	c->state = HW_RCC_HUM_FREEFALL;
+	c->prev_state = HW_RCC_HUM_FREEFALL;
+}
+
+void hw_rcc_char_set_floor_vel(hw_rcc_char_phys *c, const float floor_vel[3]) {
+	if (!c) return;
+	if (!floor_vel) {
+		c->floor_vel[0] = 0.0f;
+		c->floor_vel[1] = 0.0f;
+		c->floor_vel[2] = 0.0f;
+		return;
+	}
+	for (int k = 0; k < 3; k++) {
+		c->floor_vel[k] = isfinite(floor_vel[k]) ? clampf(floor_vel[k], -HW_RCC_CHAR_MAX_SPEED, HW_RCC_CHAR_MAX_SPEED)
+		                                         : 0.0f;
+	}
+}
+
+void hw_rcc_char_set_platform_stand(hw_rcc_char_phys *c, int platform_stand) {
+	if (!c) return;
+	uint8_t on = platform_stand ? 1u : 0u;
+	c->platform_stand = on;
+	if (on) {
+		c->on_ladder = 0u;
+		c->coyote_s = 0.0f;
+		c->jump_buffer_s = 0.0f;
+		c->state = HW_RCC_HUM_PLATFORM_STANDING;
+	} else if (c->state == HW_RCC_HUM_PLATFORM_STANDING) {
+		c->state = c->seated ? HW_RCC_HUM_SEATED : (c->grounded ? HW_RCC_HUM_RUNNING : HW_RCC_HUM_FREEFALL);
+	}
+}
+
+const char *hw_rcc_hum_state_name(uint8_t state) {
+	switch (state) {
+	case HW_RCC_HUM_RUNNING:
+		return "Running";
+	case HW_RCC_HUM_FREEFALL:
+		return "Freefall";
+	case HW_RCC_HUM_JUMPING:
+		return "Jumping";
+	case HW_RCC_HUM_CLIMBING:
+		return "Climbing";
+	case HW_RCC_HUM_SEATED:
+		return "Seated";
+	case HW_RCC_HUM_LANDED:
+		return "Landed";
+	case HW_RCC_HUM_DEAD:
+		return "Dead";
+	case HW_RCC_HUM_PLATFORM_STANDING:
+		return "PlatformStanding";
+	default:
+		return "None";
+	}
 }
 
 void hw_rcc_char_use_jump_height(hw_rcc_char_phys *c, float jump_height) {
@@ -513,6 +565,9 @@ void hw_rcc_char_set_ground(hw_rcc_char_phys *c, int grounded, float floor_y, co
 		}
 	}
 	c->grounded = 0u;
+	c->floor_vel[0] = 0.0f;
+	c->floor_vel[1] = 0.0f;
+	c->floor_vel[2] = 0.0f;
 }
 
 void hw_rcc_char_set_ladder(hw_rcc_char_phys *c, int on_ladder, const float ladder_normal[3]) {
@@ -592,12 +647,17 @@ int hw_rcc_char_teleport(hw_rcc_char_phys *c, hw_rcc_motion_ring *ring, uint64_t
 	c->yaw = hw_rcc_wrap_pi(yaw);
 	c->coyote_s = 0.0f;
 	c->jump_buffer_s = 0.0f;
+	c->floor_vel[0] = 0.0f;
+	c->floor_vel[1] = 0.0f;
+	c->floor_vel[2] = 0.0f;
 	c->grounded = 0u;
 	c->on_ladder = 0u;
 	c->seated = 0u;
 	c->is_vehicle = 0u;
+	c->platform_stand = 0u;
 	c->just_jumped = 0u;
 	c->just_landed = 0u;
+	c->prev_state = c->state;
 	c->state = HW_RCC_HUM_FREEFALL;
 	if (ring) {
 		hw_rcc_motion_reset(ring);
@@ -612,6 +672,7 @@ void hw_rcc_char_step(hw_rcc_char_phys *c, float dt_s, float move_x, float move_
 	if (!isfinite(dt_s) || dt_s <= 0.0f) return;
 	if (dt_s > 0.1f) dt_s = 0.1f;
 
+	c->prev_state = c->state;
 	c->just_jumped = 0u;
 	c->just_landed = 0u;
 
@@ -621,6 +682,33 @@ void hw_rcc_char_step(hw_rcc_char_phys *c, float dt_s, float move_x, float move_
 	if (mlen > 1.0) {
 		move_x = (float)((double)move_x / mlen);
 		move_z = (float)((double)move_z / mlen);
+	}
+
+	float grav = (isfinite(c->gravity) && c->gravity >= 0.0f) ? c->gravity : HW_RCC_CHAR_GRAVITY;
+
+	// PlatformStand disables active locomotion/jumping; gravity and velocity still integrate.
+	if (c->platform_stand) {
+		c->state = HW_RCC_HUM_PLATFORM_STANDING;
+		if (!c->grounded) {
+			float prev_vy = c->vel[1];
+			c->vel[1] = clampf(prev_vy - grav * dt_s, -HW_RCC_CHAR_MAX_SPEED, HW_RCC_CHAR_MAX_SPEED);
+			float avg_vy = 0.5f * (prev_vy + c->vel[1]);
+			c->pos[0] += c->vel[0] * dt_s;
+			c->pos[1] += avg_vy * dt_s;
+			c->pos[2] += c->vel[2] * dt_s;
+			if (c->pos[1] < c->floor_y && prev_vy <= 0.0f && isfinite(c->floor_y)) {
+				c->pos[1] = c->floor_y;
+				c->vel[1] = 0.0f;
+				c->grounded = 1u;
+				c->just_landed = 1u;
+			}
+		} else {
+			c->vel[0] = c->floor_vel[0];
+			c->vel[2] = c->floor_vel[2];
+			c->pos[0] += c->vel[0] * dt_s;
+			c->pos[2] += c->vel[2] * dt_s;
+		}
+		return;
 	}
 
 	if (jump_pressed) {
@@ -638,7 +726,6 @@ void hw_rcc_char_step(hw_rcc_char_phys *c, float dt_s, float move_x, float move_
 	float walk_spd = (isfinite(c->walk_speed) && c->walk_speed >= 0.0f) ? c->walk_speed : HW_RCC_CHAR_WALK_SPEED;
 	float climb_spd = (isfinite(c->climb_speed) && c->climb_speed >= 0.0f) ? c->climb_speed : HW_RCC_CHAR_CLIMB_SPEED;
 	float jump_pwr = (isfinite(c->jump_power) && c->jump_power >= 0.0f) ? c->jump_power : HW_RCC_CHAR_JUMP_POWER;
-	float grav = (isfinite(c->gravity) && c->gravity >= 0.0f) ? c->gravity : HW_RCC_CHAR_GRAVITY;
 
 	// Seated on Seat or VehicleSeat.
 	if (c->seated) {
@@ -701,23 +788,30 @@ void hw_rcc_char_step(hw_rcc_char_phys *c, float dt_s, float move_x, float move_
 	}
 
 	// Ground / airborne jump check with coyote time and jump buffer.
+	// Inherit standing conveyor / moving-platform velocity on takeoff.
 	if (!keep_kick_vel && c->jump_buffer_s > 0.0f && c->coyote_s > 0.0f) {
-		c->vel[1] = jump_pwr;
+		c->vel[0] = move_x * walk_spd + c->floor_vel[0];
+		c->vel[1] = jump_pwr + c->floor_vel[1];
+		c->vel[2] = move_z * walk_spd + c->floor_vel[2];
+		c->floor_vel[0] = 0.0f;
+		c->floor_vel[1] = 0.0f;
+		c->floor_vel[2] = 0.0f;
 		c->grounded = 0u;
 		c->coyote_s = 0.0f;
 		c->jump_buffer_s = 0.0f;
 		c->just_jumped = 1u;
 		c->state = HW_RCC_HUM_JUMPING;
+		keep_kick_vel = 1;
 	}
 
-	// Horizontal locomotion (slope-projected when grounded; blend gently in air so knockback
-	// and ladder jump-off impulses carry momentum instead of cancelling instantly).
+	// Horizontal locomotion (slope-projected with conveyor velocity when grounded; blend gently
+	// in air so knockback and ladder jump-off impulses carry momentum instead of cancelling instantly).
 	if (!keep_kick_vel) {
 		float target_vx = move_x * walk_spd;
 		float target_vz = move_z * walk_spd;
 		if (c->grounded) {
-			c->vel[0] = target_vx;
-			c->vel[2] = target_vz;
+			c->vel[0] = clampf(target_vx + c->floor_vel[0], -HW_RCC_CHAR_MAX_SPEED, HW_RCC_CHAR_MAX_SPEED);
+			c->vel[2] = clampf(target_vz + c->floor_vel[2], -HW_RCC_CHAR_MAX_SPEED, HW_RCC_CHAR_MAX_SPEED);
 		} else {
 			// Air acceleration rate (studs/s^2) matching responsive Roblox air control while
 			// preserving knockback impulses across multiple ticks.

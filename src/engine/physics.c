@@ -1566,6 +1566,110 @@ int hw_physics_world_raycast(hw_physics_world *world, hw_vec3 origin, hw_vec3 di
 	return hw_physics_world_raycast_ex(world, origin, dir, max_dist, ignore_user_id, 0u, hit_out);
 }
 
+static int ref_in_list(int64_t ref, const int64_t *refs, size_t count) {
+	if (!refs || count == 0u || ref == 0) return 0;
+	for (size_t i = 0; i < count; i++) {
+		if (refs[i] == ref) return 1;
+	}
+	return 0;
+}
+
+int hw_physics_world_raycast_params(hw_physics_world *world, hw_vec3 origin, hw_vec3 dir, float max_dist,
+                                    const hw_physics_raycast_params *params, hw_physics_raycast_hit *hit_out) {
+	if (!params) {
+		return hw_physics_world_raycast_ex(world, origin, dir, max_dist, 0u, 0u, hit_out);
+	}
+	if (!world || !world->bodies || max_dist <= 0.0f) return -1;
+	if (params->filter_mode == HW_PHYSICS_FILTER_INCLUDE && params->filter_count == 0u) return 0;
+	float dlen = vec3_len(dir);
+	if (dlen <= 1.0e-8f) return 0;
+	hw_vec3 ndir = vec3_scale(dir, 1.0f / dlen);
+
+	int found = 0;
+	float best_t = max_dist;
+	hw_vec3 best_n = {0.0f, 0.0f, 0.0f};
+	const hw_physics_body *best_body = NULL;
+
+	for (uint32_t i = 0; i < world->high_water; i++) {
+		const hw_physics_body *b = &world->bodies[i];
+		if (!b->active) continue;
+		if ((b->flags & HW_PHYSICS_FLAG_NO_QUERY) != 0u) continue;
+		if ((params->ray_flags & HW_PHYSICS_RAY_IGNORE_TRIGGERS) != 0u && (b->flags & HW_PHYSICS_FLAG_TRIGGER) != 0u) {
+			continue;
+		}
+		if (params->ignore_user_id != 0u && b->entity_id == params->ignore_user_id) continue;
+
+		if (params->filter_count > 0u) {
+			int matched = ref_in_list(b->instance_ref, params->filter_refs, params->filter_count);
+			if (params->filter_mode == HW_PHYSICS_FILTER_EXCLUDE && matched) continue;
+			if (params->filter_mode == HW_PHYSICS_FILTER_INCLUDE && !matched) continue;
+		}
+
+		float t = 0.0f;
+		hw_vec3 n = {0.0f, 0.0f, 0.0f};
+		int hit = 0;
+		if (b->shape == HW_PHYSICS_SHAPE_SPHERE) {
+			hit = ray_intersect_sphere(origin, ndir, b->pos, b->radius, best_t, &t, &n);
+		} else {
+			hit = ray_intersect_aabb(origin, ndir, b->aabb, best_t, &t, &n);
+		}
+		if (hit && (!found || t < best_t)) {
+			found = 1;
+			best_t = t;
+			best_n = n;
+			best_body = b;
+		}
+	}
+
+	if (!found) return 0;
+	if (hit_out) {
+		hit_out->body_id = best_body->id;
+		hit_out->entity_id = best_body->entity_id;
+		hit_out->pos = vec3_add(origin, vec3_scale(ndir, best_t));
+		hit_out->normal = best_n;
+		hit_out->dist = best_t;
+	}
+	return 1;
+}
+
+size_t hw_physics_world_explosion(hw_physics_world *world, hw_vec3 center, float blast_radius, float blast_pressure) {
+	if (!world || !world->bodies || blast_radius <= 0.0f || blast_pressure <= 0.0f) return 0u;
+	float r_sq = blast_radius * blast_radius;
+	size_t affected = 0u;
+
+	for (uint32_t i = 0; i < world->high_water; i++) {
+		hw_physics_body *b = &world->bodies[i];
+		if (!b->active || b->type != HW_PHYSICS_BODY_DYNAMIC) continue;
+		if ((b->flags & HW_PHYSICS_FLAG_TRIGGER) != 0u) continue;
+
+		hw_vec3 delta = vec3_sub(b->pos, center);
+		float d_sq = vec3_len_sq(delta);
+		if (d_sq > r_sq) continue;
+
+		float dist = phys_sqrtf(d_sq);
+		hw_vec3 dir = (dist > 1.0e-5f) ? vec3_scale(delta, 1.0f / dist) : (hw_vec3){0.0f, 1.0f, 0.0f};
+		float falloff = 1.0f - (dist / blast_radius);
+		float mag = blast_pressure * falloff;
+		b->vel = vec3_add(b->vel, vec3_scale(dir, mag * b->inv_mass));
+		body_wake(b);
+		affected++;
+	}
+	return affected;
+}
+
+int hw_physics_body_drive_velocity(hw_physics_world *world, uint32_t body_id, hw_vec3 target_vel, hw_vec3 max_force) {
+	hw_physics_body *b = hw_physics_world_get_body(world, body_id);
+	if (!b || b->type != HW_PHYSICS_BODY_DYNAMIC || b->inv_mass <= 0.0f) return -1;
+	float inv_dt = (world->fixed_dt > 0.0f) ? (1.0f / world->fixed_dt) : 60.0f;
+	hw_vec3 dv = vec3_sub(target_vel, b->vel);
+	float fx = phys_clampf(dv.x * b->mass * inv_dt, -phys_fabsf(max_force.x), phys_fabsf(max_force.x));
+	float fy = phys_clampf(dv.y * b->mass * inv_dt, -phys_fabsf(max_force.y), phys_fabsf(max_force.y));
+	float fz = phys_clampf(dv.z * b->mass * inv_dt, -phys_fabsf(max_force.z), phys_fabsf(max_force.z));
+	b->force = vec3_add(b->force, (hw_vec3){fx, fy, fz});
+	body_wake(b);
+	return 0;
+}
+
 int hw_physics_world_sweep_sphere(hw_physics_world *world, hw_vec3 origin, float radius, hw_vec3 dir, float max_dist,
                                   uint32_t ignore_user_id, uint32_t ray_flags, hw_physics_raycast_hit *hit_out) {
 	if (!world || !world->bodies || radius < 0.0f || max_dist <= 0.0f) return -1;

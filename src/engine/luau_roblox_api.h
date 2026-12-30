@@ -47,6 +47,10 @@ hw_luau_era hw_luau_era_for_place(uint64_t place_id);
 // and RunService.Heartbeat. Returns HW_LUAU_OK or the first error encountered.
 hw_luau_err hw_luau_roblox_tick(hw_luau_vm *vm, uint64_t tick, double dt);
 
+// Step only TweenService active tweens or Debris scheduled destructions by dt seconds.
+hw_luau_err hw_luau_roblox_step_tweens(hw_luau_vm *vm, double dt);
+hw_luau_err hw_luau_roblox_step_debris(hw_luau_vm *vm, double dt);
+
 // Optional host callback invoked when a script calls RemoteEvent:FireClient / FireAllClients / FireServer.
 void hw_luau_roblox_set_remote_cb(hw_luau_vm *vm, hw_luau_remote_fn cb, void *ctx);
 
@@ -77,7 +81,11 @@ hw_luau_val hw_luau_roblox_find_player(hw_luau_vm *vm, uint64_t user_id);
 // to fire BasePart.Touched(hrp) / BasePart.TouchEnded(hrp) deterministically.
 hw_luau_err hw_luau_roblox_move_player(hw_luau_vm *vm, uint64_t user_id, double x, double y, double z);
 
+// Configure the numeric PlaceId (also used to namespace DataStoreService disk persistence).
+void hw_luau_roblox_set_place_id(hw_luau_vm *vm, uint64_t place_id);
+
 // Interactive object signal triggers.
+hw_luau_err hw_luau_roblox_fire_chatted(hw_luau_vm *vm, uint64_t user_id, const char *msg);
 hw_luau_err hw_luau_roblox_fire_click_detector(hw_luau_vm *vm, hw_luau_val detector, uint64_t user_id);
 hw_luau_err hw_luau_roblox_fire_proximity_prompt(hw_luau_vm *vm, hw_luau_val prompt, uint64_t user_id);
 hw_luau_err hw_luau_roblox_fire_tool_activated(hw_luau_vm *vm, hw_luau_val tool);

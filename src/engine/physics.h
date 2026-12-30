@@ -44,6 +44,20 @@ extern "C" {
 // Raycast filter flags for hw_physics_world_raycast_ex().
 #define HW_PHYSICS_RAY_IGNORE_TRIGGERS (1u << 0) // Skip HW_PHYSICS_FLAG_TRIGGER bodies.
 
+// RaycastParams.FilterType equivalent for hw_physics_world_raycast_params().
+typedef enum hw_physics_filter_mode {
+	HW_PHYSICS_FILTER_EXCLUDE = 0, // Skip bodies whose instance_ref is in filter_refs.
+	HW_PHYSICS_FILTER_INCLUDE = 1, // Only test bodies whose instance_ref is in filter_refs.
+} hw_physics_filter_mode;
+
+typedef struct hw_physics_raycast_params {
+	hw_physics_filter_mode filter_mode;
+	const int64_t *filter_refs;
+	size_t filter_count;
+	uint32_t ignore_user_id;
+	uint32_t ray_flags; // Bitmask of HW_PHYSICS_RAY_*.
+} hw_physics_raycast_params;
+
 typedef struct hw_vec3 {
 	float x;
 	float y;
@@ -357,6 +371,18 @@ int hw_physics_world_raycast(hw_physics_world *world, hw_vec3 origin, hw_vec3 di
 // Extended raycast accepting HW_PHYSICS_RAY_* filter flags (e.g. HW_PHYSICS_RAY_IGNORE_TRIGGERS).
 int hw_physics_world_raycast_ex(hw_physics_world *world, hw_vec3 origin, hw_vec3 dir, float max_dist,
                                 uint32_t ignore_user_id, uint32_t ray_flags, hw_physics_raycast_hit *hit_out);
+
+// Full RaycastParams raycast supporting Include/Exclude instance_ref lists and trigger filtering.
+// Returns 1 on hit, 0 on miss, -1 on error.
+int hw_physics_world_raycast_params(hw_physics_world *world, hw_vec3 origin, hw_vec3 dir, float max_dist,
+                                    const hw_physics_raycast_params *params, hw_physics_raycast_hit *hit_out);
+
+// Apply radial Explosion impulse & velocity kick to all dynamic bodies within `blast_radius` of `center`.
+// Falloff scales linearly with distance from `center`; returns count of affected dynamic bodies.
+size_t hw_physics_world_explosion(hw_physics_world *world, hw_vec3 center, float blast_radius, float blast_pressure);
+
+// Apply a Roblox BodyVelocity/LinearVelocity force step toward `target_vel` clamped by `max_force`.
+int hw_physics_body_drive_velocity(hw_physics_world *world, uint32_t body_id, hw_vec3 target_vel, hw_vec3 max_force);
 
 // Sweep a sphere of `radius` from `origin` along `dir` up to `max_dist` (Workspace:Spherecast).
 // Returns 1 on hit (hit_out->dist is sweep travel, hit_out->pos is surface point), 0 on miss, -1 on error.

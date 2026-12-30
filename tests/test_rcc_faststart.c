@@ -3823,6 +3823,46 @@ static void test_click_detector_and_prompt_ws_routing(const char *base_dir) {
 	hw_app_ws_frame f_pp = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_pp, .len = sizeof(k_pp) - 1u};
 	CHECK_EQ(mod->on_ws(st, &ws, &f_pp), 1);
 
+	static const char k_chat[] = "{\"t\":\"chat\",\"msg\":\"hello_w13\"}";
+	hw_app_ws_frame f_chat = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_chat, .len = sizeof(k_chat) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_chat), 1);
+
+	// Wait briefly for async engine_evts join event to populate Players:GetPlayers()[1],
+	// then register a Player.Chatted listener via /exec and verify WS chat triggers it.
+	char exec_path[160], exec_resp[512] = "";
+	snprintf(exec_path, sizeof(exec_path), "/rcc/rooms/%s/exec", room_id);
+	static const char k_code[] =
+	    "{\"code\":\"local p = game:GetService('Players'):GetPlayers()[1]; "
+	    "if p then p.Chatted:Connect(function(m) print('w13_chat:' .. tostring(m)) end); print('hooked_ok') end\"}";
+	int hooked = 0;
+	for (int attempt = 0; attempt < 40 && !hooked; attempt++) {
+		exec_resp[0] = '\0';
+		if (http_studio_req(mod, st, "POST", exec_path, NULL, k_code, 1, exec_resp, sizeof(exec_resp)) == 200 &&
+		    strstr(exec_resp, "hooked_ok") != NULL) {
+			hooked = 1;
+			break;
+		}
+		struct timespec req = {.tv_sec = 0, .tv_nsec = 25000000L};
+		nanosleep(&req, NULL);
+	}
+	CHECK(hooked, "expected Players:GetPlayers()[1] after WS open: resp=%s", exec_resp);
+	static const char k_chat2[] = "{\"t\":\"chat\",\"message\":\"ping_live\"}";
+	hw_app_ws_frame f_chat2 = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_chat2, .len = sizeof(k_chat2) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_chat2), 1);
+	int got_chatted = 0;
+	for (int attempt = 0; attempt < 40 && !got_chatted; attempt++) {
+		char con_path[160], con_resp[2048] = "";
+		snprintf(con_path, sizeof(con_path), "/rcc/rooms/%s/console", room_id);
+		if (http_studio_req(mod, st, "GET", con_path, "since=0", NULL, 1, con_resp, sizeof(con_resp)) == 200 &&
+		    strstr(con_resp, "w13_chat:ping_live") != NULL) {
+			got_chatted = 1;
+			break;
+		}
+		struct timespec req = {.tv_sec = 0, .tv_nsec = 25000000L};
+		nanosleep(&req, NULL);
+	}
+	CHECK(got_chatted, "expected WS chat message to fire Player.Chatted (w13_chat:ping_live)");
+
 	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
 	CHECK_EQ(mod->on_ws(st, &ws, &f_close), 1);
 	mod->destroy(st);

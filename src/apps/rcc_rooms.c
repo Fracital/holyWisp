@@ -3427,7 +3427,7 @@ struct rcc_rooms_state {
 	hw_lobby_template_cache lobby_templates;
 	hw_lobby_orch orch;
 	struct {
-		uint8_t kind; // 1=join, 2=leave, 3=move, 4=remote, 5=tool, 6=remote_func
+		uint8_t kind; // 1=join, 2=leave, 3=move, 4=remote, 5=tool, 6=remote_func, 7=click, 8=prompt, 9=chat
 		uint64_t lobby_id;
 		uint64_t user_id;
 		int32_t inst_ref;
@@ -3435,7 +3435,7 @@ struct rcc_rooms_state {
 		uint32_t caller_slot;
 		float pos[3];
 		float yaw;
-		char name[64];
+		char name[256];
 	} engine_evts[128];
 	size_t engine_evt_head;
 	size_t engine_evt_count;
@@ -10736,6 +10736,20 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 					                   tname[0] ? tname : NULL);
 				}
 			}
+		} else if (strcmp(kind, "chat") == 0 && s->room) {
+			char msg[256] = "";
+			(void)j_object_get_str((const char *)data, len, "msg", msg, sizeof(msg));
+			if (!msg[0]) (void)j_object_get_str((const char *)data, len, "message", msg, sizeof(msg));
+			if (!msg[0]) (void)j_object_get_str((const char *)data, len, "text", msg, sizeof(msg));
+			if (msg[0]) {
+				pthread_mutex_lock(&s->st->mu);
+				uint64_t lid = s->room ? s->room->lobby_id : 0;
+				uint64_t uid = (uint64_t)s->account_id;
+				pthread_mutex_unlock(&s->st->mu);
+				if (s->st->engine_ready && lid && uid != 0) {
+					engine_enqueue_evt(s->st, 9u, lid, uid, -1, 0.0f, 0.0f, 0.0f, 0.0f, msg);
+				}
+			}
 		}
 	}
 }
@@ -11592,7 +11606,7 @@ static void *engine_worker_main(void *arg) {
 			int32_t iref = 0;
 			uint32_t req_id = 0, caller_slot = 0;
 			float px = 0.0f, py = 0.0f, pz = 0.0f, yaw = 0.0f;
-			char name[64];
+			char name[256];
 			pthread_mutex_lock(&st->engine_q_mu);
 			if (st->engine_stop || st->engine_evt_count == 0) {
 				pthread_mutex_unlock(&st->engine_q_mu);
@@ -11630,6 +11644,8 @@ static void *engine_worker_main(void *arg) {
 				(void)hw_lobby_orch_fire_click_detector(&st->orch, lid, uid, iref, name[0] ? name : NULL);
 			} else if (kind == 8u) {
 				(void)hw_lobby_orch_fire_proximity_prompt(&st->orch, lid, uid, iref, name[0] ? name : NULL);
+			} else if (kind == 9u && name[0]) {
+				(void)hw_lobby_orch_player_chat(&st->orch, lid, uid, name);
 			} else if (kind == 6u) {
 				(void)hw_lobby_orch_invoke_remote_func(&st->orch, lid, uid, iref, NULL, NULL, reply_json,
 				                                       sizeof(reply_json));
@@ -11915,6 +11931,45 @@ static void engine_mutation_cb(void *ctx, uint64_t lobby_id, const char *kind, i
 	} else if (strcmp(kind, "remote_client") == 0 || strcmp(kind, "remote_all") == 0) {
 		int rc = put_u8(&pkt, 0xba) | put_u8(&pkt, 0xf6) | put_ref(&pkt, oid) | put_u8(&pkt, 0x00) | put_u8(&pkt, 0x00);
 		if (rc == 0) room_bcast_bulk(st, target_room, &pkt);
+		if (name && name[0]) {
+			rcc_session *rpeers[RCC_PEER_MAX_BCAST];
+			size_t n_rpeers = 0;
+			pthread_mutex_lock(&st->mu);
+			if (target_room->used && target_room->lobby_id == lobby_id) {
+				for (uint32_t ci = 0; ci < target_room->slab.max_chunks && n_rpeers < RCC_PEER_MAX_BCAST; ci++) {
+					if (!target_room->slab.chunks[ci]) continue;
+					for (uint32_t bi = 0; bi < 64u && n_rpeers < RCC_PEER_MAX_BCAST; bi++) {
+						if (!(target_room->slab.avail_bits[ci] & (1ULL << bi))) {
+							rcc_session *ss = &target_room->slab.chunks[ci][bi];
+							if (ss->ws && ss->ready) rpeers[n_rpeers++] = ss;
+						}
+					}
+				}
+			}
+			pthread_mutex_unlock(&st->mu);
+			if (n_rpeers > 0) {
+				hw_buf rm = {0};
+				(void)json_append(&rm, "{\"t\":\"remote\",\"name\":");
+				(void)json_append_escaped(&rm, name);
+				if (value_str && value_str[0] == '[') {
+					(void)json_append(&rm, ",\"args\":");
+					(void)json_append(&rm, value_str);
+				} else if (value_str && value_str[0]) {
+					(void)json_append(&rm, ",\"args\":[");
+					(void)json_append_escaped(&rm, value_str);
+					(void)put_u8(&rm, ']');
+				} else {
+					(void)json_append(&rm, ",\"args\":[]");
+				}
+				(void)put_u8(&rm, '}');
+				(void)put_u8(&rm, '\0');
+				const char *rmsg = (const char *)hw_buf_head(&rm);
+				for (size_t ri = 0; ri < n_rpeers; ri++) {
+					session_send_control(rpeers[ri], rmsg);
+				}
+				hw_buf_free(&rm);
+			}
+		}
 	}
 	hw_buf_free(&pkt);
 }

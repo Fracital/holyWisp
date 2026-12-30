@@ -177,7 +177,8 @@ enum {
 	HW_RCC_HUM_CLIMBING = 3,
 	HW_RCC_HUM_SEATED = 4,
 	HW_RCC_HUM_LANDED = 5,
-	HW_RCC_HUM_DEAD = 6
+	HW_RCC_HUM_DEAD = 6,
+	HW_RCC_HUM_PLATFORM_STANDING = 7
 };
 
 typedef struct hw_rcc_char_phys {
@@ -192,16 +193,19 @@ typedef struct hw_rcc_char_phys {
 	float max_slope_deg;   // Degrees
 	float floor_y;         // World Y of the last grounded floor contact
 	float floor_normal[3]; // Unit surface normal of ground (default {0, 1, 0})
+	float floor_vel[3];    // Standing surface AssemblyLinearVelocity (conveyors / moving platforms)
 	float ladder_normal[3];
 	float coyote_s;        // Remaining coyote-time window (s)
 	float jump_buffer_s;   // Remaining jump-buffer window (s)
 	float seat_max_speed;  // VehicleSeat.MaxSpeed (studs/s)
 	float seat_turn_speed; // VehicleSeat.TurnSpeed (rad/s)
 	uint8_t state;         // HW_RCC_HUM_*
+	uint8_t prev_state;    // Previous HW_RCC_HUM_* for state transition detection
 	uint8_t grounded;      // On walkable ground
 	uint8_t on_ladder;     // Touching a TrussPart / ladder
 	uint8_t seated;        // Seated on Seat or VehicleSeat
 	uint8_t is_vehicle;    // 1 if VehicleSeat, 0 if plain Seat
+	uint8_t platform_stand; // Roblox Humanoid.PlatformStand (disables active locomotion/jump)
 	uint8_t just_jumped;   // Edge flag set on the step where jump impulse fired
 	uint8_t just_landed;   // Edge flag set on the step where landing occurred
 } hw_rcc_char_phys;
@@ -214,6 +218,15 @@ void hw_rcc_char_use_jump_height(hw_rcc_char_phys *c, float jump_height);
 
 // Update ground contact state and floor normal (rejects slopes steeper than max_slope_deg).
 void hw_rcc_char_set_ground(hw_rcc_char_phys *c, int grounded, float floor_y, const float floor_normal[3]);
+
+// Set the standing floor surface velocity (conveyor belt / moving platform AssemblyLinearVelocity).
+void hw_rcc_char_set_floor_vel(hw_rcc_char_phys *c, const float floor_vel[3]);
+
+// Toggle Roblox Humanoid.PlatformStand (ragdoll/stunned: disables active walking, climbing, jumping).
+void hw_rcc_char_set_platform_stand(hw_rcc_char_phys *c, int platform_stand);
+
+// Return the canonical Roblox Enum.HumanoidStateType name for a HW_RCC_HUM_* state.
+const char *hw_rcc_hum_state_name(uint8_t state);
 
 // Update TrussPart / ladder proximity. Entering a ladder clears downward velocity.
 void hw_rcc_char_set_ladder(hw_rcc_char_phys *c, int on_ladder, const float ladder_normal[3]);

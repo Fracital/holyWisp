@@ -2402,6 +2402,14 @@ static int handle_refresh(ra_state *st, const hw_app_http_req *req, hw_app_http_
 // POST /roblox/account/logout
 static int handle_logout(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "lo_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "logout_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	char token[128];
 	int64_t account_id = 0;
 	char session_id[128] = "";
@@ -3159,6 +3167,15 @@ static int handle_quick_create(ra_state *st, const hw_app_http_req *req, hw_app_
 
 // POST /roblox/account/quick-login/status (alias POST /v1/login/status)
 static int handle_quick_status(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "ql_st_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "quick_login_status_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	char body_str[1024];
 	if (!req->body || req->body_len == 0 || req->body_len >= sizeof(body_str)) {
 		hw_app_http_resp_set_json(resp, 200, "{\"status\":\"CodeInvalid\"}\n");
@@ -4106,6 +4123,15 @@ static int handle_claim(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 
 // GET /roblox/account/users/<account_id>/badges (matches badges.roblox.com/v1/users/{id}/badges)
 static int handle_user_badges(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, const char *id_str) {
+	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "usr_bdg_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "user_badges_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	int64_t target_id = 0;
 	if (!parse_positive_i64(id_str, &target_id)) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
@@ -4122,11 +4148,15 @@ static int handle_user_badges(ra_state *st, const hw_app_http_req *req, hw_app_h
 	}
 
 	hw_app_pg_result tbl = {0};
-	int has_tbl = (pg_exec(st->pg,
-	                       "SELECT to_regclass('public.roblox_catalog_badge_awards')::text, "
-	                       "       to_regclass('public.roblox_catalog_badges')::text",
-	                       0, NULL, &tbl) == 0 &&
-	               tbl.row_count == 1 && tbl.rows[0].col_count >= 2 && tbl.rows[0].cols[0] &&
+	if (pg_exec(st->pg,
+	            "SELECT to_regclass('public.roblox_catalog_badge_awards')::text, "
+	            "       to_regclass('public.roblox_catalog_badges')::text",
+	            0, NULL, &tbl) != 0) {
+		pg_result_free(&tbl);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	int has_tbl = (tbl.row_count == 1 && tbl.rows[0].col_count >= 2 && tbl.rows[0].cols[0] &&
 	               tbl.rows[0].cols[0][0] && tbl.rows[0].cols[1] && tbl.rows[0].cols[1][0]);
 	pg_result_free(&tbl);
 	if (!has_tbl) {
@@ -4205,6 +4235,15 @@ enc_fail:
 // GET /roblox/account/users/<account_id>/badges/awarded-dates?badgeIds=1,2,3
 static int handle_user_badges_awarded_dates(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
                                             const char *id_str) {
+	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "usr_bad_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "user_badges_awarded_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	int64_t target_id = 0;
 	if (!parse_positive_i64(id_str, &target_id)) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
@@ -4248,9 +4287,13 @@ static int handle_user_badges_awarded_dates(ra_state *st, const hw_app_http_req 
 	}
 
 	hw_app_pg_result tbl = {0};
-	int has_tbl = (pg_exec(st->pg, "SELECT to_regclass('public.roblox_catalog_badge_awards')::text", 0, NULL, &tbl) ==
-	                   0 &&
-	               tbl.row_count == 1 && tbl.rows[0].cols[0] && tbl.rows[0].cols[0][0]);
+	if (pg_exec(st->pg, "SELECT to_regclass('public.roblox_catalog_badge_awards')::text", 0, NULL, &tbl) != 0) {
+		pg_result_free(&tbl);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	int has_tbl = (tbl.row_count == 1 && tbl.rows[0].col_count >= 1 && tbl.rows[0].cols[0] &&
+	               tbl.rows[0].cols[0][0]);
 	pg_result_free(&tbl);
 	if (!has_tbl) {
 		hw_app_http_resp_set_json(resp, 200, "{\"data\":[]}\n");
@@ -4271,8 +4314,13 @@ static int handle_user_badges_awarded_dates(ra_state *st, const hw_app_http_req 
 		if (pg_exec(st->pg,
 		            "SELECT EXTRACT(EPOCH FROM awarded_at)::bigint FROM roblox_catalog_badge_awards "
 		            "WHERE account_id = $1::bigint AND badge_id = $2::bigint LIMIT 1",
-		            2, params, &res) == 0 &&
-		    res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
+		            2, params, &res) != 0) {
+			pg_result_free(&res);
+			hw_buf_free(&b);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		if (res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
 			if (emitted > 0 && hw_buf_append(&b, ",", 1) != 0) {
 				pg_result_free(&res);
 				goto enc_fail;
@@ -4305,7 +4353,15 @@ enc_fail:
 
 // GET /roblox/account/users/<account_id>
 static int handle_public_profile(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, const char *id_str) {
-	(void)req;
+	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "pub_prof_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "public_profile_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	int64_t target_id = 0;
 	if (!parse_positive_i64(id_str, &target_id)) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
@@ -4912,6 +4968,15 @@ enc_fail:
 static int handle_friends_statuses(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
 	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "fr_stat:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "friends_statuses_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 
 	char raw_ids[1024] = "";
 	if (!req->query || !query_get_param(req->query, "userIds", raw_ids, sizeof(raw_ids)) || !raw_ids[0]) {
@@ -4964,8 +5029,13 @@ static int handle_friends_statuses(ra_state *st, const hw_app_http_req *req, hw_
 			            "WHERE (requester_id = $1::bigint AND addressee_id = $2::bigint) "
 			            "   OR (requester_id = $2::bigint AND addressee_id = $1::bigint) "
 			            "ORDER BY CASE WHEN status = 'accepted' THEN 0 ELSE 1 END LIMIT 1",
-			            2, params, &res) == 0 &&
-			    res.row_count == 1 && res.rows[0].col_count >= 2 && res.rows[0].cols[1]) {
+			            2, params, &res) != 0) {
+				pg_result_free(&res);
+				hw_buf_free(&b);
+				hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+				return 1;
+			}
+			if (res.row_count == 1 && res.rows[0].col_count >= 2 && res.rows[0].cols[1]) {
 				if (strcmp(res.rows[0].cols[1], "accepted") == 0) {
 					status_s = "Friends";
 				} else if (strcmp(res.rows[0].cols[1], "pending") == 0) {
@@ -5145,8 +5215,12 @@ static int handle_friend_request_send(ra_state *st, const hw_app_http_req *req, 
 	            "UPDATE roblox_friendships SET status = 'accepted', updated_at = $1::bigint "
 	            "WHERE requester_id = $2::bigint AND addressee_id = $3::bigint AND status = 'pending' "
 	            "RETURNING requester_id",
-	            3, rev_params, &rres) == 0 &&
-	    rres.row_count == 1) {
+	            3, rev_params, &rres) != 0) {
+		pg_result_free(&rres);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (rres.row_count == 1) {
 		pg_result_free(&rres);
 		ra_audit(st, "friend_accept", "ok", sess.account_id, sess.session_id, req_client_ip(req), "mutual_request");
 		hw_app_http_resp_set_json(resp, 200, "{\"success\":true,\"status\":\"accepted\"}\n");
@@ -5460,6 +5534,15 @@ static int handle_presence_heartbeat(ra_state *st, const hw_app_http_req *req, h
 static int handle_presence_users(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	hw_roblox_account_session sess;
 	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	char rl_key[64];
+	snprintf(rl_key, sizeof(rl_key), "pres_usr:%" PRId64, sess.account_id);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, rl_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", sess.account_id, sess.session_id, req_client_ip(req),
+		         "presence_users_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"userIds array required\"}\n");
 		return 1;
@@ -5517,8 +5600,13 @@ static int handle_presence_users(ra_state *st, const hw_app_http_req *req, hw_ap
 		if (pg_exec(st->pg,
 		            "SELECT status, place_id, room_id, last_location, updated_at "
 		            "FROM roblox_presence WHERE account_id = $1::bigint LIMIT 1",
-		            1, params, &res) == 0 &&
-		    res.row_count == 1 && res.rows[0].col_count >= 5) {
+		            1, params, &res) != 0) {
+			pg_result_free(&res);
+			hw_buf_free(&b);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		if (res.row_count == 1 && res.rows[0].col_count >= 5) {
 			updated_at = res.rows[0].cols[4] ? strtoll(res.rows[0].cols[4], NULL, 10) : 0;
 			if (updated_at >= cutoff && res.rows[0].cols[0]) {
 				status = res.rows[0].cols[0];
@@ -5706,8 +5794,12 @@ static int respond_avatar_state(ra_state *st, int64_t account_id, hw_app_http_re
 	            "SELECT rig_type, body_colors_json, scales_json, wearing_json, updated_at, "
 	            "       COALESCE(emotes_json, '[]') "
 	            "FROM roblox_avatars WHERE account_id = $1::bigint LIMIT 1",
-	            1, params, &res) == 0 &&
-	    res.row_count == 1 && res.rows[0].col_count >= 5) {
+	            1, params, &res) != 0) {
+		pg_result_free(&res);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (res.row_count == 1 && res.rows[0].col_count >= 5) {
 		if (res.rows[0].cols[0]) rig = res.rows[0].cols[0];
 		if (res.rows[0].cols[1]) colors = res.rows[0].cols[1];
 		if (res.rows[0].cols[2]) scales = res.rows[0].cols[2];
@@ -5721,8 +5813,13 @@ static int respond_avatar_state(ra_state *st, int64_t account_id, hw_app_http_re
 	hw_app_pg_result ares = {0};
 	const char *thumb_url = "";
 	if (pg_exec(st->pg, "SELECT COALESCE(avatar_url, '') FROM roblox_accounts WHERE account_id = $1::bigint LIMIT 1", 1,
-	            params, &ares) == 0 &&
-	    ares.row_count == 1 && ares.rows[0].col_count >= 1 && ares.rows[0].cols[0]) {
+	            params, &ares) != 0) {
+		pg_result_free(&ares);
+		pg_result_free(&res);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (ares.row_count == 1 && ares.rows[0].col_count >= 1 && ares.rows[0].cols[0]) {
 		thumb_url = ares.rows[0].cols[0];
 	}
 
@@ -5776,8 +5873,12 @@ static int handle_avatar_currently_wearing(ra_state *st, hw_app_http_resp *resp,
 	hw_app_pg_result res = {0};
 	const char *wearing = "[]";
 	if (pg_exec(st->pg, "SELECT COALESCE(wearing_json, '[]') FROM roblox_avatars WHERE account_id = $1::bigint LIMIT 1",
-	            1, params, &res) == 0 &&
-	    res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
+	            1, params, &res) != 0) {
+		pg_result_free(&res);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
 		wearing = res.rows[0].cols[0];
 	}
 
@@ -6464,8 +6565,24 @@ static int handle_avatar_outfit_item(ra_state *st, const hw_app_http_req *req, h
 // GET /roblox/groups & POST /roblox/groups
 static int handle_groups_collection(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	if (strcmp(req->method, "GET") == 0) {
+		const char *ip = req_client_ip(req);
+		char ip_key[128];
+		snprintf(ip_key, sizeof(ip_key), "grp_lst_ip:%.110s", ip);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", 0, NULL, ip, "groups_list_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
+			return 1;
+		}
 		char q[64] = "";
 		int has_q = query_get_param(req->query, "q", q, sizeof(q));
+		if (has_q) {
+			ra_trim_ascii(q);
+			if (ra_has_ctrl_chars(q)) {
+				hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid search query\"}\n");
+				return 1;
+			}
+		}
 		char pattern[160] = "";
 		const char *params[1] = {pattern};
 		hw_app_pg_result res = {0};
@@ -7324,6 +7441,15 @@ static int handle_group_wall(ra_state *st, const hw_app_http_req *req, hw_app_ht
 	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
 
 	if (strcmp(req->method, "GET") == 0) {
+		const char *ip = req_client_ip(req);
+		char ip_key[128];
+		snprintf(ip_key, sizeof(ip_key), "grp_wlg_ip:%.110s", ip);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", 0, NULL, ip, "group_wall_get_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
+			return 1;
+		}
 		if (!group_exists_check(st, gid, resp)) return 1;
 		const char *params[1] = {gid_s};
 		hw_app_pg_result res = {0};
@@ -8103,6 +8229,15 @@ static int handle_pm_action(ra_state *st, const hw_app_http_req *req, hw_app_htt
 
 // GET /roblox/account/users/search?keyword=...&limit=... (matches users.roblox.com/v1/users/search)
 static int handle_users_search(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "usr_srch_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "users_search_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	char kw[64] = "";
 	if (!req->query ||
 	    (!query_get_param(req->query, "keyword", kw, sizeof(kw)) && !query_get_param(req->query, "q", kw, sizeof(kw)))) {
@@ -8191,6 +8326,15 @@ enc_fail:
 
 // POST /roblox/account/users/by-usernames (matches users.roblox.com/v1/usernames/users)
 static int handle_users_by_usernames(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "usr_name_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "users_by_usernames_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"usernames array required\"}\n");
 		return 1;
@@ -8247,8 +8391,13 @@ static int handle_users_by_usernames(ra_state *st, const hw_app_http_req *req, h
 		if (pg_exec(st->pg,
 		            "SELECT account_id, account_name, display_name, enabled, COALESCE(is_admin, FALSE)::text "
 		            "FROM roblox_accounts WHERE LOWER(account_name) = LOWER($1) LIMIT 1",
-		            1, params, &res) == 0 &&
-		    res.row_count == 1 && res.rows[0].col_count >= 5) {
+		            1, params, &res) != 0) {
+			pg_result_free(&res);
+			hw_buf_free(&b);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		if (res.row_count == 1 && res.rows[0].col_count >= 5) {
 			int enabled = (res.rows[0].cols[3] && (res.rows[0].cols[3][0] == 't' || res.rows[0].cols[3][0] == '1'));
 			if (exclude_banned && !enabled) {
 				pg_result_free(&res);
@@ -8290,6 +8439,15 @@ enc_fail:
 
 // POST /roblox/account/users/batch (body: {"userIds":[1,2,3]})
 static int handle_users_batch(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	const char *ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "usr_btch_ip:%.110s", ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, ip, "users_batch_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"userIds array required\"}\n");
 		return 1;
@@ -8342,8 +8500,13 @@ static int handle_users_batch(ra_state *st, const hw_app_http_req *req, hw_app_h
 		            "SELECT account_id, account_name, display_name, bio, avatar_url, created_at, enabled, "
 		            "       COALESCE(is_admin, FALSE)::text "
 		            "FROM roblox_accounts WHERE account_id = $1::bigint LIMIT 1",
-		            1, params, &res) == 0 &&
-		    res.row_count == 1 && res.rows[0].col_count >= 8) {
+		            1, params, &res) != 0) {
+			pg_result_free(&res);
+			hw_buf_free(&b);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		if (res.row_count == 1 && res.rows[0].col_count >= 8) {
 			int enabled = (res.rows[0].cols[6] && (res.rows[0].cols[6][0] == 't' || res.rows[0].cols[6][0] == '1'));
 			if (exclude_banned && !enabled) {
 				pg_result_free(&res);
@@ -8838,6 +9001,15 @@ static int handle_group_members(ra_state *st, const hw_app_http_req *req, hw_app
 	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
 
 	if (strcmp(req->method, "GET") == 0) {
+		const char *ip = req_client_ip(req);
+		char ip_key[128];
+		snprintf(ip_key, sizeof(ip_key), "grp_mbg_ip:%.110s", ip);
+		int retry_after = 0;
+		if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+			ra_audit(st, "denied", "denied", 0, NULL, ip, "group_members_get_rate_limited");
+			resp_rate_limited(resp, retry_after, "rate_limited");
+			return 1;
+		}
 		if (!group_exists_check(st, gid, resp)) return 1;
 		char role_param[32] = "";
 		int64_t filter_role_id = 0;
@@ -9863,6 +10035,15 @@ static void sanitize_fracital_username(const char *raw, const char *fuid, char o
 }
 
 static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	const char *client_ip = req_client_ip(req);
+	char ip_key[128];
+	snprintf(ip_key, sizeof(ip_key), "fc_sso_ip:%.110s", client_ip);
+	int retry_after = 0;
+	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
+		ra_audit(st, "denied", "denied", 0, NULL, client_ip, "fracital_sso_rate_limited");
+		resp_rate_limited(resp, retry_after, "rate_limited");
+		return 1;
+	}
 	if (!req->body || req->body_len == 0) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing request body\"}\n");
 		return 1;
@@ -9942,8 +10123,9 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 	if (rc != 0 || status < 200 || status >= 300 || hw_buf_append_u8(&resp_buf, 0) != 0) {
 		char det[64];
 		snprintf(det, sizeof(det), "upstream_verify_failed_rc_%d_http_%ld", rc, status);
+		if (resp_buf.data) ra_secure_zero(resp_buf.data, resp_buf.cap);
 		hw_buf_free(&resp_buf);
-		ra_audit(st, "fracital_sso", "denied", 0, NULL, req_client_ip(req), det);
+		ra_audit(st, "fracital_sso", "denied", 0, NULL, client_ip, det);
 		hw_app_http_resp_set_json(resp, 401, "{\"error\":\"Fracital authentication failed\"}\n");
 		return 1;
 	}
@@ -10380,8 +10562,12 @@ static int handle_email_send_code(ra_state *st, const hw_app_http_req *req, hw_a
 		const char *p1[1] = {aid_s};
 		hw_app_pg_result r = {0};
 		if (pg_exec(st->pg, "SELECT COALESCE(email, '') FROM roblox_accounts WHERE account_id = $1::bigint", 1, p1,
-		            &r) == 0 &&
-		    r.row_count > 0 && r.rows[0].cols[0]) {
+		            &r) != 0) {
+			pg_result_free(&r);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		if (r.row_count > 0 && r.rows[0].col_count >= 1 && r.rows[0].cols[0]) {
 			snprintf(email, sizeof(email), "%s", r.rows[0].cols[0]);
 		}
 		pg_result_free(&r);
@@ -10649,6 +10835,7 @@ static int handle_totp_verify(ra_state *st, const hw_app_http_req *req, hw_app_h
 	if (pg_exec(st->pg, "SELECT COALESCE(totp_secret, '') FROM roblox_accounts WHERE account_id = $1::bigint", 1, p1,
 	            &res) != 0 ||
 	    res.row_count == 0 || res.rows[0].col_count < 1) {
+		ra_secure_zero(code, sizeof(code));
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
@@ -10658,6 +10845,7 @@ static int handle_totp_verify(ra_state *st, const hw_app_http_req *req, hw_app_h
 	pg_result_free(&res);
 
 	if (!secret[0]) {
+		ra_secure_zero(code, sizeof(code));
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"totp not initialized\"}\n");
 		return 1;
 	}
@@ -10996,8 +11184,12 @@ static int handle_passkey_register_verify(ra_state *st, const hw_app_http_req *r
 	if (pg_exec(st->pg,
 	            "INSERT INTO roblox_passkeys (account_id, name, credential_id, public_key, sign_count, created_at) "
 	            "VALUES ($1::bigint, $2, $3, $4, 0, $5::bigint) RETURNING id::text",
-	            5, p_ins, &res) != 0 ||
-	    res.row_count == 0 || res.rows[0].col_count < 1 || !res.rows[0].cols[0]) {
+	            5, p_ins, &res) != 0) {
+		pg_result_free(&res);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (res.row_count == 0 || res.rows[0].col_count < 1 || !res.rows[0].cols[0]) {
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 409, "{\"error\":\"could not register passkey\"}\n");
 		return 1;

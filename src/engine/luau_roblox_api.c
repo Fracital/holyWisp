@@ -18,15 +18,18 @@
 #include "../apps/rcc_rooms.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define MAX_SCHED_ARGS    8
 #define MAX_SCHED_TASKS   256
 #define MAX_ACTIVE_TWEENS 128
+#define MAX_DEBRIS_ITEMS  256
 
 typedef struct sched_task {
 	hw_luau_val fn;
@@ -36,6 +39,26 @@ typedef struct sched_task {
 	int active;
 } sched_task;
 
+typedef struct debris_item {
+	hw_luau_val inst;
+	double remaining;
+	int active;
+} debris_item;
+
+enum tween_ease_style {
+	TW_STYLE_LINEAR = 0,
+	TW_STYLE_QUAD = 1,
+	TW_STYLE_SINE = 2,
+	TW_STYLE_BACK = 3,
+	TW_STYLE_BOUNCE = 4
+};
+
+enum tween_ease_dir {
+	TW_DIR_OUT = 0,
+	TW_DIR_IN = 1,
+	TW_DIR_INOUT = 2
+};
+
 typedef struct active_tween {
 	hw_luau_table *tween_obj;
 	hw_luau_table *target;
@@ -43,6 +66,14 @@ typedef struct active_tween {
 	hw_luau_table *starts;
 	double duration;
 	double elapsed;
+	double delay_time;
+	double delay_left;
+	int easing_style;
+	int easing_dir;
+	int repeat_count;
+	int repeats_done;
+	int reverses;
+	int reversing;
 	int active;
 } active_tween;
 
@@ -80,6 +111,8 @@ typedef struct roblox_ctx {
 	hw_luau_table *services;
 	hw_luau_table *script_obj;
 	hw_luau_table *tags_by_name; // tag_name -> { inst1, inst2, ... }
+	hw_luau_table *tag_added_sigs;   // tag_name -> RBXScriptSignal
+	hw_luau_table *tag_removed_sigs; // tag_name -> RBXScriptSignal
 	hw_luau_table *datastores;   // store_key -> { k = v }
 	hw_luau_table *awarded_badges; // "uid:badgeId" -> true
 	hw_luau_table *enum_cache;   // enum_type_name -> enum_type table
@@ -96,6 +129,10 @@ typedef struct roblox_ctx {
 	size_t tween_count;
 	size_t tween_cap;
 
+	debris_item *debris;
+	size_t debris_count;
+	size_t debris_cap;
+
 	hw_luau_remote_fn remote_cb;
 	void *remote_ctx;
 
@@ -103,6 +140,7 @@ typedef struct roblox_ctx {
 	void *mut_ctx;
 	int hydrating;
 	int32_t next_ref;
+	uint64_t place_id;
 
 	hw_luau_era era;
 	double wait_default_dt;
@@ -145,6 +183,7 @@ static void roblox_ctx_free(hw_luau_vm *vm, void *p) {
 	if (!rc) return;
 	if (rc->tasks) hw_luau_free(vm, rc->tasks, rc->task_cap * sizeof(sched_task));
 	if (rc->tweens) hw_luau_free(vm, rc->tweens, rc->tween_cap * sizeof(active_tween));
+	if (rc->debris) hw_luau_free(vm, rc->debris, rc->debris_cap * sizeof(debris_item));
 	hw_luau_free(vm, rc, sizeof(*rc));
 }
 
@@ -186,6 +225,7 @@ static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const 
 static void set_instance_parent(hw_luau_vm *vm, hw_luau_table *child, hw_luau_val new_parent);
 static int enqueue_task(hw_luau_vm *vm, double delay_sec, hw_luau_val fn, const hw_luau_val *args, int nargs);
 static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname);
+static hw_luau_val find_which_isa(hw_luau_val parent, const char *want, int recursive, int depth);
 static int team_get_players_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out);
 static int workspace_get_part_bounds_in_box_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out);
 static int workspace_get_part_bounds_in_radius_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out);
@@ -1546,6 +1586,11 @@ static int humanoid_take_damage_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, 
 	if (n < 2 || a[0].type != HW_LUAU_TABLE) return 0;
 	roblox_ctx *rc = get_ctx(vm);
 	double amt = num_arg(a, n, 1, 0.0);
+	hw_luau_val parent_v = hw_luau_table_get_str(a[0].as.t, "_parent");
+	if (amt > 0.0 && parent_v.type == HW_LUAU_TABLE && parent_v.as.t) {
+		hw_luau_val ff = find_which_isa(parent_v, "ForceField", 0, 0);
+		if (ff.type == HW_LUAU_TABLE && ff.as.t) return 0;
+	}
 	hw_luau_val cur_hp = inst_get_prop(a[0].as.t, "Health");
 	double prev_hp = (cur_hp.type == HW_LUAU_NUM ? cur_hp.as.n : 100.0);
 	double hp = prev_hp - amt;
@@ -1562,7 +1607,6 @@ static int humanoid_take_damage_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, 
 		if (players_v.type == HW_LUAU_TABLE && players_v.as.t) {
 			hw_luau_val auto_loads = inst_get_prop(players_v.as.t, "CharacterAutoLoads");
 			if (auto_loads.type != HW_LUAU_BOOL || auto_loads.as.b) {
-				hw_luau_val parent_v = hw_luau_table_get_str(a[0].as.t, "_parent");
 				uint64_t uid = 0;
 				if (parent_v.type == HW_LUAU_TABLE && find_owner_user_id_for_char(vm, parent_v.as.t, &uid)) {
 					hw_luau_val rt_v = inst_get_prop(players_v.as.t, "RespawnTime");
@@ -1609,7 +1653,10 @@ static int humanoid_unequip_tools_fn(hw_luau_vm *vm, const hw_luau_val *a, int n
 	uint64_t uid = 0;
 	if (find_owner_user_id_for_char(vm, chr_v.as.t, &uid)) {
 		hw_luau_val plr_v = hw_luau_roblox_find_player(vm, uid);
-		if (plr_v.type == HW_LUAU_TABLE && plr_v.as.t) dst = inst_get_prop(plr_v.as.t, "Backpack");
+		if (plr_v.type == HW_LUAU_TABLE && plr_v.as.t) {
+			dst = find_which_isa(plr_v, "Backpack", 0, 0);
+			if (dst.type != HW_LUAU_TABLE) dst = inst_get_prop(plr_v.as.t, "Backpack");
+		}
 	}
 	hw_luau_val chv = hw_luau_table_get_str(chr_v.as.t, "_children");
 	if (chv.type != HW_LUAU_TABLE || !chv.as.t) return 0;
@@ -2354,10 +2401,78 @@ static int debris_destroy_cb(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_lua
 }
 
 static int debris_add_item_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	roblox_ctx *rc = get_ctx(vm);
 	*out = hw_luau_nil();
-	if (n < 2 || a[1].type != HW_LUAU_TABLE) return 0;
+	if (!rc || n < 2 || a[1].type != HW_LUAU_TABLE) return 0;
 	double lifetime = num_arg(a, n, 2, 10.0);
-	return enqueue_task(vm, lifetime, hw_luau_cfunc_val(debris_destroy_cb), &a[1], 1);
+	if (lifetime < 0.0) lifetime = 0.0;
+	debris_item *slot = NULL;
+	for (size_t i = 0; i < rc->debris_count; i++) {
+		if (!rc->debris[i].active) {
+			slot = &rc->debris[i];
+			break;
+		}
+	}
+	if (!slot) {
+		if (rc->debris_count >= MAX_DEBRIS_ITEMS) return 0;
+		if (rc->debris_count == rc->debris_cap) {
+			size_t ncap = rc->debris_cap ? rc->debris_cap * 2 : 16;
+			debris_item *nd = hw_luau_realloc(vm, rc->debris, rc->debris_cap * sizeof(debris_item),
+			                                  ncap * sizeof(debris_item));
+			if (!nd) return -1;
+			rc->debris = nd;
+			rc->debris_cap = ncap;
+		}
+		slot = &rc->debris[rc->debris_count++];
+	}
+	slot->inst = a[1];
+	slot->remaining = lifetime;
+	slot->active = 1;
+	return 0;
+}
+
+hw_luau_err hw_luau_roblox_step_debris(hw_luau_vm *vm, double dt) {
+	if (!vm) return HW_LUAU_ERR_INVALID;
+	roblox_ctx *rc = get_ctx(vm);
+	if (!rc) return HW_LUAU_ERR_INVALID;
+	if (dt < 0.0) dt = 0.0;
+	for (size_t i = 0; i < rc->debris_count; i++) {
+		if (!rc->debris[i].active) continue;
+		rc->debris[i].remaining -= dt;
+		if (rc->debris[i].remaining <= 1e-12) {
+			hw_luau_val target = rc->debris[i].inst;
+			rc->debris[i].active = 0;
+			rc->debris[i].inst = hw_luau_nil();
+			hw_luau_val dummy = hw_luau_nil();
+			if (inst_destroy_fn(vm, &target, 1, &dummy) != 0) return hw_luau_vm_status(vm);
+		}
+	}
+	return HW_LUAU_OK;
+}
+
+static hw_luau_val cs_get_or_create_sig(hw_luau_vm *vm, hw_luau_table *map, const char *tag) {
+	if (!vm || !map || !tag) return hw_luau_nil();
+	hw_luau_val existing = hw_luau_table_get_str(map, tag);
+	if (existing.type == HW_LUAU_TABLE && existing.as.t) return existing;
+	hw_luau_val sig = make_signal(vm);
+	hw_luau_table_set_str(vm, map, tag, sig);
+	return sig;
+}
+
+static int cs_get_inst_added_sig_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	roblox_ctx *rc = get_ctx(vm);
+	*out = (rc && rc->tag_added_sigs && n >= 2 && a[1].type == HW_LUAU_STR)
+	           ? cs_get_or_create_sig(vm, rc->tag_added_sigs, hw_luau_str_data(a[1].as.s))
+	           : make_signal(vm);
+	return 0;
+}
+
+static int cs_get_inst_removed_sig_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	roblox_ctx *rc = get_ctx(vm);
+	*out = (rc && rc->tag_removed_sigs && n >= 2 && a[1].type == HW_LUAU_STR)
+	           ? cs_get_or_create_sig(vm, rc->tag_removed_sigs, hw_luau_str_data(a[1].as.s))
+	           : make_signal(vm);
+	return 0;
 }
 
 static int cs_add_tag_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
@@ -2374,6 +2489,10 @@ static int cs_add_tag_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_va
 		if (cur.type == HW_LUAU_TABLE && cur.as.t == a[1].as.t) return 0;
 	}
 	hw_luau_table_set_idx(vm, list, (int64_t)(len + 1), a[1]);
+	if (rc->tag_added_sigs) {
+		hw_luau_val sig = hw_luau_table_get_str(rc->tag_added_sigs, tag);
+		if (sig.type == HW_LUAU_TABLE && sig.as.t) (void)signal_fire(vm, sig, &a[1], 1);
+	}
 	return 0;
 }
 
@@ -2381,9 +2500,11 @@ static int cs_remove_tag_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau
 	roblox_ctx *rc = get_ctx(vm);
 	*out = hw_luau_nil();
 	if (n < 3 || a[1].type != HW_LUAU_TABLE || a[2].type != HW_LUAU_STR) return 0;
-	hw_luau_val listv = hw_luau_table_get_str(rc->tags_by_name, hw_luau_str_data(a[2].as.s));
+	const char *tag = hw_luau_str_data(a[2].as.s);
+	hw_luau_val listv = hw_luau_table_get_str(rc->tags_by_name, tag);
 	if (listv.type != HW_LUAU_TABLE) return 0;
 	size_t len = hw_luau_table_len(listv.as.t);
+	int removed = 0;
 	for (size_t i = 1; i <= len; i++) {
 		hw_luau_val cur = hw_luau_table_get_idx(listv.as.t, (int64_t)i);
 		if (cur.type == HW_LUAU_TABLE && cur.as.t == a[1].as.t) {
@@ -2391,8 +2512,13 @@ static int cs_remove_tag_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau
 				hw_luau_table_set_idx(vm, listv.as.t, (int64_t)j, hw_luau_table_get_idx(listv.as.t, (int64_t)(j + 1)));
 			}
 			hw_luau_table_set_idx(vm, listv.as.t, (int64_t)len, hw_luau_nil());
+			removed = 1;
 			break;
 		}
+	}
+	if (removed && rc->tag_removed_sigs) {
+		hw_luau_val sig = hw_luau_table_get_str(rc->tag_removed_sigs, tag);
+		if (sig.type == HW_LUAU_TABLE && sig.as.t) (void)signal_fire(vm, sig, &a[1], 1);
 	}
 	return 0;
 }
@@ -2513,6 +2639,39 @@ static int cs_get_tagged_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau
 	return 0;
 }
 
+static void ds_save_to_disk(hw_luau_vm *vm, hw_luau_table *ds);
+static void ds_load_from_disk(hw_luau_vm *vm, const char *path, hw_luau_table *data);
+
+static int ds_sanitize_name(const char *src, char *out, size_t cap) {
+	if (!src || !out || cap < 2) return 0;
+	size_t w = 0;
+	for (size_t i = 0; src[i] && w + 1 < cap; i++) {
+		unsigned char c = (unsigned char)src[i];
+		if (isalnum(c) || c == '_' || c == '-')
+			out[w++] = (char)c;
+		else
+			out[w++] = '_';
+	}
+	if (w == 0) {
+		out[w++] = 'g';
+	}
+	out[w] = '\0';
+	return 1;
+}
+
+static void ds_build_path(roblox_ctx *rc, const char *name, const char *scope, char *dir_out, size_t dir_cap,
+                          char *path_out, size_t path_cap) {
+	char sname[96], sscope[64];
+	ds_sanitize_name(name && name[0] ? name : "global", sname, sizeof(sname));
+	ds_sanitize_name(scope && scope[0] ? scope : "global", sscope, sizeof(sscope));
+	snprintf(dir_out, dir_cap, "/tmp/holywisp-datastores/%" PRIu64, rc ? rc->place_id : (uint64_t)0);
+	if (strcmp(sscope, "global") == 0) {
+		snprintf(path_out, path_cap, "%s/%s.json", dir_out, sname);
+	} else {
+		snprintf(path_out, path_cap, "%s/%s__%s.json", dir_out, sname, sscope);
+	}
+}
+
 static int ds_get_async_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
 	(void)vm;
 	*out = hw_luau_nil();
@@ -2526,7 +2685,10 @@ static int ds_set_async_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_
 	*out = hw_luau_nil();
 	if (n < 3 || a[0].type != HW_LUAU_TABLE || a[1].type != HW_LUAU_STR) return 0;
 	hw_luau_val data = hw_luau_table_get_str(a[0].as.t, "_data");
-	if (data.type == HW_LUAU_TABLE) hw_luau_table_set(vm, data.as.t, a[1], a[2]);
+	if (data.type == HW_LUAU_TABLE) {
+		hw_luau_table_set(vm, data.as.t, a[1], a[2]);
+		ds_save_to_disk(vm, a[0].as.t);
+	}
 	return 0;
 }
 
@@ -2537,6 +2699,7 @@ static int ds_remove_async_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_lu
 	if (data.type == HW_LUAU_TABLE) {
 		*out = hw_luau_table_get(data.as.t, a[1]);
 		hw_luau_table_set(vm, data.as.t, a[1], hw_luau_nil());
+		ds_save_to_disk(vm, a[0].as.t);
 	}
 	return 0;
 }
@@ -2550,6 +2713,7 @@ static int ds_increment_async_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw
 		hw_luau_val cur = hw_luau_table_get(data.as.t, a[1]);
 		double nv = (cur.type == HW_LUAU_NUM ? cur.as.n : 0.0) + delta;
 		hw_luau_table_set(vm, data.as.t, a[1], hw_luau_num(nv));
+		ds_save_to_disk(vm, a[0].as.t);
 		*out = hw_luau_num(nv);
 	}
 	return 0;
@@ -2563,7 +2727,10 @@ static int ds_update_async_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_lu
 		hw_luau_val cur = hw_luau_table_get(data.as.t, a[1]);
 		hw_luau_val nv = hw_luau_nil();
 		if (hw_luau_vm_call(vm, a[2], &cur, 1, &nv) != HW_LUAU_OK) return -1;
-		if (nv.type != HW_LUAU_NIL) hw_luau_table_set(vm, data.as.t, a[1], nv);
+		if (nv.type != HW_LUAU_NIL) {
+			hw_luau_table_set(vm, data.as.t, a[1], nv);
+			ds_save_to_disk(vm, a[0].as.t);
+		}
 		*out = nv;
 	}
 	return 0;
@@ -2582,7 +2749,12 @@ static int dss_get_datastore_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_
 	}
 	hw_luau_table *ds = hw_luau_table_new(vm);
 	hw_luau_table *data = hw_luau_table_new(vm);
+	char dir[256], path[512];
+	ds_build_path(rc, name, scope, dir, sizeof(dir), path, sizeof(path));
+	ds_load_from_disk(vm, path, data);
 	hw_luau_table_set_str(vm, ds, "Name", str_val(vm, name));
+	hw_luau_table_set_str(vm, ds, "_dir", str_val(vm, dir));
+	hw_luau_table_set_str(vm, ds, "_path", str_val(vm, path));
 	hw_luau_table_set_str(vm, ds, "_data", hw_luau_table_val(data));
 	hw_luau_table_set_metatable(ds, rc->datastore_mt);
 	hw_luau_table_set_str(vm, rc->datastores, key, hw_luau_table_val(ds));
@@ -2813,6 +2985,63 @@ static int http_json_decode_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_l
 	const char *p = s;
 	*out = json_parse_val(vm, &p, 0);
 	return 0;
+}
+
+static void ds_save_to_disk(hw_luau_vm *vm, hw_luau_table *ds) {
+	if (!vm || !ds) return;
+	hw_luau_val pv = hw_luau_table_get_str(ds, "_path");
+	hw_luau_val dv = hw_luau_table_get_str(ds, "_dir");
+	hw_luau_val data = hw_luau_table_get_str(ds, "_data");
+	if (pv.type != HW_LUAU_STR || !pv.as.s || dv.type != HW_LUAU_STR || !dv.as.s || data.type != HW_LUAU_TABLE ||
+	    !data.as.t) {
+		return;
+	}
+	(void)mkdir("/tmp/holywisp-datastores", 0755);
+	(void)mkdir(hw_luau_str_data(dv.as.s), 0755);
+
+	jbuf b = {NULL, 0, 0};
+	json_encode_val(vm, data, &b, 0);
+	if (!b.data) return;
+
+	char tmp_path[544];
+	snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", hw_luau_str_data(pv.as.s));
+	FILE *fp = fopen(tmp_path, "wb");
+	if (fp) {
+		size_t wr = fwrite(b.data, 1, b.len, fp);
+		int rc = fclose(fp);
+		if (wr == b.len && rc == 0) (void)rename(tmp_path, hw_luau_str_data(pv.as.s));
+	}
+	free(b.data);
+}
+
+static void ds_load_from_disk(hw_luau_vm *vm, const char *path, hw_luau_table *data) {
+	if (!vm || !path || !data) return;
+	FILE *fp = fopen(path, "rb");
+	if (!fp) return;
+	struct stat st;
+	if (fstat(fileno(fp), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > (4 * 1024 * 1024)) {
+		fclose(fp);
+		return;
+	}
+	size_t fsz = (size_t)st.st_size;
+	char *buf = (char *)malloc(fsz + 1);
+	if (!buf) {
+		fclose(fp);
+		return;
+	}
+	size_t rd = fread(buf, 1, fsz, fp);
+	fclose(fp);
+	buf[rd] = '\0';
+	const char *p = buf;
+	hw_luau_val parsed = json_parse_val(vm, &p, 0);
+	free(buf);
+	if (parsed.type == HW_LUAU_TABLE && parsed.as.t) {
+		size_t cur = 0;
+		hw_luau_val k, v;
+		while (hw_luau_table_next(vm, parsed.as.t, &cur, &k, &v)) {
+			if (k.type == HW_LUAU_STR) hw_luau_table_set(vm, data, k, v);
+		}
+	}
 }
 
 static int http_generate_guid_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
@@ -3328,6 +3557,8 @@ static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
 		hw_luau_table_set_str(vm, sp, "HasTag", hw_luau_cfunc_val(cs_has_tag_fn));
 		hw_luau_table_set_str(vm, sp, "GetTagged", hw_luau_cfunc_val(cs_get_tagged_fn));
 		hw_luau_table_set_str(vm, sp, "GetTags", hw_luau_cfunc_val(cs_get_tags_fn));
+		hw_luau_table_set_str(vm, sp, "GetInstanceAddedSignal", hw_luau_cfunc_val(cs_get_inst_added_sig_fn));
+		hw_luau_table_set_str(vm, sp, "GetInstanceRemovedSignal", hw_luau_cfunc_val(cs_get_inst_removed_sig_fn));
 	} else if (strcmp(sname, "DataStoreService") == 0) {
 		hw_luau_table_set_str(vm, sp, "GetDataStore", hw_luau_cfunc_val(dss_get_datastore_fn));
 		hw_luau_table_set_str(vm, sp, "GetOrderedDataStore", hw_luau_cfunc_val(dss_get_datastore_fn));
@@ -4740,13 +4971,48 @@ static void clear_inst_children(hw_luau_vm *vm, hw_luau_table *parent) {
 	}
 }
 
+static void pick_spawn_location_walk(hw_luau_table *node, int have_tc, double tc_num, hw_luau_table **team_match,
+                                     hw_luau_table **neutral_match, hw_luau_table **any_match, int depth) {
+	if (!node || depth > 32) return;
+	hw_luau_val chv = hw_luau_table_get_str(node, "_children");
+	if (chv.type != HW_LUAU_TABLE || !chv.as.t) return;
+	size_t len = hw_luau_table_len(chv.as.t);
+	for (size_t i = 1; i <= len; i++) {
+		hw_luau_val c = hw_luau_table_get_idx(chv.as.t, (int64_t)i);
+		if (c.type != HW_LUAU_TABLE || !c.as.t) continue;
+		hw_luau_val cn = hw_luau_table_get_str(c.as.t, "ClassName");
+		if (cn.type == HW_LUAU_STR && strcmp(hw_luau_str_data(cn.as.s), "SpawnLocation") == 0) {
+			if (!*any_match) *any_match = c.as.t;
+			hw_luau_val neut = inst_get_prop(c.as.t, "Neutral");
+			int is_neutral = (neut.type != HW_LUAU_BOOL || neut.as.b);
+			if (is_neutral && !*neutral_match) *neutral_match = c.as.t;
+			if (!is_neutral && have_tc && !*team_match) {
+				hw_luau_val stc = inst_get_prop(c.as.t, "TeamColor");
+				if (is_type(stc, "BrickColor") && tbl_num(stc.as.t, "Number", -1.0) == tc_num) {
+					*team_match = c.as.t;
+				}
+			}
+		}
+		pick_spawn_location_walk(c.as.t, have_tc, tc_num, team_match, neutral_match, any_match, depth + 1);
+	}
+}
+
 static hw_luau_table *spawn_character_and_starter(hw_luau_vm *vm, roblox_ctx *rc, hw_luau_table *plr,
                                                   const char *pname) {
 	double sx = 0.0, sy = 5.0, sz = 0.0;
-	hw_luau_val sp = find_which_isa(hw_luau_table_val(rc->workspace), "SpawnLocation", 1, 0);
-	if (sp.type == HW_LUAU_TABLE && sp.as.t) {
+	int have_tc = 0;
+	double tc_num = -1.0;
+	hw_luau_val ptc = inst_get_prop(plr, "TeamColor");
+	if (is_type(ptc, "BrickColor")) {
+		have_tc = 1;
+		tc_num = tbl_num(ptc.as.t, "Number", -1.0);
+	}
+	hw_luau_table *team_sp = NULL, *neut_sp = NULL, *any_sp = NULL;
+	pick_spawn_location_walk(rc->workspace, have_tc, tc_num, &team_sp, &neut_sp, &any_sp, 0);
+	hw_luau_table *chosen_sp = team_sp ? team_sp : (neut_sp ? neut_sp : any_sp);
+	if (chosen_sp) {
 		double sxyz[3];
-		if (hw_luau_roblox_get_part_pos(sp, sxyz) == 0) {
+		if (hw_luau_roblox_get_part_pos(hw_luau_table_val(chosen_sp), sxyz) == 0) {
 			sx = sxyz[0];
 			sy = sxyz[1] + 4.0;
 			sz = sxyz[2];
@@ -4816,8 +5082,8 @@ hw_luau_val hw_luau_roblox_add_player(hw_luau_vm *vm, uint64_t user_id, const ch
 	inst_set_prop(vm, plr, "LoadCharacter", hw_luau_cfunc_val(player_load_character_fn));
 	inst_set_prop(vm, plr, "Kick", hw_luau_cfunc_val(player_kick_fn));
 
-	hw_luau_table *backpack = make_instance(vm, "Folder", "Backpack");
-	hw_luau_table *pgui = make_instance(vm, "Folder", "PlayerGui");
+	hw_luau_table *backpack = make_instance(vm, "Backpack", "Backpack");
+	hw_luau_table *pgui = make_instance(vm, "PlayerGui", "PlayerGui");
 	if (backpack) {
 		set_instance_parent(vm, backpack, hw_luau_table_val(plr));
 		inst_set_prop(vm, plr, "Backpack", hw_luau_table_val(backpack));
@@ -4977,6 +5243,22 @@ hw_luau_err hw_luau_roblox_move_player(hw_luau_vm *vm, uint64_t user_id, double 
 		psize[2] = tbl_num(sz_v.as.t, "Z", 1.0);
 	}
 	return check_part_touches(vm, rc->workspace, chr_v.as.t, hrp_v.as.t, ppos, psize, touching_v.as.t, 0);
+}
+
+void hw_luau_roblox_set_place_id(hw_luau_vm *vm, uint64_t place_id) {
+	roblox_ctx *rc = get_ctx(vm);
+	if (!rc) return;
+	rc->place_id = place_id;
+	if (rc->game) inst_set_prop(vm, rc->game, "PlaceId", hw_luau_num((double)place_id));
+}
+
+hw_luau_err hw_luau_roblox_fire_chatted(hw_luau_vm *vm, uint64_t user_id, const char *msg) {
+	if (!vm || !msg) return HW_LUAU_ERR_INVALID;
+	hw_luau_val plr = hw_luau_roblox_find_player(vm, user_id);
+	if (plr.type != HW_LUAU_TABLE || !plr.as.t) return HW_LUAU_ERR_INVALID;
+	hw_luau_val sig = inst_get_prop(plr.as.t, "Chatted");
+	hw_luau_val args[2] = {str_val(vm, msg), hw_luau_nil()};
+	return signal_fire(vm, sig, args, 2);
 }
 
 hw_luau_err hw_luau_roblox_fire_click_detector(hw_luau_vm *vm, hw_luau_val detector, uint64_t user_id) {

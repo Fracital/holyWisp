@@ -1015,6 +1015,87 @@ static void test_wave10_waitforchild_and_equip(void) {
 	fflush(stdout);
 }
 
+static void test_wave13_features(void) {
+	// 1. Write DataStore in VM1, destroy VM1, verify reload in VM2.
+	const uint64_t test_place_id = 999913ULL;
+	hw_luau_vm *vm1 = hw_luau_vm_new(NULL);
+	CHECK(vm1 != NULL, "vm1 created");
+	CHECK_EQ(hw_luau_roblox_register(vm1), 0);
+	hw_luau_roblox_set_place_id(vm1, test_place_id);
+
+	const char *ds_write = "local ds = game:GetService('DataStoreService'):GetDataStore('Wave13Coins')\n"
+	                       "ds:SetAsync('p1', 100)\n"
+	                       "ds:IncrementAsync('p1', 25)\n"
+	                       "ds:SetAsync('name', 'Alice')\n"
+	                       "ds:SetAsync('rm', 7)\n"
+	                       "ds:RemoveAsync('rm')\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm1, ds_write, strlen(ds_write));
+	CHECK(rc == HW_LUAU_OK, "w13 ds_write failed: %s", hw_luau_vm_last_error(vm1));
+	hw_luau_vm_free(vm1);
+
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm2 created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+	hw_luau_roblox_set_place_id(vm, test_place_id);
+
+	const char *ds_read = "local ds = game:GetService('DataStoreService'):GetDataStore('Wave13Coins')\n"
+	                      "DS_COINS = ds:GetAsync('p1')\n"
+	                      "DS_NAME = ds:GetAsync('name')\n"
+	                      "DS_RM = ds:GetAsync('rm')\n";
+	rc = hw_luau_vm_exec(vm, ds_read, strlen(ds_read));
+	CHECK(rc == HW_LUAU_OK, "w13 ds_read failed: %s", hw_luau_vm_last_error(vm));
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "DS_COINS").as.n, 125.0, 1e-9), "DataStore coins persisted");
+	CHECK_STR(hw_luau_str_data(hw_luau_vm_get_global(vm, "DS_NAME").as.s), "Alice");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "DS_RM").type, HW_LUAU_NIL);
+
+	// 2. SpawnLocation TeamColor + Neutral matching, Backpack ClassName, UnequipTools, ForceField, Chatted.
+	const char *setup = "local spN = Instance.new('SpawnLocation', workspace)\n"
+	                    "spN.Neutral = true; spN.Position = Vector3.new(10, 0, 0)\n"
+	                    "local spR = Instance.new('SpawnLocation', workspace)\n"
+	                    "spR.Neutral = false; spR.TeamColor = BrickColor.new('Bright red')\n"
+	                    "spR.Position = Vector3.new(50, 0, 0)\n";
+	CHECK_EQ(hw_luau_vm_exec(vm, setup, strlen(setup)), HW_LUAU_OK);
+
+	hw_luau_val plr = hw_luau_roblox_add_player(vm, 1301, "ChatUser");
+	CHECK_EQ(plr.type, HW_LUAU_TABLE);
+
+	const char *checks = "local p = game.Players:FindFirstChild('ChatUser')\n"
+	                     "BP_CLS = p:FindFirstChildOfClass('Backpack') and 'Backpack' or 'nil'\n"
+	                     "PG_CLS = p:FindFirstChildOfClass('PlayerGui') and 'PlayerGui' or 'nil'\n"
+	                     "local bp = p:FindFirstChildOfClass('Backpack')\n"
+	                     "local tool = Instance.new('Tool', bp)\n"
+	                     "p.Character.Humanoid:EquipTool(tool)\n"
+	                     "p.Character.Humanoid:UnequipTools()\n"
+	                     "BACK_IN_BP = (tool.Parent == bp)\n"
+	                     "p.TeamColor = BrickColor.new('Bright red')\n"
+	                     "p:LoadCharacter()\n"
+	                     "RED_SPAWN_X = p.Character.HumanoidRootPart.Position.X\n"
+	                     "local ff = Instance.new('ForceField', p.Character)\n"
+	                     "p.Character.Humanoid:TakeDamage(80)\n"
+	                     "HP_WITH_FF = p.Character.Humanoid.Health\n"
+	                     "ff:Destroy()\n"
+	                     "p.Character.Humanoid:TakeDamage(80)\n"
+	                     "HP_NO_FF = p.Character.Humanoid.Health\n"
+	                     "CHAT_GOT = ''\n"
+	                     "p.Chatted:Connect(function(m) CHAT_GOT = m end)\n";
+	rc = hw_luau_vm_exec(vm, checks, strlen(checks));
+	CHECK(rc == HW_LUAU_OK, "w13 checks failed: %s", hw_luau_vm_last_error(vm));
+	CHECK_STR(hw_luau_str_data(hw_luau_vm_get_global(vm, "BP_CLS").as.s), "Backpack");
+	CHECK_STR(hw_luau_str_data(hw_luau_vm_get_global(vm, "PG_CLS").as.s), "PlayerGui");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "BACK_IN_BP").as.b, 1);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "RED_SPAWN_X").as.n, 50.0, 1e-9), "spawned at Bright red spawn");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "HP_WITH_FF").as.n, 100.0, 1e-9), "ForceField blocked damage");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "HP_NO_FF").as.n, 20.0, 1e-9), "damage applied after FF destroyed");
+
+	CHECK_EQ(hw_luau_roblox_fire_chatted(vm, 1301, "hello world"), HW_LUAU_OK);
+	CHECK_STR(hw_luau_str_data(hw_luau_vm_get_global(vm, "CHAT_GOT").as.s), "hello world");
+
+	hw_luau_vm_free(vm);
+	(void)remove("/tmp/holywisp-datastores/999913/Wave13Coins.json");
+	printf("ok wave13_features\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -1033,6 +1114,7 @@ int main(void) {
 	test_wave4_gameplay_apis();
 	test_wave6_gameplay_apis();
 	test_wave10_waitforchild_and_equip();
+	test_wave13_features();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;

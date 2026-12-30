@@ -344,10 +344,13 @@ typedef void (*hw_lobby_mutation_fn)(void *ctx, uint64_t lobby_id, const char *k
 int hw_lobby_orch_player_join(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, const char *name);
 int hw_lobby_orch_player_leave(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id);
 int hw_lobby_orch_player_respawn(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id);
+int hw_lobby_orch_player_chat(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, const char *message);
 int hw_lobby_orch_player_move(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, float x, float y, float z,
                               float yaw);
 int hw_lobby_orch_fire_remote(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t remote_ref,
                               const char *remote_name, const char *args_json);
+int hw_lobby_orch_remote_event(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, const char *remote_name,
+                               const char *args_json);
 int hw_lobby_orch_invoke_remote_func(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t remote_ref,
                                      const char *remote_name, const char *args_json, char *out_json, size_t out_cap);
 int hw_lobby_orch_fire_tool_activated(hw_lobby_orch *orch, uint64_t lobby_id, uint64_t user_id, int32_t tool_ref,
