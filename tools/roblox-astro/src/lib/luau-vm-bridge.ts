@@ -2506,6 +2506,10 @@ do
         if inst:IsA('Seat') then
           rawset(inst, 'Sit', function(self, humanoid)
             if type(humanoid) ~= 'table' then return end
+            local prevOcc = self.Occupant
+            if type(prevOcc) == 'table' and prevOcc ~= humanoid then
+              prevOcc.Sit = false
+            end
             self.Occupant = humanoid
             humanoid.Sit = true
           end)
