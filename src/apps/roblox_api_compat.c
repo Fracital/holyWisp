@@ -2771,6 +2771,10 @@ static int append_catalog_detail(hw_buf *b, int64_t id, const char *item_type) {
 }
 
 static int handle_catalog_items_details(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	if (req->method && strcasecmp(req->method, "GET") != 0 && strcasecmp(req->method, "HEAD") != 0 &&
+	    strcasecmp(req->method, "POST") != 0) {
+		return resp_send_roblox_error(resp, 405, 0, "Method not allowed.", 0, 0, NULL, is_head);
+	}
 	int64_t ids[COMPAT_MAX_BATCH_REQ];
 	size_t id_count = 0;
 

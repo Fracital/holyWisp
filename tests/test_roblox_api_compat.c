@@ -1114,6 +1114,19 @@ static void test_emotes_and_privacy_settings(void) {
 	                "\"success\":true");
 	expect_json_200(reg, "DELETE", "/toolbox-service/v1/voting/assets/1818/vote", NULL, NULL, "\"success\":true");
 
+	// 34. Probe #30 (#3273): TRACE /v1/catalog/items/details must return 405.
+	{
+		hw_app_http_req treq;
+		memset(&treq, 0, sizeof(treq));
+		treq.method = "TRACE";
+		treq.path = "/v1/catalog/items/details";
+		hw_app_http_resp tresp;
+		hw_app_http_resp_init(&tresp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &treq, &tresp), 1);
+		CHECK_EQ(tresp.status, 405);
+		hw_app_http_resp_free(&tresp);
+	}
+
 	hw_roblox_api_compat_set_session_lookup(NULL);
 	hw_app_registry_free(reg);
 	printf("ok emotes_and_privacy_settings\n");
