@@ -3218,6 +3218,26 @@ do
       if lighting.ShadowSoftness == nil then lighting.ShadowSoftness = 0.2 end
       if lighting.EnvironmentDiffuseScale == nil then lighting.EnvironmentDiffuseScale = 1 end
       if lighting.EnvironmentSpecularScale == nil then lighting.EnvironmentSpecularScale = 1 end
+      if lighting.ColorShift_Top == nil and Color3 then lighting.ColorShift_Top = Color3.new(0, 0, 0) end
+      if lighting.ColorShift_Bottom == nil and Color3 then lighting.ColorShift_Bottom = Color3.new(0, 0, 0) end
+      if lighting.Technology == nil and Enum and Enum.Technology then lighting.Technology = Enum.Technology.ShadowMap end
+      if lighting.GetSunDirection == nil then
+        lighting.GetSunDirection = function(self)
+          local hours = tonumber(self.ClockTime) or 14
+          local lat = math.rad(tonumber(self.GeographicLatitude) or 0)
+          local angle = ((hours - 6) / 24) * 2 * math.pi
+          local x = math.cos(angle)
+          local y = math.sin(angle) * math.cos(lat)
+          local z = math.sin(angle) * math.sin(lat)
+          local v = Vector3.new(x, y, z)
+          return v.Magnitude > 1e-6 and v.Unit or Vector3.new(0, 1, 0)
+        end
+      end
+      if lighting.GetMoonDirection == nil then
+        lighting.GetMoonDirection = function(self)
+          return -self:GetSunDirection()
+        end
+      end
       if lighting.GetMinutesAfterMidnight == nil then
         lighting.GetMinutesAfterMidnight = function(self)
           return (tonumber(self.ClockTime) or 14) * 60

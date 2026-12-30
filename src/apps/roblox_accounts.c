@@ -2694,6 +2694,7 @@ static int handle_otp_send(ra_state *st, const hw_app_http_req *req, hw_app_http
 	    json_get_str(body_str, "username", identifier, sizeof(identifier)) != 0) {
 		(void)json_get_str(body_str, "cvalue", identifier, sizeof(identifier));
 	}
+	ra_secure_zero(body_str, sizeof(body_str));
 	ra_trim_ascii(identifier);
 	if (!identifier[0] || (!ra_valid_email(identifier) && strlen(identifier) > 64)) {
 		resp_auth_error(resp, 400, 0, "InvalidRequest", "INVALID_REQUEST", "Enter a valid username or email.");
@@ -3279,8 +3280,10 @@ static int handle_quick_approve(ra_state *st, const hw_app_http_req *req, hw_app
 
 	char raw_code[64] = "";
 	char code[RA_QUICK_CODE_LEN + 1] = "";
-	if (json_get_str(body_str, "code", raw_code, sizeof(raw_code)) != 0 ||
-	    ra_quick_normalize_code(raw_code, code) != 0) {
+	int parsed = (json_get_str(body_str, "code", raw_code, sizeof(raw_code)) == 0 &&
+	              ra_quick_normalize_code(raw_code, code) == 0);
+	ra_secure_zero(body_str, sizeof(body_str));
+	if (!parsed) {
 		resp_auth_error(resp, 400, 0, "CodeInvalid", "CodeInvalid", "Enter a valid 6-character Quick Sign-in code.");
 		return 1;
 	}

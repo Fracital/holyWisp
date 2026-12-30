@@ -6,105 +6,792 @@ interface Props {
 }
 
 const { activePath = '/home' } = Astro.props;
-const isActive = (href: string) => activePath === href || (href !== '/' && activePath.startsWith(`${href}/`));
+
+const normalizePath = (p: string) => {
+  const clean = (p || '/').split('?')[0].split('#')[0].replace(/\/+$/, '');
+  return clean || '/';
+};
+
+const currentPath = normalizePath(activePath);
+
+const matchesPrefix = (href: string) => {
+  const norm = normalizePath(href);
+  if (norm === '/') return currentPath === '/';
+  return currentPath === norm || currentPath.startsWith(`${norm}/`);
+};
+
+const isRouteActive = (key: string) => {
+  switch (key) {
+    case 'charts':
+      return matchesPrefix('/charts') || matchesPrefix('/games') || matchesPrefix('/search/experiences');
+    case 'catalog':
+      return matchesPrefix('/catalog') || matchesPrefix('/bundles') || matchesPrefix('/search/catalog');
+    case 'create':
+      return matchesPrefix('/create') || matchesPrefix('/studio') || matchesPrefix('/studioc') || matchesPrefix('/studiomac') || matchesPrefix('/studiowin');
+    case 'home':
+      return currentPath === '/home' || currentPath === '/';
+    case 'profile':
+      return currentPath.includes('/profile');
+    case 'messages':
+      return matchesPrefix('/my/messages');
+    case 'friends':
+      return matchesPrefix('/users/friends') || matchesPrefix('/search/users');
+    case 'party':
+      return matchesPrefix('/party');
+    case 'avatar':
+      return matchesPrefix('/my/avatar');
+    case 'inventory':
+      return matchesPrefix('/inventory') || matchesPrefix('/users/inventory');
+    case 'trades':
+      return matchesPrefix('/trades');
+    case 'communities':
+      return matchesPrefix('/communities') || matchesPrefix('/groups') || matchesPrefix('/search/groups');
+    case 'tix':
+      return matchesPrefix('/tix');
+    case 'robux':
+      return matchesPrefix('/robux');
+    case 'transactions':
+      return matchesPrefix('/transactions');
+    case 'blog':
+      return matchesPrefix('/info/blog');
+    case 'giftcards':
+      return matchesPrefix('/giftcards') || matchesPrefix('/redeem');
+    default:
+      return matchesPrefix(key);
+  }
+};
 ---
 <aside id="rbx-sidebar" class="rbx-sidebar" data-open="false" aria-label="Sidebar navigation">
+  <div class="rbx-sidebar-toolbar">
+    <span class="rbx-sidebar-toolbar-label">Navigation</span>
+    <button
+      id="rbx-sidebar-collapse-btn"
+      type="button"
+      class="rbx-sidebar-collapse-btn"
+      aria-label="Collapse sidebar"
+      aria-expanded="true"
+      aria-controls="rbx-sidebar"
+      title="Collapse sidebar"
+    >
+      <RobloxIcon name="chevron-left" size={16} />
+    </button>
+  </div>
+
   <ul class="rbx-sidebar-nav rbx-sidebar-mobile-links" aria-label="Primary navigation">
     <li>
-      <a href="/charts" class="rbx-sidebar-link" aria-current={isActive('/charts') ? 'page' : undefined}>
+      <a
+        href="/charts"
+        class="rbx-sidebar-link"
+        data-nav-key="charts"
+        title="Charts"
+        aria-current={isRouteActive('charts') ? 'page' : undefined}
+      >
         <RobloxIcon name="charts" size={24} />
-        <span>Charts</span>
+        <span class="rbx-sidebar-label">Charts</span>
       </a>
     </li>
     <li>
-      <a href="/catalog" class="rbx-sidebar-link" aria-current={isActive('/catalog') ? 'page' : undefined}>
+      <a
+        href="/catalog"
+        class="rbx-sidebar-link"
+        data-nav-key="catalog"
+        title="Marketplace"
+        aria-current={isRouteActive('catalog') ? 'page' : undefined}
+      >
         <RobloxIcon name="marketplace" size={24} />
-        <span>Marketplace</span>
+        <span class="rbx-sidebar-label">Marketplace</span>
       </a>
     </li>
     <li>
-      <a href="/create" class="rbx-sidebar-link" aria-current={isActive('/create') ? 'page' : undefined}>
+      <a
+        href="/create"
+        class="rbx-sidebar-link"
+        data-nav-key="create"
+        title="Create"
+        aria-current={isRouteActive('create') ? 'page' : undefined}
+      >
         <RobloxIcon name="create" size={24} />
-        <span>Create</span>
+        <span class="rbx-sidebar-label">Create</span>
       </a>
     </li>
   </ul>
 
-  <ul class="rbx-sidebar-nav">
+  <ul class="rbx-sidebar-nav" aria-label="Core navigation">
     <li>
-      <a href="/home" class="rbx-sidebar-link" aria-current={isActive('/home') ? 'page' : undefined}>
+      <a
+        href="/home"
+        class="rbx-sidebar-link"
+        data-nav-key="home"
+        title="Home"
+        aria-current={isRouteActive('home') ? 'page' : undefined}
+      >
         <RobloxIcon name="home" size={24} />
-        <span>Home</span>
+        <span class="rbx-sidebar-label">Home</span>
       </a>
     </li>
     <li>
-      <a id="rbx-sidebar-nav-profile" href="/login?next=/users/me/profile" class="rbx-sidebar-link" aria-current={activePath.includes('/profile') ? 'page' : undefined}>
+      <a
+        id="rbx-sidebar-nav-profile"
+        href="/login?next=/users/me/profile"
+        class="rbx-sidebar-link"
+        data-nav-key="profile"
+        title="Profile"
+        aria-current={isRouteActive('profile') ? 'page' : undefined}
+      >
         <RobloxIcon name="profile" size={24} />
-        <span>Profile</span>
+        <span class="rbx-sidebar-label">Profile</span>
       </a>
     </li>
     <li>
-      <a href="/my/messages" class="rbx-sidebar-link" aria-current={isActive('/my/messages') ? 'page' : undefined}>
+      <a
+        href="/my/messages"
+        class="rbx-sidebar-link"
+        data-nav-key="messages"
+        title="Messages"
+        aria-current={isRouteActive('messages') ? 'page' : undefined}
+      >
         <RobloxIcon name="messages" size={24} />
-        <span>Messages</span>
+        <span class="rbx-sidebar-label">Messages</span>
         <span id="rbx-msg-badge" class="rbx-nav-pill" hidden>0</span>
       </a>
     </li>
     <li>
-      <a href="/users/friends" class="rbx-sidebar-link" aria-current={isActive('/users/friends') ? 'page' : undefined}>
+      <a
+        href="/users/friends"
+        class="rbx-sidebar-link"
+        data-nav-key="friends"
+        title="Friends"
+        aria-current={isRouteActive('friends') ? 'page' : undefined}
+      >
         <RobloxIcon name="friends" size={24} />
-        <span>Friends</span>
+        <span class="rbx-sidebar-label">Friends</span>
+        <span id="rbx-friends-badge" class="rbx-nav-pill" hidden>0</span>
       </a>
     </li>
     <li>
-      <a href="/my/avatar" class="rbx-sidebar-link" aria-current={isActive('/my/avatar') ? 'page' : undefined}>
+      <a
+        href="/party"
+        class="rbx-sidebar-link"
+        data-nav-key="party"
+        title="Party"
+        aria-current={isRouteActive('party') ? 'page' : undefined}
+      >
+        <RobloxIcon name="chat" size={24} />
+        <span class="rbx-sidebar-label">Party</span>
+      </a>
+    </li>
+    <li>
+      <a
+        href="/my/avatar"
+        class="rbx-sidebar-link"
+        data-nav-key="avatar"
+        title="Avatar"
+        aria-current={isRouteActive('avatar') ? 'page' : undefined}
+      >
         <RobloxIcon name="avatar" size={24} />
-        <span>Avatar</span>
+        <span class="rbx-sidebar-label">Avatar</span>
       </a>
     </li>
     <li>
-      <a href="/inventory" class="rbx-sidebar-link" aria-current={isActive('/inventory') ? 'page' : undefined}>
+      <a
+        href="/inventory"
+        class="rbx-sidebar-link"
+        data-nav-key="inventory"
+        title="Inventory"
+        aria-current={isRouteActive('inventory') ? 'page' : undefined}
+      >
         <RobloxIcon name="inventory" size={24} />
-        <span>Inventory</span>
+        <span class="rbx-sidebar-label">Inventory</span>
       </a>
     </li>
     <li>
-      <a href="/trades" class="rbx-sidebar-link" aria-current={isActive('/trades') ? 'page' : undefined}>
+      <a
+        href="/trades"
+        class="rbx-sidebar-link"
+        data-nav-key="trades"
+        title="Trades"
+        aria-current={isRouteActive('trades') ? 'page' : undefined}
+      >
         <RobloxIcon name="trade" size={24} />
-        <span>Trade</span>
+        <span class="rbx-sidebar-label">Trades</span>
         <span id="rbx-trade-badge" class="rbx-nav-pill" hidden>0</span>
       </a>
     </li>
     <li>
-      <a href="/communities" class="rbx-sidebar-link" aria-current={isActive('/communities') || isActive('/groups') ? 'page' : undefined}>
+      <a
+        href="/communities"
+        class="rbx-sidebar-link"
+        data-nav-key="communities"
+        title="Communities"
+        aria-current={isRouteActive('communities') ? 'page' : undefined}
+      >
         <RobloxIcon name="groups" size={24} />
-        <span>Communities</span>
+        <span class="rbx-sidebar-label">Communities</span>
+      </a>
+    </li>
+  </ul>
+
+  <div class="rbx-sidebar-divider" role="separator" aria-hidden="true"></div>
+
+  <div class="rbx-sidebar-section-label">Economy</div>
+  <ul class="rbx-sidebar-nav" aria-label="Economy navigation">
+    <li>
+      <a
+        href="/tix"
+        class="rbx-sidebar-link"
+        data-nav-key="tix"
+        title="Tix"
+        aria-current={isRouteActive('tix') ? 'page' : undefined}
+      >
+        <RobloxIcon name="star" size={24} />
+        <span class="rbx-sidebar-label">Tix</span>
+        <span id="rbx-tix-badge" class="rbx-nav-pill rbx-nav-pill-success" hidden>Daily</span>
       </a>
     </li>
     <li>
-      <a href="/transactions" class="rbx-sidebar-link" aria-current={isActive('/transactions') ? 'page' : undefined}>
+      <a
+        href="/robux"
+        class="rbx-sidebar-link"
+        data-nav-key="robux"
+        title="Robux"
+        aria-current={isRouteActive('robux') ? 'page' : undefined}
+      >
+        <RobloxIcon name="robux-filled" size={24} />
+        <span class="rbx-sidebar-label">Robux</span>
+        <span id="rbx-sidebar-robux-badge" class="rbx-nav-pill rbx-nav-pill-muted" hidden>0</span>
+      </a>
+    </li>
+    <li>
+      <a
+        href="/transactions"
+        class="rbx-sidebar-link"
+        data-nav-key="transactions"
+        title="Transactions"
+        aria-current={isRouteActive('transactions') ? 'page' : undefined}
+      >
         <RobloxIcon name="wallet" size={24} />
-        <span>Transactions</span>
+        <span class="rbx-sidebar-label">Transactions</span>
       </a>
     </li>
+  </ul>
+
+  <div class="rbx-sidebar-divider" role="separator" aria-hidden="true"></div>
+
+  <ul class="rbx-sidebar-nav rbx-sidebar-secondary" aria-label="More navigation">
     <li>
-      <a href="/info/blog" class="rbx-sidebar-link" aria-current={isActive('/info/blog') ? 'page' : undefined}>
-        <RobloxIcon name="blog" size={24} />
-        <span>Blog</span>
-      </a>
-    </li>
-    <li>
-      <a href="/giftcards" class="rbx-sidebar-link" aria-current={isActive('/giftcards') ? 'page' : undefined}>
+      <a
+        href="/giftcards"
+        class="rbx-sidebar-link"
+        data-nav-key="giftcards"
+        title="Gift Cards"
+        aria-current={isRouteActive('giftcards') ? 'page' : undefined}
+      >
         <RobloxIcon name="giftcards" size={24} />
-        <span>Gift Cards</span>
+        <span class="rbx-sidebar-label">Gift Cards</span>
       </a>
     </li>
     <li>
-      <a href="/robux" class="rbx-sidebar-link" aria-current={isActive('/robux') ? 'page' : undefined}>
-        <RobloxIcon name="premium" size={24} />
-        <span>Premium</span>
+      <a
+        href="/info/blog"
+        class="rbx-sidebar-link"
+        data-nav-key="blog"
+        title="Blog"
+        aria-current={isRouteActive('blog') ? 'page' : undefined}
+      >
+        <RobloxIcon name="blog" size={24} />
+        <span class="rbx-sidebar-label">Blog</span>
       </a>
     </li>
   </ul>
 </aside>
 <div id="rbx-sidebar-backdrop" class="rbx-sidebar-backdrop" data-open="false" aria-hidden="true"></div>
+
+<style is:global>
+  .rbx-sidebar {
+    background: var(--rbx-bg, #ffffff);
+    border-right: 1px solid var(--rbx-border, #e3e5e8);
+    gap: 8px;
+    transition:
+      width var(--time-200, 200ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1)),
+      padding var(--time-200, 200ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1));
+  }
+
+  .rbx-shell-main {
+    transition: margin-left var(--time-200, 200ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1));
+  }
+
+  .rbx-sidebar-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 2px 4px 6px;
+    min-height: 28px;
+  }
+
+  .rbx-sidebar-toolbar-label,
+  .rbx-sidebar-section-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--rbx-text-muted, #606162);
+    user-select: none;
+  }
+
+  .rbx-sidebar-section-label {
+    padding: 2px 6px 0;
+  }
+
+  .rbx-sidebar-collapse-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--rbx-text-muted, #606162);
+    cursor: pointer;
+    transition:
+      background-color var(--time-100, 100ms) var(--ease-linear, linear),
+      color var(--time-100, 100ms) var(--ease-linear, linear),
+      transform var(--time-200, 200ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1));
+  }
+
+  .rbx-sidebar-collapse-btn:hover {
+    background: var(--rbx-pill-hover, #f2f4f5);
+    color: var(--color-content-emphasis, #202227);
+  }
+
+  .rbx-sidebar-collapse-btn:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: 2px;
+  }
+
+  .rbx-sidebar-divider {
+    height: 1px;
+    background: var(--rbx-border, #e3e5e8);
+    margin: 4px 4px;
+    flex-shrink: 0;
+  }
+
+  .rbx-sidebar-link {
+    position: relative;
+    padding: 0 8px 0 8px;
+    text-decoration: none;
+    color: var(--color-content-emphasis, #202227);
+  }
+
+  .rbx-sidebar-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rbx-sidebar-link[aria-current='page'] {
+    background: var(--rbx-pill-hover, #f2f4f5);
+    color: var(--color-content-emphasis, #202227);
+  }
+
+  .rbx-sidebar-link[aria-current='page']::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--rbx-accent, #335fff);
+  }
+
+  .rbx-sidebar-link:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: -2px;
+  }
+
+  .rbx-sidebar-link .rbx-nav-pill {
+    flex-shrink: 0;
+    min-width: 20px;
+    text-align: center;
+    line-height: 1.4;
+    padding: 1px 6px;
+    border-radius: var(--rbx-radius-pill, 9999px);
+    background: var(--rbx-accent, #335fff);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .rbx-sidebar-link .rbx-nav-pill-success {
+    background: #008444;
+    color: #ffffff;
+  }
+
+  .rbx-sidebar-link .rbx-nav-pill-muted {
+    background: var(--rbx-surface, #f7f7f8);
+    color: var(--rbx-text-secondary, #494d5a);
+    border: 1px solid var(--rbx-border, #e3e5e8);
+  }
+
+  :root[data-theme='dark'] .rbx-sidebar {
+    background: var(--rbx-bg, #191b1d);
+    border-right-color: var(--rbx-border, #393b3d);
+  }
+
+  :root[data-theme='dark'] .rbx-sidebar-mobile-links {
+    border-bottom-color: var(--rbx-border, #393b3d);
+  }
+
+  :root[data-theme='dark'] .rbx-sidebar-divider {
+    background: var(--rbx-border, #393b3d);
+  }
+
+  :root[data-theme='dark'] .rbx-sidebar-link {
+    color: var(--color-content-emphasis, #f7f7f8);
+  }
+
+  :root[data-theme='dark'] .rbx-sidebar-link:hover,
+  :root[data-theme='dark'] .rbx-sidebar-link[aria-current='page'] {
+    background: var(--rbx-pill-hover, #323539);
+    color: var(--color-content-emphasis, #f7f7f8);
+  }
+
+  :root[data-theme='dark'] .rbx-sidebar-collapse-btn:hover {
+    background: var(--rbx-pill-hover, #323539);
+    color: var(--color-content-emphasis, #f7f7f8);
+  }
+
+  :root[data-theme='dark'] .rbx-sidebar-link .rbx-nav-pill-success {
+    background: #00a25a;
+    color: #0b1912;
+  }
+
+  :root[data-theme='dark'] .rbx-sidebar-link .rbx-nav-pill-muted {
+    background: var(--rbx-surface-raised, #2b2d30);
+    color: var(--rbx-text-secondary, #d5d7dd);
+    border-color: var(--rbx-border, #393b3d);
+  }
+
+  @media (min-width: 992px) {
+    html[data-sidebar-collapsed='true'] .rbx-sidebar {
+      width: 64px;
+      padding: 12px 8px;
+      align-items: center;
+    }
+
+    html[data-sidebar-collapsed='true'] .rbx-shell-main {
+      margin-left: 64px;
+    }
+
+    html[data-sidebar-collapsed='true'] .rbx-sidebar-toolbar {
+      justify-content: center;
+      padding: 0 0 4px;
+      width: 100%;
+    }
+
+    html[data-sidebar-collapsed='true'] .rbx-sidebar-toolbar-label,
+    html[data-sidebar-collapsed='true'] .rbx-sidebar-section-label,
+    html[data-sidebar-collapsed='true'] .rbx-sidebar-label {
+      display: none;
+    }
+
+    html[data-sidebar-collapsed='true'] .rbx-sidebar-collapse-btn {
+      transform: rotate(180deg);
+    }
+
+    html[data-sidebar-collapsed='true'] .rbx-sidebar-nav {
+      width: 100%;
+      align-items: center;
+    }
+
+    html[data-sidebar-collapsed='true'] .rbx-sidebar-nav li {
+      width: 100%;
+      display: flex;
+      justify-content: center;
+    }
+
+    html[data-sidebar-collapsed='true'] .rbx-sidebar-divider {
+      width: 32px;
+      margin: 4px auto;
+    }
+
+    html[data-sidebar-collapsed='true'] .rbx-sidebar-link {
+      justify-content: center;
+      width: 44px;
+      padding: 0;
+    }
+
+    html[data-sidebar-collapsed='true'] .rbx-sidebar-link .rbx-nav-pill {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      min-width: 8px;
+      width: 8px;
+      height: 8px;
+      padding: 0;
+      font-size: 0;
+      line-height: 0;
+      border: 1.5px solid var(--rbx-bg, #ffffff);
+    }
+
+    html[data-sidebar-collapsed='true'] .rbx-sidebar-link .rbx-nav-pill-muted {
+      display: none;
+    }
+  }
+
+  @media (max-width: 991px) {
+    .rbx-sidebar-toolbar {
+      display: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rbx-sidebar,
+    .rbx-shell-main,
+    .rbx-sidebar-collapse-btn {
+      transition-duration: 0.01ms !important;
+    }
+  }
+</style>
+
+<script is:inline>
+  (() => {
+    const STORAGE_KEY = 'rbx-sidebar-collapsed';
+    const root = document.documentElement;
+    const sidebar = document.getElementById('rbx-sidebar');
+    const backdrop = document.getElementById('rbx-sidebar-backdrop');
+    const collapseBtn = document.getElementById('rbx-sidebar-collapse-btn');
+    const menuToggle = document.getElementById('rbx-menu-toggle');
+
+    if (!sidebar) return;
+
+    const applyCollapsed = (collapsed) => {
+      if (collapsed) {
+        root.dataset.sidebarCollapsed = 'true';
+      } else {
+        delete root.dataset.sidebarCollapsed;
+      }
+      if (collapseBtn) {
+        collapseBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        collapseBtn.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
+        collapseBtn.setAttribute('title', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
+      }
+    };
+
+    try {
+      applyCollapsed(localStorage.getItem(STORAGE_KEY) === 'true');
+    } catch {
+      applyCollapsed(false);
+    }
+
+    collapseBtn?.addEventListener('click', () => {
+      const next = root.dataset.sidebarCollapsed !== 'true';
+      applyCollapsed(next);
+      try {
+        localStorage.setItem(STORAGE_KEY, next ? 'true' : 'false');
+      } catch {
+        // ignore storage errors
+      }
+    });
+
+    // Close mobile drawer after navigating
+    sidebar.querySelectorAll('.rbx-sidebar-link').forEach((link) => {
+      link.addEventListener('click', () => {
+        if (window.innerWidth <= 991 && sidebar.dataset.open === 'true') {
+          sidebar.dataset.open = 'false';
+          if (backdrop) {
+            backdrop.dataset.open = 'false';
+            backdrop.setAttribute('aria-hidden', 'true');
+          }
+          if (menuToggle) menuToggle.setAttribute('aria-expanded', 'false');
+          document.body.style.overflow = '';
+        }
+      });
+    });
+
+    // Client-side active route sync in case a page omits activePath
+    const normalizePath = (p) => {
+      const clean = String(p || '/').split('?')[0].split('#')[0].replace(/\/+$/, '');
+      return clean || '/';
+    };
+    const path = normalizePath(window.location.pathname);
+    const hasPrefix = (prefix) => path === prefix || path.startsWith(`${prefix}/`);
+    const routeMatchers = {
+      charts: () => hasPrefix('/charts') || hasPrefix('/games') || hasPrefix('/search/experiences'),
+      catalog: () => hasPrefix('/catalog') || hasPrefix('/bundles') || hasPrefix('/search/catalog'),
+      create: () => hasPrefix('/create') || hasPrefix('/studio') || hasPrefix('/studioc') || hasPrefix('/studiomac') || hasPrefix('/studiowin'),
+      home: () => path === '/home' || path === '/',
+      profile: () => path.includes('/profile'),
+      messages: () => hasPrefix('/my/messages'),
+      friends: () => hasPrefix('/users/friends') || hasPrefix('/search/users'),
+      party: () => hasPrefix('/party'),
+      avatar: () => hasPrefix('/my/avatar'),
+      inventory: () => hasPrefix('/inventory') || hasPrefix('/users/inventory'),
+      trades: () => hasPrefix('/trades'),
+      communities: () => hasPrefix('/communities') || hasPrefix('/groups') || hasPrefix('/search/groups'),
+      tix: () => hasPrefix('/tix'),
+      robux: () => hasPrefix('/robux'),
+      transactions: () => hasPrefix('/transactions'),
+      giftcards: () => hasPrefix('/giftcards') || hasPrefix('/redeem'),
+      blog: () => hasPrefix('/info/blog'),
+    };
+    sidebar.querySelectorAll('[data-nav-key]').forEach((el) => {
+      const key = el.getAttribute('data-nav-key') || '';
+      const fn = routeMatchers[key];
+      if (!fn) return;
+      if (fn()) {
+        el.setAttribute('aria-current', 'page');
+      } else {
+        el.removeAttribute('aria-current');
+      }
+    });
+
+    // Live badge helpers
+    const formatCompact = (n) => {
+      const num = Number(n) || 0;
+      if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(num >= 10_000_000 ? 0 : 1)}M`;
+      if (num >= 1_000) return `${(num / 1_000).toFixed(num >= 10_000 ? 0 : 1)}K`;
+      return String(Math.floor(num));
+    };
+
+    const setCountBadge = (id, count, singularLabel) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const num = Number(count) || 0;
+      if (num > 0) {
+        el.textContent = num > 99 ? '99+' : String(num);
+        el.setAttribute('aria-label', `${num} ${singularLabel}${num === 1 ? '' : 's'}`);
+        el.hidden = false;
+      } else {
+        el.textContent = '0';
+        el.removeAttribute('aria-label');
+        el.hidden = true;
+      }
+    };
+
+    const setTixBadge = (dailyAvailable) => {
+      const el = document.getElementById('rbx-tix-badge');
+      if (!el) return;
+      if (dailyAvailable) {
+        el.textContent = 'Daily';
+        el.setAttribute('aria-label', 'Daily Tix reward ready');
+        el.hidden = false;
+      } else {
+        el.removeAttribute('aria-label');
+        el.hidden = true;
+      }
+    };
+
+    const setRobuxBadge = (units) => {
+      const el = document.getElementById('rbx-sidebar-robux-badge');
+      if (!el) return;
+      const num = Number(units);
+      if (!Number.isFinite(num) || num < 0) {
+        el.hidden = true;
+        return;
+      }
+      el.textContent = formatCompact(num);
+      el.setAttribute('aria-label', `${num.toLocaleString()} Robux balance`);
+      el.hidden = false;
+    };
+
+    let rateLimitedUntil = 0;
+    let refreshing = false;
+
+    const fetchJson = async (url) => {
+      const res = await fetch(url, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      if (res.status === 429) {
+        const retrySec = Number(res.headers.get('Retry-After') || 30);
+        const waitMs = Number.isFinite(retrySec) && retrySec > 0 ? retrySec * 1000 : 30000;
+        rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + Math.min(waitMs, 120000));
+        return null;
+      }
+      if (!res.ok) return null;
+      return res.json();
+    };
+
+    const isAuthed = () => {
+      if (root.dataset.auth === 'authed') return true;
+      const sess = window.__RBX_SESSION__;
+      return Boolean(sess && (sess.userId || sess.username));
+    };
+
+    const clearLiveBadges = () => {
+      setCountBadge('rbx-friends-badge', 0, 'pending friend request');
+      setTixBadge(false);
+      const rbx = document.getElementById('rbx-sidebar-robux-badge');
+      if (rbx) rbx.hidden = true;
+    };
+
+    const refreshSidebarBadges = async () => {
+      if (refreshing || document.visibilityState !== 'visible') return;
+      if (Date.now() < rateLimitedUntil) return;
+      if (!isAuthed()) {
+        clearLiveBadges();
+        return;
+      }
+      refreshing = true;
+      try {
+        const [msgRes, tradeRes, reqRes, tixRes, balRes] = await Promise.allSettled([
+          fetchJson('/roblox/social/messages/unread-count'),
+          fetchJson('/roblox/market/trades/inbound/count'),
+          fetchJson('/roblox/social/friends/requests'),
+          fetchJson('/roblox/tix/balance'),
+          fetchJson('/roblox/market/balances/me?limit=1'),
+        ]);
+
+        if (msgRes.status === 'fulfilled' && msgRes.value && typeof msgRes.value.count === 'number') {
+          setCountBadge('rbx-msg-badge', msgRes.value.count, 'unread message');
+        }
+        if (tradeRes.status === 'fulfilled' && tradeRes.value && typeof tradeRes.value.count === 'number') {
+          setCountBadge('rbx-trade-badge', tradeRes.value.count, 'inbound trade');
+        }
+        if (reqRes.status === 'fulfilled' && reqRes.value) {
+          const items = Array.isArray(reqRes.value.data) ? reqRes.value.data : [];
+          setCountBadge('rbx-friends-badge', items.length, 'pending friend request');
+        }
+        if (tixRes.status === 'fulfilled' && tixRes.value) {
+          setTixBadge(Boolean(tixRes.value.dailyAvailable));
+        }
+        if (balRes.status === 'fulfilled' && balRes.value && typeof balRes.value.balanceUnits === 'number') {
+          setRobuxBadge(balRes.value.balanceUnits);
+        }
+      } finally {
+        refreshing = false;
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshSidebarBadges();
+      }
+    };
+
+    const onAccountClaimed = () => {
+      void refreshSidebarBadges();
+    };
+
+    const pollTimer = window.setInterval(() => {
+      void refreshSidebarBadges();
+    }, 60000);
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('rbx:account-claimed', onAccountClaimed);
+    window.addEventListener('pagehide', () => {
+      window.clearInterval(pollTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('rbx:account-claimed', onAccountClaimed);
+    });
+
+    // Delay initial badge pass slightly so shell.ts can apply auth state first
+    window.setTimeout(() => {
+      void refreshSidebarBadges();
+    }, 400);
+  })();
+</script>

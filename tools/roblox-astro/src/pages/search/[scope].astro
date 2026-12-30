@@ -1,12 +1,13 @@
 ---
 import Shell from '../../layouts/Shell.astro';
 
-const SCOPES = ['experiences', 'catalog', 'users', 'groups'] as const;
+const SCOPES = ['experiences', 'games', 'catalog', 'users', 'groups'] as const;
 type SearchScope = (typeof SCOPES)[number];
 
 export function getStaticPaths() {
   return [
     { params: { scope: 'experiences' } },
+    { params: { scope: 'games' } },
     { params: { scope: 'catalog' } },
     { params: { scope: 'users' } },
     { params: { scope: 'groups' } },
@@ -14,21 +15,24 @@ export function getStaticPaths() {
 }
 
 const { scope } = Astro.params as { scope: SearchScope };
+const canonicalScope = scope === 'games' ? 'experiences' : scope;
 const scopeLabels: Record<SearchScope, string> = {
   experiences: 'Experiences',
+  games: 'Experiences',
   catalog: 'Marketplace',
   users: 'People',
   groups: 'Communities',
 };
 const scopePlaceholders: Record<SearchScope, string> = {
   experiences: 'Search experiences by title or keyword...',
+  games: 'Search experiences by title or keyword...',
   catalog: 'Search Marketplace items, accessories, passes...',
   users: 'Search people by username or user ID...',
   groups: 'Search communities by name...',
 };
 ---
-<Shell title={`Search ${scopeLabels[scope]}`} activePath={`/search/${scope}`}>
-  <div id="search-page-root" class="rbx-search-page" data-scope={scope}>
+<Shell title={`Search ${scopeLabels[scope]}`} activePath={`/search/${canonicalScope}`}>
+  <div id="search-page-root" class="rbx-search-page" data-scope={canonicalScope}>
     <div class="rbx-page-header rbx-search-header">
       <div>
         <h1 class="rbx-page-title">Search {scopeLabels[scope]}</h1>
@@ -58,7 +62,7 @@ const scopePlaceholders: Record<SearchScope, string> = {
         class="rbx-tab"
         role="tab"
         data-scope-tab="experiences"
-        aria-selected={scope === 'experiences' ? 'true' : 'false'}
+        aria-selected={canonicalScope === 'experiences' ? 'true' : 'false'}
       >
         Experiences
       </a>

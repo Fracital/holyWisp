@@ -1,20 +1,783 @@
 ---
 ---
-<div id="rbx-search-dropdown" class="rbx-search-dropdown" role="listbox" data-open="false" aria-hidden="true">
-  <button type="button" class="rbx-search-scope-item" data-search-scope="experiences">
-    <span>Search "<strong data-search-query-echo></strong>" in Experiences</span>
-    <span class="rbx-search-scope-tag">Charts</span>
-  </button>
-  <button type="button" class="rbx-search-scope-item" data-search-scope="marketplace">
-    <span>Search "<strong data-search-query-echo></strong>" in Marketplace</span>
-    <span class="rbx-search-scope-tag">Catalog</span>
-  </button>
-  <button type="button" class="rbx-search-scope-item" data-search-scope="people">
-    <span>Search "<strong data-search-query-echo></strong>" in People</span>
-    <span class="rbx-search-scope-tag">Friends</span>
-  </button>
-  <button type="button" class="rbx-search-scope-item" data-search-scope="communities">
-    <span>Search "<strong data-search-query-echo></strong>" in Communities</span>
-    <span class="rbx-search-scope-tag">Groups</span>
-  </button>
+<div
+  id="rbx-search-dropdown"
+  class="rbx-search-dropdown"
+  role="listbox"
+  aria-label="Search suggestions"
+  data-open="false"
+  aria-hidden="true"
+>
+  <div class="rbx-search-section" role="group" aria-label="Search scopes">
+    <button
+      id="rbx-search-opt-experiences"
+      type="button"
+      class="rbx-search-scope-item"
+      role="option"
+      aria-selected="false"
+      tabindex="-1"
+      data-search-scope="experiences"
+    >
+      <span class="rbx-search-scope-label">
+        <svg class="rbx-search-item-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+          <rect x="2" y="3.5" width="12" height="9" rx="2"></rect>
+          <path d="M5.5 8h2M6.5 7v2M10.5 7.5h.01M11.5 9h.01" stroke-linecap="round"></path>
+        </svg>
+        <span class="rbx-search-item-text">Search &quot;<strong data-search-query-echo></strong>&quot; in Experiences</span>
+      </span>
+      <span class="rbx-search-scope-tag">Experiences</span>
+    </button>
+    <button
+      id="rbx-search-opt-marketplace"
+      type="button"
+      class="rbx-search-scope-item"
+      role="option"
+      aria-selected="false"
+      tabindex="-1"
+      data-search-scope="marketplace"
+    >
+      <span class="rbx-search-scope-label">
+        <svg class="rbx-search-item-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M3 5h10l-.8 7.2a1 1 0 0 1-1 .8H4.8a1 1 0 0 1-1-.8L3 5Z"></path>
+          <path d="M5.8 5V4a2.2 2.2 0 0 1 4.4 0v1" stroke-linecap="round"></path>
+        </svg>
+        <span class="rbx-search-item-text">Search &quot;<strong data-search-query-echo></strong>&quot; in Marketplace</span>
+      </span>
+      <span class="rbx-search-scope-tag">Catalog</span>
+    </button>
+    <button
+      id="rbx-search-opt-people"
+      type="button"
+      class="rbx-search-scope-item"
+      role="option"
+      aria-selected="false"
+      tabindex="-1"
+      data-search-scope="people"
+    >
+      <span class="rbx-search-scope-label">
+        <svg class="rbx-search-item-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+          <circle cx="8" cy="5.5" r="2.5"></circle>
+          <path d="M3 13a5 5 0 0 1 10 0" stroke-linecap="round"></path>
+        </svg>
+        <span class="rbx-search-item-text">Search &quot;<strong data-search-query-echo></strong>&quot; in People</span>
+      </span>
+      <span class="rbx-search-scope-tag">People</span>
+    </button>
+    <button
+      id="rbx-search-opt-communities"
+      type="button"
+      class="rbx-search-scope-item"
+      role="option"
+      aria-selected="false"
+      tabindex="-1"
+      data-search-scope="communities"
+    >
+      <span class="rbx-search-scope-label">
+        <svg class="rbx-search-item-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+          <circle cx="6" cy="5.5" r="2"></circle>
+          <circle cx="11" cy="6" r="1.6"></circle>
+          <path d="M2.2 12.8a3.8 3.8 0 0 1 7.6 0M10.2 12.8a2.8 2.8 0 0 1 3.6-2.2" stroke-linecap="round"></path>
+        </svg>
+        <span class="rbx-search-item-text">Search &quot;<strong data-search-query-echo></strong>&quot; in Communities</span>
+      </span>
+      <span class="rbx-search-scope-tag">Groups</span>
+    </button>
+  </div>
+
+  <div id="rbx-search-recent-section" class="rbx-search-recent-section" hidden>
+    <div class="rbx-search-section-head">
+      <span class="rbx-search-section-title">Recent searches</span>
+      <button
+        id="rbx-search-recent-clear"
+        type="button"
+        class="rbx-search-recent-clear"
+        aria-label="Clear recent searches"
+      >
+        Clear
+      </button>
+    </div>
+    <div id="rbx-search-recent-list" class="rbx-search-recent-list" role="group" aria-label="Recent searches"></div>
+  </div>
+
+  <div class="rbx-search-footer" aria-hidden="true">
+    <span class="rbx-search-hint"><kbd>&uarr;</kbd><kbd>&darr;</kbd> navigate</span>
+    <span class="rbx-search-hint"><kbd>Enter</kbd> search</span>
+    <span class="rbx-search-hint"><kbd>Esc</kbd> close</span>
+  </div>
 </div>
+
+<style is:global>
+  .rbx-search-dropdown {
+    max-height: min(420px, 70vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--rbx-surface-raised);
+    border-color: var(--rbx-border);
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-search-section {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .rbx-search-scope-item,
+  .rbx-search-recent-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-height: 36px;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: var(--rbx-radius-sm);
+    background: transparent;
+    text-align: left;
+    font-size: 13px;
+    line-height: 1.3;
+    color: var(--rbx-text-primary);
+    cursor: pointer;
+    transition:
+      background-color var(--time-100, 100ms) var(--ease-linear, linear),
+      color var(--time-100, 100ms) var(--ease-linear, linear);
+  }
+
+  .rbx-search-scope-item:hover,
+  .rbx-search-scope-item[data-active='true'],
+  .rbx-search-recent-row:hover,
+  .rbx-search-recent-row[data-active='true'] {
+    background: var(--rbx-pill-hover);
+  }
+
+  .rbx-search-scope-item[data-active='true'],
+  .rbx-search-recent-row[data-active='true'] {
+    box-shadow: inset 2px 0 0 var(--rbx-accent, #335fff);
+  }
+
+  .rbx-search-scope-item:focus-visible,
+  .rbx-search-recent-row:focus-visible,
+  .rbx-search-recent-clear:focus-visible,
+  .rbx-search-recent-remove:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: -2px;
+  }
+
+  .rbx-search-scope-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .rbx-search-item-icon {
+    flex: 0 0 auto;
+    color: var(--rbx-text-muted);
+  }
+
+  .rbx-search-item-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rbx-search-item-text strong {
+    font-weight: 700;
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-search-scope-tag {
+    flex: 0 0 auto;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--rbx-text-muted);
+    background: rgba(128, 128, 128, 0.1);
+  }
+
+  .rbx-search-recent-section {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--rbx-border);
+  }
+
+  .rbx-search-recent-section[hidden] {
+    display: none;
+  }
+
+  .rbx-search-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 10px 4px;
+  }
+
+  .rbx-search-section-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--rbx-text-muted);
+  }
+
+  .rbx-search-recent-clear {
+    border: 0;
+    background: transparent;
+    padding: 2px 6px;
+    border-radius: var(--rbx-radius-sm);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--rbx-text-muted);
+    cursor: pointer;
+  }
+
+  .rbx-search-recent-clear:hover {
+    background: var(--rbx-pill-hover);
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-search-recent-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .rbx-search-recent-row {
+    padding-right: 6px;
+  }
+
+  .rbx-search-recent-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .rbx-search-recent-query {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-search-recent-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+  }
+
+  .rbx-search-recent-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--rbx-text-muted);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .rbx-search-recent-remove:hover {
+    background: rgba(128, 128, 128, 0.22);
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-search-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 6px;
+    padding: 6px 10px 2px;
+    border-top: 1px solid var(--rbx-border);
+    font-size: 11px;
+    color: var(--rbx-text-muted);
+  }
+
+  .rbx-search-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .rbx-search-hint kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    border: 1px solid var(--rbx-border);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    background: var(--rbx-surface, transparent);
+    font-family: inherit;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    color: var(--rbx-text-primary);
+  }
+
+  :root[data-theme='dark'] .rbx-search-dropdown {
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), var(--rbx-shadow-md);
+  }
+
+  :root[data-theme='dark'] .rbx-search-scope-tag {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--rbx-text-muted);
+  }
+
+  :root[data-theme='dark'] .rbx-search-scope-item[data-active='true'],
+  :root[data-theme='dark'] .rbx-search-recent-row[data-active='true'] {
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  :root[data-theme='dark'] .rbx-search-recent-remove:hover {
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  :root[data-theme='dark'] .rbx-search-hint kbd {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.16);
+  }
+
+  @media (max-width: 640px) {
+    .rbx-search-footer {
+      display: none;
+    }
+  }
+</style>
+
+<script>
+  type SearchScopeKey = 'experiences' | 'marketplace' | 'people' | 'communities';
+
+  interface RecentSearchEntry {
+    q: string;
+    scope: SearchScopeKey;
+    ts: number;
+  }
+
+  const STORAGE_KEY = 'rbx-recent-searches-v1';
+  const MAX_RECENT = 8;
+  const MAX_QUERY_LEN = 120;
+
+  const SCOPE_META: Record<SearchScopeKey, { path: string; label: string }> = {
+    experiences: { path: '/search/experiences', label: 'Experiences' },
+    marketplace: { path: '/search/catalog', label: 'Catalog' },
+    people: { path: '/search/users', label: 'People' },
+    communities: { path: '/search/groups', label: 'Groups' },
+  };
+
+  function isValidScope(value: unknown): value is SearchScopeKey {
+    return (
+      value === 'experiences' ||
+      value === 'marketplace' ||
+      value === 'people' ||
+      value === 'communities'
+    );
+  }
+
+  function normalizeQuery(raw: string): string {
+    return raw.trim().slice(0, MAX_QUERY_LEN);
+  }
+
+  function detectCurrentScope(): SearchScopeKey {
+    const p = window.location.pathname;
+    if (p.startsWith('/search/catalog') || p.startsWith('/catalog')) return 'marketplace';
+    if (p.startsWith('/search/users') || p.startsWith('/users/friends')) return 'people';
+    if (p.startsWith('/search/groups') || p.startsWith('/communities')) return 'communities';
+    return 'experiences';
+  }
+
+  function buildSearchUrl(scope: SearchScopeKey, query: string): string {
+    const base = SCOPE_META[scope].path;
+    const clean = normalizeQuery(query);
+    return clean ? `${base}?q=${encodeURIComponent(clean)}` : base;
+  }
+
+  function loadRecentSearches(): RecentSearchEntry[] {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return [];
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const seen = new Set<string>();
+      const out: RecentSearchEntry[] = [];
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        if (typeof rec.q !== 'string' || !isValidScope(rec.scope)) continue;
+        const q = normalizeQuery(rec.q);
+        if (!q) continue;
+        const key = `${rec.scope}\u0000${q.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const ts = typeof rec.ts === 'number' && Number.isFinite(rec.ts) ? rec.ts : 0;
+        out.push({ q, scope: rec.scope, ts });
+        if (out.length >= MAX_RECENT) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  function saveRecentSearches(entries: RecentSearchEntry[]): void {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.slice(0, MAX_RECENT)));
+    } catch {
+      // Ignore storage quota or private-mode errors
+    }
+  }
+
+  function recordRecentSearch(query: string, scope: SearchScopeKey): void {
+    const clean = normalizeQuery(query);
+    if (!clean) return;
+    const lower = clean.toLowerCase();
+    const existing = loadRecentSearches().filter(
+      (entry) => !(entry.scope === scope && entry.q.toLowerCase() === lower),
+    );
+    existing.unshift({ q: clean, scope, ts: Date.now() });
+    saveRecentSearches(existing);
+  }
+
+  function removeRecentSearch(query: string, scope: SearchScopeKey): void {
+    const lower = query.toLowerCase();
+    const filtered = loadRecentSearches().filter(
+      (entry) => !(entry.scope === scope && entry.q.toLowerCase() === lower),
+    );
+    saveRecentSearches(filtered);
+  }
+
+  function clearAllRecentSearches(): void {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function initSearchDropdown(): void {
+    const dropdown = document.getElementById('rbx-search-dropdown');
+    const input = document.getElementById('rbx-global-search') as HTMLInputElement | null;
+    if (!dropdown || !input || dropdown.dataset.searchDdInit === 'true') return;
+    dropdown.dataset.searchDdInit = 'true';
+
+    const wrap = dropdown.closest('.rbx-search-wrap');
+    const queryEchoes = dropdown.querySelectorAll<HTMLElement>('[data-search-query-echo]');
+    const recentSection = document.getElementById('rbx-search-recent-section');
+    const recentList = document.getElementById('rbx-search-recent-list');
+    const clearBtn = document.getElementById('rbx-search-recent-clear');
+
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-controls', 'rbx-search-dropdown');
+    input.setAttribute('aria-expanded', 'false');
+
+    let activeIndex = -1;
+
+    const getOptions = (): HTMLElement[] => {
+      return Array.from(dropdown.querySelectorAll<HTMLElement>('[role="option"]')).filter(
+        (el) => !el.hidden && el.offsetParent !== null,
+      );
+    };
+
+    const setOpen = (open: boolean): void => {
+      dropdown.dataset.open = open ? 'true' : 'false';
+      dropdown.setAttribute('aria-hidden', open ? 'false' : 'true');
+      input.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (!open) {
+        activeIndex = -1;
+        input.removeAttribute('aria-activedescendant');
+        dropdown.querySelectorAll<HTMLElement>('[role="option"]').forEach((el) => {
+          el.dataset.active = 'false';
+          el.setAttribute('aria-selected', 'false');
+        });
+      }
+    };
+
+    const setActiveOption = (index: number): void => {
+      const options = getOptions();
+      if (options.length === 0) {
+        activeIndex = -1;
+        input.removeAttribute('aria-activedescendant');
+        return;
+      }
+      const wrapped = ((index % options.length) + options.length) % options.length;
+      activeIndex = wrapped;
+      options.forEach((el, i) => {
+        const isActive = i === wrapped;
+        el.dataset.active = isActive ? 'true' : 'false';
+        el.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        if (isActive) {
+          if (el.id) input.setAttribute('aria-activedescendant', el.id);
+          el.scrollIntoView({ block: 'nearest' });
+        }
+      });
+    };
+
+    const navigateTo = (scope: SearchScopeKey, query: string): void => {
+      const clean = normalizeQuery(query);
+      if (clean) recordRecentSearch(clean, scope);
+      setOpen(false);
+      window.location.href = buildSearchUrl(scope, clean);
+    };
+
+    const renderRecentSearches = (): number => {
+      if (!recentSection || !recentList) return 0;
+      const entries = loadRecentSearches();
+      if (entries.length === 0) {
+        recentSection.hidden = true;
+        recentList.replaceChildren();
+        return 0;
+      }
+      recentSection.hidden = false;
+      recentList.replaceChildren();
+      entries.forEach((entry, idx) => {
+        const row = document.createElement('div');
+        row.id = `rbx-search-recent-opt-${idx}`;
+        row.className = 'rbx-search-recent-row';
+        row.setAttribute('role', 'option');
+        row.setAttribute('aria-selected', 'false');
+        row.setAttribute('tabindex', '-1');
+        row.dataset.active = 'false';
+        row.dataset.recentQuery = entry.q;
+        row.dataset.recentScope = entry.scope;
+
+        const main = document.createElement('span');
+        main.className = 'rbx-search-recent-main';
+        main.innerHTML =
+          '<svg class="rbx-search-item-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"></circle><path d="M8 5v3l2 1.5" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
+
+        const querySpan = document.createElement('span');
+        querySpan.className = 'rbx-search-recent-query';
+        querySpan.textContent = entry.q;
+        main.appendChild(querySpan);
+
+        const meta = document.createElement('span');
+        meta.className = 'rbx-search-recent-meta';
+
+        const tag = document.createElement('span');
+        tag.className = 'rbx-search-scope-tag';
+        tag.textContent = SCOPE_META[entry.scope].label;
+        meta.appendChild(tag);
+
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'rbx-search-recent-remove';
+        removeBtn.setAttribute('aria-label', `Remove ${entry.q} from recent searches`);
+        removeBtn.dataset.recentRemove = 'true';
+        removeBtn.textContent = '\u00d7';
+        meta.appendChild(removeBtn);
+
+        row.appendChild(main);
+        row.appendChild(meta);
+
+        row.addEventListener('click', (e) => {
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('[data-recent-remove]')) {
+            e.preventDefault();
+            e.stopPropagation();
+            removeRecentSearch(entry.q, entry.scope);
+            const remaining = renderRecentSearches();
+            if (remaining === 0 && !normalizeQuery(input.value)) {
+              setOpen(false);
+            } else {
+              activeIndex = -1;
+              input.removeAttribute('aria-activedescendant');
+            }
+            return;
+          }
+          e.preventDefault();
+          navigateTo(entry.scope, entry.q);
+        });
+
+        recentList.appendChild(row);
+      });
+      return entries.length;
+    };
+
+    const syncDropdown = (): void => {
+      const q = normalizeQuery(input.value);
+      queryEchoes.forEach((span) => {
+        span.textContent = q || 'all';
+      });
+      const recentCount = renderRecentSearches();
+      const shouldOpen = q.length > 0 || recentCount > 0;
+      setOpen(shouldOpen);
+      if (shouldOpen && activeIndex >= 0) {
+        setActiveOption(activeIndex);
+      }
+    };
+
+    // Capture click on scope buttons before shell.ts legacy redirect handlers run
+    dropdown.addEventListener(
+      'click',
+      (e) => {
+        const target = e.target as HTMLElement | null;
+        const btn = target?.closest<HTMLButtonElement>('[data-search-scope]');
+        if (!btn) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const rawScope = btn.dataset.searchScope;
+        const scope: SearchScopeKey = isValidScope(rawScope) ? rawScope : 'experiences';
+        navigateTo(scope, input.value);
+      },
+      true,
+    );
+
+    clearBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      clearAllRecentSearches();
+      renderRecentSearches();
+      activeIndex = -1;
+      input.removeAttribute('aria-activedescendant');
+      if (!normalizeQuery(input.value)) {
+        setOpen(false);
+      }
+      input.focus({ preventScroll: true });
+    });
+
+    // Sync after shell.ts's bubble-phase input/focus handlers so recent searches stay visible when empty
+    input.addEventListener('input', () => {
+      activeIndex = -1;
+      input.removeAttribute('aria-activedescendant');
+      queueMicrotask(syncDropdown);
+    });
+    input.addEventListener('focus', () => {
+      queueMicrotask(syncDropdown);
+    });
+
+    // Capture keydown on input before shell.ts Enter redirect & dropdown.ts roving handlers
+    input.addEventListener(
+      'keydown',
+      (e) => {
+        const isOpen = dropdown.dataset.open === 'true';
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (!isOpen) syncDropdown();
+          setActiveOption(activeIndex + 1);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (!isOpen) syncDropdown();
+          const options = getOptions();
+          setActiveOption(activeIndex <= 0 ? options.length - 1 : activeIndex - 1);
+          return;
+        }
+        if (e.key === 'Escape') {
+          if (isOpen) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            setOpen(false);
+          }
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const options = isOpen ? getOptions() : [];
+          const active = activeIndex >= 0 ? options[activeIndex] : undefined;
+          if (active) {
+            const recentQ = active.dataset.recentQuery;
+            const recentScope = active.dataset.recentScope;
+            if (recentQ && isValidScope(recentScope)) {
+              navigateTo(recentScope, recentQ);
+              return;
+            }
+            const scopeAttr = active.dataset.searchScope;
+            if (isValidScope(scopeAttr)) {
+              navigateTo(scopeAttr, input.value);
+              return;
+            }
+          }
+          const q = normalizeQuery(input.value);
+          if (q) {
+            navigateTo(detectCurrentScope(), q);
+          }
+        }
+      },
+      true,
+    );
+
+    // Handle keyboard navigation when focus is directly inside the dropdown
+    dropdown.addEventListener(
+      'keydown',
+      (e) => {
+        const options = getOptions();
+        const currentEl = document.activeElement as HTMLElement | null;
+        const idx = currentEl ? options.indexOf(currentEl) : -1;
+
+        if (e.key === 'ArrowDown' && options.length > 0) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const next = (idx + 1) % options.length;
+          options[next].focus({ preventScroll: true });
+          setActiveOption(next);
+        } else if (e.key === 'ArrowUp' && options.length > 0) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const prev = (idx - 1 + options.length) % options.length;
+          options[prev].focus({ preventScroll: true });
+          setActiveOption(prev);
+        } else if (e.key === 'Home' && options.length > 0) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          options[0].focus({ preventScroll: true });
+          setActiveOption(0);
+        } else if (e.key === 'End' && options.length > 0) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          options[options.length - 1].focus({ preventScroll: true });
+          setActiveOption(options.length - 1);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setOpen(false);
+          input.focus({ preventScroll: true });
+        } else if (e.key === 'Enter' && currentEl?.getAttribute('role') === 'option') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          currentEl.click();
+        }
+      },
+      true,
+    );
+
+    // Close when clicking outside the search wrapper
+    document.addEventListener('click', (e) => {
+      if (dropdown.dataset.open !== 'true') return;
+      const target = e.target as Node | null;
+      if (wrap && target && wrap.contains(target)) return;
+      setOpen(false);
+    });
+
+    // Keep recent searches synced across tabs
+    window.addEventListener('storage', (e) => {
+      if (e.key !== STORAGE_KEY && e.key !== null) return;
+      const count = renderRecentSearches();
+      if (dropdown.dataset.open === 'true' && count === 0 && !normalizeQuery(input.value)) {
+        setOpen(false);
+      }
+    });
+
+    // Hydrate recent searches immediately so first focus is instant
+    renderRecentSearches();
+  }
+
+  initSearchDropdown();
+</script>

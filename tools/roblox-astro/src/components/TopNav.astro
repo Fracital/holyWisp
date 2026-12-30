@@ -44,7 +44,16 @@ const isActive = (prefix: string) => activePath === prefix || activePath.startsW
           </a>
         </li>
         <li>
-          <a href="/transactions" class="rbx-topnav-link" aria-current={isActive('/transactions') ? 'page' : undefined}>
+          <a href="/tix" class="rbx-topnav-link" aria-current={isActive('/tix') ? 'page' : undefined}>
+            Tix
+          </a>
+        </li>
+        <li>
+          <a
+            href="/robux"
+            class="rbx-topnav-link"
+            aria-current={isActive('/robux') || isActive('/transactions') ? 'page' : undefined}
+          >
             Robux
           </a>
         </li>
@@ -52,7 +61,7 @@ const isActive = (prefix: string) => activePath === prefix || activePath.startsW
     </nav>
   </div>
 
-  <div class="rbx-search-wrap">
+  <div class="rbx-search-wrap" role="search">
     <div class="rbx-search-box">
       <RobloxIcon name="search" size={16} class="rbx-search-icon" />
       <input
@@ -61,35 +70,129 @@ const isActive = (prefix: string) => activePath === prefix || activePath.startsW
         class="rbx-search-input"
         placeholder="Search"
         autocomplete="off"
+        spellcheck="false"
         aria-label="Search Roblox"
+        aria-autocomplete="list"
+        aria-controls="rbx-search-dropdown"
       />
+      <kbd id="rbx-search-kbd" class="rbx-search-kbd" aria-hidden="true">/</kbd>
+      <button
+        id="rbx-search-clear"
+        type="button"
+        class="rbx-search-clear"
+        aria-label="Clear search"
+        hidden
+      >
+        <RobloxIcon name="close" size={14} />
+      </button>
     </div>
     <SearchDropdown />
   </div>
 
   <div class="rbx-topnav-right">
-    <a href="/transactions" class="rbx-robux-pill" title="Robux Balance & Transactions">
+    <a
+      id="rbx-tix-pill"
+      href="/tix"
+      class="rbx-robux-pill rbx-tix-pill"
+      title="Tix Balance"
+      aria-label="Tix Balance"
+    >
+      <img class="rbx-tix-icon" src="/icons/roblox/tix.png" alt="" width="18" height="18" aria-hidden="true" />
+      <span id="rbx-tix-balance">0</span>
+    </a>
+
+    <a
+      id="rbx-robux-pill"
+      href="/robux"
+      class="rbx-robux-pill"
+      title="Robux Balance & Economy"
+      aria-label="Robux Balance"
+    >
       <RobloxIcon name="robux" size={18} />
       <span id="rbx-robux-balance">0</span>
     </a>
 
+    <a
+      href="/my/messages"
+      class="rbx-icon-btn rbx-topnav-authed-only rbx-topnav-msg-btn"
+      aria-label="Messages"
+      title="Messages"
+    >
+      <RobloxIcon name="messages" size={20} />
+      <span id="rbx-topnav-msg-badge" class="rbx-badge-count" hidden>0</span>
+    </a>
+
+    <button
+      id="rbx-topnav-chat-btn"
+      type="button"
+      class="rbx-icon-btn rbx-topnav-authed-only rbx-topnav-chat-btn"
+      aria-label="Toggle chat drawer"
+      aria-controls="rbx-chat-drawer"
+      aria-expanded="false"
+      title="Chat"
+    >
+      <RobloxIcon name="chat" size={20} />
+      <span id="rbx-topnav-chat-badge" class="rbx-badge-count" hidden>0</span>
+    </button>
+
     <div class="rbx-user-menu-wrap rbx-topnav-authed-only">
-      <button id="rbx-notif-btn" type="button" class="rbx-icon-btn" aria-label="Notifications" aria-haspopup="menu" aria-expanded="false" aria-controls="rbx-notif-popover" title="Notifications">
+      <button
+        id="rbx-notif-btn"
+        type="button"
+        class="rbx-icon-btn"
+        aria-label="Notifications"
+        aria-haspopup="menu"
+        aria-expanded="false"
+        aria-controls="rbx-notif-popover"
+        title="Notifications"
+      >
         <RobloxIcon name="notifications" size={20} />
         <span id="rbx-notif-badge" class="rbx-badge-count" hidden>0</span>
       </button>
       <div id="rbx-notif-popover" class="rbx-user-menu rbx-notif-popover" data-open="false" aria-hidden="true">
-        <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border-bottom:1px solid var(--rbx-border);font-weight:700;font-size:13px">
-          <span>Notifications</span>
-          <a href="/users/friends" style="font-size:11px;color:var(--color-content-link)">Friends</a>
+        <div class="rbx-notif-pop-header">
+          <span class="rbx-notif-pop-title">Notifications</span>
+          <div class="rbx-notif-pop-actions">
+            <button id="rbx-notif-mark-all" type="button" class="rbx-notif-pop-action">Mark all read</button>
+            <a href="/users/friends" class="rbx-notif-pop-link">Friends</a>
+          </div>
         </div>
-        <div id="rbx-notif-list" style="padding:6px;font-size:12px;color:var(--rbx-text-muted)">
+        <div id="rbx-notif-list" class="rbx-notif-pop-list">
           Sign in to view notifications.
+        </div>
+        <div class="rbx-notif-pop-footer">
+          <a href="/my/messages" class="rbx-notif-pop-footer-link">Messages</a>
+          <a href="/trades" class="rbx-notif-pop-footer-link">Trades</a>
+          <a href="/transactions" class="rbx-notif-pop-footer-link">Transactions</a>
         </div>
       </div>
     </div>
 
-    <a href="/my/account" class="rbx-icon-btn rbx-topnav-authed-only" aria-label="Settings" title="Account Settings">
+    <button
+      id="rbx-theme-toggle"
+      type="button"
+      class="rbx-icon-btn rbx-theme-toggle"
+      aria-label="Switch to dark theme"
+      aria-pressed="false"
+      title="Toggle theme"
+    >
+      <svg class="rbx-theme-icon rbx-theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z" />
+      </svg>
+      <svg class="rbx-theme-icon rbx-theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="5" />
+        <line x1="12" y1="1" x2="12" y2="3" />
+        <line x1="12" y1="21" x2="12" y2="23" />
+        <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
+        <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
+        <line x1="1" y1="12" x2="3" y2="12" />
+        <line x1="21" y1="12" x2="23" y2="12" />
+        <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
+        <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
+      </svg>
+    </button>
+
+    <a href="/my/account" class="rbx-icon-btn rbx-topnav-authed-only rbx-topnav-settings-btn" aria-label="Settings" title="Account Settings">
       <RobloxIcon name="settings" size={20} />
     </a>
 
@@ -99,17 +202,948 @@ const isActive = (prefix: string) => activePath === prefix || activePath.startsW
     </div>
 
     <div id="rbx-user-menu-wrap" class="rbx-user-menu-wrap" hidden>
-      <button id="rbx-user-pill" type="button" class="rbx-user-pill" aria-haspopup="menu" aria-expanded="false" aria-controls="rbx-user-menu">
+      <button
+        id="rbx-user-pill"
+        type="button"
+        class="rbx-user-pill"
+        aria-haspopup="menu"
+        aria-expanded="false"
+        aria-controls="rbx-user-menu"
+      >
         <span id="rbx-nav-avatar" class="rbx-avatar-mini"></span>
         <span id="rbx-nav-username">Account</span>
       </button>
-      <div id="rbx-user-menu" class="rbx-user-menu" role="menu" data-open="false" aria-hidden="true">
-        <a id="rbx-menu-profile-link" href="/users/1/profile" class="rbx-user-menu-item" role="menuitem">Profile</a>
-        <a href="/my/account" class="rbx-user-menu-item" role="menuitem">Settings</a>
-        <a href="/transactions" class="rbx-user-menu-item" role="menuitem">Transactions</a>
+      <div id="rbx-user-menu" class="rbx-user-menu rbx-account-dropdown" role="menu" data-open="false" aria-hidden="true">
+        <div class="rbx-user-menu-header">
+          <div id="rbx-menu-display-name" class="rbx-user-menu-display">Account</div>
+          <div id="rbx-menu-handle" class="rbx-user-menu-handle"></div>
+        </div>
+        <div class="rbx-user-menu-balances">
+          <a href="/robux" class="rbx-user-menu-bal-chip" title="Robux Balance">
+            <RobloxIcon name="robux" size={14} />
+            <span id="rbx-menu-robux-balance">0</span>
+          </a>
+          <a href="/tix" class="rbx-user-menu-bal-chip" title="Tix Balance">
+            <img class="rbx-tix-icon-sm" src="/icons/roblox/tix.png" alt="" width="14" height="14" aria-hidden="true" />
+            <span id="rbx-menu-tix-balance">0</span>
+          </a>
+        </div>
         <div class="rbx-user-menu-sep"></div>
-        <button id="rbx-logout-btn" type="button" class="rbx-user-menu-item" role="menuitem">Log Out</button>
+        <a id="rbx-menu-profile-link" href="/users/1/profile" class="rbx-user-menu-item" role="menuitem">Profile</a>
+        <a href="/my/avatar" class="rbx-user-menu-item" role="menuitem">Avatar</a>
+        <a href="/inventory" class="rbx-user-menu-item" role="menuitem">Inventory</a>
+        <a href="/my/messages" class="rbx-user-menu-item" role="menuitem">
+          <span>Messages</span>
+          <span id="rbx-menu-msg-pill" class="rbx-menu-count-pill" hidden>0</span>
+        </a>
+        <a href="/trades" class="rbx-user-menu-item" role="menuitem">
+          <span>Trades</span>
+          <span id="rbx-menu-trade-pill" class="rbx-menu-count-pill" hidden>0</span>
+        </a>
+        <a href="/transactions" class="rbx-user-menu-item" role="menuitem">Transactions</a>
+        <a href="/my/account" class="rbx-user-menu-item" role="menuitem">Settings</a>
+        <button id="rbx-menu-theme-toggle" type="button" class="rbx-user-menu-item" role="menuitem">
+          <span>Theme</span>
+          <span id="rbx-menu-theme-label" class="rbx-menu-theme-val">Light</span>
+        </button>
+        <div class="rbx-user-menu-sep"></div>
+        <button id="rbx-logout-btn" type="button" class="rbx-user-menu-item rbx-user-menu-logout" role="menuitem">Log Out</button>
       </div>
     </div>
   </div>
 </header>
+
+<script>
+  import { ChatApi, MarketApi, SocialApi, TixApi, Wave3Api, formatCompact } from '../lib/api';
+  import type { AccountSession } from '../lib/api';
+
+  const THEME_KEY = 'rbx-theme';
+  const CHAT_READ_KEY = 'rbx-chat-read-v1';
+  const SYNC_INTERVAL_MS = 60_000;
+  const VISIBILITY_THROTTLE_MS = 15_000;
+
+  let syncTimer: number | null = null;
+  let authObserver: MutationObserver | null = null;
+  let chatDrawerObserver: MutationObserver | null = null;
+  let lastSyncMs = 0;
+  let rateLimitUntilMs = 0;
+  let syncInFlight = false;
+  let markingAllRead = false;
+
+  function getCurrentTheme(): 'light' | 'dark' {
+    return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  }
+
+  function applyTheme(next: 'light' | 'dark', persist = true): void {
+    document.documentElement.dataset.theme = next;
+    if (persist) {
+      try {
+        localStorage.setItem(THEME_KEY, next);
+      } catch {
+        // ignore storage restrictions
+      }
+    }
+    const isDark = next === 'dark';
+    const btn = document.getElementById('rbx-theme-toggle');
+    if (btn) {
+      btn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+      btn.setAttribute('aria-label', isDark ? 'Switch to light theme' : 'Switch to dark theme');
+      btn.setAttribute('title', isDark ? 'Light mode' : 'Dark mode');
+    }
+    const menuLabel = document.getElementById('rbx-menu-theme-label');
+    if (menuLabel) menuLabel.textContent = isDark ? 'Dark' : 'Light';
+    window.dispatchEvent(new CustomEvent('rbx:theme-change', { detail: { theme: next } }));
+  }
+
+  function toggleTheme(): void {
+    applyTheme(getCurrentTheme() === 'dark' ? 'light' : 'dark', true);
+  }
+
+  function formatBadgeText(count: number): string {
+    if (count > 99) return '99+';
+    return String(count);
+  }
+
+  function setBadgeElement(id: string, count: number, label: string): void {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const safeCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    if (safeCount <= 0) {
+      el.hidden = true;
+      el.textContent = '0';
+      el.removeAttribute('title');
+      return;
+    }
+    el.textContent = formatBadgeText(safeCount);
+    el.title = `${safeCount} unread ${label}`;
+    el.hidden = false;
+  }
+
+  function setRobuxBalanceUI(units: number): void {
+    if (!Number.isFinite(units)) return;
+    const compact = formatCompact(units);
+    const full = `${Math.floor(units).toLocaleString()} Robux`;
+    const el = document.getElementById('rbx-robux-balance');
+    const menuEl = document.getElementById('rbx-menu-robux-balance');
+    const pill = document.getElementById('rbx-robux-pill');
+    if (el) el.textContent = compact;
+    if (menuEl) menuEl.textContent = compact;
+    if (pill) {
+      pill.title = `${full} - Economy Hub`;
+      pill.setAttribute('aria-label', full);
+    }
+  }
+
+  function setTixBalanceUI(units: number, dailyAvailable?: boolean): void {
+    if (!Number.isFinite(units)) return;
+    const compact = formatCompact(units);
+    const full = `${Math.floor(units).toLocaleString()} Tix`;
+    const el = document.getElementById('rbx-tix-balance');
+    const menuEl = document.getElementById('rbx-menu-tix-balance');
+    const pill = document.getElementById('rbx-tix-pill');
+    if (el) el.textContent = compact;
+    if (menuEl) menuEl.textContent = compact;
+    if (pill) {
+      if (typeof dailyAvailable === 'boolean') {
+        pill.dataset.dailyReady = dailyAvailable ? 'true' : 'false';
+      }
+      const ready = pill.dataset.dailyReady === 'true';
+      const label = ready ? `${full} (Daily claim ready)` : full;
+      pill.title = label;
+      pill.setAttribute('aria-label', label);
+    }
+  }
+
+  function hydrateAccountMenuHeader(sess?: AccountSession | null): void {
+    const win = window as unknown as {
+      __RBX_SESSION__?: AccountSession | null;
+      __RBX_SSR_SESSION__?: AccountSession | null;
+    };
+    const active = sess ?? win.__RBX_SESSION__ ?? win.__RBX_SSR_SESSION__ ?? null;
+    const displayEl = document.getElementById('rbx-menu-display-name');
+    const handleEl = document.getElementById('rbx-menu-handle');
+    if (!active || (!active.userId && !active.username)) {
+      if (displayEl) displayEl.textContent = 'Account';
+      if (handleEl) handleEl.textContent = '';
+      return;
+    }
+    const display = active.displayName || active.username || 'Account';
+    if (displayEl) displayEl.textContent = display;
+    if (handleEl) {
+      handleEl.textContent = active.username ? `@${active.username}` : '';
+    }
+  }
+
+  function readChatTsMap(): Record<string, number> {
+    try {
+      const raw = localStorage.getItem(CHAT_READ_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, number>;
+      }
+    } catch {
+      // ignore malformed storage
+    }
+    return {};
+  }
+
+  function computeUnreadChatCount(conversations: Array<{ id?: number; updatedAt?: number; unreadCount?: number }>): number {
+    const readMap = readChatTsMap();
+    let total = 0;
+    for (const c of conversations) {
+      if (typeof c.unreadCount === 'number' && Number.isFinite(c.unreadCount)) {
+        if (c.unreadCount > 0) total += c.unreadCount;
+        continue;
+      }
+      const id = c.id;
+      const updatedAt = typeof c.updatedAt === 'number' ? c.updatedAt : 0;
+      if (id !== undefined && updatedAt > 0) {
+        const lastRead = Number(readMap[String(id)] || 0);
+        if (updatedAt > lastRead) total += 1;
+      }
+    }
+    return total;
+  }
+
+  function isRateLimitedError(err: unknown): number {
+    if (!err || typeof err !== 'object') return 0;
+    const rec = err as { status?: number; retryAfterSec?: number; message?: string };
+    if (rec.status === 429 || (typeof rec.message === 'string' && rec.message.includes('429'))) {
+      return typeof rec.retryAfterSec === 'number' && rec.retryAfterSec > 0 ? rec.retryAfterSec : 60;
+    }
+    return 0;
+  }
+
+  async function syncBalancesAndBadges(force = false): Promise<void> {
+    if (document.documentElement.dataset.auth !== 'authed') return;
+    if (syncInFlight) return;
+    const now = Date.now();
+    if (now < rateLimitUntilMs) return;
+    if (!force && now - lastSyncMs < VISIBILITY_THROTTLE_MS) return;
+
+    syncInFlight = true;
+    lastSyncMs = now;
+    try {
+      const [balRes, tixRes, notifRes, msgRes, tradeRes, chatRes] = await Promise.allSettled([
+        MarketApi.balanceMe(1),
+        TixApi.balance(),
+        SocialApi.unreadNotifications(),
+        SocialApi.unreadMessages(),
+        MarketApi.inboundTradeCount(),
+        ChatApi.conversations(),
+      ]);
+
+      let backoffSec = 0;
+      for (const r of [balRes, tixRes, notifRes, msgRes, tradeRes, chatRes]) {
+        if (r.status === 'rejected') {
+          const sec = isRateLimitedError(r.reason);
+          if (sec > backoffSec) backoffSec = sec;
+        }
+      }
+      if (backoffSec > 0) {
+        rateLimitUntilMs = Date.now() + backoffSec * 1000;
+      }
+
+      if (balRes.status === 'fulfilled' && typeof balRes.value?.balanceUnits === 'number') {
+        setRobuxBalanceUI(balRes.value.balanceUnits);
+      }
+      if (tixRes.status === 'fulfilled' && typeof tixRes.value?.tixUnits === 'number') {
+        const dailyReady = Boolean((tixRes.value as { dailyAvailable?: boolean }).dailyAvailable);
+        setTixBalanceUI(tixRes.value.tixUnits, dailyReady);
+      }
+      if (notifRes.status === 'fulfilled' && typeof notifRes.value?.count === 'number') {
+        setBadgeElement('rbx-notif-badge', notifRes.value.count, 'notifications');
+      }
+      if (msgRes.status === 'fulfilled' && typeof msgRes.value?.count === 'number') {
+        const count = msgRes.value.count;
+        setBadgeElement('rbx-topnav-msg-badge', count, 'messages');
+        setBadgeElement('rbx-msg-badge', count, 'messages');
+        setBadgeElement('rbx-menu-msg-pill', count, 'messages');
+      }
+      if (tradeRes.status === 'fulfilled' && typeof tradeRes.value?.count === 'number') {
+        const count = tradeRes.value.count;
+        setBadgeElement('rbx-trade-badge', count, 'trade offers');
+        setBadgeElement('rbx-menu-trade-pill', count, 'trade offers');
+      }
+      if (chatRes.status === 'fulfilled' && Array.isArray(chatRes.value?.conversations)) {
+        const chatUnread = computeUnreadChatCount(
+          chatRes.value.conversations as Array<{ id?: number; updatedAt?: number; unreadCount?: number }>,
+        );
+        setBadgeElement('rbx-topnav-chat-badge', chatUnread, 'chats');
+      }
+    } finally {
+      syncInFlight = false;
+    }
+  }
+
+  function startSyncLoop(): void {
+    if (syncTimer !== null) return;
+    syncTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncBalancesAndBadges(false);
+      }
+    }, SYNC_INTERVAL_MS);
+  }
+
+  function stopSyncLoop(): void {
+    if (syncTimer !== null) {
+      window.clearInterval(syncTimer);
+      syncTimer = null;
+    }
+  }
+
+  function bindSearchEnhancements(): void {
+    const input = document.getElementById('rbx-global-search') as HTMLInputElement | null;
+    const clearBtn = document.getElementById('rbx-search-clear') as HTMLButtonElement | null;
+    const kbd = document.getElementById('rbx-search-kbd');
+    if (!input) return;
+
+    // Pre-fill global search input from URL ?q= on search/browse pages
+    try {
+      const path = window.location.pathname || '';
+      if (
+        !input.value &&
+        (path.startsWith('/search/') ||
+          path.startsWith('/charts') ||
+          path.startsWith('/catalog') ||
+          path.startsWith('/communities'))
+      ) {
+        const urlQ = new URLSearchParams(window.location.search).get('q');
+        if (urlQ && urlQ.trim()) input.value = urlQ.trim();
+      }
+    } catch {
+      // ignore invalid URL search strings
+    }
+
+    const syncSearchAffordances = () => {
+      const hasValue = input.value.length > 0;
+      if (clearBtn) clearBtn.hidden = !hasValue;
+      if (kbd) kbd.hidden = hasValue || document.activeElement === input;
+    };
+
+    input.addEventListener('input', syncSearchAffordances);
+    input.addEventListener('focus', syncSearchAffordances);
+    input.addEventListener('blur', syncSearchAffordances);
+    syncSearchAffordances();
+
+    clearBtn?.addEventListener('click', () => {
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      syncSearchAffordances();
+      input.focus();
+    });
+
+    // Global "/" shortcut to focus search bar
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key !== '/' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      const target = ev.target as HTMLElement | null;
+      const tag = target?.tagName || '';
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      const playOverlay = document.getElementById('rbx-play-overlay');
+      if (playOverlay && !playOverlay.hidden) return;
+      ev.preventDefault();
+      input.focus();
+      input.select();
+    });
+  }
+
+  function bindChatToggle(): void {
+    const chatBtn = document.getElementById('rbx-topnav-chat-btn');
+    if (!chatBtn) return;
+
+    const syncExpanded = () => {
+      const drawer = document.getElementById('rbx-chat-drawer');
+      const isOpen = drawer?.dataset.open === 'true';
+      chatBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      chatBtn.dataset.active = isOpen ? 'true' : 'false';
+    };
+
+    const drawerEl = document.getElementById('rbx-chat-drawer');
+    if (drawerEl && typeof MutationObserver !== 'undefined') {
+      chatDrawerObserver?.disconnect();
+      chatDrawerObserver = new MutationObserver(syncExpanded);
+      chatDrawerObserver.observe(drawerEl, { attributes: true, attributeFilter: ['data-open'] });
+    }
+
+    chatBtn.addEventListener('click', () => {
+      const drawer = document.getElementById('rbx-chat-drawer');
+      const header = document.getElementById('rbx-chat-header');
+      if (!drawer) {
+        window.location.href = '/my/messages';
+        return;
+      }
+      if (header) {
+        header.click();
+      } else {
+        const nextOpen = drawer.dataset.open !== 'true';
+        drawer.dataset.open = nextOpen ? 'true' : 'false';
+      }
+      syncExpanded();
+    });
+
+    syncExpanded();
+  }
+
+  function bindMarkAllNotificationsRead(): void {
+    const markAllBtn = document.getElementById('rbx-notif-mark-all') as HTMLButtonElement | null;
+    if (!markAllBtn) return;
+
+    markAllBtn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      if (markingAllRead) return;
+      markingAllRead = true;
+      markAllBtn.disabled = true;
+      const origText = markAllBtn.textContent || 'Mark all read';
+      markAllBtn.textContent = 'Marking...';
+      try {
+        const res = await Wave3Api.listNotifications();
+        const items = res.data || res.notifications || [];
+        const unread = items.filter((n) => !n.isRead && !n.read && typeof n.id === 'number');
+        if (unread.length > 0) {
+          await Promise.allSettled(unread.map((n) => Wave3Api.markNotificationRead(n.id)));
+        }
+        setBadgeElement('rbx-notif-badge', 0, 'notifications');
+        const listEl = document.getElementById('rbx-notif-list');
+        if (listEl) {
+          listEl.textContent = '';
+          const empty = document.createElement('div');
+          empty.style.padding = '8px';
+          empty.textContent = 'You are all caught up!';
+          listEl.appendChild(empty);
+        }
+        window.dispatchEvent(new CustomEvent('rbx:notifications-updated', { detail: { count: 0 } }));
+        window.rbxToast?.(
+          unread.length > 0 ? `Marked ${unread.length} notification${unread.length === 1 ? '' : 's'} as read.` : 'No unread notifications.',
+          'success',
+        );
+      } catch (err) {
+        window.rbxToast?.(err instanceof Error ? err.message : 'Unable to mark notifications read', 'error');
+      } finally {
+        markAllBtn.textContent = origText;
+        markAllBtn.disabled = false;
+        markingAllRead = false;
+      }
+    });
+  }
+
+  function initTopNav(): void {
+    // Sync initial theme button state
+    applyTheme(getCurrentTheme(), false);
+
+    document.getElementById('rbx-theme-toggle')?.addEventListener('click', toggleTheme);
+    document.getElementById('rbx-menu-theme-toggle')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      toggleTheme();
+    });
+
+    bindSearchEnhancements();
+    bindChatToggle();
+    bindMarkAllNotificationsRead();
+    hydrateAccountMenuHeader();
+
+    // Sync balances/badges when page loads authenticated
+    if (document.documentElement.dataset.auth === 'authed') {
+      void syncBalancesAndBadges(true);
+    }
+
+    startSyncLoop();
+
+    window.addEventListener('rbx:account-claimed', (ev) => {
+      const detail = (ev as CustomEvent<AccountSession>).detail;
+      hydrateAccountMenuHeader(detail);
+      void syncBalancesAndBadges(true);
+    });
+
+    window.addEventListener('rbx:tix-updated', (ev) => {
+      const detail = (ev as CustomEvent<{ tixUnits?: number; robuxUnits?: number }>).detail;
+      if (!detail) return;
+      if (typeof detail.tixUnits === 'number') setTixBalanceUI(detail.tixUnits);
+      if (typeof detail.robuxUnits === 'number') setRobuxBalanceUI(detail.robuxUnits);
+    });
+
+    window.addEventListener('rbx:robux-updated', (ev) => {
+      const detail = (ev as CustomEvent<{ balanceUnits?: number; robuxUnits?: number }>).detail;
+      const units = detail?.balanceUnits ?? detail?.robuxUnits;
+      if (typeof units === 'number') setRobuxBalanceUI(units);
+    });
+
+    window.addEventListener('rbx:balances-updated', () => {
+      void syncBalancesAndBadges(true);
+    });
+
+    window.addEventListener('rbx:notifications-updated', (ev) => {
+      const count = (ev as CustomEvent<{ count?: number }>).detail?.count;
+      if (typeof count === 'number') setBadgeElement('rbx-notif-badge', count, 'notifications');
+      else void syncBalancesAndBadges(true);
+    });
+
+    window.addEventListener('rbx:messages-updated', (ev) => {
+      const count = (ev as CustomEvent<{ count?: number }>).detail?.count;
+      if (typeof count === 'number') {
+        setBadgeElement('rbx-topnav-msg-badge', count, 'messages');
+        setBadgeElement('rbx-msg-badge', count, 'messages');
+        setBadgeElement('rbx-menu-msg-pill', count, 'messages');
+      } else {
+        void syncBalancesAndBadges(true);
+      }
+    });
+
+    window.addEventListener('rbx:chat-unread-updated', (ev) => {
+      const count = (ev as CustomEvent<{ count?: number }>).detail?.count;
+      if (typeof count === 'number') setBadgeElement('rbx-topnav-chat-badge', count, 'chats');
+      else void syncBalancesAndBadges(true);
+    });
+
+    window.addEventListener('rbx:trades-updated', (ev) => {
+      const count = (ev as CustomEvent<{ count?: number }>).detail?.count;
+      if (typeof count === 'number') {
+        setBadgeElement('rbx-trade-badge', count, 'trade offers');
+        setBadgeElement('rbx-menu-trade-pill', count, 'trade offers');
+      } else {
+        void syncBalancesAndBadges(true);
+      }
+    });
+
+    window.addEventListener('storage', (ev) => {
+      if (ev.key === THEME_KEY && (ev.newValue === 'dark' || ev.newValue === 'light')) {
+        applyTheme(ev.newValue, false);
+      } else if (ev.key === CHAT_READ_KEY) {
+        void syncBalancesAndBadges(false);
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        hydrateAccountMenuHeader();
+        void syncBalancesAndBadges(false);
+      }
+    });
+
+    // Observe data-auth transitions so header & balances hydrate immediately after shell.ts auth check
+    if (typeof MutationObserver !== 'undefined') {
+      authObserver?.disconnect();
+      authObserver = new MutationObserver(() => {
+        hydrateAccountMenuHeader();
+        if (document.documentElement.dataset.auth === 'authed') {
+          void syncBalancesAndBadges(true);
+        }
+      });
+      authObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-auth'] });
+    }
+
+    // Restore focus to trigger button when user menu or notification popover closes via Escape
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape') return;
+      const userMenu = document.getElementById('rbx-user-menu');
+      const notifPop = document.getElementById('rbx-notif-popover');
+      if (userMenu?.dataset.open === 'true' && userMenu.contains(document.activeElement)) {
+        document.getElementById('rbx-user-pill')?.focus();
+      } else if (notifPop?.dataset.open === 'true' && notifPop.contains(document.activeElement)) {
+        document.getElementById('rbx-notif-btn')?.focus();
+      }
+    });
+
+    window.addEventListener('pagehide', () => {
+      stopSyncLoop();
+      authObserver?.disconnect();
+      chatDrawerObserver?.disconnect();
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initTopNav, { once: true });
+  } else {
+    initTopNav();
+  }
+</script>
+
+<style is:global>
+  /* ---- TopNav Theme Toggle ---- */
+  .rbx-theme-toggle .rbx-theme-icon-sun {
+    display: none;
+  }
+
+  :root[data-theme='dark'] .rbx-theme-toggle .rbx-theme-icon-moon {
+    display: none;
+  }
+
+  :root[data-theme='dark'] .rbx-theme-toggle .rbx-theme-icon-sun {
+    display: block;
+  }
+
+  .rbx-topnav-chat-btn[data-active='true'] {
+    background: var(--rbx-pill-hover);
+    color: var(--rbx-accent, #335fff);
+  }
+
+  /* ---- Search Bar Clear & Shortcut Hint ---- */
+  .rbx-search-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--rbx-border);
+    background: var(--rbx-surface-raised, rgba(255, 255, 255, 0.7));
+    color: var(--rbx-text-muted);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    flex: 0 0 auto;
+    pointer-events: none;
+  }
+
+  .rbx-search-kbd[hidden] {
+    display: none;
+  }
+
+  .rbx-search-clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--rbx-text-muted);
+    cursor: pointer;
+    flex: 0 0 auto;
+  }
+
+  .rbx-search-clear:hover {
+    background: var(--rbx-pill-hover);
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-search-clear[hidden] {
+    display: none;
+  }
+
+  /* ---- Tix Daily Ready Indicator ---- */
+  #rbx-tix-pill {
+    position: relative;
+  }
+
+  #rbx-tix-pill[data-daily-ready='true']::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #00b06f;
+    box-shadow: 0 0 0 1.5px var(--rbx-surface, #ffffff);
+  }
+
+  :root[data-theme='dark'] #rbx-tix-pill[data-daily-ready='true']::after {
+    box-shadow: 0 0 0 1.5px var(--rbx-surface, #1f2226);
+  }
+
+  /* ---- Tix Icon Size in Menu ---- */
+  .rbx-tix-icon-sm {
+    display: block;
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+  }
+
+  /* ---- Notifications Popover Parity ---- */
+  .rbx-notif-pop-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--rbx-border);
+  }
+
+  .rbx-notif-pop-title {
+    font-weight: 700;
+    font-size: 13px;
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-notif-pop-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .rbx-notif-pop-action {
+    border: 0;
+    background: transparent;
+    padding: 2px 4px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--color-content-link, #335fff);
+    cursor: pointer;
+  }
+
+  .rbx-notif-pop-action:hover {
+    background: var(--rbx-pill-hover);
+  }
+
+  .rbx-notif-pop-action:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .rbx-notif-pop-link {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--color-content-link, #335fff);
+    text-decoration: none;
+  }
+
+  .rbx-notif-pop-link:hover {
+    text-decoration: underline;
+  }
+
+  .rbx-notif-pop-list {
+    padding: 6px;
+    font-size: 12px;
+    color: var(--rbx-text-muted);
+    max-height: 260px;
+    overflow-y: auto;
+  }
+
+  .rbx-notif-pop-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 8px 4px;
+    border-top: 1px solid var(--rbx-border);
+    gap: 6px;
+  }
+
+  .rbx-notif-pop-footer-link {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--rbx-text-secondary);
+    text-decoration: none;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+
+  .rbx-notif-pop-footer-link:hover {
+    background: var(--rbx-pill-hover);
+    color: var(--rbx-text-primary);
+  }
+
+  /* ---- Account Dropdown Enhancements ---- */
+  .rbx-account-dropdown {
+    width: 228px;
+  }
+
+  .rbx-user-menu-header {
+    padding: 6px 10px 4px;
+  }
+
+  .rbx-user-menu-display {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--rbx-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rbx-user-menu-handle {
+    font-size: 11px;
+    color: var(--rbx-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rbx-user-menu-handle:empty {
+    display: none;
+  }
+
+  .rbx-user-menu-balances {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px 6px;
+  }
+
+  .rbx-user-menu-bal-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--rbx-border);
+    background: var(--rbx-bg, rgba(0, 0, 0, 0.04));
+    color: var(--rbx-text-primary);
+    font-size: 12px;
+    font-weight: 700;
+    text-decoration: none;
+  }
+
+  .rbx-menu-count-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--rbx-danger, #f74b52);
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .rbx-menu-count-pill[hidden] {
+    display: none;
+  }
+
+  .rbx-menu-theme-val {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--rbx-text-muted);
+  }
+
+  .rbx-user-menu-logout {
+    color: var(--rbx-danger, #f74b52);
+  }
+
+  /* ---- Focus Visible Parity ---- */
+  .rbx-theme-toggle:focus-visible,
+  .rbx-search-clear:focus-visible,
+  .rbx-topnav-chat-btn:focus-visible,
+  .rbx-topnav-msg-btn:focus-visible,
+  .rbx-robux-pill:focus-visible,
+  .rbx-notif-pop-action:focus-visible,
+  .rbx-notif-pop-link:focus-visible,
+  .rbx-notif-pop-footer-link:focus-visible,
+  .rbx-user-menu-bal-chip:focus-visible {
+    outline: 2px solid var(--rbx-accent, #335fff);
+    outline-offset: 2px;
+  }
+
+  /* ---- Dark Mode Parity ---- */
+  :root[data-theme='dark'] .rbx-topnav {
+    background: var(--rbx-surface, #1f2226);
+    border-bottom-color: var(--rbx-border, #393b3d);
+    color: var(--rbx-text-primary, #f2f4f5);
+  }
+
+  :root[data-theme='dark'] .rbx-topnav-link,
+  :root[data-theme='dark'] .rbx-menu-toggle,
+  :root[data-theme='dark'] .rbx-icon-btn,
+  :root[data-theme='dark'] .rbx-tix-pill {
+    color: var(--rbx-text-primary, #f2f4f5);
+  }
+
+  :root[data-theme='dark'] .rbx-search-input {
+    color: var(--rbx-text-primary, #f2f4f5);
+  }
+
+  :root[data-theme='dark'] .rbx-search-kbd {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.16);
+    color: var(--rbx-text-muted, #bdbebe);
+  }
+
+  :root[data-theme='dark'] .rbx-search-clear:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+  }
+
+  :root[data-theme='dark'] .rbx-user-menu,
+  :root[data-theme='dark'] .rbx-notif-popover {
+    background: var(--rbx-surface-raised, #232527);
+    border-color: var(--rbx-border, #393b3d);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+
+  :root[data-theme='dark'] .rbx-user-menu-item {
+    color: var(--rbx-text-primary, #f2f4f5);
+  }
+
+  :root[data-theme='dark'] .rbx-user-menu-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  :root[data-theme='dark'] .rbx-user-menu-logout {
+    color: #ff6b72;
+  }
+
+  :root[data-theme='dark'] .rbx-user-menu-bal-chip {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: var(--rbx-border, #393b3d);
+    color: var(--rbx-text-primary, #f2f4f5);
+  }
+
+  :root[data-theme='dark'] .rbx-notif-pop-action,
+  :root[data-theme='dark'] .rbx-notif-pop-link {
+    color: #6b93ff;
+  }
+
+  :root[data-theme='dark'] .rbx-notif-pop-footer-link:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+  }
+
+  :root[data-theme='dark'] .rbx-robux-pill:hover,
+  :root[data-theme='dark'] .rbx-user-pill:hover,
+  :root[data-theme='dark'] .rbx-icon-btn:hover,
+  :root[data-theme='dark'] .rbx-menu-toggle:hover,
+  :root[data-theme='dark'] .rbx-topnav-link:hover,
+  :root[data-theme='dark'] .rbx-topnav-link[aria-current='page'] {
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  :root[data-theme='dark'] .rbx-topnav-chat-btn[data-active='true'] {
+    background: rgba(51, 95, 255, 0.2);
+    color: #82a4ff;
+  }
+
+  /* ---- Responsive Mobile Nav ---- */
+  @media (max-width: 991px) {
+    .rbx-search-kbd {
+      display: none;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .rbx-topnav-settings-btn,
+    .rbx-topnav-chat-btn {
+      display: none;
+    }
+
+    .rbx-user-menu-balances {
+      display: flex;
+    }
+
+    .rbx-user-menu,
+    .rbx-notif-popover {
+      max-width: calc(100vw - 16px);
+      right: -4px;
+    }
+  }
+
+  @media (max-width: 420px) {
+    .rbx-topnav-msg-btn {
+      display: none;
+    }
+  }
+</style>

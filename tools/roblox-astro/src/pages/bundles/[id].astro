@@ -8,82 +8,938 @@ export function getStaticPaths() {
 const { id } = Astro.params;
 ---
 <Shell title={`Bundle #${id}`} activePath="/catalog">
-  <div id="bundle-detail-root" data-default-bundle-id={id}>
-    <div style="margin-bottom:14px">
-      <a href="/catalog" class="rbx-see-all">&larr; Back to Marketplace</a>
-    </div>
+  <div id="bundle-detail-root" class="rbx-bd-root" data-default-bundle-id={id}>
+    <nav class="rbx-bd-breadcrumb" aria-label="Breadcrumb">
+      <a href="/catalog" class="rbx-bd-crumb-link">&larr; Marketplace</a>
+      <span class="rbx-bd-crumb-sep" aria-hidden="true">/</span>
+      <a href="/catalog?category=bundles" class="rbx-bd-crumb-link">Bundles</a>
+      <span class="rbx-bd-crumb-sep" aria-hidden="true">/</span>
+      <span id="bundle-crumb-current" class="rbx-bd-crumb-current">Bundle #{id}</span>
+    </nav>
+
+    <div id="bundle-status-banner" class="rbx-bd-banner" role="status" aria-live="polite" hidden></div>
 
     <div class="rbx-bundle-hero">
-      <div class="rbx-panel" style="padding:12px">
-        <div id="bundle-avatar-stage" class="rbx-bundle-stage"></div>
-        <div style="display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap">
-          <button id="bundle-rig-r15" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">R15</button>
-          <button id="bundle-rig-r6" type="button" class="rbx-btn rbx-btn-sm">R6</button>
+      <div class="rbx-bd-card rbx-bd-stage-card">
+        <div class="rbx-bd-stage-wrap">
+          <div id="bundle-avatar-stage" class="rbx-bundle-stage" aria-label="3D bundle avatar preview"></div>
+          <span id="bundle-tryon-badge" class="rbx-bd-tryon-badge" hidden>Trying On</span>
+          <span id="bundle-owned-badge" class="rbx-bd-owned-badge" hidden>Owned</span>
+        </div>
+
+        <div class="rbx-bd-stage-toolbar">
+          <div class="rbx-bd-seg" role="group" aria-label="Avatar rig type">
+            <button id="bundle-rig-r15" type="button" class="rbx-btn rbx-btn-sm rbx-btn-primary" aria-pressed="true">R15</button>
+            <button id="bundle-rig-r6" type="button" class="rbx-btn rbx-btn-sm" aria-pressed="false">R6</button>
+          </div>
+          <div class="rbx-bd-seg" role="group" aria-label="Preview mode">
+            <button id="bundle-mode-3d" type="button" class="rbx-btn rbx-btn-sm rbx-btn-primary" aria-pressed="true">3D</button>
+            <button id="bundle-mode-2d" type="button" class="rbx-btn rbx-btn-sm" aria-pressed="false">2D</button>
+          </div>
+          <select id="bundle-pose-select" class="rbx-bd-select" aria-label="Avatar preview pose">
+            <option value="idle">Idle Pose</option>
+            <option value="apose">A-Pose</option>
+            <option value="tpose">T-Pose</option>
+            <option value="walk">Walk</option>
+            <option value="run">Run</option>
+            <option value="sit">Sit</option>
+          </select>
+          <button id="bundle-autorotate-btn" type="button" class="rbx-btn rbx-btn-sm rbx-btn-primary" aria-pressed="true">Auto-Rotate</button>
           <button id="bundle-reset-cam" type="button" class="rbx-btn rbx-btn-sm">Reset View</button>
         </div>
+
+        <div id="bundle-palette-strip" class="rbx-bd-palette" aria-label="Bundle body color palette"></div>
       </div>
 
-      <div class="rbx-panel" style="display:flex;flex-direction:column;gap:14px">
+      <div class="rbx-bd-card rbx-bd-info-card">
+        <div class="rbx-bd-head">
+          <div class="rbx-bd-badges">
+            <span id="bundle-type-pill" class="rbx-pill">Character Bundle</span>
+            <span id="bundle-limited-pill" class="rbx-pill rbx-bd-pill-limited" hidden>LIMITED</span>
+            <span id="bundle-stock-pill" class="rbx-pill rbx-bd-pill-muted" hidden></span>
+          </div>
+          <button
+            id="bundle-fav-btn"
+            type="button"
+            class="rbx-btn rbx-btn-sm rbx-bd-fav-btn"
+            aria-pressed="false"
+            aria-label="Favorite this bundle"
+          >
+            <span id="bundle-fav-icon" aria-hidden="true">&#9825;</span>
+            <span id="bundle-fav-label">Favorite</span>
+            <span id="bundle-fav-count" class="rbx-bd-fav-count">0</span>
+          </button>
+        </div>
+
         <div>
-          <span class="rbx-pill" style="margin-bottom:6px;display:inline-block">Character Bundle</span>
-          <h1 id="bundle-title" class="rbx-page-title">Character Bundle #{id}</h1>
-          <div id="bundle-creator" style="font-size:13px;color:var(--rbx-text-muted);margin-top:4px">By Roblox</div>
+          <h1 id="bundle-title" class="rbx-page-title rbx-bd-title">Character Bundle #{id}</h1>
+          <div id="bundle-creator" class="rbx-bd-creator">By Roblox</div>
         </div>
 
-        <div class="rbx-stat-grid" style="margin:0">
-          <div class="rbx-stat-item">
-            <span class="rbx-stat-label">Price</span>
-            <span id="bundle-price" class="rbx-stat-val">Free</span>
+        <div class="rbx-bd-price-row">
+          <div>
+            <div class="rbx-bd-price-label">Price</div>
+            <div id="bundle-price" class="rbx-bd-price-val">Free</div>
           </div>
-          <div class="rbx-stat-item">
-            <span class="rbx-stat-label">Rig Support</span>
-            <span class="rbx-stat-val">R15 &amp; R6</span>
-          </div>
-          <div class="rbx-stat-item">
-            <span class="rbx-stat-label">Included Parts</span>
-            <span id="bundle-parts-count" class="rbx-stat-val">7 Items</span>
+          <div id="bundle-balance-chip" class="rbx-bd-balance-chip" hidden>
+            Balance: <strong id="bundle-balance-val">0 R$</strong>
           </div>
         </div>
 
-        <div style="display:flex;gap:10px;flex-wrap:wrap">
-          <button id="bundle-buy-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-lg" style="flex:1;min-width:160px;height:44px">
+        <div class="rbx-bd-actions">
+          <button id="bundle-buy-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-lg rbx-bd-primary-cta">
             Get Bundle
           </button>
-          <a href="/my/avatar" class="rbx-btn" style="height:44px;display:inline-flex;align-items:center">
-            Customize in Avatar Editor
+          <button id="bundle-equip-btn" type="button" class="rbx-btn rbx-btn-lg rbx-bd-equip-cta" hidden>
+            Equip Bundle
+          </button>
+          <button id="bundle-tryon-btn" type="button" class="rbx-btn rbx-btn-lg" aria-pressed="false">
+            Try On
+          </button>
+          <a href="/my/avatar" class="rbx-btn rbx-btn-lg rbx-bd-link-cta">
+            Avatar Editor
           </a>
         </div>
 
-        <div>
-          <h2 style="margin:0 0 6px;font-size:15px">Description</h2>
-          <p id="bundle-desc" style="margin:0;color:var(--rbx-text-secondary);font-size:14px">
+        <div id="bundle-tryon-banner" class="rbx-bd-inline-alert" role="status" aria-live="polite" hidden></div>
+
+        <div class="rbx-bd-stats-grid">
+          <div class="rbx-bd-stat">
+            <span class="rbx-bd-stat-label">Rig Support</span>
+            <span id="bundle-rig-support" class="rbx-bd-stat-val">R15 &amp; R6</span>
+          </div>
+          <div class="rbx-bd-stat">
+            <span class="rbx-bd-stat-label">Included Items</span>
+            <span id="bundle-parts-count" class="rbx-bd-stat-val">7 Items</span>
+          </div>
+          <div class="rbx-bd-stat">
+            <span class="rbx-bd-stat-label">Favorites</span>
+            <span id="bundle-stat-favs" class="rbx-bd-stat-val">0</span>
+          </div>
+          <div class="rbx-bd-stat">
+            <span class="rbx-bd-stat-label">RAP</span>
+            <span id="bundle-rap" class="rbx-bd-stat-val">N/A</span>
+          </div>
+          <div class="rbx-bd-stat">
+            <span class="rbx-bd-stat-label">Updated</span>
+            <span id="bundle-updated" class="rbx-bd-stat-val">Classic</span>
+          </div>
+          <div class="rbx-bd-stat">
+            <span class="rbx-bd-stat-label">Ownership</span>
+            <span id="bundle-own-stat" class="rbx-bd-stat-val">Not Owned</span>
+          </div>
+        </div>
+
+        <div class="rbx-bd-desc-block">
+          <h2 class="rbx-bd-subhead">Description</h2>
+          <p id="bundle-desc" class="rbx-bd-desc">
             Complete articulated avatar bundle ready for R15 and classic R6 experiences.
           </p>
+        </div>
+
+        <div class="rbx-bd-meta-footer">
+          <span id="bundle-item-key">Key: bundle-{id}</span>
+          <a id="bundle-trade-link" href="/trades" class="rbx-bd-inline-link">Trade Hub &rarr;</a>
+          <button id="bundle-copy-link-btn" type="button" class="rbx-bd-copy-link">Copy Link</button>
         </div>
       </div>
     </div>
 
-    <section class="rbx-panel" style="margin-top:20px">
-      <h2 class="rbx-section-title" style="margin-bottom:12px">Included Items</h2>
-      <div id="bundle-included-grid" class="rbx-item-grid"></div>
+    <section class="rbx-bd-card rbx-bd-section" aria-labelledby="bundle-items-heading">
+      <div class="rbx-bd-section-head">
+        <div>
+          <h2 id="bundle-items-heading" class="rbx-section-title">Included Items</h2>
+          <div id="bundle-items-sub" class="rbx-bd-section-sub">Individual parts and accessories included with this bundle</div>
+        </div>
+        <div class="rbx-bd-filter-row" role="group" aria-label="Filter included items">
+          <button type="button" class="rbx-bd-chip rbx-bd-chip--active" data-part-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="rbx-bd-chip" data-part-filter="body" aria-pressed="false">Body Parts</button>
+          <button type="button" class="rbx-bd-chip" data-part-filter="accessory" aria-pressed="false">Accessories</button>
+        </div>
+      </div>
+      <div id="bundle-included-grid" class="rbx-bd-parts-grid"></div>
     </section>
+
+    <section id="bundle-resellers-section" class="rbx-bd-card rbx-bd-section" aria-labelledby="bundle-resellers-heading" hidden>
+      <div class="rbx-bd-section-head">
+        <h2 id="bundle-resellers-heading" class="rbx-section-title">Resellers</h2>
+        <span id="bundle-reseller-count" class="rbx-bd-section-sub">0 active listings</span>
+      </div>
+      <div id="bundle-resellers-list" class="rbx-bd-resellers"></div>
+    </section>
+
+    <section class="rbx-bd-card rbx-bd-section" aria-labelledby="bundle-related-heading">
+      <div class="rbx-bd-section-head">
+        <h2 id="bundle-related-heading" class="rbx-section-title">More Bundles</h2>
+        <a href="/catalog?category=bundles" class="rbx-bd-inline-link">Browse All &rarr;</a>
+      </div>
+      <div id="bundle-related-grid" class="rbx-bd-related-grid"></div>
+    </section>
+
+    <div id="bundle-buy-modal" class="rbx-bd-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="bundle-buy-modal-title" hidden>
+      <div class="rbx-bd-modal">
+        <div class="rbx-bd-modal-head">
+          <h2 id="bundle-buy-modal-title" class="rbx-bd-modal-title">Confirm Bundle Purchase</h2>
+          <button id="bundle-modal-close" type="button" class="rbx-bd-modal-close" aria-label="Close purchase confirmation">&times;</button>
+        </div>
+        <div class="rbx-bd-modal-body">
+          <p id="bundle-modal-summary" class="rbx-bd-modal-summary"></p>
+          <div class="rbx-bd-modal-rows">
+            <div class="rbx-bd-modal-row">
+              <span>Bundle Price</span>
+              <strong id="bundle-modal-price">0 R$</strong>
+            </div>
+            <div class="rbx-bd-modal-row">
+              <span>Your Balance</span>
+              <strong id="bundle-modal-balance">—</strong>
+            </div>
+            <div class="rbx-bd-modal-row rbx-bd-modal-row--total">
+              <span>Balance After</span>
+              <strong id="bundle-modal-after">—</strong>
+            </div>
+          </div>
+          <label class="rbx-bd-modal-check">
+            <input id="bundle-modal-equip-after" type="checkbox" checked />
+            <span>Equip this bundle on my avatar right after purchase</span>
+          </label>
+        </div>
+        <div class="rbx-bd-modal-foot">
+          <button id="bundle-modal-cancel" type="button" class="rbx-btn">Cancel</button>
+          <button id="bundle-modal-confirm" type="button" class="rbx-btn rbx-btn-primary">Confirm Purchase</button>
+        </div>
+      </div>
+    </div>
   </div>
 
-  <style>
+  <style is:global>
+    .rbx-bd-root {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .rbx-bd-breadcrumb {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-bd-crumb-link {
+      color: var(--rbx-text-secondary);
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    .rbx-bd-crumb-link:hover {
+      color: var(--color-content-link, #0074e0);
+      text-decoration: underline;
+    }
+
+    .rbx-bd-crumb-current {
+      color: var(--rbx-text-primary);
+      font-weight: 600;
+    }
+
+    .rbx-bd-banner {
+      padding: 10px 14px;
+      border-radius: var(--rbx-radius-md);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised, var(--rbx-surface));
+      color: var(--rbx-text-primary);
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-bd-banner--warn {
+      border-color: #d97706;
+      background: rgba(217, 119, 6, 0.12);
+    }
+
+    .rbx-bd-banner--error {
+      border-color: #dc2626;
+      background: rgba(220, 38, 38, 0.12);
+    }
+
+    .rbx-bd-banner--success {
+      border-color: #16a34a;
+      background: rgba(22, 163, 74, 0.12);
+    }
+
     .rbx-bundle-hero {
       display: grid;
-      grid-template-columns: minmax(280px, 400px) minmax(0, 1fr);
+      grid-template-columns: minmax(290px, 430px) minmax(0, 1fr);
       gap: 20px;
       align-items: start;
     }
 
+    .rbx-bd-card {
+      background: var(--rbx-surface-raised, var(--rbx-surface));
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-lg, 12px);
+      padding: 18px;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-bd-stage-card {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .rbx-bd-stage-wrap {
+      position: relative;
+      width: 100%;
+    }
+
     .rbx-bundle-stage {
       width: 100%;
-      height: 380px;
+      height: 390px;
       border-radius: var(--rbx-radius-md);
       overflow: hidden;
       background: var(--rbx-surface);
       border: 1px solid var(--rbx-border);
+    }
+
+    .rbx-bd-tryon-badge,
+    .rbx-bd-owned-badge {
+      position: absolute;
+      top: 10px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      pointer-events: none;
+    }
+
+    .rbx-bd-tryon-badge {
+      left: 10px;
+      background: #0074e0;
+      color: #ffffff;
+    }
+
+    .rbx-bd-owned-badge {
+      right: 10px;
+      background: #00b06f;
+      color: #ffffff;
+    }
+
+    .rbx-bd-stage-toolbar {
+      display: flex;
+      gap: 8px;
+      justify-content: center;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .rbx-bd-seg {
+      display: inline-flex;
+      gap: 4px;
+    }
+
+    .rbx-bd-select {
+      height: 30px;
+      padding: 0 8px;
+      border-radius: var(--rbx-radius-sm, 6px);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      color: var(--rbx-text-primary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .rbx-bd-palette {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      justify-content: center;
+      padding-top: 2px;
+    }
+
+    .rbx-bd-swatch {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      font-size: 11px;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-bd-swatch-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      border: 1px solid rgba(0, 0, 0, 0.2);
+      flex-shrink: 0;
+    }
+
+    .rbx-bd-info-card {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .rbx-bd-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-bd-badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-bd-pill-limited {
+      background: #f68802;
+      color: #ffffff;
+    }
+
+    .rbx-bd-pill-muted {
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-bd-fav-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+    }
+
+    .rbx-bd-fav-btn[aria-pressed='true'] {
+      border-color: #e11d48;
+      color: #e11d48;
+      background: rgba(225, 29, 72, 0.1);
+    }
+
+    .rbx-bd-fav-count {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      font-weight: 700;
+    }
+
+    .rbx-bd-title {
+      margin: 0;
+      font-size: 26px;
+      line-height: 1.2;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-bd-creator {
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+      margin-top: 4px;
+    }
+
+    .rbx-bd-price-row {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 14px;
+      border-radius: var(--rbx-radius-md);
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+    }
+
+    .rbx-bd-price-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--rbx-text-muted);
+      font-weight: 700;
+    }
+
+    .rbx-bd-price-val {
+      font-size: 24px;
+      font-weight: 800;
+      color: var(--rbx-text-primary);
+      margin-top: 2px;
+    }
+
+    .rbx-bd-balance-chip {
+      font-size: 12px;
+      color: var(--rbx-text-secondary);
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised, var(--rbx-surface));
+    }
+
+    .rbx-bd-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-bd-primary-cta {
+      flex: 1;
+      min-width: 170px;
+      height: 44px;
+      font-weight: 700;
+    }
+
+    .rbx-bd-equip-cta {
+      flex: 1;
+      min-width: 150px;
+      height: 44px;
+      font-weight: 700;
+      background: #00b06f;
+      border-color: #00b06f;
+      color: #ffffff;
+    }
+
+    .rbx-bd-equip-cta:hover {
+      background: #00945d;
+      border-color: #00945d;
+    }
+
+    .rbx-bd-link-cta {
+      height: 44px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .rbx-bd-inline-alert {
+      padding: 10px 12px;
+      border-radius: var(--rbx-radius-md);
+      border: 1px solid rgba(0, 116, 224, 0.45);
+      background: rgba(0, 116, 224, 0.1);
+      color: var(--rbx-text-primary);
+      font-size: 13px;
+    }
+
+    .rbx-bd-stats-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .rbx-bd-stat {
+      padding: 10px 12px;
+      border-radius: var(--rbx-radius-md);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .rbx-bd-stat-label {
+      font-size: 11px;
+      color: var(--rbx-text-muted);
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .rbx-bd-stat-val {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-bd-subhead {
+      margin: 0 0 6px;
+      font-size: 15px;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-bd-desc {
+      margin: 0;
+      color: var(--rbx-text-secondary);
+      font-size: 14px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+    }
+
+    .rbx-bd-meta-footer {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      padding-top: 10px;
+      border-top: 1px solid var(--rbx-border);
+    }
+
+    .rbx-bd-inline-link {
+      color: var(--color-content-link, #0074e0);
+      font-weight: 600;
+      text-decoration: none;
+    }
+
+    .rbx-bd-inline-link:hover {
+      text-decoration: underline;
+    }
+
+    .rbx-bd-copy-link {
+      background: transparent;
+      border: none;
+      padding: 0;
+      color: var(--color-content-link, #0074e0);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .rbx-bd-copy-link:hover {
+      text-decoration: underline;
+    }
+
+    .rbx-bd-section {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .rbx-bd-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-bd-section-sub {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      margin-top: 2px;
+    }
+
+    .rbx-bd-filter-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-bd-chip {
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      color: var(--rbx-text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .rbx-bd-chip--active {
+      background: #0074e0;
+      border-color: #0074e0;
+      color: #ffffff;
+    }
+
+    .rbx-bd-parts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 12px;
+    }
+
+    .rbx-bd-part-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px;
+      border-radius: var(--rbx-radius-md);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      text-decoration: none;
+      color: var(--rbx-text-primary);
+      transition: transform 0.12s ease, border-color 0.12s ease;
+    }
+
+    .rbx-bd-part-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--color-content-link, #0074e0);
+    }
+
+    .rbx-bd-part-thumb {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: var(--rbx-radius-sm, 6px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: rgba(255, 255, 255, 0.92);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+      border: 1px solid rgba(0, 0, 0, 0.12);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .rbx-bd-part-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .rbx-bd-part-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+      line-height: 1.25;
+    }
+
+    .rbx-bd-part-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-bd-resellers {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .rbx-bd-reseller-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      border-radius: var(--rbx-radius-md);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+    }
+
+    .rbx-bd-related-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+      gap: 12px;
+    }
+
+    .rbx-bd-related-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px;
+      border-radius: var(--rbx-radius-md);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      text-decoration: none;
+      color: var(--rbx-text-primary);
+      transition: transform 0.12s ease, border-color 0.12s ease;
+    }
+
+    .rbx-bd-related-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--color-content-link, #0074e0);
+    }
+
+    .rbx-bd-related-swatch {
+      height: 76px;
+      border-radius: var(--rbx-radius-sm, 6px);
+      border: 1px solid rgba(0, 0, 0, 0.12);
+      display: flex;
+      align-items: flex-end;
+      justify-content: flex-start;
+      padding: 8px;
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+    }
+
+    .rbx-bd-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 1200;
+      background: rgba(15, 23, 42, 0.62);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .rbx-bd-modal {
+      width: 100%;
+      max-width: 440px;
+      border-radius: var(--rbx-radius-lg, 12px);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised, var(--rbx-surface));
+      color: var(--rbx-text-primary);
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.35);
+      overflow: hidden;
+    }
+
+    .rbx-bd-modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--rbx-border);
+    }
+
+    .rbx-bd-modal-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .rbx-bd-modal-close {
+      background: transparent;
+      border: none;
+      color: var(--rbx-text-secondary);
+      font-size: 22px;
+      line-height: 1;
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+
+    .rbx-bd-modal-body {
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .rbx-bd-modal-summary {
+      margin: 0;
+      font-size: 14px;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-bd-modal-rows {
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-md);
+      background: var(--rbx-surface);
+      overflow: hidden;
+    }
+
+    .rbx-bd-modal-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 9px 12px;
+      font-size: 13px;
+      border-bottom: 1px solid var(--rbx-border);
+    }
+
+    .rbx-bd-modal-row:last-child {
+      border-bottom: none;
+    }
+
+    .rbx-bd-modal-row--total {
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .rbx-bd-modal-check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+      cursor: pointer;
+    }
+
+    .rbx-bd-modal-foot {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--rbx-border);
+    }
+
+    .rbx-bd-root button:focus-visible,
+    .rbx-bd-root a:focus-visible,
+    .rbx-bd-root select:focus-visible {
+      outline: 2px solid #0074e0;
+      outline-offset: 2px;
+    }
+
+    :root[data-theme='dark'] .rbx-bd-card,
+    :root[data-theme='dark'] .rbx-bd-modal,
+    :root[data-theme='dark'] .rbx-bd-balance-chip {
+      background: var(--rbx-surface-raised, #1f2328);
+      border-color: var(--rbx-border, #343a40);
+      color: var(--rbx-text-primary, #f1f5f9);
+    }
+
+    :root[data-theme='dark'] .rbx-bundle-stage,
+    :root[data-theme='dark'] .rbx-bd-price-row,
+    :root[data-theme='dark'] .rbx-bd-stat,
+    :root[data-theme='dark'] .rbx-bd-swatch,
+    :root[data-theme='dark'] .rbx-bd-part-card,
+    :root[data-theme='dark'] .rbx-bd-reseller-row,
+    :root[data-theme='dark'] .rbx-bd-related-card,
+    :root[data-theme='dark'] .rbx-bd-select,
+    :root[data-theme='dark'] .rbx-bd-chip,
+    :root[data-theme='dark'] .rbx-bd-modal-rows {
+      background: var(--rbx-surface, #16181d);
+      border-color: var(--rbx-border, #343a40);
+      color: var(--rbx-text-primary, #f1f5f9);
+    }
+
+    :root[data-theme='dark'] .rbx-bd-chip--active {
+      background: #0074e0;
+      border-color: #0074e0;
+      color: #ffffff;
+    }
+
+    :root[data-theme='dark'] .rbx-bd-banner {
+      background: #1f2328;
+      border-color: #343a40;
+      color: #f1f5f9;
+    }
+
+    :root[data-theme='dark'] .rbx-bd-banner--warn {
+      background: rgba(217, 119, 6, 0.18);
+      border-color: #f59e0b;
+    }
+
+    :root[data-theme='dark'] .rbx-bd-banner--error {
+      background: rgba(220, 38, 38, 0.18);
+      border-color: #ef4444;
+    }
+
+    :root[data-theme='dark'] .rbx-bd-banner--success {
+      background: rgba(22, 163, 74, 0.18);
+      border-color: #22c55e;
+    }
+
+    :root[data-theme='dark'] .rbx-bd-inline-alert {
+      background: rgba(0, 116, 224, 0.18);
+      border-color: rgba(56, 189, 248, 0.45);
+      color: #f1f5f9;
+    }
+
+    :root[data-theme='dark'] .rbx-bd-fav-btn[aria-pressed='true'] {
+      background: rgba(244, 63, 94, 0.18);
+      border-color: #fb7185;
+      color: #fda4af;
     }
 
     @media (max-width: 860px) {
@@ -94,21 +950,63 @@ const { id } = Astro.params;
       .rbx-bundle-stage {
         height: 320px;
       }
+
+      .rbx-bd-stats-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 480px) {
+      .rbx-bd-title {
+        font-size: 22px;
+      }
+
+      .rbx-bd-actions {
+        flex-direction: column;
+      }
+
+      .rbx-bd-primary-cta,
+      .rbx-bd-equip-cta,
+      .rbx-bd-link-cta {
+        width: 100%;
+      }
     }
   </style>
 
   <script>
-    import { MarketApi, escapeHtml } from '../../lib/api';
+    import {
+      AccountApi,
+      ApiError,
+      AvatarApi,
+      MarketApi,
+      Wave2MarketApi,
+      Wave3Api,
+      escapeHtml,
+    } from '../../lib/api';
+    import type { AvatarState, MarketListing } from '../../lib/api';
     import { mountAvatar3D } from '../../lib/avatar_3d';
-    import type { Avatar3DHandle } from '../../lib/avatar_3d';
+    import type { Avatar3DHandle, AvatarPose } from '../../lib/avatar_3d';
+    import { renderEmptyState } from '../../lib/render';
     import { showToast } from '../../lib/shell';
     import { handleTransactionError, requireTransactAccount } from '../../lib/guest';
 
+    interface BundlePart {
+      name: string;
+      slot: 'Head' | 'Torso' | 'Arm' | 'Leg' | 'Accessory' | 'Gear';
+      kind: 'body' | 'accessory';
+      color: string;
+      catalogId?: string;
+      priceLabel?: string;
+      thumbnail?: string;
+    }
+
     interface BundlePreset {
       id: string;
+      itemKey: string;
       title: string;
       creator: string;
-      price: string;
+      priceUnits: number;
+      priceLabel: string;
       description: string;
       rigType: 'R6' | 'R15';
       headColor: string;
@@ -118,16 +1016,33 @@ const { id } = Astro.params;
       leftLegColor: string;
       rightLegColor: string;
       wearing: string[];
-      parts: string[];
+      parts: BundlePart[];
+      updatedLabel: string;
     }
+
+    interface CatalogV1Bundle {
+      id?: number;
+      name?: string;
+      description?: string;
+      favoriteCount?: number;
+      price?: number;
+      creatorName?: string;
+      itemType?: string;
+      bundledItems?: Array<{ id?: number; name?: string; type?: string }>;
+    }
+
+    const FAV_STORAGE_KEY = 'rbx-bundle-favs-v1';
 
     const PRESETS: Record<string, BundlePreset> = {
       '1': {
         id: '1',
+        itemKey: 'bundle-korblox-knight',
         title: 'Korblox Knight Bundle',
         creator: 'Roblox',
-        price: '1,700 R$',
-        description: 'Armored dark-blue knight bundle with articulated R15 limbs, royal helm, and cape.',
+        priceUnits: 1700,
+        priceLabel: '1,700 R$',
+        description:
+          'Armored dark-blue knight bundle with articulated R15 limbs, royal helm, and cape. Ready for R15 and classic R6 experiences.',
         rigType: 'R15',
         headColor: '#d5d7dd',
         torsoColor: '#1d3557',
@@ -136,14 +1051,28 @@ const { id } = Astro.params;
         leftLegColor: '#1b263b',
         rightLegColor: '#1b263b',
         wearing: ['Knight Helmet', 'Royal Cape', 'Linked Sword'],
-        parts: ['Knight Head', 'Armored Torso', 'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg', 'Royal Cape'],
+        updatedLabel: 'Classic',
+        parts: [
+          { name: 'Knight Head', slot: 'Head', kind: 'body', color: '#d5d7dd', catalogId: '1' },
+          { name: 'Armored Torso', slot: 'Torso', kind: 'body', color: '#1d3557', catalogId: '2' },
+          { name: 'Knight Left Arm', slot: 'Arm', kind: 'body', color: '#264653', catalogId: '3' },
+          { name: 'Knight Right Arm', slot: 'Arm', kind: 'body', color: '#264653', catalogId: '3' },
+          { name: 'Knight Left Leg', slot: 'Leg', kind: 'body', color: '#1b263b', catalogId: '2' },
+          { name: 'Knight Right Leg', slot: 'Leg', kind: 'body', color: '#1b263b', catalogId: '2' },
+          { name: 'Knight Helmet', slot: 'Accessory', kind: 'accessory', color: '#334155', catalogId: '1' },
+          { name: 'Royal Cape', slot: 'Accessory', kind: 'accessory', color: '#1d3557', catalogId: '2' },
+          { name: 'Linked Sword', slot: 'Gear', kind: 'accessory', color: '#475569', catalogId: '3' },
+        ],
       },
       '2': {
         id: '2',
+        itemKey: 'bundle-classic-noob',
         title: 'Classic Noob Retro Pack',
         creator: 'Roblox',
-        price: 'Free',
-        description: 'The iconic 2006 bright yellow, royal blue, and lime green Robloxian bundle.',
+        priceUnits: 0,
+        priceLabel: 'Free',
+        description:
+          'The iconic 2006 bright yellow, royal blue, and lime green Robloxian bundle with a classic golden crown.',
         rigType: 'R6',
         headColor: '#f5cd30',
         torsoColor: '#0d69ac',
@@ -152,14 +1081,26 @@ const { id } = Astro.params;
         leftLegColor: '#4b974b',
         rightLegColor: '#4b974b',
         wearing: ['Classic Crown'],
-        parts: ['Classic Head', 'Blue Torso', 'Yellow Left Arm', 'Yellow Right Arm', 'Green Left Leg', 'Green Right Leg', 'Classic Crown'],
+        updatedLabel: '2006 Retro',
+        parts: [
+          { name: 'Classic Head', slot: 'Head', kind: 'body', color: '#f5cd30', catalogId: '1' },
+          { name: 'Blue Torso', slot: 'Torso', kind: 'body', color: '#0d69ac', catalogId: '2' },
+          { name: 'Yellow Left Arm', slot: 'Arm', kind: 'body', color: '#f5cd30', catalogId: '3' },
+          { name: 'Yellow Right Arm', slot: 'Arm', kind: 'body', color: '#f5cd30', catalogId: '3' },
+          { name: 'Green Left Leg', slot: 'Leg', kind: 'body', color: '#4b974b', catalogId: '2' },
+          { name: 'Green Right Leg', slot: 'Leg', kind: 'body', color: '#4b974b', catalogId: '2' },
+          { name: 'Classic Crown', slot: 'Accessory', kind: 'accessory', color: '#d97706', catalogId: '1' },
+        ],
       },
       '3': {
         id: '3',
+        itemKey: 'bundle-cyber-valkyrie',
         title: 'Cyber Valkyrie Bundle',
         creator: 'Roblox',
-        price: '2,500 R$',
-        description: 'Futuristic neon-accented Valkyrie avatar bundle with visor and cyber wings.',
+        priceUnits: 2500,
+        priceLabel: '2,500 R$',
+        description:
+          'Futuristic neon-accented Valkyrie avatar bundle with visor, indigo armor, and cyber wings.',
         rigType: 'R15',
         headColor: '#e5e7eb',
         torsoColor: '#312e81',
@@ -168,54 +1109,635 @@ const { id } = Astro.params;
         leftLegColor: '#1e1b4b',
         rightLegColor: '#1e1b4b',
         wearing: ['Valkyrie Helm', 'Cyber Glasses', 'Neon Wings'],
-        parts: ['Cyber Head', 'Valkyrie Torso', 'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg', 'Valkyrie Helm'],
+        updatedLabel: 'Featured',
+        parts: [
+          { name: 'Cyber Head', slot: 'Head', kind: 'body', color: '#94a3b8', catalogId: '1' },
+          { name: 'Valkyrie Torso', slot: 'Torso', kind: 'body', color: '#312e81', catalogId: '2' },
+          { name: 'Cyber Left Arm', slot: 'Arm', kind: 'body', color: '#4338ca', catalogId: '3' },
+          { name: 'Cyber Right Arm', slot: 'Arm', kind: 'body', color: '#4338ca', catalogId: '3' },
+          { name: 'Cyber Left Leg', slot: 'Leg', kind: 'body', color: '#1e1b4b', catalogId: '2' },
+          { name: 'Cyber Right Leg', slot: 'Leg', kind: 'body', color: '#1e1b4b', catalogId: '2' },
+          { name: 'Valkyrie Helm', slot: 'Accessory', kind: 'accessory', color: '#4f46e5', catalogId: '1' },
+          { name: 'Cyber Glasses', slot: 'Accessory', kind: 'accessory', color: '#0284c7', catalogId: '2' },
+          { name: 'Neon Wings', slot: 'Accessory', kind: 'accessory', color: '#6366f1', catalogId: '3' },
+        ],
       },
     };
 
+    function safeImgSrc(url?: string | null): string {
+      if (!url || typeof url !== 'string') return '';
+      const trimmed = url.trim();
+      if ((trimmed.startsWith('/') && !trimmed.startsWith('//')) || trimmed.startsWith('data:image/')) {
+        return trimmed;
+      }
+      return '';
+    }
+
+    function readLocalFavs(): Record<string, boolean> {
+      try {
+        const raw = localStorage.getItem(FAV_STORAGE_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+      } catch {
+        return {};
+      }
+    }
+
+    function writeLocalFav(id: string, val: boolean): void {
+      try {
+        const map = readLocalFavs();
+        if (val) map[id] = true;
+        else delete map[id];
+        localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(map));
+      } catch {
+        // ignore storage failures
+      }
+    }
+
+    function formatShortDate(iso?: string): string {
+      if (!iso) return 'Classic';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return 'Classic';
+      return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    }
+
     const root = document.getElementById('bundle-detail-root');
     const stageEl = document.getElementById('bundle-avatar-stage');
+    const crumbCurrentEl = document.getElementById('bundle-crumb-current');
+    const statusBannerEl = document.getElementById('bundle-status-banner');
     const titleEl = document.getElementById('bundle-title');
     const creatorEl = document.getElementById('bundle-creator');
+    const typePillEl = document.getElementById('bundle-type-pill');
+    const limitedPillEl = document.getElementById('bundle-limited-pill');
+    const stockPillEl = document.getElementById('bundle-stock-pill');
     const priceEl = document.getElementById('bundle-price');
+    const balanceChipEl = document.getElementById('bundle-balance-chip');
+    const balanceValEl = document.getElementById('bundle-balance-val');
     const descEl = document.getElementById('bundle-desc');
     const partsCountEl = document.getElementById('bundle-parts-count');
+    const statFavsEl = document.getElementById('bundle-stat-favs');
+    const rapEl = document.getElementById('bundle-rap');
+    const updatedEl = document.getElementById('bundle-updated');
+    const ownStatEl = document.getElementById('bundle-own-stat');
+    const itemKeyEl = document.getElementById('bundle-item-key');
+    const ownedBadgeEl = document.getElementById('bundle-owned-badge');
+    const tryOnBadgeEl = document.getElementById('bundle-tryon-badge');
+    const tryOnBannerEl = document.getElementById('bundle-tryon-banner');
+    const paletteEl = document.getElementById('bundle-palette-strip');
     const gridEl = document.getElementById('bundle-included-grid');
-    const r15Btn = document.getElementById('bundle-rig-r15');
-    const r6Btn = document.getElementById('bundle-rig-r6');
-    const resetBtn = document.getElementById('bundle-reset-cam');
-    const buyBtn = document.getElementById('bundle-buy-btn');
+    const resellersSectionEl = document.getElementById('bundle-resellers-section');
+    const resellersListEl = document.getElementById('bundle-resellers-list');
+    const resellerCountEl = document.getElementById('bundle-reseller-count');
+    const relatedGridEl = document.getElementById('bundle-related-grid');
+
+    const r15Btn = document.getElementById('bundle-rig-r15') as HTMLButtonElement | null;
+    const r6Btn = document.getElementById('bundle-rig-r6') as HTMLButtonElement | null;
+    const mode3dBtn = document.getElementById('bundle-mode-3d') as HTMLButtonElement | null;
+    const mode2dBtn = document.getElementById('bundle-mode-2d') as HTMLButtonElement | null;
+    const poseSelect = document.getElementById('bundle-pose-select') as HTMLSelectElement | null;
+    const autoRotateBtn = document.getElementById('bundle-autorotate-btn') as HTMLButtonElement | null;
+    const resetBtn = document.getElementById('bundle-reset-cam') as HTMLButtonElement | null;
+
+    const favBtn = document.getElementById('bundle-fav-btn') as HTMLButtonElement | null;
+    const favIconEl = document.getElementById('bundle-fav-icon');
+    const favLabelEl = document.getElementById('bundle-fav-label');
+    const favCountEl = document.getElementById('bundle-fav-count');
+    const buyBtn = document.getElementById('bundle-buy-btn') as HTMLButtonElement | null;
+    const equipBtn = document.getElementById('bundle-equip-btn') as HTMLButtonElement | null;
+    const tryOnBtn = document.getElementById('bundle-tryon-btn') as HTMLButtonElement | null;
+    const copyLinkBtn = document.getElementById('bundle-copy-link-btn') as HTMLButtonElement | null;
+    const tradeLinkEl = document.getElementById('bundle-trade-link') as HTMLAnchorElement | null;
+
+    const buyModalEl = document.getElementById('bundle-buy-modal');
+    const modalCloseBtn = document.getElementById('bundle-modal-close') as HTMLButtonElement | null;
+    const modalCancelBtn = document.getElementById('bundle-modal-cancel') as HTMLButtonElement | null;
+    const modalConfirmBtn = document.getElementById('bundle-modal-confirm') as HTMLButtonElement | null;
+    const modalSummaryEl = document.getElementById('bundle-modal-summary');
+    const modalPriceEl = document.getElementById('bundle-modal-price');
+    const modalBalanceEl = document.getElementById('bundle-modal-balance');
+    const modalAfterEl = document.getElementById('bundle-modal-after');
+    const modalEquipAfterCb = document.getElementById('bundle-modal-equip-after') as HTMLInputElement | null;
 
     const pathMatch = /\/bundles\/([^/?#]+)/.exec(window.location.pathname);
-    const rawId = decodeURIComponent(pathMatch?.[1] || root?.dataset.defaultBundleId || '1');
+    const queryId = new URLSearchParams(window.location.search).get('id');
+    const rawId = decodeURIComponent(queryId || pathMatch?.[1] || root?.dataset.defaultBundleId || '1');
+    const numericId = /^\d+$/.test(rawId) ? Number(rawId) : null;
     const preset = PRESETS[rawId] || PRESETS['1']!;
 
+    let activeListing: MarketListing | null = null;
+    let activeTitle = preset.title;
+    let activeItemKey = preset.itemKey;
+    let activePriceUnits = preset.priceUnits;
+    let activeRig: 'R6' | 'R15' = preset.rigType;
+    let activeParts: BundlePart[] = [...preset.parts];
+    let partFilter: 'all' | 'body' | 'accessory' = 'all';
+
+    let currentAccountId: number | null = null;
+    let currentBalance: number | null = null;
+    let userAvatar: AvatarState | null = null;
+    let isOwned = false;
+    let isTryingOn = false;
+    let isFavorited = false;
+    let favoriteCount = 0;
+    let catalogFavSupported = false;
+    let autoRotate = true;
+
     let avatarHandle: Avatar3DHandle | null = null;
-    let matchedListingId: number | null = null;
+    let retryTimerId: number | null = null;
+    let retrySecondsLeft = 0;
+    let modalPrevFocus: HTMLElement | null = null;
 
-    if (titleEl) titleEl.textContent = preset.title;
-    if (creatorEl) creatorEl.textContent = `By ${preset.creator}`;
-    if (priceEl) priceEl.textContent = preset.price;
-    if (descEl) descEl.textContent = preset.description;
-    if (partsCountEl) partsCountEl.textContent = `${preset.parts.length} Items`;
-    document.title = `${preset.title} - Roblox`;
+    function setBanner(text: string, tone: 'info' | 'warn' | 'error' | 'success' = 'info'): void {
+      if (!statusBannerEl) return;
+      statusBannerEl.textContent = text;
+      statusBannerEl.className = 'rbx-bd-banner';
+      if (tone === 'warn') statusBannerEl.classList.add('rbx-bd-banner--warn');
+      if (tone === 'error') statusBannerEl.classList.add('rbx-bd-banner--error');
+      if (tone === 'success') statusBannerEl.classList.add('rbx-bd-banner--success');
+      statusBannerEl.hidden = !text;
+    }
 
-    if (gridEl) {
-      gridEl.innerHTML = preset.parts
+    function clearRetryTimer(): void {
+      if (retryTimerId !== null) {
+        window.clearInterval(retryTimerId);
+        retryTimerId = null;
+      }
+      retrySecondsLeft = 0;
+    }
+
+    function setActionDisabled(disabled: boolean): void {
+      if (buyBtn && !(activeListing && activeListing.quantityRemaining <= 0)) {
+        buyBtn.disabled = disabled;
+      }
+      if (equipBtn) equipBtn.disabled = disabled;
+      if (favBtn) favBtn.disabled = disabled;
+    }
+
+    function startRateLimitCooldown(retryAfterHeader: string | null): void {
+      const parsed = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : 5;
+      retrySecondsLeft = Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 120) : 5;
+      clearRetryTimer();
+      setActionDisabled(true);
+      const tick = () => {
+        if (retrySecondsLeft <= 0) {
+          clearRetryTimer();
+          setActionDisabled(false);
+          setBanner('');
+          return;
+        }
+        setBanner(`Rate limited (HTTP 429). Please wait ${retrySecondsLeft}s before trying again.`, 'warn');
+        retrySecondsLeft -= 1;
+      };
+      tick();
+      retryTimerId = window.setInterval(tick, 1000);
+    }
+
+    async function bundleFetchJson<T>(url: string, init: RequestInit = {}): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> {
+      try {
+        const res = await fetch(url, {
+          credentials: 'include',
+          ...init,
+          headers: {
+            Accept: 'application/json',
+            ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+            ...(init.headers || {}),
+          },
+        });
+        if (res.status === 429) {
+          startRateLimitCooldown(res.headers.get('Retry-After'));
+          return { ok: false, status: 429, data: null, error: 'Too many requests' };
+        }
+        const text = await res.text();
+        let parsed: unknown = null;
+        if (text) {
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            parsed = null;
+          }
+        }
+        if (!res.ok) {
+          const msg =
+            parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
+              ? (parsed as { error: string }).error
+              : `HTTP ${res.status}`;
+          return { ok: false, status: res.status, data: null, error: msg };
+        }
+        return { ok: true, status: res.status, data: parsed as T };
+      } catch (err) {
+        return { ok: false, status: 0, data: null, error: err instanceof Error ? err.message : 'Network error' };
+      }
+    }
+
+    function renderPalette(): void {
+      if (!paletteEl) return;
+      const swatches = [
+        { label: 'Head', color: preset.headColor },
+        { label: 'Torso', color: preset.torsoColor },
+        { label: 'Arms', color: preset.leftArmColor },
+        { label: 'Legs', color: preset.leftLegColor },
+      ];
+      paletteEl.innerHTML = swatches
         .map(
-          (part, idx) => `
-          <a href="/catalog/${idx + 1}" class="rbx-item-card">
-            <div class="rbx-game-thumb-wrap">
-              <div class="rbx-game-thumb-fallback" style="background:linear-gradient(135deg,${preset.torsoColor} 0%,${preset.headColor} 100%)">
-                
+          (s) =>
+            `<span class="rbx-bd-swatch"><span class="rbx-bd-swatch-dot" style="background:${escapeHtml(s.color)}"></span>${escapeHtml(s.label)}</span>`,
+        )
+        .join('');
+    }
+
+    function renderParts(): void {
+      if (!gridEl) return;
+      const filtered = activeParts.filter((p) => partFilter === 'all' || p.kind === partFilter);
+      if (partsCountEl) partsCountEl.textContent = `${activeParts.length} Item${activeParts.length === 1 ? '' : 's'}`;
+      if (filtered.length === 0) {
+        gridEl.innerHTML = renderEmptyState('No matching items', 'Try switching the filter to see all included bundle items.');
+        return;
+      }
+      gridEl.innerHTML = filtered
+        .map((part) => {
+          const href = part.catalogId
+            ? `/catalog/${encodeURIComponent(part.catalogId)}`
+            : `/search/catalog?q=${encodeURIComponent(part.name)}`;
+          const img = safeImgSrc(part.thumbnail);
+          const bg = `linear-gradient(135deg, ${escapeHtml(part.color)} 0%, ${escapeHtml(preset.torsoColor)} 100%)`;
+          return `
+            <a href="${href}" class="rbx-bd-part-card">
+              <div class="rbx-bd-part-thumb" style="background:${bg}">
+                ${img ? `<img src="${escapeHtml(img)}" alt="${escapeHtml(part.name)}" loading="lazy" />` : `<span>${escapeHtml(part.slot.toUpperCase())}</span>`}
               </div>
+              <div class="rbx-bd-part-name">${escapeHtml(part.name)}</div>
+              <div class="rbx-bd-part-meta">
+                <span>${escapeHtml(part.slot)}</span>
+                <strong>${escapeHtml(part.priceLabel || 'Included')}</strong>
+              </div>
+            </a>
+          `;
+        })
+        .join('');
+    }
+
+    function renderFavoriteUi(): void {
+      if (!favBtn) return;
+      favBtn.setAttribute('aria-pressed', isFavorited ? 'true' : 'false');
+      if (favIconEl) favIconEl.innerHTML = isFavorited ? '&#9829;' : '&#9825;';
+      if (favLabelEl) favLabelEl.textContent = isFavorited ? 'Favorited' : 'Favorite';
+      if (favCountEl) favCountEl.textContent = favoriteCount.toLocaleString();
+      if (statFavsEl) statFavsEl.textContent = favoriteCount.toLocaleString();
+    }
+
+    function renderOwnershipUi(): void {
+      if (ownedBadgeEl) ownedBadgeEl.hidden = !isOwned;
+      if (ownStatEl) ownStatEl.textContent = isOwned ? 'Owned' : 'Not Owned';
+      if (equipBtn) equipBtn.hidden = !isOwned && activeListing !== null;
+
+      if (buyBtn) {
+        if (isOwned) {
+          buyBtn.textContent = 'Equip Bundle';
+          buyBtn.classList.remove('rbx-btn-primary');
+          buyBtn.hidden = true;
+          if (equipBtn) {
+            equipBtn.hidden = false;
+            equipBtn.textContent = 'Equip Bundle';
+          }
+        } else if (activeListing && activeListing.quantityRemaining <= 0) {
+          buyBtn.hidden = false;
+          buyBtn.disabled = true;
+          buyBtn.textContent = 'Sold Out';
+          if (equipBtn) equipBtn.hidden = true;
+        } else if (activeListing) {
+          buyBtn.hidden = false;
+          buyBtn.disabled = retrySecondsLeft > 0;
+          buyBtn.classList.add('rbx-btn-primary');
+          buyBtn.textContent =
+            activePriceUnits > 0 ? `Buy for ${activePriceUnits.toLocaleString()} R$` : 'Get Free Bundle';
+          if (equipBtn) equipBtn.hidden = true;
+        } else {
+          buyBtn.hidden = false;
+          buyBtn.disabled = retrySecondsLeft > 0;
+          buyBtn.classList.add('rbx-btn-primary');
+          buyBtn.textContent = activePriceUnits > 0 ? `Equip Preview (${activePriceUnits.toLocaleString()} R$)` : 'Get & Equip';
+          if (equipBtn) equipBtn.hidden = true;
+        }
+      }
+    }
+
+    function renderBalanceUi(): void {
+      if (!balanceChipEl || !balanceValEl) return;
+      if (currentBalance === null) {
+        balanceChipEl.hidden = true;
+        return;
+      }
+      balanceValEl.textContent = `${currentBalance.toLocaleString()} R$`;
+      balanceChipEl.hidden = false;
+    }
+
+    function renderRelatedBundles(liveListings: MarketListing[]): void {
+      if (!relatedGridEl) return;
+      const cards: Array<{ id: string; title: string; price: string; bg: string; tag: string }> = [];
+      const seen = new Set<string>([rawId]);
+
+      for (const l of liveListings) {
+        const lid = String(l.listingId);
+        if (seen.has(lid)) continue;
+        seen.add(lid);
+        cards.push({
+          id: lid,
+          title: l.title,
+          price: l.priceUnits > 0 ? `${l.priceUnits.toLocaleString()} R$` : 'Free',
+          bg: l.isLimited
+            ? 'linear-gradient(135deg, #c2410c 0%, #f59e0b 100%)'
+            : 'linear-gradient(135deg, #1d4ed8 0%, #0ea5e9 100%)',
+          tag: l.isLimited ? 'LIMITED' : 'Bundle',
+        });
+        if (cards.length >= 6) break;
+      }
+
+      for (const p of Object.values(PRESETS)) {
+        if (seen.has(p.id)) continue;
+        seen.add(p.id);
+        cards.push({
+          id: p.id,
+          title: p.title,
+          price: p.priceLabel,
+          bg: `linear-gradient(135deg, ${p.torsoColor} 0%, ${p.leftArmColor} 65%, ${p.headColor} 100%)`,
+          tag: p.rigType,
+        });
+        if (cards.length >= 6) break;
+      }
+
+      relatedGridEl.innerHTML = cards
+        .map(
+          (c) => `
+          <a href="/bundles/${encodeURIComponent(c.id)}" class="rbx-bd-related-card">
+            <div class="rbx-bd-related-swatch" style="background:${escapeHtml(c.bg)}">${escapeHtml(c.tag)}</div>
+            <div class="rbx-bd-part-name">${escapeHtml(c.title)}</div>
+            <div class="rbx-bd-part-meta">
+              <span>Bundle</span>
+              <strong>${escapeHtml(c.price)}</strong>
             </div>
-            <strong style="font-size:13px">${escapeHtml(part)}</strong>
-            <span style="font-size:12px;color:var(--rbx-text-muted)">Included in Bundle</span>
           </a>
         `,
         )
         .join('');
     }
+
+    function applyBundleToPreview(rig: 'R6' | 'R15' = activeRig): void {
+      activeRig = rig;
+      avatarHandle?.update({
+        rigType: rig,
+        headColor: preset.headColor,
+        torsoColor: preset.torsoColor,
+        leftArmColor: preset.leftArmColor,
+        rightArmColor: preset.rightArmColor,
+        leftLegColor: preset.leftLegColor,
+        rightLegColor: preset.rightLegColor,
+        wearing: preset.wearing,
+      });
+      r15Btn?.classList.toggle('rbx-btn-primary', rig === 'R15');
+      r15Btn?.setAttribute('aria-pressed', rig === 'R15' ? 'true' : 'false');
+      r6Btn?.classList.toggle('rbx-btn-primary', rig === 'R6');
+      r6Btn?.setAttribute('aria-pressed', rig === 'R6' ? 'true' : 'false');
+    }
+
+    function applyTryOnPreview(enabled: boolean): void {
+      isTryingOn = enabled;
+      if (tryOnBadgeEl) tryOnBadgeEl.hidden = !enabled;
+      if (tryOnBtn) {
+        tryOnBtn.classList.toggle('rbx-btn-primary', enabled);
+        tryOnBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+        tryOnBtn.textContent = enabled ? 'Stop Trying On' : 'Try On';
+      }
+
+      if (!avatarHandle) return;
+      if (enabled) {
+        const mergedWearing = [
+          ...((userAvatar?.wearing || [])
+            .map((w) => (typeof w === 'string' ? w : w.name || w.itemKey || ''))
+            .filter(Boolean)),
+          ...preset.wearing,
+        ];
+        const uniqueWearing = Array.from(new Set(mergedWearing));
+        avatarHandle.update({
+          rigType: activeRig,
+          headColor: preset.headColor,
+          torsoColor: preset.torsoColor,
+          leftArmColor: preset.leftArmColor,
+          rightArmColor: preset.rightArmColor,
+          leftLegColor: preset.leftLegColor,
+          rightLegColor: preset.rightLegColor,
+          wearing: uniqueWearing,
+        });
+      } else {
+        applyBundleToPreview(activeRig);
+      }
+    }
+
+    function openBuyModal(): void {
+      if (!buyModalEl || !activeListing) return;
+      modalPrevFocus = document.activeElement as HTMLElement | null;
+      if (modalSummaryEl) {
+        modalSummaryEl.textContent = `You are about to purchase "${activeTitle}" from Seller #${activeListing.sellerAccountId}.`;
+      }
+      if (modalPriceEl) modalPriceEl.textContent = `${activePriceUnits.toLocaleString()} R$`;
+      if (modalBalanceEl) {
+        modalBalanceEl.textContent = currentBalance !== null ? `${currentBalance.toLocaleString()} R$` : 'Sign in to view';
+      }
+      if (modalAfterEl) {
+        if (currentBalance !== null) {
+          const after = currentBalance - activePriceUnits;
+          modalAfterEl.textContent = `${after.toLocaleString()} R$`;
+          modalAfterEl.style.color = after < 0 ? '#dc2626' : '';
+        } else {
+          modalAfterEl.textContent = '—';
+          modalAfterEl.style.color = '';
+        }
+      }
+      buyModalEl.hidden = false;
+      modalConfirmBtn?.focus();
+    }
+
+    function closeBuyModal(): void {
+      if (!buyModalEl || buyModalEl.hidden) return;
+      buyModalEl.hidden = true;
+      modalPrevFocus?.focus();
+      modalPrevFocus = null;
+    }
+
+    async function equipBundleOnAvatar(): Promise<void> {
+      if (!requireTransactAccount(`equip "${activeTitle}"`)) return;
+      try {
+        const current = userAvatar ?? (await AvatarApi.getMe().catch(() => null));
+        const existingColors = current?.bodyColors || {};
+        const nextColors: Record<string, string | number> = {
+          ...existingColors,
+          headColor: preset.headColor,
+          torsoColor: preset.torsoColor,
+          leftArmColor: preset.leftArmColor,
+          rightArmColor: preset.rightArmColor,
+          leftLegColor: preset.leftLegColor,
+          rightLegColor: preset.rightLegColor,
+        };
+        const updated = await AvatarApi.updateMe({
+          rigType: activeRig,
+          bodyColors: nextColors,
+          wearing: preset.wearing,
+        });
+        userAvatar = updated;
+        showToast(`Equipped "${activeTitle}" on your avatar!`, 'success');
+        if (tryOnBannerEl) {
+          tryOnBannerEl.innerHTML = `<strong>${escapeHtml(activeTitle)}</strong> is now equipped. <a href="/my/avatar" class="rbx-bd-inline-link">Open Avatar Editor &rarr;</a>`;
+          tryOnBannerEl.hidden = false;
+        }
+      } catch (err) {
+        if (handleTransactionError(err, `equip "${activeTitle}"`)) return;
+        showToast(err instanceof Error ? err.message : 'Failed to equip bundle', 'error');
+      }
+    }
+
+    async function loadResellers(itemKey: string): Promise<void> {
+      if (!resellersSectionEl || !resellersListEl) return;
+      try {
+        const res = await Wave2MarketApi.resellers(itemKey, 20);
+        const rows = res.listings || res.resellers || [];
+        if (rows.length === 0) {
+          resellersSectionEl.hidden = true;
+          return;
+        }
+        resellersSectionEl.hidden = false;
+        if (resellerCountEl) {
+          resellerCountEl.textContent = `${rows.length} active listing${rows.length === 1 ? '' : 's'}`;
+        }
+        resellersListEl.innerHTML = rows
+          .map(
+            (r) => `
+            <div class="rbx-bd-reseller-row">
+              <div>
+                <strong>Seller #${escapeHtml(String(r.sellerAccountId))}</strong>
+                <div class="rbx-bd-section-sub">Listing #${escapeHtml(String(r.listingId))} · Qty ${escapeHtml(String(r.quantityRemaining))}/${escapeHtml(String(r.quantityTotal))}</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px">
+                <strong>${escapeHtml(r.priceUnits.toLocaleString())} R$</strong>
+                <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-buy-reseller="${escapeHtml(String(r.listingId))}" data-reseller-price="${escapeHtml(String(r.priceUnits))}">Buy</button>
+              </div>
+            </div>
+          `,
+          )
+          .join('');
+        resellersListEl.querySelectorAll<HTMLButtonElement>('[data-buy-reseller]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            if (!requireTransactAccount(`buy "${activeTitle}" from a reseller`)) return;
+            const lid = Number(btn.dataset.buyReseller);
+            if (!Number.isFinite(lid) || lid <= 0) return;
+            btn.disabled = true;
+            try {
+              await MarketApi.buyListing(lid, 1);
+              isOwned = true;
+              renderOwnershipUi();
+              showToast('Purchased bundle from reseller!', 'success');
+              await Promise.allSettled([loadResellers(itemKey), refreshBalance()]);
+            } catch (err) {
+              if (err instanceof ApiError && err.status === 429) {
+                startRateLimitCooldown(null);
+                return;
+              }
+              if (handleTransactionError(err, `buy "${activeTitle}" from a reseller`)) return;
+              showToast(err instanceof Error ? err.message : 'Purchase failed', 'error');
+            } finally {
+              if (retrySecondsLeft <= 0) btn.disabled = false;
+            }
+          });
+        });
+      } catch {
+        resellersSectionEl.hidden = true;
+      }
+    }
+
+    async function refreshBalance(): Promise<void> {
+      try {
+        const bal = await MarketApi.balanceMe(5);
+        currentBalance = bal.balanceUnits;
+        currentAccountId = bal.accountId;
+        renderBalanceUi();
+      } catch {
+        currentBalance = null;
+        renderBalanceUi();
+      }
+    }
+
+    async function loadFavoriteState(): Promise<void> {
+      const localFavs = readLocalFavs();
+      isFavorited = Boolean(localFavs[rawId]);
+      if (numericId !== null) {
+        const cntRes = await bundleFetchJson<number>(`/roblox/catalog/v1/favorites/assets/${numericId}/count`);
+        if (cntRes.ok && typeof cntRes.data === 'number' && Number.isFinite(cntRes.data)) {
+          favoriteCount = cntRes.data;
+          catalogFavSupported = true;
+        }
+        if (currentAccountId !== null) {
+          const favRes = await bundleFetchJson<{ userId?: number; assetId?: number; created?: string } | null>(
+            `/roblox/catalog/v1/favorites/users/${currentAccountId}/assets/${numericId}/favorite`,
+          );
+          if (favRes.ok) {
+            isFavorited = favRes.data !== null;
+            catalogFavSupported = true;
+          }
+        }
+      }
+      renderFavoriteUi();
+    }
+
+    async function toggleFavorite(): Promise<void> {
+      if (retrySecondsLeft > 0) return;
+      const next = !isFavorited;
+      if (numericId !== null && catalogFavSupported && currentAccountId !== null) {
+        if (!requireTransactAccount(`favorite "${activeTitle}"`)) return;
+        const res = await bundleFetchJson<{ favorited?: boolean; favoritesCount?: number }>(
+          `/roblox/catalog/v1/favorites/users/${currentAccountId}/assets/${numericId}/favorite`,
+          { method: next ? 'POST' : 'DELETE' },
+        );
+        if (res.ok && res.data) {
+          isFavorited = Boolean(res.data.favorited);
+          if (typeof res.data.favoritesCount === 'number') {
+            favoriteCount = res.data.favoritesCount;
+          } else {
+            favoriteCount = Math.max(0, favoriteCount + (isFavorited ? 1 : -1));
+          }
+          writeLocalFav(rawId, isFavorited);
+          renderFavoriteUi();
+          showToast(isFavorited ? 'Added to favorites!' : 'Removed from favorites.', 'success');
+          return;
+        }
+        if (res.status === 429) return;
+        if (res.status === 401 || res.status === 403) {
+          handleTransactionError(new ApiError(res.status, res.error || 'unauthorized'), `favorite "${activeTitle}"`);
+          return;
+        }
+      }
+
+      isFavorited = next;
+      favoriteCount = Math.max(0, favoriteCount + (isFavorited ? 1 : -1));
+      writeLocalFav(rawId, isFavorited);
+      renderFavoriteUi();
+      showToast(isFavorited ? 'Bookmarked locally in browser.' : 'Removed local bookmark.', 'info');
+    }
+
+    // Initial synchronous paint with preset data so the stage is immediately interactive
+    if (titleEl) titleEl.textContent = preset.title;
+    if (crumbCurrentEl) crumbCurrentEl.textContent = preset.title;
+    if (creatorEl) creatorEl.textContent = `By ${preset.creator}`;
+    if (priceEl) priceEl.textContent = preset.priceLabel;
+    if (descEl) descEl.textContent = preset.description;
+    if (updatedEl) updatedEl.textContent = preset.updatedLabel;
+    if (itemKeyEl) itemKeyEl.textContent = `Key: ${preset.itemKey}`;
+    if (tradeLinkEl) tradeLinkEl.href = `/trades?item=${encodeURIComponent(preset.itemKey)}`;
+    document.title = `${preset.title} - Roblox`;
+
+    renderPalette();
+    renderParts();
+    renderOwnershipUi();
+    renderFavoriteUi();
+    renderRelatedBundles([]);
 
     if (stageEl) {
       avatarHandle = mountAvatar3D(stageEl, {
@@ -230,53 +1752,277 @@ const { id } = Astro.params;
         autoRotate: true,
         idleAnimation: true,
         showControls: true,
+        onModeChange: (mode) => {
+          mode3dBtn?.classList.toggle('rbx-btn-primary', mode === '3d');
+          mode3dBtn?.setAttribute('aria-pressed', mode === '3d' ? 'true' : 'false');
+          mode2dBtn?.classList.toggle('rbx-btn-primary', mode === '2d');
+          mode2dBtn?.setAttribute('aria-pressed', mode === '2d' ? 'true' : 'false');
+        },
       });
     }
+    applyBundleToPreview(preset.rigType);
 
-    function setRig(rig: 'R6' | 'R15'): void {
-      avatarHandle?.update({ rigType: rig });
-      r15Btn?.classList.toggle('rbx-btn-primary', rig === 'R15');
-      r6Btn?.classList.toggle('rbx-btn-primary', rig === 'R6');
-    }
-
-    setRig(preset.rigType);
-    r15Btn?.addEventListener('click', () => setRig('R15'));
-    r6Btn?.addEventListener('click', () => setRig('R6'));
+    // Control bindings
+    r15Btn?.addEventListener('click', () => applyBundleToPreview('R15'));
+    r6Btn?.addEventListener('click', () => applyBundleToPreview('R6'));
+    mode3dBtn?.addEventListener('click', () => avatarHandle?.setMode('3d'));
+    mode2dBtn?.addEventListener('click', () => avatarHandle?.setMode('2d'));
+    poseSelect?.addEventListener('change', () => {
+      const nextPose = (poseSelect.value || 'idle') as AvatarPose;
+      avatarHandle?.setPose(nextPose);
+    });
+    autoRotateBtn?.addEventListener('click', () => {
+      autoRotate = !autoRotate;
+      avatarHandle?.setAutoRotate(autoRotate);
+      autoRotateBtn.classList.toggle('rbx-btn-primary', autoRotate);
+      autoRotateBtn.setAttribute('aria-pressed', autoRotate ? 'true' : 'false');
+    });
     resetBtn?.addEventListener('click', () => avatarHandle?.resetCamera());
 
-    (async () => {
+    document.querySelectorAll<HTMLButtonElement>('[data-part-filter]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const next = (chip.dataset.partFilter || 'all') as 'all' | 'body' | 'accessory';
+        partFilter = next;
+        document.querySelectorAll<HTMLButtonElement>('[data-part-filter]').forEach((c) => {
+          const active = c === chip;
+          c.classList.toggle('rbx-bd-chip--active', active);
+          c.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        renderParts();
+      });
+    });
+
+    favBtn?.addEventListener('click', () => {
+      void toggleFavorite();
+    });
+
+    tryOnBtn?.addEventListener('click', async () => {
+      const next = !isTryingOn;
+      applyTryOnPreview(next);
+      if (!next) {
+        if (tryOnBannerEl) tryOnBannerEl.hidden = true;
+        return;
+      }
       try {
-        const res = await MarketApi.listListings({ category: 'bundles', limit: 20 });
-        const found = res.listings.find((l) => String(l.listingId) === rawId) || res.listings[0];
-        if (found) {
-          matchedListingId = found.listingId;
-          if (titleEl) titleEl.textContent = found.title;
-          if (priceEl) priceEl.textContent = `${found.priceUnits.toLocaleString()} R$`;
-          if (descEl && found.description) descEl.textContent = found.description;
+        const res = await Wave3Api.tryOnItem(activeItemKey);
+        if (tryOnBannerEl) {
+          tryOnBannerEl.innerHTML = `Trying on <strong>${escapeHtml(res.title || activeTitle)}</strong> on your 3D avatar preview. <a href="/my/avatar" class="rbx-bd-inline-link">Open Avatar Editor &rarr;</a>`;
+          tryOnBannerEl.hidden = false;
         }
       } catch {
-        // Use preset fallback
-      }
-    })();
-
-    buyBtn?.addEventListener('click', async () => {
-      if (!requireTransactAccount(`get "${preset.title}"`)) return;
-      if (matchedListingId !== null) {
-        try {
-          await MarketApi.buyListing(matchedListingId, 1);
-          showToast('Bundle purchased!', 'success');
-          return;
-        } catch (err) {
-          if (handleTransactionError(err, `get "${preset.title}"`)) return;
-          showToast(err instanceof Error ? err.message : 'Sign in to purchase', 'error');
-          return;
+        if (tryOnBannerEl) {
+          tryOnBannerEl.innerHTML = `Previewing <strong>${escapeHtml(activeTitle)}</strong> on the 3D turntable. <a href="/my/avatar" class="rbx-bd-inline-link">Customize in Avatar Editor &rarr;</a>`;
+          tryOnBannerEl.hidden = false;
         }
       }
-      showToast(`${preset.title} equipped in Avatar Editor preview!`, 'info');
+    });
+
+    buyBtn?.addEventListener('click', async () => {
+      if (retrySecondsLeft > 0) return;
+      if (isOwned) {
+        await equipBundleOnAvatar();
+        return;
+      }
+      if (!requireTransactAccount(`get "${activeTitle}"`)) return;
+      if (activeListing) {
+        openBuyModal();
+        return;
+      }
+      await equipBundleOnAvatar();
+    });
+
+    equipBtn?.addEventListener('click', () => {
+      void equipBundleOnAvatar();
+    });
+
+    modalCloseBtn?.addEventListener('click', closeBuyModal);
+    modalCancelBtn?.addEventListener('click', closeBuyModal);
+    buyModalEl?.addEventListener('click', (ev) => {
+      if (ev.target === buyModalEl) closeBuyModal();
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && buyModalEl && !buyModalEl.hidden) {
+        closeBuyModal();
+      }
+    });
+
+    modalConfirmBtn?.addEventListener('click', async () => {
+      if (!activeListing || retrySecondsLeft > 0) return;
+      modalConfirmBtn.disabled = true;
+      const shouldEquip = Boolean(modalEquipAfterCb?.checked);
+      try {
+        await MarketApi.buyListing(activeListing.listingId, 1);
+        isOwned = true;
+        closeBuyModal();
+        renderOwnershipUi();
+        showToast(`Purchased "${activeTitle}"!`, 'success');
+        await refreshBalance();
+        if (shouldEquip) {
+          await equipBundleOnAvatar();
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 429) {
+          closeBuyModal();
+          startRateLimitCooldown(null);
+          return;
+        }
+        if (handleTransactionError(err, `buy "${activeTitle}"`)) {
+          closeBuyModal();
+          return;
+        }
+        showToast(err instanceof Error ? err.message : 'Purchase failed', 'error');
+      } finally {
+        modalConfirmBtn.disabled = false;
+      }
+    });
+
+    copyLinkBtn?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        showToast('Bundle link copied!', 'success');
+      } catch {
+        showToast('Could not copy link automatically', 'error');
+      }
     });
 
     window.addEventListener('pagehide', () => {
+      clearRetryTimer();
       avatarHandle?.dispose();
     });
+
+    async function hydrate(): Promise<void> {
+      const [sessionRes, avatarRes, listByCatRes, listByTypeRes, directListingRes] = await Promise.allSettled([
+        AccountApi.getSession(),
+        AvatarApi.getMe(),
+        MarketApi.listListings({ category: 'bundles', limit: 30 }),
+        MarketApi.listListings({ item_type: 'bundle', limit: 30 }),
+        numericId !== null
+          ? bundleFetchJson<MarketListing>(`/roblox/market/listings/${numericId}`)
+          : Promise.resolve({ ok: false, status: 0, data: null }),
+      ]);
+
+      if (sessionRes.status === 'fulfilled' && sessionRes.value?.accountId) {
+        currentAccountId = sessionRes.value.accountId;
+      }
+      if (avatarRes.status === 'fulfilled') {
+        userAvatar = avatarRes.value;
+      }
+
+      const combinedListings: MarketListing[] = [];
+      const seenListingIds = new Set<number>();
+      for (const res of [listByCatRes, listByTypeRes]) {
+        if (res.status === 'fulfilled' && Array.isArray(res.value.listings)) {
+          for (const l of res.value.listings) {
+            if (!seenListingIds.has(l.listingId)) {
+              seenListingIds.add(l.listingId);
+              combinedListings.push(l);
+            }
+          }
+        }
+      }
+
+      if (
+        directListingRes.status === 'fulfilled' &&
+        directListingRes.value.ok &&
+        directListingRes.value.data &&
+        (directListingRes.value.data.itemType === 'bundle' ||
+          directListingRes.value.data.category === 'bundles' ||
+          directListingRes.value.data.category === 'bundle')
+      ) {
+        activeListing = directListingRes.value.data;
+      } else {
+        activeListing =
+          combinedListings.find((l) => String(l.listingId) === rawId || l.itemKey === rawId) ||
+          null;
+      }
+
+      if (activeListing) {
+        activeTitle = activeListing.title;
+        activeItemKey = activeListing.itemKey;
+        activePriceUnits = activeListing.priceUnits;
+        document.title = `${activeListing.title} - Roblox`;
+        if (titleEl) titleEl.textContent = activeListing.title;
+        if (crumbCurrentEl) crumbCurrentEl.textContent = activeListing.title;
+        if (creatorEl) creatorEl.textContent = `Seller Account #${activeListing.sellerAccountId}`;
+        if (priceEl) {
+          priceEl.textContent =
+            activeListing.priceUnits > 0 ? `${activeListing.priceUnits.toLocaleString()} R$` : 'Free';
+        }
+        if (descEl && activeListing.description) descEl.textContent = activeListing.description;
+        if (typePillEl) typePillEl.textContent = activeListing.category || 'Character Bundle';
+        if (limitedPillEl) limitedPillEl.hidden = !activeListing.isLimited;
+        if (stockPillEl) {
+          stockPillEl.textContent = `${activeListing.quantityRemaining} / ${activeListing.quantityTotal} left`;
+          stockPillEl.hidden = false;
+        }
+        if (updatedEl) updatedEl.textContent = formatShortDate(activeListing.updatedAt || activeListing.createdAt);
+        if (itemKeyEl) itemKeyEl.textContent = `Key: ${activeListing.itemKey}`;
+        if (tradeLinkEl) tradeLinkEl.href = `/trades?item=${encodeURIComponent(activeListing.itemKey)}`;
+      }
+
+      // Enrich from roblox_catalog.c v1 bundles details when numeric ID exists
+      if (numericId !== null) {
+        const catRes = await bundleFetchJson<CatalogV1Bundle[]>(
+          `/roblox/catalog/v1/bundles/details?bundleIds=${numericId}`,
+        );
+        if (catRes.ok && Array.isArray(catRes.data) && catRes.data[0]) {
+          const b = catRes.data[0];
+          if (!activeListing && b.name) {
+            activeTitle = b.name;
+            if (titleEl) titleEl.textContent = b.name;
+            if (crumbCurrentEl) crumbCurrentEl.textContent = b.name;
+            document.title = `${b.name} - Roblox`;
+          }
+          if (!activeListing && b.description && descEl) {
+            descEl.textContent = b.description;
+          }
+          if (typeof b.favoriteCount === 'number' && Number.isFinite(b.favoriteCount)) {
+            favoriteCount = Math.max(favoriteCount, b.favoriteCount);
+          }
+          if (Array.isArray(b.bundledItems) && b.bundledItems.length > 0) {
+            activeParts = b.bundledItems.map((it, idx) => ({
+              name: it.name || `Bundle Item #${idx + 1}`,
+              slot: it.type === 'Asset' ? 'Accessory' : 'Torso',
+              kind: it.type === 'Asset' ? 'accessory' : 'body',
+              color: preset.torsoColor,
+              catalogId: it.id ? String(it.id) : undefined,
+            }));
+          }
+        }
+      }
+
+      renderParts();
+      renderRelatedBundles(combinedListings);
+
+      if (currentAccountId !== null) {
+        await refreshBalance();
+        if (activeListing || activeItemKey) {
+          const ownRes = await bundleFetchJson<{ owned?: boolean; quantity?: number }>(
+            `/roblox/market/ownership/check?item_key=${encodeURIComponent(activeItemKey)}`,
+          );
+          if (ownRes.ok && ownRes.data) {
+            isOwned = Boolean(ownRes.data.owned);
+          }
+        }
+      }
+
+      renderOwnershipUi();
+      await loadFavoriteState();
+
+      if (activeListing) {
+        try {
+          const rap = await MarketApi.getRap(activeListing.itemKey);
+          if (rapEl) {
+            rapEl.textContent =
+              rap.sampleCount > 0 ? `${rap.rapUnits.toLocaleString()} R$ (${rap.sampleCount})` : 'No sales yet';
+          }
+        } catch {
+          if (rapEl) rapEl.textContent = 'No sales yet';
+        }
+        await loadResellers(activeListing.itemKey);
+      }
+    }
+
+    void hydrate();
   </script>
 </Shell>
