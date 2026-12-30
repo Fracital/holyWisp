@@ -10768,13 +10768,25 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 				        s->last_pos[1], s->last_pos[2], s->last_yaw);
 				session_activate_tool(s, tool_kind, aim_yaw_off, aim_pitch);
 			}
-		} else if ((strcmp(kind, "click_detector") == 0 || strcmp(kind, "proximity_prompt") == 0) && s->room) {
+		} else if ((strcmp(kind, "click_detector") == 0 || strcmp(kind, "proximity_prompt") == 0 ||
+		            strcmp(kind, "prompt_trigger") == 0 || strcmp(kind, "prompt_hold_begin") == 0 ||
+		            strcmp(kind, "prompt_hold_end") == 0) &&
+		           s->room) {
 			int64_t oid = 0;
 			char tname[64] = "";
-			(void)j_object_get_i64((const char *)data, len, "oid", &oid);
+			if (j_object_get_i64((const char *)data, len, "oid", &oid) != 0 || oid <= 0) {
+				(void)j_object_get_i64((const char *)data, len, "ref", &oid);
+			}
 			(void)j_object_get_str((const char *)data, len, "name", tname, sizeof(tname));
 			if ((oid > 0 && oid <= 0x7fffffffLL) || tname[0]) {
-				uint8_t ekind = (strcmp(kind, "click_detector") == 0) ? 7u : 8u;
+				uint8_t ekind = 8u;
+				if (strcmp(kind, "click_detector") == 0) {
+					ekind = 7u;
+				} else if (strcmp(kind, "prompt_hold_begin") == 0) {
+					ekind = 12u;
+				} else if (strcmp(kind, "prompt_hold_end") == 0) {
+					ekind = 13u;
+				}
 				int32_t iref = (oid > 0 && oid <= 0x7fffffffLL) ? (int32_t)oid : -1;
 				pthread_mutex_lock(&s->st->mu);
 				uint64_t lid = s->room ? s->room->lobby_id : 0;
@@ -11792,8 +11804,10 @@ static void *engine_worker_main(void *arg) {
 				(void)hw_lobby_orch_fire_tool_activated(&st->orch, lid, uid, iref, NULL);
 			} else if (kind == 7u) {
 				(void)hw_lobby_orch_fire_click_detector(&st->orch, lid, uid, iref, name[0] ? name : NULL);
-			} else if (kind == 8u) {
+			} else if (kind == 8u || kind == 12u) {
 				(void)hw_lobby_orch_fire_proximity_prompt(&st->orch, lid, uid, iref, name[0] ? name : NULL);
+			} else if (kind == 13u) {
+				// prompt_hold_end acknowledged; no-op until lobby_orch exposes dedicated hold-end hook.
 			} else if (kind == 9u && name[0]) {
 				(void)hw_lobby_orch_player_chat(&st->orch, lid, uid, name);
 			} else if (kind == 10u && name[0]) {

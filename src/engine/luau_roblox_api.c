@@ -2146,6 +2146,67 @@ static int hopperbin_toggle_select_fn(hw_luau_vm *vm, const hw_luau_val *a, int 
 	return 0;
 }
 
+static const char *const k_hdesc_props[] = {
+    "HeadColor",   "TorsoColor",   "LeftArmColor", "RightArmColor", "LeftLegColor",
+    "RightLegColor", "HeightScale", "WidthScale",  "DepthScale",    "HeadScale",
+    "Shirt",       "Pants",        "Face",         "HatAccessory",  NULL};
+
+static void copy_hdesc_props(hw_luau_vm *vm, hw_luau_table *dst, hw_luau_table *src) {
+	if (!vm || !dst || !src) return;
+	for (int i = 0; k_hdesc_props[i]; i++) {
+		hw_luau_val v = inst_get_prop(src, k_hdesc_props[i]);
+		if (v.type != HW_LUAU_NIL) inst_set_prop(vm, dst, k_hdesc_props[i], v);
+	}
+}
+
+static int humanoid_apply_desc_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 2 || a[0].type != HW_LUAU_TABLE || !a[0].as.t || a[1].type != HW_LUAU_TABLE || !a[1].as.t) return 0;
+	hw_luau_table *copy = make_instance(vm, "HumanoidDescription", "HumanoidDescription");
+	if (!copy) return 0;
+	copy_hdesc_props(vm, copy, a[1].as.t);
+	hw_luau_table_set_str(vm, a[0].as.t, "_applied_desc", hw_luau_table_val(copy));
+	return 0;
+}
+
+static int humanoid_get_applied_desc_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	hw_luau_table *res = make_instance(vm, "HumanoidDescription", "HumanoidDescription");
+	if (!res) {
+		*out = hw_luau_nil();
+		return 0;
+	}
+	if (n >= 1 && a[0].type == HW_LUAU_TABLE && a[0].as.t) {
+		hw_luau_val ad = hw_luau_table_get_str(a[0].as.t, "_applied_desc");
+		if (ad.type == HW_LUAU_TABLE && ad.as.t) copy_hdesc_props(vm, res, ad.as.t);
+	}
+	*out = hw_luau_table_val(res);
+	return 0;
+}
+
+static int players_create_hum_model_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	hw_luau_table *m = make_instance(vm, "Model", "HumanoidModel");
+	hw_luau_table *hrp = make_instance(vm, "Part", "HumanoidRootPart");
+	hw_luau_table *head = make_instance(vm, "Part", "Head");
+	hw_luau_table *torso = make_instance(vm, "Part", "Torso");
+	hw_luau_table *hum = make_instance(vm, "Humanoid", "Humanoid");
+	if (m && hrp && head && torso && hum) {
+		set_instance_parent(vm, hrp, hw_luau_table_val(m));
+		set_instance_parent(vm, head, hw_luau_table_val(m));
+		set_instance_parent(vm, torso, hw_luau_table_val(m));
+		set_instance_parent(vm, hum, hw_luau_table_val(m));
+		inst_set_prop(vm, m, "PrimaryPart", hw_luau_table_val(hrp));
+		inst_set_prop(vm, m, "HumanoidRootPart", hw_luau_table_val(hrp));
+		inst_set_prop(vm, m, "Humanoid", hw_luau_table_val(hum));
+		if (n >= 2 && a[1].type == HW_LUAU_TABLE && a[1].as.t) {
+			hw_luau_val tmp = hw_luau_nil();
+			hw_luau_val dargs[2] = {hw_luau_table_val(hum), a[1]};
+			(void)humanoid_apply_desc_fn(vm, dargs, 2, &tmp);
+		}
+	}
+	*out = m ? hw_luau_table_val(m) : hw_luau_nil();
+	return 0;
+}
+
 static int humanoid_load_anim_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
 	(void)a;
 	(void)n;
@@ -2380,9 +2441,29 @@ static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const 
 		hw_luau_table_set_str(vm, props, "LoadAnimation", hw_luau_cfunc_val(humanoid_load_anim_fn));
 		hw_luau_table_set_str(vm, props, "EquipTool", hw_luau_cfunc_val(humanoid_equip_tool_fn));
 		hw_luau_table_set_str(vm, props, "UnequipTools", hw_luau_cfunc_val(humanoid_unequip_tools_fn));
+		hw_luau_table_set_str(vm, props, "ApplyDescription", hw_luau_cfunc_val(humanoid_apply_desc_fn));
+		hw_luau_table_set_str(vm, props, "GetAppliedDescription",
+		                      hw_luau_cfunc_val(humanoid_get_applied_desc_fn));
+		hw_luau_table_set_str(vm, props, "UseJumpPower", hw_luau_bool(1));
+		hw_luau_table_set_str(vm, props, "AutoJumpEnabled", hw_luau_bool(1));
 		hw_luau_table_set_str(vm, props, "MoveToFinished", make_signal(vm));
 		hw_luau_table_set_str(vm, props, "Died", make_signal(vm));
 		hw_luau_table_set_str(vm, props, "HealthChanged", make_signal(vm));
+	} else if (strcmp(cls_name, "HumanoidDescription") == 0) {
+		hw_luau_table_set_str(vm, props, "HeadColor", make_color3(vm, 0.96, 0.80, 0.19));
+		hw_luau_table_set_str(vm, props, "TorsoColor", make_color3(vm, 0.05, 0.41, 0.67));
+		hw_luau_table_set_str(vm, props, "LeftArmColor", make_color3(vm, 0.96, 0.80, 0.19));
+		hw_luau_table_set_str(vm, props, "RightArmColor", make_color3(vm, 0.96, 0.80, 0.19));
+		hw_luau_table_set_str(vm, props, "LeftLegColor", make_color3(vm, 0.64, 0.64, 0.65));
+		hw_luau_table_set_str(vm, props, "RightLegColor", make_color3(vm, 0.64, 0.64, 0.65));
+		hw_luau_table_set_str(vm, props, "HeightScale", hw_luau_num(1.0));
+		hw_luau_table_set_str(vm, props, "WidthScale", hw_luau_num(1.0));
+		hw_luau_table_set_str(vm, props, "DepthScale", hw_luau_num(1.0));
+		hw_luau_table_set_str(vm, props, "HeadScale", hw_luau_num(1.0));
+		hw_luau_table_set_str(vm, props, "Shirt", hw_luau_num(0.0));
+		hw_luau_table_set_str(vm, props, "Pants", hw_luau_num(0.0));
+		hw_luau_table_set_str(vm, props, "Face", hw_luau_num(0.0));
+		hw_luau_table_set_str(vm, props, "HatAccessory", str_val(vm, ""));
 	} else if (strcmp(cls_name, "RemoteEvent") == 0) {
 		hw_luau_table_set_str(vm, props, "OnServerEvent", make_signal(vm));
 		hw_luau_table_set_str(vm, props, "OnClientEvent", make_signal(vm));
@@ -5656,12 +5737,16 @@ static hw_luau_val get_or_create_service(hw_luau_vm *vm, const char *sname) {
 		                      hw_luau_cfunc_val(players_get_uid_from_name_fn));
 		hw_luau_table_set_str(vm, sp, "GetNameFromUserIdAsync",
 		                      hw_luau_cfunc_val(players_get_name_from_uid_fn));
+		hw_luau_table_set_str(vm, sp, "CreateHumanoidModelFromDescription",
+		                      hw_luau_cfunc_val(players_create_hum_model_fn));
 		hw_luau_table_set_str(vm, sp, "PlayerAdded", make_signal(vm));
 		hw_luau_table_set_str(vm, sp, "PlayerRemoving", make_signal(vm));
 	} else if (strcmp(sname, "StarterPlayer") == 0) {
 		hw_luau_table_set_str(vm, sp, "CharacterWalkSpeed", hw_luau_num(16.0));
 		hw_luau_table_set_str(vm, sp, "CharacterJumpPower", hw_luau_num(50.0));
 		hw_luau_table_set_str(vm, sp, "CharacterJumpHeight", hw_luau_num(7.2));
+		hw_luau_table_set_str(vm, sp, "CharacterUseJumpPower", hw_luau_bool(1));
+		hw_luau_table_set_str(vm, sp, "AutoJumpEnabled", hw_luau_bool(1));
 		hw_luau_table_set_str(vm, sp, "CameraMaxZoomDistance", hw_luau_num(400.0));
 		hw_luau_table_set_str(vm, sp, "CameraMinZoomDistance", hw_luau_num(0.5));
 	} else if (strcmp(sname, "Lighting") == 0) {
@@ -7455,6 +7540,19 @@ static hw_luau_table *spawn_character_and_starter(hw_luau_vm *vm, roblox_ctx *rc
 	hw_luau_table *torso = make_instance(vm, "Part", "Torso");
 	hw_luau_table *hum = make_instance(vm, "Humanoid", "Humanoid");
 	if (chr && hrp && head && torso && hum) {
+		hw_luau_val sp_v = get_or_create_service(vm, "StarterPlayer");
+		if (sp_v.type == HW_LUAU_TABLE && sp_v.as.t) {
+			hw_luau_val ws = inst_get_prop(sp_v.as.t, "CharacterWalkSpeed");
+			hw_luau_val jp = inst_get_prop(sp_v.as.t, "CharacterJumpPower");
+			hw_luau_val jh = inst_get_prop(sp_v.as.t, "CharacterJumpHeight");
+			hw_luau_val ujp = inst_get_prop(sp_v.as.t, "CharacterUseJumpPower");
+			hw_luau_val aj = inst_get_prop(sp_v.as.t, "AutoJumpEnabled");
+			if (ws.type == HW_LUAU_NUM) inst_set_prop(vm, hum, "WalkSpeed", ws);
+			if (jp.type == HW_LUAU_NUM) inst_set_prop(vm, hum, "JumpPower", jp);
+			if (jh.type == HW_LUAU_NUM) inst_set_prop(vm, hum, "JumpHeight", jh);
+			if (ujp.type == HW_LUAU_BOOL) inst_set_prop(vm, hum, "UseJumpPower", ujp);
+			if (aj.type == HW_LUAU_BOOL) inst_set_prop(vm, hum, "AutoJumpEnabled", aj);
+		}
 		inst_set_prop(vm, hrp, "Size", make_vec3(vm, 2.0, 2.0, 1.0));
 		inst_set_prop(vm, hrp, "Position", make_vec3(vm, sx, sy, sz));
 		inst_set_prop(vm, hrp, "CFrame", make_cframe(vm, sx, sy, sz, 0.0, 0.0, 0.0));

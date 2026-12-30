@@ -1959,6 +1959,63 @@ static void test_wave23_gameplay(void) {
 	fflush(stdout);
 }
 
+static void test_wave24_gameplay(void) {
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+
+	const char *setup = "local sp = game:GetService('StarterPlayer')\n"
+	                    "sp.CharacterWalkSpeed = 28\n"
+	                    "sp.CharacterJumpPower = 75\n"
+	                    "sp.CharacterJumpHeight = 11.5\n"
+	                    "sp.CharacterUseJumpPower = false\n"
+	                    "sp.AutoJumpEnabled = false\n";
+	CHECK_EQ(hw_luau_vm_exec(vm, setup, strlen(setup)), HW_LUAU_OK);
+
+	hw_luau_val plr = hw_luau_roblox_add_player(vm, 2424, "W24");
+	CHECK_EQ(plr.type, HW_LUAU_TABLE);
+
+	const char *chk = "local p = game.Players:FindFirstChild('W24')\n"
+	                  "local hum = p.Character:FindFirstChildOfClass('Humanoid')\n"
+	                  "WS = hum.WalkSpeed\n"
+	                  "JP = hum.JumpPower\n"
+	                  "JH = hum.JumpHeight\n"
+	                  "UJP = hum.UseJumpPower\n"
+	                  "AJ = hum.AutoJumpEnabled\n"
+	                  "local d = Instance.new('HumanoidDescription')\n"
+	                  "d.HeightScale = 1.4\n"
+	                  "d.HeadColor = Color3.new(1, 0, 0)\n"
+	                  "d.Shirt = 12345\n"
+	                  "d.HatAccessory = '999'\n"
+	                  "hum:ApplyDescription(d)\n"
+	                  "local d2 = hum:GetAppliedDescription()\n"
+	                  "D_HS = d2.HeightScale\n"
+	                  "D_HR = d2.HeadColor.R\n"
+	                  "D_SH = d2.Shirt\n"
+	                  "D_HAT = d2.HatAccessory\n"
+	                  "local m = game.Players:CreateHumanoidModelFromDescription(d, Enum.HumanoidRigType.R6)\n"
+	                  "M_OK = (m ~= nil and m:FindFirstChildOfClass('Humanoid') ~= nil)\n"
+	                  "M_HS = m:FindFirstChildOfClass('Humanoid'):GetAppliedDescription().HeightScale\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm, chk, strlen(chk));
+	CHECK(rc == HW_LUAU_OK, "w24 exec failed: %s", hw_luau_vm_last_error(vm));
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "WS").as.n, 28.0, 1e-9), "StarterPlayer WalkSpeed propagated");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "JP").as.n, 75.0, 1e-9), "StarterPlayer JumpPower propagated");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "JH").as.n, 11.5, 1e-9), "StarterPlayer JumpHeight propagated");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "UJP").as.b, 0);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "AJ").as.b, 0);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "D_HS").as.n, 1.4, 1e-9), "GetAppliedDescription HeightScale");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "D_HR").as.n, 1.0, 1e-9), "GetAppliedDescription HeadColor.R");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "D_SH").as.n, 12345.0, 1e-9), "GetAppliedDescription Shirt");
+	CHECK(strcmp(hw_luau_str_data(hw_luau_vm_get_global(vm, "D_HAT").as.s), "999") == 0,
+	      "GetAppliedDescription HatAccessory");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "M_OK").as.b, 1);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "M_HS").as.n, 1.4, 1e-9), "CreateHumanoidModel applied desc");
+
+	hw_luau_vm_free(vm);
+	printf("ok wave24_gameplay\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -1988,6 +2045,7 @@ int main(void) {
 	test_wave21_gameplay();
 	test_wave22_gameplay();
 	test_wave23_gameplay();
+	test_wave24_gameplay();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;

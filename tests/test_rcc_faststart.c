@@ -3823,6 +3823,14 @@ static void test_click_detector_and_prompt_ws_routing(const char *base_dir) {
 	hw_app_ws_frame f_pp = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_pp, .len = sizeof(k_pp) - 1u};
 	CHECK_EQ(mod->on_ws(st, &ws, &f_pp), 1);
 
+	static const char k_phb[] = "{\"t\":\"prompt_hold_begin\",\"ref\":5678}";
+	hw_app_ws_frame f_phb = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_phb, .len = sizeof(k_phb) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_phb), 1);
+
+	static const char k_phe[] = "{\"t\":\"prompt_hold_end\",\"ref\":5678}";
+	hw_app_ws_frame f_phe = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_phe, .len = sizeof(k_phe) - 1u};
+	CHECK_EQ(mod->on_ws(st, &ws, &f_phe), 1);
+
 	static const char k_chat[] = "{\"t\":\"chat\",\"msg\":\"hello_w13\"}";
 	hw_app_ws_frame f_chat = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_chat, .len = sizeof(k_chat) - 1u};
 	CHECK_EQ(mod->on_ws(st, &ws, &f_chat), 1);
