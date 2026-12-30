@@ -1,7 +1,6 @@
 ---
 import Shell from '../../layouts/Shell.astro';
 import ConfirmDialog from '../../components/ConfirmDialog.astro';
-import Table from '../../components/Table.astro';
 
 const SETTINGS_TABS = [
   { id: 'info', hash: '#!/info', label: 'Account info', wrapped: false },
@@ -56,7 +55,7 @@ const SETTINGS_TABS = [
               </a>
             </div>
             <div class="section-content rbx-account-card">
-              <div id="info-status" class="rbx-inline-status" hidden></div>
+              <div id="info-status" class="rbx-inline-status" role="status" aria-live="polite" hidden></div>
 
               <!-- Display Name -->
               <div class="rbx-info-row">
@@ -96,10 +95,13 @@ const SETTINGS_TABS = [
                     <button type="button" class="rbx-btn-inline-edit" id="btn-edit-bio" aria-label="Edit bio">Edit</button>
                   </div>
                   <form class="rbx-info-edit-form rbx-info-edit-col" id="form-edit-bio" hidden>
-                    <textarea id="acct-bio" name="bio" class="rbx-textarea" rows="3" maxlength="300" placeholder="Tell people about yourself..."></textarea>
-                    <div class="rbx-info-edit-actions">
-                      <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Save</button>
-                      <button type="button" class="rbx-btn rbx-btn-sm" id="btn-cancel-bio">Cancel</button>
+                    <textarea id="acct-bio" name="bio" class="rbx-textarea" rows="3" maxlength="255" placeholder="Tell people about yourself..."></textarea>
+                    <div class="rbx-info-edit-actions rbx-bio-actions">
+                      <span class="rbx-char-count" id="acct-bio-count">0 / 255</span>
+                      <div style="display:flex;gap:8px">
+                        <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Save</button>
+                        <button type="button" class="rbx-btn rbx-btn-sm" id="btn-cancel-bio">Cancel</button>
+                      </div>
                     </div>
                   </form>
                 </div>
@@ -164,7 +166,7 @@ const SETTINGS_TABS = [
               <p class="rbx-card-desc">
                 Approve a device trying to sign in by entering the 6-character code shown on its screen.
               </p>
-              <div id="quick-approve-msg" class="rbx-inline-status" hidden></div>
+              <div id="quick-approve-msg" class="rbx-inline-status" role="status" aria-live="polite" hidden></div>
               <form id="acct-quick-form" class="rbx-quick-form">
                 <input
                   id="quick-code-input"
@@ -188,7 +190,7 @@ const SETTINGS_TABS = [
               <p class="rbx-card-desc">
                 Link an external account through Fracital SSO to sign in faster and recover access.
               </p>
-              <div id="connected-accounts-msg" class="rbx-inline-status" hidden></div>
+              <div id="connected-accounts-msg" class="rbx-inline-status" role="status" aria-live="polite" hidden></div>
               <div class="rbx-connected-list">
                 <div class="rbx-connected-row">
                   <div class="rbx-connected-meta">
@@ -209,7 +211,7 @@ const SETTINGS_TABS = [
                 <div class="rbx-connected-row">
                   <div class="rbx-connected-meta">
                     <span class="rbx-connected-name">Discord</span>
-                    <span class="rbx-connected-desc">Sign in with Discord via Fracital</span>
+                    <span class="rbx-connected-desc" id="discord-connected-desc">Sign in with Discord via Fracital</span>
                   </div>
                   <span class="rbx-status-badge is-ok" data-linked-badge="discord" hidden>Linked</span>
                   <button type="button" class="rbx-btn rbx-btn-sm" data-link-provider="discord">Link Discord</button>
@@ -229,7 +231,7 @@ const SETTINGS_TABS = [
 
         <!-- ================= Security (#!/security) ================= -->
         <section id="settings-panel-security" class="rbx-settings-panel" data-panel="security" role="tabpanel" hidden>
-          <div id="security-status" class="rbx-inline-status" hidden></div>
+          <div id="security-status" class="rbx-inline-status" role="status" aria-live="polite" hidden></div>
 
           <!-- Enhanced protection -->
           <div class="section">
@@ -266,7 +268,7 @@ const SETTINGS_TABS = [
                     <span class="rbx-status-badge" id="2sv-email-badge" hidden>Not verified</span>
                     <button type="button" class="rbx-btn rbx-btn-sm" id="btn-2sv-email-verify">Verify / Manage</button>
                     <label class="rbx-switch" title="Toggle Email 2FA">
-                      <input type="checkbox" id="toggle-2sv-email" />
+                      <input type="checkbox" id="toggle-2sv-email" aria-label="Toggle Email two-step verification" />
                       <span class="rbx-switch-track"></span>
                     </label>
                   </div>
@@ -287,7 +289,7 @@ const SETTINGS_TABS = [
                     <button type="button" class="rbx-btn rbx-btn-sm" id="btn-totp-setup">Configure</button>
                     <button type="button" class="rbx-btn rbx-btn-sm rbx-btn-danger" id="btn-totp-disable" hidden>Disable</button>
                     <label class="rbx-switch" title="Toggle Authenticator App">
-                      <input type="checkbox" id="toggle-2sv-totp" />
+                      <input type="checkbox" id="toggle-2sv-totp" aria-label="Toggle Authenticator App two-step verification" />
                       <span class="rbx-switch-track"></span>
                     </label>
                   </div>
@@ -304,6 +306,14 @@ const SETTINGS_TABS = [
                     </div>
                   </div>
                   <div class="two-step-radio-actions">
+                    <input
+                      id="passkey-name-input"
+                      type="text"
+                      class="rbx-input rbx-passkey-name-input"
+                      placeholder="Key name (e.g. Laptop)"
+                      maxlength="64"
+                      aria-label="Passkey name"
+                    />
                     <button type="button" class="rbx-btn rbx-btn-sm" id="btn-passkey-add">Add passkey</button>
                   </div>
                 </div>
@@ -552,9 +562,13 @@ const SETTINGS_TABS = [
     </form>
     <form id="form-email-confirm" class="rbx-modal-form" style="margin-top:14px">
       <div class="rbx-field">
-        <label class="rbx-label" for="email-code-input">Verification code</label>
-        <input id="email-code-input" type="text" class="rbx-input rbx-code-input" placeholder="000000" maxlength="8" autocomplete="one-time-code" required />
+        <label class="rbx-label" for="email-code-input">6-digit verification code</label>
+        <input id="email-code-input" type="text" inputmode="numeric" pattern="[0-9]{6}" class="rbx-input rbx-code-input" placeholder="000000" maxlength="6" autocomplete="one-time-code" required />
       </div>
+      <label class="rbx-checkbox-row" for="email-enable-2fa">
+        <input id="email-enable-2fa" type="checkbox" />
+        <span>Enable Email two-step verification after verifying</span>
+      </label>
       <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm" id="btn-email-confirm-code">Verify</button>
     </form>
     <div slot="footer">
@@ -579,6 +593,7 @@ const SETTINGS_TABS = [
         <input id="totp-secret-input" type="text" class="rbx-input rbx-code-input" readonly />
         <button type="button" class="rbx-btn rbx-btn-sm" id="btn-copy-totp-secret">Copy</button>
       </div>
+      <a id="totp-otpauth-link" href="#" class="rbx-otpauth-link" hidden>Open in authenticator app</a>
     </div>
     <form id="form-totp-verify" class="rbx-modal-form">
       <div class="rbx-field">
@@ -620,7 +635,7 @@ const SETTINGS_TABS = [
     description="Store these one-time codes in a safe place. Each code can only be used once."
     maxWidth="440px"
   >
-    <div id="backup-modal-status" class="rbx-inline-status" hidden></div>
+    <div id="backup-modal-status" class="rbx-inline-status" role="status" aria-live="polite" hidden></div>
     <div id="backup-codes-grid" class="rbx-backup-grid"></div>
     <div slot="footer">
       <button type="button" class="rbx-btn rbx-btn-sm" id="btn-copy-backup-codes">Copy all</button>
@@ -628,8 +643,44 @@ const SETTINGS_TABS = [
     </div>
   </ConfirmDialog>
 
+  <!-- Delete Backup Codes Confirmation Dialog -->
+  <ConfirmDialog
+    id="dialog-backup-delete"
+    title="Delete backup codes"
+    description="This invalidates all unused recovery codes immediately. You can generate a new set anytime."
+    warning={true}
+    maxWidth="420px"
+  >
+    <div slot="footer">
+      <button type="button" class="rbx-btn rbx-btn-sm" data-dialog-close="dialog-backup-delete">Cancel</button>
+      <button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" id="btn-backup-delete-confirm">Delete codes</button>
+    </div>
+  </ConfirmDialog>
+
+  <!-- Unlink Connected Provider Dialog -->
+  <ConfirmDialog
+    id="dialog-unlink-provider"
+    title="Unlink connected account"
+    description="Enter your account password to unlink this sign-in provider."
+    warning={true}
+    maxWidth="420px"
+  >
+    <div id="unlink-modal-status" class="rbx-inline-status" role="status" aria-live="polite" hidden></div>
+    <form id="form-unlink-provider" class="rbx-modal-form">
+      <input type="hidden" id="unlink-provider-name" value="" />
+      <div class="rbx-field">
+        <label class="rbx-label" for="unlink-password-input">Account password</label>
+        <input id="unlink-password-input" type="password" class="rbx-input" autocomplete="current-password" required />
+      </div>
+      <button type="submit" class="rbx-btn rbx-btn-danger rbx-btn-sm" id="btn-unlink-confirm">Unlink account</button>
+    </form>
+    <div slot="footer">
+      <button type="button" class="rbx-btn rbx-btn-sm" data-dialog-close="dialog-unlink-provider">Cancel</button>
+    </div>
+  </ConfirmDialog>
+
   <script>
-    import { AccountApi, MarketApi, TixApi, escapeHtml } from '../../lib/api';
+    import { AccountApi, ApiError, MarketApi, TixApi, escapeHtml } from '../../lib/api';
     import { startFracitalSignIn, type FracitalProvider } from '../../lib/fracital_auth';
 
     const VALID_TABS = new Set([
@@ -644,6 +695,63 @@ const SETTINGS_TABS = [
       'app-permissions',
       'browser-preferences',
     ]);
+
+    function parseRetryAfterSeconds(res: Response, body?: Record<string, unknown>): number {
+      const hdr = res.headers.get('Retry-After');
+      if (hdr) {
+        const parsed = Number.parseInt(hdr.trim(), 10);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+        const asDate = Date.parse(hdr);
+        if (Number.isFinite(asDate)) {
+          const delta = Math.ceil((asDate - Date.now()) / 1000);
+          if (delta > 0) return delta;
+        }
+      }
+      if (body) {
+        const candidate = body.retryAfter ?? body.retry_after;
+        if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+          return Math.ceil(candidate);
+        }
+      }
+      return 0;
+    }
+
+    function formatErrorFromResponse(res: Response, data: Record<string, unknown>, fallback: string): string {
+      if (res.status === 429) {
+        const waitSec = parseRetryAfterSeconds(res, data);
+        return waitSec > 0
+          ? `Too many requests. Wait ${waitSec}s and try again.`
+          : 'Too many requests. Wait a moment and try again.';
+      }
+      const msg = typeof data.message === 'string' && data.message ? data.message : '';
+      const err = typeof data.error === 'string' && data.error ? data.error : '';
+      return msg || err || fallback || `HTTP ${res.status}`;
+    }
+
+    function formatApiError(err: unknown, fallback: string): string {
+      if (err instanceof ApiError && err.status === 429) {
+        const body = err.body && typeof err.body === 'object' ? (err.body as Record<string, unknown>) : undefined;
+        const candidate = body ? (body.retryAfter ?? body.retry_after) : undefined;
+        if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+          return `Too many requests. Wait ${Math.ceil(candidate)}s and try again.`;
+        }
+        return 'Too many requests. Wait a moment and try again.';
+      }
+      return err instanceof Error ? err.message : fallback;
+    }
+
+    async function fetchJsonChecked<T = Record<string, unknown>>(
+      url: string,
+      init: RequestInit = {},
+      fallbackError = 'Request failed.',
+    ): Promise<T> {
+      const res = await fetch(url, { credentials: 'include', ...init });
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        throw new Error(formatErrorFromResponse(res, data, fallbackError));
+      }
+      return data as T;
+    }
 
     function setInlineStatus(id: string, text: string, kind: 'info' | 'success' | 'error' = 'info'): void {
       const el = document.getElementById(id);
@@ -660,6 +768,16 @@ const SETTINGS_TABS = [
       el.hidden = true;
     }
 
+    function syncTotpSwitch(): void {
+      const totpToggle = document.getElementById('toggle-2sv-totp') as HTMLInputElement | null;
+      if (totpToggle) totpToggle.checked = Boolean(currentSecurity.totpEnabled);
+    }
+
+    function syncEmailSwitch(): void {
+      const emailToggle = document.getElementById('toggle-2sv-email') as HTMLInputElement | null;
+      if (emailToggle) emailToggle.checked = Boolean(currentSecurity.email2faEnabled);
+    }
+
     function openDialog(id: string): void {
       const el = document.getElementById(id);
       if (!el) return;
@@ -670,6 +788,11 @@ const SETTINGS_TABS = [
       const el = document.getElementById(id);
       if (!el) return;
       el.hidden = true;
+      if (id === 'dialog-totp-setup' || id === 'dialog-totp-disable') {
+        syncTotpSwitch();
+      } else if (id === 'dialog-email-verify') {
+        syncEmailSwitch();
+      }
     }
 
     document.querySelectorAll<HTMLElement>('[data-dialog-close]').forEach((btn) => {
@@ -681,14 +804,19 @@ const SETTINGS_TABS = [
 
     document.querySelectorAll<HTMLElement>('.rbx-confirm-backdrop').forEach((backdrop) => {
       backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) backdrop.hidden = true;
+        if (e.target === backdrop && backdrop.id) {
+          closeDialog(backdrop.id);
+        } else if (e.target === backdrop) {
+          backdrop.hidden = true;
+        }
       });
     });
 
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
       document.querySelectorAll<HTMLElement>('.rbx-confirm-backdrop:not([hidden])').forEach((el) => {
-        el.hidden = true;
+        if (el.id) closeDialog(el.id);
+        else el.hidden = true;
       });
     });
 
@@ -696,11 +824,16 @@ const SETTINGS_TABS = [
     function resolveTabFromHash(): string {
       const raw = (window.location.hash || '').replace(/^#!\/?/, '').replace(/^#/, '').trim();
       if (VALID_TABS.has(raw)) return raw;
+      if (localStorage.getItem('rbx-pref:browser.rememberTab') === '1') {
+        const last = localStorage.getItem('rbx-pref:browser.lastTab') || '';
+        if (VALID_TABS.has(last)) return last;
+      }
       return 'info';
     }
 
     function activateTab(tabId: string, updateHash = false): void {
       const id = VALID_TABS.has(tabId) ? tabId : 'info';
+      localStorage.setItem('rbx-pref:browser.lastTab', id);
       document.querySelectorAll<HTMLAnchorElement>('[data-settings-tab]').forEach((a) => {
         const active = a.dataset.settingsTab === id;
         a.classList.toggle('active', active);
@@ -776,12 +909,14 @@ const SETTINGS_TABS = [
     interface SecurityState {
       email?: string;
       emailVerified?: boolean;
+      email2faEnabled?: boolean;
       twoStepMethod?: string;
       totpEnabled?: boolean;
       passkeyCount?: number;
       backupCodesRemaining?: number;
       fracitalLinked?: boolean;
       discordLinked?: boolean;
+      discordUserId?: string;
     }
 
     interface PasskeyRow {
@@ -797,23 +932,28 @@ const SETTINGS_TABS = [
 
     function syncTwoStepCards(method: string): void {
       const normalized = method || 'none';
-      document.querySelectorAll<HTMLInputElement>('input[name="twoStepMethod"]').forEach((radio) => {
-        radio.checked = radio.value === normalized;
-      });
       document.querySelectorAll<HTMLElement>('[data-2sv-card]').forEach((card) => {
-        card.classList.toggle('two-step-radio-card-selected', card.dataset['2svCard'] === normalized);
+        const kind = card.dataset['2svCard'];
+        const isActive =
+          (kind === 'totp' && Boolean(currentSecurity.totpEnabled)) ||
+          (kind === 'email' && Boolean(currentSecurity.email2faEnabled)) ||
+          (kind === 'passkey' && Boolean(currentSecurity.passkeyCount && currentSecurity.passkeyCount > 0)) ||
+          kind === normalized;
+        card.classList.toggle('two-step-radio-card-selected', isActive);
       });
+      syncEmailSwitch();
+      syncTotpSwitch();
       const badge = document.getElementById('enhanced-protection-badge');
       const text = document.getElementById('enhanced-protection-text');
       if (badge && text) {
-        if (normalized === 'totp' || normalized === 'passkey') {
+        if (currentSecurity.totpEnabled || (currentSecurity.passkeyCount && currentSecurity.passkeyCount > 0)) {
           badge.textContent = 'Very Secure';
           badge.className = 'rbx-status-badge is-ok';
           text.textContent = 'Strong two-step verification is active on this account.';
-        } else if (normalized === 'email') {
+        } else if (currentSecurity.email2faEnabled || currentSecurity.emailVerified) {
           badge.textContent = 'Secure';
           badge.className = 'rbx-status-badge is-ok';
-          text.textContent = 'Email two-step verification is enabled using accounts@roblox.int.eli.gift.';
+          text.textContent = 'Email two-step verification is available using accounts@roblox.int.eli.gift.';
         } else {
           badge.textContent = 'Standard';
           badge.className = 'rbx-status-badge';
@@ -964,9 +1104,17 @@ const SETTINGS_TABS = [
           .map((pk) => {
             const pkId = String(pk.id || pk.credentialId || '');
             const label = pk.label || pk.name || 'Passkey';
+            const createdNum = typeof pk.createdAt === 'number' ? pk.createdAt : Number.parseInt(String(pk.createdAt || '0'), 10);
+            const createdText =
+              Number.isFinite(createdNum) && createdNum > 0
+                ? formatRelativeSec(createdNum)
+                : '';
             return `
               <div class="rbx-passkey-row">
-                <span class="rbx-passkey-name">${escapeHtml(label)}</span>
+                <div class="rbx-passkey-meta">
+                  <span class="rbx-passkey-name">${escapeHtml(label)}</span>
+                  ${createdText ? `<span class="rbx-passkey-date">${escapeHtml(createdText)}</span>` : ''}
+                </div>
                 <button type="button" class="rbx-btn rbx-btn-sm rbx-btn-danger" data-delete-passkey="${escapeHtml(pkId)}">
                   Remove
                 </button>
@@ -978,19 +1126,16 @@ const SETTINGS_TABS = [
             const id = btn.dataset.deletePasskey || '';
             if (!id) return;
             try {
-              const delRes = await fetch(`/roblox/account/passkeys/${encodeURIComponent(id)}`, {
-                method: 'DELETE',
-                credentials: 'include',
-              });
-              if (!delRes.ok) {
-                const errData = (await delRes.json().catch(() => ({}))) as { error?: string; message?: string };
-                throw new Error(errData.error || errData.message || `HTTP ${delRes.status}`);
-              }
+              await fetchJsonChecked(
+                `/roblox/account/passkeys/${encodeURIComponent(id)}`,
+                { method: 'DELETE' },
+                'Could not remove passkey.',
+              );
               setInlineStatus('security-status', 'Passkey removed.', 'success');
               void loadPasskeys();
               void loadSecurity();
             } catch (err) {
-              setInlineStatus('security-status', err instanceof Error ? err.message : 'Could not remove passkey.', 'error');
+              setInlineStatus('security-status', formatApiError(err, 'Could not remove passkey.'), 'error');
             }
           });
         });
@@ -1053,7 +1198,7 @@ const SETTINGS_TABS = [
                   <div class="rbx-device-title">${escapeHtml(title)} ${badge}</div>
                   <div class="rbx-device-sub">${escapeHtml(loc)} &middot; ${escapeHtml(when)}</div>
                 </div>
-                <button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-revoke="${escapeHtml(s.sessionId)}">
+                <button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-revoke="${escapeHtml(s.sessionId)}" data-revoke-current="${s.current ? '1' : '0'}">
                   Log out
                 </button>
               </div>`;
@@ -1062,12 +1207,19 @@ const SETTINGS_TABS = [
         container.querySelectorAll<HTMLButtonElement>('[data-revoke]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             const sid = btn.dataset.revoke || '';
+            const isCurrent = btn.dataset.revokeCurrent === '1';
             try {
               await AccountApi.revokeSession(sid);
-              setInlineStatus('security-status', 'Device signed out.', 'success');
-              void loadSessions();
+              if (isCurrent) {
+                setInlineStatus('security-status', 'Current session signed out.', 'success');
+                void loadAccountInfo();
+                void loadSessions();
+              } else {
+                setInlineStatus('security-status', 'Device signed out.', 'success');
+                void loadSessions();
+              }
             } catch (err) {
-              setInlineStatus('security-status', err instanceof Error ? err.message : 'Sign out failed.', 'error');
+              setInlineStatus('security-status', formatApiError(err, 'Sign out failed.'), 'error');
             }
           });
         });
@@ -1118,16 +1270,25 @@ const SETTINGS_TABS = [
         if (displayView) displayView.hidden = false;
         setInlineStatus('info-status', 'Display name updated.', 'success');
       } catch (err) {
-        setInlineStatus('info-status', err instanceof Error ? err.message : 'Could not update display name.', 'error');
+        setInlineStatus('info-status', formatApiError(err, 'Could not update display name.'), 'error');
       }
     });
 
     const bioView = document.getElementById('bio-view');
     const bioForm = document.getElementById('form-edit-bio') as HTMLFormElement | null;
+    const bioCount = document.getElementById('acct-bio-count');
+    const bioField = document.getElementById('acct-bio') as HTMLTextAreaElement | null;
+    function syncBioCount(): void {
+      if (bioCount && bioField) {
+        bioCount.textContent = `${bioField.value.length} / 255`;
+      }
+    }
+    bioField?.addEventListener('input', syncBioCount);
     document.getElementById('btn-edit-bio')?.addEventListener('click', () => {
       if (bioView) bioView.hidden = true;
       if (bioForm) bioForm.hidden = false;
-      (document.getElementById('acct-bio') as HTMLTextAreaElement | null)?.focus();
+      syncBioCount();
+      bioField?.focus();
     });
     document.getElementById('btn-cancel-bio')?.addEventListener('click', () => {
       if (bioForm) bioForm.hidden = true;
@@ -1148,7 +1309,7 @@ const SETTINGS_TABS = [
         if (bioView) bioView.hidden = false;
         setInlineStatus('info-status', 'Bio updated.', 'success');
       } catch (err) {
-        setInlineStatus('info-status', err instanceof Error ? err.message : 'Could not update bio.', 'error');
+        setInlineStatus('info-status', formatApiError(err, 'Could not update bio.'), 'error');
       }
     });
 
@@ -1171,16 +1332,23 @@ const SETTINGS_TABS = [
       clearInlineStatus('info-status');
       const fd = new FormData(pwForm);
       try {
-        await AccountApi.changePassword(
+        const res = await AccountApi.changePassword(
           String(fd.get('currentCredential') || ''),
           String(fd.get('newCredential') || ''),
-        );
+        ) as { ok?: boolean; otherSessionsRevoked?: boolean };
         pwForm.reset();
         pwForm.hidden = true;
         if (pwView) pwView.hidden = false;
-        setInlineStatus('info-status', 'Password updated.', 'success');
+        setInlineStatus(
+          'info-status',
+          res?.otherSessionsRevoked
+            ? 'Password updated. Other active sessions were signed out.'
+            : 'Password updated.',
+          'success',
+        );
+        void loadSessions();
       } catch (err) {
-        setInlineStatus('info-status', err instanceof Error ? err.message : 'Password change failed.', 'error');
+        setInlineStatus('info-status', formatApiError(err, 'Password change failed.'), 'error');
       }
     });
 
@@ -1203,10 +1371,21 @@ const SETTINGS_TABS = [
     const quickInput = document.getElementById('quick-code-input') as HTMLInputElement | null;
     const quickBtn = document.getElementById('quick-approve-btn') as HTMLButtonElement | null;
 
+    function formatQuickCode(raw: string): string {
+      const clean = raw.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6);
+      return clean.length > 3 ? `${clean.slice(0, 3)}-${clean.slice(3)}` : clean;
+    }
+
+    quickInput?.addEventListener('input', () => {
+      const formatted = formatQuickCode(quickInput.value);
+      if (quickInput.value !== formatted) {
+        quickInput.value = formatted;
+      }
+    });
+
     const prefillCode = new URLSearchParams(window.location.search).get('quickCode');
     if (prefillCode && quickInput) {
-      const clean = prefillCode.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6);
-      quickInput.value = clean.length === 6 ? `${clean.slice(0, 3)}-${clean.slice(3)}` : clean;
+      quickInput.value = formatQuickCode(prefillCode);
       activateTab('info', false);
       quickInput.focus();
     }
@@ -1225,21 +1404,21 @@ const SETTINGS_TABS = [
         quickBtn.textContent = 'Approving...';
       }
       try {
-        const res = await fetch('/roblox/account/quick-login/approve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          body: JSON.stringify({ code: normalized }),
-        });
-        const data = (await res.json().catch(() => ({}))) as { displayCode?: string; message?: string; error?: string };
-        if (!res.ok) {
-          throw new Error(data.message || data.error || 'Could not approve code.');
-        }
+        const data = await fetchJsonChecked<{ displayCode?: string }>(
+          '/roblox/account/quick-login/approve',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ code: normalized }),
+          },
+          'Could not approve code.',
+        );
         if (quickInput) quickInput.value = '';
         const dc = String(data.displayCode || normalized);
         setInlineStatus('quick-approve-msg', `Approved code ${dc}. Your other device will finish signing in shortly.`, 'success');
       } catch (err) {
-        setInlineStatus('quick-approve-msg', err instanceof Error ? err.message : 'Approval failed.', 'error');
+        setInlineStatus('quick-approve-msg', formatApiError(err, 'Approval failed.'), 'error');
       } finally {
         if (quickBtn) {
           quickBtn.disabled = false;
@@ -1262,29 +1441,51 @@ const SETTINGS_TABS = [
         if (linkBtn) linkBtn.hidden = linked;
         if (unlinkBtn) unlinkBtn.hidden = !linked;
       });
+      const discordDesc = document.getElementById('discord-connected-desc');
+      if (discordDesc) {
+        discordDesc.textContent =
+          data.discordLinked && data.discordUserId
+            ? `Linked Discord ID: ${data.discordUserId}`
+            : 'Sign in with Discord via Fracital';
+      }
     }
 
     document.querySelectorAll<HTMLButtonElement>('[data-unlink-provider]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', () => {
         const provider = btn.dataset.unlinkProvider || 'fracital';
         clearInlineStatus('connected-accounts-msg');
-        const cred = window.prompt('Enter your account password to unlink ' + provider + ':');
-        if (!cred) return;
-        try {
-          const res = await fetch('/roblox/account/fracital/unlink', {
+        clearInlineStatus('unlink-modal-status');
+        const hiddenInput = document.getElementById('unlink-provider-name') as HTMLInputElement | null;
+        const pwInput = document.getElementById('unlink-password-input') as HTMLInputElement | null;
+        if (hiddenInput) hiddenInput.value = provider;
+        if (pwInput) pwInput.value = '';
+        openDialog('dialog-unlink-provider');
+        pwInput?.focus();
+      });
+    });
+
+    document.getElementById('form-unlink-provider')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearInlineStatus('unlink-modal-status');
+      const provider = (document.getElementById('unlink-provider-name') as HTMLInputElement | null)?.value || 'fracital';
+      const cred = (document.getElementById('unlink-password-input') as HTMLInputElement | null)?.value || '';
+      if (!cred) return;
+      try {
+        await fetchJsonChecked(
+          '/roblox/account/fracital/unlink',
+          {
             method: 'POST',
-            credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ provider, currentCredential: cred }),
-          });
-          const body = (await res.json().catch(() => ({}))) as { error?: string };
-          if (!res.ok) throw new Error(body.error || 'Could not unlink account.');
-          setInlineStatus('connected-accounts-msg', 'Account unlinked.', 'success');
-          await loadSecurity();
-        } catch (err) {
-          setInlineStatus('connected-accounts-msg', err instanceof Error ? err.message : 'Could not unlink account.', 'error');
-        }
-      });
+          },
+          'Could not unlink account.',
+        );
+        closeDialog('dialog-unlink-provider');
+        setInlineStatus('connected-accounts-msg', `${provider} account unlinked.`, 'success');
+        await loadSecurity();
+      } catch (err) {
+        setInlineStatus('unlink-modal-status', formatApiError(err, 'Could not unlink account.'), 'error');
+      }
     });
 
     /* ---- Connected accounts (Fracital SSO) ---- */
@@ -1305,31 +1506,45 @@ const SETTINGS_TABS = [
     });
 
     /* ---- Email verification dialog ---- */
-    function openEmailDialog(): void {
+    function openEmailDialog(precheckEnable2fa = false): void {
       clearInlineStatus('email-modal-status');
+      const chk = document.getElementById('email-enable-2fa') as HTMLInputElement | null;
+      if (chk) chk.checked = precheckEnable2fa || Boolean(currentSecurity.email2faEnabled);
       openDialog('dialog-email-verify');
     }
-    document.getElementById('btn-open-email-verify')?.addEventListener('click', openEmailDialog);
-    document.getElementById('btn-2sv-email-verify')?.addEventListener('click', openEmailDialog);
+    document.getElementById('btn-open-email-verify')?.addEventListener('click', () => openEmailDialog(false));
+    document.getElementById('btn-2sv-email-verify')?.addEventListener('click', () => openEmailDialog(true));
+
+    document.getElementById('toggle-2sv-email')?.addEventListener('change', (e) => {
+      const chk = e.currentTarget as HTMLInputElement;
+      if (chk.checked) {
+        openEmailDialog(true);
+      } else if (currentSecurity.email2faEnabled) {
+        chk.checked = true;
+        setInlineStatus('security-status', 'Manage Email 2FA from the Verify / Manage dialog.', 'info');
+      }
+    });
 
     document.getElementById('form-email-send')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       clearInlineStatus('email-modal-status');
       const email = ((document.getElementById('email-verify-input') as HTMLInputElement | null)?.value || '').trim();
       if (!email) return;
+      const enable2fa = Boolean((document.getElementById('email-enable-2fa') as HTMLInputElement | null)?.checked);
       try {
-        const res = await fetch('/roblox/account/email/send-code', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ email }),
-        });
-        const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        await fetchJsonChecked(
+          '/roblox/account/email/send-code',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, purpose: enable2fa ? '2fa' : 'verify' }),
+          },
+          'Could not send code.',
+        );
         updateEmailDisplay(email, false);
         setInlineStatus('email-modal-status', 'Verification code sent from accounts@roblox.int.eli.gift.', 'success');
       } catch (err) {
-        setInlineStatus('email-modal-status', err instanceof Error ? err.message : 'Could not send code.', 'error');
+        setInlineStatus('email-modal-status', formatApiError(err, 'Could not send code.'), 'error');
       }
     });
 
@@ -1338,24 +1553,34 @@ const SETTINGS_TABS = [
       clearInlineStatus('email-modal-status');
       const email = ((document.getElementById('email-verify-input') as HTMLInputElement | null)?.value || '').trim();
       const code = ((document.getElementById('email-code-input') as HTMLInputElement | null)?.value || '').trim();
-      if (!code) return;
+      const enable2fa = Boolean((document.getElementById('email-enable-2fa') as HTMLInputElement | null)?.checked);
+      if (!/^\d{6}$/.test(code)) {
+        setInlineStatus('email-modal-status', 'Enter a 6-digit verification code.', 'error');
+        return;
+      }
       try {
-        const res = await fetch('/roblox/account/email/verify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ email, code }),
-        });
-        const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        await fetchJsonChecked(
+          '/roblox/account/email/verify',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, code, enable2fa }),
+          },
+          'Invalid verification code.',
+        );
         updateEmailDisplay(email || String(currentSecurity.email || ''), true);
         clearInlineStatus('email-modal-status');
         const codeInput = document.getElementById('email-code-input') as HTMLInputElement | null;
         if (codeInput) codeInput.value = '';
         closeDialog('dialog-email-verify');
+        setInlineStatus(
+          'security-status',
+          enable2fa ? 'Email verified and Email 2FA enabled.' : 'Email verified.',
+          'success',
+        );
         void loadSecurity();
       } catch (err) {
-        setInlineStatus('email-modal-status', err instanceof Error ? err.message : 'Invalid verification code.', 'error');
+        setInlineStatus('email-modal-status', formatApiError(err, 'Invalid verification code.'), 'error');
       }
     });
 
@@ -1366,25 +1591,26 @@ const SETTINGS_TABS = [
       const qrImg = document.getElementById('totp-qr-img') as HTMLImageElement | null;
       const secretWrap = document.getElementById('totp-secret-wrap');
       const secretInput = document.getElementById('totp-secret-input') as HTMLInputElement | null;
+      const otpauthLink = document.getElementById('totp-otpauth-link') as HTMLAnchorElement | null;
+      const codeInput = document.getElementById('totp-code-input') as HTMLInputElement | null;
       if (qrWrap) qrWrap.hidden = true;
       if (secretWrap) secretWrap.hidden = true;
+      if (otpauthLink) otpauthLink.hidden = true;
+      if (codeInput) codeInput.value = '';
       openDialog('dialog-totp-setup');
 
       try {
-        const res = await fetch('/roblox/account/2fa/totp/setup', {
-          method: 'POST',
-          credentials: 'include',
-        });
-        const data = (await res.json().catch(() => ({}))) as {
+        const data = await fetchJsonChecked<{
           secret?: string;
           manualEntryKey?: string;
           qrCodeDataUrl?: string;
           qrUrl?: string;
           otpauthUri?: string;
-          error?: string;
-          message?: string;
-        };
-        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        }>(
+          '/roblox/account/2fa/totp/setup',
+          { method: 'POST' },
+          'Could not start Authenticator setup.',
+        );
         const secret = data.secret || data.manualEntryKey || '';
         const qr = data.qrCodeDataUrl || data.qrUrl || '';
         if (qr && qrImg && qrWrap) {
@@ -1395,13 +1621,27 @@ const SETTINGS_TABS = [
           secretInput.value = secret;
           secretWrap.hidden = false;
         }
+        if (data.otpauthUri && otpauthLink) {
+          otpauthLink.href = data.otpauthUri;
+          otpauthLink.hidden = false;
+        }
       } catch (err) {
-        setInlineStatus('totp-modal-status', err instanceof Error ? err.message : 'Could not start Authenticator setup.', 'error');
+        setInlineStatus('totp-modal-status', formatApiError(err, 'Could not start Authenticator setup.'), 'error');
       }
     }
 
     document.getElementById('btn-totp-setup')?.addEventListener('click', () => {
       void startTotpSetup();
+    });
+
+    document.getElementById('toggle-2sv-totp')?.addEventListener('change', (e) => {
+      const chk = e.currentTarget as HTMLInputElement;
+      if (chk.checked && !currentSecurity.totpEnabled) {
+        void startTotpSetup();
+      } else if (!chk.checked && currentSecurity.totpEnabled) {
+        clearInlineStatus('totp-disable-status');
+        openDialog('dialog-totp-disable');
+      }
     });
 
     document.getElementById('btn-copy-totp-secret')?.addEventListener('click', async () => {
@@ -1424,24 +1664,28 @@ const SETTINGS_TABS = [
         return;
       }
       try {
-        const res = await fetch('/roblox/account/2fa/totp/verify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ code }),
-        });
-        const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        await fetchJsonChecked(
+          '/roblox/account/2fa/totp/verify',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code }),
+          },
+          'Verification failed.',
+        );
+        currentSecurity.totpEnabled = true;
         closeDialog('dialog-totp-setup');
         setInlineStatus('security-status', 'Authenticator App enabled.', 'success');
         void loadSecurity();
       } catch (err) {
-        setInlineStatus('totp-modal-status', err instanceof Error ? err.message : 'Verification failed.', 'error');
+        setInlineStatus('totp-modal-status', formatApiError(err, 'Verification failed.'), 'error');
       }
     });
 
     document.getElementById('btn-totp-disable')?.addEventListener('click', () => {
       clearInlineStatus('totp-disable-status');
+      const codeInput = document.getElementById('totp-disable-code') as HTMLInputElement | null;
+      if (codeInput) codeInput.value = '';
       openDialog('dialog-totp-disable');
     });
 
@@ -1450,37 +1694,22 @@ const SETTINGS_TABS = [
       clearInlineStatus('totp-disable-status');
       const code = ((document.getElementById('totp-disable-code') as HTMLInputElement | null)?.value || '').trim();
       try {
-        const res = await fetch('/roblox/account/2fa/totp/disable', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ code }),
-        });
-        const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        await fetchJsonChecked(
+          '/roblox/account/2fa/totp/disable',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code }),
+          },
+          'Could not disable Authenticator App.',
+        );
+        currentSecurity.totpEnabled = false;
         closeDialog('dialog-totp-disable');
         setInlineStatus('security-status', 'Authenticator App disabled.', 'success');
         void loadSecurity();
       } catch (err) {
-        setInlineStatus('totp-disable-status', err instanceof Error ? err.message : 'Could not disable Authenticator App.', 'error');
+        setInlineStatus('totp-disable-status', formatApiError(err, 'Could not disable Authenticator App.'), 'error');
       }
-    });
-
-    /* ---- Radio-card click guidance ---- */
-    document.querySelectorAll<HTMLInputElement>('input[name="twoStepMethod"]').forEach((radio) => {
-      radio.addEventListener('change', () => {
-        if (!radio.checked) return;
-        const method = radio.value;
-        if (method === 'totp' && !currentSecurity.totpEnabled) {
-          void startTotpSetup();
-        } else if (method === 'email' && !currentSecurity.emailVerified) {
-          openEmailDialog();
-        } else if (method === 'none' && currentSecurity.totpEnabled) {
-          clearInlineStatus('totp-disable-status');
-          openDialog('dialog-totp-disable');
-        }
-        syncTwoStepCards(method);
-      });
     });
 
     /* ---- Passkey registration (WebAuthn) ---- */
@@ -1490,21 +1719,20 @@ const SETTINGS_TABS = [
         setInlineStatus('security-status', 'This browser does not support WebAuthn passkeys.', 'error');
         return;
       }
+      const nameInput = document.getElementById('passkey-name-input') as HTMLInputElement | null;
+      const passkeyName = (nameInput?.value || '').trim() || 'Security Key';
       try {
-        const optRes = await fetch('/roblox/account/passkey/register/options', {
-          method: 'POST',
-          credentials: 'include',
-        });
-        const opts = (await optRes.json().catch(() => ({}))) as {
+        const opts = await fetchJsonChecked<{
           publicKey?: Record<string, unknown>;
           challenge?: string;
           rp?: PublicKeyCredentialRpEntity;
           user?: { id: string; name: string; displayName: string };
           pubKeyCredParams?: PublicKeyCredentialParameters[];
-          error?: string;
-          message?: string;
-        };
-        if (!optRes.ok) throw new Error(opts.error || opts.message || `HTTP ${optRes.status}`);
+        }>(
+          '/roblox/account/passkey/register/options',
+          { method: 'POST' },
+          'Could not start passkey registration.',
+        );
 
         const raw = (opts.publicKey || opts) as {
           challenge: string;
@@ -1532,30 +1760,35 @@ const SETTINGS_TABS = [
         const cred = (await navigator.credentials.create({ publicKey: publicKeyOptions })) as PublicKeyCredential | null;
         if (!cred) throw new Error('Passkey registration was cancelled.');
         const response = cred.response as AuthenticatorAttestationResponse;
+        const pubKeyBuf = typeof response.getPublicKey === 'function' ? response.getPublicKey() : null;
 
-        const verifyRes = await fetch('/roblox/account/passkey/register/verify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({
-            id: cred.id,
-            rawId: bytesToBase64Url(cred.rawId),
-            type: cred.type,
-            label: 'Security Key',
-            response: {
-              clientDataJSON: bytesToBase64Url(response.clientDataJSON),
-              attestationObject: bytesToBase64Url(response.attestationObject),
-            },
-          }),
-        });
-        const verifyData = (await verifyRes.json().catch(() => ({}))) as { error?: string; message?: string };
-        if (!verifyRes.ok) throw new Error(verifyData.error || verifyData.message || `HTTP ${verifyRes.status}`);
+        await fetchJsonChecked(
+          '/roblox/account/passkey/register/verify',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: cred.id,
+              credentialId: cred.id,
+              rawId: bytesToBase64Url(cred.rawId),
+              type: cred.type,
+              name: passkeyName,
+              publicKey: pubKeyBuf ? bytesToBase64Url(pubKeyBuf) : '',
+              response: {
+                clientDataJSON: bytesToBase64Url(response.clientDataJSON),
+                attestationObject: bytesToBase64Url(response.attestationObject),
+              },
+            }),
+          },
+          'Passkey verification failed.',
+        );
 
-        setInlineStatus('security-status', 'Passkey added.', 'success');
+        if (nameInput) nameInput.value = '';
+        setInlineStatus('security-status', `Passkey "${passkeyName}" added.`, 'success');
         void loadPasskeys();
         void loadSecurity();
       } catch (err) {
-        setInlineStatus('security-status', err instanceof Error ? err.message : 'Passkey registration failed.', 'error');
+        setInlineStatus('security-status', formatApiError(err, 'Passkey registration failed.'), 'error');
       }
     });
 
@@ -1564,26 +1797,33 @@ const SETTINGS_TABS = [
       clearInlineStatus('backup-modal-status');
       const grid = document.getElementById('backup-codes-grid');
       try {
-        const res = await fetch('/roblox/account/2fa/backup-codes', {
-          method: 'POST',
-          credentials: 'include',
-        });
-        const data = (await res.json().catch(() => ({}))) as {
+        const data = await fetchJsonChecked<{
           codes?: string[];
           backupCodes?: string[];
-          error?: string;
-          message?: string;
-        };
-        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+          remaining?: number;
+        }>(
+          '/roblox/account/2fa/backup-codes',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'generate' }),
+          },
+          'Could not generate backup codes.',
+        );
         const codes = data.codes || data.backupCodes || [];
         lastBackupCodes = codes;
         if (grid) {
           grid.innerHTML = codes.map((c) => `<code class="rbx-backup-code">${escapeHtml(c)}</code>`).join('');
         }
+        const backupDesc = document.getElementById('backup-codes-desc');
+        if (backupDesc) {
+          const remaining = typeof data.remaining === 'number' ? data.remaining : codes.length;
+          backupDesc.textContent = `${remaining} unused recovery code(s) remaining.`;
+        }
         openDialog('dialog-backup-codes');
         void loadSecurity();
       } catch (err) {
-        setInlineStatus('security-status', err instanceof Error ? err.message : 'Could not generate backup codes.', 'error');
+        setInlineStatus('security-status', formatApiError(err, 'Could not generate backup codes.'), 'error');
       }
     });
 
@@ -1597,18 +1837,30 @@ const SETTINGS_TABS = [
       }
     });
 
-    document.getElementById('btn-backup-delete')?.addEventListener('click', async () => {
+    document.getElementById('btn-backup-delete')?.addEventListener('click', () => {
+      openDialog('dialog-backup-delete');
+    });
+
+    document.getElementById('btn-backup-delete-confirm')?.addEventListener('click', async () => {
       try {
-        const res = await fetch('/roblox/account/2fa/backup-codes', {
-          method: 'DELETE',
-          credentials: 'include',
-        });
-        const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        await fetchJsonChecked(
+          '/roblox/account/2fa/backup-codes',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'delete' }),
+          },
+          'Could not delete backup codes.',
+        );
+        lastBackupCodes = [];
+        closeDialog('dialog-backup-delete');
+        const backupDesc = document.getElementById('backup-codes-desc');
+        if (backupDesc) backupDesc.textContent = 'No backup codes generated yet.';
         setInlineStatus('security-status', 'Backup codes deleted.', 'success');
         void loadSecurity();
       } catch (err) {
-        setInlineStatus('security-status', err instanceof Error ? err.message : 'Could not delete backup codes.', 'error');
+        closeDialog('dialog-backup-delete');
+        setInlineStatus('security-status', formatApiError(err, 'Could not delete backup codes.'), 'error');
       }
     });
 
@@ -1616,16 +1868,15 @@ const SETTINGS_TABS = [
     document.getElementById('btn-revoke-others')?.addEventListener('click', async () => {
       clearInlineStatus('security-status');
       try {
-        const res = await fetch('/roblox/account/sessions/revoke-others', {
-          method: 'POST',
-          credentials: 'include',
-        });
-        const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        await fetchJsonChecked(
+          '/roblox/account/sessions/revoke-others',
+          { method: 'POST' },
+          'Could not revoke other sessions.',
+        );
         setInlineStatus('security-status', 'Signed out of all other sessions.', 'success');
         void loadSessions();
       } catch (err) {
-        setInlineStatus('security-status', err instanceof Error ? err.message : 'Could not revoke other sessions.', 'error');
+        setInlineStatus('security-status', formatApiError(err, 'Could not revoke other sessions.'), 'error');
       }
     });
 
@@ -1637,7 +1888,7 @@ const SETTINGS_TABS = [
   </script>
 </Shell>
 
-<style>
+<style is:global>
   .rbx-settings-page {
     font-family: "Builder Sans", "Helvetica Neue", Helvetica, Arial, "Lucida Grande", sans-serif;
     color: rgb(32, 34, 39);
@@ -2019,6 +2270,35 @@ const SETTINGS_TABS = [
     gap: 8px;
   }
 
+  .rbx-bio-actions {
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .rbx-char-count {
+    font-size: 12px;
+    color: #606162;
+  }
+
+  html[data-theme='dark'] .rbx-char-count {
+    color: #bdbebe;
+  }
+
+  .rbx-settings-page button:focus-visible,
+  .rbx-settings-page a:focus-visible,
+  .rbx-settings-page input:focus-visible,
+  .rbx-settings-page select:focus-visible,
+  .rbx-settings-page textarea:focus-visible {
+    outline: 2px solid #0066cc;
+    outline-offset: 2px;
+  }
+
+  html[data-theme='dark'] .rbx-settings-page code {
+    background: rgba(255, 255, 255, 0.08);
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+
   .rbx-theme-select,
   .rbx-setting-select {
     max-width: 220px;
@@ -2241,14 +2521,185 @@ const SETTINGS_TABS = [
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 10px 6px 26px;
+    gap: 10px;
+    padding: 8px 12px;
     border-radius: 6px;
     background: rgba(0, 0, 0, 0.03);
     font-size: 13px;
   }
 
+  .rbx-passkey-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .rbx-passkey-name {
+    font-weight: 600;
+    color: rgb(32, 34, 39);
+  }
+
+  .rbx-passkey-date {
+    font-size: 12px;
+    color: #606162;
+  }
+
+  .rbx-passkey-name-input {
+    max-width: 180px;
+    padding: 5px 8px;
+    font-size: 13px;
+  }
+
+  .rbx-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 40px;
+    height: 22px;
+    cursor: pointer;
+    flex: 0 0 40px;
+  }
+
+  .rbx-switch input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+    position: absolute;
+  }
+
+  .rbx-switch-track {
+    position: relative;
+    display: block;
+    width: 40px;
+    height: 22px;
+    border-radius: 999px;
+    background: #c7c9cc;
+    transition: background-color 0.15s ease;
+  }
+
+  .rbx-switch-track::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+    transition: transform 0.15s ease;
+  }
+
+  .rbx-switch input:checked + .rbx-switch-track {
+    background: #137333;
+  }
+
+  .rbx-switch input:checked + .rbx-switch-track::after {
+    transform: translateX(18px);
+  }
+
+  .rbx-switch input:focus-visible + .rbx-switch-track {
+    outline: 2px solid #0066cc;
+    outline-offset: 2px;
+  }
+
+  .rbx-checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: rgb(32, 34, 39);
+    cursor: pointer;
+  }
+
+  .rbx-otpauth-link {
+    display: inline-block;
+    margin-top: 6px;
+    font-size: 12px;
+    color: #0066cc;
+    text-decoration: none;
+  }
+
+  .rbx-otpauth-link:hover {
+    text-decoration: underline;
+  }
+
   html[data-theme='dark'] .rbx-passkey-row {
-    background: rgba(255, 255, 255, 0.05);
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  html[data-theme='dark'] .rbx-passkey-name {
+    color: #f7f7f8;
+  }
+
+  html[data-theme='dark'] .rbx-passkey-date,
+  html[data-theme='dark'] .rbx-passkey-empty,
+  html[data-theme='dark'] .rbx-info-muted,
+  html[data-theme='dark'] .rbx-info-help,
+  html[data-theme='dark'] .rbx-connected-desc {
+    color: #bdbebe;
+  }
+
+  html[data-theme='dark'] .rbx-switch-track {
+    background: rgba(255, 255, 255, 0.22);
+  }
+
+  html[data-theme='dark'] .rbx-switch input:checked + .rbx-switch-track {
+    background: #2ea043;
+  }
+
+  html[data-theme='dark'] .rbx-checkbox-row {
+    color: #f7f7f8;
+  }
+
+  html[data-theme='dark'] .rbx-otpauth-link {
+    color: #6cb4ff;
+  }
+
+  html[data-theme='dark'] .rbx-inline-status.is-success {
+    background: rgba(46, 160, 67, 0.16);
+    border-color: rgba(46, 160, 67, 0.45);
+    color: #7ee787;
+  }
+
+  html[data-theme='dark'] .rbx-inline-status.is-error {
+    background: rgba(248, 81, 73, 0.16);
+    border-color: rgba(248, 81, 73, 0.45);
+    color: #ffa198;
+  }
+
+  html[data-theme='dark'] .rbx-status-badge {
+    background: rgba(255, 255, 255, 0.12);
+    color: #d4d5d6;
+  }
+
+  html[data-theme='dark'] .rbx-status-badge.is-ok,
+  html[data-theme='dark'] .rbx-device-badge {
+    background: rgba(46, 160, 67, 0.2);
+    color: #7ee787;
+  }
+
+  html[data-theme='dark'] .rbx-status-badge.is-warn {
+    background: rgba(210, 153, 34, 0.22);
+    color: #f2cc60;
+  }
+
+  html[data-theme='dark'] .rbx-device-icon {
+    background: rgba(255, 255, 255, 0.08);
+    color: #f7f7f8;
+  }
+
+  html[data-theme='dark'] .rbx-device-title {
+    color: #f7f7f8;
+  }
+
+  html[data-theme='dark'] .rbx-device-sub {
+    color: #bdbebe;
+  }
+
+  html[data-theme='dark'] .rbx-device-row {
+    border-bottom-color: rgba(255, 255, 255, 0.08);
   }
 
   .rbx-switch-input {

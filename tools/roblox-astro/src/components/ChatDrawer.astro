@@ -1,12 +1,39 @@
 ---
 ---
-<section id="rbx-chat-drawer" class="rbx-chat-drawer" data-open="false" aria-label="Chat">
-  <div id="rbx-chat-header" class="rbx-chat-header" role="button" tabindex="0" aria-expanded="false" aria-controls="rbx-chat-body">
+<section id="rbx-chat-drawer" class="rbx-chat-drawer rbx-cd" data-open="false" aria-label="Chat">
+  <div
+    id="rbx-chat-header"
+    class="rbx-chat-header rbx-cd-header"
+    role="button"
+    tabindex="0"
+    aria-expanded="false"
+    aria-controls="rbx-chat-body"
+  >
     <span class="rbx-chat-title">
+      <span id="rbx-cd-ws-dot" class="rbx-cd-ws-dot" data-state="idle" title="Chat realtime status"></span>
       <span>Chat</span>
-      <span class="rbx-pill" id="rbx-chat-online-count">0</span>
+      <span class="rbx-pill" id="rbx-chat-online-count" title="Online friends">0</span>
+      <span class="rbx-cd-unread-pill" id="rbx-cd-unread-total" hidden>0</span>
     </span>
-    <span class="rbx-chat-header-actions">
+    <span id="rbx-chat-header-actions" class="rbx-chat-header-actions">
+      <button
+        id="rbx-cd-new-btn"
+        type="button"
+        class="rbx-chat-action-btn"
+        title="Start a new chat"
+        aria-haspopup="dialog"
+        aria-controls="rbx-cd-modal"
+      >
+        + New
+      </button>
+      <a
+        id="rbx-chat-header-party-link"
+        href="/party"
+        class="rbx-chat-action-btn"
+        title="Open Party &amp; Voice Calls"
+      >
+        Party
+      </a>
       <button
         id="rbx-chat-call-start-btn"
         type="button"
@@ -16,42 +43,804 @@
         Call
       </button>
     </span>
-    <span id="rbx-chat-toggle-label" style="font-size:12px;color:var(--rbx-text-muted)">Toggle</span>
+    <span id="rbx-chat-toggle-label" class="rbx-cd-toggle-label">Open</span>
   </div>
+
   <div id="rbx-chat-call-panel" class="rbx-chat-voice-bar" hidden>
     <span id="rbx-chat-call-status" class="rbx-chat-voice-status">Voice call</span>
     <span class="rbx-chat-header-actions">
-      <button id="rbx-chat-call-accept-btn" type="button" class="rbx-chat-action-btn" data-active="true" hidden>Accept</button>
+      <button id="rbx-chat-call-accept-btn" type="button" class="rbx-chat-action-btn" data-active="true" hidden>
+        Accept
+      </button>
       <button id="rbx-chat-call-decline-btn" type="button" class="rbx-chat-action-btn" hidden>Decline</button>
       <button id="rbx-chat-call-mute-btn" type="button" class="rbx-chat-action-btn" hidden>Mute</button>
       <button id="rbx-chat-call-end-btn" type="button" class="rbx-chat-action-btn" hidden>End</button>
     </span>
   </div>
-  <div id="rbx-chat-body" class="rbx-chat-body">
-    <div id="rbx-chat-friends" class="rbx-chat-pane-list">
-      <div style="padding:10px;font-size:12px;color:var(--rbx-text-muted)">
-        Sign in to load friends from <code>/roblox/social/friends</code>.
+  <!-- Hidden anchor keeps shell.ts from injecting a duplicate voice bar -->
+  <div id="rbx-chat-voice-bar" hidden aria-hidden="true"></div>
+
+  <div id="rbx-cd-rl-banner" class="rbx-cd-rl-banner" role="alert" hidden>
+    <span id="rbx-cd-rl-text">Rate limited. Please wait.</span>
+  </div>
+
+  <div id="rbx-chat-body" class="rbx-chat-body rbx-cd-body">
+    <!-- Hidden compatibility anchors so shell.ts never throws or clobbers live drawer state -->
+    <div id="rbx-chat-friends" hidden aria-hidden="true"></div>
+    <div id="rbx-chat-thread" hidden aria-hidden="true"></div>
+
+    <aside id="rbx-cd-sidebar" class="rbx-cd-sidebar" aria-label="Conversations and friends">
+      <div class="rbx-cd-tabs" role="tablist" aria-label="Chat lists">
+        <button
+          id="rbx-cd-tab-chats"
+          type="button"
+          class="rbx-cd-tab"
+          role="tab"
+          aria-selected="true"
+          data-tab="chats"
+        >
+          Chats
+          <span id="rbx-cd-tab-unread" class="rbx-cd-tab-badge" hidden>0</span>
+        </button>
+        <button
+          id="rbx-cd-tab-friends"
+          type="button"
+          class="rbx-cd-tab"
+          role="tab"
+          aria-selected="false"
+          data-tab="friends"
+        >
+          Friends
+        </button>
       </div>
-    </div>
-    <div id="rbx-chat-thread" class="rbx-chat-pane-thread">
-      <div class="rbx-chat-thread-empty">
-        Select a friend to start or continue a conversation via <code>/roblox/chat/conversations</code>.
+      <div class="rbx-cd-filter-wrap">
+        <input
+          id="rbx-cd-filter-input"
+          type="search"
+          class="rbx-cd-filter"
+          placeholder="Filter..."
+          autocomplete="off"
+          aria-label="Filter chats or friends"
+        />
+      </div>
+      <div id="rbx-cd-list" class="rbx-cd-list" role="listbox" aria-label="Chat list">
+        <div class="rbx-cd-empty-small">Sign in to load conversations and friends.</div>
+      </div>
+    </aside>
+
+    <div id="rbx-cd-thread-pane" class="rbx-cd-thread-pane">
+      <div id="rbx-cd-thread-empty" class="rbx-chat-thread-empty">
+        Select a conversation or friend to chat, or click <strong>+ New</strong> to start one.
+      </div>
+      <div id="rbx-cd-thread-active" class="rbx-cd-thread-active" hidden>
+        <div class="rbx-cd-thread-head">
+          <div class="rbx-cd-thread-meta">
+            <span id="rbx-cd-thread-dot" class="rbx-cd-presence-dot" data-presence="offline"></span>
+            <span id="rbx-cd-thread-title" class="rbx-cd-thread-title">Conversation</span>
+            <span id="rbx-cd-thread-sub" class="rbx-cd-thread-sub"></span>
+          </div>
+          <div class="rbx-cd-thread-actions">
+            <a id="rbx-cd-thread-join" class="rbx-chat-action-btn rbx-cd-join-btn" href="#" hidden>Join</a>
+            <button id="rbx-cd-thread-call" type="button" class="rbx-chat-action-btn" hidden>Call</button>
+            <button id="rbx-cd-thread-refresh" type="button" class="rbx-chat-action-btn" title="Refresh messages">
+              &#x21bb;
+            </button>
+          </div>
+        </div>
+        <div id="rbx-cd-messages" class="rbx-cd-messages" aria-live="polite"></div>
+        <form id="rbx-cd-form" class="rbx-cd-form" autocomplete="off">
+          <input
+            id="rbx-cd-input"
+            type="text"
+            class="rbx-cd-input"
+            placeholder="Say something..."
+            maxlength="500"
+            aria-label="Message text"
+          />
+          <button id="rbx-cd-send-btn" type="submit" class="rbx-cd-send-btn">Send</button>
+        </form>
       </div>
     </div>
   </div>
 </section>
 
+<div id="rbx-cd-modal" class="rbx-cd-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="rbx-cd-modal-title" hidden>
+  <div class="rbx-cd-modal">
+    <div class="rbx-cd-modal-head">
+      <h2 id="rbx-cd-modal-title" class="rbx-cd-modal-title">Start a Chat</h2>
+      <button id="rbx-cd-modal-close" type="button" class="rbx-cd-modal-close" aria-label="Close modal">&times;</button>
+    </div>
+    <div class="rbx-cd-modal-body">
+      <input
+        id="rbx-cd-modal-search"
+        type="search"
+        class="rbx-cd-input"
+        placeholder="Search friends..."
+        autocomplete="off"
+        aria-label="Search friends to chat with"
+      />
+      <div id="rbx-cd-modal-friends" class="rbx-cd-modal-friends"></div>
+      <div class="rbx-cd-modal-divider">or start by User ID</div>
+      <form id="rbx-cd-modal-form" class="rbx-cd-modal-form" autocomplete="off">
+        <div class="rbx-cd-modal-row">
+          <input
+            id="rbx-cd-modal-userid"
+            type="number"
+            min="1"
+            step="1"
+            class="rbx-cd-input"
+            placeholder="Participant User ID"
+            aria-label="Participant User ID"
+            required
+          />
+          <input
+            id="rbx-cd-modal-conv-title"
+            type="text"
+            maxlength="60"
+            class="rbx-cd-input"
+            placeholder="Title (optional)"
+            aria-label="Conversation title"
+          />
+        </div>
+        <div id="rbx-cd-modal-err" class="rbx-cd-modal-err" role="alert" hidden></div>
+        <div class="rbx-cd-modal-foot">
+          <button id="rbx-cd-modal-cancel" type="button" class="rbx-chat-action-btn">Cancel</button>
+          <button id="rbx-cd-modal-submit" type="submit" class="rbx-cd-send-btn">Start Chat</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<style is:global>
+  .rbx-cd.rbx-chat-drawer[data-open='true'] {
+    width: 580px;
+    max-width: calc(100vw - 16px);
+    height: 430px;
+    max-height: calc(100vh - 76px);
+  }
+
+  .rbx-cd-header {
+    gap: 8px;
+  }
+
+  .rbx-cd-toggle-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--rbx-text-muted);
+    flex-shrink: 0;
+  }
+
+  .rbx-cd-ws-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--rbx-border-strong);
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  .rbx-cd-ws-dot[data-state='open'] {
+    background: #16a34a;
+  }
+
+  .rbx-cd-ws-dot[data-state='connecting'] {
+    background: #d97706;
+  }
+
+  .rbx-cd-ws-dot[data-state='error'] {
+    background: #dc2626;
+  }
+
+  .rbx-cd-unread-pill,
+  .rbx-cd-tab-badge,
+  .rbx-cd-row-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #d92d20;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  .rbx-cd-unread-pill[hidden],
+  .rbx-cd-tab-badge[hidden],
+  .rbx-cd-row-badge[hidden] {
+    display: none;
+  }
+
+  .rbx-cd-rl-banner {
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    background: #fef3c7;
+    color: #92400e;
+    border-bottom: 1px solid #f59e0b;
+  }
+
+  .rbx-cd-rl-banner[hidden] {
+    display: none;
+  }
+
+  :root[data-theme='dark'] .rbx-cd-rl-banner {
+    background: #422006;
+    color: #fde68a;
+    border-bottom-color: #b45309;
+  }
+
+  .rbx-cd-body.rbx-chat-body {
+    grid-template-columns: 215px 1fr;
+  }
+
+  .rbx-cd-sidebar {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-right: 1px solid var(--rbx-border);
+    background: var(--rbx-surface);
+  }
+
+  .rbx-cd-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border-bottom: 1px solid var(--rbx-border);
+  }
+
+  .rbx-cd-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 7px 6px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--rbx-text-muted);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .rbx-cd-tab[aria-selected='true'] {
+    color: var(--rbx-text-primary);
+    border-bottom-color: #0074e0;
+  }
+
+  .rbx-cd-filter-wrap {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--rbx-border);
+  }
+
+  .rbx-cd-filter {
+    width: 100%;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--rbx-border);
+    border-radius: 6px;
+    background: var(--rbx-bg);
+    color: var(--rbx-text-primary);
+    font-size: 12px;
+    box-sizing: border-box;
+  }
+
+  .rbx-cd-list {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .rbx-cd-empty-small {
+    padding: 12px 8px;
+    font-size: 12px;
+    color: var(--rbx-text-muted);
+    text-align: center;
+  }
+
+  .rbx-cd-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 7px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--rbx-text-primary);
+    text-align: left;
+    cursor: pointer;
+    box-sizing: border-box;
+  }
+
+  .rbx-cd-row:hover,
+  .rbx-cd-row[aria-selected='true'] {
+    background: var(--rbx-pill-hover);
+  }
+
+  .rbx-cd-avatar-wrap {
+    position: relative;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--rbx-border);
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--rbx-text-primary);
+    overflow: visible;
+  }
+
+  .rbx-cd-avatar-img {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .rbx-cd-avatar-dot,
+  .rbx-cd-presence-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--rbx-border-strong);
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  .rbx-cd-avatar-dot {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    border: 1.5px solid var(--rbx-surface);
+  }
+
+  .rbx-cd-presence-dot[data-presence='online'],
+  .rbx-cd-avatar-dot[data-presence='online'] {
+    background: #0284c7;
+  }
+
+  .rbx-cd-presence-dot[data-presence='in_game'],
+  .rbx-cd-avatar-dot[data-presence='in_game'] {
+    background: #16a34a;
+  }
+
+  .rbx-cd-presence-dot[data-presence='in_studio'],
+  .rbx-cd-avatar-dot[data-presence='in_studio'] {
+    background: #ea580c;
+  }
+
+  .rbx-cd-row-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .rbx-cd-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+  }
+
+  .rbx-cd-row-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .rbx-cd-row-time {
+    font-size: 10px;
+    color: var(--rbx-text-muted);
+    flex-shrink: 0;
+  }
+
+  .rbx-cd-row-sub {
+    font-size: 11px;
+    color: var(--rbx-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .rbx-cd-row-sub[data-presence='in_game'] {
+    color: #15803d;
+    font-weight: 600;
+  }
+
+  :root[data-theme='dark'] .rbx-cd-row-sub[data-presence='in_game'] {
+    color: #4ade80;
+  }
+
+  .rbx-cd-join-btn {
+    background: #16a34a !important;
+    color: #fff !important;
+    border-color: #15803d !important;
+    text-decoration: none;
+    flex-shrink: 0;
+  }
+
+  .rbx-cd-join-btn:hover {
+    background: #15803d !important;
+  }
+
+  .rbx-cd-thread-pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    background: var(--rbx-bg);
+  }
+
+  .rbx-cd-thread-active {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .rbx-cd-thread-active[hidden] {
+    display: none;
+  }
+
+  .rbx-cd-thread-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--rbx-border);
+    background: var(--rbx-surface);
+  }
+
+  .rbx-cd-thread-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .rbx-cd-thread-title {
+    font-size: 13px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .rbx-cd-thread-sub {
+    font-size: 11px;
+    color: var(--rbx-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .rbx-cd-thread-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .rbx-cd-messages {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+  }
+
+  .rbx-cd-msg {
+    max-width: 84%;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    align-self: flex-start;
+  }
+
+  .rbx-cd-msg[data-self='true'] {
+    align-self: flex-end;
+    align-items: flex-end;
+  }
+
+  .rbx-cd-msg[data-pending='true'] {
+    opacity: 0.65;
+  }
+
+  .rbx-cd-msg-meta {
+    font-size: 10.5px;
+    color: var(--rbx-text-muted);
+    display: flex;
+    gap: 6px;
+  }
+
+  .rbx-cd-msg-bubble {
+    padding: 6px 10px;
+    border-radius: 10px;
+    background: var(--rbx-surface-raised);
+    border: 1px solid var(--rbx-border);
+    color: var(--rbx-text-primary);
+    font-size: 12.5px;
+    line-height: 1.35;
+    word-break: break-word;
+    white-space: pre-wrap;
+  }
+
+  .rbx-cd-msg[data-self='true'] .rbx-cd-msg-bubble {
+    background: #0074e0;
+    border-color: #0066c4;
+    color: #fff;
+  }
+
+  :root[data-theme='dark'] .rbx-cd-msg-bubble {
+    background: #2f3237;
+    border-color: #3f434a;
+  }
+
+  :root[data-theme='dark'] .rbx-cd-msg[data-self='true'] .rbx-cd-msg-bubble {
+    background: #1d6fd8;
+    border-color: #2563eb;
+  }
+
+  .rbx-cd-form {
+    display: flex;
+    gap: 6px;
+    padding: 8px;
+    border-top: 1px solid var(--rbx-border);
+    background: var(--rbx-surface);
+  }
+
+  .rbx-cd-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--rbx-border);
+    border-radius: 6px;
+    background: var(--rbx-bg);
+    color: var(--rbx-text-primary);
+    font-size: 12.5px;
+    box-sizing: border-box;
+  }
+
+  .rbx-cd-input:focus,
+  .rbx-cd-filter:focus {
+    outline: 2px solid #0074e0;
+    outline-offset: -1px;
+  }
+
+  .rbx-cd-send-btn {
+    height: 32px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 6px;
+    background: #0074e0;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .rbx-cd-send-btn:hover:not(:disabled) {
+    background: #0060ba;
+  }
+
+  .rbx-cd-send-btn:disabled,
+  .rbx-cd-input:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  /* Start Chat modal */
+  .rbx-cd-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--rbx-z-chat, 1050) + 20);
+    background: rgba(10, 12, 16, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+
+  .rbx-cd-modal-backdrop[hidden] {
+    display: none;
+  }
+
+  .rbx-cd-modal {
+    width: 100%;
+    max-width: 400px;
+    background: var(--rbx-surface-raised);
+    color: var(--rbx-text-primary);
+    border: 1px solid var(--rbx-border);
+    border-radius: 10px;
+    box-shadow: var(--rbx-shadow-lg);
+    overflow: hidden;
+  }
+
+  .rbx-cd-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 14px;
+    background: var(--rbx-surface);
+    border-bottom: 1px solid var(--rbx-border);
+  }
+
+  .rbx-cd-modal-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  .rbx-cd-modal-close {
+    border: 0;
+    background: transparent;
+    color: var(--rbx-text-muted);
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 4px;
+  }
+
+  .rbx-cd-modal-body {
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .rbx-cd-modal-friends {
+    max-height: 180px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    border: 1px solid var(--rbx-border);
+    border-radius: 6px;
+    padding: 4px;
+    background: var(--rbx-bg);
+  }
+
+  .rbx-cd-modal-divider {
+    text-align: center;
+    font-size: 11px;
+    color: var(--rbx-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .rbx-cd-modal-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .rbx-cd-modal-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .rbx-cd-modal-err {
+    font-size: 12px;
+    color: #b42318;
+    background: #fef3f2;
+    border: 1px solid #fecdca;
+    border-radius: 6px;
+    padding: 6px 8px;
+  }
+
+  .rbx-cd-modal-err[hidden] {
+    display: none;
+  }
+
+  :root[data-theme='dark'] .rbx-cd-modal-err {
+    color: #fda29b;
+    background: #450a0a;
+    border-color: #991b1b;
+  }
+
+  .rbx-cd-modal-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  @media (max-width: 600px) {
+    .rbx-cd.rbx-chat-drawer[data-open='true'] {
+      right: 0;
+      width: 100vw;
+      max-width: 100vw;
+      height: 70vh;
+      border-radius: 10px 10px 0 0;
+    }
+
+    .rbx-cd-body.rbx-chat-body {
+      grid-template-columns: 145px 1fr;
+    }
+
+    .rbx-cd-modal-row {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+
 <script>
   import { getVoiceCallManager } from '../lib/roblox-voice';
   import type { VoiceCallManagerState } from '../lib/roblox-voice';
 
-  const callManager = getVoiceCallManager();
-  callManager.startPolling();
+  interface ChatConversation {
+    id: number;
+    title: string;
+    type: string;
+    lastMessage: string;
+    updatedAt: number;
+  }
+
+  interface ChatMessage {
+    id: number;
+    senderUserId?: number;
+    senderName: string;
+    content: string;
+    sent: number;
+    pending?: boolean;
+  }
+
+  interface FriendEntry {
+    id: number;
+    name: string;
+    displayName: string;
+    thumbnail?: string;
+    presence?: string;
+    roomId?: string;
+    lastLocation?: string;
+    isOnline?: boolean;
+    userPresenceType?: number;
+    placeId?: number;
+  }
+
+  interface SessionInfo {
+    userId?: number;
+    username?: string;
+    displayName?: string;
+  }
+
+  const READ_STORE_KEY = 'rbx-chat-read-v1';
+  const POLL_MS = 5000;
+  const PRESENCE_POLL_MS = 15000;
 
   const drawerEl = document.getElementById('rbx-chat-drawer');
   const headerEl = document.getElementById('rbx-chat-header');
-  const friendsEl = document.getElementById('rbx-chat-friends');
-  const threadEl = document.getElementById('rbx-chat-thread');
+  const toggleLabelEl = document.getElementById('rbx-chat-toggle-label');
+  const onlineCountEl = document.getElementById('rbx-chat-online-count');
+  const unreadTotalEl = document.getElementById('rbx-cd-unread-total');
+  const tabUnreadEl = document.getElementById('rbx-cd-tab-unread');
+  const wsDotEl = document.getElementById('rbx-cd-ws-dot');
+  const newBtn = document.getElementById('rbx-cd-new-btn') as HTMLButtonElement | null;
+  const partyLink = document.getElementById('rbx-chat-header-party-link');
+
   const startBtn = document.getElementById('rbx-chat-call-start-btn') as HTMLButtonElement | null;
   const panelEl = document.getElementById('rbx-chat-call-panel');
   const statusEl = document.getElementById('rbx-chat-call-status');
@@ -60,19 +849,891 @@
   const muteBtn = document.getElementById('rbx-chat-call-mute-btn') as HTMLButtonElement | null;
   const endBtn = document.getElementById('rbx-chat-call-end-btn') as HTMLButtonElement | null;
 
+  const rlBannerEl = document.getElementById('rbx-cd-rl-banner');
+  const rlTextEl = document.getElementById('rbx-cd-rl-text');
+
+  const tabChatsBtn = document.getElementById('rbx-cd-tab-chats') as HTMLButtonElement | null;
+  const tabFriendsBtn = document.getElementById('rbx-cd-tab-friends') as HTMLButtonElement | null;
+  const filterInput = document.getElementById('rbx-cd-filter-input') as HTMLInputElement | null;
+  const listEl = document.getElementById('rbx-cd-list');
+
+  const threadEmptyEl = document.getElementById('rbx-cd-thread-empty');
+  const threadActiveEl = document.getElementById('rbx-cd-thread-active');
+  const threadDotEl = document.getElementById('rbx-cd-thread-dot');
+  const threadTitleEl = document.getElementById('rbx-cd-thread-title');
+  const threadSubEl = document.getElementById('rbx-cd-thread-sub');
+  const threadJoinEl = document.getElementById('rbx-cd-thread-join') as HTMLAnchorElement | null;
+  const threadCallEl = document.getElementById('rbx-cd-thread-call') as HTMLButtonElement | null;
+  const threadRefreshEl = document.getElementById('rbx-cd-thread-refresh') as HTMLButtonElement | null;
+  const messagesEl = document.getElementById('rbx-cd-messages');
+  const formEl = document.getElementById('rbx-cd-form') as HTMLFormElement | null;
+  const inputEl = document.getElementById('rbx-cd-input') as HTMLInputElement | null;
+  const sendBtn = document.getElementById('rbx-cd-send-btn') as HTMLButtonElement | null;
+
+  const modalEl = document.getElementById('rbx-cd-modal');
+  const modalCloseBtn = document.getElementById('rbx-cd-modal-close') as HTMLButtonElement | null;
+  const modalCancelBtn = document.getElementById('rbx-cd-modal-cancel') as HTMLButtonElement | null;
+  const modalSearchEl = document.getElementById('rbx-cd-modal-search') as HTMLInputElement | null;
+  const modalFriendsEl = document.getElementById('rbx-cd-modal-friends');
+  const modalFormEl = document.getElementById('rbx-cd-modal-form') as HTMLFormElement | null;
+  const modalUserIdEl = document.getElementById('rbx-cd-modal-userid') as HTMLInputElement | null;
+  const modalTitleEl = document.getElementById('rbx-cd-modal-conv-title') as HTMLInputElement | null;
+  const modalErrEl = document.getElementById('rbx-cd-modal-err');
+  const modalSubmitBtn = document.getElementById('rbx-cd-modal-submit') as HTMLButtonElement | null;
+
+  let activeTab: 'chats' | 'friends' = 'chats';
+  let conversations: ChatConversation[] = [];
+  let friends: FriendEntry[] = [];
+  let activeConvId: number | null = null;
+  let activeFriend: FriendEntry | null = null;
+  let messages: ChatMessage[] = [];
+  let unreadMap: Record<number, number> = {};
+  let readTsMap: Record<number, number> = loadReadMap();
+  let filterQuery = '';
+  let modalFilterQuery = '';
+  let dataLoaded = false;
+
+  let ws: WebSocket | null = null;
+  let wsConnecting = false;
+  let wsReconnectAttempt = 0;
+  let wsReconnectTimer: number | null = null;
+  let pollTimer: number | null = null;
+  let presenceTimer: number | null = null;
+  let rlUntilMs = 0;
+  let rlTimer: number | null = null;
+
+  function escapeHtml(raw: unknown): string {
+    return String(raw ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function safeImgSrc(raw: unknown): string {
+    const s = String(raw ?? '').trim();
+    if (!s) return '';
+    if (s.startsWith('/') && !s.startsWith('//')) return s;
+    try {
+      const u = new URL(s);
+      if (u.protocol === 'https:' || u.protocol === 'http:') return u.href;
+    } catch {
+      return '';
+    }
+    return '';
+  }
+
+  function safeJoinHref(placeId?: number, roomId?: string): string {
+    const pid = Number(placeId || 0);
+    if (!Number.isFinite(pid) || pid <= 0) return '';
+    const base = `/games/${Math.trunc(pid)}`;
+    const rid = String(roomId || '').trim();
+    return rid ? `${base}?roomId=${encodeURIComponent(rid)}` : base;
+  }
+
+  function loadReadMap(): Record<number, number> {
+    try {
+      const raw = localStorage.getItem(READ_STORE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const out: Record<number, number> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        const id = Number(k);
+        const ts = Number(v);
+        if (Number.isFinite(id) && id > 0 && Number.isFinite(ts) && ts >= 0) {
+          out[id] = ts;
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  function saveReadMap(): void {
+    try {
+      localStorage.setItem(READ_STORE_KEY, JSON.stringify(readTsMap));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  function getSession(): SessionInfo | null {
+    const w = window as unknown as { __RBX_SESSION__?: SessionInfo | null };
+    return w.__RBX_SESSION__ || null;
+  }
+
+  function isAuthed(): boolean {
+    return document.documentElement.dataset.auth === 'authed';
+  }
+
+  function isDrawerOpen(): boolean {
+    return drawerEl?.dataset.open === 'true';
+  }
+
+  function setWsState(state: 'idle' | 'connecting' | 'open' | 'error'): void {
+    if (!wsDotEl) return;
+    wsDotEl.dataset.state = state;
+    wsDotEl.title =
+      state === 'open'
+        ? 'Realtime connected'
+        : state === 'connecting'
+          ? 'Connecting realtime chat...'
+          : state === 'error'
+            ? 'Realtime disconnected (polling)'
+            : 'Realtime idle';
+  }
+
+  function syncToggleLabel(): void {
+    if (toggleLabelEl) {
+      toggleLabelEl.textContent = isDrawerOpen() ? 'Close' : 'Open';
+    }
+  }
+
   function openDrawer(): void {
     if (!drawerEl) return;
     drawerEl.dataset.open = 'true';
     headerEl?.setAttribute('aria-expanded', 'true');
+    syncToggleLabel();
+    if (isAuthed()) {
+      void ensureLoaded();
+      connectWs();
+      if (activeConvId) {
+        markConversationRead(activeConvId);
+        void loadMessages(activeConvId);
+      }
+    }
   }
 
-  function getSelectedFriend(): { friendId: number; friendName: string } | null {
-    const selected = friendsEl?.querySelector<HTMLButtonElement>('.rbx-chat-friend-row[aria-selected="true"]');
-    if (!selected) return null;
-    const friendId = Number(selected.dataset.friendId || 0);
-    const friendName = selected.dataset.friendName || 'Friend';
-    return friendId > 0 ? { friendId, friendName } : null;
+  function formatShortTime(unixSec: number): string {
+    if (!unixSec || !Number.isFinite(unixSec)) return '';
+    const d = new Date(unixSec * 1000);
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    if (sameDay) {
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+    return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
   }
+
+  function normalizePresence(f: FriendEntry): 'offline' | 'online' | 'in_game' | 'in_studio' {
+    const p = String(f.presence || '').toLowerCase();
+    if (p === 'in_game' || f.userPresenceType === 2) return 'in_game';
+    if (p === 'in_studio' || f.userPresenceType === 3) return 'in_studio';
+    if (p === 'online' || f.isOnline || f.userPresenceType === 1) return 'online';
+    return 'offline';
+  }
+
+  function presenceLabel(f: FriendEntry): string {
+    const p = normalizePresence(f);
+    if (p === 'in_game') return f.lastLocation || 'In Game';
+    if (p === 'in_studio') return f.lastLocation || 'In Studio';
+    if (p === 'online') return 'Online';
+    return 'Offline';
+  }
+
+  function parseRetryAfter(res: Response): number {
+    const h = res.headers.get('Retry-After');
+    if (!h) return 5;
+    const asNum = Number(h.trim());
+    if (Number.isFinite(asNum) && asNum > 0) return Math.min(120, Math.ceil(asNum));
+    const asDate = Date.parse(h);
+    if (Number.isFinite(asDate)) {
+      const diff = Math.ceil((asDate - Date.now()) / 1000);
+      if (diff > 0) return Math.min(120, diff);
+    }
+    return 5;
+  }
+
+  function triggerRateLimit(seconds: number, label = 'Too many requests'): void {
+    const clamped = Math.max(1, Math.min(120, Math.ceil(seconds)));
+    rlUntilMs = Math.max(rlUntilMs, Date.now() + clamped * 1000);
+    updateRateLimitUI();
+    if (rlTimer === null) {
+      rlTimer = window.setInterval(updateRateLimitUI, 500);
+    }
+    window.rbxToast?.(`${label}. Wait ${clamped}s.`, 'error');
+  }
+
+  function isRateLimited(): boolean {
+    return Date.now() < rlUntilMs;
+  }
+
+  function updateRateLimitUI(): void {
+    const left = Math.ceil((rlUntilMs - Date.now()) / 1000);
+    if (left <= 0) {
+      if (rlTimer !== null) {
+        window.clearInterval(rlTimer);
+        rlTimer = null;
+      }
+      if (rlBannerEl) rlBannerEl.hidden = true;
+      if (sendBtn) sendBtn.disabled = false;
+      if (inputEl) inputEl.disabled = false;
+      if (modalSubmitBtn) modalSubmitBtn.disabled = false;
+      return;
+    }
+    if (rlBannerEl) rlBannerEl.hidden = false;
+    if (rlTextEl) rlTextEl.textContent = `Rate limited (HTTP 429). Retry in ${left}s.`;
+    if (sendBtn) sendBtn.disabled = true;
+    if (modalSubmitBtn) modalSubmitBtn.disabled = true;
+  }
+
+  async function apiJson<T>(
+    url: string,
+    init?: RequestInit,
+  ): Promise<{ ok: boolean; status: number; data: T | null; error: string; code?: string; retryAfter?: number }> {
+    try {
+      const res = await fetch(url, {
+        credentials: 'include',
+        ...init,
+        headers: {
+          Accept: 'application/json',
+          ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+          ...(init?.headers || {}),
+        },
+      });
+      let body: Record<string, unknown> | null = null;
+      try {
+        body = (await res.json()) as Record<string, unknown>;
+      } catch {
+        body = null;
+      }
+      if (res.status === 429) {
+        const ra = parseRetryAfter(res);
+        triggerRateLimit(ra, 'Chat rate limit reached');
+        return {
+          ok: false,
+          status: 429,
+          data: null,
+          error: `Rate limited. Try again in ${ra}s.`,
+          retryAfter: ra,
+        };
+      }
+      if (!res.ok) {
+        const msg =
+          (typeof body?.message === 'string' && body.message) ||
+          (typeof body?.error === 'string' && body.error) ||
+          `HTTP ${res.status}`;
+        const code = typeof body?.code === 'string' ? body.code : undefined;
+        return { ok: false, status: res.status, data: null, error: msg, code };
+      }
+      return { ok: true, status: res.status, data: body as T, error: '' };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        error: err instanceof Error ? err.message : 'Network error',
+      };
+    }
+  }
+
+  function updateUnreadBadges(): void {
+    const total = Object.values(unreadMap).reduce((sum, n) => sum + (n > 0 ? n : 0), 0);
+    const label = total > 99 ? '99+' : String(total);
+    if (unreadTotalEl) {
+      unreadTotalEl.textContent = label;
+      unreadTotalEl.hidden = total <= 0;
+    }
+    if (tabUnreadEl) {
+      tabUnreadEl.textContent = label;
+      tabUnreadEl.hidden = total <= 0;
+    }
+  }
+
+  function markConversationRead(convId: number, ts?: number): void {
+    unreadMap[convId] = 0;
+    const conv = conversations.find((c) => c.id === convId);
+    const nextTs = Math.max(ts || 0, conv?.updatedAt || 0, Math.floor(Date.now() / 1000));
+    readTsMap[convId] = Math.max(readTsMap[convId] || 0, nextTs);
+    saveReadMap();
+    updateUnreadBadges();
+  }
+
+  function findFriendForConversation(conv: ChatConversation): FriendEntry | null {
+    const t = conv.title.trim().toLowerCase();
+    if (!t) return null;
+    return (
+      friends.find((f) => f.displayName.toLowerCase() === t || f.name.toLowerCase() === t) || null
+    );
+  }
+
+  function renderOnlineCount(): void {
+    if (!onlineCountEl) return;
+    const online = friends.filter((f) => normalizePresence(f) !== 'offline').length;
+    onlineCountEl.textContent = String(online);
+  }
+
+  function avatarHtml(name: string, thumbnail: string | undefined, presence: string): string {
+    const src = safeImgSrc(thumbnail);
+    const initial = escapeHtml((name || '?').trim().charAt(0).toUpperCase() || '?');
+    const imgPart = src
+      ? `<img class="rbx-cd-avatar-img" src="${escapeHtml(src)}" alt="" loading="lazy" />`
+      : `<span>${initial}</span>`;
+    return `<span class="rbx-cd-avatar-wrap">${imgPart}<span class="rbx-cd-avatar-dot" data-presence="${escapeHtml(presence)}"></span></span>`;
+  }
+
+  function renderList(): void {
+    if (!listEl) return;
+    if (!isAuthed()) {
+      listEl.innerHTML = '<div class="rbx-cd-empty-small">Sign in to load chats and friends.</div>';
+      return;
+    }
+    const q = filterQuery.trim().toLowerCase();
+
+    if (activeTab === 'chats') {
+      const items = conversations.filter((c) => {
+        if (!q) return true;
+        return (
+          c.title.toLowerCase().includes(q) ||
+          c.lastMessage.toLowerCase().includes(q) ||
+          String(c.id).includes(q)
+        );
+      });
+      if (!items.length) {
+        listEl.innerHTML = q
+          ? '<div class="rbx-cd-empty-small">No matching conversations.</div>'
+          : '<div class="rbx-cd-empty-small">No chats yet. Click <strong>+ New</strong> to start one.</div>';
+        return;
+      }
+      listEl.innerHTML = items
+        .map((c) => {
+          const peer = findFriendForConversation(c);
+          const pres = peer ? normalizePresence(peer) : 'offline';
+          const unread = unreadMap[c.id] || 0;
+          const selected = activeConvId === c.id;
+          const title = c.title || `Chat #${c.id}`;
+          const time = formatShortTime(c.updatedAt);
+          const preview = c.lastMessage || 'No messages yet';
+          return `
+            <button
+              type="button"
+              class="rbx-cd-row"
+              data-conv-id="${c.id}"
+              role="option"
+              aria-selected="${selected ? 'true' : 'false'}"
+            >
+              ${avatarHtml(title, peer?.thumbnail, pres)}
+              <span class="rbx-cd-row-main">
+                <span class="rbx-cd-row-top">
+                  <span class="rbx-cd-row-name">${escapeHtml(title)}</span>
+                  ${time ? `<span class="rbx-cd-row-time">${escapeHtml(time)}</span>` : ''}
+                </span>
+                <span class="rbx-cd-row-sub">${escapeHtml(preview)}</span>
+              </span>
+              <span class="rbx-cd-row-badge" ${unread > 0 ? '' : 'hidden'}>${unread > 99 ? '99+' : unread}</span>
+            </button>`;
+        })
+        .join('');
+      listEl.querySelectorAll<HTMLButtonElement>('[data-conv-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const cid = Number(btn.dataset.convId || 0);
+          if (cid > 0) void openConversation(cid);
+        });
+      });
+      return;
+    }
+
+    const sortedFriends = [...friends]
+      .filter((f) => {
+        if (!q) return true;
+        return (
+          f.displayName.toLowerCase().includes(q) ||
+          f.name.toLowerCase().includes(q) ||
+          (f.lastLocation || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const rank = (p: string) => (p === 'in_game' ? 0 : p === 'in_studio' ? 1 : p === 'online' ? 2 : 3);
+        const diff = rank(normalizePresence(a)) - rank(normalizePresence(b));
+        if (diff !== 0) return diff;
+        return (a.displayName || a.name).localeCompare(b.displayName || b.name);
+      });
+
+    if (!sortedFriends.length) {
+      listEl.innerHTML = q
+        ? '<div class="rbx-cd-empty-small">No matching friends.</div>'
+        : '<div class="rbx-cd-empty-small">No friends yet.</div>';
+      return;
+    }
+
+    listEl.innerHTML = sortedFriends
+      .map((f) => {
+        const pres = normalizePresence(f);
+        const display = f.displayName || f.name;
+        const selected = activeFriend?.id === f.id;
+        const joinHref = pres === 'in_game' ? safeJoinHref(f.placeId, f.roomId) : '';
+        return `
+          <div class="rbx-cd-row" data-friend-row="${f.id}" role="option" aria-selected="${selected ? 'true' : 'false'}">
+            ${avatarHtml(display, f.thumbnail, pres)}
+            <span class="rbx-cd-row-main">
+              <span class="rbx-cd-row-name">${escapeHtml(display)}</span>
+              <span class="rbx-cd-row-sub" data-presence="${escapeHtml(pres)}">${escapeHtml(presenceLabel(f))}</span>
+            </span>
+            ${
+              joinHref
+                ? `<a class="rbx-chat-action-btn rbx-cd-join-btn" href="${escapeHtml(joinHref)}" data-join-link="true">Join</a>`
+                : ''
+            }
+          </div>`;
+      })
+      .join('');
+
+    listEl.querySelectorAll<HTMLElement>('[data-friend-row]').forEach((row) => {
+      row.addEventListener('click', (ev) => {
+        if (ev.target instanceof Element && ev.target.closest('[data-join-link]')) return;
+        const fid = Number(row.dataset.friendRow || 0);
+        const f = friends.find((item) => item.id === fid);
+        if (f) void openChatWithFriend(f);
+      });
+    });
+  }
+
+  function renderThreadHeader(): void {
+    if (!activeConvId) {
+      if (threadEmptyEl) threadEmptyEl.hidden = false;
+      if (threadActiveEl) threadActiveEl.hidden = true;
+      return;
+    }
+    if (threadEmptyEl) threadEmptyEl.hidden = true;
+    if (threadActiveEl) threadActiveEl.hidden = false;
+
+    const conv = conversations.find((c) => c.id === activeConvId);
+    const peer = activeFriend || (conv ? findFriendForConversation(conv) : null);
+    const pres = peer ? normalizePresence(peer) : 'offline';
+    const title = conv?.title || peer?.displayName || peer?.name || `Chat #${activeConvId}`;
+
+    if (threadTitleEl) threadTitleEl.textContent = title;
+    if (threadDotEl) threadDotEl.dataset.presence = pres;
+    if (threadSubEl) threadSubEl.textContent = peer ? presenceLabel(peer) : '';
+
+    if (threadJoinEl) {
+      const joinHref = peer && pres === 'in_game' ? safeJoinHref(peer.placeId, peer.roomId) : '';
+      threadJoinEl.hidden = !joinHref;
+      if (joinHref) threadJoinEl.href = joinHref;
+    }
+
+    if (threadCallEl) {
+      threadCallEl.hidden = !peer;
+      if (peer) {
+        threadCallEl.dataset.friendId = String(peer.id);
+        threadCallEl.dataset.friendName = peer.displayName || peer.name;
+      }
+    }
+  }
+
+  function renderMessages(forceScroll = false): void {
+    if (!messagesEl) return;
+    if (!messages.length) {
+      messagesEl.innerHTML = '<div class="rbx-cd-empty-small">No messages yet. Say hello!</div>';
+      return;
+    }
+    const nearBottom =
+      forceScroll || messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 64;
+    const mySess = getSession();
+    const myId = Number(mySess?.userId || 0);
+    const myName = (mySess?.username || '').toLowerCase();
+
+    messagesEl.innerHTML = messages
+      .map((m) => {
+        const isSelf =
+          (myId > 0 && Number(m.senderUserId || 0) === myId) ||
+          (myName !== '' && (m.senderName || '').toLowerCase() === myName);
+        const time = m.pending ? 'Sending...' : formatShortTime(m.sent);
+        return `
+          <div class="rbx-cd-msg" data-self="${isSelf ? 'true' : 'false'}" data-pending="${m.pending ? 'true' : 'false'}">
+            <div class="rbx-cd-msg-meta">
+              <span>${escapeHtml(m.senderName || 'User')}</span>
+              ${time ? `<span>${escapeHtml(time)}</span>` : ''}
+            </div>
+            <div class="rbx-cd-msg-bubble">${escapeHtml(m.content)}</div>
+          </div>`;
+      })
+      .join('');
+
+    if (nearBottom) {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+  }
+
+  async function loadConversations(): Promise<void> {
+    if (!isAuthed()) return;
+    const res = await apiJson<{ conversations?: ChatConversation[] }>('/roblox/chat/conversations');
+    if (!res.ok || !res.data) return;
+    conversations = Array.isArray(res.data.conversations) ? res.data.conversations : [];
+    for (const c of conversations) {
+      const lastRead = readTsMap[c.id] || 0;
+      if (c.id === activeConvId && isDrawerOpen()) {
+        unreadMap[c.id] = 0;
+        if (c.updatedAt > lastRead) {
+          readTsMap[c.id] = c.updatedAt;
+          saveReadMap();
+        }
+      } else if (c.updatedAt > lastRead && c.lastMessage) {
+        if (!unreadMap[c.id]) unreadMap[c.id] = 1;
+      }
+    }
+    updateUnreadBadges();
+    renderList();
+    renderThreadHeader();
+  }
+
+  async function loadFriends(): Promise<void> {
+    if (!isAuthed()) return;
+    const res = await apiJson<{ data?: FriendEntry[] }>('/roblox/social/friends');
+    if (!res.ok || !res.data) return;
+    friends = Array.isArray(res.data.data) ? res.data.data : [];
+    if (activeFriend) {
+      const updated = friends.find((f) => f.id === activeFriend?.id);
+      if (updated) activeFriend = updated;
+    }
+    renderOnlineCount();
+    renderList();
+    renderThreadHeader();
+    if (modalEl && !modalEl.hidden) renderModalFriends();
+  }
+
+  async function loadMessages(convId: number): Promise<void> {
+    if (!isAuthed() || convId <= 0) return;
+    const res = await apiJson<{ messages?: ChatMessage[] }>(`/roblox/chat/conversations/${convId}/messages`);
+    if (activeConvId !== convId) return;
+    if (!res.ok || !res.data) {
+      if (messagesEl && !messages.length) {
+        messagesEl.innerHTML = `<div class="rbx-cd-empty-small">${escapeHtml(res.error || 'Failed to load messages')}</div>`;
+      }
+      return;
+    }
+    const serverMsgs = Array.isArray(res.data.messages) ? res.data.messages : [];
+    const pending = messages.filter(
+      (pm) => pm.pending && !serverMsgs.some((sm) => sm.senderName === pm.senderName && sm.content === pm.content),
+    );
+    const prevCount = messages.length;
+    messages = [...serverMsgs, ...pending];
+    const lastTs = serverMsgs.length ? serverMsgs[serverMsgs.length - 1].sent : 0;
+    if (isDrawerOpen()) markConversationRead(convId, lastTs);
+    renderMessages(prevCount === 0);
+  }
+
+  async function openConversation(convId: number, friendHint?: FriendEntry | null): Promise<void> {
+    activeConvId = convId;
+    const conv = conversations.find((c) => c.id === convId);
+    activeFriend = friendHint !== undefined ? friendHint : conv ? findFriendForConversation(conv) : null;
+    messages = [];
+    markConversationRead(convId);
+    renderList();
+    renderThreadHeader();
+    if (messagesEl) {
+      messagesEl.innerHTML = '<div class="rbx-cd-empty-small">Loading messages...</div>';
+    }
+    await loadMessages(convId);
+    inputEl?.focus();
+  }
+
+  async function createConversation(
+    participantUserId: number,
+    title: string,
+    friendHint?: FriendEntry | null,
+  ): Promise<{ ok: boolean; error: string }> {
+    const res = await apiJson<{ id?: number; ok?: boolean }>('/roblox/chat/conversations', {
+      method: 'POST',
+      body: JSON.stringify({ participantUserId, title }),
+    });
+    if (!res.ok || !res.data?.id) {
+      if (res.code === 'GUEST_ACCOUNT_UNCLAIMED') {
+        return { ok: false, error: 'Claim your Guest account to start a chat.' };
+      }
+      return { ok: false, error: res.error || 'Could not start chat.' };
+    }
+    const cid = Number(res.data.id);
+    const newConv: ChatConversation = {
+      id: cid,
+      title: title || friendHint?.displayName || friendHint?.name || `Chat #${cid}`,
+      type: 'one_to_one',
+      lastMessage: '',
+      updatedAt: Math.floor(Date.now() / 1000),
+    };
+    conversations = [newConv, ...conversations.filter((c) => c.id !== cid)];
+    activeTab = 'chats';
+    syncTabs();
+    await openConversation(cid, friendHint ?? null);
+    return { ok: true, error: '' };
+  }
+
+  async function openChatWithFriend(f: FriendEntry): Promise<void> {
+    const label = f.displayName || f.name;
+    const existing = conversations.find(
+      (c) => c.title.toLowerCase() === label.toLowerCase() || c.title.toLowerCase() === f.name.toLowerCase(),
+    );
+    if (existing) {
+      activeTab = 'chats';
+      syncTabs();
+      await openConversation(existing.id, f);
+      return;
+    }
+    const res = await createConversation(f.id, label, f);
+    if (!res.ok) {
+      window.rbxToast?.(res.error, 'error');
+    }
+  }
+
+  function startPolling(): void {
+    if (pollTimer !== null) return;
+    pollTimer = window.setInterval(() => {
+      if (!isAuthed()) return;
+      if (ws && ws.readyState === WebSocket.OPEN) return;
+      if (isDrawerOpen() && activeConvId) {
+        void loadMessages(activeConvId);
+      }
+    }, POLL_MS);
+  }
+
+  function stopPolling(): void {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function scheduleReconnect(): void {
+    if (wsReconnectTimer !== null || !isAuthed()) return;
+    const base = Math.min(15000, 1000 * Math.pow(2, wsReconnectAttempt));
+    const jitter = Math.floor(Math.random() * 400);
+    wsReconnectAttempt = Math.min(wsReconnectAttempt + 1, 4);
+    wsReconnectTimer = window.setTimeout(() => {
+      wsReconnectTimer = null;
+      connectWs();
+    }, base + jitter);
+  }
+
+  function connectWs(): void {
+    if (!isAuthed()) return;
+    if (wsConnecting || (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING))) {
+      return;
+    }
+    if (isRateLimited()) {
+      scheduleReconnect();
+      return;
+    }
+    wsConnecting = true;
+    setWsState('connecting');
+
+    void (async () => {
+      let wsPath = '/roblox/chat/ws';
+      const ticketRes = await apiJson<{ ticket?: string; wsUrl?: string }>('/roblox/chat/ws-ticket', {
+        method: 'POST',
+      });
+      if (ticketRes.status === 429) {
+        wsConnecting = false;
+        setWsState('error');
+        startPolling();
+        window.setTimeout(() => connectWs(), (ticketRes.retryAfter || 5) * 1000);
+        return;
+      }
+      if (ticketRes.ok && ticketRes.data) {
+        if (typeof ticketRes.data.wsUrl === 'string' && ticketRes.data.wsUrl.startsWith('/')) {
+          wsPath = ticketRes.data.wsUrl;
+        } else if (typeof ticketRes.data.ticket === 'string' && ticketRes.data.ticket) {
+          wsPath = `/roblox/chat/ws?ticket=${encodeURIComponent(ticketRes.data.ticket)}`;
+        }
+      }
+
+      const proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+      try {
+        const socket = new WebSocket(`${proto}${window.location.host}${wsPath}`);
+        ws = socket;
+
+        socket.addEventListener('open', () => {
+          wsConnecting = false;
+          wsReconnectAttempt = 0;
+          setWsState('open');
+          stopPolling();
+          if (activeConvId && isDrawerOpen()) {
+            void loadMessages(activeConvId);
+          }
+        });
+
+        socket.addEventListener('message', (ev) => {
+          try {
+            const msg = JSON.parse(String(ev.data)) as {
+              type?: string;
+              id?: number;
+              conversationId?: number;
+              senderUserId?: number;
+              senderName?: string;
+              content?: string;
+              sent?: number;
+            };
+            if (msg.type === 'ready') return;
+            if (msg.type !== 'message') return;
+
+            const cid = Number(msg.conversationId || 0);
+            const mid = Number(msg.id || 0);
+            const content = typeof msg.content === 'string' ? msg.content : '';
+            const senderName = typeof msg.senderName === 'string' ? msg.senderName : 'User';
+            const sent = Number(msg.sent || Math.floor(Date.now() / 1000));
+            if (!cid || !content) return;
+
+            const idx = conversations.findIndex((c) => c.id === cid);
+            if (idx >= 0) {
+              const updated: ChatConversation = {
+                ...conversations[idx],
+                lastMessage: content,
+                updatedAt: Math.max(conversations[idx].updatedAt, sent),
+              };
+              conversations.splice(idx, 1);
+              conversations.unshift(updated);
+            } else {
+              void loadConversations();
+            }
+
+            if (activeConvId === cid) {
+              const exists = messages.some(
+                (m) =>
+                  (mid > 0 && m.id === mid) ||
+                  (m.pending && m.content === content && m.senderName === senderName),
+              );
+              if (!exists) {
+                messages.push({
+                  id: mid || Date.now(),
+                  senderUserId: msg.senderUserId,
+                  senderName,
+                  content,
+                  sent,
+                });
+              } else if (mid > 0) {
+                messages = messages.map((m) =>
+                  m.pending && m.content === content && m.senderName === senderName
+                    ? { ...m, id: mid, pending: false, sent }
+                    : m,
+                );
+              }
+              if (isDrawerOpen() && document.visibilityState === 'visible') {
+                markConversationRead(cid, sent);
+                renderMessages(true);
+              } else {
+                unreadMap[cid] = (unreadMap[cid] || 0) + 1;
+                updateUnreadBadges();
+                renderMessages(false);
+              }
+            } else {
+              unreadMap[cid] = (unreadMap[cid] || 0) + 1;
+              updateUnreadBadges();
+              window.rbxToast?.(`${senderName}: ${content}`, 'info');
+            }
+            renderList();
+          } catch {
+            // ignore malformed frame
+          }
+        });
+
+        socket.addEventListener('close', () => {
+          wsConnecting = false;
+          ws = null;
+          setWsState('error');
+          startPolling();
+          scheduleReconnect();
+        });
+
+        socket.addEventListener('error', () => {
+          wsConnecting = false;
+          setWsState('error');
+          startPolling();
+        });
+      } catch {
+        wsConnecting = false;
+        setWsState('error');
+        startPolling();
+        scheduleReconnect();
+      }
+    })();
+  }
+
+  function syncTabs(): void {
+    tabChatsBtn?.setAttribute('aria-selected', activeTab === 'chats' ? 'true' : 'false');
+    tabFriendsBtn?.setAttribute('aria-selected', activeTab === 'friends' ? 'true' : 'false');
+    renderList();
+  }
+
+  function renderModalFriends(): void {
+    if (!modalFriendsEl) return;
+    const q = modalFilterQuery.trim().toLowerCase();
+    const list = friends.filter((f) => {
+      if (!q) return true;
+      return f.displayName.toLowerCase().includes(q) || f.name.toLowerCase().includes(q);
+    });
+    if (!list.length) {
+      modalFriendsEl.innerHTML = '<div class="rbx-cd-empty-small">No matching friends. Enter a User ID below.</div>';
+      return;
+    }
+    modalFriendsEl.innerHTML = list
+      .map((f) => {
+        const pres = normalizePresence(f);
+        const display = f.displayName || f.name;
+        return `
+          <button type="button" class="rbx-cd-row" data-modal-friend-id="${f.id}">
+            ${avatarHtml(display, f.thumbnail, pres)}
+            <span class="rbx-cd-row-main">
+              <span class="rbx-cd-row-name">${escapeHtml(display)}</span>
+              <span class="rbx-cd-row-sub" data-presence="${escapeHtml(pres)}">${escapeHtml(presenceLabel(f))}</span>
+            </span>
+          </button>`;
+      })
+      .join('');
+    modalFriendsEl.querySelectorAll<HTMLButtonElement>('[data-modal-friend-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const fid = Number(btn.dataset.modalFriendId || 0);
+        const f = friends.find((item) => item.id === fid);
+        if (!f) return;
+        closeModal();
+        openDrawer();
+        void openChatWithFriend(f);
+      });
+    });
+  }
+
+  function openModal(): void {
+    if (!isAuthed()) {
+      window.rbxToast?.('Sign in to start a chat', 'error');
+      return;
+    }
+    if (!modalEl) return;
+    if (modalErrEl) modalErrEl.hidden = true;
+    modalFilterQuery = '';
+    if (modalSearchEl) modalSearchEl.value = '';
+    modalEl.hidden = false;
+    void loadFriends();
+    renderModalFriends();
+    modalSearchEl?.focus();
+  }
+
+  function closeModal(): void {
+    if (!modalEl) return;
+    modalEl.hidden = true;
+  }
+
+  async function ensureLoaded(): Promise<void> {
+    if (!isAuthed()) return;
+    if (!dataLoaded) {
+      dataLoaded = true;
+      await Promise.all([loadConversations(), loadFriends()]);
+      connectWs();
+      if (presenceTimer === null) {
+        presenceTimer = window.setInterval(() => {
+          if (isAuthed() && (isDrawerOpen() || document.visibilityState === 'visible')) {
+            void loadFriends();
+          }
+        }, PRESENCE_POLL_MS);
+      }
+    }
+  }
+
+  // ---- Voice call integration ----
+  const callManager = getVoiceCallManager();
+  callManager.startPolling();
 
   function renderCallPanel(state: VoiceCallManagerState): void {
     const isIncoming = state.phase === 'ringing_in';
@@ -109,16 +1770,13 @@
       muteBtn.dataset.active = state.voice.muted ? 'false' : 'true';
     }
     if (endBtn) endBtn.hidden = !(isActive || isOutgoing);
-
-    if (isIncoming) {
-      openDrawer();
-    }
+    if (isIncoming) openDrawer();
   }
 
   callManager.subscribe(renderCallPanel);
 
   async function initiateCall(friendId: number, friendName: string): Promise<void> {
-    if (document.documentElement.dataset.auth !== 'authed') {
+    if (!isAuthed()) {
       window.rbxToast?.('Sign in to start a voice call', 'error');
       return;
     }
@@ -131,6 +1789,14 @@
     }
   }
 
+  // ---- Wire DOM listeners ----
+  partyLink?.addEventListener('click', (ev) => ev.stopPropagation());
+
+  newBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    openModal();
+  });
+
   startBtn?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     const cur = callManager.getState();
@@ -142,30 +1808,31 @@
       void callManager.endCall();
       return;
     }
-    const target = getSelectedFriend();
+    const target =
+      activeFriend ||
+      (activeConvId
+        ? (() => {
+            const c = conversations.find((item) => item.id === activeConvId);
+            return c ? findFriendForConversation(c) : null;
+          })()
+        : null);
     if (!target) {
       openDrawer();
       window.rbxToast?.('Select a friend in Chat to start a voice call', 'info');
       return;
     }
-    void initiateCall(target.friendId, target.friendName);
+    void initiateCall(target.id, target.displayName || target.name);
   });
 
-  // Capture clicks on the per-thread Call button rendered by shell.ts so 1:1 calls use /v1/voice/call/start in flat mode.
-  threadEl?.addEventListener(
-    'click',
-    (ev) => {
-      const target = ev.target instanceof Element ? ev.target.closest<HTMLButtonElement>('[data-chat-start-voice]') : null;
-      if (!target) return;
-      const friendId = Number(target.dataset.friendId || 0);
-      if (friendId <= 0) return;
-      ev.preventDefault();
-      ev.stopImmediatePropagation();
-      const friendName = target.dataset.friendName || 'Friend';
-      void initiateCall(friendId, friendName);
-    },
-    true,
-  );
+  threadCallEl?.addEventListener('click', () => {
+    const fid = Number(threadCallEl.dataset.friendId || 0);
+    const fname = threadCallEl.dataset.friendName || 'Friend';
+    if (fid > 0) void initiateCall(fid, fname);
+  });
+
+  threadRefreshEl?.addEventListener('click', () => {
+    if (activeConvId) void loadMessages(activeConvId);
+  });
 
   acceptBtn?.addEventListener('click', (ev) => {
     ev.stopPropagation();
@@ -186,4 +1853,201 @@
     ev.stopPropagation();
     void callManager.endCall();
   });
+
+  tabChatsBtn?.addEventListener('click', () => {
+    activeTab = 'chats';
+    syncTabs();
+  });
+
+  tabFriendsBtn?.addEventListener('click', () => {
+    activeTab = 'friends';
+    syncTabs();
+    void loadFriends();
+  });
+
+  filterInput?.addEventListener('input', () => {
+    filterQuery = filterInput.value;
+    renderList();
+  });
+
+  formEl?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!activeConvId || !inputEl) return;
+    if (isRateLimited()) return;
+    const content = inputEl.value.trim();
+    if (!content) return;
+    const cid = activeConvId;
+    inputEl.value = '';
+
+    const sess = getSession();
+    const myName = sess?.username || sess?.displayName || 'You';
+    const tempId = -Date.now();
+    const nowSec = Math.floor(Date.now() / 1000);
+    messages.push({
+      id: tempId,
+      senderUserId: sess?.userId,
+      senderName: myName,
+      content,
+      sent: nowSec,
+      pending: true,
+    });
+    renderMessages(true);
+
+    const res = await apiJson<{ id?: number; ok?: boolean }>(`/roblox/chat/conversations/${cid}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+    });
+    if (!res.ok) {
+      messages = messages.filter((m) => m.id !== tempId);
+      renderMessages(false);
+      if (res.code === 'GUEST_ACCOUNT_UNCLAIMED') {
+        window.rbxToast?.('Claim your Guest account to send messages.', 'error');
+      } else if (res.status !== 429) {
+        window.rbxToast?.(res.error || 'Failed to send message', 'error');
+      }
+      return;
+    }
+
+    const serverId = Number(res.data?.id || 0);
+    messages = messages.map((m) =>
+      m.id === tempId ? { ...m, id: serverId || tempId, pending: false } : m,
+    );
+    const idx = conversations.findIndex((c) => c.id === cid);
+    if (idx >= 0) {
+      const updated = { ...conversations[idx], lastMessage: content, updatedAt: nowSec };
+      conversations.splice(idx, 1);
+      conversations.unshift(updated);
+    }
+    markConversationRead(cid, nowSec);
+    renderList();
+    renderMessages(true);
+  });
+
+  modalCloseBtn?.addEventListener('click', closeModal);
+  modalCancelBtn?.addEventListener('click', closeModal);
+  modalEl?.addEventListener('click', (ev) => {
+    if (ev.target === modalEl) closeModal();
+  });
+  modalSearchEl?.addEventListener('input', () => {
+    modalFilterQuery = modalSearchEl.value;
+    renderModalFriends();
+  });
+  modalFormEl?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (isRateLimited()) return;
+    if (modalErrEl) modalErrEl.hidden = true;
+    const rawUid = Number(modalUserIdEl?.value || 0);
+    if (!Number.isInteger(rawUid) || rawUid <= 0) {
+      if (modalErrEl) {
+        modalErrEl.textContent = 'Enter a valid positive User ID.';
+        modalErrEl.hidden = false;
+      }
+      return;
+    }
+    const title = (modalTitleEl?.value || '').trim();
+    if (modalSubmitBtn) modalSubmitBtn.disabled = true;
+    const res = await createConversation(rawUid, title);
+    if (modalSubmitBtn && !isRateLimited()) modalSubmitBtn.disabled = false;
+    if (!res.ok) {
+      if (modalErrEl) {
+        modalErrEl.textContent = res.error;
+        modalErrEl.hidden = false;
+      }
+      return;
+    }
+    if (modalUserIdEl) modalUserIdEl.value = '';
+    if (modalTitleEl) modalTitleEl.value = '';
+    closeModal();
+    openDrawer();
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && modalEl && !modalEl.hidden) {
+      closeModal();
+    }
+  });
+
+  // React to shell.ts toggling data-open and auth changes
+  if (drawerEl) {
+    new MutationObserver(() => {
+      syncToggleLabel();
+      if (isDrawerOpen() && isAuthed()) {
+        void ensureLoaded();
+        connectWs();
+        if (activeConvId) {
+          markConversationRead(activeConvId);
+          void loadMessages(activeConvId);
+        }
+      }
+    }).observe(drawerEl, { attributes: true, attributeFilter: ['data-open'] });
+  }
+
+  new MutationObserver(() => {
+    if (isAuthed()) {
+      void ensureLoaded();
+    } else {
+      dataLoaded = false;
+      conversations = [];
+      friends = [];
+      activeConvId = null;
+      activeFriend = null;
+      messages = [];
+      unreadMap = {};
+      updateUnreadBadges();
+      renderOnlineCount();
+      renderList();
+      renderThreadHeader();
+      if (ws) {
+        ws.close();
+        ws = null;
+      }
+      stopPolling();
+    }
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-auth'] });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && isAuthed()) {
+      if (!ws || ws.readyState === WebSocket.CLOSED) {
+        wsReconnectAttempt = 0;
+        connectWs();
+      }
+      if (isDrawerOpen()) {
+        void loadConversations();
+        if (activeConvId) void loadMessages(activeConvId);
+      }
+    }
+  });
+
+  window.addEventListener('online', () => {
+    if (isAuthed() && (!ws || ws.readyState === WebSocket.CLOSED)) {
+      wsReconnectAttempt = 0;
+      connectWs();
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (wsReconnectTimer !== null) {
+      window.clearTimeout(wsReconnectTimer);
+      wsReconnectTimer = null;
+    }
+    if (presenceTimer !== null) {
+      window.clearInterval(presenceTimer);
+      presenceTimer = null;
+    }
+    if (rlTimer !== null) {
+      window.clearInterval(rlTimer);
+      rlTimer = null;
+    }
+    stopPolling();
+    if (ws) {
+      ws.close();
+      ws = null;
+    }
+  });
+
+  // Initial bootstrap (if already authed from SSR)
+  syncToggleLabel();
+  if (isAuthed()) {
+    void ensureLoaded();
+  }
 </script>

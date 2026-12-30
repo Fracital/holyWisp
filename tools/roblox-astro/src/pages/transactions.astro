@@ -1,85 +1,1929 @@
 ---
 import Shell from '../layouts/Shell.astro';
+import TabBar from '../components/TabBar.astro';
 import Table from '../components/Table.astro';
 ---
 <Shell title="My Transactions" activePath="/transactions">
-  <div class="rbx-page-header">
-    <h1 class="rbx-page-title">My Transactions</h1>
-    <select id="tx-type-filter" class="rbx-select" style="width:200px">
-      <option value="all">All Types</option>
-      <option value="trade_debit">Purchases (Debit)</option>
-      <option value="trade_credit">Sales (Credit)</option>
-      <option value="p2p_debit">P2P Outgoing</option>
-      <option value="p2p_credit">P2P Incoming</option>
-      <option value="grant">Grants</option>
-    </select>
-  </div>
+  <div class="tx-page">
+    <div class="rbx-page-header tx-header">
+      <div>
+        <h1 class="rbx-page-title">My Transactions</h1>
+        <p class="tx-subtitle">Robux ledger, purchases, sales, receipts, and Tix exchange history.</p>
+      </div>
+      <div class="tx-header-actions">
+        <a href="/robux" class="rbx-btn rbx-btn-secondary rbx-btn-sm">Robux</a>
+        <a href="/tix" class="rbx-btn rbx-btn-secondary rbx-btn-sm">Tix Exchange</a>
+        <button id="tx-export-csv" type="button" class="rbx-btn rbx-btn-secondary rbx-btn-sm">Export CSV</button>
+        <button id="tx-refresh-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">Refresh</button>
+      </div>
+    </div>
 
-  <div class="rbx-summary-cards">
-    <div class="rbx-summary-card">
-      <div class="rbx-summary-card-label">Incoming Robux</div>
-      <div id="tx-incoming" class="rbx-summary-card-val">R$ 0</div>
+    <div id="tx-banner" class="tx-banner" hidden></div>
+
+    <div class="rbx-summary-cards tx-summary-grid">
+      <div class="rbx-summary-card tx-summary-card">
+        <div class="rbx-summary-card-label">Current Balance</div>
+        <div id="tx-balance" class="rbx-summary-card-val">R$ --</div>
+        <div id="tx-balance-sub" class="tx-summary-sub">Tix: --</div>
+      </div>
+      <div class="rbx-summary-card tx-summary-card">
+        <div class="rbx-summary-card-label">Incoming Robux</div>
+        <div id="tx-incoming" class="rbx-summary-card-val tx-val-pos">R$ 0</div>
+        <div class="tx-summary-sub">All-time credits</div>
+      </div>
+      <div class="rbx-summary-card tx-summary-card">
+        <div class="rbx-summary-card-label">Outgoing Robux</div>
+        <div id="tx-outgoing" class="rbx-summary-card-val tx-val-neg">R$ 0</div>
+        <div class="tx-summary-sub">All-time debits</div>
+      </div>
+      <div class="rbx-summary-card tx-summary-card">
+        <div class="rbx-summary-card-label">Pending Robux</div>
+        <div id="tx-pending" class="rbx-summary-card-val tx-val-warn">R$ 0</div>
+        <div id="tx-pending-sub" class="tx-summary-sub">Pending inbound offers</div>
+      </div>
+      <div class="rbx-summary-card tx-summary-card">
+        <div class="rbx-summary-card-label">Net Robux</div>
+        <div id="tx-net" class="rbx-summary-card-val">R$ 0</div>
+        <div id="tx-filtered-sub" class="tx-summary-sub">Filtered: 0 rows</div>
+      </div>
     </div>
-    <div class="rbx-summary-card">
-      <div class="rbx-summary-card-label">Outgoing Robux</div>
-      <div id="tx-outgoing" class="rbx-summary-card-val">R$ 0</div>
+
+    <div class="tx-toolbar-wrap">
+      <TabBar
+        id="tx-tabs"
+        tabs={[
+          { id: 'ledger', label: 'Robux Ledger', active: true },
+          { id: 'purchases', label: 'Purchases' },
+          { id: 'sales', label: 'Sales' },
+          { id: 'receipts', label: 'Receipts' },
+          { id: 'tix', label: 'Tix Exchange' },
+        ]}
+      />
+
+      <div class="tx-filters">
+        <div class="tx-filter-group" id="tx-type-wrap">
+          <label for="tx-type-filter" class="tx-filter-label">Type</label>
+          <select id="tx-type-filter" class="rbx-select tx-select">
+            <option value="all">All Types</option>
+            <option value="trade_debit">Purchases (Debit)</option>
+            <option value="trade_credit">Sales (Credit)</option>
+            <option value="p2p_debit">P2P Outgoing</option>
+            <option value="p2p_credit">P2P Incoming</option>
+            <option value="grant">Grants</option>
+          </select>
+        </div>
+
+        <div class="tx-filter-group" id="tx-tix-type-wrap" hidden>
+          <label for="tx-tix-type-filter" class="tx-filter-label">Tix Type</label>
+          <select id="tx-tix-type-filter" class="rbx-select tx-select">
+            <option value="all">All Tix Entries</option>
+            <option value="daily_grant">Daily Grants</option>
+            <option value="exchange_debit">Exchange Debit (Tix)</option>
+            <option value="exchange_credit">Exchange Credit</option>
+            <option value="admin_grant">Admin Grants</option>
+          </select>
+        </div>
+
+        <div class="tx-filter-group" id="tx-date-from-wrap">
+          <label for="tx-date-from" class="tx-filter-label">From</label>
+          <input id="tx-date-from" type="date" class="rbx-input tx-date-input" />
+        </div>
+
+        <div class="tx-filter-group" id="tx-date-to-wrap">
+          <label for="tx-date-to" class="tx-filter-label">To</label>
+          <input id="tx-date-to" type="date" class="rbx-input tx-date-input" />
+        </div>
+
+        <div class="tx-filter-group" id="tx-quick-dates-wrap">
+          <span class="tx-filter-label">Range</span>
+          <div class="tx-range-pills" role="group" aria-label="Quick date range">
+            <button type="button" class="tx-range-pill is-active" data-range="all">All</button>
+            <button type="button" class="tx-range-pill" data-range="1">24h</button>
+            <button type="button" class="tx-range-pill" data-range="7">7d</button>
+            <button type="button" class="tx-range-pill" data-range="30">30d</button>
+          </div>
+        </div>
+
+        <div class="tx-filter-group tx-search-group" id="tx-search-wrap">
+          <label for="tx-search-input" class="tx-filter-label">Search</label>
+          <input
+            id="tx-search-input"
+            type="search"
+            class="rbx-input tx-search-input"
+            placeholder="Item key, trade #, or ref..."
+          />
+        </div>
+
+        <div class="tx-filter-group" id="tx-limit-wrap">
+          <label for="tx-limit-select" class="tx-filter-label">Per Page</label>
+          <select id="tx-limit-select" class="rbx-select tx-select-sm">
+            <option value="20">20</option>
+            <option value="30">30</option>
+            <option value="50" selected>50</option>
+          </select>
+        </div>
+
+        <div class="tx-filter-group" id="tx-receipt-place-wrap" hidden>
+          <label for="tx-receipt-place" class="tx-filter-label">Place ID</label>
+          <input
+            id="tx-receipt-place"
+            type="number"
+            min="1"
+            class="rbx-input tx-date-input"
+            placeholder="Optional"
+          />
+        </div>
+
+        <button id="tx-clear-filters" type="button" class="rbx-btn rbx-btn-secondary rbx-btn-sm tx-clear-btn">
+          Clear
+        </button>
+      </div>
     </div>
-    <div class="rbx-summary-card">
-      <div class="rbx-summary-card-label">Pending Robux</div>
-      <div id="tx-pending" class="rbx-summary-card-val">R$ 0</div>
+
+    <!-- Tab: Robux Ledger -->
+    <section id="tx-panel-ledger" class="tx-panel" role="tabpanel">
+      <div class="tx-panel-meta">
+        <span id="tx-ledger-count" class="tx-meta-text">Loading ledger...</span>
+        <span id="tx-ledger-totals" class="tx-meta-totals"></span>
+      </div>
+      <Table
+        id="tx-table"
+        headers={['Date (UTC)', 'Type', 'Delta (R$)', 'Balance After', 'Reference', 'Details']}
+      >
+        <tr>
+          <td colspan="6" class="tx-empty-cell">Loading transactions...</td>
+        </tr>
+      </Table>
+      <div class="tx-pagination">
+        <span id="tx-ledger-cursor-info" class="tx-meta-text"></span>
+        <button id="tx-ledger-load-more" type="button" class="rbx-btn rbx-btn-secondary rbx-btn-sm" hidden>
+          Load More
+        </button>
+      </div>
+    </section>
+
+    <!-- Tab: Purchases (role=buyer) -->
+    <section id="tx-panel-purchases" class="tx-panel" role="tabpanel" hidden>
+      <div class="tx-panel-meta">
+        <span id="tx-purchases-count" class="tx-meta-text">Loading purchases...</span>
+        <span id="tx-purchases-totals" class="tx-meta-totals"></span>
+      </div>
+      <Table
+        id="tx-purchases-table"
+        headers={['Date (UTC)', 'Trade #', 'Item', 'Seller', 'Qty', 'Total (R$)', 'Status', 'Receipt']}
+      >
+        <tr>
+          <td colspan="8" class="tx-empty-cell">Select tab to load purchases.</td>
+        </tr>
+      </Table>
+      <div class="tx-pagination">
+        <span id="tx-purchases-cursor-info" class="tx-meta-text"></span>
+        <button id="tx-purchases-load-more" type="button" class="rbx-btn rbx-btn-secondary rbx-btn-sm" hidden>
+          Load More
+        </button>
+      </div>
+    </section>
+
+    <!-- Tab: Sales (role=seller) -->
+    <section id="tx-panel-sales" class="tx-panel" role="tabpanel" hidden>
+      <div class="tx-panel-meta">
+        <span id="tx-sales-count" class="tx-meta-text">Loading sales...</span>
+        <span id="tx-sales-totals" class="tx-meta-totals"></span>
+      </div>
+      <Table
+        id="tx-sales-table"
+        headers={['Date (UTC)', 'Trade #', 'Item', 'Buyer', 'Qty', 'Total (R$)', 'Status', 'Receipt']}
+      >
+        <tr>
+          <td colspan="8" class="tx-empty-cell">Select tab to load sales.</td>
+        </tr>
+      </Table>
+      <div class="tx-pagination">
+        <span id="tx-sales-cursor-info" class="tx-meta-text"></span>
+        <button id="tx-sales-load-more" type="button" class="rbx-btn rbx-btn-secondary rbx-btn-sm" hidden>
+          Load More
+        </button>
+      </div>
+    </section>
+
+    <!-- Tab: Receipts (Pending + Lookup + Grant) -->
+    <section id="tx-panel-receipts" class="tx-panel" role="tabpanel" hidden>
+      <div class="tx-receipt-lookup">
+        <form id="tx-receipt-lookup-form" class="tx-receipt-form">
+          <label for="tx-receipt-id-input" class="tx-filter-label">Lookup Receipt by Purchase ID</label>
+          <div class="tx-receipt-form-row">
+            <input
+              id="tx-receipt-id-input"
+              type="text"
+              class="rbx-input"
+              placeholder="e.g. buy-42-1700000000-abc123"
+              autocomplete="off"
+            />
+            <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Lookup</button>
+          </div>
+        </form>
+        <div id="tx-receipt-lookup-result" class="tx-receipt-result" hidden></div>
+      </div>
+
+      <div class="tx-panel-meta">
+        <span id="tx-receipts-count" class="tx-meta-text">Pending developer product receipts (NotProcessedYet)</span>
+        <span id="tx-receipts-totals" class="tx-meta-totals"></span>
+      </div>
+      <Table
+        id="tx-receipts-table"
+        headers={['Purchase ID', 'Place ID', 'Product ID', 'Trade #', 'Spent (R$)', 'Decision', 'Action']}
+      >
+        <tr>
+          <td colspan="7" class="tx-empty-cell">Select tab to load pending receipts.</td>
+        </tr>
+      </Table>
+      <div id="tx-granted-wrap" class="tx-granted-wrap" hidden>
+        <div class="tx-panel-meta">
+          <span class="tx-meta-text">Completed Receipts (granted or looked up this session)</span>
+        </div>
+        <Table
+          id="tx-granted-table"
+          headers={['Purchase ID', 'Place ID', 'Product ID', 'Trade #', 'Spent (R$)', 'Decision']}
+        >
+          <tr><td colspan="6" class="tx-empty-cell">None yet.</td></tr>
+        </Table>
+      </div>
+    </section>
+
+    <!-- Tab: Tix Exchange Ledger -->
+    <section id="tx-panel-tix" class="tx-panel" role="tabpanel" hidden>
+      <div class="tx-tix-stats">
+        <div class="tx-tix-stat">
+          <span class="tx-filter-label">Tix Balance</span>
+          <strong id="tx-tix-balance">-- Tix</strong>
+        </div>
+        <div class="tx-tix-stat">
+          <span class="tx-filter-label">Exchange Rate</span>
+          <strong id="tx-tix-rate">-- Tix = 1 R$</strong>
+        </div>
+        <div class="tx-tix-stat">
+          <span class="tx-filter-label">Next Daily Claim (UTC)</span>
+          <strong id="tx-tix-next-claim">--</strong>
+        </div>
+        <div class="tx-tix-stat">
+          <span class="tx-filter-label">Loaded Tix Gained / Spent</span>
+          <strong id="tx-tix-flow">+0 / -0</strong>
+        </div>
+      </div>
+
+      <div class="tx-panel-meta">
+        <span id="tx-tix-count" class="tx-meta-text">Loading Tix ledger...</span>
+        <a href="/tix" class="tx-inline-link">Open Tix Daily &amp; Exchange &rarr;</a>
+      </div>
+      <Table
+        id="tx-tix-table"
+        headers={['Date (UTC)', 'Entry Type', 'Delta', 'Balance After', 'Ledger ID']}
+      >
+        <tr>
+          <td colspan="5" class="tx-empty-cell">Select tab to load Tix ledger.</td>
+        </tr>
+      </Table>
+    </section>
+
+    <!-- Trade Receipt & Paired Ledger Modal -->
+    <div id="tx-detail-modal" class="tx-modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="tx-modal-title">
+      <div class="tx-modal">
+        <div class="tx-modal-header">
+          <h2 id="tx-modal-title" class="tx-modal-title">Trade Receipt</h2>
+          <button id="tx-modal-close" type="button" class="tx-modal-close" aria-label="Close">&times;</button>
+        </div>
+        <div id="tx-modal-body" class="tx-modal-body">
+          <div class="tx-empty-cell">Loading receipt...</div>
+        </div>
+      </div>
     </div>
   </div>
-
-  <Table id="tx-table" headers={['Date', 'Type', 'Delta (R$)', 'Balance After', 'Reference']}>
-    <tr>
-      <td colspan="5" style="text-align:center;color:var(--rbx-text-muted)">Loading transactions...</td>
-    </tr>
-  </Table>
 
   <script>
-    import { MarketApi, escapeHtml } from '../lib/api';
+    import { ApiError, MarketApi, TixApi, escapeHtml } from '../lib/api';
+    import type { MarketLedgerRow, TixTransactionRow } from '../lib/api';
 
-    const filterEl = document.getElementById('tx-type-filter') as HTMLSelectElement | null;
-    const tbody = document.querySelector('#tx-table tbody');
+    type TabId = 'ledger' | 'purchases' | 'sales' | 'receipts' | 'tix';
 
-    async function loadTransactions(): Promise<void> {
-      if (!tbody) return;
-      const type = filterEl?.value || 'all';
-      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--rbx-text-muted)">Loading...</td></tr>`;
-      try {
-        const res = await MarketApi.transactions(type, 50);
-        const setVal = (id: string, v: number) => {
-          const el = document.getElementById(id);
-          if (el) el.textContent = `R$ ${v}`;
-        };
-        setVal('tx-incoming', res.summary.incomingUnits);
-        setVal('tx-outgoing', res.summary.outgoingUnits);
-        setVal('tx-pending', res.summary.pendingUnits);
+    interface TradeRow {
+      tradeId: number;
+      buyerAccountId: number;
+      sellerAccountId: number;
+      listingId: number;
+      itemType: string;
+      placeId: number;
+      itemKey: string;
+      quantity: number;
+      unitPriceUnits: number;
+      totalPriceUnits: number;
+      idempotencyKey: string;
+      status: string;
+      idempotentReplay?: boolean;
+      createdAt: string;
+    }
 
-        if (!res.transactions.length) {
-          tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--rbx-text-muted)">No transactions found.</td></tr>`;
-          return;
+    interface TradeListResponse {
+      role: string;
+      trades: TradeRow[];
+      hasMore: boolean;
+      nextCursor: string | null;
+    }
+
+    interface TradeDetailResponse extends TradeRow {
+      ledger: Array<{
+        ledgerId: number;
+        accountId: number;
+        entryType: string;
+        deltaUnits: number;
+        balanceAfterUnits: number;
+        idempotencyKey: string;
+        createdAt: string;
+      }>;
+    }
+
+    interface ReceiptRow {
+      PurchaseId: string;
+      purchaseId?: string;
+      tradeId: number | null;
+      PlayerId: number;
+      PlaceIdWherePurchased: number;
+      ProductId: number;
+      CurrencySpent: number;
+      decision: string;
+    }
+
+    const VALID_TABS: TabId[] = ['ledger', 'purchases', 'sales', 'receipts', 'tix'];
+
+    const ENTRY_LABELS: Record<string, string> = {
+      trade_debit: 'Purchase (Debit)',
+      trade_credit: 'Sale (Credit)',
+      p2p_debit: 'P2P Outgoing',
+      p2p_credit: 'P2P Incoming',
+      grant: 'Grant',
+      daily_grant: 'Daily Grant',
+      exchange_debit: 'Exchange (Tix)',
+      exchange_credit: 'Exchange (Robux)',
+      admin_grant: 'Admin Grant',
+    };
+
+    const ENTRY_TONE: Record<string, string> = {
+      trade_debit: 'tx-pill-neg',
+      trade_credit: 'tx-pill-pos',
+      p2p_debit: 'tx-pill-neg',
+      p2p_credit: 'tx-pill-pos',
+      grant: 'tx-pill-accent',
+      daily_grant: 'tx-pill-pos',
+      exchange_debit: 'tx-pill-warn',
+      exchange_credit: 'tx-pill-pos',
+      admin_grant: 'tx-pill-accent',
+    };
+
+    const state = {
+      tab: 'ledger' as TabId,
+      ledgerType: 'all',
+      tixType: 'all',
+      dateFrom: '',
+      dateTo: '',
+      range: 'all',
+      search: '',
+      limit: 50,
+      receiptPlaceId: '',
+
+      ledgerRows: [] as MarketLedgerRow[],
+      ledgerCursor: null as string | null,
+      ledgerHasMore: false,
+      ledgerLoaded: false,
+      summary: { incomingUnits: 0, outgoingUnits: 0, pendingUnits: 0 },
+
+      purchasesRows: [] as TradeRow[],
+      purchasesCursor: null as string | null,
+      purchasesHasMore: false,
+      purchasesLoaded: false,
+
+      salesRows: [] as TradeRow[],
+      salesCursor: null as string | null,
+      salesHasMore: false,
+      salesLoaded: false,
+
+      receiptsRows: [] as ReceiptRow[],
+      completedReceipts: [] as ReceiptRow[],
+      receiptsLoaded: false,
+
+      tixRows: [] as TixTransactionRow[],
+      tixNextClaim: '',
+      tixLoaded: false,
+      tixBalance: null as number | null,
+      tixPerRobux: null as number | null,
+
+      balanceUnits: null as number | null,
+      isSignedOut: false,
+      loading: new Set<string>(),
+    };
+
+    const bannerEl = document.getElementById('tx-banner');
+    const typeFilterEl = document.getElementById('tx-type-filter') as HTMLSelectElement | null;
+    const tixTypeFilterEl = document.getElementById('tx-tix-type-filter') as HTMLSelectElement | null;
+    const dateFromEl = document.getElementById('tx-date-from') as HTMLInputElement | null;
+    const dateToEl = document.getElementById('tx-date-to') as HTMLInputElement | null;
+    const searchEl = document.getElementById('tx-search-input') as HTMLInputElement | null;
+    const limitEl = document.getElementById('tx-limit-select') as HTMLSelectElement | null;
+    const receiptPlaceEl = document.getElementById('tx-receipt-place') as HTMLInputElement | null;
+    const clearBtn = document.getElementById('tx-clear-filters');
+    const refreshBtn = document.getElementById('tx-refresh-btn');
+    const exportBtn = document.getElementById('tx-export-csv');
+    const modalEl = document.getElementById('tx-detail-modal');
+    const modalTitleEl = document.getElementById('tx-modal-title');
+    const modalBodyEl = document.getElementById('tx-modal-body');
+    const modalCloseBtn = document.getElementById('tx-modal-close');
+
+    function fmtNum(n: number): string {
+      return Number.isFinite(n) ? Math.round(n).toLocaleString('en-US') : '0';
+    }
+
+    function fmtRobux(n: number): string {
+      return `R$ ${fmtNum(n)}`;
+    }
+
+    function fmtDate(iso: string | undefined): string {
+      if (!iso) return '--';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      return d.toISOString().replace('T', ' ').slice(0, 19);
+    }
+
+    function formatEntryPill(entryType: string): string {
+      const label = ENTRY_LABELS[entryType] || entryType;
+      const tone = ENTRY_TONE[entryType] || '';
+      return `<span class="rbx-pill tx-pill ${tone}">${escapeHtml(label)}</span>`;
+    }
+
+    function showBanner(kind: 'error' | 'warn' | 'info' | 'success', html: string): void {
+      if (!bannerEl) return;
+      bannerEl.className = `tx-banner tx-banner-${kind}`;
+      bannerEl.innerHTML = html;
+      bannerEl.hidden = false;
+    }
+
+    function hideBanner(): void {
+      if (!bannerEl) return;
+      bannerEl.hidden = true;
+      bannerEl.innerHTML = '';
+    }
+
+    async function txFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+      const headers = new Headers(init.headers ?? {});
+      if (init.body && typeof init.body === 'string' && !headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
+      if (!headers.has('Accept')) headers.set('Accept', 'application/json');
+      const res = await fetch(path, { credentials: 'include', ...init, headers });
+      const text = await res.text();
+      let parsed: unknown = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = { raw: text };
         }
-        tbody.innerHTML = res.transactions
-          .map(
-            (tx) => `
-            <tr>
-              <td>${escapeHtml(tx.createdAt)}</td>
-              <td><span class="rbx-pill">${escapeHtml(tx.entryType)}</span></td>
-              <td style="font-weight:700;color:${tx.deltaUnits >= 0 ? 'var(--rbx-online)' : 'var(--rbx-danger)'}">
-                ${tx.deltaUnits >= 0 ? '+' : ''}${tx.deltaUnits}
-              </td>
-              <td>R$ ${tx.balanceAfterUnits}</td>
-              <td><code>${escapeHtml(tx.idempotencyKey || `#${tx.ledgerId}`)}</code></td>
-            </tr>`,
-          )
-          .join('');
-      } catch {
-        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--rbx-text-muted)">Sign in to view your transactions.</td></tr>`;
+      }
+      if (!res.ok) {
+        const retryAfter = res.headers.get('Retry-After');
+        const baseMsg =
+          parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
+            ? (parsed as { error: string }).error
+            : `HTTP ${res.status}`;
+        const msg = res.status === 429 && retryAfter ? `${baseMsg} (retry after ${retryAfter}s)` : baseMsg;
+        throw new ApiError(res.status, msg, parsed);
+      }
+      return parsed as T;
+    }
+
+    function handleApiError(err: unknown, context: string): string {
+      if (err instanceof ApiError) {
+        if (err.status === 401) {
+          state.isSignedOut = true;
+          showBanner(
+            'info',
+            `Sign in to view your ${escapeHtml(context)}. <a class="tx-banner-link" href="/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}">Sign In</a>`,
+          );
+          return 'Sign in to view your transactions.';
+        }
+        if (err.status === 403) {
+          showBanner(
+            'warn',
+            `${escapeHtml(err.message || 'Claim your Guest account to access full transaction actions.')} <a class="tx-banner-link" href="/signup">Sign Up</a>`,
+          );
+          return err.message || 'Account upgrade required.';
+        }
+        if (err.status === 429) {
+          showBanner('warn', `Rate limited (HTTP 429): ${escapeHtml(err.message || 'Please wait a moment and click Refresh.')}`);
+          return err.message || 'Rate limited. Please retry shortly.';
+        }
+        showBanner('error', `${escapeHtml(context)}: ${escapeHtml(err.message || `HTTP ${err.status}`)}`);
+        return err.message || `HTTP ${err.status}`;
+      }
+      const msg = err instanceof Error ? err.message : 'Network error';
+      showBanner('error', `${escapeHtml(context)}: ${escapeHtml(msg)}`);
+      return msg;
+    }
+
+    function readUrlParams(): void {
+      const qs = new URLSearchParams(window.location.search);
+      const t = qs.get('tab') as TabId | null;
+      if (t && VALID_TABS.includes(t)) state.tab = t;
+
+      const type = qs.get('type');
+      if (type && ['all', 'trade_debit', 'trade_credit', 'p2p_debit', 'p2p_credit', 'grant'].includes(type)) {
+        state.ledgerType = type;
+        if (typeFilterEl) typeFilterEl.value = type;
+      }
+
+      const from = qs.get('from');
+      if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) {
+        state.dateFrom = from;
+        if (dateFromEl) dateFromEl.value = from;
+        state.range = 'custom';
+      }
+
+      const to = qs.get('to');
+      if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
+        state.dateTo = to;
+        if (dateToEl) dateToEl.value = to;
+        state.range = 'custom';
+      }
+
+      const q = qs.get('q');
+      if (q) {
+        state.search = q;
+        if (searchEl) searchEl.value = q;
+      }
+
+      const tixType = qs.get('tixType');
+      if (tixType && ['all', 'daily_grant', 'exchange_debit', 'exchange_credit', 'admin_grant'].includes(tixType)) {
+        state.tixType = tixType;
+        if (tixTypeFilterEl) tixTypeFilterEl.value = tixType;
       }
     }
 
-    filterEl?.addEventListener('change', () => void loadTransactions());
-    void loadTransactions();
+    function syncUrl(): void {
+      const qs = new URLSearchParams();
+      if (state.tab !== 'ledger') qs.set('tab', state.tab);
+      if (state.ledgerType !== 'all') qs.set('type', state.ledgerType);
+      if (state.tixType !== 'all') qs.set('tixType', state.tixType);
+      if (state.dateFrom) qs.set('from', state.dateFrom);
+      if (state.dateTo) qs.set('to', state.dateTo);
+      if (state.search.trim()) qs.set('q', state.search.trim());
+      const q = qs.toString();
+      const target = `${window.location.pathname}${q ? `?${q}` : ''}`;
+      window.history.replaceState(null, '', target);
+    }
+
+    function matchesDateRange(iso: string | undefined): boolean {
+      if (!state.dateFrom && !state.dateTo) return true;
+      if (!iso) return false;
+      const ms = new Date(iso).getTime();
+      if (Number.isNaN(ms)) return false;
+      if (state.dateFrom) {
+        const start = new Date(`${state.dateFrom}T00:00:00Z`).getTime();
+        if (ms < start) return false;
+      }
+      if (state.dateTo) {
+        const end = new Date(`${state.dateTo}T23:59:59.999Z`).getTime();
+        if (ms > end) return false;
+      }
+      return true;
+    }
+
+    function matchesSearch(haystack: string): boolean {
+      const q = state.search.trim().toLowerCase();
+      if (!q) return true;
+      return haystack.toLowerCase().includes(q);
+    }
+
+    function setSummaryValues(): void {
+      const setText = (id: string, val: string) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = val;
+      };
+      setText('tx-balance', state.balanceUnits !== null ? fmtRobux(state.balanceUnits) : 'R$ --');
+      setText('tx-balance-sub', state.tixBalance !== null ? `Tix: ${fmtNum(state.tixBalance)}` : 'Tix: --');
+      setText('tx-incoming', fmtRobux(state.summary.incomingUnits));
+      setText('tx-outgoing', fmtRobux(state.summary.outgoingUnits));
+      setText('tx-pending', fmtRobux(state.summary.pendingUnits));
+      const pendingSub = document.getElementById('tx-pending-sub');
+      if (pendingSub) {
+        pendingSub.innerHTML = state.summary.pendingUnits > 0
+          ? `<a href="/trades" class="tx-inline-link">Review pending offers &rarr;</a>`
+          : 'Pending inbound offers';
+      }
+      const net = state.summary.incomingUnits - state.summary.outgoingUnits;
+      const netEl = document.getElementById('tx-net');
+      if (netEl) {
+        netEl.textContent = `${net >= 0 ? '+' : '-'}${fmtRobux(Math.abs(net))}`;
+        netEl.classList.toggle('tx-val-pos', net > 0);
+        netEl.classList.toggle('tx-val-neg', net < 0);
+      }
+    }
+
+    function updateFilterVisibility(): void {
+      const show = (id: string, visible: boolean) => {
+        const el = document.getElementById(id);
+        if (el) el.hidden = !visible;
+      };
+      show('tx-type-wrap', state.tab === 'ledger');
+      show('tx-tix-type-wrap', state.tab === 'tix');
+      show('tx-date-from-wrap', state.tab !== 'receipts');
+      show('tx-date-to-wrap', state.tab !== 'receipts');
+      show('tx-quick-dates-wrap', state.tab !== 'receipts');
+      show('tx-receipt-place-wrap', state.tab === 'receipts');
+      show('tx-limit-wrap', state.tab !== 'receipts');
+    }
+
+    function setActiveTab(tab: TabId, loadIfNeeded = true): void {
+      state.tab = tab;
+      document.querySelectorAll<HTMLButtonElement>('#tx-tabs .rbx-tab').forEach((btn) => {
+        const active = btn.dataset.tabId === tab;
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      VALID_TABS.forEach((id) => {
+        const panel = document.getElementById(`tx-panel-${id}`);
+        if (panel) panel.hidden = id !== tab;
+      });
+      updateFilterVisibility();
+      syncUrl();
+      if (loadIfNeeded) {
+        void loadActiveTab(false);
+      } else {
+        renderActiveTab();
+      }
+    }
+
+    function renderLedger(): void {
+      const tbody = document.querySelector('#tx-table tbody');
+      const countEl = document.getElementById('tx-ledger-count');
+      const totalsEl = document.getElementById('tx-ledger-totals');
+      const cursorInfoEl = document.getElementById('tx-ledger-cursor-info');
+      const moreBtn = document.getElementById('tx-ledger-load-more') as HTMLButtonElement | null;
+      const filteredSub = document.getElementById('tx-filtered-sub');
+      if (!tbody) return;
+
+      const filtered = state.ledgerRows.filter((tx) => {
+        if (!matchesDateRange(tx.createdAt)) return false;
+        const hay = `${tx.entryType} ${tx.idempotencyKey || ''} ${tx.ledgerId} ${tx.tradeId ?? ''} ${tx.offerId ?? ''}`;
+        return matchesSearch(hay);
+      });
+
+      let inSum = 0;
+      let outSum = 0;
+      for (const tx of filtered) {
+        if (tx.deltaUnits > 0) inSum += tx.deltaUnits;
+        else if (tx.deltaUnits < 0) outSum += -tx.deltaUnits;
+      }
+
+      if (countEl) {
+        countEl.textContent = `Showing ${filtered.length} of ${state.ledgerRows.length} loaded entries`;
+      }
+      if (totalsEl) {
+        totalsEl.textContent = `Loaded window: +${fmtRobux(inSum)} / -${fmtRobux(outSum)}`;
+      }
+      if (filteredSub && state.tab === 'ledger') {
+        filteredSub.textContent = `Filtered: ${filtered.length} rows`;
+      }
+      if (cursorInfoEl) {
+        cursorInfoEl.textContent = state.ledgerHasMore && state.ledgerCursor
+          ? `Next cursor: ledgerId < ${state.ledgerCursor}`
+          : state.ledgerRows.length > 0 ? 'End of ledger history' : '';
+      }
+      if (moreBtn) {
+        moreBtn.hidden = !state.ledgerHasMore;
+        moreBtn.disabled = state.loading.has('ledger');
+      }
+
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="6" class="tx-empty-cell">${
+          state.isSignedOut
+            ? 'Sign in to view your transactions.'
+            : state.ledgerRows.length > 0
+              ? 'No ledger entries match the current filters.'
+              : 'No transactions found.'
+        }</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filtered
+        .map((tx) => {
+          const pos = tx.deltaUnits >= 0;
+          const refText = tx.idempotencyKey || `#${tx.ledgerId}`;
+          const tradeBtn = tx.tradeId
+            ? `<button type="button" class="tx-link-btn" data-open-trade="${tx.tradeId}">Trade #${tx.tradeId}</button>`
+            : tx.offerId
+              ? `<a href="/trades" class="tx-inline-link">Offer #${tx.offerId}</a>`
+              : `<span class="tx-muted">Ledger #${tx.ledgerId}</span>`;
+          return `
+            <tr>
+              <td class="tx-mono">${escapeHtml(fmtDate(tx.createdAt))}</td>
+              <td>${formatEntryPill(tx.entryType)}</td>
+              <td class="tx-delta ${pos ? 'tx-val-pos' : 'tx-val-neg'}">${pos ? '+' : ''}${fmtNum(tx.deltaUnits)}</td>
+              <td class="tx-mono">${fmtRobux(tx.balanceAfterUnits)}</td>
+              <td><code class="tx-code" title="${escapeHtml(refText)}">${escapeHtml(refText)}</code></td>
+              <td>${tradeBtn}</td>
+            </tr>`;
+        })
+        .join('');
+    }
+
+    function renderTrades(role: 'buyer' | 'seller'): void {
+      const isBuyer = role === 'buyer';
+      const rows = isBuyer ? state.purchasesRows : state.salesRows;
+      const hasMore = isBuyer ? state.purchasesHasMore : state.salesHasMore;
+      const cursor = isBuyer ? state.purchasesCursor : state.salesCursor;
+      const tableId = isBuyer ? '#tx-purchases-table' : '#tx-sales-table';
+      const countEl = document.getElementById(isBuyer ? 'tx-purchases-count' : 'tx-sales-count');
+      const totalsEl = document.getElementById(isBuyer ? 'tx-purchases-totals' : 'tx-sales-totals');
+      const cursorEl = document.getElementById(isBuyer ? 'tx-purchases-cursor-info' : 'tx-sales-cursor-info');
+      const moreBtn = document.getElementById(isBuyer ? 'tx-purchases-load-more' : 'tx-sales-load-more') as HTMLButtonElement | null;
+      const filteredSub = document.getElementById('tx-filtered-sub');
+      const tbody = document.querySelector(`${tableId} tbody`);
+      if (!tbody) return;
+
+      const filtered = rows.filter((tr) => {
+        if (!matchesDateRange(tr.createdAt)) return false;
+        const hay = `${tr.tradeId} ${tr.itemKey} ${tr.itemType} ${tr.idempotencyKey} ${tr.sellerAccountId} ${tr.buyerAccountId} ${tr.status}`;
+        return matchesSearch(hay);
+      });
+
+      const totalRobux = filtered.reduce((acc, r) => acc + (r.totalPriceUnits || 0), 0);
+      const totalQty = filtered.reduce((acc, r) => acc + (r.quantity || 0), 0);
+
+      if (countEl) {
+        countEl.textContent = `Showing ${filtered.length} of ${rows.length} loaded ${isBuyer ? 'purchases' : 'sales'}`;
+      }
+      if (totalsEl) {
+        totalsEl.textContent = `Total: ${fmtRobux(totalRobux)} (${fmtNum(totalQty)} items)`;
+      }
+      if (filteredSub && state.tab === (isBuyer ? 'purchases' : 'sales')) {
+        filteredSub.textContent = `Filtered: ${filtered.length} rows`;
+      }
+      if (cursorEl) {
+        cursorEl.textContent = hasMore && cursor
+          ? `Next cursor: tradeId < ${cursor}`
+          : rows.length > 0 ? 'End of history' : '';
+      }
+      if (moreBtn) {
+        moreBtn.hidden = !hasMore;
+        moreBtn.disabled = state.loading.has(role);
+      }
+
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="8" class="tx-empty-cell">${
+          state.isSignedOut
+            ? 'Sign in to view your trades.'
+            : rows.length > 0
+              ? 'No trades match the current filters.'
+              : `No ${isBuyer ? 'purchases' : 'sales'} recorded yet.`
+        }</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filtered
+        .map((tr) => {
+          const counterpartyId = isBuyer ? tr.sellerAccountId : tr.buyerAccountId;
+          const itemLink = tr.placeId > 0
+            ? `<a class="tx-inline-link" href="/games/${encodeURIComponent(String(tr.placeId))}">${escapeHtml(tr.itemKey)}</a>`
+            : `<span class="tx-item-name">${escapeHtml(tr.itemKey)}</span>`;
+          return `
+            <tr>
+              <td class="tx-mono">${escapeHtml(fmtDate(tr.createdAt))}</td>
+              <td class="tx-mono">#${tr.tradeId}</td>
+              <td>
+                <div class="tx-item-cell">
+                  ${itemLink}
+                  <span class="tx-muted">${escapeHtml(tr.itemType)}</span>
+                </div>
+              </td>
+              <td><a class="tx-inline-link" href="/users/${counterpartyId}/profile">User #${counterpartyId}</a></td>
+              <td class="tx-mono">${fmtNum(tr.quantity)}</td>
+              <td class="tx-delta ${isBuyer ? 'tx-val-neg' : 'tx-val-pos'}">${isBuyer ? '-' : '+'}${fmtRobux(tr.totalPriceUnits)}</td>
+              <td><span class="rbx-pill tx-pill ${tr.status === 'committed' ? 'tx-pill-pos' : 'tx-pill-warn'}">${escapeHtml(tr.status)}</span></td>
+              <td><button type="button" class="rbx-btn rbx-btn-secondary rbx-btn-sm tx-row-btn" data-open-trade="${tr.tradeId}">Receipt</button></td>
+            </tr>`;
+        })
+        .join('');
+    }
+
+    function renderReceipts(): void {
+      const tbody = document.querySelector('#tx-receipts-table tbody');
+      const countEl = document.getElementById('tx-receipts-count');
+      const totalsEl = document.getElementById('tx-receipts-totals');
+      const filteredSub = document.getElementById('tx-filtered-sub');
+      if (!tbody) return;
+
+      const filtered = state.receiptsRows.filter((r) => {
+        const pid = r.PurchaseId || r.purchaseId || '';
+        return matchesSearch(`${pid} ${r.PlaceIdWherePurchased} ${r.ProductId} ${r.tradeId ?? ''} ${r.decision}`);
+      });
+
+      const totalSpent = filtered.reduce((acc, r) => acc + (r.CurrencySpent || 0), 0);
+      if (countEl) countEl.textContent = `${filtered.length} pending receipt${filtered.length === 1 ? '' : 's'}`;
+      if (totalsEl) totalsEl.textContent = `Pending value: ${fmtRobux(totalSpent)}`;
+      if (filteredSub && state.tab === 'receipts') {
+        filteredSub.textContent = `Filtered: ${filtered.length} receipts`;
+      }
+
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="7" class="tx-empty-cell">${
+          state.isSignedOut
+            ? 'Sign in to view pending receipts.'
+            : 'No pending developer product receipts.'
+        }</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filtered
+        .map((r) => {
+          const pid = r.PurchaseId || r.purchaseId || '';
+          const isGranted = r.decision === 'PurchaseGranted';
+          return `
+            <tr>
+              <td><code class="tx-code">${escapeHtml(pid)}</code></td>
+              <td class="tx-mono">${r.PlaceIdWherePurchased > 0 ? `<a class="tx-inline-link" href="/games/${r.PlaceIdWherePurchased}">${r.PlaceIdWherePurchased}</a>` : '--'}</td>
+              <td class="tx-mono">${r.ProductId}</td>
+              <td>${r.tradeId ? `<button type="button" class="tx-link-btn" data-open-trade="${r.tradeId}">#${r.tradeId}</button>` : '--'}</td>
+              <td class="tx-mono">${fmtRobux(r.CurrencySpent)}</td>
+              <td><span class="rbx-pill tx-pill ${isGranted ? 'tx-pill-pos' : 'tx-pill-warn'}">${escapeHtml(r.decision)}</span></td>
+              <td>${isGranted
+                ? '<span class="tx-muted">Granted</span>'
+                : `<button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm tx-row-btn" data-grant-receipt="${escapeHtml(pid)}">Grant</button>`}</td>
+            </tr>`;
+        })
+        .join('');
+
+      const grantedWrap = document.getElementById('tx-granted-wrap');
+      const grantedTbody = document.querySelector('#tx-granted-table tbody');
+      if (grantedWrap && grantedTbody) {
+        grantedWrap.hidden = state.completedReceipts.length === 0;
+        if (state.completedReceipts.length > 0) {
+          grantedTbody.innerHTML = state.completedReceipts
+            .map((r) => {
+              const pid = r.PurchaseId || r.purchaseId || '';
+              return `
+                <tr>
+                  <td><code class="tx-code">${escapeHtml(pid)}</code></td>
+                  <td class="tx-mono">${r.PlaceIdWherePurchased > 0 ? `<a class="tx-inline-link" href="/games/${r.PlaceIdWherePurchased}">${r.PlaceIdWherePurchased}</a>` : '--'}</td>
+                  <td class="tx-mono">${r.ProductId}</td>
+                  <td>${r.tradeId ? `<button type="button" class="tx-link-btn" data-open-trade="${r.tradeId}">#${r.tradeId}</button>` : '--'}</td>
+                  <td class="tx-mono">${fmtRobux(r.CurrencySpent)}</td>
+                  <td><span class="rbx-pill tx-pill tx-pill-pos">${escapeHtml(r.decision)}</span></td>
+                </tr>`;
+            })
+            .join('');
+        }
+      }
+    }
+
+    function renderTix(): void {
+      const tbody = document.querySelector('#tx-tix-table tbody');
+      const countEl = document.getElementById('tx-tix-count');
+      const balEl = document.getElementById('tx-tix-balance');
+      const rateEl = document.getElementById('tx-tix-rate');
+      const nextEl = document.getElementById('tx-tix-next-claim');
+      const flowEl = document.getElementById('tx-tix-flow');
+      const filteredSub = document.getElementById('tx-filtered-sub');
+      if (!tbody) return;
+
+      if (balEl) balEl.textContent = state.tixBalance !== null ? `${fmtNum(state.tixBalance)} Tix` : '-- Tix';
+      if (rateEl) rateEl.textContent = state.tixPerRobux ? `${fmtNum(state.tixPerRobux)} Tix = 1 R$` : '-- Tix = 1 R$';
+      if (nextEl) nextEl.textContent = state.tixNextClaim ? fmtDate(state.tixNextClaim) : '--';
+
+      const filtered = state.tixRows.filter((row) => {
+        if (state.tixType !== 'all' && row.entryType !== state.tixType) return false;
+        if (!matchesDateRange(row.createdAt)) return false;
+        return matchesSearch(`${row.ledgerId} ${row.entryType}`);
+      });
+
+      let gained = 0;
+      let spent = 0;
+      for (const r of filtered) {
+        if (r.entryType === 'exchange_credit') continue;
+        if (r.deltaUnits > 0) gained += r.deltaUnits;
+        else if (r.deltaUnits < 0) spent += -r.deltaUnits;
+      }
+      if (flowEl) flowEl.textContent = `+${fmtNum(gained)} / -${fmtNum(spent)}`;
+      if (countEl) countEl.textContent = `Showing ${filtered.length} of ${state.tixRows.length} loaded Tix entries`;
+      if (filteredSub && state.tab === 'tix') {
+        filteredSub.textContent = `Filtered: ${filtered.length} rows`;
+      }
+
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="tx-empty-cell">${
+          state.isSignedOut
+            ? 'Sign in to view your Tix ledger.'
+            : state.tixRows.length > 0
+              ? 'No Tix ledger entries match the current filters.'
+              : 'No Tix ledger entries found.'
+        }</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filtered
+        .map((row) => {
+          const isRobux = row.entryType === 'exchange_credit';
+          const pos = row.deltaUnits >= 0;
+          const unit = isRobux ? 'R$' : 'Tix';
+          return `
+            <tr>
+              <td class="tx-mono">${escapeHtml(fmtDate(row.createdAt))}</td>
+              <td>${formatEntryPill(row.entryType)}</td>
+              <td class="tx-delta ${pos ? 'tx-val-pos' : 'tx-val-neg'}">${pos ? '+' : ''}${fmtNum(row.deltaUnits)} ${unit}</td>
+              <td class="tx-mono">${fmtNum(row.balanceAfterUnits)} ${unit}</td>
+              <td class="tx-mono">#${row.ledgerId}</td>
+            </tr>`;
+        })
+        .join('');
+    }
+
+    function renderActiveTab(): void {
+      if (state.tab === 'ledger') renderLedger();
+      else if (state.tab === 'purchases') renderTrades('buyer');
+      else if (state.tab === 'sales') renderTrades('seller');
+      else if (state.tab === 'receipts') renderReceipts();
+      else if (state.tab === 'tix') renderTix();
+    }
+
+    async function loadBalancesQuiet(): Promise<void> {
+      try {
+        const bal = await MarketApi.balanceMe(1);
+        state.balanceUnits = bal.balanceUnits;
+      } catch {
+        // Primary tab handler surfaces auth/rate errors.
+      }
+      try {
+        const tix = await TixApi.balance();
+        state.tixBalance = tix.tix ?? tix.tixUnits;
+        state.tixPerRobux = tix.rate?.tixPerRobux ?? null;
+        if (tix.nextClaimUtc) state.tixNextClaim = tix.nextClaimUtc;
+      } catch {
+        try {
+          const cfg = await TixApi.config();
+          if (state.tixPerRobux === null) state.tixPerRobux = cfg.tixPerRobux;
+        } catch {
+          // Optional wallet if Tix module is disabled.
+        }
+      }
+      setSummaryValues();
+    }
+
+    async function loadLedger(append = false): Promise<void> {
+      const tbody = document.querySelector('#tx-table tbody');
+      if (state.loading.has('ledger')) return;
+      state.loading.add('ledger');
+      if (!append && tbody) {
+        tbody.innerHTML = `<tr><td colspan="6" class="tx-empty-cell">Loading ledger...</td></tr>`;
+      }
+      try {
+        const cursor = append && state.ledgerCursor ? state.ledgerCursor : undefined;
+        const res = await MarketApi.transactions(state.ledgerType, state.limit, cursor);
+        state.isSignedOut = false;
+        hideBanner();
+        state.summary = res.summary || state.summary;
+        state.ledgerRows = append ? [...state.ledgerRows, ...(res.transactions || [])] : (res.transactions || []);
+        state.ledgerHasMore = Boolean(res.hasMore);
+        state.ledgerCursor = res.nextCursor ?? null;
+        state.ledgerLoaded = true;
+        setSummaryValues();
+      } catch (err) {
+        const msg = handleApiError(err, 'Robux ledger');
+        if (!append && tbody) {
+          tbody.innerHTML = `<tr><td colspan="6" class="tx-empty-cell">${escapeHtml(msg)}</td></tr>`;
+        }
+      } finally {
+        state.loading.delete('ledger');
+        renderLedger();
+      }
+    }
+
+    async function loadTrades(role: 'buyer' | 'seller', append = false): Promise<void> {
+      const tableId = role === 'buyer' ? '#tx-purchases-table' : '#tx-sales-table';
+      const tbody = document.querySelector(`${tableId} tbody`);
+      if (state.loading.has(role)) return;
+      state.loading.add(role);
+      if (!append && tbody) {
+        tbody.innerHTML = `<tr><td colspan="8" class="tx-empty-cell">Loading ${role === 'buyer' ? 'purchases' : 'sales'}...</td></tr>`;
+      }
+      try {
+        const cur = append ? (role === 'buyer' ? state.purchasesCursor : state.salesCursor) : null;
+        const qs = new URLSearchParams({ role, limit: String(state.limit) });
+        if (cur) qs.set('cursor', cur);
+        const res = await txFetch<TradeListResponse>(`/roblox/market/trades?${qs.toString()}`);
+        state.isSignedOut = false;
+        hideBanner();
+        const incoming = res.trades || [];
+        if (role === 'buyer') {
+          state.purchasesRows = append ? [...state.purchasesRows, ...incoming] : incoming;
+          state.purchasesHasMore = Boolean(res.hasMore);
+          state.purchasesCursor = res.nextCursor ?? null;
+          state.purchasesLoaded = true;
+        } else {
+          state.salesRows = append ? [...state.salesRows, ...incoming] : incoming;
+          state.salesHasMore = Boolean(res.hasMore);
+          state.salesCursor = res.nextCursor ?? null;
+          state.salesLoaded = true;
+        }
+      } catch (err) {
+        const msg = handleApiError(err, role === 'buyer' ? 'Purchases' : 'Sales');
+        if (!append && tbody) {
+          tbody.innerHTML = `<tr><td colspan="8" class="tx-empty-cell">${escapeHtml(msg)}</td></tr>`;
+        }
+      } finally {
+        state.loading.delete(role);
+        renderTrades(role);
+      }
+    }
+
+    async function loadReceipts(): Promise<void> {
+      const tbody = document.querySelector('#tx-receipts-table tbody');
+      if (state.loading.has('receipts')) return;
+      state.loading.add('receipts');
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="7" class="tx-empty-cell">Loading pending receipts...</td></tr>`;
+      }
+      try {
+        const qs = new URLSearchParams({ limit: '50' });
+        if (state.receiptPlaceId.trim()) qs.set('place_id', state.receiptPlaceId.trim());
+        const res = await txFetch<{ receipts: ReceiptRow[] }>(`/roblox/market/receipts/pending?${qs.toString()}`);
+        state.isSignedOut = false;
+        hideBanner();
+        state.receiptsRows = res.receipts || [];
+        state.receiptsLoaded = true;
+      } catch (err) {
+        const msg = handleApiError(err, 'Pending receipts');
+        if (tbody) {
+          tbody.innerHTML = `<tr><td colspan="7" class="tx-empty-cell">${escapeHtml(msg)}</td></tr>`;
+        }
+      } finally {
+        state.loading.delete('receipts');
+        renderReceipts();
+      }
+    }
+
+    async function loadTix(): Promise<void> {
+      const tbody = document.querySelector('#tx-tix-table tbody');
+      if (state.loading.has('tix')) return;
+      state.loading.add('tix');
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="5" class="tx-empty-cell">Loading Tix ledger...</td></tr>`;
+      }
+      try {
+        const [txRes, balRes] = await Promise.all([
+          TixApi.transactions(state.limit),
+          TixApi.balance().catch(() => null),
+        ]);
+        state.isSignedOut = false;
+        hideBanner();
+        state.tixRows = txRes.rows || [];
+        state.tixNextClaim = txRes.nextClaimUtc || (balRes?.nextClaimUtc ?? '');
+        if (balRes) {
+          state.tixBalance = balRes.tix ?? balRes.tixUnits;
+          state.tixPerRobux = balRes.rate?.tixPerRobux ?? null;
+        }
+        state.tixLoaded = true;
+        setSummaryValues();
+      } catch (err) {
+        const msg = handleApiError(err, 'Tix ledger');
+        if (tbody) {
+          tbody.innerHTML = `<tr><td colspan="5" class="tx-empty-cell">${escapeHtml(msg)}</td></tr>`;
+        }
+      } finally {
+        state.loading.delete('tix');
+        renderTix();
+      }
+    }
+
+    async function loadActiveTab(force = false): Promise<void> {
+      if (state.tab === 'ledger') {
+        if (force || !state.ledgerLoaded) await loadLedger(false);
+        else renderLedger();
+      } else if (state.tab === 'purchases') {
+        if (force || !state.purchasesLoaded) await loadTrades('buyer', false);
+        else renderTrades('buyer');
+      } else if (state.tab === 'sales') {
+        if (force || !state.salesLoaded) await loadTrades('seller', false);
+        else renderTrades('seller');
+      } else if (state.tab === 'receipts') {
+        if (force || !state.receiptsLoaded) await loadReceipts();
+        else renderReceipts();
+      } else if (state.tab === 'tix') {
+        if (force || !state.tixLoaded) await loadTix();
+        else renderTix();
+      }
+    }
+
+    function closeModal(): void {
+      if (modalEl) modalEl.hidden = true;
+    }
+
+    async function openTradeModal(tradeId: number): Promise<void> {
+      if (!modalEl || !modalBodyEl || !modalTitleEl) return;
+      modalTitleEl.textContent = `Trade Receipt #${tradeId}`;
+      modalBodyEl.innerHTML = `<div class="tx-empty-cell">Loading receipt details...</div>`;
+      modalEl.hidden = false;
+
+      try {
+        const detail = await txFetch<TradeDetailResponse>(`/roblox/market/trades/${tradeId}`);
+        const ledgerHtml = (detail.ledger || []).length
+          ? `<div class="rbx-table-wrap"><table class="rbx-table tx-modal-table">
+               <thead><tr><th>Ledger #</th><th>Account</th><th>Type</th><th>Delta</th><th>Balance After</th><th>Date (UTC)</th></tr></thead>
+               <tbody>
+                 ${detail.ledger
+                   .map(
+                     (lr) => `<tr>
+                       <td class="tx-mono">#${lr.ledgerId}</td>
+                       <td class="tx-mono">${lr.accountId}</td>
+                       <td>${formatEntryPill(lr.entryType)}</td>
+                       <td class="tx-delta ${lr.deltaUnits >= 0 ? 'tx-val-pos' : 'tx-val-neg'}">${lr.deltaUnits >= 0 ? '+' : ''}${fmtNum(lr.deltaUnits)}</td>
+                       <td class="tx-mono">${fmtRobux(lr.balanceAfterUnits)}</td>
+                       <td class="tx-mono">${escapeHtml(fmtDate(lr.createdAt))}</td>
+                     </tr>`,
+                   )
+                   .join('')}
+               </tbody>
+             </table></div>`
+          : `<p class="tx-muted">No paired ledger entries visible for this account.</p>`;
+
+        modalBodyEl.innerHTML = `
+          <dl class="tx-kv-grid">
+            <div><dt>Status</dt><dd><span class="rbx-pill tx-pill ${detail.status === 'committed' ? 'tx-pill-pos' : 'tx-pill-warn'}">${escapeHtml(detail.status)}</span></dd></div>
+            <div><dt>Date (UTC)</dt><dd class="tx-mono">${escapeHtml(fmtDate(detail.createdAt))}</dd></div>
+            <div><dt>Item Key</dt><dd>${escapeHtml(detail.itemKey)}</dd></div>
+            <div><dt>Item Type</dt><dd>${escapeHtml(detail.itemType)}</dd></div>
+            <div><dt>Place ID</dt><dd>${detail.placeId > 0 ? `<a class="tx-inline-link" href="/games/${detail.placeId}">${detail.placeId}</a>` : 'N/A'}</dd></div>
+            <div><dt>Listing ID</dt><dd class="tx-mono">#${detail.listingId}</dd></div>
+            <div><dt>Buyer</dt><dd><a class="tx-inline-link" href="/users/${detail.buyerAccountId}/profile">User #${detail.buyerAccountId}</a></dd></div>
+            <div><dt>Seller</dt><dd><a class="tx-inline-link" href="/users/${detail.sellerAccountId}/profile">User #${detail.sellerAccountId}</a></dd></div>
+            <div><dt>Quantity</dt><dd class="tx-mono">${fmtNum(detail.quantity)}</dd></div>
+            <div><dt>Unit Price</dt><dd class="tx-mono">${fmtRobux(detail.unitPriceUnits)}</dd></div>
+            <div><dt>Total</dt><dd><strong>${fmtRobux(detail.totalPriceUnits)}</strong></dd></div>
+            <div><dt>Idempotency Key</dt><dd class="tx-copy-row"><code class="tx-code">${escapeHtml(detail.idempotencyKey || '--')}</code>${detail.idempotencyKey ? `<button type="button" class="rbx-btn rbx-btn-secondary rbx-btn-sm tx-copy-btn" data-copy-text="${escapeHtml(detail.idempotencyKey)}">Copy</button>` : ''}</dd></div>
+          </dl>
+          <h3 class="tx-modal-subhead">Ledger Entries</h3>
+          ${ledgerHtml}
+        `;
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Failed to load trade receipt';
+        modalBodyEl.innerHTML = `<div class="tx-empty-cell tx-val-neg">${escapeHtml(msg)}</div>`;
+      }
+    }
+
+    function rememberCompletedReceipt(row: ReceiptRow): void {
+      const pid = row.PurchaseId || row.purchaseId || '';
+      if (!pid || row.decision !== 'PurchaseGranted') return;
+      state.completedReceipts = [
+        row,
+        ...state.completedReceipts.filter((x) => (x.PurchaseId || x.purchaseId || '') !== pid),
+      ];
+    }
+
+    async function grantReceipt(purchaseId: string, btn: HTMLButtonElement): Promise<void> {
+      btn.disabled = true;
+      btn.textContent = 'Granting...';
+      try {
+        const existing = state.receiptsRows.find((r) => (r.PurchaseId || r.purchaseId || '') === purchaseId);
+        const res = await txFetch<ReceiptRow>(`/roblox/market/receipts/${encodeURIComponent(purchaseId)}/grant`, {
+          method: 'POST',
+        });
+        rememberCompletedReceipt({
+          PurchaseId: res.PurchaseId || purchaseId,
+          purchaseId: res.purchaseId || res.PurchaseId || purchaseId,
+          tradeId: res.tradeId ?? existing?.tradeId ?? null,
+          PlayerId: res.PlayerId ?? existing?.PlayerId ?? 0,
+          PlaceIdWherePurchased: res.PlaceIdWherePurchased ?? existing?.PlaceIdWherePurchased ?? 0,
+          ProductId: res.ProductId ?? existing?.ProductId ?? 0,
+          CurrencySpent: res.CurrencySpent ?? existing?.CurrencySpent ?? 0,
+          decision: res.decision || 'PurchaseGranted',
+        });
+        showBanner('success', `Receipt <code>${escapeHtml(purchaseId)}</code> marked as PurchaseGranted.`);
+        await loadReceipts();
+      } catch (err) {
+        handleApiError(err, 'Grant receipt');
+        btn.disabled = false;
+        btn.textContent = 'Grant';
+      }
+    }
+
+    function csvCell(val: unknown): string {
+      let s = val === null || val === undefined ? '' : String(val);
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+
+    function exportCurrentCsv(): void {
+      let headers: string[] = [];
+      let rows: Array<Array<unknown>> = [];
+      const filename = `holywisp-transactions-${state.tab}-${new Date().toISOString().slice(0, 10)}.csv`;
+
+      if (state.tab === 'ledger') {
+        headers = ['Date', 'LedgerId', 'TradeId', 'OfferId', 'EntryType', 'DeltaUnits', 'BalanceAfterUnits', 'Reference'];
+        rows = state.ledgerRows
+          .filter((tx) => matchesDateRange(tx.createdAt) && matchesSearch(`${tx.entryType} ${tx.idempotencyKey} ${tx.ledgerId} ${tx.tradeId ?? ''}`))
+          .map((tx) => [tx.createdAt, tx.ledgerId, tx.tradeId ?? '', tx.offerId ?? '', tx.entryType, tx.deltaUnits, tx.balanceAfterUnits, tx.idempotencyKey]);
+      } else if (state.tab === 'purchases' || state.tab === 'sales') {
+        const src = state.tab === 'purchases' ? state.purchasesRows : state.salesRows;
+        headers = ['Date', 'TradeId', 'ItemKey', 'ItemType', 'PlaceId', 'BuyerId', 'SellerId', 'Quantity', 'UnitPrice', 'TotalPrice', 'Status', 'IdempotencyKey'];
+        rows = src
+          .filter((tr) => matchesDateRange(tr.createdAt) && matchesSearch(`${tr.tradeId} ${tr.itemKey} ${tr.itemType} ${tr.idempotencyKey}`))
+          .map((tr) => [tr.createdAt, tr.tradeId, tr.itemKey, tr.itemType, tr.placeId, tr.buyerAccountId, tr.sellerAccountId, tr.quantity, tr.unitPriceUnits, tr.totalPriceUnits, tr.status, tr.idempotencyKey]);
+      } else if (state.tab === 'receipts') {
+        headers = ['PurchaseId', 'PlaceId', 'ProductId', 'TradeId', 'CurrencySpent', 'Decision'];
+        rows = state.receiptsRows.map((r) => [r.PurchaseId || r.purchaseId || '', r.PlaceIdWherePurchased, r.ProductId, r.tradeId ?? '', r.CurrencySpent, r.decision]);
+      } else {
+        headers = ['Date', 'LedgerId', 'EntryType', 'DeltaUnits', 'BalanceAfterUnits'];
+        rows = state.tixRows
+          .filter((r) => (state.tixType === 'all' || r.entryType === state.tixType) && matchesDateRange(r.createdAt))
+          .map((r) => [r.createdAt, r.ledgerId, r.entryType, r.deltaUnits, r.balanceAfterUnits]);
+      }
+
+      if (!rows.length) {
+        showBanner('info', 'No rows to export for the current view.');
+        return;
+      }
+      const csv = [headers.map(csvCell).join(','), ...rows.map((r) => r.map(csvCell).join(','))].join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    function applyQuickRange(daysStr: string): void {
+      state.range = daysStr;
+      document.querySelectorAll<HTMLButtonElement>('.tx-range-pill').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.range === daysStr);
+      });
+      if (daysStr === 'all') {
+        state.dateFrom = '';
+        state.dateTo = '';
+      } else {
+        const days = Number(daysStr);
+        const now = new Date();
+        const from = new Date(now.getTime() - days * 86400 * 1000);
+        state.dateFrom = from.toISOString().slice(0, 10);
+        state.dateTo = now.toISOString().slice(0, 10);
+      }
+      if (dateFromEl) dateFromEl.value = state.dateFrom;
+      if (dateToEl) dateToEl.value = state.dateTo;
+      syncUrl();
+      renderActiveTab();
+    }
+
+    // Event bindings
+    document.querySelectorAll<HTMLButtonElement>('#tx-tabs .rbx-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.tabId as TabId | undefined;
+        if (tab && VALID_TABS.includes(tab)) setActiveTab(tab, true);
+      });
+    });
+
+    typeFilterEl?.addEventListener('change', () => {
+      state.ledgerType = typeFilterEl.value || 'all';
+      syncUrl();
+      void loadLedger(false);
+    });
+
+    tixTypeFilterEl?.addEventListener('change', () => {
+      state.tixType = tixTypeFilterEl.value || 'all';
+      syncUrl();
+      renderTix();
+    });
+
+    dateFromEl?.addEventListener('change', () => {
+      state.dateFrom = dateFromEl.value;
+      state.range = 'custom';
+      document.querySelectorAll('.tx-range-pill').forEach((b) => b.classList.remove('is-active'));
+      syncUrl();
+      renderActiveTab();
+    });
+
+    dateToEl?.addEventListener('change', () => {
+      state.dateTo = dateToEl.value;
+      state.range = 'custom';
+      document.querySelectorAll('.tx-range-pill').forEach((b) => b.classList.remove('is-active'));
+      syncUrl();
+      renderActiveTab();
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('.tx-range-pill').forEach((btn) => {
+      btn.addEventListener('click', () => applyQuickRange(btn.dataset.range || 'all'));
+    });
+
+    searchEl?.addEventListener('input', () => {
+      state.search = searchEl.value;
+      syncUrl();
+      renderActiveTab();
+    });
+
+    limitEl?.addEventListener('change', () => {
+      state.limit = Number(limitEl.value) || 50;
+      void loadActiveTab(true);
+    });
+
+    receiptPlaceEl?.addEventListener('change', () => {
+      state.receiptPlaceId = receiptPlaceEl.value;
+      if (state.tab === 'receipts') void loadReceipts();
+    });
+
+    clearBtn?.addEventListener('click', () => {
+      state.ledgerType = 'all';
+      state.tixType = 'all';
+      state.dateFrom = '';
+      state.dateTo = '';
+      state.range = 'all';
+      state.search = '';
+      state.receiptPlaceId = '';
+      if (typeFilterEl) typeFilterEl.value = 'all';
+      if (tixTypeFilterEl) tixTypeFilterEl.value = 'all';
+      if (dateFromEl) dateFromEl.value = '';
+      if (dateToEl) dateToEl.value = '';
+      if (searchEl) searchEl.value = '';
+      if (receiptPlaceEl) receiptPlaceEl.value = '';
+      document.querySelectorAll<HTMLButtonElement>('.tx-range-pill').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.range === 'all');
+      });
+      syncUrl();
+      if (state.tab === 'ledger') void loadLedger(false);
+      else if (state.tab === 'receipts') void loadReceipts();
+      else renderActiveTab();
+    });
+
+    refreshBtn?.addEventListener('click', () => {
+      void loadBalancesQuiet();
+      void loadActiveTab(true);
+    });
+
+    exportBtn?.addEventListener('click', () => exportCurrentCsv());
+
+    document.getElementById('tx-ledger-load-more')?.addEventListener('click', () => void loadLedger(true));
+    document.getElementById('tx-purchases-load-more')?.addEventListener('click', () => void loadTrades('buyer', true));
+    document.getElementById('tx-sales-load-more')?.addEventListener('click', () => void loadTrades('seller', true));
+
+    document.getElementById('tx-receipt-lookup-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('tx-receipt-id-input') as HTMLInputElement | null;
+      const resultEl = document.getElementById('tx-receipt-lookup-result');
+      const pid = input?.value.trim() || '';
+      if (!pid || !resultEl) return;
+      resultEl.hidden = false;
+      resultEl.innerHTML = `<span class="tx-muted">Looking up receipt...</span>`;
+      try {
+        const r = await txFetch<ReceiptRow>(`/roblox/market/receipts/${encodeURIComponent(pid)}`);
+        const id = r.PurchaseId || r.purchaseId || pid;
+        const isGranted = r.decision === 'PurchaseGranted';
+        if (isGranted) rememberCompletedReceipt(r);
+        renderReceipts();
+        resultEl.innerHTML = `
+          <div class="tx-receipt-found">
+            <div class="tx-copy-row">
+              <strong><code>${escapeHtml(id)}</code></strong>
+              <button type="button" class="rbx-btn rbx-btn-secondary rbx-btn-sm tx-copy-btn" data-copy-text="${escapeHtml(id)}">Copy</button>
+              <span class="rbx-pill tx-pill ${isGranted ? 'tx-pill-pos' : 'tx-pill-warn'}">${escapeHtml(r.decision)}</span>
+            </div>
+            <div class="tx-receipt-found-meta">
+              <span>Place: <strong>${r.PlaceIdWherePurchased}</strong></span>
+              <span>Product: <strong>${r.ProductId}</strong></span>
+              <span>Spent: <strong>${fmtRobux(r.CurrencySpent)}</strong></span>
+              ${r.tradeId ? `<button type="button" class="tx-link-btn" data-open-trade="${r.tradeId}">Trade #${r.tradeId}</button>` : ''}
+            </div>
+            ${!isGranted ? `<button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-grant-receipt="${escapeHtml(id)}">Mark PurchaseGranted</button>` : ''}
+          </div>
+        `;
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Lookup failed';
+        resultEl.innerHTML = `<span class="tx-val-neg">${escapeHtml(msg)}</span>`;
+      }
+    });
+
+    // Delegated click handler for trade modal & grant buttons
+    document.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const tradeBtn = target.closest<HTMLElement>('[data-open-trade]');
+      if (tradeBtn) {
+        const tid = Number(tradeBtn.dataset.openTrade);
+        if (Number.isFinite(tid) && tid > 0) void openTradeModal(tid);
+        return;
+      }
+      const grantBtn = target.closest<HTMLButtonElement>('[data-grant-receipt]');
+      if (grantBtn) {
+        const pid = grantBtn.dataset.grantReceipt || '';
+        if (pid) void grantReceipt(pid, grantBtn);
+        return;
+      }
+      const copyBtn = target.closest<HTMLButtonElement>('[data-copy-text]');
+      if (copyBtn) {
+        const txt = copyBtn.dataset.copyText || '';
+        if (txt && navigator.clipboard) {
+          void navigator.clipboard.writeText(txt).then(() => {
+            const orig = copyBtn.textContent;
+            copyBtn.textContent = 'Copied!';
+            setTimeout(() => { copyBtn.textContent = orig; }, 1200);
+          });
+        }
+      }
+    });
+
+    modalCloseBtn?.addEventListener('click', closeModal);
+    modalEl?.addEventListener('click', (e) => {
+      if (e.target === modalEl) closeModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && modalEl && !modalEl.hidden) closeModal();
+    });
+
+    // Initial boot
+    readUrlParams();
+    setActiveTab(state.tab, true);
+    void loadBalancesQuiet();
   </script>
 </Shell>
+
+<style is:global>
+  .tx-page {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .tx-header {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .tx-subtitle {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--rbx-text-muted);
+  }
+
+  .tx-header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .tx-banner {
+    padding: 10px 14px;
+    border-radius: var(--rbx-radius-sm);
+    font-size: 13px;
+    border: 1px solid var(--rbx-border);
+    background: var(--rbx-surface);
+    color: var(--rbx-text-primary);
+  }
+  .tx-banner-info {
+    background: var(--rbx-success-bg);
+    border-color: var(--rbx-success);
+  }
+  .tx-banner-warn {
+    background: rgba(246, 136, 2, 0.12);
+    border-color: var(--rbx-warning);
+  }
+  .tx-banner-error {
+    background: var(--rbx-danger-bg);
+    border-color: var(--rbx-danger);
+  }
+  .tx-banner-success {
+    background: rgba(57, 197, 130, 0.14);
+    border-color: var(--rbx-online);
+  }
+  .tx-banner-link {
+    font-weight: 700;
+    text-decoration: underline;
+    margin-left: 6px;
+    color: var(--rbx-accent);
+  }
+
+  .tx-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 12px;
+  }
+
+  .tx-summary-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .tx-summary-sub {
+    font-size: 12px;
+    color: var(--rbx-text-muted);
+  }
+
+  .tx-val-pos {
+    color: var(--rbx-online) !important;
+  }
+  .tx-val-neg {
+    color: var(--rbx-danger) !important;
+  }
+  .tx-val-warn {
+    color: var(--rbx-warning) !important;
+  }
+
+  .tx-toolbar-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    background: var(--rbx-surface);
+    border: 1px solid var(--rbx-border);
+    border-radius: var(--rbx-radius-md);
+    padding: 12px 14px;
+  }
+
+  .tx-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px;
+  }
+
+  .tx-filter-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .tx-filter-label {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--rbx-text-muted);
+  }
+
+  .tx-select {
+    min-width: 170px;
+  }
+  .tx-select-sm {
+    min-width: 72px;
+  }
+  .tx-date-input {
+    width: 140px;
+  }
+  .tx-search-group {
+    flex: 1 1 180px;
+    min-width: 160px;
+  }
+  .tx-search-input {
+    width: 100%;
+  }
+
+  .tx-range-pills {
+    display: inline-flex;
+    border: 1px solid var(--rbx-border);
+    border-radius: var(--rbx-radius-sm);
+    overflow: hidden;
+    background: var(--rbx-surface-raised);
+  }
+  .tx-range-pill {
+    border: 0;
+    background: transparent;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--rbx-text-secondary);
+    cursor: pointer;
+  }
+  .tx-range-pill:hover {
+    background: var(--rbx-pill-hover);
+  }
+  .tx-range-pill.is-active {
+    background: var(--rbx-accent);
+    color: #fff;
+  }
+
+  .tx-clear-btn {
+    margin-left: auto;
+  }
+
+  .tx-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .tx-panel-meta {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .tx-meta-text {
+    color: var(--rbx-text-muted);
+  }
+  .tx-meta-totals {
+    font-weight: 700;
+    color: var(--rbx-text-secondary);
+  }
+
+  .tx-empty-cell {
+    text-align: center;
+    color: var(--rbx-text-muted);
+    padding: 24px 12px !important;
+  }
+
+  .tx-mono {
+    font-family: var(--rbx-font-mono);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .tx-delta {
+    font-weight: 700;
+    font-family: var(--rbx-font-mono);
+    white-space: nowrap;
+  }
+
+  .tx-code {
+    display: inline-block;
+    max-width: 210px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: middle;
+    font-family: var(--rbx-font-mono);
+    font-size: 12px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--rbx-surface);
+    border: 1px solid var(--rbx-border);
+  }
+
+  .tx-pill {
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .tx-pill-pos {
+    background: rgba(57, 197, 130, 0.16);
+    color: var(--rbx-online);
+  }
+  .tx-pill-neg {
+    background: var(--rbx-danger-bg);
+    color: var(--rbx-danger);
+  }
+  .tx-pill-warn {
+    background: rgba(246, 136, 2, 0.16);
+    color: var(--rbx-warning);
+  }
+  .tx-pill-accent {
+    background: var(--rbx-success-bg);
+    color: var(--rbx-accent);
+  }
+
+  .tx-item-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .tx-item-name {
+    font-weight: 600;
+  }
+  .tx-muted {
+    font-size: 11px;
+    color: var(--rbx-text-muted);
+  }
+
+  .tx-link-btn {
+    border: 0;
+    padding: 0;
+    background: none;
+    color: var(--rbx-accent);
+    font-weight: 600;
+    font-size: 12px;
+    cursor: pointer;
+    text-decoration: underline;
+  }
+  .tx-inline-link {
+    color: var(--rbx-accent);
+    font-weight: 600;
+    text-decoration: underline;
+  }
+  .tx-row-btn {
+    padding: 4px 10px;
+    font-size: 12px;
+    height: auto;
+  }
+  .tx-copy-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .tx-copy-btn {
+    padding: 2px 8px;
+    font-size: 11px;
+    height: auto;
+  }
+  .tx-granted-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .tx-pagination {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding-top: 4px;
+  }
+
+  .tx-receipt-lookup {
+    background: var(--rbx-surface);
+    border: 1px solid var(--rbx-border);
+    border-radius: var(--rbx-radius-md);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .tx-receipt-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .tx-receipt-form-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .tx-receipt-form-row input {
+    flex: 1 1 260px;
+  }
+  .tx-receipt-result {
+    padding: 10px 12px;
+    border-radius: var(--rbx-radius-sm);
+    background: var(--rbx-surface-raised);
+    border: 1px solid var(--rbx-border);
+  }
+  .tx-receipt-found {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .tx-receipt-found-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    font-size: 13px;
+  }
+
+  .tx-tix-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px;
+  }
+  .tx-tix-stat {
+    background: var(--rbx-surface);
+    border: 1px solid var(--rbx-border);
+    border-radius: var(--rbx-radius-md);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .tx-tix-stat strong {
+    font-size: 16px;
+  }
+
+  .tx-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.58);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    z-index: 2000;
+  }
+  .tx-modal {
+    width: 100%;
+    max-width: 720px;
+    max-height: 85vh;
+    overflow-y: auto;
+    background: var(--rbx-surface-raised);
+    color: var(--rbx-text-primary);
+    border: 1px solid var(--rbx-border-strong);
+    border-radius: var(--rbx-radius-lg);
+    box-shadow: var(--rbx-shadow-lg);
+    display: flex;
+    flex-direction: column;
+  }
+  .tx-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--rbx-border);
+  }
+  .tx-modal-title {
+    margin: 0;
+    font-size: 18px;
+  }
+  .tx-modal-close {
+    border: 0;
+    background: transparent;
+    font-size: 24px;
+    line-height: 1;
+    cursor: pointer;
+    color: var(--rbx-text-muted);
+  }
+  .tx-modal-close:hover {
+    color: var(--rbx-text-primary);
+  }
+  .tx-modal-body {
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .tx-kv-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px 14px;
+    margin: 0;
+  }
+  .tx-kv-grid dt {
+    font-size: 11px;
+    text-transform: uppercase;
+    color: var(--rbx-text-muted);
+    font-weight: 700;
+  }
+  .tx-kv-grid dd {
+    margin: 2px 0 0;
+    font-size: 13px;
+    word-break: break-word;
+  }
+  .tx-modal-subhead {
+    margin: 4px 0 0;
+    font-size: 14px;
+  }
+
+  /* Dark mode parity refinements */
+  :root[data-theme='dark'] .tx-toolbar-wrap,
+  :root[data-theme='dark'] .tx-receipt-lookup,
+  :root[data-theme='dark'] .tx-tix-stat {
+    background: var(--rbx-surface);
+    border-color: var(--rbx-border);
+  }
+  :root[data-theme='dark'] .tx-code,
+  :root[data-theme='dark'] .tx-receipt-result {
+    background: var(--rbx-surface-raised);
+    border-color: var(--rbx-border);
+    color: var(--rbx-text-primary);
+  }
+  :root[data-theme='dark'] .tx-range-pills {
+    background: var(--rbx-surface-raised);
+    border-color: var(--rbx-border);
+  }
+  :root[data-theme='dark'] .tx-modal {
+    background: var(--rbx-surface);
+    border-color: var(--rbx-border-strong);
+  }
+  :root[data-theme='dark'] .tx-banner-warn {
+    background: rgba(246, 136, 2, 0.18);
+  }
+  :root[data-theme='dark'] .tx-banner-success {
+    background: rgba(57, 197, 130, 0.18);
+  }
+  :root[data-theme='dark'] .tx-banner-link,
+  :root[data-theme='dark'] .tx-link-btn,
+  :root[data-theme='dark'] .tx-inline-link {
+    color: #6699ff;
+  }
+  :root[data-theme='dark'] .tx-pill-accent {
+    color: #82b1ff;
+  }
+  :root[data-theme='dark'] .tx-range-pill.is-active {
+    background: var(--rbx-accent);
+    color: #fff;
+  }
+
+  @media (max-width: 720px) {
+    .tx-clear-btn {
+      margin-left: 0;
+    }
+    .tx-select,
+    .tx-date-input {
+      min-width: 130px;
+      width: auto;
+    }
+  }
+</style>

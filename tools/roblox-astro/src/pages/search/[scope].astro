@@ -1,12 +1,13 @@
 ---
 import Shell from '../../layouts/Shell.astro';
 
-const SCOPES = ['experiences', 'users', 'groups'] as const;
+const SCOPES = ['experiences', 'catalog', 'users', 'groups'] as const;
 type SearchScope = (typeof SCOPES)[number];
 
 export function getStaticPaths() {
   return [
     { params: { scope: 'experiences' } },
+    { params: { scope: 'catalog' } },
     { params: { scope: 'users' } },
     { params: { scope: 'groups' } },
   ];
@@ -15,180 +16,1880 @@ export function getStaticPaths() {
 const { scope } = Astro.params as { scope: SearchScope };
 const scopeLabels: Record<SearchScope, string> = {
   experiences: 'Experiences',
+  catalog: 'Marketplace',
   users: 'People',
   groups: 'Communities',
 };
+const scopePlaceholders: Record<SearchScope, string> = {
+  experiences: 'Search experiences by title or keyword...',
+  catalog: 'Search Marketplace items, accessories, passes...',
+  users: 'Search people by username or user ID...',
+  groups: 'Search communities by name...',
+};
 ---
 <Shell title={`Search ${scopeLabels[scope]}`} activePath={`/search/${scope}`}>
-  <div id="search-page-root" data-scope={scope}>
-    <div class="rbx-page-header">
-      <h1 class="rbx-page-title">Search {scopeLabels[scope]}</h1>
-      <form id="search-page-form" style="display:flex;gap:8px;flex-wrap:wrap;flex:1;max-width:440px;justify-content:flex-end">
+  <div id="search-page-root" class="rbx-search-page" data-scope={scope}>
+    <div class="rbx-page-header rbx-search-header">
+      <div>
+        <h1 class="rbx-page-title">Search {scopeLabels[scope]}</h1>
+        <div id="search-live-ticker" class="rbx-search-live-ticker" hidden>
+          <span class="rbx-search-live-dot" aria-hidden="true"></span>
+          <span id="search-live-ticker-text"></span>
+        </div>
+      </div>
+      <form id="search-page-form" class="rbx-search-form" role="search">
         <input
           id="search-page-input"
           type="search"
-          class="rbx-input"
-          placeholder={`Search ${scopeLabels[scope].toLowerCase()}...`}
-          style="flex:1;min-width:180px"
+          class="rbx-input rbx-search-input"
+          placeholder={scopePlaceholders[scope]}
+          autocomplete="off"
+          aria-label={`Search ${scopeLabels[scope]}`}
         />
-        <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Search</button>
+        <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm rbx-search-submit">
+          Search
+        </button>
       </form>
     </div>
 
-    <div class="rbx-tabs" role="tablist" style="margin-bottom:18px">
-      <a href="/search/experiences" class="rbx-tab" role="tab" aria-selected={scope === 'experiences' ? 'true' : 'false'}>
+    <nav class="rbx-tabs rbx-search-tabs" role="tablist" aria-label="Search scopes">
+      <a
+        href="/search/experiences"
+        class="rbx-tab"
+        role="tab"
+        data-scope-tab="experiences"
+        aria-selected={scope === 'experiences' ? 'true' : 'false'}
+      >
         Experiences
       </a>
-      <a href="/search/users" class="rbx-tab" role="tab" aria-selected={scope === 'users' ? 'true' : 'false'}>
-        Users
+      <a
+        href="/search/catalog"
+        class="rbx-tab"
+        role="tab"
+        data-scope-tab="catalog"
+        aria-selected={scope === 'catalog' ? 'true' : 'false'}
+      >
+        Marketplace
       </a>
-      <a href="/search/groups" class="rbx-tab" role="tab" aria-selected={scope === 'groups' ? 'true' : 'false'}>
-        Groups
+      <a
+        href="/search/users"
+        class="rbx-tab"
+        role="tab"
+        data-scope-tab="users"
+        aria-selected={scope === 'users' ? 'true' : 'false'}
+      >
+        People
       </a>
-      <a id="search-catalog-link" href="/catalog" class="rbx-tab" role="tab" aria-selected="false">
-        Marketplace &rarr;
+      <a
+        href="/search/groups"
+        class="rbx-tab"
+        role="tab"
+        data-scope-tab="groups"
+        aria-selected={scope === 'groups' ? 'true' : 'false'}
+      >
+        Communities
       </a>
+    </nav>
+
+    <div id="search-controls" class="rbx-search-controls" hidden></div>
+
+    <div class="rbx-search-meta-bar">
+      <div id="search-summary" class="rbx-search-summary" aria-live="polite"></div>
+      <button
+        type="button"
+        id="search-refresh-live"
+        class="rbx-btn rbx-btn-sm rbx-search-refresh-btn"
+        hidden
+      >
+        Refresh live
+      </button>
     </div>
 
-    <div id="search-summary" style="font-size:13px;color:var(--rbx-text-muted);margin-bottom:14px"></div>
-    <div id="search-results"></div>
+    <div id="search-results" class="rbx-search-results"></div>
+    <nav id="search-pagination" class="rbx-search-pagination" aria-label="Search pagination" hidden></nav>
   </div>
 
-  <script>
-    import { AccountApi, CatalogApi, GroupsApi, TrendingApi, escapeHtml } from '../../lib/api';
-    import { renderEmptyState, renderGameCardHtml, renderTrendingCardHtml } from '../../lib/render';
-
-    const root = document.getElementById('search-page-root');
-    const scope = (root?.dataset.scope || 'experiences') as 'experiences' | 'users' | 'groups';
-    const form = document.getElementById('search-page-form') as HTMLFormElement | null;
-    const input = document.getElementById('search-page-input') as HTMLInputElement | null;
-    const summaryEl = document.getElementById('search-summary');
-    const resultsEl = document.getElementById('search-results');
-    const catalogLink = document.getElementById('search-catalog-link') as HTMLAnchorElement | null;
-
-    const params = new URLSearchParams(window.location.search);
-    const initialQ = (params.get('q') || params.get('keyword') || '').trim();
-    if (input && initialQ) input.value = initialQ;
-
-    function syncTabLinks(q: string): void {
-      const qs = q ? `?q=${encodeURIComponent(q)}` : '';
-      document.querySelectorAll<HTMLAnchorElement>('.rbx-tabs a[href^="/search/"]').forEach((a) => {
-        const base = a.getAttribute('href')?.split('?')[0] || '/search/experiences';
-        a.href = `${base}${qs}`;
-      });
-      if (catalogLink) catalogLink.href = `/catalog${qs}`;
+  <style is:global>
+    .rbx-search-page {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding-bottom: 32px;
     }
 
-    async function runSearch(q: string): Promise<void> {
-      syncTabLinks(q);
+    .rbx-search-header {
+      align-items: flex-end;
+      gap: 14px;
+    }
+
+    .rbx-search-live-ticker {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      color: #0b6e4f;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+
+    .rbx-search-live-ticker[hidden] {
+      display: none;
+    }
+
+    .rbx-search-live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.6);
+      animation: rbx-search-pulse 2s infinite;
+    }
+
+    @keyframes rbx-search-pulse {
+      0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); }
+      70% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+    }
+
+    .rbx-search-form {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      flex: 1;
+      max-width: 480px;
+      justify-content: flex-end;
+    }
+
+    .rbx-search-input {
+      flex: 1;
+      min-width: 200px;
+    }
+
+    .rbx-search-tabs {
+      margin-bottom: 4px;
+    }
+
+    .rbx-search-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 14px;
+      padding: 10px 12px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.12));
+      border-radius: var(--rbx-radius-md, 8px);
+      background: var(--rbx-surface, #ffffff);
+    }
+
+    .rbx-search-controls[hidden] {
+      display: none;
+    }
+
+    .rbx-search-control-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .rbx-search-control-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--rbx-text-muted, #656668);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .rbx-search-select {
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 6px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.18));
+      background: var(--rbx-surface-raised, var(--rbx-surface, #ffffff));
+      color: var(--rbx-text-primary, #191b1d);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .rbx-search-chip {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 999px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.16));
+      background: transparent;
+      color: var(--rbx-text-secondary, #393b3d);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+
+    .rbx-search-chip:hover {
+      border-color: var(--rbx-text-primary, #191b1d);
+      color: var(--rbx-text-primary, #191b1d);
+    }
+
+    .rbx-search-chip[aria-pressed='true'] {
+      background: #272930;
+      border-color: #272930;
+      color: #ffffff;
+    }
+
+    .rbx-search-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--rbx-text-primary, #191b1d);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .rbx-search-meta-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      min-height: 24px;
+    }
+
+    .rbx-search-summary {
+      font-size: 13px;
+      color: var(--rbx-text-muted, #656668);
+    }
+
+    .rbx-search-refresh-btn[hidden] {
+      display: none;
+    }
+
+    /* Experience card wrapper with instant play & live badges */
+    .rbx-search-exp-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      border-radius: var(--rbx-radius-md, 8px);
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
+      background: var(--rbx-surface, #ffffff);
+      overflow: hidden;
+      transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+    }
+
+    .rbx-search-exp-card:hover {
+      transform: translateY(-2px);
+      border-color: rgba(51, 95, 255, 0.45);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
+    }
+
+    .rbx-search-exp-link {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      padding: 8px 8px 4px;
+      color: inherit;
+      text-decoration: none;
+      min-width: 0;
+    }
+
+    .rbx-search-exp-thumb {
+      position: relative;
+      margin-bottom: 6px;
+    }
+
+    .rbx-search-badge {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: #ffffff;
+      background: rgba(25, 27, 29, 0.84);
+      backdrop-filter: blur(4px);
+    }
+
+    .rbx-search-badge--live {
+      background: rgba(5, 150, 105, 0.92);
+    }
+
+    .rbx-search-badge--year {
+      left: auto;
+      right: 6px;
+    }
+
+    .rbx-search-badge--limited {
+      background: rgba(22, 163, 74, 0.92);
+      top: auto;
+      bottom: 6px;
+      left: 6px;
+    }
+
+    .rbx-search-exp-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px 8px;
+      margin-top: auto;
+    }
+
+    .rbx-search-play-btn {
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 30px;
+      border-radius: 6px;
+      background: #00b06f;
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 700;
+      text-decoration: none;
+      transition: background 0.12s ease;
+    }
+
+    .rbx-search-play-btn:hover {
+      background: #00945d;
+      color: #ffffff;
+    }
+
+    .rbx-search-join-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 6px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.18));
+      background: transparent;
+      color: var(--rbx-text-primary, #191b1d);
+      font-size: 11px;
+      font-weight: 700;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+
+    .rbx-search-join-btn:hover {
+      background: rgba(0, 0, 0, 0.05);
+    }
+
+    /* Marketplace catalog grid */
+    .rbx-search-item-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 14px;
+    }
+
+    .rbx-search-item-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px;
+      border-radius: var(--rbx-radius-md, 8px);
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
+      background: var(--rbx-surface, #ffffff);
+      color: inherit;
+      text-decoration: none;
+      transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+    }
+
+    .rbx-search-item-card:hover {
+      transform: translateY(-2px);
+      border-color: rgba(51, 95, 255, 0.45);
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.08);
+    }
+
+    .rbx-search-item-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--rbx-text-primary, #191b1d);
+      line-height: 1.25;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .rbx-search-item-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-top: auto;
+      font-size: 12px;
+    }
+
+    .rbx-search-price {
+      font-weight: 700;
+      color: var(--rbx-text-primary, #191b1d);
+    }
+
+    .rbx-search-price--free {
+      color: #00a065;
+    }
+
+    .rbx-search-item-sub {
+      font-size: 11px;
+      color: var(--rbx-text-muted, #656668);
+      text-transform: capitalize;
+    }
+
+    /* People grid */
+    .rbx-search-people-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+      gap: 12px;
+    }
+
+    .rbx-search-person-card {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 12px 14px;
+      border-radius: var(--rbx-radius-md, 8px);
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
+      background: var(--rbx-surface, #ffffff);
+      color: inherit;
+      text-decoration: none;
+      transition: transform 0.12s ease, border-color 0.12s ease;
+    }
+
+    .rbx-search-person-card:hover {
+      transform: translateY(-1px);
+      border-color: rgba(51, 95, 255, 0.45);
+    }
+
+    .rbx-search-avatar {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 20px;
+      color: #ffffff;
+      background: linear-gradient(135deg, #335fff 0%, #1d4ed8 100%);
+    }
+
+    .rbx-search-avatar img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .rbx-search-person-info {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .rbx-search-person-name {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--rbx-text-primary, #191b1d);
+    }
+
+    .rbx-search-verified {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      background: #0066ff;
+      color: #ffffff;
+      flex-shrink: 0;
+    }
+
+    .rbx-search-person-handle {
+      font-size: 12px;
+      color: var(--rbx-text-muted, #656668);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .rbx-search-person-bio {
+      margin-top: 3px;
+      font-size: 12px;
+      color: var(--rbx-text-secondary, #393b3d);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Communities grid */
+    .rbx-search-group-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 14px;
+    }
+
+    .rbx-search-group-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px;
+      border-radius: var(--rbx-radius-md, 8px);
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
+      background: var(--rbx-surface, #ffffff);
+      color: inherit;
+      text-decoration: none;
+      transition: transform 0.12s ease, border-color 0.12s ease;
+    }
+
+    .rbx-search-group-card:hover {
+      transform: translateY(-2px);
+      border-color: rgba(51, 95, 255, 0.45);
+    }
+
+    .rbx-search-group-emblem {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      border-radius: 6px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 28px;
+      font-weight: 800;
+      color: #ffffff;
+      background: linear-gradient(135deg, #1e293b 0%, #335fff 100%);
+    }
+
+    .rbx-search-group-emblem img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .rbx-search-group-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--rbx-text-primary, #191b1d);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .rbx-search-group-meta {
+      font-size: 12px;
+      color: var(--rbx-text-muted, #656668);
+    }
+
+    .rbx-search-group-shout {
+      font-size: 12px;
+      color: var(--rbx-text-secondary, #393b3d);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    /* Pagination */
+    .rbx-search-pagination {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-search-pagination[hidden] {
+      display: none;
+    }
+
+    .rbx-search-page-info {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--rbx-text-muted, #656668);
+    }
+
+    /* Loading skeleton */
+    .rbx-search-loading {
+      padding: 28px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--rbx-text-muted, #656668);
+      border: 1px dashed var(--rbx-border, rgba(0, 0, 0, 0.14));
+      border-radius: var(--rbx-radius-md, 8px);
+    }
+
+    /* People presence badges */
+    .rbx-search-avatar-wrap {
+      position: relative;
+      flex-shrink: 0;
+    }
+
+    .rbx-search-presence-dot {
+      position: absolute;
+      right: 1px;
+      bottom: 1px;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      border: 2px solid var(--rbx-surface, #ffffff);
+      background: #9ca3af;
+    }
+
+    .rbx-search-presence-dot--online { background: #2563eb; }
+    .rbx-search-presence-dot--ingame { background: #10b981; }
+    .rbx-search-presence-dot--studio { background: #f59e0b; }
+
+    .rbx-search-presence-label {
+      font-size: 11px;
+      font-weight: 700;
+      margin-top: 2px;
+      color: var(--rbx-text-muted, #656668);
+    }
+
+    .rbx-search-presence-label--online { color: #2563eb; }
+    .rbx-search-presence-label--ingame { color: #059669; }
+    .rbx-search-presence-label--studio { color: #d97706; }
+
+    .rbx-search-person-card-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px 14px;
+      border-radius: var(--rbx-radius-md, 8px);
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
+      background: var(--rbx-surface, #ffffff);
+      transition: transform 0.12s ease, border-color 0.12s ease;
+    }
+
+    .rbx-search-person-card-wrap:hover {
+      transform: translateY(-1px);
+      border-color: rgba(51, 95, 255, 0.45);
+    }
+
+    .rbx-search-person-main {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      color: inherit;
+      text-decoration: none;
+      min-width: 0;
+    }
+
+    .rbx-search-person-actions {
+      display: flex;
+      gap: 8px;
+      padding-top: 6px;
+      border-top: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.08));
+    }
+
+    .rbx-search-price-inputs {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .rbx-search-price-input {
+      width: 78px;
+      height: 32px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.18));
+      background: var(--rbx-surface-raised, var(--rbx-surface, #ffffff));
+      color: var(--rbx-text-primary, #191b1d);
+      font-size: 12px;
+    }
+
+    .rbx-search-live-rooms-block {
+      margin-top: 18px;
+    }
+
+    .rbx-search-live-rooms-title {
+      margin: 0 0 10px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--rbx-text-primary, #191b1d);
+    }
+
+    .rbx-search-live-room-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      gap: 10px;
+    }
+
+    .rbx-search-live-room-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 12px;
+      border-radius: var(--rbx-radius-md, 8px);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      background: var(--rbx-surface, #ffffff);
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .rbx-search-chip:focus-visible,
+    .rbx-search-select:focus-visible,
+    .rbx-search-price-input:focus-visible,
+    .rbx-search-play-btn:focus-visible,
+    .rbx-search-join-btn:focus-visible,
+    .rbx-search-exp-link:focus-visible,
+    .rbx-search-item-card:focus-visible,
+    .rbx-search-person-main:focus-visible,
+    .rbx-search-group-card:focus-visible {
+      outline: 2px solid #335fff;
+      outline-offset: 2px;
+    }
+
+    .rbx-search-retry-wrap {
+      margin-top: 10px;
+    }
+
+    /* Dark theme overrides */
+    html[data-theme='dark'] .rbx-search-controls,
+    .dark-theme .rbx-search-controls,
+    html[data-theme='dark'] .rbx-search-exp-card,
+    .dark-theme .rbx-search-exp-card,
+    html[data-theme='dark'] .rbx-search-item-card,
+    .dark-theme .rbx-search-item-card,
+    html[data-theme='dark'] .rbx-search-person-card,
+    .dark-theme .rbx-search-person-card,
+    html[data-theme='dark'] .rbx-search-person-card-wrap,
+    .dark-theme .rbx-search-person-card-wrap,
+    html[data-theme='dark'] .rbx-search-live-room-card,
+    .dark-theme .rbx-search-live-room-card,
+    html[data-theme='dark'] .rbx-search-group-card,
+    .dark-theme .rbx-search-group-card {
+      background: #1f2228;
+      border-color: rgba(255, 255, 255, 0.1);
+    }
+
+    html[data-theme='dark'] .rbx-search-presence-dot,
+    .dark-theme .rbx-search-presence-dot {
+      border-color: #1f2228;
+    }
+
+    html[data-theme='dark'] .rbx-search-person-actions,
+    .dark-theme .rbx-search-person-actions {
+      border-top-color: rgba(255, 255, 255, 0.1);
+    }
+
+    html[data-theme='dark'] .rbx-search-price-input,
+    .dark-theme .rbx-search-price-input {
+      background: #14171c;
+      border-color: rgba(255, 255, 255, 0.18);
+      color: #f3f4f6;
+    }
+
+    html[data-theme='dark'] .rbx-search-live-rooms-title,
+    .dark-theme .rbx-search-live-rooms-title {
+      color: #f3f4f6;
+    }
+
+    html[data-theme='dark'] .rbx-search-presence-label--online,
+    .dark-theme .rbx-search-presence-label--online { color: #60a5fa; }
+    html[data-theme='dark'] .rbx-search-presence-label--ingame,
+    .dark-theme .rbx-search-presence-label--ingame { color: #34d399; }
+    html[data-theme='dark'] .rbx-search-presence-label--studio,
+    .dark-theme .rbx-search-presence-label--studio { color: #fbbf24; }
+
+    html[data-theme='dark'] .rbx-search-select,
+    .dark-theme .rbx-search-select {
+      background: #14171c;
+      border-color: rgba(255, 255, 255, 0.18);
+      color: #f3f4f6;
+    }
+
+    html[data-theme='dark'] .rbx-search-chip,
+    .dark-theme .rbx-search-chip {
+      border-color: rgba(255, 255, 255, 0.18);
+      color: #d1d5db;
+    }
+
+    html[data-theme='dark'] .rbx-search-chip:hover,
+    .dark-theme .rbx-search-chip:hover {
+      border-color: #ffffff;
+      color: #ffffff;
+    }
+
+    html[data-theme='dark'] .rbx-search-chip[aria-pressed='true'],
+    .dark-theme .rbx-search-chip[aria-pressed='true'] {
+      background: #335fff;
+      border-color: #335fff;
+      color: #ffffff;
+    }
+
+    html[data-theme='dark'] .rbx-search-live-ticker,
+    .dark-theme .rbx-search-live-ticker {
+      color: #6ee7b7;
+      background: rgba(16, 185, 129, 0.16);
+      border-color: rgba(16, 185, 129, 0.38);
+    }
+
+    html[data-theme='dark'] .rbx-search-join-btn,
+    .dark-theme .rbx-search-join-btn {
+      border-color: rgba(255, 255, 255, 0.22);
+      color: #f3f4f6;
+    }
+
+    html[data-theme='dark'] .rbx-search-join-btn:hover,
+    .dark-theme .rbx-search-join-btn:hover {
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    html[data-theme='dark'] .rbx-search-item-title,
+    .dark-theme .rbx-search-item-title,
+    html[data-theme='dark'] .rbx-search-price,
+    .dark-theme .rbx-search-price,
+    html[data-theme='dark'] .rbx-search-person-name,
+    .dark-theme .rbx-search-person-name,
+    html[data-theme='dark'] .rbx-search-group-title,
+    .dark-theme .rbx-search-group-title,
+    html[data-theme='dark'] .rbx-search-toggle,
+    .dark-theme .rbx-search-toggle {
+      color: #f3f4f6;
+    }
+
+    html[data-theme='dark'] .rbx-search-loading,
+    .dark-theme .rbx-search-loading {
+      border-color: rgba(255, 255, 255, 0.18);
+      color: #9ca3af;
+    }
+
+    html[data-theme='dark'] .rbx-search-exp-card:hover,
+    .dark-theme .rbx-search-exp-card:hover,
+    html[data-theme='dark'] .rbx-search-item-card:hover,
+    .dark-theme .rbx-search-item-card:hover,
+    html[data-theme='dark'] .rbx-search-person-card:hover,
+    .dark-theme .rbx-search-person-card:hover,
+    html[data-theme='dark'] .rbx-search-group-card:hover,
+    .dark-theme .rbx-search-group-card:hover {
+      border-color: #60a5fa;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+    }
+  </style>
+
+  <script>
+    import {
+      AccountApi,
+      ApiError,
+      CatalogApi,
+      GroupsApi,
+      MarketApi,
+      RccApi,
+      TrendingApi,
+      apiFetch,
+      escapeHtml,
+      formatCompact,
+      votePercent,
+    } from '../../lib/api';
+    import type {
+      CatalogEntry,
+      GroupSummary,
+      MarketListing,
+      RccRoom,
+      TrendingEntry,
+      TrendingSort,
+    } from '../../lib/api';
+    import { isSafeSameOriginImg, renderEmptyState } from '../../lib/render';
+
+    type Scope = 'experiences' | 'catalog' | 'users' | 'groups';
+
+    interface UserSearchItem {
+      id: number;
+      name: string;
+      displayName: string;
+      thumbnail?: string;
+      bio?: string;
+      description?: string;
+      hasVerifiedBadge?: boolean;
+    }
+
+    interface LivePlaceInfo {
+      players: number;
+      rooms: number;
+      joinRoomId: string;
+      maxPlayers: number;
+    }
+
+    interface UserPresenceInfo {
+      userId: number;
+      userPresenceType: number;
+      lastLocation?: string;
+      placeId?: number | null;
+      gameId?: string | null;
+    }
+
+    const PAGE_SIZE = 24;
+    const EXPERIENCE_TAGS = ['', 'obby', 'tycoon', 'simulator', 'rpg', 'horror', 'showcase', 'fps'];
+    const MARKET_CATEGORIES = [
+      { value: '', label: 'All Categories' },
+      { value: 'accessories', label: 'Accessories' },
+      { value: 'clothing', label: 'Clothing' },
+      { value: 'heads', label: 'Heads' },
+      { value: 'faces', label: 'Faces' },
+      { value: 'gear', label: 'Gear' },
+      { value: 'bundles', label: 'Bundles' },
+      { value: 'passes', label: 'Game Passes' },
+      { value: 'decals', label: 'Decals' },
+      { value: 'models', label: 'Models' },
+    ];
+    const MARKET_ITEM_TYPES = [
+      { value: '', label: 'All Types' },
+      { value: 'asset', label: 'Asset' },
+      { value: 'bundle', label: 'Bundle' },
+      { value: 'game_pass', label: 'Game Pass' },
+      { value: 'developer_product', label: 'Dev Product' },
+    ];
+
+    const root = document.getElementById('search-page-root');
+    const scope = (root?.dataset.scope || 'experiences') as Scope;
+    const form = document.getElementById('search-page-form') as HTMLFormElement | null;
+    const input = document.getElementById('search-page-input') as HTMLInputElement | null;
+    const controlsEl = document.getElementById('search-controls');
+    const summaryEl = document.getElementById('search-summary');
+    const resultsEl = document.getElementById('search-results');
+    const paginationEl = document.getElementById('search-pagination');
+    const liveTickerEl = document.getElementById('search-live-ticker');
+    const liveTickerTextEl = document.getElementById('search-live-ticker-text');
+    const refreshLiveBtn = document.getElementById('search-refresh-live') as HTMLButtonElement | null;
+
+    const params = new URLSearchParams(window.location.search);
+    const state = {
+      q: (params.get('q') || params.get('keyword') || '').trim(),
+      sort: (params.get('sort') || '').trim(),
+      tag: (params.get('tag') || '').trim().toLowerCase(),
+      category: (params.get('category') || '').trim().toLowerCase(),
+      itemType: (params.get('item_type') || '').trim().toLowerCase(),
+      minPrice: (params.get('min_price') || '').trim(),
+      maxPrice: (params.get('max_price') || '').trim(),
+      limited: params.get('limited') === '1' || params.get('limited') === 'true',
+      liveOnly: params.get('live') === '1' || params.get('live') === 'true',
+      offset: Math.max(0, Number.parseInt(params.get('offset') || '0', 10) || 0),
+      cursor: (params.get('cursor') || '').trim(),
+      cursorStack: [] as string[],
+      groupsCache: [] as GroupSummary[],
+      lastRooms: [] as RccRoom[],
+      liveByKey: new Map<string, LivePlaceInfo>(),
+    };
+
+    if (input && state.q) input.value = state.q;
+    let activeSeq = 0;
+
+    function normalizeKey(raw: string | undefined | null): string {
+      return String(raw || '')
+        .toLowerCase()
+        .replace(/\.rbxlx?$/i, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+    }
+
+    function indexLiveRooms(rooms: RccRoom[]): Map<string, LivePlaceInfo> {
+      const map = new Map<string, LivePlaceInfo>();
+      const add = (key: string, r: RccRoom) => {
+        if (!key) return;
+        const prev = map.get(key) || { players: 0, rooms: 0, joinRoomId: '', maxPlayers: 0 };
+        prev.players += Math.max(0, r.players || 0);
+        prev.rooms += 1;
+        prev.maxPlayers = Math.max(prev.maxPlayers, r.maxPlayers || 0);
+        if (!prev.joinRoomId || (!r.isPrivate && (r.players || 0) > 0)) {
+          prev.joinRoomId = r.id;
+        }
+        map.set(key, prev);
+      };
+
+      for (const r of rooms) {
+        if (r.isPrivate) continue;
+        add(normalizeKey(r.place), r);
+        const digitMatch = String(r.place || '').match(/(\d+)/);
+        if (digitMatch) add(digitMatch[1], r);
+        add(normalizeKey(r.title), r);
+      }
+      return map;
+    }
+
+    function getLiveInfoForPlace(placeId: number, slug?: string, title?: string, placeFile?: string): LivePlaceInfo | null {
+      const keys = [
+        String(placeId),
+        normalizeKey(slug),
+        normalizeKey(placeFile),
+        normalizeKey(title),
+      ];
+      for (const k of keys) {
+        if (!k) continue;
+        const hit = state.liveByKey.get(k);
+        if (hit && hit.rooms > 0) return hit;
+      }
+      return null;
+    }
+
+    function updateLiveTicker(rooms: RccRoom[]): void {
+      if (!liveTickerEl || !liveTickerTextEl) return;
+      const publicRooms = rooms.filter((r) => !r.isPrivate);
+      const totalPlayers = publicRooms.reduce((acc, r) => acc + Math.max(0, r.players || 0), 0);
+      if (publicRooms.length > 0) {
+        liveTickerEl.hidden = false;
+        liveTickerTextEl.textContent = `${publicRooms.length} live room${publicRooms.length === 1 ? '' : 's'} · ${totalPlayers.toLocaleString()} playing now`;
+      } else {
+        liveTickerEl.hidden = true;
+      }
+    }
+
+    async function fetchLiveRooms(): Promise<RccRoom[]> {
+      try {
+        const res = await RccApi.listRooms({ sortOrder: 'Desc' });
+        const rooms = Array.isArray(res.rooms) ? res.rooms : [];
+        state.lastRooms = rooms;
+        state.liveByKey = indexLiveRooms(rooms);
+        updateLiveTicker(rooms);
+        return rooms;
+      } catch {
+        return state.lastRooms;
+      }
+    }
+
+    function syncUrl(): void {
+      const url = new URL(window.location.href);
+      const setOrDel = (k: string, v: string) => {
+        if (v) url.searchParams.set(k, v);
+        else url.searchParams.delete(k);
+      };
+      setOrDel('q', state.q);
+      url.searchParams.delete('keyword');
+      setOrDel('sort', state.sort);
+      setOrDel('tag', scope === 'experiences' ? state.tag : '');
+      setOrDel('category', scope === 'catalog' ? state.category : '');
+      setOrDel('item_type', scope === 'catalog' ? state.itemType : '');
+      setOrDel('min_price', scope === 'catalog' ? state.minPrice : '');
+      setOrDel('max_price', scope === 'catalog' ? state.maxPrice : '');
+      setOrDel('limited', scope === 'catalog' && state.limited ? '1' : '');
+      setOrDel('live', scope === 'experiences' && state.liveOnly ? '1' : '');
+      setOrDel('offset', state.offset > 0 ? String(state.offset) : '');
+      setOrDel('cursor', scope === 'catalog' ? state.cursor : '');
+      window.history.replaceState({}, '', url.toString());
+      syncTabLinks();
+    }
+
+    function syncTabLinks(): void {
+      const qs = state.q ? `?q=${encodeURIComponent(state.q)}` : '';
+      document.querySelectorAll<HTMLAnchorElement>('.rbx-search-tabs a[data-scope-tab]').forEach((a) => {
+        const target = a.dataset.scopeTab || 'experiences';
+        a.href = `/search/${target}${qs}`;
+      });
+    }
+
+    function formatErrorMessage(err: unknown): string {
+      if (err instanceof ApiError && err.status === 429) {
+        return 'Too many search requests right now. Wait a moment and try again.';
+      }
+      return err instanceof Error ? err.message : 'Request failed';
+    }
+
+    function renderControls(): void {
+      if (!controlsEl) return;
+
+      if (scope === 'experiences') {
+        const currentSort = state.sort || (state.q ? 'relevance' : 'popular');
+        controlsEl.hidden = false;
+        if (refreshLiveBtn) refreshLiveBtn.hidden = false;
+        controlsEl.innerHTML = `
+          <div class="rbx-search-control-group">
+            <span class="rbx-search-control-label">Tags</span>
+            ${EXPERIENCE_TAGS.map(
+              (t) => `
+              <button
+                type="button"
+                class="rbx-search-chip"
+                data-tag-chip="${escapeHtml(t)}"
+                aria-pressed="${state.tag === t ? 'true' : 'false'}"
+              >${escapeHtml(t ? t[0].toUpperCase() + t.slice(1) : 'All')}</button>`,
+            ).join('')}
+          </div>
+          <div class="rbx-search-control-group">
+            <label class="rbx-search-toggle">
+              <input type="checkbox" id="search-live-only" ${state.liveOnly ? 'checked' : ''} />
+              Live rooms only
+            </label>
+            <select id="search-sort-select" class="rbx-search-select" aria-label="Sort experiences">
+              <option value="relevance" ${currentSort === 'relevance' ? 'selected' : ''}>Relevance</option>
+              <option value="popular" ${currentSort === 'popular' ? 'selected' : ''}>Most Popular</option>
+              <option value="top_rated" ${currentSort === 'top_rated' ? 'selected' : ''}>Top Rated</option>
+              <option value="curated" ${currentSort === 'curated' ? 'selected' : ''}>Curated</option>
+              <option value="updated" ${currentSort === 'updated' ? 'selected' : ''}>Recently Updated</option>
+            </select>
+          </div>
+        `;
+        controlsEl.querySelectorAll<HTMLButtonElement>('[data-tag-chip]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.tag = btn.dataset.tagChip || '';
+            state.offset = 0;
+            syncUrl();
+            renderControls();
+            void runSearch();
+          });
+        });
+        const liveChk = document.getElementById('search-live-only') as HTMLInputElement | null;
+        liveChk?.addEventListener('change', () => {
+          state.liveOnly = liveChk.checked;
+          state.offset = 0;
+          syncUrl();
+          void runSearch();
+        });
+        const sortSel = document.getElementById('search-sort-select') as HTMLSelectElement | null;
+        sortSel?.addEventListener('change', () => {
+          state.sort = sortSel.value;
+          state.offset = 0;
+          syncUrl();
+          void runSearch();
+        });
+        return;
+      }
+
+      if (scope === 'catalog') {
+        const currentSort = state.sort || 'newest';
+        controlsEl.hidden = false;
+        if (refreshLiveBtn) refreshLiveBtn.hidden = true;
+        controlsEl.innerHTML = `
+          <div class="rbx-search-control-group">
+            <span class="rbx-search-control-label">Filter</span>
+            <select id="search-cat-select" class="rbx-search-select" aria-label="Marketplace category">
+              ${MARKET_CATEGORIES.map(
+                (c) => `<option value="${escapeHtml(c.value)}" ${state.category === c.value ? 'selected' : ''}>${escapeHtml(c.label)}</option>`,
+              ).join('')}
+            </select>
+            <select id="search-type-select" class="rbx-search-select" aria-label="Marketplace item type">
+              ${MARKET_ITEM_TYPES.map(
+                (t) => `<option value="${escapeHtml(t.value)}" ${state.itemType === t.value ? 'selected' : ''}>${escapeHtml(t.label)}</option>`,
+              ).join('')}
+            </select>
+            <div class="rbx-search-price-inputs" aria-label="Price range">
+              <input id="search-min-price" type="number" min="0" step="1" class="rbx-search-price-input" placeholder="Min R$" value="${escapeHtml(state.minPrice)}" aria-label="Minimum price" />
+              <span style="font-size:12px;color:var(--rbx-text-muted)">-</span>
+              <input id="search-max-price" type="number" min="0" step="1" class="rbx-search-price-input" placeholder="Max R$" value="${escapeHtml(state.maxPrice)}" aria-label="Maximum price" />
+            </div>
+            <label class="rbx-search-toggle">
+              <input type="checkbox" id="search-limited-only" ${state.limited ? 'checked' : ''} />
+              Limited only
+            </label>
+          </div>
+          <div class="rbx-search-control-group">
+            <span class="rbx-search-control-label">Sort</span>
+            <select id="search-sort-select" class="rbx-search-select" aria-label="Sort Marketplace listings">
+              <option value="newest" ${currentSort === 'newest' ? 'selected' : ''}>Newest</option>
+              <option value="price_asc" ${currentSort === 'price_asc' ? 'selected' : ''}>Price: Low to High</option>
+              <option value="price_desc" ${currentSort === 'price_desc' ? 'selected' : ''}>Price: High to Low</option>
+            </select>
+          </div>
+        `;
+        const resetMarketCursorAndRun = () => {
+          state.cursor = '';
+          state.cursorStack = [];
+          syncUrl();
+          void runSearch();
+        };
+        const catSel = document.getElementById('search-cat-select') as HTMLSelectElement | null;
+        catSel?.addEventListener('change', () => {
+          state.category = catSel.value;
+          resetMarketCursorAndRun();
+        });
+        const typeSel = document.getElementById('search-type-select') as HTMLSelectElement | null;
+        typeSel?.addEventListener('change', () => {
+          state.itemType = typeSel.value;
+          resetMarketCursorAndRun();
+        });
+        const minEl = document.getElementById('search-min-price') as HTMLInputElement | null;
+        const maxEl = document.getElementById('search-max-price') as HTMLInputElement | null;
+        const applyPrices = () => {
+          const minV = (minEl?.value || '').trim();
+          const maxV = (maxEl?.value || '').trim();
+          state.minPrice = /^\d+$/.test(minV) ? minV : '';
+          state.maxPrice = /^\d+$/.test(maxV) ? maxV : '';
+          resetMarketCursorAndRun();
+        };
+        minEl?.addEventListener('change', applyPrices);
+        maxEl?.addEventListener('change', applyPrices);
+        const limChk = document.getElementById('search-limited-only') as HTMLInputElement | null;
+        limChk?.addEventListener('change', () => {
+          state.limited = limChk.checked;
+          resetMarketCursorAndRun();
+        });
+        const sortSel = document.getElementById('search-sort-select') as HTMLSelectElement | null;
+        sortSel?.addEventListener('change', () => {
+          state.sort = sortSel.value;
+          resetMarketCursorAndRun();
+        });
+        return;
+      }
+
+      if (scope === 'groups') {
+        const currentSort = state.sort || 'newest';
+        controlsEl.hidden = false;
+        if (refreshLiveBtn) refreshLiveBtn.hidden = true;
+        controlsEl.innerHTML = `
+          <div class="rbx-search-control-group">
+            <span class="rbx-search-control-label">Communities</span>
+            <a href="/communities" class="rbx-btn rbx-btn-sm">Manage / Create Community</a>
+          </div>
+          <div class="rbx-search-control-group">
+            <span class="rbx-search-control-label">Sort</span>
+            <select id="search-sort-select" class="rbx-search-select" aria-label="Sort communities">
+              <option value="newest" ${currentSort === 'newest' ? 'selected' : ''}>Newest</option>
+              <option value="members" ${currentSort === 'members' ? 'selected' : ''}>Most Members</option>
+              <option value="name" ${currentSort === 'name' ? 'selected' : ''}>Name A-Z</option>
+            </select>
+          </div>
+        `;
+        const sortSel = document.getElementById('search-sort-select') as HTMLSelectElement | null;
+        sortSel?.addEventListener('change', () => {
+          state.sort = sortSel.value;
+          state.offset = 0;
+          syncUrl();
+          renderGroupsPage();
+        });
+        return;
+      }
+
+      controlsEl.hidden = true;
+      if (refreshLiveBtn) refreshLiveBtn.hidden = true;
+    }
+
+    function renderOffsetPagination(hasMore: boolean, label?: string): void {
+      if (!paginationEl) return;
+      const pageNum = Math.floor(state.offset / PAGE_SIZE) + 1;
+      if (pageNum === 1 && !hasMore) {
+        paginationEl.hidden = true;
+        paginationEl.innerHTML = '';
+        return;
+      }
+      paginationEl.hidden = false;
+      paginationEl.innerHTML = `
+        <button type="button" class="rbx-btn rbx-btn-sm" id="search-prev-page" ${state.offset <= 0 ? 'disabled' : ''}>
+          &larr; Previous
+        </button>
+        <span class="rbx-search-page-info">${escapeHtml(label || `Page ${pageNum}`)}</span>
+        <button type="button" class="rbx-btn rbx-btn-sm" id="search-next-page" ${!hasMore ? 'disabled' : ''}>
+          Next &rarr;
+        </button>
+      `;
+      document.getElementById('search-prev-page')?.addEventListener('click', () => {
+        state.offset = Math.max(0, state.offset - PAGE_SIZE);
+        syncUrl();
+        void runSearch();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+      document.getElementById('search-next-page')?.addEventListener('click', () => {
+        state.offset += PAGE_SIZE;
+        syncUrl();
+        void runSearch();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    }
+
+    function renderCursorPagination(hasMore: boolean, nextCursor: string | null): void {
+      if (!paginationEl) return;
+      const hasPrev = state.cursorStack.length > 0 || state.cursor !== '';
+      if (!hasPrev && !hasMore) {
+        paginationEl.hidden = true;
+        paginationEl.innerHTML = '';
+        return;
+      }
+      paginationEl.hidden = false;
+      const pageNum = state.cursorStack.length + 1;
+      paginationEl.innerHTML = `
+        <button type="button" class="rbx-btn rbx-btn-sm" id="search-prev-page" ${!hasPrev ? 'disabled' : ''}>
+          &larr; Previous
+        </button>
+        <span class="rbx-search-page-info">Page ${pageNum}</span>
+        <button type="button" class="rbx-btn rbx-btn-sm" id="search-next-page" ${!hasMore || !nextCursor ? 'disabled' : ''}>
+          Next &rarr;
+        </button>
+      `;
+      document.getElementById('search-prev-page')?.addEventListener('click', () => {
+        state.cursor = state.cursorStack.pop() || '';
+        syncUrl();
+        void runSearch();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+      document.getElementById('search-next-page')?.addEventListener('click', () => {
+        if (!nextCursor) return;
+        state.cursorStack.push(state.cursor);
+        state.cursor = nextCursor;
+        syncUrl();
+        void runSearch();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    }
+
+    function renderExperienceCard(entry: CatalogEntry): string {
+      const live = getLiveInfoForPlace(entry.placeId, entry.slug, entry.title, entry.placeFile);
+      const playing = live ? live.players : Math.max(0, entry.activePlayers || 0);
+      const pct = votePercent(entry.upvotes, entry.downvotes);
+      const hasVotes = entry.upvotes + entry.downvotes > 0;
+      const thumb = isSafeSameOriginImg(entry.thumbnail)
+        ? `<img src="${escapeHtml(entry.thumbnail)}" alt="${escapeHtml(entry.title)}" class="rbx-game-thumb" loading="lazy" />`
+        : `<div class="rbx-game-thumb-fallback" aria-hidden="true"></div>`;
+      const gameHref = `/games/${encodeURIComponent(String(entry.placeId))}`;
+      const joinBtn = live && live.rooms > 0
+        ? `<a href="${gameHref}#servers" class="rbx-search-join-btn" title="${live.rooms} active server${live.rooms === 1 ? '' : 's'}">${live.rooms} live</a>`
+        : '';
+
+      return `
+        <article class="rbx-search-exp-card">
+          <a href="${gameHref}" class="rbx-search-exp-link">
+            <div class="rbx-game-thumb-wrap rbx-search-exp-thumb">
+              ${thumb}
+              ${live ? `<span class="rbx-search-badge rbx-search-badge--live">LIVE · ${formatCompact(live.players)}</span>` : ''}
+            </div>
+            <h3 class="rbx-game-title">${escapeHtml(entry.title)}</h3>
+            <div class="rbx-game-creator">By ${escapeHtml(entry.author?.username || 'Creator')}</div>
+            <div class="rbx-game-meta">
+              <span>${hasVotes ? `${pct}% Rating` : 'New'}</span>
+              <span>${formatCompact(playing)} Playing</span>
+            </div>
+            <div class="rbx-votebar" aria-label="Rating ${pct}%">
+              <div class="rbx-votebar-track">
+                <div class="rbx-votebar-fill" style="width:${hasVotes ? pct : 0}%"></div>
+              </div>
+            </div>
+          </a>
+          <div class="rbx-search-exp-actions">
+            <a href="${gameHref}" class="rbx-search-play-btn">Play</a>
+            ${joinBtn}
+          </div>
+        </article>
+      `;
+    }
+
+    function renderTrendingExperienceCard(entry: TrendingEntry): string {
+      const live = getLiveInfoForPlace(entry.placeId, undefined, entry.title);
+      let pct = 0;
+      let hasVotes = false;
+      if (typeof entry.likeRatio === 'number' && Number.isFinite(entry.likeRatio)) {
+        pct = Math.round(entry.likeRatio * 100);
+        hasVotes = true;
+      } else if ((entry.upvotes ?? 0) + (entry.downvotes ?? 0) > 0) {
+        pct = votePercent(entry.upvotes ?? 0, entry.downvotes ?? 0);
+        hasVotes = true;
+      }
+      const ext = entry as TrendingEntry & { localIconUrl?: string; localThumbUrl?: string };
+      const safeSrc = isSafeSameOriginImg(ext.localIconUrl)
+        ? ext.localIconUrl!
+        : isSafeSameOriginImg(ext.localThumbUrl)
+          ? ext.localThumbUrl!
+          : isSafeSameOriginImg(entry.iconUrl)
+            ? entry.iconUrl!
+            : isSafeSameOriginImg(entry.thumbnailUrl)
+              ? entry.thumbnailUrl!
+              : '';
+      const thumb = safeSrc
+        ? `<img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(entry.title)}" class="rbx-game-thumb" loading="lazy" />`
+        : `<div class="rbx-game-thumb-fallback" aria-hidden="true"></div>`;
+      const badgeYear = entry.year ? String(entry.year) : entry.era || '';
+      const metaRight = live
+        ? `${formatCompact(live.players)} Playing`
+        : typeof entry.playing === 'number' && entry.playing > 0
+          ? `${formatCompact(entry.playing)} Playing`
+          : typeof entry.visits === 'number' && entry.visits > 0
+            ? `${formatCompact(entry.visits)} Visits`
+            : entry.genre || 'Classic';
+      const gameHref = `/games/${encodeURIComponent(String(entry.placeId))}`;
+      const joinBtn = live && live.rooms > 0
+        ? `<a href="${gameHref}#servers" class="rbx-search-join-btn">${live.rooms} live</a>`
+        : '';
+
+      return `
+        <article class="rbx-search-exp-card">
+          <a href="${gameHref}" class="rbx-search-exp-link">
+            <div class="rbx-game-thumb-wrap rbx-search-exp-thumb">
+              ${thumb}
+              ${live ? `<span class="rbx-search-badge rbx-search-badge--live">LIVE · ${formatCompact(live.players)}</span>` : ''}
+              ${badgeYear ? `<span class="rbx-search-badge rbx-search-badge--year">${escapeHtml(badgeYear)}</span>` : ''}
+            </div>
+            <h3 class="rbx-game-title">${escapeHtml(entry.title)}</h3>
+            <div class="rbx-game-creator">By ${escapeHtml(entry.creator || 'Creator')}</div>
+            <div class="rbx-game-meta">
+              <span>${hasVotes ? `${pct}% Rating` : 'Classic'}</span>
+              <span>${escapeHtml(metaRight)}</span>
+            </div>
+            <div class="rbx-votebar" aria-label="Rating ${pct}%">
+              <div class="rbx-votebar-track">
+                <div class="rbx-votebar-fill" style="width:${hasVotes ? pct : 85}%"></div>
+              </div>
+            </div>
+          </a>
+          <div class="rbx-search-exp-actions">
+            <a href="${gameHref}" class="rbx-search-play-btn">Play</a>
+            ${joinBtn}
+          </div>
+        </article>
+      `;
+    }
+
+    function renderMarketCard(item: MarketListing): string {
+      const thumb = isSafeSameOriginImg(item.thumbnail)
+        ? `<img src="${escapeHtml(item.thumbnail)}" alt="${escapeHtml(item.title)}" class="rbx-game-thumb" loading="lazy" />`
+        : `<div class="rbx-game-thumb-fallback" aria-hidden="true"></div>`;
+      const isFree = (item.priceUnits || 0) <= 0;
+      const priceLabel = isFree ? 'Free' : `R$ ${Number(item.priceUnits).toLocaleString()}`;
+      const href = `/catalog?q=${encodeURIComponent(item.title)}&listing=${encodeURIComponent(String(item.listingId))}`;
+      return `
+        <a href="${href}" class="rbx-search-item-card">
+          <div class="rbx-game-thumb-wrap rbx-search-exp-thumb">
+            ${thumb}
+            ${item.isLimited ? '<span class="rbx-search-badge rbx-search-badge--limited">LIMITED</span>' : ''}
+          </div>
+          <div class="rbx-search-item-title">${escapeHtml(item.title)}</div>
+          <div class="rbx-search-item-sub">${escapeHtml(item.category || item.itemType || 'Item')}</div>
+          <div class="rbx-search-item-meta">
+            <span class="rbx-search-price${isFree ? ' rbx-search-price--free' : ''}">${escapeHtml(priceLabel)}</span>
+            <span style="color:var(--rbx-text-muted)">${item.isLimited ? `${item.quantityRemaining}/${item.quantityTotal}` : escapeHtml(item.itemType)}</span>
+          </div>
+        </a>
+      `;
+    }
+
+    function renderErrorWithRetry(title: string, msg: string): void {
       if (!resultsEl) return;
-      resultsEl.innerHTML = '<div style="color:var(--rbx-text-muted);font-size:13px">Searching...</div>';
+      resultsEl.innerHTML = renderEmptyState(
+        title,
+        `${escapeHtml(msg)}<div class="rbx-search-retry-wrap"><button type="button" class="rbx-btn rbx-btn-sm" id="search-retry-btn">Retry search</button></div>`,
+      );
+      document.getElementById('search-retry-btn')?.addEventListener('click', () => {
+        void runSearch();
+      });
+    }
+
+    function renderLiveRoomsFallbackSection(): string {
+      const publicRooms = state.lastRooms.filter((r) => !r.isPrivate);
+      if (publicRooms.length === 0) return '';
+      const qLower = state.q.toLowerCase();
+      const matched = qLower
+        ? publicRooms.filter(
+            (r) =>
+              String(r.title || '').toLowerCase().includes(qLower) ||
+              String(r.place || '').toLowerCase().includes(qLower),
+          )
+        : publicRooms;
+      if (matched.length === 0) return '';
+      return `
+        <section class="rbx-search-live-rooms-block" aria-label="Active live rooms">
+          <h2 class="rbx-search-live-rooms-title">Active Live Rooms (${matched.length})</h2>
+          <div class="rbx-search-live-room-grid">
+            ${matched
+              .slice(0, 12)
+              .map((r) => {
+                const digitMatch = String(r.place || '').match(/(\d+)/);
+                const href = digitMatch ? `/games/${encodeURIComponent(digitMatch[1])}#servers` : '/charts';
+                return `
+                  <a href="${href}" class="rbx-search-live-room-card">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                      <strong style="font-size:14px">${escapeHtml(r.title || r.place || 'Live Server')}</strong>
+                      <span class="rbx-search-badge rbx-search-badge--live" style="position:static">LIVE</span>
+                    </div>
+                    <div style="font-size:12px;color:var(--rbx-text-muted)">${r.players || 0}/${r.maxPlayers || 0} players · ${escapeHtml(r.place || '')}</div>
+                  </a>
+                `;
+              })
+              .join('')}
+          </div>
+        </section>
+      `;
+    }
+
+    function renderPersonCard(u: UserSearchItem, presence?: UserPresenceInfo): string {
+      const initial = (u.displayName || u.name || '?').slice(0, 1).toUpperCase();
+      const avatar = isSafeSameOriginImg(u.thumbnail)
+        ? `<img src="${escapeHtml(u.thumbnail)}" alt="${escapeHtml(u.displayName || u.name)}" loading="lazy" />`
+        : escapeHtml(initial);
+      const bio = u.bio || u.description || 'Roblox Player';
+      const pType = presence?.userPresenceType ?? 0;
+      const pClass = pType === 2 ? 'ingame' : pType === 3 ? 'studio' : pType === 1 ? 'online' : 'offline';
+      const pLabel =
+        pType === 2
+          ? presence?.lastLocation
+            ? `In Game: ${presence.lastLocation}`
+            : 'In Game'
+          : pType === 3
+            ? 'In Studio'
+            : pType === 1
+              ? 'Online'
+              : 'Offline';
+      const joinHref =
+        pType === 2 && presence?.placeId && presence.placeId > 0
+          ? `/games/${encodeURIComponent(String(presence.placeId))}#servers`
+          : '';
+      const profileHref = `/users/${encodeURIComponent(String(u.id))}/profile`;
+      return `
+        <article class="rbx-search-person-card-wrap">
+          <a href="${profileHref}" class="rbx-search-person-main">
+            <div class="rbx-search-avatar-wrap">
+              <div class="rbx-search-avatar">${avatar}</div>
+              ${presence ? `<span class="rbx-search-presence-dot rbx-search-presence-dot--${pClass}" title="${escapeHtml(pLabel)}"></span>` : ''}
+            </div>
+            <div class="rbx-search-person-info">
+              <div class="rbx-search-person-name">
+                <span>${escapeHtml(u.displayName || u.name)}</span>
+                ${u.hasVerifiedBadge ? '<span class="rbx-search-verified" title="Verified">Verified</span>' : ''}
+              </div>
+              <div class="rbx-search-person-handle">@${escapeHtml(u.name)} · ID #${u.id}</div>
+              ${presence ? `<div class="rbx-search-presence-label rbx-search-presence-label--${pClass}">${escapeHtml(pLabel)}</div>` : ''}
+              <div class="rbx-search-person-bio">${escapeHtml(bio)}</div>
+            </div>
+          </a>
+          <div class="rbx-search-person-actions">
+            <a href="${profileHref}" class="rbx-search-join-btn" style="flex:1">Profile</a>
+            <a href="/my/messages?to=${encodeURIComponent(String(u.id))}" class="rbx-search-join-btn" style="flex:1">Message</a>
+            ${joinHref ? `<a href="${joinHref}" class="rbx-search-play-btn" style="flex:1">Join</a>` : ''}
+          </div>
+        </article>
+      `;
+    }
+
+    async function fetchPresenceMap(userIds: number[]): Promise<Map<number, UserPresenceInfo>> {
+      const map = new Map<number, UserPresenceInfo>();
+      if (userIds.length === 0) return map;
+      try {
+        const res = await apiFetch<{ userPresences?: UserPresenceInfo[] }>('/v1/presence/users', {
+          method: 'POST',
+          body: JSON.stringify({ userIds: userIds.slice(0, 50) }),
+        });
+        for (const p of res.userPresences || []) {
+          if (typeof p.userId === 'number') map.set(p.userId, p);
+        }
+      } catch {
+        /* signed-out or unavailable: silently omit presence dots */
+      }
+      return map;
+    }
+
+    function renderGroupsPage(): void {
+      if (!resultsEl) return;
+      const list = [...state.groupsCache];
+      const sortMode = state.sort || 'newest';
+      if (sortMode === 'members') {
+        list.sort((a, b) => (b.memberCount || 0) - (a.memberCount || 0));
+      } else if (sortMode === 'name') {
+        list.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+      }
+      const total = list.length;
+      const pageItems = list.slice(state.offset, state.offset + PAGE_SIZE);
+      const hasMore = state.offset + PAGE_SIZE < total;
+
+      if (summaryEl) {
+        summaryEl.textContent = state.q
+          ? `Showing ${pageItems.length} of ${total} communit${total === 1 ? 'y' : 'ies'} for "${state.q}"`
+          : `Showing ${pageItems.length} of ${total} communities`;
+      }
+      if (total === 0) {
+        resultsEl.innerHTML = renderEmptyState(
+          'No Communities Found',
+          'Try a different keyword or create a community on <a href="/communities" style="color:var(--color-content-link)">Communities</a>.',
+        );
+        if (paginationEl) paginationEl.hidden = true;
+        return;
+      }
+
+      resultsEl.innerHTML = `
+        <div class="rbx-search-group-grid">
+          ${pageItems
+            .map((g) => {
+              const emblem = isSafeSameOriginImg(g.emblemUrl)
+                ? `<img src="${escapeHtml(g.emblemUrl)}" alt="${escapeHtml(g.name)}" loading="lazy" />`
+                : escapeHtml((g.name || 'C').slice(0, 1).toUpperCase());
+              const shout = g.shout?.body?.trim() || '';
+              return `
+                <a href="/groups/${encodeURIComponent(String(g.id))}" class="rbx-search-group-card">
+                  <div class="rbx-search-group-emblem">
+                    ${emblem}
+                    <span class="rbx-search-badge">${g.publicEntryAllowed ? 'Open' : 'Approval'}</span>
+                  </div>
+                  <div class="rbx-search-group-title">${escapeHtml(g.name)}</div>
+                  <div class="rbx-search-group-meta">${(g.memberCount || 0).toLocaleString()} members · By @${escapeHtml(g.owner?.username || 'owner')}</div>
+                  ${shout ? `<div class="rbx-search-group-shout">${escapeHtml(shout)}</div>` : ''}
+                </a>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+      renderOffsetPagination(hasMore, `Page ${Math.floor(state.offset / PAGE_SIZE) + 1} of ${Math.max(1, Math.ceil(total / PAGE_SIZE))}`);
+    }
+
+    async function runSearch(): Promise<void> {
+      const seq = ++activeSeq;
+      if (!resultsEl) return;
+      resultsEl.innerHTML = '<div class="rbx-search-loading">Searching...</div>';
+      if (paginationEl) paginationEl.hidden = true;
 
       if (scope === 'experiences') {
         try {
-          if (q) {
-            const res = await CatalogApi.search({ q, limit: 24 });
-            const entries = res.entries || [];
-            if (summaryEl) summaryEl.textContent = `Showing ${entries.length} experience${entries.length === 1 ? '' : 's'} for "${q}"`;
+          const hasCatalogFilter = Boolean(state.q || state.tag);
+          if (hasCatalogFilter) {
+            const sort = state.sort || (state.q ? 'relevance' : 'popular');
+            const [res] = await Promise.all([
+              CatalogApi.search({
+                q: state.q || undefined,
+                tag: state.tag || undefined,
+                sort,
+                limit: PAGE_SIZE,
+                offset: state.offset,
+              }),
+              fetchLiveRooms(),
+            ]);
+            if (seq !== activeSeq) return;
+            let entries = res.entries || [];
+            if (state.liveOnly) {
+              entries = entries.filter((e) => Boolean(getLiveInfoForPlace(e.placeId, e.slug, e.title, e.placeFile)));
+            }
+            if (summaryEl) {
+              const parts = [`Showing ${entries.length} experience${entries.length === 1 ? '' : 's'}`];
+              if (state.q) parts.push(`for "${state.q}"`);
+              if (state.tag) parts.push(`in #${state.tag}`);
+              if (state.liveOnly) parts.push('(live only)');
+              summaryEl.textContent = parts.join(' ');
+            }
             if (entries.length === 0) {
-              resultsEl.innerHTML = renderEmptyState('No Experiences Found', `No experiences matched "${escapeHtml(q)}".`);
+              const liveHtml = state.liveOnly ? renderLiveRoomsFallbackSection() : '';
+              resultsEl.innerHTML =
+                renderEmptyState(
+                  'No Experiences Found',
+                  state.liveOnly
+                    ? 'No catalog cards on this page matched live rooms. Uncheck "Live rooms only" to view all experiences.'
+                    : `No experiences matched "${escapeHtml(state.q || state.tag)}".`,
+                ) + liveHtml;
               return;
             }
-            resultsEl.innerHTML = `<div class="rbx-game-grid">${entries.map((e) => renderGameCardHtml(e)).join('')}</div>`;
+            const extraLive = state.liveOnly ? renderLiveRoomsFallbackSection() : '';
+            resultsEl.innerHTML = `<div class="rbx-game-grid">${entries.map((e) => renderExperienceCard(e)).join('')}</div>${extraLive}`;
+            renderOffsetPagination(Boolean(res.hasMore));
           } else {
-            const res = await TrendingApi.query({ sort: 'trending', limit: 24 });
-            const entries = res.entries || [];
-            if (summaryEl) summaryEl.textContent = `Showing ${entries.length} trending experiences`;
-            resultsEl.innerHTML = `<div class="rbx-game-grid">${entries.map((e) => renderTrendingCardHtml(e)).join('')}</div>`;
+            const trendSortMap: Record<string, TrendingSort> = {
+              popular: 'most_playing',
+              top_rated: 'top_rated',
+              updated: 'up_and_coming',
+              curated: 'trending',
+              relevance: 'trending',
+            };
+            const tSort = trendSortMap[state.sort] || 'trending';
+            const page = Math.floor(state.offset / PAGE_SIZE) + 1;
+            const [res] = await Promise.all([
+              TrendingApi.query({ sort: tSort, page, limit: PAGE_SIZE }),
+              fetchLiveRooms(),
+            ]);
+            if (seq !== activeSeq) return;
+            let entries = res.entries || [];
+            if (state.liveOnly) {
+              entries = entries.filter((e) => Boolean(getLiveInfoForPlace(e.placeId, undefined, e.title)));
+            }
+            if (summaryEl) {
+              summaryEl.textContent = state.liveOnly
+                ? `Showing ${entries.length} live experience${entries.length === 1 ? '' : 's'}`
+                : `Showing ${entries.length} of ${(res.total || entries.length).toLocaleString()} experiences`;
+            }
+            if (entries.length === 0) {
+              const liveHtml = state.liveOnly ? renderLiveRoomsFallbackSection() : '';
+              resultsEl.innerHTML =
+                renderEmptyState(
+                  state.liveOnly ? 'No Matching Live Experiences on Page' : 'No Experiences Available',
+                  state.liveOnly
+                    ? 'Browse active public rooms below or launch one from <a href="/charts" style="color:var(--color-content-link)">Charts</a>.'
+                    : 'Try searching by title or keyword above.',
+                ) + liveHtml;
+              return;
+            }
+            const extraLive = state.liveOnly ? renderLiveRoomsFallbackSection() : '';
+            resultsEl.innerHTML = `<div class="rbx-game-grid">${entries.map((e) => renderTrendingExperienceCard(e)).join('')}</div>${extraLive}`;
+            renderOffsetPagination(Boolean(res.hasMore));
           }
         } catch (err) {
-          resultsEl.innerHTML = renderEmptyState('Search Unavailable', escapeHtml(err instanceof Error ? err.message : 'Error'));
+          if (seq !== activeSeq) return;
+          renderErrorWithRetry('Search Unavailable', formatErrorMessage(err));
+        }
+        return;
+      }
+
+      if (scope === 'catalog') {
+        try {
+          const minPriceNum = /^\d+$/.test(state.minPrice) ? Number.parseInt(state.minPrice, 10) : undefined;
+          const maxPriceNum = /^\d+$/.test(state.maxPrice) ? Number.parseInt(state.maxPrice, 10) : undefined;
+          const res = await MarketApi.listListings({
+            q: state.q || undefined,
+            category: state.category || undefined,
+            item_type: state.itemType || undefined,
+            min_price: minPriceNum,
+            max_price: maxPriceNum,
+            limited: state.limited || undefined,
+            sort: state.sort || 'newest',
+            limit: PAGE_SIZE,
+            cursor: state.cursor || undefined,
+          });
+          if (seq !== activeSeq) return;
+          const listings = res.listings || [];
+          if (summaryEl) {
+            const parts = [`Showing ${listings.length} Marketplace item${listings.length === 1 ? '' : 's'}`];
+            if (state.q) parts.push(`for "${state.q}"`);
+            if (state.category) parts.push(`in ${state.category}`);
+            if (state.itemType) parts.push(`(${state.itemType.replace(/_/g, ' ')})`);
+            if (state.limited) parts.push('(Limited)');
+            if (minPriceNum !== undefined || maxPriceNum !== undefined) {
+              parts.push(`R$ ${minPriceNum ?? 0}-${maxPriceNum ?? 'any'}`);
+            }
+            summaryEl.textContent = parts.join(' ');
+          }
+          if (listings.length === 0) {
+            resultsEl.innerHTML = renderEmptyState(
+              'No Marketplace Items Found',
+              'Try clearing filters or browse the full <a href="/catalog" style="color:var(--color-content-link)">Marketplace</a>.',
+            );
+            return;
+          }
+          resultsEl.innerHTML = `<div class="rbx-search-item-grid">${listings.map((item) => renderMarketCard(item)).join('')}</div>`;
+          renderCursorPagination(Boolean(res.hasMore), res.nextCursor || null);
+        } catch (err) {
+          if (seq !== activeSeq) return;
+          renderErrorWithRetry('Marketplace Search Unavailable', formatErrorMessage(err));
         }
         return;
       }
 
       if (scope === 'groups') {
         try {
-          const res = await GroupsApi.list(q || undefined);
-          const groups = res.data || [];
-          if (summaryEl) {
-            summaryEl.textContent = q
-              ? `Showing ${groups.length} communit${groups.length === 1 ? 'y' : 'ies'} for "${q}"`
-              : `Showing ${groups.length} communities`;
-          }
-          if (groups.length === 0) {
-            resultsEl.innerHTML = renderEmptyState('No Communities Found', 'Try a different keyword or create a community on /communities.');
-            return;
-          }
-          resultsEl.innerHTML = `
-            <div class="rbx-item-grid">
-              ${groups
-                .map(
-                  (g) => `
-                  <a href="/groups/${encodeURIComponent(String(g.id))}" class="rbx-item-card">
-                    <div class="rbx-game-thumb-wrap">
-                      <div class="rbx-game-thumb-fallback" style="background:linear-gradient(135deg,#1e293b 0%,#335fff 100%)">
-                        
-                      </div>
-                    </div>
-                    <strong style="font-size:14px">${escapeHtml(g.name)}</strong>
-                    <span style="font-size:12px;color:var(--rbx-text-muted)">${g.memberCount.toLocaleString()} Members</span>
-                  </a>
-                `,
-                )
-                .join('')}
-            </div>
-          `;
+          const res = await GroupsApi.list(state.q || undefined);
+          if (seq !== activeSeq) return;
+          state.groupsCache = res.data || [];
+          renderGroupsPage();
         } catch (err) {
-          resultsEl.innerHTML = renderEmptyState('Search Unavailable', escapeHtml(err instanceof Error ? err.message : 'Error'));
+          if (seq !== activeSeq) return;
+          renderErrorWithRetry('Search Unavailable', formatErrorMessage(err));
         }
         return;
       }
 
       /* scope === 'users' */
-      if (!q) {
-        if (summaryEl) summaryEl.textContent = 'Enter a User ID or username to look up a player profile.';
+      if (!state.q) {
+        if (summaryEl) summaryEl.textContent = 'Enter a username (2+ characters) or numeric user ID.';
         resultsEl.innerHTML = renderEmptyState(
           'Search People',
-          'Type a user ID (e.g. <code>1</code>) in the search box above to inspect their profile, avatar, and experiences.',
+          'Search by username or numeric ID above to view profiles, avatars, and badges, or visit <a href="/users/friends" style="color:var(--color-content-link)">Friends</a>.',
         );
         return;
       }
 
       try {
-        const profile = await AccountApi.getPublicProfile(q);
-        if (summaryEl) summaryEl.textContent = `Found user profile for "${q}"`;
-        resultsEl.innerHTML = `
-          <a href="/users/${encodeURIComponent(String(profile.id))}/profile" class="rbx-panel" style="display:flex;align-items:center;gap:16px;max-width:480px">
-            <div class="rbx-friend-avatar" style="width:64px;height:64px">
-              
-            </div>
-            <div>
-              <strong style="font-size:16px">${escapeHtml(profile.displayName || profile.name)}</strong>
-              <div style="font-size:13px;color:var(--rbx-text-muted)">@${escapeHtml(profile.name)} · ID #${profile.id}</div>
-              <div style="font-size:12px;color:var(--rbx-text-secondary);margin-top:4px">${escapeHtml(profile.bio || profile.description || 'Roblox Player')}</div>
-            </div>
-          </a>
-        `;
-      } catch {
-        if (summaryEl) summaryEl.textContent = `No exact user profile matched "${q}"`;
-        resultsEl.innerHTML = renderEmptyState(
-          'No Users Found',
-          `No player matched "${escapeHtml(q)}". Try searching by numeric user ID or visit <a href="/users/friends" style="color:var(--color-content-link)">Friends</a>.`,
-        );
+        const users: UserSearchItem[] = [];
+        const isNumericId = /^\d+$/.test(state.q);
+
+        if (isNumericId) {
+          try {
+            const p = await AccountApi.getPublicProfile(state.q);
+            users.push({
+              id: p.id,
+              name: p.name,
+              displayName: p.displayName || p.name,
+              thumbnail: p.thumbnail,
+              bio: p.bio || p.description,
+            });
+          } catch {
+            /* fall through to keyword search if >= 2 digits */
+          }
+        }
+
+        if (state.q.length >= 2) {
+          try {
+            const sr = await apiFetch<{ data?: UserSearchItem[] }>(
+              `/roblox/account/users/search?keyword=${encodeURIComponent(state.q)}&limit=25`,
+            );
+            for (const row of sr.data || []) {
+              if (!users.some((u) => u.id === row.id)) users.push(row);
+            }
+          } catch (err) {
+            if (users.length === 0) throw err;
+          }
+        } else if (users.length === 0) {
+          if (summaryEl) summaryEl.textContent = 'Type at least 2 characters or a numeric user ID.';
+          resultsEl.innerHTML = renderEmptyState(
+            'Query Too Short',
+            'Username search requires at least 2 characters. Enter a numeric ID for exact lookup.',
+          );
+          return;
+        }
+
+        if (seq !== activeSeq) return;
+        if (summaryEl) {
+          summaryEl.textContent = `Found ${users.length} player${users.length === 1 ? '' : 's'} matching "${state.q}"`;
+        }
+        if (users.length === 0) {
+          resultsEl.innerHTML = renderEmptyState(
+            'No People Found',
+            `No player matched "${escapeHtml(state.q)}". Try another username or visit <a href="/users/friends" style="color:var(--color-content-link)">Friends</a>.`,
+          );
+          return;
+        }
+        const presenceMap = await fetchPresenceMap(users.map((u) => u.id));
+        if (seq !== activeSeq) return;
+        resultsEl.innerHTML = `<div class="rbx-search-people-grid">${users.map((u) => renderPersonCard(u, presenceMap.get(u.id))).join('')}</div>`;
+      } catch (err) {
+        if (seq !== activeSeq) return;
+        renderErrorWithRetry('Search Unavailable', formatErrorMessage(err));
       }
     }
 
     form?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const q = (input?.value || '').trim();
-      const url = new URL(window.location.href);
-      if (q) url.searchParams.set('q', q);
-      else url.searchParams.delete('q');
-      window.history.replaceState({}, '', url.toString());
-      void runSearch(q);
+      state.q = (input?.value || '').trim();
+      state.offset = 0;
+      state.cursor = '';
+      state.cursorStack = [];
+      syncUrl();
+      void runSearch();
     });
 
-    void runSearch(initialQ);
+    refreshLiveBtn?.addEventListener('click', () => {
+      void runSearch();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      e.preventDefault();
+      input?.focus();
+      input?.select();
+    });
+
+    let livePollTimer: number | null = null;
+    if (scope === 'experiences') {
+      livePollTimer = window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          void fetchLiveRooms();
+        }
+      }, 25_000);
+      window.addEventListener('pagehide', () => {
+        if (livePollTimer !== null) {
+          window.clearInterval(livePollTimer);
+          livePollTimer = null;
+        }
+      });
+    }
+
+    renderControls();
+    syncTabLinks();
+    void runSearch();
   </script>
 </Shell>

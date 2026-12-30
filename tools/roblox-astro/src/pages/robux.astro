@@ -46,27 +46,192 @@ const premiumTiers = [
   },
 ];
 ---
-<Shell title="Buy Robux" activePath="/robux">
-  <div class="rbx-page-header">
+<Shell title="Robux & Economy" activePath="/robux">
+  <div class="rbx-page-header rbx-eco-header">
     <div>
-      <h1 class="rbx-page-title">Buy Robux</h1>
-      <p style="margin:4px 0 0;color:var(--rbx-text-muted);font-size:14px">
-        Robux allows you to purchase upgrades for your avatar or buy special abilities in experiences.
+      <h1 class="rbx-page-title">Robux &amp; Economy</h1>
+      <p class="rbx-eco-subtitle">
+        Manage your Robux balance, Tickets (Tix) exchange, recent ledger activity, active Marketplace listings, and pending payouts.
       </p>
     </div>
-    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-      <div class="rbx-panel" style="padding:8px 14px;display:flex;align-items:center;gap:8px">
-        <span style="font-size:12px;color:var(--rbx-text-muted);font-weight:600">Current Balance</span>
-        <strong id="robux-live-balance" style="font-size:16px">— R$</strong>
+    <div class="rbx-eco-header-actions">
+      <div class="rbx-eco-chip" aria-live="polite">
+        <OfficialIcon name="robux-gold" size={16} />
+        <span class="rbx-eco-chip-label">Robux</span>
+        <strong id="robux-live-balance" class="rbx-eco-chip-val">— R$</strong>
       </div>
+      <a href="/tix" class="rbx-eco-chip rbx-eco-chip--link" aria-live="polite">
+        <span class="rbx-eco-tix-dot" aria-hidden="true">T</span>
+        <span class="rbx-eco-chip-label">Tix</span>
+        <strong id="robux-live-tix" class="rbx-eco-chip-val">—</strong>
+      </a>
+      <button type="button" id="robux-refresh-btn" class="rbx-btn rbx-btn-sm">Refresh</button>
       <a href="/redeem" class="rbx-btn rbx-btn-sm">Redeem Gift Card</a>
       <a href="/transactions" class="rbx-btn rbx-btn-sm">Transactions</a>
     </div>
   </div>
 
-  <div class="rbx-alert rbx-alert-info" style="margin-bottom:20px;font-size:13px">
-    Your Robux balance is synced across Marketplace, Avatar Editor, and Trading.
+  <div id="robux-auth-banner" class="rbx-eco-banner" hidden>
+    <span>Sign in to view your live Robux balance, Tix wallet, ledger entries, and pending payouts.</span>
+    <a href="/login?next=/robux" class="rbx-btn rbx-btn-primary rbx-btn-sm">Sign In</a>
   </div>
+
+  <section class="rbx-section" aria-label="Economy Overview">
+    <div class="rbx-eco-kpi-grid">
+      <article class="rbx-eco-kpi">
+        <div class="rbx-eco-kpi-top">
+          <span class="rbx-eco-kpi-label">Available Balance</span>
+          <OfficialIcon name="robux-gold" size={18} />
+        </div>
+        <div id="kpi-robux-balance" class="rbx-eco-kpi-value">— R$</div>
+        <div id="kpi-robux-updated" class="rbx-eco-kpi-meta">Synced across Marketplace, Avatar &amp; Trading</div>
+      </article>
+
+      <article class="rbx-eco-kpi">
+        <div class="rbx-eco-kpi-top">
+          <span class="rbx-eco-kpi-label">Tickets (Tix) Wallet</span>
+          <span id="kpi-tix-daily-badge" class="rbx-eco-badge rbx-eco-badge--neutral">Checking…</span>
+        </div>
+        <div id="kpi-tix-balance" class="rbx-eco-kpi-value">— Tix</div>
+        <div class="rbx-eco-kpi-meta">
+          <span id="kpi-tix-rate">Rate: — Tix = 1 R$</span>
+          &middot; <a href="/tix" class="rbx-eco-inline-link">Exchange &amp; Daily</a>
+        </div>
+      </article>
+
+      <article class="rbx-eco-kpi">
+        <div class="rbx-eco-kpi-top">
+          <span class="rbx-eco-kpi-label">Lifetime Flow</span>
+          <a href="/transactions" class="rbx-eco-inline-link">Ledger &rarr;</a>
+        </div>
+        <div id="kpi-flow-net" class="rbx-eco-kpi-value">+— / -—</div>
+        <div id="kpi-flow-meta" class="rbx-eco-kpi-meta">Incoming vs. outgoing Robux units</div>
+      </article>
+
+      <article class="rbx-eco-kpi">
+        <div class="rbx-eco-kpi-top">
+          <span class="rbx-eco-kpi-label">Pending Payouts &amp; Offers</span>
+          <a href="/trades" class="rbx-eco-inline-link">Trades &rarr;</a>
+        </div>
+        <div id="kpi-pending-robux" class="rbx-eco-kpi-value">— R$</div>
+        <div id="kpi-pending-meta" class="rbx-eco-kpi-meta">Pending trade Robux &amp; ungranted receipts</div>
+      </article>
+    </div>
+  </section>
+
+  <section class="rbx-section" aria-label="Quick Economy Links">
+    <div class="rbx-eco-quick-grid">
+      <a href="/tix" class="rbx-eco-quick-card">
+        <div class="rbx-eco-quick-head">
+          <span class="rbx-eco-quick-title">Tix-to-Robux Exchange</span>
+          <span id="eco-weekend-badge" class="rbx-eco-badge rbx-eco-badge--accent" hidden>2x Weekend</span>
+        </div>
+        <p id="eco-tix-desc" class="rbx-eco-quick-desc">
+          Claim your daily streak Tix and convert Tix directly into Robux with idempotent receipts.
+        </p>
+        <span class="rbx-eco-quick-cta">Open Tix Exchange &rarr;</span>
+      </a>
+
+      <a href="/redeem" class="rbx-eco-quick-card">
+        <div class="rbx-eco-quick-head">
+          <span class="rbx-eco-quick-title">Redeem Gift Card</span>
+          <span class="rbx-eco-badge rbx-eco-badge--success">Instant</span>
+        </div>
+        <p class="rbx-eco-quick-desc">
+          Have a Roblox gift card PIN? Redeem it directly to credit your account balance or browse gift cards.
+        </p>
+        <span class="rbx-eco-quick-cta">Redeem Code &rarr;</span>
+      </a>
+
+      <a href="/transactions" class="rbx-eco-quick-card">
+        <div class="rbx-eco-quick-head">
+          <span class="rbx-eco-quick-title">Transactions &amp; Receipts</span>
+          <span class="rbx-eco-badge rbx-eco-badge--neutral">Audit</span>
+        </div>
+        <p class="rbx-eco-quick-desc">
+          Filter purchases, sales, grants, P2P trades, and Tix conversions with cursor pagination and totals.
+        </p>
+        <span class="rbx-eco-quick-cta">View Full Ledger &rarr;</span>
+      </a>
+    </div>
+  </section>
+
+  <section class="rbx-section" aria-label="Recent Ledger Entries">
+    <div class="rbx-section-head rbx-eco-section-head">
+      <div>
+        <h2 class="rbx-section-title">Recent Ledger Entries</h2>
+        <p class="rbx-eco-section-sub">Live feed from your Robux market ledger.</p>
+      </div>
+      <div class="rbx-eco-filters" role="group" aria-label="Filter ledger entries">
+        <button type="button" class="rbx-eco-pill is-active" aria-pressed="true" data-ledger-type="all">All</button>
+        <button type="button" class="rbx-eco-pill" aria-pressed="false" data-ledger-type="trade_credit">Sales</button>
+        <button type="button" class="rbx-eco-pill" aria-pressed="false" data-ledger-type="trade_debit">Purchases</button>
+        <button type="button" class="rbx-eco-pill" aria-pressed="false" data-ledger-type="grant">Grants</button>
+        <button type="button" class="rbx-eco-pill" aria-pressed="false" data-ledger-type="p2p_credit">P2P In</button>
+        <button type="button" class="rbx-eco-pill" aria-pressed="false" data-ledger-type="p2p_debit">P2P Out</button>
+      </div>
+    </div>
+
+    <div class="rbx-eco-panel">
+      <div class="rbx-eco-table-wrap">
+        <table class="rbx-eco-table">
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th>Reference</th>
+              <th class="is-num">Delta</th>
+              <th class="is-num">Balance After</th>
+              <th class="is-num">Date (UTC)</th>
+            </tr>
+          </thead>
+          <tbody id="robux-ledger-body">
+            <tr><td colspan="5" class="rbx-eco-empty">Loading ledger entries…</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="rbx-eco-panel-foot">
+        <span id="robux-ledger-status" class="rbx-eco-muted">Showing latest entries</span>
+        <a href="/transactions" class="rbx-see-all">See all transactions &rarr;</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="rbx-section" aria-label="Listings and Pending Payouts">
+    <div class="rbx-eco-two-col">
+      <div class="rbx-eco-panel">
+        <div class="rbx-eco-panel-head">
+          <div>
+            <h2 class="rbx-section-title">Active Marketplace Listings</h2>
+            <p class="rbx-eco-section-sub">Live items currently listed in the economy.</p>
+          </div>
+          <div class="rbx-eco-head-controls">
+            <select id="robux-listings-sort" class="rbx-eco-select" aria-label="Sort active listings">
+              <option value="newest">Newest</option>
+              <option value="price_asc">Price: Low</option>
+              <option value="price_desc">Price: High</option>
+            </select>
+            <a href="/catalog" class="rbx-see-all">Catalog &rarr;</a>
+          </div>
+        </div>
+        <div id="robux-active-listings" class="rbx-eco-list">
+          <div class="rbx-eco-empty">Loading active listings…</div>
+        </div>
+      </div>
+
+      <div class="rbx-eco-panel">
+        <div class="rbx-eco-panel-head">
+          <div>
+            <h2 class="rbx-section-title">Pending Payouts &amp; Receipts</h2>
+            <p class="rbx-eco-section-sub">Ungranted receipts and pending inbound trade offers.</p>
+          </div>
+          <a href="/trades" class="rbx-see-all">Trades &rarr;</a>
+        </div>
+        <div id="robux-pending-receipts" class="rbx-eco-list">
+          <div class="rbx-eco-empty">Loading pending receipts…</div>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <section class="rbx-section">
     <div class="rbx-section-head">
@@ -82,7 +247,7 @@ const premiumTiers = [
             <OfficialAsset id="robux-130" width={26} height={28} alt="Robux" />
             <span>{pack.amount.toLocaleString()}</span>
           </div>
-          <div class="rbx-robux-bonus" style="display:flex;align-items:center;justify-content:center;gap:6px">
+          <div class="rbx-robux-bonus">
             <OfficialAsset id="ten-percent-more" width={20} height={20} alt="" />
             <span>+{pack.bonus.toLocaleString()} Bonus with Premium</span>
           </div>
@@ -103,7 +268,7 @@ const premiumTiers = [
 
   <section class="rbx-section">
     <div class="rbx-section-head">
-      <h2 class="rbx-section-title" style="display:flex;align-items:center;gap:8px">
+      <h2 class="rbx-section-title rbx-eco-prem-title">
         <OfficialAsset id="premium-120" width={26} height={26} alt="Roblox Premium" />
         <span>Subscribe to Roblox Premium</span>
       </h2>
@@ -111,15 +276,16 @@ const premiumTiers = [
     <div class="rbx-prem-grid">
       {premiumTiers.map((tier) => (
         <article class={`rbx-prem-card${tier.featured ? ' rbx-prem-card--featured' : ''}`}>
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-            <h3 style="margin:0;font-size:18px;font-weight:700">{tier.name}</h3>
-            {tier.featured && <span class="rbx-robux-badge" style="position:static">Recommended</span>}
+          <div class="rbx-prem-card-head">
+            <h3 class="rbx-prem-name">{tier.name}</h3>
+            {tier.featured && <span class="rbx-robux-badge rbx-robux-badge--inline">Recommended</span>}
           </div>
-          <div style="font-size:24px;font-weight:700;margin:10px 0 4px;display:flex;align-items:center;gap:6px">
+          <div class="rbx-prem-monthly">
             <OfficialIcon name="robux-gold" size={20} />
-            <span>{tier.monthly.toLocaleString()}</span> <span style="font-size:13px;font-weight:500;color:var(--rbx-text-muted)">/ month</span>
+            <span>{tier.monthly.toLocaleString()}</span>
+            <span class="rbx-prem-per">/ month</span>
           </div>
-          <div style="font-size:14px;font-weight:600;color:var(--color-content-link);margin-bottom:12px">{tier.price}</div>
+          <div class="rbx-prem-price">{tier.price}</div>
           <ul class="rbx-prem-perks">
             {tier.perks.map((perk) => (
               <li>{perk}</li>
@@ -127,8 +293,7 @@ const premiumTiers = [
           </ul>
           <button
             type="button"
-            class="rbx-btn rbx-btn-primary rbx-robux-select-btn"
-            style="width:100%;margin-top:auto"
+            class="rbx-btn rbx-btn-primary rbx-robux-select-btn rbx-prem-btn"
             data-pack-id={tier.id}
             data-pack-amount={`${tier.monthly} / mo`}
             data-pack-price={tier.price}
@@ -141,10 +306,469 @@ const premiumTiers = [
   </section>
 
   <Modal id="robux-checkout-modal" title="Package Preview">
-    <div id="robux-checkout-body" style="display:flex;flex-direction:column;gap:12px;font-size:14px"></div>
+    <div id="robux-checkout-body" class="rbx-eco-modal-body"></div>
   </Modal>
 
-  <style>
+  <style is:global>
+    .rbx-eco-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-eco-subtitle {
+      margin: 4px 0 0;
+      color: var(--rbx-text-muted);
+      font-size: 14px;
+      max-width: 680px;
+    }
+
+    .rbx-eco-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-eco-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: var(--rbx-radius-md, 8px);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text);
+      font-size: 13px;
+      text-decoration: none;
+    }
+
+    .rbx-eco-chip--link:hover {
+      border-color: var(--rbx-accent);
+      background: var(--rbx-surface-hover, var(--rbx-surface));
+    }
+
+    .rbx-eco-chip-label {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      font-weight: 600;
+    }
+
+    .rbx-eco-chip-val {
+      font-size: 14px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rbx-eco-tix-dot {
+      display: inline-grid;
+      place-items: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #f59e0b;
+      color: #111827;
+      font-size: 11px;
+      font-weight: 800;
+      line-height: 1;
+    }
+
+    .rbx-eco-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+      padding: 12px 16px;
+      border-radius: var(--rbx-radius-md, 8px);
+      border: 1px solid var(--rbx-border-strong, var(--rbx-border));
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text);
+      font-size: 13px;
+    }
+
+    .rbx-eco-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+
+    .rbx-eco-kpi {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 16px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-lg);
+      background: var(--rbx-surface-raised);
+      box-shadow: var(--rbx-shadow-sm);
+    }
+
+    .rbx-eco-kpi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .rbx-eco-kpi-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--rbx-text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .rbx-eco-kpi-value {
+      font-size: 24px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--rbx-text);
+    }
+
+    .rbx-eco-kpi-meta {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-eco-inline-link {
+      color: var(--color-content-link);
+      font-size: 12px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+
+    .rbx-eco-inline-link:hover {
+      text-decoration: underline;
+    }
+
+    .rbx-eco-quick-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+    }
+
+    .rbx-eco-quick-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 16px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-lg);
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text);
+      text-decoration: none;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+
+    .rbx-eco-quick-card:hover {
+      border-color: var(--rbx-accent);
+      transform: translateY(-1px);
+    }
+
+    .rbx-eco-quick-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .rbx-eco-quick-title {
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .rbx-eco-quick-desc {
+      margin: 0;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+      line-height: 1.4;
+    }
+
+    .rbx-eco-quick-cta {
+      margin-top: auto;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--color-content-link);
+    }
+
+    .rbx-eco-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+
+    .rbx-eco-badge--neutral {
+      background: var(--rbx-surface);
+      color: var(--rbx-text-secondary);
+      border: 1px solid var(--rbx-border);
+    }
+
+    .rbx-eco-badge--success {
+      background: rgba(16, 185, 129, 0.14);
+      color: #047857;
+    }
+
+    .rbx-eco-badge--warn {
+      background: rgba(245, 158, 11, 0.16);
+      color: #b45309;
+    }
+
+    .rbx-eco-badge--danger {
+      background: rgba(239, 68, 68, 0.14);
+      color: #b91c1c;
+    }
+
+    .rbx-eco-badge--accent {
+      background: var(--rbx-accent);
+      color: #ffffff;
+    }
+
+    .rbx-eco-section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-eco-section-sub {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-eco-filters {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-eco-pill {
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .rbx-eco-pill:hover {
+      border-color: var(--rbx-border-strong, var(--rbx-accent));
+      color: var(--rbx-text);
+    }
+
+    .rbx-eco-pill.is-active {
+      background: var(--rbx-accent);
+      border-color: var(--rbx-accent);
+      color: #ffffff;
+    }
+
+    .rbx-eco-panel {
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-lg);
+      background: var(--rbx-surface-raised);
+      overflow: hidden;
+    }
+
+    .rbx-eco-panel-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--rbx-border);
+    }
+
+    .rbx-eco-head-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-eco-select {
+      padding: 4px 8px;
+      border-radius: var(--rbx-radius-md, 8px);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      color: var(--rbx-text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .rbx-eco-select:focus-visible {
+      outline: 2px solid var(--rbx-accent);
+      outline-offset: 1px;
+    }
+
+    .rbx-eco-panel-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 16px;
+      border-top: 1px solid var(--rbx-border);
+      font-size: 12px;
+    }
+
+    .rbx-eco-muted {
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-eco-table-wrap {
+      overflow-x: auto;
+    }
+
+    .rbx-eco-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    .rbx-eco-table th {
+      text-align: left;
+      padding: 10px 14px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--rbx-text-muted);
+      background: var(--rbx-surface);
+      border-bottom: 1px solid var(--rbx-border);
+      white-space: nowrap;
+    }
+
+    .rbx-eco-table td {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--rbx-border);
+      color: var(--rbx-text);
+      vertical-align: middle;
+    }
+
+    .rbx-eco-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .rbx-eco-table .is-num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .rbx-eco-delta-pos {
+      color: #059669;
+      font-weight: 700;
+    }
+
+    .rbx-eco-delta-neg {
+      color: #dc2626;
+      font-weight: 700;
+    }
+
+    .rbx-eco-two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+    }
+
+    .rbx-eco-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .rbx-eco-list-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--rbx-border);
+      color: var(--rbx-text);
+      text-decoration: none;
+      font-size: 13px;
+    }
+
+    .rbx-eco-list-row:last-child {
+      border-bottom: none;
+    }
+
+    a.rbx-eco-list-row:hover {
+      background: var(--rbx-surface);
+    }
+
+    .rbx-eco-list-main {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .rbx-eco-list-title {
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .rbx-eco-list-meta {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-eco-list-right {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 2px;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rbx-eco-price-val {
+      font-weight: 700;
+      font-size: 14px;
+    }
+
+    .rbx-eco-empty {
+      padding: 20px 16px;
+      text-align: center;
+      color: var(--rbx-text-muted);
+      font-size: 13px;
+    }
+
+    .rbx-eco-modal-body {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      font-size: 14px;
+    }
+
+    .rbx-eco-modal-actions {
+      display: flex;
+      gap: 8px;
+      justify-content: flex-end;
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+
     .rbx-robux-grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -175,6 +799,10 @@ const premiumTiers = [
       font-weight: 700;
     }
 
+    .rbx-robux-badge--inline {
+      position: static;
+    }
+
     .rbx-robux-amount {
       display: flex;
       align-items: center;
@@ -183,19 +811,11 @@ const premiumTiers = [
       font-weight: 700;
     }
 
-    .rbx-robux-hex {
-      display: inline-grid;
-      place-items: center;
-      width: 30px;
-      height: 30px;
-      border-radius: 8px;
-      background: var(--rbx-surface);
-      border: 1px solid var(--rbx-border-strong);
-      font-size: 12px;
-      font-weight: 700;
-    }
-
     .rbx-robux-bonus {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
       font-size: 12px;
       font-weight: 600;
       color: var(--color-system-success);
@@ -205,6 +825,12 @@ const premiumTiers = [
       font-size: 18px;
       font-weight: 700;
       margin: 4px 0 8px;
+    }
+
+    .rbx-eco-prem-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
     }
 
     .rbx-prem-grid {
@@ -227,6 +853,41 @@ const premiumTiers = [
       box-shadow: 0 0 0 1px var(--rbx-accent);
     }
 
+    .rbx-prem-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .rbx-prem-name {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+    }
+
+    .rbx-prem-monthly {
+      font-size: 24px;
+      font-weight: 700;
+      margin: 10px 0 4px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .rbx-prem-per {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-prem-price {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--color-content-link);
+      margin-bottom: 12px;
+    }
+
     .rbx-prem-perks {
       margin: 0 0 18px;
       padding-left: 18px;
@@ -236,35 +897,528 @@ const premiumTiers = [
       font-size: 13px;
       color: var(--rbx-text-secondary);
     }
+
+    .rbx-prem-btn {
+      width: 100%;
+      margin-top: auto;
+    }
+
+    /* Dark mode parity */
+    :root[data-theme='dark'] .rbx-eco-chip,
+    :root[data-theme='dark'] .rbx-eco-kpi,
+    :root[data-theme='dark'] .rbx-eco-quick-card,
+    :root[data-theme='dark'] .rbx-eco-panel,
+    :root[data-theme='dark'] .rbx-eco-banner,
+    :root[data-theme='dark'] .rbx-robux-card,
+    :root[data-theme='dark'] .rbx-prem-card {
+      background: var(--rbx-surface-raised);
+      border-color: var(--rbx-border);
+      color: var(--rbx-text);
+    }
+
+    :root[data-theme='dark'] .rbx-eco-chip--link:hover,
+    :root[data-theme='dark'] .rbx-eco-quick-card:hover {
+      background: var(--rbx-surface);
+      border-color: var(--rbx-accent);
+    }
+
+    :root[data-theme='dark'] .rbx-eco-table th {
+      background: var(--rbx-surface);
+      color: var(--rbx-text-muted);
+      border-bottom-color: var(--rbx-border);
+    }
+
+    :root[data-theme='dark'] .rbx-eco-table td,
+    :root[data-theme='dark'] .rbx-eco-list-row,
+    :root[data-theme='dark'] .rbx-eco-panel-head,
+    :root[data-theme='dark'] .rbx-eco-panel-foot {
+      border-color: var(--rbx-border);
+    }
+
+    :root[data-theme='dark'] a.rbx-eco-list-row:hover {
+      background: var(--rbx-surface);
+    }
+
+    :root[data-theme='dark'] .rbx-eco-pill {
+      background: var(--rbx-surface);
+      border-color: var(--rbx-border);
+      color: var(--rbx-text-secondary);
+    }
+
+    :root[data-theme='dark'] .rbx-eco-select {
+      background: var(--rbx-surface);
+      border-color: var(--rbx-border);
+      color: var(--rbx-text);
+    }
+
+    :root[data-theme='dark'] .rbx-eco-pill.is-active {
+      background: var(--rbx-accent);
+      border-color: var(--rbx-accent);
+      color: #ffffff;
+    }
+
+    :root[data-theme='dark'] .rbx-eco-badge--success {
+      background: rgba(16, 185, 129, 0.22);
+      color: #6ee7b7;
+    }
+
+    :root[data-theme='dark'] .rbx-eco-badge--warn {
+      background: rgba(245, 158, 11, 0.22);
+      color: #fcd34d;
+    }
+
+    :root[data-theme='dark'] .rbx-eco-badge--danger {
+      background: rgba(239, 68, 68, 0.22);
+      color: #fca5a5;
+    }
+
+    :root[data-theme='dark'] .rbx-eco-badge--neutral {
+      background: var(--rbx-surface);
+      border-color: var(--rbx-border);
+      color: var(--rbx-text-secondary);
+    }
+
+    :root[data-theme='dark'] .rbx-eco-delta-pos {
+      color: #34d399;
+    }
+
+    :root[data-theme='dark'] .rbx-eco-delta-neg {
+      color: #f87171;
+    }
   </style>
 
   <script>
-    import { MarketApi, escapeHtml } from '../lib/api';
+    import {
+      MarketApi,
+      TixApi,
+      ApiError,
+      escapeHtml,
+      type MarketLedgerRow,
+      type MarketListing,
+    } from '../lib/api';
     import { requireTransactAccount } from '../lib/guest';
 
-    const balEl = document.getElementById('robux-live-balance');
+    interface PendingReceipt {
+      PurchaseId: string;
+      tradeId: number | null;
+      PlayerId: number;
+      PlaceIdWherePurchased: number;
+      ProductId: number;
+      CurrencySpent: number;
+      decision: string;
+    }
+
+    interface ExtendedTixConfig {
+      dailyGrantTix: number;
+      tixPerRobux: number;
+      minExchangeTix: number;
+      cycleDays?: number;
+      day10RobuxBonus?: number;
+      isWeekend?: boolean;
+      multiplier?: number;
+    }
+
+    const balChipEl = document.getElementById('robux-live-balance');
+    const tixChipEl = document.getElementById('robux-live-tix');
+    const authBannerEl = document.getElementById('robux-auth-banner');
+    const refreshBtn = document.getElementById('robux-refresh-btn') as HTMLButtonElement | null;
+
+    const kpiRobuxEl = document.getElementById('kpi-robux-balance');
+    const kpiRobuxUpdEl = document.getElementById('kpi-robux-updated');
+    const kpiTixEl = document.getElementById('kpi-tix-balance');
+    const kpiTixRateEl = document.getElementById('kpi-tix-rate');
+    const kpiTixDailyBadgeEl = document.getElementById('kpi-tix-daily-badge');
+    const kpiFlowNetEl = document.getElementById('kpi-flow-net');
+    const kpiFlowMetaEl = document.getElementById('kpi-flow-meta');
+    const kpiPendingEl = document.getElementById('kpi-pending-robux');
+    const kpiPendingMetaEl = document.getElementById('kpi-pending-meta');
+
+    const weekendBadgeEl = document.getElementById('eco-weekend-badge');
+    const tixDescEl = document.getElementById('eco-tix-desc');
+
+    const ledgerBodyEl = document.getElementById('robux-ledger-body');
+    const ledgerStatusEl = document.getElementById('robux-ledger-status');
+    const listingsEl = document.getElementById('robux-active-listings');
+    const listingsSortEl = document.getElementById('robux-listings-sort') as HTMLSelectElement | null;
+    const receiptsEl = document.getElementById('robux-pending-receipts');
+
     const modal = document.getElementById('robux-checkout-modal');
     const modalBody = document.getElementById('robux-checkout-body');
 
-    (async () => {
-      try {
-        const res = await MarketApi.balanceMe(1);
-        if (balEl) balEl.textContent = `${res.balanceUnits.toLocaleString()} R$`;
-      } catch {
-        if (balEl) balEl.textContent = 'Sign in to view';
-      }
-    })();
+    let currentLedgerType = 'all';
+    let currentListingsSort: 'newest' | 'price_asc' | 'price_desc' = 'newest';
+    let lastPendingUnits = 0;
+    let lastTriggerBtn: HTMLButtonElement | null = null;
 
-    document.getElementById('robux-checkout-modal-close')?.addEventListener('click', () => {
-      if (modal) modal.hidden = true;
+    function fmtNum(n: unknown): string {
+      const v = Number(n);
+      return Number.isFinite(v) ? v.toLocaleString() : '0';
+    }
+
+    function fmtUtc(iso: string | undefined | null): string {
+      if (!iso) return '—';
+      return iso.replace('T', ' ').replace('Z', '');
+    }
+
+    function entryTypeMeta(type: string): { label: string; cls: string } {
+      switch (type) {
+        case 'trade_credit':
+          return { label: 'Sale', cls: 'rbx-eco-badge--success' };
+        case 'trade_debit':
+          return { label: 'Purchase', cls: 'rbx-eco-badge--danger' };
+        case 'grant':
+          return { label: 'Grant', cls: 'rbx-eco-badge--accent' };
+        case 'p2p_credit':
+          return { label: 'P2P In', cls: 'rbx-eco-badge--success' };
+        case 'p2p_debit':
+          return { label: 'P2P Out', cls: 'rbx-eco-badge--warn' };
+        default:
+          return { label: type || 'Entry', cls: 'rbx-eco-badge--neutral' };
+      }
+    }
+
+    function renderLedgerRows(rows: MarketLedgerRow[], type: string): void {
+      if (!ledgerBodyEl) return;
+      if (!rows.length) {
+        const msg =
+          type === 'all'
+            ? 'No ledger entries recorded yet.'
+            : `No ledger entries found for "${escapeHtml(type)}".`;
+        ledgerBodyEl.innerHTML = `<tr><td colspan="5" class="rbx-eco-empty">${msg}</td></tr>`;
+        if (ledgerStatusEl) ledgerStatusEl.textContent = '0 entries shown';
+        return;
+      }
+      ledgerBodyEl.innerHTML = rows
+        .map((r) => {
+          const meta = entryTypeMeta(r.entryType);
+          const delta = Number(r.deltaUnits) || 0;
+          const deltaStr = `${delta > 0 ? '+' : ''}${delta.toLocaleString()} R$`;
+          const deltaCls = delta >= 0 ? 'rbx-eco-delta-pos' : 'rbx-eco-delta-neg';
+          const refParts: string[] = [];
+          if (r.tradeId) refParts.push(`Trade #${escapeHtml(String(r.tradeId))}`);
+          if (r.offerId) refParts.push(`Offer #${escapeHtml(String(r.offerId))}`);
+          if (!refParts.length && r.idempotencyKey) {
+            refParts.push(escapeHtml(r.idempotencyKey.slice(0, 24)));
+          }
+          const refText = refParts.length ? refParts.join(' · ') : `Ledger #${escapeHtml(String(r.ledgerId))}`;
+          return `
+            <tr>
+              <td><span class="rbx-eco-badge ${meta.cls}">${escapeHtml(meta.label)}</span></td>
+              <td>${refText}</td>
+              <td class="is-num ${deltaCls}">${escapeHtml(deltaStr)}</td>
+              <td class="is-num">${escapeHtml(fmtNum(r.balanceAfterUnits))} R$</td>
+              <td class="is-num rbx-eco-muted">${escapeHtml(fmtUtc(r.createdAt))}</td>
+            </tr>
+          `;
+        })
+        .join('');
+      if (ledgerStatusEl) {
+        ledgerStatusEl.textContent = `Showing latest ${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}`;
+      }
+    }
+
+    function renderListings(items: MarketListing[]): void {
+      if (!listingsEl) return;
+      if (!items.length) {
+        listingsEl.innerHTML = '<div class="rbx-eco-empty">No active Marketplace listings right now.</div>';
+        return;
+      }
+      listingsEl.innerHTML = items
+        .map((it) => {
+          const href = `/catalog/${encodeURIComponent(String(it.listingId))}`;
+          const limitedBadge = it.isLimited
+            ? '<span class="rbx-eco-badge rbx-eco-badge--warn">Limited</span>'
+            : '';
+          const stock =
+            it.quantityTotal > 0
+              ? `${fmtNum(it.quantityRemaining)} / ${fmtNum(it.quantityTotal)} left`
+              : 'Open stock';
+          return `
+            <a href="${href}" class="rbx-eco-list-row">
+              <div class="rbx-eco-list-main">
+                <span class="rbx-eco-list-title">${escapeHtml(it.title || it.itemKey || `Listing #${it.listingId}`)}</span>
+                <span class="rbx-eco-list-meta">
+                  ${limitedBadge}
+                  <span>${escapeHtml(it.category || it.itemType || 'item')}</span>
+                  <span>&middot; ${escapeHtml(stock)}</span>
+                </span>
+              </div>
+              <div class="rbx-eco-list-right">
+                <span class="rbx-eco-price-val">${escapeHtml(fmtNum(it.priceUnits))} R$</span>
+                <span class="rbx-eco-muted">${escapeHtml(it.status || 'active')}</span>
+              </div>
+            </a>
+          `;
+        })
+        .join('');
+    }
+
+    function renderPendingReceipts(receipts: PendingReceipt[], pendingTradeUnits: number): void {
+      if (!receiptsEl) return;
+      const parts: string[] = [];
+      if (pendingTradeUnits > 0) {
+        parts.push(`
+          <a href="/trades" class="rbx-eco-list-row">
+            <div class="rbx-eco-list-main">
+              <span class="rbx-eco-list-title">Pending Inbound Trade Offers</span>
+              <span class="rbx-eco-list-meta">
+                <span class="rbx-eco-badge rbx-eco-badge--warn">Pending</span>
+                <span>Awaiting accept or decline</span>
+              </span>
+            </div>
+            <div class="rbx-eco-list-right">
+              <span class="rbx-eco-price-val">${escapeHtml(fmtNum(pendingTradeUnits))} R$</span>
+              <span class="rbx-eco-muted">View Trades</span>
+            </div>
+          </a>
+        `);
+      }
+      if (receipts.length) {
+        for (const rc of receipts) {
+          parts.push(`
+            <div class="rbx-eco-list-row">
+              <div class="rbx-eco-list-main">
+                <span class="rbx-eco-list-title">Receipt ${escapeHtml(rc.PurchaseId || 'Pending')}</span>
+                <span class="rbx-eco-list-meta">
+                  <span class="rbx-eco-badge rbx-eco-badge--neutral">${escapeHtml(rc.decision || 'NotProcessedYet')}</span>
+                  <span>Product #${escapeHtml(String(rc.ProductId))}</span>
+                  <span>&middot; Place #${escapeHtml(String(rc.PlaceIdWherePurchased))}</span>
+                </span>
+              </div>
+              <div class="rbx-eco-list-right">
+                <span class="rbx-eco-price-val">${escapeHtml(fmtNum(rc.CurrencySpent))} R$</span>
+                <span class="rbx-eco-muted">Ungranted</span>
+              </div>
+            </div>
+          `);
+        }
+      }
+      if (!parts.length) {
+        receiptsEl.innerHTML =
+          '<div class="rbx-eco-empty">All caught up. No pending receipts or inbound Robux trade offers.</div>';
+        return;
+      }
+      receiptsEl.innerHTML = parts.join('');
+    }
+
+    async function loadLedger(type: string): Promise<void> {
+      if (!ledgerBodyEl) return;
+      ledgerBodyEl.innerHTML = '<tr><td colspan="5" class="rbx-eco-empty">Loading ledger entries…</td></tr>';
+      try {
+        const res = await MarketApi.transactions(type, 8);
+        if (res.summary) {
+          if (kpiFlowNetEl) {
+            kpiFlowNetEl.textContent = `+${fmtNum(res.summary.incomingUnits)} / -${fmtNum(res.summary.outgoingUnits)}`;
+          }
+          if (kpiFlowMetaEl) {
+            const net = (Number(res.summary.incomingUnits) || 0) - (Number(res.summary.outgoingUnits) || 0);
+            kpiFlowMetaEl.textContent = `Net flow: ${net >= 0 ? '+' : ''}${net.toLocaleString()} R$`;
+          }
+          lastPendingUnits = Number(res.summary.pendingUnits) || 0;
+        }
+        renderLedgerRows(res.transactions || [], type);
+      } catch (err) {
+        const is401 = err instanceof ApiError && err.status === 401;
+        const is429 = err instanceof ApiError && err.status === 429;
+        if (is401) {
+          ledgerBodyEl.innerHTML =
+            '<tr><td colspan="5" class="rbx-eco-empty">Sign in to inspect your Robux ledger history.</td></tr>';
+          if (ledgerStatusEl) ledgerStatusEl.textContent = 'Sign in required';
+        } else if (is429) {
+          ledgerBodyEl.innerHTML =
+            '<tr><td colspan="5" class="rbx-eco-empty">Rate limited. Please wait a moment and retry.</td></tr>';
+          if (ledgerStatusEl) ledgerStatusEl.textContent = 'Rate limited (429)';
+        } else {
+          ledgerBodyEl.innerHTML =
+            '<tr><td colspan="5" class="rbx-eco-empty">Unable to load ledger entries right now. <button type="button" class="rbx-btn rbx-btn-sm" id="robux-ledger-retry">Retry</button></td></tr>';
+          if (ledgerStatusEl) ledgerStatusEl.textContent = 'Unavailable';
+          document.getElementById('robux-ledger-retry')?.addEventListener('click', () => {
+            void loadLedger(currentLedgerType);
+          });
+        }
+      }
+    }
+
+    async function loadListings(): Promise<void> {
+      if (!listingsEl) return;
+      listingsEl.innerHTML = '<div class="rbx-eco-empty">Loading active listings…</div>';
+      try {
+        const res = await MarketApi.listListings({ sort: currentListingsSort, limit: 6 });
+        renderListings(res.listings || []);
+      } catch (err) {
+        const msg =
+          err instanceof ApiError && err.status === 429
+            ? 'Rate limited. Please wait a moment and retry.'
+            : 'Unable to load active listings right now.';
+        listingsEl.innerHTML =
+          `<div class="rbx-eco-empty">${msg} <button type="button" class="rbx-btn rbx-btn-sm" id="robux-listings-retry">Retry</button></div>`;
+        document.getElementById('robux-listings-retry')?.addEventListener('click', () => {
+          void loadListings();
+        });
+      }
+    }
+
+    async function loadPublicData(): Promise<void> {
+      const [tixCfgRes] = await Promise.allSettled([
+        TixApi.config() as Promise<ExtendedTixConfig>,
+        loadListings(),
+      ]);
+
+      if (tixCfgRes.status === 'fulfilled') {
+        const cfg = tixCfgRes.value;
+        if (kpiTixRateEl) {
+          kpiTixRateEl.textContent = `Rate: ${fmtNum(cfg.tixPerRobux)} Tix = 1 R$`;
+        }
+        if (weekendBadgeEl) {
+          weekendBadgeEl.hidden = !cfg.isWeekend;
+          if (cfg.isWeekend && cfg.multiplier) {
+            weekendBadgeEl.textContent = `${cfg.multiplier}x Weekend`;
+          }
+        }
+        if (tixDescEl) {
+          tixDescEl.textContent =
+            `Daily base grant ${fmtNum(cfg.dailyGrantTix)} Tix. Convert at ${fmtNum(cfg.tixPerRobux)} Tix per 1 R$ (min ${fmtNum(cfg.minExchangeTix)} Tix).`;
+        }
+      }
+    }
+
+    async function loadAccountData(): Promise<void> {
+      const [balRes, tixBalRes, pendingRes, inboundRes] = await Promise.allSettled([
+        MarketApi.balanceMe(1),
+        TixApi.balance(),
+        fetch('/roblox/market/receipts/pending?limit=10', {
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        }).then(async (r) => {
+          if (!r.ok) throw new ApiError(r.status, `HTTP ${r.status}`);
+          return (await r.json()) as { receipts?: PendingReceipt[] };
+        }),
+        MarketApi.inboundTradeCount(),
+      ]);
+
+      let sawAuthError = false;
+
+      if (balRes.status === 'fulfilled') {
+        const b = balRes.value;
+        const formatted = `${fmtNum(b.balanceUnits)} R$`;
+        if (balChipEl) balChipEl.textContent = formatted;
+        if (kpiRobuxEl) kpiRobuxEl.textContent = formatted;
+        if (kpiRobuxUpdEl) {
+          kpiRobuxUpdEl.textContent = b.updatedAt
+            ? `Updated ${fmtUtc(b.updatedAt)} UTC`
+            : 'Synced across Marketplace, Avatar & Trading';
+        }
+      } else {
+        if (balRes.reason instanceof ApiError && balRes.reason.status === 401) sawAuthError = true;
+        if (balChipEl) balChipEl.textContent = sawAuthError ? 'Sign in' : '— R$';
+        if (kpiRobuxEl) kpiRobuxEl.textContent = sawAuthError ? 'Sign in' : '— R$';
+      }
+
+      if (tixBalRes.status === 'fulfilled') {
+        const tb = tixBalRes.value;
+        if (tixChipEl) tixChipEl.textContent = fmtNum(tb.tix);
+        if (kpiTixEl) kpiTixEl.textContent = `${fmtNum(tb.tix)} Tix`;
+        if (kpiTixDailyBadgeEl) {
+          kpiTixDailyBadgeEl.textContent = tb.dailyAvailable ? 'Daily Ready' : 'Claimed Today';
+          kpiTixDailyBadgeEl.title = !tb.dailyAvailable && tb.nextClaimUtc
+            ? `Next claim: ${fmtUtc(tb.nextClaimUtc)} UTC`
+            : 'Claim your daily Tix reward';
+          kpiTixDailyBadgeEl.className = tb.dailyAvailable
+            ? 'rbx-eco-badge rbx-eco-badge--success'
+            : 'rbx-eco-badge rbx-eco-badge--neutral';
+        }
+      } else {
+        if (tixBalRes.reason instanceof ApiError && tixBalRes.reason.status === 401) sawAuthError = true;
+        if (tixChipEl) tixChipEl.textContent = sawAuthError ? 'Sign in' : '—';
+        if (kpiTixEl) kpiTixEl.textContent = sawAuthError ? 'Sign in' : '— Tix';
+        if (kpiTixDailyBadgeEl) {
+          kpiTixDailyBadgeEl.textContent = sawAuthError ? 'Sign in' : 'Unavailable';
+          kpiTixDailyBadgeEl.className = 'rbx-eco-badge rbx-eco-badge--neutral';
+        }
+      }
+
+      await loadLedger(currentLedgerType);
+
+      const pendingReceipts =
+        pendingRes.status === 'fulfilled' && Array.isArray(pendingRes.value.receipts)
+          ? pendingRes.value.receipts
+          : [];
+      const receiptTotal = pendingReceipts.reduce((sum, r) => sum + (Number(r.CurrencySpent) || 0), 0);
+      const inboundCount = inboundRes.status === 'fulfilled' ? Number(inboundRes.value.count) || 0 : 0;
+
+      if (sawAuthError) {
+        if (kpiPendingEl) kpiPendingEl.textContent = 'Sign in';
+        if (kpiPendingMetaEl) kpiPendingMetaEl.textContent = 'Sign in to view pending payouts';
+        if (receiptsEl) {
+          receiptsEl.innerHTML =
+            '<div class="rbx-eco-empty">Sign in to view pending receipts and inbound Robux trade offers.</div>';
+        }
+      } else {
+        const combined = lastPendingUnits + receiptTotal;
+        if (kpiPendingEl) kpiPendingEl.textContent = `${fmtNum(combined)} R$`;
+        if (kpiPendingMetaEl) {
+          kpiPendingMetaEl.textContent =
+            `${inboundCount} inbound ${inboundCount === 1 ? 'offer' : 'offers'} · ${pendingReceipts.length} ungranted ${pendingReceipts.length === 1 ? 'receipt' : 'receipts'}`;
+        }
+        renderPendingReceipts(pendingReceipts, lastPendingUnits);
+      }
+
+      if (authBannerEl) authBannerEl.hidden = !sawAuthError;
+    }
+
+    async function refreshAll(): Promise<void> {
+      if (refreshBtn) refreshBtn.disabled = true;
+      try {
+        await Promise.all([loadPublicData(), loadAccountData()]);
+      } finally {
+        if (refreshBtn) refreshBtn.disabled = false;
+      }
+    }
+
+    document.querySelectorAll<HTMLButtonElement>('[data-ledger-type]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextType = btn.dataset.ledgerType || 'all';
+        if (nextType === currentLedgerType) return;
+        currentLedgerType = nextType;
+        document.querySelectorAll<HTMLButtonElement>('[data-ledger-type]').forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        void loadLedger(currentLedgerType);
+      });
     });
+
+    listingsSortEl?.addEventListener('change', () => {
+      const val = listingsSortEl.value;
+      if (val === 'newest' || val === 'price_asc' || val === 'price_desc') {
+        currentListingsSort = val;
+        void loadListings();
+      }
+    });
+
+    refreshBtn?.addEventListener('click', () => {
+      void refreshAll();
+    });
+
+    function closeCheckoutModal(): void {
+      if (!modal || modal.hidden) return;
+      modal.hidden = true;
+      lastTriggerBtn?.focus();
+    }
+
+    document.getElementById('robux-checkout-modal-close')?.addEventListener('click', closeCheckoutModal);
     modal?.addEventListener('click', (e) => {
-      if (e.target === modal) modal.hidden = true;
+      if (e.target === modal) closeCheckoutModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && modal && !modal.hidden) closeCheckoutModal();
     });
 
     document.querySelectorAll<HTMLButtonElement>('.rbx-robux-select-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (!requireTransactAccount('purchase Robux or Roblox Premium')) return;
+        lastTriggerBtn = btn;
         const amount = btn.dataset.packAmount || '';
         const price = btn.dataset.packPrice || '';
         if (!modal || !modalBody) return;
@@ -272,10 +1426,12 @@ const premiumTiers = [
           <p style="margin:0">Selected package: <strong>${escapeHtml(amount)} Robux</strong> (${escapeHtml(price)}).</p>
           <p style="margin:0;color:var(--rbx-text-secondary)">
             Card checkout is currently unavailable. You can redeem a Gift Card code on the
-            <a href="/redeem" style="color:var(--color-content-link);font-weight:600">Redeem</a> page or inspect your balance ledger in
-            <a href="/transactions" style="color:var(--color-content-link);font-weight:600">Transactions</a>.
+            <a href="/redeem" class="rbx-eco-inline-link">Redeem</a> page, convert Tickets on the
+            <a href="/tix" class="rbx-eco-inline-link">Tix Exchange</a>, or inspect your balance ledger in
+            <a href="/transactions" class="rbx-eco-inline-link">Transactions</a>.
           </p>
-          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
+          <div class="rbx-eco-modal-actions">
+            <a href="/tix" class="rbx-btn rbx-btn-sm">Tix Exchange</a>
             <a href="/redeem" class="rbx-btn rbx-btn-primary rbx-btn-sm">Go to Redeem</a>
             <a href="/transactions" class="rbx-btn rbx-btn-sm">View Ledger</a>
           </div>
@@ -283,5 +1439,7 @@ const premiumTiers = [
         modal.hidden = false;
       });
     });
+
+    void refreshAll();
   </script>
 </Shell>

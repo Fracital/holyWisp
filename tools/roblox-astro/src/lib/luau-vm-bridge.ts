@@ -2483,6 +2483,9 @@ do
           end)
         end
         if inst:IsA('Tool') then
+          if rawget(inst, 'CanBeDropped') == nil then rawset(inst, 'CanBeDropped', true) end
+          if rawget(inst, 'RequiresHandle') == nil then rawset(inst, 'RequiresHandle', true) end
+          if rawget(inst, 'ManualActivationOnly') == nil then rawset(inst, 'ManualActivationOnly', false) end
           if rawget(inst, 'Activated') == nil then
             rawset(inst, 'Activated', { _listeners = {}, Connect = function(s, fn)
               local c = { Connected = true, connected = true, _fn = fn, fn = fn }
@@ -2503,7 +2506,19 @@ do
             if sig ~= nil then _fireSignal(sig) end
           end)
         end
-        if inst:IsA('Seat') then
+        if inst:IsA('SpawnLocation') then
+          if rawget(inst, 'Enabled') == nil then rawset(inst, 'Enabled', true) end
+          if rawget(inst, 'Neutral') == nil then rawset(inst, 'Neutral', true) end
+          if rawget(inst, 'Duration') == nil then rawset(inst, 'Duration', 10) end
+          if rawget(inst, 'AllowTeamChangeOnTouch') == nil then rawset(inst, 'AllowTeamChangeOnTouch', false) end
+        end
+        if inst:IsA('Seat') or inst:IsA('VehicleSeat') then
+          if inst:IsA('VehicleSeat') then
+            if rawget(inst, 'Throttle') == nil then rawset(inst, 'Throttle', 0) end
+            if rawget(inst, 'Steer') == nil then rawset(inst, 'Steer', 0) end
+            if rawget(inst, 'ThrottleFloat') == nil then rawset(inst, 'ThrottleFloat', 0) end
+            if rawget(inst, 'SteerFloat') == nil then rawset(inst, 'SteerFloat', 0) end
+          end
           rawset(inst, 'Sit', function(self, humanoid)
             if type(humanoid) ~= 'table' then return end
             local prevOcc = self.Occupant
@@ -2544,6 +2559,18 @@ do
           end
           if rawget(inst, 'CastShadow') == nil then
             rawset(inst, 'CastShadow', true)
+          end
+          if rawget(inst, 'Locked') == nil then
+            rawset(inst, 'Locked', false)
+          end
+          if rawget(inst, 'CanTouch') == nil then
+            rawset(inst, 'CanTouch', true)
+          end
+          if rawget(inst, 'CanQuery') == nil then
+            rawset(inst, 'CanQuery', true)
+          end
+          if rawget(inst, 'Massless') == nil then
+            rawset(inst, 'Massless', false)
           end
           local bc = rawget(inst, 'BrickColor')
           if bc ~= nil then
