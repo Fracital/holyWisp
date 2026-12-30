@@ -825,6 +825,166 @@ int hw_hnpm_self_update_cli(int argc, char **argv) {
 	return 0;
 }
 
+static int self_skip_auto_update_cmd(const char *cmd) {
+	if (!cmd || !cmd[0]) return 1;
+	static const char *const skip_cmds[] = {
+	    "update",  "self-update", "self-install",   "edge-update", "mcp",     "completion", "-c", "--config",
+	    "-t",      "-T",          "--check-config", "-v",          "--version", "version",  "-h", "--help",
+	};
+	for (size_t i = 0; i < sizeof(skip_cmds) / sizeof(skip_cmds[0]); i++) {
+		if (strcmp(cmd, skip_cmds[i]) == 0) return 1;
+	}
+	return 0;
+}
+
+static int self_read_small_file(const char *path, char *out, size_t cap) {
+	if (!path || !out || cap == 0) return -1;
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return -1;
+	ssize_t n = read(fd, out, cap - 1);
+	close(fd);
+	if (n <= 0) return -1;
+	out[n] = '\0';
+	while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == '\r' || out[n - 1] == ' ' || out[n - 1] == '\t')) {
+		out[--n] = '\0';
+	}
+	return (n > 0) ? 0 : -1;
+}
+
+static void self_write_small_file(const char *path, const char *text) {
+	if (!path || !text) return;
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0) return;
+	size_t len = strlen(text);
+	ssize_t wr1 = write(fd, text, len);
+	ssize_t wr2 = write(fd, "\n", 1);
+	(void)wr1;
+	(void)wr2;
+	close(fd);
+}
+
+/*
+ * Check GitHub Releases SHA256SUMS for a newer binary and transparently self-install + re-exec
+ * when the current platform's asset hash differs from ~/.cache/hnpm/installed-release-sha256.
+ * When force == 0, throttles remote checks to once per 60 seconds.
+ * When force == 1, bypasses the throttle (used before failing on unknown arguments).
+ * Non-fatal when offline or when HTTP != 200.
+ */
+int hw_hnpm_auto_update_and_reexec(int argc, char **argv, int force);
+int hw_hnpm_auto_update_and_reexec(int argc, char **argv, int force) {
+	if (argc < 2 || !argv || !argv[1]) return 0;
+	const char *disable = getenv("HOLYWISP_NO_AUTO_UPDATE");
+	if (disable && strcmp(disable, "1") == 0) return 0;
+	const char *reexeced = getenv("HOLYWISP_REEXECED");
+	if (reexeced && strcmp(reexeced, "1") == 0) return 0;
+	if (self_skip_auto_update_cmd(argv[1])) return 0;
+
+	const char *home = getenv("HOME");
+	if (!home || home[0] != '/') return 0;
+
+	const char *platform = self_current_platform();
+	const char *asset = self_platform_asset(platform);
+	if (!platform || !asset) return 0;
+
+	char cache_parent[512];
+	char cache_dir[544];
+	char stamp_path[600];
+	char sha_path[600];
+	if (snprintf(cache_parent, sizeof(cache_parent), "%s/.cache", home) >= (int)sizeof(cache_parent)) return 0;
+	if (snprintf(cache_dir, sizeof(cache_dir), "%s/.cache/hnpm", home) >= (int)sizeof(cache_dir)) return 0;
+	if (snprintf(stamp_path, sizeof(stamp_path), "%s/last-update-check", cache_dir) >= (int)sizeof(stamp_path)) {
+		return 0;
+	}
+	if (snprintf(sha_path, sizeof(sha_path), "%s/installed-release-sha256", cache_dir) >= (int)sizeof(sha_path)) {
+		return 0;
+	}
+
+	time_t now = time(NULL);
+	if (!force) {
+		struct stat st;
+		if (stat(stamp_path, &st) == 0 && now >= st.st_mtime && (now - st.st_mtime) < 60) {
+			return 0;
+		}
+	}
+
+	(void)mkdir(cache_parent, 0755);
+	(void)mkdir(cache_dir, 0755);
+
+	char now_buf[32];
+	snprintf(now_buf, sizeof(now_buf), "%lld", (long long)now);
+	self_write_small_file(stamp_path, now_buf);
+
+	const char *repo = getenv("HOLYWISP_REPO_SLUG");
+	const char *release_base = getenv("HOLYWISP_GITHUB_RELEASE_BASE");
+	if (!repo || !repo[0]) repo = "Fracital/holyWisp";
+	if (!release_base || !release_base[0]) release_base = "https://github.com";
+
+	char sums_url[512];
+	snprintf(sums_url, sizeof(sums_url), "%s/%s/releases/download/latest/SHA256SUMS", release_base, repo);
+
+	uint8_t *sums_buf = NULL;
+	size_t sums_len = 0;
+	long status = 0;
+	if (hw_hnpm_http_get_accept(sums_url, "text/plain", NULL, &sums_buf, &sums_len, &status) != 0 || status != 200 ||
+	    !sums_buf || sums_len == 0) {
+		free(sums_buf);
+		return 0;
+	}
+
+	char *sums_str = malloc(sums_len + 1);
+	if (!sums_str) {
+		free(sums_buf);
+		return 0;
+	}
+	memcpy(sums_str, sums_buf, sums_len);
+	sums_str[sums_len] = '\0';
+	free(sums_buf);
+
+	char remote_sha[65] = "";
+	int parsed = self_parse_sha256sums(sums_str, asset, remote_sha);
+	free(sums_str);
+	if (parsed != 0 || !remote_sha[0]) return 0;
+
+	char installed_sha[65] = "";
+	if (self_read_small_file(sha_path, installed_sha, sizeof(installed_sha)) == 0 &&
+	    strcmp(installed_sha, remote_sha) == 0) {
+		return 0;
+	}
+
+	char *install_argv[] = {(char *)"holywisp", (char *)"self-install", NULL};
+	if (hw_hnpm_self_install_cli(2, install_argv) != 0) {
+		return 0;
+	}
+
+	self_write_small_file(sha_path, remote_sha);
+	(void)setenv("HOLYWISP_REEXECED", "1", 1);
+
+	const char *hw_home_env = getenv("HOLYWISP_HOME");
+	char target_bin[640];
+	target_bin[0] = '\0';
+	if (hw_home_env && hw_home_env[0]) {
+		snprintf(target_bin, sizeof(target_bin), "%s/bin/holywisp-bin", hw_home_env);
+	} else {
+		snprintf(target_bin, sizeof(target_bin), "%s/.holywisp/bin/holywisp-bin", home);
+	}
+	if (access(target_bin, X_OK) != 0) {
+#if defined(__linux__)
+		ssize_t rl = readlink("/proc/self/exe", target_bin, sizeof(target_bin) - 1);
+		if (rl > 0) {
+			target_bin[rl] = '\0';
+		} else {
+			target_bin[0] = '\0';
+		}
+#else
+		target_bin[0] = '\0';
+#endif
+	}
+	if (target_bin[0] && access(target_bin, X_OK) == 0) {
+		execv(target_bin, argv);
+	}
+	return 0;
+}
+
 /*
  * Fast, throttled pre-launch update check before interactive CLI commands.
  * Checks at most once per hour (stamp at ~/.cache/hnpm/last-update-check)

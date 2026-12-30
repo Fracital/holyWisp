@@ -30,7 +30,7 @@ int hw_rbx_seed_dispatch(int argc, char **argv);
 int hw_mcp_run_stdio(FILE *in, FILE *out);
 int hw_ops_top(int argc, char **argv);
 int hw_hnpm_self_update_cli(int argc, char **argv);
-void hw_hnpm_maybe_auto_update(const char *subcmd);
+int hw_hnpm_auto_update_and_reexec(int argc, char **argv, int force);
 
 #include <errno.h>
 #include <limits.h>
@@ -236,7 +236,7 @@ static int handle_subcommand(int argc, char **argv) {
 		if (strcmp(argv[1], "mcp") == 0) {
 			return hw_mcp_run_stdio(stdin, stdout);
 		}
-		hw_hnpm_maybe_auto_update(argv[1]);
+		(void)hw_hnpm_auto_update_and_reexec(argc, argv, 0);
 		// Pure C11 backup and restic explorer CLI (`holywisp backup|backups ...`).
 		if (strcmp(argv[1], "backup") == 0 || strcmp(argv[1], "backups") == 0) {
 			return hw_backup_main(argc - 1, argv + 1);
@@ -274,7 +274,7 @@ static int handle_subcommand(int argc, char **argv) {
 	if (argc >= 2 && strcmp(argv[1], "-T") == 0) {
 		const char *path = (argc >= 3) ? argv[2] : "/etc/holywisp/holywisp.conf";
 		char nerr[512];
-		hw_nginx_config *nc = hw_nginx_config_load_file(path, nerr, sizeof(nerr));
+		hw_nginx_config *nc = hw_nginx_config_load_file_ex(path, 1, nerr, sizeof(nerr));
 		if (!nc) {
 			fprintf(stderr, "holywisp -T: %s\n", nerr);
 			return 1;
@@ -595,6 +595,9 @@ int main(int argc, char **argv) {
 	int r = hw_config_parse_args(&cfg, argc, argv, err, sizeof(err));
 	if (r > 0) return 0;
 	if (r < 0) {
+		if (!check && strncmp(err, "unexpected argument", 19) == 0) {
+			(void)hw_hnpm_auto_update_and_reexec(argc, argv, 1);
+		}
 		fprintf(stderr, "holywisp: %s\n", err);
 		if (check) return 1;
 		fprintf(stderr, "try '%s --help'\n", argv[0]);

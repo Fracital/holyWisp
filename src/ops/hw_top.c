@@ -26,15 +26,15 @@
 #include <unistd.h>
 
 #define HW_TOP_MAX_CORES       256
-#define HW_TOP_MAX_HIST        64
+#define HW_TOP_MAX_HIST        512
 #define HW_TOP_MAX_DISKS       8
 #define HW_TOP_MAX_DISKSTATS   64
 #define HW_TOP_MAX_NICS        32
 #define HW_TOP_MAX_CONTAINERS  64
 #define HW_TOP_MAX_LOBBIES     64
 #define HW_TOP_MAX_PROCS       1024
+#define HW_TOP_MAX_ROWS        (HW_TOP_MAX_PROCS + HW_TOP_MAX_CONTAINERS + HW_TOP_MAX_LOBBIES)
 #define HW_TOP_UID_CACHE       128
-#define HW_TOP_BUF_CAP         (256 * 1024)
 #define HW_TOP_HTTP_BUF        16384
 #define HW_TOP_HTTP_TIMEOUT_MS 80
 
@@ -42,29 +42,37 @@
 #define HW_TOP_MAX_INTERVAL_MS 5000
 #define HW_TOP_DEF_INTERVAL_MS 1000
 
-/* UTF-8 box drawing / meter / braille sequences written in plain ASCII escapes. */
-#define BOX_TL_U  "\xe2\x95\xad" /* rounded top-left */
-#define BOX_TR_U  "\xe2\x95\xae" /* rounded top-right */
-#define BOX_BL_U  "\xe2\x95\xb0" /* rounded bottom-left */
-#define BOX_BR_U  "\xe2\x95\xaf" /* rounded bottom-right */
-#define BOX_H_U   "\xe2\x94\x80" /* horizontal */
-#define BOX_V_U   "\xe2\x94\x82" /* vertical */
-#define BAR_ON_U  "\xe2\x96\x88" /* full block */
-#define BAR_OFF_U "\xe2\x96\x91" /* light shade */
+/* UTF-8 rounded box drawing and meter glyphs as plain ASCII hex escapes. */
+#define BOX_TL_U  "\xe2\x95\xad" /* U+256D rounded top-left */
+#define BOX_TR_U  "\xe2\x95\xae" /* U+256E rounded top-right */
+#define BOX_BL_U  "\xe2\x95\xb0" /* U+2570 rounded bottom-left */
+#define BOX_BR_U  "\xe2\x95\xaf" /* U+256F rounded bottom-right */
+#define BOX_H_U   "\xe2\x94\x80" /* U+2500 horizontal */
+#define BOX_V_U   "\xe2\x94\x82" /* U+2502 vertical */
+#define BAR_ON_U  "\xe2\x96\x88" /* U+2588 full block */
+#define BAR_MID_U "\xe2\x96\xaa" /* U+25AA small square */
+#define BAR_OFF_U "\xe2\x96\x91" /* U+2591 light shade */
+#define ARR_UP_U  "\xe2\x86\x91" /* U+2191 up arrow */
+#define ARR_DN_U  "\xe2\x86\x93" /* U+2193 down arrow */
 
-static const char *const k_braille_bars[9] = {
-    " ",
-    "\xe2\xa2\x80", /* U+2880 */
-    "\xe2\xa2\xa0", /* U+28A0 */
-    "\xe2\xa3\xa0", /* U+28E0 */
-    "\xe2\xa3\xb0", /* U+28F0 */
-    "\xe2\xa3\xb4", /* U+28F4 */
-    "\xe2\xa3\xb6", /* U+28F6 */
-    "\xe2\xa3\xb7", /* U+28F7 */
-    "\xe2\xa3\xbf", /* U+28FF */
-};
-
-static const char k_ascii_bars[9] = {' ', '.', '.', '-', '-', '=', '=', '#', '#'};
+/* Restrained btop-inspired ANSI 256-color palette (no rainbow rows). */
+#define COL_RST      "\x1b[0m"
+#define COL_CPU_BRD  "\x1b[38;5;108m" /* muted sage green border */
+#define COL_MEM_BRD  "\x1b[38;5;110m" /* muted slate blue border */
+#define COL_NET_BRD  "\x1b[38;5;139m" /* muted mauve border */
+#define COL_HW_BRD   "\x1b[38;5;244m" /* subtle cool grey border */
+#define COL_TITLE    "\x1b[1;38;5;255m"
+#define COL_LABEL    "\x1b[1;38;5;152m"
+#define COL_SUB      "\x1b[38;5;245m"
+#define COL_TEXT     "\x1b[38;5;252m"
+#define COL_MUTED    "\x1b[38;5;239m"
+#define COL_SEL      "\x1b[48;5;237m\x1b[1;38;5;255m"
+#define COL_OK       "\x1b[38;5;114m" /* green: low util / online */
+#define COL_WARN     "\x1b[38;5;221m" /* yellow: mid util */
+#define COL_CRIT     "\x1b[38;5;203m" /* red: high util / offline */
+#define COL_RX       "\x1b[38;5;114m" /* net download */
+#define COL_TX       "\x1b[38;5;176m" /* net upload */
+#define COL_MEM_BAR  "\x1b[38;5;110m" /* mem avail/cache/swap accent */
 
 typedef enum {
     HW_SORT_CPU = 0,
@@ -72,11 +80,18 @@ typedef enum {
     HW_SORT_PID = 2,
 } hw_sort_mode_t;
 
+typedef enum {
+    HW_ITEM_PROC = 0,
+    HW_ITEM_CONTAINER = 1,
+    HW_ITEM_LOBBY = 2,
+} hw_item_kind_t;
+
 typedef struct {
     bool once;
     bool json;
     bool ascii;
     bool all_nics;
+    bool all_procs;
     bool reverse;
     int interval_ms;
     int limit;
@@ -100,6 +115,7 @@ typedef struct {
     hw_cpu_raw_t core_raw[HW_TOP_MAX_CORES];
     double total_pct;
     double core_pct[HW_TOP_MAX_CORES];
+    double core_temp_c[HW_TOP_MAX_CORES];
     int n_cores;
     double temp_c; /* < 0 if unavailable */
     double load1;
@@ -154,6 +170,9 @@ typedef struct {
     int workers;
     int connections;
     int streams;
+    double rx_bps;
+    double tx_bps;
+    bool has_rates;
     char note[96];
 } hw_wisp_state_t;
 
@@ -174,15 +193,20 @@ typedef struct {
 typedef struct {
     int pid;
     char comm[64];
-    char cmdline[160];
+    char cmdline[256];
     int threads;
     uid_t uid;
     char user[32];
     uint64_t rss_bytes;
     uint64_t cpu_ticks;
     double cpu_pct;
-    bool highlight;
+    bool managed;
 } hw_proc_t;
+
+typedef struct {
+    hw_item_kind_t kind;
+    int idx;
+} hw_row_ref_t;
 
 typedef struct {
     uid_t uid;
@@ -199,6 +223,11 @@ typedef struct {
     int n_diskstats;
     hw_nic_t nics[HW_TOP_MAX_NICS];
     int n_nics;
+    double rx_hist[HW_TOP_MAX_HIST];
+    double tx_hist[HW_TOP_MAX_HIST];
+    int net_hist_len;
+    int net_hist_pos;
+    double net_peak_bps;
     hw_wisp_state_t wisp;
     hw_container_t containers[HW_TOP_MAX_CONTAINERS];
     int n_containers;
@@ -207,7 +236,6 @@ typedef struct {
     bool lobby_ep_ok[2];
     hw_proc_t procs[HW_TOP_MAX_PROCS];
     int n_procs;
-    uint64_t total_cpu_ticks;
     double sample_dt_s;
     uint64_t last_mono_ms;
     uint64_t last_probe_ms;
@@ -219,6 +247,13 @@ typedef struct {
     size_t len;
     size_t cap;
 } hw_strbuf_t;
+
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+    int vis;
+} hw_line_t;
 
 /* Terminal restoration state (async-signal-safe flags). */
 static struct termios g_orig_termios;
@@ -308,10 +343,7 @@ static uint64_t cpu_raw_idle(const hw_cpu_raw_t *r) {
 }
 
 double hw_top_calc_cpu_pct(uint64_t total_delta, uint64_t idle_delta) {
-    if (total_delta == 0) {
-        return 0.0;
-    }
-    if (idle_delta >= total_delta) {
+    if (total_delta == 0 || idle_delta >= total_delta) {
         return 0.0;
     }
     double pct = 100.0 * (double)(total_delta - idle_delta) / (double)total_delta;
@@ -328,11 +360,11 @@ static bool sb_reserve(hw_strbuf_t *sb, size_t add) {
     if (sb->len + add + 1 <= sb->cap) {
         return true;
     }
-    size_t ncap = sb->cap ? sb->cap * 2 : 16384;
+    size_t ncap = sb->cap ? sb->cap * 2 : 32768;
     while (ncap < sb->len + add + 1) {
         ncap *= 2;
     }
-    if (ncap > 4 * 1024 * 1024) {
+    if (ncap > 8 * 1024 * 1024) {
         return false;
     }
     char *nd = realloc(sb->data, ncap);
@@ -344,8 +376,7 @@ static bool sb_reserve(hw_strbuf_t *sb, size_t add) {
     return true;
 }
 
-static void sb_append(hw_strbuf_t *sb, const char *s) {
-    size_t n = strlen(s);
+static void sb_append_n(hw_strbuf_t *sb, const char *s, size_t n) {
     if (!sb_reserve(sb, n)) {
         return;
     }
@@ -354,13 +385,8 @@ static void sb_append(hw_strbuf_t *sb, const char *s) {
     sb->data[sb->len] = '\0';
 }
 
-static void sb_append_n(hw_strbuf_t *sb, const char *s, size_t n) {
-    if (!sb_reserve(sb, n)) {
-        return;
-    }
-    memcpy(sb->data + sb->len, s, n);
-    sb->len += n;
-    sb->data[sb->len] = '\0';
+static void sb_append(hw_strbuf_t *sb, const char *s) {
+    sb_append_n(sb, s, strlen(s));
 }
 
 static void sb_printf(hw_strbuf_t *sb, const char *fmt, ...) {
@@ -414,6 +440,295 @@ static void sb_json_str(hw_strbuf_t *sb, const char *s) {
         }
     }
     sb_append_n(sb, "\"", 1);
+}
+
+/* Visible-column aware line builder for exact side-by-side panel alignment. */
+static bool ln_reserve(hw_line_t *ln, size_t add) {
+    if (ln->len + add + 1 <= ln->cap) {
+        return true;
+    }
+    size_t ncap = ln->cap ? ln->cap * 2 : 1024;
+    while (ncap < ln->len + add + 1) {
+        ncap *= 2;
+    }
+    if (ncap > 65536) {
+        return false;
+    }
+    char *nd = realloc(ln->data, ncap);
+    if (!nd) {
+        return false;
+    }
+    ln->data = nd;
+    ln->cap = ncap;
+    return true;
+}
+
+static void ln_reset(hw_line_t *ln) {
+    ln->len = 0;
+    ln->vis = 0;
+    if (ln->data) {
+        ln->data[0] = '\0';
+    }
+}
+
+static void ln_free(hw_line_t *ln) {
+    free(ln->data);
+    ln->data = NULL;
+    ln->len = 0;
+    ln->cap = 0;
+    ln->vis = 0;
+}
+
+static void ln_raw(hw_line_t *ln, const char *s) {
+    size_t n = strlen(s);
+    if (!ln_reserve(ln, n)) {
+        return;
+    }
+    memcpy(ln->data + ln->len, s, n);
+    ln->len += n;
+    ln->data[ln->len] = '\0';
+}
+
+static void ln_glyph(hw_line_t *ln, const char *s, int vis_w) {
+    size_t n = strlen(s);
+    if (!ln_reserve(ln, n)) {
+        return;
+    }
+    memcpy(ln->data + ln->len, s, n);
+    ln->len += n;
+    ln->data[ln->len] = '\0';
+    ln->vis += vis_w;
+}
+
+static void ln_ascii_clip(hw_line_t *ln, const char *s, int max_vis) {
+    if (max_vis <= 0 || !s) {
+        return;
+    }
+    size_t n = strlen(s);
+    if (n > (size_t)max_vis) {
+        n = (size_t)max_vis;
+    }
+    if (!ln_reserve(ln, n)) {
+        return;
+    }
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        ln->data[ln->len++] = (c >= 0x20 && c <= 0x7e) ? (char)c : ' ';
+    }
+    ln->data[ln->len] = '\0';
+    ln->vis += (int)n;
+}
+
+static void ln_ascii(hw_line_t *ln, const char *s) {
+    ln_ascii_clip(ln, s, (int)strlen(s));
+}
+
+static void ln_printf_clip(hw_line_t *ln, int max_vis, const char *fmt, ...) {
+    if (max_vis <= 0) {
+        return;
+    }
+    char tmp[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    if (n <= 0) {
+        return;
+    }
+    if ((size_t)n >= sizeof(tmp)) {
+        tmp[sizeof(tmp) - 1] = '\0';
+    }
+    ln_ascii_clip(ln, tmp, max_vis);
+}
+
+static void ln_pad(hw_line_t *ln, int target_vis) {
+    int need = target_vis - ln->vis;
+    if (need <= 0) {
+        return;
+    }
+    if (!ln_reserve(ln, (size_t)need)) {
+        return;
+    }
+    memset(ln->data + ln->len, ' ', (size_t)need);
+    ln->len += (size_t)need;
+    ln->data[ln->len] = '\0';
+    ln->vis += need;
+}
+
+static void ln_repeat_h(hw_line_t *ln, int count, bool ascii) {
+    for (int i = 0; i < count; i++) {
+        ln_glyph(ln, ascii ? "-" : BOX_H_U, 1);
+    }
+}
+
+static void ln_flush(hw_strbuf_t *sb, const hw_line_t *ln) {
+    if (ln->data && ln->len > 0) {
+        sb_append_n(sb, ln->data, ln->len);
+    }
+}
+
+static const char *pct_color(double pct) {
+    if (pct >= 85.0) {
+        return COL_CRIT;
+    }
+    if (pct >= 60.0) {
+        return COL_WARN;
+    }
+    return COL_OK;
+}
+
+static void ln_meter(hw_line_t *ln, double pct, int width, bool ascii, const char *fg) {
+    if (width <= 0) {
+        return;
+    }
+    if (pct < 0.0) {
+        pct = 0.0;
+    }
+    if (pct > 100.0) {
+        pct = 100.0;
+    }
+    int fill = (int)((pct * (double)width) / 100.0 + 0.5);
+    if (fill > width) {
+        fill = width;
+    }
+    if (!ascii && fg) {
+        ln_raw(ln, fg);
+    }
+    for (int i = 0; i < fill; i++) {
+        ln_glyph(ln, ascii ? "#" : BAR_ON_U, 1);
+    }
+    if (!ascii) {
+        ln_raw(ln, COL_MUTED);
+    }
+    for (int i = fill; i < width; i++) {
+        ln_glyph(ln, ascii ? "." : BAR_OFF_U, 1);
+    }
+    if (!ascii) {
+        ln_raw(ln, COL_RST);
+    }
+}
+
+static void ln_braille_cp(hw_line_t *ln, unsigned int mask) {
+    unsigned int cp = 0x2800u | (mask & 0xffu);
+    char utf8[4];
+    utf8[0] = (char)(0xe0u | ((cp >> 12) & 0x0fu));
+    utf8[1] = (char)(0x80u | ((cp >> 6) & 0x3fu));
+    utf8[2] = (char)(0x80u | (cp & 0x3fu));
+    utf8[3] = '\0';
+    ln_glyph(ln, utf8, 1);
+}
+
+static void ln_panel_top(hw_line_t *ln, int width, bool ascii, const char *brd_col,
+                         const char *title, const char *right_tag) {
+    if (width < 4) {
+        ln_pad(ln, width);
+        return;
+    }
+    if (!ascii) {
+        ln_raw(ln, brd_col);
+    }
+    ln_glyph(ln, ascii ? "+" : BOX_TL_U, 1);
+    ln_glyph(ln, ascii ? "-" : BOX_H_U, 1);
+
+    int max_t = width - 6;
+    int tlen = title ? (int)strlen(title) : 0;
+    if (tlen > max_t && max_t > 0) {
+        tlen = max_t;
+    }
+    if (tlen > 0) {
+        ln_ascii(ln, " ");
+        if (!ascii) {
+            ln_raw(ln, COL_TITLE);
+        }
+        ln_ascii_clip(ln, title, tlen);
+        if (!ascii) {
+            ln_raw(ln, COL_RST);
+            ln_raw(ln, brd_col);
+        }
+        ln_ascii(ln, " ");
+    }
+
+    int rlen = right_tag ? (int)strlen(right_tag) : 0;
+    int avail = width - 2 - (ln->vis - 2) - 1;
+    if (rlen > 0 && rlen + 4 <= avail) {
+        int mid = width - ln->vis - (rlen + 2) - 2;
+        if (mid > 0) {
+            ln_repeat_h(ln, mid, ascii);
+        }
+        ln_ascii(ln, " ");
+        if (!ascii) {
+            ln_raw(ln, COL_SUB);
+        }
+        ln_ascii_clip(ln, right_tag, rlen);
+        if (!ascii) {
+            ln_raw(ln, COL_RST);
+            ln_raw(ln, brd_col);
+        }
+        ln_ascii(ln, " ");
+    }
+
+    int rem = (width - 1) - ln->vis;
+    if (rem > 0) {
+        ln_repeat_h(ln, rem, ascii);
+    }
+    ln_glyph(ln, ascii ? "+" : BOX_TR_U, 1);
+    if (!ascii) {
+        ln_raw(ln, COL_RST);
+    }
+}
+
+static void ln_panel_bot(hw_line_t *ln, int width, bool ascii, const char *brd_col,
+                         const char *hint) {
+    if (width < 4) {
+        ln_pad(ln, width);
+        return;
+    }
+    if (!ascii) {
+        ln_raw(ln, brd_col);
+    }
+    ln_glyph(ln, ascii ? "+" : BOX_BL_U, 1);
+
+    int hlen = hint ? (int)strlen(hint) : 0;
+    int max_h = width - 6;
+    if (hlen > 0 && max_h >= 8) {
+        if (hlen > max_h) {
+            hlen = max_h;
+        }
+        int pad_l = (width - 2 - (hlen + 2)) / 2;
+        if (pad_l < 1) {
+            pad_l = 1;
+        }
+        ln_repeat_h(ln, pad_l, ascii);
+        ln_ascii(ln, " ");
+        if (!ascii) {
+            ln_raw(ln, COL_SUB);
+        }
+        ln_ascii_clip(ln, hint, hlen);
+        if (!ascii) {
+            ln_raw(ln, COL_RST);
+            ln_raw(ln, brd_col);
+        }
+        ln_ascii(ln, " ");
+    }
+
+    int rem = (width - 1) - ln->vis;
+    if (rem > 0) {
+        ln_repeat_h(ln, rem, ascii);
+    }
+    ln_glyph(ln, ascii ? "+" : BOX_BR_U, 1);
+    if (!ascii) {
+        ln_raw(ln, COL_RST);
+    }
+}
+
+static void ln_vbar(hw_line_t *ln, bool ascii, const char *brd_col) {
+    if (!ascii) {
+        ln_raw(ln, brd_col);
+    }
+    ln_glyph(ln, ascii ? "|" : BOX_V_U, 1);
+    if (!ascii) {
+        ln_raw(ln, COL_RST);
+    }
 }
 
 static ssize_t read_file_small(const char *path, char *buf, size_t cap) {
@@ -522,12 +837,41 @@ static void format_uptime(double secs, char *out, size_t cap) {
     }
 }
 
-static bool is_highlighted_proc(const char *comm, const char *cmdline) {
+static bool contains_ci(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) {
+        return false;
+    }
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        if (strncasecmp(p, needle, nlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_managed_proc(const hw_top_state_t *st, const char *comm, const char *cmdline) {
     static const char *const keys[] = {
-        "holywisp", "kn-", "deblox", "edge-mail", "systemd-nspawn",
+        "holywisp", "deblox", "kn-", "kn_", "edge-mail", "holt", "wispbaby",
+        "systemd-nspawn", "frvr", "nginx", "caddy", "postgres", "redis", "mullvad",
     };
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
-        if (strstr(comm, keys[i]) != NULL || strstr(cmdline, keys[i]) != NULL) {
+        if (contains_ci(comm, keys[i]) || contains_ci(cmdline, keys[i])) {
+            return true;
+        }
+    }
+    for (int i = 0; i < st->n_containers; i++) {
+        if (st->containers[i].name[0] != '\0' &&
+            (contains_ci(comm, st->containers[i].name) ||
+             contains_ci(cmdline, st->containers[i].name))) {
+            return true;
+        }
+    }
+    for (int i = 0; i < st->n_lobbies; i++) {
+        if (st->lobbies[i].id[0] != '\0' &&
+            strcmp(st->lobbies[i].id, "summary") != 0 &&
+            (contains_ci(comm, st->lobbies[i].id) ||
+             contains_ci(cmdline, st->lobbies[i].id))) {
             return true;
         }
     }
@@ -578,37 +922,69 @@ static double read_temp_file(const char *path) {
 
 static void sample_cpu_temp(hw_cpu_state_t *cpu) {
     double best = -1.0;
-    DIR *d = opendir("/sys/class/thermal");
+    for (int i = 0; i < HW_TOP_MAX_CORES; i++) {
+        cpu->core_temp_c[i] = -1.0;
+    }
+
+    DIR *d = opendir("/sys/class/hwmon");
     if (d) {
         struct dirent *de;
         while ((de = readdir(d)) != NULL) {
-            if (strncmp(de->d_name, "thermal_zone", 12) != 0) {
+            if (strncmp(de->d_name, "hwmon", 5) != 0) {
                 continue;
             }
-            char path[320];
-            snprintf(path, sizeof(path), "/sys/class/thermal/%s/temp", de->d_name);
-            double t = read_temp_file(path);
-            if (t > best && t < 150.0) {
-                best = t;
+            char npath[320];
+            char hname[64] = {0};
+            snprintf(npath, sizeof(npath), "/sys/class/hwmon/%s/name", de->d_name);
+            (void)read_file_small(npath, hname, sizeof(hname));
+            trim_ws(hname);
+            bool is_cpu_hwmon = (strstr(hname, "coretemp") != NULL ||
+                                 strstr(hname, "k10temp") != NULL ||
+                                 strstr(hname, "zenpower") != NULL ||
+                                 strstr(hname, "cpu_thermal") != NULL);
+            for (int i = 1; i <= 32; i++) {
+                char path[320];
+                snprintf(path, sizeof(path), "/sys/class/hwmon/%s/temp%d_input", de->d_name, i);
+                double t = read_temp_file(path);
+                if (t <= 0.0 || t >= 150.0) {
+                    continue;
+                }
+                if (is_cpu_hwmon && t > best) {
+                    best = t;
+                } else if (best < 0.0 && t > best) {
+                    best = t;
+                }
+                char lpath[320];
+                char label[64] = {0};
+                snprintf(lpath, sizeof(lpath), "/sys/class/hwmon/%s/temp%d_label", de->d_name, i);
+                if (read_file_small(lpath, label, sizeof(label)) > 0) {
+                    int cidx = -1;
+                    if (sscanf(label, "Core %d", &cidx) == 1 && cidx >= 0 && cidx < HW_TOP_MAX_CORES) {
+                        cpu->core_temp_c[cidx] = t;
+                    } else if (strstr(label, "Tctl") != NULL || strstr(label, "Package") != NULL) {
+                        if (t > best) {
+                            best = t;
+                        }
+                    }
+                }
             }
         }
         closedir(d);
     }
+
     if (best < 0.0) {
-        d = opendir("/sys/class/hwmon");
+        d = opendir("/sys/class/thermal");
         if (d) {
             struct dirent *de;
             while ((de = readdir(d)) != NULL) {
-                if (strncmp(de->d_name, "hwmon", 5) != 0) {
+                if (strncmp(de->d_name, "thermal_zone", 12) != 0) {
                     continue;
                 }
-                for (int i = 1; i <= 8; i++) {
-                    char path[320];
-                    snprintf(path, sizeof(path), "/sys/class/hwmon/%s/temp%d_input", de->d_name, i);
-                    double t = read_temp_file(path);
-                    if (t > best && t < 150.0) {
-                        best = t;
-                    }
+                char path[320];
+                snprintf(path, sizeof(path), "/sys/class/thermal/%s/temp", de->d_name);
+                double t = read_temp_file(path);
+                if (t > best && t < 150.0) {
+                    best = t;
                 }
             }
             closedir(d);
@@ -790,7 +1166,6 @@ static void sample_disks(hw_top_state_t *st, double dt_s, bool is_first) {
         if (m < 10) {
             continue;
         }
-        /* Skip loop/ram devices to keep IO counters focused on real disks. */
         if (strncmp(name, "loop", 4) == 0 || strncmp(name, "ram", 3) == 0) {
             continue;
         }
@@ -828,6 +1203,8 @@ static void sample_net(hw_top_state_t *st, bool all_nics, double dt_s, bool is_f
     }
     hw_nic_t next[HW_TOP_MAX_NICS];
     int n_next = 0;
+    double sum_rx_bps = 0.0;
+    double sum_tx_bps = 0.0;
     char line[512];
     int lineno = 0;
     while (fgets(line, sizeof(line), fp) != NULL && n_next < HW_TOP_MAX_NICS) {
@@ -873,10 +1250,31 @@ static void sample_net(hw_top_state_t *st, bool all_nics, double dt_s, bool is_f
                 }
             }
         }
+        sum_rx_bps += nic->rx_bps;
+        sum_tx_bps += nic->tx_bps;
     }
     fclose(fp);
     memcpy(st->nics, next, (size_t)n_next * sizeof(next[0]));
     st->n_nics = n_next;
+
+    if (!is_first) {
+        st->rx_hist[st->net_hist_pos] = sum_rx_bps;
+        st->tx_hist[st->net_hist_pos] = sum_tx_bps;
+        st->net_hist_pos = (st->net_hist_pos + 1) % HW_TOP_MAX_HIST;
+        if (st->net_hist_len < HW_TOP_MAX_HIST) {
+            st->net_hist_len++;
+        }
+        double peak = 1024.0;
+        for (int i = 0; i < st->net_hist_len; i++) {
+            if (st->rx_hist[i] > peak) {
+                peak = st->rx_hist[i];
+            }
+            if (st->tx_hist[i] > peak) {
+                peak = st->tx_hist[i];
+            }
+        }
+        st->net_peak_bps = peak;
+    }
 }
 
 /* Minimal non-blocking HTTP/1.0 GET with short timeout for loopback/local probes. */
@@ -983,7 +1381,6 @@ static bool http_probe_get(const char *ip, uint16_t port, const char *path,
     close(fd);
     out[total] = '\0';
 
-    /* Require HTTP 200 and return body only. */
     if (strncmp(out, "HTTP/1.", 7) != 0 || strstr(out, " 200 ") == NULL) {
         return false;
     }
@@ -997,7 +1394,6 @@ static bool http_probe_get(const char *ip, uint16_t port, const char *path,
     return true;
 }
 
-/* Lightweight JSON field extractors for trusted local telemetry payloads. */
 static bool json_find_int(const char *json, const char *key, int *out) {
     char pat[80];
     snprintf(pat, sizeof(pat), "\"%s\"", key);
@@ -1013,6 +1409,24 @@ static bool json_find_int(const char *json, const char *key, int *out) {
         return false;
     }
     *out = (int)strtol(p, NULL, 10);
+    return true;
+}
+
+static bool json_find_double(const char *json, const char *key, double *out) {
+    char pat[80];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) {
+        return false;
+    }
+    p += strlen(pat);
+    while (*p && (*p == ' ' || *p == '\t' || *p == ':')) {
+        p++;
+    }
+    if (!isdigit((unsigned char)*p) && *p != '-') {
+        return false;
+    }
+    *out = strtod(p, NULL);
     return true;
 }
 
@@ -1160,8 +1574,8 @@ static void sample_remote_probes(hw_top_state_t *st) {
     }
 
     memset(&st->wisp, 0, sizeof(st->wisp));
-    if (http_probe_get("127.0.0.1", 6001, "/stats.json", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF) ||
-        http_probe_get("127.0.0.1", 6001, "/_hw/stats", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF)) {
+    if (http_probe_get("127.0.0.1", 6001, "/_hw/stats", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF) ||
+        http_probe_get("127.0.0.1", 6001, "/stats.json", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF)) {
         st->wisp.online = true;
         copy_str(st->wisp.source, sizeof(st->wisp.source), "127.0.0.1:6001");
         (void)json_find_int(buf, "workers", &st->wisp.workers);
@@ -1171,11 +1585,14 @@ static void sample_remote_probes(hw_top_state_t *st) {
         if (!json_find_int(buf, "streams", &st->wisp.streams)) {
             (void)json_find_int(buf, "active_streams", &st->wisp.streams);
         }
+        bool hr = json_find_double(buf, "rx_bps", &st->wisp.rx_bps);
+        bool ht = json_find_double(buf, "tx_bps", &st->wisp.tx_bps);
+        st->wisp.has_rates = hr || ht;
         copy_str(st->wisp.note, sizeof(st->wisp.note), "online");
     } else {
         st->wisp.online = false;
         copy_str(st->wisp.source, sizeof(st->wisp.source), "127.0.0.1:6001");
-        copy_str(st->wisp.note, sizeof(st->wisp.note), "offline (stats endpoint unreachable)");
+        copy_str(st->wisp.note, sizeof(st->wisp.note), "offline");
     }
 
     st->n_lobbies = 0;
@@ -1238,10 +1655,6 @@ static bool read_proc_entry(hw_top_state_t *st, int pid, long page_sz, hw_proc_t
     memcpy(out->comm, lp + 1, clen);
     out->comm[clen] = '\0';
 
-    /* Fields after ") ": state(3) ppid(4) pgrp(5) session(6) tty(7) tpgid(8)
-       flags(9) minflt(10) cminflt(11) majflt(12) cmajflt(13) utime(14) stime(15)
-       cutime(16) cstime(17) priority(18) nice(19) num_threads(20) itreal(21)
-       starttime(22) vsize(23) rss(24). */
     char state_ch = '?';
     unsigned long long utime = 0, stime = 0;
     long long num_threads = 1, rss_pages = 0;
@@ -1288,7 +1701,7 @@ static bool read_proc_entry(hw_top_state_t *st, int pid, long page_sz, hw_proc_t
     if (out->cmdline[0] == '\0') {
         snprintf(out->cmdline, sizeof(out->cmdline), "[%s]", out->comm);
     }
-    out->highlight = is_highlighted_proc(out->comm, out->cmdline);
+    out->managed = is_managed_proc(st, out->comm, out->cmdline);
     return true;
 }
 
@@ -1422,127 +1835,34 @@ static void collect_sample(hw_top_state_t *st, const hw_top_opts_t *opts, bool i
     }
 }
 
-static void render_bar(hw_strbuf_t *sb, double pct, int width, bool ascii, const char *fg) {
-    if (width <= 0) {
-        return;
-    }
-    if (pct < 0.0) {
-        pct = 0.0;
-    }
-    if (pct > 100.0) {
-        pct = 100.0;
-    }
-    int fill = (int)((pct * (double)width) / 100.0 + 0.5);
-    if (fill > width) {
-        fill = width;
-    }
-    if (!ascii && fg) {
-        sb_append(sb, fg);
-    }
-    for (int i = 0; i < fill; i++) {
-        sb_append(sb, ascii ? "#" : BAR_ON_U);
-    }
-    if (!ascii) {
-        sb_append(sb, "\x1b[38;5;239m");
-    }
-    for (int i = fill; i < width; i++) {
-        sb_append(sb, ascii ? "." : BAR_OFF_U);
-    }
-    if (!ascii) {
-        sb_append(sb, "\x1b[0m");
-    }
-}
-
-static void render_sparkline(hw_strbuf_t *sb, const hw_cpu_state_t *cpu, int width, bool ascii) {
-    if (width <= 0) {
-        return;
-    }
-    if (!ascii) {
-        sb_append(sb, "\x1b[38;5;114m");
-    }
-    int start = (cpu->hist_len < width) ? (width - cpu->hist_len) : 0;
-    for (int i = 0; i < start; i++) {
-        sb_append(sb, ascii ? " " : k_braille_bars[0]);
-    }
-    int count = width - start;
-    for (int i = 0; i < count; i++) {
-        int idx = (cpu->hist_pos - count + i + HW_TOP_MAX_HIST * 2) % HW_TOP_MAX_HIST;
-        double v = cpu->hist[idx];
-        int level = (int)(v * 8.0 / 100.0 + 0.5);
-        if (level < 0) {
-            level = 0;
+static int build_visible_rows(const hw_top_state_t *st, const hw_top_opts_t *opts, hw_row_ref_t *rows) {
+    int n = 0;
+    if (!opts->all_procs) {
+        for (int i = 0; i < st->n_containers && n < HW_TOP_MAX_ROWS; i++) {
+            rows[n].kind = HW_ITEM_CONTAINER;
+            rows[n].idx = i;
+            n++;
         }
-        if (level > 8) {
-            level = 8;
+        for (int i = 0; i < st->n_lobbies && n < HW_TOP_MAX_ROWS; i++) {
+            rows[n].kind = HW_ITEM_LOBBY;
+            rows[n].idx = i;
+            n++;
         }
-        if (ascii) {
-            char c = k_ascii_bars[level];
-            sb_append_n(sb, &c, 1);
-        } else {
-            sb_append(sb, k_braille_bars[level]);
+        for (int i = 0; i < st->n_procs && n < HW_TOP_MAX_ROWS; i++) {
+            if (st->procs[i].managed) {
+                rows[n].kind = HW_ITEM_PROC;
+                rows[n].idx = i;
+                n++;
+            }
+        }
+    } else {
+        for (int i = 0; i < st->n_procs && n < HW_TOP_MAX_ROWS; i++) {
+            rows[n].kind = HW_ITEM_PROC;
+            rows[n].idx = i;
+            n++;
         }
     }
-    if (!ascii) {
-        sb_append(sb, "\x1b[0m");
-    }
-}
-
-static void panel_top(hw_strbuf_t *sb, const char *title, int width, bool ascii, const char *color) {
-    if (width < 12) {
-        width = 12;
-    }
-    if (!ascii && color) {
-        sb_append(sb, color);
-    }
-    sb_append(sb, ascii ? "+" : BOX_TL_U);
-    sb_append(sb, ascii ? "-" : BOX_H_U);
-    if (!ascii) {
-        sb_append(sb, "\x1b[1m");
-    }
-    sb_printf(sb, " %s ", title);
-    if (!ascii) {
-        sb_append(sb, "\x1b[22m");
-        if (color) {
-            sb_append(sb, color);
-        }
-    }
-    int used = 4 + (int)strlen(title);
-    for (int i = used; i < width - 1; i++) {
-        sb_append(sb, ascii ? "-" : BOX_H_U);
-    }
-    sb_append(sb, ascii ? "+" : BOX_TR_U);
-    if (!ascii) {
-        sb_append(sb, "\x1b[0m");
-    }
-    sb_append(sb, "\r\n");
-}
-
-static void panel_bottom(hw_strbuf_t *sb, int width, bool ascii, const char *color) {
-    if (width < 4) {
-        width = 4;
-    }
-    if (!ascii && color) {
-        sb_append(sb, color);
-    }
-    sb_append(sb, ascii ? "+" : BOX_BL_U);
-    for (int i = 1; i < width - 1; i++) {
-        sb_append(sb, ascii ? "-" : BOX_H_U);
-    }
-    sb_append(sb, ascii ? "+" : BOX_BR_U);
-    if (!ascii) {
-        sb_append(sb, "\x1b[0m");
-    }
-    sb_append(sb, "\r\n");
-}
-
-static const char *pct_color(double pct) {
-    if (pct >= 85.0) {
-        return "\x1b[38;5;203m";
-    }
-    if (pct >= 60.0) {
-        return "\x1b[38;5;221m";
-    }
-    return "\x1b[38;5;114m";
+    return n;
 }
 
 static const char *sort_label(hw_sort_mode_t m) {
@@ -1557,242 +1877,767 @@ static const char *sort_label(hw_sort_mode_t m) {
     }
 }
 
-static void render_frame(hw_strbuf_t *sb, const hw_top_state_t *st, const hw_top_opts_t *opts,
-                         int cols, int rows, int scroll, bool paused, bool alt_screen) {
-    bool ascii = opts->ascii;
-    if (cols < 72) {
-        cols = 72;
+static double hist_at(const double *hist, int hist_len, int hist_pos, int samples_ago) {
+    if (samples_ago < 0 || samples_ago >= hist_len || hist_len <= 0) {
+        return 0.0;
     }
-    if (cols > 180) {
-        cols = 180;
+    int idx = (hist_pos - 1 - samples_ago + HW_TOP_MAX_HIST * 2) % HW_TOP_MAX_HIST;
+    return hist[idx];
+}
+
+/* Fill braille cells for a vertical bar graph of height graph_h rows (top row = 0). */
+static void ln_braille_hist_row(hw_line_t *ln, const double *hist, int hist_len, int hist_pos,
+                                double scale_max, int width, int row, int graph_h,
+                                bool ascii, const char *fg) {
+    if (width <= 0 || graph_h <= 0 || scale_max <= 0.0) {
+        ln_pad(ln, ln->vis + (width > 0 ? width : 0));
+        return;
     }
-    if (rows < 24) {
-        rows = 24;
+    static const unsigned int left_dots[4] = {0x40u, 0x04u, 0x02u, 0x01u};
+    static const unsigned int right_dots[4] = {0x80u, 0x20u, 0x10u, 0x08u};
+    int row_from_bot = (graph_h - 1) - row;
+    int total_dots = graph_h * 4;
+
+    if (!ascii && fg) {
+        ln_raw(ln, fg);
+    }
+    for (int col = 0; col < width; col++) {
+        int col_from_right = (width - 1) - col;
+        double vl = hist_at(hist, hist_len, hist_pos, col_from_right * 2 + 1);
+        double vr = hist_at(hist, hist_len, hist_pos, col_from_right * 2);
+        int dl = (int)(vl * (double)total_dots / scale_max + 0.5);
+        int dr = (int)(vr * (double)total_dots / scale_max + 0.5);
+        if (dl < 0) dl = 0;
+        if (dl > total_dots) dl = total_dots;
+        if (dr < 0) dr = 0;
+        if (dr > total_dots) dr = total_dots;
+
+        int fl = dl - row_from_bot * 4;
+        int fr = dr - row_from_bot * 4;
+        if (fl < 0) fl = 0;
+        if (fl > 4) fl = 4;
+        if (fr < 0) fr = 0;
+        if (fr > 4) fr = 4;
+
+        if (ascii) {
+            int fm = fl > fr ? fl : fr;
+            char ch = ' ';
+            if (fm >= 4) ch = '#';
+            else if (fm == 3) ch = '=';
+            else if (fm == 2) ch = '-';
+            else if (fm == 1) ch = '.';
+            char s[2] = {ch, '\0'};
+            ln_glyph(ln, s, 1);
+        } else {
+            unsigned int mask = 0;
+            for (int d = 0; d < fl; d++) {
+                mask |= left_dots[d];
+            }
+            for (int d = 0; d < fr; d++) {
+                mask |= right_dots[d];
+            }
+            if (mask == 0) {
+                ln_glyph(ln, " ", 1);
+            } else {
+                ln_braille_cp(ln, mask);
+            }
+        }
+    }
+    if (!ascii && fg) {
+        ln_raw(ln, COL_RST);
+    }
+}
+
+/* Inverted (downward) braille graph for TX below the net midline. */
+static void ln_braille_hist_row_down(hw_line_t *ln, const double *hist, int hist_len, int hist_pos,
+                                     double scale_max, int width, int row, int graph_h,
+                                     bool ascii, const char *fg) {
+    if (width <= 0 || graph_h <= 0 || scale_max <= 0.0) {
+        ln_pad(ln, ln->vis + (width > 0 ? width : 0));
+        return;
+    }
+    static const unsigned int left_dots[4] = {0x01u, 0x02u, 0x04u, 0x40u};
+    static const unsigned int right_dots[4] = {0x08u, 0x10u, 0x20u, 0x80u};
+    int total_dots = graph_h * 4;
+
+    if (!ascii && fg) {
+        ln_raw(ln, fg);
+    }
+    for (int col = 0; col < width; col++) {
+        int col_from_right = (width - 1) - col;
+        double vl = hist_at(hist, hist_len, hist_pos, col_from_right * 2 + 1);
+        double vr = hist_at(hist, hist_len, hist_pos, col_from_right * 2);
+        int dl = (int)(vl * (double)total_dots / scale_max + 0.5);
+        int dr = (int)(vr * (double)total_dots / scale_max + 0.5);
+        if (dl < 0) dl = 0;
+        if (dl > total_dots) dl = total_dots;
+        if (dr < 0) dr = 0;
+        if (dr > total_dots) dr = total_dots;
+
+        int fl = dl - row * 4;
+        int fr = dr - row * 4;
+        if (fl < 0) fl = 0;
+        if (fl > 4) fl = 4;
+        if (fr < 0) fr = 0;
+        if (fr > 4) fr = 4;
+
+        if (ascii) {
+            int fm = fl > fr ? fl : fr;
+            char ch = ' ';
+            if (fm >= 4) ch = '#';
+            else if (fm == 3) ch = '=';
+            else if (fm == 2) ch = '-';
+            else if (fm == 1) ch = '.';
+            char s[2] = {ch, '\0'};
+            ln_glyph(ln, s, 1);
+        } else {
+            unsigned int mask = 0;
+            for (int d = 0; d < fl; d++) {
+                mask |= left_dots[d];
+            }
+            for (int d = 0; d < fr; d++) {
+                mask |= right_dots[d];
+            }
+            if (mask == 0) {
+                ln_glyph(ln, " ", 1);
+            } else {
+                ln_braille_cp(ln, mask);
+            }
+        }
+    }
+    if (!ascii && fg) {
+        ln_raw(ln, COL_RST);
+    }
+}
+
+static void render_cpu_panel(hw_strbuf_t *sb, const hw_top_state_t *st, int cols, int cpu_h,
+                             bool ascii, bool paused, const char *clock_str) {
+    hw_line_t ln = {0};
+    int inner_h = cpu_h - 2;
+    int inner_w = cols - 2;
+    int left_w = inner_w * 52 / 100;
+    if (left_w < 20) left_w = 20;
+    int right_w = inner_w - left_w - 1;
+    if (right_w < 26) {
+        right_w = 26;
+        left_w = inner_w - right_w - 1;
+        if (left_w < 10) left_w = 10;
     }
 
-    if (alt_screen) {
-        sb_append(sb, "\x1b[H\x1b[2J");
-    }
-
-    const char *c_cpu = "\x1b[38;5;114m";
-    const char *c_mem = "\x1b[38;5;75m";
-    const char *c_net = "\x1b[38;5;214m";
-    const char *c_proc = "\x1b[38;5;176m";
-    const char *vbar = ascii ? "|" : BOX_V_U;
-
-    time_t now_t = time(NULL);
-    struct tm tm_buf;
-    char clock_str[32] = "--:--:--";
-    if (localtime_r(&now_t, &tm_buf) != NULL) {
-        (void)strftime(clock_str, sizeof(clock_str), "%Y-%m-%d %H:%M:%S", &tm_buf);
-    }
     char up_str[48];
     format_uptime(st->cpu.uptime_s, up_str, sizeof(up_str));
 
-    /* Panel 1: cpu */
-    panel_top(sb, "cpu", cols, ascii, c_cpu);
-    sb_printf(sb, "%s %.56s  load %.2f %.2f %.2f  up %s  %s%s\r\n",
-              vbar, st->cpu.model, st->cpu.load1, st->cpu.load5, st->cpu.load15,
-              up_str, clock_str, paused ? " [PAUSED]" : "");
-
-    sb_printf(sb, "%s CPU %5.1f%% [", vbar, st->cpu.total_pct);
-    render_bar(sb, st->cpu.total_pct, 24, ascii, pct_color(st->cpu.total_pct));
-    sb_append(sb, "] ");
-    int spark_w = cols - 58;
-    if (spark_w < 10) {
-        spark_w = 10;
-    }
-    if (spark_w > 48) {
-        spark_w = 48;
-    }
-    render_sparkline(sb, &st->cpu, spark_w, ascii);
-    if (st->cpu.temp_c > 0.0) {
-        sb_printf(sb, " %.1fC\r\n", st->cpu.temp_c);
+    char rtag[32];
+    if (paused) {
+        snprintf(rtag, sizeof(rtag), "PAUSED");
+    } else if (st->cpu.n_cores > 0) {
+        snprintf(rtag, sizeof(rtag), "%d cores", st->cpu.n_cores);
     } else {
-        sb_append(sb, " n/a\r\n");
+        rtag[0] = '\0';
     }
+    ln_panel_top(&ln, cols, ascii, COL_CPU_BRD, "1 cpu", rtag);
+    ln_flush(sb, &ln);
+    sb_append(sb, "\r\n");
 
-    int show_cores = st->cpu.n_cores;
-    if (show_cores > 16) {
-        show_cores = 16;
-    }
-    if (show_cores > 0) {
-        sb_printf(sb, "%s ", vbar);
-        for (int i = 0; i < show_cores; i++) {
-            sb_printf(sb, "C%d:%4.0f%% ", i, st->cpu.core_pct[i]);
-            if ((i + 1) % 8 == 0 && i + 1 < show_cores) {
-                sb_printf(sb, "\r\n%s ", vbar);
+    int graph_h = inner_h - 1;
+    if (graph_h < 1) graph_h = 1;
+    int grid_rows = inner_h - 3;
+    if (grid_rows < 1) grid_rows = 1;
+
+    /* Choose compact per-core column count to fit right_w cleanly. */
+    int core_cell_w = 15; /* "C00 100% 65C  " */
+    int core_cols = (right_w - 2) / core_cell_w;
+    if (core_cols < 1) core_cols = 1;
+    if (core_cols > 6) core_cols = 6;
+
+    for (int r = 0; r < inner_h; r++) {
+        ln_reset(&ln);
+        ln_vbar(&ln, ascii, COL_CPU_BRD);
+
+        /* Left half: braille CPU% history graph + uptime on bottom row. */
+        if (r < graph_h) {
+            int gw = left_w - 2;
+            if (gw < 4) gw = 4;
+            ln_ascii(&ln, " ");
+            ln_braille_hist_row(&ln, st->cpu.hist, st->cpu.hist_len, st->cpu.hist_pos,
+                                100.0, gw, r, graph_h, ascii, pct_color(st->cpu.total_pct));
+            ln_pad(&ln, 1 + left_w);
+        } else {
+            ln_ascii(&ln, " ");
+            if (!ascii) ln_raw(&ln, COL_SUB);
+            ln_printf_clip(&ln, left_w - 2, "up %s", up_str);
+            if (!ascii) ln_raw(&ln, COL_RST);
+            ln_pad(&ln, 1 + left_w);
+        }
+
+        /* Subtle vertical divider between graph and core stats. */
+        if (!ascii) ln_raw(&ln, COL_MUTED);
+        ln_glyph(&ln, ascii ? "|" : BOX_V_U, 1);
+        if (!ascii) ln_raw(&ln, COL_RST);
+
+        /* Right half: model, total meter, per-core grid, load avg + clock. */
+        int rx0 = ln.vis;
+        ln_ascii(&ln, " ");
+        int rw = right_w - 2;
+        if (r == 0) {
+            if (!ascii) ln_raw(&ln, COL_LABEL);
+            ln_ascii_clip(&ln, st->cpu.model, rw);
+            if (!ascii) ln_raw(&ln, COL_RST);
+        } else if (r == 1) {
+            if (!ascii) ln_raw(&ln, COL_LABEL);
+            ln_ascii(&ln, "CPU ");
+            if (!ascii) ln_raw(&ln, COL_RST);
+            char tail[32];
+            if (st->cpu.temp_c > 0.0) {
+                snprintf(tail, sizeof(tail), " %5.1f%%  %.0fC", st->cpu.total_pct, st->cpu.temp_c);
+            } else {
+                snprintf(tail, sizeof(tail), " %5.1f%%", st->cpu.total_pct);
+            }
+            int bar_w = rw - 4 - (int)strlen(tail);
+            if (bar_w < 6) bar_w = 6;
+            if (bar_w > 40) bar_w = 40;
+            ln_meter(&ln, st->cpu.total_pct, bar_w, ascii, pct_color(st->cpu.total_pct));
+            if (!ascii) ln_raw(&ln, COL_TEXT);
+            ln_ascii_clip(&ln, tail, rw - (ln.vis - rx0 - 1));
+            if (!ascii) ln_raw(&ln, COL_RST);
+        } else if (r == inner_h - 1) {
+            char load_s[64];
+            snprintf(load_s, sizeof(load_s), "Load avg: %.2f %.2f %.2f",
+                     st->cpu.load1, st->cpu.load5, st->cpu.load15);
+            if (!ascii) ln_raw(&ln, COL_SUB);
+            ln_ascii_clip(&ln, load_s, rw);
+            int clen = (int)strlen(clock_str);
+            int cur_used = ln.vis - (rx0 + 1);
+            if (cur_used + 2 + clen <= rw) {
+                ln_pad(&ln, rx0 + 1 + (rw - clen));
+                ln_ascii_clip(&ln, clock_str, clen);
+            }
+            if (!ascii) ln_raw(&ln, COL_RST);
+        } else {
+            int gr = r - 2;
+            int base = gr * core_cols;
+            if (base < st->cpu.n_cores) {
+                for (int c = 0; c < core_cols && base + c < st->cpu.n_cores; c++) {
+                    int idx = base + c;
+                    double p = st->cpu.core_pct[idx];
+                    double t = st->cpu.core_temp_c[idx];
+                    if (gr == grid_rows - 1 && c == core_cols - 1 &&
+                        (base + core_cols) < st->cpu.n_cores) {
+                        if (!ascii) ln_raw(&ln, COL_SUB);
+                        ln_printf_clip(&ln, core_cell_w, "+%d cores",
+                                       st->cpu.n_cores - (base + c));
+                        if (!ascii) ln_raw(&ln, COL_RST);
+                        break;
+                    }
+                    int cell_start = ln.vis;
+                    if (!ascii) ln_raw(&ln, COL_SUB);
+                    ln_printf_clip(&ln, 4, "C%-2d", idx);
+                    ln_ascii(&ln, " ");
+                    if (!ascii) ln_raw(&ln, pct_color(p));
+                    ln_printf_clip(&ln, 4, "%3.0f%%", p);
+                    if (!ascii) ln_raw(&ln, COL_SUB);
+                    if (t > 0.0) {
+                        ln_printf_clip(&ln, 4, " %2.0fC", t);
+                    } else if (st->cpu.temp_c > 0.0 && core_cell_w >= 14) {
+                        ln_printf_clip(&ln, 4, " %2.0fC", st->cpu.temp_c);
+                    }
+                    if (!ascii) ln_raw(&ln, COL_RST);
+                    ln_pad(&ln, cell_start + core_cell_w);
+                }
             }
         }
-        if (st->cpu.n_cores > show_cores) {
-            sb_printf(sb, "(+%d cores)", st->cpu.n_cores - show_cores);
-        }
+
+        ln_pad(&ln, cols - 1);
+        ln_vbar(&ln, ascii, COL_CPU_BRD);
+        ln_flush(sb, &ln);
         sb_append(sb, "\r\n");
     }
-    panel_bottom(sb, cols, ascii, c_cpu);
 
-    /* Panel 2: mem & disks */
-    panel_top(sb, "mem & disks", cols, ascii, c_mem);
-    double ram_pct = st->mem.mem_total_kb > 0
-                         ? 100.0 * (double)st->mem.mem_used_kb / (double)st->mem.mem_total_kb
-                         : 0.0;
-    double swap_pct = st->mem.swap_total_kb > 0
-                          ? 100.0 * (double)st->mem.swap_used_kb / (double)st->mem.swap_total_kb
-                          : 0.0;
-    char t_s[16], u_s[16], a_s[16], c_s[16], f_s[16];
-    format_bytes(st->mem.mem_total_kb * 1024u, t_s, sizeof(t_s));
-    format_bytes(st->mem.mem_used_kb * 1024u, u_s, sizeof(u_s));
-    format_bytes(st->mem.mem_avail_kb * 1024u, a_s, sizeof(a_s));
-    format_bytes((st->mem.cached_kb + st->mem.buffers_kb) * 1024u, c_s, sizeof(c_s));
-    format_bytes(st->mem.mem_free_kb * 1024u, f_s, sizeof(f_s));
+    ln_reset(&ln);
+    ln_panel_bot(&ln, cols, ascii, COL_CPU_BRD, NULL);
+    ln_flush(sb, &ln);
+    sb_append(sb, "\r\n");
+    ln_free(&ln);
+}
 
-    sb_printf(sb, "%s RAM  %5.1f%% [", vbar, ram_pct);
-    render_bar(sb, ram_pct, 18, ascii, pct_color(ram_pct));
-    sb_printf(sb, "] tot=%s used=%s avail=%s cache=%s free=%s\r\n", t_s, u_s, a_s, c_s, f_s);
+static void render_mem_row(hw_line_t *ln, int width, bool ascii, const char *label,
+                           uint64_t bytes, double pct, const char *bar_col) {
+    char sz[16];
+    format_bytes(bytes, sz, sizeof(sz));
+    int inner_w = width - 2;
+    int x0 = ln->vis;
+    ln_ascii(ln, " ");
+    if (!ascii) ln_raw(ln, COL_TEXT);
+    ln_printf_clip(ln, 11, "%-10s ", label);
+    if (!ascii) ln_raw(ln, COL_RST);
+    int sz_len = (int)strlen(sz);
+    int bar_w = inner_w - 2 - 11 - sz_len - 1;
+    if (bar_w < 6) bar_w = 6;
+    if (bar_w > 30) bar_w = 30;
+    ln_meter(ln, pct, bar_w, ascii, bar_col);
+    ln_pad(ln, x0 + 1 + (inner_w - 2 - sz_len));
+    if (!ascii) ln_raw(ln, COL_TEXT);
+    ln_ascii_clip(ln, sz, sz_len);
+    if (!ascii) ln_raw(ln, COL_RST);
+}
 
-    format_bytes(st->mem.swap_total_kb * 1024u, t_s, sizeof(t_s));
-    format_bytes(st->mem.swap_used_kb * 1024u, u_s, sizeof(u_s));
-    sb_printf(sb, "%s SWAP %5.1f%% [", vbar, swap_pct);
-    render_bar(sb, swap_pct, 18, ascii, "\x1b[38;5;75m");
-    sb_printf(sb, "] tot=%s used=%s\r\n", t_s, u_s);
-
-    for (int i = 0; i < st->n_disks; i++) {
-        const hw_disk_t *d = &st->disks[i];
-        double dpct = d->total_b > 0 ? 100.0 * (double)d->used_b / (double)d->total_b : 0.0;
-        char dt_s[16], du_s[16], da_s[16];
-        format_bytes(d->total_b, dt_s, sizeof(dt_s));
-        format_bytes(d->used_b, du_s, sizeof(du_s));
-        format_bytes(d->avail_b, da_s, sizeof(da_s));
-        sb_printf(sb, "%s DISK %-17s %5.1f%% [", vbar, d->mount, dpct);
-        render_bar(sb, dpct, 14, ascii, pct_color(dpct));
-        sb_printf(sb, "] %s/%s avail=%s\r\n", du_s, dt_s, da_s);
+static void render_mem_panel_line(hw_line_t *ln, const hw_top_state_t *st, int left_w,
+                                  int mem_h, int r, bool ascii) {
+    if (r == 0) {
+        char tot_s[16];
+        format_bytes(st->mem.mem_total_kb * 1024u, tot_s, sizeof(tot_s));
+        ln_panel_top(ln, left_w, ascii, COL_MEM_BRD, "2 mem", tot_s);
+        return;
     }
-    int shown_ds = st->n_diskstats < 3 ? st->n_diskstats : 3;
-    for (int i = 0; i < shown_ds; i++) {
-        const hw_diskstat_t *ds = &st->diskstats[i];
-        char rb[16], wb[16];
-        format_rate(ds->read_bps, rb, sizeof(rb));
-        format_rate(ds->write_bps, wb, sizeof(wb));
-        sb_printf(sb, "%s IO   %-10s R=%s W=%s (sec r=%llu w=%llu)\r\n",
-                  vbar, ds->name, rb, wb,
-                  (unsigned long long)ds->read_sectors,
-                  (unsigned long long)ds->write_sectors);
+    if (r == mem_h - 1) {
+        ln_panel_bot(ln, left_w, ascii, COL_MEM_BRD, NULL);
+        return;
     }
-    panel_bottom(sb, cols, ascii, c_mem);
 
-    /* Panel 3: net & holywisp */
-    panel_top(sb, "net & holywisp", cols, ascii, c_net);
-    if (st->n_nics == 0) {
-        sb_printf(sb, "%s NIC  none\r\n", vbar);
+    int ir = r - 1;
+    int inner_h = mem_h - 2;
+    double tot = (double)st->mem.mem_total_kb * 1024.0;
+    double used_b = (double)st->mem.mem_used_kb * 1024.0;
+    double avail_b = (double)st->mem.mem_avail_kb * 1024.0;
+    double cache_b = (double)(st->mem.cached_kb + st->mem.buffers_kb) * 1024.0;
+    double free_b = (double)st->mem.mem_free_kb * 1024.0;
+    double swap_tot = (double)st->mem.swap_total_kb * 1024.0;
+    double swap_used = (double)st->mem.swap_used_kb * 1024.0;
+
+    double used_pct = tot > 0.0 ? 100.0 * used_b / tot : 0.0;
+    double avail_pct = tot > 0.0 ? 100.0 * avail_b / tot : 0.0;
+    double cache_pct = tot > 0.0 ? 100.0 * cache_b / tot : 0.0;
+    double free_pct = tot > 0.0 ? 100.0 * free_b / tot : 0.0;
+    double swap_pct = swap_tot > 0.0 ? 100.0 * swap_used / swap_tot : 0.0;
+
+    ln_vbar(ln, ascii, COL_MEM_BRD);
+    if (ir == 0) {
+        render_mem_row(ln, left_w, ascii, "Total:", st->mem.mem_total_kb * 1024u, 100.0, COL_MEM_BAR);
+    } else if (ir == 1) {
+        render_mem_row(ln, left_w, ascii, "Used:", st->mem.mem_used_kb * 1024u, used_pct, pct_color(used_pct));
+    } else if (ir == 2) {
+        render_mem_row(ln, left_w, ascii, "Available:", st->mem.mem_avail_kb * 1024u, avail_pct, COL_OK);
+    } else if (ir == 3) {
+        render_mem_row(ln, left_w, ascii, "Cached:",
+                       (st->mem.cached_kb + st->mem.buffers_kb) * 1024u, cache_pct, COL_MEM_BAR);
+    } else if (ir == 4) {
+        render_mem_row(ln, left_w, ascii, "Free:", st->mem.mem_free_kb * 1024u, free_pct, COL_MEM_BAR);
+    } else if (ir == 5) {
+        render_mem_row(ln, left_w, ascii, "Swap:", st->mem.swap_used_kb * 1024u, swap_pct, pct_color(swap_pct));
+    } else if (ir == 6) {
+        if (!ascii) ln_raw(ln, COL_MUTED);
+        ln_repeat_h(ln, 1, ascii);
+        if (!ascii) ln_raw(ln, COL_LABEL);
+        ln_ascii(ln, " disks ");
+        if (!ascii) ln_raw(ln, COL_MUTED);
+        int rem = (left_w - 1) - ln->vis;
+        if (rem > 0) ln_repeat_h(ln, rem, ascii);
+        if (!ascii) ln_raw(ln, COL_RST);
     } else {
-        int show_nics = st->n_nics < 4 ? st->n_nics : 4;
-        for (int i = 0; i < show_nics; i++) {
-            const hw_nic_t *n = &st->nics[i];
-            char rx_r[16], tx_r[16], rx_t[16], tx_t[16];
-            format_rate(n->rx_bps, rx_r, sizeof(rx_r));
-            format_rate(n->tx_bps, tx_r, sizeof(tx_r));
-            format_bytes(n->rx_bytes, rx_t, sizeof(rx_t));
-            format_bytes(n->tx_bytes, tx_t, sizeof(tx_t));
-            sb_printf(sb, "%s NIC  %-10s RX %-9s (tot %s)  TX %-9s (tot %s)\r\n",
-                      vbar, n->name, rx_r, rx_t, tx_r, tx_t);
+        int dr = ir - 7;
+        if (dr < st->n_disks) {
+            const hw_disk_t *d = &st->disks[dr];
+            double dpct = d->total_b > 0 ? 100.0 * (double)d->used_b / (double)d->total_b : 0.0;
+            char dt[16], du[16], sz[40];
+            format_bytes(d->total_b, dt, sizeof(dt));
+            format_bytes(d->used_b, du, sizeof(du));
+            snprintf(sz, sizeof(sz), "%s/%s", du, dt);
+            int inner_w = left_w - 2;
+            int x0 = ln->vis;
+            ln_ascii(ln, " ");
+            if (!ascii) ln_raw(ln, COL_TEXT);
+            ln_printf_clip(ln, 18, "%-17.17s ", d->mount);
+            if (!ascii) ln_raw(ln, COL_RST);
+            int sz_len = (int)strlen(sz);
+            int bar_w = inner_w - 2 - 18 - sz_len - 1;
+            if (bar_w < 5) bar_w = 5;
+            if (bar_w > 22) bar_w = 22;
+            ln_meter(ln, dpct, bar_w, ascii, pct_color(dpct));
+            ln_pad(ln, x0 + 1 + (inner_w - 2 - sz_len));
+            if (!ascii) ln_raw(ln, COL_TEXT);
+            ln_ascii_clip(ln, sz, sz_len);
+            if (!ascii) ln_raw(ln, COL_RST);
+        } else {
+            int io_idx = dr - st->n_disks;
+            if (io_idx < st->n_diskstats && ir < inner_h) {
+                const hw_diskstat_t *ds = &st->diskstats[io_idx];
+                char rb[16], wb[16];
+                format_rate(ds->read_bps, rb, sizeof(rb));
+                format_rate(ds->write_bps, wb, sizeof(wb));
+                ln_ascii(ln, " ");
+                if (!ascii) ln_raw(ln, COL_SUB);
+                ln_printf_clip(ln, left_w - 4, "io %-8s R:%-8s W:%-8s", ds->name, rb, wb);
+                if (!ascii) ln_raw(ln, COL_RST);
+            }
         }
     }
-    if (st->wisp.online) {
-        sb_printf(sb, "%s WISP online (%s) workers=%d conns=%d streams=%d\r\n",
-                  vbar, st->wisp.source, st->wisp.workers, st->wisp.connections, st->wisp.streams);
-    } else {
-        sb_printf(sb, "%s WISP %s (proc workers=%d)\r\n",
-                  vbar, st->wisp.note, st->wisp.workers);
+    ln_pad(ln, left_w - 1);
+    ln_vbar(ln, ascii, COL_MEM_BRD);
+}
+
+static void render_net_panel_line(hw_line_t *ln, const hw_top_state_t *st, int left_w,
+                                  int net_h, int r, bool ascii) {
+    /* Pick primary NIC for label, sum all shown NICs for rates/totals. */
+    const char *primary = st->n_nics > 0 ? st->nics[0].name : "none";
+    double sum_rx_bps = 0.0, sum_tx_bps = 0.0;
+    uint64_t sum_rx_b = 0, sum_tx_b = 0;
+    for (int i = 0; i < st->n_nics; i++) {
+        sum_rx_bps += st->nics[i].rx_bps;
+        sum_tx_bps += st->nics[i].tx_bps;
+        sum_rx_b += st->nics[i].rx_bytes;
+        sum_tx_b += st->nics[i].tx_bytes;
     }
-    if (st->n_containers > 0) {
-        sb_printf(sb, "%s CT   %d registered: ", vbar, st->n_containers);
-        int sc = st->n_containers < 4 ? st->n_containers : 4;
-        for (int i = 0; i < sc; i++) {
-            sb_printf(sb, "%s(%s)%s", st->containers[i].name, st->containers[i].state,
-                      i + 1 < sc ? ", " : "");
+
+    if (r == 0) {
+        char title[64];
+        snprintf(title, sizeof(title), "3 net %s", primary);
+        char tag[32];
+        format_rate(st->net_peak_bps > 0.0 ? st->net_peak_bps : 1024.0, tag, sizeof(tag));
+        ln_panel_top(ln, left_w, ascii, COL_NET_BRD, title, tag);
+        return;
+    }
+    if (r == net_h - 1) {
+        ln_panel_bot(ln, left_w, ascii, COL_NET_BRD, NULL);
+        return;
+    }
+
+    int ir = r - 1;
+    int inner_h = net_h - 2;
+    int info_lines = 3; /* download, upload, holywisp status */
+    if (inner_h <= 5) {
+        info_lines = 2;
+    }
+    int graph_h = inner_h - info_lines;
+    if (graph_h < 2) {
+        graph_h = 2;
+    }
+    int rx_h = (graph_h + 1) / 2;
+    int tx_h = graph_h - rx_h;
+    double scale = st->net_peak_bps > 1024.0 ? st->net_peak_bps : 1024.0;
+
+    ln_vbar(ln, ascii, COL_NET_BRD);
+    int gw = left_w - 4;
+    if (gw < 4) gw = 4;
+
+    if (ir < rx_h) {
+        ln_ascii(ln, " ");
+        ln_braille_hist_row(ln, st->rx_hist, st->net_hist_len, st->net_hist_pos,
+                            scale, gw, ir, rx_h, ascii, COL_RX);
+    } else if (ir < rx_h + tx_h) {
+        ln_ascii(ln, " ");
+        ln_braille_hist_row_down(ln, st->tx_hist, st->net_hist_len, st->net_hist_pos,
+                                 scale, gw, ir - rx_h, tx_h, ascii, COL_TX);
+    } else {
+        int line_i = ir - graph_h;
+        ln_ascii(ln, " ");
+        if (line_i == 0) {
+            char rr[16], rt[16];
+            format_rate(sum_rx_bps, rr, sizeof(rr));
+            format_bytes(sum_rx_b, rt, sizeof(rt));
+            if (!ascii) ln_raw(ln, COL_RX);
+            ln_glyph(ln, ascii ? "v" : ARR_DN_U, 1);
+            if (!ascii) ln_raw(ln, COL_TEXT);
+            ln_printf_clip(ln, left_w - 5, " download  %-10s  tot %s", rr, rt);
+            if (!ascii) ln_raw(ln, COL_RST);
+        } else if (line_i == 1) {
+            char tr[16], tt[16];
+            format_rate(sum_tx_bps, tr, sizeof(tr));
+            format_bytes(sum_tx_b, tt, sizeof(tt));
+            if (!ascii) ln_raw(ln, COL_TX);
+            ln_glyph(ln, ascii ? "^" : ARR_UP_U, 1);
+            if (!ascii) ln_raw(ln, COL_TEXT);
+            ln_printf_clip(ln, left_w - 5, " upload    %-10s  tot %s", tr, tt);
+            if (!ascii) ln_raw(ln, COL_RST);
+        } else {
+            if (st->wisp.online) {
+                if (!ascii) ln_raw(ln, COL_OK);
+                if (st->wisp.has_rates) {
+                    char wrx[16], wtx[16];
+                    format_rate(st->wisp.rx_bps, wrx, sizeof(wrx));
+                    format_rate(st->wisp.tx_bps, wtx, sizeof(wtx));
+                    ln_printf_clip(ln, left_w - 4, "wisp c=%d s=%d rx=%s tx=%s",
+                                   st->wisp.connections, st->wisp.streams, wrx, wtx);
+                } else {
+                    ln_printf_clip(ln, left_w - 4, "holywisp w=%d conns=%d streams=%d",
+                                   st->wisp.workers, st->wisp.connections, st->wisp.streams);
+                }
+                if (!ascii) ln_raw(ln, COL_RST);
+            } else {
+                if (!ascii) ln_raw(ln, COL_SUB);
+                ln_printf_clip(ln, left_w - 4, "holywisp 127.0.0.1:6001 %s (w=%d)",
+                               st->wisp.note, st->wisp.workers);
+                if (!ascii) ln_raw(ln, COL_RST);
+            }
         }
-        sb_append(sb, "\r\n");
-    } else {
-        sb_printf(sb, "%s CT   no readable frvr-ctl registry\r\n", vbar);
     }
-    if (st->n_lobbies > 0) {
-        sb_printf(sb, "%s MM   %d lobby entries active\r\n", vbar, st->n_lobbies);
-    } else {
-        sb_printf(sb, "%s MM   127.0.0.1:8083=%s 10.88.0.40:8083=%s\r\n",
-                  vbar,
-                  st->lobby_ep_ok[0] ? "ok" : "offline",
-                  st->lobby_ep_ok[1] ? "ok" : "offline");
-    }
-    panel_bottom(sb, cols, ascii, c_net);
+    ln_pad(ln, left_w - 1);
+    ln_vbar(ln, ascii, COL_NET_BRD);
+}
 
-    /* Panel 4: proc */
-    char ptitle[96];
-    snprintf(ptitle, sizeof(ptitle), "proc (%d) sort=%s%s interval=%dms",
-             st->n_procs, sort_label(opts->sort), opts->reverse ? " rev" : "",
-             opts->interval_ms);
-    panel_top(sb, ptitle, cols, ascii, c_proc);
+static void render_detail_line(hw_line_t *ln, const hw_top_state_t *st, const hw_row_ref_t *ref,
+                               int right_w, int dr, bool ascii) {
+    int inner_w = right_w - 4;
+    ln_vbar(ln, ascii, COL_HW_BRD);
+    ln_ascii(ln, " ");
 
-    sb_printf(sb, "%s %7s %-16s %4s %-10s %8s %6s %s\r\n",
-              vbar, "PID", "Program", "Thr", "User", "MemB", "CPU%", "Command");
-
-    int max_rows = rows - 22;
-    if (max_rows < 6) {
-        max_rows = 6;
-    }
-    if (opts->limit > 0 && opts->limit < max_rows) {
-        max_rows = opts->limit;
-    }
-    if (!alt_screen && opts->limit <= 0) {
-        max_rows = 16;
-    }
-    if (scroll < 0) {
-        scroll = 0;
-    }
-    if (scroll >= st->n_procs && st->n_procs > 0) {
-        scroll = st->n_procs - 1;
-    }
-    int end = scroll + max_rows;
-    if (end > st->n_procs) {
-        end = st->n_procs;
-    }
-
-    int cmd_w = cols - 62;
-    if (cmd_w < 12) {
-        cmd_w = 12;
-    }
-    if (cmd_w > 88) {
-        cmd_w = 88;
-    }
-
-    for (int i = scroll; i < end; i++) {
-        const hw_proc_t *p = &st->procs[i];
+    if (ref->kind == HW_ITEM_PROC) {
+        const hw_proc_t *p = &st->procs[ref->idx];
         char mem_s[16];
         format_bytes(p->rss_bytes, mem_s, sizeof(mem_s));
-        char cmd_trunc[96];
-        copy_str(cmd_trunc, (size_t)cmd_w + 1 < sizeof(cmd_trunc) ? (size_t)cmd_w + 1 : sizeof(cmd_trunc),
-                 p->cmdline);
-
-        if (p->highlight && !ascii) {
-            sb_printf(sb, "%s \x1b[1;38;5;221m%7d %-16.16s %4d %-10.10s %8s %5.1f%% %s\x1b[0m\r\n",
-                      vbar, p->pid, p->comm, p->threads, p->user, mem_s, p->cpu_pct, cmd_trunc);
-        } else if (p->highlight && ascii) {
-            sb_printf(sb, "%s*%7d %-16.16s %4d %-10.10s %8s %5.1f%% %s\r\n",
-                      vbar, p->pid, p->comm, p->threads, p->user, mem_s, p->cpu_pct, cmd_trunc);
-        } else {
-            sb_printf(sb, "%s %7d %-16.16s %4d %-10.10s %8s %5.1f%% %s\r\n",
-                      vbar, p->pid, p->comm, p->threads, p->user, mem_s, p->cpu_pct, cmd_trunc);
+        if (dr == 0) {
+            if (!ascii) ln_raw(ln, COL_LABEL);
+            ln_printf_clip(ln, inner_w, "Detail: %s (PID %d)", p->comm, p->pid);
+            if (!ascii) ln_raw(ln, COL_RST);
+        } else if (dr == 1) {
+            if (!ascii) ln_raw(ln, COL_TEXT);
+            ln_printf_clip(ln, inner_w, "User: %s  Threads: %d  RSS: %s  CPU: %.1f%%  Managed: %s",
+                           p->user, p->threads, mem_s, p->cpu_pct, p->managed ? "yes" : "no");
+            if (!ascii) ln_raw(ln, COL_RST);
+        } else if (dr == 2) {
+            if (!ascii) ln_raw(ln, COL_SUB);
+            ln_printf_clip(ln, inner_w, "Cmd: %s", p->cmdline);
+            if (!ascii) ln_raw(ln, COL_RST);
+        }
+    } else if (ref->kind == HW_ITEM_CONTAINER) {
+        const hw_container_t *c = &st->containers[ref->idx];
+        if (dr == 0) {
+            if (!ascii) ln_raw(ln, COL_LABEL);
+            ln_printf_clip(ln, inner_w, "Container: %s", c->name);
+            if (!ascii) ln_raw(ln, COL_RST);
+        } else if (dr == 1) {
+            if (!ascii) ln_raw(ln, COL_TEXT);
+            ln_printf_clip(ln, inner_w, "State: %s  IP: %s  Source: registry.json", c->state, c->ip);
+            if (!ascii) ln_raw(ln, COL_RST);
+        }
+    } else if (ref->kind == HW_ITEM_LOBBY) {
+        const hw_lobby_t *l = &st->lobbies[ref->idx];
+        if (dr == 0) {
+            if (!ascii) ln_raw(ln, COL_LABEL);
+            ln_printf_clip(ln, inner_w, "Lobby: %s", l->id);
+            if (!ascii) ln_raw(ln, COL_RST);
+        } else if (dr == 1) {
+            if (!ascii) ln_raw(ln, COL_TEXT);
+            ln_printf_clip(ln, inner_w, "Status: %s  Players: %d  Source: %s",
+                           l->status, l->players, l->source);
+            if (!ascii) ln_raw(ln, COL_RST);
         }
     }
-    panel_bottom(sb, cols, ascii, c_proc);
 
-    sb_append(sb, "keys: [q/Esc] quit  [p] pause  [c] cpu  [m] mem  [i] pid  [r] rev  [+/-] rate  [j/k/Up/Down] scroll\r\n");
+    ln_pad(ln, right_w - 1);
+    ln_vbar(ln, ascii, COL_HW_BRD);
+}
+
+static void render_right_panel_line(hw_line_t *ln, const hw_top_state_t *st, const hw_top_opts_t *opts,
+                                    const hw_row_ref_t *rows, int n_rows, int right_w, int right_h,
+                                    int r, int selected, int scroll, bool show_detail, bool ascii) {
+    if (r == 0) {
+        char title[80];
+        if (opts->all_procs) {
+            snprintf(title, sizeof(title), "4 proc (%d) [all]", n_rows);
+        } else {
+            snprintf(title, sizeof(title), "4 holywisp (%d)", n_rows);
+        }
+        char tag[48];
+        snprintf(tag, sizeof(tag), "sort:%s%s", sort_label(opts->sort), opts->reverse ? "^" : "v");
+        ln_panel_top(ln, right_w, ascii, COL_HW_BRD, title, tag);
+        return;
+    }
+    if (r == right_h - 1) {
+        const char *hint = "up/dn select  enter info  a all  c/m sort  p pause  q quit";
+        if (right_w - 6 < (int)strlen(hint)) {
+            hint = "up/dn sel  enter info  a all  c/m  p  q quit";
+        }
+        ln_panel_bot(ln, right_w, ascii, COL_HW_BRD, hint);
+        return;
+    }
+
+    int inner_h = right_h - 2;
+    int detail_h = (show_detail && n_rows > 0 && inner_h >= 8) ? 4 : 0;
+    if (detail_h > 0 && r >= right_h - 1 - detail_h) {
+        int dr = r - (right_h - 1 - detail_h);
+        if (dr == 0) {
+            ln_vbar(ln, ascii, COL_HW_BRD);
+            if (!ascii) ln_raw(ln, COL_MUTED);
+            ln_repeat_h(ln, right_w - 2, ascii);
+            if (!ascii) ln_raw(ln, COL_RST);
+            ln_vbar(ln, ascii, COL_HW_BRD);
+            return;
+        }
+        int sel = selected;
+        if (sel < 0) sel = 0;
+        if (sel >= n_rows) sel = n_rows - 1;
+        render_detail_line(ln, st, &rows[sel], right_w, dr - 1, ascii);
+        return;
+    }
+
+    int ir = r - 1;
+    int inner_w = right_w - 2;
+    ln_vbar(ln, ascii, COL_HW_BRD);
+
+    if (ir == 0) {
+        ln_ascii(ln, " ");
+        if (!ascii) ln_raw(ln, COL_LABEL);
+        ln_printf_clip(ln, inner_w - 2, "%6s %-13s %3s %-8s %7s %5s %s",
+                       "PID", "Program", "Thr", "User", "Mem", "CPU%", "Command");
+        if (!ascii) ln_raw(ln, COL_RST);
+        ln_pad(ln, right_w - 1);
+        ln_vbar(ln, ascii, COL_HW_BRD);
+        return;
+    }
+
+    int row_idx = scroll + (ir - 1);
+    int list_cap = inner_h - 1 - detail_h;
+    if (opts->limit > 0 && opts->limit < list_cap) {
+        list_cap = opts->limit;
+    }
+
+    if (n_rows == 0) {
+        if (ir == 1) {
+            ln_ascii(ln, " ");
+            if (!ascii) ln_raw(ln, COL_SUB);
+            ln_printf_clip(ln, inner_w - 2,
+                           "no holywisp services/containers matched (press 'a' for all procs)");
+            if (!ascii) ln_raw(ln, COL_RST);
+        }
+    } else if (ir - 1 < list_cap && row_idx >= 0 && row_idx < n_rows) {
+        bool is_sel = (row_idx == selected);
+        const hw_row_ref_t *ref = &rows[row_idx];
+        int cmd_w = inner_w - 49;
+        if (cmd_w < 8) cmd_w = 8;
+        if (cmd_w > 120) cmd_w = 120;
+
+        if (is_sel && !ascii) {
+            ln_raw(ln, COL_SEL);
+        } else if (!ascii) {
+            ln_raw(ln, COL_TEXT);
+        }
+        ln_ascii(ln, (is_sel && ascii) ? ">" : " ");
+
+        if (ref->kind == HW_ITEM_CONTAINER) {
+            const hw_container_t *c = &st->containers[ref->idx];
+            ln_printf_clip(ln, inner_w - 2, "%6s %-13.13s %3s %-8.8s %7s %5s %s (%s)",
+                           "CT", c->name, "-", "nspawn", "-", c->state,
+                           c->ip[0] ? c->ip : "-", "container");
+        } else if (ref->kind == HW_ITEM_LOBBY) {
+            const hw_lobby_t *l = &st->lobbies[ref->idx];
+            char pstr[16];
+            snprintf(pstr, sizeof(pstr), "%dp", l->players);
+            ln_printf_clip(ln, inner_w - 2, "%6s %-13.13s %3s %-8.8s %7s %5s %s",
+                           "MM", l->id, "-", "lobby", pstr, l->status, l->source);
+        } else {
+            const hw_proc_t *p = &st->procs[ref->idx];
+            char mem_s[16];
+            format_bytes(p->rss_bytes, mem_s, sizeof(mem_s));
+            char cmd_trunc[128];
+            copy_str(cmd_trunc,
+                     (size_t)cmd_w + 1 < sizeof(cmd_trunc) ? (size_t)cmd_w + 1 : sizeof(cmd_trunc),
+                     p->cmdline);
+            ln_printf_clip(ln, inner_w - 2, "%6d %-13.13s %3d %-8.8s %7s %4.1f%% %s",
+                           p->pid, p->comm, p->threads, p->user, mem_s, p->cpu_pct, cmd_trunc);
+        }
+        if (is_sel && !ascii) {
+            ln_pad(ln, right_w - 1);
+            ln_raw(ln, COL_RST);
+        } else if (!ascii) {
+            ln_raw(ln, COL_RST);
+        }
+    }
+
+    ln_pad(ln, right_w - 1);
+    ln_vbar(ln, ascii, COL_HW_BRD);
+}
+
+static void render_frame(hw_strbuf_t *sb, const hw_top_state_t *st, const hw_top_opts_t *opts,
+                         int cols, int rows, int selected, int scroll, bool paused,
+                         bool show_detail, bool alt_screen) {
+    bool ascii = opts->ascii;
+    if (cols < 76) cols = 76;
+    if (cols > 512) cols = 512;
+    if (rows < 24) rows = 24;
+
+    if (alt_screen) {
+        sb_append(sb, "\x1b[H");
+    }
+
+    time_t now_t = time(NULL);
+    struct tm tm_buf;
+    char clock_str[16] = "--:--:--";
+    if (localtime_r(&now_t, &tm_buf) != NULL) {
+        (void)strftime(clock_str, sizeof(clock_str), "%H:%M:%S", &tm_buf);
+    }
+
+    int cpu_h = rows * 34 / 100;
+    if (cpu_h < 9) cpu_h = 9;
+    if (cpu_h > 16) cpu_h = 16;
+    int rem_h = rows - cpu_h;
+    if (rem_h < 15) {
+        cpu_h = rows - 15;
+        if (cpu_h < 7) cpu_h = 7;
+        rem_h = rows - cpu_h;
+    }
+
+    int mem_h = rem_h * 56 / 100;
+    if (mem_h < 9) mem_h = 9;
+    if (rem_h - mem_h < 6) mem_h = rem_h - 6;
+    int net_h = rem_h - mem_h;
+
+    int left_w = cols * 48 / 100;
+    if (left_w < 36) left_w = 36;
+    int right_w = cols - left_w;
+    if (right_w < 40) {
+        right_w = 40;
+        left_w = cols - right_w;
+    }
+
+    /* Build visible rows for panel 4. */
+    hw_row_ref_t *vrows = calloc(HW_TOP_MAX_ROWS, sizeof(*vrows));
+    int n_rows = vrows ? build_visible_rows(st, opts, vrows) : 0;
+
+    if (selected < 0) selected = 0;
+    if (n_rows > 0 && selected >= n_rows) selected = n_rows - 1;
+    if (scroll < 0) scroll = 0;
+    int list_cap = rem_h - 3 - ((show_detail && n_rows > 0 && rem_h - 2 >= 8) ? 4 : 0);
+    if (list_cap < 1) list_cap = 1;
+    if (selected < scroll) scroll = selected;
+    if (selected >= scroll + list_cap) scroll = selected - list_cap + 1;
+    if (scroll < 0) scroll = 0;
+
+    /* Panel 1: full-width CPU panel */
+    render_cpu_panel(sb, st, cols, cpu_h, ascii, paused, clock_str);
+
+    /* Panels 2+3 (left) side by side with Panel 4 (right, full height) */
+    hw_line_t l_ln = {0};
+    hw_line_t r_ln = {0};
+    for (int r = 0; r < rem_h; r++) {
+        ln_reset(&l_ln);
+        ln_reset(&r_ln);
+        if (r < mem_h) {
+            render_mem_panel_line(&l_ln, st, left_w, mem_h, r, ascii);
+        } else {
+            render_net_panel_line(&l_ln, st, left_w, net_h, r - mem_h, ascii);
+        }
+        render_right_panel_line(&r_ln, st, opts, vrows, n_rows, right_w, rem_h,
+                                r, selected, scroll, show_detail, ascii);
+        ln_flush(sb, &l_ln);
+        ln_flush(sb, &r_ln);
+        if (r + 1 < rem_h || !alt_screen) {
+            sb_append(sb, "\r\n");
+        }
+    }
+    if (alt_screen) {
+        sb_append(sb, "\x1b[J");
+    }
+
+    ln_free(&l_ln);
+    ln_free(&r_ln);
+    free(vrows);
 }
 
 static void render_json(hw_strbuf_t *sb, const hw_top_state_t *st, const hw_top_opts_t *opts) {
     sb_append(sb, "{");
-
-    /* cpu */
-    sb_append(sb, "\"cpu\":{\"model\":");
+    sb_printf(sb, "\"view\":");
+    sb_json_str(sb, opts->all_procs ? "all" : "holywisp");
+    sb_append(sb, ",\"cpu\":{\"model\":");
     sb_json_str(sb, st->cpu.model);
     sb_printf(sb, ",\"total_pct\":%.2f,\"cores\":%d,\"core_pct\":[", st->cpu.total_pct, st->cpu.n_cores);
     for (int i = 0; i < st->cpu.n_cores; i++) {
@@ -1801,7 +2646,6 @@ static void render_json(hw_strbuf_t *sb, const hw_top_state_t *st, const hw_top_
     sb_printf(sb, "],\"temp_c\":%.2f,\"loadavg\":[%.2f,%.2f,%.2f],\"uptime_s\":%.2f},",
               st->cpu.temp_c, st->cpu.load1, st->cpu.load5, st->cpu.load15, st->cpu.uptime_s);
 
-    /* mem & swap */
     sb_printf(sb,
               "\"mem\":{\"total_bytes\":%llu,\"used_bytes\":%llu,\"available_bytes\":%llu,"
               "\"cached_bytes\":%llu,\"free_bytes\":%llu},"
@@ -1815,7 +2659,6 @@ static void render_json(hw_strbuf_t *sb, const hw_top_state_t *st, const hw_top_
               (unsigned long long)st->mem.swap_used_kb * 1024ull,
               (unsigned long long)st->mem.swap_free_kb * 1024ull);
 
-    /* disks */
     sb_append(sb, "\"disks\":[");
     for (int i = 0; i < st->n_disks; i++) {
         const hw_disk_t *d = &st->disks[i];
@@ -1828,7 +2671,6 @@ static void render_json(hw_strbuf_t *sb, const hw_top_state_t *st, const hw_top_
     }
     sb_append(sb, "],");
 
-    /* net */
     sb_append(sb, "\"net\":[");
     for (int i = 0; i < st->n_nics; i++) {
         const hw_nic_t *n = &st->nics[i];
@@ -1841,7 +2683,6 @@ static void render_json(hw_strbuf_t *sb, const hw_top_state_t *st, const hw_top_
     }
     sb_append(sb, "],");
 
-    /* containers */
     sb_append(sb, "\"containers\":[");
     for (int i = 0; i < st->n_containers; i++) {
         const hw_container_t *c = &st->containers[i];
@@ -1855,7 +2696,6 @@ static void render_json(hw_strbuf_t *sb, const hw_top_state_t *st, const hw_top_
     }
     sb_append(sb, "],");
 
-    /* lobbies */
     sb_append(sb, "\"lobbies\":[");
     for (int i = 0; i < st->n_lobbies; i++) {
         const hw_lobby_t *l = &st->lobbies[i];
@@ -1869,7 +2709,6 @@ static void render_json(hw_strbuf_t *sb, const hw_top_state_t *st, const hw_top_
     }
     sb_append(sb, "],");
 
-    /* procs */
     int max_p = st->n_procs;
     if (opts->limit > 0 && opts->limit < max_p) {
         max_p = opts->limit;
@@ -1883,9 +2722,10 @@ static void render_json(hw_strbuf_t *sb, const hw_top_state_t *st, const hw_top_
         sb_json_str(sb, p->cmdline);
         sb_printf(sb, ",\"threads\":%d,\"user\":", p->threads);
         sb_json_str(sb, p->user);
-        sb_printf(sb, ",\"mem_bytes\":%llu,\"cpu_pct\":%.2f,\"highlight\":%s}",
+        sb_printf(sb, ",\"mem_bytes\":%llu,\"cpu_pct\":%.2f,\"managed\":%s,\"highlight\":%s}",
                   (unsigned long long)p->rss_bytes, p->cpu_pct,
-                  p->highlight ? "true" : "false");
+                  p->managed ? "true" : "false",
+                  p->managed ? "true" : "false");
     }
     sb_append(sb, "]}\n");
 }
@@ -1897,8 +2737,10 @@ static void get_term_size(int *cols, int *rows) {
         *cols = (int)ws.ws_col;
         *rows = (int)ws.ws_row;
     } else {
-        *cols = 100;
-        *rows = 36;
+        const char *ec = getenv("COLUMNS");
+        const char *er = getenv("LINES");
+        *cols = (ec && atoi(ec) > 0) ? atoi(ec) : 120;
+        *rows = (er && atoi(er) > 0) ? atoi(er) : 36;
     }
 }
 
@@ -1911,19 +2753,22 @@ static void print_help(void) {
         "  --once             Collect two samples (120ms apart), print one frame, exit\n"
         "  --json             Emit JSON snapshot (cpu, mem, swap, disks, net, containers, lobbies, procs)\n"
         "  --interval <ms>    Refresh interval in ms (default 1000, range 250..5000)\n"
-        "  --limit <n>        Maximum number of processes displayed\n"
+        "  --limit <n>        Maximum number of rows displayed\n"
         "  --sort <key>       Sort processes by cpu, mem, or pid (default cpu)\n"
         "  --all-nics         Include loopback interface (lo) in net panel\n"
+        "  --all              Show all system processes instead of holywisp-managed items\n"
         "  --ascii            Use plain ASCII box drawing and bars\n"
         "  --help, -h         Show this help text\n"
         "\n"
         "Interactive keys:\n"
-        "  q / Esc            Quit\n"
-        "  p                  Pause / resume sampling\n"
+        "  up/dn or j/k       Select row\n"
+        "  enter              Toggle detail view for selected row\n"
+        "  a                  Toggle holywisp / all system procs view\n"
         "  c / m / i          Sort by CPU / Mem / PID\n"
         "  r                  Reverse sort order\n"
+        "  p                  Pause / resume sampling\n"
         "  + / -              Decrease / increase refresh interval\n"
-        "  Up/Down or j/k     Scroll process list\n",
+        "  q / Esc            Quit\n",
         stdout);
 }
 
@@ -1951,14 +2796,12 @@ static int parse_opts(int argc, char **argv, hw_top_opts_t *opts, bool *show_hel
             opts->ascii = true;
         } else if (strcmp(a, "--all-nics") == 0) {
             opts->all_nics = true;
+        } else if (strcmp(a, "--all") == 0) {
+            opts->all_procs = true;
         } else if (strcmp(a, "--interval") == 0 && i + 1 < argc) {
             int ms = (int)strtol(argv[++i], NULL, 10);
-            if (ms < HW_TOP_MIN_INTERVAL_MS) {
-                ms = HW_TOP_MIN_INTERVAL_MS;
-            }
-            if (ms > HW_TOP_MAX_INTERVAL_MS) {
-                ms = HW_TOP_MAX_INTERVAL_MS;
-            }
+            if (ms < HW_TOP_MIN_INTERVAL_MS) ms = HW_TOP_MIN_INTERVAL_MS;
+            if (ms > HW_TOP_MAX_INTERVAL_MS) ms = HW_TOP_MAX_INTERVAL_MS;
             opts->interval_ms = ms;
         } else if (strcmp(a, "--limit") == 0 && i + 1 < argc) {
             int lim = (int)strtol(argv[++i], NULL, 10);
@@ -1983,11 +2826,31 @@ static int parse_opts(int argc, char **argv, hw_top_opts_t *opts, bool *show_hel
     return 0;
 }
 
-static void handle_key(unsigned char ch, hw_top_opts_t *opts, int *scroll, bool *paused, int n_procs) {
+static int count_visible_rows(const hw_top_state_t *st, const hw_top_opts_t *opts) {
+    if (opts->all_procs) {
+        return st->n_procs;
+    }
+    int n = st->n_containers + st->n_lobbies;
+    for (int i = 0; i < st->n_procs; i++) {
+        if (st->procs[i].managed) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static void handle_key(unsigned char ch, hw_top_opts_t *opts, int *selected,
+                       bool *paused, bool *show_detail, int n_rows) {
     if (ch == 'q' || ch == 3) {
         g_stop = 1;
     } else if (ch == 'p') {
         *paused = !*paused;
+    } else if (ch == 'a') {
+        opts->all_procs = !opts->all_procs;
+        *selected = 0;
+        *show_detail = false;
+    } else if (ch == '\r' || ch == '\n') {
+        *show_detail = !*show_detail;
     } else if (ch == 'c') {
         opts->sort = HW_SORT_CPU;
     } else if (ch == 'm') {
@@ -2007,12 +2870,12 @@ static void handle_key(unsigned char ch, hw_top_opts_t *opts, int *scroll, bool 
             opts->interval_ms = HW_TOP_MAX_INTERVAL_MS;
         }
     } else if (ch == 'j') {
-        if (*scroll + 1 < n_procs) {
-            (*scroll)++;
+        if (*selected + 1 < n_rows) {
+            (*selected)++;
         }
     } else if (ch == 'k') {
-        if (*scroll > 0) {
-            (*scroll)--;
+        if (*selected > 0) {
+            (*selected)--;
         }
     }
 }
@@ -2043,9 +2906,9 @@ int hw_ops_top(int argc, char **argv) {
         if (opts.json) {
             render_json(&sb, st, &opts);
         } else {
-            int cols = 100, rows = 36;
+            int cols = 120, rows = 36;
             get_term_size(&cols, &rows);
-            render_frame(&sb, st, &opts, cols, rows, 0, false, false);
+            render_frame(&sb, st, &opts, cols, rows, 0, 0, false, false, false);
         }
         if (sb.data && sb.len > 0) {
             (void)fwrite(sb.data, 1, sb.len, stdout);
@@ -2060,19 +2923,30 @@ int hw_ops_top(int argc, char **argv) {
     g_winch = 0;
     hw_top_enter_term();
 
+    int selected = 0;
     int scroll = 0;
     bool paused = false;
+    bool show_detail = false;
     collect_sample(st, &opts, true, true);
     sleep_ms(120);
     collect_sample(st, &opts, false, false);
 
     hw_strbuf_t sb = {0};
     while (!g_stop) {
-        int cols = 100, rows = 36;
+        int cols = 120, rows = 36;
         get_term_size(&cols, &rows);
 
+        int n_rows = count_visible_rows(st, &opts);
+        if (selected >= n_rows && n_rows > 0) {
+            selected = n_rows - 1;
+        }
+        if (selected < 0) {
+            selected = 0;
+        }
+
         sb.len = 0;
-        render_frame(&sb, st, &opts, cols, rows, scroll, paused, g_term_active != 0);
+        render_frame(&sb, st, &opts, cols, rows, selected, scroll, paused, show_detail,
+                     g_term_active != 0);
         if (sb.data && sb.len > 0) {
             ssize_t wr = write(STDOUT_FILENO, sb.data, sb.len);
             (void)wr;
@@ -2096,21 +2970,25 @@ int hw_ops_top(int argc, char **argv) {
                 if (n <= 0) {
                     continue;
                 }
+                n_rows = count_visible_rows(st, &opts);
                 if (buf[0] == 0x1b) {
                     if (n == 1) {
-                        g_stop = 1;
-                        break;
-                    }
-                    if (n >= 3 && buf[1] == '[') {
-                        if (buf[2] == 'A' && scroll > 0) {
-                            scroll--;
-                        } else if (buf[2] == 'B' && scroll + 1 < st->n_procs) {
-                            scroll++;
+                        if (show_detail) {
+                            show_detail = false;
+                        } else {
+                            g_stop = 1;
+                            break;
+                        }
+                    } else if (n >= 3 && buf[1] == '[') {
+                        if (buf[2] == 'A' && selected > 0) {
+                            selected--;
+                        } else if (buf[2] == 'B' && selected + 1 < n_rows) {
+                            selected++;
                         }
                     }
                 } else {
                     for (ssize_t i = 0; i < n; i++) {
-                        handle_key(buf[i], &opts, &scroll, &paused, st->n_procs);
+                        handle_key(buf[i], &opts, &selected, &paused, &show_detail, n_rows);
                     }
                 }
                 cmp_sort_mode = (int)opts.sort;

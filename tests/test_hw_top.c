@@ -77,6 +77,31 @@ static void check_balanced_json(const char *s) {
     if (in_str || braces != 0 || brackets != 0) abort();
 }
 
+static void check_ascii_frame_geometry(const char *out, int expect_cols, int expect_rows) {
+    int rows = 0;
+    const char *p = out;
+    while (*p) {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        if (len > 0 && p[len - 1] == '\r') {
+            len--;
+        }
+        if ((int)len != expect_cols) {
+            fprintf(stderr, "row %d width mismatch: got %zu, expected %d\n", rows, len, expect_cols);
+            abort();
+        }
+        rows++;
+        if (!eol) {
+            break;
+        }
+        p = eol + 1;
+    }
+    if (rows != expect_rows) {
+        fprintf(stderr, "row count mismatch: got %d, expected %d\n", rows, expect_rows);
+        abort();
+    }
+}
+
 static void test_delta_cpu_calc(void) {
     if (hw_top_calc_cpu_pct(0, 0) != 0.0) abort();
     if (hw_top_calc_cpu_pct(100, 100) != 0.0) abort();
@@ -90,17 +115,64 @@ static void test_help(void) {
     char *argv[] = {a0, a1};
     int rc = -1;
     char *out = capture_stdout(2, argv, &rc);
-    if (rc != 0 || !strstr(out, "--once") || !strstr(out, "--json") || !strstr(out, "--interval")) abort();
+    if (rc != 0 || !strstr(out, "--once") || !strstr(out, "--json") ||
+        !strstr(out, "--interval") || !strstr(out, "--all")) {
+        abort();
+    }
     free(out);
 }
 
-static void test_once_renders_panels(void) {
+static void test_once_renders_btop_panels(void) {
+    setenv("COLUMNS", "120", 1);
+    setenv("LINES", "36", 1);
+
     char a0[] = "top", a1[] = "--once", a2[] = "--ascii", a3[] = "--limit", a4[] = "5";
     char *argv[] = {a0, a1, a2, a3, a4};
     int rc = -1;
     char *out = capture_stdout(5, argv, &rc);
-    if (rc != 0 || !strstr(out, "cpu") || !strstr(out, "mem") || !strstr(out, "net") ||
-        !strstr(out, "proc") || !strstr(out, "PID") || !strstr(out, "Program") || !strstr(out, "Command")) {
+    if (rc != 0 ||
+        !strstr(out, "1 cpu") ||
+        !strstr(out, "2 mem") ||
+        !strstr(out, "disks") ||
+        !strstr(out, "3 net") ||
+        !strstr(out, "4 holywisp") ||
+        !strstr(out, "Total:") ||
+        !strstr(out, "Used:") ||
+        !strstr(out, "Available:") ||
+        !strstr(out, "Cached:") ||
+        !strstr(out, "Free:") ||
+        !strstr(out, "Swap:") ||
+        !strstr(out, "download") ||
+        !strstr(out, "upload") ||
+        !strstr(out, "up/dn") ||
+        !strstr(out, "q quit") ||
+        strstr(out, "keys:") != NULL) {
+        fprintf(stderr, "missing expected btop panel content:\n%s\n", out);
+        abort();
+    }
+    check_ascii_frame_geometry(out, 120, 36);
+    free(out);
+}
+
+static void test_once_all_procs_and_utf8(void) {
+    setenv("COLUMNS", "132", 1);
+    setenv("LINES", "40", 1);
+
+    char a0[] = "top", a1[] = "--once", a2[] = "--all", a3[] = "--limit", a4[] = "6";
+    char *argv[] = {a0, a1, a2, a3, a4};
+    int rc = -1;
+    char *out = capture_stdout(5, argv, &rc);
+    if (rc != 0 ||
+        !strstr(out, "4 proc") ||
+        !strstr(out, "[all]") ||
+        !strstr(out, "\xe2\x95\xad") ||
+        !strstr(out, "\xe2\x95\xae") ||
+        !strstr(out, "\xe2\x95\xb0") ||
+        !strstr(out, "\xe2\x95\xaf") ||
+        !strstr(out, "PID") ||
+        !strstr(out, "Program") ||
+        !strstr(out, "Command")) {
+        fprintf(stderr, "missing expected utf8/--all panel content\n");
         abort();
     }
     free(out);
@@ -124,7 +196,8 @@ static void test_json_snapshot(void) {
 int main(void) {
     test_delta_cpu_calc();
     test_help();
-    test_once_renders_panels();
+    test_once_renders_btop_panels();
+    test_once_all_procs_and_utf8();
     test_json_snapshot();
     printf("test_hw_top: all tests passed\n");
     return 0;
