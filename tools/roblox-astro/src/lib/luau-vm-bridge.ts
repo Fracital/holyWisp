@@ -661,6 +661,7 @@ do
     if stepDt < 0 then stepDt = 0 end
     _simElapsed = _simElapsed + stepDt
     _monoClock = _monoClock + stepDt
+    if workspace then workspace.DistributedGameTime = _simElapsed end
     _drainDeferred()
     _stepTweens(stepDt)
     local remaining = {}
@@ -2909,9 +2910,11 @@ do
             local prevOcc = self.Occupant
             if type(prevOcc) == 'table' and prevOcc ~= humanoid then
               prevOcc.Sit = false
+              if prevOcc.SeatPart == self then prevOcc.SeatPart = nil end
             end
             self.Occupant = humanoid
             humanoid.Sit = true
+            humanoid.SeatPart = self
           end)
         end
         if inst:IsA('BasePart') then
