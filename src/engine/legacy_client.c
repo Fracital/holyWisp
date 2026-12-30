@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -418,7 +419,7 @@ static int is_script_class(const char *cname, hw_legacy_script_kind *kind_out) {
 static int mem_contains_ci(const char *buf, size_t len, const char *needle) {
 	size_t nlen = strlen(needle);
 	if (!buf || nlen == 0 || len < nlen) return 0;
-	for (size_t i = 0; i + nlen <= len; i++) {
+	for (size_t i = 0; i <= len - nlen; i++) {
 		if (strncasecmp(buf + i, needle, nlen) == 0) return 1;
 	}
 	return 0;
@@ -607,7 +608,9 @@ static int classify_asset_ext(const char *name, hw_legacy_asset_kind *kind_out) 
 
 static int asset_index_push(hw_legacy_asset_index *idx, const char *name, const char *rel_path, uint64_t size,
                             int64_t mtime, hw_legacy_asset_kind kind) {
+	if (!name || !rel_path) return -1;
 	if (idx->count == idx->cap) {
+		if (idx->cap > SIZE_MAX / 2 / sizeof(*idx->items)) return -1;
 		size_t ncap = idx->cap ? idx->cap * 2 : 32;
 		hw_legacy_asset *ni = realloc(idx->items, ncap * sizeof(*ni));
 		if (!ni) return -1;
@@ -753,7 +756,9 @@ static int dir_looks_like_client_build(const char *dir_path) {
 
 static int build_list_push(hw_legacy_build_list *list, const char *path, const char *name, const hw_legacy_version *ver,
                            int is_archive, uint64_t size_bytes) {
+	if (!path || !name || !ver) return -1;
 	if (list->count == list->cap) {
+		if (list->cap > SIZE_MAX / 2 / sizeof(*list->builds)) return -1;
 		size_t ncap = list->cap ? list->cap * 2 : 16;
 		hw_legacy_build *nb = realloc(list->builds, ncap * sizeof(*nb));
 		if (!nb) return -1;
@@ -876,14 +881,15 @@ const hw_legacy_build *hw_legacy_build_list_pick_for_era(const hw_legacy_build_l
 
 static int script_list_push(hw_legacy_script_list *list, const char *name, const char *src, size_t src_len,
                             hw_legacy_script_kind kind, int32_t ref, int32_t parent, int disabled) {
+	if (src_len == SIZE_MAX || (src_len > 0 && !src)) return -1;
 	if (list->count == list->cap) {
+		if (list->cap > SIZE_MAX / 2 / sizeof(*list->scripts)) return -1;
 		size_t ncap = list->cap ? list->cap * 2 : 16;
 		hw_legacy_script *ns = realloc(list->scripts, ncap * sizeof(*ns));
 		if (!ns) return -1;
 		list->scripts = ns;
 		list->cap = ncap;
 	}
-	if (src_len == SIZE_MAX) return -1;
 	hw_legacy_script *s = &list->scripts[list->count];
 	s->name = strdup(name ? name : "Script");
 	s->source = malloc(src_len + 1);
@@ -1164,7 +1170,7 @@ static int find_executable_in_dir(const char *dir, char *out, size_t cap, int *i
 		char p[HW_LEGACY_PATH_MAX];
 		int n = snprintf(p, sizeof(p), "%s/%s", dir, native_candidates[i]);
 		if (n > 0 && (size_t)n < sizeof(p) && access(p, X_OK) == 0) {
-			snprintf(out, cap, "%s", p);
+			if (snprintf(out, cap, "%s", p) < 0 || (size_t)n >= cap) return -1;
 			*is_windows_exe = 0;
 			return 0;
 		}
@@ -1173,7 +1179,7 @@ static int find_executable_in_dir(const char *dir, char *out, size_t cap, int *i
 		char p[HW_LEGACY_PATH_MAX];
 		int n = snprintf(p, sizeof(p), "%s/%s", dir, win_candidates[i]);
 		if (n > 0 && (size_t)n < sizeof(p) && access(p, F_OK) == 0) {
-			snprintf(out, cap, "%s", p);
+			if (snprintf(out, cap, "%s", p) < 0 || (size_t)n >= cap) return -1;
 			*is_windows_exe = 1;
 			return 0;
 		}
@@ -1183,14 +1189,16 @@ static int find_executable_in_dir(const char *dir, char *out, size_t cap, int *i
 
 static int find_in_path(const char *prog, char *out, size_t cap) {
 	const char *path_env = getenv("PATH");
-	if (!path_env) return -1;
+	if (!path_env || !prog || !out || cap == 0) return -1;
+	size_t plen = strlen(prog);
+	if (plen >= cap) return -1;
 	const char *p = path_env;
 	while (*p) {
 		const char *colon = strchr(p, ':');
 		size_t dlen = colon ? (size_t)(colon - p) : strlen(p);
-		if (dlen > 0 && dlen + strlen(prog) + 2 < cap) {
-			snprintf(out, cap, "%.*s/%s", (int)dlen, p, prog);
-			if (access(out, X_OK) == 0) return 0;
+		if (dlen > 0 && dlen <= (size_t)INT_MAX && dlen < cap - plen - 1) {
+			int wn = snprintf(out, cap, "%.*s/%s", (int)dlen, p, prog);
+			if (wn > 0 && (size_t)wn < cap && access(out, X_OK) == 0) return 0;
 		}
 		if (!colon) break;
 		p = colon + 1;

@@ -1905,6 +1905,31 @@ static void test_rbxm_prop_decoders_and_stream_walk(void) {
 	for (size_t t = 0; t < rt_prnt_len; t++) {
 		CHECK_EQ(hw_studio_rbxm_parse_prnt(rt_prnt_buf, t, &rt_prnt_out, rt_c_out, rt_p_out, 3, err, sizeof(err)), -1);
 	}
+
+	// Wave 21: non-NUL-terminated fixed-size struct fields must fail cleanly instead of overreading.
+	hw_studio_rbxm_inst_chunk bad_inst;
+	memset(&bad_inst, 'A', sizeof(bad_inst.class_name));
+	bad_inst.class_id = 0u;
+	bad_inst.object_format = 0u;
+	bad_inst.instance_count = 0u;
+	CHECK_EQ(hw_studio_rbxm_encode_inst(&bad_inst, NULL, NULL, rt_inst_buf, sizeof(rt_inst_buf), &rt_inst_len), -1);
+
+	hw_studio_attr_entry unterminated_attr;
+	memset(&unterminated_attr, 'B', sizeof(unterminated_attr));
+	unterminated_attr.type = HW_STUDIO_ATTR_BOOL;
+	CHECK_EQ(
+	    hw_studio_encode_attributes(&unterminated_attr, 1, attr_buf, sizeof(attr_buf), &attr_len, err, sizeof(err)),
+	    -1);
+
+	hw_studio_rbxm_font bad_font;
+	memset(&bad_font, 'C', sizeof(bad_font));
+	CHECK_EQ(hw_studio_rbxm_encode_fonts(&bad_font, 1, rt_fnt_buf, sizeof(rt_fnt_buf), &rt_fnt_len), -1);
+
+	hw_studio_rbxm_content bad_content;
+	memset(&bad_content, 0, sizeof(bad_content));
+	bad_content.source_type = 1u;
+	memset(bad_content.uri, 'D', sizeof(bad_content.uri));
+	CHECK_EQ(hw_studio_rbxm_encode_contents(&bad_content, 1, rt_ct_buf, sizeof(rt_ct_buf), &rt_ct_len), -1);
 }
 
 static void write_tmp_file(const char *path, const char *content) {

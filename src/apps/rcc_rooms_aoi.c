@@ -205,8 +205,11 @@ void hw_rcc_aoi_free(hw_rcc_aoi *aoi) {
 
 uint32_t hw_rcc_aoi_cell_for_pos(const hw_rcc_aoi *aoi, float x, float z) {
 	if (!aoi || aoi->cell_count == 0 || aoi->grid_w == 0 || aoi->grid_h == 0) return 0;
-	int32_t cx = floor_to_i32((x - aoi->origin_x) * aoi->inv_cell_size);
-	int32_t cz = floor_to_i32((z - aoi->origin_z) * aoi->inv_cell_size);
+	// Guard against int32_t overflow when computing (x - origin_x) * inv_cell_size.
+	float dx = x - aoi->origin_x;
+	float dz = z - aoi->origin_z;
+	int32_t cx = floor_to_i32(dx * aoi->inv_cell_size);
+	int32_t cz = floor_to_i32(dz * aoi->inv_cell_size);
 	if (cx < 0) cx = 0;
 	if (cz < 0) cz = 0;
 	if ((uint32_t)cx >= aoi->grid_w) cx = (int32_t)(aoi->grid_w - 1u);
@@ -506,7 +509,7 @@ int hw_rcc_aoi_flush_tick(hw_rcc_aoi *aoi, uint32_t tick, uint32_t radius, hw_rc
 			st.packets_sent += fctx.packets;
 			st.bytes_sent += fctx.bytes;
 		}
-		if (cell + 1u >= aoi->cell_count) break;
+		if (cell >= aoi->cell_count - 1u) break;
 		cell = hw_rcc_aoi_next_dirty_cell(aoi, cell + 1u);
 	}
 

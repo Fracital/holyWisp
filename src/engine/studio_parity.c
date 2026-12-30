@@ -212,6 +212,13 @@ int hw_studio_office_theme_valid(int theme_id) {
 	return theme_id == 1 || theme_id == 3;
 }
 
+static int bounded_strlen(const char *s, size_t cap, size_t *out_len) {
+	const char *nul = memchr(s, '\0', cap);
+	if (!nul) return -1;
+	*out_len = (size_t)(nul - s);
+	return 0;
+}
+
 static uint32_t read_u32_le(const uint8_t *p);
 static void write_u32_le(uint8_t *p, uint32_t v);
 static float read_f32_le(const uint8_t *p);
@@ -354,10 +361,18 @@ int hw_studio_encode_attributes(const hw_studio_attr_entry *entries, size_t coun
 		set_err(err, err_cap, "null AttributesSerialize entries");
 		return -1;
 	}
+	if (count > UINT32_MAX) {
+		set_err(err, err_cap, "AttributesSerialize count exceeds uint32_t");
+		return -1;
+	}
 	write_u32_le(out, (uint32_t)count);
 	size_t off = 4;
 	for (size_t i = 0; i < count; i++) {
-		size_t nlen = strlen(entries[i].name);
+		size_t nlen = 0;
+		if (bounded_strlen(entries[i].name, sizeof(entries[i].name), &nlen) != 0) {
+			set_err(err, err_cap, "AttributesSerialize entry name not NUL-terminated");
+			return -1;
+		}
 		if (out_cap - off < 5 || nlen > out_cap - off - 5) return -1;
 		write_u32_le(out + off, (uint32_t)nlen);
 		off += 4;
@@ -367,7 +382,11 @@ int hw_studio_encode_attributes(const hw_studio_attr_entry *entries, size_t coun
 
 		switch (entries[i].type) {
 		case HW_STUDIO_ATTR_STRING: {
-			size_t slen = strlen(entries[i].str_val);
+			size_t slen = 0;
+			if (bounded_strlen(entries[i].str_val, sizeof(entries[i].str_val), &slen) != 0) {
+				set_err(err, err_cap, "AttributesSerialize string value not NUL-terminated");
+				return -1;
+			}
 			if (out_cap - off < 4 || slen > out_cap - off - 4) return -1;
 			write_u32_le(out + off, (uint32_t)slen);
 			off += 4;
@@ -804,8 +823,8 @@ int hw_studio_rbxm_encode_inst(const hw_studio_rbxm_inst_chunk *inst, const int3
                                const uint8_t *service_markers, uint8_t *out, size_t out_cap, size_t *out_written) {
 	if (out_written) *out_written = 0;
 	if (!inst || !out || (inst->object_format != 0 && inst->object_format != 1)) return -1;
-	size_t nlen = strlen(inst->class_name);
-	if (nlen == 0 || nlen >= sizeof(inst->class_name)) return -1;
+	size_t nlen = 0;
+	if (bounded_strlen(inst->class_name, sizeof(inst->class_name), &nlen) != 0 || nlen == 0) return -1;
 	if (inst->instance_count > 0 && !referents) return -1;
 	if (inst->object_format == 1 && inst->instance_count > 0 && !service_markers) return -1;
 	size_t fixed = 8 + nlen + 5;
@@ -1689,8 +1708,12 @@ int hw_studio_rbxm_encode_fonts(const hw_studio_rbxm_font *vals, size_t count, u
 	if (!vals || !out) return -1;
 	size_t off = 0;
 	for (size_t i = 0; i < count; i++) {
-		size_t flen = strlen(vals[i].family);
-		size_t clen = strlen(vals[i].cached_face_id);
+		size_t flen = 0;
+		size_t clen = 0;
+		if (bounded_strlen(vals[i].family, sizeof(vals[i].family), &flen) != 0 ||
+		    bounded_strlen(vals[i].cached_face_id, sizeof(vals[i].cached_face_id), &clen) != 0) {
+			return -1;
+		}
 		if (flen > out_cap - off || out_cap - off - flen < 11 || clen > out_cap - off - flen - 11) {
 			return -1;
 		}
@@ -1856,7 +1879,8 @@ int hw_studio_rbxm_encode_contents(const hw_studio_rbxm_content *vals, size_t co
 	off += 4;
 	for (size_t i = 0; i < count; i++) {
 		if (vals[i].source_type != 1) continue;
-		size_t ulen = strlen(vals[i].uri);
+		size_t ulen = 0;
+		if (bounded_strlen(vals[i].uri, sizeof(vals[i].uri), &ulen) != 0) return -1;
 		if (out_cap - off < 4 || ulen > out_cap - off - 4) return -1;
 		write_u32_le(out + off, (uint32_t)ulen);
 		off += 4;

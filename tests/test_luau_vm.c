@@ -1706,6 +1706,95 @@ static void test_wave20_gameplay(void) {
 	fflush(stdout);
 }
 
+typedef struct wave21_mut_log {
+	int pos_muts;
+} wave21_mut_log;
+
+static void wave21_on_mut(void *ctx, hw_luau_mut_kind kind, hw_luau_val inst, const char *prop_name, hw_luau_val val,
+                          const hw_luau_val *args, int nargs) {
+	(void)inst;
+	(void)val;
+	(void)args;
+	(void)nargs;
+	if (kind != HW_LUAU_MUT_PROP || !prop_name) return;
+	wave21_mut_log *wl = (wave21_mut_log *)ctx;
+	if (strcmp(prop_name, "Position") == 0) wl->pos_muts++;
+}
+
+static void test_wave21_gameplay(void) {
+	hw_luau_vm *vm = hw_luau_vm_new(NULL);
+	CHECK(vm != NULL, "vm created");
+	CHECK_EQ(hw_luau_roblox_register(vm), 0);
+	wave21_mut_log wl;
+	memset(&wl, 0, sizeof(wl));
+	hw_luau_roblox_set_mutation_cb(vm, wave21_on_mut, &wl);
+
+	hw_luau_val plr = hw_luau_roblox_add_player(vm, 2121, "W21");
+	CHECK_EQ(plr.type, HW_LUAU_TABLE);
+
+	const char *src = "local p = game.Players:FindFirstChild('W21')\n"
+	                  "local hrp = p.Character.HumanoidRootPart\n"
+	                  "local hum = p.Character:FindFirstChildOfClass('Humanoid')\n"
+	                  "hrp.Position = Vector3.new(0, 5, 0)\n"
+	                  "hum.WalkSpeed = 40\n"
+	                  "local pad = Instance.new('Part', workspace)\n"
+	                  "pad.Name = 'Pad'\n"
+	                  "pad.Position = Vector3.new(10, 5, 0)\n"
+	                  "pad.Size = Vector3.new(6, 6, 6)\n"
+	                  "TOUCHED_CNT = 0; ENDED_CNT = 0\n"
+	                  "pad.Touched:Connect(function() TOUCHED_CNT = TOUCHED_CNT + 1 end)\n"
+	                  "pad.TouchEnded:Connect(function() ENDED_CNT = ENDED_CNT + 1 end)\n"
+	                  "hum:MoveTo(Vector3.new(25, 5, 0))\n"
+	                  "local m = Instance.new('Model', workspace)\n"
+	                  "local a = Instance.new('Part', m); a.Name = 'A'; a.Position = Vector3.new(0, 0, 0)\n"
+	                  "local b = Instance.new('Part', m); b.Name = 'B'; b.Position = Vector3.new(4, 2, 0)\n"
+	                  "m.PrimaryPart = a\n"
+	                  "m:PivotTo(CFrame.new(50, 10, 0))\n"
+	                  "MOV_AX = a.Position.X\n"
+	                  "MOV_BX = b.Position.X\n"
+	                  "MOV_BY = b.Position.Y\n"
+	                  "local bb = m:GetBoundingBox()\n"
+	                  "BB_X = bb.X\n"
+	                  "local orig = Instance.new('Part', workspace)\n"
+	                  "orig:SetAttribute('TagVal', 42)\n"
+	                  "orig:AddTag('Coin')\n"
+	                  "local keep = Instance.new('StringValue', orig); keep.Name = 'Keep'; keep.Value = 'ok'\n"
+	                  "local skip = Instance.new('StringValue', orig); skip.Name = 'Skip'; skip.Archivable = false\n"
+	                  "local cl = orig:Clone()\n"
+	                  "CL_ATTR = cl:GetAttribute('TagVal')\n"
+	                  "CL_TAG = cl:HasTag('Coin')\n"
+	                  "CL_KEEP = (cl:FindFirstChild('Keep') ~= nil)\n"
+	                  "CL_SKIP = (cl:FindFirstChild('Skip') == nil)\n"
+	                  "local t1 = Instance.new('Part', workspace)\n"
+	                  "t1.Position = Vector3.new(100, 5, 0); t1.Size = Vector3.new(4, 4, 4)\n"
+	                  "local t2 = Instance.new('Part', workspace)\n"
+	                  "t2.Position = Vector3.new(102, 5, 0); t2.Size = Vector3.new(4, 4, 4)\n"
+	                  "TOUCH_LIST_LEN = #t1:GetTouchingParts()\n";
+	hw_luau_err rc = hw_luau_vm_exec(vm, src, strlen(src));
+	CHECK(rc == HW_LUAU_OK, "w21 exec failed: %s", hw_luau_vm_last_error(vm));
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "MOV_AX").as.n, 50.0, 1e-9), "PivotTo moved A");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "MOV_BX").as.n, 54.0, 1e-9), "PivotTo preserved B X offset");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "MOV_BY").as.n, 12.0, 1e-9), "PivotTo preserved B Y offset");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "BB_X").as.n, 52.0, 1e-9), "GetBoundingBox center X");
+	CHECK(wl.pos_muts >= 2, "PivotTo emitted Position mutations");
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "CL_ATTR").as.n, 42.0, 1e-9), "Clone preserved attr");
+	CHECK_EQ(hw_luau_vm_get_global(vm, "CL_TAG").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "CL_KEEP").as.b, 1);
+	CHECK_EQ(hw_luau_vm_get_global(vm, "CL_SKIP").as.b, 1);
+	CHECK(approx_eq(hw_luau_vm_get_global(vm, "TOUCH_LIST_LEN").as.n, 1.0, 1e-9), "GetTouchingParts == 1");
+
+	// Walk from X=0 past pad at X=10 (width 6 -> [7,13]) to X=25 at WalkSpeed=40.
+	for (uint64_t t = 1; t <= 10; t++) {
+		CHECK_EQ(hw_luau_roblox_tick(vm, t, 0.1), HW_LUAU_OK);
+	}
+	CHECK(hw_luau_vm_get_global(vm, "TOUCHED_CNT").as.n >= 1.0, "Touched fired while walking into pad");
+	CHECK(hw_luau_vm_get_global(vm, "ENDED_CNT").as.n >= 1.0, "TouchEnded fired after leaving pad");
+
+	hw_luau_vm_free(vm);
+	printf("ok wave21_gameplay\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_print_and_math();
 	test_sandbox_runaway_loop();
@@ -1732,6 +1821,7 @@ int main(void) {
 	test_wave18_gameplay();
 	test_wave19_gameplay();
 	test_wave20_gameplay();
+	test_wave21_gameplay();
 	CHECK(g_checks > 0, "ran checks");
 	printf("all %d checks passed\n", g_checks);
 	return 0;
