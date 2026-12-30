@@ -7,35 +7,340 @@ const invTabs = [
   { id: 'catalog_place', label: 'Places' },
   { id: 'room_item', label: 'Accessories & Gear' },
   { id: 'game_passes', label: 'Passes' },
+  { id: 'badges', label: 'Badges' },
+  { id: 'outfits', label: 'Outfits' },
 ];
 ---
 <Shell title="Inventory" activePath="/inventory">
   <div class="rbx-page-header">
     <h1 class="rbx-page-title">Inventory</h1>
-    <a href="/catalog" class="rbx-btn rbx-btn-sm">Browse Marketplace</a>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <a href="/avatar" class="rbx-btn rbx-btn-sm">Avatar Editor</a>
+      <a href="/trades" class="rbx-btn rbx-btn-sm">Trades</a>
+      <a href="/catalog" class="rbx-btn rbx-btn-sm">Browse Marketplace</a>
+    </div>
   </div>
 
-  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+  <div id="inv-summary" class="inv-summary" aria-label="Inventory summary">
+    <div class="inv-stat"><span class="inv-stat-label">Items</span><strong id="inv-stat-items">-</strong></div>
+    <div class="inv-stat"><span class="inv-stat-label">Equipped</span><strong id="inv-stat-equipped">-</strong></div>
+    <div class="inv-stat"><span class="inv-stat-label">Passes</span><strong id="inv-stat-passes">-</strong></div>
+    <div class="inv-stat"><span class="inv-stat-label">Badges</span><strong id="inv-stat-badges">-</strong></div>
+    <div class="inv-stat"><span class="inv-stat-label">Outfits</span><strong id="inv-stat-outfits">-</strong></div>
+  </div>
+
+  <div id="inv-status" class="inv-status" role="status" aria-live="polite" hidden></div>
+
+  <div class="inv-toolbar">
     <TabBar id="inv-tabs" tabs={invTabs} />
-    <div style="display:flex;align-items:center;gap:6px;min-width:220px;max-width:340px;flex:1 1 240px">
+    <div class="inv-controls">
       <input
         id="inv-search"
         type="search"
-        placeholder="Search inventory items..."
+        placeholder="Search inventory..."
         aria-label="Search inventory items"
-        style="width:100%;height:34px;padding:0 10px;border-radius:6px;border:1px solid var(--rbx-border-strong,var(--color-stroke-default));background:var(--rbx-surface,#fff);color:var(--rbx-text-primary,inherit);font-size:13px"
+        class="inv-input"
       />
       <button id="inv-search-clear" type="button" class="rbx-btn rbx-btn-sm" hidden>Clear</button>
+      <select id="inv-sort" aria-label="Sort inventory" class="inv-select">
+        <option value="newest">Newest</option>
+        <option value="oldest">Oldest</option>
+        <option value="name_asc">Name A-Z</option>
+        <option value="name_desc">Name Z-A</option>
+        <option value="qty_desc">Quantity High-Low</option>
+      </select>
+      <label id="inv-equipped-filter-wrap" class="inv-check-label">
+        <input id="inv-equipped-only" type="checkbox" />
+        <span>Equipped only</span>
+      </label>
+      <button id="inv-refresh" type="button" class="rbx-btn rbx-btn-sm" title="Refresh inventory">Refresh</button>
     </div>
+  </div>
+
+  <div id="inv-outfit-bar" class="inv-outfit-bar" hidden>
+    <form id="inv-outfit-form" class="inv-outfit-form">
+      <input
+        id="inv-outfit-name"
+        type="text"
+        maxlength="64"
+        placeholder="Save current avatar as outfit..."
+        aria-label="New outfit name"
+        class="inv-input"
+      />
+      <button id="inv-outfit-save" type="submit" class="rbx-btn rbx-btn-sm rbx-btn-primary">Save Outfit</button>
+    </form>
   </div>
 
   <div id="inv-grid" class="rbx-item-grid">
     <div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading owned items...</div>
   </div>
 
+  <nav id="inv-pagination" class="inv-pagination" aria-label="Inventory pagination" hidden>
+    <button id="inv-page-prev" type="button" class="rbx-btn rbx-btn-sm">Previous</button>
+    <span id="inv-page-info" class="inv-page-info">Page 1 of 1</span>
+    <button id="inv-page-next" type="button" class="rbx-btn rbx-btn-sm">Next</button>
+  </nav>
+
+  <div id="inv-resell-modal" class="inv-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="inv-resell-title" hidden>
+    <div class="inv-modal">
+      <div class="inv-modal-header">
+        <h2 id="inv-resell-title" style="margin:0;font-size:18px">List Item for Resale</h2>
+        <button id="inv-resell-close" type="button" class="rbx-btn rbx-btn-sm" aria-label="Close resell dialog">Close</button>
+      </div>
+      <div id="inv-resell-meta" class="inv-modal-meta"></div>
+      <div id="inv-resell-rap" class="inv-modal-rap">Checking RAP...</div>
+      <div id="inv-resell-resellers" class="inv-modal-rap">Checking active resellers...</div>
+      <form id="inv-resell-form" class="inv-modal-form">
+        <label class="inv-field">
+          <span>Title (optional)</span>
+          <input id="inv-resell-item-title" type="text" maxlength="100" class="inv-input" placeholder="Display title" />
+        </label>
+        <label class="inv-field">
+          <span>Price (Robux)</span>
+          <input id="inv-resell-price" type="number" min="1" max="1000000000" step="1" required class="inv-input" />
+        </label>
+        <label class="inv-field">
+          <span>Quantity</span>
+          <input id="inv-resell-qty" type="number" min="1" max="1000" step="1" value="1" required class="inv-input" />
+        </label>
+        <div id="inv-resell-err" class="inv-form-err" role="alert" hidden></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
+          <button id="inv-resell-cancel" type="button" class="rbx-btn rbx-btn-sm">Cancel</button>
+          <button id="inv-resell-submit" type="submit" class="rbx-btn rbx-btn-sm rbx-btn-primary">Create Listing</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <style>
+    .inv-summary {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .inv-stat {
+      padding: 8px 12px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-md);
+      background: var(--rbx-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .inv-stat-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--rbx-text-muted);
+    }
+    .inv-stat strong {
+      font-size: 18px;
+      color: var(--rbx-text-primary);
+    }
+    .inv-status {
+      padding: 8px 12px;
+      margin-bottom: 12px;
+      border-radius: var(--rbx-radius-md);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text-primary);
+      font-size: 13px;
+    }
+    .inv-status[data-tone="error"] {
+      border-color: var(--rbx-danger, #e2231a);
+      color: var(--rbx-danger, #e2231a);
+    }
+    .inv-status[data-tone="ok"] {
+      border-color: var(--rbx-accent, #335fff);
+    }
+    .inv-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .inv-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      flex: 1 1 320px;
+      justify-content: flex-end;
+    }
+    .inv-input,
+    .inv-select {
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 6px;
+      border: 1px solid var(--rbx-border-strong, var(--color-stroke-default));
+      background: var(--rbx-surface, #fff);
+      color: var(--rbx-text-primary, inherit);
+      font-size: 13px;
+    }
+    .inv-controls .inv-input {
+      min-width: 180px;
+      max-width: 260px;
+      flex: 1 1 180px;
+    }
+    .inv-check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--rbx-text-secondary, var(--rbx-text-muted));
+      cursor: pointer;
+      white-space: nowrap;
+      user-select: none;
+    }
+    .inv-outfit-bar {
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-md);
+      background: var(--rbx-surface);
+    }
+    .inv-outfit-form {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .inv-outfit-form .inv-input {
+      flex: 1 1 240px;
+      max-width: 380px;
+    }
+    .inv-thumb-wrap {
+      position: relative;
+      background: var(--color-surface-0, #fff);
+    }
+    .inv-equipped-badge {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      background: var(--rbx-accent, #335fff);
+      color: #fff;
+    }
+    .inv-qty-badge {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      background: rgba(25, 27, 29, 0.8);
+      color: #fff;
+    }
+    .inv-pagination {
+      margin-top: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+    }
+    .inv-page-info {
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+    .inv-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 1200;
+      background: rgba(0, 0, 0, 0.55);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .inv-modal-backdrop[hidden] {
+      display: none;
+    }
+    .inv-modal {
+      width: 100%;
+      max-width: 420px;
+      padding: 16px;
+      border-radius: var(--rbx-radius-lg, 10px);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised, var(--rbx-surface, #fff));
+      color: var(--rbx-text-primary);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .inv-modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .inv-modal-meta {
+      font-size: 13px;
+      color: var(--rbx-text-secondary, var(--rbx-text-muted));
+    }
+    .inv-modal-rap {
+      font-size: 12px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      color: var(--rbx-text-muted);
+    }
+    .inv-modal-form {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .inv-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+    .inv-form-err {
+      font-size: 12px;
+      color: var(--rbx-danger, #e2231a);
+    }
+    .inv-outfit-swatches {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 4px;
+    }
+    .inv-swatch {
+      width: 14px;
+      height: 14px;
+      border-radius: 3px;
+      border: 1px solid var(--rbx-border);
+    }
+  </style>
+
   <script>
-    import { MarketApi, apiFetch, escapeHtml } from '../lib/api';
-    import type { MarketOwnedItem } from '../lib/api';
+    import {
+      AccountApi,
+      ApiError,
+      AvatarApi,
+      MarketApi,
+      Wave2MarketApi,
+      apiFetch,
+      escapeHtml,
+      formatCompact,
+    } from '../lib/api';
+    import type {
+      AccountSession,
+      AvatarOutfit,
+      AvatarState,
+      MarketOwnedItem,
+    } from '../lib/api';
     import { renderEmptyState } from '../lib/render';
 
     const STARTER_ITEM_INFO: Record<string, { name: string; catalogId?: string; thumb?: string; typeLabel: string }> = {
@@ -52,28 +357,115 @@ const invTabs = [
       '48474294': { name: 'ROBLOX Girl - Hair', catalogId: '48474294', typeLabel: 'Hair' },
     };
 
-    const assetThumbCache = new Map<string, string>();
-    const assetThumbInflight = new Map<string, Promise<string | null>>();
+    interface OwnedPass {
+      id: number;
+      name: string;
+      displayName?: string;
+      iconUrl?: string;
+      placeId: number;
+      placeTitle: string;
+    }
 
-    let allItems: MarketOwnedItem[] = [];
-    let filterType = 'all';
+    interface EarnedBadge {
+      id: number;
+      name: string;
+      displayName?: string;
+      description?: string;
+      iconUrl?: string;
+      awardedDate?: string;
+      awarder?: { id?: number; type?: string };
+      statistics?: { awardedCount?: number };
+    }
+
+    type TabId = 'all' | 'catalog_place' | 'room_item' | 'game_passes' | 'badges' | 'outfits';
+    type SortMode = 'newest' | 'oldest' | 'name_asc' | 'name_desc' | 'qty_desc';
+
+    const PAGE_SIZE = 24;
+    const VALID_TABS = new Set<TabId>(['all', 'catalog_place', 'room_item', 'game_passes', 'badges', 'outfits']);
+    const VALID_SORTS = new Set<SortMode>(['newest', 'oldest', 'name_asc', 'name_desc', 'qty_desc']);
+
+    const assetThumbCache = new Map<string, string>();
+    const assetNameCache = new Map<string, string>();
+
     const params = new URLSearchParams(window.location.search);
+    const rawTab = (params.get('tab') || 'all') as TabId;
+    const rawSort = (params.get('sort') || 'newest') as SortMode;
+    const rawPage = Number.parseInt(params.get('page') || '1', 10);
+
+    let filterType: TabId = VALID_TABS.has(rawTab) ? rawTab : 'all';
+    let sortMode: SortMode = VALID_SORTS.has(rawSort) ? rawSort : 'newest';
     let searchQuery = (params.get('q') || '').trim();
+    let currentPage = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    let equippedOnly = params.get('equipped') === '1';
+
+    let sessionUser: AccountSession | null = null;
+    let allItems: MarketOwnedItem[] = [];
+    let ownedPasses: OwnedPass[] = [];
+    let earnedBadges: EarnedBadge[] = [];
+    let outfits: AvatarOutfit[] = [];
+    let avatarState: AvatarState | null = null;
+    let passesLoaded = false;
+    let badgesLoaded = false;
+    let outfitsLoaded = false;
+    let passesPromise: Promise<void> | null = null;
+    let badgesPromise: Promise<void> | null = null;
+    let outfitsPromise: Promise<void> | null = null;
+    let pendingResellItem: MarketOwnedItem | null = null;
+    let lastResellTrigger: HTMLElement | null = null;
 
     const grid = document.getElementById('inv-grid');
+    const statusEl = document.getElementById('inv-status');
     const searchInput = document.getElementById('inv-search') as HTMLInputElement | null;
     const clearBtn = document.getElementById('inv-search-clear') as HTMLButtonElement | null;
+    const sortSelect = document.getElementById('inv-sort') as HTMLSelectElement | null;
+    const equippedOnlyInput = document.getElementById('inv-equipped-only') as HTMLInputElement | null;
+    const equippedFilterWrap = document.getElementById('inv-equipped-filter-wrap');
+    const refreshBtn = document.getElementById('inv-refresh') as HTMLButtonElement | null;
+    const outfitBar = document.getElementById('inv-outfit-bar');
+    const outfitForm = document.getElementById('inv-outfit-form') as HTMLFormElement | null;
+    const outfitNameInput = document.getElementById('inv-outfit-name') as HTMLInputElement | null;
+    const paginationEl = document.getElementById('inv-pagination');
+    const prevBtn = document.getElementById('inv-page-prev') as HTMLButtonElement | null;
+    const nextBtn = document.getElementById('inv-page-next') as HTMLButtonElement | null;
+    const pageInfoEl = document.getElementById('inv-page-info');
+
+    const resellModal = document.getElementById('inv-resell-modal');
+    const resellCloseBtn = document.getElementById('inv-resell-close') as HTMLButtonElement | null;
+    const resellCancelBtn = document.getElementById('inv-resell-cancel') as HTMLButtonElement | null;
+    const resellMetaEl = document.getElementById('inv-resell-meta');
+    const resellRapEl = document.getElementById('inv-resell-rap');
+    const resellResellersEl = document.getElementById('inv-resell-resellers');
+    const resellForm = document.getElementById('inv-resell-form') as HTMLFormElement | null;
+    const resellTitleInput = document.getElementById('inv-resell-item-title') as HTMLInputElement | null;
+    const resellPriceInput = document.getElementById('inv-resell-price') as HTMLInputElement | null;
+    const resellQtyInput = document.getElementById('inv-resell-qty') as HTMLInputElement | null;
+    const resellErrEl = document.getElementById('inv-resell-err');
+    const resellSubmitBtn = document.getElementById('inv-resell-submit') as HTMLButtonElement | null;
 
     if (searchInput && searchQuery) searchInput.value = searchQuery;
     if (clearBtn) clearBtn.hidden = !searchQuery;
+    if (sortSelect) sortSelect.value = sortMode;
+    if (equippedOnlyInput) equippedOnlyInput.checked = equippedOnly;
 
     const THUMB_STORE_KEY = 'rbx-asset-thumbs-v1';
+    const NAME_STORE_KEY = 'rbx-asset-names-v1';
     try {
       const raw = sessionStorage.getItem(THUMB_STORE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Record<string, string>;
         for (const [k, v] of Object.entries(parsed)) {
           if (typeof v === 'string' && v) assetThumbCache.set(k, v);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      const raw = sessionStorage.getItem(NAME_STORE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, string>;
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'string' && v) assetNameCache.set(k, v);
         }
       }
     } catch {
@@ -90,18 +482,129 @@ const invTabs = [
       }
     }
 
-    const assetNameCache = new Map<string, string>();
-    const NAME_STORE_KEY = 'rbx-asset-names-v1';
-    try {
-      const raw = sessionStorage.getItem(NAME_STORE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, string>;
-        for (const [k, v] of Object.entries(parsed)) {
-          if (typeof v === 'string' && v) assetNameCache.set(k, v);
-        }
+    function safeImageUrl(raw: unknown): string {
+      if (typeof raw !== 'string') return '';
+      const s = raw.trim();
+      if (s.startsWith('/') && !s.startsWith('//')) return s;
+      if (s.startsWith('https://') || s.startsWith('http://')) return s;
+      return '';
+    }
+
+    function safeColor(raw: unknown): string {
+      if (typeof raw !== 'string') return '';
+      const s = raw.trim();
+      if (/^#[0-9a-fA-F]{3,8}$/.test(s)) return s;
+      if (/^[a-zA-Z]{3,20}$/.test(s)) return s;
+      return '';
+    }
+
+    function showStatus(msg: string, tone: 'ok' | 'error' | 'info' = 'info'): void {
+      if (!statusEl) return;
+      if (!msg) {
+        statusEl.hidden = true;
+        statusEl.textContent = '';
+        delete statusEl.dataset.tone;
+        return;
       }
-    } catch {
-      // ignore storage errors
+      statusEl.hidden = false;
+      statusEl.textContent = msg;
+      statusEl.dataset.tone = tone;
+    }
+
+    function extractWearingList(): Array<{ id?: number; itemKey?: string; name?: string } | string> {
+      if (!avatarState) return [];
+      const src = avatarState.wearing || avatarState.assets || [];
+      return Array.isArray(src) ? src : [];
+    }
+
+    function wearingEntryKey(entry: { id?: number; itemKey?: string; name?: string } | string): string {
+      if (typeof entry === 'string') return entry.trim();
+      if (entry && typeof entry === 'object') {
+        if (entry.itemKey) return String(entry.itemKey).trim();
+        if (entry.id !== undefined && entry.id !== null) return String(entry.id).trim();
+        if (entry.name) return String(entry.name).trim();
+      }
+      return '';
+    }
+
+    function isItemEquipped(itemKey: string): boolean {
+      const k = String(itemKey || '').trim();
+      if (!k) return false;
+      const known = STARTER_ITEM_INFO[k];
+      const alt = known?.catalogId || '';
+      return extractWearingList().some((entry) => {
+        const ek = wearingEntryKey(entry);
+        return ek === k || (alt && ek === alt);
+      });
+    }
+
+    function isPlaceItem(item: MarketOwnedItem): boolean {
+      return item.itemType === 'catalog_place' || item.itemType === 'place';
+    }
+
+    function updateSummaryCounts(): void {
+      const setTxt = (id: string, val: string) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = val;
+      };
+      const placeCount = allItems.filter((i) => isPlaceItem(i)).length;
+      const roomCount = allItems.length - placeCount;
+      setTxt('inv-stat-items', String(allItems.length));
+      setTxt('inv-stat-equipped', avatarState ? String(extractWearingList().length) : '-');
+      setTxt('inv-stat-passes', passesLoaded ? String(ownedPasses.length) : '-');
+      setTxt('inv-stat-badges', badgesLoaded ? String(earnedBadges.length) : '-');
+      setTxt('inv-stat-outfits', outfitsLoaded ? String(outfits.length) : '-');
+
+      const tabLabels: Record<TabId, string> = {
+        all: `All Items (${allItems.length})`,
+        catalog_place: `Places (${placeCount})`,
+        room_item: `Accessories & Gear (${roomCount})`,
+        game_passes: passesLoaded ? `Passes (${ownedPasses.length})` : 'Passes',
+        badges: badgesLoaded ? `Badges (${earnedBadges.length})` : 'Badges',
+        outfits: outfitsLoaded ? `Outfits (${outfits.length})` : 'Outfits',
+      };
+      document.querySelectorAll<HTMLButtonElement>('#inv-tabs [data-tab-id]').forEach((btn) => {
+        const tid = (btn.dataset.tabId || '') as TabId;
+        if (tabLabels[tid]) btn.textContent = tabLabels[tid];
+      });
+    }
+
+    function syncTabAria(): void {
+      document.querySelectorAll<HTMLButtonElement>('#inv-tabs [data-tab-id]').forEach((b) => {
+        b.setAttribute('aria-selected', b.dataset.tabId === filterType ? 'true' : 'false');
+      });
+      if (outfitBar) outfitBar.hidden = filterType !== 'outfits';
+      if (equippedFilterWrap) {
+        equippedFilterWrap.hidden = filterType !== 'all' && filterType !== 'room_item';
+      }
+    }
+
+    function syncUrl(): void {
+      const url = new URL(window.location.href);
+      if (filterType && filterType !== 'all') url.searchParams.set('tab', filterType);
+      else url.searchParams.delete('tab');
+      if (searchQuery) url.searchParams.set('q', searchQuery);
+      else url.searchParams.delete('q');
+      if (sortMode && sortMode !== 'newest') url.searchParams.set('sort', sortMode);
+      else url.searchParams.delete('sort');
+      if (equippedOnly) url.searchParams.set('equipped', '1');
+      else url.searchParams.delete('equipped');
+      if (currentPage > 1) url.searchParams.set('page', String(currentPage));
+      else url.searchParams.delete('page');
+      window.history.replaceState({}, '', url.toString());
+    }
+
+    function updatePagination(totalItems: number): number {
+      const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
+      if (currentPage > totalPages) currentPage = totalPages;
+      if (currentPage < 1) currentPage = 1;
+      if (paginationEl && pageInfoEl && prevBtn && nextBtn) {
+        paginationEl.hidden = totalItems <= PAGE_SIZE;
+        pageInfoEl.textContent = `Page ${currentPage} of ${totalPages} (${totalItems} total)`;
+        prevBtn.disabled = currentPage <= 1;
+        nextBtn.disabled = currentPage >= totalPages;
+      }
+      return totalPages;
     }
 
     function itemDisplayInfo(item: MarketOwnedItem): { name: string; catalogId: string | null; thumb: string | null; typeLabel: string } {
@@ -141,8 +644,8 @@ const invTabs = [
             const byId = new Map<string, string>();
             for (const row of res?.data || []) {
               const id = row?.targetId ? String(row.targetId) : '';
-              const url = row?.imageUrl || '';
-              if (id && url && (url.startsWith('/') || url.startsWith('https://') || url.startsWith('http://'))) {
+              const url = safeImageUrl(row?.imageUrl);
+              if (id && url) {
                 assetThumbCache.set(id, url);
                 byId.set(id, url);
               }
@@ -207,73 +710,220 @@ const invTabs = [
         });
     }
 
-    function syncUrlQuery(q: string): void {
-      const url = new URL(window.location.href);
-      if (q) url.searchParams.set('q', q);
-      else url.searchParams.delete('q');
-      window.history.replaceState({}, '', url.toString());
-    }
-
-    interface OwnedPass {
-      id: number;
-      name: string;
-      displayName?: string;
-      iconUrl?: string;
-      placeTitle: string;
-    }
-    let ownedPasses: OwnedPass[] = [];
-    let passesLoaded = false;
-
-    function safePassIcon(raw: unknown): string {
-      if (typeof raw !== 'string') return '';
-      const s = raw.trim();
-      if (s.startsWith('/') && !s.startsWith('//')) return s;
-      if (s.startsWith('https://') || s.startsWith('http://')) return s;
-      return '';
-    }
-
-    async function loadOwnedPasses(): Promise<void> {
-      if (passesLoaded) return;
-      passesLoaded = true;
-      const found: OwnedPass[] = [];
+    async function loadAvatar(): Promise<void> {
       try {
-        const cat = await fetch('/roblox/catalog?limit=100', { credentials: 'include' });
-        if (!cat.ok) return;
-        const body = (await cat.json()) as { entries?: Array<{ placeId: number; title: string; placeFile?: string }> };
-        const places = (body.entries || []).filter((e) => {
-          const pf = (e.placeFile || '').toLowerCase();
-          return pf && pf !== 'baseplate' && pf !== 'asset';
-        });
-        await Promise.all(
-          places.map(async (pl) => {
-            try {
-              const r = await fetch(`/v1/games/${encodeURIComponent(String(pl.placeId))}/game-passes`, {
-                credentials: 'include',
-              });
-              if (!r.ok) return;
-              const j = (await r.json()) as {
-                data?: Array<{ id: number; name: string; displayName?: string; iconUrl?: string; isOwned?: boolean }>;
-              };
-              for (const p of j.data || []) {
-                if (p.isOwned) {
-                  found.push({
-                    id: p.id,
-                    name: p.name,
-                    displayName: p.displayName,
-                    iconUrl: p.iconUrl,
-                    placeTitle: pl.title,
-                  });
-                }
-              }
-            } catch {
-              // ignore per-place failure
-            }
-          }),
-        );
+        avatarState = await AvatarApi.getMe();
       } catch {
-        // ignore
+        avatarState = null;
       }
-      ownedPasses = found;
+      updateSummaryCounts();
+    }
+
+    async function loadItems(): Promise<void> {
+      const res = await MarketApi.ownershipMe(100);
+      allItems = res.items || [];
+      updateSummaryCounts();
+    }
+
+    async function loadOwnedPasses(force = false): Promise<void> {
+      if (passesLoaded && !force) return;
+      if (passesPromise && !force) return passesPromise;
+      passesPromise = (async () => {
+        const found: OwnedPass[] = [];
+        try {
+          const cat = await fetch('/roblox/catalog?limit=100', { credentials: 'include' });
+          if (cat.ok) {
+            const body = (await cat.json()) as { entries?: Array<{ placeId: number; title: string; placeFile?: string }> };
+            const places = (body.entries || []).filter((e) => {
+              const pf = (e.placeFile || '').toLowerCase();
+              return pf && pf !== 'baseplate' && pf !== 'asset';
+            });
+            await Promise.all(
+              places.map(async (pl) => {
+                try {
+                  const r = await fetch(`/v1/games/${encodeURIComponent(String(pl.placeId))}/game-passes`, {
+                    credentials: 'include',
+                  });
+                  if (!r.ok) return;
+                  const j = (await r.json()) as {
+                    data?: Array<{ id: number; name: string; displayName?: string; iconUrl?: string; isOwned?: boolean }>;
+                  };
+                  for (const p of j.data || []) {
+                    if (p.isOwned) {
+                      found.push({
+                        id: p.id,
+                        name: p.name,
+                        displayName: p.displayName,
+                        iconUrl: p.iconUrl,
+                        placeId: pl.placeId,
+                        placeTitle: pl.title,
+                      });
+                    }
+                  }
+                } catch {
+                  // ignore per-place failure
+                }
+              }),
+            );
+          }
+        } catch {
+          // ignore
+        }
+        ownedPasses = found;
+        passesLoaded = true;
+        updateSummaryCounts();
+      })().finally(() => {
+        passesPromise = null;
+      });
+      return passesPromise;
+    }
+
+    async function loadBadges(force = false): Promise<void> {
+      if (badgesLoaded && !force) return;
+      if (badgesPromise && !force) return badgesPromise;
+      badgesPromise = (async () => {
+        const uid = sessionUser?.accountId || Number(sessionUser?.userId || 0);
+        if (!uid || !Number.isFinite(uid)) {
+          earnedBadges = [];
+          badgesLoaded = true;
+          updateSummaryCounts();
+          return;
+        }
+        try {
+          const res = await apiFetch<{ data?: EarnedBadge[] }>(
+            `/roblox/account/users/${encodeURIComponent(String(uid))}/badges?limit=100`,
+          );
+          earnedBadges = Array.isArray(res?.data) ? res.data : [];
+        } catch {
+          earnedBadges = [];
+        }
+        badgesLoaded = true;
+        updateSummaryCounts();
+      })().finally(() => {
+        badgesPromise = null;
+      });
+      return badgesPromise;
+    }
+
+    async function loadOutfits(force = false): Promise<void> {
+      if (outfitsLoaded && !force) return;
+      if (outfitsPromise && !force) return outfitsPromise;
+      outfitsPromise = (async () => {
+        try {
+          const res = await AvatarApi.listOutfits();
+          outfits = Array.isArray(res?.data) ? res.data : [];
+        } catch {
+          outfits = [];
+        }
+        outfitsLoaded = true;
+        updateSummaryCounts();
+      })().finally(() => {
+        outfitsPromise = null;
+      });
+      return outfitsPromise;
+    }
+
+    async function toggleEquip(item: MarketOwnedItem, button: HTMLButtonElement): Promise<void> {
+      const info = itemDisplayInfo(item);
+      const equipId = info.catalogId && /^\d+$/.test(info.catalogId) ? Number(info.catalogId) : null;
+      const key = String(item.itemKey || '').trim();
+      const currentlyEquipped = isItemEquipped(key);
+      button.disabled = true;
+      try {
+        if (!avatarState) await loadAvatar();
+        const current = extractWearingList();
+        let next: Array<{ id?: number; itemKey?: string; name?: string } | string>;
+        if (currentlyEquipped) {
+          next = current.filter((entry) => {
+            const ek = wearingEntryKey(entry);
+            return ek !== key && (!info.catalogId || ek !== info.catalogId);
+          });
+        } else {
+          const entryObj = equipId
+            ? { id: equipId, name: info.name }
+            : { itemKey: key, name: info.name };
+          next = [...current, entryObj];
+        }
+        avatarState = await AvatarApi.updateMe({ wearing: next });
+        updateSummaryCounts();
+        showStatus(
+          currentlyEquipped ? `Unequipped "${info.name}".` : `Equipped "${info.name}" on your avatar.`,
+          'ok',
+        );
+        render();
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Failed to update avatar.';
+        showStatus(msg, 'error');
+        button.disabled = false;
+      }
+    }
+
+    function openResellModal(item: MarketOwnedItem, trigger?: HTMLElement | null): void {
+      if (!resellModal || !resellMetaEl || !resellRapEl || !resellTitleInput || !resellPriceInput || !resellQtyInput || !resellErrEl) {
+        return;
+      }
+      pendingResellItem = item;
+      lastResellTrigger = trigger || null;
+      const info = itemDisplayInfo(item);
+      resellMetaEl.textContent = `${info.name} (${item.itemKey}) - Owned Qty: ${item.quantity}`;
+      resellTitleInput.value = info.name.slice(0, 100);
+      resellPriceInput.value = '';
+      resellQtyInput.value = '1';
+      resellQtyInput.max = String(Math.max(1, item.quantity));
+      resellErrEl.hidden = true;
+      resellErrEl.textContent = '';
+      resellRapEl.textContent = 'Checking RAP...';
+      if (resellResellersEl) resellResellersEl.textContent = 'Checking active resellers...';
+      resellModal.hidden = false;
+      resellPriceInput.focus();
+
+      void MarketApi.getRap(item.itemKey)
+        .then((rap) => {
+          if (pendingResellItem?.itemKey !== item.itemKey || !resellRapEl) return;
+          if (rap.sampleCount > 0) {
+            resellRapEl.textContent = `RAP: ${rap.rapUnits} R$ (${rap.sampleCount} sales, range ${rap.minPriceUnits}-${rap.maxPriceUnits} R$)`;
+            if (!resellPriceInput.value) resellPriceInput.value = String(rap.rapUnits);
+          } else {
+            resellRapEl.textContent = 'RAP: No recent sales recorded yet.';
+          }
+        })
+        .catch(() => {
+          if (pendingResellItem?.itemKey === item.itemKey && resellRapEl) {
+            resellRapEl.textContent = 'RAP unavailable for this item.';
+          }
+        });
+
+      if (resellResellersEl) {
+        void Wave2MarketApi.resellers(item.itemKey, 50)
+          .then((res) => {
+            if (pendingResellItem?.itemKey !== item.itemKey || !resellResellersEl) return;
+            const rows = res.listings || res.resellers || [];
+            if (!rows.length) {
+              resellResellersEl.textContent = 'No active resellers yet.';
+              return;
+            }
+            const prices = rows.map((r) => r.priceUnits).filter((p) => Number.isFinite(p) && p > 0);
+            const lowest = prices.length ? Math.min(...prices) : 0;
+            const myId = sessionUser?.accountId || 0;
+            const mine = myId ? rows.filter((r) => r.sellerAccountId === myId).reduce((acc, r) => acc + r.quantityRemaining, 0) : 0;
+            const mineNote = mine > 0 ? ` · You have ${mine} listed` : '';
+            resellResellersEl.textContent = `Active resellers: ${rows.length} (lowest ${lowest} R$)${mineNote}`;
+          })
+          .catch(() => {
+            if (pendingResellItem?.itemKey === item.itemKey && resellResellersEl) {
+              resellResellersEl.textContent = 'Reseller info unavailable.';
+            }
+          });
+      }
+    }
+
+    function closeResellModal(): void {
+      if (resellModal) resellModal.hidden = true;
+      pendingResellItem = null;
+      if (lastResellTrigger && lastResellTrigger.isConnected) {
+        lastResellTrigger.focus();
+      }
+      lastResellTrigger = null;
     }
 
     function renderPasses(): void {
@@ -283,13 +933,21 @@ const invTabs = [
         if (!q) return true;
         return `${p.displayName || p.name} ${p.name} ${p.placeTitle} ${p.id}`.toLowerCase().includes(q);
       });
+      if (sortMode === 'name_asc') list.sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name));
+      else if (sortMode === 'name_desc') list.sort((a, b) => (b.displayName || b.name).localeCompare(a.displayName || a.name));
+      else if (sortMode === 'oldest') list.sort((a, b) => a.id - b.id);
+      else list.sort((a, b) => b.id - a.id);
+
+      updatePagination(list.length);
       if (!list.length) {
         grid.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState(q ? `No passes matching "${searchQuery}".` : 'No game passes owned yet.', 'Buy passes from the Store tab of any experience.')}</div>`;
         return;
       }
-      grid.innerHTML = list
+      const start = (currentPage - 1) * PAGE_SIZE;
+      const pageItems = list.slice(start, start + PAGE_SIZE);
+      grid.innerHTML = pageItems
         .map((p) => {
-          const icon = safePassIcon(p.iconUrl);
+          const icon = safeImageUrl(p.iconUrl);
           const title = p.displayName || p.name;
           const corsAttr = icon && icon.startsWith('http') ? ' crossorigin="anonymous"' : '';
           const media = icon
@@ -297,45 +955,215 @@ const invTabs = [
             : '';
           return `
           <div class="rbx-item-card">
-            <div class="rbx-game-thumb-wrap" style="background:var(--color-surface-0,#fff)">${media}</div>
+            <div class="rbx-game-thumb-wrap inv-thumb-wrap">${media}</div>
             <strong style="font-size:14px">${escapeHtml(title)}</strong>
             <div style="font-size:12px;color:var(--rbx-text-muted)">Game Pass - ${escapeHtml(p.placeTitle)}</div>
+            <div class="rbx-item-card-actions">
+              <a href="/games/${encodeURIComponent(String(p.placeId))}" class="rbx-btn rbx-btn-sm">Open Game</a>
+            </div>
           </div>`;
         })
         .join('');
     }
 
-    function render(): void {
+    function renderBadges(): void {
       if (!grid) return;
-      if (filterType === 'game_passes') {
-        grid.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading owned passes...</div>`;
-        void loadOwnedPasses().then(() => {
-          if (filterType === 'game_passes') renderPasses();
-        });
+      const q = searchQuery.toLowerCase();
+      const list = earnedBadges.filter((b) => {
+        if (!q) return true;
+        return `${b.displayName || b.name} ${b.description || ''} ${b.id}`.toLowerCase().includes(q);
+      });
+      if (sortMode === 'name_asc') list.sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name));
+      else if (sortMode === 'name_desc') list.sort((a, b) => (b.displayName || b.name).localeCompare(a.displayName || a.name));
+      else if (sortMode === 'oldest') list.sort((a, b) => (a.awardedDate || '').localeCompare(b.awardedDate || ''));
+      else list.sort((a, b) => (b.awardedDate || '').localeCompare(a.awardedDate || ''));
+
+      updatePagination(list.length);
+      if (!list.length) {
+        grid.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState(q ? `No badges matching "${searchQuery}".` : 'No badges earned yet.', 'Play experiences to earn badges.')}</div>`;
         return;
       }
+      const start = (currentPage - 1) * PAGE_SIZE;
+      const pageItems = list.slice(start, start + PAGE_SIZE);
+      grid.innerHTML = pageItems
+        .map((b) => {
+          const icon = safeImageUrl(b.iconUrl);
+          const title = b.displayName || b.name;
+          const corsAttr = icon && icon.startsWith('http') ? ' crossorigin="anonymous"' : '';
+          const media = icon
+            ? `<img src="${escapeHtml(icon)}" alt="${escapeHtml(title)}" loading="lazy"${corsAttr} style="width:100%;height:100%;object-fit:contain;display:block" />`
+            : `<img src="/thumbs/guest-classic.png" alt="${escapeHtml(title)}" loading="lazy" style="width:100%;height:100%;object-fit:contain;display:block;opacity:0.45" />`;
+          const awarded = b.awardedDate ? b.awardedDate.slice(0, 10) : '';
+          const awardedCount = b.statistics?.awardedCount ?? 0;
+          const placeId = b.awarder?.id || 0;
+          return `
+          <div class="rbx-item-card">
+            <div class="rbx-game-thumb-wrap inv-thumb-wrap">${media}</div>
+            <strong style="font-size:14px">${escapeHtml(title)}</strong>
+            ${b.description ? `<div style="font-size:12px;color:var(--rbx-text-muted);line-height:1.3">${escapeHtml(b.description.slice(0, 80))}</div>` : ''}
+            <div style="font-size:11px;color:var(--rbx-text-muted)">
+              ${awarded ? `Earned ${escapeHtml(awarded)}` : 'Earned'} · ${formatCompact(awardedCount)} awarded
+            </div>
+            ${placeId ? `<div class="rbx-item-card-actions"><a href="/games/${encodeURIComponent(String(placeId))}" class="rbx-btn rbx-btn-sm">Experience</a></div>` : ''}
+          </div>`;
+        })
+        .join('');
+    }
+
+    function renderOutfits(): void {
+      if (!grid) return;
+      const q = searchQuery.toLowerCase();
+      const list = outfits.filter((o) => {
+        if (!q) return true;
+        return `${o.name} ${o.rigType} ${o.id}`.toLowerCase().includes(q);
+      });
+      if (sortMode === 'name_asc') list.sort((a, b) => a.name.localeCompare(b.name));
+      else if (sortMode === 'name_desc') list.sort((a, b) => b.name.localeCompare(a.name));
+      else if (sortMode === 'oldest') list.sort((a, b) => a.createdAt - b.createdAt);
+      else list.sort((a, b) => b.createdAt - a.createdAt);
+
+      updatePagination(list.length);
+      if (!list.length) {
+        grid.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState(q ? `No outfits matching "${searchQuery}".` : 'No saved outfits yet.', 'Use the form above to save your current avatar look.')}</div>`;
+        return;
+      }
+      const start = (currentPage - 1) * PAGE_SIZE;
+      const pageItems = list.slice(start, start + PAGE_SIZE);
+      grid.innerHTML = pageItems
+        .map((o) => {
+          const itemCount = Array.isArray(o.wearing) ? o.wearing.length : 0;
+          const swatches = Object.values(o.bodyColors || {})
+            .map((v) => safeColor(String(v)))
+            .filter(Boolean)
+            .slice(0, 6)
+            .map((c) => `<span class="inv-swatch" style="background:${escapeHtml(c)}"></span>`)
+            .join('');
+          const created = o.createdAt ? new Date(o.createdAt * 1000).toISOString().slice(0, 10) : '';
+          return `
+          <div class="rbx-item-card">
+            <strong style="font-size:15px">${escapeHtml(o.name)}</strong>
+            <div style="font-size:12px;color:var(--rbx-text-muted)">
+              ${escapeHtml(o.rigType || 'R15')} · ${itemCount} item${itemCount === 1 ? '' : 's'}
+            </div>
+            ${swatches ? `<div class="inv-outfit-swatches" aria-label="Outfit colors">${swatches}</div>` : ''}
+            ${created ? `<div style="font-size:11px;color:var(--rbx-text-muted)">Saved ${escapeHtml(created)}</div>` : ''}
+            <div class="rbx-item-card-actions">
+              <button type="button" class="rbx-btn rbx-btn-sm rbx-btn-primary" data-outfit-wear="${o.id}">Wear</button>
+              <button type="button" class="rbx-btn rbx-btn-sm" data-outfit-delete="${o.id}">Delete</button>
+            </div>
+          </div>`;
+        })
+        .join('');
+
+      grid.querySelectorAll<HTMLButtonElement>('button[data-outfit-wear]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = Number(btn.dataset.outfitWear || 0);
+          if (!id) return;
+          btn.disabled = true;
+          void AvatarApi.wearOutfit(id)
+            .then((nextAvatar) => {
+              avatarState = nextAvatar;
+              updateSummaryCounts();
+              showStatus('Outfit equipped on your avatar.', 'ok');
+            })
+            .catch((err) => {
+              const msg = err instanceof ApiError ? err.message : 'Failed to wear outfit.';
+              showStatus(msg, 'error');
+            })
+            .finally(() => {
+              btn.disabled = false;
+            });
+        });
+      });
+
+      grid.querySelectorAll<HTMLButtonElement>('button[data-outfit-delete]').forEach((btn) => {
+        let confirmTimer: number | null = null;
+        btn.addEventListener('click', () => {
+          const id = Number(btn.dataset.outfitDelete || 0);
+          if (!id) return;
+          if (btn.dataset.armed !== '1') {
+            btn.dataset.armed = '1';
+            btn.textContent = 'Confirm?';
+            confirmTimer = window.setTimeout(() => {
+              if (btn.isConnected) {
+                btn.dataset.armed = '0';
+                btn.textContent = 'Delete';
+              }
+            }, 4000);
+            return;
+          }
+          if (confirmTimer !== null) window.clearTimeout(confirmTimer);
+          btn.disabled = true;
+          void AvatarApi.deleteOutfit(id)
+            .then(async () => {
+              await loadOutfits(true);
+              showStatus('Outfit deleted.', 'ok');
+              render();
+            })
+            .catch((err) => {
+              const msg = err instanceof ApiError ? err.message : 'Failed to delete outfit.';
+              showStatus(msg, 'error');
+              btn.disabled = false;
+              btn.dataset.armed = '0';
+              btn.textContent = 'Delete';
+            });
+        });
+      });
+    }
+
+    function renderItems(): void {
+      if (!grid) return;
       const q = searchQuery.toLowerCase();
       const items = allItems.filter((item) => {
-        if (filterType !== 'all' && item.itemType !== filterType) return false;
+        if (filterType === 'catalog_place' && !isPlaceItem(item)) return false;
+        if (filterType === 'room_item' && isPlaceItem(item)) return false;
+        if (equippedOnly && (isPlaceItem(item) || !isItemEquipped(item.itemKey))) return false;
         if (!q) return true;
         const info = itemDisplayInfo(item);
         const hay = `${info.name} ${item.itemKey} ${item.placeId || ''} ${item.itemType} ${info.typeLabel}`.toLowerCase();
         return hay.includes(q);
       });
+
+      items.sort((a, b) => {
+        if (sortMode === 'oldest') return a.updatedAt.localeCompare(b.updatedAt);
+        if (sortMode === 'name_asc') return itemDisplayInfo(a).name.localeCompare(itemDisplayInfo(b).name);
+        if (sortMode === 'name_desc') return itemDisplayInfo(b).name.localeCompare(itemDisplayInfo(a).name);
+        if (sortMode === 'qty_desc') return b.quantity - a.quantity;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      });
+
+      updatePagination(items.length);
       if (!items.length) {
         const msg = q ? `No items matching "${searchQuery}".` : 'No items found in this category.';
         grid.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState(msg, 'Browse the Marketplace to find accessories, gear, and more.')}</div>`;
         return;
       }
-      grid.innerHTML = items
-        .map((item) => {
+
+      const start = (currentPage - 1) * PAGE_SIZE;
+      const pageItems = items.slice(start, start + PAGE_SIZE);
+      grid.innerHTML = pageItems
+        .map((item, idx) => {
+          const globalIdx = start + idx;
           const info = itemDisplayInfo(item);
           const thumbSrc = info.thumb || '/thumbs/guest-classic.png';
           const safeKey = escapeHtml(info.catalogId || item.itemKey);
           const corsAttr = thumbSrc.startsWith('http') ? ' crossorigin="anonymous"' : '';
+          const placeItem = isPlaceItem(item);
+          const equipped = !placeItem && isItemEquipped(item.itemKey);
+          const tradeHref = `/trades?offerItem=${encodeURIComponent(item.itemKey)}&itemType=${encodeURIComponent(item.itemType)}&placeId=${encodeURIComponent(String(item.placeId || 0))}`;
+          const primaryAction =
+            placeItem && item.placeId > 0
+              ? `<a href="/games/${encodeURIComponent(String(item.placeId))}" class="rbx-btn rbx-btn-sm">Open</a>`
+              : `<button type="button" class="rbx-btn rbx-btn-sm${equipped ? '' : ' rbx-btn-primary'}" data-equip-idx="${globalIdx}">${equipped ? 'Unequip' : 'Equip'}</button>`;
+          const resellAction = !placeItem
+            ? `<button type="button" class="rbx-btn rbx-btn-sm" data-resell-idx="${globalIdx}">Resell</button>`
+            : '';
+          const marketHref = `/catalog?q=${encodeURIComponent(info.catalogId || item.itemKey)}`;
           return `
           <div class="rbx-item-card">
-            <div class="rbx-game-thumb-wrap" style="background:var(--color-surface-0,#fff)">
+            <div class="rbx-game-thumb-wrap inv-thumb-wrap">
+              ${equipped ? '<span class="inv-equipped-badge">Equipped</span>' : ''}
+              ${item.quantity > 1 ? `<span class="inv-qty-badge">x${item.quantity}</span>` : ''}
               <img
                 src="${escapeHtml(thumbSrc)}"
                 alt="${escapeHtml(info.name)}"
@@ -349,9 +1177,29 @@ const invTabs = [
               ${escapeHtml(info.typeLabel)} · Qty ${item.quantity}
             </div>
             <div style="font-size:11px;color:var(--rbx-text-muted)">Updated ${escapeHtml(item.updatedAt.slice(0, 10))}</div>
+            <div class="rbx-item-card-actions">
+              ${primaryAction}
+              ${resellAction}
+              <a href="${escapeHtml(tradeHref)}" class="rbx-btn rbx-btn-sm">Trade</a>
+              ${!placeItem ? `<a href="${escapeHtml(marketHref)}" class="rbx-btn rbx-btn-sm">Market</a>` : ''}
+            </div>
           </div>`;
         })
         .join('');
+
+      grid.querySelectorAll<HTMLButtonElement>('button[data-equip-idx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const item = items[Number(btn.dataset.equipIdx || -1)];
+          if (item) void toggleEquip(item, btn);
+        });
+      });
+
+      grid.querySelectorAll<HTMLButtonElement>('button[data-resell-idx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const item = items[Number(btn.dataset.resellIdx || -1)];
+          if (item) openResellModal(item, btn);
+        });
+      });
 
       grid.querySelectorAll<HTMLImageElement>('img[data-inv-asset]').forEach((img) => {
         const key = img.dataset.invAsset || '';
@@ -363,6 +1211,7 @@ const invTabs = [
           }
         });
       });
+
       grid.querySelectorAll<HTMLElement>('strong[data-inv-name]').forEach((el) => {
         const key = el.dataset.invName || '';
         if (!key || !/^\d{5,}$/.test(key) || STARTER_ITEM_INFO[key]) return;
@@ -376,10 +1225,55 @@ const invTabs = [
       });
     }
 
+    function render(): void {
+      if (!grid) return;
+      syncTabAria();
+      if (!sessionUser) {
+        updatePagination(0);
+        grid.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to view your inventory.', 'Log in to see your items, accessories, passes, badges, and outfits.')}</div>`;
+        return;
+      }
+      if (filterType === 'game_passes') {
+        if (!passesLoaded) {
+          grid.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading owned passes...</div>`;
+          void loadOwnedPasses().then(() => {
+            if (filterType === 'game_passes') renderPasses();
+          });
+          return;
+        }
+        renderPasses();
+        return;
+      }
+      if (filterType === 'badges') {
+        if (!badgesLoaded) {
+          grid.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading earned badges...</div>`;
+          void loadBadges().then(() => {
+            if (filterType === 'badges') renderBadges();
+          });
+          return;
+        }
+        renderBadges();
+        return;
+      }
+      if (filterType === 'outfits') {
+        if (!outfitsLoaded) {
+          grid.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading saved outfits...</div>`;
+          void loadOutfits().then(() => {
+            if (filterType === 'outfits') renderOutfits();
+          });
+          return;
+        }
+        renderOutfits();
+        return;
+      }
+      renderItems();
+    }
+
     searchInput?.addEventListener('input', () => {
       searchQuery = searchInput.value.trim();
+      currentPage = 1;
       if (clearBtn) clearBtn.hidden = !searchQuery;
-      syncUrlQuery(searchQuery);
+      syncUrl();
       render();
     });
 
@@ -387,46 +1281,223 @@ const invTabs = [
       if (ev.key === 'Enter') {
         ev.preventDefault();
         searchQuery = searchInput.value.trim();
+        currentPage = 1;
         if (clearBtn) clearBtn.hidden = !searchQuery;
-        syncUrlQuery(searchQuery);
+        syncUrl();
         render();
       }
     });
 
     clearBtn?.addEventListener('click', () => {
       searchQuery = '';
+      currentPage = 1;
       if (searchInput) searchInput.value = '';
       clearBtn.hidden = true;
-      syncUrlQuery('');
+      syncUrl();
       render();
       searchInput?.focus();
     });
 
+    sortSelect?.addEventListener('change', () => {
+      const next = sortSelect.value as SortMode;
+      sortMode = VALID_SORTS.has(next) ? next : 'newest';
+      currentPage = 1;
+      syncUrl();
+      render();
+    });
+
+    equippedOnlyInput?.addEventListener('change', () => {
+      equippedOnly = equippedOnlyInput.checked;
+      currentPage = 1;
+      syncUrl();
+      render();
+    });
+
+    prevBtn?.addEventListener('click', () => {
+      if (currentPage > 1) {
+        currentPage -= 1;
+        syncUrl();
+        render();
+      }
+    });
+
+    nextBtn?.addEventListener('click', () => {
+      currentPage += 1;
+      syncUrl();
+      render();
+    });
+
+    refreshBtn?.addEventListener('click', () => {
+      if (!sessionUser) return;
+      refreshBtn.disabled = true;
+      showStatus('Refreshing inventory...', 'info');
+      void Promise.all([
+        loadItems(),
+        loadAvatar(),
+        passesLoaded ? loadOwnedPasses(true) : Promise.resolve(),
+        badgesLoaded ? loadBadges(true) : Promise.resolve(),
+        outfitsLoaded ? loadOutfits(true) : Promise.resolve(),
+      ])
+        .then(() => {
+          showStatus('Inventory refreshed.', 'ok');
+          render();
+        })
+        .catch((err) => {
+          const msg = err instanceof ApiError ? err.message : 'Failed to refresh inventory.';
+          showStatus(msg, 'error');
+        })
+        .finally(() => {
+          refreshBtn.disabled = false;
+        });
+    });
+
+    outfitForm?.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      if (!outfitNameInput) return;
+      const name = outfitNameInput.value.trim();
+      if (!name) {
+        showStatus('Enter an outfit name before saving.', 'error');
+        outfitNameInput.focus();
+        return;
+      }
+      const saveBtn = document.getElementById('inv-outfit-save') as HTMLButtonElement | null;
+      if (saveBtn) saveBtn.disabled = true;
+      void AvatarApi.saveOutfit(name)
+        .then(async () => {
+          outfitNameInput.value = '';
+          await loadOutfits(true);
+          showStatus(`Saved outfit "${name}".`, 'ok');
+          render();
+        })
+        .catch((err) => {
+          const msg = err instanceof ApiError ? err.message : 'Failed to save outfit.';
+          showStatus(msg, 'error');
+        })
+        .finally(() => {
+          if (saveBtn) saveBtn.disabled = false;
+        });
+    });
+
+    resellCloseBtn?.addEventListener('click', closeResellModal);
+    resellCancelBtn?.addEventListener('click', closeResellModal);
+    resellModal?.addEventListener('click', (ev) => {
+      if (ev.target === resellModal) closeResellModal();
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (!resellModal || resellModal.hidden) return;
+      if (ev.key === 'Escape') {
+        closeResellModal();
+        return;
+      }
+      if (ev.key === 'Tab') {
+        const focusable = Array.from(
+          resellModal.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (ev.shiftKey && document.activeElement === first) {
+          ev.preventDefault();
+          last.focus();
+        } else if (!ev.shiftKey && document.activeElement === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+      }
+    });
+
+    resellForm?.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      if (!pendingResellItem || !resellPriceInput || !resellQtyInput || !resellErrEl || !resellTitleInput) return;
+      const priceUnits = Math.floor(Number(resellPriceInput.value));
+      const quantity = Math.floor(Number(resellQtyInput.value));
+      const title = resellTitleInput.value.trim();
+      if (!Number.isFinite(priceUnits) || priceUnits < 1 || priceUnits > 1_000_000_000) {
+        resellErrEl.textContent = 'Price must be between 1 and 1,000,000,000 Robux.';
+        resellErrEl.hidden = false;
+        return;
+      }
+      if (!Number.isFinite(quantity) || quantity < 1 || quantity > pendingResellItem.quantity) {
+        resellErrEl.textContent = `Quantity must be between 1 and ${pendingResellItem.quantity}.`;
+        resellErrEl.hidden = false;
+        return;
+      }
+      resellErrEl.hidden = true;
+      if (resellSubmitBtn) resellSubmitBtn.disabled = true;
+      const itemKey = pendingResellItem.itemKey;
+      void apiFetch(`/roblox/market/items/${encodeURIComponent(itemKey)}/resellers`, {
+        method: 'POST',
+        body: JSON.stringify({
+          priceUnits,
+          quantity,
+          ...(title ? { title } : {}),
+        }),
+      })
+        .then(() => {
+          closeResellModal();
+          showStatus(`Listed "${title || itemKey}" for ${priceUnits} Robux (qty ${quantity}).`, 'ok');
+        })
+        .catch((err) => {
+          resellErrEl.textContent = err instanceof ApiError ? err.message : 'Failed to create reseller listing.';
+          resellErrEl.hidden = false;
+        })
+        .finally(() => {
+          if (resellSubmitBtn) resellSubmitBtn.disabled = false;
+        });
+    });
+
     document.querySelectorAll<HTMLButtonElement>('#inv-tabs [data-tab-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('#inv-tabs [data-tab-id]').forEach((b) => b.setAttribute('aria-selected', 'false'));
-        btn.setAttribute('aria-selected', 'true');
-        filterType = btn.dataset.tabId || 'all';
+        const nextTab = (btn.dataset.tabId || 'all') as TabId;
+        filterType = VALID_TABS.has(nextTab) ? nextTab : 'all';
+        currentPage = 1;
+        syncUrl();
         render();
       });
     });
 
-    void (async () => {
-      if (!(window as unknown as { __RBX_SESSION__?: unknown }).__RBX_SESSION__) {
-        if (grid) {
-          grid.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to view your inventory.', 'Log in to see your items, accessories, and gear.')}</div>`;
+    async function bootstrapSession(): Promise<void> {
+      syncTabAria();
+      let rawSession = (window as unknown as { __RBX_SESSION__?: AccountSession | null }).__RBX_SESSION__ || null;
+      if (!rawSession) {
+        try {
+          rawSession = await AccountApi.getSession();
+        } catch {
+          rawSession = null;
         }
+      }
+      sessionUser = rawSession;
+      if (!sessionUser) {
+        render();
         return;
       }
       try {
-        const res = await MarketApi.ownershipMe(100);
-        allItems = res.items || [];
+        await Promise.all([loadItems(), loadAvatar()]);
         render();
+        void Promise.all([
+          loadOwnedPasses(),
+          loadBadges(),
+          loadOutfits(),
+        ]).then(() => {
+          if (filterType === 'game_passes') renderPasses();
+          else if (filterType === 'badges') renderBadges();
+          else if (filterType === 'outfits') renderOutfits();
+        });
       } catch {
-        if (grid) {
-          grid.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to view your inventory.', 'Log in to see your items, accessories, and gear.')}</div>`;
-        }
+        sessionUser = null;
+        render();
       }
-    })();
+    }
+
+    window.addEventListener('rbx:account-claimed', () => {
+      passesLoaded = false;
+      badgesLoaded = false;
+      outfitsLoaded = false;
+      void bootstrapSession();
+    });
+
+    void bootstrapSession();
   </script>
 </Shell>

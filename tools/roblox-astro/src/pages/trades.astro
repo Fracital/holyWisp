@@ -7,170 +7,1196 @@ const tradeTabs = [
   { id: 'inbound', label: 'Inbound', active: true },
   { id: 'outbound', label: 'Outbound' },
   { id: 'completed', label: 'Completed' },
+  { id: 'inactive', label: 'Inactive' },
+];
+
+const itemTypes = [
+  { value: 'room_item', label: 'Room Item' },
+  { value: 'limited', label: 'Limited' },
+  { value: 'hat', label: 'Hat' },
+  { value: 'accessory', label: 'Accessory' },
+  { value: 'gear', label: 'Gear' },
+  { value: 'face', label: 'Face' },
+  { value: 'head', label: 'Head' },
+  { value: 'bundle', label: 'Bundle' },
+  { value: 'shirt', label: 'Shirt' },
+  { value: 'tshirt', label: 'T-Shirt' },
+  { value: 'pants', label: 'Pants' },
+  { value: 'animation', label: 'Animation' },
+  { value: 'game_pass', label: 'Game Pass' },
+  { value: 'dev_product', label: 'Dev Product' },
+  { value: 'model', label: 'Model' },
+  { value: 'audio', label: 'Audio' },
+  { value: 'mesh', label: 'Mesh' },
+  { value: 'plugin', label: 'Plugin' },
+  { value: 'place', label: 'Place' },
 ];
 ---
 <Shell title="Trades" activePath="/trades">
-  <div class="rbx-page-header">
-    <h1 class="rbx-page-title" style="display:flex;align-items:center;gap:10px">
+  <div class="rbx-page-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+    <h1 class="rbx-page-title" style="display:flex;align-items:center;gap:10px;margin:0">
       <OfficialAsset id="trade-icon" width={28} height={29} alt="" />
       <span>Trades</span>
+      <span id="trades-inbound-badge" class="rbx-pill" hidden>0</span>
     </h1>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <span id="trades-account-pill" class="rbx-pill" hidden></span>
+      <span id="trades-balance-pill" class="rbx-pill" title="Your current Robux balance">R$ —</span>
+      <button id="trades-refresh-btn" type="button" class="rbx-btn rbx-btn-sm">Refresh</button>
+    </div>
   </div>
 
-  <div class="rbx-two-col">
+  <div class="rbx-two-col trades-layout">
     <section>
       <TabBar id="trades-tabs" tabs={tradeTabs} />
-      <div id="trades-list"></div>
+      <div id="trades-inactive-filters" class="trades-filter-row" hidden>
+        <button type="button" class="rbx-pill trades-filter-chip" data-inactive-filter="all" aria-pressed="true">All Inactive</button>
+        <button type="button" class="rbx-pill trades-filter-chip" data-inactive-filter="declined" aria-pressed="false">Declined</button>
+        <button type="button" class="rbx-pill trades-filter-chip" data-inactive-filter="countered" aria-pressed="false">Countered</button>
+        <button type="button" class="rbx-pill trades-filter-chip" data-inactive-filter="cancelled" aria-pressed="false">Cancelled</button>
+      </div>
+      <div id="trades-summary" class="trades-summary" aria-live="polite" hidden></div>
+      <div id="trades-list" aria-live="polite"></div>
+      <div id="trades-pagination" style="margin-top:12px;display:flex;justify-content:center" hidden>
+        <button id="trades-load-more" type="button" class="rbx-btn rbx-btn-sm">Load More Offers</button>
+      </div>
     </section>
 
-    <aside class="rbx-panel">
-      <h2 id="trade-form-heading" style="margin:0 0 12px;font-size:16px">Send Trade Offer</h2>
-      <form id="trade-create-form">
+    <aside class="rbx-panel trades-aside">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
+        <h2 id="trade-form-heading" style="margin:0;font-size:16px">Send Trade Offer</h2>
+        <button id="trade-cancel-counter" type="button" class="rbx-btn rbx-btn-sm" hidden>Cancel Counter</button>
+      </div>
+
+      <div id="trade-counter-banner" class="trades-banner trades-banner-info" hidden></div>
+      <div id="trade-form-error" class="trades-banner trades-banner-error" role="alert" hidden></div>
+
+      <form id="trade-create-form" novalidate>
         <input id="tr-parent-id" name="parentOfferId" type="hidden" value="" />
+
         <div class="rbx-field">
           <label class="rbx-label" for="tr-recipient">Recipient Account ID</label>
-          <input id="tr-recipient" name="recipientAccountId" type="number" min="1" class="rbx-input" required />
+          <input id="tr-recipient" name="recipientAccountId" type="number" min="1" step="1" class="rbx-input" placeholder="e.g. 2" required />
         </div>
-        <div class="rbx-field">
-          <label class="rbx-label" for="tr-offer-key">Your Item Key</label>
-          <input id="tr-offer-key" name="offerItemKey" class="rbx-input" placeholder="e.g. sword_gold" required />
-        </div>
-        <div class="rbx-field">
-          <label class="rbx-label" for="tr-offer-robux">Your Robux Add</label>
-          <input id="tr-offer-robux" name="offerRobuxUnits" type="number" min="0" value="0" class="rbx-input" />
-        </div>
-        <div class="rbx-field">
-          <label class="rbx-label" for="tr-req-key">Requested Item Key</label>
-          <input id="tr-req-key" name="requestItemKey" class="rbx-input" placeholder="e.g. crown_limited" required />
-        </div>
-        <div class="rbx-field">
-          <label class="rbx-label" for="tr-req-robux">Requested Robux</label>
-          <input id="tr-req-robux" name="requestRobuxUnits" type="number" min="0" value="0" class="rbx-input" />
-        </div>
-        <button type="submit" class="rbx-btn rbx-btn-primary" style="width:100%">Propose Trade</button>
+
+        <fieldset class="trades-fieldset">
+          <legend class="trades-legend">You Give</legend>
+          <div class="rbx-field">
+            <label class="rbx-label" for="tr-owned-picker">Quick Fill from Inventory</label>
+            <select id="tr-owned-picker" class="rbx-input">
+              <option value="">Select an owned item...</option>
+            </select>
+          </div>
+          <div class="trades-row-2">
+            <div class="rbx-field">
+              <label class="rbx-label" for="tr-offer-type">Item Type</label>
+              <select id="tr-offer-type" name="offerItemType" class="rbx-input">
+                {itemTypes.map((t) => <option value={t.value}>{t.label}</option>)}
+              </select>
+            </div>
+            <div class="rbx-field">
+              <label class="rbx-label" for="tr-offer-place">Place ID</label>
+              <input id="tr-offer-place" name="offerPlaceId" type="number" min="1" step="1" value="1" class="rbx-input" required />
+            </div>
+          </div>
+          <div class="trades-row-2">
+            <div class="rbx-field">
+              <label class="rbx-label" for="tr-offer-key">Item Key</label>
+              <input id="tr-offer-key" name="offerItemKey" class="rbx-input" maxlength="96" placeholder="e.g. sword_gold" required />
+            </div>
+            <div class="rbx-field">
+              <label class="rbx-label" for="tr-offer-qty">Quantity</label>
+              <input id="tr-offer-qty" name="offerQuantity" type="number" min="1" max="1000" step="1" value="1" class="rbx-input" required />
+            </div>
+          </div>
+          <div class="rbx-field">
+            <label class="rbx-label" for="tr-offer-robux">Your Robux Add</label>
+            <input id="tr-offer-robux" name="offerRobuxUnits" type="number" min="0" max="1000000000" step="1" value="0" class="rbx-input" />
+          </div>
+          <div id="tr-offer-rap-hint" class="trades-rap-hint"></div>
+        </fieldset>
+
+        <fieldset class="trades-fieldset">
+          <legend class="trades-legend">You Receive</legend>
+          <div class="trades-row-2">
+            <div class="rbx-field">
+              <label class="rbx-label" for="tr-req-type">Item Type</label>
+              <select id="tr-req-type" name="requestItemType" class="rbx-input">
+                {itemTypes.map((t) => <option value={t.value}>{t.label}</option>)}
+              </select>
+            </div>
+            <div class="rbx-field">
+              <label class="rbx-label" for="tr-req-place">Place ID</label>
+              <input id="tr-req-place" name="requestPlaceId" type="number" min="1" step="1" value="1" class="rbx-input" required />
+            </div>
+          </div>
+          <div class="trades-row-2">
+            <div class="rbx-field">
+              <label class="rbx-label" for="tr-req-key">Item Key</label>
+              <input id="tr-req-key" name="requestItemKey" class="rbx-input" maxlength="96" placeholder="e.g. crown_limited" required />
+            </div>
+            <div class="rbx-field">
+              <label class="rbx-label" for="tr-req-qty">Quantity</label>
+              <input id="tr-req-qty" name="requestQuantity" type="number" min="1" max="1000" step="1" value="1" class="rbx-input" required />
+            </div>
+          </div>
+          <div class="rbx-field">
+            <label class="rbx-label" for="tr-req-robux">Requested Robux</label>
+            <input id="tr-req-robux" name="requestRobuxUnits" type="number" min="0" max="1000000000" step="1" value="0" class="rbx-input" />
+          </div>
+          <div id="tr-req-rap-hint" class="trades-rap-hint"></div>
+        </fieldset>
+
+        <div id="trade-net-preview" class="trades-net-preview" hidden></div>
+
+        <button id="trade-submit-btn" type="submit" class="rbx-btn rbx-btn-primary" style="width:100%">Propose Trade</button>
       </form>
     </aside>
   </div>
 
+  <div id="trade-detail-modal" class="trades-modal-backdrop" hidden>
+    <div class="rbx-panel trades-modal" role="dialog" aria-modal="true" aria-labelledby="trade-detail-title">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
+        <h2 id="trade-detail-title" style="margin:0;font-size:17px">Trade Offer Details</h2>
+        <button id="trade-detail-close" type="button" class="rbx-btn rbx-btn-sm" aria-label="Close trade details">Close</button>
+      </div>
+      <div id="trade-detail-body" style="font-size:13px;color:var(--rbx-text-secondary)"></div>
+    </div>
+  </div>
+
+  <style>
+    .trades-filter-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin: 10px 0 4px;
+    }
+    .trades-filter-chip {
+      cursor: pointer;
+      border: 1px solid var(--rbx-border, rgba(128, 128, 128, 0.3));
+      background: transparent;
+      color: var(--rbx-text-secondary);
+    }
+    .trades-filter-chip[aria-pressed='true'] {
+      background: var(--rbx-pill-hover, rgba(59, 130, 246, 0.16));
+      color: var(--rbx-text-primary);
+      font-weight: 600;
+    }
+    .trades-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 1200;
+      background: rgba(0, 0, 0, 0.55);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .trades-modal-backdrop[hidden] {
+      display: none;
+    }
+    .trades-modal {
+      width: min(560px, 100%);
+      max-height: 85vh;
+      overflow-y: auto;
+    }
+    .trades-summary {
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+      margin: 8px 0 12px;
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .trades-card {
+      margin-bottom: 12px;
+    }
+    .trades-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .trades-card-meta {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      margin-top: 2px;
+    }
+    .trades-legs {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .trades-leg {
+      padding: 10px;
+      border: 1px solid var(--rbx-border, rgba(128, 128, 128, 0.25));
+      border-radius: 8px;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+    }
+    .trades-leg-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--rbx-text-muted);
+      margin-bottom: 4px;
+      font-weight: 700;
+    }
+    .trades-leg-item {
+      color: var(--rbx-text-primary);
+      font-weight: 600;
+      word-break: break-word;
+    }
+    .trades-leg-sub {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      margin-top: 2px;
+    }
+    .trades-totals {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--rbx-text-secondary);
+      padding-top: 8px;
+      margin-bottom: 10px;
+      border-top: 1px solid var(--rbx-border, rgba(128, 128, 128, 0.2));
+    }
+    .trades-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .trades-fieldset {
+      border: 1px solid var(--rbx-border, rgba(128, 128, 128, 0.25));
+      border-radius: 8px;
+      padding: 10px 12px 6px;
+      margin: 0 0 12px;
+    }
+    .trades-legend {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--rbx-text-secondary);
+      padding: 0 4px;
+    }
+    .trades-row-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .trades-rap-hint {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      min-height: 16px;
+      margin-bottom: 4px;
+    }
+    .trades-net-preview {
+      font-size: 12px;
+      color: var(--rbx-text-secondary);
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-border, rgba(128, 128, 128, 0.25));
+      margin-bottom: 12px;
+      line-height: 1.45;
+    }
+    .trades-banner {
+      font-size: 13px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      margin-bottom: 12px;
+    }
+    .trades-banner-info {
+      background: rgba(59, 130, 246, 0.12);
+      border: 1px solid rgba(59, 130, 246, 0.35);
+      color: var(--rbx-text-primary);
+    }
+    .trades-banner-error {
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: var(--rbx-text-primary);
+    }
+    .trades-status-accepted {
+      color: #16a34a;
+    }
+    .trades-status-declined,
+    .trades-status-cancelled {
+      color: #dc2626;
+    }
+    .trades-status-countered {
+      color: #d97706;
+    }
+    @media (max-width: 720px) {
+      .trades-legs,
+      .trades-row-2 {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+
   <script>
-    import { MarketApi, escapeHtml } from '../lib/api';
+    import { ApiError, MarketApi, apiFetch, escapeHtml } from '../lib/api';
+    import type { MarketOwnedItem, MarketRapResponse, MarketTradeOffer, TradeOfferLeg } from '../lib/api';
     import { renderOfficialEmptyState } from '../components/officialAssets';
     import { handleTransactionError, requireTransactAccount } from '../lib/guest';
 
-    let activeTab: 'inbound' | 'outbound' | 'completed' = 'inbound';
+    type TradeTab = 'inbound' | 'outbound' | 'completed' | 'inactive';
+
+    interface TradeOffersPage {
+      tab: string;
+      offers: MarketTradeOffer[];
+      hasMore?: boolean;
+      nextCursor?: string | null;
+    }
+
+    const ITEM_KEY_RE = /^[a-zA-Z0-9_:-]{1,96}$/;
+    const MAX_QTY = 1000;
+    const MAX_ROBUX = 1_000_000_000;
+    const PAGE_LIMIT = 20;
+
+    let activeTab: TradeTab = 'inbound';
+    let inactiveFilter: 'all' | 'declined' | 'countered' | 'cancelled' = 'all';
+    let myAccountId: number | null = null;
+    let myBalance: number | null = null;
+    let ownedItems: MarketOwnedItem[] = [];
+    let ownershipLoaded = false;
+    let loadedOffers: MarketTradeOffer[] = [];
+    let nextCursor: string | null = null;
+    let hasMore = false;
+    let isLoadingOffers = false;
+    let rapDebounceTimer: number | null = null;
+
+    const rapCache = new Map<string, MarketRapResponse | null>();
+    const rapInflight = new Map<string, Promise<MarketRapResponse | null>>();
+
     const listEl = document.getElementById('trades-list');
+    const summaryEl = document.getElementById('trades-summary');
+    const inactiveFiltersEl = document.getElementById('trades-inactive-filters');
+    const paginationEl = document.getElementById('trades-pagination');
+    const loadMoreBtn = document.getElementById('trades-load-more') as HTMLButtonElement | null;
+    const accountPillEl = document.getElementById('trades-account-pill');
+    const balancePillEl = document.getElementById('trades-balance-pill');
+    const inboundBadgeEl = document.getElementById('trades-inbound-badge');
+    const refreshBtn = document.getElementById('trades-refresh-btn') as HTMLButtonElement | null;
+    const detailModalEl = document.getElementById('trade-detail-modal');
+    const detailTitleEl = document.getElementById('trade-detail-title');
+    const detailBodyEl = document.getElementById('trade-detail-body');
+    const detailCloseBtn = document.getElementById('trade-detail-close') as HTMLButtonElement | null;
 
-    async function loadOffers(): Promise<void> {
-      if (!listEl) return;
-      listEl.innerHTML = `<div style="color:var(--rbx-text-muted)">Loading ${activeTab} trade offers...</div>`;
+    const form = document.getElementById('trade-create-form') as HTMLFormElement | null;
+    const headingEl = document.getElementById('trade-form-heading');
+    const parentIdInput = document.getElementById('tr-parent-id') as HTMLInputElement | null;
+    const recipientInput = document.getElementById('tr-recipient') as HTMLInputElement | null;
+    const ownedPicker = document.getElementById('tr-owned-picker') as HTMLSelectElement | null;
+    const offerTypeInput = document.getElementById('tr-offer-type') as HTMLSelectElement | null;
+    const offerPlaceInput = document.getElementById('tr-offer-place') as HTMLInputElement | null;
+    const offerKeyInput = document.getElementById('tr-offer-key') as HTMLInputElement | null;
+    const offerQtyInput = document.getElementById('tr-offer-qty') as HTMLInputElement | null;
+    const offerRobuxInput = document.getElementById('tr-offer-robux') as HTMLInputElement | null;
+    const reqTypeInput = document.getElementById('tr-req-type') as HTMLSelectElement | null;
+    const reqPlaceInput = document.getElementById('tr-req-place') as HTMLInputElement | null;
+    const reqKeyInput = document.getElementById('tr-req-key') as HTMLInputElement | null;
+    const reqQtyInput = document.getElementById('tr-req-qty') as HTMLInputElement | null;
+    const reqRobuxInput = document.getElementById('tr-req-robux') as HTMLInputElement | null;
+    const offerRapHint = document.getElementById('tr-offer-rap-hint');
+    const reqRapHint = document.getElementById('tr-req-rap-hint');
+    const netPreviewEl = document.getElementById('trade-net-preview');
+    const formErrorEl = document.getElementById('trade-form-error');
+    const counterBannerEl = document.getElementById('trade-counter-banner');
+    const cancelCounterBtn = document.getElementById('trade-cancel-counter') as HTMLButtonElement | null;
+    const submitBtn = document.getElementById('trade-submit-btn') as HTMLButtonElement | null;
+
+    function fmtNum(n: number): string {
+      return Number.isFinite(n) ? Math.round(n).toLocaleString() : '0';
+    }
+
+    function fmtDate(iso: string): string {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      return d.toLocaleString();
+    }
+
+    function setFormError(msg: string | null): void {
+      if (!formErrorEl) return;
+      if (!msg) {
+        formErrorEl.hidden = true;
+        formErrorEl.textContent = '';
+        return;
+      }
+      formErrorEl.textContent = msg;
+      formErrorEl.hidden = false;
+    }
+
+    function setActiveTabUI(tab: TradeTab, syncUrl = false): void {
+      activeTab = tab;
+      document.querySelectorAll<HTMLButtonElement>('#trades-tabs [data-tab-id]').forEach((b) => {
+        b.setAttribute('aria-selected', b.dataset.tabId === tab ? 'true' : 'false');
+      });
+      if (inactiveFiltersEl) {
+        inactiveFiltersEl.hidden = tab !== 'inactive';
+      }
+      if (syncUrl && typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.set('tab', tab);
+        url.searchParams.delete('offer');
+        window.history.replaceState({}, '', url.toString());
+      }
+    }
+
+    function closeDetailModal(): void {
+      if (detailModalEl) detailModalEl.hidden = true;
+    }
+
+    async function openOfferDetail(offerId: number): Promise<void> {
+      if (!detailModalEl || !detailBodyEl || !detailTitleEl) return;
+      detailTitleEl.textContent = `Trade Offer #${offerId}`;
+      detailBodyEl.innerHTML = `<div style="color:var(--rbx-text-muted)">Loading offer #${offerId}...</div>`;
+      detailModalEl.hidden = false;
       try {
-        const res = await MarketApi.listTradeOffers(activeTab, 30);
-        if (!res.offers.length) {
-          listEl.innerHTML = renderOfficialEmptyState(`No ${activeTab} trade offers`, `You have no ${activeTab} trade offers right now.`);
-          return;
+        const o = await apiFetch<MarketTradeOffer>(`/roblox/market/trade-offers/${offerId}`);
+        let parent: MarketTradeOffer | null = null;
+        if (o.parentOfferId && o.parentOfferId > 0) {
+          try {
+            parent = await apiFetch<MarketTradeOffer>(`/roblox/market/trade-offers/${o.parentOfferId}`);
+          } catch {
+            parent = null;
+          }
         }
-        listEl.innerHTML = res.offers
-          .map(
-            (o) => `
-            <div class="rbx-panel" style="margin-bottom:10px">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-                <strong>Offer #${o.offerId}</strong>
-                <span class="rbx-pill">${escapeHtml(o.status)}</span>
-              </div>
-              <div style="font-size:13px;color:var(--rbx-text-secondary);margin-bottom:10px">
-                <div><strong>Give:</strong> ${escapeHtml(o.offer.itemKey)} ×${o.offer.quantity} + R$ ${o.offer.robuxUnits}</div>
-                <div><strong>Receive:</strong> ${escapeHtml(o.request.itemKey)} ×${o.request.quantity} + R$ ${o.request.robuxUnits}</div>
-              </div>
-              ${
-                o.status === 'pending'
-                  ? `<div style="display:flex;gap:8px">
-                      ${activeTab === 'inbound' ? `<button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-offer-act="accept" data-offer-id="${o.offerId}">Accept</button>` : ''}
-                      ${activeTab === 'inbound' ? `<button type="button" class="rbx-btn rbx-btn-sm" data-counter-offer="${o.offerId}" data-counter-user="${o.proposerAccountId}" data-counter-give="${escapeHtml(o.request.itemKey)}" data-counter-want="${escapeHtml(o.offer.itemKey)}">Counter</button>` : ''}
-                      ${activeTab === 'inbound' ? `<button type="button" class="rbx-btn rbx-btn-sm" data-offer-act="decline" data-offer-id="${o.offerId}">Decline</button>` : ''}
-                      ${activeTab === 'outbound' ? `<button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-offer-act="cancel" data-offer-id="${o.offerId}">Cancel</button>` : ''}
-                    </div>`
-                  : ''
-              }
-            </div>`,
-          )
-          .join('');
-
-        listEl.querySelectorAll<HTMLButtonElement>('[data-counter-offer]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const parentInput = document.getElementById('tr-parent-id') as HTMLInputElement | null;
-            const recInput = document.getElementById('tr-recipient') as HTMLInputElement | null;
-            const giveInput = document.getElementById('tr-offer-key') as HTMLInputElement | null;
-            const wantInput = document.getElementById('tr-req-key') as HTMLInputElement | null;
-            const heading = document.getElementById('trade-form-heading');
-            if (parentInput) parentInput.value = btn.dataset.counterOffer || '';
-            if (recInput) recInput.value = btn.dataset.counterUser || '';
-            if (giveInput) giveInput.value = btn.dataset.counterGive || '';
-            if (wantInput) wantInput.value = btn.dataset.counterWant || '';
-            if (heading) heading.textContent = `Counter Offer to #${btn.dataset.counterOffer}`;
-            window.rbxToast?.(`Countering offer #${btn.dataset.counterOffer}`, 'info');
-          });
-        });
-
-        listEl.querySelectorAll<HTMLButtonElement>('[data-offer-act]').forEach((btn) => {
-          btn.addEventListener('click', async () => {
-            if (!requireTransactAccount('respond to trade offers')) return;
-            const act = btn.dataset.offerAct as 'accept' | 'decline' | 'cancel';
-            const id = Number(btn.dataset.offerId);
-            try {
-              await MarketApi.respondTradeOffer(id, act);
-              window.rbxToast?.(`Offer #${id} ${act}ed`, 'success');
-              void loadOffers();
-            } catch (err) {
-              if (handleTransactionError(err, 'respond to trade offers')) return;
-              window.rbxToast?.(err instanceof Error ? err.message : 'Action failed', 'error');
-            }
-          });
+        const amProposer = myAccountId !== null ? o.proposerAccountId === myAccountId : activeTab === 'outbound';
+        const give = amProposer ? o.offer : o.request;
+        const recv = amProposer ? o.request : o.offer;
+        detailBodyEl.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+            <span>Proposer: <strong>Account #${o.proposerAccountId}</strong> · Recipient: <strong>Account #${o.recipientAccountId}</strong></span>
+            <span class="rbx-pill ${statusClass(o.status)}">${escapeHtml(o.status)}</span>
+          </div>
+          <div class="trades-legs">
+            <div class="trades-leg">
+              <div class="trades-leg-title">You Give</div>
+              <div class="trades-leg-item">${escapeHtml(legLabel(give))} ×${give.quantity}</div>
+              <div class="trades-leg-sub">Robux: R$ ${fmtNum(give.robuxUnits)}</div>
+            </div>
+            <div class="trades-leg">
+              <div class="trades-leg-title">You Receive</div>
+              <div class="trades-leg-item">${escapeHtml(legLabel(recv))} ×${recv.quantity}</div>
+              <div class="trades-leg-sub">Robux: R$ ${fmtNum(recv.robuxUnits)}</div>
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--rbx-text-muted);margin-bottom:8px">
+            Created: ${escapeHtml(fmtDate(o.createdAt))} · Updated: ${escapeHtml(fmtDate(o.updatedAt))}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:${parent ? '10px' : '0'}">
+            <button id="trade-detail-copy-link" type="button" class="rbx-btn rbx-btn-sm">Copy Offer Link</button>
+          </div>
+          ${
+            parent
+              ? `<div class="trades-banner trades-banner-info" style="margin-bottom:0">
+                  <strong>Parent Offer #${parent.offerId}</strong> (${escapeHtml(parent.status)})<br />
+                  Offer: ${escapeHtml(legLabel(parent.offer))} ×${parent.offer.quantity} + R$ ${fmtNum(parent.offer.robuxUnits)}<br />
+                  Request: ${escapeHtml(legLabel(parent.request))} ×${parent.request.quantity} + R$ ${fmtNum(parent.request.robuxUnits)}
+                </div>`
+              : ''
+          }
+        `;
+        document.getElementById('trade-detail-copy-link')?.addEventListener('click', async () => {
+          const shareUrl = `${window.location.origin}/trades?offer=${o.offerId}`;
+          try {
+            await navigator.clipboard.writeText(shareUrl);
+            window.rbxToast?.(`Copied link for offer #${o.offerId}`, 'success');
+          } catch {
+            window.rbxToast?.(shareUrl, 'info');
+          }
         });
       } catch (err) {
-        listEl.innerHTML = renderEmptyState('Sign in to manage trades', err instanceof Error ? err.message : 'Unauthorized');
+        detailBodyEl.innerHTML = `<div class="trades-banner trades-banner-error">${escapeHtml(err instanceof Error ? err.message : 'Unable to load trade offer details')}</div>`;
+      }
+    }
+
+    function findOwnedQuantity(itemType: string, placeId: number, itemKey: string): number {
+      const match = ownedItems.find(
+        (it) => it.itemType === itemType && it.placeId === placeId && (itemType === 'place' || it.itemKey === itemKey),
+      );
+      return match ? match.quantity : 0;
+    }
+
+    function syncItemKeyInput(typeEl: HTMLSelectElement | null, keyEl: HTMLInputElement | null): void {
+      if (!typeEl || !keyEl) return;
+      const isPlace = typeEl.value === 'place';
+      if (isPlace) {
+        keyEl.value = '';
+        keyEl.disabled = true;
+        keyEl.required = false;
+        keyEl.placeholder = '(empty for place)';
+      } else {
+        keyEl.disabled = false;
+        keyEl.required = true;
+        if (keyEl.placeholder === '(empty for place)') {
+          keyEl.placeholder = keyEl.id === 'tr-offer-key' ? 'e.g. sword_gold' : 'e.g. crown_limited';
+        }
+      }
+    }
+
+    function resetCounterState(): void {
+      if (parentIdInput) parentIdInput.value = '';
+      if (headingEl) headingEl.textContent = 'Send Trade Offer';
+      if (submitBtn) submitBtn.textContent = 'Propose Trade';
+      if (counterBannerEl) {
+        counterBannerEl.hidden = true;
+        counterBannerEl.textContent = '';
+      }
+      if (cancelCounterBtn) cancelCounterBtn.hidden = true;
+    }
+
+    async function fetchRapCached(itemKey: string): Promise<MarketRapResponse | null> {
+      const key = itemKey.trim();
+      if (!key || !ITEM_KEY_RE.test(key)) return null;
+      if (rapCache.has(key)) return rapCache.get(key) ?? null;
+      const existing = rapInflight.get(key);
+      if (existing) return existing;
+      const req = MarketApi.getRap(key)
+        .then((res) => {
+          rapCache.set(key, res);
+          return res;
+        })
+        .catch(() => {
+          rapCache.set(key, null);
+          return null;
+        })
+        .finally(() => {
+          rapInflight.delete(key);
+        });
+      rapInflight.set(key, req);
+      return req;
+    }
+
+    function legLabel(leg: TradeOfferLeg): string {
+      if (leg.itemType === 'place') return `Place #${leg.placeId}`;
+      return `${leg.itemKey} (${leg.itemType}, place #${leg.placeId})`;
+    }
+
+    function legRapValue(leg: TradeOfferLeg): number | null {
+      if (!leg.itemKey) return null;
+      const rap = rapCache.get(leg.itemKey);
+      if (!rap) return null;
+      return rap.rapUnits * leg.quantity;
+    }
+
+    function legTotalValue(leg: TradeOfferLeg): number {
+      return (legRapValue(leg) ?? 0) + leg.robuxUnits;
+    }
+
+    function statusClass(status: string): string {
+      if (status === 'accepted') return 'trades-status-accepted';
+      if (status === 'declined' || status === 'cancelled') return 'trades-status-declined';
+      if (status === 'countered') return 'trades-status-countered';
+      return '';
+    }
+
+    function filterOffersForTab(offers: MarketTradeOffer[], tab: TradeTab): MarketTradeOffer[] {
+      if (tab === 'completed') return offers.filter((o) => o.status === 'accepted');
+      if (tab === 'inactive') {
+        return offers.filter((o) => {
+          if (o.status === 'pending' || o.status === 'accepted') return false;
+          if (inactiveFilter === 'all') return true;
+          return o.status === inactiveFilter;
+        });
+      }
+      return offers;
+    }
+
+    function renderOffers(): void {
+      if (!listEl) return;
+      const visible = filterOffersForTab(loadedOffers, activeTab);
+
+      if (summaryEl) {
+        if (visible.length > 0) {
+          const totalRobuxIn = visible.reduce((acc, o) => {
+            const amProposer = myAccountId !== null ? o.proposerAccountId === myAccountId : activeTab === 'outbound';
+            return acc + (amProposer ? o.request.robuxUnits : o.offer.robuxUnits);
+          }, 0);
+          const totalRobuxOut = visible.reduce((acc, o) => {
+            const amProposer = myAccountId !== null ? o.proposerAccountId === myAccountId : activeTab === 'outbound';
+            return acc + (amProposer ? o.offer.robuxUnits : o.request.robuxUnits);
+          }, 0);
+          summaryEl.innerHTML = `<span>${visible.length} shown</span><span>Receive Robux: <strong>R$ ${fmtNum(totalRobuxIn)}</strong></span><span>Give Robux: <strong>R$ ${fmtNum(totalRobuxOut)}</strong></span>`;
+          summaryEl.hidden = false;
+        } else {
+          summaryEl.hidden = true;
+        }
+      }
+
+      if (paginationEl) {
+        paginationEl.hidden = !hasMore;
+      }
+
+      if (!visible.length) {
+        const emptyTitle =
+          activeTab === 'inactive'
+            ? 'No inactive trade offers'
+            : `No ${activeTab} trade offers`;
+        const emptyDesc =
+          activeTab === 'inactive'
+            ? 'Declined, countered, and cancelled trade offers will appear here.'
+            : `You have no ${activeTab} trade offers right now.`;
+        listEl.innerHTML = renderOfficialEmptyState(emptyTitle, emptyDesc);
+        return;
+      }
+
+      listEl.innerHTML = visible
+        .map((o) => {
+          const amProposer = myAccountId !== null ? o.proposerAccountId === myAccountId : activeTab === 'outbound';
+          const give = amProposer ? o.offer : o.request;
+          const recv = amProposer ? o.request : o.offer;
+          const counterpartyId = amProposer ? o.recipientAccountId : o.proposerAccountId;
+          const giveRap = legRapValue(give);
+          const recvRap = legRapValue(recv);
+          const giveTotal = legTotalValue(give);
+          const recvTotal = legTotalValue(recv);
+          const netRobux = recv.robuxUnits - give.robuxUnits;
+          const netTotal = recvTotal - giveTotal;
+          const canRespondInbound = o.status === 'pending' && !amProposer;
+          const canCancelOutbound = o.status === 'pending' && amProposer;
+          const netRobuxText = netRobux === 0 ? 'Even' : netRobux > 0 ? `+R$ ${fmtNum(netRobux)}` : `-R$ ${fmtNum(Math.abs(netRobux))}`;
+          const netTotalText = netTotal === 0 ? 'Even' : netTotal > 0 ? `+R$ ${fmtNum(netTotal)}` : `-R$ ${fmtNum(Math.abs(netTotal))}`;
+          const rapLine = (leg: TradeOfferLeg, val: number | null) => {
+            if (!leg.itemKey) return 'Place ownership';
+            if (val === null) return 'RAP: —';
+            const unit = rapCache.get(leg.itemKey);
+            return `RAP: R$ ${fmtNum(val)} (${unit?.sampleCount ?? 0} sales)`;
+          };
+
+          return `
+            <article class="rbx-panel trades-card" data-offer-card="${o.offerId}">
+              <div class="trades-card-head">
+                <div>
+                  <strong>Offer #${o.offerId}</strong>
+                  ${o.parentOfferId ? `<span class="rbx-pill" style="margin-left:6px">Counter to #${o.parentOfferId}</span>` : ''}
+                  <div class="trades-card-meta">
+                    ${amProposer ? 'To' : 'From'} Account #${counterpartyId} · ${escapeHtml(fmtDate(o.updatedAt || o.createdAt))}
+                  </div>
+                </div>
+                <span class="rbx-pill ${statusClass(o.status)}">${escapeHtml(o.status)}</span>
+              </div>
+
+              <div class="trades-legs">
+                <div class="trades-leg">
+                  <div class="trades-leg-title">You Give</div>
+                  <div class="trades-leg-item">${escapeHtml(legLabel(give))} ×${give.quantity}</div>
+                  <div class="trades-leg-sub">Robux: R$ ${fmtNum(give.robuxUnits)} · ${escapeHtml(rapLine(give, giveRap))}</div>
+                </div>
+                <div class="trades-leg">
+                  <div class="trades-leg-title">You Receive</div>
+                  <div class="trades-leg-item">${escapeHtml(legLabel(recv))} ×${recv.quantity}</div>
+                  <div class="trades-leg-sub">Robux: R$ ${fmtNum(recv.robuxUnits)} · ${escapeHtml(rapLine(recv, recvRap))}</div>
+                </div>
+              </div>
+
+              <div class="trades-totals">
+                <span>Give Value: <strong>R$ ${fmtNum(giveTotal)}</strong> · Receive Value: <strong>R$ ${fmtNum(recvTotal)}</strong></span>
+                <span>Net Robux: <strong>${netRobuxText}</strong> · Net Value: <strong>${netTotalText}</strong></span>
+              </div>
+
+              <div class="trades-actions">
+                ${canRespondInbound ? `<button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-offer-act="accept" data-offer-id="${o.offerId}" data-net-robux="${netRobux}">Accept</button>` : ''}
+                ${canRespondInbound ? `<button type="button" class="rbx-btn rbx-btn-sm" data-counter-offer="${o.offerId}">Counter</button>` : ''}
+                ${canRespondInbound ? `<button type="button" class="rbx-btn rbx-btn-sm" data-offer-act="decline" data-offer-id="${o.offerId}">Decline</button>` : ''}
+                ${canCancelOutbound ? `<button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-offer-act="cancel" data-offer-id="${o.offerId}">Cancel</button>` : ''}
+                <button type="button" class="rbx-btn rbx-btn-sm" data-detail-offer="${o.offerId}">Details</button>
+              </div>
+            </article>`;
+        })
+        .join('');
+
+      listEl.querySelectorAll<HTMLButtonElement>('[data-counter-offer]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = Number(btn.dataset.counterOffer);
+          const target = loadedOffers.find((o) => o.offerId === id);
+          if (!target) return;
+          setFormError(null);
+          if (parentIdInput) parentIdInput.value = String(target.offerId);
+          if (recipientInput) recipientInput.value = String(target.proposerAccountId);
+          if (offerTypeInput) offerTypeInput.value = target.request.itemType || 'room_item';
+          syncItemKeyInput(offerTypeInput, offerKeyInput);
+          if (offerPlaceInput) offerPlaceInput.value = String(target.request.placeId || 1);
+          if (offerKeyInput && offerTypeInput?.value !== 'place') offerKeyInput.value = target.request.itemKey || '';
+          if (offerQtyInput) offerQtyInput.value = String(target.request.quantity || 1);
+          if (offerRobuxInput) offerRobuxInput.value = String(target.request.robuxUnits || 0);
+
+          if (reqTypeInput) reqTypeInput.value = target.offer.itemType || 'room_item';
+          syncItemKeyInput(reqTypeInput, reqKeyInput);
+          if (reqPlaceInput) reqPlaceInput.value = String(target.offer.placeId || 1);
+          if (reqKeyInput && reqTypeInput?.value !== 'place') reqKeyInput.value = target.offer.itemKey || '';
+          if (reqQtyInput) reqQtyInput.value = String(target.offer.quantity || 1);
+          if (reqRobuxInput) reqRobuxInput.value = String(target.offer.robuxUnits || 0);
+
+          if (headingEl) headingEl.textContent = `Counter Offer #${target.offerId}`;
+          if (submitBtn) submitBtn.textContent = 'Send Counter Offer';
+          if (counterBannerEl) {
+            counterBannerEl.textContent = `Countering offer #${target.offerId} from Account #${target.proposerAccountId}. Submitting marks #${target.offerId} as countered atomically.`;
+            counterBannerEl.hidden = false;
+          }
+          if (cancelCounterBtn) cancelCounterBtn.hidden = false;
+          void updateFormPreview();
+          form?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          window.rbxToast?.(`Countering offer #${target.offerId}`, 'info');
+        });
+      });
+
+      listEl.querySelectorAll<HTMLButtonElement>('[data-detail-offer]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = Number(btn.dataset.detailOffer);
+          if (id > 0) void openOfferDetail(id);
+        });
+      });
+
+      listEl.querySelectorAll<HTMLButtonElement>('[data-offer-act]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          if (!requireTransactAccount('respond to trade offers')) return;
+          const act = btn.dataset.offerAct as 'accept' | 'decline' | 'cancel';
+          const id = Number(btn.dataset.offerId);
+          if (act === 'accept') {
+            const netRobux = Number(btn.dataset.netRobux || 0);
+            if (netRobux < 0) {
+              const cost = Math.abs(netRobux);
+              if (myBalance !== null && cost > myBalance) {
+                window.rbxToast?.(`Insufficient Robux balance: need R$ ${fmtNum(cost)}, have R$ ${fmtNum(myBalance)}.`, 'error');
+                return;
+              }
+              if (!window.confirm(`Accept offer #${id} and pay R$ ${fmtNum(cost)} net Robux?`)) {
+                return;
+              }
+            }
+          }
+          btn.disabled = true;
+          try {
+            await MarketApi.respondTradeOffer(id, act);
+            const past = act === 'cancel' ? 'cancelled' : `${act}ed`;
+            window.rbxToast?.(`Offer #${id} ${past}`, 'success');
+            await Promise.all([loadOffers(false), refreshAccountData()]);
+          } catch (err) {
+            btn.disabled = false;
+            if (handleTransactionError(err, 'respond to trade offers')) return;
+            window.rbxToast?.(err instanceof Error ? err.message : 'Action failed', 'error');
+          }
+        });
+      });
+    }
+
+    async function hydrateRapForOffers(offers: MarketTradeOffer[]): Promise<void> {
+      const keys = new Set<string>();
+      for (const o of offers) {
+        if (o.offer.itemKey) keys.add(o.offer.itemKey);
+        if (o.request.itemKey) keys.add(o.request.itemKey);
+      }
+      const missing = Array.from(keys).filter((k) => !rapCache.has(k));
+      if (!missing.length) return;
+      await Promise.all(missing.map((k) => fetchRapCached(k)));
+      renderOffers();
+    }
+
+    async function refreshAccountData(): Promise<void> {
+      try {
+        const [balRes, ownRes, countRes] = await Promise.allSettled([
+          MarketApi.balanceMe(10),
+          MarketApi.ownershipMe(100),
+          MarketApi.inboundTradeCount(),
+        ]);
+
+        if (balRes.status === 'fulfilled') {
+          myAccountId = balRes.value.accountId;
+          myBalance = balRes.value.balanceUnits;
+          if (balancePillEl) balancePillEl.textContent = `R$ ${fmtNum(myBalance)}`;
+          if (accountPillEl) {
+            accountPillEl.textContent = `Account #${myAccountId}`;
+            accountPillEl.hidden = false;
+          }
+        } else {
+          if (balancePillEl) balancePillEl.textContent = 'R$ —';
+          if (accountPillEl) accountPillEl.hidden = true;
+        }
+
+        if (ownRes.status === 'fulfilled') {
+          ownedItems = ownRes.value.items ?? [];
+          ownershipLoaded = true;
+          if (ownedPicker) {
+            ownedPicker.innerHTML =
+              '<option value="">Select an owned item...</option>' +
+              ownedItems
+                .map((it, idx) => {
+                  const label =
+                    it.itemType === 'place'
+                      ? `Place #${it.placeId} (×${it.quantity})`
+                      : `${it.itemKey} · ${it.itemType} · #${it.placeId} (×${it.quantity})`;
+                  return `<option value="${idx}">${escapeHtml(label)}</option>`;
+                })
+                .join('');
+            ownedPicker.value = '';
+          }
+        }
+
+        if (countRes.status === 'fulfilled' && inboundBadgeEl) {
+          const c = countRes.value.count || 0;
+          inboundBadgeEl.textContent = String(c);
+          inboundBadgeEl.hidden = c <= 0;
+        }
+
+        void updateFormPreview();
+      } catch {
+        // Keep previous UI state on transient failures
+      }
+    }
+
+    async function loadOffers(append = false): Promise<void> {
+      if (!listEl || isLoadingOffers) return;
+      isLoadingOffers = true;
+      if (loadMoreBtn) loadMoreBtn.disabled = true;
+
+      const serverTab = activeTab === 'inactive' ? 'completed' : activeTab;
+      if (!append) {
+        loadedOffers = [];
+        nextCursor = null;
+        hasMore = false;
+        if (paginationEl) paginationEl.hidden = true;
+        listEl.innerHTML = `<div style="color:var(--rbx-text-muted);padding:12px 0">Loading ${activeTab} trade offers...</div>`;
+      }
+
+      try {
+        const qs = new URLSearchParams({ tab: serverTab, limit: String(PAGE_LIMIT) });
+        if (append && nextCursor) qs.set('cursor', nextCursor);
+        const res = await apiFetch<TradeOffersPage>(`/roblox/market/trade-offers?${qs.toString()}`);
+        const incoming = Array.isArray(res.offers) ? res.offers : [];
+        loadedOffers = append ? [...loadedOffers, ...incoming] : incoming;
+        hasMore = Boolean(res.hasMore && res.nextCursor);
+        nextCursor = res.nextCursor ?? null;
+        renderOffers();
+        void hydrateRapForOffers(incoming);
+      } catch (err) {
+        const msg =
+          err instanceof ApiError && err.status === 401
+            ? 'Sign in to view and manage your trade offers.'
+            : err instanceof Error
+              ? err.message
+              : 'Unable to load trade offers';
+        if (summaryEl) summaryEl.hidden = true;
+        if (paginationEl) paginationEl.hidden = true;
+        listEl.innerHTML = renderOfficialEmptyState('Trades unavailable', msg);
+      } finally {
+        isLoadingOffers = false;
+        if (loadMoreBtn) loadMoreBtn.disabled = false;
+      }
+    }
+
+    async function updateFormPreview(): Promise<void> {
+      const oType = offerTypeInput?.value || 'room_item';
+      const oKey = (offerKeyInput?.value || '').trim();
+      const oQty = Number(offerQtyInput?.value || 0);
+      const oRobux = Number(offerRobuxInput?.value || 0);
+
+      const rType = reqTypeInput?.value || 'room_item';
+      const rKey = (reqKeyInput?.value || '').trim();
+      const rQty = Number(reqQtyInput?.value || 0);
+      const rRobux = Number(reqRobuxInput?.value || 0);
+
+      const [oRap, rRap] = await Promise.all([
+        oType !== 'place' && ITEM_KEY_RE.test(oKey) ? fetchRapCached(oKey) : Promise.resolve(null),
+        rType !== 'place' && ITEM_KEY_RE.test(rKey) ? fetchRapCached(rKey) : Promise.resolve(null),
+      ]);
+
+      if (offerRapHint) {
+        if (oType === 'place') offerRapHint.textContent = 'Place ownership transfer (item key must be empty).';
+        else if (oRap) offerRapHint.textContent = `RAP: R$ ${fmtNum(oRap.rapUnits)}/unit (${oRap.sampleCount} sales, range R$ ${fmtNum(oRap.minPriceUnits)}-${fmtNum(oRap.maxPriceUnits)})`;
+        else if (oKey) offerRapHint.textContent = 'No RAP history yet for this item.';
+        else offerRapHint.textContent = '';
+      }
+
+      if (reqRapHint) {
+        if (rType === 'place') reqRapHint.textContent = 'Place ownership transfer (item key must be empty).';
+        else if (rRap) reqRapHint.textContent = `RAP: R$ ${fmtNum(rRap.rapUnits)}/unit (${rRap.sampleCount} sales, range R$ ${fmtNum(rRap.minPriceUnits)}-${fmtNum(rRap.maxPriceUnits)})`;
+        else if (rKey) reqRapHint.textContent = 'No RAP history yet for this item.';
+        else reqRapHint.textContent = '';
+      }
+
+      if (netPreviewEl) {
+        const giveTotal = (oRap ? oRap.rapUnits * Math.max(0, oQty) : 0) + Math.max(0, oRobux);
+        const recvTotal = (rRap ? rRap.rapUnits * Math.max(0, rQty) : 0) + Math.max(0, rRobux);
+        const netRobuxNeeded = Math.max(0, oRobux - rRobux);
+        const shortBalance = myBalance !== null && netRobuxNeeded > myBalance;
+        netPreviewEl.innerHTML =
+          `<div>Give est. total: <strong>R$ ${fmtNum(giveTotal)}</strong> · Receive est. total: <strong>R$ ${fmtNum(recvTotal)}</strong></div>` +
+          `<div>Net Robux you pay: <strong>R$ ${fmtNum(netRobuxNeeded)}</strong>${shortBalance ? ' <span style="color:#dc2626">(insufficient balance)</span>' : ''}</div>`;
+        netPreviewEl.hidden = false;
       }
     }
 
     document.querySelectorAll<HTMLButtonElement>('#trades-tabs [data-tab-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('#trades-tabs [data-tab-id]').forEach((b) => b.setAttribute('aria-selected', 'false'));
-        btn.setAttribute('aria-selected', 'true');
-        activeTab = (btn.dataset.tabId as 'inbound' | 'outbound' | 'completed') || 'inbound';
-        void loadOffers();
+        const next = (btn.dataset.tabId as TradeTab) || 'inbound';
+        if (next === activeTab) return;
+        setActiveTabUI(next, true);
+        void loadOffers(false);
       });
     });
 
-    const form = document.getElementById('trade-create-form') as HTMLFormElement | null;
-    form?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (!requireTransactAccount('propose a trade')) return;
-      const fd = new FormData(form);
+    loadMoreBtn?.addEventListener('click', () => {
+      void loadOffers(true);
+    });
+
+    refreshBtn?.addEventListener('click', async () => {
+      if (refreshBtn.disabled) return;
+      refreshBtn.disabled = true;
       try {
-        const parentId = Number(fd.get('parentOfferId') || 0);
-        await MarketApi.createTradeOffer({
-          recipientAccountId: Number(fd.get('recipientAccountId')),
-          parentOfferId: parentId > 0 ? parentId : undefined,
-          offerItemType: 'room_item',
-          offerPlaceId: 0,
-          offerItemKey: String(fd.get('offerItemKey') || '').trim(),
-          offerQuantity: 1,
-          offerRobuxUnits: Number(fd.get('offerRobuxUnits') || 0),
-          requestItemType: 'room_item',
-          requestPlaceId: 0,
-          requestItemKey: String(fd.get('requestItemKey') || '').trim(),
-          requestQuantity: 1,
-          requestRobuxUnits: Number(fd.get('requestRobuxUnits') || 0),
-        });
-        window.rbxToast?.('Trade offer sent!', 'success');
-        form.reset();
-        activeTab = 'outbound';
-        void loadOffers();
-      } catch (err) {
-        if (handleTransactionError(err, 'propose a trade')) return;
-        window.rbxToast?.(err instanceof Error ? err.message : 'Could not send trade offer', 'error');
+        await Promise.all([refreshAccountData(), loadOffers(false)]);
+      } finally {
+        refreshBtn.disabled = false;
       }
     });
 
-    void loadOffers();
+    cancelCounterBtn?.addEventListener('click', () => {
+      resetCounterState();
+      setFormError(null);
+    });
+
+    ownedPicker?.addEventListener('change', () => {
+      if (!ownedPicker.value) return;
+      const item = ownedItems[Number(ownedPicker.value)];
+      if (!item) return;
+      if (offerTypeInput) offerTypeInput.value = item.itemType || 'room_item';
+      syncItemKeyInput(offerTypeInput, offerKeyInput);
+      if (offerPlaceInput) offerPlaceInput.value = String(item.placeId || 1);
+      if (offerKeyInput && item.itemType !== 'place') offerKeyInput.value = item.itemKey || '';
+      if (offerQtyInput) {
+        offerQtyInput.max = String(Math.min(MAX_QTY, Math.max(1, item.quantity || 1)));
+        offerQtyInput.value = '1';
+      }
+      setFormError(null);
+      void updateFormPreview();
+    });
+
+    offerTypeInput?.addEventListener('change', () => {
+      syncItemKeyInput(offerTypeInput, offerKeyInput);
+      if (offerQtyInput) offerQtyInput.max = String(MAX_QTY);
+      void updateFormPreview();
+    });
+    offerPlaceInput?.addEventListener('input', () => {
+      if (offerQtyInput) offerQtyInput.max = String(MAX_QTY);
+    });
+    offerKeyInput?.addEventListener('input', () => {
+      if (offerQtyInput) offerQtyInput.max = String(MAX_QTY);
+    });
+    reqTypeInput?.addEventListener('change', () => {
+      syncItemKeyInput(reqTypeInput, reqKeyInput);
+      void updateFormPreview();
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-inactive-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        inactiveFilter = (btn.dataset.inactiveFilter as 'all' | 'declined' | 'countered' | 'cancelled') || 'all';
+        document.querySelectorAll('[data-inactive-filter]').forEach((b) => {
+          b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+        });
+        renderOffers();
+      });
+    });
+
+    detailCloseBtn?.addEventListener('click', closeDetailModal);
+    detailModalEl?.addEventListener('click', (e) => {
+      if (e.target === detailModalEl) closeDetailModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && detailModalEl && !detailModalEl.hidden) {
+        closeDetailModal();
+      }
+    });
+
+    window.addEventListener('rbx:account-claimed', () => {
+      void Promise.all([refreshAccountData(), loadOffers(false)]);
+    });
+
+    [offerKeyInput, offerQtyInput, offerRobuxInput, reqKeyInput, reqQtyInput, reqRobuxInput].forEach((el) => {
+      el?.addEventListener('input', () => {
+        if (rapDebounceTimer !== null) window.clearTimeout(rapDebounceTimer);
+        rapDebounceTimer = window.setTimeout(() => {
+          void updateFormPreview();
+        }, 250);
+      });
+      el?.addEventListener('change', () => {
+        void updateFormPreview();
+      });
+    });
+
+    function validateLeg(
+      side: string,
+      itemType: string,
+      placeId: number,
+      itemKey: string,
+      qty: number,
+      robux: number,
+    ): string | null {
+      if (!Number.isInteger(placeId) || placeId <= 0) return `${side}: Place ID must be a positive integer.`;
+      if (itemType === 'place') {
+        if (itemKey !== '') return `${side}: Item key must be empty for item type "place".`;
+      } else if (!ITEM_KEY_RE.test(itemKey)) {
+        return `${side}: Item key is required (1-96 chars: letters, digits, _, -, :).`;
+      }
+      if (!Number.isInteger(qty) || qty < 1 || qty > MAX_QTY) {
+        return `${side}: Quantity must be between 1 and ${MAX_QTY}.`;
+      }
+      if (!Number.isInteger(robux) || robux < 0 || robux > MAX_ROBUX) {
+        return `${side}: Robux must be between 0 and ${fmtNum(MAX_ROBUX)}.`;
+      }
+      return null;
+    }
+
+    form?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      setFormError(null);
+      if (!requireTransactAccount('propose a trade')) return;
+
+      const parentId = Number(parentIdInput?.value || 0);
+      const recipientAccountId = Number(recipientInput?.value || 0);
+      const offerItemType = offerTypeInput?.value || 'room_item';
+      const offerPlaceId = Number(offerPlaceInput?.value || 0);
+      const offerItemKey = offerItemType === 'place' ? '' : (offerKeyInput?.value || '').trim();
+      const offerQuantity = Number(offerQtyInput?.value || 0);
+      const offerRobuxUnits = Number(offerRobuxInput?.value || 0);
+
+      const requestItemType = reqTypeInput?.value || 'room_item';
+      const requestPlaceId = Number(reqPlaceInput?.value || 0);
+      const requestItemKey = requestItemType === 'place' ? '' : (reqKeyInput?.value || '').trim();
+      const requestQuantity = Number(reqQtyInput?.value || 0);
+      const requestRobuxUnits = Number(reqRobuxInput?.value || 0);
+
+      if (!Number.isInteger(recipientAccountId) || recipientAccountId <= 0) {
+        setFormError('Recipient Account ID must be a positive integer.');
+        return;
+      }
+      if (myAccountId !== null && recipientAccountId === myAccountId) {
+        setFormError('You cannot send a trade offer to your own account.');
+        return;
+      }
+
+      const offerErr = validateLeg('You Give', offerItemType, offerPlaceId, offerItemKey, offerQuantity, offerRobuxUnits);
+      if (offerErr) {
+        setFormError(offerErr);
+        return;
+      }
+      const reqErr = validateLeg('You Receive', requestItemType, requestPlaceId, requestItemKey, requestQuantity, requestRobuxUnits);
+      if (reqErr) {
+        setFormError(reqErr);
+        return;
+      }
+
+      if (ownershipLoaded) {
+        const ownedQty = findOwnedQuantity(offerItemType, offerPlaceId, offerItemKey);
+        if (ownedQty < offerQuantity) {
+          setFormError(
+            ownedQty === 0
+              ? 'You do not currently own the offered item at that place ID.'
+              : `Insufficient item quantity: offering ×${offerQuantity}, you own ×${ownedQty}.`,
+          );
+          return;
+        }
+      }
+
+      const netRobux = offerRobuxUnits - requestRobuxUnits;
+      if (netRobux > 0 && myBalance !== null && netRobux > myBalance) {
+        setFormError(`Insufficient Robux balance: need R$ ${fmtNum(netRobux)}, have R$ ${fmtNum(myBalance)}.`);
+        return;
+      }
+
+      const payload = {
+        recipientAccountId,
+        offerItemType,
+        offerPlaceId,
+        offerItemKey,
+        offerQuantity,
+        offerRobuxUnits,
+        requestItemType,
+        requestPlaceId,
+        requestItemKey,
+        requestQuantity,
+        requestRobuxUnits,
+      };
+
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        if (parentId > 0) {
+          await apiFetch<MarketTradeOffer>(`/roblox/market/trade-offers/${parentId}/counter`, {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          window.rbxToast?.(`Counter offer sent for #${parentId}!`, 'success');
+        } else {
+          await MarketApi.createTradeOffer(payload);
+          window.rbxToast?.('Trade offer sent!', 'success');
+        }
+        form.reset();
+        if (offerPlaceInput) offerPlaceInput.value = '1';
+        if (reqPlaceInput) reqPlaceInput.value = '1';
+        if (offerQtyInput) {
+          offerQtyInput.value = '1';
+          offerQtyInput.max = String(MAX_QTY);
+        }
+        if (reqQtyInput) reqQtyInput.value = '1';
+        syncItemKeyInput(offerTypeInput, offerKeyInput);
+        syncItemKeyInput(reqTypeInput, reqKeyInput);
+        resetCounterState();
+        setActiveTabUI('outbound', true);
+        await Promise.all([loadOffers(false), refreshAccountData()]);
+      } catch (err) {
+        if (handleTransactionError(err, 'propose a trade')) return;
+        const msg = err instanceof Error ? err.message : 'Could not send trade offer';
+        setFormError(msg);
+        window.rbxToast?.(msg, 'error');
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+
+    function applyQueryParams(): number | null {
+      const qs = new URLSearchParams(window.location.search);
+      const tab = qs.get('tab');
+      if (tab === 'inbound' || tab === 'outbound' || tab === 'completed' || tab === 'inactive') {
+        setActiveTabUI(tab);
+      }
+      const recipient = qs.get('recipient');
+      if (recipient && recipientInput && /^\d+$/.test(recipient)) {
+        recipientInput.value = recipient;
+      }
+      const oType = qs.get('offerItemType');
+      if (oType && offerTypeInput && Array.from(offerTypeInput.options).some((opt) => opt.value === oType)) {
+        offerTypeInput.value = oType;
+      }
+      const oPlace = qs.get('offerPlaceId');
+      if (oPlace && offerPlaceInput && /^\d+$/.test(oPlace)) offerPlaceInput.value = oPlace;
+      const oKey = qs.get('offerItemKey');
+      if (oKey && offerKeyInput && offerTypeInput?.value !== 'place') offerKeyInput.value = oKey;
+      const rType = qs.get('requestItemType');
+      if (rType && reqTypeInput && Array.from(reqTypeInput.options).some((opt) => opt.value === rType)) {
+        reqTypeInput.value = rType;
+      }
+      const rPlace = qs.get('requestPlaceId');
+      if (rPlace && reqPlaceInput && /^\d+$/.test(rPlace)) reqPlaceInput.value = rPlace;
+      const rKey = qs.get('requestItemKey');
+      if (rKey && reqKeyInput && reqTypeInput?.value !== 'place') reqKeyInput.value = rKey;
+      const offerParam = qs.get('offer');
+      return offerParam && /^\d+$/.test(offerParam) ? Number(offerParam) : null;
+    }
+
+    syncItemKeyInput(offerTypeInput, offerKeyInput);
+    syncItemKeyInput(reqTypeInput, reqKeyInput);
+    const initialOfferId = applyQueryParams();
+    syncItemKeyInput(offerTypeInput, offerKeyInput);
+    syncItemKeyInput(reqTypeInput, reqKeyInput);
+    void Promise.all([refreshAccountData(), loadOffers(false)]).then(() => {
+      if (initialOfferId && initialOfferId > 0) void openOfferDetail(initialOfferId);
+    });
   </script>
 </Shell>

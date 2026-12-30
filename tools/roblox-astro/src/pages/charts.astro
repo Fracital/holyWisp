@@ -2,11 +2,22 @@
 import Shell from '../layouts/Shell.astro';
 
 const sections = [
-  { id: 'trending', title: 'Top Trending', subtitle: '' },
-  { id: 'up_and_coming', title: 'Up-and-Coming', subtitle: '' },
-  { id: 'most_playing', title: 'Top Playing Now', subtitle: 'Results for all devices and locations' },
-  { id: 'top_rated', title: 'Fun with Friends', subtitle: '' },
-  { id: 'top_visits', title: 'Top Revisited', subtitle: '' },
+  { id: 'trending', title: 'Top Trending', subtitle: '', href: '/charts?sort=trending' },
+  { id: 'up_and_coming', title: 'Up-and-Coming', subtitle: '', href: '/charts?sort=up_and_coming' },
+  { id: 'most_playing', title: 'Top Playing Now', subtitle: 'Results for all devices and locations', href: '/charts?sort=most_playing' },
+  { id: 'era_2006_2010', title: 'Era 2006-2010', subtitle: 'Classic brickbattle and early Roblox places', href: '/charts?sort=top_visits&era=2006-2010' },
+  { id: 'era_2011_2014', title: 'Era 2011-2014', subtitle: 'Golden era front-page favorites', href: '/charts?sort=top_visits&era=2011-2014' },
+  { id: 'top_rated', title: 'Fun with Friends', subtitle: '', href: '/charts?sort=top_rated' },
+  { id: 'top_visits', title: 'Top Revisited', subtitle: '', href: '/charts?sort=top_visits' },
+];
+
+const eras = [
+  { id: 'all', label: 'All Eras' },
+  { id: '2006-2010', label: '2006-2010' },
+  { id: '2011-2014', label: '2011-2014' },
+  { id: '2015-2018', label: '2015-2018' },
+  { id: '2019-2022', label: '2019-2022' },
+  { id: '2023-2026', label: '2023-2026' },
 ];
 
 const devices = [
@@ -80,6 +91,32 @@ const countries = [
             ))}
           </ul>
         </div>
+        <div class="rbx-charts-dropdown" data-dropdown="era">
+          <button
+            id="charts-era-btn"
+            type="button"
+            class="rbx-charts-pill"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-controls="charts-era-menu"
+          >
+            <span id="charts-era-label">All Eras</span>
+            <svg class="rbx-charts-caret" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4.2 6.2L8 10l3.8-3.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <ul id="charts-era-menu" class="rbx-charts-menu" role="listbox" aria-label="Era" hidden>
+            {eras.map((e) => (
+              <li>
+                <button type="button" class="rbx-charts-menu-item" role="option" data-value={e.id} data-label={e.label} aria-selected={e.id === 'all' ? 'true' : 'false'}>
+                  {e.label}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <span id="charts-live-summary" class="rbx-charts-live-summary" hidden aria-live="polite"></span>
       </div>
     </header>
 
@@ -97,7 +134,7 @@ const countries = [
                 </svg>
               </button>
             </div>
-            <a href={`/charts?sort=${section.id}`} class="rbx-charts-see-all">
+            <a href={section.href} class="rbx-charts-see-all">
               <span>See All</span>
               <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M3 8h9.5M8.5 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
@@ -136,11 +173,13 @@ const countries = [
       <div class="rbx-charts-shelf-head">
         <div class="rbx-charts-shelf-title-wrap">
           <h2 id="charts-expanded-title" class="rbx-charts-shelf-title">Top Trending</h2>
+          <span id="charts-expanded-count" class="rbx-charts-expanded-count" aria-live="polite"></span>
         </div>
         <a href="/charts" class="rbx-charts-see-all">
           <span>Back to Charts</span>
         </a>
       </div>
+      <p id="charts-expanded-subtitle" class="rbx-charts-shelf-subtitle" hidden></p>
       <div id="charts-expanded-grid" class="rbx-charts-expanded-grid"></div>
       <div class="rbx-charts-load-more-wrap">
         <button id="charts-load-more" type="button" class="rbx-btn" hidden>Load More</button>
@@ -219,10 +258,57 @@ const countries = [
       margin: 0;
       padding: 6px;
       list-style: none;
-      background: var(--rbx-bg-elevated, #ffffff);
+      background: var(--rbx-surface-raised, #ffffff);
       border: 1px solid var(--rbx-border, #e0e2e7);
       border-radius: 8px;
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+    }
+
+    :root[data-theme='dark'] .rbx-charts-pill {
+      background: #393b3d;
+      color: #f7f7f8;
+    }
+
+    :root[data-theme='dark'] .rbx-charts-pill:hover {
+      background: #4b4e52;
+    }
+
+    :root[data-theme='dark'] .rbx-charts-menu {
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+    }
+
+    .rbx-charts-live-summary {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 999px;
+      background: rgba(0, 176, 111, 0.12);
+      color: #007a4d;
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    :root[data-theme='dark'] .rbx-charts-live-summary {
+      background: rgba(0, 176, 111, 0.2);
+      color: #4ce0a2;
+    }
+
+    .rbx-charts-live-summary::before {
+      content: '';
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #00b06f;
+      flex-shrink: 0;
+    }
+
+    .rbx-charts-expanded-count {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--rbx-text-muted, #606162);
     }
 
     .rbx-charts-menu-item {
@@ -349,6 +435,15 @@ const countries = [
       background: rgba(235, 236, 240, 0.96);
     }
 
+    :root[data-theme='dark'] .rbx-charts-nav {
+      background: var(--rbx-bg, #191b1d);
+      color: var(--rbx-text-primary, #f7f7f8);
+    }
+
+    :root[data-theme='dark'] .rbx-charts-nav:hover {
+      background: rgba(50, 53, 57, 0.94);
+    }
+
     .rbx-charts-nav--prev {
       left: 0;
     }
@@ -388,6 +483,12 @@ const countries = [
       opacity: 0.9;
     }
 
+    .rbx-charts-card:hover .rbx-charts-play-btn,
+    .rbx-charts-card:focus-within .rbx-charts-play-btn {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
     .rbx-charts-thumb-box {
       position: relative;
       width: 150px;
@@ -396,6 +497,87 @@ const countries = [
       overflow: hidden;
       background: var(--rbx-surface, #e8eaed);
       flex-shrink: 0;
+    }
+
+    .rbx-charts-thumb-link {
+      display: block;
+      width: 150px;
+      height: 150px;
+      text-decoration: none;
+    }
+
+    .rbx-charts-play-btn {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      z-index: 2;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: #00b06f;
+      color: #ffffff;
+      text-decoration: none;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+      opacity: 0;
+      transform: translateY(4px);
+      transition: opacity 140ms ease, transform 140ms ease, background-color 120ms ease;
+    }
+
+    .rbx-charts-play-btn:hover {
+      background: #009c62;
+    }
+
+    .rbx-charts-play-btn:focus-visible {
+      outline: 2px solid #ffffff;
+      outline-offset: 2px;
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .rbx-charts-live-badge {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      z-index: 2;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 20px;
+      padding: 0 7px;
+      border-radius: 999px;
+      background: rgba(18, 20, 24, 0.78);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1;
+      pointer-events: none;
+    }
+
+    .rbx-charts-live-badge::before {
+      content: '';
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #00d084;
+      flex-shrink: 0;
+    }
+
+    .rbx-charts-card-title-link {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .rbx-charts-card-title-link:hover .rbx-charts-card-title {
+      text-decoration: underline;
+    }
+
+    .rbx-charts-card-title-link:focus-visible {
+      outline: 2px solid #335fff;
+      outline-offset: 2px;
+      border-radius: 4px;
     }
 
     .rbx-charts-thumb {
@@ -469,6 +651,26 @@ const countries = [
       filter: brightness(0.45);
     }
 
+    :root[data-theme='dark'] .rbx-charts-metric-sprite img {
+      filter: brightness(0.9) invert(0.85);
+    }
+
+    .rbx-charts-metric--live {
+      color: #007a4d;
+      font-weight: 700;
+    }
+
+    :root[data-theme='dark'] .rbx-charts-metric--live {
+      color: #4ce0a2;
+    }
+
+    @media (hover: none) {
+      .rbx-charts-play-btn {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
     .rbx-charts-skeleton-card {
       flex: 0 0 150px;
       width: 150px;
@@ -484,6 +686,15 @@ const countries = [
       background: var(--rbx-surface, #e8eaed);
     }
 
+    :root[data-theme='dark'] .rbx-charts-skeleton-thumb,
+    :root[data-theme='dark'] .rbx-charts-skeleton-line {
+      background: var(--rbx-surface-raised, #2b2d30);
+    }
+
+    :root[data-theme='dark'] .rbx-charts-retry-btn:hover {
+      background: var(--rbx-pill-hover, #323539);
+    }
+
     .rbx-charts-skeleton-line {
       height: 14px;
       width: 88%;
@@ -496,10 +707,34 @@ const countries = [
       height: 12px;
     }
 
+    .rbx-charts-nav:disabled {
+      opacity: 0.3;
+      cursor: default;
+      pointer-events: none;
+    }
+
     .rbx-charts-empty {
+      display: flex;
+      align-items: center;
+      gap: 10px;
       padding: 20px 0;
       font-size: 14px;
       color: var(--rbx-text-muted, #606162);
+    }
+
+    .rbx-charts-retry-btn {
+      padding: 5px 12px;
+      border: 1px solid var(--rbx-border-strong, #c5c8d0);
+      border-radius: 6px;
+      background: var(--rbx-surface-raised, #ffffff);
+      color: var(--rbx-text-primary, #202227);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .rbx-charts-retry-btn:hover {
+      background: var(--rbx-surface, #f2f3f5);
     }
 
     .rbx-charts-expanded-grid {
@@ -515,36 +750,79 @@ const countries = [
   </style>
 
   <script>
-    import { CatalogApi, TrendingApi, formatCompact, votePercent } from '../lib/api';
-    import type { CatalogEntry, TrendingEntry, TrendingSort } from '../lib/api';
+    import { CatalogApi, RccApi, TrendingApi, formatCompact, votePercent } from '../lib/api';
+    import type { CatalogEntry, TrendingEntry, TrendingEra, TrendingSort } from '../lib/api';
     import { isSafeSameOriginImg } from '../lib/render';
     import { OFFICIAL_ASSETS, OFFICIAL_SPRITE_ICONS } from '../components/officialAssets';
 
     interface ChartCardData {
       placeId: number;
+      canonicalKey: string;
       title: string;
       imgSrc: string;
       ratingPct: number | null;
       metricLabel: string;
       metricTitle: string;
+      fallbackLabel: string;
+      fallbackTitle: string;
+      livePlayers: number;
+      isLive: boolean;
     }
 
-    const SECTION_META: ReadonlyArray<{ id: TrendingSort; title: string; fallbackSort: string }> = [
-      { id: 'trending', title: 'Top Trending', fallbackSort: 'curated' },
-      { id: 'up_and_coming', title: 'Up-and-Coming', fallbackSort: 'updated' },
-      { id: 'most_playing', title: 'Top Playing Now', fallbackSort: 'popular' },
-      { id: 'top_rated', title: 'Fun with Friends', fallbackSort: 'top_rated' },
-      { id: 'top_visits', title: 'Top Revisited', fallbackSort: 'popular' },
+    interface SectionSpec {
+      id: string;
+      title: string;
+      sort: TrendingSort;
+      eraOverride: TrendingEra | null;
+      fallbackSort: string;
+    }
+
+    const SECTION_META: ReadonlyArray<SectionSpec> = [
+      { id: 'trending', title: 'Top Trending', sort: 'trending', eraOverride: null, fallbackSort: 'curated' },
+      { id: 'up_and_coming', title: 'Up-and-Coming', sort: 'up_and_coming', eraOverride: null, fallbackSort: 'updated' },
+      { id: 'most_playing', title: 'Top Playing Now', sort: 'most_playing', eraOverride: null, fallbackSort: 'popular' },
+      { id: 'era_2006_2010', title: 'Era 2006-2010', sort: 'top_visits', eraOverride: '2006-2010', fallbackSort: 'popular' },
+      { id: 'era_2011_2014', title: 'Era 2011-2014', sort: 'top_visits', eraOverride: '2011-2014', fallbackSort: 'popular' },
+      { id: 'top_rated', title: 'Fun with Friends', sort: 'top_rated', eraOverride: null, fallbackSort: 'top_rated' },
+      { id: 'top_visits', title: 'Top Revisited', sort: 'top_visits', eraOverride: null, fallbackSort: 'popular' },
     ];
 
-    const VALID_SORTS = new Set<string>(SECTION_META.map((s) => s.id));
-    const FALLBACK_SORT_MAP = new Map<string, string>(SECTION_META.map((s) => [s.id, s.fallbackSort]));
+    const VALID_SORTS = new Set<string>(['trending', 'up_and_coming', 'most_playing', 'top_rated', 'top_visits']);
+    const VALID_ERAS = new Set<string>(['all', '2006-2010', '2011-2014', '2015-2018', '2019-2022', '2023-2026']);
+    const FALLBACK_SORT_MAP = new Map<string, string>(SECTION_META.map((s) => [s.sort, s.fallbackSort]));
     const TITLE_MAP = new Map<string, string>(SECTION_META.map((s) => [s.id, s.title]));
+
+    const FALLBACK_PALETTES: ReadonlyArray<readonly [string, string]> = [
+      ['#2d5be3', '#1a368a'],
+      ['#008f5a', '#005c3a'],
+      ['#c94b2b', '#872914'],
+      ['#6b3fd4', '#401f94'],
+      ['#0e7ea8', '#094b6b'],
+      ['#b85d00', '#7a3b00'],
+      ['#a82c6e', '#691744'],
+      ['#36516d', '#1e2f42'],
+    ];
+
+    let livePlayersByPlace = new Map<string, number>();
+
+    function getMonogram(title: string): string {
+      const words = title.trim().split(/\s+/).filter(Boolean);
+      if (words.length === 0) return 'RB';
+      if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+      return (words[0][0] + words[1][0]).toUpperCase();
+    }
 
     function createFallbackThumb(title: string, placeId: number): HTMLDivElement {
       const div = document.createElement('div');
       div.className = 'rbx-charts-thumb-fallback';
       div.setAttribute('aria-hidden', 'true');
+      let hash = Math.abs(Math.floor(placeId) || 0);
+      for (let i = 0; i < title.length; i += 1) {
+        hash = (hash * 31 + title.charCodeAt(i)) >>> 0;
+      }
+      const [c1, c2] = FALLBACK_PALETTES[hash % FALLBACK_PALETTES.length];
+      div.style.background = `linear-gradient(135deg, ${c1}, ${c2})`;
+      div.textContent = getMonogram(title);
       return div;
     }
 
@@ -569,13 +847,79 @@ const countries = [
       return span;
     }
 
-    function buildChartCard(card: ChartCardData): HTMLAnchorElement {
-      const link = document.createElement('a');
-      link.href = `/games/${encodeURIComponent(String(card.placeId))}`;
-      link.className = 'rbx-charts-card';
+    function createPlayIcon(): SVGSVGElement {
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('width', '16');
+      svg.setAttribute('height', '16');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', 'M4.5 2.8v10.4L13 8 4.5 2.8z');
+      path.setAttribute('fill', 'currentColor');
+      svg.appendChild(path);
+      return svg;
+    }
+
+    function lookupLivePlayers(placeId: number, canonicalKey?: string): number {
+      const byId = livePlayersByPlace.get(String(placeId)) || 0;
+      if (byId > 0) return byId;
+      if (canonicalKey) {
+        return livePlayersByPlace.get(canonicalKey.toLowerCase()) || 0;
+      }
+      return 0;
+    }
+
+    async function refreshLiveRooms(): Promise<void> {
+      const next = new Map<string, number>();
+      let totalPlayers = 0;
+      let totalRooms = 0;
+      try {
+        const res = await RccApi.listRooms();
+        const rooms = Array.isArray(res?.rooms) ? res.rooms : [];
+        for (const room of rooms) {
+          if (!room || typeof room.place !== 'string') continue;
+          const count = typeof room.players === 'number' && room.players > 0 ? room.players : 0;
+          if (room.state !== 'empty' || count > 0) {
+            totalRooms += 1;
+            totalPlayers += count;
+            const key = room.place.trim().toLowerCase();
+            if (key) {
+              next.set(key, (next.get(key) || 0) + count);
+            }
+          }
+        }
+      } catch {
+        // Leave map empty when /rcc/rooms is unavailable
+      }
+      livePlayersByPlace = next;
+      const summary = document.getElementById('charts-live-summary');
+      if (summary) {
+        if (totalPlayers > 0 || totalRooms > 0) {
+          summary.textContent = `${formatCompact(totalPlayers)} playing in ${totalRooms} live ${totalRooms === 1 ? 'server' : 'servers'}`;
+          summary.hidden = false;
+        } else {
+          summary.hidden = true;
+        }
+      }
+    }
+
+    function buildChartCard(card: ChartCardData): HTMLElement {
+      const article = document.createElement('article');
+      article.className = 'rbx-charts-card';
+      article.dataset.placeId = String(card.placeId);
+      article.dataset.canonicalKey = card.canonicalKey;
+
+      const gameHref = `/games/${encodeURIComponent(String(card.placeId))}`;
+      const playHref = `${gameHref}?autoPlay=1`;
 
       const thumbBox = document.createElement('div');
       thumbBox.className = 'rbx-charts-thumb-box';
+
+      const thumbLink = document.createElement('a');
+      thumbLink.href = gameHref;
+      thumbLink.className = 'rbx-charts-thumb-link';
+      thumbLink.setAttribute('aria-label', card.title);
 
       if (card.imgSrc) {
         const img = document.createElement('img');
@@ -587,19 +931,42 @@ const countries = [
         img.decoding = 'async';
         img.className = 'rbx-charts-thumb';
         img.addEventListener('error', () => {
-          if (img.parentNode === thumbBox) {
-            thumbBox.replaceChild(createFallbackThumb(card.title, card.placeId), img);
+          if (img.parentNode === thumbLink) {
+            thumbLink.replaceChild(createFallbackThumb(card.title, card.placeId), img);
           }
         }, { once: true });
-        thumbBox.appendChild(img);
+        thumbLink.appendChild(img);
       } else {
-        thumbBox.appendChild(createFallbackThumb(card.title, card.placeId));
+        thumbLink.appendChild(createFallbackThumb(card.title, card.placeId));
       }
+
+      thumbBox.appendChild(thumbLink);
+
+      if (card.isLive && card.livePlayers > 0) {
+        const badge = document.createElement('span');
+        badge.className = 'rbx-charts-live-badge';
+        badge.title = `${card.livePlayers} active in live servers`;
+        badge.textContent = formatCompact(card.livePlayers);
+        thumbBox.appendChild(badge);
+      }
+
+      const playBtn = document.createElement('a');
+      playBtn.href = playHref;
+      playBtn.className = 'rbx-charts-play-btn';
+      playBtn.setAttribute('aria-label', `Play ${card.title}`);
+      playBtn.title = `Play ${card.title}`;
+      playBtn.appendChild(createPlayIcon());
+      thumbBox.appendChild(playBtn);
+
+      const titleLink = document.createElement('a');
+      titleLink.href = gameHref;
+      titleLink.className = 'rbx-charts-card-title-link';
 
       const titleEl = document.createElement('h3');
       titleEl.className = 'rbx-charts-card-title';
       titleEl.title = card.title;
       titleEl.textContent = card.title;
+      titleLink.appendChild(titleEl);
 
       const metaEl = document.createElement('div');
       metaEl.className = 'rbx-charts-card-meta';
@@ -616,18 +983,25 @@ const countries = [
       }
 
       const countSpan = document.createElement('span');
-      countSpan.className = 'rbx-charts-metric';
+      countSpan.className = card.isLive && card.livePlayers > 0
+        ? 'rbx-charts-metric rbx-charts-metric--live'
+        : 'rbx-charts-metric';
+      countSpan.dataset.role = 'count';
       countSpan.title = card.metricTitle;
       countSpan.appendChild(createSpriteIcon('votes-playing'));
       const countText = document.createElement('span');
+      countText.dataset.role = 'count-text';
       countText.textContent = card.metricLabel;
       countSpan.appendChild(countText);
       metaEl.appendChild(countSpan);
 
-      link.appendChild(thumbBox);
-      link.appendChild(titleEl);
-      link.appendChild(metaEl);
-      return link;
+      article.dataset.fallbackLabel = card.fallbackLabel;
+      article.dataset.fallbackTitle = card.fallbackTitle;
+
+      article.appendChild(thumbBox);
+      article.appendChild(titleLink);
+      article.appendChild(metaEl);
+      return article;
     }
 
     function normalizeTrending(entry: TrendingEntry): ChartCardData {
@@ -642,15 +1016,30 @@ const countries = [
         : isSafeSameOriginImg(entry.thumbnailUrl)
           ? entry.thumbnailUrl!
           : '';
+      const canonicalKey = entry.canonicalId || String(entry.placeId);
+      const livePlayers = lookupLivePlayers(entry.placeId, entry.canonicalId);
+      const apiPlaying = typeof entry.playing === 'number' && entry.playing > 0 ? entry.playing : 0;
       const visits = typeof entry.visits === 'number' && entry.visits > 0 ? entry.visits : 0;
-      const metricLabel = visits > 0 ? formatCompact(visits) : '0';
+      const fallbackLabel = apiPlaying > 0 ? formatCompact(apiPlaying) : visits > 0 ? formatCompact(visits) : '0';
+      const fallbackTitle = apiPlaying > 0 ? 'Active Players' : 'Total Visits';
+      let metricLabel = fallbackLabel;
+      let metricTitle = fallbackTitle;
+      if (livePlayers > 0) {
+        metricLabel = formatCompact(livePlayers);
+        metricTitle = 'Playing Now (Live)';
+      }
       return {
         placeId: entry.placeId,
+        canonicalKey,
         title: entry.title || 'Experience',
         imgSrc,
         ratingPct,
         metricLabel,
-        metricTitle: 'Total Visits',
+        metricTitle,
+        fallbackLabel,
+        fallbackTitle,
+        livePlayers,
+        isLive: livePlayers > 0,
       };
     }
 
@@ -658,15 +1047,29 @@ const countries = [
       const hasVotes = (entry.upvotes ?? 0) + (entry.downvotes ?? 0) > 0;
       const ratingPct = hasVotes ? votePercent(entry.upvotes, entry.downvotes) : null;
       const imgSrc = isSafeSameOriginImg(entry.thumbnail) ? entry.thumbnail : '';
+      const livePlayers = lookupLivePlayers(entry.placeId, entry.slug);
+      const activePlayers = entry.activePlayers > 0 ? entry.activePlayers : 0;
       const visits = entry.visits > 0 ? entry.visits : 0;
-      const metricLabel = visits > 0 ? formatCompact(visits) : '0';
+      const fallbackLabel = activePlayers > 0 ? formatCompact(activePlayers) : visits > 0 ? formatCompact(visits) : '0';
+      const fallbackTitle = activePlayers > 0 ? 'Active Players' : 'Total Visits';
+      let metricLabel = fallbackLabel;
+      let metricTitle = fallbackTitle;
+      if (livePlayers > 0) {
+        metricLabel = formatCompact(livePlayers);
+        metricTitle = 'Playing Now (Live)';
+      }
       return {
         placeId: entry.placeId,
+        canonicalKey: entry.slug || String(entry.placeId),
         title: entry.title || 'Experience',
         imgSrc,
         ratingPct,
         metricLabel,
-        metricTitle: 'Total Visits',
+        metricTitle,
+        fallbackLabel,
+        fallbackTitle,
+        livePlayers,
+        isLive: livePlayers > 0,
       };
     }
 
@@ -674,27 +1077,103 @@ const countries = [
       container.replaceChildren(...nodes);
     }
 
-    function createEmptyMessage(text: string): HTMLDivElement {
+    function createEmptyMessage(text: string, onRetry?: () => void): HTMLDivElement {
       const div = document.createElement('div');
       div.className = 'rbx-charts-empty';
-      div.textContent = text;
+      const span = document.createElement('span');
+      span.textContent = text;
+      div.appendChild(span);
+      if (onRetry) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rbx-charts-retry-btn';
+        btn.textContent = 'Retry';
+        btn.addEventListener('click', onRetry);
+        div.appendChild(btn);
+      }
       return div;
+    }
+
+    function updateCardLiveBadge(article: HTMLElement, livePlayers: number): void {
+      const thumbBox = article.querySelector<HTMLElement>('.rbx-charts-thumb-box');
+      if (!thumbBox) return;
+      let badge = thumbBox.querySelector<HTMLElement>('.rbx-charts-live-badge');
+      if (livePlayers > 0) {
+        if (!badge) {
+          badge = document.createElement('span');
+          badge.className = 'rbx-charts-live-badge';
+          thumbBox.appendChild(badge);
+        }
+        badge.title = `${livePlayers} active in live servers`;
+        badge.textContent = formatCompact(livePlayers);
+      } else if (badge) {
+        badge.remove();
+      }
+    }
+
+    function syncLiveBadgesInDom(): void {
+      document.querySelectorAll<HTMLElement>('.rbx-charts-card[data-place-id]').forEach((card) => {
+        const placeId = Number(card.dataset.placeId || '0');
+        const key = card.dataset.canonicalKey || '';
+        if (!placeId) return;
+        const live = lookupLivePlayers(placeId, key);
+        updateCardLiveBadge(card, live);
+        const countEl = card.querySelector<HTMLElement>('[data-role="count"]');
+        const countText = countEl?.querySelector<HTMLElement>('[data-role="count-text"]');
+        if (countEl && countText) {
+          if (live > 0) {
+            countEl.classList.add('rbx-charts-metric--live');
+            countEl.title = 'Playing Now (Live)';
+            countText.textContent = formatCompact(live);
+          } else {
+            countEl.classList.remove('rbx-charts-metric--live');
+            countEl.title = card.dataset.fallbackTitle || 'Total Visits';
+            countText.textContent = card.dataset.fallbackLabel || '0';
+          }
+        }
+      });
+    }
+
+    function updateSeeAllLinks(): void {
+      const params = new URLSearchParams(window.location.search);
+      const selectedEra = getActiveEra();
+      const device = params.get('device') || '';
+      const country = params.get('country') || '';
+
+      SECTION_META.forEach((section) => {
+        const shelf = document.querySelector<HTMLElement>(`.rbx-charts-shelf[data-sort="${section.id}"]`);
+        const link = shelf?.querySelector<HTMLAnchorElement>('.rbx-charts-see-all');
+        if (!link) return;
+        const next = new URLSearchParams();
+        next.set('sort', section.sort);
+        const era = section.eraOverride || (selectedEra !== 'all' ? selectedEra : '');
+        if (era) next.set('era', era);
+        if (device) next.set('device', device);
+        if (country) next.set('country', country);
+        link.href = `/charts?${next.toString()}`;
+      });
     }
 
     async function fetchSortCards(
       sort: TrendingSort,
+      era: TrendingEra,
       page: number,
       limit: number,
       cursor: string | null,
-    ): Promise<{ cards: ChartCardData[]; hasMore: boolean; nextCursor: string | null }> {
+    ): Promise<{ cards: ChartCardData[]; hasMore: boolean; nextCursor: string | null; total: number }> {
       try {
-        const res = await TrendingApi.query({ era: 'all', sort, page, limit });
+        const res = await TrendingApi.query({ era, sort, page, limit });
         const entries = res.entries || [];
         if (entries.length > 0 || page > 1) {
+          const cards = entries.map(normalizeTrending);
+          if (sort === 'most_playing') {
+            cards.sort((a, b) => b.livePlayers - a.livePlayers);
+          }
           return {
-            cards: entries.map(normalizeTrending),
+            cards,
             hasMore: Boolean(res.hasMore && entries.length > 0),
             nextCursor: null,
+            total: typeof res.total === 'number' && res.total > 0 ? res.total : cards.length,
           };
         }
       } catch {
@@ -707,11 +1186,39 @@ const countries = [
         cursor: cursor || undefined,
       });
       const entries = res.entries || [];
+      const cards = entries.map(normalizeCatalog);
+      if (sort === 'most_playing') {
+        cards.sort((a, b) => b.livePlayers - a.livePlayers);
+      }
       return {
-        cards: entries.map(normalizeCatalog),
+        cards,
         hasMore: Boolean(res.hasMore && entries.length > 0),
         nextCursor: res.nextCursor,
+        total: cards.length,
       };
+    }
+
+    function getActiveEra(): TrendingEra {
+      const raw = new URLSearchParams(window.location.search).get('era') || 'all';
+      return (VALID_ERAS.has(raw) ? raw : 'all') as TrendingEra;
+    }
+
+    function updateFilterSubtitles(): void {
+      const deviceLabel = document.getElementById('charts-device-label')?.textContent?.trim() || 'Computer';
+      const countryLabel = document.getElementById('charts-country-label')?.textContent?.trim() || 'United States';
+      const era = getActiveEra();
+      const parts = [`${deviceLabel}`, countryLabel];
+      if (era !== 'all') parts.push(`Era ${era}`);
+      const mostPlayingSubtitle = document.querySelector<HTMLElement>(
+        '.rbx-charts-shelf[data-sort="most_playing"] .rbx-charts-shelf-subtitle',
+      );
+      if (mostPlayingSubtitle) {
+        mostPlayingSubtitle.textContent = `Results for ${parts.join(' · ')}`;
+      }
+      const expandedSubtitle = document.getElementById('charts-expanded-subtitle');
+      if (expandedSubtitle && !expandedSubtitle.hidden) {
+        expandedSubtitle.textContent = `Results for ${parts.join(' · ')}`;
+      }
     }
 
     function initDropdown(
@@ -720,6 +1227,7 @@ const countries = [
       menuId: string,
       labelId: string,
       paramKey: string,
+      onChange?: (val: string) => void,
     ): void {
       const wrapper = document.querySelector<HTMLElement>(`[data-dropdown="${wrapperAttr}"]`);
       const btn = document.getElementById(btnId) as HTMLButtonElement | null;
@@ -744,6 +1252,8 @@ const countries = [
         btn.setAttribute('aria-expanded', 'false');
       };
 
+      const options = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const isOpen = !menu.hidden;
@@ -756,21 +1266,57 @@ const countries = [
         if (!isOpen) {
           menu.hidden = false;
           btn.setAttribute('aria-expanded', 'true');
+          const selected = options.find((o) => o.getAttribute('aria-selected') === 'true') || options[0];
+          selected?.focus();
         }
       });
 
-      menu.querySelectorAll<HTMLButtonElement>('[role="option"]').forEach((opt) => {
+      btn.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          menu.hidden = false;
+          btn.setAttribute('aria-expanded', 'true');
+          const target = e.key === 'ArrowUp' ? options[options.length - 1] : options[0];
+          target?.focus();
+        }
+      });
+
+      menu.addEventListener('keydown', (e) => {
+        const idx = options.indexOf(document.activeElement as HTMLButtonElement);
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          options[(idx + 1) % options.length]?.focus();
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          options[(idx - 1 + options.length) % options.length]?.focus();
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          options[0]?.focus();
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          options[options.length - 1]?.focus();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          close();
+          btn.focus();
+        }
+      });
+
+      options.forEach((opt) => {
         opt.addEventListener('click', () => {
           const val = opt.dataset.value || '';
           const text = opt.dataset.label || opt.textContent || '';
           label.textContent = text;
-          menu.querySelectorAll<HTMLButtonElement>('[role="option"]').forEach((o) => {
+          options.forEach((o) => {
             o.setAttribute('aria-selected', o === opt ? 'true' : 'false');
           });
           const next = new URL(window.location.href);
           if (val) next.searchParams.set(paramKey, val);
+          else next.searchParams.delete(paramKey);
           window.history.replaceState(null, '', next.toString());
           close();
+          btn.focus();
+          if (onChange) onChange(val);
         });
       });
 
@@ -778,16 +1324,39 @@ const countries = [
         if (!wrapper.contains(e.target as Node)) close();
       });
       document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') close();
+        if (e.key === 'Escape' && !menu.hidden) {
+          close();
+          btn.focus();
+        }
       });
     }
 
+    function updateCarouselNavState(wrap: Element): void {
+      const track = wrap.querySelector<HTMLElement>('.rbx-charts-track');
+      const prevBtn = wrap.querySelector<HTMLButtonElement>('.rbx-charts-nav--prev');
+      const nextBtn = wrap.querySelector<HTMLButtonElement>('.rbx-charts-nav--next');
+      if (!track || !prevBtn || !nextBtn) return;
+      const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
+      prevBtn.disabled = track.scrollLeft <= 2;
+      nextBtn.disabled = maxScroll <= 2 || track.scrollLeft >= maxScroll - 2;
+    }
+
     function wireCarouselButtons(): void {
+      document.querySelectorAll<HTMLElement>('.rbx-charts-carousel-wrap').forEach((wrap) => {
+        const track = wrap.querySelector<HTMLElement>('.rbx-charts-track');
+        if (track) {
+          track.addEventListener('scroll', () => updateCarouselNavState(wrap), { passive: true });
+        }
+        updateCarouselNavState(wrap);
+      });
+      window.addEventListener('resize', () => {
+        document.querySelectorAll<HTMLElement>('.rbx-charts-carousel-wrap').forEach(updateCarouselNavState);
+      });
       document.querySelectorAll<HTMLButtonElement>('.rbx-charts-nav').forEach((btn) => {
         btn.addEventListener('click', () => {
           const wrap = btn.closest('.rbx-charts-carousel-wrap');
           const track = wrap?.querySelector<HTMLElement>('.rbx-charts-track');
-          if (!track) return;
+          if (!track || !wrap) return;
           const dir = btn.dataset.dir === '-1' ? -1 : 1;
           const step = Math.max(324, Math.floor(track.clientWidth * 0.78));
           track.scrollBy({ left: dir * step, behavior: 'smooth' });
@@ -795,77 +1364,166 @@ const countries = [
       });
     }
 
+    async function loadShelf(section: SectionSpec, selectedEra: TrendingEra): Promise<void> {
+      const track = document.querySelector<HTMLElement>(`[data-track="${section.id}"]`);
+      if (!track) return;
+      const shelfEra = section.eraOverride || selectedEra;
+      try {
+        const { cards } = await fetchSortCards(section.sort, shelfEra, 1, 24, null);
+        if (cards.length === 0) {
+          clearAndAppend(track, [createEmptyMessage('No experiences available.')]);
+        } else {
+          clearAndAppend(track, cards.map(buildChartCard));
+        }
+      } catch {
+        clearAndAppend(track, [
+          createEmptyMessage('Could not load chart.', () => {
+            void loadShelf(section, getActiveEra());
+          }),
+        ]);
+      }
+      const wrap = track.closest('.rbx-charts-carousel-wrap');
+      if (wrap) updateCarouselNavState(wrap);
+    }
+
     async function loadCarousels(): Promise<void> {
+      const selectedEra = getActiveEra();
+      updateFilterSubtitles();
+      updateSeeAllLinks();
       await Promise.allSettled(
-        SECTION_META.map(async (section) => {
-          const track = document.querySelector<HTMLElement>(`[data-track="${section.id}"]`);
-          if (!track) return;
-          try {
-            const { cards } = await fetchSortCards(section.id, 1, 24, null);
-            if (cards.length === 0) {
-              clearAndAppend(track, [createEmptyMessage('No experiences available.')]);
-              return;
-            }
-            clearAndAppend(track, cards.map(buildChartCard));
-          } catch {
-            clearAndAppend(track, [createEmptyMessage('Could not load chart.')]);
-          }
-        }),
+        SECTION_META.map((section) => loadShelf(section, selectedEra)),
       );
     }
+
+    let expandedReload: (() => void) | null = null;
 
     async function loadExpandedView(sort: TrendingSort): Promise<void> {
       const carouselsEl = document.getElementById('charts-carousels');
       const expandedEl = document.getElementById('charts-expanded');
       const titleEl = document.getElementById('charts-expanded-title');
+      const countEl = document.getElementById('charts-expanded-count');
+      const subtitleEl = document.getElementById('charts-expanded-subtitle');
       const gridEl = document.getElementById('charts-expanded-grid');
       const loadMoreBtn = document.getElementById('charts-load-more') as HTMLButtonElement | null;
       if (!carouselsEl || !expandedEl || !titleEl || !gridEl) return;
 
       carouselsEl.hidden = true;
       expandedEl.hidden = false;
-      titleEl.textContent = TITLE_MAP.get(sort) || 'Charts';
+      if (subtitleEl) subtitleEl.hidden = false;
 
       let page = 1;
       let cursor: string | null = null;
+      let loadedCount = 0;
+      let isLoading = false;
+      const seenPlaceIds = new Set<number>();
+
+      const updateTitle = (): void => {
+        const era = getActiveEra();
+        const base = TITLE_MAP.get(sort) || 'Charts';
+        titleEl.textContent = era !== 'all' ? `${base} (${era})` : base;
+        updateFilterSubtitles();
+      };
 
       const fetchPage = async (append: boolean): Promise<void> => {
+        if (isLoading) return;
+        isLoading = true;
+        if (loadMoreBtn) {
+          loadMoreBtn.disabled = true;
+          loadMoreBtn.textContent = 'Loading...';
+        }
         try {
-          const res = await fetchSortCards(sort, page, 36, cursor);
+          const era = getActiveEra();
+          const res = await fetchSortCards(sort, era, page, 36, cursor);
           cursor = res.nextCursor;
-          const nodes = res.cards.map(buildChartCard);
+          const uniqueCards = res.cards.filter((c) => {
+            if (seenPlaceIds.has(c.placeId)) return false;
+            seenPlaceIds.add(c.placeId);
+            return true;
+          });
+          const nodes = uniqueCards.map(buildChartCard);
           if (append) {
             gridEl.append(...nodes);
+            loadedCount += uniqueCards.length;
           } else {
+            loadedCount = uniqueCards.length;
             clearAndAppend(gridEl, nodes.length > 0 ? nodes : [createEmptyMessage('No experiences available.')]);
+          }
+          if (countEl) {
+            if (loadedCount > 0) {
+              const totalText = res.total > loadedCount ? ` of ${formatCompact(res.total)}` : '';
+              countEl.textContent = `Showing ${loadedCount}${totalText}`;
+            } else {
+              countEl.textContent = '';
+            }
           }
           if (loadMoreBtn) loadMoreBtn.hidden = !res.hasMore;
         } catch {
           if (!append) {
-            clearAndAppend(gridEl, [createEmptyMessage('Could not load chart.')]);
+            clearAndAppend(gridEl, [
+              createEmptyMessage('Could not load chart.', () => {
+                void fetchPage(false);
+              }),
+            ]);
+            if (countEl) countEl.textContent = '';
           }
           if (loadMoreBtn) loadMoreBtn.hidden = true;
+        } finally {
+          isLoading = false;
+          if (loadMoreBtn) {
+            loadMoreBtn.disabled = false;
+            loadMoreBtn.textContent = 'Load More';
+          }
         }
       };
 
+      expandedReload = () => {
+        page = 1;
+        cursor = null;
+        loadedCount = 0;
+        seenPlaceIds.clear();
+        updateTitle();
+        void fetchPage(false);
+      };
+
       loadMoreBtn?.addEventListener('click', () => {
+        if (isLoading) return;
         page += 1;
         void fetchPage(true);
       });
 
+      updateTitle();
       await fetchPage(false);
     }
 
-    initDropdown('device', 'charts-device-btn', 'charts-device-menu', 'charts-device-label', 'device');
-    initDropdown('country', 'charts-country-btn', 'charts-country-menu', 'charts-country-label', 'country');
+    const onFilterChange = (): void => {
+      updateFilterSubtitles();
+      updateSeeAllLinks();
+    };
+
+    initDropdown('device', 'charts-device-btn', 'charts-device-menu', 'charts-device-label', 'device', onFilterChange);
+    initDropdown('country', 'charts-country-btn', 'charts-country-menu', 'charts-country-label', 'country', onFilterChange);
+    initDropdown('era', 'charts-era-btn', 'charts-era-menu', 'charts-era-label', 'era', () => {
+      if (expandedReload) {
+        expandedReload();
+      } else {
+        void loadCarousels();
+      }
+    });
     wireCarouselButtons();
 
     const params = new URLSearchParams(window.location.search);
     const requestedSort = params.get('sort') || params.get('tab') || '';
-    if (VALID_SORTS.has(requestedSort)) {
-      void loadExpandedView(requestedSort as TrendingSort);
-    } else {
-      void loadCarousels();
-    }
+    void (async () => {
+      await refreshLiveRooms();
+      if (VALID_SORTS.has(requestedSort)) {
+        await loadExpandedView(requestedSort as TrendingSort);
+      } else {
+        await loadCarousels();
+      }
+      window.setInterval(() => {
+        if (document.hidden) return;
+        void refreshLiveRooms().then(syncLiveBadgesInDom);
+      }, 30_000);
+    })();
   </script>
 </Shell>

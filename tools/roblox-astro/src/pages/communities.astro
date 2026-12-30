@@ -5,11 +5,11 @@ import Shell from '../layouts/Shell.astro';
   <style>
     .comm-layout {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) 320px;
+      grid-template-columns: minmax(0, 1fr) 360px;
       gap: 20px;
       align-items: start;
     }
-    @media (max-width: 900px) {
+    @media (max-width: 1024px) {
       .comm-layout {
         grid-template-columns: 1fr;
       }
@@ -20,6 +20,39 @@ import Shell from '../layouts/Shell.astro';
       align-items: center;
       flex-wrap: wrap;
     }
+    .comm-toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .comm-filters {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .comm-filter-btn {
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      color: var(--rbx-text-secondary);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+    .comm-filter-btn:hover {
+      background: var(--rbx-pill-hover);
+      color: var(--rbx-text-primary);
+    }
+    .comm-filter-btn[aria-pressed='true'] {
+      background: var(--color-content-link, #2563eb);
+      border-color: var(--color-content-link, #2563eb);
+      color: #fff;
+    }
     .comm-card {
       display: grid;
       grid-template-columns: 64px minmax(0, 1fr) auto;
@@ -27,15 +60,27 @@ import Shell from '../layouts/Shell.astro';
       align-items: center;
       padding: 14px;
       border-radius: 10px;
-      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
-      background: var(--rbx-surface, #fff);
-      text-decoration: none;
-      color: inherit;
-      transition: border-color 0.15s ease, transform 0.15s ease;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      color: var(--rbx-text-primary);
+      cursor: pointer;
+      transition: border-color 0.15s ease, transform 0.15s ease, background 0.15s ease;
     }
     .comm-card:hover {
-      border-color: var(--rbx-accent, #0070f3);
+      border-color: var(--color-content-link, #2563eb);
+      background: var(--rbx-surface-raised);
       transform: translateY(-1px);
+    }
+    .comm-card.is-selected {
+      border-color: var(--color-content-link, #2563eb);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
+      background: var(--rbx-surface-raised);
+    }
+    .comm-card-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      align-items: flex-end;
     }
     .comm-emblem {
       width: 64px;
@@ -50,6 +95,11 @@ import Shell from '../layouts/Shell.astro';
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
+    }
+    .comm-emblem--sm {
+      width: 48px;
+      height: 48px;
+      font-size: 18px;
     }
     .comm-emblem img {
       width: 100%;
@@ -66,11 +116,11 @@ import Shell from '../layouts/Shell.astro';
     .comm-name {
       font-size: 16px;
       font-weight: 700;
-      color: var(--rbx-text, #111);
+      color: var(--rbx-text-primary);
     }
     .comm-desc {
       font-size: 13px;
-      color: var(--rbx-text-muted, #666);
+      color: var(--rbx-text-muted);
       margin-top: 3px;
       display: -webkit-box;
       -webkit-line-clamp: 2;
@@ -79,90 +129,527 @@ import Shell from '../layouts/Shell.astro';
     }
     .comm-meta {
       font-size: 12px;
-      color: var(--rbx-text-muted, #666);
+      color: var(--rbx-text-muted);
       margin-top: 6px;
       display: flex;
       gap: 10px;
       flex-wrap: wrap;
     }
+    .comm-meta strong {
+      color: var(--rbx-text-secondary);
+    }
     .comm-shout {
       margin-top: 6px;
       font-size: 12px;
-      padding: 4px 8px;
+      padding: 5px 9px;
       border-radius: 6px;
-      background: rgba(37, 99, 235, 0.08);
-      color: var(--rbx-text-secondary, #333);
+      background: var(--rbx-success-bg, rgba(37, 99, 235, 0.12));
+      border: 1px solid var(--rbx-border);
+      color: var(--rbx-text-secondary);
+      word-break: break-word;
     }
     .comm-count-pill {
       font-size: 12px;
-      color: var(--rbx-text-muted, #666);
+      color: var(--rbx-text-muted);
+    }
+    .comm-banner {
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-bottom: 12px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text-primary);
+    }
+    .comm-banner--error {
+      background: var(--rbx-danger-bg, rgba(226, 35, 26, 0.14));
+      border-color: rgba(226, 35, 26, 0.4);
+    }
+    .comm-banner--ok {
+      background: var(--rbx-success-bg, rgba(0, 162, 255, 0.14));
+      border-color: rgba(0, 162, 255, 0.4);
+    }
+    .comm-detail {
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      border-radius: 12px;
+      padding: 16px;
+      margin-top: 18px;
+      color: var(--rbx-text-primary);
+    }
+    .comm-detail-head {
+      display: grid;
+      grid-template-columns: 48px minmax(0, 1fr) auto;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 640px) {
+      .comm-card {
+        grid-template-columns: 48px minmax(0, 1fr);
+      }
+      .comm-card-actions {
+        grid-column: 1 / -1;
+        flex-direction: row;
+        justify-content: flex-end;
+      }
+      .comm-detail-head {
+        grid-template-columns: 48px minmax(0, 1fr);
+      }
+    }
+    .comm-detail-actions {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .comm-tabs {
+      display: flex;
+      gap: 4px;
+      border-bottom: 1px solid var(--rbx-border);
+      margin-bottom: 12px;
+      overflow-x: auto;
+    }
+    .comm-tab {
+      border: none;
+      background: transparent;
+      color: var(--rbx-text-muted);
+      padding: 8px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      border-bottom: 2px solid transparent;
+      white-space: nowrap;
+    }
+    .comm-tab:hover {
+      color: var(--rbx-text-primary);
+    }
+    .comm-tab[aria-selected='true'] {
+      color: var(--rbx-text-primary);
+      border-bottom-color: var(--color-content-link, #2563eb);
+    }
+    .comm-post {
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+    }
+    .comm-post-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      margin-bottom: 4px;
+    }
+    .comm-post-body {
+      font-size: 13px;
+      color: var(--rbx-text-primary);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .comm-member-row,
+    .comm-role-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      margin-bottom: 6px;
+    }
+    .comm-member-identity {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .comm-member-avatar {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      overflow: hidden;
+      background: var(--rbx-pill-hover);
+      color: var(--rbx-text-secondary);
+      font-weight: 700;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      border: 1px solid var(--rbx-border);
+    }
+    .comm-member-avatar img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    select.rbx-input option {
+      background: var(--rbx-surface);
+      color: var(--rbx-text-primary);
+    }
+    .comm-tab:focus-visible,
+    .comm-filter-btn:focus-visible,
+    .comm-card:focus-visible {
+      outline: 2px solid var(--color-content-link, #2563eb);
+      outline-offset: 2px;
+    }
+    .comm-role-controls,
+    .comm-member-controls {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .comm-inline-form {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .comm-games-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+      gap: 12px;
+    }
+    .comm-char-count {
+      font-size: 11px;
+      color: var(--rbx-text-muted);
+      text-align: right;
+      margin-top: 2px;
+    }
+    .comm-skeleton {
+      height: 86px;
+      border-radius: 10px;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface-raised);
+      opacity: 0.6;
+    }
+    .comm-link {
+      color: var(--color-content-link, #2563eb);
+      text-decoration: none;
+    }
+    .comm-link:hover {
+      text-decoration: underline;
+    }
+    .comm-sidebar {
+      position: sticky;
+      top: 76px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .comm-muted {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+    .comm-subhead {
+      margin: 12px 0 8px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--rbx-text-secondary);
     }
   </style>
 
   <div class="rbx-page-header">
     <div>
       <h1 class="rbx-page-title">Communities</h1>
-      <div id="comm-count" class="comm-count-pill">Browse, join, and create communities</div>
+      <div id="comm-count" class="comm-count-pill" aria-live="polite">Browse, join, and manage communities</div>
     </div>
     <div class="comm-search-row">
-      <input id="comm-search" type="search" class="rbx-input" placeholder="Search communities..." style="width:240px" />
+      <input id="comm-search" type="search" class="rbx-input" placeholder="Search communities..." aria-label="Search communities" style="width:240px" />
       <button id="comm-search-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">Search</button>
       <button id="comm-clear-btn" type="button" class="rbx-btn rbx-btn-sm" hidden>Clear</button>
     </div>
   </div>
 
+  <div id="comm-alert" class="comm-banner" role="alert" hidden></div>
+
   <div class="comm-layout">
     <section>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+      <div class="comm-toolbar">
         <h2 id="comm-heading" class="rbx-section-title" style="margin:0">Discover Communities</h2>
+        <div class="comm-filters" role="group" aria-label="Filter communities">
+          <button type="button" class="comm-filter-btn" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="comm-filter-btn" data-filter="public" aria-pressed="false">Public</button>
+          <button type="button" class="comm-filter-btn" data-filter="invite" aria-pressed="false">Invite Only</button>
+          <button type="button" class="comm-filter-btn" data-filter="owned" aria-pressed="false">Owned</button>
+          <select id="comm-sort" class="rbx-input" aria-label="Sort communities" style="width:auto;padding:4px 8px;font-size:12px">
+            <option value="newest">Newest</option>
+            <option value="members">Most Members</option>
+            <option value="name">Name (A-Z)</option>
+          </select>
+        </div>
       </div>
-      <div id="comm-list" style="display:flex;flex-direction:column;gap:10px">Loading communities...</div>
+
+      <div id="comm-list" aria-busy="true" style="display:flex;flex-direction:column;gap:10px">
+        <div class="comm-skeleton"></div>
+        <div class="comm-skeleton"></div>
+        <div class="comm-skeleton"></div>
+      </div>
+
+      <div id="comm-detail" class="comm-detail" hidden>
+        <div class="comm-detail-head">
+          <div id="cd-emblem" class="comm-emblem comm-emblem--sm">C</div>
+          <div style="min-width:0">
+            <div class="comm-title-row">
+              <h2 id="cd-name" class="comm-name" style="margin:0">Community</h2>
+              <span id="cd-privacy" class="rbx-pill">Public</span>
+              <span id="cd-my-role" class="rbx-pill" hidden></span>
+            </div>
+            <div id="cd-meta" class="comm-meta"></div>
+          </div>
+          <div class="comm-detail-actions">
+            <button id="cd-membership-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">Join</button>
+            <button id="cd-refresh-btn" type="button" class="rbx-btn rbx-btn-sm" aria-label="Refresh community details">Refresh</button>
+            <a id="cd-full-link" href="/groups/1" class="rbx-btn rbx-btn-sm">Full Page</a>
+            <button id="cd-close-btn" type="button" class="rbx-btn rbx-btn-sm" aria-label="Close community details">Close</button>
+          </div>
+        </div>
+
+        <div id="cd-status" class="comm-banner" role="status" aria-live="polite" hidden></div>
+
+        <div id="cd-shout-box" class="comm-shout" hidden></div>
+
+        <div class="comm-tabs" role="tablist" aria-label="Community sections">
+          <button type="button" class="comm-tab" role="tab" data-tab="about" aria-selected="true">About</button>
+          <button type="button" class="comm-tab" role="tab" data-tab="wall" aria-selected="false">Wall</button>
+          <button type="button" class="comm-tab" role="tab" data-tab="members" aria-selected="false">Members &amp; Roles</button>
+          <button type="button" class="comm-tab" role="tab" data-tab="games" aria-selected="false">Experiences</button>
+        </div>
+
+        <div id="cd-panel-about" role="tabpanel">
+          <p id="cd-desc" style="margin:0 0 12px;font-size:13px;color:var(--rbx-text-secondary);white-space:pre-wrap"></p>
+          <form id="cd-shout-form" hidden>
+            <label class="rbx-label" for="cd-shout-input">Update Group Shout (Rank 200+ or Owner)</label>
+            <div class="comm-inline-form">
+              <input id="cd-shout-input" type="text" maxlength="255" class="rbx-input" placeholder="Post a shout or leave blank to clear..." style="flex:1;min-width:180px" />
+              <button id="cd-shout-btn" type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Save Shout</button>
+              <button id="cd-shout-clear-btn" type="button" class="rbx-btn rbx-btn-sm">Clear</button>
+            </div>
+            <div id="cd-shout-count" class="comm-char-count">0 / 255</div>
+          </form>
+        </div>
+
+        <div id="cd-panel-wall" role="tabpanel" hidden>
+          <form id="cd-wall-form" style="margin-bottom:12px">
+            <label class="rbx-label" for="cd-wall-input">Post to Wall</label>
+            <textarea id="cd-wall-input" rows="2" maxlength="500" class="rbx-textarea" placeholder="Write a message to this community... (Ctrl+Enter to post)"></textarea>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:8px;flex-wrap:wrap">
+              <span id="cd-wall-hint" class="comm-muted">Members can post messages on the wall.</span>
+              <div style="display:flex;align-items:center;gap:10px">
+                <span id="cd-wall-count" class="comm-char-count" style="margin:0">0 / 500</span>
+                <button id="cd-wall-btn" type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Post</button>
+              </div>
+            </div>
+          </form>
+          <div id="cd-wall-list" aria-busy="false"></div>
+        </div>
+
+        <div id="cd-panel-members" role="tabpanel" hidden>
+          <div class="comm-toolbar" style="margin-bottom:8px">
+            <span class="comm-subhead" style="margin:0">Members</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+              <input id="cd-member-search" type="search" class="rbx-input" placeholder="Filter members..." aria-label="Filter members by name" style="width:150px;padding:4px 8px;font-size:12px" />
+              <select id="cd-member-role-filter" class="rbx-input" aria-label="Filter members by role" style="width:auto;padding:4px 8px;font-size:12px">
+                <option value="">All Roles</option>
+              </select>
+            </div>
+          </div>
+          <div id="cd-members-list" aria-busy="false"></div>
+
+          <h3 class="comm-subhead">Roles</h3>
+          <div id="cd-roles-list"></div>
+
+          <form id="cd-role-form" style="margin-top:10px" hidden>
+            <div class="comm-subhead" style="margin-top:6px">Create Custom Role</div>
+            <div class="comm-inline-form">
+              <input id="cd-role-name" type="text" maxlength="60" class="rbx-input" placeholder="Role name" required style="flex:1;min-width:130px" />
+              <input id="cd-role-desc" type="text" maxlength="255" class="rbx-input" placeholder="Description (optional)" style="flex:1;min-width:140px" />
+              <input id="cd-role-rank" type="number" min="2" max="254" class="rbx-input" placeholder="Rank (2-254)" required style="width:110px" />
+              <button id="cd-role-create-btn" type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Add Role</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="cd-panel-games" role="tabpanel" hidden>
+          <div id="cd-games-list" aria-busy="false"></div>
+        </div>
+      </div>
     </section>
 
-    <aside class="rbx-panel" style="position:sticky;top:76px">
-      <h2 style="margin:0 0 6px;font-size:17px">Create a Community</h2>
-      <p style="margin:0 0 14px;font-size:12px;color:var(--rbx-text-muted)">
-        Start a group with default Member, Admin, and Owner roles. You can customize roles and permissions after creation.
-      </p>
-      <form id="comm-create-form">
-        <div class="rbx-field">
-          <label class="rbx-label" for="comm-name">Community Name</label>
-          <input id="comm-name" name="name" minlength="3" maxlength="60" class="rbx-input" placeholder="e.g. Builders Club" required />
-        </div>
-        <div class="rbx-field">
-          <label class="rbx-label" for="comm-desc">Description</label>
-          <textarea id="comm-desc" name="description" rows="4" maxlength="500" class="rbx-textarea" placeholder="Tell members what your community is about..."></textarea>
-        </div>
-        <div class="rbx-field">
-          <label class="rbx-label" for="comm-emblem">Emblem URL (optional)</label>
-          <input id="comm-emblem" name="emblemUrl" type="url" class="rbx-input" placeholder="https://..." />
-        </div>
-        <button id="comm-create-btn" type="submit" class="rbx-btn rbx-btn-primary" style="width:100%">Create Community</button>
-      </form>
+    <aside class="comm-sidebar">
+      <div class="rbx-panel">
+        <h2 style="margin:0 0 6px;font-size:17px">Create a Community</h2>
+        <p style="margin:0 0 14px;font-size:12px;color:var(--rbx-text-muted)">
+          Start a group with default Member (1), Admin (200), and Owner (255) roles. You can manage roles, shouts, and wall posts right after creation.
+        </p>
+        <div id="comm-create-status" class="comm-banner" role="alert" hidden></div>
+        <form id="comm-create-form">
+          <div class="rbx-field">
+            <label class="rbx-label" for="comm-name">Community Name</label>
+            <input id="comm-name" name="name" minlength="3" maxlength="60" class="rbx-input" placeholder="e.g. Builders Club" required />
+          </div>
+          <div class="rbx-field">
+            <label class="rbx-label" for="comm-desc">Description</label>
+            <textarea id="comm-desc" name="description" rows="4" maxlength="500" class="rbx-textarea" placeholder="Tell members what your community is about..."></textarea>
+            <div id="comm-desc-count" class="comm-char-count">0 / 500</div>
+          </div>
+          <div class="rbx-field">
+            <label class="rbx-label" for="comm-emblem">Emblem URL (optional)</label>
+            <input id="comm-emblem" name="emblemUrl" type="text" maxlength="255" class="rbx-input" placeholder="https://... or /assets/emblem.png" />
+          </div>
+          <button id="comm-create-btn" type="submit" class="rbx-btn rbx-btn-primary" style="width:100%">Create Community</button>
+        </form>
+      </div>
     </aside>
   </div>
 
   <script>
-    import { apiFetch, GroupsApi, escapeHtml } from '../lib/api';
-    import { renderEmptyState } from '../lib/render';
+    import {
+      AccountApi,
+      ApiError,
+      CatalogApi,
+      GroupsApi,
+      Wave3Api,
+      apiFetch,
+      escapeHtml,
+      type CatalogEntry,
+      type GroupRole,
+      type GroupSummary,
+    } from '../lib/api';
+    import { renderEmptyState, renderGameCardHtml } from '../lib/render';
 
-    interface CommunityRow {
+    interface WallPostItem {
       id: number;
-      name: string;
-      description?: string;
-      emblemUrl?: string;
-      memberCount: number;
-      publicEntryAllowed?: boolean;
-      shout?: { body?: string };
-      owner?: { userId?: number; username?: string };
+      body: string;
+      poster?: { userId?: number; username?: string; displayName?: string };
+      created?: number;
+      createdAt?: number;
     }
+
+    interface MemberItem {
+      user?: { userId?: number; username?: string; displayName?: string; thumbnail?: string };
+      role?: { id?: number; name?: string; rank?: number };
+      userId?: number;
+      accountId?: number;
+      username?: string;
+      displayName?: string;
+      roleId?: number;
+      roleName?: string;
+      rank?: number;
+    }
+
+    interface RoleItem extends GroupRole {
+      description?: string;
+    }
+
+    interface GroupDetailItem extends GroupSummary {
+      shout?: { body: string; updated?: number };
+    }
+
+    type PrivacyFilter = 'all' | 'public' | 'invite' | 'owned';
+    type SortMode = 'newest' | 'members' | 'name';
+    type DetailTab = 'about' | 'wall' | 'members' | 'games';
 
     const listEl = document.getElementById('comm-list');
     const countEl = document.getElementById('comm-count');
     const headingEl = document.getElementById('comm-heading');
+    const alertEl = document.getElementById('comm-alert');
     const searchEl = document.getElementById('comm-search') as HTMLInputElement | null;
     const clearBtn = document.getElementById('comm-clear-btn') as HTMLButtonElement | null;
-    const initQ = new URLSearchParams(window.location.search).get('q') || '';
+    const sortEl = document.getElementById('comm-sort') as HTMLSelectElement | null;
+    const filterBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.comm-filter-btn'));
+
+    const detailEl = document.getElementById('comm-detail');
+    const cdEmblem = document.getElementById('cd-emblem');
+    const cdName = document.getElementById('cd-name');
+    const cdPrivacy = document.getElementById('cd-privacy');
+    const cdMyRole = document.getElementById('cd-my-role');
+    const cdMeta = document.getElementById('cd-meta');
+    const cdMembershipBtn = document.getElementById('cd-membership-btn') as HTMLButtonElement | null;
+    const cdRefreshBtn = document.getElementById('cd-refresh-btn') as HTMLButtonElement | null;
+    const cdFullLink = document.getElementById('cd-full-link') as HTMLAnchorElement | null;
+    const cdCloseBtn = document.getElementById('cd-close-btn') as HTMLButtonElement | null;
+    const cdStatus = document.getElementById('cd-status');
+    const cdShoutBox = document.getElementById('cd-shout-box');
+    const cdDesc = document.getElementById('cd-desc');
+    const cdShoutForm = document.getElementById('cd-shout-form') as HTMLFormElement | null;
+    const cdShoutInput = document.getElementById('cd-shout-input') as HTMLInputElement | null;
+    const cdShoutBtn = document.getElementById('cd-shout-btn') as HTMLButtonElement | null;
+    const cdShoutClearBtn = document.getElementById('cd-shout-clear-btn') as HTMLButtonElement | null;
+    const cdShoutCount = document.getElementById('cd-shout-count');
+    const cdWallForm = document.getElementById('cd-wall-form') as HTMLFormElement | null;
+    const cdWallInput = document.getElementById('cd-wall-input') as HTMLTextAreaElement | null;
+    const cdWallBtn = document.getElementById('cd-wall-btn') as HTMLButtonElement | null;
+    const cdWallCount = document.getElementById('cd-wall-count');
+    const cdWallHint = document.getElementById('cd-wall-hint');
+    const cdWallList = document.getElementById('cd-wall-list');
+    const cdMemberSearch = document.getElementById('cd-member-search') as HTMLInputElement | null;
+    const cdMemberRoleFilter = document.getElementById('cd-member-role-filter') as HTMLSelectElement | null;
+    const cdMembersList = document.getElementById('cd-members-list');
+    const cdRolesList = document.getElementById('cd-roles-list');
+    const cdRoleForm = document.getElementById('cd-role-form') as HTMLFormElement | null;
+    const cdRoleName = document.getElementById('cd-role-name') as HTMLInputElement | null;
+    const cdRoleDesc = document.getElementById('cd-role-desc') as HTMLInputElement | null;
+    const cdRoleRank = document.getElementById('cd-role-rank') as HTMLInputElement | null;
+    const cdRoleCreateBtn = document.getElementById('cd-role-create-btn') as HTMLButtonElement | null;
+    const cdGamesList = document.getElementById('cd-games-list');
+    const tabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.comm-tab'));
+
+    const createForm = document.getElementById('comm-create-form') as HTMLFormElement | null;
+    const createBtn = document.getElementById('comm-create-btn') as HTMLButtonElement | null;
+    const createStatus = document.getElementById('comm-create-status');
+    const descEl = document.getElementById('comm-desc') as HTMLTextAreaElement | null;
+    const descCountEl = document.getElementById('comm-desc-count');
+
+    let currentUserId = 0;
+    let allGroups: GroupSummary[] = [];
+    let filterMode: PrivacyFilter = 'all';
+    let sortMode: SortMode = 'newest';
+    let activeGroupId = 0;
+    let activeGroup: GroupDetailItem | null = null;
+    let activeRoles: RoleItem[] = [];
+    let activeMembers: MemberItem[] = [];
+    let activeTab: DetailTab = 'about';
+    let myActorRank = -1;
+    let myIsOwner = false;
+    let detailReqSeq = 0;
+    let wallReqSeq = 0;
+    let membersReqSeq = 0;
+    let gamesReqSeq = 0;
+    const cooldownTimers = new Map<HTMLButtonElement, number>();
+
+    function armConfirm(btn: HTMLButtonElement, confirmLabel = 'Confirm?'): boolean {
+      if (btn.dataset.armed === '1') {
+        btn.dataset.armed = '';
+        return true;
+      }
+      const orig = btn.textContent || '';
+      btn.dataset.armed = '1';
+      btn.textContent = confirmLabel;
+      window.setTimeout(() => {
+        if (btn.dataset.armed === '1') {
+          btn.dataset.armed = '';
+          if (!btn.disabled && orig) btn.textContent = orig;
+        }
+      }, 4000);
+      return false;
+    }
+
+    const initParams = new URLSearchParams(window.location.search);
+    const initQ = initParams.get('q') || '';
+    const initGroup = Number(initParams.get('group') || '0');
+    const rawInitTab = initParams.get('tab') || 'about';
+    if (rawInitTab === 'about' || rawInitTab === 'wall' || rawInitTab === 'members' || rawInitTab === 'games') {
+      activeTab = rawInitTab;
+    }
     if (searchEl && initQ) searchEl.value = initQ;
 
     function initialLetter(name: string): string {
@@ -170,42 +657,200 @@ import Shell from '../layouts/Shell.astro';
       return /[A-Z0-9]/.test(ch) ? ch : 'C';
     }
 
-    async function loadGroups(): Promise<void> {
-      if (!listEl) return;
-      const q = (searchEl?.value || '').trim();
-      if (clearBtn) clearBtn.hidden = !q;
-      if (headingEl) headingEl.textContent = q ? `Search results for "${q}"` : 'Discover Communities';
+    function safeEmblemUrl(url?: string | null): string {
+      if (!url || typeof url !== 'string') return '';
+      const trimmed = url.trim();
+      if (!trimmed || trimmed.startsWith('//')) return '';
+      if (trimmed.startsWith('/')) return trimmed;
       try {
-        const res = await GroupsApi.list(q || undefined);
-        const groups = (res.data || []) as CommunityRow[];
-        if (countEl) {
-          countEl.textContent = `${groups.length} ${groups.length === 1 ? 'community' : 'communities'}${q ? ' matched' : ' available'}`;
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return trimmed;
+      } catch {
+        return '';
+      }
+      return '';
+    }
+
+    function renderEmblemInner(name: string, emblemUrl?: string | null): string {
+      const safe = safeEmblemUrl(emblemUrl);
+      if (safe) {
+        return `<img src="${escapeHtml(safe)}" alt="${escapeHtml(name)}" loading="lazy" />`;
+      }
+      return escapeHtml(initialLetter(name));
+    }
+
+    function formatTimestamp(ts?: number): string {
+      if (!ts || !Number.isFinite(ts) || ts <= 0) return '';
+      const ms = ts > 1e12 ? ts : ts * 1000;
+      const d = new Date(ms);
+      if (Number.isNaN(d.getTime())) return '';
+      return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    }
+
+    function getRetryAfterSeconds(err: unknown): number {
+      if (!(err instanceof ApiError) || err.status !== 429) return 0;
+      if (err.body && typeof err.body === 'object' && 'retryAfter' in err.body) {
+        const n = Number((err.body as { retryAfter?: unknown }).retryAfter);
+        if (Number.isFinite(n) && n >= 1) return Math.min(Math.ceil(n), 300);
+      }
+      return 30;
+    }
+
+    function formatApiError(err: unknown, fallback: string): string {
+      if (err instanceof ApiError) {
+        if (err.status === 429) {
+          const secs = getRetryAfterSeconds(err);
+          return `Rate limit reached. Please wait ${secs}s before trying again.`;
         }
-        if (!groups.length) {
-          listEl.innerHTML = renderEmptyState(
-            q ? 'No matching communities' : 'No communities yet',
-            q ? 'Try a different search term or create a new community.' : 'Create the first community using the form on the right.',
-          );
+        if (err.status === 401) {
+          return 'Sign in to perform this action.';
+        }
+        if (err.status === 403 && /claim/i.test(err.message)) {
+          return 'Claim your guest account to perform this action.';
+        }
+        return err.message || fallback;
+      }
+      return err instanceof Error ? err.message : fallback;
+    }
+
+    function startButtonCooldown(btn: HTMLButtonElement | null, seconds: number): void {
+      if (!btn || seconds <= 0) return;
+      const prev = cooldownTimers.get(btn);
+      if (prev) window.clearInterval(prev);
+      const original = btn.dataset.origLabel || btn.textContent || 'Submit';
+      btn.dataset.origLabel = original;
+      let left = Math.ceil(seconds);
+      btn.disabled = true;
+      btn.textContent = `Wait ${left}s`;
+      const timer = window.setInterval(() => {
+        left -= 1;
+        if (left <= 0) {
+          window.clearInterval(timer);
+          cooldownTimers.delete(btn);
+          btn.disabled = false;
+          btn.textContent = original;
           return;
         }
-        listEl.innerHTML = groups
-          .map((g) => {
-            const emblem = g.emblemUrl
-              ? `<img src="${escapeHtml(g.emblemUrl)}" alt="${escapeHtml(g.name)}" />`
-              : escapeHtml(initialLetter(g.name));
-            const pubBadge = g.publicEntryAllowed === false
+        btn.textContent = `Wait ${left}s`;
+      }, 1000);
+      cooldownTimers.set(btn, timer);
+    }
+
+    function setBanner(el: HTMLElement | null, msg: string, kind: 'error' | 'ok' | 'info' = 'info'): void {
+      if (!el) return;
+      if (!msg) {
+        el.hidden = true;
+        el.textContent = '';
+        el.className = 'comm-banner';
+        return;
+      }
+      el.hidden = false;
+      el.textContent = msg;
+      el.className = `comm-banner${kind === 'error' ? ' comm-banner--error' : kind === 'ok' ? ' comm-banner--ok' : ''}`;
+    }
+
+    function syncUrl(): void {
+      const url = new URL(window.location.href);
+      const q = (searchEl?.value || '').trim();
+      if (q) url.searchParams.set('q', q);
+      else url.searchParams.delete('q');
+      if (activeGroupId > 0) {
+        url.searchParams.set('group', String(activeGroupId));
+        if (activeTab !== 'about') url.searchParams.set('tab', activeTab);
+        else url.searchParams.delete('tab');
+      } else {
+        url.searchParams.delete('group');
+        url.searchParams.delete('tab');
+      }
+      window.history.replaceState({}, '', url.toString());
+    }
+
+    function normalizeMember(m: MemberItem): {
+      userId: number;
+      username: string;
+      displayName: string;
+      thumbnail: string;
+      roleId: number;
+      roleName: string;
+      rank: number;
+    } {
+      const userId = Number(m.user?.userId ?? m.userId ?? m.accountId ?? 0);
+      const username = String(m.user?.username ?? m.username ?? `User ${userId}`);
+      const displayName = String(m.user?.displayName ?? m.displayName ?? username);
+      const thumbnail = safeEmblemUrl(m.user?.thumbnail);
+      const roleId = Number(m.role?.id ?? m.roleId ?? 0);
+      const roleName = String(m.role?.name ?? m.roleName ?? 'Member');
+      const rank = Number(m.role?.rank ?? m.rank ?? 0);
+      return { userId, username, displayName, thumbnail, roleId, roleName, rank };
+    }
+
+    function computeActorPermissions(): void {
+      myIsOwner = false;
+      myActorRank = -1;
+      if (!currentUserId || !activeGroup) return;
+      if (Number(activeGroup.owner?.userId) === currentUserId) {
+        myIsOwner = true;
+        myActorRank = 255;
+        return;
+      }
+      const match = activeMembers.map(normalizeMember).find((m) => m.userId === currentUserId);
+      if (match) myActorRank = match.rank;
+    }
+
+    function filteredGroups(): GroupSummary[] {
+      let rows = [...allGroups];
+      if (filterMode === 'public') rows = rows.filter((g) => g.publicEntryAllowed !== false);
+      else if (filterMode === 'invite') rows = rows.filter((g) => g.publicEntryAllowed === false);
+      else if (filterMode === 'owned') {
+        rows = currentUserId > 0 ? rows.filter((g) => Number(g.owner?.userId) === currentUserId) : [];
+      }
+
+      if (sortMode === 'members') {
+        rows.sort((a, b) => (b.memberCount || 0) - (a.memberCount || 0));
+      } else if (sortMode === 'name') {
+        rows.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      } else {
+        rows.sort((a, b) => (b.id || 0) - (a.id || 0));
+      }
+      return rows;
+    }
+
+    function renderGroupList(): void {
+      if (!listEl) return;
+      const q = (searchEl?.value || '').trim();
+      const rows = filteredGroups();
+      if (countEl) {
+        countEl.textContent = `${rows.length} ${rows.length === 1 ? 'community' : 'communities'}${q ? ' matched' : ' shown'}`;
+      }
+      if (!rows.length) {
+        listEl.innerHTML = renderEmptyState(
+          q ? 'No matching communities' : 'No communities match this filter',
+          q ? 'Try a different search term or create a new community.' : 'Switch filters or create a community on the right.',
+        );
+        return;
+      }
+      listEl.innerHTML = rows
+        .map((g) => {
+          const pubBadge =
+            g.publicEntryAllowed === false
               ? '<span class="rbx-pill">Invite Only</span>'
               : '<span class="rbx-pill">Public</span>';
-            const shoutHtml = g.shout?.body
-              ? `<div class="comm-shout"><strong>Shout:</strong> ${escapeHtml(g.shout.body)}</div>`
+          const ownedBadge =
+            currentUserId > 0 && Number(g.owner?.userId) === currentUserId
+              ? '<span class="rbx-pill">Owned</span>'
               : '';
-            return `
-            <a href="/groups/${g.id}" class="comm-card">
-              <div class="comm-emblem">${emblem}</div>
+          const shoutHtml = g.shout?.body
+            ? `<div class="comm-shout"><strong>Shout:</strong> ${escapeHtml(g.shout.body)}</div>`
+            : '';
+          const selected = g.id === activeGroupId ? ' is-selected' : '';
+          return `
+            <article class="comm-card${selected}" data-group-id="${g.id}" tabindex="0" role="button" aria-label="Open ${escapeHtml(g.name)}">
+              <div class="comm-emblem">${renderEmblemInner(g.name, g.emblemUrl)}</div>
               <div style="min-width:0">
                 <div class="comm-title-row">
                   <span class="comm-name">${escapeHtml(g.name)}</span>
                   ${pubBadge}
+                  ${ownedBadge}
                 </div>
                 <div class="comm-desc">${escapeHtml(g.description || 'No description provided.')}</div>
                 ${shoutHtml}
@@ -214,60 +859,799 @@ import Shell from '../layouts/Shell.astro';
                   <span>${g.memberCount} ${g.memberCount === 1 ? 'member' : 'members'}</span>
                 </div>
               </div>
-              <span class="rbx-btn rbx-btn-sm">Open</span>
-            </a>`;
-          })
-          .join('');
+              <div class="comm-card-actions">
+                <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-open-group="${g.id}">Inspect</button>
+                <a href="/groups/${g.id}" class="rbx-btn rbx-btn-sm" data-stop-card>Open</a>
+              </div>
+            </article>
+          `;
+        })
+        .join('');
+
+      listEl.querySelectorAll<HTMLElement>('.comm-card').forEach((card) => {
+        const gid = Number(card.dataset.groupId || '0');
+        card.addEventListener('click', (e) => {
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('[data-stop-card]')) return;
+          if (gid > 0) void openGroupDetail(gid);
+        });
+        card.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            if (gid > 0) void openGroupDetail(gid);
+          }
+        });
+      });
+    }
+
+    async function loadGroups(): Promise<void> {
+      if (!listEl) return;
+      const q = (searchEl?.value || '').trim();
+      if (clearBtn) clearBtn.hidden = !q;
+      if (headingEl) headingEl.textContent = q ? `Search results for "${q}"` : 'Discover Communities';
+      listEl.setAttribute('aria-busy', 'true');
+      setBanner(alertEl, '');
+      try {
+        const res = await GroupsApi.list(q || undefined);
+        allGroups = (res.data || []) as GroupSummary[];
+        renderGroupList();
       } catch (err) {
-        listEl.innerHTML = renderEmptyState('Could not load communities', err instanceof Error ? err.message : 'Request failed');
+        const msg = formatApiError(err, 'Could not load communities.');
+        setBanner(alertEl, msg, 'error');
+        listEl.innerHTML = renderEmptyState('Could not load communities', escapeHtml(msg));
+      } finally {
+        listEl.setAttribute('aria-busy', 'false');
       }
     }
 
+    function updateDetailHeaderUI(): void {
+      if (!activeGroup) return;
+      computeActorPermissions();
+      if (cdEmblem) cdEmblem.innerHTML = renderEmblemInner(activeGroup.name, activeGroup.emblemUrl);
+      if (cdName) cdName.textContent = activeGroup.name;
+      if (cdPrivacy) cdPrivacy.textContent = activeGroup.publicEntryAllowed === false ? 'Invite Only' : 'Public';
+      if (cdFullLink) cdFullLink.href = `/groups/${activeGroup.id}`;
+      if (cdDesc) cdDesc.textContent = activeGroup.description || 'No description provided.';
+
+      if (cdMeta) {
+        const ownerId = Number(activeGroup.owner?.userId || 0);
+        const ownerName = escapeHtml(activeGroup.owner?.username || 'Unknown');
+        const ownerHtml =
+          ownerId > 0
+            ? `<a class="comm-link" href="/users/${ownerId}"><strong>${ownerName}</strong></a>`
+            : `<strong>${ownerName}</strong>`;
+        const created = formatTimestamp(activeGroup.createdAt);
+        cdMeta.innerHTML = [
+          `<span>Owner: ${ownerHtml}</span>`,
+          `<span>${activeGroup.memberCount} ${activeGroup.memberCount === 1 ? 'member' : 'members'}</span>`,
+          created ? `<span>Created ${escapeHtml(created)}</span>` : '',
+        ]
+          .filter(Boolean)
+          .join('');
+      }
+
+      const myMember = currentUserId
+        ? activeMembers.map(normalizeMember).find((m) => m.userId === currentUserId)
+        : undefined;
+      if (cdMyRole) {
+        if (myIsOwner) {
+          cdMyRole.hidden = false;
+          cdMyRole.textContent = 'Owner (255)';
+        } else if (myMember) {
+          cdMyRole.hidden = false;
+          cdMyRole.textContent = `${myMember.roleName} (${myMember.rank})`;
+        } else {
+          cdMyRole.hidden = true;
+        }
+      }
+
+      const canManage = myIsOwner || myActorRank >= 200;
+      if (cdMembershipBtn) {
+        if (myIsOwner) {
+          cdMembershipBtn.textContent = 'Owner';
+          cdMembershipBtn.disabled = true;
+          cdMembershipBtn.title = 'Group owners cannot leave their own group.';
+        } else if (myActorRank >= 0) {
+          cdMembershipBtn.textContent = 'Leave';
+          cdMembershipBtn.disabled = false;
+          cdMembershipBtn.title = 'Leave this community';
+          cdMembershipBtn.classList.remove('rbx-btn-primary');
+        } else {
+          cdMembershipBtn.textContent = activeGroup.publicEntryAllowed === false ? 'Invite Only' : 'Join';
+          cdMembershipBtn.disabled = activeGroup.publicEntryAllowed === false;
+          cdMembershipBtn.title =
+            activeGroup.publicEntryAllowed === false
+              ? 'This community does not allow public entry.'
+              : 'Join this community';
+          cdMembershipBtn.classList.add('rbx-btn-primary');
+        }
+      }
+
+      if (cdShoutBox) {
+        const body = activeGroup.shout?.body || '';
+        if (body) {
+          const updated = formatTimestamp(activeGroup.shout?.updated);
+          cdShoutBox.hidden = false;
+          cdShoutBox.innerHTML = `<strong>Shout:</strong> ${escapeHtml(body)}${
+            updated ? ` <span class="comm-muted">(${escapeHtml(updated)})</span>` : ''
+          }`;
+        } else {
+          cdShoutBox.hidden = true;
+          cdShoutBox.textContent = '';
+        }
+      }
+
+      if (cdShoutForm) cdShoutForm.hidden = !canManage;
+      if (cdShoutInput) {
+        cdShoutInput.value = activeGroup.shout?.body || '';
+        if (cdShoutCount) cdShoutCount.textContent = `${cdShoutInput.value.length} / 255`;
+      }
+      if (cdRoleForm) cdRoleForm.hidden = !canManage;
+
+      if (cdWallHint) {
+        cdWallHint.textContent =
+          myActorRank >= 0 ? 'Post a message to the community wall.' : 'Join this community to post on the wall.';
+      }
+      if (cdWallBtn) cdWallBtn.disabled = myActorRank < 0;
+    }
+
+    function setActiveTab(tab: DetailTab): void {
+      activeTab = tab;
+      tabBtns.forEach((btn) => {
+        btn.setAttribute('aria-selected', btn.dataset.tab === tab ? 'true' : 'false');
+      });
+      const panels: Record<DetailTab, HTMLElement | null> = {
+        about: document.getElementById('cd-panel-about'),
+        wall: document.getElementById('cd-panel-wall'),
+        members: document.getElementById('cd-panel-members'),
+        games: document.getElementById('cd-panel-games'),
+      };
+      (Object.keys(panels) as DetailTab[]).forEach((k) => {
+        if (panels[k]) panels[k]!.hidden = k !== tab;
+      });
+      if (activeGroupId > 0) {
+        syncUrl();
+        if (tab === 'wall') void loadWall(activeGroupId);
+        if (tab === 'games') void loadGroupGames(activeGroupId);
+      }
+    }
+
+    async function loadWall(gid: number): Promise<void> {
+      if (!cdWallList) return;
+      const seq = ++wallReqSeq;
+      cdWallList.setAttribute('aria-busy', 'true');
+      try {
+        const res = await GroupsApi.wall(gid);
+        if (seq !== wallReqSeq || gid !== activeGroupId) return;
+        const posts = ((res.data || res.posts || []) as WallPostItem[]);
+        if (!posts.length) {
+          cdWallList.innerHTML = renderEmptyState('No wall posts yet', 'Be the first member to post on this wall.');
+          return;
+        }
+        const canModerate = myIsOwner || myActorRank >= 200;
+        cdWallList.innerHTML = posts
+          .map((p) => {
+            const posterId = Number(p.poster?.userId || 0);
+            const posterName = p.poster?.displayName || p.poster?.username || 'Member';
+            const when = formatTimestamp(p.created ?? p.createdAt);
+            const canDelete = canModerate || (currentUserId > 0 && posterId === currentUserId);
+            return `
+              <div class="comm-post">
+                <div class="comm-post-head">
+                  <span><a class="comm-link" href="/users/${posterId}"><strong>${escapeHtml(posterName)}</strong></a>${
+                    when ? ` &middot; ${escapeHtml(when)}` : ''
+                  }</span>
+                  ${
+                    canDelete
+                      ? `<button type="button" class="rbx-btn rbx-btn-sm" data-delete-post="${p.id}">Delete</button>`
+                      : ''
+                  }
+                </div>
+                <div class="comm-post-body">${escapeHtml(p.body || '')}</div>
+              </div>
+            `;
+          })
+          .join('');
+
+        cdWallList.querySelectorAll<HTMLButtonElement>('[data-delete-post]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const pid = Number(btn.dataset.deletePost || '0');
+            if (!pid || !armConfirm(btn, 'Confirm?')) return;
+            btn.disabled = true;
+            try {
+              await Wave3Api.deleteGroupWallPost(gid, pid);
+              setBanner(cdStatus, 'Wall post deleted.', 'ok');
+              await loadWall(gid);
+            } catch (err) {
+              setBanner(cdStatus, formatApiError(err, 'Could not delete wall post.'), 'error');
+              const retry = getRetryAfterSeconds(err);
+              if (retry > 0) startButtonCooldown(btn, retry);
+              else btn.disabled = false;
+            }
+          });
+        });
+      } catch (err) {
+        cdWallList.innerHTML = renderEmptyState('Wall unavailable', escapeHtml(formatApiError(err, 'Failed to load wall.')));
+      } finally {
+        cdWallList.setAttribute('aria-busy', 'false');
+      }
+    }
+
+    function renderRolesAndMembers(gid: number): void {
+      if (cdMemberRoleFilter) {
+        const currentFilter = cdMemberRoleFilter.value;
+        cdMemberRoleFilter.innerHTML =
+          '<option value="">All Roles</option>' +
+          activeRoles
+            .map((r) => `<option value="${r.id}">${escapeHtml(r.name)} (${r.rank})</option>`)
+            .join('');
+        cdMemberRoleFilter.value = currentFilter;
+      }
+
+      const canManage = myIsOwner || myActorRank >= 200;
+      if (cdRolesList) {
+        if (!activeRoles.length) {
+          cdRolesList.innerHTML = '<div class="comm-muted">No roles loaded.</div>';
+        } else {
+          cdRolesList.innerHTML = activeRoles
+            .map((r) => {
+              const isBuiltin = r.rank === 1 || r.rank === 255;
+              const canEdit = canManage && (r.rank === 255 ? myIsOwner : myIsOwner || myActorRank > r.rank);
+              const canDelete = canManage && !isBuiltin && (myIsOwner || myActorRank > r.rank);
+              return `
+                <div class="comm-role-row" data-role-row="${r.id}">
+                  <div style="flex:1;min-width:180px">
+                    <strong>${escapeHtml(r.name)}</strong>
+                    <span class="rbx-pill" style="margin-left:6px">Rank ${r.rank}</span>
+                    ${r.description ? `<div class="comm-muted">${escapeHtml(r.description)}</div>` : ''}
+                    ${
+                      canEdit
+                        ? `<form data-edit-role-form="${r.id}" hidden style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                            <input type="text" name="name" maxlength="60" class="rbx-input" value="${escapeHtml(r.name)}" placeholder="Role name" required style="width:140px;padding:3px 6px;font-size:12px" />
+                            <input type="text" name="description" maxlength="255" class="rbx-input" value="${escapeHtml(r.description || '')}" placeholder="Description" style="flex:1;min-width:120px;padding:3px 6px;font-size:12px" />
+                            ${
+                              !isBuiltin
+                                ? `<input type="number" name="rank" min="2" max="254" class="rbx-input" value="${r.rank}" required style="width:76px;padding:3px 6px;font-size:12px" />`
+                                : ''
+                            }
+                            <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Save</button>
+                            <button type="button" class="rbx-btn rbx-btn-sm" data-cancel-role="${r.id}">Cancel</button>
+                          </form>`
+                        : ''
+                    }
+                  </div>
+                  <div class="comm-role-controls">
+                    <span class="comm-muted">${r.memberCount ?? 0} members</span>
+                    ${
+                      canEdit
+                        ? `<button type="button" class="rbx-btn rbx-btn-sm" data-edit-role="${r.id}">Edit</button>`
+                        : ''
+                    }
+                    ${
+                      canDelete
+                        ? `<button type="button" class="rbx-btn rbx-btn-sm" data-delete-role="${r.id}">Delete</button>`
+                        : ''
+                    }
+                  </div>
+                </div>
+              `;
+            })
+            .join('');
+
+          cdRolesList.querySelectorAll<HTMLButtonElement>('[data-edit-role]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const rid = btn.dataset.editRole || '';
+              const form = cdRolesList.querySelector<HTMLFormElement>(`[data-edit-role-form="${rid}"]`);
+              if (form) form.hidden = !form.hidden;
+            });
+          });
+
+          cdRolesList.querySelectorAll<HTMLButtonElement>('[data-cancel-role]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const rid = btn.dataset.cancelRole || '';
+              const form = cdRolesList.querySelector<HTMLFormElement>(`[data-edit-role-form="${rid}"]`);
+              if (form) form.hidden = true;
+            });
+          });
+
+          cdRolesList.querySelectorAll<HTMLFormElement>('[data-edit-role-form]').forEach((form) => {
+            form.addEventListener('submit', async (e) => {
+              e.preventDefault();
+              const rid = Number(form.dataset.editRoleForm || '0');
+              if (!rid) return;
+              const fd = new FormData(form);
+              const name = String(fd.get('name') || '').trim();
+              const description = String(fd.get('description') || '').trim();
+              const payload: { name: string; description: string; rank?: number } = { name, description };
+              const rankVal = fd.get('rank');
+              if (rankVal !== null && String(rankVal).trim() !== '') {
+                const parsed = Number(rankVal);
+                if (!Number.isInteger(parsed) || parsed < 2 || parsed > 254) {
+                  setBanner(cdStatus, 'Custom role rank must be an integer between 2 and 254.', 'error');
+                  return;
+                }
+                payload.rank = parsed;
+              }
+              const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+              if (submitBtn) submitBtn.disabled = true;
+              try {
+                await apiFetch(`/roblox/groups/${encodeURIComponent(String(gid))}/roles/${rid}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify(payload),
+                });
+                setBanner(cdStatus, 'Role updated.', 'ok');
+                await loadRolesAndMembers(gid, cdMemberRoleFilter?.value || '');
+              } catch (err) {
+                setBanner(cdStatus, formatApiError(err, 'Could not update role.'), 'error');
+                const retry = getRetryAfterSeconds(err);
+                if (retry > 0) startButtonCooldown(submitBtn, retry);
+              } finally {
+                if (submitBtn && !cooldownTimers.has(submitBtn)) submitBtn.disabled = false;
+              }
+            });
+          });
+
+          cdRolesList.querySelectorAll<HTMLButtonElement>('[data-delete-role]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const rid = Number(btn.dataset.deleteRole || '0');
+              if (!rid || !armConfirm(btn, 'Confirm?')) return;
+              btn.disabled = true;
+              try {
+                await apiFetch(`/roblox/groups/${encodeURIComponent(String(gid))}/roles/${rid}`, {
+                  method: 'DELETE',
+                });
+                setBanner(cdStatus, 'Role deleted; members reassigned to Member.', 'ok');
+                await loadRolesAndMembers(gid, cdMemberRoleFilter?.value || '');
+              } catch (err) {
+                setBanner(cdStatus, formatApiError(err, 'Could not delete role.'), 'error');
+                const retry = getRetryAfterSeconds(err);
+                if (retry > 0) startButtonCooldown(btn, retry);
+                else btn.disabled = false;
+              }
+            });
+          });
+        }
+      }
+
+      if (cdMembersList) {
+        const mq = (cdMemberSearch?.value || '').trim().toLowerCase();
+        const members = activeMembers
+          .map(normalizeMember)
+          .filter((m) => !mq || m.username.toLowerCase().includes(mq) || m.displayName.toLowerCase().includes(mq));
+        if (!members.length) {
+          cdMembersList.innerHTML = renderEmptyState('No members found', 'Try a different role or name filter.');
+          return;
+        }
+        cdMembersList.innerHTML = members
+          .map((m) => {
+            const isTargetOwner = m.userId === Number(activeGroup?.owner?.userId || 0);
+            const canEditMember = canManage && !isTargetOwner && (myIsOwner || myActorRank > m.rank);
+            const assignableRoles = activeRoles.filter(
+              (r) => r.rank < 255 && (myIsOwner || r.rank < myActorRank),
+            );
+            const roleSelect =
+              canEditMember && assignableRoles.length > 0
+                ? `<select class="rbx-input" data-member-role-select="${m.userId}" aria-label="Role for ${escapeHtml(m.username)}" style="width:auto;padding:3px 6px;font-size:12px">
+                    ${assignableRoles
+                      .map(
+                        (r) =>
+                          `<option value="${r.id}"${r.id === m.roleId ? ' selected' : ''}>${escapeHtml(r.name)} (${r.rank})</option>`,
+                      )
+                      .join('')}
+                  </select>`
+                : `<span class="rbx-pill">${escapeHtml(m.roleName)} (${m.rank})</span>`;
+            const ownerBadge = isTargetOwner ? '<span class="rbx-pill" style="margin-left:6px">Owner</span>' : '';
+            const exileBtn = canEditMember
+              ? `<button type="button" class="rbx-btn rbx-btn-sm" data-exile-member="${m.userId}">Exile</button>`
+              : '';
+            const avatarHtml = m.thumbnail
+              ? `<img src="${escapeHtml(m.thumbnail)}" alt="${escapeHtml(m.displayName)}" loading="lazy" />`
+              : escapeHtml(initialLetter(m.displayName || m.username));
+            return `
+              <div class="comm-member-row">
+                <div class="comm-member-identity">
+                  <div class="comm-member-avatar">${avatarHtml}</div>
+                  <div>
+                    <a class="comm-link" href="/users/${m.userId}"><strong>${escapeHtml(m.displayName)}</strong></a>
+                    <span class="comm-muted">@${escapeHtml(m.username)}</span>
+                    ${ownerBadge}
+                  </div>
+                </div>
+                <div class="comm-member-controls">
+                  ${roleSelect}
+                  ${exileBtn}
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        cdMembersList.querySelectorAll<HTMLSelectElement>('[data-member-role-select]').forEach((sel) => {
+          sel.addEventListener('change', async () => {
+            const uid = Number(sel.dataset.memberRoleSelect || '0');
+            const rid = Number(sel.value || '0');
+            if (!uid || !rid) return;
+            sel.disabled = true;
+            try {
+              await apiFetch(`/roblox/groups/${encodeURIComponent(String(gid))}/members/${uid}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ roleId: rid }),
+              });
+              setBanner(cdStatus, 'Member role updated.', 'ok');
+              await loadRolesAndMembers(gid, cdMemberRoleFilter?.value || '');
+            } catch (err) {
+              setBanner(cdStatus, formatApiError(err, 'Could not update member role.'), 'error');
+              await loadRolesAndMembers(gid, cdMemberRoleFilter?.value || '');
+            } finally {
+              sel.disabled = false;
+            }
+          });
+        });
+
+        cdMembersList.querySelectorAll<HTMLButtonElement>('[data-exile-member]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const uid = Number(btn.dataset.exileMember || '0');
+            if (!uid || !armConfirm(btn, 'Confirm?')) return;
+            btn.disabled = true;
+            try {
+              await apiFetch(`/roblox/groups/${encodeURIComponent(String(gid))}/members/${uid}`, {
+                method: 'DELETE',
+              });
+              setBanner(cdStatus, 'Member removed from community.', 'ok');
+              await loadRolesAndMembers(gid, cdMemberRoleFilter?.value || '');
+              await refreshActiveDetail(gid);
+            } catch (err) {
+              setBanner(cdStatus, formatApiError(err, 'Could not exile member.'), 'error');
+              const retry = getRetryAfterSeconds(err);
+              if (retry > 0) startButtonCooldown(btn, retry);
+              else btn.disabled = false;
+            }
+          });
+        });
+      }
+    }
+
+    async function loadRolesAndMembers(gid: number, roleIdFilter = ''): Promise<void> {
+      const seq = ++membersReqSeq;
+      if (cdMembersList) cdMembersList.setAttribute('aria-busy', 'true');
+      try {
+        const qs = roleIdFilter ? `?roleId=${encodeURIComponent(roleIdFilter)}` : '';
+        const [rolesRes, membersRes] = await Promise.all([
+          GroupsApi.roles(gid),
+          apiFetch<{ data?: MemberItem[]; members?: MemberItem[] }>(
+            `/roblox/groups/${encodeURIComponent(String(gid))}/members${qs}`,
+          ),
+        ]);
+        if (seq !== membersReqSeq || gid !== activeGroupId) return;
+        activeRoles = (rolesRes.roles || rolesRes.data || []) as RoleItem[];
+        activeMembers = (membersRes.data || membersRes.members || []) as MemberItem[];
+        updateDetailHeaderUI();
+        renderRolesAndMembers(gid);
+      } catch (err) {
+        if (cdMembersList) {
+          cdMembersList.innerHTML = renderEmptyState(
+            'Members unavailable',
+            escapeHtml(formatApiError(err, 'Failed to load members.')),
+          );
+        }
+      } finally {
+        if (cdMembersList) cdMembersList.setAttribute('aria-busy', 'false');
+      }
+    }
+
+    async function loadGroupGames(gid: number): Promise<void> {
+      if (!cdGamesList) return;
+      const seq = ++gamesReqSeq;
+      cdGamesList.setAttribute('aria-busy', 'true');
+      try {
+        const res = await CatalogApi.listEntries({ group_id: gid, limit: 24 });
+        if (seq !== gamesReqSeq || gid !== activeGroupId) return;
+        const entries = (res.entries || []) as CatalogEntry[];
+        if (!entries.length) {
+          cdGamesList.innerHTML = renderEmptyState(
+            'No community experiences',
+            'This community has not published any experiences yet.',
+          );
+          return;
+        }
+        cdGamesList.innerHTML = `<div class="comm-games-grid">${entries
+          .map((entry) => renderGameCardHtml(entry, false))
+          .join('')}</div>`;
+      } catch (err) {
+        cdGamesList.innerHTML = renderEmptyState(
+          'Experiences unavailable',
+          escapeHtml(formatApiError(err, 'Could not load community experiences.')),
+        );
+      } finally {
+        cdGamesList.setAttribute('aria-busy', 'false');
+      }
+    }
+
+    async function refreshActiveDetail(gid: number): Promise<void> {
+      const detail = (await GroupsApi.detail(gid)) as GroupDetailItem;
+      activeGroup = detail;
+      const idx = allGroups.findIndex((g) => g.id === gid);
+      if (idx >= 0) allGroups[idx] = { ...allGroups[idx], ...detail };
+      updateDetailHeaderUI();
+      renderGroupList();
+    }
+
+    async function openGroupDetail(gid: number): Promise<void> {
+      const seq = ++detailReqSeq;
+      activeGroupId = gid;
+      syncUrl();
+      setBanner(cdStatus, '');
+      if (detailEl) detailEl.hidden = false;
+      renderGroupList();
+      try {
+        const detail = (await GroupsApi.detail(gid)) as GroupDetailItem;
+        if (seq !== detailReqSeq || gid !== activeGroupId) return;
+        activeGroup = detail;
+        await loadRolesAndMembers(gid, '');
+        if (seq !== detailReqSeq || gid !== activeGroupId) return;
+        setActiveTab(activeTab);
+        if (activeTab !== 'wall') void loadWall(gid);
+        detailEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      } catch (err) {
+        if (seq !== detailReqSeq) return;
+        setBanner(cdStatus, formatApiError(err, 'Could not load community details.'), 'error');
+      }
+    }
+
+    cdRefreshBtn?.addEventListener('click', () => {
+      if (activeGroupId > 0) void openGroupDetail(activeGroupId);
+    });
+
+    cdShoutInput?.addEventListener('input', () => {
+      if (cdShoutCount) cdShoutCount.textContent = `${cdShoutInput.value.length} / 255`;
+    });
+
+    cdShoutClearBtn?.addEventListener('click', () => {
+      if (!cdShoutInput) return;
+      cdShoutInput.value = '';
+      if (cdShoutCount) cdShoutCount.textContent = '0 / 255';
+      cdShoutForm?.requestSubmit();
+    });
+
+    cdWallInput?.addEventListener('input', () => {
+      if (cdWallCount) cdWallCount.textContent = `${cdWallInput.value.length} / 500`;
+    });
+
+    cdWallInput?.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        cdWallForm?.requestSubmit();
+      }
+    });
+
+    cdMemberSearch?.addEventListener('input', () => {
+      if (activeGroupId > 0) renderRolesAndMembers(activeGroupId);
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && activeGroupId > 0 && detailEl && !detailEl.hidden) {
+        activeGroupId = 0;
+        activeGroup = null;
+        detailEl.hidden = true;
+        syncUrl();
+        renderGroupList();
+      }
+    });
+
+    cdCloseBtn?.addEventListener('click', () => {
+      activeGroupId = 0;
+      activeGroup = null;
+      if (detailEl) detailEl.hidden = true;
+      syncUrl();
+      renderGroupList();
+    });
+
+    cdMembershipBtn?.addEventListener('click', async () => {
+      if (!activeGroup || myIsOwner) return;
+      const leaving = myActorRank >= 0;
+      cdMembershipBtn.disabled = true;
+      setBanner(cdStatus, '');
+      try {
+        if (leaving) {
+          await GroupsApi.leave(activeGroup.id);
+          setBanner(cdStatus, `Left ${activeGroup.name}.`, 'ok');
+          window.rbxToast?.(`Left ${activeGroup.name}`, 'success');
+        } else {
+          await GroupsApi.join(activeGroup.id);
+          setBanner(cdStatus, `Joined ${activeGroup.name}.`, 'ok');
+          window.rbxToast?.(`Joined ${activeGroup.name}`, 'success');
+        }
+        await refreshActiveDetail(activeGroup.id);
+        await loadRolesAndMembers(activeGroup.id, cdMemberRoleFilter?.value || '');
+      } catch (err) {
+        setBanner(cdStatus, formatApiError(err, leaving ? 'Could not leave group.' : 'Could not join group.'), 'error');
+        const retry = getRetryAfterSeconds(err);
+        if (retry > 0) startButtonCooldown(cdMembershipBtn, retry);
+        else cdMembershipBtn.disabled = false;
+      }
+    });
+
+    cdShoutForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!activeGroup || !cdShoutInput) return;
+      const message = cdShoutInput.value.trim();
+      if (cdShoutBtn) cdShoutBtn.disabled = true;
+      setBanner(cdStatus, '');
+      try {
+        await GroupsApi.setShout(activeGroup.id, message);
+        setBanner(cdStatus, message ? 'Group shout updated.' : 'Group shout cleared.', 'ok');
+        await refreshActiveDetail(activeGroup.id);
+      } catch (err) {
+        setBanner(cdStatus, formatApiError(err, 'Could not update shout.'), 'error');
+        const retry = getRetryAfterSeconds(err);
+        if (retry > 0) startButtonCooldown(cdShoutBtn, retry);
+      } finally {
+        if (cdShoutBtn && !cooldownTimers.has(cdShoutBtn)) cdShoutBtn.disabled = false;
+      }
+    });
+
+    cdWallForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!activeGroup || !cdWallInput) return;
+      const body = cdWallInput.value.trim();
+      if (!body) return;
+      if (cdWallBtn) cdWallBtn.disabled = true;
+      setBanner(cdStatus, '');
+      try {
+        await GroupsApi.postWall(activeGroup.id, body);
+        cdWallInput.value = '';
+        if (cdWallCount) cdWallCount.textContent = '0 / 500';
+        setBanner(cdStatus, 'Wall post published.', 'ok');
+        await loadWall(activeGroup.id);
+      } catch (err) {
+        setBanner(cdStatus, formatApiError(err, 'Could not post to wall.'), 'error');
+        const retry = getRetryAfterSeconds(err);
+        if (retry > 0) startButtonCooldown(cdWallBtn, retry);
+      } finally {
+        if (cdWallBtn && !cooldownTimers.has(cdWallBtn)) cdWallBtn.disabled = myActorRank < 0;
+      }
+    });
+
+    cdMemberRoleFilter?.addEventListener('change', () => {
+      if (!activeGroup) return;
+      void loadRolesAndMembers(activeGroup.id, cdMemberRoleFilter.value);
+    });
+
+    cdRoleForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!activeGroup || !cdRoleName || !cdRoleRank) return;
+      const name = cdRoleName.value.trim();
+      const description = (cdRoleDesc?.value || '').trim();
+      const rank = Number(cdRoleRank.value);
+      if (!name || !Number.isInteger(rank) || rank < 2 || rank > 254) {
+        setBanner(cdStatus, 'Role name and integer rank between 2 and 254 are required.', 'error');
+        return;
+      }
+      if (cdRoleCreateBtn) cdRoleCreateBtn.disabled = true;
+      setBanner(cdStatus, '');
+      try {
+        await apiFetch(`/roblox/groups/${encodeURIComponent(String(activeGroup.id))}/roles`, {
+          method: 'POST',
+          body: JSON.stringify({ name, description, rank }),
+        });
+        cdRoleName.value = '';
+        if (cdRoleDesc) cdRoleDesc.value = '';
+        cdRoleRank.value = '';
+        setBanner(cdStatus, `Role "${name}" (rank ${rank}) created.`, 'ok');
+        await loadRolesAndMembers(activeGroup.id, cdMemberRoleFilter?.value || '');
+      } catch (err) {
+        setBanner(cdStatus, formatApiError(err, 'Could not create role.'), 'error');
+        const retry = getRetryAfterSeconds(err);
+        if (retry > 0) startButtonCooldown(cdRoleCreateBtn, retry);
+      } finally {
+        if (cdRoleCreateBtn && !cooldownTimers.has(cdRoleCreateBtn)) cdRoleCreateBtn.disabled = false;
+      }
+    });
+
+    tabBtns.forEach((btn, idx) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.tab as DetailTab | undefined;
+        if (tab) setActiveTab(tab);
+      });
+      btn.addEventListener('keydown', (e) => {
+        let next = -1;
+        if (e.key === 'ArrowRight') next = (idx + 1) % tabBtns.length;
+        else if (e.key === 'ArrowLeft') next = (idx - 1 + tabBtns.length) % tabBtns.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabBtns.length - 1;
+        if (next >= 0) {
+          e.preventDefault();
+          tabBtns[next].focus();
+          const tab = tabBtns[next].dataset.tab as DetailTab | undefined;
+          if (tab) setActiveTab(tab);
+        }
+      });
+    });
+
+    filterBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = (btn.dataset.filter || 'all') as PrivacyFilter;
+        filterMode = mode;
+        filterBtns.forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
+        renderGroupList();
+      });
+    });
+
+    sortEl?.addEventListener('change', () => {
+      sortMode = (sortEl.value || 'newest') as SortMode;
+      renderGroupList();
+    });
+
     document.getElementById('comm-search-btn')?.addEventListener('click', () => {
-      const q = (searchEl?.value || '').trim();
-      const url = new URL(window.location.href);
-      if (q) url.searchParams.set('q', q);
-      else url.searchParams.delete('q');
-      window.history.replaceState({}, '', url.toString());
+      syncUrl();
       void loadGroups();
     });
     clearBtn?.addEventListener('click', () => {
       if (searchEl) searchEl.value = '';
-      const url = new URL(window.location.href);
-      url.searchParams.delete('q');
-      window.history.replaceState({}, '', url.toString());
+      syncUrl();
       void loadGroups();
     });
     searchEl?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        document.getElementById('comm-search-btn')?.click();
+        syncUrl();
+        void loadGroups();
       }
     });
 
-    const createForm = document.getElementById('comm-create-form') as HTMLFormElement | null;
-    const createBtn = document.getElementById('comm-create-btn') as HTMLButtonElement | null;
+    descEl?.addEventListener('input', () => {
+      if (descCountEl) descCountEl.textContent = `${descEl.value.length} / 500`;
+    });
+
     createForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(createForm);
       const name = String(fd.get('name') || '').trim();
       const description = String(fd.get('description') || '').trim();
       const emblemUrl = String(fd.get('emblemUrl') || '').trim();
+      setBanner(createStatus, '');
+      if (name.length < 3) {
+        setBanner(createStatus, 'Community name must be at least 3 characters.', 'error');
+        return;
+      }
+      if (emblemUrl && !safeEmblemUrl(emblemUrl)) {
+        setBanner(createStatus, 'Emblem URL must start with https://, http://, or a single /.', 'error');
+        return;
+      }
       if (createBtn) createBtn.disabled = true;
       try {
         const res = await apiFetch<{ id: number; ok: boolean }>('/roblox/groups', {
           method: 'POST',
           body: JSON.stringify({ name, description, emblemUrl }),
         });
+        createForm.reset();
+        if (descCountEl) descCountEl.textContent = '0 / 500';
+        setBanner(createStatus, 'Community created!', 'ok');
         window.rbxToast?.('Community created!', 'success');
-        window.location.href = `/groups/${res.id}`;
+        await loadGroups();
+        if (res.id > 0) await openGroupDetail(res.id);
       } catch (err) {
-        window.rbxToast?.(err instanceof Error ? err.message : 'Create failed (sign in required)', 'error');
+        const msg = formatApiError(err, 'Create failed (sign in required).');
+        setBanner(createStatus, msg, 'error');
+        window.rbxToast?.(msg, 'error');
+        const retry = getRetryAfterSeconds(err);
+        if (retry > 0) startButtonCooldown(createBtn, retry);
       } finally {
-        if (createBtn) createBtn.disabled = false;
+        if (createBtn && !cooldownTimers.has(createBtn)) createBtn.disabled = false;
       }
     });
 
-    void loadGroups();
+    async function boot(): Promise<void> {
+      try {
+        const sess = await AccountApi.getSession();
+        currentUserId = Number(sess.accountId || sess.userId || 0);
+      } catch {
+        currentUserId = 0;
+      }
+      await loadGroups();
+      if (initGroup > 0) await openGroupDetail(initGroup);
+    }
+
+    void boot();
   </script>
 </Shell>

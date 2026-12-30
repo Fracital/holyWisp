@@ -2339,6 +2339,31 @@ do
             _firePropChanged(self, 'Position')
           end
           return
+        elseif k == 'Parent' then
+          local oldParent = rawget(self, '_parent')
+          if oldParent ~= v and type(oldParent) == 'table' then
+            local anc = oldParent
+            local depth = 0
+            while type(anc) == 'table' and depth < 64 do
+              depth = depth + 1
+              local drSig = rawget(anc, 'DescendantRemoving')
+              if drSig ~= nil then _fireSignal(drSig, self) end
+              anc = rawget(anc, '_parent')
+            end
+          end
+          origInstNewIndex(self, k, v)
+          if oldParent ~= v and type(v) == 'table' then
+            local anc = v
+            local depth = 0
+            while type(anc) == 'table' and depth < 64 do
+              depth = depth + 1
+              local daSig = rawget(anc, 'DescendantAdded')
+              if daSig ~= nil then _fireSignal(daSig, self) end
+              anc = rawget(anc, '_parent')
+            end
+          end
+          _firePropChanged(self, k)
+          return
         end
         origInstNewIndex(self, k, v)
         _firePropChanged(self, k)
@@ -2497,6 +2522,16 @@ do
       Instance.new = function(className, parent)
         local inst = origInstNew(className, parent)
         _wrapBasePartProps(inst)
+        if type(parent) == 'table' then
+          local anc = parent
+          local depth = 0
+          while type(anc) == 'table' and depth < 64 do
+            depth = depth + 1
+            local daSig = rawget(anc, 'DescendantAdded')
+            if daSig ~= nil then _fireSignal(daSig, inst) end
+            anc = rawget(anc, '_parent')
+          end
+        end
         return inst
       end
       if Instance.fromExisting == nil then

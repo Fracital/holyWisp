@@ -17,6 +17,8 @@ const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#FFFFFF" />
+    <link rel="icon" href="/icons/roblox/official/favicon.ico" sizes="any" />
     <title>Roblox Studio (Windows HLE)</title>
     <script is:inline>
       (function () {
@@ -41,8 +43,19 @@ const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
           document.documentElement.dataset.studioTheme = t;
           document.documentElement.style.colorScheme = t;
           window.__vibeStudioTheme = t;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            meta.setAttribute('content', t === 'dark' ? '#2E2E2E' : '#FFFFFF');
+          }
+          var caret = document.querySelector('#studio-loader .st-caret-img');
+          if (caret) {
+            caret.setAttribute('src', '/studio-icons/dropdown_arrow_' + t + '.png');
+          }
         }
         applyTheme(resolveTheme());
+        document.addEventListener('DOMContentLoaded', function () {
+          applyTheme(document.documentElement.dataset.studioTheme || resolveTheme());
+        });
         if (typeof window.matchMedia === 'function') {
           var mq = window.matchMedia('(prefers-color-scheme: dark)');
           var onChange = function () {
@@ -120,6 +133,7 @@ const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
         var u = new URL(window.location.href);
         var queryPlaceId = (u.searchParams.get('placeId') || '').trim();
         var queryTitle = (u.searchParams.get('title') || '').trim();
+        var queryMode = (u.searchParams.get('mode') || u.searchParams.get('playMode') || '').trim();
         var cleanPath = (u.pathname || '/studiowin').replace(/\/+$/, '') || '/studiowin';
         var rel = '';
         if (cleanPath === '/studiowin') {
@@ -194,6 +208,7 @@ const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
           templateIndex: templateIndex,
           initialView: initialView,
           initialPanel: initialPanel,
+          playMode: queryMode || null,
           directPlaceLaunch: directPlaceLaunch
         };
 
@@ -206,6 +221,8 @@ const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
     <link rel="preload" href="/studio-loader/header_glow.png" as="image" />
     <link rel="preload" href="/studio-loader/roblox_studio_letterfrom_logo.png" as="image" />
     <link rel="preload" href="/studio-loader/ThreeBoxLoadingAnimation.gif" as="image" />
+    <link rel="preload" href="/studio-icons/dropdown_arrow_light.png" as="image" />
+    <link rel="preload" href="/studio-icons/dropdown_arrow_dark.png" as="image" />
     <link rel="preload" href="/vibedos-wasm/vibe-surface.wasm" as="fetch" crossorigin />
     <link rel="preload" href="/roblox-studio/auth-snapshot-sidebar-only/studio-auth-sidebar-only.manifest.json" as="fetch" crossorigin />
     <link rel="preload" href="/roblox-studio/manifest.json" as="fetch" crossorigin />
@@ -346,6 +363,11 @@ const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
         background: var(--studio-bg);
         overflow: hidden;
         z-index: 99999;
+        transition: opacity 0.2s ease;
+      }
+      #studio-loader.is-hidden {
+        opacity: 0;
+        pointer-events: none;
       }
       #studio-loader[hidden] {
         display: none !important;
@@ -488,6 +510,89 @@ const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
         text-align: center;
         white-space: nowrap;
       }
+      #studio-status.is-error {
+        color: #c62828;
+      }
+      html[data-studio-theme="dark"] #studio-status.is-error {
+        color: #ff8a80;
+      }
+      .stl-retry-btn {
+        margin-top: 14px;
+        padding: 6px 14px;
+        border: 1px solid #3a75d7;
+        border-radius: 4px;
+        background: #335fff;
+        color: #ffffff;
+        font-family: 'Segoe UI', Arial, sans-serif;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .stl-retry-btn:hover {
+        background: #274fd8;
+      }
+      .stl-retry-btn[hidden] {
+        display: none !important;
+      }
+      #studio-boot-error {
+        position: fixed;
+        right: 12px;
+        bottom: 12px;
+        z-index: 100000;
+        max-width: min(460px, calc(100vw - 24px));
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        padding: 10px 12px;
+        border: 1px solid rgba(198, 40, 40, 0.45);
+        border-radius: 6px;
+        background: #fff5f5;
+        color: #7f1d1d;
+        font-family: 'Segoe UI', Arial, sans-serif;
+        font-size: 12px;
+        line-height: 1.4;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+      }
+      html[data-studio-theme="dark"] #studio-boot-error {
+        background: #2f1f22;
+        color: #fecaca;
+        border-color: rgba(248, 113, 113, 0.45);
+      }
+      #studio-boot-error[hidden] {
+        display: none !important;
+      }
+      #studio-boot-error-msg {
+        flex: 1 1 auto;
+        word-break: break-word;
+      }
+      #studio-boot-error-close {
+        flex: 0 0 auto;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        font-size: 16px;
+        line-height: 1;
+        padding: 0 2px;
+        cursor: pointer;
+        opacity: 0.75;
+      }
+      #studio-boot-error-close:hover {
+        opacity: 1;
+      }
+      .stl-noscript {
+        position: fixed;
+        inset: 0;
+        z-index: 100001;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: var(--studio-bg);
+        color: var(--studio-fg);
+        font-family: 'Segoe UI', Arial, sans-serif;
+        font-size: 14px;
+        text-align: center;
+      }
       #studio-title,
       #studio-progress-track,
       #studio-progress-fill,
@@ -498,11 +603,31 @@ const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
     </style>
   </head>
   <body>
+    <noscript>
+      <div class="stl-noscript">
+        Roblox Studio requires JavaScript and WebAssembly enabled in your browser.
+      </div>
+    </noscript>
     <div id="studio-stage" data-studio-platform="windows"></div>
-    <div id="studio-loader" role="status" aria-live="polite">
+    <div
+      id="studio-loader"
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+      aria-label="Loading Roblox Studio"
+    >
       <div class="qml-loader-menubar" aria-hidden="true">
         <div class="qml-loader-file-btn">FILE</div>
-        <div class="qml-loader-account">Roblox ▾</div>
+        <div class="qml-loader-account">
+          <span>Roblox</span>
+          <img
+            class="st-caret-img"
+            src="/studio-icons/dropdown_arrow_light.png"
+            alt=""
+            width="10"
+            height="10"
+          />
+        </div>
       </div>
       <div class="qml-banner">
         <div class="qml-banner-overlay">
@@ -541,6 +666,9 @@ const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
           height="24"
           decoding="async"
         />
+        <button type="button" class="stl-retry-btn" id="studio-loader-retry" hidden>
+          Retry
+        </button>
         <div class="qml-version-text">Roblox Studio Version 0.578.0.5780566 https://roblox.int.eli.gift</div>
       </div>
       <h1 id="studio-title">Roblox Studio (Windows HLE)</h1>
@@ -553,6 +681,10 @@ const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
         <span aria-hidden="true">/</span>
         <a href="/studiomac">macOS Studio</a>
       </nav>
+    </div>
+    <div id="studio-boot-error" role="alert" hidden>
+      <span id="studio-boot-error-msg"></span>
+      <button type="button" id="studio-boot-error-close" aria-label="Dismiss error">&times;</button>
     </div>
     <script is:inline>
       (function () {
@@ -746,6 +878,10 @@ const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
               .arrayBuffer()
               .then(function (bytes) {
                 window.__vibeStudioDroppedPlace = { name: file.name, bytes: bytes };
+                var wasm = window.__STUDIO_WASM__;
+                if (wasm && typeof wasm.loadPlaceBytes === 'function') {
+                  wasm.loadPlaceBytes(new Uint8Array(bytes), file.name, undefined, true);
+                }
                 window.dispatchEvent(
                   new CustomEvent('vibestudio:drop-place', {
                     detail: { name: file.name, file: file, bytes: bytes }
@@ -794,6 +930,218 @@ const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
           true
         );
 
+        window.__vibeStudioLaunchPlay = function (mode, opts) {
+          var playMode = mode === 'playHere' || mode === 'run' ? mode : 'play';
+          var wasm = window.__STUDIO_WASM__;
+          if (wasm && typeof wasm.launchPlayMode === 'function') {
+            wasm.launchPlayMode(playMode, opts);
+            return true;
+          }
+          var pid = (opts && opts.placeId) || launchPlaceId || '1818';
+          var title = (opts && opts.placeName) || launchTitle || ('Place ' + pid);
+          var src =
+            '/play-frame?placeId=' +
+            encodeURIComponent(pid) +
+            '&placeName=' +
+            encodeURIComponent(title) +
+            '&embed=studio&studioMode=' +
+            encodeURIComponent(playMode);
+          window.location.href = src;
+          return false;
+        };
+
+        var bootStatus = {
+          state: 'booting',
+          subsystems: {
+            hleRuntime: false,
+            wasmUi: false,
+            router: false,
+            luauVm: false,
+            integrator: false
+          },
+          errors: [],
+          startedAt: Date.now(),
+          readyAt: null,
+          disposed: false
+        };
+        window.__STUDIO_BOOT__ = bootStatus;
+
+        var loaderEl = document.getElementById('studio-loader');
+        var loaderStatusEl = document.getElementById('studio-status');
+        var loaderRetryEl = document.getElementById('studio-loader-retry');
+        var errBannerEl = document.getElementById('studio-boot-error');
+        var errMsgEl = document.getElementById('studio-boot-error-msg');
+        var errCloseEl = document.getElementById('studio-boot-error-close');
+
+        function syncThemeChrome() {
+          var t = document.documentElement.dataset.studioTheme === 'dark' ? 'dark' : 'light';
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            meta.setAttribute('content', t === 'dark' ? '#2E2E2E' : '#FFFFFF');
+          }
+          return t;
+        }
+
+        function isLoaderVisible() {
+          return Boolean(
+            loaderEl &&
+              !loaderEl.hasAttribute('hidden') &&
+              !loaderEl.classList.contains('is-hidden')
+          );
+        }
+
+        function showBootError(source, err) {
+          var msg = err instanceof Error ? err.message : String(err || 'Unknown error');
+          if (/^ResizeObserver loop (?:completed|limit exceeded)/i.test(msg)) return;
+          var full = source + ': ' + msg;
+          if (bootStatus.errors.length < 32) {
+            bootStatus.errors.push(full);
+          }
+          if (isLoaderVisible() && source === 'hle-runtime') {
+            bootStatus.state = 'error';
+            if (loaderEl) {
+              loaderEl.setAttribute('role', 'alert');
+              loaderEl.setAttribute('aria-busy', 'false');
+            }
+            if (loaderStatusEl) {
+              loaderStatusEl.textContent = 'Failed to load Roblox Studio: ' + msg;
+              loaderStatusEl.classList.add('is-error');
+            }
+            if (loaderRetryEl) loaderRetryEl.hidden = false;
+            return;
+          }
+          if (errMsgEl && errBannerEl) {
+            errMsgEl.textContent = full;
+            errBannerEl.hidden = false;
+          }
+        }
+
+        function onWindowError(ev) {
+          if (!ev.error && !ev.message) return;
+          var msg = ev.error instanceof Error ? ev.error.message : String(ev.message || '');
+          if (/^ResizeObserver loop (?:completed|limit exceeded)/i.test(msg)) return;
+          if (ev.filename && ev.filename.indexOf(window.location.origin) !== 0) return;
+          showBootError('runtime', ev.error || msg);
+        }
+
+        function onUnhandledRejection(ev) {
+          showBootError('async', ev.reason);
+        }
+
+        function onBannerEscape(ev) {
+          if (ev.key === 'Escape' && errBannerEl && !errBannerEl.hidden) {
+            errBannerEl.hidden = true;
+          }
+        }
+
+        function onPageShow(ev) {
+          if (ev.persisted && bootStatus.disposed) {
+            window.location.reload();
+          }
+        }
+
+        window.addEventListener('error', onWindowError);
+        window.addEventListener('unhandledrejection', onUnhandledRejection);
+        window.addEventListener('pageshow', onPageShow);
+        document.addEventListener('keydown', onBannerEscape);
+
+        if (loaderRetryEl) {
+          loaderRetryEl.addEventListener('click', function () {
+            window.location.reload();
+          });
+        }
+        if (errCloseEl && errBannerEl) {
+          errCloseEl.addEventListener('click', function () {
+            errBannerEl.hidden = true;
+          });
+        }
+
+        var themeObserver = new MutationObserver(function () {
+          var t = syncThemeChrome();
+          if (isLoaderVisible() && loaderEl) {
+            var caret = loaderEl.querySelector('.st-caret-img');
+            if (caret) {
+              var want = '/studio-icons/dropdown_arrow_' + t + '.png';
+              if (caret.getAttribute('src') !== want) {
+                caret.setAttribute('src', want);
+              }
+            }
+          }
+        });
+        themeObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['data-studio-theme']
+        });
+        syncThemeChrome();
+
+        var slowBootTimer = null;
+        function clearSlowBootTimer() {
+          if (slowBootTimer !== null) {
+            window.clearTimeout(slowBootTimer);
+            slowBootTimer = null;
+          }
+        }
+
+        if (isLoaderVisible()) {
+          slowBootTimer = window.setTimeout(function () {
+            slowBootTimer = null;
+            if (!isLoaderVisible() || bootStatus.state !== 'booting') return;
+            if (loaderStatusEl && !loaderStatusEl.classList.contains('is-error')) {
+              loaderStatusEl.textContent = 'Still loading Roblox Studio...';
+            }
+            if (loaderRetryEl) loaderRetryEl.hidden = false;
+          }, 20000);
+        }
+
+        var loaderObserver = new MutationObserver(function () {
+          if (!loaderEl) return;
+          if (!isLoaderVisible()) {
+            clearSlowBootTimer();
+            if (bootStatus.state === 'booting') {
+              bootStatus.state = 'ready';
+              bootStatus.readyAt = Date.now();
+            }
+            loaderEl.setAttribute('aria-busy', 'false');
+            loaderEl.setAttribute('aria-hidden', 'true');
+            loaderObserver.disconnect();
+            return;
+          }
+          if (
+            loaderStatusEl &&
+            /^(?:Failed to load|Error)/i.test(loaderStatusEl.textContent || '')
+          ) {
+            clearSlowBootTimer();
+            bootStatus.state = 'error';
+            loaderEl.setAttribute('role', 'alert');
+            loaderEl.setAttribute('aria-busy', 'false');
+            loaderStatusEl.classList.add('is-error');
+            if (loaderRetryEl) loaderRetryEl.hidden = false;
+          }
+        });
+
+        if (loaderEl) {
+          loaderObserver.observe(loaderEl, {
+            attributes: true,
+            attributeFilter: ['hidden', 'class'],
+            childList: true,
+            subtree: true,
+            characterData: true
+          });
+        }
+
+        window.addEventListener('vibestudio:ready', function () {
+          bootStatus.subsystems.hleRuntime = true;
+          clearSlowBootTimer();
+          if (bootStatus.state === 'booting') {
+            bootStatus.state = 'ready';
+            bootStatus.readyAt = Date.now();
+          }
+          if (loaderEl && !isLoaderVisible()) {
+            loaderEl.setAttribute('aria-busy', 'false');
+            loaderEl.setAttribute('aria-hidden', 'true');
+          }
+        });
+
         var liveChannel = null;
         if (typeof BroadcastChannel === 'function') {
           try {
@@ -809,15 +1157,114 @@ const placeTemplates = STUDIO_PLACE_TEMPLATES.map((t) => ({
           }
         }
 
-        window.addEventListener('pagehide', function () {
-          if (liveChannel) {
-            try {
-              liveChannel.close();
-            } catch (_) {}
-            liveChannel = null;
-          }
-        });
+        window.addEventListener(
+          'pagehide',
+          function () {
+            bootStatus.disposed = true;
+            clearSlowBootTimer();
+            loaderObserver.disconnect();
+            themeObserver.disconnect();
+            window.removeEventListener('error', onWindowError);
+            window.removeEventListener('unhandledrejection', onUnhandledRejection);
+            document.removeEventListener('keydown', onBannerEscape);
+            if (liveChannel) {
+              try {
+                liveChannel.close();
+              } catch (_) {}
+              liveChannel = null;
+            }
+          },
+          { once: true }
+        );
       })();
+    </script>
+    <script>
+      import { bootLuauVmBridge } from '../lib/luau-vm-bridge';
+      import { bootStudioIntegrator } from '../lib/studio-integrator';
+      import { bootStudioRouter } from '../lib/studio-router';
+
+      type WinBootStatus = {
+        state: 'booting' | 'ready' | 'error';
+        subsystems: {
+          hleRuntime: boolean;
+          wasmUi: boolean;
+          router: boolean;
+          luauVm: boolean;
+          integrator: boolean;
+        };
+        errors: string[];
+        startedAt: number;
+        readyAt: number | null;
+        disposed: boolean;
+      };
+
+      const win = window as unknown as { __STUDIO_BOOT__?: WinBootStatus };
+      const bootStatus = win.__STUDIO_BOOT__;
+
+      function recordSubsystemError(source: string, err: unknown): void {
+        const msg = err instanceof Error ? err.message : String(err || 'Unknown error');
+        if (/^ResizeObserver loop (?:completed|limit exceeded)/i.test(msg)) return;
+        const full = `${source}: ${msg}`;
+        if (bootStatus && bootStatus.errors.length < 32) {
+          bootStatus.errors.push(full);
+        }
+        const errBannerEl = document.getElementById('studio-boot-error');
+        const errMsgEl = document.getElementById('studio-boot-error-msg');
+        if (errMsgEl && errBannerEl) {
+          errMsgEl.textContent = full;
+          errBannerEl.hidden = false;
+        }
+      }
+
+      let routerHandle: { destroy?: () => void } | null = null;
+      let integratorHandle: { destroy?: () => void } | null = null;
+      let tornDown = false;
+
+      try {
+        routerHandle = bootStudioRouter({ basePath: '/studiowin', applyInitial: false });
+        if (bootStatus) bootStatus.subsystems.router = true;
+      } catch (err) {
+        recordSubsystemError('studio-router', err);
+      }
+
+      void bootLuauVmBridge()
+        .then(() => {
+          if (bootStatus) bootStatus.subsystems.luauVm = true;
+        })
+        .catch((err) => {
+          recordSubsystemError('luau-vm-bridge', err);
+        });
+
+      void bootStudioIntegrator()
+        .then((handle) => {
+          if (tornDown) {
+            try {
+              handle?.destroy?.();
+            } catch {}
+            return;
+          }
+          integratorHandle = handle;
+          if (bootStatus) bootStatus.subsystems.integrator = true;
+        })
+        .catch((err) => {
+          recordSubsystemError('studio-integrator', err);
+        });
+
+      window.addEventListener(
+        'pagehide',
+        () => {
+          tornDown = true;
+          try {
+            integratorHandle?.destroy?.();
+          } catch {}
+          try {
+            routerHandle?.destroy?.();
+          } catch {}
+          integratorHandle = null;
+          routerHandle = null;
+        },
+        { once: true },
+      );
     </script>
     <script type="module" src="/vibestudio-runtime/vibestudio-runtime.js?v=20261225-hle2"></script>
   </body>

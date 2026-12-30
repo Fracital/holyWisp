@@ -165,6 +165,44 @@ const FEATURED_GAMES = [
       color: #008a56;
       border-color: rgba(0, 176, 111, 0.35);
     }
+    .pv-badge-playing {
+      background: rgba(59, 130, 246, 0.16);
+      color: #2563eb;
+      border-color: rgba(59, 130, 246, 0.35);
+    }
+    .pv-member-actions {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      justify-content: center;
+      margin-top: 2px;
+    }
+    .pv-settings-bar {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .pv-badge-btn {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.15));
+      background: var(--rbx-surface, #fff);
+      color: var(--rbx-text-secondary, #393b3d);
+      cursor: pointer;
+    }
+    .pv-badge-btn:hover {
+      border-color: #00b06f;
+    }
+    .pv-badge-btn-danger:hover {
+      border-color: #e2231a;
+      color: #c62828;
+    }
     .pv-meter-track {
       width: 100%;
       height: 8px;
@@ -226,6 +264,76 @@ const FEATURED_GAMES = [
     .pv-meta-kv:last-child {
       border-bottom: 0;
     }
+    .pv-code-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.14));
+      background: var(--rbx-bg, #f2f4f5);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      word-break: break-all;
+    }
+    .pv-inline-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--rbx-text-secondary, #393b3d);
+      cursor: pointer;
+    }
+    .pv-status-box {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.12));
+      background: var(--rbx-bg, #f7f7f8);
+      font-size: 12px;
+      color: var(--rbx-text-secondary, #393b3d);
+    }
+    .pv-status-box[data-tone="ok"] {
+      border-color: rgba(0, 176, 111, 0.45);
+      background: rgba(0, 176, 111, 0.1);
+    }
+    .pv-status-box[data-tone="error"] {
+      border-color: rgba(226, 35, 26, 0.4);
+      background: rgba(226, 35, 26, 0.1);
+    }
+    .pv-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .pv-list-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.12));
+      background: var(--rbx-bg, #f7f7f8);
+    }
+    .pv-list-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--rbx-text-primary, #191b1d);
+    }
+    .pv-list-meta {
+      font-size: 11px;
+      color: var(--rbx-text-muted, #656668);
+      margin-top: 2px;
+    }
+    .pv-empty-hint {
+      font-size: 12px;
+      color: var(--rbx-text-muted, #656668);
+      margin-top: 8px;
+    }
   </style>
 
   <div class="rbx-page-header">
@@ -236,7 +344,7 @@ const FEATURED_GAMES = [
       </div>
     </div>
     <div class="pv-row">
-      <span id="pv-conn-pill" class="pv-status-pill" data-status="idle">
+      <span id="pv-conn-pill" class="pv-status-pill" data-status="idle" aria-live="polite">
         <span class="pv-status-dot"></span>
         <span id="pv-conn-label">Voice: Idle</span>
       </span>
@@ -244,12 +352,12 @@ const FEATURED_GAMES = [
     </div>
   </div>
 
-  <div id="pv-error-banner" class="pv-error-banner" hidden>
+  <div id="pv-error-banner" class="pv-error-banner" role="alert" hidden>
     <strong id="pv-error-title">Voice Error:</strong>
     <span id="pv-error-text"></span>
   </div>
 
-  <div id="pv-launch-banner" class="pv-launch-banner" hidden>
+  <div id="pv-launch-banner" class="pv-launch-banner" role="status" aria-live="polite" hidden>
     <div>
       <div style="font-weight:700;font-size:14px">Party Leader Launched a Game</div>
       <div id="pv-launch-banner-text" style="font-size:12px;color:var(--rbx-text-secondary)"></div>
@@ -266,6 +374,10 @@ const FEATURED_GAMES = [
         </p>
         <div class="pv-row" style="margin-top:12px">
           <input id="pv-party-name-input" type="text" class="rbx-input" placeholder="Party name (optional)" style="flex:1;min-width:180px" />
+          <label class="pv-inline-check">
+            <input id="pv-create-open-toggle" type="checkbox" />
+            Open Party
+          </label>
           <button id="pv-create-btn" type="button" class="rbx-btn rbx-btn-primary">Create Party</button>
         </div>
         <div class="pv-row" style="margin-top:10px">
@@ -289,6 +401,18 @@ const FEATURED_GAMES = [
         </div>
 
         <div id="pv-members-grid" class="pv-members-grid"></div>
+
+        <div id="pv-leader-settings" class="pv-settings-bar" hidden>
+          <input id="pv-edit-name-input" type="text" class="rbx-input" placeholder="Rename party" style="flex:1;min-width:140px" />
+          <label class="pv-inline-check">
+            <input id="pv-edit-open-toggle" type="checkbox" />
+            Open Party
+          </label>
+          <input id="pv-edit-max-input" type="number" min="2" max="16" step="1" class="rbx-input" style="width:74px" title="Max members" />
+          <button id="pv-save-settings-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">Save</button>
+          <button id="pv-clear-launch-btn" type="button" class="rbx-btn rbx-btn-sm">Clear Launch</button>
+          <button id="pv-disband-btn" type="button" class="rbx-btn rbx-btn-sm">Disband</button>
+        </div>
       </div>
 
       <div class="pv-card">
@@ -311,6 +435,38 @@ const FEATURED_GAMES = [
           </div>
         </div>
         <div id="pv-audio-sink" hidden aria-hidden="true"></div>
+      </div>
+
+      <div class="pv-card">
+        <h2 class="rbx-section-title" style="margin-top:0">Reserved Server &amp; Share Links</h2>
+        <div style="font-size:12px;color:var(--rbx-text-muted)">
+          Reserve a private server instance for your party and share the access code link so friends can join the exact room.
+        </div>
+        <div class="pv-row" style="margin-top:10px">
+          <input
+            id="pv-reserve-place-input"
+            type="number"
+            min="1"
+            step="1"
+            class="rbx-input"
+            placeholder="Place ID to reserve (e.g. 1818)"
+            style="flex:1;min-width:180px"
+          />
+          <button id="pv-reserve-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">
+            Reserve Server
+          </button>
+        </div>
+        <div id="pv-reserved-box" class="pv-status-box" hidden>
+          <div style="font-weight:700;margin-bottom:6px">Active Reserved Server</div>
+          <div class="pv-code-box">
+            <span id="pv-reserved-code">-</span>
+            <button id="pv-copy-access-btn" type="button" class="rbx-btn rbx-btn-sm">Copy Code</button>
+          </div>
+          <div class="pv-row" style="margin-top:8px">
+            <button id="pv-copy-reserved-link-btn" type="button" class="rbx-btn rbx-btn-sm">Copy Share Link</button>
+            <a id="pv-join-reserved-link" href="/games" class="rbx-btn rbx-btn-primary rbx-btn-sm">Join Reserved Server</a>
+          </div>
+        </div>
       </div>
 
       <div class="pv-card">
@@ -346,9 +502,45 @@ const FEATURED_GAMES = [
           </button>
         </div>
       </div>
+
+      <div class="pv-card">
+        <div class="pv-row" style="justify-content:space-between">
+          <div>
+            <h2 class="rbx-section-title" style="margin:0">Open Parties</h2>
+            <div style="font-size:12px;color:var(--rbx-text-muted)">
+              Browse open parties looking for players and jump straight in.
+            </div>
+          </div>
+          <div class="pv-row">
+            <input
+              id="pv-open-place-filter"
+              type="number"
+              min="1"
+              step="1"
+              class="rbx-input"
+              placeholder="Filter Place ID"
+              style="width:140px"
+            />
+            <button id="pv-refresh-open-btn" type="button" class="rbx-btn rbx-btn-sm">Refresh</button>
+          </div>
+        </div>
+        <div id="pv-open-list" class="pv-list">
+          <div class="pv-empty-hint">Loading open parties...</div>
+        </div>
+      </div>
     </section>
 
     <aside>
+      <div class="pv-card">
+        <div class="pv-row" style="justify-content:space-between;margin-bottom:6px">
+          <h3 class="rbx-section-title" style="margin:0;font-size:15px">Pending Invites</h3>
+          <button id="pv-refresh-invites-btn" type="button" class="rbx-btn rbx-btn-sm">Refresh</button>
+        </div>
+        <div id="pv-invites-list" class="pv-list">
+          <div class="pv-empty-hint">No pending party invites.</div>
+        </div>
+      </div>
+
       <div class="pv-card">
         <h3 class="rbx-section-title" style="margin-top:0;font-size:15px">Invite Friends</h3>
         <form id="pv-invite-form" style="display:flex;flex-direction:column;gap:8px">
@@ -363,6 +555,39 @@ const FEATURED_GAMES = [
           </button>
         </form>
         <div id="pv-invite-feedback" style="font-size:12px;color:var(--rbx-text-muted);margin-top:8px"></div>
+      </div>
+
+      <div class="pv-card">
+        <h3 class="rbx-section-title" style="margin-top:0;font-size:15px">Follow / Play With User</h3>
+        <div style="font-size:12px;color:var(--rbx-text-muted);margin-bottom:8px">
+          Look up a friend's active party or join by party ID or reserved server access code.
+        </div>
+        <form id="pv-follow-form" style="display:flex;flex-direction:column;gap:8px">
+          <input
+            id="pv-follow-user-input"
+            type="number"
+            min="1"
+            step="1"
+            class="rbx-input"
+            placeholder="Target User ID"
+          />
+          <input
+            id="pv-follow-access-input"
+            type="text"
+            class="rbx-input"
+            placeholder="Reserved access code (optional)"
+          />
+          <label class="pv-inline-check">
+            <input id="pv-follow-autojoin" type="checkbox" checked />
+            Auto-join their party if allowed
+          </label>
+          <div class="pv-row">
+            <button id="pv-follow-btn" type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Follow User</button>
+            <button id="pv-play-with-btn" type="button" class="rbx-btn rbx-btn-sm">Play With User</button>
+            <button id="pv-join-party-api-btn" type="button" class="rbx-btn rbx-btn-sm">Join Party</button>
+          </div>
+        </form>
+        <div id="pv-follow-result" class="pv-status-box" hidden></div>
       </div>
 
       <div class="pv-card">
@@ -419,9 +644,70 @@ const FEATURED_GAMES = [
       return { userId: 0, displayName: 'Player' };
     }
 
-    function buildPlayUrl(placeId: number, roomId: string): string {
-      return `/play-frame?placeId=${encodeURIComponent(String(placeId))}&roomId=${encodeURIComponent(roomId)}`;
+    function buildPlayUrl(placeId: number, roomId: string, accessCode?: string | null): string {
+      const params = new URLSearchParams();
+      params.set('placeId', String(placeId));
+      if (roomId) params.set('roomId', roomId);
+      if (accessCode) params.set('accessCode', accessCode);
+      return `/play-frame?${params.toString()}`;
     }
+
+    function buildReservedShareUrl(accessCode: string): string {
+      return `${window.location.origin}/party?accessCode=${encodeURIComponent(accessCode)}`;
+    }
+
+    function authHeaders(extra?: Record<string, string>): Record<string, string> {
+      const headers: Record<string, string> = { Accept: 'application/json', ...(extra || {}) };
+      const u = currentUser();
+      if (u.userId > 0) headers['X-Roblox-User-Id'] = String(u.userId);
+      return headers;
+    }
+
+    interface ServerPartyRaw {
+      partyId?: string;
+      id?: string;
+      name?: string;
+      leaderUserId?: number;
+      placeId?: number;
+      universeId?: number;
+      roomId?: string;
+      reservedServerAccessCode?: string | null;
+      accessCode?: string | null;
+      voiceActive?: boolean;
+      voiceRoomId?: string;
+      isOpen?: boolean;
+      privacy?: string;
+      memberCount?: number;
+      maxMembers?: number;
+      members?: Array<{
+        userId: number;
+        displayName: string;
+        isLeader?: boolean;
+        inVoice?: boolean;
+        voiceMuted?: boolean;
+        voiceDeafened?: boolean;
+      }>;
+      invites?: Array<{
+        userId: number;
+        invitedBy: number;
+        createdAt?: number;
+        expiresAt?: number;
+      }>;
+    }
+
+    interface PresenceEntry {
+      userId: number;
+      userPresenceType: number;
+      lastLocation?: string;
+      placeId?: number | null;
+      gameId?: string | null;
+      reservedServerAccessCode?: string | null;
+      accessCode?: string | null;
+      inVoice?: boolean;
+    }
+
+    let serverParty: ServerPartyRaw | null = null;
+    const presenceMap = new Map<number, PresenceEntry>();
 
     const audioSink = document.getElementById('pv-audio-sink');
     const connPill = document.getElementById('pv-conn-pill');
@@ -455,10 +741,26 @@ const FEATURED_GAMES = [
     const detailPeerId = document.getElementById('pv-detail-peerid');
 
     const partyNameInput = document.getElementById('pv-party-name-input') as HTMLInputElement | null;
+    const createOpenToggle = document.getElementById('pv-create-open-toggle') as HTMLInputElement | null;
     const joinCodeInput = document.getElementById('pv-join-code-input') as HTMLInputElement | null;
     const inviteInput = document.getElementById('pv-invite-input') as HTMLInputElement | null;
     const inviteFeedback = document.getElementById('pv-invite-feedback');
     const customPlaceInput = document.getElementById('pv-custom-place-input') as HTMLInputElement | null;
+    const reservePlaceInput = document.getElementById('pv-reserve-place-input') as HTMLInputElement | null;
+    const reservedBox = document.getElementById('pv-reserved-box');
+    const reservedCodeEl = document.getElementById('pv-reserved-code');
+    const joinReservedLink = document.getElementById('pv-join-reserved-link') as HTMLAnchorElement | null;
+    const followUserInput = document.getElementById('pv-follow-user-input') as HTMLInputElement | null;
+    const followAccessInput = document.getElementById('pv-follow-access-input') as HTMLInputElement | null;
+    const followAutoJoin = document.getElementById('pv-follow-autojoin') as HTMLInputElement | null;
+    const followResult = document.getElementById('pv-follow-result');
+    const invitesList = document.getElementById('pv-invites-list');
+    const openList = document.getElementById('pv-open-list');
+    const openPlaceFilter = document.getElementById('pv-open-place-filter') as HTMLInputElement | null;
+    const leaderSettings = document.getElementById('pv-leader-settings');
+    const editNameInput = document.getElementById('pv-edit-name-input') as HTMLInputElement | null;
+    const editOpenToggle = document.getElementById('pv-edit-open-toggle') as HTMLInputElement | null;
+    const editMaxInput = document.getElementById('pv-edit-max-input') as HTMLInputElement | null;
 
     const statusLabels: Record<PartyVoiceSnapshot['connectionStatus'], string> = {
       idle: 'Idle',
@@ -528,11 +830,45 @@ const FEATURED_GAMES = [
 
         if (state.party.launch && launchBanner && launchBannerText && launchJoinLink) {
           const l = state.party.launch;
-          launchBannerText.textContent = `${l.gameName || `Place ${l.placeId}`} | Room ${l.roomId}`;
-          launchJoinLink.href = buildPlayUrl(l.placeId, l.roomId);
+          const ac = serverParty?.reservedServerAccessCode || serverParty?.accessCode || '';
+          launchBannerText.textContent = `${l.gameName || `Place ${l.placeId}`} | Room ${l.roomId}${ac ? ` | Access ${ac}` : ''}`;
+          launchJoinLink.href = buildPlayUrl(l.placeId, l.roomId, ac || undefined);
           launchBanner.hidden = false;
         } else if (launchBanner) {
           launchBanner.hidden = true;
+        }
+
+        const activeAccess = serverParty?.reservedServerAccessCode || serverParty?.accessCode || '';
+        const activePlace = serverParty?.placeId || state.party.launch?.placeId || 0;
+        const activeRoom = serverParty?.roomId || state.party.launch?.roomId || '';
+        if (reservedBox && reservedCodeEl && joinReservedLink) {
+          if (activeAccess) {
+            reservedCodeEl.textContent = activeAccess;
+            joinReservedLink.href = activePlace > 0
+              ? buildPlayUrl(activePlace, activeRoom, activeAccess)
+              : '/games';
+            reservedBox.hidden = false;
+          } else {
+            reservedBox.hidden = true;
+          }
+        }
+
+        const myUid = currentUser().userId;
+        const leaderUid = serverParty?.leaderUserId || state.party.leaderId || 0;
+        const amLeader = myUid > 0 && leaderUid === myUid;
+        if (leaderSettings) {
+          leaderSettings.hidden = !amLeader;
+          if (amLeader) {
+            if (editNameInput && document.activeElement !== editNameInput) {
+              editNameInput.value = serverParty?.name || state.party.name || '';
+            }
+            if (editOpenToggle && document.activeElement !== editOpenToggle) {
+              editOpenToggle.checked = Boolean(serverParty?.isOpen);
+            }
+            if (editMaxInput && document.activeElement !== editMaxInput) {
+              editMaxInput.value = String(serverParty?.maxMembers || 6);
+            }
+          }
         }
 
         if (membersGrid) {
@@ -540,10 +876,46 @@ const FEATURED_GAMES = [
             membersGrid.innerHTML =
               '<div style="font-size:13px;color:var(--rbx-text-muted)">No members loaded yet.</div>';
           } else {
+            const rawMemberById = new Map<number, { voiceMuted?: boolean; voiceDeafened?: boolean; inVoice?: boolean }>();
+            if (Array.isArray(serverParty?.members)) {
+              for (const rm of serverParty.members) {
+                rawMemberById.set(rm.userId, rm);
+              }
+            }
             membersGrid.innerHTML = state.party.members
               .map((m) => {
                 const avatar = m.avatarUrl || '/thumbs/guest-classic.png';
                 const levelPct = Math.round((m.level || 0) * 100);
+                const rawM = rawMemberById.get(m.userId);
+                const inVoice = m.inVoice || Boolean(rawM?.inVoice);
+                const isMuted = m.muted || Boolean(rawM?.voiceMuted);
+                const isDeafened = Boolean(rawM?.voiceDeafened);
+                const pres = presenceMap.get(m.userId);
+                const presBadge = pres
+                  ? pres.userPresenceType === 2 && pres.placeId
+                    ? `<span class="pv-badge pv-badge-playing">Playing ${escapeHtml(String(pres.placeId))}</span>`
+                    : pres.lastLocation
+                      ? `<span class="pv-badge">${escapeHtml(pres.lastLocation)}</span>`
+                      : ''
+                  : '';
+                const canJoinPres = pres && pres.userPresenceType === 2 && pres.placeId && m.userId !== myUid;
+                const presJoinHref = canJoinPres
+                  ? buildPlayUrl(
+                      pres.placeId!,
+                      pres.gameId || '',
+                      pres.reservedServerAccessCode || pres.accessCode || undefined,
+                    )
+                  : '';
+                const leaderActions =
+                  amLeader && m.userId > 0 && m.userId !== myUid
+                    ? `
+                      <div class="pv-member-actions">
+                        ${inVoice ? `<button type="button" class="pv-badge-btn" data-member-vkick="${escapeHtml(String(m.userId))}">Voice Kick</button>` : ''}
+                        <button type="button" class="pv-badge-btn" data-member-transfer="${escapeHtml(String(m.userId))}">Make Leader</button>
+                        <button type="button" class="pv-badge-btn pv-badge-btn-danger" data-member-kick="${escapeHtml(String(m.userId))}">Kick</button>
+                      </div>
+                    `
+                    : '';
                 return `
                   <div class="pv-member-card" data-speaking="${m.speaking ? 'true' : 'false'}">
                     <div class="pv-avatar-wrap">
@@ -552,22 +924,47 @@ const FEATURED_GAMES = [
                     <div class="pv-member-name">${escapeHtml(m.displayName)}</div>
                     <div class="pv-badge-row">
                       ${m.isLeader ? '<span class="pv-badge pv-badge-leader">Leader</span>' : ''}
-                      ${m.inVoice ? '<span class="pv-badge pv-badge-voice">In Voice</span>' : ''}
-                      ${m.inVoice && m.muted ? '<span class="pv-badge pv-badge-muted">Muted</span>' : ''}
+                      ${inVoice ? '<span class="pv-badge pv-badge-voice">In Voice</span>' : ''}
+                      ${inVoice && isMuted ? '<span class="pv-badge pv-badge-muted">Muted</span>' : ''}
+                      ${inVoice && isDeafened ? '<span class="pv-badge pv-badge-muted">Deafened</span>' : ''}
+                      ${presBadge}
                     </div>
                     <div class="pv-meter-track" title="Speaking level">
                       <div class="pv-meter-fill" style="width:${levelPct}%"></div>
                     </div>
+                    ${canJoinPres ? `<a href="${escapeHtml(presJoinHref)}" class="pv-badge-btn">Join Game</a>` : ''}
+                    ${leaderActions}
                   </div>
                 `;
               })
               .join('');
+
+            membersGrid.querySelectorAll<HTMLButtonElement>('[data-member-kick]').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                const uid = Number(btn.dataset.memberKick || 0);
+                if (uid > 0) void kickMember(uid);
+              });
+            });
+            membersGrid.querySelectorAll<HTMLButtonElement>('[data-member-vkick]').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                const uid = Number(btn.dataset.memberVkick || 0);
+                if (uid > 0) void voiceKickMember(uid);
+              });
+            });
+            membersGrid.querySelectorAll<HTMLButtonElement>('[data-member-transfer]').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                const uid = Number(btn.dataset.memberTransfer || 0);
+                if (uid > 0) void transferLeadership(uid);
+              });
+            });
           }
         }
       } else {
         if (emptyCard) emptyCard.hidden = false;
         if (activeCard) activeCard.hidden = true;
         if (launchBanner) launchBanner.hidden = true;
+        if (reservedBox) reservedBox.hidden = true;
+        if (leaderSettings) leaderSettings.hidden = true;
       }
     }
 
@@ -587,8 +984,34 @@ const FEATURED_GAMES = [
 
     document.getElementById('pv-create-btn')?.addEventListener('click', async () => {
       const name = (partyNameInput?.value || '').trim();
+      const isOpen = Boolean(createOpenToggle?.checked);
+      if (isOpen) {
+        try {
+          const res = await fetch('/roblox/party/create', {
+            method: 'POST',
+            credentials: 'include',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ name: name || undefined, isOpen: true }),
+          });
+          const data = (await res.json()) as { ok?: boolean; error?: string; party?: ServerPartyRaw };
+          if (!res.ok || !data.ok) {
+            toast(`Create party failed: ${data.error || res.status}`, 'error');
+            return;
+          }
+          if (data.party) serverParty = data.party;
+          await Promise.all([client.pollPartyAndPeers(), fetchOpenParties()]);
+          client.startPartyPolling();
+          renderState(client.getState());
+          toast(`Created open party "${data.party?.name || 'Party'}"`, 'success');
+          return;
+        } catch {
+          toast('Network error creating open party.', 'error');
+          return;
+        }
+      }
       const created = await client.createParty(name || undefined);
       if (created) {
+        await Promise.all([fetchServerParty(), fetchOpenParties()]);
         toast(`Created party "${created.name}" (${created.inviteCode})`, 'success');
       }
     });
@@ -601,6 +1024,7 @@ const FEATURED_GAMES = [
       }
       const joined = await client.joinParty(code);
       if (joined) {
+        await Promise.all([fetchServerParty(), fetchInvites(), fetchOpenParties()]);
         toast(`Joined party "${joined.name}"`, 'success');
       }
     });
@@ -608,6 +1032,10 @@ const FEATURED_GAMES = [
     document.getElementById('pv-leave-party-btn')?.addEventListener('click', async () => {
       const left = await client.leaveParty();
       if (left) {
+        serverParty = null;
+        presenceMap.clear();
+        await fetchOpenParties();
+        renderState(client.getState());
         toast('Left party.', 'info');
       }
     });
@@ -642,12 +1070,14 @@ const FEATURED_GAMES = [
 
     muteBtn?.addEventListener('click', async () => {
       const s = client.getState();
-      await client.setMuted(!s.muted);
+      const nextMuted = await client.setMuted(!s.muted);
+      await syncVoiceMuteState(nextMuted, s.deafened);
     });
 
     deafenBtn?.addEventListener('click', () => {
       const s = client.getState();
-      client.setDeafened(!s.deafened);
+      const nextDeafened = client.setDeafened(!s.deafened);
+      void syncVoiceMuteState(nextDeafened ? true : s.muted, nextDeafened);
     });
 
     document.getElementById('pv-invite-form')?.addEventListener('submit', async (ev) => {
@@ -671,6 +1101,547 @@ const FEATURED_GAMES = [
       if (ok && inviteInput) inviteInput.value = '';
     });
 
+    async function fetchServerParty(): Promise<void> {
+      try {
+        const res = await fetch('/roblox/party/me', {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: authHeaders(),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { party?: ServerPartyRaw | null };
+        serverParty = data?.party ?? null;
+        await fetchMemberPresence();
+        renderState(client.getState());
+      } catch {
+        // Best-effort sync with roblox_party.c raw fields.
+      }
+    }
+
+    async function fetchMemberPresence(): Promise<void> {
+      const state = client.getState();
+      const ids = new Set<number>();
+      for (const m of state.party?.members || []) {
+        if (m.userId > 0) ids.add(m.userId);
+      }
+      for (const rm of serverParty?.members || []) {
+        if (rm.userId > 0) ids.add(rm.userId);
+      }
+      if (ids.size === 0) return;
+      try {
+        const res = await fetch('/v1/presence/users', {
+          method: 'POST',
+          credentials: 'include',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ userIds: Array.from(ids) }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { userPresences?: PresenceEntry[] };
+        for (const p of data.userPresences || []) {
+          if (p && typeof p.userId === 'number') presenceMap.set(p.userId, p);
+        }
+      } catch {
+        // Ignore transient presence poll failures.
+      }
+    }
+
+    async function voiceKickMember(targetUserId: number): Promise<void> {
+      const partyId = client.getState().party?.partyId || serverParty?.partyId || '';
+      if (!partyId) return;
+      try {
+        const res = await fetch(`/roblox/party/${encodeURIComponent(partyId)}/voice/kick`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ targetUserId }),
+        });
+        const data = (await res.json()) as { ok?: boolean; error?: string; party?: ServerPartyRaw };
+        if (!res.ok || !data.ok) {
+          toast(`Voice kick failed: ${data.error || res.status}`, 'error');
+          return;
+        }
+        if (data.party) serverParty = data.party;
+        await client.pollPartyAndPeers();
+        renderState(client.getState());
+        toast(`Removed user ${targetUserId} from voice.`, 'info');
+      } catch {
+        toast('Network error kicking member from voice.', 'error');
+      }
+    }
+
+    async function syncVoiceMuteState(muted: boolean, deafened: boolean): Promise<void> {
+      const partyId = client.getState().party?.partyId || serverParty?.partyId || '';
+      if (!partyId) return;
+      try {
+        const res = await fetch(`/roblox/party/${encodeURIComponent(partyId)}/voice/mute`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ muted, deafened }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { party?: ServerPartyRaw };
+        if (data.party) {
+          serverParty = data.party;
+          renderState(client.getState());
+        }
+      } catch {
+        // Best-effort sync with roblox_party.c voice state.
+      }
+    }
+
+    async function kickMember(targetUserId: number): Promise<void> {
+      const partyId = client.getState().party?.partyId || serverParty?.partyId || '';
+      if (!partyId) return;
+      try {
+        const res = await fetch(`/roblox/party/${encodeURIComponent(partyId)}/kick`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ targetUserId }),
+        });
+        const data = (await res.json()) as { ok?: boolean; error?: string; party?: ServerPartyRaw };
+        if (!res.ok || !data.ok) {
+          toast(`Kick failed: ${data.error || res.status}`, 'error');
+          return;
+        }
+        if (data.party) serverParty = data.party;
+        await client.pollPartyAndPeers();
+        renderState(client.getState());
+        toast(`Removed user ${targetUserId} from party.`, 'info');
+      } catch {
+        toast('Network error kicking member.', 'error');
+      }
+    }
+
+    async function transferLeadership(newLeaderUserId: number): Promise<void> {
+      const partyId = client.getState().party?.partyId || serverParty?.partyId || '';
+      if (!partyId) return;
+      try {
+        const res = await fetch(`/roblox/party/${encodeURIComponent(partyId)}/transfer`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ newLeaderUserId }),
+        });
+        const data = (await res.json()) as { ok?: boolean; error?: string; party?: ServerPartyRaw };
+        if (!res.ok || !data.ok) {
+          toast(`Transfer failed: ${data.error || res.status}`, 'error');
+          return;
+        }
+        if (data.party) serverParty = data.party;
+        await client.pollPartyAndPeers();
+        renderState(client.getState());
+        toast(`Transferred leadership to user ${newLeaderUserId}.`, 'success');
+      } catch {
+        toast('Network error transferring leadership.', 'error');
+      }
+    }
+
+    async function updatePartySettings(clearLaunch = false): Promise<void> {
+      const partyId = client.getState().party?.partyId || serverParty?.partyId || '';
+      if (!partyId) return;
+      const body: Record<string, unknown> = {};
+      if (clearLaunch) {
+        body.clearLaunch = true;
+      } else {
+        const name = (editNameInput?.value || '').trim();
+        if (name) body.name = name;
+        if (editOpenToggle) body.isOpen = editOpenToggle.checked;
+        const maxVal = Number(editMaxInput?.value || 0);
+        if (Number.isFinite(maxVal) && maxVal >= 2) body.maxMembers = Math.floor(maxVal);
+      }
+      try {
+        const res = await fetch(`/roblox/party/${encodeURIComponent(partyId)}/update`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(body),
+        });
+        const data = (await res.json()) as { ok?: boolean; error?: string; party?: ServerPartyRaw };
+        if (!res.ok || !data.ok) {
+          toast(`Update failed: ${data.error || res.status}`, 'error');
+          return;
+        }
+        if (data.party) serverParty = data.party;
+        await client.pollPartyAndPeers();
+        await fetchOpenParties();
+        renderState(client.getState());
+        toast(clearLaunch ? 'Cleared active launch.' : 'Party settings updated.', 'success');
+      } catch {
+        toast('Network error updating party settings.', 'error');
+      }
+    }
+
+    async function disbandParty(): Promise<void> {
+      const partyId = client.getState().party?.partyId || serverParty?.partyId || '';
+      if (!partyId) return;
+      try {
+        const res = await fetch(`/roblox/party/${encodeURIComponent(partyId)}/disband`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({}),
+        });
+        const data = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !data.ok) {
+          toast(`Disband failed: ${data.error || res.status}`, 'error');
+          return;
+        }
+        serverParty = null;
+        presenceMap.clear();
+        await client.pollPartyAndPeers();
+        await fetchOpenParties();
+        renderState(client.getState());
+        toast('Party disbanded.', 'info');
+      } catch {
+        toast('Network error disbanding party.', 'error');
+      }
+    }
+
+    document.getElementById('pv-save-settings-btn')?.addEventListener('click', () => {
+      void updatePartySettings(false);
+    });
+
+    document.getElementById('pv-clear-launch-btn')?.addEventListener('click', () => {
+      void updatePartySettings(true);
+    });
+
+    document.getElementById('pv-disband-btn')?.addEventListener('click', () => {
+      void disbandParty();
+    });
+
+    async function reserveServer(): Promise<void> {
+      const state = client.getState();
+      const rawPlace = Number(reservePlaceInput?.value || customPlaceInput?.value || 0);
+      const placeId = Number.isFinite(rawPlace) && rawPlace > 0
+        ? Math.floor(rawPlace)
+        : (serverParty?.placeId || state.party?.launch?.placeId || 1818);
+
+      let partyId = state.party?.partyId || serverParty?.partyId || '';
+      if (!partyId) {
+        const created = await client.createParty(`Reserved ${placeId}`);
+        if (!created) return;
+        partyId = created.partyId;
+      }
+
+      const url = partyId
+        ? `/roblox/party/${encodeURIComponent(partyId)}/reserve-server`
+        : '/roblox/party/reserve-server';
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          credentials: 'include',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ placeId }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          placeId?: number;
+          roomId?: string;
+          reservedServerAccessCode?: string;
+          accessCode?: string;
+        };
+        if (!res.ok || !data.ok) {
+          toast(`Reserve server failed: ${data.error || res.status}`, 'error');
+          return;
+        }
+        const code = data.reservedServerAccessCode || data.accessCode || '';
+        serverParty = {
+          ...(serverParty || {}),
+          partyId,
+          placeId: data.placeId || placeId,
+          roomId: data.roomId || '',
+          reservedServerAccessCode: code,
+          accessCode: code,
+        };
+        await client.pollPartyAndPeers();
+        renderState(client.getState());
+        toast(`Reserved server ready: ${code}`, 'success');
+      } catch {
+        toast('Network error while reserving server.', 'error');
+      }
+    }
+
+    async function runFollowAction(endpoint: 'play-with-user' | 'follow-user' | 'join-party'): Promise<void> {
+      const targetUserId = Number(followUserInput?.value || 0);
+      const accessCode = (followAccessInput?.value || '').trim();
+      const codeInput = (joinCodeInput?.value || '').trim();
+      const autoJoin = Boolean(followAutoJoin?.checked);
+      const payload: Record<string, unknown> = { autoJoin };
+      if (Number.isFinite(targetUserId) && targetUserId > 0) {
+        payload.targetUserId = Math.floor(targetUserId);
+      }
+      if (accessCode) {
+        payload.reservedServerAccessCode = accessCode;
+        payload.accessCode = accessCode;
+      } else if (endpoint === 'join-party' && codeInput) {
+        payload.partyId = codeInput;
+      }
+      if (!payload.targetUserId && !payload.reservedServerAccessCode && !payload.partyId) {
+        if (followResult) {
+          followResult.dataset.tone = 'error';
+          followResult.textContent = 'Enter a Target User ID, Party ID, or reserved access code.';
+          followResult.hidden = false;
+        }
+        return;
+      }
+      try {
+        const res = await fetch(`/roblox/party/${endpoint}`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(payload),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          partyId?: string;
+          placeId?: number;
+          roomId?: string;
+          reservedServerAccessCode?: string | null;
+          accessCode?: string | null;
+          joinedParty?: boolean;
+          voiceActive?: boolean;
+          party?: ServerPartyRaw | null;
+        };
+        if (!res.ok || !data.ok) {
+          if (followResult) {
+            followResult.dataset.tone = 'error';
+            followResult.textContent = `Lookup failed: ${data.error || `HTTP ${res.status}`}`;
+            followResult.hidden = false;
+          }
+          return;
+        }
+        if (data.party) serverParty = data.party;
+        if (data.joinedParty) {
+          await client.pollPartyAndPeers();
+        }
+        const ac = data.reservedServerAccessCode || data.accessCode || '';
+        const placeId = data.placeId || 0;
+        const roomId = data.roomId || '';
+        if (followResult) {
+          followResult.dataset.tone = 'ok';
+          const playHref = placeId > 0 ? buildPlayUrl(placeId, roomId, ac || undefined) : '/games';
+          followResult.innerHTML = `
+            <div><strong>Found Party:</strong> <code>${escapeHtml(data.partyId || '-')}</code></div>
+            <div>Place: <strong>${escapeHtml(String(placeId || '-'))}</strong> | Room: <code>${escapeHtml(roomId || '-')}</code></div>
+            ${ac ? `<div>Access: <code>${escapeHtml(ac)}</code></div>` : ''}
+            <div>${data.joinedParty ? 'Joined party.' : 'Ready to launch.'} ${data.voiceActive ? 'Voice active.' : ''}</div>
+            <div style="margin-top:8px">
+              <a class="rbx-btn rbx-btn-primary rbx-btn-sm" href="${escapeHtml(playHref)}">Join Game Server</a>
+            </div>
+          `;
+          followResult.hidden = false;
+        }
+        renderState(client.getState());
+        toast(data.joinedParty ? 'Joined party and resolved server.' : 'Resolved target server.', 'success');
+      } catch {
+        if (followResult) {
+          followResult.dataset.tone = 'error';
+          followResult.textContent = 'Network error while resolving target party.';
+          followResult.hidden = false;
+        }
+      }
+    }
+
+    interface PendingInviteItem {
+      partyId: string;
+      name: string;
+      leaderUserId: number;
+      invitedBy: number;
+      memberCount: number;
+      maxMembers: number;
+      placeId: number;
+      voiceActive: boolean;
+    }
+
+    async function fetchInvites(): Promise<void> {
+      if (!invitesList) return;
+      try {
+        const res = await fetch('/roblox/party/invites', {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: authHeaders(),
+        });
+        if (res.status === 401) {
+          invitesList.innerHTML = '<div class="pv-empty-hint">Sign in to view party invites.</div>';
+          return;
+        }
+        if (!res.ok) return;
+        const data = (await res.json()) as { invites?: PendingInviteItem[] };
+        const items = Array.isArray(data.invites) ? data.invites : [];
+        if (items.length === 0) {
+          invitesList.innerHTML = '<div class="pv-empty-hint">No pending party invites.</div>';
+          return;
+        }
+        invitesList.innerHTML = items
+          .map((inv) => {
+            const meta = [
+              `${inv.memberCount}/${inv.maxMembers} players`,
+              inv.placeId > 0 ? `Place ${inv.placeId}` : 'In lobby',
+              inv.voiceActive ? 'Voice active' : '',
+            ].filter(Boolean).join(' | ');
+            return `
+              <div class="pv-list-item">
+                <div>
+                  <div class="pv-list-title">${escapeHtml(inv.name || inv.partyId)}</div>
+                  <div class="pv-list-meta">From User ${escapeHtml(String(inv.invitedBy))} | ${escapeHtml(meta)}</div>
+                </div>
+                <div class="pv-row">
+                  <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-invite-accept="${escapeHtml(inv.partyId)}">Accept</button>
+                  <button type="button" class="rbx-btn rbx-btn-sm" data-invite-decline="${escapeHtml(inv.partyId)}">Decline</button>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+        invitesList.querySelectorAll<HTMLButtonElement>('[data-invite-accept]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const pid = btn.dataset.inviteAccept || '';
+            if (!pid) return;
+            const joined = await client.joinParty(pid);
+            if (joined) {
+              toast(`Joined party "${joined.name}".`, 'success');
+              await Promise.all([fetchServerParty(), fetchInvites(), fetchOpenParties()]);
+            }
+          });
+        });
+        invitesList.querySelectorAll<HTMLButtonElement>('[data-invite-decline]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const pid = btn.dataset.inviteDecline || '';
+            if (!pid) return;
+            const dRes = await fetch(`/roblox/party/${encodeURIComponent(pid)}/decline`, {
+              method: 'POST',
+              credentials: 'include',
+              headers: authHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({}),
+            });
+            if (dRes.ok) {
+              toast('Invite declined.', 'info');
+              await fetchInvites();
+            } else {
+              toast(`Could not decline invite (HTTP ${dRes.status}).`, 'error');
+            }
+          });
+        });
+      } catch {
+        // Keep previous invite list on transient errors.
+      }
+    }
+
+    async function fetchOpenParties(): Promise<void> {
+      if (!openList) return;
+      const filterPlace = Number(openPlaceFilter?.value || 0);
+      const qs = Number.isFinite(filterPlace) && filterPlace > 0
+        ? `?placeId=${encodeURIComponent(String(Math.floor(filterPlace)))}`
+        : '';
+      try {
+        const res = await fetch(`/roblox/party/open${qs}`, {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: authHeaders(),
+        });
+        if (!res.ok) {
+          openList.innerHTML = `<div class="pv-empty-hint">Unable to load open parties (HTTP ${res.status}).</div>`;
+          return;
+        }
+        const data = (await res.json()) as { parties?: ServerPartyRaw[] };
+        const items = Array.isArray(data.parties) ? data.parties : [];
+        if (items.length === 0) {
+          openList.innerHTML = '<div class="pv-empty-hint">No open parties available right now.</div>';
+          return;
+        }
+        openList.innerHTML = items
+          .map((p) => {
+            const pid = p.partyId || p.id || '';
+            const count = p.memberCount ?? (Array.isArray(p.members) ? p.members.length : 0);
+            const max = p.maxMembers ?? 6;
+            const meta = [
+              `${count}/${max} players`,
+              p.placeId && p.placeId > 0 ? `Place ${p.placeId}` : 'In lobby',
+              p.voiceActive ? 'Voice active' : '',
+            ].filter(Boolean).join(' | ');
+            return `
+              <div class="pv-list-item">
+                <div>
+                  <div class="pv-list-title">${escapeHtml(p.name || pid)}</div>
+                  <div class="pv-list-meta">Leader ${escapeHtml(String(p.leaderUserId || '-'))} | ${escapeHtml(meta)}</div>
+                </div>
+                <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-open-join="${escapeHtml(pid)}">Join</button>
+              </div>
+            `;
+          })
+          .join('');
+        openList.querySelectorAll<HTMLButtonElement>('[data-open-join]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const pid = btn.dataset.openJoin || '';
+            if (!pid) return;
+            const joined = await client.joinParty(pid);
+            if (joined) {
+              toast(`Joined open party "${joined.name}".`, 'success');
+              await Promise.all([fetchServerParty(), fetchOpenParties()]);
+            }
+          });
+        });
+      } catch {
+        openList.innerHTML = '<div class="pv-empty-hint">Network error loading open parties.</div>';
+      }
+    }
+
+    document.getElementById('pv-refresh-invites-btn')?.addEventListener('click', () => {
+      void fetchInvites();
+    });
+
+    document.getElementById('pv-refresh-open-btn')?.addEventListener('click', () => {
+      void fetchOpenParties();
+    });
+
+    openPlaceFilter?.addEventListener('change', () => {
+      void fetchOpenParties();
+    });
+
+    document.getElementById('pv-reserve-btn')?.addEventListener('click', () => {
+      void reserveServer();
+    });
+
+    document.getElementById('pv-copy-access-btn')?.addEventListener('click', async () => {
+      const code = serverParty?.reservedServerAccessCode || serverParty?.accessCode || '';
+      if (!code) return;
+      try {
+        await navigator.clipboard.writeText(code);
+        toast('Reserved server access code copied.', 'success');
+      } catch {
+        toast(code, 'info');
+      }
+    });
+
+    document.getElementById('pv-copy-reserved-link-btn')?.addEventListener('click', async () => {
+      const code = serverParty?.reservedServerAccessCode || serverParty?.accessCode || '';
+      if (!code) return;
+      const url = buildReservedShareUrl(code);
+      try {
+        await navigator.clipboard.writeText(url);
+        toast('Reserved server share link copied.', 'success');
+      } catch {
+        toast(url, 'info');
+      }
+    });
+
+    document.getElementById('pv-follow-form')?.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      void runFollowAction('follow-user');
+    });
+
+    document.getElementById('pv-play-with-btn')?.addEventListener('click', () => {
+      void runFollowAction('play-with-user');
+    });
+
+    document.getElementById('pv-join-party-api-btn')?.addEventListener('click', () => {
+      void runFollowAction('join-party');
+    });
+
     async function launchGame(placeId: number, gameName?: string): Promise<void> {
       const state = client.getState();
       let party = state.party;
@@ -683,8 +1654,9 @@ const FEATURED_GAMES = [
       }
       const res = await client.launchPartyTogether(party.partyId, placeId, undefined, gameName);
       if (res && res.launch) {
+        const ac = serverParty?.reservedServerAccessCode || serverParty?.accessCode || '';
         toast(`Launching ${gameName || `Place ${placeId}`} in room ${res.launch.roomId}`, 'success');
-        window.location.href = buildPlayUrl(res.launch.placeId, res.launch.roomId);
+        window.location.href = buildPlayUrl(res.launch.placeId, res.launch.roomId, ac || undefined);
       }
     }
 
@@ -708,19 +1680,40 @@ const FEATURED_GAMES = [
     // Initial hydration and URL query param handling.
     renderState(client.getState());
     void (async () => {
-      await client.pollPartyAndPeers();
+      await Promise.all([
+        client.pollPartyAndPeers(),
+        fetchServerParty(),
+        fetchInvites(),
+        fetchOpenParties(),
+      ]);
       client.startPartyPolling();
       const params = new URLSearchParams(window.location.search);
       const code = params.get('code') || params.get('party') || '';
-      if (code && joinCodeInput) {
+      const accessCode = params.get('reservedServerAccessCode') || params.get('accessCode') || '';
+      const followUid = params.get('followUserId') || params.get('targetUserId') || '';
+      if (accessCode && followAccessInput) {
+        followAccessInput.value = accessCode;
+        await runFollowAction('join-party');
+      } else if (followUid && followUserInput) {
+        followUserInput.value = followUid;
+        await runFollowAction('follow-user');
+      } else if (code && joinCodeInput) {
         joinCodeInput.value = code;
         if (!client.getState().party) {
           await client.joinParty(code);
+          await fetchServerParty();
         }
       }
     })();
 
+    const secondaryPollTimer = window.setInterval(() => {
+      void fetchServerParty();
+      void fetchInvites();
+      void fetchOpenParties();
+    }, 6000);
+
     window.addEventListener('beforeunload', () => {
+      window.clearInterval(secondaryPollTimer);
       void client.destroy();
     });
   </script>
