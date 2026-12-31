@@ -633,7 +633,16 @@ static void sni_cache_put_locked(hw_tls_tcp_ctx *ctx, const char *norm_sni, SSL_
 	if (existing) sni_entry_remove_locked(ctx, existing);
 
 	while (ctx->count >= ctx->sni_cache_max && ctx->lru_tail) {
-		sni_entry_remove_locked(ctx, ctx->lru_tail);
+		// Prefer evicting non-pinned dynamic entries (expires_at_ms != 0) so static per-vhost
+		// SNI certs (expires_at_ms == 0) are never pushed out by dynamic SNI/BYOD churn.
+		sni_ctx_entry *victim = ctx->lru_tail;
+		for (sni_ctx_entry *cur = ctx->lru_tail; cur; cur = cur->lru_prev) {
+			if (cur->expires_at_ms != 0) {
+				victim = cur;
+				break;
+			}
+		}
+		sni_entry_remove_locked(ctx, victim);
 	}
 
 	sni_ctx_entry *ne = calloc(1, sizeof(*ne));

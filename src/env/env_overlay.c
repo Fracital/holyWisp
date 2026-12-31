@@ -21,7 +21,9 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
-#define ENV_MANIFEST_MAX_BYTES 65536
+#define ENV_MANIFEST_MAX_BYTES      (16u * 1024u * 1024u)
+#define ENV_MANIFEST_READ_CHUNK     16384u
+#define ENV_MANIFEST_DIFF_MAX_BYTES (1024u * 1024u)
 
 static void set_err(char *err, size_t err_cap, const char *fmt, ...) {
 	if (!err || err_cap == 0) return;
@@ -65,6 +67,34 @@ static int dir_exists(const char *path) {
 	if (!path || !path[0]) return 0;
 	struct stat st;
 	return (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0;
+}
+
+typedef struct env_stat_fp {
+	uint64_t dev;
+	uint64_t ino;
+	int64_t mtim_sec;
+	int64_t mtim_nsec;
+	uint64_t size;
+	uint32_t mode;
+} env_stat_fp;
+
+static int env_stat_fingerprint(const char *path, env_stat_fp *out) {
+	if (!path || !path[0] || !out) return -1;
+	struct stat st;
+	if (lstat(path, &st) != 0) return -1;
+	out->dev = (uint64_t)st.st_dev;
+	out->ino = (uint64_t)st.st_ino;
+	out->mtim_sec = (int64_t)st.st_mtim.tv_sec;
+	out->mtim_nsec = (int64_t)st.st_mtim.tv_nsec;
+	out->size = (uint64_t)st.st_size;
+	out->mode = (uint32_t)st.st_mode;
+	return 0;
+}
+
+static int env_stat_fp_equal(const env_stat_fp *a, const env_stat_fp *b) {
+	if (!a || !b) return 0;
+	return a->dev == b->dev && a->ino == b->ino && a->mtim_sec == b->mtim_sec && a->mtim_nsec == b->mtim_nsec &&
+	       a->size == b->size && a->mode == b->mode;
 }
 
 static int path_is_mounted(const char *mount_point) {
@@ -252,7 +282,7 @@ int hw_env_overlay_snapshot_create(const hw_env_record *rec, const char *snap_na
 		return -1;
 	}
 
-	const char *argv[8] = {"tar", "--zstd", "-cf", snap_path, "-C", rec->upper_dir, ".", NULL};
+	const char *argv[9] = {"tar", "--zstd", "--numeric-owner", "-cf", snap_path, "-C", rec->upper_dir, ".", NULL};
 	if (run_argv(argv, err, err_cap) != 0) return -1;
 
 	char manifest_path[HW_ENV_PATH_MAX];
@@ -263,12 +293,12 @@ int hw_env_overlay_snapshot_create(const hw_env_record *rec, const char *snap_na
 	}
 	if (hw_env_overlay_write_manifest(rec, manifest_path, err, err_cap) != 0) return -1;
 
-	struct stat st;
-	if (stat(snap_path, &st) != 0) {
+	env_stat_fp fp;
+	if (env_stat_fingerprint(snap_path, &fp) != 0) {
 		set_err(err, err_cap, "stat %s failed: %s", snap_path, strerror(errno));
 		return -1;
 	}
-	if (bytes_out) *bytes_out = (uint64_t)st.st_size;
+	if (bytes_out) *bytes_out = fp.size;
 	if (snap_path_out && snap_path_cap > 0) snprintf(snap_path_out, snap_path_cap, "%s", snap_path);
 	return 0;
 }
@@ -296,7 +326,7 @@ int hw_env_overlay_snapshot_restore(const hw_env_record *rec, const char *snap_n
 		return -1;
 	}
 
-	const char *argv[7] = {"tar", "--zstd", "-xf", snap_path, "-C", rec->upper_dir, NULL};
+	const char *argv[9] = {"tar", "--zstd", "--numeric-owner", "-p", "-xf", snap_path, "-C", rec->upper_dir, NULL};
 	return run_argv(argv, err, err_cap);
 }
 
@@ -536,6 +566,81 @@ static int ensure_parent_dir(const char *path, mode_t mode) {
 	return mkdir_p(parent, mode);
 }
 
+static int run_git_diff_readonly(const char *repo_path, hw_buf *out, size_t max_bytes, int *truncated_out) {
+	if (truncated_out) *truncated_out = 0;
+	if (!repo_path || !repo_path[0] || !out) return -1;
+
+	char git_dot[HW_ENV_PATH_MAX + 16];
+	int gn = snprintf(git_dot, sizeof(git_dot), "%s/.git", repo_path);
+	if (gn < 0 || (size_t)gn >= sizeof(git_dot)) return -1;
+	struct stat st;
+	if (lstat(git_dot, &st) != 0) return -1;
+
+	int pfd[2];
+	if (pipe(pfd) != 0) return -1;
+	(void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
+
+	pid_t pid = fork();
+	if (pid < 0) {
+		close(pfd[0]);
+		close(pfd[1]);
+		return -1;
+	}
+	if (pid == 0) {
+		int devnull = open("/dev/null", O_RDONLY);
+		if (devnull >= 0) {
+			dup2(devnull, STDIN_FILENO);
+			close(devnull);
+		}
+		int devnull_w = open("/dev/null", O_WRONLY);
+		if (devnull_w >= 0) {
+			dup2(devnull_w, STDERR_FILENO);
+			close(devnull_w);
+		}
+		dup2(pfd[1], STDOUT_FILENO);
+		close(pfd[0]);
+		close(pfd[1]);
+		(void)setenv("GIT_OPTIONAL_LOCKS", "0", 1);
+		const char *argv[] = {"git", "--no-optional-locks", "-C", repo_path, "diff", "--binary", "--full-index", NULL};
+		execvp(argv[0], (char *const *)(uintptr_t)argv);
+		_exit(127);
+	}
+
+	close(pfd[1]);
+	uint8_t chunk[ENV_MANIFEST_READ_CHUNK];
+	int truncated = 0;
+	for (;;) {
+		ssize_t r = read(pfd[0], chunk, sizeof(chunk));
+		if (r < 0) {
+			if (errno == EINTR) continue;
+			break;
+		}
+		if (r == 0) break;
+		size_t avail = hw_buf_avail(out);
+		if (avail < max_bytes) {
+			size_t room = max_bytes - avail;
+			size_t take = (size_t)r < room ? (size_t)r : room;
+			if (hw_buf_append(out, chunk, take) != 0) {
+				truncated = 1;
+			} else if (take < (size_t)r) {
+				truncated = 1;
+			}
+		} else {
+			truncated = 1;
+		}
+	}
+	close(pfd[0]);
+
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0) {
+		if (errno != EINTR) return -1;
+	}
+	if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0)) return -1;
+	if (truncated_out) *truncated_out = truncated;
+	return 0;
+}
+
 int hw_env_overlay_write_manifest(const hw_env_record *rec, const char *manifest_path, char *err, size_t err_cap) {
 	if (!rec || !manifest_path || !manifest_path[0]) {
 		set_err(err, err_cap, "invalid manifest arguments");
@@ -551,6 +656,23 @@ int hw_env_overlay_write_manifest(const hw_env_record *rec, const char *manifest
 	char commit[128];
 	read_git_head_info(rec->repo_path, branch, sizeof(branch), commit, sizeof(commit));
 
+	hw_buf diff_buf;
+	hw_buf_init(&diff_buf);
+	int diff_ok = 0;
+	int diff_truncated = 0;
+	int diff_changed = 0;
+	if (rec->repo_path[0]) {
+		env_stat_fp fp_before;
+		env_stat_fp fp_after;
+		int have_before = (env_stat_fingerprint(rec->repo_path, &fp_before) == 0);
+		if (run_git_diff_readonly(rec->repo_path, &diff_buf, ENV_MANIFEST_DIFF_MAX_BYTES, &diff_truncated) == 0) {
+			diff_ok = 1;
+		}
+		if (have_before && env_stat_fingerprint(rec->repo_path, &fp_after) == 0 && !env_stat_fp_equal(&fp_before, &fp_after)) {
+			diff_changed = 1;
+		}
+	}
+
 	hw_buf buf;
 	hw_buf_init(&buf);
 	(void)hw_buf_append_u8(&buf, '{');
@@ -562,6 +684,14 @@ int hw_env_overlay_write_manifest(const hw_env_record *rec, const char *manifest
 	json_kv_str(&buf, "repoPath", rec->repo_path, 1);
 	json_kv_str(&buf, "branch", branch, 1);
 	json_kv_str(&buf, "commit", commit, 1);
+	if (diff_ok) {
+		size_t dlen = hw_buf_avail(&diff_buf);
+		json_kv_i64(&buf, "dirty", (dlen > 0 || diff_truncated) ? 1 : 0, 1);
+		json_kv_i64(&buf, "diffBytes", (int64_t)dlen, 1);
+		json_kv_i64(&buf, "diffTruncated", diff_truncated ? 1 : 0, 1);
+		if (diff_changed) json_kv_i64(&buf, "repoChangedDuringRead", 1, 1);
+	}
+	hw_buf_free(&diff_buf);
 	json_kv_str(&buf, "toolchain", rec->toolchain, 1);
 	json_kv_str(&buf, "os", rec->os, 1);
 	json_kv_str(&buf, "arch", rec->arch, 1);
@@ -692,14 +822,16 @@ int hw_env_export_bundle(const hw_env_record *rec, const char *out_tar_zst, uint
 			memcpy(parent_dir, upper_clean, plen);
 			parent_dir[plen] = '\0';
 		}
-		const char *argv[11] = {
-		    "tar", "--zstd", "-cf", out_tar_zst, "-C", stage_dir, "env-manifest.json", "-C", parent_dir, "upper", NULL,
+		const char *argv[12] = {
+		    "tar",       "--zstd",  "--numeric-owner",   "-cf",  out_tar_zst, "-C",
+		    stage_dir,   "env-manifest.json", "-C", parent_dir, "upper",     NULL,
 		};
 		rc = run_argv(argv, err, err_cap);
 	} else {
-		const char *argv[12] = {
+		const char *argv[13] = {
 		    "tar",
 		    "--zstd",
+		    "--numeric-owner",
 		    "-cf",
 		    out_tar_zst,
 		    "-C",
@@ -717,12 +849,12 @@ int hw_env_export_bundle(const hw_env_record *rec, const char *out_tar_zst, uint
 	(void)rm_rf(stage_dir);
 	if (rc != 0) return -1;
 
-	struct stat st;
-	if (stat(out_tar_zst, &st) != 0) {
+	env_stat_fp fp;
+	if (env_stat_fingerprint(out_tar_zst, &fp) != 0) {
 		set_err(err, err_cap, "stat %s failed: %s", out_tar_zst, strerror(errno));
 		return -1;
 	}
-	if (bytes_out) *bytes_out = (uint64_t)st.st_size;
+	if (bytes_out) *bytes_out = fp.size;
 	return 0;
 }
 
@@ -918,7 +1050,7 @@ int hw_env_import_bundle(const char *in_tar_zst, const char *override_id, hw_env
 		return -1;
 	}
 
-	const char *tar_argv[7] = {"tar", "--zstd", "-xf", in_tar_zst, "-C", imp_dir, NULL};
+	const char *tar_argv[9] = {"tar", "--zstd", "--numeric-owner", "-p", "-xf", in_tar_zst, "-C", imp_dir, NULL};
 	if (run_argv(tar_argv, err, err_cap) != 0) {
 		(void)rm_rf(imp_dir);
 		return -1;
@@ -939,34 +1071,62 @@ int hw_env_import_bundle(const char *in_tar_zst, const char *override_id, hw_env
 		return -1;
 	}
 
-	char *raw = malloc(ENV_MANIFEST_MAX_BYTES + 1);
-	if (!raw) {
-		close(fd);
-		(void)rm_rf(imp_dir);
-		set_err(err, err_cap, "out of memory");
-		return -1;
-	}
-	size_t total = 0;
+	hw_buf raw;
+	hw_buf_init(&raw);
 	for (;;) {
-		if (total >= ENV_MANIFEST_MAX_BYTES) break;
-		ssize_t r = read(fd, raw + total, ENV_MANIFEST_MAX_BYTES - total);
+		size_t avail = hw_buf_avail(&raw);
+		if (avail >= ENV_MANIFEST_MAX_BYTES) {
+			uint8_t probe;
+			ssize_t pr = read(fd, &probe, 1);
+			if (pr < 0) {
+				if (errno == EINTR) continue;
+				set_err(err, err_cap, "read %s failed: %s", manifest_path, strerror(errno));
+				hw_buf_free(&raw);
+				close(fd);
+				(void)rm_rf(imp_dir);
+				return -1;
+			}
+			if (pr > 0) {
+				set_err(err, err_cap, "env-manifest.json exceeds %u byte limit", (unsigned int)ENV_MANIFEST_MAX_BYTES);
+				hw_buf_free(&raw);
+				close(fd);
+				(void)rm_rf(imp_dir);
+				return -1;
+			}
+			break;
+		}
+		size_t want = ENV_MANIFEST_MAX_BYTES - avail;
+		if (want > ENV_MANIFEST_READ_CHUNK) want = ENV_MANIFEST_READ_CHUNK;
+		if (hw_buf_reserve(&raw, want) != 0) {
+			hw_buf_free(&raw);
+			close(fd);
+			(void)rm_rf(imp_dir);
+			set_err(err, err_cap, "out of memory");
+			return -1;
+		}
+		ssize_t r = read(fd, hw_buf_tail(&raw), want);
 		if (r < 0) {
 			if (errno == EINTR) continue;
 			set_err(err, err_cap, "read %s failed: %s", manifest_path, strerror(errno));
-			free(raw);
+			hw_buf_free(&raw);
 			close(fd);
 			(void)rm_rf(imp_dir);
 			return -1;
 		}
 		if (r == 0) break;
-		total += (size_t)r;
+		hw_buf_commit(&raw, (size_t)r);
 	}
 	close(fd);
-	raw[total] = '\0';
+	if (hw_buf_append_u8(&raw, '\0') != 0) {
+		hw_buf_free(&raw);
+		(void)rm_rf(imp_dir);
+		set_err(err, err_cap, "out of memory");
+		return -1;
+	}
 
 	env_manifest_fields mf;
-	int prc = parse_manifest_json(raw, &mf);
-	free(raw);
+	int prc = parse_manifest_json((const char *)hw_buf_head(&raw), &mf);
+	hw_buf_free(&raw);
 	if (prc != 0) {
 		set_err(err, err_cap, "invalid env-manifest.json in bundle");
 		(void)rm_rf(imp_dir);

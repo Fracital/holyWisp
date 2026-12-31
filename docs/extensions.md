@@ -22,6 +22,7 @@ it names anything. A client names only what the server offered.
 | `0xE4` | upload credit | `initial_window(u32 LE)` | empty | `UPLOAD_CREDIT 0xE4`, server to client | below |
 | `0xE5` | transparent HTTP/S | `version(u8) flags(u8)` | `version(u8) flags(u8)` | `CONNECT` stream type `0x04` + TLV frames in `DATA` | below |
 | `0xE6` | virtual LAN | `version(u8) flags(u8) prefix(4) prefix_len(u8)` | `version(u8) flags(u8)` | `VLAN 0xE6`, both ways | below |
+| `0xE7` | multi-host dev env pool | `version(u8) flags(u8) caps(u32 LE)` | `version(u8) flags(u8) node_id_len(u8) node_id` | `CONNECT` stream type `0x05` + TLV frames in `DATA` | below |
 
 Every meta may grow: bytes past the fields named here are reserved, and a receiver ignores them.
 A meta shorter than its fields is as if the extension were absent.
@@ -472,6 +473,15 @@ reputation event. Malformed packets are refused `0x41` and count against
 The server-wide queue budget, `conn-queue-max` and every other connection limit apply to vLAN
 streams as to any other. Logs never hold a room name or a `client_key`, and a display name only
 with its control bytes escaped (`hw_log`), at debug level.
+
+## `0xE7` multi-host dev env pool
+
+Double-opt-in v2 extension pooling compute across `host-bench` (28T), `laptop` (12T), and `frvr` (4T) while keeping canonical env state and operations on holyWisp.
+
+- **Negotiation.** Server offers `version(u8)=1 flags(u8) caps(u32 LE)` (`CAP_NATIVE_OVERLAY=1`, `CAP_CAS_SHA256=2`, `CAP_ACTION_CACHE=4`, `CAP_GIT_DELTA=8`). Client replies `version(u8)=1 flags(u8) node_id_len(u8) node_id`.
+- **Stream type `0x05` (`HW_STREAM_ENV`).** TLV frames carried inside `DATA` with 1-byte opcodes: `0x00 AUTH` (HMAC-SHA256 nonce challenge required before any `HEARTBEAT` or `LEASE`), `0x01 HEARTBEAT` (250 ms telemetry: `nproc`, `load1`, `psi_cpu_avg10`, `psi_mem_avg10`, `mem_avail_mib`, `disk_free_gib`, `temp_mc`, `on_ac`, cached `toolchain_hash[32]`), `0x02 LEASE` (`(node_id, slot, epoch)` where `epoch = (boot_gen << 32) | seq`), `0x03 EXEC`, `0x04 HAVE_COMMIT`, `0x10 CAS_HAVE`, `0x11 CAS_PUT`, and `0x12 OUTPUT` (split stdout/stderr streaming).
+- **Isolation.** Control (`0x00..0x04`) rides a dedicated WebTransport lane or separate WebSocket socket so bulk `CAS_PUT` / `OUTPUT` floods cannot trigger `conn-queue-max` backpressure on heartbeats. Workers may optionally pull bulk CAS blobs peer-to-peer over `0xE6` virtual LAN.
+- **Safety.** Unauthenticated `0xE7` frames and stale epochs (`epoch < active_epoch` or `epoch >> 32 < boot_gen`) are rejected. Missed heartbeats mark a node `SUSPECT` after 750 ms and `DEAD` after 2000 ms. Compile/test jobs shed when `temp_mc >= 85000`, `mem_avail_mib < 2048`, or `on_ac == 0` (unknown `temp_mc = -1` does not shed).
 
 ### Server notes
 

@@ -1231,7 +1231,7 @@ static int host_http_fetch(void *host_ctx, const hw_js_fetch_req *req, hw_js_res
 			return -1;
 		}
 		SSL_set_tlsext_host_name(ssl, host);
-		SSL_set1_host(ssl, host);
+		X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), host, 0);
 		SSL_set_fd(ssl, fd);
 		if (SSL_connect(ssl) != 1) {
 			if (err && err_cap) snprintf(err, err_cap, "TLS handshake/verify failed for %s", host);
@@ -1612,7 +1612,7 @@ static int host_ws_connect(void *host_ctx, const char *url, const hw_js_kv *head
 		ws->ssl = SSL_new(ws->sctx);
 		if (!ws->ssl) goto fail_ws;
 		SSL_set_tlsext_host_name(ws->ssl, host);
-		SSL_set1_host(ws->ssl, host);
+		X509_VERIFY_PARAM_set1_host(SSL_get0_param(ws->ssl), host, 0);
 		SSL_set_fd(ws->ssl, fd);
 		if (SSL_connect(ws->ssl) != 1) goto fail_ws;
 	}

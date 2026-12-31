@@ -799,10 +799,27 @@ typedef struct nx_parse_ctx {
 	int upstream_count;
 	int upstream_cap;
 	int include_depth;
+	int check_only;
 	const char *base_dir;
 	char *err;
 	size_t err_cap;
 } nx_parse_ctx;
+
+static void record_watched_path(hw_nginx_config *cfg, const char *path) {
+	if (!cfg || !path || !path[0]) return;
+	for (int i = 0; i < cfg->watched_path_count; i++) {
+		if (strcmp(cfg->watched_paths[i], path) == 0) return;
+	}
+	if (cfg->watched_path_count >= cfg->watched_path_cap) {
+		int ncap = cfg->watched_path_cap ? cfg->watched_path_cap * 2 : 16;
+		char **np = realloc(cfg->watched_paths, (size_t)ncap * sizeof(*np));
+		if (!np) return;
+		cfg->watched_paths = np;
+		cfg->watched_path_cap = ncap;
+	}
+	char *dup = strdup(path);
+	if (dup) cfg->watched_paths[cfg->watched_path_count++] = dup;
+}
 
 static void record_lua_hook(nx_parse_ctx *ctx, const char *directive, const char *context, int line, unsigned flags,
                             hw_nginx_server *srv, hw_nginx_location *loc) {
@@ -898,10 +915,12 @@ static int read_args(nx_lexer *lx, char args[][512], int max_args, int *argc_out
 			         t.kind == NX_EOF ? "EOF" : "}");
 			return -1;
 		}
-		if (argc < max_args) {
-			copy_str(args[argc], 512, t.val);
-			argc++;
+		if (argc >= max_args) {
+			snprintf(err, err_cap, "%s:%d: too many arguments in directive (max %d)", lx->file, t.line, max_args);
+			return -1;
 		}
+		copy_str(args[argc], 512, t.val);
+		argc++;
 	}
 }
 
@@ -1892,8 +1911,30 @@ static int parse_listen_directive(hw_nginx_server *srv, char args[][512], int ar
 	return 0;
 }
 
-static void add_server_name_entry(hw_nginx_server *srv, const char *raw) {
-	if (srv->name_count >= HW_NGINX_MAX_SERVER_NAMES) return;
+static int add_server_name_entry(nx_parse_ctx *ctx, const char *file, int line, hw_nginx_server *srv,
+                                 const char *raw) {
+	if (!raw || !raw[0]) return 0;
+	if (strlen(raw) >= sizeof(srv->names[0].raw)) {
+		snprintf(ctx->err, ctx->err_cap, "%s:%d: server_name '%.*s...' exceeds maximum length (%zu bytes)", file, line,
+		         48, raw, sizeof(srv->names[0].raw) - 1);
+		return -1;
+	}
+	if (srv->name_count >= HW_NGINX_MAX_SERVER_NAMES) {
+		snprintf(ctx->err, ctx->err_cap, "%s:%d: too many server_name entries in server block (max %d)", file, line,
+		         HW_NGINX_MAX_SERVER_NAMES);
+		return -1;
+	}
+	if (srv->name_count >= srv->name_cap) {
+		int ncap = srv->name_cap ? srv->name_cap * 2 : 8;
+		if (ncap > HW_NGINX_MAX_SERVER_NAMES) ncap = HW_NGINX_MAX_SERVER_NAMES;
+		hw_nginx_server_name *nn = realloc(srv->names, (size_t)ncap * sizeof(*nn));
+		if (!nn) {
+			snprintf(ctx->err, ctx->err_cap, "out of memory allocating server_name entries");
+			return -1;
+		}
+		srv->names = nn;
+		srv->name_cap = ncap;
+	}
 	hw_nginx_server_name *sn = &srv->names[srv->name_count++];
 	memset(sn, 0, sizeof(*sn));
 	copy_str(sn->raw, sizeof(sn->raw), raw);
@@ -1932,6 +1973,28 @@ static void add_server_name_entry(hw_nginx_server *srv, const char *raw) {
 		for (size_t i = 0; i < n; i++) sn->pattern[i] = (char)tolower((unsigned char)raw[i]);
 		sn->pattern[n] = '\0';
 	}
+	return 0;
+}
+
+static int parse_server_name_directive(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *srv, int line) {
+	int count = 0;
+	for (;;) {
+		nx_tok arg;
+		if (lx_next(lx, &arg, ctx->err, ctx->err_cap) != 0) return -1;
+		if (arg.kind == NX_SEMI) {
+			if (count == 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: server_name requires at least one hostname", lx->file, line);
+				return -1;
+			}
+			return 0;
+		}
+		if (arg.kind != NX_WORD) {
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in server_name directive", lx->file, arg.line);
+			return -1;
+		}
+		if (add_server_name_entry(ctx, lx->file, arg.line, srv, arg.val) != 0) return -1;
+		count++;
+	}
 }
 
 static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *srv, int expect_rbrace) {
@@ -1954,6 +2017,10 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 		}
 		if (is_lua_directive(t.val)) {
 			if (handle_lua_directive(ctx, lx, t.val, t.line, "server", srv, NULL) != 0) return -1;
+			continue;
+		}
+		if (strcmp(t.val, "server_name") == 0) {
+			if (parse_server_name_directive(ctx, lx, srv, t.line) != 0) return -1;
 			continue;
 		}
 
@@ -2029,8 +2096,6 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 
 		if (strcmp(t.val, "listen") == 0) {
 			if (parse_listen_directive(srv, args, argc, lx->file, t.line, ctx->err, ctx->err_cap) != 0) return -1;
-		} else if (strcmp(t.val, "server_name") == 0) {
-			for (int i = 0; i < argc; i++) add_server_name_entry(srv, args[i]);
 		} else if (strcmp(t.val, "site") == 0 && argc >= 1) {
 			if (parse_site_directive_args(ctx, lx->file, t.line, srv, args, argc) != 0) return -1;
 		} else if (strcmp(t.val, "watch_worktree") == 0 && argc >= 1) {
@@ -2531,6 +2596,7 @@ static int parse_include_directive(nx_parse_ctx *ctx, const char *cur_file, int 
 			glob_part = resolved;
 		}
 
+		record_watched_path(ctx->cfg, dir_part);
 		DIR *d = opendir(dir_part);
 		if (d) {
 			char *matches[256];
@@ -2556,11 +2622,13 @@ static int parse_include_directive(nx_parse_ctx *ctx, const char *cur_file, int 
 			closedir(d);
 			qsort(matches, (size_t)nmatches, sizeof(matches[0]), cmp_str_ptr);
 			for (int i = 0; i < nmatches && rc == 0; i++) {
+				record_watched_path(ctx->cfg, matches[i]);
 				rc = parse_file_in_scope(ctx, matches[i], scope, srv, loc);
 			}
 			for (int i = 0; i < nmatches; i++) free(matches[i]);
 		}
 	} else {
+		record_watched_path(ctx->cfg, resolved);
 		rc = parse_file_in_scope(ctx, resolved, scope, srv, loc);
 	}
 
@@ -2701,7 +2769,8 @@ static int compile_tables(nx_parse_ctx *ctx) {
 	}
 	atomic_init(&st->refs, 1);
 
-	// Initialize shared host Redis & Postgres pools once for all mounted `use <app>;` modules.
+	// Initialize shared host Redis & Postgres pools once for all mounted `use <app>;` modules
+	// (skipped in check_only mode so `--check-config` / `-t` has zero runtime side effects).
 	int any_apps = 0;
 	for (int i = 0; i < cfg->server_count; i++) {
 		if (cfg->servers[i].use_count > 0) {
@@ -2709,7 +2778,7 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			break;
 		}
 	}
-	if (any_apps) {
+	if (any_apps && !ctx->check_only) {
 		const char *rurl = cfg->redis_url[0] ? cfg->redis_url : (cfg->redis_ssl.url[0] ? cfg->redis_ssl.url : NULL);
 		if (!rurl) rurl = getenv("HOLYWISP_REDIS_URL");
 		if (!rurl || !rurl[0]) rurl = getenv("REDIS_URL");
@@ -2743,6 +2812,9 @@ static int compile_tables(nx_parse_ctx *ctx) {
 		site->prebake_minify = 1;
 		site->prebake_compress = 1;
 
+		if (srv->ssl_certificate[0]) record_watched_path(cfg, srv->ssl_certificate);
+		if (srv->ssl_certificate_key[0]) record_watched_path(cfg, srv->ssl_certificate_key);
+
 		// Site name + hosts
 		for (int j = 0; j < srv->name_count; j++) {
 			const hw_nginx_server_name *sn = &srv->names[j];
@@ -2753,7 +2825,12 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			if (sn->kind == HW_SNAME_CATCH_ALL) {
 				site->catch_all = 1;
 			} else if (sn->kind == HW_SNAME_EXACT || sn->kind == HW_SNAME_WILD_PREFIX) {
-				hw_hostlist_add(&site->hosts, sn->raw);
+				if (hw_hostlist_add(&site->hosts, sn->raw) != 0) {
+					snprintf(ctx->err, ctx->err_cap, "site '%s': server_name list overflow adding '%s'",
+					         site->name[0] ? site->name : "(unnamed)", sn->raw);
+					hw_site_table_unref(st);
+					return -1;
+				}
 			}
 		}
 		if (srv->default_server) site->catch_all = 1;
@@ -2853,7 +2930,7 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			}
 		}
 
-		if (srv->stomp_edge_so[0]) {
+		if (!ctx->check_only && srv->stomp_edge_so[0]) {
 			hw_stomp_edge_mgr *pb = hw_stomp_edge_global();
 			if (!pb) {
 				pb = hw_stomp_edge_new(st->shared_redis, 4);
@@ -2869,7 +2946,7 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			}
 		}
 		if (srv->js_runtime[0]) copy_str(site->js_runtime, sizeof(site->js_runtime), srv->js_runtime);
-		if (site->mode == HW_SITE_NEXTJS && site->root[0]) {
+		if (!ctx->check_only && site->mode == HW_SITE_NEXTJS && site->root[0]) {
 			char nj_err[256] = "";
 			const char *rt_spec = site->js_runtime[0] ? site->js_runtime : NULL;
 			site->nextjs = hw_nextjs_new(site->root, rt_spec, nj_err, sizeof(nj_err));
@@ -2882,7 +2959,7 @@ static int compile_tables(nx_parse_ctx *ctx) {
 		}
 
 		// Wire 1-line GitHub/Git repo sync (`site https://github.com/org/repo;`) + auto-bake + real-time watcher.
-		if (srv->site_spec.git_url[0]) {
+		if (!ctx->check_only && srv->site_spec.git_url[0]) {
 			const nx_server_git_opts *gopts = server_git_opts_for(ctx, srv);
 			const char *checkout_dir = (gopts && gopts->repo_dir[0]) ? gopts->repo_dir : site->root;
 
@@ -2927,7 +3004,7 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			}
 		}
 		// Wire explicit `watch_worktree` directives into this table's shared watcher.
-		if (srv->watch_count > 0) {
+		if (!ctx->check_only && srv->watch_count > 0) {
 			if (!st->watcher) st->watcher = hw_worktree_watch_new();
 			if (st->watcher) {
 				for (int wi = 0; wi < srv->watch_count; wi++) {
@@ -3099,13 +3176,20 @@ static int compile_tables(nx_parse_ctx *ctx) {
 						mod = hw_app_roblox_blkstream_v1();
 					}
 					if (mod) {
-						if (hw_app_registry_register(site->apps, mod, &host, aerr, sizeof(aerr)) != 0) {
+						if (!ctx->check_only &&
+						    hw_app_registry_register(site->apps, mod, &host, aerr, sizeof(aerr)) != 0) {
 							HW_WARN("app", "use %s: %s", u->name, aerr[0] ? aerr : "register failed");
 						}
 					} else {
 						const char *app_dir = getenv("HOLYWISP_APP_DIR");
 						if (!app_dir || !app_dir[0]) app_dir = "/usr/lib/holywisp/apps";
-						if (hw_app_registry_load_so(site->apps, app_dir, u->name, &host, aerr, sizeof(aerr)) != 0) {
+						if (ctx->check_only) {
+							if (hw_app_registry_check_so(app_dir, u->name, aerr, sizeof(aerr)) != 0) {
+								HW_WARN("app", "use %s (dir %s): %s", u->name, app_dir,
+								        aerr[0] ? aerr : "check failed");
+							}
+						} else if (hw_app_registry_load_so(site->apps, app_dir, u->name, &host, aerr, sizeof(aerr)) !=
+						           0) {
 							HW_WARN("app", "use %s (dir %s): %s", u->name, app_dir, aerr[0] ? aerr : "load failed");
 						}
 					}
@@ -3120,8 +3204,8 @@ static int compile_tables(nx_parse_ctx *ctx) {
 
 // ---- Public load / parse / free API -----------------------------------------------------------
 
-hw_nginx_config *hw_nginx_config_parse_str(const char *src, const char *virtual_path, const char *base_dir, char *err,
-                                           size_t err_cap) {
+hw_nginx_config *hw_nginx_config_parse_str_ex(const char *src, const char *virtual_path, const char *base_dir,
+                                              int check_only, char *err, size_t err_cap) {
 	if (!src) {
 		snprintf(err, err_cap, "NULL config source");
 		return NULL;
@@ -3135,6 +3219,7 @@ hw_nginx_config *hw_nginx_config_parse_str(const char *src, const char *virtual_
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.cfg = cfg;
 	ctx.base_dir = base_dir;
+	ctx.check_only = check_only ? 1 : 0;
 	ctx.err = err;
 	ctx.err_cap = err_cap;
 
@@ -3152,7 +3237,12 @@ hw_nginx_config *hw_nginx_config_parse_str(const char *src, const char *virtual_
 	return cfg;
 }
 
-hw_nginx_config *hw_nginx_config_load_file(const char *path, char *err, size_t err_cap) {
+hw_nginx_config *hw_nginx_config_parse_str(const char *src, const char *virtual_path, const char *base_dir, char *err,
+                                           size_t err_cap) {
+	return hw_nginx_config_parse_str_ex(src, virtual_path, base_dir, 0, err, err_cap);
+}
+
+hw_nginx_config *hw_nginx_config_load_file_ex(const char *path, int check_only, char *err, size_t err_cap) {
 	if (!path || !*path) {
 		snprintf(err, err_cap, "empty nginx config path");
 		return NULL;
@@ -3175,15 +3265,26 @@ hw_nginx_config *hw_nginx_config_load_file(const char *path, char *err, size_t e
 		}
 	}
 
-	hw_nginx_config *cfg = hw_nginx_config_parse_str(buf, path, base_dir[0] ? base_dir : NULL, err, err_cap);
+	hw_nginx_config *cfg =
+	    hw_nginx_config_parse_str_ex(buf, path, base_dir[0] ? base_dir : NULL, check_only, err, err_cap);
 	free(buf);
+	if (cfg) record_watched_path(cfg, path);
 	return cfg;
+}
+
+hw_nginx_config *hw_nginx_config_load_file(const char *path, char *err, size_t err_cap) {
+	return hw_nginx_config_load_file_ex(path, 0, err, err_cap);
 }
 
 void hw_nginx_config_free(hw_nginx_config *cfg) {
 	if (!cfg) return;
-	for (int i = 0; i < cfg->server_count; i++) free(cfg->servers[i].locations);
+	for (int i = 0; i < cfg->server_count; i++) {
+		free(cfg->servers[i].names);
+		free(cfg->servers[i].locations);
+	}
 	free(cfg->servers);
+	for (int i = 0; i < cfg->watched_path_count; i++) free(cfg->watched_paths[i]);
+	free(cfg->watched_paths);
 	hw_site_table_unref(cfg->sites);
 	hw_upstream_table_unref(cfg->upstreams);
 	free(cfg);

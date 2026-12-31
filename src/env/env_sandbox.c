@@ -71,6 +71,20 @@ static int push_arg(const char *argv_out[HW_ENV_MAX_ARGV], int *argc, const char
 	return 0;
 }
 
+static int build_cargo_target_dir(const char *upper_dir, char *out, size_t cap) {
+	if (!upper_dir || !upper_dir[0] || !out || cap == 0) return -1;
+	size_t len = strlen(upper_dir);
+	while (len > 1 && upper_dir[len - 1] == '/') len--;
+	int n = snprintf(out, cap, "%.*s/../cargo-target", (int)len, upper_dir);
+	if (n < 0 || (size_t)n >= cap) return -1;
+	return 0;
+}
+
+static const char *get_host_home(void) {
+	const char *home = getenv("HOME");
+	return (home && home[0]) ? home : "/home/dev";
+}
+
 int hw_env_sandbox_build_argv(const hw_env_record *rec, const char *cmd, char *str_pool, size_t pool_cap,
                               const char *argv_out[HW_ENV_MAX_ARGV]) {
 	if (!rec || !cmd || !cmd[0] || !argv_out) return -1;
@@ -135,16 +149,17 @@ int hw_env_sandbox_build_argv(const hw_env_record *rec, const char *cmd, char *s
 		}
 	}
 
-	const char *home = getenv("HOME");
-	if (!home || !home[0]) home = "/home/dev";
+	const char *home = get_host_home();
 
 	static const struct {
 		const char *rel_host;
 		const char *guest_path;
 	} shared_caches[] = {
-	    {".cache/ccache", "/tmp/hw-cache/ccache"},     {".cargo/registry", "/tmp/hw-cache/cargo/registry"},
-	    {".cargo/git", "/tmp/hw-cache/cargo/git"},     {".cache/hw-cargo-target", "/tmp/hw-cache/cargo-target"},
-	    {".cache/zig", "/tmp/hw-cache/zig"},           {".local/share/pnpm", "/tmp/hw-cache/pnpm"},
+	    {".cache/ccache", "/tmp/hw-cache/ccache"},
+	    {".cargo/registry", "/tmp/hw-cache/cargo/registry"},
+	    {".cargo/git", "/tmp/hw-cache/cargo/git"},
+	    {".cache/zig", "/tmp/hw-cache/zig"},
+	    {".local/share/pnpm", "/tmp/hw-cache/pnpm"},
 	    {".cache/holywisp", "/tmp/hw-cache/holywisp"},
 	};
 
@@ -159,6 +174,19 @@ int hw_env_sandbox_build_argv(const hw_env_record *rec, const char *cmd, char *s
 		}
 	}
 
+	// Bind a per-env cargo target dir outside upper_dir so concurrent builds do not contend
+	// on one shared target lock and upper_dir snapshots stay small.
+	if (has_workspace) {
+		char cargo_target_src[HW_ENV_PATH_MAX];
+		if (build_cargo_target_dir(rec->upper_dir, cargo_target_src, sizeof(cargo_target_src)) == 0) {
+			const char *ct_s = pool_strdup(str_pool, pool_cap, &pool_off, cargo_target_src);
+			if (!ct_s || push_arg(argv_out, &argc, "--bind-try") != 0 || push_arg(argv_out, &argc, ct_s) != 0 ||
+			    push_arg(argv_out, &argc, "/tmp/hw-cache/cargo-target") != 0) {
+				return -1;
+			}
+		}
+	}
+
 	int has_repo = (rec->repo_path[0] && dir_exists(rec->repo_path));
 	if (has_repo) {
 		const char *repo_s = pool_strdup(str_pool, pool_cap, &pool_off, rec->repo_path);
@@ -169,27 +197,31 @@ int hw_env_sandbox_build_argv(const hw_env_record *rec, const char *cmd, char *s
 	}
 
 	static const struct {
-		const char *host_path;
+		const char *rel_host;
 		const char *guest_path;
 	} ro_tools[] = {
-	    {"/home/dev/ida-pro-9.4", "/tmp/hw-tools/ida-pro-9.4"},
-	    {"/home/dev/ida-pro-9.5", "/tmp/hw-tools/ida-pro-9.5"},
-	    {"/home/dev/idapro.hexlic", "/tmp/hw-tools/idapro.hexlic"},
-	    {"/home/dev/.local/bin/ida64", "/tmp/hw-bin/ida64"},
-	    {"/home/dev/.local/bin/idat64", "/tmp/hw-bin/idat64"},
-	    {"/home/dev/.local/bin/idat", "/tmp/hw-bin/idat"},
-	    {"/home/dev/.local/opt/blender-5.3.0-linux-x64", "/tmp/hw-tools/blender-5.3.0-linux-x64"},
-	    {"/home/dev/.local/opt/blender-mcp", "/tmp/hw-tools/blender-mcp"},
-	    {"/home/dev/.local/bin/blender", "/tmp/hw-bin/blender"},
-	    {"/home/dev/.local/opt/node", "/tmp/hw-tools/node"},
-	    {"/home/dev/.local/opt/node-v24.22.3-linux-x64", "/tmp/hw-tools/node-v24.22.3-linux-x64"},
-	    {"/home/dev/.local/bin", "/tmp/hw-local-bin"},
-	    {"/home/dev/.local/bin/holywisp", "/tmp/hw-bin/holywisp"},
-	    {"/home/dev/.local/bin/holywisp-mcp", "/tmp/hw-bin/holywisp-mcp"},
+	    {"ida-pro-9.4", "/tmp/hw-tools/ida-pro-9.4"},
+	    {"ida-pro-9.5", "/tmp/hw-tools/ida-pro-9.5"},
+	    {"idapro.hexlic", "/tmp/hw-tools/idapro.hexlic"},
+	    {".local/bin/ida64", "/tmp/hw-bin/ida64"},
+	    {".local/bin/idat64", "/tmp/hw-bin/idat64"},
+	    {".local/bin/idat", "/tmp/hw-bin/idat"},
+	    {".local/opt/blender-5.3.0-linux-x64", "/tmp/hw-tools/blender-5.3.0-linux-x64"},
+	    {".local/opt/blender-mcp", "/tmp/hw-tools/blender-mcp"},
+	    {".local/bin/blender", "/tmp/hw-bin/blender"},
+	    {".local/opt/node", "/tmp/hw-tools/node"},
+	    {".local/opt/node-v24.22.3-linux-x64", "/tmp/hw-tools/node-v24.22.3-linux-x64"},
+	    {".local/bin", "/tmp/hw-local-bin"},
+	    {".local/bin/holywisp", "/tmp/hw-bin/holywisp"},
+	    {".local/bin/holywisp-mcp", "/tmp/hw-bin/holywisp-mcp"},
 	};
 
 	for (size_t i = 0; i < sizeof(ro_tools) / sizeof(ro_tools[0]); i++) {
-		if (push_arg(argv_out, &argc, "--ro-bind-try") != 0 || push_arg(argv_out, &argc, ro_tools[i].host_path) != 0 ||
+		char tool_src[HW_ENV_PATH_MAX];
+		int n = snprintf(tool_src, sizeof(tool_src), "%s/%s", home, ro_tools[i].rel_host);
+		if (n < 0 || (size_t)n >= sizeof(tool_src)) return -1;
+		const char *src_s = pool_strdup(str_pool, pool_cap, &pool_off, tool_src);
+		if (!src_s || push_arg(argv_out, &argc, "--ro-bind-try") != 0 || push_arg(argv_out, &argc, src_s) != 0 ||
 		    push_arg(argv_out, &argc, ro_tools[i].guest_path) != 0) {
 			return -1;
 		}
@@ -206,8 +238,8 @@ int hw_env_sandbox_build_argv(const hw_env_record *rec, const char *cmd, char *s
 	return argc;
 }
 
-int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_ms, hw_buf *out, hw_env_exec_result *res,
-                        char *err, size_t err_cap) {
+int hw_env_sandbox_exec_stream(const hw_env_record *rec, const char *cmd, int timeout_ms, hw_env_stream_cb cb,
+                               void *cb_ctx, hw_buf *out, hw_env_exec_result *res, char *err, size_t err_cap) {
 	if (!rec || !cmd || !cmd[0]) {
 		set_err(err, err_cap, "invalid sandbox exec arguments");
 		return -1;
@@ -221,6 +253,14 @@ int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_m
 		snprintf(res->route_reason, sizeof(res->route_reason), "bwrap-local");
 	}
 
+	int has_workspace = dir_exists(rec->upper_dir);
+	if (has_workspace) {
+		char cargo_target_src[HW_ENV_PATH_MAX];
+		if (build_cargo_target_dir(rec->upper_dir, cargo_target_src, sizeof(cargo_target_src)) == 0) {
+			(void)mkdir(cargo_target_src, 0700);
+		}
+	}
+
 	char pool[8192];
 	const char *argv[HW_ENV_MAX_ARGV];
 	if (hw_env_sandbox_build_argv(rec, cmd, pool, sizeof(pool), argv) < 0) {
@@ -228,7 +268,6 @@ int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_m
 		return -1;
 	}
 
-	int has_workspace = dir_exists(rec->upper_dir);
 	char env_id[HW_ENV_ID_MAX + 16];
 	char env_owner[HW_ENV_USER_MAX + 16];
 	char env_device[HW_ENV_DEVICE_MAX + 16];
@@ -249,7 +288,7 @@ int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_m
 	    "IDAUSR=/tmp/hw-tools",
 	    "CCACHE_DIR=/tmp/hw-cache/ccache",
 	    "CARGO_HOME=/tmp/hw-cache/cargo",
-	    "CARGO_TARGET_DIR=/tmp/hw-cache/cargo-target",
+	    has_workspace ? "CARGO_TARGET_DIR=/tmp/hw-cache/cargo-target" : "CARGO_TARGET_DIR=/tmp/cargo-target",
 	    "ZIG_GLOBAL_CACHE_DIR=/tmp/hw-cache/zig",
 	    "PNPM_HOME=/tmp/hw-cache/pnpm",
 	    env_id,
@@ -261,20 +300,31 @@ int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_m
 	    NULL,
 	};
 
-	int pfd[2];
-	if (pipe(pfd) != 0) {
-		set_err(err, err_cap, "pipe failed: %s", strerror(errno));
+	int pfd_out[2];
+	int pfd_err[2];
+	if (pipe(pfd_out) != 0) {
+		set_err(err, err_cap, "stdout pipe failed: %s", strerror(errno));
 		return -1;
 	}
-	(void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
-	(void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
+	if (pipe(pfd_err) != 0) {
+		set_err(err, err_cap, "stderr pipe failed: %s", strerror(errno));
+		close(pfd_out[0]);
+		close(pfd_out[1]);
+		return -1;
+	}
+	(void)fcntl(pfd_out[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(pfd_out[1], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(pfd_err[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(pfd_err[1], F_SETFD, FD_CLOEXEC);
 
 	uint64_t start_ms = hw_now_ms();
 	pid_t pid = fork();
 	if (pid < 0) {
 		set_err(err, err_cap, "fork failed: %s", strerror(errno));
-		close(pfd[0]);
-		close(pfd[1]);
+		close(pfd_out[0]);
+		close(pfd_out[1]);
+		close(pfd_err[0]);
+		close(pfd_err[1]);
 		return -1;
 	}
 
@@ -285,10 +335,12 @@ int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_m
 			dup2(devnull, STDIN_FILENO);
 			close(devnull);
 		}
-		dup2(pfd[1], STDOUT_FILENO);
-		dup2(pfd[1], STDERR_FILENO);
-		close(pfd[0]);
-		close(pfd[1]);
+		dup2(pfd_out[1], STDOUT_FILENO);
+		dup2(pfd_err[1], STDERR_FILENO);
+		close(pfd_out[0]);
+		close(pfd_out[1]);
+		close(pfd_err[0]);
+		close(pfd_err[1]);
 		// POSIX execve signature takes non-const char *const *.
 		execve(argv[0], (char *const *)(uintptr_t)argv, (char *const *)(uintptr_t)envp);
 		char eb[256];
@@ -301,15 +353,23 @@ int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_m
 	}
 
 	(void)setpgid(pid, pid);
-	close(pfd[1]);
-	(void)hw_set_nonblock(pfd[0]);
+	close(pfd_out[1]);
+	close(pfd_err[1]);
+	(void)hw_set_nonblock(pfd_out[0]);
+	(void)hw_set_nonblock(pfd_err[0]);
 
 	size_t captured = 0;
 	int truncated = 0;
 	int timed_out = 0;
 	uint64_t deadline = start_ms + (uint64_t)timeout_ms;
 
-	for (;;) {
+	struct pollfd pfds[2];
+	pfds[0].fd = pfd_out[0];
+	pfds[0].events = POLLIN;
+	pfds[1].fd = pfd_err[0];
+	pfds[1].events = POLLIN;
+
+	while (pfds[0].fd >= 0 || pfds[1].fd >= 0) {
 		uint64_t now = hw_now_ms();
 		if (now >= deadline) {
 			timed_out = 1;
@@ -317,12 +377,10 @@ int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_m
 			break;
 		}
 		int rem = (int)(deadline - now);
-		struct pollfd pf;
-		pf.fd = pfd[0];
-		pf.events = POLLIN;
-		pf.revents = 0;
+		pfds[0].revents = 0;
+		pfds[1].revents = 0;
 
-		int pr = poll(&pf, 1, rem);
+		int pr = poll(pfds, 2, rem);
 		if (pr < 0) {
 			if (errno == EINTR) continue;
 			break;
@@ -333,27 +391,43 @@ int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_m
 			break;
 		}
 
-		uint8_t chunk[4096];
-		ssize_t r = read(pfd[0], chunk, sizeof(chunk));
-		if (r > 0) {
-			if (out) {
-				if (captured < ENV_EXEC_MAX_CAPTURE_BYTES) {
-					size_t room = ENV_EXEC_MAX_CAPTURE_BYTES - captured;
-					size_t take = (size_t)r <= room ? (size_t)r : room;
-					(void)hw_buf_append(out, chunk, take);
-					captured += take;
-					if (take < (size_t)r) truncated = 1;
-				} else {
-					truncated = 1;
-				}
+		for (int i = 0; i < 2; i++) {
+			if (pfds[i].fd < 0) continue;
+			if ((pfds[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) == 0) continue;
+			if (pfds[i].revents & POLLNVAL) {
+				close(pfds[i].fd);
+				pfds[i].fd = -1;
+				continue;
 			}
-			continue;
+
+			uint8_t chunk[4096];
+			ssize_t r = read(pfds[i].fd, chunk, sizeof(chunk));
+			if (r > 0) {
+				if (cb) {
+					cb(i, chunk, (size_t)r, cb_ctx);
+				}
+				if (out) {
+					if (captured < ENV_EXEC_MAX_CAPTURE_BYTES) {
+						size_t room = ENV_EXEC_MAX_CAPTURE_BYTES - captured;
+						size_t take = (size_t)r <= room ? (size_t)r : room;
+						(void)hw_buf_append(out, chunk, take);
+						captured += take;
+						if (take < (size_t)r) truncated = 1;
+					} else {
+						truncated = 1;
+					}
+				}
+			} else if (r == 0) {
+				close(pfds[i].fd);
+				pfds[i].fd = -1;
+			} else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+				close(pfds[i].fd);
+				pfds[i].fd = -1;
+			}
 		}
-		if (r == 0) break;
-		if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
-		break;
 	}
-	close(pfd[0]);
+	if (pfds[0].fd >= 0) close(pfds[0].fd);
+	if (pfds[1].fd >= 0) close(pfds[1].fd);
 
 	int status = 0;
 	while (waitpid(pid, &status, 0) < 0) {
@@ -377,22 +451,32 @@ int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_m
 	return 0;
 }
 
+int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_ms, hw_buf *out, hw_env_exec_result *res,
+                        char *err, size_t err_cap) {
+	return hw_env_sandbox_exec_stream(rec, cmd, timeout_ms, NULL, NULL, out, res, err, err_cap);
+}
+
 void hw_env_firehose_emit_failure(const hw_env_record *rec, const char *step, int exit_code, const char *summary) {
 	(void)summary;
-	static const char firehose_bin[] = "/home/dev/.local/bin/ci-firehose";
+	const char *home = get_host_home();
+	char firehose_bin[HW_ENV_PATH_MAX];
+	int fn = snprintf(firehose_bin, sizeof(firehose_bin), "%s/.local/bin/ci-firehose", home);
+	if (fn < 0 || (size_t)fn >= sizeof(firehose_bin)) return;
 	if (access(firehose_bin, X_OK) != 0) return;
 
 	const char *repo_name = (rec && rec->repo[0]) ? rec->repo : ((rec && rec->id[0]) ? rec->id : "unknown");
 	const char *step_name = (step && step[0]) ? step : "exec";
 	char exit_str[24];
 	snprintf(exit_str, sizeof(exit_str), "%d", exit_code);
+	char home_env[HW_ENV_PATH_MAX + 8];
+	snprintf(home_env, sizeof(home_env), "HOME=%s", home);
 
 	const char *argv[9] = {
 	    "ci-firehose", "emit", "--repo", repo_name, "--step", step_name, "--exit", exit_str, NULL,
 	};
 	const char *envp[3] = {
 	    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-	    "HOME=/home/dev",
+	    home_env,
 	    NULL,
 	};
 

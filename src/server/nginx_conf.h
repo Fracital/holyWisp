@@ -16,7 +16,7 @@
 
 #define HW_NGINX_MAX_INCLUDE_DEPTH 8
 #define HW_NGINX_MAX_LISTENS       16
-#define HW_NGINX_MAX_SERVER_NAMES  32
+#define HW_NGINX_MAX_SERVER_NAMES  HW_MAX_FILTER_HOSTS
 #define HW_NGINX_MAX_ERROR_PAGES   16
 #define HW_NGINX_MAX_REWRITES      16
 #define HW_NGINX_MAX_TRY_FILES     8
@@ -232,8 +232,9 @@ typedef struct hw_nginx_server {
 	hw_nginx_listen listens[HW_NGINX_MAX_LISTENS];
 	int listen_count;
 	int default_server;
-	hw_nginx_server_name names[HW_NGINX_MAX_SERVER_NAMES];
+	hw_nginx_server_name *names;
 	int name_count;
+	int name_cap;
 	char root[512];
 	char ssl_certificate[512];
 	char ssl_certificate_key[512];
@@ -302,17 +303,27 @@ typedef struct hw_nginx_config {
 	// Compiled runtime tables compatible with site.h and upstream.h.
 	hw_site_table *sites;
 	hw_upstream_table *upstreams;
+	// Paths watched for SIGHUP reload change detection (main config, includes, glob dirs, TLS certs).
+	char **watched_paths;
+	int watched_path_count;
+	int watched_path_cap;
 } hw_nginx_config;
 
 // Load and parse an OpenResty/Nginx config file (resolving includes up to depth 8) and compile
 // server {} blocks into `sites` and upstream {} blocks into `upstreams`.
 // Returns NULL with a file:line message in `err` on failure.
 hw_nginx_config *hw_nginx_config_load_file(const char *path, char *err, size_t err_cap);
+// Like hw_nginx_config_load_file, but when `check_only` is non-zero skips runtime side effects
+// (Redis/PG pools, watchers, Next.js, and app module init()) while still validating syntax,
+// routes, and `.so` app module ABI headers.
+hw_nginx_config *hw_nginx_config_load_file_ex(const char *path, int check_only, char *err, size_t err_cap);
 
 // Parse an OpenResty/Nginx config directly from a NUL-terminated string. `base_dir` is used to
 // resolve relative `include` paths (may be NULL for current directory).
 hw_nginx_config *hw_nginx_config_parse_str(const char *src, const char *virtual_path, const char *base_dir, char *err,
                                            size_t err_cap);
+hw_nginx_config *hw_nginx_config_parse_str_ex(const char *src, const char *virtual_path, const char *base_dir,
+                                              int check_only, char *err, size_t err_cap);
 
 void hw_nginx_config_free(hw_nginx_config *cfg);
 

@@ -173,8 +173,10 @@ int hw_env_ssh_format_cmd(const hw_env_record *rec, int via_jump, const char *re
 	char head[256];
 	int n = 0;
 	if (via_jump) {
-		n = snprintf(head, sizeof(head), "ssh -p %u -o IdentitiesOnly=yes -J dev@172.16.5.217 %s@%s",
-		             (unsigned int)rec->ssh_port, owner, rec->private_ip);
+		const char *jump_host = getenv("HOLYWISP_ENV_JUMP_HOST");
+		if (!jump_host || !jump_host[0]) jump_host = "172.16.5.217";
+		n = snprintf(head, sizeof(head), "ssh -p %u -o IdentitiesOnly=yes -J dev@%s %s@%s",
+		             (unsigned int)rec->ssh_port, jump_host, owner, rec->private_ip);
 	} else {
 		n = snprintf(head, sizeof(head), "ssh -p %u -o IdentitiesOnly=yes %s@%s", (unsigned int)rec->ssh_port, owner,
 		             rec->private_ip);
@@ -235,16 +237,17 @@ int hw_env_ssh_sync_client_config(char *out_path, size_t out_cap, char *err, siz
 		if (!hw_env_valid_ident(recs[i].id, HW_ENV_ID_MAX - 1) || !recs[i].private_ip[0] || recs[i].ssh_port == 0) {
 			continue;
 		}
+		const char *user = recs[i].owner[0] ? recs[i].owner : "dev";
 		char stanza[512];
 		int sl = snprintf(stanza, sizeof(stanza),
 		                  "\nHost hw-env-%s\n"
 		                  "    HostName %s\n"
 		                  "    Port %u\n"
-		                  "    User dev\n"
+		                  "    User %s\n"
 		                  "    IdentitiesOnly yes\n"
 		                  "    StrictHostKeyChecking accept-new\n"
 		                  "    ServerAliveInterval 30\n",
-		                  recs[i].id, recs[i].private_ip, (unsigned int)recs[i].ssh_port);
+		                  recs[i].id, recs[i].private_ip, (unsigned int)recs[i].ssh_port, user);
 		if (sl > 0 && (size_t)sl < sizeof(stanza)) {
 			if (hw_buf_append(&body, stanza, (size_t)sl) != 0) {
 				free(recs);

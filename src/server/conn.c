@@ -2313,7 +2313,7 @@ static void http_reply_x(hw_conn *c, int status, const char *reason, const char 
 	if (status >= 400) c->http_keepalive = 0;
 	int has_nosniff = hdr_block_has(extra, "X-Content-Type-Options:");
 	int has_cc = hdr_block_has(extra, "Cache-Control:");
-	char head[6144];
+	char head[10240];
 	hdr_writer hw;
 	hw_w_init(&hw, head, sizeof(head));
 	HW_W_LIT(&hw, "HTTP/1.1 ");
@@ -3349,42 +3349,17 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			return;
 		}
 		if (handled == 1) {
-			char extra[4096];
+			char extra[8192];
 			extra[0] = '\0';
 			size_t pos = 0;
-			if (sec_hdrs[0]) {
-				int sn = snprintf(extra, sizeof(extra), "%s", sec_hdrs);
-				if (sn > 0 && (size_t)sn < sizeof(extra)) {
-					pos = (size_t)sn;
-				} else {
-					extra[0] = '\0';
-				}
-			}
+			// Emit app-supplied headers FIRST so app Cache-Control, CORS, Content-Range,
+			// Accept-Ranges, Vary, Origin-Agent-Cluster, and multiple Set-Cookie headers
+			// always pass through intact and take precedence over site-level defaults.
 			for (size_t i = 0; i < aresp.extra_header_count && pos + 4 < sizeof(extra); i++) {
 				const char *hline = aresp.extra_headers[i];
 				// Guard against CRLF response splitting or malformed header lines from app modules.
 				const char *hcolon = strchr(hline, ':');
 				if (!hcolon || hcolon == hline || strchr(hline, '\r') || strchr(hline, '\n')) continue;
-				// Avoid emitting duplicate single-value security headers when site config already set them.
-				static const char *const dedupe_hdrs[] = {
-				    "Cross-Origin-Resource-Policy:",
-				    "Cross-Origin-Opener-Policy:",
-				    "Cross-Origin-Embedder-Policy:",
-				    "X-Content-Type-Options:",
-				    "Referrer-Policy:",
-				    "Strict-Transport-Security:",
-				    "Cache-Control:",
-				};
-				size_t hnlen = (size_t)(hcolon - hline) + 1;
-				int skip_dup = 0;
-				for (size_t d = 0; d < sizeof(dedupe_hdrs) / sizeof(dedupe_hdrs[0]); d++) {
-					if (strlen(dedupe_hdrs[d]) == hnlen && strncasecmp(hline, dedupe_hdrs[d], hnlen) == 0 &&
-					    hdr_block_has(extra, dedupe_hdrs[d])) {
-						skip_dup = 1;
-						break;
-					}
-				}
-				if (skip_dup) continue;
 				int hn = snprintf(extra + pos, sizeof(extra) - pos, "%s\r\n", hline);
 				if (hn < 0 || pos + (size_t)hn >= sizeof(extra)) {
 					extra[pos] = '\0';
@@ -3392,13 +3367,41 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 				}
 				pos += (size_t)hn;
 			}
+			// Append site-level security/CORS headers only when the app did not already emit them.
+			if (sec_hdrs[0]) {
+				const char *sp = sec_hdrs;
+				while (*sp && pos + 4 < sizeof(extra)) {
+					const char *eol = strstr(sp, "\r\n");
+					size_t llen = eol ? (size_t)(eol - sp) : strlen(sp);
+					if (llen > 0) {
+						const char *colon = memchr(sp, ':', llen);
+						int dup = 0;
+						if (colon && colon > sp && (size_t)(colon - sp) < 126) {
+							char name_colon[128];
+							size_t nlen = (size_t)(colon - sp) + 1;
+							memcpy(name_colon, sp, nlen);
+							name_colon[nlen] = '\0';
+							if (hdr_block_has(extra, name_colon)) dup = 1;
+						}
+						if (!dup && pos + llen + 2 < sizeof(extra)) {
+							memcpy(extra + pos, sp, llen);
+							pos += llen;
+							extra[pos++] = '\r';
+							extra[pos++] = '\n';
+							extra[pos] = '\0';
+						}
+					}
+					if (!eol) break;
+					sp = eol + 2;
+				}
+			}
 			const char *ct = aresp.content_type[0] ? aresp.content_type : "application/octet-stream";
 			if (strchr(ct, '\r') || strchr(ct, '\n')) ct = "application/octet-stream";
 			if (aresp.file_fd >= 0) {
 				int has_nosniff = hdr_block_has(extra, "X-Content-Type-Options:");
 				int has_cc = hdr_block_has(extra, "Cache-Control:");
 				if (aresp.status >= 400) c->http_keepalive = 0;
-				char head[6144];
+				char head[10240];
 				hdr_writer hw;
 				hw_w_init(&hw, head, sizeof(head));
 				HW_W_LIT(&hw, "HTTP/1.1 ");
@@ -3439,11 +3442,12 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 				if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
 				return;
 			}
-			if (is_head && aresp.has_head_len && aresp.body_len == 0) {
+			if (is_head && (aresp.has_head_len || aresp.body_len > 0)) {
 				int has_nosniff = hdr_block_has(extra, "X-Content-Type-Options:");
 				int has_cc = hdr_block_has(extra, "Cache-Control:");
 				if (aresp.status >= 400) c->http_keepalive = 0;
-				char head[6144];
+				uint64_t head_cl = aresp.has_head_len ? aresp.head_content_length : (uint64_t)aresp.body_len;
+				char head[10240];
 				hdr_writer hw;
 				hw_w_init(&hw, head, sizeof(head));
 				HW_W_LIT(&hw, "HTTP/1.1 ");
@@ -3453,7 +3457,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 				HW_W_LIT(&hw, "\r\nContent-Type: ");
 				hw_w_str(&hw, ct);
 				HW_W_LIT(&hw, "\r\nContent-Length: ");
-				hw_w_u64(&hw, aresp.head_content_length);
+				hw_w_u64(&hw, head_cl);
 				HW_W_LIT(&hw, "\r\n");
 				if (!has_cc) HW_W_LIT(&hw, "Cache-Control: no-store\r\n");
 				if (!has_nosniff) HW_W_LIT(&hw, "X-Content-Type-Options: nosniff\r\n");
@@ -3479,7 +3483,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 				int has_nosniff = hdr_block_has(extra, "X-Content-Type-Options:");
 				int has_cc = hdr_block_has(extra, "Cache-Control:");
 				c->http_keepalive = 0;
-				char head[6144];
+				char head[10240];
 				hdr_writer hw;
 				hw_w_init(&hw, head, sizeof(head));
 				HW_W_LIT(&hw, "HTTP/1.1 ");
@@ -3550,6 +3554,12 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			return;
 		}
 		hw_app_http_resp_free(&aresp);
+		// Default /health fallback when no app module claimed /health and no exact/proxy route owns it.
+		if (!(route && (route->match == HW_ROUTE_EXACT || route->action == HW_ACTION_PROXY)) &&
+		    path_is(req->path, "/health")) {
+			http_reply(c, 200, "OK", "application/json", "{\"status\":\"ok\"}\n");
+			return;
+		}
 	}
 
 	// Forward reverse-proxy routes after app modules have had a chance to claim or reject them.
@@ -3704,6 +3714,43 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	if (cached && route && route->etag_sha256 && cached->etag[0] != '"') {
 		hw_asset_entry_unref(cached);
 		cached = NULL;
+	}
+	// Post-app zero-copy wire_ka fast path for static assets that fell through `site->apps` (return 0):
+	// safe because all mounted app modules have already inspected and passed this request.
+	if (cached && cached->wire_ka && is_get && !range_hdr && !inm && !ims && c->http_keepalive &&
+	    hw_buf_avail(&c->wbuf) == 0 && hw_buf_avail(&c->pri) == 0 && c->mark_count == 0) {
+		c->state = CONN_HTTP_REPLY;
+		HW_WSTAT_ADD(c->w->st.http_replies, 1);
+		size_t woff = 0, wlen = cached->wire_ka_len;
+		while (woff < wlen) {
+			ssize_t sn = c->tls ? hw_tls_tcp_write(c->tls, cached->wire_ka + woff, wlen - woff)
+			                    : hw_sys_send(c->fd, cached->wire_ka + woff, wlen - woff,
+			                                  HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+			if (sn > 0) {
+				c->tls_wpend_len = 0;
+				woff += (size_t)sn;
+				c->wrote = 1;
+				continue;
+			}
+			if (sn < 0 && errno == EINTR) continue;
+			if (sn < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+				if (hw_buf_append(&c->wbuf, cached->wire_ka + woff, wlen - woff) != 0) {
+					conn_close(c);
+					return;
+				}
+				if (c->tls && woff == 0) c->tls_wpend_len = wlen;
+				arm_write(c, 1);
+				conn_backpressure(c);
+				conn_apply_events(c);
+				return;
+			}
+			conn_close(c);
+			return;
+		}
+		if (c->wbuf.cap > CONN_WBUF_KEEP) hw_buf_shrink(&c->wbuf, CONN_WBUF_KEEP);
+		if (c->pri.cap > CONN_PRI_KEEP) hw_buf_shrink(&c->pri, CONN_PRI_KEEP);
+		conn_http_reset(c, 0);
+		return;
 	}
 	if (cached) {
 		memset(&target, 0, sizeof(target));
@@ -4328,7 +4375,8 @@ static int http_process(hw_conn *c) {
 	if (!req.is_websocket) {
 		c->in_http_process = 1;
 		int exact_override = route && route->match == HW_ROUTE_EXACT;
-		if (!exact_override && path_is(req.path, "/health")) {
+		int has_site_apps = (site && site->apps && hw_app_registry_count(site->apps) > 0);
+		if (!exact_override && !has_site_apps && path_is(req.path, "/health")) {
 			http_reply(c, 200, "OK", "application/json", "{\"status\":\"ok\"}\n");
 		} else if (!exact_override && path_is(req.path, "/stats")) {
 			stats_reply(c);
@@ -4484,7 +4532,8 @@ static int http_process(hw_conn *c) {
 
 	// Non-Wisp in-process C11 app WebSocket routes (`use holt;`, `use abulxt;`, etc.):
 	// dispatch RFC 6455 upgrades directly to matching hw_app_module_v1::on_ws.
-	if (site && site->apps) {
+	// Explicit `wisp <path>` routes always stay on the Wisp handler and are never intercepted.
+	if (site && site->apps && !(route && route->action == HW_ACTION_WISP)) {
 		char ws_path[512];
 		const char *qmark = strchr(req.path, '?');
 		const char *app_path = req.path;

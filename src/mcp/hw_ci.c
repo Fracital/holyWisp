@@ -1305,6 +1305,7 @@ static int probe_bwrap(void) {
 int hw_ci_targets_json(char *out, size_t cap) {
 	char ccache[256] = "", wine[256] = "", mingw[256] = "";
 	char aarch64_gcc[256] = "", qemu[256] = "", zig[256] = "", osxcross[256] = "";
+	char armctl[256] = "", adb[256] = "";
 	int has_ccache = find_in_path("ccache", ccache, sizeof(ccache));
 	int has_wine = find_in_path("wine", wine, sizeof(wine)) || find_in_path("wine64", wine, sizeof(wine));
 	int has_mingw = find_in_path("x86_64-w64-mingw32-gcc", mingw, sizeof(mingw));
@@ -1314,6 +1315,12 @@ int hw_ci_targets_json(char *out, size_t cap) {
 	int has_zig = find_in_path("zig", zig, sizeof(zig));
 	int has_osx = find_in_path("o64-clang", osxcross, sizeof(osxcross)) ||
 	              find_in_path("x86_64-apple-darwin-clang", osxcross, sizeof(osxcross));
+	int has_armctl = find_in_path("holywisp-armctl", armctl, sizeof(armctl));
+	int has_adb = find_in_path("adb", adb, sizeof(adb));
+	const char *ndk_env = getenv("ANDROID_NDK_HOME");
+	int has_ndk = (ndk_env && ndk_env[0] && ci_is_dir(ndk_env));
+	const char *ios_sdk = getenv("IPHONEOS_SDK_ROOT");
+	int has_ios_sdk = (ios_sdk && ios_sdk[0] && ci_is_dir(ios_sdk));
 	const char *home = getenv("HOME");
 	char dmg_path[512] = "";
 	struct stat dmg_st;
@@ -1331,24 +1338,34 @@ int hw_ci_targets_json(char *out, size_t cap) {
 	    out, cap,
 	    "{\"ok\":true,\"targets\":{"
 	    "\"linux-x64\":{\"available\":true,\"native\":true,\"sandbox\":%s,\"ccache\":%s%s%s},"
-	    "\"windows-x64\":{\"available\":%s,\"mingw\":%s%s%s,\"wine\":%s%s%s,\"isolatedPrefixTemplate\":\"%s\"},"
-	    "\"windows-arm64\":{\"available\":%s,\"zig\":%s%s%s,\"target\":\"aarch64-windows-gnu\"},"
 	    "\"linux-arm64\":{\"available\":%s,\"gcc\":%s%s%s,\"zig\":%s%s%s,\"qemu\":%s%s%s},"
+	    "\"windows-x64\":{\"available\":%s,\"mingw\":%s%s%s,\"zig\":%s%s%s,\"wine\":%s%s%s,\"isolatedPrefixTemplate\":\"%s\"},"
+	    "\"windows-arm64\":{\"available\":%s,\"zig\":%s%s%s,\"target\":\"aarch64-windows-gnu\"},"
 	    "\"macos-x64\":{\"available\":%s,\"osxcross\":%s%s%s,\"zig\":%s%s%s,\"dmgStaged\":%s,\"dmgBytes\":%lld,\"xnuMetalAvailable\":%s},"
-	    "\"macos-arm64\":{\"available\":%s,\"osxcross\":%s%s%s,\"zig\":%s%s%s,\"dmgStaged\":%s,\"xnuMetalAvailable\":%s}"
+	    "\"macos-arm64\":{\"available\":%s,\"osxcross\":%s%s%s,\"zig\":%s%s%s,\"dmgStaged\":%s,\"xnuMetalAvailable\":%s},"
+	    "\"ios-arm64\":{\"available\":%s,\"zig\":%s%s%s,\"sdk\":%s%s%s,\"target\":\"aarch64-ios\",\"idroidAvailable\":%s},"
+	    "\"android-arm64\":{\"available\":%s,\"zig\":%s%s%s,\"ndk\":%s%s%s,\"armctl\":%s%s%s,\"armdPort\":9477,\"reverseCasPort\":9478,\"target\":\"aarch64-linux-musl\"},"
+	    "\"android-x64\":{\"available\":%s,\"zig\":%s%s%s,\"ndk\":%s%s%s,\"target\":\"x86_64-linux-musl\"}"
 	    "}}\n",
 	    bwrap_ok ? "true" : "false", has_ccache ? "\"" : "", has_ccache ? ccache : "null", has_ccache ? "\"" : "",
-	    (has_mingw || has_wine) ? "true" : "false", has_mingw ? "\"" : "", has_mingw ? mingw : "null",
-	    has_mingw ? "\"" : "", has_wine ? "\"" : "", has_wine ? wine : "null", has_wine ? "\"" : "", wine_tmpl,
-	    has_zig ? "true" : "false", has_zig ? "\"" : "", has_zig ? zig : "null", has_zig ? "\"" : "",
 	    (has_arm || has_zig) ? "true" : "false", has_arm ? "\"" : "", has_arm ? aarch64_gcc : "null",
 	    has_arm ? "\"" : "", has_zig ? "\"" : "", has_zig ? zig : "null", has_zig ? "\"" : "", has_qemu ? "\"" : "",
-	    has_qemu ? qemu : "null", has_qemu ? "\"" : "", (has_osx || has_zig) ? "true" : "false", has_osx ? "\"" : "",
-	    has_osx ? osxcross : "null", has_osx ? "\"" : "", has_zig ? "\"" : "", has_zig ? zig : "null",
-	    has_zig ? "\"" : "", dmg_ok ? "true" : "false", dmg_ok ? (long long)dmg_st.st_size : 0LL,
-	    xnu_ok ? "true" : "false", (has_osx || has_zig) ? "true" : "false", has_osx ? "\"" : "",
-	    has_osx ? osxcross : "null", has_osx ? "\"" : "", has_zig ? "\"" : "", has_zig ? zig : "null",
-	    has_zig ? "\"" : "", dmg_ok ? "true" : "false", xnu_ok ? "true" : "false");
+	    has_qemu ? qemu : "null", has_qemu ? "\"" : "", (has_mingw || has_wine || has_zig) ? "true" : "false",
+	    has_mingw ? "\"" : "", has_mingw ? mingw : "null", has_mingw ? "\"" : "", has_zig ? "\"" : "",
+	    has_zig ? zig : "null", has_zig ? "\"" : "", has_wine ? "\"" : "", has_wine ? wine : "null",
+	    has_wine ? "\"" : "", wine_tmpl, has_zig ? "true" : "false", has_zig ? "\"" : "", has_zig ? zig : "null",
+	    has_zig ? "\"" : "", (has_osx || has_zig) ? "true" : "false", has_osx ? "\"" : "", has_osx ? osxcross : "null",
+	    has_osx ? "\"" : "", has_zig ? "\"" : "", has_zig ? zig : "null", has_zig ? "\"" : "",
+	    dmg_ok ? "true" : "false", dmg_ok ? (long long)dmg_st.st_size : 0LL, xnu_ok ? "true" : "false",
+	    (has_osx || has_zig) ? "true" : "false", has_osx ? "\"" : "", has_osx ? osxcross : "null", has_osx ? "\"" : "",
+	    has_zig ? "\"" : "", has_zig ? zig : "null", has_zig ? "\"" : "", dmg_ok ? "true" : "false",
+	    xnu_ok ? "true" : "false", (has_zig || has_ios_sdk) ? "true" : "false", has_zig ? "\"" : "",
+	    has_zig ? zig : "null", has_zig ? "\"" : "", has_ios_sdk ? "\"" : "", has_ios_sdk ? ios_sdk : "null",
+	    has_ios_sdk ? "\"" : "", (has_armctl || has_adb) ? "true" : "false", (has_zig || has_ndk) ? "true" : "false",
+	    has_zig ? "\"" : "", has_zig ? zig : "null", has_zig ? "\"" : "", has_ndk ? "\"" : "",
+	    has_ndk ? ndk_env : "null", has_ndk ? "\"" : "", has_armctl ? "\"" : "", has_armctl ? armctl : "null",
+	    has_armctl ? "\"" : "", (has_zig || has_ndk) ? "true" : "false", has_zig ? "\"" : "", has_zig ? zig : "null",
+	    has_zig ? "\"" : "", has_ndk ? "\"" : "", has_ndk ? ndk_env : "null", has_ndk ? "\"" : "");
 }
 
 int hw_ci_repos_json(char *out, size_t cap) {
@@ -1741,7 +1758,7 @@ static void build_scrubbed_env(const char *env_store[], size_t max_entries, char
 
 #define MAX_CI_RUNS    128
 #define MAX_CI_STEPS   16
-#define MAX_CI_TARGETS 8
+#define MAX_CI_TARGETS 16
 
 // The queue helpers, defined further down next to ci_worker_thread.
 static void ci_repo_set_red(const char *repo, int red);
@@ -2877,9 +2894,16 @@ static int run_cross_target(const char *run_id, const char *target, const char *
 		rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
 	} else if (strcmp(target, "windows-x64") == 0) {
 		snprintf(bin_path, sizeof(bin_path), "%s/probe.exe", out_dir);
-		const char *cargv[] = {"x86_64-w64-mingw32-gcc", "-O2", "-o", bin_path, src_path, NULL};
-		rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
-		if (rc == 0) {
+		char mingw_bin[256] = "", wine_bin[256] = "";
+		if (find_in_path("x86_64-w64-mingw32-gcc", mingw_bin, sizeof(mingw_bin))) {
+			const char *cargv[] = {"x86_64-w64-mingw32-gcc", "-O2", "-o", bin_path, src_path, NULL};
+			rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
+		} else if (have_zig) {
+			const char *cargv[] = {zig_bin, "cc", "-target", "x86_64-windows-gnu", "-O2", "-o", bin_path, src_path, NULL};
+			rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
+		}
+		if (rc == 0 && (find_in_path("wine", wine_bin, sizeof(wine_bin)) ||
+		                find_in_path("wine64", wine_bin, sizeof(wine_bin)))) {
 			const char *wine_prefix = "/var/tmp/holywisp-ci/wine-prefix";
 			const char *wine_home = "/var/tmp/holywisp-ci/wine-home";
 			mkdir_p(wine_prefix);
@@ -2942,6 +2966,61 @@ static int run_cross_target(const char *run_id, const char *target, const char *
 	} else if (have_zig && strcmp(target, "macos-arm64") == 0) {
 		snprintf(bin_path, sizeof(bin_path), "%s/probe", out_dir);
 		const char *cargv[] = {zig_bin, "cc", "-target", "aarch64-macos", "-O2", "-o", bin_path, src_path, NULL};
+		rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
+	} else if (have_zig && strcmp(target, "ios-arm64") == 0) {
+		const char *ios_sdk = getenv("IPHONEOS_SDK_ROOT");
+		if (ios_sdk && ios_sdk[0] && ci_is_dir(ios_sdk)) {
+			snprintf(bin_path, sizeof(bin_path), "%s/probe", out_dir);
+			const char *cargv[] = {zig_bin, "cc",  "-target", "aarch64-ios", "-isysroot",
+			                       ios_sdk, "-O2", "-o",      bin_path,      src_path, NULL};
+			rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
+		} else {
+			char ios_src[800];
+			snprintf(ios_src, sizeof(ios_src), "%s/ios_probe.c", out_dir);
+			FILE *isf = fopen(ios_src, "w");
+			if (isf) {
+				fputs("int hw_ci_ios_probe(void){return 0;}\n", isf);
+				fclose(isf);
+			}
+			snprintf(bin_path, sizeof(bin_path), "%s/probe.o", out_dir);
+			const char *cargv[] = {zig_bin, "cc", "-target", "aarch64-ios", "-ffreestanding",
+			                       "-O2",   "-c", "-o",      bin_path,      ios_src, NULL};
+			rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
+			if (rc == 0 && log_buf && log_cap) {
+				size_t ul = strlen(log_buf);
+				snprintf(log_buf + ul, log_cap - ul,
+				         "[ios-arm64] freestanding Mach-O arm64 object ok (set IPHONEOS_SDK_ROOT for full link)\n");
+			}
+		}
+	} else if (have_zig && strcmp(target, "android-arm64") == 0) {
+		snprintf(bin_path, sizeof(bin_path), "%s/probe", out_dir);
+		const char *cargv[] = {zig_bin, "cc", "-target", "aarch64-linux-musl", "-static",
+		                       "-O2",   "-o", bin_path,  src_path,             NULL};
+		rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
+		if (rc == 0) {
+			const char *armd_exec = getenv("HW_CI_ARMD_EXEC");
+			char armctl[256] = "";
+			const char *home = getenv("HOME");
+			char key_path[512] = "";
+			if (home && home[0]) snprintf(key_path, sizeof(key_path), "%s/.config/holywisp-armd.key", home);
+			if (armd_exec && strcmp(armd_exec, "1") == 0 && find_in_path("holywisp-armctl", armctl, sizeof(armctl)) &&
+			    key_path[0] && file_exists(key_path)) {
+				char alog[4096] = "";
+				const char *aargv[] = {armctl, "--host", "127.0.0.1", "--port", "9477", "--key-file", key_path,
+				                       "--src",  out_dir, "--out",    out_dir,  "--job", "hw-ci-probe", "--cmd",
+				                       "./probe", NULL};
+				int arc = run_exec_capture(out_dir, aargv, envp, 0, alog, sizeof(alog), NULL);
+				if (log_buf && log_cap) {
+					size_t ul = strlen(log_buf);
+					snprintf(log_buf + ul, log_cap - ul, "[armd] exit=%d %s\n", arc, alog);
+				}
+				rc = (arc == 0 && strstr(alog, "hw-ci-ok") != NULL) ? 0 : 1;
+			}
+		}
+	} else if (have_zig && strcmp(target, "android-x64") == 0) {
+		snprintf(bin_path, sizeof(bin_path), "%s/probe", out_dir);
+		const char *cargv[] = {zig_bin, "cc", "-target", "x86_64-linux-musl", "-static",
+		                       "-O2",   "-o", bin_path,  src_path,            NULL};
 		rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
 	} else if (log_buf && log_cap) {
 		snprintf(log_buf, log_cap, "[cross:%s] toolchain unavailable\n", target);
@@ -3060,13 +3139,14 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 	if (strncmp(step, "cross:", 6) == 0) {
 		const char *tgt = step + 6;
 		if (strcmp(tgt, "all") == 0) {
-			static const char *const all_tgts[] = {"linux-x64",   "windows-x64", "windows-arm64",
-			                                       "linux-arm64", "macos-x64",   "macos-arm64"};
+			static const char *const all_tgts[] = {"linux-x64",   "linux-arm64", "windows-x64",
+			                                       "windows-arm64", "macos-x64", "macos-arm64",
+			                                       "ios-arm64",   "android-arm64", "android-x64"};
 			const size_t n = sizeof(all_tgts) / sizeof(all_tgts[0]);
 			struct timespec t0, t1;
 			clock_gettime(CLOCK_MONOTONIC, &t0);
-			cross_job jobs[6];
-			pthread_t tids[6];
+			cross_job jobs[9];
+			pthread_t tids[9];
 			for (size_t i = 0; i < n; i++) {
 				memset(&jobs[i], 0, sizeof(jobs[i]));
 				jobs[i].run_id = run_id;
@@ -5144,9 +5224,10 @@ static int build_repos_enriched_json(char **out_buf, size_t *out_len) {
 }
 
 static int build_targets_enriched_json(char **out_buf, size_t *out_len) {
-	static const char *const tnames[] = {"linux-x64",   "windows-x64", "windows-arm64",
-	                                     "linux-arm64", "macos-x64",   "macos-arm64"};
-	int tcounts[6] = {0};
+	static const char *const tnames[] = {"linux-x64",   "linux-arm64", "windows-x64",
+	                                     "windows-arm64", "macos-x64", "macos-arm64",
+	                                     "ios-arm64",   "android-arm64", "android-x64"};
+	int tcounts[9] = {0};
 	run_file_entry entries[256];
 	size_t nent = collect_sorted_run_files(entries, 256);
 	for (size_t i = 0; i < nent; i++) {
@@ -5155,7 +5236,7 @@ static int build_targets_enriched_json(char **out_buf, size_t *out_len) {
 		if (!tmp) continue;
 		const char *tsec = strstr(tmp, "\"targets\"");
 		if (tsec) {
-			for (size_t k = 0; k < 6; k++) {
+			for (size_t k = 0; k < 9; k++) {
 				char needle[64];
 				snprintf(needle, sizeof(needle), "\"name\":\"%s\"", tnames[k]);
 				if (strstr(tsec, needle)) tcounts[k]++;
@@ -5174,18 +5255,21 @@ static int build_targets_enriched_json(char **out_buf, size_t *out_len) {
 	char *out = malloc(cap);
 	if (!out) return -1;
 	int len = snprintf(out, cap,
-	                   "%s,\"counts\":{\"linux-x64\":%d,\"windows-x64\":%d,\"windows-arm64\":%d,\"linux-arm64\":%d,"
-	                   "\"macos-x64\":%d,\"macos-arm64\":%d}}\n",
-	                   base, tcounts[0], tcounts[1], tcounts[2], tcounts[3], tcounts[4], tcounts[5]);
+	                   "%s,\"counts\":{\"linux-x64\":%d,\"linux-arm64\":%d,\"windows-x64\":%d,\"windows-arm64\":%d,"
+	                   "\"macos-x64\":%d,\"macos-arm64\":%d,\"ios-arm64\":%d,\"android-arm64\":%d,"
+	                   "\"android-x64\":%d}}\n",
+	                   base, tcounts[0], tcounts[1], tcounts[2], tcounts[3], tcounts[4], tcounts[5], tcounts[6],
+	                   tcounts[7], tcounts[8]);
 	*out_buf = out;
 	*out_len = len > 0 ? (size_t)len : 0;
 	return 0;
 }
 
 static size_t format_stats_json(char *out, size_t cap) {
-	static const char *const tnames[] = {"linux-x64",   "windows-x64", "windows-arm64",
-	                                     "linux-arm64", "macos-x64",   "macos-arm64"};
-	int tcounts[6] = {0};
+	static const char *const tnames[] = {"linux-x64",   "linux-arm64", "windows-x64",
+	                                     "windows-arm64", "macos-x64", "macos-arm64",
+	                                     "ios-arm64",   "android-arm64", "android-x64"};
+	int tcounts[9] = {0};
 	int rcounts[32] = {0};
 	long durs[256];
 	size_t ndurs = 0;
@@ -5214,7 +5298,7 @@ static size_t format_stats_json(char *out, size_t cap) {
 		}
 		const char *tsec = strstr(tmp, "\"targets\"");
 		if (tsec) {
-			for (size_t k = 0; k < 6; k++) {
+			for (size_t k = 0; k < 9; k++) {
 				char needle[64];
 				snprintf(needle, sizeof(needle), "\"name\":\"%s\"", tnames[k]);
 				if (strstr(tsec, needle)) tcounts[k]++;
@@ -5239,9 +5323,11 @@ static size_t format_stats_json(char *out, size_t cap) {
 		o += (size_t)snprintf(out + o, cap - o, "%s\"%s\":%d", k ? "," : "", g_pinned_repos[k].slug, rcounts[k]);
 	}
 	o += (size_t)snprintf(out + o, cap - o,
-	                      "},\"byTarget\":{\"linux-x64\":%d,\"windows-x64\":%d,\"windows-arm64\":%d,"
-	                      "\"linux-arm64\":%d,\"macos-x64\":%d,\"macos-arm64\":%d}}",
-	                      tcounts[0], tcounts[1], tcounts[2], tcounts[3], tcounts[4], tcounts[5]);
+	                      "},\"byTarget\":{\"linux-x64\":%d,\"linux-arm64\":%d,\"windows-x64\":%d,"
+	                      "\"windows-arm64\":%d,\"macos-x64\":%d,\"macos-arm64\":%d,"
+	                      "\"ios-arm64\":%d,\"android-arm64\":%d,\"android-x64\":%d}}",
+	                      tcounts[0], tcounts[1], tcounts[2], tcounts[3], tcounts[4], tcounts[5], tcounts[6],
+	                      tcounts[7], tcounts[8]);
 	return o;
 }
 

@@ -552,7 +552,7 @@ int hw_server_config_check(const hw_server_config *cfg, char *err, size_t err_ca
 		}
 	}
 	if (rc == 0 && cfg->nginx_config[0]) {
-		hw_nginx_config *nc = hw_nginx_config_load_file(cfg->nginx_config, err, err_cap);
+		hw_nginx_config *nc = hw_nginx_config_load_file_ex(cfg->nginx_config, 1, err, err_cap);
 		if (!nc) {
 			rc = -1;
 		} else {
@@ -1778,6 +1778,56 @@ static void edge_tls_load_wt_cert_dir(hw_tls_tcp_ctx *tls_ctx, const char *dir) 
 	}
 }
 
+static uint64_t config_watch_compute_stamp(char *const *paths, int count) {
+	uint64_t h = 14695981039346656037ULL;
+	for (int i = 0; i < count; i++) {
+		const char *p = paths[i];
+		if (!p || !p[0]) continue;
+		struct stat st;
+		uint64_t vals[5];
+		if (stat(p, &st) == 0) {
+			vals[0] = 1;
+			vals[1] = (uint64_t)st.st_dev;
+			vals[2] = (uint64_t)st.st_ino;
+			vals[3] = (uint64_t)st.st_size;
+			vals[4] = (uint64_t)st.st_mtime;
+		} else {
+			memset(vals, 0, sizeof(vals));
+		}
+		for (size_t k = 0; k < 5; k++) {
+			h ^= vals[k];
+			h *= 1099511628211ULL;
+		}
+	}
+	return h;
+}
+
+static void server_config_watch_free(hw_server *s) {
+	if (!s) return;
+	for (int i = 0; i < s->config_watch_count; i++) free(s->config_watch_paths[i]);
+	free(s->config_watch_paths);
+	s->config_watch_paths = NULL;
+	s->config_watch_count = 0;
+	s->config_watch_stamp = 0;
+}
+
+static void server_config_watch_update(hw_server *s, const hw_nginx_config *nc) {
+	server_config_watch_free(s);
+	if (!nc || nc->watched_path_count <= 0) return;
+	char **copy = calloc((size_t)nc->watched_path_count, sizeof(*copy));
+	if (!copy) return;
+	int n = 0;
+	for (int i = 0; i < nc->watched_path_count; i++) {
+		if (!nc->watched_paths[i]) continue;
+		char *dup = strdup(nc->watched_paths[i]);
+		if (!dup) break;
+		copy[n++] = dup;
+	}
+	s->config_watch_paths = copy;
+	s->config_watch_count = n;
+	s->config_watch_stamp = config_watch_compute_stamp(s->config_watch_paths, s->config_watch_count);
+}
+
 static void server_reload_tick(hw_server *s) {
 	if (!atomic_exchange(&s->reload_req, 0)) return;
 	uint64_t t0_us = hw_now_us();
@@ -1790,7 +1840,11 @@ static void server_reload_tick(hw_server *s) {
 	if (s->cfg.nginx_config[0]) {
 		cur_cfg = policy_file_id(s->cfg.nginx_config);
 		int roots_changed = 0;
-		if (s->sites_cur) {
+		if (s->config_watch_count > 0) {
+			uint64_t cur_stamp = config_watch_compute_stamp(s->config_watch_paths, s->config_watch_count);
+			if (cur_stamp != s->config_watch_stamp) roots_changed = 1;
+		}
+		if (!roots_changed && s->sites_cur) {
 			for (int i = 0; i < s->sites_cur->count; i++) {
 				const hw_site *cs = &s->sites_cur->sites[i];
 				if (!cs->root[0]) continue;
@@ -1852,7 +1906,13 @@ static void server_reload_tick(hw_server *s) {
 		if (nc->upstreams) {
 			next_ups = hw_upstream_table_ref(nc->upstreams);
 		}
-		if (s->edge_tls_ctx) edge_tls_load_nginx_sni(s->edge_tls_ctx, nc);
+		if (s->edge_tls_ctx) {
+			edge_tls_load_nginx_sni(s->edge_tls_ctx, nc);
+			if (s->cfg.webtransport_cert_dir[0]) {
+				edge_tls_load_wt_cert_dir(s->edge_tls_ctx, s->cfg.webtransport_cert_dir);
+			}
+		}
+		server_config_watch_update(s, nc);
 		hw_nginx_config_free(nc);
 		s->config_seen = cur_cfg;
 	} else if (s->cfg.site_config_count > 0 || s->cfg.site_dir[0]) {
@@ -2152,6 +2212,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	s->started_ms = hw_now_ms();
 	pthread_mutex_init(&s->maint_lock, NULL);
 	pthread_cond_init(&s->maint_cond, NULL);
+	hw_nginx_config *startup_nc = NULL;
 	hw_log_set_level(cfg->log_level);
 	s->nworkers = cfg->workers > 0 ? cfg->workers : hw_sys_cpu_count();
 	if (s->nworkers < 1) s->nworkers = 1;
@@ -2181,7 +2242,6 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	int acme_enabled = 0;
 	char acme_dir[256] = {0};
 	char acme_email[128] = {0};
-	hw_nginx_config *startup_nc = NULL;
 	if (cfg->nginx_config[0]) {
 		s->config_seen = policy_file_id(cfg->nginx_config);
 		char nerr[512];
@@ -2192,6 +2252,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			goto fail;
 		}
 		startup_nc = nc;
+		server_config_watch_update(s, nc);
 		if (nc->sites && nc->sites->count > 0) {
 			atomic_fetch_add(&nc->sites->refs, 1);
 			hw_site_table_unref(s->sites_cur);
@@ -2560,6 +2621,7 @@ fail: {
 	policy_unref(s->policy_cur);
 	hw_site_table_unref(s->sites_cur);
 	hw_upstream_table_unref(s->upstreams_cur);
+	server_config_watch_free(s);
 	pthread_mutex_destroy(&s->maint_lock);
 	pthread_cond_destroy(&s->maint_cond);
 	free(s->webclient_page);
@@ -2743,6 +2805,7 @@ void hw_server_free(hw_server *s) {
 	hw_site_table_unref(s->sites_cur);
 	free_phase("site table and app modules", &mark);
 	hw_upstream_table_unref(s->upstreams_cur);
+	server_config_watch_free(s);
 	free(s->webclient_page);
 	free(s->workers);
 	free(s);

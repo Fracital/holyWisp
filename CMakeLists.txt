@@ -443,6 +443,7 @@ add_library(holywisp-server STATIC
   src/env/env_cli.c
   src/env/env_net.c
   src/env/env_overlay.c
+  src/env/env_pool.c
   src/env/env_profile.c
   src/env/env_registry.c
   src/env/env_sandbox.c
@@ -760,6 +761,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_hw_ops_roblox_studio)
   hw_test(test_hw_ops_ops)
   hw_test(test_hw_env)
+  hw_test(test_env_pool)
   hw_test(test_hw_ops_env)
   hw_test(test_studio_parity)
   if(OpenSSL_FOUND)

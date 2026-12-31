@@ -31,11 +31,97 @@
 #define HW_ENV_SSH_PORT_0            22100
 #define HW_ENV_DEV_PORT_0            23100
 #define HW_ENV_MAX_RECORDS           128
+#define HW_ENV_MAX_NODES             16
 #define HW_ENV_MAX_ARGV              192
 #define HW_ENV_MAX_SNAPSHOT          128
 #define HW_ENV_REPO_MAX              64
 #define HW_ENV_TOOLCHAIN_MAX         64
 #define HW_ENV_DEFAULT_VIBE_SESS_URL "http://127.0.0.1:8798"
+
+// Wisp v2 extension and stream identifiers reserved for multi-host env pooling (docs/extensions.md).
+#define HW_EXT_ENV_POOL              0xE7
+#define HW_STREAM_ENV                0x05
+#define HW_ENV_CAP_NATIVE_OVERLAY    (1u << 0)
+#define HW_ENV_CAP_CAS_SHA256        (1u << 1)
+#define HW_ENV_CAP_ACTION_CACHE      (1u << 2)
+#define HW_ENV_CAP_GIT_DELTA         (1u << 3)
+#define HW_ENV_HEARTBEAT_INTERVAL_MS 250
+#define HW_ENV_SUSPECT_TIMEOUT_MS    750
+#define HW_ENV_DEAD_TIMEOUT_MS       2000
+#define HW_ENV_THERMAL_SHED_MC       85000
+#define HW_ENV_MIN_MEM_AVAIL_MIB     2048
+
+// TLV opcodes carried inside HW_STREAM_ENV (0x05) frames.
+#define HW_ENV_OP_AUTH               0x00
+#define HW_ENV_OP_HEARTBEAT          0x01
+#define HW_ENV_OP_LEASE              0x02
+#define HW_ENV_OP_EXEC               0x03
+#define HW_ENV_OP_HAVE_COMMIT        0x04
+#define HW_ENV_OP_CAS_HAVE           0x10
+#define HW_ENV_OP_CAS_PUT            0x11
+#define HW_ENV_OP_OUTPUT             0x12
+
+typedef enum hw_env_node_role {
+	HW_ENV_ROLE_COORDINATOR = 0,
+	HW_ENV_ROLE_BUILDER = 1,
+	HW_ENV_ROLE_EDGE = 2,
+	HW_ENV_ROLE_LAPTOP = 3,
+} hw_env_node_role;
+
+typedef enum hw_env_node_state {
+	HW_ENV_NODE_OK = 0,
+	HW_ENV_NODE_SUSPECT = 1,
+	HW_ENV_NODE_DEAD = 2,
+} hw_env_node_state;
+
+typedef struct hw_env_node {
+	char node_id[HW_ENV_HOST_MAX];
+	char addr[HW_ENV_IP_MAX];
+	hw_env_node_role role;
+	hw_env_node_state state;
+	int nproc;
+	double load1;
+	double psi_cpu_avg10;
+	double psi_mem_avg10;
+	uint64_t mem_avail_mib;
+	uint64_t disk_free_gib;
+	int temp_mc;      // millidegrees Celsius, or -1 if unavailable on host
+	int on_ac;        // 1 on AC power / desktop / server, 0 on battery
+	int authed;       // 1 after passing 0x02 or HMAC-SHA256 0x00 AUTH
+	uint32_t caps;    // HW_ENV_CAP_* bitmask
+	int64_t last_seen_ms;
+	uint64_t active_epoch;
+	uint8_t toolchain_hash[32];
+} hw_env_node;
+
+typedef struct hw_env_action_key {
+	uint8_t tree_hash[32];
+	uint8_t untracked_hash[32];
+	uint8_t toolchain_hash[32];
+	uint8_t envp_hash[32];
+	uint8_t cmd_hash[32];
+} hw_env_action_key;
+
+typedef struct hw_env_action_entry {
+	hw_env_action_key key;
+	int exit_code;
+	int64_t created_at;
+	uint64_t duration_ms;
+} hw_env_action_entry;
+
+typedef struct hw_env_pool {
+	hw_env_node nodes[HW_ENV_MAX_NODES];
+	size_t node_count;
+	uint32_t boot_gen;     // persisted atomically in <state>/pool.epoch
+	uint32_t next_seq;     // monotonic sequence within boot_gen
+	char state_dir[HW_ENV_PATH_MAX];
+	uint8_t auth_key[32];
+	size_t auth_key_len;
+	hw_env_action_entry cache[64];
+	size_t cache_count;
+} hw_env_pool;
+
+typedef void (*hw_env_stream_cb)(int is_stderr, const uint8_t *data, size_t len, void *ctx);
 
 typedef enum hw_env_os {
 	HW_ENV_OS_LINUX = 0,
@@ -51,12 +137,14 @@ typedef enum hw_env_work_kind {
 
 typedef struct hw_env_record {
 	char id[HW_ENV_ID_MAX];
-	char owner[HW_ENV_USER_MAX];          // e.g. "vida" or "snoot"
+	char owner[HW_ENV_USER_MAX];          // e.g. "vida"
 	char device[HW_ENV_DEVICE_MAX];       // e.g. "devbox", "desktop", "phone", "laptop", "mac"
 	char os[HW_ENV_OS_MAX];               // "linux", "windows", "macos"
 	char arch[HW_ENV_ARCH_MAX];           // e.g. "x86_64", "arm64", "x86"
 	char preset[64];                      // optional vibeOS preset (e.g. "winxp", "macos-studio")
-	char host[HW_ENV_HOST_MAX];           // hosting node ("devbox" or "snootbox")
+	char host[HW_ENV_HOST_MAX];           // hosting node ("host-bench", "laptop", "frvr", "devbox")
+	char node_id[HW_ENV_HOST_MAX];        // pool node identifier owning this lease
+	uint64_t lease_epoch;                 // (boot_gen << 32) | seq fence token
 	int slot;                             // deterministic slot [2..254]
 	char private_ip[HW_ENV_IP_MAX];       // e.g. "127.0.10.<slot>"
 	uint16_t ssh_port;                    // 22100 + slot
@@ -110,7 +198,7 @@ typedef struct hw_env_profile {
 
 typedef struct hw_env_exec_result {
 	int exit_code;
-	char runner_host[HW_ENV_HOST_MAX]; // "devbox", "host-bench", "snootbox", "vibeos"
+	char runner_host[HW_ENV_HOST_MAX]; // "devbox", "host-bench", "laptop", "frvr", "vibeos"
 	char route_reason[128];
 	long duration_ms;
 	int truncated;
@@ -237,6 +325,51 @@ void hw_env_capacity_route(hw_env_work_kind kind, int force_refresh, hw_env_capa
 // Pure testable routing decision given an explicit bench probe result and devbox saturation flag.
 void hw_env_capacity_route_eval(hw_env_work_kind kind, const hw_ci_bench_probe_result *bench, int devbox_saturated,
                                 hw_env_capacity_decision *out);
+
+// ---- Multi-host pool & fenced leases (src/env/env_pool.c) -------------------------------------
+
+// Initialize pool state and atomically bump persisted boot_gen in <state_dir>/pool.epoch.
+int hw_env_pool_init(hw_env_pool *pool, const char *state_dir, const uint8_t *auth_key, size_t auth_key_len,
+                     char *err, size_t err_cap);
+
+// Register or update a worker node (unauthenticated nodes cannot receive leases or heartbeats).
+int hw_env_pool_register_node(hw_env_pool *pool, const hw_env_node *node, char *err, size_t err_cap);
+
+// Verify HMAC-SHA256 challenge response for 0xE7 0x00 AUTH and mark node authenticated.
+int hw_env_pool_auth_node(hw_env_pool *pool, const char *node_id, const uint8_t *nonce, size_t nonce_len,
+                          const uint8_t mac[32]);
+
+// Process a 0x01 HEARTBEAT from an authenticated node at fake/real monotonic timestamp `now_ms`.
+int hw_env_pool_heartbeat(hw_env_pool *pool, const hw_env_node *sample, int64_t now_ms);
+
+// Sweep node health: >750ms -> SUSPECT, >2000ms -> DEAD (returns number of nodes marked DEAD).
+size_t hw_env_pool_sweep(hw_env_pool *pool, int64_t now_ms);
+
+// Score a node for workload placement (lower is better; negative if ineligible / shed).
+double hw_env_pool_score_node(const hw_env_node *node, hw_env_work_kind kind);
+
+// Select best eligible node from pool (respects normalized load1/nproc + psi_cpu_avg10 and shedding).
+const hw_env_node *hw_env_pool_select(const hw_env_pool *pool, hw_env_work_kind kind, char *reason, size_t reason_cap);
+
+// Issue a boot_gen-fenced lease epoch: (boot_gen << 32) | seq.
+uint64_t hw_env_pool_acquire_lease(hw_env_pool *pool, const char *node_id);
+
+// Validate an incoming EXIT/LEASE frame epoch against boot_gen and node active_epoch.
+int hw_env_pool_validate_epoch(const hw_env_pool *pool, const char *node_id, uint64_t epoch);
+
+// Compute a deterministic action-cache key from all 5 inputs and lookup/store results.
+int hw_env_pool_cache_lookup(const hw_env_pool *pool, const hw_env_action_key *key, hw_env_action_entry *out);
+void hw_env_pool_cache_put(hw_env_pool *pool, const hw_env_action_key *key, int exit_code, int64_t now_s,
+                           uint64_t duration_ms);
+
+// Probe local host plus remote SSH hosts from HOLYWISP_ENV_POOL_HOSTS (default "swerble,frvr").
+int hw_env_pool_probe_hosts(hw_env_pool *pool, int64_t now_ms, char *err, size_t err_cap);
+
+// ---- Streaming sandbox helper (src/env/env_sandbox.c) -----------------------------------------
+
+// Execute `cmd` inside `rec`'s bwrap sandbox with split stdout/stderr pipes feeding `cb` when non-NULL.
+int hw_env_sandbox_exec_stream(const hw_env_record *rec, const char *cmd, int timeout_ms, hw_env_stream_cb cb,
+                               void *cb_ctx, hw_buf *out, hw_env_exec_result *res, char *err, size_t err_cap);
 
 // ---- CLI dispatch (src/env/env_cli.c) ---------------------------------------------------------
 

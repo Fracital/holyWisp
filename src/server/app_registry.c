@@ -256,6 +256,61 @@ int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const 
 #endif
 }
 
+int hw_app_registry_check_so(const char *module_dir, const char *name, char *err, size_t err_cap) {
+	if (!module_dir || !*module_dir || !valid_mod_name(name)) {
+		if (err && err_cap) snprintf(err, err_cap, "invalid module name or directory");
+		return -1;
+	}
+#if !HW_APP_HAVE_DLOPEN
+	if (err && err_cap) snprintf(err, err_cap, "dynamic modules not supported on this platform");
+	return -1;
+#else
+	char path[PATH_MAX];
+	int n = snprintf(path, sizeof(path), "%s/libhw_%s.so", module_dir, name);
+	if (n <= 0 || (size_t)n >= sizeof(path)) {
+		if (err && err_cap) snprintf(err, err_cap, "module path too long");
+		return -1;
+	}
+	void *dl = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+	if (!dl) {
+		if (err && err_cap) snprintf(err, err_cap, "dlopen %s: %s", path, dlerror());
+		return -1;
+	}
+	void *sym = dlsym(dl, "hw_app_module_v1");
+	if (!sym) {
+		if (err && err_cap) snprintf(err, err_cap, "%s: missing hw_app_module_v1 symbol", path);
+		dlclose(dl);
+		return -1;
+	}
+	hw_app_module_entry_fn entry;
+	memcpy(&entry, &sym, sizeof(entry));
+	const hw_app_module *mod = entry();
+	if (!mod) {
+		if (err && err_cap) snprintf(err, err_cap, "%s: hw_app_module_v1 returned NULL", path);
+		dlclose(dl);
+		return -1;
+	}
+	if (!mod->name || strcmp(mod->name, name) != 0) {
+		if (err && err_cap) {
+			snprintf(err, err_cap, "%s: module name '%s' does not match requested '%s'", path,
+			         mod->name ? mod->name : "(null)", name);
+		}
+		dlclose(dl);
+		return -1;
+	}
+	if (mod->abi_version != HW_APP_ABI_VERSION) {
+		if (err && err_cap) {
+			snprintf(err, err_cap, "module '%s': ABI version %u != expected %u", mod->name, mod->abi_version,
+			         HW_APP_ABI_VERSION);
+		}
+		dlclose(dl);
+		return -1;
+	}
+	dlclose(dl);
+	return 0;
+#endif
+}
+
 int hw_app_registry_dispatch_http(const hw_app_registry *reg, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	if (!reg || !req || !resp || !req->path) return -1;
 	char norm[1024];

@@ -145,6 +145,11 @@ static void test_targets_repos_and_redaction(void) {
 	CHECK(strstr(buf, "\"linux-arm64\"") != NULL, "has linux-arm64");
 	CHECK(strstr(buf, "\"macos-x64\"") != NULL, "has macos-x64");
 	CHECK(strstr(buf, "\"macos-arm64\"") != NULL, "has macos-arm64");
+	CHECK(strstr(buf, "\"ios-arm64\"") != NULL, "has ios-arm64");
+	CHECK(strstr(buf, "\"aarch64-ios\"") != NULL, "has aarch64-ios");
+	CHECK(strstr(buf, "\"android-arm64\"") != NULL, "has android-arm64");
+	CHECK(strstr(buf, "\"armdPort\":9477") != NULL, "has armdPort 9477");
+	CHECK(strstr(buf, "\"android-x64\"") != NULL, "has android-x64");
 
 	CHECK(hw_ci_repos_json(buf, sizeof(buf)) > 0, "repos json generated");
 	CHECK(strstr(buf, "Fracital/holyWisp") != NULL, "has holyWisp repo");

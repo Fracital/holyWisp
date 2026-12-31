@@ -372,11 +372,17 @@ static void test_sandbox_shared_caches(void) {
 	CHECK(argc > 0, "sandbox argv built");
 	CHECK(argv_has(argv, "/tmp/hw-cache/ccache"), "ccache shared cache mount present");
 	CHECK(argv_has(argv, "/tmp/hw-cache/cargo/registry"), "cargo registry shared cache mount present");
-	CHECK(argv_has_pair(argv, "/home/dev/ida-pro-9.5", "/tmp/hw-tools/ida-pro-9.5"), "IDA Pro 9.5 ro-bind present");
-	CHECK(argv_has_pair(argv, "/home/dev/idapro.hexlic", "/tmp/hw-tools/idapro.hexlic"), "IDA license ro-bind present");
-	CHECK(argv_has_pair(argv, "/home/dev/.local/opt/blender-5.3.0-linux-x64", "/tmp/hw-tools/blender-5.3.0-linux-x64"),
-	      "Blender ro-bind present");
-	CHECK(argv_has_pair(argv, "/home/dev/.local/opt/node", "/tmp/hw-tools/node"), "Node ro-bind present");
+	const char *home_dir = getenv("HOME");
+	if (!home_dir || !home_dir[0]) home_dir = "/home/dev";
+	char ida_dir[HW_ENV_PATH_MAX], ida_lic[HW_ENV_PATH_MAX], blender_dir[HW_ENV_PATH_MAX], node_dir[HW_ENV_PATH_MAX];
+	snprintf(ida_dir, sizeof(ida_dir), "%s/ida-pro-9.5", home_dir);
+	snprintf(ida_lic, sizeof(ida_lic), "%s/idapro.hexlic", home_dir);
+	snprintf(blender_dir, sizeof(blender_dir), "%s/.local/opt/blender-5.3.0-linux-x64", home_dir);
+	snprintf(node_dir, sizeof(node_dir), "%s/.local/opt/node", home_dir);
+	CHECK(argv_has_pair(argv, ida_dir, "/tmp/hw-tools/ida-pro-9.5"), "IDA Pro 9.5 ro-bind present");
+	CHECK(argv_has_pair(argv, ida_lic, "/tmp/hw-tools/idapro.hexlic"), "IDA license ro-bind present");
+	CHECK(argv_has_pair(argv, blender_dir, "/tmp/hw-tools/blender-5.3.0-linux-x64"), "Blender ro-bind present");
+	CHECK(argv_has_pair(argv, node_dir, "/tmp/hw-tools/node"), "Node ro-bind present");
 
 	char ssh_conf[HW_ENV_PATH_MAX];
 	snprintf(ssh_conf, sizeof(ssh_conf), "%s/20-holywisp-envs.conf", g_state_dir);
@@ -390,7 +396,7 @@ static void test_sandbox_shared_caches(void) {
 	sbuf[sn] = '\0';
 	fclose(sf);
 	CHECK(strstr(sbuf, "Host hw-env-unit-cache-1\n") != NULL, "Host hw-env-unit-cache-1 stanza written");
-	CHECK(strstr(sbuf, "User dev\n") != NULL, "User dev written");
+	CHECK(strstr(sbuf, "User vida\n") != NULL, "User vida written");
 
 	CHECK_EQ(hw_env_registry_delete("unit-cache-1", err, sizeof(err)), 0);
 	sf = fopen(ssh_conf, "rb");

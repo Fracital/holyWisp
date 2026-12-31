@@ -252,6 +252,10 @@ int hw_app_registry_register(hw_app_registry *reg, const hw_app_module *mod, con
 int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const char *name, const hw_app_host_ctx *host,
                             char *err, size_t err_cap);
 
+// Validate a dynamic `.so` module's presence, entry symbol, name, and ABI version without calling
+// `mod->init()` (safe for `--check-config` / `-t` run as root: creates no runtime DB files).
+int hw_app_registry_check_so(const char *module_dir, const char *name, char *err, size_t err_cap);
+
 // Serialize health and ABI metadata for every loaded module into a JSON array.
 // Returns bytes written (excluding NUL), or -1 on buffer error.
 int hw_app_registry_health_json(const hw_app_registry *reg, char *out, size_t cap);

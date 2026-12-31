@@ -3321,6 +3321,10 @@ static int cmd_add_remove_update(int argc, char **argv) {
 	for (size_t i = 0; i < nspecs && q_count < 128; i++) {
 		hnpm_split_spec(specs[i], queue[q_count].name, sizeof(queue[q_count].name), queue[q_count].range,
 		                sizeof(queue[q_count].range));
+		if (strcmp(queue[q_count].name, "vibebox") == 0 || strcmp(queue[q_count].name, "vibedos") == 0 ||
+		    strcmp(queue[q_count].name, "vibeos") == 0) {
+			snprintf(queue[q_count].name, sizeof(queue[q_count].name), "@sysce/vibebox");
+		}
 		queue[q_count].direct = 1;
 		queue[q_count].global = (scope_mode == 1) ? 1 : (scope_mode == -1 ? 0 : -1);
 		if (queue[q_count].name[0]) q_count++;

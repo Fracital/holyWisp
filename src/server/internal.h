@@ -473,6 +473,9 @@ struct hw_server {
 	wt_file_id policy_seen;
 	wt_file_id policy_tried;
 	wt_file_id config_seen;
+	char **config_watch_paths;
+	int config_watch_count;
+	uint64_t config_watch_stamp;
 	uint64_t policy_rescan_ms;
 
 	// Parsed edge self-IPs (from `self-ip = <ip>`) for Tier 2 zero-hairpin short-circuiting.

@@ -728,6 +728,180 @@ static void test_open_and_close_callbacks(void) {
 	stop_server();
 }
 
+// 10. Multi-app HTTP dispatch order, /health override, multiple Set-Cookie, 206 Content-Range /
+//     Accept-Ranges, Vary, Cache-Control, Origin-Agent-Cluster, CORS, HEAD zero-body, binary body,
+//     and wisp /pipe/<key>/ WebSocket non-interception.
+static int g_app1_claim_health = 1;
+
+static int multi_app1_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	(void)state;
+	if (strcmp(req->path, "/health") == 0) {
+		if (!g_app1_claim_health) return 0;
+		hw_app_http_resp_set_json(resp, 200, "{\"app\":\"fracital\",\"ok\":true}\n");
+		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
+		         "Set-Cookie: a=1; Path=/; HttpOnly");
+		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
+		         "Set-Cookie: b=2; Path=/; SameSite=Lax");
+		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "Origin-Agent-Cluster: ?1");
+		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
+		         "Cache-Control: private, max-age=60");
+		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "Vary: Cookie, Origin");
+		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
+		         "Access-Control-Allow-Origin: https://fracit.al");
+		return 1;
+	}
+	return 0; // fall through to app2 and static
+}
+
+static int multi_app2_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	(void)state;
+	if (strcmp(req->path, "/api/music/playback/1") == 0) {
+		static const uint8_t bin[8] = {0x00, 0xFF, 0x49, 0x44, 0x33, 0x00, 0x01, 0xFE};
+		resp->status = 206;
+		snprintf(resp->content_type, sizeof(resp->content_type), "audio/mpeg");
+		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "Accept-Ranges: bytes");
+		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "Content-Range: bytes 0-7/1024");
+		hw_app_http_resp_set_body(resp, bin, sizeof(bin));
+		return 1;
+	}
+	return 0;
+}
+
+static const hw_app_module K_MULTI_APP1 = {
+    .abi_version = HW_APP_ABI_VERSION,
+    .name = "multi-app1",
+    .default_mount_count = 0,
+    .init = app_init,
+    .on_http = multi_app1_on_http,
+};
+
+static const hw_app_module K_MULTI_APP2 = {
+    .abi_version = HW_APP_ABI_VERSION,
+    .name = "multi-app2",
+    .default_mount_count = 0,
+    .init = app_init,
+    .on_http = multi_app2_on_http,
+};
+
+static ssize_t http_req_raw(uint16_t port, const char *req, char *resp, size_t cap) {
+	int fd = tcp_connect(port);
+	if (fd < 0) return -1;
+	size_t rlen = strlen(req);
+	if (send(fd, req, rlen, 0) != (ssize_t)rlen) {
+		close(fd);
+		return -1;
+	}
+	size_t total = 0;
+	while (total + 1 < cap) {
+		ssize_t n = recv(fd, resp + total, cap - 1 - total, 0);
+		if (n <= 0) break;
+		total += (size_t)n;
+	}
+	resp[total] = '\0';
+	close(fd);
+	return (ssize_t)total;
+}
+
+static void test_multi_app_http_headers_and_health(void) {
+	char dir_tmpl[] = "/tmp/hw_multi_app_XXXXXX";
+	CHECK(mkdtemp(dir_tmpl) != NULL, "mkdtemp");
+	char asset_path[256];
+	snprintf(asset_path, sizeof(asset_path), "%s/static.txt", dir_tmpl);
+	FILE *af = fopen(asset_path, "wb");
+	CHECK(af != NULL, "write static.txt");
+	fputs("static-fallthrough-ok\n", af);
+	fclose(af);
+
+	char conf_path[256];
+	snprintf(conf_path, sizeof(conf_path), "%s/site.conf", dir_tmpl);
+	FILE *cf = fopen(conf_path, "wb");
+	CHECK(cf != NULL, "write site.conf");
+	fprintf(cf,
+	        "host = multi.local\n"
+	        "mode = static\n"
+	        "root = %s\n"
+	        "cors-origin = *\n"
+	        "header = Cache-Control: public, max-age=3600\n",
+	        dir_tmpl);
+	fclose(cf);
+
+	hw_server_config cfg;
+	hw_server_config_defaults(&cfg);
+	snprintf(cfg.host, sizeof(cfg.host), "127.0.0.1");
+	cfg.port = 0;
+	cfg.workers = 1;
+	cfg.log_level = HW_LOG_NONE;
+	snprintf(cfg.site_configs[0], sizeof(cfg.site_configs[0]), "%s", conf_path);
+	cfg.site_config_count = 1;
+
+	g_srv = hw_server_new(&cfg);
+	CHECK(g_srv != NULL, "hw_server_new");
+	if (!g_srv->sites_cur->sites[0].apps) g_srv->sites_cur->sites[0].apps = hw_app_registry_new();
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	char err[128] = "";
+	CHECK_EQ(hw_app_registry_register(g_srv->sites_cur->sites[0].apps, &K_MULTI_APP1, &host, err, sizeof(err)), 0);
+	CHECK_EQ(hw_app_registry_register(g_srv->sites_cur->sites[0].apps, &K_MULTI_APP2, &host, err, sizeof(err)), 0);
+	CHECK_EQ(hw_server_start(g_srv), 0);
+	uint16_t port = hw_server_port(g_srv);
+
+	char resp[4096];
+	// 1. app1 claims /health with multiple Set-Cookie, Origin-Agent-Cluster, Vary, Cache-Control, CORS override.
+	g_app1_claim_health = 1;
+	ssize_t n = http_req_raw(port, "GET /health HTTP/1.1\r\nHost: multi.local\r\nConnection: close\r\n\r\n", resp,
+	                         sizeof(resp));
+	CHECK(n > 0, "GET /health");
+	CHECK(strstr(resp, "\"app\":\"fracital\"") != NULL, "app1 handled /health: %s", resp);
+	CHECK(strstr(resp, "Set-Cookie: a=1; Path=/; HttpOnly\r\n") != NULL, "first Set-Cookie preserved");
+	CHECK(strstr(resp, "Set-Cookie: b=2; Path=/; SameSite=Lax\r\n") != NULL, "second Set-Cookie preserved");
+	CHECK(strstr(resp, "Origin-Agent-Cluster: ?1\r\n") != NULL, "Origin-Agent-Cluster preserved");
+	CHECK(strstr(resp, "Vary: Cookie, Origin\r\n") != NULL, "Vary preserved");
+	CHECK(strstr(resp, "Cache-Control: private, max-age=60\r\n") != NULL, "app Cache-Control wins");
+	CHECK(strstr(resp, "Cache-Control: public, max-age=3600") == NULL, "site Cache-Control not duplicated");
+	CHECK(strstr(resp, "Access-Control-Allow-Origin: https://fracit.al\r\n") != NULL, "app CORS wins");
+	CHECK(strstr(resp, "Access-Control-Allow-Origin: *\r\n") == NULL, "site CORS not duplicated");
+
+	// 2. When no app claims /health, default {"status":"ok"} still responds 200.
+	g_app1_claim_health = 0;
+	n = http_req_raw(port, "GET /health HTTP/1.1\r\nHost: multi.local\r\nConnection: close\r\n\r\n", resp, sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "{\"status\":\"ok\"}") != NULL, "default /health fallback: %s", resp);
+
+	// 3. app1 falls through (0) -> app2 handles 206 Partial Content binary body with Content-Range + Accept-Ranges.
+	n = http_req_raw(port, "GET /api/music/playback/1 HTTP/1.1\r\nHost: multi.local\r\nConnection: close\r\n\r\n", resp,
+	                 sizeof(resp));
+	CHECK(n > 0, "GET 206 binary");
+	CHECK(strncmp(resp, "HTTP/1.1 206 Partial Content\r\n", 30) == 0, "206 status: %s", resp);
+	CHECK(strstr(resp, "Accept-Ranges: bytes\r\n") != NULL, "Accept-Ranges preserved");
+	CHECK(strstr(resp, "Content-Range: bytes 0-7/1024\r\n") != NULL, "Content-Range preserved");
+	const char *body = strstr(resp, "\r\n\r\n");
+	CHECK(body != NULL, "body delimiter");
+	body += 4;
+	size_t blen = (size_t)n - (size_t)(body - resp);
+	static const uint8_t want_bin[8] = {0x00, 0xFF, 0x49, 0x44, 0x33, 0x00, 0x01, 0xFE};
+	CHECK_EQ(blen, sizeof(want_bin));
+	CHECK(memcmp(body, want_bin, sizeof(want_bin)) == 0, "binary body exact byte match");
+
+	// 4. HEAD on app2 returns Content-Length: 8 and 0 body bytes.
+	n = http_req_raw(port, "HEAD /api/music/playback/1 HTTP/1.1\r\nHost: multi.local\r\nConnection: close\r\n\r\n", resp,
+	                 sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "Content-Length: 8\r\n") != NULL, "HEAD Content-Length: 8");
+	body = strstr(resp, "\r\n\r\n");
+	CHECK(body != NULL && (size_t)n == (size_t)(body + 4 - resp), "HEAD has 0 body bytes");
+
+	// 5. Both apps fall through (0) -> static file served (and cached on 2nd hit).
+	for (int hit = 0; hit < 2; hit++) {
+		n = http_req_raw(port, "GET /static.txt HTTP/1.1\r\nHost: multi.local\r\nConnection: close\r\n\r\n", resp,
+		                 sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "static-fallthrough-ok") != NULL, "static fallthrough hit %d", hit);
+	}
+
+	stop_server();
+	unlink(asset_path);
+	unlink(conf_path);
+	rmdir(dir_tmpl);
+}
+
 int main(void) {
 	pthread_mutex_init(&g_obs.mu, NULL);
 	RUN(test_upgrade_carries_request_headers);
@@ -746,6 +920,7 @@ int main(void) {
 	RUN(test_app_is_told_when_the_peer_closes);
 	RUN(test_app_can_send_after_close);
 	RUN(test_open_and_close_callbacks);
+	RUN(test_multi_app_http_headers_and_health);
 	pthread_mutex_destroy(&g_obs.mu);
 	return 0;
 }

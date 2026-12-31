@@ -1339,9 +1339,13 @@ static int build_p256_csr_der(const char *domain, EVP_PKEY **key_out, uint8_t **
 
 	int ok = 0;
 	if (X509_REQ_set_version(req, 0L) == 1 && X509_REQ_set_pubkey(req, leaf) == 1) {
-		X509_NAME *subj = X509_REQ_get_subject_name(req);
-		if (subj &&
-		    X509_NAME_add_entry_by_txt(subj, "CN", MBSTRING_ASC, (const unsigned char *)domain, -1, -1, 0) == 1) {
+		X509_NAME *subj = X509_NAME_new();
+		int subj_ok =
+		    (subj &&
+		     X509_NAME_add_entry_by_txt(subj, "CN", MBSTRING_ASC, (const unsigned char *)domain, -1, -1, 0) == 1 &&
+		     X509_REQ_set_subject_name(req, subj) == 1);
+		if (subj) X509_NAME_free(subj);
+		if (subj_ok) {
 			char san[300];
 			snprintf(san, sizeof(san), "DNS:%s", domain);
 			X509_EXTENSION *ext = X509V3_EXT_conf_nid(NULL, NULL, NID_subject_alt_name, san);

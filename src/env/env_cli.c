@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <time.h>
 
 static void print_usage(void) {
 	printf("Usage: holywisp env <subcommand> [options]\n"
@@ -20,14 +22,15 @@ static void print_usage(void) {
 	       "           [--arch ARCH] [--preset PRESET] [--repo SLUG] [--repo-path DIR]\n"
 	       "           [--toolchain TC] [--rootfs DIR] [--isolated-net] [--json]\n"
 	       "  list     [--json]\n"
-	       "  exec     <id> [--timeout MS] [--] <cmd...>\n"
+	       "  exec     [--kind interactive|compile|test] [--host NODE] [--no-cache] [--timeout MS] <id> [--] <cmd...>\n"
 	       "  ssh      <id> [--jump] [--] [cmd...]\n"
 	       "  url      <id> [--json]\n"
 	       "  destroy  <id>\n"
 	       "  snapshot <create|restore> <id> <name>\n"
 	       "  export   <id> <out.tar.zst>\n"
 	       "  import   <in.tar.zst> [--id <new-id>]\n"
-	       "  capacity [--kind interactive|compile|test] [--refresh] [--json]\n");
+	       "  capacity [--kind interactive|compile|test] [--refresh] [--json]\n"
+	       "  pool     [status|probe] [--json]\n");
 }
 
 static int sanitize_env_id(const char *src, char *out, size_t cap) {
@@ -67,38 +70,29 @@ static int join_args(int argc, char **argv, int start, char *out, size_t cap) {
 	return 0;
 }
 
-static int join_args_quoted(int argc, char **argv, int start, char *out, size_t cap) {
-	if (!out || cap == 0 || start >= argc) return -1;
+static int join_args_quoted_buf(int argc, char **argv, int start, hw_buf *out) {
+	if (!out || start >= argc) return -1;
 	// A single argument is passed verbatim so `holywisp env exec id -- 'echo a; echo b'` works.
 	if (argc - start == 1) {
 		size_t len = strlen(argv[start]);
-		if (len >= cap) return -1;
-		memcpy(out, argv[start], len + 1);
+		if (hw_buf_append(out, argv[start], len) != 0 || hw_buf_append_u8(out, '\0') != 0) return -1;
 		return 0;
 	}
-	size_t pos = 0;
-	out[0] = '\0';
 	for (int i = start; i < argc; i++) {
 		if (i > start) {
-			if (pos + 1 >= cap) return -1;
-			out[pos++] = ' ';
+			if (hw_buf_append_u8(out, ' ') != 0) return -1;
 		}
-		if (pos + 1 >= cap) return -1;
-		out[pos++] = '\'';
+		if (hw_buf_append_u8(out, '\'') != 0) return -1;
 		for (const char *p = argv[i]; *p; p++) {
 			if (*p == '\'') {
-				if (pos + 4 >= cap) return -1;
-				memcpy(out + pos, "'\\''", 4);
-				pos += 4;
+				if (hw_buf_append(out, "'\\''", 4) != 0) return -1;
 			} else {
-				if (pos + 1 >= cap) return -1;
-				out[pos++] = *p;
+				if (hw_buf_append_u8(out, (uint8_t)*p) != 0) return -1;
 			}
 		}
-		if (pos + 1 >= cap) return -1;
-		out[pos++] = '\'';
-		out[pos] = '\0';
+		if (hw_buf_append_u8(out, '\'') != 0) return -1;
 	}
+	if (hw_buf_append_u8(out, '\0') != 0) return -1;
 	return 0;
 }
 
@@ -213,53 +207,148 @@ static int cmd_list(int argc, char **argv) {
 	return 0;
 }
 
-static int cmd_exec(int argc, char **argv) {
-	if (argc < 5) {
-		fprintf(stderr, "usage: holywisp env exec <id> [--timeout MS] [--] <cmd...>\n");
+static int parse_work_kind(const char *s, hw_env_work_kind *out) {
+	if (!s || !out) return -1;
+	if (strcmp(s, "interactive") == 0) {
+		*out = HW_ENV_WORK_INTERACTIVE;
+		return 0;
+	}
+	if (strcmp(s, "compile") == 0) {
+		*out = HW_ENV_WORK_COMPILE;
+		return 0;
+	}
+	if (strcmp(s, "test") == 0) {
+		*out = HW_ENV_WORK_TEST;
+		return 0;
+	}
+	return -1;
+}
+
+static void cli_stream_cb(int is_stderr, const uint8_t *data, size_t len, void *ctx) {
+	(void)ctx;
+	FILE *stream = is_stderr ? stderr : stdout;
+	if (data && len > 0) {
+		fwrite(data, 1, len, stream);
+		fflush(stream);
+	}
+}
+
+static int is_remote_pool_host(const char *host) {
+	if (!host || !host[0]) return 0;
+	return strcmp(host, "local") != 0 && strcmp(host, "devbox") != 0 && strcmp(host, "laptop") != 0;
+}
+
+static int exec_remote_pool(const hw_env_record *rec, const char *cmd) {
+	char ssh_cmd[8192];
+	int n = snprintf(ssh_cmd, sizeof(ssh_cmd),
+	                 "ssh -o BatchMode=yes -o ConnectTimeout=5 %s "
+	                 "\"mkdir -p ~/hw-envs/%s && cd ~/hw-envs/%s && %s\"",
+	                 rec->host, rec->id, rec->id, cmd);
+	if (n < 0 || (size_t)n >= sizeof(ssh_cmd)) {
+		fprintf(stderr, "holywisp env exec: remote command too long\n");
 		return 1;
 	}
-	const char *id = argv[3];
+	int status = system(ssh_cmd);
+	if (status == -1) return 1;
+	if (WIFEXITED(status)) return WEXITSTATUS(status);
+	return 1;
+}
+
+static int cmd_exec(int argc, char **argv) {
+	const char *id = NULL;
+	const char *host_override = NULL;
+	hw_env_work_kind kind = HW_ENV_WORK_INTERACTIVE;
+	int no_cache = 0;
 	int timeout_ms = 0;
-	int cmd_start = 4;
+	int cmd_start = 3;
 
 	while (cmd_start < argc) {
 		if (strcmp(argv[cmd_start], "--") == 0) {
 			cmd_start++;
 			break;
 		}
-		if (strcmp(argv[cmd_start], "--timeout") == 0 && cmd_start + 1 < argc) {
+		if (strcmp(argv[cmd_start], "--kind") == 0) {
+			if (cmd_start + 1 >= argc) {
+				fprintf(stderr, "holywisp env exec: --kind requires a value\n");
+				return 1;
+			}
+			if (parse_work_kind(argv[cmd_start + 1], &kind) != 0) {
+				fprintf(stderr, "holywisp env exec: invalid kind '%s'\n", argv[cmd_start + 1]);
+				return 1;
+			}
+			cmd_start += 2;
+			continue;
+		}
+		if (strcmp(argv[cmd_start], "--host") == 0) {
+			if (cmd_start + 1 >= argc) {
+				fprintf(stderr, "holywisp env exec: --host requires a value\n");
+				return 1;
+			}
+			host_override = argv[cmd_start + 1];
+			cmd_start += 2;
+			continue;
+		}
+		if (strcmp(argv[cmd_start], "--no-cache") == 0) {
+			no_cache = 1;
+			cmd_start++;
+			continue;
+		}
+		if (strcmp(argv[cmd_start], "--timeout") == 0) {
+			if (cmd_start + 1 >= argc) {
+				fprintf(stderr, "holywisp env exec: --timeout requires a value\n");
+				return 1;
+			}
 			timeout_ms = atoi(argv[cmd_start + 1]);
 			cmd_start += 2;
 			continue;
 		}
+		if (!id) {
+			id = argv[cmd_start++];
+			continue;
+		}
 		break;
 	}
-	if (cmd_start >= argc) {
-		fprintf(stderr, "holywisp env exec: missing command\n");
+	if (!id || cmd_start >= argc) {
+		fprintf(stderr,
+		        "usage: holywisp env exec [--kind interactive|compile|test] [--host NODE] [--no-cache] [--timeout MS] "
+		        "<id> [--] <cmd...>\n");
 		return 1;
 	}
 
-	char cmd[4096];
-	if (join_args_quoted(argc, argv, cmd_start, cmd, sizeof(cmd)) != 0) {
-		fprintf(stderr, "holywisp env exec: command too long\n");
+	hw_buf cmd_buf;
+	hw_buf_init(&cmd_buf);
+	if (join_args_quoted_buf(argc, argv, cmd_start, &cmd_buf) != 0) {
+		hw_buf_free(&cmd_buf);
+		fprintf(stderr, "holywisp env exec: out of memory building command\n");
 		return 1;
 	}
+	const char *cmd = (const char *)hw_buf_head(&cmd_buf);
 
 	hw_env_record rec;
 	char err[256];
 	if (hw_env_registry_load(id, &rec, err, sizeof(err)) != 0) {
+		hw_buf_free(&cmd_buf);
 		fprintf(stderr, "holywisp env exec: %s\n", err);
 		return 1;
 	}
 
-	hw_buf out;
-	hw_buf_init(&out);
-	hw_env_exec_result res;
-	int rc = hw_env_sandbox_exec(&rec, cmd, timeout_ms, &out, &res, err, sizeof(err));
-	if (hw_buf_avail(&out) > 0) {
-		fwrite(hw_buf_head(&out), 1, hw_buf_avail(&out), stdout);
+	hw_env_capacity_decision dec;
+	hw_env_capacity_route(kind, no_cache, &dec);
+	if (host_override && host_override[0]) {
+		snprintf(rec.host, sizeof(rec.host), "%s", host_override);
+	} else if (dec.target_host[0]) {
+		snprintf(rec.host, sizeof(rec.host), "%s", dec.target_host);
 	}
-	hw_buf_free(&out);
+
+	if (is_remote_pool_host(rec.host) && hw_env_valid_ident(rec.host, HW_ENV_HOST_MAX - 1)) {
+		int remote_rc = exec_remote_pool(&rec, cmd);
+		hw_buf_free(&cmd_buf);
+		return remote_rc;
+	}
+
+	hw_env_exec_result res;
+	int rc = hw_env_sandbox_exec_stream(&rec, cmd, timeout_ms, cli_stream_cb, NULL, NULL, &res, err, sizeof(err));
+	hw_buf_free(&cmd_buf);
 
 	if (rc != 0) {
 		fprintf(stderr, "holywisp env exec: %s\n", err);
@@ -653,6 +742,106 @@ static int cmd_import(int argc, char **argv) {
 	return 0;
 }
 
+static const char *role_name(hw_env_node_role role) {
+	switch (role) {
+	case HW_ENV_ROLE_COORDINATOR:
+		return "coord";
+	case HW_ENV_ROLE_BUILDER:
+		return "builder";
+	case HW_ENV_ROLE_EDGE:
+		return "edge";
+	case HW_ENV_ROLE_LAPTOP:
+		return "laptop";
+	}
+	return "unknown";
+}
+
+static const char *node_state_name(hw_env_node_state st) {
+	switch (st) {
+	case HW_ENV_NODE_OK:
+		return "OK";
+	case HW_ENV_NODE_SUSPECT:
+		return "SUSPECT";
+	case HW_ENV_NODE_DEAD:
+		return "DEAD";
+	}
+	return "UNKNOWN";
+}
+
+static int cmd_pool(int argc, char **argv) {
+	int as_json = 0;
+	for (int i = 3; i < argc; i++) {
+		if (strcmp(argv[i], "--json") == 0) {
+			as_json = 1;
+		} else if (strcmp(argv[i], "status") == 0 || strcmp(argv[i], "probe") == 0) {
+			continue;
+		} else {
+			fprintf(stderr, "holywisp env pool: unknown option '%s'\n", argv[i]);
+			return 1;
+		}
+	}
+
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	int64_t now_ms = (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+
+	hw_env_pool pool;
+	memset(&pool, 0, sizeof(pool));
+	char err[256] = "";
+	if (hw_env_pool_probe_hosts(&pool, now_ms, err, sizeof(err)) < 0) {
+		fprintf(stderr, "holywisp env pool: %s\n", err[0] ? err : "probe failed");
+		return 1;
+	}
+
+	int total_threads = 0;
+	for (size_t i = 0; i < pool.node_count; i++) {
+		total_threads += pool.nodes[i].nproc;
+	}
+
+	char c_reason[128] = "";
+	char t_reason[128] = "";
+	const hw_env_node *sel_compile = hw_env_pool_select(&pool, HW_ENV_WORK_COMPILE, c_reason, sizeof(c_reason));
+	const hw_env_node *sel_test = hw_env_pool_select(&pool, HW_ENV_WORK_TEST, t_reason, sizeof(t_reason));
+
+	if (as_json) {
+		printf("{\"boot_gen\":%u,\"total_threads\":%d,\"selected_compile\":\"%s\",\"selected_test\":\"%s\",\"nodes\":[",
+		       pool.boot_gen, total_threads, sel_compile ? sel_compile->node_id : "",
+		       sel_test ? sel_test->node_id : "");
+		for (size_t i = 0; i < pool.node_count; i++) {
+			const hw_env_node *n = &pool.nodes[i];
+			double score = hw_env_pool_score_node(n, HW_ENV_WORK_COMPILE);
+			printf("%s{\"node_id\":\"%s\",\"role\":\"%s\",\"state\":\"%s\",\"nproc\":%d,\"load1\":%.2f,"
+			       "\"psi_cpu_avg10\":%.2f,\"mem_avail_mib\":%" PRIu64 ",\"disk_free_gib\":%" PRIu64
+			       ",\"temp_mc\":%d,\"on_ac\":%d,\"score\":%.4f}",
+			       i > 0 ? "," : "", n->node_id, role_name(n->role), node_state_name(n->state), n->nproc, n->load1,
+			       n->psi_cpu_avg10, n->mem_avail_mib, n->disk_free_gib, n->temp_mc, n->on_ac, score);
+		}
+		printf("]}\n");
+		return 0;
+	}
+
+	printf("holywisp env pool (boot_gen=%u, nodes=%zu, total_threads=%d)\n", pool.boot_gen, pool.node_count,
+	       total_threads);
+	printf("%-12s %-8s %5s %6s %6s %8s %7s %3s %7s %s\n", "NODE", "ROLE", "CORES", "LOAD1", "PSI%", "MEM_MIB",
+	       "TEMP_C", "AC", "SCORE", "STATE");
+	for (size_t i = 0; i < pool.node_count; i++) {
+		const hw_env_node *n = &pool.nodes[i];
+		double score = hw_env_pool_score_node(n, HW_ENV_WORK_COMPILE);
+		char temp_s[16];
+		if (n->temp_mc >= 0) {
+			snprintf(temp_s, sizeof(temp_s), "%.1f", (double)n->temp_mc / 1000.0);
+		} else {
+			snprintf(temp_s, sizeof(temp_s), "n/a");
+		}
+		printf("%-12s %-8s %5d %6.2f %6.2f %8" PRIu64 " %7s %3d %7.3f %s\n", n->node_id, role_name(n->role),
+		       n->nproc, n->load1, n->psi_cpu_avg10, n->mem_avail_mib, temp_s, n->on_ac, score,
+		       node_state_name(n->state));
+	}
+	printf("selected compile: %s (%s)\n", sel_compile ? sel_compile->node_id : "none", c_reason);
+	printf("selected test:    %s (%s)\n", sel_test ? sel_test->node_id : "none", t_reason);
+	return 0;
+}
+
 int hw_env_cli_dispatch(int argc, char **argv) {
 	if (argc < 2 || strcmp(argv[1], "env") != 0) return -1;
 	if (argc < 3 || strcmp(argv[2], "help") == 0 || strcmp(argv[2], "--help") == 0 || strcmp(argv[2], "-h") == 0) {
@@ -674,6 +863,7 @@ int hw_env_cli_dispatch(int argc, char **argv) {
 	if (strcmp(sub, "export") == 0) return cmd_export(argc, argv);
 	if (strcmp(sub, "import") == 0) return cmd_import(argc, argv);
 	if (strcmp(sub, "capacity") == 0) return cmd_capacity(argc, argv);
+	if (strcmp(sub, "pool") == 0) return cmd_pool(argc, argv);
 
 	fprintf(stderr, "holywisp env: unknown subcommand '%s'\n", sub);
 	print_usage();

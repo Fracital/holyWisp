@@ -1488,8 +1488,9 @@ static void vault_icon_fetch_and_cache(vault_state *st, SSL_CTX *ctx, const char
 			vault_icon_touch_miss(f->cache_dir, dom);
 			return;
 		}
-		SSL_set_hostflags(ssl, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-		if (SSL_set_tlsext_host_name(ssl, cur_host) != 1 || SSL_set1_host(ssl, cur_host) != 1 ||
+		X509_VERIFY_PARAM *vparam = SSL_get0_param(ssl);
+		X509_VERIFY_PARAM_set_hostflags(vparam, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+		if (SSL_set_tlsext_host_name(ssl, cur_host) != 1 || X509_VERIFY_PARAM_set1_host(vparam, cur_host, 0) != 1 ||
 		    SSL_set_fd(ssl, fd) != 1) {
 			SSL_free(ssl);
 			close(fd);

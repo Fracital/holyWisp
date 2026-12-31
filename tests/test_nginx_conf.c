@@ -928,6 +928,61 @@ static void test_abstract_conf_topology_and_git_autobake_parse(void) {
 	hw_nginx_config_free(gcfg);
 }
 
+static void test_server_name_many_hosts_and_check_only(void) {
+	// 1. Single server_name line with 64 cloak domains (>1500 bytes, >32 args): zero truncation.
+	char conf[8192];
+	size_t off = (size_t)snprintf(conf, sizeof(conf), "http {\n  server {\n    listen 443 ssl;\n    server_name");
+	for (int i = 0; i < 64; i++) {
+		off += (size_t)snprintf(conf + off, sizeof(conf) - off, " cloak-domain-%02d.example.org", i);
+	}
+	snprintf(conf + off, sizeof(conf) - off,
+	         ";\n"
+	         "    ssl_certificate /tmp/fake-cert.pem;\n"
+	         "    ssl_certificate_key /tmp/fake-key.pem;\n"
+	         "    use wispbaby;\n"
+	         "  }\n"
+	         "}\n");
+
+	char err[512] = "";
+	hw_nginx_config *cfg = hw_nginx_config_parse_str_ex(conf, "cloaks-fracital.conf", NULL, 1, err, sizeof(err));
+	CHECK(cfg != NULL, "64-domain server_name parsed cleanly: %s", err);
+	CHECK_EQ(cfg->server_count, 1);
+	CHECK_EQ(cfg->servers[0].name_count, 64);
+	CHECK(cfg->sites != NULL && cfg->sites->count == 1, "site compiled");
+
+	// First, middle, and last hostnames must all resolve via both nginx matcher and site matcher.
+	const char *probes[] = {"cloak-domain-00.example.org", "cloak-domain-31.example.org",
+	                        "cloak-domain-32.example.org", "cloak-domain-63.example.org"};
+	for (size_t i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
+		CHECK(hw_nginx_match_server(cfg, probes[i], 443) == &cfg->servers[0], "nginx matched %s", probes[i]);
+		CHECK(hw_site_match_host(cfg->sites, probes[i]) == &cfg->sites->sites[0], "site matched %s", probes[i]);
+	}
+
+	// check_only=1 must NOT invoke mod->init() (zero registered runtime apps, zero DB side effects).
+	CHECK(cfg->sites->sites[0].apps == NULL || hw_app_registry_count(cfg->sites->sites[0].apps) == 0,
+	      "check_only skipped app init()");
+
+	// watched_paths must record ssl_certificate and ssl_certificate_key for SIGHUP change detection.
+	int saw_cert = 0, saw_key = 0;
+	for (int i = 0; i < cfg->watched_path_count; i++) {
+		if (strcmp(cfg->watched_paths[i], "/tmp/fake-cert.pem") == 0) saw_cert = 1;
+		if (strcmp(cfg->watched_paths[i], "/tmp/fake-key.pem") == 0) saw_key = 1;
+	}
+	CHECK_EQ(saw_cert, 1);
+	CHECK_EQ(saw_key, 1);
+	hw_nginx_config_free(cfg);
+
+	// 2. Overlong hostname (>255 bytes) in server_name must fail loudly instead of silently truncating.
+	char long_host[300];
+	memset(long_host, 'a', 260);
+	long_host[260] = '\0';
+	snprintf(conf, sizeof(conf), "http { server { listen 80; server_name %s.org; } }\n", long_host);
+	err[0] = '\0';
+	hw_nginx_config *bad = hw_nginx_config_parse_str_ex(conf, "bad_sname.conf", NULL, 1, err, sizeof(err));
+	CHECK(bad == NULL, "overlong server_name refused");
+	CHECK(strstr(err, "exceeds maximum length") != NULL, "loud error message: %s", err);
+}
+
 int main(void) {
 	RUN(test_full_openresty_parse_and_lua_hooks);
 	RUN(test_first_class_holywisp_directives_and_dump);
@@ -941,5 +996,6 @@ int main(void) {
 	RUN(test_reviq_directive_and_ads_txt_route);
 	RUN(test_oneline_site_and_framework_autodetect);
 	RUN(test_abstract_conf_topology_and_git_autobake_parse);
+	RUN(test_server_name_many_hosts_and_check_only);
 	return 0;
 }
