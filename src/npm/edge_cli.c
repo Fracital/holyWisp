@@ -523,11 +523,20 @@ static void parse_proc_cgroup_container(const char *path, char *out, size_t cap)
 	char buf[1024];
 	int n = read_small_file(path, buf, sizeof(buf));
 	if (n <= 0) return;
-	const char *p = strstr(buf, "machine.slice/machine-");
-	if (!p) return;
-	p += strlen("machine.slice/machine-");
-	const char *end = strstr(p, ".scope");
-	if (!end || end <= p) return;
+	const char *p = NULL;
+	const char *end = NULL;
+	const char *m_nspawn = strstr(buf, "machine.slice/systemd-nspawn@");
+	if (m_nspawn) {
+		p = m_nspawn + strlen("machine.slice/systemd-nspawn@");
+		end = strstr(p, ".service");
+	} else {
+		const char *m_scope = strstr(buf, "machine.slice/machine-");
+		if (m_scope) {
+			p = m_scope + strlen("machine.slice/machine-");
+			end = strstr(p, ".scope");
+		}
+	}
+	if (!p || !end || end <= p) return;
 	size_t w = 0;
 	while (p < end && w + 1 < cap) {
 		if (p[0] == '\\' && p[1] == 'x' && p + 4 <= end) {
