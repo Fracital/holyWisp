@@ -859,7 +859,8 @@ static void throttle_wake_cb(hw_loop *loop, void *ud) {
 	c->throttle_timer = NULL;
 	// Charges made while it waited moved the end later: wait for that instead. A timer that cannot
 	// be made lets the connection go (fail open on allocation, as the limiter does).
-	uint64_t now = hw_now_ms();
+	uint64_t now = hw_loop_now_us(loop) / 1000ULL;
+	if (now == 0) now = hw_now_ms();
 	if (c->throttle_until > now) {
 		c->throttle_timer = hw_loop_add_timer(loop, c->throttle_until - now, 0, throttle_wake_cb, c);
 		if (c->throttle_timer) return;
@@ -893,7 +894,9 @@ void conn_charge_bandwidth(hw_conn *c, size_t bytes) {
 	// Both directions stop until the virtual clock catches up: reads from the client, and reads
 	// from every remote. Nothing is dropped; what is queued still drains. A pause under way is
 	// lengthened, not re-armed: its timer looks at throttle_until when it fires.
-	uint64_t until = hw_now_ms() + wait;
+	uint64_t now_ms = hw_loop_now_us(c->w->loop) / 1000ULL;
+	if (now_ms == 0) now_ms = hw_now_ms();
+	uint64_t until = now_ms + wait;
 	if (until > c->throttle_until) c->throttle_until = until;
 	if (!c->throttle_timer) c->throttle_timer = hw_loop_add_timer(c->w->loop, wait, 0, throttle_wake_cb, c);
 	if (c->throttled || !c->throttle_timer) return;
@@ -1881,9 +1884,9 @@ static uint8_t *frame_begin(hw_conn *c, size_t len) {
 // The lane a packet for stream id goes on over WebTransport: stream 0's is lane 0, an open
 // stream's is its own, and one for a stream that is not open (the CLOSE that refuses a CONNECT)
 // goes where the packet that caused it came from.
-static int conn_wt_lane(const hw_conn *c, uint32_t id) {
+static int conn_wt_lane(hw_conn *c, uint32_t id) {
 	if (id == 0) return 0;
-	const hw_stream *s = hw_map_get(&c->streams, id);
+	const hw_stream *s = conn_find_stream(c, id);
 	return s ? s->lane : c->rx_lane;
 }
 
@@ -1915,17 +1918,15 @@ int conn_send_packet(hw_conn *c, const uint8_t *packet, size_t len) {
 
 // The same over a WebTransport session: each packet laid out whole for hw_wt, and a UDP stream's
 // sent as a datagram where it fits one, so that a lost one is lost and holds nothing up.
-static int conn_wt_send_data(hw_conn *c, uint32_t stream_id, const uint8_t *data, size_t len) {
-	hw_stream *s = conn_find_stream(c, stream_id);
+static int conn_wt_send_data_no_kick(hw_conn *c, hw_stream *s, const uint8_t *data, size_t len) {
 	int unreliable = s && s->type == HW_STREAM_UDP;
 	int lane = s ? s->lane : c->rx_lane;
 	size_t max = frame_payload_max(c);
 	if (max > HW_WT_SCRATCH_LEN - HW_WISP_HEADER_LEN) max = HW_WT_SCRATCH_LEN - HW_WISP_HEADER_LEN;
-	size_t total = len;
 	do {
 		size_t n = len < max ? len : max;
 		uint8_t *p = wt_conn_scratch(c->wt);
-		hw_wisp_write_header(p, HW_WISP_DATA, stream_id);
+		hw_wisp_write_header(p, HW_WISP_DATA, s->id);
 		memcpy(p + HW_WISP_HEADER_LEN, data, n);
 		if (wt_conn_send(c->wt, lane, p, HW_WISP_HEADER_LEN + n, unreliable) != 0) {
 			conn_close(c);
@@ -1934,6 +1935,12 @@ static int conn_wt_send_data(hw_conn *c, uint32_t stream_id, const uint8_t *data
 		data += n;
 		len -= n;
 	} while (len > 0);
+	return c->closing ? -1 : 0;
+}
+
+static int conn_wt_send_data(hw_conn *c, hw_stream *s, const uint8_t *data, size_t len) {
+	size_t total = len;
+	if (conn_wt_send_data_no_kick(c, s, data, len) != 0) return -1;
 	conn_wb_add_out(c, total);
 	conn_charge_bandwidth(c, total);
 	conn_kick(c);
@@ -1942,20 +1949,47 @@ static int conn_wt_send_data(hw_conn *c, uint32_t stream_id, const uint8_t *data
 
 int conn_send_data(hw_conn *c, hw_stream *s, const uint8_t *data, size_t len) {
 	if (c->closing) return -1;
-	if (c->wt) return conn_wt_send_data(c, s->id, data, len);
+	if (c->wt) return conn_wt_send_data(c, s, data, len);
 	// One remote read may be larger than a packet may carry: it goes out as several DATA packets,
 	// each within max-message-size, so a strict peer never sees an oversize frame.
 	size_t max = frame_payload_max(c);
 	size_t total = len;
+	size_t nframes = len == 0 ? 1 : (len + max - 1) / max;
+	if (hw_buf_reserve(&c->wbuf, total + nframes * (HW_WS_MAX_HEADER + HW_WISP_HEADER_LEN)) != 0) {
+		conn_close(c);
+		return -1;
+	}
+	uint8_t *dst = hw_buf_tail(&c->wbuf);
+	uint8_t *cur = dst;
 	do {
 		size_t n = len < max ? len : max;
-		uint8_t *p = frame_begin(c, HW_WISP_HEADER_LEN + n);
-		if (!p) return -1;
-		hw_wisp_write_header(p, HW_WISP_DATA, s->id);
-		memcpy(p + HW_WISP_HEADER_LEN, data, n);
+		size_t plen = HW_WISP_HEADER_LEN + n;
+		cur[0] = (uint8_t)(0x80u | HW_WS_BINARY);
+		if (plen <= 125) {
+			cur[1] = (uint8_t)plen;
+			cur += 2;
+		} else if (plen <= 65535) {
+			cur[1] = 126;
+			cur[2] = (uint8_t)(plen >> 8);
+			cur[3] = (uint8_t)plen;
+			cur += 4;
+		} else {
+			cur[1] = 127;
+			uint64_t be = __builtin_bswap64((uint64_t)plen);
+			memcpy(cur + 2, &be, 8);
+			cur += 10;
+		}
+		cur[0] = HW_WISP_DATA;
+		hw_put_le32(cur + 1, s->id);
+		cur += HW_WISP_HEADER_LEN;
+		if (n) {
+			memcpy(cur, data, n);
+			cur += n;
+		}
 		data += n;
 		len -= n;
 	} while (len > 0);
+	hw_buf_commit(&c->wbuf, (size_t)(cur - dst));
 	s->q_end = conn_wbuf_end(c);
 	conn_wb_add_out(c, total);
 	conn_charge_bandwidth(c, total);
@@ -1969,9 +2003,14 @@ int conn_send_data_batch(hw_conn *c, hw_stream *s, uint8_t *const *bufs, const s
                          int has_headroom) {
 	if (c->closing || count <= 0) return c->closing ? -1 : 0;
 	if (c->wt) {
+		size_t total = 0;
 		for (int i = 0; i < count; i++) {
-			if (conn_wt_send_data(c, s->id, bufs[i], lens[i]) != 0) return -1;
+			total += lens[i];
+			if (conn_wt_send_data_no_kick(c, s, bufs[i], lens[i]) != 0) return -1;
 		}
+		conn_wb_add_out(c, total);
+		conn_charge_bandwidth(c, total);
+		conn_kick(c);
 		return c->closing ? -1 : 0;
 	}
 	size_t max = frame_payload_max(c);
@@ -5329,7 +5368,7 @@ static void handle_connect(hw_conn *c, const hw_wisp_packet *p) {
 		conn_send_close(c, p->stream_id, HW_CLOSE_INVALID_INFO);
 		return;
 	}
-	hw_stream *dup = hw_map_get(&c->streams, p->stream_id);
+	hw_stream *dup = conn_find_stream(c, p->stream_id);
 	if (dup) {
 		// The CLOSE this earns names the id, so the client now believes that stream is gone. It
 		// is closed here too: left open, it would relay for an id the client no longer knows.

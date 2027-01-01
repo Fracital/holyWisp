@@ -31,6 +31,7 @@ typedef struct hw_tls_tcp_config {
 	int min_proto_version;         // minimum TLS version (0 = TLS1_2_VERSION)
 	const char *alpn_protos;       // optional comma-separated ALPN list (default "http/1.1")
 	int client_verify;             // 1 to verify upstream peer cert + hostname, 0 to skip (default 0)
+	int disable_native_tls13;      // 1 to force OpenSSL for all connections (0 = native ASM TLS 1.3 fast path)
 } hw_tls_tcp_config;
 
 typedef struct hw_tls_tcp_ctx hw_tls_tcp_ctx;
@@ -114,6 +115,13 @@ uint64_t hw_tls_tcp_ktls_tx_active(void);
 
 // Returns 1 if kernel TLS (kTLS) TX offload is active on this connection, else 0.
 int hw_tls_tcp_ktls_send(const hw_tls_tcp_conn *tc);
+
+// Returns 1 if this connection uses the native pure-ASM TLS 1.3 engine, 0 if OpenSSL fallback.
+int hw_tls_tcp_is_native(const hw_tls_tcp_conn *c);
+
+// Global counters of completed native TLS 1.3 server handshakes and OpenSSL fallbacks.
+uint64_t hw_tls_tcp_native_handshakes(void);
+uint64_t hw_tls_tcp_openssl_fallbacks(void);
 
 // Non-blocking zero-copy file send over kTLS via SSL_sendfile().
 // Advances *off only by the bytes actually transferred (>0).

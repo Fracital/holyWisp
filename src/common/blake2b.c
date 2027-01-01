@@ -1,5 +1,6 @@
 /*
- * holywisp/blake2b.h implementation, after RFC 7693's reference code.
+ * holywisp/blake2b.h implementation, after RFC 7693. Dispatches to AVX-512VL / AVX2 assembly on
+ * x86-64 ELF and NEON assembly on AArch64, with a C11 scalar fallback.
  */
 #include "holywisp/blake2b.h"
 
@@ -109,6 +110,30 @@ static int b2b_simd_level(void) {
 	return v;
 }
 
+#if defined(__ELF__) && !defined(HW_NO_ASM)
+extern void hw_blake2b_blocks_avx512_asm(uint64_t h[8], uint64_t t[2], const uint8_t *data, size_t blocks, int last);
+extern void hw_blake2b_blocks_avx2_asm(uint64_t h[8], uint64_t t[2], const uint8_t *data, size_t blocks, int last);
+
+static void blake2b_blocks(blake2b_ctx *ctx, const uint8_t *data, size_t blocks, int last) {
+	int lvl = b2b_simd_level();
+	if (lvl == 2) {
+		hw_blake2b_blocks_avx512_asm(ctx->h, ctx->t, data, blocks, last);
+		return;
+	}
+	if (lvl == 1) {
+		hw_blake2b_blocks_avx2_asm(ctx->h, ctx->t, data, blocks, last);
+		return;
+	}
+	while (blocks--) {
+		if (!last) {
+			ctx->t[0] += 128;
+			if (ctx->t[0] < 128) ctx->t[1]++;
+		}
+		blake2b_compress_scalar(ctx, data, last);
+		data += 128;
+	}
+}
+#else
 __attribute__((target(HW_EVEX512 "avx512f,avx512vl,avx2"))) static void blake2b_compress_avx512vl(
     blake2b_ctx *ctx, const uint8_t block[128], int last) {
 	uint64_t m[16];
@@ -133,9 +158,9 @@ __attribute__((target(HW_EVEX512 "avx512f,avx512vl,avx2"))) static void blake2b_
 		row2 = _mm256_add_epi64(row2, row3);
 		row1 = _mm256_ror_epi64(_mm256_xor_si256(row1, row2), 63);
 
-		row1 = _mm256_permute4x64_epi64(row1, 0x39); // [1,2,3,0]
-		row2 = _mm256_permute4x64_epi64(row2, 0x4e); // [2,3,0,1]
-		row3 = _mm256_permute4x64_epi64(row3, 0x93); // [3,0,1,2]
+		row1 = _mm256_permute4x64_epi64(row1, 0x39);
+		row2 = _mm256_permute4x64_epi64(row2, 0x4e);
+		row3 = _mm256_permute4x64_epi64(row3, 0x93);
 
 		mx = _mm256_setr_epi64x((long long)m[s[8]], (long long)m[s[10]], (long long)m[s[12]], (long long)m[s[14]]);
 		my = _mm256_setr_epi64x((long long)m[s[9]], (long long)m[s[11]], (long long)m[s[13]], (long long)m[s[15]]);
@@ -209,19 +234,81 @@ __attribute__((target("avx2"))) static void blake2b_compress_avx2(blake2b_ctx *c
 	_mm256_storeu_si256((__m256i *)&ctx->h[4], _mm256_xor_si256(r1_save, _mm256_xor_si256(row1, row3)));
 }
 
-static void blake2b_compress(blake2b_ctx *ctx, const uint8_t block[128], int last) {
+static void blake2b_blocks(blake2b_ctx *ctx, const uint8_t *data, size_t blocks, int last) {
 	int lvl = b2b_simd_level();
-	if (lvl == 2) {
-		blake2b_compress_avx512vl(ctx, block, last);
-	} else if (lvl == 1) {
-		blake2b_compress_avx2(ctx, block, last);
-	} else {
-		blake2b_compress_scalar(ctx, block, last);
+	while (blocks--) {
+		if (!last) {
+			ctx->t[0] += 128;
+			if (ctx->t[0] < 128) ctx->t[1]++;
+		}
+		if (lvl == 2) {
+			blake2b_compress_avx512vl(ctx, data, last);
+		} else if (lvl == 1) {
+			blake2b_compress_avx2(ctx, data, last);
+		} else {
+			blake2b_compress_scalar(ctx, data, last);
+		}
+		data += 128;
+	}
+}
+#endif
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+#if defined(__linux__)
+#include <sys/auxv.h>
+#ifndef HWCAP_ASIMD
+#define HWCAP_ASIMD (1UL << 1)
+#endif
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+
+extern void hw_blake2b_blocks_arm64_asm(uint64_t h[8], uint64_t t[2], const uint8_t *data, size_t blocks, int last);
+
+static int cpu_has_b2b_neon(void) {
+#if defined(__linux__)
+	return (getauxval(AT_HWCAP) & HWCAP_ASIMD) != 0;
+#elif defined(__APPLE__)
+	return 1;
+#else
+	return 0;
+#endif
+}
+
+static _Atomic int g_b2b_neon = -1;
+
+static int use_b2b_neon(void) {
+	int v = atomic_load_explicit(&g_b2b_neon, memory_order_relaxed);
+	if (v < 0) {
+		v = cpu_has_b2b_neon();
+		atomic_store_explicit(&g_b2b_neon, v, memory_order_relaxed);
+	}
+	return v;
+}
+
+static void blake2b_blocks(blake2b_ctx *ctx, const uint8_t *data, size_t blocks, int last) {
+	if (use_b2b_neon()) {
+		hw_blake2b_blocks_arm64_asm(ctx->h, ctx->t, data, blocks, last);
+		return;
+	}
+	while (blocks--) {
+		if (!last) {
+			ctx->t[0] += 128;
+			if (ctx->t[0] < 128) ctx->t[1]++;
+		}
+		blake2b_compress_scalar(ctx, data, last);
+		data += 128;
 	}
 }
 #else
-static void blake2b_compress(blake2b_ctx *ctx, const uint8_t block[128], int last) {
-	blake2b_compress_scalar(ctx, block, last);
+static void blake2b_blocks(blake2b_ctx *ctx, const uint8_t *data, size_t blocks, int last) {
+	while (blocks--) {
+		if (!last) {
+			ctx->t[0] += 128;
+			if (ctx->t[0] < 128) ctx->t[1]++;
+		}
+		blake2b_compress_scalar(ctx, data, last);
+		data += 128;
+	}
 }
 #endif
 
@@ -234,17 +321,16 @@ void hw_blake2b(const void *data, size_t len, uint8_t *out, size_t outlen) {
 	ctx.t[0] = 0;
 	ctx.t[1] = 0;
 	const uint8_t *in = data;
-	while (len > 128) {
-		ctx.t[0] += 128;
-		if (ctx.t[0] < 128) ctx.t[1]++;
-		blake2b_compress(&ctx, in, 0);
-		in += 128;
-		len -= 128;
+	if (len > 128) {
+		size_t blocks = (len - 1) / 128;
+		blake2b_blocks(&ctx, in, blocks, 0);
+		in += blocks * 128;
+		len -= blocks * 128;
 	}
 	ctx.t[0] += len;
 	if (ctx.t[0] < len) ctx.t[1]++;
 	if (len) memcpy(ctx.b, in, len);
 	if (len < 128) memset(ctx.b + len, 0, 128 - len);
-	blake2b_compress(&ctx, ctx.b, 1);
+	blake2b_blocks(&ctx, ctx.b, 1, 1);
 	for (size_t i = 0; i < outlen; i++) out[i] = (uint8_t)(ctx.h[i >> 3] >> (8 * (i & 7)));
 }

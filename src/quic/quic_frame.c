@@ -14,12 +14,61 @@
 		p += n_;                                \
 	} while (0)
 
+static inline uint8_t *qc_vput_fast(uint8_t *p, uint64_t v) {
+	if (HW_LIKELY(v < 64u)) {
+		*p = (uint8_t)v;
+		return p + 1;
+	}
+	if (v < 16384u) {
+		uint16_t b = __builtin_bswap16((uint16_t)(v | 0x4000u));
+		memcpy(p, &b, 2);
+		return p + 2;
+	}
+	if (v < 1073741824u) {
+		uint32_t b = __builtin_bswap32((uint32_t)(v | 0x80000000u));
+		memcpy(p, &b, 4);
+		return p + 4;
+	}
+	uint64_t b = __builtin_bswap64(v | 0xc000000000000000ULL);
+	memcpy(p, &b, 8);
+	return p + 8;
+}
+
 size_t hw_qc_frame_parse(const uint8_t *p, const uint8_t *end, hw_qc_frame *f) {
 	const uint8_t *start = p;
-	uint64_t type;
-	memset(f, 0, sizeof(*f));
-	f->type = UINT64_MAX;
-	GET(type);
+	if (HW_UNLIKELY(p >= end)) {
+		f->type = UINT64_MAX;
+		return 0;
+	}
+	uint64_t type = *p;
+	// Fast path for STREAM frames (0x08..0x0f), the bulk of 1-RTT traffic: avoids zeroing the
+	// entire 128-byte hw_qc_frame and bypasses the varint decoder for the 1-byte type.
+	if (HW_LIKELY((type & 0xf8u) == 0x08u)) {
+		p++;
+		f->type = HW_QC_F_STREAM;
+		f->fin = (int)(type & 0x01u);
+		f->offset = 0;
+		GET(f->stream_id);
+		if (type & 0x04u) GET(f->offset);
+		if (type & 0x02u) {
+			uint64_t len;
+			GET(len);
+			if (HW_UNLIKELY(len > (uint64_t)(end - p))) return 0;
+			f->len = (size_t)len;
+		} else {
+			f->len = (size_t)(end - p);
+		}
+		if (HW_UNLIKELY(f->offset + f->len > HW_QW_VARINT_MAX)) return 0;
+		f->data = p;
+		p += f->len;
+		return (size_t)(p - start);
+	}
+	if (HW_LIKELY(type < 0x40u)) {
+		p++;
+	} else {
+		f->type = UINT64_MAX;
+		GET(type);
+	}
 	f->type = type;
 	switch (type) {
 	case HW_QC_F_PADDING:
@@ -150,24 +199,6 @@ size_t hw_qc_frame_parse(const uint8_t *p, const uint8_t *end, hw_qc_frame *f) {
 		f->type = HW_QC_F_DATAGRAM;
 		break;
 	default:
-		if (type >= 0x08 && type <= 0x0f) {
-			GET(f->stream_id);
-			if (type & 0x04) GET(f->offset);
-			if (type & 0x02) {
-				uint64_t len;
-				GET(len);
-				if (len > (uint64_t)(end - p)) return 0;
-				f->len = (size_t)len;
-			} else {
-				f->len = (size_t)(end - p);
-			}
-			if (f->offset + f->len > HW_QW_VARINT_MAX) return 0;
-			f->fin = (int)(type & 0x01);
-			f->data = p;
-			p += f->len;
-			f->type = HW_QC_F_STREAM;
-			break;
-		}
 		return 0;
 	}
 	return (size_t)(p - start);
@@ -196,10 +227,20 @@ int hw_qc_ack_iter_next(hw_qc_ack_iter *it) {
 }
 
 size_t hw_qc_put_ack(uint8_t *p, size_t room, const hw_qc_ranges *recv, uint64_t delay_field, size_t *ranges_out) {
-	if (!recv->n) return 0;
+	if (HW_UNLIKELY(!recv->n)) return 0;
 	const hw_qc_range *top = &recv->r[recv->n - 1];
 	uint64_t largest = top->hi - 1;
 	uint64_t first = largest - top->lo;
+	if (HW_LIKELY(recv->n == 1 && room >= 26)) {
+		uint8_t *q = p;
+		*q++ = HW_QC_F_ACK;
+		q = qc_vput_fast(q, largest);
+		q = qc_vput_fast(q, delay_field);
+		*q++ = 0;
+		q = qc_vput_fast(q, first);
+		if (ranges_out) *ranges_out = 1;
+		return (size_t)(q - p);
+	}
 	size_t need = 1 + hw_qc_vlen(largest) + hw_qc_vlen(delay_field) + 1 + hw_qc_vlen(first);
 	if (need > room) return 0;
 	// As many lower ranges as fit (at most 63, so the count is one byte).
@@ -217,15 +258,15 @@ size_t hw_qc_put_ack(uint8_t *p, size_t room, const hw_qc_ranges *recv, uint64_t
 	}
 	uint8_t *q = p;
 	*q++ = HW_QC_F_ACK;
-	q = hw_qc_vput(q, largest);
-	q = hw_qc_vput(q, delay_field);
-	q = hw_qc_vput(q, count);
-	q = hw_qc_vput(q, first);
+	q = qc_vput_fast(q, largest);
+	q = qc_vput_fast(q, delay_field);
+	*q++ = (uint8_t)count;
+	q = qc_vput_fast(q, first);
 	smallest = top->lo;
 	for (size_t k = 0; k < count; k++) {
 		const hw_qc_range *r = &recv->r[recv->n - 2 - k];
-		q = hw_qc_vput(q, smallest - r->hi - 1);
-		q = hw_qc_vput(q, r->hi - 1 - r->lo);
+		q = qc_vput_fast(q, smallest - r->hi - 1);
+		q = qc_vput_fast(q, r->hi - 1 - r->lo);
 		smallest = r->lo;
 	}
 	if (ranges_out) *ranges_out = count + 1;
@@ -233,23 +274,38 @@ size_t hw_qc_put_ack(uint8_t *p, size_t room, const hw_qc_ranges *recv, uint64_t
 }
 
 size_t hw_qc_put_stream_header(uint8_t *p, size_t room, uint64_t id, uint64_t off, size_t len, int fin) {
+	if (HW_LIKELY(room >= len + 25)) {
+		uint8_t *q = p;
+		*q++ = (uint8_t)(HW_QC_F_STREAM | (off ? 0x04 : 0) | 0x02 | (fin ? 0x01 : 0));
+		q = qc_vput_fast(q, id);
+		if (off) q = qc_vput_fast(q, off);
+		q = qc_vput_fast(q, len);
+		return (size_t)(q - p);
+	}
 	size_t need = 1 + hw_qc_vlen(id) + (off ? hw_qc_vlen(off) : 0) + hw_qc_vlen(len);
 	if (need + len > room) return 0;
 	uint8_t *q = p;
 	*q++ = (uint8_t)(HW_QC_F_STREAM | (off ? 0x04 : 0) | 0x02 | (fin ? 0x01 : 0));
-	q = hw_qc_vput(q, id);
-	if (off) q = hw_qc_vput(q, off);
-	q = hw_qc_vput(q, len);
+	q = qc_vput_fast(q, id);
+	if (off) q = qc_vput_fast(q, off);
+	q = qc_vput_fast(q, len);
 	return (size_t)(q - p);
 }
 
 size_t hw_qc_put_crypto_header(uint8_t *p, size_t room, uint64_t off, size_t len) {
+	if (HW_LIKELY(room >= len + 17)) {
+		uint8_t *q = p;
+		*q++ = HW_QC_F_CRYPTO;
+		q = qc_vput_fast(q, off);
+		q = qc_vput_fast(q, len);
+		return (size_t)(q - p);
+	}
 	size_t need = 1 + hw_qc_vlen(off) + hw_qc_vlen(len);
 	if (need + len > room) return 0;
 	uint8_t *q = p;
 	*q++ = HW_QC_F_CRYPTO;
-	q = hw_qc_vput(q, off);
-	q = hw_qc_vput(q, len);
+	q = qc_vput_fast(q, off);
+	q = qc_vput_fast(q, len);
 	return (size_t)(q - p);
 }
 

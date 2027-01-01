@@ -6,9 +6,14 @@
  * to tune run length.
  */
 #include "holywisp/aead.h"
+#include "holywisp/base64.h"
+#include "holywisp/blake2b.h"
 #include "holywisp/buf.h"
 #include "holywisp/ecc.h"
+#include "holywisp/ed25519_verify.h"
+#include "holywisp/sha1.h"
 #include "holywisp/sha256.h"
+#include "holywisp/sha512.h"
 #include "holywisp/ws.h"
 #include "quic_wire.h"
 
@@ -459,6 +464,186 @@ static void bench_sha256(const bench_cfg *cfg, const uint8_t *pt) {
 	}
 }
 
+/* ---------- SHA-1 / SHA-512 / BLAKE2b / Base64 benchmarks ---------- */
+
+static void bench_sha1(const bench_cfg *cfg, const uint8_t *pt) {
+	static const size_t sizes[] = {64, 1024, 65536};
+	uint8_t digest[HW_SHA1_LEN];
+	for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
+		size_t sz = sizes[si];
+		char name[64];
+		snprintf(name, sizeof(name), "sha1_%zuB", sz);
+		if (!want_bench(cfg, name))
+			continue;
+		uint64_t batch = batch_for_size(sz);
+		uint64_t iters = 0;
+		uint64_t t0 = now_ns();
+		do {
+			for (uint64_t i = 0; i < batch; i++) {
+				hw_sha1(pt, sz, digest);
+				g_sink += digest[0];
+			}
+			iters += batch;
+		} while (now_ns() - t0 < cfg->target_ns);
+		uint64_t dt = now_ns() - t0;
+		double gbs = ((double)iters * (double)sz) / (double)dt;
+		report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
+	}
+}
+
+static void bench_sha512(const bench_cfg *cfg, const uint8_t *pt) {
+	static const size_t sizes[] = {64, 1024, 65536};
+	uint8_t digest[HW_SHA512_LEN];
+	for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
+		size_t sz = sizes[si];
+		char name[64];
+		snprintf(name, sizeof(name), "sha512_%zuB", sz);
+		if (!want_bench(cfg, name))
+			continue;
+		uint64_t batch = batch_for_size(sz);
+		uint64_t iters = 0;
+		uint64_t t0 = now_ns();
+		do {
+			for (uint64_t i = 0; i < batch; i++) {
+				hw_sha512(pt, sz, digest);
+				g_sink += digest[0];
+			}
+			iters += batch;
+		} while (now_ns() - t0 < cfg->target_ns);
+		uint64_t dt = now_ns() - t0;
+		double gbs = ((double)iters * (double)sz) / (double)dt;
+		report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
+	}
+}
+
+static void bench_blake2b(const bench_cfg *cfg, const uint8_t *pt) {
+	static const size_t sizes[] = {64, 1024, 65536};
+	uint8_t digest[HW_BLAKE2B_MAX];
+	for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
+		size_t sz = sizes[si];
+		char name[64];
+		snprintf(name, sizeof(name), "blake2b_%zuB", sz);
+		if (!want_bench(cfg, name))
+			continue;
+		uint64_t batch = batch_for_size(sz);
+		uint64_t iters = 0;
+		uint64_t t0 = now_ns();
+		do {
+			for (uint64_t i = 0; i < batch; i++) {
+				hw_blake2b(pt, sz, digest, HW_BLAKE2B_MAX);
+				g_sink += digest[0];
+			}
+			iters += batch;
+		} while (now_ns() - t0 < cfg->target_ns);
+		uint64_t dt = now_ns() - t0;
+		double gbs = ((double)iters * (double)sz) / (double)dt;
+		report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
+	}
+}
+
+static void bench_base64(const bench_cfg *cfg, const uint8_t *pt) {
+	static const size_t sizes[] = {64, 1024, 65536};
+	size_t out_cap = HW_BASE64_LEN(65536);
+	char *out = (char *)malloc(out_cap);
+	if (!out) {
+		fprintf(stderr, "bench: base64 malloc failed\n");
+		exit(1);
+	}
+	for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
+		size_t sz = sizes[si];
+		char name[64];
+		snprintf(name, sizeof(name), "base64_encode_%zuB", sz);
+		if (!want_bench(cfg, name))
+			continue;
+		uint64_t batch = batch_for_size(sz);
+		uint64_t iters = 0;
+		uint64_t t0 = now_ns();
+		do {
+			for (uint64_t i = 0; i < batch; i++) {
+				size_t n = hw_base64_encode(pt, sz, out, out_cap);
+				g_sink += n + (uint64_t)out[0];
+			}
+			iters += batch;
+		} while (now_ns() - t0 < cfg->target_ns);
+		uint64_t dt = now_ns() - t0;
+		double gbs = ((double)iters * (double)sz) / (double)dt;
+		report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
+	}
+	free(out);
+}
+
+static void bench_base64_decode(const bench_cfg *cfg, const uint8_t *pt) {
+	static const size_t sizes[] = {64, 1024, 65536};
+	size_t enc_cap = HW_BASE64_LEN(65536);
+	char *enc = (char *)malloc(enc_cap);
+	uint8_t *dec = (uint8_t *)malloc(65536);
+	if (!enc || !dec) {
+		fprintf(stderr, "bench: base64_decode malloc failed\n");
+		exit(1);
+	}
+	for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
+		size_t sz = sizes[si];
+		char name[64];
+		snprintf(name, sizeof(name), "base64_decode_%zuB", sz);
+		if (!want_bench(cfg, name))
+			continue;
+		size_t elen = hw_base64_encode(pt, sz, enc, enc_cap);
+		size_t dlen = 0;
+		if (hw_base64_decode(enc, elen, dec, sz, &dlen) != 0 || dlen != sz || memcmp(dec, pt, sz) != 0) {
+			fprintf(stderr, "bench: hw_base64_decode verify failed at %zu\n", sz);
+			exit(1);
+		}
+		uint64_t batch = batch_for_size(sz);
+		uint64_t iters = 0;
+		uint64_t t0 = now_ns();
+		do {
+			for (uint64_t i = 0; i < batch; i++) {
+				size_t dl = 0;
+				int rc = hw_base64_decode(enc, elen, dec, sz, &dl);
+				g_sink += (uint64_t)rc + dl + dec[0];
+			}
+			iters += batch;
+		} while (now_ns() - t0 < cfg->target_ns);
+		uint64_t dt = now_ns() - t0;
+		double gbs = ((double)iters * (double)elen) / (double)dt;
+		report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
+	}
+	free(enc);
+	free(dec);
+}
+
+static void bench_ed25519_verify(const bench_cfg *cfg) {
+	if (!want_bench(cfg, "ed25519_verify"))
+		return;
+	static const uint8_t pub[32] = {
+		0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
+		0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a,
+	};
+	static const uint8_t sig[64] = {
+		0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e, 0x82, 0x8a,
+		0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65, 0x22, 0x49, 0x01, 0x55,
+		0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e, 0x39, 0x70, 0x1c, 0xf9, 0xb4, 0x6b,
+		0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24, 0x65, 0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b,
+	};
+	if (hw_ed25519_verify(sig, (const uint8_t *)"", 0, pub) != 0) {
+		fprintf(stderr, "bench: hw_ed25519_verify RFC 8032 check failed\n");
+		exit(1);
+	}
+	uint64_t iters = 0, batch = 16;
+	uint64_t t0 = now_ns();
+	do {
+		for (uint64_t i = 0; i < batch; i++) {
+			int rc = hw_ed25519_verify(sig, (const uint8_t *)"", 0, pub);
+			g_sink += (uint64_t)(rc == 0);
+		}
+		iters += batch;
+	} while (now_ns() - t0 < cfg->target_ns);
+	uint64_t dt = now_ns() - t0;
+	double ops_s = (double)iters / ((double)dt * 1e-9);
+	double us_op = (double)dt * 1e-3 / (double)iters;
+	report_result(cfg, "ed25519_verify", "ops/s", ops_s, us_op, "us/op");
+}
+
 /* ---------- WebSocket unmask benchmark ---------- */
 
 static void bench_ws_mask(const bench_cfg *cfg, uint8_t *buf) {
@@ -726,6 +911,12 @@ int main(int argc, char **argv) {
 	bench_aes_gcm(&cfg, pt, ct, dec);
 	bench_chacha(&cfg, pt, ct, dec);
 	bench_sha256(&cfg, pt);
+	bench_sha1(&cfg, pt);
+	bench_sha512(&cfg, pt);
+	bench_blake2b(&cfg, pt);
+	bench_base64(&cfg, pt);
+	bench_base64_decode(&cfg, pt);
+	bench_ed25519_verify(&cfg);
 	bench_ws_mask(&cfg, pt);
 	bench_http_head_end(&cfg);
 	bench_quic_varint(&cfg);

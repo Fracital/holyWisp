@@ -377,12 +377,165 @@ static void test_bad_pin_rejected(void) {
 	CHECK(sctx.failed != 0, "server must observe failed handshake");
 }
 
+static size_t build_std_ch(uint8_t *out, size_t cap, uint16_t tls_ver, uint16_t cipher, int with_x25519_share,
+                           int with_early_data, const char *sni, const char *alpn) {
+	uint8_t body[512];
+	size_t p = 0;
+	body[p++] = 0x03;
+	body[p++] = 0x03; // legacy_version
+	memset(body + p, 0x11, 32);
+	p += 32;
+	// non-empty 32-byte legacy_session_id (middlebox compat)
+	body[p++] = 32;
+	memset(body + p, 0x22, 32);
+	p += 32;
+	// cipher suites
+	body[p++] = 0x00;
+	body[p++] = 0x02;
+	body[p++] = (uint8_t)(cipher >> 8);
+	body[p++] = (uint8_t)(cipher & 0xff);
+	// compression methods
+	body[p++] = 0x01;
+	body[p++] = 0x00;
+
+	size_t ext_len_pos = p;
+	p += 2;
+	size_t ext_start = p;
+	// supported_versions
+	body[p++] = 0x00;
+	body[p++] = 0x2b;
+	body[p++] = 0x00;
+	body[p++] = 0x03;
+	body[p++] = 0x02;
+	body[p++] = (uint8_t)(tls_ver >> 8);
+	body[p++] = (uint8_t)(tls_ver & 0xff);
+	// supported_groups: x25519
+	body[p++] = 0x00;
+	body[p++] = 0x0a;
+	body[p++] = 0x00;
+	body[p++] = 0x04;
+	body[p++] = 0x00;
+	body[p++] = 0x02;
+	body[p++] = 0x00;
+	body[p++] = 0x1d;
+	// signature_algorithms: ecdsa_secp256r1_sha256
+	body[p++] = 0x00;
+	body[p++] = 0x0d;
+	body[p++] = 0x00;
+	body[p++] = 0x04;
+	body[p++] = 0x00;
+	body[p++] = 0x02;
+	body[p++] = 0x04;
+	body[p++] = 0x03;
+	if (with_x25519_share) {
+		body[p++] = 0x00;
+		body[p++] = 0x33;
+		body[p++] = 0x00;
+		body[p++] = 38;
+		body[p++] = 0x00;
+		body[p++] = 36;
+		body[p++] = 0x00;
+		body[p++] = 0x1d;
+		body[p++] = 0x00;
+		body[p++] = 32;
+		memset(body + p, 0x33, 32);
+		p += 32;
+	}
+	if (with_early_data) {
+		body[p++] = 0x00;
+		body[p++] = 0x2a;
+		body[p++] = 0x00;
+		body[p++] = 0x00;
+	}
+	if (sni) {
+		size_t sl = strlen(sni);
+		body[p++] = 0x00;
+		body[p++] = 0x00;
+		body[p++] = (uint8_t)((sl + 5) >> 8);
+		body[p++] = (uint8_t)(sl + 5);
+		body[p++] = (uint8_t)((sl + 3) >> 8);
+		body[p++] = (uint8_t)(sl + 3);
+		body[p++] = 0x00;
+		body[p++] = (uint8_t)(sl >> 8);
+		body[p++] = (uint8_t)sl;
+		memcpy(body + p, sni, sl);
+		p += sl;
+	}
+	if (alpn) {
+		size_t al = strlen(alpn);
+		body[p++] = 0x00;
+		body[p++] = 0x10;
+		body[p++] = (uint8_t)((al + 3) >> 8);
+		body[p++] = (uint8_t)(al + 3);
+		body[p++] = (uint8_t)((al + 1) >> 8);
+		body[p++] = (uint8_t)(al + 1);
+		body[p++] = (uint8_t)al;
+		memcpy(body + p, alpn, al);
+		p += al;
+	}
+	size_t exts_len = p - ext_start;
+	body[ext_len_pos] = (uint8_t)(exts_len >> 8);
+	body[ext_len_pos + 1] = (uint8_t)exts_len;
+	size_t hs_len = 4 + p;
+	CHECK(5 + hs_len <= cap, "ch buf");
+	out[0] = 0x16;
+	out[1] = 0x03;
+	out[2] = 0x01;
+	out[3] = (uint8_t)(hs_len >> 8);
+	out[4] = (uint8_t)hs_len;
+	out[5] = 0x01;
+	out[6] = (uint8_t)(p >> 16);
+	out[7] = (uint8_t)(p >> 8);
+	out[8] = (uint8_t)p;
+	memcpy(out + 9, body, p);
+	return 5 + hs_len;
+}
+
+static void test_inspect_ch(void) {
+	uint8_t ch[1024];
+	hw_tls13_tcp_ch_info info;
+	static const char *const srv_alpn[] = {"h2", "http/1.1"};
+
+	size_t n = build_std_ch(ch, sizeof ch, 0x0304, HW_TLS_CIPHER_CHACHA20, 1, 0, "edge.test", "http/1.1");
+	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 2, 1, &info), 1);
+	CHECK_EQ(info.chosen_cipher, HW_TLS_CIPHER_CHACHA20);
+	CHECK_EQ(info.has_sni, 1);
+	CHECK_STR(info.sni, "edge.test");
+	CHECK_EQ(info.has_alpn, 1);
+	CHECK_STR(info.alpn, "http/1.1");
+
+	// Every truncated prefix returns 0 (incomplete).
+	for (size_t cut = 0; cut < n; cut++) {
+		CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, cut, srv_alpn, 2, 1, &info), 0);
+	}
+
+	// Unmatched ALPN returns -1 (fallback).
+	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 1, 1, &info), -1);
+
+	// No ALPN allowed vs disallowed.
+	n = build_std_ch(ch, sizeof ch, 0x0304, HW_TLS_CIPHER_CHACHA20, 1, 0, NULL, NULL);
+	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 2, 1, &info), 1);
+	CHECK_EQ(info.has_alpn, 0);
+	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 2, 0, &info), -1);
+
+	// TLS 1.2, AES-256-only, missing X25519 share, and early_data all return -1.
+	n = build_std_ch(ch, sizeof ch, 0x0303, HW_TLS_CIPHER_CHACHA20, 1, 0, "a.test", "http/1.1");
+	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 2, 1, &info), -1);
+	n = build_std_ch(ch, sizeof ch, 0x0304, 0x1302, 1, 0, "a.test", "http/1.1");
+	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 2, 1, &info), -1);
+	n = build_std_ch(ch, sizeof ch, 0x0304, HW_TLS_CIPHER_CHACHA20, 0, 0, "a.test", "http/1.1");
+	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 2, 1, &info), -1);
+	n = build_std_ch(ch, sizeof ch, 0x0304, HW_TLS_CIPHER_CHACHA20, 1, 1, "a.test", "http/1.1");
+	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 2, 1, &info), -1);
+}
+
 int main(void) {
 	RUN(test_record_layer_both_ciphers);
 	RUN(test_ktls_probe);
 	RUN(test_loopback_userspace_echo);
 	RUN(test_loopback_ktls_fallback_echo);
 	RUN(test_bad_pin_rejected);
+	RUN(test_inspect_ch);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

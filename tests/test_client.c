@@ -145,7 +145,10 @@ static int fake_continue(fake *f, int fd, uint32_t sid, uint32_t n) {
 static void fake_note(fake *f, const uint8_t *msg, size_t len) {
 	hw_wisp_packet p;
 	if (hw_wisp_parse(msg, len, &p) != 0) return;
-	if (p.type == HW_WISP_DATA) f->data_packets++;
+	if (p.type == HW_WISP_DATA) {
+		f->data_packets++;
+		f->data_bytes += p.payload_len;
+	}
 	if (p.type == HW_WISP_CONNECT) {
 		hw_wisp_connect cn;
 		if (hw_wisp_parse_connect(&p, &cn) == 0) f->connect_host_len = cn.host_len;
@@ -378,6 +381,37 @@ static void script_pieces(fake *f, int fd) {
 	if (fake_packet(f, fd, HW_WISP_DATA, 1, "defgh", 5) != 0) return;
 	if (fake_packet(f, fd, HW_WISP_CLOSE, 1, &reason, 1) != 0) return;
 	fake_hold(f, fd);
+}
+
+// Verify frame masking across the stack/sbuf boundary and header-offset rotation.
+static void script_echo_verify(fake *f, int fd) {
+	if (fake_continue(f, fd, 0, f->window) != 0) return;
+	while (!fake_over(f)) {
+		uint8_t head[HW_WS_MAX_HEADER];
+		uint8_t body[FAKE_FRAME_MAX];
+		int r = fake_recv(f, fd, head, 2, FAKE_SLICE_MS);
+		if (r == 0) continue;
+		if (r < 0) return;
+		hw_ws_frame fr;
+		size_t have = 2;
+		while (hw_ws_parse_header(head, have, &fr) == HW_ERR_AGAIN) {
+			if (have == sizeof(head) || fake_recv(f, fd, head + have, 1, FAKE_LIFE_MS) != 1) return;
+			have++;
+		}
+		if (!fr.masked || fr.payload_len > sizeof(body)) return;
+		size_t len = (size_t)fr.payload_len;
+		if (len && fake_recv(f, fd, body, len, FAKE_LIFE_MS) != 1) return;
+		hw_ws_mask(body, len, fr.mask, 0);
+		if (fr.opcode == HW_WS_BINARY) {
+			fake_note(f, body, len);
+			hw_wisp_packet p;
+			if (hw_wisp_parse(body, len, &p) == 0 && p.type == HW_WISP_DATA) {
+				if (fake_packet(f, fd, HW_WISP_DATA, p.stream_id, p.payload, p.payload_len) != 0) return;
+			}
+		} else if (fr.opcode == HW_WS_CLOSE) {
+			return;
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------------- helpers
@@ -859,6 +893,33 @@ static void test_read_exact_counts_and_keeps_the_rest(void) {
 	fake_join(&f);
 }
 
+static void test_frame_boundary_and_stream_cache(void) {
+	static const size_t lens[] = {1, 4, 250, 251, 252, 256, 300, 900};
+	fake f = {.script = script_echo_verify, .window = 64};
+	fake_start(&f);
+	hw_client_opts o;
+	client_opts(&o, &f, 3000);
+	hw_client *c = client_connect(&o);
+	uint32_t sids[4];
+	for (int i = 0; i < 4; i++) CHECK_EQ(hw_client_open(c, HW_STREAM_TCP, "example.com", (uint16_t)(80 + i), &sids[i]), 0);
+	// Close a middle stream to ensure stream_find cache stays valid after swap-remove.
+	CHECK_EQ(hw_client_close_stream(c, sids[1], HW_CLOSE_VOLUNTARY), 0);
+	uint8_t tx[900], rx[900];
+	for (size_t i = 0; i < sizeof(tx); i++) tx[i] = (uint8_t)(i * 29 + 3);
+	size_t total = 0;
+	for (size_t k = 0; k < sizeof(lens) / sizeof(lens[0]); k++) {
+		uint32_t sid = sids[k % 2 == 0 ? 0 : 3];
+		size_t n = lens[k];
+		CHECK_EQ(hw_client_send(c, sid, tx, n), 0);
+		CHECK_EQ(hw_client_read_exact(c, sid, rx, n, 3000), (long long)n);
+		CHECK(memcmp(tx, rx, n) == 0, "echo mismatch for len=%zu sid=%u", n, sid);
+		total += n;
+	}
+	hw_client_free(c);
+	fake_join(&f);
+	CHECK_EQ(f.data_bytes, total);
+}
+
 int main(void) {
 	RUN(test_send_waits_no_longer_than_the_timeout);
 	RUN(test_send_counts_the_window_on_terminal_streams);
@@ -877,5 +938,6 @@ int main(void) {
 	RUN(test_server_text_is_escaped);
 	RUN(test_open_refuses_a_host_that_does_not_fit);
 	RUN(test_read_exact_counts_and_keeps_the_rest);
+	RUN(test_frame_boundary_and_stream_cache);
 	return 0;
 }

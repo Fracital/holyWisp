@@ -1,13 +1,13 @@
 /*
- * holywisp/sha1.h implementation (FIPS 180-1). Only used to hash a 60-byte handshake string, so
- * clarity wins over speed.
+ * holywisp/sha1.h implementation (FIPS 180-1). Dispatches to SHA-NI assembly on x86-64 ELF
+ * and ARMv8 Crypto (SHA1) assembly on AArch64 when available, with a C11 scalar fallback.
  */
 #include "holywisp/sha1.h"
 
 #include <stdatomic.h>
 #include <string.h>
 
-#if !(defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO))
+#if !(defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO) && defined(HW_NO_ASM))
 static uint32_t rol(uint32_t v, int bits) {
 	return (v << bits) | (v >> (32 - bits));
 }
@@ -57,7 +57,7 @@ static void sha1_block_scalar(uint32_t h[5], const uint8_t block[64]) {
 
 static int cpu_has_sha1_ni(void) {
 	unsigned a, b, c, d;
-	if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_SSE4_1)) return 0;
+	if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_SSSE3) || !(c & bit_SSE4_1)) return 0;
 	if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
 	return (b & bit_SHA) != 0;
 }
@@ -73,6 +73,13 @@ static int use_sha1_ni(void) {
 	return v;
 }
 
+#if defined(__ELF__) && !defined(HW_NO_ASM)
+extern void hw_sha1_blocks_shani_asm(uint32_t h[5], const uint8_t *p, size_t blocks);
+
+static void sha1_blocks_shani(uint32_t h[5], const uint8_t *p, size_t blocks) {
+	hw_sha1_blocks_shani_asm(h, p, blocks);
+}
+#else
 __attribute__((target("sha,sse4.1"))) static void sha1_blocks_shani(uint32_t h[5], const uint8_t *p, size_t blocks) {
 	const __m128i shuf = _mm_set_epi64x(0x0001020304050607LL, 0x08090a0b0c0d0e0fLL);
 	__m128i abcd = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)h), 0x1b);
@@ -117,7 +124,6 @@ __attribute__((target("sha,sse4.1"))) static void sha1_blocks_shani(uint32_t h[5
 		msg2 = _mm_xor_si128(msg2, msg0);
 		msg1 = _mm_sha1msg2_epu32(msg1, msg0);
 
-		// Rounds 20..39
 		e1 = _mm_sha1nexte_epu32(e1, msg1);
 		e0 = abcd;
 		abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
@@ -153,7 +159,6 @@ __attribute__((target("sha,sse4.1"))) static void sha1_blocks_shani(uint32_t h[5
 		msg3 = _mm_xor_si128(msg3, msg1);
 		msg2 = _mm_sha1msg2_epu32(msg2, msg1);
 
-		// Rounds 40..59
 		e0 = _mm_sha1nexte_epu32(e0, msg2);
 		e1 = abcd;
 		abcd = _mm_sha1rnds4_epu32(abcd, e0, 2);
@@ -189,7 +194,6 @@ __attribute__((target("sha,sse4.1"))) static void sha1_blocks_shani(uint32_t h[5
 		msg0 = _mm_xor_si128(msg0, msg2);
 		msg3 = _mm_sha1msg2_epu32(msg3, msg2);
 
-		// Rounds 60..79
 		e1 = _mm_sha1nexte_epu32(e1, msg3);
 		e0 = abcd;
 		abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
@@ -225,10 +229,58 @@ __attribute__((target("sha,sse4.1"))) static void sha1_blocks_shani(uint32_t h[5
 	_mm_storeu_si128((__m128i *)h, _mm_shuffle_epi32(abcd, 0x1b));
 	h[4] = (uint32_t)_mm_extract_epi32(e0, 3);
 }
+#endif
 
 static void sha1_blocks(uint32_t h[5], const uint8_t *p, size_t blocks) {
 	if (use_sha1_ni()) {
 		sha1_blocks_shani(h, p, blocks);
+		return;
+	}
+	while (blocks--) {
+		sha1_block_scalar(h, p);
+		p += 64;
+	}
+}
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+#if defined(__linux__)
+#include <sys/auxv.h>
+#ifndef HWCAP_SHA1
+#define HWCAP_SHA1 (1UL << 5)
+#endif
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+
+extern void hw_sha1_blocks_arm64_asm(uint32_t h[5], const uint8_t *p, size_t blocks);
+
+static int cpu_has_arm_sha1(void) {
+#if defined(__linux__)
+	return (getauxval(AT_HWCAP) & HWCAP_SHA1) != 0;
+#elif defined(__APPLE__)
+	int v = 0;
+	size_t n = sizeof(v);
+	return sysctlbyname("hw.optional.arm.FEAT_SHA1", &v, &n, NULL, 0) == 0 && v == 1;
+#elif defined(__ARM_FEATURE_CRYPTO)
+	return 1;
+#else
+	return 0;
+#endif
+}
+
+static _Atomic int g_arm_sha1 = -1;
+
+static int use_arm_sha1(void) {
+	int v = atomic_load_explicit(&g_arm_sha1, memory_order_relaxed);
+	if (v < 0) {
+		v = cpu_has_arm_sha1();
+		atomic_store_explicit(&g_arm_sha1, v, memory_order_relaxed);
+	}
+	return v;
+}
+
+static void sha1_blocks(uint32_t h[5], const uint8_t *p, size_t blocks) {
+	if (use_arm_sha1()) {
+		hw_sha1_blocks_arm64_asm(h, p, blocks);
 		return;
 	}
 	while (blocks--) {

@@ -151,17 +151,28 @@ int hw_buf_reserve(hw_buf *b, size_t extra) {
 	uint8_t *p;
 	if (b->len == 0) {
 		p = buf_block_alloc(cap);
-		if (p) buf_block_free(b->data, b->cap);
+		if (p && b->data) buf_block_free(b->data, b->cap);
 	} else {
 		int cls = buf_slab_class(cap);
 		if (cls >= 0 && g_buf_tls.head[cls]) {
 			// Reuse a cached slab instead of realloc so both slabs stay in the freelist and
 			// live bytes compact to offset 0 in the same pass.
 			p = buf_block_alloc(cap);
-			memcpy(p, b->data + b->off, used);
-			buf_block_free(b->data, b->cap);
-			b->off = 0;
-			b->len = used;
+			if (p) {
+				memcpy(p, b->data + b->off, used);
+				buf_block_free(b->data, b->cap);
+				b->off = 0;
+				b->len = used;
+			}
+		} else if (b->off > 0 && (b->off >= b->cap / 4 || b->off > 4096)) {
+			// Avoid realloc copying a large dead prefix of already-consumed bytes.
+			p = buf_block_alloc(cap);
+			if (p) {
+				memcpy(p, b->data + b->off, used);
+				buf_block_free(b->data, b->cap);
+				b->off = 0;
+				b->len = used;
+			}
 		} else {
 			p = realloc(b->data, cap);
 		}
@@ -184,7 +195,13 @@ int hw_buf_append(hw_buf *b, const void *data, size_t n) {
 }
 
 int hw_buf_append_u8(hw_buf *b, uint8_t v) {
-	return hw_buf_append(b, &v, 1);
+	if (b->len < b->cap) {
+		b->data[b->len++] = v;
+		return 0;
+	}
+	if (hw_buf_reserve(b, 1) != 0) return -1;
+	b->data[b->len++] = v;
+	return 0;
 }
 
 void hw_buf_consume(hw_buf *b, size_t n) {

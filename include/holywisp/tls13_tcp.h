@@ -50,7 +50,10 @@
 #define HW_TLS13_CT_APP       23
 
 // Return value indicating a non-blocking socket needs another poll cycle.
-#define HW_TLS13_TCP_AGAIN (-2)
+#define HW_TLS13_TCP_AGAIN    (-2)
+// Return value indicating a ClientHello requires fallback to OpenSSL (TLS 1.2, unsupported
+// suite/group/sigalg, early_data, or non-matching ALPN when fallback_on_unsupported is set).
+#define HW_TLS13_TCP_FALLBACK (-3)
 
 // kTLS offload state bitmask.
 #define HW_TLS13_MODE_USERSPACE 0u
@@ -108,7 +111,31 @@ typedef struct {
 	const uint8_t *pin_sha256;
 	const uint8_t *key_pins_sha256;
 	size_t key_pin_count;
+	// Standard RFC 8446 TCP TLS 1.3 mode (server-side): no quic_transport_parameters required or
+	// emitted, accepts non-empty legacy_session_id (with RFC 8446 Appendix D.4 middlebox CCS),
+	// zero heap allocations for the handshake, and optional ALPN / OpenSSL fallback signaling.
+	int standard_tcp;
+	int allow_no_alpn;
+	int fallback_on_unsupported;
 } hw_tls13_tcp_config;
+
+typedef struct {
+	int has_sni;
+	char sni[256];
+	int has_alpn;
+	char alpn[256];
+	uint16_t chosen_cipher; // HW_TLS_CIPHER_AES128GCM or HW_TLS_CIPHER_CHACHA20
+	int has_quic_tp;
+	int has_early_data;
+	size_t record_len;
+} hw_tls13_tcp_ch_info;
+
+// Zero-alloc inspector for a peeked initial TLS record. Returns:
+//   1  complete ClientHello eligible for native pure-ASM standard_tcp TLS 1.3 (*out populated)
+//   0  incomplete record (need more bytes from the socket)
+//  -1  not eligible (TLS 1.2, non-TLS, unsupported cipher/group/sigalg, early_data, malformed)
+int hw_tls13_tcp_inspect_ch(const uint8_t *buf, size_t len, const char *const *alpn, size_t alpn_count,
+                            int allow_no_alpn, hw_tls13_tcp_ch_info *out);
 
 typedef struct {
 	int tx_enabled;
@@ -143,6 +170,10 @@ ssize_t hw_tls13_tcp_read(hw_tls13_tcp *s, void *buf, size_t len);
 // HW_TLS13_TCP_AGAIN when nothing could be accepted on a non-blocking fd, or -1 on fatal error.
 ssize_t hw_tls13_tcp_write(hw_tls13_tcp *s, const void *buf, size_t len);
 
+// Non-blocking zero-copy file send over Linux kTLS TX. Returns >0 bytes sent, 0 on EOF,
+// HW_TLS13_TCP_AGAIN on EAGAIN/EWOULDBLOCK, or -1 (errno == EOPNOTSUPP when kTLS TX is off).
+ssize_t hw_tls13_tcp_sendfile(hw_tls13_tcp *s, int file_fd, off_t *off, size_t len);
+
 // Send a TLS 1.3 close_notify alert and flush pending wire bytes. Returns 0 on completion,
 // HW_TLS13_TCP_AGAIN if flush needs another call, or -1 on error.
 int hw_tls13_tcp_shutdown(hw_tls13_tcp *s);
@@ -152,6 +183,12 @@ int hw_tls13_tcp_shutdown(hw_tls13_tcp *s);
 int hw_tls13_tcp_probe_ktls(int *tx_errno_out, int *rx_errno_out);
 
 int hw_tls13_tcp_get_ktls_info(const hw_tls13_tcp *s, hw_tls13_tcp_ktls_info *out);
+int hw_tls13_tcp_ktls_tx_enabled(const hw_tls13_tcp *s);
+int hw_tls13_tcp_ktls_rx_enabled(const hw_tls13_tcp *s);
+int hw_tls13_tcp_want_write(const hw_tls13_tcp *s);
+int hw_tls13_tcp_want_read(const hw_tls13_tcp *s);
+int hw_tls13_tcp_has_pending_rx(const hw_tls13_tcp *s);
+int hw_tls13_tcp_is_standard_tcp(const hw_tls13_tcp *s);
 int hw_tls13_tcp_done(const hw_tls13_tcp *s);
 uint8_t hw_tls13_tcp_alert(const hw_tls13_tcp *s);
 uint16_t hw_tls13_tcp_cipher(const hw_tls13_tcp *s);

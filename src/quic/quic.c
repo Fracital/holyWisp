@@ -612,7 +612,17 @@ static void cid_issue(hw_quic_conn *q) {
 }
 
 static int cid_ours(const hw_quic_conn *q, const uint8_t *cid, size_t len) {
-	if (len != HW_QUIC_CID_LEN) return 0;
+	if (HW_UNLIKELY(len != HW_QUIC_CID_LEN)) return 0;
+	if (HW_LIKELY(HW_QUIC_CID_LEN == 8)) {
+		uint64_t want;
+		memcpy(&want, cid, 8);
+		for (size_t i = 0; i < HW_QC_OUR_CIDS; i++) {
+			uint64_t have;
+			memcpy(&have, q->ours[i].cid, 8);
+			if (q->ours[i].active && have == want) return 1;
+		}
+		return 0;
+	}
 	for (size_t i = 0; i < HW_QC_OUR_CIDS; i++) {
 		if (q->ours[i].active && memcmp(q->ours[i].cid, cid, HW_QUIC_CID_LEN) == 0) return 1;
 	}
@@ -1176,7 +1186,7 @@ static void on_ack(hw_quic_conn *q, int spi, const hw_qc_frame *f) {
 	if (spi == HW_QC_SP_APP) pmtu_bh_acked(q, acked_size, top_pn, top_size, 1);
 	hw_qc_cc_on_ack_done(&q->cc, rtt_sample, q->now);
 	if (peer_validated(q)) q->pto_count = 0;
-	hw_qc_ring_trim(&sp->ring, lost_keep_since(q));
+	// detect_lost() already called hw_qc_ring_trim(&sp->ring, lost_keep_since(q)).
 	q->writable_check = 1;
 }
 
@@ -1293,9 +1303,8 @@ static void stream_deliver(hw_quic_conn *q, hw_qc_stream *s, const uint8_t *dire
 		hw_qc_recvbuf_clear(rb);
 		stream_maybe_free(q, s);
 	} else if (!rb->have.n && rb->cap > 4096) {
-		free(rb->buf);
-		rb->buf = NULL;
-		rb->cap = 0;
+		// Return rb->buf to quic_stream.c's thread-local slab pool instead of raw free().
+		hw_qc_recvbuf_clear(rb);
 	}
 }
 
@@ -1646,6 +1655,13 @@ static void frames_process(hw_quic_conn *q, int spi, const uint8_t *p, size_t le
 			return;
 		}
 		p += n;
+		if (HW_LIKELY(spi == HW_QC_SP_APP && f.type == HW_QC_F_STREAM)) {
+			ri->ae = 1;
+			ri->nonprobing = 1;
+			handle_stream(q, &f, ri);
+			if (q->state >= HW_QC_ST_CLOSING) return;
+			continue;
+		}
 		if (!frame_allowed(q, spi, f.type)) {
 			conn_error(q, HW_QUIC_PROTOCOL_VIOLATION, f.type, "frame not allowed here");
 			return;
@@ -2322,7 +2338,7 @@ static void put_datagrams(hw_quic_conn *q, pkt_build *b) {
 			q->dgram_frames_sent++;
 		}
 		d->len = 0;
-		q->dq_head = (q->dq_head + 1) % q->dq_cap;
+		if (++q->dq_head == q->dq_cap) q->dq_head = 0;
 		q->dq_n--;
 	}
 	if (q->dq_n == 0) q->dq_head = 0;
@@ -2344,7 +2360,9 @@ static void put_streams(hw_quic_conn *q, pkt_build *b) {
 		size_t max = b->room - over;
 		if (len > max) {
 			if (max < 32 && b->payload_len > 0) return; // not worth a sliver: next packet
-			hw_qc_sendbuf_next(&s->sb, max, &off, &len, &fin);
+			// Truncating before the end of the pending range can never reach s->sb.end, so fin is 0.
+			len = max;
+			fin = 0;
 		}
 		size_t h = hw_qc_put_stream_header(pkt_cur(b), b->room, s->id, off, len, fin);
 		if (!h) return;
@@ -2628,7 +2646,9 @@ size_t hw_quic_output_us(hw_quic_conn *q, uint8_t *out, size_t cap, struct socka
 	pkt_build pk[HW_QC_SPACES];
 	int np = 0, has_initial = 0, initial_ae = 0, has_handshake = 0, challenge = 0;
 	size_t pos = 0;
-	for (int spi = 0; spi < HW_QC_SPACES; spi++) {
+	int start_spi =
+	    (q->sp[HW_QC_SP_INITIAL].discarded && q->sp[HW_QC_SP_HANDSHAKE].discarded) ? HW_QC_SP_APP : HW_QC_SP_INITIAL;
+	for (int spi = start_spi; spi < HW_QC_SPACES; spi++) {
 		if (!space_can_send(q, spi)) continue;
 		hw_qc_space *sp = &q->sp[spi];
 		int allow = sp->probes > 0 || (cc_ok && pace_ok);
@@ -3130,7 +3150,9 @@ int hw_quic_datagram_send_parts(hw_quic_conn *q, const uint8_t *prefix, size_t p
 		if (!q->dq) return -1;
 	}
 	if (q->dq_n == 0) q->dq_head = 0;
-	hw_qc_dgram *d = &q->dq[(q->dq_head + q->dq_n) % q->dq_cap];
+	size_t idx = q->dq_head + q->dq_n;
+	if (idx >= q->dq_cap) idx -= q->dq_cap;
+	hw_qc_dgram *d = &q->dq[idx];
 	if (!d->data) {
 		d->data = dgram_pool_alloc();
 		if (!d->data) return -1;

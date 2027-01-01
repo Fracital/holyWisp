@@ -221,6 +221,10 @@ if(HW_X64_LINUX_ASM)
   set(HW_ASM_COMMON_SOURCES
     src/common/asm/ws_unmask_x64.S
     src/common/asm/http_scan_x64.S
+    src/common/asm/sha1_x64.S
+    src/common/asm/sha512_x64.S
+    src/common/asm/blake2b_x64.S
+    src/common/asm/base64_x64.S
   )
   set(HW_ASM_CRYPTO_SYM_SOURCES
     src/common/asm/aes_gcm_vaes_x64.S
@@ -236,6 +240,10 @@ elseif(HW_ARM64_ASM)
   set(HW_ASM_COMMON_SOURCES
     src/common/asm/ws_unmask_arm64.S
     src/common/asm/http_scan_arm64.S
+    src/common/asm/sha1_arm64.S
+    src/common/asm/sha512_arm64.S
+    src/common/asm/blake2b_arm64.S
+    src/common/asm/base64_arm64.S
   )
   set(HW_ASM_CRYPTO_SYM_SOURCES
     src/common/asm/aes_gcm_arm64.S

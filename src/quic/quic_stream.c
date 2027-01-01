@@ -9,11 +9,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-// ---- Thread-local power-of-2 slab pool (64 B .. 64 KiB) ------------------------------------
-// Pools range arrays (64..512 B), send/recv ring buffers (128 B..64 KiB), and small stream
-// maps (128 B..4 KiB). Worst-case ~359 KiB per thread; drained cleanly on thread/process exit.
+// ---- Thread-local power-of-2 slab pool (64 B .. 256 KiB) -----------------------------------
+// Pools range arrays (64..512 B), send/recv ring buffers (128 B..256 KiB), and small stream
+// maps (128 B..4 KiB). Covering 128 KiB and 256 KiB keeps bulk WebTransport send rings off
+// glibc's mmap/munmap threshold. Drained cleanly on thread/process exit.
 #define QS_SLAB_MIN_SHIFT 6  // 64 B
-#define QS_SLAB_MAX_SHIFT 16 // 64 KiB
+#define QS_SLAB_MAX_SHIFT 18 // 256 KiB
 #define QS_SLAB_CLASSES   (QS_SLAB_MAX_SHIFT - QS_SLAB_MIN_SHIFT + 1)
 
 static const uint8_t QS_SLAB_LIMITS[QS_SLAB_CLASSES] = {
@@ -28,6 +29,8 @@ static const uint8_t QS_SLAB_LIMITS[QS_SLAB_CLASSES] = {
     4,  // 16 KiB
     2,  // 32 KiB
     2,  // 64 KiB
+    2,  // 128 KiB
+    2,  // 256 KiB
 };
 
 typedef struct qs_slab_node {
@@ -144,6 +147,12 @@ static int ranges_grow(hw_qc_ranges *s) {
 
 // The first range whose hi is >= v (one that ends before v cannot touch it).
 static size_t ranges_find(const hw_qc_ranges *s, uint64_t v) {
+	if (s->n <= 8) {
+		for (size_t i = 0; i < s->n; i++) {
+			if (s->r[i].hi >= v) return i;
+		}
+		return s->n;
+	}
 	size_t lo = 0, hi = s->n;
 	while (lo < hi) {
 		size_t mid = lo + (hi - lo) / 2;
@@ -199,27 +208,42 @@ int hw_qc_ranges_add(hw_qc_ranges *s, uint64_t lo, uint64_t hi) {
 int hw_qc_ranges_remove(hw_qc_ranges *s, uint64_t lo, uint64_t hi) {
 	if (lo >= hi || !s->n) return 0;
 	size_t i = ranges_find(s, lo + 1);
-	while (i < s->n && s->r[i].lo < hi) {
-		hw_qc_range *r = &s->r[i];
-		if (r->lo >= lo && r->hi <= hi) {
-			memmove(&s->r[i], &s->r[i + 1], (s->n - i - 1) * sizeof(s->r[0]));
-			s->n--;
-			continue;
+	if (i >= s->n || s->r[i].lo >= hi) return 0;
+	// Fast path: erase all fully-contained ranges in one memmove instead of one shift per range.
+	size_t erase_start = i;
+	size_t erase_end = i;
+	while (erase_end < s->n && s->r[erase_end].lo >= lo && s->r[erase_end].hi <= hi) erase_end++;
+	if (erase_end > erase_start) {
+		if (erase_end < s->n) {
+			memmove(&s->r[erase_start], &s->r[erase_end], (s->n - erase_end) * sizeof(s->r[0]));
 		}
-		if (r->lo < lo && r->hi > hi) {
-			if (ranges_grow(s) < 0) return -1;
-			memmove(&s->r[i + 1], &s->r[i], (s->n - i) * sizeof(s->r[0]));
-			s->n++;
-			s->r[i].hi = lo;
-			s->r[i + 1].lo = hi;
-			return 0;
+		s->n -= erase_end - erase_start;
+		if (i < s->n && s->r[i].lo < hi) s->r[i].lo = hi;
+		return 0;
+	}
+	hw_qc_range *r = &s->r[i];
+	if (r->lo < lo && r->hi > hi) {
+		if (ranges_grow(s) < 0) return -1;
+		memmove(&s->r[i + 1], &s->r[i], (s->n - i) * sizeof(s->r[0]));
+		s->n++;
+		s->r[i].hi = lo;
+		s->r[i + 1].lo = hi;
+		return 0;
+	}
+	if (r->lo < lo) {
+		r->hi = lo;
+		erase_start = i + 1;
+		erase_end = erase_start;
+		while (erase_end < s->n && s->r[erase_end].hi <= hi) erase_end++;
+		if (erase_end > erase_start) {
+			if (erase_end < s->n) {
+				memmove(&s->r[erase_start], &s->r[erase_end], (s->n - erase_end) * sizeof(s->r[0]));
+			}
+			s->n -= erase_end - erase_start;
 		}
-		if (r->lo < lo) {
-			r->hi = lo;
-		} else {
-			r->lo = hi;
-		}
-		i++;
+		if (erase_start < s->n && s->r[erase_start].lo < hi) s->r[erase_start].lo = hi;
+	} else {
+		r->lo = hi;
 	}
 	return 0;
 }
@@ -472,8 +496,7 @@ int hw_qc_recvbuf_push(hw_qc_recvbuf *b, uint64_t off, const uint8_t *data, size
 	}
 	// Ahead of it: copy what is not held already.
 	if (recvbuf_fit(b, hi) < 0) return -1;
-	size_t i = 0;
-	while (i < b->have.n && b->have.r[i].hi <= off) i++;
+	size_t i = ranges_find(&b->have, off + 1);
 	uint64_t at = off;
 	for (; i < b->have.n && b->have.r[i].lo < hi; i++) {
 		if (b->have.r[i].lo > at) ring_put(b->buf, b->cap, at, data + (at - off), (size_t)(b->have.r[i].lo - at));

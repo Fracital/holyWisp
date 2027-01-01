@@ -359,7 +359,8 @@ size_t hw_ws_write_header(uint8_t out[HW_WS_MAX_HEADER], int fin, uint8_t opcode
 		n = 4;
 	} else {
 		out[1] = 127;
-		for (int i = 0; i < 8; i++) out[2 + i] = (uint8_t)(payload_len >> (8 * (7 - i)));
+		uint64_t be = __builtin_bswap64(payload_len);
+		memcpy(out + 2, &be, 8);
 		n = 10;
 	}
 	if (mask) {
@@ -496,7 +497,7 @@ static inline int is_token_char(unsigned char c) {
 }
 
 // Copy a header value without the whitespace around it. Returns 1 when it did not fit and was cut.
-static int copy_value(char *dst, size_t cap, const char *src, size_t n) {
+static int copy_value(char *dst, size_t cap, const char *src, size_t n, size_t *out_len) {
 	while (n > 0 && (src[0] == ' ' || src[0] == '\t')) {
 		src++;
 		n--;
@@ -506,6 +507,7 @@ static int copy_value(char *dst, size_t cap, const char *src, size_t n) {
 	if (cut) n = cap - 1;
 	memcpy(dst, src, n);
 	dst[n] = '\0';
+	*out_len = n;
 	return cut;
 }
 
@@ -588,26 +590,45 @@ int hw_http_parse_request_head(const uint8_t *data, size_t head, hw_http_request
 		hw_http_header *h = &req->headers[req->header_count++];
 		memcpy(h->name, p, name_len);
 		h->name[name_len] = '\0';
-		h->cut = copy_value(h->value, sizeof(h->value), value, value_len);
+		size_t val_len = 0;
+		h->cut = copy_value(h->value, sizeof(h->value), value, value_len, &val_len);
 		const char *val = h->value;
 
-		if (name_len == 4 && strncasecmp(p, "Host", 4) == 0) {
-			if (++host_count > 1) return HW_ERR_PROTOCOL;
-			size_t hlen = strlen(val);
-			if (h->cut || hlen >= sizeof(req->host)) return HW_ERR_PROTOCOL;
-			memcpy(req->host, val, hlen + 1);
-		} else if (name_len == 7 && strncasecmp(p, "Upgrade", 7) == 0) {
-			upgrade = token_list_has(val, "websocket");
-		} else if (name_len == 10 && strncasecmp(p, "Connection", 10) == 0) {
-			if (token_list_has(val, "upgrade")) connection = 1;
-			if (token_list_has(val, "close")) req->conn_close = 1;
-			if (token_list_has(val, "keep-alive")) req->conn_keepalive = 1;
-		} else if (name_len == 17 && strncasecmp(p, "Sec-WebSocket-Key", 17) == 0) {
-			copy_trimmed(req->ws_key, sizeof(req->ws_key), val, strlen(val));
-		} else if (name_len == 21 && strncasecmp(p, "Sec-WebSocket-Version", 21) == 0) {
-			version13 = token_list_has(val, "13");
-		} else if (name_len == 22 && strncasecmp(p, "Sec-WebSocket-Protocol", 22) == 0) {
-			first_token(req->ws_protocol, sizeof(req->ws_protocol), val);
+		switch (name_len) {
+		case 4:
+			if (strncasecmp(p, "Host", 4) == 0) {
+				if (++host_count > 1) return HW_ERR_PROTOCOL;
+				if (h->cut || val_len >= sizeof(req->host)) return HW_ERR_PROTOCOL;
+				memcpy(req->host, val, val_len + 1);
+			}
+			break;
+		case 7:
+			if (strncasecmp(p, "Upgrade", 7) == 0) upgrade = token_list_has(val, "websocket");
+			break;
+		case 10:
+			if (strncasecmp(p, "Connection", 10) == 0) {
+				if (token_list_has(val, "upgrade")) connection = 1;
+				if (token_list_has(val, "close")) req->conn_close = 1;
+				if (token_list_has(val, "keep-alive")) req->conn_keepalive = 1;
+			}
+			break;
+		case 17:
+			if (strncasecmp(p, "Sec-WebSocket-Key", 17) == 0) {
+				size_t klen = val_len < sizeof(req->ws_key) - 1 ? val_len : sizeof(req->ws_key) - 1;
+				memcpy(req->ws_key, val, klen);
+				req->ws_key[klen] = '\0';
+			}
+			break;
+		case 21:
+			if (strncasecmp(p, "Sec-WebSocket-Version", 21) == 0) version13 = token_list_has(val, "13");
+			break;
+		case 22:
+			if (strncasecmp(p, "Sec-WebSocket-Protocol", 22) == 0) {
+				first_token(req->ws_protocol, sizeof(req->ws_protocol), val);
+			}
+			break;
+		default:
+			break;
 		}
 		p = eol + 1;
 	}

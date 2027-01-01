@@ -256,6 +256,7 @@ static void test_tls_tcp_loopback_handshake(void) {
 	CHECK(srv != NULL && cli != NULL, "conn creation failed");
 
 	drive_handshake(srv, cli);
+	CHECK_EQ(hw_tls_tcp_is_native(srv), 1);
 	CHECK_EQ(hw_tls_tcp_is_handshake_done(srv), 1);
 	CHECK_EQ(hw_tls_tcp_is_handshake_done(cli), 1);
 	CHECK(hw_tls_tcp_sni(srv) != NULL, "server SNI should be captured");
@@ -376,6 +377,7 @@ static void test_tls_tcp_dynamic_sni_switch(void) {
 	hw_tls_tcp_conn *srv = hw_tls_tcp_conn_new(ctx, fds[0]);
 	hw_tls_tcp_conn *cli = hw_tls_tcp_client_connect(ctx, fds[1], "wisp.baby");
 	drive_handshake(srv, cli);
+	CHECK_EQ(hw_tls_tcp_is_native(srv), 1);
 	CHECK_STR(hw_tls_tcp_sni(srv), "wisp.baby");
 
 	hw_tls_tcp_free(srv);
@@ -940,12 +942,177 @@ static void test_tls_rproxy_single_record_post(void) {
 }
 #endif
 
+static void run_openssl_client_case(hw_tls_tcp_ctx *ctx, int min_ver, int max_ver, const char *ciphersuites,
+                                    const char *groups, const uint8_t *alpn_wire, unsigned alpn_len,
+                                    int expect_native, const char *expect_alpn) {
+	int fds[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "socketpair");
+	set_nonblock_fd(fds[0]);
+	set_nonblock_fd(fds[1]);
+
+	hw_tls_tcp_conn *srv = hw_tls_tcp_conn_new(ctx, fds[0]);
+	SSL_CTX *cctx = SSL_CTX_new(TLS_client_method());
+	CHECK(cctx != NULL, "SSL_CTX_new");
+	SSL_CTX_set_verify(cctx, SSL_VERIFY_NONE, NULL);
+	if (min_ver) CHECK(SSL_CTX_set_min_proto_version(cctx, min_ver) == 1, "min_ver");
+	if (max_ver) CHECK(SSL_CTX_set_max_proto_version(cctx, max_ver) == 1, "max_ver");
+	if (ciphersuites) CHECK(SSL_CTX_set_ciphersuites(cctx, ciphersuites) == 1, "ciphersuites");
+	if (groups) CHECK(SSL_CTX_set1_groups_list(cctx, groups) == 1, "groups");
+	if (alpn_wire && alpn_len > 0) CHECK(SSL_CTX_set_alpn_protos(cctx, alpn_wire, alpn_len) == 0, "alpn");
+
+	SSL *cli = SSL_new(cctx);
+	CHECK(cli != NULL, "SSL_new");
+	CHECK(SSL_set_fd(cli, fds[1]) == 1, "SSL_set_fd");
+	CHECK(SSL_set_tlsext_host_name(cli, "example.test") == 1, "set SNI");
+	SSL_set_connect_state(cli);
+
+	int s_done = 0, c_done = 0;
+	for (int iter = 0; iter < 500 && (!s_done || !c_done); iter++) {
+		if (!c_done) {
+			int rc = SSL_do_handshake(cli);
+			if (rc == 1) {
+				c_done = 1;
+			} else {
+				int err = SSL_get_error(cli, rc);
+				CHECK(err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE, "cli hs err %d", err);
+			}
+		}
+		if (!s_done) {
+			int rc = hw_tls_tcp_handshake(srv);
+			CHECK(rc >= 0, "srv hs err");
+			if (rc == 1) s_done = 1;
+		}
+		if (!s_done || !c_done) usleep(1000);
+	}
+	CHECK_EQ(s_done, 1);
+	CHECK_EQ(c_done, 1);
+	CHECK_EQ(hw_tls_tcp_is_native(srv), expect_native);
+
+	if (expect_alpn) {
+		const unsigned char *sel = NULL;
+		unsigned sel_len = 0;
+		SSL_get0_alpn_selected(cli, &sel, &sel_len);
+		CHECK_EQ((size_t)sel_len, strlen(expect_alpn));
+		CHECK(memcmp(sel, expect_alpn, sel_len) == 0, "ALPN mismatch");
+	}
+
+	// Verify 64 KiB round-trip client -> server.
+	const size_t total = 65536;
+	uint8_t *tx = malloc(total);
+	uint8_t *rx = malloc(total);
+	CHECK(tx && rx, "malloc");
+	for (size_t i = 0; i < total; i++) tx[i] = (uint8_t)((i * 29u + 5u) & 0xffu);
+	size_t sent = 0, got = 0;
+	for (int iter = 0; iter < 5000 && (sent < total || got < total); iter++) {
+		if (sent < total) {
+			int wn = SSL_write(cli, tx + sent, (int)(total - sent));
+			if (wn > 0) sent += (size_t)wn;
+		}
+		if (got < total) {
+			ssize_t rn = hw_tls_tcp_read(srv, rx + got, total - got);
+			if (rn > 0) got += (size_t)rn;
+		}
+	}
+	CHECK_EQ(sent, total);
+	CHECK_EQ(got, total);
+	CHECK(memcmp(tx, rx, total) == 0, "payload mismatch");
+	free(tx);
+	free(rx);
+
+	SSL_free(cli);
+	SSL_CTX_free(cctx);
+	hw_tls_tcp_free(srv);
+	close(fds[0]);
+	close(fds[1]);
+}
+
+static void make_rsa_pem_selfsigned(const char *cn, char *cert_out, size_t cert_cap, char *key_out, size_t key_cap) {
+	EVP_PKEY *pkey = EVP_RSA_gen(2048);
+	CHECK(pkey != NULL, "EVP_RSA_gen");
+	X509 *x = X509_new();
+	CHECK(x != NULL, "X509_new");
+	CHECK(X509_set_version(x, 2) == 1, "version");
+	CHECK(ASN1_INTEGER_set(X509_get_serialNumber(x), 7) == 1, "serial");
+	CHECK(X509_gmtime_adj(X509_getm_notBefore(x), -3600) != NULL, "notBefore");
+	CHECK(X509_gmtime_adj(X509_getm_notAfter(x), 86400) != NULL, "notAfter");
+	CHECK(X509_set_pubkey(x, pkey) == 1, "pubkey");
+	X509_NAME *name = X509_NAME_new();
+	CHECK(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char *)cn, -1, -1, 0) == 1, "CN");
+	CHECK(X509_set_subject_name(x, name) == 1, "subject");
+	CHECK(X509_set_issuer_name(x, name) == 1, "issuer");
+	X509_NAME_free(name);
+	CHECK(X509_sign(x, pkey, EVP_sha256()) > 0, "sign");
+	BIO *cbio = BIO_new(BIO_s_mem());
+	BIO *kbio = BIO_new(BIO_s_mem());
+	CHECK(PEM_write_bio_X509(cbio, x) == 1, "write cert");
+	CHECK(PEM_write_bio_PrivateKey(kbio, pkey, NULL, NULL, 0, NULL, NULL) == 1, "write key");
+	char *cdata = NULL, *kdata = NULL;
+	long clen = BIO_get_mem_data(cbio, &cdata);
+	long klen = BIO_get_mem_data(kbio, &kdata);
+	CHECK(clen > 0 && (size_t)clen < cert_cap && klen > 0 && (size_t)klen < key_cap, "pem cap");
+	memcpy(cert_out, cdata, (size_t)clen);
+	cert_out[clen] = '\0';
+	memcpy(key_out, kdata, (size_t)klen);
+	key_out[klen] = '\0';
+	BIO_free(cbio);
+	BIO_free(kbio);
+	X509_free(x);
+	EVP_PKEY_free(pkey);
+}
+
+static void test_tls_tcp_native_and_fallbacks(void) {
+	hw_tls_tcp_config cfg;
+	hw_tls_tcp_config_defaults(&cfg);
+	cfg.alpn_protos = "h2,http/1.1";
+	cfg.client_verify = 0;
+	hw_tls_tcp_ctx *ctx = hw_tls_tcp_ctx_new(&cfg);
+	CHECK(ctx != NULL, "ctx_new");
+
+	uint64_t nat0 = hw_tls_tcp_native_handshakes();
+	uint64_t fb0 = hw_tls_tcp_openssl_fallbacks();
+
+	// 1. Native TLS 1.3 AES-128-GCM with ALPN matching.
+	static const uint8_t alpn_match[] = {8, 'h', 't', 't', 'p', '/', '1', '.', '1', 2, 'h', '2'};
+	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_AES_128_GCM_SHA256", "X25519", alpn_match,
+	                        sizeof alpn_match, 1, "h2");
+
+	// 2. Native TLS 1.3 ChaCha20-Poly1305.
+	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_CHACHA20_POLY1305_SHA256", "X25519", NULL, 0, 1,
+	                        NULL);
+
+	// 3. Fallback: unmatched ALPN.
+	static const uint8_t alpn_miss[] = {6, 's', 'p', 'd', 'y', '/', '3'};
+	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_AES_128_GCM_SHA256", "X25519", alpn_miss,
+	                        sizeof alpn_miss, 0, NULL);
+
+	// 4. Fallback: TLS 1.2 client.
+	run_openssl_client_case(ctx, TLS1_2_VERSION, TLS1_2_VERSION, NULL, NULL, NULL, 0, 0, NULL);
+
+	// 5. Fallback: AES-256-GCM-only TLS 1.3 client.
+	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_AES_256_GCM_SHA384", "X25519", NULL, 0, 0, NULL);
+
+	// 6. Fallback: P-256-only key_share (no X25519).
+	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_AES_128_GCM_SHA256", "P-256", NULL, 0, 0, NULL);
+
+	CHECK_EQ(hw_tls_tcp_native_handshakes() - nat0, 2u);
+	CHECK_EQ(hw_tls_tcp_openssl_fallbacks() - fb0, 4u);
+
+	// 7. Fallback: RSA-2048 SNI certificate.
+	char rsa_cert[8192], rsa_key[8192];
+	make_rsa_pem_selfsigned("rsa.example.test", rsa_cert, sizeof rsa_cert, rsa_key, sizeof rsa_key);
+	CHECK_EQ(hw_tls_tcp_ctx_add_sni_pem(ctx, "example.test", rsa_cert, strlen(rsa_cert), rsa_key, strlen(rsa_key)), 0);
+	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_AES_128_GCM_SHA256", "X25519", NULL, 0, 0, NULL);
+
+	hw_tls_tcp_ctx_free(ctx);
+}
+
 int main(void) {
 	RUN(test_sni_parser_valid);
 	RUN(test_sni_parser_missing_and_malformed);
 	RUN(test_tls_tcp_loopback_handshake);
 	RUN(test_tls_tcp_dynamic_sni_switch);
 	RUN(test_tls_tcp_add_sni_cert_file);
+	RUN(test_tls_tcp_native_and_fallbacks);
 #ifdef __linux__
 	RUN(test_stream_sni_passthrough_routing);
 	RUN(test_tls_large_https_put);

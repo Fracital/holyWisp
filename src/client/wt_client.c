@@ -106,12 +106,14 @@ static void q_closed(void *ud, uint64_t error, int app, const char *reason) {
 static void w_packet(void *ud, const uint8_t *data, size_t len, int datagram) {
 	hw_wtc *t = ud;
 	(void)datagram;
-	uint8_t hdr[4];
-	hw_put_le32(hdr, (uint32_t)len);
-	if (hw_buf_append(&t->in, hdr, sizeof(hdr)) != 0 || hw_buf_append(&t->in, data, len) != 0) {
+	if (hw_buf_reserve(&t->in, 4 + len) != 0) {
 		t->closed = 1; // out of memory: nothing sane can follow
 		return;
 	}
+	uint8_t *dst = hw_buf_tail(&t->in);
+	hw_put_le32(dst, (uint32_t)len);
+	if (len) memcpy(dst + 4, data, len);
+	hw_buf_commit(&t->in, 4 + len);
 	// The caller is not taking them as fast as they come: hold the server back instead.
 	if (!t->paused && hw_buf_avail(&t->in) > t->max_queue) {
 		t->paused = 1;
@@ -166,13 +168,12 @@ static void wtc_tx_flush(hw_wtc *t, size_t n) {
 // One call is one release of the pacer and starts a run of its own, as on the server.
 static void wtc_output(hw_wtc *t) {
 	uint64_t now = hw_now_us(); // BBR times its rate samples with this clock (holywisp/quic.h)
+	struct sockaddr_storage to;
 	size_t n = 0;
 	int first = 1;
 	for (;;) {
 		hw_sys_dgram *d = &t->txd[n];
-		struct sockaddr_storage to;
 		socklen_t tl = sizeof(to);
-		d->buf = t->tx[n];
 		d->len = hw_quic_output_us(t->q, d->buf, sizeof(t->tx[n]), &to, &tl, now);
 		if (d->len == 0) break;
 		d->addr_len = 0;
@@ -208,12 +209,9 @@ static int wtc_pump(hw_wtc *t, uint64_t deadline) {
 		return 1;
 	}
 	int did = 0;
+	uint64_t now_us = 0;
 	if (r > 0) {
 		for (;;) {
-			for (size_t i = 0; i < t->rx_slots; i++) {
-				t->rxd[i].buf = t->rx + i * t->rx_cap;
-				t->rxd[i].cap = t->rx_cap;
-			}
 			int n = hw_sys_recv_batch(t->fd, t->rxd, t->rx_slots);
 			if (n < 0) {
 				if (errno == EAGAIN || errno == EWOULDBLOCK) break;
@@ -221,7 +219,7 @@ static int wtc_pump(hw_wtc *t, uint64_t deadline) {
 				continue; // an ICMP error taken off the socket; the next receive goes on
 			}
 			if (n > 0) t->heard = 1;
-			uint64_t now_us = hw_now_us();
+			now_us = hw_now_us();
 			for (int i = 0; i < n; i++) {
 				// A coalesced read is the server's datagrams back to back, each taken on its own.
 				hw_sys_dgram *d = &t->rxd[i];
@@ -234,9 +232,10 @@ static int wtc_pump(hw_wtc *t, uint64_t deadline) {
 			did = 1;
 			if ((size_t)n < t->rx_slots) break;
 		}
+		at = hw_quic_timeout_us(t->q);
 	}
-	uint64_t now_us = hw_now_us();
-	if (now_us >= hw_quic_timeout_us(t->q)) {
+	if (!now_us) now_us = hw_now_us();
+	if (now_us >= at) {
 		hw_quic_on_timeout_us(t->q, now_us);
 		did = 1;
 	}
@@ -286,6 +285,10 @@ static int wtc_attempt(hw_wtc *t, const hw_wtc_opts *o, const struct addrinfo *a
 	if (!t->rx) {
 		snprintf(err, err_cap, "out of memory");
 		return -1;
+	}
+	for (size_t i = 0; i < t->rx_slots; i++) {
+		t->rxd[i].buf = t->rx + i * t->rx_cap;
+		t->rxd[i].cap = t->rx_cap;
 	}
 	hw_quic_config qc;
 	memset(&qc, 0, sizeof(qc));
@@ -390,6 +393,7 @@ hw_wtc *hw_wtc_connect(const hw_wtc_opts *o, uint64_t deadline, char *err, size_
 	}
 	t->fd = -1;
 	t->max_queue = o->max_queue ? o->max_queue : 32u * 1024 * 1024;
+	for (size_t i = 0; i < HW_SYS_BATCH_MAX; i++) t->txd[i].buf = t->tx[i];
 	hw_buf_init(&t->in);
 	struct addrinfo hints, *res = NULL;
 	memset(&hints, 0, sizeof(hints));

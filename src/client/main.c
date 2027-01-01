@@ -345,16 +345,33 @@ static uint64_t byte_sum(const uint8_t *p, size_t n) {
 	const uint64_t lo = 0x00ff00ff00ff00ffull;
 	uint64_t sum = 0;
 	size_t i = 0;
-	while (n - i >= 8) {
-		size_t words = HW_MIN((n - i) / 8, (size_t)256);
-		uint64_t a = 0, b = 0;
-		for (size_t k = 0; k < words; k++, i += 8) {
-			uint64_t w;
-			memcpy(&w, p + i, 8);
-			a += w & lo;
-			b += (w >> 8) & lo;
+	while (n - i >= 32) {
+		// 128 blocks add at most 128 * 2 * 255 = 65280 to each 16-bit lane (fits in uint16_t).
+		size_t blocks = HW_MIN((n - i) / 32, (size_t)128);
+		uint64_t a0 = 0, b0 = 0, a1 = 0, b1 = 0;
+		for (size_t k = 0; k < blocks; k++, i += 32) {
+			uint64_t w0, w1, w2, w3;
+			memcpy(&w0, p + i, 8);
+			memcpy(&w1, p + i + 8, 8);
+			memcpy(&w2, p + i + 16, 8);
+			memcpy(&w3, p + i + 24, 8);
+			a0 += (w0 & lo) + (w2 & lo);
+			b0 += ((w0 >> 8) & lo) + ((w2 >> 8) & lo);
+			a1 += (w1 & lo) + (w3 & lo);
+			b1 += ((w1 >> 8) & lo) + ((w3 >> 8) & lo);
 		}
+		for (int k = 0; k < 4; k++) {
+			sum += ((a0 >> (16 * k)) & 0xffff) + ((b0 >> (16 * k)) & 0xffff);
+			sum += ((a1 >> (16 * k)) & 0xffff) + ((b1 >> (16 * k)) & 0xffff);
+		}
+	}
+	while (n - i >= 8) {
+		uint64_t w;
+		memcpy(&w, p + i, 8);
+		uint64_t a = w & lo;
+		uint64_t b = (w >> 8) & lo;
 		for (int k = 0; k < 4; k++) sum += ((a >> (16 * k)) & 0xffff) + ((b >> (16 * k)) & 0xffff);
+		i += 8;
 	}
 	for (; i < n; i++) sum += p[i];
 	return sum;

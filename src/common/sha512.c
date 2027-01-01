@@ -1,8 +1,10 @@
 /*
- * holywisp/sha512.h implementation (FIPS 180-4).
+ * holywisp/sha512.h implementation (FIPS 180-4). Dispatches to AVX-512VL / AVX2+BMI2 assembly
+ * on x86-64 ELF and ARMv8-A assembly on AArch64, with a C11 scalar fallback.
  */
 #include "holywisp/sha512.h"
 
+#include <stdatomic.h>
 #include <string.h>
 
 static const uint64_t SHA512_K[80] = {
@@ -44,7 +46,7 @@ static inline void store_be64(uint8_t *p, uint64_t v) {
 	p[7] = (uint8_t)v;
 }
 
-static void sha512_compress(hw_sha512_ctx *c, const uint8_t block[HW_SHA512_BLOCK]) {
+static inline void sha512_compress_scalar(uint64_t state[8], const uint8_t block[HW_SHA512_BLOCK]) {
 	uint64_t w[80];
 	for (size_t i = 0; i < 16; i++) {
 		w[i] = load_be64(block + i * 8);
@@ -55,14 +57,14 @@ static void sha512_compress(hw_sha512_ctx *c, const uint8_t block[HW_SHA512_BLOC
 		w[i] = w[i - 16] + s0 + w[i - 7] + s1;
 	}
 
-	uint64_t a = c->h[0];
-	uint64_t b = c->h[1];
-	uint64_t cc = c->h[2];
-	uint64_t d = c->h[3];
-	uint64_t e = c->h[4];
-	uint64_t f = c->h[5];
-	uint64_t g = c->h[6];
-	uint64_t h = c->h[7];
+	uint64_t a = state[0];
+	uint64_t b = state[1];
+	uint64_t cc = state[2];
+	uint64_t d = state[3];
+	uint64_t e = state[4];
+	uint64_t f = state[5];
+	uint64_t g = state[6];
+	uint64_t h = state[7];
 
 	for (size_t i = 0; i < 80; i++) {
 		uint64_t s1 = ror64(e, 14) ^ ror64(e, 18) ^ ror64(e, 41);
@@ -82,15 +84,111 @@ static void sha512_compress(hw_sha512_ctx *c, const uint8_t block[HW_SHA512_BLOC
 		a = t1 + t2;
 	}
 
-	c->h[0] += a;
-	c->h[1] += b;
-	c->h[2] += cc;
-	c->h[3] += d;
-	c->h[4] += e;
-	c->h[5] += f;
-	c->h[6] += g;
-	c->h[7] += h;
+	state[0] += a;
+	state[1] += b;
+	state[2] += cc;
+	state[3] += d;
+	state[4] += e;
+	state[5] += f;
+	state[6] += g;
+	state[7] += h;
 }
+
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
+#include <cpuid.h>
+
+extern void hw_sha512_blocks_avx512_asm(uint64_t h[8], const uint8_t *data, size_t blocks);
+extern void hw_sha512_blocks_avx2_asm(uint64_t h[8], const uint8_t *data, size_t blocks);
+
+static int detect_sha512_level(void) {
+	unsigned a, b, c, d;
+	if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_OSXSAVE) || !(c & bit_AVX)) return 0;
+	unsigned lo, hi;
+	__asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+	if ((lo & 6) != 6) return 0;
+	if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
+	if ((lo & 0xe6) == 0xe6 && (b & bit_AVX512F) && (b & bit_AVX512VL) && (b & bit_AVX512BW)) return 2;
+	if ((b & bit_AVX2) && (b & bit_BMI2)) return 1;
+	return 0;
+}
+
+static _Atomic int g_sha512_level = -1;
+
+static int sha512_level(void) {
+	int v = atomic_load_explicit(&g_sha512_level, memory_order_relaxed);
+	if (v < 0) {
+		v = detect_sha512_level();
+		atomic_store_explicit(&g_sha512_level, v, memory_order_relaxed);
+	}
+	return v;
+}
+
+static void sha512_blocks(uint64_t h[8], const uint8_t *p, size_t blocks) {
+	int lvl = sha512_level();
+	if (lvl == 2) {
+		hw_sha512_blocks_avx512_asm(h, p, blocks);
+		return;
+	}
+	if (lvl == 1) {
+		hw_sha512_blocks_avx2_asm(h, p, blocks);
+		return;
+	}
+	while (blocks--) {
+		sha512_compress_scalar(h, p);
+		p += HW_SHA512_BLOCK;
+	}
+}
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+#if defined(__linux__)
+#include <sys/auxv.h>
+#ifndef HWCAP_ASIMD
+#define HWCAP_ASIMD (1UL << 1)
+#endif
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+
+extern void hw_sha512_blocks_arm64_asm(uint64_t h[8], const uint8_t *data, size_t blocks);
+
+static int cpu_has_arm_asimd(void) {
+#if defined(__linux__)
+	return (getauxval(AT_HWCAP) & HWCAP_ASIMD) != 0;
+#elif defined(__APPLE__)
+	return 1;
+#else
+	return 0;
+#endif
+}
+
+static _Atomic int g_sha512_arm = -1;
+
+static int use_sha512_arm(void) {
+	int v = atomic_load_explicit(&g_sha512_arm, memory_order_relaxed);
+	if (v < 0) {
+		v = cpu_has_arm_asimd();
+		atomic_store_explicit(&g_sha512_arm, v, memory_order_relaxed);
+	}
+	return v;
+}
+
+static void sha512_blocks(uint64_t h[8], const uint8_t *p, size_t blocks) {
+	if (use_sha512_arm()) {
+		hw_sha512_blocks_arm64_asm(h, p, blocks);
+		return;
+	}
+	while (blocks--) {
+		sha512_compress_scalar(h, p);
+		p += HW_SHA512_BLOCK;
+	}
+}
+#else
+static void sha512_blocks(uint64_t h[8], const uint8_t *p, size_t blocks) {
+	while (blocks--) {
+		sha512_compress_scalar(h, p);
+		p += HW_SHA512_BLOCK;
+	}
+}
+#endif
 
 void hw_sha512_init(hw_sha512_ctx *c) {
 	c->h[0] = 0x6a09e667f3bcc908ULL;
@@ -120,16 +218,17 @@ void hw_sha512_update(hw_sha512_ctx *c, const void *data, size_t len) {
 			return;
 		}
 		memcpy(c->buf + c->n, p, take);
-		sha512_compress(c, c->buf);
+		sha512_blocks(c->h, c->buf, 1);
 		p += take;
 		len -= take;
 		c->n = 0;
 	}
 
-	while (len >= HW_SHA512_BLOCK) {
-		sha512_compress(c, p);
-		p += HW_SHA512_BLOCK;
-		len -= HW_SHA512_BLOCK;
+	if (len >= HW_SHA512_BLOCK) {
+		size_t blocks = len / HW_SHA512_BLOCK;
+		sha512_blocks(c->h, p, blocks);
+		p += blocks * HW_SHA512_BLOCK;
+		len -= blocks * HW_SHA512_BLOCK;
 	}
 
 	if (len > 0) {
@@ -145,13 +244,13 @@ void hw_sha512_final(hw_sha512_ctx *c, uint8_t out[HW_SHA512_LEN]) {
 	c->buf[c->n++] = 0x80;
 	if (c->n > 112) {
 		memset(c->buf + c->n, 0, HW_SHA512_BLOCK - c->n);
-		sha512_compress(c, c->buf);
+		sha512_blocks(c->h, c->buf, 1);
 		c->n = 0;
 	}
 	memset(c->buf + c->n, 0, 112 - c->n);
 	store_be64(c->buf + 112, bits_hi);
 	store_be64(c->buf + 120, bits_lo);
-	sha512_compress(c, c->buf);
+	sha512_blocks(c->h, c->buf, 1);
 
 	for (size_t i = 0; i < 8; i++) {
 		store_be64(out + i * 8, c->h[i]);

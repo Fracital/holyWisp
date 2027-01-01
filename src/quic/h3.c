@@ -23,8 +23,32 @@ int hw_h3_tlv_mid(const hw_h3_tlv *r) {
 	return r->hdr_len > 0 || r->in_body;
 }
 
+static inline size_t h3_vget(const uint8_t *p, size_t len, uint64_t *v) {
+	if (HW_UNLIKELY(len == 0)) return 0;
+	uint8_t b0 = p[0];
+	if (HW_LIKELY(b0 < 0x40u)) {
+		*v = b0;
+		return 1;
+	}
+	unsigned tag = b0 >> 6;
+	size_t n = (size_t)1u << tag;
+	if (HW_UNLIKELY(len < n)) return 0;
+	if (HW_LIKELY(len >= 8)) {
+		uint64_t raw;
+		memcpy(&raw, p, 8);
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+		raw = __builtin_bswap64(raw);
+#endif
+		*v = (raw & 0x3fffffffffffffffULL) >> (64u - (8u << tag));
+		return n;
+	}
+	uint64_t x = b0 & 0x3fu;
+	for (size_t i = 1; i < n; i++) x = (x << 8) | p[i];
+	*v = x;
+	return n;
+}
+
 size_t hw_h3_tlv_step(hw_h3_tlv *r, const uint8_t *p, size_t len, hw_h3_tlv_ev *ev) {
-	memset(ev, 0, sizeof(*ev));
 	if (r->in_body) {
 		size_t n = len < r->left ? len : (size_t)r->left;
 		ev->kind = HW_H3_TLV_BODY;
@@ -36,20 +60,35 @@ size_t hw_h3_tlv_step(hw_h3_tlv *r, const uint8_t *p, size_t len, hw_h3_tlv_ev *
 		if (r->left == 0) {
 			ev->end = 1;
 			r->in_body = 0;
-		} else if (n == 0) {
-			ev->kind = HW_H3_TLV_NEED; // no input and more of the body to come
+		} else {
+			ev->end = 0;
+			if (n == 0) ev->kind = HW_H3_TLV_NEED; // no input and more of the body to come
 		}
 		return n;
 	}
 	// The header: two varints, at most 16 bytes, gathered across calls.
 	size_t used = 0;
+	if (HW_LIKELY(r->hdr_len == 0 && len >= 16)) {
+		uint64_t type = 0, flen = 0;
+		size_t a = h3_vget(p, len, &type);
+		size_t b = h3_vget(p + a, len - a, &flen);
+		r->type = type;
+		r->len = r->left = flen;
+		r->in_body = 1;
+		ev->kind = HW_H3_TLV_START;
+		ev->type = type;
+		ev->len = flen;
+		ev->data = NULL;
+		ev->n = 0;
+		ev->end = 0;
+		return a + b;
+	}
 	while (used < len) {
-		if (r->hdr_len == 0 && len - used >= 16) break; // the common case: parse in place
 		r->hdr[r->hdr_len++] = p[used++];
 		uint64_t type, flen;
-		size_t a = hw_qw_varint_get(r->hdr, r->hdr_len, &type);
+		size_t a = h3_vget(r->hdr, r->hdr_len, &type);
 		if (!a) continue;
-		size_t b = hw_qw_varint_get(r->hdr + a, r->hdr_len - a, &flen);
+		size_t b = h3_vget(r->hdr + a, r->hdr_len - a, &flen);
 		if (!b) continue;
 		r->hdr_len = 0;
 		r->type = type;
@@ -58,22 +97,12 @@ size_t hw_h3_tlv_step(hw_h3_tlv *r, const uint8_t *p, size_t len, hw_h3_tlv_ev *
 		ev->kind = HW_H3_TLV_START;
 		ev->type = type;
 		ev->len = flen;
+		ev->data = NULL;
+		ev->n = 0;
+		ev->end = 0;
 		return used;
 	}
-	if (used < len) {
-		uint64_t type = 0, flen = 0;
-		size_t a = hw_qw_varint_get(p + used, len - used, &type);
-		size_t b = hw_qw_varint_get(p + used + a, len - used - a, &flen);
-		// len - used >= 16 holds both varints whole.
-		used += a + b;
-		r->type = type;
-		r->len = r->left = flen;
-		r->in_body = 1;
-		ev->kind = HW_H3_TLV_START;
-		ev->type = type;
-		ev->len = flen;
-		return used;
-	}
+	memset(ev, 0, sizeof(*ev));
 	ev->kind = HW_H3_TLV_NEED;
 	return used;
 }
@@ -277,13 +306,19 @@ static int field_is(const hw_qpack_field *f, const char *name) {
 }
 
 // RFC 9110 tchar, lower case only (RFC 9114 section 4.2: an upper-case name is malformed).
+static const uint8_t H3_TCHAR_LOWER[256] = {
+    ['!'] = 1, ['#'] = 1, ['$'] = 1, ['%'] = 1, ['&'] = 1, ['\''] = 1, ['*'] = 1, ['+'] = 1, ['-'] = 1, ['.'] = 1,
+    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1,  ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+    ['^'] = 1, ['_'] = 1, ['`'] = 1, ['a'] = 1, ['b'] = 1, ['c'] = 1,  ['d'] = 1, ['e'] = 1, ['f'] = 1, ['g'] = 1,
+    ['h'] = 1, ['i'] = 1, ['j'] = 1, ['k'] = 1, ['l'] = 1, ['m'] = 1,  ['n'] = 1, ['o'] = 1, ['p'] = 1, ['q'] = 1,
+    ['r'] = 1, ['s'] = 1, ['t'] = 1, ['u'] = 1, ['v'] = 1, ['w'] = 1,  ['x'] = 1, ['y'] = 1, ['z'] = 1, ['|'] = 1,
+    ['~'] = 1,
+};
+
 static int name_ok(const hw_qpack_field *f, int pseudo) {
 	if (f->name_len == (size_t)pseudo) return 0;
 	for (size_t i = (size_t)pseudo; i < f->name_len; i++) {
-		unsigned char c = (unsigned char)f->name[i];
-		if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) continue;
-		if (c && strchr("!#$%&'*+-.^_`|~", c)) continue;
-		return 0;
+		if (!H3_TCHAR_LOWER[(unsigned char)f->name[i]]) return 0;
 	}
 	return 1;
 }

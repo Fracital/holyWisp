@@ -847,7 +847,9 @@ HW_MUST_USE static int signature_record(hw_stream *s, int ok) {
 	if (!f->enabled || !f->syn_signature_enabled || s->type != HW_STREAM_TCP) return 0;
 	hw_sigdet *d = sigdet_for(c, s->dial->dest);
 	if (!d) return 0;
-	hw_sigdet_record(d, ok, hw_now_ms(), (uint64_t)f->syn_signature_window_ms);
+	uint64_t now_ms = hw_loop_now_us(c->w->loop) / 1000ULL;
+	if (now_ms == 0) now_ms = hw_now_ms();
+	hw_sigdet_record(d, ok, now_ms, (uint64_t)f->syn_signature_window_ms);
 	if (!hw_sigdet_match(d, f->syn_signature_min_samples, f->syn_signature_failed_ratio)) return 0;
 	HW_WARN_LIMITED("flood", "%s: SYN-flood signature matched for %s; closing", c->ip, s->dial->dest);
 	HW_STAT_INC(c->w->server, syn_signatures);
@@ -1476,7 +1478,9 @@ static void resolve_cb(hw_loop *loop, int gai_err, const hw_dns_result *res, voi
 	hw_conn *c = s->conn;
 	hw_stream_dial *d = s->dial;
 	s->resolve = NULL;
-	stats_hist_add(&c->w->st.resolve, hw_now_us() - s->t_us);
+	uint64_t now_us = hw_loop_now_us(loop);
+	if (now_us == 0) now_us = hw_now_us();
+	stats_hist_add_fast(&c->w->st.resolve, now_us >= s->t_us ? now_us - s->t_us : 0);
 	if (s->connect_timer) {
 		hw_loop_cancel_timer(loop, s->connect_timer);
 		s->connect_timer = NULL;
@@ -1937,7 +1941,8 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 	s->state = STREAM_RESOLVING;
 	// Counted under the client's address: the resolver's threads are everyone's, and one client's
 	// names that never resolve must not hold them all or fill their queue.
-	s->t_us = hw_now_us();
+	s->t_us = hw_loop_now_us(c->w->loop);
+	if (s->t_us == 0) s->t_us = hw_now_us();
 	s->resolve = hw_resolve(c->w->server->resolver, c->w->loop, d->host, port, c->ip, resolve_cb, s);
 	if (!s->resolve) {
 		if (errno != EAGAIN) {
@@ -2387,8 +2392,10 @@ static int stream_read_udp(hw_stream *s) {
 	// Fast path for single-datagram / RTT UDP streams: zero-copy recv directly into c->wbuf,
 	// skipping recvmmsg's ~5 KiB stack setup and extra EAGAIN probe. Promotes to recvmmsg batch
 	// automatically as soon as a second datagram is waiting back-to-back.
+	// 65527 = 65536 - 4 (WS header) - 5 (Wisp header): holds any non-jumbogram IPv4/IPv6 UDP
+	// datagram while fitting an exact 64 KiB buf.c slab instead of rounding up to 128 KiB.
 	if (!s->udp_burst && !c->wt && s->read_armed) {
-		ssize_t n = conn_recv_data(c, s, 65530);
+		ssize_t n = conn_recv_data(c, s, 65527);
 		if (c->closing) return 0;
 		if (n < 0) {
 			if (n == -2 || errno == EINTR) goto batch;
@@ -2401,7 +2408,7 @@ static int stream_read_udp(hw_stream *s) {
 		if (!s->read_armed || n < 200) return 0;
 		// For larger datagrams (e.g. QUIC / bulk UDP), check for a back-to-back second datagram
 		// and promote to recvmmsg batching immediately.
-		ssize_t n2 = conn_recv_data(c, s, 65530);
+		ssize_t n2 = conn_recv_data(c, s, 65527);
 		if (c->closing) return 0;
 		if (n2 < 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
@@ -2599,6 +2606,10 @@ static int stream_read(hw_stream *s, unsigned events) {
 	}
 	for (int i = 0; i < STREAM_MAX_READS_PER_EVENT && s->read_armed; i++) {
 		size_t dcap = conn_frame_payload_max(c);
+		// Non-bulk plain TCP reads cap at 65527 (4B WS + 5B Wisp + 65527 = 65536 exact slab):
+		// avoids rounding c->wbuf to 256/512 KiB, eliminates memmove on 121..65527 B frames when
+		// wbuf is non-empty, and still triggers bulk splice (>= 48 KiB) on the first full read.
+		if (direct && !c->tls && !s->bulk && dcap > 65527u) dcap = 65527u;
 		size_t asked = stream_credit_cap(s, direct ? dcap : HW_READ_CHUNK);
 		ssize_t n = direct ? conn_recv_data(c, s, asked) : stream_recv(s, scratch, asked);
 		if (direct && n == -2) {
